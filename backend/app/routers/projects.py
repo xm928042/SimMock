@@ -1,0 +1,158 @@
+"""项目 CRUD 路由 - 创建/列表/详情/修改/删除项目。"""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import get_current_user, require_member, require_owner
+from app.errors import AppError, ErrorCode
+from app.models.project import Project, ProjectMember
+from app.models.user import User
+from app.schemas.common import PaginatedResponse
+from app.schemas.project import (
+    ProjectCreate,
+    ProjectRead,
+    ProjectUpdate,
+)
+
+router = APIRouter()
+
+
+@router.post("/projects", response_model=ProjectRead, status_code=201)
+async def create_project(
+    body: ProjectCreate,
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """创建项目。当前用户自动成为 owner。"""
+    # 校验 code 是否已被占用
+    exists = (
+        await session.execute(select(Project).where(Project.code == body.code))
+    ).scalar_one_or_none()
+    if exists:
+        raise AppError(ErrorCode.CONFLICT, f"项目编码 {body.code} 已存在")
+
+    project = Project(
+        code=body.code,
+        name=body.name,
+        description=body.description,
+        base_path=body.base_path,
+        global_headers=body.global_headers,
+        is_public=body.is_public,
+        owner_id=current_user.id,
+    )
+    session.add(project)
+    await session.commit()
+    await session.refresh(project)
+    return project
+
+
+@router.get("/projects", response_model=PaginatedResponse[ProjectRead])
+async def list_projects(
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    view: Annotated[
+        Literal["mine", "joined", "public", "all"],
+        Query(description="筛选视角：mine=我创建的, joined=我加入的, public=公开的, all=三者并集"),
+    ] = "all",
+    search: Annotated[str | None, Query(description="按 name/code 模糊搜索")] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    """获取项目列表。
+
+    支持四种视图：
+    - mine: 我作为 owner 的项目
+    - joined: 我在 project_members 表里有记录的项目
+    - public: is_public=True 的项目
+    - all: 三者并集（去重）
+    """
+    # 拼接 WHERE 条件
+    conditions = []
+
+    if view == "mine":
+        conditions.append(Project.owner_id == current_user.id)
+    elif view == "joined":
+        # SELECT projects.* FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id=?)
+        subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
+        conditions.append(Project.id.in_(subq))
+    elif view == "public":
+        conditions.append(Project.is_public.is_(True))
+    else:  # all
+        joined_subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
+        conditions.append(
+            or_(
+                Project.owner_id == current_user.id,
+                Project.id.in_(joined_subq),
+                Project.is_public.is_(True),
+            )
+        )
+
+    if search:
+        like = f"%{search}%"
+        conditions.append(or_(Project.name.like(like), Project.code.like(like)))
+
+    base_query = select(Project).where(*conditions)
+
+    # total
+    total = (await session.execute(
+        select(func.count()).select_from(base_query.subquery())
+    )).scalar_one()
+
+    # page items
+    offset = (page - 1) * page_size
+    items_result = await session.execute(
+        base_query.order_by(Project.id.desc()).offset(offset).limit(page_size)
+    )
+    items = items_result.scalars().all()
+
+    return PaginatedResponse[ProjectRead](
+        items=[ProjectRead.model_validate(p) for p in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/projects/{project_id}", response_model=ProjectRead)
+async def get_project_detail(
+    project: Annotated[Project, Depends(require_member)],
+):
+    """获取项目详情。需要是成员（或项目公开）。"""
+    return project
+
+
+@router.put("/projects/{project_id}", response_model=ProjectRead)
+async def update_project(
+    body: ProjectUpdate,
+    project: Annotated[Project, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """修改项目设置。仅 owner 可调用。
+
+    code 是路由标识，V1 不允许修改（防止路由失效）；如需改 code 请重新创建项目。
+    """
+    update_data = body.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(project, key, value)
+    await session.commit()
+    await session.refresh(project)
+    return project
+
+
+@router.delete("/projects/{project_id}", status_code=204)
+async def delete_project(
+    project: Annotated[Project, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """删除项目。仅 owner 可调用。
+
+    级联删除：project_members 表里的关联记录会因外键 ON DELETE CASCADE 自动消失。
+    M2 之后还会级联到 directories / apis / api_examples，M5 之后还有 request_logs。
+    """
+    await session.delete(project)
+    await session.commit()
+    # 204 No Content

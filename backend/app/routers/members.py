@@ -1,0 +1,135 @@
+"""项目成员管理路由 - 列出/添加/移除成员。"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import require_member, require_owner
+from app.errors import AppError, ErrorCode
+from app.models.project import Project, ProjectMember
+from app.models.user import User
+from app.schemas.project import MemberAdd, ProjectMemberRead
+
+router = APIRouter()
+
+
+@router.get(
+    "/projects/{project_id}/members",
+    response_model=list[ProjectMemberRead],
+)
+async def list_members(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """获取项目成员列表。需要是成员才能看。
+
+    返回值包含 owner（人为合成一条记录） + project_members 表里的所有 member。
+    """
+    # owner 拼一条
+    owner = (
+        await session.execute(select(User).where(User.id == project.owner_id))
+    ).scalar_one()
+    owner_entry = ProjectMemberRead(
+        user_id=owner.id,
+        username=owner.username,
+        role="owner",
+        joined_at=project.created_at,  # owner 的加入时间视作项目创建时间
+    )
+
+    # 普通成员 JOIN users 拿用户名
+    rows = (
+        await session.execute(
+            select(ProjectMember, User)
+            .join(User, ProjectMember.user_id == User.id)
+            .where(ProjectMember.project_id == project.id)
+            .order_by(ProjectMember.joined_at.asc())
+        )
+    ).all()
+
+    members = [
+        ProjectMemberRead(
+            user_id=u.id, username=u.username, role=m.role, joined_at=m.joined_at
+        )
+        for m, u in rows
+    ]
+    return [owner_entry] + members
+
+
+@router.post(
+    "/projects/{project_id}/members",
+    response_model=ProjectMemberRead,
+    status_code=201,
+)
+async def add_member(
+    body: MemberAdd,
+    project: Annotated[Project, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """添加成员。仅 owner 可调用。"""
+    target_user = (
+        await session.execute(select(User).where(User.username == body.username))
+    ).scalar_one_or_none()
+    if target_user is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"用户 {body.username} 不存在")
+
+    # 不允许把自己（owner）再加为 member
+    if target_user.id == project.owner_id:
+        raise AppError(ErrorCode.CONFLICT, "owner 不可重复添加为成员")
+
+    # 检查是否已经是成员
+    exists = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == target_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if exists:
+        raise AppError(ErrorCode.CONFLICT, f"用户 {body.username} 已经是项目成员")
+
+    member = ProjectMember(project_id=project.id, user_id=target_user.id, role="member")
+    session.add(member)
+    await session.commit()
+    await session.refresh(member)
+
+    return ProjectMemberRead(
+        user_id=target_user.id,
+        username=target_user.username,
+        role=member.role,
+        joined_at=member.joined_at,
+    )
+
+
+@router.delete(
+    "/projects/{project_id}/members/{user_id}",
+    status_code=204,
+)
+async def remove_member(
+    project: Annotated[Project, Depends(require_owner)],
+    user_id: Annotated[int, Path(description="要移除的用户 ID")],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """移除项目成员。仅 owner 可调用。
+
+    不能移除 owner 自己（要转让 owner 走 V2 的转让接口）。
+    """
+    if user_id == project.owner_id:
+        raise AppError(ErrorCode.BAD_REQUEST, "不能移除 owner")
+
+    member = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        raise AppError(ErrorCode.NOT_FOUND, "该用户不是项目成员")
+
+    await session.delete(member)
+    await session.commit()

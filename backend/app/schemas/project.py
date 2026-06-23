@@ -1,0 +1,67 @@
+"""项目相关 schemas：创建/读取/修改/成员。"""
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class ProjectCreate(BaseModel):
+    """POST /api/v1/projects 请求体。"""
+
+    code: str = Field(
+        ...,
+        min_length=3,
+        max_length=50,
+        pattern=r"^[a-zA-Z0-9_-]+$",
+        description="项目唯一编码（URL 路由用），仅允许字母数字下划线连字符",
+    )
+    name: str = Field(..., min_length=1, max_length=100, description="项目显示名称")
+    description: str | None = Field(default=None, max_length=2000, description="可选描述")
+    base_path: str = Field(default="/", pattern=r"^/.*$", description="项目统一路径前缀")
+    global_headers: dict[str, str] | None = None
+    is_public: bool = Field(default=False, description="是否公开给所有登录用户")
+
+
+class ProjectRead(BaseModel):
+    """项目详情响应。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    description: str | None
+    base_path: str
+    global_headers: dict[str, Any] | None
+    owner_id: int
+    is_public: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectUpdate(BaseModel):
+    """PUT /api/v1/projects/{id} 请求体。所有字段可选，只改传了的。"""
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=2000)
+    base_path: str | None = Field(default=None, pattern=r"^/.*$")
+    global_headers: dict[str, str] | None = None
+    is_public: bool | None = None
+
+
+class MemberAdd(BaseModel):
+    """添加成员请求体。"""
+
+    username: str = Field(..., min_length=1, max_length=50, description="要添加成员的用户名")
+
+
+class ProjectMemberRead(BaseModel):
+    """成员列表响应。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    user_id: int
+    username: str
+    role: str
+    joined_at: datetime

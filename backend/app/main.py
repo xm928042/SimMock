@@ -10,13 +10,13 @@
 from fastapi import FastAPI
 
 from app.errors import register_handlers
-from app.routers import auth, health, users
+from app.routers import auth, health, members, projects, users
 
 
 def create_app() -> FastAPI:
     """构造并返回 FastAPI 应用实例。
 
-    工厂模式便于在测试或脚本里按需创建多个独立 app（虽然 V1 还用不到）。
+    工厂模式便于在测试或脚本里按需创建多个独立 app。
     所有路由通过 include_router 挂载到 /api/v1 前缀下。
     """
     app = FastAPI(title="MockPlant", version="0.1.0")
@@ -28,6 +28,8 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(users.router, prefix="/api/v1")
+    app.include_router(projects.router, prefix="/api/v1")
+    app.include_router(members.router, prefix="/api/v1")
 
     return app
 

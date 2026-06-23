@@ -1,0 +1,186 @@
+"""项目 CRUD 接口测试。
+
+设计文档约束：
+- project.code: 3-50 字符，^[a-zA-Z0-9_-]+$
+- name: 1-100 字符
+"""
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from app.main import app
+from app.models.user import User
+from app.security import hash_password, create_access_token
+
+
+def _bearer(username: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+async def _seed_user(session, username: str):
+    session.add(User(username=username, password_hash=hash_password("p")))
+    await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_create_project_success(session):
+    await _seed_user(session, "alice")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "demo-1", "name": "Demo Project"},
+        )
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["code"] == "demo-1"
+        assert body["name"] == "Demo Project"
+        assert body["is_public"] is False
+        assert body["base_path"] == "/"
+        assert "id" in body
+
+
+@pytest.mark.asyncio
+async def test_create_project_duplicate_code(session):
+    await _seed_user(session, "alice")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "dup-x", "name": "First"},
+        )
+        r = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "dup-x", "name": "Second"},
+        )
+        assert r.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_create_project_invalid_code(session):
+    await _seed_user(session, "alice")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "with space", "name": "x"},
+        )
+        assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_list_projects_view_mine(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        await c.post("/api/v1/projects", headers=_bearer("alice"),
+                     json={"code": "prj-1", "name": "A"})
+        await c.post("/api/v1/projects", headers=_bearer("alice"),
+                     json={"code": "prj-2", "name": "B"})
+        await c.post("/api/v1/projects", headers=_bearer("bob"),
+                     json={"code": "prj-3", "name": "C"})
+
+        r = await c.get("/api/v1/projects?view=mine", headers=_bearer("alice"))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total"] == 2, f"Expected 2, got {body}"
+        codes = {p["code"] for p in body["items"]}
+        assert codes == {"prj-1", "prj-2"}
+
+
+@pytest.mark.asyncio
+async def test_list_projects_view_public(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        await c.post("/api/v1/projects", headers=_bearer("alice"),
+                     json={"code": "priv-x", "name": "Private"})
+        await c.post("/api/v1/projects", headers=_bearer("bob"),
+                     json={"code": "pub-x", "name": "Public", "is_public": True})
+
+        r = await c.get("/api/v1/projects?view=public", headers=_bearer("alice"))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["code"] == "pub-x"
+
+
+@pytest.mark.asyncio
+async def test_get_project_detail_member_access(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/v1/projects", headers=_bearer("alice"),
+                         json={"code": "proj-a", "name": "A"})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+
+        # bob 不是成员 -> 403
+        r = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("bob"))
+        assert r.status_code == 403
+
+        # alice 加 bob 为成员
+        r = await c.post(f"/api/v1/projects/{pid}/members",
+                         headers=_bearer("alice"),
+                         json={"username": "bob"})
+        assert r.status_code == 201
+
+        # bob 现在能看
+        r = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("bob"))
+        assert r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_update_project_only_owner(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/v1/projects", headers=_bearer("alice"),
+                         json={"code": "edit-1", "name": "A"})
+        pid = r.json()["id"]
+
+        r = await c.put(f"/api/v1/projects/{pid}",
+                        headers=_bearer("alice"),
+                        json={"name": "Renamed"})
+        assert r.status_code == 200
+        assert r.json()["name"] == "Renamed"
+
+        r = await c.put(f"/api/v1/projects/{pid}",
+                        headers=_bearer("bob"),
+                        json={"name": "Hacked"})
+        assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_delete_project_only_owner(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/v1/projects", headers=_bearer("alice"),
+                         json={"code": "del-1", "name": "A"})
+        pid = r.json()["id"]
+
+        r = await c.delete(f"/api/v1/projects/{pid}", headers=_bearer("bob"))
+        assert r.status_code == 403
+
+        r = await c.delete(f"/api/v1/projects/{pid}", headers=_bearer("alice"))
+        assert r.status_code == 204
+
+        r = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("alice"))
+        assert r.status_code == 404
