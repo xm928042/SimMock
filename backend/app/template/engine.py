@@ -32,12 +32,10 @@ class RenderTimeout(TemplateRenderError):
         super().__init__("render_timeout", message)
 
 
-# 占位符匹配：
-# - 先匹配转义 $${ → 留给后续替换成字面量
-# - 再匹配 ${ ... }，非贪婪到下一个 }
-#
-# 注意：我们不支持表达式里出现裸 } 字符（业务场景里也基本不需要）。
-_PLACEHOLDER_RE = re.compile(r"\$\$\{|\$\{([^}]*)\}")
+# 占位符扫描：手写状态机，支持表达式里出现配对 { }（字典字面量、嵌套调用等）。
+# - $${ → 字面量 ${
+# - ${ ... } → 表达式；内部花括号必须配对，并允许跨越 } 字符
+# - 不进入字符串里（'...' / "..."）扫描花括号，避免字符串里的 } 误终止表达式
 
 
 def _to_string(value: Any) -> str:
@@ -57,6 +55,65 @@ def _to_string(value: Any) -> str:
     return str(value)
 
 
+def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
+    """扫描字符串里的占位符。
+
+    返回三元组列表：(start, end, expr_or_None)
+    - expr_or_None is None 表示 "$${" 转义，结果应输出字面量 "${"
+    - 其它情况 expr 为表达式字符串，end 指向 "}" 后第一个字符位置
+
+    解析规则（关键点）：
+    - 表达式内允许嵌套 { } 配对（如 dict 字面量、调用参数）
+    - 表达式内的引号字符串里不触发 { } 计数（避免 "}" 提前结束）
+    """
+    results: list[tuple[int, int, str | None]] = []
+    i = 0
+    n = len(template)
+    while i < n:
+        # 转义 $${
+        if template.startswith("$${", i):
+            results.append((i, i + 3, None))
+            i += 3
+            continue
+        # ${ ... }
+        if template.startswith("${", i):
+            start = i
+            j = i + 2
+            depth = 1
+            in_str: str | None = None
+            escape_next = False
+            while j < n and depth > 0:
+                ch = template[j]
+                if in_str:
+                    if escape_next:
+                        escape_next = False
+                    elif ch == "\\":
+                        escape_next = True
+                    elif ch == in_str:
+                        in_str = None
+                else:
+                    if ch == "'" or ch == '"':
+                        in_str = ch
+                    elif ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                j += 1
+            if depth != 0:
+                # 没找到匹配的 }，按字面量处理（避免 silently 截断）
+                # 直接把这段 $... 当字面量；从 $ 后一个字符继续扫描
+                i += 1
+                continue
+            expr = template[start + 2 : j]
+            results.append((start, j + 1, expr))
+            i = j + 1
+            continue
+        i += 1
+    return results
+
+
 def render_text(template: str, ctx: dict[str, Any]) -> str:
     """文本模式渲染：返回字符串。
 
@@ -66,17 +123,18 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
     if template is None:
         return ""
 
-    # 用 finditer 顺序扫描，保证错误顺序与位置可定位
+    placeholders = _scan_placeholders(template)
+    if not placeholders:
+        return template
+
     out: list[str] = []
     pos = 0
-    for m in _PLACEHOLDER_RE.finditer(template):
-        # 先把占位符前面的字面量拷出来
-        out.append(template[pos : m.start()])
-        if m.group(0) == "$${":
-            # 转义：输出字面 ${
+    for start, end, expr in placeholders:
+        out.append(template[pos:start])
+        if expr is None:
             out.append("${")
         else:
-            expr = m.group(1).strip()
+            expr_str = expr.strip()
             value = eval_expression(expr, ctx)
             try:
                 out.append(_to_string(value))
@@ -92,7 +150,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
                     f"变量未定义：{e.message}",
                     original=e,
                 ) from e
-        pos = m.end()
+        pos = end
     out.append(template[pos:])
     return "".join(out)
 
@@ -104,13 +162,13 @@ def has_only_single_placeholder(template: str) -> tuple[bool, str | None]:
     """
     if template is None:
         return False, None
-    matches = list(_PLACEHOLDER_RE.finditer(template))
-    if len(matches) != 1:
+    placeholders = _scan_placeholders(template)
+    # 只能有一个占位符，且不能是 $${ 转义
+    if len(placeholders) != 1:
         return False, None
-    m = matches[0]
-    if m.group(0) == "$${":
+    start, end, expr = placeholders[0]
+    if expr is None:
         return False, None
-    # 占位符必须覆盖整个字符串
-    if m.start() != 0 or m.end() != len(template):
+    if start != 0 or end != len(template):
         return False, None
-    return True, m.group(1).strip()
+    return True, expr.strip()

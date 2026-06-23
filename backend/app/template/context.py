@@ -1,0 +1,106 @@
+"""模板上下文构造。
+
+从 mock 请求 (method/path/headers/query/body) + 路径参数 path_params 出发，
+生成一个完整的 Jinja2 求值上下文：
+
+{
+  "request": {...},
+  "path": {...},
+  "random_int": <fn>, ...
+}
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.parse import parse_qs
+
+from app.template.functions import build_function_namespace
+
+
+class _CaseInsensitiveHeaders(dict):
+    """模拟"大小写不敏感访问"的 headers dict。
+
+    存的时候 key 全转小写；用户通过 .get(...) / [k] 访问时也会自动小写化。
+    这样 ${request.headers['X-User-Id']} 与 ${request.headers['x-user-id']}
+    都能命中。
+    """
+
+    def __init__(self, data: dict[str, Any] | None = None):
+        super().__init__()
+        if data:
+            for k, v in data.items():
+                self[str(k).lower()] = v
+
+    def __getitem__(self, key: str) -> Any:
+        return super().__getitem__(str(key).lower())
+
+    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
+        return super().get(str(key).lower(), default)
+
+
+class _RequestNs:
+    """请求命名空间对象，提供属性式访问。"""
+
+    def __init__(
+        self,
+        method: str,
+        path: str,
+        headers: dict[str, Any],
+        query: dict[str, Any],
+        body: str | None,
+        client_ip: str | None,
+    ):
+        self.method = method
+        self.path = path
+        self.client_ip = client_ip
+        self.headers = _CaseInsensitiveHeaders(headers)
+        self.query = dict(query)
+        self.body = body or ""
+        # request.json：失败时为 None，不抛异常
+        self.json = None
+        if body:
+            try:
+                self.json = json.loads(body)
+            except Exception:
+                self.json = None
+        # request.form：表单解析（application/x-www-form-urlencoded）
+        # body 是 str；解析失败则 {}
+        self.form: dict[str, str] = {}
+        if body and isinstance(body, str):
+            try:
+                # parse_qs 返回 {key: [values]}，简化为 {key: value} 取第一个
+                parsed = parse_qs(body, keep_blank_values=True)
+                self.form = {k: v[0] for k, v in parsed.items()}
+            except Exception:
+                self.form = {}
+
+
+def build_default_context(
+    *,
+    method: str = "GET",
+    path: str = "/",
+    headers: dict[str, Any] | None = None,
+    query: dict[str, Any] | None = None,
+    body: str | None = None,
+    path_params: dict[str, Any] | None = None,
+    client_ip: str | None = None,
+) -> dict[str, Any]:
+    """构造一个标准模板上下文。
+
+    业务侧调用：
+        ctx = build_default_context(method='GET', path='/x', ...)
+        render_text(template, ctx)
+    """
+    ns = build_function_namespace()
+    ns["request"] = _RequestNs(
+        method=method,
+        path=path,
+        headers=headers or {},
+        query=query or {},
+        body=body,
+        client_ip=client_ip,
+    )
+    ns["path"] = dict(path_params or {})
+    return ns

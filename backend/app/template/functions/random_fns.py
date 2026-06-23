@@ -1,0 +1,79 @@
+"""随机数 / 抽样相关函数。"""
+
+from __future__ import annotations
+
+import random
+import string
+from typing import Any, Sequence
+
+
+def random_int(min_value: int, max_value: int) -> int:
+    """[min, max] 闭区间随机整数。"""
+    if min_value > max_value:
+        raise ValueError("random_int 的 min 不能大于 max")
+    return random.randint(min_value, max_value)
+
+
+def random_float(min_value: float, max_value: float, precision: int = 2) -> float:
+    """[min, max] 随机浮点数，按 precision 四舍五入。"""
+    if min_value > max_value:
+        raise ValueError("random_float 的 min 不能大于 max")
+    if precision < 0:
+        raise ValueError("precision 必须 >= 0")
+    return round(random.uniform(min_value, max_value), precision)
+
+
+_ALPHABET = string.ascii_letters + string.digits
+
+
+def random_str(length: int, charset: str = _ALPHABET) -> str:
+    """生成指定长度的随机字符串。"""
+    if length < 0:
+        raise ValueError("length 必须 >= 0")
+    if not charset:
+        raise ValueError("charset 不能为空")
+    return "".join(random.choice(charset) for _ in range(length))
+
+
+def random_choice(items: Sequence[Any]) -> Any:
+    """从序列里随机取一个元素。"""
+    if not items:
+        raise ValueError("random_choice 的序列不能为空")
+    return random.choice(items)
+
+
+def random_sample(items: Sequence[Any], n: int) -> list[Any]:
+    """无重复随机抽取 n 个元素，n 不能超过总数。"""
+    if n < 0:
+        raise ValueError("n 必须 >= 0")
+    if n > len(items):
+        raise ValueError("n 超过了序列长度")
+    return random.sample(list(items), n)
+
+
+def random_bool(true_prob: float = 0.5) -> bool:
+    """按概率返回 True/False。"""
+    if not 0.0 <= true_prob <= 1.0:
+        raise ValueError("true_prob 必须在 [0,1]")
+    return random.random() < true_prob
+
+
+def random_weighted(items: Sequence[Any], weights: Sequence[float]) -> Any:
+    """带权重抽样：items 与 weights 长度必须一致。"""
+    if not items or not weights:
+        raise ValueError("items / weights 不能为空")
+    if len(items) != len(weights):
+        raise ValueError("items 与 weights 长度必须一致")
+    return random.choices(list(items), weights=list(weights), k=1)[0]
+
+
+def export() -> dict[str, object]:
+    return {
+        "random_int": random_int,
+        "random_float": random_float,
+        "random_str": random_str,
+        "random_choice": random_choice,
+        "random_sample": random_sample,
+        "random_bool": random_bool,
+        "random_weighted": random_weighted,
+    }
