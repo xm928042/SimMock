@@ -1,3 +1,7 @@
+"""路由模块聚合。
+
+新加路由模块后在这里 import 一下，并在 main.py 里 include_router。
+"""
 from app.routers import health
 
 __all__ = ["health"]

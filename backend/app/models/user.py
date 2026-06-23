@@ -1,14 +1,38 @@
+"""User ORM 模型 - 对应 users 表。
+
+MockPlant V1 用户体系：
+- 注册不开放，第一个用户由系统初始化创建（CLI 命令 init-admin）
+- 后续用户由已登录用户通过 POST /api/v1/users 添加
+- 登录认证用 username + password，签发 JWT
+"""
+
 from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, DateTime
+from sqlalchemy import Column, DateTime, Integer, String
+
 from app.db import Base
 
 
 class User(Base):
+    """用户表。
+
+    字段说明：
+        id            自增主键
+        username      用户名，全局唯一，登录账号
+        password_hash bcrypt 哈希后的密码（永不存明文）
+        created_at    创建时间
+        updated_at    最后更新时间（修改密码等会触发）
+    """
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True)
+
+    # 用户名最多 50 字符；unique + index 加速登录场景的 WHERE username = ?
     username = Column(String(50), nullable=False, unique=True, index=True)
+
+    # 存 bcrypt hash 字符串。bcrypt 输出固定 60 字节，留 255 余量给未来算法升级
     password_hash = Column(String(255), nullable=False)
+
+    # 用 lambda 确保 default 在每次插入时取当前时间，而不是模块加载时
     created_at = Column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

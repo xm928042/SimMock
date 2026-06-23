@@ -1,3 +1,8 @@
+"""ORM 模型聚合导出。
+
+集中暴露给 Alembic env.py 用于 metadata 自动发现，
+也方便业务代码 from app.models import User 一处导入。
+"""
 from app.models.user import User
 from app.models.project import Project, ProjectMember
 
