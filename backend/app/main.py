@@ -14,6 +14,7 @@ from app.routers import (
     apis,
     auth,
     directories,
+    examples,
     health,
     members,
     projects,
@@ -40,6 +41,7 @@ def create_app() -> FastAPI:
     app.include_router(members.router, prefix="/api/v1")
     app.include_router(directories.router, prefix="/api/v1")
     app.include_router(apis.router, prefix="/api/v1")
+    app.include_router(examples.router, prefix="/api/v1")
 
     return app
 

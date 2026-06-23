@@ -29,6 +29,8 @@ from app.deps import (
 )
 from app.errors import AppError, ErrorCode
 from app.models.directory import Directory
+from app.models.api import Api
+from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.directory import DirectoryCreate, DirectoryRead, DirectoryUpdate
@@ -234,5 +236,18 @@ async def delete_directory(
     await assert_member(session, project, current_user)
 
     ids = await _collect_descendant_ids(session, directory.id)
+    # 先删 Example（依赖 API），再删 API（依赖 directory），最后删目录
+    # 注：ON DELETE CASCADE 外键在 SQLite 测试环境不一定开启，统一在业务层删
+    api_ids = (
+        await session.execute(
+            select(Api.id).where(Api.directory_id.in_(ids))
+        )
+    ).all()
+    api_ids = [r[0] for r in api_ids]
+    if api_ids:
+        await session.execute(
+            delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
+        )
+        await session.execute(delete(Api).where(Api.id.in_(api_ids)))
     await session.execute(delete(Directory).where(Directory.id.in_(ids)))
     await session.commit()
