@@ -1,0 +1,60 @@
+/**
+ * Pinia Auth Store - 管理登录状态与用户信息
+ *
+ * 设计要点：
+ *   - token 持久化到 localStorage，刷新页面无需重新登录
+ *   - 登出时清理 token 并跳转到登录页
+ *   - user 信息由 GET /api/v1/users/me 填充
+ */
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+
+import api from '@/api/client'
+
+const STORAGE_KEY = 'mockplant:token'
+
+export const useAuthStore = defineStore('auth', () => {
+  // 尝试从 localStorage 读取 token，没有则为空
+  const token = ref<string | null>(localStorage.getItem(STORAGE_KEY))
+  // 当前用户信息，初始为空（登录后调用 fetchUser 获取）
+  const user = ref<any>(null)
+
+  /** 设置 token 同时写入 localStorage */
+  function setToken(newToken: string) {
+    token.value = newToken
+    localStorage.setItem(STORAGE_KEY, newToken)
+  }
+
+  /** 登出：清理本地 token + user，回到登录页 */
+  function logout() {
+    token.value = null
+    user.value = null
+    localStorage.removeItem(STORAGE_KEY)
+    // 注意：这里用 `window.location` 替换而不是 router.push，
+    // 因为 router 实例可能还没初始化好（在 beforeEach 中调用时）
+    window.location.href = '/login'
+  }
+
+  /** 拉取当前用户信息，填充 user 字段 */
+  async function fetchUser() {
+    if (!token.value) {
+      user.value = null
+      return
+    }
+    try {
+      const res = await api.get('/api/v1/users/me')
+      user.value = res.data
+    } catch {
+      // 获取失败意味着 token 已失效，直接登出
+      logout()
+    }
+  }
+
+  return {
+    token,
+    user,
+    setToken,
+    logout,
+    fetchUser,
+  }
+})
