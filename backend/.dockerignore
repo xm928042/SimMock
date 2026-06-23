@@ -1,0 +1,31 @@
+# Docker 构建上下文忽略清单
+# 目的：缩小 build context，避免把本地 venv、缓存、IDE 配置传给 Docker daemon
+
+# Python 字节码 / 缓存
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 本地虚拟环境
+.venv/
+venv/
+
+# 本地配置/数据
+.env
+*.sqlite3
+*.db
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+
+# egg-info
+*.egg-info/
+
+# 构建产物
+dist/
+build/
