@@ -9,6 +9,12 @@
 """
 
 from app.template.engine import render_text, RenderTimeout
+from app.template.json_ast import render_json
 from app.template.errors import TemplateRenderError
 
-__all__ = ["render_text", "RenderTimeout", "TemplateRenderError"]
+__all__ = [
+    "render_text",
+    "render_json",
+    "RenderTimeout",
+    "TemplateRenderError",
+]

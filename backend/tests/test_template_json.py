@@ -1,0 +1,195 @@
+"""JSON 模板 AST 测试。
+
+覆盖：
+- 单 ${expr} 保留原始类型（数字/对象）
+- 混合字符串走文本拼接
+- ${repeat(N)} 固定次数 / 表达式次数 / 数组遍历 + as
+- 循环上下文变量 index/index1/total/first/last
+- $if 单字段 / $if + $then/$else
+- $switch 多分支
+- $set 局部变量 + 嵌套
+- $raw 原样
+- 设计文档 §4.9 完整示例的关键能力
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.template import render_json, TemplateRenderError
+from app.template.context import build_default_context
+from app.template.functions.id_fns import _reset_counters
+
+
+@pytest.fixture(autouse=True)
+def _clean_counter():
+    _reset_counters()
+    yield
+    _reset_counters()
+
+
+def _ctx(**kwargs):
+    return build_default_context(**kwargs)
+
+
+def test_single_placeholder_preserves_type():
+    """字符串值整段是 ${expr} 时，应保留原始类型（数字而非 "5"）。"""
+    template = '{"n": "${1 + 2}"}'
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"n": 3}
+    assert isinstance(out["n"], int)
+
+
+def test_mixed_placeholder_becomes_string():
+    template = '{"label": "user-${1+2}"}'
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"label": "user-3"}
+
+
+def test_repeat_fixed_count():
+    template = '{"items": ["${repeat(3)}", {"i": "${index}"}]}'
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"items": [{"i": 0}, {"i": 1}, {"i": 2}]}
+
+
+def test_repeat_with_expression_count():
+    """repeat(2 + 1) 等于 3。"""
+    template = '{"x": ["${repeat(2 + 1)}", "hi"]}'
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"x": ["hi", "hi", "hi"]}
+
+
+def test_repeat_over_array_with_as():
+    template = (
+        '{"out": ["${repeat(items, as=\'it\')}",'
+        ' {"name": "${it.name}", "idx": "${index}"}]}'
+    )
+    ctx = _ctx()
+    ctx["items"] = [{"name": "a"}, {"name": "b"}]
+    out = json.loads(render_json(template, ctx))
+    assert out == {"out": [{"name": "a", "idx": 0}, {"name": "b", "idx": 1}]}
+
+
+def test_loop_variables():
+    template = (
+        '{"rows": ["${repeat(2)}",'
+        ' {"idx": "${index}", "idx1": "${index1}", "total": "${total}",'
+        '  "first": "${first}", "last": "${last}"}]}'
+    )
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {
+        "rows": [
+            {"idx": 0, "idx1": 1, "total": 2, "first": True, "last": False},
+            {"idx": 1, "idx1": 2, "total": 2, "first": False, "last": True},
+        ]
+    }
+
+
+def test_if_true_keeps_object():
+    template = '{"a": {"$if": "1 == 1", "value": "ok"}}'
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"a": {"value": "ok"}}
+
+
+def test_if_false_removes_object():
+    template = '{"a": {"$if": "1 == 2", "value": "no"}, "b": 2}'
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"b": 2}
+
+
+def test_if_then_else():
+    template = (
+        '{"label": {"$if": "x > 0", "$then": "positive", "$else": "non-positive"}}'
+    )
+    ctx = _ctx()
+    ctx["x"] = 5
+    assert json.loads(render_json(template, ctx)) == {"label": "positive"}
+    ctx["x"] = -1
+    assert json.loads(render_json(template, ctx)) == {"label": "non-positive"}
+
+
+def test_switch():
+    template = (
+        '{"out": {"$switch": ['
+        ' {"$if": "level == 1", "$then": "v1"},'
+        ' {"$if": "level == 2", "$then": "v2"},'
+        ' {"$else": "other"}]}}'
+    )
+    for v, expected in [(1, "v1"), (2, "v2"), (3, "other")]:
+        ctx = _ctx()
+        ctx["level"] = v
+        assert json.loads(render_json(template, ctx)) == {"out": expected}
+
+
+def test_set_local_variable():
+    template = (
+        '{"$set": {"uid": "${request.headers[\'X-User-Id\']}"},'
+        ' "outer": {"id": "${uid}"}}'
+    )
+    ctx = _ctx(headers={"X-User-Id": "1001"})
+    assert json.loads(render_json(template, ctx)) == {
+        "outer": {"id": "1001"}
+    }
+
+
+def test_set_in_loop():
+    """$set 变量在循环里可见，循环内变量不会污染外层。"""
+    template = (
+        '{"$set": {"prefix": "ITEM"},'
+        ' "rows": ["${repeat(2)}", {"name": "${prefix}-${index}"}]}'
+    )
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"rows": [{"name": "ITEM-0"}, {"name": "ITEM-1"}]}
+
+
+def test_raw_passes_through():
+    """$raw 内部模板字符不被求值。"""
+    template = '{"a": {"$raw": {"x": "${not_evaluated}"}}}'
+    out = json.loads(render_json(template, _ctx()))
+    assert out == {"a": {"x": "${not_evaluated}"}}
+
+
+def test_render_failure_includes_path():
+    template = '{"a": {"b": "${no_var}"}}'
+    with pytest.raises(TemplateRenderError) as ei:
+        render_json(template, _ctx())
+    assert ei.value.code == "undefined_variable"
+    # 路径应该指向出错的位置
+    assert ei.value.path is not None
+    assert "b" in ei.value.path
+
+
+def test_invalid_json_template():
+    with pytest.raises(TemplateRenderError) as ei:
+        render_json("{not json", _ctx())
+    assert ei.value.code == "json_parse_error"
+
+
+def test_spec_example_nested():
+    """设计文档 §4.9 完整示例的关键能力：嵌套循环 + header + repeat 表达式 + 条件字段。"""
+    template = (
+        '{'
+        '  "$set": {"uid": "${request.headers[\'X-User-Id\']}"},'
+        '  "user": {"id": "${uid}", "level": "vip"},'
+        '  "orders": ['
+        '    "${repeat(2)}",'
+        '    {'
+        '      "order_id": "${index1}",'
+        '      "user_id": "${uid}",'
+        '      "items": ['
+        '        "${repeat(2)}",'
+        '        {"sku": "S-${index}"}'
+        '      ]'
+        '    }'
+        '  ]'
+        '}'
+    )
+    ctx = _ctx(headers={"X-User-Id": "1001"})
+    out = json.loads(render_json(template, ctx))
+    assert out["user"]["id"] == "1001"
+    assert len(out["orders"]) == 2
+    assert out["orders"][0]["order_id"] == 1
+    assert len(out["orders"][0]["items"]) == 2
+    assert out["orders"][0]["items"][0]["sku"] == "S-0"

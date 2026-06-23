@@ -1,0 +1,282 @@
+"""JSON 模板 AST 遍历器。
+
+对 example.response_body 先按 JSON 解析，再递归处理特殊键：
+
+- $set    第一个键：声明局部变量
+- $if     条件分支：true 时整对象保留，false 时整对象被移除
+- $then / $else / $switch  与 $if 配合实现 if-else / 多分支
+- $raw    原样输出（绕过模板）
+- 数组首元素 "${repeat(N)}" 或 "${repeat(arr, as='x')}"：循环展开
+
+字符串内的 ${...} 表达式：
+- 整段一个表达式 → 保留原始类型
+- 混合字符 → 强制转字符串拼接（render_text 行为）
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from typing import Any
+
+from app.template.engine import (
+    has_only_single_placeholder,
+    render_text,
+)
+from app.template.errors import TemplateRenderError
+from app.template.sandbox import eval_expression
+
+
+# 匹配整段 "${repeat(...)}"
+_REPEAT_RE = re.compile(r"^\s*\$\{\s*repeat\((.+)\)\s*\}\s*$")
+
+# 哨兵：当 $if=false 且无 $else 时，外层应该把该节点整体移除
+_REMOVE = object()
+
+_RESERVED_KEYS = {"$set", "$if", "$then", "$else", "$switch", "$raw"}
+
+
+def _render_string(s: str, ctx: dict[str, Any]) -> Any:
+    """字符串节点求值。
+
+    - 整段为单 ${expr} → 返回表达式结果（原始类型）
+    - 否则走 render_text 拼接字符串
+    """
+    is_single, expr = has_only_single_placeholder(s)
+    if is_single and expr is not None:
+        return eval_expression(expr, ctx)
+    return render_text(s, ctx)
+
+
+def _parse_repeat_directive(s: str) -> str | None:
+    """若字符串是 ``${repeat(...)}``，返回括号内表达式；否则 None。"""
+    m = _REPEAT_RE.match(s)
+    if m is None:
+        return None
+    return m.group(1).strip()
+
+
+def _eval_repeat_args(
+    args_expr: str, ctx: dict[str, Any]
+) -> tuple[int | None, list[Any] | None, str | None]:
+    """解析 repeat(...) 参数。
+
+    支持：
+      repeat(5)
+      repeat(random_int(2, 5))
+      repeat(items)
+      repeat(items, as='x')
+
+    返回 (count, items, as_name)：
+      - 固定次数 / 表达式次数 → (n, None, None)
+      - 遍历数组 → (None, list, as_name)
+    """
+    as_name: str | None = None
+    expr = args_expr
+
+    m = re.search(r",\s*as\s*=\s*['\"]([a-zA-Z_][a-zA-Z0-9_]*)['\"]\s*$", expr)
+    if m:
+        as_name = m.group(1)
+        expr = expr[: m.start()].rstrip()
+
+    value = eval_expression(expr, ctx)
+    if isinstance(value, bool):
+        raise TemplateRenderError(
+            "repeat_invalid_args", "repeat() 参数不能是布尔值"
+        )
+    if isinstance(value, int):
+        if value < 0:
+            raise TemplateRenderError(
+                "repeat_invalid_args", "repeat 次数不能为负数"
+            )
+        return value, None, None
+    if isinstance(value, (list, tuple)):
+        return None, list(value), as_name
+    raise TemplateRenderError(
+        "repeat_invalid_args",
+        f"repeat 参数必须是整数或数组，收到 {type(value).__name__}",
+    )
+
+
+def _make_loop_ctx(
+    base: dict[str, Any],
+    *,
+    index: int,
+    total: int,
+    item: Any = None,
+    as_name: str | None = None,
+) -> dict[str, Any]:
+    sub = dict(base)
+    sub["index"] = index
+    sub["index1"] = index + 1
+    sub["total"] = total
+    sub["first"] = index == 0
+    sub["last"] = index == total - 1
+    if as_name is not None:
+        sub[as_name] = item
+    return sub
+
+
+def _eval_node(node: Any, ctx: dict[str, Any], path: str = "$") -> Any:
+    """递归求值 JSON 节点。"""
+    if isinstance(node, dict):
+        return _eval_object(node, ctx, path)
+    if isinstance(node, list):
+        return _eval_array(node, ctx, path)
+    if isinstance(node, str):
+        try:
+            return _render_string(node, ctx)
+        except TemplateRenderError as e:
+            e.path = e.path or path
+            raise
+    return node
+
+
+def _eval_object(obj: dict[str, Any], ctx: dict[str, Any], path: str) -> Any:
+    keys = list(obj.keys())
+
+    # $raw 优先级最高：原样返回
+    if "$raw" in obj:
+        return copy.deepcopy(obj["$raw"])
+
+    # $set 必须在第一个键
+    sub_ctx = ctx
+    if keys and keys[0] == "$set":
+        set_def = obj["$set"]
+        if not isinstance(set_def, dict):
+            raise TemplateRenderError(
+                "set_invalid",
+                "$set 的值必须是对象（变量名→表达式映射）",
+                path=f"{path}.$set",
+            )
+        sub_ctx = dict(ctx)
+        for var, expr_node in set_def.items():
+            sub_ctx[var] = _eval_node(
+                expr_node, sub_ctx, f"{path}.$set.{var}"
+            )
+        keys = keys[1:]
+
+    # $switch
+    if "$switch" in obj:
+        branches = obj["$switch"]
+        if not isinstance(branches, list):
+            raise TemplateRenderError(
+                "switch_invalid", "$switch 必须是数组", path=f"{path}.$switch"
+            )
+        for i, br in enumerate(branches):
+            if not isinstance(br, dict):
+                continue
+            if "$if" in br:
+                cond = eval_expression(br["$if"], sub_ctx)
+                if cond:
+                    body = br.get("$then", {})
+                    return _eval_node(
+                        body, sub_ctx, f"{path}.$switch[{i}].$then"
+                    )
+            elif "$else" in br:
+                return _eval_node(
+                    br["$else"], sub_ctx, f"{path}.$switch[{i}].$else"
+                )
+        return _REMOVE
+
+    # $if + 可选 $then/$else
+    if "$if" in obj:
+        cond = eval_expression(obj["$if"], sub_ctx)
+        if cond:
+            if "$then" in obj:
+                return _eval_node(obj["$then"], sub_ctx, f"{path}.$then")
+            keys = [k for k in keys if k != "$if"]
+        else:
+            if "$else" in obj:
+                return _eval_node(obj["$else"], sub_ctx, f"{path}.$else")
+            return _REMOVE
+
+    # 普通字段：递归
+    result: dict[str, Any] = {}
+    for k in keys:
+        if k in _RESERVED_KEYS:
+            continue
+        value = _eval_node(obj[k], sub_ctx, f"{path}.{k}")
+        if value is _REMOVE:
+            continue
+        result[k] = value
+    return result
+
+
+def _eval_array(arr: list[Any], ctx: dict[str, Any], path: str) -> list[Any]:
+    if arr and isinstance(arr[0], str):
+        repeat_args = _parse_repeat_directive(arr[0])
+        if repeat_args is not None:
+            return _expand_repeat(arr, repeat_args, ctx, path)
+
+    out: list[Any] = []
+    for i, item in enumerate(arr):
+        value = _eval_node(item, ctx, f"{path}[{i}]")
+        if value is _REMOVE:
+            continue
+        out.append(value)
+    return out
+
+
+def _expand_repeat(
+    arr: list[Any], args_expr: str, ctx: dict[str, Any], path: str
+) -> list[Any]:
+    if len(arr) < 2:
+        raise TemplateRenderError(
+            "repeat_missing_template",
+            "${repeat(...)} 后面必须跟至少一个模板元素",
+            path=path,
+        )
+    count, items, as_name = _eval_repeat_args(args_expr, ctx)
+    template_elements = arr[1:]
+    result: list[Any] = []
+
+    if count is not None:
+        total = count
+        for idx in range(total):
+            sub_ctx = _make_loop_ctx(ctx, index=idx, total=total)
+            for tpl_i, tpl in enumerate(template_elements):
+                value = _eval_node(
+                    copy.deepcopy(tpl),
+                    sub_ctx,
+                    f"{path}[#{idx}.{tpl_i}]",
+                )
+                if value is not _REMOVE:
+                    result.append(value)
+    else:
+        assert items is not None
+        total = len(items)
+        for idx, item in enumerate(items):
+            sub_ctx = _make_loop_ctx(
+                ctx, index=idx, total=total, item=item, as_name=as_name
+            )
+            for tpl_i, tpl in enumerate(template_elements):
+                value = _eval_node(
+                    copy.deepcopy(tpl),
+                    sub_ctx,
+                    f"{path}[#{idx}.{tpl_i}]",
+                )
+                if value is not _REMOVE:
+                    result.append(value)
+    return result
+
+
+def render_json(template_str: str, ctx: dict[str, Any]) -> str:
+    """JSON 模式渲染：输入 JSON 字符串，输出 JSON 字符串。"""
+    if not template_str:
+        return ""
+    try:
+        tree = json.loads(template_str)
+    except json.JSONDecodeError as e:
+        raise TemplateRenderError(
+            "json_parse_error",
+            f"模板不是合法 JSON: {e.msg} (line {e.lineno}, col {e.colno})",
+            original=e,
+        ) from e
+
+    result = _eval_node(tree, ctx)
+    if result is _REMOVE:
+        # 顶层条件不满足，按 JSON null 输出
+        return "null"
+    return json.dumps(result, ensure_ascii=False)
