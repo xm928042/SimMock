@@ -7,7 +7,11 @@ example 后返回；同时记录请求日志。
 - 本路由必须在 /api/v1 之后注册，避免覆盖管理后台接口
 - /api/v1, /docs, /openapi.json 等保留路径在路由阶段已被先匹配，不会触达此处
 - 但为了双保险，进入处理前检测 project_code 是不是保留字（api/docs/...）
-- V1 模板不做渲染：直接把 example.response_body 当字面量回写；M3 接 Jinja2
+- M3-D 起接入模板引擎：根据响应 Content-Type 自动选择 JSON / 文本模式
+  - 默认（application/json）：先按 JSON AST 解析，识别 $if/$repeat/$set/...；
+    若 body 不是合法 JSON 则回退文本模式（兼容裸字符串老用例）。
+  - 其他 Content-Type：仅做 ${expr} 插值。
+  - 模板抛错：返回 500 + template_render_failed 错误体，日志 matched_rule=render_failed。
 
 所有 HTTP 方法都接：用 api_route 注册全方法处理。
 """
@@ -15,6 +19,7 @@ example 后返回；同时记录请求日志。
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import Annotated, Any
 
@@ -23,6 +28,12 @@ from fastapi import APIRouter, Depends, Request, Response
 from app.db import get_session
 from app.services.log_writer import write_log
 from app.services.mock_router import match_request
+from app.template import (
+    TemplateRenderError,
+    render_json,
+    render_text,
+)
+from app.template.context import build_default_context
 
 # 保留路径前缀（第一段就是这些值时，绝对不走 mock 引擎）
 _RESERVED_PREFIXES = {"api", "docs", "openapi.json", "redoc", "favicon.ico"}
@@ -130,14 +141,89 @@ async def mock_entry(
     if not any(k.lower() == "content-type" for k in final_headers):
         final_headers["Content-Type"] = "application/json"
 
-    # V1：response_body 当字面量返回；M3 接模板引擎
-    body_out = example.response_body or ""
+    # ---- M3-D：模板渲染 ----------------------------------------------------
+    raw_body: str = example.response_body or ""
+    content_type = _pick_content_type(final_headers)
+    # 仅当 Content-Type 主类型为 application/json 时走 JSON 模式
+    is_json_mode = (
+        content_type.lower().split(";", 1)[0].strip() == "application/json"
+    )
+
+    # 构造模板上下文：把路径参数 / headers / query / body 透传给表达式
+    ctx = build_default_context(
+        method=request.method,
+        path=full_sub_path,
+        headers=headers,
+        query=query,
+        body=body_text,
+        path_params=result.path_params,
+        client_ip=_client_ip(request),
+    )
+
+    body_out: str
+    render_failed: TemplateRenderError | None = None
+    if not raw_body:
+        # 空模板：跳过渲染，直接返回空串
+        body_out = ""
+    else:
+        try:
+            if is_json_mode:
+                # JSON 模式：先尝试当 JSON 模板渲染；若 body 不是合法 JSON
+                # （比如老用例存了一行纯文本），自动回退到文本模式以保证向下兼容。
+                try:
+                    body_out = render_json(raw_body, ctx)
+                except TemplateRenderError as e:
+                    # body 不是合法 JSON：回退到文本模式，兼容裸字符串老用例
+                    if e.code == "json_parse_error":
+                        body_out = render_text(raw_body, ctx)
+                    else:
+                        raise
+            else:
+                body_out = render_text(raw_body, ctx)
+        except TemplateRenderError as e:
+            render_failed = e
+            body_out = ""  # 失败时不回显原始模板，避免泄露内部表达式
 
     elapsed = int((time.perf_counter() - started) * 1000)
 
     # 人工延迟（毫秒），不计入 latency_ms
     if example.response_delay and example.response_delay > 0:
         await asyncio.sleep(example.response_delay / 1000.0)
+
+    if render_failed is not None:
+        # 模板渲染失败：500 + 标准错误体；强制 application/json
+        err_payload = {
+            "error": "template_render_failed",
+            "message": str(render_failed),
+            "code": render_failed.code,
+            "path": render_failed.path,
+            "api_id": result.api.id,
+            "example_id": example.id,
+        }
+        err_body = json.dumps(err_payload, ensure_ascii=False)
+        err_headers = {"Content-Type": "application/json"}
+        await write_log(
+            session,
+            project_id=project.id,
+            api_id=result.api.id,
+            example_id=example.id,
+            request_method=request.method,
+            request_path=full_sub_path,
+            request_headers=headers,
+            request_query=query,
+            request_body=body_text,
+            response_status=500,
+            response_headers=err_headers,
+            response_body=err_body,
+            latency_ms=elapsed,
+            client_ip=_client_ip(request),
+            matched_rule="render_failed",
+        )
+        return Response(
+            status_code=500,
+            content=err_body,
+            headers=err_headers,
+        )
 
     await write_log(
         session,
@@ -162,3 +248,11 @@ async def mock_entry(
         content=body_out,
         headers=final_headers,
     )
+
+
+def _pick_content_type(headers: dict[str, str]) -> str:
+    """从合并后的响应头里取 Content-Type，缺省回 application/json。"""
+    for k, v in headers.items():
+        if k.lower() == "content-type":
+            return str(v) or "application/json"
+    return "application/json"
