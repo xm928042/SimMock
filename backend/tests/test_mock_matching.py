@@ -1,0 +1,215 @@
+"""Mock 路由匹配引擎单元测试。
+
+测试 services/mock_router.py 的纯逻辑：
+- exact / template / regex 三种匹配
+- 多候选时的排序（match_type 权重 > priority > 特异度 > 早创建优先）
+- example 选择（match_headers / match_query / default 回退）
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from app.models.api import Api
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.user import User
+from app.security import hash_password
+from app.services.mock_router import (
+    match_request,
+    select_example,
+)
+
+
+async def _seed_project(session, code: str = "demo") -> Project:
+    u = User(username=f"u-{code}", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code=code, name=code, owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return p
+
+
+@pytest.mark.asyncio
+async def test_match_exact(session):
+    p = await _seed_project(session)
+    api = Api(project_id=p.id, method="GET", path="/users", match_type="exact")
+    ex = ApiExample(api_id=0, name="default", is_default=True, response_body="ok")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    ex.api_id = api.id
+    session.add(ex)
+    await session.commit()
+
+    r = await match_request(session, "demo", "GET", "/users", {}, {})
+    assert r is not None
+    assert r.matched_rule == "exact"
+    assert r.path_params == {}
+
+    # 不匹配返回 None
+    miss = await match_request(session, "demo", "GET", "/other", {}, {})
+    assert miss is None
+
+
+@pytest.mark.asyncio
+async def test_match_template_with_params(session):
+    p = await _seed_project(session)
+    api = Api(
+        project_id=p.id,
+        method="GET",
+        path="/orders/{order_id}/items/{item_id}",
+        match_type="template",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="d", is_default=True))
+    await session.commit()
+
+    r = await match_request(
+        session, "demo", "GET", "/orders/123/items/456", {}, {}
+    )
+    assert r is not None
+    assert r.path_params == {"order_id": "123", "item_id": "456"}
+    assert r.matched_rule == "template"
+
+
+@pytest.mark.asyncio
+async def test_match_regex_with_named_groups(session):
+    p = await _seed_project(session)
+    api = Api(
+        project_id=p.id,
+        method="GET",
+        path=r"^/files/(?P<name>[a-z]+)\.(?P<ext>txt|md)$",
+        match_type="regex",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="d", is_default=True))
+    await session.commit()
+
+    r = await match_request(session, "demo", "GET", "/files/readme.md", {}, {})
+    assert r is not None
+    assert r.path_params == {"name": "readme", "ext": "md"}
+
+
+@pytest.mark.asyncio
+async def test_exact_beats_template(session):
+    """exact > template；即便 priority 相同。"""
+    p = await _seed_project(session)
+    a_exact = Api(project_id=p.id, method="GET", path="/x", match_type="exact")
+    a_tpl = Api(project_id=p.id, method="GET", path="/{wildcard}", match_type="template")
+    session.add_all([a_exact, a_tpl])
+    await session.commit()
+    await session.refresh(a_exact)
+    await session.refresh(a_tpl)
+    session.add_all(
+        [
+            ApiExample(api_id=a_exact.id, name="d", is_default=True),
+            ApiExample(api_id=a_tpl.id, name="d", is_default=True),
+        ]
+    )
+    await session.commit()
+
+    r = await match_request(session, "demo", "GET", "/x", {}, {})
+    assert r is not None
+    assert r.api.id == a_exact.id
+
+
+@pytest.mark.asyncio
+async def test_priority_overrides_within_same_match_type(session):
+    """同 match_type 时 priority 大的赢。"""
+    p = await _seed_project(session)
+    a1 = Api(
+        project_id=p.id,
+        method="GET",
+        path="/{x}",
+        match_type="template",
+        priority=1,
+    )
+    a2 = Api(
+        project_id=p.id,
+        method="GET",
+        path="/{y}",
+        match_type="template",
+        priority=10,
+    )
+    session.add_all([a1, a2])
+    await session.commit()
+    await session.refresh(a1)
+    await session.refresh(a2)
+    session.add_all(
+        [
+            ApiExample(api_id=a1.id, is_default=True),
+            ApiExample(api_id=a2.id, is_default=True),
+        ]
+    )
+    await session.commit()
+
+    r = await match_request(session, "demo", "GET", "/foo", {}, {})
+    assert r is not None
+    assert r.api.id == a2.id
+
+
+@pytest.mark.asyncio
+async def test_template_more_params_wins(session):
+    """同 priority 下，template 参数多的更专一，优先。"""
+    p = await _seed_project(session)
+    less = Api(project_id=p.id, method="GET", path="/{a}", match_type="template")
+    more = Api(
+        project_id=p.id, method="GET", path="/{a}/{b}", match_type="template"
+    )
+    session.add_all([less, more])
+    await session.commit()
+    await session.refresh(less)
+    await session.refresh(more)
+    session.add_all(
+        [
+            ApiExample(api_id=less.id, is_default=True),
+            ApiExample(api_id=more.id, is_default=True),
+        ]
+    )
+    await session.commit()
+
+    r = await match_request(session, "demo", "GET", "/x/y", {}, {})
+    assert r is not None
+    assert r.api.id == more.id
+
+
+@pytest.mark.asyncio
+async def test_no_project_returns_none(session):
+    r = await match_request(session, "no-such-project", "GET", "/x", {}, {})
+    assert r is None
+
+
+def test_select_example_by_header():
+    """带 X-Tag=vip 的 example 应胜出，不带头时回退到 default。"""
+    now = datetime.now(timezone.utc)
+    default = ApiExample(api_id=1, name="default", is_default=True)
+    default.created_at = now
+    vip = ApiExample(api_id=1, name="vip", is_default=False)
+    vip.created_at = now + timedelta(seconds=1)
+    vip.match_headers = {"X-Tag": "vip"}
+
+    # 命中 vip
+    chosen = select_example([default, vip], {"x-tag": "vip"}, {})
+    assert chosen is vip
+
+    # 未命中条件 example，回退 default
+    chosen2 = select_example([default, vip], {"x-tag": "normal"}, {})
+    assert chosen2 is default
+
+
+def test_select_example_no_default_no_match():
+    """没有 default 且没条件 example 命中时返回 None。"""
+    e = ApiExample(api_id=1, name="cond", is_default=False)
+    e.match_query = {"flag": "1"}
+    e.created_at = datetime.now(timezone.utc)
+    assert select_example([e], {}, {"flag": "0"}) is None
