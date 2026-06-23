@@ -1,0 +1,238 @@
+"""API 接口管理路由。
+
+接口设计：
+- 列表：GET    /api/v1/projects/{project_id}/apis  （分页 + method/path 搜索）
+- 详情：GET    /api/v1/apis/{api_id}
+- 创建：POST   /api/v1/projects/{project_id}/apis
+- 修改：PUT    /api/v1/apis/{api_id}
+- 删除：DELETE /api/v1/apis/{api_id}
+- 批量移动：POST /api/v1/projects/{project_id}/apis/batch-move
+
+权限：项目 owner 或 member（与 require_member 一致）。
+"""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import (
+    assert_member,
+    get_current_user,
+    load_project_or_404,
+    require_member,
+)
+from app.errors import AppError, ErrorCode
+from app.models.api import Api
+from app.models.directory import Directory
+from app.models.project import Project
+from app.models.user import User
+from app.schemas.api import (
+    ApiBatchMove,
+    ApiCreate,
+    ApiRead,
+    ApiUpdate,
+    validate_regex_path,
+)
+from app.schemas.common import PaginatedResponse
+
+router = APIRouter()
+
+
+async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
+    api = (
+        await session.execute(select(Api).where(Api.id == api_id))
+    ).scalar_one_or_none()
+    if api is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"API {api_id} 不存在")
+    return api
+
+
+async def _validate_directory(
+    session: AsyncSession, project_id: int, directory_id: int
+) -> None:
+    """确认 directory_id 要么是 0，要么属于同一个项目。"""
+    if directory_id == 0:
+        return
+    d = (
+        await session.execute(
+            select(Directory).where(Directory.id == directory_id)
+        )
+    ).scalar_one_or_none()
+    if d is None:
+        raise AppError(ErrorCode.BAD_REQUEST, f"目录 {directory_id} 不存在")
+    if d.project_id != project_id:
+        raise AppError(ErrorCode.BAD_REQUEST, "目录不属于当前项目")
+
+
+def _validate_path_for_match_type(match_type: str, path: str) -> None:
+    """若 match_type=regex，校验 path 可以编译为合法正则。"""
+    if match_type == "regex":
+        try:
+            validate_regex_path(path)
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+
+
+@router.post(
+    "/projects/{project_id}/apis",
+    response_model=ApiRead,
+    status_code=201,
+)
+async def create_api(
+    body: ApiCreate,
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> Api:
+    """创建 API。"""
+    await _validate_directory(session, project.id, body.directory_id)
+    _validate_path_for_match_type(body.match_type, body.path)
+
+    api = Api(
+        project_id=project.id,
+        directory_id=body.directory_id,
+        method=body.method,
+        path=body.path,
+        match_type=body.match_type,
+        priority=body.priority,
+        name=body.name,
+        description=body.description,
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    return api
+
+
+@router.get(
+    "/projects/{project_id}/apis",
+    response_model=PaginatedResponse[ApiRead],
+)
+async def list_apis(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    q: str | None = Query(None, description="按 path / name 模糊搜索"),
+    method: str | None = Query(None, description="按 method 过滤"),
+    directory_id: int | None = Query(None, ge=0, description="按目录过滤"),
+) -> PaginatedResponse[ApiRead]:
+    """列出项目下 API；分页 + 过滤。"""
+    base = select(Api).where(Api.project_id == project.id)
+    count_base = select(func.count(Api.id)).where(Api.project_id == project.id)
+
+    if method:
+        method = method.strip().upper()
+        base = base.where(Api.method == method)
+        count_base = count_base.where(Api.method == method)
+    if directory_id is not None:
+        base = base.where(Api.directory_id == directory_id)
+        count_base = count_base.where(Api.directory_id == directory_id)
+    if q:
+        like = f"%{q}%"
+        base = base.where(or_(Api.path.like(like), Api.name.like(like)))
+        count_base = count_base.where(
+            or_(Api.path.like(like), Api.name.like(like))
+        )
+
+    total = (await session.execute(count_base)).scalar_one()
+    rows = (
+        await session.execute(
+            base.order_by(Api.priority.desc(), Api.created_at)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+    return PaginatedResponse[ApiRead](
+        items=[ApiRead.model_validate(r) for r in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/apis/{api_id}", response_model=ApiRead)
+async def get_api(
+    api_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> Api:
+    """单个 API 详情。"""
+    api = await _get_api_or_404(session, api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+    return api
+
+
+@router.put("/apis/{api_id}", response_model=ApiRead)
+async def update_api(
+    api_id: int,
+    body: ApiUpdate,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> Api:
+    """修改 API（任意字段可选）。"""
+    api = await _get_api_or_404(session, api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+
+    if body.directory_id is not None and body.directory_id != api.directory_id:
+        await _validate_directory(session, project.id, body.directory_id)
+
+    # 合成最终的 match_type / path（任一变更都触发正则校验）
+    new_match_type = body.match_type or api.match_type
+    new_path = body.path or api.path
+    if body.match_type or body.path:
+        _validate_path_for_match_type(new_match_type, new_path)
+
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(api, field, value)
+
+    await session.commit()
+    await session.refresh(api)
+    return api
+
+
+@router.delete("/apis/{api_id}", status_code=204)
+async def delete_api(
+    api_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    """删除 API（关联 example 由 M2-C 的 CASCADE 处理）。"""
+    api = await _get_api_or_404(session, api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+
+    await session.execute(delete(Api).where(Api.id == api.id))
+    await session.commit()
+
+
+@router.post("/projects/{project_id}/apis/batch-move", status_code=204)
+async def batch_move_apis(
+    body: ApiBatchMove,
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """把一批 API 移动到目标目录下。"""
+    await _validate_directory(session, project.id, body.target_directory_id)
+
+    # 只允许移动当前项目下的 API；用 where 过滤防止跨项目越权
+    rows = (
+        await session.execute(
+            select(Api.id)
+            .where(Api.project_id == project.id, Api.id.in_(body.api_ids))
+        )
+    ).all()
+    valid_ids = [r[0] for r in rows]
+    if not valid_ids:
+        raise AppError(ErrorCode.BAD_REQUEST, "未找到属于当前项目的 API")
+
+    await session.execute(
+        update(Api)
+        .where(Api.id.in_(valid_ids))
+        .values(directory_id=body.target_directory_id)
+    )
+    await session.commit()

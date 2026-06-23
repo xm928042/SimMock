@@ -6,5 +6,6 @@
 from app.models.user import User
 from app.models.project import Project, ProjectMember
 from app.models.directory import Directory
+from app.models.api import Api
 
-__all__ = ["User", "Project", "ProjectMember", "Directory"]
+__all__ = ["User", "Project", "ProjectMember", "Directory", "Api"]

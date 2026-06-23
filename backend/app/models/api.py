@@ -1,0 +1,59 @@
+"""Api ORM 模型 - 对应 apis 表。
+
+一个 API 代表项目内一个 mock 接口定义：method + path + 匹配规则。
+一个 API 下挂多个 ApiExample（具体的响应样本）。
+
+match_type 取值：
+- exact:    严格字符串相等
+- template: 形如 /orders/{id}，运行时提取命名参数
+- regex:    用户自定义正则，必须能编译成功
+
+priority：候选 API 排序用；多个 API 命中同一请求时数值大的优先。
+"""
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
+
+from app.db import Base
+
+ALLOWED_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
+ALLOWED_MATCH_TYPES = {"exact", "template", "regex"}
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+class Api(Base):
+    """API 定义表。"""
+
+    __tablename__ = "apis"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(
+        Integer,
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    # directory_id=0 表示挂在项目根目录下；正数指向 directories.id
+    directory_id = Column(Integer, nullable=False, default=0, index=True)
+    method = Column(String(10), nullable=False)
+    path = Column(String(255), nullable=False)
+    match_type = Column(String(20), nullable=False, default="exact")
+    priority = Column(Integer, nullable=False, default=0)
+    name = Column(String(100), nullable=True)
+    description = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"<Api({self.id}, {self.method} {self.path})>"

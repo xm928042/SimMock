@@ -10,7 +10,15 @@
 from fastapi import FastAPI
 
 from app.errors import register_handlers
-from app.routers import auth, directories, health, members, projects, users
+from app.routers import (
+    apis,
+    auth,
+    directories,
+    health,
+    members,
+    projects,
+    users,
+)
 
 
 def create_app() -> FastAPI:
@@ -31,6 +39,7 @@ def create_app() -> FastAPI:
     app.include_router(projects.router, prefix="/api/v1")
     app.include_router(members.router, prefix="/api/v1")
     app.include_router(directories.router, prefix="/api/v1")
+    app.include_router(apis.router, prefix="/api/v1")
 
     return app
 
