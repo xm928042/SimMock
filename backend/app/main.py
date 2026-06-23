@@ -18,6 +18,7 @@ from app.routers import (
     health,
     members,
     projects,
+    tree,
     users,
 )
 
@@ -42,6 +43,7 @@ def create_app() -> FastAPI:
     app.include_router(directories.router, prefix="/api/v1")
     app.include_router(apis.router, prefix="/api/v1")
     app.include_router(examples.router, prefix="/api/v1")
+    app.include_router(tree.router, prefix="/api/v1")
 
     return app
 
