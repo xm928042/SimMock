@@ -1,0 +1,178 @@
+"""日志查询接口测试。
+
+覆盖：
+- 列表 + 筛选
+- 详情（含权限）
+- 统计
+- 清理（仅 owner）+ 按条件清理
+"""
+
+from __future__ import annotations
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.main import app
+from app.models.project import Project
+from app.models.request_log import RequestLog
+from app.models.user import User
+from app.security import create_access_token, hash_password
+
+
+def _bearer(u: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(u)}"}
+
+
+async def _seed(session):
+    u = User(username="alice", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="demo", name="demo", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return u, p
+
+
+async def _add_log(
+    session, project, *, method="GET", status=200, path="/x", rule="exact"
+) -> RequestLog:
+    log = RequestLog(
+        project_id=project.id,
+        request_method=method,
+        request_path=path,
+        response_status=status,
+        matched_rule=rule,
+        request_body="hello",
+        response_body="world",
+    )
+    session.add(log)
+    await session.commit()
+    await session.refresh(log)
+    return log
+
+
+@pytest.mark.asyncio
+async def test_list_logs_and_filter(session):
+    _, p = await _seed(session)
+    for i in range(3):
+        await _add_log(session, p, method="GET", path=f"/x/{i}")
+    await _add_log(session, p, method="POST", path="/y", status=500)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r_all = await c.get(
+            f"/api/v1/projects/{p.id}/logs",
+            headers=_bearer("alice"),
+        )
+        assert r_all.status_code == 200
+        assert r_all.json()["total"] == 4
+
+        r_filt = await c.get(
+            f"/api/v1/projects/{p.id}/logs?method=post",
+            headers=_bearer("alice"),
+        )
+        assert r_filt.json()["total"] == 1
+
+        r_status = await c.get(
+            f"/api/v1/projects/{p.id}/logs?status=500",
+            headers=_bearer("alice"),
+        )
+        assert r_status.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_log_detail(session):
+    _, p = await _seed(session)
+    log = await _add_log(session, p, path="/detail")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get(
+            f"/api/v1/logs/{log.id}",
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["id"] == log.id
+    assert body["request_path"] == "/detail"
+    assert body["request_body"] == "hello"
+
+
+@pytest.mark.asyncio
+async def test_log_detail_non_member_403(session):
+    _, p = await _seed(session)
+    log = await _add_log(session, p)
+    bob = User(username="bob", password_hash=hash_password("p"))
+    session.add(bob)
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get(f"/api/v1/logs/{log.id}", headers=_bearer("bob"))
+    assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_log_stats(session):
+    _, p = await _seed(session)
+    await _add_log(session, p)
+    await _add_log(session, p)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/logs/stats",
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 2
+    # "hello"(5) + "world"(5) = 10 bytes per log
+    assert body["estimated_bytes"] == 20
+    assert body["earliest_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_clear_logs_by_status(session):
+    _, p = await _seed(session)
+    await _add_log(session, p, status=200)
+    await _add_log(session, p, status=200)
+    await _add_log(session, p, status=500)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(
+            f"/api/v1/projects/{p.id}/logs?status=200",
+            headers=_bearer("alice"),
+        )
+        assert r.status_code == 200
+        assert r.json()["deleted"] == 2
+
+    remaining = (await session.execute(select(RequestLog))).scalars().all()
+    assert len(remaining) == 1
+    assert remaining[0].response_status == 500
+
+
+@pytest.mark.asyncio
+async def test_clear_logs_owner_only(session):
+    """非 owner 不能清日志。"""
+    _, p = await _seed(session)
+    await _add_log(session, p)
+    bob = User(username="bob", password_hash=hash_password("p"))
+    session.add(bob)
+    await session.commit()
+    # 把 bob 加成 member
+    from app.models.project import ProjectMember
+
+    session.add(ProjectMember(project_id=p.id, user_id=bob.id))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(
+            f"/api/v1/projects/{p.id}/logs",
+            headers=_bearer("bob"),
+        )
+    assert r.status_code == 403

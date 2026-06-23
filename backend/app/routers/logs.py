@@ -1,0 +1,219 @@
+"""调用日志查询与清理路由。
+
+接口设计：
+- 列表：GET    /api/v1/projects/{project_id}/logs        （多条件筛选 + 分页）
+- 详情：GET    /api/v1/logs/{log_id}
+- 统计：GET    /api/v1/projects/{project_id}/logs/stats
+- 清理：DELETE /api/v1/projects/{project_id}/logs        （手动，不自动 TTL）
+
+权限：
+- 列表 / 详情 / 统计：项目成员（含公开项目）
+- 清理：仅 owner（避免误删历史排查数据）
+
+详情接口拿到 log 后还会校验关联项目权限，避免猜测 ID 越权。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import and_, delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import (
+    assert_member,
+    get_current_user,
+    load_project_or_404,
+    require_member,
+    require_owner,
+)
+from app.errors import AppError, ErrorCode
+from app.models.project import Project
+from app.models.request_log import RequestLog
+from app.models.user import User
+from app.schemas.common import PaginatedResponse
+from app.schemas.log import LogBrief, LogDeleteResult, LogDetail, LogStats
+
+router = APIRouter()
+
+
+def _build_filters(
+    project_id: int,
+    method: str | None,
+    status: int | None,
+    path_like: str | None,
+    since: datetime | None,
+    until: datetime | None,
+    matched_rule: str | None,
+):
+    """组装 where 条件列表，方便 list/stats/delete 共享。"""
+    conds = [RequestLog.project_id == project_id]
+    if method:
+        conds.append(RequestLog.request_method == method.strip().upper())
+    if status is not None:
+        conds.append(RequestLog.response_status == status)
+    if path_like:
+        conds.append(RequestLog.request_path.like(f"%{path_like}%"))
+    if since is not None:
+        conds.append(RequestLog.created_at >= since)
+    if until is not None:
+        conds.append(RequestLog.created_at <= until)
+    if matched_rule:
+        conds.append(RequestLog.matched_rule == matched_rule)
+    return conds
+
+
+@router.get(
+    "/projects/{project_id}/logs",
+    response_model=PaginatedResponse[LogBrief],
+)
+async def list_logs(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    method: str | None = Query(None, description="按 method 过滤"),
+    status: int | None = Query(None, ge=100, le=599, description="按响应状态码过滤"),
+    path: str | None = Query(None, description="按请求路径模糊匹配"),
+    matched_rule: str | None = Query(
+        None, description="exact/template/regex/not_matched"
+    ),
+    since: datetime | None = Query(None, description="起始时间（含）"),
+    until: datetime | None = Query(None, description="截止时间（含）"),
+) -> PaginatedResponse[LogBrief]:
+    """日志列表（按 created_at 倒序）。"""
+    conds = _build_filters(
+        project.id, method, status, path, since, until, matched_rule
+    )
+
+    total = (
+        await session.execute(
+            select(func.count(RequestLog.id)).where(and_(*conds))
+        )
+    ).scalar_one()
+
+    rows = (
+        await session.execute(
+            select(RequestLog)
+            .where(and_(*conds))
+            .order_by(RequestLog.created_at.desc(), RequestLog.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).scalars().all()
+
+    return PaginatedResponse[LogBrief](
+        items=[LogBrief.model_validate(r) for r in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/logs/{log_id}", response_model=LogDetail)
+async def get_log_detail(
+    log_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> RequestLog:
+    """单条日志详情，含完整 request/response body。"""
+    log = (
+        await session.execute(
+            select(RequestLog).where(RequestLog.id == log_id)
+        )
+    ).scalar_one_or_none()
+    if log is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
+
+    # 日志可能是"项目不存在"产生的孤立日志；这种我们只允许超管查（V1 暂无超管，统一 404）
+    if log.project_id is None:
+        raise AppError(ErrorCode.NOT_FOUND, "日志不属于任何项目")
+
+    project = await load_project_or_404(session, log.project_id)
+    await assert_member(session, project, current_user)
+    return log
+
+
+@router.get(
+    "/projects/{project_id}/logs/stats",
+    response_model=LogStats,
+)
+async def log_stats(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> LogStats:
+    """日志统计：总数 / 最早 / 最近 / 体积估算。"""
+    total = (
+        await session.execute(
+            select(func.count(RequestLog.id)).where(
+                RequestLog.project_id == project.id
+            )
+        )
+    ).scalar_one()
+
+    earliest = (
+        await session.execute(
+            select(func.min(RequestLog.created_at)).where(
+                RequestLog.project_id == project.id
+            )
+        )
+    ).scalar_one()
+    latest = (
+        await session.execute(
+            select(func.max(RequestLog.created_at)).where(
+                RequestLog.project_id == project.id
+            )
+        )
+    ).scalar_one()
+
+    # 估算 body 占用：request_body + response_body 的字节数之和
+    # 用 length() 函数，跨 MySQL/SQLite 都可用
+    size_expr = func.coalesce(
+        func.sum(
+            func.coalesce(func.length(RequestLog.request_body), 0)
+            + func.coalesce(func.length(RequestLog.response_body), 0)
+        ),
+        0,
+    )
+    size = (
+        await session.execute(
+            select(size_expr).where(RequestLog.project_id == project.id)
+        )
+    ).scalar_one()
+
+    return LogStats(
+        total=total,
+        earliest_at=earliest,
+        latest_at=latest,
+        estimated_bytes=int(size or 0),
+    )
+
+
+@router.delete(
+    "/projects/{project_id}/logs",
+    response_model=LogDeleteResult,
+)
+async def clear_logs(
+    project: Annotated[Project, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    method: str | None = Query(None),
+    status: int | None = Query(None, ge=100, le=599),
+    path: str | None = Query(None),
+    matched_rule: str | None = Query(None),
+    since: datetime | None = Query(None),
+    until: datetime | None = Query(None),
+) -> LogDeleteResult:
+    """手动清理日志，支持与列表相同的筛选条件。
+
+    不传任何筛选条件 = 删除整个项目的全部日志，请前端二次确认。
+    """
+    conds = _build_filters(
+        project.id, method, status, path, since, until, matched_rule
+    )
+    result = await session.execute(delete(RequestLog).where(and_(*conds)))
+    await session.commit()
+    # result.rowcount 在 sqlalchemy async + sqlite 上是可用的
+    return LogDeleteResult(deleted=result.rowcount or 0)
