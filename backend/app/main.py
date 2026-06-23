@@ -10,7 +10,7 @@
 from fastapi import FastAPI
 
 from app.errors import register_handlers
-from app.routers import health
+from app.routers import auth, health, users
 
 
 def create_app() -> FastAPI:
@@ -24,8 +24,10 @@ def create_app() -> FastAPI:
     # 注册业务错误统一响应
     register_handlers(app)
 
-    # 挂载路由 - /api/v1/health 等
+    # 挂载路由
     app.include_router(health.router, prefix="/api/v1")
+    app.include_router(auth.router, prefix="/api/v1")
+    app.include_router(users.router, prefix="/api/v1")
 
     return app
 
