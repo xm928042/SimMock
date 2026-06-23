@@ -5,5 +5,6 @@
 """
 from app.models.user import User
 from app.models.project import Project, ProjectMember
+from app.models.directory import Directory
 
-__all__ = ["User", "Project", "ProjectMember"]
+__all__ = ["User", "Project", "ProjectMember", "Directory"]

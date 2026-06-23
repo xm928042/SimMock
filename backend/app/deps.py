@@ -112,3 +112,48 @@ async def require_owner(
     if project.owner_id != current_user.id:
         raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
     return project
+
+
+# ---------------------------------------------------------------------------
+# 通用工具：根据"任意 project_id 来源"做 member 校验
+#
+# require_member 依赖把 project_id 绑定在 URL path 上；
+# 但有些资源（目录 / API / Example）有自己的主键，URL 里没有 project_id，
+# 处理时需要先按资源 ID 查到关联 project_id 再走权限校验。
+# 下面这两个函数就是为这种场景准备的可复用底座。
+# ---------------------------------------------------------------------------
+
+
+async def assert_member(
+    session: AsyncSession, project: Project, user: User
+) -> Project:
+    """断言 user 是 project 的成员；不是则抛 FORBIDDEN。
+
+    与 require_member 行为保持一致：
+    - 公开项目对所有登录用户视为成员
+    - owner 与 member 表均算成员
+    """
+    if project.is_public:
+        return project
+    if await _is_member(session, project, user.id):
+        return project
+    raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
+
+
+async def assert_owner(project: Project, user: User) -> Project:
+    """断言 user 是 project 的 owner，不是则抛 FORBIDDEN。"""
+    if project.owner_id != user.id:
+        raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
+    return project
+
+
+async def load_project_or_404(
+    session: AsyncSession, project_id: int
+) -> Project:
+    """根据 ID 加载 project，找不到则 404。"""
+    project = (
+        await session.execute(select(Project).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    if project is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"项目 {project_id} 不存在")
+    return project
