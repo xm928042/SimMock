@@ -17,6 +17,7 @@ from app.routers import (
     examples,
     health,
     members,
+    mock,
     projects,
     tree,
     users,
@@ -44,6 +45,9 @@ def create_app() -> FastAPI:
     app.include_router(apis.router, prefix="/api/v1")
     app.include_router(examples.router, prefix="/api/v1")
     app.include_router(tree.router, prefix="/api/v1")
+
+    # Mock 引擎放最后注册：FastAPI 按注册顺序匹配，确保 /api/v1 优先
+    app.include_router(mock.router)
 
     return app
 

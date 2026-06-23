@@ -1,0 +1,71 @@
+"""RequestLog ORM - 对应 request_logs 表。
+
+保留 mock 请求的全量上下文（headers/body/匹配规则等），用于：
+- 调试 Mock 配置（看接口被怎么调的）
+- 复盘测试用例
+- 手动清理（V1 不做自动 TTL）
+"""
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    DateTime,
+    Integer,
+    JSON,
+    String,
+    Text,
+)
+from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
+
+from app.db import Base
+
+
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
+class RequestLog(Base):
+    """请求日志表。
+
+    project_id / api_id / example_id 任一可空：
+    - project 命中但没匹配 API：api_id / example_id 都为 None
+    - 整个 project_code 都不存在：project_id 也为 None
+    """
+
+    __tablename__ = "request_logs"
+
+    # 日志量可能很大，生产用 BIGINT；SQLite 不支持 BIGINT AUTOINCREMENT，
+    # 用 with_variant 给 SQLite 退回到 INTEGER（rowid 自增）。
+    id = Column(
+        BigInteger().with_variant(SQLITE_INTEGER(), "sqlite"),
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    project_id = Column(Integer, nullable=True, index=True)
+    api_id = Column(Integer, nullable=True, index=True)
+    example_id = Column(Integer, nullable=True)
+
+    request_method = Column(String(10), nullable=True)
+    request_path = Column(String(255), nullable=True)
+    request_headers = Column(JSON, nullable=True)
+    request_query = Column(JSON, nullable=True)
+    request_body = Column(Text, nullable=True)
+
+    response_status = Column(Integer, nullable=True)
+    response_headers = Column(JSON, nullable=True)
+    response_body = Column(Text, nullable=True)
+
+    latency_ms = Column(Integer, nullable=True)
+    client_ip = Column(String(50), nullable=True)
+    matched_rule = Column(String(100), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), default=_utcnow, index=True)
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return (
+            f"<RequestLog({self.id}, project={self.project_id}, "
+            f"api={self.api_id}, status={self.response_status})>"
+        )

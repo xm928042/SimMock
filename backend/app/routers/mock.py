@@ -1,0 +1,164 @@
+"""Mock 引擎入口路由。
+
+捕获形如 `/{project_code}/{sub_path:path}` 的请求，走匹配引擎找到对应
+example 后返回；同时记录请求日志。
+
+注意：
+- 本路由必须在 /api/v1 之后注册，避免覆盖管理后台接口
+- /api/v1, /docs, /openapi.json 等保留路径在路由阶段已被先匹配，不会触达此处
+- 但为了双保险，进入处理前检测 project_code 是不是保留字（api/docs/...）
+- V1 模板不做渲染：直接把 example.response_body 当字面量回写；M3 接 Jinja2
+
+所有 HTTP 方法都接：用 api_route 注册全方法处理。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Request, Response
+
+from app.db import get_session
+from app.services.log_writer import write_log
+from app.services.mock_router import match_request
+
+# 保留路径前缀（第一段就是这些值时，绝对不走 mock 引擎）
+_RESERVED_PREFIXES = {"api", "docs", "openapi.json", "redoc", "favicon.ico"}
+
+router = APIRouter()
+
+
+def _client_ip(request: Request) -> str | None:
+    """优先取 X-Forwarded-For 首段，没有则用直连地址。"""
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    if request.client:
+        return request.client.host
+    return None
+
+
+def _headers_dict(headers) -> dict[str, str]:
+    """starlette Headers 转成普通 dict（保留原始 key 大小写）。"""
+    return {k: v for k, v in headers.items()}
+
+
+def _query_dict(request: Request) -> dict[str, str]:
+    """同名参数取第一个值，简化模板上下文。"""
+    return {k: v for k, v in request.query_params.items()}
+
+
+@router.api_route(
+    "/{project_code}/{sub_path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+    include_in_schema=False,
+)
+async def mock_entry(
+    project_code: str,
+    sub_path: str,
+    request: Request,
+    session=Depends(get_session),
+) -> Response:
+    """Mock 引擎入口。"""
+    # 防御性：保留前缀直接 404，避免覆盖 /api/* 等
+    if project_code in _RESERVED_PREFIXES:
+        return Response(status_code=404, content="not found")
+
+    started = time.perf_counter()
+
+    # 兜底拿请求体（HEAD/GET 没 body 也安全）
+    try:
+        body_bytes = await request.body()
+        body_text = body_bytes.decode("utf-8", errors="replace") if body_bytes else None
+    except Exception:
+        body_text = None
+
+    headers = _headers_dict(request.headers)
+    query = _query_dict(request)
+    # mock 引擎里的 sub_path 必须以 "/" 开头，FastAPI 默认不带，这里补
+    full_sub_path = "/" + sub_path if not sub_path.startswith("/") else sub_path
+
+    result = await match_request(
+        session,
+        project_code,
+        request.method,
+        full_sub_path,
+        headers,
+        query,
+    )
+
+    if result is None:
+        # 未命中：仍然记一条日志，方便排查
+        elapsed = int((time.perf_counter() - started) * 1000)
+        await write_log(
+            session,
+            project_id=None,
+            api_id=None,
+            example_id=None,
+            request_method=request.method,
+            request_path=full_sub_path,
+            request_headers=headers,
+            request_query=query,
+            request_body=body_text,
+            response_status=404,
+            response_headers=None,
+            response_body=None,
+            latency_ms=elapsed,
+            client_ip=_client_ip(request),
+            matched_rule="not_matched",
+        )
+        return Response(
+            status_code=404,
+            content='{"error":"not_matched","message":"no mock api matched"}',
+            media_type="application/json",
+        )
+
+    example = result.example
+    project = result.project
+
+    # 合并 headers：项目级 global_headers + example.response_headers
+    final_headers: dict[str, str] = {}
+    if project.global_headers:
+        for k, v in project.global_headers.items():
+            final_headers[str(k)] = str(v)
+    if example.response_headers:
+        for k, v in example.response_headers.items():
+            final_headers[str(k)] = str(v)
+    # 默认 content-type
+    if not any(k.lower() == "content-type" for k in final_headers):
+        final_headers["Content-Type"] = "application/json"
+
+    # V1：response_body 当字面量返回；M3 接模板引擎
+    body_out = example.response_body or ""
+
+    elapsed = int((time.perf_counter() - started) * 1000)
+
+    # 人工延迟（毫秒），不计入 latency_ms
+    if example.response_delay and example.response_delay > 0:
+        await asyncio.sleep(example.response_delay / 1000.0)
+
+    await write_log(
+        session,
+        project_id=project.id,
+        api_id=result.api.id,
+        example_id=example.id,
+        request_method=request.method,
+        request_path=full_sub_path,
+        request_headers=headers,
+        request_query=query,
+        request_body=body_text,
+        response_status=example.status_code,
+        response_headers=final_headers,
+        response_body=body_out,
+        latency_ms=elapsed,
+        client_ip=_client_ip(request),
+        matched_rule=result.matched_rule,
+    )
+
+    return Response(
+        status_code=example.status_code,
+        content=body_out,
+        headers=final_headers,
+    )

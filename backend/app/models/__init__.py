@@ -8,5 +8,14 @@ from app.models.project import Project, ProjectMember
 from app.models.directory import Directory
 from app.models.api import Api
 from app.models.example import ApiExample
+from app.models.request_log import RequestLog
 
-__all__ = ["User", "Project", "ProjectMember", "Directory", "Api", "ApiExample"]
+__all__ = [
+    "User",
+    "Project",
+    "ProjectMember",
+    "Directory",
+    "Api",
+    "ApiExample",
+    "RequestLog",
+]
