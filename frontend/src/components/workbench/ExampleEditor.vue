@@ -73,13 +73,17 @@
     <div class="ee-body">
       <section class="ee-left">
         <div class="ee-section-title">响应模板</div>
-        <el-input
-          v-model="form.response_body"
-          type="textarea"
-          :rows="20"
-          spellcheck="false"
-          class="tpl-area"
-          @input="schedulePreview"
+        <!--
+          M8: 模板编辑器升级到 monaco。
+          v-model 走父组件 reactive form；schedulePreview 在 update:modelValue
+          上触发，与原 textarea 行为保持一致。
+          ref 保留给"函数库插入"用，把片段写到当前光标位置。
+        -->
+        <template-editor
+          ref="editorRef"
+          v-model="form.response_body as any"
+          class="tpl-monaco"
+          @update:model-value="schedulePreview"
         />
 
         <details class="ee-extra">
@@ -178,6 +182,7 @@ import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
 import KvEditor from './KvEditor.vue'
 import RequestContextForm from './RequestContextForm.vue'
+import TemplateEditor from './TemplateEditor.vue'
 
 const props = defineProps<{ modelValue: ApiExample }>()
 const emit = defineEmits<{
@@ -191,6 +196,14 @@ const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
 const functionVisible = ref(false)
 const tryVisible = ref(false)
+
+// 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)
+const editorRef = ref<{
+  insert: (t: string) => void
+  getValue: () => string
+  setValue: (v: string) => void
+  focus: () => void
+} | null>(null)
 
 /**
  * "未保存修改"追踪：
@@ -297,7 +310,12 @@ async function onDelete() {
 }
 
 function onInsertSnippet(snippet: string) {
-  form.response_body = (form.response_body || '') + snippet
+  // 如果编辑器已经初始化，把片段插到光标处；否则降级到追加末尾。
+  if (editorRef.value) {
+    editorRef.value.insert(snippet)
+  } else {
+    form.response_body = (form.response_body || '') + snippet
+  }
   schedulePreview()
 }
 
@@ -419,6 +437,13 @@ defineExpose({ isDirty })
 .tpl-area :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px;
+}
+
+.tpl-monaco {
+  flex: 1;
+  min-height: 360px;
+  margin-bottom: 8px;
+  display: flex;
 }
 
 .preview-box {
