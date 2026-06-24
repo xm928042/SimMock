@@ -191,6 +191,86 @@ async def test_validate_switch_branch_shape(session):
     assert any(i["code"] == "switch_branch_shape" for i in body["issues"])
 
 
+# ---------------- M12: validate 行列定位 ----------------
+
+@pytest.mark.asyncio
+async def test_validate_if_carries_line_and_column(session):
+    """M12-A：$if 类型错的 issue 必须带 line/column，
+    且行列指向源码里 ``"$if"`` 这个 key 自身，而不是固定的第 1 行。"""
+    headers = await _auth_headers(session)
+    # 第 2 行第 3 列出现 "$if"（缩进 2 空格）；多行 JSON 才能区分行号
+    tpl = '{\n  "$if": 1,\n  "x": 1\n}'
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/validate",
+            headers=headers,
+            json={"template": tpl, "mode": "json"},
+        )
+    body = r.json()
+    assert body["ok"] is False
+    bad = next(i for i in body["issues"] if i["code"] == "if_must_be_str")
+    assert bad["line"] == 2
+    assert bad["column"] == 3
+
+
+@pytest.mark.asyncio
+async def test_validate_switch_branch_carries_line(session):
+    """M12-A：$switch 缺 then 的分支也要给出行/列，指向那条分支对象的起始。"""
+    headers = await _auth_headers(session)
+    tpl = '{\n  "v": {\n    "$switch": [\n      {"case": "x"}\n    ]\n  }\n}'
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/validate",
+            headers=headers,
+            json={"template": tpl, "mode": "json"},
+        )
+    body = r.json()
+    assert body["ok"] is False
+    bad = next(i for i in body["issues"] if i["code"] == "switch_branch_shape")
+    # 第 4 行第 7 列：缩进 6 空格后是 "{"，那就是分支对象起始
+    assert bad["line"] == 4
+    assert bad["column"] == 7
+
+
+@pytest.mark.asyncio
+async def test_validate_repeat_misplaced(session):
+    """M12-A：``{"$repeat": ...}`` 作为对象 key 是常见误用，应该报 repeat_misplaced
+    并带上 line/column 指向那把 ``"$repeat"`` key。"""
+    headers = await _auth_headers(session)
+    tpl = '{\n  "list": {\n    "$repeat": 3\n  }\n}'
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/validate",
+            headers=headers,
+            json={"template": tpl, "mode": "json"},
+        )
+    body = r.json()
+    assert body["ok"] is False
+    bad = next(i for i in body["issues"] if i["code"] == "repeat_misplaced")
+    assert bad["line"] == 3
+    assert bad["column"] == 5
+
+
+@pytest.mark.asyncio
+async def test_validate_nested_if_inside_set_is_walked(session):
+    """M12-A：$set 内嵌的 expression 子树里如果出现 $if 形状错，
+    walker 也要走得到——之前因为「key.startswith('$') 就 continue」会漏掉。"""
+    headers = await _auth_headers(session)
+    # $set.x.body 里塞一个错的 $if，期望被发现
+    tpl = '{\n  "$set": {\n    "x": {"$if": 1}\n  },\n  "v": "${x}"\n}'
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/validate",
+            headers=headers,
+            json={"template": tpl, "mode": "json"},
+        )
+    body = r.json()
+    assert body["ok"] is False
+    # 至少有一个 if_must_be_str；path 应该提及 $set 子树
+    bad = next(i for i in body["issues"] if i["code"] == "if_must_be_str")
+    assert "$set" in (bad["path"] or "")
+
+
 # ---------------- try ----------------
 
 @pytest.mark.asyncio

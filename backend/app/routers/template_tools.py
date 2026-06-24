@@ -146,6 +146,188 @@ def _err_dict(e: Exception) -> dict[str, Any]:
     }
 
 
+def _index_json_positions(text: str) -> dict[str, tuple[int, int]]:
+    """扫描一段 JSON 文本，返回 ``{path: (line, column)}`` 索引。
+
+    背景
+    ----
+    ``json.loads`` 返回的 Python 对象会丢失源码位置信息，
+    导致 ``_walk_validate`` 报"$if 必须是字符串"时只能给前端一个 path
+    （例如 ``$.v.$if``），Monaco 编辑器无法把 marker 精确画到那一行。
+
+    这里手写一个非常小的 JSON 词法扫描器，**只**记录每个对象 key /
+    数组元素在源码中的起始 ``(line, column)``，便于 ``_walk_validate``
+    根据 path 查表填到 issue 上。
+
+    设计取舍
+    --------
+    - **只做位置索引，不做语法校验**：前置假定 ``json.loads`` 已经成功，
+      所以遇到不合法字符会保守 break，调用方拿不到位置时
+      会自然回退到第 1 行第 1 列。
+    - **不展开值，只走结构**：数字 / 布尔 / null 跳过到下一个分隔符即可，
+      字符串识别 ``\\``  转义来正确找到结束 quote。
+    - **path 命名约定与 ``_walk_validate`` 完全一致**：根用 ``$``，
+      对象 key 用 ``.`` 拼接（包括 ``$if`` 等 ``$`` 前缀指令），
+      数组元素用 ``[i]``。这样 walker 直接把 path 当索引查就行。
+    - **记录的是 key 自身的位置而不是 value 的位置**：因为前端真正想
+      高亮的是 ``"$if": 1`` 整行的开头，光指 value 体验更差。
+    - 1-based line / column，和 ``json.JSONDecodeError`` 输出一致，
+      也是 Monaco ``setMarkers`` 期望的坐标体系。
+    """
+    positions: dict[str, tuple[int, int]] = {"$": (1, 1)}
+    n = len(text)
+    # 用字典包成可变盒子，避免在内部函数里 nonlocal 一堆
+    state = {"i": 0, "line": 1, "col": 1}
+
+    def peek() -> str:
+        return text[state["i"]] if state["i"] < n else ""
+
+    def advance() -> str:
+        ch = text[state["i"]]
+        state["i"] += 1
+        if ch == "\n":
+            state["line"] += 1
+            state["col"] = 1
+        else:
+            state["col"] += 1
+        return ch
+
+    def skip_ws() -> None:
+        while state["i"] < n and text[state["i"]] in " \t\r\n":
+            advance()
+
+    def parse_string() -> str:
+        # 调用前必须保证当前位置是 '"'，本函数会读完整段字符串包括末尾的 "
+        assert peek() == '"'
+        advance()  # 跳过开始的 "
+        buf: list[str] = []
+        while state["i"] < n:
+            ch = advance()
+            if ch == '"':
+                return "".join(buf)
+            if ch == "\\":
+                if state["i"] >= n:
+                    break
+                esc = advance()
+                # 仅识别常见 ASCII 转义，不识别的（含 \\uXXXX）直接保留原字面——
+                # key 里很少出现复杂 unicode 转义，万一出现 path 对不上时
+                # `_attach_pos` 会自然回退到祖先位置。
+                mapping = {
+                    '"': '"',
+                    "\\": "\\",
+                    "/": "/",
+                    "b": "\b",
+                    "f": "\f",
+                    "n": "\n",
+                    "r": "\r",
+                    "t": "\t",
+                }
+                buf.append(mapping.get(esc, esc))
+            else:
+                buf.append(ch)
+        return "".join(buf)
+
+    def parse_value(path: str) -> None:
+        skip_ws()
+        ch = peek()
+        if ch == "{":
+            parse_object(path)
+        elif ch == "[":
+            parse_array(path)
+        elif ch == '"':
+            parse_string()
+        else:
+            # number / true / false / null：吃到下一个结构字符
+            while state["i"] < n and text[state["i"]] not in ",}]\n\r\t ":
+                advance()
+
+    def parse_object(path: str) -> None:
+        assert peek() == "{"
+        advance()
+        skip_ws()
+        if peek() == "}":
+            advance()
+            return
+        while state["i"] < n:
+            skip_ws()
+            if peek() != '"':
+                return  # 损坏的输入，安全退出
+            key_line, key_col = state["line"], state["col"]
+            key = parse_string()
+            child_path = f"{path}.{key}"
+            positions[child_path] = (key_line, key_col)
+            skip_ws()
+            if peek() != ":":
+                return
+            advance()  # 跳过 :
+            parse_value(child_path)
+            skip_ws()
+            if peek() == ",":
+                advance()
+                continue
+            if peek() == "}":
+                advance()
+                return
+            return
+
+    def parse_array(path: str) -> None:
+        assert peek() == "["
+        advance()
+        idx = 0
+        skip_ws()
+        if peek() == "]":
+            advance()
+            return
+        while state["i"] < n:
+            skip_ws()
+            child_path = f"{path}[{idx}]"
+            positions[child_path] = (state["line"], state["col"])
+            parse_value(child_path)
+            skip_ws()
+            if peek() == ",":
+                advance()
+                idx += 1
+                continue
+            if peek() == "]":
+                advance()
+                return
+            return
+
+    try:
+        parse_value("$")
+    except Exception:
+        # 任何意外都保守退出，已经收集的 positions 仍然可用
+        pass
+    return positions
+
+
+def _attach_pos(
+    issue: ValidateIssue,
+    positions: dict[str, tuple[int, int]],
+) -> ValidateIssue:
+    """根据 issue.path 在 positions 索引里找一个最近祖先并补上 line/column。
+
+    为什么找祖先：例如某个 issue 的 path 是 ``$.v.$switch[0].case``，
+    但索引里只存了 ``$.v.$switch[0]``——此时一路回退到能找到的最长前缀，
+    让 Monaco 至少能把高亮画到分支的起始位置。
+    """
+    if issue.line is not None or not issue.path:
+        return issue
+    path = issue.path
+    while path:
+        if path in positions:
+            line, col = positions[path]
+            issue.line = line
+            issue.column = col
+            return issue
+        # 回退到上一级：删掉最后一段 .xxx 或 [n]
+        cut = max(path.rfind("."), path.rfind("["))
+        if cut <= 0:
+            break
+        path = path[:cut]
+    return issue
+
+
 # ---------------------------------------------------------------------------
 # 端点实现
 # ---------------------------------------------------------------------------
@@ -177,7 +359,12 @@ async def preview(
 
 
 def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
-    """递归校验 JSON 模板里的指令用法。仅做"形状对不对"，不真求值。"""
+    """递归校验 JSON 模板里的指令用法。仅做"形状对不对"，不真求值。
+
+    issue.path 命名约定（必须和 ``_index_json_positions`` 完全一致）：
+    根用 ``$``，对象 key 用 ``.`` 拼接（包含 ``$if`` 这种 ``$`` 前缀指令），
+    数组元素用 ``[i]``。这样 ``_attach_pos`` 才能用 path 反查到源码位置。
+    """
     if isinstance(node, dict):
         if "$if" in node and not isinstance(node["$if"], str):
             issues.append(
@@ -185,7 +372,7 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
                     level="error",
                     code="if_must_be_str",
                     message="$if 的值必须是字符串表达式",
-                    path=path,
+                    path=f"{path}.$if",
                 )
             )
         if "$switch" in node:
@@ -196,7 +383,7 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
                         level="error",
                         code="switch_must_be_list",
                         message="$switch 的值必须是数组",
-                        path=path,
+                        path=f"{path}.$switch",
                     )
                 )
             else:
@@ -220,13 +407,41 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
                     level="error",
                     code="set_must_be_dict",
                     message="$set 的值必须是对象",
-                    path=path,
+                    path=f"{path}.$set",
+                )
+            )
+        # M12-A：$repeat 必须出现在「数组首元素是字符串 "${repeat(...)}"」的位置；
+        # 在对象里直接写 {"$repeat": ...} 是常见误用，给出明确报错
+        if "$repeat" in node:
+            issues.append(
+                ValidateIssue(
+                    level="error",
+                    code="repeat_misplaced",
+                    message='$repeat 不能作为对象 key 使用；请改写为数组首元素 "${repeat(...)}"',
+                    path=f"{path}.$repeat",
                 )
             )
         for k, v in node.items():
-            if k.startswith("$"):
+            # $set / $if / $switch 的子节点也要继续走，否则嵌套在指令里的
+            # 业务键校不到——但要走到「逻辑子树」而不是指令字面值本身：
+            # - $set: 值是 {var: expr}，每个 expr 子树都要 walk
+            # - $switch[i].then / $if 的 $then/$else：都走
+            if k == "$then" or k == "$else":
+                _walk_validate(v, f"{path}.{k}", issues)
+            elif k == "$set" and isinstance(v, dict):
+                for vk, vv in v.items():
+                    _walk_validate(vv, f"{path}.$set.{vk}", issues)
+            elif k == "$switch" and isinstance(v, list):
+                for i, branch in enumerate(v):
+                    if isinstance(branch, dict):
+                        for bk, bv in branch.items():
+                            _walk_validate(
+                                bv, f"{path}.$switch[{i}].{bk}", issues,
+                            )
+            elif k.startswith("$"):
                 continue
-            _walk_validate(v, f"{path}.{k}", issues)
+            else:
+                _walk_validate(v, f"{path}.{k}", issues)
     elif isinstance(node, list):
         for i, v in enumerate(node):
             _walk_validate(v, f"{path}[{i}]", issues)
@@ -269,6 +484,10 @@ async def validate(
             )
         else:
             _walk_validate(tree, "$", issues)
+            # JSON 解析成功的情况下，再扫一遍源码建立 path → (line,col) 索引，
+            # 把上面 walker 产出的所有 issue 补上行/列，让前端 Monaco 能精确高亮。
+            positions = _index_json_positions(template)
+            issues = [_attach_pos(i, positions) for i in issues]
 
     return ValidateResponse(
         ok=not any(i.level == "error" for i in issues),
