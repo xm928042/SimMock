@@ -96,6 +96,18 @@
           实时预览
           <el-tag v-if="preview?.mode" size="small">模式：{{ preview.mode }}</el-tag>
         </div>
+
+        <!--
+          模拟请求上下文：用户在这里填的 method / path / headers / query 等
+          会作为预览 / 试一试的 request.* 输入，方便调试 ${request.headers.x}
+          这种依赖请求上下文的表达式。改动会自动触发 schedulePreview。
+        -->
+        <request-context-form
+          v-model="requestCtx"
+          v-model:open="ctxOpen"
+          @update:model-value="schedulePreview"
+        />
+
         <pre v-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
         <div v-else-if="preview?.error" class="preview-error">
           <el-alert type="error" :closable="false" show-icon>
@@ -125,7 +137,7 @@
       v-model:visible="functionVisible"
       @insert="onInsertSnippet"
     />
-    <try-runner v-model:visible="tryVisible" />
+    <try-runner v-model:visible="tryVisible" :request-ctx="requestCtx" />
   </div>
 </template>
 
@@ -148,11 +160,13 @@ import {
   previewTemplate,
   validateTemplate,
   type PreviewResult,
+  type RequestCtx,
   type ValidateIssue,
 } from '@/api/template'
 import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
 import KvEditor from './KvEditor.vue'
+import RequestContextForm from './RequestContextForm.vue'
 
 const props = defineProps<{ modelValue: ApiExample }>()
 const emit = defineEmits<{
@@ -166,6 +180,19 @@ const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
 const functionVisible = ref(false)
 const tryVisible = ref(false)
+
+// 模拟请求上下文：第一次进编辑器时默认 GET /demo + 空 headers/query/body
+// 用 ref 而不是 reactive，方便整体替换；初始打开折叠态由 ctxOpen 控制
+const requestCtx = ref<RequestCtx>({
+  method: 'GET',
+  path: '/demo',
+  headers: {},
+  query: {},
+  path_params: {},
+  body: '',
+  client_ip: '',
+})
+const ctxOpen = ref(false)
 
 let previewTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -181,7 +208,11 @@ async function runPreview() {
     return
   }
   try {
-    const { data } = await previewTemplate({ template: tpl, mode: 'auto' })
+    const { data } = await previewTemplate({
+      template: tpl,
+      mode: 'auto',
+      request: requestCtx.value,
+    })
     preview.value = data
   } catch {
     preview.value = {

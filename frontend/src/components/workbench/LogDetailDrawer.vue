@@ -1,0 +1,295 @@
+<!--
+  日志详情抽屉。
+
+  设计取舍：
+  - request / response 分两栏。前面只是 ``<pre>{{ JSON.stringify(detail, null, 2) }}</pre>``，
+    一坨字串看起来不友好；这里改成 KV 表 + body 美化。
+  - headers / query 用 el-table 渲染，方便复制单个值。
+  - body 自动识别 JSON：能 parse 就 indent=2 美化；其它情况按原文显示。
+  - 想保留"看原始 JSON"的退路：右上角加"原始视图"开关，切换成单 pre。
+-->
+<template>
+  <el-drawer v-model="open" title="日志详情" direction="rtl" size="55%">
+    <template v-if="detail">
+      <header class="ld-summary">
+        <div class="ld-row">
+          <span :class="['m-tag', `m-${detail.request_method.toLowerCase()}`]">
+            {{ detail.request_method }}
+          </span>
+          <span class="ld-path">{{ detail.request_path }}</span>
+          <el-tag
+            :type="statusTagType(detail.response_status)"
+            size="small"
+          >
+            {{ detail.response_status }}
+          </el-tag>
+          <el-tag size="small" type="info">{{ detail.matched_rule }}</el-tag>
+          <el-tag size="small">{{ detail.latency_ms }} ms</el-tag>
+        </div>
+        <div class="ld-meta">
+          <span>客户端：{{ detail.client_ip || '—' }}</span>
+          <span>时间：{{ detail.created_at }}</span>
+          <span>api_id：{{ detail.api_id ?? '—' }}</span>
+          <span>example_id：{{ detail.example_id ?? '—' }}</span>
+        </div>
+        <div class="ld-toggle">
+          <el-switch
+            v-model="rawMode"
+            inline-prompt
+            active-text="原文"
+            inactive-text="结构化"
+          />
+        </div>
+      </header>
+
+      <template v-if="rawMode">
+        <pre class="raw-box">{{ JSON.stringify(detail, null, 2) }}</pre>
+      </template>
+
+      <template v-else>
+        <section class="ld-section">
+          <h4>请求</h4>
+          <kv-table
+            title="Headers"
+            :data="detail.request_headers"
+            empty="无请求头"
+          />
+          <kv-table
+            title="Query"
+            :data="detail.request_query"
+            empty="无查询参数"
+          />
+          <div class="ld-body">
+            <div class="ld-body-title">Body</div>
+            <pre class="body-box">{{ formatBody(detail.request_body) || '—' }}</pre>
+          </div>
+        </section>
+
+        <el-divider />
+
+        <section class="ld-section">
+          <h4>响应</h4>
+          <kv-table
+            title="Headers"
+            :data="detail.response_headers"
+            empty="无响应头"
+          />
+          <div class="ld-body">
+            <div class="ld-body-title">Body</div>
+            <pre class="body-box">{{ formatBody(detail.response_body) || '—' }}</pre>
+          </div>
+        </section>
+      </template>
+    </template>
+
+    <el-empty v-else description="选择一条日志查看详情" />
+  </el-drawer>
+</template>
+
+<script setup lang="ts">
+import { computed, defineComponent, h, ref } from 'vue'
+
+import type { LogDetail } from '@/api/logs'
+
+const props = defineProps<{
+  visible: boolean
+  detail: LogDetail | null
+}>()
+const emit = defineEmits<{ (e: 'update:visible', v: boolean): void }>()
+
+const open = computed({
+  get: () => props.visible,
+  set: (v) => emit('update:visible', v),
+})
+
+// "原始视图"开关：保留 JSON 全文显示，方便复制完整 payload。
+const rawMode = ref(false)
+
+function statusTagType(s: number) {
+  if (s >= 500) return 'danger'
+  if (s >= 400) return 'warning'
+  return 'success'
+}
+
+/**
+ * 尝试把 body 当 JSON 美化；失败就按原文。
+ *
+ * 故意不基于 Content-Type 判断：用户的接口可能 text/plain 但 body 仍是 JSON，
+ * 或者反过来（缺 Content-Type），用启发式更贴近真实场景。
+ */
+function formatBody(body: string | null | undefined): string {
+  if (!body) return ''
+  const trimmed = body.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2)
+    } catch {
+      /* 失败回落到原文 */
+    }
+  }
+  return body
+}
+
+/**
+ * KvTable：把 ``{ a: '1', b: '2' }`` 渲染成两列表格。
+ *
+ * 写成同文件局部组件避免再开一份独立 .vue。容忍 data 为 null/undefined/空对象
+ * 三种"没有内容"的形态，统一用 empty 文案兜底，避免 el-table 报"没有数据"。
+ */
+const KvTable = defineComponent({
+  name: 'KvTable',
+  props: {
+    title: { type: String, required: true },
+    data: {
+      type: Object as () => Record<string, any> | null | undefined,
+      default: null,
+    },
+    empty: { type: String, default: '无' },
+  },
+  setup(p) {
+    return () => {
+      const entries = p.data
+        ? Object.entries(p.data).map(([k, v]) => ({
+            key: k,
+            // 值用 String 强转，对象/数组先 stringify，避免 cell 渲染失败
+            value:
+              typeof v === 'object' && v !== null
+                ? JSON.stringify(v)
+                : String(v),
+          }))
+        : []
+      return h('div', { class: 'kv-table-block' }, [
+        h('div', { class: 'kv-table-title' }, p.title),
+        entries.length
+          ? h(
+              'table',
+              { class: 'kv-table' },
+              [
+                h('tbody', entries.map((e) =>
+                  h('tr', { key: e.key }, [
+                    h('td', { class: 'kv-k' }, e.key),
+                    h('td', { class: 'kv-v' }, e.value),
+                  ]),
+                )),
+              ],
+            )
+          : h('div', { class: 'kv-empty' }, p.empty),
+      ])
+    }
+  },
+})
+</script>
+
+<style scoped>
+.ld-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ebeef5;
+  margin-bottom: 12px;
+  position: relative;
+}
+
+.ld-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ld-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+  flex: 1;
+}
+
+.ld-meta {
+  font-size: 12px;
+  color: #909399;
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ld-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+.ld-section { padding-bottom: 6px; }
+.ld-section h4 {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  color: #303133;
+}
+
+.ld-body { margin-top: 8px; }
+.ld-body-title {
+  font-size: 12px;
+  color: #606266;
+  margin-bottom: 4px;
+}
+
+.body-box, .raw-box {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  padding: 10px 12px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 360px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:deep(.kv-table-block) { margin-bottom: 10px; }
+:deep(.kv-table-title) {
+  font-size: 12px;
+  color: #606266;
+  margin-bottom: 4px;
+}
+:deep(.kv-table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  border: 1px solid #ebeef5;
+}
+:deep(.kv-table td) {
+  border: 1px solid #ebeef5;
+  padding: 4px 8px;
+  vertical-align: top;
+  word-break: break-all;
+}
+:deep(.kv-table .kv-k) {
+  background: #fafafa;
+  width: 30%;
+  color: #606266;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+:deep(.kv-table .kv-v) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+:deep(.kv-empty) {
+  font-size: 12px;
+  color: #909399;
+  padding: 4px 0;
+}
+
+.m-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: #fff;
+}
+.m-get { background: #67c23a; }
+.m-post { background: #409eff; }
+.m-put { background: #e6a23c; }
+.m-delete { background: #f56c6c; }
+.m-patch { background: #909399; }
+.m-head, .m-options { background: #606266; }
+</style>

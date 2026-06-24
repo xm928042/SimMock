@@ -85,14 +85,7 @@
       @size-change="onSize"
     />
 
-    <el-drawer
-      v-model="detailOpen"
-      title="日志详情"
-      direction="rtl"
-      size="50%"
-    >
-      <pre v-if="detail" class="detail-box">{{ JSON.stringify(detail, null, 2) }}</pre>
-    </el-drawer>
+    <log-detail-drawer v-model:visible="detailOpen" :detail="detail" />
   </div>
 </template>
 
@@ -110,6 +103,7 @@ import {
   type LogDetail,
   type LogFilter,
 } from '@/api/logs'
+import LogDetailDrawer from '@/components/workbench/LogDetailDrawer.vue'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 const RULES = ['exact', 'template', 'regex', 'not_matched', 'render_failed']
@@ -228,16 +222,6 @@ async function onClear() {
   padding: 8px 12px;
   border-top: 1px solid #ebeef5;
   justify-content: flex-end;
-}
-
-.detail-box {
-  background: #1e1e1e;
-  color: #d4d4d4;
-  padding: 12px;
-  border-radius: 4px;
-  font-size: 12px;
-  white-space: pre-wrap;
-  overflow: auto;
 }
 
 .m-tag {

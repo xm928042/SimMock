@@ -58,11 +58,37 @@
             :class="['el-item', { active: ex.id === currentExampleId }]"
             @click="currentExampleId = ex.id"
           >
-            <span class="el-name">
+            <span class="el-name" :title="ex.name">
               {{ ex.name }}
               <el-tag v-if="ex.is_default" size="small" type="success">默认</el-tag>
             </span>
-            <span class="el-meta">{{ ex.status_code }}</span>
+            <span class="el-actions">
+              <!--
+                非默认 example 上 hover 出现"设为默认"按钮：直接调用
+                PUT /examples/{id} { is_default: true }，
+                后端会自动把同 API 下其它 default 取消，前端只需 patch
+                本地列表的两条状态，避免整体重拉造成抽屉折叠态等丢失。
+
+                .stop 是关键：列表项整体绑了 click 切换选中，
+                没有 .stop 的话点按钮也会触发选中事件。
+              -->
+              <el-tooltip
+                v-if="!ex.is_default"
+                content="设为默认"
+                placement="left"
+              >
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :loading="settingDefaultId === ex.id"
+                  @click.stop="onSetDefault(ex)"
+                >
+                  <el-icon><star /></el-icon>
+                </el-button>
+              </el-tooltip>
+              <span class="el-meta">{{ ex.status_code }}</span>
+            </span>
           </li>
         </ul>
       </aside>
@@ -84,7 +110,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Plus } from '@element-plus/icons-vue'
+import { Plus, Star } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -97,6 +123,7 @@ import {
 import {
   createExample,
   listExamples,
+  updateExample,
   type ApiExample,
 } from '@/api/examples'
 import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
@@ -126,6 +153,8 @@ const form = reactive<Partial<ApiItem>>({
 
 const examples = ref<ApiExample[]>([])
 const currentExampleId = ref<number | null>(null)
+// 单独跟踪当前正在切换默认的 example id，让按钮显示 loading 同时屏蔽重复点击
+const settingDefaultId = ref<number | null>(null)
 const currentExample = computed(() =>
   examples.value.find((e) => e.id === currentExampleId.value) || null,
 )
@@ -183,6 +212,28 @@ function onExampleSaved(updated: ApiExample) {
   if (idx >= 0) examples.value[idx] = updated
   // 切换默认时其它 example 的 is_default 也要刷新，简便起见整体重拉
   if (updated.is_default) load()
+}
+
+/**
+ * 在列表项上点"设为默认"。
+ *
+ * 这里不复用 load()：因为整列表重拉会导致用户在编辑器里的草稿状态、
+ * 折叠态、滚动位置全部丢失。所以只在本地数组里把所有 is_default 翻成
+ * false，再把目标那条置为 true。后端的"同 API 唯一默认"约束已经
+ * 在 PUT /examples 内部维护好，前端只是把视图同步过去。
+ */
+async function onSetDefault(ex: ApiExample) {
+  if (ex.is_default) return
+  settingDefaultId.value = ex.id
+  try {
+    const { data } = await updateExample(ex.id, { is_default: true })
+    examples.value = examples.value.map((e) =>
+      e.id === ex.id ? data : { ...e, is_default: false },
+    )
+    ElMessage.success(`已将「${ex.name}」设为默认响应`)
+  } finally {
+    settingDefaultId.value = null
+  }
 }
 
 function onExampleDeleted(id: number) {
@@ -256,6 +307,7 @@ function onExampleDeleted(id: number) {
 .el-item.active { background: #ecf5ff; color: #409eff; font-weight: 600; }
 
 .el-name { display: inline-flex; align-items: center; gap: 6px; }
+.el-actions { display: inline-flex; align-items: center; gap: 6px; }
 .el-meta { color: #909399; font-size: 12px; }
 
 .example-editor-wrap {
