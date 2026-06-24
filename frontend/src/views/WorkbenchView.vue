@@ -12,34 +12,61 @@
         <div class="wb-side-head">
           <span class="wb-title">{{ project?.name || '加载中...' }}</span>
           <div class="wb-side-actions">
-            <el-button-group>
-              <el-tooltip content="调用日志" placement="bottom">
-                <el-button
-                  :type="isLogActive ? 'primary' : 'default'"
-                  size="small"
-                  @click="goLogs"
-                >
-                  <el-icon><document /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-tooltip content="项目设置" placement="bottom">
-                <el-button size="small" @click="goSettings">
-                  <el-icon><setting /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-tooltip content="用户手册" placement="bottom">
-                <el-button size="small" @click="manualVisible = true">
-                  <el-icon><reading /></el-icon>
-                </el-button>
-              </el-tooltip>
-            </el-button-group>
-          </div>
+          <el-button-group>
+            <el-tooltip content="调用日志" placement="bottom">
+              <el-button
+                :type="isLogActive ? 'primary' : 'default'"
+                size="small"
+                @click="goLogs"
+              >
+                <el-icon><document /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="项目设置" placement="bottom">
+              <el-button size="small" @click="goSettings">
+                <el-icon><setting /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <!--
+              导出：把整个项目（目录 + API + example）落成 JSON 文件下载
+              导入：从 JSON 文件恢复/合并到当前项目；method+path 冲突自动追加 -copy 后缀
+              入口故意做小图标，避免抢工具栏视觉焦点；危险性也不高（不会删数据）
+            -->
+            <el-tooltip content="导出项目" placement="bottom">
+              <el-button size="small" :loading="exporting" @click="onExport">
+                <el-icon><download /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="导入项目" placement="bottom">
+              <el-button size="small" :loading="importing" @click="onImportClick">
+                <el-icon><upload /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="用户手册" placement="bottom">
+              <el-button size="small" @click="manualVisible = true">
+                <el-icon><reading /></el-icon>
+              </el-button>
+            </el-tooltip>
+          </el-button-group>
+          <!--
+            隐藏的文件选择器：点导入按钮触发 click，文件 change 后再走 onImportFile
+            放在 button-group 外是为了完全不占布局
+          -->
+          <input
+            ref="fileInputRef"
+            type="file"
+            accept=".json,application/json"
+            style="display: none"
+            @change="onImportFile"
+          />
         </div>
-        <directory-tree
-          :project-id="projectId"
-          :selected-api-id="selectedApiId"
-          @select="onSelectApi"
-        />
+      </div>
+      <directory-tree
+        ref="treeRef"
+        :project-id="projectId"
+        :selected-api-id="selectedApiId"
+        @select="onSelectApi"
+      />
       </aside>
 
       <section class="wb-main">
@@ -54,12 +81,24 @@
 <script setup lang="ts">
 import { computed, onMounted, provide, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Document, Reading, Setting } from '@element-plus/icons-vue'
+import {
+  Document,
+  Download,
+  Reading,
+  Setting,
+  Upload,
+} from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import AppShell from '@/components/AppShell.vue'
 import DirectoryTree from '@/components/workbench/DirectoryTree.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { getProject, type Project } from '@/api/projects'
+import {
+  exportProject,
+  importProject,
+  type PortExport,
+} from '@/api/port'
 
 const route = useRoute()
 const router = useRouter()
@@ -67,6 +106,10 @@ const router = useRouter()
 const projectId = computed(() => Number(route.params.id))
 const project = ref<Project | null>(null)
 const manualVisible = ref(false)
+const exporting = ref(false)
+const importing = ref(false)
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const treeRef = ref<InstanceType<typeof DirectoryTree> | null>(null)
 
 /**
  * 把 project 注入到下游：ApiDetailView 需要 project.base_path 来拼 mock URL。
@@ -100,6 +143,90 @@ function goLogs() {
 
 function goSettings() {
   router.push({ name: 'project-settings', params: { id: projectId.value } })
+}
+
+/**
+ * 导出：调后端 export 拿到完整快照 → 在浏览器侧拼成 Blob 触发下载。
+ * 文件名带项目 code + 时间戳，便于多次导出区分。
+ */
+async function onExport() {
+  if (!projectId.value) return
+  exporting.value = true
+  try {
+    const { data } = await exportProject(projectId.value)
+    const blob = new Blob([JSON.stringify(data, null, 2)], {
+      type: 'application/json',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    const code = (data.project as { code?: string }).code || 'project'
+    // 时间戳精确到秒，避免一次性多次导出文件覆盖
+    const ts = new Date()
+      .toISOString()
+      .replace(/[:.]/g, '-')
+      .slice(0, 19)
+    a.href = url
+    a.download = `mockplant-${code}-${ts}.json`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+    ElMessage.success('已导出 JSON 文件')
+  } finally {
+    exporting.value = false
+  }
+}
+
+/** 点导入按钮：触发隐藏 input 的文件选择对话框。*/
+function onImportClick() {
+  fileInputRef.value?.click()
+}
+
+/**
+ * 文件选完后的处理：读文件 → 解析 JSON → 调后端 import →
+ * 弹摘要 → 重拉树。中间任何一步出错都给一个明确提示。
+ */
+async function onImportFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  // 清空 value 防止下次选同一个文件不触发 change
+  input.value = ''
+  if (!file) return
+  importing.value = true
+  try {
+    const text = await file.text()
+    let parsed: PortExport
+    try {
+      parsed = JSON.parse(text) as PortExport
+    } catch (e) {
+      ElMessage.error('文件不是合法 JSON')
+      return
+    }
+    if (parsed.schema_version !== 1) {
+      ElMessage.error(`不支持的 schema_version=${parsed.schema_version}`)
+      return
+    }
+    await ElMessageBox.confirm(
+      `将把该 JSON 中的 ${(parsed.apis || []).length} 个接口` +
+        `合并到当前项目，path 冲突会自动加 -copy 后缀，确认导入？`,
+      '导入项目',
+      { type: 'warning' },
+    ).catch(() => {
+      throw new Error('CANCEL')
+    })
+    const { data: summary } = await importProject(projectId.value, parsed)
+    ElMessage.success(
+      `导入完成：新建目录 ${summary.directories_created}，` +
+        `接口 ${summary.apis_created}（改名 ${summary.apis_renamed}），` +
+        `example ${summary.examples_created}`,
+    )
+    await treeRef.value?.reload()
+  } catch (e) {
+    if (e instanceof Error && e.message === 'CANCEL') return
+    // 其它异常由 axios 拦截器统一弹错误，这里不重复
+  } finally {
+    importing.value = false
+  }
 }
 </script>
 

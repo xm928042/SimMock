@@ -175,6 +175,9 @@ async function reload() {
   }
 }
 
+// 把 reload 暴露给父组件：导入/导出完成后 WorkbenchView 需要刷新树
+defineExpose({ reload })
+
 function dirToNode(d: TreeDirectory): TreeNode {
   return {
     key: `dir-${d.id}`,
