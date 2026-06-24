@@ -41,6 +41,26 @@
           </el-button>
         </el-form-item>
       </el-form>
+
+      <!--
+        Mock URL 速览：把项目 base_path 和接口 path 拼起来；
+        点"复制"把完整 URL（含 location.origin）放到剪贴板。
+        路径里的 {param} / 正则会原样保留——测试工程师自己替换。
+      -->
+      <div class="ad-mock-url">
+        <el-tag type="info" effect="plain" size="small">Mock URL</el-tag>
+        <code class="mock-url-text" :title="mockUrl">{{ mockUrl }}</code>
+        <el-tooltip content="复制完整 URL（含 origin）" placement="top">
+          <el-button size="small" link @click="onCopyMockUrl">
+            <el-icon><document-copy /></el-icon>
+          </el-button>
+        </el-tooltip>
+        <el-tooltip content="复制 curl 命令" placement="top">
+          <el-button size="small" link @click="onCopyCurl">
+            <el-icon><promotion /></el-icon>
+          </el-button>
+        </el-tooltip>
+      </div>
     </header>
 
     <main class="ad-body">
@@ -56,7 +76,7 @@
             v-for="ex in examples"
             :key="ex.id"
             :class="['el-item', { active: ex.id === currentExampleId }]"
-            @click="currentExampleId = ex.id"
+            @click="onSwitchExample(ex.id)"
           >
             <span class="el-name" :title="ex.name">
               {{ ex.name }}
@@ -97,6 +117,7 @@
         <example-editor
           v-if="currentExample"
           :key="currentExample.id"
+          ref="editorRef"
           :model-value="currentExample"
           @saved="onExampleSaved"
           @deleted="onExampleDeleted"
@@ -108,10 +129,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { Plus, Star } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { DocumentCopy, Plus, Promotion, Star } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
   getApi,
@@ -120,6 +141,7 @@ import {
   type HttpMethod,
   type MatchType,
 } from '@/api/apis'
+import type { Project } from '@/api/projects'
 import {
   createExample,
   listExamples,
@@ -141,6 +163,9 @@ const METHODS: HttpMethod[] = [
 const route = useRoute()
 const apiId = computed(() => Number(route.params.apiId))
 
+// WorkbenchView 把 project 注入下来，用来拼 mock url
+const workbenchProject = inject<Ref<Project | null>>('workbenchProject')
+
 const loading = ref(false)
 const saving = ref(false)
 const form = reactive<Partial<ApiItem>>({
@@ -158,6 +183,63 @@ const settingDefaultId = ref<number | null>(null)
 const currentExample = computed(() =>
   examples.value.find((e) => e.id === currentExampleId.value) || null,
 )
+
+/**
+ * 拼出可访问的 mock URL：
+ * - base_path 是项目设置里的前缀（例如 /demo），缺省取 project.code
+ * - 接口 path 已经以 / 开头，所以直接拼
+ * - 不强制 origin，使用 location.origin 让本地 / 测试 / 生产环境通用
+ * - 路径里的 {param} 不替换，让测试工程师自己改成具体值
+ */
+const mockUrl = computed(() => {
+  const p = workbenchProject?.value
+  if (!p) return ''
+  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  const base = p.base_path || `/${p.code}`
+  return `${origin}${base}${form.path || ''}`
+})
+
+/**
+ * 兼容性写入剪贴板。
+ * 优先 navigator.clipboard.writeText；在 http://localhost 或没权限的旧浏览器
+ * 上，回退到老式 execCommand('copy')，避免直接报错。
+ */
+async function copyToClipboard(text: string) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return
+    }
+  } catch {
+    /* fall through */
+  }
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.style.position = 'fixed'
+  ta.style.opacity = '0'
+  document.body.appendChild(ta)
+  ta.select()
+  document.execCommand('copy')
+  document.body.removeChild(ta)
+}
+
+async function onCopyMockUrl() {
+  await copyToClipboard(mockUrl.value)
+  ElMessage.success('Mock URL 已复制到剪贴板')
+}
+
+async function onCopyCurl() {
+  // 简易 curl 拼装：方法 + URL；POST/PUT 留个 -d '' 占位提示用户填 body
+  const method = (form.method || 'GET').toUpperCase()
+  const hasBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
+  const parts = ['curl -i', `-X ${method}`, `'${mockUrl.value}'`]
+  if (hasBody) parts.push(`-H 'Content-Type: application/json' -d '{}'`)
+  await copyToClipboard(parts.join(' '))
+  ElMessage.success('curl 命令已复制')
+}
+
+// 拿到 ExampleEditor 的 expose（isDirty），用于切换 example 前确认
+const editorRef = ref<{ isDirty: { value: boolean } } | null>(null)
 
 watch(apiId, load, { immediate: true })
 
@@ -183,6 +265,29 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+/**
+ * 切换 example 前的拦截：
+ * 当前编辑器有未保存修改时，先弹个确认；用户选"放弃"才真的切。
+ * 不能放在 watch 里做拦截——因为 currentExampleId 是 v-model 模式的本地状态，
+ * 在 setter 阶段拦截需要 setter 函数，复杂；这里把 li 的 click handler
+ * 改成显式调用，简单直接。
+ */
+async function onSwitchExample(id: number) {
+  if (id === currentExampleId.value) return
+  if (editorRef.value?.isDirty.value) {
+    try {
+      await ElMessageBox.confirm(
+        '当前 Example 有未保存的修改，切换后将丢失。是否继续？',
+        '未保存的修改',
+        { type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续编辑' },
+      )
+    } catch {
+      return
+    }
+  }
+  currentExampleId.value = id
 }
 
 async function onSaveBasic() {
@@ -260,6 +365,28 @@ function onExampleDeleted(id: number) {
 
 .basic-form :deep(.el-form-item) {
   margin-bottom: 12px;
+}
+
+.ad-mock-url {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 10px;
+  border-top: 1px dashed #ebeef5;
+  margin-top: 6px;
+}
+
+.mock-url-text {
+  flex: 1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: #303133;
+  background: #fafafa;
+  padding: 2px 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ad-body {

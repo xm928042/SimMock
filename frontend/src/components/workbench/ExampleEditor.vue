@@ -48,9 +48,20 @@
             </el-button>
           </el-tooltip>
         </el-button-group>
-        <el-button type="primary" :loading="saving" size="small" @click="onSave">
-          保存
-        </el-button>
+        <el-tooltip
+          :content="isDirty ? '有未保存修改（⌘/Ctrl+S）' : '已保存'"
+          placement="bottom"
+        >
+          <el-button
+            type="primary"
+            :loading="saving"
+            size="small"
+            :disabled="!isDirty"
+            @click="onSave"
+          >
+            保存{{ isDirty ? ' *' : '' }}
+          </el-button>
+        </el-tooltip>
         <el-popconfirm title="确认删除该 example？" @confirm="onDelete">
           <template #reference>
             <el-button type="danger" plain size="small">删除</el-button>
@@ -142,7 +153,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, toRaw, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import {
   Collection,
   Cpu,
@@ -180,6 +191,21 @@ const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
 const functionVisible = ref(false)
 const tryVisible = ref(false)
+
+/**
+ * "未保存修改"追踪：
+ * - snapshot 是上一次"已保存"的快照 JSON 字符串
+ * - isDirty 用当前 form 的 JSON 与 snapshot 对比；任何字段（包含 KV 嵌套）
+ *   变了都算 dirty
+ * - 用 JSON.stringify 而不是浅比较，主要因为 response_headers / match_*
+ *   是嵌套对象，浅比较会漏检；副作用是大模板序列化稍慢，但 example 体量
+ *   一般 <10KB，可以忽略。
+ */
+function snapshotOf(v: ApiExample): string {
+  return JSON.stringify(v)
+}
+let savedSnapshot = snapshotOf(props.modelValue)
+const isDirty = computed(() => snapshotOf(toRaw(form)) !== savedSnapshot)
 
 // 模拟请求上下文：第一次进编辑器时默认 GET /demo + 空 headers/query/body
 // 用 ref 而不是 reactive，方便整体替换；初始打开折叠态由 ctxOpen 控制
@@ -255,6 +281,9 @@ async function onSave() {
     const payload = toRaw(form)
     const { data } = await updateExample(payload.id, payload)
     ElMessage.success('已保存')
+    // 用刚刚保存返回值作为新的 snapshot，避免乐观更新与服务器实际值漂移
+    savedSnapshot = snapshotOf(data)
+    Object.assign(form, data)
     emit('saved', data)
   } finally {
     saving.value = false
@@ -293,11 +322,50 @@ watch(
   () => props.modelValue,
   (next) => {
     Object.assign(form, next)
+    savedSnapshot = snapshotOf(next)
     preview.value = null
     issues.value = []
     schedulePreview()
   },
 )
+
+/**
+ * 全局快捷键：⌘/Ctrl+S 触发保存。
+ *
+ * - 仅在编辑器挂载期间生效；卸载时移除监听，避免离开后还拦截浏览器原生
+ *   "保存网页"
+ * - 即使不 dirty 也会阻断浏览器默认行为：在 mock 平台里"保存网页"几乎
+ *   没有意义，拦掉更好
+ */
+function onKeyDown(e: KeyboardEvent) {
+  const isSave = (e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'S')
+  if (!isSave) return
+  e.preventDefault()
+  if (isDirty.value && !saving.value) onSave()
+}
+
+/**
+ * 离开页面（关闭/刷新/导航）时若有未保存修改，触发浏览器原生确认弹窗。
+ * 注意浏览器只看 returnValue 是否被设置，不会展示自定义文案。
+ */
+function onBeforeUnload(e: BeforeUnloadEvent) {
+  if (isDirty.value) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('beforeunload', onBeforeUnload)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('beforeunload', onBeforeUnload)
+})
+
+// 通过 defineExpose 把 isDirty 暴露给父组件，便于在切换 example 时确认
+defineExpose({ isDirty })
 </script>
 
 <style scoped>

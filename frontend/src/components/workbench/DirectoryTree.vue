@@ -363,19 +363,40 @@ async function onNodeDrop(
 ) {
   const dragging: TreeNode = draggingNode.data
   const target: TreeNode = dropNode.data
-  if (type !== 'inner' || target.kind !== 'dir') return
+  // el-tree 的 allowDrop 已经挡住非法 type；但用户可能用键盘或脚本绕开，
+  // 这里再 defensive 拒一次，避免发出错误请求
+  if (type !== 'inner' || target.kind !== 'dir') {
+    ElMessage.warning('只能把节点拖入目录内部')
+    await reload()
+    return
+  }
+
+  // 把后端报错的 message 透出来：之前一律静默 reload，用户看不到原因
+  // （比如同名冲突、循环引用、目录被删等）。这里捕获 axios 错误体，
+  // 显示精确文案而不是默认的"请求失败"。
   try {
     if (dragging.kind === 'dir') {
-      await updateDirectory(dragging.id, { parent_id: target.id })
+      await updateDirectory(dragging.id, { parent_id: target.id }, { silent: true })
     } else {
-      await batchMoveApis(props.projectId, {
-        api_ids: [dragging.id],
-        target_directory_id: target.id,
-      })
+      await batchMoveApis(
+        props.projectId,
+        { api_ids: [dragging.id], target_directory_id: target.id },
+        { silent: true },
+      )
     }
-    ElMessage.success('移动成功')
+    ElMessage.success(`已移动到「${target.label}」`)
     await reload()
-  } catch {
+  } catch (err: any) {
+    // axios 响应错误体一般是 { code, message } 或 { detail: [...] }
+    const data = err?.response?.data
+    const msg =
+      data?.message ||
+      (Array.isArray(data?.detail)
+        ? data.detail.map((d: any) => d.msg).join('; ')
+        : data?.detail) ||
+      err?.message ||
+      '移动失败'
+    ElMessage.error(`移动失败：${msg}`)
     await reload()
   }
 }

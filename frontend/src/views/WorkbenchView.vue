@@ -52,7 +52,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, provide, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Document, Reading, Setting } from '@element-plus/icons-vue'
 
@@ -67,6 +67,12 @@ const router = useRouter()
 const projectId = computed(() => Number(route.params.id))
 const project = ref<Project | null>(null)
 const manualVisible = ref(false)
+
+/**
+ * 把 project 注入到下游：ApiDetailView 需要 project.base_path 来拼 mock URL。
+ * 用 provide 而不是 props，因为中间隔了 router-view，props drilling 麻烦。
+ */
+provide('workbenchProject', project)
 
 // 当前选中的接口 id（用来高亮树节点）；从路由参数读
 const selectedApiId = computed(() =>

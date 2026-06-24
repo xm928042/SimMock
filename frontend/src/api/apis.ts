@@ -58,13 +58,19 @@ export function deleteApi(apiId: number) {
   return api.delete(`/api/v1/apis/${apiId}`)
 }
 
-/** 批量移动接口到目标目录。用于树拖拽。*/
+/**
+ * 批量移动接口到目标目录。用于树拖拽。
+ *
+ * options.silent=true 时不让 axios 拦截器弹默认错误提示，业务方自己处理。
+ */
 export function batchMoveApis(
   projectId: number,
   payload: { api_ids: number[]; target_directory_id: number },
+  options?: { silent?: boolean },
 ) {
   return api.post(
     `/api/v1/projects/${projectId}/apis/batch-move`,
     payload,
+    { silent: options?.silent },
   )
 }
