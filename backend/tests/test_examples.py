@@ -244,3 +244,126 @@ async def test_clone_example_requires_member(session):
             f"/api/v1/examples/{src.id}/clone", headers=_bearer("bob")
         )
     assert r.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# M14 match-test：模拟一次请求，看本 example 能不能命中
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_match_test_hits_when_headers_and_query_satisfy(session):
+    """本 example 是唯一 example，条件被满足 → matches & would_be_selected 全 True。"""
+    _, _, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id,
+        name="vip",
+        status_code=200,
+        match_headers={"X-Role": "vip"},
+        match_query={"plan": "pro"},
+        is_default=False,
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/examples/{ex.id}/match-test",
+            headers=_bearer("alice"),
+            json={"headers": {"x-role": "vip"}, "query": {"plan": "pro"}},
+        )
+    body = r.json()
+    assert body["matches"] is True
+    assert body["would_be_selected"] is True
+    assert body["selected_example_id"] == ex.id
+
+
+@pytest.mark.asyncio
+async def test_match_test_explains_header_mismatch(session):
+    """请求头不对：matches=False，reason 应指出具体哪一项不对。"""
+    _, _, api = await _setup(session)
+    ex = ApiExample(
+        api_id=api.id,
+        name="vip",
+        status_code=200,
+        match_headers={"X-Role": "vip"},
+    )
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/examples/{ex.id}/match-test",
+            headers=_bearer("alice"),
+            json={"headers": {"x-role": "guest"}, "query": {}},
+        )
+    body = r.json()
+    assert body["matches"] is False
+    assert body["would_be_selected"] is False
+    # reason 中文：「请求头 X-Role 实际为 'guest'，期望 'vip'」
+    assert "X-Role" in body["reason"] and "vip" in body["reason"]
+
+
+@pytest.mark.asyncio
+async def test_match_test_default_loses_to_specific_example(session):
+    """default example 被同 API 下条件 example 抢先 → reason 解释路由优先级。"""
+    _, _, api = await _setup(session)
+    specific = ApiExample(
+        api_id=api.id,
+        name="vip-only",
+        status_code=200,
+        match_query={"plan": "pro"},
+        is_default=False,
+    )
+    fallback = ApiExample(
+        api_id=api.id,
+        name="default",
+        status_code=200,
+        is_default=True,
+    )
+    session.add_all([specific, fallback])
+    await session.commit()
+    await session.refresh(specific)
+    await session.refresh(fallback)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        # 站在 default 视角问：query=plan=pro 时会被抢
+        r = await c.post(
+            f"/api/v1/examples/{fallback.id}/match-test",
+            headers=_bearer("alice"),
+            json={"headers": {}, "query": {"plan": "pro"}},
+        )
+    body = r.json()
+    assert body["matches"] is True  # default 本身没条件，永远 match
+    assert body["would_be_selected"] is False
+    assert body["selected_example_id"] == specific.id
+    assert "vip-only" in body["reason"]
+
+
+@pytest.mark.asyncio
+async def test_match_test_requires_member(session):
+    _, _, api = await _setup(session)
+    ex = ApiExample(api_id=api.id, name="x", status_code=200)
+    session.add(ex)
+    bob = User(username="bob", password_hash=hash_password("p"))
+    session.add(bob)
+    await session.commit()
+    await session.refresh(ex)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/examples/{ex.id}/match-test",
+            headers=_bearer("bob"),
+            json={"headers": {}, "query": {}},
+        )
+    assert r.status_code == 403

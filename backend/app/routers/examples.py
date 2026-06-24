@@ -26,6 +26,8 @@ from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.example import ExampleCreate, ExampleRead, ExampleUpdate
+from app.services.mock_router import _example_matches, select_example
+from pydantic import BaseModel, Field
 
 router = APIRouter()
 
@@ -224,3 +226,138 @@ async def clone_example(
     await session.commit()
     await session.refresh(cloned)
     return cloned
+
+
+# ---------------------------------------------------------------------------
+# M14：命中测试 —— 给前端 ExampleEditor 上的「测试该 example 能命中」按钮用
+# ---------------------------------------------------------------------------
+
+
+class MatchTestRequest(BaseModel):
+    """请求体：模拟一次请求的 headers/query，问后端会不会选中本 example。
+
+    设计取舍：复用 mock_router._example_matches / select_example，
+    保证 UI 上的测试结论和真实 mock 路由完全一致；不暴露 method/path/body，
+    因为本 example 的「能不能命中」只取决于 match_headers / match_query。
+    （API 维度的 method/path/match_type 校验是另一个层级，不在 example 选择内。）
+    """
+
+    headers: dict[str, str] = Field(default_factory=dict)
+    query: dict[str, str] = Field(default_factory=dict)
+
+
+class MatchTestResponse(BaseModel):
+    matches: bool  # 本 example 的 match_headers/match_query 是否被请求满足
+    would_be_selected: bool  # 在同 API 下排序选择后，是否真的会被路由到本 example
+    selected_example_id: int | None = None
+    selected_example_name: str | None = None
+    reason: str  # 中文人话，便于前端直接展示给测试工程师
+
+
+@router.post(
+    "/examples/{example_id}/match-test",
+    response_model=MatchTestResponse,
+)
+async def match_test(
+    example_id: int,
+    body: MatchTestRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> MatchTestResponse:
+    """用一组模拟 headers/query，告诉用户：
+
+    1. 本 example 的 match_headers/match_query 条件**是否被满足**
+       —— 这一步只看自己的条件够不够严格
+    2. 在同 API 下「非 default 先匹配 → default 兜底」的实际选择顺序里，
+       是否最终就会路由到本 example —— 这一步揭示「条件满足但被别的
+       example 抢先」这种迷惑场景
+
+    任何一项为否时，``reason`` 字段会给出中文原因，提示用户该改哪个条件。
+    """
+    target = await _get_example_or_404(session, example_id)
+    api = await _get_api_or_404(session, target.api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+
+    headers = body.headers or {}
+    query = body.query or {}
+
+    # 第 1 层：单看本 example 的条件够不够
+    matches_self = _example_matches(target, headers, query)
+
+    # 第 2 层：把同 API 下全部 example 拉出来，按真实路由逻辑选一遍
+    examples = list(
+        (
+            await session.execute(
+                select(ApiExample).where(ApiExample.api_id == api.id)
+            )
+        ).scalars().all()
+    )
+    selected = select_example(examples, headers, query)
+
+    would_be_selected = selected is not None and selected.id == target.id
+
+    # 组装一个友好的中文 reason，让测试工程师看一眼就知道下一步该改哪
+    if would_be_selected:
+        reason = "命中：当前模拟请求会被路由到该 example。"
+    elif target.is_default and selected is not None and not selected.is_default:
+        reason = (
+            f"未命中：当前请求会先被同 API 下的非默认 example "
+            f"「{selected.name}」抢先匹配；只有它们都不命中时才会回退到本 default。"
+        )
+    elif not matches_self:
+        # 主要排查方向放最前，再加一行明确指引
+        diag = _diagnose_mismatch(target, headers, query)
+        reason = f"未命中：{diag}"
+    elif selected is not None and selected.id != target.id:
+        reason = (
+            f"未命中：本 example 的条件满足，但同 API 下另一个 example "
+            f"「{selected.name}」更早创建并率先匹配。可以调整 example 顺序"
+            f"或缩小另一个的匹配条件。"
+        )
+    elif selected is None:
+        reason = "未命中：同 API 下没有任何 example 能匹配该请求，也没有 default。"
+    else:
+        # 兜底分支，正常路径不应到达；保留以防未来 select_example 调整
+        reason = "未命中：未知原因，请检查 example 配置。"
+
+    return MatchTestResponse(
+        matches=matches_self,
+        would_be_selected=would_be_selected,
+        selected_example_id=selected.id if selected else None,
+        selected_example_name=selected.name if selected else None,
+        reason=reason,
+    )
+
+
+def _diagnose_mismatch(
+    example: ApiExample,
+    headers: dict[str, str],
+    query: dict[str, str],
+) -> str:
+    """逐项比对 match_headers/match_query，给一句最有用的中文原因。
+
+    只挑「第一处不匹配」回报，避免一次性糊一大堆细节让用户更迷茫。
+    """
+    if example.match_headers:
+        lowered = {str(k).lower(): v for k, v in headers.items()}
+        for k, v in example.match_headers.items():
+            expected = str(v) if v is not None else None
+            actual = lowered.get(str(k).lower())
+            if actual != expected:
+                if actual is None:
+                    return f"缺少请求头 {k!s}（期望 {expected!r}）。"
+                return (
+                    f"请求头 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
+                )
+    if example.match_query:
+        for k, v in example.match_query.items():
+            expected = str(v) if v is not None else None
+            actual = query.get(str(k))
+            if actual != expected:
+                if actual is None:
+                    return f"缺少 query 参数 {k!s}（期望 {expected!r}）。"
+                return (
+                    f"query 参数 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
+                )
+    return "match_headers / match_query 全部匹配，但本 example 仍未被选中。"
