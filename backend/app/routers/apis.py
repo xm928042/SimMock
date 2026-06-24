@@ -27,6 +27,7 @@ from app.deps import (
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.directory import Directory
+from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.api import (
@@ -236,3 +237,105 @@ async def batch_move_apis(
         .values(directory_id=body.target_directory_id)
     )
     await session.commit()
+
+
+# 路径 / method / directory / 等 ASCII 列表里允许使用的字符；其它字符不允许；
+# 用 ASCII whitelist 而非黑名单避免被绕过。
+_CLONE_NAME_SUFFIX = "（副本）"
+
+
+def _next_path_unique(existing_paths: set[str], original_path: str) -> str:
+    """生成同 method 下不冲突的新 path。
+
+    策略：在原 path 末尾追加 ``-copy``、再追加 ``-copy-2``、``-copy-3``……
+    直到不与现有 path 冲突。对路径里有 ``{id}`` 这种模板段也安全：只追加
+    suffix，不破坏现有结构。
+    """
+    if original_path not in existing_paths:
+        return original_path
+    base = f"{original_path}-copy"
+    if base not in existing_paths:
+        return base
+    i = 2
+    while True:
+        candidate = f"{original_path}-copy-{i}"
+        if candidate not in existing_paths:
+            return candidate
+        i += 1
+
+
+@router.post(
+    "/apis/{api_id}/clone",
+    response_model=ApiRead,
+    status_code=201,
+)
+async def clone_api(
+    api_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> Api:
+    """克隆一个 API 及其所有 example。
+
+    用法场景：测试工程师常会"基于一个已有 mock 做小改"——只想换状态
+    码或者 body，但保留路径形态、headers 匹配等。手动复制非常痛苦。
+
+    实现：
+    - 在同项目 / 同目录下创建新 Api，path 末尾追加 ``-copy`` 避免与
+      源 path 冲突；新 path 在同 method 下唯一即可，跨 method 不限。
+    - 拷贝所有 example：name 后缀加"（副本）"，is_default 强制为
+      False（避免与源接口的"唯一默认"约束打架）。
+    - 不复制日志：日志按"调用一次写一条"语义，复制没意义。
+    """
+    source = await _get_api_or_404(session, api_id)
+    project = await load_project_or_404(session, source.project_id)
+    await assert_member(session, project, current_user)
+
+    # 收集同项目下同 method 已有 path，给 _next_path_unique 用
+    existing = (
+        await session.execute(
+            select(Api.path).where(
+                Api.project_id == source.project_id,
+                Api.method == source.method,
+            )
+        )
+    ).all()
+    new_path = _next_path_unique({row[0] for row in existing}, source.path)
+
+    cloned = Api(
+        project_id=source.project_id,
+        directory_id=source.directory_id,
+        method=source.method,
+        path=new_path,
+        match_type=source.match_type,
+        priority=source.priority,
+        name=(source.name or "") + _CLONE_NAME_SUFFIX if source.name else None,
+        description=source.description,
+    )
+    session.add(cloned)
+    await session.flush()  # 拿到 cloned.id 才能挂 example
+
+    # 复制全部 example
+    src_examples = (
+        await session.execute(
+            select(ApiExample).where(ApiExample.api_id == source.id)
+        )
+    ).scalars().all()
+    for ex in src_examples:
+        session.add(
+            ApiExample(
+                api_id=cloned.id,
+                name=f"{ex.name}{_CLONE_NAME_SUFFIX}",
+                match_headers=ex.match_headers,
+                match_query=ex.match_query,
+                status_code=ex.status_code,
+                response_headers=ex.response_headers,
+                response_body=ex.response_body,
+                response_delay=ex.response_delay,
+                # 强制为 False：克隆出的 example 不应自动顶替原默认
+                is_default=False,
+            )
+        )
+
+    await session.commit()
+    await session.refresh(cloned)
+    return cloned

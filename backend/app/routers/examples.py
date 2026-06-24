@@ -165,3 +165,62 @@ async def delete_example(
 
     await session.execute(delete(ApiExample).where(ApiExample.id == example.id))
     await session.commit()
+
+
+@router.post(
+    "/examples/{example_id}/clone",
+    response_model=ExampleRead,
+    status_code=201,
+)
+async def clone_example(
+    example_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> ApiExample:
+    """在同 API 下复制一个 example。
+
+    用法：调好的"成功响应"想衍生一个"超时 / 错误"变体，又不想从头
+    重写 headers 匹配。复制后只改差异部分即可。
+
+    实现细节：
+    - name 末尾追加"（副本）"；如同 API 下已有同名复本，再加 -2、-3...
+    - is_default 强制 False：避免与现有 default 冲突
+    - match_headers / match_query 原样保留；用户通常会立刻去改它们来
+      让新 example 命中不同请求
+    """
+    source = await _get_example_or_404(session, example_id)
+    api = await _get_api_or_404(session, source.api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+
+    # 取同 API 下所有 example name，组装出不冲突的新 name
+    existing_names = {
+        row[0]
+        for row in (
+            await session.execute(
+                select(ApiExample.name).where(ApiExample.api_id == api.id)
+            )
+        ).all()
+    }
+    base_name = f"{source.name}（副本）"
+    new_name = base_name
+    suffix = 2
+    while new_name in existing_names:
+        new_name = f"{base_name}-{suffix}"
+        suffix += 1
+
+    cloned = ApiExample(
+        api_id=source.api_id,
+        name=new_name,
+        match_headers=source.match_headers,
+        match_query=source.match_query,
+        status_code=source.status_code,
+        response_headers=source.response_headers,
+        response_body=source.response_body,
+        response_delay=source.response_delay,
+        is_default=False,
+    )
+    session.add(cloned)
+    await session.commit()
+    await session.refresh(cloned)
+    return cloned

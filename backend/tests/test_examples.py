@@ -159,3 +159,88 @@ async def test_non_member_cannot_create_example(session):
             json={"name": "x"},
         )
     assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_clone_example_copies_fields_and_renames(session):
+    """POST /examples/{id}/clone：name 末尾追加（副本）；is_default 强制 False。
+
+    复制场景：基于一个 success example 衍生一个超时变体；
+    复制后用户只改差异部分，不必从头写 headers/body。
+    """
+    _, _, api = await _setup(session)
+    src = ApiExample(
+        api_id=api.id,
+        name="ok",
+        status_code=200,
+        response_body='{"ok":true}',
+        response_headers={"X-Src": "1"},
+        match_headers={"X-User": "1"},
+        match_query={"flag": "1"},
+        response_delay=100,
+        is_default=True,
+    )
+    session.add(src)
+    await session.commit()
+    await session.refresh(src)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/examples/{src.id}/clone", headers=_bearer("alice")
+        )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["name"] == "ok（副本）"
+    assert body["status_code"] == 200
+    assert body["response_body"] == '{"ok":true}'
+    assert body["response_headers"] == {"X-Src": "1"}
+    assert body["match_headers"] == {"X-User": "1"}
+    assert body["match_query"] == {"flag": "1"}
+    assert body["response_delay"] == 100
+    # 不可继承源 is_default，避免破坏 "唯一默认" 约束
+    assert body["is_default"] is False
+    assert body["id"] != src.id
+
+
+@pytest.mark.asyncio
+async def test_clone_example_handles_name_conflict(session):
+    """同 API 下二次克隆：name 追加 -2 / -3 直到不冲突。"""
+    _, _, api = await _setup(session)
+    src = ApiExample(api_id=api.id, name="ok", status_code=200)
+    session.add(src)
+    await session.commit()
+    await session.refresh(src)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r1 = await c.post(
+            f"/api/v1/examples/{src.id}/clone", headers=_bearer("alice")
+        )
+        r2 = await c.post(
+            f"/api/v1/examples/{src.id}/clone", headers=_bearer("alice")
+        )
+        r3 = await c.post(
+            f"/api/v1/examples/{src.id}/clone", headers=_bearer("alice")
+        )
+    assert r1.json()["name"] == "ok（副本）"
+    assert r2.json()["name"] == "ok（副本）-2"
+    assert r3.json()["name"] == "ok（副本）-3"
+
+
+@pytest.mark.asyncio
+async def test_clone_example_requires_member(session):
+    _, _, api = await _setup(session)
+    src = ApiExample(api_id=api.id, name="ok", status_code=200)
+    session.add(src)
+    bob = User(username="bob", password_hash=hash_password("p"))
+    session.add(bob)
+    await session.commit()
+    await session.refresh(src)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/examples/{src.id}/clone", headers=_bearer("bob")
+        )
+    assert r.status_code == 403

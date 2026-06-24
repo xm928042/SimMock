@@ -16,6 +16,7 @@ from httpx import ASGITransport, AsyncClient
 from app.main import app
 from app.models.api import Api
 from app.models.directory import Directory
+from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.security import create_access_token, hash_password
@@ -250,4 +251,100 @@ async def test_non_member_cannot_create_api(session):
             headers=_bearer("bob"),
             json={"method": "GET", "path": "/x"},
         )
+    assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_clone_api_copies_examples_and_picks_unique_path(session):
+    """POST /apis/{id}/clone：复制 API 及全部 example；path 加 -copy 避免冲突。
+
+    高频场景：基于一个调好的 mock 接口做小改（换状态码、换 body 一部分），
+    手动复制非常痛苦——名字、headers、所有 example 都要重建一遍。
+    """
+    _, project = await _seed(session)
+    api = Api(
+        project_id=project.id,
+        directory_id=0,
+        method="GET",
+        path="/orders/list",
+        match_type="exact",
+        priority=10,
+        name="orders list",
+        description="原始接口",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add_all([
+        ApiExample(
+            api_id=api.id, name="success",
+            status_code=200, response_body='{"ok":1}', is_default=True,
+        ),
+        ApiExample(
+            api_id=api.id, name="forbidden",
+            status_code=403, response_body='{"err":"forbidden"}',
+            match_headers={"X-Role": "guest"},
+        ),
+    ])
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"),
+        )
+        assert r.status_code == 201, r.text
+        body = r.json()
+        # 同 method 下 path 必须唯一；clone 在末尾追加 -copy
+        assert body["path"] == "/orders/list-copy"
+        assert body["method"] == "GET"
+        assert body["match_type"] == "exact"
+        assert body["priority"] == 10
+        assert body["name"] == "orders list（副本）"
+        # 列 example 验证：两条都复制，且 is_default 强制 False
+        ex_r = await c.get(
+            f"/api/v1/apis/{body['id']}/examples", headers=_bearer("alice"),
+        )
+    exs = ex_r.json()
+    assert {e["name"] for e in exs} == {"success（副本）", "forbidden（副本）"}
+    assert all(e["is_default"] is False for e in exs)
+    # match_headers 透传
+    forbidden = next(e for e in exs if e["name"] == "forbidden（副本）")
+    assert forbidden["match_headers"] == {"X-Role": "guest"}
+
+
+@pytest.mark.asyncio
+async def test_clone_api_path_collision_increments_suffix(session):
+    """连续 clone 同一个 API：path 依次 -copy、-copy-2、-copy-3。"""
+    _, project = await _seed(session)
+    api = Api(
+        project_id=project.id, method="GET", path="/x", match_type="exact",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r1 = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"))
+        r2 = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"))
+        r3 = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"))
+    assert r1.json()["path"] == "/x-copy"
+    assert r2.json()["path"] == "/x-copy-2"
+    assert r3.json()["path"] == "/x-copy-3"
+
+
+@pytest.mark.asyncio
+async def test_clone_api_requires_member(session):
+    _, project = await _seed(session, "alice", "p1")
+    api = Api(project_id=project.id, method="GET", path="/x", match_type="exact")
+    session.add(api)
+    bob = User(username="bob", password_hash=hash_password("p"))
+    session.add(bob)
+    await session.commit()
+    await session.refresh(api)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("bob"))
     assert r.status_code == 403
