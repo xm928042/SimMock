@@ -97,7 +97,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Delete } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -115,7 +115,10 @@ const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 const RULES = ['exact', 'template', 'regex', 'not_matched', 'render_failed']
 
 const route = useRoute()
-const projectId = Number(route.params.id)
+// 项目 id 跟着路由参数走，切项目时 watch 会重新触发 load。
+// 之前直接 ``Number(route.params.id)`` 一次取值，路由变化时 projectId 不变，
+// 会出现进了 B 项目还在拉 A 项目日志的诡异问题。
+const projectId = computed(() => Number(route.params.id))
 
 const filter = reactive<LogFilter>({
   method: undefined,
@@ -133,12 +136,15 @@ const detail = ref<LogDetail | null>(null)
 const detailOpen = ref(false)
 
 onMounted(load)
-watch(() => route.params.id, load)
+// immediate:false 是为了不和 onMounted 重复拉一次
+watch(() => route.params.id, load, { immediate: false })
 
 async function load() {
+  // 兜底：路由参数尚未就绪时直接返回，避免 NaN 进入查询
+  if (!projectId.value || Number.isNaN(projectId.value)) return
   loading.value = true
   try {
-    const { data } = await listLogs(projectId, normalize(filter))
+    const { data } = await listLogs(projectId.value, normalize(filter))
     rows.value = data.items
     total.value = data.total
   } finally {
@@ -189,7 +195,7 @@ async function onRowClick(row: LogBrief) {
 }
 
 async function onClear() {
-  const { data } = await clearLogs(projectId, normalize(filter))
+  const { data } = await clearLogs(projectId.value, normalize(filter))
   ElMessage.success(`已清理 ${data.deleted} 条日志`)
   await load()
 }

@@ -8,6 +8,7 @@
 """
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.errors import register_handlers
 from app.routers import (
@@ -33,6 +34,18 @@ def create_app() -> FastAPI:
     所有路由通过 include_router 挂载到 /api/v1 前缀下。
     """
     app = FastAPI(title="MockPlant", version="0.1.0")
+
+    # CORS：联调时前端走 Vite 代理通常不会触发跨域；但如果用户直接把前端
+    # 部署成静态站、或者用 SwaggerUI 跨域调试，没这层就要被浏览器拦下。
+    # 这里给一个宽松默认（允许所有 origin），生产可通过反向代理收紧。
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["*"],
+    )
 
     # 注册业务错误统一响应
     register_handlers(app)
