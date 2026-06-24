@@ -30,9 +30,21 @@ export interface ApiItem {
   updated_at?: string
 }
 
-/** 列出某项目下的全部接口。*/
+/**
+ * 列出某项目下的全部接口。
+ *
+ * 后端返回 PaginatedResponse：{items, total, page, page_size}。
+ * 当前前端列表实际是通过 GET /projects/{id}/tree 渲染，所以这里只
+ * 保留 wrapper 给未来用，类型也按后端真实结构声明。
+ */
+export interface ApiListResponse {
+  items: ApiItem[]
+  total: number
+  page: number
+  page_size: number
+}
 export function listApis(projectId: number) {
-  return api.get<ApiItem[]>(`/api/v1/projects/${projectId}/apis`)
+  return api.get<ApiListResponse>(`/api/v1/projects/${projectId}/apis`)
 }
 
 /** 单个接口详情。*/

@@ -15,9 +15,23 @@ export interface Project {
   updated_at?: string
 }
 
+/**
+ * 后端项目列表的分页响应壳。
+ *
+ * 后端用统一的 PaginatedResponse 包装，前端务必通过 .items 取数组。
+ * 早期接口返回过纯数组，所以这里加注释提醒后续维护：不要再误把
+ * res.data 直接当数组用。
+ */
+export interface ProjectListResponse {
+  items: Project[]
+  total: number
+  page: number
+  page_size: number
+}
+
 /** 拉取项目列表（按 query.scope 过滤：mine / joined / public / all） */
 export function listProjects(params?: { scope?: string }) {
-  return api.get<Project[]>('/api/v1/projects', { params })
+  return api.get<ProjectListResponse>('/api/v1/projects', { params })
 }
 
 /** 获取项目详情 */

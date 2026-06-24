@@ -138,8 +138,11 @@ const createRules: FormRules = {
 async function loadProjects() {
   loading.value = true
   try {
+    // 后端返回 PaginatedResponse：{items, total, page, page_size}
+    // 之前误把整个分页对象当成 Project[] 赋给 el-table，会让表格
+    // 一直显示空 / 加载中，dialog 也连带渲染异常。这里取 items 即可。
     const res = await listProjects(scope.value === 'all' ? {} : { scope: scope.value })
-    projects.value = res.data
+    projects.value = res.data.items
   } catch {
     /* 拦截器已提示 */
   } finally {
