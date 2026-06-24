@@ -1,0 +1,70 @@
+/**
+ * API（接口）相关请求。
+ *
+ * 一个 Project 下挂 N 个 Api，按 directory_id 归到目录；
+ * directory_id=0 表示挂在根目录下。
+ */
+import api from './client'
+
+export type MatchType = 'exact' | 'template' | 'regex'
+export type HttpMethod =
+  | 'GET'
+  | 'POST'
+  | 'PUT'
+  | 'DELETE'
+  | 'PATCH'
+  | 'HEAD'
+  | 'OPTIONS'
+
+export interface ApiItem {
+  id: number
+  project_id: number
+  directory_id: number
+  method: HttpMethod
+  path: string
+  match_type: MatchType
+  priority: number
+  name?: string | null
+  description?: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+/** 列出某项目下的全部接口。*/
+export function listApis(projectId: number) {
+  return api.get<ApiItem[]>(`/api/v1/projects/${projectId}/apis`)
+}
+
+/** 单个接口详情。*/
+export function getApi(apiId: number) {
+  return api.get<ApiItem>(`/api/v1/apis/${apiId}`)
+}
+
+/** 新建接口。directory_id 不传走根目录。*/
+export function createApi(
+  projectId: number,
+  payload: Partial<ApiItem> & Pick<ApiItem, 'method' | 'path'>,
+) {
+  return api.post<ApiItem>(`/api/v1/projects/${projectId}/apis`, payload)
+}
+
+/** 修改接口。*/
+export function updateApi(apiId: number, payload: Partial<ApiItem>) {
+  return api.put<ApiItem>(`/api/v1/apis/${apiId}`, payload)
+}
+
+/** 删除接口（连带 example）。*/
+export function deleteApi(apiId: number) {
+  return api.delete(`/api/v1/apis/${apiId}`)
+}
+
+/** 批量移动接口到目标目录。用于树拖拽。*/
+export function batchMoveApis(
+  projectId: number,
+  payload: { api_ids: number[]; target_directory_id: number },
+) {
+  return api.post(
+    `/api/v1/projects/${projectId}/apis/batch-move`,
+    payload,
+  )
+}

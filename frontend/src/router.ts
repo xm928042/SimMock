@@ -35,6 +35,29 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/projects/:id/workbench',
+      name: 'project-workbench',
+      component: () => import('@/views/WorkbenchView.vue'),
+      meta: { requiresAuth: true },
+      children: [
+        {
+          path: '',
+          name: 'workbench-home',
+          component: () => import('@/views/WorkbenchHome.vue'),
+        },
+        {
+          path: 'apis/:apiId',
+          name: 'workbench-api',
+          component: () => import('@/views/ApiDetailView.vue'),
+        },
+        {
+          path: 'logs',
+          name: 'workbench-logs',
+          component: () => import('@/views/LogListView.vue'),
+        },
+      ],
+    },
+    {
       // 兜底 404 路由，匹配所有未声明路径
       path: '/:pathMatch(.*)*',
       name: 'not-found',

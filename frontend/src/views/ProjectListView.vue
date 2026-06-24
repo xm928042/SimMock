@@ -37,6 +37,9 @@
       <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
       <el-table-column label="操作" width="180" fixed="right">
         <template #default="{ row }">
+          <el-button link type="primary" @click="openWorkbench(row)">
+            工作台
+          </el-button>
           <el-button link type="primary" @click="openSettings(row)">
             设置
           </el-button>
@@ -185,6 +188,11 @@ async function onDelete(row: Project) {
 
 function openSettings(row: Project) {
   router.push({ name: 'project-settings', params: { id: row.id } })
+}
+
+/** 进入项目工作台（接口编辑 + 模板调试 + 日志）。*/
+function openWorkbench(row: Project) {
+  router.push({ name: 'workbench-home', params: { id: row.id } })
 }
 
 onMounted(async () => {

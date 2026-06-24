@@ -1,0 +1,250 @@
+<!--
+  调用日志列表 + 详情抽屉 + 手动清理。
+
+  设计要点：
+  - 过滤条件下沉到 LogFilter；列表分页；点击行打开详情抽屉
+  - "清理"按钮二次确认；会带上当前筛选条件，仅清理可见集合
+-->
+<template>
+  <div class="log-list">
+    <header class="lg-head">
+      <el-form :inline="true" :model="filter" class="filter-bar">
+        <el-form-item label="方法">
+          <el-select v-model="filter.method" placeholder="全部" clearable style="width: 110px">
+            <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" style="width: 100px" />
+        </el-form-item>
+        <el-form-item label="路径包含">
+          <el-input v-model="filter.path" placeholder="例如 /users" style="width: 200px" />
+        </el-form-item>
+        <el-form-item label="规则">
+          <el-select v-model="filter.matched_rule" placeholder="全部" clearable style="width: 130px">
+            <el-option v-for="r in RULES" :key="r" :label="r" :value="r" />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="loading" @click="onSearch">查询</el-button>
+          <el-button @click="onReset">重置</el-button>
+        </el-form-item>
+      </el-form>
+      <div class="lg-actions">
+        <span class="lg-stats">共 {{ total }} 条</span>
+        <el-popconfirm
+          title="按当前筛选清理日志？此操作不可恢复"
+          @confirm="onClear"
+        >
+          <template #reference>
+            <el-button type="danger" plain>
+              <el-icon><delete /></el-icon>清理
+            </el-button>
+          </template>
+        </el-popconfirm>
+      </div>
+    </header>
+
+    <el-table
+      v-loading="loading"
+      :data="rows"
+      stripe
+      height="100%"
+      @row-click="onRowClick"
+    >
+      <el-table-column type="index" label="#" width="48" />
+      <el-table-column prop="request_method" label="方法" width="80">
+        <template #default="{ row }">
+          <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
+            {{ row.request_method }}
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip />
+      <el-table-column prop="response_status" label="状态" width="80">
+        <template #default="{ row }">
+          <el-tag :type="row.response_status >= 500 ? 'danger' : row.response_status >= 400 ? 'warning' : 'success'" size="small">
+            {{ row.response_status }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="matched_rule" label="规则" width="120" />
+      <el-table-column prop="latency_ms" label="耗时(ms)" width="100" />
+      <el-table-column prop="client_ip" label="客户端" width="140" />
+      <el-table-column prop="created_at" label="时间" width="200" />
+    </el-table>
+
+    <el-pagination
+      class="lg-page"
+      :current-page="filter.page"
+      :page-size="filter.page_size"
+      :total="total"
+      layout="prev, pager, next, sizes, total"
+      :page-sizes="[20, 50, 100, 200]"
+      @current-change="onPage"
+      @size-change="onSize"
+    />
+
+    <el-drawer
+      v-model="detailOpen"
+      title="日志详情"
+      direction="rtl"
+      size="50%"
+    >
+      <pre v-if="detail" class="detail-box">{{ JSON.stringify(detail, null, 2) }}</pre>
+    </el-drawer>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { Delete } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+
+import {
+  clearLogs,
+  getLogDetail,
+  listLogs,
+  type LogBrief,
+  type LogDetail,
+  type LogFilter,
+} from '@/api/logs'
+
+const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
+const RULES = ['exact', 'template', 'regex', 'not_matched', 'render_failed']
+
+const route = useRoute()
+const projectId = Number(route.params.id)
+
+const filter = reactive<LogFilter>({
+  method: undefined,
+  status: undefined,
+  path: undefined,
+  matched_rule: undefined,
+  page: 1,
+  page_size: 50,
+})
+
+const rows = ref<LogBrief[]>([])
+const total = ref(0)
+const loading = ref(false)
+const detail = ref<LogDetail | null>(null)
+const detailOpen = ref(false)
+
+onMounted(load)
+watch(() => route.params.id, load)
+
+async function load() {
+  loading.value = true
+  try {
+    const { data } = await listLogs(projectId, normalize(filter))
+    rows.value = data.items
+    total.value = data.total
+  } finally {
+    loading.value = false
+  }
+}
+
+function normalize(f: LogFilter): LogFilter {
+  // 去掉空字符串字段，避免后端 422
+  const out: any = {}
+  Object.entries(f).forEach(([k, v]) => {
+    if (v === '' || v === null || v === undefined) return
+    out[k] = v
+  })
+  return out
+}
+
+function onSearch() {
+  filter.page = 1
+  load()
+}
+
+function onReset() {
+  Object.assign(filter, {
+    method: undefined,
+    status: undefined,
+    path: undefined,
+    matched_rule: undefined,
+    page: 1,
+  })
+  load()
+}
+
+function onPage(p: number) {
+  filter.page = p
+  load()
+}
+function onSize(s: number) {
+  filter.page_size = s
+  filter.page = 1
+  load()
+}
+
+async function onRowClick(row: LogBrief) {
+  const { data } = await getLogDetail(row.id)
+  detail.value = data
+  detailOpen.value = true
+}
+
+async function onClear() {
+  const { data } = await clearLogs(projectId, normalize(filter))
+  ElMessage.success(`已清理 ${data.deleted} 条日志`)
+  await load()
+}
+</script>
+
+<style scoped>
+.log-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.lg-head {
+  padding: 8px 12px;
+  border-bottom: 1px solid #ebeef5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.filter-bar :deep(.el-form-item) { margin-bottom: 4px; }
+
+.lg-actions { display: flex; align-items: center; gap: 12px; }
+.lg-stats { color: #909399; font-size: 13px; }
+
+.lg-page {
+  padding: 8px 12px;
+  border-top: 1px solid #ebeef5;
+  justify-content: flex-end;
+}
+
+.detail-box {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  padding: 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow: auto;
+}
+
+.m-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  color: #fff;
+}
+.m-get { background: #67c23a; }
+.m-post { background: #409eff; }
+.m-put { background: #e6a23c; }
+.m-delete { background: #f56c6c; }
+.m-patch { background: #909399; }
+.m-head, .m-options { background: #606266; }
+</style>
