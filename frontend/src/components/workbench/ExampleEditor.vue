@@ -82,9 +82,9 @@
         -->
         <template-editor
           ref="editorRef"
-          v-model="form.response_body as any"
+          :model-value="form.response_body || ''"
           class="tpl-monaco"
-          @update:model-value="schedulePreview"
+          @update:model-value="onResponseBodyChange"
         />
 
         <!--
@@ -304,6 +304,22 @@ let previewTimer: ReturnType<typeof setTimeout> | null = null
 function schedulePreview() {
   if (previewTimer) clearTimeout(previewTimer)
   previewTimer = setTimeout(runPreview, 400)
+}
+
+/**
+ * 响应模板编辑器内容变化时的统一回调。
+ *
+ * 历史 bug：原来这里写 ``v-model="form.response_body as any"``，
+ * Vue 编译器会把它展开成 ``form.response_body as any = $event``，
+ * 这是非法 JS，等价于回写被静默丢弃 —— 用户改了模板，``form.response_body``
+ * 永远不变，``isDirty`` 一直为 false，保存按钮永远 disabled。
+ *
+ * 改回显式的 ``:model-value`` + ``@update:model-value``：在 handler 里
+ * 既写回 form，又顺便调度预览，行为和原 v-model 一致但绑定可靠。
+ */
+function onResponseBodyChange(next: string) {
+  form.response_body = next
+  schedulePreview()
 }
 
 async function runPreview() {
