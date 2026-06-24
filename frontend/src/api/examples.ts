@@ -54,3 +54,33 @@ export function deleteExample(exampleId: number) {
 export function cloneExample(exampleId: number) {
   return api.post<ApiExample>(`/api/v1/examples/${exampleId}/clone`)
 }
+
+/** M14：example 命中测试请求体。*/
+export interface MatchTestRequest {
+  headers: Record<string, string>
+  query: Record<string, string>
+}
+
+/** M14：命中测试结果。*/
+export interface MatchTestResult {
+  matches: boolean
+  would_be_selected: boolean
+  selected_example_id: number | null
+  selected_example_name: string | null
+  reason: string
+}
+
+/**
+ * 用模拟的 headers + query 问后端：本 example 在真实 mock 路由里
+ * 是否会被选中？后端复用 mock_router 的真实选择逻辑，
+ * 结果可直接当成「命中预期」来验证。
+ */
+export function matchTestExample(
+  exampleId: number,
+  body: MatchTestRequest,
+) {
+  return api.post<MatchTestResult>(
+    `/api/v1/examples/${exampleId}/match-test`,
+    body,
+  )
+}

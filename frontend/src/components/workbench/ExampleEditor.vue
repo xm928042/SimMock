@@ -87,24 +87,76 @@
           @update:model-value="schedulePreview"
         />
 
-        <details class="ee-extra">
-          <summary>响应头 / 路由匹配条件</summary>
+        <!--
+          M14：把「响应头」与「路由匹配条件」分成两个独立卡片，
+          匹配条件放在更显眼的位置 + 配「测试命中」按钮，
+          因为这是测试工程师最容易踩坑的地方
+          （写完模板才发现请求一直命中 default 没走自己的 example）。
+        -->
+        <section class="ee-card">
+          <div class="ee-card-title">
+            响应头 (response_headers)
+            <span class="ee-card-hint">附加在该 example 响应上的 HTTP 头</span>
+          </div>
           <kv-editor
-            label="响应头 response_headers"
+            label=""
             :model-value="(form.response_headers as any) || {}"
             @update:model-value="form.response_headers = $event"
           />
+        </section>
+
+        <section class="ee-card ee-card-match">
+          <div class="ee-card-title">
+            路由匹配条件
+            <span class="ee-card-hint">
+              请求需同时满足全部 header 和 query 才会路由到本 example；
+              留空则只有作为 default 时才会兜底命中。
+            </span>
+            <el-tooltip
+              content="用上方「模拟请求」里的 headers/query 模拟一次请求，看本 example 是否命中"
+              placement="top"
+            >
+              <el-button
+                size="small"
+                :loading="matchTesting"
+                :disabled="!exampleId"
+                @click="onMatchTest"
+              >
+                <el-icon><aim /></el-icon>
+                测试命中
+              </el-button>
+            </el-tooltip>
+          </div>
           <kv-editor
-            label="匹配 headers (match_headers)"
+            label="match_headers"
             :model-value="(form.match_headers as any) || {}"
             @update:model-value="form.match_headers = $event"
           />
           <kv-editor
-            label="匹配 query (match_query)"
+            label="match_query"
             :model-value="(form.match_query as any) || {}"
             @update:model-value="form.match_query = $event"
           />
-        </details>
+          <el-alert
+            v-if="matchResult"
+            :type="matchResult.would_be_selected ? 'success' : 'warning'"
+            :closable="true"
+            show-icon
+            class="ee-match-result"
+            @close="matchResult = null"
+          >
+            <template #title>
+              {{ matchResult.would_be_selected ? '✅ 会命中本 example' : '⚠️ 不会命中本 example' }}
+            </template>
+            <div>{{ matchResult.reason }}</div>
+            <div
+              v-if="matchResult.selected_example_name && !matchResult.would_be_selected"
+              class="ee-match-actual"
+            >
+              实际将路由到：{{ matchResult.selected_example_name }}
+            </div>
+          </el-alert>
+        </section>
       </section>
 
       <section class="ee-right">
@@ -160,6 +212,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import {
+  Aim,
   Collection,
   Cpu,
   DocumentChecked,
@@ -168,8 +221,10 @@ import {
 import { ElMessage } from 'element-plus'
 
 import {
+  matchTestExample,
   deleteExample,
   updateExample,
+  type MatchTestResult,
   type ApiExample,
 } from '@/api/examples'
 import {
@@ -198,6 +253,13 @@ const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
 const functionVisible = ref(false)
 const tryVisible = ref(false)
+
+// M14：命中测试相关状态
+// 用本组件局部 ref 而不是塞到 form 里，因为它跟「未保存修改」无关，
+// 不影响 isDirty 计算；matchResult 重新点测试按钮时整体替换。
+const matchTesting = ref(false)
+const matchResult = ref<MatchTestResult | null>(null)
+const exampleId = computed(() => form.id)
 
 // 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)
 const editorRef = ref<{
@@ -387,6 +449,34 @@ async function onDelete() {
   emit('deleted', form.id)
 }
 
+/**
+ * M14：用上方「模拟请求上下文」里的 headers + query 做一次命中测试。
+ *
+ * 关键判断：
+ * - 用 saved 后的 example id 调后端（exampleId）；如果当前有未保存修改，
+ *   后端拿到的还是上次保存的 match_headers/match_query，结果可能与
+ *   屏幕上正在编辑的不一致 —— 给用户一个温和提示，让他先保存
+ * - 把 requestCtx 里复杂结构（path_params/body）有意忽略：本接口只看
+ *   header/query 是否被满足，避免把 UI 上的杂项数据传过去引发误解
+ */
+async function onMatchTest() {
+  if (!exampleId.value) return
+  if (isDirty.value) {
+    ElMessage.warning('请先保存当前修改，否则测试基于的是上次保存的匹配条件')
+    return
+  }
+  matchTesting.value = true
+  try {
+    const { data } = await matchTestExample(exampleId.value, {
+      headers: requestCtx.value.headers || {},
+      query: requestCtx.value.query || {},
+    })
+    matchResult.value = data
+  } finally {
+    matchTesting.value = false
+  }
+}
+
 function onInsertSnippet(snippet: string) {
   // 如果编辑器已经初始化，把片段插到光标处；否则降级到追加末尾。
   if (editorRef.value) {
@@ -554,6 +644,46 @@ defineExpose({ isDirty })
   border: 1px dashed #ebeef5;
   padding: 6px 10px;
   border-radius: 4px;
+}
+
+/*
+ * M14：把响应头 / 匹配条件改成两张并列卡片
+ * - 普通卡片用浅边框
+ * - 匹配条件卡片用稍粗一点的左边框做颜色提示，
+ *   提醒「这块影响 mock 路由是否选你」
+ */
+.ee-card {
+  margin-top: 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  padding: 10px 12px;
+  background: #fafbfc;
+}
+.ee-card-match {
+  border-left: 3px solid #409eff;
+}
+.ee-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  color: #303133;
+  margin-bottom: 6px;
+}
+.ee-card-hint {
+  font-weight: normal;
+  font-size: 12px;
+  color: #909399;
+  flex: 1;
+}
+.ee-match-result {
+  margin-top: 10px;
+}
+.ee-match-actual {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #606266;
 }
 
 .ee-issues ul {

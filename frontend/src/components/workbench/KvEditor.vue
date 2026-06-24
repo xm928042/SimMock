@@ -1,7 +1,7 @@
 <!-- 简单的键值对编辑组件，给响应头/匹配条件这种 dict 字段用 -->
 <template>
   <div class="kv-editor">
-    <div class="kv-label">{{ label }}</div>
+    <div v-if="label" class="kv-label">{{ label }}</div>
     <table class="kv-table">
       <thead>
         <tr>
