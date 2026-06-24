@@ -166,6 +166,41 @@ const REQUEST_PROPS = [
 
 // 是否已经注册过补全 provider，避免组件多次 mount 时重复注入
 let _completionRegistered = false
+let _hoverRegistered = false
+
+// MockPlant 指令 key 的描述（hover 时展示）；与 monarch tokenizer 同步维护
+const DIRECTIVE_DOCS: Record<string, { signature: string; description: string }> = {
+  $if: {
+    signature: '"$if": "<expr>", "$then": <node>, "$else": <node>',
+    description:
+      '条件分支：表达式为真取 $then，否则取 $else；缺 $else 时该节点被移除。',
+  },
+  $then: {
+    signature: '"$then": <node>',
+    description: '$if 为真时使用的子节点。',
+  },
+  $else: {
+    signature: '"$else": <node>',
+    description: '$if 为假时使用的子节点。可省略。',
+  },
+  $repeat: {
+    signature: '["${repeat(<count|items>[, as=\'x\'])}", <template>]',
+    description:
+      '循环展开：写在数组首位，可传整数次数或 list；as= 命名循环变量。',
+  },
+  $set: {
+    signature: '"$set": { "name": <value>, ... }',
+    description: '声明局部变量；同对象其它键可直接引用这些名字。',
+  },
+  $switch: {
+    signature: '"$switch": "<expr>", "branches": { "<value>": <node>, ... }',
+    description: '多分支选择：按表达式结果挑分支；可加 "$default" 兜底。',
+  },
+  $raw: {
+    signature: '"$raw": <node>',
+    description: '原样输出，跳过模板渲染。常用于把整段 JSON 直接透出。',
+  },
+}
 
 function registerCompletion() {
   if (_completionRegistered) return
@@ -236,6 +271,80 @@ function registerCompletion() {
   })
 }
 
+/**
+ * Hover 提示：
+ *   - 把光标放到 ``"$if"`` / ``"$repeat"`` 等指令 key 上，弹出文档片段
+ *   - 把光标放到 ``${ ... }`` 内的函数名上，弹出函数签名 + 描述
+ * 不在 placeholder 内的标识符不响应，避免普通字符串里的英文单词被误判。
+ */
+function registerHover() {
+  if (_hoverRegistered) return
+  _hoverRegistered = true
+
+  monaco.languages.registerHoverProvider(LANG_ID, {
+    async provideHover(model, position) {
+      const word = model.getWordAtPosition(position)
+      if (!word) return null
+      const line = model.getLineContent(position.lineNumber)
+      const token = word.word
+
+      // 1) 指令 key：当前 token 形如 $if/$repeat/...，且前面紧跟 "
+      //    （即 JSON 对象 key 形式 "$if"）。token 本身被 monaco 切成
+      //    不带 $ 的部分，所以我们额外检查 word.startColumn-2 的字符
+      //    是不是 $。
+      const charBefore =
+        word.startColumn >= 2 ? line.charAt(word.startColumn - 2) : ''
+      const dollarKey = charBefore === '$' ? '$' + token : null
+      if (dollarKey && DIRECTIVE_DOCS[dollarKey]) {
+        const d = DIRECTIVE_DOCS[dollarKey]
+        return {
+          range: new monaco.Range(
+            position.lineNumber,
+            word.startColumn - 1,
+            position.lineNumber,
+            word.endColumn,
+          ),
+          contents: [
+            { value: `**${dollarKey}** — MockPlant 指令` },
+            { value: '```\n' + d.signature + '\n```' },
+            { value: d.description },
+          ],
+        }
+      }
+
+      // 2) 占位符内函数 / 变量：仅在 ${...} 内才响应
+      const prefix = line.slice(0, word.startColumn - 1)
+      const lastOpen = prefix.lastIndexOf('${')
+      const lastClose = prefix.lastIndexOf('}')
+      if (lastOpen < 0 || lastOpen < lastClose) return null
+
+      // 2.1 函数（从缓存里找）
+      const functions = await ensureFunctions()
+      const fn = functions.find((f) => f.name === token)
+      if (fn) {
+        return {
+          contents: [
+            { value: `**${fn.name}** — \`${fn.category}\`` },
+            { value: '```\n' + fn.signature + ' -> ' + fn.returns + '\n```' },
+            { value: fn.description },
+            { value: '示例：`' + fn.example + '`' },
+          ],
+        }
+      }
+
+      // 2.2 上下文变量
+      const ctx = CTX_VARS.find((v) => v.label === token)
+      if (ctx) {
+        return {
+          contents: [{ value: `**${ctx.label}** — ${ctx.detail}` }],
+        }
+      }
+
+      return null
+    },
+  })
+}
+
 // ---------------------------------------------------------------------------
 // 3) 生命周期
 // ---------------------------------------------------------------------------
@@ -243,6 +352,7 @@ onMounted(() => {
   if (!hostRef.value) return
   // 编辑器挂载时先打开补全注册（仅首次生效）
   registerCompletion()
+  registerHover()
   // 触发一次预拉，让首次输入时已经能用
   ensureFunctions()
   editor = monaco.editor.create(hostRef.value, {
@@ -265,7 +375,8 @@ onMounted(() => {
     quickSuggestions: { other: false, comments: false, strings: true },
     suggestOnTriggerCharacters: true,
     parameterHints: { enabled: false },
-    hover: { enabled: false },
+    // M10：开启 hover，让 registerHoverProvider 的提示能显示出来
+    hover: { enabled: true },
   })
 
   editor.onDidChangeModelContent(() => {

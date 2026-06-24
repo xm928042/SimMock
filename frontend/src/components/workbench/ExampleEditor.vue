@@ -48,6 +48,7 @@
             </el-button>
           </el-tooltip>
         </el-button-group>
+        <snippet-menu @insert="onInsertSnippet" />
         <el-tooltip
           :content="isDirty ? '有未保存修改（⌘/Ctrl+S）' : '已保存'"
           placement="bottom"
@@ -183,6 +184,7 @@ import TryRunner from './TryRunner.vue'
 import KvEditor from './KvEditor.vue'
 import RequestContextForm from './RequestContextForm.vue'
 import TemplateEditor from './TemplateEditor.vue'
+import SnippetMenu from './SnippetMenu.vue'
 
 const props = defineProps<{ modelValue: ApiExample }>()
 const emit = defineEmits<{
@@ -250,15 +252,28 @@ async function runPreview() {
     return
   }
   try {
-    const { data } = await previewTemplate({
-      template: tpl,
-      mode: 'auto',
-      request: requestCtx.value,
-    })
-    preview.value = data
-    // 预览失败 → 把错误投到编辑器 markers，让用户在原文里看到红下划线。
-    // 预览成功 → 清掉 markers（之前的错误已经被改好）。
-    syncMarkersFromPreview(data)
+    // M10-B：preview 与 validate 并行跑，markers 合并显示
+    //   - preview 反映"实际渲染时会不会失败"，含表达式求值错误
+    //   - validate 反映"模板结构是否合法"，含 JSON 解析、$if/$switch 形状等
+    // 两者侧重不同：纯静态错误（比如多写个逗号）validate 能命中；
+    // 动态错误（比如 ${undefined_fn()}）只有 preview 才能看到。
+    const [previewRes, validateRes] = await Promise.allSettled([
+      previewTemplate({ template: tpl, mode: 'auto', request: requestCtx.value }),
+      validateTemplate({ template: tpl, mode: 'auto' }),
+    ])
+
+    const previewData =
+      previewRes.status === 'fulfilled'
+        ? previewRes.value.data
+        : { ok: false, mode: 'auto', error: { code: 'request_failed', message: '预览接口请求失败' } } as PreviewResult
+    preview.value = previewData
+
+    const validateIssues =
+      validateRes.status === 'fulfilled' ? validateRes.value.data.issues : []
+    // 把后台校验问题写到右下角问题列表（与点"校验"按钮一致）
+    issues.value = validateIssues
+
+    syncCombinedMarkers(previewData, validateIssues)
   } catch {
     preview.value = {
       ok: false,
@@ -274,51 +289,65 @@ async function onValidate() {
     mode: 'auto',
   })
   issues.value = data.issues
-  syncMarkersFromValidate(data.issues)
+  syncCombinedMarkers(preview.value, data.issues)
   if (data.ok) ElMessage.success('校验通过')
   else ElMessage.warning(`发现 ${data.issues.length} 个问题`)
 }
 
 /**
- * 把 validate issues 投到 monaco markers。
+ * 把 validate + preview 错误合并成 monaco markers。
  *
- * 后端目前只对 JSON 解析错误带 line/column；其它结构性问题（$repeat
- * 参数错、$if 缺 $then 等）没有具体位置，统一落到第 1 行。后续如果
- * 后端补充行号，这里不用动。
+ * 合并策略：
+ *   - validate 的每条 issue 单独一条 marker
+ *   - 如果 preview 也失败：再加一条 preview 错误 marker（多半是表达式/
+ *     渲染期错误，validate 抓不到）
+ *   - 完全干净时清空，避免上一轮的红线残留
  */
-function syncMarkersFromValidate(items: ValidateIssue[]) {
+function syncCombinedMarkers(
+  previewData: PreviewResult | null,
+  validateIssues: ValidateIssue[],
+) {
   if (!editorRef.value) return
-  editorRef.value.setMarkers(
-    items.map((i) => ({
-      severity: i.level === 'warning' ? 'warning' : 'error',
-      message: `[${i.code}] ${i.message}` + (i.path ? `  @ ${i.path}` : ''),
-      line: i.line ?? undefined,
-      column: i.column ?? undefined,
-      endLine: i.end_line ?? undefined,
-      endColumn: i.end_column ?? undefined,
-      code: i.code,
-    })),
-  )
-}
-
-/**
- * 预览失败时把错误也作为一条 marker 投进去；成功就清掉。
- * 预览错误通常是渲染期的，包含 path 但没行号，故同样落到第 1 行。
- */
-function syncMarkersFromPreview(data: PreviewResult) {
-  if (!editorRef.value) return
-  if (data.ok || !data.error) {
-    editorRef.value.clearMarkers()
-    return
+  // 统一一个本地形状，line/column 全部允许 undefined；TemplateEditor.setMarkers
+  // 内部会再做默认值处理。
+  type LocalMarker = {
+    severity: 'warning' | 'error'
+    message: string
+    code?: string
+    line?: number
+    column?: number
+    endLine?: number
+    endColumn?: number
   }
-  const e = data.error
-  editorRef.value.setMarkers([
-    {
-      severity: 'error',
-      message: `[${e.code}] ${e.message}` + (e.path ? `  @ ${e.path}` : ''),
-      code: e.code,
-    },
-  ])
+  const markers: LocalMarker[] = validateIssues.map((i) => ({
+    severity: i.level === 'warning' ? 'warning' : 'error',
+    message: `[${i.code}] ${i.message}` + (i.path ? `  @ ${i.path}` : ''),
+    line: i.line ?? undefined,
+    column: i.column ?? undefined,
+    endLine: i.end_line ?? undefined,
+    endColumn: i.end_column ?? undefined,
+    code: i.code,
+  }))
+
+  if (previewData && !previewData.ok && previewData.error) {
+    const e = previewData.error
+    const dup = markers.some(
+      (m) => m.code === e.code && m.message.includes(e.message),
+    )
+    if (!dup) {
+      markers.push({
+        severity: 'error',
+        message: `[${e.code}] ${e.message}` + (e.path ? `  @ ${e.path}` : ''),
+        code: e.code,
+      })
+    }
+  }
+
+  if (markers.length === 0) {
+    editorRef.value.clearMarkers()
+  } else {
+    editorRef.value.setMarkers(markers)
+  }
 }
 
 function onFormat() {
