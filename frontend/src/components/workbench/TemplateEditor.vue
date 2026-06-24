@@ -29,6 +29,8 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 // 我们自定义的 mockplant-template 语言通过 register 注入，不需要任何内置语言。
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
 
+import { listFunctions, type FunctionMeta } from '@/api/template'
+
 const props = defineProps<{
   modelValue: string
   language?: string
@@ -122,10 +124,127 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
 }
 
 // ---------------------------------------------------------------------------
+// 2.5) 补全：函数 + 上下文变量
+//
+//    - 函数清单从后端 /template/functions 拉一次，缓存在模块级；
+//    - 触发条件：当前 ${ ... } 内部输入字母 / 触发字符 . / $；
+//    - 范围限制：仅在 placeholder.bracket 之间触发，避免普通字符串污染。
+// ---------------------------------------------------------------------------
+let _functionsCache: FunctionMeta[] | null = null
+let _functionsPromise: Promise<FunctionMeta[]> | null = null
+
+async function ensureFunctions(): Promise<FunctionMeta[]> {
+  if (_functionsCache) return _functionsCache
+  if (!_functionsPromise) {
+    _functionsPromise = listFunctions()
+      .then((r) => {
+        _functionsCache = r.data.functions
+        return _functionsCache
+      })
+      .catch(() => [])
+  }
+  return _functionsPromise
+}
+
+// 上下文里能直接访问的变量名（来自 build_default_context）
+const CTX_VARS = [
+  { label: 'request', detail: '请求对象（method/path/headers/query/body/...）' },
+  { label: 'path', detail: '路径参数 dict' },
+  { label: 'faker', detail: 'faker 命名空间（faker.name() 等）' },
+  { label: 'client_ip', detail: '客户端 IP' },
+]
+
+const REQUEST_PROPS = [
+  { label: 'method', detail: 'HTTP 方法' },
+  { label: 'path', detail: '请求路径（不含 query）' },
+  { label: 'headers', detail: '请求头 dict（key 大小写敏感）' },
+  { label: 'query', detail: '查询参数 dict' },
+  { label: 'body', detail: '原始 body 字符串' },
+  { label: 'path_params', detail: '路径参数 dict' },
+  { label: 'client_ip', detail: '客户端 IP 字符串' },
+]
+
+// 是否已经注册过补全 provider，避免组件多次 mount 时重复注入
+let _completionRegistered = false
+
+function registerCompletion() {
+  if (_completionRegistered) return
+  _completionRegistered = true
+
+  monaco.languages.registerCompletionItemProvider(LANG_ID, {
+    // ., $ 都触发；其它字母靠 quickSuggestions
+    triggerCharacters: ['.', '$', '{'],
+    async provideCompletionItems(model, position) {
+      // 仅在 ${ ... } 内部触发：往前扫到本行起点，看最近一个 ${ 是否
+      // 早于最近一个 }；否则不补
+      const line = model.getLineContent(position.lineNumber)
+      const prefix = line.slice(0, position.column - 1)
+      const lastOpen = prefix.lastIndexOf('${')
+      const lastClose = prefix.lastIndexOf('}')
+      if (lastOpen < 0 || lastOpen < lastClose) return { suggestions: [] }
+
+      // 触发段：${ 之后到光标
+      const inner = prefix.slice(lastOpen + 2)
+      // 末尾单词
+      const wordMatch = /([a-zA-Z_][a-zA-Z0-9_.]*)$/.exec(inner)
+      const word = wordMatch?.[1] ?? ''
+      const wordInfo = model.getWordUntilPosition(position)
+      const range = new monaco.Range(
+        position.lineNumber,
+        wordInfo.startColumn,
+        position.lineNumber,
+        wordInfo.endColumn,
+      )
+
+      // request.xxx 场景：直接给 REQUEST_PROPS
+      if (word.startsWith('request.')) {
+        return {
+          suggestions: REQUEST_PROPS.map((p) => ({
+            label: p.label,
+            kind: monaco.languages.CompletionItemKind.Field,
+            insertText: p.label,
+            detail: p.detail,
+            range,
+          })),
+        }
+      }
+
+      // 通用：函数 + 上下文变量
+      const functions = await ensureFunctions()
+      const fnItems = functions.map((f) => ({
+        label: f.name,
+        kind: monaco.languages.CompletionItemKind.Function,
+        // 用 snippet 在补全后把光标放进括号内（$0 是 monaco 的占位符）
+        insertText: f.signature.includes('(')
+          ? `${f.name}($0)`
+          : `${f.name}()`,
+        insertTextRules:
+          monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+        detail: `${f.signature} -> ${f.returns}`,
+        documentation: { value: f.description + '\n\n示例：`' + f.example + '`' },
+        range,
+      }))
+      const varItems = CTX_VARS.map((v) => ({
+        label: v.label,
+        kind: monaco.languages.CompletionItemKind.Variable,
+        insertText: v.label,
+        detail: v.detail,
+        range,
+      }))
+      return { suggestions: [...fnItems, ...varItems] }
+    },
+  })
+}
+
+// ---------------------------------------------------------------------------
 // 3) 生命周期
 // ---------------------------------------------------------------------------
 onMounted(() => {
   if (!hostRef.value) return
+  // 编辑器挂载时先打开补全注册（仅首次生效）
+  registerCompletion()
+  // 触发一次预拉，让首次输入时已经能用
+  ensureFunctions()
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '',
     language: props.language || LANG_ID,
@@ -141,8 +260,10 @@ onMounted(() => {
     renderLineHighlight: 'gutter',
     readOnly: props.readonly === true,
     // 关掉与 worker 相关的智能感知；JSON schema 校验留给后端 /template/validate
-    quickSuggestions: { other: false, comments: false, strings: false },
-    suggestOnTriggerCharacters: false,
+    // M9-B：把字符串内补全打开，因为我们的 ${...} 一定在字符串中。
+    // other / comments 仍然关；strings 打开让 quickSuggestions 在字符串里触发。
+    quickSuggestions: { other: false, comments: false, strings: true },
+    suggestOnTriggerCharacters: true,
     parameterHints: { enabled: false },
     hover: { enabled: false },
   })
@@ -203,7 +324,67 @@ function insert(text: string) {
   editor.focus()
 }
 
-defineExpose({ focus, getValue, setValue, insert })
+/**
+ * 给 monaco 模型挂"问题标记"。
+ *
+ * 入参用通用形状（line/column 1-based、severity 'error'|'warning'），
+ * 内部映射到 monaco.MarkerSeverity；marker.source 固定为 mockplant，
+ * 这样如果以后接入其它语言服务也容易区分来源。
+ *
+ * 没有 line 的 issue 会落到第 1 行整行高亮，避免"看不见"。
+ */
+export interface EditorMarker {
+  message: string
+  severity: 'error' | 'warning' | 'info'
+  line?: number | null
+  column?: number | null
+  endLine?: number | null
+  endColumn?: number | null
+  code?: string
+}
+
+function setMarkers(markers: EditorMarker[]) {
+  if (!editor) return
+  const model = editor.getModel()
+  if (!model) return
+  const sev = (s: EditorMarker['severity']) =>
+    s === 'error'
+      ? monaco.MarkerSeverity.Error
+      : s === 'warning'
+      ? monaco.MarkerSeverity.Warning
+      : monaco.MarkerSeverity.Info
+  const items: monaco.editor.IMarkerData[] = markers.map((m) => {
+    const line = m.line && m.line > 0 ? m.line : 1
+    const col = m.column && m.column > 0 ? m.column : 1
+    const endLine =
+      m.endLine && m.endLine > 0 ? m.endLine : line
+    // 没给 endColumn 时尽量扩到行尾，让红线更显眼
+    const endColumn =
+      m.endColumn && m.endColumn > 0
+        ? m.endColumn
+        : model.getLineMaxColumn(endLine)
+    return {
+      severity: sev(m.severity),
+      message: m.message,
+      startLineNumber: line,
+      startColumn: col,
+      endLineNumber: endLine,
+      endColumn,
+      source: 'mockplant',
+      code: m.code,
+    }
+  })
+  monaco.editor.setModelMarkers(model, 'mockplant', items)
+}
+
+function clearMarkers() {
+  if (!editor) return
+  const model = editor.getModel()
+  if (!model) return
+  monaco.editor.setModelMarkers(model, 'mockplant', [])
+}
+
+defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers })
 </script>
 
 <style scoped>

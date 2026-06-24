@@ -82,6 +82,13 @@ class ValidateIssue(BaseModel):
     code: str
     message: str
     path: str | None = None
+    # 行 / 列 / 区间：让前端编辑器能直接 setMarkers 高亮。
+    # 1-based；None 表示该 issue 无法定位（默认会落在第 1 行）。
+    # 当前主要给 JSON 解析失败用，其它静态校验先留空。
+    line: int | None = None
+    column: int | None = None
+    end_line: int | None = None
+    end_column: int | None = None
 
 
 class ValidateResponse(BaseModel):
@@ -256,6 +263,8 @@ async def validate(
                     level="error",
                     code="json_parse_error",
                     message=f"不是合法 JSON: {e.msg} (line {e.lineno}, col {e.colno})",
+                    line=e.lineno,
+                    column=e.colno,
                 )
             )
         else:

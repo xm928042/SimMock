@@ -203,6 +203,8 @@ const editorRef = ref<{
   getValue: () => string
   setValue: (v: string) => void
   focus: () => void
+  setMarkers: (m: any[]) => void
+  clearMarkers: () => void
 } | null>(null)
 
 /**
@@ -244,6 +246,7 @@ async function runPreview() {
   const tpl = form.response_body ?? ''
   if (!tpl) {
     preview.value = { ok: true, mode: 'text', output: '' }
+    editorRef.value?.clearMarkers()
     return
   }
   try {
@@ -253,6 +256,9 @@ async function runPreview() {
       request: requestCtx.value,
     })
     preview.value = data
+    // 预览失败 → 把错误投到编辑器 markers，让用户在原文里看到红下划线。
+    // 预览成功 → 清掉 markers（之前的错误已经被改好）。
+    syncMarkersFromPreview(data)
   } catch {
     preview.value = {
       ok: false,
@@ -268,8 +274,51 @@ async function onValidate() {
     mode: 'auto',
   })
   issues.value = data.issues
+  syncMarkersFromValidate(data.issues)
   if (data.ok) ElMessage.success('校验通过')
   else ElMessage.warning(`发现 ${data.issues.length} 个问题`)
+}
+
+/**
+ * 把 validate issues 投到 monaco markers。
+ *
+ * 后端目前只对 JSON 解析错误带 line/column；其它结构性问题（$repeat
+ * 参数错、$if 缺 $then 等）没有具体位置，统一落到第 1 行。后续如果
+ * 后端补充行号，这里不用动。
+ */
+function syncMarkersFromValidate(items: ValidateIssue[]) {
+  if (!editorRef.value) return
+  editorRef.value.setMarkers(
+    items.map((i) => ({
+      severity: i.level === 'warning' ? 'warning' : 'error',
+      message: `[${i.code}] ${i.message}` + (i.path ? `  @ ${i.path}` : ''),
+      line: i.line ?? undefined,
+      column: i.column ?? undefined,
+      endLine: i.end_line ?? undefined,
+      endColumn: i.end_column ?? undefined,
+      code: i.code,
+    })),
+  )
+}
+
+/**
+ * 预览失败时把错误也作为一条 marker 投进去；成功就清掉。
+ * 预览错误通常是渲染期的，包含 path 但没行号，故同样落到第 1 行。
+ */
+function syncMarkersFromPreview(data: PreviewResult) {
+  if (!editorRef.value) return
+  if (data.ok || !data.error) {
+    editorRef.value.clearMarkers()
+    return
+  }
+  const e = data.error
+  editorRef.value.setMarkers([
+    {
+      severity: 'error',
+      message: `[${e.code}] ${e.message}` + (e.path ? `  @ ${e.path}` : ''),
+      code: e.code,
+    },
+  ])
 }
 
 function onFormat() {

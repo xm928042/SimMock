@@ -152,6 +152,12 @@ async def test_validate_bad_json(session):
     body = r.json()
     assert body["ok"] is False
     assert any(i["code"] == "json_parse_error" for i in body["issues"])
+    # M9-A：JSON 解析错误必须带 1-based 行 / 列，前端用它在 Monaco 编辑器
+    # 上 setMarkers 高亮错误位置。这里只校验存在性和数据类型，
+    # 不强求具体值（Python json 模块在不同小版本上列号可能差 1）。
+    bad = next(i for i in body["issues"] if i["code"] == "json_parse_error")
+    assert isinstance(bad["line"], int) and bad["line"] >= 1
+    assert isinstance(bad["column"], int) and bad["column"] >= 1
 
 
 @pytest.mark.asyncio

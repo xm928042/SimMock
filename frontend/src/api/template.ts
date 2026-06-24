@@ -28,6 +28,11 @@ export interface ValidateIssue {
   code: string
   message: string
   path?: string | null
+  // 1-based 行 / 列 / 区间，给编辑器 setMarkers 用
+  line?: number | null
+  column?: number | null
+  end_line?: number | null
+  end_column?: number | null
 }
 
 export interface ValidateResult {
