@@ -107,6 +107,22 @@
                   <el-icon><star /></el-icon>
                 </el-button>
               </el-tooltip>
+              <!--
+                克隆当前 example：
+                后端会在同 API 下生成不冲突的 name（追加「（副本）」/「（副本）-2」/...），
+                复制全部字段并把 is_default 强制为 false，
+                不会动到当前的默认 example。
+              -->
+              <el-tooltip content="克隆此响应" placement="left">
+                <el-button
+                  link
+                  size="small"
+                  :loading="cloningExampleId === ex.id"
+                  @click.stop="onCloneExample(ex)"
+                >
+                  <el-icon><copy-document /></el-icon>
+                </el-button>
+              </el-tooltip>
               <span class="el-meta">{{ ex.status_code }}</span>
             </span>
           </li>
@@ -131,7 +147,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { DocumentCopy, Plus, Promotion, Star } from '@element-plus/icons-vue'
+import { CopyDocument, DocumentCopy, Plus, Promotion, Star } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -143,6 +159,7 @@ import {
 } from '@/api/apis'
 import type { Project } from '@/api/projects'
 import {
+  cloneExample,
   createExample,
   listExamples,
   updateExample,
@@ -180,6 +197,8 @@ const examples = ref<ApiExample[]>([])
 const currentExampleId = ref<number | null>(null)
 // 单独跟踪当前正在切换默认的 example id，让按钮显示 loading 同时屏蔽重复点击
 const settingDefaultId = ref<number | null>(null)
+// 同理，跟踪当前正在克隆的 example id，避免双击重复发起
+const cloningExampleId = ref<number | null>(null)
 const currentExample = computed(() =>
   examples.value.find((e) => e.id === currentExampleId.value) || null,
 )
@@ -338,6 +357,27 @@ async function onSetDefault(ex: ApiExample) {
     ElMessage.success(`已将「${ex.name}」设为默认响应`)
   } finally {
     settingDefaultId.value = null
+  }
+}
+
+/**
+ * 克隆一个 example。
+ *
+ * 后端会自动选不冲突的 name（追加「（副本）」/「（副本）-2」/...），
+ * 并把 is_default 强制为 false。
+ * 这里不重拉整个列表，原因和 onSetDefault 一样：保持编辑器草稿、
+ * 折叠态等本地视图不被破坏，只在数组末尾 push 新条目并切到它，
+ * 方便用户在它的基础上继续微调。
+ */
+async function onCloneExample(ex: ApiExample) {
+  cloningExampleId.value = ex.id
+  try {
+    const { data } = await cloneExample(ex.id)
+    examples.value.push(data)
+    currentExampleId.value = data.id
+    ElMessage.success(`已克隆为「${data.name}」`)
+  } finally {
+    cloningExampleId.value = null
   }
 }
 

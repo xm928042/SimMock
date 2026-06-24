@@ -73,6 +73,9 @@
       <li v-if="ctxMenu.node?.kind === 'dir'" @click="menuCreateApi">
         <el-icon><plus /></el-icon>在此新建接口
       </li>
+      <li v-if="ctxMenu.node?.kind === 'api'" @click="menuCloneApi">
+        <el-icon><copy-document /></el-icon>克隆接口
+      </li>
       <li @click="menuRename">
         <el-icon><edit /></el-icon>重命名
       </li>
@@ -99,6 +102,7 @@ import {
   Refresh,
   Search,
 } from '@element-plus/icons-vue'
+import { CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { getProjectTree, type TreeDirectory } from '@/api/tree'
@@ -109,6 +113,7 @@ import {
 } from '@/api/directories'
 import {
   batchMoveApis,
+  cloneApi,
   createApi,
   deleteApi,
   updateApi,
@@ -262,6 +267,27 @@ async function menuCreateApi() {
   closeCtxMenu()
   if (!node || node.kind !== 'dir') return
   await promptCreateApi(node.id)
+}
+
+/**
+ * 克隆当前右键命中的接口。
+ *
+ * 后端会自动避开 path 冲突（在同 method 下追加 -copy/-copy-2/...），
+ * 并把所有 example 一起复制（is_default 强制置 false）。
+ * 克隆成功后刷新树并把焦点切到新建出来的接口，让用户直接进入编辑。
+ */
+async function menuCloneApi() {
+  const node = ctxMenu.value.node
+  closeCtxMenu()
+  if (!node || node.kind !== 'api') return
+  try {
+    const { data } = await cloneApi(node.id)
+    ElMessage.success(`已克隆为 ${data.method} ${data.path}`)
+    await reload()
+    emit('select', data.id)
+  } catch {
+    /* axios 拦截器已弹错误提示 */
+  }
 }
 
 async function menuRename() {

@@ -42,3 +42,15 @@ export function updateExample(
 export function deleteExample(exampleId: number) {
   return api.delete(`/api/v1/examples/${exampleId}`)
 }
+
+/**
+ * 克隆一个 example。
+ *
+ * 后端会：
+ * - 在同 API 下生成不冲突的 name（追加「（副本）」/「（副本）-2」/...）
+ * - 复制所有字段
+ * - is_default 强制 false，避免破坏「同 API 唯一默认」约束
+ */
+export function cloneExample(exampleId: number) {
+  return api.post<ApiExample>(`/api/v1/examples/${exampleId}/clone`)
+}

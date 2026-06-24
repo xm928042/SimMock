@@ -59,6 +59,18 @@ export function deleteApi(apiId: number) {
 }
 
 /**
+ * 克隆一个接口，连带其下所有 example。
+ *
+ * 后端会：
+ * - 在同 project + 同 method 下选一个不冲突的 path（追加 -copy/-copy-2/...）
+ * - 复制所有 example 字段
+ * - 把克隆出的 example.is_default 全部强制 false，避免破坏「同 API 唯一默认」约束
+ */
+export function cloneApi(apiId: number) {
+  return api.post<ApiItem>(`/api/v1/apis/${apiId}/clone`)
+}
+
+/**
  * 批量移动接口到目标目录。用于树拖拽。
  *
  * options.silent=true 时不让 axios 拦截器弹默认错误提示，业务方自己处理。
