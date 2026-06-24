@@ -17,7 +17,6 @@ html, body, #app {
   margin: 0;
   padding: 0;
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  background-color: #f5f7fa;
 }
+/* 字体、颜色、背景由 styles/theme.css 统一接管，这里不再硬编码 */
 </style>

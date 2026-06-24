@@ -1,61 +1,85 @@
 <!--
   项目列表页 - 当前用户可见的所有项目，支持新建/进入设置/删除。
+
+  视觉：顶部 page-header（标题 + 描述 + 主操作）+ filter bar + 卡片表格。
+  注意：所有视觉 token 走 styles/theme.css；这里只放页面专属的间距。
 -->
 <template>
   <app-shell>
-    <div class="toolbar">
-      <div class="filter">
-        <el-radio-group v-model="scope" @change="loadProjects">
-          <el-radio-button value="all">全部</el-radio-button>
-          <el-radio-button value="mine">我创建的</el-radio-button>
-          <el-radio-button value="joined">我加入的</el-radio-button>
-          <el-radio-button value="public">公共</el-radio-button>
-        </el-radio-group>
+    <header class="page-header">
+      <div>
+        <h1 class="page-title">项目</h1>
+        <p class="page-subtitle">管理你能访问的 mock 项目</p>
       </div>
       <el-button type="primary" @click="openCreateDialog">
         <el-icon><plus /></el-icon>
         <span>新建项目</span>
       </el-button>
-    </div>
+    </header>
 
-    <el-table
-      v-loading="loading"
-      :data="projects"
-      stripe
-      empty-text="暂无项目"
-    >
-      <el-table-column prop="code" label="编码" width="160" />
-      <el-table-column prop="name" label="名称" min-width="160" />
-      <el-table-column prop="base_path" label="Base Path" width="140" />
-      <el-table-column label="可见性" width="100">
-        <template #default="{ row }">
-          <el-tag :type="row.is_public ? 'success' : 'info'" size="small">
-            {{ row.is_public ? '公共' : '私有' }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
-      <el-table-column label="操作" width="180" fixed="right">
-        <template #default="{ row }">
-          <el-button link type="primary" @click="openWorkbench(row)">
-            工作台
-          </el-button>
-          <el-button link type="primary" @click="openSettings(row)">
-            设置
-          </el-button>
-          <el-popconfirm
-            title="确认删除该项目？"
-            confirm-button-text="删除"
-            cancel-button-text="取消"
-            @confirm="onDelete(row)"
-          >
-            <template #reference>
-              <el-button link type="danger">删除</el-button>
-            </template>
-          </el-popconfirm>
-        </template>
-      </el-table-column>
-    </el-table>
+    <section class="surface">
+      <div class="toolbar">
+        <el-radio-group v-model="scope" size="default" @change="loadProjects">
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="mine">我创建的</el-radio-button>
+          <el-radio-button value="joined">我加入的</el-radio-button>
+          <el-radio-button value="public">公共</el-radio-button>
+        </el-radio-group>
+        <span class="count" v-if="!loading">共 {{ projects.length }} 个</span>
+      </div>
+
+      <el-table
+        v-loading="loading"
+        :data="projects"
+        empty-text="暂无项目"
+        :show-overflow-tooltip="false"
+        class="project-table"
+      >
+        <el-table-column prop="code" label="编码" width="160">
+          <template #default="{ row }">
+            <span class="mono">{{ row.code }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="name" label="名称" min-width="180">
+          <template #default="{ row }">
+            <span class="cell-strong">{{ row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="base_path" label="Base Path" width="140">
+          <template #default="{ row }">
+            <span class="mono mono-muted">{{ row.base_path || '/' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="可见性" width="100">
+          <template #default="{ row }">
+            <el-tag
+              :type="row.is_public ? 'success' : 'info'"
+              size="small"
+              effect="light"
+            >
+              {{ row.is_public ? '公共' : '私有' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
+        <el-table-column label="操作" width="200" fixed="right" align="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openWorkbench(row)">工作台</el-button>
+            <el-button link type="primary" @click="openSettings(row)">设置</el-button>
+            <el-popconfirm
+              title="确认删除该项目？"
+              confirm-button-text="删除"
+              cancel-button-text="取消"
+              @confirm="onDelete(row)"
+            >
+              <template #reference>
+                <el-button link type="danger">删除</el-button>
+              </template>
+            </el-popconfirm>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
 
     <!-- 新建项目对话框 -->
     <el-dialog v-model="createDialogVisible" title="新建项目" width="480px">
@@ -207,16 +231,60 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+.page-title {
+  margin: 0 0 4px;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  line-height: 1.2;
+}
+.page-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mp-color-text-secondary);
+}
+
+.surface {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  overflow: hidden;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 16px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+  gap: 12px;
+}
+.count {
+  font-size: 12.5px;
+  color: var(--mp-color-text-secondary);
 }
 
-.filter {
-  display: flex;
-  align-items: center;
-  gap: 12px;
+/* 表格嵌在 surface 内，去掉自己的 border / radius，由父容器控形状 */
+.project-table {
+  --el-table-border-color: var(--mp-color-border-light);
+  width: 100%;
+}
+.cell-strong {
+  font-weight: 500;
+  color: var(--mp-color-text-primary);
+}
+.mono {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--mp-color-text-regular);
+}
+.mono-muted {
+  color: var(--mp-color-text-secondary);
 }
 </style>

@@ -1,0 +1,191 @@
+/*
+ * MockPlant 全局设计 token + 微调 Element Plus 视觉
+ *
+ * 方向：Minimalism / Swiss-style，给开发者工具的中性灰板 + 单一蓝色强调色。
+ * - 字体：Inter（中文回落到系统字体），Mono 留给 Monaco 编辑器自己处理。
+ * - 主色：#2563eb（更冷的工程蓝），中性色全套 slate。
+ * - 圆角：8px（卡片/按钮），4px（输入 / tag），不超过 12px。
+ * - 阴影：层级 1 用近乎透明的浅灰，避免厚重感。
+ *
+ * 这里只放“跨视图共享的视觉基础”，单页面专属的样式仍写在各 .vue scoped 里。
+ */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+:root {
+  --mp-color-primary: #2563eb;
+  --mp-color-primary-hover: #1d4ed8;
+  --mp-color-primary-active: #1e40af;
+  --mp-color-primary-soft: #eff6ff;
+
+  --mp-color-text-primary: #0f172a;
+  --mp-color-text-regular: #334155;
+  --mp-color-text-secondary: #64748b;
+  --mp-color-text-placeholder: #94a3b8;
+  --mp-color-border: #e2e8f0;
+  --mp-color-border-light: #f1f5f9;
+  --mp-color-bg-page: #f8fafc;
+  --mp-color-bg-card: #ffffff;
+  --mp-color-bg-soft: #f1f5f9;
+
+  --mp-color-success: #16a34a;
+  --mp-color-warning: #f59e0b;
+  --mp-color-danger: #dc2626;
+
+  --mp-radius-sm: 4px;
+  --mp-radius-md: 8px;
+  --mp-radius-lg: 12px;
+
+  --mp-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --mp-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06);
+  --mp-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.08);
+
+  /* 把 token 同步到 Element Plus CSS 变量 */
+  --el-color-primary: var(--mp-color-primary);
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: var(--mp-color-primary-soft);
+  --el-color-primary-dark-2: var(--mp-color-primary-active);
+
+  --el-text-color-primary: var(--mp-color-text-primary);
+  --el-text-color-regular: var(--mp-color-text-regular);
+  --el-text-color-secondary: var(--mp-color-text-secondary);
+  --el-text-color-placeholder: var(--mp-color-text-placeholder);
+
+  --el-border-color: var(--mp-color-border);
+  --el-border-color-light: var(--mp-color-border);
+  --el-border-color-lighter: var(--mp-color-border-light);
+  --el-border-radius-base: var(--mp-radius-sm);
+
+  --el-fill-color-blank: var(--mp-color-bg-card);
+  --el-bg-color: var(--mp-color-bg-card);
+  --el-bg-color-page: var(--mp-color-bg-page);
+}
+
+html,
+body,
+#app {
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei',
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  font-feature-settings: 'cv11', 'ss01';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: var(--mp-color-text-primary);
+  background: var(--mp-color-bg-page);
+}
+
+/* ---------- Element Plus 微调 ---------- */
+
+.el-button {
+  font-weight: 500;
+  letter-spacing: 0;
+  transition:
+    background-color 200ms ease,
+    border-color 200ms ease,
+    color 200ms ease,
+    box-shadow 200ms ease;
+}
+.el-button--primary {
+  --el-button-hover-bg-color: var(--mp-color-primary-hover);
+  --el-button-hover-border-color: var(--mp-color-primary-hover);
+  --el-button-active-bg-color: var(--mp-color-primary-active);
+  --el-button-active-border-color: var(--mp-color-primary-active);
+  box-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
+}
+.el-button.is-text,
+.el-button.is-link {
+  font-weight: 500;
+}
+
+.el-input__wrapper,
+.el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--mp-color-border) inset !important;
+  border-radius: var(--mp-radius-md);
+  transition: box-shadow 150ms ease;
+}
+.el-input__wrapper:hover {
+  box-shadow: 0 0 0 1px #cbd5e1 inset !important;
+}
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--mp-color-primary) inset !important;
+}
+.el-input__wrapper.is-disabled {
+  background-color: var(--mp-color-bg-soft);
+}
+
+.el-table {
+  --el-table-border-color: var(--mp-color-border-light);
+  --el-table-header-bg-color: #f8fafc;
+  --el-table-header-text-color: var(--mp-color-text-secondary);
+  --el-table-row-hover-bg-color: var(--mp-color-primary-soft);
+}
+.el-table th.el-table__cell {
+  font-weight: 500;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.el-tag {
+  border: none;
+  font-weight: 500;
+  border-radius: var(--mp-radius-sm);
+}
+
+.el-dialog {
+  border-radius: var(--mp-radius-lg);
+  overflow: hidden;
+  box-shadow: var(--mp-shadow-lg);
+}
+.el-dialog__header {
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+  margin-right: 0;
+}
+.el-dialog__title {
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--mp-color-text-primary);
+}
+.el-dialog__body {
+  padding: 22px;
+}
+.el-dialog__footer {
+  padding: 14px 22px;
+  border-top: 1px solid var(--mp-color-border-light);
+}
+
+.el-radio-button__inner {
+  border-color: var(--mp-color-border);
+  color: var(--mp-color-text-regular);
+  font-weight: 500;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

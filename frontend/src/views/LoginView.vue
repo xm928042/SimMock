@@ -1,95 +1,60 @@
 <!--
-  登录页 - 双栏布局：左品牌、右表单。窄屏自动单栏。
+  登录页 - 极简单列：浅灰画布 + 居中表单卡片
+
+  设计参考：ui-ux-pro-max 给开发者工具的 Minimalism + Inter 字体方向；
+  内容只保留登录所需要的元素，不放口号、价值点、装饰图形。
   登录成功后将 token 写入 store 并跳转 redirect 或 /projects。
 -->
 <template>
   <div class="login-page">
-    <aside class="login-brand">
-      <div class="brand-inner">
-        <div class="brand-mark">
-          <el-icon class="brand-mark-icon"><magic-stick /></el-icon>
-          <span class="brand-mark-text">MockPlant</span>
-        </div>
-        <h2 class="brand-tagline">为测试工程师量身打造的企业级 Mock 平台</h2>
-        <p class="brand-desc">
-          可视化维护接口契约、模板渲染、命中规则与调用日志，<br />
-          让上下游联调和回归测试不再被「等真接口」卡住。
-        </p>
-        <ul class="brand-points">
-          <li>
-            <el-icon><document /></el-icon>
-            <div>
-              <strong>动态模板</strong>
-              <span>Jinja2 + JSON 指令，支持嵌套循环 / 条件 / 随机</span>
-            </div>
-          </li>
-          <li>
-            <el-icon><aim /></el-icon>
-            <div>
-              <strong>精准命中</strong>
-              <span>多 example 按 header / query 路由，并可一键测试是否命中</span>
-            </div>
-          </li>
-          <li>
-            <el-icon><data-line /></el-icon>
-            <div>
-              <strong>调用日志</strong>
-              <span>完整记录请求 / 响应 body、耗时、命中接口与 example</span>
-            </div>
-          </li>
-        </ul>
-        <p class="brand-footer">v0.1 · 内测版</p>
+    <main class="login-card">
+      <!-- 顶部品牌：极小的几何 logo + 字号克制的产品名；不写口号 -->
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true"></span>
+        <span class="brand-name">MockPlant</span>
       </div>
-    </aside>
 
-    <main class="login-form-wrap">
-      <div class="login-form">
-        <header class="form-head">
-          <h1>账号登录</h1>
-          <p>请使用管理员发放的账号登录</p>
-        </header>
+      <h1 class="form-title">登录</h1>
 
-        <el-form
-          ref="formRef"
-          :model="form"
-          :rules="rules"
-          label-position="top"
+      <el-form
+        ref="formRef"
+        :model="form"
+        :rules="rules"
+        label-position="top"
+        size="large"
+        hide-required-asterisk
+        @keyup.enter="onSubmit"
+      >
+        <el-form-item label="用户名" prop="username">
+          <el-input
+            v-model="form.username"
+            placeholder="用户名"
+            autocomplete="username"
+            :prefix-icon="User"
+          />
+        </el-form-item>
+
+        <el-form-item label="密码" prop="password">
+          <el-input
+            v-model="form.password"
+            type="password"
+            show-password
+            placeholder="密码"
+            autocomplete="current-password"
+            :prefix-icon="Lock"
+          />
+        </el-form-item>
+
+        <el-button
+          type="primary"
           size="large"
-          @keyup.enter="onSubmit"
+          :loading="loading"
+          class="submit-btn"
+          @click="onSubmit"
         >
-          <el-form-item label="用户名" prop="username">
-            <el-input
-              v-model="form.username"
-              placeholder="请输入用户名"
-              autocomplete="username"
-              :prefix-icon="User"
-            />
-          </el-form-item>
-
-          <el-form-item label="密码" prop="password">
-            <el-input
-              v-model="form.password"
-              type="password"
-              show-password
-              placeholder="请输入密码"
-              autocomplete="current-password"
-              :prefix-icon="Lock"
-            />
-          </el-form-item>
-
-          <el-button
-            type="primary"
-            size="large"
-            :loading="loading"
-            class="submit-btn"
-            @click="onSubmit"
-          >
-            登 录
-          </el-button>
-        </el-form>
-
-        <p class="form-tip">忘记密码请联系平台管理员重置</p>
-      </div>
+          登录
+        </el-button>
+      </el-form>
     </main>
   </div>
 </template>
@@ -98,14 +63,7 @@
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import {
-  Aim,
-  DataLine,
-  Document,
-  Lock,
-  MagicStick,
-  User,
-} from '@element-plus/icons-vue'
+import { Lock, User } from '@element-plus/icons-vue'
 
 import { login } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
@@ -152,158 +110,74 @@ async function onSubmit() {
 
 <style scoped>
 /*
- * 登录页样式
- * - 双栏：左侧深蓝品牌带产品价值要点（无装饰圆球 / orbs），
- *   右侧白色表单区，整页占满视口
- * - 不使用 card-in-card：表单直接落在右侧大白板上
- * - 窄屏 (<880px) 自动单栏，品牌区收起为顶部窄条
+ * 极简单列：整页是温和的浅灰画布，居中一张白色表单卡片。
+ * - 没有口号 / 装饰图形，只保留一个 8px 圆角的纯色 logo + 产品名
+ * - 384px 卡宽对齐 Inter 字体的舒适阅读宽度
+ * - hover / focus 走主色，不靠阴影制造层级
  */
 .login-page {
   min-height: 100vh;
-  display: grid;
-  grid-template-columns: minmax(360px, 5fr) minmax(420px, 4fr);
-  background: #f6f7fb;
-  color: #1f2937;
-}
-
-/* ---------- 左：品牌区 ---------- */
-.login-brand {
-  position: relative;
-  background:
-    radial-gradient(120% 80% at 20% 0%, rgba(255, 255, 255, 0.12) 0%, transparent 60%),
-    linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 50%, #1e40af 100%);
-  color: #fff;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 48px 56px;
-  overflow: hidden;
+  padding: 24px;
+  background: var(--mp-color-bg-page);
 }
-.brand-inner {
+
+.login-card {
   width: 100%;
-  max-width: 480px;
+  max-width: 384px;
+  padding: 40px 36px 36px;
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  box-shadow: var(--mp-shadow-md);
 }
-.brand-mark {
+
+.brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-}
-.brand-mark-icon {
-  font-size: 26px;
-  background: rgba(255, 255, 255, 0.16);
-  border-radius: 6px;
-  padding: 6px;
-}
-.brand-tagline {
-  margin: 40px 0 16px;
-  font-size: 28px;
-  line-height: 1.35;
-  font-weight: 600;
-}
-.brand-desc {
-  margin: 0 0 32px;
-  font-size: 14px;
-  line-height: 1.7;
-  color: rgba(255, 255, 255, 0.82);
-}
-.brand-points {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.brand-points li {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  font-size: 13.5px;
-  line-height: 1.55;
-}
-.brand-points li > .el-icon {
-  font-size: 18px;
-  margin-top: 2px;
-  color: rgba(255, 255, 255, 0.95);
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
-  padding: 7px;
-  flex: 0 0 auto;
-}
-.brand-points li strong {
-  display: block;
-  font-weight: 600;
-  margin-bottom: 2px;
-  color: #fff;
-}
-.brand-points li span {
-  color: rgba(255, 255, 255, 0.78);
-}
-.brand-footer {
-  margin-top: 48px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.55);
-  letter-spacing: 0.5px;
-}
-
-/* ---------- 右：表单区 ---------- */
-.login-form-wrap {
-  background: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 56px;
-}
-.login-form {
-  width: 100%;
-  max-width: 360px;
-}
-.form-head {
   margin-bottom: 32px;
 }
-.form-head h1 {
-  margin: 0 0 6px;
-  font-size: 26px;
-  font-weight: 600;
-  color: #111827;
+.brand-logo {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background:
+    linear-gradient(135deg, var(--mp-color-primary) 0%, #60a5fa 100%);
+  /* 极小的高光，强调“图形”而不是“图标”，控制信息量 */
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
 }
-.form-head p {
-  margin: 0;
-  font-size: 13px;
-  color: #6b7280;
-}
-.submit-btn {
-  width: 100%;
-  margin-top: 8px;
-  height: 44px;
+.brand-name {
   font-size: 15px;
-  letter-spacing: 4px;
-}
-.form-tip {
-  margin: 16px 0 0;
-  font-size: 12.5px;
-  color: #9ca3af;
-  text-align: center;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--mp-color-text-primary);
 }
 
-/* ---------- 窄屏（<880px）单栏，品牌区折叠成顶部窄条 ---------- */
-@media (max-width: 880px) {
-  .login-page {
-    grid-template-columns: 1fr;
-  }
-  .login-brand {
-    padding: 24px 24px 28px;
-    align-items: flex-start;
-  }
-  .brand-tagline { display: none; }
-  .brand-desc { display: none; }
-  .brand-points { display: none; }
-  .brand-footer { display: none; }
-  .login-form-wrap {
-    padding: 32px 24px 48px;
-  }
+.form-title {
+  margin: 0 0 24px;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  line-height: 1.2;
+}
+
+.submit-btn {
+  width: 100%;
+  margin-top: 12px;
+  height: 44px;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* el-form-item label 的字号 / 字色按设计 token 走 */
+:deep(.el-form-item__label) {
+  font-size: 13px;
+  color: var(--mp-color-text-regular);
+  padding-bottom: 6px;
+  font-weight: 500;
 }
 </style>
