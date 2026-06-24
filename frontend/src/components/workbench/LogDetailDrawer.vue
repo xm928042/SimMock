@@ -17,28 +17,31 @@
             {{ detail.request_method }}
           </span>
           <span class="ld-path">{{ detail.request_path }}</span>
-          <el-tag
-            :type="statusTagType(detail.response_status)"
-            size="small"
-          >
-            {{ detail.response_status }}
-          </el-tag>
-          <el-tag size="small" type="info">{{ detail.matched_rule }}</el-tag>
-          <el-tag size="small">{{ detail.latency_ms }} ms</el-tag>
+          <!--
+            右侧标签组单独放进一个 flex item，避免和 ld-toggle 重叠。
+            wrap 时整组一起换行，不会再被绝对定位的 switch 压住。
+          -->
+          <div class="ld-tags">
+            <el-tag :type="statusTagType(detail.response_status)" size="small">
+              {{ detail.response_status }}
+            </el-tag>
+            <el-tag size="small" type="info">{{ detail.matched_rule }}</el-tag>
+            <el-tag size="small">{{ detail.latency_ms }} ms</el-tag>
+            <!-- 结构化 / 原文切换，从绝对定位改成同行 flex -->
+            <el-switch
+              v-model="rawMode"
+              inline-prompt
+              active-text="原文"
+              inactive-text="结构化"
+              class="ld-toggle"
+            />
+          </div>
         </div>
         <div class="ld-meta">
           <span>客户端：{{ detail.client_ip || '—' }}</span>
           <span>时间：{{ detail.created_at }}</span>
           <span>api_id：{{ detail.api_id ?? '—' }}</span>
           <span>example_id：{{ detail.example_id ?? '—' }}</span>
-        </div>
-        <div class="ld-toggle">
-          <el-switch
-            v-model="rawMode"
-            inline-prompt
-            active-text="原文"
-            inactive-text="结构化"
-          />
         </div>
       </header>
 
@@ -189,7 +192,6 @@ const KvTable = defineComponent({
   padding-bottom: 10px;
   border-bottom: 1px solid #ebeef5;
   margin-bottom: 12px;
-  position: relative;
 }
 
 .ld-row {
@@ -203,6 +205,7 @@ const KvTable = defineComponent({
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   word-break: break-all;
   flex: 1;
+  min-width: 0;
 }
 
 .ld-meta {
@@ -213,10 +216,20 @@ const KvTable = defineComponent({
   flex-wrap: wrap;
 }
 
+/*
+ * 之前 .ld-toggle 用 position: absolute 贴在右上角，
+ * 当 status/exact/latency 标签换行时会和 switch 重叠。
+ * 现改为同一 flex 行内的尾元素，留 8px 左间距区分标签组。
+ */
+.ld-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .ld-toggle {
-  position: absolute;
-  top: 0;
-  right: 0;
+  margin-left: 8px;
+  flex: 0 0 auto;
 }
 
 .ld-section { padding-bottom: 6px; }
