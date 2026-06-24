@@ -1,0 +1,252 @@
+"""项目导入导出（M13）测试。
+
+覆盖：
+- 导出：返回 schema_version + project meta + directories 路径 + apis 含 examples
+- 导入：建好目录 + 写入 apis + 写入 examples + 汇总数字
+- path 冲突按 -copy/-copy-2 改名
+- schema_version 不匹配时 400
+- 非项目成员 403
+"""
+
+from __future__ import annotations
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from app.main import app
+from app.models.api import Api
+from app.models.directory import Directory
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.user import User
+from app.security import create_access_token, hash_password
+
+
+def _bearer(username: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+async def _seed_project(session, username="alice", code="src"):
+    u = User(username=username, password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code=code, name=code, owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return u, p
+
+
+@pytest.mark.asyncio
+async def test_export_returns_full_snapshot(session):
+    """导出包含 project meta、目录路径列表、apis（含 examples）。"""
+    _, project = await _seed_project(session)
+    # 建一个层级目录 /a/b
+    a = Directory(project_id=project.id, parent_id=0, name="a")
+    session.add(a)
+    await session.commit()
+    await session.refresh(a)
+    b = Directory(project_id=project.id, parent_id=a.id, name="b")
+    session.add(b)
+    await session.commit()
+    await session.refresh(b)
+    # 一个挂在 /a/b 下，一个挂根
+    api_root = Api(
+        project_id=project.id,
+        directory_id=0,
+        method="GET",
+        path="/ping",
+        match_type="exact",
+    )
+    api_nested = Api(
+        project_id=project.id,
+        directory_id=b.id,
+        method="POST",
+        path="/users",
+        match_type="exact",
+    )
+    session.add_all([api_root, api_nested])
+    await session.commit()
+    await session.refresh(api_root)
+    await session.refresh(api_nested)
+    ex = ApiExample(
+        api_id=api_nested.id,
+        name="ok",
+        status_code=201,
+        response_body='{"ok":true}',
+        is_default=True,
+    )
+    session.add(ex)
+    await session.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/export",
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["schema_version"] == 1
+    assert body["project"]["code"] == project.code
+    assert "/a" in body["directories"]
+    assert "/a/b" in body["directories"]
+    # apis：按 (directory_id, method, path) 排序——根目录 (0) 先出
+    methods = [a["method"] for a in body["apis"]]
+    assert "GET" in methods and "POST" in methods
+    nested = next(a for a in body["apis"] if a["method"] == "POST")
+    assert nested["directory_path"] == "/a/b"
+    assert nested["examples"][0]["status_code"] == 201
+    assert nested["examples"][0]["is_default"] is True
+    root = next(a for a in body["apis"] if a["method"] == "GET")
+    assert root["directory_path"] == ""
+
+
+@pytest.mark.asyncio
+async def test_import_round_trip(session):
+    """导出 → 在另一个项目里导入：目录/接口/example 都还原。"""
+    # 源项目造一条数据
+    _, src = await _seed_project(session, code="src")
+    a = Directory(project_id=src.id, parent_id=0, name="users")
+    session.add(a)
+    await session.commit()
+    await session.refresh(a)
+    api = Api(
+        project_id=src.id,
+        directory_id=a.id,
+        method="GET",
+        path="/u",
+        match_type="exact",
+        name="查询用户",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(
+        ApiExample(
+            api_id=api.id,
+            name="默认",
+            status_code=200,
+            response_body='{"id":1}',
+            is_default=True,
+        )
+    )
+    await session.commit()
+
+    # 目标项目同 owner
+    dst = Project(code="dst", name="dst", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        # 1. 导出
+        r_exp = await c.post(
+            f"/api/v1/projects/{src.id}/export",
+            headers=_bearer("alice"),
+        )
+        snapshot = r_exp.json()
+        # 2. 导入到目标
+        r_imp = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": snapshot},
+        )
+    assert r_imp.status_code == 200, r_imp.text
+    summary = r_imp.json()
+    # /users 这个目录原本不存在，应当被新建
+    assert summary["directories_created"] == 1
+    assert summary["apis_created"] == 1
+    assert summary["apis_renamed"] == 0
+    assert summary["examples_created"] == 1
+
+
+@pytest.mark.asyncio
+async def test_import_renames_on_path_conflict(session):
+    """目标项目已有同 method+path 时，导入侧自动追加 -copy/-copy-2 后缀。"""
+    _, src = await _seed_project(session, code="src2")
+    # 源里两条同 path（其实只能存在一条；这里通过 import 模拟"同批两条相撞"）
+    payload = {
+        "schema_version": 1,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [
+            {
+                "directory_path": "",
+                "method": "GET",
+                "path": "/x",
+                "match_type": "exact",
+                "priority": 0,
+                "examples": [
+                    {"name": "a", "status_code": 200, "is_default": True}
+                ],
+            },
+            {
+                "directory_path": "",
+                "method": "GET",
+                "path": "/x",
+                "match_type": "exact",
+                "priority": 0,
+                "examples": [
+                    {"name": "b", "status_code": 200, "is_default": True}
+                ],
+            },
+            {
+                "directory_path": "",
+                "method": "GET",
+                "path": "/x",
+                "match_type": "exact",
+                "priority": 0,
+                "examples": [],
+            },
+        ],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{src.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 200, r.text
+    summary = r.json()
+    assert summary["apis_created"] == 3
+    assert summary["apis_renamed"] == 2  # 第二、三条被改名
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_wrong_schema_version(session):
+    _, project = await _seed_project(session)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": {"schema_version": 99, "apis": []}},
+        )
+    assert r.status_code == 400
+    assert "schema_version" in r.text
+
+
+@pytest.mark.asyncio
+async def test_export_requires_member(session):
+    """非项目成员调导出 403。"""
+    _, project = await _seed_project(session, username="alice", code="x")
+    # 另一个登录用户但不是项目成员
+    other = User(username="bob", password_hash=hash_password("p"))
+    session.add(other)
+    await session.commit()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/export",
+            headers=_bearer("bob"),
+        )
+    assert r.status_code in (403, 404)

@@ -1,0 +1,396 @@
+"""项目导入导出路由（M13）。
+
+提供「MockPlant 原生 JSON」格式的导出/导入。
+
+- 整项目备份：导出当前项目的目录树 + 所有 API + 所有 example
+- 批量复制接口集：导入到另一个（或同一个）项目；method+path
+  冲突时自动追加 -copy/-copy-2/... 后缀；目录按相对路径在目标
+  项目里建好或复用。
+
+OpenAPI 3 / Postman Collection 的导入将在 M14 / M15 单独迭代。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import require_member
+from app.errors import AppError, ErrorCode
+from app.models.api import Api
+from app.models.directory import Directory
+from app.models.example import ApiExample
+from app.models.project import Project
+
+
+# 文件 schema 版本号；不兼容变更时递增，导入侧据此拒绝/转换
+EXPORT_SCHEMA_VERSION = 1
+
+router = APIRouter()
+
+
+# ---------------------------------------------------------------------------
+# 导出
+# ---------------------------------------------------------------------------
+
+def _serialize_example(ex: ApiExample) -> dict[str, Any]:
+    """把 ApiExample 转成可序列化字典。
+
+    显式列字段，避免把 id / api_id 这类内部主键泄露到导出文件——
+    导入侧靠目录 + method+path 定位，不依赖任何源 id。
+    """
+    return {
+        "name": ex.name,
+        "match_headers": ex.match_headers,
+        "match_query": ex.match_query,
+        "status_code": ex.status_code,
+        "response_headers": ex.response_headers,
+        "response_body": ex.response_body,
+        "response_delay": ex.response_delay,
+        "is_default": bool(ex.is_default),
+    }
+
+
+def _serialize_api(
+    api: Api, examples: list[ApiExample], dir_path: str
+) -> dict[str, Any]:
+    """把 API 及其 example 列表打包；目录用「相对路径字符串」表示。"""
+    return {
+        "directory_path": dir_path,
+        "method": api.method,
+        "path": api.path,
+        "match_type": api.match_type,
+        "priority": api.priority,
+        "name": api.name,
+        "description": api.description,
+        "examples": [_serialize_example(e) for e in examples],
+    }
+
+
+async def _load_dir_path_map(
+    session: AsyncSession, project_id: int
+) -> tuple[dict[int, str], list[str]]:
+    """构建 {directory_id: '/a/b/c'} 映射，并附带一份纯目录路径列表。
+
+    根目录 id=0 对应空串 ""；挂在根上的 API 也用 "" 表示。
+    """
+    dirs = (
+        await session.execute(
+            select(Directory).where(Directory.project_id == project_id)
+        )
+    ).scalars().all()
+    by_id: dict[int, Directory] = {d.id: d for d in dirs}
+    cache: dict[int, str] = {0: ""}
+
+    def path_of(dir_id: int) -> str:
+        if dir_id in cache:
+            return cache[dir_id]
+        d = by_id.get(dir_id)
+        if d is None:
+            cache[dir_id] = ""
+            return ""
+        parent = path_of(d.parent_id)
+        cache[dir_id] = f"{parent}/{d.name}" if parent else f"/{d.name}"
+        return cache[dir_id]
+
+    for d in dirs:
+        path_of(d.id)
+
+    dir_paths = sorted({cache[d.id] for d in dirs})
+    return cache, dir_paths
+
+
+@router.post("/projects/{project_id}/export")
+async def export_project(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, Any]:
+    """导出整个项目的目录树 + API + example 为 JSON。"""
+    dir_path_map, dir_paths = await _load_dir_path_map(session, project.id)
+
+    apis = (
+        await session.execute(
+            select(Api)
+            .where(Api.project_id == project.id)
+            .order_by(Api.directory_id, Api.method, Api.path)
+        )
+    ).scalars().all()
+
+    api_ids = [a.id for a in apis]
+    if api_ids:
+        examples_all = (
+            await session.execute(
+                select(ApiExample)
+                .where(ApiExample.api_id.in_(api_ids))
+                .order_by(ApiExample.api_id, ApiExample.id)
+            )
+        ).scalars().all()
+    else:
+        examples_all = []
+    ex_by_api: dict[int, list[ApiExample]] = {}
+    for e in examples_all:
+        ex_by_api.setdefault(e.api_id, []).append(e)
+
+    return {
+        "schema_version": EXPORT_SCHEMA_VERSION,
+        "project": {
+            "code": project.code,
+            "name": project.name,
+            "description": project.description,
+            "base_path": project.base_path,
+            "global_headers": project.global_headers,
+        },
+        "directories": dir_paths,
+        "apis": [
+            _serialize_api(
+                a,
+                ex_by_api.get(a.id, []),
+                dir_path_map.get(a.directory_id, ""),
+            )
+            for a in apis
+        ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# 导入
+# ---------------------------------------------------------------------------
+
+
+class ImportRequest(BaseModel):
+    """导入接口请求体。
+
+    data：export_project 返回的同形态对象。
+    conflict_strategy：method+path 冲突策略，目前仅支持 "rename"
+    （追加 -copy 后缀），保留字段以便后续扩 skip/overwrite。
+    """
+
+    data: dict[str, Any]
+    conflict_strategy: str = Field(default="rename", pattern="^(rename)$")
+
+
+class ImportSummary(BaseModel):
+    directories_created: int
+    apis_created: int
+    apis_renamed: int
+    examples_created: int
+
+
+def _validate_payload(payload: dict[str, Any]) -> None:
+    """对导入 JSON 做最小必要校验，错误时抛 BAD_REQUEST。"""
+    if not isinstance(payload, dict):
+        raise AppError(ErrorCode.BAD_REQUEST, "导入内容必须是 JSON 对象")
+    sv = payload.get("schema_version")
+    if sv != EXPORT_SCHEMA_VERSION:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"不支持的 schema_version={sv}，期望 {EXPORT_SCHEMA_VERSION}",
+        )
+    apis = payload.get("apis")
+    if apis is not None and not isinstance(apis, list):
+        raise AppError(ErrorCode.BAD_REQUEST, "apis 字段必须是数组")
+    dirs = payload.get("directories")
+    if dirs is not None and not isinstance(dirs, list):
+        raise AppError(ErrorCode.BAD_REQUEST, "directories 字段必须是数组")
+
+
+def _normalize_dir_path(p: str | None) -> str:
+    """统一目录路径形态：去尾斜杠/重复斜杠；保证以 / 开头（或空串=根）。"""
+    if not p or p == "/":
+        return ""
+    parts = [seg for seg in p.split("/") if seg]
+    return "/" + "/".join(parts)
+
+
+async def _ensure_directory(
+    session: AsyncSession,
+    project_id: int,
+    full_path: str,
+    cache: dict[str, int],
+    created_counter: list[int],
+) -> int:
+    """按 /a/b/c 逐级建好目录，返回最末级目录 id。
+
+    - full_path="" 直接返回 0（根目录）
+    - cache 命中跳过查询，加速一次导入里大量 API 共享同目录的常见场景
+    - 同 parent 下 name 已存在则复用，不重复创建
+    - 新建目录时 created_counter[0] += 1，用于汇总
+    """
+    full_path = _normalize_dir_path(full_path)
+    if full_path == "":
+        return 0
+    if full_path in cache:
+        return cache[full_path]
+    segments = full_path.strip("/").split("/")
+    parent_id = 0
+    cur_path = ""
+    for name in segments:
+        cur_path = f"{cur_path}/{name}"
+        if cur_path in cache:
+            parent_id = cache[cur_path]
+            continue
+        existing = (
+            await session.execute(
+                select(Directory).where(
+                    Directory.project_id == project_id,
+                    Directory.parent_id == parent_id,
+                    Directory.name == name,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing:
+            parent_id = existing.id
+        else:
+            d = Directory(
+                project_id=project_id, parent_id=parent_id, name=name
+            )
+            session.add(d)
+            await session.flush()
+            parent_id = d.id
+            created_counter[0] += 1
+        cache[cur_path] = parent_id
+    return parent_id
+
+
+async def _load_taken_paths(
+    session: AsyncSession, project_id: int
+) -> dict[str, set[str]]:
+    """返回 {method: {path, ...}} 的现有路径表，导入时本地维护避免每行查询。"""
+    rows = (
+        await session.execute(
+            select(Api.method, Api.path).where(Api.project_id == project_id)
+        )
+    ).all()
+    taken: dict[str, set[str]] = {}
+    for method, path in rows:
+        taken.setdefault(method, set()).add(path)
+    return taken
+
+
+def _pick_unique_path(
+    taken: dict[str, set[str]], method: str, desired: str
+) -> tuple[str, bool]:
+    """在内存里挑一个不冲突的 path，并把它登记进 taken 防止后续重复。
+
+    返回 (path, renamed)；renamed=True 表示发生了改名。
+    """
+    bucket = taken.setdefault(method, set())
+    if desired not in bucket:
+        bucket.add(desired)
+        return desired, False
+    candidate = f"{desired}-copy"
+    i = 2
+    while candidate in bucket:
+        candidate = f"{desired}-copy-{i}"
+        i += 1
+    bucket.add(candidate)
+    return candidate, True
+
+
+@router.post(
+    "/projects/{project_id}/import",
+    response_model=ImportSummary,
+)
+async def import_project(
+    body: ImportRequest,
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> ImportSummary:
+    """把 MockPlant 原生 JSON 导入目标项目。
+
+    - 目录按相对路径建好/复用；directories 列表只用来"先把空目录建出来"，
+      具体 API 仍以自身 directory_path 为准（保证导入后两者一致）
+    - API 在 project + method 维度上 path 冲突时按 -copy 重命名
+    - example 全部复制；is_default 保留（导入到全新 API 上自然不会冲突；
+      若 path 被重命名也是同一个新 API，互相之间仍满足"唯一默认"约束）
+    - 单次导入是一个事务：任何一行字段非法都会回滚，不会留下半截数据
+    """
+    _validate_payload(body.data)
+
+    directories: list[str] = body.data.get("directories") or []
+    apis: list[dict[str, Any]] = body.data.get("apis") or []
+
+    dir_cache: dict[str, int] = {}
+    dirs_created = [0]
+
+    # 1. 先把声明的目录全部建好（即使没有 API 挂在上面也尊重声明，方便迁移空目录）
+    for raw in directories:
+        if not isinstance(raw, str):
+            raise AppError(ErrorCode.BAD_REQUEST, "directories 元素必须是字符串")
+        await _ensure_directory(
+            session, project.id, raw, dir_cache, dirs_created
+        )
+
+    # 2. 加载现有 path 表，准备给冲突的 API 改名
+    taken = await _load_taken_paths(session, project.id)
+
+    apis_created = 0
+    apis_renamed = 0
+    examples_created = 0
+
+    for entry in apis:
+        if not isinstance(entry, dict):
+            raise AppError(ErrorCode.BAD_REQUEST, "apis 元素必须是对象")
+        method = (entry.get("method") or "").upper()
+        path = entry.get("path")
+        if not method or not isinstance(path, str) or not path.startswith("/"):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"非法 API 条目：{entry!r}",
+            )
+        directory_id = await _ensure_directory(
+            session,
+            project.id,
+            entry.get("directory_path") or "",
+            dir_cache,
+            dirs_created,
+        )
+        unique_path, renamed = _pick_unique_path(taken, method, path)
+        if renamed:
+            apis_renamed += 1
+        api = Api(
+            project_id=project.id,
+            directory_id=directory_id,
+            method=method,
+            path=unique_path,
+            match_type=entry.get("match_type") or "exact",
+            priority=int(entry.get("priority") or 0),
+            name=entry.get("name"),
+            description=entry.get("description"),
+        )
+        session.add(api)
+        await session.flush()
+        apis_created += 1
+
+        for ex_raw in entry.get("examples") or []:
+            if not isinstance(ex_raw, dict):
+                raise AppError(
+                    ErrorCode.BAD_REQUEST, "examples 元素必须是对象"
+                )
+            ex = ApiExample(
+                api_id=api.id,
+                name=ex_raw.get("name") or "默认响应",
+                match_headers=ex_raw.get("match_headers"),
+                match_query=ex_raw.get("match_query"),
+                status_code=int(ex_raw.get("status_code") or 200),
+                response_headers=ex_raw.get("response_headers"),
+                response_body=ex_raw.get("response_body"),
+                response_delay=int(ex_raw.get("response_delay") or 0),
+                is_default=bool(ex_raw.get("is_default")),
+            )
+            session.add(ex)
+            examples_created += 1
+
+    await session.commit()
+
+    return ImportSummary(
+        directories_created=dirs_created[0],
+        apis_created=apis_created,
+        apis_renamed=apis_renamed,
+        examples_created=examples_created,
+    )
