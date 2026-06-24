@@ -243,3 +243,25 @@ async def test_functions_filtered_by_category(session):
         )
     body = r.json()
     assert all(f["category"] == "random" for f in body["functions"])
+
+
+# ---------------- manual ----------------
+
+@pytest.mark.asyncio
+async def test_manual_returns_markdown(session):
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.get("/api/v1/template/manual", headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["format"] == "markdown"
+    # 关键字段必须出现，避免手册被改残
+    assert "MockPlant 模板用户手册" in body["content"]
+    assert "$repeat" in body["content"]
+
+
+@pytest.mark.asyncio
+async def test_manual_requires_auth():
+    async with await _client() as c:
+        r = await c.get("/api/v1/template/manual")
+    assert r.status_code in (401, 403)

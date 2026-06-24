@@ -20,6 +20,8 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from pathlib import Path
+
 from app.deps import get_current_user
 from app.template import (
     TemplateRenderError,
@@ -295,3 +297,39 @@ async def functions(
         "categories": list_categories(),
         "functions": list_functions(category),
     }
+
+
+# ---------------------------------------------------------------------------
+# 用户手册（中文 markdown）
+# ---------------------------------------------------------------------------
+
+# 手册文件相对位置：仓库根 docs/user-manual.md
+# 启动时一次性读到内存里；改动后需要重启服务（这是个低频文档）
+_MANUAL_PATH = Path(__file__).resolve().parents[3] / "docs" / "user-manual.md"
+
+
+def _load_manual() -> str:
+    """读取手册 markdown。文件不存在时返回占位提示。"""
+    try:
+        return _MANUAL_PATH.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "# 用户手册\n\n手册文件未找到，请联系管理员部署 docs/user-manual.md"
+
+
+_MANUAL_CACHE: str | None = None
+
+
+def _get_manual() -> str:
+    """带轻量缓存，避免每次请求都读盘。"""
+    global _MANUAL_CACHE
+    if _MANUAL_CACHE is None:
+        _MANUAL_CACHE = _load_manual()
+    return _MANUAL_CACHE
+
+
+@router.get("/manual")
+async def manual(
+    _user=Depends(get_current_user),
+) -> dict[str, Any]:
+    """返回用户手册原始 markdown 文本，前端自己渲染（marked / md-editor）。"""
+    return {"format": "markdown", "content": _get_manual()}
