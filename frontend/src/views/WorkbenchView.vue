@@ -17,16 +17,13 @@
           </div>
           <!--
             侧栏顶部操作菜单（始终 4 个按钮）：
-              日志 / 新建目录 / 新建接口 / 更多（…）
-            其中「更多」下拉收纳低频项：设置 / 导出 / 导入 / 手册，
+              新建目录 / 新建接口 / 更多（…）
+            其中「更多」下拉收纳低频项：日志 / 设置 / 导出 / 导入 / 手册，
             避免顶部塞 5+ 个按钮拥挤、还要换行的问题。
-            «日志» 单独高亮：进入日志视图时给一个 primary 软色背景。
+            当前若处于「日志」视图，「更多」按钮会保持 primary 软色高亮，
+            提示用户当前所在位置。
           -->
           <nav class="wb-actions" role="toolbar" aria-label="项目操作">
-            <button class="wb-action" :class="{ active: isLogActive }" @click="goLogs">
-              <el-icon><document /></el-icon>
-              <span>日志</span>
-            </button>
             <button class="wb-action" @click="onCreateDir">
               <el-icon><folder-add /></el-icon>
               <span>新建目录</span>
@@ -36,12 +33,15 @@
               <span>新建接口</span>
             </button>
             <el-dropdown trigger="click" @command="onMoreCommand">
-              <button class="wb-action">
+              <button class="wb-action" :class="{ active: isLogActive }">
                 <el-icon><more-filled /></el-icon>
                 <span>更多</span>
               </button>
               <template #dropdown>
                 <el-dropdown-menu>
+                  <el-dropdown-item command="logs" :class="{ 'is-active': isLogActive }">
+                    <el-icon><document /></el-icon>日志
+                  </el-dropdown-item>
                   <el-dropdown-item command="settings">
                     <el-icon><setting /></el-icon>设置
                   </el-dropdown-item>
@@ -170,7 +170,8 @@ function onCreateApi() {
 
 /** 「更多」下拉的命令分发：把低频操作统一收进同一个 dropdown */
 function onMoreCommand(cmd: string) {
-  if (cmd === 'settings') goSettings()
+  if (cmd === 'logs') goLogs()
+  else if (cmd === 'settings') goSettings()
   else if (cmd === 'export') onExport()
   else if (cmd === 'import') onImportClick()
   else if (cmd === 'manual') manualVisible.value = true
@@ -343,6 +344,12 @@ async function onImportFile(event: Event) {
   cursor: not-allowed;
 }
 .wb-action.active {
+  background: var(--mp-color-primary-soft);
+  color: var(--mp-color-primary);
+}
+
+/* 下拉里「日志」当前选中时给一个主色 soft，提示当前位置 */
+:deep(.el-dropdown-menu__item.is-active) {
   background: var(--mp-color-primary-soft);
   color: var(--mp-color-primary);
 }
