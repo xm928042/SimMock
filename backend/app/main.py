@@ -34,7 +34,7 @@ def create_app() -> FastAPI:
     工厂模式便于在测试或脚本里按需创建多个独立 app。
     所有路由通过 include_router 挂载到 /api/v1 前缀下。
     """
-    app = FastAPI(title="MockPlant", version="0.1.0")
+    app = FastAPI(title="Mock API Platform", version="0.1.0")
 
     # CORS：联调时前端走 Vite 代理通常不会触发跨域；但如果用户直接把前端
     # 部署成静态站、或者用 SwaggerUI 跨域调试，没这层就要被浏览器拦下。

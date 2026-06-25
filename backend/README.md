@@ -1,4 +1,4 @@
-# MockPlant Backend
+# Mock API Platform Backend
 
 ## Quick start with Docker
 

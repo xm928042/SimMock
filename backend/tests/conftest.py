@@ -2,16 +2,16 @@
 
 设计要点：
 - 全部测试默认用内存 SQLite，启动飞快，互不干扰
-- 必须在 import app.* 之前先把 MOCKPLANT_* 环境变量设好
+- 必须在 import app.* 之前先把 MOCKAPI_* 环境变量设好
 - 每个测试函数自动跑 _init_db fixture：drop + create 所有表，保证干净状态
 """
 
 import os
 
 # 关键：必须在 import app.config 之前设环境变量，否则 Settings() 会因缺字段直接报错
-os.environ.setdefault("MOCKPLANT_DB_URL", "sqlite+aiosqlite:///:memory:")
-os.environ.setdefault("MOCKPLANT_JWT_SECRET", "x" * 32)
-os.environ.setdefault("MOCKPLANT_JWT_EXPIRES_MIN", "60")
+os.environ.setdefault("MOCKAPI_DB_URL", "sqlite+aiosqlite:///:memory:")
+os.environ.setdefault("MOCKAPI_JWT_SECRET", "x" * 32)
+os.environ.setdefault("MOCKAPI_JWT_EXPIRES_MIN", "60")
 
 import pytest_asyncio  # noqa: E402
 

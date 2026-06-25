@@ -1,6 +1,6 @@
 """项目导入导出路由（M13）。
 
-提供「MockPlant 原生 JSON」格式的导出/导入。
+提供「Mock API Platform 原生 JSON」格式的导出/导入。
 
 - 整项目备份：导出当前项目的目录树 + 所有 API + 所有 example
 - 批量复制接口集：导入到另一个（或同一个）项目；method+path
@@ -301,7 +301,7 @@ async def import_project(
     project: Annotated[Project, Depends(require_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ImportSummary:
-    """把 MockPlant 原生 JSON 导入目标项目。
+    """把 Mock API Platform 原生 JSON 导入目标项目。
 
     - 目录按相对路径建好/复用；directories 列表只用来"先把空目录建出来"，
       具体 API 仍以自身 directory_path 为准（保证导入后两者一致）

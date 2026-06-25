@@ -49,7 +49,7 @@ class Project(Base):
     name = Column(String(100), nullable=False)
     description = Column(Text, nullable=True)
     base_path = Column(String(100), default="/", nullable=False)
-    # JSON 列存键值对，比如 {"X-Mock-By": "MockPlant"}
+    # JSON 列存键值对，比如 {"X-Mock-By": "Mock API Platform"}
     global_headers = Column(JSON, nullable=True)
     # 项目被删除时级联删除（owner 用户被删则项目消失）
     owner_id = Column(

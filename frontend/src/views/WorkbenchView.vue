@@ -198,7 +198,7 @@ async function onExport() {
       .replace(/[:.]/g, '-')
       .slice(0, 19)
     a.href = url
-    a.download = `mockplant-${code}-${ts}.json`
+    a.download = `mockapi-${code}-${ts}.json`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)

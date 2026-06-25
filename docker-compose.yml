@@ -1,4 +1,4 @@
-# MockPlant 一键开发环境
+# Mock API Platform 一键开发环境
 #
 # 启动方式：
 #   docker compose up -d
@@ -18,19 +18,19 @@ version: "3.8"
 services:
   mysql:
     image: mysql:8.0
-    container_name: mockplant-mysql
+    container_name: mockapi-mysql
     environment:
-      MYSQL_ROOT_PASSWORD: mockplant-root
-      MYSQL_DATABASE: mockplant
-      MYSQL_USER: mockplant
-      MYSQL_PASSWORD: mockplant
+      MYSQL_ROOT_PASSWORD: mockapi-root
+      MYSQL_DATABASE: mockapi
+      MYSQL_USER: mockapi
+      MYSQL_PASSWORD: mockapi
     volumes:
       - mysql-data:/var/lib/mysql
     ports:
       - "3306:3306"
     healthcheck:
       # mysqladmin ping 需要知道 root 密码才能连接
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-pmockplant-root"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-pmockapi-root"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -40,13 +40,13 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: mockplant-backend
+    container_name: mockapi-backend
     environment:
       # mysql 服务名就是 DNS 名称，compose 网络内互相连通
-      MOCKPLANT_DB_URL: mysql+aiomysql://mockplant:mockplant@mysql:3306/mockplant
-      MOCKPLANT_JWT_SECRET: mockplant-dev-secret-32-chars-minimum-xxx
-      MOCKPLANT_JWT_EXPIRES_MIN: "720"
-      MOCKPLANT_BCRYPT_ROUNDS: "12"
+      MOCKAPI_DB_URL: mysql+aiomysql://mockapi:mockapi@mysql:3306/mockapi
+      MOCKAPI_JWT_SECRET: mockapi-dev-secret-32-chars-minimum-xxx
+      MOCKAPI_JWT_EXPIRES_MIN: "720"
+      MOCKAPI_BCRYPT_ROUNDS: "12"
     ports:
       - "8000:8000"
     depends_on:

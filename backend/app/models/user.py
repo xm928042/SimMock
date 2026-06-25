@@ -1,6 +1,6 @@
 """User ORM 模型 - 对应 users 表。
 
-MockPlant V1 用户体系：
+Mock API Platform V1 用户体系：
 - 注册不开放，第一个用户由系统初始化创建（CLI 命令 init-admin）
 - 后续用户由已登录用户通过 POST /api/v1/users 添加
 - 登录认证用 username + password，签发 JWT

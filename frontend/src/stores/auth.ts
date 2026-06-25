@@ -11,11 +11,26 @@ import { ref } from 'vue'
 
 import api from '@/api/client'
 
-const STORAGE_KEY = 'mockplant:token'
+const STORAGE_KEY = 'mockapi:token'
+/** V1 旧 key，用于用户升级时自动迁移，防止升级后登录态丢失 */
+const OLD_STORAGE_KEY = 'mockplant:token'
 
 export const useAuthStore = defineStore('auth', () => {
   // 尝试从 localStorage 读取 token，没有则为空
-  const token = ref<string | null>(localStorage.getItem(STORAGE_KEY))
+    /** 初始化时先尝试新 key，未命中则回退旧 key 并迁移 */
+  function loadToken(): string | null {
+    const t = localStorage.getItem(STORAGE_KEY)
+    if (t) return t
+    const old = localStorage.getItem(OLD_STORAGE_KEY)
+    if (old) {
+      localStorage.setItem(STORAGE_KEY, old)
+      localStorage.removeItem(OLD_STORAGE_KEY)
+      return old
+    }
+    return null
+  }
+
+  const token = ref<string | null>(loadToken())
   // 当前用户信息，初始为空（登录后调用 fetchUser 获取）
   const user = ref<any>(null)
 
@@ -30,6 +45,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = null
     user.value = null
     localStorage.removeItem(STORAGE_KEY)
+    localStorage.removeItem(OLD_STORAGE_KEY)
     // 注意：这里用 `window.location` 替换而不是 router.push，
     // 因为 router 实例可能还没初始化好（在 beforeEach 中调用时）
     window.location.href = '/login'

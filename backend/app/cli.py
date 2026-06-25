@@ -4,7 +4,7 @@
     python -m app.cli init-admin <username> <password>
 
 V1 阶段提供一个最小 CLI：初始化管理员账号。
-因为 MockPlant 关闭了开放注册，必须由 CLI 先建一个种子用户，
+因为 Mock API Platform 关闭了开放注册，必须由 CLI 先建一个种子用户，
 之后所有用户都由已登录用户通过 POST /api/v1/users 添加。
 
 设计要点：
@@ -72,8 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
     rotate-jwt 等运维命令，按照同样模式 add_parser 即可。
     """
     parser = argparse.ArgumentParser(
-        prog="python -m app.cli",
-        description="MockPlant 后端运维 CLI",
+        prog="mockapi-cli",
+        description="Mock API Platform 后端运维 CLI",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

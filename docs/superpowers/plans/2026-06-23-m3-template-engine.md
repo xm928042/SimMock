@@ -1,10 +1,10 @@
-# MockPlant M3 — 模板引擎实现计划
+# Mock API Platform M3 — 模板引擎实现计划
 
 > 沿用 M1/M2 节奏：每个 Task Group 走 TDD（写测试 → 实现 → 跑通 → commit），全部用中文注释。
 
 **目标：** 把 M2 中"字面量回写 response_body"升级成完整的智能模板引擎，匹配设计文档 §4 全部能力。
 
-**参考规范：** `docs/superpowers/specs/2026-06-23-mockplant-v1-design.md` §4 / §5.9
+**参考规范：** `docs/superpowers/specs/2026-06-23-mockapi-v1-design.md` §4 / §5.9
 
 ---
 

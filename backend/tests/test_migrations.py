@@ -47,7 +47,7 @@ def test_alembic_upgrade_head_creates_autoincrement_pk_for_request_logs():
     # 用独立临时文件 SQLite，避免影响开发库
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "mig_test.db"
-        # alembic env.py 需要 aiosqlite，但同时我们读取 MOCKPLANT_DB_URL
+        # alembic env.py 需要 aiosqlite，但同时我们读取 MOCKAPI_DB_URL
         # 被 conftest 设成了 ``sqlite+aiosqlite:///:memory:``；alembic 内部
         # 走 async_engine_from_config 时取的是 alembic.ini 的 sqlalchemy.url，
         # 这里我们直接覆盖。
@@ -57,8 +57,8 @@ def test_alembic_upgrade_head_creates_autoincrement_pk_for_request_logs():
         # 但 get_settings 是 lru_cache，已经被 conftest 缓存过；这里只能
         # monkey-patch 后清缓存：
         from app.config import get_settings
-        old_url = os.environ.get("MOCKPLANT_DB_URL")
-        os.environ["MOCKPLANT_DB_URL"] = async_url
+        old_url = os.environ.get("MOCKAPI_DB_URL")
+        os.environ["MOCKAPI_DB_URL"] = async_url
         get_settings.cache_clear()  # type: ignore[attr-defined]
         try:
             cfg = _make_alembic_cfg(async_url)
@@ -91,7 +91,7 @@ def test_alembic_upgrade_head_creates_autoincrement_pk_for_request_logs():
         finally:
             # 恢复环境，避免污染后续测试
             if old_url is None:
-                os.environ.pop("MOCKPLANT_DB_URL", None)
+                os.environ.pop("MOCKAPI_DB_URL", None)
             else:
-                os.environ["MOCKPLANT_DB_URL"] = old_url
+                os.environ["MOCKAPI_DB_URL"] = old_url
             get_settings.cache_clear()  # type: ignore[attr-defined]

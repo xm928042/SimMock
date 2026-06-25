@@ -1,14 +1,14 @@
-# MockPlant M1 — Foundation (Auth + Projects) Implementation Plan
+# Mock API Platform M1 — Foundation (Auth + Projects) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Stand up the MockPlant backend with database schema, JWT authentication, password management, and project + member CRUD, plus a minimal Docker Compose dev environment.
+**Goal:** Stand up the Mock API Platform backend with database schema, JWT authentication, password management, and project + member CRUD, plus a minimal Docker Compose dev environment.
 
 **Architecture:** FastAPI single-process, SQLAlchemy 2.x async ORM, MySQL 8.0 via aiomysql. JWT auth via python-jose. Bcrypt for password hashing. Dependency-injected request scoping. All endpoints under `/api/v1/...`. Initial admin user created via CLI init command.
 
 **Tech Stack:** Python 3.11+ · FastAPI · SQLAlchemy 2.x · aiomysql · alembic · pydantic v2 · python-jose · passlib[bcrypt] · pytest + pytest-asyncio + httpx · Docker Compose · MySQL 8.0
 
-**Reference Spec:** `docs/superpowers/specs/2026-06-23-mockplant-v1-design.md` sections 1–2, 5.1–5.3.
+**Reference Spec:** `docs/superpowers/specs/2026-06-23-mockapi-v1-design.md` sections 1–2, 5.1–5.3.
 
 ---
 
@@ -108,9 +108,9 @@ frontend/
 
 ```toml
 [project]
-name = "mockplant"
+name = "mockapi"
 version = "0.1.0"
-description = "MockPlant backend"
+description = "Mock API Platform backend"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi==0.115.0",
@@ -146,10 +146,10 @@ target-version = "py311"
 - [ ] **Step 2: Create `backend/.env.example`**
 
 ```
-MOCKPLANT_DB_URL=mysql+aiomysql://mockplant:mockplant@localhost:3306/mockplant
-MOCKPLANT_JWT_SECRET=change-me-to-a-long-random-string
-MOCKPLANT_JWT_EXPIRES_MIN=720
-MOCKPLANT_BCRYPT_ROUNDS=12
+MOCKAPI_DB_URL=mysql+aiomysql://mockapi:mockapi@localhost:3306/mockapi
+MOCKAPI_JWT_SECRET=change-me-to-a-long-random-string
+MOCKAPI_JWT_EXPIRES_MIN=720
+MOCKAPI_BCRYPT_ROUNDS=12
 ```
 
 - [ ] **Step 3: Create `backend/.gitignore`**
@@ -169,7 +169,7 @@ build/
 - [ ] **Step 4: Create `backend/README.md`**
 
 ```markdown
-# MockPlant Backend
+# Mock API Platform Backend
 
 ## Local dev setup
 
@@ -212,9 +212,9 @@ from app.config import Settings
 
 
 def test_settings_loads_from_env(monkeypatch):
-    monkeypatch.setenv("MOCKPLANT_DB_URL", "mysql+aiomysql://u:p@h/d")
-    monkeypatch.setenv("MOCKPLANT_JWT_SECRET", "x" * 32)
-    monkeypatch.setenv("MOCKPLANT_JWT_EXPIRES_MIN", "60")
+    monkeypatch.setenv("MOCKAPI_DB_URL", "mysql+aiomysql://u:p@h/d")
+    monkeypatch.setenv("MOCKAPI_JWT_SECRET", "x" * 32)
+    monkeypatch.setenv("MOCKAPI_JWT_EXPIRES_MIN", "60")
     s = Settings()
     assert s.db_url == "mysql+aiomysql://u:p@h/d"
     assert s.jwt_secret == "x" * 32
@@ -223,8 +223,8 @@ def test_settings_loads_from_env(monkeypatch):
 
 
 def test_settings_rejects_short_jwt_secret(monkeypatch):
-    monkeypatch.setenv("MOCKPLANT_DB_URL", "mysql+aiomysql://u:p@h/d")
-    monkeypatch.setenv("MOCKPLANT_JWT_SECRET", "short")
+    monkeypatch.setenv("MOCKAPI_DB_URL", "mysql+aiomysql://u:p@h/d")
+    monkeypatch.setenv("MOCKAPI_JWT_SECRET", "short")
     import pytest
     with pytest.raises(ValueError):
         Settings()
@@ -244,7 +244,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="MOCKPLANT_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="MOCKAPI_", env_file=".env", extra="ignore")
 
     db_url: str = Field(..., description="SQLAlchemy async URL")
     jwt_secret: str = Field(..., description="JWT signing secret, >=32 chars")
@@ -294,9 +294,9 @@ import os
 import pytest
 import pytest_asyncio
 
-os.environ.setdefault("MOCKPLANT_DB_URL", "sqlite+aiosqlite:///:memory:")
-os.environ.setdefault("MOCKPLANT_JWT_SECRET", "x" * 32)
-os.environ.setdefault("MOCKPLANT_JWT_EXPIRES_MIN", "60")
+os.environ.setdefault("MOCKAPI_DB_URL", "sqlite+aiosqlite:///:memory:")
+os.environ.setdefault("MOCKAPI_JWT_SECRET", "x" * 32)
+os.environ.setdefault("MOCKAPI_JWT_EXPIRES_MIN", "60")
 
 from app.config import get_settings  # noqa: E402
 from app.db import Base, engine, get_session  # noqa: E402
@@ -946,7 +946,7 @@ from app.routers import health
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="MockPlant", version="0.1.0")
+    app = FastAPI(title="Mock API Platform", version="0.1.0")
     register_handlers(app)
     app.include_router(health.router, prefix="/api/v1")
     return app

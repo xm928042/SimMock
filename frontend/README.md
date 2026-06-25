@@ -1,4 +1,4 @@
-# MockPlant Frontend
+# Mock API Platform Frontend
 
 Vue 3 + TypeScript + Pinia + Vue Router + Element Plus 的最小前端，
 负责 M1 阶段的登录、项目列表、项目设置三个核心界面。

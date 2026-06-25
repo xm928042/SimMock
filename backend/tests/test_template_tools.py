@@ -342,7 +342,7 @@ async def test_manual_returns_markdown(session):
     body = r.json()
     assert body["format"] == "markdown"
     # 关键字段必须出现，避免手册被改残
-    assert "MockPlant 模板用户手册" in body["content"]
+    assert "Mock API Platform 模板用户手册" in body["content"]
     assert "$repeat" in body["content"]
 
 

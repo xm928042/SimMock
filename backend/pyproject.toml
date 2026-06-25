@@ -1,7 +1,7 @@
 [project]
-name = "mockplant"
+name = "mockapi"
 version = "0.1.0"
-description = "MockPlant backend"
+description = "Mock API Platform backend"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi==0.115.0",

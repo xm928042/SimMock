@@ -27,7 +27,7 @@ const api = axios.create({
 
 // 请求拦截器：每次请求自动带上 token（如果有）
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('mockplant:token')
+  const token = localStorage.getItem('mockapi:token')
   if (token) {
     config.headers = config.headers || {}
     config.headers['Authorization'] = `Bearer ${token}`
@@ -55,7 +55,7 @@ api.interceptors.response.use(
     const onLoginPage = window.location.pathname.startsWith('/login')
 
     if (status === 401 && !onLoginPage) {
-      localStorage.removeItem('mockplant:token')
+      localStorage.removeItem('mockapi:token')
       window.location.href = '/login'
     } else if (!error?.config?.silent) {
       ElMessage.error(message)

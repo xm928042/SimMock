@@ -13,7 +13,7 @@
         <div class="logo">
           <router-link to="/projects" class="logo-link">
             <span class="logo-mark" aria-hidden="true"></span>
-            <span class="logo-text">MockPlant</span>
+            <span class="logo-text">Mock API Platform</span>
           </router-link>
         </div>
 

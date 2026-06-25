@@ -1,10 +1,10 @@
-# MockPlant M2 — Directory + API + Mock Routing Implementation Plan
+# Mock API Platform M2 — Directory + API + Mock Routing Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:executing-plans / subagent-driven-development。沿用 M1 的 TDD 节奏：先写测试 → 实现 → 跑通 → commit。
 
 **Goal:** 在 M1 (用户 + 项目) 基础上，新增目录树、API、Example 数据模型与 CRUD，加上 Mock 引擎的"路径匹配 + Example 选择 + 静态响应返回"链路。模板渲染留到 M3，但接口已经能根据 method+path 精确/模板/正则匹配，返回 example 配置的 status/headers/body。
 
-**Reference Spec：** `docs/superpowers/specs/2026-06-23-mockplant-v1-design.md` §2、§3、§5.4-5.7、§5.8（日志）
+**Reference Spec：** `docs/superpowers/specs/2026-06-23-mockapi-v1-design.md` §2、§3、§5.4-5.7、§5.8（日志）
 
 ---
 

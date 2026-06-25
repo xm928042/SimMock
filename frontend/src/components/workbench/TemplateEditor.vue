@@ -6,7 +6,7 @@
     主要为了精确控制 worker 注册与销毁。
   - 通过 v-model 与父组件交互：父组件给原始字符串，编辑器内部维护
     monaco model 自身的值；onDidChangeModelContent 时反向 emit。
-  - 自定义 language=mockplant-template：在 JSON 之上叠加 ``${...}``
+  - 自定义 language=mockapi-template：在 JSON 之上叠加 ``${...}``
     占位符与 ``$if/$repeat/$set`` 等指令的语法着色。
   - 不引入 monaco 的官方 worker（vite 下会让产物 +3MB）；
     给 MonacoEnvironment.getWorker 返回一个空 shim，让所有语言服务
@@ -26,7 +26,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 // 只引核心 editor.api，避免把 80+ 内置语言全打进产物。
 // monaco 的所有 language contrib 都挂在 `monaco-editor` 主入口，
 // 而 `editor.api` 只是 monaco namespace 本身 + 必要的 worker 协议；
-// 我们自定义的 mockplant-template 语言通过 register 注入，不需要任何内置语言。
+// 我们自定义的 mockapi-template 语言通过 register 注入，不需要任何内置语言。
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
 
 import { listFunctions, type FunctionMeta } from '@/api/template'
@@ -63,13 +63,13 @@ if (typeof window !== 'undefined' && !(window as any).MonacoEnvironment) {
 }
 
 // ---------------------------------------------------------------------------
-// 2) 自定义语言 mockplant-template + 主题
+// 2) 自定义语言 mockapi-template + 主题
 //
 //    monarch 用一个简单状态机：root -> string -> placeholder。
 //    JSON 标点 / 数字 / 关键字基本沿用；额外把 ${ ... } 与
 //    "$if" / "$repeat" / "$set" 等指令 token 化。
 // ---------------------------------------------------------------------------
-const LANG_ID = 'mockplant-template'
+const LANG_ID = 'mockapi-template'
 if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
   monaco.languages.register({ id: LANG_ID })
   monaco.languages.setMonarchTokensProvider(LANG_ID, {
@@ -109,7 +109,7 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
     },
   })
 
-  monaco.editor.defineTheme('mockplant-light', {
+  monaco.editor.defineTheme('mockapi-light', {
     base: 'vs',
     inherit: true,
     rules: [
@@ -168,7 +168,7 @@ const REQUEST_PROPS = [
 let _completionRegistered = false
 let _hoverRegistered = false
 
-// MockPlant 指令 key 的描述（hover 时展示）；与 monarch tokenizer 同步维护
+// Mock API Platform 指令 key 的描述（hover 时展示）；与 monarch tokenizer 同步维护
 const DIRECTIVE_DOCS: Record<string, { signature: string; description: string }> = {
   $if: {
     signature: '"$if": "<expr>", "$then": <node>, "$else": <node>',
@@ -305,7 +305,7 @@ function registerHover() {
             word.endColumn,
           ),
           contents: [
-            { value: `**${dollarKey}** — MockPlant 指令` },
+            { value: `**${dollarKey}** — Mock API Platform 指令` },
             { value: '```\n' + d.signature + '\n```' },
             { value: d.description },
           ],
@@ -358,7 +358,7 @@ onMounted(() => {
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '',
     language: props.language || LANG_ID,
-    theme: 'mockplant-light',
+    theme: 'mockapi-light',
     automaticLayout: true,
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
@@ -439,7 +439,7 @@ function insert(text: string) {
  * 给 monaco 模型挂"问题标记"。
  *
  * 入参用通用形状（line/column 1-based、severity 'error'|'warning'），
- * 内部映射到 monaco.MarkerSeverity；marker.source 固定为 mockplant，
+ * 内部映射到 monaco.MarkerSeverity；marker.source 固定为 mockapi，
  * 这样如果以后接入其它语言服务也容易区分来源。
  *
  * 没有 line 的 issue 会落到第 1 行整行高亮，避免"看不见"。
@@ -481,18 +481,18 @@ function setMarkers(markers: EditorMarker[]) {
       startColumn: col,
       endLineNumber: endLine,
       endColumn,
-      source: 'mockplant',
+      source: 'mockapi',
       code: m.code,
     }
   })
-  monaco.editor.setModelMarkers(model, 'mockplant', items)
+  monaco.editor.setModelMarkers(model, 'mockapi', items)
 }
 
 function clearMarkers() {
   if (!editor) return
   const model = editor.getModel()
   if (!model) return
-  monaco.editor.setModelMarkers(model, 'mockplant', [])
+  monaco.editor.setModelMarkers(model, 'mockapi', [])
 }
 
 defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers })

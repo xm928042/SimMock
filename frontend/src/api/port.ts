@@ -1,5 +1,5 @@
 /**
- * 项目导入导出（M13）：MockPlant 原生 JSON 格式。
+ * 项目导入导出（M13）：Mock API Platform 原生 JSON 格式。
  *
  * 后端约定见 backend/app/routers/port.py：
  * - export 返回 schema_version=1 的整项目快照

@@ -1,11 +1,11 @@
-# MockPlant 后端 Docker 镜像
+# Mock API Platform 后端 Docker 镜像
 #
 # 构建策略：多阶段构建
 #   阶段 1 (builder): 装完整依赖 + 源码，执行 pip install -e ".[dev]"
 #   阶段 2 (runtime): 只拷贝必要的 site-packages + 源码，镜像更小
 #
 # 运行时注意：
-#   - 需要通过环境变量 MOCKPLANT_DB_URL 指向 MySQL 服务（docker-compose 会设置）
+#   - 需要通过环境变量 MOCKAPI_DB_URL 指向 MySQL 服务（docker-compose 会设置）
 #   - 8000 端口暴露 FastAPI
 #   - container 启动时自动执行 alembic upgrade head，然后才启动 uvicorn
 
@@ -33,7 +33,7 @@ COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./
 
-# editable install：让 site-packages 里注册 mockplant 包入口
+# editable install：让 site-packages 里注册 mockapi 包入口
 RUN /venv/bin/pip install -e .
 
 # ---- 阶段 2: 运行时镜像 ----

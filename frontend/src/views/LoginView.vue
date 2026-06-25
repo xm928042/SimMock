@@ -21,11 +21,11 @@
     <!-- 渐变蒙层：让中部稍微变暗，把视觉焦点收回卡片 -->
     <div class="canvas-vignette" aria-hidden="true"></div>
 
-    <main class="login-card" role="form" aria-label="MockPlant 登录">
+    <main class="login-card" role="form" aria-label="Mock API Platform 登录">
       <header class="lc-head">
         <div class="lc-brand">
           <span class="lc-logo" aria-hidden="true"></span>
-          <span class="lc-name">MockPlant</span>
+          <span class="lc-name">Mock API Platform/span>
         </div>
       </header>
 

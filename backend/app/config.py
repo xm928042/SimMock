@@ -1,13 +1,13 @@
 """应用配置模块。
 
-通过 pydantic-settings 把所有环境变量（前缀 MOCKPLANT_）解析成强类型 Settings 实例。
+通过 pydantic-settings 把所有环境变量（前缀 MOCKAPI_）解析成强类型 Settings 实例。
 所有需要读配置的地方都应该调用 get_settings()，它带 lru_cache，全进程只构造一次。
 
 环境变量清单：
-    MOCKPLANT_DB_URL          SQLAlchemy 异步连接串，例如 mysql+aiomysql://user:pwd@host:3306/db
-    MOCKPLANT_JWT_SECRET      JWT 签名密钥，长度至少 32 字符
-    MOCKPLANT_JWT_EXPIRES_MIN JWT 过期时间（分钟），默认 720（12 小时）
-    MOCKPLANT_BCRYPT_ROUNDS   bcrypt 加密成本因子，默认 12
+    MOCKAPI_DB_URL          SQLAlchemy 异步连接串，例如 mysql+aiomysql://user:pwd@host:3306/db
+    MOCKAPI_JWT_SECRET      JWT 签名密钥，长度至少 32 字符
+    MOCKAPI_JWT_EXPIRES_MIN JWT 过期时间（分钟），默认 720（12 小时）
+    MOCKAPI_BCRYPT_ROUNDS   bcrypt 加密成本因子，默认 12
 """
 
 from functools import lru_cache
@@ -19,10 +19,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """应用全局配置，所有字段从环境变量或 .env 文件读取。"""
 
-    # env_prefix="MOCKPLANT_" 表示真实环境变量名前缀；env_file=".env" 表示同时支持 .env 文件
+    # env_prefix="MOCKAPI_" 表示真实环境变量名前缀；env_file=".env" 表示同时支持 .env 文件
     # extra="ignore" 表示忽略未声明的额外环境变量，避免误报错
     model_config = SettingsConfigDict(
-        env_prefix="MOCKPLANT_", env_file=".env", extra="ignore"
+        env_prefix="MOCKAPI_", env_file=".env", extra="ignore"
     )
 
     # 数据库连接串。必填，无默认值，未设置会启动失败（这是有意为之，避免连错库）
