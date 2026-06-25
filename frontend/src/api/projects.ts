@@ -29,8 +29,19 @@ export interface ProjectListResponse {
   page_size: number
 }
 
-/** 拉取项目列表（按 query.scope 过滤：mine / joined / public / all） */
-export function listProjects(params?: { scope?: string }) {
+/**
+ * 拉取项目列表
+ *
+ * 参数 view 对齐后端 query 名（之前前端误传 scope=...，后端永远走默认 all
+ * 视图，导致"公共"tab 也能看到私有项目）：
+ *   - mine    我作为 owner 的项目
+ *   - joined  我作为成员加入的项目
+ *   - public  is_public=True 的项目
+ *   - all     三者并集（默认）
+ */
+export type ProjectListView = 'mine' | 'joined' | 'public' | 'all'
+
+export function listProjects(params?: { view?: ProjectListView }) {
   return api.get<ProjectListResponse>('/api/v1/projects', { params })
 }
 
