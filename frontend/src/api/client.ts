@@ -35,22 +35,28 @@ api.interceptors.request.use((config) => {
   return config
 })
 
-// 响应拦截器：401 强制登出；非 2xx 弹一个提示
+// 响应拦截器：
+// - 业务页里的 401：token 失效，清本地状态并跳回登录页（不弹 toast，避免和登录页提示重复）
+// - 登录页里的 401（输错密码）：必须弹 toast，否则用户毫无感知
+// - 其它非 2xx：默认弹 ElMessage；config.silent=true 时跳过
+// 后端错误体兼容 {message} / {detail} / 纯字符串三种形态
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     const status = error?.response?.status
+    const data = error?.response?.data
     const message =
-      error?.response?.data?.message ||
+      data?.message ||
+      data?.detail ||
+      (typeof data === 'string' ? data : '') ||
       error?.message ||
       '请求失败，请稍后再试'
 
-    if (status === 401) {
-      // token 失效，清掉本地状态，跳回登录页
+    const onLoginPage = window.location.pathname.startsWith('/login')
+
+    if (status === 401 && !onLoginPage) {
       localStorage.removeItem('mockplant:token')
-      if (!window.location.pathname.startsWith('/login')) {
-        window.location.href = '/login'
-      }
+      window.location.href = '/login'
     } else if (!error?.config?.silent) {
       ElMessage.error(message)
     }
