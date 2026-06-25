@@ -1,11 +1,3 @@
-"""数据库引擎与 Session 工厂。
-
-约定：
-- 所有 ORM 模型继承自这里的 Base
-- 业务代码通过 FastAPI 依赖注入获取 AsyncSession：`session: AsyncSession = Depends(get_session)`
-- 测试代码直接 import SessionLocal 自行管理 Session 生命周期
-"""
-
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -18,9 +10,9 @@ class Base(DeclarativeBase):
 
 
 # 全局唯一的异步引擎；进程内复用，依靠 connection pool 调度连接
-# pool_pre_ping=True：每次从池里取连接前先发一个 ping，避免拿到已断开的连接
+# pool_pre_ping=False：每次从池里取连接前先发一个 ping，避免拿到已断开的连接
 settings = get_settings()
-engine = create_async_engine(settings.db_url, echo=False, pool_pre_ping=True)
+engine = create_async_engine(settings.db_url, echo=False, pool_pre_ping=False)
 
 # Session 工厂。expire_on_commit=False：commit 后对象仍可访问已加载属性，避免 await session.refresh
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

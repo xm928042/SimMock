@@ -13,7 +13,7 @@ dependencies = [
     "pydantic-settings==2.6.0",
     "python-jose[cryptography]==3.3.0",
     "passlib[bcrypt]==1.7.4",
-    "bcrypt<5",
+    "bcrypt==4.0.1",
     "python-multipart==0.0.12",
     "Jinja2==3.1.4",
     "Faker==30.6.0",
@@ -36,3 +36,5 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+[tool.setuptools.packages.find]
+exclude = ["alembic*", "tests*", "scripts*"]   # 根据需要排除

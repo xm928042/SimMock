@@ -25,7 +25,7 @@
       <header class="lc-head">
         <div class="lc-brand">
           <span class="lc-logo" aria-hidden="true"></span>
-          <span class="lc-name">Mock API Platform/span>
+          <span class="lc-name">Mock API Platform</span>
         </div>
       </header>
 

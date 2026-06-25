@@ -13,7 +13,7 @@
 #   - 后端启动时自动跑 alembic upgrade head
 #   - 启动后执行一次：docker compose exec backend python -m app.cli init-admin admin admin123
 
-version: "3.8"
+# version: "3.8"
 
 services:
   mysql:
