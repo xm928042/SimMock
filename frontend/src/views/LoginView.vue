@@ -73,7 +73,6 @@
       </el-form>
 
       <footer class="lc-foot">
-        <span class="lc-foot-version">v0.1 · 内测</span>
         <span class="lc-foot-tip">忘记密码请联系平台管理员重置</span>
       </footer>
     </main>
@@ -275,14 +274,9 @@ async function onSubmit() {
   margin-top: 18px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   font-size: 12px;
   color: var(--mp-color-text-secondary);
-}
-.lc-foot-version {
-  font-weight: 600;
-  letter-spacing: 0.4px;
-  color: var(--mp-color-text-regular);
 }
 
 :deep(.el-form-item__label) {
@@ -301,6 +295,6 @@ async function onSubmit() {
   .login-page { padding: 16px; }
   .login-card { padding: 26px 22px 22px; border-radius: 14px; }
   .lc-title { font-size: 20px; }
-  .lc-foot { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .lc-foot { justify-content: center; text-align: center; }
 }
 </style>
