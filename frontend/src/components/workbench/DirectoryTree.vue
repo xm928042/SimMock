@@ -213,8 +213,18 @@ function filterNode(value: string, data: TreeNode) {
   )
 }
 
-function onNodeClick(data: TreeNode) {
-  if (data.kind === 'api') emit('select', data.id)
+/**
+ * 节点点击：
+ * - 接口节点：emit('select', id) 触发右侧详情切换
+ * - 目录节点：整行作为一个大的展开/收起开关，比只能点小三角更顺手；
+ *   依赖 el-tree 暴露的 node.expanded 即可，不需要手工维护 expandedKeys。
+ */
+function onNodeClick(data: TreeNode, node: any) {
+  if (data.kind === 'api') {
+    emit('select', data.id)
+    return
+  }
+  if (node) node.expanded = !node.expanded
 }
 
 function allowDrop(

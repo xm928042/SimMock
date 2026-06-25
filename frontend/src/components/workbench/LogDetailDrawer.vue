@@ -62,10 +62,10 @@
             :data="detail.request_query"
             empty="无查询参数"
           />
-          <div class="ld-body">
-            <div class="ld-body-title">Body</div>
-            <pre class="body-box">{{ formatBody(detail.request_body) || '—' }}</pre>
-          </div>
+          <collapsible-body
+            title="Body"
+            :text="formatBody(detail.request_body)"
+          />
         </section>
 
         <el-divider />
@@ -77,10 +77,10 @@
             :data="detail.response_headers"
             empty="无响应头"
           />
-          <div class="ld-body">
-            <div class="ld-body-title">Body</div>
-            <pre class="body-box">{{ formatBody(detail.response_body) || '—' }}</pre>
-          </div>
+          <collapsible-body
+            title="Body"
+            :text="formatBody(detail.response_body)"
+          />
         </section>
       </template>
     </template>
@@ -182,6 +182,63 @@ const KvTable = defineComponent({
     }
   },
 })
+
+/**
+ * CollapsibleBody：Body 折叠展示。
+ * - 短内容 (<= COLLAPSE_THRESHOLD 行) 全量铺开
+ * - 长内容默认折叠成 220px 高，底部 24px 渐变遮罩 + 「展开全部 (剩余 N 行)」按钮
+ * - 展开后按钮变成「折叠」
+ * 写成同文件 defineComponent，避免再开一份独立 .vue
+ */
+const COLLAPSE_THRESHOLD = 18
+const CollapsibleBody = defineComponent({
+  name: 'CollapsibleBody',
+  props: {
+    title: { type: String, required: true },
+    text: { type: String, default: '' },
+  },
+  setup(p) {
+    const expanded = ref(false)
+    return () => {
+      const body = p.text || ''
+      const lineCount = body ? body.split('\n').length : 0
+      const needCollapse = lineCount > COLLAPSE_THRESHOLD
+      const showFade = needCollapse && !expanded.value
+      const remain = Math.max(lineCount - COLLAPSE_THRESHOLD, 0)
+
+      return h('div', { class: 'ld-body' }, [
+        h('div', { class: 'ld-body-head' }, [
+          h('span', { class: 'ld-body-title' }, p.title),
+          needCollapse
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'ld-body-toggle',
+                  onClick: () => (expanded.value = !expanded.value),
+                },
+                expanded.value ? '折叠' : `展开全部 (剩余 ${remain} 行)`,
+              )
+            : null,
+        ]),
+        h(
+          'div',
+          {
+            class: ['body-wrap', { collapsed: showFade }],
+          },
+          [
+            h(
+              'pre',
+              { class: 'body-box' },
+              body || '—',
+            ),
+            showFade ? h('div', { class: 'body-fade' }) : null,
+          ],
+        ),
+      ])
+    }
+  },
+})
 </script>
 
 <style scoped>
@@ -254,9 +311,42 @@ const KvTable = defineComponent({
   font-size: 12.5px;
   white-space: pre-wrap;
   word-break: break-all;
-  max-height: 360px;
+  max-height: 480px;
   overflow: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* 折叠 Body：collapsed 状态下限高 220px 并叠加底部渐变蒙层 */
+:deep(.ld-body-head) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+:deep(.ld-body-toggle) {
+  border: none;
+  background: transparent;
+  color: var(--mp-color-primary, #2563eb);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+:deep(.ld-body-toggle:hover) { text-decoration: underline; }
+:deep(.body-wrap) { position: relative; }
+:deep(.body-wrap.collapsed .body-box) {
+  max-height: 220px;
+  overflow: hidden;
+}
+:deep(.body-wrap.collapsed) .body-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 56px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(30, 30, 30, 0) 0%, rgba(30, 30, 30, 0.95) 100%);
+  border-bottom-left-radius: 4px;
+  border-bottom-right-radius: 4px;
 }
 
 :deep(.kv-table-block) { margin-bottom: 10px; }

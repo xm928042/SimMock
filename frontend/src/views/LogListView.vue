@@ -20,7 +20,24 @@
         <el-form-item label="路径包含">
           <el-input v-model="filter.path" placeholder="例如 /users" style="width: 200px" />
         </el-form-item>
-        <el-form-item label="规则">
+        <el-form-item>
+          <template #label>
+            <span class="lg-rule-label">
+              规则
+              <el-tooltip placement="top" :show-after="100">
+                <template #content>
+                  <div class="lg-rule-tip">
+                    <p><b>exact</b>：method + 完整 path 精确命中</p>
+                    <p><b>template</b>：含路径参数（如 <code>/orders/{id}</code>）的接口被命中</p>
+                    <p><b>regex</b>：path 使用正则匹配规则命中</p>
+                    <p><b>not_matched</b>：未匹配到任何接口，走兜底 404</p>
+                    <p><b>render_failed</b>：命中接口但模板渲染失败</p>
+                  </div>
+                </template>
+                <el-icon class="lg-rule-icon"><question-filled /></el-icon>
+              </el-tooltip>
+            </span>
+          </template>
           <el-select v-model="filter.matched_rule" placeholder="全部" clearable style="width: 130px">
             <el-option v-for="r in RULES" :key="r" :label="r" :value="r" />
           </el-select>
@@ -71,7 +88,11 @@
       <el-table-column prop="matched_rule" label="规则" width="120" />
       <el-table-column prop="latency_ms" label="耗时(ms)" width="100" />
       <el-table-column prop="client_ip" label="客户端" width="140" />
-      <el-table-column prop="created_at" label="时间" width="200" />
+      <el-table-column prop="created_at" label="时间" width="160">
+        <template #default="{ row }">
+          <span :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+        </template>
+      </el-table-column>
     </el-table>
 
     <el-pagination
@@ -92,7 +113,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Delete } from '@element-plus/icons-vue'
+import { Delete, QuestionFilled } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -193,6 +214,29 @@ async function onClear() {
   ElMessage.success(`已清理 ${data.deleted} 条日志`)
   await load()
 }
+
+/**
+ * 时间格式化：后端 created_at 形如 `2026-06-24T08:31:57.250254`。
+ * - 当天的日志只看时分秒（HH:mm:ss），减少视觉噪声
+ * - 跨日 / 解析失败时回退成 MM-DD HH:mm:ss
+ * 整列右侧 title 仍保留原始 ISO 字符串，方便复制
+ */
+function pad(n: number) {
+  return n < 10 ? `0${n}` : String(n)
+}
+function formatTime(raw: string | null | undefined): string {
+  if (!raw) return ''
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw
+  const now = new Date()
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  if (sameDay) return hms
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hms}`
+}
 </script>
 
 <style scoped>
@@ -237,4 +281,28 @@ async function onClear() {
 .m-delete { background: #f56c6c; }
 .m-patch { background: #909399; }
 .m-head, .m-options { background: #606266; }
+
+/* 规则字段 label 旁的问号图标 + tooltip 文案 */
+.lg-rule-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.lg-rule-icon {
+  color: var(--mp-color-text-secondary, #909399);
+  font-size: 14px;
+  cursor: help;
+}
+.lg-rule-tip {
+  max-width: 260px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.lg-rule-tip p { margin: 0; }
+.lg-rule-tip code {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 </style>
