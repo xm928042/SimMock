@@ -32,7 +32,9 @@
             </span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+                <el-dropdown-item command="password">修改密码</el-dropdown-item>
+                <el-dropdown-item command="add-user">新建用户</el-dropdown-item>
+                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -53,14 +55,63 @@
 
       <slot />
     </main>
+
+    <!-- 修改密码 -->
+    <el-dialog v-model="pwdVisible" title="修改密码" width="420px">
+      <el-form
+        ref="pwdFormRef"
+        :model="pwdForm"
+        :rules="pwdRules"
+        label-position="top"
+        @keyup.enter="onChangePassword"
+      >
+        <el-form-item label="旧密码" prop="old_password">
+          <el-input v-model="pwdForm.old_password" type="password" show-password autocomplete="current-password" />
+        </el-form-item>
+        <el-form-item label="新密码" prop="new_password">
+          <el-input v-model="pwdForm.new_password" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+        <el-form-item label="确认新密码" prop="confirm_password">
+          <el-input v-model="pwdForm.confirm_password" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="pwdVisible = false">取消</el-button>
+        <el-button type="primary" :loading="pwdLoading" @click="onChangePassword">提交</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 新建用户 -->
+    <el-dialog v-model="userVisible" title="新建用户" width="420px">
+      <el-form
+        ref="userFormRef"
+        :model="userForm"
+        :rules="userRules"
+        label-position="top"
+        @keyup.enter="onCreateUser"
+      >
+        <el-form-item label="用户名" prop="username">
+          <el-input v-model="userForm.username" placeholder="字母/数字/-_, 1-50 字符" />
+        </el-form-item>
+        <el-form-item label="初始密码" prop="password">
+          <el-input v-model="userForm.password" type="password" show-password placeholder="至少 6 位" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="userVisible = false">取消</el-button>
+        <el-button type="primary" :loading="userLoading" @click="onCreateUser">创建</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
+import { changePassword, createUser } from '@/api/auth'
 
 const route = useRoute()
 const authStore = useAuthStore()
@@ -84,8 +135,88 @@ const breadcrumbs = computed(() => {
 })
 
 function handleMenuCmd(cmd: string) {
-  if (cmd === 'logout') {
-    authStore.logout()
+  if (cmd === 'logout') authStore.logout()
+  else if (cmd === 'password') openPwdDialog()
+  else if (cmd === 'add-user') openUserDialog()
+}
+
+/* ---------- 修改密码 dialog ---------- */
+const pwdVisible = ref(false)
+const pwdLoading = ref(false)
+const pwdFormRef = ref<FormInstance>()
+const pwdForm = reactive({ old_password: '', new_password: '', confirm_password: '' })
+const pwdRules: FormRules = {
+  old_password: [{ required: true, message: '请输入旧密码', trigger: 'blur' }],
+  new_password: [
+    { required: true, message: '请输入新密码', trigger: 'blur' },
+    { min: 6, max: 128, message: '长度 6-128 位', trigger: 'blur' },
+  ],
+  confirm_password: [
+    { required: true, message: '请再次输入新密码', trigger: 'blur' },
+    {
+      validator: (_r, v: string, cb) => {
+        if (v !== pwdForm.new_password) cb(new Error('两次输入不一致'))
+        else cb()
+      },
+      trigger: 'blur',
+    },
+  ],
+}
+function openPwdDialog() {
+  pwdForm.old_password = ''
+  pwdForm.new_password = ''
+  pwdForm.confirm_password = ''
+  pwdVisible.value = true
+}
+async function onChangePassword() {
+  if (!pwdFormRef.value) return
+  const valid = await pwdFormRef.value.validate().catch(() => false)
+  if (!valid) return
+  pwdLoading.value = true
+  try {
+    await changePassword(pwdForm.old_password, pwdForm.new_password)
+    ElMessage.success('密码已更新，下次登录请使用新密码')
+    pwdVisible.value = false
+  } catch {
+    // 拦截器统一弹错误
+  } finally {
+    pwdLoading.value = false
+  }
+}
+
+/* ---------- 新建用户 dialog ---------- */
+const userVisible = ref(false)
+const userLoading = ref(false)
+const userFormRef = ref<FormInstance>()
+const userForm = reactive({ username: '', password: '' })
+const userRules: FormRules = {
+  username: [
+    { required: true, message: '请输入用户名', trigger: 'blur' },
+    { min: 1, max: 50, message: '长度 1-50 位', trigger: 'blur' },
+  ],
+  password: [
+    { required: true, message: '请输入初始密码', trigger: 'blur' },
+    { min: 6, max: 128, message: '长度 6-128 位', trigger: 'blur' },
+  ],
+}
+function openUserDialog() {
+  userForm.username = ''
+  userForm.password = ''
+  userVisible.value = true
+}
+async function onCreateUser() {
+  if (!userFormRef.value) return
+  const valid = await userFormRef.value.validate().catch(() => false)
+  if (!valid) return
+  userLoading.value = true
+  try {
+    await createUser(userForm.username, userForm.password)
+    ElMessage.success(`已创建用户 ${userForm.username}`)
+    userVisible.value = false
+  } catch {
+    // 拦截器统一弹错误
+  } finally {
+    userLoading.value = false
   }
 }
 </script>

@@ -10,47 +10,40 @@
     <div class="workbench">
       <aside class="wb-side">
         <div class="wb-side-head">
-          <span class="wb-title">{{ project?.name || '加载中...' }}</span>
-          <div class="wb-side-actions">
-          <el-button-group>
-            <el-tooltip content="调用日志" placement="bottom">
-              <el-button
-                :type="isLogActive ? 'primary' : 'default'"
-                size="small"
-                @click="goLogs"
-              >
-                <el-icon><document /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip content="项目设置" placement="bottom">
-              <el-button size="small" @click="goSettings">
-                <el-icon><setting /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <!--
-              导出：把整个项目（目录 + API + example）落成 JSON 文件下载
-              导入：从 JSON 文件恢复/合并到当前项目；method+path 冲突自动追加 -copy 后缀
-              入口故意做小图标，避免抢工具栏视觉焦点；危险性也不高（不会删数据）
-            -->
-            <el-tooltip content="导出项目" placement="bottom">
-              <el-button size="small" :loading="exporting" @click="onExport">
-                <el-icon><download /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip content="导入项目" placement="bottom">
-              <el-button size="small" :loading="importing" @click="onImportClick">
-                <el-icon><upload /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip content="用户手册" placement="bottom">
-              <el-button size="small" @click="manualVisible = true">
-                <el-icon><reading /></el-icon>
-              </el-button>
-            </el-tooltip>
-          </el-button-group>
+          <!-- 项目标题独占第一行，避免被右侧菜单挤成几个字 -->
+          <div class="wb-title-row">
+            <span class="wb-title-dot"></span>
+            <span class="wb-title">{{ project?.name || '加载中...' }}</span>
+          </div>
+          <!--
+            侧栏顶部操作菜单：图标 + 中文，比纯图标按钮容易看懂。
+            横向排列；窄宽时会自动换行（项目设置 / 导出 / 导入 / 手册）。
+            «日志» 单独高亮：进入日志视图时给一个 primary 软色背景。
+          -->
+          <nav class="wb-actions" role="toolbar" aria-label="项目操作">
+            <button class="wb-action" :class="{ active: isLogActive }" @click="goLogs">
+              <el-icon><document /></el-icon>
+              <span>日志</span>
+            </button>
+            <button class="wb-action" @click="goSettings">
+              <el-icon><setting /></el-icon>
+              <span>设置</span>
+            </button>
+            <button class="wb-action" :disabled="exporting" @click="onExport">
+              <el-icon><download /></el-icon>
+              <span>导出</span>
+            </button>
+            <button class="wb-action" :disabled="importing" @click="onImportClick">
+              <el-icon><upload /></el-icon>
+              <span>导入</span>
+            </button>
+            <button class="wb-action" @click="manualVisible = true">
+              <el-icon><reading /></el-icon>
+              <span>手册</span>
+            </button>
+          </nav>
           <!--
             隐藏的文件选择器：点导入按钮触发 click，文件 change 后再走 onImportFile
-            放在 button-group 外是为了完全不占布局
           -->
           <input
             ref="fileInputRef"
@@ -60,7 +53,6 @@
             @change="onImportFile"
           />
         </div>
-      </div>
       <directory-tree
         ref="treeRef"
         :project-id="projectId"
@@ -250,20 +242,70 @@ async function onImportFile(event: Event) {
 
 .wb-side-head {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid #ebeef5;
-  background: #fafafa;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+  background: var(--mp-color-bg-card);
 }
 
+.wb-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wb-title-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--mp-color-primary);
+  box-shadow: 0 0 0 2px var(--mp-color-primary-soft);
+  flex: 0 0 auto;
+}
 .wb-title {
   font-weight: 600;
-  color: #303133;
+  font-size: 14px;
+  color: var(--mp-color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
+}
+
+/*
+ * 侧栏顶部菜单：图标+中文按钮，hover 走主色 soft，active 是当前路由（日志）。
+ * 用原生 button 而不是 el-button，控制更细，也避免 el-button-group 把图标尺寸固定死。
+ */
+.wb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.wb-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--mp-color-text-regular);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 180ms ease, color 180ms ease;
+}
+.wb-action:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+.wb-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.wb-action.active {
+  background: var(--mp-color-primary-soft);
+  color: var(--mp-color-primary);
 }
 
 .wb-main {
