@@ -74,7 +74,7 @@ const router = createRouter({
 })
 
 // 全局前置守卫：根据 meta.requiresAuth 决定是否放行
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
 
   if (to.meta.requiresAuth && !auth.token) {
@@ -88,11 +88,15 @@ router.beforeEach((to) => {
   }
 
   // requiresAdmin：仅管理员可访问，普通用户跳回项目列表
-  // 注意：守卫执行时 auth.user 可能还没拉取（刷新场景），
-  // fetchUser 会在 main.ts 启动时填充；这里如果还没拿到就放行，
-  // 用户管理页内部还会再次按 is_admin 控制 UI，保证最终视觉一致。
-  if (to.meta.requiresAdmin && auth.user && !auth.user.is_admin) {
-    return { name: 'projects' }
+  // 刷新或首次进入时 user 可能还没填充，这里先 await fetchUser 把它拉回来，
+  // 否则会出现"明明是 admin 也点不进去 /users"的竞态。
+  if (to.meta.requiresAdmin) {
+    if (!auth.user && auth.token) {
+      await auth.fetchUser()
+    }
+    if (!auth.user?.is_admin) {
+      return { name: 'projects' }
+    }
   }
 
   return true

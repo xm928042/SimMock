@@ -17,11 +17,21 @@ import './styles/theme.css'
 
 import App from './App.vue'
 import router from './router'
+import { useAuthStore } from './stores/auth'
 
 const app = createApp(App)
 
 app.use(createPinia())
 app.use(router)
 app.use(ElementPlus)
+
+// 在路由真正生效前，把已持久化的 token 对应的当前用户信息拉回来。
+// 没这一步，刷新后 AppShell 顶栏的「用户管理」入口 v-if 会拿到 undefined，
+// 导致管理员看不到这个按钮、点不进去。
+const auth = useAuthStore()
+if (auth.token) {
+  // 不 await：拉用户和首屏并行；失败由 store 内部走 logout
+  auth.fetchUser()
+}
 
 app.mount('#app')

@@ -108,8 +108,9 @@ async function onSubmit() {
   try {
     const res = await login(form)
     authStore.setToken(res.data.access_token)
-    // 异步拉用户信息，不阻塞跳转
-    authStore.fetchUser()
+    // 先等用户信息拉回来（包括 is_admin），再跳转首页，
+    // 否则路由守卫和 AppShell 顶栏都有竞态问题。
+    await authStore.fetchUser()
     ElMessage.success('登录成功')
     const redirect = (route.query.redirect as string) || '/projects'
     router.replace(redirect)
