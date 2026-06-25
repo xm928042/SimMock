@@ -116,8 +116,18 @@ async function onSubmit() {
     ElMessage.success('登录成功')
     const redirect = (route.query.redirect as string) || '/projects'
     router.replace(redirect)
-  } catch {
-    // 拦截器已弹错误提示
+  } catch (err: any) {
+    // 兜底错误提示：拦截器已经会弹一次 ElMessage，但这里再显式弹一次，
+    // 以防响应被 silent 配置吞或 ElMessage 容器还没就绪（开发时排查过）；
+    // 同时把后端 message / detail 都纳入兜底。
+    const data = err?.response?.data
+    const msg =
+      data?.message ||
+      data?.detail ||
+      (typeof data === 'string' ? data : '') ||
+      err?.message ||
+      '登录失败，请稍后再试'
+    ElMessage.error(msg)
   } finally {
     loading.value = false
   }

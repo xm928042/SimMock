@@ -13,9 +13,14 @@ export interface LoginResponse {
   token_type: string
 }
 
-/** 用户登录 */
+/**
+ * 用户登录。
+ * 这里显式开 silent，让登录失败的 401 不走全局拦截器的默认 toast，
+ * 由 LoginView 自己 owner 错误提示——避免「全局 + 视图」两条路径
+ * 都触发 toast、或互相吃掉。
+ */
 export function login(payload: LoginPayload) {
-  return api.post<LoginResponse>('/api/v1/auth/login', payload)
+  return api.post<LoginResponse>('/api/v1/auth/login', payload, { silent: true })
 }
 
 /** 获取当前登录用户信息 */
