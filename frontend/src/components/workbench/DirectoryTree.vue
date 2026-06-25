@@ -367,20 +367,16 @@ async function promptCreateDir(parentId: number) {
 async function promptCreateApi(directoryId: number) {
   try {
     const path = await ElMessageBox.prompt('路径，例如 /users/{id}', '新建接口', {
+      inputValue: '/',
       inputValidator: (v: string) =>
         (v && v.trim().startsWith('/')) || "路径必须以 '/' 开头",
     })
-    const method = await ElMessageBox.prompt(
-      'HTTP 方法（GET / POST / PUT / DELETE 等）',
-      '选择方法',
-      { inputValue: 'GET' },
-    )
-    const m = method.value.trim().toUpperCase() as HttpMethod
     const p = path.value.trim()
+    // 新建接口默认 HTTP 方法为 GET，用户可在右侧详情页修改
     // 路径含 {x} 自动选 template；否则 exact
     const match_type = /\{[^/]+\}/.test(p) ? 'template' : 'exact'
     const { data } = await createApi(props.projectId, {
-      method: m,
+      method: 'GET',
       path: p,
       match_type,
       directory_id: directoryId,

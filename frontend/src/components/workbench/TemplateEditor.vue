@@ -41,7 +41,8 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 const hostRef = ref<HTMLDivElement | null>(null)
 let editor: monaco.editor.IStandaloneCodeEditor | null = null
 // 用一个标记屏蔽"watch 反写引起的内容变更事件"，避免双向同步死循环
-let suppressNextEmit = false
+// 编程式设值时跳过 emit，避免回环
+let isSettingProgrammatically = false
 
 // ---------------------------------------------------------------------------
 // 1) Monaco "无 worker" 兜底
@@ -380,8 +381,8 @@ onMounted(() => {
   })
 
   editor.onDidChangeModelContent(() => {
-    if (suppressNextEmit) {
-      suppressNextEmit = false
+    if (isSettingProgrammatically) {
+      isSettingProgrammatically = false
       return
     }
     emit('update:modelValue', editor?.getValue() ?? '')
@@ -397,9 +398,10 @@ watch(
   () => props.modelValue,
   (v) => {
     if (!editor) return
-    if (v === editor.getValue()) return
-    suppressNextEmit = true
-    editor.setValue(v ?? '')
+    // 如果编辑器当前值跟 prop 不同才同步
+    if (v !== editor.getValue()) {
+      editor.setValue(v ?? '')
+    }
   },
 )
 
@@ -419,7 +421,7 @@ function getValue(): string {
 }
 function setValue(v: string) {
   if (!editor) return
-  suppressNextEmit = true
+  isSettingProgrammatically = true
   editor.setValue(v ?? '')
 }
 /**

@@ -7,129 +7,82 @@
 -->
 <template>
   <div v-loading="loading" class="api-detail">
+    <!-- 顶部 Basic Info Bar -->
     <header class="ad-header">
-      <el-form :inline="true" :model="form" class="basic-form">
-        <el-form-item label="方法">
-          <el-select v-model="form.method" style="width: 110px">
-            <el-option
-              v-for="m in METHODS"
-              :key="m"
-              :label="m"
-              :value="m"
-            />
+      <div class="ad-header-row">
+        <div class="ad-method-path">
+          <el-select v-model="form.method" class="method-select" size="small">
+            <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
           </el-select>
-        </el-form-item>
-        <el-form-item label="路径">
-          <el-input v-model="form.path" style="width: 320px" />
-        </el-form-item>
-        <el-form-item label="匹配">
-          <el-select v-model="form.match_type" style="width: 120px">
+          <el-input v-model="form.path" class="path-input" size="small" placeholder="/api/path" />
+          <el-tag v-if="form.match_type === 'exact'" size="small" type="info">精确</el-tag>
+          <el-tag v-else-if="form.match_type === 'template'" size="small" type="warning">模板</el-tag>
+          <el-tag v-else size="small" type="danger">正则</el-tag>
+        </div>
+        <div class="ad-header-actions">
+          <el-tooltip content="Mock URL" placement="top">
+            <code class="mock-url-text">{{ mockUrl }}</code>
+          </el-tooltip>
+          <el-button size="small" link @click="onCopyMockUrl" :title="'复制Mock URL'">
+            <el-icon><document-copy /></el-icon>
+          </el-button>
+          <el-button size="small" link @click="onCopyCurl" :title="'复制curl命令'">
+            <el-icon><promotion /></el-icon>
+          </el-button>
+          <el-select v-model="form.match_type" size="small" style="width: 80px">
             <el-option label="精确" value="exact" />
             <el-option label="模板" value="template" />
             <el-option label="正则" value="regex" />
           </el-select>
-        </el-form-item>
-        <el-form-item label="优先级">
-          <el-input-number v-model="form.priority" :min="0" :max="1000000" />
-        </el-form-item>
-        <el-form-item label="名称">
-          <el-input v-model="form.name" placeholder="可选，便于在树上识别" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="saving" @click="onSaveBasic">
-            保存
-          </el-button>
-        </el-form-item>
-      </el-form>
-
-      <!--
-        Mock URL 速览：把项目 base_path 和接口 path 拼起来；
-        点"复制"把完整 URL（含 location.origin）放到剪贴板。
-        路径里的 {param} / 正则会原样保留——测试工程师自己替换。
-      -->
-      <div class="ad-mock-url">
-        <el-tag type="info" effect="plain" size="small">Mock URL</el-tag>
-        <code class="mock-url-text" :title="mockUrl">{{ mockUrl }}</code>
-        <el-tooltip content="复制完整 URL（含 origin）" placement="top">
-          <el-button size="small" link @click="onCopyMockUrl">
-            <el-icon><document-copy /></el-icon>
-          </el-button>
-        </el-tooltip>
-        <el-tooltip content="复制 curl 命令" placement="top">
-          <el-button size="small" link @click="onCopyCurl">
-            <el-icon><promotion /></el-icon>
-          </el-button>
-        </el-tooltip>
+          <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" style="width: 90px" controls-position="right" />
+          <el-button type="primary" size="small" :loading="saving" @click="onSaveBasic">保存</el-button>
+        </div>
       </div>
     </header>
 
+    <!-- 主体：左侧 Example 列表 + 右侧编辑器 -->
     <main class="ad-body">
-      <aside class="example-list">
-        <div class="el-head">
-          <span>Example ({{ examples.length }})</span>
+      <!-- 左侧 Stub 列表 -->
+      <aside class="stub-list">
+        <div class="sl-head">
+          <span class="sl-title">Stubs ({{ examples.length }})</span>
           <el-button size="small" type="primary" plain @click="onCreateExample">
             <el-icon><plus /></el-icon>新增
           </el-button>
         </div>
-        <ul class="el-items">
-          <li
+        <div class="sl-items">
+          <div
             v-for="ex in examples"
             :key="ex.id"
-            :class="['el-item', { active: ex.id === currentExampleId }]"
+            :class="['sl-item', { active: ex.id === currentExampleId }]"
             @click="onSwitchExample(ex.id)"
           >
-            <span class="el-name" :title="ex.name">
-              {{ ex.name }}
-              <el-tag v-if="ex.is_default" size="small" type="success">默认</el-tag>
-            </span>
-            <span class="el-actions">
-              <!--
-                非默认 example 上 hover 出现"设为默认"按钮：直接调用
-                PUT /examples/{id} { is_default: true }，
-                后端会自动把同 API 下其它 default 取消，前端只需 patch
-                本地列表的两条状态，避免整体重拉造成抽屉折叠态等丢失。
-
-                .stop 是关键：列表项整体绑了 click 切换选中，
-                没有 .stop 的话点按钮也会触发选中事件。
-              -->
-              <el-tooltip
-                v-if="!ex.is_default"
-                content="设为默认"
-                placement="left"
-              >
-                <el-button
-                  link
-                  type="primary"
-                  size="small"
-                  :loading="settingDefaultId === ex.id"
-                  @click.stop="onSetDefault(ex)"
-                >
+            <div class="sl-item-header">
+              <span class="sl-item-name">{{ ex.name }}</span>
+              <span class="sl-item-status">{{ ex.status_code }}</span>
+            </div>
+            <div class="sl-item-meta">
+              <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">默认</el-tag>
+              <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
+            </div>
+            <div class="sl-item-actions" @click.stop>
+              <el-tooltip v-if="!ex.is_default" content="设为默认" placement="top">
+                <el-button link type="primary" size="small" :loading="settingDefaultId === ex.id" @click="onSetDefault(ex)">
                   <el-icon><star /></el-icon>
                 </el-button>
               </el-tooltip>
-              <!--
-                克隆当前 example：
-                后端会在同 API 下生成不冲突的 name（追加「（副本）」/「（副本）-2」/...），
-                复制全部字段并把 is_default 强制为 false，
-                不会动到当前的默认 example。
-              -->
-              <el-tooltip content="克隆此响应" placement="left">
-                <el-button
-                  link
-                  size="small"
-                  :loading="cloningExampleId === ex.id"
-                  @click.stop="onCloneExample(ex)"
-                >
+              <el-tooltip content="克隆" placement="top">
+                <el-button link size="small" :loading="cloningExampleId === ex.id" @click="onCloneExample(ex)">
                   <el-icon><copy-document /></el-icon>
                 </el-button>
               </el-tooltip>
-              <span class="el-meta">{{ ex.status_code }}</span>
-            </span>
-          </li>
-        </ul>
+            </div>
+          </div>
+        </div>
       </aside>
 
-      <section class="example-editor-wrap">
+      <!-- 右侧编辑器 -->
+      <section class="ad-editor">
         <example-editor
           v-if="currentExample"
           :key="currentExample.id"
@@ -138,7 +91,7 @@
           @saved="onExampleSaved"
           @deleted="onExampleDeleted"
         />
-        <el-empty v-else description="请选择左侧 example 进行编辑" />
+        <el-empty v-else description="请选择左侧 stub 进行编辑" />
       </section>
     </main>
   </div>
@@ -397,90 +350,144 @@ function onExampleDeleted(id: number) {
   min-height: 0;
 }
 
+/* ===== 顶部信息栏 ===== */
 .ad-header {
-  border-bottom: 1px solid #ebeef5;
-  padding: 12px 16px 0;
-  background: #fff;
+  border-bottom: 1px solid var(--mp-color-border);
+  padding: 8px 12px;
+  background: var(--mp-color-bg-card);
 }
-
-.basic-form :deep(.el-form-item) {
-  margin-bottom: 12px;
-}
-
-.ad-mock-url {
+.ad-header-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 0 10px;
-  border-top: 1px dashed #ebeef5;
-  margin-top: 6px;
+  justify-content: space-between;
+  gap: 12px;
 }
-
+.ad-method-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.method-select { width: 88px; }
+.path-input { width: 300px; }
+.ad-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .mock-url-text {
-  flex: 1;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-  color: #303133;
-  background: #fafafa;
-  padding: 2px 8px;
-  border-radius: 4px;
+  font-size: 11.5px;
+  color: var(--mp-color-text-secondary);
+  background: var(--mp-color-bg-soft);
+  padding: 1px 6px;
+  border-radius: 3px;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: default;
 }
 
+/* ===== 主体 ===== */
 .ad-body {
   flex: 1;
   display: flex;
   min-height: 0;
 }
 
-.example-list {
-  flex: 0 0 220px;
-  border-right: 1px solid #ebeef5;
+/* ===== 左侧 Stub 列表 ===== */
+.stub-list {
+  flex: 0 0 260px;
+  border-right: 1px solid var(--mp-color-border);
   display: flex;
   flex-direction: column;
+  background: #fafafa;
 }
-
-.el-head {
+.sl-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
-  border-bottom: 1px solid #f0f0f0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+}
+.sl-title {
   font-weight: 600;
-  color: #606266;
+  font-size: 13px;
+  color: var(--mp-color-text-primary);
 }
-
-.el-items {
-  list-style: none;
-  margin: 0;
-  padding: 4px 0;
+.sl-items {
   flex: 1;
-  overflow: auto;
+  overflow-y: auto;
+  padding: 4px;
 }
-
-.el-item {
+.sl-item {
+  padding: 8px 10px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background 150ms, border-color 150ms;
+}
+.sl-item:hover {
+  background: #f0f2f5;
+  border-color: #e4e7ed;
+}
+.sl-item.active {
+  background: #ecf5ff;
+  border-color: #b3d8ff;
+}
+.sl-item-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
-  cursor: pointer;
+  margin-bottom: 2px;
+}
+.sl-item-name {
+  font-weight: 500;
   font-size: 13px;
-  color: #303133;
+  color: var(--mp-color-text-primary);
+}
+.sl-item-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: #67c23a;
+  padding: 0 4px;
+}
+.sl-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sl-item-body-preview {
+  font-size: 11px;
+  color: #909399;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.sl-item-actions {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  gap: 2px;
+}
+.sl-item {
+  position: relative;
+}
+.sl-item:hover .sl-item-actions {
+  display: inline-flex;
 }
 
-.el-item:hover { background: #f5f7fa; }
-.el-item.active { background: #ecf5ff; color: #409eff; font-weight: 600; }
-
-.el-name { display: inline-flex; align-items: center; gap: 6px; }
-.el-actions { display: inline-flex; align-items: center; gap: 6px; }
-.el-meta { color: #909399; font-size: 12px; }
-
-.example-editor-wrap {
+/* ===== 右侧编辑器 ===== */
+.ad-editor {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  background: #fff;
 }
+
 </style>

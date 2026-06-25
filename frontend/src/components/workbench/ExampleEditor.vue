@@ -284,7 +284,15 @@ function snapshotOf(v: ApiExample): string {
   return JSON.stringify(v)
 }
 let savedSnapshot = snapshotOf(props.modelValue)
-const isDirty = computed(() => snapshotOf(toRaw(form)) !== savedSnapshot)
+const isDirty = ref(false)
+// 用 watch 监听 form 变化来更新 isDirty，比 computed 更可靠
+watch(
+  () => [form.response_body, form.response_headers, form.match_headers, form.match_query],
+  () => {
+    isDirty.value = snapshotOf(toRaw(form)) !== savedSnapshot
+  },
+  { deep: true, immediate: true },
+)
 
 // 模拟请求上下文：第一次进编辑器时默认 GET /demo + 空 headers/query/body
 // 用 ref 而不是 reactive，方便整体替换；初始打开折叠态由 ctxOpen 控制
@@ -320,6 +328,7 @@ function schedulePreview() {
 function onResponseBodyChange(next: string) {
   form.response_body = next
   schedulePreview()
+  // isDirty 由 computed 自动计算，无需手动触发
 }
 
 async function runPreview() {
@@ -528,6 +537,7 @@ watch(
     preview.value = null
     issues.value = []
     schedulePreview()
+    console.log('[ExampleEditor] modelValue updated, isDirty=', isDirty.value)
   },
 )
 
