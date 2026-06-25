@@ -11,23 +11,15 @@
           <el-icon><search /></el-icon>
         </template>
       </el-input>
-      <el-button-group>
-        <el-tooltip content="新建根目录" placement="bottom">
-          <el-button size="small" @click="promptCreateDir(0)">
-            <el-icon><folder-add /></el-icon>
-          </el-button>
-        </el-tooltip>
-        <el-tooltip content="在根目录新建接口" placement="bottom">
-          <el-button size="small" @click="promptCreateApi(0)">
-            <el-icon><plus /></el-icon>
-          </el-button>
-        </el-tooltip>
-        <el-tooltip content="刷新" placement="bottom">
-          <el-button size="small" @click="reload">
-            <el-icon><refresh /></el-icon>
-          </el-button>
-        </el-tooltip>
-      </el-button-group>
+      <!--
+        工具条精简：「新建目录 / 新建接口」已经移到上方常显按钮区，
+        这里只留一个刷新按钮，鼠标接近搜索框时就能顺手点到。
+      -->
+      <el-tooltip content="刷新" placement="bottom">
+        <el-button size="small" @click="reload">
+          <el-icon><refresh /></el-icon>
+        </el-button>
+      </el-tooltip>
     </div>
 
     <el-tree
@@ -176,7 +168,13 @@ async function reload() {
 }
 
 // 把 reload 暴露给父组件：导入/导出完成后 WorkbenchView 需要刷新树
-defineExpose({ reload })
+defineExpose({
+  reload,
+  // 暴露"新建目录 / 新建接口"给父组件调用：WorkbenchView 把这两个动作
+  // 提到了顶部常显按钮，避免侧栏工具条信息过密；传 0 表示在根节点下创建
+  promptCreateDir,
+  promptCreateApi,
+})
 
 function dirToNode(d: TreeDirectory): TreeNode {
   return {
@@ -451,11 +449,14 @@ async function onNodeDrop(
 
 .dir-tree-toolbar {
   display: flex;
+  align-items: center;
   gap: 8px;
   padding: 8px 10px;
   border-bottom: 1px solid #f0f0f0;
   background: #fff;
 }
+/* 让 el-input 撑满剩余空间，刷新按钮固定宽度 */
+.dir-tree-toolbar > .el-input { flex: 1; min-width: 0; }
 
 .dir-tree-body {
   flex: 1;

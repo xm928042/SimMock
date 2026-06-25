@@ -11,3 +11,11 @@ dist/
 
 # OS
 Thumbs.db
+
+# tsc 误生成的 .js / .vue.js 产物（开发时 vite 只认源码，输出到 src/ 同级会
+# 让 vite 的模块解析优先取 .js stale 版本，引发 "does not provide an export"
+# 一类的诡异 import 报错；这里兜底忽略，杜绝再次入库）
+src/**/*.js
+src/**/*.vue.js
+src/**/*.js.map
+src/**/*.d.ts

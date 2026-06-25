@@ -16,8 +16,10 @@
             <span class="wb-title">{{ project?.name || '加载中...' }}</span>
           </div>
           <!--
-            侧栏顶部操作菜单：图标 + 中文，比纯图标按钮容易看懂。
-            横向排列；窄宽时会自动换行（项目设置 / 导出 / 导入 / 手册）。
+            侧栏顶部操作菜单（始终 4 个按钮）：
+              日志 / 新建目录 / 新建接口 / 更多（…）
+            其中「更多」下拉收纳低频项：设置 / 导出 / 导入 / 手册，
+            避免顶部塞 5+ 个按钮拥挤、还要换行的问题。
             «日志» 单独高亮：进入日志视图时给一个 primary 软色背景。
           -->
           <nav class="wb-actions" role="toolbar" aria-label="项目操作">
@@ -25,22 +27,36 @@
               <el-icon><document /></el-icon>
               <span>日志</span>
             </button>
-            <button class="wb-action" @click="goSettings">
-              <el-icon><setting /></el-icon>
-              <span>设置</span>
+            <button class="wb-action" @click="onCreateDir">
+              <el-icon><folder-add /></el-icon>
+              <span>新建目录</span>
             </button>
-            <button class="wb-action" :disabled="exporting" @click="onExport">
-              <el-icon><download /></el-icon>
-              <span>导出</span>
+            <button class="wb-action" @click="onCreateApi">
+              <el-icon><plus /></el-icon>
+              <span>新建接口</span>
             </button>
-            <button class="wb-action" :disabled="importing" @click="onImportClick">
-              <el-icon><upload /></el-icon>
-              <span>导入</span>
-            </button>
-            <button class="wb-action" @click="manualVisible = true">
-              <el-icon><reading /></el-icon>
-              <span>手册</span>
-            </button>
+            <el-dropdown trigger="click" @command="onMoreCommand">
+              <button class="wb-action">
+                <el-icon><more-filled /></el-icon>
+                <span>更多</span>
+              </button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="settings">
+                    <el-icon><setting /></el-icon>设置
+                  </el-dropdown-item>
+                  <el-dropdown-item command="export" :disabled="exporting">
+                    <el-icon><download /></el-icon>导出
+                  </el-dropdown-item>
+                  <el-dropdown-item command="import" :disabled="importing">
+                    <el-icon><upload /></el-icon>导入
+                  </el-dropdown-item>
+                  <el-dropdown-item command="manual" divided>
+                    <el-icon><reading /></el-icon>手册
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </nav>
           <!--
             隐藏的文件选择器：点导入按钮触发 click，文件 change 后再走 onImportFile
@@ -76,6 +92,9 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   Document,
   Download,
+  FolderAdd,
+  MoreFilled,
+  Plus,
   Reading,
   Setting,
   Upload,
@@ -135,6 +154,26 @@ function goLogs() {
 
 function goSettings() {
   router.push({ name: 'project-settings', params: { id: projectId.value } })
+}
+
+/**
+ * 顶部「新建目录 / 新建接口」按钮：直接调 DirectoryTree 暴露的 prompt 方法，
+ * 在根节点（parentId=0）下创建。这样让"建一个全新目录/接口"这种高频操作
+ * 始终一键可达，不必再走右键菜单或工具条小图标。
+ */
+function onCreateDir() {
+  treeRef.value?.promptCreateDir?.(0)
+}
+function onCreateApi() {
+  treeRef.value?.promptCreateApi?.(0)
+}
+
+/** 「更多」下拉的命令分发：把低频操作统一收进同一个 dropdown */
+function onMoreCommand(cmd: string) {
+  if (cmd === 'settings') goSettings()
+  else if (cmd === 'export') onExport()
+  else if (cmd === 'import') onImportClick()
+  else if (cmd === 'manual') manualVisible.value = true
 }
 
 /**
