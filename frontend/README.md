@@ -1,36 +1,32 @@
-# Mock API Platform Frontend
+# Mock API Platform - Frontend
 
-Vue 3 + TypeScript + Pinia + Vue Router + Element Plus 的最小前端，
-负责 M1 阶段的登录、项目列表、项目设置三个核心界面。
+前端基于 Vue 3 + TypeScript + Element Plus + Vite。
 
 ## 本地开发
 
+详见项目根目录 `README.md` 的「开发环境快速启动」章节。
+
 ```bash
-cd frontend
 npm install
 npm run dev
-# 访问 http://localhost:5173
-# /api 请求会被 Vite 代理到 http://localhost:8000（后端）
 ```
 
-确保后端已通过 `cd backend && uvicorn app.main:app --reload` 启动，
-或者直接用 `docker compose up -d` 一键起完整环境。
+开发服务器默认运行在 http://localhost:5173，Vite 自动将 `/api/*` 代理到后端。
 
 ## 构建
 
 ```bash
-npm run build
-# 产物在 dist/
+npm run build   # vue-tsc 类型检查 + vite build
 ```
 
 ## 目录结构
 
 ```
 src/
-  api/        # axios 实例 + 业务接口封装
-  stores/     # Pinia store（当前仅 auth）
-  views/      # 页面组件
-  components/ # 复用组件（AppShell 等）
-  router.ts   # 路由 + 鉴权守卫
-  main.ts     # 应用入口
-```
+  api/            API 请求封装（axios）
+  components/     通用组件
+  router/         路由配置
+  stores/         Pinia 状态管理
+  views/          页面视图
+  styles/         全局样式
+  utils/          工具函数
