@@ -54,15 +54,6 @@
 
     <!-- 面包屑 + 主内容区 -->
     <main class="app-main">
-      <el-breadcrumb class="breadcrumb" separator="›">
-        <el-breadcrumb-item v-for="item in breadcrumbs" :key="item.path">
-          <router-link v-if="item.path" :to="item.path">
-            {{ item.label }}
-          </router-link>
-          <span v-else>{{ item.label }}</span>
-        </el-breadcrumb-item>
-      </el-breadcrumb>
-
       <slot />
     </main>
 
@@ -116,15 +107,6 @@ const activeMenu = computed(() => route.path)
 const initial = computed(() => {
   const name = authStore.user?.username || ''
   return name ? name.slice(0, 1).toUpperCase() : 'U'
-})
-
-// 简单面包屑逻辑；子页面可以通过 provide/inject 覆盖
-const breadcrumbs = computed(() => {
-  const base = [{ path: '/projects', label: '项目' }]
-  if (route.path.startsWith('/projects/') && route.params.id) {
-    base.push({ path: '', label: '项目设置' })
-  }
-  return base
 })
 
 function handleMenuCmd(cmd: string) {
@@ -307,15 +289,4 @@ async function onChangePassword() {
   width: 100%;
 }
 
-.breadcrumb {
-  margin-bottom: 16px;
-  font-size: 12.5px;
-  --el-text-color-regular: var(--mp-color-text-secondary);
-}
-.breadcrumb :deep(a) {
-  color: var(--mp-color-text-secondary);
-}
-.breadcrumb :deep(a:hover) {
-  color: var(--mp-color-primary);
-}
 </style>
