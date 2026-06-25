@@ -7,7 +7,7 @@ MockPlant V1 用户体系：
 """
 
 from datetime import datetime, timezone
-from sqlalchemy import Column, DateTime, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, Integer, String
 
 from app.db import Base
 
@@ -31,6 +31,13 @@ class User(Base):
 
     # 存 bcrypt hash 字符串。bcrypt 输出固定 60 字节，留 255 余量给未来算法升级
     password_hash = Column(String(255), nullable=False)
+
+    # 真实姓名/显示名，用于区分同名账号；可为空（仅用户名时退回 username 显示）
+    display_name = Column(String(100), nullable=True)
+
+    # 是否为管理员。V1 角色只有「admin / 普通用户」两档，管理员可以做用户管理。
+    # 第一个 init-admin 创建的账号会被标记为 True；后续由管理员手动晋升。
+    is_admin = Column(Boolean, nullable=False, default=False, server_default="0")
 
     # 用 lambda 确保 default 在每次插入时取当前时间，而不是模块加载时
     created_at = Column(

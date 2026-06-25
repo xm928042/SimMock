@@ -21,7 +21,12 @@
           <router-link to="/projects" class="nav-tab" :class="{ active: activeMenu.startsWith('/projects') }">
             项目
           </router-link>
-          <router-link to="/users" class="nav-tab" :class="{ active: activeMenu.startsWith('/users') }">
+          <router-link
+            v-if="authStore.user?.is_admin"
+            to="/users"
+            class="nav-tab"
+            :class="{ active: activeMenu.startsWith('/users') }"
+          >
             用户
           </router-link>
         </nav>
@@ -36,8 +41,9 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="password">修改密码</el-dropdown-item>
-                <el-dropdown-item command="users">用户管理</el-dropdown-item>
-                <el-dropdown-item command="add-user">新建用户</el-dropdown-item>
+                <el-dropdown-item v-if="authStore.user?.is_admin" command="users">
+                  用户管理
+                </el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -74,6 +80,7 @@
         </el-form-item>
         <el-form-item label="新密码" prop="new_password">
           <el-input v-model="pwdForm.new_password" type="password" show-password autocomplete="new-password" />
+          <password-strength :value="pwdForm.new_password" />
         </el-form-item>
         <el-form-item label="确认新密码" prop="confirm_password">
           <el-input v-model="pwdForm.confirm_password" type="password" show-password autocomplete="new-password" />
@@ -85,27 +92,6 @@
       </template>
     </el-dialog>
 
-    <!-- 新建用户 -->
-    <el-dialog v-model="userVisible" title="新建用户" width="420px">
-      <el-form
-        ref="userFormRef"
-        :model="userForm"
-        :rules="userRules"
-        label-position="top"
-        @keyup.enter="onCreateUser"
-      >
-        <el-form-item label="用户名" prop="username">
-          <el-input v-model="userForm.username" placeholder="字母/数字/-_, 1-50 字符" />
-        </el-form-item>
-        <el-form-item label="初始密码" prop="password">
-          <el-input v-model="userForm.password" type="password" show-password placeholder="至少 6 位" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="userVisible = false">取消</el-button>
-        <el-button type="primary" :loading="userLoading" @click="onCreateUser">创建</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
@@ -115,7 +101,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
-import { changePassword, createUser } from '@/api/auth'
+import { changePassword } from '@/api/auth'
+import PasswordStrength from '@/components/PasswordStrength.vue'
+import { validatePassword } from '@/utils/passwordRules'
 
 const route = useRoute()
 const router = useRouter()
@@ -142,7 +130,6 @@ const breadcrumbs = computed(() => {
 function handleMenuCmd(cmd: string) {
   if (cmd === 'logout') authStore.logout()
   else if (cmd === 'password') openPwdDialog()
-  else if (cmd === 'add-user') openUserDialog()
   else if (cmd === 'users') router.push('/users')
 }
 
@@ -155,7 +142,15 @@ const pwdRules: FormRules = {
   old_password: [{ required: true, message: '请输入旧密码', trigger: 'blur' }],
   new_password: [
     { required: true, message: '请输入新密码', trigger: 'blur' },
-    { min: 6, max: 128, message: '长度 6-128 位', trigger: 'blur' },
+    {
+      // 复用集中策略：长度 8-128 + 大写 + 小写 + 数字
+      validator: (_r, v: string, cb) => {
+        const err = validatePassword(v)
+        if (err) cb(new Error(err))
+        else cb()
+      },
+      trigger: 'blur',
+    },
   ],
   confirm_password: [
     { required: true, message: '请再次输入新密码', trigger: 'blur' },
@@ -187,42 +182,6 @@ async function onChangePassword() {
     // 拦截器统一弹错误
   } finally {
     pwdLoading.value = false
-  }
-}
-
-/* ---------- 新建用户 dialog ---------- */
-const userVisible = ref(false)
-const userLoading = ref(false)
-const userFormRef = ref<FormInstance>()
-const userForm = reactive({ username: '', password: '' })
-const userRules: FormRules = {
-  username: [
-    { required: true, message: '请输入用户名', trigger: 'blur' },
-    { min: 1, max: 50, message: '长度 1-50 位', trigger: 'blur' },
-  ],
-  password: [
-    { required: true, message: '请输入初始密码', trigger: 'blur' },
-    { min: 6, max: 128, message: '长度 6-128 位', trigger: 'blur' },
-  ],
-}
-function openUserDialog() {
-  userForm.username = ''
-  userForm.password = ''
-  userVisible.value = true
-}
-async function onCreateUser() {
-  if (!userFormRef.value) return
-  const valid = await userFormRef.value.validate().catch(() => false)
-  if (!valid) return
-  userLoading.value = true
-  try {
-    await createUser(userForm.username, userForm.password)
-    ElMessage.success(`已创建用户 ${userForm.username}`)
-    userVisible.value = false
-  } catch {
-    // 拦截器统一弹错误
-  } finally {
-    userLoading.value = false
   }
 }
 </script>

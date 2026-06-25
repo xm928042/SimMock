@@ -7,10 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user
+from app.deps import get_current_user, require_admin
 from app.errors import AppError, ErrorCode
 from app.models.user import User
-from app.schemas.user import UserRead, UserCreate, PasswordChange, PasswordReset
+from app.schemas.user import (
+    UserRead,
+    UserCreate,
+    UserUpdate,
+    PasswordChange,
+    PasswordReset,
+)
 from app.security import hash_password, verify_password
 
 router = APIRouter()
@@ -41,11 +47,12 @@ async def change_password(
 async def create_user(
     body: UserCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _: Annotated[User, Depends(get_current_user)],  # 必须已登录才能创建用户
+    _: Annotated[User, Depends(require_admin)],
 ):
-    """创建新用户。仅已登录用户可调用。
+    """创建新用户。仅 admin 可调。
 
-    V1 简化：没有超级管理员/角色概念，只要能登录就能加人（由你自己控制）。
+    可选字段：display_name（姓名 / 显示名）、is_admin（是否管理员）。
+    密码强度校验在 schemas/user.py 里统一定义。
     """
     # 先看用户名是否已存在
     exists = (
@@ -56,6 +63,8 @@ async def create_user(
 
     new_user = User(
         username=body.username,
+        display_name=body.display_name,
+        is_admin=body.is_admin,
         password_hash=hash_password(body.password),
     )
     session.add(new_user)
@@ -67,12 +76,9 @@ async def create_user(
 @router.get("/users", response_model=list[UserRead])
 async def list_users(
     session: Annotated[AsyncSession, Depends(get_session)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin)],
 ):
-    """列出全部用户。V1 用户量不大，不分页，直接按 id 升序返回。
-
-    将来引入 admin 角色时，这里可以加 require_admin；当前阶段任何登录用户都能看。
-    """
+    """列出全部用户。仅 admin 可调；V1 用户量不大，不分页，按 id 升序返回。"""
     rows = (await session.execute(select(User).order_by(User.id.asc()))).scalars().all()
     return rows
 
@@ -82,12 +88,9 @@ async def admin_reset_password(
     user_id: int,
     body: PasswordReset,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _: Annotated[User, Depends(get_current_user)],
+    _: Annotated[User, Depends(require_admin)],
 ):
-    """管理员重置任意用户密码（不需要旧密码）。
-
-    V1 没有 admin 角色，任何登录用户都能调；当未来引入角色，这里加 require_admin 即可。
-    """
+    """管理员重置任意用户密码（不需要旧密码）。"""
     target = (
         await session.execute(select(User).where(User.id == user_id))
     ).scalar_one_or_none()
@@ -98,17 +101,53 @@ async def admin_reset_password(
     await session.commit()
 
 
+@router.patch("/users/{user_id}", response_model=UserRead)
+async def admin_update_user(
+    user_id: int,
+    body: UserUpdate,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(require_admin)],
+):
+    """管理员修改用户的基础信息（姓名 / 角色）。
+
+    业务规则：
+    - 仅 admin 可调
+    - 不能把自己「降级」为普通用户（避免一不小心把所有 admin 都拿掉，造成系统失锁）
+    - display_name 接受空字符串「清空」语义；None 表示「不修改」
+    """
+    target = (
+        await session.execute(select(User).where(User.id == user_id))
+    ).scalar_one_or_none()
+    if target is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"用户 {user_id} 不存在")
+
+    # 通过 model_dump(exclude_unset=True) 区分「未传字段」与「显式传 None」
+    payload = body.model_dump(exclude_unset=True)
+
+    if "display_name" in payload:
+        # 显式传 null 视为不修改；空字符串/字符串均接受
+        new_name = payload["display_name"]
+        if new_name is not None:
+            target.display_name = new_name or None
+
+    if "is_admin" in payload and payload["is_admin"] is not None:
+        new_role = bool(payload["is_admin"])
+        if target.id == current_user.id and not new_role:
+            raise AppError(ErrorCode.BAD_REQUEST, "不能取消自己的管理员权限")
+        target.is_admin = new_role
+
+    await session.commit()
+    await session.refresh(target)
+    return target
+
+
 @router.delete("/users/{user_id}", status_code=204)
 async def delete_user(
     user_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(require_admin)],
 ):
-    """删除用户。
-
-    限制：不能删自己（会把自己锁在外面，且容易误操作）。
-    其它系统级保留账号目前没特殊处理 - V1 简化。
-    """
+    """删除用户。仅 admin 可调；不能删自己。"""
     if user_id == current_user.id:
         raise AppError(ErrorCode.BAD_REQUEST, "不能删除当前登录用户")
 

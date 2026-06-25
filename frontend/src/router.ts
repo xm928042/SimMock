@@ -29,12 +29,11 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
-      // 用户管理：全局视图，与项目并列；目前 V1 任何登录用户都能访问，
-      // 后续引入 admin 角色再加路由守卫即可。
+      // 用户管理：全局视图，仅管理员可访问（路由守卫里按 meta.requiresAdmin 校验）
       path: '/users',
       name: 'users',
       component: () => import('@/views/UserManagementView.vue'),
-      meta: { requiresAuth: true },
+      meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
       path: '/projects/:id',
@@ -85,6 +84,14 @@ router.beforeEach((to) => {
 
   // 已登录用户不应该再看到登录页
   if (to.name === 'login' && auth.token) {
+    return { name: 'projects' }
+  }
+
+  // requiresAdmin：仅管理员可访问，普通用户跳回项目列表
+  // 注意：守卫执行时 auth.user 可能还没拉取（刷新场景），
+  // fetchUser 会在 main.ts 启动时填充；这里如果还没拿到就放行，
+  // 用户管理页内部还会再次按 is_admin 控制 UI，保证最终视觉一致。
+  if (to.meta.requiresAdmin && auth.user && !auth.user.is_admin) {
     return { name: 'projects' }
   }
 

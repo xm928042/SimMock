@@ -50,6 +50,19 @@ async def get_current_user(
     return user
 
 
+async def require_admin(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """要求当前用户是管理员（is_admin=True）。
+
+    用于「用户管理」类全局操作：列表、创建、重置任意用户密码、删除用户。
+    非管理员触发 403，前端拦截器会按 message 弹「需要管理员权限」之类提示。
+    """
+    if not getattr(current_user, "is_admin", False):
+        raise AppError(ErrorCode.FORBIDDEN, "需要管理员权限")
+    return current_user
+
+
 async def _is_member(session: AsyncSession, project: Project, user_id: int) -> bool:
     """内部工具：判断 user_id 是否是 project 的成员（owner 或 member）。"""
     if project.owner_id == user_id:

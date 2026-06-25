@@ -34,11 +34,25 @@ export function changePassword(old_password: string, new_password: string) {
 }
 
 /**
- * 创建新用户。后端要求当前已登录用户身份。
- * V1 没有 admin 角色概念，谁登录上都可以建人 - 实际部署时按约定即可。
+ * 创建新用户。仅 admin 可调（后端 require_admin）。
+ *
+ * @param username     新账号用户名
+ * @param password     初始密码（前端强度校验 + 后端强度校验）
+ * @param display_name 姓名 / 显示名（可选，便于区分同名账号）
+ * @param is_admin     是否为管理员（默认 false）
  */
-export function createUser(username: string, password: string) {
-  return api.post('/api/v1/users', { username, password })
+export function createUser(
+  username: string,
+  password: string,
+  display_name?: string | null,
+  is_admin = false,
+) {
+  return api.post('/api/v1/users', {
+    username,
+    password,
+    display_name: display_name ?? null,
+    is_admin,
+  })
 }
 
 /* ---------- 用户管理（admin 视图用） ---------- */
@@ -47,6 +61,8 @@ export function createUser(username: string, password: string) {
 export interface UserBrief {
   id: number
   username: string
+  display_name?: string | null
+  is_admin?: boolean
   created_at: string
 }
 
@@ -58,6 +74,20 @@ export function listUsers() {
 /** 管理员重置任意用户密码（不需要旧密码） */
 export function adminResetPassword(userId: number, new_password: string) {
   return api.put(`/api/v1/users/${userId}/password`, { new_password })
+}
+
+/**
+ * 管理员编辑用户基础信息（姓名 / 角色）
+ *
+ * 字段语义（对应后端 UserUpdate schema）：
+ * - display_name: 传字符串 → 改为该值；传空字符串 "" → 清空；传 null/undefined → 不修改
+ * - is_admin:     传布尔值 → 修改角色；传 null/undefined → 不修改
+ */
+export function adminUpdateUser(
+  userId: number,
+  patch: { display_name?: string | null; is_admin?: boolean | null },
+) {
+  return api.patch<UserBrief>(`/api/v1/users/${userId}`, patch)
 }
 
 /** 删除用户 */
