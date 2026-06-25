@@ -28,6 +28,36 @@ async def get_me(current_user: Annotated[User, Depends(get_current_user)]):
     return current_user
 
 
+@router.get("/users/search", response_model=list[UserRead])
+async def search_users(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _: Annotated[User, Depends(get_current_user)],
+    q: str = "",
+    limit: int = 10,
+):
+    """按用户名 / 姓名前缀模糊搜索用户。
+
+    场景：项目设置里「添加成员」、未来的其它选人面板，普通用户也要能用，
+    所以不挂 require_admin；只暴露 UserRead（id / username / display_name /
+    is_admin / created_at），不返回 password_hash。
+
+    参数：
+        q     搜索关键词；空串视为"返回前 N 个用户"，便于刚获得焦点时也有建议
+        limit 返回上限，默认 10，最大 50
+    """
+    limit = max(1, min(limit, 50))
+    stmt = select(User)
+    q = (q or "").strip()
+    if q:
+        like = f"%{q}%"
+        # 用户名 / 姓名任一命中即返回；display_name 可为 NULL，OR 不会抛错
+        stmt = stmt.where((User.username.like(like)) | (User.display_name.like(like)))
+    rows = (
+        await session.execute(stmt.order_by(User.id.asc()).limit(limit))
+    ).scalars().all()
+    return rows
+
+
 @router.put("/users/me/password", status_code=204)
 async def change_password(
     body: PasswordChange,

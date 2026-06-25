@@ -71,6 +71,18 @@ export function listUsers() {
   return api.get<UserBrief[]>('/api/v1/users')
 }
 
+/**
+ * 用户搜索 - 项目设置「添加成员」等场景里给输入框做自动联想用
+ *
+ * - 不要求 admin（路由层只挂 get_current_user）
+ * - q 留空时返回前 N 条，便于一聚焦就有候选
+ */
+export function searchUsers(q: string, limit = 10) {
+  return api.get<UserBrief[]>('/api/v1/users/search', {
+    params: { q, limit },
+  })
+}
+
 /** 管理员重置任意用户密码（不需要旧密码） */
 export function adminResetPassword(userId: number, new_password: string) {
   return api.put(`/api/v1/users/${userId}/password`, { new_password })

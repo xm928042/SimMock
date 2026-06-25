@@ -34,12 +34,31 @@
 
       <el-tab-pane label="成员" name="members">
         <div class="member-toolbar">
-          <el-input
+          <!--
+            用户名输入用 el-autocomplete：
+              - 聚焦时立即拉一批候选（fetch-suggestions 在空串也会触发）
+              - 输入时按 q 模糊查（用户名 / 姓名都能匹配）
+              - 键盘上下键可逐项选择，回车直接添加
+              - 显示行：用户名 + 灰色姓名/管理员标签，多账号一眼分清
+          -->
+          <el-autocomplete
             v-model="newMemberUsername"
-            placeholder="输入用户名"
-            style="width: 240px; margin-right: 8px"
+            :fetch-suggestions="queryUsers"
+            :trigger-on-focus="true"
+            value-key="username"
+            placeholder="输入用户名或姓名"
+            style="width: 280px; margin-right: 8px"
+            @select="onSelectUser"
             @keyup.enter="onAddMember"
-          />
+          >
+            <template #default="{ item }">
+              <div class="user-suggest">
+                <span class="us-name">{{ item.username }}</span>
+                <span v-if="item.display_name" class="us-display">{{ item.display_name }}</span>
+                <el-tag v-if="item.is_admin" size="small" type="warning" class="us-role">管理员</el-tag>
+              </div>
+            </template>
+          </el-autocomplete>
           <el-button type="primary" :loading="addingMember" @click="onAddMember">
             添加成员
           </el-button>
@@ -92,6 +111,7 @@ import {
   removeMember,
   type ProjectMember,
 } from '@/api/members'
+import { searchUsers, type UserBrief } from '@/api/auth'
 
 const route = useRoute()
 const projectId = computed(() => Number(route.params.id))
@@ -165,6 +185,30 @@ async function onAddMember() {
   }
 }
 
+/**
+ * el-autocomplete 的取数函数：cb 接受候选数组；
+ * 失败时回 []，让下拉里显示"暂无候选"而不是把页面带崩。
+ */
+async function queryUsers(
+  q: string,
+  cb: (items: UserBrief[]) => void,
+) {
+  try {
+    const res = await searchUsers(q || '', 10)
+    cb(res.data)
+  } catch {
+    cb([])
+  }
+}
+
+/**
+ * 选中候选时，输入框默认会被 value-key="username" 自动填上；
+ * 这里再显式把 model 同步成 username，避免使用 Object 模式时塞进整对象。
+ */
+function onSelectUser(item: UserBrief) {
+  newMemberUsername.value = item.username
+}
+
 async function onRemoveMember(row: ProjectMember) {
   try {
     await removeMember(projectId.value, row.id)
@@ -183,5 +227,24 @@ onMounted(async () => {
 <style scoped>
 .member-toolbar {
   margin-bottom: 16px;
+}
+
+/* 自动联想里的一行：用户名加粗，姓名灰色辅助，管理员 tag 在右侧 */
+.user-suggest {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.6;
+}
+.us-name {
+  font-weight: 500;
+  color: var(--mp-color-text-primary);
+}
+.us-display {
+  color: var(--mp-color-text-secondary);
+  font-size: 12.5px;
+}
+.us-role {
+  margin-left: auto;
 }
 </style>

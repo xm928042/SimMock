@@ -570,3 +570,64 @@ async def test_admin_update_user_not_found(session):
             json={"display_name": "x"},
         )
         assert r.status_code == 404
+
+
+# ----------------------------------------------------------------------
+# 普通用户都可用的 /users/search
+# ----------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_search_users_by_username_prefix(session):
+    session.add(User(username="alice", password_hash=hash_password("p")))
+    session.add(User(username="albert", display_name="阿尔伯特", password_hash=hash_password("p")))
+    session.add(User(username="bob", password_hash=hash_password("p")))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/v1/users/search?q=al", headers=_bearer("alice"))
+        assert r.status_code == 200
+        names = sorted(u["username"] for u in r.json())
+        assert names == ["albert", "alice"]
+
+
+@pytest.mark.asyncio
+async def test_search_users_by_display_name(session):
+    session.add(User(username="alice", password_hash=hash_password("p")))
+    session.add(User(username="u01", display_name="张三", password_hash=hash_password("p")))
+    session.add(User(username="u02", display_name="李四", password_hash=hash_password("p")))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/v1/users/search?q=张", headers=_bearer("alice"))
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body) == 1
+        assert body[0]["username"] == "u01"
+        assert body[0]["display_name"] == "张三"
+
+
+@pytest.mark.asyncio
+async def test_search_users_empty_q_returns_top_n(session):
+    # 关键词留空时，返回前 N 个，便于刚 focus 就有候选
+    for i in range(12):
+        session.add(User(username=f"user{i:02d}", password_hash=hash_password("p")))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get(
+            "/api/v1/users/search?limit=5",
+            headers=_bearer("user00"),
+        )
+        assert r.status_code == 200
+        assert len(r.json()) == 5
+
+
+@pytest.mark.asyncio
+async def test_search_users_requires_auth():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/v1/users/search?q=a")
+        assert r.status_code == 401
