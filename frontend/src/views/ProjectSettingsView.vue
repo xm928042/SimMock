@@ -73,7 +73,11 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="加入时间" prop="joined_at" width="220" />
+          <el-table-column label="加入时间" prop="joined_at" width="200">
+            <template #default="{ row }">
+              <span :title="row.joined_at">{{ formatTime(row.joined_at) }}</span>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="120">
             <template #default="{ row }">
               <el-popconfirm
@@ -112,6 +116,7 @@ import {
   type ProjectMember,
 } from '@/api/members'
 import { searchUsers, type UserBrief } from '@/api/auth'
+import { formatTime } from '@/utils/datetime'
 
 const route = useRoute()
 const projectId = computed(() => Number(route.params.id))

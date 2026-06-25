@@ -125,6 +125,7 @@ import {
   type LogFilter,
 } from '@/api/logs'
 import LogDetailDrawer from '@/components/workbench/LogDetailDrawer.vue'
+import { formatTime } from '@/utils/datetime'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 const RULES = ['exact', 'template', 'regex', 'not_matched', 'render_failed']
@@ -215,28 +216,6 @@ async function onClear() {
   await load()
 }
 
-/**
- * 时间格式化：后端 created_at 形如 `2026-06-24T08:31:57.250254`。
- * - 当天的日志只看时分秒（HH:mm:ss），减少视觉噪声
- * - 跨日 / 解析失败时回退成 MM-DD HH:mm:ss
- * 整列右侧 title 仍保留原始 ISO 字符串，方便复制
- */
-function pad(n: number) {
-  return n < 10 ? `0${n}` : String(n)
-}
-function formatTime(raw: string | null | undefined): string {
-  if (!raw) return ''
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return raw
-  const now = new Date()
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-  if (sameDay) return hms
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hms}`
-}
 </script>
 
 <style scoped>

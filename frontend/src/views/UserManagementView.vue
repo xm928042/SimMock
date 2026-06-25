@@ -209,6 +209,7 @@ import { Delete, Edit, Key, Plus, Refresh, Search } from '@element-plus/icons-vu
 import AppShell from '@/components/AppShell.vue'
 import PasswordStrength from '@/components/PasswordStrength.vue'
 import { validatePassword } from '@/utils/passwordRules'
+import { formatTime } from '@/utils/datetime'
 import {
   adminResetPassword,
   adminUpdateUser,
@@ -244,14 +245,7 @@ async function load() {
   }
 }
 
-/* ---------- 时间格式化 ---------- */
-function pad(n: number) { return n < 10 ? `0${n}` : String(n) }
-function formatTime(raw: string | null | undefined): string {
-  if (!raw) return ''
-  const d = new Date(raw)
-  if (Number.isNaN(d.getTime())) return raw
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
+/* 时间格式化复用全站工具，避免每个页面各写一份 */
 
 /* ---------- 新建 ---------- */
 const createVisible = ref(false)
