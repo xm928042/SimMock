@@ -109,7 +109,7 @@
           <div class="ee-card-title">
             路由匹配条件
             <span class="ee-card-hint">
-              请求需同时满足全部 header 和 query 才会路由到本 example；
+              请求需同时满足全部条件才会路由到本 example；
               留空则只有作为 default 时才会兜底命中。
             </span>
             <el-tooltip
@@ -127,16 +127,56 @@
               </el-button>
             </el-tooltip>
           </div>
-          <kv-editor
-            label="match_headers"
-            :model-value="(form.match_headers as any) || {}"
-            @update:model-value="form.match_headers = $event"
-          />
-          <kv-editor
-            label="match_query"
-            :model-value="(form.match_query as any) || {}"
-            @update:model-value="form.match_query = $event"
-          />
+
+          <!-- Header 匹配条件 -->
+          <div class="ee-match-group">
+            <div class="ee-match-group-title">Header 条件</div>
+            <div class="ee-match-items">
+              <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
+                <el-input v-model="item.key" placeholder="Header 名" size="small" style="width:140px" />
+                <el-select v-model="item.operator" size="small" style="width:130px">
+                  <el-option label="等于" value="equalTo" />
+                  <el-option label="包含" value="contains" />
+                  <el-option label="正则匹配" value="matches" />
+                  <el-option label="不存在" value="absent" />
+                  <el-option label="不等于" value="notEqual" />
+                  <el-option label="不包含" value="doesNotContain" />
+                </el-select>
+                <el-input v-if="item.operator !== 'absent'" v-model="item.value" placeholder="值" size="small" style="width:200px" />
+                <el-checkbox v-if="item.operator === 'equalTo'" v-model="item.caseInsensitive" size="small" label="忽略大小写" />
+                <el-button size="small" link type="danger" @click="removeMatchCondition('headers', idx)">
+                  <el-icon><delete /></el-icon>
+                </el-button>
+              </div>
+            </div>
+            <el-button size="small" class="ee-match-add" @click="addMatchCondition('headers')">
+              <el-icon><plus /></el-icon>添加 Header 条件
+            </el-button>
+          </div>
+
+          <!-- Query 匹配条件 -->
+          <div class="ee-match-group">
+            <div class="ee-match-group-title">Query 条件</div>
+            <div class="ee-match-items">
+              <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
+                <el-input v-model="item.key" placeholder="Query 参数名" size="small" style="width:140px" />
+                <el-select v-model="item.operator" size="small" style="width:130px">
+                  <el-option label="等于" value="equalTo" />
+                  <el-option label="包含" value="contains" />
+                  <el-option label="正则匹配" value="matches" />
+                  <el-option label="不存在" value="absent" />
+                </el-select>
+                <el-input v-if="item.operator !== 'absent'" v-model="item.value" placeholder="值" size="small" style="width:200px" />
+                <el-button size="small" link type="danger" @click="removeMatchCondition('query', idx)">
+                  <el-icon><delete /></el-icon>
+                </el-button>
+              </div>
+            </div>
+            <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')">
+              <el-icon><plus /></el-icon>添加 Query 条件
+            </el-button>
+          </div>
+
           <el-alert
             v-if="matchResult"
             :type="matchResult.would_be_selected ? 'success' : 'warning'"
@@ -260,6 +300,76 @@ const tryVisible = ref(false)
 const matchTesting = ref(false)
 const matchResult = ref<MatchTestResult | null>(null)
 const exampleId = computed(() => form.id)
+
+// ===== 路由匹配条件（参考 wiremock-ui predicate 设计） =====
+interface MatchCondition {
+  _key: string
+  key: string
+  operator: string
+  value: string
+  caseInsensitive?: boolean
+}
+
+function createMatchCondition(): MatchCondition {
+  return {
+    _key: Math.random().toString(36).slice(2, 9),
+    key: '',
+    operator: 'equalTo',
+    value: '',
+    caseInsensitive: false,
+  }
+}
+
+function initMatchConditions() {
+  const hdrs = (form.match_headers as any) || {}
+  const qrys = (form.match_query as any) || {}
+  matchConditions.value = {
+    headers: Object.entries(hdrs).map(([k, v]) => ({
+      _key: Math.random().toString(36).slice(2, 9),
+      key: k,
+      operator: 'equalTo',
+      value: typeof v === 'string' ? v : JSON.stringify(v),
+      caseInsensitive: false,
+    })),
+    query: Object.entries(qrys).map(([k, v]) => ({
+      _key: Math.random().toString(36).slice(2, 9),
+      key: k,
+      operator: 'equalTo',
+      value: typeof v === 'string' ? v : JSON.stringify(v),
+      caseInsensitive: false,
+    })),
+  }
+}
+
+const matchConditions = ref<{ headers: MatchCondition[]; query: MatchCondition[] }>({
+  headers: [],
+  query: [],
+})
+
+initMatchConditions()
+
+function syncMatchConditionsToForm() {
+  const hdrs: Record<string, string> = {}
+  const qrys: Record<string, string> = {}
+  for (const c of matchConditions.value.headers) {
+    if (c.key) hdrs[c.key] = c.value || ''
+  }
+  for (const c of matchConditions.value.query) {
+    if (c.key) qrys[c.key] = c.value || ''
+  }
+  form.match_headers = hdrs as any
+  form.match_query = qrys as any
+}
+
+function addMatchCondition(type: 'headers' | 'query') {
+  matchConditions.value[type].push(createMatchCondition())
+  syncMatchConditionsToForm()
+}
+
+function removeMatchCondition(type: 'headers' | 'query', idx: number) {
+  matchConditions.value[type].splice(idx, 1)
+  syncMatchConditionsToForm()
+}
 
 // 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)
 const editorRef = ref<{
@@ -537,6 +647,8 @@ watch(
     preview.value = null
     issues.value = []
     schedulePreview()
+    // modelValue 变化时同步路由匹配条件
+    initMatchConditions()
     console.log('[ExampleEditor] modelValue updated, isDirty=', isDirty.value)
   },
 )
@@ -720,4 +832,31 @@ defineExpose({ isDirty })
 }
 .ee-issues li.error { color: #f56c6c; }
 .ee-issues li.warning { color: #e6a23c; }
+
+/* ===== 路由匹配条件（predicate 模式） ===== */
+.ee-match-group {
+  margin-top: 12px;
+  padding: 8px;
+  background: #fafafa;
+  border-radius: 6px;
+}
+.ee-match-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #606266;
+  margin-bottom: 6px;
+}
+.ee-match-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.ee-match-add {
+  margin-top: 4px;
+}
+.ee-match-result {
+  margin-top: 12px;
+}
+
 </style>
