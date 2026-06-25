@@ -115,3 +115,133 @@ async def test_create_user_requires_auth():
             json={"username": "x", "password": "y"},
         )
         assert r.status_code == 401
+
+
+# ----------------------------------------------------------------------
+# 用户列表 / 管理员重置密码 / 删除用户
+# ----------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_list_users_returns_all(session):
+    session.add(User(username="admin", password_hash=hash_password("p")))
+    session.add(User(username="bob", password_hash=hash_password("p")))
+    session.add(User(username="carol", password_hash=hash_password("p")))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/v1/users", headers=_bearer("admin"))
+        assert r.status_code == 200
+        body = r.json()
+        # 列表返回的是数组（不分页，V1 用户量不大）
+        assert isinstance(body, list)
+        usernames = sorted(u["username"] for u in body)
+        assert usernames == ["admin", "bob", "carol"]
+        # 不能漏 password_hash
+        for u in body:
+            assert "password_hash" not in u
+
+
+@pytest.mark.asyncio
+async def test_list_users_requires_auth():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/v1/users")
+        assert r.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_admin_reset_password_success(session):
+    session.add(User(username="admin", password_hash=hash_password("p")))
+    session.add(User(username="bob", password_hash=hash_password("oldpwd")))
+    await session.commit()
+    bob_id = (await session.execute(select(User).where(User.username == "bob"))).scalar_one().id
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.put(
+            f"/api/v1/users/{bob_id}/password",
+            headers=_bearer("admin"),
+            json={"new_password": "freshone"},
+        )
+        assert r.status_code == 204
+
+    found = (await session.execute(select(User).where(User.username == "bob"))).scalar_one()
+    assert verify_password("freshone", found.password_hash)
+    assert not verify_password("oldpwd", found.password_hash)
+
+
+@pytest.mark.asyncio
+async def test_admin_reset_password_user_not_found(session):
+    session.add(User(username="admin", password_hash=hash_password("p")))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.put(
+            "/api/v1/users/9999/password",
+            headers=_bearer("admin"),
+            json={"new_password": "freshone"},
+        )
+        assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_admin_reset_password_requires_auth():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.put(
+            "/api/v1/users/1/password",
+            json={"new_password": "freshone"},
+        )
+        assert r.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_delete_user_success(session):
+    session.add(User(username="admin", password_hash=hash_password("p")))
+    session.add(User(username="bob", password_hash=hash_password("x")))
+    await session.commit()
+    bob_id = (await session.execute(select(User).where(User.username == "bob"))).scalar_one().id
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(f"/api/v1/users/{bob_id}", headers=_bearer("admin"))
+        assert r.status_code == 204
+
+    gone = (await session.execute(select(User).where(User.username == "bob"))).scalar_one_or_none()
+    assert gone is None
+
+
+@pytest.mark.asyncio
+async def test_delete_user_cannot_delete_self(session):
+    session.add(User(username="admin", password_hash=hash_password("p")))
+    await session.commit()
+    admin_id = (await session.execute(select(User).where(User.username == "admin"))).scalar_one().id
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(f"/api/v1/users/{admin_id}", headers=_bearer("admin"))
+        assert r.status_code == 400
+
+    still = (await session.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
+    assert still is not None
+
+
+@pytest.mark.asyncio
+async def test_delete_user_not_found(session):
+    session.add(User(username="admin", password_hash=hash_password("p")))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete("/api/v1/users/9999", headers=_bearer("admin"))
+        assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_user_requires_auth():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete("/api/v1/users/1")
+        assert r.status_code == 401

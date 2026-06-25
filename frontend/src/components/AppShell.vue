@@ -21,6 +21,9 @@
           <router-link to="/projects" class="nav-tab" :class="{ active: activeMenu.startsWith('/projects') }">
             项目
           </router-link>
+          <router-link to="/users" class="nav-tab" :class="{ active: activeMenu.startsWith('/users') }">
+            用户
+          </router-link>
         </nav>
 
         <div class="header-right">
@@ -33,6 +36,7 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="password">修改密码</el-dropdown-item>
+                <el-dropdown-item command="users">用户管理</el-dropdown-item>
                 <el-dropdown-item command="add-user">新建用户</el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
@@ -107,13 +111,14 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changePassword, createUser } from '@/api/auth'
 
 const route = useRoute()
+const router = useRouter()
 const authStore = useAuthStore()
 
 // 高亮当前菜单
@@ -138,6 +143,7 @@ function handleMenuCmd(cmd: string) {
   if (cmd === 'logout') authStore.logout()
   else if (cmd === 'password') openPwdDialog()
   else if (cmd === 'add-user') openUserDialog()
+  else if (cmd === 'users') router.push('/users')
 }
 
 /* ---------- 修改密码 dialog ---------- */

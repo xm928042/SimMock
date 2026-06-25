@@ -29,6 +29,14 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      // 用户管理：全局视图，与项目并列；目前 V1 任何登录用户都能访问，
+      // 后续引入 admin 角色再加路由守卫即可。
+      path: '/users',
+      name: 'users',
+      component: () => import('@/views/UserManagementView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/projects/:id',
       name: 'project-settings',
       component: () => import('@/views/ProjectSettingsView.vue'),

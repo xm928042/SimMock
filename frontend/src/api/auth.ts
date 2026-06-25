@@ -40,3 +40,27 @@ export function changePassword(old_password: string, new_password: string) {
 export function createUser(username: string, password: string) {
   return api.post('/api/v1/users', { username, password })
 }
+
+/* ---------- 用户管理（admin 视图用） ---------- */
+
+/** 用户基础信息 */
+export interface UserBrief {
+  id: number
+  username: string
+  created_at: string
+}
+
+/** 列出全部用户 */
+export function listUsers() {
+  return api.get<UserBrief[]>('/api/v1/users')
+}
+
+/** 管理员重置任意用户密码（不需要旧密码） */
+export function adminResetPassword(userId: number, new_password: string) {
+  return api.put(`/api/v1/users/${userId}/password`, { new_password })
+}
+
+/** 删除用户 */
+export function deleteUser(userId: number) {
+  return api.delete(`/api/v1/users/${userId}`)
+}

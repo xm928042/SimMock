@@ -27,3 +27,12 @@ class PasswordChange(BaseModel):
 
     old_password: str = Field(..., min_length=1)
     new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class PasswordReset(BaseModel):
+    """PUT /api/v1/users/{id}/password 的请求体 - 管理员重置任意用户密码。
+
+    与 PasswordChange 的差异：不需要旧密码（管理员动作，跳过验证）。
+    """
+
+    new_password: str = Field(..., min_length=6, max_length=128)
