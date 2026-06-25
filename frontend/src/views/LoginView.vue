@@ -27,8 +27,6 @@
           <span class="lc-logo" aria-hidden="true"></span>
           <span class="lc-name">MockPlant</span>
         </div>
-        <h1 class="lc-title">登录到 MockPlant</h1>
-        <p class="lc-subtitle">为测试工程师打造的 Mock 平台</p>
       </header>
 
       <el-form
@@ -210,16 +208,16 @@ async function onSubmit() {
     inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-.lc-head { margin-bottom: 22px; }
+.lc-head { margin-bottom: 18px; }
 .lc-brand {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 18px;
+  margin-bottom: 0;
 }
 .lc-logo {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
   background: linear-gradient(135deg, #60a5fa 0%, #6366f1 50%, #a78bfa 100%);
   box-shadow:
@@ -227,22 +225,10 @@ async function onSubmit() {
     0 6px 14px rgba(99, 102, 241, 0.35);
 }
 .lc-name {
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 700;
   letter-spacing: 0.2px;
   color: var(--mp-color-text-primary);
-}
-.lc-title {
-  margin: 0 0 6px;
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--mp-color-text-primary);
-  line-height: 1.25;
-}
-.lc-subtitle {
-  margin: 0;
-  font-size: 13px;
-  color: var(--mp-color-text-secondary);
 }
 
 .lc-form { margin-top: 4px; }
@@ -294,7 +280,6 @@ async function onSubmit() {
 @media (max-width: 480px) {
   .login-page { padding: 16px; }
   .login-card { padding: 26px 22px 22px; border-radius: 14px; }
-  .lc-title { font-size: 20px; }
   .lc-foot { justify-content: center; text-align: center; }
 }
 </style>
