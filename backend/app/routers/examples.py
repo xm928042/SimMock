@@ -26,6 +26,7 @@ from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.example import ExampleCreate, ExampleRead, ExampleUpdate
+from app.services.audit_writer import write_audit
 from app.services.mock_router import _example_matches, select_example
 from pydantic import BaseModel, Field
 
@@ -128,6 +129,18 @@ async def create_example(
     await session.flush()
     if body.is_default:
         await _clear_other_defaults(session, api.id, keep_id=example.id)
+    snapshot = ExampleRead.model_validate(example).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="create",
+        resource_type="example",
+        resource_id=example.id,
+        resource_name=example.name,
+        snapshot_before=None,
+        snapshot_after=snapshot,
+    )
     await session.commit()
     await session.refresh(example)
     return example
@@ -146,12 +159,27 @@ async def update_example(
     await assert_member(session, project, current_user)
 
     # 写回字段（仅传入字段才覆盖）
+    snapshot_before = ExampleRead.model_validate(example).model_dump(mode="json")
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(example, field, value)
 
     if body.is_default is True:
         await _clear_other_defaults(session, api.id, keep_id=example.id)
 
+    await session.flush()
+    await session.refresh(example)
+    snapshot_after = ExampleRead.model_validate(example).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="update",
+        resource_type="example",
+        resource_id=example.id,
+        resource_name=example.name,
+        snapshot_before=snapshot_before,
+        snapshot_after=snapshot_after,
+    )
     await session.commit()
     await session.refresh(example)
     return example
@@ -168,6 +196,18 @@ async def delete_example(
     project = await load_project_or_404(session, api.project_id)
     await assert_member(session, project, current_user)
 
+    snapshot_before = ExampleRead.model_validate(example).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="delete",
+        resource_type="example",
+        resource_id=None,
+        resource_name=example.name,
+        snapshot_before=snapshot_before,
+        snapshot_after=None,
+    )
     await session.execute(delete(ApiExample).where(ApiExample.id == example.id))
     await session.commit()
 
@@ -229,6 +269,19 @@ async def clone_example(
         is_default=False,
     )
     session.add(cloned)
+    await session.flush()
+    snapshot = ExampleRead.model_validate(cloned).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="create",
+        resource_type="example",
+        resource_id=cloned.id,
+        resource_name=cloned.name,
+        snapshot_before=None,
+        snapshot_after=snapshot,
+    )
     await session.commit()
     await session.refresh(cloned)
     return cloned
