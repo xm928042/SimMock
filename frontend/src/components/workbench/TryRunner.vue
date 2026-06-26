@@ -81,6 +81,9 @@ const props = defineProps<{
   visible: boolean
   requestCtx?: RequestCtx
   mockBaseUrl?: string
+  /** 当前 API 的 path（如 /test），打开试一试时填进模拟请求的 path 默认值 */
+  /** 当前 API 的 path（如 /test），打开试一试时填进模拟请求的 path 默认值 */
+  apiPath?: string
 }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
@@ -112,14 +115,17 @@ watch(
 
 function cloneCtx(src: RequestCtx | undefined): RequestCtx {
   if (!src) {
+    const defPath = props.apiPath && props.apiPath !== '/' ? props.apiPath : '/'
     return {
-      method: 'GET', path: '/', headers: {}, query: {},
+      method: 'GET', path: defPath, headers: {}, query: {},
       path_params: {}, body: '', client_ip: '',
     }
   }
+  const path = (src.path === '/' || !src.path) && props.apiPath && props.apiPath !== '/'
+    ? props.apiPath : src.path
   return {
     method: src.method ?? 'GET',
-    path: src.path ?? '/',
+    path: path || '/',
     headers: { ...(src.headers || {}) },
     query: { ...(src.query || {}) },
     path_params: { ...(src.path_params || {}) },

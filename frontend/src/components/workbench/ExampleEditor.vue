@@ -270,6 +270,7 @@
       v-model:visible="tryVisible"
       v-model:request-ctx="requestCtx"
       :mock-base-url="props.mockBaseUrl || ''"
+      :api-path="props.apiPath || '/'"
       @update:request-ctx="schedulePreview"
     />
   </div>
@@ -311,6 +312,8 @@ const props = defineProps<{
   /** Mock 端点的基础 URL（origin + project.base_path），用于试一试抽屉
    *  里"测试发送"按钮拼出完整 URL；试一试里的模拟 path 拼在它后面。 */
   mockBaseUrl?: string
+  /** 当前 API 的 path（如 /test），试一试打开时填进模拟上下文的 path 默认值 */
+  apiPath?: string
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void

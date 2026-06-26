@@ -153,6 +153,7 @@
           ref="editorRef"
           :model-value="currentExample"
           :mock-base-url="mockBaseUrl"
+          :api-path="form.path || '/'"
           @saved="onExampleSaved"
           @deleted="onExampleDeleted"
         />
