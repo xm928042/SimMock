@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.errors import register_handlers
 from app.routers import (
     apis,
+    audit,
     auth,
     directories,
     examples,
@@ -65,6 +66,7 @@ def create_app() -> FastAPI:
     app.include_router(template_tools.router, prefix="/api/v1")
     # 导入导出：独立路由文件，便于后续追加 OpenAPI / Postman 适配
     app.include_router(port.router, prefix="/api/v1")
+    app.include_router(audit.router, prefix="/api/v1")
 
     # Mock 引擎放最后注册：FastAPI 按注册顺序匹配，确保 /api/v1 优先
     app.include_router(mock.router)
