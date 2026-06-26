@@ -82,7 +82,7 @@
           </el-tooltip>
           <span class="ad-prio-label">优先级</span>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" />
-          <el-button type="primary" size="small" :loading="saving" @click="onSaveBasic">保存</el-button>
+          <el-button type="primary" size="small" :disabled="!basicDirty || saving" :loading="saving" @click="onSaveBasic">保存</el-button>
         </div>
       </div>
     </header>
@@ -236,6 +236,10 @@ const form = reactive<Partial<ApiItem>>({
   priority: 0,
   name: '',
 })
+
+// 记录上一次保存的 API 基本信息快照，判断顶部表单是否有未保存修改
+let savedBasicSnapshot = JSON.stringify(form)
+const basicDirty = computed(() => JSON.stringify(form) !== savedBasicSnapshot)
 
 const examples = ref<ApiExample[]>([])
 const currentExampleId = ref<number | null>(null)
@@ -409,6 +413,9 @@ async function onSaveBasic() {
   try {
     await updateApi(apiId.value, form)
     ElMessage.success('已保存')
+    savedBasicSnapshot = JSON.stringify(form)
+  } catch (e: any) {
+    // updateApi 失败时 axios 拦截器已弹错误 toast，这里静默
   } finally {
     saving.value = false
   }
