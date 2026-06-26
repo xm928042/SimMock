@@ -214,6 +214,53 @@ def test_select_example_no_default_no_match():
     e.created_at = datetime.now(timezone.utc)
     assert select_example([e], {}, {"flag": "0"}) is None
 
+
+def test_select_example_unconditional_clone_does_not_shadow_default():
+    """回归测试：非 default 且匹配条件全空的 example（典型例：克隆出的副本
+    没改任何条件就保存）不能贪心命中、把 default 顶掉。
+
+    复现场景：
+      - default 设置 response_format='text'
+      - 克隆得到 example2，is_default=False，match_* 都是 None
+      - 用户发请求时本应命中 default 拿 text/plain；
+        但旧逻辑下 _example_matches 对空条件返回 True，example2 抢先命中
+        → 返回 default 副本的 json 内容
+    """
+    now = datetime.now(timezone.utc)
+    default = ApiExample(
+        api_id=1, name="default", is_default=True, response_format="text"
+    )
+    default.created_at = now
+    # 副本：非 default，且 match_headers / match_query 都没设置
+    clone = ApiExample(api_id=1, name="default-clone", is_default=False)
+    clone.match_headers = None
+    clone.match_query = None
+    # 副本 created_at 比 default 晚，旧逻辑按 created_at 升序也会先扫到 default
+    # 但 default 在循环里被 `continue` 跳过，因此真正胜出的还是 clone——
+    # 关键不在顺序，而在"无条件副本"被错误地视为合法命中。
+    clone.created_at = now + timedelta(seconds=1)
+
+    chosen = select_example([default, clone], {}, {})
+    assert chosen is default, (
+        f"无条件副本不应顶掉 default；实际命中 {chosen.name!r}"
+    )
+
+
+def test_select_example_empty_dict_conditions_treated_as_no_conditions():
+    """边界：match_headers={} 和 None 语义应等价——都视为"没声明条件"。
+
+    {} 在 _example_matches 里同样会因为空循环返回 True，必须挡掉。
+    """
+    now = datetime.now(timezone.utc)
+    default = ApiExample(api_id=1, name="default", is_default=True)
+    default.created_at = now
+    empty_cond = ApiExample(api_id=1, name="empty", is_default=False)
+    empty_cond.match_headers = {}
+    empty_cond.match_query = {}
+    empty_cond.created_at = now + timedelta(seconds=1)
+
+    assert select_example([default, empty_cond], {}, {}) is default
+
 @pytest.mark.asyncio
 async def test_match_contains_hits_substring(session):
     """contains：api.path 出现在请求 path 中即命中，不抽参数。"""

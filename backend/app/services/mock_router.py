@@ -212,6 +212,15 @@ def select_example(
     for ex in ordered:
         if ex.is_default:
             continue
+        # ---- 关键修复 ----
+        # 非 default 候选必须显式声明至少一个匹配条件（headers 或 query）才有
+        # 资格参与选举；否则它会因为 _example_matches 对空条件返回 True 而"贪心
+        # 命中"，把真正的 default 顶掉。
+        # 用户场景：克隆出来的副本默认 is_default=False 且条件全空，老逻辑下
+        # 会盖过 default 直接命中，导致前端切了响应格式后 curl 仍拿到 default
+        # 副本的 json。
+        if not ex.match_headers and not ex.match_query:
+            continue
         if _example_matches(ex, headers, query):
             return ex
     # 回退到 default
