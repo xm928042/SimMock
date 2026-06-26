@@ -11,7 +11,7 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="(row, idx) in rows" :key="idx">
+        <tr v-for="(row, idx) in rows" :key="row._id">
           <td>
             <el-autocomplete
               v-model="row.k"
@@ -47,32 +47,72 @@ const emit = defineEmits<{
   (e: 'update:modelValue', v: Record<string, string>): void
 }>()
 
-function entriesFromModel(v: Record<string, string>): { k: string; v: string }[] {
-  const entries = Object.entries(v || {}).map(([k, v]) => ({
+interface Row {
+  /** 仅前端用的稳定 key，让 v-for 不依赖 index/k；
+   * 解决"输入时父组件触发 watch 全量替换 rows，导致输入框跳行/丢字符"问题 */
+  _id: string
+  k: string
+  v: string
+}
+
+function newId() { return Math.random().toString(36).slice(2, 9) }
+
+function entriesFromModel(v: Record<string, string>): Row[] {
+  const entries: Row[] = Object.entries(v || {}).map(([k, v]) => ({
+    _id: newId(),
     k,
     v: String(v ?? ''),
   }))
   // 初始至少有一行空行，方便用户直接输入
-  if (entries.length === 0) entries.push({ k: '', v: '' })
+  if (entries.length === 0) entries.push({ _id: newId(), k: '', v: '' })
   return entries
 }
 
-const rows = ref<{ k: string; v: string }[]>(entriesFromModel(props.modelValue))
+/**
+ * 把当前 rows 折叠成 dict（与 emitUp 内部逻辑保持一致）。
+ * 用来在 watch 父值变化时判断"父值是不是我自己刚 emit 上去的回声"。
+ */
+function rowsToDict(rs: Row[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const r of rs) {
+    if (r.k.trim()) out[r.k.trim()] = r.v
+  }
+  return out
+}
+
+function dictEquals(a: Record<string, string>, b: Record<string, string>): boolean {
+  const ak = Object.keys(a)
+  const bk = Object.keys(b)
+  if (ak.length !== bk.length) return false
+  for (const k of ak) {
+    if (a[k] !== b[k]) return false
+  }
+  return true
+}
+
+const rows = ref<Row[]>(entriesFromModel(props.modelValue))
 
 watch(
   () => props.modelValue,
   (next) => {
-    rows.value = entriesFromModel(next)
+    // 关键修复：如果父值与"当前 rows 折叠出来的 dict"已等价，说明这次
+    // 父值变化是本组件自己 emitUp 引发的回声，直接跳过，否则会把用户
+    // 当前正在输入的那一行整体重建，造成"输入跳行 / 焦点丢失 / 新增的
+    // 空行突然被吞掉或跳位置"等怪象。
+    const current = rowsToDict(rows.value)
+    const incoming = next || {}
+    if (dictEquals(current, incoming)) return
+    rows.value = entriesFromModel(incoming)
   },
 )
 
 function addRow() {
-  rows.value.push({ k: '', v: '' })
+  rows.value.push({ _id: newId(), k: '', v: '' })
 }
 function removeRow(idx: number) {
   rows.value.splice(idx, 1)
   // 不要变成空行列表，留一行空行方便继续输入
-  if (rows.value.length === 0) rows.value.push({ k: '', v: '' })
+  if (rows.value.length === 0) rows.value.push({ _id: newId(), k: '', v: '' })
   emitUp()
 }
 const RESPONSE_HEADER_SUGGESTIONS = [

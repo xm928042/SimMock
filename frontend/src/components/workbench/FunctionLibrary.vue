@@ -1,5 +1,10 @@
 <!--
-  函数库抽屉：分类 tab + 函数卡片，点击"插入"把示例片段抛回编辑器。
+  函数库抽屉：分类 tab + 函数卡片，点击「插入」把示例片段抛回编辑器。
+
+  2026-06 调整：原先「运行表达式」放在 TryRunner（试一试抽屉）里，与
+  「测试请求」按钮挤一起；语义割裂，用户分不清哪个按钮做什么。
+  现在把「运行表达式」搬到本抽屉底部 —— 上面是函数列表，下面就近试运行，
+  形成「查函数 → 复制示例 → 当场试一下」的闭环。
 -->
 <template>
   <el-drawer
@@ -23,9 +28,10 @@
           >
             <div class="fn-head">
               <span class="fn-name">{{ fn.name }}</span>
-              <el-button size="small" type="primary" plain @click="onInsert(fn.example)">
-                插入
-              </el-button>
+              <div class="fn-head-actions">
+                <el-button size="small" plain @click="onTry(fn.example)">试运行</el-button>
+                <el-button size="small" type="primary" plain @click="onInsert(fn.example)">插入</el-button>
+              </div>
             </div>
             <div class="fn-sig">{{ fn.signature }}</div>
             <div class="fn-desc">{{ fn.description }}</div>
@@ -34,6 +40,34 @@
         </div>
       </el-tab-pane>
     </el-tabs>
+
+    <!-- 表达式即试：抽屉底部固定区域 -->
+    <section class="expr-runner">
+      <div class="expr-title">运行表达式</div>
+      <div class="expr-hint">
+        会用左侧「实时预览」共享的请求上下文渲染；可直接引用
+        <code>${request.query.x}</code> / <code>random_int(1,100)</code> 等。
+      </div>
+      <el-input
+        v-model="expr"
+        type="textarea"
+        :rows="2"
+        placeholder="例如 random_int(1, 100) 或 request.query.x"
+      />
+      <div class="expr-actions">
+        <el-button type="primary" plain :loading="running" @click="onRun">运行</el-button>
+      </div>
+      <template v-if="result">
+        <el-divider class="expr-divider" />
+        <div v-if="result.ok" class="expr-ok">
+          <span class="expr-type">类型：<el-tag size="small">{{ result.type }}</el-tag></span>
+          <pre class="expr-out">{{ formatResult(result.value) }}</pre>
+        </div>
+        <el-alert v-else type="error" show-icon :closable="false">
+          <template #title>{{ result.error?.code }}：{{ result.error?.message }}</template>
+        </el-alert>
+      </template>
+    </section>
   </el-drawer>
 </template>
 
@@ -42,10 +76,17 @@ import { computed, onMounted, ref } from 'vue'
 
 import {
   listFunctions,
+  tryExpression,
   type FunctionMeta,
+  type RequestCtx,
+  type TryResult,
 } from '@/api/template'
 
-const props = defineProps<{ visible: boolean }>()
+const props = defineProps<{
+  visible: boolean
+  /** 父组件 ExampleEditor 的模拟请求上下文：用作表达式里 ${request.*} 的取值来源 */
+  requestCtx?: RequestCtx
+}>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'insert', snippet: string): void
@@ -79,6 +120,44 @@ function functionsOf(cat: string) {
 function onInsert(snippet: string) {
   emit('insert', snippet)
 }
+
+// 表达式调试：抽屉底部独立区域 ---------------------------
+const expr = ref('random_int(1, 100)')
+const running = ref(false)
+const result = ref<TryResult | null>(null)
+
+// 点击某个函数卡的「试运行」：把示例写到表达式框并立刻执行一次，
+// 避免用户复制粘贴这一步
+async function onTry(snippet: string) {
+  expr.value = snippet
+  await onRun()
+}
+
+async function onRun() {
+  running.value = true
+  try {
+    const ctx: RequestCtx = props.requestCtx || {
+      method: 'GET', path: '/', headers: {}, query: {},
+      path_params: {}, body: '', client_ip: '',
+    }
+    const { data } = await tryExpression({
+      expression: expr.value,
+      request: ctx,
+    })
+    result.value = data
+  } finally {
+    running.value = false
+  }
+}
+
+function formatResult(v: unknown): string {
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v, null, 2)
+  } catch {
+    return String(v)
+  }
+}
 </script>
 
 <style scoped>
@@ -92,7 +171,9 @@ function onInsert(snippet: string) {
 .fn-head {
   display: flex; justify-content: space-between; align-items: center;
   margin-bottom: 4px;
+  gap: 8px;
 }
+.fn-head-actions { display: flex; gap: 6px; }
 .fn-name { font-weight: 600; color: #303133; }
 .fn-sig {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -105,5 +186,51 @@ function onInsert(snippet: string) {
   padding: 4px 6px;
   border-radius: 3px;
   font-size: 12px;
+}
+
+/* 抽屉底部表达式区：和上面列表留出明显间隔，视觉上独立成块 */
+.expr-runner {
+  margin-top: 18px;
+  padding: 12px;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  background: #fafbfc;
+}
+.expr-title {
+  font-weight: 600;
+  color: #303133;
+  margin-bottom: 4px;
+}
+.expr-hint {
+  font-size: 12px;
+  color: #909399;
+  margin-bottom: 6px;
+  line-height: 1.5;
+}
+.expr-hint code {
+  background: #ecf5ff;
+  color: #409eff;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 11.5px;
+}
+.expr-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+}
+.expr-divider { margin: 12px 0 10px; }
+.expr-ok { display: flex; flex-direction: column; gap: 6px; }
+.expr-type { font-size: 12.5px; color: #606266; }
+.expr-out {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  padding: 8px 10px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
 }
 </style>

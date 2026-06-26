@@ -260,6 +260,7 @@
 
     <function-library
       v-model:visible="functionVisible"
+      :request-ctx="requestCtx"
       @insert="onInsertSnippet"
     />
     <try-runner
@@ -1172,6 +1173,10 @@ defineExpose({ isDirty })
   align-items: center;
   gap: 6px;
   margin-bottom: 6px;
+  /* 路由匹配卡在中等宽度（800~900px）下经常容不下 key + 操作符 + value
+     + tooltip + 删除 一整行；允许 flex-wrap 让多余控件换到下一行，
+     而不是把删除按钮和 tooltip 挤出可视区。 */
+  flex-wrap: wrap;
 }
 .ee-match-add {
   margin-top: 4px;
