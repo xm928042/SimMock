@@ -9,6 +9,7 @@ from app.models.directory import Directory
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.request_log import RequestLog
+from app.models.audit_log import AuditLog
 
 __all__ = [
     "User",
@@ -18,4 +19,5 @@ __all__ = [
     "Api",
     "ApiExample",
     "RequestLog",
+    "AuditLog",
 ]
