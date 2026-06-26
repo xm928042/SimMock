@@ -14,7 +14,7 @@ class AuditLogRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    project_id: int
+    project_id: int | None
     user_id: int | None
     username: str
     action: str

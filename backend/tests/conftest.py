@@ -18,6 +18,7 @@ import pytest_asyncio  # noqa: E402
 # 触发 ORM 模型注册到 Base.metadata
 from app.db import Base, engine, SessionLocal  # noqa: E402
 import app.models  # noqa: F401, E402
+from sqlalchemy import text  # noqa: E402
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -27,6 +28,8 @@ async def _init_db():
     autouse=True 表示自动应用到每个测试函数，无需显式声明依赖。
     """
     async with engine.begin() as conn:
+        # SQLite 默认不启用外键约束，需要手动打开，否则 ON DELETE SET NULL 等不生效
+        await conn.execute(text("PRAGMA foreign_keys = ON"))
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     yield

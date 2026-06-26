@@ -1,0 +1,336 @@
+"""审计日志模块测试。
+
+覆盖：
+- 各资源类型 create/update/delete 时写入审计日志
+- 快照内容正确性
+- 查询分页和筛选
+- 权限校验（非成员 403）
+- 用户删除后审计记录保留
+"""
+
+from __future__ import annotations
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.main import app
+from app.models.audit_log import AuditLog
+from app.models.project import Project, ProjectMember
+from app.models.user import User
+from app.security import create_access_token, hash_password
+
+
+def _bearer(username: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+async def _seed_user(session, username: str = "alice", is_admin: bool = False):
+    u = User(
+        username=username,
+        password_hash=hash_password("p"),
+        is_admin=is_admin,
+    )
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    return u
+
+
+async def _seed_project(session, owner: User, code: str = "demo"):
+    p = Project(code=code, name=code, owner_id=owner.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return p
+
+
+@pytest.mark.asyncio
+async def test_project_create_writes_audit(session):
+    """创建项目应写入一条 action=create 的审计日志。"""
+    u = await _seed_user(session)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "demo", "name": "Demo"},
+        )
+    assert r.status_code == 201
+
+    # 验证审计日志已写入
+    logs = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(logs) == 1
+    log = logs[0]
+    assert log.action == "create"
+    assert log.resource_type == "project"
+    assert log.username == "alice"
+    assert log.snapshot_before is None
+    assert log.snapshot_after is not None
+    assert log.snapshot_after["code"] == "demo"
+    assert log.snapshot_after["name"] == "Demo"
+
+
+@pytest.mark.asyncio
+async def test_project_update_writes_audit_with_snapshots(session):
+    """修改项目应写入 before/after 快照。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.put(
+            f"/api/v1/projects/{p.id}",
+            headers=_bearer("alice"),
+            json={"name": "Demo Renamed"},
+        )
+    assert r.status_code == 200
+
+    logs = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(logs) == 1
+    log = logs[0]
+    assert log.action == "update"
+    assert log.snapshot_before["name"] == "demo"
+    assert log.snapshot_after["name"] == "Demo Renamed"
+
+
+@pytest.mark.asyncio
+async def test_project_delete_writes_audit(session):
+    """删除项目应写入 before 快照，after 为 None。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(
+            f"/api/v1/projects/{p.id}",
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 204
+
+    # 项目被删后 audit_logs 仍保留（user_id SET NULL 未触发，因为用户还在）
+    logs = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(logs) == 1
+    log = logs[0]
+    assert log.action == "delete"
+    assert log.snapshot_before is not None
+    assert log.snapshot_after is None
+
+
+@pytest.mark.asyncio
+async def test_api_create_writes_audit(session):
+    """创建 API 应写入审计日志。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/apis",
+            headers=_bearer("alice"),
+            json={"method": "GET", "path": "/orders"},
+        )
+    assert r.status_code == 201
+
+    logs = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(logs) == 1
+    log = logs[0]
+    assert log.action == "create"
+    assert log.resource_type == "api"
+    assert log.resource_name == "GET /orders"
+
+
+@pytest.mark.asyncio
+async def test_example_update_writes_audit(session):
+    """修改 example 应写入 before/after 快照。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # Create API first
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/apis",
+            headers=_bearer("alice"),
+            json={"method": "GET", "path": "/orders"},
+        )
+        api_id = r.json()["id"]
+
+        # Create example
+        r = await c.post(
+            f"/api/v1/apis/{api_id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "成功", "response_body": '{"ok": true}'},
+        )
+        example_id = r.json()["id"]
+
+        # Update example
+        r = await c.put(
+            f"/api/v1/examples/{example_id}",
+            headers=_bearer("alice"),
+            json={"response_body": '{"ok": false}'},
+        )
+    assert r.status_code == 200
+
+    logs = (await session.execute(
+        select(AuditLog).where(AuditLog.resource_type == "example")
+    )).scalars().all()
+    update_logs = [l for l in logs if l.action == "update"]
+    assert len(update_logs) == 1
+    log = update_logs[0]
+    assert log.snapshot_before["response_body"] == '{"ok": true}'
+    assert log.snapshot_after["response_body"] == '{"ok": false}'
+
+
+@pytest.mark.asyncio
+async def test_directory_operations_write_audit(session):
+    """目录创建/重命名/删除都应写入审计日志。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # Create
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/directories",
+            headers=_bearer("alice"),
+            json={"name": "orders", "parent_id": 0},
+        )
+        assert r.status_code == 201
+        dir_id = r.json()["id"]
+
+        # Update
+        r = await c.put(
+            f"/api/v1/directories/{dir_id}",
+            headers=_bearer("alice"),
+            json={"name": "orders-v2"},
+        )
+        assert r.status_code == 200
+
+        # Delete
+        r = await c.delete(
+            f"/api/v1/directories/{dir_id}",
+            headers=_bearer("alice"),
+        )
+        assert r.status_code == 204
+
+    logs = (await session.execute(
+        select(AuditLog).where(AuditLog.resource_type == "directory")
+    )).scalars().all()
+    assert len(logs) == 3
+    actions = [l.action for l in logs]
+    assert "create" in actions
+    assert "update" in actions
+    assert "delete" in actions
+
+
+@pytest.mark.asyncio
+async def test_member_add_remove_writes_audit(session):
+    """添加/移除成员应写入审计日志。"""
+    owner = await _seed_user(session, "owner")
+    member = await _seed_user(session, "member")
+    p = await _seed_project(session, owner)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # Add member
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/members",
+            headers=_bearer("owner"),
+            json={"username": "member"},
+        )
+        assert r.status_code == 201
+
+        # Remove member
+        r = await c.delete(
+            f"/api/v1/projects/{p.id}/members/{member.id}",
+            headers=_bearer("owner"),
+        )
+        assert r.status_code == 204
+
+    logs = (await session.execute(
+        select(AuditLog).where(AuditLog.resource_type == "member")
+    )).scalars().all()
+    assert len(logs) == 2
+    assert logs[0].action == "create"
+    assert logs[1].action == "delete"
+
+
+@pytest.mark.asyncio
+async def test_list_audit_logs_pagination_and_filter(session):
+    """审计日志查询：分页 + 按 resource_type/action 筛选。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # Create an API and an example to generate two audit records
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/apis",
+            headers=_bearer("alice"),
+            json={"method": "GET", "path": "/a"},
+        )
+        api_id = r.json()["id"]
+        await c.post(
+            f"/api/v1/apis/{api_id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "ex1"},
+        )
+
+        # List all
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/audit-logs",
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 2
+
+    # Filter by resource_type
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/audit-logs",
+            headers=_bearer("alice"),
+            params={"resource_type": "api"},
+        )
+    body = r.json()
+    assert body["total"] == 1
+    assert body["items"][0]["resource_type"] == "api"
+
+
+@pytest.mark.asyncio
+async def test_audit_logs_require_membership(session):
+    """非成员不能查看审计日志。"""
+    owner = await _seed_user(session, "owner")
+    outsider = await _seed_user(session, "outsider")
+    p = await _seed_project(session, owner)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/audit-logs",
+            headers=_bearer("outsider"),
+        )
+    # Private project, outsider is not a member → 403
+    assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_audit_log_survives_user_deletion(session):
+    """用户被删除后，其审计记录应保留（user_id=NULL, username 保留）。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        await c.post(
+            f"/api/v1/projects/{p.id}/apis",
+            headers=_bearer("alice"),
+            json={"method": "GET", "path": "/x"},
+        )
+
+    # Delete user via admin API (or direct session delete for simplicity)
+    await session.delete(u)
+    await session.commit()
+
+    logs = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(logs) == 1
+    log = logs[0]
+    assert log.user_id is None
+    assert log.username == "alice"
