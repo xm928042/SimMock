@@ -75,7 +75,19 @@
           </template>
         </el-form-item>
         <el-form-item label="默认">
-          <el-switch v-model="form.is_default" />
+          <!--
+            默认开关在编辑器里只读：避免它和「保存」按钮在语义上撞车。
+            真要切换默认请到左侧 Stubs 列表点击星标「设为默认」按钮，
+            那条路径走的是后端 PUT /examples/{id}/default 原子接口，
+            会自动把同 API 下其它 Stub 的 is_default 设为 false，避免
+            两个 Stub 同时是默认导致路由不确定。
+          -->
+          <el-tooltip
+            content="该开关只读：要切默认请在左侧 Stubs 列表点击星标按钮"
+            placement="top"
+          >
+            <el-switch v-model="form.is_default" disabled />
+          </el-tooltip>
         </el-form-item>
       </el-form>
 

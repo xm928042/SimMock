@@ -146,7 +146,7 @@
 
 <script setup lang="ts">
 import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { CopyDocument, DocumentCopy, Plus, Promotion, QuestionFilled, Star } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -321,19 +321,57 @@ async function load() {
  */
 async function onSwitchExample(id: number) {
   if (id === currentExampleId.value) return
-  if (editorRef.value?.isDirty.value) {
-    try {
-      await ElMessageBox.confirm(
-        '当前 Stub 有未保存的修改，切换后将丢失。是否继续？',
-        '未保存的修改',
-        { type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续编辑' },
-      )
-    } catch {
-      return
-    }
-  }
+  if (await confirmDiscardIfDirty() === false) return
   currentExampleId.value = id
 }
+
+/**
+ * 公用未保存确认：当前编辑器有未改保存时弹确认弹窗。
+ * 返回 true 表示"可以继续/丢弃"，false 表示"用户取消、保持原状"。
+ * 抽公共方法是为了让 切 Stub / 切 API / 离开本路由 三处复用同一文案
+ * 和按钮顺序，体验一致。
+ */
+async function confirmDiscardIfDirty(): Promise<boolean> {
+  if (!editorRef.value?.isDirty.value) return true
+  try {
+    await ElMessageBox.confirm(
+      '当前 Stub 有未保存的修改（包含名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',
+      '未保存的修改',
+      {
+        type: 'warning',
+        confirmButtonText: '放弃修改并离开',
+        cancelButtonText: '继续编辑',
+      },
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 路由更新拦截：在 /projects/X/workbench/apis/1 ↔ /apis/2 之间切换属于
+ * 路由 update（同一个组件实例复用）。在 props.apiId 真正变化之前问一下，
+ * 用户选「继续编辑」则中断本次导航。
+ */
+onBeforeRouteUpdate(async (to, from, next) => {
+  if (to.params.apiId === from.params.apiId) {
+    next()
+    return
+  }
+  const ok = await confirmDiscardIfDirty()
+  next(ok)
+})
+
+/**
+ * 路由离开拦截：跳到日志、回到项目列表、退出登录等情况触发。
+ * 关闭/刷新页面由 ExampleEditor 内部的 beforeunload 监听负责，
+ * 那是浏览器原生弹窗，不能定制文案但能拦住整页关闭。
+ */
+onBeforeRouteLeave(async (_to, _from, next) => {
+  const ok = await confirmDiscardIfDirty()
+  next(ok)
+})
 
 async function onSaveBasic() {
   saving.value = true
