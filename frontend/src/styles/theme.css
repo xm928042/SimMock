@@ -189,3 +189,91 @@ body,
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
+/* =========================================================================
+ * Dialog / Modal motion（来源：ui-skills · jakubantalik/transitions-dev · 06-modal）
+ *
+ * 设计意图：
+ *   Element Plus 默认的 dialog 进入/退出动效偏简单，仅做 fade，
+ *   缺少"从中心微缩放上浮"的层次感。这里按 transitions-dev 的 modal 规范，
+ *   把 5 个语义化 token 暴露到 :root，方便后续统一调节；
+ *   再把它们映射到 Element Plus 的过渡类（.dialog-fade-enter-active /
+ *   .dialog-fade-leave-active）上，所以无需改动任何业务组件就生效。
+ * 兼容：
+ *   - 保留 @media (prefers-reduced-motion) 守护，符合可访问性要求。
+ *   - 同时给 el-overlay 加 fade，避免遮罩瞬间黑屏。
+ * ========================================================================= */
+:root {
+  --modal-open-dur: 240ms;
+  --modal-close-dur: 160ms;
+  --modal-scale: 0.96;
+  --modal-scale-close: 0.98;
+  --modal-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Element Plus 把 dialog 包了一层 <transition name="dialog-fade">，
+ * 入场态从 .dialog-fade-enter-from → 移除 .dialog-fade-enter-active，
+ * 离场态从 .dialog-fade-leave-from → .dialog-fade-leave-active。
+ * 我们直接控制实际承载视觉变化的 .el-dialog（避免给 overlay 加 transform 影响布局）。*/
+.dialog-fade-enter-active .el-dialog,
+.dialog-fade-leave-active .el-dialog {
+  transform-origin: center;
+  will-change: transform, opacity;
+  transition:
+    transform var(--modal-open-dur) var(--modal-ease),
+    opacity   var(--modal-open-dur) var(--modal-ease);
+}
+.dialog-fade-enter-from .el-dialog {
+  transform: scale(var(--modal-scale));
+  opacity: 0;
+}
+.dialog-fade-leave-to .el-dialog {
+  transform: scale(var(--modal-scale-close));
+  opacity: 0;
+  transition:
+    transform var(--modal-close-dur) var(--modal-ease),
+    opacity   var(--modal-close-dur) var(--modal-ease);
+}
+
+/* 遮罩淡入淡出（避免 mask 闪现）*/
+.dialog-fade-enter-active .el-overlay,
+.dialog-fade-leave-active .el-overlay {
+  transition: opacity var(--modal-open-dur) var(--modal-ease);
+}
+.dialog-fade-enter-from .el-overlay,
+.dialog-fade-leave-to .el-overlay {
+  opacity: 0;
+}
+
+/* MessageBox 与 dialog 同源，复用同一套观感 */
+.msgbox-fade-enter-active .el-message-box,
+.msgbox-fade-leave-active .el-message-box {
+  transform-origin: center;
+  will-change: transform, opacity;
+  transition:
+    transform var(--modal-open-dur) var(--modal-ease),
+    opacity   var(--modal-open-dur) var(--modal-ease);
+}
+.msgbox-fade-enter-from .el-message-box {
+  transform: scale(var(--modal-scale));
+  opacity: 0;
+}
+.msgbox-fade-leave-to .el-message-box {
+  transform: scale(var(--modal-scale-close));
+  opacity: 0;
+  transition:
+    transform var(--modal-close-dur) var(--modal-ease),
+    opacity   var(--modal-close-dur) var(--modal-ease);
+}
+
+/* 可访问性守护：用户在系统层面要求减少动效时，立刻关闭过渡 */
+@media (prefers-reduced-motion: reduce) {
+  .dialog-fade-enter-active .el-dialog,
+  .dialog-fade-leave-active .el-dialog,
+  .dialog-fade-enter-active .el-overlay,
+  .dialog-fade-leave-active .el-overlay,
+  .msgbox-fade-enter-active .el-message-box,
+  .msgbox-fade-leave-active .el-message-box {
+    transition: none !important;
+  }
+}
