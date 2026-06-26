@@ -40,8 +40,8 @@ class AuditLog(Base):
     )
     project_id = Column(
         Integer,
-        ForeignKey("projects.id", ondelete="SET NULL"),
-        nullable=True,
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
         index=True,
     )
     user_id = Column(
