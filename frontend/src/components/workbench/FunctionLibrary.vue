@@ -41,33 +41,40 @@
       </el-tab-pane>
     </el-tabs>
 
-    <!-- 表达式即试：抽屉底部固定区域 -->
-    <section class="expr-runner">
-      <div class="expr-title">运行表达式</div>
-      <div class="expr-hint">
-        会用左侧「实时预览」共享的请求上下文渲染；可直接引用
-        <code>${request.query.x}</code> / <code>random_int(1,100)</code> 等。
-      </div>
-      <el-input
-        v-model="expr"
-        type="textarea"
-        :rows="2"
-        placeholder="例如 random_int(1, 100) 或 request.query.x"
-      />
-      <div class="expr-actions">
-        <el-button type="primary" plain :loading="running" @click="onRun">运行</el-button>
-      </div>
-      <template v-if="result">
-        <el-divider class="expr-divider" />
-        <div v-if="result.ok" class="expr-ok">
-          <span class="expr-type">类型：<el-tag size="small">{{ result.type }}</el-tag></span>
-          <pre class="expr-out">{{ formatResult(result.value) }}</pre>
+    <!--
+      表达式即试：放到 el-drawer 的 #footer 插槽里。
+      之前直接写在主体最下面会被超长函数列表顶到视口外，
+      用户得反复滚动才能看到，不直观。footer 插槽是粘性底部，
+      列表怎么滚都不会盖住它。
+    -->
+    <template #footer>
+      <section class="expr-runner">
+        <div class="expr-title">运行表达式</div>
+        <div class="expr-hint">
+          会用左侧「实时预览」共享的请求上下文渲染；可直接引用
+          <code>${request.query.x}</code> / <code>random_int(1,100)</code> 等。
         </div>
-        <el-alert v-else type="error" show-icon :closable="false">
-          <template #title>{{ result.error?.code }}：{{ result.error?.message }}</template>
-        </el-alert>
-      </template>
-    </section>
+        <el-input
+          v-model="expr"
+          type="textarea"
+          :rows="2"
+          placeholder="例如 random_int(1, 100) 或 request.query.x"
+        />
+        <div class="expr-actions">
+          <el-button type="primary" plain :loading="running" @click="onRun">运行</el-button>
+        </div>
+        <template v-if="result">
+          <el-divider class="expr-divider" />
+          <div v-if="result.ok" class="expr-ok">
+            <span class="expr-type">类型：<el-tag size="small">{{ result.type }}</el-tag></span>
+            <pre class="expr-out">{{ formatResult(result.value) }}</pre>
+          </div>
+          <el-alert v-else type="error" show-icon :closable="false">
+            <template #title>{{ result.error?.code }}：{{ result.error?.message }}</template>
+          </el-alert>
+        </template>
+      </section>
+    </template>
   </el-drawer>
 </template>
 
@@ -190,11 +197,10 @@ function formatResult(v: unknown): string {
 
 /* 抽屉底部表达式区：和上面列表留出明显间隔，视觉上独立成块 */
 .expr-runner {
-  margin-top: 18px;
-  padding: 12px;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
+  /* footer 插槽已经自带上边线和内边距，这里只要轻量背景区分 */
   background: #fafbfc;
+  margin: -16px -20px;            /* 抵消 footer 默认 padding，让背景铺满 */
+  padding: 12px 20px;
 }
 .expr-title {
   font-weight: 600;
@@ -230,7 +236,7 @@ function formatResult(v: unknown): string {
   font-size: 12.5px;
   white-space: pre-wrap;
   margin: 0;
-  max-height: 240px;
+  max-height: 180px;
   overflow: auto;
 }
 </style>
