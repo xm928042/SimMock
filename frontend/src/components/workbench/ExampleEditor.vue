@@ -120,17 +120,14 @@
           </el-alert>
         </section>
 
-        <!-- 响应头 + 嵌入模拟请求上下文 -->
+        <!-- 响应头：只保留 HTTP header 键值对，
+             「模拟请求上下文」已迁到「试一试」抽屉，作为唯一入口 -->
         <section class="ee-card">
           <div class="ee-card-title">
             响应头
             <span class="ee-card-hint">附加在该 example 响应上的 HTTP 头</span>
           </div>
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
-          <details class="rc-form" :open="ctxOpen" @toggle="ctxOpen = ($event.target as HTMLDetailsElement).open">
-            <summary>模拟请求上下文 <span class="rc-hint">预览 / 测试命中会使用以下值填充 ${request.*} 表达式</span></summary>
-            <request-context-form v-model="requestCtx" @update:model-value="schedulePreview" />
-          </details>
         </section>
 
         <!-- 响应模板编辑器：所有「针对响应体」的工具按钮集中到本标题栏，
@@ -205,7 +202,7 @@
       v-model:visible="functionVisible"
       @insert="onInsertSnippet"
     />
-    <try-runner v-model:visible="tryVisible" :request-ctx="requestCtx" />
+    <try-runner v-model:visible="tryVisible" v-model:request-ctx="requestCtx" @update:request-ctx="schedulePreview" />
   </div>
 </template>
 
@@ -238,7 +235,6 @@ import {
 import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
 import KvEditor from './KvEditor.vue'
-import RequestContextForm from './RequestContextForm.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import SnippetMenu from './SnippetMenu.vue'
 
@@ -436,7 +432,6 @@ const requestCtx = ref<RequestCtx>({
   body: '',
   client_ip: '',
 })
-const ctxOpen = ref(false)
 
 let previewTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -1003,34 +998,4 @@ defineExpose({ isDirty })
   color: #409eff;
 }
 
-/* ===== 模拟请求上下文折叠面板 ===== */
-.rc-form {
-  margin-top: 8px;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-  padding: 0;
-  font-size: 12.5px;
-}
-.rc-form summary {
-  padding: 6px 10px;
-  cursor: pointer;
-  color: #606266;
-  font-weight: 500;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  user-select: none;
-}
-.rc-form summary:hover {
-  background: #f5f7fa;
-}
-.rc-form[open] summary {
-  border-bottom: 1px solid #ebeef5;
-  background: #fafafa;
-}
-.rc-hint {
-  font-weight: 400;
-  color: #909399;
-  font-size: 11.5px;
-}
 </style>

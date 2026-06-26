@@ -12,12 +12,14 @@
       </el-form-item>
 
       <!--
-        把"模拟请求上下文"也带进试一试：父组件（ExampleEditor）注入了同一份
-        requestCtx，这样表达式里写 request.headers['X-User-Id'] 等也能被求值。
-        如果父组件没传，就用空默认。
+        模拟请求上下文：这是整个 example 的统一入口。
+        在这里编辑的 headers / query / path_params 会双向同步回父组件，
+        同时驱动「实时预览」和「测试命中」按钮使用的请求模拟数据。
       -->
+      <div class="ctx-hint">
+        在此编辑的请求上下文也会用于「实时预览」与「测试命中」
+      </div>
       <request-context-form
-        v-if="requestCtx"
         v-model="localCtx"
         v-model:open="ctxOpen"
       />
@@ -52,7 +54,10 @@ const props = defineProps<{
   visible: boolean
   requestCtx?: RequestCtx
 }>()
-const emit = defineEmits<{ (e: 'update:visible', v: boolean): void }>()
+const emit = defineEmits<{
+  (e: 'update:visible', v: boolean): void
+  (e: 'update:requestCtx', v: RequestCtx): void
+}>()
 
 const open = computed({
   get: () => props.visible,
@@ -62,12 +67,21 @@ const open = computed({
 // 试一试抽屉里可以独立编辑一份 ctx 副本，避免直接改父组件的预览上下文。
 // 抽屉每次打开时同步一次父组件最新值，关闭后保留用户在抽屉里改过的状态。
 const localCtx = ref<RequestCtx>(cloneCtx(props.requestCtx))
-const ctxOpen = ref(false)
+const ctxOpen = ref(true) // 模拟请求上下文默认展开，毕竟现在试一试是唯一编辑入口
+// 抽屉打开时：从父组件最新值同步一次，避免上次会话脏数据干扰
 watch(
   () => props.visible,
   (v) => {
     if (v) localCtx.value = cloneCtx(props.requestCtx)
   },
+)
+// localCtx 任何变化都同步写回父组件，让实时预览/测试命中也能感知
+watch(
+  localCtx,
+  (v) => {
+    emit('update:requestCtx', v)
+  },
+  { deep: true },
 )
 
 function cloneCtx(src: RequestCtx | undefined): RequestCtx {
@@ -114,5 +128,15 @@ async function onRun() {
   border-radius: 4px;
   font-size: 12.5px;
   white-space: pre-wrap;
+}
+
+.ctx-hint {
+  font-size: 12px;
+  color: #909399;
+  background: #f5f7fa;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
 }
 </style>
