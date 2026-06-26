@@ -13,13 +13,21 @@
       <tbody>
         <tr v-for="(row, idx) in rows" :key="idx">
           <td>
-            <el-input v-model="row.k" size="small" placeholder="字段名" @change="emitUp" />
+            <el-autocomplete
+              v-model="row.k"
+              :fetch-suggestions="responseHeaderSuggestions"
+              size="small"
+              placeholder="字段名（支持联想）"
+              clearable
+              @select="(v: any) => { row.k = v.value; emitUp() }"
+              @change="emitUp"
+            />
           </td>
           <td>
             <el-input v-model="row.v" size="small" placeholder="值" @change="emitUp" />
           </td>
           <td>
-            <el-button link size="small" @click="removeRow(idx)">×</el-button>
+            <el-button link size="small" type="danger" @click="removeRow(idx)">×</el-button>
           </td>
         </tr>
       </tbody>
@@ -39,20 +47,22 @@ const emit = defineEmits<{
   (e: 'update:modelValue', v: Record<string, string>): void
 }>()
 
-const rows = ref<{ k: string; v: string }[]>(
-  Object.entries(props.modelValue || {}).map(([k, v]) => ({
+function entriesFromModel(v: Record<string, string>): { k: string; v: string }[] {
+  const entries = Object.entries(v || {}).map(([k, v]) => ({
     k,
     v: String(v ?? ''),
-  })),
-)
+  }))
+  // 初始至少有一行空行，方便用户直接输入
+  if (entries.length === 0) entries.push({ k: '', v: '' })
+  return entries
+}
+
+const rows = ref<{ k: string; v: string }[]>(entriesFromModel(props.modelValue))
 
 watch(
   () => props.modelValue,
   (next) => {
-    rows.value = Object.entries(next || {}).map(([k, v]) => ({
-      k,
-      v: String(v ?? ''),
-    }))
+    rows.value = entriesFromModel(next)
   },
 )
 
@@ -61,8 +71,31 @@ function addRow() {
 }
 function removeRow(idx: number) {
   rows.value.splice(idx, 1)
+  // 不要变成空行列表，留一行空行方便继续输入
+  if (rows.value.length === 0) rows.value.push({ k: '', v: '' })
   emitUp()
 }
+const RESPONSE_HEADER_SUGGESTIONS = [
+  { value: 'Content-Type' },
+  { value: 'Content-Length' },
+  { value: 'Cache-Control' },
+  { value: 'Set-Cookie' },
+  { value: 'Access-Control-Allow-Origin' },
+  { value: 'Access-Control-Allow-Methods' },
+  { value: 'Access-Control-Allow-Headers' },
+  { value: 'X-Request-Id' },
+  { value: 'X-Trace-Id' },
+  { value: 'Location' },
+  { value: 'Retry-After' },
+  { value: 'WWW-Authenticate' },
+]
+
+function responseHeaderSuggestions(query: string, cb: (results: { value: string }[]) => void) {
+  const q = query.toLowerCase()
+  const filtered = RESPONSE_HEADER_SUGGESTIONS.filter(h => h.value.toLowerCase().includes(q))
+  cb(filtered.length > 0 ? filtered : RESPONSE_HEADER_SUGGESTIONS)
+}
+
 function emitUp() {
   const out: Record<string, string> = {}
   for (const r of rows.value) {

@@ -109,8 +109,12 @@ const initial = computed(() => {
   return name ? name.slice(0, 1).toUpperCase() : 'U'
 })
 
-function handleMenuCmd(cmd: string) {
-  if (cmd === 'logout') authStore.logout()
+async function handleMenuCmd(cmd: string) {
+  if (cmd === 'logout') {
+    // 直接清除所有本地存储并跳转，不依赖路由守卫
+    localStorage.clear()
+    window.location.href = '/login'
+  }
   else if (cmd === 'password') openPwdDialog()
   else if (cmd === 'users') router.push('/users')
 }
@@ -186,7 +190,7 @@ async function onChangePassword() {
 }
 
 .header-inner {
-  max-width: 1320px;
+  
   margin: 0 auto;
   padding: 0 20px;
   height: 100%;
@@ -283,9 +287,9 @@ async function onChangePassword() {
 
 .app-main {
   flex: 1;
-  max-width: 1320px;
+  max-width: 1440px;
   margin: 0 auto;
-  padding: 20px 24px 32px;
+  padding: 16px 20px 24px;
   width: 100%;
 }
 

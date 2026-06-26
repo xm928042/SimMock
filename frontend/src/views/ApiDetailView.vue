@@ -23,17 +23,20 @@
           <el-tooltip content="Mock URL" placement="top">
             <code class="mock-url-text">{{ mockUrl }}</code>
           </el-tooltip>
-          <el-button size="small" link @click="onCopyMockUrl" :title="'复制Mock URL'">
+          <el-button size="small" @click="onCopyMockUrl" title="复制 Mock URL">
             <el-icon><document-copy /></el-icon>
+            <span>URL</span>
           </el-button>
-          <el-button size="small" link @click="onCopyCurl" :title="'复制curl命令'">
+          <el-button size="small" @click="onCopyCurl" title="复制 curl 命令">
             <el-icon><promotion /></el-icon>
+            <span>cURL</span>
           </el-button>
           <el-select v-model="form.match_type" size="small" style="width: 80px">
             <el-option label="精确" value="exact" />
             <el-option label="模板" value="template" />
             <el-option label="正则" value="regex" />
           </el-select>
+          <span style="font-size:12px;color:#909399;margin-right:-4px">优先级</span>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" style="width: 90px" controls-position="right" />
           <el-button type="primary" size="small" :loading="saving" @click="onSaveBasic">保存</el-button>
         </div>

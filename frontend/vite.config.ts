@@ -44,8 +44,9 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
-  server: {
-    port: 5173,
+ server: {
+    host: '0.0.0.0',
+   port: 5173,
     proxy: {
       // 前端开发时所有 /api 请求都打到本地后端，免去 CORS 配置
       '/api': {

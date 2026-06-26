@@ -27,26 +27,22 @@
 
       <div class="meta-toolbar">
         <el-button-group>
-          <el-tooltip content="格式化 JSON" placement="bottom">
-            <el-button size="small" @click="onFormat">
-              <el-icon><magic-stick /></el-icon>
-            </el-button>
-          </el-tooltip>
-          <el-tooltip content="校验" placement="bottom">
-            <el-button size="small" @click="onValidate">
-              <el-icon><document-checked /></el-icon>
-            </el-button>
-          </el-tooltip>
-          <el-tooltip content="函数库" placement="bottom">
-            <el-button size="small" @click="functionVisible = true">
-              <el-icon><collection /></el-icon>
-            </el-button>
-          </el-tooltip>
-          <el-tooltip content="试一试" placement="bottom">
-            <el-button size="small" @click="tryVisible = true">
-              <el-icon><cpu /></el-icon>
-            </el-button>
-          </el-tooltip>
+          <el-button size="small" @click="onFormat" title="格式化 JSON">
+            <el-icon><magic-stick /></el-icon>
+            <span>格式化</span>
+          </el-button>
+          <el-button size="small" @click="onValidate" title="校验模板">
+            <el-icon><document-checked /></el-icon>
+            <span>校验</span>
+          </el-button>
+          <el-button size="small" @click="functionVisible = true" title="函数库">
+            <el-icon><collection /></el-icon>
+            <span>函数库</span>
+          </el-button>
+          <el-button size="small" @click="tryVisible = true" title="试一试">
+            <el-icon><cpu /></el-icon>
+            <span>试一试</span>
+          </el-button>
         </el-button-group>
         <snippet-menu @insert="onInsertSnippet" />
         <el-tooltip
@@ -73,162 +69,126 @@
 
     <div class="ee-body">
       <section class="ee-left">
-        <div class="ee-section-title">响应模板</div>
-        <!--
-          M8: 模板编辑器升级到 monaco。
-          v-model 走父组件 reactive form；schedulePreview 在 update:modelValue
-          上触发，与原 textarea 行为保持一致。
-          ref 保留给"函数库插入"用，把片段写到当前光标位置。
-        -->
-        <template-editor
-          ref="editorRef"
-          :model-value="form.response_body || ''"
-          class="tpl-monaco"
-          @update:model-value="onResponseBodyChange"
-        />
-
-        <!--
-          M14：把「响应头」与「路由匹配条件」分成两个独立卡片，
-          匹配条件放在更显眼的位置 + 配「测试命中」按钮，
-          因为这是测试工程师最容易踩坑的地方
-          （写完模板才发现请求一直命中 default 没走自己的 example）。
-        -->
-        <section class="ee-card">
-          <div class="ee-card-title">
-            响应头 (response_headers)
-            <span class="ee-card-hint">附加在该 example 响应上的 HTTP 头</span>
-          </div>
-          <kv-editor
-            label=""
-            :model-value="(form.response_headers as any) || {}"
-            @update:model-value="form.response_headers = $event"
-          />
-        </section>
-
+        <!-- 路由匹配条件 -->
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             路由匹配条件
-            <span class="ee-card-hint">
-              请求需同时满足全部条件才会路由到本 example；
-              留空则只有作为 default 时才会兜底命中。
-            </span>
-            <el-tooltip
-              content="用上方「模拟请求」里的 headers/query 模拟一次请求，看本 example 是否命中"
-              placement="top"
-            >
-              <el-button
-                size="small"
-                :loading="matchTesting"
-                :disabled="!exampleId"
-                @click="onMatchTest"
-              >
-                <el-icon><aim /></el-icon>
-                测试命中
+            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 example；留空则作为 default 兜底。</span>
+            <el-tooltip content="用下方请求上下文模拟请求，测试本 example 是否命中" placement="top">
+              <el-button size="small" :loading="matchTesting" :disabled="!exampleId" @click="onMatchTest">
+                <el-icon><aim /></el-icon>测试命中
               </el-button>
             </el-tooltip>
           </div>
 
-          <!-- Header 匹配条件 -->
+          <!-- Header 条件 -->
           <div class="ee-match-group">
-            <div class="ee-match-group-title">Header 条件</div>
+            <div class="ee-match-group-title">
+              Header 条件
+              <el-tooltip placement="right" :content="matchHelpText"><el-icon class="ee-match-help"><question-filled /></el-icon></el-tooltip>
+            </div>
             <div class="ee-match-items">
               <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
-                <el-input v-model="item.key" placeholder="Header 名" size="small" style="width:140px" />
-                <el-select v-model="item.operator" size="small" style="width:130px">
+                <el-autocomplete v-model="item.key" :fetch-suggestions="headerNameSuggestions" placeholder="Header 名（联想）" size="small" style="width:150px" clearable @select="(v: any) => { item.key = v.value }" />
+                <el-select v-model="item.operator" size="small" style="width:110px">
                   <el-option label="等于" value="equalTo" />
                   <el-option label="包含" value="contains" />
-                  <el-option label="正则匹配" value="matches" />
+                  <el-option label="正则" value="matches" />
                   <el-option label="不存在" value="absent" />
                   <el-option label="不等于" value="notEqual" />
-                  <el-option label="不包含" value="doesNotContain" />
+                  <el-option label="JSON 相等" value="equalToJson" />
+                  <el-option label="JSONPath" value="matchesJsonPath" />
+                  <el-option label="XML 相等" value="equalToXml" />
                 </el-select>
-                <el-input v-if="item.operator !== 'absent'" v-model="item.value" placeholder="值" size="small" style="width:200px" />
-                <el-checkbox v-if="item.operator === 'equalTo'" v-model="item.caseInsensitive" size="small" label="忽略大小写" />
-                <el-button size="small" link type="danger" @click="removeMatchCondition('headers', idx)">
-                  <el-icon><delete /></el-icon>
-                </el-button>
+                <el-input v-if="item.operator !== 'absent'" v-model="item.value" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" style="width:170px" />
+                <el-checkbox v-if="item.operator === 'equalTo'" v-model="item.caseInsensitive" size="small" title="忽略大小写" />
+                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top"><el-icon class="ee-match-op-help"><question-filled /></el-icon></el-tooltip>
+                <el-button size="small" link type="danger" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
               </div>
             </div>
-            <el-button size="small" class="ee-match-add" @click="addMatchCondition('headers')">
-              <el-icon><plus /></el-icon>添加 Header 条件
-            </el-button>
+            <el-button size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
           </div>
 
-          <!-- Query 匹配条件 -->
+          <!-- Query 条件 -->
           <div class="ee-match-group">
-            <div class="ee-match-group-title">Query 条件</div>
+            <div class="ee-match-group-title">
+              Query 条件
+              <el-tooltip placement="right" :content="matchHelpText"><el-icon class="ee-match-help"><question-filled /></el-icon></el-tooltip>
+            </div>
             <div class="ee-match-items">
               <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
-                <el-input v-model="item.key" placeholder="Query 参数名" size="small" style="width:140px" />
-                <el-select v-model="item.operator" size="small" style="width:130px">
+                <el-input v-model="item.key" placeholder="Query 参数名" size="small" style="width:150px" />
+                <el-select v-model="item.operator" size="small" style="width:110px">
                   <el-option label="等于" value="equalTo" />
                   <el-option label="包含" value="contains" />
-                  <el-option label="正则匹配" value="matches" />
+                  <el-option label="正则" value="matches" />
                   <el-option label="不存在" value="absent" />
                 </el-select>
-                <el-input v-if="item.operator !== 'absent'" v-model="item.value" placeholder="值" size="small" style="width:200px" />
-                <el-button size="small" link type="danger" @click="removeMatchCondition('query', idx)">
-                  <el-icon><delete /></el-icon>
-                </el-button>
+                <el-input v-if="item.operator !== 'absent'" v-model="item.value" placeholder="值" size="small" style="width:170px" />
+                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top"><el-icon class="ee-match-op-help"><question-filled /></el-icon></el-tooltip>
+                <el-button size="small" link type="danger" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
               </div>
             </div>
-            <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')">
-              <el-icon><plus /></el-icon>添加 Query 条件
-            </el-button>
+            <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
           </div>
 
-          <el-alert
-            v-if="matchResult"
-            :type="matchResult.would_be_selected ? 'success' : 'warning'"
-            :closable="true"
-            show-icon
-            class="ee-match-result"
-            @close="matchResult = null"
-          >
-            <template #title>
-              {{ matchResult.would_be_selected ? '✅ 会命中本 example' : '⚠️ 不会命中本 example' }}
-            </template>
+          <el-alert v-if="matchResult" :type="matchResult.would_be_selected ? 'success' : 'warning'" :closable="true" show-icon class="ee-match-result" @close="matchResult = null">
+            <template #title>{{ matchResult.would_be_selected ? '✅ 会命中本 example' : '⚠️ 不会命中本 example' }}</template>
             <div>{{ matchResult.reason }}</div>
-            <div
-              v-if="matchResult.selected_example_name && !matchResult.would_be_selected"
-              class="ee-match-actual"
-            >
-              实际将路由到：{{ matchResult.selected_example_name }}
-            </div>
+            <div v-if="matchResult.selected_example_name && !matchResult.would_be_selected" class="ee-match-actual">实际将路由到：{{ matchResult.selected_example_name }}</div>
           </el-alert>
         </section>
-      </section>
 
-      <section class="ee-right">
+        <!-- 响应头 + 嵌入模拟请求上下文 -->
+        <section class="ee-card">
+          <div class="ee-card-title">
+            响应头
+            <span class="ee-card-hint">附加在该 example 响应上的 HTTP 头</span>
+          </div>
+          <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
+          <details class="rc-form" :open="ctxOpen" @toggle="ctxOpen = ($event.target as HTMLDetailsElement).open">
+            <summary>模拟请求上下文 <span class="rc-hint">预览 / 测试命中会使用以下值填充 ${request.*} 表达式</span></summary>
+            <request-context-form v-model="requestCtx" @update:model-value="schedulePreview" />
+          </details>
+        </section>
+
+        <!-- 响应模板编辑器 -->
         <div class="ee-section-title">
+          响应模板
+          <el-radio-group v-model="responseFormat" size="small" @change="onFormatChange">
+            <el-radio-button label="json">JSON</el-radio-button>
+            <el-radio-button label="xml">XML</el-radio-button>
+            <el-radio-button label="html">HTML</el-radio-button>
+            <el-radio-button label="text">Text</el-radio-button>
+          </el-radio-group>
+          <el-tooltip :content="'格式化 ' + responseFormat.toUpperCase()" placement="top">
+            <el-button size="small" @click="onFormatBody"><el-icon><magic-stick /></el-icon></el-button>
+          </el-tooltip>
+          <el-tooltip content="校验模板" placement="top">
+            <el-button size="small" @click="onValidateBody"><el-icon><document-checked /></el-icon></el-button>
+          </el-tooltip>
+        </div>
+        <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" @update:model-value="onResponseBodyChange" />
+
+        <!-- 实时预览（放在模板下方） -->
+        <div class="ee-section-title" style="margin-top:12px">
           实时预览
-          <el-tag v-if="preview?.mode" size="small">模式：{{ preview.mode }}</el-tag>
+          <el-tag v-if="responseFormat" size="small" type="success" style="margin-left:4px">{{ responseFormat.toUpperCase() }}</el-tag>
+        </div>
+        <div class="preview-output">
+          <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">{{ formatPreview(preview.output) }}</pre>
+          <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">{{ formatPreview(preview.output) }}</pre>
+          <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
+          <div v-else-if="preview?.error" class="preview-error">
+            <el-alert type="error" :closable="false" show-icon>
+              <template #title>{{ preview.error.code }}：{{ preview.error.message }}</template>
+              <p v-if="preview.error.path" class="err-path">位置：{{ preview.error.path }}</p>
+            </el-alert>
+          </div>
+          <div v-else class="preview-empty">输入模板自动预览</div>
         </div>
 
-        <!--
-          模拟请求上下文：用户在这里填的 method / path / headers / query 等
-          会作为预览 / 试一试的 request.* 输入，方便调试 ${request.headers.x}
-          这种依赖请求上下文的表达式。改动会自动触发 schedulePreview。
-        -->
-        <request-context-form
-          v-model="requestCtx"
-          v-model:open="ctxOpen"
-          @update:model-value="schedulePreview"
-        />
-
-        <pre v-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
-        <div v-else-if="preview?.error" class="preview-error">
-          <el-alert type="error" :closable="false" show-icon>
-            <template #title>
-              {{ preview.error.code }}：{{ preview.error.message }}
-            </template>
-            <p v-if="preview.error.path" class="err-path">
-              位置：{{ preview.error.path }}
-            </p>
-          </el-alert>
-        </div>
-        <div v-else class="preview-empty">输入模板自动预览</div>
-
+        <!-- 校验结果 -->
         <div v-if="issues.length" class="ee-issues">
           <div class="ee-section-title">校验结果</div>
           <ul>
@@ -257,6 +217,7 @@ import {
   Cpu,
   DocumentChecked,
   MagicStick,
+  QuestionFilled,
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
@@ -345,6 +306,66 @@ const matchConditions = ref<{ headers: MatchCondition[]; query: MatchCondition[]
   headers: [],
   query: [],
 })
+
+const matchHeaderPreset = ref('')
+
+// 匹配条件帮助文本
+const matchHelpText = '匹配规则说明：条件之间是 AND 关系（需同时满足）。' +
+  '留空所有条件则该 example 仅作为 default（兜底）使用。\n\n' +
+  'JSON 匹配说明：\n' +
+  '• equalToJson：JSON 深度相等，忽略 key 顺序和格式差异\n' +
+  '  例如 value={"name":"test","age":1} 匹配 {"age":1,"name":"test"}\n' +
+  '• matchesJsonPath：JSONPath 表达式匹配\n' +
+  '  例如 value=$.data.items[0].id 检查请求体 JSON 中该路径的值\n' +
+  '  支持通配符：$..book[?(@.price<10)] 等标准 JSONPath 语法'
+
+function getMatchOperatorHelp(op: string): string {
+  const help: Record<string, string> = {
+    equalTo: '精确匹配值，可开启忽略大小写',
+    contains: '值包含指定子串即命中',
+    matches: '正则表达式匹配',
+    absent: '请求中不包含该字段即命中',
+    notEqual: '值不等于指定值',
+    doesNotContain: '值不包含指定子串',
+    equalToJson: 'JSON 深度相等：忽略 key 顺序、空格、缩进差异，例如 {"a":1,"b":2} 匹配 {"b":2,"a":1}',
+    matchesJsonPath: 'JSONPath 表达式匹配请求体 JSON，例如 $.data.items[0].id 提取嵌套字段的值',
+    equalToXml: 'XML 语义相等（忽略属性顺序）',
+  }
+  return help[op] || ''
+}
+
+function getMatchValuePlaceholder(op: string): string {
+  const ph: Record<string, string> = {
+    matches: '输入正则表达式，如 ^\d+$',
+    equalToJson: '输入 JSON，如 {"key": "value"}',
+    matchesJsonPath: '输入 JSONPath，如 $.data.items[0].id',
+    equalToXml: '输入 XML',
+  }
+  return ph[op] || '输入匹配值'
+}
+
+function getMatchValueType(op: string): string {
+  return (['equalToJson', 'matchesJsonPath', 'equalToXml'].includes(op)) ? 'textarea' : 'text'
+}
+
+const COMMON_HEADERS = [
+  { value: 'Content-Type' },
+  { value: 'Accept' },
+  { value: 'Authorization' },
+  { value: 'X-Request-Id' },
+  { value: 'User-Agent' },
+  { value: 'Cookie' },
+  { value: 'Referer' },
+  { value: 'Origin' },
+  { value: 'Cache-Control' },
+  { value: 'Accept-Language' },
+]
+
+function headerNameSuggestions(query: string, cb: (results: { value: string }[]) => void) {
+  const q = query.toLowerCase()
+  const filtered = COMMON_HEADERS.filter(h => h.value.toLowerCase().includes(q))
+  cb(filtered.length > 0 ? filtered : COMMON_HEADERS)
+}
 
 initMatchConditions()
 
@@ -435,10 +456,123 @@ function schedulePreview() {
  * 改回显式的 ``:model-value`` + ``@update:model-value``：在 handler 里
  * 既写回 form，又顺便调度预览，行为和原 v-model 一致但绑定可靠。
  */
+const responseFormat = ref('json')
+
 function onResponseBodyChange(next: string) {
   form.response_body = next
   schedulePreview()
-  // isDirty 由 computed 自动计算，无需手动触发
+}
+
+function onFormatChange(fmt: string) {
+  responseFormat.value = fmt
+  // 自动切换 Content-Type
+  const ctMap: Record<string, string> = {
+    json: 'application/json',
+    xml: 'application/xml',
+    html: 'text/html',
+    text: 'text/plain',
+  }
+  const hdrs = (form.response_headers as any) || {}
+  if (!hdrs['Content-Type'] || Object.values(ctMap).includes(hdrs['Content-Type'])) {
+    hdrs['Content-Type'] = ctMap[fmt] || 'application/json'
+    form.response_headers = hdrs as any
+  }
+}
+
+function onFormatBody() {
+  const body = form.response_body || ''
+  const fmt = responseFormat.value
+  if (!body.trim()) {
+    ElMessage.warning('模板为空')
+    return
+  }
+  try {
+    if (fmt === 'json') {
+      // 先尝试 JSON.parse，如果内容不是合法 JSON 则做一个美化缩进
+      let result = body.trim()
+      try {
+        const parsed = JSON.parse(result)
+        result = JSON.stringify(parsed, null, 2)
+      } catch {
+        // 不是标准 JSON，但用户选了 JSON 格式——尝试兜底美化
+        // 可能包含模板表达式 ${}，JSON.parse 会失败，只做简单 trim
+        result = result
+      }
+      form.response_body = result
+      ElMessage.success('JSON 已格式化')
+    } else if (fmt === 'xml') {
+      // XML 缩进：用简单正则缩进，避免 DOMParser 改变标签内容
+      const indent = '  '
+      let result = ''
+      let depth = 0
+      const tokens = body.split(/(<\/?[^>]+>)/)
+      for (const t of tokens) {
+        if (!t.trim()) continue
+        if (t.startsWith('</')) {
+          depth--
+          result += indent.repeat(Math.max(0, depth)) + t + '\n'
+        } else if (t.startsWith('<') && !t.endsWith('/>')) {
+          result += indent.repeat(depth) + t + '\n'
+          depth++
+        } else if (t.startsWith('<')) {
+          result += indent.repeat(depth) + t + '\n'
+        } else if (t.trim()) {
+          result += indent.repeat(depth) + t.trim() + '\n'
+        }
+      }
+      form.response_body = result.trim()
+      ElMessage.success('XML 已格式化')
+    } else if (fmt === 'html') {
+      // HTML 缩进格式化
+      const indent = '  '
+      let result = ''
+      let depth = 0
+      // 按标签分割，排除自闭合标签
+      const tokens = body.split(/(<\/?[^>]+>)/)
+      for (const t of tokens) {
+        if (!t.trim()) continue
+        if (t.startsWith('</')) {
+          depth--
+          result += indent.repeat(Math.max(0, depth)) + t + '\n'
+        } else if (t.startsWith('<!--')) {
+          result += indent.repeat(depth) + t + '\n'
+        } else if (t.startsWith('<') && !t.endsWith('/>')) {
+          result += indent.repeat(depth) + t + '\n'
+          depth++
+        } else if (t.startsWith('<')) {
+          result += indent.repeat(depth) + t + '\n'
+        } else if (t.trim()) {
+          result += indent.repeat(depth) + t.trim() + '\n'
+        }
+      }
+      form.response_body = result.trim()
+      ElMessage.success('HTML 已格式化')
+    } else {
+      form.response_body = body.trim()
+      ElMessage.success('已格式化')
+    }
+  } catch (e: any) {
+    ElMessage.error(`格式化失败：${e?.message || e}`)
+  }
+}
+
+async function onValidateBody() {
+  const tpl = form.response_body ?? ''
+  if (!tpl) {
+    ElMessage.warning('模板为空')
+    return
+  }
+  try {
+    const { data } = await validateTemplate({ template: tpl, mode: 'auto' })
+    if (data.issues.length === 0) {
+      ElMessage.success('模板校验通过')
+    } else {
+      issues.value = data.issues
+      ElMessage.warning(`发现 ${data.issues.length} 个问题`)
+    }
+  } catch (e: any) {
+    ElMessage.error('校验请求失败')
+  }
 }
 
 async function runPreview() {
@@ -715,17 +849,14 @@ defineExpose({ isDirty })
 
 .ee-body {
   flex: 1;
-  display: flex;
   min-height: 0;
+  overflow-y: auto;
 }
 
-.ee-left, .ee-right {
-  flex: 1;
-  padding: 12px 14px;
-  min-width: 0;
+.ee-left {
+  padding: 12px 16px 24px;
   display: flex;
   flex-direction: column;
-  min-height: 0;
 }
 
 .ee-right { border-left: 1px solid #ebeef5; }
@@ -859,4 +990,53 @@ defineExpose({ isDirty })
   margin-top: 12px;
 }
 
+
+.ee-match-help {
+  color: #c0c4cc;
+  cursor: help;
+  font-size: 14px;
+  margin-left: 4px;
+}
+.ee-match-help:hover {
+  color: #409eff;
+}
+.ee-match-op-help {
+  color: #c0c4cc;
+  cursor: help;
+  font-size: 13px;
+}
+.ee-match-op-help:hover {
+  color: #409eff;
+}
+
+/* ===== 模拟请求上下文折叠面板 ===== */
+.rc-form {
+  margin-top: 8px;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  padding: 0;
+  font-size: 12.5px;
+}
+.rc-form summary {
+  padding: 6px 10px;
+  cursor: pointer;
+  color: #606266;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+}
+.rc-form summary:hover {
+  background: #f5f7fa;
+}
+.rc-form[open] summary {
+  border-bottom: 1px solid #ebeef5;
+  background: #fafafa;
+}
+.rc-hint {
+  font-weight: 400;
+  color: #909399;
+  font-size: 11.5px;
+}
 </style>
