@@ -94,12 +94,114 @@
           </el-table-column>
         </el-table>
       </el-tab-pane>
+
+      <el-tab-pane label="变更历史" name="audit" lazy>
+        <div class="audit-toolbar">
+          <el-select
+            v-model="auditFilters.resource_type"
+            placeholder="资源类型"
+            clearable
+            style="width: 140px"
+            @change="loadAuditLogs"
+          >
+            <el-option label="全部" value="" />
+            <el-option label="项目" value="project" />
+            <el-option label="API" value="api" />
+            <el-option label="Example" value="example" />
+            <el-option label="目录" value="directory" />
+            <el-option label="成员" value="member" />
+          </el-select>
+          <el-select
+            v-model="auditFilters.action"
+            placeholder="操作类型"
+            clearable
+            style="width: 120px"
+            @change="loadAuditLogs"
+          >
+            <el-option label="全部" value="" />
+            <el-option label="创建" value="create" />
+            <el-option label="修改" value="update" />
+            <el-option label="删除" value="delete" />
+          </el-select>
+          <span class="audit-count" v-if="!auditLoading">
+            共 {{ auditTotal }} 条
+          </span>
+        </div>
+
+        <el-table
+          v-loading="auditLoading"
+          :data="auditLogs"
+          empty-text="暂无变更记录"
+          class="audit-table"
+          @expand-change="onAuditExpand"
+        >
+          <el-table-column type="expand">
+            <template #default="{ row }">
+              <div class="audit-snapshot-pair">
+                <div class="audit-snapshot-col" v-if="row.snapshot_before">
+                  <div class="audit-snapshot-label">变更前</div>
+                  <pre class="audit-json">{{ formatSnapshot(row.snapshot_before) }}</pre>
+                </div>
+                <div class="audit-snapshot-col" v-if="row.snapshot_after">
+                  <div class="audit-snapshot-label">变更后</div>
+                  <pre class="audit-json">{{ formatSnapshot(row.snapshot_after) }}</pre>
+                </div>
+                <div
+                  v-if="!row.snapshot_before && !row.snapshot_after"
+                  class="audit-snapshot-empty"
+                >
+                  无快照数据
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作人" width="120">
+            <template #default="{ row }">
+              <span class="audit-user">{{ row.username }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="100">
+            <template #default="{ row }">
+              <el-tag
+                :type="actionTagType(row.action)"
+                size="small"
+                effect="light"
+              >
+                {{ actionLabel(row.action) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="资源" min-width="200">
+            <template #default="{ row }">
+              <span class="audit-resource">
+                <span class="audit-resource-type">{{ resourceTypeLabel(row.resource_type) }}</span>
+                <span class="audit-resource-name">{{ row.resource_name || '—' }}</span>
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="时间" width="180">
+            <template #default="{ row }">
+              <span :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-pagination
+          v-if="auditTotal > 0"
+          v-model:current-page="auditPage"
+          :page-size="auditPageSize"
+          :total="auditTotal"
+          layout="prev, pager, next"
+          class="audit-pagination"
+          @current-change="loadAuditLogs"
+        />
+      </el-tab-pane>
     </el-tabs>
   </app-shell>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
@@ -116,12 +218,13 @@ import {
   type ProjectMember,
 } from '@/api/members'
 import { searchUsers, type UserBrief } from '@/api/auth'
+import { fetchAuditLogs, type AuditLogEntry } from '@/api/audit'
 import { formatTime } from '@/utils/datetime'
 
 const route = useRoute()
 const projectId = computed(() => Number(route.params.id))
 
-const activeTab = ref<'basic' | 'members'>('basic')
+const activeTab = ref<'basic' | 'members' | 'audit'>('basic')
 const loading = ref(false)
 const saving = ref(false)
 
@@ -136,6 +239,16 @@ const form = reactive<Partial<Project>>({
 const members = ref<ProjectMember[]>([])
 const newMemberUsername = ref('')
 const addingMember = ref(false)
+
+const auditLogs = ref<AuditLogEntry[]>([])
+const auditLoading = ref(false)
+const auditTotal = ref(0)
+const auditPage = ref(1)
+const auditPageSize = 20
+const auditFilters = reactive({
+  resource_type: '',
+  action: '',
+})
 
 async function loadProject() {
   loading.value = true
@@ -224,6 +337,65 @@ async function onRemoveMember(row: ProjectMember) {
   }
 }
 
+async function loadAuditLogs() {
+  auditLoading.value = true
+  try {
+    const res = await fetchAuditLogs(projectId.value, {
+      page: auditPage.value,
+      page_size: auditPageSize,
+      ...(auditFilters.resource_type && { resource_type: auditFilters.resource_type }),
+      ...(auditFilters.action && { action: auditFilters.action }),
+    })
+    auditLogs.value = res.data.items
+    auditTotal.value = res.data.total
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    auditLoading.value = false
+  }
+}
+
+function actionTagType(action: string) {
+  if (action === 'create') return 'success'
+  if (action === 'update') return 'primary'
+  if (action === 'delete') return 'danger'
+  return 'info'
+}
+
+function actionLabel(action: string) {
+  if (action === 'create') return '创建'
+  if (action === 'update') return '修改'
+  if (action === 'delete') return '删除'
+  return action
+}
+
+function resourceTypeLabel(type: string) {
+  const map: Record<string, string> = {
+    project: '项目',
+    api: 'API',
+    example: 'Example',
+    directory: '目录',
+    member: '成员',
+  }
+  return map[type] || type
+}
+
+function formatSnapshot(snapshot: Record<string, any> | null): string {
+  if (!snapshot) return ''
+  return JSON.stringify(snapshot, null, 2)
+}
+
+function onAuditExpand(_row: AuditLogEntry) {
+  // Expand toggle — no extra fetch needed; snapshots are inline
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'audit') {
+    auditPage.value = 1
+    loadAuditLogs()
+  }
+})
+
 onMounted(async () => {
   await Promise.all([loadProject(), loadMembers()])
 })
@@ -251,5 +423,72 @@ onMounted(async () => {
 }
 .us-role {
   margin-left: auto;
+}
+
+.audit-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.audit-count {
+  font-size: 12.5px;
+  color: var(--mp-color-text-secondary);
+  margin-left: auto;
+}
+.audit-user {
+  font-weight: 500;
+  color: var(--mp-color-text-primary);
+}
+.audit-resource {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.audit-resource-type {
+  font-size: 11px;
+  color: var(--mp-color-text-secondary);
+  background: var(--mp-color-bg-soft);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.audit-resource-name {
+  color: var(--mp-color-text-primary);
+}
+.audit-snapshot-pair {
+  display: flex;
+  gap: 16px;
+  padding: 8px 16px 16px;
+}
+.audit-snapshot-col {
+  flex: 1;
+  min-width: 0;
+}
+.audit-snapshot-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mp-color-text-secondary);
+  margin-bottom: 6px;
+}
+.audit-json {
+  margin: 0;
+  padding: 12px;
+  background: var(--mp-color-bg-soft);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 400px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.audit-snapshot-empty {
+  color: var(--mp-color-text-secondary);
+  font-size: 13px;
+  padding: 16px;
+}
+.audit-pagination {
+  margin-top: 16px;
+  justify-content: flex-end;
 }
 </style>
