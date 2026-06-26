@@ -81,7 +81,7 @@
       <el-alert v-if="sendResult.error" type="error" :title="sendResult.error" show-icon :closable="false" />
 
       <template v-else>
-        <details class="sr-headers" open>
+        <details class="sr-headers">
           <summary>响应头 ({{ Object.keys(sendResult.headers).length }})</summary>
           <table class="sr-headers-table">
             <tr v-for="(v, k) in sendResult.headers" :key="k">
@@ -227,7 +227,7 @@ interface SendResp {
   error?: string
 }
 
-const bodyOpen = ref(true)
+const bodyOpen = ref(false)
 const sending = ref(false)
 const sendResult = ref<SendResp | null>(null)
 
@@ -346,11 +346,11 @@ function statusColor(code: number): string {
 
 /* 模拟响应预览 ================================ */
 .send-result {
-  margin-top: 14px;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-  padding: 10px 12px;
-  background: #fafbfc;
+  margin-top: 12px;
+  border: 1px solid #f0f2f5;
+  border-radius: 4px;
+  padding: 8px 10px;
+  background: #fff;
 }
 .sr-head {
   display: flex;
@@ -373,16 +373,16 @@ function statusColor(code: number): string {
 }
 .sr-url {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  color: #606266;
-  background: #fff;
-  border: 1px solid #ebeef5;
+  font-size: 11px;
+  color: #909399;
+  background: #f9f9f9;
+  border: 1px solid #f0f2f5;
   border-radius: 3px;
-  padding: 4px 6px;
+  padding: 3px 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 .sr-headers summary {
   cursor: pointer;
