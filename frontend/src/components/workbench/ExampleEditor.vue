@@ -160,11 +160,16 @@
             <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
           </div>
 
-          <el-alert v-if="matchResult" :type="matchResult.would_be_selected ? 'success' : 'warning'" :closable="true" show-icon class="ee-match-result" @close="matchResult = null">
-            <template #title>{{ matchResult.would_be_selected ? '✅ 会命中本 Stub' : '⚠️ 不会命中本 Stub' }}</template>
-            <div>{{ matchResult.reason }}</div>
-            <div v-if="matchResult.selected_example_name && !matchResult.would_be_selected" class="ee-match-actual">实际将路由到：{{ matchResult.selected_example_name }}</div>
-          </el-alert>
+          <!--
+            命中测试结果 alert 已完全迁到「试一试」抽屉内渲染，不再在路由匹配
+            卡下方展示。原因：
+              1) 用户说"试一试的时候不应该在这个地方展示"——抽屉里一次性看到了
+                 命中结论 + 响应返回，路由卡保留旧结论是多余的信息回音。
+              2) 用户也提到样式问题：旧 alert 横跨整个左栏宽度，文案和「路由
+                 匹配条件」卡的排版气质不搭。
+            父组件仍然接收 @match-result 事件更新 matchResult ref，留作
+            未来某处需要"外部能看到命中状态"时再用。目前不渲染。
+          -->
         </section>
 
         <!-- 响应头：只保留 HTTP header 键值对，
@@ -714,8 +719,14 @@ async function onValidateBody() {
     ElMessage.warning('模板为空')
     return
   }
+  // 根据当前选中的响应格式决定校验模式：
+  //   json → json 模式（校验 JSON 结构 + 语法）
+  //   xml/html/text → 全部走 text 模式（统一语法检查，不做格式专项校验）
+  // 之前写死 mode='auto' 导致 xml/html 页面下校验结果和实际格式对不上。
+  const fmt = responseFormat.value
+  const mode = fmt === 'json' ? 'json' : 'text'
   try {
-    const { data } = await validateTemplate({ template: tpl, mode: 'auto' })
+    const { data } = await validateTemplate({ template: tpl, mode })
     if (data.issues.length === 0) {
       ElMessage.success('模板校验通过')
     } else {
@@ -729,6 +740,7 @@ async function onValidateBody() {
 
 async function runPreview() {
   const tpl = form.response_body ?? ''
+  const fmtMode: 'json' | 'text' = responseFormat.value === 'json' ? 'json' : 'text'
   if (!tpl) {
     preview.value = { ok: true, mode: 'text', output: '' }
     editorRef.value?.clearMarkers()
@@ -741,8 +753,9 @@ async function runPreview() {
     // 两者侧重不同：纯静态错误（比如多写个逗号）validate 能命中；
     // 动态错误（比如 ${undefined_fn()}）只有 preview 才能看到。
     const [previewRes, validateRes] = await Promise.allSettled([
-      previewTemplate({ template: tpl, mode: 'auto', request: requestCtx.value }),
-      validateTemplate({ template: tpl, mode: 'auto' }),
+      // 预览/校验的 mode 同样跟随当前选择的响应格式
+      previewTemplate({ template: tpl, mode: fmtMode, request: requestCtx.value }),
+      validateTemplate({ template: tpl, mode: fmtMode }),
     ])
 
     const previewData =

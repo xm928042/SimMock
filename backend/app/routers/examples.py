@@ -240,14 +240,17 @@ async def clone_example(
 
 
 class MatchTestRequest(BaseModel):
-    """请求体：模拟一次请求的 headers/query，问后端会不会选中本 example。
+    """请求体：模拟请求的 method/headers/query，问后端会不会选中本 example。
 
-    设计取舍：复用 mock_router._example_matches / select_example，
-    保证 UI 上的测试结论和真实 mock 路由完全一致；不暴露 method/path/body，
-    因为本 example 的「能不能命中」只取决于 match_headers / match_query。
-    （API 维度的 method/path/match_type 校验是另一个层级，不在 example 选择内。）
+    设计取舍：
+    - method 可选（默认 GET），用于限制同 API 下 example 选择时的候选范围。
+      之前不传 method 导致"填了 POST 仍提示会命中 GET 接口"的困扰。
+    - headers/query 用于匹配 example 级的 match_headers/match_query 条件。
+    - path 暂时不开放（v1）：因为 example 不参与 path 匹配，path 匹配是
+      API 级的，传到 example 选择阶段已经没有 path 差异了。
     """
 
+    method: str = Field("GET", min_length=1, max_length=10)
     headers: dict[str, str] = Field(default_factory=dict)
     query: dict[str, str] = Field(default_factory=dict)
 
@@ -285,6 +288,7 @@ async def match_test(
     project = await load_project_or_404(session, api.project_id)
     await assert_member(session, project, current_user)
 
+    method = (body.method or "GET").upper()
     headers = body.headers or {}
     query = body.query or {}
 
@@ -292,6 +296,9 @@ async def match_test(
     matches_self = _example_matches(target, headers, query)
 
     # 第 2 层：把同 API 下全部 example 拉出来，按真实路由逻辑选一遍
+    # 注意：只选与本 API method 一致的 example（同一个 API 下 method 相同，
+    # 但稳妥起见仍然用 api.method 做 filter，防御未来 API 表允许同 method
+    # 不同 path 的变更方向）。
     examples = list(
         (
             await session.execute(
@@ -301,10 +308,20 @@ async def match_test(
     )
     selected = select_example(examples, headers, query)
 
+    # 额外校验 method 是否匹配：如果用户模拟的 method 与本 API 注册的 method
+    # 不一致，即使 example 条件全满足，在真实路由中也不会被选到（API 级 method
+    # 过滤在 match_request 中，早于 example 选择）。补一条引导提示。
+    method_mismatch = method != api.method
+
     would_be_selected = selected is not None and selected.id == target.id
 
     # 组装一个友好的中文 reason，让测试工程师看一眼就知道下一步该改哪
-    if would_be_selected:
+    if method_mismatch:
+        reason = (
+            f"不匹配：模拟请求用了 {method}，但本 API 注册的请求方法是 "
+            f"{api.method}；只有 method 一致才会进入本 API 的 example 选择。"
+        )
+    elif would_be_selected:
         reason = "命中：当前模拟请求会被路由到该 example。"
     elif target.is_default and selected is not None and not selected.is_default:
         reason = (

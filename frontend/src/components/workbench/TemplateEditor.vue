@@ -373,7 +373,7 @@ onMounted(() => {
     // 关掉与 worker 相关的智能感知；JSON schema 校验留给后端 /template/validate
     // M9-B：把字符串内补全打开，因为我们的 ${...} 一定在字符串中。
     // other / comments 仍然关；strings 打开让 quickSuggestions 在字符串里触发。
-    quickSuggestions: { other: false, comments: false, strings: true },
+    quickSuggestions: { other: true, comments: false, strings: true },
     suggestOnTriggerCharacters: true,
     parameterHints: { enabled: false },
     // M10：开启 hover，让 registerHoverProvider 的提示能显示出来

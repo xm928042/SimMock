@@ -91,8 +91,16 @@
           </table>
         </details>
 
-        <div class="sr-body-title">响应体（{{ sendResult.format.toUpperCase() }}）</div>
-        <pre class="sr-body" :class="'sr-body-' + sendResult.format">{{ sendResult.body || '(空)' }}</pre>
+        <details class="sr-body-group" :open="bodyOpen">
+          <summary class="sr-body-summary" @click.prevent="bodyOpen = !bodyOpen">
+            <span class="sr-body-info">
+              <el-tag size="small" type="info">{{ sendResult.format.toUpperCase() }}</el-tag>
+              <span class="sr-body-size">{{ sendResult.body.length }} 字符</span>
+            </span>
+            <span class="sr-body-toggle">{{ bodyOpen ? '收起' : '展开' }}</span>
+          </summary>
+          <pre class="sr-body" :class="'sr-body-' + sendResult.format">{{ sendResult.body || '(空)' }}</pre>
+        </details>
       </template>
     </section>
   </el-drawer>
@@ -189,6 +197,7 @@ async function onMatchTest() {
   matchTesting.value = true
   try {
     const { data } = await matchTestExample(props.exampleId, {
+      method: localCtx.value.method || 'GET',
       headers: localCtx.value.headers || {},
       query: localCtx.value.query || {},
     })
@@ -218,6 +227,7 @@ interface SendResp {
   error?: string
 }
 
+const bodyOpen = ref(true)
 const sending = ref(false)
 const sendResult = ref<SendResp | null>(null)
 
@@ -400,11 +410,29 @@ function statusColor(code: number): string {
   color: #303133;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-.sr-body-title {
+.sr-body-group {
+  margin-top: 6px;
+}
+.sr-body-summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+  user-select: none;
+}
+.sr-body-summary::-webkit-details-marker {
+  display: none;
+}
+.sr-body-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: #606266;
-  margin-bottom: 4px;
 }
+.sr-body-size { color: #909399; }
+.sr-body-toggle { font-size: 12px; color: #409eff; }
 .sr-body {
   background: #1e1e1e;
   color: #d4d4d4;
@@ -413,7 +441,7 @@ function statusColor(code: number): string {
   font-size: 12.5px;
   white-space: pre-wrap;
   word-break: break-word;
-  margin: 0;
+  margin: 4px 0 0;
   max-height: 320px;
   overflow: auto;
 }

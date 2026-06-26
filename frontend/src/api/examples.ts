@@ -64,6 +64,7 @@ export function cloneExample(exampleId: number) {
 
 /** M14：example 命中测试请求体。*/
 export interface MatchTestRequest {
+  method?: string
   headers: Record<string, string>
   query: Record<string, string>
 }
