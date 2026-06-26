@@ -152,47 +152,59 @@
           </details>
         </section>
 
-        <!-- 响应模板编辑器 -->
-        <div class="ee-section-title">
-          响应模板
-          <el-radio-group v-model="responseFormat" size="small" @change="onFormatChange">
-            <el-radio-button label="json">JSON</el-radio-button>
-            <el-radio-button label="xml">XML</el-radio-button>
-            <el-radio-button label="html">HTML</el-radio-button>
-            <el-radio-button label="text">Text</el-radio-button>
-          </el-radio-group>
-          <el-tooltip :content="'格式化 ' + responseFormat.toUpperCase()" placement="top">
-            <el-button size="small" @click="onFormatBody"><el-icon><magic-stick /></el-icon></el-button>
-          </el-tooltip>
-          <el-tooltip content="校验模板" placement="top">
-            <el-button size="small" @click="onValidateBody"><el-icon><document-checked /></el-icon></el-button>
-          </el-tooltip>
-        </div>
-        <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" @update:model-value="onResponseBodyChange" />
-
-        <!-- 实时预览：作为响应模板的内嵌折叠区，默认展开；
-             用原生 <details> 实现折叠，零状态管理、键盘可达且无障碍友好 -->
-        <details class="preview-fold" open>
-          <summary class="preview-fold-summary">
-            <span class="preview-fold-title">实时预览</span>
-            <el-tag v-if="responseFormat" size="small" type="success" class="preview-fold-tag">
-              {{ responseFormat.toUpperCase() }}
-            </el-tag>
-            <span class="preview-fold-hint">基于上方模板自动渲染</span>
-          </summary>
-          <div class="preview-output">
-            <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">{{ formatPreview(preview.output) }}</pre>
-            <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">{{ formatPreview(preview.output) }}</pre>
-            <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
-            <div v-else-if="preview?.error" class="preview-error">
-              <el-alert type="error" :closable="false" show-icon>
-                <template #title>{{ preview.error.code }}：{{ preview.error.message }}</template>
-                <p v-if="preview.error.path" class="err-path">位置：{{ preview.error.path }}</p>
-              </el-alert>
-            </div>
-            <div v-else class="preview-empty">输入模板自动预览</div>
+        <!-- 响应模板卡片：把 标题/格式切换/编辑器/实时预览 收进同一个 ee-card，
+             让「实时预览」在视觉与 DOM 结构上都属于「响应模板」内部 -->
+        <section class="ee-card ee-card-template">
+          <div class="ee-card-title">
+            响应模板
+            <el-radio-group v-model="responseFormat" size="small" @change="onFormatChange" class="tpl-format-switch">
+              <el-radio-button label="json">JSON</el-radio-button>
+              <el-radio-button label="xml">XML</el-radio-button>
+              <el-radio-button label="html">HTML</el-radio-button>
+              <el-radio-button label="text">Text</el-radio-button>
+            </el-radio-group>
+            <span class="ee-card-tools">
+              <el-tooltip :content="'格式化 ' + responseFormat.toUpperCase()" placement="top">
+                <el-button size="small" @click="onFormatBody"><el-icon><magic-stick /></el-icon></el-button>
+              </el-tooltip>
+              <el-tooltip content="校验模板" placement="top">
+                <el-button size="small" @click="onValidateBody"><el-icon><document-checked /></el-icon></el-button>
+              </el-tooltip>
+            </span>
           </div>
-        </details>
+
+          <!-- 模板编辑器 -->
+          <template-editor
+            ref="editorRef"
+            :model-value="form.response_body || ''"
+            class="tpl-monaco tpl-monaco-in-card"
+            @update:model-value="onResponseBodyChange"
+          />
+
+          <!-- 实时预览：响应模板卡片内部的折叠区，默认展开
+               用原生 <details> 折叠，零状态管理、键盘可达、无障碍友好 -->
+          <details class="preview-fold" open>
+            <summary class="preview-fold-summary">
+              <span class="preview-fold-title">实时预览</span>
+              <el-tag v-if="responseFormat" size="small" type="success" class="preview-fold-tag">
+                {{ responseFormat.toUpperCase() }}
+              </el-tag>
+              <span class="preview-fold-hint">基于上方模板自动渲染</span>
+            </summary>
+            <div class="preview-output">
+              <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">{{ formatPreview(preview.output) }}</pre>
+              <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">{{ formatPreview(preview.output) }}</pre>
+              <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
+              <div v-else-if="preview?.error" class="preview-error">
+                <el-alert type="error" :closable="false" show-icon>
+                  <template #title>{{ preview.error.code }}：{{ preview.error.message }}</template>
+                  <p v-if="preview.error.path" class="err-path">位置：{{ preview.error.path }}</p>
+                </el-alert>
+              </div>
+              <div v-else class="preview-empty">输入模板自动预览</div>
+            </div>
+          </details>
+        </section>
 
         <!-- 校验结果 -->
         <div v-if="issues.length" class="ee-issues">
@@ -919,7 +931,7 @@ defineExpose({ isDirty })
  * - summary 行紧凑且无 marker，箭头由伪元素绘制，open 状态旋转 90°
  */
 .preview-fold {
-  margin-top: 8px;
+  margin-top: 10px;
   border: 1px solid #ebeef5;
   border-radius: 6px;
   background: #fafbfc;
@@ -928,6 +940,12 @@ defineExpose({ isDirty })
 .preview-fold[open] {
   background: #ffffff;
 }
+/* 卡片内的格式切换器 / 工具按钮排版 */
+.ee-card-template .ee-card-title { gap: 10px; flex-wrap: wrap; }
+.tpl-format-switch { margin-left: 8px; }
+.ee-card-tools { margin-left: auto; display: inline-flex; gap: 6px; }
+.tpl-monaco-in-card { margin-top: 4px; }
+
 .preview-fold-summary {
   list-style: none;
   cursor: pointer;
