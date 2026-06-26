@@ -194,19 +194,29 @@
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
         </section>
 
-        <!-- 响应模板编辑器：所有「针对响应体」的工具按钮集中到本标题栏，
-             避免在顶部 example meta 区重复出现造成认知噪音 -->
-        <div class="ee-section-title tpl-title">
-          <span class="tpl-title-text">响应模板</span>
-          <el-radio-group v-model="responseFormat" size="small" @change="onFormatChange" class="tpl-format-switch">
-            <el-radio-button label="json">JSON</el-radio-button>
-            <el-radio-button label="xml">XML</el-radio-button>
-            <el-radio-button label="html">HTML</el-radio-button>
-            <el-radio-button label="text">Text</el-radio-button>
-          </el-radio-group>
-          <div class="tpl-tools">
-            <!-- 片段：把常用模板片段插到光标处 -->
+        <!-- 响应模板：现代化两行卡片头
+             第一行（heading）：标题 + 右侧返回格式分段控件
+             第二行（toolbar）：所有响应体工具按钮，左对齐紧凑排布 -->
+        <div class="tpl-head">
+          <div class="tpl-head-row tpl-head-row-top">
+            <span class="tpl-head-title">响应模板</span>
+            <el-radio-group
+              v-model="responseFormat"
+              size="small"
+              @change="onFormatChange"
+              class="tpl-format-switch"
+            >
+              <el-radio-button label="json">JSON</el-radio-button>
+              <el-radio-button label="xml">XML</el-radio-button>
+              <el-radio-button label="html">HTML</el-radio-button>
+              <el-radio-button label="text">Text</el-radio-button>
+            </el-radio-group>
+          </div>
+          <div class="tpl-head-row tpl-toolbar">
+            <!-- 片段：把常用模板片段插到光标处。SnippetMenu 自带 small el-button 风格，
+                 与下面四个按钮视觉对齐 -->
             <snippet-menu @insert="onInsertSnippet" />
+            <span class="tpl-toolbar-sep" aria-hidden="true" />
             <el-tooltip :content="'格式化为 ' + responseFormat.toUpperCase()" placement="top">
               <el-button size="small" @click="onFormatBody">
                 <el-icon><magic-stick /></el-icon><span class="btn-text">格式化</span>
@@ -217,6 +227,7 @@
                 <el-icon><document-checked /></el-icon><span class="btn-text">校验</span>
               </el-button>
             </el-tooltip>
+            <span class="tpl-toolbar-sep" aria-hidden="true" />
             <el-tooltip content="函数库：查看可用模板函数" placement="top">
               <el-button size="small" @click="functionVisible = true">
                 <el-icon><collection /></el-icon><span class="btn-text">函数库</span>
@@ -957,26 +968,57 @@ defineExpose({ isDirty })
   align-items: center;
 }
 
-/* 响应模板专用的标题行：标题 + 格式 radio + 右对齐工具按钮组
- * - 横向占满父容器，方便工具区用 margin-left:auto 推到右边
- * - flex-wrap 兜底，窄屏会自动换行不挤压
+/* 响应模板「现代化卡片头」：分两行
+ * - 第一行：标题左 + 返回格式分段控件右；视觉上呼应卡片标题感
+ * - 第二行：工具按钮带；左对齐紧凑排布，按语义分组用浅色竖线分隔
+ *
+ * 选择两行而不是一行，是因为单行在中等宽度（如 800~1000px）下挤压
+ * 会让"分段控件"和"按钮带"同时换行，反而出现错位。两行布局即便在
+ * 窄屏依然干净：第一行始终是 标题 ↔ 格式切换，第二行才是工具。
  */
-.tpl-title {
+.tpl-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  width: 100%;
-}
-.tpl-title-text { flex: 0 0 auto; }
-.tpl-format-switch { flex: 0 0 auto; }
-.tpl-tools {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
+  margin-bottom: 8px;
 }
-.tpl-tools .btn-text { margin-left: 4px; }
+.tpl-head-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tpl-head-row-top {
+  justify-content: space-between;
+}
+.tpl-head-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #606266;
+  letter-spacing: 0.2px;
+}
+.tpl-format-switch { flex: 0 0 auto; }
+
+/* 工具栏：左对齐紧凑按钮带；浅色背景营造"工具区"语义 */
+.tpl-toolbar {
+  gap: 4px;
+  padding: 4px 6px;
+  background: #fafbfc;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+}
+.tpl-toolbar .el-button {
+  padding-left: 8px;
+  padding-right: 10px;
+}
+.tpl-toolbar .btn-text { margin-left: 4px; }
+.tpl-toolbar-sep {
+  display: inline-block;
+  width: 1px;
+  height: 16px;
+  background: #e4e7ed;
+  margin: 0 2px;
+}
 
 .tpl-area :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
