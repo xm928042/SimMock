@@ -291,8 +291,10 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } fro
 import {
   Collection,
   Cpu,
+  Delete,
   DocumentChecked,
   MagicStick,
+  Plus,
   QuestionFilled,
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
