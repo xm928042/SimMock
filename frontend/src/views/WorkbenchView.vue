@@ -250,7 +250,7 @@ async function onImportFile(event: Event) {
     ElMessage.success(
       `导入完成：新建目录 ${summary.directories_created}，` +
         `接口 ${summary.apis_created}（改名 ${summary.apis_renamed}），` +
-        `example ${summary.examples_created}`,
+        `Stub ${summary.examples_created}`,
     )
     await treeRef.value?.reload()
   } catch (e) {

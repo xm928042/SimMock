@@ -324,7 +324,7 @@ async function onSwitchExample(id: number) {
   if (editorRef.value?.isDirty.value) {
     try {
       await ElMessageBox.confirm(
-        '当前 Example 有未保存的修改，切换后将丢失。是否继续？',
+        '当前 Stub 有未保存的修改，切换后将丢失。是否继续？',
         '未保存的修改',
         { type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续编辑' },
       )

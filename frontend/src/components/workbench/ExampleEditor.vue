@@ -94,7 +94,7 @@
             保存{{ isDirty ? ' *' : '' }}
           </el-button>
         </el-tooltip>
-        <el-popconfirm title="确认删除该 example？" @confirm="onDelete">
+        <el-popconfirm title="确认删除该 Stub？" @confirm="onDelete">
           <template #reference>
             <el-button type="danger" plain size="small">删除</el-button>
           </template>
@@ -108,7 +108,7 @@
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             路由匹配条件
-            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 example；留空则作为 default 兜底。打开右侧"试一试"抽屉可执行命中测试。</span>
+            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 Stub；留空则作为 default 兜底。打开右侧"试一试"抽屉可执行命中测试。</span>
           </div>
 
           <!-- Header 条件 -->
@@ -163,7 +163,7 @@
           </div>
 
           <el-alert v-if="matchResult" :type="matchResult.would_be_selected ? 'success' : 'warning'" :closable="true" show-icon class="ee-match-result" @close="matchResult = null">
-            <template #title>{{ matchResult.would_be_selected ? '✅ 会命中本 example' : '⚠️ 不会命中本 example' }}</template>
+            <template #title>{{ matchResult.would_be_selected ? '✅ 会命中本 Stub' : '⚠️ 不会命中本 Stub' }}</template>
             <div>{{ matchResult.reason }}</div>
             <div v-if="matchResult.selected_example_name && !matchResult.would_be_selected" class="ee-match-actual">实际将路由到：{{ matchResult.selected_example_name }}</div>
           </el-alert>
@@ -174,7 +174,7 @@
         <section class="ee-card">
           <div class="ee-card-title">
             响应头
-            <span class="ee-card-hint">附加在该 example 响应上的 HTTP 头</span>
+            <span class="ee-card-hint">附加在该 Stub 响应上的 HTTP 头</span>
           </div>
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
         </section>
@@ -396,7 +396,7 @@ const matchHeaderPreset = ref('')
 
 // 匹配条件帮助文本
 const matchHelpText = '匹配规则说明：条件之间是 AND 关系（需同时满足）。' +
-  '留空所有条件则该 example 仅作为 default（兜底）使用。\n\n' +
+  '留空所有条件则该 Stub 仅作为 default（兜底）使用。\n\n' +
   'JSON 匹配说明：\n' +
   '• equalToJson：JSON 深度相等，忽略 key 顺序和格式差异\n' +
   '  例如 value={"name":"test","age":1} 匹配 {"age":1,"name":"test"}\n' +

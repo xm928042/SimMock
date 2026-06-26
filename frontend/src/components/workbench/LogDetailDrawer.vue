@@ -41,7 +41,7 @@
           <span>客户端：{{ detail.client_ip || '—' }}</span>
           <span :title="detail.created_at">时间：{{ formatTime(detail.created_at) }}</span>
           <span>api_id：{{ detail.api_id ?? '—' }}</span>
-          <span>example_id：{{ detail.example_id ?? '—' }}</span>
+          <span>stub_id：{{ detail.example_id ?? '—' }}</span>
         </div>
       </header>
 
