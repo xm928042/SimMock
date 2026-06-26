@@ -170,23 +170,29 @@
         </div>
         <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" @update:model-value="onResponseBodyChange" />
 
-        <!-- 实时预览（放在模板下方） -->
-        <div class="ee-section-title" style="margin-top:12px">
-          实时预览
-          <el-tag v-if="responseFormat" size="small" type="success" style="margin-left:4px">{{ responseFormat.toUpperCase() }}</el-tag>
-        </div>
-        <div class="preview-output">
-          <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">{{ formatPreview(preview.output) }}</pre>
-          <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">{{ formatPreview(preview.output) }}</pre>
-          <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
-          <div v-else-if="preview?.error" class="preview-error">
-            <el-alert type="error" :closable="false" show-icon>
-              <template #title>{{ preview.error.code }}：{{ preview.error.message }}</template>
-              <p v-if="preview.error.path" class="err-path">位置：{{ preview.error.path }}</p>
-            </el-alert>
+        <!-- 实时预览：作为响应模板的内嵌折叠区，默认展开；
+             用原生 <details> 实现折叠，零状态管理、键盘可达且无障碍友好 -->
+        <details class="preview-fold" open>
+          <summary class="preview-fold-summary">
+            <span class="preview-fold-title">实时预览</span>
+            <el-tag v-if="responseFormat" size="small" type="success" class="preview-fold-tag">
+              {{ responseFormat.toUpperCase() }}
+            </el-tag>
+            <span class="preview-fold-hint">基于上方模板自动渲染</span>
+          </summary>
+          <div class="preview-output">
+            <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">{{ formatPreview(preview.output) }}</pre>
+            <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">{{ formatPreview(preview.output) }}</pre>
+            <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
+            <div v-else-if="preview?.error" class="preview-error">
+              <el-alert type="error" :closable="false" show-icon>
+                <template #title>{{ preview.error.code }}：{{ preview.error.message }}</template>
+                <p v-if="preview.error.path" class="err-path">位置：{{ preview.error.path }}</p>
+              </el-alert>
+            </div>
+            <div v-else class="preview-empty">输入模板自动预览</div>
           </div>
-          <div v-else class="preview-empty">输入模板自动预览</div>
-        </div>
+        </details>
 
         <!-- 校验结果 -->
         <div v-if="issues.length" class="ee-issues">
@@ -907,6 +913,73 @@ defineExpose({ isDirty })
 
 .preview-error { margin-bottom: 8px; }
 .err-path { margin: 4px 0 0; font-size: 12px; color: #606266; }
+
+/* 实时预览折叠区：作为响应模板下方的内嵌区域，默认展开
+ * - 用浅色背景 + 上方 1px border 与模板编辑器形成「内嵌延伸」的层次
+ * - summary 行紧凑且无 marker，箭头由伪元素绘制，open 状态旋转 90°
+ */
+.preview-fold {
+  margin-top: 8px;
+  border: 1px solid #ebeef5;
+  border-radius: 6px;
+  background: #fafbfc;
+  overflow: hidden;
+}
+.preview-fold[open] {
+  background: #ffffff;
+}
+.preview-fold-summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--mp-color-text-primary, #1f2937);
+  border-bottom: 1px solid transparent;
+  transition: background 0.15s ease;
+}
+.preview-fold[open] > .preview-fold-summary {
+  border-bottom-color: #ebeef5;
+}
+.preview-fold-summary:hover {
+  background: rgba(64, 158, 255, 0.04);
+}
+.preview-fold-summary::-webkit-details-marker { display: none; }
+.preview-fold-summary::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-left: 5px solid #909399;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.preview-fold[open] > .preview-fold-summary::before {
+  transform: rotate(90deg);
+}
+.preview-fold-title {
+  font-weight: 600;
+}
+.preview-fold-tag {
+  margin-left: 2px;
+}
+.preview-fold-hint {
+  margin-left: auto;
+  color: #909399;
+  font-size: 12px;
+  font-weight: 400;
+}
+.preview-fold > .preview-output {
+  padding: 10px 12px;
+}
+/* 折叠区里的预览框去掉外圈 margin，靠折叠区的 padding 撑开 */
+.preview-fold .preview-box,
+.preview-fold .preview-empty {
+  margin: 0;
+}
 
 .ee-extra {
   margin-top: 12px;
