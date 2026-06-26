@@ -26,25 +26,6 @@
       </el-form>
 
       <div class="meta-toolbar">
-        <el-button-group>
-          <el-button size="small" @click="onFormat" title="格式化 JSON">
-            <el-icon><magic-stick /></el-icon>
-            <span>格式化</span>
-          </el-button>
-          <el-button size="small" @click="onValidate" title="校验模板">
-            <el-icon><document-checked /></el-icon>
-            <span>校验</span>
-          </el-button>
-          <el-button size="small" @click="functionVisible = true" title="函数库">
-            <el-icon><collection /></el-icon>
-            <span>函数库</span>
-          </el-button>
-          <el-button size="small" @click="tryVisible = true" title="试一试">
-            <el-icon><cpu /></el-icon>
-            <span>试一试</span>
-          </el-button>
-        </el-button-group>
-        <snippet-menu @insert="onInsertSnippet" />
         <el-tooltip
           :content="isDirty ? '有未保存修改（⌘/Ctrl+S）' : '已保存'"
           placement="bottom"
@@ -152,21 +133,40 @@
           </details>
         </section>
 
-        <!-- 响应模板编辑器 -->
-        <div class="ee-section-title">
-          响应模板
-          <el-radio-group v-model="responseFormat" size="small" @change="onFormatChange">
+        <!-- 响应模板编辑器：所有「针对响应体」的工具按钮集中到本标题栏，
+             避免在顶部 example meta 区重复出现造成认知噪音 -->
+        <div class="ee-section-title tpl-title">
+          <span class="tpl-title-text">响应模板</span>
+          <el-radio-group v-model="responseFormat" size="small" @change="onFormatChange" class="tpl-format-switch">
             <el-radio-button label="json">JSON</el-radio-button>
             <el-radio-button label="xml">XML</el-radio-button>
             <el-radio-button label="html">HTML</el-radio-button>
             <el-radio-button label="text">Text</el-radio-button>
           </el-radio-group>
-          <el-tooltip :content="'格式化 ' + responseFormat.toUpperCase()" placement="top">
-            <el-button size="small" @click="onFormatBody"><el-icon><magic-stick /></el-icon></el-button>
-          </el-tooltip>
-          <el-tooltip content="校验模板" placement="top">
-            <el-button size="small" @click="onValidateBody"><el-icon><document-checked /></el-icon></el-button>
-          </el-tooltip>
+          <div class="tpl-tools">
+            <!-- 片段：把常用模板片段插到光标处 -->
+            <snippet-menu @insert="onInsertSnippet" />
+            <el-tooltip :content="'格式化为 ' + responseFormat.toUpperCase()" placement="top">
+              <el-button size="small" @click="onFormatBody">
+                <el-icon><magic-stick /></el-icon><span class="btn-text">格式化</span>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="校验模板语法与结构" placement="top">
+              <el-button size="small" @click="onValidateBody">
+                <el-icon><document-checked /></el-icon><span class="btn-text">校验</span>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="函数库：查看可用模板函数" placement="top">
+              <el-button size="small" @click="functionVisible = true">
+                <el-icon><collection /></el-icon><span class="btn-text">函数库</span>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="试一试：用模拟请求渲染模板" placement="top">
+              <el-button size="small" @click="tryVisible = true">
+                <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
+              </el-button>
+            </el-tooltip>
+          </div>
         </div>
         <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" @update:model-value="onResponseBodyChange" />
 
@@ -614,17 +614,6 @@ async function runPreview() {
   }
 }
 
-async function onValidate() {
-  const { data } = await validateTemplate({
-    template: form.response_body ?? '',
-    mode: 'auto',
-  })
-  issues.value = data.issues
-  syncCombinedMarkers(preview.value, data.issues)
-  if (data.ok) ElMessage.success('校验通过')
-  else ElMessage.warning(`发现 ${data.issues.length} 个问题`)
-}
-
 /**
  * 把 validate + preview 错误合并成 monaco markers。
  *
@@ -678,22 +667,6 @@ function syncCombinedMarkers(
     editorRef.value.clearMarkers()
   } else {
     editorRef.value.setMarkers(markers)
-  }
-}
-
-function onFormat() {
-  const tpl = form.response_body ?? ''
-  const stripped = tpl.trim()
-  if (!stripped.startsWith('{') && !stripped.startsWith('[')) {
-    ElMessage.info('当前模板不是 JSON，已跳过格式化')
-    return
-  }
-  try {
-    const parsed = JSON.parse(stripped)
-    form.response_body = JSON.stringify(parsed, null, 2)
-    ElMessage.success('已格式化')
-  } catch (e: any) {
-    ElMessage.error(`JSON 解析失败：${e?.message || e}`)
   }
 }
 
@@ -870,6 +843,27 @@ defineExpose({ isDirty })
   gap: 6px;
   align-items: center;
 }
+
+/* 响应模板专用的标题行：标题 + 格式 radio + 右对齐工具按钮组
+ * - 横向占满父容器，方便工具区用 margin-left:auto 推到右边
+ * - flex-wrap 兜底，窄屏会自动换行不挤压
+ */
+.tpl-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+}
+.tpl-title-text { flex: 0 0 auto; }
+.tpl-format-switch { flex: 0 0 auto; }
+.tpl-tools {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tpl-tools .btn-text { margin-left: 4px; }
 
 .tpl-area :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
