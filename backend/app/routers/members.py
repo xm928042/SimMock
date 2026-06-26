@@ -7,11 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member, require_owner
+from app.deps import get_current_user, require_member, require_owner
 from app.errors import AppError, ErrorCode
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.schemas.project import MemberAdd, ProjectMemberRead
+from app.services.audit_writer import write_audit
 
 router = APIRouter()
 
@@ -66,6 +67,7 @@ async def list_members(
 async def add_member(
     body: MemberAdd,
     project: Annotated[Project, Depends(require_owner)],
+    current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
     """添加成员。仅 owner 可调用。"""
@@ -93,6 +95,18 @@ async def add_member(
 
     member = ProjectMember(project_id=project.id, user_id=target_user.id, role="member")
     session.add(member)
+    await session.flush()
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="create",
+        resource_type="member",
+        resource_id=target_user.id,
+        resource_name=target_user.username,
+        snapshot_before=None,
+        snapshot_after={"username": target_user.username, "role": "member"},
+    )
     await session.commit()
     await session.refresh(member)
 
@@ -111,6 +125,7 @@ async def add_member(
 async def remove_member(
     project: Annotated[Project, Depends(require_owner)],
     user_id: Annotated[int, Path(description="要移除的用户 ID")],
+    current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
     """移除项目成员。仅 owner 可调用。
@@ -131,5 +146,22 @@ async def remove_member(
     if member is None:
         raise AppError(ErrorCode.NOT_FOUND, "该用户不是项目成员")
 
+    # Get username for the audit record before deletion
+    target_user = (
+        await session.execute(select(User).where(User.id == user_id))
+    ).scalar_one_or_none()
+    removed_username = target_user.username if target_user else str(user_id)
+
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="delete",
+        resource_type="member",
+        resource_id=None,
+        resource_name=removed_username,
+        snapshot_before={"username": removed_username, "role": member.role},
+        snapshot_after=None,
+    )
     await session.delete(member)
     await session.commit()

@@ -34,6 +34,7 @@ from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.directory import DirectoryCreate, DirectoryRead, DirectoryUpdate
+from app.services.audit_writer import write_audit
 
 router = APIRouter()
 
@@ -170,6 +171,7 @@ async def list_directories(
 async def create_directory(
     body: DirectoryCreate,
     project: Annotated[Project, Depends(require_member)],
+    current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Directory:
     """在指定项目下创建目录。"""
@@ -182,6 +184,19 @@ async def create_directory(
         name=body.name,
     )
     session.add(directory)
+    await session.flush()
+    snapshot = DirectoryRead.model_validate(directory).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="create",
+        resource_type="directory",
+        resource_id=directory.id,
+        resource_name=directory.name,
+        snapshot_before=None,
+        snapshot_after=snapshot,
+    )
     await session.commit()
     await session.refresh(directory)
     return directory
@@ -217,8 +232,23 @@ async def update_directory(
             session, project.id, new_parent, new_name, exclude_id=directory.id
         )
 
+    snapshot_before = DirectoryRead.model_validate(directory).model_dump(mode="json")
     directory.name = new_name
     directory.parent_id = new_parent
+    await session.flush()
+    await session.refresh(directory)
+    snapshot_after = DirectoryRead.model_validate(directory).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="update",
+        resource_type="directory",
+        resource_id=directory.id,
+        resource_name=directory.name,
+        snapshot_before=snapshot_before,
+        snapshot_after=snapshot_after,
+    )
     await session.commit()
     await session.refresh(directory)
     return directory
@@ -234,6 +264,19 @@ async def delete_directory(
     directory = await _get_directory_or_404(session, directory_id)
     project = await load_project_or_404(session, directory.project_id)
     await assert_member(session, project, current_user)
+
+    snapshot_before = DirectoryRead.model_validate(directory).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="delete",
+        resource_type="directory",
+        resource_id=None,
+        resource_name=directory.name,
+        snapshot_before=snapshot_before,
+        snapshot_after=None,
+    )
 
     ids = await _collect_descendant_ids(session, directory.id)
     # 先删 Example（依赖 API），再删 API（依赖 directory），最后删目录
