@@ -17,21 +17,21 @@
         <el-form-item label="状态码">
           <el-input-number v-model="form.status_code" :min="100" :max="599" />
         </el-form-item>
-        <!-- M17 延迟策略：替代单一的「延迟 (ms)」输入框
-             - 下拉选策略，旁边按策略类型显示不同的输入项
-             - 弱网模拟使用 800~3000ms 预设；用户也可改 -->
+        <!-- 延迟策略：3 种 —— 无延时 / 固定延时 / 随机延时
+             随机延时下限默认 0，等价于旧的「上限随机」；
+             右侧附「弱网典型值」快捷按钮，一键填 800/3000ms。
+             已删除「模拟弱网」「上限随机」两个独立选项以减少概念负担；
+             历史数据进入编辑器时会自动归并到「随机延时」。 -->
         <el-form-item label="延迟">
           <el-select
             v-model="form.delay_strategy"
             size="small"
-            style="width: 130px"
+            style="width: 110px"
             @change="onDelayStrategyChange"
           >
             <el-option label="无延时" value="none" />
             <el-option label="固定延时" value="fixed" />
-            <el-option label="随机延时" value="random_max" />
-            <el-option label="范围随机延时" value="random_range" />
-            <el-option label="模拟弱网" value="weak_network" />
+            <el-option label="随机延时" value="random_range" />
           </el-select>
 
           <!-- 固定：单输入 ms -->
@@ -41,47 +41,37 @@
               :min="0"
               :max="60000"
               size="small"
-              style="margin-left:8px;width:130px"
+              class="delay-num"
               placeholder="毫秒"
             />
             <span class="delay-unit">ms</span>
           </template>
 
-          <!-- 随机：单 max，下限固定 0 -->
-          <template v-else-if="form.delay_strategy === 'random_max'">
-            <span class="delay-tag">0 ~</span>
-            <el-input-number
-              v-model="form.delay_max"
-              :min="1"
-              :max="60000"
-              size="small"
-              style="width:130px"
-              placeholder="上限毫秒"
-            />
-            <span class="delay-unit">ms</span>
-          </template>
-
-          <!-- 范围：min ~ max -->
-          <template v-else-if="form.delay_strategy === 'random_range' || form.delay_strategy === 'weak_network'">
+          <!-- 随机：min ~ max；下限默认 0 -->
+          <template v-else-if="form.delay_strategy === 'random_range'">
             <el-input-number
               v-model="form.delay_min"
               :min="0"
               :max="60000"
               size="small"
-              style="margin-left:8px;width:110px"
+              class="delay-num"
               placeholder="下限"
             />
-            <span class="delay-tag">~</span>
+            <span class="delay-sep">~</span>
             <el-input-number
               v-model="form.delay_max"
               :min="1"
               :max="60000"
               size="small"
-              style="width:110px"
+              class="delay-num"
               placeholder="上限"
             />
             <span class="delay-unit">ms</span>
-            <span v-if="form.delay_strategy === 'weak_network'" class="delay-hint">默认 800~3000ms 模拟移动弱网</span>
+            <el-tooltip content="一键填入弱网典型值 800 ~ 3000ms" placement="top">
+              <el-button size="small" link type="primary" class="delay-preset" @click="applyWeakNetworkPreset">
+                弱网典型值
+              </el-button>
+            </el-tooltip>
           </template>
         </el-form-item>
         <el-form-item label="默认">
@@ -328,10 +318,21 @@ const emit = defineEmits<{
  */
 const _initial = { ...props.modelValue }
 if (!_initial.delay_strategy) {
+  // 老数据没填策略：靠 response_delay 反推
   _initial.delay_strategy = (_initial.response_delay || 0) > 0 ? 'fixed' : 'none'
   if (_initial.delay_strategy === 'fixed' && _initial.delay_min == null) {
     _initial.delay_min = _initial.response_delay || 0
   }
+}
+// 归并已废弃的策略到 random_range，避免 UI 下拉显示空白
+if ((_initial.delay_strategy as string) === 'random_max') {
+  _initial.delay_strategy = 'random_range'
+  _initial.delay_min = 0
+}
+if ((_initial.delay_strategy as string) === 'weak_network') {
+  _initial.delay_strategy = 'random_range'
+  if (_initial.delay_min == null) _initial.delay_min = 800
+  if (_initial.delay_max == null) _initial.delay_max = 3000
 }
 const form = reactive<ApiExample>(_initial)
 const saving = ref(false)
@@ -833,13 +834,11 @@ async function onDelete() {
  *   header/query 是否被满足，避免把 UI 上的杂项数据传过去引发误解
  */
 /**
- * 切换延迟策略时，补齐字段默认，避免 UI 出现"选了模式但无值"的怪状态：
- *   - none           清空 min/max
- *   - fixed          缺失时给 0
- *   - random_max     缺失时给 1000
- *   - random_range   缺失时给 0/1000
- *   - weak_network   缺失时给 800/3000（弱网典型值）
- * 同步把 response_delay 维持成 delay_min（fixed）或 0（其它），让兜底字段
+ * 切换延迟策略时补齐字段默认：
+ *   - none          清空 min/max
+ *   - fixed         缺失时给 0
+ *   - random_range  缺失时给 0/1000
+ * 同步把 response_delay 维持成 delay_min（fixed）或 0（其它），让兼容字段
  * 在后端也保持一份合理值。
  */
 function onDelayStrategyChange(v: string) {
@@ -854,22 +853,18 @@ function onDelayStrategyChange(v: string) {
       form.delay_max = form.delay_min
       form.response_delay = form.delay_min || 0
       break
-    case 'random_max':
-      if (!form.delay_max) form.delay_max = 1000
-      form.delay_min = 0
-      form.response_delay = 0
-      break
     case 'random_range':
       if (form.delay_min == null) form.delay_min = 0
       if (!form.delay_max) form.delay_max = 1000
       form.response_delay = 0
       break
-    case 'weak_network':
-      if (form.delay_min == null) form.delay_min = 800
-      if (!form.delay_max) form.delay_max = 3000
-      form.response_delay = 0
-      break
   }
+}
+
+/** 「弱网典型值」快捷：填入业界常用的 800~3000ms 移动弱网仿真 */
+function applyWeakNetworkPreset() {
+  form.delay_min = 800
+  form.delay_max = 3000
 }
 
 async function onMatchTest() {
@@ -1210,20 +1205,27 @@ defineExpose({ isDirty })
 }
 
 
-/* M17 延迟策略 UI */
-.delay-tag {
-  color: #909399;
-  font-size: 12.5px;
-  margin: 0 6px;
+/* 延迟策略 UI：现代化紧凑布局
+ * - 输入框统一 100px，与下拉视觉对齐
+ * - sep "~" 用更轻的灰，避免和数字争注意力
+ * - 「弱网典型值」用 link 按钮，跟主操作分层
+ */
+.delay-num {
+  width: 100px;
+  margin-left: 8px;
+}
+.delay-sep {
+  color: #c0c4cc;
+  font-size: 13px;
+  margin: 0 4px;
 }
 .delay-unit {
   color: #909399;
   font-size: 12px;
   margin-left: 6px;
 }
-.delay-hint {
-  color: #909399;
-  font-size: 11.5px;
-  margin-left: 8px;
+.delay-preset {
+  margin-left: 12px;
+  font-size: 12px;
 }
 </style>
