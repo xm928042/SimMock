@@ -266,6 +266,7 @@
       v-model:request-ctx="requestCtx"
       :example-id="exampleId || null"
       :is-dirty="isDirty"
+      :mock-base-url="props.mockBaseUrl || ''"
       @update:request-ctx="schedulePreview"
       @match-result="(r) => (matchResult = r)"
     />
@@ -304,7 +305,12 @@ import KvEditor from './KvEditor.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import SnippetMenu from './SnippetMenu.vue'
 
-const props = defineProps<{ modelValue: ApiExample }>()
+const props = defineProps<{
+  modelValue: ApiExample
+  /** Mock 端点的基础 URL（origin + project.base_path），用于试一试抽屉
+   *  里"测试发送"按钮拼出完整 URL；试一试里的模拟 path 拼在它后面。 */
+  mockBaseUrl?: string
+}>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
   (e: 'deleted', id: number): void

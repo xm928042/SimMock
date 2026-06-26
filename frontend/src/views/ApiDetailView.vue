@@ -152,6 +152,7 @@
           :key="currentExample.id"
           ref="editorRef"
           :model-value="currentExample"
+          :mock-base-url="mockBaseUrl"
           @saved="onExampleSaved"
           @deleted="onExampleDeleted"
         />
@@ -259,6 +260,19 @@ const mockUrl = computed(() => {
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const base = p.base_path || `/${p.code}`
   return `${origin}${base}${form.path || ''}`
+})
+
+/**
+ * 试一试用的 mock 基础 URL：origin + base_path（不带 api path）。
+ * 试一试里的"模拟请求 path"由用户自由填（比如把模板 /orders/{id} 改成
+ * /orders/123 看真实命中），所以这里只给前缀。
+ */
+const mockBaseUrl = computed(() => {
+  const p = workbenchProject?.value
+  if (!p) return ''
+  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  const base = p.base_path || `/${p.code}`
+  return `${origin}${base}`
 })
 
 /**
