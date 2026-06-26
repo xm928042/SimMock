@@ -9,7 +9,11 @@
   <div v-loading="loading" class="api-detail">
     <!-- 顶部 Basic Info Bar -->
     <header class="ad-header">
-      <div class="ad-header-row">
+      <!-- 第一行：接口定义本体 —— 方法 / 路径 / 当前匹配方式 tag
+           第二行：Mock URL 复制 / 匹配方式下拉 + 优先级 + 保存
+           分两行是因为单行控件超过 8 个时窄视口必然挤压换行（截图里"优先级"
+           三字甚至被迫竖排），按"是什么 vs 怎么用"切开就稳定多了。 -->
+      <div class="ad-header-row ad-header-row-primary">
         <div class="ad-method-path">
           <el-select v-model="form.method" class="method-select" size="small">
             <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
@@ -20,9 +24,12 @@
           <el-tag v-else-if="form.match_type === 'contains'" size="small" type="success">包含匹配</el-tag>
           <el-tag v-else size="small" type="danger">正则匹配</el-tag>
         </div>
-        <div class="ad-header-actions">
-          <el-tooltip content="Mock URL" placement="top">
-            <code class="mock-url-text">{{ mockUrl }}</code>
+      </div>
+
+      <div class="ad-header-row ad-header-row-secondary">
+        <div class="ad-url-group">
+          <el-tooltip content="点击复制 Mock URL" placement="top">
+            <code class="mock-url-text" @click="onCopyMockUrl">{{ mockUrl }}</code>
           </el-tooltip>
           <el-button size="small" @click="onCopyMockUrl" title="复制 Mock URL">
             <el-icon><document-copy /></el-icon>
@@ -32,6 +39,8 @@
             <el-icon><promotion /></el-icon>
             <span>cURL</span>
           </el-button>
+        </div>
+        <div class="ad-header-actions">
           <!-- 路径匹配方式：决定请求 URL 如何与本接口注册的 path 比对
                * exact：完全相等才命中（默认，最常用）
                * template：path 里写 /orders/{id} 占位，抽到 path_params 供模板使用
@@ -71,8 +80,8 @@
           <el-tooltip placement="top" :content="matchTypeHelp" raw-content>
             <el-icon class="match-type-help"><question-filled /></el-icon>
           </el-tooltip>
-          <span style="font-size:12px;color:#909399;margin-right:-4px">优先级</span>
-          <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" style="width: 90px" controls-position="right" />
+          <span class="ad-prio-label">优先级</span>
+          <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" />
           <el-button type="primary" size="small" :loading="saving" @click="onSaveBasic">保存</el-button>
         </div>
       </div>
@@ -425,7 +434,30 @@ function onExampleDeleted(id: number) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
+.ad-header-row-primary {
+  /* 接口定义本身：方法 + 路径 + tag */
+}
+.ad-header-row-secondary {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--mp-color-border-light, #ebeef5);
+}
+.ad-url-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;          /* 让内部 ellipsis 真的生效 */
+}
+.ad-prio-label {
+  font-size: 12px;
+  color: #909399;
+  white-space: nowrap;   /* 防止「优」「先」「级」被压成竖排 */
+  margin-right: 2px;
+}
+.ad-prio-input { width: 96px; flex: 0 0 auto; }
 .ad-method-path {
   display: flex;
   align-items: center;
@@ -437,19 +469,26 @@ function onExampleDeleted(id: number) {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: nowrap;            /* 第二行的右侧控件块尽量保持一行 */
+  flex: 0 0 auto;
 }
 .mock-url-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--mp-color-text-secondary);
   background: var(--mp-color-bg-soft);
-  padding: 1px 6px;
-  border-radius: 3px;
-  max-width: 260px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  flex: 1 1 auto;
+  min-width: 0;                /* 配合 flex 让 ellipsis 工作 */
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  cursor: default;
+  cursor: pointer;             /* 整段 URL 可点击复制 */
+  transition: background 0.15s ease;
+}
+.mock-url-text:hover {
+  background: var(--mp-color-fill-light, #ecf5ff);
 }
 
 /* ===== 主体 ===== */
