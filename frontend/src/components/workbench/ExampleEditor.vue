@@ -108,12 +108,7 @@
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             路由匹配条件
-            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 example；留空则作为 default 兜底。</span>
-            <el-tooltip content="用下方请求上下文模拟请求，测试本 example 是否命中" placement="top">
-              <el-button size="small" :loading="matchTesting" :disabled="!exampleId" @click="onMatchTest">
-                <el-icon><aim /></el-icon>测试命中
-              </el-button>
-            </el-tooltip>
+            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 example；留空则作为 default 兜底。打开右侧"试一试"抽屉可执行命中测试。</span>
           </div>
 
           <!-- Header 条件 -->
@@ -267,14 +262,20 @@
       v-model:visible="functionVisible"
       @insert="onInsertSnippet"
     />
-    <try-runner v-model:visible="tryVisible" v-model:request-ctx="requestCtx" @update:request-ctx="schedulePreview" />
+    <try-runner
+      v-model:visible="tryVisible"
+      v-model:request-ctx="requestCtx"
+      :example-id="exampleId || null"
+      :is-dirty="isDirty"
+      @update:request-ctx="schedulePreview"
+      @match-result="(r) => (matchResult = r)"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import {
-  Aim,
   Collection,
   Cpu,
   DocumentChecked,
@@ -284,7 +285,6 @@ import {
 import { ElMessage } from 'element-plus'
 
 import {
-  matchTestExample,
   deleteExample,
   updateExample,
   type MatchTestResult,
@@ -344,7 +344,6 @@ const tryVisible = ref(false)
 // M14：命中测试相关状态
 // 用本组件局部 ref 而不是塞到 form 里，因为它跟「未保存修改」无关，
 // 不影响 isDirty 计算；matchResult 重新点测试按钮时整体替换。
-const matchTesting = ref(false)
 const matchResult = ref<MatchTestResult | null>(null)
 const exampleId = computed(() => form.id)
 
@@ -879,24 +878,6 @@ function onDelayStrategyChange(v: string) {
 function applyWeakNetworkPreset() {
   form.delay_min = 800
   form.delay_max = 3000
-}
-
-async function onMatchTest() {
-  if (!exampleId.value) return
-  if (isDirty.value) {
-    ElMessage.warning('请先保存当前修改，否则测试基于的是上次保存的匹配条件')
-    return
-  }
-  matchTesting.value = true
-  try {
-    const { data } = await matchTestExample(exampleId.value, {
-      headers: requestCtx.value.headers || {},
-      query: requestCtx.value.query || {},
-    })
-    matchResult.value = data
-  } finally {
-    matchTesting.value = false
-  }
 }
 
 function onInsertSnippet(snippet: string) {

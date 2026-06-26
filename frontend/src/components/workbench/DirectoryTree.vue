@@ -49,6 +49,17 @@
             {{ data.method }}
           </span>
           <span class="node-label" :title="data.label">{{ data.label }}</span>
+          <!-- 匹配方式 chip：极小尺寸，仅显示 1~2 个汉字
+               * exact   → 精确（蓝灰）
+               * template→ 参数（橙）
+               * contains→ 含  （绿）
+               * regex   → 正则（红）
+               没有 match_type（目录节点）则不渲染 -->
+          <span
+            v-if="data.kind === 'api' && data.match_type"
+            :class="['match-chip', `match-${data.match_type}`]"
+            :title="matchChipTitle(data.match_type)"
+          >{{ matchChipText(data.match_type) }}</span>
         </span>
       </template>
     </el-tree>
@@ -122,6 +133,9 @@ interface TreeNode {
   directory_id?: number
   method?: HttpMethod
   path?: string
+  /** 接口节点的匹配方式，用于在树节点旁渲染一个紧凑的 chip。
+   *  把"是什么匹配方式"放到目录树里，详情页顶部就不用再额外占一行 tag 了。 */
+  match_type?: 'exact' | 'template' | 'contains' | 'regex'
   children?: TreeNode[]
 }
 
@@ -140,6 +154,30 @@ const filterText = ref('')
 const currentKey = computed(() =>
   props.selectedApiId ? `api-${props.selectedApiId}` : '',
 )
+
+/**
+ * 树节点 chip 显示文本。
+ * 只用 1~2 个汉字保证不撑宽窄边栏；
+ * 完整含义通过 title tooltip 暴露。
+ */
+function matchChipText(t: string | undefined): string {
+  switch (t) {
+    case 'exact': return '精'
+    case 'template': return '参'
+    case 'contains': return '含'
+    case 'regex': return '正'
+    default: return ''
+  }
+}
+function matchChipTitle(t: string | undefined): string {
+  switch (t) {
+    case 'exact': return '精确匹配：URL 完全相等才命中'
+    case 'template': return '路径参数：path 可写 /a/{id} 占位'
+    case 'contains': return '包含匹配：子串包含即命中'
+    case 'regex': return '正则匹配：path 当正则跑'
+    default: return ''
+  }
+}
 
 watch(filterText, (v) => treeRef.value?.filter(v))
 
@@ -198,6 +236,8 @@ function apiToNode(a: ApiItem): TreeNode {
     directory_id: a.directory_id,
     method: a.method,
     path: a.path,
+    // 把 match_type 透到节点上，模板里渲染 chip
+    match_type: a.match_type,
     label: a.name || a.path,
   }
 }
@@ -494,6 +534,31 @@ async function onNodeDrop(
 .method-delete { background: #f56c6c; }
 .method-patch { background: #909399; }
 .method-head, .method-options { background: #606266; }
+
+/* 匹配方式 chip：极简方形小标，紧贴节点 label 右侧
+   * 字号 10px，padding 极小，避免在窄侧栏里撑宽
+   * 颜色与详情页顶部 tag 配色保持一致：
+   *   精→蓝灰、参→橙、含→绿、正→红
+*/
+.match-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 14px;
+  color: #fff;
+  font-weight: 600;
+}
+.match-exact    { background: #909399; }
+.match-template { background: #e6a23c; }
+.match-contains { background: #67c23a; }
+.match-regex    { background: #f56c6c; }
 
 .ctx-menu {
   position: fixed;

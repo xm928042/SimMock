@@ -25,9 +25,37 @@
       />
 
       <el-form-item>
-        <el-button type="primary" :loading="running" @click="onRun">运行</el-button>
+        <el-button type="primary" :loading="running" @click="onRun">运行表达式</el-button>
+        <el-tooltip
+          :content="exampleId ? '用当前请求上下文测试本 example 是否会命中' : '本 example 尚未保存，先保存再测试'"
+          placement="top"
+        >
+          <el-button
+            :loading="matchTesting"
+            :disabled="!exampleId"
+            @click="onMatchTest"
+          >测试命中</el-button>
+        </el-tooltip>
       </el-form-item>
     </el-form>
+
+    <!-- 命中测试结果就近展示一份，便于在抽屉里看清结论；
+         同时会通过 @match-result 事件回写到父组件，路由匹配卡下方的
+         alert 也会同步更新 -->
+    <el-alert
+      v-if="matchResult"
+      :type="matchResult.would_be_selected ? 'success' : 'warning'"
+      show-icon
+      :closable="true"
+      class="match-alert"
+      @close="matchResult = null"
+    >
+      <template #title>{{ matchResult.would_be_selected ? '会命中本 example' : '不会命中本 example' }}</template>
+      <div>{{ matchResult.reason }}</div>
+      <div v-if="matchResult.selected_example_name && !matchResult.would_be_selected">
+        实际将路由到：{{ matchResult.selected_example_name }}
+      </div>
+    </el-alert>
 
     <template v-if="result">
       <el-divider />
@@ -48,15 +76,26 @@
 import { computed, ref, watch } from 'vue'
 
 import { tryExpression, type RequestCtx, type TryResult } from '@/api/template'
+// "测试命中"按钮迁移到这里：因为命中测试和模板试一试都依赖同一份请求上下文，
+// 用户场景上"调一调请求 → 看会不会命中 → 看返回模板渲染什么"是连续动作，
+// 拆成两个按钮、两处入口反而割裂。这里整合到同一个抽屉里。
+import { matchTestExample, type MatchTestResult } from '@/api/examples'
+import { ElMessage } from 'element-plus'
 import RequestContextForm from './RequestContextForm.vue'
 
 const props = defineProps<{
   visible: boolean
   requestCtx?: RequestCtx
+  /** 当前 example 的 id；为 null 表示用户还没保存过本 example，无法测命中 */
+  exampleId?: number | null
+  /** 父组件是否有未保存改动；测命中要基于已保存的匹配条件，否则误导 */
+  isDirty?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'update:requestCtx', v: RequestCtx): void
+  /** 把命中测试结果抛回父组件，父组件会在路由匹配卡下方渲染 alert */
+  (e: 'match-result', v: MatchTestResult): void
 }>()
 
 const open = computed({
@@ -84,6 +123,13 @@ watch(
   { deep: true },
 )
 
+watch(
+  () => props.exampleId,
+  () => {
+    matchResult.value = null
+  },
+)
+
 function cloneCtx(src: RequestCtx | undefined): RequestCtx {
   if (!src) {
     return {
@@ -105,6 +151,32 @@ function cloneCtx(src: RequestCtx | undefined): RequestCtx {
 const expr = ref('random_int(1, 100)')
 const running = ref(false)
 const result = ref<TryResult | null>(null)
+
+// 命中测试本地状态：matchTesting 控按钮 loading；matchResult 既在本地渲染
+// 也会通过 emit 抛回父组件
+const matchTesting = ref(false)
+const matchResult = ref<MatchTestResult | null>(null)
+
+async function onMatchTest() {
+  if (!props.exampleId) return
+  // 如果父组件有未保存改动：必须先保存，否则测的是上次保存的匹配条件，结论
+  // 会和用户当前编辑器里看到的不一致，反而误导。这里做和老入口一致的拦截。
+  if (props.isDirty) {
+    ElMessage.warning('请先保存当前修改，否则测试基于的是上次保存的匹配条件')
+    return
+  }
+  matchTesting.value = true
+  try {
+    const { data } = await matchTestExample(props.exampleId, {
+      headers: localCtx.value.headers || {},
+      query: localCtx.value.query || {},
+    })
+    matchResult.value = data
+    emit('match-result', data)
+  } finally {
+    matchTesting.value = false
+  }
+}
 
 async function onRun() {
   running.value = true
@@ -128,6 +200,10 @@ async function onRun() {
   border-radius: 4px;
   font-size: 12.5px;
   white-space: pre-wrap;
+}
+
+.match-alert {
+  margin-top: 8px;
 }
 
 .ctx-hint {

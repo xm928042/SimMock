@@ -19,26 +19,26 @@
             <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
           </el-select>
           <el-input v-model="form.path" class="path-input" size="small" placeholder="/api/path" />
-          <el-tag v-if="form.match_type === 'exact'" size="small" type="info">精确匹配</el-tag>
-          <el-tag v-else-if="form.match_type === 'template'" size="small" type="warning">路径参数</el-tag>
-          <el-tag v-else-if="form.match_type === 'contains'" size="small" type="success">包含匹配</el-tag>
-          <el-tag v-else size="small" type="danger">正则匹配</el-tag>
+          <!-- match_type tag 已下沉到左侧目录树的接口节点 chip，这里不再重复展示 -->
         </div>
       </div>
 
       <div class="ad-header-row ad-header-row-secondary">
         <div class="ad-url-group">
+          <!-- Mock URL：点击即复制。带 hover 提示 + 末尾微型复制图标，
+               不再单独占一个"URL"按钮，节省横向空间 -->
           <el-tooltip content="点击复制 Mock URL" placement="top">
-            <code class="mock-url-text" @click="onCopyMockUrl">{{ mockUrl }}</code>
+            <code class="mock-url-text" @click="onCopyMockUrl">
+              <span class="mock-url-value">{{ mockUrl }}</span>
+              <el-icon class="mock-url-copy-icon"><document-copy /></el-icon>
+            </code>
           </el-tooltip>
-          <el-button size="small" @click="onCopyMockUrl" title="复制 Mock URL">
-            <el-icon><document-copy /></el-icon>
-            <span>URL</span>
-          </el-button>
-          <el-button size="small" @click="onCopyCurl" title="复制 curl 命令">
-            <el-icon><promotion /></el-icon>
-            <span>cURL</span>
-          </el-button>
+          <el-tooltip content="复制 curl 命令" placement="top">
+            <el-button size="small" @click="onCopyCurl">
+              <el-icon><promotion /></el-icon>
+              <span>cURL</span>
+            </el-button>
+          </el-tooltip>
         </div>
         <div class="ad-header-actions">
           <!-- 路径匹配方式：决定请求 URL 如何与本接口注册的 path 比对
@@ -473,6 +473,9 @@ function onExampleDeleted(id: number) {
   flex: 0 0 auto;
 }
 .mock-url-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   color: var(--mp-color-text-secondary);
@@ -480,15 +483,27 @@ function onExampleDeleted(id: number) {
   padding: 3px 8px;
   border-radius: 4px;
   flex: 1 1 auto;
-  min-width: 0;                /* 配合 flex 让 ellipsis 工作 */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;             /* 整段 URL 可点击复制 */
+  min-width: 0;
+  cursor: pointer;
   transition: background 0.15s ease;
 }
 .mock-url-text:hover {
   background: var(--mp-color-fill-light, #ecf5ff);
+}
+.mock-url-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mock-url-copy-icon {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--mp-color-text-tertiary, #909399);
+}
+.mock-url-text:hover .mock-url-copy-icon {
+  color: var(--mp-color-primary, #409eff);
 }
 
 /* ===== 主体 ===== */
