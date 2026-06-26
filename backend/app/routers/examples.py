@@ -118,6 +118,9 @@ async def create_example(
         response_headers=body.response_headers,
         response_body=body.response_body,
         response_delay=body.response_delay,
+        delay_strategy=body.delay_strategy,
+        delay_min=body.delay_min,
+        delay_max=body.delay_max,
         is_default=body.is_default,
     )
     session.add(example)
@@ -220,6 +223,9 @@ async def clone_example(
         response_headers=source.response_headers,
         response_body=source.response_body,
         response_delay=source.response_delay,
+        delay_strategy=source.delay_strategy,
+        delay_min=source.delay_min,
+        delay_max=source.delay_max,
         is_default=False,
     )
     session.add(cloned)

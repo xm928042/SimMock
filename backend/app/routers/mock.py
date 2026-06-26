@@ -19,6 +19,7 @@ example 后返回；同时记录请求日志。
 from __future__ import annotations
 
 import asyncio
+import random
 import json
 import time
 from typing import Annotated, Any
@@ -187,8 +188,10 @@ async def mock_entry(
     elapsed = int((time.perf_counter() - started) * 1000)
 
     # 人工延迟（毫秒），不计入 latency_ms
-    if example.response_delay and example.response_delay > 0:
-        await asyncio.sleep(example.response_delay / 1000.0)
+    # 按 example.delay_strategy 计算实际等待时长；strategy 缺失时回退 response_delay
+    delay_ms = _resolve_delay_ms(example)
+    if delay_ms > 0:
+        await asyncio.sleep(delay_ms / 1000.0)
 
     if render_failed is not None:
         # 模板渲染失败：500 + 标准错误体；强制 application/json
@@ -256,3 +259,41 @@ def _pick_content_type(headers: dict[str, str]) -> str:
         if k.lower() == "content-type":
             return str(v) or "application/json"
     return "application/json"
+
+def _resolve_delay_ms(example) -> int:
+    """根据 example.delay_strategy + delay_min/max 计算本次响应的人工延迟（毫秒）。
+
+    策略说明：
+      - none           不延迟，返回 0
+      - fixed          固定 delay_min（或 response_delay 兜底）
+      - random_max     [0, delay_max] 之间均匀随机
+      - random_range   [delay_min, delay_max] 之间均匀随机
+      - weak_network    弱网模拟，默认 [800, 3000]ms 随机；可被 delay_min/max 覆盖
+      - 未知策略       回退使用 response_delay（向后兼容老数据）
+    """
+    strategy = getattr(example, "delay_strategy", None)
+    # strategy 缺失（None / 空字符串）时使用兼容 response_delay，避免老数据延迟丢失
+    if not strategy:
+        return int(example.response_delay or 0)
+    if strategy == "none":
+        return 0
+    if strategy == "fixed":
+        return int(example.delay_min or example.response_delay or 0)
+    if strategy == "random_max":
+        upper = int(example.delay_max or 0)
+        return random.randint(0, upper) if upper > 0 else 0
+    if strategy == "random_range":
+        low = int(example.delay_min or 0)
+        high = int(example.delay_max or 0)
+        if high < low:
+            low, high = high, low
+        return random.randint(low, high)
+    if strategy == "weak_network":
+        low = int(example.delay_min if example.delay_min is not None else 800)
+        high = int(example.delay_max if example.delay_max is not None else 3000)
+        if high < low:
+            low, high = high, low
+        return random.randint(low, high)
+    # 兜底兼容老数据
+    return int(example.response_delay or 0)
+

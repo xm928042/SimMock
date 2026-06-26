@@ -17,6 +17,10 @@ export interface ApiExample {
   response_headers?: Record<string, string> | null
   response_body?: string | null
   response_delay: number
+  // M17 延迟策略；后端会根据 strategy + delay_min/max 计算实际延迟
+  delay_strategy?: 'none' | 'fixed' | 'random_max' | 'random_range' | 'weak_network'
+  delay_min?: number | null
+  delay_max?: number | null
   is_default: boolean
   created_at?: string
 }

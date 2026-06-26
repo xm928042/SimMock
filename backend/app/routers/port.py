@@ -52,6 +52,9 @@ def _serialize_example(ex: ApiExample) -> dict[str, Any]:
         "response_headers": ex.response_headers,
         "response_body": ex.response_body,
         "response_delay": ex.response_delay,
+        "delay_strategy": ex.delay_strategy,
+        "delay_min": ex.delay_min,
+        "delay_max": ex.delay_max,
         "is_default": bool(ex.is_default),
     }
 
@@ -381,6 +384,9 @@ async def import_project(
                 response_headers=ex_raw.get("response_headers"),
                 response_body=ex_raw.get("response_body"),
                 response_delay=int(ex_raw.get("response_delay") or 0),
+                delay_strategy=str(ex_raw.get("delay_strategy") or "none"),
+                delay_min=ex_raw.get("delay_min"),
+                delay_max=ex_raw.get("delay_max"),
                 is_default=bool(ex_raw.get("is_default")),
             )
             session.add(ex)

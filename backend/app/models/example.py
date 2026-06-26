@@ -4,7 +4,13 @@
 - match_headers / match_query：可选的"路由到该 example"的条件
 - is_default：未命中条件 example 时回退到 default
 - response_body：模板字符串，M3 接入 Jinja2/JSON 模板引擎执行
-- response_delay：毫秒级人工延迟
+- response_delay：毫秒级人工延迟（保留为兼容字段，已被 delay_strategy 替代）
+- delay_strategy / delay_min / delay_max：M17 引入的延迟策略
+  * none            不延迟
+  * fixed           固定 delay_min ms
+  * random_max     0~delay_max ms 均匀随机
+  * random_range   delay_min~delay_max ms 均匀随机
+  * weak_network    弱网模拟（默认 800~3000 ms 范围）
 """
 
 from datetime import datetime, timezone
@@ -48,6 +54,10 @@ class ApiExample(Base):
     response_headers = Column(JSON, nullable=True)
     response_body = Column(Text, nullable=True)
     response_delay = Column(Integer, nullable=False, default=0)
+    # M17：延迟策略字段。delay_strategy 非空且默认 'none'
+    delay_strategy = Column(String(20), nullable=False, default="none")
+    delay_min = Column(Integer, nullable=True)
+    delay_max = Column(Integer, nullable=True)
     is_default = Column(Boolean, nullable=False, default=False)
 
     created_at = Column(DateTime(timezone=True), default=_utcnow)

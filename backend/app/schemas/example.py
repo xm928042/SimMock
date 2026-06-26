@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ExampleBase(BaseModel):
@@ -18,7 +18,44 @@ class ExampleBase(BaseModel):
     response_headers: dict[str, Any] | None = None
     response_body: str | None = None
     response_delay: int = Field(0, ge=0, le=60_000)
+    # M17：延迟策略；默认 none（无延时）。后端会基于 strategy + min/max 推导出
+    # 实际生效的延迟，response_delay 仅用于向后兼容（旧客户端调用）。
+    delay_strategy: Literal[
+        "none", "fixed", "random_max", "random_range", "weak_network"
+    ] = "none"
+    delay_min: int | None = Field(None, ge=0, le=60_000)
+    delay_max: int | None = Field(None, ge=0, le=60_000)
     is_default: bool = False
+
+    @model_validator(mode="after")
+    def _check_delay_fields(self) -> "ExampleBase":
+        """根据 strategy 校验 min/max 必要性与大小关系。"""
+        st = self.delay_strategy
+        if st == "fixed":
+            if self.delay_min is None:
+                # 兼容老调用方：把 response_delay 灌进 delay_min
+                self.delay_min = self.response_delay or 0
+            self.delay_max = self.delay_min
+        elif st == "random_max":
+            if not self.delay_max or self.delay_max <= 0:
+                raise ValueError("random_max 模式需提供 delay_max > 0")
+            self.delay_min = 0
+        elif st == "random_range":
+            if self.delay_min is None or self.delay_max is None:
+                raise ValueError("random_range 模式需同时提供 delay_min 和 delay_max")
+            if self.delay_min > self.delay_max:
+                raise ValueError("delay_min 不能大于 delay_max")
+        elif st == "weak_network":
+            # 弱网默认 800~3000ms，前端不传也合法
+            if self.delay_min is None:
+                self.delay_min = 800
+            if self.delay_max is None:
+                self.delay_max = 3000
+        elif st == "none":
+            # 清空，避免脏数据
+            self.delay_min = None
+            self.delay_max = None
+        return self
 
 
 class ExampleCreate(ExampleBase):
@@ -33,6 +70,11 @@ class ExampleUpdate(BaseModel):
     response_headers: dict[str, Any] | None = None
     response_body: str | None = None
     response_delay: int | None = Field(None, ge=0, le=60_000)
+    delay_strategy: Literal[
+        "none", "fixed", "random_max", "random_range", "weak_network"
+    ] | None = None
+    delay_min: int | None = Field(None, ge=0, le=60_000)
+    delay_max: int | None = Field(None, ge=0, le=60_000)
     is_default: bool | None = None
 
 
@@ -48,5 +90,8 @@ class ExampleRead(BaseModel):
     response_headers: dict[str, Any] | None
     response_body: str | None
     response_delay: int
+    delay_strategy: str
+    delay_min: int | None
+    delay_max: int | None
     is_default: bool
     created_at: datetime

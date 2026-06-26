@@ -331,6 +331,9 @@ async def clone_api(
                 response_headers=ex.response_headers,
                 response_body=ex.response_body,
                 response_delay=ex.response_delay,
+                delay_strategy=ex.delay_strategy,
+                delay_min=ex.delay_min,
+                delay_max=ex.delay_max,
                 # 强制为 False：克隆出的 example 不应自动顶替原默认
                 is_default=False,
             )

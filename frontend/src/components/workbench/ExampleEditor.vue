@@ -17,8 +17,72 @@
         <el-form-item label="状态码">
           <el-input-number v-model="form.status_code" :min="100" :max="599" />
         </el-form-item>
-        <el-form-item label="延迟(ms)">
-          <el-input-number v-model="form.response_delay" :min="0" :max="60000" />
+        <!-- M17 延迟策略：替代单一的「延迟 (ms)」输入框
+             - 下拉选策略，旁边按策略类型显示不同的输入项
+             - 弱网模拟使用 800~3000ms 预设；用户也可改 -->
+        <el-form-item label="延迟">
+          <el-select
+            v-model="form.delay_strategy"
+            size="small"
+            style="width: 130px"
+            @change="onDelayStrategyChange"
+          >
+            <el-option label="无延时" value="none" />
+            <el-option label="固定延时" value="fixed" />
+            <el-option label="随机延时" value="random_max" />
+            <el-option label="范围随机延时" value="random_range" />
+            <el-option label="模拟弱网" value="weak_network" />
+          </el-select>
+
+          <!-- 固定：单输入 ms -->
+          <template v-if="form.delay_strategy === 'fixed'">
+            <el-input-number
+              v-model="form.delay_min"
+              :min="0"
+              :max="60000"
+              size="small"
+              style="margin-left:8px;width:130px"
+              placeholder="毫秒"
+            />
+            <span class="delay-unit">ms</span>
+          </template>
+
+          <!-- 随机：单 max，下限固定 0 -->
+          <template v-else-if="form.delay_strategy === 'random_max'">
+            <span class="delay-tag">0 ~</span>
+            <el-input-number
+              v-model="form.delay_max"
+              :min="1"
+              :max="60000"
+              size="small"
+              style="width:130px"
+              placeholder="上限毫秒"
+            />
+            <span class="delay-unit">ms</span>
+          </template>
+
+          <!-- 范围：min ~ max -->
+          <template v-else-if="form.delay_strategy === 'random_range' || form.delay_strategy === 'weak_network'">
+            <el-input-number
+              v-model="form.delay_min"
+              :min="0"
+              :max="60000"
+              size="small"
+              style="margin-left:8px;width:110px"
+              placeholder="下限"
+            />
+            <span class="delay-tag">~</span>
+            <el-input-number
+              v-model="form.delay_max"
+              :min="1"
+              :max="60000"
+              size="small"
+              style="width:110px"
+              placeholder="上限"
+            />
+            <span class="delay-unit">ms</span>
+            <span v-if="form.delay_strategy === 'weak_network'" class="delay-hint">默认 800~3000ms 模拟移动弱网</span>
+          </template>
         </el-form-item>
         <el-form-item label="默认">
           <el-switch v-model="form.is_default" />
@@ -244,7 +308,21 @@ const emit = defineEmits<{
   (e: 'deleted', id: number): void
 }>()
 
-const form = reactive<ApiExample>({ ...props.modelValue })
+/**
+ * form：本编辑器维护的可写副本。
+ * 对于老数据（没有 delay_strategy）按业务规则补默认：
+ *   - response_delay > 0  →  fixed（沿用原延迟值）
+ *   - response_delay = 0  →  none
+ * 这样老数据进入编辑器时延迟下拉始终有值，UI 不出现空白选项。
+ */
+const _initial = { ...props.modelValue }
+if (!_initial.delay_strategy) {
+  _initial.delay_strategy = (_initial.response_delay || 0) > 0 ? 'fixed' : 'none'
+  if (_initial.delay_strategy === 'fixed' && _initial.delay_min == null) {
+    _initial.delay_min = _initial.response_delay || 0
+  }
+}
+const form = reactive<ApiExample>(_initial)
 const saving = ref(false)
 const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
@@ -696,6 +774,46 @@ async function onDelete() {
  * - 把 requestCtx 里复杂结构（path_params/body）有意忽略：本接口只看
  *   header/query 是否被满足，避免把 UI 上的杂项数据传过去引发误解
  */
+/**
+ * 切换延迟策略时，补齐字段默认，避免 UI 出现"选了模式但无值"的怪状态：
+ *   - none           清空 min/max
+ *   - fixed          缺失时给 0
+ *   - random_max     缺失时给 1000
+ *   - random_range   缺失时给 0/1000
+ *   - weak_network   缺失时给 800/3000（弱网典型值）
+ * 同步把 response_delay 维持成 delay_min（fixed）或 0（其它），让兜底字段
+ * 在后端也保持一份合理值。
+ */
+function onDelayStrategyChange(v: string) {
+  switch (v) {
+    case 'none':
+      form.delay_min = null
+      form.delay_max = null
+      form.response_delay = 0
+      break
+    case 'fixed':
+      if (form.delay_min == null) form.delay_min = 0
+      form.delay_max = form.delay_min
+      form.response_delay = form.delay_min || 0
+      break
+    case 'random_max':
+      if (!form.delay_max) form.delay_max = 1000
+      form.delay_min = 0
+      form.response_delay = 0
+      break
+    case 'random_range':
+      if (form.delay_min == null) form.delay_min = 0
+      if (!form.delay_max) form.delay_max = 1000
+      form.response_delay = 0
+      break
+    case 'weak_network':
+      if (form.delay_min == null) form.delay_min = 800
+      if (!form.delay_max) form.delay_max = 3000
+      form.response_delay = 0
+      break
+  }
+}
+
 async function onMatchTest() {
   if (!exampleId.value) return
   if (isDirty.value) {
@@ -998,4 +1116,21 @@ defineExpose({ isDirty })
   color: #409eff;
 }
 
+
+/* M17 延迟策略 UI */
+.delay-tag {
+  color: #909399;
+  font-size: 12.5px;
+  margin: 0 6px;
+}
+.delay-unit {
+  color: #909399;
+  font-size: 12px;
+  margin-left: 6px;
+}
+.delay-hint {
+  color: #909399;
+  font-size: 11.5px;
+  margin-left: 8px;
+}
 </style>
