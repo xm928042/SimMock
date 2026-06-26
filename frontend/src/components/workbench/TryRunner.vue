@@ -1,72 +1,38 @@
 <!--
-  「试一试」抽屉：用模拟请求上下文测一发请求，看本 example 会不会命中。
+  「试一试」抽屉：用模拟模拟请求发一次真实 Mock 请求，展示完整返回。
 
-  设计取舍（2026-06）：
-    - 原先这里既能跑「单表达式调试」又能「测命中」，两个动作语义差很多，
-      把按钮挤在一起反而让用户分不清。
-    - 现在职责拆开：单表达式的运行/调试移到「函数库」抽屉里（那里本来就是
-      查可用函数 + 试运行的场景，承上启下）；本抽屉只负责"模拟请求看命中"。
-    - 模拟请求上下文（method/path/headers/query/body）依旧是双向同步回
-      父组件 ExampleEditor 的 requestCtx，所以编辑器的「实时预览」也会
-      使用同一份模拟数据。
+  设计取舍：
+  - 之前还保留"测试请求"按钮只做匹配条件检测，但现在「测试发送」
+    已经是真打一次 Mock 端点，命不命中 + 返回什么状态/body 全真实
+    链路都跑到了，测试请求的结论不如测试发送直接，故去掉。
+  - 模拟请求上下文（method/path/headers/query/body）双向同步回
+    父组件 ExampleEditor 的 requestCtx，编辑器的「实时预览」也使用
+    同一份模拟数据。
 -->
 <template>
-  <el-drawer v-model="open" title="试一试 / 测试请求" direction="rtl" size="40%">
+  <el-drawer v-model="open" title="试一试" direction="rtl" size="40%">
     <div class="ctx-hint">
-      在此填入模拟请求字段（与「实时预览」共享），点击底部「测试请求」即可看到
-      该请求是否会命中本 Stub、最终会路由到哪个 Stub。
+      在此填入模拟请求字段（与「实时预览」共享），点击「测试发送」即可看到
+      该请求经 Mock 路由返回的完整响应。
     </div>
 
-    <!-- 模拟请求上下文：本抽屉是唯一编辑入口；默认展开 -->
     <request-context-form
       v-model="localCtx"
       v-model:open="ctxOpen"
     />
 
     <div class="action-bar">
-      <el-tooltip content="按当前模拟请求真打一次 Mock 端点，查看完整响应（状态/响应头/响应体）" placement="top">
+      <el-tooltip content="用当前模拟请求真打一次 Mock 端点，查看完整响应" placement="top">
         <el-button
+          type="primary"
           plain
           :loading="sending"
           :disabled="!mockBaseUrl"
           @click="onSend"
         >测试发送</el-button>
       </el-tooltip>
-      <el-tooltip
-        :content="exampleId ? '只测匹配条件是否会路由到本 Stub（不真打接口）' : '本 Stub 尚未保存，先保存再测试'"
-        placement="top"
-      >
-        <el-button
-          type="primary"
-          plain
-          :loading="matchTesting"
-          :disabled="!exampleId"
-          @click="onMatchTest"
-        >测试请求</el-button>
-      </el-tooltip>
     </div>
 
-    <!-- 命中测试结果：抽屉里就近渲染一份；同时通过 @match-result 事件
-         回写到父组件，路由匹配卡下方的 alert 也会同步更新 -->
-    <el-alert
-      v-if="matchResult"
-      :type="matchResult.would_be_selected ? 'success' : 'warning'"
-      show-icon
-      :closable="true"
-      class="match-alert"
-      @close="matchResult = null"
-    >
-      <template #title>{{ matchResult.would_be_selected ? '会命中本 Stub' : '不会命中本 Stub' }}</template>
-      <div>{{ matchResult.reason }}</div>
-      <div v-if="matchResult.selected_example_name && !matchResult.would_be_selected">
-        实际将路由到：{{ matchResult.selected_example_name }}
-      </div>
-    </el-alert>
-
-    <!--
-      模拟响应预览：测试发送后展示真实 mock 端点返回的状态码、耗时、
-      响应头、响应体。让用户在抽屉里就能完整看到"这个请求实际拿到什么"。
-    -->
     <section v-if="sendResult" class="send-result">
       <div class="sr-head">
         <span class="sr-status" :style="{ background: statusColor(sendResult.status) }">
@@ -108,28 +74,17 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-
-// 命中测试 API：和模板试一试是两件事，单表达式调试已经搬到 FunctionLibrary
-import { matchTestExample, type MatchTestResult } from '@/api/examples'
 import type { RequestCtx } from '@/api/template'
-import { ElMessage } from 'element-plus'
 import RequestContextForm from './RequestContextForm.vue'
 
 const props = defineProps<{
   visible: boolean
   requestCtx?: RequestCtx
-  /** 当前 example 的 id；为 null 表示用户还没保存过本 example，无法测命中 */
-  exampleId?: number | null
-  /** 父组件是否有未保存改动；测命中要基于已保存的匹配条件，否则误导 */
-  isDirty?: boolean
-  /** Mock 端点的基础 URL（origin + project.base_path），用来拼出"测试发送"按钮真正打的目标 */
   mockBaseUrl?: string
 }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'update:requestCtx', v: RequestCtx): void
-  /** 把命中测试结果抛回父组件，父组件会在路由匹配卡下方渲染 alert */
-  (e: 'match-result', v: MatchTestResult): void
 }>()
 
 const open = computed({
@@ -137,32 +92,22 @@ const open = computed({
   set: (v) => emit('update:visible', v),
 })
 
-// 抽屉内维护一份 ctx 副本，避免直接改父组件的预览上下文；
-// 抽屉每次打开时同步一次父组件最新值
 const localCtx = ref<RequestCtx>(cloneCtx(props.requestCtx))
 const ctxOpen = ref(true)
 
 watch(
   () => props.visible,
   (v) => {
-    if (v) localCtx.value = cloneCtx(props.requestCtx)
+    if (v) {
+      localCtx.value = cloneCtx(props.requestCtx)
+      sendResult.value = null
+    }
   },
 )
-// 任何变化都回写父组件，让「实时预览」也用同一份数据
 watch(
   localCtx,
-  (v) => {
-    emit('update:requestCtx', v)
-  },
+  (v) => { emit('update:requestCtx', v) },
   { deep: true },
-)
-
-// 切换 example 时清掉旧结论，避免误导
-watch(
-  () => props.exampleId,
-  () => {
-    matchResult.value = null
-  },
 )
 
 function cloneCtx(src: RequestCtx | undefined): RequestCtx {
@@ -183,38 +128,7 @@ function cloneCtx(src: RequestCtx | undefined): RequestCtx {
   }
 }
 
-const matchTesting = ref(false)
-const matchResult = ref<MatchTestResult | null>(null)
-
-async function onMatchTest() {
-  if (!props.exampleId) return
-  // 有未保存改动时拦截：否则测试用的是上次保存的匹配条件，结论会和
-  // 用户当前编辑器里看到的不一致，反而误导
-  if (props.isDirty) {
-    ElMessage.warning('请先保存当前修改，否则测试基于的是上次保存的匹配条件')
-    return
-  }
-  matchTesting.value = true
-  try {
-    const { data } = await matchTestExample(props.exampleId, {
-      method: localCtx.value.method || 'GET',
-      headers: localCtx.value.headers || {},
-      query: localCtx.value.query || {},
-    })
-    matchResult.value = data
-    emit('match-result', data)
-  } finally {
-    matchTesting.value = false
-  }
-}
-
-/* ============================================================
- *  测试发送：用模拟请求真打一次 mock 端点，展示完整响应
- *  - 不走 axios client：避免被全局 token 拦截器加 Authorization
- *  - URL = mockBaseUrl + localCtx.path + ?query
- *  - body 仅在非 GET/HEAD 时带
- *  - 响应 body 按 Content-Type 简单格式化，方便阅读
- * ============================================================ */
+/* 测试发送：用模拟请求真打一次 mock 端点，展示完整响应 */
 interface SendResp {
   status: number
   durationMs: number
@@ -222,7 +136,6 @@ interface SendResp {
   contentType: string
   headers: Record<string, string>
   body: string
-  /** 渲染用：json/xml/html/text，由 contentType 推断 */
   format: 'json' | 'xml' | 'html' | 'text'
   error?: string
 }
@@ -231,17 +144,11 @@ const bodyOpen = ref(false)
 const sending = ref(false)
 const sendResult = ref<SendResp | null>(null)
 
-watch(
-  () => props.exampleId,
-  () => { sendResult.value = null },
-)
-
 function buildSendUrl(): string {
   const base = (props.mockBaseUrl || '').replace(/\/$/, '')
   const rawPath = localCtx.value.path || '/'
   const path = rawPath.startsWith('/') ? rawPath : '/' + rawPath
   const url = new URL(base + path, typeof window !== 'undefined' ? window.location.origin : 'http://localhost')
-  // 把模拟 query 写到 URL
   const q = localCtx.value.query || {}
   for (const [k, v] of Object.entries(q)) {
     if (k) url.searchParams.append(k, v ?? '')
@@ -266,8 +173,6 @@ function prettyBody(body: string, fmt: SendResp['format']): string {
 }
 
 async function onSend() {
-  // 不必要求 example 已保存——发送走的是真实 mock 路由，
-  // 命中谁就显示谁的响应；用户能直接看到"现在改了模板但没保存"会拿到什么
   const url = buildSendUrl()
   const method = (localCtx.value.method || 'GET').toUpperCase()
   const headers = new Headers()
@@ -332,19 +237,12 @@ function statusColor(code: number): string {
   margin-bottom: 10px;
   line-height: 1.5;
 }
-
-/* 测试请求按钮独立成一行 action-bar：和列表 / 表单留出呼吸空间 */
 .action-bar {
   margin: 14px 0 8px;
   display: flex;
   justify-content: flex-end;
 }
-
-.match-alert {
-  margin-top: 8px;
-}
-
-/* 模拟响应预览 ================================ */
+.match-alert { margin-top: 8px; }
 .send-result {
   margin-top: 12px;
   border: 1px solid #f0f2f5;
@@ -367,10 +265,7 @@ function statusColor(code: number): string {
   min-width: 36px;
   text-align: center;
 }
-.sr-meta {
-  font-size: 12px;
-  color: #909399;
-}
+.sr-meta { font-size: 12px; color: #909399; }
 .sr-url {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
@@ -401,18 +296,12 @@ function statusColor(code: number): string {
   padding: 3px 4px;
   word-break: break-all;
 }
-.sr-h-key {
-  color: #606266;
-  font-weight: 500;
-  width: 35%;
-}
+.sr-h-key { color: #606266; font-weight: 500; width: 35%; }
 .sr-h-val {
   color: #303133;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-.sr-body-group {
-  margin-top: 6px;
-}
+.sr-body-group { margin-top: 6px; }
 .sr-body-summary {
   cursor: pointer;
   display: flex;
@@ -421,16 +310,8 @@ function statusColor(code: number): string {
   padding: 4px 0;
   user-select: none;
 }
-.sr-body-summary::-webkit-details-marker {
-  display: none;
-}
-.sr-body-info {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: #606266;
-}
+.sr-body-summary::-webkit-details-marker { display: none; }
+.sr-body-info { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #606266; }
 .sr-body-size { color: #909399; }
 .sr-body-toggle { font-size: 12px; color: #409eff; }
 .sr-body {

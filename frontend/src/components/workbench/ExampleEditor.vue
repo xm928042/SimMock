@@ -269,11 +269,8 @@
     <try-runner
       v-model:visible="tryVisible"
       v-model:request-ctx="requestCtx"
-      :example-id="exampleId || null"
-      :is-dirty="isDirty"
       :mock-base-url="props.mockBaseUrl || ''"
       @update:request-ctx="schedulePreview"
-      @match-result="(r) => (matchResult = r)"
     />
   </div>
 </template>
@@ -294,7 +291,6 @@ import { ElMessage } from 'element-plus'
 import {
   deleteExample,
   updateExample,
-  type MatchTestResult,
   type ApiExample,
 } from '@/api/examples'
 import {
@@ -356,7 +352,6 @@ const tryVisible = ref(false)
 // M14：命中测试相关状态
 // 用本组件局部 ref 而不是塞到 form 里，因为它跟「未保存修改」无关，
 // 不影响 isDirty 计算；matchResult 重新点测试按钮时整体替换。
-const matchResult = ref<MatchTestResult | null>(null)
 const exampleId = computed(() => form.id)
 
 // ===== 路由匹配条件（参考 wiremock-ui predicate 设计） =====
