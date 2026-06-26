@@ -138,9 +138,26 @@ async def mock_entry(
     if example.response_headers:
         for k, v in example.response_headers.items():
             final_headers[str(k)] = str(v)
-    # 默认 content-type
+
+    # ---- M18：Content-Type 派发 ----
+    # 优先级：
+    #   1) 响应头里**显式**写了 Content-Type（大小写不敏感）→ 用用户值，最高权威
+    #   2) example.response_format 不为空 → 按格式派发 CT
+    #      （json→application/json, xml→application/xml, html→text/html, text→text/plain）
+    #   3) 兜底 application/json
+    # 这样即使用户在响应头里漏写或写错 Content-Type 这个 key（例如写成 "Content"），
+    # 只要在响应模板上方选了正确的格式标签，请求拿到的 Content-Type 就是对的。
+    _RESP_FORMAT_TO_CT = {
+        "json": "application/json",
+        "xml": "application/xml",
+        "html": "text/html",
+        "text": "text/plain",
+    }
     if not any(k.lower() == "content-type" for k in final_headers):
-        final_headers["Content-Type"] = "application/json"
+        fmt = (getattr(example, "response_format", None) or "").lower()
+        final_headers["Content-Type"] = _RESP_FORMAT_TO_CT.get(
+            fmt, "application/json"
+        )
 
     # ---- M3-D：模板渲染 ----------------------------------------------------
     raw_body: str = example.response_body or ""

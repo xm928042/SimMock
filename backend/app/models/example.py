@@ -53,6 +53,11 @@ class ApiExample(Base):
     status_code = Column(Integer, nullable=False, default=200)
     response_headers = Column(JSON, nullable=True)
     response_body = Column(Text, nullable=True)
+    # M18：响应格式（json/xml/html/text），与"响应模板"上方的格式标签直接对应。
+    # 该字段决定运行时的 Content-Type 优先级——在用户没有显式写 Content-Type
+    # 响应头时，按此字段派发 CT（json→application/json, xml→application/xml,
+    # html→text/html, text→text/plain）。NULL 表示老数据未设置，走旧兜底。
+    response_format = Column(String(16), nullable=True)
     response_delay = Column(Integer, nullable=False, default=0)
     # M17：延迟策略字段。delay_strategy 非空且默认 'none'
     delay_strategy = Column(String(20), nullable=False, default="none")

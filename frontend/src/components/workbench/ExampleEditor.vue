@@ -581,6 +581,11 @@ function findContentTypeKey(headers: Record<string, any>): string | undefined {
  */
 function onFormatChange(fmt: string) {
   responseFormat.value = fmt
+  // M18：把格式作为 example 的一等公民字段写入；保存后后端会以此为
+  // Content-Type 派发依据（前提是用户没显式在响应头里写 Content-Type）。
+  // 这条改动是修复"切了 XML 但请求仍返回 JSON"的根因——之前依赖响应头
+  // 同步，一旦 key 写错（例如写成 "Content"），后端就走兜底 application/json。
+  ;(form as any).response_format = fmt
   const ct = RESP_FORMAT_TO_CT[fmt] || 'application/json'
   const hdrs: Record<string, any> = { ...((form.response_headers as any) || {}) }
   const existing = findContentTypeKey(hdrs)
@@ -598,6 +603,15 @@ function onFormatChange(fmt: string) {
  * 找不到任何映射时不动 responseFormat（保留上一轮选择 / 默认 json）。
  */
 function syncFormatFromHeaders() {
+  // 反推优先级：
+  //   1) example.response_format（M18 新字段，权威）
+  //   2) response_headers.Content-Type（兼容老数据 / 用户手填的情况）
+  //   3) 都没有：保持当前 responseFormat（默认 json）
+  const fmtField = ((form as any).response_format || '').toString().toLowerCase()
+  if (fmtField && RESP_FORMAT_TO_CT[fmtField]) {
+    responseFormat.value = fmtField
+    return
+  }
   const hdrs: Record<string, any> = (form.response_headers as any) || {}
   const key = findContentTypeKey(hdrs)
   if (!key) return

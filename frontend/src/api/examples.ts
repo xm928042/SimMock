@@ -16,6 +16,9 @@ export interface ApiExample {
   status_code: number
   response_headers?: Record<string, string> | null
   response_body?: string | null
+  // M18 响应格式：与编辑器顶部的 JSON/XML/HTML/Text tab 一一对应
+  // 后端会按 显式 Content-Type > response_format > 兜底 json 的优先级派发 CT
+  response_format?: 'json' | 'xml' | 'html' | 'text' | null
   response_delay: number
   // M17 延迟策略；后端会根据 strategy + delay_min/max 计算实际延迟
   delay_strategy?: 'none' | 'fixed' | 'random_max' | 'random_range' | 'weak_network'
