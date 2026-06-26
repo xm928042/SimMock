@@ -6,6 +6,7 @@
 match_type 取值：
 - exact:    严格字符串相等
 - template: 形如 /orders/{id}，运行时提取命名参数
+- contains: api.path 作为子串出现在请求 path 即命中（不抽取参数）
 - regex:    用户自定义正则，必须能编译成功
 
 priority：候选 API 排序用；多个 API 命中同一请求时数值大的优先。

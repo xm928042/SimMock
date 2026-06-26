@@ -8,10 +8,11 @@
 API 匹配：
   - exact：sub_path 严格等于 api.path
   - template：api.path 形如 /orders/{id}，匹配并提取命名参数
+  - contains：api.path 作为子串出现在 sub_path 中即命中，不抽取参数
   - regex：用 re.fullmatch 测试，提取命名组
 
 候选排序（决出唯一胜者）：
-  1. match_type 优先级：exact > template > regex
+  1. match_type 优先级：exact > template > contains > regex
   2. priority 大的优先
   3. 同 priority：template 取参数多的；regex 取正则长的（粗略反映"更专一"）
   4. 仍并列：created_at 早的优先
@@ -105,19 +106,34 @@ def _match_regex(api_path: str, sub_path: str) -> dict[str, str] | None:
     return m.groupdict() if m.groupdict() else {}
 
 
+def _match_contains(api_path: str, sub_path: str) -> dict[str, str] | None:
+    """contains 匹配：api_path 作为普通字符串子串出现在 sub_path 即命中。
+
+    设计选择：
+      - 不抽取路径参数（要抽参用 template / regex）。
+      - 不做大小写归一：URL path 在 RFC3986 里是大小写敏感的，保持原样最少惊讶。
+      - 命中返回空 dict，未命中返回 None。
+    """
+    if not api_path:
+        return None
+    return {} if api_path in sub_path else None
+
+
 def _try_match(api: Api, sub_path: str) -> dict[str, str] | None:
     """根据 api.match_type 派发到具体匹配器。"""
     if api.match_type == "exact":
         return _match_exact(api.path, sub_path)
     if api.match_type == "template":
         return _match_template(api.path, sub_path)
+    if api.match_type == "contains":
+        return _match_contains(api.path, sub_path)
     if api.match_type == "regex":
         return _match_regex(api.path, sub_path)
     return None
 
 
 # match_type 字面量 → 排序权重（越大越优先）
-_MATCH_TYPE_WEIGHT = {"exact": 3, "template": 2, "regex": 1}
+_MATCH_TYPE_WEIGHT = {"exact": 4, "template": 3, "contains": 2, "regex": 1}
 
 
 def _rank_key(api: Api, path_params: dict[str, str]) -> tuple:
@@ -133,6 +149,9 @@ def _rank_key(api: Api, path_params: dict[str, str]) -> tuple:
     if api.match_type == "template":
         specificity = len(path_params)
     elif api.match_type == "regex":
+        specificity = len(api.path)
+    elif api.match_type == "contains":
+        # 包含匹配下：path 越长视为"越专一"，避免短前缀盖过长前缀
         specificity = len(api.path)
     return (
         _MATCH_TYPE_WEIGHT.get(api.match_type, 0),

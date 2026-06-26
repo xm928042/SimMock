@@ -213,3 +213,80 @@ def test_select_example_no_default_no_match():
     e.match_query = {"flag": "1"}
     e.created_at = datetime.now(timezone.utc)
     assert select_example([e], {}, {"flag": "0"}) is None
+
+@pytest.mark.asyncio
+async def test_match_contains_hits_substring(session):
+    """contains：api.path 出现在请求 path 中即命中，不抽参数。"""
+    p_ = await _seed_project(session)
+    api = Api(
+        project_id=p_.id,
+        method="GET",
+        path="/orders",
+        match_type="contains",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="d", is_default=True))
+    await session.commit()
+
+    # 三种典型形态都应命中
+    for sub in ("/orders", "/api/orders", "/orders/123/items"):
+        r = await match_request(session, "demo", "GET", sub, {}, {})
+        assert r is not None, f"contains 未命中 {sub}"
+        assert r.path_params == {}
+        assert r.matched_rule == "contains"
+
+
+@pytest.mark.asyncio
+async def test_match_contains_misses_when_not_substring(session):
+    """contains：path 不作为子串出现时应不命中。"""
+    p_ = await _seed_project(session)
+    api = Api(
+        project_id=p_.id,
+        method="GET",
+        path="/orders",
+        match_type="contains",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="d", is_default=True))
+    await session.commit()
+
+    r = await match_request(session, "demo", "GET", "/users", {}, {})
+    assert r is None
+
+
+@pytest.mark.asyncio
+async def test_template_beats_contains_beats_regex(session):
+    """权重链：exact > template > contains > regex。
+    用同一项目 + 同一 path 段，让多个候选都能命中，验证排序顺序。"""
+    p_ = await _seed_project(session)
+    a_tpl = Api(
+        project_id=p_.id, method="GET", path="/orders/{id}", match_type="template"
+    )
+    a_contains = Api(
+        project_id=p_.id, method="GET", path="/orders", match_type="contains"
+    )
+    a_regex = Api(
+        project_id=p_.id, method="GET", path=r"^/orders/\d+$", match_type="regex"
+    )
+    session.add_all([a_tpl, a_contains, a_regex])
+    await session.commit()
+    for a in (a_tpl, a_contains, a_regex):
+        await session.refresh(a)
+        session.add(ApiExample(api_id=a.id, name="d", is_default=True))
+    await session.commit()
+
+    # template 应该赢
+    r = await match_request(session, "demo", "GET", "/orders/42", {}, {})
+    assert r is not None and r.api.id == a_tpl.id
+
+    # 把 template 干掉，contains 应该赢过 regex
+    a_tpl.match_type = "exact"  # 让 template 失效（exact 不会命中 /orders/42）
+    a_tpl.path = "/never-hit"
+    await session.commit()
+    r = await match_request(session, "demo", "GET", "/orders/42", {}, {})
+    assert r is not None and r.api.id == a_contains.id, "contains 应优先于 regex"
+

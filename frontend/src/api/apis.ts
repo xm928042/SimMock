@@ -6,7 +6,7 @@
  */
 import api from './client'
 
-export type MatchType = 'exact' | 'template' | 'regex'
+export type MatchType = 'exact' | 'template' | 'contains' | 'regex'
 export type HttpMethod =
   | 'GET'
   | 'POST'

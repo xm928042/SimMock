@@ -15,9 +15,10 @@
             <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
           </el-select>
           <el-input v-model="form.path" class="path-input" size="small" placeholder="/api/path" />
-          <el-tag v-if="form.match_type === 'exact'" size="small" type="info">精确</el-tag>
-          <el-tag v-else-if="form.match_type === 'template'" size="small" type="warning">模板</el-tag>
-          <el-tag v-else size="small" type="danger">正则</el-tag>
+          <el-tag v-if="form.match_type === 'exact'" size="small" type="info">精确匹配</el-tag>
+          <el-tag v-else-if="form.match_type === 'template'" size="small" type="warning">路径参数</el-tag>
+          <el-tag v-else-if="form.match_type === 'contains'" size="small" type="success">包含匹配</el-tag>
+          <el-tag v-else size="small" type="danger">正则匹配</el-tag>
         </div>
         <div class="ad-header-actions">
           <el-tooltip content="Mock URL" placement="top">
@@ -31,11 +32,45 @@
             <el-icon><promotion /></el-icon>
             <span>cURL</span>
           </el-button>
-          <el-select v-model="form.match_type" size="small" style="width: 80px">
-            <el-option label="精确" value="exact" />
-            <el-option label="模板" value="template" />
-            <el-option label="正则" value="regex" />
+          <!-- 路径匹配方式：决定请求 URL 如何与本接口注册的 path 比对
+               * exact：完全相等才命中（默认，最常用）
+               * template：path 里写 /orders/{id} 占位，抽到 path_params 供模板使用
+               * regex：path 当正则跑，命名组进 path_params
+               -->
+          <el-select
+            v-model="form.match_type"
+            size="small"
+            style="width: 130px"
+            popper-class="match-type-popper"
+          >
+            <el-option label="精确匹配" value="exact">
+              <div class="mt-opt">
+                <span class="mt-opt-label">精确匹配</span>
+                <span class="mt-opt-hint">完全相等：/orders/123 仅命中 /orders/123</span>
+              </div>
+            </el-option>
+            <el-option label="路径参数" value="template">
+              <div class="mt-opt">
+                <span class="mt-opt-label">路径参数</span>
+                <span class="mt-opt-hint">用 {id} 占位：/orders/{id} 命中 /orders/123</span>
+              </div>
+            </el-option>
+            <el-option label="包含匹配" value="contains">
+              <div class="mt-opt">
+                <span class="mt-opt-label">包含匹配</span>
+                <span class="mt-opt-hint">子串包含即命中：path 设 /orders 可匹配 /api/orders/...</span>
+              </div>
+            </el-option>
+            <el-option label="正则匹配" value="regex">
+              <div class="mt-opt">
+                <span class="mt-opt-label">正则匹配</span>
+                <span class="mt-opt-hint">把 path 当正则，命名组进 path_params</span>
+              </div>
+            </el-option>
           </el-select>
+          <el-tooltip placement="top" :content="matchTypeHelp" raw-content>
+            <el-icon class="match-type-help"><question-filled /></el-icon>
+          </el-tooltip>
           <span style="font-size:12px;color:#909399;margin-right:-4px">优先级</span>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" style="width: 90px" controls-position="right" />
           <el-button type="primary" size="small" :loading="saving" @click="onSaveBasic">保存</el-button>
@@ -103,7 +138,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { CopyDocument, DocumentCopy, Plus, Promotion, Star } from '@element-plus/icons-vue'
+import { CopyDocument, DocumentCopy, Plus, Promotion, QuestionFilled, Star } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -132,6 +167,32 @@ const METHODS: HttpMethod[] = [
   'HEAD',
   'OPTIONS',
 ]
+
+/**
+ * 路径匹配方式说明（在帮助 tooltip 内以 HTML 渲染）。
+ * 三种模式的差异：
+ *   - exact     完全相等才命中，最常见，等同 wiremock 的 urlEqualTo
+ *   - template  类似 wiremock 的 urlPathTemplate：用 {param} 占位，参数会注入 path_params
+ *   - regex     完整正则匹配（re.fullmatch），命名组进入 path_params
+ * 优先级：当多个接口都能命中时 exact > template > regex；同模式按优先级数字大者优先。
+ */
+const matchTypeHelp = `
+<div style="line-height:1.55;font-size:12px;max-width:340px">
+  <div style="margin-bottom:6px"><b>路径匹配方式</b>：决定请求 URL 如何与本接口的 path 比对。</div>
+  <div style="margin-bottom:4px"><b>精确匹配</b>（exact）：URL 路径必须完全相等。<br/>
+    示例 path <code>/orders/123</code> 仅命中 <code>/orders/123</code>。
+  </div>
+  <div style="margin-bottom:4px"><b>路径参数</b>（template）：用 <code>{param}</code> 占位，命中后参数进入 <code>path_params</code>，模板里用 <code>${"$"}{request.path_params.id}</code> 取值。<br/>
+    示例 <code>/orders/{id}</code> 命中 <code>/orders/123</code>，<code>id=123</code>。
+  </div>
+  <div style="margin-bottom:6px"><b>包含匹配</b>（contains）：请求路径只要出现接口 path 这一子串就命中，不抽取参数。<br/>
+    示例 path <code>/orders</code> 命中 <code>/api/orders</code>、<code>/orders/123/items</code>。
+  </div>
+  <div style="margin-bottom:6px"><b>正则匹配</b>（regex）：path 整体当 Python 正则跑 <code>re.fullmatch</code>，命名组进 <code>path_params</code>。<br/>
+    示例 <code>/orders/(?P&lt;id&gt;\\d+)</code> 命中 <code>/orders/123</code>。
+  </div>
+  <div style="color:#909399">同时命中多条时：精确 &gt; 路径参数 &gt; 包含 &gt; 正则；同类型再按优先级数字大者优先。</div>
+</div>`
 
 const route = useRoute()
 const apiId = computed(() => Number(route.params.apiId))

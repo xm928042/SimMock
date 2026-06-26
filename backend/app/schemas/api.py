@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # 与 ORM 中常量保持一致；改动时改 model + schema 两处
 _ALLOWED_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}
-_ALLOWED_MATCH_TYPES = {"exact", "template", "regex"}
+_ALLOWED_MATCH_TYPES = {"exact", "template", "contains", "regex"}
 
 
 class ApiBase(BaseModel):
@@ -18,7 +18,7 @@ class ApiBase(BaseModel):
 
     method: str = Field(..., max_length=10)
     path: str = Field(..., min_length=1, max_length=255)
-    match_type: Literal["exact", "template", "regex"] = "exact"
+    match_type: Literal["exact", "template", "contains", "regex"] = "exact"
     priority: int = Field(0, ge=0, le=1_000_000)
     directory_id: int = Field(0, ge=0)
     name: str | None = Field(None, max_length=100)
@@ -58,7 +58,7 @@ class ApiUpdate(BaseModel):
 
     method: str | None = Field(None, max_length=10)
     path: str | None = Field(None, min_length=1, max_length=255)
-    match_type: Literal["exact", "template", "regex"] | None = None
+    match_type: Literal["exact", "template", "contains", "regex"] | None = None
     priority: int | None = Field(None, ge=0, le=1_000_000)
     directory_id: int | None = Field(None, ge=0)
     name: str | None = Field(None, max_length=100)
