@@ -51,8 +51,9 @@
       <section class="expr-runner">
         <div class="expr-title">运行表达式</div>
         <div class="expr-hint">
-          会用左侧「实时预览」共享的请求上下文渲染；可直接引用
-          <code>${request.query.x}</code> / <code>random_int(1,100)</code> 等。
+          运行裸表达式，例如 <code>random_int(1,100)</code> 或
+          <code>request.query.x</code>；也支持直接粘 <code>${'$'}{...}</code>
+          模板片段（运行时会自动剥外壳）。
         </div>
         <el-input
           v-model="expr"
@@ -133,6 +134,24 @@ const expr = ref('random_int(1, 100)')
 const running = ref(false)
 const result = ref<TryResult | null>(null)
 
+/**
+ * 后端 /template/try 接口要的是"裸表达式"（random_int(1, 100)），
+ * 而函数库里展示的示例为了和"插入到模板"场景一致，全用 ${...} 包了
+ * 一层模板字面量。如果原样把 ${...} 灌给后端，会被表达式解析器当成
+ * 非法字符报 unexpected char '$' at 0。
+ *
+ * 这里做最小入口适配：运行前剥外层 ${...}（仅识别 "整段就是一个
+ * ${...}" 的情况；用户故意把字面量当字符串混在里面的少见情况不动）。
+ */
+function unwrapTemplateExpr(raw: string): string {
+  const s = (raw || '').trim()
+  if (s.startsWith('${') && s.endsWith('}')) {
+    // 简单平衡：去掉外层 ${ 和 }，内部允许嵌套花括号
+    return s.slice(2, -1).trim()
+  }
+  return s
+}
+
 // 点击某个函数卡的「试运行」：把示例写到表达式框并立刻执行一次，
 // 避免用户复制粘贴这一步
 async function onTry(snippet: string) {
@@ -148,7 +167,7 @@ async function onRun() {
       path_params: {}, body: '', client_ip: '',
     }
     const { data } = await tryExpression({
-      expression: expr.value,
+      expression: unwrapTemplateExpr(expr.value),
       request: ctx,
     })
     result.value = data
