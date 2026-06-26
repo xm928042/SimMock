@@ -112,14 +112,31 @@
               <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">默认</el-tag>
               <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
             </div>
+            <!--
+              操作按钮：常驻显示，独立成行。
+              旧版用 link 按钮 + position:absolute + hover 才显示，按钮小、
+              又叠在状态码/默认 tag 上，用户既不容易发现也容易被遮挡。
+              现在做成卡片底部右侧的方块图标按钮，浅色描边 + 文字 tooltip，
+              视觉权重和「默认」绿色 tag 平齐，不挤占卡片主体内容。
+            -->
             <div class="sl-item-actions" @click.stop>
               <el-tooltip v-if="!ex.is_default" content="设为默认" placement="top">
-                <el-button link type="primary" size="small" :loading="settingDefaultId === ex.id" @click="onSetDefault(ex)">
+                <el-button
+                  class="sl-action-btn sl-action-default"
+                  size="small"
+                  :loading="settingDefaultId === ex.id"
+                  @click="onSetDefault(ex)"
+                >
                   <el-icon><star /></el-icon>
                 </el-button>
               </el-tooltip>
-              <el-tooltip content="克隆" placement="top">
-                <el-button link size="small" :loading="cloningExampleId === ex.id" @click="onCloneExample(ex)">
+              <el-tooltip content="克隆此 Stub" placement="top">
+                <el-button
+                  class="sl-action-btn"
+                  size="small"
+                  :loading="cloningExampleId === ex.id"
+                  @click="onCloneExample(ex)"
+                >
                   <el-icon><copy-document /></el-icon>
                 </el-button>
               </el-tooltip>
@@ -622,19 +639,32 @@ function onExampleDeleted(id: number) {
   white-space: nowrap;
   flex: 1;
 }
+/* 操作按钮区：常驻显示，独立成行，不依赖 hover */
 .sl-item-actions {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: none;
-  gap: 2px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
 }
-.sl-item {
-  position: relative;
+/* 方块图标按钮：28x28，比 link 按钮更显眼且不挤占卡片宽度 */
+.sl-action-btn.el-button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 4px;
 }
-.sl-item:hover .sl-item-actions {
-  display: inline-flex;
+.sl-action-btn .el-icon {
+  font-size: 14px;
+}
+/* "设为默认"按钮：常态浅色星，hover 时变金黄，
+   让"设为默认"这件事在视觉上比"克隆"略重一些 */
+.sl-action-btn.sl-action-default {
+  color: #909399;
+}
+.sl-action-btn.sl-action-default:hover {
+  color: #e6a23c;
+  border-color: #f5dab1;
+  background: #fdf6ec;
 }
 
 /* ===== 右侧编辑器 ===== */
