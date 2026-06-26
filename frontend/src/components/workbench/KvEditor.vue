@@ -26,8 +26,12 @@
           <td>
             <el-input v-model="row.v" size="small" placeholder="值" @change="emitUp" />
           </td>
-          <td>
-            <el-button link size="small" type="danger" @click="removeRow(idx)">×</el-button>
+          <td class="kv-cell-action">
+            <el-tooltip content="删除该行" placement="top">
+              <el-button link size="small" type="danger" @click="removeRow(idx)">
+                <el-icon><delete /></el-icon>
+              </el-button>
+            </el-tooltip>
           </td>
         </tr>
       </tbody>
@@ -38,6 +42,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { Delete } from '@element-plus/icons-vue'
 
 const props = defineProps<{
   label: string
@@ -168,4 +173,6 @@ function emitUp() {
   font-weight: 500;
   color: #909399;
 }
+/* 操作列居中：图标按钮比"×"字符更需要稳定的视觉中心 */
+.kv-cell-action { text-align: center; }
 </style>
