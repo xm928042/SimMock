@@ -38,6 +38,7 @@ from app.schemas.api import (
     validate_regex_path,
 )
 from app.schemas.common import PaginatedResponse
+from app.services.audit_writer import write_audit
 
 router = APIRouter()
 
@@ -85,6 +86,7 @@ def _validate_path_for_match_type(match_type: str, path: str) -> None:
 async def create_api(
     body: ApiCreate,
     project: Annotated[Project, Depends(require_member)],
+    current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Api:
     """创建 API。"""
@@ -102,6 +104,20 @@ async def create_api(
         description=body.description,
     )
     session.add(api)
+    await session.flush()
+    snapshot = ApiRead.model_validate(api).model_dump(mode="json")
+    resource_name = f"{api.method} {api.path}"
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="create",
+        resource_type="api",
+        resource_id=api.id,
+        resource_name=resource_name,
+        snapshot_before=None,
+        snapshot_after=snapshot,
+    )
     await session.commit()
     await session.refresh(api)
     return api
@@ -188,9 +204,24 @@ async def update_api(
     if body.match_type or body.path:
         _validate_path_for_match_type(new_match_type, new_path)
 
+    snapshot_before = ApiRead.model_validate(api).model_dump(mode="json")
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(api, field, value)
-
+    await session.flush()
+    await session.refresh(api)
+    snapshot_after = ApiRead.model_validate(api).model_dump(mode="json")
+    resource_name = f"{api.method} {api.path}"
+    await write_audit(
+        session,
+        project_id=api.project_id,
+        user=current_user,
+        action="update",
+        resource_type="api",
+        resource_id=api.id,
+        resource_name=resource_name,
+        snapshot_before=snapshot_before,
+        snapshot_after=snapshot_after,
+    )
     await session.commit()
     await session.refresh(api)
     return api
@@ -207,6 +238,19 @@ async def delete_api(
     project = await load_project_or_404(session, api.project_id)
     await assert_member(session, project, current_user)
 
+    snapshot_before = ApiRead.model_validate(api).model_dump(mode="json")
+    resource_name = f"{api.method} {api.path}"
+    await write_audit(
+        session,
+        project_id=api.project_id,
+        user=current_user,
+        action="delete",
+        resource_type="api",
+        resource_id=None,
+        resource_name=resource_name,
+        snapshot_before=snapshot_before,
+        snapshot_after=None,
+    )
     await session.execute(delete(Api).where(Api.id == api.id))
     await session.commit()
 
@@ -339,6 +383,19 @@ async def clone_api(
             )
         )
 
+    snapshot = ApiRead.model_validate(cloned).model_dump(mode="json")
+    resource_name = f"{cloned.method} {cloned.path}"
+    await write_audit(
+        session,
+        project_id=cloned.project_id,
+        user=current_user,
+        action="create",
+        resource_type="api",
+        resource_id=cloned.id,
+        resource_name=resource_name,
+        snapshot_before=None,
+        snapshot_after=snapshot,
+    )
     await session.commit()
     await session.refresh(cloned)
     return cloned
