@@ -547,19 +547,66 @@ function onResponseBodyChange(next: string) {
   schedulePreview()
 }
 
+/**
+ * 响应格式 → Content-Type 映射（与"格式化/校验/预览"使用同一套语义）
+ * 单独提出来：onFormatChange 和首次进入时反向推断都依赖这张表
+ */
+const RESP_FORMAT_TO_CT: Record<string, string> = {
+  json: 'application/json',
+  xml: 'application/xml',
+  html: 'text/html',
+  text: 'text/plain',
+}
+
+/**
+ * 在响应头里"大小写不敏感"地找 Content-Type 这个 key。
+ * - HTTP header key 大小写不敏感（RFC 7230），但 JS 对象 key 严格
+ * - 找到返回真实存在的 key（保留用户原始写法）；找不到返回 undefined
+ */
+function findContentTypeKey(headers: Record<string, any>): string | undefined {
+  for (const k of Object.keys(headers || {})) {
+    if (k.toLowerCase() === 'content-type') return k
+  }
+  return undefined
+}
+
+/**
+ * 切换响应格式时：
+ *  1. 更新 responseFormat ref
+ *  2. 同步响应头里的 Content-Type；
+ *     - 已有任意大小写写法的 Content-Type：原地更新它的 value（保留 key 大小写）
+ *     - 没有：以标准写法 "Content-Type" 新增一行
+ *  通过整体替换 response_headers 引用，保证 KvEditor 子组件感知到变化。
+ */
 function onFormatChange(fmt: string) {
   responseFormat.value = fmt
-  // 自动切换 Content-Type
-  const ctMap: Record<string, string> = {
-    json: 'application/json',
-    xml: 'application/xml',
-    html: 'text/html',
-    text: 'text/plain',
+  const ct = RESP_FORMAT_TO_CT[fmt] || 'application/json'
+  const hdrs: Record<string, any> = { ...((form.response_headers as any) || {}) }
+  const existing = findContentTypeKey(hdrs)
+  if (existing) {
+    hdrs[existing] = ct
+  } else {
+    hdrs['Content-Type'] = ct
   }
-  const hdrs = (form.response_headers as any) || {}
-  if (!hdrs['Content-Type'] || Object.values(ctMap).includes(hdrs['Content-Type'])) {
-    hdrs['Content-Type'] = ctMap[fmt] || 'application/json'
-    form.response_headers = hdrs as any
+  form.response_headers = hdrs as any
+}
+
+/**
+ * 反向推断：从已有的 Content-Type 反推 responseFormat。
+ * 用在首次进入 example / 切换 example 时，确保 tab 高亮跟数据一致。
+ * 找不到任何映射时不动 responseFormat（保留上一轮选择 / 默认 json）。
+ */
+function syncFormatFromHeaders() {
+  const hdrs: Record<string, any> = (form.response_headers as any) || {}
+  const key = findContentTypeKey(hdrs)
+  if (!key) return
+  const ctValue = String(hdrs[key] || '').toLowerCase().trim()
+  // 用 includes 是为了兼容 "application/json; charset=utf-8" 这种带参数的写法
+  for (const [fmt, ct] of Object.entries(RESP_FORMAT_TO_CT)) {
+    if (ctValue.includes(ct)) {
+      responseFormat.value = fmt
+      return
+    }
   }
 }
 
@@ -877,6 +924,8 @@ watch(
     savedSnapshot = snapshotOf(next)
     preview.value = null
     issues.value = []
+    // 反推 responseFormat：让"返回格式"和响应头里的 Content-Type 一致
+    syncFormatFromHeaders()
     schedulePreview()
     // modelValue 变化时同步路由匹配条件
     initMatchConditions()
@@ -913,6 +962,8 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('beforeunload', onBeforeUnload)
+  // 首次挂载：根据已有 Content-Type 反推格式 tab
+  syncFormatFromHeaders()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown)
