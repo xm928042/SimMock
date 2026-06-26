@@ -17,6 +17,7 @@ from app.schemas.project import (
     ProjectRead,
     ProjectUpdate,
 )
+from app.services.audit_writer import write_audit
 
 router = APIRouter()
 
@@ -45,6 +46,19 @@ async def create_project(
         owner_id=current_user.id,
     )
     session.add(project)
+    await session.flush()
+    snapshot = ProjectRead.model_validate(project).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="create",
+        resource_type="project",
+        resource_id=project.id,
+        resource_name=project.name,
+        snapshot_before=None,
+        snapshot_after=snapshot,
+    )
     await session.commit()
     await session.refresh(project)
     return project
@@ -129,15 +143,31 @@ async def get_project_detail(
 async def update_project(
     body: ProjectUpdate,
     project: Annotated[Project, Depends(require_owner)],
+    current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
     """修改项目设置。仅 owner 可调用。
 
     code 是路由标识，V1 不允许修改（防止路由失效）；如需改 code 请重新创建项目。
     """
+    snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
     update_data = body.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         setattr(project, key, value)
+    await session.flush()
+    await session.refresh(project)
+    snapshot_after = ProjectRead.model_validate(project).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="update",
+        resource_type="project",
+        resource_id=project.id,
+        resource_name=project.name,
+        snapshot_before=snapshot_before,
+        snapshot_after=snapshot_after,
+    )
     await session.commit()
     await session.refresh(project)
     return project
@@ -146,6 +176,7 @@ async def update_project(
 @router.delete("/projects/{project_id}", status_code=204)
 async def delete_project(
     project: Annotated[Project, Depends(require_owner)],
+    current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ):
     """删除项目。仅 owner 可调用。
@@ -153,6 +184,18 @@ async def delete_project(
     级联删除：project_members 表里的关联记录会因外键 ON DELETE CASCADE 自动消失。
     M2 之后还会级联到 directories / apis / api_examples，M5 之后还有 request_logs。
     """
+    snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="delete",
+        resource_type="project",
+        resource_id=None,
+        resource_name=project.name,
+        snapshot_before=snapshot_before,
+        snapshot_after=None,
+    )
     await session.delete(project)
     await session.commit()
     # 204 No Content
