@@ -56,7 +56,7 @@ async def init_admin(username: str, password: str) -> int:
             return 1
 
         # bcrypt 哈希在 hash_password 内部完成，这里只关心数据落库
-        user = User(username=username, password_hash=hash_password(password))
+        user = User(username=username, password_hash=hash_password(password), is_admin=True)
         session.add(user)
         await session.commit()
         await session.refresh(user)
