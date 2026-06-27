@@ -22,6 +22,13 @@
             项目
           </router-link>
           <router-link
+            to="/audit"
+            class="nav-tab"
+            :class="{ active: activeMenu.startsWith('/audit') }"
+          >
+            审计
+          </router-link>
+          <router-link
             v-if="authStore.user?.is_admin"
             to="/users"
             class="nav-tab"

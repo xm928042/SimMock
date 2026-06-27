@@ -19,6 +19,8 @@ import { fileURLToPath, URL } from 'node:url'
 const FRONTEND_PATH_PREFIXES = [
   '/login',
   '/projects',
+  '/users',
+  '/audit',
   '/api',         // 已被下面单独 /api 代理处理；这里列出避免被 mock 兜底逻辑误吞
   '/@vite',
   '/@fs',

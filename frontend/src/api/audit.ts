@@ -21,6 +21,7 @@ export interface AuditLogQuery {
   resource_type?: string
   action?: string
   user_id?: number
+  project_id?: number
 }
 
 export interface PaginatedAuditLogs {
@@ -39,3 +40,12 @@ export function fetchAuditLogs(
     { params },
   )
 }
+
+export function fetchAllAuditLogs(params: AuditLogQuery = {}) {
+  return api.get<PaginatedAuditLogs>(`/api/v1/audit-logs`, { params })
+}
+
+export function restoreAuditLog(auditId: number) {
+  return api.post<AuditLogEntry>(`/api/v1/audit-logs/${auditId}/restore`)
+}
+

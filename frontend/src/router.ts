@@ -29,6 +29,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/audit',
+      name: 'audit',
+      component: () => import('@/views/AuditLogsView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       // 用户管理：全局视图，仅管理员可访问（路由守卫里按 meta.requiresAdmin 校验）
       path: '/users',
       name: 'users',

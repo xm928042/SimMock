@@ -184,6 +184,24 @@
               <span :title="row.created_at">{{ formatTime(row.created_at) }}</span>
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="100" align="right">
+            <template #default="{ row }">
+              <el-popconfirm
+                v-if="canRestoreAudit(row)"
+                :title="`确认还原此 ${resourceTypeLabel(row.resource_type)}？`"
+                confirm-button-text="还原"
+                cancel-button-text="取消"
+                @confirm="onRestoreAudit(row)"
+              >
+                <template #reference>
+                  <el-button link type="primary" :loading="auditRestoringId === row.id">
+                    还原
+                  </el-button>
+                </template>
+              </el-popconfirm>
+              <span v-else style="color: #c0c4cc">—</span>
+            </template>
+          </el-table-column>
         </el-table>
 
         <el-pagination
@@ -218,7 +236,7 @@ import {
   type ProjectMember,
 } from '@/api/members'
 import { searchUsers, type UserBrief } from '@/api/auth'
-import { fetchAuditLogs, type AuditLogEntry } from '@/api/audit'
+import { fetchAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { formatTime } from '@/utils/datetime'
 
 const route = useRoute()
@@ -387,6 +405,29 @@ function formatSnapshot(snapshot: Record<string, any> | null): string {
 
 function onAuditExpand(_row: AuditLogEntry) {
   // Expand toggle — no extra fetch needed; snapshots are inline
+}
+
+const AUDIT_RESTORABLE_TYPES = new Set(['api', 'example', 'directory'])
+const auditRestoringId = ref<number | null>(null)
+
+function canRestoreAudit(row: AuditLogEntry) {
+  if (row.action === 'create') return false
+  if (!AUDIT_RESTORABLE_TYPES.has(row.resource_type)) return false
+  if (!row.snapshot_before) return false
+  return true
+}
+
+async function onRestoreAudit(row: AuditLogEntry) {
+  auditRestoringId.value = row.id
+  try {
+    await restoreAuditLog(row.id)
+    ElMessage.success('已还原')
+    await loadAuditLogs()
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    auditRestoringId.value = null
+  }
 }
 
 watch(activeTab, (tab) => {
