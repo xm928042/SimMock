@@ -63,21 +63,8 @@
       >
         <el-table-column type="expand">
           <template #default="{ row }">
-            <div class="audit-snapshot-pair">
-              <div class="audit-snapshot-col" v-if="row.snapshot_before">
-                <div class="audit-snapshot-label">变更前</div>
-                <pre class="audit-json">{{ formatSnapshot(row.snapshot_before) }}</pre>
-              </div>
-              <div class="audit-snapshot-col" v-if="row.snapshot_after">
-                <div class="audit-snapshot-label">变更后</div>
-                <pre class="audit-json">{{ formatSnapshot(row.snapshot_after) }}</pre>
-              </div>
-              <div
-                v-if="!row.snapshot_before && !row.snapshot_after"
-                class="audit-snapshot-empty"
-              >
-                无快照数据
-              </div>
+            <div class="audit-expand">
+              <audit-diff :before="row.snapshot_before" :after="row.snapshot_after" />
             </div>
           </template>
         </el-table-column>
@@ -104,12 +91,17 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="资源" min-width="200">
+        <el-table-column label="资源" min-width="240">
           <template #default="{ row }">
-            <span class="audit-resource">
-              <span class="audit-resource-type">{{ resourceTypeLabel(row.resource_type) }}</span>
-              <span class="audit-resource-name">{{ row.resource_name || '—' }}</span>
-            </span>
+            <div class="audit-resource-cell">
+              <span class="audit-resource">
+                <span class="audit-resource-type">{{ resourceTypeLabel(row.resource_type) }}</span>
+                <span class="audit-resource-name">{{ row.resource_name || '—' }}</span>
+              </span>
+              <span v-if="changeSummary(row)" class="audit-change-summary">
+                {{ changeSummary(row) }}
+              </span>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="时间" width="180">
@@ -154,8 +146,10 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import AppShell from '@/components/AppShell.vue'
+import AuditDiff from '@/components/AuditDiff.vue'
 import { fetchAllAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { listProjects, type Project } from '@/api/projects'
+import { computeAuditDiff, summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
 
 const logs = ref<AuditLogEntry[]>([])
@@ -240,9 +234,10 @@ function resourceTypeLabel(type: string) {
   return map[type] || type
 }
 
-function formatSnapshot(snapshot: Record<string, any> | null): string {
-  if (!snapshot) return ''
-  return JSON.stringify(snapshot, null, 2)
+function changeSummary(row: AuditLogEntry): string {
+  return summarizeAuditDiff(
+    computeAuditDiff(row.snapshot_before, row.snapshot_after),
+  )
 }
 
 const RESTORABLE_TYPES = new Set(['api', 'example', 'directory'])
@@ -320,6 +315,11 @@ onMounted(async () => {
   color: var(--mp-color-text-regular);
   font-size: 13px;
 }
+.audit-resource-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
 .audit-resource {
   display: inline-flex;
   align-items: center;
@@ -335,37 +335,17 @@ onMounted(async () => {
 .audit-resource-name {
   color: var(--mp-color-text-primary);
 }
-.audit-snapshot-pair {
-  display: flex;
-  gap: 16px;
+.audit-change-summary {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.audit-expand {
   padding: 8px 16px 16px;
-}
-.audit-snapshot-col {
-  flex: 1;
-  min-width: 0;
-}
-.audit-snapshot-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--mp-color-text-secondary);
-  margin-bottom: 6px;
-}
-.audit-json {
-  margin: 0;
-  padding: 12px;
-  background: var(--mp-color-bg-soft);
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1.5;
-  max-height: 400px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.audit-snapshot-empty {
-  color: var(--mp-color-text-secondary);
-  font-size: 13px;
-  padding: 16px;
 }
 .audit-pagination {
   margin-top: 16px;

@@ -1,0 +1,260 @@
+<!--
+  审计变更详情 — 字段级 diff 视图
+
+  渲染 computeAuditDiff 产出的字段变更列表：
+  - 短字符串 / 数字 / 布尔：单行 key: before → after
+  - 长文本 / JSON：单独成块，上下展示 before / after，红绿底色区分
+  - create / delete：单值展示（新增绿色 / 删除红色）
+  - 只展示变更字段；底部提供「查看完整 JSON」开关作为兜底
+
+  无 props 副作用，纯展示组件。
+-->
+<template>
+  <div class="audit-diff">
+    <div v-if="diffs.length === 0" class="ad-empty">无字段级变更</div>
+
+    <ul v-else class="ad-list">
+      <li v-for="d in diffs" :key="d.key" class="ad-item" :class="`kind-${d.kind}`">
+        <div class="ad-field">
+          <span class="ad-key">{{ d.key }}</span>
+          <span class="ad-badge" :class="`badge-${d.kind}`">{{ kindLabel(d.kind) }}</span>
+        </div>
+
+        <!-- 短值 / 标量：行内 before → after -->
+        <div v-if="d.valueType === 'short' || d.valueType === 'scalar'" class="ad-inline">
+          <template v-if="d.kind === 'changed'">
+            <span class="ad-val ad-before">{{ formatValue(d.before) }}</span>
+            <span class="ad-arrow">→</span>
+            <span class="ad-val ad-after">{{ formatValue(d.after) }}</span>
+          </template>
+          <template v-else-if="d.kind === 'added'">
+            <span class="ad-val ad-after">{{ formatValue(d.after) }}</span>
+          </template>
+          <template v-else>
+            <span class="ad-val ad-before">{{ formatValue(d.before) }}</span>
+          </template>
+        </div>
+
+        <!-- 长文本 / JSON：上下分块 -->
+        <div v-else class="ad-block">
+          <div v-if="d.kind !== 'added'" class="ad-block-row ad-block-before">
+            <span class="ad-block-sign">-</span>
+            <pre class="ad-pre">{{ prettyValue(d.before) }}</pre>
+          </div>
+          <div v-if="d.kind !== 'removed'" class="ad-block-row ad-block-after">
+            <span class="ad-block-sign">+</span>
+            <pre class="ad-pre">{{ prettyValue(d.after) }}</pre>
+          </div>
+        </div>
+      </li>
+    </ul>
+
+    <!-- 完整 JSON 兜底 -->
+    <div class="ad-raw">
+      <el-button link type="primary" size="small" @click="showRaw = !showRaw">
+        {{ showRaw ? '收起完整 JSON' : '查看完整 JSON' }}
+      </el-button>
+      <div v-if="showRaw" class="ad-raw-pair">
+        <div v-if="before" class="ad-raw-col">
+          <div class="ad-raw-label">变更前</div>
+          <pre class="ad-pre">{{ prettyValue(before) }}</pre>
+        </div>
+        <div v-if="after" class="ad-raw-col">
+          <div class="ad-raw-label">变更后</div>
+          <pre class="ad-pre">{{ prettyValue(after) }}</pre>
+        </div>
+        <div v-if="!before && !after" class="ad-empty">无快照数据</div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import {
+  computeAuditDiff,
+  formatValue,
+  type DiffKind,
+  type FieldDiff,
+} from '@/utils/auditDiff'
+
+const props = defineProps<{
+  before: Record<string, any> | null
+  after: Record<string, any> | null
+}>()
+
+const showRaw = ref(false)
+
+const diffs = computed<FieldDiff[]>(() =>
+  computeAuditDiff(props.before, props.after),
+)
+
+function kindLabel(kind: DiffKind): string {
+  if (kind === 'added') return '新增'
+  if (kind === 'removed') return '删除'
+  return '修改'
+}
+
+/** 长文本/JSON 的多行展示：对象走 JSON.stringify(2)，字符串原样 */
+function prettyValue(value: unknown): string {
+  if (value === null || value === undefined) return '未设置'
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value, null, 2)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+</script>
+
+<style scoped>
+.audit-diff {
+  padding: 8px 4px;
+}
+.ad-empty {
+  color: var(--mp-color-text-secondary);
+  font-size: 13px;
+  padding: 8px 0;
+}
+.ad-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ad-item {
+  border: 1px solid var(--mp-color-border-light);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--mp-color-bg-card);
+}
+.ad-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.ad-key {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.ad-badge {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 4px;
+  line-height: 18px;
+}
+.badge-changed {
+  background: var(--mp-color-primary-soft);
+  color: var(--mp-color-primary);
+}
+.badge-added {
+  background: rgba(103, 194, 58, 0.12);
+  color: var(--mp-color-success);
+}
+.badge-removed {
+  background: rgba(245, 108, 108, 0.12);
+  color: var(--mp-color-danger);
+}
+
+.ad-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.ad-val {
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  padding: 1px 6px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+.ad-before {
+  background: rgba(245, 108, 108, 0.1);
+  color: var(--mp-color-danger);
+  text-decoration: line-through;
+  text-decoration-color: rgba(245, 108, 108, 0.5);
+}
+.ad-after {
+  background: rgba(103, 194, 58, 0.12);
+  color: var(--mp-color-success);
+}
+.ad-arrow {
+  color: var(--mp-color-text-secondary);
+}
+
+.ad-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ad-block-row {
+  display: flex;
+  gap: 6px;
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+.ad-block-before {
+  background: rgba(245, 108, 108, 0.08);
+}
+.ad-block-after {
+  background: rgba(103, 194, 58, 0.08);
+}
+.ad-block-sign {
+  font-family: monospace;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+.ad-block-before .ad-block-sign {
+  color: var(--mp-color-danger);
+}
+.ad-block-after .ad-block-sign {
+  color: var(--mp-color-success);
+}
+
+.ad-pre {
+  margin: 0;
+  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  flex: 1;
+  min-width: 0;
+}
+
+.ad-raw {
+  margin-top: 12px;
+  border-top: 1px dashed var(--mp-color-border-light);
+  padding-top: 8px;
+}
+.ad-raw-pair {
+  display: flex;
+  gap: 16px;
+  margin-top: 8px;
+}
+.ad-raw-col {
+  flex: 1;
+  min-width: 0;
+}
+.ad-raw-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mp-color-text-secondary);
+  margin-bottom: 6px;
+}
+.ad-raw-col .ad-pre {
+  background: var(--mp-color-bg-soft);
+  border-radius: 6px;
+  padding: 10px;
+  max-height: 360px;
+  overflow: auto;
+}
+</style>

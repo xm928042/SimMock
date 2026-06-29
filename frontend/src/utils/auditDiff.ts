@@ -1,0 +1,166 @@
+/**
+ * 审计日志字段级 diff 工具
+ *
+ * 把变更前后两个快照对比成「字段变更列表」，给 AuditDiff 组件渲染。
+ * - update：对比 before / after，只挑出真正变化的字段
+ * - create：只有 after，视为全部字段「新增」
+ * - delete：只有 before，视为全部字段「删除」
+ *
+ * 不翻译字段名（V1 直接用英文 key），值按类型分类，方便组件区分渲染。
+ */
+
+export type DiffKind = 'added' | 'removed' | 'changed'
+
+/** 值的展示分类，决定 AuditDiff 用哪种 UI 呈现 */
+export type ValueType = 'short' | 'long' | 'json' | 'scalar'
+
+export interface FieldDiff {
+  key: string
+  kind: DiffKind
+  before: unknown
+  after: unknown
+  valueType: ValueType
+}
+
+// 这些字段是自动生成 / 不可变的，diff 时跳过，避免噪音
+const IGNORED_KEYS = new Set(['id', 'created_at', 'updated_at', 'project_id', 'api_id'])
+
+// 超过这个长度的字符串视为「长文本」，单独成块展示
+const LONG_STRING_THRESHOLD = 80
+
+function classify(before: unknown, after: unknown): ValueType {
+  const sample = after !== undefined && after !== null ? after : before
+  if (sample === null || sample === undefined) return 'scalar'
+  if (typeof sample === 'object') return 'json'
+  if (typeof sample === 'string' && sample.length > LONG_STRING_THRESHOLD) {
+    return 'long'
+  }
+  if (typeof sample === 'string') return 'short'
+  // number / boolean
+  return 'scalar'
+}
+
+/** 深比较两个值是否相等（JSON 序列化对比，足够覆盖 mock 数据的快照场景） */
+function isEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (a === null || a === undefined || b === null || b === undefined) {
+    // null / undefined 视为等价（后端 None 序列化成 null）
+    return (a ?? null) === (b ?? null)
+  }
+  if (typeof a === 'object' || typeof b === 'object') {
+    try {
+      return JSON.stringify(a) === JSON.stringify(b)
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+/**
+ * 计算字段级 diff。
+ *
+ * @param before 变更前快照（create 时为 null）
+ * @param after  变更后快照（delete 时为 null）
+ */
+export function computeAuditDiff(
+  before: Record<string, any> | null | undefined,
+  after: Record<string, any> | null | undefined,
+): FieldDiff[] {
+  const result: FieldDiff[] = []
+
+  // create：只展示 after 的字段
+  if (!before && after) {
+    for (const key of Object.keys(after)) {
+      if (IGNORED_KEYS.has(key)) continue
+      if (after[key] === null || after[key] === undefined) continue
+      result.push({
+        key,
+        kind: 'added',
+        before: undefined,
+        after: after[key],
+        valueType: classify(undefined, after[key]),
+      })
+    }
+    return result
+  }
+
+  // delete：只展示 before 的字段
+  if (before && !after) {
+    for (const key of Object.keys(before)) {
+      if (IGNORED_KEYS.has(key)) continue
+      if (before[key] === null || before[key] === undefined) continue
+      result.push({
+        key,
+        kind: 'removed',
+        before: before[key],
+        after: undefined,
+        valueType: classify(before[key], undefined),
+      })
+    }
+    return result
+  }
+
+  // update：对比 before / after，只挑变化的字段
+  if (before && after) {
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)])
+    for (const key of keys) {
+      if (IGNORED_KEYS.has(key)) continue
+      if (isEqual(before[key], after[key])) continue
+      result.push({
+        key,
+        kind: 'changed',
+        before: before[key],
+        after: after[key],
+        valueType: classify(before[key], after[key]),
+      })
+    }
+  }
+
+  return result
+}
+
+/** 把值转成简短可读字符串，null/undefined → 「未设置」 */
+export function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return '未设置'
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'object') {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+/**
+ * 生成一行变更摘要，用于表格行内快速预览。
+ *
+ * - 0 个变更：返回空串（调用方自行处理）
+ * - 1 个变更：`path: /old → /new`
+ * - 多个变更：`path: /old → /new 等 N 项`
+ */
+export function summarizeAuditDiff(diffs: FieldDiff[]): string {
+  if (diffs.length === 0) return ''
+  const first = diffs[0]
+  const verb =
+    first.kind === 'added' ? '新增' : first.kind === 'removed' ? '删除' : ''
+
+  let head: string
+  if (first.kind === 'changed') {
+    // 长文本/JSON 不在行内展开值，只标字段名
+    if (first.valueType === 'long' || first.valueType === 'json') {
+      head = `${first.key} 已变更`
+    } else {
+      head = `${first.key}: ${formatValue(first.before)} → ${formatValue(first.after)}`
+    }
+  } else {
+    head = `${verb} ${first.key}`
+  }
+
+  if (diffs.length > 1) {
+    return `${head} 等 ${diffs.length} 项`
+  }
+  return head
+}
