@@ -149,7 +149,7 @@ import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
 import { fetchAllAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { listProjects, type Project } from '@/api/projects'
-import { computeAuditDiff, summarizeAuditDiff } from '@/utils/auditDiff'
+import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
 
 const logs = ref<AuditLogEntry[]>([])
@@ -235,9 +235,7 @@ function resourceTypeLabel(type: string) {
 }
 
 function changeSummary(row: AuditLogEntry): string {
-  return summarizeAuditDiff(
-    computeAuditDiff(row.snapshot_before, row.snapshot_after),
-  )
+  return summarizeAuditDiff(row.snapshot_before, row.snapshot_after)
 }
 
 const RESTORABLE_TYPES = new Set(['api', 'example', 'directory'])

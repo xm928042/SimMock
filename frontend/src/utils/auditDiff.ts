@@ -137,26 +137,28 @@ export function formatValue(value: unknown): string {
 /**
  * 生成一行变更摘要，用于表格行内快速预览。
  *
- * - 0 个变更：返回空串（调用方自行处理）
- * - 1 个变更：`path: /old → /new`
- * - 多个变更：`path: /old → /new 等 N 项`
+ * - delete（仅 before）：返回空串。资源列本身已显示"API GET /xxx"，
+ *   再逐字段列"删除 method/path/..."只会让删除记录显得杂乱，没有信息量。
+ * - create（仅 after）：返回空串。资源列已说明新建了什么。
+ * - update：`path: /old → /new`，多字段附"等 N 项"
  */
-export function summarizeAuditDiff(diffs: FieldDiff[]): string {
+export function summarizeAuditDiff(
+  before: Record<string, any> | null | undefined,
+  after: Record<string, any> | null | undefined,
+): string {
+  // 删除 / 创建不在行内逐字段展开，避免列表杂乱
+  if (!before || !after) return ''
+
+  const diffs = computeAuditDiff(before, after)
   if (diffs.length === 0) return ''
   const first = diffs[0]
-  const verb =
-    first.kind === 'added' ? '新增' : first.kind === 'removed' ? '删除' : ''
 
   let head: string
-  if (first.kind === 'changed') {
+  if (first.valueType === 'long' || first.valueType === 'json') {
     // 长文本/JSON 不在行内展开值，只标字段名
-    if (first.valueType === 'long' || first.valueType === 'json') {
-      head = `${first.key} 已变更`
-    } else {
-      head = `${first.key}: ${formatValue(first.before)} → ${formatValue(first.after)}`
-    }
+    head = `${first.key} 已变更`
   } else {
-    head = `${verb} ${first.key}`
+    head = `${first.key}: ${formatValue(first.before)} → ${formatValue(first.after)}`
   }
 
   if (diffs.length > 1) {

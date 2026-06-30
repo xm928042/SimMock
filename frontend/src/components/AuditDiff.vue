@@ -11,43 +11,55 @@
 -->
 <template>
   <div class="audit-diff">
-    <div v-if="diffs.length === 0" class="ad-empty">无字段级变更</div>
+    <!-- 删除：不逐字段列"删除 method/path/..."，只给一句话提示。
+         完整删除前内容可点下方"查看完整 JSON"。 -->
+    <div v-if="isDelete" class="ad-notice ad-notice-delete">
+      该资源已被删除
+    </div>
+    <!-- 新建：同理给一句话提示 -->
+    <div v-else-if="isCreate" class="ad-notice ad-notice-create">
+      新建了该资源
+    </div>
 
-    <ul v-else class="ad-list">
-      <li v-for="d in diffs" :key="d.key" class="ad-item" :class="`kind-${d.kind}`">
-        <div class="ad-field">
-          <span class="ad-key">{{ d.key }}</span>
-          <span class="ad-badge" :class="`badge-${d.kind}`">{{ kindLabel(d.kind) }}</span>
-        </div>
+    <template v-else>
+      <div v-if="diffs.length === 0" class="ad-empty">无字段级变更</div>
 
-        <!-- 短值 / 标量：行内 before → after -->
-        <div v-if="d.valueType === 'short' || d.valueType === 'scalar'" class="ad-inline">
-          <template v-if="d.kind === 'changed'">
-            <span class="ad-val ad-before">{{ formatValue(d.before) }}</span>
-            <span class="ad-arrow">→</span>
-            <span class="ad-val ad-after">{{ formatValue(d.after) }}</span>
-          </template>
-          <template v-else-if="d.kind === 'added'">
-            <span class="ad-val ad-after">{{ formatValue(d.after) }}</span>
-          </template>
-          <template v-else>
-            <span class="ad-val ad-before">{{ formatValue(d.before) }}</span>
-          </template>
-        </div>
-
-        <!-- 长文本 / JSON：上下分块 -->
-        <div v-else class="ad-block">
-          <div v-if="d.kind !== 'added'" class="ad-block-row ad-block-before">
-            <span class="ad-block-sign">-</span>
-            <pre class="ad-pre">{{ prettyValue(d.before) }}</pre>
+      <ul v-else class="ad-list">
+        <li v-for="d in diffs" :key="d.key" class="ad-item" :class="`kind-${d.kind}`">
+          <div class="ad-field">
+            <span class="ad-key">{{ d.key }}</span>
+            <span class="ad-badge" :class="`badge-${d.kind}`">{{ kindLabel(d.kind) }}</span>
           </div>
-          <div v-if="d.kind !== 'removed'" class="ad-block-row ad-block-after">
-            <span class="ad-block-sign">+</span>
-            <pre class="ad-pre">{{ prettyValue(d.after) }}</pre>
+
+          <!-- 短值 / 标量：行内 before → after -->
+          <div v-if="d.valueType === 'short' || d.valueType === 'scalar'" class="ad-inline">
+            <template v-if="d.kind === 'changed'">
+              <span class="ad-val ad-before">{{ formatValue(d.before) }}</span>
+              <span class="ad-arrow">→</span>
+              <span class="ad-val ad-after">{{ formatValue(d.after) }}</span>
+            </template>
+            <template v-else-if="d.kind === 'added'">
+              <span class="ad-val ad-after">{{ formatValue(d.after) }}</span>
+            </template>
+            <template v-else>
+              <span class="ad-val ad-before">{{ formatValue(d.before) }}</span>
+            </template>
           </div>
-        </div>
-      </li>
-    </ul>
+
+          <!-- 长文本 / JSON：上下分块 -->
+          <div v-else class="ad-block">
+            <div v-if="d.kind !== 'added'" class="ad-block-row ad-block-before">
+              <span class="ad-block-sign">-</span>
+              <pre class="ad-pre">{{ prettyValue(d.before) }}</pre>
+            </div>
+            <div v-if="d.kind !== 'removed'" class="ad-block-row ad-block-after">
+              <span class="ad-block-sign">+</span>
+              <pre class="ad-pre">{{ prettyValue(d.after) }}</pre>
+            </div>
+          </div>
+        </li>
+      </ul>
+    </template>
 
     <!-- 完整 JSON 兜底 -->
     <div class="ad-raw">
@@ -85,6 +97,10 @@ const props = defineProps<{
 
 const showRaw = ref(false)
 
+// delete = 只有 before；create = 只有 after。两者不逐字段展开。
+const isDelete = computed(() => !!props.before && !props.after)
+const isCreate = computed(() => !props.before && !!props.after)
+
 const diffs = computed<FieldDiff[]>(() =>
   computeAuditDiff(props.before, props.after),
 )
@@ -117,6 +133,20 @@ function prettyValue(value: unknown): string {
   color: var(--mp-color-text-secondary);
   font-size: 13px;
   padding: 8px 0;
+}
+.ad-notice {
+  font-size: 13px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  display: inline-block;
+}
+.ad-notice-delete {
+  background: rgba(245, 108, 108, 0.1);
+  color: var(--mp-color-danger);
+}
+.ad-notice-create {
+  background: rgba(103, 194, 58, 0.12);
+  color: var(--mp-color-success);
 }
 .ad-list {
   list-style: none;

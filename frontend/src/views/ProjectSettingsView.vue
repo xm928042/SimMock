@@ -230,7 +230,7 @@ import {
 } from '@/api/members'
 import { searchUsers, type UserBrief } from '@/api/auth'
 import { fetchAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
-import { computeAuditDiff, summarizeAuditDiff } from '@/utils/auditDiff'
+import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
 
 const route = useRoute()
@@ -393,9 +393,7 @@ function resourceTypeLabel(type: string) {
 }
 
 function changeSummary(row: AuditLogEntry): string {
-  return summarizeAuditDiff(
-    computeAuditDiff(row.snapshot_before, row.snapshot_after),
-  )
+  return summarizeAuditDiff(row.snapshot_before, row.snapshot_after)
 }
 
 function onAuditExpand(_row: AuditLogEntry) {
