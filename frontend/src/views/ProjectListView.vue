@@ -90,8 +90,8 @@
         <el-form-item label="名称" prop="name">
           <el-input v-model="createForm.name" placeholder="项目名称" />
         </el-form-item>
-        <el-form-item label="Base Path">
-          <el-input v-model="createForm.base_path" placeholder="/" />
+        <el-form-item label="Base Path" prop="base_path">
+          <el-input v-model="createForm.base_path" placeholder="/{编码}" @input="onBasePathInput" />
         </el-form-item>
         <el-form-item label="描述">
           <el-input
@@ -115,7 +115,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -157,7 +157,34 @@ const createRules: FormRules = {
     },
   ],
   name: [{ required: true, message: '请输入项目名称', trigger: 'blur' }],
+  base_path: [
+    { required: true, message: 'Base Path 不能为空，至少填 /', trigger: 'blur' },
+    {
+      pattern: /^\/[A-Za-z0-9_\-/]*$/,
+      message: 'Base Path 需以 / 开头，仅允许字母/数字/-/_',
+      trigger: 'blur',
+    },
+  ],
 }
+
+/**
+ * 用户是否手动改过 base_path。
+ * true 后不再随编码自动回填，避免覆盖用户输入。
+ */
+const basePathTouched = ref(false)
+
+function onBasePathInput() {
+  basePathTouched.value = true
+}
+
+// 编码变化时自动回填 base_path = /{code}，仅在用户未手动改过时生效
+watch(
+  () => createForm.code,
+  (code) => {
+    if (basePathTouched.value) return
+    createForm.base_path = code ? `/${code}` : '/'
+  },
+)
 
 async function loadProjects() {
   loading.value = true
@@ -179,6 +206,7 @@ async function loadProjects() {
 
 function openCreateDialog() {
   createDialogVisible.value = true
+  basePathTouched.value = false
   Object.assign(createForm, {
     code: '',
     name: '',
