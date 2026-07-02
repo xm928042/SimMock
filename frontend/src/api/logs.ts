@@ -68,10 +68,34 @@ export function getLogStats(projectId: number) {
   return api.get<LogStats>(`/api/v1/projects/${projectId}/logs/stats`)
 }
 
-/** 手动清理日志，支持继承当前筛选条件。*/
-export function clearLogs(projectId: number, params?: LogFilter) {
+/**
+ * 手动清理日志。
+ *
+ * - 只传 filter：按筛选条件删（沿用列表当前过滤）
+ * - 只传 ids：按 id 删（前端勾选删除）
+ * - 两者都不传：清空整个项目的日志（危险操作，前端会二次确认）
+ */
+export function clearLogs(
+  projectId: number,
+  params?: LogFilter,
+  ids?: number[],
+) {
+  const query: Record<string, any> = { ...(params || {}) }
+  if (ids && ids.length > 0) {
+    // axios 默认对数组使用 `ids[]=1&ids[]=2`；后端 FastAPI Query(list[int]) 需要
+    // `ids=1&ids=2`，用 paramsSerializer 显式重复 key
+    return api.delete<{ deleted: number }>(
+      `/api/v1/projects/${projectId}/logs`,
+      {
+        params: { ...query, ids },
+        paramsSerializer: {
+          indexes: null, // axios v1: 数组序列化为重复 key，不加下标
+        },
+      },
+    )
+  }
   return api.delete<{ deleted: number }>(
     `/api/v1/projects/${projectId}/logs`,
-    { params },
+    { params: query },
   )
 }

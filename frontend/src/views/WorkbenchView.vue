@@ -39,7 +39,7 @@
               </button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="logs" :class="{ 'is-active': isLogActive }">
+                  <el-dropdown-item command="logs">
                     <el-icon><document /></el-icon>日志
                   </el-dropdown-item>
                   <el-dropdown-item command="settings">
@@ -82,12 +82,12 @@
       </section>
     </div>
 
-    <manual-drawer v-model:visible="manualVisible" :anchor="manualAnchor" />
+    <manual-drawer v-if="manualVisible" v-model:visible="manualVisible" :anchor="manualAnchor" />
   </app-shell>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, provide, ref } from 'vue'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Document,
@@ -126,7 +126,13 @@ const manualAnchor = ref<string>('')
  */
 function openManual(anchor: string = '') {
   manualAnchor.value = anchor
-  manualVisible.value = true
+  if (!manualVisible.value) {
+    manualVisible.value = true
+  } else {
+    // 已经打开，只更新 anchor
+    manualVisible.value = false
+    setTimeout(() => { manualVisible.value = true }, 100)
+  }
 }
 provide('openManual', openManual)
 const exporting = ref(false)
@@ -146,6 +152,11 @@ const selectedApiId = computed(() =>
 )
 const isLogActive = computed(() => route.name === 'workbench-logs')
 
+// 路由变化时自动关闭手册抽屉
+watch(() => route.fullPath, () => {
+  manualVisible.value = false
+})
+
 onMounted(async () => {
   if (projectId.value) {
     const { data } = await getProject(projectId.value)
@@ -154,6 +165,8 @@ onMounted(async () => {
 })
 
 function onSelectApi(apiId: number) {
+  // 切接口时关闭可能打开的手册抽屉，避免遮罩残留遮挡 header
+  manualVisible.value = false
   router.push({
     name: 'workbench-api',
     params: { id: projectId.value, apiId },
@@ -161,6 +174,7 @@ function onSelectApi(apiId: number) {
 }
 
 function goLogs() {
+  manualVisible.value = false
   router.push({ name: 'workbench-logs', params: { id: projectId.value } })
 }
 
@@ -360,11 +374,6 @@ async function onImportFile(event: Event) {
   color: var(--mp-color-primary);
 }
 
-/* 下拉里「日志」当前选中时给一个主色 soft，提示当前位置 */
-:deep(.el-dropdown-menu__item.is-active) {
-  background: var(--mp-color-primary-soft);
-  color: var(--mp-color-primary);
-}
 
 .wb-main {
   flex: 1;

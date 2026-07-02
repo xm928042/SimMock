@@ -1,22 +1,41 @@
 <!--
   用户手册抽屉。
 
-  - 打开时从后端 GET /template/manual 拉 markdown，前端用 marked 渲染成 HTML
-  - 支持通过 `anchor` prop 定位到指定小节（例如 `match-type` / `response-headers`）
-  - marked 渲染出的 h1/h2/h3 会自动挂上 id（从标题文本转成 slug），点击 ? 图标时
-    根据传入的 anchor 滚动过去
+  - 左侧目录（h2 / h3 两级），点击滚动到对应小节
+  - 右侧渲染 markdown（marked v18），支持 anchor prop 定位
 -->
 <template>
   <el-drawer
     v-model="open"
-    title="手册"
+    title="用户手册"
     direction="rtl"
-    size="60%"
-    :destroy-on-close="false"
+    :size="drawerSize"
+    :destroy-on-close="true" :modal="false"
+    
+    :append-to-body="true"
   >
-    <div v-loading="loading" class="manual-body" ref="bodyRef">
-      <div v-if="content" class="markdown-body" v-html="rendered" />
-      <el-empty v-else description="手册暂未加载" />
+    <div class="manual-wrap">
+      <aside class="manual-nav">
+        <div class="nav-header">目录</div>
+        <ul class="nav-list">
+          <li
+            v-for="item in toc"
+            :key="item.id"
+            :class="[
+              'nav-item',
+              `nav-level-${item.level}`,
+              { 'is-active': activeId === item.id },
+            ]"
+            @click="scrollToAnchor(item.id)"
+          >
+            {{ item.text }}
+          </li>
+        </ul>
+      </aside>
+      <div class="manual-body" ref="bodyRef" v-loading="loading">
+        <div v-if="content" class="markdown-body" v-html="rendered" />
+        <el-empty v-else description="手册加载失败" />
+      </div>
     </div>
   </el-drawer>
 </template>
@@ -42,27 +61,37 @@ const open = computed({
 const content = ref<string>('')
 const loading = ref(false)
 const bodyRef = ref<HTMLElement | null>(null)
+const activeId = ref<string>('')
 
 /**
- * 把标题文本转成 URL / DOM 安全的 slug：
- *   "匹配类型（match-type）" -> "match-type"
- *   "Header 条件"           -> "header-条件"（保留中文，供中文标题使用）
- * 中英混排都能命中：优先取括号里的英文短语，否则用小写空格转 -
+ * 宽度自适应：太窄容易把代码块横向撑爆，太宽又占屏。
+ * 500 px 以下屏走 95%，其它情况给 62%。
+ */
+const drawerSize = computed(() => {
+  if (typeof window === 'undefined') return '62%'
+  return window.innerWidth < 900 ? '95%' : '62%'
+})
+
+/**
+ * 把 heading 文本转 slug：
+ *   "5. 匹配条件（match-conditions）" → "match-conditions"
+ *   "标识（id）"                       → "id"
+ *   "调用日志（log-rules）"            → "log-rules"
+ * 每个 heading 都强制在括号里带英文 slug，避免中文标题生成 slug 时冲突。
  */
 function slugify(text: string): string {
   const raw = text.trim()
-  // 命中括号里的英文关键字，优先使用
   const kw = raw.match(/[\(（]([a-zA-Z0-9_-]+)[\)）]/)
   if (kw) return kw[1].toLowerCase()
   return raw
     .toLowerCase()
-    .replace(/[\s]+/g, '-')
+    .replace(/\s+/g, '-')
     .replace(/[^\w\u4e00-\u9fa5-]/g, '')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '')
 }
 
-/** 递归把 heading 的 tokens 摊平成纯文本，用于生成 slug id */
+/** 递归提取 heading 内的纯文本（用于生成 slug + toc 显示） */
 function tokensToText(tokens: any[]): string {
   if (!tokens) return ''
   return tokens
@@ -75,10 +104,28 @@ function tokensToText(tokens: any[]): string {
     .join('')
 }
 
-// 自定义 marked renderer 给 heading 加 id，方便锚点跳转。
-// marked v18: renderer.heading 的入参是 { tokens, depth }，函数内可通过
-// this.parser.parseInline(tokens) 把内部 tokens 渲染成 HTML，保留粗体/代码等。
+// 用 marked hooks 一次性搞定：heading 加 id、目录（toc）在 walkTokens 中收集
+interface TocItem {
+  id: string
+  text: string
+  level: number
+}
+const toc = ref<TocItem[]>([])
+
 marked.use({
+  hooks: {
+    preprocess(md: string) {
+      toc.value = []
+      return md
+    },
+  },
+  walkTokens(token: any) {
+    if (token.type === 'heading' && (token.depth === 2 || token.depth === 3)) {
+      const text = tokensToText(token.tokens || [])
+      const id = slugify(text)
+      toc.value.push({ id, text: text.replace(/[（(][a-zA-Z0-9_-]+[）)]$/, '').trim(), level: token.depth })
+    }
+  },
   renderer: {
     heading(this: any, { tokens, depth }: any) {
       const inner = this.parser.parseInline(tokens)
@@ -92,39 +139,53 @@ const rendered = computed(() =>
   content.value ? marked.parse(content.value) : '',
 )
 
+
+
 async function scrollToAnchor(anchor?: string) {
   await nextTick()
-  const container = bodyRef.value
-  if (!container) return
   if (!anchor) {
-    container.scrollTo({ top: 0, behavior: 'smooth' })
+    bodyRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
+    activeId.value = ''
     return
   }
-  const target = container.querySelector<HTMLElement>(`#${CSS.escape(anchor)}`)
+  const target = document.querySelector<HTMLElement>(`#${CSS.escape(anchor)}`)
   if (target) {
-    const top = target.offsetTop - 12
-    container.scrollTo({ top, behavior: 'smooth' })
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    activeId.value = anchor
   }
 }
 
 watch(
   () => props.visible,
   async (v) => {
-    if (!v) return
+    if (!v) {
+      activeId.value = ''
+      return
+    }
     if (!content.value) {
       loading.value = true
       try {
-        const { data } = await getManual()
-        content.value = data.content
+        const res = await getManual()
+        const raw = res.data
+        if (raw && raw.content) {
+          content.value = raw.content
+        } else {
+          content.value = '# 加载失败\n\n后端返回数据为空，请联系管理员。'
+        }
+      } catch (e: any) {
+        const status = e?.response?.status
+        const msg = e?.message || '未知错误'
+        content.value = '# 加载失败\n\n请求错误：' + (status ? String(status) + ' ' : '') + msg
       } finally {
         loading.value = false
       }
     }
+    await nextTick()
     await scrollToAnchor(props.anchor)
   },
+  { immediate: true },
 )
 
-// 已经打开的情况下换 anchor 也要滚过去
 watch(
   () => props.anchor,
   async (a) => {
@@ -134,18 +195,63 @@ watch(
 </script>
 
 <style scoped>
+.manual-wrap {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 16px;
+  height: 100%;
+  min-height: 0;
+}
+.manual-nav {
+  border-right: 1px solid #ebeef5;
+  padding: 0 8px 12px 0;
+  overflow-y: auto;
+}
+.nav-header {
+  font-size: 12px;
+  color: #909399;
+  padding: 4px 6px 6px;
+  letter-spacing: 0.05em;
+}
+.nav-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.nav-item {
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: #303133;
+  font-size: 13px;
+  line-height: 1.5;
+  transition: background .15s, color .15s;
+}
+.nav-item.nav-level-3 {
+  padding-left: 20px;
+  font-size: 12.5px;
+  color: #606266;
+}
+.nav-item:hover {
+  background: #f5f7fa;
+  color: var(--el-color-primary);
+}
+.nav-item.is-active {
+  background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
 .manual-body {
   padding: 0 8px 24px;
   font-size: 14px;
   line-height: 1.7;
   color: #303133;
-  height: 100%;
   overflow-y: auto;
 }
 
-.markdown-body :deep(h1) { font-size: 22px; margin: 12px 0 8px; scroll-margin-top: 12px; }
-.markdown-body :deep(h2) { font-size: 18px; margin: 20px 0 8px; border-bottom: 1px solid #ebeef5; padding-bottom: 4px; scroll-margin-top: 12px; }
-.markdown-body :deep(h3) { font-size: 16px; margin: 16px 0 6px; scroll-margin-top: 12px; }
+.markdown-body :deep(h1) { font-size: 22px; margin: 8px 0 12px; }
+.markdown-body :deep(h2) { font-size: 18px; margin: 22px 0 8px; border-bottom: 1px solid #ebeef5; padding-bottom: 4px; scroll-margin-top: 12px; }
+.markdown-body :deep(h3) { font-size: 15.5px; margin: 16px 0 6px; scroll-margin-top: 12px; }
 .markdown-body :deep(p)  { margin: 6px 0; }
 .markdown-body :deep(table) { border-collapse: collapse; margin: 8px 0; width: 100%; }
 .markdown-body :deep(th), .markdown-body :deep(td) {
@@ -172,5 +278,13 @@ watch(
   background: transparent;
   color: inherit;
   padding: 0;
+}
+.markdown-body :deep(kbd) {
+  background: #f5f7fa;
+  border: 1px solid #dcdfe6;
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
 }
 </style>

@@ -556,8 +556,9 @@ def _get_manual() -> str:
 
 
 @router.get("/manual")
-async def manual(
-    _user=Depends(get_current_user),
-) -> dict[str, Any]:
-    """返回用户手册原始 markdown 文本，前端自己渲染（marked / md-editor）。"""
+async def manual() -> dict[str, Any]:
+    """返回用户手册原始 markdown 文本，前端自己渲染（marked / md-editor）。
+
+    无需登录认证——这是一个公开帮助文档。
+    """
     return {"format": "markdown", "content": _get_manual()}

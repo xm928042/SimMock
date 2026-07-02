@@ -8,6 +8,13 @@
 <template>
   <div class="log-list">
     <header class="lg-head">
+      <div class="lg-back-row">
+        <el-button link type="primary" :icon="ArrowLeft" @click="onBack">
+          返回上一级
+        </el-button>
+        <span class="lg-title">调用日志</span>
+        <help-icon tip="查看手册：调用日志与规则" anchor="log-rules" />
+      </div>
       <el-form :inline="true" :model="filter" class="filter-bar">
         <el-form-item label="方法">
           <el-select v-model="filter.method" placeholder="全部" clearable style="width: 110px">
@@ -24,18 +31,7 @@
           <template #label>
             <span class="lg-rule-label">
               规则
-              <el-tooltip placement="top" :show-after="100">
-                <template #content>
-                  <div class="lg-rule-tip">
-                    <p><b>exact</b>：method + 完整 path 精确命中</p>
-                    <p><b>template</b>：含路径参数（如 <code>/orders/{id}</code>）的接口被命中</p>
-                    <p><b>regex</b>：path 使用正则匹配规则命中</p>
-                    <p><b>not_matched</b>：未匹配到任何接口，走兜底 404</p>
-                    <p><b>render_failed</b>：命中接口但模板渲染失败</p>
-                  </div>
-                </template>
-                <el-icon class="lg-rule-icon"><question-filled /></el-icon>
-              </el-tooltip>
+              <help-icon tip="点击打开手册：调用日志与规则" anchor="log-rules" />
             </span>
           </template>
           <el-select v-model="filter.matched_rule" placeholder="全部" clearable style="width: 130px">
@@ -49,26 +45,39 @@
       </el-form>
       <div class="lg-actions">
         <span class="lg-stats">共 {{ total }} 条</span>
-        <el-popconfirm
-          title="按当前筛选清理日志？此操作不可恢复"
-          @confirm="onClear"
+        <el-button
+          type="danger"
+          plain
+          :disabled="selectedIds.length === 0"
+          @click="onDeleteSelected"
         >
-          <template #reference>
-            <el-button type="danger" plain>
-              <el-icon><delete /></el-icon>清理
-            </el-button>
+          <el-icon><delete /></el-icon>删除选中（{{ selectedIds.length }}）
+        </el-button>
+        <el-dropdown trigger="click" @command="onClearCommand">
+          <el-button type="danger" plain>
+            <el-icon><delete /></el-icon>清理<el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="filtered">按当前筛选清理</el-dropdown-item>
+              <el-dropdown-item command="all" divided>清空全部日志</el-dropdown-item>
+            </el-dropdown-menu>
           </template>
-        </el-popconfirm>
+        </el-dropdown>
       </div>
     </header>
 
     <el-table
+      ref="tableRef"
       v-loading="loading"
       :data="rows"
       stripe
       height="100%"
+      row-key="id"
       @row-click="onRowClick"
+      @selection-change="onSelectionChange"
     >
+      <el-table-column type="selection" width="44" :selectable="() => true" />
       <el-table-column type="index" label="#" width="48" />
       <el-table-column prop="request_method" label="方法" width="80">
         <template #default="{ row }">
@@ -113,8 +122,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Delete, QuestionFilled } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
+import { ArrowDown, ArrowLeft, Delete } from '@element-plus/icons-vue'
+import HelpIcon from '@/components/common/HelpIcon.vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
   clearLogs,
@@ -135,6 +146,17 @@ const route = useRoute()
 // 之前直接 ``Number(route.params.id)`` 一次取值，路由变化时 projectId 不变，
 // 会出现进了 B 项目还在拉 A 项目日志的诡异问题。
 const projectId = computed(() => Number(route.params.id))
+
+const router = useRouter()
+function onBack() {
+  // 用 history back 保证回到用户"进入日志页"之前的位置（接口详情 / 工作台首页均可）；
+  // 若没有可回退的历史（比如直接刷新到 /logs），兜底跳到项目工作台
+  if (window.history.length > 1) {
+    router.back()
+  } else {
+    router.push({ name: 'project-workbench' })
+  }
+}
 
 const filter = reactive<LogFilter>({
   method: undefined,
@@ -210,9 +232,76 @@ async function onRowClick(row: LogBrief) {
   detailOpen.value = true
 }
 
-async function onClear() {
-  const { data } = await clearLogs(projectId.value, normalize(filter))
-  ElMessage.success(`已清理 ${data.deleted} 条日志`)
+const tableRef = ref<any>(null)
+const selectedIds = ref<number[]>([])
+
+function onSelectionChange(rows: LogBrief[]) {
+  selectedIds.value = rows.map((r) => r.id)
+}
+
+/**
+ * 删除勾选的日志。
+ * 直接调后端 DELETE /projects/{id}/logs?ids=... 走"按 id 删除"分支，
+ * 忽略当前筛选条件，防止勾选的行不在筛选范围内被误漏。
+ */
+async function onDeleteSelected() {
+  if (selectedIds.value.length === 0) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除选中的 ${selectedIds.value.length} 条日志？此操作不可恢复`,
+      '删除选中日志',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  const { data } = await clearLogs(projectId.value, undefined, selectedIds.value)
+  ElMessage.success(`已删除 ${data.deleted} 条日志`)
+  selectedIds.value = []
+  tableRef.value?.clearSelection?.()
+  await load()
+}
+
+/**
+ * 下拉「清理」两个动作：
+ * - filtered：按当前筛选条件删（含 method/status/path/rule/since/until）
+ * - all：删除本项目全部日志（更严格的二次确认）
+ */
+async function onClearCommand(cmd: 'filtered' | 'all') {
+  if (cmd === 'filtered') {
+    try {
+      await ElMessageBox.confirm(
+        '按当前筛选条件清理日志？此操作不可恢复',
+        '清理筛选结果',
+        { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+    const { data } = await clearLogs(projectId.value, normalize(filter))
+    ElMessage.success(`已清理 ${data.deleted} 条日志`)
+    tableRef.value?.clearSelection?.()
+    await load()
+    return
+  }
+  // 全部清空：不带任何筛选也不带 ids
+  try {
+    await ElMessageBox.confirm(
+      '将清空本项目的全部调用日志，此操作不可恢复。是否继续？',
+      '清空全部日志',
+      {
+        type: 'error',
+        confirmButtonText: '清空全部',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  const { data } = await clearLogs(projectId.value, undefined)
+  ElMessage.success(`已清空 ${data.deleted} 条日志`)
+  tableRef.value?.clearSelection?.()
   await load()
 }
 
@@ -267,21 +356,19 @@ async function onClear() {
   align-items: center;
   gap: 4px;
 }
-.lg-rule-icon {
-  color: var(--mp-color-text-secondary, #909399);
+.lg-back-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+.lg-title {
   font-size: 14px;
-  cursor: help;
+  font-weight: 600;
+  color: #303133;
 }
-.lg-rule-tip {
-  max-width: 260px;
+.lg-cd-arrow {
+  margin-left: 4px;
   font-size: 12px;
-  line-height: 1.6;
-}
-.lg-rule-tip p { margin: 0; }
-.lg-rule-tip code {
-  padding: 0 4px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.12);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 </style>

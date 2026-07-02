@@ -205,14 +205,18 @@ async def clear_logs(
     matched_rule: str | None = Query(None),
     since: datetime | None = Query(None),
     until: datetime | None = Query(None),
+    ids: list[int] | None = Query(None),
 ) -> LogDeleteResult:
     """手动清理日志，支持与列表相同的筛选条件。
 
-    不传任何筛选条件 = 删除整个项目的全部日志，请前端二次确认。
+    传 ids = 只删指定的日志（用于列表勾选删除）；
+    不传任何筛选条件也不传 ids = 删除整个项目的全部日志，请前端二次确认。
     """
     conds = _build_filters(
         project.id, method, status, path, since, until, matched_rule
     )
+    if ids:
+        conds.append(RequestLog.id.in_(ids))
     result = await session.execute(delete(RequestLog).where(and_(*conds)))
     await session.commit()
     # result.rowcount 在 sqlalchemy async + sqlite 上是可用的

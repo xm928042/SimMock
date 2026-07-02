@@ -107,16 +107,14 @@
           <div class="ee-card-title">
             路由匹配条件
             <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 Stub；留空则作为 default 兜底。打开右侧"试一试"抽屉可执行命中测试。</span>
-            <el-tooltip content="查看手册：匹配条件" placement="top">
-              <el-icon class="ee-card-help" @click="openManual('match-conditions')"><question-filled /></el-icon>
-            </el-tooltip>
+            <help-icon tip="查看手册：匹配条件" anchor="match-conditions" />
           </div>
 
           <!-- Header 条件 -->
           <div class="ee-match-group">
             <div class="ee-match-group-title">
               Header 条件
-              <el-tooltip placement="right" :content="matchHelpText"><el-icon class="ee-match-help"><question-filled /></el-icon></el-tooltip>
+              <help-icon :tip="matchHelpText" anchor="match-operators" placement="right" />
             </div>
             <div class="ee-match-items">
               <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
@@ -133,7 +131,7 @@
                 </el-select>
                 <el-input v-if="item.operator !== 'absent'" v-model="item.value" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" style="width:170px" />
                 <el-checkbox v-if="item.operator === 'equalTo'" v-model="item.caseInsensitive" size="small" title="忽略大小写" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top"><el-icon class="ee-match-op-help"><question-filled /></el-icon></el-tooltip>
+                <help-icon :tip="getMatchOperatorHelp(item.operator)" anchor="match-operators" />
                 <el-button size="small" link type="danger" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
               </div>
             </div>
@@ -144,7 +142,7 @@
           <div class="ee-match-group">
             <div class="ee-match-group-title">
               Query 条件
-              <el-tooltip placement="right" :content="matchHelpText"><el-icon class="ee-match-help"><question-filled /></el-icon></el-tooltip>
+              <help-icon :tip="matchHelpText" anchor="match-operators" placement="right" />
             </div>
             <div class="ee-match-items">
               <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
@@ -156,7 +154,7 @@
                   <el-option label="不存在" value="absent" />
                 </el-select>
                 <el-input v-if="item.operator !== 'absent'" v-model="item.value" placeholder="值" size="small" style="width:170px" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top"><el-icon class="ee-match-op-help"><question-filled /></el-icon></el-tooltip>
+                <help-icon :tip="getMatchOperatorHelp(item.operator)" anchor="match-operators" />
                 <el-button size="small" link type="danger" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
               </div>
             </div>
@@ -181,9 +179,7 @@
           <div class="ee-card-title">
             响应头
             <span class="ee-card-hint">附加在该 Stub 响应上的 HTTP 头</span>
-            <el-tooltip content="查看手册：响应模板" placement="top">
-              <el-icon class="ee-card-help" @click="openManual('')"><question-filled /></el-icon>
-            </el-tooltip>
+            <help-icon tip="查看手册：响应头" anchor="response-headers" />
           </div>
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
         </section>
@@ -311,6 +307,7 @@ import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
 import KvEditor from './KvEditor.vue'
 import TemplateEditor from './TemplateEditor.vue'
+import HelpIcon from '@/components/common/HelpIcon.vue'
 import SnippetMenu from './SnippetMenu.vue'
 
 /**
