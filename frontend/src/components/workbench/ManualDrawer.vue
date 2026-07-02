@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { marked } from 'marked'
 
 import { getManual } from '@/api/template'
@@ -141,17 +141,24 @@ const rendered = computed(() =>
 
 
 
+function getScrollContainer(): HTMLElement | null {
+  // 实际滚动容器就是 manual-body（el-drawer__body 虽然 overflow:auto 但不可写）
+  return bodyRef.value
+}
+
 async function scrollToAnchor(anchor?: string) {
+  // 先设 activeId，让左侧目录立刻高亮
+  activeId.value = anchor || ''
   await nextTick()
+  await new Promise(r => setTimeout(r, 150))
+  const container = getScrollContainer()
   if (!anchor) {
-    bodyRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
-    activeId.value = ''
+    container?.scrollTo({ top: 0, behavior: 'smooth' })
     return
   }
-  const target = document.querySelector<HTMLElement>(`#${CSS.escape(anchor)}`)
+  const target = container?.querySelector<HTMLElement>('#' + CSS.escape(anchor))
   if (target) {
     target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    activeId.value = anchor
   }
 }
 
@@ -182,6 +189,8 @@ watch(
     }
     await nextTick()
     await scrollToAnchor(props.anchor)
+    // 内容渲染完后绑定 scroll 监听（延迟确保 el-drawer__body 就绪）
+    setTimeout(bindScrollEvent, 600)
   },
   { immediate: true },
 )
@@ -192,6 +201,66 @@ watch(
     if (props.visible && content.value) await scrollToAnchor(a)
   },
 )
+
+
+// —— 滚动时自动同步左侧目录高亮 ——
+let _scrollTimer: ReturnType<typeof setTimeout> | null = null
+let _boundScrollEl: HTMLElement | null = null
+
+function onScroll() {
+  if (_scrollTimer) return
+  _scrollTimer = setTimeout(() => {
+    _scrollTimer = null
+    const container = _boundScrollEl
+    if (!container || toc.value.length === 0) return
+    const containerRect = container.getBoundingClientRect()
+    // 用容器顶部 + 60px 偏移作为"当前可见区域顶部"
+    const threshold = containerRect.top + 60
+    let active = ''
+    // 正序遍历，找最后一个 top <= threshold 的 heading（即当前可见区域顶部的那个）
+    for (let i = 0; i < toc.value.length; i++) {
+      const el = container.querySelector<HTMLElement>('#' + CSS.escape(toc.value[i].id))
+      if (el) {
+        const rect = el.getBoundingClientRect()
+        if (rect.top <= threshold) {
+          active = toc.value[i].id
+        } else {
+          break
+        }
+      }
+    }
+    activeId.value = active
+    // 如果高亮的目录项不在视野内，左侧自动滚过去
+    if (active) {
+      const nav = document.querySelector('.manual-nav')
+      const item = nav?.querySelector<HTMLElement>('.nav-item.is-active')
+      if (nav && item) {
+        const navRect = nav.getBoundingClientRect()
+        const itemRect = item.getBoundingClientRect()
+        if (itemRect.top < navRect.top || itemRect.bottom > navRect.bottom) {
+          item.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        }
+      }
+    }
+  }, 80)
+}
+
+function bindScrollEvent() {
+  if (_boundScrollEl) return
+  const container = getScrollContainer()
+  if (!container) return
+  _boundScrollEl = container
+  container.addEventListener('scroll', onScroll, { passive: true })
+}
+
+onMounted(() => {})
+
+onBeforeUnmount(() => {
+  if (_boundScrollEl) {
+    _boundScrollEl.removeEventListener('scroll', onScroll)
+    _boundScrollEl = null
+  }
+})
 </script>
 
 <style scoped>

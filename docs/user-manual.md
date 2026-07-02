@@ -71,13 +71,27 @@ Mock API Platform 的操作与模板参考。适合两类读者：
 
 ## 5. 匹配条件（match-conditions）
 
-匹配条件用来把不同请求路由到不同 Stub。
+匹配条件分两层：**接口级路径匹配**（决定哪个接口命中）和 **Stub 级条件匹配**（同一接口内路由到哪个 Stub）。
 
-- 所有条件都命中才算命中该 Stub（AND 关系）
-- 条件类型：Header 条件、Query 条件（body/method 走接口本身）
-- 界面上"?"图标可点击查看每种匹配算子的详细说明
+### 5.1 接口级匹配方式（match-types）
 
-### 5.1 匹配算子（match-operators）
+接口的 path 支持四种匹配方式，在顶部下拉框中选择：
+
+| 匹配方式 | 说明 | 示例 |
+|----------|------|------|
+| 精确匹配（exact） | URL 路径必须完全相等 | path `/orders/123` 仅命中 `/orders/123` |
+| 路径参数（template） | 用 `{param}` 占位，参数注入 `path_params` | path `/orders/{id}` 命中 `/orders/123`，模板用 `${"$"}{path_params.id}` 取值 |
+| 包含匹配（contains） | 请求路径包含接口 path 子串即命中 | path `/orders` 命中 `/api/orders`、`/orders/123/items` |
+| 正则匹配（regex） | path 整体当 Python 正则 `re.fullmatch` 跑 | path `/ord-(?P<cat>\\d+)` 命中 `/ord-42` |
+
+**命中优先级**：精确匹配（exact）> 路径参数（template）> 包含匹配（contains）> 正则匹配（regex）；同类型中优先级数字大者优先。
+
+### 5.2 Stub 级匹配条件（stub-conditions）
+
+同一接口内跨多个 Stub 路由：所有条件都命中才算命中该 Stub（AND 关系）。
+条件类型：Header 条件、Query 条件（body/method 走接口本身）。
+
+### 5.3 匹配算子（match-operators）
 
 | 算子 | 中文 | 说明 | 示例 |
 |------|------|------|------|
@@ -90,14 +104,14 @@ Mock API Platform 的操作与模板参考。适合两类读者：
 | `matchesJsonPath` | JSONPath | 支持 `$.user.id` 类表达式 | `body matchesJsonPath $.user.id` |
 | `equalToXml` | XML 相等 | 结构化比较 XML | 用得较少 |
 
-### 5.2 例子：按 VIP 分流（match-example-vip）
+### 5.4 例子：按 VIP 分流（match-example-vip）
 
 - Stub A：`Header X-Tag = vip` → 返回 VIP 数据
 - Stub B：无条件 → 兜底返回普通数据
 
 请求 `X-Tag: vip` → 命中 A；请求无该 Header → 命中 B。
 
-### 5.3 例子：按 query 分版本（match-example-version）
+### 5.5 例子：按 query 分版本（match-example-version）
 
 - Stub A：`Query version equalTo v2` → 返回 v2 结构
 - Stub B：无条件 → 返回 v1 结构
@@ -162,6 +176,7 @@ Stub 的响应头由两部分合并：
 
 ### 7.3 局部变量 `$set`（set-vars）
 
+**写法**：
 ```json
 {
   "$set": {"n": "${random_int(1, 5)}"},
@@ -170,8 +185,16 @@ Stub 的响应头由两部分合并：
 }
 ```
 
+**解释**：先定义局部变量 `n`（取 1~5 随机值），后续模板中直接用 `${n}` 引用；`$repeat` 也支持取变量值。
+
+**输出示例**（假设 `random_int` 返回 3）：
+```json
+{"count": 3, "list": [{"index": 0}, {"index": 1}, {"index": 2}]}
+```
+
 ### 7.4 `$if` / `$then` / `$else`（if-then-else）
 
+**写法**：
 ```json
 {
   "$if": "${request.headers['X-Vip'] == 'true'}",
@@ -180,8 +203,19 @@ Stub 的响应头由两部分合并：
 }
 ```
 
+**输入请求**（带 `X-Vip: true` header）→ **输出**：
+```json
+{"tier": "vip", "discount": 0.2}
+```
+
+**输入请求**（不带或 `X-Vip: false`）→ **输出**：
+```json
+{"tier": "normal", "discount": 0}
+```
+
 ### 7.5 `$repeat`（repeat）
 
+**写法**：
 ```json
 {"items": {"$repeat": 3, "template": {"id": "${index}"}}}
 ```
@@ -191,10 +225,14 @@ Stub 的响应头由两部分合并：
 {"items":[{"id":0},{"id":1},{"id":2}]}
 ```
 
-`index` 是当前循环序号（从 0 开始）。
+`index` 是当前循环序号（从 0 开始）。也支持用表达式动态控制次数：
+```json
+{"items": {"$repeat": "${random_int(1, 3)}", "template": {"id": "${index}"}}}
+```
 
 ### 7.6 `$switch`（switch）
 
+**写法**：
 ```json
 {
   "$switch": "${request.query.plan}",
@@ -207,17 +245,59 @@ Stub 的响应头由两部分合并：
 }
 ```
 
+**输入 `?plan=pro`** → **输出**：
+```json
+{"limit": 100}
+```
+
+**输入 `?plan=vip`** → **输出**：
+```json
+{"limit": 1000}
+```
+
+**输入不传 plan 或 `?plan=enterprise`（未命中任何 case）** → 走 `$default`：**输出**：
+```json
+{"limit": 0}
+```
+
+**简化写法**（$switch 直接比较一个值，不需要表达式时）：
+```json
+{
+  "$switch": "pro",
+  "$cases": {"free": "免费版", "pro": "专业版"},
+  "$default": "未知"
+}
+```
+
 ### 7.7 `$raw`（raw）
 
 当模板值本身是形如 `${xxx}` 的字面量而不想被解析时用：
 
+**写法**：
 ```json
 {"desc": {"$raw": "使用 ${var} 表示占位符"}}
 ```
 
+**输出**：
+```json
+{"desc": "使用 ${var} 表示占位符"}
+```
+
+（如果没有 `$raw`，`${var}` 会被当成表达式去求值，可能报错。）
+
 ### 7.8 转义（escape）
 
-想在字符串里写字面 `$` 而不触发表达式，用双 `$$`：`"tag: $$100"` → `"tag: $100"`。
+想在字符串里写字面 `$` 而不触发表达式，用双 `$$`。
+
+**写法**：
+```json
+{"tag": "price: $$100"}
+```
+
+**输出**：
+```json
+{"tag": "price: $100"}
+```
 
 
 ---
