@@ -35,9 +35,11 @@ from app.template import (
     render_text,
 )
 from app.template.context import build_default_context
+from app.reserved_paths import ALL_RESERVED_SEGMENTS
 
 # 保留路径前缀（第一段就是这些值时，绝对不走 mock 引擎）
-_RESERVED_PREFIXES = {"api", "docs", "openapi.json", "redoc", "favicon.ico"}
+# 保留段来源：backend/app/reserved_paths.py，避免多处维护
+_RESERVED_PREFIXES = ALL_RESERVED_SEGMENTS
 
 router = APIRouter()
 
@@ -64,6 +66,11 @@ def _query_dict(request: Request) -> dict[str, str]:
 
 @router.api_route(
     "/{project_code}/{sub_path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+    include_in_schema=False,
+)
+@router.api_route(
+    "/mock/{project_code}/{sub_path:path}",
     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
     include_in_schema=False,
 )

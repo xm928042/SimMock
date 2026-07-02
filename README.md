@@ -152,7 +152,7 @@ Vite 已将 `/api/*` 请求自动代理到 `http://127.0.0.1:8000`，无需额�
 5. **命中 Mock 接口**——打开另一个终端，用 curl 访问：
 
    ```bash
-   curl -i -H 'X-Trace-Id: trace-001' http://127.0.0.1:8000/demo/orders/list
+   curl -i -H 'X-Trace-Id: trace-001' http://127.0.0.1:5173/mock/demo/orders/list
    ```
 
    应返回动态生成的 JSON，包含 `code`、`trace_id`、`data` 列表。
@@ -220,3 +220,79 @@ docker compose down
 | 构建工具 | Vite |
 | 模板引擎 | Jinja2 + 自定义 JSON 指令扩展 |
 | 容器化 | Docker / Docker Compose |
+
+
+## 生产单容器部署
+
+生产环境把「前端 dist + 后端 API + Mock 引擎」打成一个镜像，只暴露 80 端口，
+外部提供 MySQL。前后端同源，无需处理跨域。
+
+### 前置条件
+
+- 一台可跑 Docker 的服务器（Docker 20.10+，Docker Compose v2）
+- 已就绪的 MySQL 实例（外部托管或自建），已建库 `mockapi`
+
+### 部署步骤
+
+1. 复制并按需修改环境变量文件：
+
+   ```bash
+   cp .env.prod.example .env.prod
+   # 编辑 .env.prod，至少填 MOCKAPI_DB_URL；其它保留默认
+   ```
+
+2. 构建并启动：
+
+   ```bash
+   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+   ```
+
+3. 首次初始化管理员（仅首次）：
+
+   ```bash
+   docker compose -f docker-compose.prod.yml exec app \
+     python -m app.cli init-admin admin '<你的密码>'
+   ```
+
+4. 打开浏览器访问 `http://<服务器>:80/` 登录。
+
+### 关键设计
+
+- **Mock 引擎路由前缀**：所有 mock 请求走 `/mock/{project_code}/{sub_path}`，
+  未来在前端新增页面路径（例如 `/settings`）不用维护白名单。
+- **同源部署**：前端静态资源、`/api/v1/*` 管理接口、`/mock/*` mock 接口都由
+  同一个 uvicorn 处理，浏览器无跨域，`MOCKAPI_CORS_ORIGINS` 默认为空。
+- **JWT 密钥**：`.env.prod` 里不设置 `MOCKAPI_JWT_SECRET` 时，容器首次启动
+  会用 `secrets.token_urlsafe(48)` 生成一个 64 字节随机串，写到卷
+  `/app/data/jwt_secret` 里，`chmod 600`；重启不再重新生成。若想主动轮换，
+  删除该文件后重启容器即可。
+- **健康检查**：容器 HEALTHCHECK 定期访问 `/api/v1/health`，Docker Compose
+  会自动重启崩溃实例。
+
+### 常用环境变量
+
+| 变量 | 说明 | 生产默认 |
+|------|------|----------|
+| `MOCKAPI_DB_URL` | MySQL 异步连接串 | 必填 |
+| `MOCKAPI_JWT_SECRET` | JWT 签名密钥 | 留空自动生成 |
+| `MOCKAPI_JWT_EXPIRES_MIN` | JWT 有效期（分钟） | 720 |
+| `MOCKAPI_BCRYPT_ROUNDS` | bcrypt 成本因子 | 12 |
+| `MOCKAPI_CORS_ORIGINS` | 允许跨域来源，逗号分隔 | 空（同源部署） |
+| `MOCKAPI_SERVE_STATIC` | 是否托管前端静态资源 | true（镜像内固定） |
+| `APP_PORT` | 宿主机映射端口 | 80 |
+
+### 只暴露一个端口
+
+单容器方案里，前端静态、`/api`、`/mock` 都从同一个进程走，因此 **只需要
+暴露一个端口（默认 80）**，不用另外开 8000。本地访问 mock 接口示例：
+
+```bash
+curl -i http://<服务器>:80/mock/demo/orders/list
+```
+
+### 升级与回滚
+
+- 升级：`git pull && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build`
+  （容器启动时自动跑 `alembic upgrade head`）。
+- 回滚：切回上一个 tag，重新 build & up。数据卷 `mockapi-data` 保留 JWT
+  密钥；MySQL 数据由外部实例托管，与容器解耦。

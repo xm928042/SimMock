@@ -185,6 +185,7 @@ import {
   type ApiExample,
 } from '@/api/examples'
 import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
+import { buildMockUrl, buildMockBaseUrl } from '@/utils/mockUrl'
 
 const METHODS: HttpMethod[] = [
   'GET',
@@ -259,26 +260,14 @@ const currentExample = computed(() =>
  * - 不强制 origin，使用 location.origin 让本地 / 测试 / 生产环境通用
  * - 路径里的 {param} 不替换，让测试工程师自己改成具体值
  */
-const mockUrl = computed(() => {
-  const p = workbenchProject?.value
-  if (!p) return ''
-  const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const base = p.base_path || `/${p.code}`
-  return `${origin}${base}${form.path || ''}`
-})
+const mockUrl = computed(() => buildMockUrl(workbenchProject?.value, form.path))
 
 /**
  * 试一试用的 mock 基础 URL：origin + base_path（不带 api path）。
  * 试一试里的"模拟请求 path"由用户自由填（比如把模板 /orders/{id} 改成
  * /orders/123 看真实命中），所以这里只给前缀。
  */
-const mockBaseUrl = computed(() => {
-  const p = workbenchProject?.value
-  if (!p) return ''
-  const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const base = p.base_path || `/${p.code}`
-  return `${origin}${base}`
-})
+const mockBaseUrl = computed(() => buildMockBaseUrl(workbenchProject?.value))
 
 /**
  * 兼容性写入剪贴板。

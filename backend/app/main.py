@@ -5,12 +5,26 @@
 
 或直接 import app 对象供测试用：
     from app.main import app
+
+方案 B 关键点：
+- Mock 引擎主前缀 `/mock/{project_code}/{sub_path}`，同时保留兼容路由
+- 生产单容器模式：MOCKAPI_SERVE_STATIC=true 时挂载前端静态资源 + SPA fallback
+- CORS：默认关闭；同源部署零跨域，跨域调试通过 MOCKAPI_CORS_ORIGINS 显式打开
 """
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from __future__ import annotations
 
+import os
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.config import get_settings
 from app.errors import register_handlers
+from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
 from app.routers import (
     apis,
     audit,
@@ -29,30 +43,102 @@ from app.routers import (
 )
 
 
-def create_app() -> FastAPI:
-    """构造并返回 FastAPI 应用实例。
+def _setup_cors(app: FastAPI) -> None:
+    """按配置注册 CORS。空 origin 列表 → 不注册中间件（同源零跨域）。"""
+    try:
+        settings = get_settings()
+        origins = settings.cors_origins_list
+    except Exception:
+        # 配置未就绪（例如测试直接 import app 但没设置 env）时保底允许所有来源
+        origins = ["*"]
 
-    工厂模式便于在测试或脚本里按需创建多个独立 app。
-    所有路由通过 include_router 挂载到 /api/v1 前缀下。
-    """
-    app = FastAPI(title="Mock API Platform", version="0.1.0")
+    if not origins:
+        return
 
-    # CORS：联调时前端走 Vite 代理通常不会触发跨域；但如果用户直接把前端
-    # 部署成静态站、或者用 SwaggerUI 跨域调试，没这层就要被浏览器拦下。
-    # 这里给一个宽松默认（允许所有 origin），生产可通过反向代理收紧。
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
+        allow_origins=origins,
+        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["*"],
     )
 
-    # 注册业务错误统一响应
+
+def _setup_static(app: FastAPI) -> None:
+    """生产单容器模式：把前端 dist 挂到根路径 + 提供 SPA fallback。
+
+    只有 MOCKAPI_SERVE_STATIC=true 且 static_dir 存在时才生效。
+    静态资源只服务前端保留段（assets/favicon/index.html 等），业务路径
+    还是走 /api、/mock 后端逻辑。
+    """
+    try:
+        settings = get_settings()
+    except Exception:
+        return
+    if not settings.serve_static:
+        return
+    static_dir = Path(settings.static_dir)
+    if not static_dir.exists():
+        return
+
+    # /assets 打包资源
+    assets_dir = static_dir / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    # favicon 和 index.html 单独暴露
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def _favicon() -> FileResponse | JSONResponse:  # type: ignore[return-value]
+        fp = static_dir / "favicon.ico"
+        if fp.exists():
+            return FileResponse(fp)
+        return JSONResponse({"error": "not_found"}, status_code=404)
+
+    _setup_spa_fallback(app, static_dir)
+
+
+def _setup_spa_fallback(app: FastAPI, static_dir: Path) -> None:
+    """SPA fallback：把前端保留段（`/login`、`/projects`、...）都回退到 index.html。
+
+    只处理 GET 请求；保留段之外的路径交给其他路由（`/api`、`/mock`、`/docs`...）
+    自然匹配。
+    """
+    index_file = static_dir / "index.html"
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def _spa_fallback(full_path: str, request: Request):
+        # 只处理 GET；其他方法直接 404 让 Starlette 走默认逻辑
+        if request.method != "GET":
+            return JSONResponse({"error": "not_found"}, status_code=404)
+
+        # `/` 直接返回 index.html
+        if not full_path:
+            return FileResponse(index_file) if index_file.exists() else JSONResponse(
+                {"error": "frontend_not_built"}, status_code=404
+            )
+
+        seg = first_segment("/" + full_path)
+        # 保留段（api/docs/openapi.json/mock）不由 fallback 处理
+        # → 前面的路由（/api、/mock）会先命中；这里只兜前端保留段
+        if seg in {"api", "docs", "openapi.json", "redoc", "mock"}:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+
+        # 前端页面路径 → 回退到 index.html
+        if seg in ALL_RESERVED_SEGMENTS or seg == "":
+            if index_file.exists():
+                return FileResponse(index_file)
+        return JSONResponse({"error": "not_found"}, status_code=404)
+
+
+def create_app() -> FastAPI:
+    """构造并返回 FastAPI 应用实例。"""
+    app = FastAPI(title="Mock API Platform", version="0.1.0")
+
+    _setup_cors(app)
     register_handlers(app)
 
-    # 挂载路由
+    # 管理后台 API：/api/v1/*
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(users.router, prefix="/api/v1")
@@ -64,12 +150,15 @@ def create_app() -> FastAPI:
     app.include_router(tree.router, prefix="/api/v1")
     app.include_router(logs.router, prefix="/api/v1")
     app.include_router(template_tools.router, prefix="/api/v1")
-    # 导入导出：独立路由文件，便于后续追加 OpenAPI / Postman 适配
     app.include_router(port.router, prefix="/api/v1")
     app.include_router(audit.router, prefix="/api/v1")
 
-    # Mock 引擎放最后注册：FastAPI 按注册顺序匹配，确保 /api/v1 优先
+    # Mock 引擎：`/mock/{project_code}/{sub_path}` 主前缀 + 旧兼容路由
+    # 放最后注册，前面的 /api 路径会优先匹配
     app.include_router(mock.router)
+
+    # 生产单容器模式：静态资源 & SPA fallback（必须在最后，防止拦截业务路由）
+    _setup_static(app)
 
     return app
 
