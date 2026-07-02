@@ -82,7 +82,7 @@
       </section>
     </div>
 
-    <manual-drawer v-model:visible="manualVisible" />
+    <manual-drawer v-model:visible="manualVisible" :anchor="manualAnchor" />
   </app-shell>
 </template>
 
@@ -117,6 +117,18 @@ const router = useRouter()
 const projectId = computed(() => Number(route.params.id))
 const project = ref<Project | null>(null)
 const manualVisible = ref(false)
+const manualAnchor = ref<string>('')
+
+/**
+ * 提供给子组件用的手册打开器：任何深层组件 inject('openManual') 后即可
+ * 传入 anchor（heading slug）打开手册并滚到相应小节。
+ * 传空表示打开手册首页。
+ */
+function openManual(anchor: string = '') {
+  manualAnchor.value = anchor
+  manualVisible.value = true
+}
+provide('openManual', openManual)
 const exporting = ref(false)
 const importing = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -174,7 +186,7 @@ function onMoreCommand(cmd: string) {
   else if (cmd === 'settings') goSettings()
   else if (cmd === 'export') onExport()
   else if (cmd === 'import') onImportClick()
-  else if (cmd === 'manual') manualVisible.value = true
+  else if (cmd === 'manual') openManual('')
 }
 
 /**

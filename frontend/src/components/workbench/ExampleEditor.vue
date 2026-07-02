@@ -107,6 +107,9 @@
           <div class="ee-card-title">
             路由匹配条件
             <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 Stub；留空则作为 default 兜底。打开右侧"试一试"抽屉可执行命中测试。</span>
+            <el-tooltip content="查看手册：匹配条件" placement="top">
+              <el-icon class="ee-card-help" @click="openManual('match-conditions')"><question-filled /></el-icon>
+            </el-tooltip>
           </div>
 
           <!-- Header 条件 -->
@@ -178,6 +181,9 @@
           <div class="ee-card-title">
             响应头
             <span class="ee-card-hint">附加在该 Stub 响应上的 HTTP 头</span>
+            <el-tooltip content="查看手册：响应模板" placement="top">
+              <el-icon class="ee-card-help" @click="openManual('')"><question-filled /></el-icon>
+            </el-tooltip>
           </div>
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
         </section>
@@ -277,7 +283,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
 import {
   Collection,
   Cpu,
@@ -306,6 +312,13 @@ import TryRunner from './TryRunner.vue'
 import KvEditor from './KvEditor.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import SnippetMenu from './SnippetMenu.vue'
+
+/**
+ * 由 WorkbenchView provide 的手册打开器。
+ * 传入 heading id 可定位到手册相应小节；传空则打开首页。
+ */
+const openManual = inject<(anchor?: string) => void>('openManual', () => {})
+
 
 const props = defineProps<{
   modelValue: ApiExample
@@ -1148,6 +1161,16 @@ defineExpose({ isDirty })
   color: #303133;
   margin-bottom: 6px;
 }
+.ee-card-help {
+  margin-left: 6px;
+  font-size: 14px;
+  color: var(--el-color-primary);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: color .2s;
+}
+.ee-card-help:hover { color: var(--el-color-primary-light-3); }
+
 .ee-card-hint {
   font-weight: normal;
   font-size: 12px;

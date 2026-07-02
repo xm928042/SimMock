@@ -280,3 +280,46 @@ $${not_an_expression}            ← 输出字面量 "${not_an_expression}"
 ```
 
 把这段贴到"模板编辑器 → 预览"，再填几个不同的 `?limit=` 和 `X-User-Id`，就能看到完整效果。
+
+## 9. 匹配条件（match-conditions）
+
+Mock API 支持在同一个接口路径下配置多个 Stub（响应示例），通过「Header 条件」和「Query 条件」把不同请求路由到不同响应。
+
+### 9.1 基本概念
+
+- **所有条件**都命中才算命中该 Stub（AND 关系）
+- **一个 Stub 不填任何条件**时，作为该接口的 `default` 兜底响应
+- 同接口下有多个 Stub 命中时，按「条件数量 > 优先级 > 更新时间」排序取第一条
+
+### 9.2 匹配算子（match-operators）
+
+| 算子 | 含义 | 说明 |
+|------|------|------|
+| `equalTo` | 等于 | 完全相等；可勾选忽略大小写 |
+| `contains` | 包含 | 子串匹配 |
+| `matches` | 正则 | Python 正则语法 |
+| `absent` | 不存在 | 请求中缺少该字段 |
+| `notEqual` | 不等于 | 与 equalTo 相反 |
+| `equalToJson` | JSON 相等 | 结构化比较，忽略键顺序 |
+| `matchesJsonPath` | JSONPath | 例如 `$.user.id` |
+| `equalToXml` | XML 相等 | 结构化比较 XML |
+
+### 9.3 常见用法
+
+**按用户身份返回不同响应**：
+
+- Stub A：`Header X-Tag = vip` → 返回 VIP 数据
+- Stub B：无条件 → 返回普通数据
+
+**按查询参数分支**：
+
+- Stub A：`Query type = pro` → 返回 Pro 版
+- Stub B：`Query type = free` → 返回免费版
+- Stub C：无条件 → 兜底
+
+### 9.4 试一试抽屉
+
+在接口详情右侧打开「试一试」抽屉，填入模拟请求（method / path / headers / query / body），可以直接看到：
+
+- 命中了哪一个 Stub（含 stub 名称 / 响应状态码 / 响应体）
+- 未命中时的原因（找不到项目 / 无 method 匹配 / 全部候选都不匹配 path 等）
