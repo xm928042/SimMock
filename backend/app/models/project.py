@@ -41,7 +41,7 @@ class Project(Base):
         owner_id       项目所有者用户 ID
         is_public      公开项目，所有登录用户可读
     """
-    __tablename__ = "projects"
+    __tablename__ = "mockplat_projects"
 
     id = Column(Integer, primary_key=True)
     # unique + index：登录后 Mock 引擎按 code 路由请求，是热点查询
@@ -53,7 +53,7 @@ class Project(Base):
     global_headers = Column(JSON, nullable=True)
     # 项目被删除时级联删除（owner 用户被删则项目消失）
     owner_id = Column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False
     )
     is_public = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
@@ -67,7 +67,7 @@ class ProjectMember(Base):
     "user_id 是 project_id 的成员"的关系映射。
     role 字段保留是为了 V2 加 viewer/admin 等子角色时不用改表。
     """
-    __tablename__ = "project_members"
+    __tablename__ = "mockplat_project_members"
     # 复合唯一：同一个用户不能在同一个项目里出现多次
     __table_args__ = (
         UniqueConstraint("project_id", "user_id", name="uk_project_user"),
@@ -75,10 +75,10 @@ class ProjectMember(Base):
 
     id = Column(Integer, primary_key=True)
     project_id = Column(
-        Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+        Integer, ForeignKey("mockplat_projects.id", ondelete="CASCADE"), nullable=False
     )
     user_id = Column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+        Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False
     )
     role = Column(String(20), default="member", nullable=False)
     joined_at = Column(DateTime(timezone=True), default=_utcnow)

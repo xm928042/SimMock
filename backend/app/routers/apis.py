@@ -233,7 +233,7 @@ async def delete_api(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> None:
-    """删除 API（关联 example 由 M2-C 的 CASCADE 处理）。"""
+    """删除 API。DDL 不建外键，这里手动先删关联 example 再删 API。"""
     api = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, api.project_id)
     await assert_member(session, project, current_user)
@@ -251,6 +251,7 @@ async def delete_api(
         snapshot_before=snapshot_before,
         snapshot_after=None,
     )
+    await session.execute(delete(ApiExample).where(ApiExample.api_id == api.id))
     await session.execute(delete(Api).where(Api.id == api.id))
     await session.commit()
 

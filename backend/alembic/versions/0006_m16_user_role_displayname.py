@@ -27,12 +27,12 @@ depends_on = None
 def upgrade() -> None:
     # 姓名（可空）
     op.add_column(
-        "users",
+        "mockplat_users",
         sa.Column("display_name", sa.String(100), nullable=True),
     )
     # 是否管理员；NOT NULL + 默认 0，保证旧数据自动是普通用户
     op.add_column(
-        "users",
+        "mockplat_users",
         sa.Column(
             "is_admin",
             sa.Boolean(),
@@ -42,9 +42,9 @@ def upgrade() -> None:
     )
     # 把原本的 admin 账号自动升级为管理员；如果用户名不是 'admin' 就跳过
     # （生产 / 测试 conftest 都不会跑到这一行 UPDATE 之外，安全）
-    op.execute("UPDATE users SET is_admin = 1 WHERE username = 'admin'")
+    op.execute("UPDATE mockplat_users SET is_admin = 1 WHERE username = 'admin'")
 
 
 def downgrade() -> None:
-    op.drop_column("users", "is_admin")
-    op.drop_column("users", "display_name")
+    op.drop_column("mockplat_users", "is_admin")
+    op.drop_column("mockplat_users", "display_name")

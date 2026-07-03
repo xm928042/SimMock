@@ -30,5 +30,4 @@ frontend/src/main.js
 .git/
 .gitignore
 *.md
-docs/
 pack-for-offline.sh

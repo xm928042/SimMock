@@ -26,7 +26,5 @@ if [[ -z "${MOCKAPI_JWT_SECRET:-}" ]]; then
   export MOCKAPI_JWT_SECRET
 fi
 
-echo "[entrypoint] running alembic upgrade head..."
-alembic upgrade head
-
+# 数据库表结构由部署文档中的 DDL 手动创建，启动时不再自动迁移
 exec "$@"

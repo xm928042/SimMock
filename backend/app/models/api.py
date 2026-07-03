@@ -36,12 +36,12 @@ def _utcnow():
 class Api(Base):
     """API 定义表。"""
 
-    __tablename__ = "apis"
+    __tablename__ = "mockplat_apis"
 
     id = Column(Integer, primary_key=True)
     project_id = Column(
         Integer,
-        ForeignKey("projects.id", ondelete="CASCADE"),
+        ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )

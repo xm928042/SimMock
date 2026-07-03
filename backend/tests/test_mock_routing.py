@@ -50,7 +50,7 @@ async def test_mock_returns_default_example(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/demo/users")
+        r = await c.get("/mock/demo/users")
     assert r.status_code == 200
     assert r.json() == {"hello": "world"}
     # 项目 global_headers + example headers 都要附加
@@ -73,7 +73,7 @@ async def test_mock_writes_log(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.post("/demo/echo?x=1", json={"hi": 1})
+        r = await c.post("/mock/demo/echo?x=1", json={"hi": 1})
     assert r.status_code == 200
 
     logs = (await session.execute(select(RequestLog))).scalars().all()
@@ -91,7 +91,7 @@ async def test_mock_not_matched_returns_404_and_logs(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/demo/no-such-path")
+        r = await c.get("/mock/demo/no-such-path")
     assert r.status_code == 404
 
     logs = (await session.execute(select(RequestLog))).scalars().all()
@@ -104,7 +104,7 @@ async def test_mock_not_matched_returns_404_and_logs(session):
 async def test_mock_unknown_project_404(session):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/no-project/anything")
+        r = await c.get("/mock/no-project/anything")
     assert r.status_code == 404
 
 
@@ -127,7 +127,7 @@ async def test_mock_template_path_params(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/demo/orders/42")
+        r = await c.get("/mock/demo/orders/42")
     assert r.status_code == 200
 
     logs = (await session.execute(select(RequestLog))).scalars().all()
@@ -174,7 +174,7 @@ async def test_mock_header_match_selects_example(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        normal = await c.get("/demo/users")
-        vip = await c.get("/demo/users", headers={"X-Tag": "vip"})
+        normal = await c.get("/mock/demo/users")
+        vip = await c.get("/mock/demo/users", headers={"X-Tag": "vip"})
     assert normal.json() == "default"
     assert vip.json() == "vip"

@@ -9,7 +9,9 @@
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.0",
+    "@fontsource/inter": "^5.2.8",
     "axios": "^1.7.0",
+    "core-js": "^3.49.0",
     "element-plus": "^2.7.0",
     "marked": "^18.0.5",
     "monaco-editor": "^0.52.2",

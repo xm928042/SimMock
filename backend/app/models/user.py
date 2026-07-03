@@ -22,7 +22,7 @@ class User(Base):
         created_at    创建时间
         updated_at    最后更新时间（修改密码等会触发）
     """
-    __tablename__ = "users"
+    __tablename__ = "mockplat_users"
 
     id = Column(Integer, primary_key=True)
 

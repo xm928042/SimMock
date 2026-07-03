@@ -1,7 +1,7 @@
 """M18: example 增加 response_format 字段
 
 Revision ID: 0008
-Revises: 0007
+Revises: 0007a
 Create Date: 2026-06-26
 
 背景：
@@ -25,7 +25,7 @@ import sqlalchemy as sa
 
 
 revision = "0008"
-down_revision = "0007"
+down_revision = "0007a"
 branch_labels = None
 depends_on = None
 
@@ -33,10 +33,10 @@ depends_on = None
 def upgrade() -> None:
     # 新字段：可空字符串，无默认值（让"未指定"和"指定 json"区分开）
     op.add_column(
-        "api_examples",
+        "mockplat_api_examples",
         sa.Column("response_format", sa.String(length=16), nullable=True),
     )
 
 
 def downgrade() -> None:
-    op.drop_column("api_examples", "response_format")
+    op.drop_column("mockplat_api_examples", "response_format")

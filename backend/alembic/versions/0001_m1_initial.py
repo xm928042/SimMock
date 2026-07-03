@@ -16,7 +16,7 @@ depends_on = None
 
 def upgrade() -> None:
     op.create_table(
-        "users",
+        "mockplat_users",
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column("username", sa.String(50), nullable=False, unique=True),
         sa.Column("password_hash", sa.String(255), nullable=False),
@@ -33,10 +33,10 @@ def upgrade() -> None:
             server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
     )
-    op.create_index("ix_users_username", "users", ["username"], unique=True)
+    op.create_index("ix_users_username", "mockplat_users", ["username"], unique=True)
 
     op.create_table(
-        "projects",
+        "mockplat_projects",
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column("code", sa.String(50), nullable=False, unique=True),
         sa.Column("name", sa.String(100), nullable=False),
@@ -46,7 +46,7 @@ def upgrade() -> None:
         sa.Column(
             "owner_id",
             sa.Integer,
-            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            sa.ForeignKey("mockplat_users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column("is_public", sa.Boolean, nullable=False, server_default=sa.false()),
@@ -63,21 +63,21 @@ def upgrade() -> None:
             server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
     )
-    op.create_index("idx_code", "projects", ["code"])
+    op.create_index("idx_code", "mockplat_projects", ["code"])
 
     op.create_table(
-        "project_members",
+        "mockplat_project_members",
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column(
             "project_id",
             sa.Integer,
-            sa.ForeignKey("projects.id", ondelete="CASCADE"),
+            sa.ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
             "user_id",
             sa.Integer,
-            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            sa.ForeignKey("mockplat_users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
@@ -94,8 +94,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_table("project_members")
-    op.drop_index("idx_code", table_name="projects")
-    op.drop_table("projects")
-    op.drop_index("ix_users_username", table_name="users")
-    op.drop_table("users")
+    op.drop_table("mockplat_project_members")
+    op.drop_index("idx_code", table_name="mockplat_projects")
+    op.drop_table("mockplat_projects")
+    op.drop_index("ix_users_username", table_name="mockplat_users")
+    op.drop_table("mockplat_users")

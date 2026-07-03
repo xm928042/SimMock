@@ -533,14 +533,27 @@ async def functions(
 
 # 手册文件相对位置：仓库根 docs/user-manual.md
 # 启动时一次性读到内存里；改动后需要重启服务（这是个低频文档）
-_MANUAL_PATH = Path(__file__).resolve().parents[3] / "docs" / "user-manual.md"
+def _find_manual_path() -> Path | None:
+    """查找用户手册文件，兼容源码仓库与容器部署两种目录结构。"""
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[3] / "docs" / "user-manual.md",  # 源码仓库根
+        here.parents[2] / "docs" / "user-manual.md",  # 容器 /app/docs
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
 
 
 def _load_manual() -> str:
     """读取手册 markdown。文件不存在时返回占位提示。"""
+    path = _find_manual_path()
+    if path is None:
+        return "# 用户手册\n\n手册文件未找到，请联系管理员部署 docs/user-manual.md"
     try:
-        return _MANUAL_PATH.read_text(encoding="utf-8")
-    except FileNotFoundError:
+        return path.read_text(encoding="utf-8")
+    except OSError:
         return "# 用户手册\n\n手册文件未找到，请联系管理员部署 docs/user-manual.md"
 
 

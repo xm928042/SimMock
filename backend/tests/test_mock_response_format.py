@@ -65,7 +65,7 @@ async def test_response_format_xml_dispatches_xml_content_type(session):
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
-        r = await c.get("/fmt-xml/r")
+        r = await c.get("/mock/fmt-xml/r")
     assert r.status_code == 200
     # 关键断言：CT 应该是 xml，而不是兜底的 json
     assert r.headers["content-type"].startswith("application/xml")
@@ -84,7 +84,7 @@ async def test_explicit_content_type_overrides_response_format(session):
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
-        r = await c.get("/fmt-explicit/r")
+        r = await c.get("/mock/fmt-explicit/r")
     assert r.headers["content-type"].startswith("text/plain")
 
 
@@ -101,7 +101,7 @@ async def test_no_format_no_header_falls_back_to_json(session):
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
-        r = await c.get("/fmt-fallback/r")
+        r = await c.get("/mock/fmt-fallback/r")
     assert r.headers["content-type"].startswith("application/json")
 
 
@@ -117,7 +117,7 @@ async def test_response_format_html_and_text(session):
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
-        r = await c.get("/fmt-html/r")
+        r = await c.get("/mock/fmt-html/r")
     assert r.headers["content-type"].startswith("text/html")
 
     # 再来一个 text 的项目
@@ -129,7 +129,7 @@ async def test_response_format_html_and_text(session):
         response_body="plain",
     )
     async with AsyncClient(transport=transport, base_url="http://t") as c:
-        r = await c.get("/fmt-text/r")
+        r = await c.get("/mock/fmt-text/r")
     assert r.headers["content-type"].startswith("text/plain")
 
 
@@ -146,6 +146,6 @@ async def test_response_format_header_key_case_insensitive(session):
     )
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
-        r = await c.get("/fmt-case/r")
+        r = await c.get("/mock/fmt-case/r")
     # 大小写不敏感判定 → 视为显式 → text/html 胜出
     assert r.headers["content-type"].startswith("text/html")

@@ -15,12 +15,12 @@ depends_on = None
 
 def upgrade() -> None:
     op.create_table(
-        "directories",
+        "mockplat_directories",
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column(
             "project_id",
             sa.Integer,
-            sa.ForeignKey("projects.id", ondelete="CASCADE"),
+            sa.ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column("parent_id", sa.Integer, nullable=False, server_default="0"),
@@ -33,14 +33,14 @@ def upgrade() -> None:
         ),
     )
     op.create_index(
-        "ix_directories_project_id", "directories", ["project_id"]
+        "ix_directories_project_id", "mockplat_directories", ["project_id"]
     )
     op.create_index(
-        "ix_directories_parent_id", "directories", ["parent_id"]
+        "ix_directories_parent_id", "mockplat_directories", ["parent_id"]
     )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_directories_parent_id", table_name="directories")
-    op.drop_index("ix_directories_project_id", table_name="directories")
-    op.drop_table("directories")
+    op.drop_index("ix_directories_parent_id", table_name="mockplat_directories")
+    op.drop_index("ix_directories_project_id", table_name="mockplat_directories")
+    op.drop_table("mockplat_directories")

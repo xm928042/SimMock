@@ -15,12 +15,12 @@ depends_on = None
 
 def upgrade() -> None:
     op.create_table(
-        "api_examples",
+        "mockplat_api_examples",
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column(
             "api_id",
             sa.Integer,
-            sa.ForeignKey("apis.id", ondelete="CASCADE"),
+            sa.ForeignKey("mockplat_apis.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
@@ -44,9 +44,9 @@ def upgrade() -> None:
             server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
     )
-    op.create_index("ix_api_examples_api_id", "api_examples", ["api_id"])
+    op.create_index("ix_api_examples_api_id", "mockplat_api_examples", ["api_id"])
 
 
 def downgrade() -> None:
-    op.drop_index("ix_api_examples_api_id", table_name="api_examples")
-    op.drop_table("api_examples")
+    op.drop_index("ix_api_examples_api_id", table_name="mockplat_api_examples")
+    op.drop_table("mockplat_api_examples")

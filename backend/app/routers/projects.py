@@ -18,6 +18,7 @@ from app.schemas.project import (
     ProjectUpdate,
 )
 from app.services.audit_writer import write_audit
+from app.services.cascade import cascade_delete_projects
 
 router = APIRouter()
 
@@ -181,8 +182,8 @@ async def delete_project(
 ):
     """删除项目。仅 owner 可调用。
 
-    级联删除：project_members 表里的关联记录会因外键 ON DELETE CASCADE 自动消失。
-    M2 之后还会级联到 directories / apis / api_examples，M5 之后还有 request_logs。
+    级联删除：DDL 不建外键，这里手动按 example→api→directory→member→audit_log→project
+    顺序删子表（request_logs 无外键、不级联，保留原行为）。
     """
     snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
     await write_audit(
@@ -196,6 +197,6 @@ async def delete_project(
         snapshot_before=snapshot_before,
         snapshot_after=None,
     )
-    await session.delete(project)
+    await cascade_delete_projects(session, [project.id])
     await session.commit()
     # 204 No Content

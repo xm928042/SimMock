@@ -1,6 +1,6 @@
 """Mock 引擎入口路由。
 
-捕获形如 `/{project_code}/{sub_path:path}` 的请求，走匹配引擎找到对应
+捕获形如 `/mock/{project_code}/{sub_path:path}` 的请求，走匹配引擎找到对应
 example 后返回；同时记录请求日志。
 
 注意：
@@ -64,11 +64,6 @@ def _query_dict(request: Request) -> dict[str, str]:
     return {k: v for k, v in request.query_params.items()}
 
 
-@router.api_route(
-    "/{project_code}/{sub_path:path}",
-    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
-    include_in_schema=False,
-)
 @router.api_route(
     "/mock/{project_code}/{sub_path:path}",
     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],

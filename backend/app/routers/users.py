@@ -3,13 +3,15 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, require_admin
 from app.errors import AppError, ErrorCode
 from app.models.user import User
+from app.models.audit_log import AuditLog
+from app.models.project import Project, ProjectMember
 from app.schemas.user import (
     UserRead,
     UserCreate,
@@ -18,6 +20,7 @@ from app.schemas.user import (
     PasswordReset,
 )
 from app.security import hash_password, verify_password
+from app.services.cascade import cascade_delete_projects
 
 router = APIRouter()
 
@@ -187,5 +190,17 @@ async def delete_user(
     if target is None:
         raise AppError(ErrorCode.NOT_FOUND, f"用户 {user_id} 不存在")
 
-    await session.delete(target)
+    # DDL 不建外键，手动级联：先删该用户拥有的项目（含子表），
+    # 再删其在其它项目里的成员关系，存活项目里审计日志的 user_id 置空，最后删用户。
+    owned_ids = [
+        pid for (pid,) in (
+            await session.execute(select(Project.id).where(Project.owner_id == user_id))
+        ).all()
+    ]
+    await cascade_delete_projects(session, owned_ids)
+    await session.execute(delete(ProjectMember).where(ProjectMember.user_id == user_id))
+    await session.execute(
+        update(AuditLog).where(AuditLog.user_id == user_id).values(user_id=None)
+    )
+    await session.execute(delete(User).where(User.id == user_id))
     await session.commit()

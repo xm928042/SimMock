@@ -36,12 +36,12 @@ def _utcnow():
 class ApiExample(Base):
     """API 响应样本表。"""
 
-    __tablename__ = "api_examples"
+    __tablename__ = "mockplat_api_examples"
 
     id = Column(Integer, primary_key=True)
     api_id = Column(
         Integer,
-        ForeignKey("apis.id", ondelete="CASCADE"),
+        ForeignKey("mockplat_apis.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )

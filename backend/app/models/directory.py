@@ -31,12 +31,12 @@ class Directory(Base):
         created_at  创建时间
     """
 
-    __tablename__ = "directories"
+    __tablename__ = "mockplat_directories"
 
     id = Column(Integer, primary_key=True)
     project_id = Column(
         Integer,
-        ForeignKey("projects.id", ondelete="CASCADE"),
+        ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )

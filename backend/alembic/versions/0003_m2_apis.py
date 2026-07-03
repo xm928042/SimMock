@@ -15,12 +15,12 @@ depends_on = None
 
 def upgrade() -> None:
     op.create_table(
-        "apis",
+        "mockplat_apis",
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column(
             "project_id",
             sa.Integer,
-            sa.ForeignKey("projects.id", ondelete="CASCADE"),
+            sa.ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
@@ -47,15 +47,15 @@ def upgrade() -> None:
             server_default=sa.text("CURRENT_TIMESTAMP"),
         ),
     )
-    op.create_index("ix_apis_project_id", "apis", ["project_id"])
-    op.create_index("ix_apis_directory_id", "apis", ["directory_id"])
+    op.create_index("ix_apis_project_id", "mockplat_apis", ["project_id"])
+    op.create_index("ix_apis_directory_id", "mockplat_apis", ["directory_id"])
     op.create_index(
-        "idx_project_method_path", "apis", ["project_id", "method", "path"]
+        "idx_project_method_path", "mockplat_apis", ["project_id", "method", "path"]
     )
 
 
 def downgrade() -> None:
-    op.drop_index("idx_project_method_path", table_name="apis")
-    op.drop_index("ix_apis_directory_id", table_name="apis")
-    op.drop_index("ix_apis_project_id", table_name="apis")
-    op.drop_table("apis")
+    op.drop_index("idx_project_method_path", table_name="mockplat_apis")
+    op.drop_index("ix_apis_directory_id", table_name="mockplat_apis")
+    op.drop_index("ix_apis_project_id", table_name="mockplat_apis")
+    op.drop_table("mockplat_apis")

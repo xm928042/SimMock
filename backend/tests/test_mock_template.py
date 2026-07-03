@@ -78,7 +78,7 @@ async def test_json_mode_renders_placeholders(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/data?x=vip")
+        r = await c.get("/mock/tpl/data?x=vip")
     assert r.status_code == 200
     data = r.json()
     assert data["echo"] == "vip"
@@ -105,7 +105,7 @@ async def test_json_mode_if_false_drops_key(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/data?x=normal")
+        r = await c.get("/mock/tpl/data?x=normal")
     assert r.status_code == 200
     assert r.json() == {"always": 1}
 
@@ -127,7 +127,7 @@ async def test_text_mode_renders_inline_only(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/plain?who=world")
+        r = await c.get("/mock/tpl/plain?who=world")
     assert r.status_code == 200
     assert r.text == "hello world"
     assert r.headers["content-type"].startswith("text/plain")
@@ -149,7 +149,7 @@ async def test_path_params_in_context(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/orders/123")
+        r = await c.get("/mock/tpl/orders/123")
     assert r.status_code == 200
     # path.id 是字符串
     assert r.json() == {"id": "123"}
@@ -166,7 +166,7 @@ async def test_headers_case_insensitive(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/h", headers={"x-user-id": "u-1"})
+        r = await c.get("/mock/tpl/h", headers={"x-user-id": "u-1"})
     assert r.json() == {"u": "u-1"}
 
 
@@ -182,7 +182,7 @@ async def test_render_failed_returns_500_and_logs(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/boom")
+        r = await c.get("/mock/tpl/boom")
     assert r.status_code == 500
     err = r.json()
     assert err["error"] == "template_render_failed"
@@ -213,7 +213,7 @@ async def test_invalid_json_template_falls_back_to_text(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/legacy?who=zoe")
+        r = await c.get("/mock/tpl/legacy?who=zoe")
     assert r.status_code == 200
     assert r.text == "hello zoe"
 
@@ -228,6 +228,6 @@ async def test_empty_body_returns_empty(session):
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.get("/tpl/empty")
+        r = await c.get("/mock/tpl/empty")
     assert r.status_code == 200
     assert r.text == ""

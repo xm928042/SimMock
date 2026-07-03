@@ -36,7 +36,7 @@ depends_on = None
 def upgrade() -> None:
     # delay_strategy：枚举字符串，默认 none
     op.add_column(
-        "api_examples",
+        "mockplat_api_examples",
         sa.Column(
             "delay_strategy",
             sa.String(20),
@@ -46,23 +46,23 @@ def upgrade() -> None:
     )
     # delay_min / delay_max：可空整型，单位 ms
     op.add_column(
-        "api_examples",
+        "mockplat_api_examples",
         sa.Column("delay_min", sa.Integer(), nullable=True),
     )
     op.add_column(
-        "api_examples",
+        "mockplat_api_examples",
         sa.Column("delay_max", sa.Integer(), nullable=True),
     )
 
     # 历史数据回填：response_delay > 0 视为 fixed
     op.execute(
-        "UPDATE api_examples "
+        "UPDATE mockplat_api_examples "
         "SET delay_strategy='fixed', delay_min=response_delay, delay_max=response_delay "
         "WHERE response_delay > 0"
     )
 
 
 def downgrade() -> None:
-    op.drop_column("api_examples", "delay_max")
-    op.drop_column("api_examples", "delay_min")
-    op.drop_column("api_examples", "delay_strategy")
+    op.drop_column("mockplat_api_examples", "delay_max")
+    op.drop_column("mockplat_api_examples", "delay_min")
+    op.drop_column("mockplat_api_examples", "delay_strategy")

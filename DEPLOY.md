@@ -3,7 +3,7 @@
 ## 你需要准备什么
 
 - 一台服务器（Linux x86\_64 或 arm64），装好 Docker
-- 一个 MySQL（5.7+ / 8.0）
+- 一个 MySQL（5.7.8+ / 8.0，需要 JSON 类型支持）
 
 ---
 
@@ -16,9 +16,173 @@ GRANT ALL PRIVILEGES ON mockapi.* TO 'mockuser'@'%';
 FLUSH PRIVILEGES;
 ```
 
+> 也可部署到已有的共享库（如 `pwms_dev`），表名统一带 `mockplat_` 前缀不会与其它应用冲突。账号只要有该库的 CREATE / ALTER / INDEX / INSERT / SELECT / UPDATE / DELETE 权限即可——**不需要 REFERENCES 权限**，DDL 不创建外键。
+
 ---
 
-## 第二步：创建数据库连接配置文件
+## 第二步：建表与初始化管理员（执行 DDL）
+
+> 镜像启动时**不再自动建表**，需要你手动执行下面这段 DDL。它会创建全部 8 张表（表名统一带 `mockplat_` 前缀），并插入一个初始管理员账号：用户名 `admin` / 密码 `admin123`（**登录后请立即修改密码**）。
+>
+> 为兼容无 REFERENCES 权限的共享库账号，DDL **不创建外键约束**；删除项目 / 删除用户的级联清理由应用层保证（`app/services/cascade.py`），行为与有外键时一致。
+
+用对该库有权限的账号连接后整段执行；也可直接用仓库根目录的 `mockapi_schema.sql`：
+
+```bash
+mysql -h MySQL-IP -P 3306 -u your-user -p 你的库 < mockapi_schema.sql
+```
+
+```sql
+-- ============ Mock API Platform 建表脚本（MySQL 5.7.8+ / 8.0）============
+-- 表名统一 mockplat_ 前缀；不建外键（兼容无 REFERENCES 权限的账号）；
+-- 级联删除由应用层保证。可重复执行（先 DROP IF EXISTS 再 CREATE）。
+
+SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS mockplat_audit_logs;
+DROP TABLE IF EXISTS mockplat_request_logs;
+DROP TABLE IF EXISTS mockplat_api_examples;
+DROP TABLE IF EXISTS mockplat_apis;
+DROP TABLE IF EXISTS mockplat_directories;
+DROP TABLE IF EXISTS mockplat_project_members;
+DROP TABLE IF EXISTS mockplat_projects;
+DROP TABLE IF EXISTS mockplat_users;
+SET FOREIGN_KEY_CHECKS = 1;
+
+CREATE TABLE mockplat_users (
+  id INT NOT NULL AUTO_INCREMENT,
+  username VARCHAR(50) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  display_name VARCHAR(100) NULL,
+  is_admin TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mockplat_users_username (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_projects (
+  id INT NOT NULL AUTO_INCREMENT,
+  code VARCHAR(50) NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  description TEXT NULL,
+  base_path VARCHAR(100) NOT NULL DEFAULT '/',
+  global_headers JSON NULL,
+  owner_id INT NOT NULL,
+  is_public TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mockplat_projects_code (code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_project_members (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  user_id INT NOT NULL,
+  role VARCHAR(20) NOT NULL DEFAULT 'member',
+  joined_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mockplat_project_user (project_id, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_directories (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  parent_id INT NOT NULL DEFAULT 0,
+  name VARCHAR(100) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_directories_project_id (project_id),
+  KEY ix_mockplat_directories_parent_id (parent_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_apis (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  directory_id INT NOT NULL DEFAULT 0,
+  method VARCHAR(10) NOT NULL,
+  path VARCHAR(255) NOT NULL,
+  match_type VARCHAR(20) NOT NULL DEFAULT 'exact',
+  priority INT NOT NULL DEFAULT 0,
+  name VARCHAR(100) NULL,
+  description TEXT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_apis_project_id (project_id),
+  KEY ix_mockplat_apis_directory_id (directory_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_api_examples (
+  id INT NOT NULL AUTO_INCREMENT,
+  api_id INT NOT NULL,
+  name VARCHAR(100) NOT NULL DEFAULT '默认响应',
+  match_headers JSON NULL,
+  match_query JSON NULL,
+  status_code INT NOT NULL DEFAULT 200,
+  response_headers JSON NULL,
+  response_body TEXT NULL,
+  response_format VARCHAR(16) NULL,
+  response_delay INT NOT NULL DEFAULT 0,
+  delay_strategy VARCHAR(20) NOT NULL DEFAULT 'none',
+  delay_min INT NULL,
+  delay_max INT NULL,
+  is_default TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_api_examples_api_id (api_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_request_logs (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  project_id INT NULL,
+  api_id INT NULL,
+  example_id INT NULL,
+  request_method VARCHAR(10) NULL,
+  request_path VARCHAR(255) NULL,
+  request_headers JSON NULL,
+  request_query JSON NULL,
+  request_body TEXT NULL,
+  response_status INT NULL,
+  response_headers JSON NULL,
+  response_body TEXT NULL,
+  latency_ms INT NULL,
+  client_ip VARCHAR(50) NULL,
+  matched_rule VARCHAR(100) NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_request_logs_project_id (project_id),
+  KEY ix_mockplat_request_logs_api_id (api_id),
+  KEY ix_mockplat_request_logs_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_audit_logs (
+  id BIGINT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  user_id INT NULL,
+  username VARCHAR(50) NOT NULL,
+  action VARCHAR(20) NOT NULL,
+  resource_type VARCHAR(20) NOT NULL,
+  resource_id INT NULL,
+  resource_name VARCHAR(200) NULL,
+  snapshot_before JSON NULL,
+  snapshot_after JSON NULL,
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_audit_logs_project_id (project_id),
+  KEY ix_mockplat_audit_logs_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 初始管理员：admin / admin123（登录后请立即修改密码）
+INSERT INTO mockplat_users (username, password_hash, display_name, is_admin)
+VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi', '管理员', 1);
+```
+
+> 想换默认账号/密码：可修改上面 INSERT 的用户名，或用 bcrypt 重新生成 `password_hash` 替换；也可建表后在容器内另建管理员：`docker exec mockapi-app python -m app.cli init-admin <用户名> <密码>`。
+
+---
+
+## 第三步：创建数据库连接配置文件
 
 在宿主机上创建一个文件，写入 MySQL 连接串。这个文件不会打包进镜像，
 只在 `docker run` 时只读挂载进容器，`docker inspect` 和 `ps` 都看不到内容。
@@ -28,7 +192,7 @@ FLUSH PRIVILEGES;
 mkdir -p /opt/mockapi/secrets
 
 # 写入连接串（改成你的实际信息）
-echo 'mysql+aiomysql://mockuser:your-password@MySQL-IP:3306/mockapi' > /opt/mockapi/secrets/db_url
+echo 'mysql+aiomysql://mockuser:your-password@MySQL-IP:3306/你的库名' > /opt/mockapi/secrets/db_url
 
 # 只允许 root 读取
 chmod 600 /opt/mockapi/secrets/db_url
@@ -40,7 +204,7 @@ chmod 600 /opt/mockapi/secrets/db_url
 
 ---
 
-## 第三步：部署
+## 第四步：部署
 
 ### 在线部署（服务器有网）
 
@@ -62,14 +226,12 @@ docker run -d \
   -e MOCKAPI_DB_URL_FILE=/app/secrets/db_url \
   mockapi-platform:latest
 
-# 4) 初始化管理员
-# 这条命令在容器内执行，用的是容器自带的 Python，不需要宿主机装 Python
-docker exec mockapi-app python -m app.cli init-admin admin admin123
-
-# 5) 验证
+# 4) 验证
 curl http://localhost/api/v1/health
-# 浏览器 → http://你的服务器IP
+# 浏览器 → http://你的服务器IP，用 admin / admin123 登录
 ```
+
+> 启动前请确认已完成第一步建库 + 第二步建表，否则容器连上数据库后会因表不存在而报错。
 
 ---
 
@@ -107,14 +269,17 @@ chmod +x pack-for-offline.sh
 #### 在目标服务器部署
 
 ```bash
-# 1) 拷贝镜像到服务器
-scp mockapi-platform-amd64.tar.gz user@server:/opt/mockapi/
+# 1) 拷贝镜像和建表脚本到服务器
+scp mockapi-platform-amd64.tar.gz mockapi_schema.sql user@server:/opt/mockapi/
 
 # 2) 导入镜像
 cd /opt/mockapi
 docker load < mockapi-platform-amd64.tar.gz
 
-# 3) 启动（密码通过文件挂载，不暴露在命令行）
+# 3) 建库 + 建表（先完成第一、二步）
+mysql -h MySQL-IP -P 3306 -u your-user -p 你的库 < mockapi_schema.sql
+
+# 4) 启动（密码通过文件挂载，不暴露在命令行）
 docker run -d \
   --name mockapi-app \
   --restart unless-stopped \
@@ -124,16 +289,16 @@ docker run -d \
   -e MOCKAPI_DB_URL_FILE=/app/secrets/db_url \
   mockapi-platform:latest
 
-# 4) 初始化管理员
-# 这条命令在容器内执行，用的是容器自带的 Python，不需要宿主机装 Python
-docker exec mockapi-app python -m app.cli init-admin admin admin123
+# 5) 验证
+curl http://localhost/api/v1/health
+# 浏览器 → http://你的服务器IP，用 admin / admin123 登录
 ```
 
 ---
 
 ## 配置说明
 
-连接串写在 `/opt/mockapi/secrets/db_url` 文件里（第二步创建），格式：
+连接串写在 `/opt/mockapi/secrets/db_url` 文件里（第三步创建），格式：
 
 ```
 mysql+aiomysql://用户名:密码@MySQL-IP:3306/数据库名
@@ -153,8 +318,9 @@ mysql+aiomysql://用户名:密码@MySQL-IP:3306/数据库名
 
 其余自动处理：
 - JWT 密钥自动生成，持久化在 volume 里
-- 数据库表自动创建（alembic migration）
 - 静态资源内嵌在镜像里
+
+> 数据库表需在部署前手动执行 DDL 创建（见第二步），镜像启动不再自动迁移。
 
 ---
 

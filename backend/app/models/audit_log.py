@@ -31,7 +31,7 @@ class AuditLog(Base):
     resource_id 在资源被删除后设为 NULL。
     """
 
-    __tablename__ = "audit_logs"
+    __tablename__ = "mockplat_audit_logs"
 
     id = Column(
         BigInteger().with_variant(SQLITE_INTEGER(), "sqlite"),
@@ -40,13 +40,13 @@ class AuditLog(Base):
     )
     project_id = Column(
         Integer,
-        ForeignKey("projects.id", ondelete="CASCADE"),
+        ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     user_id = Column(
         Integer,
-        ForeignKey("users.id", ondelete="SET NULL"),
+        ForeignKey("mockplat_users.id", ondelete="SET NULL"),
         nullable=True,
     )
     username = Column(String(50), nullable=False)

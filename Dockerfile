@@ -7,7 +7,7 @@
 #
 # 运行时特性：
 #   - docker-entrypoint.sh 首次启动自动生成 JWT_SECRET 并持久化到 /app/data/jwt_secret
-#   - alembic upgrade head 自动执行
+#   - 数据库表需在部署前手动执行 DDL（见 DEPLOY.md），镜像启动不自动迁移
 #   - 前端静态资源 + 后端 API + Mock 引擎共用 uvicorn，同源零跨域
 
 # ---------- 阶段 1：前端打包 ----------
@@ -46,6 +46,7 @@ COPY --from=backend-builder /venv /venv
 COPY backend/app ./app
 COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./
+COPY docs ./docs
 COPY backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

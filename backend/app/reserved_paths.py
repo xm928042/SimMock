@@ -1,8 +1,7 @@
 """系统保留路径清单（方案 B）。
 
-Mock 引擎主前缀为 `/mock/{project_code}/{sub_path}`，同时保留一份对旧
-`/{project_code}/{sub_path}` 的兼容。所有需要判断「这段路径不能走 mock」
-的地方都用这份清单，新增前端页面路径只需在此维护一份。
+Mock 引擎主前缀为 `/mock/{project_code}/{sub_path}`。所有需要判断「这段路径
+不能走 mock」的地方都用这份清单，新增前端页面路径只需在此维护一份。
 """
 
 from __future__ import annotations

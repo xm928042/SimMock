@@ -34,7 +34,7 @@ class RequestLog(Base):
     - 整个 project_code 都不存在：project_id 也为 None
     """
 
-    __tablename__ = "request_logs"
+    __tablename__ = "mockplat_request_logs"
 
     # 日志量可能很大，生产用 BIGINT；SQLite 不支持 BIGINT AUTOINCREMENT，
     # 用 with_variant 给 SQLite 退回到 INTEGER（rowid 自增）。

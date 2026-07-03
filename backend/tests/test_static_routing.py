@@ -74,13 +74,13 @@ async def test_mock_engine_matches_prefixed_url(session):
 
 
 @pytest.mark.asyncio
-async def test_legacy_prefix_still_works(session):
-    """旧格式 `/{code}/{path}` 保持兼容。"""
+async def test_root_path_not_mocked(session):
+    """根路径 `/{code}/{path}` 不再走 mock 引擎（统一 /mock 前缀）。"""
     await _seed_project(session, code="legacydemo")
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         r = await c.get("/legacydemo/hello")
-        assert r.status_code == 200
+        assert r.status_code == 404
 
 
 @pytest.mark.asyncio

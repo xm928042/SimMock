@@ -16,7 +16,7 @@ depends_on = None
 
 def upgrade() -> None:
     op.create_table(
-        "request_logs",
+        "mockplat_request_logs",
         # 关键：在 SQLite 上必须用 INTEGER PRIMARY KEY 才能成为 rowid 别名、
         # 自动获得自增；BIGINT PRIMARY KEY 在 SQLite 里只是普通列，
         # INSERT 时 id 为 NULL 会触发 NOT NULL 约束。
@@ -49,14 +49,14 @@ def upgrade() -> None:
         ),
     )
     op.create_index(
-        "idx_project_created", "request_logs", ["project_id", "created_at"]
+        "idx_project_created", "mockplat_request_logs", ["project_id", "created_at"]
     )
     op.create_index(
-        "idx_api_created", "request_logs", ["api_id", "created_at"]
+        "idx_api_created", "mockplat_request_logs", ["api_id", "created_at"]
     )
 
 
 def downgrade() -> None:
-    op.drop_index("idx_api_created", table_name="request_logs")
-    op.drop_index("idx_project_created", table_name="request_logs")
-    op.drop_table("request_logs")
+    op.drop_index("idx_api_created", table_name="mockplat_request_logs")
+    op.drop_index("idx_project_created", table_name="mockplat_request_logs")
+    op.drop_table("mockplat_request_logs")

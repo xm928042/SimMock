@@ -65,37 +65,37 @@ def _setup_cors(app: FastAPI) -> None:
     )
 
 
-def _setup_static(app: FastAPI) -> None:
-    """生产单容器模式：把前端 dist 挂到根路径 + 提供 SPA fallback。
+def _setup_static_assets(app: FastAPI) -> Path | None:
+    """生产单容器模式：挂载 /assets 静态资源 + favicon。
 
-    只有 MOCKAPI_SERVE_STATIC=true 且 static_dir 存在时才生效。
-    静态资源只服务前端保留段（assets/favicon/index.html 等），业务路径
-    还是走 /api、/mock 后端逻辑。
+    必须在 mock 引擎根捕获路由 `/{project_code}/{sub_path:path}` 之前调用，
+    否则 /assets/* 会被它抢先匹配而 404。返回 static_dir 供 SPA fallback 使用；
+    未启用静态托管时返回 None。
     """
     try:
         settings = get_settings()
     except Exception:
-        return
+        return None
     if not settings.serve_static:
-        return
+        return None
     static_dir = Path(settings.static_dir)
     if not static_dir.exists():
-        return
+        return None
 
     # /assets 打包资源
     assets_dir = static_dir / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
-    # favicon 和 index.html 单独暴露
-    @app.get("/favicon.ico", include_in_schema=False)
+    # favicon 单独暴露
+    @app.get("/favicon.ico", include_in_schema=False, response_model=None)
     async def _favicon() -> FileResponse | JSONResponse:  # type: ignore[return-value]
         fp = static_dir / "favicon.ico"
         if fp.exists():
             return FileResponse(fp)
         return JSONResponse({"error": "not_found"}, status_code=404)
 
-    _setup_spa_fallback(app, static_dir)
+    return static_dir
 
 
 def _setup_spa_fallback(app: FastAPI, static_dir: Path) -> None:
@@ -153,12 +153,16 @@ def create_app() -> FastAPI:
     app.include_router(port.router, prefix="/api/v1")
     app.include_router(audit.router, prefix="/api/v1")
 
-    # Mock 引擎：`/mock/{project_code}/{sub_path}` 主前缀 + 旧兼容路由
-    # 放最后注册，前面的 /api 路径会优先匹配
+    # 静态资源（/assets、favicon）必须在 mock 引擎根捕获路由之前注册，
+    # 否则 /assets/* 会被 /{project_code}/{sub_path:path} 抢先匹配而 404
+    static_dir = _setup_static_assets(app)
+
+    # Mock 引擎：`/mock/{project_code}/{sub_path}` 主前缀（统一 /mock 前缀）
     app.include_router(mock.router)
 
-    # 生产单容器模式：静态资源 & SPA fallback（必须在最后，防止拦截业务路由）
-    _setup_static(app)
+    # SPA fallback 必须最后注册，兜底前端页面路由（/login、/projects 等）
+    if static_dir is not None:
+        _setup_spa_fallback(app, static_dir)
 
     return app
 

@@ -1,22 +1,22 @@
 """add audit_logs table
 
-Revision ID: 0007
-Revises: 0006
+Revision ID: 0007a
+Revises: 0007
 Create Date: 2026-06-26
 """
 from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
 
-revision: str = "0007"
-down_revision: str = "0006"
+revision: str = "0007a"
+down_revision: str = "0007"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
     op.create_table(
-        "audit_logs",
+        "mockplat_audit_logs",
         sa.Column(
             "id",
             sa.BigInteger().with_variant(SQLITE_INTEGER(), "sqlite"),
@@ -35,19 +35,19 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index("ix_audit_logs_project_id", "audit_logs", ["project_id"])
-    op.create_index("ix_audit_logs_created_at", "audit_logs", ["created_at"])
-    with op.batch_alter_table("audit_logs") as batch_op:
+    op.create_index("ix_audit_logs_project_id", "mockplat_audit_logs", ["project_id"])
+    op.create_index("ix_audit_logs_created_at", "mockplat_audit_logs", ["created_at"])
+    with op.batch_alter_table("mockplat_audit_logs") as batch_op:
         batch_op.create_foreign_key(
             "audit_logs_project_id_fkey",
-            "projects",
+            "mockplat_projects",
             ["project_id"],
             ["id"],
             ondelete="CASCADE",
         )
         batch_op.create_foreign_key(
             "audit_logs_user_id_fkey",
-            "users",
+            "mockplat_users",
             ["user_id"],
             ["id"],
             ondelete="SET NULL",
@@ -55,4 +55,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_table("audit_logs")
+    op.drop_table("mockplat_audit_logs")
