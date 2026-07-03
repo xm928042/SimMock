@@ -20,6 +20,7 @@
               placeholder="字段名（支持联想）"
               clearable
               @select="(v: any) => { row.k = v.value; emitUp() }"
+              @clear="emitUp"
               @change="emitUp"
             />
           </td>
@@ -28,7 +29,7 @@
           </td>
           <td class="kv-cell-action">
             <el-tooltip content="删除该行" placement="top">
-              <el-button link size="small" type="danger" @click="removeRow(idx)">
+              <el-button link size="small" type="danger" @click.stop="removeRow(idx)" @mousedown.stop>
                 <el-icon><delete /></el-icon>
               </el-button>
             </el-tooltip>
