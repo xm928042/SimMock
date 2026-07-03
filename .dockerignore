@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+backend/.venv/
+.venv/
+backend/*.db
+backend/.env
+backend/mockapi.egg-info/
+
+# 前端
+frontend/node_modules/
+frontend/dist/
+frontend/src/**/*.vue.js
+frontend/src/api/*.js
+frontend/src/views/*.js
+frontend/src/stores/*.js
+frontend/src/components/*.js
+frontend/src/router.js
+frontend/src/main.js
+
+# 通用
+.DS_Store
+.idea/
+.vscode/
+.git/
+.gitignore
+*.md
+docs/
+pack-for-offline.sh

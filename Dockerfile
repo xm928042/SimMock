@@ -25,9 +25,10 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends gcc pkg-config libmariadb-dev && \
     rm -rf /var/lib/apt/lists/*
 COPY backend/pyproject.toml ./
+# 先装依赖（利用层缓存，源码变了不会重装依赖）
 RUN python -m venv /venv && \
     /venv/bin/pip install --upgrade pip setuptools wheel && \
-    /venv/bin/pip install .
+    /venv/bin/pip install --no-deps .
 COPY backend/app ./app
 COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./
