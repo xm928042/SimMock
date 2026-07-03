@@ -18,7 +18,29 @@ FLUSH PRIVILEGES;
 
 ---
 
-## 第二步：部署
+## 第二步：创建数据库连接配置文件
+
+在宿主机上创建一个文件，写入 MySQL 连接串。这个文件不会打包进镜像，
+只在 `docker run` 时只读挂载进容器，`docker inspect` 和 `ps` 都看不到内容。
+
+```bash
+# 创建配置目录
+mkdir -p /opt/mockapi/secrets
+
+# 写入连接串（改成你的实际信息）
+echo 'mysql+aiomysql://mockuser:your-password@MySQL-IP:3306/mockapi' > /opt/mockapi/secrets/db_url
+
+# 只允许 root 读取
+chmod 600 /opt/mockapi/secrets/db_url
+```
+
+> 部署成功后，这个文件可以安全删除。
+> 注意：如果后续需要 `docker rm` 后重新 `docker run` 重建容器，需要文件还在。
+> `docker restart` 不需要。
+
+---
+
+## 第三步：部署
 
 ### 在线部署（服务器有网）
 
@@ -30,13 +52,14 @@ scp -r /path/to/Ww-MockPlatfrom user@your-server:/opt/mockapi
 cd /opt/mockapi
 docker build -t mockapi-platform:latest .
 
-# 3) 一条命令启动（改 MOCKAPI_DB_URL 为你的 MySQL 连接串）
+# 3) 一条命令启动（密码通过文件挂载，不暴露在命令行）
 docker run -d \
   --name mockapi-app \
   --restart unless-stopped \
   -p 80:80 \
-  -e MOCKAPI_DB_URL=mysql+aiomysql://mockuser:your-password@MySQL-IP:3306/mockapi \
   -v mockapi-data:/app/data \
+  -v /opt/mockapi/secrets/db_url:/app/secrets/db_url:ro \
+  -e MOCKAPI_DB_URL_FILE=/app/secrets/db_url \
   mockapi-platform:latest
 
 # 4) 初始化管理员
@@ -91,13 +114,14 @@ scp mockapi-platform-amd64.tar.gz user@server:/opt/mockapi/
 cd /opt/mockapi
 docker load < mockapi-platform-amd64.tar.gz
 
-# 3) 启动（改 MOCKAPI_DB_URL）
+# 3) 启动（密码通过文件挂载，不暴露在命令行）
 docker run -d \
   --name mockapi-app \
   --restart unless-stopped \
   -p 80:80 \
-  -e MOCKAPI_DB_URL=mysql+aiomysql://mockuser:your-password@MySQL-IP:3306/mockapi \
   -v mockapi-data:/app/data \
+  -v /opt/mockapi/secrets/db_url:/app/secrets/db_url:ro \
+  -e MOCKAPI_DB_URL_FILE=/app/secrets/db_url \
   mockapi-platform:latest
 
 # 4) 初始化管理员
@@ -109,10 +133,10 @@ docker exec mockapi-app python -m app.cli init-admin admin admin123
 
 ## 配置说明
 
-启动命令里**只需改这一个参数**：
+连接串写在 `/opt/mockapi/secrets/db_url` 文件里（第二步创建），格式：
 
 ```
--e MOCKAPI_DB_URL=mysql+aiomysql://用户名:密码@MySQL-IP:3306/数据库名
+mysql+aiomysql://用户名:密码@MySQL-IP:3306/数据库名
 ```
 
 | 字段 | 示例 | 说明 |
@@ -122,6 +146,8 @@ docker exec mockapi-app python -m app.cli init-admin admin admin123
 | MySQL-IP | `10.0.0.5` | MySQL 服务器地址 |
 | 端口 | `3306` | MySQL 端口 |
 | 数据库 | `mockapi` | 数据库名 |
+
+> 也兼容旧方式 `-e MOCKAPI_DB_URL=...`，但文件方式更安全。
 
 改端口的话改 `-p`：比如 `-p 6080:80` 外部用 6080 访问。
 

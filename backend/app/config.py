@@ -5,6 +5,8 @@
 
 环境变量清单：
     MOCKAPI_DB_URL          SQLAlchemy 异步连接串，例如 mysql+aiomysql://user:pwd@host:3306/db
+    MOCKAPI_DB_URL_FILE     若不想用明文环境变量暴露密码，可把连接串写入文件，
+                            再通过此变量指定文件路径（优先级高于 MOCKAPI_DB_URL）。
     MOCKAPI_JWT_SECRET      JWT 签名密钥，长度至少 32 字符。生产单容器部署时
                             不设置则由 docker-entrypoint.sh 自动生成一次并持久化。
     MOCKAPI_JWT_EXPIRES_MIN JWT 过期时间（分钟），默认 720（12 小时）
@@ -27,8 +29,11 @@ class Settings(BaseSettings):
         env_prefix="MOCKAPI_", env_file=".env", extra="ignore"
     )
 
-    # 数据库连接串。必填。
-    db_url: str = Field(..., description="SQLAlchemy async URL")
+    # 数据库连接串。必填（或通过 db_url_file 从文件读取）。
+    db_url: str = Field("", description="SQLAlchemy async URL")
+
+    # 数据库连接串文件路径。优先级高于 db_url，用于安全部署（避免明文环境变量）。
+    db_url_file: str = Field(default="", description="Path to file containing DB URL")
 
     # JWT 签名密钥。生产单容器部署时可留空，由 docker-entrypoint.sh 生成。
     jwt_secret: str = Field(..., description="JWT signing secret, >=32 chars")
@@ -53,6 +58,26 @@ class Settings(BaseSettings):
     static_dir: str = Field(
         default="/app/static", description="Directory of frontend dist"
     )
+
+    @field_validator("db_url")
+    @classmethod
+    def _resolve_db_url(cls, v: str, info) -> str:
+        """若 db_url_file 指定了文件，优先从文件读取，覆盖 db_url 环境变量。"""
+        file_path = info.data.get("db_url_file", "")
+        if file_path:
+            from pathlib import Path
+            p = Path(file_path)
+            if not p.is_file():
+                raise ValueError(f"db_url_file does not exist: {file_path}")
+            content = p.read_text().strip()
+            if not content:
+                raise ValueError(f"db_url_file is empty: {file_path}")
+            return content
+        if not v:
+            raise ValueError(
+                "db_url is required: set MOCKAPI_DB_URL or MOCKAPI_DB_URL_FILE"
+            )
+        return v
 
     @field_validator("jwt_secret")
     @classmethod
