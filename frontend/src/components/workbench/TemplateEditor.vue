@@ -18,7 +18,16 @@
      window，ExampleEditor 已经装了全局监听，所以快捷键自然能用。
 -->
 <template>
-  <div ref="hostRef" class="tpl-editor"></div>
+  <div v-if="monacoOk" ref="hostRef" class="tpl-editor"></div>
+  <textarea
+    v-else
+    ref="taRef"
+    v-model="taText"
+    class="tpl-fallback"
+    :readonly="readonly"
+    spellcheck="false"
+    @input="emit('update:modelValue', taText)"
+  ></textarea>
 </template>
 
 <script setup lang="ts">
@@ -42,6 +51,9 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 
 const hostRef = ref<HTMLDivElement | null>(null)
 let editor: MonacoType.editor.IStandaloneCodeEditor | null = null
+const monacoOk = ref(true)
+const taRef = ref<HTMLTextAreaElement | null>(null)
+const taText = ref(props.modelValue || '')
 // 用一个标记屏蔽"watch 反写引起的内容变更事件"，避免双向同步死循环
 // 编程式设值时跳过 emit，避免回环
 let isSettingProgrammatically = false
@@ -408,10 +420,10 @@ onBeforeUnmount(() => {
 watch(
   () => props.modelValue,
   (v) => {
-    if (!editor) return
-    // 如果编辑器当前值跟 prop 不同才同步
-    if (v !== editor.getValue()) {
-      editor.setValue(v ?? '')
+    if (editor) {
+      if (v !== editor.getValue()) editor.setValue(v ?? '')
+    } else if (v !== taText.value) {
+      taText.value = v ?? ''
     }
   },
 )
@@ -425,27 +437,43 @@ watch(
 // 4) expose 给父组件
 // ---------------------------------------------------------------------------
 function focus() {
-  editor?.focus()
+  if (editor) editor.focus()
+  else taRef.value?.focus()
 }
 function getValue(): string {
-  return editor?.getValue() ?? ''
+  if (editor) return editor.getValue()
+  return taText.value
 }
 function setValue(v: string) {
-  if (!editor) return
-  isSettingProgrammatically = true
-  editor.setValue(v ?? '')
+  const val = v ?? ''
+  if (editor) {
+    isSettingProgrammatically = true
+    editor.setValue(val)
+  } else {
+    taText.value = val
+  }
 }
 /**
  * 在光标处插入文本；有选区则替换。
  * "函数库 -> 插入" 调用此方法把代码片段写到光标位置。
  */
 function insert(text: string) {
-  if (!editor) return
-  const sel = editor.getSelection()
-  const range =
-    sel ?? editor.getModel()!.getFullModelRange().collapseToStart()
-  editor.executeEdits('insert', [{ range, text, forceMoveMarkers: true }])
-  editor.focus()
+  if (editor) {
+    const sel = editor.getSelection()
+    const range =
+      sel ?? editor.getModel()!.getFullModelRange().collapseToStart()
+    editor.executeEdits('insert', [{ range, text, forceMoveMarkers: true }])
+    editor.focus()
+    return
+  }
+  const ta = taRef.value
+  const s = ta?.selectionStart ?? taText.value.length
+  const e = ta?.selectionEnd ?? taText.value.length
+  taText.value = taText.value.slice(0, s) + text + taText.value.slice(e)
+  emit('update:modelValue', taText.value)
+  ta?.focus()
+  const pos = s + text.length
+  ta?.setSelectionRange(pos, pos)
 }
 
 /**
@@ -518,5 +546,17 @@ defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers })
   border: 1px solid #ebeef5;
   border-radius: 4px;
   overflow: hidden;
+}
+.tpl-fallback {
+  flex: 1;
+  width: 100%;
+  min-height: 320px;
+  padding: 8px;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  resize: vertical;
+  outline: none;
 }
 </style>
