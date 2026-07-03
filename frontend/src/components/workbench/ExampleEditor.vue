@@ -196,10 +196,10 @@
               @change="onFormatChange"
               class="tpl-format-switch"
             >
-              <el-radio-button label="json">JSON</el-radio-button>
-              <el-radio-button label="xml">XML</el-radio-button>
-              <el-radio-button label="html">HTML</el-radio-button>
-              <el-radio-button label="text">Text</el-radio-button>
+              <el-radio-button value="json">JSON</el-radio-button>
+              <el-radio-button value="xml">XML</el-radio-button>
+              <el-radio-button value="html">HTML</el-radio-button>
+              <el-radio-button value="text">Text</el-radio-button>
             </el-radio-group>
           </div>
           <div class="tpl-head-row tpl-toolbar">

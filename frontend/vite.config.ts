@@ -16,6 +16,9 @@ import { fileURLToPath, URL } from 'node:url'
  */
 export default defineConfig({
   plugins: [vue()],
+  build: {
+    target: "es2020",
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

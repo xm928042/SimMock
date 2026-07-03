@@ -27,7 +27,9 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 // monaco 的所有 language contrib 都挂在 `monaco-editor` 主入口，
 // 而 `editor.api` 只是 monaco namespace 本身 + 必要的 worker 协议；
 // 我们自定义的 mockapi-template 语言通过 register 注入，不需要任何内置语言。
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
+import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
+
+let monaco: typeof MonacoType
 
 import { listFunctions, type FunctionMeta } from '@/api/template'
 
@@ -39,7 +41,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 
 const hostRef = ref<HTMLDivElement | null>(null)
-let editor: monaco.editor.IStandaloneCodeEditor | null = null
+let editor: MonacoType.editor.IStandaloneCodeEditor | null = null
 // 用一个标记屏蔽"watch 反写引起的内容变更事件"，避免双向同步死循环
 // 编程式设值时跳过 emit，避免回环
 let isSettingProgrammatically = false
@@ -71,6 +73,7 @@ if (typeof window !== 'undefined' && !(window as any).MonacoEnvironment) {
 //    "$if" / "$repeat" / "$set" 等指令 token 化。
 // ---------------------------------------------------------------------------
 const LANG_ID = 'mockapi-template'
+function registerLanguageAndTheme() {
 if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
   monaco.languages.register({ id: LANG_ID })
   monaco.languages.setMonarchTokensProvider(LANG_ID, {
@@ -123,7 +126,8 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
     colors: {},
   })
 }
-
+}
+// registerLanguageAndTheme() called inside onMounted after monaco is loaded
 // ---------------------------------------------------------------------------
 // 2.5) 补全：函数 + 上下文变量
 //
@@ -349,8 +353,15 @@ function registerHover() {
 // ---------------------------------------------------------------------------
 // 3) 生命周期
 // ---------------------------------------------------------------------------
-onMounted(() => {
+onMounted(async () => {
   if (!hostRef.value) return
+  try {
+    monaco = await import('monaco-editor/esm/vs/editor/editor.api')
+  } catch (e) {
+    console.warn('[TemplateEditor] Monaco 加载失败，回退到纯文本编辑器', e)
+    return
+  }
+  registerLanguageAndTheme()
   // 编辑器挂载时先打开补全注册（仅首次生效）
   registerCompletion()
   registerHover()
@@ -466,7 +477,7 @@ function setMarkers(markers: EditorMarker[]) {
       : s === 'warning'
       ? monaco.MarkerSeverity.Warning
       : monaco.MarkerSeverity.Info
-  const items: monaco.editor.IMarkerData[] = markers.map((m) => {
+  const items: MonacoType.editor.IMarkerData[] = markers.map((m) => {
     const line = m.line && m.line > 0 ? m.line : 1
     const col = m.column && m.column > 0 ? m.column : 1
     const endLine =

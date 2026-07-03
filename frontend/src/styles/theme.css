@@ -10,7 +10,7 @@
  * 这里只放“跨视图共享的视觉基础”，单页面专属的样式仍写在各 .vue scoped 里。
  */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+/* Inter 字体已自托管：见 main.ts 的 @fontsource/inter 导入（内网无外网，不再走 Google Fonts） */
 
 :root {
   --mp-color-primary: #2563eb;

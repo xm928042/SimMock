@@ -30,7 +30,13 @@ export function getCurrentUser() {
 
 /** 修改当前用户密码 */
 export function changePassword(old_password: string, new_password: string) {
-  return api.put('/api/v1/users/me/password', { old_password, new_password })
+  // 旧密码错误时后端返回 401，但那是业务错误而非 token 失效；
+  // 用 skipAuthRedirect 避免被全局拦截器误判成“登录过期”而登出跳转。
+  return api.put(
+    '/api/v1/users/me/password',
+    { old_password, new_password },
+    { skipAuthRedirect: true },
+  )
 }
 
 /**

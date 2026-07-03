@@ -17,6 +17,8 @@ declare module 'axios' {
   // 给 axios 的 config 扩一个布尔字段，让 TS 端能识别
   export interface AxiosRequestConfig {
     silent?: boolean
+    /** 跳过 401 自动登出+跳转：用于“旧密码错误”等业务型 401，避免误登出 */
+    skipAuthRedirect?: boolean
   }
 }
 
@@ -45,19 +47,31 @@ api.interceptors.response.use(
   (error) => {
     const status = error?.response?.status
     const data = error?.response?.data
+    // FastAPI 422 校验错误体 detail 是数组：取第一条 msg，避免弹 “[object Object]”
+    const detail = data?.detail
+    const detailMsg = Array.isArray(detail)
+      ? detail[0]?.msg ?? ''
+      : typeof detail === 'string'
+        ? detail
+        : ''
     const message =
       data?.message ||
-      data?.detail ||
+      detailMsg ||
       (typeof data === 'string' ? data : '') ||
       error?.message ||
       '请求失败，请稍后再试'
 
     const onLoginPage = window.location.pathname.startsWith('/login')
+    const skipAuthRedirect = !!error?.config?.skipAuthRedirect
 
-    if (status === 401 && !onLoginPage) {
+    // 401 且非“业务型 401”（如修改密码旧密码错误）才视为 token 失效 → 登出跳转
+    if (status === 401 && !onLoginPage && !skipAuthRedirect) {
       localStorage.removeItem('mockapi:token')
       window.location.href = '/login'
-    } else if (!error?.config?.silent) {
+      return Promise.reject(error)
+    }
+
+    if (!error?.config?.silent) {
       ElMessage.error(message)
     }
 
