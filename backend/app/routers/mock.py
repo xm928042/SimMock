@@ -101,6 +101,7 @@ async def mock_entry(
         full_sub_path,
         headers,
         query,
+        body=body_text,
     )
 
     if result is None:

@@ -24,6 +24,7 @@ export interface ApiItem {
   path: string
   match_type: MatchType
   priority: number
+  sort_order?: number
   name?: string | null
   description?: string | null
   created_at?: string
@@ -87,6 +88,20 @@ export function cloneApi(apiId: number) {
  *
  * options.silent=true 时不让 axios 拦截器弹默认错误提示，业务方自己处理。
  */
+export function batchDelete(
+  projectId: number,
+  payload: { api_ids: number[]; directory_ids: number[] },
+) {
+  return api.post(`/api/v1/projects/${projectId}/batch-delete`, payload)
+}
+
+export function reorderTree(
+  projectId: number,
+  payload: { items: { type: string; id: number; sort_order: number; parent_id: number }[] },
+) {
+  return api.post(`/api/v1/projects/${projectId}/reorder`, payload)
+}
+
 export function batchMoveApis(
   projectId: number,
   payload: { api_ids: number[]; target_directory_id: number },

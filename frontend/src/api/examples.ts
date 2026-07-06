@@ -13,6 +13,7 @@ export interface ApiExample {
   name: string
   match_headers?: Record<string, string> | null
   match_query?: Record<string, string> | null
+  match_body?: Record<string, { operator: string; value: string } | string> | null
   status_code: number
   response_headers?: Record<string, string> | null
   response_body?: string | null
@@ -67,6 +68,7 @@ export interface MatchTestRequest {
   method?: string
   headers: Record<string, string>
   query: Record<string, string>
+  body?: string | null
 }
 
 /** M14：命中测试结果。*/

@@ -14,6 +14,7 @@ class ExampleBase(BaseModel):
     name: str = Field("默认响应", min_length=1, max_length=100)
     match_headers: dict[str, Any] | None = None
     match_query: dict[str, Any] | None = None
+    match_body: dict[str, Any] | None = None
     status_code: int = Field(200, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
     response_body: str | None = None
@@ -69,6 +70,7 @@ class ExampleUpdate(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
     match_headers: dict[str, Any] | None = None
     match_query: dict[str, Any] | None = None
+    match_body: dict[str, Any] | None = None
     status_code: int | None = Field(None, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
     response_body: str | None = None
@@ -90,6 +92,7 @@ class ExampleRead(BaseModel):
     name: str
     match_headers: dict[str, Any] | None
     match_query: dict[str, Any] | None
+    match_body: dict[str, Any] | None
     status_code: int
     response_headers: dict[str, Any] | None
     response_body: str | None

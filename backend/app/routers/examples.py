@@ -115,6 +115,7 @@ async def create_example(
         name=body.name,
         match_headers=body.match_headers,
         match_query=body.match_query,
+        match_body=body.match_body,
         status_code=body.status_code,
         response_headers=body.response_headers,
         response_body=body.response_body,
@@ -306,6 +307,7 @@ class MatchTestRequest(BaseModel):
     method: str = Field("GET", min_length=1, max_length=10)
     headers: dict[str, str] = Field(default_factory=dict)
     query: dict[str, str] = Field(default_factory=dict)
+    body: str | None = None
 
 
 class MatchTestResponse(BaseModel):
@@ -346,7 +348,7 @@ async def match_test(
     query = body.query or {}
 
     # 第 1 层：单看本 example 的条件够不够
-    matches_self = _example_matches(target, headers, query)
+    matches_self = _example_matches(target, headers, query, body.body)
 
     # 第 2 层：把同 API 下全部 example 拉出来，按真实路由逻辑选一遍
     # 注意：只选与本 API method 一致的 example（同一个 API 下 method 相同，
@@ -359,7 +361,7 @@ async def match_test(
             )
         ).scalars().all()
     )
-    selected = select_example(examples, headers, query)
+    selected = select_example(examples, headers, query, body.body)
 
     # 额外校验 method 是否匹配：如果用户模拟的 method 与本 API 注册的 method
     # 不一致，即使 example 条件全满足，在真实路由中也不会被选到（API 级 method

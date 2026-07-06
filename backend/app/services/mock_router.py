@@ -30,6 +30,7 @@ Example 选择：
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -168,16 +169,63 @@ def _headers_lower(d: dict[str, Any] | None) -> dict[str, Any]:
     return {str(k).lower(): v for k, v in d.items()}
 
 
+def _resolve_json_path(body_json: Any, path: str) -> Any:
+    """按 dot-path 从 JSON 对象里取值，如 I_ZLLDBH.LOW → body["I_ZLLDBH"]["LOW"]。"""
+    # 去掉 @. 或 $. 前缀
+    path = path.lstrip("@").lstrip("$").lstrip(".")
+    if not path:
+        return body_json
+    cur = body_json
+    for seg in path.split("."):
+        # 支持 item[0] 这种数组下标
+        m = re.match(r"^(\w+)\[(\d+)\]$", seg)
+        if m:
+            key, idx = m.group(1), int(m.group(2))
+            if not isinstance(cur, dict) or key not in cur:
+                return None
+            cur = cur[key]
+            if not isinstance(cur, list) or idx >= len(cur):
+                return None
+            cur = cur[idx]
+        else:
+            if not isinstance(cur, dict) or seg not in cur:
+                return None
+            cur = cur[seg]
+    return cur
+
+
+def _check_body_condition(actual: Any, operator: str, expected: str) -> bool:
+    """对请求体字段值执行匹配判断。"""
+    if operator == "exists":
+        return actual is not None
+    if actual is None:
+        return False
+    actual_str = str(actual) if not isinstance(actual, bool) else ("true" if actual else "false")
+    if operator == "equalTo":
+        return actual_str == str(expected)
+    if operator == "contains":
+        return str(expected) in actual_str
+    if operator == "matches":
+        try:
+            return re.search(str(expected), actual_str) is not None
+        except re.error:
+            return False
+    # 未知操作符回退到精确匹配
+    return actual_str == str(expected)
+
+
 def _example_matches(
     example: ApiExample,
     headers: dict[str, str],
     query: dict[str, str],
+    body: str | None = None,
 ) -> bool:
-    """判断 example 的 match_headers / match_query 条件是否被请求满足。
+    """判断 example 的 match_headers / match_query / match_body 条件是否被请求满足。
 
-    语义：example 声明的每个键都必须在请求中出现且值相等。
+    语义：example 声明的每个条件都必须满足。
     - headers 比较 key 大小写不敏感
-    - value 全部转字符串后再比较，方便 JSON 里写数字也能命中字符串 query
+    - query 精确匹配
+    - body 支持 equalTo / contains / matches / exists 操作符
     """
     if example.match_headers:
         req_h = _headers_lower(headers)
@@ -192,6 +240,25 @@ def _example_matches(
             actual = query.get(k)
             if actual != expected:
                 return False
+    if example.match_body:
+        body_json = None
+        if body:
+            try:
+                body_json = json.loads(body)
+            except (json.JSONDecodeError, TypeError):
+                return False
+        for field_path, cond in example.match_body.items():
+            # 兼容两种格式：纯字符串（equalTo）或 {operator, value}
+            if isinstance(cond, str):
+                operator, expected = "equalTo", cond
+            elif isinstance(cond, dict):
+                operator = cond.get("operator", "equalTo")
+                expected = cond.get("value", "")
+            else:
+                continue
+            actual = _resolve_json_path(body_json, field_path)
+            if not _check_body_condition(actual, operator, expected):
+                return False
     return True
 
 
@@ -199,6 +266,7 @@ def select_example(
     examples: list[ApiExample],
     headers: dict[str, str],
     query: dict[str, str],
+    body: str | None = None,
 ) -> ApiExample | None:
     """从 examples 里挑选最合适的样本。
 
@@ -219,9 +287,9 @@ def select_example(
         # 用户场景：克隆出来的副本默认 is_default=False 且条件全空，老逻辑下
         # 会盖过 default 直接命中，导致前端切了响应格式后 curl 仍拿到 default
         # 副本的 json。
-        if not ex.match_headers and not ex.match_query:
+        if not ex.match_headers and not ex.match_query and not ex.match_body:
             continue
-        if _example_matches(ex, headers, query):
+        if _example_matches(ex, headers, query, body):
             return ex
     # 回退到 default
     for ex in ordered:
@@ -237,6 +305,7 @@ async def match_request(
     sub_path: str,
     headers: dict[str, str],
     query: dict[str, str],
+    body: str | None = None,
 ) -> MatchResult | None:
     """Mock 路由的核心入口。
 
@@ -286,7 +355,7 @@ async def match_request(
             )
         ).scalars().all()
     )
-    chosen = select_example(examples, headers, query)
+    chosen = select_example(examples, headers, query, body)
     if chosen is None:
         return None
 

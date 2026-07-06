@@ -50,6 +50,8 @@ class ApiExample(Base):
     # 匹配条件；字典存储，比较时大小写处理在路由引擎里做
     match_headers = Column(JSON, nullable=True)
     match_query = Column(JSON, nullable=True)
+    # 请求体匹配条件：{"field.path": {"operator": "equalTo|contains|matches|exists", "value": "..."}}
+    match_body = Column(JSON, nullable=True)
 
     status_code = Column(Integer, nullable=False, default=200)
     response_headers = Column(JSON, nullable=True)

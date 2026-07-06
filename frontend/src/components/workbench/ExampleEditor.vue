@@ -161,6 +161,29 @@
             <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
           </div>
 
+          <!-- Body 匹配条件 -->
+          <div class="ee-match-group">
+            <div class="ee-match-group-title">
+              Body 匹配
+              <help-icon :tip="matchHelpText" anchor="match-operators" placement="right" />
+            </div>
+            <div class="ee-match-items">
+              <div v-for="(item, idx) in matchConditions.body" :key="item._key" class="ee-match-item">
+                <el-input v-model="item.key" placeholder="字段路径，如 I_MBLNR 或 I_ZLLDBH.LOW" size="small" style="width:180px" />
+                <el-select v-model="item.operator" size="small" style="width:100px">
+                  <el-option label="等于" value="equalTo" />
+                  <el-option label="包含" value="contains" />
+                  <el-option label="正则" value="matches" />
+                  <el-option label="存在" value="exists" />
+                </el-select>
+                <el-input v-if="item.operator !== 'exists'" v-model="item.value" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" style="width:150px" />
+                <help-icon :tip="getMatchOperatorHelp(item.operator)" anchor="match-operators" />
+                <el-button size="small" link type="danger" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
+              </div>
+            </div>
+            <el-button size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
+          </div>
+
           <!--
             命中测试结果 alert 已完全迁到「试一试」抽屉内渲染，不再在路由匹配
             卡下方展示。原因：
@@ -396,6 +419,7 @@ function createMatchCondition(): MatchCondition {
 function initMatchConditions() {
   const hdrs = (form.match_headers as any) || {}
   const qrys = (form.match_query as any) || {}
+  const bdy = (form.match_body as any) || {}
   matchConditions.value = {
     headers: Object.entries(hdrs).map(([k, v]) => ({
       _key: Math.random().toString(36).slice(2, 9),
@@ -411,12 +435,23 @@ function initMatchConditions() {
       value: typeof v === 'string' ? v : JSON.stringify(v),
       caseInsensitive: false,
     })),
+    body: Object.entries(bdy).map(([k, v]) => {
+      const vv = v as any
+      return {
+        _key: Math.random().toString(36).slice(2, 9),
+        key: k,
+        operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
+        value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
+        caseInsensitive: false,
+      }
+    }),
   }
 }
 
-const matchConditions = ref<{ headers: MatchCondition[]; query: MatchCondition[] }>({
+const matchConditions = ref<{ headers: MatchCondition[]; query: MatchCondition[]; body: MatchCondition[] }>({
   headers: [],
   query: [],
+  body: [],
 })
 
 const matchHeaderPreset = ref('')
@@ -487,22 +522,27 @@ watch(matchConditions, () => syncMatchConditionsToForm(), { deep: true })
 function syncMatchConditionsToForm() {
   const hdrs: Record<string, string> = {}
   const qrys: Record<string, string> = {}
+  const bdy: Record<string, any> = {}
   for (const c of matchConditions.value.headers) {
     if (c.key) hdrs[c.key] = c.value || ''
   }
   for (const c of matchConditions.value.query) {
     if (c.key) qrys[c.key] = c.value || ''
   }
+  for (const c of matchConditions.value.body) {
+    if (c.key) bdy[c.key] = { operator: c.operator, value: c.value || '' }
+  }
   form.match_headers = hdrs as any
   form.match_query = qrys as any
+  form.match_body = Object.keys(bdy).length ? bdy as any : null
 }
 
-function addMatchCondition(type: 'headers' | 'query') {
+function addMatchCondition(type: 'headers' | 'query' | 'body') {
   matchConditions.value[type].push(createMatchCondition())
   syncMatchConditionsToForm()
 }
 
-function removeMatchCondition(type: 'headers' | 'query', idx: number) {
+function removeMatchCondition(type: 'headers' | 'query' | 'body', idx: number) {
   matchConditions.value[type].splice(idx, 1)
   syncMatchConditionsToForm()
 }

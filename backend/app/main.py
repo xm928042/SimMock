@@ -193,6 +193,9 @@ async def _run_startup_migrations() -> None:
         for sql in (
             "ALTER TABLE mockplat_api_examples MODIFY COLUMN response_body MEDIUMTEXT",
             "ALTER TABLE mockplat_apis MODIFY COLUMN description MEDIUMTEXT",
+            "ALTER TABLE mockplat_api_examples ADD COLUMN match_body JSON DEFAULT NULL",
+            "ALTER TABLE mockplat_apis ADD COLUMN sort_order INT NOT NULL DEFAULT 0",
+            "ALTER TABLE mockplat_directories ADD COLUMN sort_order INT NOT NULL DEFAULT 0",
         ):
             try:
                 await conn.execute(sa.text(sql))

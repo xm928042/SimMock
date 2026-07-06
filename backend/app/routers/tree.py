@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -45,6 +45,7 @@ def _api_to_brief(api: Api) -> dict[str, Any]:
         "path": api.path,
         "match_type": api.match_type,
         "priority": api.priority,
+        "sort_order": api.sort_order,
         "name": api.name,
     }
 
@@ -93,7 +94,7 @@ async def get_project_tree(
             await session.execute(
                 select(Directory)
                 .where(Directory.project_id == project.id)
-                .order_by(Directory.parent_id, Directory.created_at)
+                .order_by(Directory.parent_id, Directory.sort_order, Directory.created_at)
             )
         ).scalars().all()
     )
@@ -102,8 +103,126 @@ async def get_project_tree(
             await session.execute(
                 select(Api)
                 .where(Api.project_id == project.id)
-                .order_by(Api.directory_id, Api.priority.desc(), Api.created_at)
+                .order_by(Api.directory_id, Api.sort_order, Api.priority.desc(), Api.created_at)
             )
         ).scalars().all()
     )
     return _build_tree(directories, apis)
+
+
+# ---------------------------------------------------------------------------
+# 批量删除 + 拖拽排序（M19）
+# ---------------------------------------------------------------------------
+
+from pydantic import BaseModel as PydBaseModel
+
+
+class BatchDeleteRequest(PydBaseModel):
+    api_ids: list[int] = []
+    directory_ids: list[int] = []
+
+
+class ReorderItem(PydBaseModel):
+    type: str  # "api" | "dir"
+    id: int
+    sort_order: int
+    parent_id: int  # api→directory_id, dir→parent_id
+
+
+class ReorderRequest(PydBaseModel):
+    items: list[ReorderItem] = []
+
+
+@router.post("/projects/{project_id}/batch-delete", status_code=204, response_model=None)
+async def batch_delete(
+    body: BatchDeleteRequest,
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """批量删除接口和目录（目录级联删除其下所有内容）。"""
+    from app.models.api import Api
+    from app.models.example import ApiExample
+
+    # 删除接口：先删关联 example，再删 api
+    if body.api_ids:
+        api_ids = [r[0] for r in (
+            await session.execute(
+                select(Api.id).where(
+                    Api.project_id == project.id, Api.id.in_(body.api_ids)
+                )
+            )
+        ).all()]
+        if api_ids:
+            await session.execute(
+                delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
+            )
+            await session.execute(delete(Api).where(Api.id.in_(api_ids)))
+
+    # 删除目录：递归收集子目录及其接口，一并删除
+    if body.directory_ids:
+        dir_ids = [r[0] for r in (
+            await session.execute(
+                select(Directory.id).where(
+                    Directory.project_id == project.id,
+                    Directory.id.in_(body.directory_ids),
+                )
+            )
+        ).all()]
+        # 递归收集所有子目录
+        all_dir_ids = list(dir_ids)
+        pending = list(dir_ids)
+        while pending:
+            children = [r[0] for r in (
+                await session.execute(
+                    select(Directory.id).where(
+                        Directory.parent_id.in_(pending)
+                    )
+                )
+            ).all()]
+            all_dir_ids.extend(children)
+            pending = children
+        # 删除这些目录下的接口及其 example
+        child_api_ids = [r[0] for r in (
+            await session.execute(
+                select(Api.id).where(Api.directory_id.in_(all_dir_ids))
+            )
+        ).all()]
+        if child_api_ids:
+            await session.execute(
+                delete(ApiExample).where(ApiExample.api_id.in_(child_api_ids))
+            )
+            await session.execute(delete(Api).where(Api.id.in_(child_api_ids)))
+        await session.execute(
+            delete(Directory).where(Directory.id.in_(all_dir_ids))
+        )
+
+    await session.commit()
+
+
+@router.post("/projects/{project_id}/reorder", status_code=204, response_model=None)
+async def reorder(
+    body: ReorderRequest,
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> None:
+    """批量更新接口/目录的 sort_order 和父级关系（拖拽排序）。"""
+    from app.models.api import Api
+
+    for item in body.items:
+        if item.type == "api":
+            await session.execute(
+                update(Api)
+                .where(Api.id == item.id, Api.project_id == project.id)
+                .values(sort_order=item.sort_order, directory_id=item.parent_id)
+            )
+        elif item.type == "dir":
+            await session.execute(
+                update(Directory)
+                .where(
+                    Directory.id == item.id,
+                    Directory.project_id == project.id,
+                )
+                .values(sort_order=item.sort_order, parent_id=item.parent_id)
+            )
+
+    await session.commit()

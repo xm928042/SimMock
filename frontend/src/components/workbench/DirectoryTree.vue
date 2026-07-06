@@ -20,6 +20,22 @@
           <el-icon><refresh /></el-icon>
         </el-button>
       </el-tooltip>
+      <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom">
+        <el-button size="small" :type="multiSelectMode ? 'primary' : 'default'" @click="multiSelectMode = !multiSelectMode">
+          <el-icon><select /></el-icon>
+        </el-button>
+      </el-tooltip>
+      <el-popconfirm
+        v-if="multiSelectMode && checkedNodes.length > 0"
+        :title="`确认删除选中的 ${checkedNodes.length} 个节点？`"
+        @confirm="onBatchDelete"
+      >
+        <template #reference>
+          <el-button size="small" type="danger">
+            <el-icon><delete /></el-icon>删除 ({{ checkedNodes.length }})
+          </el-button>
+        </template>
+      </el-popconfirm>
     </div>
 
     <el-tree
@@ -33,11 +49,13 @@
       :expand-on-click-node="false"
       :current-node-key="currentKey"
       :highlight-current="true"
+      :show-checkbox="multiSelectMode"
       draggable
       :allow-drop="allowDrop"
       @node-click="onNodeClick"
       @node-drop="onNodeDrop"
       @node-contextmenu="onContextMenu"
+      @check="onCheck"
     >
       <template #default="{ data }">
         <span class="tree-node">
@@ -97,6 +115,7 @@
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
+  Select,
   Delete,
   Edit,
   Folder,
@@ -116,9 +135,11 @@ import {
 } from '@/api/directories'
 import {
   batchMoveApis,
+  batchDelete,
   cloneApi,
   createApi,
   deleteApi,
+  reorderTree,
   updateApi,
   type ApiItem,
   type HttpMethod,
@@ -150,6 +171,8 @@ const treeRef = ref<any>(null)
 const treeData = ref<TreeNode[]>([])
 const loading = ref(false)
 const filterText = ref('')
+const multiSelectMode = ref(false)
+const checkedNodes = ref<TreeNode[]>([])
 
 const currentKey = computed(() =>
   props.selectedApiId ? `api-${props.selectedApiId}` : '',
@@ -272,7 +295,9 @@ function allowDrop(
 ) {
   const dragging: TreeNode = draggingNode.data
   const dropping: TreeNode = dropNode.data
-  if (type !== 'inner') return false
+  // prev/next: 允许同级排序（拖到前后）
+  if (type === 'prev' || type === 'next') return true
+  // inner: 必须拖入目录
   if (dropping.kind !== 'dir') return false
   if (dragging.kind === 'dir' && isDescendant(dragging, dropping)) return false
   return true
@@ -436,9 +461,29 @@ async function onNodeDrop(
 ) {
   const dragging: TreeNode = draggingNode.data
   const target: TreeNode = dropNode.data
-  // el-tree 的 allowDrop 已经挡住非法 type；但用户可能用键盘或脚本绕开，
-  // 这里再 defensive 拒一次，避免发出错误请求
-  if (type !== 'inner' || target.kind !== 'dir') {
+  // prev/next: 拖拽排序
+  if (type !== 'inner') {
+    try {
+      const parentNode = dropNode.parent
+      const siblings = parentNode?.childNodes || []
+      const parentId = parentNode?.data?.kind === 'dir' ? parentNode.data.id : 0
+      const items = siblings.map((n: any, idx: number) => ({
+        type: n.data.kind === 'dir' ? 'dir' : 'api',
+        id: n.data.id,
+        sort_order: idx,
+        parent_id: parentId,
+      }))
+      await reorderTree(props.projectId, { items })
+      ElMessage.success('已调整排序')
+    } catch {
+      ElMessage.error('排序失败')
+    }
+    await reload()
+    return
+  }
+
+  // inner: 必须拖入目录
+  if (target.kind !== 'dir') {
     ElMessage.warning('只能把节点拖入目录内部')
     await reload()
     return
@@ -471,6 +516,31 @@ async function onNodeDrop(
       '移动失败'
     ElMessage.error(`移动失败：${msg}`)
     await reload()
+  }
+}
+/** 多选：勾选节点时收集 checkedNodes */
+function onCheck(_node: any, checkedInfo: any) {
+  checkedNodes.value = (checkedInfo.checkedNodes || []).filter(
+    (n: any) => n && n.kind,
+  )
+}
+
+/** 批量删除选中的节点 */
+async function onBatchDelete() {
+  const apiIds = checkedNodes.value.filter(n => n.kind === 'api').map(n => n.id)
+  const dirIds = checkedNodes.value.filter(n => n.kind === 'dir').map(n => n.id)
+  if (!apiIds.length && !dirIds.length) return
+  try {
+    await batchDelete(props.projectId, {
+      api_ids: apiIds,
+      directory_ids: dirIds,
+    })
+    ElMessage.success(`已删除 ${apiIds.length + dirIds.length} 个节点`)
+    checkedNodes.value = []
+    multiSelectMode.value = false
+    await reload()
+  } catch {
+    /* axios 拦截器处理错误 */
   }
 }
 </script>

@@ -52,6 +52,7 @@ class Api(Base):
     path = Column(String(255), nullable=False)
     match_type = Column(String(20), nullable=False, default="exact")
     priority = Column(Integer, nullable=False, default=0)
+    sort_order = Column(Integer, nullable=False, default=0)
     name = Column(String(100), nullable=True)
     description = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)

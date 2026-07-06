@@ -42,6 +42,7 @@ class Directory(Base):
     )
     # 父目录 ID；不做外键约束以便用 0 表示"根目录直属"
     parent_id = Column(Integer, nullable=False, default=0, index=True)
+    sort_order = Column(Integer, nullable=False, default=0)
     name = Column(String(100), nullable=False)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
