@@ -24,7 +24,7 @@ from app.template.engine import (
     has_only_single_placeholder,
     render_text,
 )
-from app.template.errors import TemplateRenderError
+from app.template.errors import TemplateRenderError, friendly_json_error
 from app.template.sandbox import eval_expression
 
 
@@ -271,7 +271,7 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
     except json.JSONDecodeError as e:
         raise TemplateRenderError(
             "json_parse_error",
-            f"模板不是合法 JSON: {e.msg} (line {e.lineno}, col {e.colno})",
+            f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
             original=e,
         ) from e
 

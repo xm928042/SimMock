@@ -212,11 +212,6 @@
                 <el-icon><magic-stick /></el-icon><span class="btn-text">格式化</span>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="校验模板语法与结构" placement="top">
-              <el-button size="small" @click="onValidateBody">
-                <el-icon><document-checked /></el-icon><span class="btn-text">校验</span>
-              </el-button>
-            </el-tooltip>
             <span class="tpl-toolbar-sep" aria-hidden="true" />
             <el-tooltip content="函数库：查看可用模板函数" placement="top">
               <el-button size="small" @click="functionVisible = true">
@@ -241,11 +236,14 @@
           <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">{{ formatPreview(preview.output) }}</pre>
           <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">{{ formatPreview(preview.output) }}</pre>
           <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
-          <div v-else-if="preview?.error" class="preview-error">
+          <div v-else-if="previewErrorVisible" class="preview-error">
             <el-alert type="error" :closable="false" show-icon>
-              <template #title>{{ preview.error.code }}：{{ preview.error.message }}</template>
-              <p v-if="preview.error.path" class="err-path">位置：{{ preview.error.path }}</p>
+              <template #title>{{ preview!.error!.message }}</template>
+              <p v-if="preview!.error!.path" class="err-path">位置：{{ preview!.error!.path }}</p>
             </el-alert>
+          </div>
+          <div v-else-if="preview?.error && !previewErrorVisible" class="preview-empty">
+            错误见下方「校验结果」
           </div>
           <div v-else class="preview-empty">输入模板自动预览</div>
         </div>
@@ -255,8 +253,9 @@
           <div class="ee-section-title">校验结果</div>
           <ul>
             <li v-for="(i, idx) in issues" :key="idx" :class="i.level">
-              <strong>[{{ i.code }}]</strong> {{ i.message }}
-              <span v-if="i.path">@{{ i.path }}</span>
+              <span v-if="i.line" class="err-loc">第 {{ i.line }} 行<template v-if="i.column"> 第 {{ i.column }} 列</template></span>
+              <span class="err-msg">{{ i.message }}</span>
+              <span v-if="i.path" class="err-path-inline">位置：{{ i.path }}</span>
             </li>
           </ul>
         </div>
@@ -284,7 +283,6 @@ import {
   Collection,
   Cpu,
   Delete,
-  DocumentChecked,
   MagicStick,
   Plus,
   QuestionFilled,
@@ -315,7 +313,6 @@ import SnippetMenu from './SnippetMenu.vue'
  * 传入 heading id 可定位到手册相应小节；传空则打开首页。
  */
 const openManual = inject<(anchor?: string) => void>('openManual', () => {})
-
 
 const props = defineProps<{
   modelValue: ApiExample
@@ -359,6 +356,16 @@ const form = reactive<ApiExample>(_initial)
 const saving = ref(false)
 const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
+
+/**
+ * 预览区错误是否要单独展示。校验结果里已列出同 code 的错误时（典型如
+ * json_parse_error：校验和预览都会命中），就不在预览区重复弹一遍，
+ * 避免"实时预览和校验结果都是一样的"。
+ */
+const previewErrorVisible = computed(() => {
+  const pv = preview.value
+  return !!(pv && !pv.ok && pv.error && !issues.value.some((i) => i.code === pv.error!.code))
+})
 const functionVisible = ref(false)
 const tryVisible = ref(false)
 
@@ -721,28 +728,30 @@ function onFormatBody() {
   }
 }
 
-async function onValidateBody() {
-  const tpl = form.response_body ?? ''
-  if (!tpl) {
-    ElMessage.warning('模板为空')
-    return
-  }
-  // 根据当前选中的响应格式决定校验模式：
-  //   json → json 模式（校验 JSON 结构 + 语法）
-  //   xml/html/text → 全部走 text 模式（统一语法检查，不做格式专项校验）
-  // 之前写死 mode='auto' 导致 xml/html 页面下校验结果和实际格式对不上。
-  const fmt = responseFormat.value
-  const mode = fmt === 'json' ? 'json' : 'text'
-  try {
-    const { data } = await validateTemplate({ template: tpl, mode })
-    if (data.issues.length === 0) {
-      ElMessage.success('模板校验通过')
-    } else {
-      issues.value = data.issues
-      ElMessage.warning(`发现 ${data.issues.length} 个问题`)
-    }
-  } catch (e: any) {
-    ElMessage.error('校验请求失败')
+/**
+ * 预览请求被 axios reject 时，尽量把真实原因（HTTP 状态 + 后端消息 / 422
+ * detail / 网络错误）抠出来给用户看，而不是一句笼统的"预览接口请求失败"。
+ * 同时把完整 reason 打到控制台，便于排查偶发的请求失败。
+ */
+function previewRejectError(reason: any): { code: string; message: string; path?: string | null } {
+  console.error('[ExampleEditor] 预览请求被拒绝', reason)
+  const status = reason?.response?.status
+  const data = reason?.response?.data
+  const detail = data?.detail
+  const detailMsg = Array.isArray(detail)
+    ? detail[0]?.msg ?? ''
+    : typeof detail === 'string'
+      ? detail
+      : ''
+  const msg =
+    data?.message ||
+    detailMsg ||
+    (typeof data === 'string' ? data : '') ||
+    reason?.message ||
+    '未知原因'
+  return {
+    code: 'request_failed',
+    message: status ? `预览请求失败（HTTP ${status}）：${msg}` : `预览请求失败：${msg}`,
   }
 }
 
@@ -751,6 +760,7 @@ async function runPreview() {
   const fmtMode: 'json' | 'text' = responseFormat.value === 'json' ? 'json' : 'text'
   if (!tpl) {
     preview.value = { ok: true, mode: 'text', output: '' }
+    issues.value = []
     editorRef.value?.clearMarkers()
     return
   }
@@ -761,15 +771,16 @@ async function runPreview() {
     // 两者侧重不同：纯静态错误（比如多写个逗号）validate 能命中；
     // 动态错误（比如 ${undefined_fn()}）只有 preview 才能看到。
     const [previewRes, validateRes] = await Promise.allSettled([
-      // 预览/校验的 mode 同样跟随当前选择的响应格式
-      previewTemplate({ template: tpl, mode: fmtMode, request: requestCtx.value }),
-      validateTemplate({ template: tpl, mode: fmtMode }),
+      // 预览/校验的 mode 同样跟随当前选择的响应格式；silent 让偶发失败
+      // 不再触发全局 ElMessage，统一由下面的 previewRejectError 展示真因。
+      previewTemplate({ template: tpl, mode: fmtMode, request: requestCtx.value }, { silent: true }),
+      validateTemplate({ template: tpl, mode: fmtMode }, { silent: true }),
     ])
 
     const previewData =
       previewRes.status === 'fulfilled'
         ? previewRes.value.data
-        : { ok: false, mode: 'auto', error: { code: 'request_failed', message: '预览接口请求失败' } } as PreviewResult
+        : ({ ok: false, mode: 'auto', error: previewRejectError(previewRes.reason) } as PreviewResult)
     preview.value = previewData
 
     const validateIssues =
@@ -814,7 +825,7 @@ function syncCombinedMarkers(
   }
   const markers: LocalMarker[] = validateIssues.map((i) => ({
     severity: i.level === 'warning' ? 'warning' : 'error',
-    message: `[${i.code}] ${i.message}` + (i.path ? `  @ ${i.path}` : ''),
+    message: (i.line ? `第 ${i.line} 行 ` : '') + i.message + (i.path ? `  @ ${i.path}` : ''),
     line: i.line ?? undefined,
     column: i.column ?? undefined,
     endLine: i.end_line ?? undefined,
@@ -830,7 +841,7 @@ function syncCombinedMarkers(
     if (!dup) {
       markers.push({
         severity: 'error',
-        message: `[${e.code}] ${e.message}` + (e.path ? `  @ ${e.path}` : ''),
+        message: e.message + (e.path ? `  @ ${e.path}` : ''),
         code: e.code,
       })
     }
@@ -1191,6 +1202,10 @@ defineExpose({ isDirty })
 }
 .ee-issues li.error { color: #f56c6c; }
 .ee-issues li.warning { color: #e6a23c; }
+.ee-issues li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.ee-issues .err-loc { font-weight: 600; flex: 0 0 auto; }
+.ee-issues .err-msg { flex: 1 1 auto; }
+.ee-issues .err-path-inline { font-size: 12px; color: #909399; }
 
 /* ===== 路由匹配条件（predicate 模式） ===== */
 .ee-match-group {
@@ -1222,7 +1237,6 @@ defineExpose({ isDirty })
   margin-top: 12px;
 }
 
-
 .ee-match-help {
   color: #c0c4cc;
   cursor: help;
@@ -1240,7 +1254,6 @@ defineExpose({ isDirty })
 .ee-match-op-help:hover {
   color: #409eff;
 }
-
 
 /* 延迟策略 UI：现代化紧凑布局
  * - 输入框统一 100px，与下拉视觉对齐

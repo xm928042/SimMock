@@ -4,6 +4,7 @@
  * 这些接口给"模板编辑器 + 函数库 + 用户手册"几个面板用，
  * 不直接对接 Mock 引擎本身——Mock 引擎的渲染发生在 mock 入口路由。
  */
+import type { AxiosRequestConfig } from 'axios'
 import api from './client'
 
 export interface RequestCtx {
@@ -62,19 +63,18 @@ export interface FunctionsResp {
   functions: FunctionMeta[]
 }
 
-export function previewTemplate(payload: {
-  template: string
-  mode?: 'auto' | 'json' | 'text'
-  request?: RequestCtx
-}) {
-  return api.post<PreviewResult>('/api/v1/template/preview', payload)
+export function previewTemplate(
+  payload: { template: string; mode?: 'auto' | 'json' | 'text'; request?: RequestCtx },
+  config?: AxiosRequestConfig,
+) {
+  return api.post<PreviewResult>('/api/v1/template/preview', payload, config)
 }
 
-export function validateTemplate(payload: {
-  template: string
-  mode?: 'auto' | 'json' | 'text'
-}) {
-  return api.post<ValidateResult>('/api/v1/template/validate', payload)
+export function validateTemplate(
+  payload: { template: string; mode?: 'auto' | 'json' | 'text' },
+  config?: AxiosRequestConfig,
+) {
+  return api.post<ValidateResult>('/api/v1/template/validate', payload, config)
 }
 
 export function tryExpression(payload: {

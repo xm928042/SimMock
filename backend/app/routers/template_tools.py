@@ -35,6 +35,7 @@ from app.template.manual import (
     list_functions,
 )
 from app.template.sandbox import eval_expression
+from app.template.errors import friendly_json_error
 
 
 router = APIRouter(prefix="/template", tags=["template"])
@@ -477,7 +478,7 @@ async def validate(
                 ValidateIssue(
                     level="error",
                     code="json_parse_error",
-                    message=f"不是合法 JSON: {e.msg} (line {e.lineno}, col {e.colno})",
+                    message=friendly_json_error(e),
                     line=e.lineno,
                     column=e.colno,
                 )

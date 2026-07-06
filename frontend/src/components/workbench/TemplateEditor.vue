@@ -365,12 +365,35 @@ function registerHover() {
 // ---------------------------------------------------------------------------
 // 3) 生命周期
 // ---------------------------------------------------------------------------
+/**
+ * 能力探测：Monaco 的 editor.api 产物里用了 RegExp 的 `d` 标志（match
+ * indices，Chrome 90+ 才支持）。老内核（生产机 Chrome 87 / V8 8.7）会在
+ * 模块顶层 `new RegExp(..., "d")` 处直接抛 "Invalid flags"，导致整个
+ * 动态 import 失败。提前探测：不支持就根本不加载 Monaco，直接走 textarea，
+ * 避免白下载 2.2MB、报错、还留一个挂不上编辑器的空 div（即"一片空白无法
+ * 选中"的来源）。
+ */
+function monacoSupported(): boolean {
+  try {
+    // eslint-disable-next-line no-new
+    new RegExp('x', 'd')
+    return true
+  } catch {
+    return false
+  }
+}
+
 onMounted(async () => {
+  if (!monacoSupported()) {
+    monacoOk.value = false
+    return
+  }
   if (!hostRef.value) return
   try {
     monaco = await import('monaco-editor/esm/vs/editor/editor.api')
   } catch (e) {
     console.warn('[TemplateEditor] Monaco 加载失败，回退到纯文本编辑器', e)
+    monacoOk.value = false
     return
   }
   registerLanguageAndTheme()
