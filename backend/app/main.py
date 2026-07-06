@@ -15,7 +15,10 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
+
+import sqlalchemy as sa
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
+from app.db import engine
 from app.errors import register_handlers
 from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
 from app.routers import (
@@ -183,9 +187,28 @@ def _setup_spa_fallback(app: FastAPI, static_dir: Path) -> None:
         return JSONResponse({"error": "not_found"}, status_code=404)
 
 
+async def _run_startup_migrations() -> None:
+    """启动时执行轻量级 schema 迁移（幂等）。"""
+    async with engine.begin() as conn:
+        for sql in (
+            "ALTER TABLE mockplat_api_examples MODIFY COLUMN response_body MEDIUMTEXT",
+            "ALTER TABLE mockplat_apis MODIFY COLUMN description MEDIUMTEXT",
+        ):
+            try:
+                await conn.execute(sa.text(sql))
+            except Exception:
+                pass
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await _run_startup_migrations()
+    yield
+
+
 def create_app() -> FastAPI:
     """构造并返回 FastAPI 应用实例。"""
-    app = FastAPI(title="Mock API Platform", version="0.1.0")
+    app = FastAPI(title="Mock API Platform", version="0.1.0", lifespan=lifespan)
 
     _setup_security_headers(app)
     _setup_cors(app)

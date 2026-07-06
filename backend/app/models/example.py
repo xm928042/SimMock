@@ -25,6 +25,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.db import Base
 
@@ -52,7 +53,7 @@ class ApiExample(Base):
 
     status_code = Column(Integer, nullable=False, default=200)
     response_headers = Column(JSON, nullable=True)
-    response_body = Column(Text, nullable=True)
+    response_body = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
     # M18：响应格式（json/xml/html/text），与"响应模板"上方的格式标签直接对应。
     # 该字段决定运行时的 Content-Type 优先级——在用户没有显式写 Content-Type
     # 响应头时，按此字段派发 CT（json→application/json, xml→application/xml,

@@ -481,6 +481,9 @@ function headerNameSuggestions(query: string, cb: (results: { value: string }[])
 
 initMatchConditions()
 
+// 监听匹配条件变化，自动同步到 form（修复编辑 key/value 不触发 dirty 的 bug）
+watch(matchConditions, () => syncMatchConditionsToForm(), { deep: true })
+
 function syncMatchConditionsToForm() {
   const hdrs: Record<string, string> = {}
   const qrys: Record<string, string> = {}
@@ -530,7 +533,7 @@ let savedSnapshot = snapshotOf(props.modelValue)
 const isDirty = ref(false)
 // 用 watch 监听 form 变化来更新 isDirty，比 computed 更可靠
 watch(
-  () => [form.response_body, form.response_headers, form.match_headers, form.match_query],
+  form,
   () => {
     isDirty.value = snapshotOf(toRaw(form)) !== savedSnapshot
   },

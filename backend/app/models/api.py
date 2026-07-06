@@ -22,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.db import Base
 
@@ -52,7 +53,7 @@ class Api(Base):
     match_type = Column(String(20), nullable=False, default="exact")
     priority = Column(Integer, nullable=False, default=0)
     name = Column(String(100), nullable=True)
-    description = Column(Text, nullable=True)
+    description = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

@@ -18,6 +18,9 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     target: "es2020",
+    // 关闭 CSS 代码分片：所有 CSS 合并到单个文件，避免低版本浏览器
+    // 动态加载 chunk CSS 时报 "Unable to preload css" 错误
+    cssCodeSplit: false,
   },
   resolve: {
     alias: {
