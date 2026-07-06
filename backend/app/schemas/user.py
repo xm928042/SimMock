@@ -2,7 +2,9 @@
 
 import re
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.crypto import decrypt_credential_fields
 
 
 # ----------------------------------------------------------------------
@@ -54,9 +56,16 @@ class UserCreate(BaseModel):
     username: str = Field(..., min_length=1, max_length=50, description="新用户名")
     # 「姓名」字段，便于区分同名账号；可选
     display_name: str | None = Field(None, max_length=100, description="姓名 / 显示名")
-    password: str = Field(..., description="初始密码")
+    password: str = Field(default="", description="初始密码（明文，兼容）")
+    password_cipher: str | None = Field(None, description="RSA-OAEP 加密的初始密码")
+    key_id: str | None = Field(None, description="公钥 ID")
     # 是否管理员。仅 admin 可调创建接口；普通用户被路由层 require_admin 挡掉。
     is_admin: bool = Field(False, description="是否为管理员")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decrypt(cls, data):
+        return decrypt_credential_fields(data)
 
     @field_validator("password")
     @classmethod
@@ -81,10 +90,21 @@ class UserUpdate(BaseModel):
 
 
 class PasswordChange(BaseModel):
-    """PUT /api/v1/users/me/password 的请求体。"""
+    """PUT /api/v1/users/me/password 的请求体。
 
-    old_password: str = Field(..., min_length=1)
-    new_password: str
+    old/new_password 均支持 *_cipher + key_id 加密提交（推荐）或明文（兼容）。
+    """
+
+    old_password: str = Field(default="")
+    new_password: str = Field(default="")
+    old_password_cipher: str | None = Field(None)
+    new_password_cipher: str | None = Field(None)
+    key_id: str | None = Field(None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decrypt(cls, data):
+        return decrypt_credential_fields(data)
 
     @field_validator("new_password")
     @classmethod
@@ -96,9 +116,17 @@ class PasswordReset(BaseModel):
     """PUT /api/v1/users/{id}/password 的请求体 - 管理员重置任意用户密码。
 
     与 PasswordChange 的差异：不需要旧密码（管理员动作，跳过验证）。
+    支持 new_password_cipher + key_id 加密提交（推荐）或明文（兼容）。
     """
 
-    new_password: str
+    new_password: str = Field(default="")
+    new_password_cipher: str | None = Field(None)
+    key_id: str | None = Field(None)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decrypt(cls, data):
+        return decrypt_credential_fields(data)
 
     @field_validator("new_password")
     @classmethod

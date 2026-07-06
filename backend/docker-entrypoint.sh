@@ -27,4 +27,26 @@ if [[ -z "${MOCKAPI_JWT_SECRET:-}" ]]; then
 fi
 
 # 数据库表结构由部署文档中的 DDL 手动创建，启动时不再自动迁移
+
+# ---- 可选 TLS：MOCKAPI_TLS_ENABLED=true 时为 uvicorn 注入 SSL 参数 ----
+if [[ "${MOCKAPI_TLS_ENABLED:-false}" == "true" ]]; then
+  CERT="${MOCKAPI_TLS_CERT:-/app/data/tls.crt}"
+  KEY="${MOCKAPI_TLS_KEY:-/app/data/tls.key}"
+  if [[ -z "${MOCKAPI_TLS_CERT:-}" || -z "${MOCKAPI_TLS_KEY:-}" ]]; then
+    if [[ ! -s "$CERT" || ! -s "$KEY" ]]; then
+      mkdir -p "$(dirname "$CERT")" "$(dirname "$KEY")"
+      TLS_HOST="${MOCKAPI_TLS_HOST:-localhost}"
+      echo "[entrypoint] generating self-signed TLS cert for $TLS_HOST"
+      openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "$KEY" -out "$CERT" -days 3650 \
+        -subj "/CN=$TLS_HOST" \
+        -addext "subjectAltName=DNS:$TLS_HOST,DNS:localhost,IP:127.0.0.1" >/dev/null 2>&1
+      chmod 600 "$KEY" || true
+    fi
+  fi
+  export MOCKAPI_TLS_CERT="$CERT" MOCKAPI_TLS_KEY="$KEY"
+  set -- uvicorn app.main:app --host 0.0.0.0 --port "${MOCKAPI_PORT:-80}" \
+    --ssl-certfile "$CERT" --ssl-keyfile "$KEY"
+fi
+
 exec "$@"

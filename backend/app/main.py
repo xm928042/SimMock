@@ -43,25 +43,77 @@ from app.routers import (
 )
 
 
+class SecurityHeadersMiddleware:
+    """纯 ASGI 安全响应头中间件（不缓冲响应体，兼容流式 / 大响应）。
+
+    HSTS 仅在 HTTPS（uvicorn 直连 TLS 或反代透传 https scheme）时下发。
+    /mock/* 路径不加平台安全头，保证 Mock 引擎响应保真。
+    """
+
+    _BASE_HEADERS = [
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"DENY"),
+        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+        (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), interest-cohort=()"),
+        (b"x-xss-protection", b"0"),
+        (b"content-security-policy", b"frame-ancestors 'none'"),
+    ]
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        if scope.get("path", "").startswith("/mock/"):
+            await self.app(scope, receive, send)
+            return
+        scheme = scope.get("scheme", "http")
+        headers = list(self._BASE_HEADERS)
+        if scheme == "https":
+            headers.append((b"strict-transport-security", b"max-age=63072000; includeSubDomains"))
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                existing = list(message.get("headers", []))
+                names = {k for k, _ in existing}
+                for name, val in headers:
+                    if name in names:
+                        existing = [(k, v) for (k, v) in existing if k != name]
+                    existing.append((name, val))
+                    names.add(name)
+                message = {**message, "headers": existing}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+def _setup_security_headers(app: FastAPI) -> None:
+    """注册安全响应头中间件。"""
+    app.add_middleware(SecurityHeadersMiddleware)
+
+
 def _setup_cors(app: FastAPI) -> None:
-    """按配置注册 CORS。空 origin 列表 → 不注册中间件（同源零跨域）。"""
+    """按配置注册 CORS。空 origin 列表 → 不注册中间件（同源零跨域）。
+
+    安全策略：绝不使用 ["*"] + allow_credentials 的组合（会反射任意来源并带上
+    凭证，等于对所有站点放开跨域）。配置未就绪时直接关闭 CORS（fail-closed）。
+    """
     try:
         settings = get_settings()
         origins = settings.cors_origins_list
     except Exception:
-        # 配置未就绪（例如测试直接 import app 但没设置 env）时保底允许所有来源
-        origins = ["*"]
-
+        return
     if not origins:
         return
-
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept"],
+        expose_headers=["Content-Disposition"],
     )
 
 
@@ -135,6 +187,7 @@ def create_app() -> FastAPI:
     """构造并返回 FastAPI 应用实例。"""
     app = FastAPI(title="Mock API Platform", version="0.1.0")
 
+    _setup_security_headers(app)
     _setup_cors(app)
     register_handlers(app)
 

@@ -11,7 +11,9 @@ from app.config import get_settings
 from app.db import get_session
 from app.errors import AppError, ErrorCode
 from app.models.user import User
-from app.schemas.auth import LoginRequest, LoginResponse
+from app.crypto import public_key_info
+from app.schemas.auth import LoginRequest, LoginResponse, PubKeyResponse
+from app.ratelimit import login_rate_limit
 from app.security import verify_password, create_access_token
 
 router = APIRouter()
@@ -23,6 +25,7 @@ settings = get_settings()
 async def login(
     req: LoginRequest,
     session: Annotated[AsyncSession, Depends(get_session)],
+    _: Annotated[None, Depends(login_rate_limit)],
 ):
     """用户登录。验证用户名密码，签发 JWT Token。
 
@@ -43,3 +46,12 @@ async def login(
         token_type="bearer",
         expires_in=settings.jwt_expires_min * 60,  # 单位：秒
     )
+
+
+@router.get("/auth/pubkey", response_model=PubKeyResponse)
+async def pubkey():
+    """返回 RSA 公钥，供前端加密登录 / 改密等敏感字段。
+
+    无需鉴权。公钥进程内生成，重启即换。
+    """
+    return public_key_info()

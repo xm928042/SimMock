@@ -34,3 +34,8 @@ frontend/src/stores/*.js
 frontend/src/components/*.js
 frontend/src/router.js
 frontend/src/main.js
+
+
+# 构建产物 / 本地文件
+db_url
+*.tar.gz

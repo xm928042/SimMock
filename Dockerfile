@@ -38,7 +38,7 @@ RUN /venv/bin/pip install -e .
 FROM python:3.13-slim
 WORKDIR /app
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends libmariadb3 curl && \
+    apt-get install -y --no-install-recommends libmariadb3 curl openssl && \
     rm -rf /var/lib/apt/lists/*
 
 # 后端 venv 和源码
@@ -63,8 +63,9 @@ ENV PATH="/venv/bin:$PATH" \
 
 EXPOSE 80
 
+# 健康检查兼容 HTTP / HTTPS（TLS 开启时走 https，自签名证书用 -k 忽略）
 HEALTHCHECK --interval=15s --timeout=5s --retries=3 \
-  CMD curl -f http://localhost:80/api/v1/health || exit 1
+  CMD curl -kf https://localhost:80/api/v1/health || curl -kf http://localhost:80/api/v1/health || exit 1
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "80"]

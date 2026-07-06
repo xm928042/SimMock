@@ -12,6 +12,7 @@ import os
 os.environ.setdefault("MOCKAPI_DB_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("MOCKAPI_JWT_SECRET", "x" * 32)
 os.environ.setdefault("MOCKAPI_JWT_EXPIRES_MIN", "60")
+os.environ.setdefault("MOCKAPI_LOGIN_RATE_LIMIT", "10000/minute")
 
 import pytest_asyncio  # noqa: E402
 

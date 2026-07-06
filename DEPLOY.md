@@ -296,6 +296,70 @@ curl http://localhost/api/v1/health
 
 ---
 
+## 安全与 TLS（HTTPS）
+
+默认情况下容器以 HTTP 运行（便于本地开发与调试）。**生产内网部署强烈建议开启 TLS**，
+否则登录密码、JWT Token 等敏感信息会以明文在网络上传输。
+
+### 开启 TLS（自签名证书，开箱即用）
+
+```bash
+docker run -d \
+  --name mockapi-app \
+  -p 80:80 \
+  -v mockapi-data:/app/data \
+  -e MOCKAPI_DB_URL_FILE=/app/secrets/db_url \
+  -e MOCKAPI_TLS_ENABLED=true \
+  mockapi-platform:latest
+```
+
+- 未提供证书时，`docker-entrypoint.sh` 会自动生成一张自签名证书（10 年有效期），
+  持久化到 volume（`/app/data/tls.crt`、`/app/data/tls.key`）。
+- 访问地址改为 `https://你的服务器IP`；浏览器会提示证书不受信任，点「继续」即可
+  （自签名证书的固有行为，内网可接受）。
+
+### 使用正式证书（推荐）
+
+把证书和私钥挂载进容器并指定路径：
+
+```bash
+docker run -d \
+  --name mockapi-app \
+  -p 443:80 \
+  -v mockapi-data:/app/data \
+  -v /opt/mockapi/secrets/db_url:/app/secrets/db_url:ro \
+  -e MOCKAPI_DB_URL_FILE=/app/secrets/db_url \
+  -e MOCKAPI_TLS_ENABLED=true \
+  -e MOCKAPI_TLS_CERT=/app/certs/server.crt \
+  -e MOCKAPI_TLS_KEY=/app/certs/server.key \
+  -v /opt/mockapi/certs:/app/certs:ro \
+  mockapi-platform:latest
+```
+
+### 相关环境变量
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `MOCKAPI_TLS_ENABLED` | `false` | 是否启用 TLS（HTTPS） |
+| `MOCKAPI_TLS_CERT` | `/app/data/tls.crt` | 证书路径；留空自动生成自签名证书 |
+| `MOCKAPI_TLS_KEY` | `/app/data/tls.key` | 私钥路径；留空自动生成 |
+| `MOCKAPI_TLS_HOST` | `localhost` | 自签名证书的 CN / SAN 主机名 |
+| `MOCKAPI_LOGIN_RATE_LIMIT` | `10/minute` | 登录限流，防暴力破解 |
+| `MOCKAPI_CORS_ORIGINS` | 空 | 跨域来源白名单，逗号分隔；同源部署留空 |
+
+### 已内置的安全措施
+
+- 密码 bcrypt 哈希存储；JWT 密钥强制 ≥32 字符
+- 登录接口限流（默认每 IP 每分钟 10 次），防暴力破解
+- 登录失败统一返回「用户名或密码错误」，避免账号枚举
+- 安全响应头：`X-Content-Type-Options`、`X-Frame-Options: DENY`、
+  `Content-Security-Policy: frame-ancestors 'none'`、`Referrer-Policy`、
+  `Permissions-Policy`；HTTPS 下额外下发 `Strict-Transport-Security`
+- CORS fail-closed：配置异常时不再回退到 `*` + 凭证的危险组合
+- `/mock/*` 响应不加平台安全头，保证 Mock 引擎响应保真
+
+---
+
 ## 配置说明
 
 连接串写在 `/opt/mockapi/secrets/db_url` 文件里（第三步创建），格式：

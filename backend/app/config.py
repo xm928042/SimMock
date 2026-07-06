@@ -59,6 +59,12 @@ class Settings(BaseSettings):
         default="/app/static", description="Directory of frontend dist"
     )
 
+    # 是否启用 TLS（HTTPS）。生产内网部署建议开启；本地开发保持 false（HTTP）。
+    tls_enabled: bool = Field(default=False, description="Enable HTTPS/TLS in container")
+    tls_cert: str = Field(default="", description="Path to TLS cert PEM")
+    tls_key: str = Field(default="", description="Path to TLS key PEM")
+    login_rate_limit: str = Field(default="10/minute", description="Login brute-force rate limit")
+
     @field_validator("db_url")
     @classmethod
     def _resolve_db_url(cls, v: str, info) -> str:

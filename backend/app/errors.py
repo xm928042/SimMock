@@ -23,6 +23,7 @@ class ErrorCode(str, Enum):
     NOT_FOUND = "not_found"          # 404: 资源不存在
     CONFLICT = "conflict"            # 409: 资源已存在或冲突（如重名项目）
     INTERNAL = "internal_error"      # 500: 服务端未捕获异常
+    RATE_LIMITED = "rate_limited"    # 429: 请求过于频繁（限流）
 
 
 # 错误码 -> HTTP 状态码的映射，集中维护避免散落各处
@@ -33,6 +34,7 @@ _STATUS = {
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.CONFLICT: 409,
     ErrorCode.INTERNAL: 500,
+    ErrorCode.RATE_LIMITED: 429,
 }
 
 

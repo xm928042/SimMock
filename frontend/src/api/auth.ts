@@ -2,6 +2,7 @@
  * 鉴权相关接口封装
  */
 import api from './client'
+import { encryptField } from './crypto'
 
 export interface LoginPayload {
   username: string
@@ -19,8 +20,13 @@ export interface LoginResponse {
  * 由 LoginView 自己 owner 错误提示——避免「全局 + 视图」两条路径
  * 都触发 toast、或互相吃掉。
  */
-export function login(payload: LoginPayload) {
-  return api.post<LoginResponse>('/api/v1/auth/login', payload, { silent: true })
+export async function login(payload: LoginPayload) {
+  const enc = await encryptField(payload.password)
+  return api.post<LoginResponse>(
+    '/api/v1/auth/login',
+    { username: payload.username, password_cipher: enc?.cipher, key_id: enc?.key_id },
+    { silent: true },
+  )
 }
 
 /** 获取当前登录用户信息 */
@@ -29,12 +35,20 @@ export function getCurrentUser() {
 }
 
 /** 修改当前用户密码 */
-export function changePassword(old_password: string, new_password: string) {
+export async function changePassword(old_password: string, new_password: string) {
   // 旧密码错误时后端返回 401，但那是业务错误而非 token 失效；
   // 用 skipAuthRedirect 避免被全局拦截器误判成“登录过期”而登出跳转。
+  const [oldEnc, newEnc] = await Promise.all([
+    encryptField(old_password),
+    encryptField(new_password),
+  ])
   return api.put(
     '/api/v1/users/me/password',
-    { old_password, new_password },
+    {
+      old_password_cipher: oldEnc?.cipher,
+      new_password_cipher: newEnc?.cipher,
+      key_id: oldEnc?.key_id ?? newEnc?.key_id,
+    },
     { skipAuthRedirect: true },
   )
 }
@@ -47,15 +61,17 @@ export function changePassword(old_password: string, new_password: string) {
  * @param display_name 姓名 / 显示名（可选，便于区分同名账号）
  * @param is_admin     是否为管理员（默认 false）
  */
-export function createUser(
+export async function createUser(
   username: string,
   password: string,
   display_name?: string | null,
   is_admin = false,
 ) {
+  const enc = await encryptField(password)
   return api.post('/api/v1/users', {
     username,
-    password,
+    password_cipher: enc?.cipher,
+    key_id: enc?.key_id,
     display_name: display_name ?? null,
     is_admin,
   })
@@ -90,8 +106,12 @@ export function searchUsers(q: string, limit = 10) {
 }
 
 /** 管理员重置任意用户密码（不需要旧密码） */
-export function adminResetPassword(userId: number, new_password: string) {
-  return api.put(`/api/v1/users/${userId}/password`, { new_password })
+export async function adminResetPassword(userId: number, new_password: string) {
+  const enc = await encryptField(new_password)
+  return api.put(`/api/v1/users/${userId}/password`, {
+    new_password_cipher: enc?.cipher,
+    key_id: enc?.key_id,
+  })
 }
 
 /**
