@@ -89,6 +89,7 @@ CREATE TABLE mockplat_directories (
   id INT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,
   parent_id INT NOT NULL DEFAULT 0,
+  sort_order INT NOT NULL DEFAULT 0,
   name VARCHAR(100) NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -104,8 +105,9 @@ CREATE TABLE mockplat_apis (
   path VARCHAR(255) NOT NULL,
   match_type VARCHAR(20) NOT NULL DEFAULT 'exact',
   priority INT NOT NULL DEFAULT 0,
+  sort_order INT NOT NULL DEFAULT 0,
   name VARCHAR(100) NULL,
-  description TEXT NULL,
+  description MEDIUMTEXT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -119,9 +121,10 @@ CREATE TABLE mockplat_api_examples (
   name VARCHAR(100) NOT NULL DEFAULT '默认响应',
   match_headers JSON NULL,
   match_query JSON NULL,
+  match_body JSON NULL,
   status_code INT NOT NULL DEFAULT 200,
   response_headers JSON NULL,
-  response_body TEXT NULL,
+  response_body MEDIUMTEXT NULL,
   response_format VARCHAR(16) NULL,
   response_delay INT NOT NULL DEFAULT 0,
   delay_strategy VARCHAR(20) NOT NULL DEFAULT 'none',
@@ -138,6 +141,7 @@ CREATE TABLE mockplat_request_logs (
   project_id INT NULL,
   api_id INT NULL,
   example_id INT NULL,
+  example_name VARCHAR(100) NULL,
   request_method VARCHAR(10) NULL,
   request_path VARCHAR(255) NULL,
   request_headers JSON NULL,
@@ -270,11 +274,11 @@ chmod +x pack-for-offline.sh
 
 ```bash
 # 1) 拷贝镜像和建表脚本到服务器
-scp mockapi-platform-amd64.tar.gz mockapi_schema.sql user@server:/opt/mockapi/
+scp mockapi-platform-amd64.tar.gz.bak mockapi_schema.sql user@server:/opt/mockapi/
 
 # 2) 导入镜像
 cd /opt/mockapi
-docker load < mockapi-platform-amd64.tar.gz
+docker load < mockapi-platform-amd64.tar.gz.bak
 
 # 3) 建库 + 建表（先完成第一、二步）
 mysql -h MySQL-IP -P 3306 -u your-user -p 你的库 < mockapi_schema.sql

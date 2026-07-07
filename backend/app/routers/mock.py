@@ -112,6 +112,7 @@ async def mock_entry(
             project_id=None,
             api_id=None,
             example_id=None,
+            example_name=None,
             request_method=request.method,
             request_path=full_sub_path,
             request_headers=headers,
@@ -230,6 +231,7 @@ async def mock_entry(
             project_id=project.id,
             api_id=result.api.id,
             example_id=example.id,
+            example_name=example.name,
             request_method=request.method,
             request_path=full_sub_path,
             request_headers=headers,
@@ -253,6 +255,7 @@ async def mock_entry(
         project_id=project.id,
         api_id=result.api.id,
         example_id=example.id,
+        example_name=example.name,
         request_method=request.method,
         request_path=full_sub_path,
         request_headers=headers,
@@ -316,4 +319,3 @@ def _resolve_delay_ms(example) -> int:
         return random.randint(low, high)
     # 兜底兼容老数据
     return int(example.response_delay or 0)
-

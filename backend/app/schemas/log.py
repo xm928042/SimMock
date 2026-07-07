@@ -17,6 +17,7 @@ class LogBrief(BaseModel):
     project_id: int | None
     api_id: int | None
     example_id: int | None
+    example_name: str | None = None
     request_method: str | None
     request_path: str | None
     response_status: int | None
@@ -35,6 +36,7 @@ class LogDetail(BaseModel):
     project_id: int | None
     api_id: int | None
     example_id: int | None
+    example_name: str | None = None
     request_method: str | None
     request_path: str | None
     request_headers: dict[str, Any] | None

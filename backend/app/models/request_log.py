@@ -47,6 +47,9 @@ class RequestLog(Base):
     project_id = Column(Integer, nullable=True, index=True)
     api_id = Column(Integer, nullable=True, index=True)
     example_id = Column(Integer, nullable=True)
+    # 命中时该 stub（example）的名称快照。example 被删除后日志仍可回溯命中的是哪个 stub，
+    # 因此写入时即落库，不依赖运行时 join example 表。
+    example_name = Column(String(100), nullable=True)
 
     request_method = Column(String(10), nullable=True)
     request_path = Column(String(255), nullable=True)

@@ -34,9 +34,9 @@
               <help-icon tip="点击打开手册：调用日志与规则" anchor="log-rules" />
             </span>
           </template>
-          <el-select v-model="filter.matched_rule" placeholder="全部" clearable style="width: 130px">
-            <el-option v-for="r in RULES" :key="r" :label="r" :value="r" />
-          </el-select>
+         <el-select v-model="filter.matched_rule" placeholder="全部" clearable style="width: 130px">
+            <el-option v-for="r in RULES" :key="r" :label="ruleLabel(r)" :value="r" />
+         </el-select>
         </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="loading" @click="onSearch">查询</el-button>
@@ -94,8 +94,21 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="matched_rule" label="规则" width="120" />
-      <el-table-column prop="latency_ms" label="耗时(ms)" width="100" />
+      <el-table-column prop="matched_rule" label="规则" width="120">
+        <template #default="{ row }">
+          <el-tag size="small" :type="ruleTagType(row.matched_rule)">{{ ruleLabel(row.matched_rule) }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="命中 Stub" min-width="160" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.example_id" class="lg-stub">
+            <span class="lg-stub-id">#{{ row.example_id }}</span>
+            <span v-if="row.example_name" class="lg-stub-name">{{ row.example_name }}</span>
+          </span>
+          <span v-else class="lg-stub-empty">—</span>
+        </template>
+      </el-table-column>
+     <el-table-column prop="latency_ms" label="耗时(ms)" width="100" />
       <el-table-column prop="client_ip" label="客户端" width="140" />
       <el-table-column prop="created_at" label="时间" width="160">
         <template #default="{ row }">
@@ -139,7 +152,37 @@ import LogDetailDrawer from '@/components/workbench/LogDetailDrawer.vue'
 import { formatTime } from '@/utils/datetime'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
+// matched_rule 后端存英文（稳定、不破坏已有数据与筛选），前端展示时映射为中文。
+// 筛选下拉 label 用中文、value 仍是英文，后端按英文过滤。
+const RULE_LABELS: Record<string, string> = {
+  exact: '精确匹配',
+  template: '模板匹配',
+  contains: '包含匹配',
+  regex: '正则匹配',
+  not_matched: '未匹配',
+  render_failed: '模板渲染失败',
+}
 const RULES = ['exact', 'template', 'regex', 'not_matched', 'render_failed']
+function ruleLabel(rule: string | null | undefined): string {
+  if (!rule) return '—'
+  return RULE_LABELS[rule] || rule
+}
+function ruleTagType(rule: string | null | undefined): 'success' | 'warning' | 'danger' | 'info' {
+  switch (rule) {
+    case 'exact':
+    case 'template':
+      return 'success'
+    case 'regex':
+    case 'contains':
+      return 'warning'
+    case 'render_failed':
+      return 'danger'
+    case 'not_matched':
+      return 'info'
+    default:
+      return 'info'
+  }
+}
 
 const route = useRoute()
 // 项目 id 跟着路由参数走，切项目时 watch 会重新触发 load。
@@ -355,6 +398,30 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.lg-stub {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.lg-stub-id {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #ecf5ff;
+  color: #409eff;
+  font-family: var(--el-font-family-mono, monospace);
+  font-weight: 600;
+}
+.lg-stub-name {
+  color: #303133;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lg-stub-empty {
+  color: #c0c4cc;
 }
 .lg-back-row {
   display: flex;

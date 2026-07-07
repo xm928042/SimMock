@@ -25,7 +25,8 @@
             <el-tag :type="statusTagType(detail.response_status)" size="small">
               {{ detail.response_status }}
             </el-tag>
-            <el-tag size="small" type="info">{{ detail.matched_rule }}</el-tag>
+            <el-tag size="small" type="info">{{ ruleLabel(detail.matched_rule) }}</el-tag>
+            <el-tag v-if="detail.example_name" size="small" type="success">{{ detail.example_name }}</el-tag>
             <el-tag size="small">{{ detail.latency_ms }} ms</el-tag>
             <!-- 结构化 / 原文切换，从绝对定位改成同行 flex -->
             <el-switch
@@ -40,8 +41,9 @@
         <div class="ld-meta">
           <span>客户端：{{ detail.client_ip || '—' }}</span>
           <span :title="detail.created_at">时间：{{ formatTime(detail.created_at) }}</span>
-          <span>api_id：{{ detail.api_id ?? '—' }}</span>
+         <span>api_id：{{ detail.api_id ?? '—' }}</span>
           <span>stub_id：{{ detail.example_id ?? '—' }}</span>
+          <span v-if="detail.example_name">stub 名称：{{ detail.example_name }}</span>
         </div>
       </header>
 
@@ -94,6 +96,19 @@ import { computed, defineComponent, h, ref } from 'vue'
 
 import type { LogDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
+
+const RULE_LABELS: Record<string, string> = {
+  exact: '精确匹配',
+  template: '模板匹配',
+  contains: '包含匹配',
+  regex: '正则匹配',
+  not_matched: '未匹配',
+  render_failed: '模板渲染失败',
+}
+function ruleLabel(rule: string | null | undefined): string {
+  if (!rule) return '—'
+  return RULE_LABELS[rule] || rule
+}
 
 const props = defineProps<{
   visible: boolean
