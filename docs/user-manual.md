@@ -99,10 +99,12 @@ Mock API Platform 的操作与模板参考。适合两类读者：
 | `contains` | 包含 | 子串匹配 | `path contains admin` |
 | `matches` | 正则 | Python 正则语法 | `X-Uid matches ^u-\d+$` |
 | `absent` | 不存在 | 请求中缺少该字段（值输入框会隐藏） | `X-Auth absent` |
+| `doesNotContain` | 不包含 | 值不包含指定子串 | `X-Tag doesNotContain test` |
 | `notEqual` | 不等于 | 与 equalTo 相反 | `X-Tag notEqual free` |
 | `equalToJson` | JSON 相等 | 结构化比较，忽略键顺序 | `body equalToJson {"a":1}` |
 | `matchesJsonPath` | JSONPath | 支持 `$.user.id` 类表达式 | `body matchesJsonPath $.user.id` |
 | `equalToXml` | XML 相等 | 结构化比较 XML | 用得较少 |
+| `exists` | 存在 | 请求体中存在该字段路径即命中（仅 Body 匹配，值输入框隐藏） | `body exists I_MBLNR` |
 
 ### 5.4 例子：按 VIP 分流（match-example-vip）
 

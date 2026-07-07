@@ -21,8 +21,27 @@
         </el-button>
       </el-tooltip>
       <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom">
-        <el-button size="small" :type="multiSelectMode ? 'primary' : 'default'" @click="multiSelectMode = !multiSelectMode">
+        <el-button
+          size="small"
+          type="primary"
+          :plain="!multiSelectMode"
+          @click="toggleMultiSelect"
+        >
           <el-icon><select /></el-icon>
+        </el-button>
+      </el-tooltip>
+      <el-tooltip
+        v-if="multiSelectMode"
+        :content="allChecked ? '取消全选' : '全选'"
+        placement="bottom"
+      >
+        <el-button
+          size="small"
+          :type="allChecked ? 'primary' : 'default'"
+          :plain="allChecked"
+          @click="toggleSelectAll"
+        >
+          <el-icon><finished /></el-icon>
         </el-button>
       </el-tooltip>
       <el-popconfirm
@@ -116,6 +135,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   Select,
+  Finished,
   Delete,
   Edit,
   Folder,
@@ -173,6 +193,46 @@ const loading = ref(false)
 const filterText = ref('')
 const multiSelectMode = ref(false)
 const checkedNodes = ref<TreeNode[]>([])
+
+/** 扁平化整棵树，用于全选 / 判断是否已全选 */
+function flattenNodes(nodes: TreeNode[]): TreeNode[] {
+  const out: TreeNode[] = []
+  const walk = (list: TreeNode[]) => {
+    for (const n of list) {
+      out.push(n)
+      if (n.children?.length) walk(n.children)
+    }
+  }
+  walk(nodes)
+  return out
+}
+
+/** 是否已全选：有节点且勾选数 == 全部可选节点数 */
+const allChecked = computed(() => {
+  const total = flattenNodes(treeData.value).length
+  return total > 0 && checkedNodes.value.length === total
+})
+
+/** 切换多选模式；退出时清空已勾选，避免残留 */
+function toggleMultiSelect() {
+  multiSelectMode.value = !multiSelectMode.value
+  if (!multiSelectMode.value) {
+    checkedNodes.value = []
+    treeRef.value?.setCheckedKeys([])
+  }
+}
+
+/** 全选 / 取消全选整棵树 */
+function toggleSelectAll() {
+  if (allChecked.value) {
+    treeRef.value?.setCheckedKeys([])
+    checkedNodes.value = []
+  } else {
+    const all = flattenNodes(treeData.value)
+    treeRef.value?.setCheckedKeys(all.map(n => n.key))
+    checkedNodes.value = all
+  }
+}
 
 const currentKey = computed(() =>
   props.selectedApiId ? `api-${props.selectedApiId}` : '',
