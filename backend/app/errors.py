@@ -8,8 +8,12 @@
 
 from enum import Enum
 
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger("app.errors")
 
 
 class ErrorCode(str, Enum):
@@ -64,3 +68,21 @@ def register_handlers(app: FastAPI) -> None:
             status_code=exc.status,
             content={"error": exc.code, "message": exc.message},
         )
+
+    @app.middleware("http")
+    async def _catch_unhandled(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception:
+            logger.exception(
+                "Unhandled exception: %s %s",
+                request.method,
+                request.url.path,
+            )
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "error": ErrorCode.INTERNAL.value,
+                    "message": "服务器内部错误，请稍后再试",
+                },
+            )

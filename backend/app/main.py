@@ -196,6 +196,7 @@ async def _run_startup_migrations() -> None:
             "ALTER TABLE mockplat_api_examples ADD COLUMN match_body JSON DEFAULT NULL",
             "ALTER TABLE mockplat_apis ADD COLUMN sort_order INT NOT NULL DEFAULT 0",
             "ALTER TABLE mockplat_directories ADD COLUMN sort_order INT NOT NULL DEFAULT 0",
+            "ALTER TABLE mockplat_request_logs ADD COLUMN example_name VARCHAR(100) NULL",
         ):
             try:
                 await conn.execute(sa.text(sql))
@@ -215,7 +216,6 @@ def create_app() -> FastAPI:
 
     _setup_security_headers(app)
     _setup_cors(app)
-    register_handlers(app)
 
     # 管理后台 API：/api/v1/*
     app.include_router(health.router, prefix="/api/v1")
@@ -242,6 +242,10 @@ def create_app() -> FastAPI:
     # SPA fallback 必须最后注册，兜底前端页面路由（/login、/projects 等）
     if static_dir is not None:
         _setup_spa_fallback(app, static_dir)
+
+    # register_handlers 必须在所有 router / 静态资源 / SPA fallback 注册之后调用：
+    # 其内部注册的兜底 HTTP 中间件需处于中间件栈最外层，才能捕获所有未处理异常。
+    register_handlers(app)
 
     return app
 
