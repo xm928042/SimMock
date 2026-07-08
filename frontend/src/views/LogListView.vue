@@ -24,10 +24,10 @@
             </el-select>
           </el-form-item>
           <el-form-item label="状态">
-            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" />
+            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" placeholder="请输入" />
           </el-form-item>
           <el-form-item label="路径包含">
-            <el-input v-model="filter.path" placeholder="例如 /users" class="lg-filter-input" />
+            <el-input v-model="filter.path" placeholder="请输入" class="lg-filter-input" />
           </el-form-item>
           <el-form-item label="规则">
             <el-select v-model="filter.matched_rule" placeholder="全部" clearable class="lg-filter-input">
@@ -37,10 +37,10 @@
         </div>
         <div class="filter-row">
           <el-form-item label="API ID">
-            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="接口" />
+            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
           </el-form-item>
           <el-form-item label="Stub ID">
-            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="响应" />
+            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
           </el-form-item>
           <el-form-item>
             <el-button type="primary" :loading="loading" @click="onSearch">
@@ -400,6 +400,8 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 /* 统一筛选输入框宽度，避免参差不齐 */
 .lg-filter-input { width: 140px !important; }
 .lg-filter-input :deep(.el-input__wrapper) { width: 100%; }
+/* el-input-number 默认居中，统一改为左对齐 */
+.lg-filter-input :deep(.el-input__inner) { text-align: left; }
 /* 统一 label 宽度，保证上下两行对齐 */
 .filter-bar :deep(.el-form-item__label) {
   width: 72px !important;
