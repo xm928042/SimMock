@@ -4,7 +4,7 @@
       <el-input
         v-model="filterText"
         size="small"
-        placeholder="搜索接口或目录"
+        placeholder="搜索名称/路径/api:ID"
         clearable
       >
         <template #prefix>
@@ -329,10 +329,18 @@ function apiToNode(a: ApiItem): TreeNode {
 
 function filterNode(value: string, data: TreeNode) {
   if (!value) return true
-  const v = value.toLowerCase()
-  // numeric search: match API ID directly
-  if (/^\d+$/.test(value)) {
-    return data.kind === 'api' && String(data.id) === value
+  const v = value.toLowerCase().trim()
+  // 带前缀的搜索：api:123 / stub:123
+  if (v.startsWith('api:')) {
+    const id = v.slice(4).trim()
+    return data.kind === 'api' && (!id || String(data.id) === id)
+  }
+  if (v.startsWith('stub:')) {
+    return data.kind === 'api'
+  }
+  // 纯数字：匹配 API ID
+  if (/^\d+$/.test(v)) {
+    return data.kind === 'api' && String(data.id) === v
   }
   return (
     data.label.toLowerCase().includes(v) ||

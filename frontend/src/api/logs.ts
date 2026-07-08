@@ -9,8 +9,9 @@ import api from './client'
 export interface LogBrief {
   id: number
   project_id: number
-  api_id?: number | null
- example_id?: number | null
+ api_id?: number | null
+ api_name?: string | null
+example_id?: number | null
   example_name?: string | null
  request_method: string
   request_path: string

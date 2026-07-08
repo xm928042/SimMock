@@ -41,8 +41,9 @@
         <div class="ld-meta">
           <span>客户端：{{ detail.client_ip || '—' }}</span>
           <span :title="detail.created_at">时间：{{ formatTime(detail.created_at) }}</span>
-         <span>api_id：{{ detail.api_id ?? '—' }}</span>
-          <span>stub_id：{{ detail.example_id ?? '—' }}</span>
+        <span>api_id：{{ detail.api_id ?? '-' }}</span>
+        <span v-if="detail.api_name">接口名称：{{ detail.api_name }}</span>
+         <span>stub_id：{{ detail.example_id ?? '-' }}</span>
           <span v-if="detail.example_name">stub 名称：{{ detail.example_name }}</span>
         </div>
       </header>

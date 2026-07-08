@@ -1098,15 +1098,6 @@ defineExpose({ isDirty })
 }
 
 .meta-form :deep(.el-form-item) { margin-bottom: 0; }
-/* 统一所有输入框字体为等宽字体，与标题/标签视觉一致 */
-.meta-form :deep(.el-input__inner),
-.meta-form :deep(.el-input-number .el-input__inner),
-.meta-form :deep(.el-select .el-input__inner),
-.meta-form :deep(.el-select__placeholder),
-.meta-form :deep(.el-select__selected-item) {
-  font-family: var(--el-font-family-mono, 'SFMono-Regular', Menlo, Consolas, monospace);
-  font-size: 12.5px;
-}
 .meta-toolbar { display: flex; align-items: center; gap: 8px; }
 
 .ee-body {
@@ -1334,8 +1325,8 @@ defineExpose({ isDirty })
 .ee-match-item :deep(.el-autocomplete .el-input__inner),
 .ee-match-item :deep(.el-select__placeholder),
 .ee-match-item :deep(.el-select__selected-item) {
-  font-family: var(--el-font-family-mono, 'SFMono-Regular', Menlo, Consolas, monospace);
-  font-size: 12.5px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 13px;
 }
 /* 统一三组（header/query/body）控件宽度：key/op/val 各自固定宽，避免参差 */
 .ee-match-item :deep(.ee-match-key) { width: 168px; flex: 0 0 auto; }
@@ -1419,9 +1410,9 @@ defineExpose({ isDirty })
   color: #c0c4cc;
   font-size: 12px;
   font-weight: 700;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  cursor: pointer;
-  flex-shrink: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+ cursor: pointer;
+ flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;

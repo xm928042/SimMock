@@ -24,6 +24,7 @@ async def write_log(
     *,
     project_id: int | None,
     api_id: int | None,
+    api_name: str | None,
     example_id: int | None,
     example_name: str | None,
     request_method: str,
@@ -45,6 +46,7 @@ async def write_log(
     log = RequestLog(
         project_id=project_id,
         api_id=api_id,
+        api_name=api_name,
         example_id=example_id,
         example_name=example_name,
         request_method=request_method,

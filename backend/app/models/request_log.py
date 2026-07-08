@@ -50,6 +50,8 @@ class RequestLog(Base):
     # 命中时该 stub（example）的名称快照。example 被删除后日志仍可回溯命中的是哪个 stub，
     # 因此写入时即落库，不依赖运行时 join example 表。
     example_name = Column(String(100), nullable=True)
+    # 命中时该接口（API）的名称快照。与 example_name 同理，写入时即落库。
+    api_name = Column(String(200), nullable=True)
 
     request_method = Column(String(10), nullable=True)
     request_path = Column(String(255), nullable=True)

@@ -94,8 +94,14 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip />
-      <el-table-column prop="response_status" label="状态" width="80">
+     <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip />
+      <el-table-column prop="api_name" label="接口名称" min-width="140" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.api_name" class="lg-api-name">{{ row.api_name }}</span>
+          <span v-else class="lg-stub-empty">-</span>
+        </template>
+      </el-table-column>
+     <el-table-column prop="response_status" label="状态" width="80">
         <template #default="{ row }">
           <el-tag :type="row.response_status >= 500 ? 'danger' : row.response_status >= 400 ? 'warning' : 'success'" size="small">
             {{ row.response_status }}
@@ -436,6 +442,10 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 }
 .lg-stub-empty {
   color: #c0c4cc;
+}
+.lg-api-name {
+  font-size: 12px;
+  color: #303133;
 }
 .lg-back-row {
   display: flex;
