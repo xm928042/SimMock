@@ -85,32 +85,33 @@ async def list_projects(
     - public: is_public=True 的项目
     - all: 三者并集（去重）
     """
-    # 拼接 WHERE 条件
+    # 管理员可查看所有项目，跳过视图筛选
     conditions = []
-
-    if view == "mine":
-        conditions.append(Project.owner_id == current_user.id)
-    elif view == "joined":
-        # SELECT projects.* FROM projects WHERE id IN (SELECT project_id FROM project_members WHERE user_id=?)
-        subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
-        conditions.append(Project.id.in_(subq))
-    elif view == "public":
-        conditions.append(Project.is_public.is_(True))
-    else:  # all
-        joined_subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
-        conditions.append(
-            or_(
-                Project.owner_id == current_user.id,
-                Project.id.in_(joined_subq),
-                Project.is_public.is_(True),
+    if not getattr(current_user, "is_admin", False):
+        if view == "mine":
+            conditions.append(Project.owner_id == current_user.id)
+        elif view == "joined":
+            subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
+            conditions.append(Project.id.in_(subq))
+        elif view == "public":
+            conditions.append(Project.is_public.is_(True))
+        else:  # all
+            joined_subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
+            conditions.append(
+                or_(
+                    Project.owner_id == current_user.id,
+                    Project.id.in_(joined_subq),
+                    Project.is_public.is_(True),
+                )
             )
-        )
 
     if search:
         like = f"%{search}%"
         conditions.append(or_(Project.name.like(like), Project.code.like(like)))
 
-    base_query = select(Project).where(*conditions)
+    base_query = select(Project)
+    if conditions:
+        base_query = base_query.where(*conditions)
 
     # total
     total = (await session.execute(

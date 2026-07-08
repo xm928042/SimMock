@@ -110,6 +110,8 @@ async def require_member(
     member 即可写；如果项目是 public 但请求是写操作，应改用 require_member_strict
     （V2 添加）。这里先保证 member/owner/public 都能进。
     """
+    if getattr(current_user, "is_admin", False):
+        return project
     if project.is_public:
         return project
     if await _is_member(session, project, current_user.id):
@@ -122,6 +124,8 @@ async def require_owner(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> Project:
     """要求当前用户必须是项目 owner。"""
+    if getattr(current_user, "is_admin", False):
+        return project
     if project.owner_id != current_user.id:
         raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
     return project
@@ -146,6 +150,8 @@ async def assert_member(
     - 公开项目对所有登录用户视为成员
     - owner 与 member 表均算成员
     """
+    if getattr(user, "is_admin", False):
+        return project
     if project.is_public:
         return project
     if await _is_member(session, project, user.id):
@@ -155,6 +161,8 @@ async def assert_member(
 
 async def assert_owner(project: Project, user: User) -> Project:
     """断言 user 是 project 的 owner，不是则抛 FORBIDDEN。"""
+    if getattr(user, "is_admin", False):
+        return project
     if project.owner_id != user.id:
         raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
     return project
