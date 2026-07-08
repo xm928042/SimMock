@@ -6,6 +6,7 @@
  * - 其余 example 用 match_headers / match_query 做路由分流
  */
 import api from './client'
+import type { AxiosRequestConfig } from 'axios'
 
 export interface ApiExample {
   id: number
@@ -33,8 +34,8 @@ export function listExamples(apiId: number) {
   return api.get<ApiExample[]>(`/api/v1/apis/${apiId}/examples`)
 }
 
-export function getExample(exampleId: number) {
-  return api.get<ApiExample>(`/api/v1/examples/${exampleId}`)
+export function getExample(exampleId: number, config?: AxiosRequestConfig) {
+  return api.get<ApiExample>(`/api/v1/examples/${exampleId}`, config)
 }
 
 export function createExample(

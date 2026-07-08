@@ -272,11 +272,9 @@ watch(filterText, async (v) => {
   const isExplicitStub = trimmed.toLowerCase().startsWith('stub:')
   const isPureNumber = /^\d+$/.test(trimmed)
 
-  // 仅当是纯数字且树中没有匹配的 API ID 时，才尝试 stub ID 查找
-  // 或者显式使用 stub: 前缀时直接查找
   if (stubIdMatch && (isExplicitStub || isPureNumber)) {
     const stubId = parseInt(stubIdMatch[1])
-    // 先检查纯数字时是否匹配 API ID
+    // 纯数字：先检查是否匹配 API ID
     if (isPureNumber) {
       const hasApiMatch = flattenNodes(treeData.value).some(
         (n) => n.kind === 'api' && n.id === stubId
@@ -289,10 +287,26 @@ watch(filterText, async (v) => {
     }
     // 尝试作为 stub ID 查找对应的 API
     try {
-      const { data: example } = await getExample(stubId)
+      const { data: example } = await getExample(stubId, { silent: true })
       stubSearchApiId.value = example.api_id
+      // 先展开父级目录，再过滤——避免 el-tree filter 先隐藏父节点导致子节点不可见
+      await nextTick()
+      const nodeKey = `api-${example.api_id}`
+      let node = treeRef.value?.getNode(nodeKey)
+      while (node?.parent) {
+        node.parent.expanded = true
+        node = node.parent
+      }
+      // 过滤：nodeOrDescendantHasApi 让包含目标 API 的目录也返回 true
       treeRef.value?.filter(v)
-      // 自动选中对应的 API 节点
+      // 再次确保展开 + 高亮（filter 可能重置展开状态）
+      await nextTick()
+      node = treeRef.value?.getNode(nodeKey)
+      while (node?.parent) {
+        node.parent.expanded = true
+        node = node.parent
+      }
+      treeRef.value?.setCurrentKey(nodeKey)
       emit('select', example.api_id)
     } catch {
       stubSearchApiId.value = null
@@ -368,29 +382,41 @@ function apiToNode(a: ApiItem): TreeNode {
 // stub ID 搜索时，通过 API 查到对应的 api_id 后缓存，用于 filterNode 过滤
 const stubSearchApiId = ref<number | null>(null)
 
+/** 递归检查 node 或其子树中是否包含指定 API ID */
+function nodeOrDescendantHasApi(node: TreeNode, apiId: number): boolean {
+  if (node.kind === 'api' && node.id === apiId) return true
+  if (node.children?.length) {
+    return node.children.some(child => nodeOrDescendantHasApi(child, apiId))
+  }
+  return false
+}
+
 function filterNode(value: string, data: TreeNode) {
   if (!value) return true
   const v = value.toLowerCase().trim()
   // 带前缀的搜索：api:123 / stub:123
   if (v.startsWith('api:')) {
     const id = v.slice(4).trim()
-    return data.kind === 'api' && (!id || String(data.id) === id)
+    if (!id) return data.kind === 'api'
+    const apiId = parseInt(id)
+    // 让包含目标 API 的父目录也返回 true，否则子树会被隐藏
+    return nodeOrDescendantHasApi(data, apiId)
   }
   if (v.startsWith('stub:')) {
     const id = v.slice(5).trim()
     if (!id) return data.kind === 'api'
     if (stubSearchApiId.value !== null) {
-      return data.kind === 'api' && data.id === stubSearchApiId.value
+      return nodeOrDescendantHasApi(data, stubSearchApiId.value)
     }
     return false
   }
   // 纯数字：先匹配 API ID，如果没有则尝试作为 Stub ID 查找
   if (/^\d+$/.test(v)) {
-    // 如果 stubSearchApiId 有值，说明这是 stub 搜索结果
     if (stubSearchApiId.value !== null) {
-      return data.kind === 'api' && data.id === stubSearchApiId.value
+      return nodeOrDescendantHasApi(data, stubSearchApiId.value)
     }
-    return data.kind === 'api' && String(data.id) === v
+    const numId = parseInt(v)
+    return nodeOrDescendantHasApi(data, numId)
   }
   return (
     data.label.toLowerCase().includes(v) ||

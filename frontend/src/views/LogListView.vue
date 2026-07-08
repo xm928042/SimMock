@@ -8,76 +8,75 @@
 <template>
   <div class="log-list">
     <header class="lg-head">
-      <div class="lg-back-row">
-        <el-button link type="primary" :icon="ArrowLeft" @click="onBack">
-          返回上一级
-        </el-button>
-        <span class="lg-title">调用日志</span>
+      <div class="lg-head-top">
+        <div class="lg-back-row">
+          <el-button link type="primary" :icon="ArrowLeft" @click="onBack">
+            返回上一级
+          </el-button>
+          <span class="lg-title">调用日志</span>
+        </div>
       </div>
-     <el-form :inline="true" :model="filter" class="filter-bar">
+      <el-form :inline="true" :model="filter" class="filter-bar" label-width="72px">
         <div class="filter-row">
-        <el-form-item label="方法">
-          <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
-            <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" />
-        </el-form-item>
-        <el-form-item label="路径包含">
-          <el-input v-model="filter.path" placeholder="例如 /users" class="lg-filter-input" />
-        </el-form-item>
-        <el-form-item>
-          <template #label>
-            <span class="lg-rule-label">
-              规则
-            </span>
-          </template>
-         <el-select v-model="filter.matched_rule" placeholder="全部" clearable class="lg-filter-input">
-            <el-option v-for="r in RULES" :key="r" :label="ruleLabel(r)" :value="r" />
-         </el-select>
-        </el-form-item>
+          <el-form-item label="方法">
+            <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
+              <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="状态">
+            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" />
+          </el-form-item>
+          <el-form-item label="路径包含">
+            <el-input v-model="filter.path" placeholder="例如 /users" class="lg-filter-input" />
+          </el-form-item>
+          <el-form-item label="规则">
+            <el-select v-model="filter.matched_rule" placeholder="全部" clearable class="lg-filter-input">
+              <el-option v-for="r in RULES" :key="r" :label="ruleLabel(r)" :value="r" />
+            </el-select>
+          </el-form-item>
         </div>
         <div class="filter-row">
-        <el-form-item label="API ID">
-          <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="接口" />
-        </el-form-item>
-        <el-form-item label="Stub ID">
-          <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="响应" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="loading" @click="onSearch">
-            <el-icon><search /></el-icon><span>查询</span>
-          </el-button>
-          <el-button @click="onReset">
-            <el-icon><refresh-left /></el-icon><span>重置</span>
-          </el-button>
-        </el-form-item>
+          <el-form-item label="API ID">
+            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="接口" />
+          </el-form-item>
+          <el-form-item label="Stub ID">
+            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="响应" />
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" :loading="loading" @click="onSearch">
+              <el-icon><search /></el-icon><span>查询</span>
+            </el-button>
+            <el-button @click="onReset">
+              <el-icon><refresh-left /></el-icon><span>重置</span>
+            </el-button>
+          </el-form-item>
         </div>
       </el-form>
-      <div class="lg-actions">
-        <span class="lg-stats">共 {{ total }} 条</span>
-        <el-button
-          type="danger"
-          plain
-          :disabled="selectedIds.length === 0"
-          @click="onDeleteSelected"
-        >
-          <el-icon><delete /></el-icon><span>删除选中({{ selectedIds.length }})</span>
-        </el-button>
-        <el-dropdown trigger="click" @command="onClearCommand">
-          <el-button type="danger" plain>
-            <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="filtered">按当前筛选清理</el-dropdown-item>
-              <el-dropdown-item command="all" divided>清空全部日志</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
     </header>
+
+    <div class="lg-toolbar">
+      <span class="lg-stats">共 {{ total }} 条</span>
+      <el-button
+        type="danger"
+        plain
+        size="small"
+        :disabled="selectedIds.length === 0"
+        @click="onDeleteSelected"
+      >
+        <el-icon><delete /></el-icon><span>删除选中({{ selectedIds.length }})</span>
+      </el-button>
+      <el-dropdown trigger="click" @command="onClearCommand">
+        <el-button type="danger" plain size="small">
+          <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="filtered">按当前筛选清理</el-dropdown-item>
+            <el-dropdown-item command="all" divided>清空全部日志</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+    </div>
 
     <el-table
       ref="tableRef"
@@ -383,22 +382,41 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
   padding: 8px 12px;
   border-bottom: 1px solid #ebeef5;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.filter-bar :deep(.el-form-item) { margin-bottom: 4px; }
+.lg-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.filter-bar :deep(.el-form-item) { margin-bottom: 4px; margin-right: 16px; }
 /* 筛选区域分两行：第一行方法/状态/路径/规则，第二行 API ID/Stub ID/按钮 */
 .filter-bar { display: flex; flex-direction: column; gap: 0; }
 .filter-row { display: flex; align-items: center; gap: 0; flex-wrap: nowrap; }
-.filter-row :deep(.el-form-item) { margin-right: 12px; }
 /* 统一筛选输入框宽度，避免参差不齐 */
-.lg-filter-input { width: 130px !important; }
+.lg-filter-input { width: 140px !important; }
 .lg-filter-input :deep(.el-input__wrapper) { width: 100%; }
+/* 统一 label 宽度，保证上下两行对齐 */
+.filter-bar :deep(.el-form-item__label) {
+  width: 72px !important;
+  text-align: right;
+  justify-content: flex-end;
+  padding-right: 8px;
+  box-sizing: border-box;
+}
 
-.lg-actions { display: flex; align-items: center; gap: 12px; }
+.lg-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  border-bottom: 1px solid #ebeef5;
+  background: #fafafa;
+}
 .lg-stats { color: #909399; font-size: 13px; }
 
 .lg-page {
@@ -422,11 +440,6 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 .m-head, .m-options { background: #606266; }
 
 /* 规则字段 label 旁的问号图标 + tooltip 文案 */
-.lg-rule-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
 .lg-stub {
   display: inline-flex;
   align-items: center;
@@ -459,7 +472,6 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 6px;
 }
 .lg-title {
   font-size: 14px;
