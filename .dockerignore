@@ -29,5 +29,11 @@ frontend/src/main.js
 .vscode/
 .git/
 .gitignore
-*.md
+README.md
+DEPLOY.md
+AGENTS.md
+docs/superpowers/
 pack-for-offline.sh
+graphify-out/
+mockapi-platform-*.tar.gz
+*.tar.gz
