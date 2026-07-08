@@ -14,7 +14,8 @@
         </el-button>
         <span class="lg-title">调用日志</span>
       </div>
-      <el-form :inline="true" :model="filter" class="filter-bar">
+     <el-form :inline="true" :model="filter" class="filter-bar">
+        <div class="filter-row">
         <el-form-item label="方法">
           <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
             <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
@@ -36,6 +37,8 @@
             <el-option v-for="r in RULES" :key="r" :label="ruleLabel(r)" :value="r" />
          </el-select>
         </el-form-item>
+        </div>
+        <div class="filter-row">
         <el-form-item label="API ID">
           <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="接口" />
         </el-form-item>
@@ -50,6 +53,7 @@
             <el-icon><refresh-left /></el-icon><span>重置</span>
           </el-button>
         </el-form-item>
+        </div>
       </el-form>
       <div class="lg-actions">
         <span class="lg-stats">共 {{ total }} 条</span>
@@ -386,6 +390,10 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 }
 
 .filter-bar :deep(.el-form-item) { margin-bottom: 4px; }
+/* 筛选区域分两行：第一行方法/状态/路径/规则，第二行 API ID/Stub ID/按钮 */
+.filter-bar { display: flex; flex-direction: column; gap: 0; }
+.filter-row { display: flex; align-items: center; gap: 0; flex-wrap: nowrap; }
+.filter-row :deep(.el-form-item) { margin-right: 12px; }
 /* 统一筛选输入框宽度，避免参差不齐 */
 .lg-filter-input { width: 130px !important; }
 .lg-filter-input :deep(.el-input__wrapper) { width: 100%; }

@@ -94,6 +94,19 @@ async def list_examples(
     ).scalars().all()
     return list(rows)
 
+@router.get("/examples/{example_id}", response_model=ExampleRead)
+async def get_example(
+    example_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> ApiExample:
+    """获取单个 Stub（example）信息，含 api_id 用于前端跳转。"""
+    ex = await _get_example_or_404(session, example_id)
+    api = await _get_api_or_404(session, ex.api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+    return ex
+
 
 @router.post(
     "/apis/{api_id}/examples",

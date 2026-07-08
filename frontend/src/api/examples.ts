@@ -33,6 +33,10 @@ export function listExamples(apiId: number) {
   return api.get<ApiExample[]>(`/api/v1/apis/${apiId}/examples`)
 }
 
+export function getExample(exampleId: number) {
+  return api.get<ApiExample>(`/api/v1/examples/${exampleId}`)
+}
+
 export function createExample(
   apiId: number,
   payload: Partial<ApiExample>,

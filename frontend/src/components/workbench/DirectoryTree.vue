@@ -4,7 +4,7 @@
       <el-input
         v-model="filterText"
         size="small"
-        placeholder="搜索名称/路径/api:ID"
+        placeholder="搜索名称/路径/ID"
         clearable
       >
         <template #prefix>
@@ -166,6 +166,7 @@ import {
   type ApiItem,
   type HttpMethod,
 } from '@/api/apis'
+import { getExample } from '@/api/examples'
 
 interface TreeNode {
   key: string
@@ -264,7 +265,44 @@ function matchChipTitle(t: string | undefined): string {
   }
 }
 
-watch(filterText, (v) => treeRef.value?.filter(v))
+watch(filterText, async (v) => {
+  const trimmed = v.trim()
+  // 检查是否是 stub: 前缀或纯数字（可能是 stub ID）
+  const stubIdMatch = trimmed.match(/^(?:stub:)?(\d+)$/i)
+  const isExplicitStub = trimmed.toLowerCase().startsWith('stub:')
+  const isPureNumber = /^\d+$/.test(trimmed)
+
+  // 仅当是纯数字且树中没有匹配的 API ID 时，才尝试 stub ID 查找
+  // 或者显式使用 stub: 前缀时直接查找
+  if (stubIdMatch && (isExplicitStub || isPureNumber)) {
+    const stubId = parseInt(stubIdMatch[1])
+    // 先检查纯数字时是否匹配 API ID
+    if (isPureNumber) {
+      const hasApiMatch = flattenNodes(treeData.value).some(
+        (n) => n.kind === 'api' && n.id === stubId
+      )
+      if (hasApiMatch) {
+        stubSearchApiId.value = null
+        treeRef.value?.filter(v)
+        return
+      }
+    }
+    // 尝试作为 stub ID 查找对应的 API
+    try {
+      const { data: example } = await getExample(stubId)
+      stubSearchApiId.value = example.api_id
+      treeRef.value?.filter(v)
+      // 自动选中对应的 API 节点
+      emit('select', example.api_id)
+    } catch {
+      stubSearchApiId.value = null
+      treeRef.value?.filter(v)
+    }
+  } else {
+    stubSearchApiId.value = null
+    treeRef.value?.filter(v)
+  }
+})
 
 watch(
   () => props.selectedApiId,
@@ -327,6 +365,9 @@ function apiToNode(a: ApiItem): TreeNode {
   }
 }
 
+// stub ID 搜索时，通过 API 查到对应的 api_id 后缓存，用于 filterNode 过滤
+const stubSearchApiId = ref<number | null>(null)
+
 function filterNode(value: string, data: TreeNode) {
   if (!value) return true
   const v = value.toLowerCase().trim()
@@ -336,10 +377,19 @@ function filterNode(value: string, data: TreeNode) {
     return data.kind === 'api' && (!id || String(data.id) === id)
   }
   if (v.startsWith('stub:')) {
-    return data.kind === 'api'
+    const id = v.slice(5).trim()
+    if (!id) return data.kind === 'api'
+    if (stubSearchApiId.value !== null) {
+      return data.kind === 'api' && data.id === stubSearchApiId.value
+    }
+    return false
   }
-  // 纯数字：匹配 API ID
+  // 纯数字：先匹配 API ID，如果没有则尝试作为 Stub ID 查找
   if (/^\d+$/.test(v)) {
+    // 如果 stubSearchApiId 有值，说明这是 stub 搜索结果
+    if (stubSearchApiId.value !== null) {
+      return data.kind === 'api' && data.id === stubSearchApiId.value
+    }
     return data.kind === 'api' && String(data.id) === v
   }
   return (
