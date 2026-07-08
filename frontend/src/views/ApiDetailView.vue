@@ -41,6 +41,7 @@
           </el-tooltip>
         </div>
         <div class="ad-header-actions">
+          <span class="ad-api-id" title="API ID">API #{{ apiId }}</span>
           <!-- 路径匹配方式：决定请求 URL 如何与本接口注册的 path 比对
                * exact：完全相等才命中（默认，最常用）
                * template：path 里写 /orders/{id} 占位，抽到 path_params 供模板使用
@@ -115,14 +116,9 @@
               <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">默认</el-tag>
               <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
             </div>
-            <!--
-              操作按钮：常驻显示，独立成行。
-              旧版用 link 按钮 + position:absolute + hover 才显示，按钮小、
-              又叠在状态码/默认 tag 上，用户既不容易发现也容易被遮挡。
-              现在做成卡片底部右侧的方块图标按钮，浅色描边 + 文字 tooltip，
-              视觉权重和「默认」绿色 tag 平齐，不挤占卡片主体内容。
-            -->
             <div class="sl-item-actions" @click.stop>
+              <span class="sl-item-id" title="Stub ID">Stub #{{ ex.id }}</span>
+              <span class="sl-actions-sep"></span>
               <el-tooltip v-if="!ex.is_default" content="设为默认" placement="top">
                 <el-button
                   class="sl-action-btn sl-action-default"
@@ -508,6 +504,17 @@ function onExampleDeleted(id: number) {
   align-items: center;
   gap: 6px;
 }
+.ad-api-id {
+  font-size: 11px;
+  font-weight: 600;
+  color: #409eff;
+  background: #ecf5ff;
+  border: 1px solid #d9ecff;
+  padding: 1px 6px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .method-select { width: 88px; }
 .path-input { width: 300px; }
 .ad-header-actions {
@@ -610,6 +617,20 @@ function onExampleDeleted(id: number) {
   font-size: 13px;
   color: var(--mp-color-text-primary);
 }
+.sl-item-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: #e6a23c;
+  background: #fdf6ec;
+  border: 1px solid #faecd8;
+  padding: 0 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.sl-actions-sep {
+  flex: 1;
+}
 .sl-item-status {
   font-size: 12px;
   font-weight: 600;
@@ -632,7 +653,7 @@ function onExampleDeleted(id: number) {
 /* 操作按钮区：常驻显示，独立成行，不依赖 hover */
 .sl-item-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
   gap: 6px;
   margin-top: 6px;
 }

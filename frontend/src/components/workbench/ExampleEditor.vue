@@ -107,14 +107,13 @@
           <div class="ee-card-title">
             路由匹配条件
             <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 Stub；留空则作为 default 兜底。打开右侧"试一试"抽屉可执行命中测试。</span>
-            <help-icon tip="查看手册：匹配条件" anchor="match-conditions" />
+            <help-icon tip="查看手册：Stub 级匹配条件" anchor="stub-conditions" />
           </div>
 
           <!-- Header 条件 -->
           <div class="ee-match-group">
             <div class="ee-match-group-title">
              Header 条件
-              <help-icon tip="查看手册：匹配条件" anchor="match-conditions" placement="right" />
             </div>
             <div class="ee-match-items">
               <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
@@ -122,85 +121,93 @@
                 <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
                   <el-select v-model="item.operator" size="small" class="ee-match-op">
                     <el-option label="等于" value="equalTo" />
-                    <el-option label="包含" value="contains" />
-                    <el-option label="正则" value="matches" />
-                    <el-option label="不存在" value="absent" />
                     <el-option label="不等于" value="notEqual" />
-                    <el-option label="JSON 相等" value="equalToJson" />
-                    <el-option label="JSONPath" value="matchesJsonPath" />
-                    <el-option label="XML 相等" value="equalToXml" />
-                  </el-select>
-                </el-tooltip>
-                <el-input v-if="item.operator !== 'absent'" v-model="item.value" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" class="ee-match-val" />
-               <el-checkbox v-if="item.operator === 'equalTo'" v-model="item.caseInsensitive" size="small" title="忽略大小写" />
-                <help-icon tip="查看手册：匹配操作符" anchor="match-operators" />
-                <el-button size="small" link type="danger" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
-              </div>
-            </div>
-            <el-button size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
-          </div>
-
-          <!-- Query 条件 -->
-          <div class="ee-match-group">
-            <div class="ee-match-group-title">
-             Query 条件
-              <help-icon tip="查看手册：匹配条件" anchor="match-conditions" placement="right" />
-            </div>
-            <div class="ee-match-items">
-              <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
-                <el-input v-model="item.key" placeholder="Query 参数名" size="small" class="ee-match-key" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                  <el-select v-model="item.operator" size="small" class="ee-match-op">
-                    <el-option label="等于" value="equalTo" />
                     <el-option label="包含" value="contains" />
-                    <el-option label="正则" value="matches" />
-                    <el-option label="不存在" value="absent" />
-                  </el-select>
-                </el-tooltip>
-               <el-input v-if="item.operator !== 'absent'" v-model="item.value" placeholder="值" size="small" class="ee-match-val" />
-                <help-icon tip="查看手册：匹配操作符" anchor="match-operators" />
-                <el-button size="small" link type="danger" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
-              </div>
-            </div>
-            <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
-          </div>
-
-          <!-- Body 匹配条件 -->
-          <div class="ee-match-group">
-            <div class="ee-match-group-title">
-             Body 匹配
-              <help-icon tip="查看手册：匹配条件" anchor="match-conditions" placement="right" />
-            </div>
-            <div class="ee-match-items">
-              <div v-for="(item, idx) in matchConditions.body" :key="item._key" class="ee-match-item">
-                <el-input
-                  v-model="item.key"
-                  placeholder="字段路径，如 user.id 或 $.data.id"
-                  size="small"
-                  class="ee-match-key"
-                  title="Body 字段路径：点号访问嵌套字段（user.address.city）；数组下标（items[0]）；也支持 JSONPath（$.data.id）"
-                />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                  <el-select v-model="item.operator" size="small" class="ee-match-op">
-                    <el-option label="等于" value="equalTo" />
-                    <el-option label="包含" value="contains" />
+                    <el-option label="不包含" value="notContains" />
                     <el-option label="正则" value="matches" />
                     <el-option label="存在" value="exists" />
+                    <el-option label="不存在" value="absent" />
                   </el-select>
                 </el-tooltip>
-                <el-input
-                  v-if="item.operator !== 'exists'"
-                  v-model="item.value"
-                  :placeholder="getMatchValuePlaceholder(item.operator)"
-                  size="small"
-                  class="ee-match-val"
-                />
-                <help-icon tip="查看手册：匹配操作符" anchor="match-operators" />
-                <el-button size="small" link type="danger" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
-              </div>
-            </div>
-            <el-button size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
-          </div>
+               <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" class="ee-match-val" />
+             <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+              </el-tooltip>
+              <el-button size="small" link type="danger" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
+             </div>
+           </div>
+           <el-button size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
+         </div>
+
+         <!-- Query 条件 -->
+         <div class="ee-match-group">
+           <div class="ee-match-group-title">
+            Query 条件
+           </div>
+           <div class="ee-match-items">
+             <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
+               <el-input v-model="item.key" placeholder="Query 参数名" size="small" class="ee-match-key" />
+               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+                 <el-select v-model="item.operator" size="small" class="ee-match-op">
+                   <el-option label="等于" value="equalTo" />
+                   <el-option label="不等于" value="notEqual" />
+                   <el-option label="包含" value="contains" />
+                    <el-option label="不包含" value="notContains" />
+                   <el-option label="正则" value="matches" />
+                   <el-option label="存在" value="exists" />
+                   <el-option label="不存在" value="absent" />
+                 </el-select>
+               </el-tooltip>
+             <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" placeholder="值" size="small" class="ee-match-val" />
+              <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+              </el-tooltip>
+              <el-button size="small" link type="danger" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
+             </div>
+           </div>
+           <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
+         </div>
+
+         <!-- Body 匹配条件 -->
+         <div class="ee-match-group">
+           <div class="ee-match-group-title">
+            Body 匹配
+           </div>
+           <div class="ee-match-items">
+             <div v-for="(item, idx) in matchConditions.body" :key="item._key" class="ee-match-item">
+               <el-input
+                 v-model="item.key"
+                 placeholder="字段路径，如 user.id 或 $.data.id"
+                 size="small"
+                 class="ee-match-key"
+                 title="Body 字段路径：点号访问嵌套字段（user.address.city）；数组下标（items[0]）；也支持 JSONPath（$.data.id）"
+               />
+               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+                 <el-select v-model="item.operator" size="small" class="ee-match-op">
+                   <el-option label="等于" value="equalTo" />
+                   <el-option label="不等于" value="notEqual" />
+                   <el-option label="包含" value="contains" />
+                    <el-option label="不包含" value="notContains" />
+                   <el-option label="正则" value="matches" />
+                   <el-option label="存在" value="exists" />
+                   <el-option label="不存在" value="absent" />
+                 </el-select>
+               </el-tooltip>
+               <el-input
+                 v-if="!['absent','exists'].includes(item.operator)"
+                 v-model="item.value"
+                 :placeholder="getMatchValuePlaceholder(item.operator)"
+                 size="small"
+                 class="ee-match-val"
+               />
+               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+               </el-tooltip>
+               <el-button size="small" link type="danger" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
+             </div>
+           </div>
+           <el-button size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
+         </div>
 
           <!--
             命中测试结果 alert 已完全迁到「试一试」抽屉内渲染，不再在路由匹配
@@ -439,20 +446,26 @@ function initMatchConditions() {
   const qrys = (form.match_query as any) || {}
   const bdy = (form.match_body as any) || {}
   matchConditions.value = {
-    headers: Object.entries(hdrs).map(([k, v]) => ({
-      _key: Math.random().toString(36).slice(2, 9),
-      key: k,
-      operator: 'equalTo',
-      value: typeof v === 'string' ? v : JSON.stringify(v),
-      caseInsensitive: false,
-    })),
-    query: Object.entries(qrys).map(([k, v]) => ({
-      _key: Math.random().toString(36).slice(2, 9),
-      key: k,
-      operator: 'equalTo',
-      value: typeof v === 'string' ? v : JSON.stringify(v),
-      caseInsensitive: false,
-    })),
+    headers: Object.entries(hdrs).map(([k, v]) => {
+      const vv = v as any
+      return {
+        _key: Math.random().toString(36).slice(2, 9),
+        key: k,
+        operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
+        value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
+        caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
+      }
+    }),
+    query: Object.entries(qrys).map(([k, v]) => {
+      const vv = v as any
+      return {
+        _key: Math.random().toString(36).slice(2, 9),
+        key: k,
+        operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
+        value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
+        caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
+      }
+    }),
     body: Object.entries(bdy).map(([k, v]) => {
       const vv = v as any
       return {
@@ -460,7 +473,7 @@ function initMatchConditions() {
         key: k,
         operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
         value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
-        caseInsensitive: false,
+        caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
       }
     }),
   }
@@ -488,11 +501,11 @@ function getMatchOperatorHelp(op: string): string {
   const help: Record<string, string> = {
     equalTo: '精确匹配值，可开启忽略大小写',
     contains: '值包含指定子串即命中',
+    notContains: '值不包含指定子串即命中',
     matches: '正则表达式匹配',
     absent: '请求中不包含该字段即命中',
     exists: '请求体中包含该字段路径即命中（不校验值）',
     notEqual: '值不等于指定值',
-    doesNotContain: '值不包含指定子串',
     equalToJson: 'JSON 深度相等：忽略 key 顺序、空格、缩进差异，例如 {"a":1,"b":2} 匹配 {"b":2,"a":1}',
     matchesJsonPath: 'JSONPath 表达式匹配请求体 JSON，例如 $.data.items[0].id 提取嵌套字段的值',
     equalToXml: 'XML 语义相等（忽略属性顺序）',
@@ -539,17 +552,17 @@ initMatchConditions()
 watch(matchConditions, () => syncMatchConditionsToForm(), { deep: true })
 
 function syncMatchConditionsToForm() {
-  const hdrs: Record<string, string> = {}
-  const qrys: Record<string, string> = {}
+  const hdrs: Record<string, any> = {}
+  const qrys: Record<string, any> = {}
   const bdy: Record<string, any> = {}
   for (const c of matchConditions.value.headers) {
-    if (c.key) hdrs[c.key] = c.value || ''
+    if (c.key) hdrs[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
   }
   for (const c of matchConditions.value.query) {
-    if (c.key) qrys[c.key] = c.value || ''
+    if (c.key) qrys[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
   }
   for (const c of matchConditions.value.body) {
-    if (c.key) bdy[c.key] = { operator: c.operator, value: c.value || '' }
+    if (c.key) bdy[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
   }
   form.match_headers = hdrs as any
   form.match_query = qrys as any
@@ -1308,7 +1321,9 @@ defineExpose({ isDirty })
 /* 字段路径输入框：用等宽字体，因为 header/query/body 的 key 通常是
    代码标识符（如 I_MBLNR、X-Request-Id），等宽更易辨识 */
 .ee-match-item :deep(.el-input__inner),
-.ee-match-item :deep(.el-autocomplete .el-input__inner) {
+.ee-match-item :deep(.el-autocomplete .el-input__inner),
+.ee-match-item :deep(.el-select__placeholder),
+.ee-match-item :deep(.el-select__selected-item) {
   font-family: var(--el-font-family-mono, 'SFMono-Regular', Menlo, Consolas, monospace);
   font-size: 12.5px;
 }
@@ -1374,5 +1389,33 @@ defineExpose({ isDirty })
 .delay-preset {
   margin-left: 12px;
   font-size: 12px;
+}
+
+/* 忽略大小写切换按钮：Aa 图标，激活时高亮 */
+.ci-toggle {
+  width: 28px;
+  height: 28px;
+  border: 1px solid #dcdfe6;
+  border-radius: 4px;
+  background: #fff;
+  color: #c0c4cc;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all .15s;
+}
+.ci-toggle:hover {
+  border-color: #c0c4cc;
+  color: #909399;
+}
+.ci-toggle.active {
+  background: #ecf5ff;
+  border-color: #409eff;
+  color: #409eff;
 }
 </style>

@@ -77,48 +77,198 @@ Mock API Platform 的操作与模板参考。适合两类读者：
 
 接口的 path 支持四种匹配方式，在顶部下拉框中选择：
 
-| 匹配方式 | 说明 | 示例 |
-|----------|------|------|
-| 精确匹配（exact） | URL 路径必须完全相等 | path `/orders/123` 仅命中 `/orders/123` |
-| 路径参数（template） | 用 `{param}` 占位，参数注入 `path_params` | path `/orders/{id}` 命中 `/orders/123`，模板用 `${"$"}{path_params.id}` 取值 |
-| 包含匹配（contains） | 请求路径包含接口 path 子串即命中 | path `/orders` 命中 `/api/orders`、`/orders/123/items` |
-| 正则匹配（regex） | path 整体当 Python 正则 `re.fullmatch` 跑 | path `/ord-(?P<cat>\\d+)` 命中 `/ord-42` |
+| 匹配方式 | 说明 |
+|----------|------|
+| 精确匹配（exact） | URL 路径必须完全相等 |
+| 路径参数（template） | 用 `{param}` 占位，参数注入 `path_params` |
+| 包含匹配（contains） | 请求路径包含接口 path 子串即命中 |
+| 正则匹配（regex） | path 整体当 Python 正则 `re.fullmatch` 跑 |
 
-**命中优先级**：精确匹配（exact）> 路径参数（template）> 包含匹配（contains）> 正则匹配（regex）；同类型中优先级数字大者优先。
+**命中优先级**：精确匹配 > 路径参数 > 包含匹配 > 正则匹配；同类型中优先级数字大者优先。
+
+#### 详细示例
+
+**示例 1：精确匹配（exact）**
+
+接口配置：`GET`，path `/orders/list`，匹配方式 `精确匹配`
+
+| 请求路径 | 是否命中 | 说明 |
+|----------|----------|------|
+| `/orders/list` | ✅ 命中 | 路径完全相等 |
+| `/orders/List` | ❌ 不命中 | 大小写不同 |
+| `/orders/list?page=1` | ✅ 命中 | query 不影响 path 匹配 |
+| `/orders/list/123` | ❌ 不命中 | 路径多了一段 |
+
+**示例 2：路径参数（template）**
+
+接口配置：`GET`，path `/orders/{id}`，匹配方式 `路径参数`
+
+| 请求路径 | 是否命中 | 提取到的 path_params |
+|----------|----------|---------------------|
+| `/orders/123` | ✅ 命中 | `{ id: "123" }` |
+| `/orders/abc` | ✅ 命中 | `{ id: "abc" }` |
+| `/orders/` | ❌ 不命中 | `{id}` 要求至少一个非 `/` 字符 |
+| `/orders/123/items` | ❌ 不命中 | 路径多了一段 |
+
+> 模板里用 `${path_params.id}` 取值，如 `"orderId": "${path_params.id}"`。
+
+**示例 3：包含匹配（contains）**
+
+接口配置：`GET`，path `/orders`，匹配方式 `包含匹配`
+
+| 请求路径 | 是否命中 | 说明 |
+|----------|----------|------|
+| `/api/orders` | ✅ 命中 | `/orders` 是子串 |
+| `/orders/123/items` | ✅ 命中 | `/orders` 是子串 |
+| `/orders` | ✅ 命中 | 完全包含 |
+| `/users` | ❌ 不命中 | 不含 `/orders` |
+
+**示例 4：正则匹配（regex）**
+
+接口配置：`GET`，path `/ord-(?P<cat>\d+)`，匹配方式 `正则匹配`
+
+| 请求路径 | 是否命中 | 提取到的 path_params |
+|----------|----------|---------------------|
+| `/ord-42` | ✅ 命中 | `{ cat: "42" }` |
+| `/ord-999` | ✅ 命中 | `{ cat: "999" }` |
+| `/ord-abc` | ❌ 不命中 | `\d+` 不匹配字母 |
+| `/ord-` | ❌ 不命中 | `\d+` 要求至少一个数字 |
 
 ### 5.2 Stub 级匹配条件（stub-conditions）
 
 同一接口内跨多个 Stub 路由：所有条件都命中才算命中该 Stub（AND 关系）。
-条件类型：Header 条件、Query 条件（body/method 走接口本身）。
+条件类型分三组，每组可添加多条：
 
-### 5.3 匹配算子（match-operators）
+- **Header 条件**：匹配请求头（如 `X-Auth`、`Content-Type`）
+- **Query 条件**：匹配 URL 查询参数（如 `version`、`page`）
+- **Body 匹配**：匹配请求体字段，支持点号路径（`user.id`）和 JSONPath（`$.data.id`）
 
-| 算子 | 中文 | 说明 | 示例 |
-|------|------|------|------|
-| `equalTo` | 等于 | 完全相等；可勾选「忽略大小写」 | `X-Tag equalTo vip` |
-| `contains` | 包含 | 子串匹配 | `path contains admin` |
-| `matches` | 正则 | Python 正则语法 | `X-Uid matches ^u-\d+$` |
-| `absent` | 不存在 | 请求中缺少该字段（值输入框会隐藏） | `X-Auth absent` |
-| `doesNotContain` | 不包含 | 值不包含指定子串 | `X-Tag doesNotContain test` |
-| `notEqual` | 不等于 | 与 equalTo 相反 | `X-Tag notEqual free` |
-| `equalToJson` | JSON 相等 | 结构化比较，忽略键顺序 | `body equalToJson {"a":1}` |
-| `matchesJsonPath` | JSONPath | 支持 `$.user.id` 类表达式 | `body matchesJsonPath $.user.id` |
-| `equalToXml` | XML 相等 | 结构化比较 XML | 用得较少 |
-| `exists` | 存在 | 请求体中存在该字段路径即命中（仅 Body 匹配，值输入框隐藏） | `body exists I_MBLNR` |
+所有条件之间是 AND 关系——全部满足才算命中。留空所有条件的 Stub 作为 default 兜底。
+打开右侧「试一试」抽屉可执行命中测试，验证条件配置是否正确。
 
-### 5.4 例子：按 VIP 分流（match-example-vip）
+#### 算子一览
 
-- Stub A：`Header X-Tag = vip` → 返回 VIP 数据
-- Stub B：无条件 → 兜底返回普通数据
+Header / Query / Body 三组条件使用同一套算子：
 
-请求 `X-Tag: vip` → 命中 A；请求无该 Header → 命中 B。
+| 算子 | 中文 | 值输入框 | 说明 |
+|------|------|----------|------|
+| `equalTo` | 等于 | 显示 | 完全相等；可开启忽略大小写 |
+| `notEqual` | 不等于 | 显示 | 与 equalTo 相反；可开启忽略大小写 |
+| `contains` | 包含 | 显示 | 子串匹配；可开启忽略大小写 |
+| `notContains` | 不包含 | 显示 | 子串不匹配；可开启忽略大小写 |
+| `matches` | 正则 | 显示 | Python 正则语法 |
+| `exists` | 存在 | 隐藏 | 字段存在即命中 |
+| `absent` | 不存在 | 隐藏 | 字段不存在即命中 |
 
-### 5.5 例子：按 query 分版本（match-example-version）
+> **Body 字段路径**使用点号语法，如 `user.id`。`$.user.id` 和 `user.id` 效果相同（`$.` 前缀会自动去掉），可按习惯任选一种写法。支持嵌套对象（`user.address.city`）和数组下标（`items[0]`）。
 
-- Stub A：`Query version equalTo v2` → 返回 v2 结构
-- Stub B：无条件 → 返回 v1 结构
+#### 详细示例
 
----
+**示例 1：等于（equalTo）**
+
+Stub 配置：Header 条件 → 名 `X-Tag`，算子 `等于`，值 `vip`
+
+| 请求 Header | 是否命中 | 说明 |
+|-------------|----------|------|
+| `X-Tag: vip` | ✅ 命中 | 完全相等 |
+| `X-Tag: VIP` | ❌ 不命中 | 大小写不同（开启 **Aa** 忽略大小写后命中） |
+| `X-Tag: vipuser` | ❌ 不命中 | 不完全相等 |
+| （无 X-Tag） | ❌ 不命中 | 字段不存在 |
+
+> 点击值输入框右侧的 **Aa** 按钮可切换忽略大小写（高亮=开启）。开启后，`X-Tag: VIP`、`X-Tag: Vip` 均命中。Header / Query / Body 三组条件均支持此选项，适用于 equalTo、notEqual、contains 算子。
+
+**示例 2：不等于（notEqual）**
+
+Stub 配置：Query 条件 → 名 `version`，算子 `不等于`，值 `v1`
+
+| 请求 Query | 是否命中 | 说明 |
+|------------|----------|------|
+| `?version=v2` | ✅ 命中 | v2 ≠ v1 |
+| `?version=v1` | ❌ 不命中 | v1 = v1，不满足「不等于」 |
+| `?version=v3` | ✅ 命中 | v3 ≠ v1 |
+| （无 version） | ❌ 不命中 | 字段不存在，不满足 |
+
+**示例 3：包含（contains）**
+
+Stub 配置：Body 匹配 → 路径 `user.name`，算子 `包含`，值 `张`
+
+请求 Body：
+```json
+{ "user": { "name": "张三" } }
+```
+→ ✅ 命中（`张三` 包含 `张`）
+
+请求 Body：
+```json
+{ "user": { "name": "李四" } }
+```
+→ ❌ 不命中（`李四` 不包含 `张`）
+
+**示例 4：不包含（notContains）**
+
+Stub 配置：Body 匹配 → 路径 `user.name`，算子 `不包含`，值 `测试`
+
+请求 Body：
+```json
+{ "user": { "name": "张三" } }
+```
+→ ✅ 命中（`张三` 不包含 `测试`）
+
+请求 Body：
+```json
+{ "user": { "name": "测试用户" } }
+```
+→ ❌ 不命中（`测试用户` 包含 `测试`）
+
+**示例 5：正则（matches）**
+
+Stub 配置：Header 条件 → 名 `X-Uid`，算子 `正则`，值 `^u-\d+$`
+
+| 请求 Header | 是否命中 | 说明 |
+|-------------|----------|------|
+| `X-Uid: u-123` | ✅ 命中 | 匹配 `^u-\d+$` |
+| `X-Uid: u-abc` | ❌ 不命中 | `\d+` 不匹配字母 |
+| `X-Uid: x-u-123` | ❌ 不命中 | `^u` 要求以 u 开头 |
+
+**示例 6：存在（exists）**
+
+Stub 配置：Body 匹配 → 路径 `user.address.city`，算子 `存在`（值输入框隐藏）
+
+请求 Body：
+```json
+{ "user": { "address": { "city": "武汉" } } }
+```
+→ ✅ 命中（`user.address.city` 存在）
+
+请求 Body：
+```json
+{ "user": { "name": "张三" } }
+```
+→ ❌ 不命中（`user.address.city` 路径不存在）
+
+**示例 7：不存在（absent）**
+
+Stub 配置：Header 条件 → 名 `X-Auth`，算子 `不存在`（值输入框隐藏）
+
+| 请求 Header | 是否命中 | 说明 |
+|-------------|----------|------|
+| （无 X-Auth） | ✅ 命中 | 字段不存在，满足条件 |
+| `X-Auth: token123` | ❌ 不命中 | 字段存在，不满足「不存在」 |
+
+> 典型用途：某个 Stub 专门处理「缺少认证头」的请求。
+
+**示例 8：多条件组合（AND）**
+
+Stub 配置：
+- Header 条件 → 名 `X-Tag`，算子 `等于`，值 `vip`
+- Query 条件 → 名 `version`，算子 `等于`，值 `v2`
+
+| 请求 | 是否命中 | 说明 |
+|------|----------|------|
+| `X-Tag: vip` + `?version=v2` | ✅ 命中 | 两个条件都满足 |
+| `X-Tag: vip` + `?version=v1` | ❌ 不命中 | version 不满足 |
+| `X-Tag: free` + `?version=v2` | ❌ 不命中 | X-Tag 不满足 |
+| （无 X-Tag）+ `?version=v2` | ❌ 不命中 | X-Tag 不满足 |
 
 ## 6. 响应头（response-headers）
 
@@ -411,8 +561,12 @@ Stub 的响应头由两部分合并：
 
 字段：
 - **方法 / 路径 / 状态码 / 耗时**
+- **API ID**：命中的接口 ID（未命中时为空）
+- **Stub ID**：命中的响应示例 ID（未命中时为空）
 - **matched_rule**：本次请求走的匹配规则
 - **client_ip**：请求来源 IP（受 `X-Forwarded-For` 影响）
+
+> 在接口详情页，API ID 显示在方法选择器左侧（蓝色标签），Stub ID 显示在每个 Stub 卡片标题旁（橙色标签）。可在日志列表中按 API ID 或 Stub ID 筛选，快速定位某接口或某响应的调用记录。
 
 ### 10.1 matched_rule 取值
 

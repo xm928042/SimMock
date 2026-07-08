@@ -38,6 +38,12 @@
             <el-option v-for="r in RULES" :key="r" :label="ruleLabel(r)" :value="r" />
          </el-select>
         </el-form-item>
+        <el-form-item label="API ID">
+          <el-input-number v-model="filter.api_id" :min="1" :controls="false" style="width: 100px" placeholder="接口" />
+        </el-form-item>
+        <el-form-item label="Stub ID">
+          <el-input-number v-model="filter.example_id" :min="1" :controls="false" style="width: 100px" placeholder="响应" />
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="loading" @click="onSearch">查询</el-button>
           <el-button @click="onReset">重置</el-button>
@@ -206,6 +212,8 @@ const filter = reactive<LogFilter>({
   status: undefined,
   path: undefined,
   matched_rule: undefined,
+  api_id: undefined,
+  example_id: undefined,
   page: 1,
   page_size: 50,
 })
@@ -254,6 +262,8 @@ function onReset() {
     status: undefined,
     path: undefined,
     matched_rule: undefined,
+    api_id: undefined,
+    example_id: undefined,
     page: 1,
   })
   load()

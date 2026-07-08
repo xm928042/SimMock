@@ -11,9 +11,9 @@ export interface ApiExample {
   id: number
   api_id: number
   name: string
-  match_headers?: Record<string, string> | null
-  match_query?: Record<string, string> | null
-  match_body?: Record<string, { operator: string; value: string } | string> | null
+  match_headers?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
+  match_query?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
+  match_body?: Record<string, { operator: string; value: string; caseInsensitive?: boolean } | string> | null
   status_code: number
   response_headers?: Record<string, string> | null
   response_body?: string | null

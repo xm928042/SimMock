@@ -559,12 +559,20 @@ def _load_manual() -> str:
 
 
 _MANUAL_CACHE: str | None = None
+_MANUAL_MTIME: float | None = None
 
 
 def _get_manual() -> str:
-    """带轻量缓存，避免每次请求都读盘。"""
+    """带 mtime 检查的轻量缓存：文件变动时自动重载。"""
     global _MANUAL_CACHE
-    if _MANUAL_CACHE is None:
+    global _MANUAL_MTIME
+    path = _find_manual_path()
+    if path is not None:
+        mtime = path.stat().st_mtime
+        if _MANUAL_CACHE is None or mtime != _MANUAL_MTIME:
+            _MANUAL_CACHE = _load_manual()
+            _MANUAL_MTIME = mtime
+    elif _MANUAL_CACHE is None:
         _MANUAL_CACHE = _load_manual()
     return _MANUAL_CACHE
 

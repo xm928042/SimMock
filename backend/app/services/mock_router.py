@@ -194,24 +194,45 @@ def _resolve_json_path(body_json: Any, path: str) -> Any:
     return cur
 
 
-def _check_body_condition(actual: Any, operator: str, expected: str) -> bool:
-    """对请求体字段值执行匹配判断。"""
+def _check_condition(actual: Any, operator: str, expected: str, case_insensitive: bool = False) -> bool:
+    """统一条件判断：Header / Query / Body 共用同一套算子。
+
+    算子：
+      - equalTo:   完全相等
+      - notEqual:   不等于
+      - contains:   子串包含
+      - notContains: 子串不包含
+      - matches:    正则匹配
+      - absent:     字段不存在（actual is None）
+      - exists:     字段存在（actual is not None）
+
+    case_insensitive 为 True 时，equalTo/notEqual/contains 比较前统一转小写。
+    """
+    if operator == "absent":
+        return actual is None
     if operator == "exists":
         return actual is not None
     if actual is None:
         return False
     actual_str = str(actual) if not isinstance(actual, bool) else ("true" if actual else "false")
+    expected_str = str(expected)
+    if case_insensitive:
+        actual_str = actual_str.lower()
+        expected_str = expected_str.lower()
     if operator == "equalTo":
-        return actual_str == str(expected)
+        return actual_str == expected_str
+    if operator == "notEqual":
+        return actual_str != expected_str
     if operator == "contains":
-        return str(expected) in actual_str
+        return expected_str in actual_str
+    if operator == "notContains":
+        return expected_str not in actual_str
     if operator == "matches":
         try:
-            return re.search(str(expected), actual_str) is not None
+            return re.search(expected_str, actual_str) is not None
         except re.error:
             return False
-    # 未知操作符回退到精确匹配
-    return actual_str == str(expected)
+    return actual_str == expected_str
 
 
 def _example_matches(
@@ -223,22 +244,36 @@ def _example_matches(
     """判断 example 的 match_headers / match_query / match_body 条件是否被请求满足。
 
     语义：example 声明的每个条件都必须满足。
-    - headers 比较 key 大小写不敏感
-    - query 精确匹配
-    - body 支持 equalTo / contains / matches / exists 操作符
+    - headers 比较 key 大小写不敏感，支持 equalTo / contains / matches / notEqual / absent / exists
+    - query 支持 equalTo / contains / matches / notEqual / absent / exists
+    - body 支持 equalTo / contains / matches / notEqual / absent / exists
     """
     if example.match_headers:
         req_h = _headers_lower(headers)
-        for k, v in _headers_lower(example.match_headers).items():
-            expected = str(v) if v is not None else None
+        for k, cond in _headers_lower(example.match_headers).items():
+            if isinstance(cond, str):
+                operator, expected = "equalTo", cond
+            elif isinstance(cond, dict):
+                operator = cond.get("operator", "equalTo")
+                expected = cond.get("value", "")
+            else:
+                continue
             actual = req_h.get(k)
-            if actual != expected:
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
                 return False
     if example.match_query:
-        for k, v in example.match_query.items():
-            expected = str(v) if v is not None else None
+        for k, cond in example.match_query.items():
+            if isinstance(cond, str):
+                operator, expected = "equalTo", cond
+            elif isinstance(cond, dict):
+                operator = cond.get("operator", "equalTo")
+                expected = cond.get("value", "")
+            else:
+                continue
             actual = query.get(k)
-            if actual != expected:
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
                 return False
     if example.match_body:
         body_json = None
@@ -257,7 +292,8 @@ def _example_matches(
             else:
                 continue
             actual = _resolve_json_path(body_json, field_path)
-            if not _check_body_condition(actual, operator, expected):
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
                 return False
     return True
 

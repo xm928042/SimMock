@@ -41,6 +41,8 @@ export interface LogFilter {
   status?: number
   path?: string
   matched_rule?: string
+  api_id?: number
+  example_id?: number
   since?: string
   until?: string
   page?: number

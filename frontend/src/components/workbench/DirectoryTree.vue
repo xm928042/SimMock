@@ -23,11 +23,11 @@
       <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom">
         <el-button
           size="small"
-          type="primary"
-          :plain="!multiSelectMode"
+          :type="multiSelectMode ? 'primary' : 'default'"
+          :plain="multiSelectMode"
           @click="toggleMultiSelect"
         >
-          <el-icon><select /></el-icon>
+          <el-icon><operation /></el-icon>
         </el-button>
       </el-tooltip>
       <el-tooltip
@@ -50,9 +50,11 @@
         @confirm="onBatchDelete"
       >
         <template #reference>
-          <el-button size="small" type="danger">
-            <el-icon><delete /></el-icon>删除 ({{ checkedNodes.length }})
-          </el-button>
+          <el-tooltip :content="`删除选中的 ${checkedNodes.length} 个节点`" placement="bottom">
+            <el-button size="small" type="danger">
+              <el-icon><delete /></el-icon>
+            </el-button>
+          </el-tooltip>
         </template>
       </el-popconfirm>
     </div>
@@ -134,7 +136,7 @@
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
-  Select,
+  Operation,
   Finished,
   Delete,
   Edit,
@@ -328,6 +330,10 @@ function apiToNode(a: ApiItem): TreeNode {
 function filterNode(value: string, data: TreeNode) {
   if (!value) return true
   const v = value.toLowerCase()
+  // numeric search: match API ID directly
+  if (/^\d+$/.test(value)) {
+    return data.kind === 'api' && String(data.id) === value
+  }
   return (
     data.label.toLowerCase().includes(v) ||
     (data.path?.toLowerCase().includes(v) ?? false)

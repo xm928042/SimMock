@@ -48,6 +48,8 @@ def _build_filters(
     since: datetime | None,
     until: datetime | None,
     matched_rule: str | None,
+    api_id: int | None = None,
+    example_id: int | None = None,
 ):
     """组装 where 条件列表，方便 list/stats/delete 共享。"""
     conds = [RequestLog.project_id == project_id]
@@ -63,6 +65,10 @@ def _build_filters(
         conds.append(RequestLog.created_at <= until)
     if matched_rule:
         conds.append(RequestLog.matched_rule == matched_rule)
+    if api_id is not None:
+        conds.append(RequestLog.api_id == api_id)
+    if example_id is not None:
+        conds.append(RequestLog.example_id == example_id)
     return conds
 
 
@@ -81,12 +87,15 @@ async def list_logs(
     matched_rule: str | None = Query(
         None, description="exact/template/regex/not_matched"
     ),
+    api_id: int | None = Query(None, description="按接口 ID 过滤"),
+    example_id: int | None = Query(None, description="按 Stub ID 过滤"),
     since: datetime | None = Query(None, description="起始时间（含）"),
     until: datetime | None = Query(None, description="截止时间（含）"),
 ) -> PaginatedResponse[LogBrief]:
     """日志列表（按 created_at 倒序）。"""
     conds = _build_filters(
-        project.id, method, status, path, since, until, matched_rule
+        project.id, method, status, path, since, until, matched_rule,
+        api_id, example_id,
     )
 
     total = (
@@ -203,6 +212,8 @@ async def clear_logs(
     status: int | None = Query(None, ge=100, le=599),
     path: str | None = Query(None),
     matched_rule: str | None = Query(None),
+    api_id: int | None = Query(None),
+    example_id: int | None = Query(None),
     since: datetime | None = Query(None),
     until: datetime | None = Query(None),
     ids: list[int] | None = Query(None),
@@ -213,7 +224,8 @@ async def clear_logs(
     不传任何筛选条件也不传 ids = 删除整个项目的全部日志，请前端二次确认。
     """
     conds = _build_filters(
-        project.id, method, status, path, since, until, matched_rule
+        project.id, method, status, path, since, until, matched_rule,
+        api_id, example_id,
     )
     if ids:
         conds.append(RequestLog.id.in_(ids))
