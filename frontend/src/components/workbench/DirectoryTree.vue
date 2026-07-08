@@ -286,28 +286,34 @@ watch(filterText, async (v) => {
       }
     }
     // 尝试作为 stub ID 查找对应的 API
-    try {
-      const { data: example } = await getExample(stubId, { silent: true })
-      stubSearchApiId.value = example.api_id
-      // 先展开父级目录，再过滤——避免 el-tree filter 先隐藏父节点导致子节点不可见
-      await nextTick()
+   try {
+     const { data: example } = await getExample(stubId, { silent: true })
       const nodeKey = `api-${example.api_id}`
-      let node = treeRef.value?.getNode(nodeKey)
-      while (node?.parent) {
-        node.parent.expanded = true
-        node = node.parent
+      const apiInTree = flattenNodes(treeData.value).some(
+        (n) => n.kind === 'api' && n.id === example.api_id
+      )
+      if (apiInTree) {
+        stubSearchApiId.value = example.api_id
+        await nextTick()
+        let node = treeRef.value?.getNode(nodeKey)
+        while (node?.parent) {
+          node.parent.expanded = true
+          node = node.parent
+        }
+        treeRef.value?.filter(v)
+        await nextTick()
+        node = treeRef.value?.getNode(nodeKey)
+        while (node?.parent) {
+          node.parent.expanded = true
+          node = node.parent
+        }
+        treeRef.value?.setCurrentKey(nodeKey)
+        emit('select', example.api_id)
+      } else {
+        // Stub 属于其他项目：不跳转，过滤显示无结果
+        stubSearchApiId.value = null
+        treeRef.value?.filter(v)
       }
-      // 过滤：nodeOrDescendantHasApi 让包含目标 API 的目录也返回 true
-      treeRef.value?.filter(v)
-      // 再次确保展开 + 高亮（filter 可能重置展开状态）
-      await nextTick()
-      node = treeRef.value?.getNode(nodeKey)
-      while (node?.parent) {
-        node.parent.expanded = true
-        node = node.parent
-      }
-      treeRef.value?.setCurrentKey(nodeKey)
-      emit('select', example.api_id)
     } catch {
       stubSearchApiId.value = null
       treeRef.value?.filter(v)
