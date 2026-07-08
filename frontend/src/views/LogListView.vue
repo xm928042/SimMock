@@ -13,40 +13,42 @@
           返回上一级
         </el-button>
         <span class="lg-title">调用日志</span>
-        <help-icon tip="查看手册：调用日志与规则" anchor="log-rules" />
       </div>
       <el-form :inline="true" :model="filter" class="filter-bar">
         <el-form-item label="方法">
-          <el-select v-model="filter.method" placeholder="全部" clearable style="width: 110px">
+          <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
             <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" style="width: 100px" />
+          <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" />
         </el-form-item>
         <el-form-item label="路径包含">
-          <el-input v-model="filter.path" placeholder="例如 /users" style="width: 200px" />
+          <el-input v-model="filter.path" placeholder="例如 /users" class="lg-filter-input" />
         </el-form-item>
         <el-form-item>
           <template #label>
             <span class="lg-rule-label">
               规则
-              <help-icon tip="点击打开手册：调用日志与规则" anchor="log-rules" />
             </span>
           </template>
-         <el-select v-model="filter.matched_rule" placeholder="全部" clearable style="width: 130px">
+         <el-select v-model="filter.matched_rule" placeholder="全部" clearable class="lg-filter-input">
             <el-option v-for="r in RULES" :key="r" :label="ruleLabel(r)" :value="r" />
          </el-select>
         </el-form-item>
         <el-form-item label="API ID">
-          <el-input-number v-model="filter.api_id" :min="1" :controls="false" style="width: 100px" placeholder="接口" />
+          <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="接口" />
         </el-form-item>
         <el-form-item label="Stub ID">
-          <el-input-number v-model="filter.example_id" :min="1" :controls="false" style="width: 100px" placeholder="响应" />
+          <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="响应" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="loading" @click="onSearch">查询</el-button>
-          <el-button @click="onReset">重置</el-button>
+          <el-button type="primary" :loading="loading" @click="onSearch">
+            <el-icon><search /></el-icon><span>查询</span>
+          </el-button>
+          <el-button @click="onReset">
+            <el-icon><refresh-left /></el-icon><span>重置</span>
+          </el-button>
         </el-form-item>
       </el-form>
       <div class="lg-actions">
@@ -57,11 +59,11 @@
           :disabled="selectedIds.length === 0"
           @click="onDeleteSelected"
         >
-          <el-icon><delete /></el-icon>删除选中（{{ selectedIds.length }}）
+          <el-icon><delete /></el-icon><span>删除选中({{ selectedIds.length }})</span>
         </el-button>
         <el-dropdown trigger="click" @command="onClearCommand">
           <el-button type="danger" plain>
-            <el-icon><delete /></el-icon>清理<el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+            <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
@@ -142,8 +144,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useRouter } from 'vue-router'
-import { ArrowDown, ArrowLeft, Delete } from '@element-plus/icons-vue'
-import HelpIcon from '@/components/common/HelpIcon.vue'
+import { ArrowDown, ArrowLeft, Delete, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -379,6 +380,9 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 }
 
 .filter-bar :deep(.el-form-item) { margin-bottom: 4px; }
+/* 统一筛选输入框宽度，避免参差不齐 */
+.lg-filter-input { width: 130px !important; }
+.lg-filter-input :deep(.el-input__wrapper) { width: 100%; }
 
 .lg-actions { display: flex; align-items: center; gap: 12px; }
 .lg-stats { color: #909399; font-size: 13px; }

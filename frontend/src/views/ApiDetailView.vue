@@ -284,7 +284,7 @@ async function onCopyCurl() {
 }
 
 // 拿到 ExampleEditor 的 expose（isDirty），用于切换 example 前确认
-const editorRef = ref<{ isDirty: { value: boolean } } | null>(null)
+const editorRef = ref<InstanceType<typeof ExampleEditor> | null>(null)
 
 watch(apiId, load, { immediate: true })
 
@@ -332,7 +332,9 @@ async function onSwitchExample(id: number) {
  * 和按钮顺序，体验一致。
  */
 async function confirmDiscardIfDirty(): Promise<boolean> {
-  if (!editorRef.value?.isDirty.value) return true
+  const dirty = editorRef.value?.isDirty as any
+  const isDirtyVal = typeof dirty === 'boolean' ? dirty : dirty?.value
+  if (!isDirtyVal) return true
   try {
     await ElMessageBox.confirm(
       '当前 Stub 有未保存的修改（包含名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',

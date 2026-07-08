@@ -22,7 +22,8 @@
              右侧附「弱网典型值」快捷按钮，一键填 800/3000ms。
              已删除「模拟弱网」「上限随机」两个独立选项以减少概念负担；
              历史数据进入编辑器时会自动归并到「随机延时」。 -->
-        <el-form-item label="延迟">
+       <el-form-item label="延迟">
+          <div class="delay-row">
           <el-select
             v-model="form.delay_strategy"
             size="small"
@@ -33,7 +34,7 @@
             <el-option label="固定延时" value="fixed" />
             <el-option label="随机延时" value="random_range" />
           </el-select>
-
+          <span class="delay-gap"></span>
           <!-- 固定：单输入 ms -->
           <template v-if="form.delay_strategy === 'fixed'">
             <el-input-number
@@ -46,7 +47,6 @@
             />
             <span class="delay-unit">ms</span>
           </template>
-
           <!-- 随机：min ~ max；下限默认 0 -->
           <template v-else-if="form.delay_strategy === 'random_range'">
             <el-input-number
@@ -73,6 +73,7 @@
               </el-button>
             </el-tooltip>
           </template>
+          </div>
         </el-form-item>
 
       </el-form>
@@ -92,7 +93,7 @@
             保存{{ isDirty ? ' *' : '' }}
           </el-button>
         </el-tooltip>
-        <el-popconfirm title="确认删除该 Stub？" @confirm="onDelete">
+        <el-popconfirm title="确认删除该 Stub？" confirm-button-text="是" cancel-button-text="否" :width="200" @confirm="onDelete">
           <template #reference>
             <el-button type="danger" plain size="small">删除</el-button>
           </template>
@@ -1033,7 +1034,7 @@ watch(
     schedulePreview()
     // modelValue 变化时同步路由匹配条件
     initMatchConditions()
-    console.log('[ExampleEditor] modelValue updated, isDirty=', isDirty.value)
+    // modelValue 变化说明父组件切换了 example，重置 dirty 状态
   },
 )
 
@@ -1097,6 +1098,15 @@ defineExpose({ isDirty })
 }
 
 .meta-form :deep(.el-form-item) { margin-bottom: 0; }
+/* 统一所有输入框字体为等宽字体，与标题/标签视觉一致 */
+.meta-form :deep(.el-input__inner),
+.meta-form :deep(.el-input-number .el-input__inner),
+.meta-form :deep(.el-select .el-input__inner),
+.meta-form :deep(.el-select__placeholder),
+.meta-form :deep(.el-select__selected-item) {
+  font-family: var(--el-font-family-mono, 'SFMono-Regular', Menlo, Consolas, monospace);
+  font-size: 12.5px;
+}
 .meta-toolbar { display: flex; align-items: center; gap: 8px; }
 
 .ee-body {
@@ -1372,9 +1382,17 @@ defineExpose({ isDirty })
  * - sep "~" 用更轻的灰，避免和数字争注意力
  * - 「弱网典型值」用 link 按钮，跟主操作分层
  */
+.delay-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.delay-gap {
+  display: inline-block;
+  width: 8px;
+}
 .delay-num {
   width: 100px;
-  margin-left: 8px;
 }
 .delay-sep {
   color: #c0c4cc;
