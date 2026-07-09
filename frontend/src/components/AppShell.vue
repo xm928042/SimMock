@@ -294,9 +294,9 @@ async function onChangePassword() {
 
 .app-main {
   flex: 1;
-  max-width: 1440px;
+  max-width: 1920px;
   margin: 0 auto;
-  padding: 16px 20px 24px;
+  padding: 12px 12px 20px;
   width: 100%;
 }
 
