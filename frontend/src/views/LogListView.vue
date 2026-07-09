@@ -29,26 +29,34 @@
           <el-form-item label="路径包含">
             <el-input v-model="filter.path" placeholder="请输入" class="lg-filter-input" />
           </el-form-item>
-          <el-form-item label="规则">
-            <el-select v-model="filter.matched_rule" placeholder="全部" clearable class="lg-filter-input">
-              <el-option v-for="r in RULES" :key="r" :label="ruleLabel(r)" :value="r" />
-            </el-select>
+          <el-form-item label="接口名称">
+            <el-input v-model="filter.api_name" placeholder="请输入" class="lg-filter-input" />
           </el-form-item>
-        </div>
-        <div class="filter-row">
-          <el-form-item label="API ID">
-            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
-          </el-form-item>
-          <el-form-item label="Stub ID">
-            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
-          </el-form-item>
-          <el-form-item>
+          <el-form-item class="filter-actions">
             <el-button type="primary" :loading="loading" @click="onSearch">
               <el-icon><search /></el-icon><span>查询</span>
             </el-button>
             <el-button @click="onReset">
               <el-icon><refresh-left /></el-icon><span>重置</span>
             </el-button>
+            <el-button link type="primary" class="filter-toggle-btn" @click="filterExpanded = !filterExpanded">
+              <span>{{ filterExpanded ? '收起' : '展开' }}</span>
+              <el-icon><component :is="filterExpanded ? ArrowUp : ArrowDown" /></el-icon>
+            </el-button>
+          </el-form-item>
+        </div>
+        <div v-show="filterExpanded" class="filter-row">
+          <el-form-item label="接口 ID">
+            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
+          </el-form-item>
+          <el-form-item label="模板 ID">
+            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
+          </el-form-item>
+          <el-form-item label="命中状态">
+            <el-select v-model="hitStatus" placeholder="全部" clearable class="lg-filter-input">
+              <el-option label="命中" value="matched" />
+              <el-option label="未命中" value="unmatched" />
+            </el-select>
           </el-form-item>
         </div>
       </el-form>
@@ -97,7 +105,11 @@
           </span>
         </template>
       </el-table-column>
-     <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip />
+     <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span>{{ extractDisplayPath(row.request_path) }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="api_name" label="接口名称" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.api_name" class="lg-api-name">{{ row.api_name }}</span>
@@ -111,12 +123,13 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="matched_rule" label="规则" width="120">
+      <el-table-column label="是否命中" width="90">
         <template #default="{ row }">
-          <el-tag size="small" :type="ruleTagType(row.matched_rule)">{{ ruleLabel(row.matched_rule) }}</el-tag>
+          <el-tag v-if="row.api_id" size="small" type="success" effect="plain">命中</el-tag>
+          <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="命中 Stub" min-width="160" show-overflow-tooltip>
+      <el-table-column label="命中响应模板" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.example_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
@@ -153,7 +166,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useRouter } from 'vue-router'
-import { ArrowDown, ArrowLeft, Delete, RefreshLeft, Search } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowLeft, ArrowUp, Delete, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -168,37 +181,8 @@ import LogDetailDrawer from '@/components/workbench/LogDetailDrawer.vue'
 import { formatTime } from '@/utils/datetime'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
-// matched_rule 后端存英文（稳定、不破坏已有数据与筛选），前端展示时映射为中文。
-// 筛选下拉 label 用中文、value 仍是英文，后端按英文过滤。
-const RULE_LABELS: Record<string, string> = {
-  exact: '精确匹配',
-  template: '模板匹配',
-  contains: '包含匹配',
-  regex: '正则匹配',
-  not_matched: '未匹配',
-  render_failed: '模板渲染失败',
-}
-const RULES = ['exact', 'template', 'regex', 'not_matched', 'render_failed']
-function ruleLabel(rule: string | null | undefined): string {
-  if (!rule) return '—'
-  return RULE_LABELS[rule] || rule
-}
-function ruleTagType(rule: string | null | undefined): 'success' | 'warning' | 'danger' | 'info' {
-  switch (rule) {
-    case 'exact':
-    case 'template':
-      return 'success'
-    case 'regex':
-    case 'contains':
-      return 'warning'
-    case 'render_failed':
-      return 'danger'
-    case 'not_matched':
-      return 'info'
-    default:
-      return 'info'
-  }
-}
+
+const hitStatus = ref<'matched' | 'unmatched' | ''>('')
 
 const route = useRoute()
 // 项目 id 跟着路由参数走，切项目时 watch 会重新触发 load。
@@ -221,7 +205,7 @@ const filter = reactive<LogFilter>({
   method: undefined,
   status: undefined,
   path: undefined,
-  matched_rule: undefined,
+  api_name: undefined,
   api_id: undefined,
   example_id: undefined,
   page: 1,
@@ -233,6 +217,7 @@ const total = ref(0)
 const loading = ref(false)
 const detail = ref<LogDetail | null>(null)
 const detailOpen = ref(false)
+const filterExpanded = ref(false)
 
 onMounted(load)
 // immediate:false 是为了不和 onMounted 重复拉一次
@@ -243,12 +228,27 @@ async function load() {
   if (!projectId.value || Number.isNaN(projectId.value)) return
   loading.value = true
   try {
-    const { data } = await listLogs(projectId.value, normalize(filter))
+    const params = buildParams()
+    const { data } = await listLogs(projectId.value, params)
     rows.value = data.items
     total.value = data.total
   } finally {
     loading.value = false
   }
+}
+
+function buildParams(): LogFilter {
+  const out: LogFilter = { ...filter }
+  if (hitStatus.value === 'unmatched') {
+    out.unmatched_only = true
+  }
+  // 去掉空值字段
+  const clean: any = {}
+  Object.entries(out).forEach(([k, v]) => {
+    if (v === '' || v === null || v === undefined) return
+    clean[k] = v
+  })
+  return clean
 }
 
 function normalize(f: LogFilter): LogFilter {
@@ -271,11 +271,12 @@ function onReset() {
     method: undefined,
     status: undefined,
     path: undefined,
-    matched_rule: undefined,
+    api_name: undefined,
     api_id: undefined,
     example_id: undefined,
     page: 1,
   })
+  hitStatus.value = ''
   load()
 }
 
@@ -330,6 +331,22 @@ async function onDeleteSelected() {
  * - filtered：按当前筛选条件删（含 method/status/path/rule/since/until）
  * - all：删除本项目全部日志（更严格的二次确认）
  */
+/**
+ * 从完整请求路径中提取展示路径：
+ * - /mock/{project_code}/api/users → /api/users
+ * - /mock/{project_code} → /
+ * - 其他路径 → /
+ */
+function extractDisplayPath(fullPath: string | null | undefined): string {
+  if (!fullPath) return '/'
+  // 匹配 /mock/{project_code}/ 后面的部分
+  const match = fullPath.match(/^\/mock\/[^/]+(\/.*)?$/)
+  if (match) {
+    return match[1] || '/'
+  }
+  return '/'
+}
+
 async function onClearCommand(cmd: 'filtered' | 'all') {
   if (cmd === 'filtered') {
     try {
@@ -347,7 +364,6 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
     await load()
     return
   }
-  // 全部清空：不带任何筛选也不带 ids
   try {
     await ElMessageBox.confirm(
       '将清空本项目的全部调用日志，此操作不可恢复。是否继续？',
@@ -394,7 +410,7 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 }
 
 .filter-bar :deep(.el-form-item) { margin-bottom: 4px; margin-right: 16px; }
-/* 筛选区域分两行：第一行方法/状态/路径/规则，第二行 API ID/Stub ID/按钮 */
+/* 筛选区域分两行：第一行方法/状态/路径/规则 + 操作按钮，第二行 API ID/Stub ID */
 .filter-bar { display: flex; flex-direction: column; gap: 0; }
 .filter-row { display: flex; align-items: center; gap: 0; flex-wrap: nowrap; }
 /* 统一筛选输入框宽度，避免参差不齐 */
@@ -409,6 +425,22 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
   justify-content: flex-end;
   padding-right: 8px;
   box-sizing: border-box;
+}
+/* 操作按钮区域：靠右对齐 */
+.filter-actions {
+  margin-left: auto;
+}
+/* 展开/收起按钮缩小 */
+.filter-toggle-btn {
+  font-size: 12px !important;
+}
+.filter-toggle-btn :deep(.el-icon) {
+  font-size: 12px;
+}
+.filter-actions :deep(.el-form-item__content) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .lg-toolbar {

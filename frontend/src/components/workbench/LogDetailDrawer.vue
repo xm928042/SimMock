@@ -9,14 +9,14 @@
   - 想保留"看原始 JSON"的退路：右上角加"原始视图"开关，切换成单 pre。
 -->
 <template>
-  <el-drawer v-model="open" title="日志详情" direction="rtl" size="55%">
+  <el-drawer v-model="open" title="日志详情" direction="rtl" size="55%" :close-on-click-modal="true">
     <template v-if="detail">
       <header class="ld-summary">
         <div class="ld-row">
           <span :class="['m-tag', `m-${detail.request_method.toLowerCase()}`]">
             {{ detail.request_method }}
           </span>
-          <span class="ld-path">{{ detail.request_path }}</span>
+          <span class="ld-path">{{ extractDisplayPath(detail.request_path) }}</span>
           <!--
             右侧标签组单独放进一个 flex item，避免和 ld-toggle 重叠。
             wrap 时整组一起换行，不会再被绝对定位的 switch 压住。
@@ -41,10 +41,14 @@
         <div class="ld-meta">
           <span>客户端：{{ detail.client_ip || '—' }}</span>
           <span :title="detail.created_at">时间：{{ formatTime(detail.created_at) }}</span>
-        <span>api_id：{{ detail.api_id ?? '-' }}</span>
+        <span>接口 ID：{{ detail.api_id ?? '-' }}</span>
         <span v-if="detail.api_name">接口名称：{{ detail.api_name }}</span>
-         <span>stub_id：{{ detail.example_id ?? '-' }}</span>
-          <span v-if="detail.example_name">stub 名称：{{ detail.example_name }}</span>
+         <span>模板 ID：{{ detail.example_id ?? '-' }}</span>
+          <span v-if="detail.example_name">模板名称：{{ detail.example_name }}</span>
+        </div>
+        <div v-if="fullUrl" class="ld-full-url">
+          <span class="ld-full-url-label">请求地址：</span>
+          <code class="ld-full-url-value">{{ fullUrl }}</code>
         </div>
       </header>
 
@@ -111,6 +115,21 @@ function ruleLabel(rule: string | null | undefined): string {
   return RULE_LABELS[rule] || rule
 }
 
+/**
+ * 从完整请求路径中提取展示路径：
+ * - /mock/{project_code}/api/users → /api/users
+ * - /mock/{project_code} → /
+ * - 其他路径 → /
+ */
+function extractDisplayPath(fullPath: string | null | undefined): string {
+  if (!fullPath) return '/'
+  const match = fullPath.match(/^\/mock\/[^/]+(\/.*)?$/)
+  if (match) {
+    return match[1] || '/'
+  }
+  return '/'
+}
+
 const props = defineProps<{
   visible: boolean
   detail: LogDetail | null
@@ -120,6 +139,19 @@ const emit = defineEmits<{ (e: 'update:visible', v: boolean): void }>()
 const open = computed({
   get: () => props.visible,
   set: (v) => emit('update:visible', v),
+})
+
+/** 拼接用户实际发送的完整请求地址：origin + request_path + query */
+const fullUrl = computed(() => {
+  if (!props.detail?.request_path) return ''
+  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  let url = `${origin}${props.detail.request_path}`
+  const query = props.detail.request_query
+  if (query && Object.keys(query).length > 0) {
+    const qs = new URLSearchParams(query as Record<string, string>).toString()
+    if (qs) url += `?${qs}`
+  }
+  return url
 })
 
 // "原始视图"开关：保留 JSON 全文显示，方便复制完整 payload。
@@ -288,6 +320,28 @@ const CollapsibleBody = defineComponent({
   display: flex;
   gap: 16px;
   flex-wrap: wrap;
+}
+
+.ld-full-url {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #606266;
+  word-break: break-all;
+}
+.ld-full-url-label {
+  flex: 0 0 auto;
+  color: #909399;
+}
+.ld-full-url-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: #f5f7fa;
+  padding: 2px 6px;
+  border-radius: 3px;
+  color: #303133;
+  user-select: all;
 }
 
 /*
