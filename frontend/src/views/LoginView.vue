@@ -114,7 +114,7 @@ async function onSubmit() {
   align-items: center;
   justify-content: center;
   padding: 32px 20px;
-  background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+  background: url('/login-bg.svg') center center / cover no-repeat, #0f172a;
 }
 
 .login-card {

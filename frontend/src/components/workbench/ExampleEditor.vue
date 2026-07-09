@@ -550,7 +550,7 @@ function headerNameSuggestions(query: string, cb: (results: { value: string }[])
 initMatchConditions()
 
 // 监听匹配条件变化，自动同步到 form（修复编辑 key/value 不触发 dirty 的 bug）
-watch(matchConditions, () => syncMatchConditionsToForm(), { deep: true })
+watch(matchConditions, () => syncMatchConditionsToForm(), { deep: true, flush: 'sync' })
 
 function syncMatchConditionsToForm() {
   const hdrs: Record<string, any> = {}
@@ -565,8 +565,8 @@ function syncMatchConditionsToForm() {
   for (const c of matchConditions.value.body) {
     if (c.key) bdy[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
   }
-  form.match_headers = hdrs as any
-  form.match_query = qrys as any
+  form.match_headers = Object.keys(hdrs).length ? hdrs as any : null
+  form.match_query = Object.keys(qrys).length ? qrys as any : null
   form.match_body = Object.keys(bdy).length ? bdy as any : null
 }
 

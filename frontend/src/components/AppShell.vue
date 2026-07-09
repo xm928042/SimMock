@@ -197,7 +197,7 @@ async function onChangePassword() {
 }
 
 .header-inner {
-  
+  max-width: 1920px;
   margin: 0 auto;
   padding: 0 20px;
   height: 100%;
@@ -296,7 +296,7 @@ async function onChangePassword() {
   flex: 1;
   max-width: 1920px;
   margin: 0 auto;
-  padding: 12px 12px 20px;
+  padding: 12px 20px 20px;
   width: 100%;
 }
 
