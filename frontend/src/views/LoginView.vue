@@ -162,6 +162,12 @@ async function onSubmit() {
     radial-gradient(42% 38% at 72% 84%, rgba(56, 189, 248, 0.55), transparent 65%),
     radial-gradient(36% 34% at 22% 78%, rgba(99, 102, 241, 0.5), transparent 65%),
     linear-gradient(140deg, #1e293b 0%, #0b1220 55%, #020617 100%);
+  will-change: transform;
+  animation: auroraShift 30s ease-in-out infinite alternate;
+}
+@keyframes auroraShift {
+  0%   { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(-1.5%, -1%, 0) scale(1.03); }
 }
 
 /* 噪点：内嵌 SVG turbulence，overlay 混合 */
