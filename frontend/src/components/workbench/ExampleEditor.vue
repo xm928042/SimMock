@@ -1028,7 +1028,6 @@ watch(
   () => props.modelValue,
   (next) => {
     Object.assign(form, next)
-    savedSnapshot = snapshotOf(next)
     preview.value = null
     issues.value = []
     // 反推 responseFormat：让"返回格式"和响应头里的 Content-Type 一致
@@ -1036,7 +1035,9 @@ watch(
     schedulePreview()
     // modelValue 变化时同步路由匹配条件
     initMatchConditions()
-    // modelValue 变化说明父组件切换了 example，重置 dirty 状态
+    // 所有 form 修改完成后再取 snapshot，避免 syncFormat/initMatch 触发 dirty
+    savedSnapshot = snapshotOf(toRaw(form))
+    isDirty.value = false
   },
 )
 
