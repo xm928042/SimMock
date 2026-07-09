@@ -6,11 +6,9 @@
   把本会话的空闲超时拉到 24h，防止 MySQL 在进程空闲（如过夜）时单方面断开
 - 不启用 pool_pre_ping：aiomysql 异步 ping 签名与 SQLAlchemy 同步 do_ping 不匹配，
   wait_timeout + pool_recycle 组合已等效覆盖
-- get_session 内置一次重试：遇到 OperationalError（连接已断）时自动重建
 """
 
 from sqlalchemy import event
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
@@ -45,16 +43,6 @@ SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSe
 
 
 async def get_session():
-    """FastAPI 依赖：为每个请求注入一个独立的 AsyncSession。
-
-    遇到 OperationalError（如 MySQL server has gone away）时自动
-    丢弃旧连接并重试一次，避免长时间空闲后首个请求 500。
-    """
-    async with SessionLocal() as session:
-        try:
-            yield session
-        except OperationalError:
-            await session.rollback()
-    # 重试：用新连接再走一遍
+    """FastAPI 依赖：为每个请求注入一个独立的 AsyncSession。"""
     async with SessionLocal() as session:
         yield session
