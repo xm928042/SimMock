@@ -66,25 +66,18 @@ def _query_dict(request: Request) -> dict[str, str]:
     return {k: v for k, v in request.query_params.items()}
 
 
-@router.api_route(
-    "/mock/{project_code}/{sub_path:path}",
-    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
-    include_in_schema=False,
-)
-async def mock_entry(
+async def _process_mock_request(
     project_code: str,
     sub_path: str,
     request: Request,
     session=Depends(get_session),
 ) -> Response:
-    """Mock 引擎入口。"""
-    # 防御性：保留前缀直接 404，避免覆盖 /api/* 等
+    """Mock 请求核心处理逻辑。"""
     if project_code in _RESERVED_PREFIXES:
         return Response(status_code=404, content="not found")
 
     started = time.perf_counter()
 
-    # 兜底拿请求体（HEAD/GET 没 body 也安全）
     try:
         body_bytes = await request.body()
         body_text = body_bytes.decode("utf-8", errors="replace") if body_bytes else None
@@ -93,10 +86,7 @@ async def mock_entry(
 
     headers = _headers_dict(request.headers)
     query = _query_dict(request)
-    # mock 引擎里的 sub_path 必须以 "/" 开头，FastAPI 默认不带，这里补
     full_sub_path = "/" + sub_path if not sub_path.startswith("/") else sub_path
-    # 日志记录完整 mock 路径（含 /mock/{project_code} 前缀），方便前端直接展示请求地址
-    mock_path = f"/mock/{project_code}{full_sub_path}"
 
     result = await match_request(
         session,
@@ -344,3 +334,37 @@ def _resolve_delay_ms(example) -> int:
         return random.randint(low, high)
     # 兜底兼容老数据
     return int(example.response_delay or 0)
+
+
+@router.api_route(
+    "/mock/{project_code}/{sub_path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+    include_in_schema=False,
+)
+async def mock_entry_with_prefix(
+    project_code: str,
+    sub_path: str,
+    request: Request,
+    session=Depends(get_session),
+) -> Response:
+    """Mock 引擎入口（带 /mock 前缀）。"""
+    return await _process_mock_request(project_code, sub_path, request, session)
+
+
+@router.api_route(
+    "/{project_code}/{sub_path:path}",
+    methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+    include_in_schema=False,
+)
+async def mock_entry_without_prefix(
+    project_code: str,
+    sub_path: str,
+    request: Request,
+    session=Depends(get_session),
+) -> Response:
+    """Mock 引擎入口（不带 /mock 前缀）。
+    
+    允许用户直接通过 /{project_code}/{path} 访问 mock 接口，
+    无需携带 /mock 前缀。这对于需要更简洁 URL 的场景很有用。
+    """
+    return await _process_mock_request(project_code, sub_path, request, session)
