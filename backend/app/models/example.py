@@ -67,6 +67,7 @@ class ApiExample(Base):
     delay_min = Column(Integer, nullable=True)
     delay_max = Column(Integer, nullable=True)
     is_default = Column(Boolean, nullable=False, default=False)
+    sort_order = Column(Integer, nullable=False, default=0, index=True)
 
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 

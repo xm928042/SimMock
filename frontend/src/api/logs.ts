@@ -8,7 +8,7 @@ import api from './client'
 
 export interface LogBrief {
   id: number
-  project_id: number
+  project_id: number | null
  api_id?: number | null
  api_name?: string | null
 example_id?: number | null
@@ -43,7 +43,9 @@ export interface LogFilter {
   path?: string
   matched_rule?: string
   api_id?: number
+  api_name?: string
   example_id?: number
+  unmatched_only?: boolean
   since?: string
   until?: string
   page?: number

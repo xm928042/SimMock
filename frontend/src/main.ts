@@ -13,6 +13,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
+import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 // Inter 字体自托管（内网/离线可用，替代 Google Fonts 外链）
 import '@fontsource/inter/400.css'
 import '@fontsource/inter/500.css'
@@ -29,7 +30,7 @@ const app = createApp(App)
 
 app.use(createPinia())
 app.use(router)
-app.use(ElementPlus)
+app.use(ElementPlus, { locale: zhCn })
 
 // 在路由真正生效前，把已持久化的 token 对应的当前用户信息拉回来。
 // 没这一步，刷新后 AppShell 顶栏的「用户管理」入口 v-if 会拿到 undefined，

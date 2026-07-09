@@ -15,7 +15,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -89,7 +89,11 @@ async def list_examples(
         await session.execute(
             select(ApiExample)
             .where(ApiExample.api_id == api.id)
-            .order_by(ApiExample.is_default.desc(), ApiExample.created_at)
+            .order_by(
+                ApiExample.is_default.desc(),
+                ApiExample.sort_order,
+                ApiExample.created_at,
+            )
         )
     ).scalars().all()
     return list(rows)
@@ -138,6 +142,15 @@ async def create_example(
         delay_max=body.delay_max,
         is_default=body.is_default,
     )
+    # 新 example 排到最后：取当前最大 sort_order + 1
+    max_order = (
+        await session.execute(
+            select(sa_func.max(ApiExample.sort_order)).where(
+                ApiExample.api_id == api.id
+            )
+        )
+    ).scalar() or 0
+    example.sort_order = max_order + 1
     session.add(example)
     # 先 flush 拿到 id，再清理旧 default
     await session.flush()
@@ -273,15 +286,26 @@ async def clone_example(
         name=new_name,
         match_headers=source.match_headers,
         match_query=source.match_query,
+        match_body=source.match_body,
         status_code=source.status_code,
         response_headers=source.response_headers,
         response_body=source.response_body,
+        response_format=source.response_format,
         response_delay=source.response_delay,
         delay_strategy=source.delay_strategy,
         delay_min=source.delay_min,
         delay_max=source.delay_max,
         is_default=False,
     )
+    # 排到同 API 下最后
+    max_order = (
+        await session.execute(
+            select(sa_func.max(ApiExample.sort_order)).where(
+                ApiExample.api_id == source.api_id
+            )
+        )
+    ).scalar() or 0
+    cloned.sort_order = max_order + 1
     session.add(cloned)
     await session.flush()
     snapshot = ExampleRead.model_validate(cloned).model_dump(mode="json")
@@ -452,3 +476,70 @@ def _diagnose_mismatch(
                     f"query 参数 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
                 )
     return "match_headers / match_query 全部匹配，但本 example 仍未被选中。"
+
+
+# ---------------------------------------------------------------------------
+# M19：批量重排序 example
+# ---------------------------------------------------------------------------
+
+
+class ReorderItem(BaseModel):
+    id: int
+    sort_order: int
+
+
+class ReorderRequest(BaseModel):
+    items: list[ReorderItem]
+
+
+@router.post("/apis/{api_id}/examples/reorder", status_code=204)
+async def reorder_examples(
+    api_id: int,
+    body: ReorderRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    """批量更新同 API 下 example 的 sort_order。"""
+    api = await _get_api_or_404(session, api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+
+    for item in body.items:
+        await session.execute(
+            update(ApiExample)
+            .where(ApiExample.id == item.id, ApiExample.api_id == api_id)
+            .values(sort_order=item.sort_order)
+        )
+    await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# 批量删除 example
+# ---------------------------------------------------------------------------
+
+
+class BatchDeleteRequest(BaseModel):
+    ids: list[int]
+
+
+@router.post("/apis/{api_id}/examples/batch-delete", status_code=204)
+async def batch_delete_examples(
+    api_id: int,
+    body: BatchDeleteRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> None:
+    """批量删除同 API 下的 example。"""
+    if not body.ids:
+        return
+    api = await _get_api_or_404(session, api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+
+    await session.execute(
+        delete(ApiExample).where(
+            ApiExample.id.in_(body.ids),
+            ApiExample.api_id == api_id,
+        )
+    )
+    await session.commit()

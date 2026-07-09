@@ -83,7 +83,7 @@
 
     <!-- 新建项目对话框 -->
     <el-dialog v-model="createDialogVisible" title="新建项目" width="480px">
-      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="80px">
+      <el-form ref="createFormRef" :model="createForm" :rules="createRules" label-width="90px">
         <el-form-item label="编码" prop="code">
           <el-input v-model="createForm.code" placeholder="字母/数字/-_, 3-50 字符" />
         </el-form-item>

@@ -10,95 +10,77 @@
 <template>
   <div class="example-editor">
     <header class="ee-meta">
-      <el-form :inline="true" :model="form" class="meta-form">
+      <el-form :inline="true" :model="form" class="meta-form" size="small">
         <el-form-item label="名称">
-          <el-input v-model="form.name" style="width: 200px" />
+          <el-input v-model="form.name" style="width: 160px" />
         </el-form-item>
         <el-form-item label="状态码">
-          <el-input-number v-model="form.status_code" :min="100" :max="599" />
-        </el-form-item>
-        <!-- 延迟策略：3 种 —— 无延时 / 固定延时 / 随机延时
-             随机延时下限默认 0，等价于旧的「上限随机」；
-             右侧附「弱网典型值」快捷按钮，一键填 800/3000ms。
-             已删除「模拟弱网」「上限随机」两个独立选项以减少概念负担；
-             历史数据进入编辑器时会自动归并到「随机延时」。 -->
-       <el-form-item label="延迟">
-          <div class="delay-row">
-          <el-select
-            v-model="form.delay_strategy"
-            size="small"
+          <el-autocomplete
+            v-model="form.status_code"
+            :fetch-suggestions="statusCodeSuggestions"
+            placeholder="输入或选择"
             style="width: 110px"
-            @change="onDelayStrategyChange"
+            value-key="value"
+            @select="(item: any) => { form.status_code = Number(item.value) }"
           >
-            <el-option label="无延时" value="none" />
-            <el-option label="固定延时" value="fixed" />
-            <el-option label="随机延时" value="random_range" />
-          </el-select>
-          <span class="delay-gap"></span>
-          <!-- 固定：单输入 ms -->
-          <template v-if="form.delay_strategy === 'fixed'">
-            <el-input-number
-              v-model="form.delay_min"
-              :min="0"
-              :max="60000"
+            <template #default="{ item }">
+              <span style="font-weight: 600">{{ item.value }}</span>
+              <span style="color: #909399; margin-left: 8px; font-size: 12px">{{ item.label }}</span>
+            </template>
+          </el-autocomplete>
+        </el-form-item>
+        <el-form-item label="延迟">
+          <div class="delay-row">
+            <el-select
+              v-model="form.delay_strategy"
               size="small"
-              class="delay-num"
-              placeholder="毫秒"
-            />
-            <span class="delay-unit">ms</span>
-          </template>
-          <!-- 随机：min ~ max；下限默认 0 -->
-          <template v-else-if="form.delay_strategy === 'random_range'">
-            <el-input-number
-              v-model="form.delay_min"
-              :min="0"
-              :max="60000"
-              size="small"
-              class="delay-num"
-              placeholder="下限"
-            />
-            <span class="delay-sep">~</span>
-            <el-input-number
-              v-model="form.delay_max"
-              :min="1"
-              :max="60000"
-              size="small"
-              class="delay-num"
-              placeholder="上限"
-            />
-            <span class="delay-unit">ms</span>
-            <el-tooltip content="一键填入弱网典型值 800 ~ 3000ms" placement="top">
-              <el-button size="small" link type="primary" class="delay-preset" @click="applyWeakNetworkPreset">
-                弱网典型值
-              </el-button>
-            </el-tooltip>
-          </template>
+              style="width: 110px"
+              @change="onDelayStrategyChange"
+            >
+              <el-option label="无延时" value="none" />
+              <el-option label="固定延时" value="fixed" />
+              <el-option label="随机延时" value="random_range" />
+            </el-select>
+            <span class="delay-gap"></span>
+            <!-- 固定：单输入 ms -->
+            <template v-if="form.delay_strategy === 'fixed'">
+              <el-input-number
+                v-model="form.delay_min"
+                :min="0"
+                :max="60000"
+                size="small"
+                class="delay-num"
+                placeholder="毫秒"
+              />
+              <span class="delay-unit">ms</span>
+            </template>
+            <!-- 随机：min ~ max；下限默认 0 -->
+            <template v-else-if="form.delay_strategy === 'random_range'">
+              <el-input-number
+                v-model="form.delay_min"
+                :min="0"
+                :max="60000"
+                size="small"
+                class="delay-num"
+                placeholder="下限"
+              />
+              <span class="delay-sep">~</span>
+              <el-input-number
+                v-model="form.delay_max"
+                :min="1"
+                :max="60000"
+                size="small"
+                class="delay-num"
+                placeholder="上限"
+              />
+              <span class="delay-unit">ms</span>
+              <el-tooltip content="一键填入弱网典型值 800 ~ 3000ms" placement="top">
+                <el-button :icon="Timer" link type="primary" class="delay-preset" @click="applyWeakNetworkPreset" />
+              </el-tooltip>
+            </template>
           </div>
         </el-form-item>
-
       </el-form>
-
-      <div class="meta-toolbar">
-        <el-tooltip
-          :content="isDirty ? '有未保存修改（⌘/Ctrl+S）' : '已保存'"
-          placement="bottom"
-        >
-          <el-button
-            type="primary"
-            :loading="saving"
-            size="small"
-            :disabled="!isDirty"
-            @click="onSave"
-          >
-            保存{{ isDirty ? ' *' : '' }}
-          </el-button>
-        </el-tooltip>
-        <el-popconfirm title="确认删除该 Stub？" confirm-button-text="是" cancel-button-text="否" :width="200" @confirm="onDelete">
-          <template #reference>
-            <el-button type="danger" plain size="small">删除</el-button>
-          </template>
-        </el-popconfirm>
-      </div>
     </header>
 
     <div class="ee-body">
@@ -107,8 +89,8 @@
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             路由匹配条件
-            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本 Stub；留空则作为 default 兜底。打开右侧"试一试"抽屉可执行命中测试。</span>
-            <help-icon tip="查看手册：Stub 级匹配条件" anchor="stub-conditions" />
+            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本响应模板；留空则作为 default 兜底。打开右侧“试一试”抽屉可执行命中测试。</span>
+            <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
 
           <!-- Header 条件 -->
@@ -227,7 +209,7 @@
         <section class="ee-card">
           <div class="ee-card-title">
             响应头
-            <span class="ee-card-hint">附加在该 Stub 响应上的 HTTP 头</span>
+            <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
             <help-icon tip="查看手册：响应头" anchor="response-headers" />
           </div>
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
@@ -335,11 +317,11 @@ import {
   MagicStick,
   Plus,
   QuestionFilled,
+  Timer,
 } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
-  deleteExample,
   updateExample,
   type ApiExample,
 } from '@/api/examples'
@@ -373,7 +355,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
-  (e: 'deleted', id: number): void
 }>()
 
 /**
@@ -490,7 +471,7 @@ const matchHeaderPreset = ref('')
 
 // 匹配条件帮助文本
 const matchHelpText = '匹配规则说明：条件之间是 AND 关系（需同时满足）。' +
-  '留空所有条件则该 Stub 仅作为 default（兜底）使用。\n\n' +
+  '留空所有条件则该响应模板仅作为 default（兜底）使用。\n\n' +
   'JSON 匹配说明：\n' +
   '• equalToJson：JSON 深度相等，忽略 key 顺序和格式差异\n' +
   '  例如 value={"name":"test","age":1} 匹配 {"age":1,"name":"test"}\n' +
@@ -545,6 +526,40 @@ function headerNameSuggestions(query: string, cb: (results: { value: string }[])
   const q = query.toLowerCase()
   const filtered = COMMON_HEADERS.filter(h => h.value.toLowerCase().includes(q))
   cb(filtered.length > 0 ? filtered : COMMON_HEADERS)
+}
+
+// 常用 HTTP 状态码列表，用于状态码输入框的下拉建议
+const COMMON_STATUS_CODES = [
+  { value: '200', label: '200 - OK' },
+  { value: '201', label: '201 - Created' },
+  { value: '204', label: '204 - No Content' },
+  { value: '301', label: '301 - Moved Permanently' },
+  { value: '302', label: '302 - Found' },
+  { value: '304', label: '304 - Not Modified' },
+  { value: '400', label: '400 - Bad Request' },
+  { value: '401', label: '401 - Unauthorized' },
+  { value: '403', label: '403 - Forbidden' },
+  { value: '404', label: '404 - Not Found' },
+  { value: '405', label: '405 - Method Not Allowed' },
+  { value: '409', label: '409 - Conflict' },
+  { value: '422', label: '422 - Unprocessable Entity' },
+  { value: '429', label: '429 - Too Many Requests' },
+  { value: '500', label: '500 - Internal Server Error' },
+  { value: '502', label: '502 - Bad Gateway' },
+  { value: '503', label: '503 - Service Unavailable' },
+  { value: '504', label: '504 - Gateway Timeout' },
+]
+
+function statusCodeSuggestions(query: string, cb: (results: { value: string; label: string }[]) => void) {
+  const q = query.trim()
+  if (!q) {
+    cb(COMMON_STATUS_CODES)
+    return
+  }
+  const filtered = COMMON_STATUS_CODES.filter(
+    item => item.value.startsWith(q) || item.label.toLowerCase().includes(q.toLowerCase())
+  )
+  cb(filtered.length > 0 ? filtered : COMMON_STATUS_CODES)
 }
 
 initMatchConditions()
@@ -947,12 +962,6 @@ async function onSave() {
   }
 }
 
-async function onDelete() {
-  await deleteExample(form.id)
-  ElMessage.success('已删除')
-  emit('deleted', form.id)
-}
-
 /**
  * M14：用上方「模拟请求上下文」里的 headers + query 做一次命中测试。
  *
@@ -1078,8 +1087,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 
-// 通过 defineExpose 把 isDirty 暴露给父组件，便于在切换 example 时确认
-defineExpose({ isDirty })
+// 通过 defineExpose 把 isDirty / onSave / saving 暴露给父组件，
+// 父组件的「保存」按钮统一处理 API + Stub 保存
+defineExpose({ isDirty, onSave, saving })
 </script>
 
 <style scoped>
@@ -1093,15 +1103,12 @@ defineExpose({ isDirty })
 .ee-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 8px 12px;
+  padding: 6px 12px;
   border-bottom: 1px solid #ebeef5;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 
 .meta-form :deep(.el-form-item) { margin-bottom: 0; }
-.meta-toolbar { display: flex; align-items: center; gap: 8px; }
+.meta-form { display: flex; align-items: center; flex-wrap: nowrap; gap: 0; flex: 1; min-width: 0; }
 
 .ee-body {
   flex: 1;
@@ -1380,13 +1387,14 @@ defineExpose({ isDirty })
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: nowrap;
 }
 .delay-gap {
   display: inline-block;
   width: 8px;
 }
 .delay-num {
-  width: 100px;
+  width: 110px;
 }
 .delay-sep {
   color: #c0c4cc;
@@ -1399,8 +1407,8 @@ defineExpose({ isDirty })
   margin-left: 6px;
 }
 .delay-preset {
-  margin-left: 12px;
-  font-size: 12px;
+  margin-left: 4px;
+  font-size: 14px;
 }
 
 /* 忽略大小写切换按钮：Aa 图标，激活时高亮 */

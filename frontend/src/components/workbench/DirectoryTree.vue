@@ -99,6 +99,8 @@
             :class="['match-chip', `match-${data.match_type}`]"
             :title="matchChipTitle(data.match_type)"
           >{{ matchChipText(data.match_type) }}</span>
+          <!-- ID 标签：贴在节点右侧，方便查看 -->
+          <span class="node-id" :title="`ID: ${data.id}`">{{ data.id }}</span>
         </span>
       </template>
     </el-tree>
@@ -785,6 +787,20 @@ async function onBatchDelete() {
 .match-template { background: #e6a23c; }
 .match-contains { background: #67c23a; }
 .match-regex    { background: #f56c6c; }
+
+/* ID 标签：贴在节点右侧，与接口详情页 API #ID 样式保持一致 */
+.node-id {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  color: #409eff;
+  background: #ecf5ff;
+  border: 1px solid #d9ecff;
+  padding: 0 5px;
+  border-radius: 3px;
+  line-height: 16px;
+  white-space: nowrap;
+}
 
 .ctx-menu {
   position: fixed;

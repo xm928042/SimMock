@@ -27,6 +27,7 @@ FRONTEND_RESERVED_SEGMENTS: frozenset[str] = frozenset(
         "assets",
         "favicon.ico",
         "favicon.svg",
+        "login-bg.svg",
         "index.html",
     }
 )

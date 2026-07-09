@@ -102,4 +102,5 @@ class ExampleRead(BaseModel):
     delay_min: int | None
     delay_max: int | None
     is_default: bool
+    sort_order: int = 0
     created_at: datetime

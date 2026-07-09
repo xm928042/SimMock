@@ -41,7 +41,7 @@
           </el-tooltip>
         </div>
         <div class="ad-header-actions">
-          <span class="ad-api-id" title="API ID">API #{{ apiId }}</span>
+          <span class="ad-api-id" title="接口 ID">接口 #{{ apiId }}</span>
           <!-- 路径匹配方式：决定请求 URL 如何与本接口注册的 path 比对
                * exact：完全相等才命中（默认，最常用）
                * template：path 里写 /orders/{id} 占位，抽到 path_params 供模板使用
@@ -86,7 +86,7 @@
             <span class="ad-prio-label">优先级</span>
           </el-tooltip>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" />
-          <el-button type="primary" size="small" :disabled="!basicDirty || saving" :loading="saving" @click="onSaveBasic">保存</el-button>
+          <el-button type="primary" size="small" :disabled="(!basicDirty && !stubDirty) || saving" :loading="saving" @click="onSaveAll">保存</el-button>
         </div>
       </div>
     </header>
@@ -96,53 +96,118 @@
       <!-- 左侧 Stub 列表 -->
       <aside class="stub-list">
         <div class="sl-head">
-          <span class="sl-title">Stubs ({{ examples.length }})</span>
-          <el-button size="small" type="primary" plain @click="onCreateExample">
-            <el-icon><plus /></el-icon>新增
-          </el-button>
+          <span class="sl-title">响应模板 ({{ examples.length }})</span>
+          <div class="sl-head-actions">
+            <el-tooltip content="新增响应模板" placement="bottom">
+              <el-button size="small" type="primary" plain @click="onCreateExample">
+                <el-icon><plus /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom">
+              <el-button
+                size="small"
+                :type="multiSelectMode ? 'primary' : 'default'"
+                :plain="multiSelectMode"
+                @click="toggleMultiSelect"
+              >
+                <el-icon><operation /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip v-if="multiSelectMode" :content="allStubChecked ? '取消全选' : '全选'" placement="bottom">
+              <el-button
+                size="small"
+                :type="allStubChecked ? 'primary' : 'default'"
+                :plain="allStubChecked"
+                @click="toggleSelectAllStubs"
+              >
+                <el-icon><finished /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip
+              v-if="multiSelectMode && checkedStubIds.length > 0"
+              :content="`删除选中的 ${checkedStubIds.length} 个响应模板`"
+              placement="bottom"
+            >
+              <el-button
+                size="small"
+                type="danger"
+                @click="onBatchDeleteStubs"
+              >
+                <el-icon><delete /></el-icon>
+              </el-button>
+            </el-tooltip>
+          </div>
         </div>
-        <div class="sl-items">
+        <div class="sl-items" @contextmenu.prevent="onStubListContextMenu">
           <div
-            v-for="ex in examples"
+            v-for="(ex, idx) in examples"
             :key="ex.id"
-            :class="['sl-item', { active: ex.id === currentExampleId }]"
-            @click="onSwitchExample(ex.id)"
+            :class="['sl-item', { active: ex.id === currentExampleId, 'sl-item--drag-over': dragOverId === ex.id, 'sl-item--checked': checkedStubIds.includes(ex.id) }]"
+            :draggable="!multiSelectMode"
+            @click="multiSelectMode ? toggleStubCheck(ex.id) : onSwitchExample(ex.id)"
+            @contextmenu.prevent="!multiSelectMode && onStubContextMenu($event, ex)"
+            @dragstart="onDragStart($event, idx)"
+            @dragover.prevent="onDragOver($event, idx)"
+            @dragleave="onDragLeave"
+            @drop.prevent="onDrop($event, idx)"
+            @dragend="onDragEnd"
           >
-            <div class="sl-item-header">
-              <span class="sl-item-name">{{ ex.name }}</span>
-              <span class="sl-item-status">{{ ex.status_code }}</span>
-            </div>
-            <div class="sl-item-meta">
-              <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">默认</el-tag>
-              <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
-            </div>
-            <div class="sl-item-actions" @click.stop>
-              <span class="sl-item-id" title="Stub ID">Stub #{{ ex.id }}</span>
-              <span class="sl-actions-sep"></span>
-              <el-tooltip v-if="!ex.is_default" content="设为默认" placement="top">
-                <el-button
-                  class="sl-action-btn sl-action-default"
-                  size="small"
-                  :loading="settingDefaultId === ex.id"
-                  @click="onSetDefault(ex)"
-                >
-                  <el-icon><star /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-tooltip content="克隆此 Stub" placement="top">
-                <el-button
-                  class="sl-action-btn"
-                  size="small"
-                  :loading="cloningExampleId === ex.id"
-                  @click="onCloneExample(ex)"
-                >
-                  <el-icon><copy-document /></el-icon>
-                </el-button>
-              </el-tooltip>
+            <el-checkbox
+              v-if="multiSelectMode"
+              :model-value="checkedStubIds.includes(ex.id)"
+              @change="toggleStubCheck(ex.id)"
+              @click.stop
+              class="sl-item-checkbox"
+            />
+            <div class="sl-item-content">
+              <div class="sl-item-header">
+                <span class="sl-item-name">{{ ex.name }}</span>
+                <span class="sl-item-status">{{ ex.status_code }}</span>
+              </div>
+              <div class="sl-item-meta">
+                <el-tag v-if="ex.is_default" size="small" type="success" effect="plain">默认</el-tag>
+                <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
+              </div>
+              <div class="sl-item-footer">
+                <span class="sl-item-id" title="响应模板 ID">模板 #{{ ex.id }}</span>
+              </div>
             </div>
           </div>
         </div>
       </aside>
+
+      <!-- Stub 卡片右键菜单 -->
+      <ul
+        v-if="stubCtxMenu.visible"
+        class="stub-ctx-menu"
+        :style="{ left: stubCtxMenu.x + 'px', top: stubCtxMenu.y + 'px' }"
+        @click.stop
+      >
+        <li @click="menuCreateStub">
+          <el-icon><plus /></el-icon>新建模板
+        </li>
+        <li v-if="stubCtxMenu.stub && !stubCtxMenu.stub.is_default" @click="menuSetDefaultStub">
+          <el-icon><star /></el-icon>设为默认
+        </li>
+        <li @click="menuCloneStub">
+          <el-icon><copy-document /></el-icon>克隆
+        </li>
+        <li class="danger" @click="menuDeleteStub">
+          <el-icon><delete /></el-icon>删除
+        </li>
+      </ul>
+
+      <!-- Stub 列表空白区域右键菜单 -->
+      <ul
+        v-if="stubListCtxMenu.visible"
+        class="stub-ctx-menu"
+        :style="{ left: stubListCtxMenu.x + 'px', top: stubListCtxMenu.y + 'px' }"
+        @click.stop
+      >
+        <li @click="menuCreateStubFromList">
+          <el-icon><plus /></el-icon>新建模板
+        </li>
+      </ul>
 
       <!-- 右侧编辑器 -->
       <section class="ad-editor">
@@ -154,9 +219,8 @@
           :mock-base-url="mockBaseUrl"
           :api-path="form.path || '/'"
           @saved="onExampleSaved"
-          @deleted="onExampleDeleted"
         />
-        <el-empty v-else description="请选择左侧 stub 进行编辑" />
+        <el-empty v-else description="请选择左侧响应模板进行编辑" />
       </section>
     </main>
   </div>
@@ -166,7 +230,7 @@
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { CopyDocument, DocumentCopy, Plus, Promotion, Star } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, DocumentCopy, Finished, Operation, Plus, Promotion, Star } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -180,7 +244,10 @@ import type { Project } from '@/api/projects'
 import {
   cloneExample,
   createExample,
+  deleteExample,
+  batchDeleteExamples,
   listExamples,
+  reorderExamples,
   updateExample,
   type ApiExample,
 } from '@/api/examples'
@@ -218,6 +285,15 @@ const form = reactive<Partial<ApiItem>>({
 let savedBasicSnapshot = JSON.stringify(form)
 const basicDirty = computed(() => JSON.stringify(form) !== savedBasicSnapshot)
 
+// 拿到 ExampleEditor 的 expose（isDirty / onSave），用于切换 example 前确认 + 统一保存
+const editorRef = ref<InstanceType<typeof ExampleEditor> | null>(null)
+
+// Stub 编辑器的未保存状态：通过 editorRef 读取
+const stubDirty = computed(() => {
+  const d = editorRef.value?.isDirty
+  return typeof d === 'boolean' ? d : (d as any)?.value ?? false
+})
+
 const examples = ref<ApiExample[]>([])
 const currentExampleId = ref<number | null>(null)
 // 单独跟踪当前正在切换默认的 example id，让按钮显示 loading 同时屏蔽重复点击
@@ -227,6 +303,61 @@ const cloningExampleId = ref<number | null>(null)
 const currentExample = computed(() =>
   examples.value.find((e) => e.id === currentExampleId.value) || null,
 )
+
+// ----------- 多选模式 -----------
+const multiSelectMode = ref(false)
+const checkedStubIds = ref<number[]>([])
+const allStubChecked = computed(() =>
+  examples.value.length > 0 && checkedStubIds.value.length === examples.value.length,
+)
+
+function toggleMultiSelect() {
+  multiSelectMode.value = !multiSelectMode.value
+  if (!multiSelectMode.value) {
+    checkedStubIds.value = []
+  }
+}
+
+function toggleSelectAllStubs() {
+  if (allStubChecked.value) {
+    checkedStubIds.value = []
+  } else {
+    checkedStubIds.value = examples.value.map((e) => e.id)
+  }
+}
+
+function toggleStubCheck(id: number) {
+  const idx = checkedStubIds.value.indexOf(id)
+  if (idx >= 0) {
+    checkedStubIds.value.splice(idx, 1)
+  } else {
+    checkedStubIds.value.push(id)
+  }
+}
+
+async function onBatchDeleteStubs() {
+  if (checkedStubIds.value.length === 0) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除选中的 ${checkedStubIds.value.length} 个响应模板？`,
+      '批量删除',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+    await batchDeleteExamples(apiId.value, checkedStubIds.value)
+    ElMessage.success(`已删除 ${checkedStubIds.value.length} 个响应模板`)
+    // 从本地列表移除已删除的
+    const deletedIds = new Set(checkedStubIds.value)
+    examples.value = examples.value.filter((e) => !deletedIds.has(e.id))
+    // 如果当前选中的被删除了，切到第一个
+    if (currentExampleId.value && deletedIds.has(currentExampleId.value)) {
+      currentExampleId.value = examples.value[0]?.id ?? null
+    }
+    checkedStubIds.value = []
+    multiSelectMode.value = false
+  } catch {
+    // 用户取消
+  }
+}
 
 /**
  * 拼出可访问的 mock URL：
@@ -283,9 +414,6 @@ async function onCopyCurl() {
   ElMessage.success('curl 命令已复制')
 }
 
-// 拿到 ExampleEditor 的 expose（isDirty），用于切换 example 前确认
-const editorRef = ref<InstanceType<typeof ExampleEditor> | null>(null)
-
 watch(apiId, load, { immediate: true })
 
 async function load() {
@@ -337,7 +465,7 @@ async function confirmDiscardIfDirty(): Promise<boolean> {
   if (!isDirtyVal) return true
   try {
     await ElMessageBox.confirm(
-      '当前 Stub 有未保存的修改（包含名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',
+      '当前响应模板有未保存的修改（包含名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',
       '未保存的修改',
       {
         type: 'warning',
@@ -375,14 +503,27 @@ onBeforeRouteLeave(async (_to, _from, next) => {
   next(ok)
 })
 
-async function onSaveBasic() {
+async function onSaveAll() {
   saving.value = true
   try {
-    await updateApi(apiId.value, form)
-    ElMessage.success('已保存')
-    savedBasicSnapshot = JSON.stringify(form)
+    let savedBasic = false
+    // 保存 API 基本信息（如果有修改）
+    if (basicDirty.value) {
+      await updateApi(apiId.value, form)
+      savedBasicSnapshot = JSON.stringify(form)
+      savedBasic = true
+    }
+    // 保存当前 Stub（如果有修改）—— onSave 内部会弹「已保存」
+    if (stubDirty.value && editorRef.value?.onSave) {
+      await editorRef.value.onSave()
+      return  // onSave 已弹提示，直接返回
+    }
+    // 仅保存了基本信息时才弹提示
+    if (savedBasic) {
+      ElMessage.success('已保存')
+    }
   } catch (e: any) {
-    // updateApi 失败时 axios 拦截器已弹错误 toast，这里静默
+    // updateApi / updateExample 失败时 axios 拦截器已弹错误 toast，这里静默
   } finally {
     saving.value = false
   }
@@ -455,6 +596,130 @@ function onExampleDeleted(id: number) {
   if (currentExampleId.value === id) {
     currentExampleId.value = examples.value[0]?.id ?? null
   }
+}
+
+async function onDeleteExample(id: number) {
+  await deleteExample(id)
+  ElMessage.success('已删除')
+  onExampleDeleted(id)
+}
+
+// ----------- Stub 右键菜单 -----------
+const stubCtxMenu = ref<{ visible: boolean; x: number; y: number; stub: ApiExample | null }>({
+  visible: false, x: 0, y: 0, stub: null,
+})
+const stubListCtxMenu = ref<{ visible: boolean; x: number; y: number }>({
+  visible: false, x: 0, y: 0,
+})
+
+function onStubContextMenu(event: MouseEvent, ex: ApiExample) {
+  event.preventDefault()
+  event.stopPropagation()
+  stubListCtxMenu.value.visible = false
+  stubCtxMenu.value = { visible: true, x: event.clientX, y: event.clientY, stub: ex }
+  window.addEventListener('click', closeStubCtxMenu, { once: true })
+}
+
+function onStubListContextMenu(event: MouseEvent) {
+  event.preventDefault()
+  stubCtxMenu.value.visible = false
+  stubListCtxMenu.value = { visible: true, x: event.clientX, y: event.clientY }
+  window.addEventListener('click', closeStubListCtxMenu, { once: true })
+}
+
+function closeStubCtxMenu() {
+  stubCtxMenu.value.visible = false
+}
+
+function closeStubListCtxMenu() {
+  stubListCtxMenu.value.visible = false
+}
+
+async function menuCreateStub() {
+  closeStubCtxMenu()
+  await onCreateExample()
+}
+
+async function menuCreateStubFromList() {
+  closeStubListCtxMenu()
+  await onCreateExample()
+}
+
+async function menuCloneStub() {
+  const ex = stubCtxMenu.value.stub
+  closeStubCtxMenu()
+  if (!ex) return
+  await onCloneExample(ex)
+}
+
+async function menuSetDefaultStub() {
+  const ex = stubCtxMenu.value.stub
+  closeStubCtxMenu()
+  if (!ex || ex.is_default) return
+  await onSetDefault(ex)
+}
+
+async function menuDeleteStub() {
+  const ex = stubCtxMenu.value.stub
+  closeStubCtxMenu()
+  if (!ex) return
+  try {
+    await ElMessageBox.confirm(
+      `确认删除「${ex.name}」？`,
+      '确认删除',
+      { type: 'warning' },
+    )
+    await onDeleteExample(ex.id)
+  } catch {
+    // 用户取消
+  }
+}
+
+// ----------- Stub 拖拽排序 -----------
+const dragFromIdx = ref<number | null>(null)
+const dragOverId = ref<number | null>(null)
+
+function onDragStart(event: DragEvent, idx: number) {
+  dragFromIdx.value = idx
+  event.dataTransfer!.effectAllowed = 'move'
+  event.dataTransfer!.setData('text/plain', String(idx))
+}
+
+function onDragOver(event: DragEvent, idx: number) {
+  if (dragFromIdx.value === null || dragFromIdx.value === idx) {
+    dragOverId.value = null
+    return
+  }
+  dragOverId.value = examples.value[idx].id
+}
+
+function onDragLeave() {
+  dragOverId.value = null
+}
+
+async function onDrop(event: DragEvent, toIdx: number) {
+  const fromIdx = dragFromIdx.value
+  dragOverId.value = null
+  if (fromIdx === null || fromIdx === toIdx) return
+
+  const list = [...examples.value]
+  const [moved] = list.splice(fromIdx, 1)
+  list.splice(toIdx, 0, moved)
+  examples.value = list
+
+  // 写入后端
+  const items = list.map((ex, i) => ({ id: ex.id, sort_order: i }))
+  try {
+    await reorderExamples(apiId.value, items)
+    ElMessage.success('已调整排序')
+  } catch {
+    await load()
+  }
+}
+
+function onDragEnd() {
+  dragFromIdx.value = null
+  dragOverId.value = null
 }
 </script>
 
@@ -587,18 +852,30 @@ function onExampleDeleted(id: number) {
   font-size: 13px;
   color: var(--mp-color-text-primary);
 }
+.sl-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
 .sl-items {
   flex: 1;
   overflow-y: auto;
   padding: 4px;
 }
 .sl-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 8px 10px;
   margin-bottom: 4px;
   border-radius: 6px;
   cursor: pointer;
   border: 1px solid transparent;
   transition: background 150ms, border-color 150ms;
+}
+.sl-item-content {
+  flex: 1;
+  min-width: 0;
 }
 .sl-item:hover {
   background: #f0f2f5;
@@ -619,6 +896,11 @@ function onExampleDeleted(id: number) {
   font-size: 13px;
   color: var(--mp-color-text-primary);
 }
+.sl-item-footer {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+}
 .sl-item-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 10px;
@@ -629,9 +911,6 @@ function onExampleDeleted(id: number) {
   padding: 0 5px;
   border-radius: 3px;
   flex-shrink: 0;
-}
-.sl-actions-sep {
-  flex: 1;
 }
 .sl-item-status {
   font-size: 12px;
@@ -652,32 +931,58 @@ function onExampleDeleted(id: number) {
   white-space: nowrap;
   flex: 1;
 }
-/* 操作按钮区：常驻显示，独立成行，不依赖 hover */
-.sl-item-actions {
+/* 多选模式：勾选状态 */
+.sl-item-checkbox {
+  flex-shrink: 0;
+  height: auto;
+}
+.sl-item--checked {
+  background: #f0f9eb !important;
+  border-color: #e1f3d8 !important;
+}
+
+/* 拖拽状态 */
+.sl-item[draggable='true'] {
+  cursor: grab;
+}
+.sl-item[draggable='true']:active {
+  cursor: grabbing;
+}
+.sl-item--drag-over {
+  border-top: 2px solid #409eff !important;
+}
+
+/* Stub 右键菜单（复用目录树 ctx-menu 风格） */
+.stub-ctx-menu {
+  position: fixed;
+  z-index: 3000;
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  background: #fff;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+  min-width: 140px;
+}
+.stub-ctx-menu li {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  color: #606266;
+  transition: background 0.12s;
 }
-/* 方块图标按钮：28x28，比 link 按钮更显眼且不挤占卡片宽度 */
-.sl-action-btn.el-button {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 4px;
+.stub-ctx-menu li:hover {
+  background: #f5f7fa;
 }
-.sl-action-btn .el-icon {
-  font-size: 14px;
+.stub-ctx-menu li.danger {
+  color: #f56c6c;
 }
-/* "设为默认"按钮：常态浅色星，hover 时变金黄，
-   让"设为默认"这件事在视觉上比"克隆"略重一些 */
-.sl-action-btn.sl-action-default {
-  color: #909399;
-}
-.sl-action-btn.sl-action-default:hover {
-  color: #e6a23c;
-  border-color: #f5dab1;
-  background: #fdf6ec;
+.stub-ctx-menu li.danger:hover {
+  background: #fef0f0;
 }
 
 /* ===== 右侧编辑器 ===== */

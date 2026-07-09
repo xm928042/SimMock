@@ -131,9 +131,11 @@ CREATE TABLE mockplat_api_examples (
   delay_min INT NULL,
   delay_max INT NULL,
   is_default TINYINT(1) NOT NULL DEFAULT 0,
+  sort_order INT NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  KEY ix_mockplat_api_examples_api_id (api_id)
+  KEY ix_mockplat_api_examples_api_id (api_id),
+  KEY ix_mockplat_api_examples_sort_order (sort_order)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_request_logs (

@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -50,9 +50,11 @@ def _build_filters(
     matched_rule: str | None,
     api_id: int | None = None,
     example_id: int | None = None,
+    unmatched_only: bool = False,
+    api_name_like: str | None = None,
 ):
     """组装 where 条件列表，方便 list/stats/delete 共享。"""
-    conds = [RequestLog.project_id == project_id]
+    conds = [or_(RequestLog.project_id == project_id, RequestLog.project_id.is_(None))]
     if method:
         conds.append(RequestLog.request_method == method.strip().upper())
     if status is not None:
@@ -69,6 +71,10 @@ def _build_filters(
         conds.append(RequestLog.api_id == api_id)
     if example_id is not None:
         conds.append(RequestLog.example_id == example_id)
+    if unmatched_only:
+        conds.append(RequestLog.api_id.is_(None))
+    if api_name_like:
+        conds.append(RequestLog.api_name.like(f"%{api_name_like}%"))
     return conds
 
 
@@ -89,13 +95,15 @@ async def list_logs(
     ),
     api_id: int | None = Query(None, description="按接口 ID 过滤"),
     example_id: int | None = Query(None, description="按 Stub ID 过滤"),
+    api_name: str | None = Query(None, description="按接口名称模糊匹配"),
     since: datetime | None = Query(None, description="起始时间（含）"),
     until: datetime | None = Query(None, description="截止时间（含）"),
+    unmatched_only: bool = Query(False, description="仅显示未命中日志"),
 ) -> PaginatedResponse[LogBrief]:
     """日志列表（按 created_at 倒序）。"""
     conds = _build_filters(
         project.id, method, status, path, since, until, matched_rule,
-        api_id, example_id,
+        api_id, example_id, unmatched_only, api_name,
     )
 
     total = (
@@ -137,12 +145,13 @@ async def get_log_detail(
     if log is None:
         raise AppError(ErrorCode.NOT_FOUND, f"日志 {log_id} 不存在")
 
-    # 日志可能是"项目不存在"产生的孤立日志；这种我们只允许超管查（V1 暂无超管，统一 404）
-    if log.project_id is None:
-        raise AppError(ErrorCode.NOT_FOUND, "日志不属于任何项目")
-
-    project = await load_project_or_404(session, log.project_id)
-    await assert_member(session, project, current_user)
+    # project_id 为 None 的未命中日志，允许项目成员查看
+    if log.project_id is not None:
+        project = await load_project_or_404(session, log.project_id)
+        await assert_member(session, project, current_user)
+    else:
+        # 未命中日志：仅校验当前用户已登录（上方已 Depends(get_current_user)）
+        pass
     return log
 
 
@@ -158,7 +167,7 @@ async def log_stats(
     total = (
         await session.execute(
             select(func.count(RequestLog.id)).where(
-                RequestLog.project_id == project.id
+                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
             )
         )
     ).scalar_one()
@@ -166,14 +175,14 @@ async def log_stats(
     earliest = (
         await session.execute(
             select(func.min(RequestLog.created_at)).where(
-                RequestLog.project_id == project.id
+                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
             )
         )
     ).scalar_one()
     latest = (
         await session.execute(
             select(func.max(RequestLog.created_at)).where(
-                RequestLog.project_id == project.id
+                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
             )
         )
     ).scalar_one()
@@ -189,7 +198,9 @@ async def log_stats(
     )
     size = (
         await session.execute(
-            select(size_expr).where(RequestLog.project_id == project.id)
+            select(size_expr).where(
+                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
+            )
         )
     ).scalar_one()
 
@@ -214,8 +225,10 @@ async def clear_logs(
     matched_rule: str | None = Query(None),
     api_id: int | None = Query(None),
     example_id: int | None = Query(None),
+    api_name: str | None = Query(None, description="按接口名称模糊匹配"),
     since: datetime | None = Query(None),
     until: datetime | None = Query(None),
+    unmatched_only: bool = Query(False, description="仅清理未命中日志"),
     ids: list[int] | None = Query(None),
 ) -> LogDeleteResult:
     """手动清理日志，支持与列表相同的筛选条件。
@@ -225,7 +238,7 @@ async def clear_logs(
     """
     conds = _build_filters(
         project.id, method, status, path, since, until, matched_rule,
-        api_id, example_id,
+        api_id, example_id, unmatched_only, api_name,
     )
     if ids:
         conds.append(RequestLog.id.in_(ids))

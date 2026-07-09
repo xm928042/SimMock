@@ -8,7 +8,7 @@
 <template>
   <app-shell>
     <div class="workbench">
-      <aside class="wb-side">
+      <aside class="wb-side" :style="{ width: sideWidth + 'px' }">
         <div class="wb-side-head">
           <!-- 项目标题独占第一行，避免被右侧菜单挤成几个字 -->
           <div class="wb-title-row">
@@ -77,6 +77,13 @@
       />
       </aside>
 
+      <!-- 拖拽调整宽度的手柄 -->
+      <div
+        class="wb-resize-handle"
+        @mousedown="onResizeStart"
+        @dblclick="resetSideWidth"
+      ></div>
+
       <section class="wb-main">
         <router-view />
       </section>
@@ -118,6 +125,42 @@ const projectId = computed(() => Number(route.params.id))
 const project = ref<Project | null>(null)
 const manualVisible = ref(false)
 const manualAnchor = ref<string>('')
+
+// 侧栏宽度拖拽
+const sideWidth = ref(320)
+const isResizing = ref(false)
+const SIDEBAR_MIN = 200
+const SIDEBAR_MAX = 600
+
+function onResizeStart(e: MouseEvent) {
+  e.preventDefault()
+  isResizing.value = true
+  const startX = e.clientX
+  const startWidth = sideWidth.value
+
+  function onMouseMove(moveEvent: MouseEvent) {
+    const delta = moveEvent.clientX - startX
+    const newWidth = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, startWidth + delta))
+    sideWidth.value = newWidth
+  }
+
+  function onMouseUp() {
+    isResizing.value = false
+    document.removeEventListener('mousemove', onMouseMove)
+    document.removeEventListener('mouseup', onMouseUp)
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+  }
+
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  document.addEventListener('mousemove', onMouseMove)
+  document.addEventListener('mouseup', onMouseUp)
+}
+
+function resetSideWidth() {
+  sideWidth.value = 320
+}
 
 /**
  * 提供给子组件用的手册打开器：任何深层组件 inject('openManual') 后即可
@@ -297,13 +340,28 @@ async function onImportFile(event: Event) {
 }
 
 .wb-side {
-  flex: 0 0 320px;
+  flex: 0 0 auto;
+  width: 320px;
   background: #fff;
   border: 1px solid #ebeef5;
   border-radius: 4px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.wb-resize-handle {
+  flex: 0 0 4px;
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 150ms ease;
+  position: relative;
+}
+.wb-resize-handle:hover,
+.wb-resize-handle:active {
+  background: var(--mp-color-primary);
+  opacity: 0.4;
 }
 
 .wb-side-head {

@@ -151,6 +151,14 @@ def _setup_static_assets(app: FastAPI) -> Path | None:
             return FileResponse(fp)
         return JSONResponse({"error": "not_found"}, status_code=404)
 
+    # login-bg.svg 单独暴露（登录页背景图）
+    @app.get("/login-bg.svg", include_in_schema=False, response_model=None)
+    async def _login_bg() -> FileResponse | JSONResponse:  # type: ignore[return-value]
+        fp = static_dir / "login-bg.svg"
+        if fp.exists():
+            return FileResponse(fp)
+        return JSONResponse({"error": "not_found"}, status_code=404)
+
     return static_dir
 
 

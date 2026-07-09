@@ -27,6 +27,7 @@ export interface ApiExample {
   delay_min?: number | null
   delay_max?: number | null
   is_default: boolean
+  sort_order?: number
   created_at?: string
 }
 
@@ -98,4 +99,17 @@ export function matchTestExample(
     `/api/v1/examples/${exampleId}/match-test`,
     body,
   )
+}
+
+/** M19：批量重排序 example。*/
+export function reorderExamples(
+  apiId: number,
+  items: { id: number; sort_order: number }[],
+) {
+  return api.post(`/api/v1/apis/${apiId}/examples/reorder`, { items })
+}
+
+/** 批量删除 example。*/
+export function batchDeleteExamples(apiId: number, ids: number[]) {
+  return api.post(`/api/v1/apis/${apiId}/examples/batch-delete`, { ids })
 }
