@@ -162,12 +162,6 @@ async function onSubmit() {
     radial-gradient(42% 38% at 72% 84%, rgba(56, 189, 248, 0.55), transparent 65%),
     radial-gradient(36% 34% at 22% 78%, rgba(99, 102, 241, 0.5), transparent 65%),
     linear-gradient(140deg, #1e293b 0%, #0b1220 55%, #020617 100%);
-  filter: saturate(1.08);
-  animation: auroraShift 22s ease-in-out infinite alternate;
-}
-@keyframes auroraShift {
-  0%   { transform: translate3d(0, 0, 0) scale(1); }
-  100% { transform: translate3d(-2%, -1%, 0) scale(1.04); }
 }
 
 /* 噪点：内嵌 SVG turbulence，overlay 混合 */
@@ -175,11 +169,10 @@ async function onSubmit() {
   position: absolute;
   inset: 0;
   z-index: 0;
-  opacity: 0.16;
+  opacity: 0.08;
   pointer-events: none;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.65 0'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
   background-size: 200px 200px;
-  mix-blend-mode: overlay;
 }
 
 /* vignette：中部一圈暗，把焦点收到卡片 */
@@ -201,8 +194,8 @@ async function onSubmit() {
   background: rgba(255, 255, 255, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.55);
   border-radius: 18px;
-  backdrop-filter: blur(18px) saturate(1.1);
-  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   box-shadow:
     0 20px 50px -16px rgba(2, 6, 23, 0.55),
     0 6px 20px -10px rgba(37, 99, 235, 0.35),
