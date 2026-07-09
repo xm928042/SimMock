@@ -294,10 +294,13 @@ async function onChangePassword() {
 
 .app-main {
   flex: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
   max-width: 1920px;
   margin: 0 auto;
   padding: 12px 20px 20px;
-  width: 100%;
 }
 
 </style>
