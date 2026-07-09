@@ -105,11 +105,7 @@
           </span>
         </template>
       </el-table-column>
-     <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip>
-        <template #default="{ row }">
-          <span>{{ extractDisplayPath(row.request_path) }}</span>
-        </template>
-      </el-table-column>
+     <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip />
       <el-table-column prop="api_name" label="接口名称" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.api_name" class="lg-api-name">{{ row.api_name }}</span>
@@ -331,22 +327,6 @@ async function onDeleteSelected() {
  * - filtered：按当前筛选条件删（含 method/status/path/rule/since/until）
  * - all：删除本项目全部日志（更严格的二次确认）
  */
-/**
- * 从完整请求路径中提取展示路径：
- * - /mock/{project_code}/api/users → /api/users
- * - /mock/{project_code} → /
- * - 其他路径 → /
- */
-function extractDisplayPath(fullPath: string | null | undefined): string {
-  if (!fullPath) return '/'
-  // 匹配 /mock/{project_code}/ 后面的部分
-  const match = fullPath.match(/^\/mock\/[^/]+(\/.*)?$/)
-  if (match) {
-    return match[1] || '/'
-  }
-  return '/'
-}
-
 async function onClearCommand(cmd: 'filtered' | 'all') {
   if (cmd === 'filtered') {
     try {
@@ -364,6 +344,7 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
     await load()
     return
   }
+  // 全部清空：不带任何筛选也不带 ids
   try {
     await ElMessageBox.confirm(
       '将清空本项目的全部调用日志，此操作不可恢复。是否继续？',

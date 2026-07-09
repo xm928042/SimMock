@@ -16,7 +16,7 @@
           <span :class="['m-tag', `m-${detail.request_method.toLowerCase()}`]">
             {{ detail.request_method }}
           </span>
-          <span class="ld-path">{{ extractDisplayPath(detail.request_path) }}</span>
+          <span class="ld-path">{{ detail.request_path }}</span>
           <!--
             右侧标签组单独放进一个 flex item，避免和 ld-toggle 重叠。
             wrap 时整组一起换行，不会再被绝对定位的 switch 压住。
@@ -113,21 +113,6 @@ const RULE_LABELS: Record<string, string> = {
 function ruleLabel(rule: string | null | undefined): string {
   if (!rule) return '—'
   return RULE_LABELS[rule] || rule
-}
-
-/**
- * 从完整请求路径中提取展示路径：
- * - /mock/{project_code}/api/users → /api/users
- * - /mock/{project_code} → /
- * - 其他路径 → /
- */
-function extractDisplayPath(fullPath: string | null | undefined): string {
-  if (!fullPath) return '/'
-  const match = fullPath.match(/^\/mock\/[^/]+(\/.*)?$/)
-  if (match) {
-    return match[1] || '/'
-  }
-  return '/'
 }
 
 const props = defineProps<{
