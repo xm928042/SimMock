@@ -936,9 +936,11 @@ async function onSave() {
     const payload = toRaw(form)
     const { data } = await updateExample(payload.id, payload)
     ElMessage.success('已保存')
-    // 用刚刚保存返回值作为新的 snapshot，避免乐观更新与服务器实际值漂移
-    savedSnapshot = snapshotOf(data)
+    // 先把服务器返回值合入 form，再用 form 当前状态做 snapshot，
+    // 保证 snapshot 的属性顺序与 form 一致，避免 isDirty 误判为 true
     Object.assign(form, data)
+    savedSnapshot = snapshotOf(toRaw(form))
+    isDirty.value = false
     emit('saved', data)
   } finally {
     saving.value = false
