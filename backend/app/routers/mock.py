@@ -29,6 +29,8 @@ from fastapi import APIRouter, Depends, Request, Response
 from app.db import get_session
 from app.services.log_writer import write_log
 from app.services.mock_router import match_request
+from app.models.project import Project
+from sqlalchemy import select
 from app.template import (
     TemplateRenderError,
     render_json,
@@ -93,6 +95,8 @@ async def mock_entry(
     query = _query_dict(request)
     # mock 引擎里的 sub_path 必须以 "/" 开头，FastAPI 默认不带，这里补
     full_sub_path = "/" + sub_path if not sub_path.startswith("/") else sub_path
+    # 日志记录完整 mock 路径（含 /mock/{project_code} 前缀），方便前端直接展示请求地址
+    mock_path = f"/mock/{project_code}{full_sub_path}"
 
     result = await match_request(
         session,
@@ -104,32 +108,51 @@ async def mock_entry(
         body=body_text,
     )
 
+    # 预先查找项目 ID，即使未命中也能正确记录日志
+    project_id_for_log: int | None = None
+    if result is not None:
+        project_id_for_log = result.project.id
+    else:
+        # 未命中时也尝试查找项目，以便关联日志
+        proj = (
+            await session.execute(
+                select(Project).where(Project.code == project_code)
+            )
+        ).scalar_one_or_none()
+        if proj is not None:
+            project_id_for_log = proj.id
+
     if result is None:
         # 未命中：仍然记一条日志，方便排查
         elapsed = int((time.perf_counter() - started) * 1000)
+        unmatched_body = '{"error":"not_matched","message":"no mock api matched"}'
+        unmatched_headers = {
+            "Content-Type": "application/json",
+            "Vary": "Origin",
+        }
         await write_log(
             session,
-            project_id=None,
+            project_id=project_id_for_log,
             api_id=None,
             api_name=None,
             example_id=None,
             example_name=None,
             request_method=request.method,
-            request_path=full_sub_path,
+            request_path=str(request.url.path),
             request_headers=headers,
             request_query=query,
             request_body=body_text,
             response_status=404,
-            response_headers=None,
-            response_body=None,
+            response_headers=unmatched_headers,
+            response_body=unmatched_body,
             latency_ms=elapsed,
             client_ip=_client_ip(request),
             matched_rule="not_matched",
         )
         return Response(
             status_code=404,
-            content='{"error":"not_matched","message":"no mock api matched"}',
-            media_type="application/json",
+            content=unmatched_body,
+            headers=unmatched_headers,
         )
 
     example = result.example
@@ -234,7 +257,7 @@ async def mock_entry(
             example_id=example.id,
             example_name=example.name,
             request_method=request.method,
-            request_path=full_sub_path,
+            request_path=str(request.url.path),
             request_headers=headers,
             request_query=query,
             request_body=body_text,
@@ -259,7 +282,7 @@ async def mock_entry(
         example_id=example.id,
         example_name=example.name,
         request_method=request.method,
-        request_path=full_sub_path,
+        request_path=str(request.url.path),
         request_headers=headers,
         request_query=query,
         request_body=body_text,
