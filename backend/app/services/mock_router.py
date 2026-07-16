@@ -48,13 +48,17 @@ _TEMPLATE_PARAM_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
 
 @dataclass
 class MatchResult:
-    """匹配结果。"""
+    """匹配结果。
+
+    example 可为 None：表示已命中接口（API）但该接口下没有可用的响应模板
+    （example），外层路由器据此返回与「未命中接口」不同的响应。
+    """
 
     project: Project
     api: Api
-    example: ApiExample
+    example: ApiExample | None
     path_params: dict[str, str]
-    matched_rule: str  # exact / template / regex
+    matched_rule: str  # exact / template / regex / contains
 
 
 def _match_exact(api_path: str, sub_path: str) -> dict[str, str] | None:
@@ -345,11 +349,10 @@ async def match_request(
 ) -> MatchResult | None:
     """Mock 路由的核心入口。
 
-    返回 None 的几种情况：
-    - project_code 不存在
-    - 项目下没有 method 匹配的 API
-    - 候选 API 全部不匹配 path
-    - 命中 API 但没有可用 example
+    返回 None 表示「未命中接口」（project_code 不存在 / 项目下没有 method 匹配
+    的 API / 候选 API 全部不匹配 path）。
+    命中接口但该接口下没有可用 example 时返回 MatchResult(example=None)，
+    外层路由器据此返回与「未命中接口」不同的响应（详见 app/routers/mock.py）。
     """
     method = method.upper()
 
@@ -393,7 +396,15 @@ async def match_request(
     )
     chosen = select_example(examples, headers, query, body)
     if chosen is None:
-        return None
+        # 命中了接口但没有可用 example：返回 example=None 的结果，
+        # 让路由器区分「未命中接口」与「未命中响应模板」两种场景。
+        return MatchResult(
+            project=project,
+            api=best_api,
+            example=None,
+            path_params=path_params,
+            matched_rule=best_api.match_type,
+        )
 
     return MatchResult(
         project=project,

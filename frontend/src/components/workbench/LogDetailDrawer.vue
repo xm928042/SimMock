@@ -106,9 +106,10 @@ const RULE_LABELS: Record<string, string> = {
   exact: '精确匹配',
   template: '模板匹配',
   contains: '包含匹配',
-  regex: '正则匹配',
-  not_matched: '未匹配',
-  render_failed: '模板渲染失败',
+ regex: '正则匹配',
+  not_matched: '未命中模板',
+  not_found_api: '未命中接口',
+ render_failed: '模板渲染失败',
 }
 function ruleLabel(rule: string | null | undefined): string {
   if (!rule) return '—'

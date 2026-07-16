@@ -8,6 +8,8 @@
   wait_timeout + pool_recycle 组合已等效覆盖
 """
 
+from typing import Any
+
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -21,18 +23,20 @@ class Base(DeclarativeBase):
 
 
 settings = get_settings()
-engine = create_async_engine(
-    settings.db_url,
-    echo=False,
-    pool_recycle=300,
-    pool_size=5,
-    max_overflow=10,
-)
+# SQLite（测试用内存库）不支持 pool_size / max_overflow，且无需 SET wait_timeout，
+# 仅对 MySQL 等服务端库启用连接池调优与会话保活。
+_is_sqlite = settings.db_url.startswith("sqlite")
+_engine_kwargs: dict[str, Any] = {"echo": False, "pool_recycle": 300}
+if not _is_sqlite:
+    _engine_kwargs.update(pool_size=5, max_overflow=10)
+engine = create_async_engine(settings.db_url, **_engine_kwargs)
 
 
 @event.listens_for(engine.sync_engine, "connect")
 def _set_long_wait_timeout(dbapi_conn, connection_record):
     """每个新连接设置 wait_timeout=86400（24h），防止 MySQL 主动断开空闲连接。"""
+    if _is_sqlite:
+        return
     cursor = dbapi_conn.cursor()
     cursor.execute("SET SESSION wait_timeout=86400")
     cursor.close()

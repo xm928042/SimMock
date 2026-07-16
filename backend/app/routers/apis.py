@@ -100,7 +100,7 @@ async def create_api(
         path=body.path,
         match_type=body.match_type,
         priority=body.priority,
-        name=body.name,
+        name=body.name or body.path[:100],
         description=body.description,
     )
     session.add(api)

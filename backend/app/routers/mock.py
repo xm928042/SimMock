@@ -122,14 +122,12 @@ async def mock_entry(
         if proj is not None:
             project_id_for_log = proj.id
 
+    elapsed = int((time.perf_counter() - started) * 1000)
+
+    # 情况一：未命中接口（project 不存在 / 没有匹配的 API / path 不匹配）
     if result is None:
-        # 未命中：仍然记一条日志，方便排查
-        elapsed = int((time.perf_counter() - started) * 1000)
-        unmatched_body = '{"error":"not_matched","message":"no mock api matched"}'
-        unmatched_headers = {
-            "Content-Type": "application/json",
-            "Vary": "Origin",
-        }
+        err_body = '{"error":"not_found_api","message":"not found api"}'
+        err_headers = {"Content-Type": "application/json", "Vary": "Origin"}
         await write_log(
             session,
             project_id=project_id_for_log,
@@ -143,17 +141,38 @@ async def mock_entry(
             request_query=query,
             request_body=body_text,
             response_status=404,
-            response_headers=unmatched_headers,
-            response_body=unmatched_body,
+            response_headers=err_headers,
+            response_body=err_body,
+            latency_ms=elapsed,
+            client_ip=_client_ip(request),
+            matched_rule="not_found_api",
+        )
+        return Response(status_code=404, content=err_body, headers=err_headers)
+
+    # 情况二：命中接口但没有可用的响应模板（example）
+    if result.example is None:
+        err_body = '{"error":"not_matched","message":"not found matched"}'
+        err_headers = {"Content-Type": "application/json", "Vary": "Origin"}
+        await write_log(
+            session,
+            project_id=result.project.id,
+            api_id=result.api.id,
+            api_name=result.api.name,
+            example_id=None,
+            example_name=None,
+            request_method=request.method,
+            request_path=str(request.url.path),
+            request_headers=headers,
+            request_query=query,
+            request_body=body_text,
+            response_status=406,
+            response_headers=err_headers,
+            response_body=err_body,
             latency_ms=elapsed,
             client_ip=_client_ip(request),
             matched_rule="not_matched",
         )
-        return Response(
-            status_code=404,
-            content=unmatched_body,
-            headers=unmatched_headers,
-        )
+        return Response(status_code=406, content=err_body, headers=err_headers)
 
     example = result.example
     project = result.project
@@ -254,6 +273,7 @@ async def mock_entry(
             session,
             project_id=project.id,
             api_id=result.api.id,
+            api_name=result.api.name,
             example_id=example.id,
             example_name=example.name,
             request_method=request.method,

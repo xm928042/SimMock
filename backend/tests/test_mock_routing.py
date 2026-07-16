@@ -97,7 +97,8 @@ async def test_mock_not_matched_returns_404_and_logs(session):
     logs = (await session.execute(select(RequestLog))).scalars().all()
     assert len(logs) == 1
     assert logs[0].response_status == 404
-    assert logs[0].matched_rule == "not_matched"
+    assert logs[0].matched_rule == "not_found_api"
+    assert r.json() == {"error": "not_found_api", "message": "not found api"}
 
 
 @pytest.mark.asyncio
@@ -178,3 +179,26 @@ async def test_mock_header_match_selects_example(session):
         vip = await c.get("/mock/demo/users", headers={"X-Tag": "vip"})
     assert normal.json() == "default"
     assert vip.json() == "vip"
+
+
+
+@pytest.mark.asyncio
+async def test_mock_api_without_example_returns_406_and_logs(session):
+    """命中接口但该接口下没有可用响应模板 -> 406 + not_matched。"""
+    p = await _seed_project(session)
+    api = Api(project_id=p.id, method="GET", path="/orders", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/demo/orders")
+    assert r.status_code == 406
+    assert r.json() == {"error": "not_matched", "message": "not found matched"}
+
+    logs = (await session.execute(select(RequestLog))).scalars().all()
+    assert len(logs) == 1
+    assert logs[0].response_status == 406
+    assert logs[0].matched_rule == "not_matched"
+    assert logs[0].api_id == api.id
