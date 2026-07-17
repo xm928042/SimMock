@@ -105,14 +105,9 @@ async def require_member(
         async def x(project: Annotated[Project, Depends(require_member)]):
             ...
 
-    公开项目（is_public=True）对所有登录用户视为有读权限，所以也通过。
-    注意：写操作必须用 require_member 之外再校验"非只读"，目前 V1 简化为
-    member 即可写；如果项目是 public 但请求是写操作，应改用 require_member_strict
-    （V2 添加）。这里先保证 member/owner/public 都能进。
+    仅允许管理员、owner 或 member 表中的成员通过。
     """
     if getattr(current_user, "is_admin", False):
-        return project
-    if project.is_public:
         return project
     if await _is_member(session, project, current_user.id):
         return project
@@ -147,12 +142,9 @@ async def assert_member(
     """断言 user 是 project 的成员；不是则抛 FORBIDDEN。
 
     与 require_member 行为保持一致：
-    - 公开项目对所有登录用户视为成员
-    - owner 与 member 表均算成员
+    - 仅管理员、owner 或 member 表成员可通过
     """
     if getattr(user, "is_admin", False):
-        return project
-    if project.is_public:
         return project
     if await _is_member(session, project, user.id):
         return project

@@ -101,7 +101,6 @@ async def list_projects(
                 or_(
                     Project.owner_id == current_user.id,
                     Project.id.in_(joined_subq),
-                    Project.is_public.is_(True),
                 )
             )
 
