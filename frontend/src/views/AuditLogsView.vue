@@ -264,6 +264,9 @@ async function onRestore(row: AuditLogEntry) {
 
 onMounted(async () => {
   await loadProjects()
+  if (projects.value.length > 0 && filters.project_id === undefined) {
+    filters.project_id = projects.value[0].id
+  }
   await load()
 })
 </script>
