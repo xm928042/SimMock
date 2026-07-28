@@ -161,6 +161,24 @@ async def test_validate_bad_json(session):
 
 
 @pytest.mark.asyncio
+async def test_validate_bare_expr_hint(session):
+    # 值位置写裸 ${...} 不是合法 JSON：报错应提示用引号包裹，
+    # 并澄清整段表达式会还原为原始类型（避免用户误以为加引号会变字符串）。
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.post(
+            "/api/v1/template/validate",
+            headers=headers,
+            json={"template": '{"id": ${random_int(1, 100)}}', "mode": "json"},
+        )
+    body = r.json()
+    assert body["ok"] is False
+    bad = next(i for i in body["issues"] if i["code"] == "json_parse_error")
+    assert "引号" in bad["message"]
+    assert "原始类型" in bad["message"]
+
+
+@pytest.mark.asyncio
 async def test_validate_if_must_be_str(session):
     headers = await _auth_headers(session)
     async with await _client() as c:

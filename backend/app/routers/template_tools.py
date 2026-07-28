@@ -474,11 +474,21 @@ async def validate(
         try:
             tree = json.loads(template)
         except json.JSONDecodeError as e:
+            msg = friendly_json_error(e)
+            # 用户最常踩的坑：在 JSON 值位置写裸 ${...} 表达式（非合法 JSON）。
+            # 整段 "${expr}" 会被 _render_string 还原为原始类型，这里提示加引号，
+            # 顺带澄清"加引号会让 int/bool 退化为字符串"的常见误解。
+            if "${" in template:
+                msg += (
+                    "；若在值位置使用了 ${...} 模板表达式，需用引号包裹"
+                    "（如 \"${random_int(1,100)}\"），整段表达式会自动"
+                    "还原为原始类型（int/bool 不会变成字符串）"
+                )
             issues.append(
                 ValidateIssue(
                     level="error",
                     code="json_parse_error",
-                    message=friendly_json_error(e),
+                    message=msg,
                     line=e.lineno,
                     column=e.colno,
                 )

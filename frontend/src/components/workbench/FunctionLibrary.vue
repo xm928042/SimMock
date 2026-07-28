@@ -53,7 +53,8 @@
         <div class="expr-hint">
           运行裸表达式，例如 <code>random_int(1,100)</code> 或
           <code>request.query.x</code>；也支持直接粘 <code>${'$'}{...}</code>
-          模板片段（运行时会自动剥外壳）。
+          模板片段（运行时会自动剥外壳）。在 JSON 响应模板里，表达式值需用引号
+          包裹（如 <code>"${'$'}{random_int(1,100)}"</code>），整段表达式会自动还原为原始类型。
         </div>
         <el-input
           v-model="expr"
