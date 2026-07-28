@@ -261,6 +261,83 @@ def test_select_example_empty_dict_conditions_treated_as_no_conditions():
 
     assert select_example([default, empty_cond], {}, {}) is default
 
+
+
+def test_select_example_specificity_longer_contains_wins():
+    """多候选同时命中时，contains 值越长越专一：contains "ZX" 应胜过 contains "X"。
+
+    回归用户场景：两个 stub 规则分别是"包含 X"和"包含 ZX"，传 "ZX" 时旧逻辑取
+    声明靠前者（这里把短规则 "X" 排前），新逻辑应选更精确的 "ZX"。
+    """
+    now = datetime.now(timezone.utc)
+    short = ApiExample(api_id=1, name="contains-X", is_default=False)
+    short.match_query = {"kw": {"operator": "contains", "value": "X"}}
+    short.sort_order = 1  # 故意排前，验证精确度优先于声明顺序
+    short.created_at = now
+
+    long = ApiExample(api_id=1, name="contains-ZX", is_default=False)
+    long.match_query = {"kw": {"operator": "contains", "value": "ZX"}}
+    long.sort_order = 2
+    long.created_at = now + timedelta(seconds=1)
+
+    chosen = select_example([short, long], {}, {"kw": "abcZXdef"})
+    assert chosen is long, f"应选更精确的 contains-ZX，实际 {chosen.name!r}"
+
+
+def test_select_example_specificity_tie_falls_back_to_sort_order():
+    """精确度相同时回退 sort_order：值相同的两个 contains，sort_order 小者胜。"""
+    now = datetime.now(timezone.utc)
+    a = ApiExample(api_id=1, name="a", is_default=False)
+    a.match_query = {"kw": {"operator": "contains", "value": "ZX"}}
+    a.sort_order = 5
+    a.created_at = now + timedelta(seconds=2)  # 故意 created_at 更晚
+
+    b = ApiExample(api_id=1, name="b", is_default=False)
+    b.match_query = {"kw": {"operator": "contains", "value": "ZX"}}
+    b.sort_order = 1  # 靠前
+    b.created_at = now
+
+    chosen = select_example([a, b], {}, {"kw": "xZXy"})
+    assert chosen is b, f"精确度并列时应取 sort_order 小者，实际 {chosen.name!r}"
+
+
+def test_select_example_specificity_equalto_beats_contains():
+    """equalTo 比 contains 更专一：同值时 equalTo（强约束）应胜。"""
+    now = datetime.now(timezone.utc)
+    ct = ApiExample(api_id=1, name="contains", is_default=False)
+    ct.match_query = {"kw": {"operator": "contains", "value": "ZX"}}
+    ct.sort_order = 1  # 靠前
+    ct.created_at = now
+
+    eq = ApiExample(api_id=1, name="equalto", is_default=False)
+    eq.match_query = {"kw": {"operator": "equalTo", "value": "ZX"}}
+    eq.sort_order = 2
+    eq.created_at = now + timedelta(seconds=1)
+
+    chosen = select_example([ct, eq], {}, {"kw": "ZX"})
+    assert chosen is eq, f"equalTo 应优于 contains，实际 {chosen.name!r}"
+
+
+def test_select_example_specificity_more_conditions_win():
+    """条件更多的 example 更窄，应优先：两条件 example 胜过单条件。"""
+    now = datetime.now(timezone.utc)
+    one = ApiExample(api_id=1, name="one-cond", is_default=False)
+    one.match_query = {"kw": {"operator": "contains", "value": "ZX"}}
+    one.sort_order = 1
+    one.created_at = now
+
+    two = ApiExample(api_id=1, name="two-cond", is_default=False)
+    two.match_query = {
+        "kw": {"operator": "contains", "value": "ZX"},
+        "env": {"operator": "equalTo", "value": "prod"},
+    }
+    two.sort_order = 2
+    two.created_at = now + timedelta(seconds=1)
+
+    chosen = select_example([one, two], {}, {"kw": "xZXy", "env": "prod"})
+    assert chosen is two, f"条件更多者应优先，实际 {chosen.name!r}"
+
+
 @pytest.mark.asyncio
 async def test_match_contains_hits_substring(session):
     """contains：api.path 出现在请求 path 中即命中，不抽参数。"""

@@ -18,12 +18,15 @@ API 匹配：
   4. 仍并列：created_at 早的优先
 
 Example 选择：
-  1. 遍历 api 下非默认 example，逐个比对 match_headers / match_query
+  1. 遍历 api 下非默认 example，逐个比对 match_headers / match_query / match_body
      - headers 比较按 key 大小写不敏感
      - 仅判断 example 声明的字段，未声明字段不参与
-  2. 第一个命中的胜出（按 created_at）
+  2. 多个命中时按"条件精确度"排序取最优（不再取首个命中）：
+     - 精确度 = (条件总数, equalTo/matches 强约束数, 命中值总长度)
+     - 值越长越专一：contains "ZX" 优于 contains "X"（后者仅因 "X" 是子串而命中）
+     - 精确度相同时回退 sort_order（拖拽顺序），再 created_at
   3. 无命中则回退到 is_default=True 的 example
-  4. 无 default → 返回 None（外层路由器将 404）
+  4. 无 default -> 返回 None（外层路由器将 404）
 
 本模块为纯 async 函数，方便单元测试用内存 SQLite。
 """
@@ -239,6 +242,90 @@ def _check_condition(actual: Any, operator: str, expected: str, case_insensitive
     return actual_str == expected_str
 
 
+def _parse_cond(cond: Any) -> tuple[str, str]:
+    """解析单个匹配条件，兼容两种格式：
+    - 纯字符串 -> (equalTo, 该字符串)
+    - dict -> (operator, value)，缺省 operator=equalTo、value=""
+    """
+    if isinstance(cond, str):
+        return "equalTo", cond
+    if isinstance(cond, dict):
+        return cond.get("operator", "equalTo"), cond.get("value", "")
+    return "equalTo", ""
+
+
+def _example_match_score(
+    example: ApiExample,
+    headers: dict[str, str],
+    query: dict[str, str],
+    body: str | None = None,
+) -> tuple[int, int, int] | None:
+    """返回 example 的精确度键，或 None 表示不命中。
+
+    与 _example_matches 同语义（每个声明条件都必须满足），但额外产出
+    (条件总数, equalTo/matches 强约束数, 命中值总长度) 供 select_example
+    在多候选间排序。任一条件不满足立即返回 None。
+
+    精确度设计（越大越优先）：
+      - 条件总数：声明越多越窄（AND 语义）
+      - 强约束数：equalTo / matches 计 1（约束具体值形态）
+      - 值总长度：equalTo / contains / matches 的 value/pattern 长度之和；
+        值越长越专一--contains "ZX" 应优于 contains "X"（后者仅因子串而命中）
+    """
+    total_cond = 0
+    total_strong = 0
+    total_value_len = 0
+
+    if example.match_headers:
+        req_h = _headers_lower(headers)
+        for k, cond in _headers_lower(example.match_headers).items():
+            operator, expected = _parse_cond(cond)
+            actual = req_h.get(k)
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
+                return None
+            total_cond += 1
+            if operator in ("equalTo", "matches"):
+                total_strong += 1
+            if operator in ("equalTo", "contains", "matches"):
+                total_value_len += len(str(expected))
+
+    if example.match_query:
+        for k, cond in example.match_query.items():
+            operator, expected = _parse_cond(cond)
+            actual = query.get(k)
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
+                return None
+            total_cond += 1
+            if operator in ("equalTo", "matches"):
+                total_strong += 1
+            if operator in ("equalTo", "contains", "matches"):
+                total_value_len += len(str(expected))
+
+    if example.match_body:
+        body_json = None
+        if body:
+            try:
+                body_json = json.loads(body)
+            except (json.JSONDecodeError, TypeError):
+                return None
+        for field_path, cond in example.match_body.items():
+            operator, expected = _parse_cond(cond)
+            actual = _resolve_json_path(body_json, field_path)
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
+                return None
+            total_cond += 1
+            if operator in ("equalTo", "matches"):
+                total_strong += 1
+            if operator in ("equalTo", "contains", "matches"):
+                total_value_len += len(str(expected))
+
+    return (total_cond, total_strong, total_value_len)
+
+
+
 def _example_matches(
     example: ApiExample,
     headers: dict[str, str],
@@ -247,59 +334,13 @@ def _example_matches(
 ) -> bool:
     """判断 example 的 match_headers / match_query / match_body 条件是否被请求满足。
 
-    语义：example 声明的每个条件都必须满足。
+    语义：example 声明的每个条件都必须满足。委托 _example_match_score（命中即非 None）。
     - headers 比较 key 大小写不敏感，支持 equalTo / contains / matches / notEqual / absent / exists
     - query 支持 equalTo / contains / matches / notEqual / absent / exists
     - body 支持 equalTo / contains / matches / notEqual / absent / exists
     """
-    if example.match_headers:
-        req_h = _headers_lower(headers)
-        for k, cond in _headers_lower(example.match_headers).items():
-            if isinstance(cond, str):
-                operator, expected = "equalTo", cond
-            elif isinstance(cond, dict):
-                operator = cond.get("operator", "equalTo")
-                expected = cond.get("value", "")
-            else:
-                continue
-            actual = req_h.get(k)
-            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
-            if not _check_condition(actual, operator, expected, ci):
-                return False
-    if example.match_query:
-        for k, cond in example.match_query.items():
-            if isinstance(cond, str):
-                operator, expected = "equalTo", cond
-            elif isinstance(cond, dict):
-                operator = cond.get("operator", "equalTo")
-                expected = cond.get("value", "")
-            else:
-                continue
-            actual = query.get(k)
-            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
-            if not _check_condition(actual, operator, expected, ci):
-                return False
-    if example.match_body:
-        body_json = None
-        if body:
-            try:
-                body_json = json.loads(body)
-            except (json.JSONDecodeError, TypeError):
-                return False
-        for field_path, cond in example.match_body.items():
-            # 兼容两种格式：纯字符串（equalTo）或 {operator, value}
-            if isinstance(cond, str):
-                operator, expected = "equalTo", cond
-            elif isinstance(cond, dict):
-                operator = cond.get("operator", "equalTo")
-                expected = cond.get("value", "")
-            else:
-                continue
-            actual = _resolve_json_path(body_json, field_path)
-            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
-            if not _check_condition(actual, operator, expected, ci):
-                return False
-    return True
+    return _example_match_score(example, headers, query, body) is not None
+
 
 
 def select_example(
@@ -311,12 +352,16 @@ def select_example(
     """从 examples 里挑选最合适的样本。
 
     优先级：
-      1. 非 default 且条件匹配的（按 created_at 取最早一个）
-      2. is_default 的
-      3. 都没有 → None
+      1. 非 default 且条件匹配的候选里，按"条件精确度"取最优：
+         精确度 = (条件总数, equalTo/matches 强约束数, 命中值总长度)，越大越优先。
+         值越长越专一：contains "ZX" 优于 contains "X"。
+         精确度相同时回退 sort_order（拖拽顺序），再 created_at。
+      2. 无命中则回退 is_default 的
+      3. 都没有 -> None
     """
-    # 按 created_at 升序，保证"早的优先"
-    ordered = sorted(examples, key=lambda e: e.created_at or 0)
+    # 先按 (sort_order, created_at) 升序预排：声明顺序靠前者优先，作精确度并列时的兜底
+    ordered = sorted(examples, key=lambda e: (e.sort_order or 0, e.created_at or 0))
+    scored: list[tuple[tuple[int, int, int], ApiExample]] = []
     for ex in ordered:
         if ex.is_default:
             continue
@@ -329,8 +374,13 @@ def select_example(
         # 副本的 json。
         if not ex.match_headers and not ex.match_query and not ex.match_body:
             continue
-        if _example_matches(ex, headers, query, body):
-            return ex
+        score = _example_match_score(ex, headers, query, body)
+        if score is not None:
+            scored.append((score, ex))
+    if scored:
+        # 精确度高的优先；相同精确度保持预排顺序（sort_order 升序）--稳定排序
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return scored[0][1]
     # 回退到 default
     for ex in ordered:
         if ex.is_default:
