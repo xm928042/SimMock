@@ -11,9 +11,9 @@ _counter: dict[str, int] = {}
 
 
 def uuid_v4() -> str:
-    """标准 UUID v4，不带破折号。
+    """标准 UUID v4 字符串（带破折号）。
 
-    在模板里命名为 uuid()，避免与 Python 内置 uuid 模块同名混淆。
+    模板里以 uuid_v4() 调用，与函数库元数据 / 用户手册命名一致。
     """
     return str(uuid.uuid4())
 
@@ -57,7 +57,7 @@ def _reset_counters() -> None:
 
 def export() -> dict[str, object]:
     return {
-        "uuid": uuid_v4,
+        "uuid_v4": uuid_v4,
         "uuid_short": uuid_short,
         "snowflake": snowflake,
         "incr": incr,

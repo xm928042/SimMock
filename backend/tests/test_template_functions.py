@@ -44,6 +44,16 @@ def test_uuid_short_length_and_format():
     assert re.fullmatch(r"[0-9a-f]{8}", v)
 
 
+def test_uuid_v4_standard_format():
+    # 修复 manual 元数据(uuid_v4) 与注册名(旧为 uuid) 不一致：
+    # 函数库面板点 uuid_v4 试运行必须能真正调用到该函数。
+    v = render_text("${uuid_v4()}", _ctx())
+    assert re.fullmatch(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+        v,
+    )
+
+
 def test_incr_grows():
     a = int(render_text("${incr('k')}", _ctx()))
     b = int(render_text("${incr('k')}", _ctx()))
