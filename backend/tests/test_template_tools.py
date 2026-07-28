@@ -359,13 +359,15 @@ async def test_manual_returns_markdown(session):
     assert r.status_code == 200
     body = r.json()
     assert body["format"] == "markdown"
-    # 关键字段必须出现，避免手册被改残
-    assert "Mock API Platform 模板用户手册" in body["content"]
+    # 手册标题与正文标识必须出现，避免手册被改残（标题由 46738fb 手册重写）
+    assert "# 用户手册" in body["content"]
+    assert "Mock API Platform" in body["content"]
     assert "$repeat" in body["content"]
 
 
 @pytest.mark.asyncio
-async def test_manual_requires_auth():
+async def test_manual_is_public():
+    """手册是公开帮助文档，无需登录即可访问；防止有人误给 manual 加上认证依赖。"""
     async with await _client() as c:
         r = await c.get("/api/v1/template/manual")
-    assert r.status_code in (401, 403)
+    assert r.status_code == 200
