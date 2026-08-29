@@ -141,6 +141,8 @@ export interface AiAssistResult {
 export function aiStatus(projectId: number) {
   return api.get<CurrentAIConfig>(`/api/v1/projects/${projectId}/ai/status`)
 }
+const AI_TIMEOUT_MS = 5 * 60 * 1000 // LLM 多轮生成+本地校验远超默认 30s
+
 export function aiTemplateAssist(
   projectId: number,
   payload: {
@@ -152,7 +154,11 @@ export function aiTemplateAssist(
     max_attempts?: number
   },
 ) {
-  return api.post<AiAssistResult>(`/api/v1/projects/${projectId}/ai/template-assist`, payload)
+  return api.post<AiAssistResult>(
+    `/api/v1/projects/${projectId}/ai/template-assist`,
+    payload,
+    { timeout: AI_TIMEOUT_MS },
+  )
 }
 
 // ---- 数据银行 · AI 供应商配置（CC-switch 式多配置 + 激活切换） ----
@@ -226,7 +232,11 @@ export function aiSqlAssist(
   projectId: number,
   payload: { intent: string; datasource_id: number; max_attempts?: number },
 ) {
-  return api.post<SqlAssistResult>(`/api/v1/projects/${projectId}/ai/sql-assist`, payload)
+  return api.post<SqlAssistResult>(
+    `/api/v1/projects/${projectId}/ai/sql-assist`,
+    payload,
+    { timeout: AI_TIMEOUT_MS },
+  )
 }
 
 export function testAIConfigConnectivity(id: number) {
