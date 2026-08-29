@@ -212,8 +212,16 @@
             </el-select>
           </el-form-item>
           <el-form-item label="SQL（只读）" required>
-            <el-input v-model="opForm.sql_text" type="textarea" :rows="5"
-              placeholder="仅允许 SELECT 语句，例如：&#10;SELECT id, name FROM users WHERE status = 1" />
+            <div class="db-sql-wrap">
+              <el-input v-model="opForm.sql_text" type="textarea" :rows="5"
+                placeholder="仅允许 SELECT 语句，例如：&#10;SELECT id, name FROM users WHERE status = 1" />
+              <div class="db-sql-actions">
+                <el-button size="small" type="primary" plain :loading="aiSqlLoading" @click="aiSqlVisible = true; loadStatusHint()">
+                  <el-icon><promotion /></el-icon>AI 生成 SQL
+                </el-button>
+                <span class="db-hint">生成后会用本数据源真实试运行校验，通过才可应用</span>
+              </div>
+            </div>
           </el-form-item>
         </template>
         <template v-else>
@@ -318,13 +326,58 @@
         <el-button size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
       </template>
     </el-dialog>
+    <!-- AI 生成 SQL 对话框 -->
+    <el-dialog v-model="aiSqlVisible" title="AI 生成 SQL" width="640px" append-to-body>
+      <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
+        title="AI 未启用"
+        description="请先到「AI 配置」Tab 新建并激活一个 AI 供应商配置。" class="db-hint-alert" />
+      <el-form label-position="top" size="small">
+        <el-form-item label="想查什么？（自然语言描述，AI 会自动读取本数据源的表结构）" required>
+          <el-input v-model="aiSqlIntent" type="textarea" :rows="3"
+            placeholder="例如：查最近 10 个注册用户的用户名和创建时间" />
+        </el-form-item>
+      </el-form>
+      <div class="db-sql-actions">
+        <el-button type="primary" size="small" :loading="aiSqlLoading" :disabled="!aiSqlIntent.trim() || !opForm.datasource_id"
+          @click="onGenerateSql">
+          <el-icon><promotion /></el-icon>生成并在本数据源试运行
+        </el-button>
+      </div>
+      <template v-if="aiSqlResult">
+        <div class="db-section-title">
+          试运行结果
+          <el-tag v-if="aiSqlResult.run_ok" size="small" type="success">通过（{{ aiSqlResult.row_count }} 行样例）</el-tag>
+          <el-tag v-else size="small" type="danger">未通过（第 {{ aiSqlResult.attempts }} 轮）</el-tag>
+        </div>
+        <el-alert v-if="aiSqlResult.error" type="error" :closable="false" :title="aiSqlResult.error" />
+        <template v-if="aiSqlResult.run_ok">
+          <div class="db-section-title">生成的 SQL</div>
+          <pre class="db-pre">{{ aiSqlResult.sql }}</pre>
+          <div v-if="aiSqlResult.sample_rows.length" class="db-section-title">样例数据</div>
+          <pre v-if="aiSqlResult.sample_rows.length" class="db-pre">{{ formatJson(aiSqlResult.sample_rows) }}</pre>
+          <div v-if="(aiSqlResult.capture_suggestions || []).length" class="db-section-title">捕获建议（点击应用）</div>
+          <div v-if="(aiSqlResult.capture_suggestions || []).length" class="db-capture-list">
+            <div v-for="(s, i) in aiSqlResult.capture_suggestions" :key="i" class="db-capture-row">
+              <el-tag size="small">{{ s.var }}</el-tag>
+              <span class="db-hint">{{ s.path }}</span>
+              <el-button size="small" text type="primary" @click="opForm.captureRules.push({ var: s.var, path: s.path })">应用</el-button>
+            </div>
+          </div>
+        </template>
+      </template>
+      <template #footer>
+        <el-button size="small" @click="aiSqlVisible = false">关闭</el-button>
+        <el-button size="small" type="primary" :disabled="!aiSqlResult || !aiSqlResult.run_ok"
+          @click="onApplyAiSql">应用到 SQL</el-button>
+      </template>
+    </el-dialog>
   </el-drawer>
 </template>
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus } from '@element-plus/icons-vue'
+import { Plus, Promotion } from '@element-plus/icons-vue'
 import {
   activateAIConfig,
   createAIConfig,
@@ -347,6 +400,11 @@ import {
   updateVariable,
   type AIConfig as AIConfigItem,
   type AIConfigPayload,
+  aiSqlAssist,
+  currentAIConfig,
+  type CurrentAIConfig,
+  type SqlAssistResult,
+  type AIConfigPayload as _AIP,
   type BankOperation,
   type BankVariable,
   type DataSource,
@@ -642,6 +700,48 @@ async function onDeleteAi(row: AIConfigItem) {
   emit('changed')
 }
 
+// ---- AI 生成 SQL（db_query 操作） ----
+const aiSqlVisible = ref(false)
+const aiSqlIntent = ref('')
+const aiSqlLoading = ref(false)
+const aiSqlResult = ref<SqlAssistResult | null>(null)
+const aiStatusInfo = ref<CurrentAIConfig | null>(null)
+
+async function loadStatusHint() {
+  try {
+    const { data } = await currentAIConfig(props.projectId)
+    aiStatusInfo.value = data
+  } catch {
+    aiStatusInfo.value = null
+  }
+}
+
+async function onGenerateSql() {
+  if (!props.projectId || !opForm.value.datasource_id) {
+    ElMessage.warning('请先选择数据源')
+    return
+  }
+  aiSqlLoading.value = true
+  aiSqlResult.value = null
+  try {
+    const { data } = await aiSqlAssist(props.projectId, {
+      intent: aiSqlIntent.value,
+      datasource_id: Number(opForm.value.datasource_id),
+    })
+    aiSqlResult.value = data
+  } finally {
+    aiSqlLoading.value = false
+  }
+}
+
+function onApplyAiSql() {
+  if (aiSqlResult.value?.run_ok) {
+    opForm.value.sql_text = aiSqlResult.value.sql
+    aiSqlVisible.value = false
+    ElMessage.success('已应用到 SQL（记得保存操作）')
+  }
+}
+
 function formatJson(v: unknown): string {
   try {
     return JSON.stringify(v, null, 2)
@@ -687,6 +787,18 @@ function formatJson(v: unknown): string {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.db-sql-wrap {
+  width: 100%;
+}
+.db-sql-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.db-hint-alert {
+  margin-bottom: 10px;
 }
 .db-capture-row {
   display: flex;

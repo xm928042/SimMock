@@ -213,6 +213,161 @@ def _build_validation_context(
     )
 
 
+# ---- AI 生成数据库查询 SQL（数据银行 · db_query 操作） ----
+
+_MAX_SCHEMA_CHARS = 12_000
+
+
+def build_sql_system_prompt() -> str:
+    return """你是 Mock 平台「数据银行」的 SQL 助手。用户用自然语言描述想查的数据，你生成一条只读 SELECT 语句。
+
+## 硬性规则（违反即失败）
+1. 只能生成单条 SELECT 语句；禁止 INSERT/UPDATE/DELETE/DDL 等任何写操作
+2. 不允许多语句（除结尾分号外不能出现其他分号）
+3. 只使用下方表结构清单里真实存在的表和列，不要编造
+4. 结果确定性优先：加合理 LIMIT（默认不超过 50），列明需要的列而不是 SELECT *
+5. 过滤条件里的参数用具体示例值即可（运行时由使用者按需调整）
+
+## 输出格式（必须严格遵守）
+只输出一个 JSON 对象，不要 markdown 代码块：
+{"sql": "<完整 SELECT 语句>", "explain": "<一句话说明>", "capture_suggestions": [{"var": "变量名", "path": "$.rows[0].列名"}]}
+capture_suggestions 是从查询结果提取银行变量的建议（0-3 条），path 固定以 $.rows 开头。
+"""
+
+
+def _extract_sql_payload(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.S)
+    if fence:
+        cleaned = fence.group(1)
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start < 0 or end <= start:
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容无法解析为 JSON")
+    obj = json.loads(cleaned[start : end + 1])
+    sql = obj.get("sql")
+    if not sql or not isinstance(sql, str):
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 sql 字段")
+    capture = obj.get("capture_suggestions") or []
+    return {
+        "sql": sql.strip()[:8000],
+        "explain": str(obj.get("explain") or ""),
+        "capture_suggestions": capture if isinstance(capture, list) else [],
+    }
+
+
+async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
+    """从数据源拉取表结构摘要（information_schema，限 500 行），供 AI 上下文。"""
+    from app.services.step_runner import run_db_query
+
+    schema_sql = (
+        "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM "
+        "information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+        "ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT 500"
+    )
+    result = await run_db_query(datasource, schema_sql, timeout_ms=5000, max_rows=500)
+    rows = result.get("rows", [])
+    if not rows:
+        return "（未读取到表结构——数据库可能为空）"
+    lines: list[str] = []
+    cur_table = ""
+    cols: list[str] = []
+    for r in rows:
+        if r["TABLE_NAME"] != cur_table:
+            if cur_table:
+                lines.append(f"- {cur_table}({', '.join(cols)})")
+            cur_table = str(r["TABLE_NAME"])
+            cols = []
+        cols.append(f"{r['COLUMN_NAME']} {r['COLUMN_TYPE']}")
+    if cur_table:
+        lines.append(f"- {cur_table}({', '.join(cols)})")
+    return "\n".join(lines)[:_MAX_SCHEMA_CHARS]
+
+
+async def generate_sql(
+    session: AsyncSession,
+    datasource: Any,
+    intent: str,
+    max_attempts: int = _MAX_ATTEMPTS,
+) -> dict[str, Any]:
+    """AI 生成只读 SQL 并在选定数据源上真实试运行校验（失败回喂修复）。"""
+    from app.services.step_runner import run_db_query, validate_readonly_sql
+
+    settings = await resolve_ai_settings(session, datasource.project_id)
+    if settings is None:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 助手未启用：请在「数据银行 → AI 配置」添加并激活 AI 供应商配置"
+            "（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
+        )
+    if not intent or not intent.strip():
+        raise AppError(ErrorCode.BAD_REQUEST, "intent 不能为空")
+    max_attempts = max(1, min(max_attempts, 5))
+
+    schema = await _fetch_schema_digest(session, datasource)
+    messages = [
+        {"role": "system", "content": build_sql_system_prompt()},
+        {
+            "role": "user",
+            "content": (
+                f"用户需求：{intent}\n\n"
+                f"数据源「{datasource.name}」的表结构：\n{schema}"
+            ),
+        },
+    ]
+
+    attempts = 0
+    last_error: str | None = None
+    last_sql = ""
+    explain = ""
+    suggestions: list = []
+    while attempts < max_attempts:
+        attempts += 1
+        content = await _call_llm(settings, messages)
+        parsed = _extract_sql_payload(content)
+        last_sql = parsed["sql"]
+        explain = parsed["explain"]
+        suggestions = parsed["capture_suggestions"]
+        try:
+            # 只读闸门 + 在选定数据源上真实执行（行数上限兜底）
+            validate_readonly_sql(last_sql)
+            result = await run_db_query(datasource, last_sql, timeout_ms=8000, max_rows=20)
+            return {
+                "sql": last_sql,
+                "explain": explain,
+                "capture_suggestions": suggestions,
+                "run_ok": True,
+                "sample_rows": result.get("rows", []),
+                "row_count": result.get("row_count", 0),
+                "error": None,
+                "attempts": attempts,
+            }
+        except AppError as e:
+            last_error = e.message
+        except Exception as e:  # noqa: BLE001
+            last_error = f"{type(e).__name__}: {e}"
+        messages.append({"role": "assistant", "content": content})
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"上面的 SQL 在数据源本地试运行失败：{last_error}\n"
+                    "请修正（保持只读 SELECT、不编造表列），重新只输出 "
+                    '{"sql": ..., "explain": ..., "capture_suggestions": ...}。'
+                ),
+            }
+        )
+    return {
+        "sql": last_sql,
+        "explain": explain,
+        "capture_suggestions": suggestions,
+        "run_ok": False,
+        "sample_rows": [],
+        "row_count": 0,
+        "error": last_error,
+        "attempts": attempts,
+    }
+
+
 def validate_template(
     template: str, mode: str, context: dict[str, Any] | None,
     sample_vars: dict[str, Any] | None = None,

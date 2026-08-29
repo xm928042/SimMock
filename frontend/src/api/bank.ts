@@ -209,3 +209,22 @@ export function currentAIConfig(projectId: number) {
     `/api/v1/ai-configs/current?project_id=${projectId}`,
   )
 }
+
+// ---- AI 生成 SQL（数据银行 · db_query 操作） ----
+export interface SqlAssistResult {
+  sql: string
+  explain: string
+  capture_suggestions: { var: string; path: string }[]
+  run_ok: boolean
+  sample_rows: Record<string, unknown>[]
+  row_count: number
+  error?: string | null
+  attempts: number
+}
+
+export function aiSqlAssist(
+  projectId: number,
+  payload: { intent: string; datasource_id: number; max_attempts?: number },
+) {
+  return api.post<SqlAssistResult>(`/api/v1/projects/${projectId}/ai/sql-assist`, payload)
+}

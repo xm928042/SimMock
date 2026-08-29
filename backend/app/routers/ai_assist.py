@@ -358,3 +358,45 @@ async def template_assist(
         max_attempts=payload.max_attempts,
     )
     return TemplateAssistResult(**result)
+
+
+class SqlAssistRequest(BaseModel):
+    intent: str = Field(..., min_length=1, description="想查什么（自然语言）")
+    datasource_id: int = Field(..., description="数据银行数据源（用于读表结构 + 本地试运行）")
+    max_attempts: int = Field(3, ge=1, le=5)
+
+
+class SqlAssistResult(BaseModel):
+    sql: str
+    explain: str
+    capture_suggestions: list[dict[str, Any]]
+    run_ok: bool
+    sample_rows: list[dict[str, Any]] = []
+    row_count: int = 0
+    error: str | None = None
+    attempts: int
+
+
+@router.post(
+    "/projects/{project_id}/ai/sql-assist", response_model=SqlAssistResult
+)
+async def sql_assist(
+    session: SessionDep, project: ProjectDep, payload: SqlAssistRequest
+) -> SqlAssistResult:
+    """AI 生成只读 SQL：读数据源表结构 → 生成 → 在该数据源真实试运行（失败回喂）。"""
+    from app.models.data_source import DataSource
+    from app.services.ai_assist import generate_sql
+
+    ds = (
+        await session.execute(
+            select(DataSource).where(
+                DataSource.id == payload.datasource_id,
+                DataSource.project_id == project.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if ds is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"数据源 {payload.datasource_id} 不存在")
+    return SqlAssistResult(
+        **await generate_sql(session, ds, payload.intent, payload.max_attempts)
+    )

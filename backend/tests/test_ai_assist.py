@@ -18,6 +18,7 @@ from sqlalchemy import select
 
 import app.services.ai_assist as ai_mod
 from app.config import get_settings
+from app.db import engine
 from app.main import app
 from app.models.project import Project
 from app.models.user import User
@@ -408,3 +409,101 @@ async def test_assist_uses_market_config(session, ai_env, monkeypatch):
     body = r2.json()
     assert body["enabled"] is True and body["source"] == "public_config"
     assert body["name"] == "市集"
+
+
+# ---------------------------------------------------------------------------
+# 数据银行 · AI 生成 SQL（选数据源 → 生成 → 该数据源真实试运行校验）
+# ---------------------------------------------------------------------------
+
+
+async def test_sql_assist_missing_datasource_404(session):
+    _, p = await _seed(session, "aisql404")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "查用户", "datasource_id": 999},
+        )
+    assert r.status_code == 404
+
+
+async def test_sql_assist_requires_datasource_membership(session):
+    """数据源必须属于当前项目（跨项目引用拒绝）。"""
+    _, p = await _seed(session, "aisqlown")
+    # 在另一个项目下登记数据源
+    from app.models.data_source import DataSource
+    other = Project(code="otherproj", name="other", owner_id=p.owner_id)
+    session.add(other)
+    await session.commit()
+    await session.refresh(other)
+    ds = DataSource(
+        project_id=other.id, name="别家的库", db_type="mysql", host="127.0.0.1",
+        port=3306, database_name="x", username="u",
+        password_enc=encrypt_secret("p"),
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "查", "datasource_id": ds.id},
+        )
+    assert r.status_code == 404
+
+
+@pytest.mark.skipif(
+    engine.dialect.name != "mysql",
+    reason="SQL 真实试运行需要 MySQL 数据源",
+)
+async def test_sql_assist_repairs_write_sql_with_real_run(session, ai_env, monkeypatch):
+    """闭环：第一轮生成写 SQL（只读闸门拒绝）→ 回喂 → 第二轮 SELECT 真跑通过。"""
+    _, p = await _seed(session, "aisqle2e")
+    from app.models.data_source import DataSource
+
+    ds = DataSource(
+        project_id=p.id, name="本机测试库", db_type="mysql", host="127.0.0.1",
+        port=13306, database_name="mockapi_test", username="mockuser",
+        password_enc=encrypt_secret("mockpass"),
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+
+    replies = [
+        # 第一轮：AI 生成写 SQL（平台禁止）
+        json.dumps(
+            {"sql": "DELETE FROM mockplat_users", "explain": "错误示范",
+             "capture_suggestions": []}
+        ),
+        # 第二轮：修正为只读查询
+        json.dumps(
+            {"sql": "SELECT 1 AS ok, 'hello' AS greeting", "explain": "探活",
+             "capture_suggestions": [{"var": "greeting", "path": "$.rows[0].greeting"}]}
+        ),
+    ]
+
+    async def fake_llm(settings, messages):
+        return replies.pop(0)
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "探活查询", "datasource_id": ds.id},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["run_ok"] is True, body
+    assert body["attempts"] == 2
+    assert body["row_count"] == 1
+    assert body["sample_rows"][0]["ok"] == 1
+    assert body["capture_suggestions"][0]["var"] == "greeting"
