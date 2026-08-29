@@ -59,6 +59,15 @@ class Settings(BaseSettings):
         default="/app/static", description="Directory of frontend dist"
     )
 
+    # ---- AI 助手（OpenAI 兼容协议；三项任一为空则 AI 助手关闭） ----
+    # 兼容 DeepSeek / 通义千问 / GLM / Kimi / OpenAI 等提供 /chat/completions 的服务
+    ai_base_url: str = Field(
+        default="", description="OpenAI 兼容 API base，如 https://api.deepseek.com/v1"
+    )
+    ai_api_key: str = Field(default="", description="AI 服务 API Key，留空关闭 AI 助手")
+    ai_model: str = Field(default="", description="模型名，如 deepseek-chat / qwen-plus")
+    ai_timeout_s: int = Field(default=60, description="AI 请求超时（秒）")
+
     # 是否启用 TLS（HTTPS）。生产内网部署建议开启；本地开发保持 false（HTTP）。
     tls_enabled: bool = Field(default=False, description="Enable HTTPS/TLS in container")
     tls_cert: str = Field(default="", description="Path to TLS cert PEM")

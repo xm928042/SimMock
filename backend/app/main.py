@@ -14,11 +14,9 @@
 
 from __future__ import annotations
 
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-import sqlalchemy as sa
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,13 +24,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
-from app.db import engine
 from app.errors import register_handlers
 from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
 from app.routers import (
+    ai_assist,
     apis,
     audit,
     auth,
+    bank,
     directories,
     examples,
     health,
@@ -195,27 +194,11 @@ def _setup_spa_fallback(app: FastAPI, static_dir: Path) -> None:
         return JSONResponse({"error": "not_found"}, status_code=404)
 
 
-async def _run_startup_migrations() -> None:
-    """启动时执行轻量级 schema 迁移（幂等）。"""
-    async with engine.begin() as conn:
-        for sql in (
-            "ALTER TABLE mockplat_api_examples MODIFY COLUMN response_body MEDIUMTEXT",
-            "ALTER TABLE mockplat_apis MODIFY COLUMN description MEDIUMTEXT",
-            "ALTER TABLE mockplat_api_examples ADD COLUMN match_body JSON DEFAULT NULL",
-            "ALTER TABLE mockplat_apis ADD COLUMN sort_order INT NOT NULL DEFAULT 0",
-            "ALTER TABLE mockplat_directories ADD COLUMN sort_order INT NOT NULL DEFAULT 0",
-            "ALTER TABLE mockplat_request_logs ADD COLUMN example_name VARCHAR(100) NULL",
-            "ALTER TABLE mockplat_request_logs ADD COLUMN api_name VARCHAR(200) NULL",
-        ):
-            try:
-                await conn.execute(sa.text(sql))
-            except Exception:
-                pass
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await _run_startup_migrations()
+    # schema 演进统一走 alembic（docker-entrypoint 已自动 upgrade head）。
+    # 2026-08-29 起移除启动影子迁移：它与 alembic 双轨并存且异常被静默吞掉，
+    # 历史上它补过的列全部收敛进 0010 迁移。
     yield
 
 
@@ -239,6 +222,8 @@ def create_app() -> FastAPI:
     app.include_router(logs.router, prefix="/api/v1")
     app.include_router(template_tools.router, prefix="/api/v1")
     app.include_router(port.router, prefix="/api/v1")
+    app.include_router(bank.router, prefix="/api/v1")
+    app.include_router(ai_assist.router, prefix="/api/v1")
     app.include_router(audit.router, prefix="/api/v1")
 
     # 静态资源（/assets、favicon）必须在 mock 引擎根捕获路由之前注册，

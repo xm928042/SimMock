@@ -1,0 +1,273 @@
+"""AI 模板助手（2026-08-29 数据银行迭代重点功能）。
+
+产品定位：帮用户生成「业务逻辑匹配的 body 返回体」以及「正确的模板写法」。
+用户的真实痛点是记不住 $switch/$repeat 的准确语法——所以本模块的核心设计：
+
+1. 系统提示词由**平台真实能力**动态生成（指令语法 + 函数库元数据来自
+   manual.py），保证 AI 教的写法与引擎一致，而不是 AI 记忆里的通用语法。
+2. **AI 输出必须本地试运行**：每轮生成后立刻用请求示例上下文真实渲染，
+   失败则把错误信息回喂给模型修复，循环最多 max_attempts 轮。
+   只有渲染通过的模板才算交付（render_ok=true）。
+
+协议：OpenAI 兼容 /chat/completions（DeepSeek / 通义 / GLM / Kimi / OpenAI
+等通用），由 MOCKAPI_AI_* 环境变量配置，未配置时功能关闭。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import httpx
+
+from app.config import get_settings
+from app.errors import AppError, ErrorCode
+from app.template.context import build_default_context
+from app.template.engine import render_text
+from app.template.errors import TemplateRenderError
+from app.template.json_ast import render_json
+from app.template.manual import list_functions
+
+_MAX_ATTEMPTS = 3
+_MAX_TEMPLATE_CHARS = 20_000
+
+
+def ai_enabled() -> bool:
+    s = get_settings()
+    return bool(s.ai_base_url and s.ai_api_key and s.ai_model)
+
+
+def _function_catalog() -> str:
+    """从 manual.py 元数据生成函数目录（签名 + 说明），保证与实现一致。"""
+    lines = []
+    for fn in list_functions():
+        lines.append(f"- {fn['signature']} —— {fn['description']}")
+    return "\n".join(lines)
+
+
+def build_system_prompt() -> str:
+    return f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
+
+## 平台模板语法（唯一真相，必须严格遵守，不要使用其他平台的语法）
+
+1. 表达式：字符串里用 ${{...}} 包表达式；整段字符串只有一个 ${{...}} 时保留原生类型（布尔/数字/对象），混合拼接则转字符串。
+2. 请求上下文（点号或下标访问）：
+   - request.method / request.path / request.headers['X-Xxx']（key 大小写不敏感）/ request.query.foo
+   - request.body：请求体原始字符串；request.json：请求体解析成的 JSON 对象（解析失败为 null）；request.body_json 是 request.json 的别名
+   - request.form.foo（表单）；path_params.id（路径参数 /orders/{{id}}）；client_ip
+3. JSON 模式指令（只在 JSON 对象层用）：
+   - $set：必须是对象第一个 key，值为 {{变量名: 表达式}}，如 {{"$set": {{"n": "${{random_int(1,5)}}"}}}}
+   - $if/$then/$else：$if 的值是**表达式本身，不要包 ${{}}**，如 {{"$if": "request.json.user.vip == true", "$then": {{...}}, "$else": {{...}}}}
+   - $switch：值必须是**数组**，每个分支是 {{"$if": 条件, "$then": 结果}}，最后可加 {{"$else": 结果}}；不要用 $cases/$default 对象写法
+   - $repeat：只能出现在**数组首元素**，格式 ["${{repeat(次数或数组)}}", 模板元素...]；遍历数组用 ["${{repeat(request.json.items, as='it')}}", ...]；循环内可用 index(0起)/index1(1起)/total/first/last；上限 10000
+   - $raw：{{"$raw": 原样内容}}，内容不做模板求值
+4. 转义：字面量 "${{" 写作 "$${{"；单独的 $ 不需要转义。
+5. 变量命名空间：${{vars.project.xxx}} 是数据银行手动变量；${{vars.bank.xxx}} 是前置步骤捕获的变量。
+6. 内置函数目录（可直接调用）：
+{_function_catalog()}
+
+## 输出格式（必须严格遵守）
+
+只输出一个 JSON 对象，不要 markdown 代码块，不要任何多余文字：
+{{"template": "<完整模板字符串>", "explain": "<一句话说明>"}}
+template 的值是完整模板字符串（JSON 模板要序列化成字符串放进 JSON）。
+"""
+
+
+def build_user_prompt(
+    intent: str,
+    mode: str,
+    context: dict[str, Any] | None,
+    current_template: str | None,
+) -> str:
+    lines = [f"用户需求：{intent}"]
+    lines.append(f"响应格式模式：{mode}（json=整段必须是合法 JSON 模板；text=纯文本插值）")
+    if context:
+        ctx_desc = {
+            "method": context.get("method") or "GET",
+            "path": context.get("path") or "/",
+            "query": context.get("query") or {},
+            "headers": context.get("headers") or {},
+            "body": context.get("body"),
+            "path_params": context.get("path_params") or {},
+        }
+        lines.append("示例请求上下文（生成后我会用它在本地试运行校验）：")
+        lines.append(json.dumps(ctx_desc, ensure_ascii=False))
+    if current_template:
+        lines.append("当前模板（在此基础上改进/修复）：")
+        lines.append(current_template[:8000])
+    lines.append("请生成模板。若需求依赖请求体字段，优先用 request.json.xxx 引用。")
+    return "\n".join(lines)
+
+
+def _extract_template_payload(text: str) -> dict[str, str]:
+    """从模型回复里提取 {"template", "explain"}；容忍 ```json 包裹。"""
+    cleaned = text.strip()
+    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.S)
+    if fence:
+        cleaned = fence.group(1)
+    try:
+        obj = json.loads(cleaned)
+    except json.JSONDecodeError:
+        # 兜底：截取第一个 { 到最后一个 }
+        start, end = cleaned.find("{"), cleaned.rfind("}")
+        if start < 0 or end <= start:
+            raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容无法解析为 JSON")
+        obj = json.loads(cleaned[start : end + 1])
+    template = obj.get("template")
+    if not template or not isinstance(template, str):
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 template 字段")
+    return {
+        "template": template[:_MAX_TEMPLATE_CHARS],
+        "explain": str(obj.get("explain") or ""),
+    }
+
+
+def _build_validation_context(
+    context: dict[str, Any] | None, sample_vars: dict[str, Any] | None
+) -> dict[str, Any]:
+    context = context or {}
+    body = context.get("body")
+    if isinstance(body, (dict, list)):
+        body = json.dumps(body, ensure_ascii=False)
+    return build_default_context(
+        method=context.get("method") or "GET",
+        path=context.get("path") or "/",
+        headers=context.get("headers") or {},
+        query=context.get("query") or {},
+        body=body,
+        path_params=context.get("path_params") or {},
+        client_ip="127.0.0.1",
+        vars=sample_vars or {},
+    )
+
+
+def validate_template(
+    template: str, mode: str, context: dict[str, Any] | None,
+    sample_vars: dict[str, Any] | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """本地试运行：真实渲染模板，返回 (render_ok, sample_output, error_message)。"""
+    ctx = _build_validation_context(context, sample_vars)
+    try:
+        if mode == "json":
+            try:
+                out = render_json(template, ctx)
+            except TemplateRenderError as e:
+                if e.code == "json_parse_error":
+                    # 不是合法 JSON → 也许用户要的是文本；按 json 模式直接判失败
+                    return False, None, f"模板不是合法 JSON：{e}"
+                raise
+        else:
+            out = render_text(template, ctx)
+        return True, out, None
+    except TemplateRenderError as e:
+        return False, None, f"[{e.code}] {e}"
+    except Exception as e:  # noqa: BLE001 —— 校验器把一切异常转为可回喂的错误信息
+        return False, None, f"{type(e).__name__}: {e}"
+
+
+async def _call_llm(messages: list[dict[str, str]]) -> str:
+    s = get_settings()
+    url = s.ai_base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": s.ai_model,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": 4000,
+    }
+    headers = {"Authorization": f"Bearer {s.ai_api_key}"}
+    try:
+        async with httpx.AsyncClient(timeout=s.ai_timeout_s) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+    except httpx.HTTPError as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"AI 服务请求失败：{type(e).__name__}: {e}"
+        )
+    if resp.status_code != 200:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"AI 服务返回 {resp.status_code}：{resp.text[:200]}",
+        )
+    try:
+        data = resp.json()
+        return data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, json.JSONDecodeError) as e:
+        raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+
+
+async def assist(
+    intent: str,
+    mode: str = "json",
+    context: dict[str, Any] | None = None,
+    current_template: str | None = None,
+    sample_vars: dict[str, Any] | None = None,
+    max_attempts: int = _MAX_ATTEMPTS,
+) -> dict[str, Any]:
+    """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
+
+    返回 {template, explain, render_ok, sample_output, error, attempts}。
+    只有 render_ok=True 才代表模板已经本地真实渲染通过。
+    """
+    if not ai_enabled():
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 助手未启用：请配置 MOCKAPI_AI_BASE_URL / MOCKAPI_AI_API_KEY / MOCKAPI_AI_MODEL",
+        )
+    if not intent or not intent.strip():
+        raise AppError(ErrorCode.BAD_REQUEST, "intent 不能为空")
+    mode = mode if mode in ("json", "text") else "json"
+    max_attempts = max(1, min(max_attempts, 5))
+
+    messages = [
+        {"role": "system", "content": build_system_prompt()},
+        {
+            "role": "user",
+            "content": build_user_prompt(intent, mode, context, current_template),
+        },
+    ]
+
+    attempts = 0
+    last_error: str | None = None
+    last_template: str | None = None
+    explain = ""
+    while attempts < max_attempts:
+        attempts += 1
+        content = await _call_llm(messages)
+        parsed = _extract_template_payload(content)
+        last_template = parsed["template"]
+        explain = parsed["explain"]
+        ok, sample_output, err = validate_template(
+            last_template, mode, context, sample_vars
+        )
+        if ok:
+            return {
+                "template": last_template,
+                "explain": explain,
+                "render_ok": True,
+                "sample_output": sample_output,
+                "error": None,
+                "attempts": attempts,
+            }
+        last_error = err
+        # 回喂：把真实渲染错误交给模型修复
+        messages.append({"role": "assistant", "content": content})
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"上面的模板在平台本地试运行报错：{err}\n"
+                    "请根据系统提示里的平台语法修正（注意 $if 不包 ${}、"
+                    "$switch 用数组分支、$repeat 放数组首元素），"
+                    '重新只输出 {"template": ..., "explain": ...}。'
+                ),
+            }
+        )
+    return {
+        "template": last_template,
+        "explain": explain,
+        "render_ok": False,
+        "sample_output": None,
+        "error": last_error,
+        "attempts": attempts,
+    }
