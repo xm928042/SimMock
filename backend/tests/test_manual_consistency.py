@@ -47,6 +47,11 @@ def _ctx(**kw) -> dict:
         client_ip="10.0.0.1",
     )
     base.update(kw)
+    # vars 默认样本：覆盖手册 7.9 的 ${vars.project.*} / ${vars.bank.*} 示例
+    base.setdefault(
+        "vars",
+        {"bank": {"ok": 1, "token": "tk"}, "project": {"env_name": "staging"}},
+    )
     return build_default_context(**base)
 
 
@@ -162,6 +167,18 @@ RENDER_CASES = [
         {"query": {"plan": "enterprise"}},
     ),
     (
+        "7.9 vars.project 引用",
+        json.dumps({"env": "${vars.project.env_name}"}),
+        {"env": "staging"},
+        {},
+    ),
+    (
+        "7.9 vars.bank 引用（前置步骤捕获）",
+        json.dumps({"ok": "${vars.bank.ok}"}),
+        {"ok": 1},
+        {},
+    ),
+    (
         "7.7 $raw",
         json.dumps({"desc": {"$raw": "使用 ${var} 表示占位符"}}),
         {"desc": "使用 ${var} 表示占位符"},
@@ -238,6 +255,8 @@ def test_manual_contains_correct_switch_and_repeat():
     """正确语法的关键特征必须存在于手册（防止被改丢）。"""
     text = MANUAL.read_text(encoding="utf-8")
     required = [
+        ("数据银行四 Tab 说明", "四个 Tab"),
+        ("AI 会话式说明", "会话"),
         ("$switch 数组形式", '"$switch": ['),
         ("$switch 分支 $if/$then", '{"$if": "'),
         ("$repeat 数组首元素形式", '["${repeat('),

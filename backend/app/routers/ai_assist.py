@@ -317,9 +317,14 @@ async def current_ai_config(
         return CurrentAIConfig(enabled=False, source="none")
     name = ""
     if settings.source in ("project_config", "public_config"):
-        stmt = select(AIConfig).where(
-            AIConfig.scope == settings.source.replace("_config", ""),
-            AIConfig.is_active.is_(True),
+        stmt = (
+            select(AIConfig)
+            .where(
+                AIConfig.scope == settings.source.replace("_config", ""),
+                AIConfig.is_active.is_(True),
+            )
+            .order_by(AIConfig.id)
+            .limit(1)
         )
         if settings.source == "project_config":
             stmt = stmt.where(AIConfig.project_id == project.id)
@@ -507,9 +512,14 @@ async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig
         return CurrentAIConfig(enabled=False, source="none")
     name = ""
     if settings.source in ("project_config", "public_config"):
-        stmt = select(AIConfig).where(
-            AIConfig.scope == settings.source.replace("_config", ""),
-            AIConfig.is_active.is_(True),
+        stmt = (
+            select(AIConfig)
+            .where(
+                AIConfig.scope == settings.source.replace("_config", ""),
+                AIConfig.is_active.is_(True),
+            )
+            .order_by(AIConfig.id)
+            .limit(1)
         )
         if settings.source == "project_config":
             stmt = stmt.where(AIConfig.project_id == project.id)
@@ -606,7 +616,7 @@ async def sql_assist(
     history: list[dict[str, str]] = []
     if payload.conversation_id:
         conv, history = await _load_history(
-            session, payload.conversation_id, project.id, kind="template"
+            session, payload.conversation_id, project.id, kind="sql"
         )
     result = await generate_sql(
         session, ds, payload.intent, payload.max_attempts, history=history

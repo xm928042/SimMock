@@ -17,6 +17,9 @@
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
       title="AI 助手未启用"
       description="请到「数据银行 → AI 配置」新建并激活一个 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
+    <div v-if="!aiEnabled" style="margin-top: -6px; margin-bottom: 10px">
+      <el-button size="small" type="primary" @click="$emit('gotoBank')">前往数据银行配置 →</el-button>
+    </div>
     <template v-else>
       <!-- 当前生效配置 + 会话选择 -->
       <div class="aa-banner">
@@ -29,19 +32,20 @@
 
       <div class="aa-conv-bar">
         <el-select v-model="conversationId" size="small" placeholder="新会话" style="width: 260px"
-          @change="onSelectConversation">
+          :disabled="generating" @change="onSelectConversation">
           <el-option :value="0" label="＋ 新会话" />
           <el-option v-for="cv in conversations" :key="cv.id" :value="cv.id"
             :label="`#${cv.id} ${cv.title}`" />
         </el-select>
-        <el-button size="small" @click="newConversation">新建会话</el-button>
-        <el-button v-if="conversationId" size="small" text type="danger" @click="onDeleteConversation">
+        <el-button size="small" :disabled="generating" @click="newConversation">新建会话</el-button>
+        <el-button v-if="conversationId" size="small" text type="danger" :disabled="generating"
+          @click="onDeleteConversation">
           删除当前会话
         </el-button>
       </div>
 
       <!-- 消息流 -->
-      <div v-if="messages.length" class="aa-thread">
+      <div v-if="messages.length" ref="threadRef" class="aa-thread">
         <div v-for="m in messages" :key="m.id" class="aa-msg" :class="'aa-msg-' + m.role">
           <template v-if="m.role === 'user'">
             <div class="aa-user-bubble">{{ m.content }}</div>
@@ -118,7 +122,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { MagicStick } from '@element-plus/icons-vue'
@@ -173,6 +177,12 @@ const conversations = ref<AIConversationBrief[]>([])
 const conversationId = ref(0)
 const messages = ref<ThreadMsg[]>([])
 const lastResult = ref<AiAssistResult | null>(null)
+const threadRef = ref<HTMLElement | null>(null)
+
+async function scrollThread() {
+  await nextTick()
+  if (threadRef.value) threadRef.value.scrollTop = threadRef.value.scrollHeight
+}
 
 const captureVars = computed(() => props.captureVars || [])
 
@@ -225,8 +235,9 @@ async function onSelectConversation(id: number) {
     newConversation()
     return
   }
+  lastResult.value = null
   try {
-    const { data } = await getAIConversationMessages(id)
+    const { data } = await getAIConversationMessages(props.projectId, id)
     messages.value = data.messages.map((m) => ({
       id: m.id,
       role: m.role,
@@ -249,7 +260,7 @@ function newConversation() {
 async function onDeleteConversation() {
   if (!conversationId.value) return
   if (!(await confirmAction('删除当前 AI 会话及其全部历史？', '删除确认'))) return
-  await deleteAIConversation(conversationId.value)
+  await deleteAIConversation(props.projectId, conversationId.value)
   ElMessage.success('已删除')
   await loadConversations()
   newConversation()
@@ -266,6 +277,11 @@ function parseKv(text: string): Record<string, string> {
 
 async function onGenerate() {
   generating.value = true
+  const snapshotConvId = conversationId.value
+  // 乐观上屏：用户消息先显示，失败再移除
+  const pendingUserId = 'pending-u'
+  messages.value.push({ id: pendingUserId, role: 'user', content: intent.value })
+  scrollThread()
   try {
     let body: unknown = undefined
     if (bodyText.value.trim()) {
@@ -292,8 +308,10 @@ async function onGenerate() {
       conversation_id: conversationId.value || undefined,
     })
     lastResult.value = data
-    // 追加到消息流
-    messages.value.push({ id: 'u' + Date.now(), role: 'user', content: intent.value })
+    // 用真实落库结果替换乐观消息
+    const idx = messages.value.findIndex((m) => m.id === pendingUserId)
+    if (idx >= 0) messages.value.splice(idx, 1, { id: 'u' + Date.now(), role: 'user', content: intent.value })
+    else messages.value.push({ id: 'u' + Date.now(), role: 'user', content: intent.value })
     messages.value.push({
       id: 'a' + Date.now(),
       role: 'assistant',
@@ -316,8 +334,9 @@ async function onGenerate() {
         render_ok: data.render_ok,
       },
     })
-    if (conversationId.value !== data.conversation_id) {
-      conversationId.value = data.conversation_id
+    // 竞态守卫：用户中途切换了会话 → 结果已落库到正确会话，但不挂进当前流
+    if (snapshotConvId !== (conversationId.value = data.conversation_id)) {
+      ElMessage.info(`结果已存入会话 #${data.conversation_id}`)
     }
     intent.value = ''
     await loadConversations()

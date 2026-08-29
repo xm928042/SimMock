@@ -374,10 +374,10 @@ async def test_resolve_priority_project_over_public_over_env(session, ai_env):
     assert s3.source == "public_config"
 
 
-async def test_assist_uses_market_config(session, ai_env, monkeypatch):
+async def test_assist_uses_bank_config(session, ai_env, monkeypatch):
     """AI 助手走数据银行配置：DB 激活配置优先于 env。"""
     _, p = await _seed(session, "aimktuse")
-    session.add(AIConfig(scope="public", name="市集", base_url="https://market/v1",
+    session.add(AIConfig(scope="public", name="公共银行配置", base_url="https://market/v1",
                          api_key_enc=encrypt_secret("market-key"), model="market-model",
                          is_active=True))
     await session.commit()
@@ -408,7 +408,7 @@ async def test_assist_uses_market_config(session, ai_env, monkeypatch):
     assert seen["base_url"] == "https://market/v1"
     body = r2.json()
     assert body["enabled"] is True and body["source"] == "public_config"
-    assert body["name"] == "市集"
+    assert body["name"] == "公共银行配置"
 
 
 # ---------------------------------------------------------------------------
@@ -729,3 +729,162 @@ async def test_sql_assist_dirty_output_is_fed_back_not_500(session, ai_env, monk
     body = r.json()
     assert body["run_ok"] is True
     assert body["sql"] == "SELECT 1"
+
+
+
+# ---------------------------------------------------------------------------
+# 第二轮评审修复的对抗用例（红绿验证）
+# ---------------------------------------------------------------------------
+
+
+async def test_idor_cross_project_messages_and_delete_404(session, ai_env):
+    """IDOR 红绿：跨项目读取/删除他人 AI 会话必须 404（含正确归属的 200 对照）。"""
+    _, p1 = await _seed(session, "idor1")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p1.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "会话主体"},
+        )
+        conv_id = r1.json()["conversation_id"]
+        # p2 归属同一 alice，但会话属于 p1 → 404（防越权）
+        p2 = Project(code="idor2", name="idor2", owner_id=p1.owner_id)
+        session.add(p2)
+        await session.commit()
+        await session.refresh(p2)
+        r_get = await c.get(
+            f"/api/v1/projects/{p2.id}/ai/conversations/{conv_id}/messages",
+            headers=_bearer("alice"),
+        )
+        r_del = await c.delete(
+            f"/api/v1/projects/{p2.id}/ai/conversations/{conv_id}",
+            headers=_bearer("alice"),
+        )
+        # 对照：归属项目内 200/204
+        r_get_ok = await c.get(
+            f"/api/v1/projects/{p1.id}/ai/conversations/{conv_id}/messages",
+            headers=_bearer("alice"),
+        )
+    assert r_get.status_code == 404, r_get.text
+    assert r_del.status_code == 404
+    assert r_get_ok.status_code == 200
+
+
+async def test_sql_conversation_roundtrip(session, ai_env, monkeypatch):
+    """SQL 会话两轮往返回归：kind 错配（第二轮必 404 的回归）的守卫。"""
+    _, p = await _seed(session, "sqlconv")
+    from app.models.data_source import DataSource
+
+    ds = DataSource(
+        project_id=p.id, name="ds", db_type="mysql", host="127.0.0.1",
+        port=3306, database_name="x", username="u",
+        password_enc=encrypt_secret("p"),
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+
+    async def fake_llm(settings, messages):
+        return json.dumps({"sql": "SELECT 42 AS v", "explain": "", "capture_suggestions": []})
+
+    async def fake_query(datasource, sql, timeout_ms, max_rows):
+        if "information_schema" in sql:
+            return {"rows": [], "row_count": 0}
+        return {"rows": [{"v": 42}], "row_count": 1}
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    import app.services.step_runner as sr_mod
+    monkeypatch.setattr(sr_mod, "run_db_query", fake_query)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "查一下", "datasource_id": ds.id},
+        )
+        assert r1.status_code == 200, r1.text
+        conv_id = r1.json()["conversation_id"]
+        # 第二轮（kind=sql 会话续用）：修复前此路径必 404
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "再查一次", "datasource_id": ds.id,
+                  "conversation_id": conv_id},
+        )
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["conversation_id"] == conv_id
+    assert r2.json()["sql"] == "SELECT 42 AS v"
+
+
+async def test_test_connectivity_requires_manage_permission(session):
+    """非管理员/非成员对公共配置发起连通探测必须 403（防用他人 key 探测）。"""
+    _, p = await _seed(session, "tconn")
+    # 建公共配置（alice 是 admin）
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/v1/ai-configs",
+            headers=_bearer("alice"),
+            json={"name": "pub", "scope": "public", "base_url": "https://x/v1",
+                  "api_key": "k", "model": "m"},
+        )
+        cfg_id = r.json()["id"]
+        # 降权：bob 非 admin
+        bob = User(username="bob", password_hash=hash_password("p"), is_admin=False)
+        session.add(bob)
+        await session.commit()
+        await session.refresh(bob)
+        r_test = await c.post(
+            f"/api/v1/ai-configs/{cfg_id}/test-connectivity",
+            headers=_bearer("bob"),
+        )
+    assert r_test.status_code == 403
+
+
+async def test_double_active_config_no_500(session, ai_env):
+    """双 active 存量（手工改库场景）：端点 limit(1) 容错不 500。"""
+    _, p = await _seed(session, "dblact")
+    from app.models.ai_config import AIConfig
+
+    session.add(AIConfig(scope="public", name="a", base_url="https://a/v1",
+                         api_key_enc=encrypt_secret("k"), model="m1", is_active=True))
+    session.add(AIConfig(scope="public", name="b", base_url="https://b/v1",
+                         api_key_enc=encrypt_secret("k"), model="m2", is_active=True))
+    await session.commit()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r1 = await c.get(f"/api/v1/projects/{p.id}/ai/status", headers=_bearer("alice"))
+        r2 = await c.get(
+            f"/api/v1/projects/{p.id}/ai/current-config", headers=_bearer("alice")
+        )
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 200, r2.text
+    assert r1.json()["enabled"] is True
+
+
+async def test_template_assist_upstream_4xx_no_retry_loop(session, ai_env, monkeypatch):
+    """上游 4xx（配置错误）立即 502 终止：不进入 3 轮回喂轰炸。"""
+    _, p = await _seed(session, "up4xx")
+    calls = []
+
+    async def fake_llm(settings, messages):
+        calls.append(1)
+        raise ai_mod.AIUpstreamError(401, "Key 无效")
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "x"},
+        )
+    assert r.status_code == 502
+    assert len(calls) == 1, "上游 4xx 不应重试"

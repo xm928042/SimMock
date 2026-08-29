@@ -340,6 +340,8 @@ async def mock_entry(
             "api_id": result.api.id,
             "example_id": example.id,
         }
+        # 细节落日志（对外 message 已脱敏）：日志详情页有权限模型，排障可查
+        error_payload["detail"] = pre_steps_error.message
         error_rule = "pre_steps_failed"
     elif render_failed is not None:
         # 模板渲染失败：500 + 标准错误体；强制 application/json

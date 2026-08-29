@@ -336,7 +336,12 @@ async def update_variable(
         raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(var, key, value)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # 改名撞上已有名（0014 唯一约束）——与 create 的 409 对称
+        await session.rollback()
+        raise AppError(ErrorCode.CONFLICT, "变量名已存在，请换一个名称")
     await session.refresh(var)
     return VariableRead.model_validate(var)
 

@@ -245,7 +245,7 @@
         <el-form-item label="捕获规则">
           <div class="db-capture-list">
             <div v-for="(rule, i) in opForm.captureRules" :key="i" class="db-capture-row">
-              <el-input v-model="rule.var" placeholder="变量名（bank.xxx）" style="width: 180px" />
+              <el-input v-model="rule.var" placeholder="变量名，如 token（模板用 ${vars.bank.token} 引用）" style="width: 240px" />
               <el-input v-model="rule.path" placeholder="JSONPath，如 $.rows[0].id" style="flex: 1" />
               <el-button size="small" text type="danger" @click="opForm.captureRules.splice(i, 1)">删除</el-button>
             </div>
@@ -361,7 +361,8 @@
             <div v-for="(s, i) in aiSqlResult.capture_suggestions" :key="i" class="db-capture-row">
               <el-tag size="small">{{ s.var }}</el-tag>
               <span class="db-hint">{{ s.path }}</span>
-              <el-button size="small" text type="primary" @click="opForm.captureRules.push({ var: s.var, path: s.path })">应用</el-button>
+              <el-button size="small" text type="primary"
+                @click="applyCaptureSuggestion(s)">应用</el-button>
             </div>
           </div>
         </template>
@@ -747,6 +748,15 @@ async function onGenerateSql() {
   } finally {
     aiSqlLoading.value = false
   }
+}
+
+function applyCaptureSuggestion(s: { var: string; path: string }) {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(s.var)) {
+    ElMessage.error(`变量名「${s.var}」不合法（需字母开头，仅字母/数字/下划线）`)
+    return
+  }
+  opForm.value.captureRules.push({ var: s.var, path: s.path })
+  ElMessage.success(`已添加捕获规则 ${s.var}`)
 }
 
 function onApplyAiSql() {

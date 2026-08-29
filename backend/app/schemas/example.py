@@ -74,7 +74,7 @@ class ExampleUpdate(BaseModel):
     match_headers: dict[str, Any] | None = None
     match_query: dict[str, Any] | None = None
     match_body: dict[str, Any] | None = None
-    pre_steps: list[dict[str, Any]] | None = None
+    pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
     status_code: int | None = Field(None, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
     response_body: str | None = None

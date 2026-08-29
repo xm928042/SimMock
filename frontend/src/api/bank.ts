@@ -215,7 +215,7 @@ export function activateAIConfig(id: number) {
 }
 export function currentAIConfig(projectId: number) {
   return api.get<CurrentAIConfig>(
-    `/api/v1/ai-configs/current?project_id=${projectId}`,
+    `/api/v1/projects/${projectId}/ai/current-config`,
   )
 }
 
@@ -233,7 +233,12 @@ export interface SqlAssistResult {
 
 export function aiSqlAssist(
   projectId: number,
-  payload: { intent: string; datasource_id: number; max_attempts?: number },
+  payload: {
+    intent: string
+    datasource_id: number
+    max_attempts?: number
+    conversation_id?: number
+  },
 ) {
   return api.post<SqlAssistResult>(
     `/api/v1/projects/${projectId}/ai/sql-assist`,
@@ -274,14 +279,16 @@ export function listAIConversations(projectId: number, kind: string) {
     { params: { kind } },
   )
 }
-export function getAIConversationMessages(conversationId: number) {
+export function getAIConversationMessages(projectId: number, conversationId: number) {
   return api.get<{
     id: number
     kind: string
     title: string
     messages: AIMessageItem[]
-  }>(`/api/v1/ai/conversations/${conversationId}/messages`)
+  }>(`/api/v1/projects/${projectId}/ai/conversations/${conversationId}/messages`)
 }
-export function deleteAIConversation(conversationId: number) {
-  return api.delete(`/api/v1/ai/conversations/${conversationId}`)
+export function deleteAIConversation(projectId: number, conversationId: number) {
+  return api.delete(
+    `/api/v1/projects/${projectId}/ai/conversations/${conversationId}`,
+  )
 }

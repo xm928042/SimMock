@@ -38,7 +38,7 @@ _MAX_TEMPLATE_CHARS = 20_000
 
 
 class AISettings:
-    """解析后的生效 AI 配置（数据超市 > 环境变量）。"""
+    """解析后的生效 AI 配置（数据银行 AI 配置 > 环境变量）。"""
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout_s: int, source: str):
         self.base_url = base_url

@@ -66,7 +66,8 @@ def _strip_strings_and_comments(sql: str) -> str:
             out.append(" ")
             i += 1
             continue
-        if sql.startswith("--", i):
+        if sql.startswith("--", i) or sql.startswith("#", i):
+            # -- 与 # 均为 MySQL 行注释
             j = sql.find("\n", i)
             i = n if j < 0 else j
             out.append(" ")
@@ -91,16 +92,19 @@ def validate_readonly_sql(sql: str) -> str:
     if not cleaned:
         raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
     # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
-    if _SQL_VERSION_COMMENT_RE.search(cleaned):
-        raise AppError(
-            ErrorCode.BAD_REQUEST, "SQL 不允许包含 /*! 版本注释（可执行注释）"
-        )
-    if _SQL_OUTFILE_RE.search(cleaned):
+    # （检查跑在剥离后的 skeleton 上：注释拆词如 INTO/**/OUTFILE 中的 /**/
+    #   会被剥离为空格，skeleton 中 OUTFILE 前的注释消失，从而被 OUTFILE
+    #   检查拦住；字符串字面量里的无害字样也不会误伤）
+    skeleton = _strip_strings_and_comments(cleaned)
+    if _SQL_VERSION_COMMENT_RE.search(cleaned) or "OUTFILE" in skeleton.upper() or "DUMPFILE" in skeleton.upper():
+        if _SQL_VERSION_COMMENT_RE.search(cleaned):
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "SQL 不允许包含 /*! 版本注释（可执行注释）"
+            )
         raise AppError(
             ErrorCode.BAD_REQUEST, "SQL 不允许 INTO OUTFILE/DUMPFILE（禁止写文件）"
         )
-    skeleton = _strip_strings_and_comments(cleaned)
-    if not skeleton.lstrip().upper().startswith("SELECT"):
+    if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）",

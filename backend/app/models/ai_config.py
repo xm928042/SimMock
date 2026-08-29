@@ -1,6 +1,6 @@
 """AIConfig ORM - 对应 mockplat_ai_configs 表。
 
-「数据超市」的 AI 供应商配置（CC-switch 式多配置 + 激活切换，2026-08-30）：
+「数据银行」的 AI 供应商配置（CC-switch 式多配置 + 激活切换，2026-08-30）：
 - scope = public   公共配置：所有项目可用；所有人可见可用（key 不回显），管理员编辑
 - scope = project  项目配置：绑定单项目，项目内共用，项目成员可管理
 - 生效优先级：项目激活配置 > 公共激活配置 > 环境变量兜底（MOCKAPI_AI_*）
