@@ -51,6 +51,9 @@
                   <el-dropdown-item command="import" :disabled="importing">
                     <el-icon><upload /></el-icon>导入
                   </el-dropdown-item>
+                  <el-dropdown-item command="bank">
+                    <el-icon><coin /></el-icon>数据银行
+                  </el-dropdown-item>
                   <el-dropdown-item command="manual" divided>
                     <el-icon><reading /></el-icon>手册
                   </el-dropdown-item>
@@ -90,6 +93,11 @@
     </div>
 
     <manual-drawer v-if="manualVisible" v-model:visible="manualVisible" :anchor="manualAnchor" />
+    <data-bank-drawer
+      v-if="bankVisible"
+      v-model:visible="bankVisible"
+      :project-id="projectId || 0"
+    />
   </app-shell>
 </template>
 
@@ -97,6 +105,7 @@
 import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  Coin,
   Document,
   Download,
   FolderAdd,
@@ -111,6 +120,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import AppShell from '@/components/AppShell.vue'
 import DirectoryTree from '@/components/workbench/DirectoryTree.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
+import DataBankDrawer from '@/components/workbench/DataBankDrawer.vue'
 import { getProject, type Project } from '@/api/projects'
 import {
   exportProject,
@@ -125,6 +135,7 @@ const projectId = computed(() => Number(route.params.id))
 const project = ref<Project | null>(null)
 const manualVisible = ref(false)
 const manualAnchor = ref<string>('')
+const bankVisible = ref(false)
 
 // 侧栏宽度拖拽
 const sideWidth = ref(320)
@@ -243,6 +254,7 @@ function onMoreCommand(cmd: string) {
   else if (cmd === 'settings') goSettings()
   else if (cmd === 'export') onExport()
   else if (cmd === 'import') onImportClick()
+  else if (cmd === 'bank') bankVisible.value = true
   else if (cmd === 'manual') openManual('')
 }
 
@@ -303,7 +315,7 @@ async function onImportFile(event: Event) {
       ElMessage.error('文件不是合法 JSON')
       return
     }
-    if (parsed.schema_version !== 1) {
+    if (parsed.schema_version !== 1 && parsed.schema_version !== 2) {
       ElMessage.error(`不支持的 schema_version=${parsed.schema_version}`)
       return
     }

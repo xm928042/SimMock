@@ -216,6 +216,7 @@
           :key="currentExample.id"
           ref="editorRef"
           :model-value="currentExample"
+          :project-id="form.project_id"
           :mock-base-url="mockBaseUrl"
           :api-path="form.path || '/'"
           @saved="onExampleSaved"
@@ -430,6 +431,7 @@ async function load() {
       match_type: api.match_type,
       priority: api.priority,
       name: api.name || '',
+      project_id: api.project_id,
     })
     examples.value = ex
     // 优先选默认 example

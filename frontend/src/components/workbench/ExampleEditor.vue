@@ -215,6 +215,34 @@
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
         </section>
 
+        <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
+        <section class="ee-card ee-card-match">
+          <div class="ee-card-title">
+            前置步骤（数据银行）
+            <span class="ee-card-hint">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${'{'}vars.bank.变量名{'}'} 引用。</span>
+            <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
+          </div>
+          <div class="ee-prestep-list">
+            <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ee-prestep-row">
+              <span class="ee-prestep-idx">{{ i + 1 }}</span>
+              <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1">
+                <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
+                  :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
+              </el-select>
+              <el-button size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
+            </div>
+            <div class="ee-prestep-actions">
+              <el-button size="small" @click="addPreStep" :disabled="!bankOps.length">
+                <el-icon><plus /></el-icon>添加步骤
+              </el-button>
+              <el-button size="small" text type="primary" @click="bankVisible = true; loadBankOps()">
+                <el-icon><collection /></el-icon>管理数据银行
+              </el-button>
+              <span v-if="!bankOps.length" class="ee-prestep-empty">还没有数据银行操作——先到「管理数据银行」里新建一个</span>
+            </div>
+          </div>
+        </section>
+
         <!-- 响应模板：现代化两行卡片头
              第一行（heading）：标题 + 右侧返回格式分段控件
              第二行（toolbar）：所有响应体工具按钮，左对齐紧凑排布 -->
@@ -252,6 +280,12 @@
             <el-tooltip content="试一试：用模拟请求渲染模板" placement="top">
               <el-button size="small" @click="tryVisible = true">
                 <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
+              </el-button>
+            </el-tooltip>
+            <span class="tpl-toolbar-sep" aria-hidden="true" />
+            <el-tooltip content="AI 助手：用自然语言生成业务逻辑响应体，生成后本地试运行校验" placement="top">
+              <el-button size="small" type="primary" plain @click="aiVisible = true">
+                <el-icon><promotion /></el-icon><span class="btn-text">AI 助手</span>
               </el-button>
             </el-tooltip>
           </div>
@@ -305,6 +339,21 @@
       :api-path="props.apiPath || '/'"
       @update:request-ctx="schedulePreview"
     />
+    <ai-assist-drawer
+      v-if="aiVisible"
+      v-model:visible="aiVisible"
+      :project-id="props.projectId || 0"
+      :mode="responseFormat === 'json' ? 'json' : 'text'"
+      :current-template="form.response_body || ''"
+      :capture-vars="captureVarNames"
+      @apply="onAiApply"
+    />
+    <data-bank-drawer
+      v-if="bankVisible"
+      v-model:visible="bankVisible"
+      :project-id="props.projectId || 0"
+      @changed="loadBankOps"
+    />
   </div>
 </template>
 
@@ -316,6 +365,7 @@ import {
   Delete,
   MagicStick,
   Plus,
+  Promotion,
   QuestionFilled,
   Timer,
 } from '@element-plus/icons-vue'
@@ -325,6 +375,10 @@ import {
   updateExample,
   type ApiExample,
 } from '@/api/examples'
+import {
+  listOperations,
+  type BankOperation,
+} from '@/api/bank'
 import {
   previewTemplate,
   validateTemplate,
@@ -338,6 +392,8 @@ import KvEditor from './KvEditor.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import SnippetMenu from './SnippetMenu.vue'
+import AiAssistDrawer from './AiAssistDrawer.vue'
+import DataBankDrawer from './DataBankDrawer.vue'
 
 /**
  * 由 WorkbenchView provide 的手册打开器。
@@ -347,6 +403,8 @@ const openManual = inject<(anchor?: string) => void>('openManual', () => {})
 
 const props = defineProps<{
   modelValue: ApiExample
+  /** 所属项目 id：数据银行（前置步骤/AI 助手）按项目拉取操作资产 */
+  projectId?: number
   /** Mock 端点的基础 URL（origin + project.base_path），用于试一试抽屉
    *  里"测试发送"按钮拼出完整 URL；试一试里的模拟 path 拼在它后面。 */
   mockBaseUrl?: string
@@ -398,6 +456,45 @@ const previewErrorVisible = computed(() => {
 })
 const functionVisible = ref(false)
 const tryVisible = ref(false)
+const aiVisible = ref(false)
+const bankVisible = ref(false)
+const bankOps = ref<BankOperation[]>([])
+
+/** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值） */
+const captureVarNames = computed(() => {
+  const ids = (form.pre_steps || []).map((s) => s.op_id)
+  const names: string[] = []
+  for (const op of bankOps.value) {
+    if (ids.includes(op.id)) {
+      for (const r of op.capture_rules || []) names.push(r.var)
+    }
+  }
+  return names
+})
+
+async function loadBankOps() {
+  if (!props.projectId) return
+  try {
+    const { data } = await listOperations(props.projectId)
+    bankOps.value = data
+  } catch {
+    /* 拦截器已提示 */
+  }
+}
+onMounted(loadBankOps)
+
+function addPreStep() {
+  if (!Array.isArray(form.pre_steps)) form.pre_steps = []
+  form.pre_steps.push({ op_id: bankOps.value[0]?.id ?? 0 })
+}
+function removePreStep(i: number) {
+  ;(form.pre_steps || []).splice(i, 1)
+}
+
+/** AI 助手生成的模板应用到编辑器（走既有 onResponseBodyChange，预览会自动刷新） */
+function onAiApply(template: string) {
+  onResponseBodyChange(template)
+}
 
 // M14：命中测试相关状态
 // 用本组件局部 ref 而不是塞到 form 里，因为它跟「未保存修改」无关，
@@ -1242,6 +1339,40 @@ defineExpose({ isDirty, onSave, saving })
   border-radius: 4px;
   padding: 10px 12px;
   background: #fafbfc;
+}
+
+/* 前置步骤（数据银行）：行式列表，与匹配条件卡的排版气质一致 */
+.ee-prestep-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ee-prestep-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ee-prestep-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--mp-color-primary-soft, #ecf5ff);
+  color: var(--mp-color-primary, #409eff);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.ee-prestep-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ee-prestep-empty {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 .ee-card-match {
   border-left: 3px solid #409eff;

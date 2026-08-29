@@ -1,0 +1,158 @@
+/**
+ * 数据银行 API（数据源 / 操作资产 / 变量 / AI 助手）。
+ *
+ * 数据银行 = Postman 变量管理器的增强版：
+ * - 数据源：数据库连接配置（密码只写不读）
+ * - 操作：db_query（只读 SELECT）/ http_request，可配 JSONPath 捕获规则
+ * - 变量：项目级手动变量，模板用 ${vars.project.xxx} 引用；
+ *   操作捕获的变量在请求期进入 ${vars.bank.xxx}
+ */
+import api from './client'
+
+export interface DataSource {
+  id: number
+  name: string
+  db_type: 'mysql'
+  host: string
+  port: number
+  database_name: string
+  username: string
+  description?: string | null
+  has_password: boolean
+}
+
+export interface DataSourcePayload {
+  name: string
+  db_type?: 'mysql'
+  host: string
+  port?: number
+  database_name: string
+  username: string
+  password?: string
+  description?: string | null
+}
+
+export interface CaptureRule {
+  var: string
+  path: string
+}
+
+export interface BankOperation {
+  id: number
+  name: string
+  op_type: 'db_query' | 'http_request'
+  datasource_id?: number | null
+  sql_text?: string | null
+  http_method?: string | null
+  http_url?: string | null
+  http_headers?: Record<string, string> | null
+  http_body?: string | null
+  capture_rules?: CaptureRule[] | null
+  timeout_ms: number
+  max_rows: number
+  description?: string | null
+}
+
+export interface OperationRunResult {
+  op_type: string
+  result: unknown
+  capture: Record<string, unknown>
+}
+
+export interface BankVariable {
+  id: number
+  name: string
+  value?: string | null
+  scope: 'project'
+  description?: string | null
+}
+
+// ---- 数据源 ----
+export function listDataSources(projectId: number) {
+  return api.get<DataSource[]>(`/api/v1/projects/${projectId}/datasources`)
+}
+export function createDataSource(projectId: number, payload: DataSourcePayload) {
+  return api.post<DataSource>(`/api/v1/projects/${projectId}/datasources`, payload)
+}
+export function updateDataSource(projectId: number, id: number, payload: Partial<DataSourcePayload>) {
+  return api.put<DataSource>(`/api/v1/projects/${projectId}/datasources/${id}`, payload)
+}
+export function deleteDataSource(projectId: number, id: number) {
+  return api.delete(`/api/v1/projects/${projectId}/datasources/${id}`)
+}
+export function testDataSource(projectId: number, id: number) {
+  return api.post<{ ok: boolean; detail: unknown }>(
+    `/api/v1/projects/${projectId}/datasources/${id}/test`,
+  )
+}
+
+// ---- 操作资产 ----
+export function listOperations(projectId: number) {
+  return api.get<BankOperation[]>(`/api/v1/projects/${projectId}/bank-operations`)
+}
+export function createOperation(projectId: number, payload: Partial<BankOperation>) {
+  return api.post<BankOperation>(`/api/v1/projects/${projectId}/bank-operations`, payload)
+}
+export function updateOperation(projectId: number, id: number, payload: Partial<BankOperation>) {
+  return api.put<BankOperation>(`/api/v1/projects/${projectId}/bank-operations/${id}`, payload)
+}
+export function deleteOperation(projectId: number, id: number) {
+  return api.delete(`/api/v1/projects/${projectId}/bank-operations/${id}`)
+}
+export function runOperation(projectId: number, id: number) {
+  return api.post<OperationRunResult>(
+    `/api/v1/projects/${projectId}/bank-operations/${id}/run`,
+  )
+}
+
+// ---- 变量 ----
+export function listVariables(projectId: number) {
+  return api.get<BankVariable[]>(`/api/v1/projects/${projectId}/bank-variables`)
+}
+export function createVariable(projectId: number, payload: Partial<BankVariable>) {
+  return api.post<BankVariable>(`/api/v1/projects/${projectId}/bank-variables`, payload)
+}
+export function updateVariable(projectId: number, id: number, payload: Partial<BankVariable>) {
+  return api.put<BankVariable>(`/api/v1/projects/${projectId}/bank-variables/${id}`, payload)
+}
+export function deleteVariable(projectId: number, id: number) {
+  return api.delete(`/api/v1/projects/${projectId}/bank-variables/${id}`)
+}
+
+// ---- AI 助手 ----
+export interface AiAssistContext {
+  method?: string
+  path?: string
+  query?: Record<string, string>
+  headers?: Record<string, string>
+  body?: unknown
+  path_params?: Record<string, string>
+}
+
+export interface AiAssistResult {
+  template: string
+  explain: string
+  render_ok: boolean
+  sample_output?: string | null
+  error?: string | null
+  attempts: number
+}
+
+export function aiStatus(projectId: number) {
+  return api.get<{ enabled: boolean; model: string; base_url: string }>(
+    `/api/v1/projects/${projectId}/ai/status`,
+  )
+}
+export function aiTemplateAssist(
+  projectId: number,
+  payload: {
+    intent: string
+    mode?: 'json' | 'text'
+    context?: AiAssistContext
+    current_template?: string | null
+    sample_vars?: Record<string, unknown> | null
+    max_attempts?: number
+  },
+) {
+  return api.post<AiAssistResult>(`/api/v1/projects/${projectId}/ai/template-assist`, payload)
+}

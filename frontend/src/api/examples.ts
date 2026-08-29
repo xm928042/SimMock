@@ -15,6 +15,8 @@ export interface ApiExample {
   match_headers?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
   match_query?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
   match_body?: Record<string, { operator: string; value: string; caseInsensitive?: boolean } | string> | null
+  // 数据银行前置步骤：渲染前按序执行的操作引用，产出注入 ${vars.bank.*}
+  pre_steps?: { op_id: number }[] | null
   status_code: number
   response_headers?: Record<string, string> | null
   response_body?: string | null
