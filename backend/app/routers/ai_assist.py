@@ -26,7 +26,7 @@ from app.models.ai_config import AIConfig
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.services.ai_assist import assist, resolve_ai_settings
-from app.services.secret_box import encrypt_secret
+from app.services.secret_box import decrypt_secret, encrypt_secret
 
 router = APIRouter()
 
@@ -271,6 +271,20 @@ async def delete_ai_config(session: SessionDep, user: UserDep, cfg_id: int):
         raise AppError(ErrorCode.FORBIDDEN, "没有删除该 AI 配置的权限")
     await session.delete(cfg)
     await session.commit()
+
+
+@router.post("/ai-configs/{cfg_id}/test-connectivity")
+async def test_ai_config_connectivity(
+    session: SessionDep, user: UserDep, cfg_id: int
+) -> dict[str, Any]:
+    """测试已保存配置的连通性：探测 /models 可用路径 + 返回模型列表（无损 GET）。"""
+    from app.services.ai_assist import test_connectivity
+
+    cfg = await _get_cfg(session, cfg_id)
+    result = await test_connectivity(
+        cfg.base_url, decrypt_secret(cfg.api_key_enc), cfg.model
+    )
+    return result
 
 
 @router.post("/ai-configs/{cfg_id}/activate", response_model=AIConfigRead)

@@ -145,6 +145,7 @@
           </el-table-column>
           <el-table-column label="操作" width="170" fixed="right">
             <template #default="{ row }">
+              <el-button size="small" text type="primary" :loading="testingAiId === row.id" @click="onTestAi(row)">测试连通</el-button>
               <el-button v-if="!row.is_active" size="small" text type="primary" @click="onActivateAi(row)">激活</el-button>
               <el-button size="small" text type="primary" @click="openAiDialog(row)">编辑</el-button>
               <el-button size="small" text type="danger" @click="onDeleteAi(row)">删除</el-button>
@@ -402,6 +403,7 @@ import {
   type AIConfigPayload,
   aiSqlAssist,
   currentAIConfig,
+  testAIConfigConnectivity,
   type CurrentAIConfig,
   type SqlAssistResult,
   type AIConfigPayload as _AIP,
@@ -632,6 +634,7 @@ async function onDeleteVar(row: BankVariable) {
 }
 
 // ---- AI 配置（数据银行） ----
+const testingAiId = ref<number | null>(null)
 const aiDialogVisible = ref(false)
 const aiForm = ref<Partial<AIConfigPayload> & { id?: number; activate?: boolean }>({})
 
@@ -678,6 +681,21 @@ async function onSaveAi() {
     emit('changed')
   } finally {
     saving.value = false
+  }
+}
+
+async function onTestAi(row: AIConfigItem) {
+  testingAiId.value = row.id
+  try {
+    const { data } = await testAIConfigConnectivity(row.id)
+    if (data.ok) {
+      const models = data.models.length ? `，可用模型（前 ${data.models.length} 个）：${data.models.join('、')}` : ''
+      ElMessage.success(`连通成功（${data.url}）${models}`)
+    } else {
+      ElMessageBox.alert(data.detail || '连通失败', `「${row.name}」连通失败`, { type: 'error' })
+    }
+  } finally {
+    testingAiId.value = null
   }
 }
 

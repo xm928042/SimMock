@@ -392,8 +392,38 @@ def validate_template(
         return False, None, f"{type(e).__name__}: {e}"
 
 
+def _chat_url_candidates(base_url: str) -> list[str]:
+    """根据 base_url 生成 chat/completions 的候选 URL（按尝试顺序）。
+
+    兼容三种填写习惯（参考 CC-switch 常见供应商）：
+    - 已含 /chat/completions → 直接用
+    - 已含版本段（/v1 /v3 /v4 /api/paas/v4 ...）→ 拼 /chat/completions
+    - 只有 origin 或无版本段 → 依次尝试 /v1、/v3、/v4 版本段
+    """
+    base = (base_url or "").strip().rstrip("/")
+    if not base:
+        return []
+    if base.endswith("/chat/completions"):
+        return [base]
+    candidates = [base + "/chat/completions"]
+    has_version = re.search(r"/(v\d+|v\d+beta|paas/v\d+)(/|$)", base)
+    if not has_version:
+        for v in ("/v1", "/v3", "/v4"):
+            candidates.append(base + v + "/chat/completions")
+    seen: set[str] = set()
+    return [u for u in candidates if not (u in seen or seen.add(u))]
+
+
+def _models_url_candidates(base_url: str) -> list[str]:
+    """连通性测试用的 /models 候选（同 _chat_url_candidates 规则）。"""
+    return [u.replace("/chat/completions", "/models") for u in _chat_url_candidates(base_url)]
+
+
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
-    url = settings.base_url.rstrip("/") + "/chat/completions"
+    candidates = _chat_url_candidates(settings.base_url)
+    last_status = 0
+    last_text = ""
+    tried: list[str] = []
     payload = {
         "model": settings.model,
         "messages": messages,
@@ -401,23 +431,109 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
         "max_tokens": 4000,
     }
     headers = {"Authorization": f"Bearer {settings.api_key}"}
-    try:
-        async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
-            resp = await client.post(url, json=payload, headers=headers)
-    except httpx.HTTPError as e:
-        raise AppError(
-            ErrorCode.BAD_REQUEST, f"AI 服务请求失败：{type(e).__name__}: {e}"
+    async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
+        for url in candidates:
+            tried.append(url)
+            try:
+                resp = await client.post(url, json=payload, headers=headers)
+            except httpx.HTTPError as e:
+                last_status, last_text = 0, f"{type(e).__name__}: {e}"
+                continue
+            if resp.status_code == 200:
+                try:
+                    data = resp.json()
+                    return data["choices"][0]["message"]["content"]
+                except (KeyError, IndexError, json.JSONDecodeError) as e:
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}"
+                    )
+            last_status, last_text = resp.status_code, resp.text[:300]
+    hint = ""
+    if last_status == 404:
+        hint = (
+            "；请检查 API 地址是否包含正确的版本段（如 DeepSeek 用 "
+            "https://api.deepseek.com/v1，火山方舟用 https://ark.cn-beijing.volces.com/api/v3，"
+            "GLM 用 https://open.bigmodel.cn/api/paas/v4），或在 AI 配置里点「测试连通」探测可用路径"
         )
-    if resp.status_code != 200:
-        raise AppError(
-            ErrorCode.BAD_REQUEST,
-            f"AI 服务返回 {resp.status_code}：{resp.text[:200]}",
-        )
-    try:
-        data = resp.json()
-        return data["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, json.JSONDecodeError) as e:
-        raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"AI 服务请求失败（status={last_status}）：{last_text or '无响应'}；"
+        f"已尝试路径：{tried}{hint}",
+    )
+
+
+async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dict[str, Any]:
+    """分级探测配置可用性，把三类配置错误（地址/Key/模型名）区分开。
+
+    1) GET /models：无 token 消耗；200 = 完全可用并返回模型列表；
+       部分供应商（如火山方舟）无此端点 → 进入 2)
+    2) POST chat/completions 探测（max_tokens=1，消耗 1 token）：
+       200 = 可用；401/403 = Key 无效；400 = 路径可达但模型名被拒；
+       404 = 路径不对，换下一个候选
+    """
+    headers = {"Authorization": f"Bearer {api_key}"}
+    tried: list[str] = []
+    last_note = ""
+    async with httpx.AsyncClient(timeout=20) as client:
+        for url in _models_url_candidates(base_url):
+            tried.append(url)
+            try:
+                resp = await client.get(url, headers=headers)
+            except httpx.HTTPError as e:
+                last_net = f"{type(e).__name__}: {e}"
+                continue
+            if resp.status_code == 200:
+                models: list[str] = []
+                try:
+                    data = resp.json()
+                    items = data.get("data") or data.get("models") or []
+                    models = [
+                        str(m.get("id") or m.get("name"))
+                        for m in items
+                        if isinstance(m, (dict, str))
+                    ][:20]
+                except Exception:  # noqa: BLE001
+                    models = []
+                return {"ok": True, "url": url, "models": models, "tried": tried, "detail": ""}
+        # /models 全部不可用 → chat/completions 探测
+        for url in _chat_url_candidates(base_url):
+            tried.append(url)
+            payload = {
+                "model": model or "gpt-4o-mini",
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 1,
+            }
+            try:
+                resp = await client.post(url, json=payload, headers=headers)
+            except httpx.HTTPError as e:
+                return {
+                    "ok": False, "url": "", "models": [], "tried": tried,
+                    "detail": f"网络错误：{type(e).__name__}: {e}",
+                }
+            if resp.status_code == 200:
+                return {
+                    "ok": True, "url": url, "models": [], "tried": tried,
+                    "detail": "连通成功（该供应商不提供 /models，已用最小对话探测验证）",
+                }
+            if resp.status_code in (401, 403):
+                return {
+                    "ok": False, "url": url, "models": [], "tried": tried,
+                    "detail": f"路径可达但鉴权失败（{resp.status_code}）：请检查 API Key 是否正确/有效",
+                }
+            if resp.status_code == 400:
+                return {
+                    "ok": False, "url": url, "models": [], "tried": tried,
+                    "detail": f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。响应：{resp.text[:200]}",
+                }
+            last_note = f"{resp.status_code} {resp.text[:200]}"
+    return {
+        "ok": False, "url": "", "models": [], "tried": tried,
+        "detail": (
+            f"所有候选路径均不可用（最后响应：{last_note}）；请核对 API 地址的版本段"
+            "（DeepSeek=https://api.deepseek.com/v1，火山方舟=https://ark.cn-beijing.volces.com/api/v3，"
+            "GLM=https://open.bigmodel.cn/api/paas/v4）"
+        ),
+    }
 
 
 async def assist(

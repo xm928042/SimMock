@@ -228,3 +228,9 @@ export function aiSqlAssist(
 ) {
   return api.post<SqlAssistResult>(`/api/v1/projects/${projectId}/ai/sql-assist`, payload)
 }
+
+export function testAIConfigConnectivity(id: number) {
+  return api.post<{ ok: boolean; url: string; models: string[]; tried: string[]; detail: string }>(
+    `/api/v1/ai-configs/${id}/test-connectivity`,
+  )
+}
