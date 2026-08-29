@@ -65,6 +65,9 @@ class _RequestNs:
                 self.json = json.loads(body)
             except Exception:
                 self.json = None
+        # body_json 是 request.json 的别名，写 ${request.body_json.user.id} 与
+        # ${request.json.user.id} 等价——照顾从 Postman 等工具迁移来的直觉。
+        self.body_json = self.json
         # request.form：表单解析（application/x-www-form-urlencoded）
         # body 是 str；解析失败则 {}
         self.form: dict[str, str] = {}
@@ -86,12 +89,16 @@ def build_default_context(
     body: str | None = None,
     path_params: dict[str, Any] | None = None,
     client_ip: str | None = None,
+    vars: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """构造一个标准模板上下文。
 
     业务侧调用：
         ctx = build_default_context(method='GET', path='/x', ...)
         render_text(template, ctx)
+
+    vars：数据银行变量命名空间 {"bank": {...捕获...}, "project": {...手动...}}，
+    模板里用 ${vars.bank.token} / ${vars.project.base_url} 引用。
     """
     ns = build_function_namespace()
     ns["request"] = _RequestNs(
@@ -103,4 +110,5 @@ def build_default_context(
         client_ip=client_ip,
     )
     ns["path"] = dict(path_params or {})
+    ns["vars"] = dict(vars or {})
     return ns

@@ -23,7 +23,6 @@ from app.deps import assert_member, get_current_user, load_project_or_404
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.example import ApiExample
-from app.models.project import Project
 from app.models.user import User
 from app.schemas.example import ExampleCreate, ExampleRead, ExampleUpdate
 from app.services.audit_writer import write_audit
