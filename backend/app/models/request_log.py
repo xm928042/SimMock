@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
 
 from app.db import Base
@@ -57,11 +58,13 @@ class RequestLog(Base):
     request_path = Column(String(255), nullable=True)
     request_headers = Column(JSON, nullable=True)
     request_query = Column(JSON, nullable=True)
-    request_body = Column(Text, nullable=True)
+    # MEDIUMTEXT：MySQL 的 TEXT 上限 64KB，大响应体会写入失败并打断 mock 请求
+    # （SQLite 无长度概念，测试测不出该差异，见 0010 迁移）
+    request_body = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
 
     response_status = Column(Integer, nullable=True)
     response_headers = Column(JSON, nullable=True)
-    response_body = Column(Text, nullable=True)
+    response_body = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
 
     latency_ms = Column(Integer, nullable=True)
     client_ip = Column(String(50), nullable=True)

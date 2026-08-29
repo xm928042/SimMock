@@ -29,6 +29,8 @@ class AuditLog(Base):
 
     user_id 在用户被删除时 SET NULL，username 冗余保留以便辨识。
     resource_id 在资源被删除后设为 NULL。
+    project_id 在项目被删除时 SET NULL——审计记录的生命周期独立于被审计
+    对象：删项目必须保留"删除项目"这条审计本身（0010 迁移起 FK 为 SET NULL）。
     """
 
     __tablename__ = "mockplat_audit_logs"
@@ -40,8 +42,8 @@ class AuditLog(Base):
     )
     project_id = Column(
         Integer,
-        ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("mockplat_projects.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     user_id = Column(

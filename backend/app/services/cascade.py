@@ -7,11 +7,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.api import Api
-from app.models.audit_log import AuditLog
+from app.models.audit_log import AuditLog  # noqa: F401  (0010 起审计不随项目删除；保留 import 供类型参考)
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project, ProjectMember
@@ -48,7 +48,12 @@ async def cascade_delete_projects(
     await session.execute(
         delete(ProjectMember).where(ProjectMember.project_id.in_(project_ids))
     )
+    # 审计日志不随项目删除（0010 迁移把 FK 改为 SET NULL）。这里再显式置空
+    # project_id 一次：SQLite 连接未开外键时 DB 层 SET NULL 不生效，显式
+    # update 保证两种方言行为一致——审计记录必须比被审计对象活得久。
     await session.execute(
-        delete(AuditLog).where(AuditLog.project_id.in_(project_ids))
+        update(AuditLog)
+        .where(AuditLog.project_id.in_(project_ids))
+        .values(project_id=None)
     )
     await session.execute(delete(Project).where(Project.id.in_(project_ids)))

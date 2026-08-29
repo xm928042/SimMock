@@ -94,21 +94,42 @@ async def test_project_update_writes_audit_with_snapshots(session):
 
 
 @pytest.mark.asyncio
-async def test_project_delete_writes_audit(session):
-    """删除项目应写入 before 快照，after 为 None。
+async def test_project_delete_writes_audit_and_retains_it(session):
+    """删除项目应写入 before 快照（after 为 None），且删除后审计记录保留。
 
-    注意：project_id FK 是 CASCADE，项目删除后审计日志一并清除，
-    所以这里只验证删除操作成功返回 204；审计写入的正确性由其他测试覆盖。
+    2026-08-29 修复（0010 迁移）：project_id FK 由 CASCADE 改为 SET NULL，
+    审计记录的生命周期独立于被审计对象——"删除项目"这条审计本身必须存活，
+    否则追溯链断裂（谁在什么时候删了哪个项目将无从查起）。
     """
     u = await _seed_user(session)
     p = await _seed_project(session, u)
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # 先制造一条 create 审计（属于将被删除的项目 p）
+        await c.post(
+            f"/api/v1/projects/{p.id}/apis",
+            headers=_bearer("alice"),
+            json={"method": "GET", "path": "/orders"},
+        )
         r = await c.delete(
             f"/api/v1/projects/{p.id}",
             headers=_bearer("alice"),
         )
     assert r.status_code == 204
+
+    # 关键断言：被删项目的审计记录仍在（project_id 已置空），action 覆盖 create+delete
+    logs = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(logs) >= 1, "删除项目后审计记录不得被级联清除"
+    actions = {log.action for log in logs}
+    assert "delete" in actions
+    assert "create" in actions
+    # 本测试里所有审计都发生在项目 p 上（用户在此项目内建了 API 再删项目），
+    # 因此全部记录的 project_id 都应为 NULL；若混入其他项目的记录则跳过置空断言
+    for log in logs:
+        if log.action == "create":
+            assert log.project_id is None, (
+                "项目删除后其 create 审计的 project_id 应为 NULL（SET NULL）"
+            )
 
 
 @pytest.mark.asyncio
