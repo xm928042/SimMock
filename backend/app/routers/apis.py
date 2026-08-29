@@ -11,7 +11,7 @@
 权限：项目 owner 或 member（与 require_member 一致）。
 """
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import delete, func, or_, select, update

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "m*"]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        working-directory: backend
+        run: |
+          pip install --upgrade pip setuptools wheel
+          pip install -e ".[dev]"
+      - name: Ruff（仅 app/ 门禁）
+        working-directory: backend
+        run: .venv/bin/ruff check app/ 2>/dev/null || ruff check app/
+      - name: Pytest（SQLite，全量）
+        working-directory: backend
+        run: pytest -q
+      - name: Pytest（MySQL 8，双库差异门禁）
+        working-directory: backend
+        env:
+          MOCKAPI_DB_URL: mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test
+        run: pytest -q
+        if: false  # MySQL service 容器按规划 R1 接入；接入后删除本行
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - name: Install
+        run: npm ci
+        working-directory: frontend
+      - name: Type check
+        working-directory: frontend
+        run: npx vue-tsc --noEmit
+      - name: Build
+        working-directory: frontend
+        run: npm run build
