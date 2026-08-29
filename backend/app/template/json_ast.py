@@ -57,6 +57,11 @@ def _parse_repeat_directive(s: str) -> str | None:
     return m.group(1).strip()
 
 
+# 单次 $repeat 的展开上限：免认证端点 + 无渲染总超时的现状下，防止
+# repeat(100000) 这类模板把渲染线程拖死（R0 资源护栏的一部分）。
+_REPEAT_MAX_ITEMS = 10000
+
+
 def _eval_repeat_args(
     args_expr: str, ctx: dict[str, Any]
 ) -> tuple[int | None, list[Any] | None, str | None]:
@@ -71,6 +76,7 @@ def _eval_repeat_args(
     返回 (count, items, as_name)：
       - 固定次数 / 表达式次数 → (n, None, None)
       - 遍历数组 → (None, list, as_name)
+      - 次数或数组长度超过 _REPEAT_MAX_ITEMS 时报 repeat_limit_exceeded
     """
     as_name: str | None = None
     expr = args_expr
@@ -90,9 +96,20 @@ def _eval_repeat_args(
             raise TemplateRenderError(
                 "repeat_invalid_args", "repeat 次数不能为负数"
             )
+        if value > _REPEAT_MAX_ITEMS:
+            raise TemplateRenderError(
+                "repeat_limit_exceeded",
+                f"repeat 次数超过上限 {_REPEAT_MAX_ITEMS}",
+            )
         return value, None, None
     if isinstance(value, (list, tuple)):
-        return None, list(value), as_name
+        items = list(value)
+        if len(items) > _REPEAT_MAX_ITEMS:
+            raise TemplateRenderError(
+                "repeat_limit_exceeded",
+                f"repeat 数组长度超过上限 {_REPEAT_MAX_ITEMS}",
+            )
+        return None, items, as_name
     raise TemplateRenderError(
         "repeat_invalid_args",
         f"repeat 参数必须是整数或数组，收到 {type(value).__name__}",

@@ -67,9 +67,15 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
         compiled = _SAFE_ENV.compile_expression(expr, undefined_to_none=False)
         result = compiled(**ctx)
     except TemplateSyntaxError as e:
+        message = f"表达式语法错误：{e.message}"
+        # 高频误用引导：$if / $switch 分支的条件里误包了 ${...}
+        # （${} 只用于"值"位置；指令条件处直接写表达式本身）
+        if expr.lstrip().startswith("$"):
+            message += "；条件表达式里不要再包 ${...}——直接写表达式本身，"
+            message += "例如 \"$if\": \"request.query.plan == 'pro'\""
         raise TemplateRenderError(
             "template_syntax_error",
-            f"表达式语法错误：{e.message}",
+            message,
             original=e,
         ) from e
     except UndefinedError as e:

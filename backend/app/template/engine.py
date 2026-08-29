@@ -17,7 +17,6 @@ JSON 模式见 app.template.json_ast，本模块只暴露文本模式。
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from app.template.errors import TemplateRenderError

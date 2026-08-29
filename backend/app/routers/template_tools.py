@@ -389,16 +389,19 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
                 )
             else:
                 for i, branch in enumerate(sw):
-                    if (
-                        not isinstance(branch, dict)
-                        or "case" not in branch
-                        or "then" not in branch
+                    # 与引擎 json_ast.py 对齐：分支是 {"$if": ..., "$then": ...}
+                    # 或最后的 {"$else": ...}。不再接受历史上的 case/then 形状。
+                    if not isinstance(branch, dict) or (
+                        "$if" not in branch and "$else" not in branch
                     ):
                         issues.append(
                             ValidateIssue(
                                 level="error",
                                 code="switch_branch_shape",
-                                message="$switch 的每个分支必须包含 case 和 then",
+                                message=(
+                                    '$switch 的每个分支必须是 {"$if": 条件, "$then": 结果}'
+                                    ' 或 {"$else": 结果}'
+                                ),
                                 path=f"{path}.$switch[{i}]",
                             )
                         )

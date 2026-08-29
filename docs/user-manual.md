@@ -38,7 +38,7 @@ Mock API Platform 的操作与模板参考。适合两类读者：
 5. **测试命中**：任何终端跑：
 
    ```bash
-   curl 'http://localhost:5173/mock/demo/hello?who=alice'
+   curl 'http://<平台地址>/mock/demo/hello?who=alice'   # 本地开发是 http://localhost:5173
    ```
    返回 `{"hello":"alice"}`。
 
@@ -49,7 +49,7 @@ Mock API Platform 的操作与模板参考。适合两类读者：
 - **顶栏**：项目名 + 新建目录 / 新建接口 / 更多下拉
 - **左侧**：目录树 + 接口列表，支持右键新建/重命名/移动
 - **右侧**：接口详情，包含 header 信息、Stub 列表、Stub 编辑器
-- **「更多」下拉**：日志 / 设置 / 导出 / 导入 / 手册
+- **「更多」下拉**：日志 / 设置 / 导出 / 导入 / 数据银行 / 手册
 
 ## 4. 接口与 Stub（api-and-stubs）
 
@@ -57,7 +57,7 @@ Mock API Platform 的操作与模板参考。适合两类读者：
 
 - 每个 Stub 有可选的「匹配条件」，全部满足才算命中
 - **未填任何匹配条件** 的 Stub 是 default 兜底，任意请求都能命中
-- 有多个 Stub 命中时按「条件数量 > 优先级 > 更新时间」排序取第一条
+- 有多个 Stub 命中时按**条件精确度**取最优，精确度并列按拖拽排序（详见第 12 章）
 
 ### 4.1 保存与切换（stub-save）
 
@@ -274,7 +274,7 @@ Stub 配置：
 
 Stub 的响应头由两部分合并：
 
-1. 项目级 `global_headers`（项目设置里配置）
+1. 项目级 `global_headers`（当前版本需调管理 API 设置；工作台 UI 入口在规划中）
 2. Stub 自己的 `响应头` 表格
 
 **Stub 优先级更高**，同名 header 会覆盖项目级。
@@ -319,107 +319,176 @@ Stub 的响应头由两部分合并：
 
 ### 7.2 请求上下文（request-context）
 
-模板里能直接访问：
+模板里能直接访问请求的全部信息：
 
-- `request.method` / `request.path`
-- `request.headers['X-Xxx']`、`request.query.foo`、`request.body`（原始字符串）
-- `path_params.id`（当接口 path 为 `/orders/{id}` 时）
-- `client_ip`
+| 表达式 | 说明 |
+|---|---|
+| `request.method` | 请求方法（GET / POST / …） |
+| `request.path` | 命中的路径（不含 `/mock/{项目码}` 前缀） |
+| `request.headers['X-Xxx']` | 请求头；key 大小写不敏感 |
+| `request.query.foo` | 查询参数 `?foo=1` 里的 `foo` |
+| `request.body` | 请求体**原始字符串** |
+| `request.json` | 请求体解析成的 JSON 对象；解析失败为 `null` |
+| `request.body_json` | `request.json` 的别名（二者等价） |
+| `request.form.foo` | 表单字段（`application/x-www-form-urlencoded`） |
+| `path_params.id` | 路径参数（接口 path 为 `/orders/{id}` 时） |
+| `client_ip` | 调用方 IP |
+
+**在响应里引用请求体字段**（业务逻辑最常用）：
+
+请求 `POST /orders`，body：
+
+```json
+{"user": {"id": "u-1", "vip": true}, "amount": 99}
+```
+
+模板：
+
+```json
+{
+  "echo_id": "${request.json.user.id}",
+  "echo_vip": "${request.json.user.vip}",
+  "amount":  "${request.json['amount']}",
+  "body_len": "${len(request.body)}"
+}
+```
+
+**输出**：
+
+```json
+{"echo_id": "u-1", "echo_vip": true, "amount": 99, "body_len": 43}
+```
+
+要点：
+
+- 点号写法 `${request.json.user.id}` 与下标写法 `${request.json['user']['id']}` 等价；key 含特殊字符（如 `-`、空格）时必须用下标
+- `request.json` 解析失败时为 `null`，访问其子字段得到的也是 `null`（不报错）
+- 字符串里**只有单个** `${...}` 时保留原始类型（如布尔/数字）；混合拼接时一律转字符串
 
 ### 7.3 局部变量 `$set`（set-vars）
 
 **写法**：
+
 ```json
 {
   "$set": {"n": "${random_int(1, 5)}"},
   "count": "${n}",
-  "list":  {"$repeat": "${n}", "template": "${index}"}
+  "list": ["${repeat(n)}", {"index": "${index}"}]
 }
 ```
 
-**解释**：先定义局部变量 `n`（取 1~5 随机值），后续模板中直接用 `${n}` 引用；`$repeat` 也支持取变量值。
+**解释**：`$set` 必须是对象的**第一个 key**，值为 `{变量名: 表达式}` 映射；后续模板里直接用 `${n}` 引用。
 
 **输出示例**（假设 `random_int` 返回 3）：
+
 ```json
 {"count": 3, "list": [{"index": 0}, {"index": 1}, {"index": 2}]}
 ```
 
 ### 7.4 `$if` / `$then` / `$else`（if-then-else）
 
-**写法**：
+**写法**（注意：`$if` 的值是**表达式本身**，不要再包 `${...}`）：
+
 ```json
 {
-  "$if": "${request.headers['X-Vip'] == 'true'}",
+  "$if": "request.headers['X-Vip'] == 'true'",
   "$then": {"tier": "vip", "discount": 0.2},
   "$else": {"tier": "normal", "discount": 0}
 }
 ```
 
 **输入请求**（带 `X-Vip: true` header）→ **输出**：
+
 ```json
 {"tier": "vip", "discount": 0.2}
 ```
 
 **输入请求**（不带或 `X-Vip: false`）→ **输出**：
+
 ```json
 {"tier": "normal", "discount": 0}
 ```
 
+**要点**：
+
+- `$if` 里写 `${request.headers['X-Vip'] == 'true'}` 是**错误写法**，会报"表达式语法错误"——`${}` 只用在"值"的位置
+- 条件为假且没有 `$else` 时，整个对象被移除（不出现在输出里）
+
 ### 7.5 `$repeat`（repeat）
 
-**写法**：
+`$repeat` 只能出现在**数组的首元素**，格式：`["${repeat(次数或数组)}", 模板元素, ...]`。
+
+**固定次数**：
+
 ```json
-{"items": {"$repeat": 3, "template": {"id": "${index}"}}}
+{"items": ["${repeat(3)}", {"id": "${index}"}]}
 ```
 
 **输出**：
+
 ```json
 {"items":[{"id":0},{"id":1},{"id":2}]}
 ```
 
-`index` 是当前循环序号（从 0 开始）。也支持用表达式动态控制次数：
+**表达式次数**：
+
 ```json
-{"items": {"$repeat": "${random_int(1, 3)}", "template": {"id": "${index}"}}}
+{"items": ["${repeat(random_int(1, 3))}", {"id": "${index}"}]}
 ```
+
+**遍历数组**（`as` 给元素起变量名）——请求 body 为 `{"skus": [{"name": "A"}, {"name": "B"}]}`：
+
+```json
+{"items": ["${repeat(request.json.skus, as='s')}", {"name": "${s.name}", "seq": "${index1}"}]}
+```
+
+**输出**：
+
+```json
+{"items":[{"name":"A","seq":1},{"name":"B","seq":2}]}
+```
+
+**循环内可用变量**：`index`（从 0 开始）、`index1`（从 1 开始）、`total`、`first`（是否第一个）、`last`（是否最后一个）。
+
+**上限**：单次 `$repeat` 展开不超过 10000 个元素，超出报 `repeat_limit_exceeded`。
+
+**注意**：`{"$repeat": 3, "template": {...}}` 这种**对象写法是错误的**（校验器报 `repeat_misplaced`）——repeat 永远写在数组首元素，后面跟一个或多个模板元素（多元素会依次展开）。
 
 ### 7.6 `$switch`（switch）
 
+`$switch` 的值必须是**数组**；每个分支是 `{"$if": 条件, "$then": 结果}`，最后可加一个 `{"$else": 结果}` 兜底。从上到下取第一个命中的分支。
+
 **写法**：
+
 ```json
 {
-  "$switch": "${request.query.plan}",
-  "$cases": {
-    "free":  {"limit": 10},
-    "pro":   {"limit": 100},
-    "vip":   {"limit": 1000}
-  },
-  "$default": {"limit": 0}
+  "$switch": [
+    {"$if": "request.query.plan == 'free'", "$then": {"limit": 10}},
+    {"$if": "request.query.plan == 'pro'",  "$then": {"limit": 100}},
+    {"$if": "request.query.plan == 'vip'",  "$then": {"limit": 1000}},
+    {"$else": {"limit": 0}}
+  ]
 }
 ```
 
 **输入 `?plan=pro`** → **输出**：
+
 ```json
 {"limit": 100}
 ```
 
-**输入 `?plan=vip`** → **输出**：
-```json
-{"limit": 1000}
-```
+**输入不传 plan 或 `?plan=enterprise`** → 走 `$else`：**输出**：
 
-**输入不传 plan 或 `?plan=enterprise`（未命中任何 case）** → 走 `$default`：**输出**：
 ```json
 {"limit": 0}
 ```
 
-**简化写法**（$switch 直接比较一个值，不需要表达式时）：
-```json
-{
-  "$switch": "pro",
-  "$cases": {"free": "免费版", "pro": "专业版"},
-  "$default": "未知"
-}
-```
+**要点**：
+
+- `$if` 里直接写表达式**内容**（不包 `${...}`），与 7.4 相同
+- `$then` 可以是任意 JSON 节点（对象 / 数组 / 字符串 / 数字都行）
+- 所有分支都不命中且**没有** `$else` 时，`$switch` 所在的对象整体被移除
+- `{"$switch": "xxx", "$cases": {...}}` 这种**对象写法是错误的**（校验器报 `switch_must_be_list`）
 
 ### 7.7 `$raw`（raw）
 
@@ -439,20 +508,89 @@ Stub 的响应头由两部分合并：
 
 ### 7.8 转义（escape）
 
-想在字符串里写字面 `$` 而不触发表达式，用双 `$$`。
+- 单个 `$`（后面不是 `{`）**不需要转义**，原样输出。
+- 想输出字面量 `${`（不让它被当成表达式），写 `$${`。
 
 **写法**：
 ```json
-{"tag": "price: $$100"}
+{"tag": "$${var}", "price": "$100"}
 ```
 
 **输出**：
 ```json
-{"tag": "price: $100"}
+{"tag": "${var}", "price": "$100"}
 ```
 
 
 ---
+
+### 7.9 变量与数据银行（data-bank）
+
+「更多 → 数据银行」是平台的**变量与操作管理中心**（类似 Postman 变量管理器，
+但能执行数据库查询和接口请求）。三个 Tab：
+
+**变量（${'{'}vars.project.*{'}'}）**
+
+- 项目级手动变量：变量名 + 值，模板里 `${'{'}vars.project.变量名{'}'}` 直接引用
+- 例：变量 `env_name = staging`，模板 `{"env": "${'{'}vars.project.env_name{'}'}"}`
+  → 响应 `{"env": "staging"}`
+- 换环境只改变量值，不用改每个模板
+
+**数据源**
+
+- 登记数据库连接（当前支持 MySQL；密码加密存储、永不回显）
+- 「测试连接」按钮验证连通性
+- 只被**数据库查询操作**引用，是查询的地基
+
+**操作（数据库查询 / 接口请求）**
+
+- **数据库查询**：选数据源 + 写 SQL（**仅允许 SELECT**，禁多语句；有超时和行数上限）
+- **接口请求**：发一个 HTTP 请求（GET/POST/…），复用 Mock 引擎的 SSRF 私网防护
+- **捕获规则**：把结果 JSON 用 JSONPath 提取成变量，如
+  `{"var": "token", "path": "$.data.token"}`；命中多个值时变量是数组
+- 「试运行」：立即真实执行一次，直接看到结果 JSON 和捕获出的变量值
+
+**前置步骤（在 Stub 编辑器的「前置步骤（数据银行）」卡片配置）**
+
+- 给响应模板挂 1..N 个数据银行操作，命中 Stub 后**按顺序执行**
+- 操作捕获出的变量进入 `${'{'}vars.bank.变量名{'}'}`
+- 典型场景：请求到达时先查库取最新配置/字典值，再把它渲染进响应：
+
+```json
+{
+  "user_id": "${'{'}vars.bank.ok{'}'}",
+  "greeting": "${'{'}vars.bank.greeting{'}'}"
+}
+```
+
+- 前置步骤失败时该请求返回 500 `pre_steps_failed`，原因写进调用日志
+
+### 7.10 AI 模板助手（ai-assist）
+
+模板工具条上的「AI 助手」按钮：用自然语言描述你想要的响应，AI 生成模板。
+
+- **本地试运行校验**：AI 生成的每个模板都会在平台内真实渲染一遍
+  （用你填的示例请求体/Query），只有渲染通过的模板才标记「已本地试运行通过」
+- **失败自动修复**：渲染报错会把错误信息回喂给 AI 修正，最多尝试 3 轮
+- 「应用到模板编辑器」一键把生成结果填进编辑器（仍需手动保存）
+- 部署方需配置 OpenAI 兼容的环境变量（`MOCKAPI_AI_BASE_URL` /
+  `MOCKAPI_AI_API_KEY` / `MOCKAPI_AI_MODEL`，支持 DeepSeek / 通义 / GLM / Kimi 等）；
+  未配置时该按钮显示「未启用」提示
+- 写法不确定时（`$switch`、`$repeat` 怎么写）也可以让 AI 生成参考，
+  但**生成结果必须通过本地试运行**才建议采用
+
+### 7.11 延迟模拟（delay）
+
+每个 Stub 可配置延迟策略（编辑器「延迟策略」下拉），用于模拟慢接口 / 弱网：
+
+| 策略 | 行为 |
+|------|------|
+| 不延迟 | 立即返回 |
+| 固定延迟 | 等待固定毫秒数 |
+| 随机范围 | min~max 毫秒间均匀随机 |
+| 弱网模拟 | 800~3000ms 随机（编辑器里有预设按钮） |
+
+注意：人工延迟**不计入**调用日志的 `latency_ms` 耗时字段（耗时只统计渲染）。
 
 ## 8. 内置函数库（functions）
 
@@ -546,12 +684,15 @@ Stub 的响应头由两部分合并：
 
 ## 9. 试一试抽屉（try-runner）
 
-接口详情右侧的「试一试」抽屉可以在**不发真实 HTTP**的情况下预览命中效果：
+接口详情右侧的「试一试」抽屉有**两条验证路径**，务必分清：
 
-- 填模拟请求（method / path / headers / query / body）
-- 点「测试发送」→ 看到实际返回的 status / headers / body
+- **实时预览（不发真实 HTTP）**：编辑器下方的「实时预览」走模板预览接口，
+  只做渲染、不产生调用日志、也不会触发 `http_get` 等外部回调。
+- **「测试发送」（真实调用）**：抽屉内点「测试发送」会**真实打一次 Mock 端点**，
+  走完整匹配+渲染链路，会产生调用日志，模板里的外部 HTTP 回调也会真实发出。
 
-用途：路由匹配调完后一次性验证「哪个 Stub 命中」+「模板渲染成什么」。
+两条路径都会展示 status / headers / body；调多 Stub 路由时，
+以「测试发送」的结论为准（它等价于真实调用）。
 
 ---
 
@@ -588,8 +729,10 @@ Stub 的响应头由两部分合并：
 
 | 症状 | 原因 | 处理 |
 |------|------|------|
-| 请求返回 `not_matched` | project_code 错、URL 少了 `/mock/` 前缀、method 不匹配、path 匹配算子不对 | 到「日志」查看状态为「未命中」的记录，确认请求 method/path |
-| 请求返回 `template_render_failed` | 模板里表达式抛错（变量为 null、函数参数错等） | 详情抽屉里看 error 字段；到「函数库」验证表达式 |
+| 返回 404 `not_found_api` | project_code 错、URL 少了 `/mock/` 前缀、method 不匹配、path 未命中任何接口 | 到「日志」看「未命中」记录，确认 method/path |
+| 返回 406 `not_matched` | **命中了接口**，但该接口下没有可用响应模板（条件 Stub 全不满足且无 default） | 给接口补一个 default 模板，或放宽条件 |
+| 返回 500 `template_render_failed` | 模板表达式抛错（变量未定义、函数参数错、JSON 语法错等） | 详情抽屉看 error/path 字段；「函数库」验证表达式 |
+| 返回 500 `pre_steps_failed` | 数据银行前置步骤失败（引用的操作不存在、数据源连不上、SQL 被只读闸门拒绝） | 详情抽屉看 message；到「数据银行」试运行对应操作 |
 | Content-Type 是 `application/json` 但 body 报错 | 模板 body 不是合法 JSON | 用编辑器上方的「校验」按钮跑一次 |
 | 试一试模拟命中 A，实际请求命中 B | 请求的 headers 大小写、Query 编码差异 | 试一试和真实请求要严格一致 |
 
@@ -597,15 +740,19 @@ Stub 的响应头由两部分合并：
 
 ## 12. 排序优先级（priority）
 
-多个 Stub 命中时按下面顺序取第一条：
+**Stub（响应模板）选择**——同一接口多个 Stub 的选举规则：
 
-1. **条件数量降序**：条件更多的 Stub 更"具体"
-2. **优先级降序**：数值越大越靠前
-3. **更新时间降序**：新改的排前面
+1. 候选资格：只有**显式声明了至少一个匹配条件**（Header/Query/Body）且全部命中的
+   非 default Stub 才参与选举；**没有声明任何条件、又不是 default 的 Stub 永不命中**
+   （克隆出来的副本要特别注意——改完条件才生效）
+2. 命中的候选按**条件精确度**取最优：条件总数 → 强约束数（equalTo/matches）→
+   值总长度（值越长越专一，contains "ZX" 优于 contains "X"）
+3. 精确度并列时按**拖拽排序**（sort_order）取靠前者
+4. 全部未命中 → 回退到 default 兜底；连 default 都没有 → 406 `not_matched`
 
-同时接口自身的 `match_type` 也影响：
-- 若同项目下有 `exact` 与 `template` 都命中同一路径，`exact` 优先
-- `regex` / `contains` 优先级最低
+**接口（API）选择**——match_type 有内置权重：
+
+- `exact` > `template` > `contains` > `regex`（同权重时参数多/表达式长的更优先）
 
 ---
 
@@ -629,15 +776,15 @@ Stub 的响应头由两部分合并：
   },
   "trace_id": "${request.headers['X-Trace-Id']}",
   "tier":     "${'vip' if vip else 'normal'}",
-  "orders": {
-    "$repeat": "${n}",
-    "template": {
+  "orders": [
+    "${repeat(n)}",
+    {
       "id":     "${uuid_short()}",
       "amount": "${random_float(10, 999, 2)}",
       "who":    "${faker.name()}",
       "at":     "${now_iso()}"
     }
-  }
+  ]
 }
 ```
 
