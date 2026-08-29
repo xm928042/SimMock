@@ -1,0 +1,226 @@
+"""数据银行步骤执行器（step_runner）。
+
+负责执行 BankOperation 资产并把结果 JSON 按 JSONPath 捕获进银行变量：
+- db_query      外部 MySQL 只读查询（SELECT 闸门 + 超时 + 行数上限）
+- http_request  接口请求（复用 mock 引擎 http_fns 的 SSRF 私网防护）
+
+捕获结果统一注入模板上下文 ${vars.bank.<var>}；项目级手动变量在
+${vars.project.<name>}（见 build_default_context 的 vars 参数）。
+
+MVP 说明：
+- 外部 MySQL 连接每次即建即用（aiomysql.connect），不做长驻连接池；
+  连接池注册表（每数据源独立池、总量上限）按规划 R2 数据源主体交付时升级。
+- http_request 用同步 httpx 包在 asyncio.to_thread 里执行，不阻塞事件循环；
+  与 http_fns 的同步姿态一致。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Any
+
+import httpx
+from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
+
+from app.errors import AppError, ErrorCode
+from app.models.bank_operation import BankOperation
+from app.models.data_source import DataSource
+from app.services.secret_box import decrypt_secret
+from app.template.functions.http_fns import _normalize, _safe_url
+
+# 只读闸门：SQL 必须以 SELECT 开头，且禁止出现写关键字（防注释夹带）
+_SQL_FORBIDDEN_RE = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|REPLACE|CALL)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_readonly_sql(sql: str) -> str:
+    """只读 SQL 校验：只允许单条 SELECT。合法返回 strip 后的 SQL。"""
+    cleaned = (sql or "").strip().rstrip(";").strip()
+    if not cleaned:
+        raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
+    # 去掉行注释/块注释后再检查，避免关键字藏在注释里
+    no_comments = re.sub(r"--[^\n]*|/\*.*?\*/", " ", cleaned, flags=re.S)
+    if not no_comments.lstrip().upper().startswith("SELECT"):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）",
+        )
+    if _SQL_FORBIDDEN_RE.search(no_comments):
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "SQL 中包含被禁止的写操作关键字"
+        )
+    if ";" in cleaned:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "SQL 不允许包含分号（不支持多语句）"
+        )
+    return cleaned
+
+
+def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:
+    """按 capture_rules 用 JSONPath 从结果 JSON 提取变量值。
+
+    规则形如 {"var": "token", "path": "$.data.token"}：
+    - 命中 0 个 → 变量值为 None（不报错，模板侧可见 null 便于排查）
+    - 命中 1 个 → 取该值（保持原生类型）
+    - 命中多个（如 $..[*].name）→ 返回值列表
+    - path 非法 → 抛 BAD_REQUEST（配置错误应尽早暴露，试运行/执行期都会走到）
+    """
+    bank: dict[str, Any] = {}
+    if not capture_rules:
+        return bank
+    for rule in capture_rules:
+        if not isinstance(rule, dict):
+            raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
+        var = rule.get("var")
+        path = rule.get("path")
+        if not var or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", str(var)):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"capture_rules 的 var 必须是合法变量名，收到 {var!r}",
+            )
+        if not path:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, f"capture_rules[{var}] 缺少 JSONPath path"
+            )
+        try:
+            expr = jsonpath_parse(str(path))
+        except (JsonPathLexerError, JsonPathParserError) as e:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"capture_rules[{var}] 的 JSONPath 非法：{path}（{e}）",
+            )
+        matches = expr.find(result_json) if result_json is not None else []
+        values = [m.value for m in matches]
+        if not values:
+            bank[str(var)] = None
+        elif len(values) == 1:
+            bank[str(var)] = values[0]
+        else:
+            bank[str(var)] = values
+    return bank
+
+
+async def run_db_query(
+    datasource: DataSource, sql: str, timeout_ms: int, max_rows: int
+) -> dict[str, Any]:
+    """在指定数据源上执行只读查询，返回 {"rows": [...], "row_count": n}。"""
+    import aiomysql
+
+    clean_sql = validate_readonly_sql(sql)
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    try:
+        conn = await asyncio.wait_for(
+            aiomysql.connect(
+                host=datasource.host,
+                port=int(datasource.port or 3306),
+                user=datasource.username,
+                password=decrypt_secret(datasource.password_enc),
+                db=datasource.database_name,
+                connect_timeout=int(timeout_s),
+            ),
+            timeout=timeout_s,
+        )
+    except asyncio.TimeoutError:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）"
+        )
+    except Exception as e:  # noqa: BLE001 —— 连接错误转 400 带原因
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"数据源连接失败：{type(e).__name__}: {e}"
+        )
+    try:
+        cur = await asyncio.wait_for(conn.cursor(), timeout=timeout_s)
+        await asyncio.wait_for(cur.execute(clean_sql), timeout=timeout_s)
+        rows_raw = await asyncio.wait_for(cur.fetchmany(max_rows or 100), timeout=timeout_s)
+        columns = [c[0] for c in cur.description or []]
+        rows = [dict(zip(columns, row)) for row in rows_raw]
+        return {"rows": rows, "row_count": len(rows)}
+    except asyncio.TimeoutError:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
+        )
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise AppError(ErrorCode.BAD_REQUEST, f"查询执行失败：{type(e).__name__}: {e}")
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
+    """同步 HTTP 执行体（跑在 to_thread 里）。"""
+    url = op.http_url or ""
+    if not _safe_url(url):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "http_url 不合法或指向私网地址（复用 mock 引擎 SSRF 防护）",
+        )
+    method = (op.http_method or "GET").upper()
+    try:
+        with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
+            resp = client.request(
+                method=method,
+                url=url,
+                headers=op.http_headers or None,
+                content=op.http_body if method not in ("GET", "HEAD") else None,
+            )
+    except httpx.HTTPError as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"接口请求失败：{type(e).__name__}: {e}"
+        )
+    norm = _normalize(resp)
+    # body 便于 JSONPath：合法 JSON 用对象，否则放原始文本
+    body_json: Any = norm.get("json")
+    if body_json is None:
+        body_json = norm.get("text")
+    return {
+        "status": norm.get("status"),
+        "headers": norm.get("headers"),
+        "body": body_json,
+    }
+
+
+async def run_http_request(op: BankOperation) -> dict[str, Any]:
+    """执行数据银行的接口请求操作，返回 {status, headers, body}。"""
+    timeout_s = max(0.1, min(op.timeout_ms or 5000, 30_000) / 1000)
+    return await asyncio.to_thread(_http_request_sync, op, timeout_s)
+
+
+async def execute_operation(
+    op: BankOperation, datasource: DataSource | None
+) -> dict[str, Any]:
+    """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。"""
+    if op.op_type == "db_query":
+        if datasource is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, f"操作 {op.name!r} 引用的数据源不存在"
+            )
+        return await run_db_query(
+            datasource, op.sql_text or "", op.timeout_ms, op.max_rows
+        )
+    if op.op_type == "http_request":
+        return await run_http_request(op)
+    raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op.op_type!r}")
+
+
+async def execute_pre_steps(
+    ops: list[tuple[BankOperation, DataSource | None]],
+) -> dict[str, Any]:
+    """按序执行 example.pre_steps 引用的银行操作，返回银行变量 dict。
+
+    ops 的顺序即执行顺序；每个操作的结果按其 capture_rules 提取并合并进
+    同一个 ${vars.bank.*} 命名空间（同名变量后执行的覆盖先执行的）。
+    """
+    bank: dict[str, Any] = {}
+    for op, ds in ops:
+        result = await execute_operation(op, ds)
+        bank.update(capture_values(result, op.capture_rules))
+    return bank

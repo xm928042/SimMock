@@ -1,0 +1,123 @@
+"""数据银行 Pydantic schemas：数据源 / 操作资产 / 变量。"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
+_VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
+
+
+class CaptureRule(BaseModel):
+    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名")
+    path: str = Field(..., description="JSONPath，如 $.data.token")
+
+
+class DataSourceBase(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    db_type: Literal["mysql"] = "mysql"
+    host: str = Field(..., min_length=1, max_length=255)
+    port: int = Field(3306, ge=1, le=65535)
+    database_name: str = Field(..., min_length=1, max_length=100)
+    username: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=1, description="明文仅出现在创建/更新请求，落库前加密")
+    description: str | None = Field(None, max_length=500)
+
+
+class DataSourceCreate(DataSourceBase):
+    pass
+
+
+class DataSourceUpdate(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=100)
+    host: str | None = Field(None, min_length=1, max_length=255)
+    port: int | None = Field(None, ge=1, le=65535)
+    database_name: str | None = Field(None, min_length=1, max_length=100)
+    username: str | None = Field(None, min_length=1, max_length=100)
+    password: str | None = Field(None, min_length=1)
+    description: str | None = Field(None, max_length=500)
+
+
+class DataSourceRead(BaseModel):
+    """密码永不回传——只给密文存在性标识。"""
+
+    id: int
+    name: str
+    db_type: str
+    host: str
+    port: int
+    database_name: str
+    username: str
+    description: str | None
+    has_password: bool = True
+
+
+class OperationBase(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    op_type: Literal["db_query", "http_request"]
+    datasource_id: int | None = None
+    sql_text: str | None = None
+    http_method: str | None = Field(None, max_length=10)
+    http_url: str | None = Field(None, max_length=500)
+    http_headers: dict[str, str] | None = None
+    http_body: str | None = None
+    capture_rules: list[CaptureRule] | None = None
+    timeout_ms: int = Field(5000, ge=100, le=30_000)
+    max_rows: int = Field(100, ge=1, le=1000)
+    description: str | None = Field(None, max_length=500)
+
+
+class OperationCreate(OperationBase):
+    pass
+
+
+class OperationUpdate(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=100)
+    datasource_id: int | None = None
+    sql_text: str | None = None
+    http_method: str | None = Field(None, max_length=10)
+    http_url: str | None = Field(None, max_length=500)
+    http_headers: dict[str, str] | None = None
+    http_body: str | None = None
+    capture_rules: list[CaptureRule] | None = None
+    timeout_ms: int | None = Field(None, ge=100, le=30_000)
+    max_rows: int | None = Field(None, ge=1, le=1000)
+    description: str | None = Field(None, max_length=500)
+
+
+class OperationRead(OperationBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+
+
+class VariableBase(BaseModel):
+    name: str = Field(..., pattern=_VAR_NAME_PATTERN, max_length=100)
+    value: str | None = None
+    scope: Literal["project"] = "project"
+    description: str | None = Field(None, max_length=500)
+
+
+class VariableCreate(VariableBase):
+    pass
+
+
+class VariableUpdate(BaseModel):
+    value: str | None = None
+    description: str | None = Field(None, max_length=500)
+
+
+class VariableRead(VariableBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+
+
+class OperationRunResult(BaseModel):
+    """试运行结果：result 供 JSONPath 捕获；capture 是提取出的银行变量。"""
+
+    op_type: str
+    result: dict[str, Any] | Any
+    capture: dict[str, Any]

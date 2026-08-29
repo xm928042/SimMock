@@ -10,6 +10,9 @@ from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.request_log import RequestLog
 from app.models.audit_log import AuditLog
+from app.models.data_source import DataSource
+from app.models.bank_operation import BankOperation
+from app.models.bank_variable import BankVariable
 
 __all__ = [
     "User",
@@ -20,4 +23,7 @@ __all__ = [
     "ApiExample",
     "RequestLog",
     "AuditLog",
+    "DataSource",
+    "BankOperation",
+    "BankVariable",
 ]

@@ -52,6 +52,10 @@ class ApiExample(Base):
     match_query = Column(JSON, nullable=True)
     # 请求体匹配条件：{"field.path": {"operator": "equalTo|contains|matches|exists", "value": "..."}}
     match_body = Column(JSON, nullable=True)
+    # 数据银行前置步骤（2026-08-29）：[{"op_id": 5}, ...] —— 渲染前按序执行
+    # 数据银行操作（db_query/http_request），产出按 capture_rules 注入
+    # ${vars.bank.*}；失败返回 pre_steps_failed 错误。内联步骤后续扩展。
+    pre_steps = Column(JSON, nullable=True)
 
     status_code = Column(Integer, nullable=False, default=200)
     response_headers = Column(JSON, nullable=True)

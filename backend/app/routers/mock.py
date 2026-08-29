@@ -22,13 +22,17 @@ import asyncio
 import random
 import json
 import time
-from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
 from app.db import get_session
+from app.errors import AppError, ErrorCode
+from app.models.bank_operation import BankOperation
+from app.models.bank_variable import BankVariable
+from app.models.data_source import DataSource
 from app.services.log_writer import write_log
 from app.services.mock_router import match_request
+from app.services.step_runner import execute_pre_steps
 from app.models.project import Project
 from sqlalchemy import select
 from app.template import (
@@ -64,6 +68,52 @@ def _headers_dict(headers) -> dict[str, str]:
 def _query_dict(request: Request) -> dict[str, str]:
     """同名参数取第一个值，简化模板上下文。"""
     return {k: v for k, v in request.query_params.items()}
+
+
+async def _run_example_pre_steps(
+    session, project_id: int, steps: list
+) -> dict:
+    """解析并按序执行 example.pre_steps 引用的数据银行操作。
+
+    steps 形如 [{"op_id": 5}, {"op_id": 6}]；操作必须属于同一项目。
+    返回捕获出的银行变量 dict（注入 ${vars.bank.*}）。
+    """
+    ops: list = []
+    for step in steps or []:
+        if not isinstance(step, dict) or not step.get("op_id"):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                'pre_steps 元素必须是 {"op_id": <数据银行操作ID>}',
+            )
+        op = (
+            await session.execute(
+                select(BankOperation).where(
+                    BankOperation.id == step["op_id"],
+                    BankOperation.project_id == project_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if op is None:
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"前置步骤引用的数据银行操作 {step['op_id']} 不存在",
+            )
+        ds = None
+        if op.op_type == "db_query":
+            if op.datasource_id is None:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST, f"操作 {op.name!r} 缺少数据源"
+                )
+            ds = (
+                await session.execute(
+                    select(DataSource).where(
+                        DataSource.id == op.datasource_id,
+                        DataSource.project_id == project_id,
+                    )
+                )
+            ).scalar_one_or_none()
+        ops.append((op, ds))
+    return await execute_pre_steps(ops)
 
 
 @router.api_route(
@@ -214,6 +264,25 @@ async def mock_entry(
         content_type.lower().split(";", 1)[0].strip() == "application/json"
     )
 
+    # ---- 数据银行：项目变量 + 前置步骤（2026-08-29 数据银行 MVP） ----------
+    # 手动变量 → ${vars.project.*}；前置步骤捕获 → ${vars.bank.*}
+    vars_ctx: dict = {"bank": {}, "project": {}}
+    project_vars = (
+        await session.execute(
+            select(BankVariable).where(BankVariable.project_id == project.id)
+        )
+    ).scalars().all()
+    vars_ctx["project"] = {v.name: v.value for v in project_vars}
+
+    pre_steps_error: AppError | None = None
+    if example.pre_steps:
+        try:
+            vars_ctx["bank"] = await _run_example_pre_steps(
+                session, project.id, example.pre_steps
+            )
+        except AppError as e:
+            pre_steps_error = e
+
     # 构造模板上下文：把路径参数 / headers / query / body 透传给表达式
     ctx = build_default_context(
         method=request.method,
@@ -223,6 +292,7 @@ async def mock_entry(
         body=body_text,
         path_params=result.path_params,
         client_ip=_client_ip(request),
+        vars=vars_ctx,
     )
 
     body_out: str
@@ -257,9 +327,22 @@ async def mock_entry(
     if delay_ms > 0:
         await asyncio.sleep(delay_ms / 1000.0)
 
-    if render_failed is not None:
+    # 500 错误分支统一出口：前置步骤失败优先于渲染失败——步骤没跑成功时，
+    # 模板引用的 ${vars.bank.*} 必然未定义，报 pre_steps_failed 才是根因。
+    error_payload: dict | None = None
+    error_rule: str | None = None
+    if pre_steps_error is not None:
+        error_payload = {
+            "error": "pre_steps_failed",
+            "message": pre_steps_error.message,
+            "code": pre_steps_error.code,
+            "api_id": result.api.id,
+            "example_id": example.id,
+        }
+        error_rule = "pre_steps_failed"
+    elif render_failed is not None:
         # 模板渲染失败：500 + 标准错误体；强制 application/json
-        err_payload = {
+        error_payload = {
             "error": "template_render_failed",
             "message": str(render_failed),
             "code": render_failed.code,
@@ -267,7 +350,10 @@ async def mock_entry(
             "api_id": result.api.id,
             "example_id": example.id,
         }
-        err_body = json.dumps(err_payload, ensure_ascii=False)
+        error_rule = "render_failed"
+
+    if error_payload is not None:
+        err_body = json.dumps(error_payload, ensure_ascii=False)
         err_headers = {"Content-Type": "application/json"}
         await write_log(
             session,
@@ -286,7 +372,7 @@ async def mock_entry(
             response_body=err_body,
             latency_ms=elapsed,
             client_ip=_client_ip(request),
-            matched_rule="render_failed",
+            matched_rule=error_rule,
         )
         return Response(
             status_code=500,

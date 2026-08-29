@@ -1,0 +1,350 @@
+"""数据银行路由：数据源 / 操作资产 / 变量（2026-08-29 数据银行 MVP）。
+
+权限与既有写路由一致（require_member）；所有资源都限定在 URL 的项目内，
+跨项目访问按 NOT_FOUND 处理（不泄露存在性）。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import require_member
+from app.errors import AppError, ErrorCode
+from app.models.bank_operation import BankOperation
+from app.models.bank_variable import BankVariable
+from app.models.data_source import DataSource
+from app.models.project import Project
+from app.schemas.bank import (
+    DataSourceCreate,
+    DataSourceRead,
+    DataSourceUpdate,
+    OperationCreate,
+    OperationRead,
+    OperationRunResult,
+    OperationUpdate,
+    VariableCreate,
+    VariableRead,
+    VariableUpdate,
+)
+from app.services.secret_box import decrypt_secret, encrypt_secret
+from app.services.step_runner import (
+    capture_values,
+    run_db_query,
+    run_http_request,
+    validate_readonly_sql,
+)
+
+router = APIRouter()
+
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+ProjectDep = Annotated[Project, Depends(require_member)]
+
+
+# ---------------------------------------------------------------------------
+# 数据源
+# ---------------------------------------------------------------------------
+
+
+def _ds_read(ds: DataSource) -> DataSourceRead:
+    return DataSourceRead(
+        id=ds.id,
+        name=ds.name,
+        db_type=ds.db_type,
+        host=ds.host,
+        port=ds.port,
+        database_name=ds.database_name,
+        username=ds.username,
+        description=ds.description,
+        has_password=bool(ds.password_enc),
+    )
+
+
+async def _get_project_datasource(
+    session: SessionDep, project: ProjectDep, ds_id: int
+) -> DataSource:
+    ds = (
+        await session.execute(
+            select(DataSource).where(
+                DataSource.id == ds_id, DataSource.project_id == project.id
+            )
+        )
+    ).scalar_one_or_none()
+    if ds is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"数据源 {ds_id} 不存在")
+    return ds
+
+
+@router.get("/projects/{project_id}/datasources", response_model=list[DataSourceRead])
+async def list_datasources(project: ProjectDep, session: SessionDep):
+    rows = (
+        await session.execute(
+            select(DataSource)
+            .where(DataSource.project_id == project.id)
+            .order_by(DataSource.id)
+        )
+    ).scalars().all()
+    return [_ds_read(ds) for ds in rows]
+
+
+@router.post("/projects/{project_id}/datasources", response_model=DataSourceRead, status_code=201)
+async def create_datasource(
+    project: ProjectDep, session: SessionDep, payload: DataSourceCreate
+):
+    ds = DataSource(
+        project_id=project.id,
+        name=payload.name,
+        db_type=payload.db_type,
+        host=payload.host.strip(),
+        port=payload.port,
+        database_name=payload.database_name,
+        username=payload.username,
+        password_enc=encrypt_secret(payload.password),
+        description=payload.description,
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+    return _ds_read(ds)
+
+
+@router.put("/projects/{project_id}/datasources/{ds_id}", response_model=DataSourceRead)
+async def update_datasource(
+    project: ProjectDep, session: SessionDep, ds_id: int, payload: DataSourceUpdate
+):
+    ds = await _get_project_datasource(session, project, ds_id)
+    data = payload.model_dump(exclude_unset=True)
+    if "password" in data:
+        pwd = data.pop("password")
+        if pwd:
+            ds.password_enc = encrypt_secret(pwd)
+    for key, value in data.items():
+        setattr(ds, key, value)
+    await session.commit()
+    await session.refresh(ds)
+    return _ds_read(ds)
+
+
+@router.delete("/projects/{project_id}/datasources/{ds_id}", status_code=204)
+async def delete_datasource(
+    project: ProjectDep, session: SessionDep, ds_id: int
+):
+    ds = await _get_project_datasource(session, project, ds_id)
+    await session.delete(ds)
+    await session.commit()
+
+
+@router.post("/projects/{project_id}/datasources/{ds_id}/test")
+async def test_datasource(
+    project: ProjectDep, session: SessionDep, ds_id: int
+) -> dict[str, Any]:
+    """测试已保存数据源的连通性（SELECT 1）。"""
+    ds = await _get_project_datasource(session, project, ds_id)
+    try:
+        result = await run_db_query(ds, "SELECT 1 AS ok", timeout_ms=5000, max_rows=1)
+        return {"ok": True, "detail": result}
+    except AppError as e:
+        return {"ok": False, "detail": e.message}
+
+
+# ---------------------------------------------------------------------------
+# 操作资产
+# ---------------------------------------------------------------------------
+
+
+def _validate_operation_payload(
+    op_type: str,
+    datasource_id: int | None,
+    sql_text: str | None,
+    http_url: str | None,
+) -> None:
+    if op_type == "db_query":
+        if datasource_id is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "db_query 操作必须选择数据银行中的数据源"
+            )
+        if not sql_text:
+            raise AppError(ErrorCode.BAD_REQUEST, "db_query 操作必须提供 SQL")
+        validate_readonly_sql(sql_text)
+    elif op_type == "http_request":
+        if not http_url:
+            raise AppError(ErrorCode.BAD_REQUEST, "http_request 操作必须提供 http_url")
+    else:  # pragma: no cover —— Literal 已挡
+        raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op_type!r}")
+
+
+async def _get_project_operation(
+    session: SessionDep, project: ProjectDep, op_id: int
+) -> BankOperation:
+    op = (
+        await session.execute(
+            select(BankOperation).where(
+                BankOperation.id == op_id, BankOperation.project_id == project.id
+            )
+        )
+    ).scalar_one_or_none()
+    if op is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"操作 {op_id} 不存在")
+    return op
+
+
+@router.get("/projects/{project_id}/bank-operations", response_model=list[OperationRead])
+async def list_operations(project: ProjectDep, session: SessionDep):
+    rows = (
+        await session.execute(
+            select(BankOperation)
+            .where(BankOperation.project_id == project.id)
+            .order_by(BankOperation.id)
+        )
+    ).scalars().all()
+    return [OperationRead.model_validate(op) for op in rows]
+
+
+@router.post("/projects/{project_id}/bank-operations", response_model=OperationRead, status_code=201)
+async def create_operation(
+    project: ProjectDep, session: SessionDep, payload: OperationCreate
+):
+    _validate_operation_payload(
+        payload.op_type, payload.datasource_id, payload.sql_text, payload.http_url
+    )
+    if payload.op_type == "db_query" and payload.datasource_id is not None:
+        await _get_project_datasource(session, project, payload.datasource_id)
+    op = BankOperation(
+        project_id=project.id,
+        **payload.model_dump(),
+    )
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    return OperationRead.model_validate(op)
+
+
+@router.put("/projects/{project_id}/bank-operations/{op_id}", response_model=OperationRead)
+async def update_operation(
+    project: ProjectDep, session: SessionDep, op_id: int, payload: OperationUpdate
+):
+    op = await _get_project_operation(session, project, op_id)
+    data = payload.model_dump(exclude_unset=True)
+    merged_type = op.op_type
+    _validate_operation_payload(
+        merged_type,
+        data.get("datasource_id", op.datasource_id),
+        data.get("sql_text", op.sql_text),
+        data.get("http_url", op.http_url),
+    )
+    if "datasource_id" in data and data["datasource_id"] is not None:
+        await _get_project_datasource(session, project, data["datasource_id"])
+    for key, value in data.items():
+        setattr(op, key, value)
+    await session.commit()
+    await session.refresh(op)
+    return OperationRead.model_validate(op)
+
+
+@router.delete("/projects/{project_id}/bank-operations/{op_id}", status_code=204)
+async def delete_operation(project: ProjectDep, session: SessionDep, op_id: int):
+    op = await _get_project_operation(session, project, op_id)
+    await session.delete(op)
+    await session.commit()
+
+
+@router.post(
+    "/projects/{project_id}/bank-operations/{op_id}/run",
+    response_model=OperationRunResult,
+)
+async def run_operation(
+    project: ProjectDep, session: SessionDep, op_id: int
+) -> OperationRunResult:
+    """试运行操作：真实执行 + JSONPath 捕获。前端调试与 AI 校验共用。"""
+    op = await _get_project_operation(session, project, op_id)
+    datasource = None
+    if op.op_type == "db_query":
+        if op.datasource_id is None:
+            raise AppError(ErrorCode.BAD_REQUEST, "db_query 操作必须选择数据源")
+        datasource = await _get_project_datasource(session, project, op.datasource_id)
+        result: Any = await run_db_query(
+            datasource, op.sql_text or "", op.timeout_ms, op.max_rows
+        )
+    else:
+        result = await run_http_request(op)
+    capture = capture_values(result, op.capture_rules)
+    return OperationRunResult(op_type=op.op_type, result=result, capture=capture)
+
+
+# ---------------------------------------------------------------------------
+# 变量
+# ---------------------------------------------------------------------------
+
+
+@router.get("/projects/{project_id}/bank-variables", response_model=list[VariableRead])
+async def list_variables(project: ProjectDep, session: SessionDep):
+    rows = (
+        await session.execute(
+            select(BankVariable)
+            .where(BankVariable.project_id == project.id)
+            .order_by(BankVariable.id)
+        )
+    ).scalars().all()
+    return [VariableRead.model_validate(v) for v in rows]
+
+
+@router.post("/projects/{project_id}/bank-variables", response_model=VariableRead, status_code=201)
+async def create_variable(
+    project: ProjectDep, session: SessionDep, payload: VariableCreate
+):
+    exists = (
+        await session.execute(
+            select(BankVariable).where(
+                BankVariable.project_id == project.id,
+                BankVariable.name == payload.name,
+            )
+        )
+    ).scalar_one_or_none()
+    if exists is not None:
+        raise AppError(
+            ErrorCode.CONFLICT, f"变量 {payload.name!r} 已存在，请直接编辑"
+        )
+    var = BankVariable(project_id=project.id, **payload.model_dump())
+    session.add(var)
+    await session.commit()
+    await session.refresh(var)
+    return VariableRead.model_validate(var)
+
+
+@router.put("/projects/{project_id}/bank-variables/{var_id}", response_model=VariableRead)
+async def update_variable(
+    project: ProjectDep, session: SessionDep, var_id: int, payload: VariableUpdate
+):
+    var = (
+        await session.execute(
+            select(BankVariable).where(
+                BankVariable.id == var_id, BankVariable.project_id == project.id
+            )
+        )
+    ).scalar_one_or_none()
+    if var is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(var, key, value)
+    await session.commit()
+    await session.refresh(var)
+    return VariableRead.model_validate(var)
+
+
+@router.delete("/projects/{project_id}/bank-variables/{var_id}", status_code=204)
+async def delete_variable(project: ProjectDep, session: SessionDep, var_id: int):
+    var = (
+        await session.execute(
+            select(BankVariable).where(
+                BankVariable.id == var_id, BankVariable.project_id == project.id
+            )
+        )
+    ).scalar_one_or_none()
+    if var is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
+    await session.delete(var)
+    await session.commit()
