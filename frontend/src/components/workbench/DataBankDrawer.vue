@@ -1,5 +1,5 @@
 <!--
-  数据银行抽屉：数据源 / 操作资产 / 变量 三位一体管理。
+  数据银行抽屉：数据源 / 操作资产 / 变量 / AI 配置 四位一体管理。
 
   数据银行 = Postman 变量管理器的增强版（2026-08-29 产品裁决 B12）：
   - 数据源：数据库连接配置（密码只写不读；测试连接按钮验证连通性）
@@ -109,6 +109,45 @@
             <template #default="{ row }">
               <el-button size="small" text type="primary" @click="openVarDialog(row)">编辑</el-button>
               <el-button size="small" text type="danger" @click="onDeleteVar(row)">删除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+      <!-- ============ AI 配置（数据银行） ============ -->
+      <el-tab-pane label="AI 配置" name="ai">
+        <div class="db-toolbar">
+          <el-button size="small" type="primary" @click="openAiDialog()">
+            <el-icon><plus /></el-icon>新建 AI 配置
+          </el-button>
+          <span class="db-hint">
+            生效优先级：项目激活配置 &gt; 公共激活配置 &gt; 环境变量。公共配置仅管理员可改，key 加密存储、永不回显。
+          </span>
+        </div>
+        <el-table :data="aiConfigs" size="small" border>
+          <el-table-column prop="name" label="名称" min-width="110" />
+          <el-table-column label="作用域" width="80">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.scope === 'public' ? 'info' : 'success'">
+                {{ row.scope === 'public' ? '公共' : '项目' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="model" label="模型" min-width="120" show-overflow-tooltip />
+          <el-table-column label="API 地址" min-width="170" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.base_url }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="80">
+            <template #default="{ row }">
+              <el-tag v-if="row.is_active" size="small" type="success">已激活</el-tag>
+              <el-tag v-else size="small" type="info">备用</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="170" fixed="right">
+            <template #default="{ row }">
+              <el-button v-if="!row.is_active" size="small" text type="primary" @click="onActivateAi(row)">激活</el-button>
+              <el-button size="small" text type="primary" @click="openAiDialog(row)">编辑</el-button>
+              <el-button size="small" text type="danger" @click="onDeleteAi(row)">删除</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -241,6 +280,44 @@
         <el-button size="small" type="primary" :loading="saving" @click="onSaveVar">保存</el-button>
       </template>
     </el-dialog>
+    <!-- AI 配置编辑对话框 -->
+    <el-dialog v-model="aiDialogVisible" :title="aiForm.id ? '编辑 AI 配置' : '新建 AI 配置'" width="560px" append-to-body>
+      <el-form :model="aiForm" label-width="90px" size="small">
+        <el-form-item label="名称" required>
+          <el-input v-model="aiForm.name" maxlength="100" placeholder="如：DeepSeek 主力 / 通义千问" />
+        </el-form-item>
+        <el-form-item label="作用域" required>
+          <el-radio-group v-model="aiForm.scope">
+            <el-radio-button value="public">公共（管理员）</el-radio-button>
+            <el-radio-button value="project">本项目</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="API 地址" required>
+          <el-input v-model="aiForm.base_url" placeholder="https://api.deepseek.com/v1" />
+        </el-form-item>
+        <el-form-item :label="aiForm.id ? '新 Key' : 'API Key'" :required="!aiForm.id">
+          <el-input v-model="aiForm.api_key" type="password" show-password
+            :placeholder="aiForm.id ? '留空表示不修改' : ''" />
+        </el-form-item>
+        <el-form-item label="模型" required>
+          <el-input v-model="aiForm.model" placeholder="deepseek-chat / qwen-plus / glm-4 等" />
+        </el-form-item>
+        <el-form-item label="超时(秒)">
+          <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="aiForm.remark" type="textarea" :rows="2" maxlength="500" />
+        </el-form-item>
+        <el-form-item v-if="!aiForm.id" label="激活">
+          <el-switch v-model="aiForm.activate" />
+          <span class="db-hint" style="margin-left:8px">保存后立即作为{{ aiForm.scope === 'public' ? '公共' : '本项目' }}生效配置</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="aiDialogVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
+      </template>
+    </el-dialog>
   </el-drawer>
 </template>
 
@@ -249,20 +326,27 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import {
+  activateAIConfig,
+  createAIConfig,
   createDataSource,
   createOperation,
   createVariable,
+  deleteAIConfig,
   deleteDataSource,
   deleteOperation,
   deleteVariable,
+  listAIConfigs,
   listDataSources,
   listOperations,
   listVariables,
   runOperation,
   testDataSource,
+  updateAIConfig,
   updateDataSource,
   updateOperation,
   updateVariable,
+  type AIConfig as AIConfigItem,
+  type AIConfigPayload,
   type BankOperation,
   type BankVariable,
   type DataSource,
@@ -284,19 +368,22 @@ const activeTab = ref('datasources')
 const datasources = ref<DataSource[]>([])
 const operations = ref<BankOperation[]>([])
 const variables = ref<BankVariable[]>([])
+const aiConfigs = ref<AIConfigItem[]>([])
 const saving = ref(false)
 const testingId = ref<number | null>(null)
 const runningId = ref<number | null>(null)
 
 async function reload() {
-  const [ds, ops, vars] = await Promise.all([
+  const [ds, ops, vars, ais] = await Promise.all([
     listDataSources(props.projectId),
     listOperations(props.projectId),
     listVariables(props.projectId),
+    listAIConfigs(),
   ])
   datasources.value = ds.data
   operations.value = ops.data
   variables.value = vars.data
+  aiConfigs.value = ais.data
 }
 
 function onOpen() {
@@ -481,6 +568,75 @@ async function onSaveVar() {
 async function onDeleteVar(row: BankVariable) {
   await ElMessageBox.confirm(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认', { type: 'warning' })
   await deleteVariable(props.projectId, row.id)
+  ElMessage.success('已删除')
+  await reload()
+  emit('changed')
+}
+
+// ---- AI 配置（数据银行） ----
+const aiDialogVisible = ref(false)
+const aiForm = ref<Partial<AIConfigPayload> & { id?: number; activate?: boolean }>({})
+
+function openAiDialog(row?: AIConfigItem) {
+  aiForm.value = row
+    ? {
+        id: row.id,
+        name: row.name,
+        scope: row.scope,
+        project_id: row.project_id,
+        base_url: row.base_url,
+        api_key: '',
+        model: row.model,
+        timeout_s: row.timeout_s,
+        remark: row.remark,
+      }
+    : { scope: 'public', timeout_s: 60, api_key: '', activate: true }
+  aiDialogVisible.value = true
+}
+
+async function onSaveAi() {
+  saving.value = true
+  try {
+    const f = aiForm.value
+    const payload: Record<string, unknown> = {
+      name: f.name,
+      scope: f.scope,
+      base_url: (f.base_url || '').trim(),
+      model: f.model,
+      timeout_s: f.timeout_s,
+      remark: f.remark,
+    }
+    if (f.scope === 'project') payload.project_id = props.projectId
+    if (f.api_key) payload.api_key = f.api_key
+    if (f.id) {
+      await updateAIConfig(f.id, payload)
+    } else {
+      payload.activate = f.activate !== false
+      await createAIConfig(payload as unknown as AIConfigPayload)
+    }
+    ElMessage.success('AI 配置已保存')
+    aiDialogVisible.value = false
+    await reload()
+    emit('changed')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function onActivateAi(row: AIConfigItem) {
+  await activateAIConfig(row.id)
+  ElMessage.success(`已激活「${row.name}」`)
+  await reload()
+  emit('changed')
+}
+
+async function onDeleteAi(row: AIConfigItem) {
+  await ElMessageBox.confirm(
+    `删除 AI 配置「${row.name}」？正在使用它的项目将回退到其他激活配置或环境变量。`,
+    '删除确认',
+    { type: 'warning' },
+  )
+  await deleteAIConfig(row.id)
   ElMessage.success('已删除')
   await reload()
   emit('changed')

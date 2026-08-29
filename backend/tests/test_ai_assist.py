@@ -14,6 +14,7 @@ import json
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 import app.services.ai_assist as ai_mod
 from app.config import get_settings
@@ -38,8 +39,8 @@ def _bearer(username: str) -> dict:
     return {"Authorization": f"Bearer {create_access_token(username)}"}
 
 
-async def _seed(session, code: str = "aidemo"):
-    u = User(username="alice", password_hash=hash_password("p"), is_admin=True)
+async def _seed(session, code: str = "aidemo", username: str = "alice"):
+    u = User(username=username, password_hash=hash_password("p"), is_admin=True)
     session.add(u)
     await session.commit()
     await session.refresh(u)
@@ -100,14 +101,14 @@ async def test_ai_disabled_returns_400(session):
             json={"intent": "返回订单列表"},
         )
     assert r.status_code == 400
-    assert "AI 助手未启用" in r.text
+    assert "AI 助手未启用" in r.text and "数据银行" in r.text
 
 
 async def test_ai_assist_good_first_attempt(session, ai_env, monkeypatch):
     _, p = await _seed(session, "aiok")
     calls = []
 
-    async def fake_llm(messages):
+    async def fake_llm(settings, messages):
         calls.append(messages)
         template = json.dumps(
             {
@@ -172,7 +173,7 @@ async def test_ai_assist_repairs_after_render_failure(session, ai_env, monkeypat
         ),
     ]
 
-    async def fake_llm(messages):
+    async def fake_llm(settings, messages):
         return replies.pop(0)
 
     monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
@@ -195,7 +196,7 @@ async def test_ai_assist_reports_failure_after_max_attempts(session, ai_env, mon
     """模型始终产出错误模板：不得假装成功，诚实返回 render_ok=false。"""
     _, p = await _seed(session, "aibad")
 
-    async def fake_llm(messages):
+    async def fake_llm(settings, messages):
         return json.dumps(
             {"template": "{not valid json", "explain": "坏模板"}
         )
@@ -248,3 +249,162 @@ def test_validate_template_placeholder_wrapper_gets_flagged():
         json.dumps({"a": {"$if": "${x == 1}", "$then": 1}}), "json", {"query": {}}
     )
     assert not ok
+
+
+# ---------------------------------------------------------------------------
+# 数据银行：AI 配置 CRUD / 激活切换 / 解析优先级
+# ---------------------------------------------------------------------------
+
+from app.models.ai_config import AIConfig
+from app.services.ai_assist import resolve_ai_settings
+from app.services.secret_box import encrypt_secret
+from app.services.secret_box import decrypt_secret
+
+
+async def test_ai_config_crud_and_key_never_leaks(session):
+    """admin 建 public 配置：key 加密落库、列表不回显、激活同维度唯一。"""
+    _, p = await _seed(session, "aimkt")  # alice is_admin=True
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/v1/ai-configs",
+            headers=_bearer("alice"),
+            json={
+                "name": "DeepSeek 主力",
+                "scope": "public",
+                "base_url": "https://api.deepseek.com/v1",
+                "api_key": "sk-super-secret",
+                "model": "deepseek-chat",
+            },
+        )
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["is_active"] is True
+        assert body["has_key"] is True
+        assert "sk-super-secret" not in r.text
+        assert "api_key_enc" not in r.text
+
+        cfg_id = body["id"]
+        # 再建一个不激活的，然后激活它 → 旧激活自动让位
+        r2 = await c.post(
+            "/api/v1/ai-configs",
+            headers=_bearer("alice"),
+            json={
+                "name": "备用",
+                "scope": "public",
+                "base_url": "https://bak.example/v1",
+                "api_key": "sk-bak",
+                "model": "bak-model",
+                "activate": False,
+            },
+        )
+        cfg2 = r2.json()
+        assert cfg2["is_active"] is False
+        r_act = await c.post(
+            f"/api/v1/ai-configs/{cfg2['id']}/activate", headers=_bearer("alice")
+        )
+        assert r_act.status_code == 200
+        assert r_act.json()["is_active"] is True
+        r_first = await c.get("/api/v1/ai-configs", headers=_bearer("alice"))
+        states = {c["id"]: c["is_active"] for c in r_first.json()}
+        assert states[cfg_id] is False and states[cfg2["id"]] is True
+
+        # key 落库为密文
+        rows = (await session.execute(select(AIConfig))).scalars().all()
+        assert all(decrypt_secret(c.api_key_enc) for c in rows)
+        assert all(c.api_key_enc != "sk-super-secret" for c in rows if "super" not in c.api_key_enc)
+
+
+async def test_ai_config_public_requires_admin(session):
+    """非管理员不能创建公共配置（key 是计费凭据）。"""
+    u, p = await _seed(session, "aimkt2")
+    # 把 alice 降为普通用户
+    u.is_admin = False
+    await session.commit()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/v1/ai-configs",
+            headers=_bearer("alice"),
+            json={
+                "name": "x", "scope": "public",
+                "base_url": "https://x/v1", "api_key": "k", "model": "m",
+            },
+        )
+        assert r.status_code == 403
+        # 但项目级配置项目成员（owner=alice）可建
+        r2 = await c.post(
+            "/api/v1/ai-configs",
+            headers=_bearer("alice"),
+            json={
+                "name": "项目专属", "scope": "project", "project_id": p.id,
+                "base_url": "https://x/v1", "api_key": "k", "model": "m",
+            },
+        )
+        assert r2.status_code == 201, r2.text
+
+
+async def test_resolve_priority_project_over_public_over_env(session, ai_env):
+    """解析优先级：项目激活 > 公共激活 > 环境变量。"""
+    _, p = await _seed(session, "aimkt3")
+    # 无 DB 配置 → env 兜底
+    s0 = await resolve_ai_settings(session, p.id)
+    assert s0.source == "env"
+    # 公共激活
+    session.add(AIConfig(scope="public", name="pub", base_url="https://pub/v1",
+                         api_key_enc=encrypt_secret("pub-key"), model="pub-model",
+                         is_active=True))
+    await session.commit()
+    s1 = await resolve_ai_settings(session, p.id)
+    assert s1.source == "public_config" and s1.model == "pub-model"
+    # 项目激活覆盖公共
+    session.add(AIConfig(scope="project", project_id=p.id, name="proj",
+                         base_url="https://proj/v1",
+                         api_key_enc=encrypt_secret("proj-key"), model="proj-model",
+                         is_active=True))
+    await session.commit()
+    s2 = await resolve_ai_settings(session, p.id)
+    assert s2.source == "project_config" and s2.model == "proj-model"
+    # 其他项目仍走公共（bob 非 admin，不影响解析）
+    _, p2 = await _seed(session, "aimkt4", username="bob")
+    s3 = await resolve_ai_settings(session, p2.id)
+    assert s3.source == "public_config"
+
+
+async def test_assist_uses_market_config(session, ai_env, monkeypatch):
+    """AI 助手走数据银行配置：DB 激活配置优先于 env。"""
+    _, p = await _seed(session, "aimktuse")
+    session.add(AIConfig(scope="public", name="市集", base_url="https://market/v1",
+                         api_key_enc=encrypt_secret("market-key"), model="market-model",
+                         is_active=True))
+    await session.commit()
+    seen = {}
+
+    async def fake_llm(settings, messages):
+        seen["model"] = settings.model
+        seen["base_url"] = settings.base_url
+        template = json.dumps({"v": "${request.query.x}"})
+        return json.dumps({"template": template, "explain": ""})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "回显 x", "mode": "json",
+                  "context": {"query": {"x": "1"}}},
+        )
+        assert r.status_code == 200, r.text
+        # 状态端点也指向数据银行
+        r2 = await c.get(
+            f"/api/v1/projects/{p.id}/ai/status", headers=_bearer("alice")
+        )
+    assert seen["model"] == "market-model"
+    assert seen["base_url"] == "https://market/v1"
+    body = r2.json()
+    assert body["enabled"] is True and body["source"] == "public_config"
+    assert body["name"] == "市集"

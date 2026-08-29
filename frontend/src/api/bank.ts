@@ -139,9 +139,7 @@ export interface AiAssistResult {
 }
 
 export function aiStatus(projectId: number) {
-  return api.get<{ enabled: boolean; model: string; base_url: string }>(
-    `/api/v1/projects/${projectId}/ai/status`,
-  )
+  return api.get<CurrentAIConfig>(`/api/v1/projects/${projectId}/ai/status`)
 }
 export function aiTemplateAssist(
   projectId: number,
@@ -155,4 +153,59 @@ export function aiTemplateAssist(
   },
 ) {
   return api.post<AiAssistResult>(`/api/v1/projects/${projectId}/ai/template-assist`, payload)
+}
+
+// ---- 数据银行 · AI 供应商配置（CC-switch 式多配置 + 激活切换） ----
+export interface AIConfig {
+  id: number
+  scope: 'public' | 'project'
+  project_id?: number | null
+  name: string
+  base_url: string
+  model: string
+  timeout_s: number
+  remark?: string | null
+  is_active: boolean
+  has_key: boolean
+}
+
+export interface AIConfigPayload {
+  name: string
+  scope: 'public' | 'project'
+  project_id?: number | null
+  base_url: string
+  api_key?: string
+  model: string
+  timeout_s?: number
+  remark?: string | null
+  activate?: boolean
+}
+
+export interface CurrentAIConfig {
+  enabled: boolean
+  source: string
+  name: string
+  model: string
+  base_url: string
+}
+
+export function listAIConfigs() {
+  return api.get<AIConfig[]>('/api/v1/ai-configs')
+}
+export function createAIConfig(payload: AIConfigPayload) {
+  return api.post<AIConfig>('/api/v1/ai-configs', payload)
+}
+export function updateAIConfig(id: number, payload: Partial<AIConfigPayload>) {
+  return api.put<AIConfig>(`/api/v1/ai-configs/${id}`, payload)
+}
+export function deleteAIConfig(id: number) {
+  return api.delete(`/api/v1/ai-configs/${id}`)
+}
+export function activateAIConfig(id: number) {
+  return api.post<AIConfig>(`/api/v1/ai-configs/${id}/activate`)
+}
+export function currentAIConfig(projectId: number) {
+  return api.get<CurrentAIConfig>(
+    `/api/v1/ai-configs/current?project_id=${projectId}`,
+  )
 }

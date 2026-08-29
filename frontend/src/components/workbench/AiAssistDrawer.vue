@@ -13,8 +13,13 @@
   >
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
       title="AI 助手未启用"
-      description="请在后端环境变量配置 MOCKAPI_AI_BASE_URL / MOCKAPI_AI_API_KEY / MOCKAPI_AI_MODEL（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）。" />
+      description="请到「更多 → 数据银行 → AI 配置」新建并激活一个 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
     <template v-else>
+      <div class="aa-banner">
+        <el-tag size="small" type="success">AI 已启用</el-tag>
+        <span v-if="currentConfig.name" class="aa-current">当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）</span>
+        <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
+      </div>
       <el-form label-position="top" size="small">
         <el-form-item label="想要什么样的响应？（自然语言描述业务逻辑）" required>
           <el-input v-model="intent" type="textarea" :rows="4"
@@ -92,7 +97,10 @@ const emit = defineEmits<{
   (e: 'apply', template: string): void
 }>()
 
+import type { CurrentAIConfig } from '@/api/bank'
+
 const aiEnabled = ref(false)
+const currentConfig = ref<CurrentAIConfig>({ enabled: false, source: '', name: '', model: '', base_url: '' })
 const intent = ref('')
 const bodyText = ref('')
 const queryText = ref('')
@@ -102,9 +110,19 @@ const sampleVars = ref<Record<string, string>>({})
 
 const captureVars = computed(() => props.captureVars || [])
 
+const sourceLabel = computed(() => {
+  const map: Record<string, string> = {
+    project_config: '本项目配置',
+    public_config: '公共配置',
+    env: '环境变量',
+  }
+  return map[currentConfig.value.source] || currentConfig.value.source
+})
+
 async function loadStatus() {
   try {
     const { data } = await aiStatus(props.projectId)
+    currentConfig.value = data
     aiEnabled.value = data.enabled
   } catch {
     aiEnabled.value = false
@@ -173,6 +191,13 @@ function formatOutput(out: string): string {
 <style scoped>
 .aa-banner {
   margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.aa-current {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 .aa-actions {
   display: flex;

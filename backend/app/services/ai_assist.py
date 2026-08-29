@@ -20,9 +20,13 @@ import re
 from typing import Any
 
 import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.errors import AppError, ErrorCode
+from app.models.ai_config import AIConfig
+from app.services.secret_box import decrypt_secret
 from app.template.context import build_default_context
 from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
@@ -33,7 +37,73 @@ _MAX_ATTEMPTS = 3
 _MAX_TEMPLATE_CHARS = 20_000
 
 
+class AISettings:
+    """解析后的生效 AI 配置（数据超市 > 环境变量）。"""
+
+    def __init__(self, base_url: str, api_key: str, model: str, timeout_s: int, source: str):
+        self.base_url = base_url
+        self.api_key = api_key
+        self.model = model
+        self.timeout_s = timeout_s
+        self.source = source  # "project_config" | "public_config" | "env"
+
+
+async def resolve_ai_settings(
+    session: AsyncSession, project_id: int | None = None
+) -> AISettings | None:
+    """解析当前生效的 AI 配置。
+
+    优先级：项目激活配置（scope=project & project_id 匹配 & is_active）
+    > 公共激活配置（scope=public & is_active）> 环境变量（MOCKAPI_AI_*）。
+    无任何配置返回 None。
+    """
+    if project_id is not None:
+        row = (
+            await session.execute(
+                select(AIConfig).where(
+                    AIConfig.scope == "project",
+                    AIConfig.project_id == project_id,
+                    AIConfig.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            return AISettings(
+                base_url=row.base_url,
+                api_key=decrypt_secret(row.api_key_enc),
+                model=row.model,
+                timeout_s=row.timeout_s,
+                source="project_config",
+            )
+    public = (
+        await session.execute(
+            select(AIConfig).where(
+                AIConfig.scope == "public", AIConfig.is_active.is_(True)
+            )
+        )
+    ).scalar_one_or_none()
+    if public is not None:
+        return AISettings(
+            base_url=public.base_url,
+            api_key=decrypt_secret(public.api_key_enc),
+            model=public.model,
+            timeout_s=public.timeout_s,
+            source="public_config",
+        )
+    s = get_settings()
+    if s.ai_base_url and s.ai_api_key and s.ai_model:
+        return AISettings(
+            base_url=s.ai_base_url,
+            api_key=s.ai_api_key,
+            model=s.ai_model,
+            timeout_s=s.ai_timeout_s,
+            source="env",
+        )
+    return None
+
+
 def ai_enabled() -> bool:
+    """环境变量兜底配置是否可用（数据库配置的可用性以 resolve 结果为准）。"""
     s = get_settings()
     return bool(s.ai_base_url and s.ai_api_key and s.ai_model)
 
@@ -167,18 +237,17 @@ def validate_template(
         return False, None, f"{type(e).__name__}: {e}"
 
 
-async def _call_llm(messages: list[dict[str, str]]) -> str:
-    s = get_settings()
-    url = s.ai_base_url.rstrip("/") + "/chat/completions"
+async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
+    url = settings.base_url.rstrip("/") + "/chat/completions"
     payload = {
-        "model": s.ai_model,
+        "model": settings.model,
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": 4000,
     }
-    headers = {"Authorization": f"Bearer {s.ai_api_key}"}
+    headers = {"Authorization": f"Bearer {settings.api_key}"}
     try:
-        async with httpx.AsyncClient(timeout=s.ai_timeout_s) as client:
+        async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
             resp = await client.post(url, json=payload, headers=headers)
     except httpx.HTTPError as e:
         raise AppError(
@@ -197,6 +266,8 @@ async def _call_llm(messages: list[dict[str, str]]) -> str:
 
 
 async def assist(
+    session: AsyncSession,
+    project_id: int,
     intent: str,
     mode: str = "json",
     context: dict[str, Any] | None = None,
@@ -206,13 +277,16 @@ async def assist(
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
 
+    配置解析：数据银行 AI 配置（项目激活 > 公共激活）> 环境变量。
     返回 {template, explain, render_ok, sample_output, error, attempts}。
     只有 render_ok=True 才代表模板已经本地真实渲染通过。
     """
-    if not ai_enabled():
+    settings = await resolve_ai_settings(session, project_id)
+    if settings is None:
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            "AI 助手未启用：请配置 MOCKAPI_AI_BASE_URL / MOCKAPI_AI_API_KEY / MOCKAPI_AI_MODEL",
+            "AI 助手未启用：请在「数据银行 → AI 配置」添加并激活 AI 供应商配置"
+            "（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
         )
     if not intent or not intent.strip():
         raise AppError(ErrorCode.BAD_REQUEST, "intent 不能为空")
@@ -233,7 +307,7 @@ async def assist(
     explain = ""
     while attempts < max_attempts:
         attempts += 1
-        content = await _call_llm(messages)
+        content = await _call_llm(settings, messages)
         parsed = _extract_template_payload(content)
         last_template = parsed["template"]
         explain = parsed["explain"]

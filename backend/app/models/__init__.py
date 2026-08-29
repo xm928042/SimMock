@@ -13,6 +13,7 @@ from app.models.audit_log import AuditLog
 from app.models.data_source import DataSource
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
+from app.models.ai_config import AIConfig
 
 __all__ = [
     "User",
@@ -26,4 +27,5 @@ __all__ = [
     "DataSource",
     "BankOperation",
     "BankVariable",
+    "AIConfig",
 ]
