@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from app.main import app
 from app.models.api import Api
@@ -89,7 +90,7 @@ async def test_export_returns_full_snapshot(session):
         )
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["schema_version"] == 1
+    assert body["schema_version"] == 2
     assert body["project"]["code"] == project.code
     assert "/a" in body["directories"]
     assert "/a/b" in body["directories"]
@@ -163,6 +164,115 @@ async def test_import_round_trip(session):
     assert summary["apis_created"] == 1
     assert summary["apis_renamed"] == 0
     assert summary["examples_created"] == 1
+
+
+@pytest.mark.asyncio
+async def test_roundtrip_preserves_m18_m19_fields(session):
+    """schema v2 往返：response_format / sort_order 必须保真（历史 v1 文件会丢）。"""
+    _, src = await _seed_project(session, code="srcv2")
+    api = Api(
+        project_id=src.id,
+        directory_id=0,
+        method="GET",
+        path="/x",
+        match_type="exact",
+        name="v2",
+        sort_order=3,
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(
+        ApiExample(
+            api_id=api.id,
+            name="默认",
+            status_code=200,
+            response_format="xml",
+            response_body="<a/>",
+            sort_order=7,
+            is_default=True,
+        )
+    )
+    await session.commit()
+
+    dst = Project(code="dstv2", name="dstv2", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r_exp = await c.post(
+            f"/api/v1/projects/{src.id}/export", headers=_bearer("alice")
+        )
+        snapshot = r_exp.json()
+        assert snapshot["schema_version"] == 2
+        assert snapshot["apis"][0]["sort_order"] == 3
+        ex = snapshot["apis"][0]["examples"][0]
+        assert ex["response_format"] == "xml"
+        assert ex["sort_order"] == 7
+
+        r_imp = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": snapshot},
+        )
+    assert r_imp.status_code == 200, r_imp.text
+
+    imported_api = (
+        await session.execute(
+            select(Api).where(Api.project_id == dst.id, Api.path == "/x")
+        )
+    ).scalar_one()
+    assert imported_api.sort_order == 3
+    imported_ex = (
+        await session.execute(
+            select(ApiExample).where(ApiExample.api_id == imported_api.id)
+        )
+    ).scalar_one()
+    assert imported_ex.response_format == "xml"
+    assert imported_ex.sort_order == 7
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_bad_example_fields(session):
+    """导入 example 带非法字段（status_code=999）应 400 且带字段定位，不是 500。"""
+    _, src = await _seed_project(session, code="srcbad")
+    dst = Project(code="dstbad", name="dstbad", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [
+            {
+                "directory_path": "",
+                "method": "GET",
+                "path": "/bad",
+                "match_type": "exact",
+                "priority": 0,
+                "name": "bad",
+                "description": None,
+                "sort_order": 0,
+                "examples": [
+                    {"name": "bad-ex", "status_code": 999, "response_body": "{}"}
+                ],
+            }
+        ],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400
+    assert "status_code" in r.text
 
 
 @pytest.mark.asyncio

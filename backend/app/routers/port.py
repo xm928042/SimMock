@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,10 +26,13 @@ from app.models.api import Api
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project
+from app.schemas.example import ExampleBase
 
 
 # 文件 schema 版本号；不兼容变更时递增，导入侧据此拒绝/转换
-EXPORT_SCHEMA_VERSION = 1
+EXPORT_SCHEMA_VERSION = 2
+# 兼容导入的历史版本集合：v1 = M18 response_format / M19 sort_order 之前
+SUPPORTED_IMPORT_SCHEMA_VERSIONS = {1, 2}
 
 router = APIRouter()
 
@@ -52,10 +55,12 @@ def _serialize_example(ex: ApiExample) -> dict[str, Any]:
         "status_code": ex.status_code,
         "response_headers": ex.response_headers,
         "response_body": ex.response_body,
+        "response_format": ex.response_format,
         "response_delay": ex.response_delay,
         "delay_strategy": ex.delay_strategy,
         "delay_min": ex.delay_min,
         "delay_max": ex.delay_max,
+        "sort_order": ex.sort_order,
         "is_default": bool(ex.is_default),
     }
 
@@ -72,6 +77,7 @@ def _serialize_api(
         "priority": api.priority,
         "name": api.name,
         "description": api.description,
+        "sort_order": api.sort_order,
         "examples": [_serialize_example(e) for e in examples],
     }
 
@@ -185,15 +191,29 @@ class ImportSummary(BaseModel):
     examples_created: int
 
 
+def _safe_int(value: Any, field: str) -> int:
+    """导入侧的整数字段容错解析：非法值返回 400 并指明字段，不抛裸 ValueError。"""
+    if value is None:
+        return 0
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"字段 {field} 必须是整数，收到 {value!r}"
+        )
+
+
 def _validate_payload(payload: dict[str, Any]) -> None:
     """对导入 JSON 做最小必要校验，错误时抛 BAD_REQUEST。"""
     if not isinstance(payload, dict):
-        raise AppError(ErrorCode.BAD_REQUEST, "导入内容必须是 JSON 对象")
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "导入内容必须是 JSON 对象"
+        )
     sv = payload.get("schema_version")
-    if sv != EXPORT_SCHEMA_VERSION:
+    if sv not in SUPPORTED_IMPORT_SCHEMA_VERSIONS:
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            f"不支持的 schema_version={sv}，期望 {EXPORT_SCHEMA_VERSION}",
+            f"不支持的 schema_version={sv}，支持 {sorted(SUPPORTED_IMPORT_SCHEMA_VERSIONS)}",
         )
     apis = payload.get("apis")
     if apis is not None and not isinstance(apis, list):
@@ -366,6 +386,7 @@ async def import_project(
             priority=int(entry.get("priority") or 0),
             name=entry.get("name"),
             description=entry.get("description"),
+            sort_order=_safe_int(entry.get("sort_order"), "sort_order"),
         )
         session.add(api)
         await session.flush()
@@ -376,19 +397,35 @@ async def import_project(
                 raise AppError(
                     ErrorCode.BAD_REQUEST, "examples 元素必须是对象"
                 )
+            # 结构化校验：status_code/delay_strategy/response_format 等字段
+            # 统一走 Pydantic（与创建接口同规则），非法值返回 400 并定位字段，
+            # 而不是绕过校验直接入库后在运行时 500。
+            try:
+                ex_validated = ExampleBase(**ex_raw)
+            except PydanticValidationError as e:
+                loc = "; ".join(
+                    f"{'.'.join(str(p) for p in err['loc'])}: {err['msg']}"
+                    for err in e.errors()[:5]
+                )
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"example 「{ex_raw.get('name') or '默认响应'}」字段不合法：{loc}",
+                )
             ex = ApiExample(
                 api_id=api.id,
-                name=ex_raw.get("name") or "默认响应",
-                match_headers=ex_raw.get("match_headers"),
-                match_query=ex_raw.get("match_query"),
-                match_body=ex_raw.get("match_body"),
-                status_code=int(ex_raw.get("status_code") or 200),
-                response_headers=ex_raw.get("response_headers"),
-                response_body=ex_raw.get("response_body"),
-                response_delay=int(ex_raw.get("response_delay") or 0),
-                delay_strategy=str(ex_raw.get("delay_strategy") or "none"),
-                delay_min=ex_raw.get("delay_min"),
-                delay_max=ex_raw.get("delay_max"),
+                name=ex_validated.name or "默认响应",
+                match_headers=ex_validated.match_headers,
+                match_query=ex_validated.match_query,
+                match_body=ex_validated.match_body,
+                status_code=ex_validated.status_code,
+                response_headers=ex_validated.response_headers,
+                response_body=ex_validated.response_body,
+                response_format=ex_validated.response_format,
+                response_delay=ex_validated.response_delay,
+                delay_strategy=ex_validated.delay_strategy,
+                delay_min=ex_validated.delay_min,
+                delay_max=ex_validated.delay_max,
+                sort_order=_safe_int(ex_raw.get("sort_order"), "sort_order"),
                 is_default=bool(ex_raw.get("is_default")),
             )
             session.add(ex)
