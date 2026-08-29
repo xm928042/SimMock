@@ -30,10 +30,16 @@ async def _init_db():
     """
     async with engine.begin() as conn:
         # SQLite 默认不启用外键约束，需要手动打开，否则 ON DELETE SET NULL 等不生效
-        await conn.execute(text("PRAGMA foreign_keys = ON"))
+        # （MySQL 无需此步；导出 MOCKAPI_DB_URL=mysql+aiomysql://... 即可用 MySQL 跑全量测试）
+        if engine.dialect.name == "sqlite":
+            await conn.execute(text("PRAGMA foreign_keys = ON"))
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     yield
+    # 关键：每个测试结束后清空连接池。pytest-asyncio 每个测试用独立事件循环，
+    # aiomysql 连接绑定创建时的 loop，不清理会让下一个测试拿到跨 loop 的坏连接
+    # （SQLite 无此问题，MySQL 下表现为大面积 RuntimeError）
+    await engine.dispose()
 
 
 @pytest_asyncio.fixture
@@ -44,6 +50,26 @@ async def session():
         async def test_xxx(session):
             session.add(User(...))
             await session.commit()
+
+    MySQL 说明：REPEATABLE READ 下，测试 session 在 seed 后的 refresh/select
+    会开启一个快照事务，导致后续读不到 HTTP 请求中 app 提交的数据（SQLite
+    无此语义）。因此 MySQL 下测试 session 使用独立的 AUTOCOMMIT 引擎——
+    每条语句立即可见最新已提交数据；app 自身（被测事务）仍用默认引擎，
+    事务原子性不受影响。
     """
-    async with SessionLocal() as s:
-        yield s
+    if engine.dialect.name == "mysql":
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+        from app.config import get_settings
+
+        test_engine = create_async_engine(
+            get_settings().db_url, isolation_level="AUTOCOMMIT"
+        )
+        try:
+            async with async_sessionmaker(test_engine, expire_on_commit=False)() as s:
+                yield s
+        finally:
+            await test_engine.dispose()
+    else:
+        async with SessionLocal() as s:
+            yield s
