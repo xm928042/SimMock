@@ -28,6 +28,7 @@ class ErrorCode(str, Enum):
     CONFLICT = "conflict"            # 409: 资源已存在或冲突（如重名项目）
     INTERNAL = "internal_error"      # 500: 服务端未捕获异常
     RATE_LIMITED = "rate_limited"    # 429: 请求过于频繁（限流）
+    UPSTREAM = "upstream_error"      # 502: 上游第三方服务错误（如 AI 供应商返回非 200）
 
 
 # 错误码 -> HTTP 状态码的映射，集中维护避免散落各处
@@ -39,6 +40,7 @@ _STATUS = {
     ErrorCode.CONFLICT: 409,
     ErrorCode.INTERNAL: 500,
     ErrorCode.RATE_LIMITED: 429,
+    ErrorCode.UPSTREAM: 502,
 }
 
 

@@ -78,17 +78,21 @@ class CurrentAIConfig(BaseModel):
 
 
 class TemplateAssistRequest(BaseModel):
-    intent: str = Field(..., min_length=1, description="自然语言需求描述")
+    intent: str = Field(..., min_length=1, description="自然语言需求描述（或对上一轮的修复反馈）")
     mode: str = Field("json", description="json | text")
     context: dict[str, Any] | None = None
     current_template: str | None = Field(None, max_length=20_000)
     sample_vars: dict[str, Any] | None = None
     max_attempts: int = Field(3, ge=1, le=5)
+    # 会话式：传入则装载历史并在本轮结束后追加消息（修复/调整场景）
+    conversation_id: int | None = None
 
 
 class TemplateAssistResult(BaseModel):
-    template: str
+    conversation_id: int
+    template: str | None = None
     explain: str
+    syntax_notes: list[str] = []
     render_ok: bool
     sample_output: str | None = None
     error: str | None = None
@@ -325,9 +329,154 @@ async def current_ai_config(
     )
 
 
-# ---- AI 助手（保持项目级路径，改为从数据银行解析配置） ----
+# ---- AI 助手（保持项目级路径，改为从数据银行解析配置；支持会话历史） ----
 
 ProjectDep = Annotated[Project, Depends(require_member)]
+
+
+async def _load_history(
+    session: AsyncSession, conversation_id: int, project_id: int
+) -> tuple[AIConversation, list[dict[str, str]]]:
+    """装载会话及其最近历史（≤20 条），校验会话归属项目。"""
+    from app.models.ai_conversation import AIConversation, AIMessage
+
+    conv = (
+        await session.execute(
+            select(AIConversation).where(
+                AIConversation.id == conversation_id,
+                AIConversation.project_id == project_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"AI 会话 {conversation_id} 不存在")
+    msgs = (
+        await session.execute(
+            select(AIMessage)
+            .where(AIMessage.conversation_id == conv.id)
+            .order_by(AIMessage.id.desc())
+            .limit(20)
+        )
+    ).scalars().all()
+    history = [
+        {"role": m.role, "content": m.content} for m in reversed(msgs)
+    ]
+    return conv, history
+
+
+async def _append_messages(
+    session: AsyncSession,
+    conv: AIConversation,
+    user_content: str,
+    assistant_payload: dict[str, Any],
+) -> None:
+    """落库本轮 user/assistant 消息并刷新会话时间戳。"""
+    import json as _json
+
+    from app.models.ai_conversation import AIMessage
+
+    session.add(AIMessage(conversation_id=conv.id, role="user", content=user_content[:8000]))
+    session.add(
+        AIMessage(
+            conversation_id=conv.id,
+            role="assistant",
+            content=_json.dumps(
+                {
+                    "template": assistant_payload.get("template", ""),
+                    "explain": assistant_payload.get("explain", ""),
+                    "syntax_notes": assistant_payload.get("syntax_notes", []),
+                },
+                ensure_ascii=False,
+            ),
+            meta={
+                "render_ok": assistant_payload.get("render_ok"),
+                "error": assistant_payload.get("error"),
+                "sample_output": assistant_payload.get("sample_output"),
+                "attempts": assistant_payload.get("attempts"),
+            },
+        )
+    )
+    conv.updated_at = _utcnow_now()
+    await session.commit()
+
+
+def _utcnow_now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
+@router.get("/projects/{project_id}/ai/conversations")
+async def list_ai_conversations(
+    session: SessionDep, project: ProjectDep, kind: str | None = None
+):
+    """本项目的 AI 会话列表（历史记录，便于继续使用）。"""
+    from app.models.ai_conversation import AIConversation
+
+    stmt = select(AIConversation).where(AIConversation.project_id == project.id)
+    if kind in ("template", "sql"):
+        stmt = stmt.where(AIConversation.kind == kind)
+    rows = (
+        await session.execute(stmt.order_by(AIConversation.updated_at.desc()).limit(50))
+    ).scalars().all()
+    return [
+        {
+            "id": c.id,
+            "kind": c.kind,
+            "title": c.title,
+            "updated_at": str(c.updated_at or ""),
+        }
+        for c in rows
+    ]
+
+
+@router.get("/ai/conversations/{conversation_id}/messages")
+async def get_ai_conversation_messages(
+    session: SessionDep, user: UserDep, conversation_id: int
+):
+    """会话消息流（user 意图 / assistant 模板+解释+校验结果）。"""
+    from app.models.ai_conversation import AIConversation, AIMessage
+
+    conv = (
+        await session.execute(
+            select(AIConversation).where(AIConversation.id == conversation_id)
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+    msgs = (
+        await session.execute(
+            select(AIMessage)
+            .where(AIMessage.conversation_id == conv.id)
+            .order_by(AIMessage.id)
+        )
+    ).scalars().all()
+    return {
+        "id": conv.id,
+        "kind": conv.kind,
+        "title": conv.title,
+        "messages": [
+            {"id": m.id, "role": m.role, "content": m.content, "meta": m.meta}
+            for m in msgs
+        ],
+    }
+
+
+@router.delete("/ai/conversations/{conversation_id}", status_code=204)
+async def delete_ai_conversation(
+    session: SessionDep, user: UserDep, conversation_id: int
+):
+    from app.models.ai_conversation import AIConversation
+
+    conv = (
+        await session.execute(
+            select(AIConversation).where(AIConversation.id == conversation_id)
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+    await session.delete(conv)
+    await session.commit()
 
 
 @router.get("/projects/{project_id}/ai/status", response_model=CurrentAIConfig)
@@ -361,6 +510,13 @@ async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig
 async def template_assist(
     session: SessionDep, project: ProjectDep, payload: TemplateAssistRequest
 ) -> TemplateAssistResult:
+    """会话式模板生成：带 conversation_id 则装载历史（继续修复），否则新建会话。"""
+    from app.models.ai_conversation import AIConversation
+
+    conv: AIConversation | None = None
+    history: list[dict[str, str]] = []
+    if payload.conversation_id:
+        conv, history = await _load_history(session, payload.conversation_id, project.id)
     result = await assist(
         session,
         project.id,
@@ -370,18 +526,30 @@ async def template_assist(
         current_template=payload.current_template,
         sample_vars=payload.sample_vars,
         max_attempts=payload.max_attempts,
+        history=history,
     )
-    return TemplateAssistResult(**result)
+    if conv is None:
+        conv = AIConversation(
+            project_id=project.id,
+            kind="template",
+            title=payload.intent[:50],
+        )
+        session.add(conv)
+        await session.flush()
+    await _append_messages(session, conv, payload.intent, result)
+    return TemplateAssistResult(conversation_id=conv.id, **result)
 
 
 class SqlAssistRequest(BaseModel):
     intent: str = Field(..., min_length=1, description="想查什么（自然语言）")
     datasource_id: int = Field(..., description="数据银行数据源（用于读表结构 + 本地试运行）")
     max_attempts: int = Field(3, ge=1, le=5)
+    conversation_id: int | None = None
 
 
 class SqlAssistResult(BaseModel):
-    sql: str
+    conversation_id: int
+    sql: str | None = None
     explain: str
     capture_suggestions: list[dict[str, Any]]
     run_ok: bool
@@ -398,6 +566,7 @@ async def sql_assist(
     session: SessionDep, project: ProjectDep, payload: SqlAssistRequest
 ) -> SqlAssistResult:
     """AI 生成只读 SQL：读数据源表结构 → 生成 → 在该数据源真实试运行（失败回喂）。"""
+    from app.models.ai_conversation import AIConversation
     from app.models.data_source import DataSource
     from app.services.ai_assist import generate_sql
 
@@ -411,6 +580,16 @@ async def sql_assist(
     ).scalar_one_or_none()
     if ds is None:
         raise AppError(ErrorCode.NOT_FOUND, f"数据源 {payload.datasource_id} 不存在")
-    return SqlAssistResult(
-        **await generate_sql(session, ds, payload.intent, payload.max_attempts)
+    conv: AIConversation | None = None
+    history: list[dict[str, str]] = []
+    if payload.conversation_id:
+        conv, history = await _load_history(session, payload.conversation_id, project.id)
+    result = await generate_sql(
+        session, ds, payload.intent, payload.max_attempts, history=history
     )
+    if conv is None:
+        conv = AIConversation(project_id=project.id, kind="sql", title=payload.intent[:50])
+        session.add(conv)
+        await session.flush()
+    await _append_messages(session, conv, payload.intent, result)
+    return SqlAssistResult(conversation_id=conv.id, **result)

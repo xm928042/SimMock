@@ -140,8 +140,9 @@ def build_system_prompt() -> str:
 ## 输出格式（必须严格遵守）
 
 只输出一个 JSON 对象，不要 markdown 代码块，不要任何多余文字：
-{{"template": "<完整模板字符串>", "explain": "<一句话说明>"}}
+{{"template": "<完整模板字符串>", "explain": "<一句话说明>", "syntax_notes": ["<为什么这么写：逐条解释用到的关键语法，如 $switch 为什么用数组、request.json 的点号路径含义等，2-5 条>"]}}
 template 的值是完整模板字符串（JSON 模板要序列化成字符串放进 JSON）。
+syntax_notes 帮助用户判断写法是否正确，每条聚焦一个语法点。
 """
 
 
@@ -188,9 +189,13 @@ def _extract_template_payload(text: str) -> dict[str, str]:
     template = obj.get("template")
     if not template or not isinstance(template, str):
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 template 字段")
+    notes = obj.get("syntax_notes")
     return {
         "template": template[:_MAX_TEMPLATE_CHARS],
         "explain": str(obj.get("explain") or ""),
+        "syntax_notes": [
+            str(n) for n in notes if isinstance(n, (str, int, float))
+        ][:8] if isinstance(notes, list) else [],
     }
 
 
@@ -288,6 +293,7 @@ async def generate_sql(
     datasource: Any,
     intent: str,
     max_attempts: int = _MAX_ATTEMPTS,
+    history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """AI 生成只读 SQL 并在选定数据源上真实试运行校验（失败回喂修复）。"""
     from app.services.step_runner import run_db_query, validate_readonly_sql
@@ -304,16 +310,21 @@ async def generate_sql(
     max_attempts = max(1, min(max_attempts, 5))
 
     schema = await _fetch_schema_digest(session, datasource)
-    messages = [
-        {"role": "system", "content": build_sql_system_prompt()},
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": build_sql_system_prompt()}
+    ]
+    for h in history or []:
+        if h.get("role") in ("user", "assistant") and h.get("content"):
+            messages.append({"role": h["role"], "content": str(h["content"])[:8000]})
+    messages.append(
         {
             "role": "user",
             "content": (
                 f"用户需求：{intent}\n\n"
                 f"数据源「{datasource.name}」的表结构：\n{schema}"
             ),
-        },
-    ]
+        }
+    )
 
     attempts = 0
     last_error: str | None = None
@@ -322,8 +333,26 @@ async def generate_sql(
     suggestions: list = []
     while attempts < max_attempts:
         attempts += 1
-        content = await _call_llm(settings, messages)
-        parsed = _extract_sql_payload(content)
+        try:
+            content = await _call_llm(settings, messages)
+        except AIUpstreamError as e:
+            if not e.retryable:
+                raise AppError(
+                    ErrorCode.UPSTREAM,
+                    e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
+                )
+            last_error = e.message
+            messages.append({"role": "user", "content": "上游服务暂时不可用，请继续按原要求输出。"})
+            continue
+        try:
+            parsed = _extract_sql_payload(content)
+        except AppError as e:
+            last_error = e.message
+            messages.append({"role": "assistant", "content": content})
+            messages.append(
+                {"role": "user", "content": f"你的回复无法解析：{e.message}。请严格只输出一个 JSON 对象。"}
+            )
+            continue
         last_sql = parsed["sql"]
         explain = parsed["explain"]
         suggestions = parsed["capture_suggestions"]
@@ -419,6 +448,36 @@ def _models_url_candidates(base_url: str) -> list[str]:
     return [u.replace("/chat/completions", "/models") for u in _chat_url_candidates(base_url)]
 
 
+class AIUpstreamError(AppError):
+    """上游 AI 供应商返回非 200。
+
+    与配置错误（BAD_REQUEST）区分开：前端能根据 HTTP 502 + 上游状态码
+    判断"不是我填错了参数，而是供应商侧的问题/配置内容无效"。
+
+    retryable 语义：
+    - False（上游 4xx，除 429）：确定性错误——Key/模型名/参数无效，
+      重试不会有不同结果，生成循环应立即终止并给出修改配置的指引
+    - True（上游 5xx / 429 / 网络抖动）：可回喂重试
+    """
+
+    def __init__(self, upstream_status: int, message: str):
+        self.upstream_status = upstream_status
+        self.retryable = upstream_status == 0 or upstream_status >= 500 or upstream_status == 429
+        super().__init__(ErrorCode.UPSTREAM, message)
+
+
+def _upstream_detail(status: int, body: str) -> str:
+    """尽量从上游错误体提取可读信息（OpenAI 兼容格式 error.message 优先）。"""
+    try:
+        obj = json.loads(body)
+        msg = (obj.get("error") or {}).get("message") or obj.get("message")
+        if msg:
+            return str(msg)[:300]
+    except Exception:  # noqa: BLE001
+        pass
+    return body[:300]
+
+
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
     candidates = _chat_url_candidates(settings.base_url)
     last_status = 0
@@ -428,7 +487,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
         "model": settings.model,
         "messages": messages,
         "temperature": 0.2,
-        "max_tokens": 4000,
+        "max_tokens": 2000,
     }
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
@@ -448,17 +507,14 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}"
                     )
             last_status, last_text = resp.status_code, resp.text[:300]
-    hint = ""
+    readable = _upstream_detail(last_status, last_text)
     if last_status == 404:
-        hint = (
-            "；请检查 API 地址是否包含正确的版本段（如 DeepSeek 用 "
-            "https://api.deepseek.com/v1，火山方舟用 https://ark.cn-beijing.volces.com/api/v3，"
-            "GLM 用 https://open.bigmodel.cn/api/paas/v4），或在 AI 配置里点「测试连通」探测可用路径"
-        )
-    raise AppError(
-        ErrorCode.BAD_REQUEST,
-        f"AI 服务请求失败（status={last_status}）：{last_text or '无响应'}；"
-        f"已尝试路径：{tried}{hint}",
+        readable += "——模型或接入点可能不存在：方舟请填接入点 ID（ep-xxx）或 doubao-* 模型名"
+    if last_status in (401, 403):
+        readable += "——API Key 无效或未授权，请到 AI 配置里核对"
+    raise AIUpstreamError(
+        last_status,
+        f"上游 AI 服务返回 {last_status}：{readable}（已尝试路径：{tried}）",
     )
 
 
@@ -545,11 +601,13 @@ async def assist(
     current_template: str | None = None,
     sample_vars: dict[str, Any] | None = None,
     max_attempts: int = _MAX_ATTEMPTS,
+    history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
 
     配置解析：数据银行 AI 配置（项目激活 > 公共激活）> 环境变量。
-    返回 {template, explain, render_ok, sample_output, error, attempts}。
+    history：会话历史（[{role, content}]），支持会话式继续修复。
+    返回 {template, explain, syntax_notes, render_ok, sample_output, error, attempts}。
     只有 render_ok=True 才代表模板已经本地真实渲染通过。
     """
     settings = await resolve_ai_settings(session, project_id)
@@ -564,13 +622,19 @@ async def assist(
     mode = mode if mode in ("json", "text") else "json"
     max_attempts = max(1, min(max_attempts, 5))
 
-    messages = [
-        {"role": "system", "content": build_system_prompt()},
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": build_system_prompt()}
+    ]
+    # 会话历史（继续修复场景）：注入到本轮用户输入之前
+    for h in history or []:
+        if h.get("role") in ("user", "assistant") and h.get("content"):
+            messages.append({"role": h["role"], "content": str(h["content"])[:8000]})
+    messages.append(
         {
             "role": "user",
             "content": build_user_prompt(intent, mode, context, current_template),
-        },
-    ]
+        }
+    )
 
     attempts = 0
     last_error: str | None = None
@@ -578,10 +642,33 @@ async def assist(
     explain = ""
     while attempts < max_attempts:
         attempts += 1
-        content = await _call_llm(settings, messages)
-        parsed = _extract_template_payload(content)
+        try:
+            content = await _call_llm(settings, messages)
+        except AIUpstreamError as e:
+            if not e.retryable:
+                # 上游 4xx（Key/模型名/参数无效）：重试不会有不同结果，
+                # 立即终止并指明去改配置——消除"经常报错"的重试轰炸
+                raise AppError(
+                    ErrorCode.UPSTREAM,
+                    e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
+                )
+            # 上游 5xx / 429 / 网络：可重试
+            last_error = e.message
+            messages.append({"role": "user", "content": "上游服务暂时不可用，请继续按原要求输出。"})
+            continue
+        try:
+            parsed = _extract_template_payload(content)
+        except AppError as e:
+            # 模型输出不是合法 JSON：回喂要求严格输出 JSON（不算致命）
+            last_error = e.message
+            messages.append({"role": "assistant", "content": content})
+            messages.append(
+                {"role": "user", "content": f"你的回复无法解析：{e.message}。请严格只输出一个 JSON 对象，不要任何解释文字。"}
+            )
+            continue
         last_template = parsed["template"]
         explain = parsed["explain"]
+        last_syntax_notes = parsed.get("syntax_notes", [])
         ok, sample_output, err = validate_template(
             last_template, mode, context, sample_vars
         )
@@ -589,6 +676,7 @@ async def assist(
             return {
                 "template": last_template,
                 "explain": explain,
+                "syntax_notes": parsed.get("syntax_notes", []),
                 "render_ok": True,
                 "sample_output": sample_output,
                 "error": None,
@@ -611,6 +699,7 @@ async def assist(
     return {
         "template": last_template,
         "explain": explain,
+        "syntax_notes": last_syntax_notes if (last_syntax_notes := locals().get("last_syntax_notes")) else [],
         "render_ok": False,
         "sample_output": None,
         "error": last_error,

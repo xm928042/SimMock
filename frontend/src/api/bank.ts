@@ -130,8 +130,10 @@ export interface AiAssistContext {
 }
 
 export interface AiAssistResult {
-  template: string
+  conversation_id: number
+  template: string | null
   explain: string
+  syntax_notes?: string[]
   render_ok: boolean
   sample_output?: string | null
   error?: string | null
@@ -152,6 +154,7 @@ export function aiTemplateAssist(
     current_template?: string | null
     sample_vars?: Record<string, unknown> | null
     max_attempts?: number
+    conversation_id?: number
   },
 ) {
   return api.post<AiAssistResult>(
@@ -243,4 +246,42 @@ export function testAIConfigConnectivity(id: number) {
   return api.post<{ ok: boolean; url: string; models: string[]; tried: string[]; detail: string }>(
     `/api/v1/ai-configs/${id}/test-connectivity`,
   )
+}
+
+// ---- AI 会话（历史记录 + 继续修复） ----
+export interface AIConversationBrief {
+  id: number
+  kind: string
+  title: string
+  updated_at: string
+}
+
+export interface AIMessageItem {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  meta?: {
+    render_ok?: boolean | null
+    error?: string | null
+    sample_output?: string | null
+    attempts?: number | null
+  } | null
+}
+
+export function listAIConversations(projectId: number, kind: string) {
+  return api.get<AIConversationBrief[]>(
+    `/api/v1/projects/${projectId}/ai/conversations`,
+    { params: { kind } },
+  )
+}
+export function getAIConversationMessages(conversationId: number) {
+  return api.get<{
+    id: number
+    kind: string
+    title: string
+    messages: AIMessageItem[]
+  }>(`/api/v1/ai/conversations/${conversationId}/messages`)
+}
+export function deleteAIConversation(conversationId: number) {
+  return api.delete(`/api/v1/ai/conversations/${conversationId}`)
 }

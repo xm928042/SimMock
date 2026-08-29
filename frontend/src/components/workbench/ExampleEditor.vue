@@ -491,9 +491,15 @@ function removePreStep(i: number) {
   ;(form.pre_steps || []).splice(i, 1)
 }
 
-/** AI 助手生成的模板应用到编辑器（走既有 onResponseBodyChange，预览会自动刷新） */
-function onAiApply(template: string) {
+/** AI 助手结果应用：openTry=true 时顺带打开「试一试」真实发送验证 */
+function onAiApply(template: string, openTry: boolean) {
   onResponseBodyChange(template)
+  if (openTry) {
+    tryVisible.value = true
+    ElMessage.success('已填入模板并打开试一试，点「测试发送」真实验证（记得保存）')
+  } else {
+    ElMessage.success('已应用到模板编辑器（记得保存）')
+  }
 }
 
 // M14：命中测试相关状态

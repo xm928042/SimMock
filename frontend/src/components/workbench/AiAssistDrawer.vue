@@ -1,38 +1,98 @@
 <!--
-  AI 模板助手抽屉（2026-08-29 重点功能）。
+  AI 模板助手抽屉（会话式，2026-08-30）。
 
-  用户用自然语言描述想要的 Mock 响应 → 后端生成模板并**本地试运行校验**，
-  渲染失败会自动回喂修复。展示渲染状态与示例输出后，一键应用到模板编辑器。
+  - 每次生成落历史会话，可回看、可继续对话修复（"$switch 写错了"这类反馈
+    会连同历史一起带给 AI）
+  - AI 回复带语法解释（syntax_notes：为什么这么写），帮助判断正确性
+  - 生成结果本地试运行校验；「应用并试一试」= 填入模板编辑器 + 打开试一试
+    抽屉真实发送请求验证（与既有试一试功能集成）
 -->
 <template>
   <el-drawer
     :model-value="visible"
-    title="AI 模板助手"
-    size="48%"
+    title="AI 模板助手（会话式）"
+    size="60%"
     @update:model-value="$emit('update:visible', $event)"
   >
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
       title="AI 助手未启用"
       description="请到「更多 → 数据银行 → AI 配置」新建并激活一个 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
     <template v-else>
+      <!-- 当前生效配置 + 会话选择 -->
       <div class="aa-banner">
         <el-tag size="small" type="success">AI 已启用</el-tag>
-        <span v-if="currentConfig.name" class="aa-current">当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）</span>
+        <span v-if="currentConfig.name" class="aa-current">
+          当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）
+        </span>
         <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
       </div>
-      <el-form label-position="top" size="small">
-        <el-form-item label="想要什么样的响应？（自然语言描述业务逻辑）" required>
-          <el-input v-model="intent" type="textarea" :rows="4"
-            placeholder="例如：返回订单列表，含 2-4 条订单；vip 用户返回折扣价 8 折，普通用户原价；订单号用 uuid；金额保留两位小数" />
+
+      <div class="aa-conv-bar">
+        <el-select v-model="conversationId" size="small" placeholder="新会话" style="width: 260px"
+          @change="onSelectConversation">
+          <el-option :value="0" label="＋ 新会话" />
+          <el-option v-for="cv in conversations" :key="cv.id" :value="cv.id"
+            :label="`#${cv.id} ${cv.title}`" />
+        </el-select>
+        <el-button size="small" @click="newConversation">新建会话</el-button>
+        <el-button v-if="conversationId" size="small" text type="danger" @click="onDeleteConversation">
+          删除当前会话
+        </el-button>
+      </div>
+
+      <!-- 消息流 -->
+      <div v-if="messages.length" class="aa-thread">
+        <div v-for="m in messages" :key="m.id" class="aa-msg" :class="'aa-msg-' + m.role">
+          <template v-if="m.role === 'user'">
+            <div class="aa-user-bubble">{{ m.content }}</div>
+          </template>
+          <template v-else>
+            <div class="aa-assistant-card">
+              <div class="aa-tags">
+                <el-tag v-if="m.parsed?.render_ok" type="success" size="small">本地试运行通过</el-tag>
+                <el-tag v-else-if="m.parsed && m.parsed.render_ok === false" type="danger" size="small">
+                  试运行未通过
+                </el-tag>
+                <el-tag v-if="m.meta?.attempts" size="small" type="info">尝试 {{ m.meta.attempts }} 轮</el-tag>
+              </div>
+              <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
+                :closable="false" :title="m.meta.error" class="aa-err" />
+              <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
+              <pre v-if="m.parsed?.template" class="aa-pre">{{ m.parsed.template }}</pre>
+              <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
+              <pre v-if="m.meta?.sample_output" class="aa-pre aa-out">{{ formatOutput(m.meta.sample_output) }}</pre>
+              <template v-if="m.parsed?.syntax_notes?.length">
+                <div class="aa-section-title">为什么这么写（语法解释）</div>
+                <ul class="aa-notes">
+                  <li v-for="(n, i) in m.parsed.syntax_notes" :key="i">{{ n }}</li>
+                </ul>
+              </template>
+              <div v-if="m.parsed?.template" class="aa-apply-row">
+                <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
+                  @click="$emit('apply', m.parsed.template, false)">应用到模板编辑器</el-button>
+                <el-button size="small" type="success" plain :disabled="!m.parsed?.render_ok"
+                  @click="$emit('apply', m.parsed.template, true)">应用并试一试</el-button>
+                <span class="aa-hint">应用后请保存，再用试一试真实发送验证</span>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+
+      <!-- 输入区 -->
+      <el-form label-position="top" size="small" class="aa-form">
+        <el-form-item :label="conversationId ? '继续对话：描述要修改/修复的地方' : '想要什么样的响应？（自然语言描述业务逻辑）'" required>
+          <el-input v-model="intent" type="textarea" :rows="3"
+            placeholder="例如：返回订单列表，vip 用户打 8 折；订单号用 uuid；再例如：上一轮 $switch 没生效，帮我修复" />
         </el-form-item>
-        <el-form-item label="示例请求体 JSON（可选，用于本地试运行校验）">
-          <el-input v-model="bodyText" type="textarea" :rows="4"
+        <el-form-item v-if="!conversationId" label="示例请求体 JSON（可选，用于本地试运行校验）">
+          <el-input v-model="bodyText" type="textarea" :rows="3"
             placeholder='例如：{"user": {"id": "u-1", "vip": true}, "amount": 99}' />
         </el-form-item>
-        <el-form-item label="示例 Query 参数（可选，每行一个 k=v）">
+        <el-form-item v-if="!conversationId" label="示例 Query 参数（可选，每行一个 k=v）">
           <el-input v-model="queryText" type="textarea" :rows="2" placeholder="plan=pro&#10;page=1" />
         </el-form-item>
-        <el-form-item v-if="captureVars.length" label="前置步骤捕获的银行变量（生成时会引用，试运行用这些示例值）">
+        <el-form-item v-if="captureVars.length" label="前置步骤捕获的银行变量（试运行用这些示例值）">
           <div class="aa-vars">
             <el-input v-for="v in captureVars" :key="v" v-model="sampleVars[v]"
               size="small" class="aa-var-input">
@@ -45,43 +105,46 @@
       <div class="aa-actions">
         <el-button type="primary" size="small" :loading="generating" :disabled="!intent.trim()"
           @click="onGenerate">
-          <el-icon><magic-stick /></el-icon>生成模板
+          <el-icon><magic-stick /></el-icon>{{ conversationId ? '发送（继续修复）' : '生成模板' }}
         </el-button>
-        <span v-if="result" class="aa-attempts">
-          <el-tag v-if="result.render_ok" type="success" size="small">已本地试运行通过</el-tag>
+        <span v-if="lastResult" class="aa-attempts">
+          <el-tag v-if="lastResult.render_ok" type="success" size="small">本地试运行通过</el-tag>
           <el-tag v-else type="danger" size="small">试运行未通过</el-tag>
-          尝试 {{ result.attempts }} 轮
+          尝试 {{ lastResult.attempts }} 轮
         </span>
       </div>
-
-      <template v-if="result">
-        <div v-if="result.error" class="aa-error">
-          <el-alert type="error" :closable="false" show-icon :title="result.error" />
-        </div>
-        <div v-if="result.sample_output" class="aa-section-title">本地试运行输出</div>
-        <pre v-if="result.sample_output" class="aa-pre">{{ formatOutput(result.sample_output) }}</pre>
-        <div class="aa-section-title">生成的模板</div>
-        <pre class="aa-pre aa-tpl">{{ result.template }}</pre>
-        <div class="aa-actions">
-          <el-button type="primary" size="small" :disabled="!result.render_ok" @click="onApply">
-            应用到模板编辑器
-          </el-button>
-          <span v-if="result.explain" class="aa-explain">{{ result.explain }}</span>
-        </div>
-      </template>
     </template>
   </el-drawer>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { MagicStick } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
+  deleteAIConversation,
+  getAIConversationMessages,
+  listAIConversations,
+  currentAIConfig,
+  type AIConversationBrief,
   type AiAssistResult,
+  type CurrentAIConfig,
 } from '@/api/bank'
+
+interface ThreadMsg {
+  id: number | string
+  role: 'user' | 'assistant'
+  content: string
+  meta?: {
+    render_ok?: boolean | null
+    error?: string | null
+    sample_output?: string | null
+    attempts?: number | null
+  } | null
+  parsed?: { template?: string; explain?: string; syntax_notes?: string[]; render_ok?: boolean } | null
+}
 
 const props = defineProps<{
   visible: boolean
@@ -94,10 +157,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
-  (e: 'apply', template: string): void
+  (e: 'apply', template: string, openTry: boolean): void
 }>()
-
-import type { CurrentAIConfig } from '@/api/bank'
 
 const aiEnabled = ref(false)
 const currentConfig = ref<CurrentAIConfig>({ enabled: false, source: '', name: '', model: '', base_url: '' })
@@ -105,8 +166,11 @@ const intent = ref('')
 const bodyText = ref('')
 const queryText = ref('')
 const generating = ref(false)
-const result = ref<AiAssistResult | null>(null)
 const sampleVars = ref<Record<string, string>>({})
+const conversations = ref<AIConversationBrief[]>([])
+const conversationId = ref(0)
+const messages = ref<ThreadMsg[]>([])
+const lastResult = ref<AiAssistResult | null>(null)
 
 const captureVars = computed(() => props.captureVars || [])
 
@@ -129,6 +193,65 @@ async function loadStatus() {
   }
 }
 loadStatus()
+loadConversations().catch(() => {})
+
+async function loadConversations() {
+  try {
+    const { data } = await listAIConversations(props.projectId, 'template')
+    conversations.value = data
+  } catch {
+    conversations.value = []
+  }
+}
+
+function parseAssistant(content: string): ThreadMsg['parsed'] {
+  try {
+    const obj = JSON.parse(content)
+    return {
+      template: obj.template,
+      explain: obj.explain,
+      syntax_notes: Array.isArray(obj.syntax_notes) ? obj.syntax_notes : [],
+      render_ok: obj.render_ok,
+    }
+  } catch {
+    return { template: content, explain: '', syntax_notes: [], render_ok: undefined }
+  }
+}
+
+async function onSelectConversation(id: number) {
+  if (!id) {
+    newConversation()
+    return
+  }
+  try {
+    const { data } = await getAIConversationMessages(id)
+    messages.value = data.messages.map((m) => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      meta: m.meta,
+      parsed: m.role === 'assistant' ? parseAssistant(m.content) : null,
+    }))
+  } catch {
+    messages.value = []
+  }
+}
+
+function newConversation() {
+  conversationId.value = 0
+  messages.value = []
+  lastResult.value = null
+  intent.value = ''
+}
+
+async function onDeleteConversation() {
+  if (!conversationId.value) return
+  await ElMessageBox.confirm('删除当前 AI 会话及其全部历史？', '删除确认', { type: 'warning' })
+  await deleteAIConversation(conversationId.value)
+  ElMessage.success('已删除')
+  await loadConversations()
+  newConversation()
+}
 
 function parseKv(text: string): Record<string, string> {
   const out: Record<string, string> = {}
@@ -141,7 +264,6 @@ function parseKv(text: string): Record<string, string> {
 
 async function onGenerate() {
   generating.value = true
-  result.value = null
   try {
     let body: unknown = undefined
     if (bodyText.value.trim()) {
@@ -165,18 +287,41 @@ async function onGenerate() {
       },
       current_template: props.currentTemplate || undefined,
       sample_vars: { bank, project: {} },
+      conversation_id: conversationId.value || undefined,
     })
-    result.value = data
+    lastResult.value = data
+    // 追加到消息流
+    messages.value.push({ id: 'u' + Date.now(), role: 'user', content: intent.value })
+    messages.value.push({
+      id: 'a' + Date.now(),
+      role: 'assistant',
+      content: JSON.stringify({
+        template: data.template ?? '',
+        explain: data.explain,
+        syntax_notes: data.syntax_notes,
+        render_ok: data.render_ok,
+      }),
+      meta: {
+        render_ok: data.render_ok,
+        error: data.error,
+        sample_output: data.sample_output,
+        attempts: data.attempts,
+      },
+      parsed: {
+        template: data.template ?? '',
+        explain: data.explain,
+        syntax_notes: data.syntax_notes,
+        render_ok: data.render_ok,
+      },
+    })
+    if (conversationId.value !== data.conversation_id) {
+      conversationId.value = data.conversation_id
+    }
+    intent.value = ''
+    await loadConversations()
   } finally {
     generating.value = false
   }
-}
-
-function onApply() {
-  if (!result.value?.render_ok) return
-  emit('apply', result.value.template)
-  ElMessage.success('已应用到模板编辑器（记得保存）')
-  emit('update:visible', false)
 }
 
 function formatOutput(out: string): string {
@@ -199,6 +344,88 @@ function formatOutput(out: string): string {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
+.aa-conv-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.aa-thread {
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  padding: 10px;
+  margin-bottom: 12px;
+  background: var(--el-fill-color-extra-light);
+}
+.aa-msg {
+  margin-bottom: 12px;
+}
+.aa-user-bubble {
+  background: var(--el-color-primary-light-9);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: var(--el-text-color-primary);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.aa-assistant-card {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: #fff;
+  padding: 10px;
+}
+.aa-tags {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.aa-err {
+  margin-bottom: 6px;
+}
+.aa-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin: 8px 0 4px;
+}
+.aa-pre {
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
+  padding: 8px;
+  font-size: 12px;
+  max-height: 220px;
+  overflow: auto;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.aa-out {
+  border: 1px dashed var(--el-border-color);
+}
+.aa-notes {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+.aa-notes li {
+  margin-bottom: 2px;
+}
+.aa-apply-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.aa-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.aa-form {
+  margin-top: 4px;
+}
 .aa-actions {
   display: flex;
   align-items: center;
@@ -211,28 +438,6 @@ function formatOutput(out: string): string {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-.aa-section-title {
-  font-size: 13px;
-  font-weight: 600;
-  margin: 12px 0 6px;
-}
-.aa-pre {
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  padding: 10px;
-  font-size: 12px;
-  max-height: 260px;
-  overflow: auto;
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.aa-tpl {
-  border: 1px solid var(--el-color-primary-light-7);
-}
-.aa-error {
-  margin-top: 10px;
 }
 .aa-explain {
   font-size: 12px;
