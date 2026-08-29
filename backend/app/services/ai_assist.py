@@ -60,11 +60,14 @@ async def resolve_ai_settings(
     if project_id is not None:
         row = (
             await session.execute(
-                select(AIConfig).where(
+                select(AIConfig)
+                .where(
                     AIConfig.scope == "project",
                     AIConfig.project_id == project_id,
                     AIConfig.is_active.is_(True),
                 )
+                .order_by(AIConfig.id)
+                .limit(1)
             )
         ).scalar_one_or_none()
         if row is not None:
@@ -77,9 +80,10 @@ async def resolve_ai_settings(
             )
     public = (
         await session.execute(
-            select(AIConfig).where(
-                AIConfig.scope == "public", AIConfig.is_active.is_(True)
-            )
+            select(AIConfig)
+            .where(AIConfig.scope == "public", AIConfig.is_active.is_(True))
+            .order_by(AIConfig.id)
+            .limit(1)
         )
     ).scalar_one_or_none()
     if public is not None:
@@ -181,11 +185,15 @@ def _extract_template_payload(text: str) -> dict[str, str]:
     try:
         obj = json.loads(cleaned)
     except json.JSONDecodeError:
-        # 兜底：截取第一个 { 到最后一个 }
+        # 兜底：截取第一个 { 到最后一个 }（模型常在 JSON 后带解释性尾巴）
         start, end = cleaned.find("{"), cleaned.rfind("}")
         if start < 0 or end <= start:
             raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容无法解析为 JSON")
-        obj = json.loads(cleaned[start : end + 1])
+        try:
+            obj = json.loads(cleaned[start : end + 1])
+        except json.JSONDecodeError as e:
+            # 截取后仍非法 → 转可回喂的 AppError，而不是让 JSONDecodeError 逃逸成 500
+            raise AppError(ErrorCode.BAD_REQUEST, f"AI 返回内容无法解析为 JSON：{e}")
     template = obj.get("template")
     if not template or not isinstance(template, str):
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 template 字段")
@@ -248,7 +256,10 @@ def _extract_sql_payload(text: str) -> dict[str, Any]:
     start, end = cleaned.find("{"), cleaned.rfind("}")
     if start < 0 or end <= start:
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容无法解析为 JSON")
-    obj = json.loads(cleaned[start : end + 1])
+    try:
+        obj = json.loads(cleaned[start : end + 1])
+    except json.JSONDecodeError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, f"AI 返回内容无法解析为 JSON：{e}")
     sql = obj.get("sql")
     if not sql or not isinstance(sql, str):
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 sql 字段")
@@ -310,6 +321,8 @@ async def generate_sql(
     max_attempts = max(1, min(max_attempts, 5))
 
     schema = await _fetch_schema_digest(session, datasource)
+    # 释放连接（同 assist：LLM 长调用不占池）
+    await session.commit()
     messages: list[dict[str, str]] = [
         {"role": "system", "content": build_sql_system_prompt()}
     ]
@@ -622,6 +635,9 @@ async def assist(
     mode = mode if mode in ("json", "text") else "json"
     max_attempts = max(1, min(max_attempts, 5))
 
+    # 历史/配置的读查询在此已完成：提交以释放连接，避免 LLM 长调用
+    # （最长 5 轮 × timeout_s × 候选 URL）期间占死连接池（pool_size=5）
+    await session.commit()
     messages: list[dict[str, str]] = [
         {"role": "system", "content": build_system_prompt()}
     ]

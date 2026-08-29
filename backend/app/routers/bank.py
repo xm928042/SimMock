@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -310,7 +311,12 @@ async def create_variable(
         )
     var = BankVariable(project_id=project.id, **payload.model_dump())
     session.add(var)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # 并发同名创建的兜底（0014 唯一约束）
+        await session.rollback()
+        raise AppError(ErrorCode.CONFLICT, f"变量 {payload.name!r} 已存在，请直接编辑")
     await session.refresh(var)
     return VariableRead.model_validate(var)
 

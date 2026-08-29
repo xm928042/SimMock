@@ -529,10 +529,10 @@ Stub 的响应头由两部分合并：
 「更多 → 数据银行」是平台的**变量与操作管理中心**（类似 Postman 变量管理器，
 但能执行数据库查询和接口请求）。三个 Tab：
 
-**变量（${'{'}vars.project.*{'}'}）**
+**变量（${vars.project.*}）**
 
-- 项目级手动变量：变量名 + 值，模板里 `${'{'}vars.project.变量名{'}'}` 直接引用
-- 例：变量 `env_name = staging`，模板 `{"env": "${'{'}vars.project.env_name{'}'}"}`
+- 项目级手动变量：变量名 + 值，模板里 `${vars.project.变量名}` 直接引用
+- 例：变量 `env_name = staging`，模板 `{"env": "${vars.project.env_name}"}`
   → 响应 `{"env": "staging"}`
 - 换环境只改变量值，不用改每个模板
 
@@ -553,13 +553,13 @@ Stub 的响应头由两部分合并：
 **前置步骤（在 Stub 编辑器的「前置步骤（数据银行）」卡片配置）**
 
 - 给响应模板挂 1..N 个数据银行操作，命中 Stub 后**按顺序执行**
-- 操作捕获出的变量进入 `${'{'}vars.bank.变量名{'}'}`
+- 操作捕获出的变量进入 `${vars.bank.变量名}`
 - 典型场景：请求到达时先查库取最新配置/字典值，再把它渲染进响应：
 
 ```json
 {
-  "user_id": "${'{'}vars.bank.ok{'}'}",
-  "greeting": "${'{'}vars.bank.greeting{'}'}"
+  "user_id": "${vars.bank.ok}",
+  "greeting": "${vars.bank.greeting}"
 }
 ```
 

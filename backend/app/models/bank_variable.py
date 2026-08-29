@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 
 from app.db import Base
@@ -44,6 +45,10 @@ class BankVariable(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", name="uq_bank_variables_project_name"),
     )
 
     def __repr__(self) -> str:  # pragma: no cover

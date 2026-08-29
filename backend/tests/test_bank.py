@@ -289,7 +289,9 @@ async def test_pre_steps_missing_operation_returns_pre_steps_failed(session):
     assert r.status_code == 500
     body = r.json()
     assert body["error"] == "pre_steps_failed"
-    assert "不存在" in body["message"]
+    # 对外脱敏：message 不再泄露内部细节（如引用的操作 ID 是否存在）
+    assert "前置步骤执行失败" in body["message"]
+    assert "99999" not in body["message"]
 
 
 async def test_project_vars_render(session):

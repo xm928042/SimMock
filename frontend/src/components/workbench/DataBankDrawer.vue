@@ -50,7 +50,7 @@
             <el-icon><plus /></el-icon>新建操作
           </el-button>
           <span class="db-hint">
-            操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板用 ${'${'}vars.bank.变量名} 取值。
+            操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板用 ${vars.bank.变量名} 取值。
           </span>
         </div>
         <el-table :data="operations" size="small" border>
@@ -78,7 +78,7 @@
         </el-table>
 
         <!-- 试运行结果 -->
-        <el-dialog v-model="runResultVisible" title="试运行结果" width="640px" append-to-body>
+        <el-dialog v-model="runResultVisible" title="试运行结果" width="640px" append-to-body :close-on-click-modal="false">
           <template v-if="runResult">
             <div class="db-run-capture">
               <strong>捕获的银行变量：</strong>
@@ -156,7 +156,7 @@
     </el-tabs>
 
     <!-- 数据源编辑对话框 -->
-    <el-dialog v-model="dsDialogVisible" :title="dsForm.id ? '编辑数据源' : '新建数据源'" width="520px" append-to-body>
+    <el-dialog v-model="dsDialogVisible" :title="dsForm.id ? '编辑数据源' : '新建数据源'" width="520px" append-to-body :close-on-click-modal="false">
       <el-form :model="dsForm" label-width="90px" size="small">
         <el-form-item label="名称" required>
           <el-input v-model="dsForm.name" maxlength="100" />
@@ -193,7 +193,7 @@
     </el-dialog>
 
     <!-- 操作编辑对话框 -->
-    <el-dialog v-model="opDialogVisible" :title="opForm.id ? '编辑操作' : '新建操作'" width="680px" append-to-body>
+    <el-dialog v-model="opDialogVisible" :title="opForm.id ? '编辑操作' : '新建操作'" width="680px" append-to-body :close-on-click-modal="false">
       <el-form :model="opForm" label-width="90px" size="small">
         <el-form-item label="名称" required>
           <el-input v-model="opForm.name" maxlength="100" />
@@ -272,7 +272,7 @@
     </el-dialog>
 
     <!-- 变量编辑对话框 -->
-    <el-dialog v-model="varDialogVisible" :title="varForm.id ? '编辑变量' : '新建变量'" width="480px" append-to-body>
+    <el-dialog v-model="varDialogVisible" :title="varForm.id ? '编辑变量' : '新建变量'" width="480px" append-to-body :close-on-click-modal="false">
       <el-form :model="varForm" label-width="80px" size="small">
         <el-form-item label="变量名" required>
           <el-input v-model="varForm.name" placeholder="字母开头，含字母/数字/下划线" maxlength="100" />
@@ -290,7 +290,7 @@
       </template>
     </el-dialog>
     <!-- AI 配置编辑对话框 -->
-    <el-dialog v-model="aiDialogVisible" :title="aiForm.id ? '编辑 AI 配置' : '新建 AI 配置'" width="560px" append-to-body>
+    <el-dialog v-model="aiDialogVisible" :title="aiForm.id ? '编辑 AI 配置' : '新建 AI 配置'" width="560px" append-to-body :close-on-click-modal="false">
       <el-form :model="aiForm" label-width="90px" size="small">
         <el-form-item label="名称" required>
           <el-input v-model="aiForm.name" maxlength="100" placeholder="如：DeepSeek 主力 / 通义千问" />
@@ -328,7 +328,7 @@
       </template>
     </el-dialog>
     <!-- AI 生成 SQL 对话框 -->
-    <el-dialog v-model="aiSqlVisible" title="AI 生成 SQL" width="640px" append-to-body>
+    <el-dialog v-model="aiSqlVisible" title="AI 生成 SQL" width="640px" append-to-body :close-on-click-modal="false">
       <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
         title="AI 未启用"
         description="请先到「AI 配置」Tab 新建并激活一个 AI 供应商配置。" class="db-hint-alert" />
@@ -378,6 +378,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { confirmAction } from '@/utils/confirm'
 import { Plus, Promotion } from '@element-plus/icons-vue'
 import {
   activateAIConfig,
@@ -488,7 +489,7 @@ async function onSaveDs() {
 }
 
 async function onDeleteDs(row: DataSource) {
-  await ElMessageBox.confirm(`删除数据源「${row.name}」？引用它的查询操作也会失效。`, '删除确认', { type: 'warning' })
+  if (!(await confirmAction(`删除数据源「${row.name}」？引用它的操作将缺少数据源（执行时会失败），可重新编辑绑定。`, '删除确认'))) return
   await deleteDataSource(props.projectId, row.id)
   ElMessage.success('已删除')
   await reload()
@@ -580,7 +581,7 @@ async function onSaveOp() {
 }
 
 async function onDeleteOp(row: BankOperation) {
-  await ElMessageBox.confirm(`删除操作「${row.name}」？已引用它的前置步骤会失效。`, '删除确认', { type: 'warning' })
+  if (!(await confirmAction(`删除操作「${row.name}」？已引用它的前置步骤会失效。`, '删除确认'))) return
   await deleteOperation(props.projectId, row.id)
   ElMessage.success('已删除')
   await reload()
@@ -626,7 +627,7 @@ async function onSaveVar() {
 }
 
 async function onDeleteVar(row: BankVariable) {
-  await ElMessageBox.confirm(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认', { type: 'warning' })
+  if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
   await deleteVariable(props.projectId, row.id)
   ElMessage.success('已删除')
   await reload()
@@ -707,11 +708,7 @@ async function onActivateAi(row: AIConfigItem) {
 }
 
 async function onDeleteAi(row: AIConfigItem) {
-  await ElMessageBox.confirm(
-    `删除 AI 配置「${row.name}」？正在使用它的项目将回退到其他激活配置或环境变量。`,
-    '删除确认',
-    { type: 'warning' },
-  )
+  if (!(await confirmAction(`删除 AI 配置「${row.name}」？正在使用它的项目将回退到其他激活配置或环境变量。`, '删除确认'))) return
   await deleteAIConfig(row.id)
   ElMessage.success('已删除')
   await reload()

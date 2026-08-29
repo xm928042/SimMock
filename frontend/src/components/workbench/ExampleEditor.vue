@@ -219,7 +219,7 @@
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             前置步骤（数据银行）
-            <span class="ee-card-hint">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${'{'}vars.bank.变量名{'}'} 引用。</span>
+            <span class="ee-card-hint">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</span>
             <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
           </div>
           <div class="ee-prestep-list">
@@ -347,6 +347,7 @@
       :current-template="form.response_body || ''"
       :capture-vars="captureVarNames"
       @apply="onAiApply"
+      @goto-bank="bankVisible = true"
     />
     <data-bank-drawer
       v-if="bankVisible"

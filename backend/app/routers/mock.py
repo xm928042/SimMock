@@ -334,7 +334,8 @@ async def mock_entry(
     if pre_steps_error is not None:
         error_payload = {
             "error": "pre_steps_failed",
-            "message": pre_steps_error.message,
+            # 对外脱敏：只给通用文案与错误码，细节（数据源名/内部路径）留在调用日志
+            "message": "前置步骤执行失败，详情见调用日志或到数据银行试运行对应操作",
             "code": pre_steps_error.code,
             "api_id": result.api.id,
             "example_id": example.id,

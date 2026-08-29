@@ -16,7 +16,7 @@
   >
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
       title="AI 助手未启用"
-      description="请到「更多 → 数据银行 → AI 配置」新建并激活一个 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
+      description="请到「数据银行 → AI 配置」新建并激活一个 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
     <template v-else>
       <!-- 当前生效配置 + 会话选择 -->
       <div class="aa-banner">
@@ -119,7 +119,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmAction } from '@/utils/confirm'
 import { MagicStick } from '@element-plus/icons-vue'
 import {
   aiStatus,
@@ -158,6 +159,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'apply', template: string, openTry: boolean): void
+  (e: 'gotoBank'): void
 }>()
 
 const aiEnabled = ref(false)
@@ -246,7 +248,7 @@ function newConversation() {
 
 async function onDeleteConversation() {
   if (!conversationId.value) return
-  await ElMessageBox.confirm('删除当前 AI 会话及其全部历史？', '删除确认', { type: 'warning' })
+  if (!(await confirmAction('删除当前 AI 会话及其全部历史？', '删除确认'))) return
   await deleteAIConversation(conversationId.value)
   ElMessage.success('已删除')
   await loadConversations()

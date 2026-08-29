@@ -43,9 +43,11 @@ class BankOperation(Base):
     op_type = Column(String(20), nullable=False)
 
     # ---- db_query 专用 ----
+    # FK 为 SET NULL（0014）：删数据源不级联删除操作资产，操作保留可重绑；
+    # 执行时 datasource_id 为 None 报「缺少数据源」
     datasource_id = Column(
         Integer,
-        ForeignKey("mockplat_data_sources.id", ondelete="CASCADE"),
+        ForeignKey("mockplat_data_sources.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

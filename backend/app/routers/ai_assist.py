@@ -32,6 +32,7 @@ router = APIRouter()
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 UserDep = Annotated[User, Depends(get_current_user)]
+ProjectDep = Annotated[Project, Depends(require_member)]
 
 
 class AIConfigPayload(BaseModel):
@@ -78,7 +79,7 @@ class CurrentAIConfig(BaseModel):
 
 
 class TemplateAssistRequest(BaseModel):
-    intent: str = Field(..., min_length=1, description="自然语言需求描述（或对上一轮的修复反馈）")
+    intent: str = Field(..., min_length=1, max_length=4000, description="自然语言需求描述（或对上一轮的修复反馈）")
     mode: str = Field("json", description="json | text")
     context: dict[str, Any] | None = None
     current_template: str | None = Field(None, max_length=20_000)
@@ -285,6 +286,8 @@ async def test_ai_config_connectivity(
     from app.services.ai_assist import test_connectivity
 
     cfg = await _get_cfg(session, cfg_id)
+    if not await _can_manage(session, user, cfg):
+        raise AppError(ErrorCode.FORBIDDEN, "没有测试该 AI 配置连通性的权限")
     result = await test_connectivity(
         cfg.base_url, decrypt_secret(cfg.api_key_enc), cfg.model
     )
@@ -302,12 +305,14 @@ async def activate_ai_config(session: SessionDep, user: UserDep, cfg_id: int):
     return _read(cfg)
 
 
-@router.get("/ai-configs/current", response_model=CurrentAIConfig)
+@router.get(
+    "/projects/{project_id}/ai/current-config", response_model=CurrentAIConfig
+)
 async def current_ai_config(
-    session: SessionDep, user: UserDep, project_id: int | None = None
+    session: SessionDep, project: ProjectDep
 ):
     """当前生效配置（masked）：数据银行解析结果；无任何配置则 enabled=false。"""
-    settings = await resolve_ai_settings(session, project_id)
+    settings = await resolve_ai_settings(session, project.id)
     if settings is None:
         return CurrentAIConfig(enabled=False, source="none")
     name = ""
@@ -316,8 +321,8 @@ async def current_ai_config(
             AIConfig.scope == settings.source.replace("_config", ""),
             AIConfig.is_active.is_(True),
         )
-        if settings.source == "project_config" and project_id:
-            stmt = stmt.where(AIConfig.project_id == project_id)
+        if settings.source == "project_config":
+            stmt = stmt.where(AIConfig.project_id == project.id)
         row = (await session.execute(stmt)).scalar_one_or_none()
         name = row.name if row else ""
     return CurrentAIConfig(
@@ -331,11 +336,9 @@ async def current_ai_config(
 
 # ---- AI 助手（保持项目级路径，改为从数据银行解析配置；支持会话历史） ----
 
-ProjectDep = Annotated[Project, Depends(require_member)]
-
 
 async def _load_history(
-    session: AsyncSession, conversation_id: int, project_id: int
+    session: AsyncSession, conversation_id: int, project_id: int, kind: str
 ) -> tuple[AIConversation, list[dict[str, str]]]:
     """装载会话及其最近历史（≤20 条），校验会话归属项目。"""
     from app.models.ai_conversation import AIConversation, AIMessage
@@ -345,11 +348,15 @@ async def _load_history(
             select(AIConversation).where(
                 AIConversation.id == conversation_id,
                 AIConversation.project_id == project_id,
+                AIConversation.kind == kind,
             )
         )
     ).scalar_one_or_none()
     if conv is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"AI 会话 {conversation_id} 不存在")
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"AI 会话 {conversation_id} 不存在（或类型不匹配：模板/SQL 会话不通用）",
+        )
     msgs = (
         await session.execute(
             select(AIMessage)
@@ -382,9 +389,10 @@ async def _append_messages(
             role="assistant",
             content=_json.dumps(
                 {
-                    "template": assistant_payload.get("template", ""),
+                    "template": assistant_payload.get("template") or "",
                     "explain": assistant_payload.get("explain", ""),
                     "syntax_notes": assistant_payload.get("syntax_notes", []),
+                    "render_ok": assistant_payload.get("render_ok"),
                 },
                 ensure_ascii=False,
             ),
@@ -430,16 +438,22 @@ async def list_ai_conversations(
     ]
 
 
-@router.get("/ai/conversations/{conversation_id}/messages")
+@router.get("/projects/{project_id}/ai/conversations/{conversation_id}/messages")
 async def get_ai_conversation_messages(
-    session: SessionDep, user: UserDep, conversation_id: int
+    session: SessionDep, project: ProjectDep, conversation_id: int
 ):
-    """会话消息流（user 意图 / assistant 模板+解释+校验结果）。"""
+    """会话消息流（user 意图 / assistant 模板+解释+校验结果）。
+
+    项目级路径 + 归属校验：防止任何登录用户跨项目读取他人会话内容（IDOR）。
+    """
     from app.models.ai_conversation import AIConversation, AIMessage
 
     conv = (
         await session.execute(
-            select(AIConversation).where(AIConversation.id == conversation_id)
+            select(AIConversation).where(
+                AIConversation.id == conversation_id,
+                AIConversation.project_id == project.id,
+            )
         )
     ).scalar_one_or_none()
     if conv is None:
@@ -462,15 +476,21 @@ async def get_ai_conversation_messages(
     }
 
 
-@router.delete("/ai/conversations/{conversation_id}", status_code=204)
+@router.delete(
+    "/projects/{project_id}/ai/conversations/{conversation_id}", status_code=204
+)
 async def delete_ai_conversation(
-    session: SessionDep, user: UserDep, conversation_id: int
+    session: SessionDep, project: ProjectDep, conversation_id: int
 ):
+    """删除会话（项目级路径 + 归属校验，防跨项目越权删除）。"""
     from app.models.ai_conversation import AIConversation
 
     conv = (
         await session.execute(
-            select(AIConversation).where(AIConversation.id == conversation_id)
+            select(AIConversation).where(
+                AIConversation.id == conversation_id,
+                AIConversation.project_id == project.id,
+            )
         )
     ).scalar_one_or_none()
     if conv is None:
@@ -516,7 +536,9 @@ async def template_assist(
     conv: AIConversation | None = None
     history: list[dict[str, str]] = []
     if payload.conversation_id:
-        conv, history = await _load_history(session, payload.conversation_id, project.id)
+        conv, history = await _load_history(
+            session, payload.conversation_id, project.id, kind="template"
+        )
     result = await assist(
         session,
         project.id,
@@ -541,7 +563,7 @@ async def template_assist(
 
 
 class SqlAssistRequest(BaseModel):
-    intent: str = Field(..., min_length=1, description="想查什么（自然语言）")
+    intent: str = Field(..., min_length=1, max_length=4000, description="想查什么（自然语言）")
     datasource_id: int = Field(..., description="数据银行数据源（用于读表结构 + 本地试运行）")
     max_attempts: int = Field(3, ge=1, le=5)
     conversation_id: int | None = None
@@ -583,7 +605,9 @@ async def sql_assist(
     conv: AIConversation | None = None
     history: list[dict[str, str]] = []
     if payload.conversation_id:
-        conv, history = await _load_history(session, payload.conversation_id, project.id)
+        conv, history = await _load_history(
+            session, payload.conversation_id, project.id, kind="template"
+        )
     result = await generate_sql(
         session, ds, payload.intent, payload.max_attempts, history=history
     )

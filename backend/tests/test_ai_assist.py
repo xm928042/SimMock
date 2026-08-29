@@ -507,3 +507,225 @@ async def test_sql_assist_repairs_write_sql_with_real_run(session, ai_env, monke
     assert body["row_count"] == 1
     assert body["sample_rows"][0]["ok"] == 1
     assert body["capture_suggestions"][0]["var"] == "greeting"
+
+
+def test_upstream_4xx_is_not_retryable():
+    """上游 401/404 属确定性配置错误：不重试、映射 502 并带指引。"""
+    from app.services.ai_assist import AIUpstreamError
+
+    e401 = AIUpstreamError(401, "Key 无效")
+    assert e401.retryable is False and e401.status == 502
+    e404 = AIUpstreamError(404, "模型不存在")
+    assert e404.retryable is False
+    e503 = AIUpstreamError(503, "过载")
+    assert e503.retryable is True
+
+
+async def test_assist_stops_immediately_on_upstream_4xx(session, ai_env, monkeypatch):
+    """上游配置类错误（401）：立即终止，不再 3 轮重试轰炸。"""
+    _, p = await _seed(session, "aifix2")
+    calls = []
+
+    async def fake_llm(settings, messages):
+        calls.append(1)
+        raise ai_mod.AIUpstreamError(401, "API Key 无效")
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "x"},
+        )
+    assert r.status_code == 502, r.text
+    assert len(calls) == 1, "配置类错误不应重试"
+    assert "修正" in r.text
+
+
+# ---------------------------------------------------------------------------
+# 会话式 AI 助手：历史记录 + 继续修复
+# ---------------------------------------------------------------------------
+
+
+async def test_conversation_history_and_followup(session, ai_env, monkeypatch):
+    """首问建会话 → 反馈续问带历史 → 消息落库可回看。"""
+    _, p = await _seed(session, "aiconv")
+    seen_histories = []
+    templates = [
+        {"limit": 10},   # 第一轮
+        {"limit": 200},  # 第二轮（按反馈修改）
+    ]
+
+    async def fake_llm(settings, messages):
+        # 记录每轮收到的历史（不含 system 与本轮 user）
+        seen_histories.append([m for m in messages if m["role"] in ("user", "assistant")])
+        return json.dumps(
+            {"template": json.dumps(templates[len(seen_histories) - 1]),
+             "explain": "", "syntax_notes": ["$switch 必须用数组分支"]}
+        )
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        # 第一轮：新建会话
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "返回限额 10", "mode": "json",
+                  "context": {"query": {"plan": "free"}}},
+        )
+        assert r1.status_code == 200, r1.text
+        conv_id = r1.json()["conversation_id"]
+        assert conv_id > 0
+        assert r1.json()["syntax_notes"]
+
+        # 第二轮：同会话反馈修复
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "把 limit 改成 200", "conversation_id": conv_id,
+                  "mode": "json", "context": {"query": {"plan": "free"}}},
+        )
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["conversation_id"] == conv_id
+        tpl_val = r2.json()["template"]
+        assert json.loads(tpl_val)["limit"] == 200
+
+        # 历史注入验证：第二轮的输入包含第一轮 user+assistant 消息
+        h2 = seen_histories[1]
+        assert any("返回限额 10" in m["content"] for m in h2), "第二轮应带上第一轮用户意图"
+        assert any(
+            m["role"] == "assistant" and "limit" in m["content"] for m in h2
+        ), "第二轮应带上第一轮 AI 回复"
+
+        # 消息流端点：4 条消息（2 轮 × user+assistant）
+        r3 = await c.get(
+            f"/api/v1/projects/{p.id}/ai/conversations/{conv_id}/messages",
+            headers=_bearer("alice"),
+        )
+        body = r3.json()
+        assert body["kind"] == "template"
+        assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user", "assistant"]
+        meta = body["messages"][1]["meta"]
+        assert meta["render_ok"] is True
+
+        # 会话列表
+        r4 = await c.get(
+            f"/api/v1/projects/{p.id}/ai/conversations?kind=template", headers=_bearer("alice")
+        )
+        assert any(item["id"] == conv_id for item in r4.json())
+
+
+async def test_conversation_isolated_by_project(session, ai_env, monkeypatch):
+    """会话归属项目：其他项目引用返回 404。"""
+    _, p1 = await _seed(session, "aiconv1")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p1.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "任意"},
+        )
+        conv_id = r1.json()["conversation_id"]
+        # 新项目
+        p2 = Project(code="aiconv2", name="aiconv2", owner_id=p1.owner_id)
+        session.add(p2)
+        await session.commit()
+        await session.refresh(p2)
+        r2 = await c.post(
+            f"/api/v1/projects/{p2.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "继续", "conversation_id": conv_id},
+        )
+    assert r2.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 链路层用例（SQLite 可跑）：monkeypatch run_db_query，保护编排逻辑
+# （此前 sql-assist 编排被 MySQL-only e2e 绑架，SQLite 日常基线零覆盖）
+# ---------------------------------------------------------------------------
+
+
+async def test_sql_assist_orchestration_on_sqlite(session, ai_env, monkeypatch):
+    """SQLite 链路层：生成 → 只读闸门 → （mock 的）数据源试运行 → 回喂 → 应用。"""
+    _, p = await _seed(session, "aisqlite")
+    from app.models.data_source import DataSource
+
+    ds = DataSource(
+        project_id=p.id, name="链路层库", db_type="mysql", host="127.0.0.1",
+        port=3306, database_name="x", username="u",
+        password_enc=encrypt_secret("p"),
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+
+    replies = [
+        # 第一轮：写 SQL（闸门拒绝，AppError 路径）
+        json.dumps({"sql": "DROP TABLE x", "explain": "", "capture_suggestions": []}),
+        # 第二轮：合法 SELECT（编排继续，mock 查询返回固定行）
+        json.dumps({"sql": "SELECT 1 AS ok", "explain": "探活", "capture_suggestions": []}),
+    ]
+
+    async def fake_llm(settings, messages):
+        return replies.pop(0)
+
+    async def fake_query(datasource, sql, timeout_ms, max_rows):
+        if "information_schema" in sql:
+            return {"rows": [], "row_count": 0}  # 表结构摘要为空即可
+        # 校验编排把只读 SQL 传给了执行器
+        assert sql.startswith("SELECT")
+        return {"rows": [{"ok": 1}], "row_count": 1}
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    import app.services.step_runner as sr_mod
+    monkeypatch.setattr(sr_mod, "run_db_query", fake_query)
+
+    result = await ai_mod.generate_sql(session, ds, "探活", max_attempts=3)
+    assert result["run_ok"] is True
+    assert result["attempts"] == 2
+    assert result["sql"] == "SELECT 1 AS ok"
+    assert result["sample_rows"] == [{"ok": 1}]
+
+
+async def test_sql_assist_dirty_output_is_fed_back_not_500(session, ai_env, monkeypatch):
+    """模型输出 JSON 后带尾巴文本：应回喂重试而不是 500（评审实测的 500 路径）。"""
+    _, p = await _seed(session, "aidirty")
+    from app.models.data_source import DataSource
+
+    ds = DataSource(
+        project_id=p.id, name="脏输出库", db_type="mysql", host="127.0.0.1",
+        port=3306, database_name="x", username="u",
+        password_enc=encrypt_secret("p"),
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+
+    async def fake_llm(settings, messages):
+        return '{"sql": "SELECT 1", "explain": ""} 以上是我的回答，希望有帮助'
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+
+    async def fake_query(datasource, sql, timeout_ms, max_rows):
+        return {"rows": [], "row_count": 0}
+
+    import app.services.step_runner as sr_mod
+    monkeypatch.setattr(sr_mod, "run_db_query", fake_query)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "查", "datasource_id": ds.id, "max_attempts": 1},
+        )
+    # 修复验证：不再 500；兜底截取成功提取 SQL 并完成真实编排
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["run_ok"] is True
+    assert body["sql"] == "SELECT 1"

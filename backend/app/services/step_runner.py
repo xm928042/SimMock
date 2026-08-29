@@ -36,25 +36,80 @@ _SQL_FORBIDDEN_RE = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|REPLACE|CALL)\b",
     re.IGNORECASE,
 )
+# MySQL 写文件/版本注释夹带写语句（如 /*!50000 DROP ...*/）——整体拒绝
+_SQL_OUTFILE_RE = re.compile(r"INTO\s+(OUTFILE|DUMPFILE)", re.IGNORECASE)
+_SQL_VERSION_COMMENT_RE = re.compile(r"/\*!")
+
+
+def _strip_strings_and_comments(sql: str) -> str:
+    """剔除字符串字面量与注释，返回用于关键字检查的骨架。
+
+    目的：
+    - 字符串里的分号/关键字不再误伤（如 WHERE name = 'a;b'、SELECT `drop`）
+    - 注释里夹带的关键字仍会被检查（注释被替换为空格，关键字暴露在外层）
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    in_str: str | None = None
+    while i < n:
+        ch = sql[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            in_str = ch
+            out.append(" ")
+            i += 1
+            continue
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            out.append(" ")
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i)
+            i = n if j < 0 else j + 2
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def validate_readonly_sql(sql: str) -> str:
-    """只读 SQL 校验：只允许单条 SELECT。合法返回 strip 后的 SQL。"""
+    """只读 SQL 校验：只允许单条 SELECT。合法返回 strip 后的 SQL。
+
+    对抗场景（2026-08-30 评审实测）：INTO OUTFILE/DUMPFILE 写文件、
+    /*!50000 DROP ...*/ 版本注释夹带写语句、字符串/注释夹带关键字。
+    """
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
         raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
-    # 去掉行注释/块注释后再检查，避免关键字藏在注释里
-    no_comments = re.sub(r"--[^\n]*|/\*.*?\*/", " ", cleaned, flags=re.S)
-    if not no_comments.lstrip().upper().startswith("SELECT"):
+    # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
+    if _SQL_VERSION_COMMENT_RE.search(cleaned):
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "SQL 不允许包含 /*! 版本注释（可执行注释）"
+        )
+    if _SQL_OUTFILE_RE.search(cleaned):
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "SQL 不允许 INTO OUTFILE/DUMPFILE（禁止写文件）"
+        )
+    skeleton = _strip_strings_and_comments(cleaned)
+    if not skeleton.lstrip().upper().startswith("SELECT"):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）",
         )
-    if _SQL_FORBIDDEN_RE.search(no_comments):
+    if _SQL_FORBIDDEN_RE.search(skeleton):
         raise AppError(
             ErrorCode.BAD_REQUEST, "SQL 中包含被禁止的写操作关键字"
         )
-    if ";" in cleaned:
+    if ";" in skeleton:
         raise AppError(
             ErrorCode.BAD_REQUEST, "SQL 不允许包含分号（不支持多语句）"
         )
