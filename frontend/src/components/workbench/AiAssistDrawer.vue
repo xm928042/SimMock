@@ -279,8 +279,9 @@ function parseKv(text: string): Record<string, string> {
 }
 
 async function onGenerate() {
-  generating.value = true
-  const snapshotConvId = conversationId.value
+  // P1 死锁修复（第六轮评审）：JSON 校验是纯同步计算且无副作用，
+  // 必须放在 generating=true / 乐观上屏之前——否则校验失败 return
+  // 会绕过 finally 的 generating 复位，叠加三路关闭禁用即抽屉死锁
   let body: unknown = undefined
   if (bodyText.value.trim()) {
     try {
@@ -290,7 +291,9 @@ async function onGenerate() {
       return
     }
   }
-  // 乐观上屏：用户消息先显示（校验通过后才上屏），失败在 finally 移除
+  generating.value = true
+  const snapshotConvId = conversationId.value
+  // 乐观上屏：用户消息先显示，失败在 finally 移除
   const pendingUserId = 'pending-u'
   messages.value.push({ id: pendingUserId, role: 'user', content: intent.value })
   scrollThread()
