@@ -333,7 +333,7 @@
         title="AI 未启用"
         description="请先到「AI 配置」Tab 新建并激活一个 AI 供应商配置。" class="db-hint-alert" />
       <el-form label-position="top" size="small">
-        <el-form-item label="想查什么？（自然语言描述，AI 会自动读取本数据源的表结构）" required>
+        <el-form-item :label="aiSqlConvId ? '继续对话：描述要修改的地方（同一数据源）' : '想查什么？（自然语言描述，AI 会自动读取本数据源的表结构）'" required>
           <el-input v-model="aiSqlIntent" type="textarea" :rows="3"
             placeholder="例如：查最近 10 个注册用户的用户名和创建时间" />
         </el-form-item>
@@ -341,7 +341,7 @@
       <div class="db-sql-actions">
         <el-button type="primary" size="small" :loading="aiSqlLoading" :disabled="!aiSqlIntent.trim() || !opForm.datasource_id"
           @click="onGenerateSql">
-          <el-icon><promotion /></el-icon>生成并在本数据源试运行
+          <el-icon><promotion /></el-icon>{{ aiSqlConvId ? '发送（继续修复）' : '生成并在本数据源试运行' }}
         </el-button>
       </div>
       <template v-if="aiSqlResult">
@@ -719,6 +719,7 @@ async function onDeleteAi(row: AIConfigItem) {
 // ---- AI 生成 SQL（db_query 操作） ----
 const aiSqlVisible = ref(false)
 const aiSqlIntent = ref('')
+const aiSqlConvId = ref(0) // SQL 会话续用：生成后保存，下轮透传
 const aiSqlLoading = ref(false)
 const aiSqlResult = ref<SqlAssistResult | null>(null)
 const aiStatusInfo = ref<CurrentAIConfig | null>(null)
@@ -743,8 +744,10 @@ async function onGenerateSql() {
     const { data } = await aiSqlAssist(props.projectId, {
       intent: aiSqlIntent.value,
       datasource_id: Number(opForm.value.datasource_id),
+      conversation_id: aiSqlConvId.value || undefined,
     })
     aiSqlResult.value = data
+    aiSqlConvId.value = data.conversation_id
   } finally {
     aiSqlLoading.value = false
   }

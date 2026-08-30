@@ -27,6 +27,7 @@ from app.config import get_settings
 from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
 from app.services.secret_box import decrypt_secret
+from app.template.functions.http_fns import _safe_url
 from app.template.context import build_default_context
 from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
@@ -71,9 +72,16 @@ async def resolve_ai_settings(
             )
         ).scalar_one_or_none()
         if row is not None:
+            try:
+                key = decrypt_secret(row.api_key_enc)
+            except ValueError:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"AI 配置「{row.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
+                )
             return AISettings(
                 base_url=row.base_url,
-                api_key=decrypt_secret(row.api_key_enc),
+                api_key=key,
                 model=row.model,
                 timeout_s=row.timeout_s,
                 source="project_config",
@@ -87,9 +95,16 @@ async def resolve_ai_settings(
         )
     ).scalar_one_or_none()
     if public is not None:
+        try:
+            key = decrypt_secret(public.api_key_enc)
+        except ValueError:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"AI 配置「{public.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
+            )
         return AISettings(
             base_url=public.base_url,
-            api_key=decrypt_secret(public.api_key_enc),
+            api_key=key,
             model=public.model,
             timeout_s=public.timeout_s,
             source="public_config",
@@ -492,7 +507,16 @@ def _upstream_detail(status: int, body: str) -> str:
 
 
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
-    candidates = _chat_url_candidates(settings.base_url)
+    # 出站前过 SSRF 私网检查（与 step_runner 同标准；项目成员可录入任意
+    # base_url，不能借 AI 请求探测内网）
+    candidates = [
+        u for u in _chat_url_candidates(settings.base_url) if _safe_url(u)
+    ]
+    if not candidates:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务地址不合法或指向私网/环回地址（SSRF 防护），请检查 base_url",
+        )
     last_status = 0
     last_text = ""
     tried: list[str] = []
@@ -533,6 +557,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
 
 async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dict[str, Any]:
     """分级探测配置可用性，把三类配置错误（地址/Key/模型名）区分开。
+    出站候选过 SSRF 私网检查（与 step_runner 同标准）。
 
     1) GET /models：无 token 消耗；200 = 完全可用并返回模型列表；
        部分供应商（如火山方舟）无此端点 → 进入 2)
@@ -543,8 +568,19 @@ async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dic
     headers = {"Authorization": f"Bearer {api_key}"}
     tried: list[str] = []
     last_note = ""
+    model_candidates = [
+        u for u in _models_url_candidates(base_url) if _safe_url(u)
+    ]
+    chat_candidates = [
+        u for u in _chat_url_candidates(base_url) if _safe_url(u)
+    ]
+    if not model_candidates and not chat_candidates:
+        return {
+            "ok": False, "url": "", "models": [], "tried": [],
+            "detail": "API 地址不合法或指向私网/环回地址（SSRF 防护），请检查 base_url",
+        }
     async with httpx.AsyncClient(timeout=20) as client:
-        for url in _models_url_candidates(base_url):
+        for url in model_candidates:
             tried.append(url)
             try:
                 resp = await client.get(url, headers=headers)
@@ -565,7 +601,7 @@ async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dic
                     models = []
                 return {"ok": True, "url": url, "models": models, "tried": tried, "detail": ""}
         # /models 全部不可用 → chat/completions 探测
-        for url in _chat_url_candidates(base_url):
+        for url in chat_candidates:
             tried.append(url)
             payload = {
                 "model": model or "gpt-4o-mini",

@@ -221,6 +221,7 @@ export function currentAIConfig(projectId: number) {
 
 // ---- AI 生成 SQL（数据银行 · db_query 操作） ----
 export interface SqlAssistResult {
+  conversation_id: number
   sql: string
   explain: string
   capture_suggestions: { var: string; path: string }[]

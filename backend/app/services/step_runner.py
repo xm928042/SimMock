@@ -33,9 +33,11 @@ from app.template.functions.http_fns import _normalize, _safe_url
 
 # 只读闸门：SQL 必须以 SELECT 开头，且禁止出现写关键字（防注释夹带）
 _SQL_FORBIDDEN_RE = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|REPLACE|CALL)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|CALL)\b",
+    # REPLACE 单列：写语句形态是 REPLACE INTO，字符串函数 REPLACE() 放行
     re.IGNORECASE,
 )
+_SQL_REPLACE_INTO_RE = re.compile(r"\bREPLACE\s+INTO\b", re.IGNORECASE)
 # MySQL 写文件/版本注释夹带写语句（如 /*!50000 DROP ...*/）——整体拒绝
 _SQL_OUTFILE_RE = re.compile(r"INTO\s+(OUTFILE|DUMPFILE)", re.IGNORECASE)
 _SQL_VERSION_COMMENT_RE = re.compile(r"/\*!")
@@ -96,20 +98,24 @@ def validate_readonly_sql(sql: str) -> str:
     #   会被剥离为空格，skeleton 中 OUTFILE 前的注释消失，从而被 OUTFILE
     #   检查拦住；字符串字面量里的无害字样也不会误伤）
     skeleton = _strip_strings_and_comments(cleaned)
-    if _SQL_VERSION_COMMENT_RE.search(cleaned) or "OUTFILE" in skeleton.upper() or "DUMPFILE" in skeleton.upper():
-        if _SQL_VERSION_COMMENT_RE.search(cleaned):
-            raise AppError(
-                ErrorCode.BAD_REQUEST, "SQL 不允许包含 /*! 版本注释（可执行注释）"
-            )
+    # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
+    if _SQL_VERSION_COMMENT_RE.search(cleaned):
         raise AppError(
-            ErrorCode.BAD_REQUEST, "SQL 不允许 INTO OUTFILE/DUMPFILE（禁止写文件）"
+            ErrorCode.BAD_REQUEST, "SQL 不允许包含 /*! 版本注释（可执行注释）"
+        )
+    # 词边界检查跑在剥离后的 skeleton 上：注释拆词（INTO/**/OUTFILE）与
+    # 变体（\t 等）被拦截，且不误伤含 outfile 字样的合法标识符
+    if _SQL_OUTFILE_RE.search(skeleton) or "LOAD_FILE" in skeleton.upper():
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "SQL 不允许 INTO OUTFILE/DUMPFILE 或 LOAD_FILE（禁止读写服务器文件）",
         )
     if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）",
         )
-    if _SQL_FORBIDDEN_RE.search(skeleton):
+    if _SQL_FORBIDDEN_RE.search(skeleton) or _SQL_REPLACE_INTO_RE.search(skeleton):
         raise AppError(
             ErrorCode.BAD_REQUEST, "SQL 中包含被禁止的写操作关键字"
         )

@@ -105,6 +105,7 @@ class VariableCreate(VariableBase):
 
 
 class VariableUpdate(BaseModel):
+    name: str | None = Field(None, pattern=_VAR_NAME_PATTERN, max_length=100)
     value: str | None = None
     description: str | None = Field(None, max_length=500)
 

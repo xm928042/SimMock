@@ -340,8 +340,6 @@ async def mock_entry(
             "api_id": result.api.id,
             "example_id": example.id,
         }
-        # 细节落日志（对外 message 已脱敏）：日志详情页有权限模型，排障可查
-        error_payload["detail"] = pre_steps_error.message
         error_rule = "pre_steps_failed"
     elif render_failed is not None:
         # 模板渲染失败：500 + 标准错误体；强制 application/json
@@ -356,7 +354,13 @@ async def mock_entry(
         error_rule = "render_failed"
 
     if error_payload is not None:
-        err_body = json.dumps(error_payload, ensure_ascii=False)
+        # 响应体（对外脱敏）与日志体（含 detail 供排障）分离：
+        # detail 曾随同一 err_body 泄露给免认证调用者（评审第三轮 P1 回归）
+        log_payload = dict(error_payload)
+        if pre_steps_error is not None:
+            log_payload["detail"] = pre_steps_error.message
+        err_body = json.dumps(log_payload, ensure_ascii=False)
+        resp_body = json.dumps(error_payload, ensure_ascii=False)
         err_headers = {"Content-Type": "application/json"}
         await write_log(
             session,
@@ -379,7 +383,7 @@ async def mock_entry(
         )
         return Response(
             status_code=500,
-            content=err_body,
+            content=resp_body,
             headers=err_headers,
         )
 

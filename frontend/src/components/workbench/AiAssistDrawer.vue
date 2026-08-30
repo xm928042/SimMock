@@ -12,6 +12,8 @@
     :model-value="visible"
     title="AI 模板助手（会话式）"
     size="60%"
+    :close-on-press-escape="!generating"
+    :close-on-click-modal="!generating"
     @update:model-value="$emit('update:visible', $event)"
   >
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
@@ -334,9 +336,11 @@ async function onGenerate() {
         render_ok: data.render_ok,
       },
     })
-    // 竞态守卫：用户中途切换了会话 → 结果已落库到正确会话，但不挂进当前流
-    if (snapshotConvId !== (conversationId.value = data.conversation_id)) {
-      ElMessage.info(`结果已存入会话 #${data.conversation_id}`)
+    // 竞态守卫：用户中途切换了会话 → 结果已落库到正确会话，提示不挂当前流
+    const moved = snapshotConvId !== data.conversation_id
+    conversationId.value = data.conversation_id
+    if (moved) {
+      ElMessage.info(`结果已存入会话 #${data.conversation_id}（已切换视图）`)
     }
     intent.value = ''
     await loadConversations()

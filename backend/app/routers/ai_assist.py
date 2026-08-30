@@ -388,19 +388,33 @@ async def _append_messages(
     from app.models.ai_conversation import AIMessage
 
     session.add(AIMessage(conversation_id=conv.id, role="user", content=user_content[:8000]))
+    # 按会话类型序列化 assistant 回复：模板会话落 template 体系，
+    # SQL 会话落 sql/capture_suggestions——修复"SQL 历史落模板空壳"
+    if conv.kind == "sql":
+        assistant_content = _json.dumps(
+            {
+                "sql": assistant_payload.get("sql") or "",
+                "explain": assistant_payload.get("explain", ""),
+                "capture_suggestions": assistant_payload.get("capture_suggestions", []),
+                "run_ok": assistant_payload.get("run_ok"),
+            },
+            ensure_ascii=False,
+        )
+    else:
+        assistant_content = _json.dumps(
+            {
+                "template": assistant_payload.get("template") or "",
+                "explain": assistant_payload.get("explain", ""),
+                "syntax_notes": assistant_payload.get("syntax_notes", []),
+                "render_ok": assistant_payload.get("render_ok"),
+            },
+            ensure_ascii=False,
+        )
     session.add(
         AIMessage(
             conversation_id=conv.id,
             role="assistant",
-            content=_json.dumps(
-                {
-                    "template": assistant_payload.get("template") or "",
-                    "explain": assistant_payload.get("explain", ""),
-                    "syntax_notes": assistant_payload.get("syntax_notes", []),
-                    "render_ok": assistant_payload.get("render_ok"),
-                },
-                ensure_ascii=False,
-            ),
+            content=assistant_content,
             meta={
                 "render_ok": assistant_payload.get("render_ok"),
                 "error": assistant_payload.get("error"),

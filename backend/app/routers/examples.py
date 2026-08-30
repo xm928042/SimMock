@@ -132,6 +132,7 @@ async def create_example(
         match_headers=body.match_headers,
         match_query=body.match_query,
         match_body=body.match_body,
+        pre_steps=body.pre_steps,
         status_code=body.status_code,
         response_headers=body.response_headers,
         response_body=body.response_body,

@@ -31,6 +31,17 @@ if not _is_sqlite:
     _engine_kwargs.update(pool_size=5, max_overflow=10)
 engine = create_async_engine(settings.db_url, **_engine_kwargs)
 
+# SQLite 生产场景默认关闭外键约束，导致 ON DELETE SET NULL/CASCADE 语义
+# （如审计留存、数据源解绑操作）在 docs 手册承诺的行为不成立——显式开启。
+# MySQL 无需此步（InnoDB 外键默认生效）。
+if _is_sqlite:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _sqlite_fk_on(dbapi_conn, _record):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON")
+        cursor.close()
+
+
 
 @event.listens_for(engine.sync_engine, "connect")
 def _set_long_wait_timeout(dbapi_conn, connection_record):

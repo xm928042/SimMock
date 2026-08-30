@@ -622,6 +622,11 @@ async def test_conversation_history_and_followup(session, ai_env, monkeypatch):
 async def test_conversation_isolated_by_project(session, ai_env, monkeypatch):
     """会话归属项目：其他项目引用返回 404。"""
     _, p1 = await _seed(session, "aiconv1")
+    # 只测会话路由，不依赖真实 LLM
+    async def fake_llm(settings, messages):
+        return json.dumps({"template": json.dumps({"v": 1}), "explain": "", "syntax_notes": []})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
@@ -737,9 +742,14 @@ async def test_sql_assist_dirty_output_is_fed_back_not_500(session, ai_env, monk
 # ---------------------------------------------------------------------------
 
 
-async def test_idor_cross_project_messages_and_delete_404(session, ai_env):
+async def test_idor_cross_project_messages_and_delete_404(session, ai_env, monkeypatch):
     """IDOR 红绿：跨项目读取/删除他人 AI 会话必须 404（含正确归属的 200 对照）。"""
     _, p1 = await _seed(session, "idor1")
+    # 只测会话路由，不依赖真实 LLM
+    async def fake_llm(settings, messages):
+        return json.dumps({"template": json.dumps({"v": 1}), "explain": "", "syntax_notes": []})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
@@ -748,6 +758,7 @@ async def test_idor_cross_project_messages_and_delete_404(session, ai_env):
             headers=_bearer("alice"),
             json={"intent": "会话主体"},
         )
+        assert r1.status_code == 200, r1.text
         conv_id = r1.json()["conversation_id"]
         # p2 归属同一 alice，但会话属于 p1 → 404（防越权）
         p2 = Project(code="idor2", name="idor2", owner_id=p1.owner_id)
