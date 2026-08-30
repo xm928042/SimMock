@@ -410,7 +410,6 @@ async def generate_sql(
                     e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
                 )
             last_error = e.message
-            messages.append({"role": "user", "content": "上游服务暂时不可用，请继续按原要求输出。"})
             continue
         try:
             parsed = _extract_sql_payload(content)
@@ -549,11 +548,13 @@ def _upstream_detail(status: int, body: str) -> str:
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
     # 出站前过 SSRF 检查（异步，不阻塞事件循环；区分 DNS 失败与私网）
     candidates: list[str] = []
+    reason = "base_url 无效或为空"
     for u in _chat_url_candidates(settings.base_url):
         ok, reason = await _check_outbound_url(u)
         if ok:
             candidates.append(u)
     if not candidates:
+        # 候选为空：可能是全部被拦（reason 有值）或 base_url 无效根本没进循环
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"AI 服务地址不可用：{reason}（base_url={settings.base_url}）",
@@ -754,9 +755,9 @@ async def assist(
                     ErrorCode.UPSTREAM,
                     e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
                 )
-            # 上游 5xx / 429 / 网络：可重试
+            # 上游 5xx / 429 / 网络：可重试（不追加重复 user 消息，
+            # 避免产生连续同 role 序列；原指令仍在历史中）
             last_error = e.message
-            messages.append({"role": "user", "content": "上游服务暂时不可用，请继续按原要求输出。"})
             continue
         try:
             parsed = _extract_template_payload(content)
