@@ -38,6 +38,7 @@ _SQL_FORBIDDEN_RE = re.compile(
     re.IGNORECASE,
 )
 _SQL_REPLACE_INTO_RE = re.compile(r"\bREPLACE\s+INTO\b", re.IGNORECASE)
+_SQL_LOCK_RE = re.compile(r"\bLOCK\s+IN\s+SHARE\s+MODE\b", re.IGNORECASE)
 # MySQL 写文件/版本注释夹带写语句（如 /*!50000 DROP ...*/）——整体拒绝
 _SQL_OUTFILE_RE = re.compile(r"INTO\s+(OUTFILE|DUMPFILE)", re.IGNORECASE)
 _SQL_VERSION_COMMENT_RE = re.compile(r"/\*!")
@@ -49,7 +50,8 @@ def _strip_strings_and_comments(sql: str) -> str:
 
     目的：
     - 字符串里的分号/关键字不再误伤（如 WHERE name = 'a;b'、SELECT `drop`）
-    - 注释里夹带的关键字仍会被检查（注释被替换为空格，关键字暴露在外层）
+    - 注释内容整体从骨架移除（MySQL 语义下注释不执行），仅当注释伪装失败
+      （如 -- 后无空白被当作减负号）时攻击段才暴露在骨架被后续检查拦截
     """
     out: list[str] = []
     i, n = 0, len(sql)
@@ -70,10 +72,11 @@ def _strip_strings_and_comments(sql: str) -> str:
             i += 1
             continue
         if sql.startswith("--", i):
-            # MySQL 语义：-- 必须后跟空白/控制符/行尾才是注释；
-            # SELECT 1--2 是 1-(-2)，无条件剥离会让攻击段逃过检查
+            # MySQL 语义：-- 必须后跟 ASCII 空白/控制符/行尾才是注释；
+            # SELECT 1--2 是 1-(-2)，无条件剥离会让攻击段逃过检查。
+            # 注意不能用 Python isspace（NBSP/U+0085 等在 MySQL 不是注释分隔）
             nxt = sql[i + 2] if i + 2 < n else ""
-            if nxt == "" or nxt.isspace():
+            if nxt == "" or nxt in " \t\n\r\v\f":
                 j = sql.find("\n", i)
                 i = n if j < 0 else j
                 out.append(" ")
@@ -115,10 +118,10 @@ def validate_readonly_sql(sql: str) -> str:
         )
     # 词边界检查跑在剥离后的 skeleton 上：注释拆词（INTO/**/OUTFILE）与
     # 变体（\t 等）被拦截，且不误伤含 outfile 字样的合法标识符
-    if _SQL_OUTFILE_RE.search(skeleton) or _SQL_LOAD_FILE_RE.search(skeleton):
+    if _SQL_OUTFILE_RE.search(skeleton) or _SQL_LOAD_FILE_RE.search(skeleton) or _SQL_LOCK_RE.search(skeleton):
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            "SQL 不允许 INTO OUTFILE/DUMPFILE 或 LOAD_FILE（禁止读写服务器文件）",
+            "SQL 不允许 INTO OUTFILE/DUMPFILE、LOAD_FILE 或锁定读（禁止读写服务器文件/锁表）",
         )
     if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         raise AppError(
