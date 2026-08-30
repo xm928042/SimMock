@@ -22,6 +22,14 @@ import app.models  # noqa: F401, E402
 from sqlalchemy import text  # noqa: E402
 
 
+# MySQL 基线可复现前提（实测沉淀，2026-08-30）：
+# - 使用全新空库（建议 root 账号；mockuser 在部分 MySQL 8.0.44 版本对
+#   高频 DDL 会触发 1684 concurrent-DDL 误报）+ 单进程独占运行
+# - 并发多个进程跑同一库会大面积假失败（连接抖动 → 跨 loop RuntimeError
+#   → 外键 drop 级联缺表），非代码回归
+# - 推荐命令：MOCKAPI_DB_URL=mysql+aiomysql://root:<pwd>@127.0.0.1:13306/<新库> pytest
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _init_db():
     """每个测试前后重建所有表，确保干净环境。
@@ -33,8 +41,13 @@ async def _init_db():
         # （MySQL 无需此步；导出 MOCKAPI_DB_URL=mysql+aiomysql://... 即可用 MySQL 跑全量测试）
         if engine.dialect.name == "sqlite":
             await conn.execute(text("PRAGMA foreign_keys = ON"))
+        if engine.dialect.name == "mysql":
+            # 外键存在时 drop_all 可能被引用关系挡住（级联缺表），会话级关闭
+            await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
+        if engine.dialect.name == "mysql":
+            await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
     yield
     # 关键：每个测试结束后清空连接池。pytest-asyncio 每个测试用独立事件循环，
     # aiomysql 连接绑定创建时的 loop，不清理会让下一个测试拿到跨 loop 的坏连接
