@@ -231,11 +231,14 @@ async def create_ai_config(
         if is_owner is None and member is None:
             raise AppError(ErrorCode.FORBIDDEN, "仅项目成员可创建项目 AI 配置")
 
+    stripped_url = payload.base_url.strip()
+    if not stripped_url:
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务地址不能为空（或全空白）")
     cfg = AIConfig(
         scope=payload.scope,
         project_id=payload.project_id if payload.scope == "project" else None,
         name=payload.name,
-        base_url=payload.base_url.strip(),
+        base_url=stripped_url,
         api_key_enc=encrypt_secret(payload.api_key),
         model=payload.model,
         timeout_s=payload.timeout_s,
@@ -262,6 +265,12 @@ async def update_ai_config(
         key = data.pop("api_key")
         if key:
             cfg.api_key_enc = encrypt_secret(key)
+    if "base_url" in data and (
+        data["base_url"] is None or not str(data["base_url"]).strip()
+    ):
+        # 显式 None 也拦截：str(None)=='None' 非空会绕过 strip 校验，
+        # 落库 None 撞 nullable=False 列 → IntegrityError → 500
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务地址不能为空（或全空白）")
     for key_, value in data.items():
         setattr(cfg, key_, value)
     await session.commit()
@@ -288,9 +297,14 @@ async def test_ai_config_connectivity(
     cfg = await _get_cfg(session, cfg_id)
     if not await _can_manage(session, user, cfg):
         raise AppError(ErrorCode.FORBIDDEN, "没有测试该 AI 配置连通性的权限")
-    result = await test_connectivity(
-        cfg.base_url, decrypt_secret(cfg.api_key_enc), cfg.model
-    )
+    try:
+        api_key = decrypt_secret(cfg.api_key_enc)
+    except ValueError:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"AI 配置「{cfg.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
+        )
+    result = await test_connectivity(cfg.base_url, api_key, cfg.model)
     return result
 
 
@@ -477,13 +491,16 @@ async def get_ai_conversation_messages(
     ).scalar_one_or_none()
     if conv is None:
         raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+    # 取最新 200 条再正序返回（升序 limit 会截走最新消息，AI 最新回复不可见）
     msgs = (
         await session.execute(
             select(AIMessage)
             .where(AIMessage.conversation_id == conv.id)
-            .order_by(AIMessage.id)
+            .order_by(AIMessage.id.desc())
+            .limit(200)
         )
     ).scalars().all()
+    msgs = list(reversed(msgs))
     return {
         "id": conv.id,
         "kind": conv.kind,

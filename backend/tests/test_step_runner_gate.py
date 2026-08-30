@@ -49,6 +49,8 @@ GATE_VECTORS = [
     ("SELECT my_load_file_x FROM t", True, "load_file 标识符"),
     ("WITH cte AS (SELECT 1 AS n) SELECT n FROM cte", True, "WITH CTE"),
     ("SELECT 1--2", True, "-- 减负数（非注释）"),
+    ("SELECT * FROM t LOCK IN SHARE MODE", False, "锁定读"),
+    ("SELECT * FROM t LOCK IN SHARE MODE;", False, "锁定读（分号）"),
 ]
 
 

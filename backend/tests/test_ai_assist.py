@@ -899,3 +899,107 @@ async def test_template_assist_upstream_4xx_no_retry_loop(session, ai_env, monke
         )
     assert r.status_code == 502
     assert len(calls) == 1, "上游 4xx 不应重试"
+
+
+# ---------------------------------------------------------------------------
+# 第六轮评审守卫：空白/None base_url、limit 方向、解密包装
+# ---------------------------------------------------------------------------
+
+
+async def test_blank_base_url_rejected_on_create_and_assist(session):
+    """create 空白 base_url → 400（不再 201 落库空串）；落库空串 → assist 400。"""
+    _, p = await _seed(session, "blankurl")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/v1/ai-configs",
+            headers=_bearer("alice"),
+            json={"name": "空白", "scope": "public", "base_url": "   ",
+                  "api_key": "k", "model": "m"},
+        )
+        assert r.status_code == 400, r.text
+        # 直接入库空串（模拟存量脏数据）→ assist 应 400 而非 NameError 500
+        from app.models.ai_config import AIConfig
+        session.add(AIConfig(scope="public", name="空串", base_url="",
+                             api_key_enc=encrypt_secret("k"), model="m", is_active=True))
+        await session.commit()
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "x"},
+        )
+    assert r2.status_code == 400
+    assert "base_url 无效或为空" in r2.text
+
+
+async def test_update_base_url_none_rejected(session):
+    """update 显式 base_url=null → 400（不再 IntegrityError 500）。"""
+    _, p = await _seed(session, "nullurl")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r1 = await c.post(
+            "/api/v1/ai-configs",
+            headers=_bearer("alice"),
+            json={"name": "有值", "scope": "public", "base_url": "https://ok/v1",
+                  "api_key": "k", "model": "m"},
+        )
+        cfg_id = r1.json()["id"]
+        r2 = await c.put(
+            f"/api/v1/ai-configs/{cfg_id}",
+            headers=_bearer("alice"),
+            json={"base_url": None},
+        )
+    assert r2.status_code == 400, r2.text
+
+
+async def test_test_connectivity_decrypt_error_400(session):
+    """test-connectivity 对损坏密文 400 带指引（与 assist 路径对称）。"""
+    _, p = await _seed(session, "tcdcry")
+    from app.models.ai_config import AIConfig
+    session.add(AIConfig(scope="public", name="坏密文", base_url="https://x/v1",
+                         api_key_enc="not-a-valid-fernet-token!!", model="m",
+                         is_active=True))
+    await session.commit()
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post("/api/v1/ai-configs/1/test-connectivity",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400
+    assert "密文无效" in r.text
+
+
+async def test_conversation_messages_limit_returns_latest(session, ai_env, monkeypatch):
+    """limit 200 取最新切片（方向回归守卫）：250 条时最新消息必须在。"""
+    _, p = await _seed(session, "limitdir")
+
+    async def fake_llm(settings, messages):
+        return json.dumps({"template": json.dumps({"v": 1}), "explain": "", "syntax_notes": []})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "首问"},
+        )
+        conv_id = r1.json()["conversation_id"]
+        # 直接落库 250 条消息（含最新标记）
+        from app.models.ai_conversation import AIMessage
+        for i in range(250):
+            session.add(AIMessage(conversation_id=conv_id, role="user",
+                                  content=f"msg-{i}"))
+        await session.commit()
+        r2 = await c.get(
+            f"/api/v1/projects/{p.id}/ai/conversations/{conv_id}/messages",
+            headers=_bearer("alice"),
+        )
+    body = r2.json()
+    contents = [m["content"] for m in body["messages"]]
+    assert len(contents) == 200
+    assert "msg-249" in contents, "最新消息必须在返回中（升序 limit 曾截走最新）"
+    assert "msg-0" not in contents, "最早的应被截走"
