@@ -951,7 +951,14 @@ async def test_update_base_url_none_rejected(session):
             headers=_bearer("alice"),
             json={"base_url": None},
         )
-    assert r2.status_code == 400, r2.text
+        assert r2.status_code == 400, r2.text
+        # 空白字符串路径（与 None 对称）
+        r3 = await c.put(
+            f"/api/v1/ai-configs/{cfg_id}",
+            headers=_bearer("alice"),
+            json={"base_url": "   "},
+        )
+    assert r3.status_code == 400, r3.text
 
 
 async def test_test_connectivity_decrypt_error_400(session):

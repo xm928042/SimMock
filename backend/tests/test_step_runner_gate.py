@@ -51,6 +51,10 @@ GATE_VECTORS = [
     ("SELECT 1--2", True, "-- 减负数（非注释）"),
     ("SELECT * FROM t LOCK IN SHARE MODE", False, "锁定读"),
     ("SELECT * FROM t LOCK IN SHARE MODE;", False, "锁定读（分号）"),
+    # -- 后接 Unicode 空白（NBSP/U+0085）：MySQL 不认其为注释分隔，
+    # Python isspace 却认——isspace 回归时这两条会放行（第五轮评审要求）
+    ("SELECT 1--\u00a0UNION SELECT LOAD_FILE('/etc/h')", False, "-- 后 NBSP 非注释"),
+    ("SELECT 1--\u0085 UNION SELECT 'x' INTO OUTFILE '/tmp/p'", False, "-- 后 U+0085 非注释"),
 ]
 
 
