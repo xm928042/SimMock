@@ -324,3 +324,92 @@ async def test_project_vars_render(session):
         r = await c.get(f"/mock/{p.code}/env")
     assert r.status_code == 200, r.text
     assert r.json() == {"env": "staging"}
+
+
+# ---------------------------------------------------------------------------
+# 第四轮评审守卫：detail 分离 / 变量改名 409 / pre_steps POST 回读 / PRAGMA
+# ---------------------------------------------------------------------------
+
+
+async def test_pre_steps_failed_detail_not_in_response_but_in_log(session):
+    """免认证 500 响应不含 detail（防泄露），调用日志含 detail（排障）。"""
+    _, p = await _seed(session, "detailsep")
+    api, ex = await _seed_mock_chain(session, p, op_id=99999)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    body = r.json()
+    assert body["error"] == "pre_steps_failed"
+    assert "detail" not in body, "响应体不得泄露内部细节"
+    # 日志含 detail（write_log 的 response_body 用的是含 detail 的日志体）
+    from app.models.request_log import RequestLog
+    from sqlalchemy import select as _select
+    logs = (await session.execute(_select(RequestLog))).scalars().all()
+    assert logs and "detail" in (logs[0].response_body or "")
+
+
+async def test_bank_variable_put_rename_and_conflict_409(session):
+    """PUT 改名真实可达；重名 409（对称于 create）。"""
+    _, p = await _seed(session, "varput")
+    async with _client() as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-variables",
+            headers=_bearer("alice"),
+            json={"name": "alpha", "value": "v1"},
+        )
+        assert r1.status_code == 201
+        var_id = r1.json()["id"]
+        r2 = await c.put(
+            f"/api/v1/projects/{p.id}/bank-variables/{var_id}",
+            headers=_bearer("alice"),
+            json={"name": "alpha2", "value": "v2"},
+        )
+        assert r2.status_code == 200 and r2.json()["name"] == "alpha2"
+        r3 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-variables",
+            headers=_bearer("alice"),
+            json={"name": "beta", "value": "b"},
+        )
+        beta_id = r3.json()["id"]
+        r4 = await c.put(
+            f"/api/v1/projects/{p.id}/bank-variables/{beta_id}",
+            headers=_bearer("alice"),
+            json={"name": "alpha2"},
+        )
+    assert r4.status_code == 409
+
+
+async def test_create_example_persists_pre_steps(session):
+    """POST 带 pre_steps 必须落库（评审实测曾静默丢弃）。"""
+    _, p = await _seed(session, "pscreate")
+    api = Api(
+        project_id=p.id, directory_id=0, method="GET", path="/ps",
+        match_type="exact", name="ps",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    steps = [{"op_id": 1}, {"op_id": 2}]
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/apis/{api.id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "带前置", "response_body": "{}", "response_format": "json",
+                  "is_default": True, "pre_steps": steps},
+        )
+    assert r.status_code == 201, r.text
+    assert r.json()["pre_steps"] == steps
+
+
+async def test_sqlite_pragma_foreign_keys_on():
+    """生产 SQLite engine 新连接必须开启外键（SET NULL/级联语义依赖）。"""
+    from sqlalchemy import text as _text
+
+    from app.db import engine
+
+    if engine.dialect.name != "sqlite":
+        return  # MySQL 环境跳过（InnoDB 外键本就生效）
+    # db.py 的 connect 事件监听应对每个新连接执行 PRAGMA foreign_keys=ON
+    async with engine.connect() as conn:
+        state = (await conn.execute(_text("PRAGMA foreign_keys"))).scalar()
+    assert state == 1, f"生产 SQLite 连接 foreign_keys={state}，应为 1"

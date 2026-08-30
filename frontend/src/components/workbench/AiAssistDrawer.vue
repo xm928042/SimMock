@@ -14,6 +14,7 @@
     size="60%"
     :close-on-press-escape="!generating"
     :close-on-click-modal="!generating"
+    :show-close="!generating"
     @update:model-value="$emit('update:visible', $event)"
   >
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
@@ -88,7 +89,7 @@
       <!-- 输入区 -->
       <el-form label-position="top" size="small" class="aa-form">
         <el-form-item :label="conversationId ? '继续对话：描述要修改/修复的地方' : '想要什么样的响应？（自然语言描述业务逻辑）'" required>
-          <el-input v-model="intent" type="textarea" :rows="3"
+          <el-input v-model="intent" type="textarea" :rows="3" :disabled="generating"
             placeholder="例如：返回订单列表，vip 用户打 8 折；订单号用 uuid；再例如：上一轮 $switch 没生效，帮我修复" />
         </el-form-item>
         <el-form-item v-if="!conversationId" label="示例请求体 JSON（可选，用于本地试运行校验）">
@@ -280,20 +281,20 @@ function parseKv(text: string): Record<string, string> {
 async function onGenerate() {
   generating.value = true
   const snapshotConvId = conversationId.value
-  // 乐观上屏：用户消息先显示，失败再移除
+  let body: unknown = undefined
+  if (bodyText.value.trim()) {
+    try {
+      body = JSON.parse(bodyText.value)
+    } catch {
+      ElMessage.error('示例请求体不是合法 JSON')
+      return
+    }
+  }
+  // 乐观上屏：用户消息先显示（校验通过后才上屏），失败在 finally 移除
   const pendingUserId = 'pending-u'
   messages.value.push({ id: pendingUserId, role: 'user', content: intent.value })
   scrollThread()
   try {
-    let body: unknown = undefined
-    if (bodyText.value.trim()) {
-      try {
-        body = JSON.parse(bodyText.value)
-      } catch {
-        ElMessage.error('示例请求体不是合法 JSON')
-        return
-      }
-    }
     const bank: Record<string, string> = {}
     for (const [k, v] of Object.entries(sampleVars.value)) bank[k] = v
     const { data } = await aiTemplateAssist(props.projectId, {
@@ -346,6 +347,9 @@ async function onGenerate() {
     await loadConversations()
   } finally {
     generating.value = false
+    // 失败/异常时移除未替换的乐观消息（成功路径已被真实消息替换）
+    const idx = messages.value.findIndex((m) => m.id === pendingUserId)
+    if (idx >= 0) messages.value.splice(idx, 1)
   }
 }
 

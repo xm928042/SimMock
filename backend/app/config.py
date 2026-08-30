@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     ai_api_key: str = Field(default="", description="AI 服务 API Key，留空关闭 AI 助手")
     ai_model: str = Field(default="", description="模型名，如 deepseek-chat / qwen-plus")
     ai_timeout_s: int = Field(default=60, description="AI 请求超时（秒）")
+    # 自托管 LLM（Ollama/vLLM 常用 127.0.0.1/内网地址）场景可显式放开私网限制；
+    # 仅管理员应配置该环境变量，默认关闭（SSRF 防护）
+    ai_allow_private_urls: bool = Field(
+        default=False, description="允许 AI 配置指向私网/环回地址（自托管 LLM 场景）"
+    )
 
     # 是否启用 TLS（HTTPS）。生产内网部署建议开启；本地开发保持 false（HTTP）。
     tls_enabled: bool = Field(default=False, description="Enable HTTPS/TLS in container")

@@ -769,9 +769,9 @@ Stub 的响应头由两部分合并：
 
 ## 13. SSRF 与安全（safety）
 
-`http_get` / `http_post` 会走 SSRF 黑名单（内网 IP、127.0.0.1、link-local、docker 元数据地址）。
-
-如果 mock 里需要真实回调内网服务，联系管理员在部署时调 `MOCKAPI_HTTP_ALLOWLIST`。
+`http_get` / `http_post` 会走 SSRF 黑名单（内网 IP、127.0.0.1、link-local、docker 元数据地址），
+**当前版本暂不支持白名单放行**——如需真实回调内网服务，请评估部署网络策略后另行处理
+（历史上本文提到的 `MOCKAPI_HTTP_ALLOWLIST` 尚未实现，特此更正）。
 
 ---
 

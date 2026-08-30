@@ -27,7 +27,10 @@ from app.config import get_settings
 from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
 from app.services.secret_box import decrypt_secret
-from app.template.functions.http_fns import _safe_url
+import asyncio as _asyncio
+import socket as _socket
+
+from app.template.functions.http_fns import _PRIVATE_NETS
 from app.template.context import build_default_context
 from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
@@ -36,6 +39,43 @@ from app.template.manual import list_functions
 
 _MAX_ATTEMPTS = 3
 _MAX_TEMPLATE_CHARS = 20_000
+
+
+async def _check_outbound_url(url: str) -> tuple[bool, str]:
+    """AI 出站地址检查（async，不阻塞事件循环）。
+
+    返回 (ok, reason)。与 step_runner 的 _safe_url 同标准，但：
+    - DNS 解析跑线程池（同步 gethostbyname 曾阻塞事件循环 5s，评审第四轮 P1）
+    - DNS 失败与私网分别报错（域名拼错 ≠ SSRF 攻击，文案不再误导）
+    - MOCKAPI_AI_ALLOW_PRIVATE_URLS=1 时放开私网限制（自托管 LLM 场景，
+      该开关仅管理员可配）
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return False, "仅支持 http/https"
+    host = parsed.hostname or ""
+    if not host:
+        return False, "URL 缺少主机名"
+    s = get_settings()
+    if s.ai_allow_private_urls:
+        return True, ""
+    try:
+        ip_str = await _asyncio.to_thread(_socket.gethostbyname, host)
+    except OSError:
+        return False, f"域名无法解析：{host}（请检查拼写；这不是私网拦截）"
+    import ipaddress as _ipaddress
+
+    ip = _ipaddress.ip_address(ip_str)
+    for net in _PRIVATE_NETS:
+        if ip in net:
+            return (
+                False,
+                f"{host} 解析到私网/环回地址（SSRF 防护）。自托管 LLM 请由"
+                "管理员配置 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1",
+            )
+    return True, ""
 
 
 class AISettings:
@@ -507,15 +547,16 @@ def _upstream_detail(status: int, body: str) -> str:
 
 
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
-    # 出站前过 SSRF 私网检查（与 step_runner 同标准；项目成员可录入任意
-    # base_url，不能借 AI 请求探测内网）
-    candidates = [
-        u for u in _chat_url_candidates(settings.base_url) if _safe_url(u)
-    ]
+    # 出站前过 SSRF 检查（异步，不阻塞事件循环；区分 DNS 失败与私网）
+    candidates: list[str] = []
+    for u in _chat_url_candidates(settings.base_url):
+        ok, reason = await _check_outbound_url(u)
+        if ok:
+            candidates.append(u)
     if not candidates:
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            "AI 服务地址不合法或指向私网/环回地址（SSRF 防护），请检查 base_url",
+            f"AI 服务地址不可用：{reason}（base_url={settings.base_url}）",
         )
     last_status = 0
     last_text = ""
@@ -568,16 +609,25 @@ async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dic
     headers = {"Authorization": f"Bearer {api_key}"}
     tried: list[str] = []
     last_note = ""
-    model_candidates = [
-        u for u in _models_url_candidates(base_url) if _safe_url(u)
-    ]
-    chat_candidates = [
-        u for u in _chat_url_candidates(base_url) if _safe_url(u)
-    ]
+    model_candidates: list[str] = []
+    chat_candidates: list[str] = []
+    block_reason = ""
+    for u in _models_url_candidates(base_url):
+        ok, reason = await _check_outbound_url(u)
+        if ok:
+            model_candidates.append(u)
+        elif not block_reason:
+            block_reason = reason
+    for u in _chat_url_candidates(base_url):
+        ok, reason = await _check_outbound_url(u)
+        if ok:
+            chat_candidates.append(u)
+        elif not block_reason:
+            block_reason = reason
     if not model_candidates and not chat_candidates:
         return {
             "ok": False, "url": "", "models": [], "tried": [],
-            "detail": "API 地址不合法或指向私网/环回地址（SSRF 防护），请检查 base_url",
+            "detail": f"API 地址不可用：{block_reason}",
         }
     async with httpx.AsyncClient(timeout=20) as client:
         for url in model_candidates:

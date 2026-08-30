@@ -335,6 +335,9 @@ async def update_variable(
     if var is None:
         raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
     for key, value in payload.model_dump(exclude_unset=True).items():
+        if value is None and key == "name":
+            # 显式 name=null 会被 NOT NULL 列拒绝并误报 409——转为 422
+            raise AppError(ErrorCode.BAD_REQUEST, "变量名不能为空")
         setattr(var, key, value)
     try:
         await session.commit()

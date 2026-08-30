@@ -343,22 +343,29 @@ async def mock_entry(
         error_rule = "pre_steps_failed"
     elif render_failed is not None:
         # 模板渲染失败：500 + 标准错误体；强制 application/json
+        # 对外脱敏：message 通用化（str(e) 会暴露模板引用的命名空间/变量名）
         error_payload = {
             "error": "template_render_failed",
-            "message": str(render_failed),
+            "message": "模板渲染失败，详情见调用日志或到试一试抽屉验证",
             "code": render_failed.code,
             "path": render_failed.path,
-            "api_id": result.api.id,
-            "example_id": example.id,
         }
+        # 细节落日志（同 pre_steps_failed 的日志体机制）
+        log_detail = str(render_failed)
         error_rule = "render_failed"
 
     if error_payload is not None:
         # 响应体（对外脱敏）与日志体（含 detail 供排障）分离：
         # detail 曾随同一 err_body 泄露给免认证调用者（评审第三轮 P1 回归）
         log_payload = dict(error_payload)
+        log_payload["api_id"] = result.api.id
+        log_payload["example_id"] = example.id
         if pre_steps_error is not None:
             log_payload["detail"] = pre_steps_error.message
+        elif render_failed is not None:
+            log_payload["detail"] = log_detail
+        error_payload.pop("api_id", None)
+        error_payload.pop("example_id", None)
         err_body = json.dumps(log_payload, ensure_ascii=False)
         resp_body = json.dumps(error_payload, ensure_ascii=False)
         err_headers = {"Content-Type": "application/json"}

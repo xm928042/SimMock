@@ -41,6 +41,7 @@ _SQL_REPLACE_INTO_RE = re.compile(r"\bREPLACE\s+INTO\b", re.IGNORECASE)
 # MySQL 写文件/版本注释夹带写语句（如 /*!50000 DROP ...*/）——整体拒绝
 _SQL_OUTFILE_RE = re.compile(r"INTO\s+(OUTFILE|DUMPFILE)", re.IGNORECASE)
 _SQL_VERSION_COMMENT_RE = re.compile(r"/\*!")
+_SQL_LOAD_FILE_RE = re.compile(r"\bLOAD_FILE\s*\(", re.IGNORECASE)
 
 
 def _strip_strings_and_comments(sql: str) -> str:
@@ -68,8 +69,17 @@ def _strip_strings_and_comments(sql: str) -> str:
             out.append(" ")
             i += 1
             continue
-        if sql.startswith("--", i) or sql.startswith("#", i):
-            # -- 与 # 均为 MySQL 行注释
+        if sql.startswith("--", i):
+            # MySQL 语义：-- 必须后跟空白/控制符/行尾才是注释；
+            # SELECT 1--2 是 1-(-2)，无条件剥离会让攻击段逃过检查
+            nxt = sql[i + 2] if i + 2 < n else ""
+            if nxt == "" or nxt.isspace():
+                j = sql.find("\n", i)
+                i = n if j < 0 else j
+                out.append(" ")
+                continue
+        if sql.startswith("#", i):
+            # # 行注释（MySQL 方言）
             j = sql.find("\n", i)
             i = n if j < 0 else j
             out.append(" ")
@@ -105,7 +115,7 @@ def validate_readonly_sql(sql: str) -> str:
         )
     # 词边界检查跑在剥离后的 skeleton 上：注释拆词（INTO/**/OUTFILE）与
     # 变体（\t 等）被拦截，且不误伤含 outfile 字样的合法标识符
-    if _SQL_OUTFILE_RE.search(skeleton) or "LOAD_FILE" in skeleton.upper():
+    if _SQL_OUTFILE_RE.search(skeleton) or _SQL_LOAD_FILE_RE.search(skeleton):
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "SQL 不允许 INTO OUTFILE/DUMPFILE 或 LOAD_FILE（禁止读写服务器文件）",
