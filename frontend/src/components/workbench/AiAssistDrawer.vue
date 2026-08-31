@@ -57,7 +57,7 @@
       </div>
 
       <!-- 消息流 -->
-      <div v-if="messages.length || generating" ref="threadRef" class="aa-thread">
+      <div v-if="messages.length || showGeneratingCard" ref="threadRef" class="aa-thread">
         <div v-for="m in messages" :key="m.id" class="aa-msg" :class="'aa-msg-' + m.role">
           <template v-if="m.role === 'user'">
             <div class="aa-user-bubble">{{ m.content }}</div>
@@ -125,11 +125,14 @@
             </div>
           </template>
         </div>
-        <!-- 任务状态占位卡：生成中可见（仅发起会话视图），支持停止 -->
-        <div v-if="generating && conversationId === generatingConvId" class="aa-generating">
+        <!-- 任务状态占位卡：发起视图或该会话有追踪中任务时显示（打开空白会话也能看到生成中状态） -->
+        <div v-if="showGeneratingCard" class="aa-generating">
           <span class="aa-dots"><i></i><i></i><i></i></span>
-          <span>AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度</span>
-          <el-button size="small" type="danger" plain class="aa-stop" @click="stopGeneration">停止生成</el-button>
+          <span>{{ generating && conversationId === generatingConvId
+            ? 'AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度'
+            : '生成任务进行中，完成后会自动提醒您查看结果' }}</span>
+          <el-button v-if="generating && currentAbort" size="small" type="danger" plain class="aa-stop"
+            @click="stopGeneration">停止生成</el-button>
         </div>
       </div>
 
@@ -381,6 +384,13 @@ const notifyCount = computed(() => {
 /** 闪烁只表示"有未读新结果"——追踪中任务不闪，避免一直闪 */
 const hasUnread = computed(() => unreadIds.value.length > 0)
 
+/** 生成中占位卡：发起视图或当前会话有追踪中任务（打开空会话也能看到生成中状态） */
+const showGeneratingCard = computed(
+  () =>
+    (generating.value && conversationId.value === generatingConvId.value) ||
+    tasks.value.some((t) => t.conversationId === conversationId.value),
+)
+
 function persistTasks() {
   const all = readAllTasks()
   // 保留其它项目任务，当前项目以内存为准
@@ -451,7 +461,7 @@ async function pollOnce(t: AiTask, jump = true): Promise<number | null> {
       // 消息数没变：查会话列表的 updated_at——任务发起后没更新过 = 后端已放弃
       const { data: convs } = await listAIConversations(t.projectId, 'template')
       const cv = convs.find((c) => c.id === t.conversationId)
-      if (t.startedAt && (!cv?.updated_at || Date.parse(cv.updated_at) < t.startedAt)) {
+      if (t.startedAt && (!cv?.updated_at || parseUtc(cv.updated_at) < t.startedAt)) {
         removeTask(t.key)
         ElMessage.info(`会话 #${t.conversationId} 的任务已结束（无新结果）`)
       }
@@ -508,6 +518,14 @@ const historyVisible = ref(false)
 
 const historyItems = ref<AiHistoryItem[]>([])
 const historyLoading = ref(false)
+
+/** 后端时间字符串是无时区标记的 UTC（naive）——必须补 Z 按 UTC 解析，
+ *  否则 Date.parse 按本地时区解析会差 8 小时（僵尸判定/活跃判定全部失真） */
+function parseUtc(s?: string | null): number {
+  if (!s) return NaN
+  if (s.includes('+') || s.endsWith('Z')) return Date.parse(s)
+  return Date.parse(s.replace(' ', 'T') + 'Z')
+}
 
 /** 记录行状态：生成中（尚无回复）/ 通过 / 未通过 */
 function recordStatus(row: AiHistoryItem): { label: string; tag: 'success' | 'danger' | 'warning' } {
@@ -707,6 +725,10 @@ async function onGenerate() {
     messages.value.filter((m) => m.role === 'assistant').length,
     intent.value,
   )
+  // 新会话场景：后端已在请求开始时落库会话+用户消息，稍后刷新下拉使其可选中打开
+  if (!snapshotConvId) {
+    setTimeout(() => void loadConversations(), 1500)
+  }
   // 乐观上屏：用户消息先显示，失败在 finally 移除
   const pendingUserId = 'pending-u'
   messages.value.push({ id: pendingUserId, role: 'user', content: intent.value })
