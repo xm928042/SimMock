@@ -1168,3 +1168,114 @@ def test_is_truncated_detects_finish_reason_length():
     assert ai_mod._is_truncated({"choices": [{"finish_reason": "stop"}]}) is False
     assert ai_mod._is_truncated({}) is False
     assert ai_mod._is_truncated([1]) is False
+
+
+# ---------------------------------------------------------------------------
+# 回复协议事前约束（2026-08-31 用户要求）：提示词硬协议 + response_format 强制
+# ---------------------------------------------------------------------------
+
+
+def test_system_prompt_reply_protocol():
+    """系统提示必须包含"违反即失败"的回复协议（解释与交付物分离）。"""
+    prompt = ai_mod.build_system_prompt()
+    assert "回复协议" in prompt and "违反即失败" in prompt
+    assert "第一个字符是 {" in prompt
+    assert "<think>" in prompt  # 明确禁止思考过程混入
+    assert '"explain"' in prompt and '"template"' in prompt
+
+
+def test_sql_system_prompt_reply_protocol():
+    """SQL 提示同样带回复协议，且不再有新旧两个输出段。"""
+    prompt = ai_mod.build_sql_system_prompt()
+    assert "回复协议" in prompt and "第一个字符是 {" in prompt
+    assert prompt.count("## 输出格式") == 0  # 旧输出段已清理，不与协议重复
+    assert '"capture_suggestions"' in prompt
+
+
+class _FakeResp:
+    def __init__(self, status_code, text, json_data=None):
+        self.status_code = status_code
+        self.text = text
+        self._json = json_data
+
+    def json(self):
+        return self._json
+
+
+class _FakeAsyncClient:
+    """记录每次 post 的 payload，按序回放预设响应。"""
+
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.posts = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+    async def post(self, url, json=None, headers=None):
+        # 必须存拷贝：_call_llm 降级时 payload.pop 会原地修改同一 dict
+        self.posts.append(dict(json))
+        return self._responses.pop(0)
+
+
+async def test_call_llm_json_mode_downgrade_retry():
+    """400 且报错提到 response_format → 去掉该参数重试同 URL 一次后成功。"""
+    from httpx import HTTPStatusError  # noqa: F401 —— 仅确保 httpx 可用
+
+    ok = _FakeResp(200, "", {"choices": [{"finish_reason": "stop",
+                                          "message": {"content": '{"template": "x"}'}}]})
+    bad = _FakeResp(400, '{"error": {"message": "response_format is not supported"}}')
+    fake = _FakeAsyncClient([bad, ok])
+    orig_client = ai_mod.httpx.AsyncClient
+    ai_mod.httpx.AsyncClient = lambda timeout: fake
+    orig_check = ai_mod._check_outbound_url
+
+    async def _ok_url(url):
+        return True, ""
+
+    ai_mod._check_outbound_url = _ok_url
+    try:
+        settings = ai_mod.AISettings(
+            base_url="http://fake-ai.local/v1", api_key="k",
+            model="m", timeout_s=5, source="env",
+        )
+        content = await ai_mod._call_llm(
+            settings, [{"role": "user", "content": "hi"}]
+        )
+    finally:
+        ai_mod.httpx.AsyncClient = orig_client
+        ai_mod._check_outbound_url = orig_check
+    assert content == '{"template": "x"}'
+    assert len(fake.posts) == 2
+    assert fake.posts[0]["response_format"] == {"type": "json_object"}
+    assert "response_format" not in fake.posts[1]
+
+
+async def test_call_llm_unrelated_400_no_downgrade():
+    """400 与 response_format 无关（如模型名错）→ 不降级，正常抛上游错误。"""
+    bad = _FakeResp(400, '{"error": {"message": "model not found"}}')
+    fake = _FakeAsyncClient([bad])
+    orig_client = ai_mod.httpx.AsyncClient
+    ai_mod.httpx.AsyncClient = lambda timeout: fake
+    orig_check = ai_mod._check_outbound_url
+
+    async def _ok_url(url):
+        return True, ""
+
+    ai_mod._check_outbound_url = _ok_url
+    try:
+        settings = ai_mod.AISettings(
+            base_url="http://fake-ai.local/v1", api_key="k",
+            model="m", timeout_s=5, source="env",
+        )
+        with pytest.raises(ai_mod.AIUpstreamError):
+            await ai_mod._call_llm(
+                settings, [{"role": "user", "content": "hi"}]
+            )
+    finally:
+        ai_mod.httpx.AsyncClient = orig_client
+        ai_mod._check_outbound_url = orig_check
+    assert len(fake.posts) == 1  # 没有触发降级重试

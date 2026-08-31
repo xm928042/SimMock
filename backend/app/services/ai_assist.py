@@ -189,6 +189,14 @@ def _function_catalog() -> str:
 def build_system_prompt() -> str:
     return f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
 
+## 回复协议（最高优先级，违反即失败）
+1. 你的整个回复必须且只能是**一个** JSON 对象：第一个字符是 {{ ，最后一个字符是 }}
+2. 严格禁止：markdown 代码块（```）、{{ }} 前后的任何解释/寒暄文字、<think> 思考过程、多个 JSON 对象
+3. 固定结构（解释与交付物分离）：
+{{"template": "<完整模板字符串>", "explain": "<为什么这么做>", "syntax_notes": ["<关键语法逐条解释>"]}}
+   - explain / syntax_notes 承载全部解释（为什么这么写），template 是交付物本体
+   - 解释只允许出现在这两个字段里，绝不允许出现在 JSON 对象之外
+
 ## 平台模板语法（唯一真相，必须严格遵守，不要使用其他平台的语法）
 
 1. 表达式：字符串里用 ${{...}} 包表达式；整段字符串只有一个 ${{...}} 时保留原生类型（布尔/数字/对象），混合拼接则转字符串。
@@ -207,12 +215,9 @@ def build_system_prompt() -> str:
 6. 内置函数目录（可直接调用）：
 {_function_catalog()}
 
-## 输出格式（必须严格遵守）
-
-只输出一个 JSON 对象，不要 markdown 代码块，不要任何多余文字：
-{{"template": "<完整模板字符串>", "explain": "<一句话说明>", "syntax_notes": ["<为什么这么写：逐条解释用到的关键语法，如 $switch 为什么用数组、request.json 的点号路径含义等，2-5 条>"]}}
+## 补充说明
 template 的值是完整模板字符串（JSON 模板要序列化成字符串放进 JSON）。
-syntax_notes 帮助用户判断写法是否正确，每条聚焦一个语法点。
+syntax_notes 每条聚焦一个语法点（如 $switch 为什么用数组、request.json 的点号路径含义），2-5 条。
 """
 
 
@@ -339,17 +344,20 @@ _MAX_SCHEMA_CHARS = 12_000
 def build_sql_system_prompt() -> str:
     return """你是 Mock 平台「数据银行」的 SQL 助手。用户用自然语言描述想查的数据，你生成一条只读 SELECT 语句。
 
+## 回复协议（最高优先级，违反即失败）
+1. 你的整个回复必须且只能是**一个** JSON 对象：第一个字符是 { ，最后一个字符是 }
+2. 严格禁止：markdown 代码块（```）、{ } 前后的任何解释/寒暄文字、<think> 思考过程、多个 JSON 对象
+3. 固定结构（解释与交付物分离）：
+{{"sql": "<完整 SELECT 语句>", "explain": "<为什么这么写>", "capture_suggestions": [{{"var": "变量名", "path": "$.rows[0].列名"}}]}}
+   - explain 承载解释（为什么这么写），sql 是交付物本体，解释绝不许出现在 JSON 之外
+   - capture_suggestions 是从查询结果提取银行变量的建议（0-3 条），path 固定以 $.rows 开头
+
 ## 硬性规则（违反即失败）
 1. 只能生成单条 SELECT 语句；禁止 INSERT/UPDATE/DELETE/DDL 等任何写操作
 2. 不允许多语句（除结尾分号外不能出现其他分号）
 3. 只使用下方表结构清单里真实存在的表和列，不要编造
 4. 结果确定性优先：加合理 LIMIT（默认不超过 50），列明需要的列而不是 SELECT *
 5. 过滤条件里的参数用具体示例值即可（运行时由使用者按需调整）
-
-## 输出格式（必须严格遵守）
-只输出一个 JSON 对象，不要 markdown 代码块：
-{"sql": "<完整 SELECT 语句>", "explain": "<一句话说明>", "capture_suggestions": [{"var": "变量名", "path": "$.rows[0].列名"}]}
-capture_suggestions 是从查询结果提取银行变量的建议（0-3 条），path 固定以 $.rows 开头。
 """
 
 
@@ -642,6 +650,12 @@ def _is_truncated(data: Any) -> bool:
     return False
 
 
+# 供应商不认识 response_format 参数时的 400 报错特征（字段名/术语）
+_JSON_MODE_UNSUPPORTED_RE = re.compile(
+    r"response_format|json_object|json[_ ]mode", re.IGNORECASE
+)
+
+
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
     # 出站前过 SSRF 检查（异步，不阻塞事件循环；区分 DNS 失败与私网）
     candidates: list[str] = []
@@ -666,6 +680,9 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
         # 2000 曾让长模板回复被截断成非法 JSON（用户实测"无法解析"），
         # 提到 4000；模板本体上限 _MAX_TEMPLATE_CHARS=20000 字符仍由本地校验兜底
         "max_tokens": 4000,
+        # 协议层强制 JSON 输出（OpenAI 兼容供应商广泛支持），从源头禁掉
+        # 散文/思考块；不支持的供应商见下方 400 自动降级逻辑
+        "response_format": {"type": "json_object"},
     }
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
@@ -676,6 +693,23 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
             except httpx.HTTPError as e:
                 last_status, last_text = 0, f"{type(e).__name__}: {e}"
                 continue
+            if (
+                resp.status_code == 400
+                and "response_format" in payload
+                and _JSON_MODE_UNSUPPORTED_RE.search(resp.text)
+            ):
+                # 该供应商不认识 response_format=json_object：降级为纯提示词
+                # 约束重试一次（payload 已 pop，同 URL 不会再触发本分支）
+                logger.warning(
+                    "上游不支持 response_format=json_object，降级重试：url=%s detail=%.200s",
+                    url, resp.text,
+                )
+                payload.pop("response_format")
+                try:
+                    resp = await client.post(url, json=payload, headers=headers)
+                except httpx.HTTPError as e:
+                    last_status, last_text = 0, f"{type(e).__name__}: {e}"
+                    continue
             if resp.status_code == 200:
                 try:
                     data = resp.json()
