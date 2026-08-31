@@ -242,34 +242,65 @@ def build_user_prompt(
     return "\n".join(lines)
 
 
-def _extract_template_payload(text: str) -> dict[str, str]:
-    """从模型回复里提取 {"template", "explain"}；容忍 ```json 包裹。"""
-    cleaned = text.strip()
-    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.S)
+_THINK_RE = re.compile(r"<think>.*?</think>", re.S)
+
+
+def _parse_reply_object(text: str) -> dict[str, Any]:
+    """把模型回复解析成 JSON 对象；失败抛带回复预览的 AppError（可回喂）。
+
+    "AI 返回内容无法解析为 JSON"（2026-08-31 用户实测）的三级兜底：
+    1. 剥掉思考模型的 <think>...</think> 段（vLLM/ollama/部分代理会把
+       思考过程并进 content，思考里若出现 { 会把截取兜底带偏）
+    2. 回复中任意位置的 ```json 代码块（模型在代码块前后加解释文字）
+    3. 第一个 { 到最后一个 } 的截取（模型在 JSON 前后带说明性尾巴）
+    全部失败时报错附回复预览，用户不用猜模型到底回了什么。
+    """
+    body = text.strip()
+    if "<think>" in body:
+        if "</think>" not in body:
+            # 思考未闭合 = 整个预算花在思考上，最终答案没生成
+            logger.warning("AI 回复被思考过程占满（<think> 未闭合）：%.200s", body)
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "模型只输出了思考过程（<think> 未闭合）没有最终答案——"
+                "通常是回复被 max_tokens 截断或模型异常，请重试或换模型",
+            )
+        body = _THINK_RE.sub("", body).strip()
+    candidates = [body]
+    fence = re.search(r"```(?:json)?\s*(.*?)\s*```", body, flags=re.S)
     if fence:
-        cleaned = fence.group(1)
-    try:
-        obj = json.loads(cleaned)
-    except json.JSONDecodeError:
-        # 兜底：截取第一个 { 到最后一个 }（模型常在 JSON 后带解释性尾巴）
-        start, end = cleaned.find("{"), cleaned.rfind("}")
-        if start < 0 or end <= start:
-            raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容无法解析为 JSON")
+        candidates.append(fence.group(1).strip())
+    start, end = body.find("{"), body.rfind("}")
+    if start >= 0 and end > start:
+        candidates.append(body[start : end + 1])
+    for cand in candidates:
+        if not cand:
+            continue
         try:
-            obj = json.loads(cleaned[start : end + 1])
-        except json.JSONDecodeError as e:
-            # 截取后仍非法 → 转可回喂的 AppError，而不是让 JSONDecodeError 逃逸成 500
-            raise AppError(ErrorCode.BAD_REQUEST, f"AI 返回内容无法解析为 JSON：{e}")
-    if not isinstance(obj, dict):
-        # 模型可能回复 "null" / "[...]" / "123"：json.loads 合法但不是对象，
-        # 直接 .get 会 AttributeError 逃成 500（2026-08-31 用户实测 dict NoneType 同类）
-        logger.warning(
-            "AI 模板回复不是 JSON 对象（type=%s）：%.200s", type(obj).__name__, cleaned
-        )
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容不是 JSON 对象")
+            obj = json.loads(cand)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            # json.loads 合法但不是对象（null/数组/标量）：.get 会炸
+            logger.warning(
+                "AI 回复不是 JSON 对象（type=%s）：%.200s", type(obj).__name__, body
+            )
+            raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容不是 JSON 对象")
+        return obj
+    preview = re.sub(r"\s+", " ", body)[:120]
+    logger.warning("AI 回复无法解析为 JSON 对象：%.200s", body)
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        f"AI 返回内容无法解析为 JSON（回复预览：{preview}）",
+    )
+
+
+def _extract_template_payload(text: str) -> dict[str, str]:
+    """从模型回复里提取 {"template", "explain", "syntax_notes"}。"""
+    obj = _parse_reply_object(text)
     template = obj.get("template")
     if not template or not isinstance(template, str):
-        logger.warning("AI 模板回复缺少 template 字段：%.200s", cleaned)
+        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 template 字段")
     notes = obj.get("syntax_notes")
     return {
@@ -323,26 +354,10 @@ capture_suggestions 是从查询结果提取银行变量的建议（0-3 条）�
 
 
 def _extract_sql_payload(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
-    fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", cleaned, flags=re.S)
-    if fence:
-        cleaned = fence.group(1)
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start < 0 or end <= start:
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容无法解析为 JSON")
-    try:
-        obj = json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, f"AI 返回内容无法解析为 JSON：{e}")
-    if not isinstance(obj, dict):
-        # 同 _extract_template_payload：非对象回复不能 .get()（防 NoneType 500）
-        logger.warning(
-            "AI SQL 回复不是 JSON 对象（type=%s）：%.200s", type(obj).__name__, cleaned
-        )
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容不是 JSON 对象")
+    obj = _parse_reply_object(text)
     sql = obj.get("sql")
     if not sql or not isinstance(sql, str):
-        logger.warning("AI SQL 回复缺少 sql 字段：%.200s", cleaned)
+        logger.warning("AI SQL 回复缺少 sql 字段：%.200s", text)
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 sql 字段")
     capture = obj.get("capture_suggestions") or []
     return {
@@ -613,6 +628,20 @@ def _extract_chat_content(data: Any) -> str:
     return content
 
 
+def _is_truncated(data: Any) -> bool:
+    """上游返回 finish_reason=length 说明回复被 max_tokens 截断。
+
+    截断的 JSON 必然解析失败，与其烧完 3 轮回喂重试，不如立即给出
+    精确报错（用户看到"无法解析"却不知道是输出太长被掐断——2026-08-31 实测）。
+    """
+    if not isinstance(data, dict):
+        return False
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        return choices[0].get("finish_reason") == "length"
+    return False
+
+
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
     # 出站前过 SSRF 检查（异步，不阻塞事件循环；区分 DNS 失败与私网）
     candidates: list[str] = []
@@ -634,7 +663,9 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
         "model": settings.model,
         "messages": messages,
         "temperature": 0.2,
-        "max_tokens": 2000,
+        # 2000 曾让长模板回复被截断成非法 JSON（用户实测"无法解析"），
+        # 提到 4000；模板本体上限 _MAX_TEMPLATE_CHARS=20000 字符仍由本地校验兜底
+        "max_tokens": 4000,
     }
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
@@ -654,6 +685,16 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         settings.model, url, e,
                     )
                     raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+                if _is_truncated(data):
+                    logger.warning(
+                        "AI 回复被 max_tokens 截断（finish_reason=length）：model=%s url=%s",
+                        settings.model, url,
+                    )
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
+                        "无法构成完整 JSON——请简化需求或分步生成后重试",
+                    )
                 try:
                     return _extract_chat_content(data)
                 except AppError:

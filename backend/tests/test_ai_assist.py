@@ -1113,3 +1113,58 @@ async def test_assist_survives_null_reply(session, ai_env, monkeypatch):
     assert result["render_ok"] is False
     assert result["attempts"] == 3
     assert "JSON 对象" in (result["error"] or "")
+
+
+# ---------------------------------------------------------------------------
+# "AI 返回内容无法解析为 JSON" 根因加固回归（2026-08-31 用户实测：会话重试 3 轮全挂）
+# ---------------------------------------------------------------------------
+
+
+def test_parse_reply_strips_think_block():
+    """思考模型把 <think> 段并进 content：剥掉后应能解析。
+
+    思考里的 {"a": 1} 会把"第一个 { 到最后一个 }"的截取兜底带偏——
+    旧实现的锚定 fence + 截取都处理不了这种回复。
+    """
+    raw = (
+        '<think>方案A: {"a": 1} 不行；用方案B</think>'
+        '{"template": "{}", "explain": "ok"}'
+    )
+    parsed = ai_mod._extract_template_payload(raw)
+    assert parsed["template"] == "{}"
+
+
+def test_parse_reply_fence_with_prose():
+    """代码块前后带解释文字（旧实现锚定 ^$ 的 fence 匹配不到）。"""
+    raw = (
+        '好的，这是模板：\n```json\n{"template": "X", "explain": "e"}\n```\n'
+        "希望能帮到你！"
+    )
+    parsed = ai_mod._extract_template_payload(raw)
+    assert parsed["template"] == "X"
+
+
+def test_parse_reply_think_unclosed_gives_clear_error():
+    """思考未闭合 = 没有最终答案：给精确文案而不是笼统的无法解析。"""
+    from app.errors import AppError
+
+    with pytest.raises(AppError) as ei:
+        ai_mod._parse_reply_object('<think>思考了一半被掐断 {"a":')
+    assert "思考" in str(ei.value)
+
+
+def test_parse_reply_failure_includes_preview():
+    """彻底无法解析时报错附回复预览，用户不用猜模型到底回了什么。"""
+    from app.errors import AppError
+
+    with pytest.raises(AppError) as ei:
+        ai_mod._parse_reply_object("抱歉我不明白你的意思，请换个说法试试？")
+    assert "回复预览" in str(ei.value)
+    assert "抱歉" in str(ei.value)
+
+
+def test_is_truncated_detects_finish_reason_length():
+    assert ai_mod._is_truncated({"choices": [{"finish_reason": "length"}]}) is True
+    assert ai_mod._is_truncated({"choices": [{"finish_reason": "stop"}]}) is False
+    assert ai_mod._is_truncated({}) is False
+    assert ai_mod._is_truncated([1]) is False
