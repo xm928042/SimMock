@@ -266,34 +266,30 @@
                  与下面四个按钮视觉对齐 -->
             <snippet-menu @insert="onInsertSnippet" />
             <span class="tpl-toolbar-sep" aria-hidden="true" />
-            <el-tooltip :content="'格式化为 ' + responseFormat.toUpperCase()" placement="top">
-              <el-button size="small" @click="onFormatBody">
-                <el-icon><magic-stick /></el-icon><span class="btn-text">格式化</span>
-              </el-button>
-            </el-tooltip>
-            <span class="tpl-toolbar-sep" aria-hidden="true" />
-            <el-tooltip content="函数库：查看可用模板函数" placement="top">
-              <el-button size="small" @click="functionVisible = true">
-                <el-icon><collection /></el-icon><span class="btn-text">函数库</span>
-              </el-button>
-            </el-tooltip>
             <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
               <el-button size="small" @click="onOpenTry">
                 <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
               </el-button>
             </el-tooltip>
-            <span class="tpl-toolbar-sep" aria-hidden="true" />
-            <el-tooltip content="AI 助手：有生成任务或未读结果时会呼吸提醒" placement="top">
-              <el-button size="small" type="primary" plain :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
+            <el-tooltip content="AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒" placement="top">
+              <el-button size="small" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
                 @click="aiVisible = true">
-                <el-icon><promotion /></el-icon><span class="btn-text">AI 助手</span>
+                <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="历史版本：查看与回滚（每次保存记录快照，保留最近 50 版）" placement="top">
-              <el-button size="small" @click="openVersions">
-                <el-icon><clock /></el-icon><span class="btn-text">历史版本</span>
+            <el-dropdown trigger="click" @command="onToolCommand">
+              <el-button size="small">
+                <el-icon><more-filled /></el-icon><span class="btn-text">更多</span>
+                <el-icon class="el-icon--right"><arrow-down /></el-icon>
               </el-button>
-            </el-tooltip>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="format">格式化</el-dropdown-item>
+                  <el-dropdown-item command="functions">函数库</el-dropdown-item>
+                  <el-dropdown-item command="versions">历史版本</el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
           </div>
         </div>
         <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" @update:model-value="onResponseBodyChange" />
@@ -420,17 +416,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
-import {
-  Clock,
-  Collection,
-  Cpu,
-  Delete,
-  MagicStick,
-  Plus,
-  Promotion,
-  QuestionFilled,
-  Timer,
-} from '@element-plus/icons-vue'
+import { ArrowDown, ChatDotRound, Clock, Cpu, Delete, MagicStick, MoreFilled, Plus, Promotion, QuestionFilled, Timer } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -890,6 +876,13 @@ const versionsVisible = ref(false)
 const versions = ref<ExampleVersionMeta[]>([])
 const versionsLoading = ref(false)
 const versionDetail = ref<ExampleVersionDetail | null>(null)
+
+/** 工具栏「更多」下拉分发 */
+function onToolCommand(cmd: string) {
+  if (cmd === 'format') onFormatBody()
+  else if (cmd === 'functions') functionVisible.value = true
+  else if (cmd === 'versions') openVersions()
+}
 
 async function openVersions() {
   versionsVisible.value = true
@@ -1831,5 +1824,14 @@ defineExpose({ isDirty, onSave, saving })
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+/* AI 助手按钮呼吸提醒（有生成任务/未读结果时）——与抽屉内历史图标同款 */
+@keyframes ai-btn-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+.ai-btn-notify {
+  animation: ai-btn-breathe 1.6s infinite ease-in-out;
 }
 </style>

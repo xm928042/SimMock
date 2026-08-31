@@ -294,3 +294,22 @@ export function deleteAIConversation(projectId: number, conversationId: number) 
     `/api/v1/projects/${projectId}/ai/conversations/${conversationId}`,
   )
 }
+
+
+// ---- 发送历史：每次发送一条记录（跨会话倒序） ----
+export interface AiHistoryItem {
+  id: number
+  conversation_id: number
+  created_at: string
+  intent: string
+  /** true=试运行通过 false=未通过 null=尚无回复（生成中） */
+  render_ok: boolean | null
+  attempts: number | null
+  error: string | null
+}
+
+export function listAIHistory(projectId: number, limit = 50) {
+  return api.get<AiHistoryItem[]>(`/api/v1/projects/${projectId}/ai/history`, {
+    params: { limit },
+  })
+}

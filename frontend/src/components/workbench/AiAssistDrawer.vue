@@ -164,46 +164,37 @@
           <span class="aa-hist-title">{{ t.title || '（无描述）' }}</span>
           <el-tag size="small" type="success">生成中</el-tag>
         </div>
-        <el-table :data="historyList" size="small" max-height="540" style="width: 100%">
-          <el-table-column label="ID" width="70">
+        <el-table :data="historyItems" v-loading="historyLoading" size="small" max-height="540" style="width: 100%">
+          <el-table-column label="会话" width="96">
             <template #default="{ row }">
-              <span class="aa-hist-id">#{{ row.id }}</span>
+              <el-tag size="small" :type="unreadIds.includes(row.conversation_id) ? 'danger' : 'info'">
+                #{{ row.conversation_id }}{{ unreadIds.includes(row.conversation_id) ? ' 未读' : '' }}
+              </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="描述" min-width="280">
+          <el-table-column label="发送内容" min-width="280">
             <template #default="{ row }">
-              <el-tooltip :content="row.title" placement="top" :show-after="300"
-                popper-class="aa-explain-tip" :disabled="!row.title">
-                <span class="aa-hist-title">{{ row.title || '（无）' }}</span>
+              <el-tooltip :content="row.intent" placement="top" :show-after="300"
+                popper-class="aa-explain-tip" :disabled="!row.intent">
+                <span class="aa-hist-title">{{ row.intent || '（无）' }}</span>
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column label="更新时间" width="160">
-            <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
-          </el-table-column>
-          <el-table-column label="已读" width="80">
+          <el-table-column label="状态" width="110">
             <template #default="{ row }">
-              <el-tag size="small" :type="unreadIds.includes(row.id) ? 'danger' : 'info'">
-                {{ unreadIds.includes(row.id) ? '未读' : '已读' }}
-              </el-tag>
+              <el-tag size="small" :type="recordStatus(row).tag">{{ recordStatus(row).label }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="104">
-            <template #default="{ row }">
-              <el-tag size="small" :type="STATUS_META[historyStatus(row)].tag">
-                {{ STATUS_META[historyStatus(row)].label }}
-              </el-tag>
-            </template>
+          <el-table-column label="发送时间" width="160">
+            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="170" fixed="right">
+          <el-table-column label="操作" width="90" fixed="right">
             <template #default="{ row }">
-              <el-button link size="small" type="primary" @click="openConversation(row)">打开</el-button>
-              <el-button v-if="historyStatus(row) === 'tracking'" link size="small" type="warning"
-                @click="gotoTaskOf(row.id)">查看结果</el-button>
+              <el-button link size="small" type="primary" @click="openConversationById(row.conversation_id)">打开</el-button>
             </template>
           </el-table-column>
         </el-table>
-        <div class="aa-hist-hint">生成结果总会存入对应会话——点「打开」即可查看；「追踪中」的任务完成后会自动提醒。</div>
+        <div class="aa-hist-hint">每次发送一条记录（跨会话，最新在前）——生成结果总会存入对应会话，点「打开」查看。</div>
       </el-dialog>
 
       <div class="aa-actions">
@@ -232,6 +223,8 @@ import { ArrowDown, Clock, Close, Delete, EditPen, Finished, Plus, Promotion } f
 import {
   aiStatus,
   aiTemplateAssist,
+  listAIHistory,
+  type AiHistoryItem,
   deleteAIConversation,
   getAIConversationMessages,
   listAIConversations,
@@ -513,31 +506,32 @@ async function gotoTask(t: AiTask) {
 // ===== 会话历史面板：按时间展示全部会话，可打开/恢复追踪 =====
 const historyVisible = ref(false)
 
-const historyList = computed(() =>
-  [...conversations.value].sort(
-    (a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''),
-  ),
-)
+const historyItems = ref<AiHistoryItem[]>([])
+const historyLoading = ref(false)
 
-/** 会话状态：追踪中 → 10 分钟内更新（可能进行中）→ 已归档（未读由独立列展示） */
-type HistoryStatus = 'tracking' | 'active' | 'archived'
-const STATUS_META: Record<HistoryStatus, { label: string; tag: 'success' | 'warning' | 'info' }> = {
-  tracking: { label: '追踪中', tag: 'success' },
-  active: { label: '可能进行中', tag: 'warning' },
-  archived: { label: '已归档', tag: 'info' },
+/** 记录行状态：生成中（尚无回复）/ 通过 / 未通过 */
+function recordStatus(row: AiHistoryItem): { label: string; tag: 'success' | 'danger' | 'warning' } {
+  if (row.render_ok === true) return { label: '试运行通过', tag: 'success' }
+  if (row.render_ok === false) return { label: '未通过', tag: 'danger' }
+  return { label: '生成中', tag: 'warning' }
 }
-function historyStatus(cv: AIConversationBrief): HistoryStatus {
-  if (tasks.value.some((t) => t.conversationId === cv.id)) return 'tracking'
-  // updated_at 缺失（会话刚创建未更新过）按活跃处理——2026-08-31 用户实测
-  // 新会话生成中曾被误判为"已归档"
-  const updated = Date.parse(cv.updated_at || '')
-  if (!Number.isFinite(updated) || Date.now() - updated <= 10 * 60 * 1000) return 'active'
-  return 'archived'
+/** 打开指定会话（历史记录行） */
+async function openConversationById(convId: number) {
+  historyVisible.value = false
+  await onSelectConversation(convId)
 }
 
 async function openHistory() {
-  await loadConversations()
   historyVisible.value = true
+  historyLoading.value = true
+  try {
+    const { data } = await listAIHistory(props.projectId, 50)
+    historyItems.value = data
+  } catch {
+    historyItems.value = []
+  } finally {
+    historyLoading.value = false
+  }
 }
 
 async function openConversation(cv: AIConversationBrief) {

@@ -1279,3 +1279,45 @@ async def test_call_llm_unrelated_400_no_downgrade():
         ai_mod.httpx.AsyncClient = orig_client
         ai_mod._check_outbound_url = orig_check
     assert len(fake.posts) == 1  # 没有触发降级重试
+
+
+# ---------------------------------------------------------------------------
+# 发送历史接口（每次发送一条记录，跨会话倒序）
+# ---------------------------------------------------------------------------
+
+
+async def test_ai_history_endpoint(session, ai_env, monkeypatch):
+    """每轮发送一条记录：intent + 配对的 assistant 状态（render_ok）。"""
+    _, p = await _seed(session, "aihist")
+
+    async def fake_llm(settings, messages):
+        return json.dumps({"template": '{"ok": "${request.query.page}"}', "explain": "回显分页"})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        # 两轮发送（同一会话）
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "第一轮需求"},
+        )
+        assert r1.status_code == 200, r1.text
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/ai/template-assist",
+            headers=_bearer("alice"),
+            json={"intent": "第二轮需求"},
+        )
+        assert r2.status_code == 200, r2.text
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/ai/history?limit=10", headers=_bearer("alice")
+        )
+    assert r.status_code == 200, r.text
+    items = r.json()
+    assert len(items) == 2
+    assert items[0]["intent"] == "第二轮需求"  # 倒序，最新在前
+    assert items[1]["intent"] == "第一轮需求"
+    # 两次独立 POST = 两个会话；状态来自配对 assistant 的 meta（bool 或 None）
+    assert items[0]["conversation_id"] != items[1]["conversation_id"]
+    assert all(isinstance(it["render_ok"], bool) for it in items)

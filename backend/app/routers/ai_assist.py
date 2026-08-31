@@ -448,6 +448,69 @@ def _utcnow_now():
 
 
 @router.get("/projects/{project_id}/ai/conversations")
+@router.get("/projects/{project_id}/ai/history")
+async def list_ai_history(
+    session: SessionDep, project: ProjectDep, limit: int = 50
+):
+    """发送历史：每次发送一条记录（倒序），配对其后最早的 AI 回复状态。
+
+    用于"会话历史"面板——跨会话按时间看每一次生成。
+    """
+    from app.models.ai_conversation import AIMessage, AIConversation
+
+    # 项目内全部会话 id（限定归属）
+    conv_ids = (
+        await session.execute(
+            select(AIConversation.id).where(AIConversation.project_id == project.id)
+        )
+    ).scalars().all()
+    if not conv_ids:
+        return []
+    # 每次发送 = 一条 user 消息（倒序 limit）
+    users = (
+        await session.execute(
+            select(AIMessage)
+            .where(AIMessage.conversation_id.in_(conv_ids), AIMessage.role == "user")
+            .order_by(AIMessage.id.desc())
+            .limit(max(1, min(limit, 200)))
+        )
+    ).scalars().all()
+    if not users:
+        return []
+    min_id = min(u.id for u in users)
+    assistants = (
+        await session.execute(
+            select(AIMessage).where(
+                AIMessage.conversation_id.in_(conv_ids),
+                AIMessage.role == "assistant",
+                AIMessage.id > min_id,
+            )
+        )
+    ).scalars().all()
+    # 配对：每条 user 消息之后同会话内最早的 assistant（消息 id 单调递增）
+    a_by_conv: dict[int, list] = {}
+    for a in sorted(assistants, key=lambda x: x.id):
+        a_by_conv.setdefault(a.conversation_id, []).append(a)
+    out = []
+    for u in users:  # 已按 id 倒序（每次发送一条记录，最新在前）
+        a = next(
+            (x for x in a_by_conv.get(u.conversation_id, []) if x.id > u.id), None
+        )
+        meta = (a.meta or {}) if a is not None and a.meta else {}
+        out.append(
+            {
+                "id": u.id,
+                "conversation_id": u.conversation_id,
+                "created_at": str(u.created_at or ""),
+                "intent": (u.content or "")[:200],
+                "render_ok": meta.get("render_ok"),
+                "attempts": meta.get("attempts"),
+                "error": meta.get("error"),
+            }
+        )
+    return out
+
+
 async def list_ai_conversations(
     session: SessionDep, project: ProjectDep, kind: str | None = None
 ):
