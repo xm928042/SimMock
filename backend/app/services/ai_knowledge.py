@@ -1,0 +1,172 @@
+"""AI 生成知识库（2026-08-31 用户需求：给 AI 技术手册，按需检索）。
+
+设计：
+- 语法细则不再全量塞进 system prompt（原函数目录占 56% 且大部分与
+  当前需求无关），改为**知识条目**：按 intent/对话历史关键词检索，
+  只注入命中的 top 条目——prompt 更小、注意力更集中
+- 条目正文与 docs/user-manual.md §7 对应（内置要点式提炼）；
+  docs/user-manual.md 存在时优先解析其 §7 章节作为正文（开发环境
+  手册即最新），部署环境无手册文件时用内置兜底
+- 纯机械检索，零 LLM token
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+# 手册相对仓库根的位置；运行 cwd 通常为 backend/
+_MANUAL_CANDIDATES = (
+    Path(__file__).resolve().parents[3] / "docs" / "user-manual.md",
+    Path(__file__).resolve().parents[2] / "docs" / "user-manual.md",
+)
+
+# 内置知识条目（要点式提炼自手册 §7；anchor 对应手册小节，便于校验）
+_BUILTIN_ENTRIES: list[dict] = [
+    {
+        "anchor": "7.2",
+        "title": "请求上下文 request.*",
+        "keywords": ["request.json", "request.query", "request.headers", "request.body", "body_json", "path_params", "form", "client_ip", "请求头", "请求体", "路径参数"],
+        "body": (
+            "- request.method / request.path / request.headers['X-Xxx']（大小写不敏感）\n"
+            "- request.query.foo：Query 参数；request.body：原始字符串\n"
+            "- request.json：请求体解析为 JSON（解析失败为 null）；request.body_json 是别名\n"
+            "- request.form.foo：表单；path_params.id：路径参数 /orders/{id}；client_ip\n"
+            "- 字段缺失时返回 Undefined，配 default(request.json.x, 兜底值) 使用"
+        ),
+    },
+    {
+        "anchor": "7.3",
+        "title": "$set 局部变量",
+        "keywords": ["$set", "set", "变量", "复用", "缓存值"],
+        "body": '- $set 必须是对象**第一个 key**，值为 {变量名: 表达式}：\n  {"$set": {"n": "${random_int(1,5)}"}, "id": "${n}"}\n- 同一对象内后续字段可直接引用变量名',
+    },
+    {
+        "anchor": "7.4",
+        "title": "$if / $then / $else",
+        "keywords": ["$if", "if", "条件", "分支", "判断", "vip", "满足"],
+        "body": '- $if 的值是**表达式本身，不要包 ${}**：\n  {"$if": "request.json.user.vip == true", "$then": {...}, "$else": {...}}\n- 条件为真保留 $then，否则 $else；无 $else 时整个对象被移除',
+    },
+    {
+        "anchor": "7.5",
+        "title": "$repeat 循环",
+        "keywords": ["$repeat", "repeat", "list", "列表", "数组", "循环", "多条", "index"],
+        "body": (
+            '- $repeat 只能出现在**数组首元素**：["${repeat(次数或数组)}", 模板元素...]\n'
+            '- 次数：["${repeat(request.json.num)}", {"i": "${index}"}]\n'
+            "- 遍历数组：[\"${repeat(request.json.items, as='it')}\", \"${it.name}\"]\n"
+            "- 循环变量：index(0 起)/index1(1 起)/total/first/last；上限 10000\n"
+            "- 次数容忍数字字符串；建议 default(request.json.num, 3) 兜底"
+        ),
+    },
+    {
+        "anchor": "7.6",
+        "title": "$switch 多分支",
+        "keywords": ["$switch", "switch", "多分支", "case", "多条件"],
+        "body": '- $switch 的值必须是**数组**，每个分支 {"$if": 条件, "$then": 结果}，最后可加 {"$else": 结果}：\n  {"$switch": [{"$if": "x == 1", "$then": "A"}, {"$if": "x == 2", "$then": "B"}, {"$else": "C"}]}\n- 不要用 $cases/$default 对象写法',
+    },
+    {
+        "anchor": "7.7",
+        "title": "$raw 原样输出",
+        "keywords": ["$raw", "raw", "原样"],
+        "body": '- {"$raw": 任意内容}：内容不做模板求值，原样输出（含 ${} 也不解析）',
+    },
+    {
+        "anchor": "7.8",
+        "title": "转义",
+        "keywords": ["转义", "$${", "escape", "字面量"],
+        "body": '- 字面量 "${" 写作 "$${"；单独的 $ 不需要转义',
+    },
+    {
+        "anchor": "7.9",
+        "title": "变量与数据银行",
+        "keywords": ["vars.project", "vars.bank", "数据银行", "前置步骤", "捕获", "银行变量"],
+        "body": "- ${vars.project.xxx}：数据银行手动变量\n- ${vars.bank.xxx}：前置步骤（pre_steps）捕获的变量\n- 变量缺失返回 Undefined，建议 default() 兜底",
+    },
+]
+
+# 手册 §7 锚点 → 标题映射（用于手册解析与校验）
+_MANUAL_SECTION_RE = re.compile(r"^### (7\.\d+) (.+?)（([a-z-]+)）\s*$", re.M)
+
+
+def _find_manual() -> Path | None:
+    for p in _MANUAL_CANDIDATES:
+        if p.exists():
+            return p
+    return None
+
+
+def _parse_manual_sections(manual: Path) -> dict[str, str]:
+    """解析手册 §7.x 小节：anchor -> 正文（到下一同级/上级标题为止）。"""
+    text = manual.read_text(encoding="utf-8")
+    sections: dict[str, str] = {}
+    matches = list(_MANUAL_SECTION_RE.finditer(text))
+    for i, m in enumerate(matches):
+        start = m.end()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        # 截到下一个 ## 标题（进入其它大章）为止
+        nxt = text.find("\n## ", start)
+        if nxt != -1 and nxt < end:
+            end = nxt
+        sections[m.group(1)] = text[start:end].strip()
+    return sections
+
+
+def _entries() -> list[dict]:
+    """内置条目 + 手册 §7 覆盖（手册存在时用手册原文）。"""
+    entries = [dict(e) for e in _BUILTIN_ENTRIES]
+    manual = _find_manual()
+    if manual is not None:
+        try:
+            sections = _parse_manual_sections(manual)
+        except Exception:  # noqa: BLE001 —— 手册解析失败回退内置
+            return entries
+        for e in entries:
+            if e["anchor"] in sections:
+                body = sections[e["anchor"]]
+                # 正文压缩：去代码围栏注释行以外的空行，限制长度
+                e["body"] = body[:700]
+    return entries
+
+
+def select_knowledge(text: str, max_items: int = 2) -> str:
+    """按 intent/对话文本关键词检索知识条目，返回注入块（无命中返回空串）。"""
+    if not text:
+        return ""
+    low = text.lower()
+    scored = []
+    for e in _entries():
+        score = sum(1 for kw in e["keywords"] if kw.lower() in low)
+        if score > 0:
+            scored.append((score, e))
+    scored.sort(key=lambda x: -x[0])
+    top = [e for _, e in scored[:max_items]]
+    if not top:
+        return ""
+    lines = ["## 相关知识（按你的需求从平台手册检索）"]
+    for e in top:
+        lines.append(f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}")
+    return "\n".join(lines)
+
+
+def function_names_line() -> str:
+    """全函数纯签名一行（紧凑目录，不含长说明——说明由命中条目承载）。"""
+    from app.template.manual import list_functions
+
+    return " | ".join(fn["signature"] for fn in list_functions())
+
+
+def select_functions(text: str, max_items: int = 4) -> str:
+    """intent/历史中**点名**的函数 → 注入其签名+示例（按需详情）。"""
+    if not text:
+        return ""
+    from app.template.manual import list_functions
+
+    low = text.lower()
+    out = []
+    for fn in list_functions():
+        if fn["name"].lower() in low:
+            out.append(f"- {fn['signature']} {fn['description']} 示例：{fn['example']}")
+        if len(out) >= max_items:
+            break
+    return "\n".join(out)

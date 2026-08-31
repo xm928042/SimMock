@@ -36,7 +36,7 @@ from app.template.context import build_default_context
 from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
 from app.template.json_ast import render_json
-from app.template.manual import list_functions
+from app.services.ai_knowledge import function_names_line, select_functions, select_knowledge
 
 logger = logging.getLogger(__name__)
 
@@ -178,47 +178,47 @@ def ai_enabled() -> bool:
     return bool(s.ai_base_url and s.ai_api_key and s.ai_model)
 
 
-def _function_catalog() -> str:
-    """从 manual.py 元数据生成函数目录（签名 + 说明），保证与实现一致。"""
-    lines = []
-    for fn in list_functions():
-        lines.append(f"- {fn['signature']} —— {fn['description']}")
-    return "\n".join(lines)
+def build_system_prompt(intent: str = "", knowledge_text: str = "") -> str:
+    """系统提示词（2026-08-31 知识检索版）。
 
-
-def build_system_prompt() -> str:
-    return f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
+    结构：回复协议（不变）→ 语法速查（细则下沉到知识条目）→
+    紧凑函数目录（纯签名一行）→ 按需求检索的知识条目/函数详情。
+    相比全量注入：prompt 更小、注意力集中在当前需求相关的细则上。
+    """
+    scan = intent + " " + knowledge_text
+    knowledge = select_knowledge(scan)
+    fn_details = select_functions(scan)
+    parts = [
+        f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
 
 ## 回复协议（最高优先级，违反即失败）
 1. 你的整个回复必须且只能是**一个** JSON 对象：第一个字符是 {{ ，最后一个字符是 }}
 2. 严格禁止：markdown 代码块（```）、{{ }} 前后的任何解释/寒暄文字、<think> 思考过程、多个 JSON 对象
 3. 固定结构（解释与交付物分离）：
-{{"template": "<完整模板字符串>", "explain": "<为什么这么做>", "syntax_notes": ["<关键语法逐条解释>"]}}
+{{"template": "<完整模板字符串>", "explain": "<为什么这么做>", "syntax_notes": ["<关键语法逐条解释，2-3 条>"]}}
    - explain / syntax_notes 承载全部解释（为什么这么写），template 是交付物本体
    - 解释只允许出现在这两个字段里，绝不允许出现在 JSON 对象之外
 
-## 平台模板语法（唯一真相，必须严格遵守，不要使用其他平台的语法）
-
-1. 表达式：字符串里用 ${{...}} 包表达式；整段字符串只有一个 ${{...}} 时保留原生类型（布尔/数字/对象），混合拼接则转字符串。
-2. 请求上下文（点号或下标访问）：
-   - request.method / request.path / request.headers['X-Xxx']（key 大小写不敏感）/ request.query.foo
-   - request.body：请求体原始字符串；request.json：请求体解析成的 JSON 对象（解析失败为 null）；request.body_json 是 request.json 的别名
-   - request.form.foo（表单）；path_params.id（路径参数 /orders/{{id}}）；client_ip
-3. JSON 模式指令（只在 JSON 对象层用）：
-   - $set：必须是对象第一个 key，值为 {{变量名: 表达式}}，如 {{"$set": {{"n": "${{random_int(1,5)}}"}}}}
-   - $if/$then/$else：$if 的值是**表达式本身，不要包 ${{}}**，如 {{"$if": "request.json.user.vip == true", "$then": {{...}}, "$else": {{...}}}}
-   - $switch：值必须是**数组**，每个分支是 {{"$if": 条件, "$then": 结果}}，最后可加 {{"$else": 结果}}；不要用 $cases/$default 对象写法
-   - $repeat：只能出现在**数组首元素**，格式 ["${{repeat(次数或数组)}}", 模板元素...]；遍历数组用 ["${{repeat(request.json.items, as='it')}}", ...]；循环内可用 index(0起)/index1(1起)/total/first/last；上限 10000
-   - $raw：{{"$raw": 原样内容}}，内容不做模板求值
-4. 转义：字面量 "${{" 写作 "$${{"；单独的 $ 不需要转义。
-5. 变量命名空间：${{vars.project.xxx}} 是数据银行手动变量；${{vars.bank.xxx}} 是前置步骤捕获的变量。
-6. 内置函数目录（可直接调用）：
-{_function_catalog()}
-
-## 补充说明
-template 的值是完整模板字符串（JSON 模板要序列化成字符串放进 JSON）。
-syntax_notes 每条聚焦一个语法点（如 $switch 为什么用数组、request.json 的点号路径含义），2-5 条。
+## 模板语法速查（细则见下方"相关知识"）
+1. 表达式：字符串里 ${{...}} 包表达式；整段只有一个 ${{...}} 时保留原生类型，混合拼接转字符串
+2. 上下文：request.method/path/headers['X-Xxx']/query.foo/body/json(别名 body_json)/form.foo、path_params.id、client_ip
+3. JSON 指令：$set 必须是对象第一个 key；$if 的值是表达式本身**不要包 ${{}}**；$switch：值必须是**数组**（分支 {{"$if":..,"$then":..}}，末尾可加 {{"$else":..}}）；$repeat 只在**数组首元素** ["${{repeat(...)}}", 元素...]（循环变量 index/index1/total/first/last，上限 10000）；$raw 原样输出
+4. 转义：字面量 "${{" 写作 "$${{"
+5. 变量：${{vars.project.xxx}} 数据银行手动变量；${{vars.bank.xxx}} 前置步骤捕获变量；字段缺失建议 default(表达式, 兜底值)
+6. 可用函数（签名一览，用法见下方命中的函数详情）：
+{function_names_line()}
 """
+    ]
+    if fn_details:
+        parts.append("## 你提到的函数（用法详情）\n" + fn_details + "\n")
+    if knowledge:
+        parts.append(knowledge + "\n")
+    parts.append(
+        "## 补充说明\n"
+        "template 的值是完整模板字符串（JSON 模板要序列化成字符串放进 JSON）。\n"
+        "若需求依赖请求体字段，优先用 request.json.xxx 引用。\n"
+    )
+    return "".join(parts)
 
 
 def build_user_prompt(
