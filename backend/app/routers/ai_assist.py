@@ -447,7 +447,6 @@ def _utcnow_now():
     return datetime.now(timezone.utc)
 
 
-@router.get("/projects/{project_id}/ai/conversations")
 @router.get("/projects/{project_id}/ai/history")
 async def list_ai_history(
     session: SessionDep, project: ProjectDep, limit: int = 50
@@ -511,6 +510,7 @@ async def list_ai_history(
     return out
 
 
+@router.get("/projects/{project_id}/ai/conversations")
 async def list_ai_conversations(
     session: SessionDep, project: ProjectDep, kind: str | None = None
 ):
