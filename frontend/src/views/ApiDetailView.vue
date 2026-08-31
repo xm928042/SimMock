@@ -219,6 +219,7 @@
           :project-id="form.project_id"
           :mock-base-url="mockBaseUrl"
           :api-path="form.path || '/'"
+          :api-method="form.method || 'GET'"
           @saved="onExampleSaved"
         />
         <el-empty v-else description="请选择左侧响应模板进行编辑" />

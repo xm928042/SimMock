@@ -277,8 +277,8 @@
                 <el-icon><collection /></el-icon><span class="btn-text">函数库</span>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="试一试：用模拟请求渲染模板" placement="top">
-              <el-button size="small" @click="tryVisible = true">
+            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
+              <el-button size="small" @click="onOpenTry">
                 <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
               </el-button>
             </el-tooltip>
@@ -389,6 +389,7 @@ import {
 } from '@/api/template'
 import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
+import { smartFillCtx } from '@/utils/smartRequest'
 import KvEditor from './KvEditor.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import HelpIcon from '@/components/common/HelpIcon.vue'
@@ -411,6 +412,8 @@ const props = defineProps<{
   mockBaseUrl?: string
   /** 当前 API 的 path（如 /test），试一试打开时填进模拟上下文的 path 默认值 */
   apiPath?: string
+  /** 当前 API 的 method（GET/POST/...），试一试打开时对齐模拟请求方式 */
+  apiMethod?: string
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
@@ -492,11 +495,12 @@ function removePreStep(i: number) {
   ;(form.pre_steps || []).splice(i, 1)
 }
 
-/** AI 助手结果应用：openTry=true 时顺带打开「试一试」真实发送验证 */
+/** AI 助手结果应用：openTry=true 时顺带打开「试一试」真实发送验证。
+ * 走 onOpenTry 让新模板里引用的 request.json.* 也自动生成 body 建议。 */
 function onAiApply(template: string, openTry: boolean) {
   onResponseBodyChange(template)
   if (openTry) {
-    tryVisible.value = true
+    onOpenTry()
     ElMessage.success('已填入模板并打开试一试，点「测试发送」真实验证（记得保存）')
   } else {
     ElMessage.success('已应用到模板编辑器（记得保存）')
@@ -743,6 +747,27 @@ const requestCtx = ref<RequestCtx>({
   body: '',
   client_ip: '',
 })
+
+/**
+ * 打开「试一试」前智能预填（2026-08-31 用户需求）：
+ * 把命中该模板所必需的请求信息自动带进模拟上下文，减少手填——
+ * - method/path 对齐所属 API（apiMethod/apiPath）
+ * - match_headers/match_query 的可还原条件回填（如 header num 必须=1 → 自动填 num=1）
+ * - body 两层合成：match_body 条件 + 模板里 request.json.* 引用的建议值
+ *   （如 repeat(request.json.num) 或 default(request.json.num, 3) → 生成 {"num": 3}）
+ * 只补缺不覆盖：用户已调过的 header/query/body 键保持不动。
+ */
+function onOpenTry() {
+  requestCtx.value = smartFillCtx(requestCtx.value, {
+    apiMethod: props.apiMethod,
+    apiPath: props.apiPath,
+    matchHeaders: (form.match_headers as any) || null,
+    matchQuery: (form.match_query as any) || null,
+    matchBody: (form.match_body as any) || null,
+    template: form.response_body,
+  })
+  tryVisible.value = true
+}
 
 let previewTimer: ReturnType<typeof setTimeout> | null = null
 
