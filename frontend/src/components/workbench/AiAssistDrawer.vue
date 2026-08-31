@@ -49,20 +49,21 @@
         </el-tooltip>
       </div>
 
-      <!-- 任务栏：进行中/近期生成任务（支持多任务并行，刷新/关闭后仍可找回） -->
+      <!-- 任务栏：一行一个任务（内容摘要 + 时间 + 查看结果），刷新/关闭后仍可找回 -->
       <div v-if="tasks.length" class="aa-task-bar">
-        <span class="aa-task-title">生成任务</span>
-        <div v-for="t in tasks" :key="t.key" class="aa-task-item">
-          <el-tag size="small" :type="t.conversationId ? 'primary' : 'info'">
-            {{ t.conversationId ? `会话 #${t.conversationId}` : '新会话' }}
+        <div class="aa-task-head">
+          <span class="aa-task-title">生成任务（{{ tasks.length }}）</span>
+          <el-button link size="small" class="aa-task-clear" @click="clearAllTasks">清除</el-button>
+        </div>
+        <div v-for="t in tasks" :key="t.key" class="aa-task-row">
+          <el-tag size="small" :type="t.conversationId ? 'primary' : 'info'" class="aa-task-tag">
+            {{ t.conversationId ? `#${t.conversationId}` : '新会话' }}
           </el-tag>
+          <span class="aa-task-desc" :title="taskTitle(t)">{{ taskTitle(t) || '（无描述）' }}</span>
           <span class="aa-task-time">{{ relativeTime(t.startedAt) }}</span>
           <el-button link size="small" type="primary" :loading="checkingKey === t.key"
             @click="gotoTask(t)">查看结果</el-button>
         </div>
-        <el-button link size="small" class="aa-task-clear" aria-label="清除任务列表" @click="clearAllTasks">
-          <el-icon><close /></el-icon>
-        </el-button>
       </div>
 
       <!-- 消息流 -->
@@ -220,6 +221,13 @@ function toggleMsg(m: ThreadMsg) {
   m.expanded = !m.expanded
 }
 
+/** 任务对应会话的内容摘要：已有会话取其标题，新会话用需求文本 */
+function taskTitle(t: AiTask): string {
+  if (t.title) return t.title
+  const cv = conversations.value.find((c) => c.id === t.conversationId)
+  return cv?.title || ''
+}
+
 function relativeTime(ts: number): string {
   const diff = Date.now() - ts
   if (diff < 60_000) return '刚刚'
@@ -270,6 +278,8 @@ interface AiTask {
   conversationId: number // 0 = 新会话（结果会话 ID 由后端生成）
   assistantCount: number
   startedAt: number
+  /** 会话内容摘要（生成时的需求文本；新会话结果会话标题未知时展示它） */
+  title: string
 }
 
 const tasks = ref<AiTask[]>([])
@@ -301,7 +311,7 @@ function persistTasks() {
   localStorage.setItem(TASK_KEY, JSON.stringify({ ...others, [String(props.projectId)]: tasks.value }))
 }
 
-function writeTask(conversationId: number, assistantCount: number) {
+function writeTask(conversationId: number, assistantCount: number, title: string) {
   syncTasks()
   const task: AiTask = {
     key: `${conversationId}-${Date.now()}`,
@@ -309,6 +319,7 @@ function writeTask(conversationId: number, assistantCount: number) {
     conversationId,
     assistantCount,
     startedAt: Date.now(),
+    title: title.slice(0, 60),
   }
   // 同一会话重复生成 → 覆盖旧任务；新会话（0）每次都是新任务
   const idx = conversationId
@@ -536,6 +547,7 @@ async function onGenerate() {
   const taskKey = writeTask(
     snapshotConvId,
     messages.value.filter((m) => m.role === 'assistant').length,
+    intent.value,
   )
   // 乐观上屏：用户消息先显示，失败在 finally 移除
   const pendingUserId = 'pending-u'
@@ -840,36 +852,48 @@ function formatOutput(out: string): string {
   flex-shrink: 0;
 }
 
-/* 生成任务栏（多任务并行，与系统轻量条风格一致） */
+/* 生成任务栏：一行一个任务，明显且可读（2026-08-31 用户反馈） */
 .aa-task-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 6px 10px;
+  flex-shrink: 0;
   margin-bottom: 10px;
+  padding: 4px 10px 6px;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
   background: var(--el-fill-color-extra-light);
-  flex-shrink: 0;
   font-size: 13px;
+}
+.aa-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 0;
 }
 .aa-task-title {
   font-weight: 600;
   color: var(--el-text-color-primary);
 }
-.aa-task-item {
-  display: inline-flex;
+.aa-task-row {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding: 5px 2px;
+  border-top: 1px solid var(--el-border-color-extra-light);
+}
+.aa-task-tag {
+  flex-shrink: 0;
+}
+.aa-task-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--el-text-color-regular);
 }
 .aa-task-time {
+  flex-shrink: 0;
   color: var(--el-text-color-secondary);
   font-size: 12px;
-}
-.aa-task-clear {
-  margin-left: auto;
-  color: var(--el-text-color-secondary);
 }
 </style>
 
@@ -884,37 +908,5 @@ function formatOutput(out: string): string {
   overflow: hidden;
   min-height: 0;
   height: auto;
-}
-
-/* 生成任务栏（多任务并行，与系统轻量条风格一致） */
-.aa-task-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 6px 10px;
-  margin-bottom: 10px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 6px;
-  background: var(--el-fill-color-extra-light);
-  flex-shrink: 0;
-  font-size: 13px;
-}
-.aa-task-title {
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-.aa-task-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.aa-task-time {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-.aa-task-clear {
-  margin-left: auto;
-  color: var(--el-text-color-secondary);
 }
 </style>
