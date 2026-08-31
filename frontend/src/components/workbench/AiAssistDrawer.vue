@@ -11,11 +11,11 @@
   <el-drawer
     :model-value="visible"
     title="AI 模板助手（会话式）"
+    class="ai-assist-drawer"
     size="60%"
     :close-on-press-escape="!generating"
     :close-on-click-modal="!generating"
     :show-close="!generating"
-    :body-style="drawerBodyStyle"
     @update:model-value="$emit('update:visible', $event)"
   >
     <div class="aa-layout">
@@ -257,10 +257,6 @@ const TASK_KEY = 'mockapi:ai-task'
 const TASK_TTL_MS = 10 * 60 * 1000
 const taskNotice = ref<{ conversationId: number } | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | null = null
-
-function drawerBodyStyle() {
-  return { display: 'flex', flexDirection: 'column', overflow: 'hidden' }
-}
 
 function readTask(): { projectId: number; conversationId: number; assistantCount: number; startedAt: number } | null {
   try {
@@ -604,13 +600,6 @@ function formatOutput(out: string): string {
   gap: 8px;
   margin-bottom: 12px;
 }
-/* 满高弹性布局（2026-08-31 用户反馈：发送按钮下方留白过多）：
-   消息流 flex:1 撑满剩余高度滚动，输入区/按钮贴底 */
-:deep(.el-drawer__body) {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
 .aa-layout {
   display: flex;
   flex-direction: column;
@@ -815,5 +804,19 @@ function formatOutput(out: string): string {
 .aa-conv-bar,
 .aa-form {
   flex-shrink: 0;
+}
+</style>
+
+<style>
+/* 抽屉满高弹性布局：EP Drawer 会 teleport 到 body，scoped :deep 与
+   body-style 都够不到 .el-drawer__body（2026-08-31 两次修复失败根因），
+   只能用全局类选择器。min-height:0 是关键——body 作为 flex 子项默认
+   min-height:auto 会被消息内容撑高，把底部输入区挤出视口。 */
+.el-drawer.ai-assist-drawer .el-drawer__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+  height: auto;
 }
 </style>
