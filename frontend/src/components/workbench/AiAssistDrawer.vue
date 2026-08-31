@@ -731,9 +731,28 @@ async function onGenerate() {
     messages.value.filter((m) => m.role === 'assistant').length,
     intent.value,
   )
-  // 新会话场景：后端已在请求开始时落库会话+用户消息，稍后刷新下拉使其可选中打开
+  // 新会话场景：后端在请求开始时就落库会话+用户消息——稍后刷新下拉，
+  // 按标题找到刚创建的会话，把任务/生成状态/视图都切换过去，
+  // 用户即可在该会话里看到自己的提问 + 生成中占位卡 + 停止按钮
   if (!snapshotConvId) {
-    setTimeout(() => void loadConversations(), 1500)
+    setTimeout(async () => {
+      await loadConversations()
+      const prefix = intent.value.trim().slice(0, 20)
+      if (!prefix) return
+      const hit = [...conversations.value]
+        .filter((cv) => cv.kind === 'template' && (cv.title || '').startsWith(prefix))
+        .sort((a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''))[0]
+      if (!hit) return
+      const t = tasks.value.find((x) => x.conversationId === 0)
+      if (t) {
+        t.conversationId = hit.id
+        persistTasks()
+      }
+      generatingConvId.value = hit.id
+      // 视图与下拉都切到真实会话（user 消息已落库，打开即见提问+生成中状态）
+      conversationId.value = hit.id
+      await onSelectConversation(hit.id)
+    }, 1500)
   }
   // 乐观上屏：用户消息先显示，失败在 finally 移除
   const pendingUserId = 'pending-u'
@@ -760,10 +779,18 @@ async function onGenerate() {
       { signal: currentAbort.value?.signal },
     )
     lastResult.value = data
-    // 用真实落库结果替换乐观消息
-    const idx = messages.value.findIndex((m) => m.id === pendingUserId)
-    if (idx >= 0) messages.value.splice(idx, 1, { id: 'u' + Date.now(), role: 'user', content: intent.value })
-    else messages.value.push({ id: 'u' + Date.now(), role: 'user', content: intent.value })
+    // 用真实落库结果替换乐观消息；若中途已切到结果会话视图（user 消息
+    // 已由后端落库），重拉消息而不是本地 push——避免重复气泡
+    if (conversationId.value === data.conversation_id) {
+      const idx = messages.value.findIndex((m) => m.id === pendingUserId)
+      if (idx >= 0) messages.value.splice(idx, 1)
+      await onSelectConversation(data.conversation_id)
+      foldAllButLast()
+    } else {
+      const idx = messages.value.findIndex((m) => m.id === pendingUserId)
+      if (idx >= 0) messages.value.splice(idx, 1, { id: 'u' + Date.now(), role: 'user', content: intent.value })
+      else messages.value.push({ id: 'u' + Date.now(), role: 'user', content: intent.value })
+    }
     // 新回复入列前收起全部旧轮次 → 本轮展开（默认展示最新）
     messages.value.forEach((m) => {
       if (m.role === 'assistant') m.expanded = false

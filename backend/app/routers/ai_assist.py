@@ -701,14 +701,25 @@ async def template_assist(
             syntax_notes=[], render_ok=False, sample_output=None,
             error="已停止生成", attempts=0,
         )
+    except GenerationCancelled:
+        raise  # 已在上面单独捕获（此分支保底，防未来调整顺序）
     except Exception as e:
-        # 生成异常也落一条失败回复：会话不悬挂"生成中"状态
+        # assist() 内部的一切失败（未启用/截断/上游 4xx/网络）都对话化：
+        # 落库失败回复并正常返回——此时用户消息已落库，返回 400/502 只会让
+        # 前端视图空白、会话悬挂"生成中"（2026-08-31 用户实测）。
+        # 未启用的引导文案随 error 返回，前端显示在会话内的未通过卡里。
+        msg = e.message if isinstance(e, AppError) else f"{type(e).__name__}: {e}"
         await _append_messages(
             session,
             conv,
-            {"explain": "", "render_ok": False, "error": f"{type(e).__name__}: {e}", "attempts": 0},
+            {"explain": "", "render_ok": False, "error": msg, "attempts": 0},
         )
-        raise
+        await session.commit()
+        return TemplateAssistResult(
+            conversation_id=conv.id, template="", explain="",
+            syntax_notes=[], render_ok=False, sample_output=None,
+            error=msg, attempts=0,
+        )
     await _append_messages(session, conv, result)
     return TemplateAssistResult(conversation_id=conv.id, **result)
 

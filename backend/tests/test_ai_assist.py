@@ -90,7 +90,8 @@ def test_validate_template_not_json():
     assert "JSON" in (err or "")
 
 
-async def test_ai_disabled_returns_400(session):
+async def test_ai_disabled_returns_error_in_conversation(session):
+    """未启用 AI：对话化——user 消息已落库，返回 200 + 失败回复（引导文案在 error 里）。"""
     _, p = await _seed(session, "aioff")
     get_settings.cache_clear()  # 确保未配置 AI
     async with AsyncClient(
@@ -101,8 +102,11 @@ async def test_ai_disabled_returns_400(session):
             headers=_bearer("alice"),
             json={"intent": "返回订单列表"},
         )
-    assert r.status_code == 400
-    assert "AI 助手未启用" in r.text and "数据银行" in r.text
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["render_ok"] is False
+    assert "AI 助手未启用" in body["error"] and "数据银行" in body["error"]
+    assert body["conversation_id"] > 0
 
 
 async def test_ai_assist_good_first_attempt(session, ai_env, monkeypatch):
@@ -539,9 +543,13 @@ async def test_assist_stops_immediately_on_upstream_4xx(session, ai_env, monkeyp
             headers=_bearer("alice"),
             json={"intent": "x"},
         )
-    assert r.status_code == 502, r.text
+    # 对话化后返回 200 + render_ok=false（错误入会话记录），核心语义不变：
+    # 只调 1 次，不重试轰炸
+    assert r.status_code == 200, r.text
     assert len(calls) == 1, "配置类错误不应重试"
-    assert "修正" in r.text
+    body = r.json()
+    assert body["render_ok"] is False
+    assert "API Key 无效" in body["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -880,7 +888,7 @@ async def test_double_active_config_no_500(session, ai_env):
 
 
 async def test_template_assist_upstream_4xx_no_retry_loop(session, ai_env, monkeypatch):
-    """上游 4xx（配置错误）立即 502 终止：不进入 3 轮回喂轰炸。"""
+    """上游 4xx（配置错误）立即终止：不进入 3 轮回喂轰炸；对话化返回 200。"""
     _, p = await _seed(session, "up4xx")
     calls = []
 
@@ -897,7 +905,8 @@ async def test_template_assist_upstream_4xx_no_retry_loop(session, ai_env, monke
             headers=_bearer("alice"),
             json={"intent": "x"},
         )
-    assert r.status_code == 502
+    assert r.status_code == 200, r.text
+    assert r.json()["render_ok"] is False
     assert len(calls) == 1, "上游 4xx 不应重试"
 
 
@@ -919,7 +928,8 @@ async def test_blank_base_url_rejected_on_create_and_assist(session):
                   "api_key": "k", "model": "m"},
         )
         assert r.status_code == 400, r.text
-        # 直接入库空串（模拟存量脏数据）→ assist 应 400 而非 NameError 500
+        # 直接入库空串（模拟存量脏数据）→ 对话化：user 消息已落库，
+        # 返回 200 + 失败回复（base_url 错误文案在 error 里），不再 500/400 空视图
         from app.models.ai_config import AIConfig
         session.add(AIConfig(scope="public", name="空串", base_url="",
                              api_key_enc=encrypt_secret("k"), model="m", is_active=True))
@@ -929,8 +939,10 @@ async def test_blank_base_url_rejected_on_create_and_assist(session):
             headers=_bearer("alice"),
             json={"intent": "x"},
         )
-    assert r2.status_code == 400
-    assert "base_url 无效或为空" in r2.text
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert body["render_ok"] is False
+    assert "base_url 无效或为空" in body["error"]
 
 
 async def test_update_base_url_none_rejected(session):
