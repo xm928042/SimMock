@@ -688,7 +688,9 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     tried: list[str] = []
     # 基准评测可覆盖 max_tokens/thinking（benchmark/runner.py 设置；
     # 生产路径无覆盖 → 默认 4000、不带 thinking 参数，行为不变）
-    max_tokens = globals().get("_benchmark_max_tokens") or 4000
+    # 基准评测落地（docs/superpowers/reports/2026-08-31-ai-benchmark-report.md）：
+    # 8000 下截断 3→1、通过率 9→10/20；多出的 token 消耗是消除截断失败的代价
+    max_tokens = globals().get("_benchmark_max_tokens") or 8000
     payload = {
         "model": settings.model,
         "messages": messages,
@@ -891,7 +893,7 @@ async def assist(
     max_attempts: int = _MAX_ATTEMPTS,
     history: list[dict[str, str]] | None = None,
     is_disconnected: Any = None,
-    prompt_variant: str = "current",
+    prompt_variant: str = "enhanced",
     attempt_logger: Any = None,
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
