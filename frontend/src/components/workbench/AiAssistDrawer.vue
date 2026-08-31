@@ -221,6 +221,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
+import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { formatTime } from '@/utils/datetime'
 import { ArrowDown, Clock, Close, Delete, EditPen, Finished, Plus, Promotion } from '@element-plus/icons-vue'
 import {
@@ -705,6 +706,11 @@ async function onGenerate() {
   // P1 死锁修复（第六轮评审）：JSON 校验是纯同步计算且无副作用，
   // 必须放在 generating=true / 乐观上屏之前——否则校验失败 return
   // 会绕过 finally 的 generating 复位，叠加三路关闭禁用即抽屉死锁
+  // 意图守卫：无意义输入（纯数字/重复字符）直接引导，不烧 LLM 调用
+  if (meaninglessIntent(intent.value)) {
+    ElMessage.warning(INTENT_HINT)
+    return
+  }
   let body: unknown = undefined
   if (bodyText.value.trim()) {
     try {

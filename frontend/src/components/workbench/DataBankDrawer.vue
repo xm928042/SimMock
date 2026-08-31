@@ -379,6 +379,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
 import { Plus, Promotion } from '@element-plus/icons-vue'
 import {
@@ -734,6 +735,10 @@ async function loadStatusHint() {
 }
 
 async function onGenerateSql() {
+  if (meaninglessIntent(aiSqlIntent.value)) {
+    ElMessage.warning(INTENT_HINT)
+    return
+  }
   if (!props.projectId || !opForm.value.datasource_id) {
     ElMessage.warning('请先选择数据源')
     return
