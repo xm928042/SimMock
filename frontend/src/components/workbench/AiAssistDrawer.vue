@@ -128,6 +128,7 @@
 import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
+import { prettyTemplate } from '@/utils/templateFormat'
 import { MagicStick } from '@element-plus/icons-vue'
 import {
   aiStatus,
@@ -223,7 +224,8 @@ function parseAssistant(content: string): ThreadMsg['parsed'] {
   try {
     const obj = JSON.parse(content)
     return {
-      template: obj.template,
+      // AI 常输出压缩单行 JSON：展示与应用统一美化（应用模板自动格式化）
+      template: prettyTemplate(obj.template),
       explain: obj.explain,
       syntax_notes: Array.isArray(obj.syntax_notes) ? obj.syntax_notes : [],
       render_ok: obj.render_ok,
@@ -334,7 +336,7 @@ async function onGenerate() {
         attempts: data.attempts,
       },
       parsed: {
-        template: data.template ?? '',
+        template: prettyTemplate(data.template ?? ''),
         explain: data.explain,
         syntax_notes: data.syntax_notes,
         render_ok: data.render_ok,
