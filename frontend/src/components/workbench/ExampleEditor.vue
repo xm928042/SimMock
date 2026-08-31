@@ -495,15 +495,31 @@ function removePreStep(i: number) {
   ;(form.pre_steps || []).splice(i, 1)
 }
 
-/** AI 助手结果应用：openTry=true 时顺带打开「试一试」真实发送验证。
- * 走 onOpenTry 让新模板里引用的 request.json.* 也自动生成 body 建议。 */
-function onAiApply(template: string, openTry: boolean) {
+/**
+ * AI 助手结果应用（2026-08-31 三种动作）：
+ * - editor：只填入编辑器（草稿），不保存
+ * - try：先自动保存再打开试一试——「测试发送」真打 mock 端点读的是
+ *   数据库里的模板，不保存的话命中的仍是旧模板（用户实测踩坑）
+ * - save：填入并保存，不打开抽屉
+ * try/save 失败（校验不通过等）不打开试一试，避免误导。
+ */
+async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
   onResponseBodyChange(template)
-  if (openTry) {
-    onOpenTry()
-    ElMessage.success('已填入模板并打开试一试，点「测试发送」真实验证（记得保存）')
-  } else {
+  if (mode === 'editor') {
     ElMessage.success('已应用到模板编辑器（记得保存）')
+    return
+  }
+  try {
+    await onSave()
+  } catch {
+    ElMessage.error('保存失败，已填入编辑器，请检查表单修正后再试')
+    return
+  }
+  if (mode === 'try') {
+    onOpenTry()
+    ElMessage.success('已保存并打开试一试，点「测试发送」验证的将是新模板')
+  } else {
+    ElMessage.success('已应用到模板并保存')
   }
 }
 

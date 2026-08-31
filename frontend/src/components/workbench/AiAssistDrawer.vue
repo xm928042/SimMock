@@ -76,10 +76,13 @@
               </template>
               <div v-if="m.parsed?.template" class="aa-apply-row">
                 <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
-                  @click="$emit('apply', m.parsed.template, false)">应用到模板编辑器</el-button>
-                <el-button size="small" type="success" plain :disabled="!m.parsed?.render_ok"
-                  @click="$emit('apply', m.parsed.template, true)">应用并试一试</el-button>
-                <span class="aa-hint">应用后请保存，再用试一试真实发送验证</span>
+                  @click="$emit('apply', m.parsed.template, 'editor')">应用到模板编辑器</el-button>
+                <el-tooltip content="自动保存到数据库后再打开试一试——否则「测试发送」命中的仍是旧模板" placement="top">
+                  <el-button size="small" type="success" plain :disabled="!m.parsed?.render_ok"
+                    @click="$emit('apply', m.parsed.template, 'try')">应用并试一试</el-button>
+                </el-tooltip>
+                <el-button size="small" type="success" :disabled="!m.parsed?.render_ok"
+                  @click="$emit('apply', m.parsed.template, 'save')">应用并保存</el-button>
               </div>
             </div>
           </template>
@@ -166,7 +169,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
-  (e: 'apply', template: string, openTry: boolean): void
+  (e: 'apply', template: string, mode: 'editor' | 'try' | 'save'): void
   (e: 'gotoBank'): void
 }>()
 
@@ -452,10 +455,6 @@ function formatOutput(out: string): string {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
-}
-.aa-hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
 }
 .aa-form {
   margin-top: 4px;
