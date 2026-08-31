@@ -157,9 +157,10 @@
       </el-form>
 
       <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
-      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="640px" append-to-body>
+      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="860px" append-to-body
+        class="aa-history-dialog">
         <el-table :data="historyList" size="small" max-height="440">
-          <el-table-column label="会话" min-width="240">
+          <el-table-column label="会话" min-width="380">
             <template #default="{ row }">
               <span class="aa-hist-id">#{{ row.id }}</span>
               <span class="aa-hist-title" :title="row.title">{{ row.title }}</span>
@@ -1024,6 +1025,14 @@ function formatOutput(out: string): string {
 .aa-hist-title {
   color: var(--el-text-color-primary);
 }
+.aa-history-dialog .aa-hist-title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+}
 .aa-hist-hint {
   margin-top: 8px;
   font-size: 12px;
@@ -1074,6 +1083,14 @@ function formatOutput(out: string): string {
 }
 .aa-hist-title {
   color: var(--el-text-color-primary);
+}
+.aa-history-dialog .aa-hist-title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
 }
 .aa-hist-hint {
   margin-top: 8px;
