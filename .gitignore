@@ -39,3 +39,4 @@ frontend/src/main.js
 # 构建产物 / 本地文件
 db_url
 *.tar.gz
+backend/benchmark/results/
