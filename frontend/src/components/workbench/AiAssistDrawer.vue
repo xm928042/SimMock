@@ -34,7 +34,7 @@
 
       <div class="aa-conv-bar">
         <el-select v-model="conversationId" size="small" placeholder="新会话" style="width: 260px"
-          :disabled="generating" @change="onSelectConversation">
+          @change="onSelectConversation">
           <el-option :value="0" label="＋ 新会话" />
           <el-option v-for="cv in conversations" :key="cv.id" :value="cv.id"
             :label="`#${cv.id} ${cv.title}`" />
@@ -135,10 +135,11 @@
             </div>
           </template>
         </div>
-        <!-- 任务状态占位卡：生成中可见，多轮重试时用户不至于以为卡死 -->
-        <div v-if="generating" class="aa-generating">
+        <!-- 任务状态占位卡：生成中可见（仅发起会话视图），支持停止 -->
+        <div v-if="generating && conversationId === generatingConvId" class="aa-generating">
           <span class="aa-dots"><i></i><i></i><i></i></span>
           <span>AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度</span>
+          <el-button size="small" type="danger" plain class="aa-stop" @click="stopGeneration">停止生成</el-button>
         </div>
       </div>
 
@@ -264,6 +265,13 @@ const intent = ref('')
 const bodyText = ref('')
 const queryText = ref('')
 const generating = ref(false)
+const generatingConvId = ref<number | null>(null) // 生成所属会话（占位卡只在该会话显示）
+const currentAbort = ref<AbortController | null>(null)
+
+/** 停止生成：取消等待中的请求；后端结果仍会落库（可在任务栏/会话里查看） */
+function stopGeneration() {
+  currentAbort.value?.abort()
+}
 
 // ===== 任务状态（2026-08-31）：刷新可恢复 + 多任务并行 =====
 // 生成请求发往后端即开始落库（用户刷新/关闭，结果仍会存入会话）。
@@ -343,20 +351,37 @@ function clearAllTasks() {
   stopPolling()
 }
 
-/** 抽屉打开时同步任务栏（刷新恢复入口） */
+/** 抽屉打开时同步任务栏并立即检查：已完成 → 主动提醒「请查看」；
+ *  未完成 → 继续轮询（2026-08-31 用户反馈：之前打开毫无反应） */
 function checkTasksOnOpen() {
   syncTasks()
+  if (tasks.value.length) void autoCheckTasks()
 }
 
-/** 单次检查一个任务：完成 → 移除 + 提示 + 跳转；未完成返回 false */
-async function pollOnce(t: AiTask): Promise<boolean> {
+async function autoCheckTasks() {
+  for (const t of [...tasks.value]) {
+    try {
+      await pollOnce(t, false) // 只提醒不跳转，是否查看由用户决定
+    } catch {
+      /* 单个任务检查失败静默 */
+    }
+  }
+  if (tasks.value.length) startPolling()
+}
+
+/** 单次检查一个任务：完成 → 移除 + 提示；jump=是否自动跳转查看 */
+async function pollOnce(t: AiTask, jump = true): Promise<boolean> {
   if (t.conversationId) {
     const { data } = await getAIConversationMessages(t.projectId, t.conversationId)
     const count = data.messages.filter((m) => m.role === 'assistant').length
     if (count <= t.assistantCount) return false
     removeTask(t.key)
-    ElMessage.success(`会话 #${t.conversationId} 生成已完成，已加载最新结果`)
-    if (conversationId.value !== t.conversationId) await onSelectConversation(t.conversationId)
+    if (jump) {
+      ElMessage.success(`会话 #${t.conversationId} 生成已完成，已加载最新结果`)
+      if (conversationId.value !== t.conversationId) await onSelectConversation(t.conversationId)
+    } else {
+      ElMessage.success(`AI 任务已完成（会话 #${t.conversationId}），请查看`)
+    }
     return true
   }
   // 新会话：按会话列表 updated_at 定位结果会话
@@ -364,8 +389,12 @@ async function pollOnce(t: AiTask): Promise<boolean> {
   const hit = data.find((cv) => cv.updated_at && Date.parse(cv.updated_at) >= t.startedAt - 5000)
   if (!hit) return false
   removeTask(t.key)
-  ElMessage.success(`生成已完成（会话 #${hit.id}），已加载最新结果`)
-  await onSelectConversation(hit.id)
+  if (jump) {
+    ElMessage.success(`生成已完成（会话 #${hit.id}），已加载最新结果`)
+    await onSelectConversation(hit.id)
+  } else {
+    ElMessage.success(`AI 任务已完成（会话 #${hit.id}），请查看`)
+  }
   return true
 }
 
@@ -542,7 +571,10 @@ async function onGenerate() {
     }
   }
   generating.value = true
+  let cancelled = false // 停止的请求：后端仍可能落库，任务保留待提醒
   const snapshotConvId = conversationId.value
+  generatingConvId.value = snapshotConvId
+  currentAbort.value = new AbortController()
   // 任务登记：刷新/关闭后任务栏可找回（结果总会落库不丢失）
   const taskKey = writeTask(
     snapshotConvId,
@@ -556,19 +588,23 @@ async function onGenerate() {
   try {
     const bank: Record<string, string> = {}
     for (const [k, v] of Object.entries(sampleVars.value)) bank[k] = v
-    const { data } = await aiTemplateAssist(props.projectId, {
-      intent: intent.value,
-      mode: props.mode,
-      context: {
-        method: 'GET',
-        path: '/',
-        query: parseKv(queryText.value),
-        body,
+    const { data } = await aiTemplateAssist(
+      props.projectId,
+      {
+        intent: intent.value,
+        mode: props.mode,
+        context: {
+          method: 'GET',
+          path: '/',
+          query: parseKv(queryText.value),
+          body,
+        },
+        current_template: props.currentTemplate || undefined,
+        sample_vars: { bank, project: {} },
+        conversation_id: conversationId.value || undefined,
       },
-      current_template: props.currentTemplate || undefined,
-      sample_vars: { bank, project: {} },
-      conversation_id: conversationId.value || undefined,
-    })
+      { signal: currentAbort.value?.signal },
+    )
     lastResult.value = data
     // 用真实落库结果替换乐观消息
     const idx = messages.value.findIndex((m) => m.id === pendingUserId)
@@ -611,9 +647,20 @@ async function onGenerate() {
     }
     intent.value = ''
     await loadConversations()
+  } catch (e) {
+    const err = e as { code?: string; name?: string }
+    if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
+      cancelled = true
+      // abort 只断开前端等待；后端通常会继续执行完并落库——
+      // 保留任务条目，完成后打开抽屉仍会收到「已完成，请查看」提醒
+      ElMessage.info('已停止等待，完成后会提醒您查看结果')
+    }
+    // 其它错误已由 axios 拦截器统一提示，这里吞掉避免 unhandled rejection
   } finally {
     generating.value = false
-    removeTask(taskKey) // 本轮已结束（成功或失败），从任务栏移除
+    generatingConvId.value = null
+    currentAbort.value = null
+    if (!cancelled) removeTask(taskKey) // 成功/失败移除；停止保留（后台可能仍落库，稍后提醒）
     // 失败/异常时移除未替换的乐观消息（成功路径已被真实消息替换）
     const idx = messages.value.findIndex((m) => m.id === pendingUserId)
     if (idx >= 0) messages.value.splice(idx, 1)
@@ -827,6 +874,9 @@ function formatOutput(out: string): string {
   color: var(--el-text-color-secondary);
   font-size: 13px;
   background: var(--el-fill-color-extra-light);
+}
+.aa-stop {
+  margin-left: auto;
 }
 .aa-dots {
   display: inline-flex;

@@ -156,11 +156,12 @@ export function aiTemplateAssist(
     max_attempts?: number
     conversation_id?: number
   },
+  options?: { signal?: AbortSignal },
 ) {
   return api.post<AiAssistResult>(
     `/api/v1/projects/${projectId}/ai/template-assist`,
     payload,
-    { timeout: AI_TIMEOUT_MS },
+    { timeout: AI_TIMEOUT_MS, signal: options?.signal },
   )
 }
 

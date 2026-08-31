@@ -45,6 +45,10 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    // 用户主动取消（如 AI 生成「停止」按钮）：不弹错误提示
+    if (error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError') {
+      return Promise.reject(error)
+    }
     const status = error?.response?.status
     const data = error?.response?.data
     // FastAPI 422 校验错误体 detail 是数组：取第一条 msg，避免弹 “[object Object]”
