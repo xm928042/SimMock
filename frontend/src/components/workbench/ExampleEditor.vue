@@ -506,7 +506,7 @@ function removePreStep(i: number) {
 async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
   onResponseBodyChange(template)
   if (mode === 'editor') {
-    ElMessage.success('已应用到模板编辑器（记得保存）')
+    ElMessage.success('已填入编辑器（未保存，可继续编辑后手动保存）')
     return
   }
   try {
@@ -519,7 +519,7 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
     onOpenTry()
     ElMessage.success('已保存并打开试一试，点「测试发送」验证的将是新模板')
   } else {
-    ElMessage.success('已应用到模板并保存')
+    ElMessage.success('已填入并保存')
   }
 }
 

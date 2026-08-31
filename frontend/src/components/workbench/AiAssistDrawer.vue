@@ -40,11 +40,14 @@
           <el-option v-for="cv in conversations" :key="cv.id" :value="cv.id"
             :label="`#${cv.id} ${cv.title}`" />
         </el-select>
-        <el-button size="small" :disabled="generating" @click="newConversation">新建会话</el-button>
-        <el-button v-if="conversationId" size="small" text type="danger" :disabled="generating"
-          @click="onDeleteConversation">
-          删除当前会话
-        </el-button>
+        <el-tooltip content="新建会话" placement="top">
+          <el-button size="small" :icon="Plus" aria-label="新建会话" :disabled="generating"
+            @click="newConversation" />
+        </el-tooltip>
+        <el-tooltip v-if="conversationId" content="删除当前会话（含全部历史）" placement="top">
+          <el-button size="small" type="danger" plain :icon="Delete" aria-label="删除当前会话"
+            :disabled="generating" @click="onDeleteConversation" />
+        </el-tooltip>
       </div>
 
       <!-- 消息流 -->
@@ -75,14 +78,18 @@
                 </ul>
               </template>
               <div v-if="m.parsed?.template" class="aa-apply-row">
-                <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
-                  @click="$emit('apply', m.parsed.template, 'editor')">应用到模板编辑器</el-button>
-                <el-tooltip content="自动保存到数据库后再打开试一试——否则「测试发送」命中的仍是旧模板" placement="top">
-                  <el-button size="small" type="success" plain :disabled="!m.parsed?.render_ok"
-                    @click="$emit('apply', m.parsed.template, 'try')">应用并试一试</el-button>
+                <el-tooltip content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
+                  <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
+                    @click="$emit('apply', m.parsed.template, 'try')">保存并试一试</el-button>
                 </el-tooltip>
-                <el-button size="small" type="success" :disabled="!m.parsed?.render_ok"
-                  @click="$emit('apply', m.parsed.template, 'save')">应用并保存</el-button>
+                <el-tooltip content="填进编辑器并立即保存，不打开试一试" placement="top">
+                  <el-button size="small" :disabled="!m.parsed?.render_ok"
+                    @click="$emit('apply', m.parsed.template, 'save')">填入并保存</el-button>
+                </el-tooltip>
+                <el-tooltip content="只填进编辑器（不保存），可继续编辑后再手动保存" placement="top">
+                  <el-button size="small" plain :disabled="!m.parsed?.render_ok"
+                    @click="$emit('apply', m.parsed.template, 'editor')">仅填入</el-button>
+                </el-tooltip>
               </div>
             </div>
           </template>
@@ -132,7 +139,7 @@ import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
-import { MagicStick } from '@element-plus/icons-vue'
+import { MagicStick, Plus, Delete } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
@@ -453,6 +460,7 @@ function formatOutput(out: string): string {
 .aa-apply-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
 }
