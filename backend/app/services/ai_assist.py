@@ -409,6 +409,7 @@ async def generate_sql(
     intent: str,
     max_attempts: int = _MAX_ATTEMPTS,
     history: list[dict[str, str]] | None = None,
+    is_disconnected: Any = None,
 ) -> dict[str, Any]:
     """AI 生成只读 SQL 并在选定数据源上真实试运行校验（失败回喂修复）。"""
     from app.services.step_runner import run_db_query, validate_readonly_sql
@@ -450,6 +451,8 @@ async def generate_sql(
     suggestions: list = []
     while attempts < max_attempts:
         attempts += 1
+        if is_disconnected is not None and await is_disconnected():
+            raise GenerationCancelled()
         try:
             content = await _call_llm(settings, messages)
         except AIUpstreamError as e:
@@ -855,6 +858,10 @@ async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dic
     }
 
 
+class GenerationCancelled(Exception):
+    """客户端断开/停止导致的生成中止（router 捕获后落"已停止"标记）。"""
+
+
 async def assist(
     session: AsyncSession,
     project_id: int,
@@ -865,6 +872,7 @@ async def assist(
     sample_vars: dict[str, Any] | None = None,
     max_attempts: int = _MAX_ATTEMPTS,
     history: list[dict[str, str]] | None = None,
+    is_disconnected: Any = None,
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
 
@@ -872,6 +880,9 @@ async def assist(
     history：会话历史（[{role, content}]），支持会话式继续修复。
     返回 {template, explain, syntax_notes, render_ok, sample_output, error, attempts}。
     只有 render_ok=True 才代表模板已经本地真实渲染通过。
+
+    is_disconnected：可选异步回调（每轮循环开始检查客户端是否已断开），
+    断开则抛 GenerationCancelled——"停止生成"的后端协作式取消。
     """
     settings = await resolve_ai_settings(session, project_id)
     if settings is None:
@@ -909,6 +920,8 @@ async def assist(
     explain = ""
     while attempts < max_attempts:
         attempts += 1
+        if is_disconnected is not None and await is_disconnected():
+            raise GenerationCancelled()
         try:
             content = await _call_llm(settings, messages)
         except AIUpstreamError as e:

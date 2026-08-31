@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +25,7 @@ from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
 from app.models.project import Project, ProjectMember
 from app.models.user import User
-from app.services.ai_assist import assist, resolve_ai_settings
+from app.services.ai_assist import GenerationCancelled, assist, resolve_ai_settings
 from app.services.secret_box import decrypt_secret, encrypt_secret
 
 router = APIRouter()
@@ -648,6 +648,7 @@ async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig
     "/projects/{project_id}/ai/template-assist", response_model=TemplateAssistResult
 )
 async def template_assist(
+    request: Request,
     session: SessionDep, project: ProjectDep, payload: TemplateAssistRequest
 ) -> TemplateAssistResult:
     """会话式模板生成：带 conversation_id 则装载历史（继续修复），否则新建会话。"""
@@ -670,6 +671,10 @@ async def template_assist(
     # 用户消息生成开始即落库：会话在下拉/历史立即可见，可打开查看与停止
     # （2026-08-31 用户实测：生成中会话完全不可见）
     await _append_user_message(session, conv, payload.intent)
+    async def _disconnected() -> bool:
+        # "停止生成"的后端协作式取消：客户端断开则中止生成循环
+        return await request.is_disconnected()
+
     try:
         result = await assist(
             session,
@@ -681,6 +686,20 @@ async def template_assist(
             sample_vars=payload.sample_vars,
             max_attempts=payload.max_attempts,
             history=history,
+            is_disconnected=_disconnected,
+        )
+    except GenerationCancelled:
+        # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态
+        await _append_messages(
+            session,
+            conv,
+            {"explain": "", "render_ok": False, "error": "已停止生成", "attempts": 0},
+        )
+        await session.commit()
+        return TemplateAssistResult(
+            conversation_id=conv.id, template="", explain="",
+            syntax_notes=[], render_ok=False, sample_output=None,
+            error="已停止生成", attempts=0,
         )
     except Exception as e:
         # 生成异常也落一条失败回复：会话不悬挂"生成中"状态

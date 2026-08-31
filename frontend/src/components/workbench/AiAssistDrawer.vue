@@ -799,16 +799,16 @@ async function onGenerate() {
     const err = e as { code?: string; name?: string }
     if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
       cancelled = true
-      // abort 只断开前端等待；后端通常会继续执行完并落库——
-      // 保留任务条目，完成后打开抽屉仍会收到「已完成，请查看」提醒
-      ElMessage.info('已停止等待，完成后会提醒您查看结果')
+      // 后端已协作式取消（客户端断开 → 生成循环中止并落"已停止"标记），
+      // 任务彻底移除：停止 = 用户明确不要了
+      ElMessage.info('已停止生成')
     }
     // 其它错误已由 axios 拦截器统一提示，这里吞掉避免 unhandled rejection
   } finally {
     generating.value = false
     generatingConvId.value = null
     currentAbort.value = null
-    if (!cancelled) removeTask(taskKey) // 成功/失败移除；停止保留（后台可能仍落库，稍后提醒）
+    removeTask(taskKey) // 成功/失败/停止都移除：停止语义 = 彻底终止
     // 失败/异常时移除未替换的乐观消息（成功路径已被真实消息替换）
     const idx = messages.value.findIndex((m) => m.id === pendingUserId)
     if (idx >= 0) messages.value.splice(idx, 1)
