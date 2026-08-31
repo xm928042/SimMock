@@ -283,8 +283,9 @@
               </el-button>
             </el-tooltip>
             <span class="tpl-toolbar-sep" aria-hidden="true" />
-            <el-tooltip content="AI 助手：用自然语言生成业务逻辑响应体，生成后本地试运行校验" placement="top">
-              <el-button size="small" type="primary" plain @click="aiVisible = true">
+            <el-tooltip content="AI 助手：有生成任务或未读结果时会呼吸提醒" placement="top">
+              <el-button size="small" type="primary" plain :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
+                @click="aiVisible = true">
                 <el-icon><promotion /></el-icon><span class="btn-text">AI 助手</span>
               </el-button>
             </el-tooltip>
@@ -455,6 +456,7 @@ import {
 import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
 import { smartFillCtx } from '@/utils/smartRequest'
+import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/aiNotify'
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
 import KvEditor from './KvEditor.vue'
@@ -840,6 +842,37 @@ const requestCtx = ref<RequestCtx>({
  *   （如 repeat(request.json.num) 或 default(request.json.num, 3) → 生成 {"num": 3}）
  * 只补缺不覆盖：用户已调过的 header/query/body 键保持不动。
  */
+// ===== AI 任务呼吸提醒（抽屉关闭后依然生效）=====
+// 与 AiAssistDrawer 共享 localStorage 任务/未读数据；抽屉内轮询负责
+// 打开时的即时反馈，这里负责抽屉关闭后的常驻检测 + 按钮呼吸。
+const aiNotifyCount = ref(0)
+let aiNotifyTimer: ReturnType<typeof setInterval> | null = null
+
+async function refreshAiNotify() {
+  if (!props.projectId) return
+  for (const t of readTasks(props.projectId)) {
+    try {
+      await checkTaskSilent(props.projectId, t)
+    } catch {
+      /* 静默重试 */
+    }
+  }
+  aiNotifyCount.value = notifyCountOf(props.projectId)
+}
+
+function startAiNotify() {
+  if (aiNotifyTimer) return
+  void refreshAiNotify()
+  aiNotifyTimer = setInterval(refreshAiNotify, 8000)
+}
+
+function stopAiNotify() {
+  if (aiNotifyTimer) {
+    clearInterval(aiNotifyTimer)
+    aiNotifyTimer = null
+  }
+}
+
 function onOpenTry() {
   requestCtx.value = smartFillCtx(requestCtx.value, {
     apiMethod: props.apiMethod,
@@ -1365,10 +1398,12 @@ function onBeforeUnload(e: BeforeUnloadEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('beforeunload', onBeforeUnload)
+  startAiNotify()
   // 首次挂载：根据已有 Content-Type 反推格式 tab
   syncFormatFromHeaders()
 })
 onBeforeUnmount(() => {
+  stopAiNotify()
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
