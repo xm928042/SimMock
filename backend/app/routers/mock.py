@@ -19,6 +19,7 @@ example 后返回；同时记录请求日志。
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 import json
 import time
@@ -42,6 +43,8 @@ from app.template import (
 )
 from app.template.context import build_default_context
 from app.reserved_paths import ALL_RESERVED_SEGMENTS
+
+logger = logging.getLogger(__name__)
 
 # 保留路径前缀（第一段就是这些值时，绝对不走 mock 引擎）
 # 保留段来源：backend/app/reserved_paths.py，避免多处维护
@@ -228,11 +231,13 @@ async def mock_entry(
     project = result.project
 
     # 合并 headers：项目级 global_headers + example.response_headers
+    # isinstance 防御：JSON 列值理论上是 dict（schema 拦截），但历史库/手改库
+    # 可能存了 list/str——免认证热路径宁可丢响应头也不能 500
     final_headers: dict[str, str] = {}
-    if project.global_headers:
+    if isinstance(project.global_headers, dict):
         for k, v in project.global_headers.items():
             final_headers[str(k)] = str(v)
-    if example.response_headers:
+    if isinstance(example.response_headers, dict):
         for k, v in example.response_headers.items():
             final_headers[str(k)] = str(v)
 
@@ -281,6 +286,11 @@ async def mock_entry(
                 session, project.id, example.pre_steps
             )
         except AppError as e:
+            # 生产排障主入口：对外 500 已脱敏，细节只在这里与调用日志
+            logger.warning(
+                "前置步骤执行失败：project=%s api=%s example=%s code=%s detail=%.500s",
+                project.id, result.api.id, example.id, e.code, e.message,
+            )
             pre_steps_error = e
 
     # 构造模板上下文：把路径参数 / headers / query / body 透传给表达式
@@ -317,6 +327,12 @@ async def mock_entry(
                 body_out = render_text(raw_body, ctx)
         except TemplateRenderError as e:
             render_failed = e
+            # 生产排障主入口：对外 500 已脱敏（不回显模板），细节只在这里
+            logger.warning(
+                "模板渲染失败：project=%s api=%s example=%s code=%s path=%s detail=%.500s",
+                project.id, result.api.id, example.id,
+                e.code, e.path, str(e),
+            )
             body_out = ""  # 失败时不回显原始模板，避免泄露内部表达式
 
     elapsed = int((time.perf_counter() - started) * 1000)

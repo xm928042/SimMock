@@ -1056,3 +1056,60 @@ def test_user_scenario_num_driven_list():
     ctx3 = build_default_context(method="POST", path="/o", body=json.dumps({"other": 1}))
     out3 = json.loads(_rj(tpl, ctx3))
     assert len(out3) == 3  # default 兜底 3
+
+
+# ---------------------------------------------------------------------------
+# dict NoneType 同类问题回归（2026-08-31）：畸形 AI 回复必须转 400/可回喂错误，
+# 不能让 AttributeError/TypeError 逃逸成 500
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", ["null", "[1,2]", '"text"', "123"])
+def test_extract_template_payload_rejects_non_object(bad):
+    from app.errors import AppError
+    from app.services.ai_assist import _extract_template_payload
+
+    with pytest.raises(AppError):
+        _extract_template_payload(bad)
+
+
+@pytest.mark.parametrize("bad", ["null", "[1,2]", '"text"', "123"])
+def test_extract_sql_payload_rejects_non_object(bad):
+    from app.errors import AppError
+    from app.services.ai_assist import _extract_sql_payload
+
+    with pytest.raises(AppError):
+        _extract_sql_payload(bad)
+
+
+def test_extract_chat_content_defends_malformed():
+    from app.errors import AppError
+    from app.services.ai_assist import _extract_chat_content
+
+    with pytest.raises(AppError):
+        _extract_chat_content([1, 2])  # 响应体是数组
+    with pytest.raises(AppError):
+        _extract_chat_content({"choices": []})  # choices 为空
+    with pytest.raises(AppError):
+        _extract_chat_content({"choices": [{"message": None}]})  # message=null
+    with pytest.raises(AppError):
+        _extract_chat_content({"choices": [{"message": {"content": None}}]})
+    with pytest.raises(AppError):
+        _extract_chat_content({"choices": [{"message": {"content": "  "}}]})
+    assert (
+        _extract_chat_content({"choices": [{"message": {"content": "hi"}}]}) == "hi"
+    )
+
+
+async def test_assist_survives_null_reply(session, ai_env, monkeypatch):
+    """模型回复 "null" 时应走回喂循环耗尽，返回 render_ok=False 而不是 500。"""
+    _, p = await _seed(session, "ainull")
+
+    async def fake_llm(settings, messages):
+        return "null"
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    result = await ai_mod.assist(session, p.id, "生成订单列表", mode="json")
+    assert result["render_ok"] is False
+    assert result["attempts"] == 3
+    assert "JSON 对象" in (result["error"] or "")

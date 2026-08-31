@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
@@ -36,6 +37,8 @@ from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
 from app.template.json_ast import render_json
 from app.template.manual import list_functions
+
+logger = logging.getLogger(__name__)
 
 _MAX_ATTEMPTS = 3
 _MAX_TEMPLATE_CHARS = 20_000
@@ -115,6 +118,10 @@ async def resolve_ai_settings(
             try:
                 key = decrypt_secret(row.api_key_enc)
             except ValueError:
+                logger.warning(
+                    "AI 配置「%s」(id=%s, scope=project) 解密失败：加密密钥已变更？",
+                    row.name, row.id,
+                )
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"AI 配置「{row.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
@@ -138,6 +145,10 @@ async def resolve_ai_settings(
         try:
             key = decrypt_secret(public.api_key_enc)
         except ValueError:
+            logger.warning(
+                "AI 配置「%s」(id=%s, scope=public) 解密失败：加密密钥已变更？",
+                public.name, public.id,
+            )
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"AI 配置「{public.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
@@ -249,8 +260,16 @@ def _extract_template_payload(text: str) -> dict[str, str]:
         except json.JSONDecodeError as e:
             # 截取后仍非法 → 转可回喂的 AppError，而不是让 JSONDecodeError 逃逸成 500
             raise AppError(ErrorCode.BAD_REQUEST, f"AI 返回内容无法解析为 JSON：{e}")
+    if not isinstance(obj, dict):
+        # 模型可能回复 "null" / "[...]" / "123"：json.loads 合法但不是对象，
+        # 直接 .get 会 AttributeError 逃成 500（2026-08-31 用户实测 dict NoneType 同类）
+        logger.warning(
+            "AI 模板回复不是 JSON 对象（type=%s）：%.200s", type(obj).__name__, cleaned
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容不是 JSON 对象")
     template = obj.get("template")
     if not template or not isinstance(template, str):
+        logger.warning("AI 模板回复缺少 template 字段：%.200s", cleaned)
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 template 字段")
     notes = obj.get("syntax_notes")
     return {
@@ -315,8 +334,15 @@ def _extract_sql_payload(text: str) -> dict[str, Any]:
         obj = json.loads(cleaned[start : end + 1])
     except json.JSONDecodeError as e:
         raise AppError(ErrorCode.BAD_REQUEST, f"AI 返回内容无法解析为 JSON：{e}")
+    if not isinstance(obj, dict):
+        # 同 _extract_template_payload：非对象回复不能 .get()（防 NoneType 500）
+        logger.warning(
+            "AI SQL 回复不是 JSON 对象（type=%s）：%.200s", type(obj).__name__, cleaned
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容不是 JSON 对象")
     sql = obj.get("sql")
     if not sql or not isinstance(sql, str):
+        logger.warning("AI SQL 回复缺少 sql 字段：%.200s", cleaned)
         raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 sql 字段")
     capture = obj.get("capture_suggestions") or []
     return {
@@ -414,6 +440,10 @@ async def generate_sql(
         try:
             parsed = _extract_sql_payload(content)
         except AppError as e:
+            logger.warning(
+                "AI SQL 回复无法解析（第 %s/%s 轮）：%.200s",
+                attempts, max_attempts, content,
+            )
             last_error = e.message
             messages.append({"role": "assistant", "content": content})
             messages.append(
@@ -438,8 +468,16 @@ async def generate_sql(
                 "attempts": attempts,
             }
         except AppError as e:
+            logger.warning(
+                "AI SQL 试运行失败（第 %s/%s 轮）：sql=%.200s err=%s",
+                attempts, max_attempts, last_sql, e.message,
+            )
             last_error = e.message
         except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "AI SQL 试运行异常（第 %s/%s 轮）：sql=%.200s err=%s",
+                attempts, max_attempts, last_sql, e,
+            )
             last_error = f"{type(e).__name__}: {e}"
         messages.append({"role": "assistant", "content": content})
         messages.append(
@@ -452,6 +490,10 @@ async def generate_sql(
                 ),
             }
         )
+    logger.warning(
+        "AI SQL 生成最终失败：attempts=%s datasource_id=%s err=%.500s",
+        attempts, getattr(datasource, "id", None), last_error,
+    )
     return {
         "sql": last_sql,
         "explain": explain,
@@ -537,12 +579,38 @@ def _upstream_detail(status: int, body: str) -> str:
     """尽量从上游错误体提取可读信息（OpenAI 兼容格式 error.message 优先）。"""
     try:
         obj = json.loads(body)
-        msg = (obj.get("error") or {}).get("message") or obj.get("message")
+        # body 可能是 "null"/"[...]"（网关/CDN 错误页），非 dict 直接透传原文
+        if not isinstance(obj, dict):
+            return body[:300]
+        err = obj.get("error")
+        msg = (err.get("message") if isinstance(err, dict) else None) or obj.get("message")
         if msg:
             return str(msg)[:300]
     except Exception:  # noqa: BLE001
         pass
     return body[:300]
+
+
+def _extract_chat_content(data: Any) -> str:
+    """从 chat/completions 响应体提取文本内容。
+
+    防御三种供应商畸形响应（2026-08-31 排查 dict NoneType 同类问题）：
+    - 响应体是数组/字符串 → TypeError 逃逸成 500
+    - choices 为空 → IndexError（原已覆盖）
+    - message 为 null / content 为 null（tool_calls 场景）→ None 下游 .strip() 崩
+    """
+    if not isinstance(data, dict):
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：响应体不是 JSON 对象")
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as e:
+        raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+    if not isinstance(content, str) or not content.strip():
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "AI 服务响应缺少文本内容（choices[0].message.content 为空或非文本）",
+        )
+    return content
 
 
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
@@ -580,17 +648,31 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
             if resp.status_code == 200:
                 try:
                     data = resp.json()
-                    return data["choices"][0]["message"]["content"]
-                except (KeyError, IndexError, json.JSONDecodeError) as e:
-                    raise AppError(
-                        ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}"
+                except (ValueError, json.JSONDecodeError) as e:
+                    logger.warning(
+                        "AI 上游 200 但响应体非 JSON：model=%s url=%s err=%s",
+                        settings.model, url, e,
                     )
+                    raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+                try:
+                    return _extract_chat_content(data)
+                except AppError:
+                    logger.warning(
+                        "AI 上游 200 但内容结构异常：model=%s url=%s keys=%s",
+                        settings.model, url,
+                        list(data.keys()) if isinstance(data, dict) else type(data).__name__,
+                    )
+                    raise
             last_status, last_text = resp.status_code, resp.text[:300]
     readable = _upstream_detail(last_status, last_text)
     if last_status == 404:
         readable += "——模型或接入点可能不存在：方舟请填接入点 ID（ep-xxx）或 doubao-* 模型名"
     if last_status in (401, 403):
         readable += "——API Key 无效或未授权，请到 AI 配置里核对"
+    logger.warning(
+        "AI 上游调用失败：status=%s model=%s tried=%s detail=%.300s",
+        last_status, settings.model, tried, readable,
+    )
     raise AIUpstreamError(
         last_status,
         f"上游 AI 服务返回 {last_status}：{readable}（已尝试路径：{tried}）",
@@ -643,11 +725,17 @@ async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dic
                 try:
                     data = resp.json()
                     items = data.get("data") or data.get("models") or []
-                    models = [
-                        str(m.get("id") or m.get("name"))
-                        for m in items
-                        if isinstance(m, (dict, str))
-                    ][:20]
+                    # items 可能是字符串/对象（网关错误页伪装 200）：逐元素容错，
+                    # 不能让单个畸形元素把整个模型列表清空（原先 except 一票否决）
+                    if isinstance(items, list):
+                        for m in items:
+                            if isinstance(m, dict):
+                                name = m.get("id") or m.get("name")
+                                if name:
+                                    models.append(str(name))
+                            elif isinstance(m, str) and m.strip():
+                                models.append(m.strip())
+                        models = models[:20]
                 except Exception:  # noqa: BLE001
                     models = []
                 return {"ok": True, "url": url, "models": models, "tried": tried, "detail": ""}
@@ -742,6 +830,7 @@ async def assist(
     attempts = 0
     last_error: str | None = None
     last_template: str | None = None
+    last_syntax_notes: list[str] = []
     explain = ""
     while attempts < max_attempts:
         attempts += 1
@@ -763,6 +852,10 @@ async def assist(
             parsed = _extract_template_payload(content)
         except AppError as e:
             # 模型输出不是合法 JSON：回喂要求严格输出 JSON（不算致命）
+            logger.warning(
+                "AI 模板回复无法解析（第 %s/%s 轮）：%.200s",
+                attempts, max_attempts, content,
+            )
             last_error = e.message
             messages.append({"role": "assistant", "content": content})
             messages.append(
@@ -785,6 +878,10 @@ async def assist(
                 "error": None,
                 "attempts": attempts,
             }
+        logger.warning(
+            "AI 模板试运行失败（第 %s/%s 轮）：mode=%s err=%.500s",
+            attempts, max_attempts, mode, err,
+        )
         last_error = err
         # 回喂：把真实渲染错误交给模型修复
         messages.append({"role": "assistant", "content": content})
@@ -799,10 +896,14 @@ async def assist(
                 ),
             }
         )
+    logger.warning(
+        "AI 模板生成最终失败：attempts=%s mode=%s project_id=%s err=%.500s",
+        attempts, mode, project_id, last_error,
+    )
     return {
         "template": last_template,
         "explain": explain,
-        "syntax_notes": last_syntax_notes if (last_syntax_notes := locals().get("last_syntax_notes")) else [],
+        "syntax_notes": last_syntax_notes,
         "render_ok": False,
         "sample_output": None,
         "error": last_error,

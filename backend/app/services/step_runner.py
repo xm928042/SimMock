@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any
 
@@ -30,6 +31,8 @@ from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
 from app.services.secret_box import decrypt_secret
 from app.template.functions.http_fns import _normalize, _safe_url
+
+logger = logging.getLogger(__name__)
 
 # 只读闸门：SQL 必须以 SELECT 开头，且禁止出现写关键字（防注释夹带）
 _SQL_FORBIDDEN_RE = re.compile(
@@ -97,6 +100,12 @@ def _strip_strings_and_comments(sql: str) -> str:
     return "".join(out)
 
 
+def _reject(reason: str) -> None:
+    """闸门拒绝统一出口：先落日志（安全审计/生产排障），再抛 400。"""
+    logger.warning("只读 SQL 闸门拒绝：%s", reason)
+    raise AppError(ErrorCode.BAD_REQUEST, reason)
+
+
 def validate_readonly_sql(sql: str) -> str:
     """只读 SQL 校验：只允许单条 SELECT。合法返回 strip 后的 SQL。
 
@@ -113,29 +122,21 @@ def validate_readonly_sql(sql: str) -> str:
     skeleton = _strip_strings_and_comments(cleaned)
     # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
     if _SQL_VERSION_COMMENT_RE.search(cleaned):
-        raise AppError(
-            ErrorCode.BAD_REQUEST, "SQL 不允许包含 /*! 版本注释（可执行注释）"
-        )
+        _reject("SQL 不允许包含 /*! 版本注释（可执行注释）")
     # 词边界检查跑在剥离后的 skeleton 上：注释拆词（INTO/**/OUTFILE）与
     # 变体（\t 等）被拦截，且不误伤含 outfile 字样的合法标识符
     if _SQL_OUTFILE_RE.search(skeleton) or _SQL_LOAD_FILE_RE.search(skeleton) or _SQL_LOCK_RE.search(skeleton):
-        raise AppError(
-            ErrorCode.BAD_REQUEST,
-            "SQL 不允许 INTO OUTFILE/DUMPFILE、LOAD_FILE 或锁定读（禁止读写服务器文件/锁表）",
+        _reject(
+            "SQL 不允许 INTO OUTFILE/DUMPFILE、LOAD_FILE 或锁定读（禁止读写服务器文件/锁表）"
         )
     if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
-        raise AppError(
-            ErrorCode.BAD_REQUEST,
-            "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）",
+        _reject(
+            "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）"
         )
     if _SQL_FORBIDDEN_RE.search(skeleton) or _SQL_REPLACE_INTO_RE.search(skeleton):
-        raise AppError(
-            ErrorCode.BAD_REQUEST, "SQL 中包含被禁止的写操作关键字"
-        )
+        _reject("SQL 中包含被禁止的写操作关键字")
     if ";" in skeleton:
-        raise AppError(
-            ErrorCode.BAD_REQUEST, "SQL 不允许包含分号（不支持多语句）"
-        )
+        _reject("SQL 不允许包含分号（不支持多语句）")
     return cleaned
 
 
@@ -191,6 +192,7 @@ async def run_db_query(
 
     clean_sql = validate_readonly_sql(sql)
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
     try:
         conn = await asyncio.wait_for(
             aiomysql.connect(
@@ -204,10 +206,15 @@ async def run_db_query(
             timeout=timeout_s,
         )
     except asyncio.TimeoutError:
+        logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
         raise AppError(
             ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）"
         )
     except Exception as e:  # noqa: BLE001 —— 连接错误转 400 带原因
+        # 密文无效（加密密钥变更）也在这里暴露：单列日志便于与普通连接失败区分
+        logger.warning(
+            "数据源连接失败：%s err=%s: %s", target, type(e).__name__, e
+        )
         raise AppError(
             ErrorCode.BAD_REQUEST, f"数据源连接失败：{type(e).__name__}: {e}"
         )
@@ -219,18 +226,46 @@ async def run_db_query(
         rows = [dict(zip(columns, row)) for row in rows_raw]
         return {"rows": rows, "row_count": len(rows)}
     except asyncio.TimeoutError:
+        logger.warning(
+            "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+        )
         raise AppError(
             ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
         )
     except AppError:
         raise
     except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源查询执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
         raise AppError(ErrorCode.BAD_REQUEST, f"查询执行失败：{type(e).__name__}: {e}")
     finally:
         try:
             conn.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def _normalize_headers(raw: Any) -> dict[str, str] | None:
+    """把 http_headers 归一成 httpx 可接受的 {str: str}。
+
+    JSON 列里的值可能是 int/bool/嵌套结构（历史数据/手改库），直接透传
+    会在 httpx 内部炸 TypeError 逃成 500；这里统一转字符串并丢弃非平铺值。
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "http_headers 必须是对象（{\"头名\": \"值\"}）",
+        )
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if isinstance(v, (str, int, float, bool)):
+            out[str(k)] = str(v)
+        # 嵌套结构/None 值直接丢弃：宁可少一个头，不能 500
+    return out or None
 
 
 def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
@@ -247,12 +282,26 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
             resp = client.request(
                 method=method,
                 url=url,
-                headers=op.http_headers or None,
+                headers=_normalize_headers(op.http_headers),
                 content=op.http_body if method not in ("GET", "HEAD") else None,
             )
+    except AppError:
+        raise
     except httpx.HTTPError as e:
+        logger.warning(
+            "银行操作 HTTP 请求失败：op=%s(id=%s) %s %s err=%s: %s",
+            op.name, op.id, method, url, type(e).__name__, e,
+        )
         raise AppError(
             ErrorCode.BAD_REQUEST, f"接口请求失败：{type(e).__name__}: {e}"
+        )
+    except Exception as e:  # noqa: BLE001 —— 未知异常转 400 + 完整堆栈进日志
+        logger.exception(
+            "银行操作 HTTP 请求未预期异常：op=%s(id=%s) %s %s",
+            op.name, op.id, method, url,
+        )
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"接口请求执行异常：{type(e).__name__}: {e}"
         )
     norm = _normalize(resp)
     # body 便于 JSONPath：合法 JSON 用对象，否则放原始文本
