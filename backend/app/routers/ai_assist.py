@@ -614,6 +614,22 @@ async def delete_ai_conversation(
     await session.commit()
 
 
+@router.get("/projects/{project_id}/ai/progress")
+async def get_generation_progress(
+    project: ProjectDep, conversation_id: int
+):
+    """生成进度查询：前端轮询渲染阶段进度条与卡顿判断。"""
+    from app.services.ai_assist import get_generation_status
+
+    st = get_generation_status(f"{project.id}:{conversation_id}")
+    if st is None:
+        return {"active": False}
+    st = dict(st)
+    st["active"] = True
+    st["elapsed_s"] = round(st.get("updated_at", 0) - st.get("started_at", 0), 1)
+    return st
+
+
 @router.get("/projects/{project_id}/ai/status", response_model=CurrentAIConfig)
 async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig:
     """当前项目视角的生效 AI 配置（masked）。"""
@@ -671,6 +687,7 @@ async def template_assist(
     # 用户消息生成开始即落库：会话在下拉/历史立即可见，可打开查看与停止
     # （2026-08-31 用户实测：生成中会话完全不可见）
     await _append_user_message(session, conv, payload.intent)
+    status_key = f"{project.id}:{conv.id}"
     async def _disconnected() -> bool:
         # "停止生成"的后端协作式取消：客户端断开则中止生成循环
         return await request.is_disconnected()
@@ -687,6 +704,7 @@ async def template_assist(
             max_attempts=payload.max_attempts,
             history=history,
             is_disconnected=_disconnected,
+            status_key=status_key,
         )
     except GenerationCancelled:
         # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态

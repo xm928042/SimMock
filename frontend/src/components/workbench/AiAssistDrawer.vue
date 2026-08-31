@@ -127,12 +127,28 @@
         </div>
         <!-- 任务状态占位卡：发起视图或该会话有追踪中任务时显示（打开空白会话也能看到生成中状态） -->
         <div v-if="showGeneratingCard" class="aa-generating">
-          <span class="aa-dots"><i></i><i></i><i></i></span>
-          <span>{{ generating && conversationId === generatingConvId
-            ? 'AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度'
-            : '生成任务进行中，完成后会自动提醒您查看结果' }}</span>
-          <el-button v-if="generating && currentAbort" size="small" type="danger" plain class="aa-stop"
-            @click="stopGeneration">停止生成</el-button>
+          <div class="aa-gen-head">
+            <span class="aa-dots"><i></i><i></i><i></i></span>
+            <span class="aa-gen-stage">{{
+              generating && progress?.stage
+                ? `${STAGE_LABELS[progress.stage] || '生成中'}${progress.round ? `（第 ${progress.round}/${progress.max_rounds || 3} 轮）` : ''} —— ${STAGE_TIPS[progress.stage] || ''}`
+                : generating
+                  ? 'AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度'
+                  : '生成任务进行中，完成后会自动提醒您查看结果'
+            }}</span>
+            <el-button v-if="generating && currentAbort" size="small" type="danger" plain class="aa-stop"
+              @click="stopGeneration">停止生成</el-button>
+          </div>
+          <el-progress
+            v-if="generating && progress?.round"
+            :percentage="Math.min(100, Math.round((progress.round / (progress.max_rounds || 3)) * 100))"
+            :stroke-width="8"
+            :show-text="false"
+            class="aa-gen-bar"
+          />
+          <div v-if="stalled" class="aa-gen-stalled">
+            ⚠ 该步骤耗时异常（超过单轮上限），可能是上游服务拥堵——可停止后重试
+          </div>
         </div>
       </div>
 
@@ -228,6 +244,7 @@ import {
   aiStatus,
   aiTemplateAssist,
   listAIHistory,
+  getGenerationProgress,
   type AiHistoryItem,
   deleteAIConversation,
   getAIConversationMessages,
@@ -293,6 +310,50 @@ const queryText = ref('')
 const generating = ref(false)
 const generatingConvId = ref<number | null>(null) // 生成所属会话（占位卡只在该会话显示）
 const currentAbort = ref<AbortController | null>(null)
+// 生成进度（后端真实阶段：generating/validating/repairing；3s 轮询）
+const progress = ref<{ stage?: string; round?: number; max_rounds?: number; updated_at?: number } | null>(null)
+let progressTimer: ReturnType<typeof setInterval> | null = null
+
+const STAGE_LABELS: Record<string, string> = {
+  generating: 'AI 生成中',
+  validating: '本地试运行校验中',
+  repairing: '回喂修复中',
+}
+const STAGE_TIPS: Record<string, string> = {
+  generating: '模型正在生成模板（思考模型较慢属正常）',
+  validating: '生成完成，正在本地真实渲染校验',
+  repairing: '上一轮未通过，正在把错误回喂给模型修复',
+}
+
+function startProgressPolling() {
+  stopProgressPolling()
+  progressTimer = setInterval(async () => {
+    if (!generating.value || !generatingConvId.value) return
+    try {
+      const { data } = await getGenerationProgress(props.projectId, generatingConvId.value)
+      if (data.active) {
+        progress.value = data
+        // 卡顿判断：后端 updated_at 距今超过单轮 LLM 上限（60s）+ 余量
+        if (data.updated_at && Date.now() / 1000 - data.updated_at > 75) {
+          stalled.value = true
+        }
+      }
+    } catch {
+      /* 静默 */
+    }
+  }, 3000)
+}
+
+function stopProgressPolling() {
+  if (progressTimer) {
+    clearInterval(progressTimer)
+    progressTimer = null
+  }
+  progress.value = null
+  stalled.value = false
+}
+
+const stalled = ref(false)
 
 /** 停止生成：取消等待中的请求；后端结果仍会落库（可在任务栏/会话里查看） */
 function stopGeneration() {
@@ -724,6 +785,7 @@ async function onGenerate() {
     }
   }
   generating.value = true
+  startProgressPolling()
   let cancelled = false // 停止的请求：后端仍可能落库，任务保留待提醒
   const snapshotConvId = conversationId.value
   generatingConvId.value = snapshotConvId
@@ -844,6 +906,7 @@ async function onGenerate() {
     generating.value = false
     generatingConvId.value = null
     currentAbort.value = null
+    stopProgressPolling()
     removeTask(taskKey) // 成功/失败/停止都移除：停止语义 = 彻底终止
     // 失败/异常时移除未替换的乐观消息（成功路径已被真实消息替换）
     const idx = messages.value.findIndex((m) => m.id === pendingUserId)
@@ -1122,6 +1185,26 @@ function formatOutput(out: string): string {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
+
+/* 生成进度条与卡顿提示 */
+.aa-gen-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aa-gen-stage {
+  flex: 1;
+  min-width: 0;
+}
+.aa-gen-bar {
+  margin-top: 6px;
+}
+.aa-gen-stalled {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-color-warning);
+}
 </style>
 
 <style>
@@ -1219,5 +1302,25 @@ function formatOutput(out: string): string {
   margin-top: 8px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+/* 生成进度条与卡顿提示 */
+.aa-gen-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aa-gen-stage {
+  flex: 1;
+  min-width: 0;
+}
+.aa-gen-bar {
+  margin-top: 6px;
+}
+.aa-gen-stalled {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-color-warning);
 }
 </style>

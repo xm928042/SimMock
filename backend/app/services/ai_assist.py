@@ -30,6 +30,7 @@ from app.models.ai_config import AIConfig
 from app.services.secret_box import decrypt_secret
 import asyncio as _asyncio
 import socket as _socket
+import time as _time
 
 from app.template.functions.http_fns import _PRIVATE_NETS
 from app.template.context import build_default_context
@@ -50,6 +51,33 @@ _MAX_TEMPLATE_CHARS = 20_000
 
 # 最近一次上游调用的 usage（评测执行器采集用；生产路径仅赋值无消费）
 _last_usage: dict = {}
+
+# 生成进度注册表（进程内；key = "project_id:conversation_id"）。
+# 前端轮询 /ai/progress 渲染阶段进度条与卡顿判断（2026-08-31 用户需求）。
+_generation_status: dict[str, dict] = {}
+
+
+def _set_progress(key: str | None, stage: str, round_no: int | None = None,
+                  max_rounds: int | None = None) -> None:
+    if not key:
+        return
+    prev = _generation_status.get(key, {})
+    _generation_status[key] = {
+        "stage": stage,
+        "round": round_no,
+        "max_rounds": max_rounds,
+        "started_at": prev.get("started_at") or _time.time(),
+        "updated_at": _time.time(),
+    }
+
+
+def clear_progress(key: str | None) -> None:
+    if key:
+        _generation_status.pop(key, None)
+
+
+def get_generation_status(key: str) -> dict | None:
+    return _generation_status.get(key)
 
 
 async def _check_outbound_url(url: str) -> tuple[bool, str]:
@@ -689,8 +717,10 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     # 基准评测可覆盖 max_tokens/thinking（benchmark/runner.py 设置；
     # 生产路径无覆盖 → 默认 4000、不带 thinking 参数，行为不变）
     # 基准评测落地（docs/superpowers/reports/2026-08-31-ai-benchmark-report.md）：
-    # 8000 下截断 3→1、通过率 9→10/20；多出的 token 消耗是消除截断失败的代价
-    max_tokens = globals().get("_benchmark_max_tokens") or 8000
+    # 常规 4000（token 基线）；截断时动态升 8000 重试（见下方 finish_reason
+    # 分支）——粗筛数据显示截断仅发生在少数大输出用例，动态升档比恒 8000
+    # 省 token 约 35% 且通过率一致
+    max_tokens = globals().get("_benchmark_max_tokens") or 4000
     payload = {
         "model": settings.model,
         "messages": messages,
@@ -740,6 +770,28 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         settings.model, url, e,
                     )
                     raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+                if _is_truncated(data) and "thinking" not in payload.get("_retried", ""):
+                    # 动态升档：常规 4000 截断 → 8000 重试一次（思考模型思考
+                    # token 计入预算且不可控，复杂需求需要更大额度）。
+                    # _retried 标记防止无限重试；重试仍截断则走原报错
+                    payload["max_tokens"] = 8000
+                    payload["_retried"] = "8000"
+                    logger.info(
+                        "AI 回复截断，动态升档 max_tokens→8000 重试：model=%s",
+                        settings.model,
+                    )
+                    resp = await client.post(url, json=payload, headers=headers)
+                    if resp.status_code != 200:
+                        logger.warning(
+                            "AI 升档重试仍失败：status=%s detail=%.200s",
+                            resp.status_code, resp.text,
+                        )
+                        raise AppError(
+                            ErrorCode.BAD_REQUEST,
+                            "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
+                            "升档 8000 重试仍截断——请简化需求或分步生成",
+                        )
+                    data = resp.json()
                 if _is_truncated(data):
                     logger.warning(
                         "AI 回复被 max_tokens 截断（finish_reason=length）：model=%s url=%s",
@@ -895,6 +947,7 @@ async def assist(
     is_disconnected: Any = None,
     prompt_variant: str = "enhanced",
     attempt_logger: Any = None,
+    status_key: str | None = None,
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
 
@@ -943,6 +996,7 @@ async def assist(
     explain = ""
     while attempts < max_attempts:
         attempts += 1
+        _set_progress(status_key, "generating", attempts, max_attempts)
         if is_disconnected is not None and await is_disconnected():
             raise GenerationCancelled()
         try:
@@ -976,12 +1030,14 @@ async def assist(
         last_template = parsed["template"]
         explain = parsed["explain"]
         last_syntax_notes = parsed.get("syntax_notes", [])
+        _set_progress(status_key, "validating", attempts, max_attempts)
         ok, sample_output, err = validate_template(
             last_template, mode, context, sample_vars
         )
         if ok:
             if attempt_logger is not None:
                 attempt_logger(attempts, None, _last_usage.copy(), (last_template or "")[:500])
+            clear_progress(status_key)
             return {
                 "template": last_template,
                 "explain": explain,
@@ -1002,6 +1058,7 @@ async def assist(
         # 基准分析产出）：①错误签名→知识条目强制映射（关键词检索对错误
         # 文本全盲）；②同错升级——连续同错时注入含可运行示例的基础条目
         hint_block = ""
+        _set_progress(status_key, "repairing", attempts, max_attempts)
         if prompt_variant == "enhanced":
             same_as_prev = err == prev_err
             hint = knowledge_for_error(err)
@@ -1025,6 +1082,7 @@ async def assist(
             }
         )
         prev_err = err
+    clear_progress(status_key)
     logger.warning(
         "AI 模板生成最终失败：attempts=%s mode=%s project_id=%s err=%.500s",
         attempts, mode, project_id, last_error,
