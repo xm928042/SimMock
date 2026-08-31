@@ -179,7 +179,17 @@ def knowledge_for_error(err: str | None) -> str | None:
     entries = {e["anchor"]: e for e in _entries()}
     if "expected name or number" in err or "template_syntax" in err:
         e = entries.get("7.1")
-        return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
+        base = f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else ""
+        # 基准实测高频具体错误：request..xxx（双点号漏属性）与 request.'xxx'
+        # （点号后引号）——错误提示本身无指向性，回喂必须点对点给出改法
+        precise = (
+            "\n**你极可能犯的具体错误（基准实测最高频）**：\n"
+            '- `${request..xxx}` 双点号：漏写了一级属性（json/headers/query 等），'
+            "正确写法如 `${request.json.orderNo}`\n"
+            '- `${request.\'xxx\'}` 点号后跟引号：属性名不加引号，'
+            "正确写法如 `${request.json.username}`"
+        )
+        return (base + precise) if base else precise
     if "is undefined" in err:
         e = entries.get("7.2")
         return (
