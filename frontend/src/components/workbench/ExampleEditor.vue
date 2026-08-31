@@ -510,7 +510,7 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
     return
   }
   try {
-    await onSave()
+    await onSave({ silent: true }) // 复合动作只弹按钮专属提示，避免双弹窗
   } catch {
     ElMessage.error('保存失败，已填入编辑器，请检查表单修正后再试')
     return
@@ -1090,12 +1090,14 @@ function syncCombinedMarkers(
   }
 }
 
-async function onSave() {
+async function onSave(opts: { silent?: boolean } = {}) {
   saving.value = true
   try {
     const payload = toRaw(form)
     const { data } = await updateExample(payload.id, payload)
-    ElMessage.success('已保存')
+    // silent：被「应用并试一试/保存」等复合动作复用时不弹本提示，
+    // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
+    if (!opts.silent) ElMessage.success('已保存')
     // 先把服务器返回值合入 form，再用 form 当前状态做 snapshot，
     // 保证 snapshot 的属性顺序与 form 一致，避免 isDirty 误判为 true
     Object.assign(form, data)
