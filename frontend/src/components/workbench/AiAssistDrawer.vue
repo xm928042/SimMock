@@ -47,23 +47,13 @@
           <el-button size="small" type="danger" plain :icon="Delete" aria-label="删除当前会话"
             :disabled="generating" @click="onDeleteConversation" />
         </el-tooltip>
-      </div>
-
-      <!-- 任务栏：一行一个任务（内容摘要 + 时间 + 查看结果），刷新/关闭后仍可找回 -->
-      <div v-if="tasks.length" class="aa-task-bar">
-        <div class="aa-task-head">
-          <span class="aa-task-title">生成任务（{{ tasks.length }}）</span>
-          <el-button link size="small" class="aa-task-clear" @click="clearAllTasks">清除</el-button>
-        </div>
-        <div v-for="t in tasks" :key="t.key" class="aa-task-row">
-          <el-tag size="small" :type="t.conversationId ? 'primary' : 'info'" class="aa-task-tag">
-            {{ t.conversationId ? `#${t.conversationId}` : '新会话' }}
-          </el-tag>
-          <span class="aa-task-desc" :title="taskTitle(t)">{{ taskTitle(t) || '（无描述）' }}</span>
-          <span class="aa-task-time">{{ relativeTime(t.startedAt) }}</span>
-          <el-button link size="small" type="primary" :loading="checkingKey === t.key"
-            @click="gotoTask(t)">查看结果</el-button>
-        </div>
+        <el-tooltip content="会话历史：按时间查看全部会话，可打开或恢复追踪" placement="top">
+          <span class="aa-hist-badge" :class="{ 'has-notify': notifyCount > 0 }">
+            <el-badge :value="notifyCount" :hidden="notifyCount <= 0">
+              <el-button size="small" :icon="Clock" aria-label="会话历史" @click="openHistory" />
+            </el-badge>
+          </span>
+        </el-tooltip>
       </div>
 
       <!-- 消息流 -->
@@ -166,6 +156,38 @@
         </el-form-item>
       </el-form>
 
+      <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
+      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="640px" append-to-body>
+        <el-table :data="historyList" size="small" max-height="440">
+          <el-table-column label="会话" min-width="240">
+            <template #default="{ row }">
+              <span class="aa-hist-id">#{{ row.id }}</span>
+              <span class="aa-hist-title" :title="row.title">{{ row.title }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="更新时间" width="160">
+            <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="104">
+            <template #default="{ row }">
+              <el-tag size="small" :type="STATUS_META[historyStatus(row)].tag">
+                {{ STATUS_META[historyStatus(row)].label }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="170" fixed="right">
+            <template #default="{ row }">
+              <el-button link size="small" type="primary" @click="openConversation(row)">打开</el-button>
+              <el-button v-if="historyStatus(row) === 'tracking'" link size="small" type="warning"
+                @click="gotoTaskOf(row.id)">查看结果</el-button>
+              <el-button v-else-if="historyStatus(row) !== 'unread'" link size="small" type="warning"
+                @click="restoreTracking(row)">恢复追踪</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="aa-hist-hint">「恢复追踪」用于找回被误清的任务：之后该会话出现新回复会自动提醒。</div>
+      </el-dialog>
+
       <div class="aa-actions">
         <el-button type="primary" size="small" :loading="generating" :disabled="!intent.trim()"
           @click="onGenerate">
@@ -187,7 +209,8 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
-import { ArrowDown, Close, Delete, EditPen, Finished, Plus, Promotion } from '@element-plus/icons-vue'
+import { formatTime } from '@/utils/datetime'
+import { ArrowDown, Clock, Close, Delete, EditPen, Finished, Plus, Promotion } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
@@ -222,19 +245,7 @@ function toggleMsg(m: ThreadMsg) {
   m.expanded = !m.expanded
 }
 
-/** 任务对应会话的内容摘要：已有会话取其标题，新会话用需求文本 */
-function taskTitle(t: AiTask): string {
-  if (t.title) return t.title
-  const cv = conversations.value.find((c) => c.id === t.conversationId)
-  return cv?.title || ''
-}
 
-function relativeTime(ts: number): string {
-  const diff = Date.now() - ts
-  if (diff < 60_000) return '刚刚'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
-  return `${Math.floor(diff / 3_600_000)} 小时前`
-}
 
 /** 收起全部历史轮次（新回复生成时调用，保持"默认展示最新"） */
 function foldAllButLast() {
@@ -278,6 +289,7 @@ function stopGeneration() {
 // 任务按项目分桶存 localStorage；任务栏逐条展示，轮询发现新回复后
 // 自动移除该条并提示，全部完成后收起。
 const TASK_KEY = 'mockapi:ai-tasks'
+const UNREAD_KEY = 'mockapi:ai-unread'
 const TASK_TTL_MS = 30 * 60 * 1000
 
 interface AiTask {
@@ -309,6 +321,52 @@ function syncTasks() {
     (t) => now - t.startedAt <= TASK_TTL_MS,
   )
 }
+
+function readUnread(): number[] {
+  try {
+    return (JSON.parse(localStorage.getItem(UNREAD_KEY) || '{}') as Record<string, number[]>)[
+      String(props.projectId)
+    ] || []
+  } catch {
+    return []
+  }
+}
+
+function persistUnread(ids: number[]) {
+  try {
+    const all = JSON.parse(localStorage.getItem(UNREAD_KEY) || '{}') as Record<string, number[]>
+    all[String(props.projectId)] = ids
+    localStorage.setItem(UNREAD_KEY, JSON.stringify(all))
+  } catch {
+    /* 写不进就算了 */
+  }
+}
+
+function markUnread(conversationId: number) {
+  const ids = readUnread()
+  if (!ids.includes(conversationId)) persistUnread([...ids, conversationId])
+  syncUnread()
+}
+
+function clearUnread(conversationId: number) {
+  const ids = readUnread()
+  if (ids.includes(conversationId)) {
+    persistUnread(ids.filter((i) => i !== conversationId))
+  }
+  syncUnread()
+}
+
+function syncUnread() {
+  unreadIds.value = readUnread()
+}
+
+const unreadIds = ref<number[]>([])
+/** 历史图标角标：追踪中的任务 + 未读新结果（去重） */
+const notifyCount = computed(() => {
+  const tracked = tasks.value.map((t) => t.conversationId)
+  const extraUnread = unreadIds.value.filter((id) => !tracked.includes(id))
+  return tracked.length + extraUnread.length
+})
 
 function persistTasks() {
   const all = readAllTasks()
@@ -345,16 +403,12 @@ function removeTask(key: string) {
   if (!tasks.value.length) stopPolling()
 }
 
-function clearAllTasks() {
-  tasks.value = []
-  persistTasks()
-  stopPolling()
-}
 
 /** 抽屉打开时同步任务栏并立即检查：已完成 → 主动提醒「请查看」；
  *  未完成 → 继续轮询（2026-08-31 用户反馈：之前打开毫无反应） */
 function checkTasksOnOpen() {
   syncTasks()
+  syncUnread()
   if (tasks.value.length) void autoCheckTasks()
 }
 
@@ -376,6 +430,7 @@ async function pollOnce(t: AiTask, jump = true): Promise<boolean> {
     const count = data.messages.filter((m) => m.role === 'assistant').length
     if (count <= t.assistantCount) return false
     removeTask(t.key)
+    markUnread(t.conversationId)
     if (jump) {
       ElMessage.success(`会话 #${t.conversationId} 生成已完成，已加载最新结果`)
       if (conversationId.value !== t.conversationId) await onSelectConversation(t.conversationId)
@@ -389,6 +444,7 @@ async function pollOnce(t: AiTask, jump = true): Promise<boolean> {
   const hit = data.find((cv) => cv.updated_at && Date.parse(cv.updated_at) >= t.startedAt - 5000)
   if (!hit) return false
   removeTask(t.key)
+  markUnread(hit.id)
   if (jump) {
     ElMessage.success(`生成已完成（会话 #${hit.id}），已加载最新结果`)
     await onSelectConversation(hit.id)
@@ -396,6 +452,13 @@ async function pollOnce(t: AiTask, jump = true): Promise<boolean> {
     ElMessage.success(`AI 任务已完成（会话 #${hit.id}），请查看`)
   }
   return true
+}
+
+/** 历史面板按会话 ID 查看结果（模板表达式是 JS，find 非空断言放脚本里） */
+async function gotoTaskOf(convId: number) {
+  const t = tasks.value.find((x) => x.conversationId === convId)
+  if (!t) return
+  await gotoTask(t)
 }
 
 /** 任务栏「查看结果」：立即跳转检查一次；仍在后台跑则启动轮询等待 */
@@ -412,6 +475,59 @@ async function gotoTask(t: AiTask) {
   } finally {
     checkingKey.value = ''
   }
+}
+
+// ===== 会话历史面板：按时间展示全部会话，可打开/恢复追踪 =====
+const historyVisible = ref(false)
+
+const historyList = computed(() =>
+  [...conversations.value].sort(
+    (a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''),
+  ),
+)
+
+/** 会话状态：追踪中 → 新结果未读 → 10 分钟内更新（可能进行中）→ 已归档 */
+type HistoryStatus = 'tracking' | 'unread' | 'active' | 'archived'
+const STATUS_META: Record<HistoryStatus, { label: string; tag: 'success' | 'danger' | 'warning' | 'info' }> = {
+  tracking: { label: '追踪中', tag: 'success' },
+  unread: { label: '新结果', tag: 'danger' },
+  active: { label: '可能进行中', tag: 'warning' },
+  archived: { label: '已归档', tag: 'info' },
+}
+function historyStatus(cv: AIConversationBrief): HistoryStatus {
+  if (tasks.value.some((t) => t.conversationId === cv.id)) return 'tracking'
+  if (unreadIds.value.includes(cv.id)) return 'unread'
+  const updated = Date.parse(cv.updated_at || '')
+  if (Date.now() - updated <= 10 * 60 * 1000) return 'active'
+  return 'archived'
+}
+
+async function openHistory() {
+  await loadConversations()
+  historyVisible.value = true
+}
+
+async function openConversation(cv: AIConversationBrief) {
+  historyVisible.value = false
+  await onSelectConversation(cv.id)
+}
+
+/** 恢复追踪：以当前回复数为基线重新登记任务，出现新回复即提醒 */
+async function restoreTracking(cv: AIConversationBrief) {
+  const { data } = await getAIConversationMessages(props.projectId, cv.id)
+  const count = data.messages.filter((m) => m.role === 'assistant').length
+  tasks.value = tasks.value.filter((t) => t.conversationId !== cv.id)
+  tasks.value.push({
+    key: `${cv.id}-${Date.now()}`,
+    projectId: props.projectId,
+    conversationId: cv.id,
+    assistantCount: count,
+    startedAt: Date.now(),
+    title: cv.title,
+  })
+  persistTasks()
+  startPolling()
+  ElMessage.success(`已恢复追踪会话 #${cv.id}，生成完成后会提醒您`)
 }
 
 function startPolling() {
@@ -508,6 +624,7 @@ async function onSelectConversation(id: number) {
     newConversation()
     return
   }
+  clearUnread(id)
   lastResult.value = null
   try {
     const { data } = await getAIConversationMessages(props.projectId, id)
@@ -842,10 +959,6 @@ function formatOutput(out: string): string {
   font-size: 11px;
   line-height: 18px;
 }
-.aa-explain-tip {
-  max-width: 480px;
-  line-height: 1.5;
-}
 .aa-fold-arrow {
   flex-shrink: 0;
   color: var(--el-text-color-secondary);
@@ -902,48 +1015,19 @@ function formatOutput(out: string): string {
   flex-shrink: 0;
 }
 
-/* 生成任务栏：一行一个任务，明显且可读（2026-08-31 用户反馈） */
-.aa-task-bar {
-  flex-shrink: 0;
-  margin-bottom: 10px;
-  padding: 4px 10px 6px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 6px;
-  background: var(--el-fill-color-extra-light);
-  font-size: 13px;
-}
-.aa-task-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 2px 0;
-}
-.aa-task-title {
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-.aa-task-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 2px;
-  border-top: 1px solid var(--el-border-color-extra-light);
-}
-.aa-task-tag {
-  flex-shrink: 0;
-}
-.aa-task-desc {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--el-text-color-regular);
-}
-.aa-task-time {
-  flex-shrink: 0;
+/* 会话历史面板 */
+.aa-hist-id {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+  margin-right: 6px;
+}
+.aa-hist-title {
+  color: var(--el-text-color-primary);
+}
+.aa-hist-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>
 
@@ -952,11 +1036,48 @@ function formatOutput(out: string): string {
    body-style 都够不到 .el-drawer__body（2026-08-31 两次修复失败根因），
    只能用全局类选择器。min-height:0 是关键——body 作为 flex 子项默认
    min-height:auto 会被消息内容撑高，把底部输入区挤出视口。 */
+/* 历史图标角标：有追踪中任务或未读新结果时闪烁提醒 */
+@keyframes aa-badge-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.3); opacity: 0.65; }
+}
+.ai-assist-drawer .has-notify .el-badge__content {
+  animation: aa-badge-pulse 1.2s infinite ease-in-out;
+}
+/* 角标只展示不交互，否则会挡住历史按钮的点击 */
+.ai-assist-drawer .el-badge__content {
+  pointer-events: none;
+}
+/* tooltip popper 挂在 body 下：scoped 限宽无效（曾致长解释横向全屏），
+   全局限宽限高 + 滚动，内容短则自适应收缩 */
+.el-popper.aa-explain-tip {
+  box-sizing: border-box; /* content-box 默认会让 padding 撑破 max-width（444>420 实测） */
+  max-width: 420px;
+  max-height: 220px;
+  overflow: auto;
+  line-height: 1.5;
+  word-break: break-word;
+}
 .el-drawer.ai-assist-drawer .el-drawer__body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
   min-height: 0;
   height: auto;
+}
+
+/* 会话历史面板 */
+.aa-hist-id {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  margin-right: 6px;
+}
+.aa-hist-title {
+  color: var(--el-text-color-primary);
+}
+.aa-hist-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>
