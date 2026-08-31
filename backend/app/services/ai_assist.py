@@ -43,6 +43,9 @@ logger = logging.getLogger(__name__)
 _MAX_ATTEMPTS = 3
 _MAX_TEMPLATE_CHARS = 20_000
 
+# 最近一次上游调用的 usage（评测执行器采集用；生产路径仅赋值无消费）
+_last_usage: dict = {}
+
 
 async def _check_outbound_url(url: str) -> tuple[bool, str]:
     """AI 出站地址检查（async，不阻塞事件循环）。
@@ -410,6 +413,8 @@ async def generate_sql(
     max_attempts: int = _MAX_ATTEMPTS,
     history: list[dict[str, str]] | None = None,
     is_disconnected: Any = None,
+    prompt_variant: str = "current",
+    attempt_logger: Any = None,
 ) -> dict[str, Any]:
     """AI 生成只读 SQL 并在选定数据源上真实试运行校验（失败回喂修复）。"""
     from app.services.step_runner import run_db_query, validate_readonly_sql
@@ -676,17 +681,23 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     last_status = 0
     last_text = ""
     tried: list[str] = []
+    # 基准评测可覆盖 max_tokens/thinking（benchmark/runner.py 设置；
+    # 生产路径无覆盖 → 默认 4000、不带 thinking 参数，行为不变）
+    max_tokens = globals().get("_benchmark_max_tokens") or 4000
     payload = {
         "model": settings.model,
         "messages": messages,
         "temperature": 0.2,
         # 2000 曾让长模板回复被截断成非法 JSON（用户实测"无法解析"），
         # 提到 4000；模板本体上限 _MAX_TEMPLATE_CHARS=20000 字符仍由本地校验兜底
-        "max_tokens": 4000,
+        "max_tokens": max_tokens,
         # 协议层强制 JSON 输出（OpenAI 兼容供应商广泛支持），从源头禁掉
         # 散文/思考块；不支持的供应商见下方 400 自动降级逻辑
         "response_format": {"type": "json_object"},
     }
+    benchmark_thinking = globals().get("_benchmark_thinking")
+    if benchmark_thinking:
+        payload["thinking"] = {"type": benchmark_thinking}
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
         for url in candidates:
@@ -732,6 +743,8 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
                         "无法构成完整 JSON——请简化需求或分步生成后重试",
                     )
+                global _last_usage
+                _last_usage = data.get("usage") or {}
                 try:
                     return _extract_chat_content(data)
                 except AppError:
@@ -873,6 +886,8 @@ async def assist(
     max_attempts: int = _MAX_ATTEMPTS,
     history: list[dict[str, str]] | None = None,
     is_disconnected: Any = None,
+    prompt_variant: str = "current",
+    attempt_logger: Any = None,
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
 
@@ -957,6 +972,8 @@ async def assist(
             last_template, mode, context, sample_vars
         )
         if ok:
+            if attempt_logger is not None:
+                attempt_logger(attempts, None, _last_usage.copy())
             return {
                 "template": last_template,
                 "explain": explain,
@@ -970,15 +987,24 @@ async def assist(
             "AI 模板试运行失败（第 %s/%s 轮）：mode=%s err=%.500s",
             attempts, max_attempts, mode, err,
         )
+        if attempt_logger is not None:
+            attempt_logger(attempts, err, _last_usage.copy())
         last_error = err
-        # 回喂：把真实渲染错误交给模型修复
+        # 回喂：把真实渲染错误交给模型修复；enhanced 变体按错误类型
+        # 注入对应知识条目（2026-08-31 基准评测的提示词强化方向）
+        if prompt_variant == "enhanced":
+            hint = select_knowledge(f"{err} {last_template or ''}", max_items=1)
+            hint_block = f"\n相关语法细则：\n{hint}\n" if hint else ""
+        else:
+            hint_block = ""
         messages.append({"role": "assistant", "content": content})
         messages.append(
             {
                 "role": "user",
                 "content": (
                     f"上面的模板在平台本地试运行报错：{err}\n"
-                    "请根据系统提示里的平台语法修正（注意 $if 不包 ${}、"
+                    + hint_block
+                    + "请根据系统提示里的平台语法修正（注意 $if 不包 ${}、"
                     "$switch 用数组分支、$repeat 放数组首元素），"
                     '重新只输出 {"template": ..., "explain": ...}。'
                 ),
