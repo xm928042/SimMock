@@ -157,17 +157,31 @@
       </el-form>
 
       <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
-      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="860px" append-to-body
+      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="1000px" append-to-body
         class="aa-history-dialog">
         <el-table :data="historyList" size="small" max-height="440">
-          <el-table-column label="会话" min-width="380">
+          <el-table-column label="ID" width="70">
             <template #default="{ row }">
               <span class="aa-hist-id">#{{ row.id }}</span>
-              <span class="aa-hist-title" :title="row.title">{{ row.title }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="描述" min-width="360">
+            <template #default="{ row }">
+              <el-tooltip :content="row.title" placement="top" :show-after="300"
+                popper-class="aa-explain-tip" :disabled="!row.title">
+                <span class="aa-hist-title">{{ row.title || '（无）' }}</span>
+              </el-tooltip>
             </template>
           </el-table-column>
           <el-table-column label="更新时间" width="160">
             <template #default="{ row }">{{ formatTime(row.updated_at) }}</template>
+          </el-table-column>
+          <el-table-column label="已读" width="80">
+            <template #default="{ row }">
+              <el-tag size="small" :type="unreadIds.includes(row.id) ? 'danger' : 'info'">
+                {{ unreadIds.includes(row.id) ? '未读' : '已读' }}
+              </el-tag>
+            </template>
           </el-table-column>
           <el-table-column label="状态" width="104">
             <template #default="{ row }">
@@ -181,7 +195,7 @@
               <el-button link size="small" type="primary" @click="openConversation(row)">打开</el-button>
               <el-button v-if="historyStatus(row) === 'tracking'" link size="small" type="warning"
                 @click="gotoTaskOf(row.id)">查看结果</el-button>
-              <el-button v-else-if="historyStatus(row) !== 'unread'" link size="small" type="warning"
+              <el-button v-else-if="!unreadIds.includes(row.id)" link size="small" type="warning"
                 @click="restoreTracking(row)">恢复追踪</el-button>
             </template>
           </el-table-column>
@@ -487,17 +501,15 @@ const historyList = computed(() =>
   ),
 )
 
-/** 会话状态：追踪中 → 新结果未读 → 10 分钟内更新（可能进行中）→ 已归档 */
-type HistoryStatus = 'tracking' | 'unread' | 'active' | 'archived'
-const STATUS_META: Record<HistoryStatus, { label: string; tag: 'success' | 'danger' | 'warning' | 'info' }> = {
+/** 会话状态：追踪中 → 10 分钟内更新（可能进行中）→ 已归档（未读由独立列展示） */
+type HistoryStatus = 'tracking' | 'active' | 'archived'
+const STATUS_META: Record<HistoryStatus, { label: string; tag: 'success' | 'warning' | 'info' }> = {
   tracking: { label: '追踪中', tag: 'success' },
-  unread: { label: '新结果', tag: 'danger' },
   active: { label: '可能进行中', tag: 'warning' },
   archived: { label: '已归档', tag: 'info' },
 }
 function historyStatus(cv: AIConversationBrief): HistoryStatus {
   if (tasks.value.some((t) => t.conversationId === cv.id)) return 'tracking'
-  if (unreadIds.value.includes(cv.id)) return 'unread'
   const updated = Date.parse(cv.updated_at || '')
   if (Date.now() - updated <= 10 * 60 * 1000) return 'active'
   return 'archived'
