@@ -67,14 +67,12 @@
                 </el-tag>
                 <el-tooltip v-if="m.parsed?.explain" :content="m.parsed.explain" placement="top"
                   :show-after="300" popper-class="aa-explain-tip">
-                  <span class="aa-explain-clip">{{ m.parsed.explain }}</span>
+                  <span class="aa-explain-clip"><span class="aa-explain-label">说明</span>{{ m.parsed.explain }}</span>
                 </el-tooltip>
                 <span v-else class="aa-explain-clip"></span>
                 <el-icon class="aa-fold-arrow" :class="{ open: m.expanded }"><arrow-down /></el-icon>
               </div>
               <template v-if="m.expanded">
-                <!-- 展开态完整显示说明（折叠头只放 2 行摘要） -->
-                <div v-if="m.parsed?.explain" class="aa-explain-full">{{ m.parsed.explain }}</div>
                 <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
                   :closable="false" :title="m.meta.error" class="aa-err" />
                 <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
@@ -569,11 +567,15 @@ function formatOutput(out: string): string {
   line-height: 1.4;
   color: var(--el-text-color-secondary);
 }
-.aa-explain-full {
-  margin: 6px 0 8px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--el-text-color-regular);
+.aa-explain-label {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  line-height: 18px;
 }
 .aa-explain-tip {
   max-width: 480px;
