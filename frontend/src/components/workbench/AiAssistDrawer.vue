@@ -1071,15 +1071,22 @@ function formatOutput(out: string): string {
    body-style 都够不到 .el-drawer__body（2026-08-31 两次修复失败根因），
    只能用全局类选择器。min-height:0 是关键——body 作为 flex 子项默认
    min-height:auto 会被消息内容撑高，把底部输入区挤出视口。 */
-/* 历史图标：有未读新结果时整体淡入淡出（呼吸式出现/消失，替代粗糙的缩放闪烁） */
-@keyframes aa-breathe {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.25; }
+/* 历史图标：有未读新结果时红色脉冲（与工具栏 AI 助手按钮同款提醒） */
+@keyframes aa-btn-alert {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0);
+    background-color: transparent;
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(245, 108, 108, 0.28);
+    background-color: var(--el-color-danger-light-9);
+  }
 }
 .ai-assist-drawer .has-notify .el-button {
-  animation: aa-breathe 1.6s infinite ease-in-out;
+  border-color: var(--el-color-danger);
+  animation: aa-btn-alert 1.2s infinite ease-in-out;
 }
-/* 角标数字稳定显示，不参与呼吸 */
+/* 角标数字稳定显示，不参与脉冲 */
 .ai-assist-drawer .has-notify .el-badge__content {
   animation: none;
 }

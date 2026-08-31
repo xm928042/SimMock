@@ -1826,12 +1826,19 @@ defineExpose({ isDirty, onSave, saving })
   word-break: break-all;
 }
 
-/* AI 助手按钮呼吸提醒（有生成任务/未读结果时）——与抽屉内历史图标同款 */
-@keyframes ai-btn-breathe {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
+/* AI 助手按钮提醒（有未读新结果时）：红色边框+底色脉冲，比呼吸更凸显 */
+@keyframes ai-btn-alert {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(245, 108, 108, 0);
+    background-color: transparent;
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(245, 108, 108, 0.28);
+    background-color: var(--el-color-danger-light-9);
+  }
 }
 .ai-btn-notify {
-  animation: ai-btn-breathe 1.6s infinite ease-in-out;
+  border-color: var(--el-color-danger);
+  animation: ai-btn-alert 1.2s infinite ease-in-out;
 }
 </style>

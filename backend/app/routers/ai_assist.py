@@ -390,18 +390,34 @@ async def _load_history(
     return conv, history
 
 
-async def _append_messages(
-    session: AsyncSession,
-    conv: AIConversation,
-    user_content: str,
-    assistant_payload: dict[str, Any],
-) -> None:
-    """落库本轮 user/assistant 消息并刷新会话时间戳。"""
-    import json as _json
+async def _append_user_message(session: AsyncSession, conv: AIConversation, user_content: str) -> None:
+    """落库本轮用户消息并刷新会话时间戳（生成开始时即写，会话立即可打开）。
+
+    2026-08-31 用户实测：原实现 user/assistant 一起在生成完成后落库，
+    生成中的会话在下拉/历史里完全不可见，用户无法打开查看与停止。
+    """
+    from datetime import datetime, timezone
 
     from app.models.ai_conversation import AIMessage
 
     session.add(AIMessage(conversation_id=conv.id, role="user", content=user_content[:8000]))
+    conv.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+
+
+async def _append_messages(
+    session: AsyncSession,
+    conv: AIConversation,
+    assistant_payload: dict[str, Any],
+) -> None:
+    """落库本轮 assistant 消息并刷新会话时间戳。
+
+    user 消息由 _append_user_message 在生成开始时落库（2026-08-31 拆分，
+    会话生成中即可见可打开）。
+    """
+    import json as _json
+
+    from app.models.ai_conversation import AIMessage
     # 按会话类型序列化 assistant 回复：模板会话落 template 体系，
     # SQL 会话落 sql/capture_suggestions——修复"SQL 历史落模板空壳"
     if conv.kind == "sql":
@@ -643,17 +659,6 @@ async def template_assist(
         conv, history = await _load_history(
             session, payload.conversation_id, project.id, kind="template"
         )
-    result = await assist(
-        session,
-        project.id,
-        intent=payload.intent,
-        mode=payload.mode,
-        context=payload.context,
-        current_template=payload.current_template,
-        sample_vars=payload.sample_vars,
-        max_attempts=payload.max_attempts,
-        history=history,
-    )
     if conv is None:
         conv = AIConversation(
             project_id=project.id,
@@ -662,7 +667,30 @@ async def template_assist(
         )
         session.add(conv)
         await session.flush()
-    await _append_messages(session, conv, payload.intent, result)
+    # 用户消息生成开始即落库：会话在下拉/历史立即可见，可打开查看与停止
+    # （2026-08-31 用户实测：生成中会话完全不可见）
+    await _append_user_message(session, conv, payload.intent)
+    try:
+        result = await assist(
+            session,
+            project.id,
+            intent=payload.intent,
+            mode=payload.mode,
+            context=payload.context,
+            current_template=payload.current_template,
+            sample_vars=payload.sample_vars,
+            max_attempts=payload.max_attempts,
+            history=history,
+        )
+    except Exception as e:
+        # 生成异常也落一条失败回复：会话不悬挂"生成中"状态
+        await _append_messages(
+            session,
+            conv,
+            {"explain": "", "render_ok": False, "error": f"{type(e).__name__}: {e}", "attempts": 0},
+        )
+        raise
+    await _append_messages(session, conv, result)
     return TemplateAssistResult(conversation_id=conv.id, **result)
 
 
@@ -719,5 +747,5 @@ async def sql_assist(
         conv = AIConversation(project_id=project.id, kind="sql", title=payload.intent[:50])
         session.add(conv)
         await session.flush()
-    await _append_messages(session, conv, payload.intent, result)
+    await _append_messages(session, conv, result)
     return SqlAssistResult(conversation_id=conv.id, **result)
