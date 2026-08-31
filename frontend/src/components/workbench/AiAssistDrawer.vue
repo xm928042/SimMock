@@ -17,6 +17,7 @@
     :show-close="!generating"
     @update:model-value="$emit('update:visible', $event)"
   >
+    <div class="aa-layout">
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
       title="AI 助手未启用"
       description="请到「数据银行 → AI 配置」新建并激活一个 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
@@ -131,7 +132,7 @@
       <div class="aa-actions">
         <el-button type="primary" size="small" :loading="generating" :disabled="!intent.trim()"
           @click="onGenerate">
-          <el-icon><magic-stick /></el-icon>{{ conversationId ? '发送（继续修复）' : '生成模板' }}
+          <el-icon><promotion /></el-icon>{{ conversationId ? '发送' : '生成模板' }}
         </el-button>
         <span v-if="lastResult" class="aa-attempts">
           <el-tag v-if="lastResult.render_ok" type="success" size="small">本地试运行通过</el-tag>
@@ -140,6 +141,7 @@
         </span>
       </div>
     </template>
+    </div>
   </el-drawer>
 </template>
 
@@ -148,7 +150,7 @@ import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
-import { ArrowDown, MagicStick, Plus, Delete } from '@element-plus/icons-vue'
+import { ArrowDown, Delete, Plus, Promotion } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
@@ -436,8 +438,22 @@ function formatOutput(out: string): string {
   gap: 8px;
   margin-bottom: 12px;
 }
+/* 满高弹性布局（2026-08-31 用户反馈：发送按钮下方留白过多）：
+   消息流 flex:1 撑满剩余高度滚动，输入区/按钮贴底 */
+:deep(.el-drawer__body) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.aa-layout {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .aa-thread {
-  max-height: 420px;
+  flex: 1;
+  min-height: 120px;
   overflow: auto;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
@@ -513,7 +529,8 @@ function formatOutput(out: string): string {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin: 10px 0;
+  flex-shrink: 0;
+  margin-top: 10px;
 }
 .aa-attempts {
   font-size: 12px;
