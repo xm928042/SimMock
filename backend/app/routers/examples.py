@@ -14,7 +14,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import delete, select, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,9 +23,21 @@ from app.deps import assert_member, get_current_user, load_project_or_404
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.example import ApiExample
+from app.models.example_version import ExampleVersion
 from app.models.user import User
-from app.schemas.example import ExampleCreate, ExampleRead, ExampleUpdate
+from app.schemas.example import (
+    ExampleCreate,
+    ExampleRead,
+    ExampleUpdate,
+    ExampleVersionDetail,
+    ExampleVersionRead,
+)
 from app.services.audit_writer import write_audit
+from app.services.example_versions import (
+    ensure_initial_version,
+    record_version,
+    rollback_to_version,
+)
 from app.services.mock_router import _example_matches, select_example
 from pydantic import BaseModel, Field
 
@@ -168,6 +180,10 @@ async def create_example(
         snapshot_before=None,
         snapshot_after=snapshot,
     )
+    # 历史版本：初始创建记 v1（source=create）
+    await record_version(
+        session, example, source="create", user_id=current_user.id
+    )
     await session.commit()
     await session.refresh(example)
     return example
@@ -179,13 +195,18 @@ async def update_example(
     body: ExampleUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
+    source: str = Query("manual", description="变更来源：manual=手动保存 ai_apply=AI 应用"),
 ) -> ApiExample:
     example = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
     await assert_member(session, project, current_user)
+    if source not in ("manual", "ai_apply"):
+        raise AppError(ErrorCode.BAD_REQUEST, "source 仅支持 manual / ai_apply")
 
     # 写回字段（仅传入字段才覆盖）
+    # 存量 example 兜底：没有版本历史时先记「修改前」为 v1，保证可回滚
+    await ensure_initial_version(session, example, user_id=current_user.id)
     snapshot_before = ExampleRead.model_validate(example).model_dump(mode="json")
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(example, field, value)
@@ -206,6 +227,10 @@ async def update_example(
         resource_name=example.name,
         snapshot_before=snapshot_before,
         snapshot_after=snapshot_after,
+    )
+    # 历史版本：内容与上一版相同则服务内部自动跳过
+    await record_version(
+        session, example, source=source, user_id=current_user.id
     )
     await session.commit()
     await session.refresh(example)
@@ -237,6 +262,137 @@ async def delete_example(
     )
     await session.execute(delete(ApiExample).where(ApiExample.id == example.id))
     await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# 历史版本（2026-08-31）：查看 / 回滚，防修改丢数据
+# ---------------------------------------------------------------------------
+
+
+async def _get_project_example_or_404(
+    session: AsyncSession, example_id: int, current_user: User
+) -> tuple[ApiExample, Api]:
+    """带项目成员校验的 example 加载（版本端点共用）。"""
+    example = await _get_example_or_404(session, example_id)
+    api = await _get_api_or_404(session, example.api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+    return example, api
+
+
+@router.get("/examples/{example_id}/versions", response_model=list[ExampleVersionRead])
+async def list_example_versions(
+    example_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    limit: int = Query(50, ge=1, le=100),
+) -> list[ExampleVersionRead]:
+    """版本列表（新→旧），含操作人与摘要；不含快照体。"""
+    example, _ = await _get_project_example_or_404(session, example_id, current_user)
+    rows = (
+        await session.execute(
+            select(ExampleVersion, User.username)
+            .outerjoin(User, User.id == ExampleVersion.created_by)
+            .where(ExampleVersion.example_id == example.id)
+            .order_by(ExampleVersion.version_no.desc())
+            .limit(limit)
+        )
+    ).all()
+    out: list[ExampleVersionRead] = []
+    for v, username in rows:
+        snap = v.snapshot or {}
+        body = snap.get("response_body") or ""
+        out.append(
+            ExampleVersionRead(
+                id=v.id,
+                example_id=v.example_id,
+                version_no=v.version_no,
+                source=v.source,
+                created_by=v.created_by,
+                created_by_name=username,
+                created_at=v.created_at,
+                body_chars=len(body),
+                status_code=snap.get("status_code"),
+                name=snap.get("name"),
+            )
+        )
+    return out
+
+
+@router.get(
+    "/examples/{example_id}/versions/{version_no}",
+    response_model=ExampleVersionDetail,
+)
+async def get_example_version(
+    example_id: int,
+    version_no: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> ExampleVersionDetail:
+    """版本详情（完整快照，查看用）。"""
+    example, _ = await _get_project_example_or_404(session, example_id, current_user)
+    v = (
+        await session.execute(
+            select(ExampleVersion).where(
+                ExampleVersion.example_id == example.id,
+                ExampleVersion.version_no == version_no,
+            )
+        )
+    ).scalar_one_or_none()
+    if v is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"版本 {version_no} 不存在")
+    username = (
+        await session.execute(select(User.username).where(User.id == v.created_by))
+    ).scalar_one_or_none()
+    snap = v.snapshot or {}
+    return ExampleVersionDetail(
+        id=v.id,
+        example_id=v.example_id,
+        version_no=v.version_no,
+        source=v.source,
+        created_by=v.created_by,
+        created_by_name=username,
+        created_at=v.created_at,
+        body_chars=len(snap.get("response_body") or ""),
+        status_code=snap.get("status_code"),
+        name=snap.get("name"),
+        snapshot=snap,
+    )
+
+
+@router.post(
+    "/examples/{example_id}/versions/{version_no}/rollback",
+    response_model=ExampleRead,
+)
+async def rollback_example(
+    example_id: int,
+    version_no: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> ApiExample:
+    """回滚到指定版本：写回快照字段并记录 rollback 版本。"""
+    example, api = await _get_project_example_or_404(
+        session, example_id, current_user
+    )
+    before = ExampleRead.model_validate(example).model_dump(mode="json")
+    example = await rollback_to_version(
+        session, example, version_no, user_id=current_user.id
+    )
+    snapshot_after = ExampleRead.model_validate(example).model_dump(mode="json")
+    await write_audit(
+        session,
+        project_id=api.project_id,
+        user=current_user,
+        action="rollback",
+        resource_type="example",
+        resource_id=example.id,
+        resource_name=example.name,
+        snapshot_before=before,
+        snapshot_after=snapshot_after,
+    )
+    await session.commit()
+    await session.refresh(example)
+    return example
 
 
 @router.post(

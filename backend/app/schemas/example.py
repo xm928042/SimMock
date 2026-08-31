@@ -109,3 +109,27 @@ class ExampleRead(BaseModel):
     is_default: bool
     sort_order: int = 0
     created_at: datetime
+
+
+class ExampleVersionRead(BaseModel):
+    """版本列表条目（不含快照体，避免列表响应过大）。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    example_id: int
+    version_no: int
+    source: str
+    created_by: int | None = None
+    created_by_name: str | None = None
+    created_at: datetime
+    # 摘要信息（便于不看正文也能识别版本）
+    body_chars: int = 0
+    status_code: int | None = None
+    name: str | None = None
+
+
+class ExampleVersionDetail(ExampleVersionRead):
+    """版本详情（含完整快照，查看/回滚前预览用）。"""
+
+    snapshot: dict[str, Any]

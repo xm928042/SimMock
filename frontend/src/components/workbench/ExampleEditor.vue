@@ -288,6 +288,11 @@
                 <el-icon><promotion /></el-icon><span class="btn-text">AI 助手</span>
               </el-button>
             </el-tooltip>
+            <el-tooltip content="历史版本：查看与回滚（每次保存记录快照，保留最近 50 版）" placement="top">
+              <el-button size="small" @click="openVersions">
+                <el-icon><clock /></el-icon><span class="btn-text">历史版本</span>
+              </el-button>
+            </el-tooltip>
           </div>
         </div>
         <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" @update:model-value="onResponseBodyChange" />
@@ -332,6 +337,59 @@
       :request-ctx="requestCtx"
       @insert="onInsertSnippet"
     />
+    <el-dialog
+      v-model="versionsVisible"
+      title="历史版本（保留最近 50 版）"
+      width="760px"
+      append-to-body
+    >
+      <template v-if="!versionDetail">
+        <el-table :data="versions" size="small" v-loading="versionsLoading" max-height="420">
+          <el-table-column prop="version_no" label="版本" width="76">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.version_no === versions[0]?.version_no ? 'success' : 'info'">
+                v{{ row.version_no }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="来源" width="96">
+            <template #default="{ row }">
+              <el-tag size="small" :type="sourceTagType(row.source)">{{ sourceLabel(row.source) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_by_name" label="操作人" width="100" />
+          <el-table-column label="时间" width="170">
+            <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column prop="status_code" label="状态码" width="78" />
+          <el-table-column prop="body_chars" label="正文字符" width="84" />
+          <el-table-column label="操作" width="130" fixed="right">
+            <template #default="{ row }">
+              <el-button link size="small" type="primary" @click="viewVersion(row.version_no)">查看</el-button>
+              <el-button link size="small" type="warning" @click="onRollback(row.version_no)">回滚</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="ver-hint">回滚会立即保存并记一条「回滚」版本——错误修改仍在历史中，可再次回滚。</div>
+      </template>
+      <template v-else>
+        <div class="ver-detail-head">
+          <el-button link size="small" @click="versionDetail = null">← 返回列表</el-button>
+          <span class="ver-detail-title">
+            v{{ versionDetail.version_no }} · {{ sourceLabel(versionDetail.source) }} ·
+            {{ formatTime(versionDetail.created_at) }} · {{ versionDetail.created_by_name || '-' }}
+          </span>
+        </div>
+        <div class="ver-detail-meta">
+          <el-tag size="small">状态码 {{ versionDetail.snapshot.status_code ?? '-' }}</el-tag>
+          <el-tag v-if="versionDetail.snapshot.response_format" size="small" type="success">
+            {{ versionDetail.snapshot.response_format }}
+          </el-tag>
+          <span class="ver-name">{{ versionDetail.snapshot.name }}</span>
+        </div>
+        <pre class="ver-body">{{ prettyBody(versionDetail.snapshot.response_body) }}</pre>
+      </template>
+    </el-dialog>
     <try-runner
       v-model:visible="tryVisible"
       v-model:request-ctx="requestCtx"
@@ -361,6 +419,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
 import {
+  Clock,
   Collection,
   Cpu,
   Delete,
@@ -374,7 +433,12 @@ import { ElMessage } from 'element-plus'
 
 import {
   updateExample,
+  listExampleVersions,
+  getExampleVersion,
+  rollbackExample,
   type ApiExample,
+  type ExampleVersionMeta,
+  type ExampleVersionDetail,
 } from '@/api/examples'
 import {
   listOperations,
@@ -390,6 +454,8 @@ import {
 import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
 import { smartFillCtx } from '@/utils/smartRequest'
+import { confirmAction } from '@/utils/confirm'
+import { formatTime } from '@/utils/datetime'
 import KvEditor from './KvEditor.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import HelpIcon from '@/components/common/HelpIcon.vue'
@@ -510,7 +576,7 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
     return
   }
   try {
-    await onSave({ silent: true }) // 复合动作只弹按钮专属提示，避免双弹窗
+    await onSave({ silent: true, source: 'ai_apply' }) // 版本历史里标记「AI 应用」
   } catch {
     ElMessage.error('保存失败，已填入编辑器，请检查表单修正后再试')
     return
@@ -783,6 +849,78 @@ function onOpenTry() {
     template: form.response_body,
   })
   tryVisible.value = true
+}
+
+// ===== 历史版本（2026-08-31）：查看 / 回滚 =====
+const versionsVisible = ref(false)
+const versions = ref<ExampleVersionMeta[]>([])
+const versionsLoading = ref(false)
+const versionDetail = ref<ExampleVersionDetail | null>(null)
+
+async function openVersions() {
+  versionsVisible.value = true
+  versionDetail.value = null
+  await loadVersions()
+}
+
+async function loadVersions() {
+  versionsLoading.value = true
+  try {
+    const { data } = await listExampleVersions(exampleId.value)
+    versions.value = data
+  } catch {
+    versions.value = []
+  } finally {
+    versionsLoading.value = false
+  }
+}
+
+async function viewVersion(no: number) {
+  const { data } = await getExampleVersion(exampleId.value, no)
+  versionDetail.value = data
+}
+
+async function onRollback(no: number) {
+  if (
+    !(await confirmAction(
+      `回滚到版本 v${no}？回滚会立即保存并记一条「回滚」版本（错误修改仍在历史中，可再次回滚）。`,
+      '回滚确认',
+    ))
+  ) {
+    return
+  }
+  versionsLoading.value = true
+  try {
+    const { data } = await rollbackExample(exampleId.value, no)
+    Object.assign(form, data)
+    savedSnapshot = snapshotOf(toRaw(form)) // 回滚即保存态，避免 isDirty 误报
+    versionDetail.value = null
+    versionsVisible.value = false
+    ElMessage.success(`已回滚到 v${no} 并保存`)
+  } finally {
+    versionsLoading.value = false
+  }
+}
+
+const _SOURCE_LABELS: Record<string, string> = {
+  create: '创建',
+  manual: '手动保存',
+  ai_apply: 'AI 应用',
+  rollback: '回滚',
+}
+function sourceLabel(s: string): string {
+  return _SOURCE_LABELS[s] || s
+}
+function sourceTagType(s: string): string {
+  return ({ create: 'info', manual: '', ai_apply: 'success', rollback: 'warning' })[s] || 'info'
+}
+function prettyBody(body: unknown): string {
+  if (typeof body !== 'string' || !body) return ''
+  try {
+    return JSON.stringify(JSON.parse(body), null, 2)
+  } catch {
+    return body
+  }
 }
 
 let previewTimer: ReturnType<typeof setTimeout> | null = null
@@ -1090,12 +1228,12 @@ function syncCombinedMarkers(
   }
 }
 
-async function onSave(opts: { silent?: boolean } = {}) {
+async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' } = {}) {
   saving.value = true
   try {
     const payload = toRaw(form)
-    const { data } = await updateExample(payload.id, payload)
-    // silent：被「应用并试一试/保存」等复合动作复用时不弹本提示，
+    const { data } = await updateExample(payload.id, payload, opts.source)
+    // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
     if (!opts.silent) ElMessage.success('已保存')
     // 先把服务器返回值合入 form，再用 form 当前状态做 snapshot，
@@ -1618,5 +1756,44 @@ defineExpose({ isDirty, onSave, saving })
   background: #ecf5ff;
   border-color: #409eff;
   color: #409eff;
+}
+
+/* 历史版本弹窗（2026-08-31） */
+.ver-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.ver-detail-head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.ver-detail-title {
+  margin-left: 8px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+.ver-detail-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.ver-name {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+.ver-body {
+  max-height: 360px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  background: #f5f7fa;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 </style>

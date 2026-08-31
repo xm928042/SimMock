@@ -8,6 +8,7 @@ from app.models.project import Project, ProjectMember
 from app.models.directory import Directory
 from app.models.api import Api
 from app.models.example import ApiExample
+from app.models.example_version import ExampleVersion
 from app.models.request_log import RequestLog
 from app.models.audit_log import AuditLog
 from app.models.data_source import DataSource
@@ -23,6 +24,7 @@ __all__ = [
     "Directory",
     "Api",
     "ApiExample",
+    "ExampleVersion",
     "RequestLog",
     "AuditLog",
     "DataSource",

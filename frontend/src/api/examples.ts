@@ -51,8 +51,14 @@ export function createExample(
 export function updateExample(
   exampleId: number,
   payload: Partial<ApiExample>,
+  source?: 'manual' | 'ai_apply',
 ) {
-  return api.put<ApiExample>(`/api/v1/examples/${exampleId}`, payload)
+  // source 记入历史版本来源（manual=手动保存 ai_apply=AI 应用）
+  return api.put<ApiExample>(
+    `/api/v1/examples/${exampleId}`,
+    payload,
+    source ? { params: { source } } : undefined,
+  )
 }
 
 export function deleteExample(exampleId: number) {
@@ -114,4 +120,45 @@ export function reorderExamples(
 /** 批量删除 example。*/
 export function batchDeleteExamples(apiId: number, ids: number[]) {
   return api.post(`/api/v1/apis/${apiId}/examples/batch-delete`, { ids })
+}
+
+// ---------------------------------------------------------------------------
+// 历史版本（2026-08-31）：查看 / 回滚
+// ---------------------------------------------------------------------------
+
+export interface ExampleVersionMeta {
+  id: number
+  example_id: number
+  version_no: number
+  /** create=初始创建 manual=手动保存 ai_apply=AI 应用 rollback=版本回滚 */
+  source: string
+  created_by: number | null
+  created_by_name: string | null
+  created_at: string
+  body_chars: number
+  status_code: number | null
+  name: string | null
+}
+
+export interface ExampleVersionDetail extends ExampleVersionMeta {
+  snapshot: Record<string, unknown>
+}
+
+/** 版本列表（新→旧，不含快照体） */
+export function listExampleVersions(exampleId: number) {
+  return api.get<ExampleVersionMeta[]>(`/api/v1/examples/${exampleId}/versions`)
+}
+
+/** 版本详情（完整快照，查看用） */
+export function getExampleVersion(exampleId: number, versionNo: number) {
+  return api.get<ExampleVersionDetail>(
+    `/api/v1/examples/${exampleId}/versions/${versionNo}`,
+  )
+}
+
+/** 回滚到指定版本（返回回滚后的完整 example，已落库） */
+export function rollbackExample(exampleId: number, versionNo: number) {
+  return api.post<ApiExample>(
+    `/api/v1/examples/${exampleId}/versions/${versionNo}/rollback`,
+  )
 }
