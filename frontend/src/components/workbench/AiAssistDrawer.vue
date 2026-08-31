@@ -57,40 +57,45 @@
             <div class="aa-user-bubble">{{ m.content }}</div>
           </template>
           <template v-else>
-            <div class="aa-assistant-card">
-              <div class="aa-tags">
-                <el-tag v-if="m.parsed?.render_ok" type="success" size="small">本地试运行通过</el-tag>
+            <div class="aa-assistant-card" :class="{ 'is-folded': !m.expanded }">
+              <!-- 折叠摘要行：轮次 + 试运行状态 + 一句话解释；点击展开/收起 -->
+              <div class="aa-fold-head" @click="toggleMsg(m)">
+                <span class="aa-round">第 {{ m.round }} 轮</span>
+                <el-tag v-if="m.parsed?.render_ok" type="success" size="small">试运行通过</el-tag>
                 <el-tag v-else-if="m.parsed && m.parsed.render_ok === false" type="danger" size="small">
-                  试运行未通过
+                  未通过{{ m.meta?.attempts ? `（${m.meta.attempts} 轮）` : '' }}
                 </el-tag>
-                <el-tag v-if="m.meta?.attempts" size="small" type="info">尝试 {{ m.meta.attempts }} 轮</el-tag>
+                <span v-if="m.parsed?.explain" class="aa-explain-clip">{{ m.parsed.explain }}</span>
+                <el-icon class="aa-fold-arrow" :class="{ open: m.expanded }"><arrow-down /></el-icon>
               </div>
-              <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
-                :closable="false" :title="m.meta.error" class="aa-err" />
-              <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
-              <pre v-if="m.parsed?.template" class="aa-pre">{{ m.parsed.template }}</pre>
-              <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
-              <pre v-if="m.meta?.sample_output" class="aa-pre aa-out">{{ formatOutput(m.meta.sample_output) }}</pre>
-              <template v-if="m.parsed?.syntax_notes?.length">
-                <div class="aa-section-title">为什么这么写（语法解释）</div>
-                <ul class="aa-notes">
-                  <li v-for="(n, i) in m.parsed.syntax_notes" :key="i">{{ n }}</li>
-                </ul>
+              <template v-if="m.expanded">
+                <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
+                  :closable="false" :title="m.meta.error" class="aa-err" />
+                <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
+                <pre v-if="m.parsed?.template" class="aa-pre">{{ m.parsed.template }}</pre>
+                <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
+                <pre v-if="m.meta?.sample_output" class="aa-pre aa-out">{{ formatOutput(m.meta.sample_output) }}</pre>
+                <template v-if="m.parsed?.syntax_notes?.length">
+                  <div class="aa-section-title">为什么这么写（语法解释）</div>
+                  <ul class="aa-notes">
+                    <li v-for="(n, i) in m.parsed.syntax_notes" :key="i">{{ n }}</li>
+                  </ul>
+                </template>
+                <div v-if="m.parsed?.template" class="aa-apply-row">
+                  <el-tooltip content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
+                    <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
+                      @click="$emit('apply', m.parsed.template, 'try')">保存并试一试</el-button>
+                  </el-tooltip>
+                  <el-tooltip content="填进编辑器并立即保存，不打开试一试" placement="top">
+                    <el-button size="small" :disabled="!m.parsed?.render_ok"
+                      @click="$emit('apply', m.parsed.template, 'save')">填入并保存</el-button>
+                  </el-tooltip>
+                  <el-tooltip content="只填进编辑器（不保存），可继续编辑后再手动保存" placement="top">
+                    <el-button size="small" plain :disabled="!m.parsed?.render_ok"
+                      @click="$emit('apply', m.parsed.template, 'editor')">仅填入</el-button>
+                  </el-tooltip>
+                </div>
               </template>
-              <div v-if="m.parsed?.template" class="aa-apply-row">
-                <el-tooltip content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
-                  <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
-                    @click="$emit('apply', m.parsed.template, 'try')">保存并试一试</el-button>
-                </el-tooltip>
-                <el-tooltip content="填进编辑器并立即保存，不打开试一试" placement="top">
-                  <el-button size="small" :disabled="!m.parsed?.render_ok"
-                    @click="$emit('apply', m.parsed.template, 'save')">填入并保存</el-button>
-                </el-tooltip>
-                <el-tooltip content="只填进编辑器（不保存），可继续编辑后再手动保存" placement="top">
-                  <el-button size="small" plain :disabled="!m.parsed?.render_ok"
-                    @click="$emit('apply', m.parsed.template, 'editor')">仅填入</el-button>
-                </el-tooltip>
-              </div>
             </div>
           </template>
         </div>
@@ -139,7 +144,7 @@ import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
-import { MagicStick, Plus, Delete } from '@element-plus/icons-vue'
+import { ArrowDown, MagicStick, Plus, Delete } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
@@ -156,6 +161,10 @@ interface ThreadMsg {
   id: number | string
   role: 'user' | 'assistant'
   content: string
+  /** assistant 消息的轮次号（第几条回复，1 起） */
+  round?: number
+  /** 折叠态：默认收起，仅最新回复展开（2026-08-31 会话交互重构） */
+  expanded?: boolean
   meta?: {
     render_ok?: boolean | null
     error?: string | null
@@ -163,6 +172,19 @@ interface ThreadMsg {
     attempts?: number | null
   } | null
   parsed?: { template?: string; explain?: string; syntax_notes?: string[]; render_ok?: boolean } | null
+}
+
+/** 折叠/展开单条回复 */
+function toggleMsg(m: ThreadMsg) {
+  m.expanded = !m.expanded
+}
+
+/** 收起全部历史轮次（新回复生成时调用，保持"默认展示最新"） */
+function foldAllButLast() {
+  const assistants = messages.value.filter((m) => m.role === 'assistant')
+  assistants.forEach((m, i) => {
+    m.expanded = i === assistants.length - 1
+  })
 }
 
 const props = defineProps<{
@@ -253,13 +275,22 @@ async function onSelectConversation(id: number) {
   lastResult.value = null
   try {
     const { data } = await getAIConversationMessages(props.projectId, id)
-    messages.value = data.messages.map((m) => ({
-      id: m.id,
-      role: m.role,
-      content: m.content,
-      meta: m.meta,
-      parsed: m.role === 'assistant' ? parseAssistant(m.content) : null,
-    }))
+    let round = 0
+    messages.value = data.messages.map((m) => {
+      const isAssistant = m.role === 'assistant'
+      if (isAssistant) round += 1
+      return {
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        round: isAssistant ? round : undefined,
+        expanded: false,
+        meta: m.meta,
+        parsed: isAssistant ? parseAssistant(m.content) : null,
+      }
+    })
+    // 默认展示最新：最后一条回复展开，历史轮次收起
+    foldAllButLast()
   } catch {
     messages.value = []
   }
@@ -330,9 +361,16 @@ async function onGenerate() {
     const idx = messages.value.findIndex((m) => m.id === pendingUserId)
     if (idx >= 0) messages.value.splice(idx, 1, { id: 'u' + Date.now(), role: 'user', content: intent.value })
     else messages.value.push({ id: 'u' + Date.now(), role: 'user', content: intent.value })
+    // 新回复入列前收起全部旧轮次 → 本轮展开（默认展示最新）
+    messages.value.forEach((m) => {
+      if (m.role === 'assistant') m.expanded = false
+    })
+    const assistantCount = messages.value.filter((m) => m.role === 'assistant').length
     messages.value.push({
       id: 'a' + Date.now(),
       role: 'assistant',
+      round: assistantCount + 1,
+      expanded: true,
       content: JSON.stringify({
         template: data.template ?? '',
         explain: data.explain,
@@ -492,5 +530,41 @@ function formatOutput(out: string): string {
 }
 .aa-var-input {
   width: 320px;
+}
+
+/* 会话折叠交互（2026-08-31）：摘要行 + 展开正文 */
+.aa-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 0;
+}
+.aa-assistant-card.is-folded {
+  padding-bottom: 2px;
+}
+.aa-round {
+  flex-shrink: 0;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+}
+.aa-explain-clip {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+.aa-fold-arrow {
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+  transition: transform 0.2s;
+}
+.aa-fold-arrow.open {
+  transform: rotate(180deg);
 }
 </style>
