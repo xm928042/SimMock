@@ -15,6 +15,7 @@
     :close-on-press-escape="!generating"
     :close-on-click-modal="!generating"
     :show-close="!generating"
+    :body-style="drawerBodyStyle"
     @update:model-value="$emit('update:visible', $event)"
   >
     <div class="aa-layout">
@@ -51,8 +52,20 @@
         </el-tooltip>
       </div>
 
+      <!-- 任务状态：刷新/关闭后仍可找回后台生成结果 -->
+      <el-alert v-if="taskNotice" type="warning" :closable="true" show-icon class="aa-banner"
+        :title="taskNotice.conversationId
+          ? `上一次生成可能仍在后台进行（会话 #${taskNotice.conversationId}）`
+          : '上一次生成可能仍在后台进行（结果将存入新会话）'"
+        description="结果完成后会自动存入会话——刷新或关闭页面不会丢失。"
+        @close="dismissTask">
+        <el-button size="small" type="primary" plain @click="gotoTaskConversation">
+          {{ taskNotice.conversationId ? `打开会话 #${taskNotice.conversationId}` : '查看最新会话' }}
+        </el-button>
+      </el-alert>
+
       <!-- 消息流 -->
-      <div v-if="messages.length" ref="threadRef" class="aa-thread">
+      <div v-if="messages.length || generating" ref="threadRef" class="aa-thread">
         <div v-for="m in messages" :key="m.id" class="aa-msg" :class="'aa-msg-' + m.role">
           <template v-if="m.role === 'user'">
             <div class="aa-user-bubble">{{ m.content }}</div>
@@ -89,20 +102,41 @@
                 <div v-if="m.parsed?.template" class="aa-apply-row">
                   <el-tooltip content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
                     <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
-                      @click="$emit('apply', m.parsed.template, 'try')">保存并试一试</el-button>
+                      @click="$emit('apply', m.parsed.template, 'try')">
+                      <!-- 虫子图标（用户指定）：EP 图标库无 bug，内联 Lucide 线条 SVG -->
+                      <svg class="aa-bug-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="m8 2 1.88 1.88" /><path d="M14.12 3.88 16 2" />
+                        <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" />
+                        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" />
+                        <path d="M12 20v-9" /><path d="M6.53 9C4.6 8.8 3 7.1 3 5" />
+                        <path d="M6 13H2" /><path d="M3 21c0-2.1 1.7-3.9 3.8-4" />
+                        <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" /><path d="M22 13h-4" />
+                        <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />
+                      </svg>保存并试一试
+                    </el-button>
                   </el-tooltip>
                   <el-tooltip content="填进编辑器并立即保存，不打开试一试" placement="top">
                     <el-button size="small" :disabled="!m.parsed?.render_ok"
-                      @click="$emit('apply', m.parsed.template, 'save')">填入并保存</el-button>
+                      @click="$emit('apply', m.parsed.template, 'save')">
+                      <el-icon><finished /></el-icon>填入并保存
+                    </el-button>
                   </el-tooltip>
                   <el-tooltip content="只填进编辑器（不保存），可继续编辑后再手动保存" placement="top">
                     <el-button size="small" plain :disabled="!m.parsed?.render_ok"
-                      @click="$emit('apply', m.parsed.template, 'editor')">仅填入</el-button>
+                      @click="$emit('apply', m.parsed.template, 'editor')">
+                      <el-icon><edit-pen /></el-icon>仅填入
+                    </el-button>
                   </el-tooltip>
                 </div>
               </template>
             </div>
           </template>
+        </div>
+        <!-- 任务状态占位卡：生成中可见，多轮重试时用户不至于以为卡死 -->
+        <div v-if="generating" class="aa-generating">
+          <span class="aa-dots"><i></i><i></i><i></i></span>
+          <span>AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度</span>
         </div>
       </div>
 
@@ -146,11 +180,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
-import { ArrowDown, Delete, Plus, Promotion } from '@element-plus/icons-vue'
+import { ArrowDown, Delete, EditPen, Finished, Plus, Promotion } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
@@ -214,6 +248,132 @@ const intent = ref('')
 const bodyText = ref('')
 const queryText = ref('')
 const generating = ref(false)
+
+// ===== 任务状态（2026-08-31 用户需求：刷新后也能看到 AI 对话还在继续） =====
+// 生成请求发往后端即开始落库（请求返回前用户刷新，结果仍会存入会话）。
+// 任务写入 localStorage：抽屉重开/页面刷新后显示提示条，轮询发现新回复
+// 后自动提示"生成完成"，点击即可查看。
+const TASK_KEY = 'mockapi:ai-task'
+const TASK_TTL_MS = 10 * 60 * 1000
+const taskNotice = ref<{ conversationId: number } | null>(null)
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+function drawerBodyStyle() {
+  return { display: 'flex', flexDirection: 'column', overflow: 'hidden' }
+}
+
+function readTask(): { projectId: number; conversationId: number; assistantCount: number; startedAt: number } | null {
+  try {
+    const raw = localStorage.getItem(TASK_KEY)
+    if (!raw) return null
+    const t = JSON.parse(raw)
+    if (!t || Date.now() - t.startedAt > TASK_TTL_MS) {
+      localStorage.removeItem(TASK_KEY)
+      return null
+    }
+    return t
+  } catch {
+    return null
+  }
+}
+
+function writeTask(conversationId: number, assistantCount: number) {
+  try {
+    localStorage.setItem(
+      TASK_KEY,
+      JSON.stringify({ projectId: props.projectId, conversationId, assistantCount, startedAt: Date.now() }),
+    )
+  } catch {
+    /* 隐私模式等写不进就算了，只少刷新恢复能力 */
+  }
+}
+
+function clearTask() {
+  localStorage.removeItem(TASK_KEY)
+  taskNotice.value = null
+  stopPolling()
+}
+
+function dismissTask() {
+  taskNotice.value = null
+  stopPolling()
+}
+
+/** 抽屉打开/选中会话时检查上次任务（刷新恢复入口） */
+function checkTaskOnOpen() {
+  const t = readTask()
+  if (t && t.projectId === props.projectId && !generating.value) {
+    taskNotice.value = { conversationId: t.conversationId }
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+/** 轮询任务结果：已知会话 ID → 查消息数；新会话（ID=0）→ 查会话列表新增 */
+function startPolling(task: { projectId: number; conversationId: number; assistantCount: number; startedAt: number }) {
+  stopPolling()
+  pollTimer = setInterval(async () => {
+    try {
+      if (task.conversationId) {
+        const { data } = await getAIConversationMessages(task.projectId, task.conversationId)
+        const count = data.messages.filter((m) => m.role === 'assistant').length
+        if (count > task.assistantCount) {
+          clearTask()
+          ElMessage.success('上一轮 AI 生成已完成，已加载最新结果')
+          await onSelectConversation(task.conversationId)
+        }
+      } else {
+        // 新会话：结果会话在后端新建，按 updated_at 找最新
+        const { data } = await listAIConversations(task.projectId, 'template')
+        const hit = data.find(
+          (cv) => cv.updated_at && Date.parse(cv.updated_at) >= task.startedAt - 5000,
+        )
+        if (hit) {
+          clearTask()
+          ElMessage.success(`上一轮 AI 生成已完成（会话 #${hit.id}），已加载最新结果`)
+          await onSelectConversation(hit.id)
+        }
+      }
+    } catch {
+      /* 轮询失败静默重试 */
+    }
+  }, 8000)
+}
+
+/** 提示条按钮：跳到任务会话并开始轮询 */
+async function gotoTaskConversation() {
+  const t = readTask()
+  if (!t) {
+    taskNotice.value = null
+    return
+  }
+  if (t.conversationId) {
+    conversationId.value = t.conversationId
+    await onSelectConversation(t.conversationId)
+    // 若结果已落库（打开即见），直接完成收尾
+    const count = messages.value.filter((m) => m.role === 'assistant').length
+    if (count > t.assistantCount) {
+      clearTask()
+      return
+    }
+  }
+  startPolling(t)
+}
+
+watch(
+  () => props.visible,
+  (v) => {
+    if (v) checkTaskOnOpen()
+    else stopPolling() // 关抽屉保留 task（后台可能还在跑），只停轮询
+  },
+)
+checkTaskOnOpen()
+onUnmounted(stopPolling)
 const sampleVars = ref<Record<string, string>>({})
 const conversations = ref<AIConversationBrief[]>([])
 const conversationId = ref(0)
@@ -342,6 +502,11 @@ async function onGenerate() {
   }
   generating.value = true
   const snapshotConvId = conversationId.value
+  // 任务登记：刷新/关闭后提示条 + 轮询恢复（结果总会落库不丢失）
+  writeTask(
+    snapshotConvId,
+    messages.value.filter((m) => m.role === 'assistant').length,
+  )
   // 乐观上屏：用户消息先显示，失败在 finally 移除
   const pendingUserId = 'pending-u'
   messages.value.push({ id: pendingUserId, role: 'user', content: intent.value })
@@ -406,6 +571,7 @@ async function onGenerate() {
     await loadConversations()
   } finally {
     generating.value = false
+    clearTask() // 任务已完成（或失败重试），清除任务登记
     // 失败/异常时移除未替换的乐观消息（成功路径已被真实消息替换）
     const idx = messages.value.findIndex((m) => m.id === pendingUserId)
     if (idx >= 0) messages.value.splice(idx, 1)
@@ -605,5 +771,49 @@ function formatOutput(out: string): string {
 }
 .aa-fold-arrow.open {
   transform: rotate(180deg);
+}
+
+/* 应用按钮虫子图标（内联 SVG 与 EP 图标对齐） */
+.aa-bug-icon {
+  width: 1em;
+  height: 1em;
+  margin-right: 4px;
+  vertical-align: -0.125em;
+}
+/* 生成中任务状态占位卡（2026-08-31） */
+.aa-generating {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-top: 4px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  background: var(--el-fill-color-extra-light);
+}
+.aa-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+.aa-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  animation: aa-bounce 1.2s infinite ease-in-out;
+}
+.aa-dots i:nth-child(2) { animation-delay: 0.15s; }
+.aa-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes aa-bounce {
+  0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+  40% { transform: scale(1); opacity: 1; }
+}
+/* 头部区块不参与压缩，保证输入区始终贴底固定 */
+.aa-banner,
+.aa-conv-bar,
+.aa-form {
+  flex-shrink: 0;
 }
 </style>
