@@ -397,8 +397,9 @@
       :api-path="props.apiPath || '/'"
       @update:request-ctx="schedulePreview"
     />
+    <!-- 常驻挂载（不用 v-if）：生成中关闭抽屉后组件状态与请求保留，
+         重开可继续看到生成占位与任务栏（2026-08-31 用户需求） -->
     <ai-assist-drawer
-      v-if="aiVisible"
       v-model:visible="aiVisible"
       :project-id="props.projectId || 0"
       :mode="responseFormat === 'json' ? 'json' : 'text'"

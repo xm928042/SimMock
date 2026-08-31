@@ -13,9 +13,6 @@
     title="AI 模板助手（会话式）"
     class="ai-assist-drawer"
     size="60%"
-    :close-on-press-escape="!generating"
-    :close-on-click-modal="!generating"
-    :show-close="!generating"
     @update:model-value="$emit('update:visible', $event)"
   >
     <div class="aa-layout">
@@ -52,17 +49,21 @@
         </el-tooltip>
       </div>
 
-      <!-- 任务状态：刷新/关闭后仍可找回后台生成结果 -->
-      <el-alert v-if="taskNotice" type="warning" :closable="true" show-icon class="aa-banner"
-        :title="taskNotice.conversationId
-          ? `上一次生成可能仍在后台进行（会话 #${taskNotice.conversationId}）`
-          : '上一次生成可能仍在后台进行（结果将存入新会话）'"
-        description="结果完成后会自动存入会话——刷新或关闭页面不会丢失。"
-        @close="dismissTask">
-        <el-button size="small" type="primary" plain @click="gotoTaskConversation">
-          {{ taskNotice.conversationId ? `打开会话 #${taskNotice.conversationId}` : '查看最新会话' }}
+      <!-- 任务栏：进行中/近期生成任务（支持多任务并行，刷新/关闭后仍可找回） -->
+      <div v-if="tasks.length" class="aa-task-bar">
+        <span class="aa-task-title">生成任务</span>
+        <div v-for="t in tasks" :key="t.key" class="aa-task-item">
+          <el-tag size="small" :type="t.conversationId ? 'primary' : 'info'">
+            {{ t.conversationId ? `会话 #${t.conversationId}` : '新会话' }}
+          </el-tag>
+          <span class="aa-task-time">{{ relativeTime(t.startedAt) }}</span>
+          <el-button link size="small" type="primary" :loading="checkingKey === t.key"
+            @click="gotoTask(t)">查看结果</el-button>
+        </div>
+        <el-button link size="small" class="aa-task-clear" aria-label="清除任务列表" @click="clearAllTasks">
+          <el-icon><close /></el-icon>
         </el-button>
-      </el-alert>
+      </div>
 
       <!-- 消息流 -->
       <div v-if="messages.length || generating" ref="threadRef" class="aa-thread">
@@ -184,7 +185,7 @@ import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
-import { ArrowDown, Delete, EditPen, Finished, Plus, Promotion } from '@element-plus/icons-vue'
+import { ArrowDown, Close, Delete, EditPen, Finished, Plus, Promotion } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
@@ -219,6 +220,13 @@ function toggleMsg(m: ThreadMsg) {
   m.expanded = !m.expanded
 }
 
+function relativeTime(ts: number): string {
+  const diff = Date.now() - ts
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  return `${Math.floor(diff / 3_600_000)} 小时前`
+}
+
 /** 收起全部历史轮次（新回复生成时调用，保持"默认展示最新"） */
 function foldAllButLast() {
   const assistants = messages.value.filter((m) => m.role === 'assistant')
@@ -249,58 +257,135 @@ const bodyText = ref('')
 const queryText = ref('')
 const generating = ref(false)
 
-// ===== 任务状态（2026-08-31 用户需求：刷新后也能看到 AI 对话还在继续） =====
-// 生成请求发往后端即开始落库（请求返回前用户刷新，结果仍会存入会话）。
-// 任务写入 localStorage：抽屉重开/页面刷新后显示提示条，轮询发现新回复
-// 后自动提示"生成完成"，点击即可查看。
-const TASK_KEY = 'mockapi:ai-task'
-const TASK_TTL_MS = 10 * 60 * 1000
-const taskNotice = ref<{ conversationId: number } | null>(null)
+// ===== 任务状态（2026-08-31）：刷新可恢复 + 多任务并行 =====
+// 生成请求发往后端即开始落库（用户刷新/关闭，结果仍会存入会话）。
+// 任务按项目分桶存 localStorage；任务栏逐条展示，轮询发现新回复后
+// 自动移除该条并提示，全部完成后收起。
+const TASK_KEY = 'mockapi:ai-tasks'
+const TASK_TTL_MS = 30 * 60 * 1000
+
+interface AiTask {
+  key: string
+  projectId: number
+  conversationId: number // 0 = 新会话（结果会话 ID 由后端生成）
+  assistantCount: number
+  startedAt: number
+}
+
+const tasks = ref<AiTask[]>([])
+const checkingKey = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
-function readTask(): { projectId: number; conversationId: number; assistantCount: number; startedAt: number } | null {
+function readAllTasks(): Record<string, AiTask[]> {
   try {
-    const raw = localStorage.getItem(TASK_KEY)
-    if (!raw) return null
-    const t = JSON.parse(raw)
-    if (!t || Date.now() - t.startedAt > TASK_TTL_MS) {
-      localStorage.removeItem(TASK_KEY)
-      return null
-    }
-    return t
+    return JSON.parse(localStorage.getItem(TASK_KEY) || '{}')
   } catch {
-    return null
+    return {}
   }
+}
+
+function syncTasks() {
+  const all = readAllTasks()
+  const now = Date.now()
+  tasks.value = (all[String(props.projectId)] || []).filter(
+    (t) => now - t.startedAt <= TASK_TTL_MS,
+  )
+}
+
+function persistTasks() {
+  const all = readAllTasks()
+  // 保留其它项目任务，当前项目以内存为准
+  const others = Object.fromEntries(
+    Object.entries(all).filter(([pid]) => Number(pid) !== props.projectId),
+  )
+  localStorage.setItem(TASK_KEY, JSON.stringify({ ...others, [String(props.projectId)]: tasks.value }))
 }
 
 function writeTask(conversationId: number, assistantCount: number) {
+  syncTasks()
+  const task: AiTask = {
+    key: `${conversationId}-${Date.now()}`,
+    projectId: props.projectId,
+    conversationId,
+    assistantCount,
+    startedAt: Date.now(),
+  }
+  // 同一会话重复生成 → 覆盖旧任务；新会话（0）每次都是新任务
+  const idx = conversationId
+    ? tasks.value.findIndex((t) => t.conversationId === conversationId)
+    : -1
+  if (idx >= 0) tasks.value.splice(idx, 1, task)
+  else tasks.value.push(task)
+  persistTasks()
+  return task.key
+}
+
+function removeTask(key: string) {
+  tasks.value = tasks.value.filter((t) => t.key !== key)
+  persistTasks()
+  if (!tasks.value.length) stopPolling()
+}
+
+function clearAllTasks() {
+  tasks.value = []
+  persistTasks()
+  stopPolling()
+}
+
+/** 抽屉打开时同步任务栏（刷新恢复入口） */
+function checkTasksOnOpen() {
+  syncTasks()
+}
+
+/** 单次检查一个任务：完成 → 移除 + 提示 + 跳转；未完成返回 false */
+async function pollOnce(t: AiTask): Promise<boolean> {
+  if (t.conversationId) {
+    const { data } = await getAIConversationMessages(t.projectId, t.conversationId)
+    const count = data.messages.filter((m) => m.role === 'assistant').length
+    if (count <= t.assistantCount) return false
+    removeTask(t.key)
+    ElMessage.success(`会话 #${t.conversationId} 生成已完成，已加载最新结果`)
+    if (conversationId.value !== t.conversationId) await onSelectConversation(t.conversationId)
+    return true
+  }
+  // 新会话：按会话列表 updated_at 定位结果会话
+  const { data } = await listAIConversations(t.projectId, 'template')
+  const hit = data.find((cv) => cv.updated_at && Date.parse(cv.updated_at) >= t.startedAt - 5000)
+  if (!hit) return false
+  removeTask(t.key)
+  ElMessage.success(`生成已完成（会话 #${hit.id}），已加载最新结果`)
+  await onSelectConversation(hit.id)
+  return true
+}
+
+/** 任务栏「查看结果」：立即跳转检查一次；仍在后台跑则启动轮询等待 */
+async function gotoTask(t: AiTask) {
+  checkingKey.value = t.key
   try {
-    localStorage.setItem(
-      TASK_KEY,
-      JSON.stringify({ projectId: props.projectId, conversationId, assistantCount, startedAt: Date.now() }),
-    )
-  } catch {
-    /* 隐私模式等写不进就算了，只少刷新恢复能力 */
+    if (t.conversationId) {
+      conversationId.value = t.conversationId
+      await onSelectConversation(t.conversationId)
+    }
+    if (await pollOnce(t)) return
+    startPolling()
+    ElMessage.info('生成仍在后台进行中，完成后将自动加载并提示（可放心关闭抽屉）')
+  } finally {
+    checkingKey.value = ''
   }
 }
 
-function clearTask() {
-  localStorage.removeItem(TASK_KEY)
-  taskNotice.value = null
+function startPolling() {
   stopPolling()
-}
-
-function dismissTask() {
-  taskNotice.value = null
-  stopPolling()
-}
-
-/** 抽屉打开/选中会话时检查上次任务（刷新恢复入口） */
-function checkTaskOnOpen() {
-  const t = readTask()
-  if (t && t.projectId === props.projectId && !generating.value) {
-    taskNotice.value = { conversationId: t.conversationId }
-  }
+  pollTimer = setInterval(async () => {
+    for (const t of [...tasks.value]) {
+      try {
+        await pollOnce(t)
+      } catch {
+        /* 单个任务轮询失败静默重试 */
+      }
+    }
+    if (!tasks.value.length) stopPolling()
+  }, 8000)
 }
 
 function stopPolling() {
@@ -310,65 +395,14 @@ function stopPolling() {
   }
 }
 
-/** 轮询任务结果：已知会话 ID → 查消息数；新会话（ID=0）→ 查会话列表新增 */
-function startPolling(task: { projectId: number; conversationId: number; assistantCount: number; startedAt: number }) {
-  stopPolling()
-  pollTimer = setInterval(async () => {
-    try {
-      if (task.conversationId) {
-        const { data } = await getAIConversationMessages(task.projectId, task.conversationId)
-        const count = data.messages.filter((m) => m.role === 'assistant').length
-        if (count > task.assistantCount) {
-          clearTask()
-          ElMessage.success('上一轮 AI 生成已完成，已加载最新结果')
-          await onSelectConversation(task.conversationId)
-        }
-      } else {
-        // 新会话：结果会话在后端新建，按 updated_at 找最新
-        const { data } = await listAIConversations(task.projectId, 'template')
-        const hit = data.find(
-          (cv) => cv.updated_at && Date.parse(cv.updated_at) >= task.startedAt - 5000,
-        )
-        if (hit) {
-          clearTask()
-          ElMessage.success(`上一轮 AI 生成已完成（会话 #${hit.id}），已加载最新结果`)
-          await onSelectConversation(hit.id)
-        }
-      }
-    } catch {
-      /* 轮询失败静默重试 */
-    }
-  }, 8000)
-}
-
-/** 提示条按钮：跳到任务会话并开始轮询 */
-async function gotoTaskConversation() {
-  const t = readTask()
-  if (!t) {
-    taskNotice.value = null
-    return
-  }
-  if (t.conversationId) {
-    conversationId.value = t.conversationId
-    await onSelectConversation(t.conversationId)
-    // 若结果已落库（打开即见），直接完成收尾
-    const count = messages.value.filter((m) => m.role === 'assistant').length
-    if (count > t.assistantCount) {
-      clearTask()
-      return
-    }
-  }
-  startPolling(t)
-}
-
 watch(
   () => props.visible,
   (v) => {
-    if (v) checkTaskOnOpen()
-    else stopPolling() // 关抽屉保留 task（后台可能还在跑），只停轮询
+    if (v) checkTasksOnOpen()
+    else stopPolling() // 关抽屉保留任务（后台可能还在跑），只停轮询
   },
 )
-checkTaskOnOpen()
+checkTasksOnOpen()
 onUnmounted(stopPolling)
 const sampleVars = ref<Record<string, string>>({})
 const conversations = ref<AIConversationBrief[]>([])
@@ -498,8 +532,8 @@ async function onGenerate() {
   }
   generating.value = true
   const snapshotConvId = conversationId.value
-  // 任务登记：刷新/关闭后提示条 + 轮询恢复（结果总会落库不丢失）
-  writeTask(
+  // 任务登记：刷新/关闭后任务栏可找回（结果总会落库不丢失）
+  const taskKey = writeTask(
     snapshotConvId,
     messages.value.filter((m) => m.role === 'assistant').length,
   )
@@ -567,7 +601,7 @@ async function onGenerate() {
     await loadConversations()
   } finally {
     generating.value = false
-    clearTask() // 任务已完成（或失败重试），清除任务登记
+    removeTask(taskKey) // 本轮已结束（成功或失败），从任务栏移除
     // 失败/异常时移除未替换的乐观消息（成功路径已被真实消息替换）
     const idx = messages.value.findIndex((m) => m.id === pendingUserId)
     if (idx >= 0) messages.value.splice(idx, 1)
@@ -805,6 +839,38 @@ function formatOutput(out: string): string {
 .aa-form {
   flex-shrink: 0;
 }
+
+/* 生成任务栏（多任务并行，与系统轻量条风格一致） */
+.aa-task-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-extra-light);
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.aa-task-title {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.aa-task-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.aa-task-time {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.aa-task-clear {
+  margin-left: auto;
+  color: var(--el-text-color-secondary);
+}
 </style>
 
 <style>
@@ -818,5 +884,37 @@ function formatOutput(out: string): string {
   overflow: hidden;
   min-height: 0;
   height: auto;
+}
+
+/* 生成任务栏（多任务并行，与系统轻量条风格一致） */
+.aa-task-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-extra-light);
+  flex-shrink: 0;
+  font-size: 13px;
+}
+.aa-task-title {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.aa-task-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.aa-task-time {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.aa-task-clear {
+  margin-left: auto;
+  color: var(--el-text-color-secondary);
 }
 </style>
