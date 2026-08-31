@@ -17,9 +17,21 @@ def json_parse(text: str) -> Any:
 
 
 def default(value: Any, fallback: Any) -> Any:
-    """value 为 None / 空字符串 / 空容器 时返回 fallback，否则返回 value。"""
+    """value 为 None / Undefined / 空字符串 / 空容器 时返回 fallback，否则返回 value。
+
+    Undefined 支持：request.json.num 这类"对象存在但字段缺失"的访问在
+    沙箱（undefined_to_none=False）下返回 Undefined 对象而非 None——
+    不处理它会让 default() 对"字段缺失"场景失效（2026-08-31 用户实测）。
+    """
     if value is None:
         return fallback
+    try:
+        from jinja2 import Undefined
+
+        if isinstance(value, Undefined):
+            return fallback
+    except ImportError:  # pragma: no cover —— jinja2 必在依赖中
+        pass
     if isinstance(value, (str, list, dict, tuple, set)) and len(value) == 0:
         return fallback
     return value

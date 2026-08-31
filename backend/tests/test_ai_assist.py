@@ -1010,3 +1010,49 @@ async def test_conversation_messages_limit_returns_latest(session, ai_env, monke
     assert len(contents) == 200
     assert "msg-249" in contents, "最新消息必须在返回中（升序 limit 曾截走最新）"
     assert "msg-0" not in contents, "最早的应被截走"
+
+
+# ---------------------------------------------------------------------------
+# 用户实测场景修复（2026-08-31）：default 对字段缺失生效 + repeat 容忍数字字符串
+# ---------------------------------------------------------------------------
+
+
+from app.template.context import build_default_context
+from app.template.json_ast import render_json as _rj
+
+
+def test_default_handles_undefined_field():
+    """default(request.json.num, 3) 在 num 缺失时必须返回 3（曾抛 UndefinedError）。"""
+    ctx = build_default_context(
+        method="POST", path="/o", body=json.dumps({"other": 1})
+    )
+    # 场景：AI 生成的模板 ${repeat(default(request.json.num, 3))}
+    out = _rj(
+        json.dumps({"n": "${default(request.json.num, 3)}"}), ctx
+    )
+    assert json.loads(out)["n"] == 3
+
+
+def test_repeat_accepts_numeric_string():
+    """repeat 容忍数字字符串（HTTP 请求体数字常为字符串）。"""
+    ctx = build_default_context(method="POST", path="/o", body=json.dumps({"num": "5"}))
+    out = _rj(
+        json.dumps({"items": ["${repeat(request.json.num)}", {"i": "${index}"}]}), ctx
+    )
+    assert len(json.loads(out)["items"]) == 5
+
+
+def test_user_scenario_num_driven_list():
+    """用户真实场景端到端：按 num 生成对应数量 list（num 数字/字符串/缺失三态）。"""
+    ctx = build_default_context(method="POST", path="/o", body=json.dumps({"num": 5}))
+    tpl = '["${repeat(default(request.json.num, 3))}", {"id": "${uuid_short()}", "name": "${faker.name()}"}]'
+    out = json.loads(_rj(tpl, ctx))
+    assert len(out) == 5
+
+    ctx2 = build_default_context(method="POST", path="/o", body=json.dumps({"num": "7"}))
+    out2 = json.loads(_rj(tpl, ctx2))
+    assert len(out2) == 7
+
+    ctx3 = build_default_context(method="POST", path="/o", body=json.dumps({"other": 1}))
+    out3 = json.loads(_rj(tpl, ctx3))
+    assert len(out3) == 3  # default 兜底 3

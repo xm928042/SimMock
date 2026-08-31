@@ -91,6 +91,9 @@ def _eval_repeat_args(
         raise TemplateRenderError(
             "repeat_invalid_args", "repeat() 参数不能是布尔值"
         )
+    # 容忍数字字符串（HTTP 请求体中数字常以字符串传输，如 {"num": "5"}）
+    if isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+        value = int(value.strip())
     if isinstance(value, int):
         if value < 0:
             raise TemplateRenderError(
