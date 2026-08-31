@@ -534,9 +534,12 @@ function recordStatus(row: AiHistoryItem): { label: string; tag: 'success' | 'da
   if (row.render_ok === false) return { label: '未通过', tag: 'danger' }
   return { label: '生成中', tag: 'warning' }
 }
-/** 打开指定会话（历史记录行） */
+/** 打开指定会话（历史记录行）：必须显式设置 conversationId——
+ *  onSelectConversation 只加载消息不改 v-model，漏掉会导致下拉
+ *  停留在旧会话、生成中占位卡丢失（2026-08-31 用户实测） */
 async function openConversationById(convId: number) {
   historyVisible.value = false
+  conversationId.value = convId
   await onSelectConversation(convId)
 }
 
