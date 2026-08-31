@@ -65,10 +65,16 @@
                 <el-tag v-else-if="m.parsed && m.parsed.render_ok === false" type="danger" size="small">
                   未通过{{ m.meta?.attempts ? `（${m.meta.attempts} 轮）` : '' }}
                 </el-tag>
-                <span v-if="m.parsed?.explain" class="aa-explain-clip">{{ m.parsed.explain }}</span>
+                <el-tooltip v-if="m.parsed?.explain" :content="m.parsed.explain" placement="top"
+                  :show-after="300" popper-class="aa-explain-tip">
+                  <span class="aa-explain-clip">{{ m.parsed.explain }}</span>
+                </el-tooltip>
+                <span v-else class="aa-explain-clip"></span>
                 <el-icon class="aa-fold-arrow" :class="{ open: m.expanded }"><arrow-down /></el-icon>
               </div>
               <template v-if="m.expanded">
+                <!-- 展开态完整显示说明（折叠头只放 2 行摘要） -->
+                <div v-if="m.parsed?.explain" class="aa-explain-full">{{ m.parsed.explain }}</div>
                 <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
                   :closable="false" :title="m.meta.error" class="aa-err" />
                 <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
@@ -550,14 +556,28 @@ function formatOutput(out: string): string {
   font-size: 13px;
   color: var(--el-text-color-primary);
 }
+/* 解释摘要：line-clamp 两行（单行截断展示不全——2026-08-31 用户反馈），
+   hover 走 el-tooltip 看全文，展开态另有完整说明段 */
 .aa-explain-clip {
   flex: 1;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 13px;
+  line-height: 1.4;
   color: var(--el-text-color-secondary);
+}
+.aa-explain-full {
+  margin: 6px 0 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
+}
+.aa-explain-tip {
+  max-width: 480px;
+  line-height: 1.5;
 }
 .aa-fold-arrow {
   flex-shrink: 0;
