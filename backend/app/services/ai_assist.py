@@ -36,7 +36,12 @@ from app.template.context import build_default_context
 from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
 from app.template.json_ast import render_json
-from app.services.ai_knowledge import function_names_line, select_functions, select_knowledge
+from app.services.ai_knowledge import (
+    function_names_line,
+    knowledge_for_error,
+    select_functions,
+    select_knowledge,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -915,7 +920,7 @@ async def assist(
     # （最长 5 轮 × timeout_s × 候选 URL）期间占死连接池（pool_size=5）
     await session.commit()
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": build_system_prompt()}
+        {"role": "system", "content": build_system_prompt(intent=intent)}
     ]
     # 会话历史（继续修复场景）：注入到本轮用户输入之前
     for h in history or []:
@@ -930,6 +935,7 @@ async def assist(
 
     attempts = 0
     last_error: str | None = None
+    prev_err: str | None = None
     last_template: str | None = None
     last_syntax_notes: list[str] = []
     explain = ""
@@ -973,7 +979,7 @@ async def assist(
         )
         if ok:
             if attempt_logger is not None:
-                attempt_logger(attempts, None, _last_usage.copy())
+                attempt_logger(attempts, None, _last_usage.copy(), (last_template or "")[:500])
             return {
                 "template": last_template,
                 "explain": explain,
@@ -988,15 +994,21 @@ async def assist(
             attempts, max_attempts, mode, err,
         )
         if attempt_logger is not None:
-            attempt_logger(attempts, err, _last_usage.copy())
+            attempt_logger(attempts, err, _last_usage.copy(), (last_template or "")[:500])
         last_error = err
-        # 回喂：把真实渲染错误交给模型修复；enhanced 变体按错误类型
-        # 注入对应知识条目（2026-08-31 基准评测的提示词强化方向）
+        # 回喂：真实渲染错误交模型修复。enhanced 变体两层策略（2026-08-31
+        # 基准分析产出）：①错误签名→知识条目强制映射（关键词检索对错误
+        # 文本全盲）；②同错升级——连续同错时注入含可运行示例的基础条目
+        hint_block = ""
         if prompt_variant == "enhanced":
-            hint = select_knowledge(f"{err} {last_template or ''}", max_items=1)
-            hint_block = f"\n相关语法细则：\n{hint}\n" if hint else ""
-        else:
-            hint_block = ""
+            same_as_prev = err == prev_err
+            hint = knowledge_for_error(err)
+            if hint is None:
+                hint = select_knowledge(f"{err} {last_template or ''}", max_items=1)
+            if same_as_prev and attempts >= 2 and not hint:
+                hint = knowledge_for_error("template_syntax_error placeholder")
+            if hint:
+                hint_block = f"\n相关语法细则（务必遵守）：\n{hint}\n"
         messages.append({"role": "assistant", "content": content})
         messages.append(
             {
@@ -1010,6 +1022,7 @@ async def assist(
                 ),
             }
         )
+        prev_err = err
     logger.warning(
         "AI 模板生成最终失败：attempts=%s mode=%s project_id=%s err=%.500s",
         attempts, mode, project_id, last_error,

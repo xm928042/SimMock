@@ -22,7 +22,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
 
+from app.errors import AppError  # noqa: E402
 from app.services import ai_assist  # noqa: E402
+
+
+def error_category(msg: str) -> str:
+    """错误归类（分析维度）：截断/语法/JSON解析/上游/其它。"""
+    m = msg or ""
+    if "max_tokens" in m or "截断" in m:
+        return "max_tokens_truncated"
+    if "template_syntax_error" in m:
+        return "template_syntax"
+    if "无法解析" in m and "JSON" in m:
+        return "json_parse"
+    if "上游" in m or "AI 服务" in m or "API Key" in m:
+        return "upstream"
+    return "other"
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = BENCHMARK_DIR / "results"
@@ -67,10 +82,11 @@ async def run_case(case: dict, config: dict, session) -> dict:
 
     rounds: list[dict] = []
 
-    def on_attempt(attempt: int, err: str | None, usage: dict) -> None:
+    def on_attempt(attempt: int, err: str | None, usage: dict, template_preview: str = "") -> None:
         rounds.append({
             "attempt": attempt,
             "error": err,
+            "template_preview": template_preview,
             "usage": usage,
         })
 
@@ -91,6 +107,13 @@ async def run_case(case: dict, config: dict, session) -> dict:
             timeout=CASE_TIMEOUT_S,
         )
         elapsed = time.perf_counter() - started
+    except AppError as e:
+        # assist 抛出的业务错误（如 max_tokens 截断）= 该配置下的真实失败样本，
+        # 记录归类后继续——评测不能因单条崩溃
+        return {"case_id": case["id"], "tier": case["tier"], "render_ok": False,
+                "attempts": rounds[-1]["attempt"] if rounds else 0,
+                "error": e.message, "error_category": error_category(e.message),
+                "rounds": rounds, "elapsed_s": round(time.perf_counter() - started, 2)}
     except asyncio.TimeoutError:
         return {"case_id": case["id"], "error": "评测超时(600s)", "timed_out": True,
                 "rounds": rounds, "elapsed_s": round(CASE_TIMEOUT_S, 1)}
@@ -104,6 +127,7 @@ async def run_case(case: dict, config: dict, session) -> dict:
         "error": result["error"],
         "first_pass": result["render_ok"] and result["attempts"] == 1,
         "elapsed_s": round(elapsed, 2),
+        "error_category": error_category(result["error"]) if result["error"] else None,
         "rounds": rounds,
         "token_in": final_usage.get("prompt_tokens"),
         "token_out": final_usage.get("completion_tokens"),

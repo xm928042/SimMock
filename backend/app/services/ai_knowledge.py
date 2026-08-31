@@ -24,6 +24,18 @@ _MANUAL_CANDIDATES = (
 # 内置知识条目（要点式提炼自手册 §7；anchor 对应手册小节，便于校验）
 _BUILTIN_ENTRIES: list[dict] = [
     {
+        "anchor": "7.1",
+        "title": "表达式基础与拼接（防语法错误）",
+        "keywords": ["拼接", "字符串", "表达式", "语法错误", "name or number", "welcome", "expected", "mail"],
+        "body": (
+            "- 混合拼接（字面文本+变量）：字面文本写在 ${} **之外**，变量各用 ${}：\n"
+            '  "welcome, ${request.json.username}! mail to ${request.json.email}"\n'
+            "- 点号后只能跟属性名（foo.bar），**不能跟引号**——foo.'bar' 非法，字符串 key 写 foo['bar']\n"
+            "- 只能使用函数目录中的函数名，不要自创函数\n"
+            "- 三个以上字段建议先用 $set 存变量再引用"
+        ),
+    },
+    {
         "anchor": "7.2",
         "title": "请求上下文 request.*",
         "keywords": ["request.json", "request.query", "request.headers", "request.body", "body_json", "path_params", "form", "client_ip", "请求头", "请求体", "路径参数"],
@@ -154,6 +166,29 @@ def function_names_line() -> str:
     from app.template.manual import list_functions
 
     return " | ".join(fn["signature"] for fn in list_functions())
+
+
+def knowledge_for_error(err: str | None) -> str | None:
+    """错误签名 → 强制注入的知识条目（关键词检索对错误文本全盲时的兜底）。
+
+    2026-08-31 基准粗筛发现：template_syntax_error 类错误的关键词与
+    知识条目零交集，回喂注入落空——按错误签名直接映射。
+    """
+    if not err:
+        return None
+    entries = {e["anchor"]: e for e in _entries()}
+    if "expected name or number" in err or "template_syntax" in err:
+        e = entries.get("7.1")
+        return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
+    if "is undefined" in err:
+        e = entries.get("7.2")
+        return (
+            f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}\n"
+            "- 未定义即写错了名字：只能用函数目录列出的函数名，不要发明函数"
+        )
+    if "max_tokens" in err or "截断" in err:
+        return "### 输出精简指引\n- 减少生成条目数量与字段数；用户需要大量数据时生成 3-5 条样例即可"
+    return None
 
 
 def select_functions(text: str, max_items: int = 4) -> str:
