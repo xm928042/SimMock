@@ -880,6 +880,7 @@ async function onGenerate() {
         current_template: props.currentTemplate || undefined,
         sample_vars: { bank, project: {} },
         conversation_id: conversationId.value || undefined,
+        ui_lang: navigator.language?.startsWith('zh') ? 'zh' : 'en',
       },
       { signal: currentAbort.value?.signal },
     )

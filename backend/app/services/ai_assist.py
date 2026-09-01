@@ -240,7 +240,8 @@ def ai_enabled() -> bool:
     return bool(s.ai_base_url and s.ai_api_key and s.ai_model)
 
 
-def build_system_prompt(intent: str = "", knowledge_text: str = "") -> str:
+def build_system_prompt(intent: str = "", knowledge_text: str = "",
+                        ui_lang: str = "zh") -> str:
     """系统提示词（2026-08-31 知识检索版）。
 
     结构：回复协议（不变）→ 语法速查（细则下沉到知识条目）→
@@ -252,6 +253,9 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "") -> str:
     fn_details = select_functions(scan)
     parts = [
         f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
+
+## 语言要求（跟随用户界面语言）
+{("4. 全程使用简体中文：explain、syntax_notes、思考过程均用简体中文" if ui_lang == "zh" else "4. Respond entirely in English: explain, syntax_notes and your thinking process")}
 
 ## 回复协议（最高优先级，违反即失败）
 1. 你的整个回复必须且只能是**一个** JSON 对象：第一个字符是 {{ ，最后一个字符是 }}
@@ -1037,6 +1041,7 @@ async def assist(
     prompt_variant: str = "enhanced",
     attempt_logger: Any = None,
     status_key: str | None = None,
+    ui_lang: str = "zh",
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
 
@@ -1064,7 +1069,7 @@ async def assist(
     # （最长 5 轮 × timeout_s × 候选 URL）期间占死连接池（pool_size=5）
     await session.commit()
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": build_system_prompt(intent=intent)}
+        {"role": "system", "content": build_system_prompt(intent=intent, ui_lang=ui_lang)}
     ]
     # 会话历史（继续修复场景）：注入到本轮用户输入之前
     for h in history or []:

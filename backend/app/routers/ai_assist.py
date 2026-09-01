@@ -94,6 +94,7 @@ class TemplateAssistRequest(BaseModel):
     max_attempts: int = Field(3, ge=1, le=5)
     # 会话式：传入则装载历史并在本轮结束后追加消息（修复/调整场景）
     conversation_id: int | None = None
+    ui_lang: str = Field('zh', description='界面语言 zh/en，AI 输出语言跟随')
 
 
 class TemplateAssistResult(BaseModel):
@@ -716,6 +717,7 @@ async def template_assist(
             history=history,
             is_disconnected=_disconnected,
             status_key=status_key,
+            ui_lang=payload.ui_lang,
         )
     except GenerationCancelled:
         # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态；
