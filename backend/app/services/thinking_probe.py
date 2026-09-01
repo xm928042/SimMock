@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -85,13 +86,112 @@ async def probe_thinking(base_url: str, api_key: str, model: str) -> dict[str, A
     supported_format = next(
         (f for f, r in probed.items() if r.get("off") and r.get("on")), None
     )
-    result: dict[str, Any] = {
-        "supported": supported_format is not None,
-        "format": supported_format,
+    if supported_format:
+        result: dict[str, Any] = {
+            "supported": True,
+            "format": supported_format,
+            "probed": {f: dict(v) for f, v in probed.items()},
+        }
+        logger.info(
+            "思考模式探测（预设命中）：%s model=%s format=%s",
+            base, model, supported_format,
+        )
+        return result
+
+    # 4 预设全失败 → AI 兜底：问模型自身的思考参数文档，实测把关后采用
+    logger.info("思考模式探测：4 预设全失败，尝试 AI 兜底生成参数文档 model=%s", model)
+    custom = await ai_fallback_params(base_url, api_key, model)
+    if custom is None:
+        result = {
+            "supported": False, "format": None,
+            "probed": {f: dict(v) for f, v in probed.items()},
+        }
+        logger.info("思考模式探测：AI 兜底也未找到可用参数 model=%s", model)
+        return result
+
+    # 实测把关：AI 给的参数必须 off/on 双探测 200 才采信（防幻觉）
+    off_ok = await _probe_one(url, api_key, model, custom.get("off", {}))
+    on_ok = await _probe_one(url, api_key, model, custom.get("on", {}))
+    if not (off_ok and on_ok):
+        result = {
+            "supported": False, "format": None,
+            "probed": {f: dict(v) for f, v in probed.items()},
+            "ai_fallback_rejected": {"off": off_ok, "on": on_ok},
+        }
+        logger.info("思考模式探测：AI 兜底参数实测未通过 model=%s", model)
+        return result
+
+    result = {
+        "supported": True,
+        "format": "custom",
+        "custom": {"off": custom["off"], "on": custom["on"]},
         "probed": {f: dict(v) for f, v in probed.items()},
     }
-    logger.info(
-        "思考模式探测：%s model=%s → supported=%s format=%s",
-        base, model, result["supported"], result["format"],
-    )
+    logger.info("思考模式探测：AI 兜底参数实测通过 model=%s format=custom", model)
     return result
+
+
+async def _probe_one(url: str, api_key: str, model: str, extra: dict) -> bool:
+    """单次探测：参数 + 最小请求 → 200 即通过。异常 = 失败。"""
+    try:
+        async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_S) as client:
+            r = await client.post(
+                url, headers={"Authorization": f"Bearer {api_key}",
+                              "Content-Type": "application/json"},
+                json=_probe_payload(model, extra),
+            )
+            return r.status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _parse_ai_params(content: str) -> dict | None:
+    """解析 AI 输出的参数文档 → {"off": 参数, "on": 参数}；结构不符返回 None。"""
+    start, end = content.find("{"), content.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        obj = json.loads(content[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    if obj.get("none"):
+        return None
+    off, on = obj.get("disable_params"), obj.get("enable_params")
+    if not isinstance(off, dict) or not isinstance(on, dict):
+        return None
+    return {"off": off, "on": on}
+
+
+async def ai_fallback_params(base_url: str, api_key: str, model: str) -> dict | None:
+    """AI 兜底：问模型自身"如何开关思考模式"，返回 {"off": 参数, "on": 参数} 或 None。
+
+    AI 输出必须实测验证后才采信（防幻觉）；失败返回 None（不影响生成）。
+    """
+    system = (
+        '你是 API 文档专家。请输出调用模型时控制思考模式（reasoning/thinking）'
+        '开关的请求参数。只输出一个 JSON 对象，不要任何解释：\n'
+        '{"disable_params": <关闭思考的参数对象>, "enable_params": <开启思考的参数对象>}\n'
+        '示例（智谱格式）：{"disable_params": {"thinking": {"type": "disabled"}}, '
+        '"enable_params": {"thinking": {"type": "enabled"}}}\n'
+        '若该模型没有思考开关，输出 {"none": true}'
+    )
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            r = await client.post(
+                f"{base.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}",
+                         "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": system}],
+                    "max_tokens": 500,
+                    "temperature": 0,
+                },
+            )
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    except Exception:  # noqa: BLE001
+        return None
+    return _parse_ai_params(content)
