@@ -175,6 +175,7 @@ async def ai_fallback_params(base_url: str, api_key: str, model: str) -> dict | 
         '"enable_params": {"thinking": {"type": "enabled"}}}\n'
         '若该模型没有思考开关，输出 {"none": true}'
     )
+    base = (base_url or "").rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(
