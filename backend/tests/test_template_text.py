@@ -81,3 +81,31 @@ def test_block_syntax_disabled():
     """{% if %} 不应触发 Jinja2 控制语法（保留为字面量）。"""
     out = render_text("{% if true %}x{% endif %}", {})
     assert out == "{% if true %}x{% endif %}"
+
+
+# ---------------------------------------------------------------------------
+# request.. 双点号引擎归一化（2026-09-01 用户批准：ark/GLM 双模型偏置兜底）
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_request_double_dot():
+    ctx = {"request": {"json": {"orderNo": "A1"}, "query": {}, "headers": {}}}
+    # 双点号归一化为 request.json
+    assert render_text("${request..orderNo}", ctx) == "A1"
+
+
+def test_normalize_keeps_literal_text():
+    # 字面文本中的 request.. 不触碰（用户内容保护）
+    assert render_text("文档示例 request..orderNo 保持原样", {}) == "文档示例 request..orderNo 保持原样"
+
+
+def test_normalize_escape_not_touched():
+    # $${ 转义 = 字面输出 ${（引擎既有转义语义），表达式不解析
+    assert render_text("$${request..orderNo}", {}) == "${request..orderNo}"
+
+
+def test_normalize_json_mode():
+    from app.template.json_ast import render_json
+    jctx = {"request": {"json": {"orderNo": "A1"}, "query": {}, "headers": {}}}
+    out = render_json('{"a": "${request..orderNo}"}', jctx)
+    assert out == '{"a": "A1"}'

@@ -1128,8 +1128,16 @@ async def assist(
                       note=f"第 {attempts} 轮生成结果（校验中）",
                       output=_last_raw_output.get("content"),
                       reasoning=_last_raw_output.get("reasoning"))
-        # 强校验：渲染前 lint 高发语法错误（错误消息自带坏片段与修正版）
+        # 强校验：渲染前 lint 高发语法错误。双点号（request..）为确定性
+        # 错误（模板语法中永远非法、27+ 轮实测唯一合理解释是漏写 json），
+        # 自动修正后继续渲染——用户批准的 A 方案（2026-09-01）
         lint_err = lint_template(last_template or "")
+        if lint_err and "lint_request_double_dot" in lint_err:
+            last_template = re.sub(
+                r"\brequest\.\.([A-Za-z_][A-Za-z0-9_]*)", r"request.json.\1",
+                last_template,
+            )
+            lint_err = lint_template(last_template)  # 复检（引号等其他形态仍拦）
         if lint_err:
             ok, sample_output, err = False, None, lint_err
         else:
