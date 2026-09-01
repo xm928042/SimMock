@@ -177,6 +177,12 @@ export function aiTemplateAssist(
 }
 
 // ---- 数据银行 · AI 供应商配置（CC-switch 式多配置 + 激活切换） ----
+export interface AIThinkingMeta {
+  supported?: boolean
+  format?: string
+  preferred?: string
+}
+
 export interface AIConfig {
   id: number
   scope: 'public' | 'project'
@@ -188,6 +194,7 @@ export interface AIConfig {
   remark?: string | null
   is_active: boolean
   has_key: boolean
+  thinking_meta?: AIThinkingMeta | null
 }
 
 export interface AIConfigPayload {
