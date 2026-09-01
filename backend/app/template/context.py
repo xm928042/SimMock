@@ -110,5 +110,10 @@ def build_default_context(
         client_ip=client_ip,
     )
     ns["path"] = dict(path_params or {})
+    # 兼容别名：手册与 system prompt 教的命名是 path_params.id，
+    # 早期实现挂的是 path.{...}——两者并存，消除"教了却 unde fine d"平台缺陷
+    # （2026-08-31 基准评测在 DS 上照出：multidim-03 脚本实话实说写了脚本教的
+    # path_params.x，引擎却没有这个变量）
+    ns["path_params"] = dict(path_params or {})
     ns["vars"] = dict(vars or {})
     return ns

@@ -269,6 +269,15 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "") -> str:
 5. 变量：${{vars.project.xxx}} 数据银行手动变量；${{vars.bank.xxx}} 前置步骤捕获变量；字段缺失建议 default(表达式, 兜底值)
 6. 可用函数（签名一览，用法见下方命中的函数详情）：
 {function_names_line()}
+
+## 可运行示例（与引擎行为完全一致，务必对齐此写法）
+需求：注册响应，返回 username 并拼接欢迎语（欢迎语含字面文本与变量）
+输出：
+{{"username": "${{request.json.username}}", "welcome": "welcome, ${{request.json.username}}! mail to ${{request.json.email}}"}}
+需求：按请求体数量生成订单列表（每条含序号与金额）
+输出：
+{{"orders": [${{repeat(default(request.json.count, 3))}}, {{"seq": "${{index1}}", "amount": "${{random_int(10, 999)}}"}}]}}
+**绝对禁止**（任一写法都会渲染失败）：`request..xxx`（双点号漏容器名）、`request.'xxx'`（点号后跟引号）、把字面文本写进 ${{}} 内部
 """
     ]
     if fn_details:
@@ -594,6 +603,57 @@ async def generate_sql(
         "error": last_error,
         "attempts": attempts,
     }
+
+
+def lint_template(template: str) -> str | None:
+    """渲染前强校验：规则扫描历史高发语法错误，命中返回精准错误消息。
+
+    比 jinja2 的 "expected name or number" 更有指向性——直接指出模板中的
+    坏片段与修正版字符串（2026-08-31 基准实测：simple-02 三轮一字不差
+    重复 request.. 双点号，泛化错误消息无法让模型自纠）。
+    """
+    bad_double = re.findall(r"\brequest\.\.[A-Za-z_][A-Za-z0-9_]*", template)
+    if bad_double:
+        frag = bad_double[0]
+        fixed = frag.replace("request..", "request.json.")
+        return (
+            f"[lint_request_double_dot] 模板中的表达式 `{frag}` 非法：request 后"
+            f"漏写一级容器名（json/headers/query/form）。正确写法：`{fixed}`。"
+            "请全文搜索 request.. 并全部按此修正"
+        )
+    bad_quote = re.findall(r"\brequest\.[\"'][A-Za-z_][A-Za-z0-9_]*", template)
+    if bad_quote:
+        frag = bad_quote[0]
+        key = re.search("[\"']([A-Za-z_][A-Za-z0-9_]*)", frag).group(1)
+        return (
+            f"[lint_request_quote] 模板中的表达式 `{frag}` 非法：点号后不能跟引号。"
+            f"正确写法：`request.json['{key}']` 或 `request.json.{key}`"
+        )
+    # 函数名白名单：${ident(...)} 的 ident 必须是注册函数（DS 实测会幻觉出
+    # faker_fns._FakerNamespace 这类内部对象路径，3 轮回喂无法自纠——
+    # 基准 adversarial-05）。只拦"调用"顶层标识符，faker.* / request.* 等
+    # 属性访问不误伤。
+    from app.template.manual import list_functions as _lf
+
+    known = {fn["name"] for fn in _lf()}
+    # 合法顶层：注册函数 + 已知命名空间（faker.phone() 的顶层是 faker）
+    # JSON 指令名（repeat/if/switch 等不作为 ${} 函数，但放行避免误拦——
+    # 模型在回喂下已改用正确数组首元素形态）
+    allowed = known | {"request", "path", "path_params", "vars", "faker",
+                       "repeat", "if", "then", "else", "switch", "set", "raw"}
+    bad_fn = [
+        m.group(1)
+        for m in re.finditer(r"\$\{\s*([A-Za-z_]\w*)\s*\(", template)
+        if m.group(1) not in allowed
+    ]
+    if bad_fn:
+        names = ", ".join(sorted(set(bad_fn))[:3])
+        allowed = ", ".join(sorted(known))
+        return (
+            f"[lint_unknown_function] 模板调用了非内置函数：`{names}`。"
+            f"只能使用下列内置函数：{allowed}。不要使用函数的内部实现路径"
+        )
+    return None
 
 
 def validate_template(
@@ -1063,12 +1123,17 @@ async def assist(
                       note=f"第 {attempts} 轮生成结果（校验中）",
                       output=_last_raw_output.get("content"),
                       reasoning=_last_raw_output.get("reasoning"))
-        ok, sample_output, err = validate_template(
-            last_template, mode, context, sample_vars
-        )
+        # 强校验：渲染前 lint 高发语法错误（错误消息自带坏片段与修正版）
+        lint_err = lint_template(last_template or "")
+        if lint_err:
+            ok, sample_output, err = False, None, lint_err
+        else:
+            ok, sample_output, err = validate_template(
+                last_template, mode, context, sample_vars
+            )
         if ok:
             if attempt_logger is not None:
-                attempt_logger(attempts, None, _last_usage.copy(), (last_template or "")[:500])
+                attempt_logger(attempts, None, _last_usage.copy(), dict(_last_raw_output))
             thinking_nodes = pop_thinking_nodes(status_key)
             return {
                 "thinking_nodes": thinking_nodes,
@@ -1085,7 +1150,7 @@ async def assist(
             attempts, max_attempts, mode, err,
         )
         if attempt_logger is not None:
-            attempt_logger(attempts, err, _last_usage.copy(), (last_template or "")[:500])
+            attempt_logger(attempts, err, _last_usage.copy(), dict(_last_raw_output))
         last_error = err
         # 回喂：真实渲染错误交模型修复。enhanced 变体两层策略（2026-08-31
         # 基准分析产出）：①错误签名→知识条目强制映射（关键词检索对错误

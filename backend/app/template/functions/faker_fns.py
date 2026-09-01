@@ -32,6 +32,12 @@ class _FakerNamespace:
     def phone(self) -> str:
         return _FAKER.phone_number()
 
+    def phone_number(self) -> str:
+        """faker 标准属性名别名（等价 phone()）：DS 等模型按 faker 原生
+        习惯写 phone_number，平台提供 phone——补别名消除这一层命名差
+        （2026-08-31 基准 adversarial-05 实测）。"""
+        return self.phone()
+
     def email(self) -> str:
         return _FAKER.email()
 
