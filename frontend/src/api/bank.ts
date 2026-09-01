@@ -166,6 +166,7 @@ export function aiTemplateAssist(
     sample_vars?: Record<string, unknown> | null
     max_attempts?: number
     conversation_id?: number
+    ui_lang?: 'zh' | 'en'
   },
   options?: { signal?: AbortSignal },
 ) {
@@ -307,6 +308,13 @@ export function getAIConversationMessages(projectId: number, conversationId: num
     messages: AIMessageItem[]
   }>(`/api/v1/projects/${projectId}/ai/conversations/${conversationId}/messages`)
 }
+/** 探测某 AI 配置的思考开关支持（结果落库 thinking_meta） */
+export function probeAIThinking(cfgId: number) {
+  return api.post<{ supported: boolean; format: string | null; probed: Record<string, Record<string, boolean>> }>(
+    `/api/v1/ai-configs/${cfgId}/probe-thinking`,
+  )
+}
+
 export function deleteAIConversation(projectId: number, conversationId: number) {
   return api.delete(
     `/api/v1/projects/${projectId}/ai/conversations/${conversationId}`,

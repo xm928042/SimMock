@@ -188,11 +188,10 @@
               <el-switch
                 v-if="row.thinking_meta?.supported"
                 size="small"
-                :model-value="row.thinking_meta?.preferred === 'off'"
-                active-text="关"
-                inactive-text="开"
+                :model-value="(row.thinking_meta?.preferred || 'on') !== 'off'"
+                active-text="思考"
                 inline-prompt
-                @change="(v: boolean) => onToggleThinking(row, v)"
+                @change="(v: boolean) => onToggleThinking(row, !v)"
               />
               <span v-else-if="row.thinking_meta && !row.thinking_meta.supported" class="ai-no-think">不支持</span>
               <span v-else class="ai-no-think">自动探测</span>

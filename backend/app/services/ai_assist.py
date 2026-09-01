@@ -1118,12 +1118,6 @@ async def assist(
         )
     if not intent or not intent.strip():
         raise AppError(ErrorCode.BAD_REQUEST, "intent 不能为空")
-    # 首次使用自动探测思考开关（兜底：全异常吞掉、仅一次；绝不影响生成）
-    if settings.ai_config_id is not None:
-        try:
-            await _ensure_thinking_probed(session, settings.ai_config_id, settings)
-        except Exception:  # noqa: BLE001
-            logger.warning("思考模式探测失败（不影响生成）", exc_info=True)
     mode = mode if mode in ("json", "text") else "json"
     max_attempts = max(1, min(max_attempts, 5))
 
