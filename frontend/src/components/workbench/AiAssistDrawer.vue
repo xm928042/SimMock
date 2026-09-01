@@ -82,12 +82,13 @@
                 <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
                   :closable="false" :title="m.meta.error" class="aa-err" />
                 <!-- 思考过程：生成过程节点（每轮模板产物与错误），默认折叠 -->
-                <div v-if="m.meta?.thinking_nodes?.length" class="aa-thinking">
-                  <div class="aa-thinking-head" @click="m.thinkingOpen = !m.thinkingOpen">
-                    <span class="aa-thinking-title">思考过程（{{ m.meta.thinking_nodes.length }} 轮）</span>
-                    <el-icon class="aa-fold-arrow" :class="{ open: m.thinkingOpen }"><arrow-down /></el-icon>
-                  </div>
-                  <div v-if="m.thinkingOpen" class="aa-thinking-body">
+                <el-collapse
+                  v-if="m.meta?.thinking_nodes?.length"
+                  class="aa-thinking"
+                  :model-value="m.thinkingOpen ? ['thinking'] : []"
+                  @change="(v: string[] | string) => (m.thinkingOpen = Array.isArray(v) ? v.includes('thinking') : !!v)"
+                >
+                  <el-collapse-item :name="'thinking'" :title="`思考过程（${m.meta.thinking_nodes.length} 轮）`">
                     <div v-for="(n, i) in m.meta.thinking_nodes" :key="i" class="aa-think-node">
                       <div class="aa-think-note">{{ n.note }}</div>
                       <template v-if="n.reasoning">
@@ -99,8 +100,8 @@
                         <pre class="aa-gen-node-preview">{{ n.output }}</pre>
                       </template>
                     </div>
-                  </div>
-                </div>
+                  </el-collapse-item>
+                </el-collapse>
                 <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
                 <pre v-if="m.parsed?.template" class="aa-pre">{{ m.parsed.template }}</pre>
                 <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
@@ -166,17 +167,16 @@
             :show-text="false"
             class="aa-gen-bar"
           />
-          <!-- 已完成节点：点击展开该轮"思考过程"（模板产物 + 错误），判断是否偏移 -->
-          <div v-if="progress?.nodes?.length" class="aa-gen-nodes">
-            <div v-for="n in progress.nodes" :key="n.round" class="aa-gen-node">
-              <div class="aa-gen-node-head" @click="toggleNode(n.round)">
+          <!-- 已完成节点：el-collapse 统一风格，点击展开该轮产物 -->
+          <el-collapse v-if="progress?.nodes?.length" class="aa-gen-nodes">
+            <el-collapse-item v-for="n in progress.nodes" :key="n.round" :name="String(n.round)">
+              <template #title>
                 <el-tag size="small" type="danger">第 {{ n.round }} 轮未通过</el-tag>
                 <span class="aa-gen-node-note">{{ n.note }}</span>
-                <el-icon class="aa-gen-node-arrow"><arrow-down /></el-icon>
-              </div>
-              <pre v-if="expandedNodes.has(n.round!) && n.preview" class="aa-gen-node-preview">{{ n.preview }}</pre>
-            </div>
-          </div>
+              </template>
+              <pre v-if="n.preview" class="aa-gen-node-preview">{{ n.preview }}</pre>
+            </el-collapse-item>
+          </el-collapse>
           <div v-if="stalled" class="aa-gen-stalled">
             ⚠ 该步骤耗时异常（超过单轮上限），可能是上游服务拥堵——可停止后重试
           </div>
@@ -351,16 +351,7 @@ const progress = ref<{
   updated_at?: number
   nodes?: { round?: number; stage?: string; note?: string; preview?: string }[]
 } | null>(null)
-// 展开的节点（查看该轮模板产物）
-const expandedNodes = ref<Set<number>>(new Set())
 
-function toggleNode(round: number | undefined) {
-  if (round === undefined) return
-  const s = new Set(expandedNodes.value)
-  if (s.has(round)) s.delete(round)
-  else s.add(round)
-  expandedNodes.value = s
-}
 let progressTimer: ReturnType<typeof setInterval> | null = null
 
 const STAGE_LABELS: Record<string, string> = {
@@ -381,9 +372,6 @@ function startProgressPolling() {
     try {
       const { data } = await getGenerationProgress(props.projectId, generatingConvId.value)
       if (data.active) {
-        if ((data.nodes?.length || 0) !== (progress.value?.nodes?.length || 0)) {
-          expandedNodes.value = new Set()
-        }
         progress.value = data
         // 卡顿判断：后端 updated_at 距今超过单轮 LLM 上限（60s）+ 余量
         if (data.updated_at && Date.now() / 1000 - data.updated_at > 75) {
