@@ -76,6 +76,7 @@ class AIConfigRead(BaseModel):
     is_active: bool
     has_key: bool = True
 
+    thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测结果")
 
 class CurrentAIConfig(BaseModel):
     enabled: bool
@@ -170,6 +171,7 @@ def _read(cfg: AIConfig) -> AIConfigRead:
         remark=cfg.remark,
         is_active=cfg.is_active,
         has_key=bool(cfg.api_key_enc),
+        thinking_meta=cfg.thinking_meta,
     )
 
 
@@ -624,6 +626,32 @@ async def delete_ai_conversation(
         raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
     await session.delete(conv)
     await session.commit()
+
+
+@router.post("/ai-configs/{cfg_id}/probe-thinking")
+async def probe_thinking_endpoint(
+    cfg_id: int,
+    session: SessionDep,
+    _user: UserDep,
+) -> dict[str, Any]:
+    """手动探测某配置的思考开关支持（首次使用时也会自动触发）。"""
+    cfg = await session.get(AIConfig, cfg_id)
+    if cfg is None:
+        raise AppError(ErrorCode.NOT_FOUND, "AI 配置不存在")
+    from app.services.secret_box import decrypt_secret
+    from app.services.thinking_probe import probe_thinking
+
+    try:
+        key = decrypt_secret(cfg.api_key_enc)
+    except ValueError:
+        raise AppError(ErrorCode.BAD_REQUEST, "API Key 密文无效，请重新保存")
+    try:
+        result = await probe_thinking(cfg.base_url, key, cfg.model)
+    except Exception as e:  # noqa: BLE001 —— 探测永不影响主流程
+        result = {"supported": False, "format": None, "probed_error": str(e)}
+    cfg.thinking_meta = result
+    await session.commit()
+    return result
 
 
 @router.get("/projects/{project_id}/ai/progress")

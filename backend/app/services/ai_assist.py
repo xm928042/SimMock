@@ -97,6 +97,38 @@ def get_generation_status(key: str) -> dict | None:
     return _generation_status.get(key)
 
 
+_probing_ids: set[int] = set()
+
+
+async def _ensure_thinking_probed(session: AsyncSession, ai_config_id: int,
+                                  settings: "AISettings") -> None:
+    """unknown 状态 → 同步探测一次并落库。全兜底：任何异常吞掉。"""
+    from app.models.ai_config import AIConfig as _AIC
+
+    row = (await session.execute(
+        select(_AIC).where(_AIC.id == ai_config_id)
+    )).scalar_one_or_none()
+    if row is None:
+        return
+    meta = row.thinking_meta or {}
+    if meta.get("supported") is not None or ai_config_id in _probing_ids:
+        return  # 已探测 / 探测中
+    _probing_ids.add(ai_config_id)
+    try:
+        from app.services.thinking_probe import probe_thinking
+
+        result = await probe_thinking(settings.base_url, settings.api_key, settings.model)
+        row.thinking_meta = {
+            "supported": result.get("supported", False),
+            "format": result.get("format"),
+        }
+        await session.commit()
+        logger.info("思考模式探测完成：config=%s supported=%s format=%s",
+                    ai_config_id, result.get("supported"), result.get("format"))
+    finally:
+        _probing_ids.discard(ai_config_id)
+
+
 def pop_thinking_nodes(key: str | None) -> list:
     """取出并清除该次生成的过程节点（随结果落库为"思考过程"折叠栏）。"""
     if not key:
@@ -146,12 +178,18 @@ async def _check_outbound_url(url: str) -> tuple[bool, str]:
 class AISettings:
     """解析后的生效 AI 配置（数据银行 AI 配置 > 环境变量）。"""
 
-    def __init__(self, base_url: str, api_key: str, model: str, timeout_s: int, source: str):
+    def __init__(self, base_url: str, api_key: str, model: str, timeout_s: int, source: str,
+                 ai_config_id: int | None = None,
+                 thinking_preferred: str | None = None,
+                 thinking_format: str | None = None):
         self.base_url = base_url
         self.api_key = api_key
         self.model = model
         self.timeout_s = timeout_s
         self.source = source  # "project_config" | "public_config" | "env"
+        self.ai_config_id = ai_config_id
+        self.thinking_preferred = thinking_preferred  # off/on（supported 时有值）
+        self.thinking_format = thinking_format  # zhipu/qwen/orouter
 
 
 async def resolve_ai_settings(
@@ -188,12 +226,16 @@ async def resolve_ai_settings(
                     ErrorCode.BAD_REQUEST,
                     f"AI 配置「{row.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
                 )
+            tm = row.thinking_meta or {}
             return AISettings(
                 base_url=row.base_url,
                 api_key=key,
                 model=row.model,
                 timeout_s=row.timeout_s,
                 source="project_config",
+                ai_config_id=row.id,
+                thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
+                thinking_format=tm.get("format"),
             )
     public = (
         await session.execute(
@@ -215,12 +257,16 @@ async def resolve_ai_settings(
                 ErrorCode.BAD_REQUEST,
                 f"AI 配置「{public.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
             )
+        tm = public.thinking_meta or {}
         return AISettings(
             base_url=public.base_url,
             api_key=key,
             model=public.model,
             timeout_s=public.timeout_s,
             source="public_config",
+            ai_config_id=public.id,
+            thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
+            thinking_format=tm.get("format"),
         )
     s = get_settings()
     if s.ai_base_url and s.ai_api_key and s.ai_model:
@@ -825,6 +871,16 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     benchmark_thinking = globals().get("_benchmark_thinking")
     if benchmark_thinking:
         payload["thinking"] = {"type": benchmark_thinking}
+    # 生产：配置已探测支持思考开关且用户选了 preferred → 按已验证格式注入。
+    # 任何异常 → 无参数降级（探测失败的模型本就走无参数路径）
+    preferred = (settings.__dict__.get("thinking_preferred")
+                 or getattr(settings, "thinking_preferred", None))
+    fmt = getattr(settings, "thinking_format", None)
+    if preferred in ("off", "on") and fmt:
+        from app.services.thinking_probe import PROBE_MATRIX
+        extra = PROBE_MATRIX.get(fmt, {}).get(preferred)
+        if extra:
+            payload.update(extra)
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
         for url in candidates:
@@ -1062,6 +1118,12 @@ async def assist(
         )
     if not intent or not intent.strip():
         raise AppError(ErrorCode.BAD_REQUEST, "intent 不能为空")
+    # 首次使用自动探测思考开关（兜底：全异常吞掉、仅一次；绝不影响生成）
+    if settings.ai_config_id is not None:
+        try:
+            await _ensure_thinking_probed(session, settings.ai_config_id, settings)
+        except Exception:  # noqa: BLE001
+            logger.warning("思考模式探测失败（不影响生成）", exc_info=True)
     mode = mode if mode in ("json", "text") else "json"
     max_attempts = max(1, min(max_attempts, 5))
 

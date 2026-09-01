@@ -18,6 +18,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    JSON,
 )
 
 from app.db import Base
@@ -50,6 +51,10 @@ class AIConfig(Base):
     # 同一 scope 维度内的"当前激活"标记；解析时取维度内 is_active 行
     is_active = Column(Boolean, nullable=False, default=False)
     remark = Column(String(500), nullable=True)
+    # 思考模式探测结果（0016，2026-08-31）：
+    # {"supported": bool, "format": "zhipu"|"qwen"|..., "preferred": "off"|"on"|null}
+    # 由首次使用时的自动探测写入；探测失败不影响生成
+    thinking_meta = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
