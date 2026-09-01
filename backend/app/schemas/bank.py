@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, model_validator, ConfigDict, Field
+from app.schemas.credentials import PasswordCipherFields
 
 # capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
 _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
@@ -26,11 +27,16 @@ class DataSourceBase(BaseModel):
     description: str | None = Field(None, max_length=500)
 
 
-class DataSourceCreate(DataSourceBase):
-    pass
+class DataSourceCreate(PasswordCipherFields, DataSourceBase):
+    @model_validator(mode="after")
+    def _require_password(self):
+        # 密文模式：password_cipher 解密回明文；双空拒绝（连接必须凭据）
+        if not self.password:
+            raise ValueError("password 或 password_cipher 必填")
+        return self
 
 
-class DataSourceUpdate(BaseModel):
+class DataSourceUpdate(PasswordCipherFields, BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
     host: str | None = Field(None, min_length=1, max_length=255)
     port: int | None = Field(None, ge=1, le=65535)

@@ -25,6 +25,7 @@ from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
 from app.models.project import Project, ProjectMember
 from app.models.user import User
+from app.schemas.credentials import ApiKeyCipherFields
 from app.services.ai_assist import GenerationCancelled, assist, resolve_ai_settings
 from app.services.secret_box import decrypt_secret, encrypt_secret
 
@@ -35,12 +36,12 @@ UserDep = Annotated[User, Depends(get_current_user)]
 ProjectDep = Annotated[Project, Depends(require_member)]
 
 
-class AIConfigPayload(BaseModel):
+class AIConfigPayload(ApiKeyCipherFields, BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     scope: Literal["public", "project"] = "public"
     project_id: int | None = None
     base_url: str = Field(..., min_length=1, max_length=500)
-    api_key: str = Field(..., min_length=1, description="仅写入；任何接口不回显")
+    api_key: str = Field(..., min_length=1, description="仅写入；任何接口不回显；也接受 api_key_cipher 密文")
     model: str = Field(..., min_length=1, max_length=100)
     timeout_s: int = Field(60, ge=5, le=300)
     remark: str | None = Field(None, max_length=500)
@@ -48,10 +49,10 @@ class AIConfigPayload(BaseModel):
     activate: bool = True
 
 
-class AIConfigUpdate(BaseModel):
+class AIConfigUpdate(ApiKeyCipherFields, BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
     base_url: str | None = Field(None, min_length=1, max_length=500)
-    api_key: str | None = Field(None, min_length=1, description="留空/缺省 = 不修改")
+    api_key: str | None = Field(None, min_length=1, description="留空/缺省 = 不修改；也接受 api_key_cipher 密文")
     model: str | None = Field(None, min_length=1, max_length=100)
     timeout_s: int | None = Field(None, ge=5, le=300)
     remark: str | None = Field(None, max_length=500)

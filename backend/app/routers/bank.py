@@ -104,7 +104,7 @@ async def create_datasource(
         port=payload.port,
         database_name=payload.database_name,
         username=payload.username,
-        password_enc=encrypt_secret(payload.password),
+        password_enc=encrypt_secret(payload.password or ""),  # 密文模式由 validator 解密回明文；双空在 schema 校验拦截
         description=payload.description,
     )
     session.add(ds)

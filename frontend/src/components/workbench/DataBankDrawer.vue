@@ -143,28 +143,31 @@
               <el-tag v-else size="small" type="info">备用</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="140" fixed="right" align="center">
+          <el-table-column label="操作" width="150" fixed="right" align="center">
             <template #default="{ row }">
-              <el-tooltip content="测试连通" placement="top">
-                <el-button size="small" text type="primary" :loading="testingAiId === row.id" @click="onTestAi(row)">
-                  <el-icon v-if="testingAiId !== row.id"><connection /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-tooltip v-if="!row.is_active" content="激活" placement="top">
-                <el-button size="small" text type="success" @click="onActivateAi(row)">
-                  <el-icon><circle-check /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-tooltip content="编辑" placement="top">
-                <el-button size="small" text type="primary" @click="openAiDialog(row)">
-                  <el-icon><edit /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-tooltip content="删除" placement="top">
-                <el-button size="small" text type="danger" @click="onDeleteAi(row)">
-                  <el-icon><delete /></el-icon>
-                </el-button>
-              </el-tooltip>
+              <div class="ai-ops">
+                <el-tooltip content="测试连通" placement="top">
+                  <button type="button" class="ai-op" :class="{ loading: testingAiId === row.id }"
+                    :disabled="testingAiId === row.id" @click="onTestAi(row)">
+                    <el-icon :size="18"><connection /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip v-if="!row.is_active" content="激活" placement="top">
+                  <button type="button" class="ai-op is-success" @click="onActivateAi(row)">
+                    <el-icon :size="18"><circle-check /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip content="编辑" placement="top">
+                  <button type="button" class="ai-op" @click="openAiDialog(row)">
+                    <el-icon :size="18"><edit /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip content="删除" placement="top">
+                  <button type="button" class="ai-op is-danger" @click="onDeleteAi(row)">
+                    <el-icon :size="18"><delete /></el-icon>
+                  </button>
+                </el-tooltip>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -395,6 +398,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { encryptField } from '@/api/crypto'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
 import { Connection, CircleCheck, Delete, Edit, Plus, Promotion } from '@element-plus/icons-vue'
@@ -490,11 +494,25 @@ async function onSaveDs() {
   saving.value = true
   try {
     const f = dsForm.value
+    // password 传输加密：RSA-OAEP 密文提交（明文不过线）
+    const pwEnc = await encryptField(f.password)
     if (f.id) {
       const payload = { ...f } as Record<string, unknown>
       if (!f.password) delete payload.password
+      delete payload.password
+      if (pwEnc) {
+        payload.password_cipher = pwEnc.cipher
+        payload.key_id = pwEnc.key_id
+      }
       await updateDataSource(props.projectId, f.id, payload)
+    } else if (pwEnc) {
+      const payload = { ...f } as Record<string, unknown>
+      delete payload.password
+      payload.password_cipher = pwEnc.cipher
+      payload.key_id = pwEnc.key_id
+      await createDataSource(props.projectId, payload as Required<DataSourcePayload>)
     } else {
+      // 公钥获取失败等极端场景：明文直传兜底（兼容明文协议）
       await createDataSource(props.projectId, f as Required<DataSourcePayload>)
     }
     ElMessage.success('数据源已保存')
@@ -687,7 +705,12 @@ async function onSaveAi() {
       remark: f.remark,
     }
     if (f.scope === 'project') payload.project_id = props.projectId
-    if (f.api_key) payload.api_key = f.api_key
+    // api_key 传输加密：RSA-OAEP 公钥加密后以 {api_key_cipher, key_id} 提交
+    const aiEnc = await encryptField(f.api_key)
+    if (aiEnc) {
+      payload.api_key_cipher = aiEnc.cipher
+      payload.key_id = aiEnc.key_id
+    }
     if (f.id) {
       await updateAIConfig(f.id, payload)
     } else {
@@ -853,5 +876,47 @@ function formatJson(v: unknown): string {
   display: flex;
   gap: 6px;
   align-items: center;
+}
+
+/* AI 配置操作列：18px 图标按钮组（hover 高亮，单行居中） */
+.ai-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-op {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--el-color-primary);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.ai-op:hover {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+.ai-op.is-success {
+  color: var(--el-color-success);
+}
+.ai-op.is-success:hover {
+  border-color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+.ai-op.is-danger {
+  color: var(--el-color-danger);
+}
+.ai-op.is-danger:hover {
+  border-color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
+}
+.ai-op:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

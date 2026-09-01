@@ -71,6 +71,8 @@ _CIPHER_MAP = (
     ("password_cipher", "password"),
     ("old_password_cipher", "old_password"),
     ("new_password_cipher", "new_password"),
+    # 数据银行（2026-08-31）：AI 配置 api_key 与数据源密码传输加密
+    ("api_key_cipher", "api_key"),
 )
 
 
