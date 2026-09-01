@@ -51,6 +51,11 @@ for thinking in ("enabled", "disabled"):
         for variant in ("current", "enhanced"):
             name = f"thinking-{thinking}_mt{mt}_{variant}"
             CONFIGS[name] = {"thinking": thinking, "max_tokens": mt, "prompt_variant": variant}
+# 生产形态：不带 thinking 参数（DS/新模型不需要也不支持 thinking 开关参数）
+for mt in (4000, 8000):
+    for variant in ("current", "enhanced"):
+        name = f"production_mt{mt}_{variant}"
+        CONFIGS[name] = {"thinking": None, "max_tokens": mt, "prompt_variant": variant}
 
 # 粗筛代表用例（覆盖四类 tier 各 1-2 条，由 cases 文件 id 指定）
 SCREEN_IDS = {

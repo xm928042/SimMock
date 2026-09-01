@@ -17,11 +17,41 @@ JSON 模式见 app.template.json_ast，本模块只暴露文本模式。
 from __future__ import annotations
 
 import json
+import logging
+import re
 from typing import Any
 
 from app.template.errors import TemplateRenderError
 from app.template.sandbox import eval_expression
 from jinja2.exceptions import SecurityError, UndefinedError
+
+logger = logging.getLogger(__name__)
+
+# request..field（双点号漏容器名）：两个模型家族（ark/GLM）实测的系统性
+# 输出偏置，few-shot/lint/点对点回喂三轮全部无效（27+ 轮记录）。
+# 用户批准引擎级归一化（2026-09-01）：仅在 ${} 表达式内部将
+# request..field → request.json.field（27+ 轮失败 100% 为 body 字段场景）；
+# 字面文本永不触碰。归一化失败最坏情况 = 维持原渲染错误，不会更差。
+_REQUEST_DOUBLE_DOT_RE = re.compile(r"\brequest\.\.([A-Za-z_][A-Za-z0-9_]*)")
+_PLACEHOLDER_RE = re.compile(r"(?<!\$)\$\{[^{}]*\}")
+
+
+def normalize_request_shorthand(template: str) -> str:
+    """渲染前归一化 ${} 表达式内的 request..field → request.json.field。"""
+    if "request.." not in template:
+        return template
+    count = 0
+
+    def _fix(m: "re.Match[str]") -> str:
+        nonlocal count
+        fixed, n = _REQUEST_DOUBLE_DOT_RE.subn(r"request.json.\g<1>", m.group(0))
+        count += n
+        return fixed
+
+    out = _PLACEHOLDER_RE.sub(_fix, template)
+    if count:
+        logger.info("模板归一化：修正 request.. 双点号 %s 处（引擎层兜底）", count)
+    return out
 
 
 class RenderTimeout(TemplateRenderError):
@@ -119,6 +149,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
     单 ${expr} 占位且整个 template 没有其他字符时，依然返回字符串
     （文本模式不保留原始类型；如需保留类型请走 JSON 模式）。
     """
+    template = normalize_request_shorthand(template)
     if template is None:
         return ""
 

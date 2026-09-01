@@ -22,6 +22,7 @@ from typing import Any
 
 from app.template.engine import (
     has_only_single_placeholder,
+    normalize_request_shorthand,
     render_text,
 )
 from app.template.errors import TemplateRenderError, friendly_json_error
@@ -284,6 +285,7 @@ def _expand_repeat(
 
 def render_json(template_str: str, ctx: dict[str, Any]) -> str:
     """JSON 模式渲染：输入 JSON 字符串，输出 JSON 字符串。"""
+    template_str = normalize_request_shorthand(template_str or "")
     if not template_str:
         return ""
     try:

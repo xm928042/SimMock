@@ -56,6 +56,7 @@ class AIConfigPayload(ApiKeyCipherFields, BaseModel):
 
 
 class AIConfigUpdate(ApiKeyCipherFields, BaseModel):
+    thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
     name: str | None = Field(None, min_length=1, max_length=100)
     base_url: str | None = Field(None, min_length=1, max_length=500)
     api_key: str | None = Field(None, min_length=1, description="留空/缺省 = 不修改；也接受 api_key_cipher 密文")
@@ -649,6 +650,16 @@ async def probe_thinking_endpoint(
         result = await probe_thinking(cfg.base_url, key, cfg.model)
     except Exception as e:  # noqa: BLE001 —— 探测永不影响主流程
         result = {"supported": False, "format": None, "probed_error": str(e)}
+    # custom 格式：把 AI 兜底实测通过的参数对象存入 meta（生成时按 preferred 注入）
+    if result.get("format") == "custom" and result.get("custom"):
+        meta_out = {
+            "supported": True, "format": "custom",
+            "custom": result["custom"],
+            "preferred": "off",  # 默认关闭思考（提速）
+        }
+        cfg.thinking_meta = meta_out
+        await session.commit()
+        return meta_out
     cfg.thinking_meta = result
     await session.commit()
     return result

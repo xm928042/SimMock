@@ -181,7 +181,8 @@ class AISettings:
     def __init__(self, base_url: str, api_key: str, model: str, timeout_s: int, source: str,
                  ai_config_id: int | None = None,
                  thinking_preferred: str | None = None,
-                 thinking_format: str | None = None):
+                 thinking_format: str | None = None,
+                 thinking_custom: dict | None = None):
         self.base_url = base_url
         self.api_key = api_key
         self.model = model
@@ -189,7 +190,8 @@ class AISettings:
         self.source = source  # "project_config" | "public_config" | "env"
         self.ai_config_id = ai_config_id
         self.thinking_preferred = thinking_preferred  # off/on（supported 时有值）
-        self.thinking_format = thinking_format  # zhipu/qwen/orouter
+        self.thinking_format = thinking_format  # zhipu/qwen/orouter/custom
+        self.thinking_custom = thinking_custom  # custom 格式的参数对象 {"off":…,"on":…}
 
 
 async def resolve_ai_settings(
@@ -236,6 +238,7 @@ async def resolve_ai_settings(
                 ai_config_id=row.id,
                 thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
                 thinking_format=tm.get("format"),
+                thinking_custom=tm.get("custom"),
             )
     public = (
         await session.execute(
@@ -267,6 +270,7 @@ async def resolve_ai_settings(
             ai_config_id=public.id,
             thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
             thinking_format=tm.get("format"),
+            thinking_custom=tm.get("custom"),
         )
     s = get_settings()
     if s.ai_base_url and s.ai_api_key and s.ai_model:
@@ -877,10 +881,18 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                  or getattr(settings, "thinking_preferred", None))
     fmt = getattr(settings, "thinking_format", None)
     if preferred in ("off", "on") and fmt:
-        from app.services.thinking_probe import PROBE_MATRIX
-        extra = PROBE_MATRIX.get(fmt, {}).get(preferred)
-        if extra:
-            payload.update(extra)
+        if fmt == "custom":
+            # AI 兜底实测通过的参数对象直接注入
+            custom = (settings.__dict__.get("thinking_custom")
+                      or getattr(settings, "thinking_custom", {}))
+            extra = (custom or {}).get(preferred)
+            if extra:
+                payload.update(extra)
+        else:
+            from app.services.thinking_probe import PROBE_MATRIX
+            extra = PROBE_MATRIX.get(fmt, {}).get(preferred)
+            if extra:
+                payload.update(extra)
     headers = {"Authorization": f"Bearer {settings.api_key}"}
     async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
         for url in candidates:
