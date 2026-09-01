@@ -847,44 +847,46 @@ async function onGenerate() {
     // 用真实落库结果替换乐观消息；若中途已切到结果会话视图（user 消息
     // 已由后端落库），重拉消息而不是本地 push——避免重复气泡
     if (conversationId.value === data.conversation_id) {
+      // 已在结果会话视图：重拉后端落库的 user+assistant 消息（后端已落库，
+      // 不能再本地 push assistant——否则同一回复显示两遍，2026-09-01 用户实测）
       const idx = messages.value.findIndex((m) => m.id === pendingUserId)
       if (idx >= 0) messages.value.splice(idx, 1)
       await onSelectConversation(data.conversation_id)
       foldAllButLast()
     } else {
+      // 本地组装（用户中途切走了，结果会话不在当前视图）
       const idx = messages.value.findIndex((m) => m.id === pendingUserId)
       if (idx >= 0) messages.value.splice(idx, 1, { id: 'u' + Date.now(), role: 'user', content: intent.value })
       else messages.value.push({ id: 'u' + Date.now(), role: 'user', content: intent.value })
+      messages.value.forEach((m) => {
+        if (m.role === 'assistant') m.expanded = false
+      })
+      const assistantCount = messages.value.filter((m) => m.role === 'assistant').length
+      messages.value.push({
+        id: 'a' + Date.now(),
+        role: 'assistant',
+        round: assistantCount + 1,
+        expanded: true,
+        content: JSON.stringify({
+          template: data.template ?? '',
+          explain: data.explain,
+          syntax_notes: data.syntax_notes,
+          render_ok: data.render_ok,
+        }),
+        meta: {
+          render_ok: data.render_ok,
+          error: data.error,
+          sample_output: data.sample_output,
+          attempts: data.attempts,
+        },
+        parsed: {
+          template: prettyTemplate(data.template ?? ''),
+          explain: data.explain,
+          syntax_notes: data.syntax_notes,
+          render_ok: data.render_ok,
+        },
+      })
     }
-    // 新回复入列前收起全部旧轮次 → 本轮展开（默认展示最新）
-    messages.value.forEach((m) => {
-      if (m.role === 'assistant') m.expanded = false
-    })
-    const assistantCount = messages.value.filter((m) => m.role === 'assistant').length
-    messages.value.push({
-      id: 'a' + Date.now(),
-      role: 'assistant',
-      round: assistantCount + 1,
-      expanded: true,
-      content: JSON.stringify({
-        template: data.template ?? '',
-        explain: data.explain,
-        syntax_notes: data.syntax_notes,
-        render_ok: data.render_ok,
-      }),
-      meta: {
-        render_ok: data.render_ok,
-        error: data.error,
-        sample_output: data.sample_output,
-        attempts: data.attempts,
-      },
-      parsed: {
-        template: prettyTemplate(data.template ?? ''),
-        explain: data.explain,
-        syntax_notes: data.syntax_notes,
-        render_ok: data.render_ok,
-      },
-    })
     // 竞态守卫：用户中途切换了会话 → 结果已落库到正确会话，提示不挂当前流
     const moved = snapshotConvId !== data.conversation_id
     conversationId.value = data.conversation_id
