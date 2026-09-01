@@ -82,11 +82,13 @@ async def run_case(case: dict, config: dict, session) -> dict:
 
     rounds: list[dict] = []
 
-    def on_attempt(attempt: int, err: str | None, usage: dict, template_preview: str = "") -> None:
+    def on_attempt(attempt: int, err: str | None, usage: dict, raw_output: dict | None = None) -> None:
+        raw = raw_output or {}
         rounds.append({
             "attempt": attempt,
             "error": err,
-            "template_preview": template_preview,
+            "output": raw.get("content", ""),
+            "reasoning": raw.get("reasoning", ""),
             "usage": usage,
         })
 

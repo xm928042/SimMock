@@ -129,6 +129,16 @@ export interface AiAssistContext {
   path_params?: Record<string, string>
 }
 
+export interface AiThinkingNode {
+  round?: number
+  stage?: string
+  note?: string
+  /** AI 该轮完整输出（content 全文） */
+  output?: string
+  /** 模型思考过程（reasoning_content，思考模型才有） */
+  reasoning?: string
+}
+
 export interface AiAssistResult {
   conversation_id: number
   template: string | null
@@ -138,6 +148,7 @@ export interface AiAssistResult {
   sample_output?: string | null
   error?: string | null
   attempts: number
+  thinking_nodes?: AiThinkingNode[]
 }
 
 export function aiStatus(projectId: number) {

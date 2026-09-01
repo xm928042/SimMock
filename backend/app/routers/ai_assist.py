@@ -26,7 +26,13 @@ from app.models.ai_config import AIConfig
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.schemas.credentials import ApiKeyCipherFields
-from app.services.ai_assist import GenerationCancelled, assist, resolve_ai_settings
+from app.services.ai_assist import (
+    GenerationCancelled,
+    assist,
+    clear_progress,
+    get_generation_status,
+    resolve_ai_settings,
+)
 from app.services.secret_box import decrypt_secret, encrypt_secret
 
 router = APIRouter()
@@ -99,6 +105,7 @@ class TemplateAssistResult(BaseModel):
     sample_output: str | None = None
     error: str | None = None
     attempts: int
+    thinking_nodes: list[dict[str, Any]] = Field(default_factory=list, description="生成过程节点（每轮模板产物与错误）")
 
 
 # ---- 权限辅助 ----
@@ -438,6 +445,8 @@ async def _append_messages(
                 "explain": assistant_payload.get("explain", ""),
                 "syntax_notes": assistant_payload.get("syntax_notes", []),
                 "render_ok": assistant_payload.get("render_ok"),
+                # 生成过程节点（每轮模板产物+错误）——前端"思考过程"折叠栏
+                "thinking_nodes": assistant_payload.get("thinking_nodes") or [],
             },
             ensure_ascii=False,
         )
@@ -451,6 +460,7 @@ async def _append_messages(
                 "error": assistant_payload.get("error"),
                 "sample_output": assistant_payload.get("sample_output"),
                 "attempts": assistant_payload.get("attempts"),
+                "thinking_nodes": assistant_payload.get("thinking_nodes") or [],
             },
         )
     )
@@ -708,17 +718,22 @@ async def template_assist(
             status_key=status_key,
         )
     except GenerationCancelled:
-        # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态
+        # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态；
+        # 已产生的轮次节点随结果返回（思考过程折叠栏可见）
+        key = f"{project.id}:{conv.id}"
+        nodes = (get_generation_status(key) or {}).get("nodes", [])
+        clear_progress(key)
         await _append_messages(
             session,
             conv,
-            {"explain": "", "render_ok": False, "error": "已停止生成", "attempts": 0},
+            {"explain": "", "render_ok": False, "error": "已停止生成", "attempts": 0,
+             "thinking_nodes": nodes},
         )
         await session.commit()
         return TemplateAssistResult(
             conversation_id=conv.id, template="", explain="",
             syntax_notes=[], render_ok=False, sample_output=None,
-            error="已停止生成", attempts=0,
+            error="已停止生成", attempts=0, thinking_nodes=nodes,
         )
     except GenerationCancelled:
         raise  # 已在上面单独捕获（此分支保底，防未来调整顺序）
@@ -738,6 +753,7 @@ async def template_assist(
             conversation_id=conv.id, template="", explain="",
             syntax_notes=[], render_ok=False, sample_output=None,
             error=msg, attempts=0,
+            thinking_nodes=(get_generation_status(f"{project.id}:{conv.id}") or {}).get("nodes", []),
         )
     await _append_messages(session, conv, result)
     return TemplateAssistResult(conversation_id=conv.id, **result)

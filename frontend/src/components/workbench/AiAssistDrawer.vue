@@ -81,6 +81,26 @@
               <template v-if="m.expanded">
                 <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
                   :closable="false" :title="m.meta.error" class="aa-err" />
+                <!-- 思考过程：生成过程节点（每轮模板产物与错误），默认折叠 -->
+                <div v-if="m.meta?.thinking_nodes?.length" class="aa-thinking">
+                  <div class="aa-thinking-head" @click="m.thinkingOpen = !m.thinkingOpen">
+                    <span class="aa-thinking-title">思考过程（{{ m.meta.thinking_nodes.length }} 轮）</span>
+                    <el-icon class="aa-fold-arrow" :class="{ open: m.thinkingOpen }"><arrow-down /></el-icon>
+                  </div>
+                  <div v-if="m.thinkingOpen" class="aa-thinking-body">
+                    <div v-for="(n, i) in m.meta.thinking_nodes" :key="i" class="aa-think-node">
+                      <div class="aa-think-note">{{ n.note }}</div>
+                      <template v-if="n.reasoning">
+                        <div class="aa-think-label">思考</div>
+                        <pre class="aa-gen-node-preview">{{ n.reasoning }}</pre>
+                      </template>
+                      <template v-if="n.output">
+                        <div class="aa-think-label">输出</div>
+                        <pre class="aa-gen-node-preview">{{ n.output }}</pre>
+                      </template>
+                    </div>
+                  </div>
+                </div>
                 <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
                 <pre v-if="m.parsed?.template" class="aa-pre">{{ m.parsed.template }}</pre>
                 <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
@@ -274,11 +294,13 @@ interface ThreadMsg {
   round?: number
   /** 折叠态：默认收起，仅最新回复展开（2026-08-31 会话交互重构） */
   expanded?: boolean
+  thinkingOpen?: boolean
   meta?: {
     render_ok?: boolean | null
     error?: string | null
     sample_output?: string | null
     attempts?: number | null
+    thinking_nodes?: { round?: number; note?: string; output?: string; reasoning?: string }[]
   } | null
   parsed?: { template?: string; explain?: string; syntax_notes?: string[]; render_ok?: boolean } | null
 }
@@ -904,11 +926,12 @@ async function onGenerate() {
           render_ok: data.render_ok,
         }),
         meta: {
-          render_ok: data.render_ok,
-          error: data.error,
-          sample_output: data.sample_output,
-          attempts: data.attempts,
-        },
+        render_ok: data.render_ok,
+        error: data.error,
+        sample_output: data.sample_output,
+        attempts: data.attempts,
+        thinking_nodes: data.thinking_nodes,
+      },
         parsed: {
           template: prettyTemplate(data.template ?? ''),
           explain: data.explain,
@@ -1281,6 +1304,13 @@ function formatOutput(out: string): string {
   word-break: break-all;
   border-top: 1px solid var(--el-border-color-lighter);
 }
+
+.aa-think-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  margin: 6px 0 2px;
+}
 </style>
 
 <style>
@@ -1442,5 +1472,12 @@ function formatOutput(out: string): string {
   white-space: pre-wrap;
   word-break: break-all;
   border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.aa-think-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  margin: 6px 0 2px;
 }
 </style>

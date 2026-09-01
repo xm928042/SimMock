@@ -51,6 +51,9 @@ _MAX_TEMPLATE_CHARS = 20_000
 
 # 最近一次上游调用的 usage（评测执行器采集用；生产路径仅赋值无消费）
 _last_usage: dict = {}
+# 最近一次上游调用的完整原始输出（content 全文 + 思考 reasoning）——
+# 进度节点"思考过程"展示用
+_last_raw_output: dict = {}
 
 # 生成进度注册表（进程内；key = "project_id:conversation_id"）。
 # 前端轮询 /ai/progress 渲染阶段进度条与卡顿判断（2026-08-31 用户需求）。
@@ -59,7 +62,7 @@ _generation_status: dict[str, dict] = {}
 
 def _set_progress(key: str | None, stage: str, round_no: int | None = None,
                   max_rounds: int | None = None, note: str | None = None,
-                  preview: str | None = None) -> None:
+                  output: str | None = None, reasoning: str | None = None) -> None:
     if not key:
         return
     prev = _generation_status.get(key, {})
@@ -78,7 +81,9 @@ def _set_progress(key: str | None, stage: str, round_no: int | None = None,
             "round": round_no,
             "stage": stage,
             "note": note[:200],
-            "preview": (preview or "")[:500],
+            # AI 的所有输出（完整 content + 思考 reasoning，不截断）
+            "output": output or "",
+            "reasoning": reasoning or "",
         })
     _generation_status[key] = entry
 
@@ -90,6 +95,15 @@ def clear_progress(key: str | None) -> None:
 
 def get_generation_status(key: str) -> dict | None:
     return _generation_status.get(key)
+
+
+def pop_thinking_nodes(key: str | None) -> list:
+    """取出并清除该次生成的过程节点（随结果落库为"思考过程"折叠栏）。"""
+    if not key:
+        return []
+    nodes = (_generation_status.get(key) or {}).get("nodes", [])
+    clear_progress(key)
+    return nodes
 
 
 async def _check_outbound_url(url: str) -> tuple[bool, str]:
@@ -814,17 +828,20 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
                         "无法构成完整 JSON——请简化需求或分步生成后重试",
                     )
-                global _last_usage
+                global _last_usage, _last_raw_output
                 _last_usage = data.get("usage") or {}
                 try:
-                    return _extract_chat_content(data)
+                    content = _extract_chat_content(data)
                 except AppError:
-                    logger.warning(
-                        "AI 上游 200 但内容结构异常：model=%s url=%s keys=%s",
-                        settings.model, url,
-                        list(data.keys()) if isinstance(data, dict) else type(data).__name__,
-                    )
+                    msg0 = (data.get("choices") or [{}])[0].get("message") or {}
+                    _last_raw_output = {"content": "", "reasoning": msg0.get("reasoning_content")}
                     raise
+                msg0 = (data.get("choices") or [{}])[0].get("message") or {}
+                _last_raw_output = {
+                    "content": content,
+                    "reasoning": msg0.get("reasoning_content"),
+                }
+                return content
             last_status, last_text = resp.status_code, resp.text[:300]
     readable = _upstream_detail(last_status, last_text)
     if last_status == 404:
@@ -1043,15 +1060,18 @@ async def assist(
         explain = parsed["explain"]
         last_syntax_notes = parsed.get("syntax_notes", [])
         _set_progress(status_key, "validating", attempts, max_attempts,
-                      note=f"第 {attempts} 轮生成结果（校验中）", preview=last_template)
+                      note=f"第 {attempts} 轮生成结果（校验中）",
+                      output=_last_raw_output.get("content"),
+                      reasoning=_last_raw_output.get("reasoning"))
         ok, sample_output, err = validate_template(
             last_template, mode, context, sample_vars
         )
         if ok:
             if attempt_logger is not None:
                 attempt_logger(attempts, None, _last_usage.copy(), (last_template or "")[:500])
-            clear_progress(status_key)
+            thinking_nodes = pop_thinking_nodes(status_key)
             return {
+                "thinking_nodes": thinking_nodes,
                 "template": last_template,
                 "explain": explain,
                 "syntax_notes": parsed.get("syntax_notes", []),
@@ -1073,7 +1093,8 @@ async def assist(
         hint_block = ""
         _set_progress(status_key, "repairing", attempts, max_attempts,
                       note=f"第 {attempts} 轮校验失败：{err}",
-                      preview=last_template)
+                      output=_last_raw_output.get("content"),
+                      reasoning=_last_raw_output.get("reasoning"))
         if prompt_variant == "enhanced":
             same_as_prev = err == prev_err
             hint = knowledge_for_error(err)
@@ -1097,12 +1118,13 @@ async def assist(
             }
         )
         prev_err = err
-    clear_progress(status_key)
+    thinking_nodes = pop_thinking_nodes(status_key)
     logger.warning(
         "AI 模板生成最终失败：attempts=%s mode=%s project_id=%s err=%.500s",
         attempts, mode, project_id, last_error,
     )
     return {
+        "thinking_nodes": thinking_nodes,
         "template": last_template,
         "explain": explain,
         "syntax_notes": last_syntax_notes,
