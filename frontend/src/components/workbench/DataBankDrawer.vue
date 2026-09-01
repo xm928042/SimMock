@@ -143,12 +143,28 @@
               <el-tag v-else size="small" type="info">备用</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="170" fixed="right">
+          <el-table-column label="操作" width="140" fixed="right" align="center">
             <template #default="{ row }">
-              <el-button size="small" text type="primary" :loading="testingAiId === row.id" @click="onTestAi(row)">测试连通</el-button>
-              <el-button v-if="!row.is_active" size="small" text type="primary" @click="onActivateAi(row)">激活</el-button>
-              <el-button size="small" text type="primary" @click="openAiDialog(row)">编辑</el-button>
-              <el-button size="small" text type="danger" @click="onDeleteAi(row)">删除</el-button>
+              <el-tooltip content="测试连通" placement="top">
+                <el-button size="small" text type="primary" :loading="testingAiId === row.id" @click="onTestAi(row)">
+                  <el-icon v-if="testingAiId !== row.id"><connection /></el-icon>
+                </el-button>
+              </el-tooltip>
+              <el-tooltip v-if="!row.is_active" content="激活" placement="top">
+                <el-button size="small" text type="success" @click="onActivateAi(row)">
+                  <el-icon><circle-check /></el-icon>
+                </el-button>
+              </el-tooltip>
+              <el-tooltip content="编辑" placement="top">
+                <el-button size="small" text type="primary" @click="openAiDialog(row)">
+                  <el-icon><edit /></el-icon>
+                </el-button>
+              </el-tooltip>
+              <el-tooltip content="删除" placement="top">
+                <el-button size="small" text type="danger" @click="onDeleteAi(row)">
+                  <el-icon><delete /></el-icon>
+                </el-button>
+              </el-tooltip>
             </template>
           </el-table-column>
         </el-table>
@@ -381,7 +397,7 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
-import { Plus, Promotion } from '@element-plus/icons-vue'
+import { Connection, CircleCheck, Delete, Edit, Plus, Promotion } from '@element-plus/icons-vue'
 import {
   activateAIConfig,
   createAIConfig,
