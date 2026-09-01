@@ -315,6 +315,13 @@ export function listAIHistory(projectId: number, limit = 50) {
 }
 
 // ---- 生成进度（轮询渲染阶段进度条与卡顿判断） ----
+export interface AiProgressNode {
+  round?: number
+  stage?: string
+  note?: string
+  preview?: string
+}
+
 export interface AiProgress {
   active: boolean
   stage?: 'generating' | 'validating' | 'repairing'
@@ -323,6 +330,7 @@ export interface AiProgress {
   started_at?: number
   updated_at?: number
   elapsed_s?: number
+  nodes?: AiProgressNode[]
 }
 
 export function getGenerationProgress(projectId: number, conversationId: number) {

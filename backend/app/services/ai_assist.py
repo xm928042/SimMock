@@ -58,17 +58,29 @@ _generation_status: dict[str, dict] = {}
 
 
 def _set_progress(key: str | None, stage: str, round_no: int | None = None,
-                  max_rounds: int | None = None) -> None:
+                  max_rounds: int | None = None, note: str | None = None,
+                  preview: str | None = None) -> None:
     if not key:
         return
     prev = _generation_status.get(key, {})
-    _generation_status[key] = {
+    entry = {
         "stage": stage,
         "round": round_no,
         "max_rounds": max_rounds,
         "started_at": prev.get("started_at") or _time.time(),
         "updated_at": _time.time(),
+        "nodes": prev.get("nodes", []),
     }
+    # 节点完成即记录该轮"思考产物"（错误摘要 + 模板预览）——用户可判断
+    # AI 是否思考偏移（2026-08-31 用户需求：节点点击展示过程）
+    if note is not None:
+        entry["nodes"].append({
+            "round": round_no,
+            "stage": stage,
+            "note": note[:200],
+            "preview": (preview or "")[:500],
+        })
+    _generation_status[key] = entry
 
 
 def clear_progress(key: str | None) -> None:
@@ -1030,7 +1042,8 @@ async def assist(
         last_template = parsed["template"]
         explain = parsed["explain"]
         last_syntax_notes = parsed.get("syntax_notes", [])
-        _set_progress(status_key, "validating", attempts, max_attempts)
+        _set_progress(status_key, "validating", attempts, max_attempts,
+                      note=f"第 {attempts} 轮生成结果（校验中）", preview=last_template)
         ok, sample_output, err = validate_template(
             last_template, mode, context, sample_vars
         )
@@ -1058,7 +1071,9 @@ async def assist(
         # 基准分析产出）：①错误签名→知识条目强制映射（关键词检索对错误
         # 文本全盲）；②同错升级——连续同错时注入含可运行示例的基础条目
         hint_block = ""
-        _set_progress(status_key, "repairing", attempts, max_attempts)
+        _set_progress(status_key, "repairing", attempts, max_attempts,
+                      note=f"第 {attempts} 轮校验失败：{err}",
+                      preview=last_template)
         if prompt_variant == "enhanced":
             same_as_prev = err == prev_err
             hint = knowledge_for_error(err)

@@ -146,6 +146,17 @@
             :show-text="false"
             class="aa-gen-bar"
           />
+          <!-- 已完成节点：点击展开该轮"思考过程"（模板产物 + 错误），判断是否偏移 -->
+          <div v-if="progress?.nodes?.length" class="aa-gen-nodes">
+            <div v-for="n in progress.nodes" :key="n.round" class="aa-gen-node">
+              <div class="aa-gen-node-head" @click="toggleNode(n.round)">
+                <el-tag size="small" type="danger">第 {{ n.round }} 轮未通过</el-tag>
+                <span class="aa-gen-node-note">{{ n.note }}</span>
+                <el-icon class="aa-gen-node-arrow"><arrow-down /></el-icon>
+              </div>
+              <pre v-if="expandedNodes.has(n.round!) && n.preview" class="aa-gen-node-preview">{{ n.preview }}</pre>
+            </div>
+          </div>
           <div v-if="stalled" class="aa-gen-stalled">
             ⚠ 该步骤耗时异常（超过单轮上限），可能是上游服务拥堵——可停止后重试
           </div>
@@ -311,7 +322,23 @@ const generating = ref(false)
 const generatingConvId = ref<number | null>(null) // 生成所属会话（占位卡只在该会话显示）
 const currentAbort = ref<AbortController | null>(null)
 // 生成进度（后端真实阶段：generating/validating/repairing；3s 轮询）
-const progress = ref<{ stage?: string; round?: number; max_rounds?: number; updated_at?: number } | null>(null)
+const progress = ref<{
+  stage?: string
+  round?: number
+  max_rounds?: number
+  updated_at?: number
+  nodes?: { round?: number; stage?: string; note?: string; preview?: string }[]
+} | null>(null)
+// 展开的节点（查看该轮模板产物）
+const expandedNodes = ref<Set<number>>(new Set())
+
+function toggleNode(round: number | undefined) {
+  if (round === undefined) return
+  const s = new Set(expandedNodes.value)
+  if (s.has(round)) s.delete(round)
+  else s.add(round)
+  expandedNodes.value = s
+}
 let progressTimer: ReturnType<typeof setInterval> | null = null
 
 const STAGE_LABELS: Record<string, string> = {
@@ -332,6 +359,9 @@ function startProgressPolling() {
     try {
       const { data } = await getGenerationProgress(props.projectId, generatingConvId.value)
       if (data.active) {
+        if ((data.nodes?.length || 0) !== (progress.value?.nodes?.length || 0)) {
+          expandedNodes.value = new Set()
+        }
         progress.value = data
         // 卡顿判断：后端 updated_at 距今超过单轮 LLM 上限（60s）+ 余量
         if (data.updated_at && Date.now() / 1000 - data.updated_at > 75) {
@@ -1207,6 +1237,50 @@ function formatOutput(out: string): string {
   font-size: 12px;
   color: var(--el-color-warning);
 }
+
+/* 生成节点列表（每轮思考过程，点击展开） */
+.aa-gen-nodes {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.aa-gen-node {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.aa-gen-node-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+  background: var(--el-fill-color-light);
+}
+.aa-gen-node-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.aa-gen-node-arrow {
+  color: var(--el-text-color-secondary);
+}
+.aa-gen-node-preview {
+  margin: 0;
+  padding: 8px;
+  background: #fafafa;
+  font-size: 12px;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
 </style>
 
 <style>
@@ -1324,5 +1398,49 @@ function formatOutput(out: string): string {
   margin-top: 6px;
   font-size: 12px;
   color: var(--el-color-warning);
+}
+
+/* 生成节点列表（每轮思考过程，点击展开） */
+.aa-gen-nodes {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.aa-gen-node {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.aa-gen-node-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  cursor: pointer;
+  background: var(--el-fill-color-light);
+}
+.aa-gen-node-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.aa-gen-node-arrow {
+  color: var(--el-text-color-secondary);
+}
+.aa-gen-node-preview {
+  margin: 0;
+  padding: 8px;
+  background: #fafafa;
+  font-size: 12px;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 </style>

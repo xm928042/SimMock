@@ -33,11 +33,26 @@
           <el-table-column prop="database_name" label="数据库" min-width="110" />
           <el-table-column prop="username" label="用户" min-width="90" />
           <el-table-column prop="description" label="备注" min-width="120" show-overflow-tooltip />
-          <el-table-column label="操作" width="180" fixed="right">
+          <el-table-column label="操作" width="150" fixed="right" align="center">
             <template #default="{ row }">
-              <el-button size="small" text type="primary" :loading="testingId === row.id" @click="onTestDs(row)">测试连接</el-button>
-              <el-button size="small" text type="primary" @click="openDsDialog(row)">编辑</el-button>
-              <el-button size="small" text type="danger" @click="onDeleteDs(row)">删除</el-button>
+              <div class="ai-ops">
+                <el-tooltip content="测试连接" placement="top">
+                  <button type="button" class="ai-op" :class="{ loading: testingId === row.id }"
+                    :disabled="testingId === row.id" @click="onTestDs(row)">
+                    <el-icon v-if="testingId !== row.id" :size="18"><connection /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip content="编辑" placement="top">
+                  <button type="button" class="ai-op" @click="openDsDialog(row)">
+                    <el-icon :size="18"><edit /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip content="删除" placement="top">
+                  <button type="button" class="ai-op is-danger" @click="onDeleteDs(row)">
+                    <el-icon :size="18"><delete /></el-icon>
+                  </button>
+                </el-tooltip>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -68,11 +83,26 @@
           <el-table-column label="捕获" width="70">
             <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
           </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right">
+          <el-table-column label="操作" width="150" fixed="right" align="center">
             <template #default="{ row }">
-              <el-button size="small" text type="primary" :loading="runningId === row.id" @click="onRunOp(row)">试运行</el-button>
-              <el-button size="small" text type="primary" @click="openOpDialog(row)">编辑</el-button>
-              <el-button size="small" text type="danger" @click="onDeleteOp(row)">删除</el-button>
+              <div class="ai-ops">
+                <el-tooltip content="试运行" placement="top">
+                  <button type="button" class="ai-op" :class="{ loading: runningId === row.id }"
+                    :disabled="runningId === row.id" @click="onRunOp(row)">
+                    <el-icon v-if="runningId !== row.id" :size="18"><video-play /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip content="编辑" placement="top">
+                  <button type="button" class="ai-op" @click="openOpDialog(row)">
+                    <el-icon :size="18"><edit /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip content="删除" placement="top">
+                  <button type="button" class="ai-op is-danger" @click="onDeleteOp(row)">
+                    <el-icon :size="18"><delete /></el-icon>
+                  </button>
+                </el-tooltip>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -105,10 +135,20 @@
           <el-table-column prop="name" label="变量名" min-width="140" />
           <el-table-column prop="value" label="值" min-width="200" show-overflow-tooltip />
           <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
-          <el-table-column label="操作" width="130" fixed="right">
+          <el-table-column label="操作" width="110" fixed="right" align="center">
             <template #default="{ row }">
-              <el-button size="small" text type="primary" @click="openVarDialog(row)">编辑</el-button>
-              <el-button size="small" text type="danger" @click="onDeleteVar(row)">删除</el-button>
+              <div class="ai-ops">
+                <el-tooltip content="编辑" placement="top">
+                  <button type="button" class="ai-op" @click="openVarDialog(row)">
+                    <el-icon :size="18"><edit /></el-icon>
+                  </button>
+                </el-tooltip>
+                <el-tooltip content="删除" placement="top">
+                  <button type="button" class="ai-op is-danger" @click="onDeleteVar(row)">
+                    <el-icon :size="18"><delete /></el-icon>
+                  </button>
+                </el-tooltip>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -401,7 +441,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { encryptField } from '@/api/crypto'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
-import { Connection, CircleCheck, Delete, Edit, Plus, Promotion } from '@element-plus/icons-vue'
+import { Connection, CircleCheck, Delete, Edit, Plus, Promotion, VideoPlay } from '@element-plus/icons-vue'
 import {
   activateAIConfig,
   createAIConfig,
