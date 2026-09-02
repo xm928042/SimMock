@@ -1,5 +1,17 @@
 # Mock API Platform
 
+<p align="center">
+  <img src="logo.svg" alt="Mock API Platform" width="140" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/stack-FastAPI%20%2B%20Vue3-6366f1" alt="Stack"/>
+  <img src="https://img.shields.io/badge/DB-MySQL-4479A1" alt="DB"/>
+  <img src="https://img.shields.io/badge/engine-Jinja2%20%2B%20JSON%20Directives-7c3aed" alt="Template engine"/>
+  <img src="https://img.shields.io/badge/mode-Self--hosted-22863a" alt="Deploy mode"/>
+  <img src="https://img.shields.io/badge/license-Private-lightgrey" alt="License"/>
+</p>
+
 > 面向测试工程师的企业级 Mock 数据平台。用一份代码同时管接口 Mock、动态模板、数据银行与 AI 模板助手。
 
 Mock API Platform 把「接口 / Stub / 模板引擎 / 数据银行 / AI 助手 / 调用日志」收进一个工作台：
