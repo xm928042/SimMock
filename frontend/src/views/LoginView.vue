@@ -84,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
@@ -99,21 +99,10 @@ const authStore = useAuthStore()
 const formRef = ref<FormInstance>()
 const usernameInput = ref<{ focus: () => void } | null>(null)
 const loading = ref(false)
-// 记住我偏好持久化（安全降级）：避免每次进入页又默认勾选
-let rememberPref = true
-try {
-  rememberPref = localStorage.getItem('simmock:remember') !== '0'
-} catch {
-  /* storage 不可用时保持默认勾选 */
-}
-const rememberMe = ref(rememberPref)
-watch(rememberMe, (v) => {
-  try {
-    localStorage.setItem('simmock:remember', v ? '1' : '0')
-  } catch {
-    /* 忽略：偏好暂不能持久，不影响登录 */
-  }
-})
+// 记住我：前端记住账号密码，下次打开本页自动填充（这一处即"记住我"语义）。
+// 注意：密码明文存于 localStorage，建议仅在可信/内网环境勾选。
+const CRED_KEY = 'simmock:cred'
+const rememberMe = ref(true)
 const errorText = ref('')
 const shaking = ref(false)
 const typeTarget = ref<HTMLElement | null>(null)
@@ -125,6 +114,20 @@ const rules: FormRules = {
 }
 
 onMounted(() => {
+  // 记住我：若有已存账号密码则回填
+  try {
+    const raw = localStorage.getItem(CRED_KEY)
+    if (raw) {
+      const saved = JSON.parse(raw)
+      if (saved?.username) form.username = saved.username
+      if (saved?.password) form.password = saved.password
+      rememberMe.value = true
+    } else {
+      rememberMe.value = false
+    }
+  } catch {
+    /* ignore */
+  }
   // 自动聚焦用户名，减少一次点击
   usernameInput.value?.focus()
   // 启动终端 JSON 流式输出
@@ -140,7 +143,20 @@ async function onSubmit() {
   loading.value = true
   try {
     const res = await login(form)
-    authStore.setToken(res.data.access_token, rememberMe.value)
+    authStore.setToken(res.data.access_token)
+    // 记住我：保存或清除账号密码凭据
+    try {
+      if (rememberMe.value) {
+        localStorage.setItem(
+          CRED_KEY,
+          JSON.stringify({ username: form.username, password: form.password })
+        )
+      } else {
+        localStorage.removeItem(CRED_KEY)
+      }
+    } catch {
+      /* ignore */
+    }
     await authStore.fetchUser()
     ElMessage.success('登录成功')
     const redirect = (route.query.redirect as string) || '/projects'
