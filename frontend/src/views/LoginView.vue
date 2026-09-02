@@ -4,8 +4,10 @@
       <!-- 左：品牌区 -->
       <aside class="login-left">
         <div class="brand-block">
-          <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
-          <div class="brand-title">易摹<br />SimMock</div>
+          <div class="brand-line">
+            <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
+            <div class="brand-title">易摹<br />SimMock</div>
+          </div>
           <p class="brand-desc">简单易用的 Mock 数据平台——仿数据、出接口、套模板，打开就能用</p>
           <pre class="json-snippet"><span class="jb">{</span>
   <span class="jk">"name"</span><span class="jp">:</span> <span class="js">"易摹 SimMock"</span><span class="jp">,</span>
@@ -190,18 +192,22 @@ function registerNotOpen() {
   flex-direction: column;
   align-items: center;
 }
+.brand-line {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
 .brand-logo {
   width: 54px;
   height: 54px;
   border-radius: 12px;
-  margin-bottom: 16px;
 }
 .brand-title {
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
   letter-spacing: 0.5px;
-  text-align: center;
+  text-align: left;
 }
 .brand-desc {
   margin: 0;

@@ -7,7 +7,7 @@
   <text x="48" y="33" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="15" font-weight="500" fill="#38bdf8" text-anchor="middle">{</text>
   <!-- 中间 code:200："code"浅蓝 / 冒号弱化 / 200 浅红 -->
   <text x="48" y="53" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" text-anchor="middle">
-    <tspan fill="#7dd3fc">"code"</tspan><tspan fill="rgba(255,255,255,0.3)">:</tspan><tspan fill="#fca5a5">200</tspan>
+    <tspan fill="#a5b4fc">"code"</tspan><tspan fill="rgba(255,255,255,0.3)">:</tspan><tspan fill="#fbbf24">200</tspan>
   </text>
   <!-- 下花括号：#38bdf8 -->
   <text x="48" y="70" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="15" font-weight="500" fill="#38bdf8" text-anchor="middle">}</text>
