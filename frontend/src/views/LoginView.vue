@@ -99,10 +99,20 @@ const authStore = useAuthStore()
 const formRef = ref<FormInstance>()
 const usernameInput = ref<{ focus: () => void } | null>(null)
 const loading = ref(false)
-// 记住我偏好持久化：避免每次进入页又默认勾选
-const rememberMe = ref(localStorage.getItem('simmock:remember') !== '0')
+// 记住我偏好持久化（安全降级）：避免每次进入页又默认勾选
+let rememberPref = true
+try {
+  rememberPref = localStorage.getItem('simmock:remember') !== '0'
+} catch {
+  /* storage 不可用时保持默认勾选 */
+}
+const rememberMe = ref(rememberPref)
 watch(rememberMe, (v) => {
-  localStorage.setItem('simmock:remember', v ? '1' : '0')
+  try {
+    localStorage.setItem('simmock:remember', v ? '1' : '0')
+  } catch {
+    /* 忽略：偏好暂不能持久，不影响登录 */
+  }
 })
 const errorText = ref('')
 const shaking = ref(false)

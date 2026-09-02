@@ -19,13 +19,17 @@ export const useAuthStore = defineStore('auth', () => {
   // 尝试从 localStorage 读取 token，没有则为空
     /** 初始化时先尝试新 key，未命中则回退旧 key 并迁移 */
   function loadToken(): string | null {
-    const t = localStorage.getItem(STORAGE_KEY) || sessionStorage.getItem(STORAGE_KEY)
-    if (t) return t
-    const old = localStorage.getItem(OLD_STORAGE_KEY)
-    if (old) {
-      localStorage.setItem(STORAGE_KEY, old)
-      localStorage.removeItem(OLD_STORAGE_KEY)
-      return old
+    try {
+      const t = localStorage.getItem(STORAGE_KEY) || sessionStorage.getItem(STORAGE_KEY)
+      if (t) return t
+      const old = localStorage.getItem(OLD_STORAGE_KEY)
+      if (old) {
+        localStorage.setItem(STORAGE_KEY, old)
+        localStorage.removeItem(OLD_STORAGE_KEY)
+        return old
+      }
+    } catch {
+      // storage 不可用（隐私/受限模式）时按未登录处理，不让 store 初始化崩溃
     }
     return null
   }
