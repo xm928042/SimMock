@@ -21,6 +21,7 @@ import logging
 import re
 from typing import Any
 
+from app.template.budget import begin_render, check_budget, end_render
 from app.template.errors import TemplateRenderError
 from app.template.sandbox import eval_expression
 from jinja2.exceptions import SecurityError, UndefinedError
@@ -149,40 +150,45 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
     单 ${expr} 占位且整个 template 没有其他字符时，依然返回字符串
     （文本模式不保留原始类型；如需保留类型请走 JSON 模式）。
     """
-    template = normalize_request_shorthand(template)
-    if template is None:
-        return ""
+    begin_render()
+    try:
+        template = normalize_request_shorthand(template)
+        if template is None:
+            return ""
 
-    placeholders = _scan_placeholders(template)
-    if not placeholders:
-        return template
+        placeholders = _scan_placeholders(template)
+        if not placeholders:
+            return template
 
-    out: list[str] = []
-    pos = 0
-    for start, end, expr in placeholders:
-        out.append(template[pos:start])
-        if expr is None:
-            out.append("${")
-        else:
-            expr_str = expr.strip()
-            value = eval_expression(expr, ctx)
-            try:
-                out.append(_to_string(value))
-            except SecurityError as e:
-                raise TemplateRenderError(
-                    "sandbox_violation",
-                    f"沙箱拦截了不安全的访问：{e}",
-                    original=e,
-                ) from e
-            except UndefinedError as e:
-                raise TemplateRenderError(
-                    "undefined_variable",
-                    f"变量未定义：{e.message}",
-                    original=e,
-                ) from e
-        pos = end
-    out.append(template[pos:])
-    return "".join(out)
+        out: list[str] = []
+        pos = 0
+        for start, end, expr in placeholders:
+            check_budget()
+            out.append(template[pos:start])
+            if expr is None:
+                out.append("${")
+            else:
+                expr_str = expr.strip()
+                value = eval_expression(expr, ctx)
+                try:
+                    out.append(_to_string(value))
+                except SecurityError as e:
+                    raise TemplateRenderError(
+                        "sandbox_violation",
+                        f"沙箱拦截了不安全的访问：{e}",
+                        original=e,
+                    ) from e
+                except UndefinedError as e:
+                    raise TemplateRenderError(
+                        "undefined_variable",
+                        f"变量未定义：{e.message}",
+                        original=e,
+                    ) from e
+            pos = end
+        out.append(template[pos:])
+        return "".join(out)
+    finally:
+        end_render()
 
 
 def has_only_single_placeholder(template: str) -> tuple[bool, str | None]:

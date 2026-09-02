@@ -20,6 +20,7 @@ import json
 import re
 from typing import Any
 
+from app.template.budget import begin_render, check_budget, end_render
 from app.template.engine import (
     has_only_single_placeholder,
     normalize_request_shorthand,
@@ -160,6 +161,7 @@ def _eval_node(
             f"模板嵌套超过上限 {_MAX_NEST_DEPTH} 层（防递归耗尽）",
             path=path,
         )
+    check_budget()
     if isinstance(node, dict):
         return _eval_object(node, ctx, path, depth)
     if isinstance(node, list):
@@ -310,20 +312,24 @@ def _expand_repeat(
 
 def render_json(template_str: str, ctx: dict[str, Any]) -> str:
     """JSON 模式渲染：输入 JSON 字符串，输出 JSON 字符串。"""
-    template_str = normalize_request_shorthand(template_str or "")
-    if not template_str:
-        return ""
+    begin_render()
     try:
-        tree = json.loads(template_str)
-    except json.JSONDecodeError as e:
-        raise TemplateRenderError(
-            "json_parse_error",
-            f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
-            original=e,
-        ) from e
+        template_str = normalize_request_shorthand(template_str or "")
+        if not template_str:
+            return ""
+        try:
+            tree = json.loads(template_str)
+        except json.JSONDecodeError as e:
+            raise TemplateRenderError(
+                "json_parse_error",
+                f"第 {e.lineno} 行第 {e.colno} 列：{friendly_json_error(e)}",
+                original=e,
+            ) from e
 
-    result = _eval_node(tree, ctx)
-    if result is _REMOVE:
-        # 顶层条件不满足，按 JSON null 输出
-        return "null"
-    return json.dumps(result, ensure_ascii=False)
+        result = _eval_node(tree, ctx, depth=0)
+        if result is _REMOVE:
+            # 顶层条件不满足，按 JSON null 输出
+            return "null"
+        return json.dumps(result, ensure_ascii=False)
+    finally:
+        end_render()
