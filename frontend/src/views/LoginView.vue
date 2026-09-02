@@ -4,18 +4,15 @@
       <!-- 左：品牌区 -->
       <aside class="login-left">
         <div class="brand-block">
-          <div class="brand-line">
-            <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
-            <div class="brand-title">易摹 SimMock</div>
-          </div>
+          <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
+          <div class="brand-title">易摹<br />SimMock</div>
           <p class="brand-desc">简单易用的 Mock 数据平台——仿数据、出接口、套模板，打开就能用</p>
-        </div>
-
-        <pre class="json-snippet"><span class="jb">{</span>
+          <pre class="json-snippet"><span class="jb">{</span>
   <span class="jk">"name"</span><span class="jp">:</span> <span class="js">"易摹 SimMock"</span><span class="jp">,</span>
   <span class="jk">"code"</span><span class="jp">:</span> <span class="jn">200</span><span class="jp">,</span>
   <span class="jk">"status"</span><span class="jp">:</span> <span class="js">"ready"</span>
 <span class="jb">}</span></pre>
+        </div>
       </aside>
 
       <!-- 右：表单 -->
@@ -170,10 +167,12 @@ function registerNotOpen() {
   position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
   padding: 44px 40px;
   color: #fff;
-  background: linear-gradient(160deg, #4338ca 0%, #0f172a 45%, #7c3aed 130%);
+  background: #0f172a;
   overflow: hidden;
 }
 .login-left::after {
@@ -186,29 +185,34 @@ function registerNotOpen() {
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 50%;
 }
-.brand-line {
+.brand-block {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 14px;
 }
 .brand-logo {
-  width: 52px;
-  height: 52px;
+  width: 54px;
+  height: 54px;
   border-radius: 12px;
-  flex-shrink: 0;
+  margin-bottom: 16px;
 }
 .brand-title {
-  font-size: 26px;
+  font-size: 30px;
   font-weight: 700;
-  letter-spacing: 0.3px;
-  white-space: nowrap;
+  line-height: 1.25;
+  letter-spacing: 0.5px;
+  text-align: center;
 }
 .brand-desc {
-  margin: 18px 0 0;
-  font-size: 13.5px;
+  margin: 0;
+  font-size: 14px;
   line-height: 1.7;
-  color: rgba(255, 255, 255, 0.62);
-  max-width: 300px;
+  color: rgba(255, 255, 255, 0.6);
+  text-align: center;
+}
+.json-snippet {
+  margin: 22px 0 0;
+  text-align: left;
 }
 .json-snippet {
   font-family: ui-monospace, 'SF Mono', 'Fira Code', monospace;
