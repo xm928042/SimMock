@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.template.functions.http_fns import _is_private, _safe_url
+from app.template.functions.http_fns import _is_private, _safe_url, http_request
 
 # (host, 预期 _is_private)
 PRIVATE_CASES = [
@@ -70,3 +70,31 @@ def test_safe_url_rejects_non_http():
 
 def test_safe_url_accepts_public_host():
     assert _safe_url("http://example.com/x") is True
+
+
+def test_http_request_pins_ip_and_keeps_host(monkeypatch):
+    """明文 http 域名请求应直连已判定 IP 并保留原域名 Host 头 → 消除 DNS 重绑。"""
+    import socket
+    from unittest import mock
+
+    monkeypatch.setattr("app.template.functions.http_fns.socket.gethostbyname",
+                        lambda h: "8.8.8.8")
+    with mock.patch("app.template.functions.http_fns.httpx.Client") as MC:
+        client = MC.return_value.__enter__.return_value
+        http_request("GET", "http://example.com:8080/api?x=1", timeout=1)
+    called = client.request.call_args
+    assert called is not None
+    url, hdrs = called.args[1], called.kwargs.get("headers", {})
+    assert url == "http://8.8.8.8:8080/api?x=1"
+    assert hdrs.get("Host") == "example.com:8080"
+
+
+def test_http_request_rejects_ip_rebound_to_private(monkeypatch):
+    """重绑：二次解析落到私网（如 192.168.1.1）必须拒绝请求（None）。"""
+    from unittest import mock
+
+    monkeypatch.setattr("app.template.functions.http_fns._is_private", lambda ip: True)
+    with mock.patch("app.template.functions.http_fns.httpx.Client") as MC:
+        result = http_request("GET", "http://example.com:8080/x", timeout=1)
+    assert result is None
+    MC.assert_not_called()

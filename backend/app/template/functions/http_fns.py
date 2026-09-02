@@ -16,7 +16,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 
@@ -107,12 +107,37 @@ def http_request(
     """通用 HTTP 调用入口；任何异常一律返回 None。"""
     if not _safe_url(url):
         return None
+    hdrs = dict(headers or {})
+    eff_url = url
+    parsed = urlparse(url)
+    # 消除明文 http 场景的 DNS 重绑（TOCTOU）：先解析 host 复验公网，再直连
+    # 该 IP 并保留原域名 Host 头。http 无 SNI/证书依赖，可安全钉住 IP；
+    # https 保持 httpx 默认（重绑窗口由 TLS 证书校验兜底，另需 SNI 原域名）。
+    if parsed.scheme == "http" and parsed.hostname:
+        try:
+            ip = socket.gethostbyname(parsed.hostname)
+        except socket.gaierror:
+            return None
+        if _is_private(ip):
+            return None
+        netloc = ip if parsed.port is None else f"{ip}:{parsed.port}"
+        eff_url = urlunparse(
+            (
+                parsed.scheme,
+                netloc,
+                parsed.path,
+                parsed.params,
+                parsed.query,
+                parsed.fragment,
+            )
+        )
+        hdrs.setdefault("Host", parsed.netloc)
     try:
         with httpx.Client(timeout=timeout) as client:
             response = client.request(
                 method.upper(),
-                url,
-                headers=headers,
+                eff_url,
+                headers=hdrs,
                 json=json_body,
                 data=data,
             )
