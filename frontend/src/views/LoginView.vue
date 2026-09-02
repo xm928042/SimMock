@@ -77,7 +77,7 @@
 
         <div class="form-footer">
           还没有账户？
-          <a href="javascript:;" @click.prevent="notOpen('注册')">立即注册（暂未开放）</a>
+          <a href="javascript:;" @click.prevent="registerNotOpen()">立即注册（请联系管理员）</a>
         </div>
 
         <p class="reset-tip">忘记密码请联系平台管理员重置</p>
@@ -138,6 +138,9 @@ async function onSubmit() {
 // SSO / 注册暂未开放；按钮保留，仅提示
 function notOpen(kind: string) {
   ElMessage.info(`${kind}暂未开放，请使用账号密码登录`)
+}
+function registerNotOpen() {
+  ElMessage.info('注册功能暂未开放，请联系管理员开通账号')
 }
 </script>
 
