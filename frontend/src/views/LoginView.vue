@@ -145,7 +145,7 @@ function registerNotOpen() {
   background: #fff;
   border-radius: 16px;
   overflow: hidden;
-  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.15);
 }
 
 /* ---------- 左：品牌区 ---------- */
@@ -160,6 +160,15 @@ function registerNotOpen() {
   color: #fff;
   background: #0f172a;
   overflow: hidden;
+}
+.login-left::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 46px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 46px);
+  pointer-events: none;
 }
 .login-left::after {
   content: '';
@@ -176,6 +185,8 @@ function registerNotOpen() {
   flex-direction: column;
   align-items: center;
   gap: 36px;
+  position: relative;
+  z-index: 1;
 }
 .brand-line {
   display: flex;
@@ -209,7 +220,7 @@ function registerNotOpen() {
   text-align: left;
 }
 .json-snippet {
-  font-family: ui-monospace, 'SF Mono', 'Fira Code', monospace;
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, Menlo, Consolas, monospace;
   font-size: 11.5px;
   line-height: 1.95;
   color: rgba(255, 255, 255, 0.72);
@@ -219,7 +230,7 @@ function registerNotOpen() {
 .jb { color: #e2e8f0; }
 .jk { color: #7dd3fc; }
 .js { color: #86efac; }
-.jn { color: #fca5a5; }
+.jn { color: #fbbf24; }
 .jp { color: rgba(255, 255, 255, 0.35); }
 
 /* ---------- 右：表单 ---------- */
@@ -242,6 +253,15 @@ function registerNotOpen() {
 }
 .login-form { display: block; }
 .input-group { margin-bottom: 20px; }
+
+/* 输入框：默认灰边，聚焦品牌色 + 柔和 ring */
+:deep(.login-form .el-input__wrapper) {
+  box-shadow: 0 0 0 1px #e5e7eb inset !important;
+  border-radius: 10px;
+}
+:deep(.login-form .el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px #4f46e5 inset, 0 0 0 4px #e0e7ff !important;
+}
 .input-label {
   display: block;
   font-size: 13px;
@@ -257,16 +277,16 @@ function registerNotOpen() {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: #111827;
+  background: linear-gradient(135deg, #0f172a 0%, #312e81 100%);
   color: #fff;
   border: none;
   border-radius: 10px;
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.2s ease, transform 0.1s ease;
+  transition: background 0.2s ease, filter 0.2s ease, transform 0.1s ease;
 }
-.login-btn:hover:not(:disabled) { background: #1f2937; }
+.login-btn:hover:not(:disabled) { filter: brightness(1.18); }
 .login-btn:active:not(:disabled) { transform: translateY(1px); }
 .login-btn:disabled { opacity: 0.7; cursor: not-allowed; }
 .btn-spinner {
