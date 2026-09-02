@@ -9,11 +9,17 @@
             <div class="brand-title">易摹<br />SimMock</div>
           </div>
           <p class="brand-desc">接口未动，数据先行</p>
-          <pre class="json-snippet"><span class="jb">{</span>
-  <span class="jk">"name"</span><span class="jp">:</span> <span class="js">"易摹 SimMock"</span><span class="jp">,</span>
-  <span class="jk">"code"</span><span class="jp">:</span> <span class="jn">200</span><span class="jp">,</span>
-  <span class="jk">"status"</span><span class="jp">:</span> <span class="js">"ready"</span>
-<span class="jb">}</span></pre>
+          <div class="terminal">
+            <div class="terminal-header">
+              <span class="td red"></span>
+              <span class="td yellow"></span>
+              <span class="td green"></span>
+              <span class="terminal-title">simmock — zsh</span>
+            </div>
+            <div class="terminal-body">
+              <span ref="typeTarget" class="type-target"><span class="cursor"></span></span>
+            </div>
+          </div>
         </div>
       </aside>
 
@@ -59,6 +65,7 @@
 
           <div class="remember-row">
             <el-checkbox v-model="rememberMe">记住我</el-checkbox>
+            <span class="forgot-link" @click="forgotPassword">忘记密码？</span>
           </div>
 
           <button type="button" class="login-btn" :disabled="loading" @click="onSubmit">
@@ -71,8 +78,6 @@
         <div class="form-footer">
           还没有账户？<span>立即注册（请联系管理员）</span>
         </div>
-
-        <p class="reset-tip">忘记密码请联系平台管理员重置</p>
       </section>
     </main>
   </div>
@@ -97,6 +102,7 @@ const loading = ref(false)
 const rememberMe = ref(true)
 const errorText = ref('')
 const shaking = ref(false)
+const typeTarget = ref<HTMLElement | null>(null)
 
 const form = reactive({ username: '', password: '' })
 const rules: FormRules = {
@@ -107,6 +113,8 @@ const rules: FormRules = {
 onMounted(() => {
   // 自动聚焦用户名，减少一次点击
   usernameInput.value?.focus()
+  // 启动终端 JSON 流式输出
+  setTimeout(typeNext, 400)
 })
 
 async function onSubmit() {
@@ -147,6 +155,63 @@ function triggerShake() {
   window.setTimeout(() => {
     shaking.value = false
   }, 400)
+}
+
+// ===== 左侧终端 JSON 流式输出（打字机）=====
+const CODE_SEGMENTS: Array<{ text: string; cls?: string }> = [
+  { text: '{' },
+  { text: '\n  "name": ', cls: 'key' },
+  { text: '"易摹 SimMock"', cls: 'string' },
+  { text: ',' },
+  { text: '\n  "code": ', cls: 'key' },
+  { text: '200', cls: 'number' },
+  { text: ',' },
+  { text: '\n  "status": ', cls: 'key' },
+  { text: '"ready"', cls: 'string' },
+  { text: ',' },
+  { text: '\n  "mock": ', cls: 'key' },
+  { text: 'true', cls: 'number' },
+  { text: '\n}' },
+]
+let segIndex = 0
+let charPos = 0
+function typeNext() {
+  const target = typeTarget.value
+  if (!target) return
+  // 全部输出完 → 短暂停留后清空重播
+  if (segIndex >= CODE_SEGMENTS.length) {
+    setTimeout(() => {
+      if (typeTarget.value) typeTarget.value.innerHTML = '<span class="cursor"></span>'
+      segIndex = 0
+      charPos = 0
+      typeNext()
+    }, 4000)
+    return
+  }
+  const seg = CODE_SEGMENTS[segIndex]
+  const text = seg.text
+  const cursor = target.querySelector('.cursor')
+  if (charPos < text.length) {
+    const ch = text.charAt(charPos)
+    if (ch === '\n') {
+      target.insertBefore(document.createElement('br'), cursor)
+    } else {
+      const span = document.createElement('span')
+      span.className = seg.cls || ''
+      span.textContent = ch
+      target.insertBefore(span, cursor)
+    }
+    charPos++
+    setTimeout(typeNext, 32 + Math.random() * 50)
+  } else {
+    segIndex++
+    charPos = 0
+    setTimeout(typeNext, 90)
+  }
+}
+
+function forgotPassword() {
+  ElMessage.info('忘记密码请联系平台管理员重置')
 }
 </script>
 
@@ -239,6 +304,66 @@ function triggerShake() {
   max-width: 300px;
   letter-spacing: 1px;
 }
+
+/* 终端窗口（左侧 JSON 流式输出）*/
+.terminal {
+  width: 320px;
+  max-width: 100%;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  overflow: hidden;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  text-align: left;
+}
+.terminal-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.td {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.td.red { background: #ff5f56; }
+.td.yellow { background: #ffbd2e; }
+.td.green { background: #27c93f; }
+.terminal-title {
+  margin-left: 8px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.3);
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, Menlo, monospace;
+}
+.terminal-body {
+  padding: 18px 16px;
+  min-height: 152px;
+  font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.8;
+  color: #a5b4fc;
+}
+.terminal-body .key { color: #818cf8; }
+.terminal-body .string { color: #86efac; }
+.terminal-body .number { color: #fca5a5; }
+.cursor {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  background: #6366f1;
+  vertical-align: middle;
+  margin-left: 2px;
+  animation: blink 1s step-end infinite;
+}
+@keyframes blink {
+  0%,
+  100% { opacity: 1; }
+  50% { opacity: 0; }
+}
 .json-snippet {
   margin: 0;
   text-align: left;
@@ -287,10 +412,18 @@ function triggerShake() {
   box-shadow: 0 0 0 1px #4f46e5 inset, 0 0 0 4px #e0e7ff !important;
 }
 .remember-row {
-  margin: -6px 0 12px;
   display: flex;
-  justify-content: flex-start;
+  align-items: center;
+  justify-content: space-between;
+  margin: -2px 0 16px;
 }
+.forgot-link {
+  font-size: 13px;
+  color: #6366f1;
+  font-weight: 500;
+  cursor: pointer;
+}
+.forgot-link:hover { color: #4f46e5; }
 .login-error {
   margin: 10px 0 0;
   font-size: 12.5px;
