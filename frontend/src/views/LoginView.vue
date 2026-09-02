@@ -76,7 +76,7 @@
         </el-form>
 
         <div class="form-footer">
-          还没有账户？<span>立即注册（请联系管理员）</span>
+          还没有账户？<span class="apply-link" @click="applyAccount">申请账号</span>
         </div>
       </section>
     </main>
@@ -170,7 +170,7 @@ const CODE_SEGMENTS: Array<{ text: string; cls?: string }> = [
   { text: '"ready"', cls: 'string' },
   { text: ',' },
   { text: '\n  "mock": ', cls: 'key' },
-  { text: 'true', cls: 'number' },
+  { text: 'true', cls: 'boolean' },
   { text: '\n}' },
 ]
 let segIndex = 0
@@ -212,6 +212,10 @@ function typeNext() {
 
 function forgotPassword() {
   ElMessage.info('忘记密码请联系平台管理员重置')
+}
+
+function applyAccount() {
+  ElMessage.info('注册功能暂未开放，请联系管理员申请账号')
 }
 </script>
 
@@ -350,6 +354,7 @@ function forgotPassword() {
 .terminal-body .key { color: #818cf8; }
 .terminal-body .string { color: #86efac; }
 .terminal-body .number { color: #fca5a5; }
+.terminal-body .boolean { color: #c084fc; }
 .cursor {
   display: inline-block;
   width: 8px;
@@ -424,6 +429,13 @@ function forgotPassword() {
   cursor: pointer;
 }
 .forgot-link:hover { color: #4f46e5; }
+.apply-link {
+  font-size: 13px;
+  color: #6366f1;
+  font-weight: 600;
+  cursor: pointer;
+}
+.apply-link:hover { color: #4f46e5; text-decoration: underline; }
 .login-error {
   margin: 10px 0 0;
   font-size: 12.5px;
