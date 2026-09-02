@@ -31,11 +31,13 @@
           label-position="top"
           hide-required-asterisk
           class="login-form"
+          :class="{ shake: shaking }"
           @keyup.enter="onSubmit"
         >
           <el-form-item prop="username" class="input-group">
             <label class="input-label">账号</label>
             <el-input
+              ref="usernameInput"
               v-model="form.username"
               placeholder="用户名"
               autocomplete="username"
@@ -55,14 +57,19 @@
             />
           </el-form-item>
 
+          <div class="remember-row">
+            <el-checkbox v-model="rememberMe">记住我</el-checkbox>
+          </div>
+
           <button type="button" class="login-btn" :disabled="loading" @click="onSubmit">
             <span v-if="loading" class="btn-spinner" />{{ loading ? '登录中…' : '登录' }}
           </button>
+
+          <p v-if="errorText" class="login-error" role="alert">{{ errorText }}</p>
         </el-form>
 
         <div class="form-footer">
-          还没有账户？
-          <a href="javascript:;" @click.prevent="registerNotOpen()">立即注册（请联系管理员）</a>
+          还没有账户？<span>立即注册（请联系管理员）</span>
         </div>
 
         <p class="reset-tip">忘记密码请联系平台管理员重置</p>
@@ -72,7 +79,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
@@ -85,7 +92,11 @@ const router = useRouter()
 const authStore = useAuthStore()
 
 const formRef = ref<FormInstance>()
+const usernameInput = ref<{ focus: () => void } | null>(null)
 const loading = ref(false)
+const rememberMe = ref(true)
+const errorText = ref('')
+const shaking = ref(false)
 
 const form = reactive({ username: '', password: '' })
 const rules: FormRules = {
@@ -93,15 +104,21 @@ const rules: FormRules = {
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
 }
 
+onMounted(() => {
+  // 自动聚焦用户名，减少一次点击
+  usernameInput.value?.focus()
+})
+
 async function onSubmit() {
   if (!formRef.value) return
   const valid = await formRef.value.validate().catch(() => false)
   if (!valid) return
 
+  errorText.value = ''
   loading.value = true
   try {
     const res = await login(form)
-    authStore.setToken(res.data.access_token)
+    authStore.setToken(res.data.access_token, rememberMe.value)
     await authStore.fetchUser()
     ElMessage.success('登录成功')
     const redirect = (route.query.redirect as string) || '/projects'
@@ -114,15 +131,22 @@ async function onSubmit() {
       (typeof data === 'string' ? data : '') ||
       err?.message ||
       '登录失败，请稍后再试'
-    ElMessage.error(msg)
+    // 失败：输入区轻微抖动 + 下方红字提示（而非弹条/alert）
+    errorText.value = msg
+    triggerShake()
   } finally {
     loading.value = false
   }
 }
 
-// 注册暂未开放；保留入口仅提示
-function registerNotOpen() {
-  ElMessage.info('注册功能暂未开放，请联系管理员开通账号')
+function triggerShake() {
+  shaking.value = false
+  requestAnimationFrame(() => {
+    shaking.value = true
+  })
+  window.setTimeout(() => {
+    shaking.value = false
+  }, 400)
 }
 </script>
 
@@ -262,6 +286,27 @@ function registerNotOpen() {
 :deep(.login-form .el-input__wrapper.is-focus) {
   box-shadow: 0 0 0 1px #4f46e5 inset, 0 0 0 4px #e0e7ff !important;
 }
+.remember-row {
+  margin: -6px 0 12px;
+  display: flex;
+  justify-content: flex-start;
+}
+.login-error {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: #f87171;
+  text-align: center;
+}
+@keyframes shake {
+  0%,
+  100% { transform: translateX(0); }
+  20%,
+  60% { transform: translateX(-7px); }
+  40%,
+  80% { transform: translateX(7px); }
+}
+.shake { animation: shake 0.4s ease; }
+
 .input-label {
   display: block;
   font-size: 13px;
@@ -304,12 +349,6 @@ function registerNotOpen() {
   color: #9ca3af;
   text-align: center;
 }
-.form-footer a {
-  color: #111827;
-  font-weight: 600;
-  cursor: pointer;
-}
-.form-footer a:hover { text-decoration: underline; }
 
 .reset-tip {
   margin-top: 14px;

@@ -19,7 +19,7 @@ export const useAuthStore = defineStore('auth', () => {
   // 尝试从 localStorage 读取 token，没有则为空
     /** 初始化时先尝试新 key，未命中则回退旧 key 并迁移 */
   function loadToken(): string | null {
-    const t = localStorage.getItem(STORAGE_KEY)
+    const t = localStorage.getItem(STORAGE_KEY) || sessionStorage.getItem(STORAGE_KEY)
     if (t) return t
     const old = localStorage.getItem(OLD_STORAGE_KEY)
     if (old) {
@@ -34,10 +34,15 @@ export const useAuthStore = defineStore('auth', () => {
   // 当前用户信息，初始为空（登录后调用 fetchUser 获取）
   const user = ref<any>(null)
 
-  /** 设置 token 同时写入 localStorage */
-  function setToken(newToken: string) {
+  /**
+   * 设置 token：remember=true 持久到 localStorage（刷新/回访不重登）；
+   * remember=false 仅存 sessionStorage（关闭页面即退出）
+   */
+  function setToken(newToken: string, remember = true) {
     token.value = newToken
-    localStorage.setItem(STORAGE_KEY, newToken)
+    localStorage.removeItem(STORAGE_KEY)
+    sessionStorage.removeItem(STORAGE_KEY)
+    ;(remember ? localStorage : sessionStorage).setItem(STORAGE_KEY, newToken)
   }
 
   /** 登出：清理本地 token + user，回到登录页 */
@@ -46,6 +51,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
     localStorage.removeItem(STORAGE_KEY)
     localStorage.removeItem(OLD_STORAGE_KEY)
+    sessionStorage.removeItem(STORAGE_KEY)
     // 注意：这里用 `window.location` 替换而不是 router.push，
     // 因为 router 实例可能还没初始化好（在 beforeEach 中调用时）
     window.location.href = '/login'
