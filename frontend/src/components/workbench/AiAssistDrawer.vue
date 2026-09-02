@@ -686,10 +686,8 @@ function stopPolling() {
 watch(
   () => props.visible,
   (v) => {
-    if (v) {
-      loadStatus() // 每次打开重拉当前生效配置——切换激活后显示才是新的
-      checkTasksOnOpen()
-    } else stopPolling() // 关抽屉保留任务（后台可能还在跑），只停轮询
+    if (v) checkTasksOnOpen()
+    else stopPolling() // 关抽屉保留任务（后台可能还在跑），只停轮询
   },
 )
 checkTasksOnOpen()
