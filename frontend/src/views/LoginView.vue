@@ -1,57 +1,89 @@
 <template>
   <div class="login-page">
     <main class="login-card" role="form" aria-label="易摹 SimMock 登录">
-      <header class="lc-head">
-        <div class="lc-brand">
-          <img class="lc-logo" src="/logo.svg" alt="易摹 SimMock" />
-          <span class="lc-name">易摹 SimMock</span>
+      <!-- 左：品牌区 -->
+      <aside class="login-left">
+        <div class="brand-block">
+          <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
+          <div class="brand-title">易摹<br />SimMock</div>
+          <p class="brand-desc">
+            给测试工程师的 Mock 数据平台——接口 Mock、动态模板、数据银行与 AI 助手，
+            不用写代码也能轻松搞定。
+          </p>
         </div>
-      </header>
 
-      <el-form
-        ref="formRef"
-        :model="form"
-        :rules="rules"
-        label-position="top"
-        size="large"
-        hide-required-asterisk
-        class="lc-form"
-        @keyup.enter="onSubmit"
-      >
-        <el-form-item label="账号" prop="username">
-          <el-input
-            v-model="form.username"
-            placeholder="用户名"
-            autocomplete="username"
-            :prefix-icon="User"
-          />
-        </el-form-item>
+        <pre class="json-snippet"><span class="jb">{</span>
+  <span class="jk">"name"</span><span class="jp">:</span> <span class="js">"易摹 SimMock"</span><span class="jp">,</span>
+  <span class="jk">"code"</span><span class="jp">:</span> <span class="jn">200</span><span class="jp">,</span>
+  <span class="jk">"status"</span><span class="jp">:</span> <span class="js">"ready"</span>
+<span class="jb">}</span></pre>
 
-        <el-form-item label="密码" prop="password">
-          <el-input
-            v-model="form.password"
-            type="password"
-            show-password
-            placeholder="密码"
-            autocomplete="current-password"
-            :prefix-icon="Lock"
-          />
-        </el-form-item>
+        <div class="version-tag">v0.1.0 · Mock Server</div>
+      </aside>
 
-        <el-button
-          type="primary"
-          size="large"
-          :loading="loading"
-          class="lc-submit"
-          @click="onSubmit"
+      <!-- 右：表单 -->
+      <section class="login-right">
+        <div class="form-header">
+          <div class="form-title">欢迎回来</div>
+          <div class="form-subtitle">登录你的易摹 SimMock 账户</div>
+        </div>
+
+        <el-form
+          ref="formRef"
+          :model="form"
+          :rules="rules"
+          label-position="top"
+          hide-required-asterisk
+          class="login-form"
+          @keyup.enter="onSubmit"
         >
-          登录
-        </el-button>
-      </el-form>
+          <el-form-item prop="username" class="input-group">
+            <label class="input-label">账号</label>
+            <el-input
+              v-model="form.username"
+              placeholder="用户名"
+              autocomplete="username"
+              :prefix-icon="User"
+            />
+          </el-form-item>
 
-      <footer class="lc-foot">
-        <span class="lc-foot-tip">忘记密码请联系平台管理员重置</span>
-      </footer>
+          <el-form-item prop="password" class="input-group">
+            <label class="input-label">密码</label>
+            <el-input
+              v-model="form.password"
+              type="password"
+              show-password
+              placeholder="密码"
+              autocomplete="current-password"
+              :prefix-icon="Lock"
+            />
+          </el-form-item>
+
+          <button type="button" class="login-btn" :disabled="loading" @click="onSubmit">
+            <span v-if="loading" class="btn-spinner" />{{ loading ? '登录中…' : '登录' }}
+          </button>
+        </el-form>
+
+        <div class="divider"><span>或</span></div>
+
+        <div class="sso-btns">
+          <button class="sso-btn" type="button" @click="notOpen('GitHub 登录')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
+            GitHub
+          </button>
+          <button class="sso-btn" type="button" @click="notOpen('Google 登录')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
+            Google
+          </button>
+        </div>
+
+        <div class="form-footer">
+          还没有账户？
+          <a href="javascript:;" @click.prevent="notOpen('注册')">立即注册（暂未开放）</a>
+        </div>
+
+        <p class="reset-tip">忘记密码请联系平台管理员重置</p>
+      </section>
     </main>
   </div>
 </template>
@@ -104,79 +136,210 @@ async function onSubmit() {
     loading.value = false
   }
 }
+
+// SSO / 注册暂未开放；按钮保留，仅提示
+function notOpen(kind: string) {
+  ElMessage.info(`${kind}暂未开放，请使用账号密码登录`)
+}
 </script>
 
 <style scoped>
 .login-page {
-  position: relative;
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 32px 20px;
-  background: url('/login-bg.svg') center center / cover no-repeat, #0f172a;
+  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #312e81 100%);
 }
 
 .login-card {
-  position: relative;
-  width: 100%;
-  max-width: 408px;
-  padding: 36px 36px 26px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 900px;
+  max-width: 100%;
+  min-height: 540px;
   background: #fff;
-  border-radius: 12px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.35);
 }
 
-.lc-head { margin-bottom: 18px; }
-.lc-brand {
+/* ---------- 左：品牌区 ---------- */
+.login-left {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 44px 40px;
+  color: #fff;
+  background: linear-gradient(160deg, #4338ca 0%, #0f172a 45%, #7c3aed 130%);
+  overflow: hidden;
+}
+.login-left::after {
+  content: '';
+  position: absolute;
+  bottom: -60px;
+  right: -60px;
+  width: 220px;
+  height: 220px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 50%;
+}
+.brand-logo {
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  margin-bottom: 22px;
+}
+.brand-title {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.5px;
+}
+.brand-desc {
+  margin-top: 12px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.62);
+  max-width: 300px;
+}
+.json-snippet {
+  font-family: ui-monospace, 'SF Mono', 'Fira Code', monospace;
+  font-size: 11.5px;
+  line-height: 1.95;
+  color: rgba(255, 255, 255, 0.72);
+  position: relative;
+  z-index: 1;
+}
+.jb { color: #e2e8f0; }
+.jk { color: #7dd3fc; }
+.js { color: #86efac; }
+.jn { color: #fca5a5; }
+.jp { color: rgba(255, 255, 255, 0.35); }
+.version-tag {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.35);
+  position: relative;
+  z-index: 1;
+}
+
+/* ---------- 右：表单 ---------- */
+.login-right {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 48px 46px;
+}
+.form-header { margin-bottom: 26px; }
+.form-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: #1f2937;
+}
+.form-subtitle {
+  margin-top: 5px;
+  font-size: 13.5px;
+  color: #9ca3af;
+}
+.login-form { display: block; }
+.input-group { margin-bottom: 6px; }
+.input-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: #4b5563;
+  margin: 0 0 8px;
+}
+.login-btn {
+  width: 100%;
+  height: 46px;
+  margin-top: 6px;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-}
-.lc-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-}
-.lc-name {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
-  color: var(--mp-color-text-primary);
-}
-
-.lc-form { margin-top: 4px; }
-
-.lc-submit {
-  width: 100%;
-  margin-top: 8px;
-  height: 44px;
+  justify-content: center;
+  gap: 8px;
+  background: #111827;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
   font-size: 14px;
   font-weight: 600;
-  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.2s ease, transform 0.1s ease;
 }
+.login-btn:hover:not(:disabled) { background: #1f2937; }
+.login-btn:active:not(:disabled) { transform: translateY(1px); }
+.login-btn:disabled { opacity: 0.7; cursor: not-allowed; }
+.btn-spinner {
+  width: 14px; height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 
-.lc-foot {
-  margin-top: 18px;
+.divider {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  margin: 18px 0 16px;
+  color: #d1d5db;
   font-size: 12px;
-  color: var(--mp-color-text-secondary);
 }
+.divider::before,
+.divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e5e7eb;
+}
+.divider span { padding: 0 12px; }
 
-:deep(.el-form-item__label) {
-  font-size: 13px;
-  color: var(--mp-color-text-regular);
-  padding-bottom: 6px;
-  font-weight: 500;
-}
-:deep(.el-input__wrapper) {
+.sso-btns { display: flex; gap: 10px; }
+.sso-btn {
+  flex: 1;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid #e5e7eb;
   border-radius: 10px;
+  background: #fff;
+  font-size: 13px;
+  color: #4b5563;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.sso-btn:hover { border-color: #d1d5db; background: #f9fafb; }
+
+.form-footer {
+  margin-top: 20px;
+  font-size: 13px;
+  color: #9ca3af;
+  text-align: center;
+}
+.form-footer a {
+  color: #111827;
+  font-weight: 600;
+  cursor: pointer;
+}
+.form-footer a:hover { text-decoration: underline; }
+
+.reset-tip {
+  margin-top: 14px;
+  font-size: 12px;
+  color: #c0c4cc;
+  text-align: center;
 }
 
-@media (max-width: 480px) {
-  .login-page { padding: 16px; }
-  .login-card { padding: 26px 22px 22px; border-radius: 10px; }
-  .lc-foot { justify-content: center; text-align: center; }
+/* 窄屏：单栏 */
+@media (max-width: 820px) {
+  .login-card { grid-template-columns: 1fr; width: 100%; min-height: auto; }
+  .login-left { padding: 30px 26px; min-height: 190px; }
+  .login-right { padding: 30px 26px; }
+  .login-page { padding: 16px; background: #fff; }
 }
 </style>
