@@ -363,6 +363,8 @@ docker run -d \
   `Content-Security-Policy: frame-ancestors 'none'`、`Referrer-Policy`、
   `Permissions-Policy`；HTTPS 下额外下发 `Strict-Transport-Security`
 - CORS fail-closed：配置异常时不再回退到 `*` + 凭证的危险组合
+- 数据源密码 / AI 配置 api_key 经 secret_box（Fernet）对称加密落库，数据库里存的是密文，接口不回显明文（见下方「加密主密钥」）
+- SSRF 防护：模板 `http_get/http_post` 内置函数只允许 http/https + 公网 host，阻断私网/回环/保留/CGNAT 网段，并对明文 http 直连已解析 IP 防 DNS 重绑
 - `/mock/*` 响应不加平台安全头，保证 Mock 引擎响应保真
 
 ---
@@ -392,6 +394,30 @@ mysql+aiomysql://用户名:密码@MySQL-IP:3306/数据库名
 - 静态资源内嵌在镜像里
 
 > 数据库表需在部署前手动执行 DDL 创建（见第二步），镜像启动不再自动迁移。
+> 这一步执行最新的 `mockapi_schema.sql`，已包含数据银行与 AI 助手的全部新表。
+
+### 加密主密钥（可选独立配置）
+
+数据源密码、AI 配置 api_key 等敏感字段由 secret_box（Fernet）加密落库，默认用
+`MOCKAPI_JWT_SECRET` 派生密钥（向后兼容既有数据，**零迁移**）。生产建议额外独立配置：
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `MOCKAPI_ENC_MASTER_KEY` | 空（回退 jwt_secret） | 静态加密主密钥；若配置，则数据用该密钥加密 |
+| `MOCKAPI_ENC_LEGACY_KEYS` | 空 | 逗号分隔的历史主密钥。轮换主密钥后，把旧密钥填此即可继续解密历史密文（无需重录数据源） |
+
+> 注意：老数据若无 legacy 又仅依赖旧密钥，换主密钥后历史密文将解不开——请务必把旧主密钥保留在 `MOCKAPI_ENC_LEGACY_KEYS` 再做轮换。
+
+### AI 助手与数据银行（可选功能）
+
+- **AI 助手**：三方式生效优先级 = **项目激活配置 > 公共激活配置 > 环境变量兜底**。
+  生产推荐在平台「数据银行 → AI 配置」界面配置 OpenAI 兼容供应商（base_url / api_key / model，
+  支持 DeepSeek、通义千问、GLM、Kimi 等），无需改部署；api_key 加密落库。
+  若只想快速跑通，也可用环境变量 `MOCKAPI_AI_BASE_URL` / `MOCKAPI_AI_API_KEY` / `MOCKAPI_AI_MODEL`
+  兜底。自托管 LLM（Ollama/vLLM 指向内网/127.0.0.1）需管理员显式设
+  `MOCKAPI_AI_ALLOW_PRIVATE_URLS=true`（默认关闭，防 SSRF）。
+- **数据银行**：数据源 / 操作资产 / 变量均在平台界面管理，无需部署配置；数据源密码加密落库。
+- **响应模板历史版本**已启用：每次保存自动生成快照，可查看/回滚，每模板保留最近 50 版。
 
 ---
 

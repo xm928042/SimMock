@@ -6,14 +6,25 @@
 模板引擎在 Jinja2 沙箱之上扩展了 JSON 指令（`$if / $repeat / $set / $switch / $raw`）
 以及覆盖随机 / 时间 / faker / 编码 / HTTP 的内置函数库。
 
+核心能力：
+- **数据银行**：数据源连接（密码加密落库）、操作资产（只读 SQL / HTTP）、项目级变量 `$vars.project.*`
+- **AI 模板助手**：多供应商 OpenAI 兼容配置（项目/公共激活切换）、会话式生成与修复、思考开关自动探测
+- **响应模板历史版本**：每次保存自动快照，可查看 / 回滚（每模板保留最近 50 版）
+- **模板安全护栏**：`repeat` 上限、递归深度上限、全局渲染超时（防资源耗尽），SSRF 防护（私网/保留网段阻断 + 明文 http 直连已解析 IP 防 DNS 重绑）
+- **密钥安全**：数据源密码 / AI api_key 用 secret_box（Fernet）加密落库，支持主密钥独立配置与轮换后历史密文兼容
+
 ## 仓库结构
 
 ```
 README.md             本文件
-docker-compose.yml    MySQL 服务定义（本地开发用）
-backend/              FastAPI 服务，包含 alembic 迁移 / CLI / 模板引擎 / Mock 引擎
+DEPLOY.md             生产部署指南（纯 docker run，含 DDL / TLS / 配置说明）
+backend/              FastAPI 服务：alembic 迁移 / CLI / 模板引擎 / Mock 引擎 /
+                      secret_box 加密 / 数据银行 / AI 助手
 frontend/             Vue 3 工作台（项目 → 目录 → 接口 → Example → 日志）
-docs/                 需求 / 设计 / 计划 / 用户手册
+docs/                 需求 / 设计 / 计划 / 用户手册 / 接口审计
+dev-start.sh          本地一键启动（MySQL + 后端 + 前端）
+pack-for-offline.sh   离线打包部署脚本
+mockapi_schema.sql    完整建表脚本（含数据银行 / AI 全部新表，与 alembic 对齐）
 ```
 
 ## 开发环境快速启动
@@ -225,36 +236,34 @@ docker compose down
 ## 生产单容器部署
 
 生产环境把「前端 dist + 后端 API + Mock 引擎」打成一个镜像，只暴露 80 端口，
-外部提供 MySQL。前后端同源，无需处理跨域。
+外部提供 MySQL。前后端同源，无需处理跨域。**完整部署步骤见 `DEPLOY.md`**（含
+建库、执行 `mockapi_schema.sql` 建表、在线/离线 docker run 启动、TLS 配置）。
 
 ### 前置条件
 
-- 一台可跑 Docker 的服务器（Docker 20.10+，Docker Compose v2）
+- 一台可跑 Docker 的服务器（Docker 20.10+）
 - 已就绪的 MySQL 实例（外部托管或自建），已建库 `mockapi`
+- 已在目标库执行最新的 `mockapi_schema.sql`（含数据银行 / AI 全部新表），
+  或对已有库跑 `alembic upgrade head` 迁移
 
-### 部署步骤
+### 部署步骤（摘要）
 
-1. 复制并按需修改环境变量文件：
-
-   ```bash
-   cp .env.prod.example .env.prod
-   # 编辑 .env.prod，至少填 MOCKAPI_DB_URL；其它保留默认
-   ```
-
-2. 构建并启动：
+1. 上传代码 → 构建镜像：`docker build -t mockapi-platform .`
+2. 建库 + 建表：详见 DEPLOY.md 第一、二步（`mockapi_schema.sql` 可重复执行）
+3. 启动（密码通过文件挂载，不暴露在命令行）：
 
    ```bash
-   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+   docker run -d --name mockapi \
+     -p 80:80 \
+     -e MOCKAPI_DB_URL_FILE=/opt/mockapi/secrets/db_url \
+     -v /opt/mockapi/secrets:/opt/mockapi/secrets:ro \
+     -v mockapi-data:/app/data \
+     mockapi-platform
    ```
 
-3. 首次初始化管理员（仅首次）：
+4. 打开浏览器访问 `http://<服务器>:80/`，用 admin / admin123 登录（登录后立即改密）。
 
-   ```bash
-   docker compose -f docker-compose.prod.yml exec app \
-     python -m app.cli init-admin admin '<你的密码>'
-   ```
-
-4. 打开浏览器访问 `http://<服务器>:80/` 登录。
+> 离线环境用 `./pack-for-offline.sh [amd64|arm64]` 打包镜像与建表脚本，详见 DEPLOY.md。
 
 ### 关键设计
 
@@ -262,21 +271,27 @@ docker compose down
   未来在前端新增页面路径（例如 `/settings`）不用维护白名单。
 - **同源部署**：前端静态资源、`/api/v1/*` 管理接口、`/mock/*` mock 接口都由
   同一个 uvicorn 处理，浏览器无跨域，`MOCKAPI_CORS_ORIGINS` 默认为空。
-- **JWT 密钥**：`.env.prod` 里不设置 `MOCKAPI_JWT_SECRET` 时，容器首次启动
-  会用 `secrets.token_urlsafe(48)` 生成一个 64 字节随机串，写到卷
-  `/app/data/jwt_secret` 里，`chmod 600`；重启不再重新生成。若想主动轮换，
-  删除该文件后重启容器即可。
-- **健康检查**：容器 HEALTHCHECK 定期访问 `/api/v1/health`，Docker Compose
-  会自动重启崩溃实例。
+- **JWT 密钥**：不设置 `MOCKAPI_JWT_SECRET` 时，容器首次启动用
+  `secrets.token_urlsafe(48)` 生成 64 字节随机串，写卷 `/app/data/jwt_secret`
+  （`chmod 600`）；重启不再重新生成。删除该文件重启即主动轮换。
+- **静态加密主密钥**：数据源密码 / AI api_key 落库加密默认与 JWT 共源
+  （向后兼容）；生产建议独立配置 `MOCKAPI_ENC_MASTER_KEY`，轮换时用
+  `MOCKAPI_ENC_LEGACY_KEYS` 保留旧密钥以继续解历史密文（详见 DEPLOY.md）。
+- **健康检查**：容器 HEALTHCHECK 定期访问 `/api/v1/health`，悬空自动重启。
 
 ### 常用环境变量
 
 | 变量 | 说明 | 生产默认 |
 |------|------|----------|
-| `MOCKAPI_DB_URL` | MySQL 异步连接串 | 必填 |
+| `MOCKAPI_DB_URL` / `MOCKAPI_DB_URL_FILE` | MySQL 连接串（文件方式更安全） | 必填 |
 | `MOCKAPI_JWT_SECRET` | JWT 签名密钥 | 留空自动生成 |
 | `MOCKAPI_JWT_EXPIRES_MIN` | JWT 有效期（分钟） | 720 |
 | `MOCKAPI_BCRYPT_ROUNDS` | bcrypt 成本因子 | 12 |
+| `MOCKAPI_ENC_MASTER_KEY` | 静态加密主密钥（secret_box） | 空（回退 JWT） |
+| `MOCKAPI_ENC_LEGACY_KEYS` | 历史主密钥（轮换后解旧密文） | 空 |
+| `MOCKAPI_AI_BASE_URL` / `MOCKAPI_AI_API_KEY` / `MOCKAPI_AI_MODEL` | AI 助手环境变量兜底 | 空（界面配置优先） |
+| `MOCKAPI_TLS_ENABLED` / `MOCKAPI_TLS_CERT` / `MOCKAPI_TLS_KEY` | TLS(HTTPS) 配置 | 关 |
+| `MOCKAPI_LOGIN_RATE_LIMIT` | 登录限流 | 10/minute |
 | `MOCKAPI_CORS_ORIGINS` | 允许跨域来源，逗号分隔 | 空（同源部署） |
 | `MOCKAPI_SERVE_STATIC` | 是否托管前端静态资源 | true（镜像内固定） |
 | `APP_PORT` | 宿主机映射端口 | 80 |
@@ -292,7 +307,6 @@ curl -i http://<服务器>:80/mock/demo/orders/list
 
 ### 升级与回滚
 
-- 升级：`git pull && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build`
-  （容器启动时自动跑 `alembic upgrade head`）。
-- 回滚：切回上一个 tag，重新 build & up。数据卷 `mockapi-data` 保留 JWT
-  密钥；MySQL 数据由外部实例托管，与容器解耦。
+- 升级：`git pull && docker build -t mockapi-platform . && docker rm -f mockapi && docker run ...`
+  （起点同上）；已有库用 `alembic upgrade head` 迁移到最新 DDL。数据卷保留 JWT / 加密密钥。
+- 回滚：切回上一个 tag，重新 build & run。MySQL 数据由外部实例托管，与容器解耦。

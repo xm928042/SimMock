@@ -3,17 +3,20 @@
 通过 pydantic-settings 把所有环境变量（前缀 MOCKAPI_）解析成强类型 Settings 实例。
 所有需要读配置的地方都应该调用 get_settings()，它带 lru_cache，全进程只构造一次。
 
-环境变量清单：
-    MOCKAPI_DB_URL          SQLAlchemy 异步连接串，例如 mysql+aiomysql://user:pwd@host:3306/db
-    MOCKAPI_DB_URL_FILE     若不想用明文环境变量暴露密码，可把连接串写入文件，
-                            再通过此变量指定文件路径（优先级高于 MOCKAPI_DB_URL）。
-    MOCKAPI_JWT_SECRET      JWT 签名密钥，长度至少 32 字符。生产单容器部署时
-                            不设置则由 docker-entrypoint.sh 自动生成一次并持久化。
-    MOCKAPI_JWT_EXPIRES_MIN JWT 过期时间（分钟），默认 720（12 小时）
-    MOCKAPI_BCRYPT_ROUNDS   bcrypt 加密成本因子，默认 12
-    MOCKAPI_CORS_ORIGINS    生产环境允许的跨域来源，逗号分隔；同源部署时留空
-    MOCKAPI_SERVE_STATIC    是否托管前端静态资源（生产单容器场景为 true）
-    MOCKAPI_STATIC_DIR      静态资源目录（默认 /app/static，配合 SERVE_STATIC 使用）
+环境变量清单（前缀 MOCKAPI_；生产部署详见 DEPLOY.md「配置说明」）：
+    DB_URL / DB_URL_FILE    数据库连接串（文件方式更安全，优先级更高）
+    JWT_SECRET              JWT 签名密钥，>=32 字符；生产可留空由 docker-entrypoint 生成
+    JWT_EXPIRES_MIN         登录有效期（分钟，默认 720）
+    BCRYPT_ROUNDS           bcrypt 成本因子（默认 12）
+    ENC_MASTER_KEY          静态加密主密钥（secret_box：数据源密码 / AI api_key 落库
+                            加密用；留空回退 jwt_secret，向后兼容既有密文）
+    ENC_LEGACY_KEYS         历史主密钥列表（逗号分隔）；主密钥轮换后填旧密钥可解历史密文
+    CORS_ORIGINS            生产跨域白名单，逗号分隔（同源部署留空）
+    SERVE_STATIC / STATIC_DIR  是否托管前端静态资源及目录
+    AI_BASE_URL / AI_API_KEY / AI_MODEL / AI_TIMEOUT_S   AI 助手环境变量兜底
+    AI_ALLOW_PRIVATE_URLS   自托管 LLM（内网/127.0.0.1）是否放开私网，默认 false（SSRF 防护）
+    TLS_ENABLED / TLS_CERT / TLS_KEY  TLS（HTTPS）配置，用 docker-entrypoint 注入 uvicorn
+    LOGIN_RATE_LIMIT        登录限流（默认 10/minute）
 """
 
 from functools import lru_cache
