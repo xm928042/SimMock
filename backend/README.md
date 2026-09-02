@@ -9,7 +9,7 @@
 简要步骤：
 1. 启动 MySQL（见根 README「启动 MySQL (Docker)」）
 2. `cd backend && source .venv/bin/activate && pip install -e ".[dev]"`
-3. 配置 `backend/.env`：`MOCKAPI_DB_URL=mysql+aiomysql://mockapi:mockapi@127.0.0.1:3306/mockapi`
+3. 配置 `backend/.env`：`MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi`
 4. `alembic upgrade head`（建表）
 5. `python -m app.cli init-admin admin admin123`（初始化管理员）
 6. `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`
