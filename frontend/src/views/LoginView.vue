@@ -351,10 +351,10 @@ function applyAccount() {
   line-height: 1.8;
   color: #a5b4fc;
 }
-.terminal-body .key { color: #818cf8; }
-.terminal-body .string { color: #86efac; }
-.terminal-body .number { color: #fca5a5; }
-.terminal-body .boolean { color: #c084fc; }
+:deep(.terminal-body .key) { color: #818cf8; }
+:deep(.terminal-body .string) { color: #86efac; }
+:deep(.terminal-body .number) { color: #fca5a5; }
+:deep(.terminal-body .boolean) { color: #c084fc; }
 .cursor {
   display: inline-block;
   width: 8px;
