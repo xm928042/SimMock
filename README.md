@@ -1,43 +1,106 @@
 # Mock API Platform
 
-面向测试工程师的企业级 Mock 数据平台。
+> 面向测试工程师的企业级 Mock 数据平台。用一份代码同时管接口 Mock、动态模板、数据银行与 AI 模板助手。
 
-后端 FastAPI + SQLAlchemy 2.x（异步），前端 Vue 3 + Vite + Element Plus，
-模板引擎在 Jinja2 沙箱之上扩展了 JSON 指令（`$if / $repeat / $set / $switch / $raw`）
-以及覆盖随机 / 时间 / faker / 编码 / HTTP 的内置函数库。
+Mock API Platform 把「接口 / Stub / 模板引擎 / 数据银行 / AI 助手 / 调用日志」收进一个工作台：
+后端 FastAPI（异步）+ 前端 Vue 3，模板引擎在 Jinja2 沙箱之上扩展了 JSON 指令（`$if / $repeat / $set / $switch / $raw`）
+与内置函数库，生产可打成单容器同源部署。
 
-核心能力：
-- **数据银行**：数据源连接（密码加密落库）、操作资产（只读 SQL / HTTP）、项目级变量 `$vars.project.*`
-- **AI 模板助手**：多供应商 OpenAI 兼容配置（项目/公共激活切换）、会话式生成与修复、思考开关自动探测
-- **响应模板历史版本**：每次保存自动快照，可查看 / 回滚（每模板保留最近 50 版）
-- **模板安全护栏**：`repeat` 上限、递归深度上限、全局渲染超时（防资源耗尽），SSRF 防护（私网/保留网段阻断 + 明文 http 直连已解析 IP 防 DNS 重绑）
-- **密钥安全**：数据源密码 / AI api_key 用 secret_box（Fernet）加密落库，支持主密钥独立配置与轮换后历史密文兼容
+**它能给你：**
 
-## 仓库结构
+- ⚡ **30 秒跑起来**：`./dev-start.sh` 一键拉起 MySQL + 后端 + 前端
+- 🧩 **数据银行**：数据源（密码加密落库）、操作资产（只读 SQL / HTTP）、项目变量 `$vars.project.*`、AI 供应商配置
+- 🤖 **AI 模板助手**：OpenAI 兼容多供应商，会话式生成 / 修复响应模板，思考开关自动探测
+- 🛡️ **模板安全护栏**：`repeat` 上限、递归深度上限、全局渲染超时、SSRF 防护（私网/保留段阻断 + 防 DNS 重绑）
+- 🔄 **历史版本**：Example 每次保存自动快照，可查看 / 回滚（每模板保留最近 50 版）
 
+---
+
+## 目录（Table of Contents）
+
+1. [快速开始](#快速开始quickstart)
+2. [它能做什么](#它能做什么capabilities)
+3. [架构与目录](#架构与目录architecture)
+4. [开发环境](#开发环境development)
+5. [配置与环境变量](#配置与环境变量configuration)
+6. [模板引擎速查](#模板引擎速查template-cheatsheet)
+7. [安全措施](#安全措施security)
+8. [生产单容器部署](#生产单容器部署production)
+9. [测试](#测试testing)
+10. [故障排查](#故障排查troubleshooting)
+11. [文档与手册](#文档与手册docs)
+12. [贡献](#贡献contributing)
+
+---
+
+## 快速开始（Quickstart）
+
+> **最快路径**：只要装了 Docker + Python 3.13 + Node 18，`./dev-start.sh` 会**一次性启动** MySQL、后端(:8000)、前端(:5173)。
+
+```bash
+# 项目根目录
+./dev-start.sh
+# 前端 http://localhost:5173  后端 http://localhost:8000  登录 admin / admin123
 ```
-README.md             本文件
-DEPLOY.md             生产部署指南（纯 docker run，含 DDL / TLS / 配置说明）
-backend/              FastAPI 服务：alembic 迁移 / CLI / 模板引擎 / Mock 引擎 /
-                      secret_box 加密 / 数据银行 / AI 助手
-frontend/             Vue 3 工作台（项目 → 目录 → 接口 → Example → 日志）
-docs/                 需求 / 设计 / 计划 / 用户手册 / 接口审计
-dev-start.sh          本地一键启动（MySQL + 后端 + 前端）
-pack-for-offline.sh   离线打包部署脚本
-mockapi_schema.sql    完整建表脚本（含数据银行 / AI 全部新表，与 alembic 对齐）
-```
 
-## 开发环境快速启动
+想拆开跑，依次见 [开发环境](#开发环境development)。三个服务的产物：
 
-本地推荐配置：Python 3.13 + Node 18+ + Docker Desktop。
+| 服务 | 地址 | 说明 |
+|------|------|------|
+| 前端 | `http://localhost:5173` | Vue 3 + Vite 工作台（Vite 代理 `/api` 到后端）|
+| 后端 | `http://localhost:8000` | FastAPI + `/docs` 自动接口文档 |
+| MySQL | `127.0.0.1:13306` | 容器 `mockapi-mysql`，库 `mockapi` / `mockuser` / `mockpass` |
+
+---
+
+## 它能做什么（Capabilities）
+
+| 能力 | 你得到什么 | 位置 |
+|------|-----------|------|
+| **接口 Mock** | 项目 → 目录 → 接口 → Stub(Example)，多级匹配条件 + 响应策略 | 工作台 |
+| **模板引擎** | `$if/$repeat/$set/$switch/$raw` JSON 指令 + 30+ 内置函数，Jinja2 沙箱执行 | 接口响应体 |
+| **数据银行** | 数据源连接、只读 SQL / HTTP 操作资产、项目变量、AI 配置 | `界面/数据银行` |
+| **AI 模板助手** | 会话式生成/修复模板、语法解释、思考开关 | `界面/工作台` |
+| **历史版本** | 每次保存自动快照，查看/回滚（50 版）| `界面/Stub 版本` |
+| **调用日志** | 完整请求/响应 + 匹配规则记录 | `界面/日志` |
+| **安全** | bcrypt、JWT、登录限流、secret_box 加密、SSRF 防护、渲染护栏 | 全局 |
+
+> **与 Postman 的区别**：数据银行 = Postman 变量管理器增强版；变量、操作资产、AI 配置都加密落库、接口不回显明文。
+
+---
+
+## 架构与目录（Architecture）
+
+### 技术栈
+
+| 层 | 技术 |
+|----|------|
+| 后端 | FastAPI (Python 3.13) · SQLAlchemy 2.x(异步) · Alembic |
+| 数据库 | MySQL 8.0（生产）/ SQLite（测试）|
+| 前端 | Vue 3 + TypeScript + Vite + Element Plus |
+| 模板引擎 | Jinja2 沙箱 + 自定义 JSON 指令扩展 |
+| 容器 | Docker（单容器：前端 dist + 后端 + Mock 引擎 + uvicorn）|
+
+### 仓库结构
+
+| 路径 | 内容 |
+|------|------|
+| `README.md` / `DEPLOY.md` | 本文档 / 生产部署指南 |
+| `backend/` | FastAPI 服务：`app/`（routers / models / services / template）、`alembic/` 迁移（至 0016）|
+| `frontend/` | Vue 3 工作台 + `components/workbench/`（DataBank / AiAssist / TemplateEditor …）|
+| `docs/` | 设计规范、里程碑计划、用户手册 |
+| `mockapi_schema.sql` | 完整建表脚本（与 alembic 对齐，含数据银行 / AI 全部新表）|
+| `dev-start.sh` / `pack-for-offline.sh` | 一键启动 / 离线打包脚本 |
+
+---
+
+## 开发环境（Development）
 
 ### 1. 启动 MySQL（Docker）
 
-本地推荐直接用 `./dev-start.sh` 一键启动 MySQL + 后端 + 前端（依赖已装时）。
-也可手动启动 MySQL：
+本地推荐直接用 `./dev-start.sh` 一键启动（依赖已装时）。也可手动起 MySQL：
 
 ```bash
-# 在项目根目录执行（首次拉取镜像，后续秒起）
 docker run -d --name mockapi-mysql \
   -p 13306:3306 \
   -e MYSQL_ROOT_PASSWORD=root \
@@ -45,277 +108,172 @@ docker run -d --name mockapi-mysql \
   -e MYSQL_USER=mockuser \
   -e MYSQL_PASSWORD=mockpass \
   mysql:8.0
-
-# 确认已启动
-docker ps --filter name=mockapi-mysql
 ```
 
-MySQL 连接信息：
-- Host: `127.0.0.1`（本机）
-- Port: `13306`
-- Database: `mockapi`
-- User: `mockuser`
-- Password: `mockpass`
+连接信息：Host `127.0.0.1` · Port `13306` · DB `mockapi` · User `mockuser` · Pass `mockpass`
 
 ### 2. 启动后端
 
 ```bash
 cd backend
-
-# ---------- 2a. 创建虚拟环境 ----------
-python -m venv .venv
-source .venv/bin/activate
-
-# 先升级 pip 和 setuptools（Python 3.13 必须，否则安装可能报错）
-pip install --upgrade pip setuptools wheel
-
-# ---------- 2b. 安装依赖 ----------
-pip install -e ".[dev]"
+python -m venv .venv && source .venv/bin/activate
+pip install --upgrade pip setuptools wheel && pip install -e ".[dev]"
 ```
 
-> **常见问题**：`pip install -e .` 报错找不到 `setuptools>=40.8.0` → 执行上面的 `pip install --upgrade pip setuptools wheel` 即可。
-
-#### 准备环境变量
-
-创建 `backend/.env` 文件（若不存在；`.env` 被 gitignore 不入库）。可按下面
-示例新建，或先复制模板 `cp backend/.env.example backend/.env` 再编辑：
+准备环境变量（**若 `backend/.env` 不存在需先创建**——`.env` 被 gitignore 不入库）：
 
 ```bash
-cat > .env <<'ENV'
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi
-MOCKAPI_JWT_SECRET=dev-secret-please-change-in-production-32+
-MOCKAPI_JWT_EXPIRES_MIN=720
-ENV
+cp backend/.env.example backend/.env      # 推荐：复制模板再改
+# 或直接新建，至少填两项：
+#   MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi
+#   MOCKAPI_JWT_SECRET=<至少 32 位随机串>
 ```
 
-> **配置说明**：
-> - `MOCKAPI_DB_URL`：连接上一步 Docker 启动的 MySQL，`mockuser:mockpass@127.0.0.1:13306/mockapi`
-> - `MOCKAPI_JWT_SECRET`：JWT 签名密钥，生产环境请更换为随机长字符串
-> - `MOCKAPI_JWT_EXPIRES_MIN`：JWT 过期时间，默认 12 小时
-
-#### 运行数据库迁移
+建表 + 初始化管理员 + 启动：
 
 ```bash
 alembic upgrade head
-```
-
-首次运行会自动建表。如果成功，输出类似：`INFO  [alembic.runtime.migration] Running upgrade  -> 0001_xxx`
-
-#### 初始化管理员账号
-
-```bash
-python -m app.cli init-admin admin admin123
-```
-
-此命令创建管理员用户 `admin`，密码 `admin123`。**仅首次启动需要执行**，数据库已有该用户时会跳过。
-
-#### 启动开发服务器
-
-```bash
+python -m app.cli init-admin admin admin123   # 仅首次
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-终端看到 `Uvicorn running on http://127.0.0.1:8000` 即启动成功。
-
-验证后端是否正常：
-```bash
-curl http://127.0.0.1:8000/api/v1/health
-# 应返回 {"status":"ok"}
 ```
 
 ### 3. 启动前端
 
 ```bash
-cd frontend
-npm install
-npm run dev
+cd frontend && npm install && npm run dev
 ```
 
-浏览器访问 **http://localhost:5173**，用 `admin` / `admin123` 登录。
-
-Vite 已将 `/api/*` 请求自动代理到 `http://127.0.0.1:8000`，无需额外配置 CORS。
-
-### 4. 端到端验证
-
-登录后按以下步骤验证完整流程：
-
-1. **新建项目**：点击「创建项目」，填写：
-   - 项目名称：`Demo`
-   - 项目标识：`demo`
-   - 基础路径：`/demo`
-2. **进入工作台**：点击项目卡片进入。
-3. **新建接口**：在左侧侧栏点击「新建接口」→ 填写：
-   - 请求方法：`GET`
-   - 请求路径：`/orders/list`
-   - 匹配规则：`exact`
-4. **编辑响应模板**：在接口详情中编辑默认 Example 的响应模板：
-
-   ```json
-   {
-     "code": 0,
-     "trace_id": "${request.headers['X-Trace-Id']}",
-     "data": [
-       "${repeat(random_int(2,4))}",
-       {
-         "id": "${uuid()}",
-         "name": "${faker.name()}",
-         "ts": "${now_iso()}",
-         "index": "${index}"
-       }
-     ]
-   }
-   ```
-
-5. **命中 Mock 接口**——打开另一个终端，用 curl 访问：
-
-   ```bash
-   curl -i -H 'X-Trace-Id: trace-001' http://127.0.0.1:5173/mock/demo/orders/list
-   ```
-
-   应返回动态生成的 JSON，包含 `code`、`trace_id`、`data` 列表。
-
-6. **查看调用日志**：回到前端工作台，点击侧栏「更多 → 日志」，能看到刚才请求的完整记录（请求头、响应体、状态码、响应时间等）。
-
-## 常用命令速查
+### 常用命令速查
 
 | 目的 | 命令 |
 |------|------|
-| 启动 MySQL | `docker start mockapi-mysql`（或上文 `docker run`） |
+| 启动 MySQL | `docker start mockapi-mysql`（或上文 `docker run`）|
 | 停止 MySQL | `docker stop mockapi-mysql` |
-| 重置 MySQL（删数据） | `docker rm -f mockapi-mysql` 后按上文 `docker run` |
-| 启动后端 | `cd backend && source .venv/bin/activate && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` |
-| 启动前端 | `cd frontend && npm run dev` |
+| 重置 MySQL（删数据）| `docker rm -f mockapi-mysql` 后按上文 `docker run` |
+| 运行后端 | `cd backend && source .venv/bin/activate && uvicorn app.main:app --reload --port 8000` |
+| 运行前端 | `cd frontend && npm run dev` |
 | 运行测试 | `cd backend && source .venv/bin/activate && pytest -q` |
-| 类型检查 | `cd frontend && npx vue-tsc --noEmit` |
+| 数据库迁移 | `cd backend && source .venv/bin/activate && alembic upgrade head` |
 
-## 测试
+---
 
-```bash
-cd backend && source .venv/bin/activate && pytest -q   # 应当 215 passed
-cd frontend && npx vue-tsc --noEmit                    # 类型检查
-```
+## 配置与环境变量（Configuration）
 
-### 常见测试问题
+> 所有环境变量前缀均为 `MOCKAPI_`，由 `backend/app/config.py` 读取（pydantic-settings，支持 `.env`）。
+> 生产详见 [DEPLOY.md](DEPLOY.md)「配置说明」。模板：`backend/.env.example`。
 
-- **`pytest` 报错无法连接 MySQL**：测试默认使用内存 SQLite（`conftest.py` 中自动注入 `MOCKAPI_DB_URL=sqlite+aiosqlite:///:memory:`），不依赖 Docker MySQL。如果仍然报错，检查是否有残留的环境变量覆盖：
-  ```bash
-  unset MOCKAPI_DB_URL
-  ```
-
-## 停止服务
-
-开发完毕后停止后端（Ctrl+C），前端（Ctrl+C），MySQL：
-
-```bash
-docker stop mockapi-mysql
-```
-
-数据保留在容器中，下次 `docker start mockapi-mysql` 数据仍在。
-
-## 常见问题
-
-- **`NOT NULL constraint failed: request_logs.id`**：旧版 alembic 迁移在 SQLite 上把 `id` 写成 BIGINT，无法成为 rowid 别名；已在 `backend/alembic/versions/0005_m2_request_logs.py` 修复，对应有回归测试 `backend/tests/test_migrations.py`。如果你在 SQLite 上拉到旧库，删 `mockapi_dev.db` 重新跑 `alembic upgrade head`（使用 MySQL 时无此问题）。
-- **前端 `npm run dev` 看不到接口数据**：确认 `vite.config.ts` 的 `server.proxy['/api']` 还在；否则浏览器会因为跨域被拦。
-- **CLI 报 `error reading bcrypt version`**：来自 passlib 与新版 bcrypt 的兼容警告，不影响功能，可通过 `pip install 'bcrypt<4.1'` 消除。
-
-## 文档
-
-- 设计规范：`docs/superpowers/specs/2026-06-23-mockapi-v1-design.md`
-- 模板用户手册（前端「手册」抽屉直读）：`docs/user-manual.md`
-- 里程碑计划：`docs/superpowers/plans/`
-
-## 技术栈
-
-| 层 | 技术 |
-|----|------|
-| 后端框架 | FastAPI (Python 3.13) |
-| ORM | SQLAlchemy 2.x (异步) |
-| 数据库 | MySQL 8.0（生产）/ SQLite（测试） |
-| 迁移工具 | Alembic |
-| 前端框架 | Vue 3 + TypeScript |
-| UI 组件 | Element Plus |
-| 构建工具 | Vite |
-| 模板引擎 | Jinja2 + 自定义 JSON 指令扩展 |
-| 容器化 | Docker / Docker Compose |
-
-
-## 生产单容器部署
-
-生产环境把「前端 dist + 后端 API + Mock 引擎」打成一个镜像，只暴露 80 端口，
-外部提供 MySQL。前后端同源，无需处理跨域。**完整部署步骤见 `DEPLOY.md`**（含
-建库、执行 `mockapi_schema.sql` 建表、在线/离线 docker run 启动、TLS 配置）。
-
-### 前置条件
-
-- 一台可跑 Docker 的服务器（Docker 20.10+）
-- 已就绪的 MySQL 实例（外部托管或自建），已建库 `mockapi`
-- 已在目标库执行最新的 `mockapi_schema.sql`（含数据银行 / AI 全部新表），
-  或对已有库跑 `alembic upgrade head` 迁移
-
-### 部署步骤（摘要）
-
-1. 上传代码 → 构建镜像：`docker build -t mockapi-platform .`
-2. 建库 + 建表：详见 DEPLOY.md 第一、二步（`mockapi_schema.sql` 可重复执行）
-3. 启动（密码通过文件挂载，不暴露在命令行）：
-
-   ```bash
-   docker run -d --name mockapi \
-     -p 80:80 \
-     -e MOCKAPI_DB_URL_FILE=/opt/mockapi/secrets/db_url \
-     -v /opt/mockapi/secrets:/opt/mockapi/secrets:ro \
-     -v mockapi-data:/app/data \
-     mockapi-platform
-   ```
-
-4. 打开浏览器访问 `http://<服务器>:80/`，用 admin / admin123 登录（登录后立即改密）。
-
-> 离线环境用 `./pack-for-offline.sh [amd64|arm64]` 打包镜像与建表脚本，详见 DEPLOY.md。
-
-### 关键设计
-
-- **Mock 引擎路由前缀**：所有 mock 请求走 `/mock/{project_code}/{sub_path}`，
-  未来在前端新增页面路径（例如 `/settings`）不用维护白名单。
-- **同源部署**：前端静态资源、`/api/v1/*` 管理接口、`/mock/*` mock 接口都由
-  同一个 uvicorn 处理，浏览器无跨域，`MOCKAPI_CORS_ORIGINS` 默认为空。
-- **JWT 密钥**：不设置 `MOCKAPI_JWT_SECRET` 时，容器首次启动用
-  `secrets.token_urlsafe(48)` 生成 64 字节随机串，写卷 `/app/data/jwt_secret`
-  （`chmod 600`）；重启不再重新生成。删除该文件重启即主动轮换。
-- **静态加密主密钥**：数据源密码 / AI api_key 落库加密默认与 JWT 共源
-  （向后兼容）；生产建议独立配置 `MOCKAPI_ENC_MASTER_KEY`，轮换时用
-  `MOCKAPI_ENC_LEGACY_KEYS` 保留旧密钥以继续解历史密文（详见 DEPLOY.md）。
-- **健康检查**：容器 HEALTHCHECK 定期访问 `/api/v1/health`，悬空自动重启。
-
-### 常用环境变量
-
-| 变量 | 说明 | 生产默认 |
+| 变量 | 说明 | 何时需要 |
 |------|------|----------|
-| `MOCKAPI_DB_URL` / `MOCKAPI_DB_URL_FILE` | MySQL 连接串（文件方式更安全） | 必填 |
-| `MOCKAPI_JWT_SECRET` | JWT 签名密钥 | 留空自动生成 |
-| `MOCKAPI_JWT_EXPIRES_MIN` | JWT 有效期（分钟） | 720 |
-| `MOCKAPI_BCRYPT_ROUNDS` | bcrypt 成本因子 | 12 |
-| `MOCKAPI_ENC_MASTER_KEY` | 静态加密主密钥（secret_box） | 空（回退 JWT） |
-| `MOCKAPI_ENC_LEGACY_KEYS` | 历史主密钥（轮换后解旧密文） | 空 |
-| `MOCKAPI_AI_BASE_URL` / `MOCKAPI_AI_API_KEY` / `MOCKAPI_AI_MODEL` | AI 助手环境变量兜底 | 空（界面配置优先） |
-| `MOCKAPI_AI_TIMEOUT_S` | AI 请求超时（秒） | 60 |
-| `MOCKAPI_AI_ALLOW_PRIVATE_URLS` | 允许 AI 指向私网/127.0.0.1（自托管 LLM 场景） | false（SSRF 防护） |
-| `MOCKAPI_TLS_ENABLED` / `MOCKAPI_TLS_CERT` / `MOCKAPI_TLS_KEY` | TLS(HTTPS) 配置 | 关 |
-| `MOCKAPI_LOGIN_RATE_LIMIT` | 登录限流 | 10/minute |
-| `MOCKAPI_CORS_ORIGINS` | 允许跨域来源，逗号分隔 | 空（同源部署） |
-| `MOCKAPI_SERVE_STATIC` | 是否托管前端静态资源 | true（镜像内固定） |
-| `MOCKAPI_STATIC_DIR` | 前端静态资源目录 | /app/static |
-| `APP_PORT` | 宿主机映射端口 | 80 |
+| `MOCKAPI_DB_URL` / `MOCKAPI_DB_URL_FILE` | MySQL 连接串（文件方式更安全）| **必填** |
+| `MOCKAPI_JWT_SECRET` | JWT 签名密钥 | **必填**（生产可留空由 entrypoint 生成）|
+| `MOCKAPI_JWT_EXPIRES_MIN` | 登录有效期（分钟）| 默认 720 |
+| `MOCKAPI_BCRYPT_ROUNDS` | bcrypt 成本因子 | 默认 12 |
+| `MOCKAPI_ENC_MASTER_KEY` | 静态加密主密钥（secret_box）| 生产建议独立配置 |
+| `MOCKAPI_ENC_LEGACY_KEYS` | 历史主密钥（轮换后解旧密文）| 主密钥轮换时 |
+| `MOCKAPI_AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` | AI 助手环境变量兜底 | 界面未配供应商时 |
+| `MOCKAPI_AI_TIMEOUT_S` | AI 请求超时（秒）| 默认 60 |
+| `MOCKAPI_AI_ALLOW_PRIVATE_URLS` | 允许 AI 指向内网/127.0.0.1 | 自托管 LLM 时（SSRF 防护，默认关）|
+| `MOCKAPI_TLS_ENABLED` / `TLS_CERT` / `TLS_KEY` | TLS(HTTPS) 配置 | 生产要对 HTTPS 时 |
+| `MOCKAPI_LOGIN_RATE_LIMIT` | 登录限流 | 默认 10/minute |
+| `MOCKAPI_CORS_ORIGINS` | 跨域白名单，逗号分隔 | 跨域部署时 |
+| `MOCKAPI_SERVE_STATIC` / `STATIC_DIR` | 托管前端静态资源 | 单容器生产 |
 
-### 只暴露一个端口
+> **密钥轮换提示**：数据源密码 / AI api_key 用 `secret_box`（Fernet）加密落库，默认与 JWT 共源（零迁移）。
+> 若要轮换，先把旧主密钥保留在 `MOCKAPI_ENC_LEGACY_KEYS` 再做，否则历史密文将解不开。
 
-单容器方案里，前端静态、`/api`、`/mock` 都从同一个进程走，因此 **只需要
-暴露一个端口（默认 80）**，不用另外开 8000。本地访问 mock 接口示例：
+---
+
+## 模板引擎速查（Template Cheatsheet）
+
+> 完整教程见 [docs/user-manual.md](docs/user-manual.md)。模板在接口 `Example` 的响应体里编写。
+
+| 指令 / 函数 | 作用 | 示例 |
+|------------|------|------|
+| `${expr}` | 求值插入 | `${faker.name()}` |
+| `$${` | 输出字面 `${` | `$${not-a-var}` |
+| `$set` | 局部变量 | `{"\$set": {"uid": "${vars.request.userId}"}}` |
+| `$if/$then/$else` | 条件分支 | 缺少字段时 `$REMOVE` |
+| `$repeat(n) / repeat(arr)` | 循环展开 | 10000 上限 |
+| `$switch` | 多分支 | 每用例带 `$if` |
+| `$raw` | 原样返回 | 不经模板处理 |
+| 内置函数 | random/id/time/encode/faker/http/utils/state | `http_get(url)` 等 |
+| `request..field` | 双点号归一化 | 引擎自动 `request..→request.json.` |
+
+> **护栏说明**：`repeat` 上限 10000、递归深度上限 100、全局渲染超时（5s 预算）——防止单次模板渲染拖死线程。
+
+---
+
+## 安全措施（Security）
+
+- **密码**：bcrypt（成本 12）哈希存储；JWT 密钥强制 ≥32 字符
+- **登录限流**：默认每 IP 每分钟 10 次，防暴力破解；登录失败统一提示避免账号枚举
+- **敏感字段落库**：数据源密码 / AI api_key 用 `secret_box`（Fernet）加密，接口不回显明文；登录密码走 RSA 瞬时加密过线
+- **SSRF 防护**：`http_get/http_post` 仅允许 http/https + 公网 host；阻断私网/回环/保留/CGNAT/文档段；明文 http 直连已解析 IP 防 DNS 重绑
+- **模板渲染护栏**：`repeat` / 递归深度 / 全局超时，防资源耗尽
+- **响应保真**：`/mock/*` 不加平台安全头，保证 Mock 响应原样
+
+---
+
+## 生产单容器部署（Production）
+
+生产把「前端 dist + 后端 API + Mock 引擎」打成一个镜像，只暴露 80 端口，前后端同源零跨域。
+
+> **完整步骤（建库、执行 DDL、在线/离线 docker run、TLS、加密主密钥）见 [DEPLOY.md](DEPLOY.md)。**
 
 ```bash
-curl -i http://<服务器>:80/mock/demo/orders/list
+docker build -t mockapi-platform .
+docker run -d --name mockapi \
+  -p 80:80 \
+  -e MOCKAPI_DB_URL_FILE=/opt/mockapi/secrets/db_url \
+  -v /opt/mockapi/secrets:/opt/mockapi/secrets:ro \
+  -v mockapi-data:/app/data \
+  mockapi-platform
 ```
 
-### 升级与回滚
+离线环境：`./pack-for-offline.sh [amd64|arm64]` 打包镜像与建表脚本。
 
-- 升级：`git pull && docker build -t mockapi-platform . && docker rm -f mockapi && docker run ...`
-  （起点同上）；已有库用 `alembic upgrade head` 迁移到最新 DDL。数据卷保留 JWT / 加密密钥。
-- 回滚：切回上一个 tag，重新 build & run。MySQL 数据由外部实例托管，与容器解耦。
+---
+
+## 测试（Testing）
+
+```bash
+cd backend && source .venv/bin/activate
+pytest -q        # 后端测试（模板引擎 / 数据银行 / AI / 加密 / SSRF）
+```
+
+前端类型与构建校验：
+
+```bash
+cd frontend && npm run build   # vue-tsc 类型检查 + vite build
+```
+
+---
+
+## 故障排查（Troubleshooting）
+
+> 每条都来自真实踩坑，先看这里。
+
+- **`pytest` 报无法连接 MySQL**：测试默认用内存 SQLite（`conftest.py` 自动注入 `MOCKAPI_DB_URL=sqlite+aiosqlite:///:memory:`）。若仍报错，检查是否有残留环境变量：`unset MOCKAPI_DB_URL`
+- **`NOT NULL constraint failed: request_logs.id`**：旧 alembic 迁移把 SQLite `id` 写成 BIGINT 无法成 rowid 别名；已修。若在 SQLite 拉到旧库，删 `mockapi_dev.db` 重跑 `alembic upgrade head`
+- **后端起不来 / 连不上 MySQL**：多半是 `backend/.env` 缺失或端口与 `dev-start.sh` 不一致（应为 `13306`/`mockuser`/`mockpass`）。见上方环境变量表
+- **`pip install -e .` 报 `setuptools>=40.8.0`**：先 `pip install --upgrade pip setuptools wheel`
+- **改主密钥后旧数据解密失败**：主密钥轮换需保留旧密钥在 `MOCKAPI_ENC_LEGACY_KEYS`
+
+---
+
+## 文档与手册（Docs）
+
+- **用户手册**（前端「手册」抽屉直读）：[docs/user-manual.md](docs/user-manual.md)（模板语法 / 数据银行 / AI 助手 / SSRF）
+- **生产部署**：[DEPLOY.md](DEPLOY.md)
+- **后端 / 前端说明**：[backend/README.md](backend/README.md) · [frontend/README.md](frontend/README.md)
+- **设计规范**：[docs/superpowers/specs/](docs/superpowers/specs/)
+
+---
+
+## 贡献（Contributing）
+
+1. 本地起开发环境（见上文），跑通 `pytest -q` 与 `npm run build`
+2. 每项改动独立 commit，附带回归测试（模板/数据银行/AI/加密/SSRF 均有对应测试目录）
+3. 新增 `MOCKAPI_*` 环境变量时，同步更新 `backend/.env.example` 与本文件环境变量表
+
+> 说明：本项目当前为内部使用，如计划开源，补充 LICENSE 后即可。
