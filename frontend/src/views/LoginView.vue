@@ -191,6 +191,7 @@ function registerNotOpen() {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 36px;
 }
 .brand-line {
   display: flex;
@@ -215,9 +216,10 @@ function registerNotOpen() {
   line-height: 1.7;
   color: rgba(255, 255, 255, 0.6);
   text-align: center;
+  max-width: 300px;
 }
 .json-snippet {
-  margin: 22px 0 0;
+  margin: 0;
   text-align: left;
 }
 .json-snippet {
