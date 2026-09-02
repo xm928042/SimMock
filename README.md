@@ -77,7 +77,8 @@ pip install -e ".[dev]"
 
 #### 准备环境变量
 
-创建 `backend/.env` 文件，内容如下：
+创建 `backend/.env` 文件（若不存在；`.env` 被 gitignore 不入库）。可按下面
+示例新建，或先复制模板 `cp backend/.env.example backend/.env` 再编辑：
 
 ```bash
 cat > .env <<'ENV'
