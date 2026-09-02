@@ -20,20 +20,39 @@ from urllib.parse import urlparse
 
 import httpx
 
-# 默认黑名单 IP 段
+# SSRF 阻断的私/保留网段清单。除 RFC1918 / 回环 / link-local 外，补封：
+# - 0.0.0.0/8            unspecified/local 源地址（可被利用探测）
+# - 100.64.0.0/10        CGNAT 共享地址空间
+# - 198.18.0.0/15        基准测试网段
+# - 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24  文档保留段
+# - fe80::/10            IPv6 link-local
+# - 2001:db8::/32        IPv6 文档段
 _PRIVATE_NETS = [
+    ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+    ipaddress.ip_network("198.18.0.0/15"),
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+    ipaddress.ip_network("2001:db8::/32"),
 ]
 
 
 def _is_private(host: str) -> bool:
-    """解析 host 的 IP，落在私网/回环段视为不安全。"""
+    """解析 host 的 IP，落在私网/回环/保留段视为不安全。
+
+    注：对域名执行 gethostbyname 判定私网后，httpx 建连时会再次独立
+    DNS 解析——DNS 重绑（TOCTOU）攻击有极小窗口可绕过此判定；彻底消除
+    需让 httpx 使用判定时的同一 IP（自定义 transport），属独立工程。
+    """
     try:
         # 直接 IP 字面量
         ip = ipaddress.ip_address(host)
