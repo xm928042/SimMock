@@ -17,6 +17,8 @@ from sqlalchemy import (
     Text,
 )
 
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
+
 from app.db import Base
 
 
@@ -64,7 +66,7 @@ class AIMessage(Base):
     # user | assistant
     role = Column(String(20), nullable=False)
     # user=意图/修复反馈；assistant=完整回复 JSON（template+explain+syntax_notes）
-    content = Column(Text, nullable=False)
+    content = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     # assistant 消息附带的校验结果：render_ok / error / sample_output / attempts
     meta = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)

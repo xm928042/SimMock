@@ -17,6 +17,8 @@ from sqlalchemy import (
     Text,
 )
 
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
+
 from app.db import Base
 
 
@@ -44,7 +46,7 @@ class DataSource(Base):
     database_name = Column(String(100), nullable=False)
     username = Column(String(100), nullable=False)
     # 加密后的密码（secret_box Fernet 密文）；列表/详情接口永不回传
-    password_enc = Column(Text, nullable=False)
+    password_enc = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     description = Column(String(500), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(

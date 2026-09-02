@@ -19,6 +19,8 @@ from sqlalchemy import (
     Text,
 )
 
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
+
 from app.db import Base
 
 
@@ -51,7 +53,7 @@ class BankOperation(Base):
         nullable=True,
         index=True,
     )
-    sql_text = Column(Text, nullable=True)  # 仅 SELECT；执行层强校验
+    sql_text = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)  # 仅 SELECT；执行层强校验
 
     # ---- http_request 专用 ----
     http_method = Column(String(10), nullable=True)
