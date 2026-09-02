@@ -8,7 +8,7 @@
             <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
             <div class="brand-title">易摹<br />SimMock</div>
           </div>
-          <p class="brand-desc">简单易用的 Mock 数据平台——仿数据、出接口、套模板，打开就能用</p>
+          <p class="brand-desc">接口未动，数据先行</p>
           <pre class="json-snippet"><span class="jb">{</span>
   <span class="jk">"name"</span><span class="jp">:</span> <span class="js">"易摹 SimMock"</span><span class="jp">,</span>
   <span class="jk">"code"</span><span class="jp">:</span> <span class="jn">200</span><span class="jp">,</span>
@@ -196,11 +196,13 @@ function registerNotOpen() {
 }
 .brand-desc {
   margin: 0;
-  font-size: 14px;
+  font-size: 16px;
+  font-weight: 500;
   line-height: 1.7;
-  color: rgba(255, 255, 255, 0.6);
+  color: rgba(255, 255, 255, 0.85);
   text-align: center;
   max-width: 300px;
+  letter-spacing: 1px;
 }
 .json-snippet {
   margin: 0;
