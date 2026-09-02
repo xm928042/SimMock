@@ -17,8 +17,6 @@
   <span class="jk">"code"</span><span class="jp">:</span> <span class="jn">200</span><span class="jp">,</span>
   <span class="jk">"status"</span><span class="jp">:</span> <span class="js">"ready"</span>
 <span class="jb">}</span></pre>
-
-        <div class="version-tag">v0.1.0 · Mock Server</div>
       </aside>
 
       <!-- 右：表单 -->
@@ -218,12 +216,6 @@ function notOpen(kind: string) {
 .js { color: #86efac; }
 .jn { color: #fca5a5; }
 .jp { color: rgba(255, 255, 255, 0.35); }
-.version-tag {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.35);
-  position: relative;
-  z-index: 1;
-}
 
 /* ---------- 右：表单 ---------- */
 .login-right {
