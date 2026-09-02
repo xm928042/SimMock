@@ -1,4 +1,4 @@
-# Mock API Platform - Frontend
+# 易摹 SimMock - Frontend
 
 前端基于 Vue 3 + TypeScript + Element Plus + Vite，提供「项目 → 目录 → 接口 →
 Example → 日志」的 Mock 管理工作台，内置**数据银行**（数据源 / 操作资产 / 变量 /

@@ -204,7 +204,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     """构造并返回 FastAPI 应用实例。"""
-    app = FastAPI(title="Mock API Platform", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="易摹 SimMock", version="0.1.0", lifespan=lifespan)
 
     _setup_security_headers(app)
     _setup_cors(app)

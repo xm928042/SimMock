@@ -361,7 +361,7 @@ async def test_manual_returns_markdown(session):
     assert body["format"] == "markdown"
     # 手册标题与正文标识必须出现，避免手册被改残（标题由 46738fb 手册重写）
     assert "# 用户手册" in body["content"]
-    assert "Mock API Platform" in body["content"]
+    assert "易摹 SimMock" in body["content"]
     assert "$repeat" in body["content"]
 
 

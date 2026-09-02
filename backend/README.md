@@ -1,4 +1,4 @@
-# Mock API Platform - Backend
+# 易摹 SimMock - Backend
 
 后端基于 FastAPI + SQLAlchemy 2.x（异步），提供 RESTful Mock 服务。
 

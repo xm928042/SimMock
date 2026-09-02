@@ -1,4 +1,4 @@
-# Mock API Platform 部署指南
+# 易摹 SimMock 部署指南
 
 ## 你需要准备什么
 
@@ -33,7 +33,7 @@ mysql -h MySQL-IP -P 3306 -u your-user -p 你的库 < mockapi_schema.sql
 ```
 
 ```sql
--- ============ Mock API Platform 建表脚本（MySQL 5.7.8+ / 8.0）============
+-- ============ 易摹 SimMock 建表脚本（MySQL 5.7.8+ / 8.0）============
 -- 表名统一 mockplat_ 前缀；不建外键（兼容无 REFERENCES 权限的账号）；
 -- 级联删除由应用层保证。可重复执行（先 DROP IF EXISTS 再 CREATE）。
 

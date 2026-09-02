@@ -1,4 +1,4 @@
-# Mock API Platform - Codex Agent Guide
+# 易摹 SimMock - Codex Agent Guide
 
 See [.codex/AGENTS.md](.codex/AGENTS.md) for the full guide.
 

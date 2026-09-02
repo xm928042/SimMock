@@ -1,7 +1,7 @@
-# Mock API Platform
+# 易摹 SimMock
 
 <p align="center">
-  <img src="logo.svg" alt="Mock API Platform" width="140" />
+  <img src="logo.svg" alt="易摹 SimMock" width="140" />
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
 
 > 面向测试工程师的企业级 Mock 数据平台。用一份代码同时管接口 Mock、动态模板、数据银行与 AI 模板助手。
 
-Mock API Platform 把「接口 / Stub / 模板引擎 / 数据银行 / AI 助手 / 调用日志」收进一个工作台：
+易摹 SimMock 把「接口 / Stub / 模板引擎 / 数据银行 / AI 助手 / 调用日志」收进一个工作台：
 后端 FastAPI（异步）+ 前端 Vue 3，模板引擎在 Jinja2 沙箱之上扩展了 JSON 指令（`$if / $repeat / $set / $switch / $raw`）
 与内置函数库，生产可打成单容器同源部署。
 

@@ -12,8 +12,8 @@
       <div class="header-inner">
         <div class="logo">
           <router-link to="/projects" class="logo-link">
-            <img class="logo-mark" src="/logo.svg" alt="Mock API Platform" />
-            <span class="logo-text">Mock API Platform</span>
+            <img class="logo-mark" src="/logo.svg" alt="易摹 SimMock" />
+            <span class="logo-text">易摹 SimMock</span>
           </router-link>
         </div>
 

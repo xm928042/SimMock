@@ -1,10 +1,10 @@
 <template>
   <div class="login-page">
-    <main class="login-card" role="form" aria-label="Mock API Platform 登录">
+    <main class="login-card" role="form" aria-label="易摹 SimMock 登录">
       <header class="lc-head">
         <div class="lc-brand">
-          <img class="lc-logo" src="/logo.svg" alt="Mock API Platform" />
-          <span class="lc-name">Mock API Platform</span>
+          <img class="lc-logo" src="/logo.svg" alt="易摹 SimMock" />
+          <span class="lc-name">易摹 SimMock</span>
         </div>
       </header>
 

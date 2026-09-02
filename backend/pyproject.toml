@@ -1,7 +1,7 @@
 [project]
 name = "mockapi"
 version = "0.1.0"
-description = "Mock API Platform backend"
+description = "易摹 SimMock backend"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi==0.115.0",

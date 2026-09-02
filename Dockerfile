@@ -1,4 +1,4 @@
-# Mock API Platform 生产单容器镜像（方案 B）
+# 易摹 SimMock 生产单容器镜像（方案 B）
 #
 # 三阶段构建：
 #   1) frontend-builder：Node 打包前端 dist
