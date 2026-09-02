@@ -33,24 +33,29 @@ mockapi_schema.sql    完整建表脚本（含数据银行 / AI 全部新表，�
 
 ### 1. 启动 MySQL（Docker）
 
-项目根目录下的 `docker-compose.yml` 已定义 MySQL 8.0 服务。
-第一次启动需要拉取镜像，后续秒起。
+本地推荐直接用 `./dev-start.sh` 一键启动 MySQL + 后端 + 前端（依赖已装时）。
+也可手动启动 MySQL：
 
 ```bash
-# 在项目根目录执行
-docker compose up -d mysql
+# 在项目根目录执行（首次拉取镜像，后续秒起）
+docker run -d --name mockapi-mysql \
+  -p 13306:3306 \
+  -e MYSQL_ROOT_PASSWORD=root \
+  -e MYSQL_DATABASE=mockapi \
+  -e MYSQL_USER=mockuser \
+  -e MYSQL_PASSWORD=mockpass \
+  mysql:8.0
 
-# 确认 MySQL 已就绪（等待 healthcheck 通过，约 30-60 秒）
-docker compose ps
-# 输出中 mysql 的 Status 应为 "healthy"
+# 确认已启动
+docker ps --filter name=mockapi-mysql
 ```
 
 MySQL 连接信息：
 - Host: `127.0.0.1`（本机）
-- Port: `3306`
+- Port: `13306`
 - Database: `mockapi`
-- User: `mockapi`
-- Password: `mockapi`
+- User: `mockuser`
+- Password: `mockpass`
 
 ### 2. 启动后端
 
@@ -76,14 +81,14 @@ pip install -e ".[dev]"
 
 ```bash
 cat > .env <<'ENV'
-MOCKAPI_DB_URL=mysql+aiomysql://mockapi:mockapi@127.0.0.1:3306/mockapi
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi
 MOCKAPI_JWT_SECRET=dev-secret-please-change-in-production-32+
 MOCKAPI_JWT_EXPIRES_MIN=720
 ENV
 ```
 
 > **配置说明**：
-> - `MOCKAPI_DB_URL`：连接上一步 Docker 启动的 MySQL，`mockapi:mockapi@127.0.0.1:3306/mockapi`
+> - `MOCKAPI_DB_URL`：连接上一步 Docker 启动的 MySQL，`mockuser:mockpass@127.0.0.1:13306/mockapi`
 > - `MOCKAPI_JWT_SECRET`：JWT 签名密钥，生产环境请更换为随机长字符串
 > - `MOCKAPI_JWT_EXPIRES_MIN`：JWT 过期时间，默认 12 小时
 
@@ -174,9 +179,9 @@ Vite 已将 `/api/*` 请求自动代理到 `http://127.0.0.1:8000`，无需额�
 
 | 目的 | 命令 |
 |------|------|
-| 启动 MySQL | `docker compose up -d mysql` |
-| 停止 MySQL | `docker compose stop mysql` |
-| 重置 MySQL（删数据） | `docker compose down -v && docker compose up -d mysql` |
+| 启动 MySQL | `docker start mockapi-mysql`（或上文 `docker run`） |
+| 停止 MySQL | `docker stop mockapi-mysql` |
+| 重置 MySQL（删数据） | `docker rm -f mockapi-mysql` 后按上文 `docker run` |
 | 启动后端 | `cd backend && source .venv/bin/activate && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` |
 | 启动前端 | `cd frontend && npm run dev` |
 | 运行测试 | `cd backend && source .venv/bin/activate && pytest -q` |
@@ -201,10 +206,10 @@ cd frontend && npx vue-tsc --noEmit                    # 类型检查
 开发完毕后停止后端（Ctrl+C），前端（Ctrl+C），MySQL：
 
 ```bash
-docker compose down
+docker stop mockapi-mysql
 ```
 
-数据保留在 Docker volume 中，下次启动 `docker compose up -d mysql` 数据仍在。
+数据保留在容器中，下次 `docker start mockapi-mysql` 数据仍在。
 
 ## 常见问题
 
@@ -290,10 +295,13 @@ docker compose down
 | `MOCKAPI_ENC_MASTER_KEY` | 静态加密主密钥（secret_box） | 空（回退 JWT） |
 | `MOCKAPI_ENC_LEGACY_KEYS` | 历史主密钥（轮换后解旧密文） | 空 |
 | `MOCKAPI_AI_BASE_URL` / `MOCKAPI_AI_API_KEY` / `MOCKAPI_AI_MODEL` | AI 助手环境变量兜底 | 空（界面配置优先） |
+| `MOCKAPI_AI_TIMEOUT_S` | AI 请求超时（秒） | 60 |
+| `MOCKAPI_AI_ALLOW_PRIVATE_URLS` | 允许 AI 指向私网/127.0.0.1（自托管 LLM 场景） | false（SSRF 防护） |
 | `MOCKAPI_TLS_ENABLED` / `MOCKAPI_TLS_CERT` / `MOCKAPI_TLS_KEY` | TLS(HTTPS) 配置 | 关 |
 | `MOCKAPI_LOGIN_RATE_LIMIT` | 登录限流 | 10/minute |
 | `MOCKAPI_CORS_ORIGINS` | 允许跨域来源，逗号分隔 | 空（同源部署） |
 | `MOCKAPI_SERVE_STATIC` | 是否托管前端静态资源 | true（镜像内固定） |
+| `MOCKAPI_STATIC_DIR` | 前端静态资源目录 | /app/static |
 | `APP_PORT` | 宿主机映射端口 | 80 |
 
 ### 只暴露一个端口
