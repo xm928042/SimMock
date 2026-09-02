@@ -60,19 +60,6 @@
           </button>
         </el-form>
 
-        <div class="divider"><span>或</span></div>
-
-        <div class="sso-btns">
-          <button class="sso-btn" type="button" @click="notOpen('GitHub 登录')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>
-            GitHub
-          </button>
-          <button class="sso-btn" type="button" @click="notOpen('Google 登录')">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>
-            Google
-          </button>
-        </div>
-
         <div class="form-footer">
           还没有账户？
           <a href="javascript:;" @click.prevent="registerNotOpen()">立即注册（请联系管理员）</a>
@@ -133,10 +120,7 @@ async function onSubmit() {
   }
 }
 
-// SSO / 注册暂未开放；按钮保留，仅提示
-function notOpen(kind: string) {
-  ElMessage.info(`${kind}暂未开放，请使用账号密码登录`)
-}
+// 注册暂未开放；保留入口仅提示
 function registerNotOpen() {
   ElMessage.info('注册功能暂未开放，请联系管理员开通账号')
 }
@@ -255,7 +239,7 @@ function registerNotOpen() {
   color: #9ca3af;
 }
 .login-form { display: block; }
-.input-group { margin-bottom: 6px; }
+.input-group { margin-bottom: 20px; }
 .input-label {
   display: block;
   font-size: 13px;
@@ -291,40 +275,6 @@ function registerNotOpen() {
   animation: spin 0.7s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-
-.divider {
-  display: flex;
-  align-items: center;
-  margin: 18px 0 16px;
-  color: #d1d5db;
-  font-size: 12px;
-}
-.divider::before,
-.divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: #e5e7eb;
-}
-.divider span { padding: 0 12px; }
-
-.sso-btns { display: flex; gap: 10px; }
-.sso-btn {
-  flex: 1;
-  height: 42px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-  background: #fff;
-  font-size: 13px;
-  color: #4b5563;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-.sso-btn:hover { border-color: #d1d5db; background: #f9fafb; }
 
 .form-footer {
   margin-top: 20px;
