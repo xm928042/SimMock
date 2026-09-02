@@ -40,9 +40,13 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function setToken(newToken: string, remember = true) {
     token.value = newToken
-    localStorage.removeItem(STORAGE_KEY)
-    sessionStorage.removeItem(STORAGE_KEY)
-    ;(remember ? localStorage : sessionStorage).setItem(STORAGE_KEY, newToken)
+    try {
+      localStorage.removeItem(STORAGE_KEY)
+      sessionStorage.removeItem(STORAGE_KEY)
+      ;(remember ? localStorage : sessionStorage).setItem(STORAGE_KEY, newToken)
+    } catch {
+      // storage 不可用（隐私/受限模式）时仅保留内存 token，不影响登录
+    }
   }
 
   /** 登出：清理本地 token + user，回到登录页 */

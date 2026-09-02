@@ -84,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { User, Lock } from '@element-plus/icons-vue'
@@ -99,7 +99,11 @@ const authStore = useAuthStore()
 const formRef = ref<FormInstance>()
 const usernameInput = ref<{ focus: () => void } | null>(null)
 const loading = ref(false)
-const rememberMe = ref(true)
+// 记住我偏好持久化：避免每次进入页又默认勾选
+const rememberMe = ref(localStorage.getItem('simmock:remember') !== '0')
+watch(rememberMe, (v) => {
+  localStorage.setItem('simmock:remember', v ? '1' : '0')
+})
 const errorText = ref('')
 const shaking = ref(false)
 const typeTarget = ref<HTMLElement | null>(null)
