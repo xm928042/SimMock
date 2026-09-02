@@ -12,7 +12,7 @@
       <div class="header-inner">
         <div class="logo">
           <router-link to="/projects" class="logo-link">
-            <span class="logo-mark" aria-hidden="true"></span>
+            <img class="logo-mark" src="/logo.svg" alt="Mock API Platform" />
             <span class="logo-text">Mock API Platform</span>
           </router-link>
         </div>
@@ -215,11 +215,10 @@ async function onChangePassword() {
   text-decoration: none;
 }
 .logo-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: linear-gradient(135deg, var(--mp-color-primary) 0%, #60a5fa 100%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: block;
 }
 .logo-text {
   font-size: 14px;

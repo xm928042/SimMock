@@ -3,7 +3,7 @@
     <main class="login-card" role="form" aria-label="Mock API Platform 登录">
       <header class="lc-head">
         <div class="lc-brand">
-          <span class="lc-logo" aria-hidden="true"></span>
+          <img class="lc-logo" src="/logo.svg" alt="Mock API Platform" />
           <span class="lc-name">Mock API Platform</span>
         </div>
       </header>
@@ -134,10 +134,9 @@ async function onSubmit() {
   gap: 10px;
 }
 .lc-logo {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #60a5fa 0%, #6366f1 50%, #a78bfa 100%);
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
 }
 .lc-name {
   font-size: 17px;
