@@ -62,6 +62,13 @@ def _parse_repeat_directive(s: str) -> str | None:
 # repeat(100000) 这类模板把渲染线程拖死（R0 资源护栏的一部分）。
 _REPEAT_MAX_ITEMS = 10000
 
+# JSON 结构最大嵌套深度：防恶意构造的深嵌套模板（如 [[[[...]]]]）触发
+# Python RecursionError / 栈耗尽。每层 _eval_node 求值约占 2-3 个栈帧，
+# 100 层 ≈ 300 帧，远低于 Python 默认递归限制（1000），安全；
+# 而正常业务 mock 响应结构嵌套通常 < 20 层，100 提供充足余量不误伤合法数据。
+# 如需更严可下调此常量。
+_MAX_NEST_DEPTH = 100
+
 
 def _eval_repeat_args(
     args_expr: str, ctx: dict[str, Any]
@@ -139,12 +146,24 @@ def _make_loop_ctx(
     return sub
 
 
-def _eval_node(node: Any, ctx: dict[str, Any], path: str = "$") -> Any:
-    """递归求值 JSON 节点。"""
+def _eval_node(
+    node: Any, ctx: dict[str, Any], path: str = "$", depth: int = 0
+) -> Any:
+    """递归求值 JSON 节点。
+
+    depth：结构嵌套深度（每次进入子节点 +1）。超过 _MAX_NEST_DEPTH 时
+    抛 nesting_limit_exceeded，防止恶意深嵌套模板触发 RecursionError / 栈耗尽。
+    """
+    if depth > _MAX_NEST_DEPTH:
+        raise TemplateRenderError(
+            "nesting_limit_exceeded",
+            f"模板嵌套超过上限 {_MAX_NEST_DEPTH} 层（防递归耗尽）",
+            path=path,
+        )
     if isinstance(node, dict):
-        return _eval_object(node, ctx, path)
+        return _eval_object(node, ctx, path, depth)
     if isinstance(node, list):
-        return _eval_array(node, ctx, path)
+        return _eval_array(node, ctx, path, depth)
     if isinstance(node, str):
         try:
             return _render_string(node, ctx)
@@ -154,7 +173,9 @@ def _eval_node(node: Any, ctx: dict[str, Any], path: str = "$") -> Any:
     return node
 
 
-def _eval_object(obj: dict[str, Any], ctx: dict[str, Any], path: str) -> Any:
+def _eval_object(
+    obj: dict[str, Any], ctx: dict[str, Any], path: str, depth: int
+) -> Any:
     keys = list(obj.keys())
 
     # $raw 优先级最高：原样返回
@@ -174,7 +195,7 @@ def _eval_object(obj: dict[str, Any], ctx: dict[str, Any], path: str) -> Any:
         sub_ctx = dict(ctx)
         for var, expr_node in set_def.items():
             sub_ctx[var] = _eval_node(
-                expr_node, sub_ctx, f"{path}.$set.{var}"
+                expr_node, sub_ctx, f"{path}.$set.{var}", depth + 1
             )
         keys = keys[1:]
 
@@ -193,11 +214,11 @@ def _eval_object(obj: dict[str, Any], ctx: dict[str, Any], path: str) -> Any:
                 if cond:
                     body = br.get("$then", {})
                     return _eval_node(
-                        body, sub_ctx, f"{path}.$switch[{i}].$then"
+                        body, sub_ctx, f"{path}.$switch[{i}].$then", depth + 1
                     )
             elif "$else" in br:
                 return _eval_node(
-                    br["$else"], sub_ctx, f"{path}.$switch[{i}].$else"
+                    br["$else"], sub_ctx, f"{path}.$switch[{i}].$else", depth + 1
                 )
         return _REMOVE
 
@@ -206,11 +227,11 @@ def _eval_object(obj: dict[str, Any], ctx: dict[str, Any], path: str) -> Any:
         cond = eval_expression(obj["$if"], sub_ctx)
         if cond:
             if "$then" in obj:
-                return _eval_node(obj["$then"], sub_ctx, f"{path}.$then")
+                return _eval_node(obj["$then"], sub_ctx, f"{path}.$then", depth + 1)
             keys = [k for k in keys if k != "$if"]
         else:
             if "$else" in obj:
-                return _eval_node(obj["$else"], sub_ctx, f"{path}.$else")
+                return _eval_node(obj["$else"], sub_ctx, f"{path}.$else", depth + 1)
             return _REMOVE
 
     # 普通字段：递归
@@ -218,22 +239,24 @@ def _eval_object(obj: dict[str, Any], ctx: dict[str, Any], path: str) -> Any:
     for k in keys:
         if k in _RESERVED_KEYS:
             continue
-        value = _eval_node(obj[k], sub_ctx, f"{path}.{k}")
+        value = _eval_node(obj[k], sub_ctx, f"{path}.{k}", depth + 1)
         if value is _REMOVE:
             continue
         result[k] = value
     return result
 
 
-def _eval_array(arr: list[Any], ctx: dict[str, Any], path: str) -> list[Any]:
+def _eval_array(
+    arr: list[Any], ctx: dict[str, Any], path: str, depth: int
+) -> list[Any]:
     if arr and isinstance(arr[0], str):
         repeat_args = _parse_repeat_directive(arr[0])
         if repeat_args is not None:
-            return _expand_repeat(arr, repeat_args, ctx, path)
+            return _expand_repeat(arr, repeat_args, ctx, path, depth)
 
     out: list[Any] = []
     for i, item in enumerate(arr):
-        value = _eval_node(item, ctx, f"{path}[{i}]")
+        value = _eval_node(item, ctx, f"{path}[{i}]", depth + 1)
         if value is _REMOVE:
             continue
         out.append(value)
@@ -241,7 +264,7 @@ def _eval_array(arr: list[Any], ctx: dict[str, Any], path: str) -> list[Any]:
 
 
 def _expand_repeat(
-    arr: list[Any], args_expr: str, ctx: dict[str, Any], path: str
+    arr: list[Any], args_expr: str, ctx: dict[str, Any], path: str, depth: int
 ) -> list[Any]:
     if len(arr) < 2:
         raise TemplateRenderError(
@@ -262,6 +285,7 @@ def _expand_repeat(
                     copy.deepcopy(tpl),
                     sub_ctx,
                     f"{path}[#{idx}.{tpl_i}]",
+                    depth + 1,
                 )
                 if value is not _REMOVE:
                     result.append(value)
@@ -277,6 +301,7 @@ def _expand_repeat(
                     copy.deepcopy(tpl),
                     sub_ctx,
                     f"{path}[#{idx}.{tpl_i}]",
+                    depth + 1,
                 )
                 if value is not _REMOVE:
                     result.append(value)

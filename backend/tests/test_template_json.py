@@ -193,3 +193,24 @@ def test_spec_example_nested():
     assert out["orders"][0]["order_id"] == 1
     assert len(out["orders"][0]["items"]) == 2
     assert out["orders"][0]["items"][0]["sku"] == "S-0"
+
+
+def test_nesting_within_limit_renders():
+    """正常合理深度的嵌套模板应正常渲染（不触发 nesting_limit）。"""
+    depth = 20
+    tpl = '"ok"'
+    for _ in range(depth):
+        tpl = '{"a": ' + tpl + "}"
+    out = json.loads(render_json(tpl, _ctx()))
+    for _ in range(depth):
+        out = out["a"]
+    assert out == "ok"
+
+
+def test_nesting_exceeds_limit_raises():
+    """恶意深嵌套模板应被拦截，抛出 nesting_limit_exceeded 而非 RecursionError。"""
+    depth = 150
+    tpl = '{"a": ' * depth + '"x"' + "}" * depth
+    with pytest.raises(TemplateRenderError) as ei:
+        render_json(tpl, _ctx())
+    assert ei.value.code == "nesting_limit_exceeded"
