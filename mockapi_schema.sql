@@ -8,6 +8,13 @@
 -- ============================================================
 
 SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS mockplat_ai_messages;
+DROP TABLE IF EXISTS mockplat_ai_conversations;
+DROP TABLE IF EXISTS mockplat_ai_configs;
+DROP TABLE IF EXISTS mockplat_example_versions;
+DROP TABLE IF EXISTS mockplat_bank_variables;
+DROP TABLE IF EXISTS mockplat_bank_operations;
+DROP TABLE IF EXISTS mockplat_data_sources;
 DROP TABLE IF EXISTS mockplat_audit_logs;
 DROP TABLE IF EXISTS mockplat_request_logs;
 DROP TABLE IF EXISTS mockplat_api_examples;
@@ -102,6 +109,7 @@ CREATE TABLE mockplat_api_examples (
   delay_max INT NULL,
   is_default TINYINT(1) NOT NULL DEFAULT 0,
   sort_order INT NOT NULL DEFAULT 0,
+  pre_steps JSON NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
@@ -148,6 +156,131 @@ CREATE TABLE mockplat_audit_logs (
   PRIMARY KEY (id),
   KEY ix_mockplat_audit_logs_project_id (project_id),
   KEY ix_mockplat_audit_logs_created_at (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- 数据银行（0011）：数据源 / 操作资产 / 变量
+-- 说明：无外键（共享账号无 REFERENCES 权限）；bank_operations.datasource_id
+-- 依赖删数据源的操作资产失效语义由应用层保证。password_enc 为 secret_box
+-- Fernet 密文，任何接口不回显明文。
+-- ============================================================
+
+CREATE TABLE mockplat_data_sources (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  db_type VARCHAR(20) NOT NULL DEFAULT 'mysql',
+  host VARCHAR(255) NOT NULL,
+  port INT NOT NULL DEFAULT 3306,
+  database_name VARCHAR(100) NOT NULL,
+  username VARCHAR(100) NOT NULL,
+  password_enc MEDIUMTEXT NOT NULL,
+  description VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_data_sources_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_bank_operations (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  op_type VARCHAR(20) NOT NULL,
+  datasource_id INT NULL,
+  sql_text MEDIUMTEXT NULL,
+  http_method VARCHAR(10) NULL,
+  http_url VARCHAR(500) NULL,
+  http_headers JSON NULL,
+  http_body TEXT NULL,
+  capture_rules JSON NULL,
+  timeout_ms INT NOT NULL DEFAULT 5000,
+  max_rows INT NOT NULL DEFAULT 100,
+  description VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_bank_operations_project_id (project_id),
+  KEY ix_mockplat_bank_operations_datasource_id (datasource_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_bank_variables (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  value TEXT NULL,
+  scope VARCHAR(20) NOT NULL DEFAULT 'project',
+  description VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_bank_variables_project_name (project_id, name),
+  KEY ix_mockplat_bank_variables_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- AI 助手（0012/0013/0016）：供应商配置 / 会话 / 消息
+-- api_key 经 secret_box 加密落库（api_key_enc），接口不回显；
+-- thinking_meta 存模型思考开关自动探测结果（0016）。
+-- ============================================================
+
+CREATE TABLE mockplat_ai_configs (
+  id INT NOT NULL AUTO_INCREMENT,
+  scope VARCHAR(20) NOT NULL DEFAULT 'public',
+  project_id INT NULL,
+  name VARCHAR(100) NOT NULL,
+  base_url VARCHAR(500) NOT NULL,
+  api_key_enc TEXT NOT NULL,
+  model VARCHAR(100) NOT NULL,
+  timeout_s INT NOT NULL DEFAULT 60,
+  is_active TINYINT(1) NOT NULL DEFAULT 0,
+  thinking_meta JSON NULL,
+  remark VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_ai_configs_scope (scope),
+  KEY ix_mockplat_ai_configs_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_ai_conversations (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  kind VARCHAR(20) NOT NULL DEFAULT 'template',
+  title VARCHAR(200) NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_ai_conversations_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_ai_messages (
+  id INT NOT NULL AUTO_INCREMENT,
+  conversation_id INT NOT NULL,
+  role VARCHAR(20) NOT NULL,
+  content MEDIUMTEXT NOT NULL,
+  meta JSON NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY ix_mockplat_ai_messages_conversation_id (conversation_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- 响应模板历史版本（0015）：防修改丢数据，查看/回滚
+-- snapshot 为模板完整快照 JSON；source=manual/rollback。
+-- ============================================================
+
+CREATE TABLE mockplat_example_versions (
+  id INT NOT NULL AUTO_INCREMENT,
+  example_id INT NOT NULL,
+  version_no INT NOT NULL,
+  snapshot JSON NOT NULL,
+  source VARCHAR(20) NOT NULL DEFAULT 'manual',
+  created_by INT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_example_version_no (example_id, version_no),
+  KEY ix_mockplat_example_versions_example_id (example_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
