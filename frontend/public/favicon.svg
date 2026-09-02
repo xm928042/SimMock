@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Mock API Platform">
-  <!-- favicon：logo 紧凑版，满格圆角方块（无外边距），128 内网标通用 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="易摹 SimMock">
+  <!-- favicon 紧凑版：花括号 + 平台中文名（小尺寸下聚焦品牌） -->
   <defs>
     <linearGradient id="b" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#4338ca"/>
@@ -7,9 +7,7 @@
     </linearGradient>
   </defs>
   <rect x="0" y="0" width="120" height="120" rx="24" fill="url(#b)"/>
-  <text x="35" y="78" font-family="monospace" font-size="62" font-weight="200" fill="#ffffff" text-anchor="middle">{</text>
-  <text x="86" y="78" font-family="monospace" font-size="62" font-weight="200" fill="#ffffff" text-anchor="middle">}</text>
-  <circle cx="58" cy="51" r="4" fill="#f87171"/>
-  <circle cx="60" cy="66" r="4" fill="#fbbf24"/>
-  <circle cx="62" cy="81" r="4" fill="#34d399"/>
+  <text x="24" y="80" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="34" font-weight="200" fill="#ffffff" text-anchor="middle">{</text>
+  <text x="96" y="80" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="34" font-weight="200" fill="#ffffff" text-anchor="middle">}</text>
+  <text x="60" y="56" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="22" font-weight="700" fill="#fcd34d" text-anchor="middle">易摹</text>
 </svg>

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="Mock API Platform">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="易摹 SimMock">
   <!-- 背景：品牌渐变圆角方块 -->
   <defs>
     <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
@@ -9,11 +9,14 @@
   <rect x="12" y="12" width="216" height="216" rx="48" fill="url(#brand)"/>
 
   <!-- 花括号 { }：JSON / 模板代码语义 -->
-  <text x="70"  y="152" font-family="monospace" font-size="124" font-weight="200" fill="#ffffff" text-anchor="middle">{</text>
-  <text x="172" y="152" font-family="monospace" font-size="124" font-weight="200" fill="#ffffff" text-anchor="middle">}</text>
+  <text x="42" y="152" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="66" font-weight="200" fill="#ffffff" text-anchor="middle">{</text>
+  <text x="198" y="152" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="66" font-weight="200" fill="#ffffff" text-anchor="middle">}</text>
 
-  <!-- 数据三色点：请求/响应/字段的多样性 -->
-  <circle cx="116" cy="102" r="8"  fill="#f87171"/>
-  <circle cx="120" cy="132" r="8"  fill="#fbbf24"/>
-  <circle cx="124" cy="162" r="8"  fill="#34d399"/>
+  <!-- 花括号内的 mock 数据：JSON 键值对语法高亮 -->
+  <!-- "name": 易摹 -->
+  <text x="92" y="116" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="17" font-weight="500" fill="#7dd3fc" text-anchor="end">"name":</text>
+  <text x="100" y="116" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="17" font-weight="700" fill="#fcd34d" text-anchor="start">易摹</text>
+  <!-- "code": 200 -->
+  <text x="92" y="140" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="17" font-weight="500" fill="#7dd3fc" text-anchor="end">"code":</text>
+  <text x="100" y="140" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="17" font-weight="700" fill="#a7f3d0" text-anchor="start">200</text>
 </svg>
