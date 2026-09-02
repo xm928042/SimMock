@@ -38,6 +38,17 @@ class Settings(BaseSettings):
     # JWT 签名密钥。生产单容器部署时可留空，由 docker-entrypoint.sh 生成。
     jwt_secret: str = Field(..., description="JWT signing secret, >=32 chars")
 
+    # 静态加密主密钥（数据源密码 / AI 配置 api_key 落库加密用）。
+    # 留空回退到 jwt_secret（向后兼容既有数据），生产建议独立配置。
+    enc_master_key: str = Field(
+        default="", description="Static encryption master key for secret_box"
+    )
+    # 逗号分隔的 legacy 加密主密钥：主密钥轮换后填入旧密钥即可解密历史密文；
+    # 尝试顺序 = 当前主密钥 → legacy（越靠前越优先）。
+    enc_legacy_keys: str = Field(
+        default="", description="Comma-separated legacy encryption master keys"
+    )
+
     # JWT 过期时间（分钟）。默认 12 小时。
     jwt_expires_min: int = Field(720, description="JWT lifetime in minutes")
 
