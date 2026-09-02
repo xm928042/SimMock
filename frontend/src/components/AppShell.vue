@@ -118,9 +118,8 @@ const initial = computed(() => {
 
 async function handleMenuCmd(cmd: string) {
   if (cmd === 'logout') {
-    // 直接清除所有本地存储并跳转，不依赖路由守卫
-    localStorage.clear()
-    window.location.href = '/login'
+    // 登出只清理登录态 token，保留「记住我」保存的账号密码（下次打开登录页自动填充）
+    authStore.logout()
   }
   else if (cmd === 'password') openPwdDialog()
   else if (cmd === 'users') router.push('/users')
