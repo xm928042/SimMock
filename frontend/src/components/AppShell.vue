@@ -192,7 +192,9 @@ async function onChangePassword() {
   position: sticky;
   top: 0;
   z-index: 30;
-  backdrop-filter: saturate(180%) blur(8px);
+  /* 注意：不再加 backdrop-filter。
+   * 背景是不透明实色，blur 本就不可见（纯装饰）；且 Chrome 全屏（F11）切换渲染层时，
+   * backdrop-filter 层会参与合成器重排，曾导致全屏后整条菜单栏被内容遮挡/看不见。 */
 }
 
 .header-inner {
