@@ -15,10 +15,10 @@
            三字甚至被迫竖排），按"是什么 vs 怎么用"切开就稳定多了。 -->
       <div class="ad-header-row ad-header-row-primary">
         <div class="ad-method-path">
-          <el-select v-model="form.method" class="method-select" size="small">
+          <el-select v-model="form.method" class="method-select" size="small" :disabled="!canEdit">
             <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
           </el-select>
-          <el-input v-model="form.path" class="path-input" size="small" placeholder="/api/path" />
+          <el-input v-model="form.path" class="path-input" size="small" placeholder="/api/path" :disabled="!canEdit" />
           <!-- match_type tag 已下沉到左侧目录树的接口节点 chip，这里不再重复展示 -->
         </div>
       </div>
@@ -52,6 +52,7 @@
             size="small"
             style="width: 130px"
             popper-class="match-type-popper"
+            :disabled="!canEdit"
           >
             <el-option label="精确匹配" value="exact">
               <div class="mt-opt">
@@ -85,8 +86,8 @@
           <el-tooltip placement="top" content="数字越大越优先">
             <span class="ad-prio-label">优先级</span>
           </el-tooltip>
-          <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" />
-          <el-button type="primary" size="small" :disabled="(!basicDirty && !stubDirty) || saving" :loading="saving" @click="onSaveAll">保存</el-button>
+          <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" :disabled="!canEdit" />
+          <el-button v-if="canEdit" type="primary" size="small" :disabled="(!basicDirty && !stubDirty) || saving" :loading="saving" @click="onSaveAll">保存</el-button>
         </div>
       </div>
     </header>
@@ -97,7 +98,7 @@
       <aside class="stub-list">
         <div class="sl-head">
           <span class="sl-title">响应模板 ({{ examples.length }})</span>
-          <div class="sl-head-actions">
+          <div class="sl-head-actions" v-if="canEdit">
             <el-tooltip content="新增响应模板" placement="bottom">
               <el-button size="small" type="primary" plain @click="onCreateExample">
                 <el-icon><plus /></el-icon>
@@ -143,9 +144,9 @@
             v-for="(ex, idx) in examples"
             :key="ex.id"
             :class="['sl-item', { active: ex.id === currentExampleId, 'sl-item--drag-over': dragOverId === ex.id, 'sl-item--checked': checkedStubIds.includes(ex.id) }]"
-            :draggable="!multiSelectMode"
+            :draggable="canEdit && !multiSelectMode"
             @click="multiSelectMode ? toggleStubCheck(ex.id) : onSwitchExample(ex.id)"
-            @contextmenu.prevent="!multiSelectMode && onStubContextMenu($event, ex)"
+            @contextmenu.prevent="canEdit && !multiSelectMode && onStubContextMenu($event, ex)"
             @dragstart="onDragStart($event, idx)"
             @dragover.prevent="onDragOver($event, idx)"
             @dragleave="onDragLeave"
@@ -220,6 +221,7 @@
           :mock-base-url="mockBaseUrl"
           :api-path="form.path || '/'"
           :api-method="form.method || 'GET'"
+          :readonly="!canEdit"
           @saved="onExampleSaved"
         />
         <el-empty v-else description="请选择左侧响应模板进行编辑" />
@@ -272,6 +274,8 @@ const apiId = computed(() => Number(route.params.apiId))
 
 // WorkbenchView 把 project 注入下来，用来拼 mock url
 const workbenchProject = inject<Ref<Project | null>>('workbenchProject')
+/** 内容可编辑（公开项目访客只读）；默认 true 防止非工作台挂载时误锁 */
+const canEdit = inject<Ref<boolean>>('canEditProject', ref(true))
 
 const loading = ref(false)
 const saving = ref(false)
@@ -338,6 +342,7 @@ function toggleStubCheck(id: number) {
 }
 
 async function onBatchDeleteStubs() {
+  if (!canEdit.value) return
   if (checkedStubIds.value.length === 0) return
   try {
     await ElMessageBox.confirm(
@@ -507,6 +512,7 @@ onBeforeRouteLeave(async (_to, _from, next) => {
 })
 
 async function onSaveAll() {
+  if (!canEdit.value) return
   saving.value = true
   try {
     let savedBasic = false
@@ -533,6 +539,7 @@ async function onSaveAll() {
 }
 
 async function onCreateExample() {
+  if (!canEdit.value) return
   const { data } = await createExample(apiId.value, {
     name: `响应 ${examples.value.length + 1}`,
     status_code: 200,
@@ -639,16 +646,19 @@ function closeStubListCtxMenu() {
 }
 
 async function menuCreateStub() {
+  if (!canEdit.value) return
   closeStubCtxMenu()
   await onCreateExample()
 }
 
 async function menuCreateStubFromList() {
+  if (!canEdit.value) return
   closeStubListCtxMenu()
   await onCreateExample()
 }
 
 async function menuCloneStub() {
+  if (!canEdit.value) return
   const ex = stubCtxMenu.value.stub
   closeStubCtxMenu()
   if (!ex) return
@@ -656,6 +666,7 @@ async function menuCloneStub() {
 }
 
 async function menuSetDefaultStub() {
+  if (!canEdit.value) return
   const ex = stubCtxMenu.value.stub
   closeStubCtxMenu()
   if (!ex || ex.is_default) return
@@ -663,6 +674,7 @@ async function menuSetDefaultStub() {
 }
 
 async function menuDeleteStub() {
+  if (!canEdit.value) return
   const ex = stubCtxMenu.value.stub
   closeStubCtxMenu()
   if (!ex) return
@@ -701,6 +713,7 @@ function onDragLeave() {
 }
 
 async function onDrop(event: DragEvent, toIdx: number) {
+  if (!canEdit.value) return
   const fromIdx = dragFromIdx.value
   dragOverId.value = null
   if (fromIdx === null || fromIdx === toIdx) return
@@ -964,7 +977,7 @@ function onDragEnd() {
   padding: 4px 0;
   background: #fff;
   border: 1px solid #e4e7ed;
-  border-radius: 4px;
+  border-radius: var(--mp-radius-md);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
   min-width: 140px;
 }

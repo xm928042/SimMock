@@ -28,7 +28,7 @@ async def get_current_user(
     Header 格式：`Authorization: Bearer <jwt_token>`
 
     Raises:
-        AppError(UNAUTHORIZED): Header 缺失/格式错误/token 无效/用户已被删除
+        AppError(UNAUTHORIZED): Header 缺失/格式错误/token 无效/用户已被删除或禁用
     """
     if not authorization:
         raise AppError(ErrorCode.UNAUTHORIZED, "缺少 Authorization 请求头")
@@ -46,6 +46,10 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None:
         raise AppError(ErrorCode.UNAUTHORIZED, "用户已不存在")
+
+    # 禁用即时生效：禁用后已签发的 token 在下次鉴权时失效
+    if getattr(user, "is_disabled", False):
+        raise AppError(ErrorCode.UNAUTHORIZED, "账号已被禁用")
 
     return user
 
@@ -106,9 +110,7 @@ async def require_member(
             ...
 
     公开项目（is_public=True）对所有登录用户视为有读权限，所以也通过。
-    注意：写操作必须用 require_member 之外再校验"非只读"，目前 V1 简化为
-    member 即可写；如果项目是 public 但请求是写操作，应改用 require_member_strict
-    （V2 添加）。这里先保证 member/owner/public 都能进。
+    注意：写操作必须用 require_member_strict；公开项目的读权限不包含写权限。
     """
     if getattr(current_user, "is_admin", False):
         return project
@@ -116,6 +118,27 @@ async def require_member(
         return project
     if await _is_member(session, project, current_user.id):
         return project
+    raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
+
+
+async def require_member_strict(
+    project: Annotated[Project, Depends(get_project)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> Project:
+    """写操作守卫：要求当前用户是该项目的 owner / member / 管理员。
+
+    与 require_member 的唯一区别：公开项目不对访客放行。
+    所有变更项目配置的接口（新建/修改/删除/排序/导入/还原/转让除外，
+    转让与成员管理走 require_owner）都必须挂这个。
+    纯诊断类（match-test / 试运行 / AI 辅助）不改配置，继续用 require_member。
+    """
+    if getattr(current_user, "is_admin", False):
+        return project
+    if await _is_member(session, project, current_user.id):
+        return project
+    if project.is_public:
+        raise AppError(ErrorCode.FORBIDDEN, "公开项目仅项目成员可编辑")
     raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
 
 
@@ -166,6 +189,22 @@ async def assert_owner(project: Project, user: User) -> Project:
     if project.owner_id != user.id:
         raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
     return project
+
+
+async def assert_member_strict(
+    session: AsyncSession, project: Project, user: User
+) -> Project:
+    """assert_member 的写操作版本：公开项目不对访客放行。
+
+    用于 URL 里没有 project_id、需先按资源查到项目再鉴权的写接口。
+    """
+    if getattr(user, "is_admin", False):
+        return project
+    if await _is_member(session, project, user.id):
+        return project
+    if project.is_public:
+        raise AppError(ErrorCode.FORBIDDEN, "公开项目仅项目成员可编辑")
+    raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
 
 
 async def load_project_or_404(

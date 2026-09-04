@@ -1,6 +1,7 @@
 """数据银行路由：数据源 / 操作资产 / 变量（2026-08-29 数据银行 MVP）。
 
-权限与既有写路由一致（require_member）；所有资源都限定在 URL 的项目内，
+权限：读接口与既有读路由一致（require_member，公开项目可读）；写接口走
+require_member_strict（公开项目访客不可写）；所有资源都限定在 URL 的项目内，
 跨项目访问按 NOT_FOUND 处理（不泄露存在性）。
 """
 
@@ -14,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member
+from app.deps import require_member, require_member_strict
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
@@ -44,6 +45,8 @@ router = APIRouter()
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 ProjectDep = Annotated[Project, Depends(require_member)]
+# 写操作守卫：公开项目访客不可过（读接口继续用 ProjectDep）
+ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +97,7 @@ async def list_datasources(project: ProjectDep, session: SessionDep):
 
 @router.post("/projects/{project_id}/datasources", response_model=DataSourceRead, status_code=201)
 async def create_datasource(
-    project: ProjectDep, session: SessionDep, payload: DataSourceCreate
+    project: ProjectWriteDep, session: SessionDep, payload: DataSourceCreate
 ):
     ds = DataSource(
         project_id=project.id,
@@ -115,7 +118,7 @@ async def create_datasource(
 
 @router.put("/projects/{project_id}/datasources/{ds_id}", response_model=DataSourceRead)
 async def update_datasource(
-    project: ProjectDep, session: SessionDep, ds_id: int, payload: DataSourceUpdate
+    project: ProjectWriteDep, session: SessionDep, ds_id: int, payload: DataSourceUpdate
 ):
     ds = await _get_project_datasource(session, project, ds_id)
     data = payload.model_dump(exclude_unset=True)
@@ -132,7 +135,7 @@ async def update_datasource(
 
 @router.delete("/projects/{project_id}/datasources/{ds_id}", status_code=204)
 async def delete_datasource(
-    project: ProjectDep, session: SessionDep, ds_id: int
+    project: ProjectWriteDep, session: SessionDep, ds_id: int
 ):
     ds = await _get_project_datasource(session, project, ds_id)
     await session.delete(ds)
@@ -207,7 +210,7 @@ async def list_operations(project: ProjectDep, session: SessionDep):
 
 @router.post("/projects/{project_id}/bank-operations", response_model=OperationRead, status_code=201)
 async def create_operation(
-    project: ProjectDep, session: SessionDep, payload: OperationCreate
+    project: ProjectWriteDep, session: SessionDep, payload: OperationCreate
 ):
     _validate_operation_payload(
         payload.op_type, payload.datasource_id, payload.sql_text, payload.http_url
@@ -226,7 +229,7 @@ async def create_operation(
 
 @router.put("/projects/{project_id}/bank-operations/{op_id}", response_model=OperationRead)
 async def update_operation(
-    project: ProjectDep, session: SessionDep, op_id: int, payload: OperationUpdate
+    project: ProjectWriteDep, session: SessionDep, op_id: int, payload: OperationUpdate
 ):
     op = await _get_project_operation(session, project, op_id)
     data = payload.model_dump(exclude_unset=True)
@@ -247,7 +250,7 @@ async def update_operation(
 
 
 @router.delete("/projects/{project_id}/bank-operations/{op_id}", status_code=204)
-async def delete_operation(project: ProjectDep, session: SessionDep, op_id: int):
+async def delete_operation(project: ProjectWriteDep, session: SessionDep, op_id: int):
     op = await _get_project_operation(session, project, op_id)
     await session.delete(op)
     await session.commit()
@@ -295,7 +298,7 @@ async def list_variables(project: ProjectDep, session: SessionDep):
 
 @router.post("/projects/{project_id}/bank-variables", response_model=VariableRead, status_code=201)
 async def create_variable(
-    project: ProjectDep, session: SessionDep, payload: VariableCreate
+    project: ProjectWriteDep, session: SessionDep, payload: VariableCreate
 ):
     exists = (
         await session.execute(
@@ -323,7 +326,7 @@ async def create_variable(
 
 @router.put("/projects/{project_id}/bank-variables/{var_id}", response_model=VariableRead)
 async def update_variable(
-    project: ProjectDep, session: SessionDep, var_id: int, payload: VariableUpdate
+    project: ProjectWriteDep, session: SessionDep, var_id: int, payload: VariableUpdate
 ):
     var = (
         await session.execute(
@@ -350,7 +353,7 @@ async def update_variable(
 
 
 @router.delete("/projects/{project_id}/bank-variables/{var_id}", status_code=204)
-async def delete_variable(project: ProjectDep, session: SessionDep, var_id: int):
+async def delete_variable(project: ProjectWriteDep, session: SessionDep, var_id: int):
     var = (
         await session.execute(
             select(BankVariable).where(

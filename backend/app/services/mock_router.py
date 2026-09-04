@@ -18,15 +18,18 @@ API 匹配：
   4. 仍并列：created_at 早的优先
 
 Example 选择：
-  1. 遍历 api 下非默认 example，逐个比对 match_headers / match_query / match_body
-     - headers 比较按 key 大小写不敏感
+  1. 遍历 api 下非默认 example，逐个比对 match_headers / match_query /
+     match_body / match_path_params
+     - headers 比较按 key 大小写不敏感；query / path_params 的 key 敏感
      - 仅判断 example 声明的字段，未声明字段不参与
+     - 路由模式 all（默认）：全部条件满足；any：任一条件满足（精确度只计命中项）
   2. 多个命中时按"条件精确度"排序取最优（不再取首个命中）：
      - 精确度 = (条件总数, equalTo/matches 强约束数, 命中值总长度)
      - 值越长越专一：contains "ZX" 优于 contains "X"（后者仅因 "X" 是子串而命中）
      - 精确度相同时回退 sort_order（拖拽顺序），再 created_at
-  3. 无命中则回退到 is_default=True 的 example
-  4. 无 default -> 返回 None（外层路由器将 404）
+  3. 无命中则按序考察 default：声明了条件的 default 必须全部满足才选中；
+     条件全空的 default 才是纯兜底（直接选中）
+  4. 无可用 default -> 返回 None（外层路由器将 404）
 
 本模块为纯 async 函数，方便单元测试用内存 SQLite。
 """
@@ -35,8 +38,10 @@ from __future__ import annotations
 
 import json
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qsl
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -176,8 +181,15 @@ def _headers_lower(d: dict[str, Any] | None) -> dict[str, Any]:
     return {str(k).lower(): v for k, v in d.items()}
 
 
-def _resolve_json_path(body_json: Any, path: str) -> Any:
-    """按 dot-path 从 JSON 对象里取值，如 I_ZLLDBH.LOW → body["I_ZLLDBH"]["LOW"]。"""
+def _resolve_json_path(body_json: Any, path: str, raw_body: str | None = None) -> Any:
+    """按 dot-path 从请求体里取值，如 I_ZLLDBH.LOW → body["I_ZLLDBH"]["LOW"]。
+
+    - body_json 为解析后的结构（JSON / 表单 / XML 转成的 dict）。
+    - path == "$raw" 时直接返回原文（供纯文本 contains/matches 整文匹配）。
+    - 去掉 @. 或 $. 前缀；空 path 返回解析整体。
+    """
+    if path == "$raw":
+        return raw_body
     # 去掉 @. 或 $. 前缀
     path = path.lstrip("@").lstrip("$").lstrip(".")
     if not path:
@@ -201,6 +213,65 @@ def _resolve_json_path(body_json: Any, path: str) -> Any:
     return cur
 
 
+def _xml_elem_to_value(elem: ET.Element) -> Any:
+    """XML 元素转 dict/标量：子元素按 tag 聚合（重复 tag 收成 list），
+    属性收成 @attr 键，纯文本叶子的文本放 #text（无属性时直接返回文本）。"""
+    children = list(elem)
+    text = (elem.text or "").strip()
+    if not children:
+        if elem.attrib:
+            d: dict[str, Any] = {f"@{k}": v for k, v in elem.attrib.items()}
+            if text:
+                d["#text"] = text
+            return d
+        return text
+    d = {}
+    for child in children:
+        v = _xml_elem_to_value(child)
+        if child.tag in d:
+            if not isinstance(d[child.tag], list):
+                d[child.tag] = [d[child.tag]]
+            d[child.tag].append(v)
+        else:
+            d[child.tag] = v
+    for k, v in elem.attrib.items():
+        d[f"@{k}"] = v
+    return d
+
+
+def _parse_body(body: str | None) -> tuple[Any, str]:
+    """解析请求体，返回 (结构化数据, 格式名）。
+
+    依次尝试 JSON → XML（以 < 开头，无歧义先判，避免属性里的 = 被误判成表单）
+    → 表单（a=1&b=2）；都失败则 (None, "text")，
+    空 body 为 (None, "empty")。永不抛异常。XML 根节点保留一层包裹，
+    如 <order><id>1</id></order> 取值路径为 order.id。
+    """
+    if not body:
+        return None, "empty"
+    try:
+        return json.loads(body), "json"
+    except (json.JSONDecodeError, TypeError):
+        pass
+    if body.lstrip().startswith("<"):
+        try:
+            root = ET.fromstring(body)
+            return {root.tag: _xml_elem_to_value(root)}, "xml"
+        except ET.ParseError:
+            pass
+    if "=" in body:
+        try:
+            pairs = parse_qsl(body, keep_blank_values=True)
+            if pairs:
+                form: dict[str, Any] = {}
+                for k, v in pairs:
+                    form[k] = v  # 重复 key 取最后一个，与 query 组装保持一致
+                return form, "form"
+        except (ValueError, TypeError):
+            pass
+    return None, "text"
+
+
 def _check_condition(actual: Any, operator: str, expected: str, case_insensitive: bool = False) -> bool:
     """统一条件判断：Header / Query / Body 共用同一套算子。
 
@@ -213,7 +284,8 @@ def _check_condition(actual: Any, operator: str, expected: str, case_insensitive
       - absent:     字段不存在（actual is None）
       - exists:     字段存在（actual is not None）
 
-    case_insensitive 为 True 时，equalTo/notEqual/contains 比较前统一转小写。
+    case_insensitive 为 True 时，equalTo/notEqual/contains/notContains/matches
+    比较前统一转小写（absent/exists 是存在性判断，不受影响）。
     """
     if operator == "absent":
         return actual is None
@@ -259,70 +331,72 @@ def _example_match_score(
     headers: dict[str, str],
     query: dict[str, str],
     body: str | None = None,
+    path_params: dict[str, str] | None = None,
 ) -> tuple[int, int, int] | None:
     """返回 example 的精确度键，或 None 表示不命中。
 
-    与 _example_matches 同语义（每个声明条件都必须满足），但额外产出
-    (条件总数, equalTo/matches 强约束数, 命中值总长度) 供 select_example
-    在多候选间排序。任一条件不满足立即返回 None。
+    路由模式（example.match_mode）：
+      - all（默认）：每个声明条件都必须满足；
+      - any：至少一个声明条件满足即可，精确度只统计命中的条件。
 
     精确度设计（越大越优先）：
-      - 条件总数：声明越多越窄（AND 语义）
+      - 条件总数：声明越多越窄（all 语义）；any 下为命中数
       - 强约束数：equalTo / matches 计 1（约束具体值形态）
       - 值总长度：equalTo / contains / matches 的 value/pattern 长度之和；
         值越长越专一--contains "ZX" 应优于 contains "X"（后者仅因子串而命中）
     """
-    total_cond = 0
-    total_strong = 0
-    total_value_len = 0
+    mode_any = (getattr(example, "match_mode", None) or "all") == "any"
+    # (是否命中, 是否强约束, 值长度)
+    results: list[tuple[bool, bool, int]] = []
+
+    def _one(actual: Any, cond: Any) -> None:
+        operator, expected = _parse_cond(cond)
+        ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+        ok = _check_condition(actual, operator, expected, ci)
+        strong = operator in ("equalTo", "matches")
+        vlen = len(str(expected)) if operator in ("equalTo", "contains", "matches") else 0
+        results.append((ok, strong, vlen))
 
     if example.match_headers:
         req_h = _headers_lower(headers)
         for k, cond in _headers_lower(example.match_headers).items():
-            operator, expected = _parse_cond(cond)
-            actual = req_h.get(k)
-            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
-            if not _check_condition(actual, operator, expected, ci):
-                return None
-            total_cond += 1
-            if operator in ("equalTo", "matches"):
-                total_strong += 1
-            if operator in ("equalTo", "contains", "matches"):
-                total_value_len += len(str(expected))
+            _one(req_h.get(k), cond)
 
     if example.match_query:
         for k, cond in example.match_query.items():
-            operator, expected = _parse_cond(cond)
-            actual = query.get(k)
-            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
-            if not _check_condition(actual, operator, expected, ci):
-                return None
-            total_cond += 1
-            if operator in ("equalTo", "matches"):
-                total_strong += 1
-            if operator in ("equalTo", "contains", "matches"):
-                total_value_len += len(str(expected))
+            _one(query.get(k), cond)
 
     if example.match_body:
-        body_json = None
-        if body:
-            try:
-                body_json = json.loads(body)
-            except (json.JSONDecodeError, TypeError):
-                return None
+        # JSON / 表单 / XML 依次解析；纯文本下只有 $raw（原文）可比，
+        # 普通字段路径解出来是 None（absent 能过，equalTo 等判负）。
+        body_json, _body_fmt = _parse_body(body)
         for field_path, cond in example.match_body.items():
-            operator, expected = _parse_cond(cond)
-            actual = _resolve_json_path(body_json, field_path)
-            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
-            if not _check_condition(actual, operator, expected, ci):
-                return None
-            total_cond += 1
-            if operator in ("equalTo", "matches"):
-                total_strong += 1
-            if operator in ("equalTo", "contains", "matches"):
-                total_value_len += len(str(expected))
+            _one(_resolve_json_path(body_json, field_path, raw_body=body), cond)
 
-    return (total_cond, total_strong, total_value_len)
+    if example.match_path_params:
+        # 路径参数 key 大小写敏感（与 query 一致）；仅 template/regex 接口
+        # 能提取到 path_params，其它接口下实际值恒为 None。
+        req_p = path_params or {}
+        for k, cond in example.match_path_params.items():
+            _one(req_p.get(k), cond)
+
+    if mode_any:
+        hits = [r for r in results if r[0]]
+        if not hits:
+            return None
+        return (
+            len(hits),
+            sum(1 for r in hits if r[1]),
+            sum(r[2] for r in hits),
+        )
+    for ok, _, _ in results:
+        if not ok:
+            return None
+    return (
+        len(results),
+        sum(1 for r in results if r[1]),
+        sum(r[2] for r in results),
+    )
 
 
 
@@ -331,15 +405,18 @@ def _example_matches(
     headers: dict[str, str],
     query: dict[str, str],
     body: str | None = None,
+    path_params: dict[str, str] | None = None,
 ) -> bool:
-    """判断 example 的 match_headers / match_query / match_body 条件是否被请求满足。
+    """判断 example 的 match_headers / match_query / match_body /
+    match_path_params 条件是否被请求满足。
 
-    语义：example 声明的每个条件都必须满足。委托 _example_match_score（命中即非 None）。
+    语义：all 模式下声明的每个条件都必须满足；any 模式下满足任一即可。
+    委托 _example_match_score（命中即非 None）。
     - headers 比较 key 大小写不敏感，支持 equalTo / contains / matches / notEqual / absent / exists
-    - query 支持 equalTo / contains / matches / notEqual / absent / exists
-    - body 支持 equalTo / contains / matches / notEqual / absent / exists
+    - query / path_params 的 key 大小写敏感，算子同上
+    - body 支持 JSON / 表单 / XML 解析，纯文本用 $raw 整文匹配
     """
-    return _example_match_score(example, headers, query, body) is not None
+    return _example_match_score(example, headers, query, body, path_params) is not None
 
 
 
@@ -348,6 +425,7 @@ def select_example(
     headers: dict[str, str],
     query: dict[str, str],
     body: str | None = None,
+    path_params: dict[str, str] | None = None,
 ) -> ApiExample | None:
     """从 examples 里挑选最合适的样本。
 
@@ -356,11 +434,20 @@ def select_example(
          精确度 = (条件总数, equalTo/matches 强约束数, 命中值总长度)，越大越优先。
          值越长越专一：contains "ZX" 优于 contains "X"。
          精确度相同时回退 sort_order（拖拽顺序），再 created_at。
-      2. 无命中则回退 is_default 的
+      2. 无命中则按序考察 default：声明了条件的 default 必须全部满足才选中；
+         条件全空的 default 是纯兜底，直接选中。
       3. 都没有 -> None
     """
     # 先按 (sort_order, created_at) 升序预排：声明顺序靠前者优先，作精确度并列时的兜底
-    ordered = sorted(examples, key=lambda e: (e.sort_order or 0, e.created_at or 0))
+    # created_at 统一转时间戳再比：直接 `or 0` 会在 None 与 datetime 混用时
+    # TypeError（py3 不允许 datetime 与 int 比较），曾是 mock 热路径 500 隐患
+    ordered = sorted(
+        examples,
+        key=lambda e: (
+            e.sort_order or 0,
+            e.created_at.timestamp() if e.created_at else 0.0,
+        ),
+    )
     scored: list[tuple[tuple[int, int, int], ApiExample]] = []
     for ex in ordered:
         if ex.is_default:
@@ -372,18 +459,23 @@ def select_example(
         # 用户场景：克隆出来的副本默认 is_default=False 且条件全空，老逻辑下
         # 会盖过 default 直接命中，导致前端切了响应格式后 curl 仍拿到 default
         # 副本的 json。
-        if not ex.match_headers and not ex.match_query and not ex.match_body:
+        if not ex.match_headers and not ex.match_query and not ex.match_body and not ex.match_path_params:
             continue
-        score = _example_match_score(ex, headers, query, body)
+        score = _example_match_score(ex, headers, query, body, path_params)
         if score is not None:
             scored.append((score, ex))
     if scored:
         # 精确度高的优先；相同精确度保持预排顺序（sort_order 升序）--稳定排序
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return scored[0][1]
-    # 回退到 default
+    # default 按序考察：有条件的必须满足，无条件的纯兜底。
+    # 试一试/真实调用都走这里，所以默认模板配了条件也必须遵守。
     for ex in ordered:
-        if ex.is_default:
+        if not ex.is_default:
+            continue
+        if not ex.match_headers and not ex.match_query and not ex.match_body and not ex.match_path_params:
+            return ex
+        if _example_match_score(ex, headers, query, body, path_params) is not None:
             return ex
     return None
 
@@ -444,7 +536,7 @@ async def match_request(
             )
         ).scalars().all()
     )
-    chosen = select_example(examples, headers, query, body)
+    chosen = select_example(examples, headers, query, body, path_params)
     if chosen is None:
         # 命中了接口但没有可用 example：返回 example=None 的结果，
         # 让路由器区分「未命中接口」与「未命中响应模板」两种场景。

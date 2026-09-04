@@ -19,7 +19,6 @@
           clearable
           filterable
           style="width: 200px"
-          @change="onFilterChange"
         >
           <el-option
             v-for="p in projects"
@@ -33,11 +32,10 @@
           placeholder="资源类型"
           clearable
           style="width: 140px"
-          @change="onFilterChange"
         >
           <el-option label="项目" value="project" />
           <el-option label="API" value="api" />
-          <el-option label="Example" value="example" />
+          <el-option label="响应模板" value="example" />
           <el-option label="目录" value="directory" />
           <el-option label="成员" value="member" />
         </el-select>
@@ -46,41 +44,43 @@
           placeholder="操作类型"
           clearable
           style="width: 120px"
-          @change="onFilterChange"
         >
           <el-option label="创建" value="create" />
           <el-option label="修改" value="update" />
           <el-option label="删除" value="delete" />
         </el-select>
+        <el-button type="primary" :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
         <span class="audit-count" v-if="!loading">共 {{ total }} 条</span>
       </div>
 
       <el-table
         v-loading="loading"
         :data="logs"
+        stripe
         empty-text="暂无变更记录"
         class="audit-table"
       >
-        <el-table-column type="expand">
+        <el-table-column type="expand" width="44">
           <template #default="{ row }">
             <div class="audit-expand">
               <audit-diff :before="row.snapshot_before" :after="row.snapshot_after" />
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作人" width="120">
+        <el-table-column type="index" label="#" width="44" />
+        <el-table-column label="操作人" width="110">
           <template #default="{ row }">
             <span class="audit-user">{{ row.username }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="项目" width="160">
+        <el-table-column label="项目" min-width="120">
           <template #default="{ row }">
             <span class="audit-project">
               {{ projectNameOf(row.project_id) || '—' }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100">
+        <el-table-column label="操作" width="90">
           <template #default="{ row }">
             <el-tag
               :type="actionTagType(row.action)"
@@ -104,39 +104,36 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="时间" width="180">
+        <el-table-column label="时间" width="190">
           <template #default="{ row }">
-            <span :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+            <span class="audit-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="100" align="right">
-          <template #default="{ row }">
-            <el-popconfirm
-              v-if="canRestore(row)"
-              :title="`确认还原此 ${resourceTypeLabel(row.resource_type)}？`"
-              confirm-button-text="还原"
-              cancel-button-text="取消"
-              @confirm="onRestore(row)"
-            >
-              <template #reference>
-                <el-button link type="primary" :loading="restoringId === row.id">
-                  还原
-                </el-button>
-              </template>
-            </el-popconfirm>
-            <span v-else style="color: #c0c4cc">—</span>
-          </template>
-        </el-table-column>
+          <el-table-column label="操作" width="100" align="right">
+            <template #default="{ row }">
+              <el-button
+                v-if="canRestore(row)"
+                link
+                type="primary"
+                :loading="restoringId === row.id"
+                @click="onRestoreAsk(row)"
+              >
+                还原
+              </el-button>
+              <span v-else style="color: #c0c4cc">—</span>
+            </template>
+          </el-table-column>
       </el-table>
 
       <el-pagination
-        v-if="total > 0"
         v-model:current-page="page"
-        :page-size="pageSize"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100, 200]"
         :total="total"
-        layout="prev, pager, next"
+        layout="prev, pager, next, sizes, total"
         class="audit-pagination"
         @current-change="load"
+        @size-change="onSizeChange"
       />
     </section>
   </app-shell>
@@ -145,8 +142,10 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { Search } from '@element-plus/icons-vue'
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
+import { confirmAction } from '@/utils/confirm'
 import { fetchAllAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { listProjects, type Project } from '@/api/projects'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
@@ -157,7 +156,7 @@ const projects = ref<Project[]>([])
 const loading = ref(false)
 const total = ref(0)
 const page = ref(1)
-const pageSize = 20
+const pageSize = ref(20)
 const filters = reactive<{
   resource_type: string | undefined
   action: string | undefined
@@ -190,7 +189,7 @@ async function load() {
   try {
     const res = await fetchAllAuditLogs({
       page: page.value,
-      page_size: pageSize,
+      page_size: pageSize.value,
       ...(filters.resource_type && { resource_type: filters.resource_type }),
       ...(filters.action && { action: filters.action }),
       ...(filters.project_id && { project_id: filters.project_id }),
@@ -204,7 +203,14 @@ async function load() {
   }
 }
 
-function onFilterChange() {
+/** 显式查询：改完筛选条件点按钮才查（与调用日志页一致） */
+function onQuery() {
+  page.value = 1
+  load()
+}
+
+/** 切换每页条数后从第一页查 */
+function onSizeChange() {
   page.value = 1
   load()
 }
@@ -227,7 +233,7 @@ function resourceTypeLabel(type: string) {
   const map: Record<string, string> = {
     project: '项目',
     api: 'API',
-    example: 'Example',
+    example: '响应模板',
     directory: '目录',
     member: '成员',
   }
@@ -249,6 +255,10 @@ function canRestore(row: AuditLogEntry) {
   return true
 }
 
+async function onRestoreAsk(row: AuditLogEntry) {
+  const ok = await confirmAction(`确认还原该${resourceTypeLabel(row.resource_type)}？`, '还原确认')
+  if (ok) await onRestore(row)
+}
 async function onRestore(row: AuditLogEntry) {
   restoringId.value = row.id
   try {
@@ -312,6 +322,13 @@ onMounted(async () => {
   font-weight: 500;
   color: var(--mp-color-text-primary);
 }
+/* 时间单行显示，不在日期空格处折行（与调用日志/用户管理一致） */
+.audit-time {
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--el-text-color-regular);
+  font-variant-numeric: tabular-nums;
+}
 .audit-project {
   color: var(--mp-color-text-regular);
   font-size: 13px;
@@ -351,5 +368,6 @@ onMounted(async () => {
 .audit-pagination {
   margin-top: 16px;
   justify-content: flex-end;
+  padding: 0 4px 4px;
 }
 </style>

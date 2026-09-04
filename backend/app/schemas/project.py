@@ -56,6 +56,12 @@ class MemberAdd(BaseModel):
     username: str = Field(..., min_length=1, max_length=50, description="要添加成员的用户名")
 
 
+class OwnerTransfer(BaseModel):
+    """转让负责人请求体。仅项目成员可接任（先加为成员再转让）。"""
+
+    user_id: int = Field(..., description="新负责人的用户 ID")
+
+
 class ProjectMemberRead(BaseModel):
     """成员列表响应。"""
 
@@ -63,5 +69,6 @@ class ProjectMemberRead(BaseModel):
 
     user_id: int
     username: str
+    display_name: str | None = None
     role: str
     joined_at: datetime

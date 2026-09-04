@@ -16,8 +16,8 @@ def _bearer(username: str) -> dict:
     return {"Authorization": f"Bearer {create_access_token(username)}"}
 
 
-async def _seed_user(session, username: str):
-    session.add(User(username=username, password_hash=hash_password("p")))
+async def _seed_user(session, username: str, is_admin: bool = False):
+    session.add(User(username=username, password_hash=hash_password("p"), is_admin=is_admin))
     await session.commit()
 
 
@@ -113,6 +113,48 @@ async def test_list_projects_view_public(session):
         body = r.json()
         assert body["total"] == 1
         assert body["items"][0]["code"] == "pub-x"
+
+
+@pytest.mark.asyncio
+async def test_list_projects_view_public_admin_only_public(session):
+    """回归：管理员看 public 视图也只能看到公开项目（曾旁路全部筛选混入私有）"""
+    await _seed_user(session, "root", is_admin=True)
+    await _seed_user(session, "alice")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        await c.post("/api/v1/projects", headers=_bearer("alice"),
+                     json={"code": "priv-y", "name": "Private"})
+        await c.post("/api/v1/projects", headers=_bearer("alice"),
+                     json={"code": "pub-y", "name": "Public", "is_public": True})
+
+        r = await c.get("/api/v1/projects?view=public", headers=_bearer("root"))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total"] == 1
+        assert body["items"][0]["code"] == "pub-y"
+
+
+@pytest.mark.asyncio
+async def test_list_projects_view_mine_admin_only_own(session):
+    """回归：管理员看 mine 视图只看自己创建的；all 视图仍保留全量管理视角"""
+    await _seed_user(session, "root", is_admin=True)
+    await _seed_user(session, "alice")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        await c.post("/api/v1/projects", headers=_bearer("alice"),
+                     json={"code": "alice-1", "name": "A"})
+        await c.post("/api/v1/projects", headers=_bearer("root"),
+                     json={"code": "root-1", "name": "R"})
+
+        r = await c.get("/api/v1/projects?view=mine", headers=_bearer("root"))
+        assert r.status_code == 200
+        assert {p["code"] for p in r.json()["items"]} == {"root-1"}
+
+        r = await c.get("/api/v1/projects", headers=_bearer("root"))
+        assert r.status_code == 200
+        assert {p["code"] for p in r.json()["items"]} == {"alice-1", "root-1"}
 
 
 @pytest.mark.asyncio

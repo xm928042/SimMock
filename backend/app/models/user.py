@@ -39,6 +39,10 @@ class User(Base):
     # 第一个 init-admin 创建的账号会被标记为 True；后续由管理员手动晋升。
     is_admin = Column(Boolean, nullable=False, default=False, server_default="0")
 
+    # 是否被禁用。被禁用的账号无法登录，已签发的 token 在下次鉴权时失效；
+    # 与物理删除不同，禁用保留用户及关联数据，可随时启用恢复。
+    is_disabled = Column(Boolean, nullable=False, default=False, server_default="0")
+
     # 用 lambda 确保 default 在每次插入时取当前时间，而不是模块加载时
     created_at = Column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

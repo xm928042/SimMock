@@ -11,7 +11,7 @@ from app.deps import get_current_user, require_member, require_owner
 from app.errors import AppError, ErrorCode
 from app.models.project import Project, ProjectMember
 from app.models.user import User
-from app.schemas.project import MemberAdd, ProjectMemberRead
+from app.schemas.project import MemberAdd, OwnerTransfer, ProjectMemberRead
 from app.services.audit_writer import write_audit
 
 router = APIRouter()
@@ -36,6 +36,7 @@ async def list_members(
     owner_entry = ProjectMemberRead(
         user_id=owner.id,
         username=owner.username,
+        display_name=owner.display_name,
         role="owner",
         joined_at=project.created_at,  # owner 的加入时间视作项目创建时间
     )
@@ -52,7 +53,11 @@ async def list_members(
 
     members = [
         ProjectMemberRead(
-            user_id=u.id, username=u.username, role=m.role, joined_at=m.joined_at
+            user_id=u.id,
+            username=u.username,
+            display_name=u.display_name,
+            role=m.role,
+            joined_at=m.joined_at,
         )
         for m, u in rows
     ]
@@ -113,6 +118,7 @@ async def add_member(
     return ProjectMemberRead(
         user_id=target_user.id,
         username=target_user.username,
+        display_name=target_user.display_name,
         role=member.role,
         joined_at=member.joined_at,
     )
@@ -130,7 +136,7 @@ async def remove_member(
 ):
     """移除项目成员。仅 owner 可调用。
 
-    不能移除 owner 自己（要转让 owner 走 V2 的转让接口）。
+    不能移除 owner 自己（要换负责人走转让接口）。
     """
     if user_id == project.owner_id:
         raise AppError(ErrorCode.BAD_REQUEST, "不能移除 owner")
@@ -165,3 +171,84 @@ async def remove_member(
     )
     await session.delete(member)
     await session.commit()
+
+
+@router.post(
+    "/projects/{project_id}/transfer",
+    response_model=ProjectMemberRead,
+)
+async def transfer_owner(
+    body: OwnerTransfer,
+    project: Annotated[Project, Depends(require_owner)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """转让负责人。仅 owner 可调用。
+
+    新负责人必须已是项目成员；转让后原负责人自动变为普通成员，
+    项目始终有且仅有一个负责人。
+    """
+    target_user = (
+        await session.execute(select(User).where(User.id == body.user_id))
+    ).scalar_one_or_none()
+    if target_user is None:
+        raise AppError(ErrorCode.NOT_FOUND, "目标用户不存在")
+
+    if target_user.id == project.owner_id:
+        raise AppError(ErrorCode.BAD_REQUEST, "该用户已经是负责人")
+
+    target_member = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == target_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if target_member is None:
+        raise AppError(ErrorCode.NOT_FOUND, "新负责人必须是项目成员，请先添加为成员")
+
+    old_owner = (
+        await session.execute(select(User).where(User.id == project.owner_id))
+    ).scalar_one_or_none()
+    old_owner_id = project.owner_id
+    old_owner_name = old_owner.username if old_owner else str(project.owner_id)
+
+    # 新负责人出成员表，原负责人入成员表（防御：脏数据下已存在则不重复插入）
+    await session.delete(target_member)
+    old_owner_member = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == project.owner_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if old_owner_member is None:
+        session.add(
+            ProjectMember(
+                project_id=project.id, user_id=project.owner_id, role="member"
+            )
+        )
+    project.owner_id = target_user.id
+    await session.flush()
+
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="update",
+        resource_type="project",
+        resource_id=project.id,
+        resource_name=project.name,
+        snapshot_before={"owner_id": old_owner_id, "owner": old_owner_name},
+        snapshot_after={"owner_id": target_user.id, "owner": target_user.username},
+    )
+    await session.commit()
+
+    return ProjectMemberRead(
+        user_id=target_user.id,
+        username=target_user.username,
+        role="owner",
+        joined_at=project.created_at,
+    )

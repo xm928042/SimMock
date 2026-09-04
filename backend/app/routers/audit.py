@@ -19,7 +19,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import assert_member, get_current_user, load_project_or_404, require_member
+from app.deps import assert_member, assert_member_strict, get_current_user, load_project_or_404, require_member
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.audit_log import AuditLog
@@ -226,7 +226,7 @@ async def _restore_example(
             )
         ).scalar_one_or_none()
         if example is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"Example {log.resource_id} 已不存在")
+            raise AppError(ErrorCode.NOT_FOUND, f"响应模板 {log.resource_id} 已不存在")
         before_dict = ExampleRead.model_validate(example).model_dump(mode="json")
         for k, v in snapshot.items():
             if k in _PROTECTED_FIELDS:
@@ -346,7 +346,7 @@ async def restore_audit_log(
 
     # 权限：必须是项目成员
     project = await load_project_or_404(session, log.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     if log.resource_type == "api":
         resource, before_snapshot, after_snapshot = await _restore_api(

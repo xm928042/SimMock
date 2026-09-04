@@ -15,6 +15,7 @@
           <td>
             <el-autocomplete
               v-model="row.k"
+              :disabled="readonly"
               :fetch-suggestions="responseHeaderSuggestions"
               size="small"
               placeholder="字段名（支持联想）"
@@ -25,9 +26,9 @@
             />
           </td>
           <td>
-            <el-input v-model="row.v" size="small" placeholder="值" @change="emitUp" />
+            <el-input v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" />
           </td>
-          <td class="kv-cell-action">
+          <td class="kv-cell-action" v-if="!readonly">
             <el-tooltip content="删除该行" placement="top">
               <el-button link size="small" type="danger" @click.stop="removeRow(idx)" @mousedown.stop>
                 <el-icon><delete /></el-icon>
@@ -37,7 +38,7 @@
         </tr>
       </tbody>
     </table>
-    <el-button size="small" plain @click="addRow">+ 新增</el-button>
+    <el-button v-if="!readonly" size="small" plain @click="addRow">+ 新增</el-button>
   </div>
 </template>
 
@@ -48,6 +49,8 @@ import { Delete } from '@element-plus/icons-vue'
 const props = defineProps<{
   label: string
   modelValue: Record<string, string>
+  /** 只读：禁用输入 + 隐藏增删行 */
+  readonly?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', v: Record<string, string>): void

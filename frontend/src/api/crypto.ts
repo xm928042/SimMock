@@ -54,3 +54,28 @@ export async function encryptField(
 export function resetPubkeyCache(): void {
   _pubkeyCache = null
 }
+
+/** 422 且 detail 里提到 key_id → 服务端重启轮换了内存公钥，缓存的已过期。 */
+export function isStaleKeyError(err: any): boolean {
+  if (err?.response?.status !== 422) return false
+  try {
+    return JSON.stringify(err?.response?.data?.detail ?? '').includes('key_id')
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 包一层：公钥过期自动清缓存重取后重试一次。
+ * 后端密钥在内存里（重启即换）+ dev 热重载频繁重启，不重试的话登录/改密会
+ * 随机 422。今天 zxw 登录失败就是这个原因，不是账号问题。
+ */
+export async function withFreshPubkey<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (e) {
+    if (!isStaleKeyError(e)) throw e
+    resetPubkeyCache()
+    return await fn()
+  }
+}

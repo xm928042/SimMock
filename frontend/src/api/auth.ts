@@ -2,7 +2,7 @@
  * 鉴权相关接口封装
  */
 import api from './client'
-import { encryptField } from './crypto'
+import { encryptField, withFreshPubkey } from './crypto'
 
 export interface LoginPayload {
   username: string
@@ -21,12 +21,14 @@ export interface LoginResponse {
  * 都触发 toast、或互相吃掉。
  */
 export async function login(payload: LoginPayload) {
-  const enc = await encryptField(payload.password)
-  return api.post<LoginResponse>(
-    '/api/v1/auth/login',
-    { username: payload.username, password_cipher: enc?.cipher, key_id: enc?.key_id },
-    { silent: true },
-  )
+  return withFreshPubkey(async () => {
+    const enc = await encryptField(payload.password)
+    return api.post<LoginResponse>(
+      '/api/v1/auth/login',
+      { username: payload.username, password_cipher: enc?.cipher, key_id: enc?.key_id },
+      { silent: true },
+    )
+  })
 }
 
 /** 获取当前登录用户信息 */
@@ -38,19 +40,21 @@ export function getCurrentUser() {
 export async function changePassword(old_password: string, new_password: string) {
   // 旧密码错误时后端返回 401，但那是业务错误而非 token 失效；
   // 用 skipAuthRedirect 避免被全局拦截器误判成“登录过期”而登出跳转。
-  const [oldEnc, newEnc] = await Promise.all([
-    encryptField(old_password),
-    encryptField(new_password),
-  ])
-  return api.put(
-    '/api/v1/users/me/password',
-    {
-      old_password_cipher: oldEnc?.cipher,
-      new_password_cipher: newEnc?.cipher,
-      key_id: oldEnc?.key_id ?? newEnc?.key_id,
-    },
-    { skipAuthRedirect: true },
-  )
+  return withFreshPubkey(async () => {
+    const [oldEnc, newEnc] = await Promise.all([
+      encryptField(old_password),
+      encryptField(new_password),
+    ])
+    return api.put(
+      '/api/v1/users/me/password',
+      {
+        old_password_cipher: oldEnc?.cipher,
+        new_password_cipher: newEnc?.cipher,
+        key_id: oldEnc?.key_id ?? newEnc?.key_id,
+      },
+      { skipAuthRedirect: true },
+    )
+  })
 }
 
 /**
@@ -67,13 +71,15 @@ export async function createUser(
   display_name?: string | null,
   is_admin = false,
 ) {
-  const enc = await encryptField(password)
-  return api.post('/api/v1/users', {
-    username,
-    password_cipher: enc?.cipher,
-    key_id: enc?.key_id,
-    display_name: display_name ?? null,
-    is_admin,
+  return withFreshPubkey(async () => {
+    const enc = await encryptField(password)
+    return api.post('/api/v1/users', {
+      username,
+      password_cipher: enc?.cipher,
+      key_id: enc?.key_id,
+      display_name: display_name ?? null,
+      is_admin,
+    })
   })
 }
 
@@ -85,12 +91,21 @@ export interface UserBrief {
   username: string
   display_name?: string | null
   is_admin?: boolean
+  is_disabled?: boolean
   created_at: string
 }
 
-/** 列出全部用户 */
-export function listUsers() {
-  return api.get<UserBrief[]>('/api/v1/users')
+/** 用户列表分页响应（对齐后端 PaginatedResponse） */
+export interface UserListResponse {
+  items: UserBrief[]
+  total: number
+  page: number
+  page_size: number
+}
+
+/** 列出用户（admin）。支持 q（用户名/姓名模糊）+ is_admin（角色）服务端筛选 + 分页。 */
+export function listUsers(params?: { q?: string; is_admin?: boolean; page?: number; page_size?: number }) {
+  return api.get<UserListResponse>('/api/v1/users', { params })
 }
 
 /**
@@ -107,10 +122,12 @@ export function searchUsers(q: string, limit = 10) {
 
 /** 管理员重置任意用户密码（不需要旧密码） */
 export async function adminResetPassword(userId: number, new_password: string) {
-  const enc = await encryptField(new_password)
-  return api.put(`/api/v1/users/${userId}/password`, {
-    new_password_cipher: enc?.cipher,
-    key_id: enc?.key_id,
+  return withFreshPubkey(async () => {
+    const enc = await encryptField(new_password)
+    return api.put(`/api/v1/users/${userId}/password`, {
+      new_password_cipher: enc?.cipher,
+      key_id: enc?.key_id,
+    })
   })
 }
 
@@ -120,15 +137,52 @@ export async function adminResetPassword(userId: number, new_password: string) {
  * 字段语义（对应后端 UserUpdate schema）：
  * - display_name: 传字符串 → 改为该值；传空字符串 "" → 清空；传 null/undefined → 不修改
  * - is_admin:     传布尔值 → 修改角色；传 null/undefined → 不修改
+ * - is_disabled:  传布尔值 → 禁用/启用；传 null/undefined → 不修改
  */
 export function adminUpdateUser(
   userId: number,
-  patch: { display_name?: string | null; is_admin?: boolean | null },
+  patch: { display_name?: string | null; is_admin?: boolean | null; is_disabled?: boolean | null },
+  options?: { silent?: boolean },
 ) {
-  return api.patch<UserBrief>(`/api/v1/users/${userId}`, patch)
+  return api.patch<UserBrief>(`/api/v1/users/${userId}`, patch, { silent: options?.silent })
 }
 
 /** 删除用户 */
-export function deleteUser(userId: number) {
-  return api.delete(`/api/v1/users/${userId}`)
+export function deleteUser(userId: number, options?: { silent?: boolean }) {
+  return api.delete(`/api/v1/users/${userId}`, { silent: options?.silent })
+}
+
+/* ---------- 统一批量操作（一次请求处理多个用户） ---------- */
+
+export type UserBatchAction = 'reset_password' | 'disable' | 'delete'
+
+export interface UserBatchFailure {
+  user_id: number
+  username?: string | null
+  message: string
+}
+
+export interface UserBatchResult {
+  total: number
+  success: number
+  failed: UserBatchFailure[]
+}
+
+/**
+ * 统一批量接口：reset_password（需新密码）/ disable / delete。
+ * 成功计数 + 逐条失败原因都在一次响应里返回，不再按选中数调 N 次接口。
+ */
+export async function batchUsers(
+  action: UserBatchAction,
+  userIds: number[],
+  newPassword?: string,
+) {
+  return withFreshPubkey(async () => {
+    const enc = newPassword ? await encryptField(newPassword) : null
+    return api.post<UserBatchResult>('/api/v1/users/batch', {
+      action,
+      user_ids: userIds,
+      ...(enc ? { new_password_cipher: enc.cipher, key_id: enc.key_id } : {}),
+    })
+  })
 }

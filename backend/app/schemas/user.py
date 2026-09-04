@@ -11,6 +11,7 @@ from app.crypto import decrypt_credential_fields
 # 密码强度规则（V1 简化）
 # - 长度 8-128
 # - 必须同时含：大写字母、小写字母、数字
+# - 不含任何空白字符（空格/制表符/换行，防止首尾空格误输入导致登录失败）
 # - 暂不强制特殊字符（容易劝退测试同学），但允许；不引入字典攻击检测
 # 这是显式产品要求，写一遍函数让 PasswordReset / UserCreate / PasswordChange 共用，
 # 避免每个 schema 各写一份正则、口径漂移。
@@ -31,6 +32,8 @@ def _validate_password_strength(v: str) -> str:
         raise ValueError("密码必须是字符串")
     if len(v) < _PW_LEN_MIN or len(v) > _PW_LEN_MAX:
         raise ValueError(f"长度需在 {_PW_LEN_MIN}-{_PW_LEN_MAX} 位")
+    if re.search(r"\s", v):
+        raise ValueError("不能包含空格或其它空白字符")
     for pat, msg in _PW_PATTERNS:
         if not pat.search(v):
             raise ValueError(msg)
@@ -47,6 +50,7 @@ class UserRead(BaseModel):
     username: str
     display_name: str | None = None
     is_admin: bool = False
+    is_disabled: bool = False
     created_at: datetime
 
 
@@ -87,6 +91,8 @@ class UserUpdate(BaseModel):
     display_name: str | None = Field(None, max_length=100, description="姓名 / 显示名")
     # 是否管理员；None 表示不修改
     is_admin: bool | None = Field(None, description="是否为管理员")
+    # 是否禁用；None 表示不修改（禁用≠删除，数据保留、可恢复）
+    is_disabled: bool | None = Field(None, description="是否禁用")
 
 
 class PasswordChange(BaseModel):
@@ -132,3 +138,48 @@ class PasswordReset(BaseModel):
     @classmethod
     def _strong_password(cls, v: str) -> str:
         return _validate_password_strength(v)
+
+
+class UserBatchRequest(BaseModel):
+    """POST /api/v1/users/batch 的请求体 - 统一批量操作，一次请求处理多个用户。
+
+    action：
+    - reset_password：重置密码（需 new_password，强度规则与单用户重置一致）
+    - disable：批量禁用（跳过自己和管理员，逐条说明）
+    - delete：批量删除（跳过自己和管理员；名下项目保留并转给操作人）
+    """
+
+    action: str = Field(..., description="reset_password / disable / delete")
+    user_ids: list[int] = Field(..., min_length=1, max_length=100, description="目标用户 ID")
+    new_password: str = Field(default="", description="reset_password 时的新密码（明文兼容）")
+    new_password_cipher: str | None = Field(None, description="RSA-OAEP 加密的新密码")
+    key_id: str | None = Field(None, description="公钥 ID")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decrypt(cls, data):
+        return decrypt_credential_fields(data)
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.action not in ("reset_password", "disable", "delete"):
+            raise ValueError("action 仅支持 reset_password / disable / delete")
+        if self.action == "reset_password":
+            _validate_password_strength(self.new_password)
+        return self
+
+
+class BatchFailure(BaseModel):
+    """批量操作中单条失败的原因。"""
+
+    user_id: int
+    username: str | None = None
+    message: str
+
+
+class UserBatchResult(BaseModel):
+    """批量操作结果：成功计数 + 逐条失败原因。"""
+
+    total: int
+    success: int
+    failed: list[BatchFailure] = Field(default_factory=list)

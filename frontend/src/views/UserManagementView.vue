@@ -20,76 +20,148 @@
         <div class="um-actions">
           <el-input
             v-model="kw"
-            placeholder="按用户名搜索"
+            placeholder="用户名 / 姓名搜索"
             clearable
             size="default"
             style="width: 220px"
-            @clear="kw = ''"
           >
             <template #prefix>
               <el-icon><search /></el-icon>
             </template>
           </el-input>
-          <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+          <el-select
+            v-model="roleFilter"
+            placeholder="角色"
+            clearable
+            style="width: 130px"
+          >
+            <el-option label="管理员" value="admin" />
+            <el-option label="普通用户" value="normal" />
+          </el-select>
+          <el-button :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
+          <el-button @click="onResetFilters">重置</el-button>
           <el-button type="primary" :icon="Plus" @click="openCreateDialog">新建用户</el-button>
         </div>
       </header>
 
+      <div class="um-batchbar">
+        <span class="um-batchcount">
+          已选
+          <el-button
+            link
+            type="primary"
+            :disabled="selectedCount === 0"
+            class="um-batchcount-num"
+            @click="selectedVisible = true"
+          >{{ selectedCount }}</el-button>
+          个
+        </span>
+        <el-button link type="primary" :disabled="selectedCount === 0" @click="clearSelection">清空</el-button>
+        <el-button size="small" :icon="Key" :disabled="selectedCount === 0" @click="openBatchResetDialog">批量重置密码</el-button>
+        <el-button
+          size="small"
+          type="warning"
+          plain
+          :icon="Lock"
+          :disabled="batchDisableForbidden !== ''"
+          :title="batchDisableForbidden"
+          @click="onBatchDisableAsk"
+        >批量禁用</el-button>
+        <el-button
+          size="small"
+          type="danger"
+          plain
+          :icon="Delete"
+          :disabled="batchDeleteForbidden !== ''"
+          :title="batchDeleteForbidden"
+          @click="onBatchDeleteAsk"
+        >批量删除</el-button>
+      </div>
+
       <el-table
+        ref="tableRef"
         v-loading="loading"
-        :data="filtered"
+        :data="rows"
         stripe
         empty-text="暂无用户"
         class="um-table"
+        row-key="id"
+        @selection-change="onSelectionChange"
       >
-        <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column prop="username" label="用户名" min-width="200">
+        <el-table-column type="selection" width="44" :selectable="selectable" :reserve-selection="true" />
+        <el-table-column type="index" label="#" width="44" />
+        <el-table-column prop="id" label="ID" width="50" />
+        <el-table-column prop="username" label="用户名" min-width="100">
           <template #default="{ row }">
             <span class="um-name">{{ row.username }}</span>
             <el-tag v-if="row.id === authStore.user?.id" size="small" type="info" class="um-me-tag">我</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="display_name" label="姓名" min-width="140">
+        <el-table-column prop="display_name" label="姓名" min-width="70">
           <template #default="{ row }">
             <span v-if="row.display_name">{{ row.display_name }}</span>
             <span v-else class="um-empty">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="角色" width="110">
+        <el-table-column label="角色" width="90">
           <template #default="{ row }">
             <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
             <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" label="创建时间" width="200">
+        <el-table-column label="状态" width="76">
           <template #default="{ row }">
-            <span :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+            <el-tag v-if="row.is_disabled" type="danger" size="small">已禁用</el-tag>
+            <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="320" align="right">
+        <el-table-column prop="created_at" label="创建时间" width="190">
+          <template #default="{ row }">
+            <span class="um-nowrap" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="390" align="right" class-name="um-ops-cell">
           <template #default="{ row }">
             <el-button size="small" :icon="Edit" @click="openEditDialog(row)">编辑</el-button>
             <el-button size="small" :icon="Key" @click="openResetDialog(row)">重置密码</el-button>
+            <el-button
+              size="small"
+              :type="row.is_disabled ? 'success' : 'warning'"
+              plain
+              :icon="row.is_disabled ? Unlock : Lock"
+              :disabled="disableForbidden(row) !== ''"
+              :title="disableForbidden(row)"
+              @click="onToggleDisableAsk(row)"
+            >{{ row.is_disabled ? '启用' : '禁用' }}</el-button>
             <el-tooltip
-              v-if="row.id === authStore.user?.id"
-              content="不能删除当前登录用户"
+              v-if="deleteForbidden(row) !== ''"
+              :content="deleteForbidden(row)"
               placement="top"
             >
               <el-button size="small" type="danger" plain disabled :icon="Delete">删除</el-button>
             </el-tooltip>
-            <el-popconfirm
+            <el-button
               v-else
-              :title="`确认删除用户「${row.username}」？此操作不可恢复`"
-              width="240"
-              @confirm="onDelete(row)"
-            >
-              <template #reference>
-                <el-button size="small" type="danger" plain :icon="Delete">删除</el-button>
-              </template>
-            </el-popconfirm>
+              size="small"
+              type="danger"
+              plain
+              :icon="Delete"
+              @click="onDeleteAsk(row)"
+            >删除</el-button>
           </template>
         </el-table-column>
       </el-table>
+
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100, 200]"
+        :total="total"
+        layout="prev, pager, next, sizes, total"
+        class="um-pagination"
+        @current-change="load"
+        @size-change="onSizeChange"
+      />
     </section>
 
     <!-- 新建用户 -->
@@ -114,10 +186,11 @@
         </el-form-item>
         <el-form-item label="初始密码" prop="password">
           <el-input
-            v-model="createForm.password"
+            v-no-space v-model="createForm.password"
             type="password"
             show-password
-            placeholder="长度 8-128，含大小写 + 数字"
+            placeholder="长度 8-128，含大小写 + 数字，不含空格"
+            maxlength="128"
           />
           <password-strength :value="createForm.password" />
         </el-form-item>
@@ -143,20 +216,82 @@
       >
         <el-form-item label="新密码" prop="new_password">
           <el-input
-            v-model="resetForm.new_password"
+            v-no-space v-model="resetForm.new_password"
             type="password"
             show-password
-            placeholder="长度 8-128，含大小写 + 数字"
+            placeholder="长度 8-128，含大小写 + 数字，不含空格"
+            maxlength="128"
           />
           <password-strength :value="resetForm.new_password" />
         </el-form-item>
         <el-form-item label="确认新密码" prop="confirm_password">
-          <el-input v-model="resetForm.confirm_password" type="password" show-password />
+          <el-input v-no-space v-model="resetForm.confirm_password" type="password" show-password maxlength="128" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="resetVisible = false">取消</el-button>
         <el-button type="primary" :loading="resetLoading" @click="onReset">提交</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 批量重置密码 -->
+    <el-dialog v-model="batchResetVisible" title="批量重置密码" width="460px">
+      <p class="um-batchreset-tip">
+        将把选中 {{ selectedCount }} 个用户（{{ batchResetNames }}）的密码重置为下方新密码。
+      </p>
+      <el-form
+        ref="batchResetFormRef"
+        :model="batchResetForm"
+        :rules="batchResetRules"
+        label-position="top"
+        @keyup.enter="onBatchReset"
+      >
+        <el-form-item label="新密码" prop="new_password">
+          <el-input
+            v-no-space v-model="batchResetForm.new_password"
+            type="password"
+            show-password
+            placeholder="长度 8-128，含大小写 + 数字，不含空格"
+            maxlength="128"
+          />
+          <password-strength :value="batchResetForm.new_password" />
+        </el-form-item>
+        <el-form-item label="确认新密码" prop="confirm_password">
+          <el-input v-no-space v-model="batchResetForm.confirm_password" type="password" show-password maxlength="128" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchResetVisible = false">取消</el-button>
+        <el-button type="primary" :loading="batchResetLoading" @click="onBatchReset">提交</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 已选清单：点“已选 N 个”查看，可逐个取消勾选 -->
+    <el-dialog v-model="selectedVisible" title="已选用户" width="480px">
+      <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
+        <el-table-column type="index" label="#" width="44" />
+        <el-table-column prop="username" label="用户名" min-width="120" />
+        <el-table-column prop="display_name" label="姓名" min-width="100">
+          <template #default="{ row }">
+            <span v-if="row.display_name">{{ row.display_name }}</span>
+            <span v-else class="um-empty">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="角色" width="90">
+          <template #default="{ row }">
+            <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
+            <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="right">
+          <template #default="{ row }">
+            <el-button link type="danger" size="small" @click="unselectUser(row.id)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="clearSelection">清空</el-button>
+        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
       </template>
     </el-dialog>
 
@@ -202,50 +337,290 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Delete, Edit, Key, Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Delete, Edit, Key, Lock, Plus, Search, Unlock } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import PasswordStrength from '@/components/PasswordStrength.vue'
+import { confirmAction } from '@/utils/confirm'
 import { validatePassword } from '@/utils/passwordRules'
 import { formatTime } from '@/utils/datetime'
 import {
   adminResetPassword,
   adminUpdateUser,
+  batchUsers,
   createUser,
   deleteUser,
   listUsers,
+  type UserBatchResult,
   type UserBrief,
 } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
 const authStore = useAuthStore()
 
-/* ---------- 列表 ---------- */
+/* ---------- 列表（服务端筛选：关键词用户名/姓名 + 角色 + 分页） ---------- */
 const loading = ref(false)
 const rows = ref<UserBrief[]>([])
 const kw = ref('')
-const total = computed(() => rows.value.length)
-const filtered = computed(() => {
-  const q = kw.value.trim().toLowerCase()
-  if (!q) return rows.value
-  return rows.value.filter((r) => r.username.toLowerCase().includes(q))
-})
+const roleFilter = ref<'' | 'admin' | 'normal'>('')
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 
 onMounted(load)
 
 async function load() {
   loading.value = true
   try {
-    const res = await listUsers()
-    rows.value = res.data
+    const q = kw.value.trim()
+    const res = await listUsers({
+      ...(q ? { q } : {}),
+      ...(roleFilter.value === 'admin'
+        ? { is_admin: true }
+        : roleFilter.value === 'normal' ? { is_admin: false } : {}),
+      page: page.value,
+      page_size: pageSize.value,
+    })
+    rows.value = res.data.items
+    total.value = res.data.total
+    // 用本页新鲜数据刷新缓存里的同 id 记录，避免批量操作读到过期状态
+    for (const r of rows.value) {
+      if (selectedMap.value.has(r.id)) selectedMap.value.set(r.id, r)
+    }
+    // 按缓存回显本页勾选（reserve-selection 之外的双保险）
+    await nextTick()
+    syncCheckedFromCache()
+    // 当前页因删除变空时自动退一页（第一页除外）
+    if (rows.value.length === 0 && page.value > 1) {
+      page.value -= 1
+      await load()
+    }
   } finally {
     loading.value = false
   }
 }
 
-/* 时间格式化复用全站工具，避免每个页面各写一份 */
+/** 改筛选条件后从第一页查 */
+function onQuery() {
+  page.value = 1
+  load()
+}
+
+/** 切换每页条数后从第一页查 */
+function onSizeChange() {
+  page.value = 1
+  load()
+}
+
+function onResetFilters() {
+  kw.value = ''
+  roleFilter.value = ''
+  onQuery()
+}
+
+/* ---------- 禁用 / 启用（非删除，保留数据；不能禁用自己） ---------- */
+/** 禁用按钮的禁用原因（空串=可点）：自己 / 管理员（须先降级）/ 已禁用态走启用不受限 */
+function disableForbidden(row: UserBrief): string {
+  if (row.is_disabled) return ''
+  if (row.id === authStore.user?.id) return '不能禁用当前登录用户'
+  if (row.is_admin) return '管理员需先设为普通用户才能禁用'
+  return ''
+}
+/** 删除按钮的禁用原因（空串=可点） */
+function deleteForbidden(row: UserBrief): string {
+  if (row.id === authStore.user?.id) return '不能删除当前登录用户'
+  if (row.is_admin) return '管理员需先设为普通用户才能删除'
+  return ''
+}
+async function onToggleDisableAsk(row: UserBrief) {
+  if (disableForbidden(row) !== '') return
+  const ok = await confirmAction(
+    row.is_disabled
+      ? `确认启用用户「${row.username}」？`
+      : `确认禁用用户「${row.username}」？禁用后无法登录`,
+    '确认',
+  )
+  if (ok) await onToggleDisable(row)
+}
+async function onToggleDisable(row: UserBrief) {
+  try {
+    await adminUpdateUser(row.id, { is_disabled: !row.is_disabled })
+    ElMessage.success(row.is_disabled ? `已启用用户 ${row.username}` : `已禁用用户 ${row.username}`)
+    await load()
+  } catch {
+    /* 拦截器已提示（如不能禁用自己） */
+  }
+}
+
+/* ---------- 选择（跨页缓存：翻页/重查不丢勾选；自己不可勾选） ---------- */
+const tableRef = ref<any>(null)
+/** 全选集缓存（翻页/筛选后仍保留），key 为用户 id */
+const selectedMap = ref(new Map<number, UserBrief>())
+const selectedCount = computed(() => selectedMap.value.size)
+const selectedList = computed(() => [...selectedMap.value.values()])
+/** 勾选中含管理员时整组禁用批量删/禁（须先降级；重置密码不受影响） */
+const hasSelectedAdmin = computed(() => selectedList.value.some(r => r.is_admin))
+const batchDeleteForbidden = computed(() => {
+  if (selectedCount.value === 0) return '请先勾选用户'
+  if (hasSelectedAdmin.value) return '勾选中含管理员，请先取消勾选或将其设为普通用户'
+  return ''
+})
+const batchDisableForbidden = computed(() => {
+  if (selectedCount.value === 0) return '请先勾选用户'
+  if (hasSelectedAdmin.value) return '勾选中含管理员，请先取消勾选或将其设为普通用户'
+  return ''
+})
+
+function selectable(row: UserBrief) {
+  return row.id !== authStore.user?.id
+}
+/**
+ * 合并本页勾选变化进缓存（无论事件给的是本页还是全量选中都正确）：
+ * 本页出现但未被选中的从缓存剔除，选中的并入缓存。
+ */
+function onSelectionChange(pageSelected: UserBrief[]) {
+  const pageIds = new Set(rows.value.map(r => r.id))
+  const checked = new Set(pageSelected.map(r => r.id))
+  for (const id of pageIds) {
+    if (checked.has(id)) {
+      const row = rows.value.find(r => r.id === id)
+      if (row) selectedMap.value.set(id, row)
+    } else {
+      selectedMap.value.delete(id)
+    }
+  }
+  // 事件若带回全量选中（含其它页），一并并入，避免 reserve-selection 内外不一致
+  for (const r of pageSelected) {
+    if (!pageIds.has(r.id)) selectedMap.value.set(r.id, r)
+  }
+}
+function clearSelection() {
+  selectedMap.value.clear()
+  tableRef.value?.clearSelection?.()
+}
+/** 按缓存回显本页勾选（翻页/查询/单条操作后回显用；双向同步） */
+function syncCheckedFromCache() {
+  if (!tableRef.value?.toggleRowSelection) return
+  for (const r of rows.value) {
+    tableRef.value.toggleRowSelection(r, selectedMap.value.has(r.id))
+  }
+}
+/** 已选列表里逐个取消勾选 */
+function unselectUser(id: number) {
+  selectedMap.value.delete(id)
+  const row = rows.value.find(r => r.id === id)
+  if (row) tableRef.value?.toggleRowSelection(row, false)
+}
+const selectedVisible = ref(false)
+
+/* ---------- 批量操作（统一单接口，一次请求处理全部选中） ---------- */
+/** 批量结果 toast：成功计数 + 逐条失败原因（用户名：原因） */
+function toastBatchResult(verb: string, res: UserBatchResult) {
+  if (res.failed.length === 0) {
+    ElMessage.success(`已${verb}${res.success}个用户`)
+  } else {
+    const reasons = res.failed.map(f => `${f.username || f.user_id}：${f.message}`).join('；')
+    ElMessage.warning(`${verb}完成：成功${res.success}个，失败${res.failed.length}个（${reasons}）`)
+  }
+}
+async function onBatchDeleteAsk() {
+  if (batchDeleteForbidden.value !== '') return
+  const targets = [...selectedList.value]
+  const names = targets.map(r => r.username).join('、')
+  const ok = await confirmAction(
+    `确认删除选中的 ${targets.length} 个用户（${names}）？其名下项目将保留并转给你`,
+    '批量删除确认',
+  )
+  if (!ok) return
+  try {
+    const { data } = await batchUsers('delete', targets.map(r => r.id))
+    clearSelection()
+    await load()
+    toastBatchResult('删除', data)
+  } catch {
+    /* 拦截器已提示 */
+  }
+}
+
+async function onBatchDisableAsk() {
+  if (batchDisableForbidden.value !== '') return
+  const targets = [...selectedList.value]
+  const ok = await confirmAction(
+    `确认禁用选中的 ${targets.length} 个用户？禁用后无法登录`,
+    '批量禁用确认',
+  )
+  if (!ok) return
+  try {
+    const { data } = await batchUsers('disable', targets.map(r => r.id))
+    clearSelection()
+    await load()
+    toastBatchResult('禁用', data)
+  } catch {
+    /* 拦截器已提示 */
+  }
+}
+
+/* ---------- 批量重置密码（一次输入新密码，应用到全部选中用户） ---------- */
+const batchResetVisible = ref(false)
+const batchResetLoading = ref(false)
+const batchResetFormRef = ref<FormInstance>()
+const batchResetForm = reactive({ new_password: '', confirm_password: '' })
+const batchResetRules: FormRules = {
+  new_password: [
+    { required: true, message: '请输入新密码', trigger: 'blur' },
+    {
+      validator: (_r, v: string, cb) => {
+        const err = validatePassword(v)
+        if (err) cb(new Error(err))
+        else cb()
+      },
+      trigger: 'blur',
+    },
+  ],
+  confirm_password: [
+    { required: true, message: '请再次输入新密码', trigger: 'blur' },
+    {
+      validator: (_r, v: string, cb) => {
+        if (v !== batchResetForm.new_password) cb(new Error('两次输入不一致'))
+        else cb()
+      },
+      trigger: 'blur',
+    },
+  ],
+}
+const batchResetNames = computed(() => {
+  const names = selectedList.value.map(r => r.username)
+  return names.length <= 5 ? names.join('、') : `${names.slice(0, 5).join('、')}等`
+})
+function openBatchResetDialog() {
+  if (selectedMap.value.size === 0) return
+  batchResetForm.new_password = ''
+  batchResetForm.confirm_password = ''
+  batchResetVisible.value = true
+}
+async function onBatchReset() {
+  if (!batchResetFormRef.value) return
+  const valid = await batchResetFormRef.value.validate().catch(() => false)
+  if (!valid) return
+  batchResetLoading.value = true
+  const targets = [...selectedList.value]
+  try {
+    const { data } = await batchUsers(
+      'reset_password',
+      targets.map(r => r.id),
+      batchResetForm.new_password,
+    )
+    batchResetVisible.value = false
+    clearSelection()
+    toastBatchResult('重置密码', data)
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    batchResetLoading.value = false
+  }
+}
 
 /* ---------- 新建 ---------- */
 const createVisible = ref(false)
@@ -354,10 +729,16 @@ async function onReset() {
   }
 }
 
-/* ---------- 删除 ---------- */
+/* ---------- 删除（物理删除，连带其项目；先中央弹窗确认） ---------- */
+async function onDeleteAsk(row: UserBrief) {
+  if (deleteForbidden(row) !== '') return
+  const ok = await confirmAction(`确认删除用户「${row.username}」？其名下项目将保留并转给你`, '删除确认')
+  if (ok) await onDelete(row)
+}
 async function onDelete(row: UserBrief) {
   await deleteUser(row.id)
   ElMessage.success(`已删除用户 ${row.username}`)
+  selectedMap.value.delete(row.id)
   await load()
 }
 
@@ -452,6 +833,36 @@ async function onEdit() {
   width: 100%;
 }
 
+/* 批量操作条：已选计数 + 三个批量按钮 */
+.um-batchbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.um-batchcount {
+  font-size: 12.5px;
+  color: var(--mp-color-text-secondary);
+  margin-right: 4px;
+  display: inline-flex;
+  align-items: center;
+}
+/* 已选计数可点：空选时禁用态，没有 hover  affordance 误导 */
+.um-batchcount-num {
+  font-size: 12.5px;
+  padding: 0 2px;
+}
+.um-batchreset-tip {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--mp-color-text-regular);
+}
+.um-pagination {
+  padding: 8px 12px;
+  border-top: 1px solid #ebeef5;
+  justify-content: flex-end;
+}
+
 .um-name {
   font-weight: 500;
   color: var(--mp-color-text-primary);
@@ -462,6 +873,14 @@ async function onEdit() {
 
 .um-empty {
   color: var(--mp-color-text-placeholder, #94a3b8);
+}
+.um-nowrap {
+  white-space: nowrap;
+}
+
+/* 操作列 4 个按钮强制不换行（之前 330px 差十几像素导致删除掉到第二行） */
+.um-table :deep(.um-ops-cell .cell) {
+  white-space: nowrap;
 }
 
 .um-switch-tip {

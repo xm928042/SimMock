@@ -15,6 +15,10 @@ class ExampleBase(BaseModel):
     match_headers: dict[str, Any] | None = None
     match_query: dict[str, Any] | None = None
     match_body: dict[str, Any] | None = None
+    # 路由模式：all=全部条件同时满足（默认），any=任一条件满足
+    match_mode: Literal["all", "any"] = "all"
+    # 路径参数匹配条件：{"id": {"operator": "equalTo", "value": "123"}}
+    match_path_params: dict[str, Any] | None = None
     # 数据银行前置步骤：[{"op_id": 5}, ...]，渲染前按序执行并注入 ${vars.bank.*}
     # 上限 10 步：公开 mock 端点上防止超长步骤列表串行放大外部调用时长
     pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
@@ -74,6 +78,8 @@ class ExampleUpdate(BaseModel):
     match_headers: dict[str, Any] | None = None
     match_query: dict[str, Any] | None = None
     match_body: dict[str, Any] | None = None
+    match_mode: Literal["all", "any"] | None = None
+    match_path_params: dict[str, Any] | None = None
     pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
     status_code: int | None = Field(None, ge=100, le=599)
     response_headers: dict[str, Any] | None = None
@@ -97,6 +103,8 @@ class ExampleRead(BaseModel):
     match_headers: dict[str, Any] | None
     match_query: dict[str, Any] | None
     match_body: dict[str, Any] | None
+    match_mode: str = "all"
+    match_path_params: dict[str, Any] | None
     pre_steps: list[dict[str, Any]] | None = None
     status_code: int
     response_headers: dict[str, Any] | None

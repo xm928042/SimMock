@@ -414,3 +414,40 @@ async def test_template_beats_contains_beats_regex(session):
     r = await match_request(session, "demo", "GET", "/orders/42", {}, {})
     assert r is not None and r.api.id == a_contains.id, "contains 应优先于 regex"
 
+
+
+def _ex(name: str, default: bool = False, **conds) -> ApiExample:
+    """构造纯内存 example（select_example 是纯函数，无需落库）。"""
+    return ApiExample(api_id=1, name=name, is_default=default, **conds)
+
+
+def test_default_with_unmet_conditions_not_selected():
+    """默认模板配了条件也必须满足；不满足则返回 None（外层 404）。"""
+    d = _ex("d", default=True, match_query={"q": {"operator": "equalTo", "value": "1"}})
+    assert select_example([d], {}, {"q": "2"}) is None
+    assert select_example([d], {}, {}) is None
+
+
+def test_default_with_met_conditions_selected():
+    d = _ex("d", default=True, match_query={"q": {"operator": "equalTo", "value": "1"}})
+    assert select_example([d], {}, {"q": "1"}) is d
+
+
+def test_empty_default_still_catch_all():
+    d = _ex("d", default=True)
+    assert select_example([d], {}, {"anything": "x"}) is d
+
+
+def test_non_default_beats_default():
+    d = _ex("d", default=True)
+    s = _ex("s", match_query={"q": "1"})
+    assert select_example([d, s], {}, {"q": "1"}) is s
+
+
+def test_multiple_defaults_first_matching_wins():
+    cond = _ex("cond", default=True, match_query={"q": "1"})
+    pure = _ex("pure", default=True)
+    # 条件 default 不满足时，空条件 default 兜底
+    assert select_example([cond, pure], {}, {"q": "2"}) is pure
+    # 条件满足时按顺序命中第一个
+    assert select_example([cond, pure], {}, {"q": "1"}) is cond

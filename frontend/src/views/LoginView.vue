@@ -8,13 +8,12 @@
             <img class="brand-logo" src="/logo.svg" alt="易摹 SimMock" />
             <div class="brand-title">易摹<br />SimMock</div>
           </div>
-          <p class="brand-desc">接口未动，数据先行</p>
           <div class="terminal">
             <div class="terminal-header">
               <span class="td red"></span>
               <span class="td yellow"></span>
               <span class="td green"></span>
-              <span class="terminal-title">simmock — zsh</span>
+              <span class="terminal-title">易摹 SimMock - zsh</span>
             </div>
             <div class="terminal-body">
               <span ref="typeTarget" class="type-target"><span class="cursor"></span></span>
@@ -163,12 +162,18 @@ async function onSubmit() {
     router.replace(redirect)
   } catch (err: any) {
     const data = err?.response?.data
-    const msg =
-      data?.message ||
-      data?.detail ||
-      (typeof data === 'string' ? data : '') ||
-      err?.message ||
-      '登录失败，请稍后再试'
+    const detail = data?.detail
+    // 422 detail 是数组（含 input 回显的 password_cipher，绝不能直接渲染）：
+    // 只取第一条的人话 msg，去掉 pydantic 的 "Value error, " 前缀
+    let msg: string = data?.message || ''
+    if (!msg) {
+      if (typeof detail === 'string') msg = detail
+      else if (Array.isArray(detail)) msg = detail[0]?.msg ?? ''
+    }
+    msg = msg.replace(/^Value error, /, '')
+    // 公钥轮换的兜底（正常走 withFreshPubkey 自动重试，用户基本看不到）
+    if (msg.includes('key_id')) msg = '登录超时，请重试'
+    if (!msg) msg = err?.message || '登录失败，请稍后再试'
     // 失败：输入区轻微抖动 + 下方红字提示（而非弹条/alert）
     errorText.value = msg
     triggerShake()
@@ -190,11 +195,14 @@ function triggerShake() {
 // ===== 左侧终端 JSON 流式输出（打字机）=====
 const CODE_SEGMENTS: Array<{ text: string; cls?: string }> = [
   { text: '{' },
+  { text: '\n  "code": ', cls: 'key' },
+  { text: '200', cls: 'number' },
+  { text: ',' },
   { text: '\n  "name": ', cls: 'key' },
   { text: '"易摹 SimMock"', cls: 'string' },
   { text: ',' },
-  { text: '\n  "code": ', cls: 'key' },
-  { text: '200', cls: 'number' },
+  { text: '\n  "title": ', cls: 'key' },
+  { text: '"化繁为易，以摹代真"', cls: 'string' },
   { text: ',' },
   { text: '\n  "status": ', cls: 'key' },
   { text: '"ready"', cls: 'string' },
@@ -256,7 +264,10 @@ function applyAccount() {
   align-items: center;
   justify-content: center;
   padding: 32px 20px;
-  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #312e81 100%);
+  background: 
+    radial-gradient(circle at 20% 30%, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
+    radial-gradient(circle at 80% 70%, rgba(139, 92, 246, 0.12) 0%, transparent 50%),
+    linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #312e81 100%);
 }
 
 .login-card {
@@ -307,7 +318,7 @@ function applyAccount() {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 36px;
+  gap: 24px;
   position: relative;
   z-index: 1;
 }
@@ -341,7 +352,7 @@ function applyAccount() {
 
 /* 终端窗口（左侧 JSON 流式输出）*/
 .terminal {
-  width: 320px;
+  width: 380px;
   max-width: 100%;
   background: rgba(0, 0, 0, 0.4);
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -375,7 +386,7 @@ function applyAccount() {
 }
 .terminal-body {
   padding: 18px 16px;
-  min-height: 152px;
+  min-height: 220px;
   font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, Menlo, monospace;
   font-size: 13px;
   line-height: 1.8;

@@ -2,8 +2,8 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import delete, select, update
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -18,9 +18,12 @@ from app.schemas.user import (
     UserUpdate,
     PasswordChange,
     PasswordReset,
+    UserBatchRequest,
+    BatchFailure,
+    UserBatchResult,
 )
+from app.schemas.common import PaginatedResponse
 from app.security import hash_password, verify_password
-from app.services.cascade import cascade_delete_projects
 
 router = APIRouter()
 
@@ -106,14 +109,35 @@ async def create_user(
     return new_user
 
 
-@router.get("/users", response_model=list[UserRead])
+@router.get("/users", response_model=PaginatedResponse[UserRead])
 async def list_users(
     session: Annotated[AsyncSession, Depends(get_session)],
     _: Annotated[User, Depends(require_admin)],
+    q: Annotated[str | None, Query(description="按用户名/姓名模糊搜索")] = None,
+    is_admin: Annotated[bool | None, Query(description="按角色筛选：true=管理员，false=普通用户")] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
-    """列出全部用户。仅 admin 可调；V1 用户量不大，不分页，按 id 升序返回。"""
-    rows = (await session.execute(select(User).order_by(User.id.asc()))).scalars().all()
-    return rows
+    """列出用户。仅 admin 可调，按 id 升序分页返回。
+    支持 q（用户名/姓名模糊）+ is_admin（角色）服务端筛选，替代前端内存过滤。"""
+    stmt = select(User)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(User.username.like(like), User.display_name.like(like)))
+    if is_admin is not None:
+        stmt = stmt.where(User.is_admin.is_(is_admin))
+
+    total = (
+        await session.execute(select(func.count()).select_from(stmt.subquery()))
+    ).scalar_one()
+    rows = (
+        await session.execute(
+            stmt.order_by(User.id.asc()).offset((page - 1) * page_size).limit(page_size)
+        )
+    ).scalars().all()
+    return PaginatedResponse[UserRead](
+        items=list(rows), total=total, page=page, page_size=page_size
+    )
 
 
 @router.put("/users/{user_id}/password", status_code=204)
@@ -141,11 +165,13 @@ async def admin_update_user(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(require_admin)],
 ):
-    """管理员修改用户的基础信息（姓名 / 角色）。
+    """管理员修改用户的基础信息（姓名 / 角色 / 禁用状态）。
 
     业务规则：
     - 仅 admin 可调
     - 不能把自己「降级」为普通用户（避免一不小心把所有 admin 都拿掉，造成系统失锁）
+    - 不能禁用自己（否则当前 token 立刻失效把自己锁在外面）
+    - 不能直接禁用管理员：先将其编辑为普通用户（分两步，避免误伤）
     - display_name 接受空字符串「清空」语义；None 表示「不修改」
     """
     target = (
@@ -169,6 +195,14 @@ async def admin_update_user(
             raise AppError(ErrorCode.BAD_REQUEST, "不能取消自己的管理员权限")
         target.is_admin = new_role
 
+    if "is_disabled" in payload and payload["is_disabled"] is not None:
+        new_disabled = bool(payload["is_disabled"])
+        if target.id == current_user.id and new_disabled:
+            raise AppError(ErrorCode.BAD_REQUEST, "不能禁用当前登录用户")
+        if target.is_admin and new_disabled:
+            raise AppError(ErrorCode.BAD_REQUEST, "不能直接禁用管理员，请先将其设为普通用户")
+        target.is_disabled = new_disabled
+
     await session.commit()
     await session.refresh(target)
     return target
@@ -180,7 +214,12 @@ async def delete_user(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(require_admin)],
 ):
-    """删除用户。仅 admin 可调；不能删自己。"""
+    """删除用户。仅 admin 可调；不能删自己。
+
+    不能直接删除管理员：先将其编辑为普通用户（分两步，避免误伤）。
+    其名下项目予以保留并转给执行删除的管理员（成员/接口/日志原样不动）；
+    其在其它项目里的成员关系删除；存活项目里审计日志的 user_id 置空。
+    """
     if user_id == current_user.id:
         raise AppError(ErrorCode.BAD_REQUEST, "不能删除当前登录用户")
 
@@ -190,17 +229,128 @@ async def delete_user(
     if target is None:
         raise AppError(ErrorCode.NOT_FOUND, f"用户 {user_id} 不存在")
 
-    # DDL 不建外键，手动级联：先删该用户拥有的项目（含子表），
-    # 再删其在其它项目里的成员关系，存活项目里审计日志的 user_id 置空，最后删用户。
+    if target.is_admin:
+        raise AppError(ErrorCode.BAD_REQUEST, "不能直接删除管理员，请先将其设为普通用户")
+
+    # 名下项目保留：转给执行删除的管理员，保证项目始终有负责人，
+    # 成员/接口/目录/日志原样不动
     owned_ids = [
         pid for (pid,) in (
             await session.execute(select(Project.id).where(Project.owner_id == user_id))
         ).all()
     ]
-    await cascade_delete_projects(session, owned_ids)
+    if owned_ids:
+        await session.execute(
+            update(Project)
+            .where(Project.id.in_(owned_ids))
+            .values(owner_id=current_user.id)
+        )
     await session.execute(delete(ProjectMember).where(ProjectMember.user_id == user_id))
     await session.execute(
         update(AuditLog).where(AuditLog.user_id == user_id).values(user_id=None)
     )
     await session.execute(delete(User).where(User.id == user_id))
     await session.commit()
+
+
+@router.post("/users/batch", response_model=UserBatchResult)
+async def batch_operate_users(
+    body: UserBatchRequest,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(require_admin)],
+):
+    """统一批量操作用户。仅 admin 可调，一次请求处理多个用户。
+
+    逐条规则与单用户接口完全一致（自己/管理员的保护都在）：
+    - reset_password：设新密码（强度已在 schema 层校验），自己也允许
+    - disable：跳过自己和管理员
+    - delete：跳过自己和管理员；名下项目保留并转给操作人
+    不存在的 id 记为单条失败。返回成功计数 + 逐条失败原因。
+    """
+    # 去重保序，避免同一 id 被处理两次
+    user_ids = list(dict.fromkeys(body.user_ids))
+    failed: list[BatchFailure] = []
+    success = 0
+
+    targets = (
+        (await session.execute(select(User).where(User.id.in_(user_ids))))
+        .scalars()
+        .all()
+    )
+    by_id = {u.id: u for u in targets}
+    for uid in user_ids:
+        if uid not in by_id:
+            failed.append(BatchFailure(user_id=uid, message="用户不存在"))
+    found = [by_id[uid] for uid in user_ids if uid in by_id]
+
+    if body.action == "reset_password":
+        for target in found:
+            target.password_hash = hash_password(body.new_password)
+            success += 1
+    elif body.action == "disable":
+        for target in found:
+            if target.id == current_user.id:
+                failed.append(
+                    BatchFailure(
+                        user_id=target.id,
+                        username=target.username,
+                        message="不能禁用当前登录用户",
+                    )
+                )
+            elif target.is_admin:
+                failed.append(
+                    BatchFailure(
+                        user_id=target.id,
+                        username=target.username,
+                        message="不能直接禁用管理员，请先将其设为普通用户",
+                    )
+                )
+            else:
+                target.is_disabled = True
+                success += 1
+    else:  # delete
+        for target in found:
+            if target.id == current_user.id:
+                failed.append(
+                    BatchFailure(
+                        user_id=target.id,
+                        username=target.username,
+                        message="不能删除当前登录用户",
+                    )
+                )
+            elif target.is_admin:
+                failed.append(
+                    BatchFailure(
+                        user_id=target.id,
+                        username=target.username,
+                        message="不能直接删除管理员，请先将其设为普通用户",
+                    )
+                )
+            else:
+                owned_ids = [
+                    pid
+                    for (pid,) in (
+                        await session.execute(
+                            select(Project.id).where(Project.owner_id == target.id)
+                        )
+                    ).all()
+                ]
+                if owned_ids:
+                    await session.execute(
+                        update(Project)
+                        .where(Project.id.in_(owned_ids))
+                        .values(owner_id=current_user.id)
+                    )
+                await session.execute(
+                    delete(ProjectMember).where(ProjectMember.user_id == target.id)
+                )
+                await session.execute(
+                    update(AuditLog)
+                    .where(AuditLog.user_id == target.id)
+                    .values(user_id=None)
+                )
+                await session.execute(delete(User).where(User.id == target.id))
+                success += 1
+
+    await session.commit()
+    return UserBatchResult(total=len(user_ids), success=success, failed=failed)

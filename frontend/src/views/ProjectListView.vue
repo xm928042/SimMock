@@ -19,13 +19,22 @@
 
     <section class="surface">
       <div class="toolbar">
-        <el-radio-group v-model="scope" size="default" @change="loadProjects">
+        <el-radio-group v-model="scope" size="default" class="scope-seg" @change="onQuery">
           <el-radio-button value="all">全部</el-radio-button>
           <el-radio-button value="mine">我创建的</el-radio-button>
           <el-radio-button value="joined">我加入的</el-radio-button>
-          <el-radio-button value="public">公共</el-radio-button>
+          <el-radio-button value="public">公开</el-radio-button>
         </el-radio-group>
-        <span class="count" v-if="!loading">共 {{ projects.length }} 个</span>
+        <el-input
+          v-model="keyword"
+          placeholder="搜索编码 / 名称"
+          clearable
+          style="max-width: 260px"
+          :prefix-icon="Search"
+          @keyup.enter="onQuery"
+          @clear="onQuery"
+        />
+        <span class="count" v-if="!loading">共 {{ total }} 个</span>
       </div>
 
       <el-table
@@ -57,28 +66,30 @@
               size="small"
               effect="light"
             >
-              {{ row.is_public ? '公共' : '私有' }}
+              {{ row.is_public ? '公开' : '私有' }}
             </el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
-        <el-table-column label="操作" width="200" fixed="right" align="right">
+        <el-table-column label="操作" width="220" fixed="right" align="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click="openWorkbench(row)">工作台</el-button>
-            <el-button link type="primary" @click="openSettings(row)">设置</el-button>
-            <el-popconfirm
-              title="确认删除该项目？"
-              confirm-button-text="删除"
-              cancel-button-text="取消"
-              @confirm="onDelete(row)"
-            >
-              <template #reference>
-                <el-button link type="danger">删除</el-button>
-              </template>
-            </el-popconfirm>
+            <el-button type="primary" size="small" @click="openWorkbench(row)">工作台</el-button>
+            <el-button v-if="canManage(row)" link type="primary" @click="openSettings(row)">设置</el-button>
+            <el-button v-if="canManage(row)" link type="danger" @click="onDeleteAsk(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
+
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[20, 50, 100, 200]"
+        :total="total"
+        layout="prev, pager, next, sizes, total"
+        class="project-pagination"
+        @current-change="loadProjects"
+        @size-change="onSizeChange"
+      />
     </section>
 
     <!-- 新建项目对话框 -->
@@ -101,7 +112,7 @@
           />
         </el-form-item>
         <el-form-item label="可见性">
-          <el-switch v-model="createForm.is_public" active-text="公共" inactive-text="私有" />
+          <el-switch v-model="createForm.is_public" active-text="公开" inactive-text="私有" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -118,9 +129,10 @@
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Plus } from '@element-plus/icons-vue'
+import { Plus, Search } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
+import { confirmAction } from '@/utils/confirm'
 import {
   createProject,
   deleteProject,
@@ -135,6 +147,10 @@ const auth = useAuthStore()
 const projects = ref<Project[]>([])
 const loading = ref(false)
 const scope = ref<'all' | 'mine' | 'joined' | 'public'>('all')
+const keyword = ref('')
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 
 const createDialogVisible = ref(false)
 const creating = ref(false)
@@ -193,15 +209,38 @@ async function loadProjects() {
     // 之前误把整个分页对象当成 Project[] 赋给 el-table，会让表格
     // 一直显示空 / 加载中，dialog 也连带渲染异常。这里取 items 即可。
     // 注意：后端 query 名是 view，不是 scope；前端 scope.value 复用作为视图
-    const res = await listProjects(
-      scope.value === 'all' ? {} : { view: scope.value },
-    )
+    // 关键词走服务端 search（编码 / 名称模糊），与分页正交。
+    const q = keyword.value.trim()
+    const res = await listProjects({
+      ...(scope.value === 'all' ? {} : { view: scope.value }),
+      ...(q ? { search: q } : {}),
+      page: page.value,
+      page_size: pageSize.value,
+    })
     projects.value = res.data.items
+    total.value = res.data.total
+    // 当前页因删除变空时自动退一页（第一页除外）
+    if (projects.value.length === 0 && page.value > 1) {
+      page.value -= 1
+      await loadProjects()
+    }
   } catch {
     /* 拦截器已提示 */
   } finally {
     loading.value = false
   }
+}
+
+/** 改视图 / 关键词后从第一页查 */
+function onQuery() {
+  page.value = 1
+  loadProjects()
+}
+
+/** 切换每页条数后从第一页查 */
+function onSizeChange() {
+  page.value = 1
+  loadProjects()
 }
 
 function openCreateDialog() {
@@ -234,6 +273,10 @@ async function onCreate() {
   }
 }
 
+async function onDeleteAsk(row: Project) {
+  const ok = await confirmAction(`确认删除项目「${row.name}」？删除后不可恢复`, '删除确认')
+  if (ok) await onDelete(row)
+}
 async function onDelete(row: Project) {
   try {
     await deleteProject(row.id)
@@ -246,6 +289,18 @@ async function onDelete(row: Project) {
 
 function openSettings(row: Project) {
   router.push({ name: 'project-settings', params: { id: row.id } })
+}
+
+/**
+ * 是否可管理项目（设置 / 删除按钮可见性）。
+ * 对齐后端 require_owner：owner 本人或系统管理员可见；
+ * 普通成员 / 公开项目访客仅保留「工作台」入口。
+ */
+function canManage(row: Project) {
+  const u = auth.user
+  if (!u) return false
+  if (u.is_admin) return true
+  return row.owner_id === u.id
 }
 
 /** 进入项目工作台（接口编辑 + 模板调试 + 日志）。*/
@@ -291,14 +346,30 @@ onMounted(async () => {
 .toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   padding: 14px 16px;
   border-bottom: 1px solid var(--mp-color-border-light);
   gap: 12px;
+  flex-wrap: wrap;
 }
 .count {
+  margin-left: auto;
   font-size: 12.5px;
   color: var(--mp-color-text-secondary);
+  white-space: nowrap;
+}
+
+/* scope 分段：选中态走主色实心，强化"当前视图"感知 */
+.scope-seg :deep(.el-radio-button__inner) {
+  border-color: var(--mp-color-border);
+  color: var(--mp-color-text-regular);
+  font-weight: 500;
+  box-shadow: none;
+}
+.scope-seg :deep(.el-radio-button__orig-radio:checked + .el-radio-button__inner) {
+  background: var(--mp-color-primary);
+  border-color: var(--mp-color-primary);
+  color: #fff;
+  box-shadow: none;
 }
 
 /* 表格嵌在 surface 内，去掉自己的 border / radius，由父容器控形状 */
@@ -317,5 +388,10 @@ onMounted(async () => {
 }
 .mono-muted {
   color: var(--mp-color-text-secondary);
+}
+.project-pagination {
+  margin-top: 16px;
+  justify-content: flex-end;
+  padding: 0 16px 16px;
 }
 </style>

@@ -20,7 +20,7 @@
       <!-- ============ 数据源 ============ -->
       <el-tab-pane label="数据源" name="datasources">
         <div class="db-toolbar">
-          <el-button size="small" type="primary" @click="openDsDialog()">
+          <el-button v-if="!readonly" size="small" type="primary" @click="openDsDialog()">
             <el-icon><plus /></el-icon>新建数据源
           </el-button>
           <span class="db-hint">数据库连接配置归数据银行管理；密码加密存储、永不回显。</span>
@@ -42,12 +42,12 @@
                     <el-icon v-if="testingId !== row.id" :size="18"><connection /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="编辑" placement="top">
+                <el-tooltip v-if="!readonly" content="编辑" placement="top">
                   <button type="button" class="ai-op" @click="openDsDialog(row)">
                     <el-icon :size="18"><edit /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="删除" placement="top">
+                <el-tooltip v-if="!readonly" content="删除" placement="top">
                   <button type="button" class="ai-op is-danger" @click="onDeleteDs(row)">
                     <el-icon :size="18"><delete /></el-icon>
                   </button>
@@ -61,7 +61,7 @@
       <!-- ============ 操作 ============ -->
       <el-tab-pane :label="`操作（${operations.length}）`" name="operations">
         <div class="db-toolbar">
-          <el-button size="small" type="primary" @click="openOpDialog()">
+          <el-button v-if="!readonly" size="small" type="primary" @click="openOpDialog()">
             <el-icon><plus /></el-icon>新建操作
           </el-button>
           <span class="db-hint">
@@ -92,12 +92,12 @@
                     <el-icon v-if="runningId !== row.id" :size="18"><video-play /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="编辑" placement="top">
+                <el-tooltip v-if="!readonly" content="编辑" placement="top">
                   <button type="button" class="ai-op" @click="openOpDialog(row)">
                     <el-icon :size="18"><edit /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="删除" placement="top">
+                <el-tooltip v-if="!readonly" content="删除" placement="top">
                   <button type="button" class="ai-op is-danger" @click="onDeleteOp(row)">
                     <el-icon :size="18"><delete /></el-icon>
                   </button>
@@ -126,7 +126,7 @@
       <!-- ============ 变量 ============ -->
       <el-tab-pane label="变量" name="variables">
         <div class="db-toolbar">
-          <el-button size="small" type="primary" @click="openVarDialog()">
+          <el-button v-if="!readonly" size="small" type="primary" @click="openVarDialog()">
             <el-icon><plus /></el-icon>新建变量
           </el-button>
           <span class="db-hint">项目级手动变量，模板里用 ${vars.project.变量名} 引用。</span>
@@ -138,12 +138,12 @@
           <el-table-column label="操作" width="110" fixed="right" align="center">
             <template #default="{ row }">
               <div class="ai-ops">
-                <el-tooltip content="编辑" placement="top">
+                <el-tooltip v-if="!readonly" content="编辑" placement="top">
                   <button type="button" class="ai-op" @click="openVarDialog(row)">
                     <el-icon :size="18"><edit /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="删除" placement="top">
+                <el-tooltip v-if="!readonly" content="删除" placement="top">
                   <button type="button" class="ai-op is-danger" @click="onDeleteVar(row)">
                     <el-icon :size="18"><delete /></el-icon>
                   </button>
@@ -157,7 +157,7 @@
       <!-- ============ AI 配置（数据银行） ============ -->
       <el-tab-pane label="AI 配置" name="ai">
         <div class="db-toolbar">
-          <el-button size="small" type="primary" @click="openAiDialog()">
+          <el-button v-if="!readonly" size="small" type="primary" @click="openAiDialog()">
             <el-icon><plus /></el-icon>新建 AI 配置
           </el-button>
           <span class="db-hint">
@@ -207,16 +207,16 @@
                   </button>
                 </el-tooltip>
                 <el-tooltip v-if="!row.is_active" content="激活" placement="top">
-                  <button type="button" class="ai-op is-success" @click="onActivateAi(row)">
+                  <button v-if="!readonly" type="button" class="ai-op is-success" @click="onActivateAi(row)">
                     <el-icon :size="18"><circle-check /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="编辑" placement="top">
+                <el-tooltip v-if="!readonly" content="编辑" placement="top">
                   <button type="button" class="ai-op" @click="openAiDialog(row)">
                     <el-icon :size="18"><edit /></el-icon>
                   </button>
                 </el-tooltip>
-                <el-tooltip content="删除" placement="top">
+                <el-tooltip v-if="!readonly" content="删除" placement="top">
                   <button type="button" class="ai-op is-danger" @click="onDeleteAi(row)">
                     <el-icon :size="18"><delete /></el-icon>
                   </button>
@@ -452,7 +452,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { encryptField } from '@/api/crypto'
+import { encryptField, withFreshPubkey } from '@/api/crypto'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
 import { Connection, CircleCheck, Delete, Edit, Plus, Promotion, VideoPlay } from '@element-plus/icons-vue'
@@ -493,6 +493,8 @@ import {
 const props = defineProps<{
   visible: boolean
   projectId: number
+  /** 只读（公开项目访客）：隐藏新建/编辑/删除/激活，测试连接与试运行照常用 */
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -545,30 +547,33 @@ function openDsDialog(row?: DataSource) {
 }
 
 async function onSaveDs() {
+  if (props.readonly) return
   saving.value = true
   try {
     const f = dsForm.value
-    // password 传输加密：RSA-OAEP 密文提交（明文不过线）
-    const pwEnc = await encryptField(f.password)
-    if (f.id) {
-      const payload = { ...f } as Record<string, unknown>
-      if (!f.password) delete payload.password
-      delete payload.password
-      if (pwEnc) {
+    await withFreshPubkey(async () => {
+      // password 传输加密：RSA-OAEP 密文提交（明文不过线）
+      const pwEnc = await encryptField(f.password)
+      if (f.id) {
+        const payload = { ...f } as Record<string, unknown>
+        if (!f.password) delete payload.password
+        delete payload.password
+        if (pwEnc) {
+          payload.password_cipher = pwEnc.cipher
+          payload.key_id = pwEnc.key_id
+        }
+        await updateDataSource(props.projectId, f.id, payload)
+      } else if (pwEnc) {
+        const payload = { ...f } as Record<string, unknown>
+        delete payload.password
         payload.password_cipher = pwEnc.cipher
         payload.key_id = pwEnc.key_id
+        await createDataSource(props.projectId, payload as Required<DataSourcePayload>)
+      } else {
+        // 公钥获取失败等极端场景：明文直传兜底（兼容明文协议）
+        await createDataSource(props.projectId, f as Required<DataSourcePayload>)
       }
-      await updateDataSource(props.projectId, f.id, payload)
-    } else if (pwEnc) {
-      const payload = { ...f } as Record<string, unknown>
-      delete payload.password
-      payload.password_cipher = pwEnc.cipher
-      payload.key_id = pwEnc.key_id
-      await createDataSource(props.projectId, payload as Required<DataSourcePayload>)
-    } else {
-      // 公钥获取失败等极端场景：明文直传兜底（兼容明文协议）
-      await createDataSource(props.projectId, f as Required<DataSourcePayload>)
-    }
+    })
     ElMessage.success('数据源已保存')
     dsDialogVisible.value = false
     await reload()
@@ -579,6 +584,7 @@ async function onSaveDs() {
 }
 
 async function onDeleteDs(row: DataSource) {
+  if (props.readonly) return
   if (!(await confirmAction(`删除数据源「${row.name}」？引用它的操作将缺少数据源（执行时会失败），可重新编辑绑定。`, '删除确认'))) return
   await deleteDataSource(props.projectId, row.id)
   ElMessage.success('已删除')
@@ -624,6 +630,7 @@ function openOpDialog(row?: BankOperation) {
 }
 
 async function onSaveOp() {
+  if (props.readonly) return
   saving.value = true
   try {
     const f = opForm.value as Partial<BankOperation> & {
@@ -671,6 +678,7 @@ async function onSaveOp() {
 }
 
 async function onDeleteOp(row: BankOperation) {
+  if (props.readonly) return
   if (!(await confirmAction(`删除操作「${row.name}」？已引用它的前置步骤会失效。`, '删除确认'))) return
   await deleteOperation(props.projectId, row.id)
   ElMessage.success('已删除')
@@ -702,6 +710,7 @@ function openVarDialog(row?: BankVariable) {
 }
 
 async function onSaveVar() {
+  if (props.readonly) return
   saving.value = true
   try {
     const f = varForm.value
@@ -717,6 +726,7 @@ async function onSaveVar() {
 }
 
 async function onDeleteVar(row: BankVariable) {
+  if (props.readonly) return
   if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
   await deleteVariable(props.projectId, row.id)
   ElMessage.success('已删除')
@@ -755,6 +765,7 @@ async function onToggleThinking(row: AIConfigItem, disable: boolean) {
 }
 
 async function onSaveAi() {
+  if (props.readonly) return
   saving.value = true
   try {
     const f = aiForm.value
@@ -768,17 +779,19 @@ async function onSaveAi() {
     }
     if (f.scope === 'project') payload.project_id = props.projectId
     // api_key 传输加密：RSA-OAEP 公钥加密后以 {api_key_cipher, key_id} 提交
-    const aiEnc = await encryptField(f.api_key)
-    if (aiEnc) {
-      payload.api_key_cipher = aiEnc.cipher
-      payload.key_id = aiEnc.key_id
-    }
-    if (f.id) {
-      await updateAIConfig(f.id, payload)
-    } else {
-      payload.activate = f.activate !== false
-      await createAIConfig(payload as unknown as AIConfigPayload)
-    }
+    await withFreshPubkey(async () => {
+      const aiEnc = await encryptField(f.api_key)
+      if (aiEnc) {
+        payload.api_key_cipher = aiEnc.cipher
+        payload.key_id = aiEnc.key_id
+      }
+      if (f.id) {
+        await updateAIConfig(f.id, payload)
+      } else {
+        payload.activate = f.activate !== false
+        await createAIConfig(payload as unknown as AIConfigPayload)
+      }
+    })
     ElMessage.success('AI 配置已保存')
     aiDialogVisible.value = false
     await reload()
@@ -804,6 +817,7 @@ async function onTestAi(row: AIConfigItem) {
 }
 
 async function onActivateAi(row: AIConfigItem) {
+  if (props.readonly) return
   await activateAIConfig(row.id)
   ElMessage.success(`已激活「${row.name}」`)
   await reload()
@@ -811,6 +825,7 @@ async function onActivateAi(row: AIConfigItem) {
 }
 
 async function onDeleteAi(row: AIConfigItem) {
+  if (props.readonly) return
   if (!(await confirmAction(`删除 AI 配置「${row.name}」？正在使用它的项目将回退到其他激活配置或环境变量。`, '删除确认'))) return
   await deleteAIConfig(row.id)
   ElMessage.success('已删除')

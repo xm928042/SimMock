@@ -19,7 +19,7 @@ from sqlalchemy import delete, select, update, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import assert_member, get_current_user, load_project_or_404
+from app.deps import assert_member, assert_member_strict, get_current_user, load_project_or_404
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -38,7 +38,15 @@ from app.services.example_versions import (
     record_version,
     rollback_to_version,
 )
-from app.services.mock_router import _example_matches, select_example
+from app.services.mock_router import (
+    _check_condition,
+    _example_matches,
+    _parse_body,
+    _parse_cond,
+    _resolve_json_path,
+    _try_match,
+    select_example,
+)
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -62,7 +70,7 @@ async def _get_example_or_404(
         )
     ).scalar_one_or_none()
     if ex is None:
-        raise AppError(ErrorCode.NOT_FOUND, f"Example {example_id} 不存在")
+        raise AppError(ErrorCode.NOT_FOUND, f"响应模板 {example_id} 不存在")
     return ex
 
 
@@ -136,7 +144,7 @@ async def create_example(
 ) -> ApiExample:
     api = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     example = ApiExample(
         api_id=api.id,
@@ -144,6 +152,8 @@ async def create_example(
         match_headers=body.match_headers,
         match_query=body.match_query,
         match_body=body.match_body,
+        match_mode=body.match_mode or "all",
+        match_path_params=body.match_path_params,
         pre_steps=body.pre_steps,
         status_code=body.status_code,
         response_headers=body.response_headers,
@@ -200,7 +210,7 @@ async def update_example(
     example = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
     if source not in ("manual", "ai_apply"):
         raise AppError(ErrorCode.BAD_REQUEST, "source 仅支持 manual / ai_apply")
 
@@ -217,17 +227,19 @@ async def update_example(
     await session.flush()
     await session.refresh(example)
     snapshot_after = ExampleRead.model_validate(example).model_dump(mode="json")
-    await write_audit(
-        session,
-        project_id=project.id,
-        user=current_user,
-        action="update",
-        resource_type="example",
-        resource_id=example.id,
-        resource_name=example.name,
-        snapshot_before=snapshot_before,
-        snapshot_after=snapshot_after,
-    )
+    # 无实际变更不写审计，避免列表里出现"无变更"记录
+    if snapshot_after != snapshot_before:
+        await write_audit(
+            session,
+            project_id=project.id,
+            user=current_user,
+            action="update",
+            resource_type="example",
+            resource_id=example.id,
+            resource_name=example.name,
+            snapshot_before=snapshot_before,
+            snapshot_after=snapshot_after,
+        )
     # 历史版本：内容与上一版相同则服务内部自动跳过
     await record_version(
         session, example, source=source, user_id=current_user.id
@@ -246,7 +258,7 @@ async def delete_example(
     example = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     snapshot_before = ExampleRead.model_validate(example).model_dump(mode="json")
     await write_audit(
@@ -270,13 +282,22 @@ async def delete_example(
 
 
 async def _get_project_example_or_404(
-    session: AsyncSession, example_id: int, current_user: User
+    session: AsyncSession,
+    example_id: int,
+    current_user: User,
+    strict: bool = False,
 ) -> tuple[ApiExample, Api]:
-    """带项目成员校验的 example 加载（版本端点共用）。"""
+    """带项目成员校验的 example 加载（版本端点共用）。
+
+    strict=True 时走写操作守卫（公开项目访客不可过），供回滚等变更端点用。
+    """
     example = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, example.api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    if strict:
+        await assert_member_strict(session, project, current_user)
+    else:
+        await assert_member(session, project, current_user)
     return example, api
 
 
@@ -372,7 +393,7 @@ async def rollback_example(
 ) -> ApiExample:
     """回滚到指定版本：写回快照字段并记录 rollback 版本。"""
     example, api = await _get_project_example_or_404(
-        session, example_id, current_user
+        session, example_id, current_user, strict=True
     )
     before = ExampleRead.model_validate(example).model_dump(mode="json")
     example = await rollback_to_version(
@@ -419,7 +440,7 @@ async def clone_example(
     source = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, source.api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     # 取同 API 下所有 example name，组装出不冲突的新 name
     existing_names = {
@@ -443,6 +464,8 @@ async def clone_example(
         match_headers=source.match_headers,
         match_query=source.match_query,
         match_body=source.match_body,
+        match_mode=source.match_mode or "all",
+        match_path_params=source.match_path_params,
         status_code=source.status_code,
         response_headers=source.response_headers,
         response_body=source.response_body,
@@ -487,20 +510,21 @@ async def clone_example(
 
 
 class MatchTestRequest(BaseModel):
-    """请求体：模拟请求的 method/headers/query，问后端会不会选中本 example。
+    """请求体：模拟请求的 method/headers/query/body/path，问后端会不会选中本 example。
 
     设计取舍：
     - method 可选（默认 GET），用于限制同 API 下 example 选择时的候选范围。
       之前不传 method 导致"填了 POST 仍提示会命中 GET 接口"的困扰。
-    - headers/query 用于匹配 example 级的 match_headers/match_query 条件。
-    - path 暂时不开放（v1）：因为 example 不参与 path 匹配，path 匹配是
-      API 级的，传到 example 选择阶段已经没有 path 差异了。
+    - headers/query/body 用于匹配 example 级的 match_headers/match_query/match_body 条件。
+    - path 可选：传了才解析路径参数（template/regex 接口提取 path_params，
+      供 match_path_params 条件使用）；不传则 path_params 为空。
     """
 
     method: str = Field("GET", min_length=1, max_length=10)
     headers: dict[str, str] = Field(default_factory=dict)
     query: dict[str, str] = Field(default_factory=dict)
     body: str | None = None
+    path: str | None = Field(None, description="模拟请求路径，如 /orders/123；用于提取路径参数")
 
 
 class MatchTestResponse(BaseModel):
@@ -521,9 +545,9 @@ async def match_test(
     session: Annotated[AsyncSession, Depends(get_session)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> MatchTestResponse:
-    """用一组模拟 headers/query，告诉用户：
+    """用一组模拟 method/headers/query/body/path，告诉用户：
 
-    1. 本 example 的 match_headers/match_query 条件**是否被满足**
+    1. 本 example 的匹配条件**是否被满足**
        —— 这一步只看自己的条件够不够严格
     2. 在同 API 下「非 default 先匹配 → default 兜底」的实际选择顺序里，
        是否最终就会路由到本 example —— 这一步揭示「条件满足但被别的
@@ -540,8 +564,15 @@ async def match_test(
     headers = body.headers or {}
     query = body.query or {}
 
+    # 路径参数：传了 path 才按本 API 的匹配方式提取（template/regex 能提出
+    # 参数，exact/contains 提不出）；不传则 path_params 为空，配了路径参数
+    # 条件的 example 会因"字段缺失"而不命中（absent 算子除外）。
+    path_params: dict[str, str] = {}
+    if body.path:
+        path_params = _try_match(api, body.path) or {}
+
     # 第 1 层：单看本 example 的条件够不够
-    matches_self = _example_matches(target, headers, query, body.body)
+    matches_self = _example_matches(target, headers, query, body.body, path_params)
 
     # 第 2 层：把同 API 下全部 example 拉出来，按真实路由逻辑选一遍
     # 注意：只选与本 API method 一致的 example（同一个 API 下 method 相同，
@@ -554,7 +585,7 @@ async def match_test(
             )
         ).scalars().all()
     )
-    selected = select_example(examples, headers, query, body.body)
+    selected = select_example(examples, headers, query, body.body, path_params)
 
     # 额外校验 method 是否匹配：如果用户模拟的 method 与本 API 注册的 method
     # 不一致，即使 example 条件全满足，在真实路由中也不会被选到（API 级 method
@@ -578,7 +609,7 @@ async def match_test(
         )
     elif not matches_self:
         # 主要排查方向放最前，再加一行明确指引
-        diag = _diagnose_mismatch(target, headers, query)
+        diag = _diagnose_mismatch(target, headers, query, body.body, path_params)
         reason = f"未命中：{diag}"
     elif selected is not None and selected.id != target.id:
         reason = (
@@ -605,8 +636,10 @@ def _diagnose_mismatch(
     example: ApiExample,
     headers: dict[str, str],
     query: dict[str, str],
+    body: str | None = None,
+    path_params: dict[str, str] | None = None,
 ) -> str:
-    """逐项比对 match_headers/match_query，给一句最有用的中文原因。
+    """逐项比对 match_headers/match_query/match_body/match_path_params，给一句最有用的中文原因。
 
     只挑「第一处不匹配」回报，避免一次性糊一大堆细节让用户更迷茫。
     """
@@ -631,7 +664,41 @@ def _diagnose_mismatch(
                 return (
                     f"query 参数 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
                 )
-    return "match_headers / match_query 全部匹配，但本 example 仍未被选中。"
+    if example.match_body:
+        body_json, fmt = _parse_body(body)
+        for field_path, cond in example.match_body.items():
+            operator, expected = _parse_cond(cond)
+            actual = _resolve_json_path(body_json, field_path, raw_body=body)
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
+                if fmt in ("text", "empty") and field_path != "$raw":
+                    return (
+                        f"请求体不是 JSON/表单/XML（{fmt}），"
+                        f"字段 {field_path!s} 无值可比；纯文本请用 $raw 整文匹配。"
+                    )
+                if actual is None:
+                    return f"body 字段 {field_path!s} 缺失（期望 {expected!r}）。"
+                return (
+                    f"body 字段 {field_path!s} 实际为 {actual!r}，期望 {expected!r}。"
+                )
+    if example.match_path_params:
+        req_p = path_params or {}
+        for k, cond in example.match_path_params.items():
+            operator, expected = _parse_cond(cond)
+            actual = req_p.get(str(k))
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
+                if not req_p:
+                    return (
+                        f"本 example 配了路径参数条件 {k!s}，但命中测试没传 path，"
+                        f"提不出路径参数；请在 path 里填如 /orders/123 的真实路径。"
+                    )
+                if actual is None:
+                    return f"路径参数 {k!s} 缺失（期望 {expected!r}）。"
+                return (
+                    f"路径参数 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
+                )
+    return "match_headers / match_query / match_body / match_path_params 全部匹配，但本 example 仍未被选中。"
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +725,7 @@ async def reorder_examples(
     """批量更新同 API 下 example 的 sort_order。"""
     api = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     for item in body.items:
         await session.execute(
@@ -690,7 +757,7 @@ async def batch_delete_examples(
         return
     api = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     await session.execute(
         delete(ApiExample).where(

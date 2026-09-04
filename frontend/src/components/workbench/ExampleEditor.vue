@@ -10,7 +10,7 @@
 <template>
   <div class="example-editor">
     <header class="ee-meta">
-      <el-form :inline="true" :model="form" class="meta-form" size="small">
+      <el-form :inline="true" :model="form" class="meta-form" size="small" :disabled="readonly">
         <el-form-item label="名称">
           <el-input v-model="form.name" style="width: 160px" />
         </el-form-item>
@@ -75,7 +75,7 @@
               />
               <span class="delay-unit">ms</span>
               <el-tooltip content="一键填入弱网典型值 800 ~ 3000ms" placement="top">
-                <el-button :icon="Timer" link type="primary" class="delay-preset" @click="applyWeakNetworkPreset" />
+                <el-button v-if="!readonly" :icon="Timer" link type="primary" class="delay-preset" @click="applyWeakNetworkPreset" />
               </el-tooltip>
             </template>
           </div>
@@ -89,7 +89,11 @@
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             路由匹配条件
-            <span class="ee-card-hint">请求需同时满足全部条件才会路由到本响应模板；留空则作为 default 兜底。打开右侧“试一试”抽屉可执行命中测试。</span>
+            <el-radio-group v-model="matchMode" size="small" :disabled="readonly" class="ee-mode-toggle">
+              <el-radio-button label="all">全部满足</el-radio-button>
+              <el-radio-button label="any">任一满足</el-radio-button>
+            </el-radio-group>
+            <span class="ee-card-hint">按左侧模式路由到本响应模板（含默认模板）；条件全空的默认模板作为纯兜底。打开右侧“试一试”抽屉可执行命中测试。</span>
             <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
 
@@ -99,10 +103,11 @@
              Header 条件
             </div>
             <div class="ee-match-items">
+              <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
               <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
-                <el-autocomplete v-model="item.key" :fetch-suggestions="headerNameSuggestions" placeholder="Header 名（联想）" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
+                <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="headerNameSuggestions" placeholder="Header 名（联想）" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
                 <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                  <el-select v-model="item.operator" size="small" class="ee-match-op">
+                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
                     <el-option label="等于" value="equalTo" />
                     <el-option label="不等于" value="notEqual" />
                     <el-option label="包含" value="contains" />
@@ -112,14 +117,14 @@
                     <el-option label="不存在" value="absent" />
                   </el-select>
                 </el-tooltip>
-               <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" class="ee-match-val" />
+               <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :disabled="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" class="ee-match-val" />
              <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
-                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
               </el-tooltip>
-              <el-button size="small" link type="danger" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
+              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-           <el-button size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
+           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
          </div>
 
          <!-- Query 条件 -->
@@ -128,10 +133,11 @@
             Query 条件
            </div>
            <div class="ee-match-items">
+             <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
              <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
-               <el-input v-model="item.key" placeholder="Query 参数名" size="small" class="ee-match-key" />
+               <el-input v-model="item.key" :disabled="readonly" placeholder="Query 参数名" size="small" class="ee-match-key" />
                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                 <el-select v-model="item.operator" size="small" class="ee-match-op">
+                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
                    <el-option label="等于" value="equalTo" />
                    <el-option label="不等于" value="notEqual" />
                    <el-option label="包含" value="contains" />
@@ -141,32 +147,68 @@
                    <el-option label="不存在" value="absent" />
                  </el-select>
                </el-tooltip>
-             <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" placeholder="值" size="small" class="ee-match-val" />
+             <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :disabled="readonly" placeholder="值" size="small" class="ee-match-val" />
               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
-                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
               </el-tooltip>
-              <el-button size="small" link type="danger" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
+              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-           <el-button size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
+           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
          </div>
 
-         <!-- Body 匹配条件 -->
-         <div class="ee-match-group">
-           <div class="ee-match-group-title">
-            Body 匹配
-           </div>
+          <!-- Path 条件：仅 path 里声明了 {param} 的接口展示 -->
+          <div v-if="hasPathParams" class="ee-match-group">
+            <div class="ee-match-group-title">
+              Path 条件
+            </div>
            <div class="ee-match-items">
+             <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
+             <div v-for="(item, idx) in matchConditions.path" :key="item._key" class="ee-match-item">
+               <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="pathParamSuggestions" placeholder="路径参数名" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
+               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                   <el-option label="等于" value="equalTo" />
+                   <el-option label="不等于" value="notEqual" />
+                   <el-option label="包含" value="contains" />
+                    <el-option label="不包含" value="notContains" />
+                   <el-option label="正则" value="matches" />
+                   <el-option label="存在" value="exists" />
+                   <el-option label="不存在" value="absent" />
+                 </el-select>
+               </el-tooltip>
+             <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :disabled="readonly" placeholder="值" size="small" class="ee-match-val" />
+              <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+              </el-tooltip>
+              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
+             </div>
+           </div>
+           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
+         </div>
+          <!-- Path 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+          <div v-if="hasHiddenPathConditions" class="ee-body-hidden-warn">
+            <span>当前接口 path 里没有 {"{param}"} 占位，此处 {{ matchConditions.path.length }} 条 Path 条件会导致匹配失败</span>
+            <el-button v-if="!readonly" link type="danger" size="small" @click="clearPathConditions">清除</el-button>
+          </div>
+
+          <!-- Body 匹配条件：GET / HEAD / DELETE / OPTIONS 不展示 -->
+          <div v-if="canHaveBody" class="ee-match-group">
+            <div class="ee-match-group-title">
+             Body 匹配
+            </div>
+           <div class="ee-match-items">
+             <div v-if="!matchConditions.body.length" class="ee-match-empty">暂无 Body 条件，不限制请求体</div>
              <div v-for="(item, idx) in matchConditions.body" :key="item._key" class="ee-match-item">
                <el-input
-                 v-model="item.key"
-                 placeholder="字段路径，如 user.id 或 $.data.id"
+                 v-model="item.key" :disabled="readonly"
+                 placeholder="字段路径：JSON 点号 / 表单 key / XML 标签 / $raw 整文"
                  size="small"
                  class="ee-match-key"
-                 title="Body 字段路径：点号访问嵌套字段（user.address.city）；数组下标（items[0]）；也支持 JSONPath（$.data.id）"
+                 title="Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配"
                />
                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                 <el-select v-model="item.operator" size="small" class="ee-match-op">
+                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
                    <el-option label="等于" value="equalTo" />
                    <el-option label="不等于" value="notEqual" />
                    <el-option label="包含" value="contains" />
@@ -178,19 +220,24 @@
                </el-tooltip>
                <el-input
                  v-if="!['absent','exists'].includes(item.operator)"
-                 v-model="item.value"
+                 v-model="item.value" :disabled="readonly"
                  :placeholder="getMatchValuePlaceholder(item.operator)"
                  size="small"
                  class="ee-match-val"
                />
                <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
-                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                </el-tooltip>
-               <el-button size="small" link type="danger" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
+               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-           <el-button size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
-         </div>
+           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
+          </div>
+          <!-- Body 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+          <div v-if="hasHiddenBodyConditions" class="ee-body-hidden-warn">
+            <span>{{ (apiMethod || 'GET').toUpperCase() }} 请求一般不带 body，此处 {{ matchConditions.body.length }} 条 Body 条件会导致匹配失败</span>
+            <el-button v-if="!readonly" link type="danger" size="small" @click="clearBodyConditions">清除</el-button>
+          </div>
 
           <!--
             命中测试结果 alert 已完全迁到「试一试」抽屉内渲染，不再在路由匹配
@@ -212,34 +259,34 @@
             <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
             <help-icon tip="查看手册：响应头" anchor="response-headers" />
           </div>
-          <kv-editor label="" :model-value="(form.response_headers as any) || {}" @update:model-value="form.response_headers = $event" />
+          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" @update:model-value="form.response_headers = $event" />
         </section>
 
         <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
             前置步骤（数据银行）
-            <span class="ee-card-hint">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</span>
             <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
           </div>
+          <div class="ee-prestep-desc">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</div>
           <div class="ee-prestep-list">
             <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ee-prestep-row">
               <span class="ee-prestep-idx">{{ i + 1 }}</span>
-              <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1">
+              <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1" :disabled="readonly">
                 <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
                   :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
               </el-select>
-              <el-button size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
+              <el-button v-if="!readonly" size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
             </div>
             <div class="ee-prestep-actions">
-              <el-button size="small" @click="addPreStep" :disabled="!bankOps.length">
+              <el-button v-if="!readonly" size="small" @click="addPreStep" :disabled="!bankOps.length">
                 <el-icon><plus /></el-icon>添加步骤
               </el-button>
-              <el-button size="small" text type="primary" @click="bankVisible = true; loadBankOps()">
+              <el-button v-if="!readonly" size="small" plain type="primary" @click="bankVisible = true; loadBankOps()">
                 <el-icon><collection /></el-icon>管理数据银行
               </el-button>
-              <span v-if="!bankOps.length" class="ee-prestep-empty">还没有数据银行操作——先到「管理数据银行」里新建一个</span>
             </div>
+            <div v-if="!bankOps.length" class="ee-prestep-empty">{{ readonly ? '暂无数据银行操作' : '还没有数据银行操作——先到「管理数据银行」里新建一个' }}</div>
           </div>
         </section>
 
@@ -252,6 +299,7 @@
             <el-radio-group
               v-model="responseFormat"
               size="small"
+              :disabled="readonly"
               @change="onFormatChange"
               class="tpl-format-switch"
             >
@@ -264,20 +312,20 @@
           <div class="tpl-head-row tpl-toolbar">
             <!-- 片段：把常用模板片段插到光标处。SnippetMenu 自带 small el-button 风格，
                  与下面四个按钮视觉对齐 -->
-            <snippet-menu @insert="onInsertSnippet" />
+            <snippet-menu v-if="!readonly" @insert="onInsertSnippet" />
             <span class="tpl-toolbar-sep" aria-hidden="true" />
             <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
               <el-button size="small" @click="onOpenTry">
                 <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒" placement="top">
+            <el-tooltip v-if="!readonly" content="AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒" placement="top">
               <el-button size="small" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
                 @click="aiVisible = true">
                 <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
               </el-button>
             </el-tooltip>
-            <el-dropdown trigger="click" @command="onToolCommand">
+            <el-dropdown v-if="!readonly" trigger="click" @command="onToolCommand">
               <el-button size="small">
                 <el-icon><more-filled /></el-icon><span class="btn-text">更多</span>
                 <el-icon class="el-icon--right"><arrow-down /></el-icon>
@@ -292,7 +340,7 @@
             </el-dropdown>
           </div>
         </div>
-        <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" @update:model-value="onResponseBodyChange" />
+        <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
 
         <!-- 实时预览（放在模板下方） -->
         <div class="ee-section-title" style="margin-top:12px">
@@ -363,7 +411,7 @@
           <el-table-column label="操作" width="130" fixed="right">
             <template #default="{ row }">
               <el-button link size="small" type="primary" @click="viewVersion(row.version_no)">查看</el-button>
-              <el-button link size="small" type="warning" @click="onRollback(row.version_no)">回滚</el-button>
+              <el-button v-if="!readonly" link size="small" type="warning" @click="onRollback(row.version_no)">回滚</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -398,6 +446,7 @@
          重开可继续看到生成占位与任务栏（2026-08-31 用户需求） -->
     <ai-assist-drawer
       v-model:visible="aiVisible"
+      :readonly="readonly"
       :project-id="props.projectId || 0"
       :mode="responseFormat === 'json' ? 'json' : 'text'"
       :current-template="form.response_body || ''"
@@ -408,6 +457,7 @@
     <data-bank-drawer
       v-if="bankVisible"
       v-model:visible="bankVisible"
+      :readonly="readonly"
       :project-id="props.projectId || 0"
       @changed="loadBankOps"
     />
@@ -469,6 +519,8 @@ const props = defineProps<{
   apiPath?: string
   /** 当前 API 的 method（GET/POST/...），试一试打开时对齐模拟请求方式 */
   apiMethod?: string
+  /** 只读（公开项目访客）：表单禁用 + 隐藏写操作按钮，试一试/AI 生成等照常用 */
+  readonly?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
@@ -559,6 +611,10 @@ function removePreStep(i: number) {
  * try/save 失败（校验不通过等）不打开试一试，避免误导。
  */
 async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
+  if (props.readonly && mode !== 'editor') {
+    ElMessage.warning('公开项目仅项目成员可编辑')
+    return
+  }
   onResponseBodyChange(template)
   if (mode === 'editor') {
     ElMessage.success('已填入编辑器（未保存，可继续编辑后手动保存）')
@@ -602,61 +658,48 @@ function createMatchCondition(): MatchCondition {
   }
 }
 
+/** 后端条件字典 → 可编辑行（headers/query/body/path 四组同形） */
+function toCondRows(obj: Record<string, any>): MatchCondition[] {
+  return Object.entries(obj || {}).map(([k, v]) => {
+    const vv = v as any
+    return {
+      _key: Math.random().toString(36).slice(2, 9),
+      key: k,
+      operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
+      value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
+      caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
+    }
+  })
+}
+
+/** 可编辑行 → 后端条件字典（空 key 的行丢弃；全空返回 null） */
+function fromCondRows(rows: MatchCondition[]): Record<string, any> | null {
+  const out: Record<string, any> = {}
+  for (const c of rows) {
+    if (c.key) out[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
+  }
+  return Object.keys(out).length ? out : null
+}
+
 function initMatchConditions() {
-  const hdrs = (form.match_headers as any) || {}
-  const qrys = (form.match_query as any) || {}
-  const bdy = (form.match_body as any) || {}
   matchConditions.value = {
-    headers: Object.entries(hdrs).map(([k, v]) => {
-      const vv = v as any
-      return {
-        _key: Math.random().toString(36).slice(2, 9),
-        key: k,
-        operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
-        value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
-        caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
-      }
-    }),
-    query: Object.entries(qrys).map(([k, v]) => {
-      const vv = v as any
-      return {
-        _key: Math.random().toString(36).slice(2, 9),
-        key: k,
-        operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
-        value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
-        caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
-      }
-    }),
-    body: Object.entries(bdy).map(([k, v]) => {
-      const vv = v as any
-      return {
-        _key: Math.random().toString(36).slice(2, 9),
-        key: k,
-        operator: typeof vv === 'object' && vv ? (vv.operator || 'equalTo') : 'equalTo',
-        value: typeof vv === 'object' && vv ? (vv.value || '') : (typeof vv === 'string' ? vv : ''),
-        caseInsensitive: typeof vv === 'object' && vv ? (vv.caseInsensitive || false) : false,
-      }
-    }),
+    headers: toCondRows((form.match_headers as any) || {}),
+    query: toCondRows((form.match_query as any) || {}),
+    body: toCondRows((form.match_body as any) || {}),
+    path: toCondRows((form.match_path_params as any) || {}),
   }
 }
 
-const matchConditions = ref<{ headers: MatchCondition[]; query: MatchCondition[]; body: MatchCondition[] }>({
+type MatchGroup = 'headers' | 'query' | 'body' | 'path'
+
+const matchConditions = ref<Record<MatchGroup, MatchCondition[]>>({
   headers: [],
   query: [],
   body: [],
+  path: [],
 })
 
 const matchHeaderPreset = ref('')
-
-// 匹配条件帮助文本
-const matchHelpText = '匹配规则说明：条件之间是 AND 关系（需同时满足）。' +
-  '留空所有条件则该响应模板仅作为 default（兜底）使用。\n\n' +
-  'JSON 匹配说明：\n' +
-  '• equalToJson：JSON 深度相等，忽略 key 顺序和格式差异\n' +
-  '  例如 value={"name":"test","age":1} 匹配 {"age":1,"name":"test"}\n' +
-  '• matchesJsonPath：JSONPath 表达式匹配\n' +
-  '  例如 value=$.data.items[0].id 检查请求体 JSON 中该路径的值\n' +
-  '  支持通配符：$..book[?(@.price<10)] 等标准 JSONPath 语法'
 
 function getMatchOperatorHelp(op: string): string {
   const help: Record<string, string> = {
@@ -747,31 +790,66 @@ initMatchConditions()
 watch(matchConditions, () => syncMatchConditionsToForm(), { deep: true, flush: 'sync' })
 
 function syncMatchConditionsToForm() {
-  const hdrs: Record<string, any> = {}
-  const qrys: Record<string, any> = {}
-  const bdy: Record<string, any> = {}
-  for (const c of matchConditions.value.headers) {
-    if (c.key) hdrs[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
-  }
-  for (const c of matchConditions.value.query) {
-    if (c.key) qrys[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
-  }
-  for (const c of matchConditions.value.body) {
-    if (c.key) bdy[c.key] = { operator: c.operator, value: c.value || '', caseInsensitive: c.caseInsensitive || false }
-  }
-  form.match_headers = Object.keys(hdrs).length ? hdrs as any : null
-  form.match_query = Object.keys(qrys).length ? qrys as any : null
-  form.match_body = Object.keys(bdy).length ? bdy as any : null
+  form.match_headers = fromCondRows(matchConditions.value.headers) as any
+  form.match_query = fromCondRows(matchConditions.value.query) as any
+  form.match_body = fromCondRows(matchConditions.value.body) as any
+  form.match_path_params = fromCondRows(matchConditions.value.path) as any
 }
 
-function addMatchCondition(type: 'headers' | 'query' | 'body') {
+function addMatchCondition(type: MatchGroup) {
   matchConditions.value[type].push(createMatchCondition())
   syncMatchConditionsToForm()
 }
 
-function removeMatchCondition(type: 'headers' | 'query' | 'body', idx: number) {
+function removeMatchCondition(type: MatchGroup, idx: number) {
   matchConditions.value[type].splice(idx, 1)
   syncMatchConditionsToForm()
+}
+
+/**
+ * 按接口请求方法裁剪匹配条件组：GET / HEAD / DELETE / OPTIONS 一般不带 body，
+ * 不展示 Body 匹配（存量数据保留，切回 POST 等方法仍在）。
+ */
+const canHaveBody = computed(() =>
+  !['GET', 'HEAD', 'DELETE', 'OPTIONS'].includes((props.apiMethod || 'GET').toUpperCase()),
+)
+/** Body 组被隐藏但还有存量条件：提示不生效，可一键清除 */
+const hasHiddenBodyConditions = computed(() =>
+  !canHaveBody.value && matchConditions.value.body.length > 0,
+)
+function clearBodyConditions() {
+  matchConditions.value.body = []
+  syncMatchConditionsToForm()
+}
+
+/** 路由模式：all=全部满足（默认），any=任一满足 */
+const matchMode = computed<'all' | 'any'>({
+  get: () => (form.match_mode === 'any' ? 'any' : 'all'),
+  set: (v) => { form.match_mode = v },
+})
+
+/** 接口 path 里声明的 {param} 占位名（如 /orders/{id} → ['id']） */
+const apiPathParams = computed<string[]>(() => {
+  const names: string[] = []
+  for (const m of (props.apiPath || '').matchAll(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g)) {
+    if (!names.includes(m[1])) names.push(m[1])
+  }
+  return names
+})
+/** 有路径参数可配时才展示 Path 条件组 */
+const hasPathParams = computed(() => apiPathParams.value.length > 0)
+const hasHiddenPathConditions = computed(() =>
+  !hasPathParams.value && matchConditions.value.path.length > 0,
+)
+function clearPathConditions() {
+  matchConditions.value.path = []
+  syncMatchConditionsToForm()
+}
+function pathParamSuggestions(query: string, cb: (results: { value: string }[]) => void) {
+  const all = apiPathParams.value.map((p) => ({ value: p }))
+  const q = query.toLowerCase()
+  const filtered = all.filter((h) => h.value.toLowerCase().includes(q))
+  cb(filtered.length > 0 ? filtered : all)
 }
 
 // 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)
@@ -879,6 +957,10 @@ const versionDetail = ref<ExampleVersionDetail | null>(null)
 
 /** 工具栏「更多」下拉分发 */
 function onToolCommand(cmd: string) {
+  if (props.readonly && (cmd === 'format' || cmd === 'functions')) {
+    ElMessage.warning('公开项目仅项目成员可编辑')
+    return
+  }
   if (cmd === 'format') onFormatBody()
   else if (cmd === 'functions') functionVisible.value = true
   else if (cmd === 'versions') openVersions()
@@ -908,6 +990,7 @@ async function viewVersion(no: number) {
 }
 
 async function onRollback(no: number) {
+  if (props.readonly) return
   if (
     !(await confirmAction(
       `回滚到版本 v${no}？回滚会立即保存并记一条「回滚」版本（错误修改仍在历史中，可再次回滚）。`,
@@ -1256,6 +1339,10 @@ function syncCombinedMarkers(
 }
 
 async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' } = {}) {
+  if (props.readonly) {
+    ElMessage.warning('公开项目仅项目成员可编辑')
+    return
+  }
   saving.value = true
   try {
     const payload = toRaw(form)
@@ -1558,7 +1645,14 @@ defineExpose({ isDirty, onSave, saving })
   background: #fafbfc;
 }
 
-/* 前置步骤（数据银行）：行式列表，与匹配条件卡的排版气质一致 */
+/* 前置步骤（数据银行）：标题 + 独立说明行 + 行式列表 */
+.ee-prestep-desc {
+  font-size: 12px;
+  font-weight: normal;
+  color: #909399;
+  line-height: 1.6;
+  margin: 0 0 8px;
+}
 .ee-prestep-list {
   margin-top: 6px;
   display: flex;
@@ -1586,9 +1680,11 @@ defineExpose({ isDirty, onSave, saving })
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 .ee-prestep-empty {
   font-size: 12px;
+  line-height: 1.6;
   color: var(--el-text-color-secondary);
 }
 .ee-card-match {
@@ -1664,6 +1760,7 @@ defineExpose({ isDirty, onSave, saving })
 .ee-match-item {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 6px;
   margin-bottom: 2px;
   padding: 3px 4px;
@@ -1686,10 +1783,14 @@ defineExpose({ isDirty, onSave, saving })
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 13px;
 }
-/* 统一三组（header/query/body）控件宽度：key/op/val 各自固定宽，避免参差 */
-.ee-match-item :deep(.ee-match-key) { width: 168px; flex: 0 0 auto; }
-.ee-match-item :deep(.ee-match-op) { width: 116px; flex: 0 0 auto; }
-.ee-match-item :deep(.ee-match-val) { width: 190px; flex: 0 0 auto; }
+/* 统一三组（header/query/body）控件宽度：单行不换行，key/val 允许收缩，
+   Aa 与删除键固定在行尾，窄栏挤压输入框而不是换行/溢出 */
+.ee-match-item :deep(.ee-match-key) { width: 150px; flex: 0 1 150px; min-width: 0; }
+.ee-match-item :deep(.ee-match-op) { width: 104px; flex: 0 0 auto; }
+.ee-match-item :deep(.ee-match-val) { width: auto; flex: 1 1 120px; min-width: 0; }
+.ee-match-item :deep(.el-input),
+.ee-match-item :deep(.el-select),
+.ee-match-item :deep(.el-autocomplete) { min-width: 0; }
 /* select 根设宽后内部 wrapper 撑满 */
 .ee-match-item :deep(.ee-match-op .el-input__wrapper) { width: 100%; }
 /* 操作符下拉：统一宽度、加圆角，配 wiremock-ui 风格的标签感 */
@@ -1703,6 +1804,30 @@ defineExpose({ isDirty, onSave, saving })
 .ee-match-add {
   margin-top: 6px;
   margin-bottom: 2px;
+}
+/* 条件组为空时的占位提示 */
+.ee-match-empty {
+  font-size: 12px;
+  color: #a8abb2;
+  padding: 2px 0 4px;
+}
+/* 路由模式切换（全部满足/任一满足） */
+.ee-mode-toggle {
+  margin-left: 10px;
+  flex-shrink: 0;
+}
+/* Body 组被方法裁掉但还有存量条件时的提示条 */
+.ee-body-hidden-warn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #e6a23c;
+  background: #fdf6ec;
+  border: 1px solid #faecd8;
+  border-radius: 8px;
 }
 .ee-match-result {
   margin-top: 12px;

@@ -6,7 +6,8 @@
 - 修改：PUT    /api/v1/directories/{directory_id}
 - 删除：DELETE /api/v1/directories/{directory_id}
 
-权限：项目 owner 或 member（公开项目读视为成员），与 M1 require_member 一致。
+权限：读接口 owner / member / 公开访客（require_member）；写接口走
+require_member_strict（公开项目访客不可写）。
 
 删除策略：
 - 递归删除整棵子目录树
@@ -23,9 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import (
     assert_member,
+    assert_member_strict,
     get_current_user,
     load_project_or_404,
     require_member,
+    require_member_strict,
 )
 from app.errors import AppError, ErrorCode
 from app.models.directory import Directory
@@ -170,7 +173,7 @@ async def list_directories(
 )
 async def create_directory(
     body: DirectoryCreate,
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Directory:
@@ -212,7 +215,7 @@ async def update_directory(
     """重命名 / 移动目录。"""
     directory = await _get_directory_or_404(session, directory_id)
     project = await load_project_or_404(session, directory.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     new_parent = (
         body.parent_id if body.parent_id is not None else directory.parent_id
@@ -238,17 +241,19 @@ async def update_directory(
     await session.flush()
     await session.refresh(directory)
     snapshot_after = DirectoryRead.model_validate(directory).model_dump(mode="json")
-    await write_audit(
-        session,
-        project_id=project.id,
-        user=current_user,
-        action="update",
-        resource_type="directory",
-        resource_id=directory.id,
-        resource_name=directory.name,
-        snapshot_before=snapshot_before,
-        snapshot_after=snapshot_after,
-    )
+    # 无实际变更不写审计，避免列表里出现"无变更"记录
+    if snapshot_after != snapshot_before:
+        await write_audit(
+            session,
+            project_id=project.id,
+            user=current_user,
+            action="update",
+            resource_type="directory",
+            resource_id=directory.id,
+            resource_name=directory.name,
+            snapshot_before=snapshot_before,
+            snapshot_after=snapshot_after,
+        )
     await session.commit()
     await session.refresh(directory)
     return directory
@@ -263,7 +268,7 @@ async def delete_directory(
     """递归删除目录（含全部子目录）。M2-B/C 增加 API/Example 后会一并扩展。"""
     directory = await _get_directory_or_404(session, directory_id)
     project = await load_project_or_404(session, directory.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     snapshot_before = DirectoryRead.model_validate(directory).model_dump(mode="json")
     await write_audit(

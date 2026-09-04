@@ -20,9 +20,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import (
     assert_member,
+    assert_member_strict,
     get_current_user,
     load_project_or_404,
     require_member,
+    require_member_strict,
 )
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
@@ -85,7 +87,7 @@ def _validate_path_for_match_type(match_type: str, path: str) -> None:
 )
 async def create_api(
     body: ApiCreate,
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Api:
@@ -193,7 +195,7 @@ async def update_api(
     """修改 API（任意字段可选）。"""
     api = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     if body.directory_id is not None and body.directory_id != api.directory_id:
         await _validate_directory(session, project.id, body.directory_id)
@@ -211,17 +213,19 @@ async def update_api(
     await session.refresh(api)
     snapshot_after = ApiRead.model_validate(api).model_dump(mode="json")
     resource_name = f"{api.method} {api.path}"
-    await write_audit(
-        session,
-        project_id=api.project_id,
-        user=current_user,
-        action="update",
-        resource_type="api",
-        resource_id=api.id,
-        resource_name=resource_name,
-        snapshot_before=snapshot_before,
-        snapshot_after=snapshot_after,
-    )
+    # 无实际变更（点保存但没改任何字段）不写审计，避免列表里出现"无变更"记录
+    if snapshot_after != snapshot_before:
+        await write_audit(
+            session,
+            project_id=api.project_id,
+            user=current_user,
+            action="update",
+            resource_type="api",
+            resource_id=api.id,
+            resource_name=resource_name,
+            snapshot_before=snapshot_before,
+            snapshot_after=snapshot_after,
+        )
     await session.commit()
     await session.refresh(api)
     return api
@@ -236,7 +240,7 @@ async def delete_api(
     """删除 API。DDL 不建外键，这里手动先删关联 example 再删 API。"""
     api = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, api.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     snapshot_before = ApiRead.model_validate(api).model_dump(mode="json")
     resource_name = f"{api.method} {api.path}"
@@ -259,7 +263,7 @@ async def delete_api(
 @router.post("/projects/{project_id}/apis/batch-move", status_code=204)
 async def batch_move_apis(
     body: ApiBatchMove,
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
     """把一批 API 移动到目标目录下。"""
@@ -333,7 +337,7 @@ async def clone_api(
     """
     source = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, source.project_id)
-    await assert_member(session, project, current_user)
+    await assert_member_strict(session, project, current_user)
 
     # 收集同项目下同 method 已有 path，给 _next_path_unique 用
     existing = (

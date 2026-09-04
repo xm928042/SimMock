@@ -10,7 +10,7 @@
  * 这里只放“跨视图共享的视觉基础”，单页面专属的样式仍写在各 .vue scoped 里。
  */
 
-/* Inter 字体已自托管：见 main.ts 的 @fontsource/inter 导入（内网无外网，不再走 Google Fonts） */
+/* 全站使用系统字体（Apple 系走 PingFang / San Francisco），不再自托管 Webfont */
 
 :root {
   --mp-color-primary: #2563eb;
@@ -29,6 +29,7 @@
   --mp-color-bg-soft: #f1f5f9;
 
   --mp-color-success: #16a34a;
+  --mp-color-success-soft: #dcfce7;
   --mp-color-warning: #f59e0b;
   --mp-color-danger: #dc2626;
 
@@ -68,7 +69,6 @@ html,
 body,
 #app {
   font-family:
-    'Inter',
     -apple-system,
     BlinkMacSystemFont,
     'PingFang SC',
@@ -86,14 +86,24 @@ body,
 
 /* ---------- Element Plus 微调 ---------- */
 
+/* 全系统按钮统一（对齐原型 .btn：字号 13.5 / 字重 500 / 8px 圆角 / 纵 8 横 14；
+ * small 档 12.5px / 纵 5 横 10；主按钮悬停走 primary-hover tokens） */
 .el-button {
   font-weight: 500;
+  font-size: 13.5px;
   letter-spacing: 0;
+  border-radius: var(--mp-radius-md);
+  padding: 8px 14px;
   transition:
     background-color 200ms ease,
     border-color 200ms ease,
     color 200ms ease,
     box-shadow 200ms ease;
+}
+.el-button--small {
+  font-size: 12.5px;
+  padding: 5px 10px;
+  border-radius: var(--mp-radius-md);
 }
 .el-button--primary {
   --el-button-hover-bg-color: var(--mp-color-primary-hover);
@@ -141,6 +151,34 @@ body,
   border: none;
   font-weight: 500;
   border-radius: var(--mp-radius-sm);
+}
+
+/* el-popconfirm 气泡确认框：EP 默认 min-width 只有 150px，长文案折行挤作一团；
+ * 这里统一加宽 + 舒适内边距 + 右对齐按钮组，全站 10 处调用一次覆盖 */
+.el-popover.el-popconfirm {
+  min-width: 250px;
+  max-width: 340px;
+  padding: 14px 16px;
+  border-radius: var(--mp-radius-md);
+}
+.el-popconfirm .el-popconfirm__main {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--mp-color-text-primary);
+  word-break: break-word;
+}
+.el-popconfirm .el-popconfirm__icon {
+  margin-right: 8px;
+  font-size: 16px;
+}
+.el-popconfirm .el-popconfirm__action {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.el-popconfirm .el-popconfirm__action .el-button + .el-button {
+  margin-left: 0; /* 间距统一走 gap，避免叠加 */
 }
 
 .el-dialog {

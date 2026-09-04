@@ -15,6 +15,10 @@ export interface ApiExample {
   match_headers?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
   match_query?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
   match_body?: Record<string, { operator: string; value: string; caseInsensitive?: boolean } | string> | null
+  /** 路由模式：all=全部条件同时满足（默认），any=任一条件满足 */
+  match_mode?: 'all' | 'any' | null
+  /** 路径参数匹配条件：{"id": {"operator": "equalTo", "value": "123"}} */
+  match_path_params?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
   // 数据银行前置步骤：渲染前按序执行的操作引用，产出注入 ${vars.bank.*}
   pre_steps?: { op_id: number }[] | null
   status_code: number
@@ -83,6 +87,8 @@ export interface MatchTestRequest {
   headers: Record<string, string>
   query: Record<string, string>
   body?: string | null
+  /** 模拟请求路径，如 /orders/123；传了才提取路径参数 */
+  path?: string | null
 }
 
 /** M14：命中测试结果。*/

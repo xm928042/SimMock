@@ -39,6 +39,8 @@ SNAPSHOT_FIELDS: tuple[str, ...] = (
     "match_headers",
     "match_query",
     "match_body",
+    "match_mode",
+    "match_path_params",
     "pre_steps",
     "is_default",
 )

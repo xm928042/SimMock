@@ -3,12 +3,16 @@
     左侧：项目目录 / 接口树（DirectoryTree）
     右侧：根据子路由展示 接口详情 / 调用日志 / 空态
 
+  日志视图（workbench-logs）下隐藏左侧树：日志入口已在全局侧栏，
+  树在此无操作意义，隐藏后日志表格独占整宽。用 v-show（而非 v-if），
+  切回工作台时树状态（展开/选中/滚动）与数据都在，无需重拉。
+
   这层组件只负责框架；树本身的逻辑、详情逻辑都在子组件里。
 -->
 <template>
   <app-shell>
     <div class="workbench">
-      <aside class="wb-side" :style="{ width: sideWidth + 'px' }">
+      <aside v-show="!isLogActive" class="wb-side" :style="{ width: sideWidth + 'px' }">
         <div class="wb-side-head">
           <!-- 项目标题独占第一行，避免被右侧菜单挤成几个字 -->
           <div class="wb-title-row">
@@ -16,14 +20,12 @@
             <span class="wb-title">{{ project?.name || '加载中...' }}</span>
           </div>
           <!--
-            侧栏顶部操作菜单（始终 4 个按钮）：
+            侧栏顶部操作菜单（仅项目成员可见）：
               新建目录 / 新建接口 / 更多（…）
-            其中「更多」下拉收纳低频项：日志 / 设置 / 导出 / 导入 / 手册，
-            避免顶部塞 5+ 个按钮拥挤、还要换行的问题。
-            当前若处于「日志」视图，「更多」按钮会保持 primary 软色高亮，
-            提示用户当前所在位置。
+            「更多」下拉收纳低频项：导出 / 导入 / 数据银行。
+            日志 / 设置 / 手册已移入全局左侧菜单，这里不再重复放。
           -->
-          <nav class="wb-actions" role="toolbar" aria-label="项目操作">
+          <nav v-if="canEditProject" class="wb-actions" role="toolbar" aria-label="项目操作">
             <button class="wb-action" @click="onCreateDir">
               <el-icon><folder-add /></el-icon>
               <span>新建目录</span>
@@ -33,18 +35,12 @@
               <span>新建接口</span>
             </button>
             <el-dropdown trigger="click" @command="onMoreCommand">
-              <button class="wb-action" :class="{ active: isLogActive }">
+              <button class="wb-action">
                 <el-icon><more-filled /></el-icon>
                 <span>更多</span>
               </button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="logs">
-                    <el-icon><document /></el-icon>日志
-                  </el-dropdown-item>
-                  <el-dropdown-item command="settings">
-                    <el-icon><setting /></el-icon>设置
-                  </el-dropdown-item>
                   <el-dropdown-item command="export" :disabled="exporting">
                     <el-icon><download /></el-icon>导出
                   </el-dropdown-item>
@@ -54,34 +50,33 @@
                   <el-dropdown-item command="bank">
                     <el-icon><coin /></el-icon>数据银行
                   </el-dropdown-item>
-                  <el-dropdown-item command="manual" divided>
-                    <el-icon><reading /></el-icon>手册
-                  </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
           </nav>
-          <!--
-            隐藏的文件选择器：点导入按钮触发 click，文件 change 后再走 onImportFile
-          -->
-          <input
-            ref="fileInputRef"
-            type="file"
-            accept=".json,application/json"
-            style="display: none"
-            @change="onImportFile"
-          />
         </div>
+        <!--
+          隐藏的文件选择器：点导入按钮触发 click，文件 change 后再走 onImportFile
+        -->
+        <input
+          ref="fileInputRef"
+          type="file"
+          accept=".json,application/json"
+          class="hidden-file-input"
+          @change="onImportFile"
+        />
       <directory-tree
         ref="treeRef"
         :project-id="projectId"
         :selected-api-id="selectedApiId"
+        :readonly="!canEditProject"
         @select="onSelectApi"
       />
       </aside>
 
-      <!-- 拖拽调整宽度的手柄 -->
+      <!-- 拖拽调整宽度的手柄（日志视图无侧栏时一并隐藏） -->
       <div
+        v-show="!isLogActive"
         class="wb-resize-handle"
         @mousedown="onResizeStart"
         @dblclick="resetSideWidth"
@@ -92,36 +87,34 @@
       </section>
     </div>
 
-    <manual-drawer v-if="manualVisible" v-model:visible="manualVisible" :anchor="manualAnchor" />
     <data-bank-drawer
       v-if="bankVisible"
       v-model:visible="bankVisible"
       :project-id="projectId || 0"
+      :readonly="!canEditProject"
     />
   </app-shell>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, provide, ref, watch } from 'vue'
+import { computed, onMounted, provide, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Coin,
-  Document,
   Download,
   FolderAdd,
   MoreFilled,
   Plus,
-  Reading,
-  Setting,
   Upload,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import AppShell from '@/components/AppShell.vue'
 import DirectoryTree from '@/components/workbench/DirectoryTree.vue'
-import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import DataBankDrawer from '@/components/workbench/DataBankDrawer.vue'
 import { getProject, type Project } from '@/api/projects'
+import { listMembers } from '@/api/members'
+import { useAuthStore } from '@/stores/auth'
 import {
   exportProject,
   importProject,
@@ -130,11 +123,24 @@ import {
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 
 const projectId = computed(() => Number(route.params.id))
 const project = ref<Project | null>(null)
-const manualVisible = ref(false)
-const manualAnchor = ref<string>('')
+/** 项目成员 user_id 缓存（判断可编辑用；公开项目访客不在里面） */
+const strictMemberIds = ref<number[]>([])
+
+/**
+ * 内容可编辑：管理员 / 负责人 / 成员。公开项目访客只能查看 + 试一试。
+ * 后端写接口有 require_member_strict 兜底，这里只控制 UI 显隐。
+ */
+const canEditProject = computed(() => {
+  const u = auth.user
+  if (!u) return false
+  if (u.is_admin) return true
+  if (project.value && project.value.owner_id === u.id) return true
+  return strictMemberIds.value.includes(u.id)
+})
 const bankVisible = ref(false)
 
 // 侧栏宽度拖拽
@@ -172,23 +178,6 @@ function onResizeStart(e: MouseEvent) {
 function resetSideWidth() {
   sideWidth.value = 320
 }
-
-/**
- * 提供给子组件用的手册打开器：任何深层组件 inject('openManual') 后即可
- * 传入 anchor（heading slug）打开手册并滚到相应小节。
- * 传空表示打开手册首页。
- */
-function openManual(anchor: string = '') {
-  manualAnchor.value = anchor
-  if (!manualVisible.value) {
-    manualVisible.value = true
-  } else {
-    // 已经打开，只更新 anchor
-    manualVisible.value = false
-    setTimeout(() => { manualVisible.value = true }, 100)
-  }
-}
-provide('openManual', openManual)
 const exporting = ref(false)
 const importing = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -199,6 +188,8 @@ const treeRef = ref<InstanceType<typeof DirectoryTree> | null>(null)
  * 用 provide 而不是 props，因为中间隔了 router-view，props drilling 麻烦。
  */
 provide('workbenchProject', project)
+/** 内容可编辑态：详情/树/银行等只读模式共用 */
+provide('canEditProject', canEditProject)
 
 // 当前选中的接口 id（用来高亮树节点）；从路由参数读
 const selectedApiId = computed(() =>
@@ -206,34 +197,28 @@ const selectedApiId = computed(() =>
 )
 const isLogActive = computed(() => route.name === 'workbench-logs')
 
-// 路由变化时自动关闭手册抽屉
-watch(() => route.fullPath, () => {
-  manualVisible.value = false
-})
-
 onMounted(async () => {
+  if (!auth.user) {
+    await auth.fetchUser()
+  }
   if (projectId.value) {
     const { data } = await getProject(projectId.value)
     project.value = data
+    try {
+      const { data: members } = await listMembers(projectId.value)
+      strictMemberIds.value = members.map((m) => m.user_id)
+    } catch {
+      /* 非成员看公开项目也允许失败，可编辑态按访客处理 */
+      strictMemberIds.value = []
+    }
   }
 })
 
 function onSelectApi(apiId: number) {
-  // 切接口时关闭可能打开的手册抽屉，避免遮罩残留遮挡 header
-  manualVisible.value = false
   router.push({
     name: 'workbench-api',
     params: { id: projectId.value, apiId },
   })
-}
-
-function goLogs() {
-  manualVisible.value = false
-  router.push({ name: 'workbench-logs', params: { id: projectId.value } })
-}
-
-function goSettings() {
-  router.push({ name: 'project-settings', params: { id: projectId.value } })
 }
 
 /**
@@ -242,20 +227,19 @@ function goSettings() {
  * 始终一键可达，不必再走右键菜单或工具条小图标。
  */
 function onCreateDir() {
+  if (!canEditProject.value) return
   treeRef.value?.promptCreateDir?.(0)
 }
 function onCreateApi() {
+  if (!canEditProject.value) return
   treeRef.value?.promptCreateApi?.(0)
 }
 
-/** 「更多」下拉的命令分发：把低频操作统一收进同一个 dropdown */
+/** 「更多」下拉的命令分发：导出 / 导入 / 数据银行（日志/设置/手册已移入全局菜单） */
 function onMoreCommand(cmd: string) {
-  if (cmd === 'logs') goLogs()
-  else if (cmd === 'settings') goSettings()
-  else if (cmd === 'export') onExport()
-  else if (cmd === 'import') onImportClick()
+  if (cmd === 'export') onExport()
+  else if (cmd === 'import' && canEditProject.value) onImportClick()
   else if (cmd === 'bank') bankVisible.value = true
-  else if (cmd === 'manual') openManual('')
 }
 
 /**
@@ -347,7 +331,9 @@ async function onImportFile(event: Event) {
 .workbench {
   display: flex;
   gap: 16px;
-  /* 撑满 app-main 内的可用空间；64px 头 + 24px*2 内边距 + 面包屑 ~ 56px */
+  /* 撑满 app-main 纵向剩余空间（app-main 已是纵向 flex）；
+   * min-height 保留做兜底，防非 flex 上下文 */
+  flex: 1;
   min-height: calc(100vh - 64px - 48px - 56px);
 }
 
@@ -356,7 +342,7 @@ async function onImportFile(event: Event) {
   width: 320px;
   background: #fff;
   border: 1px solid #ebeef5;
-  border-radius: 4px;
+  border-radius: var(--mp-radius-md);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -383,6 +369,14 @@ async function onImportFile(event: Event) {
   padding: 12px 12px 10px;
   border-bottom: 1px solid var(--mp-color-border-light);
   background: var(--mp-color-bg-card);
+}
+.hidden-file-input {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
 .wb-title-row {
@@ -449,7 +443,7 @@ async function onImportFile(event: Event) {
   flex: 1;
   background: #fff;
   border: 1px solid #ebeef5;
-  border-radius: 4px;
+  border-radius: var(--mp-radius-md);
   min-width: 0;
   display: flex;
   flex-direction: column;

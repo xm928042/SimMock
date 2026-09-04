@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member
+from app.deps import require_member, require_member_strict
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.directory import Directory
@@ -52,6 +52,8 @@ def _serialize_example(ex: ApiExample) -> dict[str, Any]:
         "match_headers": ex.match_headers,
         "match_query": ex.match_query,
         "match_body": ex.match_body,
+        "match_mode": ex.match_mode or "all",
+        "match_path_params": ex.match_path_params,
         "status_code": ex.status_code,
         "response_headers": ex.response_headers,
         "response_body": ex.response_body,
@@ -322,7 +324,7 @@ def _pick_unique_path(
 )
 async def import_project(
     body: ImportRequest,
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ImportSummary:
     """把 Mock API Platform 原生 JSON 导入目标项目。
@@ -417,6 +419,8 @@ async def import_project(
                 match_headers=ex_validated.match_headers,
                 match_query=ex_validated.match_query,
                 match_body=ex_validated.match_body,
+                match_mode=ex_validated.match_mode or "all",
+                match_path_params=ex_validated.match_path_params,
                 status_code=ex_validated.status_code,
                 response_headers=ex_validated.response_headers,
                 response_body=ex_validated.response_body,

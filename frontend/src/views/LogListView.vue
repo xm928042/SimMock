@@ -10,19 +10,11 @@
     <header class="lg-head">
       <div class="lg-head-top">
         <div class="lg-back-row">
-          <el-button link type="primary" :icon="ArrowLeft" @click="onBack">
-            返回上一级
-          </el-button>
           <span class="lg-title">调用日志</span>
         </div>
       </div>
       <el-form :inline="true" :model="filter" class="filter-bar" label-width="72px">
         <div class="filter-row">
-          <el-form-item label="方法">
-            <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
-              <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
-            </el-select>
-          </el-form-item>
           <el-form-item label="状态">
             <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" placeholder="请输入" />
           </el-form-item>
@@ -46,6 +38,11 @@
           </el-form-item>
         </div>
         <div v-show="filterExpanded" class="filter-row">
+          <el-form-item label="方法">
+            <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
+              <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
+            </el-select>
+          </el-form-item>
           <el-form-item label="接口 ID">
             <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
           </el-form-item>
@@ -64,14 +61,30 @@
 
     <div class="lg-toolbar">
       <span class="lg-stats">共 {{ total }} 条</span>
+      <span class="lg-stats">已选
+        <el-button
+          link
+          type="primary"
+          size="small"
+          :disabled="selectedCount === 0"
+          @click="selectedVisible = true"
+        >{{ selectedCount }}</el-button>
+        条</span>
+      <el-button
+        link
+        type="primary"
+        size="small"
+        :disabled="selectedCount === 0"
+        @click="clearSelection"
+      >清空</el-button>
       <el-button
         type="danger"
         plain
         size="small"
-        :disabled="selectedIds.length === 0"
+        :disabled="selectedCount === 0"
         @click="onDeleteSelected"
       >
-        <el-icon><delete /></el-icon><span>删除选中({{ selectedIds.length }})</span>
+        <el-icon><delete /></el-icon><span>删除选中({{ selectedCount }})</span>
       </el-button>
       <el-dropdown trigger="click" @command="onClearCommand">
         <el-button type="danger" plain size="small">
@@ -96,36 +109,40 @@
       @row-click="onRowClick"
       @selection-change="onSelectionChange"
     >
-      <el-table-column type="selection" width="44" :selectable="() => true" />
-      <el-table-column type="index" label="#" width="48" />
-      <el-table-column prop="request_method" label="方法" width="80">
+      <el-table-column type="selection" width="44" :selectable="() => true" :reserve-selection="true" />
+      <el-table-column type="index" label="#" width="44" />
+      <el-table-column prop="request_method" label="方法" width="76">
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
             {{ row.request_method }}
           </span>
         </template>
       </el-table-column>
-     <el-table-column prop="request_path" label="路径" min-width="200" show-overflow-tooltip />
-      <el-table-column prop="api_name" label="接口名称" min-width="140" show-overflow-tooltip>
+      <el-table-column prop="request_path" label="路径" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span>{{ row.request_path }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.api_name" class="lg-api-name">{{ row.api_name }}</span>
           <span v-else class="lg-stub-empty">-</span>
         </template>
       </el-table-column>
-     <el-table-column prop="response_status" label="状态" width="80">
+      <el-table-column prop="response_status" label="状态" width="72">
         <template #default="{ row }">
           <el-tag :type="row.response_status >= 500 ? 'danger' : row.response_status >= 400 ? 'warning' : 'success'" size="small">
             {{ row.response_status }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="是否命中" width="90">
+      <el-table-column label="是否命中" width="84">
         <template #default="{ row }">
           <el-tag v-if="row.api_id" size="small" type="success" effect="plain">命中</el-tag>
           <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="命中响应模板" min-width="160" show-overflow-tooltip>
+      <el-table-column label="命中响应模板" min-width="130" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.example_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
@@ -134,11 +151,19 @@
           <span v-else class="lg-stub-empty">—</span>
         </template>
       </el-table-column>
-     <el-table-column prop="latency_ms" label="耗时(ms)" width="100" />
-      <el-table-column prop="client_ip" label="客户端" width="140" />
+      <el-table-column prop="latency_ms" label="耗时(ms)" width="90">
+        <template #default="{ row }">
+          <span>{{ row.latency_ms }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column prop="client_ip" label="客户端" width="120">
+        <template #default="{ row }">
+          <span>{{ row.client_ip }}</span>
+        </template>
+      </el-table-column>
       <el-table-column prop="created_at" label="时间" width="160">
         <template #default="{ row }">
-          <span :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+          <span class="lg-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
         </template>
       </el-table-column>
     </el-table>
@@ -155,14 +180,37 @@
     />
 
     <log-detail-drawer v-model:visible="detailOpen" :detail="detail" />
+
+    <!-- 已选清单：点“已选 N 条”查看，可逐个取消勾选 -->
+    <el-dialog v-model="selectedVisible" title="已选日志" width="640px">
+      <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
+        <el-table-column type="index" label="#" width="44" />
+        <el-table-column prop="request_method" label="方法" width="76" />
+        <el-table-column prop="request_path" label="路径" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="response_status" label="状态" width="72" />
+        <el-table-column prop="created_at" label="时间" width="160">
+          <template #default="{ row }">
+            <span class="lg-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="right">
+          <template #default="{ row }">
+            <el-button link type="danger" size="small" @click="unselectLog(row.id)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="clearSelection">清空</el-button>
+        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { useRouter } from 'vue-router'
-import { ArrowDown, ArrowLeft, ArrowUp, Delete, RefreshLeft, Search } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Delete, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -185,17 +233,6 @@ const route = useRoute()
 // 之前直接 ``Number(route.params.id)`` 一次取值，路由变化时 projectId 不变，
 // 会出现进了 B 项目还在拉 A 项目日志的诡异问题。
 const projectId = computed(() => Number(route.params.id))
-
-const router = useRouter()
-function onBack() {
-  // 用 history back 保证回到用户"进入日志页"之前的位置（接口详情 / 工作台首页均可）；
-  // 若没有可回退的历史（比如直接刷新到 /logs），兜底跳到项目工作台
-  if (window.history.length > 1) {
-    router.back()
-  } else {
-    router.push({ name: 'project-workbench' })
-  }
-}
 
 const filter = reactive<LogFilter>({
   method: undefined,
@@ -228,6 +265,17 @@ async function load() {
     const { data } = await listLogs(projectId.value, params)
     rows.value = data.items
     total.value = data.total
+    // 用本页新鲜数据刷新缓存里的同 id 记录
+    for (const r of rows.value) {
+      if (selectedMap.value.has(r.id)) selectedMap.value.set(r.id, r)
+    }
+    // 按缓存回显本页勾选（双向同步）
+    await nextTick()
+    if (tableRef.value?.toggleRowSelection) {
+      for (const r of rows.value) {
+        tableRef.value.toggleRowSelection(r, selectedMap.value.has(r.id))
+      }
+    }
   } finally {
     loading.value = false
   }
@@ -293,10 +341,33 @@ async function onRowClick(row: LogBrief) {
 }
 
 const tableRef = ref<any>(null)
-const selectedIds = ref<number[]>([])
+/** 跨页勾选缓存（翻页/重查不丢），存整行以便已选清单展示 */
+const selectedMap = ref(new Map<number, LogBrief>())
+const selectedCount = computed(() => selectedMap.value.size)
+const selectedList = computed(() => [...selectedMap.value.values()])
+const selectedVisible = ref(false)
 
-function onSelectionChange(rows: LogBrief[]) {
-  selectedIds.value = rows.map((r) => r.id)
+/** 合并本页勾选变化进缓存：本页出现但未选中的剔除，选中的并入 */
+function onSelectionChange(pageRows: LogBrief[]) {
+  const pageIds = new Set(rows.value.map((r) => r.id))
+  const checked = new Set(pageRows.map((r) => r.id))
+  for (const r of rows.value) {
+    if (checked.has(r.id)) selectedMap.value.set(r.id, r)
+    else selectedMap.value.delete(r.id)
+  }
+  for (const r of pageRows) {
+    if (!pageIds.has(r.id)) selectedMap.value.set(r.id, r)
+  }
+}
+function clearSelection() {
+  selectedMap.value.clear()
+  tableRef.value?.clearSelection?.()
+}
+/** 已选清单里逐个取消勾选 */
+function unselectLog(id: number) {
+  selectedMap.value.delete(id)
+  const row = rows.value.find((r) => r.id === id)
+  if (row) tableRef.value?.toggleRowSelection(row, false)
 }
 
 /**
@@ -305,20 +376,19 @@ function onSelectionChange(rows: LogBrief[]) {
  * 忽略当前筛选条件，防止勾选的行不在筛选范围内被误漏。
  */
 async function onDeleteSelected() {
-  if (selectedIds.value.length === 0) return
+  if (selectedMap.value.size === 0) return
   try {
     await ElMessageBox.confirm(
-      `确认删除选中的 ${selectedIds.value.length} 条日志？此操作不可恢复`,
+      `确认删除选中的 ${selectedMap.value.size} 条日志？此操作不可恢复`,
       '删除选中日志',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     )
   } catch {
     return
   }
-  const { data } = await clearLogs(projectId.value, undefined, selectedIds.value)
+  const { data } = await clearLogs(projectId.value, undefined, [...selectedMap.value.keys()])
   ElMessage.success(`已删除 ${data.deleted} 条日志`)
-  selectedIds.value = []
-  tableRef.value?.clearSelection?.()
+  clearSelection()
   await load()
 }
 
@@ -340,7 +410,7 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
     }
     const { data } = await clearLogs(projectId.value, normalize(filter))
     ElMessage.success(`已清理 ${data.deleted} 条日志`)
-    tableRef.value?.clearSelection?.()
+    clearSelection()
     await load()
     return
   }
@@ -361,7 +431,7 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
   }
   const { data } = await clearLogs(projectId.value, undefined)
   ElMessage.success(`已清空 ${data.deleted} 条日志`)
-  tableRef.value?.clearSelection?.()
+  clearSelection()
   await load()
 }
 
@@ -391,11 +461,15 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 }
 
 .filter-bar :deep(.el-form-item) { margin-bottom: 4px; margin-right: 16px; }
-/* 筛选区域分两行：第一行方法/状态/路径/规则 + 操作按钮，第二行 API ID/Stub ID */
+/* 筛选区分两行：第一行状态/路径/接口名称 + 操作按钮（定宽刚好一行，无换行变形）；
+   第二行（展开区）方法/接口 ID/模板 ID/命中状态 */
 .filter-bar { display: flex; flex-direction: column; gap: 0; }
-.filter-row { display: flex; align-items: center; gap: 0; flex-wrap: nowrap; }
+/* 行内允许换行（窄屏 inputs 先换行）；按钮组见下，整体行动不拆散 */
+.filter-row { display: flex; align-items: center; gap: 0; flex-wrap: wrap; }
+/* 每列定宽不定伸：label 72 + 输入 170 + 间距 16 = 258，两行严格对成四列（操作组除外） */
+.filter-row > .el-form-item:not(.filter-actions) { flex: none; }
 /* 统一筛选输入框宽度，避免参差不齐 */
-.lg-filter-input { width: 140px !important; }
+.lg-filter-input { width: 170px !important; }
 .lg-filter-input :deep(.el-input__wrapper) { width: 100%; }
 /* el-input-number 默认居中，统一改为左对齐 */
 .lg-filter-input :deep(.el-input__inner) { text-align: left; }
@@ -407,8 +481,32 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
   padding-right: 8px;
   box-sizing: border-box;
 }
-/* 操作按钮区域：靠右对齐 */
+/* 操作按钮组：占满行内剩余宽度——查询/重置加宽后起点仍与"命中状态"字段名对齐，
+   收起推到最右白边；组内永不拆散，窄屏时整组掉到下一行 */
 .filter-actions {
+  margin-left: 0;
+  flex: 1;
+  min-width: 0;
+}
+.filter-actions :deep(.el-form-item__content) {
+  flex: 1;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 12px; /* 按钮间距只走 gap，不叠加 EP 相邻边距 */
+  padding-left: 0;
+  box-sizing: border-box;
+}
+/* 查询/重置定宽：115 + 12 + 115 = 242px，与下方"命中状态"整列（72 label + 170 输入）左右平齐 */
+.filter-actions :deep(.el-button:not(.filter-toggle-btn)) {
+  width: 115px;
+  padding-left: 0;
+  padding-right: 0;
+}
+.filter-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+/* 收起推到最右白边 */
+.filter-actions :deep(.filter-toggle-btn) {
   margin-left: auto;
 }
 /* 展开/收起按钮缩小 */
@@ -418,12 +516,6 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
 .filter-toggle-btn :deep(.el-icon) {
   font-size: 12px;
 }
-.filter-actions :deep(.el-form-item__content) {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .lg-toolbar {
   display: flex;
   align-items: center;
@@ -433,6 +525,13 @@ async function onClearCommand(cmd: 'filtered' | 'all') {
   background: #fafafa;
 }
 .lg-stats { color: #909399; font-size: 13px; }
+/* 时间单行显示，不在日期空格处折行 */
+.lg-time {
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--el-text-color-regular);
+  font-variant-numeric: tabular-nums;
+}
 
 .lg-page {
   padding: 8px 12px;

@@ -5,35 +5,51 @@
   <app-shell>
     <el-tabs v-model="activeTab" v-loading="loading">
       <el-tab-pane label="基本信息" name="basic">
+        <el-alert
+          v-if="!canManage"
+          type="info"
+          show-icon
+          :closable="false"
+          title="仅项目负责人可编辑，你当前为只读查看"
+          style="max-width: 640px; margin-top: 16px"
+        />
         <el-form
           :model="form"
           label-width="100px"
           style="max-width: 640px; margin-top: 16px"
+          :disabled="!canManage"
         >
           <el-form-item label="编码">
             <el-input v-model="form.code" disabled />
           </el-form-item>
           <el-form-item label="名称">
-            <el-input v-model="form.name" />
+            <el-input v-model="form.name" :disabled="!canManage" />
           </el-form-item>
           <el-form-item label="描述">
-            <el-input v-model="form.description" type="textarea" :rows="3" />
+            <el-input v-model="form.description" type="textarea" :rows="3" :disabled="!canManage" />
           </el-form-item>
           <el-form-item label="Base Path">
-            <el-input v-model="form.base_path" />
+            <el-input v-model="form.base_path" :disabled="!canManage" />
           </el-form-item>
           <el-form-item label="可见性">
-            <el-switch v-model="form.is_public" active-text="公共" inactive-text="私有" />
+            <el-switch v-model="form.is_public" active-text="公开" inactive-text="私有" :disabled="!canManage" />
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" :loading="saving" @click="onSave">保存</el-button>
-            <el-button @click="$router.back()">返回</el-button>
+            <el-button v-if="canManage" type="primary" :loading="saving" @click="onSave">保存</el-button>
           </el-form-item>
         </el-form>
       </el-tab-pane>
 
       <el-tab-pane label="成员" name="members">
-        <div class="member-toolbar">
+        <el-alert
+          v-if="!canManage"
+          type="info"
+          show-icon
+          :closable="false"
+          title="仅项目负责人可管理成员，你当前为只读查看"
+          style="margin-bottom: 12px"
+        />
+        <div v-if="canManage" class="member-toolbar">
           <!--
             用户名输入用 el-autocomplete：
               - 聚焦时立即拉一批候选（fetch-suggestions 在空串也会触发）
@@ -64,35 +80,62 @@
           </el-button>
         </div>
 
-        <el-table :data="members" stripe empty-text="暂无成员">
-          <el-table-column prop="username" label="用户名" />
-          <el-table-column label="角色" width="120">
+        <el-table :data="pagedMembers" stripe empty-text="暂无成员">
+          <el-table-column type="index" label="#" width="44" />
+          <el-table-column prop="username" label="用户名" min-width="120" />
+          <el-table-column prop="display_name" label="姓名" min-width="100">
             <template #default="{ row }">
-              <el-tag :type="row.role === 'owner' ? 'success' : 'info'">
+              <span v-if="row.display_name">{{ row.display_name }}</span>
+              <span v-else class="member-empty">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="角色" width="100">
+            <template #default="{ row }">
+              <el-tag :type="row.role === 'owner' ? 'success' : 'info'" size="small">
                 {{ row.role === 'owner' ? '负责人' : '成员' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="加入时间" prop="joined_at" width="200">
+          <el-table-column label="加入时间" prop="joined_at" width="180">
             <template #default="{ row }">
-              <span :title="row.joined_at">{{ formatTime(row.joined_at) }}</span>
+              <span class="member-time" :title="row.joined_at">{{ formatTime(row.joined_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="120">
+          <el-table-column label="操作" width="190" v-if="canManage">
             <template #default="{ row }">
-              <el-popconfirm
-                v-if="row.role !== 'owner'"
-                title="确认移除该成员？"
-                @confirm="onRemoveMember(row)"
-              >
-                <template #reference>
-                  <el-button link type="danger">移除</el-button>
-                </template>
-              </el-popconfirm>
-              <span v-else style="color: #909399">—</span>
+              <template v-if="row.role !== 'owner'">
+                <el-button
+                  link
+                  type="primary"
+                  @click="onTransferAsk(row)"
+                >设为负责人</el-button>
+                <el-button
+                  link
+                  type="danger"
+                  @click="onRemoveMemberAsk(row)"
+                >移除</el-button>
+              </template>
+              <el-button
+                v-else
+                link
+                type="warning"
+                :disabled="transferCandidates.length === 0"
+                :title="transferCandidates.length === 0 ? '暂无其他成员可接任' : '转让负责人并设自己为普通成员'"
+                @click="onDemoteAsk"
+              >设为普通成员</el-button>
             </template>
           </el-table-column>
         </el-table>
+
+        <el-pagination
+          v-model:current-page="memberPage"
+          v-model:page-size="memberPageSize"
+          :page-sizes="[20, 50, 100, 200]"
+          :total="members.length"
+          layout="prev, pager, next, sizes, total"
+          class="member-pagination"
+          @size-change="onMemberSizeChange"
+        />
       </el-tab-pane>
 
       <el-tab-pane label="变更历史" name="audit" lazy>
@@ -102,12 +145,11 @@
             placeholder="资源类型"
             clearable
             style="width: 140px"
-            @change="loadAuditLogs"
           >
             <el-option label="全部" value="" />
             <el-option label="项目" value="project" />
             <el-option label="API" value="api" />
-            <el-option label="Example" value="example" />
+            <el-option label="响应模板" value="example" />
             <el-option label="目录" value="directory" />
             <el-option label="成员" value="member" />
           </el-select>
@@ -116,13 +158,13 @@
             placeholder="操作类型"
             clearable
             style="width: 120px"
-            @change="loadAuditLogs"
           >
             <el-option label="全部" value="" />
             <el-option label="创建" value="create" />
             <el-option label="修改" value="update" />
             <el-option label="删除" value="delete" />
           </el-select>
+          <el-button type="primary" :icon="Search" :loading="auditLoading" @click="onAuditQuery">查询</el-button>
           <span class="audit-count" v-if="!auditLoading">
             共 {{ auditTotal }} 条
           </span>
@@ -178,19 +220,15 @@
           </el-table-column>
           <el-table-column label="操作" width="100" align="right">
             <template #default="{ row }">
-              <el-popconfirm
-                v-if="canRestoreAudit(row)"
-                :title="`确认还原此 ${resourceTypeLabel(row.resource_type)}？`"
-                confirm-button-text="还原"
-                cancel-button-text="取消"
-                @confirm="onRestoreAudit(row)"
+              <el-button
+                v-if="canRestoreAudit(row) && canEditContent"
+                link
+                type="primary"
+                :loading="auditRestoringId === row.id"
+                @click="onRestoreAuditAsk(row)"
               >
-                <template #reference>
-                  <el-button link type="primary" :loading="auditRestoringId === row.id">
-                    还原
-                  </el-button>
-                </template>
-              </el-popconfirm>
+                还原
+              </el-button>
               <span v-else style="color: #c0c4cc">—</span>
             </template>
           </el-table-column>
@@ -207,6 +245,36 @@
         />
       </el-tab-pane>
     </el-tabs>
+
+    <!-- 负责人主动让位：必须选一位成员接任，保证项目始终有负责人 -->
+    <el-dialog v-model="transferDialogVisible" title="设为普通成员" width="440px">
+      <p style="margin: 0 0 12px; color: var(--mp-color-text-regular); font-size: 13.5px">
+        选择一位成员接任负责人，你将自动变为普通成员。
+      </p>
+      <el-select
+        v-model="transferTargetId"
+        placeholder="选择接任成员"
+        style="width: 100%"
+      >
+        <el-option
+          v-for="m in transferCandidates"
+          :key="m.user_id"
+          :value="m.user_id"
+          :label="m.username || String(m.user_id)"
+        />
+      </el-select>
+      <template #footer>
+        <el-button @click="transferDialogVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="transferring"
+          :disabled="transferTargetId == null"
+          @click="onTransferConfirm"
+        >
+          确认转让
+        </el-button>
+      </template>
+    </el-dialog>
   </app-shell>
 </template>
 
@@ -214,9 +282,11 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { Search } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
+import { confirmAction } from '@/utils/confirm'
 import {
   getProject,
   updateProject,
@@ -226,14 +296,17 @@ import {
   addMember,
   listMembers,
   removeMember,
+  transferOwner,
   type ProjectMember,
 } from '@/api/members'
 import { searchUsers, type UserBrief } from '@/api/auth'
 import { fetchAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
+const auth = useAuthStore()
 const projectId = computed(() => Number(route.params.id))
 
 const activeTab = ref<'basic' | 'members' | 'audit'>('basic')
@@ -251,6 +324,43 @@ const form = reactive<Partial<Project>>({
 const members = ref<ProjectMember[]>([])
 const newMemberUsername = ref('')
 const addingMember = ref(false)
+
+/* 成员列表前端分页（项目内成员量小，一次拉全量再切片；转让选接任人用全量不受影响） */
+const memberPage = ref(1)
+const memberPageSize = ref(20)
+const pagedMembers = computed(() => {
+  const start = (memberPage.value - 1) * memberPageSize.value
+  return members.value.slice(start, start + memberPageSize.value)
+})
+/** 切换每页条数后从第一页看 */
+function onMemberSizeChange() {
+  memberPage.value = 1
+}
+
+/**
+ * 是否可编辑项目设置（基本信息 / 成员管理）。
+ * 对齐后端 require_owner：owner 本人或系统管理员可编辑，
+ * 普通成员 / 公开项目访客只能查看。变更历史的还原走成员权限，
+ * 不受此限制（成员本来就能改接口/模板/目录）。
+ */
+const canManage = computed(() => {
+  const u = auth.user
+  if (!u) return false
+  if (u.is_admin) return true
+  return form.owner_id != null && form.owner_id === u.id
+})
+
+/**
+ * 内容可编辑（审计还原用）：负责人 / 成员 / 管理员。
+ * 公开项目访客只能看变更历史，还原会 403，故按钮直接隐藏。
+ */
+const canEditContent = computed(() => {
+  const u = auth.user
+  if (!u) return false
+  if (u.is_admin) return true
+  if (form.owner_id != null && form.owner_id === u.id) return true
+  return members.value.some(m => m.user_id === u.id)
+})
 
 const auditLogs = ref<AuditLogEntry[]>([])
 const auditLoading = ref(false)
@@ -278,12 +388,17 @@ async function loadMembers() {
   try {
     const res = await listMembers(projectId.value)
     members.value = res.data
+    // 当前页因移除变空时自动退一页（第一页除外）
+    if (pagedMembers.value.length === 0 && memberPage.value > 1) {
+      memberPage.value -= 1
+    }
   } catch {
     /* 拦截器已提示 */
   }
 }
 
 async function onSave() {
+  if (!canManage.value) return
   saving.value = true
   try {
     await updateProject(projectId.value, {
@@ -301,10 +416,32 @@ async function onSave() {
 }
 
 async function onAddMember() {
-  if (!newMemberUsername.value.trim()) return
+  if (!canManage.value) return
+  const input = newMemberUsername.value.trim()
+  if (!input) return
   addingMember.value = true
   try {
-    await addMember(projectId.value, newMemberUsername.value.trim())
+    // 输入框承诺"用户名或姓名"都能加，但后端只认 username：
+    // 输入是精确用户名则直接用，否则用搜索接口把姓名解析成用户名。
+    // 不解析就提交是之前"用姓名加人永远报用户不存在"的根因。
+    let username = input
+    const isExactUsername = members.value.some(m => m.username === input)
+    if (!isExactUsername) {
+      const { data: candidates } = await searchUsers(input, 10)
+      const byUsername = candidates.filter(c => c.username === input)
+      if (byUsername.length > 0) {
+        username = byUsername[0].username
+      } else if (candidates.length === 1) {
+        username = candidates[0].username
+      } else if (candidates.length > 1) {
+        ElMessage.warning('找到多个匹配用户，请从下拉候选中选择后再添加')
+        return
+      } else {
+        ElMessage.error(`用户 ${input} 不存在`)
+        return
+      }
+    }
+    await addMember(projectId.value, username)
     ElMessage.success('已添加')
     newMemberUsername.value = ''
     await loadMembers()
@@ -339,13 +476,62 @@ function onSelectUser(item: UserBrief) {
   newMemberUsername.value = item.username
 }
 
+async function onRemoveMemberAsk(row: ProjectMember) {
+  if (!canManage.value) return
+  const ok = await confirmAction(`确认移除成员「${row.username}」？`, '移除确认')
+  if (ok) await onRemoveMember(row)
+}
 async function onRemoveMember(row: ProjectMember) {
   try {
-    await removeMember(projectId.value, row.id)
+    await removeMember(projectId.value, row.user_id)
     ElMessage.success('已移除')
     await loadMembers()
   } catch {
     /* 拦截器已提示 */
+  }
+}
+
+/** 可接任负责人的候选（除负责人外的所有成员） */
+const transferCandidates = computed(() =>
+  members.value.filter(m => m.role !== 'owner'),
+)
+const transferDialogVisible = ref(false)
+const transferTargetId = ref<number | null>(null)
+const transferring = ref(false)
+
+/** 成员行「设为负责人」：二次确认后直接转让，原负责人自动变普通成员 */
+async function onTransferAsk(row: ProjectMember) {
+  const ok = await confirmAction(
+    `确认将负责人转让给「${row.username}」？原负责人将变为普通成员。`,
+    '转让确认',
+  )
+  if (!ok) return
+  await doTransfer(row.user_id)
+}
+
+/** 负责人行「设为普通成员」：必须先选接任者 */
+function onDemoteAsk() {
+  if (transferCandidates.value.length === 0) return
+  transferTargetId.value = null
+  transferDialogVisible.value = true
+}
+async function onTransferConfirm() {
+  if (transferTargetId.value == null) return
+  await doTransfer(transferTargetId.value)
+  transferDialogVisible.value = false
+}
+
+async function doTransfer(userId: number) {
+  transferring.value = true
+  try {
+    await transferOwner(projectId.value, userId)
+    ElMessage.success('已转让负责人')
+    // owner_id 变了：基本信息的可编辑态 + 成员列表都要重拉
+    await Promise.all([loadProject(), loadMembers()])
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    transferring.value = false
   }
 }
 
@@ -385,7 +571,7 @@ function resourceTypeLabel(type: string) {
   const map: Record<string, string> = {
     project: '项目',
     api: 'API',
-    example: 'Example',
+    example: '响应模板',
     directory: '目录',
     member: '成员',
   }
@@ -410,6 +596,10 @@ function canRestoreAudit(row: AuditLogEntry) {
   return true
 }
 
+async function onRestoreAuditAsk(row: AuditLogEntry) {
+  const ok = await confirmAction(`确认还原该${resourceTypeLabel(row.resource_type)}？`, '还原确认')
+  if (ok) await onRestoreAudit(row)
+}
 async function onRestoreAudit(row: AuditLogEntry) {
   auditRestoringId.value = row.id
   try {
@@ -430,7 +620,16 @@ watch(activeTab, (tab) => {
   }
 })
 
+/** 变更历史显式查询：改完筛选条件点按钮才查（与审计日志页一致） */
+function onAuditQuery() {
+  auditPage.value = 1
+  loadAuditLogs()
+}
+
 onMounted(async () => {
+  if (!auth.user) {
+    await auth.fetchUser()
+  }
   await Promise.all([loadProject(), loadMembers()])
 })
 </script>
@@ -438,6 +637,21 @@ onMounted(async () => {
 <style scoped>
 .member-toolbar {
   margin-bottom: 16px;
+}
+/* 时间单行显示，不在日期空格处折行（与调用日志列表一致） */
+.member-time {
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--el-text-color-regular);
+  font-variant-numeric: tabular-nums;
+}
+.member-empty {
+  color: #c0c4cc;
+}
+.member-pagination {
+  padding: 8px 12px;
+  border-top: 1px solid #ebeef5;
+  justify-content: flex-end;
 }
 
 /* 自动联想里的一行：用户名加粗，姓名灰色辅助，管理员 tag 在右侧 */

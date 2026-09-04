@@ -4,6 +4,7 @@
  * V1 简化规则：
  *   - 长度 8 - 128
  *   - 必须包含大写字母、小写字母、数字
+ *   - 不含任何空白字符（空格/制表符/换行，防止首尾空格误输入导致登录失败）
  *   - 不强制特殊字符（容易劝退测试同学，但允许）
  *
  * 单独抽出来，让 AppShell（修改密码）、UserManagementView（新建/重置密码）
@@ -16,14 +17,14 @@ export const PASSWORD_MAX = 128
 
 export interface PasswordRule {
   /** 规则 key，便于在前端绑定 v-for */
-  key: 'length' | 'upper' | 'lower' | 'digit'
+  key: 'length' | 'upper' | 'lower' | 'digit' | 'nospace'
   /** 规则在 UI 上的中文描述 */
   label: string
   /** 判定函数：true 表示已满足 */
   test: (v: string) => boolean
 }
 
-/** 4 条规则的中央定义 */
+/** 5 条规则的中央定义 */
 export const PASSWORD_RULES: PasswordRule[] = [
   {
     key: 'length',
@@ -33,6 +34,7 @@ export const PASSWORD_RULES: PasswordRule[] = [
   { key: 'upper', label: '含大写字母', test: (v) => /[A-Z]/.test(v) },
   { key: 'lower', label: '含小写字母', test: (v) => /[a-z]/.test(v) },
   { key: 'digit', label: '含数字', test: (v) => /\d/.test(v) },
+  { key: 'nospace', label: '不含空格', test: (v) => !/\s/.test(v) },
 ]
 
 /**

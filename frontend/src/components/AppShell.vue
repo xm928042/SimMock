@@ -1,68 +1,180 @@
 <!--
-  应用外层布局 - 导航条 + 用户下拉 + 面包屑 + 内容容器
+  应用外层布局 - 左侧栏导航 + 当前项目卡 + 用户菜单 + 内容容器
   所有需要登录的页面都可以套这层 shell 保证视觉统一。
 
-  视觉：极简顶部条 (56px) + 左侧小 logo + 中间路由菜单（hover 走主色 soft）
-        + 右侧用户头像菜单；面包屑放到主内容上方，字号 12px，颜色 secondary。
+  视觉：左侧 rail (232px) —— 顶部品牌区 + 当前项目卡（仅项目内路由显示）
+        + 分组导航（入口 / 当前项目 / 全局）+ 底部用户卡。
 -->
 <template>
-  <div class="app-shell">
-    <!-- 顶部导航 -->
-    <header class="app-header">
-      <div class="header-inner">
-        <div class="logo">
-          <router-link to="/projects" class="logo-link">
-            <img class="logo-mark" src="/logo.svg" alt="易摹 SimMock" />
-            <span class="logo-text">易摹 SimMock</span>
-          </router-link>
-        </div>
-
-        <nav class="nav-tabs">
-          <router-link to="/projects" class="nav-tab" :class="{ active: activeMenu.startsWith('/projects') }">
-            项目
-          </router-link>
-          <router-link
-            to="/audit"
-            class="nav-tab"
-            :class="{ active: activeMenu.startsWith('/audit') }"
-          >
-            审计
-          </router-link>
-          <router-link
-            v-if="authStore.user?.is_admin"
-            to="/users"
-            class="nav-tab"
-            :class="{ active: activeMenu.startsWith('/users') }"
-          >
-            用户
-          </router-link>
-        </nav>
-
-        <div class="header-right">
-          <el-dropdown @command="handleMenuCmd" trigger="click">
-            <span class="user-trigger">
-              <span class="user-avatar">{{ initial }}</span>
-              <span class="user-name">{{ authStore.user?.username || '用户' }}</span>
-              <el-icon class="el-icon--right"><arrow-down /></el-icon>
-            </span>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="password">修改密码</el-dropdown-item>
-                <el-dropdown-item v-if="authStore.user?.is_admin" command="users">
-                  用户管理
-                </el-dropdown-item>
-                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
+  <div class="app-shell" :class="{ 'is-collapsed': collapsed }">
+    <!-- 左侧栏 -->
+    <aside class="app-rail">
+      <div class="rail-brand">
+        <router-link to="/projects" class="logo-link">
+          <span class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <!-- M形状的SimMock logo -->
+              <g transform="translate(12, 9)">
+                <!-- 左侧竖线 -->
+                <line x1="-6" y1="-5" x2="-6" y2="5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+                <!-- 左上到中间的斜线 -->
+                <line x1="-6" y1="-5" x2="0" y2="0" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+                <!-- 中间到右上的斜线 -->
+                <line x1="0" y1="0" x2="6" y2="-5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+                <!-- 右侧竖线 -->
+                <line x1="6" y1="-5" x2="6" y2="5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+              </g>
+              <!-- SimMock文字 -->
+              <text x="12" y="22" font-family="Arial, sans-serif" font-size="4" font-weight="bold" fill="#ffffff" text-anchor="middle">SimMock</text>
+            </svg>
+          </span>
+          <span class="logo-text">易摹 SimMock<small>Mock API Platform</small></span>
+        </router-link>
       </div>
-    </header>
 
-    <!-- 面包屑 + 主内容区 -->
+      <!-- 当前项目卡：项目上下文来自路由（/projects/:id/*），点卡片回工作台；
+           收起态下悬停用 tooltip 显示项目名 -->
+      <el-tooltip
+        v-if="currentProjectId"
+        :content="`${project?.name || '加载中…'}，点击进入工作台`"
+        placement="right"
+        :show-after="150"
+        :disabled="!collapsed"
+      >
+        <button
+          class="proj-card"
+          @click="goWorkbench"
+        >
+        <span class="proj-dot"></span>
+        <span class="proj-meta">
+          <span class="proj-name">{{ project?.name || '加载中…' }}</span>
+          <span class="proj-sub">{{ project ? `${project.code} · ${project.base_path}` : '…' }}</span>
+        </span>
+        <span
+          v-if="project"
+          class="proj-vis"
+          :class="{ 'is-private': !project.is_public }"
+        >
+          {{ project.is_public ? '公开' : '私有' }}
+        </span>
+        </button>
+      </el-tooltip>
+
+      <!-- 分组导航：收起态下悬停用 tooltip 显示菜单名（el-tooltip 挂载到 body，不会被 rail 的 overflow 裁剪） -->
+      <nav class="rail-nav">
+        <div class="nav-group">入口</div>
+        <el-tooltip content="项目列表" placement="right" :show-after="150" :disabled="!collapsed">
+          <router-link to="/projects" class="nav-item" :class="{ active: isProjectsRoot && !manualVisible }">
+            <el-icon><Grid /></el-icon><span>项目列表</span>
+          </router-link>
+        </el-tooltip>
+        <template v-if="currentProjectId">
+          <div class="nav-group">当前项目</div>
+          <el-tooltip content="工作台" placement="right" :show-after="150" :disabled="!collapsed">
+            <router-link
+              :to="{ name: 'workbench-home', params: { id: currentProjectId } }"
+              class="nav-item"
+              :class="{ active: inWorkbench && !manualVisible }"
+            >
+              <el-icon><Cpu /></el-icon><span>工作台</span>
+            </router-link>
+          </el-tooltip>
+          <el-tooltip content="调用日志" placement="right" :show-after="150" :disabled="!collapsed">
+            <router-link
+              :to="{ name: 'workbench-logs', params: { id: currentProjectId } }"
+              class="nav-item"
+              :class="{ active: route.name === 'workbench-logs' && !manualVisible }"
+            >
+              <el-icon><Document /></el-icon><span>调用日志</span>
+            </router-link>
+          </el-tooltip>
+          <el-tooltip content="项目设置" placement="right" :show-after="150" :disabled="!collapsed">
+            <router-link
+              :to="{ name: 'project-settings', params: { id: currentProjectId } }"
+              class="nav-item"
+              :class="{ active: route.name === 'project-settings' && !manualVisible }"
+            >
+              <el-icon><Setting /></el-icon><span>项目设置</span>
+            </router-link>
+          </el-tooltip>
+        </template>
+        <div class="nav-group">全局</div>
+        <el-tooltip content="审计日志" placement="right" :show-after="150" :disabled="!collapsed">
+          <router-link to="/audit" class="nav-item" :class="{ active: activeMenu.startsWith('/audit') && !manualVisible }">
+            <el-icon><Lock /></el-icon><span>审计日志</span>
+          </router-link>
+        </el-tooltip>
+        <el-tooltip
+          v-if="authStore.user?.is_admin"
+          content="用户管理"
+          placement="right"
+          :show-after="150"
+          :disabled="!collapsed"
+        >
+          <router-link
+            to="/users"
+            class="nav-item"
+            :class="{ active: activeMenu.startsWith('/users') && !manualVisible }"
+          >
+            <el-icon><User /></el-icon><span>用户管理</span>
+          </router-link>
+        </el-tooltip>
+        <el-tooltip content="用户手册" placement="right" :show-after="150" :disabled="!collapsed">
+          <button class="nav-item nav-btn" :class="{ active: manualVisible }" @click="openManual('')">
+            <el-icon><Reading /></el-icon><span>用户手册</span>
+          </button>
+        </el-tooltip>
+      </nav>
+
+      <div class="rail-collapse">
+        <button
+          class="collapse-btn"
+          :title="collapsed ? '展开侧栏' : '收起侧栏'"
+          :aria-label="collapsed ? '展开侧栏' : '收起侧栏'"
+          :aria-expanded="!collapsed"
+          @click="toggleCollapsed"
+        >
+          <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
+          <span v-if="!collapsed">收起</span>
+        </button>
+      </div>
+
+      <div class="rail-user">
+        <el-tooltip :content="authStore.user?.username || '用户'" placement="right" :show-after="150" :disabled="!collapsed">
+          <el-dropdown @command="handleMenuCmd" @visible-change="userDropdownVisible = $event" trigger="click" placement="top-start" popper-class="user-dropdown">
+            <span class="user-trigger" :class="{ 'is-open': userDropdownVisible }">
+            <span class="user-avatar">{{ initial }}</span>
+            <span class="user-meta">
+              <span class="user-name">{{ authStore.user?.username || '用户' }}</span>
+              <span class="user-role">{{ authStore.user?.is_admin ? '管理员' : '成员' }}</span>
+            </span>
+            <el-icon class="arrow-icon"><arrow-down /></el-icon>
+          </span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="password">
+                <el-icon><Lock /></el-icon><span>修改密码</span>
+              </el-dropdown-item>
+              <el-dropdown-item v-if="authStore.user?.is_admin" command="users">
+                <el-icon><User /></el-icon><span>用户管理</span>
+              </el-dropdown-item>
+              <el-dropdown-item command="logout" divided class="is-danger">
+                <el-icon><SwitchButton /></el-icon><span>退出登录</span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+          </el-dropdown>
+        </el-tooltip>
+      </div>
+    </aside>
+
+    <!-- 主内容区 -->
     <main class="app-main">
       <slot />
     </main>
+
+    <!-- 全局用户手册抽屉 -->
+    <manual-drawer v-if="manualVisible" v-model:visible="manualVisible" :anchor="manualAnchor" />
 
     <!-- 修改密码 -->
     <el-dialog v-model="pwdVisible" title="修改密码" width="420px">
@@ -74,14 +186,14 @@
         @keyup.enter="onChangePassword"
       >
         <el-form-item label="旧密码" prop="old_password">
-          <el-input v-model="pwdForm.old_password" type="password" show-password autocomplete="current-password" />
+          <el-input v-no-space v-model="pwdForm.old_password" type="password" show-password autocomplete="current-password" maxlength="128" />
         </el-form-item>
         <el-form-item label="新密码" prop="new_password">
-          <el-input v-model="pwdForm.new_password" type="password" show-password autocomplete="new-password" />
+          <el-input v-no-space v-model="pwdForm.new_password" type="password" show-password autocomplete="new-password" maxlength="128" />
           <password-strength :value="pwdForm.new_password" />
         </el-form-item>
         <el-form-item label="确认新密码" prop="confirm_password">
-          <el-input v-model="pwdForm.confirm_password" type="password" show-password autocomplete="new-password" />
+          <el-input v-no-space v-model="pwdForm.confirm_password" type="password" show-password autocomplete="new-password" maxlength="128" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -94,21 +206,143 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ArrowDown } from '@element-plus/icons-vue'
+import { ArrowDown, Cpu, Document, Expand, Fold, Grid, Lock, Reading, Setting, SwitchButton, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changePassword } from '@/api/auth'
+import { getProject, type Project } from '@/api/projects'
 import PasswordStrength from '@/components/PasswordStrength.vue'
+import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { validatePassword } from '@/utils/passwordRules'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const userDropdownVisible = ref(false)
+
+/* ---------- 侧栏展开 / 收起（偏好持久化到 localStorage） ---------- */
+const COLLAPSED_KEY = 'simmock.rail.collapsed'
+function readCollapsedPref(): boolean {
+  try {
+    const saved = localStorage.getItem(COLLAPSED_KEY)
+    if (saved !== null) return saved === '1'
+    // 无历史偏好时窄屏默认收起，给内容区让路
+    return window.innerWidth < 960
+  } catch {
+    return false
+  }
+}
+const collapsed = ref(readCollapsedPref())
+function toggleCollapsed() {
+  collapsed.value = !collapsed.value
+  try {
+    localStorage.setItem(COLLAPSED_KEY, collapsed.value ? '1' : '0')
+  } catch {
+    /* 无痕模式等写失败可忽略，不影响本次展示 */
+  }
+}
 
 // 高亮当前菜单
 const activeMenu = computed(() => route.path)
+
+/**
+ * 全局用户手册：抽屉挂在 AppShell，任何页面（工作台/日志/设置/…）都能开。
+ * 深层组件 inject('openManual') 传入 anchor（heading slug）直达小节，传空开首页。
+ */
+const manualVisible = ref(false)
+const manualAnchor = ref<string>('')
+function openManual(anchor: string = '') {
+  manualAnchor.value = anchor
+  if (!manualVisible.value) {
+    manualVisible.value = true
+  } else {
+    // 已经打开，只更新 anchor
+    manualVisible.value = false
+    setTimeout(() => { manualVisible.value = true }, 100)
+  }
+}
+provide('openManual', openManual)
+
+// 路由变化时自动关闭手册抽屉
+watch(() => route.fullPath, () => {
+  manualVisible.value = false
+})
+
+/**
+ * 当前项目上下文（粘性）：
+ * - 项目内路由（/projects/:id/*）→ 取路由 id，并记为"上次项目"；
+ * - 项目列表 / 审计 / 用户等全局页 → 回退"上次项目"，项目卡与项目分组保留，
+ *   点工作台/日志/设置可直接回去；只有选中别的项目才会替换记忆。
+ */
+const LAST_PROJECT_KEY = 'simmock.rail.lastProject'
+const routeProjectId = computed(() => {
+  const id = Number(route.params.id)
+  return Number.isFinite(id) && id > 0 ? id : null
+})
+function readLastProject(): number | null {
+  try {
+    const id = Number(localStorage.getItem(LAST_PROJECT_KEY))
+    return Number.isFinite(id) && id > 0 ? id : null
+  } catch {
+    return null
+  }
+}
+const rememberedProjectId = ref<number | null>(readLastProject())
+watch(
+  routeProjectId,
+  (id) => {
+    if (!id) return
+    rememberedProjectId.value = id
+    try {
+      localStorage.setItem(LAST_PROJECT_KEY, String(id))
+    } catch {
+      /* 无痕模式等写失败可忽略 */
+    }
+  },
+  { immediate: true },
+)
+function clearLastProject() {
+  rememberedProjectId.value = null
+  try {
+    localStorage.removeItem(LAST_PROJECT_KEY)
+  } catch {
+    /* 忽略 */
+  }
+}
+const currentProjectId = computed(() => routeProjectId.value ?? rememberedProjectId.value)
+const isProjectsRoot = computed(() => route.name === 'projects')
+const inWorkbench = computed(() => {
+  const n = route.name as string | undefined
+  return n === 'workbench-home' || n === 'workbench-api'
+})
+
+/** 当前项目信息（供项目卡展示），切项目时重拉。 */
+const project = ref<Project | null>(null)
+watch(
+  currentProjectId,
+  async (id) => {
+    project.value = null
+    if (!id) return
+    try {
+      const { data } = await getProject(id)
+      project.value = data
+    } catch {
+      // 路由指定的项目：拦截器已提示，卡片保持"加载中"；
+      // 记忆回退的项目：可能已被删除/无权限，清掉记忆避免幽灵卡片
+      // （下次进入真实项目路由会自动重记，自愈）。
+      if (routeProjectId.value !== id) clearLastProject()
+    }
+  },
+  { immediate: true },
+)
+
+function goWorkbench() {
+  if (currentProjectId.value) {
+    router.push({ name: 'workbench-home', params: { id: currentProjectId.value } })
+  }
+}
 
 // 用户名首字母（中英文均支持），用于头像圆点
 const initial = computed(() => {
@@ -118,7 +352,9 @@ const initial = computed(() => {
 
 async function handleMenuCmd(cmd: string) {
   if (cmd === 'logout') {
-    // 登出只清理登录态 token，保留「记住我」保存的账号密码（下次打开登录页自动填充）
+    // 登出只清理登录态 token，保留「记住我」保存的账号密码（下次打开登录页自动填充）；
+    // 上次项目记忆随登录态清空，避免下个登录用户看到别人的项目。
+    clearLastProject()
     authStore.logout()
   }
   else if (cmd === 'password') openPwdDialog()
@@ -180,94 +416,214 @@ async function onChangePassword() {
 
 <style scoped>
 .app-shell {
-  min-height: 100%;
+  min-height: 100vh;
+  display: flex;
+  align-items: stretch;
+}
+
+/* ---------- 左侧 rail ---------- */
+.app-rail {
+  width: 232px;
+  flex: none;
+  background: var(--mp-color-bg-card);
+  border-right: 1px solid var(--mp-color-border);
   display: flex;
   flex-direction: column;
-}
-
-.app-header {
-  background: var(--mp-color-bg-card);
-  border-bottom: 1px solid var(--mp-color-border);
-  height: 56px;
   position: sticky;
   top: 0;
-  z-index: 30;
-  /* 注意：不再加 backdrop-filter。
-   * 背景是不透明实色，blur 本就不可见（纯装饰）；且 Chrome 全屏（F11）切换渲染层时，
-   * backdrop-filter 层会参与合成器重排，曾导致全屏后整条菜单栏被内容遮挡/看不见。 */
+  height: 100vh;
+  overflow: hidden;
+  transition: width 220ms ease;
+}
+.app-shell.is-collapsed .app-rail {
+  width: 64px;
 }
 
-.header-inner {
-  max-width: 1920px;
-  margin: 0 auto;
-  padding: 0 20px;
-  height: 100%;
+.rail-brand {
+  height: 56px;
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 32px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--mp-color-border-light);
 }
 
-/* 左：logo */
-.logo .logo-link {
+/* 左：品牌（对齐截图：深蓝圆角方块 + 白色闪电 glyph，
+ * 右侧产品名 + 英文副标题；logo.svg 含 {code:200} 细节只适合大尺寸展示，
+ * 侧栏用深蓝 glyph 保证小尺寸清晰；品牌是身份标识，hover 无背景变化、无选中样式） */
+.rail-brand .logo-link {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   color: var(--mp-color-text-primary);
   text-decoration: none;
+  border-radius: var(--mp-radius-md);
+}
+.rail-brand .logo-link:hover {
+  background: none;
 }
 .logo-mark {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 7px;
+  background: #000;
+  display: grid;
+  place-items: center;
+  color: #00d4ff;
+}
+.logo-mark svg {
+  width: 16px;
+  height: 16px;
   display: block;
 }
 .logo-text {
   font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+.logo-text small {
+  display: block;
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--mp-color-text-secondary);
 }
 
-/* 中：路由 tab，hover/active 走主色 soft + 主色 */
-.nav-tabs {
-  flex: 1;
+/* 当前项目卡：点回工作台（对齐截图：12px 大圆角 + 绿点 + 项目名/编码两行 + 浅绿胶囊） */
+.proj-card {
+  margin: 12px 12px 4px;
   display: flex;
   align-items: center;
-  gap: 4px;
-  height: 100%;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-md);
+  background: var(--mp-color-bg-page);
+  width: calc(100% - 24px);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
-.nav-tab {
-  display: inline-flex;
+.proj-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: var(--mp-shadow-sm);
+}
+.proj-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mp-color-success);
+  flex: none;
+}
+.proj-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.proj-name {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--mp-color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proj-sub {
+  font-size: 11px;
+  color: var(--mp-color-text-placeholder);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 可见性胶囊（对齐原型 pill-green：success-soft 底 + 深绿字 + 满圆角） */
+.proj-vis {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: var(--mp-color-success-soft);
+  color: #15803d;
+}
+.proj-vis.is-private {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-regular);
+}
+
+/* 分组导航 */
+.rail-nav {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px;
+}
+.nav-group {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mp-color-text-placeholder);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 12px 10px 6px;
+}
+.nav-item {
+  display: flex;
   align-items: center;
-  padding: 6px 12px;
-  border-radius: 6px;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--mp-radius-md);
   font-size: 13.5px;
   font-weight: 500;
-  color: var(--mp-color-text-secondary);
+  color: var(--mp-color-text-regular);
   text-decoration: none;
-  cursor: pointer;
-  transition: background 200ms ease, color 200ms ease;
+  transition: background 150ms ease, color 150ms ease;
 }
-.nav-tab:hover {
+.nav-item .el-icon {
+  font-size: 17px;
+  color: var(--mp-color-text-secondary);
+}
+.nav-item:hover {
   background: var(--mp-color-bg-soft);
-  color: var(--mp-color-text-primary);
 }
-.nav-tab.active {
+.nav-item.active {
   background: var(--mp-color-primary-soft);
   color: var(--mp-color-primary);
+  font-weight: 600;
+}
+.nav-item.active .el-icon {
+  color: var(--mp-color-primary);
+}
+/* 手册入口是 button，需抹掉原生按钮样式以对齐 router-link 外观 */
+button.nav-item {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  text-align: left;
 }
 
-.header-right {
-  display: flex;
-  align-items: center;
+/* 底部用户卡 */
+.rail-user {
+  padding: 8px;
+  border-top: 1px solid var(--mp-color-border-light);
+}
+.rail-user .el-dropdown {
+  width: 100%;
 }
 
 .user-trigger {
   cursor: pointer;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px 4px 4px;
-  border-radius: 999px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--mp-radius-md);
   color: var(--mp-color-text-regular);
   user-select: none;
   transition: background 200ms ease;
@@ -275,32 +631,214 @@ async function onChangePassword() {
 .user-trigger:hover {
   background: var(--mp-color-bg-soft);
 }
+.user-trigger.is-open {
+  background: var(--mp-color-primary-soft);
+}
 .user-avatar {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
+  flex: none;
   border-radius: 50%;
   background: var(--mp-color-primary-soft);
   color: var(--mp-color-primary);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  border: 1px solid #dbeafe;
+}
+.user-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
 }
 .user-name {
   font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.user-role {
+  font-size: 11px;
+  color: var(--mp-color-text-secondary);
+}
+.arrow-icon {
+  flex: none;
+  font-size: 14px;
+  color: var(--mp-color-text-placeholder);
+  transition: transform 200ms ease, color 200ms ease;
+}
+.user-trigger:hover .arrow-icon {
+  color: var(--mp-color-text-secondary);
+}
+.user-trigger.is-open .arrow-icon {
+  transform: rotate(180deg);
+  color: var(--mp-color-primary);
+}
+
+/* 收起态：隐藏品牌文字 / 分组标题 / 导航文字 / 项目卡详情 / 用户信息，仅留图标 */
+.app-shell.is-collapsed .rail-brand {
+  padding: 0;
+  justify-content: center;
+}
+.app-shell.is-collapsed .logo-text {
+  display: none;
+}
+.app-shell.is-collapsed .proj-card {
+  margin: 12px 10px 4px;
+  width: calc(100% - 20px);
+  justify-content: center;
+  padding: 10px 0;
+}
+.app-shell.is-collapsed .proj-meta,
+.app-shell.is-collapsed .proj-vis {
+  display: none;
+}
+.app-shell.is-collapsed .rail-nav {
+  padding: 8px 10px;
+}
+.app-shell.is-collapsed .nav-group {
+  display: none;
+}
+.app-shell.is-collapsed .nav-item {
+  justify-content: center;
+  padding: 9px 0;
+}
+.app-shell.is-collapsed .nav-item span {
+  display: none;
+}
+.app-shell.is-collapsed .rail-user {
+  padding: 8px 10px;
+}
+.app-shell.is-collapsed .user-trigger {
+  justify-content: center;
+  padding: 6px 0;
+}
+.app-shell.is-collapsed .user-meta,
+.app-shell.is-collapsed .arrow-icon {
+  display: none;
+}
+
+/* 底部收起按钮 */
+.rail-collapse {
+  padding: 4px 8px 8px;
+}
+.rail-collapse .collapse-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--mp-radius-md);
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  font: inherit;
+  font-size: 13px;
   font-weight: 500;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+.rail-collapse .collapse-btn:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-regular);
+}
+.rail-collapse .collapse-btn .el-icon {
+  font-size: 16px;
+}
+.app-shell.is-collapsed .rail-collapse {
+  padding: 4px 10px 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-rail {
+    transition: none;
+  }
 }
 
 .app-main {
   flex: 1;
   box-sizing: border-box;
-  width: 100%;
   min-width: 0;
   overflow-x: hidden;
-  max-width: 1920px;
-  margin: 0 auto;
-  padding: 12px 20px 20px;
+  width: 100%;
+  padding: 28px 32px 24px;
+  /* 纵向 flex：内容短的视图（如工作台空态）可 flex:1 撑满剩余高度，
+   * 不再依赖 calc(100vh - ...) 硬扣偏移 */
+  display: flex;
+  flex-direction: column;
 }
 
+</style>
+
+<style>
+/* 左下角用户菜单：圆角浮层 + 图标行 + 危险项（el-dropdown 挂载到 body，需全局样式） */
+.user-dropdown.el-popper {
+  border-radius: var(--mp-radius-lg) !important;
+  border: 1px solid var(--mp-color-border) !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.08) !important;
+  padding: 6px !important;
+  overflow: hidden;
+}
+.user-dropdown .el-dropdown-menu {
+  width: 200px !important;
+  min-width: 200px !important;
+  padding: 6px !important;
+  border: none !important;
+  box-shadow: none !important;
+  background: var(--mp-color-bg-card) !important;
+}
+.user-dropdown .el-dropdown-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px !important;
+  margin: 1px 0;
+  border-radius: var(--mp-radius-md);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--mp-color-text-regular);
+}
+.user-dropdown .el-dropdown-menu__item .el-icon {
+  font-size: 16px;
+  color: var(--mp-color-text-secondary);
+}
+.user-dropdown .el-dropdown-menu__item:hover,
+.user-dropdown .el-dropdown-menu__item:focus {
+  background: var(--mp-color-primary-soft) !important;
+  color: var(--mp-color-primary) !important;
+}
+.user-dropdown .el-dropdown-menu__item:hover .el-icon,
+.user-dropdown .el-dropdown-menu__item:focus .el-icon {
+  color: var(--mp-color-primary) !important;
+}
+/* 退出登录：红色危险语义，hover 浅红底 */
+.user-dropdown .el-dropdown-menu__item.is-danger {
+  color: var(--mp-color-danger);
+}
+.user-dropdown .el-dropdown-menu__item.is-danger .el-icon {
+  color: var(--mp-color-danger);
+}
+.user-dropdown .el-dropdown-menu__item.is-danger:hover,
+.user-dropdown .el-dropdown-menu__item.is-danger:focus {
+  background: #fef2f2 !important;
+  color: var(--mp-color-danger) !important;
+}
+.user-dropdown .el-dropdown-menu__item.is-danger:hover .el-icon,
+.user-dropdown .el-dropdown-menu__item.is-danger:focus .el-icon {
+  color: var(--mp-color-danger) !important;
+}
+/* divided 分隔线与 Element 默认的 margin 对齐 */
+.user-dropdown .el-dropdown-menu__item--divided {
+  margin-top: 6px !important;
+  border-top: 1px solid var(--mp-color-border-light) !important;
+}
+.user-dropdown .el-dropdown-menu__item--divided::before {
+  display: none !important;
+}
 </style>

@@ -41,7 +41,7 @@ export interface ProjectListResponse {
  */
 export type ProjectListView = 'mine' | 'joined' | 'public' | 'all'
 
-export function listProjects(params?: { view?: ProjectListView }) {
+export function listProjects(params?: { view?: ProjectListView; search?: string; page?: number; page_size?: number }) {
   return api.get<ProjectListResponse>('/api/v1/projects', { params })
 }
 

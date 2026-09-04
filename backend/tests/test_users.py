@@ -4,6 +4,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from app.main import app
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.security import hash_password, create_access_token, verify_password
 
@@ -146,13 +147,36 @@ async def test_list_users_returns_all(session):
         r = await c.get("/api/v1/users", headers=_bearer("admin"))
         assert r.status_code == 200
         body = r.json()
-        # 列表返回的是数组（不分页，V1 用户量不大）
-        assert isinstance(body, list)
-        usernames = sorted(u["username"] for u in body)
+        # 列表返回分页壳 {items, total, page, page_size}
+        assert body["total"] == 3
+        assert body["page"] == 1
+        usernames = sorted(u["username"] for u in body["items"])
         assert usernames == ["admin", "bob", "carol"]
         # 不能漏 password_hash
-        for u in body:
+        for u in body["items"]:
             assert "password_hash" not in u
+
+
+@pytest.mark.asyncio
+async def test_list_users_pagination(session):
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    for i in range(5):
+        session.add(User(username=f"u{i}", password_hash=hash_password("p")))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get(
+            "/api/v1/users",
+            params={"page": 2, "page_size": 2},
+            headers=_bearer("admin"),
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["total"] == 6
+        assert body["page"] == 2
+        assert body["page_size"] == 2
+        assert [u["username"] for u in body["items"]] == ["u1", "u2"]
 
 
 @pytest.mark.asyncio
@@ -224,6 +248,94 @@ async def test_delete_user_success(session):
 
     gone = (await session.execute(select(User).where(User.username == "bob"))).scalar_one_or_none()
     assert gone is None
+
+
+@pytest.mark.asyncio
+async def test_delete_user_keeps_projects_and_transfers_ownership(session):
+    """删用户保留其名下项目：项目存活，负责人转给执行删除的管理员，
+    原成员关系（其它用户）不受影响。"""
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    session.add(User(username="bob", password_hash=hash_password("x")))
+    session.add(User(username="carol", password_hash=hash_password("y")))
+    await session.commit()
+    users = {
+        u.username: u
+        for u in (await session.execute(select(User))).scalars().all()
+    }
+    session.add(Project(code="bob-proj", name="BobProj", owner_id=users["bob"].id))
+    await session.commit()
+    proj_id = (
+        await session.execute(select(Project.id).where(Project.code == "bob-proj"))
+    ).scalar_one()
+    # carol 是该项目的成员
+    session.add(ProjectMember(project_id=proj_id, user_id=users["carol"].id, role="member"))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(f"/api/v1/users/{users['bob'].id}", headers=_bearer("admin"))
+        assert r.status_code == 204
+
+    assert (
+        await session.execute(select(User).where(User.username == "bob"))
+    ).scalar_one_or_none() is None
+    proj = (await session.execute(select(Project).where(Project.id == proj_id))).scalar_one()
+    assert proj.owner_id == users["admin"].id
+    # carol 的成员关系保留
+    kept = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == proj_id,
+                ProjectMember.user_id == users["carol"].id,
+            )
+        )
+    ).scalar_one_or_none()
+    assert kept is not None
+
+
+@pytest.mark.asyncio
+async def test_cannot_directly_delete_or_disable_admin(session):
+    """不能直接删除/禁用管理员：先降级为普通用户后才能操作。"""
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    session.add(User(username="boss", password_hash=hash_password("x"), is_admin=True))
+    await session.commit()
+    boss_id = (
+        await session.execute(select(User).where(User.username == "boss"))
+    ).scalar_one().id
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # 直接删除管理员 → 400
+        r = await c.delete(f"/api/v1/users/{boss_id}", headers=_bearer("admin"))
+        assert r.status_code == 400
+        # 直接禁用管理员 → 400
+        r = await c.patch(
+            f"/api/v1/users/{boss_id}",
+            headers=_bearer("admin"),
+            json={"is_disabled": True},
+        )
+        assert r.status_code == 400
+        # 降级为普通用户后再删/禁都放行
+        r = await c.patch(
+            f"/api/v1/users/{boss_id}",
+            headers=_bearer("admin"),
+            json={"is_admin": False},
+        )
+        assert r.status_code == 200
+        r = await c.patch(
+            f"/api/v1/users/{boss_id}",
+            headers=_bearer("admin"),
+            json={"is_disabled": True},
+        )
+        assert r.status_code == 200
+        r = await c.patch(
+            f"/api/v1/users/{boss_id}",
+            headers=_bearer("admin"),
+            json={"is_disabled": False},
+        )
+        assert r.status_code == 200
+        r = await c.delete(f"/api/v1/users/{boss_id}", headers=_bearer("admin"))
+        assert r.status_code == 204
 
 
 @pytest.mark.asyncio
@@ -631,3 +743,201 @@ async def test_search_users_requires_auth():
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         r = await c.get("/api/v1/users/search?q=a")
         assert r.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_list_users_q_and_role_filter(session):
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    session.add(User(username="alice", password_hash=hash_password("p"), display_name="爱丽丝"))
+    session.add(User(username="bob", password_hash=hash_password("p"), display_name="爱丽丝的好友"))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # 用户名模糊
+        r = await c.get("/api/v1/users", params={"q": "ali"}, headers=_bearer("admin"))
+        assert r.status_code == 200
+        assert {u["username"] for u in r.json()["items"]} == {"alice"}
+        # 姓名模糊
+        r = await c.get("/api/v1/users", params={"q": "爱丽丝"}, headers=_bearer("admin"))
+        assert r.status_code == 200
+        assert {u["username"] for u in r.json()["items"]} == {"alice", "bob"}
+        # 角色筛选
+        r = await c.get("/api/v1/users", params={"is_admin": True}, headers=_bearer("admin"))
+        assert r.status_code == 200
+        assert {u["username"] for u in r.json()["items"]} == {"admin"}
+        r = await c.get("/api/v1/users", params={"is_admin": False}, headers=_bearer("admin"))
+        assert r.status_code == 200
+        assert {u["username"] for u in r.json()["items"]} == {"alice", "bob"}
+        # 组合
+        r = await c.get("/api/v1/users", params={"q": "爱丽丝", "is_admin": False},
+                        headers=_bearer("admin"))
+        assert r.status_code == 200
+        assert {u["username"] for u in r.json()["items"]} == {"alice", "bob"}
+
+
+@pytest.mark.asyncio
+async def test_disable_user_blocks_login_and_token(session):
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    session.add(User(username="dave", password_hash=hash_password(VALID_PWD)))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        # 禁用
+        r = await c.patch("/api/v1/users/2", headers=_bearer("admin"),
+                          json={"is_disabled": True})
+        assert r.status_code == 200, r.text
+        assert r.json()["is_disabled"] is True
+        # 登录被拒（403 明确提示，非 401，方便前端区分展示）
+        r = await c.post("/api/v1/auth/login",
+                         json={"username": "dave", "password": VALID_PWD})
+        assert r.status_code == 403
+        # 旧 token 鉴权失败
+        r = await c.get("/api/v1/users/me", headers=_bearer("dave"))
+        assert r.status_code == 401
+        # 启用后恢复
+        r = await c.patch("/api/v1/users/2", headers=_bearer("admin"),
+                          json={"is_disabled": False})
+        assert r.status_code == 200
+        assert r.json()["is_disabled"] is False
+        r = await c.post("/api/v1/auth/login",
+                         json={"username": "dave", "password": VALID_PWD})
+        assert r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_cannot_disable_self(session):
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.patch("/api/v1/users/1", headers=_bearer("admin"),
+                          json={"is_disabled": True})
+        assert r.status_code == 400
+
+
+async def _seed_batch_users(session):
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    session.add(User(username="boss", password_hash=hash_password("x"), is_admin=True))
+    session.add(User(username="u1", password_hash=hash_password("x")))
+    session.add(User(username="u2", password_hash=hash_password("x")))
+    await session.commit()
+    users = {
+        u.username: u
+        for u in (await session.execute(select(User))).scalars().all()
+    }
+    return users
+
+
+@pytest.mark.asyncio
+async def test_batch_reset_password(session):
+    users = await _seed_batch_users(session)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/users/batch",
+            headers=_bearer("admin"),
+            json={
+                "action": "reset_password",
+                "user_ids": [users["u1"].id, users["u2"].id],
+                "new_password": VALID_PWD,
+            },
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body == {"total": 2, "success": 2, "failed": []}
+        # 新密码可登录
+        r = await c.post(
+            "/api/v1/auth/login",
+            json={"username": "u1", "password": VALID_PWD},
+        )
+        assert r.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_batch_reset_password_weak_rejected(session):
+    users = await _seed_batch_users(session)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/users/batch",
+            headers=_bearer("admin"),
+            json={
+                "action": "reset_password",
+                "user_ids": [users["u1"].id],
+                "new_password": "weak",
+            },
+        )
+        assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_batch_disable_mixed(session):
+    users = await _seed_batch_users(session)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/users/batch",
+            headers=_bearer("admin"),
+            json={
+                "action": "disable",
+                "user_ids": [users["u1"].id, users["boss"].id, users["admin"].id, 9999],
+            },
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["total"] == 4
+        assert body["success"] == 1
+        assert {f["user_id"] for f in body["failed"]} == {
+            users["boss"].id, users["admin"].id, 9999,
+        }
+        # 接口用独立 session，断言前过期本地缓存
+        session.expire_all()
+        u1 = (
+            await session.execute(select(User).where(User.username == "u1"))
+        ).scalar_one()
+        assert u1.is_disabled is True
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_keeps_projects(session):
+    users = await _seed_batch_users(session)
+    session.add(
+        Project(code="u1-proj", name="U1", owner_id=users["u1"].id)
+    )
+    await session.commit()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/users/batch",
+            headers=_bearer("admin"),
+            json={
+                "action": "delete",
+                "user_ids": [users["u1"].id, users["u2"].id, users["boss"].id],
+            },
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["total"] == 3
+        assert body["success"] == 2
+        assert [f["username"] for f in body["failed"]] == ["boss"]
+    # 项目保留并转给 admin
+    proj = (
+        await session.execute(select(Project).where(Project.code == "u1-proj"))
+    ).scalar_one()
+    assert proj.owner_id == users["admin"].id
+
+
+@pytest.mark.asyncio
+async def test_batch_invalid_action_rejected(session):
+    users = await _seed_batch_users(session)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/users/batch",
+            headers=_bearer("admin"),
+            json={"action": "explode", "user_ids": [users["u1"].id]},
+        )
+        assert r.status_code == 422

@@ -10,7 +10,7 @@
     title="用户手册"
     direction="rtl"
     :size="drawerSize"
-    :destroy-on-close="true" :modal="false"
+    :destroy-on-close="true"
     
     :append-to-body="true"
   >

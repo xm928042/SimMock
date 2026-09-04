@@ -20,7 +20,7 @@
           <el-icon><refresh /></el-icon>
         </el-button>
       </el-tooltip>
-      <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom">
+      <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom" v-if="!readonly">
         <el-button
           size="small"
           :type="multiSelectMode ? 'primary' : 'default'"
@@ -44,19 +44,18 @@
           <el-icon><finished /></el-icon>
         </el-button>
       </el-tooltip>
-      <el-popconfirm
-        v-if="multiSelectMode && checkedNodes.length > 0"
-        :title="`确认删除选中的 ${checkedNodes.length} 个节点？`"
-        @confirm="onBatchDelete"
-      >
-        <template #reference>
-          <el-tooltip :content="`删除选中的 ${checkedNodes.length} 个节点`" placement="bottom">
-            <el-button size="small" type="danger">
-              <el-icon><delete /></el-icon>
-            </el-button>
-          </el-tooltip>
-        </template>
-      </el-popconfirm>
+      <!--
+        批量删除：与"全选"保持距离（margin-left:auto 推到最右）+ 文字按钮明示数量，
+        避免和全选图标按钮相邻误触；确认走居中模态框而非 popconfirm，
+        防止误点后顺手把弹在原地的确认按钮也点了。
+      -->
+      <span v-if="multiSelectMode && checkedNodes.length > 0" class="dt-del-wrap">
+        <el-tooltip :content="`删除选中的 ${checkedNodes.length} 个节点`" placement="bottom">
+          <el-button size="small" type="danger" plain @click="onBatchDeleteAsk">
+            <el-icon><delete /></el-icon><span>删除({{ checkedNodes.length }})</span>
+          </el-button>
+        </el-tooltip>
+      </span>
     </div>
 
     <el-tree
@@ -71,7 +70,7 @@
       :current-node-key="currentKey"
       :highlight-current="true"
       :show-checkbox="multiSelectMode"
-      draggable
+      :draggable="!readonly"
       :allow-drop="allowDrop"
       @node-click="onNodeClick"
       @node-drop="onNodeDrop"
@@ -188,6 +187,8 @@ interface TreeNode {
 const props = defineProps<{
   projectId: number
   selectedApiId?: number | null
+  /** 只读（公开项目访客）：禁拖拽/右键菜单/多选/新建 */
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{ (e: 'select', apiId: number): void }>()
@@ -479,6 +480,7 @@ const ctxMenu = ref<{
 }>({ visible: false, x: 0, y: 0, node: null })
 
 function onContextMenu(event: MouseEvent, data: TreeNode) {
+  if (props.readonly) return
   event.preventDefault()
   ctxMenu.value = { visible: true, x: event.clientX, y: event.clientY, node: data }
   // 点击页面其它位置自动关闭
@@ -571,6 +573,7 @@ async function menuDelete() {
 }
 
 async function promptCreateDir(parentId: number) {
+  if (props.readonly) return
   try {
     const { value } = await ElMessageBox.prompt('目录名称', '新建目录', {
       inputValidator: (v: string) =>
@@ -588,6 +591,7 @@ async function promptCreateDir(parentId: number) {
 }
 
 async function promptCreateApi(directoryId: number) {
+  if (props.readonly) return
   try {
     const path = await ElMessageBox.prompt('路径，例如 /users/{id}', '新建接口', {
       inputValue: '/',
@@ -683,6 +687,23 @@ function onCheck(_node: any, checkedInfo: any) {
   )
 }
 
+/** 批量删除选中的节点：先经居中模态二次确认（含目录连带删除警告） */
+async function onBatchDeleteAsk() {
+  const total = checkedNodes.value.length
+  if (!total) return
+  const dirCount = checkedNodes.value.filter((n) => n.kind === 'dir').length
+  try {
+    await ElMessageBox.confirm(
+      `确认删除选中的 ${total} 个节点？${dirCount ? `其中含 ${dirCount} 个目录，其下接口将一并删除。` : ''}该操作不可恢复。`,
+      '确认删除',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return /* 用户取消 */
+  }
+  await onBatchDelete()
+}
+
 /** 批量删除选中的节点 */
 async function onBatchDelete() {
   const apiIds = checkedNodes.value.filter(n => n.kind === 'api').map(n => n.id)
@@ -721,11 +742,32 @@ async function onBatchDelete() {
 }
 /* 让 el-input 撑满剩余空间，刷新按钮固定宽度 */
 .dir-tree-toolbar > .el-input { flex: 1; min-width: 0; }
+/* 批量删除推到工具条最右，与全选按钮拉开距离防误触 */
+.dt-del-wrap { margin-left: auto; display: inline-flex; flex: none; }
 
 .dir-tree-body {
   flex: 1;
   overflow: auto;
   padding: 6px 4px;
+}
+
+/*
+ * 空态（暂无数据 / 搜索无结果）垂直居中：
+ * el-tree 默认 .el-tree__empty-block 只有 60px 高，文字 absolut 居中在
+ * 这 60px 里，整棵树很高时文字就贴在顶部（或因 height:100% 解析异常
+ * 被挤到底部）。这里强制空块撑满剩余高度并用 flex 居中，文字改回
+ * 静态定位，避免 absolute 相对错位。
+ */
+.dir-tree-body :deep(.el-tree__empty-block) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 280px;
+  height: calc(100% - 12px);
+}
+.dir-tree-body :deep(.el-tree__empty-text) {
+  position: static;
+  transform: none;
 }
 
 .tree-node {

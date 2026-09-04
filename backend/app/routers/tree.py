@@ -29,7 +29,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member
+from app.deps import require_member, require_member_strict
 from app.models.api import Api
 from app.models.directory import Directory
 from app.models.project import Project
@@ -136,7 +136,7 @@ class ReorderRequest(PydBaseModel):
 @router.post("/projects/{project_id}/batch-delete", status_code=204, response_model=None)
 async def batch_delete(
     body: BatchDeleteRequest,
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
     """批量删除接口和目录（目录级联删除其下所有内容）。"""
@@ -202,7 +202,7 @@ async def batch_delete(
 @router.post("/projects/{project_id}/reorder", status_code=204, response_model=None)
 async def reorder(
     body: ReorderRequest,
-    project: Annotated[Project, Depends(require_member)],
+    project: Annotated[Project, Depends(require_member_strict)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> None:
     """批量更新接口/目录的 sort_order 和父级关系（拖拽排序）。"""

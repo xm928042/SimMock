@@ -14,11 +14,7 @@ import { createPinia } from 'pinia'
 import ElementPlus from 'element-plus'
 import 'element-plus/dist/index.css'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
-// Inter 字体自托管（内网/离线可用，替代 Google Fonts 外链）
-import '@fontsource/inter/400.css'
-import '@fontsource/inter/500.css'
-import '@fontsource/inter/600.css'
-import '@fontsource/inter/700.css'
+// 中文字体走系统（Apple 系 PingFang / 苹方），不再自托管 Inter
 // 全局视觉 token（必须在 element-plus 默认样式之后导入，以便覆盖）
 import './styles/theme.css'
 
@@ -31,6 +27,30 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 app.use(ElementPlus, { locale: zhCn })
+
+/**
+ * v-no-space：输入时直接剥掉空格/制表符/换行等空白字符。
+ * 用于新密码类输入框（策略要求不含空格），与 validator 的提交态校验互补：
+ * 键盘输入/粘贴进来的空白在 input 事件里即时清除。
+ * 注意：仅挂在"设置新密码"的框上；登录框和数据银行密码不挂
+ *（存量密码可能含空格，剥掉反而登不上）。
+ */
+app.directive('no-space', {
+  mounted(el: HTMLElement) {
+    const input = (el.querySelector('input') || el) as HTMLInputElement
+    let composing = false
+    input.addEventListener('compositionstart', () => { composing = true })
+    input.addEventListener('compositionend', () => { composing = false })
+    input.addEventListener('input', () => {
+      if (composing) return
+      const clean = input.value.replace(/\s/g, '')
+      if (clean !== input.value) {
+        input.value = clean
+        input.dispatchEvent(new Event('input'))
+      }
+    })
+  },
+})
 
 // 在路由真正生效前，把已持久化的 token 对应的当前用户信息拉回来。
 // 没这一步，刷新后 AppShell 顶栏的「用户管理」入口 v-if 会拿到 undefined，

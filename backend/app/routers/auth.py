@@ -38,6 +38,10 @@ async def login(
     if user is None or not verify_password(req.password, user.password_hash):
         raise AppError(ErrorCode.UNAUTHORIZED, "用户名或密码错误")
 
+    # 被禁用的账号明确拒绝（用户名密码对了才走到这里，不存在枚举问题）
+    if getattr(user, "is_disabled", False):
+        raise AppError(ErrorCode.FORBIDDEN, "账号已被禁用，请联系管理员")
+
     expires_delta = timedelta(minutes=settings.jwt_expires_min)
     access_token = create_access_token(subject=user.username, expires_delta=expires_delta)
 

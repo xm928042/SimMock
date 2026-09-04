@@ -5,16 +5,52 @@
     会连同历史一起带给 AI）
   - AI 回复带语法解释（syntax_notes：为什么这么写），帮助判断正确性
   - 生成结果本地试运行校验；「应用并试一试」= 填入模板编辑器 + 打开试一试
-    抽屉真实发送请求验证（与既有试一试功能集成）
+ *     抽屉真实发送请求验证（与既有试一试功能集成）
+ *
+ * 视觉：对齐 .aitest/redesign-proto-preview.html #workbench 的 dw-ai 抽屉——
+ *   560px 宽 / 头部图标+标题+会话下拉 / 用户左灰泡 / AI 右蓝卡 / 白色代码块 /
+ *   底部输入区顶部分隔线 + 右对齐主按钮。功能逻辑保持不变，只改样式结构。
 -->
 <template>
   <el-drawer
     :model-value="visible"
-    title="AI 模板助手（会话式）"
     class="ai-assist-drawer"
-    size="60%"
+    size="560px"
     @update:model-value="$emit('update:visible', $event)"
   >
+    <template #header>
+      <div class="aa-h">
+        <el-icon class="aa-h-icon"><MagicStick /></el-icon>
+        <b>AI 助手</b>
+        <template v-if="aiEnabled">
+          <el-select v-model="conversationId" size="small" class="aa-h-select" placeholder="新会话"
+            @change="onSelectConversation">
+            <el-option :value="0" label="＋ 新会话" />
+            <el-option v-for="cv in conversations" :key="cv.id" :value="cv.id"
+              :label="`#${cv.id} ${cv.title}`" />
+          </el-select>
+          <el-tooltip content="新建会话" placement="bottom" :show-after="300">
+            <button class="aa-icon-btn" aria-label="新建会话" :disabled="generating" @click="newConversation">
+              <el-icon><Plus /></el-icon>
+            </button>
+          </el-tooltip>
+          <el-tooltip v-if="conversationId" content="删除当前会话（含全部历史）" placement="bottom" :show-after="300">
+            <button class="aa-icon-btn is-danger" aria-label="删除当前会话" :disabled="generating" @click="onDeleteConversation">
+              <el-icon><Delete /></el-icon>
+            </button>
+          </el-tooltip>
+          <el-tooltip content="会话历史：按时间查看全部会话，可打开或恢复追踪" placement="bottom" :show-after="300">
+            <span class="aa-hist-badge" :class="{ 'has-notify': hasUnread }">
+              <el-badge :value="notifyCount" :hidden="notifyCount <= 0">
+                <button class="aa-icon-btn" aria-label="会话历史" @click="openHistory">
+                  <el-icon><Clock /></el-icon>
+                </button>
+              </el-badge>
+            </span>
+          </el-tooltip>
+        </template>
+      </div>
+    </template>
     <div class="aa-layout">
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
       title="AI 助手未启用"
@@ -32,30 +68,6 @@
         <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
       </div>
 
-      <div class="aa-conv-bar">
-        <el-select v-model="conversationId" size="small" placeholder="新会话" style="width: 260px"
-          @change="onSelectConversation">
-          <el-option :value="0" label="＋ 新会话" />
-          <el-option v-for="cv in conversations" :key="cv.id" :value="cv.id"
-            :label="`#${cv.id} ${cv.title}`" />
-        </el-select>
-        <el-tooltip content="新建会话" placement="top">
-          <el-button size="small" :icon="Plus" aria-label="新建会话" :disabled="generating"
-            @click="newConversation" />
-        </el-tooltip>
-        <el-tooltip v-if="conversationId" content="删除当前会话（含全部历史）" placement="top">
-          <el-button size="small" type="danger" plain :icon="Delete" aria-label="删除当前会话"
-            :disabled="generating" @click="onDeleteConversation" />
-        </el-tooltip>
-        <el-tooltip content="会话历史：按时间查看全部会话，可打开或恢复追踪" placement="top">
-          <span class="aa-hist-badge" :class="{ 'has-notify': hasUnread }">
-            <el-badge :value="notifyCount" :hidden="notifyCount <= 0">
-              <el-button size="small" :icon="Clock" aria-label="会话历史" @click="openHistory" />
-            </el-badge>
-          </span>
-        </el-tooltip>
-      </div>
-
       <!-- 消息流 -->
       <div v-if="messages.length || showGeneratingCard" ref="threadRef" class="aa-thread">
         <div v-for="m in messages" :key="m.id" class="aa-msg" :class="'aa-msg-' + m.role">
@@ -69,7 +81,7 @@
                 <span class="aa-round">第 {{ m.round }} 轮</span>
                 <el-tag v-if="m.parsed?.render_ok" type="success" size="small">试运行通过</el-tag>
                 <el-tag v-else-if="m.parsed && m.parsed.render_ok === false" type="danger" size="small">
-                  未通过{{ m.meta?.attempts ? `（${m.meta.attempts} 轮）` : '' }}
+                  未通过
                 </el-tag>
                 <el-tooltip v-if="m.parsed?.explain" :content="m.parsed.explain" placement="top"
                   :show-after="300" popper-class="aa-explain-tip">
@@ -88,7 +100,7 @@
                   :model-value="m.thinkingOpen ? ['thinking'] : []"
                   @change="(v: string[] | string) => (m.thinkingOpen = Array.isArray(v) ? v.includes('thinking') : !!v)"
                 >
-                  <el-collapse-item :name="'thinking'" :title="`思考过程（${m.meta.thinking_nodes.length} 轮）`">
+                  <el-collapse-item :name="'thinking'" :title="'思考过程'">
                     <div v-for="(n, i) in m.meta.thinking_nodes" :key="i" class="aa-think-node">
                       <div class="aa-think-note">{{ n.note }}</div>
                       <template v-if="n.reasoning">
@@ -113,7 +125,7 @@
                   </ul>
                 </template>
                 <div v-if="m.parsed?.template" class="aa-apply-row">
-                  <el-tooltip content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
+                  <el-tooltip v-if="!readonly" content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
                     <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
                       @click="$emit('apply', m.parsed.template, 'try')">
                       <!-- 虫子图标（用户指定）：EP 图标库无 bug，内联 Lucide 线条 SVG -->
@@ -129,7 +141,7 @@
                       </svg>保存并试一试
                     </el-button>
                   </el-tooltip>
-                  <el-tooltip content="填进编辑器并立即保存，不打开试一试" placement="top">
+                  <el-tooltip v-if="!readonly" content="填进编辑器并立即保存，不打开试一试" placement="top">
                     <el-button size="small" :disabled="!m.parsed?.render_ok"
                       @click="$emit('apply', m.parsed.template, 'save')">
                       <el-icon><finished /></el-icon>填入并保存
@@ -183,18 +195,28 @@
         </div>
       </div>
 
+      <div class="aa-foot">
       <!-- 输入区 -->
       <el-form label-position="top" size="small" class="aa-form">
         <el-form-item :label="conversationId ? '继续对话：描述要修改/修复的地方' : '想要什么样的响应？（自然语言描述业务逻辑）'" required>
           <el-input v-model="intent" type="textarea" :rows="3" :disabled="generating"
             placeholder="例如：返回订单列表，vip 用户打 8 折；订单号用 uuid；再例如：上一轮 $switch 没生效，帮我修复" />
         </el-form-item>
-        <el-form-item v-if="!conversationId" label="示例请求体 JSON（可选，用于本地试运行校验）">
-          <el-input v-model="bodyText" type="textarea" :rows="3"
-            placeholder='例如：{"user": {"id": "u-1", "vip": true}, "amount": 99}' />
-        </el-form-item>
-        <el-form-item v-if="!conversationId" label="示例 Query 参数（可选，每行一个 k=v）">
-          <el-input v-model="queryText" type="textarea" :rows="2" placeholder="plan=pro&#10;page=1" />
+        <el-form-item v-if="!conversationId" class="aa-extra-item">
+          <template #label>
+            <span class="aa-extra-label">
+              <span>补充信息（可选）</span>
+              <span class="aa-seg" role="group" aria-label="补充信息类型">
+                <button type="button" :class="{ on: extraKind === 'request' }" @click="extraKind = 'request'">示例请求</button>
+                <button type="button" :class="{ on: extraKind === 'example' }" @click="extraKind = 'example'">期望示例</button>
+              </span>
+            </span>
+          </template>
+          <el-input v-model="extraText" type="textarea" :rows="3"
+            :placeholder="extraPlaceholder" />
+          <div class="aa-extra-hint">{{ extraKind === 'request'
+            ? '作为试运行的请求入参（JSON 请求体 / k=v / 带参 URL 自动识别），也会发给 AI 做上下文。'
+            : '作为期望的格式示例发给 AI 参考，不参与试运行；自然语言需求请写在上方主输入框。' }}</div>
         </el-form-item>
         <el-form-item v-if="captureVars.length" label="前置步骤捕获的银行变量（试运行用这些示例值）">
           <div class="aa-vars">
@@ -207,22 +229,22 @@
       </el-form>
 
       <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
-      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="1100px" append-to-body
+      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="720px" append-to-body
         class="aa-history-dialog">
         <div v-for="t in tasks.filter((x) => !x.conversationId)" :key="t.key" class="aa-task-row aa-task-new">
           <el-tag size="small" type="info">新会话</el-tag>
           <span class="aa-hist-title">{{ t.title || '（无描述）' }}</span>
           <el-tag size="small" type="success">生成中</el-tag>
         </div>
-        <el-table :data="historyItems" v-loading="historyLoading" size="small" max-height="540" style="width: 100%">
-          <el-table-column label="会话" width="96">
+        <el-table :data="historyItems" v-loading="historyLoading" size="small" max-height="440" style="width: 100%">
+          <el-table-column label="会话" width="80">
             <template #default="{ row }">
               <el-tag size="small" :type="unreadIds.includes(row.conversation_id) ? 'danger' : 'info'">
                 #{{ row.conversation_id }}{{ unreadIds.includes(row.conversation_id) ? ' 未读' : '' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="发送内容" min-width="280">
+          <el-table-column label="发送内容" min-width="200">
             <template #default="{ row }">
               <el-tooltip :content="row.intent" placement="top" :show-after="300"
                 popper-class="aa-explain-tip" :disabled="!row.intent">
@@ -230,15 +252,15 @@
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="110">
+          <el-table-column label="状态" width="100">
             <template #default="{ row }">
               <el-tag size="small" :type="recordStatus(row).tag">{{ recordStatus(row).label }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="发送时间" width="160">
+          <el-table-column label="发送时间" width="150">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="90" fixed="right">
+          <el-table-column label="操作" width="70" fixed="right">
             <template #default="{ row }">
               <el-button link size="small" type="primary" @click="openConversationById(row.conversation_id)">打开</el-button>
             </template>
@@ -258,6 +280,7 @@
           尝试 {{ lastResult.attempts }} 轮
         </span>
       </div>
+      </div><!-- /.aa-foot -->
     </template>
     </div>
   </el-drawer>
@@ -270,7 +293,7 @@ import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { formatTime } from '@/utils/datetime'
-import { ArrowDown, Clock, Close, Delete, EditPen, Finished, Plus, Promotion } from '@element-plus/icons-vue'
+import { ArrowDown, Clock, Close, Delete, EditPen, Finished, MagicStick, Plus, Promotion } from '@element-plus/icons-vue'
 import {
   aiStatus,
   aiTemplateAssist,
@@ -327,6 +350,8 @@ const props = defineProps<{
   currentTemplate: string
   /** 前置步骤会捕获的银行变量名（用于生成时的引用提示与本地试运行） */
   captureVars?: string[]
+  /** 只读（公开项目访客）：隐藏“保存并试一试/填入并保存”，仅保留“仅填入” */
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -338,8 +363,12 @@ const emit = defineEmits<{
 const aiEnabled = ref(false)
 const currentConfig = ref<CurrentAIConfig>({ enabled: false, source: '', name: '', model: '', base_url: '' })
 const intent = ref('')
-const bodyText = ref('')
-const queryText = ref('')
+const extraText = ref('')
+/** 补充信息的角色：request=示例请求（进试运行上下文）/ example=期望示例（只给 AI 看格式） */
+const extraKind = ref<'request' | 'example'>('request')
+const extraPlaceholder = computed(() => extraKind.value === 'request'
+  ? 'JSON 请求体 / 每行一个 k=v 的 Query / 带参 URL 自动识别，如：{"amount": 60000}，或 plan=pro'
+  : '粘贴期望的响应格式示例，AI 将参照其结构生成，如：{"code": 0, "data": {"list": []}}')
 const generating = ref(false)
 const generatingConvId = ref<number | null>(null) // 生成所属会话（占位卡只在该会话显示）
 const currentAbort = ref<AbortController | null>(null)
@@ -786,6 +815,7 @@ function newConversation() {
   messages.value = []
   lastResult.value = null
   intent.value = ''
+  extraText.value = ''
 }
 
 async function onDeleteConversation() {
@@ -806,6 +836,84 @@ function parseKv(text: string): Record<string, string> {
   return out
 }
 
+const SMART_META_KEYS = new Set(['method', 'path', 'query', 'params', 'headers', 'body', 'path_params'])
+
+interface SmartExtra {
+  query: Record<string, string>
+  body?: unknown
+  /** 信封之外的 method/path 等直透字段 */
+  passthrough: Record<string, unknown>
+  /** 无法结构化的自然语言补充，直接拼进 intent */
+  notes: string
+}
+
+/** 智能补充信息解析：JSON 请求体 / {query,body} 信封 / k=v / 带参 URL / 自然语言。
+ *  返回 { query, body, passthrough, notes }；首字符像 JSON 却解析失败时抛错。 */
+function parseSmartExtra(raw: string): SmartExtra {
+  const empty: SmartExtra = { query: {}, passthrough: {}, notes: '' }
+  let text = (raw || '').trim()
+  if (!text) return empty
+  // 去 markdown 代码围栏（```json ... ```）
+  const fence = text.match(/^```(?:json|http|text)?\s*\n([\s\S]*?)\n```\s*$/i)
+  if (fence) text = fence[1].trim()
+  if (!text) return empty
+
+  // 1) JSON：对象→请求体（或信封）；数组→请求体；像 JSON 却非法→报错
+  if (text.startsWith('{') || text.startsWith('[')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new Error('补充信息像 JSON 但解析失败，请检查格式')
+    }
+    if (Array.isArray(parsed)) return { ...empty, body: parsed }
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>
+      const keys = Object.keys(obj)
+      if (keys.some((k) => SMART_META_KEYS.has(k))) {
+        const queryRaw = (obj.query ?? obj.params ?? {}) as Record<string, unknown>
+        const query: Record<string, string> = {}
+        for (const [k, v] of Object.entries(queryRaw)) query[k] = String(v ?? '')
+        const rest: Record<string, unknown> = {}
+        for (const k of keys) if (!SMART_META_KEYS.has(k)) rest[k] = obj[k]
+        const body = 'body' in obj ? obj.body : (Object.keys(rest).length ? rest : undefined)
+        const passthrough: Record<string, unknown> = {}
+        if (obj.method !== undefined) passthrough.method = obj.method
+        if (obj.path !== undefined) passthrough.path = obj.path
+        if (obj.headers !== undefined) passthrough.headers = obj.headers
+        if (obj.path_params !== undefined) passthrough.path_params = obj.path_params
+        return { query, body, passthrough, notes: '' }
+      }
+      return { ...empty, body: obj }
+    }
+    return { ...empty, notes: text }
+  }
+
+  // 2) 带参 URL：取 query，路径（非根）记入 notes
+  if (/^https?:\/\//i.test(text) || /\?.*=/.test(text)) {
+    try {
+      const u = new URL(text, 'http://localhost')
+      const query: Record<string, string> = {}
+      u.searchParams.forEach((v, k) => { query[k] = v })
+      if (Object.keys(query).length) {
+        const notes = u.pathname && u.pathname !== '/' ? `请求路径：${u.pathname}` : ''
+        return { ...empty, query, notes }
+      }
+    } catch {
+      /* 不是合法 URL，继续往下走 */
+    }
+  }
+
+  // 3) 每行 k=v → Query
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  if (lines.length && lines.every((l) => /^[^=]+=[\s\S]*$/.test(l))) {
+    return { ...empty, query: parseKv(text) }
+  }
+
+  // 4) 自然语言补充
+  return { ...empty, notes: text }
+}
+
 async function onGenerate() {
   // P1 死锁修复（第六轮评审）：JSON 校验是纯同步计算且无副作用，
   // 必须放在 generating=true / 乐观上屏之前——否则校验失败 return
@@ -815,15 +923,26 @@ async function onGenerate() {
     ElMessage.warning(INTENT_HINT)
     return
   }
-  let body: unknown = undefined
-  if (bodyText.value.trim()) {
-    try {
-      body = JSON.parse(bodyText.value)
-    } catch {
-      ElMessage.error('示例请求体不是合法 JSON')
-      return
+  let smart: SmartExtra = { query: {}, passthrough: {}, notes: '' }
+  let exampleRef = ''
+  const extra = extraText.value.trim()
+  if (extra) {
+    if (extraKind.value === 'example') {
+      // 期望示例：原文直达 intent 做格式参考，不解析、不进试运行
+      exampleRef = extra
+    } else {
+      try {
+        smart = parseSmartExtra(extra)
+      } catch (e) {
+        ElMessage.error((e as Error).message)
+        return
+      }
     }
   }
+  const extras: string[] = []
+  if (smart.notes) extras.push(`【补充信息】\n${smart.notes}`)
+  if (exampleRef) extras.push(`【期望结果示例（仅参照其结构生成，不要原样返回）】\n${exampleRef}`)
+  const finalIntent = extras.length ? `${intent.value}\n\n${extras.join('\n\n')}` : intent.value
   generating.value = true
   startProgressPolling()
   let cancelled = false // 停止的请求：后端仍可能落库，任务保留待提醒
@@ -869,13 +988,14 @@ async function onGenerate() {
     const { data } = await aiTemplateAssist(
       props.projectId,
       {
-        intent: intent.value,
+        intent: finalIntent,
         mode: props.mode,
         context: {
           method: 'GET',
           path: '/',
-          query: parseKv(queryText.value),
-          body,
+          ...smart.passthrough,
+          query: smart.query,
+          body: smart.body,
         },
         current_template: props.currentTemplate || undefined,
         sample_vars: { bank, project: {} },
@@ -969,74 +1089,170 @@ function formatOutput(out: string): string {
 
 <style scoped>
 .aa-banner {
-  margin-bottom: 12px;
+  padding: 12px 20px 0;
   display: flex;
   align-items: center;
   gap: 8px;
+}
+/* 状态 pill：收敛为柔和语义色（EP 默认 tag 高饱和，显"炸"） */
+.aa-banner .el-tag,
+.aa-assistant-card .el-tag,
+.aa-actions .el-tag {
+  border-radius: 999px;
+  font-weight: 600;
+  border-color: transparent;
+}
+.aa-banner .el-tag--success,
+.aa-assistant-card .el-tag--success,
+.aa-actions .el-tag--success {
+  background: #dcfce7;
+  color: #15803d;
+}
+.aa-banner .el-tag--info,
+.aa-assistant-card .el-tag--info {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-secondary);
+}
+.aa-assistant-card .el-tag--danger,
+.aa-actions .el-tag--danger {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+/* 头部：图标 + 标题 + 会话下拉 + 图标按钮（对齐原型 drawer-h） */
+.aa-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.aa-h b {
+  font-size: 14px;
+  font-weight: 700;
+  flex: none;
+}
+.aa-h-icon {
+  font-size: 17px;
+  color: var(--mp-color-primary);
+  flex: none;
+}
+.aa-h-select {
+  flex: 1;
+  min-width: 0;
+  max-width: 230px;
+}
+.aa-icon-btn {
+  flex: none;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--mp-color-text-secondary);
+  padding: 7px;
+  border-radius: var(--mp-radius-md);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+.aa-icon-btn:hover:not(:disabled) {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+.aa-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.aa-icon-btn .el-icon {
+  font-size: 15px;
+  display: block;
+}
+.aa-icon-btn.is-danger:hover:not(:disabled) {
+  background: var(--el-color-danger-light-9);
+  color: var(--el-color-danger);
+}
+.aa-hist-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
 }
 .aa-current {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
-.aa-conv-bar {
+/* 对话流（对齐原型 ai-thread）：用户左灰泡 / AI 右蓝卡 */
+.aa-thread {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  background: transparent;
 }
+.aa-msg {
+  display: flex;
+  flex-direction: column;
+}
+.aa-msg-user {
+  align-items: flex-start;
+}
+.aa-msg-assistant {
+  align-items: flex-end;
+}
+.aa-user-bubble {
+  align-self: flex-start;
+  max-width: 88%;
+  background: var(--mp-color-bg-soft);
+  border-radius: 4px 12px 12px 12px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--mp-color-text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.aa-assistant-card {
+  align-self: flex-end;
+  max-width: 92%;
+  background: var(--mp-color-primary-soft);
+  border: 1px solid #dbeafe;
+  border-radius: 12px 12px 4px 12px;
+  padding: 12px 14px;
+  font-size: 13px;
+}
+/* 状态 pill（原型 pill-green 语义：满圆角 + semibold），颜色见上方统一样式 */
 .aa-layout {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
 }
-.aa-thread {
-  flex: 1;
-  min-height: 120px;
-  overflow: auto;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 6px;
-  padding: 10px;
-  margin-bottom: 12px;
-  background: var(--el-fill-color-extra-light);
-}
-.aa-msg {
-  margin-bottom: 12px;
-}
-.aa-user-bubble {
-  background: var(--el-color-primary-light-9);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  color: var(--el-text-color-primary);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.aa-assistant-card {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 6px;
-  background: #fff;
-  padding: 10px;
-}
 .aa-tags {
   display: flex;
   gap: 6px;
   margin-bottom: 6px;
 }
+/* 错误提示：白底 + 浅红边 + 深红字，避免整块高饱和红 */
 .aa-err {
-  margin-bottom: 6px;
+  margin: 8px 0 6px;
+  background: #fff;
+  border: 1px solid #fecaca;
+  border-radius: var(--mp-radius-md);
 }
 .aa-section-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  margin: 8px 0 4px;
+  font-size: 13px;
+  font-weight: 700;
+  margin: 10px 0 6px;
+  color: var(--mp-color-text-primary);
 }
 .aa-pre {
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  padding: 8px;
-  font-size: 12px;
-  max-height: 220px;
+  background: #fff;
+  border: 1px solid var(--mp-color-border-light);
+  border-radius: var(--mp-radius-md);
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  max-height: 260px;
   overflow: auto;
   margin: 0;
   white-space: pre-wrap;
@@ -1061,8 +1277,59 @@ function formatOutput(out: string): string {
   gap: 8px;
   margin-top: 8px;
 }
+/* 底部输入区（原型：顶部分隔线 + 14px 20px 内边距，贴底固定） */
+.aa-foot {
+  flex: none;
+  border-top: 1px solid var(--mp-color-border-light);
+  padding: 14px 20px;
+}
 .aa-form {
-  margin-top: 4px;
+  margin-top: 0;
+}
+.aa-foot .el-form-item {
+  margin-bottom: 10px;
+}
+.aa-foot .el-form-item__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  padding-bottom: 6px;
+}
+/* 补充信息类型切换（原型 seg 分段） */
+.aa-extra-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+.aa-seg {
+  display: inline-flex;
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-md);
+  overflow: hidden;
+  flex: none;
+}
+.aa-seg button {
+  border: none;
+  background: var(--mp-color-bg-card);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mp-color-text-secondary);
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+.aa-seg button.on {
+  background: var(--mp-color-primary);
+  color: #fff;
+  font-weight: 600;
+}
+.aa-extra-hint {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  line-height: 1.6;
+  margin-top: 6px;
 }
 .aa-actions {
   display: flex;
@@ -1070,6 +1337,10 @@ function formatOutput(out: string): string {
   gap: 10px;
   flex-shrink: 0;
   margin-top: 10px;
+}
+/* 主按钮右对齐（原型：银行变量提示居左，生成按钮居右） */
+.aa-actions > .el-button {
+  margin-left: auto;
 }
 .aa-attempts {
   font-size: 12px;
@@ -1149,18 +1420,20 @@ function formatOutput(out: string): string {
   margin-right: 4px;
   vertical-align: -0.125em;
 }
-/* 生成中任务状态占位卡（2026-08-31） */
+/* 生成中占位：原型 typing 灰泡（左对齐 + shimmer 由 .aa-dots 承担） */
 .aa-generating {
+  align-self: flex-start;
+  max-width: 88%;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 8px;
-  padding: 10px 12px;
-  margin-top: 4px;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 6px;
-  color: var(--el-text-color-secondary);
+  padding: 12px 16px;
+  border: none;
+  border-radius: 4px 12px 12px 12px;
+  color: var(--mp-color-text-regular);
   font-size: 13px;
-  background: var(--el-fill-color-extra-light);
+  background: var(--mp-color-bg-soft);
 }
 .aa-stop {
   margin-left: auto;
@@ -1184,8 +1457,7 @@ function formatOutput(out: string): string {
 }
 /* 头部区块不参与压缩，保证输入区始终贴底固定 */
 .aa-banner,
-.aa-conv-bar,
-.aa-form {
+.aa-foot {
   flex-shrink: 0;
 }
 
@@ -1283,15 +1555,16 @@ function formatOutput(out: string): string {
   color: var(--el-text-color-secondary);
 }
 .aa-gen-node-preview {
-  margin: 0;
-  padding: 8px;
-  background: #fafafa;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid var(--mp-color-border-light);
+  border-radius: var(--mp-radius-sm);
   font-size: 12px;
   max-height: 200px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
-  border-top: 1px solid var(--el-border-color-lighter);
 }
 
 .aa-think-label {
@@ -1299,6 +1572,22 @@ function formatOutput(out: string): string {
   font-weight: 600;
   color: var(--el-text-color-secondary);
   margin: 6px 0 2px;
+}
+/* 思考过程节点：半透明白卡片，与蓝底融合（不再是死白整块） */
+.aa-think-node {
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid #dbeafe;
+  border-radius: var(--mp-radius-md);
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+.aa-think-node:last-child {
+  margin-bottom: 0;
+}
+.aa-think-note {
+  font-size: 12.5px;
+  color: var(--mp-color-text-regular);
+  line-height: 1.6;
 }
 </style>
 
@@ -1318,7 +1607,7 @@ function formatOutput(out: string): string {
     background-color: var(--el-color-danger-light-9);
   }
 }
-.ai-assist-drawer .has-notify .el-button {
+.ai-assist-drawer .has-notify .aa-icon-btn {
   border-color: var(--el-color-danger);
   animation: aa-btn-alert 1.2s infinite ease-in-out;
 }
@@ -1350,12 +1639,18 @@ function formatOutput(out: string): string {
 .aa-history-dialog .el-table__body-wrapper {
   overflow-x: hidden;
 }
+.el-drawer.ai-assist-drawer .el-drawer__header {
+  padding: 16px 20px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--mp-color-border-light);
+}
 .el-drawer.ai-assist-drawer .el-drawer__body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
   min-height: 0;
   height: auto;
+  padding: 0;
 }
 
 /* 会话历史面板 */
@@ -1452,15 +1747,16 @@ function formatOutput(out: string): string {
   color: var(--el-text-color-secondary);
 }
 .aa-gen-node-preview {
-  margin: 0;
-  padding: 8px;
-  background: #fafafa;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid var(--mp-color-border-light);
+  border-radius: var(--mp-radius-sm);
   font-size: 12px;
   max-height: 200px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
-  border-top: 1px solid var(--el-border-color-lighter);
 }
 
 .aa-think-label {
@@ -1468,5 +1764,38 @@ function formatOutput(out: string): string {
   font-weight: 600;
   color: var(--el-text-color-secondary);
   margin: 6px 0 2px;
+}
+
+/* 思考过程折叠：去掉白色整块外壳，与蓝卡融为一体（EP 内部节点挂 body，需全局） */
+.ai-assist-drawer .aa-thinking.el-collapse {
+  border-top: none;
+  border-bottom: none;
+}
+.ai-assist-drawer .aa-thinking .el-collapse-item__header {
+  background: transparent;
+  border-bottom: none;
+  height: 40px;
+  font-size: 13px;
+  color: var(--mp-color-text-regular);
+}
+.ai-assist-drawer .aa-thinking .el-collapse-item__wrap {
+  background: transparent;
+  border-bottom: none;
+}
+.ai-assist-drawer .aa-thinking .el-collapse-item__content {
+  padding: 4px 0 6px;
+}
+/* 错误提示内部：深红字 + 红图标（配白底浅红边） */
+.ai-assist-drawer .aa-err .el-alert__title {
+  color: #b91c1c;
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+.ai-assist-drawer .aa-err .el-alert__description {
+  color: #b91c1c;
+}
+.ai-assist-drawer .aa-err .el-alert__icon {
+  color: #dc2626;
 }
 </style>

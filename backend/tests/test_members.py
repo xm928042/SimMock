@@ -175,3 +175,98 @@ async def test_cannot_remove_owner(session):
             f"/api/v1/projects/{pid}/members/{alice_id}", headers=_bearer("alice")
         )
         assert r.status_code == 400
+
+
+async def _project_with_member(c, pid: str, owner: str, member: str) -> int:
+    """给项目添加一个成员，返回该成员的 user_id。"""
+    await c.post(
+        f"/api/v1/projects/{pid}/members",
+        headers=_bearer(owner),
+        json={"username": member},
+    )
+    members = (await c.get(
+        f"/api/v1/projects/{pid}/members", headers=_bearer(owner)
+    )).json()
+    return next(m["user_id"] for m in members if m["username"] == member)
+
+
+@pytest.mark.asyncio
+async def test_transfer_owner_success(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        pid = await _create_project(c, "alice")
+        bob_id = await _project_with_member(c, pid, "alice", "bob")
+
+        r = await c.post(
+            f"/api/v1/projects/{pid}/transfer",
+            headers=_bearer("alice"),
+            json={"user_id": bob_id},
+        )
+        assert r.status_code == 200
+        assert r.json()["username"] == "bob"
+        assert r.json()["role"] == "owner"
+
+        # bob 成为负责人，alice 自动变为普通成员
+        members = (await c.get(
+            f"/api/v1/projects/{pid}/members", headers=_bearer("bob")
+        )).json()
+        roles = {m["username"]: m["role"] for m in members}
+        assert roles == {"bob": "owner", "alice": "member"}
+
+        # 前负责人不再有 owner 权限：删成员应 403
+        r = await c.delete(
+            f"/api/v1/projects/{pid}/members/{bob_id}", headers=_bearer("alice")
+        )
+        assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_transfer_owner_requires_member(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "carol")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        pid = await _create_project(c, "alice")
+        # carol 不是项目成员：查其真实 user_id 后转让应 404
+        r = await c.get("/api/v1/users/search?q=carol", headers=_bearer("alice"))
+        carol_id = next(u["id"] for u in r.json() if u["username"] == "carol")
+        r = await c.post(
+            f"/api/v1/projects/{pid}/transfer",
+            headers=_bearer("alice"),
+            json={"user_id": carol_id},
+        )
+        assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_transfer_owner_only_owner(session):
+    await _seed_user(session, "alice")
+    await _seed_user(session, "bob")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        pid = await _create_project(c, "alice")
+        await _project_with_member(c, pid, "alice", "bob")
+        members = (await c.get(
+            f"/api/v1/projects/{pid}/members", headers=_bearer("alice")
+        )).json()
+        alice_id = next(m["user_id"] for m in members if m["username"] == "alice")
+
+        # bob（普通成员）无权转让
+        r = await c.post(
+            f"/api/v1/projects/{pid}/transfer",
+            headers=_bearer("bob"),
+            json={"user_id": alice_id},
+        )
+        assert r.status_code == 403
+        # 转让给自己（已是负责人）应 400
+        r = await c.post(
+            f"/api/v1/projects/{pid}/transfer",
+            headers=_bearer("alice"),
+            json={"user_id": alice_id},
+        )
+        assert r.status_code == 400

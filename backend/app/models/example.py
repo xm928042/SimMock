@@ -52,6 +52,11 @@ class ApiExample(Base):
     match_query = Column(JSON, nullable=True)
     # 请求体匹配条件：{"field.path": {"operator": "equalTo|contains|matches|exists", "value": "..."}}
     match_body = Column(JSON, nullable=True)
+    # 路由模式：all=全部条件同时满足（默认），any=任一条件满足
+    match_mode = Column(String(8), nullable=False, default="all", server_default="all")
+    # 路径参数匹配条件：{"id": {"operator": "equalTo", "value": "123"}}
+    # 仅 template/regex 接口能提取 path_params，其它接口下恒为空
+    match_path_params = Column(JSON, nullable=True)
     # 数据银行前置步骤（2026-08-29）：[{"op_id": 5}, ...] —— 渲染前按序执行
     # 数据银行操作（db_query/http_request），产出按 capture_rules 注入
     # ${vars.bank.*}；失败返回 pre_steps_failed 错误。内联步骤后续扩展。

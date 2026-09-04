@@ -85,25 +85,29 @@ async def list_projects(
     - public: is_public=True 的项目
     - all: 三者并集（去重）
     """
-    # 管理员可查看所有项目，跳过视图筛选
+    # 视图筛选对所有角色一视同仁（各 tab 必须名副其实）：
+    # - public/mine/joined 是"定义式"过滤，管理员也不例外；
+    # - 只有 all 给管理员开管理视角（全量），普通用户仍是 mine∪joined∪public 并集。
+    # 之前管理员跳过全部筛选，导致"公开"下混入私有项目。
     conditions = []
-    if not getattr(current_user, "is_admin", False):
-        if view == "mine":
-            conditions.append(Project.owner_id == current_user.id)
-        elif view == "joined":
-            subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
-            conditions.append(Project.id.in_(subq))
-        elif view == "public":
-            conditions.append(Project.is_public.is_(True))
-        else:  # all
-            joined_subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
-            conditions.append(
-                or_(
-                    Project.owner_id == current_user.id,
-                    Project.id.in_(joined_subq),
-                    Project.is_public.is_(True),
-                )
+    is_admin = bool(getattr(current_user, "is_admin", False))
+    if view == "public":
+        conditions.append(Project.is_public.is_(True))
+    elif view == "mine":
+        conditions.append(Project.owner_id == current_user.id)
+    elif view == "joined":
+        subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
+        conditions.append(Project.id.in_(subq))
+    elif not is_admin:  # all + 非管理员
+        joined_subq = select(ProjectMember.project_id).where(ProjectMember.user_id == current_user.id)
+        conditions.append(
+            or_(
+                Project.owner_id == current_user.id,
+                Project.id.in_(joined_subq),
+                Project.is_public.is_(True),
             )
+        )
+    # all + 管理员：conditions 为空 = 全量，不过滤
 
     if search:
         like = f"%{search}%"
@@ -159,17 +163,19 @@ async def update_project(
     await session.flush()
     await session.refresh(project)
     snapshot_after = ProjectRead.model_validate(project).model_dump(mode="json")
-    await write_audit(
-        session,
-        project_id=project.id,
-        user=current_user,
-        action="update",
-        resource_type="project",
-        resource_id=project.id,
-        resource_name=project.name,
-        snapshot_before=snapshot_before,
-        snapshot_after=snapshot_after,
-    )
+    # 无实际变更不写审计，避免列表里出现"无变更"记录
+    if snapshot_after != snapshot_before:
+        await write_audit(
+            session,
+            project_id=project.id,
+            user=current_user,
+            action="update",
+            resource_type="project",
+            resource_id=project.id,
+            resource_name=project.name,
+            snapshot_before=snapshot_before,
+            snapshot_after=snapshot_after,
+        )
     await session.commit()
     await session.refresh(project)
     return project
