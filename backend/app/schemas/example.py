@@ -93,6 +93,39 @@ class ExampleUpdate(BaseModel):
     delay_max: int | None = Field(None, ge=0, le=60_000)
     is_default: bool | None = None
 
+    @model_validator(mode="after")
+    def _check_delay_fields(self) -> "ExampleUpdate":
+        """与创建侧同规则：防止 PUT 写入非法延迟组合（BUG-006）。
+
+        注意更新是部分字段：delay_strategy 为 None 表示"本次不改策略"，
+        此时跳过校验（无法在 schema 层得知库里存的策略）。
+        """
+        st = self.delay_strategy
+        if st is None:
+            return self
+        if st == "fixed":
+            if self.delay_min is None:
+                self.delay_min = self.response_delay or 0
+            self.delay_max = self.delay_min
+        elif st == "random_max":
+            if not self.delay_max or self.delay_max <= 0:
+                raise ValueError("random_max 模式需提供 delay_max > 0")
+            self.delay_min = 0
+        elif st == "random_range":
+            if self.delay_min is None or self.delay_max is None:
+                raise ValueError("random_range 模式需同时提供 delay_min 和 delay_max")
+            if self.delay_min > self.delay_max:
+                raise ValueError("delay_min 不能大于 delay_max")
+        elif st == "weak_network":
+            if self.delay_min is None:
+                self.delay_min = 800
+            if self.delay_max is None:
+                self.delay_max = 3000
+        elif st == "none":
+            self.delay_min = None
+            self.delay_max = None
+        return self
+
 
 class ExampleRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)

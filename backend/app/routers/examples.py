@@ -466,6 +466,7 @@ async def clone_example(
         match_body=source.match_body,
         match_mode=source.match_mode or "all",
         match_path_params=source.match_path_params,
+        pre_steps=source.pre_steps,
         status_code=source.status_code,
         response_headers=source.response_headers,
         response_body=source.response_body,
@@ -645,22 +646,32 @@ def _diagnose_mismatch(
     """
     if example.match_headers:
         lowered = {str(k).lower(): v for k, v in headers.items()}
-        for k, v in example.match_headers.items():
-            expected = str(v) if v is not None else None
+        for k, cond in example.match_headers.items():
+            operator, expected = _parse_cond(cond)
             actual = lowered.get(str(k).lower())
-            if actual != expected:
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
                 if actual is None:
+                    if operator == "exists":
+                        return f"缺少请求头 {k!s}（条件要求该请求头存在）。"
                     return f"缺少请求头 {k!s}（期望 {expected!r}）。"
+                if operator == "absent":
+                    return f"请求头 {k!s} 不应出现，实际为 {actual!r}。"
                 return (
                     f"请求头 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
                 )
     if example.match_query:
-        for k, v in example.match_query.items():
-            expected = str(v) if v is not None else None
+        for k, cond in example.match_query.items():
+            operator, expected = _parse_cond(cond)
             actual = query.get(str(k))
-            if actual != expected:
+            ci = isinstance(cond, dict) and cond.get("caseInsensitive", False)
+            if not _check_condition(actual, operator, expected, ci):
                 if actual is None:
+                    if operator == "exists":
+                        return f"缺少 query 参数 {k!s}（条件要求该参数存在）。"
                     return f"缺少 query 参数 {k!s}（期望 {expected!r}）。"
+                if operator == "absent":
+                    return f"query 参数 {k!s} 不应出现，实际为 {actual!r}。"
                 return (
                     f"query 参数 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
                 )

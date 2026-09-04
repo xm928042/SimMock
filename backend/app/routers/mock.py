@@ -69,7 +69,8 @@ def _headers_dict(headers) -> dict[str, str]:
 
 
 def _query_dict(request: Request) -> dict[str, str]:
-    """同名参数取第一个值，简化模板上下文。"""
+    """同名参数取最后一个值（Starlette QueryParams 语义），简化模板上下文。
+    与表单 body 解析、match_query 保持一致。"""
     return {k: v for k, v in request.query_params.items()}
 
 
