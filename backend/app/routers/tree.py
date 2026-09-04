@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel as PydBaseModel
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -113,8 +114,6 @@ async def get_project_tree(
 # ---------------------------------------------------------------------------
 # 批量删除 + 拖拽排序（M19）
 # ---------------------------------------------------------------------------
-
-from pydantic import BaseModel as PydBaseModel
 
 
 class BatchDeleteRequest(PydBaseModel):

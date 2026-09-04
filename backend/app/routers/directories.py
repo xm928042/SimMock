@@ -23,7 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import (
-    assert_member,
     assert_member_strict,
     get_current_user,
     load_project_or_404,

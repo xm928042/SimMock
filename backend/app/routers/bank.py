@@ -33,7 +33,7 @@ from app.schemas.bank import (
     VariableRead,
     VariableUpdate,
 )
-from app.services.secret_box import decrypt_secret, encrypt_secret
+from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     capture_values,
     run_db_query,

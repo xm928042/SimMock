@@ -1028,8 +1028,7 @@ async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dic
             tried.append(url)
             try:
                 resp = await client.get(url, headers=headers)
-            except httpx.HTTPError as e:
-                last_net = f"{type(e).__name__}: {e}"
+            except httpx.HTTPError:
                 continue
             if resp.status_code == 200:
                 models: list[str] = []

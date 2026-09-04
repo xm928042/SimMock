@@ -168,7 +168,6 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
             if expr is None:
                 out.append("${")
             else:
-                expr_str = expr.strip()
                 value = eval_expression(expr, ctx)
                 try:
                     out.append(_to_string(value))

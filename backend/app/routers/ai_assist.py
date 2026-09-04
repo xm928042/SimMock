@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
@@ -21,6 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, require_member
+
+if TYPE_CHECKING:  # 仅供注解；运行时各函数内按需局部导入（避循环导入）
+    from app.models.ai_conversation import AIConversation
 from app.errors import AppError, ErrorCode
 from app.models.ai_config import AIConfig
 from app.models.project import Project, ProjectMember

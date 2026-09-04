@@ -148,8 +148,6 @@ async def mock_entry(
     query = _query_dict(request)
     # mock 引擎里的 sub_path 必须以 "/" 开头，FastAPI 默认不带，这里补
     full_sub_path = "/" + sub_path if not sub_path.startswith("/") else sub_path
-    # 日志记录完整 mock 路径（含 /mock/{project_code} 前缀），方便前端直接展示请求地址
-    mock_path = f"/mock/{project_code}{full_sub_path}"
 
     result = await match_request(
         session,
