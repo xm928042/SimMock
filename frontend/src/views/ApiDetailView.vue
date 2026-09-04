@@ -96,6 +96,18 @@
     <main class="ad-body">
       <!-- 左侧 Stub 列表 -->
       <aside class="stub-list">
+        <el-alert
+          v-if="examples.length > 0 && !hasDefault"
+          type="error"
+          :closable="false"
+          show-icon
+          class="sl-no-default"
+        >
+          <template #title>无默认兜底：条件之外的请求将返回 406</template>
+          <template #default>
+            <el-button link type="danger" size="small" @click="onCreateFallback">新建兜底响应</el-button>
+          </template>
+        </el-alert>
         <div class="sl-head">
           <span class="sl-title">响应模板 ({{ examples.length }})</span>
           <div class="sl-head-actions" v-if="canEdit">
@@ -301,6 +313,23 @@ const stubDirty = computed(() => {
 })
 
 const examples = ref<ApiExample[]>([])
+/** 是否有默认兜底：没有时顶通栏红警（REQ-012） */
+const hasDefault = computed(() => examples.value.some((e) => e.is_default))
+
+/** 从红条一键新建兜底响应 */
+async function onCreateFallback() {
+  if (!canEdit.value) return
+  const { data } = await createExample(apiId.value, {
+    name: '默认响应',
+    status_code: 200,
+    is_default: true,
+    response_body: '{\n  "ok": true\n}',
+    response_headers: { 'Content-Type': 'application/json' },
+  })
+  examples.value.push(data)
+  currentExampleId.value = data.id
+  ElMessage.success('已新建默认兜底响应')
+}
 const currentExampleId = ref<number | null>(null)
 // 单独跟踪当前正在切换默认的 example id，让按钮显示 loading 同时屏蔽重复点击
 const settingDefaultId = ref<number | null>(null)
@@ -345,8 +374,12 @@ async function onBatchDeleteStubs() {
   if (!canEdit.value) return
   if (checkedStubIds.value.length === 0) return
   try {
+    const killsDefault =
+      checkedStubIds.value.length > 0 &&
+      examples.value.filter((e) => e.is_default).every((e) => checkedStubIds.value.includes(e.id))
     await ElMessageBox.confirm(
-      `确认删除选中的 ${checkedStubIds.value.length} 个响应模板？`,
+      `确认删除选中的 ${checkedStubIds.value.length} 个响应模板？` +
+        (killsDefault ? '注意：这将删光默认兜底，条件之外的请求会返回 406。' : ''),
       '批量删除',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     )
@@ -679,8 +712,11 @@ async function menuDeleteStub() {
   closeStubCtxMenu()
   if (!ex) return
   try {
+    const isLastDefault =
+      ex.is_default && examples.value.filter((e) => e.is_default).length <= 1
     await ElMessageBox.confirm(
-      `确认删除「${ex.name}」？`,
+      `确认删除「${ex.name}」？` +
+        (isLastDefault ? '这是唯一的默认兜底，删除后条件之外的请求将返回 406。' : ''),
       '确认删除',
       { type: 'warning' },
     )
@@ -872,6 +908,10 @@ function onDragEnd() {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+/* 无默认兜底红条（REQ-012） */
+.sl-no-default {
+  margin-bottom: 8px;
 }
 .sl-items {
   flex: 1;
