@@ -176,3 +176,27 @@ async def test_clear_logs_owner_only(session):
             headers=_bearer("bob"),
         )
     assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_export_logs_csv_and_json(session):
+    """REQ-023：导出沿用筛选，CSV 带 BOM，JSON 结构一致。"""
+    _, p = await _seed(session)
+    await _add_log(session, p, method="GET", path="/a", status=200)
+    await _add_log(session, p, method="POST", path="/b", status=404)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/projects/{p.id}/logs/export?format=csv",
+                        headers=_bearer("alice"))
+        assert r.status_code == 200, r.text
+        assert "text/csv" in r.headers["content-type"]
+        text = r.text
+        assert "request_path" in text and "/a" in text and "/b" in text
+        r2 = await c.get(
+            f"/api/v1/projects/{p.id}/logs/export?format=json&method=POST",
+            headers=_bearer("alice"))
+        assert r2.status_code == 200, r2.text
+        rows = r2.json()
+        assert len(rows) == 1 and rows[0]["request_path"] == "/b"
+        r3 = await c.get(f"/api/v1/projects/{p.id}/logs/export?format=xml",
+                         headers=_bearer("alice"))
+        assert r3.status_code == 422

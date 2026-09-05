@@ -271,6 +271,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
   getApi,
+  shadowPreview,
   updateApi,
   type ApiItem,
   type HttpMethod,
@@ -494,6 +495,7 @@ async function load() {
       description: api.description || '',
       project_id: api.project_id,
     })
+    prevMatchType.value = api.match_type || 'exact'
     examples.value = ex
     // 优先选默认 example
     const def = ex.find((e) => e.is_default) || ex[0]
@@ -568,8 +570,33 @@ onBeforeRouteLeave(async (_to, _from, next) => {
 
 /** REQ-010：切离 template/regex 时，Path 条件提不出参数成死条件。
  * 有残留则二次确认，确认后立即清除落库（结构性变更不等保存按钮）。 */
+const prevMatchType = ref<string>('exact')
 async function onMatchTypeChange(v: string) {
-  if (!canEdit.value) return
+  if (!canEdit.value) { prevMatchType.value = v; return }
+  // REQ-009：切到 contains/regex 先看覆盖面（同 method 接口都可能被吞流量）
+  if (v === 'contains' || v === 'regex') {
+    try {
+      const { data: shadowed } = await shadowPreview(
+        form.project_id || 0, form.method || 'GET', apiId.value,
+      )
+      if (shadowed.length > 0) {
+        const list = shadowed.slice(0, 8)
+          .map((a) => `${a.method} ${a.path}${a.name ? `（${a.name}）` : ''}`)
+          .join('\n')
+        const more = shadowed.length > 8 ? `\n……等共 ${shadowed.length} 个` : ''
+        await ElMessageBox.confirm(
+          `宽泛匹配会吞掉同方法接口的流量，请确认不受影响：\n${list}${more}`,
+          '覆盖预警',
+          { type: 'warning', confirmButtonText: '确认切换', cancelButtonText: '取消' },
+        )
+      }
+    } catch {
+      // 取消或网络失败一律回滚下拉框，安全优先
+      form.match_type = prevMatchType.value as any
+      return
+    }
+  }
+  prevMatchType.value = v
   if (v === 'template' || v === 'regex') return
   const affected = examples.value.filter(
     (e) => e.match_path_params && Object.keys(e.match_path_params).length > 0,

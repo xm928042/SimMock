@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -127,6 +128,69 @@ async def list_logs(
         total=total,
         page=page,
         page_size=page_size,
+    )
+
+
+@router.get("/projects/{project_id}/logs/export")
+async def export_logs(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    method: str | None = Query(None),
+    status: int | None = Query(None, ge=100, le=599),
+    path: str | None = Query(None),
+    matched_rule: str | None = Query(None),
+    api_id: int | None = Query(None),
+    example_id: int | None = Query(None),
+    api_name: str | None = Query(None),
+    since: datetime | None = Query(None),
+    until: datetime | None = Query(None),
+    unmatched_only: bool = Query(False),
+    format: str = Query("csv", pattern="^(csv|json)$"),
+) -> StreamingResponse:
+    """REQ-023：按当前筛选导出日志（CSV/JSON），上限 20000 条防爆内存。"""
+    import csv
+    import io
+    import json as _json
+
+    conds = _build_filters(
+        project.id, method, status, path, since, until, matched_rule,
+        api_id, example_id, unmatched_only, api_name,
+    )
+    rows = (
+        await session.execute(
+            select(RequestLog)
+            .where(and_(*conds))
+            .order_by(RequestLog.created_at.desc(), RequestLog.id.desc())
+            .limit(20000)
+        )
+    ).scalars().all()
+
+    cols = ["id", "created_at", "request_method", "request_path", "api_name",
+            "example_name", "response_status", "latency_ms", "matched_rule", "client_ip"]
+
+    def _row(r: RequestLog) -> list:
+        return [r.id, r.created_at.isoformat() if r.created_at else "",
+                r.request_method, r.request_path, r.api_name or "",
+                r.example_name or "", r.response_status, r.latency_ms,
+                r.matched_rule or "", r.client_ip or ""]
+
+    if format == "json":
+        buf = io.StringIO()
+        _json.dump([dict(zip(cols, _row(r))) for r in rows], buf, ensure_ascii=False)
+        data = buf.getvalue().encode("utf-8")
+        media, fname = "application/json", f"logs-{project.code}.json"
+    else:
+        buf = io.StringIO(newline="")
+        w = csv.writer(buf)
+        w.writerow(cols)
+        w.writerows(_row(r) for r in rows)
+        data = buf.getvalue().encode("utf-8-sig")  # BOM：Excel 直接认中文
+        media, fname = "text/csv", f"logs-{project.code}.csv"
+
+    return StreamingResponse(
+        iter([data]),
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
 

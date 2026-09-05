@@ -127,6 +127,31 @@ async def create_api(
 
 
 @router.get(
+    "/projects/{project_id}/apis/shadow-preview",
+    response_model=list[ApiRead],
+)
+async def shadow_preview(
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    method: str = Query(..., description="新接口的 method"),
+    exclude_api_id: int | None = Query(None, description="排除自身 id"),
+) -> list[ApiRead]:
+    """REQ-009：切到 contains/regex 前的覆盖预览。
+
+    精确的 pattern 相交判定是不可判定问题，这里返回同 method 全部接口
+    （按 path 排序）供用户判断；调用方只在切到 contains/regex 且列表非空
+    时弹窗确认。
+    """
+    stmt = select(Api).where(
+        Api.project_id == project.id, Api.method == method.strip().upper()
+    ).order_by(Api.path)
+    if exclude_api_id:
+        stmt = stmt.where(Api.id != exclude_api_id)
+    rows = (await session.execute(stmt)).scalars().all()
+    return [ApiRead.model_validate(a) for a in rows]
+
+
+@router.get(
     "/projects/{project_id}/apis",
     response_model=PaginatedResponse[ApiRead],
 )

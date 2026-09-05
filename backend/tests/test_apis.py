@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from app.main import app
 from app.models.api import Api
@@ -348,3 +349,30 @@ async def test_clone_api_requires_member(session):
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         r = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("bob"))
     assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_shadow_preview_lists_same_method(session):
+    """REQ-009：覆盖预览返回同 method 接口（不含自身）。"""
+    u = User(username="alice", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="sh", name="sh", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    for m, path in [("GET", "/a"), ("GET", "/b"), ("POST", "/a")]:
+        session.add(Api(project_id=p.id, method=m, path=path))
+    await session.commit()
+    target = (await session.execute(
+        select(Api).where(Api.path == "/a", Api.method == "GET")
+    )).scalars().one()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/apis/shadow-preview",
+            params={"method": "GET", "exclude_api_id": target.id},
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 200, r.text
+    assert [a["path"] for a in r.json()] == ["/b"]

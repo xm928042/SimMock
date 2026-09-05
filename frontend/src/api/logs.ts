@@ -74,6 +74,19 @@ export function getLogStats(projectId: number) {
   return api.get<LogStats>(`/api/v1/projects/${projectId}/logs/stats`)
 }
 
+/** REQ-023：按当前筛选导出（CSV/JSON），浏览器直接下载。 */
+export function exportLogs(
+  projectId: number,
+  params?: LogFilter,
+  format: 'csv' | 'json' = 'csv',
+) {
+  const { page, page_size, ...filters } = params || {}
+  return api.get(`/api/v1/projects/${projectId}/logs/export`, {
+    params: { ...filters, format },
+    responseType: 'blob',
+  })
+}
+
 /**
  * 手动清理日志。
  *

@@ -48,6 +48,13 @@ export function listApis(projectId: number) {
   return api.get<ApiListResponse>(`/api/v1/projects/${projectId}/apis`)
 }
 
+/** REQ-009：切到 contains/regex 前的覆盖预览（同 method 接口列表）。 */
+export function shadowPreview(projectId: number, method: string, excludeApiId?: number) {
+  return api.get<ApiItem[]>(`/api/v1/projects/${projectId}/apis/shadow-preview`, {
+    params: { method, exclude_api_id: excludeApiId },
+  })
+}
+
 /** 单个接口详情。*/
 export function getApi(apiId: number) {
   return api.get<ApiItem>(`/api/v1/apis/${apiId}`)

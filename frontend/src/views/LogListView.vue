@@ -97,6 +97,17 @@
           </el-dropdown-menu>
         </template>
       </el-dropdown>
+      <el-dropdown trigger="click" @command="onExportCommand">
+        <el-button plain size="small" :loading="exporting">
+          <el-icon><download /></el-icon><span>导出</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+        </el-button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="csv">按当前筛选导出 CSV</el-dropdown-item>
+            <el-dropdown-item command="json">按当前筛选导出 JSON</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
 
     <el-table
@@ -220,12 +231,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ArrowDown, ArrowUp, Delete, RefreshLeft, Search } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Delete, Download, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
-  clearLogs,
-  getLogDetail,
+    clearLogs,
+    exportLogs,
+    getLogDetail,
   listLogs,
   type LogBrief,
   type LogDetail,
@@ -400,6 +412,31 @@ async function onDeleteSelected() {
   ElMessage.success(`已删除 ${data.deleted} 条日志`)
   clearSelection()
   await load()
+}
+
+/**
+ * 下拉「导出」：按当前筛选导出 CSV/JSON（后端上限 2 万条），浏览器直接下载。
+ */
+const exporting = ref(false)
+async function onExportCommand(cmd: 'csv' | 'json') {
+  exporting.value = true
+  try {
+    const res = await exportLogs(projectId.value, buildParams(), cmd)
+    const blob = new Blob([res.data], {
+      type: cmd === 'csv' ? 'text/csv;charset=utf-8' : 'application/json',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `logs-${projectId.value}.${cmd}`
+    a.click()
+    URL.revokeObjectURL(url)
+    ElMessage.success('导出已开始下载')
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    exporting.value = false
+  }
 }
 
 /**
