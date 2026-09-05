@@ -322,6 +322,7 @@ import {
 } from '@/api/examples'
 import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
 import { buildMockUrl, buildMockBaseUrl } from '@/utils/mockUrl'
+import { copyToClipboard } from '@/utils/clipboard'
 
 const METHODS: HttpMethod[] = [
   'GET',
@@ -491,37 +492,17 @@ const mockUrlHasParams = computed(() => /\{[^/]+\}/.test(mockUrl.value))
  */
 const mockBaseUrl = computed(() => buildMockBaseUrl(workbenchProject?.value))
 
-/**
- * 兼容性写入剪贴板。
- * 优先 navigator.clipboard.writeText；在 http://localhost 或没权限的旧浏览器
- * 上，回退到老式 execCommand('copy')，避免直接报错。
- */
-async function copyToClipboard(text: string) {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return
-    }
-  } catch {
-    /* fall through */
-  }
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.style.position = 'fixed'
-  ta.style.opacity = '0'
-  document.body.appendChild(ta)
-  ta.select()
-  document.execCommand('copy')
-  document.body.removeChild(ta)
-}
-
 async function onCopyMockUrl() {
-  await copyToClipboard(mockUrlForCopy.value)
-  ElMessage.success(
-    mockUrlHasParams.value
-      ? 'Mock URL 已复制（{param} 已替换为 1，可在试一试中修改）'
-      : 'Mock URL 已复制到剪贴板',
-  )
+  try {
+    await copyToClipboard(mockUrlForCopy.value)
+    ElMessage.success(
+      mockUrlHasParams.value
+        ? 'Mock URL 已复制（{param} 已替换为 1，可在试一试中修改）'
+        : 'Mock URL 已复制到剪贴板',
+    )
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
 }
 
 /** 当前模板 equalTo 条件 → curl 的 query/header（REQ-003 开箱可命中） */
@@ -555,10 +536,14 @@ async function onCopyCurl() {
     parts.push(`-H '${k}: ${v}'`)
   }
   if (hasBody) parts.push(`-H 'Content-Type: application/json' -d '{}'`)
-  await copyToClipboard(parts.join(' '))
-  ElMessage.success(
-    qrys.length ? 'curl 命令已复制（含当前模板的查询参数）' : 'curl 命令已复制',
-  )
+  try {
+    await copyToClipboard(parts.join(' '))
+    ElMessage.success(
+      qrys.length ? 'curl 命令已复制（含当前模板的查询参数）' : 'curl 命令已复制',
+    )
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
 }
 
 watch(apiId, load, { immediate: true })

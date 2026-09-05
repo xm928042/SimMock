@@ -496,6 +496,7 @@ import {
   revokeProjectToken,
 } from '@/api/project-tokens'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
+import { copyToClipboard } from '@/utils/clipboard'
 import { formatTime } from '@/utils/datetime'
 import { useAuthStore } from '@/stores/auth'
 
@@ -836,7 +837,7 @@ const ownerName = computed(() => {
 })
 function copyProjectLink() {
   const url = window.location.href
-  navigator.clipboard?.writeText(url).then(
+  copyToClipboard(url).then(
     () => ElMessage.success('项目链接已复制，发给负责人申请加入吧'),
     () => ElMessage.error('复制失败，请手动复制地址栏'),
   )
@@ -904,7 +905,7 @@ async function onRevokeToken(row: ProjectToken) {
   await loadTokens()
 }
 function copyTokenRaw() {
-  navigator.clipboard?.writeText(newTokenRaw.value).then(
+  copyToClipboard(newTokenRaw.value).then(
     () => ElMessage.success('已复制'),
     () => ElMessage.error('复制失败，请手动复制'),
   )

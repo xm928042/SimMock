@@ -151,14 +151,18 @@ async function scrollToAnchor(anchor?: string) {
   activeId.value = anchor || ''
   await nextTick()
   await new Promise(r => setTimeout(r, 150))
+  // 老内核不支持 behavior:'smooth'（Chrome 61- 才支持 options 形式）：
+  // 探测失败则退化为瞬时滚动，功能不受影响。
+  const smooth = CSS.supports('scroll-behavior', 'smooth')
+  const behavior = smooth ? 'smooth' : 'auto'
   const container = getScrollContainer()
   if (!anchor) {
-    container?.scrollTo({ top: 0, behavior: 'smooth' })
+    container?.scrollTo({ top: 0, behavior })
     return
   }
   const target = container?.querySelector<HTMLElement>('#' + CSS.escape(anchor))
   if (target) {
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    target.scrollIntoView({ behavior, block: 'start' })
   }
 }
 
@@ -238,7 +242,8 @@ function onScroll() {
         const navRect = nav.getBoundingClientRect()
         const itemRect = item.getBoundingClientRect()
         if (itemRect.top < navRect.top || itemRect.bottom > navRect.bottom) {
-          item.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+          const behavior = CSS.supports('scroll-behavior', 'smooth') ? 'smooth' : 'auto'
+          item.scrollIntoView({ behavior, block: 'nearest' })
         }
       }
     }

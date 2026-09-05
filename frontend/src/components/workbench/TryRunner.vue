@@ -149,6 +149,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { RequestCtx } from '@/api/template'
 import { matchTestExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
+import { copyToClipboard } from '@/utils/clipboard'
 
 const props = defineProps<{
   visible: boolean
@@ -277,11 +278,13 @@ function refillFromHistory(item: TryHistoryItem) {
     client_ip: '',
   }
 }
-function copyHistoryResp(item: TryHistoryItem) {
-  navigator.clipboard?.writeText(item.respBody).then(
-    () => ElMessage.success('响应已复制'),
-    () => ElMessage.error('复制失败'),
-  )
+async function copyHistoryResp(item: TryHistoryItem) {
+  try {
+    await copyToClipboard(item.respBody)
+    ElMessage.success('响应已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
 }
 function fmtTime(t: number): string {
   const d = new Date(t)
