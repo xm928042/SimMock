@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from app.main import app
 from app.models.api import Api
+from app.models.audit_log import AuditLog
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project
@@ -360,3 +361,102 @@ async def test_export_requires_member(session):
             headers=_bearer("bob"),
         )
     assert r.status_code in (403, 404)
+
+
+@pytest.mark.asyncio
+async def test_import_preview_lists_new_and_conflicts(session):
+    """REQ-044：预演不写库，区分新增与冲突（含双方模板数）。"""
+    _, project = await _seed_project(session, code="pv")
+    api = Api(project_id=project.id, directory_id=0, method="GET", path="/old", name="旧接口")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="d", is_default=True))
+    await session.commit()
+    payload = {
+        "schema_version": 1,
+        "directories": [],
+        "apis": [
+            {"directory_path": "", "method": "GET", "path": "/old", "name": "新接口",
+             "examples": [{"name": "n1"}, {"name": "n2"}]},
+            {"directory_path": "", "method": "GET", "path": "/fresh", "name": "全新",
+             "examples": [{"name": "f"}]},
+        ],
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import-preview",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["new_apis"]) == 1 and body["new_apis"][0]["path"] == "/fresh"
+    assert len(body["conflicts"]) == 1
+    cf = body["conflicts"][0]
+    assert cf["existing_name"] == "旧接口" and cf["incoming_name"] == "新接口"
+    assert cf["existing_examples"] == 1 and cf["incoming_examples"] == 2
+    # 预演不落库
+    n = (await session.execute(select(Api).where(Api.project_id == project.id))).scalars().all()
+    assert len(n) == 1
+
+
+@pytest.mark.asyncio
+async def test_import_skip_and_overwrite(session):
+    """REQ-044：skip 跳过冲突零新增；overwrite 删除重建并写审计。"""
+    _, project = await _seed_project(session, code="so")
+    api = Api(project_id=project.id, directory_id=0, method="GET", path="/k", name="旧")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="old-ex", is_default=True))
+    await session.commit()
+
+    def payload():
+        return {
+            "schema_version": 1,
+            "directories": [],
+            "apis": [
+                {"directory_path": "", "method": "GET", "path": "/k", "name": "新",
+                 "examples": [{"name": "new-ex", "is_default": True}]},
+            ],
+        }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        # skip：零新增，旧数据不动
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload(), "conflict_strategy": "skip"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["apis_skipped"] == 1
+        assert r.json()["apis_created"] == 0
+        rows = (await session.execute(select(Api).where(Api.project_id == project.id))).scalars().all()
+        assert len(rows) == 1 and rows[0].name == "旧"
+
+        # overwrite：旧删新立，审计留痕
+        r2 = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload(), "conflict_strategy": "overwrite"},
+        )
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["apis_overwritten"] == 1
+        # 注意：测试会话在 skip 后做过读（快照已开），commit 清不掉；
+        # 用全新会话验证覆盖结果（StaticPool 单连接下旧会话读到过期快照）
+        await session.close()
+        from app.db import SessionLocal as _SL
+        async with _SL() as s2:
+            rows2 = (await s2.execute(select(Api).where(Api.project_id == project.id))).scalars().all()
+            assert len(rows2) == 1 and rows2[0].name == "新"
+            exs = (await s2.execute(select(ApiExample).where(ApiExample.api_id == rows2[0].id))).scalars().all()
+            assert [e.name for e in exs] == ["new-ex"]
+            audits = (await s2.execute(
+                select(AuditLog).where(
+                    AuditLog.project_id == project.id,
+                    AuditLog.resource_type == "api",
+                    AuditLog.action == "update",
+                )
+            )).scalars().all()
+            assert any("导入覆盖" in (a.resource_name or "") for a in audits)

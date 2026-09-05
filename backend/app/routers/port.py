@@ -16,17 +16,19 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member, require_member_strict
+from app.deps import get_current_user, require_member, require_member_strict
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project
+from app.models.user import User
 from app.schemas.example import ExampleBase
+from app.services.audit_writer import write_audit
 
 
 # 文件 schema 版本号；不兼容变更时递增，导入侧据此拒绝/转换
@@ -179,18 +181,42 @@ class ImportRequest(BaseModel):
     """导入接口请求体。
 
     data：export_project 返回的同形态对象。
-    conflict_strategy：method+path 冲突策略，目前仅支持 "rename"
-    （追加 -copy 后缀），保留字段以便后续扩 skip/overwrite。
+    conflict_strategy：method+path 冲突策略：
+      rename（追加 -copy 后缀）/ skip（跳过冲突条目）/ overwrite（删除旧接口后重建）。
     """
 
     data: dict[str, Any]
-    conflict_strategy: str = Field(default="rename", pattern="^(rename)$")
+    conflict_strategy: str = Field(default="rename", pattern="^(rename|skip|overwrite)$")
+
+
+class ImportPreviewConflict(BaseModel):
+    method: str
+    path: str
+    existing_api_id: int
+    existing_name: str | None = None
+    incoming_name: str | None = None
+    incoming_examples: int = 0
+    existing_examples: int = 0
+
+
+class ImportPreviewNew(BaseModel):
+    method: str
+    path: str
+    name: str | None = None
+    incoming_examples: int = 0
+
+
+class ImportPreview(BaseModel):
+    new_apis: list[ImportPreviewNew] = Field(default_factory=list)
+    conflicts: list[ImportPreviewConflict] = Field(default_factory=list)
 
 
 class ImportSummary(BaseModel):
     directories_created: int
     apis_created: int
     apis_renamed: int
+    apis_skipped: int = 0
+    apis_overwritten: int = 0
     examples_created: int
 
 
@@ -320,6 +346,73 @@ def _pick_unique_path(
 
 
 @router.post(
+    "/projects/{project_id}/import-preview",
+    response_model=ImportPreview,
+)
+async def preview_import(
+    body: ImportRequest,
+    project: Annotated[Project, Depends(require_member)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> ImportPreview:
+    """导入预演：不写库，返回新增清单与冲突清单（含既有接口名与双方模板数）。"""
+    _validate_payload(body.data)
+    apis: list[dict[str, Any]] = body.data.get("apis") or []
+    taken = await _load_taken_paths(session, project.id)
+    existing = (
+        (await session.execute(select(Api).where(Api.project_id == project.id)))
+        .scalars()
+        .all()
+    )
+    by_key = {(a.method, a.path): a for a in existing}
+    ex_counts: dict[int, int] = {}
+    if existing:
+        rows = (
+            await session.execute(
+                select(ApiExample.api_id, func.count())
+                .where(ApiExample.api_id.in_([a.id for a in existing]))
+                .group_by(ApiExample.api_id)
+            )
+        ).all()
+        ex_counts = {api_id: n for api_id, n in rows}
+
+    preview = ImportPreview()
+    seen: set[tuple[str, str]] = set()
+    for entry in apis:
+        if not isinstance(entry, dict):
+            continue
+        method = (entry.get("method") or "").upper()
+        path = entry.get("path")
+        if not method or not isinstance(path, str) or not path.startswith("/"):
+            continue
+        key = (method, path)
+        incoming_ex = len(entry.get("examples") or [])
+        if path in taken.get(method, set()) or key in seen:
+            old = by_key.get(key)
+            preview.conflicts.append(
+                ImportPreviewConflict(
+                    method=method,
+                    path=path,
+                    existing_api_id=old.id if old else 0,
+                    existing_name=old.name if old else None,
+                    incoming_name=entry.get("name"),
+                    incoming_examples=incoming_ex,
+                    existing_examples=ex_counts.get(old.id, 0) if old else 0,
+                )
+            )
+        else:
+            preview.new_apis.append(
+                ImportPreviewNew(
+                    method=method,
+                    path=path,
+                    name=entry.get("name"),
+                    incoming_examples=incoming_ex,
+                )
+            )
+        seen.add(key)
+    return preview
+
+
+@router.post(
     "/projects/{project_id}/import",
     response_model=ImportSummary,
 )
@@ -327,17 +420,20 @@ async def import_project(
     body: ImportRequest,
     project: Annotated[Project, Depends(require_member_strict)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> ImportSummary:
     """把 Mock API Platform 原生 JSON 导入目标项目。
 
     - 目录按相对路径建好/复用；directories 列表只用来"先把空目录建出来"，
       具体 API 仍以自身 directory_path 为准（保证导入后两者一致）
-    - API 在 project + method 维度上 path 冲突时按 -copy 重命名
+    - 冲突策略（conflict_strategy）：rename 按 -copy 重命名；skip 跳过冲突
+      条目；overwrite 删除旧接口（含全部模板）后按原文重建，并写 update 审计
     - example 全部复制；is_default 保留（导入到全新 API 上自然不会冲突；
       若 path 被重命名也是同一个新 API，互相之间仍满足"唯一默认"约束）
     - 单次导入是一个事务：任何一行字段非法都会回滚，不会留下半截数据
     """
     _validate_payload(body.data)
+    strategy = body.conflict_strategy or "rename"
 
     directories: list[str] = body.data.get("directories") or []
     apis: list[dict[str, Any]] = body.data.get("apis") or []
@@ -355,9 +451,20 @@ async def import_project(
 
     # 2. 加载现有 path 表，准备给冲突的 API 改名
     taken = await _load_taken_paths(session, project.id)
+    # overwrite 需要定位旧接口：(method, path) -> Api
+    existing_by_key: dict[tuple[str, str], Api] = {}
+    if strategy == "overwrite":
+        for a in (
+            (await session.execute(select(Api).where(Api.project_id == project.id)))
+            .scalars()
+            .all()
+        ):
+            existing_by_key[(a.method, a.path)] = a
 
     apis_created = 0
     apis_renamed = 0
+    apis_skipped = 0
+    apis_overwritten = 0
     examples_created = 0
 
     for entry in apis:
@@ -370,6 +477,50 @@ async def import_project(
                 ErrorCode.BAD_REQUEST,
                 f"非法 API 条目：{entry!r}",
             )
+        conflicted = path in taken.get(method, set())
+        if conflicted and strategy == "skip":
+            apis_skipped += 1
+            continue
+        just_overwritten = False
+        if conflicted and strategy == "overwrite":
+            old = existing_by_key.get((method, path))
+            if old is not None:
+                old_ex = (
+                    (await session.execute(
+                        select(ApiExample).where(ApiExample.api_id == old.id)
+                    ))
+                    .scalars()
+                    .all()
+                )
+                await write_audit(
+                    session,
+                    project_id=project.id,
+                    user=current_user,
+                    action="update",
+                    resource_type="api",
+                    resource_id=old.id,
+                    resource_name=f"{method} {path}（导入覆盖）",
+                    snapshot_before={
+                        "name": old.name,
+                        "examples": len(old_ex),
+                    },
+                    snapshot_after={
+                        "name": entry.get("name"),
+                        "examples": len(entry.get("examples") or []),
+                    },
+                )
+                await session.execute(
+                    delete(ApiExample).where(ApiExample.api_id == old.id)
+                )
+                await session.execute(delete(Api).where(Api.id == old.id))
+                await session.flush()
+                del existing_by_key[(method, path)]
+                # 旧 path 已释放：从 taken 摘掉，重建的 API 才能原位复用 path，
+                # 否则 _pick_unique_path 会误判冲突改出 -copy 后缀
+                taken.get(method, set()).discard(path)
+                apis_overwritten += 1
+                # 覆盖即原位重建：不再计入 apis_created，避免摘要双计数误导
+                just_overwritten = True
         directory_id = await _ensure_directory(
             session,
             project.id,
@@ -393,7 +544,8 @@ async def import_project(
         )
         session.add(api)
         await session.flush()
-        apis_created += 1
+        if not just_overwritten:
+            apis_created += 1
 
         for ex_raw in entry.get("examples") or []:
             if not isinstance(ex_raw, dict):
@@ -443,5 +595,7 @@ async def import_project(
         directories_created=dirs_created[0],
         apis_created=apis_created,
         apis_renamed=apis_renamed,
+        apis_skipped=apis_skipped,
+        apis_overwritten=apis_overwritten,
         examples_created=examples_created,
     )

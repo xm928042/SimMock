@@ -18,17 +18,51 @@ export interface PortImportSummary {
   directories_created: number
   apis_created: number
   apis_renamed: number
+  apis_skipped: number
+  apis_overwritten: number
   examples_created: number
+}
+
+/** 导入冲突策略：改名 / 跳过 / 覆盖 */
+export type PortConflictStrategy = 'rename' | 'skip' | 'overwrite'
+
+export interface PortPreviewConflict {
+  method: string
+  path: string
+  existing_api_id: number
+  existing_name?: string | null
+  incoming_name?: string | null
+  incoming_examples: number
+  existing_examples: number
+}
+
+export interface PortPreviewNew {
+  method: string
+  path: string
+  name?: string | null
+  incoming_examples: number
+}
+
+export interface PortImportPreview {
+  new_apis: PortPreviewNew[]
+  conflicts: PortPreviewConflict[]
 }
 
 export function exportProject(projectId: number) {
   return api.post<PortExport>(`/api/v1/projects/${projectId}/export`)
 }
 
+export function previewImport(projectId: number, data: PortExport) {
+  return api.post<PortImportPreview>(
+    `/api/v1/projects/${projectId}/import-preview`,
+    { data },
+  )
+}
+
 export function importProject(
   projectId: number,
   data: PortExport,
-  conflictStrategy: 'rename' = 'rename',
+  conflictStrategy: PortConflictStrategy = 'rename',
 ) {
   return api.post<PortImportSummary>(
     `/api/v1/projects/${projectId}/import`,

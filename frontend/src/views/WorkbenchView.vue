@@ -93,6 +93,71 @@
       :project-id="projectId || 0"
       :readonly="!canEditProject"
     />
+
+    <!-- 导入三步向导之预览：新增清单 / 冲突清单 + 策略三选 -->
+    <el-dialog
+      v-model="importDialogVisible"
+      title="导入预览"
+      width="640px"
+      :close-on-click-modal="false"
+    >
+      <div v-if="importPreview" class="import-preview">
+        <div class="ip-summary">
+          新增 {{ importPreview.new_apis.length }} 个接口，
+          冲突 {{ importPreview.conflicts.length }} 个
+        </div>
+        <div class="ip-strategy">
+          <span class="ip-label">冲突策略：</span>
+          <el-radio-group v-model="importStrategy" size="small" :disabled="importPreview.conflicts.length === 0">
+            <el-radio-button label="rename">改名导入</el-radio-button>
+            <el-radio-button label="skip">跳过冲突</el-radio-button>
+            <el-radio-button label="overwrite">覆盖旧接口</el-radio-button>
+          </el-radio-group>
+        </div>
+        <el-alert
+          v-if="importStrategy === 'overwrite' && importPreview.conflicts.length > 0"
+          type="error"
+          :closable="false"
+          show-icon
+          class="ip-warn"
+        >
+          <template #title>覆盖将删除旧接口及其全部响应模板（可审计追溯），请确认</template>
+        </el-alert>
+        <div v-if="importPreview.conflicts.length > 0" class="ip-section">
+          <div class="ip-section-title">冲突（{{ importPreview.conflicts.length }}）</div>
+          <el-table :data="importPreview.conflicts" size="small" max-height="220">
+            <el-table-column prop="method" label="方法" width="80" />
+            <el-table-column prop="path" label="路径" min-width="160" />
+            <el-table-column label="既有 → 导入" min-width="180">
+              <template #default="{ row }">
+                {{ row.existing_name || '（未命名）' }}（{{ row.existing_examples }} 模板）
+                →
+                {{ row.incoming_name || '（未命名）' }}（{{ row.incoming_examples }} 模板）
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+        <div v-if="importPreview.new_apis.length > 0" class="ip-section">
+          <div class="ip-section-title">新增（{{ importPreview.new_apis.length }}）</div>
+          <el-table :data="importPreview.new_apis" size="small" max-height="180">
+            <el-table-column prop="method" label="方法" width="80" />
+            <el-table-column prop="path" label="路径" min-width="160" />
+            <el-table-column prop="name" label="名称" min-width="140" />
+            <el-table-column prop="incoming_examples" label="模板数" width="80" />
+          </el-table>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="importDialogVisible = false">取消</el-button>
+        <el-button
+          :type="importStrategy === 'overwrite' ? 'danger' : 'primary'"
+          :loading="importConfirming"
+          @click="onConfirmImport"
+        >
+          确认导入
+        </el-button>
+      </template>
+    </el-dialog>
   </app-shell>
 </template>
 
@@ -107,7 +172,7 @@ import {
   Plus,
   Upload,
 } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 import AppShell from '@/components/AppShell.vue'
 import DirectoryTree from '@/components/workbench/DirectoryTree.vue'
@@ -118,7 +183,10 @@ import { useAuthStore } from '@/stores/auth'
 import {
   exportProject,
   importProject,
+  previewImport,
+  type PortConflictStrategy,
   type PortExport,
+  type PortImportPreview,
 } from '@/api/port'
 
 const route = useRoute()
@@ -280,9 +348,17 @@ function onImportClick() {
 }
 
 /**
- * 文件选完后的处理：读文件 → 解析 JSON → 调后端 import →
- * 弹摘要 → 重拉树。中间任何一步出错都给一个明确提示。
+ * 文件选完后的处理（三步向导）：
+ * 1. 读文件 → 解析 JSON（格式错直接报错）
+ * 2. 调后端 import-preview → 弹预览框（新增清单/冲突清单 + 策略三选）
+ * 3. 确认 → 按策略导入 → 弹摘要 → 重拉树
  */
+const importDialogVisible = ref(false)
+const importPreview = ref<PortImportPreview | null>(null)
+const importStrategy = ref<PortConflictStrategy>('rename')
+const importPayload = ref<PortExport | null>(null)
+const importConfirming = ref(false)
+
 async function onImportFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -303,26 +379,43 @@ async function onImportFile(event: Event) {
       ElMessage.error(`不支持的 schema_version=${parsed.schema_version}`)
       return
     }
-    await ElMessageBox.confirm(
-      `将把该 JSON 中的 ${(parsed.apis || []).length} 个接口` +
-        `合并到当前项目，path 冲突会自动加 -copy 后缀，确认导入？`,
-      '导入项目',
-      { type: 'warning' },
-    ).catch(() => {
-      throw new Error('CANCEL')
-    })
-    const { data: summary } = await importProject(projectId.value, parsed)
-    ElMessage.success(
-      `导入完成：新建目录 ${summary.directories_created}，` +
-        `接口 ${summary.apis_created}（改名 ${summary.apis_renamed}），` +
-        `Stub ${summary.examples_created}`,
-    )
-    await treeRef.value?.reload()
+    const { data: preview } = await previewImport(projectId.value, parsed)
+    importPayload.value = parsed
+    importPreview.value = preview
+    // 无冲突时策略无意义，锁死改名（与旧行为一致）
+    importStrategy.value = 'rename'
+    importDialogVisible.value = true
   } catch (e) {
-    if (e instanceof Error && e.message === 'CANCEL') return
-    // 其它异常由 axios 拦截器统一弹错误，这里不重复
+    // 异常由 axios 拦截器统一弹错误，这里不重复
   } finally {
     importing.value = false
+  }
+}
+
+/** 预览框确认：按所选策略执行导入 */
+async function onConfirmImport() {
+  if (!importPayload.value) return
+  importConfirming.value = true
+  try {
+    const { data: summary } = await importProject(
+      projectId.value, importPayload.value, importStrategy.value,
+    )
+    const parts = [
+      `新建目录 ${summary.directories_created}`,
+      `接口 ${summary.apis_created}`,
+    ]
+    if (summary.apis_renamed) parts.push(`改名 ${summary.apis_renamed}`)
+    if (summary.apis_skipped) parts.push(`跳过 ${summary.apis_skipped}`)
+    if (summary.apis_overwritten) parts.push(`覆盖 ${summary.apis_overwritten}`)
+    parts.push(`Stub ${summary.examples_created}`)
+    ElMessage.success(`导入完成：${parts.join('，')}`)
+    importDialogVisible.value = false
+    importPayload.value = null
+    await treeRef.value?.reload()
+  } catch (e) {
+    // 异常由 axios 拦截器统一弹错误，这里不重复
+  } finally {
+    importConfirming.value = false
   }
 }
 </script>
@@ -375,8 +468,35 @@ async function onImportFile(event: Event) {
   width: 0;
   height: 0;
   opacity: 0;
-  overflow: hidden;
   pointer-events: none;
+}
+/* 导入预览框 */
+.import-preview .ip-summary {
+  font-size: 13px;
+  color: #606266;
+  margin-bottom: 12px;
+}
+.import-preview .ip-strategy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.import-preview .ip-label {
+  font-size: 13px;
+  color: #303133;
+  flex-shrink: 0;
+}
+.import-preview .ip-warn {
+  margin-bottom: 12px;
+}
+.import-preview .ip-section {
+  margin-top: 12px;
+}
+.import-preview .ip-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
 }
 
 .wb-title-row {
