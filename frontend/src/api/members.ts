@@ -5,10 +5,18 @@ import api from './client'
 
 export interface ProjectMember {
   user_id: number
-  role: 'owner' | 'member'
+  role: 'owner' | 'member' | 'viewer'
   joined_at?: string
   username?: string
   display_name?: string | null
+}
+
+/** 切换成员角色（member/viewer，仅 owner） */
+export function setMemberRole(projectId: number, userId: number, role: 'member' | 'viewer') {
+  return api.patch<ProjectMember>(
+    `/api/v1/projects/${projectId}/members/${userId}`,
+    { role },
+  )
 }
 
 /** 列出项目成员 */

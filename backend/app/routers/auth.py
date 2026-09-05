@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db import get_session
 from app.errors import AppError, ErrorCode
+from app.models.audit_log import AuditLog
 from app.models.user import User
 from app.crypto import public_key_info
 from app.schemas.auth import LoginRequest, LoginResponse, PubKeyResponse
@@ -36,6 +37,24 @@ async def login(
 
     # 用户不存在或密码不对，给出完全一样的错误消息（避免用户枚举攻击）
     if user is None or not verify_password(req.password, user.password_hash):
+        # REQ-038：登录失败审计（暴力破解可感知）；写库失败不挡登录主流程
+        try:
+            session.add(
+                AuditLog(
+                    project_id=None,
+                    user_id=user.id if user else None,
+                    username=req.username[:50],
+                    action="login_failed",
+                    resource_type="user",
+                    resource_id=user.id if user else None,
+                    resource_name=req.username[:200],
+                    snapshot_before=None,
+                    snapshot_after=None,
+                )
+            )
+            await session.commit()
+        except Exception:
+            await session.rollback()
         raise AppError(ErrorCode.UNAUTHORIZED, "用户名或密码错误")
 
     # 被禁用的账号明确拒绝（用户名密码对了才走到这里，不存在枚举问题）

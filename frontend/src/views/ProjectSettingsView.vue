@@ -118,8 +118,11 @@
           </el-table-column>
           <el-table-column label="角色" width="100">
             <template #default="{ row }">
-              <el-tag :type="row.role === 'owner' ? 'success' : 'info'" size="small">
-                {{ row.role === 'owner' ? '负责人' : '成员' }}
+              <el-tag
+                :type="row.role === 'owner' ? 'success' : row.role === 'viewer' ? 'warning' : 'info'"
+                size="small"
+              >
+                {{ row.role === 'owner' ? '负责人' : row.role === 'viewer' ? '只读' : '成员' }}
               </el-tag>
             </template>
           </el-table-column>
@@ -136,6 +139,18 @@
                   type="primary"
                   @click="onTransferAsk(row)"
                 >设为负责人</el-button>
+                <el-button
+                  v-if="row.role === 'viewer'"
+                  link
+                  type="success"
+                  @click="onSetRole(row, 'member')"
+                >升级为成员</el-button>
+                <el-button
+                  v-else
+                  link
+                  type="warning"
+                  @click="onSetRole(row, 'viewer')"
+                >降为只读</el-button>
                 <el-button
                   link
                   type="danger"
@@ -441,6 +456,7 @@ import {
   batchAddMembers,
   listMembers,
   removeMember,
+  setMemberRole,
   transferOwner,
   type ProjectMember,
 } from '@/api/members'
@@ -662,6 +678,17 @@ async function queryUsers(
  */
 function onSelectUser(item: UserBrief) {
   newMemberUsername.value = item.username
+}
+
+/** REQ-033：成员/只读互转 */
+async function onSetRole(row: ProjectMember, role: 'member' | 'viewer') {
+  if (!canManage.value) return
+  const label = role === 'viewer' ? '只读（不可编辑，仅查看+试一试+导出）' : '成员（可编辑）'
+  const ok = await confirmAction(`确认将「${row.username}」设为${label}？`, '角色确认')
+  if (!ok) return
+  await setMemberRole(projectId.value, row.user_id, role)
+  ElMessage.success('已更新角色')
+  await loadMembers()
 }
 
 async function onRemoveMemberAsk(row: ProjectMember) {

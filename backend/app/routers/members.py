@@ -16,6 +16,7 @@ from app.schemas.project import (
     MemberBatchAdd,
     MemberBatchFailure,
     MemberBatchResult,
+    MemberRoleUpdate,
     OwnerTransfer,
     ProjectMemberRead,
 )
@@ -105,7 +106,8 @@ async def add_member(
     if exists:
         raise AppError(ErrorCode.CONFLICT, f"用户 {body.username} 已经是项目成员")
 
-    member = ProjectMember(project_id=project.id, user_id=target_user.id, role="member")
+    member = ProjectMember(project_id=project.id, user_id=target_user.id,
+                           role=body.role if body.role in ("member", "viewer") else "member")
     session.add(member)
     await session.flush()
     await write_audit(
@@ -117,7 +119,7 @@ async def add_member(
         resource_id=target_user.id,
         resource_name=target_user.username,
         snapshot_before=None,
-        snapshot_after={"username": target_user.username, "role": "member"},
+        snapshot_after={"username": target_user.username, "role": member.role},
     )
     await session.commit()
     await session.refresh(member)
@@ -193,6 +195,57 @@ async def batch_add_members(
         )
     await session.commit()
     return MemberBatchResult(added=added, failed=failed)
+
+
+@router.patch(
+    "/projects/{project_id}/members/{user_id}",
+    response_model=ProjectMemberRead,
+)
+async def set_member_role(
+    body: MemberRoleUpdate,
+    project: Annotated[Project, Depends(require_owner)],
+    user_id: Annotated[int, Path(description="目标用户 ID")],
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """切换成员角色（member/viewer）。仅 owner 可调用，不能改 owner 自己。"""
+    if user_id == project.owner_id:
+        raise AppError(ErrorCode.BAD_REQUEST, "不能修改 owner 的角色")
+    member = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        raise AppError(ErrorCode.NOT_FOUND, "该用户不是项目成员")
+    member.role = body.role
+    await session.flush()
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=current_user,
+        action="update",
+        resource_type="member",
+        resource_id=user_id,
+        resource_name=f"角色变更为 {body.role}",
+        snapshot_before=None,
+        snapshot_after={"role": body.role},
+    )
+    await session.commit()
+    await session.refresh(member)
+    target = (
+        await session.execute(select(User).where(User.id == user_id))
+    ).scalar_one_or_none()
+    return ProjectMemberRead(
+        user_id=user_id,
+        username=target.username if target else str(user_id),
+        display_name=target.display_name if target else None,
+        role=member.role,
+        joined_at=member.joined_at,
+    )
 
 
 @router.delete(

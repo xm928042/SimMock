@@ -198,9 +198,11 @@ const projectId = computed(() => Number(route.params.id))
 const project = ref<Project | null>(null)
 /** 项目成员 user_id 缓存（判断可编辑用；公开项目访客不在里面） */
 const strictMemberIds = ref<number[]>([])
+/** 可写成员 user_id（viewer 只读，不在里面） */
+const writableMemberIds = ref<number[]>([])
 
 /**
- * 内容可编辑：管理员 / 负责人 / 成员。公开项目访客只能查看 + 试一试。
+ * 内容可编辑：管理员 / 负责人 / 可写成员。viewer 与公开访客只能查看 + 试一试。
  * 后端写接口有 require_member_strict 兜底，这里只控制 UI 显隐。
  */
 const canEditProject = computed(() => {
@@ -208,7 +210,7 @@ const canEditProject = computed(() => {
   if (!u) return false
   if (u.is_admin) return true
   if (project.value && project.value.owner_id === u.id) return true
-  return strictMemberIds.value.includes(u.id)
+  return writableMemberIds.value.includes(u.id)
 })
 const bankVisible = ref(false)
 
@@ -276,9 +278,13 @@ onMounted(async () => {
     try {
       const { data: members } = await listMembers(projectId.value)
       strictMemberIds.value = members.map((m) => m.user_id)
+      writableMemberIds.value = members
+        .filter((m) => m.role !== 'viewer')
+        .map((m) => m.user_id)
     } catch {
       /* 非成员看公开项目也允许失败，可编辑态按访客处理 */
       strictMemberIds.value = []
+      writableMemberIds.value = []
     }
   }
 })

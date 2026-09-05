@@ -1,7 +1,7 @@
 """项目相关 schemas：创建/读取/修改/成员。"""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -56,6 +56,11 @@ class MemberAdd(BaseModel):
     """添加成员请求体。"""
 
     username: str = Field(..., min_length=1, max_length=50, description="要添加成员的用户名")
+    role: Literal["member", "viewer"] = Field(default="member", description="成员角色")
+
+
+class MemberRoleUpdate(BaseModel):
+    role: Literal["member", "viewer"] = Field(..., description="目标角色")
 
 
 class MemberBatchFailure(BaseModel):

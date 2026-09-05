@@ -115,6 +115,21 @@ async def _is_member(session: AsyncSession, project: Project, user_id: int) -> b
     return row.scalar_one_or_none() is not None
 
 
+async def _can_write(session: AsyncSession, project: Project, user_id: int) -> bool:
+    """写权限：owner，或 role != viewer 的成员行（REQ-033 viewer 只读）。"""
+    if project.owner_id == user_id:
+        return True
+    row = (
+        await session.execute(
+            select(ProjectMember.role).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    return row is not None and row != "viewer"
+
+
 async def get_project(
     project_id: Annotated[int, Path(description="项目 ID")],
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -171,7 +186,7 @@ async def require_member_strict(
     if getattr(current_user, "is_admin", False):
         await _log_admin_takeover(session, project, current_user)
         return project
-    if await _is_member(session, project, current_user.id):
+    if await _can_write(session, project, current_user.id):
         return project
     if project.is_public:
         raise AppError(ErrorCode.FORBIDDEN, "公开项目仅项目成员可编辑")
@@ -246,7 +261,7 @@ async def assert_member_strict(
     if getattr(user, "is_admin", False):
         await _log_admin_takeover(session, project, user)
         return project
-    if await _is_member(session, project, user.id):
+    if await _can_write(session, project, user.id):
         return project
     if project.is_public:
         raise AppError(ErrorCode.FORBIDDEN, "公开项目仅项目成员可编辑")

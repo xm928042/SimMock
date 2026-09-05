@@ -335,3 +335,45 @@ async def test_transfer_to_non_member_auto_adds(session):
         mems = (await s2.execute(
             select(ProjectMember).where(ProjectMember.project_id == p.id))).scalars().all()
         assert {m.user_id for m in mems} == {owner.id}
+
+
+@pytest.mark.asyncio
+async def test_viewer_read_ok_write_forbidden(session):
+    """REQ-033：viewer 可读不可写；可升级为 member。"""
+    owner = User(username="owner", password_hash=hash_password("p"))
+    session.add(owner)
+    session.add(User(username="eye", password_hash=hash_password("p")))
+    await session.commit()
+    await session.refresh(owner)
+    eye = (await session.execute(select(User).where(User.username == "eye"))).scalars().one()
+    p = Project(code="vw", name="vw", owner_id=owner.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    session.add(ProjectMember(project_id=p.id, user_id=eye.id, role="viewer"))
+    await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        # 读：成员列表可见
+        r = await c.get(f"/api/v1/projects/{p.id}/members", headers=_bearer("eye"))
+        assert r.status_code == 200, r.text
+        # 写：建接口被拦
+        w = await c.post(
+            f"/api/v1/projects/{p.id}/apis",
+            headers=_bearer("eye"),
+            json={"method": "GET", "path": "/x", "match_type": "exact"},
+        )
+        assert w.status_code == 403, w.text
+        # owner 升级为 member 后可写
+        u = await c.patch(
+            f"/api/v1/projects/{p.id}/members/{eye.id}",
+            headers=_bearer("owner"),
+            json={"role": "member"},
+        )
+        assert u.status_code == 200, u.text
+        assert u.json()["role"] == "member"
+        w2 = await c.post(
+            f"/api/v1/projects/{p.id}/apis",
+            headers=_bearer("eye"),
+            json={"method": "GET", "path": "/x", "match_type": "exact"},
+        )
+        assert w2.status_code == 201, w2.text
