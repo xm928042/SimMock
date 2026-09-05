@@ -43,6 +43,12 @@
       <el-tooltip v-if="exampleId" content="只做匹配判定，不写日志、不渲染、不触发外呼" placement="top">
         <el-button plain :loading="dryRunning" @click="onDryRun">仅匹配</el-button>
       </el-tooltip>
+      <el-tooltip content="不关抽屉，按当前模板重新预填（只补缺项）" placement="top">
+        <el-button plain size="small" @click="emit('refill', 'merge')">重填·补缺</el-button>
+      </el-tooltip>
+      <el-tooltip content="不关抽屉，按当前模板重新预填并覆盖已有值" placement="top">
+        <el-button plain size="small" @click="emit('refill', 'overwrite')">重填·覆盖</el-button>
+      </el-tooltip>
     </div>
 
     <el-alert
@@ -150,6 +156,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'update:requestCtx', v: RequestCtx): void
+  (e: 'refill', mode: 'merge' | 'overwrite'): void
 }>()
 
 const open = computed({

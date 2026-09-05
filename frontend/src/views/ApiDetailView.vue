@@ -113,7 +113,14 @@
             <span class="ad-prio-hint">同类{{ typePeers.count }}·顶{{ typePeers.max }}</span>
           </el-tooltip>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" :disabled="!canEdit" />
-          <el-button v-if="canEdit" type="primary" size="small" :disabled="(!basicDirty && !stubDirty) || saving" :loading="saving" @click="onSaveAll">保存</el-button>
+          <el-tooltip
+            :content="`保存接口基本信息${stubDirty ? ` + 当前模板「${currentExample?.name || ''}」` : ''}（其他模板不受影响）`"
+            placement="top"
+          >
+            <span>
+              <el-button v-if="canEdit" type="primary" size="small" :disabled="(!basicDirty && !stubDirty) || saving" :loading="saving" @click="onSaveAll">保存接口+模板</el-button>
+            </span>
+          </el-tooltip>
         </div>
       </div>
     </header>
@@ -699,14 +706,15 @@ async function onSaveAll() {
       // 名称/路径变了要同步左侧目录树显示
       emit('api-basic-saved')
     }
-    // 保存当前 Stub（如果有修改）—— onSave 内部会弹「已保存」
+    // 保存当前 Stub（如果有修改）—— onSave 内部会弹带模板名的提示，直接返回
     if (stubDirty.value && editorRef.value?.onSave) {
       await editorRef.value.onSave()
-      return  // onSave 已弹提示，直接返回
+      if (savedBasic) ElMessage.success('接口基本信息已保存')
+      return
     }
     // 仅保存了基本信息时才弹提示
     if (savedBasic) {
-      ElMessage.success('已保存')
+      ElMessage.success('接口基本信息已保存')
     }
   } catch (e: any) {
     // updateApi / updateExample 失败时 axios 拦截器已弹错误 toast，这里静默

@@ -462,6 +462,7 @@
       :example-id="form.id ?? null"
       :risks="tryRisks"
       @update:request-ctx="schedulePreview"
+      @refill="refillTryCtx"
     />
     <!-- 常驻挂载（不用 v-if）：生成中关闭抽屉后组件状态与请求保留，
          重开可继续看到生成占位与任务栏（2026-08-31 用户需求） -->
@@ -1019,15 +1020,48 @@ function onOpenTry() {
     tryVisible.value = true
     return
   }
-  requestCtx.value = smartFillCtx(requestCtx.value, {
+  requestCtx.value = smartFillCtx(requestCtx.value, makeFillInput())
+  tryVisible.value = true
+}
+
+/** 智能预填输入（打开与重填共用） */
+function makeFillInput() {
+  return {
     apiMethod: props.apiMethod,
     apiPath: props.apiPath,
     matchHeaders: (form.match_headers as any) || null,
     matchQuery: (form.match_query as any) || null,
     matchBody: (form.match_body as any) || null,
     template: form.response_body,
-  })
-  tryVisible.value = true
+  }
+}
+
+/**
+ * REQ-018：抽屉内按当前模板重填（不关抽屉）。
+ * merge=仅补缺（默认），overwrite=覆盖并报告被改的键。
+ */
+function refillTryCtx(mode: 'merge' | 'overwrite') {
+  const base = mode === 'overwrite'
+    ? { method: 'GET', path: '/', headers: {}, query: {}, path_params: {}, body: '', client_ip: '' }
+    : requestCtx.value
+  const beforeH = { ...(requestCtx.value.headers || {}) }
+  const beforeQ = { ...(requestCtx.value.query || {}) }
+  const next = smartFillCtx(base as any, makeFillInput())
+  requestCtx.value = next
+  if (mode === 'overwrite') {
+    const changed: string[] = []
+    for (const [k, v] of Object.entries(next.headers || {})) {
+      if (beforeH[k] !== v) changed.push(`头:${k}`)
+    }
+    for (const [k, v] of Object.entries(next.query || {})) {
+      if (beforeQ[k] !== v) changed.push(`参:${k}`)
+    }
+    ElMessage.success(
+      changed.length ? `已覆盖重填，改动：${changed.slice(0, 8).join('、')}${changed.length > 8 ? '…' : ''}` : '已重填，无改动',
+    )
+  } else {
+    ElMessage.success('已按当前模板补缺重填')
+  }
 }
 
 /**
@@ -1468,7 +1502,7 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
     const { data } = await updateExample(payload.id, payload, opts.source)
     // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
-    if (!opts.silent) ElMessage.success('已保存')
+    if (!opts.silent) ElMessage.success(`模板「${form.name || ''}」已保存`)
     // 先把服务器返回值合入 form，再用 form 当前状态做 snapshot，
     // 保证 snapshot 的属性顺序与 form 一致，避免 isDirty 误判为 true
     Object.assign(form, data)
