@@ -105,6 +105,13 @@
           <el-tooltip placement="top" content="数字越大越优先">
             <span class="ad-prio-label">优先级</span>
           </el-tooltip>
+          <el-tooltip
+            v-if="typePeers.count > 0"
+            :content="`同匹配方式（${form.match_type}）共 ${typePeers.count} 个，最高优先级 ${typePeers.max}（${typePeers.maxPath}），数字填超过它才能压过`"
+            placement="top"
+          >
+            <span class="ad-prio-hint">同类{{ typePeers.count }}·顶{{ typePeers.max }}</span>
+          </el-tooltip>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" :disabled="!canEdit" />
           <el-button v-if="canEdit" type="primary" size="small" :disabled="(!basicDirty && !stubDirty) || saving" :loading="saving" @click="onSaveAll">保存</el-button>
         </div>
@@ -496,6 +503,7 @@ async function load() {
       project_id: api.project_id,
     })
     prevMatchType.value = api.match_type || 'exact'
+    loadTypePeers()
     examples.value = ex
     // 优先选默认 example
     const def = ex.find((e) => e.is_default) || ex[0]
@@ -568,6 +576,21 @@ onBeforeRouteLeave(async (_to, _from, next) => {
   next(ok)
 })
 
+/** REQ-015：同匹配方式的接口数与最高优先级（填优先级时可见压过谁） */
+const typePeers = ref<{ count: number; max: number; maxPath: string }>({ count: 0, max: 0, maxPath: '' })
+async function loadTypePeers() {
+  try {
+    const { data: list } = await shadowPreview(form.project_id || 0, form.method || 'GET', apiId.value)
+    const same = list.filter((a) => a.match_type === form.match_type)
+    if (!same.length) {
+      typePeers.value = { count: 0, max: 0, maxPath: '' }
+      return
+    }
+    const top = same.reduce((m, a) => ((a.priority || 0) > (m.priority || 0) ? a : m), same[0])
+    typePeers.value = { count: same.length, max: top.priority || 0, maxPath: top.path }
+  } catch { /* 看板失败不挡主流程 */ }
+}
+
 /** REQ-010：切离 template/regex 时，Path 条件提不出参数成死条件。
  * 有残留则二次确认，确认后立即清除落库（结构性变更不等保存按钮）。 */
 const prevMatchType = ref<string>('exact')
@@ -597,6 +620,7 @@ async function onMatchTypeChange(v: string) {
     }
   }
   prevMatchType.value = v
+  loadTypePeers()
   if (v === 'template' || v === 'regex') return
   const affected = examples.value.filter(
     (e) => e.match_path_params && Object.keys(e.match_path_params).length > 0,
@@ -915,6 +939,12 @@ function onDragEnd() {
   margin-right: 2px;
 }
 .ad-prio-input { width: 96px; flex: 0 0 auto; }
+.ad-prio-hint {
+  font-size: 11px;
+  color: #909399;
+  white-space: nowrap;
+  cursor: help;
+}
 .ad-method-path {
   display: flex;
   align-items: center;

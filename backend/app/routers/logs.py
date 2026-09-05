@@ -268,11 +268,75 @@ async def log_stats(
         )
     ).scalar_one()
 
+    def _scope(stmt):
+        return stmt.where(
+            or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
+        )
+
+    matched_count = (
+        await session.execute(
+            _scope(select(func.count(RequestLog.id))).where(
+                RequestLog.matched_rule.notin_(["not_found_api", "not_matched"])
+            )
+        )
+    ).scalar_one()
+    unmatched_count = total - matched_count
+    s2xx = (
+        await session.execute(
+            _scope(select(func.count(RequestLog.id))).where(
+                RequestLog.response_status >= 200, RequestLog.response_status < 300
+            )
+        )
+    ).scalar_one()
+    s4xx = (
+        await session.execute(
+            _scope(select(func.count(RequestLog.id))).where(
+                RequestLog.response_status >= 400, RequestLog.response_status < 500
+            )
+        )
+    ).scalar_one()
+    s5xx = (
+        await session.execute(
+            _scope(select(func.count(RequestLog.id))).where(RequestLog.response_status >= 500)
+        )
+    ).scalar_one()
+    avg_lat = (
+        await session.execute(_scope(select(func.avg(RequestLog.latency_ms))))
+    ).scalar_one()
+    slow_rows = (
+        await session.execute(
+            _scope(
+                select(RequestLog.request_path, RequestLog.latency_ms)
+                .order_by(RequestLog.latency_ms.desc())
+                .limit(5)
+            )
+        )
+    ).all()
+    miss_rows = (
+        await session.execute(
+            _scope(
+                select(RequestLog.request_path, func.count(RequestLog.id).label("n"))
+                .where(RequestLog.matched_rule.in_(["not_found_api", "not_matched"]))
+                .group_by(RequestLog.request_path)
+                .order_by(func.count(RequestLog.id).desc())
+                .limit(5)
+            )
+        )
+    ).all()
+
     return LogStats(
         total=total,
         earliest_at=earliest,
         latest_at=latest,
         estimated_bytes=int(size or 0),
+        matched_count=matched_count,
+        unmatched_count=unmatched_count,
+        status_2xx=s2xx,
+        status_4xx=s4xx,
+        status_5xx=s5xx,
+        avg_latency_ms=round(float(avg_lat or 0), 1),
+        top_slow=[{"path": p, "latency_ms": ms} for p, ms in slow_rows],
+        top_miss=[{"path": p, "count": n} for p, n in miss_rows],
     )
 
 

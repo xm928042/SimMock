@@ -228,3 +228,21 @@ async def test_clean_expired_logs(session):
     async with _SL() as s2:
         left = (await s2.execute(select(RequestLog).where(RequestLog.project_id == p.id))).scalars().all()
         assert [x.request_path for x in left] == ["/new"]
+
+
+@pytest.mark.asyncio
+async def test_stats_dashboard_fields(session):
+    """REQ-027：看板字段（命中/状态分段/平均耗时/Top慢/Top未命中）。"""
+    _, p = await _seed(session)
+    await _add_log(session, p, method="GET", status=200, path="/fast", rule="exact")
+    await _add_log(session, p, method="GET", status=404, path="/nope", rule="not_found_api")
+    await _add_log(session, p, method="GET", status=500, path="/boom", rule="render_failed")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/projects/{p.id}/logs/stats", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    b = r.json()
+    assert b["total"] == 3
+    assert b["matched_count"] == 2 and b["unmatched_count"] == 1
+    assert (b["status_2xx"], b["status_4xx"], b["status_5xx"]) == (1, 1, 1)
+    assert [t["path"] for t in b["top_miss"]] == ["/nope"]
+    assert len(b["top_slow"]) == 3

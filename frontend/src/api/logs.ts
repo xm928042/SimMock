@@ -35,6 +35,14 @@ export interface LogStats {
   earliest_at?: string | null
   latest_at?: string | null
   estimated_bytes: number
+  matched_count: number
+  unmatched_count: number
+  status_2xx: number
+  status_4xx: number
+  status_5xx: number
+  avg_latency_ms: number
+  top_slow: { path: string; latency_ms: number }[]
+  top_miss: { path: string; count: number }[]
 }
 
 export interface LogFilter {
