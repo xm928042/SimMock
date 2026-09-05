@@ -162,7 +162,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, provide, ref } from 'vue'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Coin,
@@ -214,11 +214,26 @@ const canEditProject = computed(() => {
 })
 const bankVisible = ref(false)
 
-// 侧栏宽度拖拽
+// 侧栏宽度拖拽（REQ-004：按项目持久化到 localStorage）
 const sideWidth = ref(320)
 const isResizing = ref(false)
 const SIDEBAR_MIN = 200
 const SIDEBAR_MAX = 600
+function sideWidthKey(): string {
+  return `simmock:side-width:${projectId.value || 0}`
+}
+function loadSideWidth() {
+  try {
+    const v = Number(localStorage.getItem(sideWidthKey()))
+    if (Number.isFinite(v)) sideWidth.value = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, v))
+  } catch { /* ignore */ }
+}
+function saveSideWidth() {
+  try {
+    localStorage.setItem(sideWidthKey(), String(sideWidth.value))
+  } catch { /* ignore */ }
+}
+loadSideWidth()
 
 function onResizeStart(e: MouseEvent) {
   e.preventDefault()
@@ -238,6 +253,7 @@ function onResizeStart(e: MouseEvent) {
     document.removeEventListener('mouseup', onMouseUp)
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
+    saveSideWidth()
   }
 
   document.body.style.cursor = 'col-resize'
@@ -248,7 +264,12 @@ function onResizeStart(e: MouseEvent) {
 
 function resetSideWidth() {
   sideWidth.value = 320
+  saveSideWidth()
 }
+// 切项目时按项目恢复宽度
+watch(projectId, () => {
+  loadSideWidth()
+})
 const exporting = ref(false)
 const importing = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)

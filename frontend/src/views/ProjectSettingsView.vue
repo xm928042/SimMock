@@ -59,6 +59,33 @@
             <el-button v-if="canManage" type="primary" :loading="saving" @click="onSave">保存</el-button>
           </el-form-item>
         </el-form>
+
+        <!-- REQ-031：访客申请加入卡 -->
+        <el-alert
+          v-if="showApplyCard"
+          type="info"
+          :closable="false"
+          show-icon
+          style="max-width: 640px; margin-top: 16px"
+        >
+          <template #title>你是访客（只读），可查看、可试调用，不可编辑</template>
+          <template #default>
+            <div>负责人：{{ ownerName }}，可联系其将你加为成员{{ ownerName ? '' : '（暂无负责人信息）' }}</div>
+            <el-button link type="primary" size="small" @click="copyProjectLink">复制项目链接发给负责人</el-button>
+          </template>
+        </el-alert>
+
+        <!-- REQ-031：危险区（与保存视觉隔离） -->
+        <div v-if="canManage" class="danger-zone">
+          <div class="danger-title">危险区</div>
+          <div class="danger-row">
+            <div>
+              <div class="danger-name">删除项目</div>
+              <div class="form-tip">删除全部目录/接口/模板，可在审计日志中还原。</div>
+            </div>
+            <el-button type="danger" plain size="small" @click="onDeleteProjectAsk">删除</el-button>
+          </div>
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="成员" name="members">
@@ -437,7 +464,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 
@@ -447,6 +474,7 @@ import KvEditor from '@/components/workbench/KvEditor.vue'
 import { confirmAction } from '@/utils/confirm'
 import { listApis } from '@/api/apis'
 import {
+  deleteProject,
   getProject,
   updateProject,
   type Project,
@@ -472,6 +500,7 @@ import { formatTime } from '@/utils/datetime'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const projectId = computed(() => Number(route.params.id))
 
@@ -796,6 +825,32 @@ async function onBatchAdd() {
     batchAdding.value = false
   }
 }
+/** REQ-031：访客申请加入卡 + 危险区 */
+const showApplyCard = computed(() => {
+  const u = auth.user
+  return !!u && !canManage.value && !canEditContent.value
+})
+const ownerName = computed(() => {
+  const o = members.value.find((m) => m.user_id === form.owner_id)
+  return o?.username || o?.display_name || ''
+})
+function copyProjectLink() {
+  const url = window.location.href
+  navigator.clipboard?.writeText(url).then(
+    () => ElMessage.success('项目链接已复制，发给负责人申请加入吧'),
+    () => ElMessage.error('复制失败，请手动复制地址栏'),
+  )
+}
+async function onDeleteProjectAsk() {
+  const ok = await confirmAction(
+    `确认删除项目「${form.name}」？删除后可在审计日志中还原`,
+    '删除确认',
+  )
+  if (!ok) return
+  await deleteProject(projectId.value)
+  ElMessage.success('项目已删除')
+  router.replace('/projects')
+}
 /** REQ-058：项目级 API 令牌（CI 服务账号），仅负责人管理 */
 interface ProjectToken {
   id: number
@@ -976,6 +1031,30 @@ onMounted(async () => {
   font-size: 12px;
   color: #909399;
   margin-top: 4px;
+}
+/* REQ-031：危险区（红框与保存隔离） */
+.danger-zone {
+  max-width: 640px;
+  margin-top: 24px;
+  border: 1px solid #f56c6c;
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+.danger-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #f56c6c;
+  margin-bottom: 8px;
+}
+.danger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.danger-name {
+  font-size: 13px;
+  font-weight: 600;
 }
 .token-raw {
   display: inline-block;

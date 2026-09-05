@@ -69,6 +69,7 @@
       :filter-node-method="filterNode"
       :expand-on-click-node="false"
       :current-node-key="currentKey"
+      :default-expanded-keys="expandedKeys"
       :highlight-current="true"
       :show-checkbox="multiSelectMode"
       :draggable="!readonly"
@@ -76,6 +77,8 @@
       @node-click="onNodeClick"
       @node-drop="onNodeDrop"
       @node-contextmenu="onContextMenu"
+      @node-expand="onNodeExpand"
+      @node-collapse="onNodeCollapse"
       @check="onCheck"
     >
       <template #default="{ data }">
@@ -197,6 +200,33 @@ const emit = defineEmits<{ (e: 'select', apiId: number): void }>()
 const treeRef = ref<any>(null)
 const treeData = ref<TreeNode[]>([])
 const loading = ref(false)
+
+/** REQ-004：目录展开态按项目持久化（只记目录 key） */
+const expandedKeys = ref<string[]>([])
+function expandedKey(): string {
+  return `simmock:tree-expanded:${props.projectId || 0}`
+}
+function loadExpandedKeys() {
+  try {
+    const raw = localStorage.getItem(expandedKey())
+    const arr = raw ? JSON.parse(raw) : []
+    expandedKeys.value = Array.isArray(arr) ? arr.filter((k) => typeof k === 'string') : []
+  } catch {
+    expandedKeys.value = []
+  }
+}
+function saveExpandedKeys() {
+  try {
+    localStorage.setItem(expandedKey(), JSON.stringify(expandedKeys.value.slice(0, 200)))
+  } catch { /* ignore */ }
+}
+function onNodeExpand(data: TreeNode) {
+  if (data?.kind === 'dir') syncExpandedKey(data.key, true)
+}
+function onNodeCollapse(data: TreeNode) {
+  if (data?.kind === 'dir') syncExpandedKey(data.key, false)
+}
+loadExpandedKeys()
 const filterText = ref('')
 const multiSelectMode = ref(false)
 const checkedNodes = ref<TreeNode[]>([])
@@ -334,6 +364,15 @@ watch(
     if (!id) return
     await nextTick()
     treeRef.value?.setCurrentKey(`api-${id}`)
+  },
+)
+
+// 切项目时换展开记忆并重拉树
+watch(
+  () => props.projectId,
+  () => {
+    loadExpandedKeys()
+    reload()
   },
 )
 
@@ -528,7 +567,22 @@ function onNodeClick(data: TreeNode, node: any) {
     emit('select', data.id)
     return
   }
-  if (node) node.expanded = !node.expanded
+  if (node) {
+    node.expanded = !node.expanded
+    // 整行点击是程序化展开，不触发 node-expand 事件，这里手动同步记忆
+    syncExpandedKey(data.key, node.expanded)
+  }
+}
+
+/** 展开记忆同步（事件与程序化两路共用） */
+function syncExpandedKey(key: string, expanded: boolean) {
+  if (!key) return
+  if (expanded) {
+    if (!expandedKeys.value.includes(key)) expandedKeys.value.push(key)
+  } else {
+    expandedKeys.value = expandedKeys.value.filter((k) => k !== key)
+  }
+  saveExpandedKeys()
 }
 
 function allowDrop(
