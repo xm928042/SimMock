@@ -376,3 +376,38 @@ async def test_shadow_preview_lists_same_method(session):
         )
     assert r.status_code == 200, r.text
     assert [a["path"] for a in r.json()] == ["/b"]
+
+
+@pytest.mark.asyncio
+async def test_example_hits_counts(session):
+    """REQ-005：模板近 N 天命中数。"""
+    from app.models.request_log import RequestLog
+
+    u = User(username="alice", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="hits", name="hits", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    api = Api(project_id=p.id, method="GET", path="/h")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    e1 = ApiExample(api_id=api.id, name="a", is_default=True)
+    e2 = ApiExample(api_id=api.id, name="b")
+    session.add_all([e1, e2])
+    await session.commit()
+    await session.refresh(e1)
+    session.add(RequestLog(project_id=p.id, api_id=api.id, example_id=e1.id,
+                           request_method="GET", request_path="/h",
+                           response_status=200, matched_rule="exact"))
+    session.add(RequestLog(project_id=p.id, api_id=api.id, example_id=e1.id,
+                           request_method="GET", request_path="/h",
+                           response_status=200, matched_rule="exact"))
+    await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/apis/{api.id}/example-hits", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.json() == {str(e1.id): 2}

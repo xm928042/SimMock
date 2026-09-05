@@ -4,8 +4,9 @@
       <el-input
         v-model="filterText"
         size="small"
-        placeholder="搜索名称/路径/ID"
+        placeholder="搜索名称/路径/ID/方法（如 POST 订单）"
         clearable
+        @keyup.enter="locateFirstHit"
       >
         <template #prefix>
           <el-icon><search /></el-icon>
@@ -86,7 +87,7 @@
           >
             {{ data.method }}
           </span>
-          <span class="node-label" :title="data.label">{{ data.label }}</span>
+          <span class="node-label" :title="data.label" v-html="labelHtml(data)"></span>
           <!-- 匹配方式 chip：极小尺寸，仅显示 1~2 个汉字
                * exact   → 精确（蓝灰）
                * template→ 参数（橙）
@@ -400,8 +401,7 @@ function nodeOrDescendantHasApi(node: TreeNode, apiId: number): boolean {
   return false
 }
 
-function filterNode(value: string, data: TreeNode) {
-  if (!value) return true
+function filterNode(value: string, data: TreeNode) {  if (!value) return true
   const v = value.toLowerCase().trim()
   // 带前缀的搜索：api:123 / stub:123
   if (v.startsWith('api:')) {
@@ -427,10 +427,94 @@ function filterNode(value: string, data: TreeNode) {
     const numId = parseInt(v)
     return nodeOrDescendantHasApi(data, numId)
   }
-  return (
-    data.label.toLowerCase().includes(v) ||
-    (data.path?.toLowerCase().includes(v) ?? false)
+  // REQ-002：方法 token（POST / method:POST）+ 文本混合搜索
+  const { methodTok, text } = parseSearchTokens(v)
+  if (data.kind === 'api') {
+    if (methodTok && (data.method || '').toUpperCase() !== methodTok) return false
+    if (!text) return true
+    return (
+      data.label.toLowerCase().includes(text) ||
+      (data.path?.toLowerCase().includes(text) ?? false)
+    )
+  }
+  // 目录：自身名命中，或子孙有命中接口（否则子树会被整片隐藏）
+  const selfHit = !text || data.label.toLowerCase().includes(text)
+  if (selfHit && !methodTok) return true
+  return (data.children || []).some((c) => subtreeHasHit(c, methodTok, text))
+}
+
+/** 子树是否存在命中（目录自身名也算命中，但 method token 限定只看接口） */
+function subtreeHasHit(node: TreeNode, methodTok: string, text: string): boolean {
+  if (node.kind === 'api') {
+    if (methodTok && (node.method || '').toUpperCase() !== methodTok) return false
+    if (!text) return true
+    return node.label.toLowerCase().includes(text) ||
+      (node.path?.toLowerCase().includes(text) ?? false)
+  }
+  if (!methodTok && (!text || node.label.toLowerCase().includes(text))) return true
+  return (node.children || []).some((c) => subtreeHasHit(c, methodTok, text))
+}
+
+/** REQ-002 搜索分词：独立的 method 单词（或 method: 前缀）拆出来，其余拼回文本 */
+const HTTP_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
+function parseSearchTokens(v: string): { methodTok: string; text: string } {
+  let methodTok = ''
+  const rest: string[] = []
+  for (const tok of v.split(/\s+/).filter(Boolean)) {
+    const m = tok.match(/^method:(.+)$/i)
+    const word = (m ? m[1] : tok).toUpperCase()
+    if (HTTP_METHODS.includes(word) && !methodTok) {
+      methodTok = word
+    } else {
+      rest.push(tok.toLowerCase())
+    }
+  }
+  return { methodTok, text: rest.join(' ') }
+}
+
+/** REQ-002：命中片段高亮（转义后包 <b>，防 XSS） */
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+function highlightText(): string {
+  const { text } = parseSearchTokens((filterText.value || '').toLowerCase().trim())
+  return text
+}
+function labelHtml(data: TreeNode): string {
+  const label = data.label || ''
+  const q = highlightText()
+  if (!q || data.kind !== 'api') return escapeHtml(label)
+  const idx = label.toLowerCase().indexOf(q)
+  if (idx < 0) return escapeHtml(label)
+  return escapeHtml(label.slice(0, idx)) +
+    `<b class="hl">${escapeHtml(label.slice(idx, idx + q.length))}</b>` +
+    escapeHtml(label.slice(idx + q.length))
+}
+
+/** REQ-002：回车定位首个命中的接口（展开父链 + 选中） */
+function locateFirstHit() {
+  const v = (filterText.value || '').toLowerCase().trim()
+  if (!v || v.startsWith('api:') || v.startsWith('stub:') || /^\d+$/.test(v)) return
+  const { methodTok, text } = parseSearchTokens(v)
+  const hit = flattenNodes(treeData.value).find(
+    (n) => {
+      if (n.kind !== 'api') return false
+      if (methodTok && (n.method || '').toUpperCase() !== methodTok) return false
+      if (!text) return true
+      return n.label.toLowerCase().includes(text) ||
+        (n.path?.toLowerCase().includes(text) ?? false)
+    },
   )
+  if (!hit) return
+  const nodeKey = `api-${hit.id}`
+  const node = treeRef.value?.getNode(nodeKey)
+  let p = node?.parent
+  while (p) {
+    p.expanded = true
+    p = p.parent
+  }
+  treeRef.value?.setCurrentKey(nodeKey)
+  emit('select', hit.id)
 }
 
 /**
@@ -794,6 +878,13 @@ async function onBatchDelete() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* REQ-002：搜索命中高亮 */
+.node-label .hl {
+  background: #fef3c7;
+  color: #b45309;
+  border-radius: 2px;
+  padding: 0 1px;
 }
 
 .method-tag {

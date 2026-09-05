@@ -55,6 +55,13 @@ export function shadowPreview(projectId: number, method: string, excludeApiId?: 
   })
 }
 
+/** REQ-005：接口下各模板近 7 天命中数。 */
+export function getExampleHits(apiId: number, days = 7) {
+  return api.get<Record<number, number>>(`/api/v1/apis/${apiId}/example-hits`, {
+    params: { days },
+  })
+}
+
 /** 单个接口详情。*/
 export function getApi(apiId: number) {
   return api.get<ApiItem>(`/api/v1/apis/${apiId}`)

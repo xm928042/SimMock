@@ -152,6 +152,35 @@ async def shadow_preview(
 
 
 @router.get(
+    "/apis/{api_id}/example-hits",
+    response_model=dict[int, int],
+)
+async def example_hits(
+    api_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    days: int = Query(7, ge=1, le=90),
+) -> dict[int, int]:
+    """REQ-005：接口下各模板近 N 天命中数（Stub 卡健康信号）。"""
+    from datetime import datetime, timedelta, timezone
+
+    from app.models.request_log import RequestLog
+
+    api = await _get_api_or_404(session, api_id)
+    project = await load_project_or_404(session, api.project_id)
+    await assert_member(session, project, current_user)
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+    rows = (
+        await session.execute(
+            select(RequestLog.example_id, func.count(RequestLog.id))
+            .where(RequestLog.api_id == api_id, RequestLog.created_at >= cutoff)
+            .group_by(RequestLog.example_id)
+        )
+    ).all()
+    return {eid: n for eid, n in rows if eid is not None}
+
+
+@router.get(
     "/projects/{project_id}/apis",
     response_model=PaginatedResponse[ApiRead],
 )

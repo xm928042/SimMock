@@ -208,7 +208,15 @@
                 <span class="sl-item-body-preview">{{ ex.response_body?.slice(0, 40) || '' }}</span>
               </div>
               <div class="sl-item-footer">
-                <span class="sl-item-id" title="响应模板 ID">模板 #{{ ex.id }}</span>
+                <span class="sl-item-id" title="响应模板 ID">#{{ idx + 1 }} · 模板 #{{ ex.id }}</span>
+                <span class="sl-item-conds" :title="condSummary(ex)">{{
+                  condSummary(ex)
+                }}</span>
+                <span
+                  v-if="(exampleHits[ex.id] || 0) > 0"
+                  class="sl-item-hits"
+                  :title="`近 7 天命中 ${exampleHits[ex.id]} 次`"
+                >{{ exampleHits[ex.id] }} 次</span>
               </div>
             </div>
           </div>
@@ -278,6 +286,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
   getApi,
+  getExampleHits,
   shadowPreview,
   updateApi,
   type ApiItem,
@@ -344,6 +353,25 @@ const stubDirty = computed(() => {
 const examples = ref<ApiExample[]>([])
 /** 是否有默认兜底：没有时顶通栏红警（REQ-012） */
 const hasDefault = computed(() => examples.value.some((e) => e.is_default))
+/** REQ-005：近 7 天命中数 + 条件摘要 */
+const exampleHits = ref<Record<number, number>>({})
+function condCounts(ex: ApiExample): [number, number, number, number] {
+  const n = (o: any) => (o ? Object.keys(o).length : 0)
+  return [n(ex.match_headers), n(ex.match_query), n(ex.match_body), n((ex as any).match_path_params)]
+}
+function condSummary(ex: ApiExample): string {
+  const [h, q, b, p] = condCounts(ex)
+  const total = h + q + b + p
+  if (!total) return ex.is_default ? '兜底' : '无条件'
+  const mode = (ex as any).match_mode === 'any' ? '任一' : '全满足'
+  return `H${h} Q${q} B${b} P${p}·${mode}`
+}
+async function loadExampleHits() {
+  try {
+    const { data } = await getExampleHits(apiId.value)
+    exampleHits.value = data || {}
+  } catch { /* 看板失败不挡主列表 */ }
+}
 
 /** 从红条一键新建兜底响应 */
 async function onCreateFallback() {
@@ -505,6 +533,7 @@ async function load() {
     prevMatchType.value = api.match_type || 'exact'
     loadTypePeers()
     examples.value = ex
+    loadExampleHits()
     // 优先选默认 example
     const def = ex.find((e) => e.is_default) || ex[0]
     currentExampleId.value = def?.id ?? null
@@ -1042,6 +1071,16 @@ function onDragEnd() {
 .sl-no-default {
   margin-bottom: 8px;
 }
+/* REQ-005：卡片密度（序号/条件摘要/命中数） */
+.sl-item-conds {
+  font-size: 11px;
+  color: #909399;
+}
+.sl-item-hits {
+  font-size: 11px;
+  color: #67c23a;
+  font-weight: 600;
+}
 .sl-items {
   flex: 1;
   overflow-y: auto;
@@ -1084,6 +1123,8 @@ function onDragEnd() {
 .sl-item-footer {
   display: flex;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-top: 4px;
 }
 .sl-item-id {
