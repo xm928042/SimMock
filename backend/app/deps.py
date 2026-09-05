@@ -217,3 +217,49 @@ async def load_project_or_404(
     if project is None:
         raise AppError(ErrorCode.NOT_FOUND, f"项目 {project_id} 不存在")
     return project
+
+
+TOKEN_PREFIX = "smp_"
+
+
+def _parse_bearer(authorization: str | None) -> str | None:
+    if not authorization:
+        return None
+    parts = authorization.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None
+    return parts[1]
+
+
+async def require_token_or_member(
+    project: Annotated[Project, Depends(get_project)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    authorization: Annotated[str | None, Header(description="Bearer <token>")] = None,
+) -> tuple[Project, User | str, set[str]]:
+    """JWT 成员（strict 语义）或项目 API Token，二选一通过。
+
+    返回 (project, actor, scopes)：actor 为 User 或 "token:<name>"，
+    scopes 为 {"read"} 或 {"read","write"}。调用方按需再验写权限。
+    """
+    import hashlib
+
+    from app.models.project_token import ProjectApiToken
+
+    raw = _parse_bearer(authorization)
+    if raw and raw.startswith(TOKEN_PREFIX):
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        tok = (
+            await session.execute(
+                select(ProjectApiToken).where(
+                    ProjectApiToken.project_id == project.id,
+                    ProjectApiToken.token_hash == digest,
+                )
+            )
+        ).scalar_one_or_none()
+        if tok is None or not tok.is_alive():
+            raise AppError(ErrorCode.UNAUTHORIZED, "API Token 无效、已吊销或已过期")
+        scopes = {s.strip() for s in (tok.scopes or "read").split(",") if s.strip()}
+        return project, f"token:{tok.name}", scopes
+    user = await get_current_user(authorization, session)
+    await assert_member_strict(session, project, user)
+    return project, user, {"read", "write"}

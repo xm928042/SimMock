@@ -265,7 +265,79 @@
           @current-change="loadAuditLogs"
         />
       </el-tab-pane>
+      <el-tab-pane v-if="canManage" label="API 令牌" name="tokens" lazy>
+        <div class="member-toolbar">
+          <el-button type="primary" size="small" @click="tokenDialogVisible = true">
+            新建令牌
+          </el-button>
+          <span class="form-tip">CI 服务账号：只读可导出，可写可导入；明文只显示一次，泄漏可单独吊销。</span>
+        </div>
+        <el-table :data="tokens" stripe empty-text="暂无令牌" style="max-width: 860px">
+          <el-table-column prop="name" label="名称" min-width="140" />
+          <el-table-column prop="scopes" label="权限" width="130">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.scopes.includes('write') ? 'success' : 'info'">
+                {{ row.scopes.includes('write') ? '读写' : '只读' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="过期" width="150">
+            <template #default="{ row }">{{ row.expires_at ? formatTime(row.expires_at) : '永不过期' }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.revoked ? 'danger' : 'success'">
+                {{ row.revoked ? '已吊销' : '有效' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90" align="right">
+            <template #default="{ row }">
+              <el-button v-if="!row.revoked" link type="danger" size="small" @click="onRevokeToken(row)">吊销</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-alert
+          v-if="newTokenRaw"
+          type="success"
+          :closable="false"
+          show-icon
+          style="max-width: 860px; margin-top: 12px"
+        >
+          <template #title>令牌已创建，请立即复制保存（只显示一次）</template>
+          <template #default>
+            <code class="token-raw">{{ newTokenRaw }}</code>
+            <el-button link type="primary" size="small" @click="copyTokenRaw">复制</el-button>
+          </template>
+        </el-alert>
+      </el-tab-pane>
     </el-tabs>
+
+    <el-dialog v-model="tokenDialogVisible" title="新建 API 令牌" width="440px">
+      <el-form :model="tokenForm" label-width="80px">
+        <el-form-item label="名称">
+          <el-input v-model="tokenForm.name" placeholder="如 ci-nightly" maxlength="100" />
+        </el-form-item>
+        <el-form-item label="权限">
+          <el-radio-group v-model="tokenForm.scopes">
+            <el-radio-button label="read">只读（导出）</el-radio-button>
+            <el-radio-button label="write">读写（导入）</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="有效期">
+          <el-select v-model="tokenForm.expires_days" placeholder="永不过期" clearable style="width: 100%">
+            <el-option label="永不过期" :value="null" />
+            <el-option label="30 天" :value="30" />
+            <el-option label="90 天" :value="90" />
+            <el-option label="365 天" :value="365" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="tokenDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="tokenCreating" @click="onCreateToken">创建</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 负责人主动让位：必须选一位成员接任，保证项目始终有负责人 -->
     <el-dialog v-model="transferDialogVisible" title="设为普通成员" width="440px">
@@ -324,6 +396,11 @@ import {
 } from '@/api/members'
 import { searchUsers, type UserBrief } from '@/api/auth'
 import { fetchAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
+import {
+  createProjectToken,
+  listProjectTokens,
+  revokeProjectToken,
+} from '@/api/project-tokens'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
 import { useAuthStore } from '@/stores/auth'
@@ -332,7 +409,7 @@ const route = useRoute()
 const auth = useAuthStore()
 const projectId = computed(() => Number(route.params.id))
 
-const activeTab = ref<'basic' | 'members' | 'audit'>('basic')
+const activeTab = ref<'basic' | 'members' | 'audit' | 'tokens'>('basic')
 const loading = ref(false)
 const saving = ref(false)
 
@@ -596,6 +673,65 @@ async function doTransfer(userId: number) {
   }
 }
 
+/** REQ-058：项目级 API 令牌（CI 服务账号），仅负责人管理 */
+interface ProjectToken {
+  id: number
+  project_id: number
+  name: string
+  scopes: string
+  expires_at: string | null
+  revoked: boolean
+  created_at: string
+}
+const tokens = ref<ProjectToken[]>([])
+const tokenDialogVisible = ref(false)
+const tokenCreating = ref(false)
+const tokenForm = reactive<{ name: string; scopes: 'read' | 'write'; expires_days: number | null }>({
+  name: '',
+  scopes: 'read',
+  expires_days: null,
+})
+const newTokenRaw = ref('')
+async function loadTokens() {
+  try {
+    const { data } = await listProjectTokens(projectId.value)
+    tokens.value = data
+  } catch { /* 拦截器已提示 */ }
+}
+async function onCreateToken() {
+  if (!tokenForm.name.trim()) {
+    ElMessage.warning('请填写令牌名称')
+    return
+  }
+  tokenCreating.value = true
+  try {
+    const { data } = await createProjectToken(projectId.value, {
+      name: tokenForm.name.trim(),
+      scopes: tokenForm.scopes,
+      expires_days: tokenForm.expires_days,
+    })
+    newTokenRaw.value = data.raw
+    tokenForm.name = ''
+    tokenDialogVisible.value = false
+    await loadTokens()
+  } finally {
+    tokenCreating.value = false
+  }
+}
+async function onRevokeToken(row: ProjectToken) {
+  const ok = await confirmAction(`确认吊销令牌「${row.name}」？使用中的 CI 将立即失效`, '吊销确认')
+  if (!ok) return
+  await revokeProjectToken(projectId.value, row.id)
+  ElMessage.success('已吊销')
+  await loadTokens()
+}
+function copyTokenRaw() {
+  navigator.clipboard?.writeText(newTokenRaw.value).then(
+    () => ElMessage.success('已复制'),
+    () => ElMessage.error('复制失败，请手动复制'),
+  )
+}
+
 async function loadAuditLogs() {
   auditLoading.value = true
   try {
@@ -679,6 +815,10 @@ watch(activeTab, (tab) => {
     auditPage.value = 1
     loadAuditLogs()
   }
+  if (tab === 'tokens') {
+    newTokenRaw.value = ''
+    loadTokens()
+  }
 })
 
 /** 变更历史显式查询：改完筛选条件点按钮才查（与审计日志页一致） */
@@ -713,6 +853,16 @@ onMounted(async () => {
   font-size: 12px;
   color: #909399;
   margin-top: 4px;
+}
+.token-raw {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  background: #f5f7fa;
+  padding: 4px 8px;
+  border-radius: 4px;
+  margin-right: 8px;
 }
 .member-pagination {
   padding: 8px 12px;

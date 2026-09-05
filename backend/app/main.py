@@ -39,6 +39,7 @@ from app.routers import (
     members,
     mock,
     port,
+    project_tokens,
     projects,
     template_tools,
     tree,
@@ -222,6 +223,7 @@ def create_app() -> FastAPI:
     app.include_router(logs.router, prefix="/api/v1")
     app.include_router(template_tools.router, prefix="/api/v1")
     app.include_router(port.router, prefix="/api/v1")
+    app.include_router(project_tokens.router, prefix="/api/v1")
     app.include_router(bank.router, prefix="/api/v1")
     app.include_router(ai_assist.router, prefix="/api/v1")
     app.include_router(audit.router, prefix="/api/v1")

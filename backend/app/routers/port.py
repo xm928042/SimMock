@@ -21,7 +21,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user, require_member, require_member_strict
+from app.deps import require_member, require_token_or_member
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.directory import Directory
@@ -123,9 +123,10 @@ async def _load_dir_path_map(
 
 @router.post("/projects/{project_id}/export")
 async def export_project(
-    project: Annotated[Project, Depends(require_member)],
+    auth: Annotated[tuple, Depends(require_token_or_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
+    project, _actor, _scopes = auth
     """导出整个项目的目录树 + API + example 为 JSON。"""
     dir_path_map, dir_paths = await _load_dir_path_map(session, project.id)
 
@@ -427,9 +428,8 @@ async def preview_import(
 )
 async def import_project(
     body: ImportRequest,
-    project: Annotated[Project, Depends(require_member_strict)],
+    auth: Annotated[tuple, Depends(require_token_or_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_user)],
 ) -> ImportSummary:
     """把 Mock API Platform 原生 JSON 导入目标项目。
 
@@ -441,16 +441,19 @@ async def import_project(
       若 path 被重命名也是同一个新 API，互相之间仍满足"唯一默认"约束）
     - 单次导入是一个事务：任何一行字段非法都会回滚，不会留下半截数据
     """
+    project, actor, scopes = auth
+    if "write" not in scopes:
+        raise AppError(ErrorCode.FORBIDDEN, "该 Token 为只读，不可导入")
     _validate_payload(body.data)
     return await _execute_import(
-        session, project, current_user, body.data, body.conflict_strategy or "rename"
+        session, project, actor, body.data, body.conflict_strategy or "rename"
     )
 
 
 async def _execute_import(
     session: AsyncSession,
     project: Project,
-    current_user: User,
+    current_user: User | str,
     data: dict[str, Any],
     strategy: str,
 ) -> ImportSummary:
@@ -757,13 +760,15 @@ class OpenApiImportRequest(BaseModel):
 )
 async def import_openapi(
     body: OpenApiImportRequest,
-    project: Annotated[Project, Depends(require_member_strict)],
+    auth: Annotated[tuple, Depends(require_token_or_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    current_user: Annotated[User, Depends(get_current_user)],
 ) -> ImportSummary:
     """OpenAPI 3 导入：转原生载荷后走同一执行内核（含冲突策略与审计）。"""
+    project, actor, scopes = auth
+    if "write" not in scopes:
+        raise AppError(ErrorCode.FORBIDDEN, "该 Token 为只读，不可导入")
     data = openapi_to_native(body.spec)
     _validate_payload(data)
     return await _execute_import(
-        session, project, current_user, data, body.conflict_strategy or "rename"
+        session, project, actor, data, body.conflict_strategy or "rename"
     )

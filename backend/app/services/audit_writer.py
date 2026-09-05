@@ -18,7 +18,7 @@ async def write_audit(
     session: AsyncSession,
     *,
     project_id: int,
-    user: User,
+    user: User | str,
     action: str,
     resource_type: str,
     resource_id: int | None,
@@ -31,7 +31,7 @@ async def write_audit(
     Args:
         session: 当前数据库会话
         project_id: 所属项目 ID
-        user: 当前操作用户 ORM 对象
+        user: 当前操作用户 ORM 对象，或 "token:<name>"（API Token 调用，user_id 记空）
         action: create / update / delete
         resource_type: project / api / example / directory / member
         resource_id: 资源主键（删除后可设为 None）
@@ -39,10 +39,14 @@ async def write_audit(
         snapshot_before: 变更前完整 JSON（create 时为 None）
         snapshot_after: 变更后完整 JSON（delete 时为 None）
     """
+    if isinstance(user, str):
+        user_id, username = None, user[:50]
+    else:
+        user_id, username = user.id, user.username
     log = AuditLog(
         project_id=project_id,
-        user_id=user.id,
-        username=user.username,
+        user_id=user_id,
+        username=username,
         action=action,
         resource_type=resource_type,
         resource_id=resource_id,
