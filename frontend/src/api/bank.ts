@@ -104,6 +104,14 @@ export function runOperation(projectId: number, id: number) {
   )
 }
 
+/** REQ-050：JSONPath 即时求值。 */
+export function testJsonPath(projectId: number, sample: string, path: string) {
+  return api.post<{ values: unknown[] }>(
+    `/api/v1/projects/${projectId}/bank-jsonpath-test`,
+    { sample, path },
+  )
+}
+
 /** REQ-049：操作被哪些模板引用 + 变量被引用次数。 */
 export interface BankUsage {
   operations: { op_id: number; used_by: { api_id: number; example_id: number; name: string }[] }[]

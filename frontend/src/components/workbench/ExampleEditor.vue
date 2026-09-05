@@ -269,6 +269,16 @@
             <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
           </div>
           <div class="ee-prestep-desc">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</div>
+          <div v-if="(form.pre_steps || []).length" class="ee-prestep-budget">
+            <span>累计超时预算 {{ preStepsBudget }} / 5000ms</span>
+            <el-progress
+              :percentage="Math.min(100, Math.round((preStepsBudget / 5000) * 100))"
+              :status="preStepsBudget > 5000 ? 'exception' : 'success'"
+              :show-text="false"
+              class="ee-prestep-bar"
+            />
+            <span v-if="preStepsBudget > 5000" class="ee-prestep-over">超预算：串行总和超过网关 5s 线，可能整体超时</span>
+          </div>
           <div class="ee-prestep-list">
             <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ee-prestep-row">
               <span class="ee-prestep-idx">{{ i + 1 }}</span>
@@ -478,7 +488,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
 import { ArrowDown, ChatDotRound, Clock, Cpu, Delete, MagicStick, MoreFilled, Plus, Promotion, QuestionFilled, Timer } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
   updateExample,
@@ -593,6 +603,11 @@ const tryRisks = computed<string[]>(() => {
   return risks
 })
 
+/** REQ-050：前置步骤累计超时预算（Σtimeout vs 5s 网关线） */
+const preStepsBudget = computed(() => {
+  const byId = new Map((bankOps.value || []).map((o) => [o.id, o.timeout_ms || 0]))
+  return (form.pre_steps || []).reduce((s, st: any) => s + (byId.get(st?.op_id) || 0), 0)
+})
 /** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值） */
 const captureVarNames = computed(() => {
   const ids = (form.pre_steps || []).map((s) => s.op_id)
@@ -641,6 +656,11 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
     ElMessage.warning('公开项目仅项目成员可编辑')
     return
   }
+  // REQ-052：try/save 会落库，先并排预览 diff 再覆盖（editor 模式仅填入不确认）
+  if (mode !== 'editor') {
+    const ok = await confirmAiApply(template)
+    if (!ok) return
+  }
   onResponseBodyChange(template)
   if (mode === 'editor') {
     ElMessage.success('已填入编辑器（未保存，可继续编辑后手动保存）')
@@ -657,6 +677,36 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
     ElMessage.success('已保存并打开试一试，点「测试发送」验证的将是新模板')
   } else {
     ElMessage.success('已填入并保存')
+  }
+}
+
+/** REQ-052：AI 覆盖落库前并排预览（当前 vs AI 生成），空模板直接过 */
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+async function confirmAiApply(template: string): Promise<boolean> {
+  const old = (editorRef.value?.getValue?.() ?? form.response_body ?? '') as string
+  if (!old.trim()) return true
+  const LIMIT = 1500
+  const cut = (t: string) => t.length > LIMIT ? t.slice(0, LIMIT) + '\n……（已截断）' : t
+  try {
+    await ElMessageBox.confirm(
+      `<div style="margin-bottom:8px">当前模板 ${old.split('\n').length} 行 → AI 生成 ${template.split('\n').length} 行，确认覆盖？</div>` +
+      `<div style="display:flex;gap:8px;max-height:320px;overflow:auto">` +
+      `<pre style="flex:1;margin:0;padding:8px;background:#f5f7fa;border-radius:4px;font-size:12px;white-space:pre-wrap;word-break:break-all">${escapeHtml(cut(old))}</pre>` +
+      `<pre style="flex:1;margin:0;padding:8px;background:#f0f9eb;border-radius:4px;font-size:12px;white-space:pre-wrap;word-break:break-all">${escapeHtml(cut(template))}</pre>` +
+      `</div>`,
+      '应用前确认',
+      {
+        dangerouslyUseHTMLString: true,
+        confirmButtonText: '确认覆盖',
+        cancelButtonText: '取消',
+        customStyle: { width: '720px', maxWidth: '90vw' },
+      },
+    )
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -1756,6 +1806,17 @@ defineExpose({ isDirty, onSave, saving, openTry: onOpenTry })
   line-height: 1.6;
   color: var(--el-text-color-secondary);
 }
+/* REQ-050：超时预算条 */
+.ee-prestep-budget {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #909399;
+  margin: 6px 0 2px;
+}
+.ee-prestep-bar { flex: 1; max-width: 220px; }
+.ee-prestep-over { color: #f56c6c; }
 .ee-card-match {
   border-left: 3px solid #409eff;
 }

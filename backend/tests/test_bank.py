@@ -444,3 +444,31 @@ async def test_bank_usage_counts(session):
     body = r.json()
     assert body["operations"][0]["op_id"] == op.id
     assert len(body["operations"][0]["used_by"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_jsonpath_test_endpoint(session):
+    """REQ-050：JSONPath 即时求值（合法/非法样例/非法式）。"""
+    u, p = await _seed(session)
+    from httpx import ASGITransport as _T, AsyncClient as _C
+    from app.main import app as _app
+    async with _C(transport=_T(app=_app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            headers=_bearer("alice"),
+            json={"sample": '{"rows": [{"id": 1}, {"id": 2}]}', "path": "$.rows[*].id"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["values"] == [1, 2]
+        r2 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            headers=_bearer("alice"),
+            json={"sample": "not-json", "path": "$.a"},
+        )
+        assert r2.status_code == 400
+        r3 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            headers=_bearer("alice"),
+            json={"sample": '{"a": 1}', "path": "$..[?(@.x"},
+        )
+        assert r3.status_code == 400

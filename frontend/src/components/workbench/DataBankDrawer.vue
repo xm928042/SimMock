@@ -338,11 +338,29 @@
             <div v-for="(rule, i) in opForm.captureRules" :key="i" class="db-capture-row">
               <el-input v-model="rule.var" placeholder="变量名，如 token（模板用 ${vars.bank.token} 引用）" style="width: 240px" />
               <el-input v-model="rule.path" placeholder="JSONPath，如 $.rows[0].id" style="flex: 1" />
+              <el-button size="small" @click="fillTester(rule.path)">测试</el-button>
               <el-button size="small" text type="danger" @click="opForm.captureRules.splice(i, 1)">删除</el-button>
             </div>
             <el-button size="small" @click="opForm.captureRules.push({ var: '', path: '' })">
               <el-icon><plus /></el-icon>添加捕获
             </el-button>
+            <div class="db-tester">
+              <div class="db-tester-row">
+                <el-input v-model="testerPath" placeholder="JSONPath，如 $.rows[0].id" size="small" style="flex: 1" />
+                <el-button size="small" type="primary" plain :loading="testerRunning" @click="onTestPath">求值</el-button>
+              </div>
+              <el-input
+                v-model="testerSample"
+                type="textarea"
+                :rows="3"
+                size="small"
+                placeholder="样例 JSON（可点试运行后按“用结果填充”）"
+              />
+              <div class="db-tester-row">
+                <el-button size="small" link type="primary" @click="fillTesterFromRun">用上次试运行结果填充</el-button>
+                <span v-if="testerResult" class="db-tester-result">取值：{{ testerResult }}</span>
+              </div>
+            </div>
           </div>
         </el-form-item>
 
@@ -490,6 +508,7 @@ import {
   listVariables,
   getBankUsage,
   runOperation,
+  testJsonPath,
   testDataSource,
   updateAIConfig,
   updateDataSource,
@@ -719,6 +738,33 @@ async function onDeleteOp(row: BankOperation) {
 
 const runResultVisible = ref(false)
 const runResult = ref<{ result: unknown; capture: Record<string, unknown> } | null>(null)
+
+/** REQ-050：JSONPath 即时求值（捕获规则保存前验证） */
+const testerPath = ref('')
+const testerSample = ref('')
+const testerResult = ref('')
+const testerRunning = ref(false)
+function fillTester(path: string) {
+  testerPath.value = path || ''
+  testerResult.value = ''
+}
+function fillTesterFromRun() {
+  if (runResult.value) {
+    testerSample.value = formatJson(runResult.value.result)
+    testerResult.value = ''
+  }
+}
+async function onTestPath() {
+  if (!testerPath.value.trim()) return
+  testerRunning.value = true
+  try {
+    const { data } = await testJsonPath(props.projectId, testerSample.value, testerPath.value.trim())
+    const vals = data.values ?? []
+    testerResult.value = vals.length ? vals.map((v) => JSON.stringify(v)).join('、') : '（无命中）'
+  } finally {
+    testerRunning.value = false
+  }
+}
 
 async function onRunOp(row: BankOperation) {
   runningId.value = row.id
@@ -988,6 +1034,25 @@ function formatJson(v: unknown): string {
   display: flex;
   gap: 6px;
   align-items: center;
+}
+/* REQ-050：JSONPath 即时求值 */
+.db-tester {
+  margin-top: 8px;
+  padding: 8px;
+  background: #f8fafc;
+  border-radius: 6px;
+}
+.db-tester-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.db-tester-row:last-child { margin-bottom: 0; }
+.db-tester-result {
+  font-size: 12px;
+  color: #67c23a;
+  overflow-wrap: anywhere;
 }
 
 /* AI 配置操作列：18px 图标按钮组（hover 高亮，单行居中） */

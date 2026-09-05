@@ -11,6 +11,8 @@ import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from jsonpath_ng import parse as jsonpath_parse
+from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -219,6 +221,37 @@ class BankUsageEntry(BaseModel):
 class BankUsage(BaseModel):
     operations: list[BankUsageEntry] = Field(default_factory=list)
     variables: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class JsonPathTestRequest(BaseModel):
+    sample: str = Field(description="样例 JSON 文本")
+    path: str = Field(min_length=1, description="JSONPath，如 $.rows[0].id")
+
+
+class JsonPathTestResult(BaseModel):
+    values: list[Any] = Field(default_factory=list)
+
+
+@router.post("/projects/{project_id}/bank-jsonpath-test", response_model=JsonPathTestResult)
+async def test_jsonpath(
+    body: JsonPathTestRequest, project: ProjectDep, session: SessionDep
+) -> JsonPathTestResult:
+    """REQ-050：JSONPath 即时求值（捕获规则保存前验证）。"""
+    import json as _json
+
+    try:
+        data = _json.loads(body.sample)
+    except (ValueError, TypeError):
+        raise AppError(ErrorCode.BAD_REQUEST, "样例不是合法 JSON")
+    try:
+        expr = jsonpath_parse(body.path)
+    except (JsonPathLexerError, JsonPathParserError, Exception):
+        raise AppError(ErrorCode.BAD_REQUEST, f"非法 JSONPath：{body.path}")
+    try:
+        values = [m.value for m in expr.find(data)]
+    except Exception as e:
+        raise AppError(ErrorCode.BAD_REQUEST, f"求值失败：{e}")
+    return JsonPathTestResult(values=values)
 
 
 @router.get("/projects/{project_id}/bank-usage", response_model=BankUsage)
