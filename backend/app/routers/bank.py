@@ -7,9 +7,11 @@ require_member_strict（公开项目访客不可写）；所有资源都限定�
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +22,7 @@ from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
 from app.models.data_source import DataSource
+from app.models.example import ApiExample
 from app.models.project import Project
 from app.schemas.bank import (
     DataSourceCreate,
@@ -206,6 +209,75 @@ async def list_operations(project: ProjectDep, session: SessionDep):
         )
     ).scalars().all()
     return [OperationRead.model_validate(op) for op in rows]
+
+
+class BankUsageEntry(BaseModel):
+    op_id: int
+    used_by: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class BankUsage(BaseModel):
+    operations: list[BankUsageEntry] = Field(default_factory=list)
+    variables: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.get("/projects/{project_id}/bank-usage", response_model=BankUsage)
+async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
+    """REQ-049：操作被哪些模板前置引用 + 变量被哪些模板引用（爆炸半径可见）。
+
+    操作：掃全项目模板的 pre_steps[*].op_id；变量：模板正文包含 ${vars.<name>}。
+    """
+    from app.models.api import Api
+
+    apis = (
+        (await session.execute(select(Api).where(Api.project_id == project.id)))
+        .scalars()
+        .all()
+    )
+    api_ids = [a.id for a in apis]
+    api_name = {a.id: (a.name or a.path) for a in apis}
+    examples: list = []
+    if api_ids:
+        examples = (
+            (await session.execute(select(ApiExample).where(ApiExample.api_id.in_(api_ids))))
+            .scalars()
+            .all()
+        )
+    op_use: dict[int, list] = {}
+    var_use: dict[str, int] = {}
+    for ex in examples:
+        for st in ex.pre_steps or []:
+            oid = (st or {}).get("op_id") if isinstance(st, dict) else None
+            if oid:
+                op_use.setdefault(oid, []).append({
+                    "api_id": ex.api_id,
+                    "example_id": ex.id,
+                    "name": f"{api_name.get(ex.api_id, '')} / {ex.name}",
+                })
+        body = ex.response_body or ""
+        # 手动变量引用形态：${vars.project.X} 与裸 ${vars.X}；
+        # ${vars.bank.X} 指前置捕获，不计入手动变量（命名空间不同）
+        for m in set(re.findall(r"\$\{vars\.project\.([A-Za-z_][A-Za-z0-9_]*)", body)):
+            var_use[m] = var_use.get(m, 0) + 1
+        for m in set(re.findall(r"\$\{vars\.([A-Za-z_][A-Za-z0-9_]*)(?:[.\[]|$)", body)):
+            if m not in ("project", "bank"):
+                var_use[m] = var_use.get(m, 0) + 1
+    ops = (
+        (await session.execute(
+            select(BankOperation).where(BankOperation.project_id == project.id)))
+        .scalars()
+        .all()
+    )
+    variables = (
+        (await session.execute(
+            select(BankVariable).where(BankVariable.project_id == project.id)))
+        .scalars()
+        .all()
+    )
+    return BankUsage(
+        operations=[BankUsageEntry(op_id=o.id, used_by=op_use.get(o.id, [])) for o in ops],
+        variables=[{"name": v.name, "used_by_count": var_use.get(v.name, 0)} for v in variables],
+    )
 
 
 @router.post("/projects/{project_id}/bank-operations", response_model=OperationRead, status_code=201)

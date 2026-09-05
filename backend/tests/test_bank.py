@@ -413,3 +413,34 @@ async def test_sqlite_pragma_foreign_keys_on():
     async with engine.connect() as conn:
         state = (await conn.execute(_text("PRAGMA foreign_keys"))).scalar()
     assert state == 1, f"生产 SQLite 连接 foreign_keys={state}，应为 1"
+
+
+@pytest.mark.asyncio
+async def test_bank_usage_counts(session):
+    """REQ-049：操作引用清单 + 变量引用计数。"""
+    from app.models.api import Api
+    from app.models.example import ApiExample
+    from app.models.bank_operation import BankOperation
+
+    u, p = await _seed(session)
+    op = BankOperation(project_id=p.id, name="查库", op_type="db_query",
+                       sql_text="SELECT 1", capture_rules=[])
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    api = Api(project_id=p.id, method="GET", path="/u", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="e", is_default=True,
+                           pre_steps=[{"op_id": op.id}, {"op_id": 999}],
+                           response_body='{"t": "${vars.tk}", "x": "${vars.missing}"}'))
+    await session.commit()
+    from httpx import ASGITransport as _T, AsyncClient as _C
+    from app.main import app as _app
+    async with _C(transport=_T(app=_app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-usage", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["operations"][0]["op_id"] == op.id
+    assert len(body["operations"][0]["used_by"]) == 1

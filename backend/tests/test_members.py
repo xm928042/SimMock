@@ -233,7 +233,7 @@ async def test_transfer_owner_requires_member(session):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         pid = await _create_project(c, "alice")
-        # carol 不是项目成员：查其真实 user_id 后转让应 404
+        # REQ-034：carol 不是成员也可转让（自动先加入），断言一步完成
         r = await c.get("/api/v1/users/search?q=carol", headers=_bearer("alice"))
         carol_id = next(u["id"] for u in r.json() if u["username"] == "carol")
         r = await c.post(
@@ -241,7 +241,10 @@ async def test_transfer_owner_requires_member(session):
             headers=_bearer("alice"),
             json={"user_id": carol_id},
         )
-        assert r.status_code == 404
+        assert r.status_code == 200, r.text
+        # 转让后 carol 是 owner 且不在成员表（owner 不入表）
+        proj = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("carol"))
+        assert proj.status_code == 200
 
 
 @pytest.mark.asyncio
@@ -302,3 +305,33 @@ async def test_batch_add_members_mixed(session):
     assert {f["username"]: f["message"] for f in body["failed"]} == {
         "u2": "已是成员", "ghost": "用户不存在", "owner": "owner 无需添加",
     }
+
+
+@pytest.mark.asyncio
+async def test_transfer_to_non_member_auto_adds(session):
+    """REQ-034：转让给非成员时自动先加入，一步完成。"""
+    owner = User(username="owner", password_hash=hash_password("p"))
+    session.add(owner)
+    session.add(User(username="newbie", password_hash=hash_password("p")))
+    await session.commit()
+    await session.refresh(owner)
+    nb = (await session.execute(select(User).where(User.username == "newbie"))).scalars().one()
+    p = Project(code="tf", name="tf", owner_id=owner.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/transfer",
+            headers=_bearer("owner"),
+            json={"user_id": nb.id},
+        )
+    assert r.status_code == 200, r.text
+    await session.close()
+    from app.db import SessionLocal as _SL
+    async with _SL() as s2:
+        p2 = (await s2.execute(select(Project).where(Project.id == p.id))).scalars().one()
+        assert p2.owner_id == nb.id
+        mems = (await s2.execute(
+            select(ProjectMember).where(ProjectMember.project_id == p.id))).scalars().all()
+        assert {m.user_id for m in mems} == {owner.id}

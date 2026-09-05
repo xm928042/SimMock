@@ -87,8 +87,7 @@ export function testDataSource(projectId: number, id: number) {
 }
 
 // ---- 操作资产 ----
-export function listOperations(projectId: number) {
-  return api.get<BankOperation[]>(`/api/v1/projects/${projectId}/bank-operations`)
+export function listOperations(projectId: number) {  return api.get<BankOperation[]>(`/api/v1/projects/${projectId}/bank-operations`)
 }
 export function createOperation(projectId: number, payload: Partial<BankOperation>) {
   return api.post<BankOperation>(`/api/v1/projects/${projectId}/bank-operations`, payload)
@@ -103,6 +102,15 @@ export function runOperation(projectId: number, id: number) {
   return api.post<OperationRunResult>(
     `/api/v1/projects/${projectId}/bank-operations/${id}/run`,
   )
+}
+
+/** REQ-049：操作被哪些模板引用 + 变量被引用次数。 */
+export interface BankUsage {
+  operations: { op_id: number; used_by: { api_id: number; example_id: number; name: string }[] }[]
+  variables: { name: string; used_by_count: number }[]
+}
+export function getBankUsage(projectId: number) {
+  return api.get<BankUsage>(`/api/v1/projects/${projectId}/bank-usage`)
 }
 
 // ---- 变量 ----

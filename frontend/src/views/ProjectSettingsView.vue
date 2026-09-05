@@ -102,6 +102,9 @@
           <el-button plain @click="batchAddVisible = true">
             批量添加
           </el-button>
+          <el-button plain @click="transferDirectVisible = true">
+            转让负责人
+          </el-button>
         </div>
 
         <el-table :data="pagedMembers" stripe empty-text="暂无成员">
@@ -360,6 +363,29 @@
       <template #footer>
         <el-button @click="batchAddVisible = false">关闭</el-button>
         <el-button type="primary" :loading="batchAdding" @click="onBatchAdd">添加</el-button>
+      </template>
+    </el-dialog>
+
+        <!-- 直接指定用户名转让（非成员自动先加入，一步完成） -->
+    <el-dialog v-model="transferDirectVisible" title="转让负责人" width="440px">
+      <el-autocomplete
+        v-model="transferDirectName"
+        :fetch-suggestions="queryUsers"
+        :trigger-on-focus="true"
+        value-key="username"
+        placeholder="输入用户名或姓名（非成员会自动先加入）"
+        style="width: 100%"
+      >
+        <template #default="{ item }">
+          <div class="user-suggest">
+            <span class="us-name">{{ item.username }}</span>
+            <span v-if="item.display_name" class="us-display">{{ item.display_name }}</span>
+          </div>
+        </template>
+      </el-autocomplete>
+      <template #footer>
+        <el-button @click="transferDirectVisible = false">取消</el-button>
+        <el-button type="primary" :loading="transferring" @click="onTransferDirect">转让</el-button>
       </template>
     </el-dialog>
 
@@ -681,6 +707,31 @@ async function onTransferConfirm() {
   if (transferTargetId.value == null) return
   await doTransfer(transferTargetId.value)
   transferDialogVisible.value = false
+}
+
+/** 直接指定用户名转让：精确用户名直转；否则解析一次，非成员自动先加入 */
+const transferDirectVisible = ref(false)
+const transferDirectName = ref('')
+async function onTransferDirect() {
+  const input = transferDirectName.value.trim()
+  if (!input) {
+    ElMessage.warning('请先输入用户名')
+    return
+  }
+  let userId: number | null = null
+  const { data: candidates } = await searchUsers(input, 10)
+  const byUsername = candidates.filter(c => c.username === input)
+  if (byUsername.length > 0) userId = byUsername[0].id
+  else if (candidates.length === 1) userId = candidates[0].id
+  else {
+    ElMessage.warning(candidates.length > 1 ? '找到多个匹配用户，请输入精确用户名' : '用户不存在')
+    return
+  }
+  const ok = await confirmAction(`确认将负责人转让给「${input}」？非成员会自动先加入。`, '转让确认')
+  if (!ok) return
+  transferDirectVisible.value = false
+  transferDirectName.value = ''
+  await doTransfer(userId)
 }
 
 async function doTransfer(userId: number) {

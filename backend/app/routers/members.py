@@ -3,7 +3,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -256,8 +256,8 @@ async def transfer_owner(
 ):
     """转让负责人。仅 owner 可调用。
 
-    新负责人必须已是项目成员；转让后原负责人自动变为普通成员，
-    项目始终有且仅有一个负责人。
+    REQ-034：接任人不是成员时自动先加为成员再转让，一步完成。
+    转让后原负责人自动变为普通成员，项目始终有且仅有一个负责人。
     """
     target_user = (
         await session.execute(select(User).where(User.id == body.user_id))
@@ -277,7 +277,16 @@ async def transfer_owner(
         )
     ).scalar_one_or_none()
     if target_member is None:
-        raise AppError(ErrorCode.NOT_FOUND, "新负责人必须是项目成员，请先添加为成员")
+        # REQ-034：非成员接任自动先加为成员
+        session.add(
+            ProjectMember(
+                project_id=project.id, user_id=target_user.id, role="member"
+            )
+        )
+        await session.flush()
+        auto_added = True
+    else:
+        auto_added = False
 
     old_owner = (
         await session.execute(select(User).where(User.id == project.owner_id))
@@ -285,8 +294,14 @@ async def transfer_owner(
     old_owner_id = project.owner_id
     old_owner_name = old_owner.username if old_owner else str(project.owner_id)
 
-    # 新负责人出成员表，原负责人入成员表（防御：脏数据下已存在则不重复插入）
-    await session.delete(target_member)
+    # 新负责人出成员表（owner 不入表；刚自动加入的同样移除），
+    # 原负责人入成员表（防御：脏数据下已存在则不重复插入）
+    await session.execute(
+        delete(ProjectMember).where(
+            ProjectMember.project_id == project.id,
+            ProjectMember.user_id == target_user.id,
+        )
+    )
     old_owner_member = (
         await session.execute(
             select(ProjectMember).where(
@@ -313,7 +328,8 @@ async def transfer_owner(
         resource_id=project.id,
         resource_name=project.name,
         snapshot_before={"owner_id": old_owner_id, "owner": old_owner_name},
-        snapshot_after={"owner_id": target_user.id, "owner": target_user.username},
+        snapshot_after={"owner_id": target_user.id, "owner": target_user.username,
+                        "auto_added_member": auto_added},
     )
     await session.commit()
 

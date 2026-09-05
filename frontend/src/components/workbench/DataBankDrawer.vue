@@ -83,6 +83,18 @@
           <el-table-column label="捕获" width="70">
             <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
           </el-table-column>
+          <el-table-column label="引用" width="120">
+            <template #default="{ row }">
+              <el-tooltip
+                v-if="opUsedBy(row.id).length"
+                :content="opUsedBy(row.id).map((u) => u.name).join('\n')"
+                placement="top"
+              >
+                <el-tag size="small" type="success">{{ opUsedBy(row.id).length }} 个模板</el-tag>
+              </el-tooltip>
+              <span v-else class="db-empty">未被引用</span>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="150" fixed="right" align="center">
             <template #default="{ row }">
               <div class="ai-ops">
@@ -134,6 +146,12 @@
         <el-table :data="variables" size="small" border>
           <el-table-column prop="name" label="变量名" min-width="140" />
           <el-table-column prop="value" label="值" min-width="200" show-overflow-tooltip />
+          <el-table-column label="引用" width="90">
+            <template #default="{ row }">
+              <span v-if="varUseCount(row.name)">{{ varUseCount(row.name) }} 处</span>
+              <span v-else class="db-empty">0</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
           <el-table-column label="操作" width="110" fixed="right" align="center">
             <template #default="{ row }">
@@ -470,6 +488,7 @@ import {
   listDataSources,
   listOperations,
   listVariables,
+  getBankUsage,
   runOperation,
   testDataSource,
   updateAIConfig,
@@ -485,6 +504,7 @@ import {
   type SqlAssistResult,
   type AIConfigPayload as _AIP,
   type BankOperation,
+  type BankUsage,
   type BankVariable,
   type DataSource,
   type DataSourcePayload,
@@ -523,6 +543,17 @@ async function reload() {
   operations.value = ops.data
   variables.value = vars.data
   aiConfigs.value = ais.data
+  try {
+    usage.value = (await getBankUsage(props.projectId)).data
+  } catch { /* 看板失败不挡主列表 */ }
+}
+/** REQ-049：引用计数（操作被哪些模板引用 / 变量被引用次数） */
+const usage = ref<BankUsage | null>(null)
+function opUsedBy(opId: number): { api_id: number; example_id: number; name: string }[] {
+  return usage.value?.operations.find((o) => o.op_id === opId)?.used_by || []
+}
+function varUseCount(name: string): number {
+  return usage.value?.variables.find((v) => v.name === name)?.used_by_count || 0
 }
 
 function onOpen() {
@@ -910,6 +941,10 @@ function formatJson(v: unknown): string {
 .db-hint {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+.db-empty {
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
 }
 .db-section-title {
   font-size: 13px;
