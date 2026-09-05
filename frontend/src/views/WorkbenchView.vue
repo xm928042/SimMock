@@ -11,8 +11,13 @@
 -->
 <template>
   <app-shell>
-    <div class="workbench">
-      <aside v-show="!isLogActive" class="wb-side" :style="{ width: sideWidth + 'px' }">
+    <div class="workbench" :class="{ 'is-narrow': isNarrow }">
+      <aside
+        v-show="!isLogActive && (!isNarrow || sideOverlayOpen)"
+        class="wb-side"
+        :class="{ 'wb-side--overlay': isNarrow }"
+        :style="isNarrow ? undefined : { width: sideWidth + 'px' }"
+      >
         <div class="wb-side-head">
           <!-- 项目标题独占第一行，避免被右侧菜单挤成几个字 -->
           <div class="wb-title-row">
@@ -83,9 +88,22 @@
       ></div>
 
       <section class="wb-main">
+        <!-- REQ-063：窄屏下目录收成浮层，此按钮重新打开 -->
+        <button
+          v-if="isNarrow && !isLogActive && !sideOverlayOpen"
+          class="wb-dir-fab"
+          @click="sideOverlayOpen = true"
+        >
+          <el-icon><fold /></el-icon><span>目录</span>
+        </button>
         <router-view @api-basic-saved="treeRef?.reload()" />
       </section>
     </div>
+    <div
+      v-if="isNarrow && sideOverlayOpen && !isLogActive"
+      class="wb-side-mask"
+      @click="sideOverlayOpen = false"
+    />
 
     <data-bank-drawer
       v-if="bankVisible"
@@ -162,11 +180,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, provide, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Coin,
   Download,
+  Fold,
   FolderAdd,
   MoreFilled,
   Plus,
@@ -270,6 +289,26 @@ function resetSideWidth() {
 watch(projectId, () => {
   loadSideWidth()
 })
+
+/**
+ * REQ-063 窄屏（<1100px）：目录树收成浮层，选接口后自动收起。
+ * isNarrow 跟随窗口宽度；切回宽屏自动关闭浮层态。
+ */
+const isNarrow = ref(typeof window !== 'undefined' ? window.innerWidth < 1100 : false)
+const sideOverlayOpen = ref(false)
+function onWindowResize() {
+  const narrow = window.innerWidth < 1100
+  if (narrow !== isNarrow.value) {
+    isNarrow.value = narrow
+    if (!narrow) sideOverlayOpen.value = false
+  }
+}
+onMounted(() => {
+  window.addEventListener('resize', onWindowResize)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWindowResize)
+})
 const exporting = ref(false)
 const importing = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -311,6 +350,7 @@ onMounted(async () => {
 })
 
 function onSelectApi(apiId: number) {
+  if (isNarrow.value) sideOverlayOpen.value = false
   router.push({
     name: 'workbench-api',
     params: { id: projectId.value, apiId },
@@ -493,6 +533,36 @@ async function onConfirmImport() {
    * min-height 保留做兜底，防非 flex 上下文 */
   flex: 1;
   min-height: calc(100vh - 64px - 48px - 56px);
+}
+/* REQ-063：窄屏目录浮层 */
+.wb-side--overlay {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 64px;
+  z-index: 100;
+  width: 300px !important;
+  background: #fff;
+  box-shadow: 8px 0 24px rgba(15, 23, 42, 0.16);
+}
+.wb-side-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 99;
+  background: rgba(15, 23, 42, 0.35);
+}
+.wb-dir-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: #409eff;
+  background: #ecf5ff;
+  border: 1px solid #d9ecff;
+  border-radius: 6px;
+  cursor: pointer;
 }
 
 .wb-side {

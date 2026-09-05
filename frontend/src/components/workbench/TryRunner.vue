@@ -10,7 +10,7 @@
     同一份模拟数据。
 -->
 <template>
-  <el-drawer v-model="open" title="试一试" direction="rtl" size="40%">
+  <el-drawer v-model="open" title="试一试" direction="rtl" :size="drawerSize">
     <div class="ctx-hint">
       在此填入模拟请求字段（与「实时预览」共享），点击「测试发送」即可看到
       该请求经 Mock 路由返回的完整响应。
@@ -174,6 +174,12 @@ const emit = defineEmits<{
 const open = computed({
   get: () => props.visible,
   set: (v) => emit('update:visible', v),
+})
+
+/** REQ-063：窄屏抽屉全屏化 */
+const drawerSize = computed(() => {
+  if (typeof window === 'undefined') return '40%'
+  return window.innerWidth < 900 ? '95%' : '40%'
 })
 
 const localCtx = ref<RequestCtx>(cloneCtx(props.requestCtx))
