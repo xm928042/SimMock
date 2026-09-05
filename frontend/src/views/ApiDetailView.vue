@@ -298,7 +298,7 @@ import HelpIcon from '@/components/common/HelpIcon.vue'
 import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { CopyDocument, Delete, DocumentCopy, Finished, Operation, Plus, Promotion, Star } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
 import {
   getApi,
@@ -823,7 +823,12 @@ function onExampleDeleted(id: number) {
 
 async function onDeleteExample(id: number) {
   await deleteExample(id)
-  ElMessage.success('已删除')
+  // REQ-042：删错指引（内容改错→历史版本回滚；整条删错→审计还原）
+  ElNotification.success({
+    title: '已删除',
+    message: '删错了？到审计日志中还原；模板内容改错可用历史版本回滚。',
+    duration: 6000,
+  })
   onExampleDeleted(id)
 }
 

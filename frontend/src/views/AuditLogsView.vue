@@ -48,8 +48,28 @@
           <el-option label="创建" value="create" />
           <el-option label="修改" value="update" />
           <el-option label="删除" value="delete" />
+          <el-option label="接管" value="takeover" />
         </el-select>
+        <el-date-picker
+          v-model="timeRange"
+          type="datetimerange"
+          range-separator="至"
+          start-placeholder="开始"
+          end-placeholder="结束"
+          format="YYYY-MM-DD HH:mm"
+          value-format="YYYY-MM-DDTHH:mm:ss"
+          clearable
+          style="width: 340px"
+        />
+        <el-input
+          v-model="filters.keyword"
+          placeholder="关键字（资源名/快照）"
+          clearable
+          style="width: 200px"
+          @keyup.enter="onQuery"
+        />
         <el-button type="primary" :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
+        <el-button :icon="Download" :loading="exporting" @click="onExport">导出</el-button>
         <span class="audit-count" v-if="!loading">共 {{ total }} 条</span>
       </div>
 
@@ -141,12 +161,13 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Search } from '@element-plus/icons-vue'
+import { Download, Search } from '@element-plus/icons-vue'
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
 import { confirmAction } from '@/utils/confirm'
-import { fetchAllAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
+import { fetchAllAuditLogs, exportAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { listProjects, type Project } from '@/api/projects'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
@@ -161,11 +182,19 @@ const filters = reactive<{
   resource_type: string | undefined
   action: string | undefined
   project_id: number | undefined
+  since: string | undefined
+  until: string | undefined
+  keyword: string | undefined
 }>({
   resource_type: undefined,
   action: undefined,
   project_id: undefined,
+  since: undefined,
+  until: undefined,
+  keyword: undefined,
 })
+/** 时间区间（绑定 date-picker，查询时拆成 since/until） */
+const timeRange = ref<[string, string] | null>(null)
 
 const projectIdToName = new Map<number, string>()
 
@@ -187,12 +216,22 @@ async function loadProjects() {
 async function load() {
   loading.value = true
   try {
+    if (timeRange.value?.length === 2) {
+      filters.since = timeRange.value[0]
+      filters.until = timeRange.value[1]
+    } else {
+      filters.since = undefined
+      filters.until = undefined
+    }
     const res = await fetchAllAuditLogs({
       page: page.value,
       page_size: pageSize.value,
       ...(filters.resource_type && { resource_type: filters.resource_type }),
       ...(filters.action && { action: filters.action }),
       ...(filters.project_id && { project_id: filters.project_id }),
+      ...(filters.since && { since: filters.since }),
+      ...(filters.until && { until: filters.until }),
+      ...(filters.keyword?.trim() && { keyword: filters.keyword.trim() }),
     })
     logs.value = res.data.items
     total.value = res.data.total
@@ -203,9 +242,48 @@ async function load() {
   }
 }
 
-/** 显式查询：改完筛选条件点按钮才查（与调用日志页一致） */
+/** REQ-040：按当前筛选导出 CSV 取证包 */
+const exporting = ref(false)
+async function onExport() {
+  exporting.value = true
+  try {
+    const res = await exportAuditLogs({
+      ...(filters.resource_type && { resource_type: filters.resource_type }),
+      ...(filters.action && { action: filters.action }),
+      ...(filters.project_id && { project_id: filters.project_id }),
+      ...(filters.since && { since: filters.since }),
+      ...(filters.until && { until: filters.until }),
+      ...(filters.keyword?.trim() && { keyword: filters.keyword.trim() }),
+    })
+    const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'audit-logs.csv'
+    a.click()
+    URL.revokeObjectURL(url)
+    ElMessage.success('导出已开始下载')
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    exporting.value = false
+  }
+}
+
+const route = useRoute()
+const router = useRouter()
+
+/** 显式查询：改完筛选条件点按钮才查（与调用日志页一致）；条件同步进 URL */
 function onQuery() {
   page.value = 1
+  const q: Record<string, string> = {}
+  if (filters.project_id) q.project_id = String(filters.project_id)
+  if (filters.resource_type) q.resource_type = filters.resource_type
+  if (filters.action) q.action = filters.action
+  if (filters.since) q.since = filters.since
+  if (filters.until) q.until = filters.until
+  if (filters.keyword?.trim()) q.keyword = filters.keyword.trim()
+  router.replace({ query: q }).catch(() => {})
   load()
 }
 
@@ -276,7 +354,30 @@ async function onRestore(row: AuditLogEntry) {
 
 onMounted(async () => {
   await loadProjects()
-  if (projects.value.length > 0 && filters.project_id === undefined) {
+  // URL 优先恢复筛选；无 URL 参数才默认首个项目
+  const q = route.query as Record<string, string>
+  let restored = false
+  if (q.project_id) {
+    filters.project_id = Number(q.project_id) || undefined
+    restored = true
+  }
+  if (q.resource_type) {
+    filters.resource_type = q.resource_type
+    restored = true
+  }
+  if (q.action) {
+    filters.action = q.action
+    restored = true
+  }
+  if (q.since || q.until) {
+    timeRange.value = [(q.since || ''), (q.until || '')] as [string, string]
+    restored = true
+  }
+  if (q.keyword) {
+    filters.keyword = q.keyword
+    restored = true
+  }
+  if (projects.value.length > 0 && filters.project_id === undefined && !restored) {
     filters.project_id = projects.value[0].id
   }
   await load()

@@ -359,3 +359,39 @@ async def test_audit_log_survives_user_deletion(session):
     log = logs[0]
     assert log.user_id is None
     assert log.username == "actor"
+
+
+@pytest.mark.asyncio
+async def test_audit_filters_and_export(session):
+    """REQ-040：时间/关键字筛选 + CSV 导出。"""
+    from datetime import datetime, timedelta, timezone
+    from httpx import ASGITransport as _T, AsyncClient as _C
+    from app.main import app as _app
+    from app.models.audit_log import AuditLog
+
+    u = User(username="admin", password_hash=hash_password("p"), is_admin=True)
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    session.add(AuditLog(project_id=None, user_id=u.id, username="admin",
+                         action="delete", resource_type="project",
+                         resource_name="旧项目", snapshot_before={"code": "oldproj"},
+                         created_at=now - timedelta(days=10)))
+    session.add(AuditLog(project_id=None, user_id=u.id, username="admin",
+                         action="create", resource_type="api",
+                         resource_name="新接口", snapshot_before=None,
+                         created_at=now))
+    await session.commit()
+    h = {"Authorization": f"Bearer {create_access_token('admin')}"}
+    async with _C(transport=_T(app=_app), base_url="http://test") as c:
+        r = await c.get("/api/v1/audit-logs", headers=h, params={"keyword": "oldproj"})
+        assert r.status_code == 200, r.text
+        assert r.json()["total"] == 1
+        r2 = await c.get("/api/v1/audit-logs", headers=h,
+                         params={"since": (now - timedelta(days=1)).isoformat()})
+        assert r2.json()["total"] == 1
+        r3 = await c.get("/api/v1/audit-logs/export", headers=h,
+                         params={"resource_type": "project"})
+        assert r3.status_code == 200, r3.text
+        assert "旧项目" in r3.text

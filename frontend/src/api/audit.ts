@@ -22,6 +22,9 @@ export interface AuditLogQuery {
   action?: string
   user_id?: number
   project_id?: number
+  since?: string
+  until?: string
+  keyword?: string
 }
 
 export interface PaginatedAuditLogs {
@@ -47,5 +50,13 @@ export function fetchAllAuditLogs(params: AuditLogQuery = {}) {
 
 export function restoreAuditLog(auditId: number) {
   return api.post<AuditLogEntry>(`/api/v1/audit-logs/${auditId}/restore`)
+}
+
+/** REQ-040：按筛选导出审计 CSV（取证包）。 */
+export function exportAuditLogs(params: AuditLogQuery = {}) {
+  return api.get(`/api/v1/audit-logs/export`, {
+    params,
+    responseType: 'blob',
+  })
 }
 

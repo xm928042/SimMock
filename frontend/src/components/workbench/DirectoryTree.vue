@@ -152,7 +152,7 @@ import {
   Search,
 } from '@element-plus/icons-vue'
 import { CopyDocument } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
 import { getProjectTree, type TreeDirectory } from '@/api/tree'
 import {
@@ -703,7 +703,11 @@ async function menuDelete() {
     } else {
       await deleteApi(node.id)
     }
-    ElMessage.success('已删除')
+    ElNotification.success({
+      title: '已删除',
+      message: '删错了？到审计日志中还原整棵子树。',
+      duration: 6000,
+    })
     await reload()
   } catch {
     /* 用户取消 */

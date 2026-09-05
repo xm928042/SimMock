@@ -43,7 +43,10 @@ from app.services.recycle import (
 router = APIRouter()
 
 
-def _apply_filters(stmt, resource_type, action, user_id, project_id):
+def _apply_filters(stmt, resource_type, action, user_id, project_id,
+                    since=None, until=None, keyword=None):
+    from sqlalchemy import String as _String
+
     if resource_type:
         stmt = stmt.where(AuditLog.resource_type == resource_type)
     if action:
@@ -52,6 +55,18 @@ def _apply_filters(stmt, resource_type, action, user_id, project_id):
         stmt = stmt.where(AuditLog.user_id == user_id)
     if project_id is not None:
         stmt = stmt.where(AuditLog.project_id == project_id)
+    if since is not None:
+        stmt = stmt.where(AuditLog.created_at >= since)
+    if until is not None:
+        stmt = stmt.where(AuditLog.created_at <= until)
+    if keyword and keyword.strip():
+        # 快照 JSON 全文模糊：CAST 成文本后 LIKE（MySQL/SQLite 通用）
+        kw = f"%{keyword.strip()}%"
+        stmt = stmt.where(
+            AuditLog.resource_name.like(kw)
+            | AuditLog.snapshot_before.cast(_String).like(kw)
+            | AuditLog.snapshot_after.cast(_String).like(kw)
+        )
     return stmt
 
 
@@ -67,14 +82,17 @@ async def list_audit_logs(
     resource_type: str | None = Query(None, description="project/api/example/directory/member"),
     action: str | None = Query(None, description="create/update/delete"),
     user_id: int | None = Query(None, description="操作人 ID"),
+    since: datetime | None = Query(None, description="起始时间（含）"),
+    until: datetime | None = Query(None, description="截止时间（含）"),
+    keyword: str | None = Query(None, description="资源名/快照关键字模糊"),
 ) -> PaginatedResponse[AuditLogRead]:
     """列出项目下的审计日志，按时间倒序，支持按资源类型/操作/操作人筛选。"""
     base = select(AuditLog).where(AuditLog.project_id == project.id)
     count_base = select(func.count(AuditLog.id)).where(
         AuditLog.project_id == project.id
     )
-    base = _apply_filters(base, resource_type, action, user_id, None)
-    count_base = _apply_filters(count_base, resource_type, action, user_id, None)
+    base = _apply_filters(base, resource_type, action, user_id, None, since, until, keyword)
+    count_base = _apply_filters(count_base, resource_type, action, user_id, None, since, until, keyword)
 
     total = (await session.execute(count_base)).scalar_one()
     offset = (page - 1) * page_size
@@ -107,11 +125,13 @@ async def list_all_audit_logs(
     action: str | None = Query(None),
     user_id: int | None = Query(None),
     project_id: int | None = Query(None, description="只看某个项目"),
+    since: datetime | None = Query(None, description="起始时间（含）"),
+    until: datetime | None = Query(None, description="截止时间（含）"),
+    keyword: str | None = Query(None, description="资源名/快照关键字模糊"),
 ) -> PaginatedResponse[AuditLogRead]:
     """聚合查询：当前用户能访问的所有项目的审计日志。
 
-    可见范围 = owner 项目 ∪ member 项目 ∪ public 项目（与 listProjects view='all' 一致）。
-    管理员同样按此规则过滤，没有「看一切」的特权 —— 审计可见性遵循项目权限。
+    可见范围 = owner 项目 ∪ member 项目 ∪ public 项目；admin 全局可读。
     """
     joined_subq = select(ProjectMember.project_id).where(
         ProjectMember.user_id == current_user.id
@@ -133,8 +153,8 @@ async def list_all_audit_logs(
         scope = AuditLog.project_id.in_(accessible_projects)
         base = select(AuditLog).where(scope)
         count_base = select(func.count(AuditLog.id)).where(scope)
-    base = _apply_filters(base, resource_type, action, user_id, project_id)
-    count_base = _apply_filters(count_base, resource_type, action, user_id, project_id)
+    base = _apply_filters(base, resource_type, action, user_id, project_id, since, until, keyword)
+    count_base = _apply_filters(count_base, resource_type, action, user_id, project_id, since, until, keyword)
 
     total = (await session.execute(count_base)).scalar_one()
     offset = (page - 1) * page_size
@@ -153,6 +173,65 @@ async def list_all_audit_logs(
         page_size=page_size,
     )
 
+
+
+# ---------------------------------------------------------------------------
+# 导出接口
+# ---------------------------------------------------------------------------
+
+
+@router.get("/audit-logs/export")
+async def export_audit_logs(
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    resource_type: str | None = Query(None),
+    action: str | None = Query(None),
+    user_id: int | None = Query(None),
+    project_id: int | None = Query(None),
+    since: datetime | None = Query(None),
+    until: datetime | None = Query(None),
+    keyword: str | None = Query(None),
+):
+    """REQ-040：按筛选导出审计 CSV（取证包），上限 20000 条。"""
+    import csv
+    import io
+
+    from fastapi.responses import StreamingResponse
+
+    joined_subq = select(ProjectMember.project_id).where(
+        ProjectMember.user_id == current_user.id
+    )
+    accessible_projects = select(Project.id).where(
+        or_(
+            Project.owner_id == current_user.id,
+            Project.id.in_(joined_subq),
+            Project.is_public.is_(True),
+        )
+    )
+    if getattr(current_user, "is_admin", False):
+        stmt = select(AuditLog)
+    else:
+        stmt = select(AuditLog).where(AuditLog.project_id.in_(accessible_projects))
+    stmt = _apply_filters(stmt, resource_type, action, user_id, project_id, since, until, keyword)
+    rows = (
+        (await session.execute(stmt.order_by(AuditLog.id.desc()).limit(20000)))
+        .scalars()
+        .all()
+    )
+    buf = io.StringIO(newline="")
+    w = csv.writer(buf)
+    w.writerow(["id", "project_id", "username", "action", "resource_type",
+                "resource_name", "created_at"])
+    for r in rows:
+        w.writerow([r.id, r.project_id or "", r.username, r.action, r.resource_type,
+                    r.resource_name or "",
+                    r.created_at.isoformat() if r.created_at else ""])
+    data = buf.getvalue().encode("utf-8-sig")
+    return StreamingResponse(
+        iter([data]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="audit-logs.csv"'},
+    )
 
 
 # ---------------------------------------------------------------------------
