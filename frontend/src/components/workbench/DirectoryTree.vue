@@ -694,7 +694,7 @@ async function onBatchDeleteAsk() {
   const dirCount = checkedNodes.value.filter((n) => n.kind === 'dir').length
   try {
     await ElMessageBox.confirm(
-      `确认删除选中的 ${total} 个节点？${dirCount ? `其中含 ${dirCount} 个目录，其下接口将一并删除。` : ''}该操作不可恢复。`,
+      `确认删除选中的 ${total} 个节点？${dirCount ? `其中含 ${dirCount} 个目录，其下接口将一并删除。` : ''}删除后可在审计日志中逐条还原。`,
       '确认删除',
       { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
     )
@@ -714,7 +714,7 @@ async function onBatchDelete() {
       api_ids: apiIds,
       directory_ids: dirIds,
     })
-    ElMessage.success(`已删除 ${apiIds.length + dirIds.length} 个节点`)
+    ElMessage.success(`已删除 ${apiIds.length + dirIds.length} 个节点，可在审计日志中还原`)
     checkedNodes.value = []
     multiSelectMode.value = false
     await reload()

@@ -41,6 +41,7 @@ from app.schemas.api import (
 )
 from app.schemas.common import PaginatedResponse
 from app.services.audit_writer import write_audit
+from app.services.recycle import dump_api_full
 
 router = APIRouter()
 
@@ -242,7 +243,7 @@ async def delete_api(
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
 
-    snapshot_before = ApiRead.model_validate(api).model_dump(mode="json")
+    snapshot_before = await dump_api_full(session, api)
     resource_name = f"{api.method} {api.path}"
     await write_audit(
         session,

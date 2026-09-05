@@ -114,3 +114,11 @@ async def test_clone_api_covers_all(session):
     assert len(rows) == 1
     for f in EXPECTED_COPY_FIELDS:
         assert getattr(rows[0], f) == _FULL[f], f
+
+
+def test_recycle_kwargs_cover_all():
+    """recycle 重建参数集必须覆盖全部业务字段（防还原丢字段）。"""
+    from app.services.recycle import example_kwargs
+
+    got = set(example_kwargs({}, api_id=1, force_non_default=True).keys())
+    assert EXPECTED_COPY_FIELDS <= (got | {"is_default"})

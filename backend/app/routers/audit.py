@@ -33,6 +33,11 @@ from app.schemas.common import PaginatedResponse
 from app.schemas.directory import DirectoryRead
 from app.schemas.example import ExampleRead
 from app.services.audit_writer import write_audit
+from app.services.recycle import (
+    restore_api_from_snapshot,
+    restore_directory_tree,
+    restore_example_from_snapshot,
+)
 
 router = APIRouter()
 
@@ -191,21 +196,9 @@ async def _restore_api(
         after_dict = ApiRead.model_validate(api).model_dump(mode="json")
         return api, before_dict, after_dict
 
-    # delete 还原：重建对象（不复用旧 ID）
+    # delete 还原：重建对象（不复用旧 ID）+ 快照里的模板（原样恢复默认）
     if log.action == "delete":
-        api = Api(
-            project_id=log.project_id,
-            directory_id=snapshot.get("directory_id", 0) or 0,
-            method=snapshot["method"],
-            path=snapshot["path"],
-            match_type=snapshot.get("match_type", "exact"),
-            priority=snapshot.get("priority", 0),
-            name=snapshot.get("name"),
-            description=snapshot.get("description"),
-        )
-        session.add(api)
-        await session.flush()
-        await session.refresh(api)
+        api = await restore_api_from_snapshot(session, log.project_id, snapshot)
         after_dict = ApiRead.model_validate(api).model_dump(mode="json")
         return api, None, after_dict
 
@@ -238,32 +231,8 @@ async def _restore_example(
         return example, before_dict, after_dict
 
     if log.action == "delete":
-        # delete 还原需要 api_id 仍存在
-        api_id = snapshot.get("api_id")
-        if api_id:
-            api = (
-                await session.execute(select(Api).where(Api.id == api_id))
-            ).scalar_one_or_none()
-            if api is None:
-                raise AppError(
-                    ErrorCode.BAD_REQUEST,
-                    f"原 API {api_id} 已不存在，请先还原对应 API",
-                )
-        example = ApiExample(
-            api_id=api_id,
-            name=snapshot.get("name") or "默认响应",
-            match_headers=snapshot.get("match_headers"),
-            match_query=snapshot.get("match_query"),
-            status_code=snapshot.get("status_code", 200),
-            response_headers=snapshot.get("response_headers"),
-            response_body=snapshot.get("response_body"),
-            response_delay=snapshot.get("response_delay", 0),
-            # 强制 False 避免和当前 default 冲突
-            is_default=False,
-        )
-        session.add(example)
-        await session.flush()
-        await session.refresh(example)
+        # delete 还原需要 api_id 仍存在（整树删除请从目录/接口的审计还原）
+        example = await restore_example_from_snapshot(session, snapshot)
         after_dict = ExampleRead.model_validate(example).model_dump(mode="json")
         return example, None, after_dict
 
@@ -294,14 +263,18 @@ async def _restore_directory(
         return directory, before_dict, after_dict
 
     if log.action == "delete":
-        directory = Directory(
-            project_id=log.project_id,
-            parent_id=snapshot.get("parent_id", 0),
-            name=snapshot.get("name") or "已还原目录",
-        )
-        session.add(directory)
-        await session.flush()
-        await session.refresh(directory)
+        # 整树快照（tree 键）→ 重建整棵子树；老格式快照 → 空壳重建（向后兼容）
+        if snapshot.get("tree") or snapshot.get("subdirectories") is not None:
+            directory = await restore_directory_tree(session, log.project_id, snapshot)
+        else:
+            directory = Directory(
+                project_id=log.project_id,
+                parent_id=snapshot.get("parent_id", 0),
+                name=snapshot.get("name") or "已还原目录",
+            )
+            session.add(directory)
+            await session.flush()
+            await session.refresh(directory)
         after_dict = DirectoryRead.model_validate(directory).model_dump(mode="json")
         return directory, None, after_dict
 

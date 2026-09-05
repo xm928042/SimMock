@@ -37,6 +37,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.schemas.directory import DirectoryCreate, DirectoryRead, DirectoryUpdate
 from app.services.audit_writer import write_audit
+from app.services.recycle import dump_directory_tree
 
 router = APIRouter()
 
@@ -269,7 +270,7 @@ async def delete_directory(
     project = await load_project_or_404(session, directory.project_id)
     await assert_member_strict(session, project, current_user)
 
-    snapshot_before = DirectoryRead.model_validate(directory).model_dump(mode="json")
+    snapshot_before = await dump_directory_tree(session, directory)
     await write_audit(
         session,
         project_id=project.id,

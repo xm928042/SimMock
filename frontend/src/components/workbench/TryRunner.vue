@@ -22,6 +22,15 @@
     />
 
     <div class="action-bar">
+      <el-alert
+        v-if="(risks || []).length > 0"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="try-risk"
+      >
+        <template #title>真实发送（写日志{{ (risks || []).length > 1 ? '、可能外呼' : '' }}）：{{ (risks || []).join('；') }}</template>
+      </el-alert>
       <el-tooltip content="用当前模拟请求真打一次 Mock 端点，查看完整响应" placement="top">
         <el-button
           type="primary"
@@ -31,7 +40,21 @@
           @click="onSend"
         >测试发送</el-button>
       </el-tooltip>
+      <el-tooltip v-if="exampleId" content="只做匹配判定，不写日志、不渲染、不触发外呼" placement="top">
+        <el-button plain :loading="dryRunning" @click="onDryRun">仅匹配</el-button>
+      </el-tooltip>
     </div>
+
+    <el-alert
+      v-if="dryResult"
+      :type="dryResult.would_be_selected ? 'success' : 'info'"
+      :closable="false"
+      show-icon
+      class="dry-result"
+    >
+      <template #title>{{ dryResult.would_be_selected ? '会命中当前模板' : dryResult.matches ? '条件满足但会被其他模板抢先' : '不命中当前模板' }}</template>
+      <template #default>{{ dryResult.reason }}</template>
+    </el-alert>
 
     <section v-if="sendResult" class="send-result">
       <div class="sr-head">
@@ -74,7 +97,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import type { RequestCtx } from '@/api/template'
+import { matchTestExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
 
 const props = defineProps<{
@@ -84,6 +109,10 @@ const props = defineProps<{
   /** 当前 API 的 path（如 /test），打开试一试时填进模拟请求的 path 默认值 */
   /** 当前 API 的 path（如 /test），打开试一试时填进模拟请求的 path 默认值 */
   apiPath?: string
+  /** 当前编辑的模板 id（dry-run 命中测试用；无 id 时隐藏该按钮） */
+  exampleId?: number | null
+  /** 外呼风险提示（前置步骤/http_函数），非空则发送前二次确认 */
+  risks?: string[]
 }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
@@ -104,6 +133,7 @@ watch(
     if (v) {
       localCtx.value = cloneCtx(props.requestCtx)
       sendResult.value = null
+      dryResult.value = null
     }
   },
 )
@@ -179,6 +209,18 @@ function prettyBody(body: string, fmt: SendResp['format']): string {
 }
 
 async function onSend() {
+  // REQ-017：真请求写日志、可触发外呼；有风险项时二次确认
+  if ((props.risks || []).length > 0) {
+    try {
+      await ElMessageBox.confirm(
+        `本次发送为真实请求（写调用日志）：\n${(props.risks || []).join('\n')}\n确认发送？`,
+        '真实发送确认',
+        { type: 'warning', confirmButtonText: '确认发送', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
   const url = buildSendUrl()
   const method = (localCtx.value.method || 'GET').toUpperCase()
   const headers = new Headers()
@@ -223,8 +265,32 @@ async function onSend() {
   }
 }
 
-function statusColor(code: number): string {
-  if (code >= 200 && code < 300) return '#67c23a'
+/** dry-run：只调 match-test 做匹配判定，不写日志、不渲染、不触发外呼 */
+const dryRunning = ref(false)
+const dryResult = ref<{ matches: boolean; would_be_selected: boolean; reason: string } | null>(null)
+async function onDryRun() {
+  if (!props.exampleId) return
+  dryRunning.value = true
+  dryResult.value = null
+  try {
+    const { data } = await matchTestExample(props.exampleId, {
+      method: localCtx.value.method || 'GET',
+      headers: { ...(localCtx.value.headers || {}) },
+      query: { ...(localCtx.value.query || {}) },
+      body: localCtx.value.body || null,
+      path: localCtx.value.path || '/',
+    })
+    dryResult.value = {
+      matches: data.matches,
+      would_be_selected: data.would_be_selected,
+      reason: (data as any).reason || '',
+    }
+  } finally {
+    dryRunning.value = false
+  }
+}
+
+function statusColor(code: number): string {  if (code >= 200 && code < 300) return '#67c23a'
   if (code >= 300 && code < 400) return '#409eff'
   if (code >= 400 && code < 500) return '#e6a23c'
   if (code >= 500) return '#f56c6c'
@@ -249,6 +315,10 @@ function statusColor(code: number): string {
   justify-content: flex-end;
 }
 .match-alert { margin-top: 8px; }
+/* REQ-017：外呼风险提示与 dry-run 结果 */
+.try-risk, .dry-result { margin-bottom: 8px; }
+.action-bar { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.action-bar .try-risk { flex: 1 1 100%; }
 .send-result {
   margin-top: 12px;
   border: 1px solid #f0f2f5;

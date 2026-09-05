@@ -440,6 +440,8 @@
       v-model:request-ctx="requestCtx"
       :mock-base-url="props.mockBaseUrl || ''"
       :api-path="props.apiPath || '/'"
+      :example-id="form.id ?? null"
+      :risks="tryRisks"
       @update:request-ctx="schedulePreview"
     />
     <!-- 常驻挂载（不用 v-if）：生成中关闭抽屉后组件状态与请求保留，
@@ -570,6 +572,17 @@ const tryVisible = ref(false)
 const aiVisible = ref(false)
 const bankVisible = ref(false)
 const bankOps = ref<BankOperation[]>([])
+
+/** REQ-017：试发送外呼风险项（前置步骤 + 模板 http_ 外呼函数） */
+const tryRisks = computed<string[]>(() => {
+  const risks: string[] = []
+  const nSteps = (form.pre_steps || []).length
+  if (nSteps > 0) risks.push(`含 ${nSteps} 个前置步骤（查库/外呼将真实执行）`)
+  if (/\bhttp_(get|post)\s*\(/.test(form.response_body || '')) {
+    risks.push('模板调用 http_ 函数（真实外部请求）')
+  }
+  return risks
+})
 
 /** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值） */
 const captureVarNames = computed(() => {

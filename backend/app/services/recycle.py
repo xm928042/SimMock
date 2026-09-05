@@ -1,0 +1,189 @@
+"""删除快照 dump 与还原重建（REQ-008：审计即回收站）。
+
+设计：
+- 删除时把"整棵子树"（目录含子目录/API/模板，API 含模板）一次性快照进
+  audit_logs.snapshot_before，单条审计即一次可还原的删除单元。
+- 还原时用快照重建（新 ID），目录/接口重名不校验（用户可后续整理）；
+  模板 is_default 按快照原样恢复（重建的 API 上约束自洽）。
+- 老格式快照（只有单行字段、无 tree/examples）仍按空壳重建，保证向后兼容。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.api import Api
+from app.models.directory import Directory
+from app.models.example import ApiExample
+from app.schemas.api import ApiRead
+from app.schemas.directory import DirectoryRead
+from app.schemas.example import ExampleRead
+
+
+def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: bool) -> dict[str, Any]:
+    """从快照拼 ApiExample 构造参数（与克隆/导入同字段集，防 parity 漂移）。"""
+    return {
+        "api_id": api_id,
+        "name": snapshot.get("name") or "默认响应",
+        "match_headers": snapshot.get("match_headers"),
+        "match_query": snapshot.get("match_query"),
+        "match_body": snapshot.get("match_body"),
+        "match_mode": snapshot.get("match_mode") or "all",
+        "match_path_params": snapshot.get("match_path_params"),
+        "pre_steps": snapshot.get("pre_steps"),
+        "status_code": snapshot.get("status_code", 200),
+        "response_headers": snapshot.get("response_headers"),
+        "response_body": snapshot.get("response_body"),
+        "response_format": snapshot.get("response_format"),
+        "response_delay": snapshot.get("response_delay", 0),
+        "delay_strategy": snapshot.get("delay_strategy", "none"),
+        "delay_min": snapshot.get("delay_min"),
+        "delay_max": snapshot.get("delay_max"),
+        "is_default": False if force_non_default else bool(snapshot.get("is_default")),
+    }
+
+
+async def dump_api_full(session: AsyncSession, api: Api) -> dict[str, Any]:
+    """API 全量快照：自身字段 + 全部模板。"""
+    examples = (
+        (await session.execute(select(ApiExample).where(ApiExample.api_id == api.id)))
+        .scalars()
+        .all()
+    )
+    snap: dict[str, Any] = ApiRead.model_validate(api).model_dump(mode="json")
+    snap["examples"] = [
+        ExampleRead.model_validate(e).model_dump(mode="json") for e in examples
+    ]
+    return snap
+
+
+async def dump_directory_tree(session: AsyncSession, directory: Directory) -> dict[str, Any]:
+    """目录子树快照：{"directory": ..., "subdirectories": [...], "apis": [...]}，递归。"""
+    children = (
+        (
+            await session.execute(
+                select(Directory)
+                .where(
+                    Directory.project_id == directory.project_id,
+                    Directory.parent_id == directory.id,
+                )
+                .order_by(Directory.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    apis = (
+        (
+            await session.execute(
+                select(Api)
+                .where(
+                    Api.project_id == directory.project_id,
+                    Api.directory_id == directory.id,
+                )
+                .order_by(Api.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "directory": DirectoryRead.model_validate(directory).model_dump(mode="json"),
+        "subdirectories": [await dump_directory_tree(session, c) for c in children],
+        "apis": [await dump_api_full(session, a) for a in apis],
+    }
+
+
+async def restore_example_from_snapshot(
+    session: AsyncSession,
+    snapshot: dict[str, Any],
+    *,
+    api_id: int | None = None,
+    force_non_default: bool = True,
+) -> ApiExample:
+    """用模板快照重建模板。单条 example 还原默认 force 非默认（防顶掉现默认）；
+    API/目录整树还原时传 force_non_default=False，按快照原样恢复（新 API 上自洽）。
+    api_id 显式传入时优先（整树重建场景快照里没有新 id）。"""
+    if api_id is None:
+        api_id = snapshot.get("api_id")
+    if api_id and force_non_default:
+        api = (
+            await session.execute(select(Api).where(Api.id == api_id))
+        ).scalar_one_or_none()
+        if api is None:
+            from app.errors import AppError, ErrorCode
+
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"原 API {api_id} 已不存在，请先还原对应 API",
+            )
+    example = ApiExample(**example_kwargs(snapshot, api_id=api_id, force_non_default=force_non_default))
+    session.add(example)
+    await session.flush()
+    await session.refresh(example)
+    return example
+
+
+async def restore_api_from_snapshot(
+    session: AsyncSession,
+    project_id: int,
+    snapshot: dict[str, Any],
+    *,
+    directory_id: int | None = None,
+) -> Api:
+    """用 API 快照重建接口（含快照里的模板，原样恢复 is_default）。"""
+    api = Api(
+        project_id=project_id,
+        directory_id=directory_id if directory_id is not None else (snapshot.get("directory_id", 0) or 0),
+        method=snapshot["method"],
+        path=snapshot["path"],
+        match_type=snapshot.get("match_type", "exact"),
+        priority=snapshot.get("priority", 0),
+        name=snapshot.get("name"),
+        description=snapshot.get("description"),
+    )
+    session.add(api)
+    await session.flush()
+    await session.refresh(api)
+    for ex_snap in snapshot.get("examples") or []:
+        await restore_example_from_snapshot(
+            session, ex_snap, api_id=api.id, force_non_default=False
+        )
+    await session.refresh(api)
+    return api
+
+
+async def _restore_tree_node(
+    session: AsyncSession, project_id: int, node: dict[str, Any], parent_id: int
+) -> Directory:
+    d_snap = node.get("directory") or {}
+    directory = Directory(
+        project_id=project_id,
+        parent_id=parent_id,
+        name=d_snap.get("name") or "已还原目录",
+    )
+    session.add(directory)
+    await session.flush()
+    await session.refresh(directory)
+    for child in node.get("subdirectories") or []:
+        await _restore_tree_node(session, project_id, child, directory.id)
+    for api_snap in node.get("apis") or []:
+        await restore_api_from_snapshot(
+            session, project_id, api_snap, directory_id=directory.id
+        )
+    return directory
+
+
+async def restore_directory_tree(
+    session: AsyncSession, project_id: int, snapshot: dict[str, Any]
+) -> Directory:
+    """用目录树快照重建整棵子树。快照须为 dump_directory_tree 形态
+    （{"directory", "subdirectories", "apis"}），重建到原 parent_id 下。"""
+    node = {"directory": snapshot.get("directory") or snapshot,
+            "subdirectories": snapshot.get("subdirectories") or [],
+            "apis": snapshot.get("apis") or []}
+    parent_id = (node["directory"].get("parent_id", 0)) or 0
+    return await _restore_tree_node(session, project_id, node, parent_id)
