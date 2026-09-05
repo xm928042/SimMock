@@ -34,6 +34,16 @@
           <el-form-item label="可见性">
             <el-switch v-model="form.is_public" active-text="公开" inactive-text="私有" :disabled="!canManage" />
           </el-form-item>
+          <el-form-item label="日志保留">
+            <el-select v-model="form.log_retention_days" placeholder="永久保留" clearable :disabled="!canManage" style="width: 220px">
+              <el-option label="永久保留" :value="null" />
+              <el-option label="7 天" :value="7" />
+              <el-option label="30 天" :value="30" />
+              <el-option label="90 天" :value="90" />
+              <el-option label="180 天" :value="180" />
+            </el-select>
+            <div class="form-tip">超过保留期的调用日志可随时在日志页手动清理。</div>
+          </el-form-item>
           <el-form-item label="全局响应头">
             <div style="width: 100%">
               <kv-editor
@@ -333,6 +343,7 @@ const form = reactive<Partial<Project>>({
   base_path: '/',
   is_public: false,
   global_headers: {},
+  log_retention_days: null as number | null,
 })
 /** 加载时的原始值：保存前对比 base_path / 可见性是否变更（REQ-029 高危预警） */
 const orig = reactive({ base_path: '/', is_public: false })
@@ -453,6 +464,7 @@ async function onSave() {
       base_path: form.base_path,
       is_public: form.is_public,
       global_headers: form.global_headers || {},
+      log_retention_days: form.log_retention_days ?? null,
     })
     orig.base_path = form.base_path || '/'
     orig.is_public = !!form.is_public

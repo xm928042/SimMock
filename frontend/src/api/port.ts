@@ -21,6 +21,7 @@ export interface PortImportSummary {
   apis_skipped: number
   apis_overwritten: number
   examples_created: number
+  warnings: string[]
 }
 
 /** 导入冲突策略：改名 / 跳过 / 覆盖 */

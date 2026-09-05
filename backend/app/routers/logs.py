@@ -276,6 +276,30 @@ async def log_stats(
     )
 
 
+@router.post(
+    "/projects/{project_id}/logs/clean-expired",
+    response_model=LogDeleteResult,
+)
+async def clean_expired_logs(
+    project: Annotated[Project, Depends(require_owner)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> LogDeleteResult:
+    """REQ-023：按项目保留期清理过期日志。未设置保留期（NULL）则 400。"""
+    from datetime import timedelta, timezone
+
+    days = project.log_retention_days
+    if not days:
+        raise AppError(ErrorCode.BAD_REQUEST, "未设置日志保留期，请先在项目设置中配置")
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+    result = await session.execute(
+        delete(RequestLog).where(
+            RequestLog.project_id == project.id, RequestLog.created_at < cutoff
+        )
+    )
+    await session.commit()
+    return LogDeleteResult(deleted=result.rowcount or 0)
+
+
 @router.delete(
     "/projects/{project_id}/logs",
     response_model=LogDeleteResult,

@@ -92,6 +92,7 @@
         </el-button>
         <template #dropdown>
           <el-dropdown-menu>
+            <el-dropdown-item command="expired">清理过期日志（按保留期）</el-dropdown-item>
             <el-dropdown-item command="filtered">按当前筛选清理</el-dropdown-item>
             <el-dropdown-item command="all" divided>清空全部日志</el-dropdown-item>
           </el-dropdown-menu>
@@ -236,6 +237,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
     clearLogs,
+    cleanExpiredLogs,
     exportLogs,
     getLogDetail,
   listLogs,
@@ -444,7 +446,17 @@ async function onExportCommand(cmd: 'csv' | 'json') {
  * - filtered：按当前筛选条件删（含 method/status/path/rule/since/until）
  * - all：删除本项目全部日志（更严格的二次确认）
  */
-async function onClearCommand(cmd: 'filtered' | 'all') {
+async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
+  if (cmd === 'expired') {
+    try {
+      const { data } = await cleanExpiredLogs(projectId.value)
+      ElMessage.success(`已清理 ${data.deleted} 条过期日志`)
+      await load()
+    } catch {
+      /* 未设保留期 400 由拦截器提示 */
+    }
+    return
+  }
   if (cmd === 'filtered') {
     try {
       await ElMessageBox.confirm(

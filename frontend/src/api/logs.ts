@@ -74,6 +74,12 @@ export function getLogStats(projectId: number) {
   return api.get<LogStats>(`/api/v1/projects/${projectId}/logs/stats`)
 }
 
+/** REQ-023：按项目保留期清理过期日志（未设置保留期后端 400）。 */
+export function cleanExpiredLogs(projectId: number) {
+  return api.post<{ deleted: number }>(
+    `/api/v1/projects/${projectId}/logs/clean-expired`,
+  )
+}
 /** REQ-023：按当前筛选导出（CSV/JSON），浏览器直接下载。 */
 export function exportLogs(
   projectId: number,

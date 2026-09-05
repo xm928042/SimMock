@@ -36,6 +36,7 @@ class ProjectRead(BaseModel):
     global_headers: dict[str, Any] | None
     owner_id: int
     is_public: bool
+    log_retention_days: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -48,6 +49,7 @@ class ProjectUpdate(BaseModel):
     base_path: str | None = Field(default=None, pattern=r"^/.*$")
     global_headers: dict[str, str] | None = None
     is_public: bool | None = None
+    log_retention_days: int | None = Field(default=None, ge=1, le=3650)
 
 
 class MemberAdd(BaseModel):

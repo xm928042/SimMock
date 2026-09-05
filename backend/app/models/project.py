@@ -56,6 +56,8 @@ class Project(Base):
         Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False
     )
     is_public = Column(Boolean, default=False, nullable=False)
+    # 调用日志保留天数（REQ-023）：NULL=永久保留；否则 clean-expired 清理早于此的日志
+    log_retention_days = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

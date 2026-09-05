@@ -12,6 +12,7 @@ export interface Project {
   is_public: boolean
   owner_id: number
   global_headers?: Record<string, string> | null
+  log_retention_days?: number | null
   created_at?: string
   updated_at?: string
 }

@@ -218,6 +218,7 @@ class ImportSummary(BaseModel):
     apis_skipped: int = 0
     apis_overwritten: int = 0
     examples_created: int
+    warnings: list[str] = Field(default_factory=list)
 
 
 def _safe_int(value: Any, field: str) -> int:
@@ -466,6 +467,18 @@ async def import_project(
     apis_skipped = 0
     apis_overwritten = 0
     examples_created = 0
+    warnings: list[str] = []
+    # REQ-045：目标项目现有操作 id，用于标记引用缺失的前置步骤
+    from app.models.bank_operation import BankOperation
+
+    existing_ops = {
+        r[0]
+        for r in (
+            await session.execute(
+                select(BankOperation.id).where(BankOperation.project_id == project.id)
+            )
+        ).all()
+    }
 
     for entry in apis:
         if not isinstance(entry, dict):
@@ -588,6 +601,18 @@ async def import_project(
             )
             session.add(ex)
             examples_created += 1
+            # REQ-045：前置引用的操作在目标项目不存在 → 警告（模板会 pre_steps_failed）
+            for st in ex_validated.pre_steps or []:
+                oid = (st or {}).get("op_id")
+                if oid and oid not in existing_ops:
+                    warnings.append(
+                        f"模板「{ex.name}」引用缺失的数据银行操作 op_id={oid}，请重绑"
+                    )
+
+    # REQ-045：导出包里的全局头回填（导出侧早已有 global_headers，导入侧一直丢弃）
+    gh = body.data.get("global_headers")
+    if isinstance(gh, dict):
+        project.global_headers = gh
 
     await session.commit()
 
@@ -598,4 +623,5 @@ async def import_project(
         apis_skipped=apis_skipped,
         apis_overwritten=apis_overwritten,
         examples_created=examples_created,
+        warnings=warnings,
     )

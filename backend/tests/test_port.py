@@ -460,3 +460,32 @@ async def test_import_skip_and_overwrite(session):
                 )
             )).scalars().all()
             assert any("导入覆盖" in (a.resource_name or "") for a in audits)
+
+
+@pytest.mark.asyncio
+async def test_import_restores_global_headers_and_warns_missing_ops(session):
+    """REQ-045：全局头回填；前置引用缺失操作给出警告。"""
+    _, project = await _seed_project(session, code="gh")
+    payload = {
+        "schema_version": 1,
+        "global_headers": {"X-G": "1"},
+        "directories": [],
+        "apis": [
+            {"directory_path": "", "method": "GET", "path": "/w", "name": "W",
+             "examples": [{"name": "e", "is_default": True,
+                           "pre_steps": [{"op_id": 999}]}]},
+        ],
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 200, r.text
+    assert any("999" in w for w in r.json()["warnings"])
+    await session.close()
+    from app.db import SessionLocal as _SL
+    async with _SL() as s2:
+        p2 = (await s2.execute(select(Project).where(Project.id == project.id))).scalars().one()
+        assert p2.global_headers == {"X-G": "1"}

@@ -200,3 +200,31 @@ async def test_export_logs_csv_and_json(session):
         r3 = await c.get(f"/api/v1/projects/{p.id}/logs/export?format=xml",
                          headers=_bearer("alice"))
         assert r3.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_clean_expired_logs(session):
+    """REQ-023：保留期清理删旧留新；未设置 400。"""
+    from datetime import datetime, timedelta
+
+    _, p = await _seed(session)
+    old = await _add_log(session, p, path="/old")
+    old.created_at = datetime.utcnow() - timedelta(days=40)
+    await session.commit()
+    await _add_log(session, p, path="/new")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        # owner 是 alice（_seed 的 owner）；未设置保留期先 400
+        r0 = await c.post(f"/api/v1/projects/{p.id}/logs/clean-expired",
+                          headers=_bearer("alice"))
+        assert r0.status_code == 400, r0.text
+        p.log_retention_days = 30
+        await session.commit()
+        r = await c.post(f"/api/v1/projects/{p.id}/logs/clean-expired",
+                         headers=_bearer("alice"))
+        assert r.status_code == 200, r.text
+        assert r.json()["deleted"] == 1
+    await session.close()
+    from app.db import SessionLocal as _SL
+    async with _SL() as s2:
+        left = (await s2.execute(select(RequestLog).where(RequestLog.project_id == p.id))).scalars().all()
+        assert [x.request_path for x in left] == ["/new"]

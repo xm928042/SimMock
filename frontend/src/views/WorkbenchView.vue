@@ -409,6 +409,14 @@ async function onConfirmImport() {
     if (summary.apis_overwritten) parts.push(`覆盖 ${summary.apis_overwritten}`)
     parts.push(`Stub ${summary.examples_created}`)
     ElMessage.success(`导入完成：${parts.join('，')}`)
+    if ((summary.warnings || []).length > 0) {
+      ElMessage.warning({
+        message: `注意：${summary.warnings[0]}` +
+          (summary.warnings.length > 1 ? `（等 ${summary.warnings.length} 项）` : ''),
+        duration: 8000,
+        showClose: true,
+      })
+    }
     importDialogVisible.value = false
     importPayload.value = null
     await treeRef.value?.reload()
