@@ -615,6 +615,10 @@ async function loadBankOps() {
   }
 }
 onMounted(loadBankOps)
+// REQ-025：带回放槽落地时自动打开试一试（一次性消费）
+onMounted(() => {
+  if (consumeReplaySlot()) tryVisible.value = true
+})
 
 function addPreStep() {
   if (!Array.isArray(form.pre_steps)) form.pre_steps = []
@@ -960,6 +964,11 @@ function stopAiNotify() {
 }
 
 function onOpenTry() {
+  // REQ-025：日志回放优先——有回放槽且对准本接口时直接采用，不做智能预填
+  if (consumeReplaySlot()) {
+    tryVisible.value = true
+    return
+  }
   requestCtx.value = smartFillCtx(requestCtx.value, {
     apiMethod: props.apiMethod,
     apiPath: props.apiPath,
@@ -969,6 +978,44 @@ function onOpenTry() {
     template: form.response_body,
   })
   tryVisible.value = true
+}
+
+/**
+ * REQ-025 日志回放槽（sessionStorage，一次性）：
+ * 日志详情点"用此请求试一试"后写入，打开抽屉时若对准本接口则直接采用。
+ */
+const REPLAY_KEY = 'simmock:replay'
+function strRecord(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (v && typeof v === 'object') {
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (k) out[k] = val == null ? '' : String(val)
+    }
+  }
+  return out
+}
+function consumeReplaySlot(): boolean {
+  try {
+    const raw = sessionStorage.getItem(REPLAY_KEY)
+    if (!raw) return false
+    const slot = JSON.parse(raw)
+    const apiId = props.modelValue?.api_id ?? (form as any).api_id
+    if (!slot || slot.apiId !== apiId) return false
+    const c = slot.ctx || {}
+    requestCtx.value = {
+      method: c.method || 'GET',
+      path: c.path || '/',
+      headers: strRecord(c.headers),
+      query: strRecord(c.query),
+      path_params: {},
+      body: typeof c.body === 'string' ? c.body : '',
+      client_ip: '',
+    }
+    sessionStorage.removeItem(REPLAY_KEY)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ===== 历史版本（2026-08-31）：查看 / 回滚 =====

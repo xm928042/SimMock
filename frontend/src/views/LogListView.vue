@@ -191,7 +191,7 @@
       @size-change="onSize"
     />
 
-    <log-detail-drawer v-model:visible="detailOpen" :detail="detail" />
+    <log-detail-drawer v-model:visible="detailOpen" :detail="detail" :project-id="projectId" />
 
     <!-- 已选清单：点“已选 N 条”查看，可逐个取消勾选 -->
     <el-dialog v-model="selectedVisible" title="已选日志" width="920px">

@@ -17,6 +17,20 @@
             {{ detail.request_method }}
           </span>
           <span class="ld-path">{{ detail.request_path }}</span>
+          <el-tooltip
+            :content="detail.api_id ? '用此请求到试一试复现' : '未命中任何接口，无法定位模板复现'"
+            placement="top"
+          >
+            <span>
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                :disabled="!detail.api_id"
+                @click="onReplay"
+              >用此请求试一试</el-button>
+            </span>
+          </el-tooltip>
           <!--
             右侧标签组单独放进一个 flex item，避免和 ld-toggle 重叠。
             wrap 时整组一起换行，不会再被绝对定位的 switch 压住。
@@ -98,6 +112,8 @@
 
 <script setup lang="ts">
 import { computed, defineComponent, h, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 
 import type { LogDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
@@ -119,6 +135,8 @@ function ruleLabel(rule: string | null | undefined): string {
 const props = defineProps<{
   visible: boolean
   detail: LogDetail | null
+  /** 所属项目 id（回放跳转用） */
+  projectId?: number | null
 }>()
 const emit = defineEmits<{ (e: 'update:visible', v: boolean): void }>()
 
@@ -126,6 +144,45 @@ const open = computed({
   get: () => props.visible,
   set: (v) => emit('update:visible', v),
 })
+
+/**
+ * REQ-025：用此请求试一试——把方法/路径/头/query/body 存入回放槽，
+ * 跳到对应接口详情页，编辑器自动打开试一试复现。未命中请求无 api 挂载，
+ * 按钮禁用并解释。
+ */
+const router = useRouter()
+function subPathOf(full: string | null | undefined): string {
+  const p = full || '/'
+  const m = p.match(/^\/mock\/[^/]+(\/.*)?$/)
+  return (m && m[1]) || '/'
+}
+function onReplay() {
+  const d = props.detail
+  if (!d?.api_id || !props.projectId) return
+  try {
+    sessionStorage.setItem(
+      'simmock:replay',
+      JSON.stringify({
+        apiId: d.api_id,
+        ctx: {
+          method: d.request_method || 'GET',
+          path: subPathOf(d.request_path),
+          headers: d.request_headers || {},
+          query: d.request_query || {},
+          body: d.request_body || '',
+        },
+      }),
+    )
+  } catch {
+    ElMessage.error('回放数据暂存失败')
+    return
+  }
+  open.value = false
+  router.push({
+    name: 'workbench-api',
+    params: { id: props.projectId, apiId: d.api_id },
+  })
+}
 
 /** 拼接用户实际发送的完整请求地址：origin + request_path + query */
 const fullUrl = computed(() => {
