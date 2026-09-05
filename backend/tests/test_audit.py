@@ -395,3 +395,35 @@ async def test_audit_filters_and_export(session):
                          params={"resource_type": "project"})
         assert r3.status_code == 200, r3.text
         assert "旧项目" in r3.text
+
+
+@pytest.mark.asyncio
+async def test_clean_expired_keeps_deletes(session):
+    """REQ-041：超期清理保留 delete 动作。"""
+    from datetime import datetime, timedelta
+    from httpx import ASGITransport as _T, AsyncClient as _C
+    from app.main import app as _app
+    from app.models.audit_log import AuditLog
+
+    u = User(username="admin", password_hash=hash_password("p"), is_admin=True)
+    session.add(u)
+    await session.commit()
+    old = datetime.utcnow() - timedelta(days=200)
+    session.add(AuditLog(project_id=None, user_id=None, username="admin",
+                         action="delete", resource_type="project",
+                         resource_name="X", created_at=old))
+    session.add(AuditLog(project_id=None, user_id=None, username="admin",
+                         action="update", resource_type="api",
+                         resource_name="Y", created_at=old))
+    await session.commit()
+    h = {"Authorization": f"Bearer {create_access_token('admin')}"}
+    async with _C(transport=_T(app=_app), base_url="http://test") as c:
+        r = await c.post("/api/v1/audit-logs/clean-expired?days=180", headers=h)
+        assert r.status_code == 200, r.text
+        assert r.json()["deleted"] == 1
+        # 非 admin 403
+        session.add(User(username="bob", password_hash=hash_password("p")))
+        await session.commit()
+        h2 = {"Authorization": f"Bearer {create_access_token('bob')}"}
+        r2 = await c.post("/api/v1/audit-logs/clean-expired", headers=h2)
+        assert r2.status_code == 403

@@ -70,6 +70,7 @@
         />
         <el-button type="primary" :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
         <el-button :icon="Download" :loading="exporting" @click="onExport">导出</el-button>
+        <el-button :loading="cleaning" @click="onCleanExpired">清理过期</el-button>
         <span class="audit-count" v-if="!loading">共 {{ total }} 条</span>
       </div>
 
@@ -167,7 +168,7 @@ import { Download, Search } from '@element-plus/icons-vue'
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
 import { confirmAction } from '@/utils/confirm'
-import { fetchAllAuditLogs, exportAuditLogs, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
+import { fetchAllAuditLogs, exportAuditLogs, cleanExpiredAudits, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { listProjects, type Project } from '@/api/projects'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
@@ -242,6 +243,23 @@ async function load() {
   }
 }
 
+/** REQ-041：清理超期审计（建议先导出取证；delete 动作永久保留） */
+const cleaning = ref(false)
+async function onCleanExpired() {
+  const ok = await confirmAction(
+    '清理 180 天前的审计（delete 动作永久保留）？建议先导出取证包。',
+    '清理确认',
+  )
+  if (!ok) return
+  cleaning.value = true
+  try {
+    const { data } = await cleanExpiredAudits(180)
+    ElMessage.success(`已清理 ${data.deleted} 条过期审计`)
+    await load()
+  } finally {
+    cleaning.value = false
+  }
+}
 /** REQ-040：按当前筛选导出 CSV 取证包 */
 const exporting = ref(false)
 async function onExport() {

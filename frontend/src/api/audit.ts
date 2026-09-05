@@ -52,6 +52,15 @@ export function restoreAuditLog(auditId: number) {
   return api.post<AuditLogEntry>(`/api/v1/audit-logs/${auditId}/restore`)
 }
 
+/** REQ-041：清理超期审计（仅 admin；delete 动作永久保留）。 */
+export function cleanExpiredAudits(days = 180) {
+  return api.post<{ deleted: number; retention_days: number }>(
+    `/api/v1/audit-logs/clean-expired`,
+    null,
+    { params: { days } },
+  )
+}
+
 /** REQ-040：按筛选导出审计 CSV（取证包）。 */
 export function exportAuditLogs(params: AuditLogQuery = {}) {
   return api.get(`/api/v1/audit-logs/export`, {

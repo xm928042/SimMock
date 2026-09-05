@@ -15,11 +15,11 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import assert_member_strict, get_current_user, load_project_or_404, require_member
+from app.deps import assert_member_strict, get_current_user, load_project_or_404, require_admin, require_member
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.audit_log import AuditLog
@@ -232,6 +232,34 @@ async def export_audit_logs(
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="audit-logs.csv"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# 保留清理接口
+# ---------------------------------------------------------------------------
+
+
+@router.post("/audit-logs/clean-expired", response_model=dict)
+async def clean_expired_audit_logs(
+    _: Annotated[User, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    days: int = Query(180, ge=7, le=3650, description="保留天数"),
+) -> dict:
+    """REQ-041：清理超期审计（仅 admin）。
+
+    保留规则：delete 动作永久保留（删项目/删成员可追溯），其余超期删除。
+    建议先用导出接口取证归档。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+    result = await session.execute(
+        delete(AuditLog).where(
+            AuditLog.created_at < cutoff, AuditLog.action != "delete"
+        )
+    )
+    await session.commit()
+    return {"deleted": result.rowcount or 0, "retention_days": days}
 
 
 # ---------------------------------------------------------------------------
