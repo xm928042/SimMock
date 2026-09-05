@@ -229,14 +229,29 @@
       </el-form>
 
       <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
-      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="720px" append-to-body
+        <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="720px" append-to-body
         class="aa-history-dialog">
+        <div class="aa-hist-filters">
+          <el-input
+            v-model="histKeyword"
+            placeholder="关键字（发送内容）"
+            clearable
+            size="small"
+            style="width: 220px"
+          />
+          <el-select v-model="histStatus" placeholder="状态" clearable size="small" style="width: 130px">
+            <el-option label="试运行通过" value="ok" />
+            <el-option label="未通过" value="fail" />
+            <el-option label="生成中" value="running" />
+          </el-select>
+          <el-checkbox v-model="histUnreadOnly" size="small">仅看未读</el-checkbox>
+        </div>
         <div v-for="t in tasks.filter((x) => !x.conversationId)" :key="t.key" class="aa-task-row aa-task-new">
           <el-tag size="small" type="info">新会话</el-tag>
           <span class="aa-hist-title">{{ t.title || '（无描述）' }}</span>
           <el-tag size="small" type="success">生成中</el-tag>
         </div>
-        <el-table :data="historyItems" v-loading="historyLoading" size="small" max-height="440" style="width: 100%">
+        <el-table :data="filteredHistoryItems" v-loading="historyLoading" size="small" max-height="440" style="width: 100%">
           <el-table-column label="会话" width="80">
             <template #default="{ row }">
               <el-tag size="small" :type="unreadIds.includes(row.conversation_id) ? 'danger' : 'info'">
@@ -288,7 +303,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElNotification } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
@@ -489,7 +504,15 @@ function persistUnread(ids: number[]) {
 
 function markUnread(conversationId: number) {
   const ids = readUnread()
-  if (!ids.includes(conversationId)) persistUnread([...ids, conversationId])
+  if (!ids.includes(conversationId)) {
+    persistUnread([...ids, conversationId])
+    // REQ-053：新结果全局轻通知（右下角，切走也能感知回跳）
+    ElNotification.success({
+      title: `会话 #${conversationId} 已生成`,
+      message: '点击右上角时钟图标查看',
+      duration: 6000,
+    })
+  }
   syncUnread()
 }
 
@@ -649,6 +672,21 @@ const historyVisible = ref(false)
 
 const historyItems = ref<AiHistoryItem[]>([])
 const historyLoading = ref(false)
+/** REQ-053：历史筛选（关键字/状态/仅未读） */
+const histKeyword = ref('')
+const histStatus = ref<'' | 'ok' | 'fail' | 'running'>('')
+const histUnreadOnly = ref(false)
+const filteredHistoryItems = computed(() => {
+  const kw = histKeyword.value.trim().toLowerCase()
+  return historyItems.value.filter((row) => {
+    if (histUnreadOnly.value && !unreadIds.value.includes(row.conversation_id)) return false
+    if (histStatus.value === 'ok' && row.render_ok !== true) return false
+    if (histStatus.value === 'fail' && row.render_ok !== false) return false
+    if (histStatus.value === 'running' && (row.render_ok === true || row.render_ok === false)) return false
+    if (kw && !(row.intent || '').toLowerCase().includes(kw)) return false
+    return true
+  })
+})
 
 /** 后端时间字符串是无时区标记的 UTC（naive）——必须补 Z 按 UTC 解析，
  *  否则 Date.parse 按本地时区解析会差 8 小时（僵尸判定/活跃判定全部失真） */
@@ -1506,6 +1544,13 @@ function formatOutput(out: string): string {
 }
 .aa-hist-title {
   color: var(--el-text-color-primary);
+}
+/* REQ-053：历史筛选条 */
+.aa-hist-filters {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
 }
 .aa-history-dialog .aa-hist-title {
   white-space: normal;

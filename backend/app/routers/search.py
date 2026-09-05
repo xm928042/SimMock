@@ -1,0 +1,131 @@
+"""全局搜索（REQ-060）：项目 / 接口 path / 模板名 / 日志 request_id。
+
+鉴权按可见项目过滤（owner∪member∪public，admin 全量），每类上限 10 条。
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import get_current_user
+from app.models.api import Api
+from app.models.example import ApiExample
+from app.models.project import Project, ProjectMember
+from app.models.request_log import RequestLog
+from app.models.user import User
+
+router = APIRouter()
+
+
+class SearchResult(BaseModel):
+    projects: list[dict[str, Any]] = Field(default_factory=list)
+    apis: list[dict[str, Any]] = Field(default_factory=list)
+    examples: list[dict[str, Any]] = Field(default_factory=list)
+    logs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+async def _visible_project_ids(
+    session: AsyncSession, user: User
+) -> list[int] | None:
+    """返回可见项目 id 列表；admin 返回 None（不限）。"""
+    if getattr(user, "is_admin", False):
+        return None
+    joined = select(ProjectMember.project_id).where(ProjectMember.user_id == user.id)
+    rows = (
+        await session.execute(
+            select(Project.id).where(
+                or_(
+                    Project.owner_id == user.id,
+                    Project.id.in_(joined),
+                    Project.is_public.is_(True),
+                )
+            )
+        )
+    ).all()
+    return [r[0] for r in rows]
+
+
+@router.get("/search", response_model=SearchResult)
+async def global_search(
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    q: str = Query(..., min_length=1, max_length=100),
+) -> SearchResult:
+    like = f"%{q.strip()}%"
+    pids = await _visible_project_ids(session, current_user)
+
+    def _scope(stmt, col):
+        return stmt.where(col.in_(pids)) if pids is not None else stmt
+
+    projects = (
+        (
+            await session.execute(
+                _scope(
+                    select(Project).where(
+                        or_(Project.name.like(like), Project.code.like(like))
+                    ),
+                    Project.id,
+                )
+                .order_by(Project.id.desc())
+                .limit(10)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    apis = (
+        (
+            await session.execute(
+                _scope(
+                    select(Api).where(or_(Api.path.like(like), Api.name.like(like))),
+                    Api.project_id,
+                )
+                .order_by(Api.id.desc())
+                .limit(10)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    api_ids = [a.id for a in apis]
+    api_projects = {a.id: a.project_id for a in apis}
+    examples: list = []
+    if api_ids:
+        examples = (
+            (
+                await session.execute(
+                    select(ApiExample)
+                    .where(ApiExample.api_id.in_(api_ids), ApiExample.name.like(like))
+                    .order_by(ApiExample.id.desc())
+                    .limit(10)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    logs: list = []
+    if q.strip().isdigit():
+        log = (
+            await session.execute(
+                select(RequestLog).where(RequestLog.id == int(q.strip()))
+            )
+        ).scalar_one_or_none()
+        if log is not None and (
+            pids is None or log.project_id in pids
+        ):
+            logs = [log]
+    return SearchResult(
+        projects=[{"id": p.id, "code": p.code, "name": p.name} for p in projects],
+        apis=[{"id": a.id, "project_id": a.project_id, "method": a.method,
+               "path": a.path, "name": a.name} for a in apis],
+        examples=[{"id": e.id, "api_id": e.api_id,
+                   "project_id": api_projects.get(e.api_id), "name": e.name} for e in examples],
+        logs=[{"id": g.id, "project_id": g.project_id, "path": g.request_path,
+               "status": g.response_status} for g in logs],
+    )

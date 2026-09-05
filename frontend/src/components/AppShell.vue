@@ -32,6 +32,9 @@
         </router-link>
       </div>
 
+      <!-- REQ-060：全局搜索（收起态隐藏） -->
+      <global-search :collapsed="collapsed" />
+
       <!-- 当前项目卡：项目上下文来自路由（/projects/:id/*），点卡片回工作台；
            收起态下悬停用 tooltip 显示项目名 -->
       <el-tooltip
@@ -221,6 +224,7 @@ import { useAuthStore } from '@/stores/auth'
 import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'
 import PasswordStrength from '@/components/PasswordStrength.vue'
+import GlobalSearch from '@/components/GlobalSearch.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { validatePassword } from '@/utils/passwordRules'
 
