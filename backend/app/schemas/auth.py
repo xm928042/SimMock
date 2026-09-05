@@ -49,3 +49,5 @@ class LoginResponse(BaseModel):
     access_token: str = Field(..., description="JWT token 字符串")
     token_type: str = Field(default="bearer", description="固定为 bearer")
     expires_in: int = Field(..., description="token 有效期（秒）")
+    must_change_password: bool = Field(
+        default=False, description="是否必须先改密（新建/被重置后为 True）")

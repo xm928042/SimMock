@@ -51,6 +51,7 @@ class UserRead(BaseModel):
     display_name: str | None = None
     is_admin: bool = False
     is_disabled: bool = False
+    must_change_password: bool = False
     created_at: datetime
 
 

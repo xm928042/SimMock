@@ -176,8 +176,15 @@
     <!-- 全局用户手册抽屉 -->
     <manual-drawer v-if="manualVisible" v-model:visible="manualVisible" :anchor="manualAnchor" />
 
-    <!-- 修改密码 -->
-    <el-dialog v-model="pwdVisible" title="修改密码" width="420px">
+    <!-- 修改密码（REQ-035：被强制改密时不可关闭，必须改完） -->
+    <el-dialog
+      v-model="pwdVisible"
+      :title="pwdForced ? '首次登录请修改密码' : '修改密码'"
+      width="420px"
+      :close-on-click-modal="!pwdForced"
+      :close-on-press-escape="!pwdForced"
+      :show-close="!pwdForced"
+    >
       <el-form
         ref="pwdFormRef"
         :model="pwdForm"
@@ -197,7 +204,7 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="pwdVisible = false">取消</el-button>
+        <el-button v-if="!pwdForced" @click="pwdVisible = false">取消</el-button>
         <el-button type="primary" :loading="pwdLoading" @click="onChangePassword">提交</el-button>
       </template>
     </el-dialog>
@@ -363,6 +370,8 @@ async function handleMenuCmd(cmd: string) {
 
 /* ---------- 修改密码 dialog ---------- */
 const pwdVisible = ref(false)
+/** 被强制改密（新建/重置后首登）：弹窗不可关闭，改完才放行 */
+const pwdForced = ref(false)
 const pwdLoading = ref(false)
 const pwdFormRef = ref<FormInstance>()
 const pwdForm = reactive({ old_password: '', new_password: '', confirm_password: '' })
@@ -391,12 +400,19 @@ const pwdRules: FormRules = {
     },
   ],
 }
-function openPwdDialog() {
+function openPwdDialog(forced = false) {
   pwdForm.old_password = ''
   pwdForm.new_password = ''
   pwdForm.confirm_password = ''
+  pwdForced.value = forced
   pwdVisible.value = true
 }
+// 被标强制改密的用户：任何页面打开都弹不可关闭的改密框
+watch(
+  () => authStore.user?.must_change_password,
+  (v) => { if (v) openPwdDialog(true) },
+  { immediate: true },
+)
 async function onChangePassword() {
   if (!pwdFormRef.value) return
   const valid = await pwdFormRef.value.validate().catch(() => false)
@@ -406,6 +422,8 @@ async function onChangePassword() {
     await changePassword(pwdForm.old_password, pwdForm.new_password)
     ElMessage.success('密码已更新，下次登录请使用新密码')
     pwdVisible.value = false
+    pwdForced.value = false
+    await authStore.fetchUser()
   } catch {
     // 拦截器统一弹错误
   } finally {

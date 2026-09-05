@@ -1503,7 +1503,7 @@ onBeforeUnmount(() => {
 
 // 通过 defineExpose 把 isDirty / onSave / saving 暴露给父组件，
 // 父组件的「保存」按钮统一处理 API + Stub 保存
-defineExpose({ isDirty, onSave, saving })
+defineExpose({ isDirty, onSave, saving, openTry: onOpenTry })
 </script>
 
 <style scoped>

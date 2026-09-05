@@ -683,7 +683,22 @@ async function onCloneExample(ex: ApiExample) {
     const { data } = await cloneExample(ex.id)
     examples.value.push(data)
     currentExampleId.value = data.id
-    ElMessage.success(`已克隆为「${data.name}」`)
+    // REQ-013：克隆体继承全部条件但非默认，易"改名即以为生效"。
+    // 有条件时明确提示并引导去试一试验证。
+    const hasConds = [data.match_headers, data.match_query, data.match_body, data.match_path_params]
+      .some((c) => c && Object.keys(c).length > 0)
+    if (hasConds && !data.is_default) {
+      try {
+        await ElMessageBox.confirm(
+          `「${data.name}」已复制源模板的全部匹配条件，改名不代表生效，建议先验证命中。`,
+          '克隆成功',
+          { type: 'info', confirmButtonText: '去试一试验证', cancelButtonText: '知道了' },
+        )
+        editorRef.value?.openTry?.()
+      } catch { /* 用户选知道了 */ }
+    } else {
+      ElMessage.success(`已克隆为「${data.name}」`)
+    }
   } finally {
     cloningExampleId.value = null
   }

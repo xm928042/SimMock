@@ -75,6 +75,7 @@ async def change_password(
         raise AppError(ErrorCode.UNAUTHORIZED, "旧密码错误")
 
     current_user.password_hash = hash_password(body.new_password)
+    current_user.must_change_password = False
     await session.commit()
     # 204 No Content，无响应体
 
@@ -102,6 +103,7 @@ async def create_user(
         display_name=body.display_name,
         is_admin=body.is_admin,
         password_hash=hash_password(body.password),
+        must_change_password=True,
     )
     session.add(new_user)
     await session.commit()
@@ -155,6 +157,7 @@ async def admin_reset_password(
         raise AppError(ErrorCode.NOT_FOUND, f"用户 {user_id} 不存在")
 
     target.password_hash = hash_password(body.new_password)
+    target.must_change_password = True
     await session.commit()
 
 
@@ -286,6 +289,7 @@ async def batch_operate_users(
     if body.action == "reset_password":
         for target in found:
             target.password_hash = hash_password(body.new_password)
+            target.must_change_password = True
             success += 1
     elif body.action == "disable":
         for target in found:

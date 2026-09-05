@@ -941,3 +941,44 @@ async def test_batch_invalid_action_rejected(session):
             json={"action": "explode", "user_ids": [users["u1"].id]},
         )
         assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_must_change_password_cycle(session):
+    """REQ-035：新建置 True → 登录返回 flag → 自改清除 → 重置再置 True。"""
+    session.add(User(username="admin", password_hash=hash_password("p"), is_admin=True))
+    await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        # admin 新建用户 bob（初始密码满足强度：大小写+数字）
+        r = await c.post(
+            "/api/v1/users",
+            headers=_bearer("admin"),
+            json={"username": "bob", "password": "Init1234", "display_name": "B"},
+        )
+        assert r.status_code == 201, r.text
+        assert r.json()["must_change_password"] is True
+        bob_id = r.json()["id"]
+        # bob 登录：响应带 flag
+        lr = await c.post(
+            "/api/v1/auth/login", json={"username": "bob", "password": "Init1234"}
+        )
+        assert lr.status_code == 200, lr.text
+        assert lr.json()["must_change_password"] is True
+        # bob 自改密码 → flag 清除
+        cr = await c.put(
+            "/api/v1/users/me/password",
+            headers=_bearer("bob"),
+            json={"old_password": "Init1234", "new_password": "Newpass99"},
+        )
+        assert cr.status_code == 204, cr.text
+        me = await c.get("/api/v1/users/me", headers=_bearer("bob"))
+        assert me.json()["must_change_password"] is False
+        # admin 重置 → flag 再次置 True
+        rr = await c.put(
+            f"/api/v1/users/{bob_id}/password",
+            headers=_bearer("admin"),
+            json={"new_password": "Reset1234"},
+        )
+        assert rr.status_code == 204, rr.text
+        me2 = await c.get("/api/v1/users/me", headers=_bearer("bob"))
+        assert me2.json()["must_change_password"] is True

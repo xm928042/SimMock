@@ -43,6 +43,10 @@ class User(Base):
     # 与物理删除不同，禁用保留用户及关联数据，可随时启用恢复。
     is_disabled = Column(Boolean, nullable=False, default=False, server_default="0")
 
+    # 是否必须修改密码。新建用户 / 管理员重置密码后置 True，
+    # 下次登录强制改密（改密成功后清 False）。REQ-035。
+    must_change_password = Column(Boolean, nullable=False, default=False, server_default="0")
+
     # 用 lambda 确保 default 在每次插入时取当前时间，而不是模块加载时
     created_at = Column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

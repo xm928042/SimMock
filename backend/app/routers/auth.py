@@ -49,6 +49,7 @@ async def login(
         access_token=access_token,
         token_type="bearer",
         expires_in=settings.jwt_expires_min * 60,  # 单位：秒
+        must_change_password=bool(getattr(user, "must_change_password", False)),
     )
 
 
