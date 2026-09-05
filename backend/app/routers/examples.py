@@ -12,7 +12,7 @@
 - response_delay <= 60 秒（避免误填造成长期占用）
 """
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import delete, select, update, func as sa_func
@@ -50,6 +50,19 @@ from app.services.mock_router import (
 from pydantic import BaseModel, Field
 
 router = APIRouter()
+
+# 无请求体语义的方法：Body 条件永真不了，存了就是死条件（REQ-011 直接拦截）
+BODYLESS_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
+
+
+def _reject_body_conds_on_bodiless_method(method: str, match_body: Any) -> None:
+    """bodyless 方法配 Body 条件 → 400（请先清除条件或改方法）。"""
+    if (method or "").upper() in BODYLESS_METHODS and match_body:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{(method or '').upper()} 请求一般不带 body，Body 条件永不命中；"
+            "请先清除 Body 条件，或把接口改为 POST/PUT/PATCH 后再配。",
+        )
 
 
 async def _get_api_or_404(session: AsyncSession, api_id: int) -> Api:
@@ -145,10 +158,10 @@ async def create_example(
     api = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
+    _reject_body_conds_on_bodiless_method(api.method, body.match_body)
 
     example = ApiExample(
-        api_id=api.id,
-        name=body.name,
+        api_id=api.id,        name=body.name,
         match_headers=body.match_headers,
         match_query=body.match_query,
         match_body=body.match_body,
@@ -213,6 +226,7 @@ async def update_example(
     await assert_member_strict(session, project, current_user)
     if source not in ("manual", "ai_apply"):
         raise AppError(ErrorCode.BAD_REQUEST, "source 仅支持 manual / ai_apply")
+    _reject_body_conds_on_bodiless_method(api.method, body.match_body)
 
     # 写回字段（仅传入字段才覆盖）
     # 存量 example 兜底：没有版本历史时先记「修改前」为 v1，保证可回滚

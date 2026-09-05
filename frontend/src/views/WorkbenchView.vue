@@ -83,7 +83,7 @@
       ></div>
 
       <section class="wb-main">
-        <router-view />
+        <router-view @api-basic-saved="treeRef?.reload()" />
       </section>
     </div>
 

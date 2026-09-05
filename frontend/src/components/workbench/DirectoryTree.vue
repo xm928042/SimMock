@@ -602,11 +602,18 @@ async function promptCreateApi(directoryId: number) {
     // 新建接口默认 HTTP 方法为 GET，用户可在右侧详情页修改
     // 路径含 {x} 自动选 template；否则 exact
     const match_type = /\{[^/]+\}/.test(p) ? 'template' : 'exact'
+    // REQ-001：新建即强制填写名称（默认带路径，方便辨识）
+    const { value: nm } = await ElMessageBox.prompt('接口名称', '新建接口', {
+      inputValue: p,
+      inputValidator: (v: string) =>
+        (v && v.trim().length > 0 && v.trim().length <= 64) || '名称不能为空且不超过 64 字',
+    })
     const { data } = await createApi(props.projectId, {
       method: 'GET',
       path: p,
       match_type,
       directory_id: directoryId,
+      name: nm.trim(),
     })
     ElMessage.success('已创建')
     await reload()

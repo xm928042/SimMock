@@ -19,8 +19,26 @@
             <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
           </el-select>
           <el-input v-model="form.path" class="path-input" size="small" placeholder="/api/path" :disabled="!canEdit" />
+          <el-input
+            v-model="form.name"
+            class="name-input"
+            size="small"
+            placeholder="接口名称（必填）"
+            maxlength="64"
+            show-word-limit
+            :disabled="!canEdit"
+          />
           <!-- match_type tag 已下沉到左侧目录树的接口节点 chip，这里不再重复展示 -->
         </div>
+      </div>
+      <div class="ad-header-row ad-header-row-desc" v-if="canEdit || form.description">
+        <el-input
+          v-model="form.description"
+          size="small"
+          placeholder="接口描述（选填，如用途、负责人）"
+          maxlength="200"
+          :disabled="!canEdit"
+        />
       </div>
 
       <div class="ad-header-row ad-header-row-secondary">
@@ -53,6 +71,7 @@
             style="width: 130px"
             popper-class="match-type-popper"
             :disabled="!canEdit"
+            @change="onMatchTypeChange"
           >
             <el-option label="精确匹配" value="exact">
               <div class="mt-opt">
@@ -243,6 +262,7 @@
 </template>
 
 <script setup lang="ts">
+const emit = defineEmits<{ (e: 'api-basic-saved'): void }>()
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
@@ -297,6 +317,7 @@ const form = reactive<Partial<ApiItem>>({
   match_type: 'exact' as MatchType,
   priority: 0,
   name: '',
+  description: '',
 })
 
 // 记录上一次保存的 API 基本信息快照，判断顶部表单是否有未保存修改
@@ -470,6 +491,7 @@ async function load() {
       match_type: api.match_type,
       priority: api.priority,
       name: api.name || '',
+      description: api.description || '',
       project_id: api.project_id,
     })
     examples.value = ex
@@ -544,8 +566,39 @@ onBeforeRouteLeave(async (_to, _from, next) => {
   next(ok)
 })
 
+/** REQ-010：切离 template/regex 时，Path 条件提不出参数成死条件。
+ * 有残留则二次确认，确认后立即清除落库（结构性变更不等保存按钮）。 */
+async function onMatchTypeChange(v: string) {
+  if (!canEdit.value) return
+  if (v === 'template' || v === 'regex') return
+  const affected = examples.value.filter(
+    (e) => e.match_path_params && Object.keys(e.match_path_params).length > 0,
+  )
+  if (affected.length === 0) return
+  try {
+    await ElMessageBox.confirm(
+      `切换匹配方式后 ${affected.length} 个模板的 Path 条件将失效，是否一并清除？`,
+      '清理死条件',
+      { type: 'warning', confirmButtonText: '清除并继续', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  for (const ex of affected) {
+    const { data: updated } = await updateExample(ex.id, { match_path_params: null })
+    const idx = examples.value.findIndex((e) => e.id === ex.id)
+    if (idx >= 0) examples.value[idx] = updated
+  }
+  ElMessage.success(`已清除 ${affected.length} 个模板的 Path 条件`)
+}
+
 async function onSaveAll() {
   if (!canEdit.value) return
+  // REQ-001：名称必填，空名称禁存（否则目录树与日志无法辨识）
+  if (!(form.name || '').trim()) {
+    ElMessage.warning('请填写接口名称')
+    return
+  }
   saving.value = true
   try {
     let savedBasic = false
@@ -554,6 +607,8 @@ async function onSaveAll() {
       await updateApi(apiId.value, form)
       savedBasicSnapshot = JSON.stringify(form)
       savedBasic = true
+      // 名称/路径变了要同步左侧目录树显示
+      emit('api-basic-saved')
     }
     // 保存当前 Stub（如果有修改）—— onSave 内部会弹「已保存」
     if (stubDirty.value && editorRef.value?.onSave) {
@@ -836,6 +891,8 @@ function onDragEnd() {
 }
 .method-select { width: 88px; }
 .path-input { width: 300px; }
+.name-input { width: 220px; }
+.ad-header-row-desc { margin-top: 8px; }
 .ad-header-actions {
   display: flex;
   align-items: center;

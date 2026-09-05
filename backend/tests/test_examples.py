@@ -367,3 +367,36 @@ async def test_match_test_requires_member(session):
             json={"headers": {}, "query": {}},
         )
     assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_body_conds_rejected_on_bodiless_method(session):
+    """REQ-011：GET 接口配 Body 条件，创建/更新直接 400。"""
+    _, _, api = await _setup(session)  # GET /x
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/apis/{api.id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "bad", "match_body": {"a": "1"}},
+        )
+        assert r.status_code == 400, r.text
+        assert "body" in r.json()["message"].lower() or "Body" in r.json()["message"]
+        # POST 接口不受影响
+        api.method = "POST"
+        await session.commit()
+        r2 = await c.post(
+            f"/api/v1/apis/{api.id}/examples",
+            headers=_bearer("alice"),
+            json={"name": "ok", "match_body": {"a": "1"}},
+        )
+        assert r2.status_code == 201, r2.text
+        ex_id = r2.json()["id"]
+        # 切回 GET 后再更新 Body 条件同样被拦
+        api.method = "GET"
+        await session.commit()
+        r3 = await c.put(
+            f"/api/v1/examples/{ex_id}",
+            headers=_bearer("alice"),
+            json={"match_body": {"b": "2"}},
+        )
+        assert r3.status_code == 400, r3.text
