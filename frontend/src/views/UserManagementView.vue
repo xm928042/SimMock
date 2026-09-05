@@ -267,7 +267,7 @@
     </el-dialog>
 
     <!-- 已选清单：点“已选 N 个”查看，可逐个取消勾选 -->
-    <el-dialog v-model="selectedVisible" title="已选用户" width="480px">
+    <el-dialog v-model="selectedVisible" title="已选用户" width="640px">
       <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
         <el-table-column type="index" label="#" width="44" />
         <el-table-column prop="username" label="用户名" min-width="120" />

@@ -182,11 +182,21 @@
     <log-detail-drawer v-model:visible="detailOpen" :detail="detail" />
 
     <!-- 已选清单：点“已选 N 条”查看，可逐个取消勾选 -->
-    <el-dialog v-model="selectedVisible" title="已选日志" width="640px">
+    <el-dialog v-model="selectedVisible" title="已选日志" width="920px">
       <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
         <el-table-column type="index" label="#" width="44" />
         <el-table-column prop="request_method" label="方法" width="76" />
+        <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.api_name || '—' }}
+          </template>
+        </el-table-column>
         <el-table-column prop="request_path" label="路径" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="example_name" label="命中模板" min-width="120" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ row.example_name || '—' }}
+          </template>
+        </el-table-column>
         <el-table-column prop="response_status" label="状态" width="72" />
         <el-table-column prop="created_at" label="时间" width="160">
           <template #default="{ row }">
