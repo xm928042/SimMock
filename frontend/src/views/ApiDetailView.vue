@@ -480,6 +480,9 @@ async function onBatchDeleteStubs() {
  * - 路径里的 {param} 不替换，让测试工程师自己改成具体值
  */
 const mockUrl = computed(() => buildMockUrl(workbenchProject?.value, form.path))
+/** REQ-003：复制用 URL——{param} 占位替换为示例值 1，直接 curl 可调通 */
+const mockUrlForCopy = computed(() => mockUrl.value.replace(/\{[^/]+\}/g, '1'))
+const mockUrlHasParams = computed(() => /\{[^/]+\}/.test(mockUrl.value))
 
 /**
  * 试一试用的 mock 基础 URL：origin + base_path（不带 api path）。
@@ -513,18 +516,49 @@ async function copyToClipboard(text: string) {
 }
 
 async function onCopyMockUrl() {
-  await copyToClipboard(mockUrl.value)
-  ElMessage.success('Mock URL 已复制到剪贴板')
+  await copyToClipboard(mockUrlForCopy.value)
+  ElMessage.success(
+    mockUrlHasParams.value
+      ? 'Mock URL 已复制（{param} 已替换为 1，可在试一试中修改）'
+      : 'Mock URL 已复制到剪贴板',
+  )
+}
+
+/** 当前模板 equalTo 条件 → curl 的 query/header（REQ-003 开箱可命中） */
+function condEqualPairs(obj: any): [string, string][] {
+  const out: [string, string][] = []
+  if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      const vv: any = v
+      if (vv && typeof vv === 'object' && (vv.operator || 'equalTo') === 'equalTo') {
+        out.push([k, String(vv.value ?? '')])
+      } else if (typeof vv === 'string') {
+        out.push([k, vv])
+      }
+    }
+  }
+  return out
 }
 
 async function onCopyCurl() {
-  // 简易 curl 拼装：方法 + URL；POST/PUT 留个 -d '' 占位提示用户填 body
   const method = (form.method || 'GET').toUpperCase()
   const hasBody = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
-  const parts = ['curl -i', `-X ${method}`, `'${mockUrl.value}'`]
+  let url = mockUrlForCopy.value
+  const ex = currentExample.value
+  const qrys = condEqualPairs((ex as any)?.match_query)
+  if (qrys.length) {
+    const sep = url.includes('?') ? '&' : '?'
+    url += sep + qrys.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')
+  }
+  const parts = ['curl -i', `-X ${method}`, `'${url}'`]
+  for (const [k, v] of condEqualPairs((ex as any)?.match_headers)) {
+    parts.push(`-H '${k}: ${v}'`)
+  }
   if (hasBody) parts.push(`-H 'Content-Type: application/json' -d '{}'`)
   await copyToClipboard(parts.join(' '))
-  ElMessage.success('curl 命令已复制')
+  ElMessage.success(
+    qrys.length ? 'curl 命令已复制（含当前模板的查询参数）' : 'curl 命令已复制',
+  )
 }
 
 watch(apiId, load, { immediate: true })

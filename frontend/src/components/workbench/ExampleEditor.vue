@@ -121,6 +121,9 @@
              <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
               </el-tooltip>
+              <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
+              </el-tooltip>
               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
@@ -151,6 +154,9 @@
               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
               </el-tooltip>
+              <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
+              </el-tooltip>
               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
@@ -180,6 +186,9 @@
              <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :disabled="readonly" placeholder="值" size="small" class="ee-match-val" />
               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+              </el-tooltip>
+              <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
               </el-tooltip>
               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
@@ -228,7 +237,10 @@
                <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                </el-tooltip>
-               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
+               <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
+              </el-tooltip>
+              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
@@ -793,8 +805,27 @@ const matchConditions = ref<Record<MatchGroup, MatchCondition[]>>({
 
 const matchHeaderPreset = ref('')
 
-function getMatchOperatorHelp(op: string): string {
-  const help: Record<string, string> = {
+/** REQ-016：正则行内测试（JS RegExp，search 语义，与 Python 基本一致） */
+async function testMatchRegex(item: MatchCondition) {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      '输入样例值试匹配（浏览器端校验，仅供参考）',
+      '正则测试',
+      { confirmButtonText: '测试', cancelButtonText: '取消' },
+    )
+    let hit = false
+    try {
+      hit = new RegExp(item.value || '', item.caseInsensitive ? 'i' : '').test(value || '')
+    } catch (e: any) {
+      ElMessage.error(`正则非法：${e?.message || e}`)
+      return
+    }
+    if (hit) ElMessage.success('命中：样例符合该正则')
+    else ElMessage.warning('未命中：样例不符合该正则')
+  } catch { /* 用户取消 */ }
+}
+
+function getMatchOperatorHelp(op: string): string {  const help: Record<string, string> = {
     equalTo: '精确匹配值，可开启忽略大小写',
     contains: '值包含指定子串即命中',
     notContains: '值不包含指定子串即命中',
