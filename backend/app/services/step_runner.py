@@ -339,14 +339,30 @@ async def execute_operation(
 
 async def execute_pre_steps(
     ops: list[tuple[BankOperation, DataSource | None]],
+    steps: list[dict] | None = None,
 ) -> dict[str, Any]:
     """按序执行 example.pre_steps 引用的银行操作，返回银行变量 dict。
 
     ops 的顺序即执行顺序；每个操作的结果按其 capture_rules 提取并合并进
     同一个 ${vars.bank.*} 命名空间（同名变量后执行的覆盖先执行的）。
+
+    REQ-048 降级：steps[i] 可带 {"required": false, "fallback": {var: 值}}；
+    可选步骤失败时记日志、用 fallback 变量继续；默认 required=true 保持旧语义。
     """
     bank: dict[str, Any] = {}
-    for op, ds in ops:
-        result = await execute_operation(op, ds)
+    for i, (op, ds) in enumerate(ops):
+        cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
+        try:
+            result = await execute_operation(op, ds)
+        except Exception as e:
+            if cfg.get("required", True):
+                raise
+            logging.getLogger(__name__).warning(
+                "前置步骤 %r 执行失败已跳过（optional）：%s: %s",
+                op.name, type(e).__name__, e)
+            fb = cfg.get("fallback") or {}
+            if isinstance(fb, dict):
+                bank.update(fb)
+            continue
         bank.update(capture_values(result, op.capture_rules))
     return bank

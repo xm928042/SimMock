@@ -274,7 +274,7 @@ async function onCreate() {
 }
 
 async function onDeleteAsk(row: Project) {
-  const ok = await confirmAction(`确认删除项目「${row.name}」？删除后不可恢复`, '删除确认')
+  const ok = await confirmAction(`确认删除项目「${row.name}」？删除后可在审计日志中还原`, '删除确认')
   if (ok) await onDelete(row)
 }
 async function onDelete(row: Project) {

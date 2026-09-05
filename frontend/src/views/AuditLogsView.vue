@@ -244,10 +244,10 @@ function changeSummary(row: AuditLogEntry): string {
   return summarizeAuditDiff(row.snapshot_before, row.snapshot_after)
 }
 
-const RESTORABLE_TYPES = new Set(['api', 'example', 'directory'])
+const RESTORABLE_TYPES = new Set(['api', 'example', 'directory', 'project'])
 const restoringId = ref<number | null>(null)
 
-/** 只允许还原 update/delete + api/example/directory 三种资源 */
+/** 只允许还原 update/delete；project 仅 admin 可还（后端 403 兜底） */
 function canRestore(row: AuditLogEntry) {
   if (row.action === 'create') return false
   if (!RESTORABLE_TYPES.has(row.resource_type)) return false

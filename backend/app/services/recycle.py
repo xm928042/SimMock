@@ -187,3 +187,95 @@ async def restore_directory_tree(
             "apis": snapshot.get("apis") or []}
     parent_id = (node["directory"].get("parent_id", 0)) or 0
     return await _restore_tree_node(session, project_id, node, parent_id)
+
+
+async def dump_project_full(session: AsyncSession, project) -> dict[str, Any]:
+    """项目全量快照：自身 + 根目录树 + 根接口 + 成员（REQ-030 删项目可还原）。"""
+    from app.models.project import ProjectMember
+    from app.schemas.project import ProjectRead
+
+    roots = (
+        (
+            await session.execute(
+                select(Directory)
+                .where(Directory.project_id == project.id, Directory.parent_id == 0)
+                .order_by(Directory.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    root_apis = (
+        (
+            await session.execute(
+                select(Api)
+                .where(Api.project_id == project.id, Api.directory_id == 0)
+                .order_by(Api.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    members = (
+        (await session.execute(select(ProjectMember).where(ProjectMember.project_id == project.id)))
+        .scalars()
+        .all()
+    )
+    snap: dict[str, Any] = ProjectRead.model_validate(project).model_dump(mode="json")
+    snap["directories"] = [await dump_directory_tree(session, d) for d in roots]
+    snap["root_apis"] = [await dump_api_full(session, a) for a in root_apis]
+    snap["members"] = [{"user_id": m.user_id} for m in members]
+    return snap
+
+
+async def restore_project_from_snapshot(
+    session: AsyncSession, snapshot: dict[str, Any], *, fallback_owner_id: int
+) -> Any:
+    """用项目快照重建项目（新 ID）。code 冲突自动加 -restored 后缀；
+    原负责人不存在则由操作人接管；成员仅恢复仍存在的用户。"""
+    from app.models.project import Project, ProjectMember
+    from app.models.user import User
+
+    code = snapshot.get("code") or "restored"
+    base, i = code, 2
+    while (
+        await session.execute(select(Project.id).where(Project.code == code))
+    ).scalar_one_or_none() is not None:
+        code = f"{base}-restored" if i == 2 else f"{base}-restored-{i}"
+        i += 1
+    owner_id = snapshot.get("owner_id") or fallback_owner_id
+    if (
+        await session.execute(select(User.id).where(User.id == owner_id))
+    ).scalar_one_or_none() is None:
+        owner_id = fallback_owner_id
+    project = Project(
+        code=code,
+        name=snapshot.get("name") or code,
+        description=snapshot.get("description"),
+        base_path=snapshot.get("base_path") or "/",
+        global_headers=snapshot.get("global_headers"),
+        owner_id=owner_id,
+        is_public=bool(snapshot.get("is_public")),
+    )
+    session.add(project)
+    await session.flush()
+    await session.refresh(project)
+    for m in snapshot.get("members") or []:
+        uid = (m or {}).get("user_id")
+        if not uid or uid == owner_id:
+            continue
+        exists = (
+            await session.execute(select(User.id).where(User.id == uid))
+        ).scalar_one_or_none()
+        if exists is None:
+            continue
+        session.add(ProjectMember(project_id=project.id, user_id=uid))
+    for node in snapshot.get("directories") or []:
+        d_snap = node.get("directory") or {}
+        if (d_snap.get("parent_id", 0) or 0) != 0:
+            continue  # 脏快照防御：顶层只收 parent 0
+        await _restore_tree_node(session, project.id, node, 0)
+    for api_snap in snapshot.get("root_apis") or []:
+        await restore_api_from_snapshot(session, project.id, api_snap, directory_id=0)
+    await session.flush()
+    return project

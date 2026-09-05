@@ -14,7 +14,7 @@ class AuditLogRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    project_id: int
+    project_id: int | None = None  # 项目删除后级联置空（余烬记录）
     user_id: int | None
     username: str
     action: str

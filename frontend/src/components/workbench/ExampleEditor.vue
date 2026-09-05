@@ -276,6 +276,15 @@
                 <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
                   :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
               </el-select>
+              <el-tooltip content="失败继续：该步骤失败时跳过（用兜底变量）而不是整单 500" placement="top">
+                <el-checkbox
+                  :model-value="step.required === false"
+                  :disabled="readonly"
+                  size="small"
+                  class="ee-prestep-optional"
+                  @change="(v: boolean) => { step.required = v ? false : undefined }"
+                >失败继续</el-checkbox>
+              </el-tooltip>
               <el-button v-if="!readonly" size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
             </div>
             <div class="ee-prestep-actions">

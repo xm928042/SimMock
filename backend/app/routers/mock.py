@@ -80,15 +80,23 @@ async def _run_example_pre_steps(
     """解析并按序执行 example.pre_steps 引用的数据银行操作。
 
     steps 形如 [{"op_id": 5}, {"op_id": 6}]；操作必须属于同一项目。
+    步骤可带可选降级配置 {"op_id": 5, "required": false, "fallback": {"token": "x"}}
+    （REQ-048）：可选步骤失败时用 fallback 变量继续，不阻断渲染。
     返回捕获出的银行变量 dict（注入 ${vars.bank.*}）。
     """
     ops: list = []
+    cfgs: list = []
     for step in steps or []:
         if not isinstance(step, dict) or not step.get("op_id"):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
-                'pre_steps 元素必须是 {"op_id": <数据银行操作ID>}',
+                'pre_steps 元素必须是 {"op_id": <数据银行操作ID>}，'
+                '可附带 "required": false 与 "fallback": {变量: 值}',
             )
+        fb = step.get("fallback", None)
+        if fb is not None and not isinstance(fb, dict):
+            raise AppError(ErrorCode.BAD_REQUEST, "pre_steps fallback 必须是对象")
+        cfgs.append(step)
         op = (
             await session.execute(
                 select(BankOperation).where(
@@ -117,7 +125,7 @@ async def _run_example_pre_steps(
                 )
             ).scalar_one_or_none()
         ops.append((op, ds))
-    return await execute_pre_steps(ops)
+    return await execute_pre_steps(ops, cfgs)
 
 
 @router.api_route(

@@ -3,7 +3,7 @@ import api from './client'
 
 export interface AuditLogEntry {
   id: number
-  project_id: number
+  project_id: number | null
   user_id: number | null
   username: string
   action: 'create' | 'update' | 'delete'

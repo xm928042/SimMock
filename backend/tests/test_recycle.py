@@ -142,3 +142,71 @@ async def test_single_example_restore_keeps_all_fields(session):
         assert b.match_body == {"amt": "1"} and b.match_mode == "any"
         assert b.pre_steps == [{"op_id": 9}] and b.response_format == "json"
         assert b.is_default is False  # 单条还原强制非默认，防顶掉
+
+
+@pytest.mark.asyncio
+async def test_project_delete_then_admin_restore(session):
+    """REQ-030：删项目全量快照 → admin 还原整项目（含目录/接口/模板/成员）。"""
+    admin = User(username="admin", password_hash=hash_password("p"), is_admin=True)
+    session.add(admin)
+    await session.commit()
+    await session.refresh(admin)
+    u = User(username="mem", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    from app.models.project import ProjectMember
+
+    p = Project(code="delme", name="删我", owner_id=admin.id, base_path="/b",
+                global_headers={"X-G": "1"})
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    session.add(ProjectMember(project_id=p.id, user_id=u.id))
+    d = Directory(project_id=p.id, parent_id=0, name="d")
+    session.add(d)
+    await session.commit()
+    await session.refresh(d)
+    a = Api(project_id=p.id, directory_id=d.id, method="GET", path="/x", name="X")
+    session.add(a)
+    await session.commit()
+    await session.refresh(a)
+    session.add(ApiExample(api_id=a.id, name="ok", is_default=True,
+                           match_query={"q": "1"}, response_body='{"r":1}'))
+    await session.commit()
+    pid = p.id
+
+    def _bearer2(name: str) -> dict:
+        return {"Authorization": f"Bearer {create_access_token(name)}"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.delete(f"/api/v1/projects/{pid}", headers=_bearer2("admin"))
+        assert r.status_code == 204, r.text
+        gone = (await session.execute(select(Project).where(Project.id == pid))).scalars().all()
+        # 注意：测试会话快照，用新会话确认删除
+        await session.close()
+        from app.db import SessionLocal as _SL
+        async with _SL() as s2:
+            assert (await s2.execute(select(Project).where(Project.id == pid))).scalars().all() == []
+            logs = await c.get("/api/v1/audit-logs?action=delete&resource_type=project&page_size=10",
+                               headers=_bearer2("admin"))
+            assert logs.status_code == 200, logs.text
+            items = [i for i in logs.json()["items"] if (i.get("resource_name") or "") == "删我"]
+            assert items, logs.text[:300]
+            lid = items[0]["id"]
+            # 非 admin 不能还原已删项目
+            rf = await c.post(f"/api/v1/audit-logs/{lid}/restore", headers=_bearer2("mem"))
+            assert rf.status_code == 403, rf.text
+            rr = await c.post(f"/api/v1/audit-logs/{lid}/restore", headers=_bearer2("admin"))
+            assert rr.status_code == 200, rr.text
+        async with _SL() as s3:
+            back = (await s3.execute(select(Project).where(Project.code == "delme"))).scalars().all()
+            assert len(back) == 1 and back[0].base_path == "/b"
+            assert back[0].global_headers == {"X-G": "1"}
+            apis = (await s3.execute(select(Api).where(Api.project_id == back[0].id))).scalars().all()
+            assert [x.path for x in apis] == ["/x"]
+            exs = (await s3.execute(select(ApiExample).where(ApiExample.api_id == apis[0].id))).scalars().all()
+            assert len(exs) == 1 and exs[0].match_query == {"q": "1"} and exs[0].is_default is True
+            mems = (await s3.execute(
+                select(ProjectMember).where(ProjectMember.project_id == back[0].id))).scalars().all()
+            assert [m.user_id for m in mems] == [u.id]

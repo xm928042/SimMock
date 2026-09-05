@@ -37,6 +37,7 @@ from app.services.recycle import (
     restore_api_from_snapshot,
     restore_directory_tree,
     restore_example_from_snapshot,
+    restore_project_from_snapshot,
 )
 
 router = APIRouter()
@@ -123,10 +124,13 @@ async def list_all_audit_logs(
         )
     )
 
-    base = select(AuditLog).where(AuditLog.project_id.in_(accessible_projects))
-    count_base = select(func.count(AuditLog.id)).where(
-        AuditLog.project_id.in_(accessible_projects)
-    )
+    scope = AuditLog.project_id.in_(accessible_projects)
+    if getattr(current_user, "is_admin", False):
+        # admin 额外可见 project_id 为 NULL 的记录——正是已删项目的审计余烬
+        # （删项目级联把 project_id 置空），否则删项目还原无入口
+        scope = or_(scope, AuditLog.project_id.is_(None))
+    base = select(AuditLog).where(scope)
+    count_base = select(func.count(AuditLog.id)).where(scope)
     base = _apply_filters(base, resource_type, action, user_id, project_id)
     count_base = _apply_filters(count_base, resource_type, action, user_id, project_id)
 
@@ -153,8 +157,8 @@ async def list_all_audit_logs(
 # 还原接口
 # ---------------------------------------------------------------------------
 
-# 允许还原的资源类型；member/project 不在白名单
-_RESTORABLE_TYPES = {"api", "example", "directory"}
+# 允许还原的资源类型；member 不在白名单（project 可还原但仅 admin 可操作）
+_RESTORABLE_TYPES = {"api", "example", "directory", "project"}
 
 # 这些字段不应被快照覆盖（自动生成或不可变）
 _PROTECTED_FIELDS = {"id", "created_at", "updated_at", "project_id", "api_id"}
@@ -317,11 +321,23 @@ async def restore_audit_log(
             "create 操作不支持还原，请直接删除资源",
         )
 
-    # 权限：必须是项目成员
-    project = await load_project_or_404(session, log.project_id)
-    await assert_member_strict(session, project, current_user)
+    # 权限：项目还原（原项目已不存在）仅 admin 可操作，其余必须是项目成员
+    if log.resource_type == "project":
+        if not getattr(current_user, "is_admin", False):
+            raise AppError(ErrorCode.FORBIDDEN, "仅管理员可还原已删除的项目")
+        project = None
+    else:
+        project = await load_project_or_404(session, log.project_id)
+        await assert_member_strict(session, project, current_user)
 
-    if log.resource_type == "api":
+    if log.resource_type == "project":
+        resource = await restore_project_from_snapshot(
+            session, log.snapshot_before or {}, fallback_owner_id=current_user.id
+        )
+        resource_name = resource.name
+        resource_id = resource.id
+        before_snapshot, after_snapshot = None, {"id": resource.id, "code": resource.code}
+    elif log.resource_type == "api":
         resource, before_snapshot, after_snapshot = await _restore_api(
             session, log, current_user
         )

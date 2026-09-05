@@ -19,6 +19,7 @@ from app.schemas.project import (
 )
 from app.services.audit_writer import write_audit
 from app.services.cascade import cascade_delete_projects
+from app.services.recycle import dump_project_full
 
 router = APIRouter()
 
@@ -191,8 +192,9 @@ async def delete_project(
 
     级联删除：DDL 不建外键，这里手动按 example→api→directory→member→audit_log→project
     顺序删子表（request_logs 无外键、不级联，保留原行为）。
+    REQ-030：删前全量快照进审计（审计记录本身比项目活得久），误删后 admin 可还原。
     """
-    snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
+    snapshot_before = await dump_project_full(session, project)
     await write_audit(
         session,
         project_id=project.id,
