@@ -38,6 +38,15 @@
             <el-option label="管理员" value="admin" />
             <el-option label="普通用户" value="normal" />
           </el-select>
+          <el-select
+            v-model="statusFilter"
+            placeholder="状态"
+            clearable
+            style="width: 110px"
+          >
+            <el-option label="正常" value="normal" />
+            <el-option label="已禁用" value="disabled" />
+          </el-select>
           <el-button :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
           <el-button @click="onResetFilters">重置</el-button>
           <el-button type="primary" :icon="Plus" @click="openCreateDialog">新建用户</el-button>
@@ -234,9 +243,21 @@
       </template>
     </el-dialog>
 
+    <!-- 批量结果明细：成功数 + 逐条失败原因 -->
+    <el-dialog v-model="batchResultVisible" title="批量操作结果" width="520px">
+      <p>成功 {{ batchResult.success }} 个，失败 {{ batchResult.failed.length }} 个</p>
+      <el-table :data="batchResult.failed" empty-text="无" max-height="300">
+        <el-table-column label="用户" min-width="140">
+          <template #default="{ row }">{{ row.username || row.user_id }}</template>
+        </el-table-column>
+        <el-table-column prop="message" label="失败原因" min-width="200" />
+      </el-table>
+      <template #footer>
+        <el-button type="primary" @click="batchResultVisible = false">知道了</el-button>
+      </template>
+    </el-dialog>
     <!-- 批量重置密码 -->
-    <el-dialog v-model="batchResetVisible" title="批量重置密码" width="460px">
-      <p class="um-batchreset-tip">
+    <el-dialog v-model="batchResetVisible" title="批量重置密码" width="460px">      <p class="um-batchreset-tip">
         将把选中 {{ selectedCount }} 个用户（{{ batchResetNames }}）的密码重置为下方新密码。
       </p>
       <el-form
@@ -365,6 +386,7 @@ const loading = ref(false)
 const rows = ref<UserBrief[]>([])
 const kw = ref('')
 const roleFilter = ref<'' | 'admin' | 'normal'>('')
+const statusFilter = ref<'' | 'normal' | 'disabled'>('')
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -380,6 +402,9 @@ async function load() {
       ...(roleFilter.value === 'admin'
         ? { is_admin: true }
         : roleFilter.value === 'normal' ? { is_admin: false } : {}),
+      ...(statusFilter.value === 'disabled'
+        ? { is_disabled: true }
+        : statusFilter.value === 'normal' ? { is_disabled: false } : {}),
       page: page.value,
       page_size: pageSize.value,
     })
@@ -417,6 +442,7 @@ function onSizeChange() {
 function onResetFilters() {
   kw.value = ''
   roleFilter.value = ''
+  statusFilter.value = ''
   onQuery()
 }
 
@@ -521,10 +547,17 @@ function toastBatchResult(verb: string, res: UserBatchResult) {
   if (res.failed.length === 0) {
     ElMessage.success(`已${verb}${res.success}个用户`)
   } else {
-    const reasons = res.failed.map(f => `${f.username || f.user_id}：${f.message}`).join('；')
-    ElMessage.warning(`${verb}完成：成功${res.success}个，失败${res.failed.length}个（${reasons}）`)
+    batchResult.value = { verb, success: res.success, failed: res.failed }
+    batchResultVisible.value = true
   }
 }
+/** 批量结果明细（成功数 + 逐条失败原因） */
+const batchResultVisible = ref(false)
+const batchResult = ref<{ verb: string; success: number; failed: { user_id?: number; username?: string | null; message: string }[] }>({
+  verb: '',
+  success: 0,
+  failed: [],
+})
 async function onBatchDeleteAsk() {
   if (batchDeleteForbidden.value !== '') return
   const targets = [...selectedList.value]

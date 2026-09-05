@@ -2,7 +2,9 @@
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from app.main import app
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.security import hash_password, create_access_token
 
@@ -270,3 +272,33 @@ async def test_transfer_owner_only_owner(session):
             json={"user_id": alice_id},
         )
         assert r.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_batch_add_members_mixed(session):
+    """REQ-032：批量添加逐行成功/失败，单行失败不影响其他。"""
+    owner = User(username="owner", password_hash=hash_password("p"))
+    session.add(owner)
+    session.add(User(username="u1", password_hash=hash_password("p")))
+    session.add(User(username="u2", password_hash=hash_password("p")))
+    await session.commit()
+    await session.refresh(owner)
+    p = Project(code="mb", name="mb", owner_id=owner.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    u2 = (await session.execute(select(User).where(User.username == "u2"))).scalars().one()
+    session.add(ProjectMember(project_id=p.id, user_id=u2.id))
+    await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/members/batch",
+            headers=_bearer("owner"),
+            json={"usernames": ["u1", "u2", "ghost", "owner", "", "u1"]},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["added"] == ["u1"]
+    assert {f["username"]: f["message"] for f in body["failed"]} == {
+        "u2": "已是成员", "ghost": "用户不存在", "owner": "owner 无需添加",
+    }

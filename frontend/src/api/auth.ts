@@ -104,7 +104,7 @@ export interface UserListResponse {
 }
 
 /** 列出用户（admin）。支持 q（用户名/姓名模糊）+ is_admin（角色）服务端筛选 + 分页。 */
-export function listUsers(params?: { q?: string; is_admin?: boolean; page?: number; page_size?: number }) {
+export function listUsers(params?: { q?: string; is_admin?: boolean; is_disabled?: boolean; page?: number; page_size?: number }) {
   return api.get<UserListResponse>('/api/v1/users', { params })
 }
 

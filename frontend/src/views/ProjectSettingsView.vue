@@ -99,6 +99,9 @@
           <el-button type="primary" :loading="addingMember" @click="onAddMember">
             添加成员
           </el-button>
+          <el-button plain @click="batchAddVisible = true">
+            批量添加
+          </el-button>
         </div>
 
         <el-table :data="pagedMembers" stripe empty-text="暂无成员">
@@ -339,9 +342,29 @@
       </template>
     </el-dialog>
 
+    <!-- 批量添加成员：一行一个用户名，也支持逗号分隔 -->
+    <el-dialog v-model="batchAddVisible" title="批量添加成员" width="520px">
+      <el-input
+        v-model="batchAddText"
+        type="textarea"
+        :rows="6"
+        placeholder="每行一个用户名，也可用逗号分隔"
+      />
+      <div v-if="batchAddResult" class="batch-add-result">
+        <p>成功 {{ batchAddResult.added.length }} 个，失败 {{ batchAddResult.failed.length }} 个</p>
+        <el-table v-if="batchAddResult.failed.length" :data="batchAddResult.failed" size="small" max-height="200">
+          <el-table-column prop="username" label="用户名" min-width="140" />
+          <el-table-column prop="message" label="原因" min-width="180" />
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button @click="batchAddVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="batchAdding" @click="onBatchAdd">添加</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 负责人主动让位：必须选一位成员接任，保证项目始终有负责人 -->
-    <el-dialog v-model="transferDialogVisible" title="设为普通成员" width="440px">
-      <p style="margin: 0 0 12px; color: var(--mp-color-text-regular); font-size: 13.5px">
+    <el-dialog v-model="transferDialogVisible" title="设为普通成员" width="440px">      <p style="margin: 0 0 12px; color: var(--mp-color-text-regular); font-size: 13.5px">
         选择一位成员接任负责人，你将自动变为普通成员。
       </p>
       <el-select
@@ -389,6 +412,7 @@ import {
 } from '@/api/projects'
 import {
   addMember,
+  batchAddMembers,
   listMembers,
   removeMember,
   transferOwner,
@@ -673,6 +697,27 @@ async function doTransfer(userId: number) {
   }
 }
 
+/** REQ-032：批量添加成员 */
+const batchAddVisible = ref(false)
+const batchAdding = ref(false)
+const batchAddText = ref('')
+const batchAddResult = ref<{ added: string[]; failed: { username: string; message: string }[] } | null>(null)
+async function onBatchAdd() {
+  const names = batchAddText.value.split(/[\n,，]/).map((s) => s.trim()).filter(Boolean)
+  if (!names.length) {
+    ElMessage.warning('请先输入用户名')
+    return
+  }
+  batchAdding.value = true
+  try {
+    const { data } = await batchAddMembers(projectId.value, [...new Set(names)])
+    batchAddResult.value = data
+    if (data.failed.length === 0) ElMessage.success(`已添加 ${data.added.length} 个成员`)
+    await loadMembers()
+  } finally {
+    batchAdding.value = false
+  }
+}
 /** REQ-058：项目级 API 令牌（CI 服务账号），仅负责人管理 */
 interface ProjectToken {
   id: number

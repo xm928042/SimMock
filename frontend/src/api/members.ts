@@ -26,6 +26,13 @@ export function addMember(projectId: number, username: string) {
   )
 }
 
+/** 批量添加成员（一行一个用户名，也支持逗号分隔） */
+export function batchAddMembers(projectId: number, usernames: string[]) {
+  return api.post<{ added: string[]; failed: { username: string; message: string }[] }>(
+    `/api/v1/projects/${projectId}/members/batch`,
+    { usernames },
+  )
+}
 /** 移除成员（传 user_id，后端路由为 /members/{user_id}） */
 export function removeMember(projectId: number, userId: number) {
   return api.delete(

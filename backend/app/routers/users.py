@@ -117,17 +117,20 @@ async def list_users(
     _: Annotated[User, Depends(require_admin)],
     q: Annotated[str | None, Query(description="按用户名/姓名模糊搜索")] = None,
     is_admin: Annotated[bool | None, Query(description="按角色筛选：true=管理员，false=普通用户")] = None,
+    is_disabled: Annotated[bool | None, Query(description="按状态筛选：true=已禁用，false=正常")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
     """列出用户。仅 admin 可调，按 id 升序分页返回。
-    支持 q（用户名/姓名模糊）+ is_admin（角色）服务端筛选，替代前端内存过滤。"""
+    支持 q（用户名/姓名模糊）+ is_admin（角色）+ is_disabled（状态）服务端筛选，替代前端内存过滤。"""
     stmt = select(User)
     if q and q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(or_(User.username.like(like), User.display_name.like(like)))
     if is_admin is not None:
         stmt = stmt.where(User.is_admin.is_(is_admin))
+    if is_disabled is not None:
+        stmt = stmt.where(User.is_disabled.is_(is_disabled))
 
     total = (
         await session.execute(select(func.count()).select_from(stmt.subquery()))

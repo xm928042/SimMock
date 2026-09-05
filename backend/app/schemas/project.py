@@ -58,6 +58,22 @@ class MemberAdd(BaseModel):
     username: str = Field(..., min_length=1, max_length=50, description="要添加成员的用户名")
 
 
+class MemberBatchFailure(BaseModel):
+    username: str
+    message: str
+
+
+class MemberBatchAdd(BaseModel):
+    """批量添加成员请求体（一行一个用户名，也支持逗号分隔）。"""
+
+    usernames: list[str] = Field(default_factory=list, max_length=100)
+
+
+class MemberBatchResult(BaseModel):
+    added: list[str] = Field(default_factory=list)
+    failed: list[MemberBatchFailure] = Field(default_factory=list)
+
+
 class OwnerTransfer(BaseModel):
     """转让负责人请求体。仅项目成员可接任（先加为成员再转让）。"""
 

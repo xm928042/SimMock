@@ -11,7 +11,14 @@ from app.deps import get_current_user, require_member, require_owner
 from app.errors import AppError, ErrorCode
 from app.models.project import Project, ProjectMember
 from app.models.user import User
-from app.schemas.project import MemberAdd, OwnerTransfer, ProjectMemberRead
+from app.schemas.project import (
+    MemberAdd,
+    MemberBatchAdd,
+    MemberBatchFailure,
+    MemberBatchResult,
+    OwnerTransfer,
+    ProjectMemberRead,
+)
 from app.services.audit_writer import write_audit
 
 router = APIRouter()
@@ -122,6 +129,70 @@ async def add_member(
         role=member.role,
         joined_at=member.joined_at,
     )
+
+
+@router.post(
+    "/projects/{project_id}/members/batch",
+    response_model=MemberBatchResult,
+)
+async def batch_add_members(
+    body: MemberBatchAdd,
+    project: Annotated[Project, Depends(require_owner)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    """REQ-032：批量添加成员（换行/逗号分隔，一行一个用户名）。
+
+    逐行返回成功/失败，单行失败不影响其他行；整体一次提交。
+    """
+    names: list[str] = []
+    for raw in body.usernames or []:
+        for part in str(raw).replace(",", "\n").split("\n"):
+            name = part.strip()
+            if name and name not in names:
+                names.append(name)
+    if len(names) > 50:
+        raise AppError(ErrorCode.BAD_REQUEST, "单次最多添加 50 个成员")
+
+    added: list[str] = []
+    failed: list[MemberBatchFailure] = []
+    for name in names:
+        target = (
+            await session.execute(select(User).where(User.username == name))
+        ).scalar_one_or_none()
+        if target is None:
+            failed.append(MemberBatchFailure(username=name, message="用户不存在"))
+            continue
+        if target.id == project.owner_id:
+            failed.append(MemberBatchFailure(username=name, message="owner 无需添加"))
+            continue
+        exists = (
+            await session.execute(
+                select(ProjectMember).where(
+                    ProjectMember.project_id == project.id,
+                    ProjectMember.user_id == target.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if exists:
+            failed.append(MemberBatchFailure(username=name, message="已是成员"))
+            continue
+        session.add(ProjectMember(project_id=project.id, user_id=target.id, role="member"))
+        added.append(name)
+    if added:
+        await write_audit(
+            session,
+            project_id=project.id,
+            user=current_user,
+            action="create",
+            resource_type="member",
+            resource_id=None,
+            resource_name=f"批量添加 {len(added)} 人",
+            snapshot_before=None,
+            snapshot_after={"usernames": added},
+        )
+    await session.commit()
+    return MemberBatchResult(added=added, failed=failed)
 
 
 @router.delete(
