@@ -13,6 +13,7 @@
 """
 
 from typing import Annotated, Any
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import delete, select, update, func as sa_func
@@ -466,7 +467,7 @@ async def clone_example(
             )
         ).all()
     }
-    base_name = f"{source.name}（副本）"
+    base_name = f"{source.name}（副本-{datetime.now().strftime('%H%M')}）"
     new_name = base_name
     suffix = 2
     while new_name in existing_names:

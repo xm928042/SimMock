@@ -191,7 +191,7 @@ async def test_clone_example_copies_fields_and_renames(session):
         )
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["name"] == "ok（副本）"
+    import re as _re; assert _re.fullmatch(r"ok（副本-\d{4}）", body["name"]), body["name"]
     assert body["status_code"] == 200
     assert body["response_body"] == '{"ok":true}'
     assert body["response_headers"] == {"X-Src": "1"}
@@ -223,9 +223,9 @@ async def test_clone_example_handles_name_conflict(session):
         r3 = await c.post(
             f"/api/v1/examples/{src.id}/clone", headers=_bearer("alice")
         )
-    assert r1.json()["name"] == "ok（副本）"
-    assert r2.json()["name"] == "ok（副本）-2"
-    assert r3.json()["name"] == "ok（副本）-3"
+    import re as _re2; assert _re2.fullmatch(r"ok（副本-\d{4}）", r1.json()["name"]), r1.json()["name"]
+    assert r2.json()["name"].endswith("-2")
+    assert r3.json()["name"].endswith("-3")
 
 
 @pytest.mark.asyncio

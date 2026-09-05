@@ -138,9 +138,18 @@
           <span class="sl-title">响应模板 ({{ examples.length }})</span>
           <div class="sl-head-actions" v-if="canEdit">
             <el-tooltip content="新增响应模板" placement="bottom">
-              <el-button size="small" type="primary" plain @click="onCreateExample">
-                <el-icon><plus /></el-icon>
-              </el-button>
+              <el-dropdown trigger="click" @command="onCreateExample">
+                <el-button size="small" type="primary" plain>
+                  <el-icon><plus /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="blank">空 JSON</el-dropdown-item>
+                    <el-dropdown-item command="page">列表分页</el-dropdown-item>
+                    <el-dropdown-item command="error">错误体</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </el-tooltip>
             <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom">
               <el-button
@@ -706,13 +715,26 @@ async function onSaveAll() {
   }
 }
 
-async function onCreateExample() {
+/** REQ-006：新建三选一（空 JSON / 列表分页 / 错误体） */
+const STUB_TEMPLATES: Record<string, { status_code: number; body: string }> = {
+  blank: { status_code: 200, body: '{\n  "ok": true\n}' },
+  page: {
+    status_code: 200,
+    body: '{\n  "code": 0,\n  "message": "ok",\n  "data": {\n    "list": [],\n    "total": 0,\n    "page": 1,\n    "page_size": 20\n  }\n}',
+  },
+  error: {
+    status_code: 400,
+    body: '{\n  "code": 40001,\n  "message": "参数错误"\n}',
+  },
+}
+async function onCreateExample(kind: string = 'blank') {
   if (!canEdit.value) return
+  const tpl = STUB_TEMPLATES[kind] || STUB_TEMPLATES.blank
   const { data } = await createExample(apiId.value, {
     name: `响应 ${examples.value.length + 1}`,
-    status_code: 200,
+    status_code: tpl.status_code,
     is_default: examples.value.length === 0,
-    response_body: '{\n  "ok": true\n}',
+    response_body: tpl.body,
     response_headers: { 'Content-Type': 'application/json' },
   })
   examples.value.push(data)

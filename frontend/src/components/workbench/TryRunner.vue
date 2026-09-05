@@ -105,12 +105,32 @@
         </details>
       </template>
     </section>
+
+    <!-- REQ-019：历史试跑（回填 / 复制响应） -->
+    <section v-if="history.length" class="try-history">
+      <div class="th-head" @click="histOpen = !histOpen">
+        <span>历史试跑（{{ history.length }}）</span>
+        <span class="th-toggle">{{ histOpen ? '收起' : '展开' }}</span>
+      </div>
+      <div v-if="histOpen" class="th-list">
+        <div v-for="(h, i) in history" :key="`${h.t}-${i}`" class="th-row">
+          <span class="th-method">{{ h.method }}</span>
+          <span class="th-path" :title="h.path">{{ h.path }}</span>
+          <span class="th-status" :style="{ background: statusColor(h.status) }">{{ h.status || 'ERR' }}</span>
+          <span class="th-meta">{{ fmtTime(h.t) }} · {{ h.durationMs }}ms</span>
+          <span class="th-ops">
+            <el-button link type="primary" size="small" @click="refillFromHistory(h)">回填</el-button>
+            <el-button link size="small" @click="copyHistoryResp(h)">复制响应</el-button>
+          </span>
+        </div>
+      </div>
+    </section>
   </el-drawer>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import type { RequestCtx } from '@/api/template'
 import { matchTestExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
@@ -147,6 +167,7 @@ watch(
       localCtx.value = cloneCtx(props.requestCtx)
       sendResult.value = null
       dryResult.value = null
+      loadHistory()
     }
   },
 )
@@ -190,6 +211,61 @@ interface SendResp {
 }
 
 const bodyOpen = ref(false)
+
+/** REQ-019：试跑历史（按接口隔离存 localStorage，最近 20 次） */
+interface TryHistoryItem {
+  t: number
+  method: string
+  path: string
+  query: Record<string, string>
+  headers: Record<string, string>
+  body: string
+  status: number
+  durationMs: number
+  respBody: string
+}
+const histKey = computed(
+  () => `simmock:try-history:${props.mockBaseUrl || ''}${props.apiPath || ''}`,
+)
+const history = ref<TryHistoryItem[]>([])
+const histOpen = ref(false)
+function loadHistory() {
+  try {
+    const raw = localStorage.getItem(histKey.value)
+    history.value = raw ? JSON.parse(raw) : []
+  } catch {
+    history.value = []
+  }
+}
+function pushHistory(item: TryHistoryItem) {
+  history.value.unshift(item)
+  history.value = history.value.slice(0, 20)
+  try {
+    localStorage.setItem(histKey.value, JSON.stringify(history.value))
+  } catch { /* 配额满则丢弃 */ }
+}
+function refillFromHistory(item: TryHistoryItem) {
+  localCtx.value = {
+    method: item.method,
+    path: item.path,
+    headers: { ...item.headers },
+    query: { ...item.query },
+    path_params: {},
+    body: item.body,
+    client_ip: '',
+  }
+}
+function copyHistoryResp(item: TryHistoryItem) {
+  navigator.clipboard?.writeText(item.respBody).then(
+    () => ElMessage.success('响应已复制'),
+    () => ElMessage.error('复制失败'),
+  )
+}
+function fmtTime(t: number): string {
+  const d = new Date(t)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
 const sending = ref(false)
 const sendResult = ref<SendResp | null>(null)
 
@@ -262,6 +338,17 @@ async function onSend() {
       body: prettyBody(text, fmt),
       format: fmt,
     }
+    pushHistory({
+      t: Date.now(),
+      method,
+      path: localCtx.value.path || '/',
+      query: { ...(localCtx.value.query || {}) },
+      headers: { ...(localCtx.value.headers || {}) },
+      body: localCtx.value.body || '',
+      status: resp.status,
+      durationMs: sendResult.value.durationMs,
+      respBody: text.slice(0, 4000),
+    })
   } catch (e: any) {
     sendResult.value = {
       status: 0,
@@ -343,6 +430,31 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
 .dry-score { flex-shrink: 0; margin-left: 8px; }
 .action-bar { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
 .action-bar .try-risk { flex: 1 1 100%; }
+/* REQ-019：历史试跑 */
+.try-history { margin-top: 10px; border-top: 1px dashed #ebeef5; padding-top: 8px; }
+.th-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+}
+.th-toggle { font-size: 12px; color: #409eff; font-weight: 400; }
+.th-list { margin-top: 6px; }
+.th-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f2f6fc;
+}
+.th-method { font-weight: 700; color: #606266; flex-shrink: 0; }
+.th-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #606266; }
+.th-status { color: #fff; border-radius: 3px; padding: 0 5px; font-size: 11px; flex-shrink: 0; }
+.th-meta { color: #909399; flex-shrink: 0; }
+.th-ops { flex-shrink: 0; }
 .send-result {
   margin-top: 12px;
   border: 1px solid #f0f2f5;
