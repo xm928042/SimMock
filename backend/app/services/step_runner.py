@@ -424,6 +424,17 @@ async def execute_pre_steps(
         cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
         try:
             result = await execute_operation(op, ds, binds)
+        except AppError as e:
+            if cfg.get("required", True):
+                # REQ-020：必填步骤失败带上操作名，调用方一眼定位
+                raise AppError(e.code_enum, f"前置步骤#{i + 1}「{op.name}」失败：{e.message}")
+            logging.getLogger(__name__).warning(
+                "前置步骤 %r 执行失败已跳过（optional）：%s: %s",
+                op.name, type(e).__name__, e)
+            fb = cfg.get("fallback") or {}
+            if isinstance(fb, dict):
+                bank.update(fb)
+            continue
         except Exception as e:
             if cfg.get("required", True):
                 raise

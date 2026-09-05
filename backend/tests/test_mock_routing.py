@@ -98,7 +98,9 @@ async def test_mock_not_matched_returns_404_and_logs(session):
     assert len(logs) == 1
     assert logs[0].response_status == 404
     assert logs[0].matched_rule == "not_found_api"
-    assert r.json() == {"error": "not_found_api", "message": "not found api"}
+    body = r.json()
+    assert body["error"] == "not_found_api" and body["message"] == "not found api"
+    assert "suggestions" in body
 
 
 @pytest.mark.asyncio
@@ -195,10 +197,50 @@ async def test_mock_api_without_example_returns_406_and_logs(session):
     async with AsyncClient(transport=transport, base_url="http://test") as c:
         r = await c.get("/mock/demo/orders")
     assert r.status_code == 406
-    assert r.json() == {"error": "not_matched", "message": "not found matched"}
+    body = r.json()
+    assert body["error"] == "not_matched" and body["message"] == "not found matched"
+    assert "missing" in body
 
     logs = (await session.execute(select(RequestLog))).scalars().all()
     assert len(logs) == 1
     assert logs[0].response_status == 406
     assert logs[0].matched_rule == "not_matched"
     assert logs[0].api_id == api.id
+
+
+@pytest.mark.asyncio
+async def test_404_suggests_similar_apis(session):
+    """REQ-026：404 响应带最疑似的 3 个接口。"""
+    p = await _seed_project(session)
+    for path in ["/orders/list", "/orders/detail", "/users"]:
+        session.add(Api(project_id=p.id, method="GET", path=path, match_type="exact"))
+    await session.commit()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/demo/orders/lizt")
+    assert r.status_code == 404
+    sug = r.json()["suggestions"]
+    assert len(sug) == 3
+    assert sug[0]["path"] == "/orders/list"
+
+
+@pytest.mark.asyncio
+async def test_406_reports_missing_keys(session):
+    """REQ-026：406 响应指出各模板缺失的关键条件键。"""
+    p = await _seed_project(session)
+    api = Api(project_id=p.id, method="GET", path="/q", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="v", is_default=True,
+                           match_query={"version": "v2", "debug": {"operator": "exists", "value": ""}},
+                           match_headers={"X-Tag": "vip"}))
+    await session.commit()
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/demo/q")
+    assert r.status_code == 406
+    missing = r.json()["missing"]
+    assert "query 参数 version" in missing and "请求头 x-tag" in missing
+    # exists 类不提示（缺失也可能命中，不误导）
+    assert not any("debug" in m for m in missing)

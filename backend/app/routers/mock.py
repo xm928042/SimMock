@@ -31,8 +31,14 @@ from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
 from app.models.data_source import DataSource
+from app.models.api import Api
+from app.models.example import ApiExample
 from app.services.log_writer import write_log
-from app.services.mock_router import match_request
+from app.services.mock_router import (
+    match_request,
+    missing_condition_keys,
+    suggest_apis,
+)
 from app.services.step_runner import execute_pre_steps
 from app.models.project import Project
 from sqlalchemy import select
@@ -87,7 +93,7 @@ async def _run_example_pre_steps(
     """
     ops: list = []
     cfgs: list = []
-    for step in steps or []:
+    for idx, step in enumerate(steps or [], start=1):
         if not isinstance(step, dict) or not step.get("op_id"):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
@@ -109,13 +115,13 @@ async def _run_example_pre_steps(
         if op is None:
             raise AppError(
                 ErrorCode.NOT_FOUND,
-                f"前置步骤引用的数据银行操作 {step['op_id']} 不存在",
+                f"前置步骤#{idx}引用的数据银行操作 {step['op_id']} 不存在",
             )
         ds = None
         if op.op_type == "db_query":
             if op.datasource_id is None:
                 raise AppError(
-                    ErrorCode.BAD_REQUEST, f"操作 {op.name!r} 缺少数据源"
+                    ErrorCode.BAD_REQUEST, f"前置步骤#{idx}操作 {op.name!r} 缺少数据源"
                 )
             ds = (
                 await session.execute(
@@ -187,7 +193,24 @@ async def mock_entry(
 
     # 情况一：未命中接口（project 不存在 / 没有匹配的 API / path 不匹配）
     if result is None:
-        err_body = '{"error":"not_found_api","message":"not found api"}'
+        # REQ-026：项目存在时给出最疑似的 3 个接口
+        suggestions: list = []
+        if project_id_for_log is not None:
+            candidates = (
+                (
+                    await session.execute(
+                        select(Api).where(Api.project_id == project_id_for_log)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            suggestions = suggest_apis(candidates, request.method, full_sub_path)
+        err_body = json.dumps(
+            {"error": "not_found_api", "message": "not found api",
+             "suggestions": suggestions},
+            ensure_ascii=False,
+        )
         err_headers = {"Content-Type": "application/json", "Vary": "Origin"}
         await write_log(
             session,
@@ -212,7 +235,21 @@ async def mock_entry(
 
     # 情况二：命中接口但没有可用的响应模板（example）
     if result.example is None:
-        err_body = '{"error":"not_matched","message":"not found matched"}'
+        # REQ-026：指出各模板缺失的关键条件键
+        siblings = (
+            (
+                await session.execute(
+                    select(ApiExample).where(ApiExample.api_id == result.api.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        err_body = json.dumps(
+            {"error": "not_matched", "message": "not found matched",
+             "missing": missing_condition_keys(siblings, headers, query)},
+            ensure_ascii=False,
+        )
         err_headers = {"Content-Type": "application/json", "Vary": "Origin"}
         await write_log(
             session,

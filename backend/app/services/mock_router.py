@@ -40,6 +40,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -270,6 +271,56 @@ def _parse_body(body: str | None) -> tuple[Any, str]:
         except (ValueError, TypeError):
             pass
     return None, "text"
+
+
+def suggest_apis(
+    apis: list[Api], method: str, sub_path: str, limit: int = 3
+) -> list[dict[str, Any]]:
+    """REQ-026：404 时给出最疑似的接口（method 相同优先，其次路径相似度）。"""
+    scored = []
+    for a in apis:
+        same = a.method == method
+        ratio = SequenceMatcher(None, sub_path, a.path or "").ratio()
+        scored.append((same, ratio, a))
+    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    out = []
+    for same, _ratio, a in scored[:limit]:
+        out.append({
+            "method": a.method,
+            "path": a.path,
+            "name": a.name,
+            "hint": "method 相同，路径最接近" if same else "method 不同，仅路径相近",
+        })
+    return out
+
+
+def missing_condition_keys(
+    examples: list[ApiExample],
+    headers: dict[str, str],
+    query: dict[str, str],
+    limit: int = 8,
+) -> list[str]:
+    """REQ-026：406 时收集各模板 equalTo 条件里请求缺失的键（去重保序）。
+
+    只看最严格的 equalTo（contains/regex 缺失也可能命中，不提示避免误导）。
+    """
+    req_h = _headers_lower(headers)
+    missing: list[str] = []
+
+    def _add(label: str) -> None:
+        if label not in missing and len(missing) < limit:
+            missing.append(label)
+
+    for ex in examples:
+        for k, cond in _headers_lower(ex.match_headers or {}).items():
+            op, _exp = _parse_cond(cond)
+            if op == "equalTo" and req_h.get(k) is None:
+                _add(f"请求头 {k}")
+        for k, cond in (ex.match_query or {}).items():
+            op, _exp = _parse_cond(cond)
+            if op == "equalTo" and query.get(k) is None:
+                _add(f"query 参数 {k}")
+    return missing
 
 
 def _check_condition(actual: Any, operator: str, expected: str, case_insensitive: bool = False) -> bool:
