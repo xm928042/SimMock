@@ -12,6 +12,7 @@ OpenAPI 3 / Postman Collection 的导入将在 M14 / M15 单独迭代。
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -441,10 +442,24 @@ async def import_project(
     - 单次导入是一个事务：任何一行字段非法都会回滚，不会留下半截数据
     """
     _validate_payload(body.data)
-    strategy = body.conflict_strategy or "rename"
+    return await _execute_import(
+        session, project, current_user, body.data, body.conflict_strategy or "rename"
+    )
 
-    directories: list[str] = body.data.get("directories") or []
-    apis: list[dict[str, Any]] = body.data.get("apis") or []
+
+async def _execute_import(
+    session: AsyncSession,
+    project: Project,
+    current_user: User,
+    data: dict[str, Any],
+    strategy: str,
+) -> ImportSummary:
+    """导入执行内核（原生载荷）：OpenAPI 导入转换后复用同一条链路。"""
+    _validate_payload(data)
+    strategy = strategy or "rename"
+
+    directories: list[str] = data.get("directories") or []
+    apis: list[dict[str, Any]] = data.get("apis") or []
 
     dir_cache: dict[str, int] = {}
     dirs_created = [0]
@@ -617,7 +632,7 @@ async def import_project(
                     )
 
     # REQ-045：导出包里的全局头回填（导出侧早已有 global_headers，导入侧一直丢弃）
-    gh = body.data.get("global_headers")
+    gh = data.get("global_headers")
     if isinstance(gh, dict):
         project.global_headers = gh
 
@@ -631,4 +646,124 @@ async def import_project(
         apis_overwritten=apis_overwritten,
         examples_created=examples_created,
         warnings=warnings,
+    )
+
+
+_OPENAPI_METHODS = ("get", "put", "post", "delete", "patch", "head", "options")
+
+
+def _sample_from_schema(schema: Any, depth: int = 0) -> Any:
+    """从 OpenAPI schema 造一份样例 JSON（深度兜底防递归）。"""
+    if not isinstance(schema, dict) or depth > 4:
+        return None
+    if "example" in schema:
+        return schema["example"]
+    if "default" in schema:
+        return schema["default"]
+    t = schema.get("type")
+    if t == "object" or ("properties" in schema and t is None):
+        return {
+            k: _sample_from_schema(v, depth + 1)
+            for k, v in (schema.get("properties") or {}).items()
+        }
+    if t == "array":
+        return [_sample_from_schema(schema.get("items") or {}, depth + 1)]
+    if t == "string":
+        return schema.get("format") == "date-time" and "2024-01-01T00:00:00Z" or "string"
+    if t == "integer":
+        return 1
+    if t == "number":
+        return 1.5
+    if t == "boolean":
+        return True
+    return None
+
+
+def openapi_to_native(spec: dict[str, Any]) -> dict[str, Any]:
+    """OpenAPI 3 → 原生导入载荷（REQ-043）。
+
+    - paths × method 展开为接口；含 {param} 即 template
+    - 每个接口带一个默认模板：优先取首个 2xx JSON 的 example/schema 样例
+    """
+    if not isinstance(spec, dict):
+        raise AppError(ErrorCode.BAD_REQUEST, "OpenAPI 内容必须是 JSON 对象")
+    ver = str(spec.get("openapi") or "")
+    if not ver.startswith("3."):
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"仅支持 OpenAPI 3.x，收到 openapi={ver or '缺失'}"
+        )
+    paths = spec.get("paths")
+    if not isinstance(paths, dict) or not paths:
+        raise AppError(ErrorCode.BAD_REQUEST, "OpenAPI 缺少 paths 或为空")
+    apis: list[dict[str, Any]] = []
+    for path, item in paths.items():
+        if not isinstance(path, str) or not path.startswith("/") or not isinstance(item, dict):
+            continue
+        for method in _OPENAPI_METHODS:
+            op = item.get(method)
+            if not isinstance(op, dict):
+                continue
+            body_sample: Any = {"ok": True}
+            responses = op.get("responses") or {}
+            for code in sorted(responses.keys()):
+                if not str(code).startswith("2"):
+                    continue
+                content = (responses[code] or {}).get("content") or {}
+                media = content.get("application/json") or next(iter(content.values()), None)
+                if not isinstance(media, dict):
+                    continue
+                if "example" in media:
+                    body_sample = media["example"]
+                    break
+                schema = (media.get("schema") or {})
+                sample = _sample_from_schema(schema)
+                body_sample = sample if sample is not None else body_sample
+                break
+            apis.append(
+                {
+                    "directory_path": "",
+                    "method": method.upper(),
+                    "path": path,
+                    "match_type": "template" if "{" in path else "exact",
+                    "priority": 0,
+                    "name": op.get("operationId") or op.get("summary") or f"{method.upper()} {path}",
+                    "description": op.get("description"),
+                    "examples": [
+                        {
+                            "name": "默认响应",
+                            "status_code": 200,
+                            "is_default": True,
+                            "response_body": body_sample
+                            if isinstance(body_sample, str)
+                            else json.dumps(body_sample, ensure_ascii=False),
+                            "response_headers": {"Content-Type": "application/json"},
+                        }
+                    ],
+                }
+            )
+    if not apis:
+        raise AppError(ErrorCode.BAD_REQUEST, "OpenAPI 中没有可导入的接口")
+    return {"schema_version": 1, "directories": [], "apis": apis}
+
+
+class OpenApiImportRequest(BaseModel):
+    spec: dict[str, Any]
+    conflict_strategy: str = Field(default="rename", pattern="^(rename|skip|overwrite)$")
+
+
+@router.post(
+    "/projects/{project_id}/import-openapi",
+    response_model=ImportSummary,
+)
+async def import_openapi(
+    body: OpenApiImportRequest,
+    project: Annotated[Project, Depends(require_member_strict)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> ImportSummary:
+    """OpenAPI 3 导入：转原生载荷后走同一执行内核（含冲突策略与审计）。"""
+    data = openapi_to_native(body.spec)
+    _validate_payload(data)
+    return await _execute_import(
+        session, project, current_user, data, body.conflict_strategy or "rename"
     )

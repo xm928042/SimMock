@@ -511,3 +511,81 @@ async def test_import_rejects_oversize_and_too_many(session):
         )
     assert r.status_code == 400, r.text
     assert "2000" in r.json()["message"]
+
+
+@pytest.mark.asyncio
+async def test_import_openapi_petstore_like(session):
+    """REQ-043：类 Petstore OpenAPI 一键导入并可调通（默认模板命中）。"""
+    _, project = await _seed_project(session, code="oa")
+    spec = {
+        "openapi": "3.0.3",
+        "info": {"title": "Pet", "version": "1"},
+        "paths": {
+            "/pet/{petId}": {
+                "get": {
+                    "operationId": "getPet",
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "id": {"type": "integer"},
+                                            "name": {"type": "string"},
+                                            "tags": {"type": "array", "items": {"type": "string"}},
+                                        },
+                                    }
+                                }
+                            },
+                        }
+                    },
+                }
+            },
+            "/pet": {
+                "post": {
+                    "summary": "新增宠物",
+                    "responses": {"201": {"description": "created"}},
+                }
+            },
+        },
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import-openapi",
+            headers=_bearer("alice"),
+            json={"spec": spec},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["apis_created"] == 2
+    await session.close()
+    from app.db import SessionLocal as _SL
+    async with _SL() as s2:
+        apis = (await s2.execute(select(Api).where(Api.project_id == project.id))).scalars().all()
+        by_path = {a.path: a for a in apis}
+        assert by_path["/pet/{petId}"].match_type == "template"
+        assert by_path["/pet"].match_type == "exact"
+        exs = (await s2.execute(
+            select(ApiExample).where(ApiExample.api_id == by_path["/pet/{petId}"].id)
+        )).scalars().all()
+        assert len(exs) == 1 and exs[0].is_default is True
+        import json as _json
+        assert _json.loads(exs[0].response_body) == {"id": 1, "name": "string", "tags": ["string"]}
+        # 可调通：真实 mock 链路命中默认模板
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c2:
+            m = await c2.get("/mock/oa/pet/42")
+            assert m.status_code == 200, m.text
+            assert m.json()["id"] == 1
+
+
+@pytest.mark.asyncio
+async def test_import_openapi_rejects_bad_spec(session):
+    _, project = await _seed_project(session, code="oa2")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import-openapi",
+            headers=_bearer("alice"),
+            json={"spec": {"swagger": "2.0", "paths": {}}},
+        )
+        assert r.status_code == 400, r.text

@@ -124,13 +124,15 @@ async def list_all_audit_logs(
         )
     )
 
-    scope = AuditLog.project_id.in_(accessible_projects)
     if getattr(current_user, "is_admin", False):
-        # admin 额外可见 project_id 为 NULL 的记录——正是已删项目的审计余烬
-        # （删项目级联把 project_id 置空），否则删项目还原无入口
-        scope = or_(scope, AuditLog.project_id.is_(None))
-    base = select(AuditLog).where(scope)
-    count_base = select(func.count(AuditLog.id)).where(scope)
+        # REQ-039：admin 全局可读（含已删项目余烬 project_id=NULL）；
+        # 普通用户仍按可访问项目过滤
+        base = select(AuditLog)
+        count_base = select(func.count(AuditLog.id))
+    else:
+        scope = AuditLog.project_id.in_(accessible_projects)
+        base = select(AuditLog).where(scope)
+        count_base = select(func.count(AuditLog.id)).where(scope)
     base = _apply_filters(base, resource_type, action, user_id, project_id)
     count_base = _apply_filters(count_base, resource_type, action, user_id, project_id)
 

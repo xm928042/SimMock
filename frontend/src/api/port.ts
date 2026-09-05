@@ -70,3 +70,15 @@ export function importProject(
     { data, conflict_strategy: conflictStrategy },
   )
 }
+
+/** REQ-043：OpenAPI 3 导入（后端转原生后走同一内核）。 */
+export function importOpenApi(
+  projectId: number,
+  spec: Record<string, unknown>,
+  conflictStrategy: PortConflictStrategy = 'rename',
+) {
+  return api.post<PortImportSummary>(
+    `/api/v1/projects/${projectId}/import-openapi`,
+    { spec, conflict_strategy: conflictStrategy },
+  )
+}

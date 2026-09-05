@@ -172,7 +172,7 @@ import {
   Plus,
   Upload,
 } from '@element-plus/icons-vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import AppShell from '@/components/AppShell.vue'
 import DirectoryTree from '@/components/workbench/DirectoryTree.vue'
@@ -182,6 +182,7 @@ import { listMembers } from '@/api/members'
 import { useAuthStore } from '@/stores/auth'
 import {
   exportProject,
+  importOpenApi,
   importProject,
   previewImport,
   type PortConflictStrategy,
@@ -380,8 +381,32 @@ async function onImportFile(event: Event) {
       ElMessage.error('文件不是合法 JSON')
       return
     }
-    if (parsed.schema_version !== 1 && parsed.schema_version !== 2) {
-      ElMessage.error(`不支持的 schema_version=${parsed.schema_version}`)
+    if (parsed.schema_version !== 1 && parsed.schema_version !== 2 && !(parsed as any).openapi) {
+      ElMessage.error(`不支持的文件格式（原生 schema_version=1/2，或 OpenAPI 3）`)
+      return
+    }
+    // REQ-043：OpenAPI 专线（无预览，冲突按改名；可在导入后到列表整理）
+    if ((parsed as any).openapi) {
+      const nPaths = Object.keys((parsed as any).paths || {}).length
+      try {
+        await ElMessageBox.confirm(
+          `检测到 OpenAPI ${String((parsed as any).openapi)}，含 ${nPaths} 个路径，` +
+            `将按原生规则导入（path 冲突自动改名），确认？`,
+          '导入 OpenAPI',
+          { type: 'info', confirmButtonText: '确认导入', cancelButtonText: '取消' },
+        )
+      } catch { return }
+      importing.value = true
+      try {
+        const { data: summary } = await importOpenApi(projectId.value, parsed as any)
+        ElMessage.success(
+          `OpenAPI 导入完成：接口 ${summary.apis_created}（改名 ${summary.apis_renamed}），` +
+            `Stub ${summary.examples_created}`,
+        )
+        await treeRef.value?.reload()
+      } finally {
+        importing.value = false
+      }
       return
     }
     const { data: preview } = await previewImport(projectId.value, parsed)

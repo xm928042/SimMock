@@ -27,9 +27,17 @@ const api = axios.create({
   timeout: 30000,
 })
 
-// 请求拦截器：每次请求自动带上 token（如果有）
+// 请求拦截器：每次请求自动带上 token（如果有）。
+// token 可能在 localStorage（记住我）或 sessionStorage（本次会话），两处都认。
+export function loadStoredToken(): string | null {
+  try {
+    return localStorage.getItem('mockapi:token') || sessionStorage.getItem('mockapi:token')
+  } catch {
+    return null
+  }
+}
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('mockapi:token')
+  const token = loadStoredToken()
   if (token) {
     config.headers = config.headers || {}
     config.headers['Authorization'] = `Bearer ${token}`
@@ -72,7 +80,10 @@ api.interceptors.response.use(
 
     // 401 且非“业务型 401”（如修改密码旧密码错误）才视为 token 失效 → 登出跳转
     if (status === 401 && !onLoginPage && !skipAuthRedirect) {
-      localStorage.removeItem('mockapi:token')
+      try {
+        localStorage.removeItem('mockapi:token')
+        sessionStorage.removeItem('mockapi:token')
+      } catch { /* ignore */ }
       window.location.href = '/login'
       return Promise.reject(error)
     }
