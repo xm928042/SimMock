@@ -715,10 +715,29 @@ function stopPolling() {
 watch(
   () => props.visible,
   (v) => {
-    if (v) checkTasksOnOpen()
-    else stopPolling() // 关抽屉保留任务（后台可能还在跑），只停轮询
+    if (v) {
+      checkTasksOnOpen()
+      consumeAskSlot()
+    } else stopPolling() // 关抽屉保留任务（后台可能还在跑），只停轮询
   },
 )
+
+/** REQ-054：日志"问 AI"槽（一次性）：打开抽屉时填入诊断提问 */
+const AI_ASK_KEY = 'simmock:ai-ask'
+function consumeAskSlot() {
+  try {
+    const raw = sessionStorage.getItem(AI_ASK_KEY)
+    if (!raw) return
+    const slot = JSON.parse(raw)
+    if (slot && typeof slot.question === 'string' && slot.question) {
+      intent.value = slot.question
+      if (typeof slot.context === 'string' && slot.context) {
+        extraText.value = slot.context
+      }
+    }
+    sessionStorage.removeItem(AI_ASK_KEY)
+  } catch { /* ignore */ }
+}
 checkTasksOnOpen()
 onUnmounted(stopPolling)
 const sampleVars = ref<Record<string, string>>({})

@@ -31,6 +31,19 @@
               >用此请求试一试</el-button>
             </span>
           </el-tooltip>
+          <el-tooltip
+            :content="detail.api_id ? '带上下文问 AI（请求+响应+报错）' : '未命中任何接口，无法定位模板提问'"
+            placement="top"
+          >
+            <span>
+              <el-button
+                size="small"
+                plain
+                :disabled="!detail.api_id"
+                @click="onAskAi"
+              >问 AI</el-button>
+            </span>
+          </el-tooltip>
           <!--
             右侧标签组单独放进一个 flex item，避免和 ld-toggle 重叠。
             wrap 时整组一起换行，不会再被绝对定位的 switch 压住。
@@ -182,6 +195,38 @@ function onReplay() {
     name: 'workbench-api',
     params: { id: props.projectId, apiId: d.api_id },
   })
+}
+
+/** REQ-054：带上下文问 AI——诊断提问与请求/响应快照存槽，跳模板页后点 AI 助手即带入 */
+function onAskAi() {
+  const d = props.detail
+  if (!d?.api_id || !props.projectId) return
+  const clip = (s: unknown, n = 1500) => {
+    const t = typeof s === 'string' ? s : JSON.stringify(s ?? '')
+    return t.length > n ? t.slice(0, n) + '\n……（已截断）' : t
+  }
+  const question =
+    `我的 Mock 请求返回了 ${d.response_status}，请帮我诊断原因并给出修复建议。` +
+    (d.example_name ? `命中模板是「${d.example_name}」。` : '没有命中任何响应模板。')
+  const context =
+    `请求：${d.request_method || ''} ${d.request_path || ''}\n` +
+    `请求头：${clip(d.request_headers)}\n` +
+    `query：${clip(d.request_query)}\n` +
+    `请求体：${clip(d.request_body)}\n` +
+    `响应状态：${d.response_status}\n` +
+    `响应体：${clip(d.response_body)}`
+  try {
+    sessionStorage.setItem('simmock:ai-ask', JSON.stringify({ question, context }))
+  } catch {
+    ElMessage.error('暂存失败')
+    return
+  }
+  open.value = false
+  router.push({
+    name: 'workbench-api',
+    params: { id: props.projectId, apiId: d.api_id },
+  })
+  ElMessage.success('已带入诊断上下文，打开 AI 助手即可提问')
 }
 
 /** 拼接用户实际发送的完整请求地址：origin + request_path + query */

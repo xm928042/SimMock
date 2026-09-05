@@ -342,6 +342,7 @@
               <el-button size="small" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
                 @click="aiVisible = true">
                 <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
+                <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
               </el-button>
             </el-tooltip>
             <el-dropdown v-if="!readonly" trigger="click" @command="onToolCommand">
@@ -502,6 +503,7 @@ import {
   type ExampleVersionDetail,
 } from '@/api/examples'
 import {
+  aiStatus,
   listOperations,
   type BankOperation,
 } from '@/api/bank'
@@ -591,6 +593,18 @@ const previewErrorVisible = computed(() => {
 const functionVisible = ref(false)
 const tryVisible = ref(false)
 const aiVisible = ref(false)
+/** REQ-051：顶栏 AI 状态灯（绿=已启用，灰=未启用） */
+const aiEnabled = ref(false)
+async function loadAiEnabled() {
+  if (!props.projectId) return
+  try {
+    const { data } = await aiStatus(props.projectId)
+    aiEnabled.value = !!data.enabled
+  } catch {
+    aiEnabled.value = false
+  }
+}
+onMounted(loadAiEnabled)
 const bankVisible = ref(false)
 const bankOps = ref<BankOperation[]>([])
 
@@ -2131,4 +2145,15 @@ defineExpose({ isDirty, onSave, saving, openTry: onOpenTry })
   border-color: var(--el-color-danger);
   animation: ai-btn-alert 1.2s infinite ease-in-out;
 }
+/* REQ-051：AI 状态灯 */
+.ai-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+.ai-dot.on { background: #67c23a; }
+.ai-dot.off { background: #c0c4cc; }
 </style>
