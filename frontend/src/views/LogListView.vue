@@ -15,14 +15,20 @@
       </div>
       <el-form :inline="true" :model="filter" class="filter-bar" label-width="72px">
         <div class="filter-row">
+          <el-form-item label="命中状态">
+            <el-select v-model="hitStatus" placeholder="全部" clearable class="lg-filter-input">
+              <el-option label="命中" value="matched" />
+              <el-option label="未命中" value="unmatched" />
+            </el-select>
+          </el-form-item>
           <el-form-item label="状态">
-            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" placeholder="请输入" />
+            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" placeholder="如 404" />
           </el-form-item>
           <el-form-item label="路径包含">
-            <el-input v-model="filter.path" placeholder="请输入" class="lg-filter-input" />
+            <el-input v-model="filter.path" placeholder="如 /orders" class="lg-filter-input" />
           </el-form-item>
           <el-form-item label="接口名称">
-            <el-input v-model="filter.api_name" placeholder="请输入" class="lg-filter-input" />
+            <el-input v-model="filter.api_name" placeholder="如 订单" class="lg-filter-input" />
           </el-form-item>
           <el-form-item class="filter-actions">
             <el-button type="primary" :loading="loading" @click="onSearch">
@@ -48,12 +54,6 @@
           </el-form-item>
           <el-form-item label="模板 ID">
             <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
-          </el-form-item>
-          <el-form-item label="命中状态">
-            <el-select v-model="hitStatus" placeholder="全部" clearable class="lg-filter-input">
-              <el-option label="命中" value="matched" />
-              <el-option label="未命中" value="unmatched" />
-            </el-select>
           </el-form-item>
         </div>
       </el-form>
@@ -266,7 +266,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, ArrowUp, Delete, Download, RefreshLeft, Search } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -290,6 +290,7 @@ const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 const hitStatus = ref<'matched' | 'unmatched' | ''>('')
 
 const route = useRoute()
+const router = useRouter()
 // 项目 id 跟着路由参数走，切项目时 watch 会重新触发 load。
 // 之前直接 ``Number(route.params.id)`` 一次取值，路由变化时 projectId 不变，
 // 会出现进了 B 项目还在拉 A 项目日志的诡异问题。
@@ -316,17 +317,33 @@ const hitRate = computed(() => {
   if (!t) return 0
   return Math.round(((stats.value?.matched_count || 0) / t) * 100)
 })
-/** 点 Top 行：按路径筛选并查询 */
+/** 点 Top 行：按路径筛选并查询（走 onSearch，同步进 URL） */
 function jumpToPath(path: string) {
   filter.path = path
-  filter.page = 1
-  load()
+  onSearch()
 }
 const detail = ref<LogDetail | null>(null)
 const detailOpen = ref(false)
 const filterExpanded = ref(false)
 
-onMounted(load)
+/** REQ-024：从 URL 恢复筛选（分享链接可复现） */
+function restoreFromQuery() {
+  const q = route.query as Record<string, string>
+  if (q.method) filter.method = q.method
+  if (q.status) filter.status = Number(q.status) || undefined
+  if (q.path) filter.path = q.path
+  if (q.api_name) filter.api_name = q.api_name
+  if (q.api_id) filter.api_id = Number(q.api_id) || undefined
+  if (q.example_id) filter.example_id = Number(q.example_id) || undefined
+  if (q.matched_rule) filter.matched_rule = q.matched_rule
+  if (q.unmatched_only) filter.unmatched_only = q.unmatched_only === 'true'
+  if (q.hit === 'matched' || q.hit === 'unmatched') hitStatus.value = q.hit
+}
+
+onMounted(() => {
+  restoreFromQuery()
+  load()
+})
 // immediate:false 是为了不和 onMounted 重复拉一次
 watch(() => route.params.id, load, { immediate: false })
 
@@ -385,6 +402,15 @@ function normalize(f: LogFilter): LogFilter {
 
 function onSearch() {
   filter.page = 1
+  // REQ-024：筛选进 URL，分享可复现
+  const q: Record<string, string> = {}
+  const params = buildParams() as Record<string, unknown>
+  for (const [k, v] of Object.entries(params)) {
+    if (k === 'page' || k === 'page_size') continue
+    if (v !== undefined && v !== null && v !== '') q[k] = String(v)
+  }
+  if (hitStatus.value) q.hit = hitStatus.value
+  router.replace({ query: q }).catch(() => {})
   load()
 }
 
@@ -399,6 +425,7 @@ function onReset() {
     page: 1,
   })
   hitStatus.value = ''
+  router.replace({ query: {} }).catch(() => {})
   load()
 }
 

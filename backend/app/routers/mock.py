@@ -492,7 +492,13 @@ async def mock_entry(
     return Response(
         status_code=example.status_code,
         content=body_out,
-        headers=final_headers,
+        headers={
+            **final_headers,
+            # REQ-021：试一试跳转与排查用（调用方无感知的附加头）
+            "X-Mock-Api-Id": str(result.api.id),
+            "X-Mock-Example-Id": str(example.id),
+            "X-Mock-Matched-Rule": result.matched_rule or "",
+        },
     )
 
 

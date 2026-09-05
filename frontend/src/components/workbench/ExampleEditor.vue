@@ -461,6 +461,7 @@
       :api-path="props.apiPath || '/'"
       :example-id="form.id ?? null"
       :risks="tryRisks"
+      :project-id="props.projectId || 0"
       @update:request-ctx="schedulePreview"
       @refill="refillTryCtx"
     />

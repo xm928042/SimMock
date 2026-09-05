@@ -82,6 +82,14 @@
         </span>
         <span class="sr-meta">{{ sendResult.durationMs }} ms</span>
         <span class="sr-meta" v-if="sendResult.contentType">{{ sendResult.contentType }}</span>
+        <span class="sr-meta" v-if="sendResult.hitRule">经{{ sendResult.hitRule }}命中</span>
+        <el-button
+          v-if="sendResult.hitApiId && projectId"
+          link
+          size="small"
+          type="primary"
+          @click="jumpToHit"
+        >跳到命中接口</el-button>
         <el-button link size="small" type="primary" @click="sendResult = null">清除</el-button>
       </div>
       <div class="sr-url" :title="sendResult.url">{{ sendResult.url }}</div>
@@ -136,6 +144,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { RequestCtx } from '@/api/template'
 import { matchTestExample } from '@/api/examples'
@@ -152,6 +161,8 @@ const props = defineProps<{
   exampleId?: number | null
   /** 外呼风险提示（前置步骤/http_函数），非空则发送前二次确认 */
   risks?: string[]
+  /** 所属项目 id（命中跳转用） */
+  projectId?: number | null
 }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
@@ -215,6 +226,10 @@ interface SendResp {
   body: string
   format: 'json' | 'xml' | 'html' | 'text'
   error?: string
+  /** REQ-021：命中来源（后端 X-Mock-* 头） */
+  hitApiId?: number | null
+  hitExampleId?: number | null
+  hitRule?: string
 }
 
 const bodyOpen = ref(false)
@@ -344,6 +359,9 @@ async function onSend() {
       headers: respHeaders,
       body: prettyBody(text, fmt),
       format: fmt,
+      hitApiId: respHeaders['x-mock-api-id'] ? Number(respHeaders['x-mock-api-id']) : null,
+      hitExampleId: respHeaders['x-mock-example-id'] ? Number(respHeaders['x-mock-example-id']) : null,
+      hitRule: respHeaders['x-mock-matched-rule'] || '',
     }
     pushHistory({
       t: Date.now(),
@@ -400,6 +418,18 @@ async function onDryRun() {
     }
   } finally {
     dryRunning.value = false
+  }
+}
+
+/** REQ-021：跳到本次命中的接口 */
+const router = useRouter()
+function jumpToHit() {
+  if (sendResult.value?.hitApiId && props.projectId) {
+    open.value = false
+    router.push({
+      name: 'workbench-api',
+      params: { id: props.projectId, apiId: sendResult.value.hitApiId },
+    })
   }
 }
 

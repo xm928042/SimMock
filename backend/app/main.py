@@ -117,7 +117,7 @@ def _setup_cors(app: FastAPI) -> None:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Accept"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=["Content-Disposition", "X-Mock-Api-Id", "X-Mock-Example-Id", "X-Mock-Matched-Rule"],
     )
 
 
