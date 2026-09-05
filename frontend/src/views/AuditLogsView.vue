@@ -219,6 +219,7 @@ function actionTagType(action: string) {
   if (action === 'create') return 'success'
   if (action === 'update') return 'primary'
   if (action === 'delete') return 'danger'
+  if (action === 'takeover') return 'warning'
   return 'info'
 }
 
@@ -226,6 +227,7 @@ function actionLabel(action: string) {
   if (action === 'create') return '创建'
   if (action === 'update') return '修改'
   if (action === 'delete') return '删除'
+  if (action === 'takeover') return '接管'
   return action
 }
 

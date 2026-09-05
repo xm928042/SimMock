@@ -17,6 +17,41 @@ from app.errors import AppError, ErrorCode
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.security import decode_access_token
+from app.services.audit_writer import write_audit
+
+
+async def _log_admin_takeover(
+    session: AsyncSession, project: Project, user: User
+) -> None:
+    """R16：admin 旁路写守卫时留痕（谁、何时、哪个项目）。
+
+    注意：audit_writer 不 commit，依赖调用端点提交事务；纯读端点若挂了
+    写守卫（如导出），这条接管记录会随请求结束丢失——可接受（读操作低风险）。
+    """
+    # 自己项目内的操作不算接管
+    if project.owner_id == user.id:
+        return
+    is_member = (
+        await session.execute(
+            select(ProjectMember).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == user.id,
+            )
+        )
+    ).scalar_one_or_none() is not None
+    if is_member:
+        return
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=user,
+        action="takeover",
+        resource_type="project",
+        resource_id=project.id,
+        resource_name=f"{project.name}（admin 接管写操作）",
+        snapshot_before=None,
+        snapshot_after=None,
+    )
 
 
 async def get_current_user(
@@ -134,6 +169,7 @@ async def require_member_strict(
     纯诊断类（match-test / 试运行 / AI 辅助）不改配置，继续用 require_member。
     """
     if getattr(current_user, "is_admin", False):
+        await _log_admin_takeover(session, project, current_user)
         return project
     if await _is_member(session, project, current_user.id):
         return project
@@ -145,9 +181,11 @@ async def require_member_strict(
 async def require_owner(
     project: Annotated[Project, Depends(get_project)],
     current_user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Project:
     """要求当前用户必须是项目 owner。"""
     if getattr(current_user, "is_admin", False):
+        await _log_admin_takeover(session, project, current_user)
         return project
     if project.owner_id != current_user.id:
         raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
@@ -182,9 +220,16 @@ async def assert_member(
     raise AppError(ErrorCode.FORBIDDEN, "你不是该项目成员")
 
 
-async def assert_owner(project: Project, user: User) -> Project:
-    """断言 user 是 project 的 owner，不是则抛 FORBIDDEN。"""
+async def assert_owner(
+    project: Project, user: User, session: AsyncSession | None = None
+) -> Project:
+    """断言 user 是 project 的 owner，不是则抛 FORBIDDEN。
+
+    session 可选：给了才记接管审计（纯读校验场景可不传）。
+    """
     if getattr(user, "is_admin", False):
+        if session is not None:
+            await _log_admin_takeover(session, project, user)
         return project
     if project.owner_id != user.id:
         raise AppError(ErrorCode.FORBIDDEN, "仅项目 owner 可执行该操作")
@@ -199,6 +244,7 @@ async def assert_member_strict(
     用于 URL 里没有 project_id、需先按资源查到项目再鉴权的写接口。
     """
     if getattr(user, "is_admin", False):
+        await _log_admin_takeover(session, project, user)
         return project
     if await _is_member(session, project, user.id):
         return project
