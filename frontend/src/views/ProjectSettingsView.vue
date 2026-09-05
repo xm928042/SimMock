@@ -34,6 +34,17 @@
           <el-form-item label="可见性">
             <el-switch v-model="form.is_public" active-text="公开" inactive-text="私有" :disabled="!canManage" />
           </el-form-item>
+          <el-form-item label="全局响应头">
+            <div style="width: 100%">
+              <kv-editor
+                label="全局响应头"
+                :model-value="form.global_headers || {}"
+                :readonly="!canManage"
+                @update:model-value="(v) => { form.global_headers = v }"
+              />
+              <div class="form-tip">附加到本项目所有 mock 响应；模板里同名响应头会覆盖它。</div>
+            </div>
+          </el-form-item>
           <el-form-item>
             <el-button v-if="canManage" type="primary" :loading="saving" @click="onSave">保存</el-button>
           </el-form-item>
@@ -281,12 +292,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
+import KvEditor from '@/components/workbench/KvEditor.vue'
 import { confirmAction } from '@/utils/confirm'
+import { listApis } from '@/api/apis'
 import {
   getProject,
   updateProject,
@@ -319,7 +332,10 @@ const form = reactive<Partial<Project>>({
   description: '',
   base_path: '/',
   is_public: false,
+  global_headers: {},
 })
+/** 加载时的原始值：保存前对比 base_path / 可见性是否变更（REQ-029 高危预警） */
+const orig = reactive({ base_path: '/', is_public: false })
 
 const members = ref<ProjectMember[]>([])
 const newMemberUsername = ref('')
@@ -377,6 +393,9 @@ async function loadProject() {
   try {
     const res = await getProject(projectId.value)
     Object.assign(form, res.data)
+    if (!form.global_headers) form.global_headers = {}
+    orig.base_path = res.data.base_path || '/'
+    orig.is_public = !!res.data.is_public
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -399,6 +418,33 @@ async function loadMembers() {
 
 async function onSave() {
   if (!canManage.value) return
+  // REQ-029：高危变更先确认。base_path 变更 → 旧 Mock URL 全断；
+  // 私有转公开 → 全站登录用户可读可导出。
+  if ((form.base_path || '/') !== orig.base_path) {
+    let apiTotal = 0
+    try {
+      const lr = await listApis(projectId.value)
+      apiTotal = lr.data.total ?? (lr.data.items || []).length
+    } catch { /* 计数失败不阻断，用笼统文案 */ }
+    try {
+      await ElMessageBox.confirm(
+        `Base Path 将从 ${orig.base_path} 改为 ${form.base_path}，` +
+          (apiTotal ? `本项目 ${apiTotal} 个接口的旧 Mock URL 将全部失效。` : '历史 Mock URL 将全部失效。') +
+          `确认保存？`,
+        '高危变更确认',
+        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '取消' },
+      )
+    } catch { return }
+  }
+  if (!orig.is_public && form.is_public) {
+    try {
+      await ElMessageBox.confirm(
+        '项目将从私有转为公开：全部登录用户可读、可导出、可试调用。确认保存？',
+        '高危变更确认',
+        { type: 'warning', confirmButtonText: '确认保存', cancelButtonText: '取消' },
+      )
+    } catch { return }
+  }
   saving.value = true
   try {
     await updateProject(projectId.value, {
@@ -406,7 +452,10 @@ async function onSave() {
       description: form.description,
       base_path: form.base_path,
       is_public: form.is_public,
+      global_headers: form.global_headers || {},
     })
+    orig.base_path = form.base_path || '/'
+    orig.is_public = !!form.is_public
     ElMessage.success('保存成功')
   } catch {
     /* 拦截器已提示 */
@@ -647,6 +696,11 @@ onMounted(async () => {
 }
 .member-empty {
   color: #c0c4cc;
+}
+.form-tip {
+  font-size: 12px;
+  color: #909399;
+  margin-top: 4px;
 }
 .member-pagination {
   padding: 8px 12px;

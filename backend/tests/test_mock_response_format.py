@@ -149,3 +149,24 @@ async def test_response_format_header_key_case_insensitive(session):
         r = await c.get("/mock/fmt-case/r")
     # 大小写不敏感判定 → 视为显式 → text/html 胜出
     assert r.headers["content-type"].startswith("text/html")
+
+
+@pytest.mark.asyncio
+async def test_global_headers_merged_and_stub_overrides(session):
+    """REQ-028：全局头附加到所有响应；模板同名头覆盖全局。"""
+    p = await _seed(session, "fmt-gh")
+    p.global_headers = {"X-Global": "g", "X-Both": "global"}
+    await session.commit()
+    await _make_example(
+        session,
+        p,
+        response_format="json",
+        response_body='{"ok": true}',
+        response_headers={"Content-Type": "application/json", "X-Both": "stub"},
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://t") as c:
+        r = await c.get("/mock/fmt-gh/r")
+    assert r.status_code == 200
+    assert r.headers["x-global"] == "g"
+    assert r.headers["x-both"] == "stub"

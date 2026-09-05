@@ -11,6 +11,7 @@ export interface Project {
   base_path: string
   is_public: boolean
   owner_id: number
+  global_headers?: Record<string, string> | null
   created_at?: string
   updated_at?: string
 }
