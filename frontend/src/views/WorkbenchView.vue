@@ -367,6 +367,11 @@ async function onImportFile(event: Event) {
   if (!file) return
   importing.value = true
   try {
+    // REQ-046：前端 10MB 预警，超限不读文件直接拒
+    if (file.size > 10 * 1024 * 1024) {
+      ElMessage.error('文件超过 10MB 上限，请拆分后导入')
+      return
+    }
     const text = await file.text()
     let parsed: PortExport
     try {

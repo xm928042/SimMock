@@ -489,3 +489,25 @@ async def test_import_restores_global_headers_and_warns_missing_ops(session):
     async with _SL() as s2:
         p2 = (await s2.execute(select(Project).where(Project.id == project.id))).scalars().one()
         assert p2.global_headers == {"X-G": "1"}
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_oversize_and_too_many(session):
+    """REQ-046：超 2000 接口秒拒。"""
+    _, project = await _seed_project(session, code="big")
+    payload = {
+        "schema_version": 1,
+        "directories": [],
+        "apis": [
+            {"directory_path": "", "method": "GET", "path": f"/x{i}", "examples": []}
+            for i in range(2001)
+        ],
+    }
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{project.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "2000" in r.json()["message"]

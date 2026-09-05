@@ -235,19 +235,26 @@ def _safe_int(value: Any, field: str) -> int:
 
 def _validate_payload(payload: dict[str, Any]) -> None:
     """对导入 JSON 做最小必要校验，错误时抛 BAD_REQUEST。"""
+    import json as _json
+
     if not isinstance(payload, dict):
         raise AppError(
             ErrorCode.BAD_REQUEST, "导入内容必须是 JSON 对象"
         )
+    # REQ-046：超限秒拒（10MB / 2000 接口），防大包超时 OOM
+    if len(_json.dumps(payload, ensure_ascii=False)) > 10 * 1024 * 1024:
+        raise AppError(ErrorCode.BAD_REQUEST, "导入包超过 10MB 上限，请拆分后导入")
+    apis = payload.get("apis")
+    if apis is not None and not isinstance(apis, list):
+        raise AppError(ErrorCode.BAD_REQUEST, "apis 字段必须是数组")
+    if isinstance(apis, list) and len(apis) > 2000:
+        raise AppError(ErrorCode.BAD_REQUEST, "单次导入接口数超过 2000 上限，请拆分后导入")
     sv = payload.get("schema_version")
     if sv not in SUPPORTED_IMPORT_SCHEMA_VERSIONS:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"不支持的 schema_version={sv}，支持 {sorted(SUPPORTED_IMPORT_SCHEMA_VERSIONS)}",
         )
-    apis = payload.get("apis")
-    if apis is not None and not isinstance(apis, list):
-        raise AppError(ErrorCode.BAD_REQUEST, "apis 字段必须是数组")
     dirs = payload.get("directories")
     if dirs is not None and not isinstance(dirs, list):
         raise AppError(ErrorCode.BAD_REQUEST, "directories 字段必须是数组")

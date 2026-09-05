@@ -98,8 +98,8 @@ const authStore = useAuthStore()
 const formRef = ref<FormInstance>()
 const usernameInput = ref<{ focus: () => void } | null>(null)
 const loading = ref(false)
-// 记住我：前端记住账号密码，下次打开本页自动填充（这一处即"记住我"语义）。
-// 注意：密码明文存于 localStorage，建议仅在可信/内网环境勾选。
+// 记住我：只记用户名 + 持久化 token（REQ-036：永不存明文密码）。
+// token 持久化由 authStore.setToken(remember) 负责；这里仅做用户名回填。
 const CRED_KEY = 'simmock:cred'
 const rememberMe = ref(true)
 const errorText = ref('')
@@ -113,13 +113,15 @@ const rules: FormRules = {
 }
 
 onMounted(() => {
-  // 记住我：若有已存账号密码则回填
+  // 记住我：只回填用户名；历史版本若存过明文密码，一次性清除
   try {
     const raw = localStorage.getItem(CRED_KEY)
     if (raw) {
       const saved = JSON.parse(raw)
       if (saved?.username) form.username = saved.username
-      if (saved?.password) form.password = saved.password
+      if (saved && 'password' in saved) {
+        localStorage.setItem(CRED_KEY, JSON.stringify({ username: saved.username || '' }))
+      }
       rememberMe.value = true
     } else {
       rememberMe.value = false
@@ -142,14 +144,11 @@ async function onSubmit() {
   loading.value = true
   try {
     const res = await login(form)
-    authStore.setToken(res.data.access_token)
-    // 记住我：保存或清除账号密码凭据
+    authStore.setToken(res.data.access_token, rememberMe.value)
+    // 记住我：只存用户名（token 持久化已由上一行按勾选处理）
     try {
       if (rememberMe.value) {
-        localStorage.setItem(
-          CRED_KEY,
-          JSON.stringify({ username: form.username, password: form.password })
-        )
+        localStorage.setItem(CRED_KEY, JSON.stringify({ username: form.username }))
       } else {
         localStorage.removeItem(CRED_KEY)
       }
