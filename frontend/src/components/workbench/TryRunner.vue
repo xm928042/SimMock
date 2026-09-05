@@ -53,7 +53,20 @@
       class="dry-result"
     >
       <template #title>{{ dryResult.would_be_selected ? '会命中当前模板' : dryResult.matches ? '条件满足但会被其他模板抢先' : '不命中当前模板' }}</template>
-      <template #default>{{ dryResult.reason }}</template>
+      <template #default>
+        <div>{{ dryResult.reason }}</div>
+        <div v-if="dryResult.candidates.length > 1" class="dry-chain">
+          <div
+            v-for="c in dryResult.candidates.slice(0, 4)"
+            :key="c.example_id"
+            class="dry-chain-row"
+            :class="{ 'is-hit': c.selected }"
+          >
+            <span>{{ c.selected ? '▶' : '·' }} {{ c.example_name }}{{ c.is_default ? '（默认）' : '' }}</span>
+            <span class="dry-score">{{ c.score ? `条件${c.score[0]}·强${c.score[1]}·长${c.score[2]}` : '不命中' }}</span>
+          </div>
+        </div>
+      </template>
     </el-alert>
 
     <section v-if="sendResult" class="send-result">
@@ -267,7 +280,12 @@ async function onSend() {
 
 /** dry-run：只调 match-test 做匹配判定，不写日志、不渲染、不触发外呼 */
 const dryRunning = ref(false)
-const dryResult = ref<{ matches: boolean; would_be_selected: boolean; reason: string } | null>(null)
+const dryResult = ref<{
+  matches: boolean
+  would_be_selected: boolean
+  reason: string
+  candidates: { example_id: number; example_name: string; is_default: boolean; score: number[] | null; selected: boolean }[]
+} | null>(null)
 async function onDryRun() {
   if (!props.exampleId) return
   dryRunning.value = true
@@ -284,6 +302,7 @@ async function onDryRun() {
       matches: data.matches,
       would_be_selected: data.would_be_selected,
       reason: (data as any).reason || '',
+      candidates: (data as any).candidates || [],
     }
   } finally {
     dryRunning.value = false
@@ -317,6 +336,11 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
 .match-alert { margin-top: 8px; }
 /* REQ-017：外呼风险提示与 dry-run 结果 */
 .try-risk, .dry-result { margin-bottom: 8px; }
+/* REQ-014：命中链 */
+.dry-chain { margin-top: 6px; border-top: 1px dashed #ebeef5; padding-top: 6px; }
+.dry-chain-row { display: flex; justify-content: space-between; font-size: 12px; padding: 1px 0; color: #909399; }
+.dry-chain-row.is-hit { color: #67c23a; font-weight: 600; }
+.dry-score { flex-shrink: 0; margin-left: 8px; }
 .action-bar { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
 .action-bar .try-risk { flex: 1 1 100%; }
 .send-result {

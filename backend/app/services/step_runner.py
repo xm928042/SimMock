@@ -31,6 +31,62 @@ from app.models.data_source import DataSource
 from app.services.secret_box import decrypt_secret
 from app.template.functions.http_fns import _normalize, _safe_url
 
+# 请求参数绑定占位：:request.query.id / :request.headers.x-token /
+# :request.body.user.id / :request.path / :request.method
+_BIND_RE = re.compile(r":request\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
+
+
+def _resolve_bind_path(root: Any, dotted: str) -> Any:
+    """按点号在 dict 里取值（缺失返回 None；list 不支持下标，保持简单）。"""
+    cur = root
+    for seg in dotted.split("."):
+        if not isinstance(cur, dict) or seg not in cur:
+            return None
+        cur = cur[seg]
+    return cur
+
+
+def bind_sql_params(sql: str, ctx: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
+    """把 SQL 里的 :request.* 占位替换为 aiomysql 命名参数，返回 (sql, params)。
+
+    ctx 形态：{"query": {...}, "headers": {...}（key 已小写）,
+    "body": 解析后的 JSON 或 None, "path": str, "method": str}。
+    缺失值直接 400（fail fast，避免静默查错数据）；值原样透传由驱动转义。
+    """
+    params: dict[str, Any] = {}
+    counter = [0]
+
+    def _sub(m: re.Match) -> str:
+        dotted = m.group(1)
+        head, _, rest = dotted.partition(".")
+        if head == "query":
+            actual = _resolve_bind_path((ctx or {}).get("query") or {}, rest)
+        elif head == "headers":
+            actual = _resolve_bind_path((ctx or {}).get("headers") or {}, rest.lower())
+        elif head == "body":
+            actual = _resolve_bind_path((ctx or {}).get("body"), rest) if rest else (ctx or {}).get("body")
+        elif head in ("path", "method") and not rest:
+            actual = (ctx or {}).get(head)
+        else:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"不支持的绑定占位 :request.{dotted}（仅支持 query/headers/body/path/method）",
+            )
+        if actual is None or isinstance(actual, (dict, list)):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"绑定参数 :request.{dotted} 缺失或非标量，无法注入 SQL",
+            )
+        key = f"rb{counter[0]}"
+        counter[0] += 1
+        params[key] = actual
+        return f"%({key})s"
+
+    try:
+        return _BIND_RE.sub(_sub, sql), params
+    except AppError:
+        raise
+
 logger = logging.getLogger(__name__)
 
 # 只读闸门：SQL 必须以 SELECT 开头，且禁止出现写关键字（防注释夹带）
@@ -184,12 +240,21 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
 
 
 async def run_db_query(
-    datasource: DataSource, sql: str, timeout_ms: int, max_rows: int
+    datasource: DataSource, sql: str, timeout_ms: int, max_rows: int,
+    binds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """在指定数据源上执行只读查询，返回 {"rows": [...], "row_count": n}。"""
+    """在指定数据源上执行只读查询，返回 {"rows": [...], "row_count": n}。
+
+    binds 不为空时先做 :request.* 参数绑定（驱动层转义，防注入），
+    绑定在只读闸门校验之后执行，占位符本身不影响闸门判定。
+    """
     import aiomysql
 
     clean_sql = validate_readonly_sql(sql)
+    if binds:
+        clean_sql, bind_params = bind_sql_params(clean_sql, binds)
+    else:
+        bind_params = {}
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
     target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
     try:
@@ -219,7 +284,10 @@ async def run_db_query(
         )
     try:
         cur = await asyncio.wait_for(conn.cursor(), timeout=timeout_s)
-        await asyncio.wait_for(cur.execute(clean_sql), timeout=timeout_s)
+        if bind_params:
+            await asyncio.wait_for(cur.execute(clean_sql, bind_params), timeout=timeout_s)
+        else:
+            await asyncio.wait_for(cur.execute(clean_sql), timeout=timeout_s)
         rows_raw = await asyncio.wait_for(cur.fetchmany(max_rows or 100), timeout=timeout_s)
         columns = [c[0] for c in cur.description or []]
         rows = [dict(zip(columns, row)) for row in rows_raw]
@@ -321,7 +389,8 @@ async def run_http_request(op: BankOperation) -> dict[str, Any]:
 
 
 async def execute_operation(
-    op: BankOperation, datasource: DataSource | None
+    op: BankOperation, datasource: DataSource | None,
+    binds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。"""
     if op.op_type == "db_query":
@@ -330,7 +399,7 @@ async def execute_operation(
                 ErrorCode.BAD_REQUEST, f"操作 {op.name!r} 引用的数据源不存在"
             )
         return await run_db_query(
-            datasource, op.sql_text or "", op.timeout_ms, op.max_rows
+            datasource, op.sql_text or "", op.timeout_ms, op.max_rows, binds
         )
     if op.op_type == "http_request":
         return await run_http_request(op)
@@ -340,6 +409,7 @@ async def execute_operation(
 async def execute_pre_steps(
     ops: list[tuple[BankOperation, DataSource | None]],
     steps: list[dict] | None = None,
+    binds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """按序执行 example.pre_steps 引用的银行操作，返回银行变量 dict。
 
@@ -353,7 +423,7 @@ async def execute_pre_steps(
     for i, (op, ds) in enumerate(ops):
         cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
         try:
-            result = await execute_operation(op, ds)
+            result = await execute_operation(op, ds, binds)
         except Exception as e:
             if cfg.get("required", True):
                 raise

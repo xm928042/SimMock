@@ -75,7 +75,8 @@ def _query_dict(request: Request) -> dict[str, str]:
 
 
 async def _run_example_pre_steps(
-    session, project_id: int, steps: list
+    session, project_id: int, steps: list,
+    binds: dict | None = None,
 ) -> dict:
     """解析并按序执行 example.pre_steps 引用的数据银行操作。
 
@@ -125,7 +126,7 @@ async def _run_example_pre_steps(
                 )
             ).scalar_one_or_none()
         ops.append((op, ds))
-    return await execute_pre_steps(ops, cfgs)
+    return await execute_pre_steps(ops, cfgs, binds)
 
 
 @router.api_route(
@@ -289,8 +290,22 @@ async def mock_entry(
     pre_steps_error: AppError | None = None
     if example.pre_steps:
         try:
+            # REQ-047：SQL 参数绑定上下文（query/headers/body/path/method）
+            body_json = None
+            if body_text:
+                try:
+                    body_json = json.loads(body_text)
+                except (json.JSONDecodeError, TypeError):
+                    body_json = None
             vars_ctx["bank"] = await _run_example_pre_steps(
-                session, project.id, example.pre_steps
+                session, project.id, example.pre_steps,
+                binds={
+                    "query": query,
+                    "headers": {str(k).lower(): v for k, v in headers.items()},
+                    "body": body_json,
+                    "path": full_sub_path,
+                    "method": request.method,
+                },
             )
         except AppError as e:
             # 生产排障主入口：对外 500 已脱敏，细节只在这里与调用日志

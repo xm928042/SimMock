@@ -93,12 +93,21 @@ export interface MatchTestRequest {
 }
 
 /** M14：命中测试结果。*/
+export interface MatchCandidate {
+  example_id: number
+  example_name: string
+  is_default: boolean
+  score: number[] | null
+  selected: boolean
+}
+
 export interface MatchTestResult {
   matches: boolean
   would_be_selected: boolean
   selected_example_id: number | null
   selected_example_name: string | null
   reason: string
+  candidates: MatchCandidate[]
 }
 
 /**

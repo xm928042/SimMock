@@ -40,6 +40,7 @@ from app.services.example_versions import (
 )
 from app.services.mock_router import (
     _check_condition,
+    _example_match_score,
     _example_matches,
     _parse_body,
     _parse_cond,
@@ -542,12 +543,23 @@ class MatchTestRequest(BaseModel):
     path: str | None = Field(None, description="模拟请求路径，如 /orders/123；用于提取路径参数")
 
 
+class MatchCandidate(BaseModel):
+    """候选链一项：精确度 (条件数, 强约束数, 值长度)，越大越优先。"""
+
+    example_id: int
+    example_name: str
+    is_default: bool
+    score: list[int] | None = None  # None=不命中
+    selected: bool = False
+
+
 class MatchTestResponse(BaseModel):
     matches: bool  # 本 example 的 match_headers/match_query 是否被请求满足
     would_be_selected: bool  # 在同 API 下排序选择后，是否真的会被路由到本 example
     selected_example_id: int | None = None
     selected_example_name: str | None = None
     reason: str  # 中文人话，便于前端直接展示给测试工程师
+    candidates: list[MatchCandidate] = Field(default_factory=list)  # REQ-014 命中链
 
 
 @router.post(
@@ -644,7 +656,35 @@ async def match_test(
         selected_example_id=selected.id if selected else None,
         selected_example_name=selected.name if selected else None,
         reason=reason,
+        candidates=_build_candidates(examples, headers, query, body.body, path_params,
+                                     selected.id if selected else None),
     )
+
+
+def _build_candidates(
+    examples: list[ApiExample],
+    headers: dict[str, str],
+    query: dict[str, str],
+    body: str | None,
+    path_params: dict[str, str],
+    selected_id: int | None,
+) -> list[MatchCandidate]:
+    """REQ-014：逐个打分拼命中链（命中按精确度降序，不命中沉底）。"""
+    out: list[MatchCandidate] = []
+    for ex in examples:
+        # 与 select_example 资格对齐：无条件的非默认不参选；空条件默认是纯兜底
+        has_conds = ex.match_headers or ex.match_query or ex.match_body or ex.match_path_params
+        score = _example_match_score(ex, headers, query, body, path_params) \
+            if (has_conds or ex.is_default) else None
+        out.append(MatchCandidate(
+            example_id=ex.id,
+            example_name=ex.name,
+            is_default=bool(ex.is_default),
+            score=list(score) if score is not None else None,
+            selected=ex.id == selected_id,
+        ))
+    out.sort(key=lambda c: (c.score is not None, c.score or [0, 0, 0]), reverse=True)
+    return out
 
 
 def _diagnose_mismatch(
