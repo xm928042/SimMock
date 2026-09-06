@@ -4,10 +4,13 @@
     <div
       v-if="starTip"
       class="star-tip"
+      :class="{ gold: starTip.gold, achievement: starTip.achieve }"
       :style="{ left: starTip.x + 'px', top: starTip.y + 'px' }"
       @click.stop
     >
+      <div v-if="starTip.achieve" class="star-tip-banner">★ ACHIEVEMENT UNLOCKED ★</div>
       <div class="star-tip-head">
+        <span class="star-tip-fmt">{{ starTip.fmt }}</span>
         <span class="star-tip-method">{{ starTip.method }}</span>
         <span class="star-tip-path">{{ starTip.path }}</span>
         <span class="star-tip-status" :class="{ err: !starTip.ok }">{{ starTip.status }}</span>
@@ -292,74 +295,186 @@ function typeNext() {
 
 // ===== 背景：星尘粒子（DeepSeek / Moonshot 式深色粒子场）=====
 // 呼吸辉光打底 + 细密星尘漂移；鼠标靠近时星尘被点亮推开，带整体视差与辉光跟随。
-// 星星可点：悬停放大 + pointer，点击后在鼠标旁弹出一段随机 mock JSON（starTip）。
-interface Star { x: number; y: number; r: number; depth: number; vx: number; vy: number; ox: number; oy: number; tw: number }
-interface StarHit { method: string; path: string; status: number; ok: boolean; ms: number; html: string; x: number; y: number }
+// 星星可点：悬停放大 + pointer，点击后在鼠标旁弹出一段 fake mock 返回（starTip）。
+// 同一颗星星点开永远是同一份内容（种子 = 星星序号，刷新页面才重排）。
+interface Star { id: number; x: number; y: number; r: number; depth: number; vx: number; vy: number; ox: number; oy: number; tw: number; kind: 'normal' | 'runner'; taps: number; test?: boolean; mock?: StarHit }
+interface StarHit { fmt: 'JSON' | 'XML' | 'TEXT' | 'CSV' | 'GQL' | 'SSE' | 'CHASE'; gold?: boolean; achieve?: boolean; method: string; path: string; status: number; ok: boolean; ms: number; html: string; x: number; y: number }
 const starTip = ref<StarHit | null>(null)
 let starTipTimer = 0
 // 点击卡片空白处（非登录卡）才允许命中星星，避免弹层遮挡表单
 function starClickable(e: MouseEvent) {
   return (e.target as HTMLElement).closest('.login-card, .star-tip') == null
 }
-// 随机 mock JSON 素材：从 SimMock 真实业务取材
-const STAR_MOCKS: Array<{ method: string; path: string; fields: Array<[string, string]> }> = [
-  { method: 'POST', path: '/api/auth/login', fields: [['access_token', '"eyJhbGciOi…ym0R2"'], ['token_type', '"bearer"'], ['expires_in', '3600']] },
-  { method: 'GET', path: '/api/projects', fields: [['total', '3'], ['page', '1'], ['items', '[{…}, {…}, {…}]']] },
-  { method: 'GET', path: '/api/mocks?pid=12', fields: [['path', '"/api/pay/notify"'], ['method', '"POST"'], ['hit_count', '1284']] },
-  { method: 'GET', path: '/api/stubs/88', fields: [['name', '"支付成功回调"'], ['status', '200'], ['delay_ms', '120']] },
-  { method: 'GET', path: '/api/users/me', fields: [['username', '"demo"'], ['role', '"admin"'], ['disabled', 'false']] },
-  { method: 'GET', path: '/api/reports/daily', fields: [['date', '"2026-09-06"'], ['passed', '268'], ['failed', '0']] },
-  { method: 'POST', path: '/api/ai/clarify', fields: [['confidence', '0.93'], ['need_more', 'false'], ['round', '1']] },
-  { method: 'GET', path: '/api/audit/logs', fields: [['total', '512'], ['action', '"mock.hit"'], ['actor', '"tester"']] },
-]
-function showStarTip(sx: number, sy: number) {
-  const m = STAR_MOCKS[(Math.random() * STAR_MOCKS.length) | 0]
-  const bad = Math.random() < 0.15
-  const status = bad ? 401 : 200
+// fake 数据生成器：mulberry32 种子随机，与业务数据无关；
+// 同一颗星星（同一 id）永远生成同一份内容，刷新页面重排星星后才变。
+function mulberry32(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a |= 0
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+const FAKE_METHODS = ['GET', 'POST', 'PUT', 'DELETE']
+const FAKE_PATHS = ['/api/v1/orders', '/api/v1/users', '/api/v1/payments', '/api/v1/notify', '/api/v2/search', '/api/v1/files', '/api/v2/reports', '/api/v1/tokens']
+const FAKE_WORDS = ['nova', 'pixel', 'atlas', 'comet', 'drift', 'ember', 'flux', 'halo', 'ion', 'jolt', 'kelp', 'lumen', 'moss', 'nebula', 'onyx', 'prism', 'quartz', 'ridge', 'solar', 'tide']
+const FAKE_FIRST = ['Ada', 'Bob', 'Cid', 'Dot', 'Eli', 'Fay', 'Gus', 'Hal', 'Ivy', 'Jay']
+const FAKE_CC = ['USD', 'EUR', 'CNY', 'JPY']
+const FAKE_LANG = ['en', 'zh', 'ja', 'de']
+function fakeMockFor(star: Star): Omit<StarHit, 'x' | 'y'> {
+  const starId = star.id
+  const rnd = mulberry32(starId * 2654435761)
+  const pick = <T>(arr: readonly T[]): T => arr[(rnd() * arr.length) | 0]
+  const word = () => pick(FAKE_WORDS)
+  const num = (min: number, max: number) => min + ((rnd() * (max - min)) | 0)
+  // K/V 着色小工具，减少模板里的重复拼接
+  const K = (k: string) => `<span class="sj-k">"${k}"</span>`
+  const V = (v: string) => `<span class="sj-v">"${v}"</span>`
+  const N = (v: string | number) => `<span class="sj-n">${v}</span>`
+  const B = (v: boolean) => `<span class="sj-b">${v}</span>`
+  const T = (v: string) => `<span class="sj-t">${v}</span>`
+  const C = (v: string) => `<span class="sj-c">${v}</span>`
+  const ms = 5 + ((rnd() * 180) | 0)
+  const reqId = `${word()}-${num(1000, 9999)}`
+  // ===== 彩蛋分支（会跑的星，同星恒定）=====
+  if (star.kind === 'runner') {
+    const left = 3 - Math.min(star.taps, 3)
+    if (left > 0) {
+      return {
+        fmt: 'CHASE', method: 'GET', path: '/api/v1/chase', status: 202, ok: true, ms,
+        html: `${C('# 它溜走了…')}\n${K('caught')}: ${N(`${star.taps}/3`)},\n${K('hint')}: ${V(left === 1 ? '就差一下！' : '再点中 ' + left + ' 次抓住它')}`,
+      }
+    }
+    return {
+      fmt: 'CHASE', gold: true, achieve: true, method: 'GET', path: '/api/v1/chase', status: 200, ok: true, ms,
+      html: `${C('# 你抓到我了！')}\n{\n  ${K('title')}: ${V('你很闲？')},\n  ${K('caught_at')}: ${V('2026-09-06')},\n  ${K('req_id')}: ${V(reqId)}\n}`,
+    }
+  }
+  // 模板按星星 id 均匀分布：10 种接口形态各不相同
+  const tpl = starId % 10
+  const method = pick(FAKE_METHODS)
+  let fmt: StarHit['fmt']
+  let path: string
+  let status = 200
+  let ok = true
+  let html: string
+  switch (tpl) {
+    case 0: { // REST 嵌套对象：订单 + buyer + items
+      fmt = 'JSON'
+      path = `/api/v1/orders/${word()}/${num(1000, 9999)}`
+      const price = (num(100, 9999) / 100).toFixed(2)
+      html = `{\n  ${K('id')}: ${V(`${word()}-${num(1000, 9999)}`)},\n  ${K('buyer')}: {\n    ${K('name')}: ${V(`${pick(FAKE_FIRST)} ${word()}`)},\n    ${K('vip')}: ${B(rnd() < 0.4)},\n    ${K('addr')}: ${V(`${word()} st. ${num(1, 200)}`)}\n  },\n  ${K('items')}: [${N(num(1, 9))}],\n  ${K('total')}: ${N(price)},\n  ${K('currency')}: ${V(pick(FAKE_CC))}\n}`
+      break
+    }
+    case 1: { // 分页列表
+      fmt = 'JSON'
+      path = `/api/v2/search?q=${word()}&page=${num(1, 9)}`
+      const ids = [num(100, 999), num(100, 999), num(100, 999)].join(', ')
+      html = `{\n  ${K('page')}: ${N(num(1, 9))},\n  ${K('per_page')}: ${N(20)},\n  ${K('total')}: ${N(num(200, 4000))},\n  ${K('ids')}: [${N(ids)}],\n  ${K('took_ms')}: ${N(ms)}\n}`
+      break
+    }
+    case 2: { // GraphQL
+      fmt = 'GQL'
+      path = '/graphql'
+      html = `${C('# query Get' + word())}\n${T('query')} { ${word()}(${K('id')}: ${N(num(1, 99))}) {\n  ${K('edges')}: [${N(num(2, 12))}],\n  ${K('cursor')}: ${V(`cur_${word()}`)}\n} }`
+      break
+    }
+    case 3: { // Webhook 投递
+      fmt = 'JSON'
+      path = `/api/v1/notify/${word()}`
+      html = `{\n  ${K('event')}: ${V(`${word()}.delivered`)},\n  ${K('attempt')}: ${N(num(1, 3))},\n  ${K('retry_in')}: ${N(num(5, 300))},\n  ${K('payload_sha')}: ${V(`sha256:${word()}${num(100, 999)}`)}\n}`
+      break
+    }
+    case 4: { // SSE 事件流
+      fmt = 'SSE'
+      path = `/api/v1/stream/${word()}`
+      html = `${C('event: tick')}\n${K('id')}: ${N(num(1000, 9999))}\n${K('data')}: ${V(`{"load":0.${num(10, 99)}}`)}\n\n${C('event: done')}\n${K('retry')}: ${N(num(1000, 5000))}`
+      break
+    }
+    case 5: { // JWT 鉴权
+      fmt = 'JSON'
+      path = '/api/v1/tokens/verify'
+      const b64 = (s: string) => btoa(s).replace(/=+$/, '').slice(0, 18)
+      html = `{\n  ${K('sub')}: ${V(`${pick(FAKE_FIRST).toLowerCase()}_${word()}`)},\n  ${K('scope')}: ${V(`${word()}:read ${word()}:write`)},\n  ${K('exp_in')}: ${N(num(60, 3600))},\n  ${K('fp')}: ${V(b64(word() + reqId))}\n}`
+      break
+    }
+    case 6: { // Prometheus 指标
+      fmt = 'TEXT'
+      path = '/metrics'
+      html = `${C('# HELP mock_hits_total')}\n${K('mock_hits_total')}{app=${V(word())}} ${N(num(1000, 99999))}\n${K('mock_lat_p99')} ${N((num(5, 90) / 10).toFixed(1))}\n${C('# up 1')}`
+      break
+    }
+    case 7: { // 带 trace 的错误
+      fmt = 'JSON'
+      path = `/api/v1/payments/${word()}`
+      status = pick([400, 401, 404, 422, 500])
+      ok = false
+      const msg = pick(['invalid signature', 'token expired', 'resource not found', 'rate limited, retry later', 'schema mismatch at $.items[2]'])
+      html = `{\n  ${K('code')}: ${N(status)},\n  ${K('error')}: ${V(msg)},\n  ${K('trace')}: ${V(`tr-${word()}-${num(100, 999)}`)},\n  ${K('req_id')}: ${V(reqId)}\n}`
+      break
+    }
+    case 8: { // CSV 导出
+      fmt = 'CSV'
+      path = `/api/v2/reports/${word()}.csv`
+      html = `${C('id,name,score,lang')}\n${num(100, 999)},${word()},${num(10, 100)},${pick(FAKE_LANG)}\n${num(100, 999)},${word()},${num(10, 100)},${pick(FAKE_LANG)}\n${num(100, 999)},${word()},${num(10, 100)},${pick(FAKE_LANG)}`
+      break
+    }
+    default: { // XML + 日志行
+      fmt = 'XML'
+      path = `/api/v1/files/${word()}.xml`
+      html = `${T('&lt;resp')} ${K('code')}=${V(`"${status}"`)}${T('&gt;')}\n  ${T('&lt;id&gt;')}${word()}-${num(100, 999)}${T('&lt;/id&gt;')}\n  ${T('&lt;at&gt;')}2026-09-06T${String(num(0, 23)).padStart(2, '0')}:${String(num(0, 59)).padStart(2, '0')}:00Z${T('&lt;/at&gt;')}\n${T('&lt;/resp&gt;')}`
+      break
+    }
+  }
+  return { fmt, method, path, status, ok, ms, html }
+}
+function showStarTip(star: Star, sx: number, sy: number) {
+  // 同星同内容：第一次点开生成并缓存，后续直接复用（仅重算弹窗位置）；
+  // runner 例外：追逐进度（taps）每次点都变，需失效缓存重算
+  if (star.kind === 'runner') star.mock = undefined
+  if (!star.mock) {
+    star.mock = { ...fakeMockFor(star), x: 0, y: 0 }
+  }
   const pad = 16
-  const w = 300
-  const h = 210
-  const html = m.fields
-    .map(([k, v]) => `  <span class="sj-k">"${escHtml(k)}"</span>: <span class="sj-v">${escHtml(v)}</span>`)
-    .join(',\n')
+  const w = star.mock?.achieve ? 340 : 300
+  const h = 260
   starTip.value = {
-    method: m.method,
-    path: m.path,
-    status,
-    ok: !bad,
-    ms: 8 + ((Math.random() * 90) | 0),
-    html: `{\n${html}\n}`,
+    ...star.mock,
     x: Math.min(Math.max(sx + 18, pad), window.innerWidth - w - pad),
     y: Math.min(Math.max(sy - h - 14, pad), window.innerHeight - h - pad),
   }
   window.clearTimeout(starTipTimer)
   starTipTimer = window.setTimeout(() => {
     starTip.value = null
-  }, 4000)
+  }, star.mock?.achieve ? 8000 : 4000)
 }
 function onBgClick(e: MouseEvent) {
   if (!starClickable(e)) return
   // 命中最近的星星（24px 内），否则收起弹层
   let best: Star | null = null
-  let bestD = 24
+  let bestD2 = 24 * 24
   const w = window.innerWidth
   const h = window.innerHeight
   const px = netMouse.inside ? (netMouse.gx - w / 2) * 0.035 : 0
   const py = netMouse.inside ? (netMouse.gy - h / 2) * 0.035 : 0
   netStars.forEach((s) => {
-    const rx = s.x + px * s.depth + s.ox
-    const ry = s.y + py * s.depth + s.oy
-    const d = Math.hypot(rx - e.clientX, ry - e.clientY)
-    if (d < bestD) {
-      bestD = d
+    const dx = s.x + px * s.depth + s.ox - e.clientX
+    const dy = s.y + py * s.depth + s.oy - e.clientY
+    const d2 = dx * dx + dy * dy
+    if (d2 < bestD2) {
+      bestD2 = d2
       best = s
     }
   })
   if (best) {
     const hit = best as Star
-    hit.tw = 6
-    netRipples.push({ x: e.clientX, y: e.clientY, r: 4, max: 44, col: '#C7D2FE' })
-    showStarTip(e.clientX, e.clientY)
+    // runner 被点中一次记一次，三次后束手就擒
+    if (hit.kind === 'runner') hit.taps += 1
+    const rippleCol = hit.kind === 'runner' ? '#34D399' : '#C7D2FE'
+    netRipples.push({ x: e.clientX, y: e.clientY, r: 4, max: 44, col: rippleCol })
+    showStarTip(hit, e.clientX, e.clientY)
   } else {
     starTip.value = null
   }
@@ -369,22 +484,41 @@ let netStars: Star[] = []
 let netRipples: Array<{ x: number; y: number; r: number; max: number; col: string }> = []
 let netLast = 0
 let netT = 0
+let netHover: Star | null = null
+let netHoverT = 0
+// runner 逃跑冷静期：瞬移后 0.6s 内不再跑，防止一帧内反复横跳
+let netFleeT = 0
 const netMouse = { x: -9999, y: -9999, gx: -9999, gy: -9999, inside: false }
 function seedStars() {
   const w = window.innerWidth
   const h = window.innerHeight
   const n = Math.max(120, Math.min(260, Math.round((w * h) / 5500)))
-  netStars = Array.from({ length: n }, () => ({
-    x: Math.random() * w,
-    y: Math.random() * h,
-    r: 0.8 + Math.random() * 1.6,
-    depth: 0.3 + Math.random() * 0.7,
-    vx: (Math.random() - 0.5) * 9,
-    vy: (Math.random() - 0.5) * 9,
-    ox: 0,
-    oy: 0,
-    tw: 0.5 + Math.random(),
-  }))
+  netStars = Array.from({ length: n }, (_, i) => {
+    // 彩蛋种类由 id 决定：会跑的星约 2%，同星恒定
+    const roll = (i * 2654435761) % 100
+    const kind = roll < 2 ? 'runner' : 'normal'
+    return {
+      id: i,
+      kind,
+      taps: 0,
+      x: Math.random() * w,
+      y: Math.random() * h,
+      r: 0.8 + Math.random() * 1.6,
+      depth: 0.3 + Math.random() * 0.7,
+      vx: (Math.random() - 0.5) * 9,
+      vy: (Math.random() - 0.5) * 9,
+      ox: 0,
+      oy: 0,
+      tw: 0.5 + Math.random(),
+    }
+  })
+  // 测试钩子：?redstar=1 时在右侧空白处放一颗大红色 runner，不跑，点 3 次看成就
+  if (new URLSearchParams(window.location.search).has('redstar')) {
+    netStars.push({
+      id: 99991, kind: 'runner', taps: 0, test: true,
+      x: w * 0.5, y: 56, r: 7, depth: 0, vx: 0, vy: 0, ox: 0, oy: 0, tw: 1,
+    })
+  }
 }
 function startNetBg() {
   const cv = netCanvas.value
@@ -402,6 +536,49 @@ function startNetBg() {
     netMouse.x = e.clientX
     netMouse.y = e.clientY
     netMouse.inside = true
+    // 悬停命中节流计算（约 8/帧）：渲染循环只读 netHover，避免每帧全量扫描
+    const now = performance.now()
+    if (now - netHoverT < 120) return
+    netHoverT = now
+    netHover = null
+    const overCard = (e.target as HTMLElement | null)?.closest?.('.login-card, .star-tip') != null
+    if (overCard) return
+    const w = window.innerWidth
+    const h = window.innerHeight
+    const px = (netMouse.gx - w / 2) * 0.035
+    const py = (netMouse.gy - h / 2) * 0.035
+    const H2 = 18 * 18
+    for (const s of netStars) {
+      const dx = s.x + px * s.depth + s.ox - e.clientX
+      const dy = s.y + py * s.depth + s.oy - e.clientY
+      if (dx * dx + dy * dy < H2) {
+        netHover = s
+        break
+      }
+    }
+    // runner 逃跑：鼠标靠近 70px 内，往反方向瞬移（冷静 0.6s，瞬移后清悬停）
+    if (now - netFleeT > 600) {
+      const F2 = 70 * 70
+      for (const s of netStars) {
+        if (s.kind !== 'runner' || s.test) continue
+        const dx = s.x + px * s.depth + s.ox - e.clientX
+        const dy = s.y + py * s.depth + s.oy - e.clientY
+        if (dx * dx + dy * dy < F2) {
+          const w = window.innerWidth
+          const h = window.innerHeight
+          const ang = Math.atan2(dy, dx) + (Math.random() - 0.5) * 1.2
+          const dist = 140 + Math.random() * 160
+          s.x = Math.min(Math.max(s.x + Math.cos(ang) * dist, 20), w - 20)
+          s.y = Math.min(Math.max(s.y + Math.sin(ang) * dist, 20), h - 20)
+          s.ox = 0
+          s.oy = 0
+          s.mock = undefined
+          netFleeT = now
+          if (netHover === s) netHover = null
+          break
+        }
+      }
+    }
   }
   const onLeave = () => {
     netMouse.inside = false
@@ -442,9 +619,8 @@ function startNetBg() {
     if (netMouse.inside) {
       orb(netMouse.gx, netMouse.gy, 260, '#818CF8', 0.16)
     }
-    // 星尘：漂移 + 视差 + 靠近鼠标被点亮推开；悬停（18px 内）放大并变 pointer
+    // 星尘：漂移 + 视差 + 靠近鼠标被点亮推开；悬停态读 netHover 缓存
     const R = 170
-    const HOVER = 18
     const px = netMouse.inside ? (netMouse.gx - w / 2) * 0.035 : 0
     const py = netMouse.inside ? (netMouse.gy - h / 2) * 0.035 : 0
     netStars.forEach((s) => {
@@ -476,47 +652,29 @@ function startNetBg() {
         s.oy *= 0.94
       }
       a *= 0.75 + 0.25 * Math.sin(netT * 0.001 * s.tw + s.x)
-      // 悬停反馈：仅空白区（卡片/弹层上不触发，避免误导）
+      // 悬停反馈：读 mousemove 节流缓存的 netHover，本循环内零查询
       let rr = s.r
-      if (netMouse.inside && cv) {
-        const mdx = rx - netMouse.gx
-        const mdy = ry - netMouse.gy
-        if (Math.hypot(mdx, mdy) < HOVER) {
-          const overCard = (document.elementFromPoint(netMouse.gx, netMouse.gy) as HTMLElement | null)
-            ?.closest('.login-card, .star-tip') != null
-          if (!overCard) {
-            rr = s.r * 1.8
-            a = Math.min(1, a + 0.35)
-            cv.style.cursor = 'pointer'
-          }
-        }
+      if (netHover === s && cv) {
+        rr = s.r * 1.8
+        a = Math.min(1, a + 0.35)
+        cv.style.cursor = 'pointer'
+      } else if (cv && cv.style.cursor === 'pointer' && netHover == null) {
+        cv.style.cursor = ''
       }
       ctx.globalAlpha = Math.max(0, Math.min(1, a))
-      ctx.fillStyle = '#C7D2FE'
+      // runner 被悬停时画绿色暗示"可抓"；测试星画大红
+      if (s.test) {
+        ctx.save()
+        ctx.shadowColor = '#EF4444'
+        ctx.shadowBlur = 14
+      }
+      ctx.fillStyle = s.test ? '#EF4444' : netHover === s && s.kind === 'runner' ? '#6EE7B7' : '#C7D2FE'
       ctx.beginPath()
       ctx.arc(rx, ry, rr, 0, 7)
       ctx.fill()
+      if (s.test) ctx.restore()
     })
     ctx.globalAlpha = 1
-    if (cv && cv.style.cursor === 'pointer') {
-      // 本帧无人悬停则恢复（下一帧悬停分支会重新置起）
-      let anyHover = false
-      if (netMouse.inside) {
-        const w2 = window.innerWidth
-        const h2 = window.innerHeight
-        const px2 = (netMouse.gx - w2 / 2) * 0.035
-        const py2 = (netMouse.gy - h2 / 2) * 0.035
-        for (const s of netStars) {
-          const rx = s.x + px2 * s.depth + s.ox
-          const ry = s.y + py2 * s.depth + s.oy
-          if (Math.hypot(rx - netMouse.gx, ry - netMouse.gy) < HOVER) {
-            anyHover = true
-            break
-          }
-        }
-      }
-      if (!anyHover) cv.style.cursor = ''
-    }
     // 点击波纹
     netRipples = netRipples.filter((rp) => {
       rp.r += dt * 0.05
@@ -543,6 +701,7 @@ function stopNetBg() {
   ;(startNetBg as unknown as { cleanup?: () => void }).cleanup?.()
   netStars = []
   netRipples = []
+  netHover = null
   netMouse.inside = false
   window.clearTimeout(starTipTimer)
 }
@@ -647,6 +806,15 @@ function applyAccount() {
   padding-bottom: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
+.star-tip-fmt {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #0b1026;
+  background: #818cf8;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
 .star-tip-method { color: #fbbf24; font-weight: 700; }
 .star-tip-path {
   color: #a5b4fc;
@@ -667,6 +835,36 @@ function applyAccount() {
 }
 .star-tip-body :deep(.sj-k) { color: #818cf8; }
 .star-tip-body :deep(.sj-v) { color: #86efac; }
+.star-tip-body :deep(.sj-n) { color: #fca5a5; }
+.star-tip-body :deep(.sj-b) { color: #c084fc; }
+.star-tip-body :deep(.sj-t) { color: #7dd3fc; }
+.star-tip-body :deep(.sj-c) { color: rgba(255, 255, 255, 0.45); }
+.star-tip.gold {
+  border-color: rgba(251, 191, 36, 0.65);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5), 0 0 32px rgba(251, 191, 36, 0.25);
+}
+.star-tip.gold .star-tip-fmt { background: #fbbf24; }
+/* 成就弹层：更大 + 顶部金色横幅 + 8 秒停留（普通弹层 4 秒） */
+.star-tip.achievement {
+  width: 340px;
+  border-width: 2px;
+  animation: achieve-pop 0.45s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+@keyframes achieve-pop {
+  from { opacity: 0; transform: scale(0.8); }
+  to { opacity: 1; }
+}
+.star-tip-banner {
+  margin: -10px -12px 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-align: center;
+  color: #0b1026;
+  background: linear-gradient(135deg, #fbbf24, #f59e0b);
+  border-radius: 8px 8px 0 0;
+}
 .star-tip-foot {
   font-size: 10px;
   color: rgba(255, 255, 255, 0.4);
