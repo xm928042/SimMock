@@ -61,6 +61,7 @@ async def write_log(
     latency_ms: int,
     client_ip: str | None,
     matched_rule: str | None,
+    delay_ms: int | None = None,
 ) -> RequestLog:
     """插入一条 request_logs（best-effort，绝不抛异常打断 mock 响应）。
 
@@ -81,6 +82,8 @@ async def write_log(
         response_headers=response_headers,
         response_body=_truncate_body(response_body),
         latency_ms=latency_ms,
+        delay_ms=delay_ms or 0,
+        total_ms=(latency_ms or 0) + (delay_ms or 0),
         client_ip=client_ip,
         matched_rule=matched_rule,
     )

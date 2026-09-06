@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 
 from app.main import app
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.project import Project
+from app.models.request_log import RequestLog
 from app.models.user import User
 from app.security import hash_password
 
@@ -170,3 +172,21 @@ async def test_global_headers_merged_and_stub_overrides(session):
     assert r.status_code == 200
     assert r.headers["x-global"] == "g"
     assert r.headers["x-both"] == "stub"
+
+
+@pytest.mark.asyncio
+async def test_latency_split_render_delay_total(session):
+    """REQ-022：人工延迟拆出 delay_ms，total = latency + delay。"""
+    p = await _seed(session, "fmt-delay")
+    await _make_example(
+        session, p, response_format="json", response_body='{"ok": true}',
+        delay_strategy="fixed", delay_min=300, delay_max=300,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/fmt-delay/r")
+    assert r.status_code == 200
+    logs = (await session.execute(select(RequestLog))).scalars().all()
+    assert len(logs) == 1
+    assert logs[0].delay_ms == 300
+    assert logs[0].total_ms == (logs[0].latency_ms or 0) + 300

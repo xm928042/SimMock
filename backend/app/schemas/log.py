@@ -23,6 +23,8 @@ class LogBrief(BaseModel):
     request_path: str | None
     response_status: int | None
     latency_ms: int | None
+    delay_ms: int | None = None
+    total_ms: int | None = None
     client_ip: str | None
     matched_rule: str | None
     created_at: datetime
@@ -48,6 +50,8 @@ class LogDetail(BaseModel):
     response_headers: dict[str, Any] | None
     response_body: str | None
     latency_ms: int | None
+    delay_ms: int | None = None
+    total_ms: int | None = None
     client_ip: str | None
     matched_rule: str | None
     created_at: datetime

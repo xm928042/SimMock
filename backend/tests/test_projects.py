@@ -7,7 +7,9 @@
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from app.main import app
+from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.security import hash_password, create_access_token
 
@@ -226,3 +228,30 @@ async def test_delete_project_only_owner(session):
 
         r = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("alice"))
         assert r.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_my_role_matrix(session):
+    """REQ-059：owner/member/viewer/guest 四角色唯一口径。"""
+    owner = User(username="owner", password_hash=hash_password("p"))
+    session.add(owner)
+    session.add(User(username="m", password_hash=hash_password("p")))
+    session.add(User(username="v", password_hash=hash_password("p")))
+    session.add(User(username="g", password_hash=hash_password("p")))
+    await session.commit()
+    users = {u.username: u for u in (await session.execute(select(User))).scalars().all()}
+    p = Project(code="rl", name="rl", owner_id=users["owner"].id, is_public=True)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    session.add(ProjectMember(project_id=p.id, user_id=users["m"].id, role="member"))
+    session.add(ProjectMember(project_id=p.id, user_id=users["v"].id, role="viewer"))
+    await session.commit()
+    from httpx import ASGITransport as _T, AsyncClient as _C
+    from app.main import app as _app
+    async with _C(transport=_T(app=_app), base_url="http://test") as c:
+        for name, want in [("owner", "owner"), ("m", "member"),
+                           ("v", "viewer"), ("g", "guest")]:
+            r = await c.get(f"/api/v1/projects/{p.id}/my-role", headers=_bearer(name))
+            assert r.status_code == 200, r.text
+            assert r.json()["role"] == want, (name, r.json())

@@ -67,6 +67,9 @@ class RequestLog(Base):
     response_body = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
 
     latency_ms = Column(Integer, nullable=True)
+    # REQ-022：人工延迟与总耗时（total = latency + delay）
+    delay_ms = Column(Integer, nullable=True)
+    total_ms = Column(Integer, nullable=True)
     client_ip = Column(String(50), nullable=True)
     matched_rule = Column(String(100), nullable=True)
 

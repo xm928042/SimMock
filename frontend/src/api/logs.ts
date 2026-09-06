@@ -17,6 +17,8 @@ example_id?: number | null
   request_path: string
   response_status: number
   latency_ms: number
+  delay_ms?: number | null
+  total_ms?: number | null
   matched_rule: string
   client_ip?: string | null
   created_at: string

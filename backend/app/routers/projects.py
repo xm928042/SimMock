@@ -3,11 +3,12 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import get_current_user, require_member, require_owner
+from app.deps import get_current_user, load_project_or_404, require_member, require_owner
 from app.errors import AppError, ErrorCode
 from app.models.project import Project, ProjectMember
 from app.models.user import User
@@ -144,6 +145,42 @@ async def get_project_detail(
 ):
     """获取项目详情。需要是成员（或项目公开）。"""
     return project
+
+
+class MyRole(BaseModel):
+    """REQ-059：调用者在项目中的唯一角色口径。
+
+    role：owner / member / viewer / guest（公开项目访客）；
+    is_admin 另行返回（admin 旁路写权限，但角色仍按成员关系算）。
+    """
+
+    role: str
+    is_admin: bool = False
+
+
+@router.get("/projects/{project_id}/my-role", response_model=MyRole)
+async def get_my_role(
+    project_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> MyRole:
+    """返回当前用户在本项目中的角色，前后端唯一口径。"""
+    project = await load_project_or_404(session, project_id)
+    is_admin = bool(getattr(current_user, "is_admin", False))
+    if project.owner_id == current_user.id:
+        return MyRole(role="owner", is_admin=is_admin)
+    row = (
+        await session.execute(
+            select(ProjectMember.role).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row:
+        return MyRole(role=row if row in ("member", "viewer") else "member",
+                      is_admin=is_admin)
+    return MyRole(role="guest", is_admin=is_admin)
 
 
 @router.put("/projects/{project_id}", response_model=ProjectRead)

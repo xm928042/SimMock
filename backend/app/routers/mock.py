@@ -462,6 +462,7 @@ async def mock_entry(
             latency_ms=elapsed,
             client_ip=_client_ip(request),
             matched_rule=error_rule,
+            delay_ms=delay_ms,
         )
         return Response(
             status_code=500,
@@ -487,6 +488,7 @@ async def mock_entry(
         latency_ms=elapsed,
         client_ip=_client_ip(request),
         matched_rule=result.matched_rule,
+        delay_ms=delay_ms,
     )
 
     return Response(

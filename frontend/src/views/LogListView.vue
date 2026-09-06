@@ -198,11 +198,16 @@
           <span v-else class="lg-stub-empty">—</span>
         </template>
       </el-table-column>
-      <el-table-column prop="latency_ms" label="耗时(ms)" width="90">
-        <template #default="{ row }">
-          <span>{{ row.latency_ms }}</span>
-        </template>
-      </el-table-column>
+        <el-table-column label="耗时(ms)" width="110">
+          <template #default="{ row }">
+            <el-tooltip
+              :content="`渲染 ${row.latency_ms ?? '-'} + 延迟 ${row.delay_ms ?? 0}`"
+              placement="top"
+            >
+              <span>{{ row.total_ms ?? row.latency_ms }}</span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
       <el-table-column prop="client_ip" label="客户端" width="120">
         <template #default="{ row }">
           <span>{{ row.client_ip }}</span>

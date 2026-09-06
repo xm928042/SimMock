@@ -25,21 +25,37 @@
             <span class="wb-title">{{ project?.name || '加载中...' }}</span>
           </div>
           <!--
-            侧栏顶部操作菜单（仅项目成员可见）：
-              新建目录 / 新建接口 / 更多（…）
+            侧栏顶部操作菜单：
+              成员：新建目录 / 新建接口 / 更多（…）
+              访客（REQ-057）：按钮保留但禁用，tooltip 解释原因并指向申请入口，
+              避免"按钮消失不知找谁"。
             「更多」下拉收纳低频项：导出 / 导入 / 数据银行。
             日志 / 设置 / 手册已移入全局左侧菜单，这里不再重复放。
           -->
-          <nav v-if="canEditProject" class="wb-actions" role="toolbar" aria-label="项目操作">
-            <button class="wb-action" @click="onCreateDir">
-              <el-icon><folder-add /></el-icon>
-              <span>新建目录</span>
-            </button>
-            <button class="wb-action" @click="onCreateApi">
-              <el-icon><plus /></el-icon>
-              <span>新建接口</span>
-            </button>
-            <el-dropdown trigger="click" @command="onMoreCommand">
+          <nav class="wb-actions" role="toolbar" aria-label="项目操作">
+            <el-tooltip
+              :content="canEditProject ? '在根节点下新建目录' : '公开项目仅成员可编辑，可到项目设置页申请加入'"
+              placement="bottom"
+            >
+              <span>
+                <button class="wb-action" :disabled="!canEditProject" @click="onCreateDir">
+                  <el-icon><folder-add /></el-icon>
+                  <span>新建目录</span>
+                </button>
+              </span>
+            </el-tooltip>
+            <el-tooltip
+              :content="canEditProject ? '在根节点下新建接口' : '公开项目仅成员可编辑，可到项目设置页申请加入'"
+              placement="bottom"
+            >
+              <span>
+                <button class="wb-action" :disabled="!canEditProject" @click="onCreateApi">
+                  <el-icon><plus /></el-icon>
+                  <span>新建接口</span>
+                </button>
+              </span>
+            </el-tooltip>
+            <el-dropdown v-if="canEditProject" trigger="click" @command="onMoreCommand">
               <button class="wb-action">
                 <el-icon><more-filled /></el-icon>
                 <span>更多</span>
