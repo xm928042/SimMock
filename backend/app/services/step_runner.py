@@ -32,10 +32,20 @@ from app.models.data_source import DataSource
 from app.services.secret_box import decrypt_secret
 from app.template.functions.http_fns import _normalize, _safe_url
 
-# 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite）
-SUPPORTED_DB_TYPES: tuple[str, str, str] = ("mysql", "postgres", "sqlite")
+# 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite；
+# redis→redis-py，只读命令白名单，见 _REDIS_READONLY_CMDS）
+SUPPORTED_DB_TYPES: tuple[str, str, str, str] = ("mysql", "postgres", "sqlite", "redis")
 # 建源时按类型填充的默认端口；sqlite 是本地文件/内存，无端口（None）
-DEFAULT_PORTS: dict[str, int | None] = {"mysql": 3306, "postgres": 5432, "sqlite": None}
+DEFAULT_PORTS: dict[str, int | None] = {"mysql": 3306, "postgres": 5432, "sqlite": None, "redis": 6379}
+
+# redis 只读命令白名单（写命令默认拒绝；EVAL/SCRIPT/MODULE 等一律不进）
+_REDIS_READONLY_CMDS = frozenset({
+    "GET", "MGET", "HGET", "HGETALL", "HMGET", "HEXISTS", "HLEN", "HKEYS", "HVALS",
+    "LRANGE", "LLEN", "LINDEX", "SMEMBERS", "SISMEMBER", "SCARD",
+    "ZRANGE", "ZREVRANGE", "ZCARD", "ZSCORE", "ZRANK", "ZREVRANK",
+    "EXISTS", "TTL", "PTTL", "TYPE", "STRLEN", "GETRANGE", "KEYS",
+    "SCAN", "HSCAN", "SSCAN", "ZSCAN",
+})
 
 
 def normalize_db_type(db_type: str | None) -> str:
@@ -319,9 +329,13 @@ async def run_db_query(
 
     按 datasource.db_type 分发（normalize_db_type 归一化，未知类型 400
     带可用列表）：mysql→aiomysql（现状不动），postgres→asyncpg，
-    sqlite→aiosqlite（database_name 即文件路径/:memory:）。
+    sqlite→aiosqlite（database_name 即文件路径/:memory:），
+    redis→redis-py（sql_text 即命令行，如 GET user:1；见 run_redis_query）。
     """
     db_type = normalize_db_type(getattr(datasource, "db_type", None))
+    # redis 不走 SQL 闸门：sql_text 即命令行，走只读命令白名单（见 run_redis_query）
+    if db_type == "redis":
+        return await run_redis_query(datasource, sql, timeout_ms, max_rows)
     clean_sql = validate_readonly_sql(sql)
     # 绑定占位按方言展开：mysql %(rb0)s / sqlite :rb0 / postgres $n。
     # postgres 的 bind_params 是位置 list（asyncpg 只认 $n 顺序传参）。
@@ -521,6 +535,83 @@ async def _run_sqlite_query(
             target, clean_sql, type(e).__name__, e,
         )
         raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
+
+
+async def run_redis_query(
+    datasource: DataSource, command: str, timeout_ms: int, max_rows: int,
+) -> dict[str, Any]:
+    """redis 只读查询：sql_text 即命令行（如 GET user:1 / HGETALL cfg）。
+
+    安全：
+    - 命令头必须在 _REDIS_READONLY_CMDS 白名单，否则 400（SET/DEL/EVAL 等一律拒绝）
+    - database_name 即 db index（默认 0）；password_enc 为空则无密码
+    - 驱动原文只进日志，对外脱敏（P1-2 同口径）
+    返回 {"rows": [...], "row_count": n}，与 SQL 路径同形，便于 capture_rules 复用。
+    """
+    import shlex
+
+    try:
+        parts = shlex.split(command or "")
+    except ValueError:
+        raise AppError(ErrorCode.BAD_REQUEST, "redis 命令解析失败（引号不配对）")
+    if not parts:
+        raise AppError(ErrorCode.BAD_REQUEST, "redis 命令不能为空（如 GET user:1）")
+    cmd = parts[0].upper()
+    if cmd not in _REDIS_READONLY_CMDS:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"redis 仅允许只读命令（{cmd} 已拒绝）；可用：GET/HGETALL/LRANGE/SMEMBERS/ZRANGE/TTL 等",
+        )
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    target = f"datasource={datasource.id}(redis:{datasource.host}:{datasource.port or 6379})"
+    try:
+        import redis.asyncio as aioredis
+    except ImportError:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "redis 数据源需要 redis 驱动（pyproject 已声明，请安装依赖）",
+        )
+    try:
+        password = None
+        try:
+            password = decrypt_secret(datasource.password_enc) or None
+        except Exception:
+            password = None
+        client = aioredis.Redis(
+            host=datasource.host or "127.0.0.1",
+            port=int(datasource.port or 6379),
+            db=int(datasource.database_name or 0) if str(datasource.database_name or "0").isdigit() else 0,
+            password=password,
+            socket_timeout=timeout_s,
+            decode_responses=True,
+        )
+        try:
+            raw = await asyncio.wait_for(
+                client.execute_command(*parts), timeout=timeout_s
+            )
+        finally:
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+    except AppError:
+        raise
+    except asyncio.TimeoutError:
+        logger.warning("redis 查询超时（%ss）：%s cmd=%s", timeout_s, target, cmd)
+        raise AppError(ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s）")
+    except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
+        logger.warning("redis 查询失败：%s cmd=%s err=%s: %s", target, cmd, type(e).__name__, e)
+        raise _masked_db_error()
+    # 归一成 rows 同形：标量→单行单列；list→多行；dict/hash→单行多列
+    if raw is None:
+        rows: list[dict] = []
+    elif isinstance(raw, dict):
+        rows = [dict(raw)]
+    elif isinstance(raw, (list, tuple)):
+        rows = [{"value": v} for v in list(raw)[: (max_rows or 100)]]
+    else:
+        rows = [{"value": raw}]
+    return {"rows": rows, "row_count": len(rows)}
 
 
 def _normalize_headers(raw: Any) -> dict[str, str] | None:

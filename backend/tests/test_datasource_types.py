@@ -50,7 +50,7 @@ class _DS:
 
 
 def test_supported_types_constant():
-    assert set(sr.SUPPORTED_DB_TYPES) == {"mysql", "postgres", "sqlite"}
+    assert set(sr.SUPPORTED_DB_TYPES) == {"mysql", "postgres", "sqlite", "redis"}
 
 
 async def test_unknown_db_type_400_with_available_list():
@@ -58,7 +58,7 @@ async def test_unknown_db_type_400_with_available_list():
     with pytest.raises(AppError) as ei:
         await run_db_query(ds, "SELECT 1", timeout_ms=2000, max_rows=10)
     assert ei.value.status == 400
-    for t in ("mysql", "postgres", "sqlite"):
+    for t in ("mysql", "postgres", "sqlite", "redis"):
         assert t in ei.value.message
 
 
