@@ -253,25 +253,29 @@
           <el-input v-model="dsForm.name" maxlength="100" />
         </el-form-item>
         <el-form-item label="类型">
-          <el-select v-model="dsForm.db_type" disabled>
+          <el-select v-model="dsForm.db_type" @change="onDsTypeChange">
             <el-option label="MySQL" value="mysql" />
+            <el-option label="PostgreSQL" value="postgres" />
+            <el-option label="SQLite（本地文件）" value="sqlite" />
+            <el-option label="Redis（只读命令）" value="redis" />
           </el-select>
         </el-form-item>
         <el-form-item label="主机" required>
           <el-input v-model="dsForm.host" placeholder="127.0.0.1" />
         </el-form-item>
-        <el-form-item label="端口" required>
+        <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="端口" required>
           <el-input-number v-model="dsForm.port" :min="1" :max="65535" />
         </el-form-item>
-        <el-form-item label="数据库" required>
-          <el-input v-model="dsForm.database_name" />
+        <el-form-item :label="dsForm.db_type === 'redis' ? '库编号' : '数据库'" required>
+          <el-input v-model="dsForm.database_name"
+            :placeholder="dsForm.db_type === 'redis' ? '0（db index）' : dsForm.db_type === 'sqlite' ? '/data/app.db 或 :memory:' : ''" />
         </el-form-item>
-        <el-form-item label="用户名" required>
-          <el-input v-model="dsForm.username" />
+        <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="用户名" :required="dsForm.db_type !== 'redis'">
+          <el-input v-model="dsForm.username" :placeholder="dsForm.db_type === 'redis' ? '无密码可留空' : ''" />
         </el-form-item>
-        <el-form-item :label="dsForm.id ? '新密码' : '密码'" :required="!dsForm.id">
+        <el-form-item v-if="dsForm.db_type !== 'sqlite'" :label="dsForm.id ? '新密码' : '密码'" :required="!dsForm.id && dsForm.db_type !== 'redis'">
           <el-input v-model="dsForm.password" type="password" show-password
-            :placeholder="dsForm.id ? '留空表示不修改' : ''" />
+            :placeholder="dsForm.id ? '留空表示不修改' : dsForm.db_type === 'redis' ? '无密码留空' : ''" />
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="dsForm.description" type="textarea" :rows="2" maxlength="500" />
@@ -594,6 +598,20 @@ function openDsDialog(row?: DataSource) {
         database_name: row.database_name, username: row.username, password: '', description: row.description }
     : { db_type: 'mysql', port: 3306, password: '' }
   dsDialogVisible.value = true
+}
+
+// 类型切换联动默认端口；sqlite 无端口/账密，redis 默认 6379
+const DS_DEFAULT_PORTS: Record<string, number | null> = { mysql: 3306, postgres: 5432, redis: 6379, sqlite: null }
+function onDsTypeChange() {
+  const t = dsForm.value.db_type || 'mysql'
+  dsForm.value.port = DS_DEFAULT_PORTS[t] ?? undefined as unknown as number
+  if (t === 'sqlite') {
+    dsForm.value.host = dsForm.value.host || 'localhost'
+    dsForm.value.username = dsForm.value.username || '-'
+    dsForm.value.password = '-'
+  } else if (t === 'redis' && !dsForm.value.id) {
+    dsForm.value.username = dsForm.value.username || ''
+  }
 }
 
 async function onSaveDs() {

@@ -9,12 +9,14 @@
  */
 import api from './client'
 
+export type DbType = 'mysql' | 'postgres' | 'sqlite' | 'redis'
+
 export interface DataSource {
   id: number
   name: string
-  db_type: 'mysql'
+  db_type: DbType
   host: string
-  port: number
+  port: number | null
   database_name: string
   username: string
   description?: string | null
@@ -23,9 +25,9 @@ export interface DataSource {
 
 export interface DataSourcePayload {
   name: string
-  db_type?: 'mysql'
+  db_type?: DbType
   host: string
-  port?: number
+  port?: number | null
   database_name: string
   username: string
   password?: string

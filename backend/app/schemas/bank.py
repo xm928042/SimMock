@@ -27,21 +27,32 @@ class DataSourceBase(BaseModel):
     # redis 6379 / sqlite 无端口（None）；None 允许透过以便 sqlite 建源不带端口
     port: int | None = Field(None, ge=1, le=65535)
     database_name: str = Field(..., min_length=1, max_length=100)
-    username: str = Field(..., min_length=1, max_length=100)
-    password: str = Field(..., min_length=1, description="明文仅出现在创建/更新请求，落库前加密")
+    # sqlite/redis 允许空用户名（mysql/postgres 必须非空，由 validator 收紧）
+    username: str = Field(..., min_length=0, max_length=100)
+    # sqlite/redis 允许无密码（空串合法，落库为空串密文；mysql/postgres 双空由 validator 拒绝）
+    password: str = Field(..., min_length=0, max_length=500, description="明文仅出现在创建/更新请求，落库前加密")
     description: str | None = Field(None, max_length=500)
 
 
 class DataSourceCreate(PasswordCipherFields, DataSourceBase):
     @model_validator(mode="after")
     def _require_password(self):
-        # 密文模式：password_cipher 解密回明文；双空拒绝（连接必须凭据）
+        # 密文模式：password_cipher 解密回明文；sqlite/redis 允许无密码（空串加密落库），
+        # mysql/postgres 双空拒绝（连接必须凭据），且用户名必须非空
+        if self.db_type not in ("sqlite", "redis"):
+            if not self.password:
+                raise ValueError("password 或 password_cipher 必填")
+            if not self.username:
+                raise ValueError("mysql/postgres 用户名必填")
         if not self.password:
-            raise ValueError("password 或 password_cipher 必填")
+            self.password = ""
         # port 缺省按 db_type 填充：mysql 3306 / postgres 5432 / redis 6379 /
         # sqlite None；显式 port 优先（用户指定不覆盖）
         if self.port is None and self.db_type in ("mysql", "postgres", "redis"):
             self.port = {"mysql": 3306, "postgres": 5432, "redis": 6379}[self.db_type]
+        # sqlite/redis 无账密语义：占位归一，避免各写各的
+        if self.db_type == "sqlite" and not self.username:
+            self.username = "-"
         return self
 
 
