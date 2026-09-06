@@ -97,18 +97,26 @@ async def global_search(
     api_projects = {a.id: a.project_id for a in apis}
     examples: list = []
     if api_ids:
-        examples = (
+        # P1-3：examples 查询 join Api 复用项目可见性约束，不依赖内存映射——
+        # apis 取 top10 截断时映射缺失会吐 project_id=None，前端跳转 404。
+        ex_rows = (
             (
                 await session.execute(
-                    select(ApiExample)
-                    .where(ApiExample.api_id.in_(api_ids), ApiExample.name.like(like))
+                    _scope(
+                        select(ApiExample, Api.project_id)
+                        .join(Api, Api.id == ApiExample.api_id)
+                        .where(ApiExample.api_id.in_(api_ids), ApiExample.name.like(like)),
+                        Api.project_id,
+                    )
                     .order_by(ApiExample.id.desc())
                     .limit(10)
                 )
             )
-            .scalars()
             .all()
         )
+        examples = [(row[0], row[1]) for row in ex_rows]
+        api_projects.update({e.id: pid for e, pid in examples})
+        examples = [e for e, _pid in examples]
     logs: list = []
     if q.strip().isdigit():
         log = (

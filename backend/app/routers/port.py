@@ -21,7 +21,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member, require_token_or_member
+from app.deps import require_member, require_token_or_member, require_token_or_reader
 from app.errors import AppError, ErrorCode
 from app.models.api import Api
 from app.models.directory import Directory
@@ -123,11 +123,27 @@ async def _load_dir_path_map(
 
 @router.post("/projects/{project_id}/export")
 async def export_project(
-    auth: Annotated[tuple, Depends(require_token_or_member)],
+    auth: Annotated[tuple, Depends(require_token_or_reader)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> dict[str, Any]:
-    project, _actor, _scopes = auth
-    """导出整个项目的目录树 + API + example 为 JSON。"""
+    project, actor, _scopes = auth
+    """导出整个项目的目录树 + API + example 为 JSON。
+
+    P1-1：导出是读操作——viewer / read-scope token 允许通过（require_token_or_reader
+    已保证调用方至少是项目成员或有效 token），并补写导出审计。
+    """
+    await write_audit(
+        session,
+        project_id=project.id,
+        user=actor,
+        action="export",
+        resource_type="project",
+        resource_id=project.id,
+        resource_name=f"{project.code}（导出）",
+        snapshot_before=None,
+        snapshot_after=None,
+    )
+    await session.commit()
     dir_path_map, dir_paths = await _load_dir_path_map(session, project.id)
 
     apis = (
@@ -361,10 +377,15 @@ def _pick_unique_path(
 )
 async def preview_import(
     body: ImportRequest,
-    project: Annotated[Project, Depends(require_member)],
+    auth: Annotated[tuple, Depends(require_token_or_reader)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> ImportPreview:
-    """导入预演：不写库，返回新增清单与冲突清单（含既有接口名与双方模板数）。"""
+    """导入预演：不写库，返回新增清单与冲突清单（含既有接口名与双方模板数）。
+
+    P1-2：预演是读操作，接读语义鉴权（viewer / read-scope token 可过），
+    与 export/import-openapi 的 token 链路保持一致。
+    """
+    project, _actor, _scopes = auth
     _validate_payload(body.data)
     apis: list[dict[str, Any]] = body.data.get("apis") or []
     taken = await _load_taken_paths(session, project.id)

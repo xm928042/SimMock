@@ -20,7 +20,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -54,8 +54,13 @@ def _build_filters(
     unmatched_only: bool = False,
     api_name_like: str | None = None,
 ):
-    """组装 where 条件列表，方便 list/stats/delete 共享。"""
-    conds = [or_(RequestLog.project_id == project_id, RequestLog.project_id.is_(None))]
+    """组装 where 条件列表，方便 list/stats/delete 共享。
+
+    P0-1：默认只查本项目（project_id == id）。project_id IS NULL 的孤儿日志
+    （project_code 完全不存在时的外部探测）只进 admin 全局审计视口，
+    不再混入任何项目的列表/统计/导出/清理。
+    """
+    conds = [RequestLog.project_id == project_id]
     if method:
         conds.append(RequestLog.request_method == method.strip().upper())
     if status is not None:
@@ -231,7 +236,7 @@ async def log_stats(
     total = (
         await session.execute(
             select(func.count(RequestLog.id)).where(
-                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
+                RequestLog.project_id == project.id
             )
         )
     ).scalar_one()
@@ -239,14 +244,14 @@ async def log_stats(
     earliest = (
         await session.execute(
             select(func.min(RequestLog.created_at)).where(
-                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
+                RequestLog.project_id == project.id
             )
         )
     ).scalar_one()
     latest = (
         await session.execute(
             select(func.max(RequestLog.created_at)).where(
-                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
+                RequestLog.project_id == project.id
             )
         )
     ).scalar_one()
@@ -263,14 +268,14 @@ async def log_stats(
     size = (
         await session.execute(
             select(size_expr).where(
-                or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
+                RequestLog.project_id == project.id
             )
         )
     ).scalar_one()
 
     def _scope(stmt):
         return stmt.where(
-            or_(RequestLog.project_id == project.id, RequestLog.project_id.is_(None))
+            RequestLog.project_id == project.id
         )
 
     matched_count = (

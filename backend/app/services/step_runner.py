@@ -166,15 +166,21 @@ def validate_readonly_sql(sql: str) -> str:
 
     对抗场景（2026-08-30 评审实测）：INTO OUTFILE/DUMPFILE 写文件、
     /*!50000 DROP ...*/ 版本注释夹带写语句、字符串/注释夹带关键字。
+
+    P0-2：闸门先剥离 :request.* 绑定占位再做关键字检查——占位名
+    （如 :request.query.delete）只是参数名，不是 SQL 写操作。
+    绑定值走驱动转义（cur.execute(sql, params)），永不拼进 SQL 文本。
     """
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
         raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
+    # 先把 :request.* 占位替换成中性哨兵再检查，避免占位名含写关键字被误杀
+    gate_sql = _BIND_RE.sub("?", cleaned)
     # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
     # （检查跑在剥离后的 skeleton 上：注释拆词如 INTO/**/OUTFILE 中的 /**/
     #   会被剥离为空格，skeleton 中 OUTFILE 前的注释消失，从而被 OUTFILE
     #   检查拦住；字符串字面量里的无害字样也不会误伤）
-    skeleton = _strip_strings_and_comments(cleaned)
+    skeleton = _strip_strings_and_comments(gate_sql)
     # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
     if _SQL_VERSION_COMMENT_RE.search(cleaned):
         _reject("SQL 不允许包含 /*! 版本注释（可执行注释）")
@@ -245,8 +251,8 @@ async def run_db_query(
 ) -> dict[str, Any]:
     """在指定数据源上执行只读查询，返回 {"rows": [...], "row_count": n}。
 
-    binds 不为空时先做 :request.* 参数绑定（驱动层转义，防注入），
-    绑定在只读闸门校验之后执行，占位符本身不影响闸门判定。
+    binds 不为空时做 :request.* 参数绑定（驱动层转义，防注入）；
+    闸门校验时占位已先剥离，占位名不影响闸门判定。
     """
     import aiomysql
 

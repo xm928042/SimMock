@@ -324,3 +324,37 @@ async def require_token_or_member(
     user = await get_current_user(authorization, session)
     await assert_member_strict(session, project, user)
     return project, user, {"read", "write"}
+
+
+async def require_token_or_reader(
+    project: Annotated[Project, Depends(get_project)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    authorization: Annotated[str | None, Header(description="Bearer <token>")] = None,
+) -> tuple[Project, User | str, set[str]]:
+    """JWT 成员（读语义，viewer 可过）或项目 API Token，二选一通过。
+
+    P1-1：导出 / 导入预演是读操作，不该走 strict 写语义。
+    返回 (project, actor, scopes)，与 require_token_or_member 同形。
+    """
+    import hashlib
+
+    from app.models.project_token import ProjectApiToken
+
+    raw = _parse_bearer(authorization)
+    if raw and raw.startswith(TOKEN_PREFIX):
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        tok = (
+            await session.execute(
+                select(ProjectApiToken).where(
+                    ProjectApiToken.project_id == project.id,
+                    ProjectApiToken.token_hash == digest,
+                )
+            )
+        ).scalar_one_or_none()
+        if tok is None or not tok.is_alive():
+            raise AppError(ErrorCode.UNAUTHORIZED, "API Token 无效、已吊销或已过期")
+        scopes = {s.strip() for s in (tok.scopes or "read").split(",") if s.strip()}
+        return project, f"token:{tok.name}", scopes
+    user = await get_current_user(authorization, session)
+    await assert_member(session, project, user)
+    return project, user, {"read", "write"}

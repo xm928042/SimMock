@@ -1130,7 +1130,9 @@ function consumeReplaySlot(): boolean {
     if (!raw) return false
     const slot = JSON.parse(raw)
     const apiId = props.modelValue?.api_id ?? (form as any).api_id
+    // P1-4：双比对 apiId + projectId，防止跨项目同 api_id 污染
     if (!slot || slot.apiId !== apiId) return false
+    if (slot.projectId != null && props.projectId != null && slot.projectId !== props.projectId) return false
     const c = slot.ctx || {}
     requestCtx.value = {
       method: c.method || 'GET',

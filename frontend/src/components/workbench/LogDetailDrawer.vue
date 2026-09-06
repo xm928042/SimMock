@@ -54,7 +54,12 @@
             </el-tag>
             <el-tag size="small" type="info">{{ ruleLabel(detail.matched_rule) }}</el-tag>
             <el-tag v-if="detail.example_name" size="small" type="success">{{ detail.example_name }}</el-tag>
-            <el-tag size="small">{{ detail.latency_ms }} ms</el-tag>
+            <el-tooltip
+              :content="`渲染 ${detail.latency_ms ?? '-'}ms + 人工延迟 ${detail.delay_ms ?? 0}ms`"
+              placement="top"
+            >
+              <el-tag size="small">{{ detail.total_ms ?? detail.latency_ms }} ms</el-tag>
+            </el-tooltip>
             <!-- 结构化 / 原文切换，从绝对定位改成同行 flex -->
             <el-switch
               v-model="rawMode"
@@ -177,6 +182,7 @@ function onReplay() {
       'simmock:replay',
       JSON.stringify({
         apiId: d.api_id,
+        projectId: props.projectId,
         ctx: {
           method: d.request_method || 'GET',
           path: subPathOf(d.request_path),
