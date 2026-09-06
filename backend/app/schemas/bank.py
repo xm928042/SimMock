@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, model_validator, ConfigDict, Field
+from pydantic import BaseModel, field_validator, model_validator, ConfigDict, Field
 from app.schemas.credentials import PasswordCipherFields
 
 # capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
@@ -107,6 +107,16 @@ class OperationRead(OperationBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+
+    @field_validator("http_headers", mode="after")
+    @classmethod
+    def _mask_secret_headers(cls, v: dict[str, str] | None) -> dict[str, str] | None:
+        """P1-1：读接口脱敏——http_headers 常带 Authorization 等密钥头，
+        任何项目成员（公开项目=任意登录用户）可读全量头。只返键名，
+        值统一掩码；写接口（Create/Update）不受影响，照常接收原文。"""
+        if not v:
+            return v
+        return {k: "***" for k in v}
 
 
 class VariableBase(BaseModel):

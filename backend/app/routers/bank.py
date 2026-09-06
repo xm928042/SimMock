@@ -344,6 +344,11 @@ async def update_operation(
 ):
     op = await _get_project_operation(session, project, op_id)
     data = payload.model_dump(exclude_unset=True)
+    # P2-6b：显式传 null 的 NOT NULL 列（timeout_ms/max_rows）直接 setattr 会 500；
+    # 丢弃此类 null（= 不修改），与"缺省=不修改"语义一致
+    for k in ("timeout_ms", "max_rows"):
+        if data.get(k) is None and k in data:
+            del data[k]
     merged_type = op.op_type
     _validate_operation_payload(
         merged_type,

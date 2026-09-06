@@ -136,6 +136,10 @@ _SQL_FORBIDDEN_RE = re.compile(
 )
 _SQL_REPLACE_INTO_RE = re.compile(r"\bREPLACE\s+INTO\b", re.IGNORECASE)
 _SQL_LOCK_RE = re.compile(r"\bLOCK\s+IN\s+SHARE\s+MODE\b", re.IGNORECASE)
+# P2-1/P2-2：显式拒绝 PROCEDURE 与 FOR UPDATE（之前靠 UPDATE 关键字附带拦住，
+# 重构关键字表时易漏放；PROCEDURE ANALYSE() 只读但属外语法，一并拒绝）
+_SQL_PROCEDURE_RE = re.compile(r"\bPROCEDURE\b", re.IGNORECASE)
+_SQL_FOR_UPDATE_RE = re.compile(r"\bFOR\s+UPDATE\b", re.IGNORECASE)
 # MySQL 写文件/版本注释夹带写语句（如 /*!50000 DROP ...*/）——整体拒绝
 _SQL_OUTFILE_RE = re.compile(r"INTO\s+(OUTFILE|DUMPFILE)", re.IGNORECASE)
 _SQL_VERSION_COMMENT_RE = re.compile(r"/\*!")
@@ -247,6 +251,8 @@ def validate_readonly_sql(sql: str) -> str:
         _reject(
             "SQL 不允许 INTO OUTFILE/DUMPFILE、LOAD_FILE 或锁定读（禁止读写服务器文件/锁表）"
         )
+    if _SQL_PROCEDURE_RE.search(skeleton) or _SQL_FOR_UPDATE_RE.search(skeleton):
+        _reject("SQL 不允许 PROCEDURE 或 FOR UPDATE（只读查询不支持）")
     if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         _reject(
             "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）"
@@ -540,6 +546,11 @@ def _normalize_headers(raw: Any) -> dict[str, str] | None:
 
 def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
     """同步 HTTP 执行体（跑在 to_thread 里）。"""
+    import socket as _socket
+    from urllib.parse import urlparse as _urlparse, urlunparse as _urlunparse
+
+    from app.template.functions.http_fns import _is_private
+
     url = op.http_url or ""
     if not _safe_url(url):
         raise AppError(
@@ -547,12 +558,29 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
             "http_url 不合法或指向私网地址（复用 mock 引擎 SSRF 防护）",
         )
     method = (op.http_method or "GET").upper()
+    headers = _normalize_headers(op.http_headers) or {}
+    # P1-4：复用 http_fns 的明文 http 钉 IP 逻辑，消除 DNS 重绑（TOCTOU）窗口；
+    # https 保持 httpx 默认（重绑窗口由 TLS 证书校验兜底）。
+    eff_url = url
+    parsed = _urlparse(url)
+    if parsed.scheme == "http" and parsed.hostname:
+        try:
+            ip = _socket.gethostbyname(parsed.hostname)
+        except OSError:
+            raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{parsed.hostname}")
+        if _is_private(ip):
+            raise AppError(ErrorCode.BAD_REQUEST, "http_url 指向私网地址（SSRF 防护）")
+        netloc = ip if parsed.port is None else f"{ip}:{parsed.port}"
+        eff_url = _urlunparse(
+            (parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment)
+        )
+        headers.setdefault("Host", parsed.netloc)
     try:
         with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
             resp = client.request(
                 method=method,
-                url=url,
-                headers=_normalize_headers(op.http_headers),
+                url=eff_url,
+                headers=headers,
                 content=op.http_body if method not in ("GET", "HEAD") else None,
             )
     except AppError:
@@ -575,13 +603,17 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
         )
     norm = _normalize(resp)
     # body 便于 JSONPath：合法 JSON 用对象，否则放原始文本
+    # P2-4：响应体截断 1MB，防大文件 URL 把 body 全量灌进 capture/日志
     body_json: Any = norm.get("json")
     if body_json is None:
         body_json = norm.get("text")
+    if isinstance(body_json, str) and len(body_json) > 1_000_000:
+        body_json = body_json[:1_000_000]
     return {
         "status": norm.get("status"),
         "headers": norm.get("headers"),
         "body": body_json,
+        "truncated": isinstance(norm.get("text"), str) and len(norm["text"]) > 1_000_000,
     }
 
 
