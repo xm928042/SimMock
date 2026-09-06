@@ -39,10 +39,11 @@ class DataSource(Base):
         index=True,
     )
     name = Column(String(100), nullable=False)
-    # MVP 仅支持 mysql；留字段以便后续扩展 postgres 等
+    # 多类型（任务 B）：mysql/postgres/sqlite 白名单由 schema 层校验
     db_type = Column(String(20), nullable=False, default="mysql")
     host = Column(String(255), nullable=False)
-    port = Column(Integer, nullable=False, default=3306)
+    # sqlite 无端口（None）；mysql 3306 / postgres 5432
+    port = Column(Integer, nullable=True, default=None)
     database_name = Column(String(100), nullable=False)
     username = Column(String(100), nullable=False)
     # 加密后的密码（secret_box Fernet 密文）；列表/详情接口永不回传

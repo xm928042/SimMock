@@ -41,6 +41,7 @@ from app.schemas.bank import (
 from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     capture_values,
+    normalize_db_type,
     run_db_query,
     run_http_request,
     validate_readonly_sql,
@@ -104,10 +105,12 @@ async def list_datasources(project: ProjectDep, session: SessionDep):
 async def create_datasource(
     project: ProjectWriteDep, session: SessionDep, payload: DataSourceCreate
 ):
+    # db_type 白名单：未知类型 400 带可用列表（schema 层保持 str，Literal 会先 422）
+    db_type = normalize_db_type(payload.db_type)
     ds = DataSource(
         project_id=project.id,
         name=payload.name,
-        db_type=payload.db_type,
+        db_type=db_type,
         host=payload.host.strip(),
         port=payload.port,
         database_name=payload.database_name,
@@ -127,6 +130,9 @@ async def update_datasource(
 ):
     ds = await _get_project_datasource(session, project, ds_id)
     data = payload.model_dump(exclude_unset=True)
+    if "db_type" in data:
+        # 更新同走白名单（400 口径与建源一致）
+        data["db_type"] = normalize_db_type(data["db_type"])
     if "password" in data:
         pwd = data.pop("password")
         if pwd:

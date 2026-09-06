@@ -7,9 +7,10 @@
 捕获结果统一注入模板上下文 ${vars.bank.<var>}；项目级手动变量在
 ${vars.project.<name>}（见 build_default_context 的 vars 参数）。
 
-MVP 说明：
-- 外部 MySQL 连接每次即建即用（aiomysql.connect），不做长驻连接池；
-  连接池注册表（每数据源独立池、总量上限）按规划 R2 数据源主体交付时升级。
+数据库多类型支持（任务 B）：
+- mysql     经 aiomysql 即建即用（现状不动；R2 再升级连接池）
+- postgres  经 asyncpg 即建即用（与 mysql 同姿态）
+- sqlite    经 aiosqlite 直连本地文件/:memory:（免外部服务，方便测试）
 - http_request 用同步 httpx 包在 asyncio.to_thread 里执行，不阻塞事件循环；
   与 http_fns 的同步姿态一致。
 """
@@ -31,6 +32,26 @@ from app.models.data_source import DataSource
 from app.services.secret_box import decrypt_secret
 from app.template.functions.http_fns import _normalize, _safe_url
 
+# 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite）
+SUPPORTED_DB_TYPES: tuple[str, str, str] = ("mysql", "postgres", "sqlite")
+# 建源时按类型填充的默认端口；sqlite 是本地文件/内存，无端口（None）
+DEFAULT_PORTS: dict[str, int | None] = {"mysql": 3306, "postgres": 5432, "sqlite": None}
+
+
+def normalize_db_type(db_type: str | None) -> str:
+    """归一化数据源类型：去空白转小写；空值回落 mysql（存量兼容）。
+
+    未知类型直接 400 并带可用列表（调用方/建源接口共用此口径）。
+    """
+    t = (db_type or "mysql").strip().lower()
+    if t not in SUPPORTED_DB_TYPES:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"不支持的数据源类型 {db_type!r}，可用类型：{', '.join(SUPPORTED_DB_TYPES)}",
+        )
+    return t
+
+
 # 请求参数绑定占位：:request.query.id / :request.headers.x-token /
 # :request.body.user.id / :request.path / :request.method
 _BIND_RE = re.compile(r":request\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
@@ -46,15 +67,25 @@ def _resolve_bind_path(root: Any, dotted: str) -> Any:
     return cur
 
 
-def bind_sql_params(sql: str, ctx: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
-    """把 SQL 里的 :request.* 占位替换为 aiomysql 命名参数，返回 (sql, params)。
+def bind_sql_params(
+    sql: str, ctx: dict[str, Any] | None, db_type: str = "mysql",
+) -> tuple[str, dict[str, Any] | list[Any]]:
+    """把 SQL 里的 :request.* 占位替换为驱动命名/位置参数，返回 (sql, params)。
 
     ctx 形态：{"query": {...}, "headers": {...}（key 已小写）,
     "body": 解析后的 JSON 或 None, "path": str, "method": str}。
     缺失值直接 400（fail fast，避免静默查错数据）；值原样透传由驱动转义。
+
+    方言占位（绑定仍走驱动转义，永不拼接进 SQL 文本）：
+    - mysql    %(rb0)s 具名风格（aiomysql / PyMySQL paramstyle=pyformat）
+    - sqlite   :rb0 具名风格（aiosqlite / sqlite3 paramstyle=named）
+    - postgres $1/$2 位置风格（asyncpg 只认 $n；注意 asyncpg 不接受具名
+      dict，只能按占位出现顺序传 list——params 在此返回 list）
     """
     params: dict[str, Any] = {}
+    pg_values: list[Any] = []
     counter = [0]
+    dialect = normalize_db_type(db_type)
 
     def _sub(m: re.Match) -> str:
         dotted = m.group(1)
@@ -79,13 +110,21 @@ def bind_sql_params(sql: str, ctx: dict[str, Any] | None) -> tuple[str, dict[str
             )
         key = f"rb{counter[0]}"
         counter[0] += 1
+        if dialect == "postgres":
+            pg_values.append(actual)
+            return f"${len(pg_values)}"
         params[key] = actual
+        if dialect == "sqlite":
+            return f":{key}"
         return f"%({key})s"
 
     try:
-        return _BIND_RE.sub(_sub, sql), params
+        new_sql = _BIND_RE.sub(_sub, sql)
     except AppError:
         raise
+    if dialect == "postgres":
+        return new_sql, pg_values
+    return new_sql, params
 
 logger = logging.getLogger(__name__)
 
@@ -161,6 +200,13 @@ def _reject(reason: str) -> None:
     raise AppError(ErrorCode.BAD_REQUEST, reason)
 
 
+def _masked_db_error() -> AppError:
+    """P1-2：诊断口错误脱敏出口——驱动原文（host/port/拒绝原因分类）
+    只进服务端日志，不透传调用方，避免有写权限成员用三态差别做内网探测。
+    """
+    return AppError(ErrorCode.BAD_REQUEST, "数据源连接失败（详情见服务端日志）")
+
+
 def validate_readonly_sql(sql: str) -> str:
     """只读 SQL 校验：只允许单条 SELECT。合法返回 strip 后的 SQL。
 
@@ -170,6 +216,17 @@ def validate_readonly_sql(sql: str) -> str:
     P0-2：闸门先剥离 :request.* 绑定占位再做关键字检查——占位名
     （如 :request.query.delete）只是参数名，不是 SQL 写操作。
     绑定值走驱动转义（cur.execute(sql, params)），永不拼进 SQL 文本。
+
+    方言适配（任务 B）：
+    - SELECT/WITH 单语句语义三方言一致（WITH CTE 全放行）。
+    - postgres 位置占位 $1/$2 直接放行：$ 后跟数字不是字符串/注释，
+      骨架原样保留，不触发任何关键字/分号规则；执行期 $n 由 asyncpg
+      按位置绑定转义，永不拼进 SQL 文本。
+    - 禁用函数差异（注释备忘）：LOAD_FILE(/INTO OUTFILE/DUMPFILE/LOCK IN
+      SHARE MODE 是 MySQL 方言——pg/sqlite 无此语法，闸门照拦不误伤
+      （pg 有 COPY ... TO / pg_read_file，sqlite 有 readfile()，属另一
+      语法族，如需收紧可按方言追加规则，当前版本不引入）；
+      版本注释 /*!...*/ 仅 MySQL 可执行但三方言统一拒绝（宁严勿松）。
     """
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
@@ -253,14 +310,33 @@ async def run_db_query(
 
     binds 不为空时做 :request.* 参数绑定（驱动层转义，防注入）；
     闸门校验时占位已先剥离，占位名不影响闸门判定。
+
+    按 datasource.db_type 分发（normalize_db_type 归一化，未知类型 400
+    带可用列表）：mysql→aiomysql（现状不动），postgres→asyncpg，
+    sqlite→aiosqlite（database_name 即文件路径/:memory:）。
     """
+    db_type = normalize_db_type(getattr(datasource, "db_type", None))
+    clean_sql = validate_readonly_sql(sql)
+    # 绑定占位按方言展开：mysql %(rb0)s / sqlite :rb0 / postgres $n。
+    # postgres 的 bind_params 是位置 list（asyncpg 只认 $n 顺序传参）。
+    if binds:
+        clean_sql, bind_params = bind_sql_params(clean_sql, binds, db_type)
+    else:
+        bind_params: Any = [] if db_type == "postgres" else {}
+    if db_type == "postgres":
+        return await _run_pg_query(datasource, clean_sql, bind_params, timeout_ms, max_rows)
+    if db_type == "sqlite":
+        return await _run_sqlite_query(datasource, clean_sql, bind_params, timeout_ms, max_rows)
+    return await _run_mysql_query(datasource, clean_sql, bind_params, timeout_ms, max_rows)
+
+
+async def _run_mysql_query(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int, max_rows: int,
+) -> dict[str, Any]:
+    """mysql 执行体：aiomysql 即建即用（MVP 现状，不做长驻连接池）。"""
     import aiomysql
 
-    clean_sql = validate_readonly_sql(sql)
-    if binds:
-        clean_sql, bind_params = bind_sql_params(clean_sql, binds)
-    else:
-        bind_params = {}
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
     target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
     try:
@@ -280,14 +356,12 @@ async def run_db_query(
         raise AppError(
             ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）"
         )
-    except Exception as e:  # noqa: BLE001 —— 连接错误转 400 带原因
+    except Exception as e:  # noqa: BLE001 —— 连接错误转 400，原文只进日志（P1-2 脱敏）
         # 密文无效（加密密钥变更）也在这里暴露：单列日志便于与普通连接失败区分
         logger.warning(
             "数据源连接失败：%s err=%s: %s", target, type(e).__name__, e
         )
-        raise AppError(
-            ErrorCode.BAD_REQUEST, f"数据源连接失败：{type(e).__name__}: {e}"
-        )
+        raise _masked_db_error()
     try:
         cur = await asyncio.wait_for(conn.cursor(), timeout=timeout_s)
         if bind_params:
@@ -312,12 +386,135 @@ async def run_db_query(
             "数据源查询执行失败：%s sql=%.200s err=%s: %s",
             target, clean_sql, type(e).__name__, e,
         )
-        raise AppError(ErrorCode.BAD_REQUEST, f"查询执行失败：{type(e).__name__}: {e}")
+        raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
     finally:
         try:
             conn.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+async def _run_pg_query(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int, max_rows: int,
+) -> dict[str, Any]:
+    """postgres 执行体：asyncpg 即建即用（与 mysql 同姿态，不做池）。
+
+    asyncpg 占位只认 $1/$2 位置风格，参数按顺序传 *args；asyncpg 无
+    fetchmany(n) 语义，用 fetch(..., timeout=...) 后 Python 侧切片到 max_rows。
+    """
+    try:
+        import asyncpg
+    except ImportError:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "postgres 数据源需要 asyncpg 驱动（pyproject 已声明，请安装依赖）",
+        )
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
+    args = list(bind_params) if bind_params else []
+    try:
+        conn = await asyncio.wait_for(
+            asyncpg.connect(
+                host=datasource.host,
+                port=int(datasource.port or 5432),
+                user=datasource.username,
+                password=decrypt_secret(datasource.password_enc),
+                database=datasource.database_name,
+                timeout=timeout_s,
+            ),
+            timeout=timeout_s,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
+        raise AppError(ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）")
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
+        logger.warning("数据源连接失败：%s err=%s: %s", target, type(e).__name__, e)
+        raise _masked_db_error()
+    try:
+        try:
+            records = await asyncio.wait_for(
+                conn.fetch(clean_sql, *args, timeout=timeout_s), timeout=timeout_s
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+            )
+            raise AppError(
+                ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
+            )
+        sliced = list(records)[: (max_rows or 100)]
+        return {"rows": [dict(r) for r in sliced], "row_count": len(sliced)}
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源查询执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
+    finally:
+        try:
+            await conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _run_sqlite_query(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int, max_rows: int,
+) -> dict[str, Any]:
+    """sqlite 执行体：aiosqlite 直连本地文件/:memory:（免外部服务）。
+
+    database_name 即 sqlite 路径（":memory:" 走内存库）。aiosqlite 用
+    :rb0 具名占位（sqlite3 paramstyle=named），参数透传 dict 由驱动转义。
+    """
+    import aiosqlite
+
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    db_path = datasource.database_name or ":memory:"
+    target = f"datasource={datasource.id}(sqlite:{db_path})"
+    try:
+        async with aiosqlite.connect(db_path, timeout=timeout_s) as db:
+            db.row_factory = aiosqlite.Row
+            try:
+                if bind_params:
+                    cursor = await asyncio.wait_for(
+                        db.execute(clean_sql, bind_params), timeout=timeout_s
+                    )
+                else:
+                    cursor = await asyncio.wait_for(
+                        db.execute(clean_sql), timeout=timeout_s
+                    )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+                )
+                raise AppError(
+                    ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
+                )
+            try:
+                rows_raw = await asyncio.wait_for(
+                    cursor.fetchmany(max_rows or 100), timeout=timeout_s
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+                )
+                raise AppError(
+                    ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
+                )
+            return {"rows": [dict(r) for r in rows_raw], "row_count": len(rows_raw)}
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源查询执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "查询执行失败（详情见服务端日志）")
 
 
 def _normalize_headers(raw: Any) -> dict[str, str] | None:

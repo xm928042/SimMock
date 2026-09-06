@@ -34,6 +34,7 @@ def build_function_namespace() -> dict[str, object]:
     ns.update(encode_fns.export())
     ns.update(utils_fns.export())
     ns["faker"] = faker_fns.faker_namespace()
+    ns["faker_en"] = faker_fns.faker_en_namespace()
     # http_fns 单独注册：依赖 httpx，可能在测试中需要 mock
     from app.template.functions import http_fns
     ns.update(http_fns.export())

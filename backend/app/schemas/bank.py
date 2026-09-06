@@ -18,9 +18,14 @@ class CaptureRule(BaseModel):
 
 class DataSourceBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    db_type: Literal["mysql"] = "mysql"
+    # 任务 B 多类型：白名单 mysql/postgres/sqlite 由 router 层 normalize_db_type
+    # 校验（未知类型 400 带可用列表；Literal 会先 422，达不到 400 口径）；
+    # 前端类型选择走该字段（页面不改）
+    db_type: str = "mysql"
     host: str = Field(..., min_length=1, max_length=255)
-    port: int = Field(3306, ge=1, le=65535)
+    # port 按类型默认（建源 validator 填充）：mysql 3306 / postgres 5432 /
+    # sqlite 无端口（None）；None 允许透过以便 sqlite 建源不带端口
+    port: int | None = Field(None, ge=1, le=65535)
     database_name: str = Field(..., min_length=1, max_length=100)
     username: str = Field(..., min_length=1, max_length=100)
     password: str = Field(..., min_length=1, description="明文仅出现在创建/更新请求，落库前加密")
@@ -33,11 +38,16 @@ class DataSourceCreate(PasswordCipherFields, DataSourceBase):
         # 密文模式：password_cipher 解密回明文；双空拒绝（连接必须凭据）
         if not self.password:
             raise ValueError("password 或 password_cipher 必填")
+        # port 缺省按 db_type 填充：mysql 3306 / postgres 5432 / sqlite None；
+        # 显式 port 优先（用户指定不覆盖）
+        if self.port is None and self.db_type in ("mysql", "postgres"):
+            self.port = 3306 if self.db_type == "mysql" else 5432
         return self
 
 
 class DataSourceUpdate(PasswordCipherFields, BaseModel):
     name: str | None = Field(None, min_length=1, max_length=100)
+    db_type: str | None = Field(None, description="mysql/postgres/sqlite 白名单，router 层 400 口径")
     host: str | None = Field(None, min_length=1, max_length=255)
     port: int | None = Field(None, ge=1, le=65535)
     database_name: str | None = Field(None, min_length=1, max_length=100)
@@ -53,7 +63,7 @@ class DataSourceRead(BaseModel):
     name: str
     db_type: str
     host: str
-    port: int
+    port: int | None  # sqlite 无端口（None）；mysql 3306 / postgres 5432
     database_name: str
     username: str
     description: str | None
