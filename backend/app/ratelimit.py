@@ -85,11 +85,39 @@ def _parse(spec: str) -> tuple[int, float]:
     return max(1, limit), window
 
 
+# 库阈值短缓存：防暴力破解时每个请求打一次 DB 会被攻击者放大成 DB 压力。
+# 5 秒延迟对管理员可接受（页面文案为"数秒内生效"），测试用 _SPEC_CACHE.clear() 隔离。
+_SPEC_CACHE: dict = {"spec": "", "at": 0.0}
+_SPEC_TTL = 5.0
+
+
+async def _db_spec(default: str) -> str:
+    """读库里限流阈值：命中 5s 缓存免查；异常回退默认值。"""
+    now = time.monotonic()
+    if _SPEC_CACHE["spec"] and now - _SPEC_CACHE["at"] < _SPEC_TTL:
+        return _SPEC_CACHE["spec"]
+    try:
+        from app.db import SessionLocal
+        from app.services.system_settings import get_str_setting
+
+        async with SessionLocal() as session:
+            spec = await get_str_setting(session, "login_rate_limit", default)
+    except Exception:
+        return default
+    _SPEC_CACHE.update(spec=spec, at=now)
+    return spec
+
+
 async def login_rate_limit(request: Request) -> None:
-    """登录限流依赖：超过阈值返回 429。"""
+    """登录限流依赖：超过阈值返回 429。
+
+    阈值：管理员在「系统设置」页保存后优先于环境变量（数秒内生效，无需重启）；
+    读库失败回退环境变量（不阻塞登录主流程）。
+    """
     from app.config import get_settings
 
-    limit, window = _parse(get_settings().login_rate_limit)
+    spec = await _db_spec(get_settings().login_rate_limit)
+    limit, window = _parse(spec)
     ip = _client_ip(request)
     if not _LIMITER.allow(f"login:{ip}", limit, window):
         raise AppError(ErrorCode.RATE_LIMITED, "登录尝试过于频繁，请稍后再试")

@@ -42,6 +42,7 @@ def example_kwargs(snapshot: dict[str, Any], *, api_id: int, force_non_default: 
         "delay_strategy": snapshot.get("delay_strategy", "none"),
         "delay_min": snapshot.get("delay_min"),
         "delay_max": snapshot.get("delay_max"),
+        "sort_order": snapshot.get("sort_order", 0) or 0,
         "is_default": False if force_non_default else bool(snapshot.get("is_default")),
     }
 
@@ -54,6 +55,8 @@ async def dump_api_full(session: AsyncSession, api: Api) -> dict[str, Any]:
         .all()
     )
     snap: dict[str, Any] = ApiRead.model_validate(api).model_dump(mode="json")
+    # ApiRead 暂未暴露 sort_order 时也要带上，否则还原/克隆链路丢排序
+    snap.setdefault("sort_order", api.sort_order or 0)
     snap["examples"] = [
         ExampleRead.model_validate(e).model_dump(mode="json") for e in examples
     ]
@@ -120,7 +123,20 @@ async def restore_example_from_snapshot(
                 ErrorCode.BAD_REQUEST,
                 f"原 API {api_id} 已不存在，请先还原对应 API",
             )
-    example = ApiExample(**example_kwargs(snapshot, api_id=api_id, force_non_default=force_non_default))
+    kwargs = example_kwargs(snapshot, api_id=api_id, force_non_default=force_non_default)
+    # 老快照无 sort_order 时单条还原应挂到末尾，而非顶到最前（0）
+    if "sort_order" not in snapshot and force_non_default and api_id:
+        from sqlalchemy import func as _sa_func
+
+        _max = (
+            await session.execute(
+                select(_sa_func.max(ApiExample.sort_order)).where(
+                    ApiExample.api_id == api_id
+                )
+            )
+        ).scalar() or 0
+        kwargs["sort_order"] = _max + 1
+    example = ApiExample(**kwargs)
     session.add(example)
     await session.flush()
     await session.refresh(example)
@@ -142,6 +158,7 @@ async def restore_api_from_snapshot(
         path=snapshot["path"],
         match_type=snapshot.get("match_type", "exact"),
         priority=snapshot.get("priority", 0),
+        sort_order=snapshot.get("sort_order", 0) or 0,
         name=snapshot.get("name"),
         description=snapshot.get("description"),
     )
@@ -256,6 +273,7 @@ async def restore_project_from_snapshot(
         global_headers=snapshot.get("global_headers"),
         owner_id=owner_id,
         is_public=bool(snapshot.get("is_public")),
+        is_disabled=bool(snapshot.get("is_disabled", False)),
     )
     session.add(project)
     await session.flush()

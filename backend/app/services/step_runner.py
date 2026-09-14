@@ -644,9 +644,19 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
 
     url = op.http_url or ""
     if not _safe_url(url):
+        # 报错带上后端实际解析到的 IP：用户本机 DNS 与服务器 DNS 不一致是常见误报源
+        resolved = ""
+        try:
+            from urllib.parse import urlparse as _urlparse2
+
+            _h = _urlparse2(url).hostname
+            if _h:
+                resolved = f"（后端解析到 {_socket.gethostbyname(_h)}）"
+        except Exception:
+            resolved = ""
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            "http_url 不合法或指向私网地址（复用 mock 引擎 SSRF 防护）",
+            f"http_url 不合法或指向私网地址{resolved}（复用 mock 引擎 SSRF 防护）",
         )
     method = (op.http_method or "GET").upper()
     headers = _normalize_headers(op.http_headers) or {}
@@ -660,7 +670,7 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
         except OSError:
             raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{parsed.hostname}")
         if _is_private(ip):
-            raise AppError(ErrorCode.BAD_REQUEST, "http_url 指向私网地址（SSRF 防护）")
+            raise AppError(ErrorCode.BAD_REQUEST, f"http_url 指向私网地址 {ip}（SSRF 防护）")
         netloc = ip if parsed.port is None else f"{ip}:{parsed.port}"
         eff_url = _urlunparse(
             (parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment)

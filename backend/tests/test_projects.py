@@ -255,3 +255,31 @@ async def test_my_role_matrix(session):
             r = await c.get(f"/api/v1/projects/{p.id}/my-role", headers=_bearer(name))
             assert r.status_code == 200, r.text
             assert r.json()["role"] == want, (name, r.json())
+
+
+@pytest.mark.asyncio
+async def test_project_disable_enable(session):
+    """项目禁用开关：PUT is_disabled 切换，详情回显一致。"""
+    await _seed_user(session, "alice")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/v1/projects", headers=_bearer("alice"),
+                         json={"code": "dis-1", "name": "Dis"})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        assert r.json()["is_disabled"] is False
+
+        r = await c.put(f"/api/v1/projects/{pid}", headers=_bearer("alice"),
+                        json={"is_disabled": True})
+        assert r.status_code == 200, r.text
+        assert r.json()["is_disabled"] is True
+
+        # 管理端详情照常可用
+        r = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("alice"))
+        assert r.status_code == 200, r.text
+        assert r.json()["is_disabled"] is True
+
+        r = await c.put(f"/api/v1/projects/{pid}", headers=_bearer("alice"),
+                        json={"is_disabled": False})
+        assert r.status_code == 200, r.text
+        assert r.json()["is_disabled"] is False

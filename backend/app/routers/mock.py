@@ -177,8 +177,11 @@ async def mock_entry(
 
     # 预先查找项目 ID，即使未命中也能正确记录日志
     project_id_for_log: int | None = None
+    disabled_project = None
     if result is not None:
         project_id_for_log = result.project.id
+        if getattr(result.project, "is_disabled", False):
+            disabled_project = result.project
     else:
         # 未命中时也尝试查找项目，以便关联日志
         proj = (
@@ -188,8 +191,38 @@ async def mock_entry(
         ).scalar_one_or_none()
         if proj is not None:
             project_id_for_log = proj.id
+            if getattr(proj, "is_disabled", False):
+                disabled_project = proj
 
     elapsed = int((time.perf_counter() - started) * 1000)
+
+    # 情况零：项目已禁用——Mock 停止服务，返回 503（管理端照常可用，随时可重新启用）
+    if disabled_project is not None:
+        err_body = json.dumps(
+            {"error": "project_disabled", "message": "project is disabled"},
+            ensure_ascii=False,
+        )
+        err_headers = {"Content-Type": "application/json", "Vary": "Origin"}
+        await write_log(
+            session,
+            project_id=disabled_project.id,
+            api_id=None,
+            api_name=None,
+            example_id=None,
+            example_name=None,
+            request_method=request.method,
+            request_path=str(request.url.path),
+            request_headers=headers,
+            request_query=query,
+            request_body=body_text,
+            response_status=503,
+            response_headers=err_headers,
+            response_body=err_body,
+            latency_ms=elapsed,
+            client_ip=_client_ip(request),
+            matched_rule="project_disabled",
+        )
+        return Response(status_code=503, content=err_body, headers=err_headers)
 
     # 情况一：未命中接口（project 不存在 / 没有匹配的 API / path 不匹配）
     if result is None:

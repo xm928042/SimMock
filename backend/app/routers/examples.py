@@ -173,6 +173,7 @@ async def create_example(
         status_code=body.status_code,
         response_headers=body.response_headers,
         response_body=body.response_body,
+        response_format=body.response_format,
         response_delay=body.response_delay,
         delay_strategy=body.delay_strategy,
         delay_min=body.delay_min,

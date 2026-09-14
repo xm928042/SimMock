@@ -122,3 +122,68 @@ def test_recycle_kwargs_cover_all():
 
     got = set(example_kwargs({}, api_id=1, force_non_default=True).keys())
     assert EXPECTED_COPY_FIELDS <= (got | {"is_default"})
+
+
+@pytest.mark.asyncio
+async def test_clone_api_preserves_sort_order(session):
+    """clone_api 必须原样保留 Api 及 examples 的 sort_order（拖拽顺序）。
+
+    回归：曾全部塌成 0，导致克隆后匹配兜底顺序与原接口不一致。
+    """
+    _, _, api = await _setup(session)
+    api.sort_order = 7
+    session.add_all([
+        ApiExample(api_id=api.id, name="e1", sort_order=3, **_FULL),
+        ApiExample(api_id=api.id, name="e2", sort_order=9, **_FULL),
+    ])
+    await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"))
+    assert r.status_code == 201, r.text
+    assert r.json()["sort_order"] == 7
+    rows = (await session.execute(
+        select(ApiExample)
+        .where(ApiExample.api_id == r.json()["id"])
+        .order_by(ApiExample.sort_order)
+    )).scalars().all()
+    assert [x.sort_order for x in rows] == [3, 9]
+
+
+@pytest.mark.asyncio
+async def test_create_example_preserves_response_format(session):
+    """POST 创建 example 必须保留 response_format（曾丢失，格式页签重置）。"""
+    _, _, api = await _setup(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/apis/{api.id}/examples",
+            json={"name": "xml", "response_format": "xml",
+                  "response_body": "<a/>", "status_code": 200},
+            headers=_bearer("alice"),
+        )
+    assert r.status_code == 201, r.text
+    assert r.json()["response_format"] == "xml"
+
+
+@pytest.mark.asyncio
+async def test_recycle_roundtrip_preserves_sort_order(session):
+    """dump/restore 必须保留 Api 及 examples 的 sort_order。"""
+    from app.services.recycle import dump_api_full, restore_api_from_snapshot
+
+    _, p, api = await _setup(session)
+    api.sort_order = 5
+    session.add_all([
+        ApiExample(api_id=api.id, name="e1", sort_order=4, **_FULL),
+        ApiExample(api_id=api.id, name="e2", sort_order=8, **_FULL),
+    ])
+    await session.commit()
+    snap = await dump_api_full(session, api)
+    assert snap["sort_order"] == 5
+    restored = await restore_api_from_snapshot(session, p.id, snap, directory_id=0)
+    assert restored.sort_order == 5
+    rows = (await session.execute(
+        select(ApiExample)
+        .where(ApiExample.api_id == restored.id)
+        .order_by(ApiExample.sort_order)
+    )).scalars().all()
+    assert [x.sort_order for x in rows] == [4, 8]
+    await session.rollback()

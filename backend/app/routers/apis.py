@@ -41,6 +41,11 @@ from app.schemas.api import (
 )
 from app.schemas.common import PaginatedResponse
 from app.services.audit_writer import write_audit
+from app.services.mock_router import (
+    _MATCH_TYPE_WEIGHT,
+    _match_contains,
+    _match_regex,
+)
 from app.services.recycle import dump_api_full
 
 router = APIRouter()
@@ -135,20 +140,38 @@ async def shadow_preview(
     session: Annotated[AsyncSession, Depends(get_session)],
     method: str = Query(..., description="新接口的 method"),
     exclude_api_id: int | None = Query(None, description="排除自身 id"),
+    path: str = Query("", description="切换后的新 pattern（path 栏当前值）"),
+    match_type: str = Query("contains", description="切换后的匹配方式"),
 ) -> list[ApiRead]:
     """REQ-009：切到 contains/regex 前的覆盖预览。
 
-    精确的 pattern 相交判定是不可判定问题，这里返回同 method 全部接口
-    （按 path 排序）供用户判断；调用方只在切到 contains/regex 且列表非空
-    时弹窗确认。
+    只返回真正可能被吞流量的接口：拿对方 path 字面量当一条模拟请求，
+    用切换后的 pattern + 真实匹配语义去试——contains 是子串包含
+    （`abc` 命中 `dabc`、不命中 `acb`），regex 是 re.fullmatch；
+    能命中才告警。另按路由权重过滤：match_type 权重严格更高的对方
+    （exact/template 相对 contains/regex）永远优先命中，不可能被盖掉。
     """
+    new_mt = (match_type or "").strip().lower()
+    new_path = path or ""
     stmt = select(Api).where(
         Api.project_id == project.id, Api.method == method.strip().upper()
     ).order_by(Api.path)
     if exclude_api_id:
         stmt = stmt.where(Api.id != exclude_api_id)
     rows = (await session.execute(stmt)).scalars().all()
-    return [ApiRead.model_validate(a) for a in rows]
+
+    if not new_path or new_mt not in ("contains", "regex"):
+        # exact/template 不可能吞别人流量；空 pattern 的 contains 永不命中
+        return []
+    matcher = _match_contains if new_mt == "contains" else _match_regex
+    new_w = _MATCH_TYPE_WEIGHT.get(new_mt, 0)
+    out = [
+        a
+        for a in rows
+        if _MATCH_TYPE_WEIGHT.get(a.match_type, 0) <= new_w
+        and matcher(new_path, a.path) is not None
+    ]
+    return [ApiRead.model_validate(a) for a in out]
 
 
 @router.get(
@@ -348,23 +371,21 @@ async def batch_move_apis(
 _CLONE_NAME_SUFFIX = "（副本）"
 
 
-def _next_path_unique(existing_paths: set[str], original_path: str) -> str:
-    """生成同 method 下不冲突的新 path。
+def _next_name_unique(existing_names: set[str], original_name: str) -> str:
+    """生成同项目下不冲突的新接口名称。
 
-    策略：在原 path 末尾追加 ``-copy``、再追加 ``-copy-2``、``-copy-3``……
-    直到不与现有 path 冲突。对路径里有 ``{id}`` 这种模板段也安全：只追加
-    suffix，不破坏现有结构。
+    策略：原名称末尾追加 ``（副本）``、再追加 ``（副本）-2``、
+    ``（副本）-3``……直到不与现有名称冲突。名称上限 100 字符，
+    超长时截断原名称部分保留后缀。
     """
-    if original_path not in existing_paths:
-        return original_path
-    base = f"{original_path}-copy"
-    if base not in existing_paths:
-        return base
+    base = f"{original_name}{_CLONE_NAME_SUFFIX}"
+    if base not in existing_names:
+        return base[:100]
     i = 2
     while True:
-        candidate = f"{original_path}-copy-{i}"
-        if candidate not in existing_paths:
-            return candidate
+        candidate = f"{base}-{i}"
+        if candidate not in existing_names:
+            return candidate[:100]
         i += 1
 
 
@@ -384,47 +405,60 @@ async def clone_api(
     码或者 body，但保留路径形态、headers 匹配等。手动复制非常痛苦。
 
     实现：
-    - 在同项目 / 同目录下创建新 Api，path 末尾追加 ``-copy`` 避免与
-      源 path 冲突；新 path 在同 method 下唯一即可，跨 method 不限。
-    - 拷贝所有 example：name 后缀加"（副本）"，is_default 强制为
-      False（避免与源接口的"唯一默认"约束打架）。
+    - 在同项目 / 同目录下创建新 Api，path 与源完全相同（不追加后缀，
+      用户复制后手动改路径）；名称末尾追加 ``（副本）``，同项目下重名
+      则追加 ``-2``、``-3``……保证树列表可区分。
+    - 拷贝所有 example：name 后缀加"（副本）"，源的默认兜底在克隆里
+      仍是默认（"同一 API 最多一个默认"约束按 api_id 生效，新 API 下
+      不可能冲突；源有兜底则克隆也有兜底，否则克隆后条件外请求会 406）。
     - 不复制日志：日志按"调用一次写一条"语义，复制没意义。
     """
     source = await _get_api_or_404(session, api_id)
     project = await load_project_or_404(session, source.project_id)
     await assert_member_strict(session, project, current_user)
 
-    # 收集同项目下同 method 已有 path，给 _next_path_unique 用
+    # 收集同项目下已有名称，给 _next_name_unique 用，保证克隆后名称可区分
     existing = (
         await session.execute(
-            select(Api.path).where(
+            select(Api.name).where(
                 Api.project_id == source.project_id,
-                Api.method == source.method,
             )
         )
     ).all()
-    new_path = _next_path_unique({row[0] for row in existing}, source.path)
+    base_name = source.name or source.path
+    new_name = _next_name_unique(
+        {row[0] for row in existing if row[0]}, base_name
+    )
 
     cloned = Api(
         project_id=source.project_id,
         directory_id=source.directory_id,
         method=source.method,
-        path=new_path,
+        path=source.path,
         match_type=source.match_type,
         priority=source.priority,
-        name=(source.name or "") + _CLONE_NAME_SUFFIX if source.name else None,
+        sort_order=source.sort_order or 0,
+        name=new_name,
         description=source.description,
     )
     session.add(cloned)
     await session.flush()  # 拿到 cloned.id 才能挂 example
 
-    # 复制全部 example
+    # 复制全部 example（按 sort_order/created_at 稳定排序，并原样保留 sort_order，
+    # 否则克隆后拖拽顺序塌成全 0，匹配兜底顺序与原接口不一致）
     src_examples = (
         await session.execute(
-            select(ApiExample).where(ApiExample.api_id == source.id)
+            select(ApiExample)
+            .where(ApiExample.api_id == source.id)
+            .order_by(ApiExample.sort_order, ApiExample.created_at)
         )
     ).scalars().all()
+    # 源最多 1 个默认（约束按 api_id 生效）；把源默认的副本标为默认，
+    # 即使脏数据有多默认也只保留第 1 个，新 API 下不可能产生冲突。
+    default_kept = False
     for ex in src_examples:
+        keep_default = bool(ex.is_default) and not default_kept
+        default_kept = default_kept or keep_default
         session.add(
             ApiExample(
                 api_id=cloned.id,
@@ -443,8 +477,8 @@ async def clone_api(
                 delay_strategy=ex.delay_strategy,
                 delay_min=ex.delay_min,
                 delay_max=ex.delay_max,
-                # 强制为 False：克隆出的 example 不应自动顶替原默认
-                is_default=False,
+                sort_order=ex.sort_order or 0,
+                is_default=keep_default,
             )
         )
 

@@ -105,7 +105,7 @@ async def test_ai_disabled_returns_error_in_conversation(session):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["render_ok"] is False
-    assert "AI 助手未启用" in body["error"] and "数据银行" in body["error"]
+    assert "AI 助手未启用" in body["error"] and "项目设置" in body["error"]
     assert body["conversation_id"] > 0
 
 
@@ -266,93 +266,8 @@ from app.services.secret_box import encrypt_secret
 from app.services.secret_box import decrypt_secret
 
 
-async def test_ai_config_crud_and_key_never_leaks(session):
-    """admin 建 public 配置：key 加密落库、列表不回显、激活同维度唯一。"""
-    _, p = await _seed(session, "aimkt")  # alice is_admin=True
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as c:
-        r = await c.post(
-            "/api/v1/ai-configs",
-            headers=_bearer("alice"),
-            json={
-                "name": "DeepSeek 主力",
-                "scope": "public",
-                "base_url": "https://api.deepseek.com/v1",
-                "api_key": "sk-super-secret",
-                "model": "deepseek-chat",
-            },
-        )
-        assert r.status_code == 201, r.text
-        body = r.json()
-        assert body["is_active"] is True
-        assert body["has_key"] is True
-        assert "sk-super-secret" not in r.text
-        assert "api_key_enc" not in r.text
-
-        cfg_id = body["id"]
-        # 再建一个不激活的，然后激活它 → 旧激活自动让位
-        r2 = await c.post(
-            "/api/v1/ai-configs",
-            headers=_bearer("alice"),
-            json={
-                "name": "备用",
-                "scope": "public",
-                "base_url": "https://bak.example/v1",
-                "api_key": "sk-bak",
-                "model": "bak-model",
-                "activate": False,
-            },
-        )
-        cfg2 = r2.json()
-        assert cfg2["is_active"] is False
-        r_act = await c.post(
-            f"/api/v1/ai-configs/{cfg2['id']}/activate", headers=_bearer("alice")
-        )
-        assert r_act.status_code == 200
-        assert r_act.json()["is_active"] is True
-        r_first = await c.get("/api/v1/ai-configs", headers=_bearer("alice"))
-        states = {c["id"]: c["is_active"] for c in r_first.json()}
-        assert states[cfg_id] is False and states[cfg2["id"]] is True
-
-        # key 落库为密文
-        rows = (await session.execute(select(AIConfig))).scalars().all()
-        assert all(decrypt_secret(c.api_key_enc) for c in rows)
-        assert all(c.api_key_enc != "sk-super-secret" for c in rows if "super" not in c.api_key_enc)
-
-
-async def test_ai_config_public_requires_admin(session):
-    """非管理员不能创建公共配置（key 是计费凭据）。"""
-    u, p = await _seed(session, "aimkt2")
-    # 把 alice 降为普通用户
-    u.is_admin = False
-    await session.commit()
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as c:
-        r = await c.post(
-            "/api/v1/ai-configs",
-            headers=_bearer("alice"),
-            json={
-                "name": "x", "scope": "public",
-                "base_url": "https://x/v1", "api_key": "k", "model": "m",
-            },
-        )
-        assert r.status_code == 403
-        # 但项目级配置项目成员（owner=alice）可建
-        r2 = await c.post(
-            "/api/v1/ai-configs",
-            headers=_bearer("alice"),
-            json={
-                "name": "项目专属", "scope": "project", "project_id": p.id,
-                "base_url": "https://x/v1", "api_key": "k", "model": "m",
-            },
-        )
-        assert r2.status_code == 201, r2.text
-
-
 async def test_resolve_priority_project_over_public_over_env(session, ai_env):
-    """解析优先级：项目激活 > 公共激活 > 环境变量。"""
+    """解析优先级：项目队列 > 公共激活 > 环境变量（三级体系，project 行默认走队列）。"""
     _, p = await _seed(session, "aimkt3")
     # 无 DB 配置 → env 兜底
     s0 = await resolve_ai_settings(session, p.id)
@@ -364,14 +279,14 @@ async def test_resolve_priority_project_over_public_over_env(session, ai_env):
     await session.commit()
     s1 = await resolve_ai_settings(session, p.id)
     assert s1.source == "public_config" and s1.model == "pub-model"
-    # 项目激活覆盖公共
+    # 项目行（is_enabled 默认 True）走队列，覆盖公共
     session.add(AIConfig(scope="project", project_id=p.id, name="proj",
                          base_url="https://proj/v1",
                          api_key_enc=encrypt_secret("proj-key"), model="proj-model",
                          is_active=True))
     await session.commit()
     s2 = await resolve_ai_settings(session, p.id)
-    assert s2.source == "project_config" and s2.model == "proj-model"
+    assert s2.source == "queue" and s2.model == "proj-model"
     # 其他项目仍走公共（bob 非 admin，不影响解析）
     _, p2 = await _seed(session, "aimkt4", username="bob")
     s3 = await resolve_ai_settings(session, p2.id)
@@ -840,29 +755,35 @@ async def test_sql_conversation_roundtrip(session, ai_env, monkeypatch):
 
 
 async def test_test_connectivity_requires_manage_permission(session):
-    """非管理员/非成员对公共配置发起连通探测必须 403（防用他人 key 探测）。"""
+    """bindings test 跨项目按 404（防用他人 key 探测，与旧口径对称）。"""
     _, p = await _seed(session, "tconn")
-    # 建公共配置（alice 是 admin）
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import encrypt_secret as _enc
+
+    session.add(AIConfig(scope="project", project_id=p.id, name="b",
+                         base_url="https://x/v1", api_key_enc=_enc("k"),
+                         model="m", is_enabled=True))
+    await session.commit()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
-        r = await c.post(
-            "/api/v1/ai-configs",
-            headers=_bearer("alice"),
-            json={"name": "pub", "scope": "public", "base_url": "https://x/v1",
-                  "api_key": "k", "model": "m"},
-        )
-        cfg_id = r.json()["id"]
-        # 降权：bob 非 admin
+        r = await c.get(f"/api/v1/projects/{p.id}/ai-bindings",
+                        headers=_bearer("alice"))
+        bid = r.json()[0]["id"]
         bob = User(username="bob", password_hash=hash_password("p"), is_admin=False)
         session.add(bob)
         await session.commit()
         await session.refresh(bob)
+        # bob 建自己的项目，拿 alice 项目的 binding → 404
+        bob_p = Project(code="tconnbob", name="tconnbob", owner_id=bob.id)
+        session.add(bob_p)
+        await session.commit()
+        await session.refresh(bob_p)
         r_test = await c.post(
-            f"/api/v1/ai-configs/{cfg_id}/test-connectivity",
+            f"/api/v1/projects/{bob_p.id}/ai-bindings/{bid}/test",
             headers=_bearer("bob"),
         )
-    assert r_test.status_code == 403
+    assert r_test.status_code == 404
 
 
 async def test_double_active_config_no_500(session, ai_env):
@@ -916,15 +837,15 @@ async def test_template_assist_upstream_4xx_no_retry_loop(session, ai_env, monke
 
 
 async def test_blank_base_url_rejected_on_create_and_assist(session):
-    """create 空白 base_url → 400（不再 201 落库空串）；落库空串 → assist 400。"""
+    """bindings 创建空白 base_url → 400；落库空串 → assist 失败回复（不 500）。"""
     _, p = await _seed(session, "blankurl")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
         r = await c.post(
-            "/api/v1/ai-configs",
+            f"/api/v1/projects/{p.id}/ai-bindings",
             headers=_bearer("alice"),
-            json={"name": "空白", "scope": "public", "base_url": "   ",
+            json={"name": "空白", "base_url": "   ",
                   "api_key": "k", "model": "m"},
         )
         assert r.status_code == 400, r.text
@@ -946,27 +867,27 @@ async def test_blank_base_url_rejected_on_create_and_assist(session):
 
 
 async def test_update_base_url_none_rejected(session):
-    """update 显式 base_url=null → 400（不再 IntegrityError 500）。"""
+    """bindings 更新显式 base_url=null/空白 → 400。"""
     _, p = await _seed(session, "nullurl")
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
         r1 = await c.post(
-            "/api/v1/ai-configs",
+            f"/api/v1/projects/{p.id}/ai-bindings",
             headers=_bearer("alice"),
-            json={"name": "有值", "scope": "public", "base_url": "https://ok/v1",
+            json={"name": "有值", "base_url": "https://ok/v1",
                   "api_key": "k", "model": "m"},
         )
         cfg_id = r1.json()["id"]
         r2 = await c.put(
-            f"/api/v1/ai-configs/{cfg_id}",
+            f"/api/v1/projects/{p.id}/ai-bindings/{cfg_id}",
             headers=_bearer("alice"),
             json={"base_url": None},
         )
         assert r2.status_code == 400, r2.text
         # 空白字符串路径（与 None 对称）
         r3 = await c.put(
-            f"/api/v1/ai-configs/{cfg_id}",
+            f"/api/v1/projects/{p.id}/ai-bindings/{cfg_id}",
             headers=_bearer("alice"),
             json={"base_url": "   "},
         )
@@ -974,17 +895,21 @@ async def test_update_base_url_none_rejected(session):
 
 
 async def test_test_connectivity_decrypt_error_400(session):
-    """test-connectivity 对损坏密文 400 带指引（与 assist 路径对称）。"""
+    """bindings test 对损坏密文 400 带指引（与 assist 路径对称）。"""
     _, p = await _seed(session, "tcdcry")
     from app.models.ai_config import AIConfig
-    session.add(AIConfig(scope="public", name="坏密文", base_url="https://x/v1",
+    session.add(AIConfig(scope="project", project_id=p.id, name="坏密文",
+                         base_url="https://x/v1",
                          api_key_enc="not-a-valid-fernet-token!!", model="m",
-                         is_active=True))
+                         is_enabled=True))
     await session.commit()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
-        r = await c.post("/api/v1/ai-configs/1/test-connectivity",
+        r = await c.get(f"/api/v1/projects/{p.id}/ai-bindings",
+                        headers=_bearer("alice"))
+        bid = r.json()[0]["id"]
+        r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings/{bid}/test",
                          headers=_bearer("alice"))
     assert r.status_code == 400
     assert "密文无效" in r.text

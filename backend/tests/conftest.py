@@ -86,3 +86,18 @@ async def session():
     else:
         async with SessionLocal() as s:
             yield s
+
+
+import pytest as _pytest  # noqa: E402
+from app.config import get_settings as _get_settings  # noqa: E402
+
+
+@_pytest.fixture
+def ai_env(monkeypatch):
+    """AI 环境变量兜底（与 test_ai_assist.py 的同名 fixture 同义，提升到 conftest 供全套 AI 测试复用）。"""
+    monkeypatch.setenv("MOCKAPI_AI_BASE_URL", "http://fake-ai.local/v1")
+    monkeypatch.setenv("MOCKAPI_AI_API_KEY", "test-key")
+    monkeypatch.setenv("MOCKAPI_AI_MODEL", "fake-model")
+    _get_settings.cache_clear()
+    yield
+    _get_settings.cache_clear()

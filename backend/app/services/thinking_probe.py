@@ -54,11 +54,18 @@ def _probe_payload(model: str, extra: dict) -> dict:
     }
 
 
-async def probe_thinking(base_url: str, api_key: str, model: str) -> dict[str, Any]:
+async def probe_thinking(
+    base_url: str, api_key: str, model: str, api_format: str = "openai_chat",
+) -> dict[str, Any]:
     """探测思考开关支持情况。任何异常都被吞掉——绝不影响生成。
 
     返回：{"supported": bool, "format": str|None, "probed": {...各格式结果...}}
+
+    探测矩阵本就是 chat/completions 参数：非 OpenAI 对话协议直接返回不支持
+    （AI 生成照常可用，只是不开思考开关）。
     """
+    if str(api_format or "").strip().lower() != "openai_chat":
+        return {"supported": False, "format": None, "probed": {}}
     base = (base_url or "").rstrip("/")
     url = f"{base}/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}

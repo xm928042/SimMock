@@ -81,6 +81,14 @@ class Settings(BaseSettings):
     ai_api_key: str = Field(default="", description="AI 服务 API Key，留空关闭 AI 助手")
     ai_model: str = Field(default="", description="模型名，如 deepseek-chat / qwen-plus")
     ai_timeout_s: int = Field(default=60, description="AI 请求超时（秒）")
+    ai_api_format: str = Field(
+        default="openai_chat",
+        description="AI 协议类型：openai_chat | anthropic | openai_responses（环境变量兜底用）",
+    )
+    ai_proxy_url: str = Field(
+        default="",
+        description="AI 出站出口代理，如 http://127.0.0.1:7890（环境变量兜底用）",
+    )
     # 自托管 LLM（Ollama/vLLM 常用 127.0.0.1/内网地址）场景可显式放开私网限制；
     # 仅管理员应配置该环境变量，默认关闭（SSRF 防护）
     ai_allow_private_urls: bool = Field(

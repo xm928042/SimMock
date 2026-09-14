@@ -28,14 +28,14 @@ class ExampleBase(BaseModel):
     # M18：响应格式，与编辑器上方的格式 tab 一一对应。允许为 None（老数据兼容）。
     # 后端运行时优先用显式 response_headers.Content-Type，其次按本字段派发 CT。
     response_format: Literal["json", "xml", "html", "text"] | None = None
-    response_delay: int = Field(0, ge=0, le=60_000)
+    response_delay: int = Field(0, ge=0, le=600_000)
     # M17：延迟策略；默认 none（无延时）。后端会基于 strategy + min/max 推导出
     # 实际生效的延迟，response_delay 仅用于向后兼容（旧客户端调用）。
     delay_strategy: Literal[
         "none", "fixed", "random_max", "random_range", "weak_network"
     ] = "none"
-    delay_min: int | None = Field(None, ge=0, le=60_000)
-    delay_max: int | None = Field(None, ge=0, le=60_000)
+    delay_min: int | None = Field(None, ge=0, le=600_000)
+    delay_max: int | None = Field(None, ge=0, le=600_000)
     is_default: bool = False
 
     @model_validator(mode="after")
@@ -85,12 +85,12 @@ class ExampleUpdate(BaseModel):
     response_headers: dict[str, Any] | None = None
     response_body: str | None = None
     response_format: Literal["json", "xml", "html", "text"] | None = None
-    response_delay: int | None = Field(None, ge=0, le=60_000)
+    response_delay: int | None = Field(None, ge=0, le=600_000)
     delay_strategy: Literal[
         "none", "fixed", "random_max", "random_range", "weak_network"
     ] | None = None
-    delay_min: int | None = Field(None, ge=0, le=60_000)
-    delay_max: int | None = Field(None, ge=0, le=60_000)
+    delay_min: int | None = Field(None, ge=0, le=600_000)
+    delay_max: int | None = Field(None, ge=0, le=600_000)
     is_default: bool | None = None
 
     @model_validator(mode="after")

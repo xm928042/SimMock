@@ -99,6 +99,7 @@ class ApiRead(BaseModel):
     path: str
     match_type: str
     priority: int
+    sort_order: int = 0
     name: str | None
     description: str | None
     created_at: datetime

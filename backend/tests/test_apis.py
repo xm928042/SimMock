@@ -257,7 +257,7 @@ async def test_non_member_cannot_create_api(session):
 
 @pytest.mark.asyncio
 async def test_clone_api_copies_examples_and_picks_unique_path(session):
-    """POST /apis/{id}/clone：复制 API 及全部 example；path 加 -copy 避免冲突。
+    """POST /apis/{id}/clone：复制 API 及全部 example；path 保持不变、名称加（副本）。
 
     高频场景：基于一个调好的 mock 接口做小改（换状态码、换 body 一部分），
     手动复制非常痛苦——名字、headers、所有 example 都要重建一遍。
@@ -296,19 +296,27 @@ async def test_clone_api_copies_examples_and_picks_unique_path(session):
         )
         assert r.status_code == 201, r.text
         body = r.json()
-        # 同 method 下 path 必须唯一；clone 在末尾追加 -copy
-        assert body["path"] == "/orders/list-copy"
+        # path 保持与源完全相同；名称追加（副本）以区分
+        assert body["path"] == "/orders/list"
         assert body["method"] == "GET"
         assert body["match_type"] == "exact"
         assert body["priority"] == 10
         assert body["name"] == "orders list（副本）"
-        # 列 example 验证：两条都复制，且 is_default 强制 False
+        # 列 example 验证：两条都复制；源的默认兜底在克隆里仍是默认
+        # （约束按 api_id 生效，新 API 下无冲突；否则克隆后条件外请求会 406）
         ex_r = await c.get(
             f"/api/v1/apis/{body['id']}/examples", headers=_bearer("alice"),
         )
+        # 源默认不受影响（仍在老 API 上）
+        src_r = await c.get(
+            f"/api/v1/apis/{api.id}/examples", headers=_bearer("alice"),
+        )
+        assert [e["name"] for e in src_r.json() if e["is_default"] is True] == ["success"]
     exs = ex_r.json()
     assert {e["name"] for e in exs} == {"success（副本）", "forbidden（副本）"}
-    assert all(e["is_default"] is False for e in exs)
+    defaults = [e for e in exs if e["is_default"] is True]
+    assert len(defaults) == 1
+    assert defaults[0]["name"] == "success（副本）"
     # match_headers 透传
     forbidden = next(e for e in exs if e["name"] == "forbidden（副本）")
     assert forbidden["match_headers"] == {"X-Role": "guest"}
@@ -316,7 +324,7 @@ async def test_clone_api_copies_examples_and_picks_unique_path(session):
 
 @pytest.mark.asyncio
 async def test_clone_api_path_collision_increments_suffix(session):
-    """连续 clone 同一个 API：path 依次 -copy、-copy-2、-copy-3。"""
+    """连续 clone 同一个 API：path 保持不变，名称依次（副本）、（副本）-2、（副本）-3。"""
     _, project = await _seed(session)
     api = Api(
         project_id=project.id, method="GET", path="/x", match_type="exact",
@@ -330,9 +338,42 @@ async def test_clone_api_path_collision_increments_suffix(session):
         r1 = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"))
         r2 = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"))
         r3 = await c.post(f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"))
-    assert r1.json()["path"] == "/x-copy"
-    assert r2.json()["path"] == "/x-copy-2"
-    assert r3.json()["path"] == "/x-copy-3"
+    # path 与源完全相同
+    assert r1.json()["path"] == "/x"
+    assert r2.json()["path"] == "/x"
+    assert r3.json()["path"] == "/x"
+    # 名称递增保证可区分（源无名称时回退用 path 做基名）
+    assert r1.json()["name"] == "/x（副本）"
+    assert r2.json()["name"] == "/x（副本）-2"
+    assert r3.json()["name"] == "/x（副本）-3"
+
+
+@pytest.mark.asyncio
+async def test_clone_api_without_default_has_no_default(session):
+    """源没有默认兜底时，克隆也不凭空造默认（红警继续提示，由用户一键新建）。"""
+    _, project = await _seed(session)
+    api = Api(
+        project_id=project.id, method="GET", path="/nodefault",
+        match_type="exact",
+    )
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="cond-only", status_code=200))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/apis/{api.id}/clone", headers=_bearer("alice"),
+        )
+        assert r.status_code == 201, r.text
+        ex_r = await c.get(
+            f"/api/v1/apis/{r.json()['id']}/examples", headers=_bearer("alice"),
+        )
+    exs = ex_r.json()
+    assert len(exs) == 1
+    assert all(e["is_default"] is False for e in exs)
 
 
 @pytest.mark.asyncio
@@ -351,9 +392,9 @@ async def test_clone_api_requires_member(session):
     assert r.status_code == 403
 
 
-@pytest.mark.asyncio
-async def test_shadow_preview_lists_same_method(session):
-    """REQ-009：覆盖预览返回同 method 接口（不含自身）。"""
+async def _shadow_setup(session):
+    """覆盖预警用例共用数据：self=/abc(contains)，/dabc(contains)，
+    /acb(contains)，/exact-dabc(exact)，POST /abc。"""
     u = User(username="alice", password_hash=hash_password("p"))
     session.add(u)
     await session.commit()
@@ -362,20 +403,60 @@ async def test_shadow_preview_lists_same_method(session):
     session.add(p)
     await session.commit()
     await session.refresh(p)
-    for m, path in [("GET", "/a"), ("GET", "/b"), ("POST", "/a")]:
-        session.add(Api(project_id=p.id, method=m, path=path))
+    rows = [
+        ("GET", "/abc", "contains"),
+        ("GET", "/dabc", "contains"),
+        ("GET", "/acb", "contains"),
+        ("GET", "/exact-dabc", "exact"),
+        ("GET", "/rd-001", "regex"),
+        ("POST", "/abc", "contains"),
+    ]
+    for m, path, mt in rows:
+        session.add(Api(project_id=p.id, method=m, path=path, match_type=mt))
     await session.commit()
     target = (await session.execute(
-        select(Api).where(Api.path == "/a", Api.method == "GET")
+        select(Api).where(Api.path == "/abc", Api.method == "GET")
     )).scalars().one()
+    return p, target
+
+
+async def _shadow_get(p, target, params):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         r = await c.get(
             f"/api/v1/projects/{p.id}/apis/shadow-preview",
-            params={"method": "GET", "exclude_api_id": target.id},
+            params={"method": "GET", "exclude_api_id": target.id, **params},
             headers=_bearer("alice"),
         )
     assert r.status_code == 200, r.text
-    assert [a["path"] for a in r.json()] == ["/b"]
+    return [a["path"] for a in r.json()]
+
+
+@pytest.mark.asyncio
+async def test_shadow_preview_contains_only_overlapping(session):
+    """REQ-009：contains 按子串相交告警——/abc 命中 /dabc，不命中 /acb；
+    不同 method 不告警；exact 对手因权重更高被过滤。"""
+    p, target = await _shadow_setup(session)
+    assert await _shadow_get(p, target, {"path": "abc", "match_type": "contains"}) == ["/dabc"]
+
+
+@pytest.mark.asyncio
+async def test_shadow_preview_regex_fullmatch(session):
+    """REQ-009：regex 按 fullmatch 判定——abc 只命中自身（已排除）；
+    /r.*-.* 命中同为 regex 的 /rd-001；权重更高的 contains 对手 /dabc
+    永远优先命中，不告警；非法正则不告警。"""
+    p, target = await _shadow_setup(session)
+    assert await _shadow_get(p, target, {"path": "abc", "match_type": "regex"}) == []
+    assert await _shadow_get(p, target, {"path": "/r.*-.*", "match_type": "regex"}) == ["/rd-001"]
+    assert await _shadow_get(p, target, {"path": "/d.*", "match_type": "regex"}) == []
+    assert await _shadow_get(p, target, {"path": "([", "match_type": "regex"}) == []
+
+
+@pytest.mark.asyncio
+async def test_shadow_preview_exact_never_warns(session):
+    """REQ-009：切到 exact/template 不可能吞流量，直接不告警。"""
+    p, target = await _shadow_setup(session)
+    assert await _shadow_get(p, target, {"path": "abc", "match_type": "exact"}) == []
+    assert await _shadow_get(p, target, {"path": "", "match_type": "contains"}) == []
 
 
 @pytest.mark.asyncio

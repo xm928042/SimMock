@@ -244,3 +244,39 @@ async def test_406_reports_missing_keys(session):
     assert "query 参数 version" in missing and "请求头 x-tag" in missing
     # exists 类不提示（缺失也可能命中，不误导）
     assert not any("debug" in m for m in missing)
+
+
+@pytest.mark.asyncio
+async def test_mock_disabled_project_returns_503(session):
+    """禁用项目 Mock 返回 503（命中与未命中路径都一样）；重新启用后恢复。"""
+    p = await _seed_project(session, code="disproj")
+    api = Api(project_id=p.id, method="GET", path="/users", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="default", is_default=True,
+                           status_code=200, response_body='{"ok":true}'))
+    await session.commit()
+
+    # 禁用前正常
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/disproj/users")
+        assert r.status_code == 200, r.text
+
+        p.is_disabled = True
+        await session.commit()
+
+        # 命中路径 → 503
+        r = await c.get("/mock/disproj/users")
+        assert r.status_code == 503, r.text
+        assert r.json()["error"] == "project_disabled"
+        # 未命中路径 → 同样 503（而非 404）
+        r = await c.get("/mock/disproj/no-such-path")
+        assert r.status_code == 503, r.text
+
+        p.is_disabled = False
+        await session.commit()
+
+        r = await c.get("/mock/disproj/users")
+        assert r.status_code == 200, r.text

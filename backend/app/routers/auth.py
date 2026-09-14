@@ -61,13 +61,17 @@ async def login(
     if getattr(user, "is_disabled", False):
         raise AppError(ErrorCode.FORBIDDEN, "账号已被禁用，请联系管理员")
 
-    expires_delta = timedelta(minutes=settings.jwt_expires_min)
+    # 登录有效期：管理员在「系统设置」页保存后优先于环境变量（下次登录起生效）
+    from app.services.system_settings import get_int_setting
+
+    expires_min = await get_int_setting(session, "jwt_expires_min", settings.jwt_expires_min)
+    expires_delta = timedelta(minutes=expires_min)
     access_token = create_access_token(subject=user.username, expires_delta=expires_delta)
 
     return LoginResponse(
         access_token=access_token,
         token_type="bearer",
-        expires_in=settings.jwt_expires_min * 60,  # 单位：秒
+        expires_in=expires_min * 60,  # 单位：秒
         must_change_password=bool(getattr(user, "must_change_password", False)),
     )
 
