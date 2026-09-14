@@ -3,6 +3,9 @@
 -- 表名统一 mockplat_ 前缀，避免与同一数据库内其它应用冲突。
 -- 为兼容无 REFERENCES 权限的共享库账号，本脚本不创建外键约束；
 -- 删除项目 / 删除用户的级联清理由应用层保证（见 app/services/cascade.py）。
+-- 注意：alembic 迁移 0026 会创建 fk_ai_configs_provider_id（ON DELETE SET NULL）；
+-- 本脚本建的库无此 FK，删除供应商预设后项目行的 provider_id 可能悬空——悬空无害
+-- （队列解析不依赖预设行，key/地址/模型都在 AIConfig 行内；显示层按 NULL 处理）。
 -- 用法：连接到目标库（如 pwms_dev）后整段执行；可重复执行（先 DROP IF EXISTS）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 -- ============================================================
@@ -10,6 +13,11 @@
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS mockplat_ai_messages;
 DROP TABLE IF EXISTS mockplat_ai_conversations;
+DROP TABLE IF EXISTS mockplat_system_settings;
+DROP TABLE IF EXISTS mockplat_ai_provider_grants;
+DROP TABLE IF EXISTS mockplat_datasource_preset_grants;
+DROP TABLE IF EXISTS mockplat_ai_providers;
+DROP TABLE IF EXISTS mockplat_datasource_presets;
 DROP TABLE IF EXISTS mockplat_ai_configs;
 DROP TABLE IF EXISTS mockplat_example_versions;
 DROP TABLE IF EXISTS mockplat_bank_variables;
@@ -46,6 +54,11 @@ CREATE TABLE mockplat_projects (
   global_headers JSON NULL,
   owner_id INT NOT NULL,
   is_public TINYINT(1) NOT NULL DEFAULT 0,
+  is_disabled TINYINT(1) NOT NULL DEFAULT 0,
+  log_retention_days INT NULL,
+  -- 授权模型 0032：项目默认源（助手切换器默认位；无 FK，接口层保证完整性）
+  default_ai_binding_id INT NULL,
+  default_datasource_id INT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -176,10 +189,31 @@ CREATE TABLE mockplat_data_sources (
   username VARCHAR(100) NOT NULL,
   password_enc MEDIUMTEXT NOT NULL,
   description VARCHAR(500) NULL,
+  -- 授权模型 0031：预设引用/跟随/启用（无 FK，接口层保证完整性）
+  preset_id INT NULL,
+  follow_preset TINYINT(1) NOT NULL DEFAULT 0,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  KEY ix_mockplat_data_sources_project_id (project_id)
+  KEY ix_mockplat_data_sources_project_id (project_id),
+  KEY ix_mockplat_data_sources_preset_id (preset_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_datasource_presets (
+  id INT NOT NULL AUTO_INCREMENT,
+  name VARCHAR(100) NOT NULL,
+  db_type VARCHAR(20) NOT NULL DEFAULT 'mysql',
+  host VARCHAR(255) NOT NULL DEFAULT '127.0.0.1',
+  port INT NULL,
+  database_name VARCHAR(100) NOT NULL DEFAULT '',
+  username VARCHAR(100) NOT NULL DEFAULT '',
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  sort_order INT NOT NULL DEFAULT 0,
+  remark VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_bank_operations (
@@ -233,15 +267,80 @@ CREATE TABLE mockplat_ai_configs (
   api_key_enc TEXT NOT NULL,
   model VARCHAR(100) NOT NULL,
   timeout_s INT NOT NULL DEFAULT 60,
+  probe_mode VARCHAR(10) NOT NULL DEFAULT 'auto',
+  api_format VARCHAR(20) NOT NULL DEFAULT 'openai_chat',
+  proxy_url VARCHAR(500) NULL,
   is_active TINYINT(1) NOT NULL DEFAULT 0,
+  provider_id INT NULL,
+  priority INT NULL,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  -- 授权模型 0030：活引用开关（True=地址/模型等跟随预设，Key 仍本行）
+  follow_preset TINYINT(1) NOT NULL DEFAULT 0,
   thinking_meta JSON NULL,
   remark VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_ai_configs_scope (scope),
-  KEY ix_mockplat_ai_configs_project_id (project_id)
+  KEY ix_mockplat_ai_configs_project_id (project_id),
+  KEY ix_mockplat_ai_configs_provider_id (provider_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_ai_providers (
+  id INT NOT NULL AUTO_INCREMENT,
+  name VARCHAR(100) NOT NULL,
+  api_format VARCHAR(20) NOT NULL DEFAULT 'openai_chat',
+  base_url VARCHAR(500) NOT NULL,
+  model VARCHAR(100) NOT NULL,
+  default_timeout_s INT NOT NULL DEFAULT 60,
+  default_proxy_url VARCHAR(500) NULL,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  sort_order INT NOT NULL DEFAULT 0,
+  remark VARCHAR(500) NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- 授权模型 0029：系统预设 → 项目显式授权（Q1 默认无资格，管理员逐项目授权）。
+-- 无外键约束（本脚本惯例）；级联删除由应用层保证。
+-- ============================================================
+
+CREATE TABLE mockplat_ai_provider_grants (
+  id INT NOT NULL AUTO_INCREMENT,
+  provider_id INT NOT NULL,
+  project_id INT NOT NULL,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  granted_by INT NULL,
+  created_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mockplat_ai_provider_grants_ref_project (provider_id, project_id),
+  KEY ix_mockplat_ai_provider_grants_provider_id (provider_id),
+  KEY ix_mockplat_ai_provider_grants_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_datasource_preset_grants (
+  id INT NOT NULL AUTO_INCREMENT,
+  preset_id INT NOT NULL,
+  project_id INT NOT NULL,
+  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
+  granted_by INT NULL,
+  created_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_mockplat_datasource_preset_grants_ref_project (preset_id, project_id),
+  KEY ix_mockplat_datasource_preset_grants_preset_id (preset_id),
+  KEY ix_mockplat_datasource_preset_grants_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_system_settings (
+  `key` varchar(100) NOT NULL,
+  `value` text NOT NULL,
+  `updated_by` int DEFAULT NULL,
+  `updated_at` datetime DEFAULT NULL,
+  PRIMARY KEY (`key`)
+);
+
 
 CREATE TABLE mockplat_ai_conversations (
   id INT NOT NULL AUTO_INCREMENT,

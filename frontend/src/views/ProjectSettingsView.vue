@@ -248,6 +248,8 @@
             <el-option label="响应模板" value="example" />
             <el-option label="目录" value="directory" />
             <el-option label="成员" value="member" />
+            <el-option label="AI 授权" value="ai_grant" />
+            <el-option label="数据源授权" value="ds_grant" />
           </el-select>
           <el-select
             v-model="auditFilters.action"
@@ -325,7 +327,7 @@
               >
                 还原
               </el-button>
-              <span v-else style="color: #c0c4cc">—</span>
+              <span v-else class="audit-empty">—</span>
             </template>
           </el-table-column>
         </el-table>
@@ -530,10 +532,11 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search } from '@element-plus/icons-vue'
+import { Search, WarningFilled, VideoPlay, VideoPause, Delete } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
+import ProjectAiDataTab from '@/components/ProjectAiDataTab.vue'
 import KvEditor from '@/components/workbench/KvEditor.vue'
 import { confirmAction } from '@/utils/confirm'
 import { listApis } from '@/api/apis'
@@ -579,6 +582,7 @@ const form = reactive<Partial<Project>>({
   description: '',
   base_path: '/',
   is_public: false,
+  is_disabled: false,
   global_headers: {},
   log_retention_days: null as number | null,
 })
@@ -1045,6 +1049,8 @@ function resourceTypeLabel(type: string) {
     example: '响应模板',
     directory: '目录',
     member: '成员',
+    ai_grant: 'AI 授权',
+    ds_grant: '数据源授权',
   }
   return map[type] || type
 }
