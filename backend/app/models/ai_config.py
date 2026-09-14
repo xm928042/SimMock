@@ -48,8 +48,32 @@ class AIConfig(Base):
     api_key_enc = Column(Text, nullable=False)
     model = Column(String(100), nullable=False)
     timeout_s = Column(Integer, nullable=False, default=60)
+    # 连通测试的探测方式开关（AI 配置页"连通测试"下拉框）：
+    # auto=先免费 /models 再最小对话探测；models=只 /models（零 token）；chat=只对话探测
+    probe_mode = Column(String(10), nullable=False, default="auto", server_default="auto")
+    # 协议类型：openai_chat（默认，OpenAI 兼容）| anthropic（原生 /messages）|
+    # openai_responses（原生 /responses）。0025 新增，存量默认 openai_chat。
+    api_format = Column(String(20), nullable=False, default="openai_chat", server_default="openai_chat")
+    # 配置级出口代理（选填，如 http://127.0.0.1:7890）；为空则走全局默认/环境变量
+    proxy_url = Column(String(500), nullable=True)
     # 同一 scope 维度内的"当前激活"标记；解析时取维度内 is_active 行
+    # （三级体系后 project 维度改走 is_enabled+priority，is_active 仅 public 兼容保留）
     is_active = Column(Boolean, nullable=False, default=False)
+    # 三级设置体系（0026）：项目队列行引用的系统预设；NULL=独立配置（未引用预设）
+    # provider 删除时 SET NULL，行保留、可独立覆盖 base_url/model
+    provider_id = Column(
+        Integer,
+        ForeignKey("mockplat_ai_providers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # 项目队列排序（故障转移顺序，越小越优先）；NULL=未参与队列
+    priority = Column(Integer, nullable=True)
+    # 项目队列开关；False=禁用（跳过，不参与故障转移）
+    is_enabled = Column(Boolean, nullable=False, default=True)
+    # 授权模型（0030）：True=活引用（地址/模型/协议/超时/代理跟随预设当前值，
+    # Key 仍本行独存）；False=实例化快照（现状）。预设删除 SET NULL 后自动转快照。
+    follow_preset = Column(Boolean, nullable=False, default=False)
     remark = Column(String(500), nullable=True)
     # 思考模式探测结果（0016，2026-08-31）：
     # {"supported": bool, "format": "zhipu"|"qwen"|..., "preferred": "off"|"on"|null}

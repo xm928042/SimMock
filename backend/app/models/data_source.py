@@ -9,6 +9,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     ForeignKey,
@@ -48,6 +49,17 @@ class DataSource(Base):
     username = Column(String(100), nullable=False)
     # 加密后的密码（secret_box Fernet 密文）；列表/详情接口永不回传
     password_enc = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
+    # 授权模型（0031）：引用的系统预设（SET NULL 后自动转快照）；
+    # follow_preset=True=连接参数跟随预设（密码仍本行独存，写一次）；
+    # is_enabled=False=自建源停用（解析/切换器跳过）
+    preset_id = Column(
+        Integer,
+        ForeignKey("mockplat_datasource_presets.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    follow_preset = Column(Boolean, nullable=False, default=False)
+    is_enabled = Column(Boolean, nullable=False, default=True)
     description = Column(String(500), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(

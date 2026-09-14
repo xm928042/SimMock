@@ -40,6 +40,7 @@ class Project(Base):
         global_headers 项目级响应头 JSON，会自动附加到所有 mock 响应上
         owner_id       项目所有者用户 ID
         is_public      公开项目，所有登录用户可读
+        is_disabled    禁用开关：禁用后 Mock 引擎返回 503，管理端照常可用
     """
     __tablename__ = "mockplat_projects"
 
@@ -56,8 +57,17 @@ class Project(Base):
         Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False
     )
     is_public = Column(Boolean, default=False, nullable=False)
+    is_disabled = Column(Boolean, nullable=False, default=False, server_default="0")
     # 调用日志保留天数（REQ-023）：NULL=永久保留；否则 clean-expired 清理早于此的日志
     log_retention_days = Column(Integer, nullable=True)
+    # 授权模型（0032）：项目默认源（助手源切换器默认选中位，仅 owner 可改；
+    # 目标行须属本项目且可用，失效回落队列；删除目标行 SET NULL）。
+    # 无 DB 外键（刻意）：projects ↔ ai_configs/data_sources 双向 FK 会导致
+    # create_all 建表循环（CircularDependencyError）+ drop_all 1091；
+    # 完整性由接口层保证（归属校验 + 目标行删除时清零，见 routers/projects.py）。
+    # DDL 脚本惯例同样不建外键；alembic 0032 保留 MySQL FK（失败不挡迁移）。
+    default_ai_binding_id = Column(Integer, nullable=True)
+    default_datasource_id = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
