@@ -9,8 +9,7 @@
    失败则把错误信息回喂给模型修复，循环最多 max_attempts 轮。
    只有渲染通过的模板才算交付（render_ok=true）。
 
-协议：OpenAI 兼容 /chat/completions（DeepSeek / 通义 / GLM / Kimi / OpenAI
-等通用），由 MOCKAPI_AI_* 环境变量配置，未配置时功能关闭。
+协议：OpenAI 兼容 /chat/completions，由 MOCKAPI_AI_* 环境变量或数据银行 AI 配置提供，未配置时功能关闭。
 """
 
 from __future__ import annotations
@@ -110,6 +109,12 @@ async def _ensure_thinking_probed(session: AsyncSession, ai_config_id: int,
     )).scalar_one_or_none()
     if row is None:
         return
+    if _normalize_api_format(getattr(settings, "api_format", "openai_chat")) != "openai_chat":
+        # 思考开关探测矩阵本就是 chat/completions 参数：原生协议直接标记不支持，
+        # AI 生成照常可用，只是不开思考开关
+        row.thinking_meta = {"supported": False, "format": None}
+        await session.commit()
+        return
     meta = row.thinking_meta or {}
     if meta.get("supported") is not None or ai_config_id in _probing_ids:
         return  # 已探测 / 探测中
@@ -117,7 +122,10 @@ async def _ensure_thinking_probed(session: AsyncSession, ai_config_id: int,
     try:
         from app.services.thinking_probe import probe_thinking
 
-        result = await probe_thinking(settings.base_url, settings.api_key, settings.model)
+        result = await probe_thinking(
+            settings.base_url, settings.api_key, settings.model,
+            getattr(settings, "api_format", "openai_chat"),
+        )
         row.thinking_meta = {
             "supported": result.get("supported", False),
             "format": result.get("format"),
@@ -144,8 +152,8 @@ async def _check_outbound_url(url: str) -> tuple[bool, str]:
     返回 (ok, reason)。与 step_runner 的 _safe_url 同标准，但：
     - DNS 解析跑线程池（同步 gethostbyname 曾阻塞事件循环 5s，评审第四轮 P1）
     - DNS 失败与私网分别报错（域名拼错 ≠ SSRF 攻击，文案不再误导）
-    - MOCKAPI_AI_ALLOW_PRIVATE_URLS=1 时放开私网限制（自托管 LLM 场景，
-      该开关仅管理员可配）
+    - 环境变量 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1 或库里 ai_allow_private_urls=true
+      时放开私网限制（自托管 LLM 场景，库开关仅管理员可在「系统设置」页配置）
     """
     from urllib.parse import urlparse
 
@@ -155,8 +163,10 @@ async def _check_outbound_url(url: str) -> tuple[bool, str]:
     host = parsed.hostname or ""
     if not host:
         return False, "URL 缺少主机名"
-    s = get_settings()
-    if s.ai_allow_private_urls:
+    # 私网放行：环境变量显式放行，或管理员在「系统设置」页面打开开关
+    from app.services.system_settings import is_ai_private_allowed
+
+    if await is_ai_private_allowed():
         return True, ""
     try:
         ip_str = await _asyncio.to_thread(_socket.gethostbyname, host)
@@ -169,77 +179,310 @@ async def _check_outbound_url(url: str) -> tuple[bool, str]:
         if ip in net:
             return (
                 False,
-                f"{host} 解析到私网/环回地址（SSRF 防护）。自托管 LLM 请由"
-                "管理员配置 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1",
+                f"{host} 解析到 {ip_str}（私网/环回地址，SSRF 防护）。自托管 LLM 请管理员"
+                "在「系统设置」页面放行（或配置 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1）",
             )
     return True, ""
 
 
+_API_FORMATS = ("openai_chat", "anthropic", "openai_responses")
+
+
+def _normalize_api_format(raw: Any) -> str:
+    """脏数据回退 openai_chat（存量/手工改库场景零迁移成本）。"""
+    v = str(raw or "").strip().lower()
+    return v if v in _API_FORMATS else "openai_chat"
+
+
+async def _effective_proxy_url(
+    session: AsyncSession, cfg_proxy: str | None
+) -> str | None:
+    """出口代理优先级：配置 proxy_url > 系统设置 ai_default_proxy > 环境变量。
+
+    全空白视为未填。返回 None 表示不走代理（httpx 默认 trust_env 仍有效）。
+    """
+    if cfg_proxy and str(cfg_proxy).strip():
+        return str(cfg_proxy).strip()
+    from app.services.system_settings import get_str_setting
+
+    s = get_settings()
+    try:
+        stored = await get_str_setting(session, "ai_default_proxy", "")
+    except Exception:
+        # 全局代理读失败 → 回退环境变量，不挡生成
+        logger.warning("全局代理读取失败，回退环境变量", exc_info=True)
+        stored = ""
+    if stored and stored.strip():
+        return stored.strip()
+    env = (s.ai_proxy_url or "").strip()
+    return env or None
+
+
 class AISettings:
-    """解析后的生效 AI 配置（数据银行 AI 配置 > 环境变量）。"""
+    """解析后的生效 AI 配置（三级体系：调用覆盖 > 项目队列 > 系统默认 > 环境变量）。"""
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout_s: int, source: str,
                  ai_config_id: int | None = None,
                  thinking_preferred: str | None = None,
                  thinking_format: str | None = None,
-                 thinking_custom: dict | None = None):
+                 thinking_custom: dict | None = None,
+                 api_format: str = "openai_chat",
+                 proxy_url: str | None = None,
+                 temperature: float | None = None,
+                 max_tokens: int | None = None):
         self.base_url = base_url
         self.api_key = api_key
         self.model = model
         self.timeout_s = timeout_s
-        self.source = source  # "project_config" | "public_config" | "env"
+        # "override" | "queue" | "system" | "project_config" | "public_config" | "env"
+        # （后三者为旧链路兼容：单行激活配置时代的来源标记）
+        self.source = source
+        self.api_format = api_format  # openai_chat | anthropic | openai_responses
+        self.proxy_url = proxy_url  # 配置级出口代理（已按优先级折算全局/环境变量）
         self.ai_config_id = ai_config_id
         self.thinking_preferred = thinking_preferred  # off/on（supported 时有值）
         self.thinking_format = thinking_format  # zhipu/qwen/orouter/custom
         self.thinking_custom = thinking_custom  # custom 格式的参数对象 {"off":…,"on":…}
+        self.temperature = temperature  # 调用级覆盖（None=用服务端默认 0.2）
+        self.max_tokens = max_tokens  # 调用级覆盖（None=用 4000 基准）
+
+
+async def _row_usable(session: AsyncSession, row: "AIConfig") -> bool:
+    """队列行是否可用：预设引用行需授权有效 + 预设启用。
+
+    宽限语义（Q3）：预设禁用 / 授权失效 → 解析跳过（等同禁用），
+    项目侧开关置灰不可改；快照行（无 provider）不受影响。
+    """
+    provider_id = getattr(row, "provider_id", None)
+    if not provider_id:
+        return True
+    from app.models.ai_provider import AIProvider
+    from app.models.preset_grant import AIProviderGrant
+
+    prov = (await session.execute(
+        select(AIProvider).where(AIProvider.id == provider_id)
+    )).scalar_one_or_none()
+    if prov is None:
+        return True  # 预设已删（SET NULL 前的过渡态）：按快照值用
+    if not prov.is_enabled:
+        return False
+    grant = (await session.execute(
+        select(AIProviderGrant).where(
+            AIProviderGrant.provider_id == provider_id,
+            AIProviderGrant.project_id == row.project_id,
+            AIProviderGrant.is_enabled.is_(True),
+        )
+    )).scalar_one_or_none()
+    return grant is not None
+
+
+async def _row_settings(
+    session: AsyncSession, row: "AIConfig", key: str, source: str,
+) -> "AISettings":
+    """行 → AISettings：follow 行读预设实时值（地址/模型/协议/超时/代理），
+    Key 仍用本行独存；快照行用本行值。"""
+    base_url, model = row.base_url, row.model
+    timeout_s = row.timeout_s
+    api_format = getattr(row, "api_format", "openai_chat")
+    cfg_proxy = getattr(row, "proxy_url", None)
+    if getattr(row, "follow_preset", False) and getattr(row, "provider_id", None):
+        from app.models.ai_provider import AIProvider
+
+        prov = (await session.execute(
+            select(AIProvider).where(AIProvider.id == row.provider_id)
+        )).scalar_one_or_none()
+        if prov is not None:
+            base_url, model = prov.base_url, prov.model
+            timeout_s = prov.default_timeout_s
+            api_format = getattr(prov, "api_format", "openai_chat")
+            cfg_proxy = getattr(prov, "default_proxy_url", None) or cfg_proxy
+    tm = row.thinking_meta or {}
+    return AISettings(
+        base_url=base_url,
+        api_key=key,
+        model=model,
+        timeout_s=timeout_s,
+        source=source,
+        ai_config_id=row.id,
+        thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
+        thinking_format=tm.get("format"),
+        thinking_custom=tm.get("custom"),
+        api_format=_normalize_api_format(api_format),
+        proxy_url=await _effective_proxy_url(session, cfg_proxy),
+    )
 
 
 async def resolve_ai_settings(
-    session: AsyncSession, project_id: int | None = None
+    session: AsyncSession, project_id: int | None = None,
+    override: dict | None = None,
 ) -> AISettings | None:
-    """解析当前生效的 AI 配置。
+    """解析当前生效的 AI 配置（三级体系，2026-09-13）。
 
-    优先级：项目激活配置（scope=project & project_id 匹配 & is_active）
-    > 公共激活配置（scope=public & is_active）> 环境变量（MOCKAPI_AI_*）。
+    优先级：调用覆盖（override: binding_id/model/temperature/max_tokens）
+    > 项目队列（scope=project & is_enabled，按 priority 排序，解密失败跳下一个）
+    > 旧链路兼容（project is_active > public is_active：迁移过渡期兜底）
+    > 系统默认（SETTING_DEFS ai_default_provider_id/ai_default_model，暂未配置则跳过）
+    > 环境变量（MOCKAPI_AI_*）。
     无任何配置返回 None。
+
+    override 为空 dict/None 时走正常链路；调用方传 override 即显式覆盖，
+    source 标记为 "override"。
     """
+    # ---- 第 0 层：调用级覆盖 ----
+    if override:
+        binding_id = override.get("binding_id")
+        if binding_id is not None:
+            row = (await session.execute(
+                select(AIConfig).where(AIConfig.id == binding_id)
+            )).scalar_one_or_none()
+            if row is not None and (project_id is None or row.project_id == project_id):
+                try:
+                    key = decrypt_secret(row.api_key_enc)
+                except ValueError:
+                    logger.warning(
+                        "AI 覆盖指定的配置「%s」(id=%s) 密文无效，已忽略覆盖",
+                        row.name, row.id,
+                    )
+                else:
+                    tm = row.thinking_meta or {}
+                    return AISettings(
+                        base_url=override.get("base_url") or row.base_url,
+                        api_key=key,
+                        model=override.get("model") or row.model,
+                        timeout_s=row.timeout_s,
+                        source="override",
+                        ai_config_id=row.id,
+                        thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
+                        thinking_format=tm.get("format"),
+                        thinking_custom=tm.get("custom"),
+                        api_format=_normalize_api_format(
+                            getattr(row, "api_format", "openai_chat")),
+                        proxy_url=await _effective_proxy_url(
+                            session, getattr(row, "proxy_url", None)),
+                        temperature=override.get("temperature"),
+                        max_tokens=override.get("max_tokens"),
+                    )
+        elif override.get("model") or override.get("base_url"):
+            # 纯临时代理覆盖（无 binding）：需调用方自带 key，否则无法发起
+            if override.get("api_key") and override.get("base_url") and override.get("model"):
+                return AISettings(
+                    base_url=override["base_url"],
+                    api_key=override["api_key"],
+                    model=override["model"],
+                    timeout_s=override.get("timeout_s") or 60,
+                    source="override",
+                    api_format=_normalize_api_format(override.get("api_format")),
+                    proxy_url=await _effective_proxy_url(
+                        session, override.get("proxy_url")),
+                    temperature=override.get("temperature"),
+                    max_tokens=override.get("max_tokens"),
+                )
+
+    # ---- 第一层：项目默认源 > 项目队列 ----
+    # 默认源失效（被删/禁用/授权失效）→ 回落队列 + warning，不抛错（可用性优先）
     if project_id is not None:
-        row = (
-            await session.execute(
-                select(AIConfig)
-                .where(
+        from app.models.project import Project
+
+        proj = (await session.execute(
+            select(Project).where(Project.id == project_id)
+        )).scalar_one_or_none()
+        default_bid = getattr(proj, "default_ai_binding_id", None) if proj else None
+        if default_bid is not None:
+            drow = (await session.execute(
+                select(AIConfig).where(
+                    AIConfig.id == default_bid,
                     AIConfig.scope == "project",
                     AIConfig.project_id == project_id,
-                    AIConfig.is_active.is_(True),
+                    AIConfig.is_enabled.is_(True),
                 )
-                .order_by(AIConfig.id)
-                .limit(1)
+            )).scalar_one_or_none()
+            if drow is not None and await _row_usable(session, drow):
+                try:
+                    dkey = decrypt_secret(drow.api_key_enc)
+                except ValueError:
+                    logger.warning(
+                        "项目默认 AI 源「%s」(id=%s) 密文无效，回落队列",
+                        drow.name, drow.id,
+                    )
+                else:
+                    return await _row_settings(session, drow, dkey, "queue")
+            else:
+                logger.warning(
+                    "项目 %s 默认 AI 源 %s 不可用（被删/禁用/授权失效），回落队列",
+                    project_id, default_bid,
+                )
+        queue = (await session.execute(
+            select(AIConfig)
+            .where(
+                AIConfig.scope == "project",
+                AIConfig.project_id == project_id,
+                AIConfig.is_enabled.is_(True),
             )
-        ).scalar_one_or_none()
-        if row is not None:
+            .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
+        )).scalars().all()
+        for row in queue:
+            if not await _row_usable(session, row):
+                # 系统禁用 / 授权失效：跳过（宽限语义 Q3）
+                logger.warning(
+                    "AI 队列配置「%s」(id=%s) 引用预设不可用（禁用/授权失效），已跳过",
+                    row.name, row.id,
+                )
+                continue
             try:
                 key = decrypt_secret(row.api_key_enc)
             except ValueError:
+                # 故障转移：坏 Key 跳下一个，不整链抛错
                 logger.warning(
-                    "AI 配置「%s」(id=%s, scope=project) 解密失败：加密密钥已变更？",
+                    "AI 队列配置「%s」(id=%s) 密文无效，已跳过（故障转移）",
                     row.name, row.id,
                 )
-                raise AppError(
-                    ErrorCode.BAD_REQUEST,
-                    f"AI 配置「{row.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
+                continue
+            return await _row_settings(session, row, key, "queue")
+        # 队列有行但全坏 → 不再落旧链路（同行会被旧链路捡起抛错，破坏故障转移语义）；
+        # 旧链路只在队列完全无行时才作为过渡兜底
+        if queue:
+            logger.warning(
+                "AI 项目队列 %s 行全坏/全禁，跳过旧链路继续向下解析", len(queue))
+        else:
+            # 队列完全无行 → 落到旧链路兼容（过渡期：is_active 单行时代）
+            row = (
+                await session.execute(
+                    select(AIConfig)
+                    .where(
+                        AIConfig.scope == "project",
+                        AIConfig.project_id == project_id,
+                        AIConfig.is_active.is_(True),
+                    )
+                    .order_by(AIConfig.id)
+                    .limit(1)
                 )
-            tm = row.thinking_meta or {}
-            return AISettings(
-                base_url=row.base_url,
-                api_key=key,
-                model=row.model,
-                timeout_s=row.timeout_s,
-                source="project_config",
-                ai_config_id=row.id,
-                thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
-                thinking_format=tm.get("format"),
-                thinking_custom=tm.get("custom"),
-            )
+            ).scalar_one_or_none()
+            if row is not None:
+                try:
+                    key = decrypt_secret(row.api_key_enc)
+                except ValueError:
+                    logger.warning(
+                        "AI 配置「%s」(id=%s, scope=project) 解密失败：加密密钥已变更？",
+                        row.name, row.id,
+                    )
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        f"AI 配置「{row.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
+                    )
+                tm = row.thinking_meta or {}
+                return AISettings(
+                    base_url=row.base_url,
+                    api_key=key,
+                    model=row.model,
+                    timeout_s=row.timeout_s,
+                    source="project_config",
+                    ai_config_id=row.id,
+                    thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
+                    thinking_format=tm.get("format"),
+                    thinking_custom=tm.get("custom"),
+                    api_format=_normalize_api_format(getattr(row, "api_format", "openai_chat")),
+                    proxy_url=await _effective_proxy_url(session, getattr(row, "proxy_url", None)),
+                )
     public = (
         await session.execute(
             select(AIConfig)
@@ -271,15 +514,52 @@ async def resolve_ai_settings(
             thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
             thinking_format=tm.get("format"),
             thinking_custom=tm.get("custom"),
+            api_format=_normalize_api_format(getattr(public, "api_format", "openai_chat")),
+            proxy_url=await _effective_proxy_url(session, getattr(public, "proxy_url", None)),
         )
+    # ---- 系统默认层（SETTING_DEFS ai_default_provider_id，未配置则跳过） ----
+    # provider 不存 Key：本层仅当 env 有 Key 时才有意义（地址/模型取预设，Key 取 env）
     s = get_settings()
+    try:
+        from app.models.ai_provider import AIProvider
+        from app.services.system_settings import get_str_setting
+
+        default_pid = await get_str_setting(session, "ai_default_provider_id", "")
+        if default_pid and default_pid.strip().isdigit() and s.ai_api_key:
+            prov = (await session.execute(
+                select(AIProvider).where(AIProvider.id == int(default_pid.strip()))
+            )).scalar_one_or_none()
+            if prov is not None and prov.is_enabled:
+                from app.services.system_settings import get_int_setting
+
+                timeout_s = await get_int_setting(
+                    session, "ai_timeout_s", prov.default_timeout_s or 60)
+                return AISettings(
+                    base_url=prov.base_url,
+                    api_key=s.ai_api_key,
+                    model=prov.model,
+                    timeout_s=timeout_s,
+                    source="system",
+                    api_format=_normalize_api_format(
+                        getattr(prov, "api_format", "openai_chat")),
+                    proxy_url=await _effective_proxy_url(
+                        session, getattr(prov, "default_proxy_url", None)),
+                )
+    except Exception:
+        logger.warning("系统默认供应商解析失败，回退环境变量", exc_info=True)
     if s.ai_base_url and s.ai_api_key and s.ai_model:
+        # 全局超时：管理员在「系统设置」页保存后优先于环境变量（无需重启）
+        from app.services.system_settings import get_int_setting
+
+        timeout_s = await get_int_setting(session, "ai_timeout_s", s.ai_timeout_s)
         return AISettings(
             base_url=s.ai_base_url,
             api_key=s.ai_api_key,
             model=s.ai_model,
-            timeout_s=s.ai_timeout_s,
+            timeout_s=timeout_s,
             source="env",
+            api_format=_normalize_api_format(getattr(s, "ai_api_format", "openai_chat")),
+            proxy_url=await _effective_proxy_url(session, None),
         )
     return None
 
@@ -537,11 +817,12 @@ async def generate_sql(
     is_disconnected: Any = None,
     prompt_variant: str = "current",
     attempt_logger: Any = None,
+    override: dict | None = None,
 ) -> dict[str, Any]:
     """AI 生成只读 SQL 并在选定数据源上真实试运行校验（失败回喂修复）。"""
     from app.services.step_runner import run_db_query, validate_readonly_sql
 
-    settings = await resolve_ai_settings(session, datasource.project_id)
+    settings = await resolve_ai_settings(session, datasource.project_id, override)
     if settings is None:
         raise AppError(
             ErrorCode.BAD_REQUEST,
@@ -761,6 +1042,181 @@ def _models_url_candidates(base_url: str) -> list[str]:
     return [u.replace("/chat/completions", "/models") for u in _chat_url_candidates(base_url)]
 
 
+def _probe_prefix(base_url: str) -> str:
+    """连通性测试的前缀归一化：兼容"前缀"和"完整地址"两种填法。
+
+    - https://api.example.com/v1 → 本身就是前缀
+    - https://api.example.com/v1/chat/completions → 去掉后缀还原前缀
+    调用方按探测方式开关（probe_mode）拼接真实端点：所填即所测，不盲猜版本段。
+    """
+    base = (base_url or "").strip().rstrip("/")
+    for suffix in ("/chat/completions", "/messages", "/responses", "/models"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    return base.rstrip("/")
+
+
+def _protocol_endpoint(base_url: str, api_format: str) -> str:
+    """按协议拼真实端点（前缀已由 _probe_prefix 归一化，不做版本盲猜）。"""
+    prefix = _probe_prefix(base_url)
+    if api_format == "anthropic":
+        return prefix + "/messages"
+    if api_format == "openai_responses":
+        return prefix + "/responses"
+    return prefix + "/chat/completions"
+
+
+def _protocol_headers(api_format: str, api_key: str) -> dict:
+    if api_format == "anthropic":
+        return {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+    return {"Authorization": f"Bearer {api_key}"}
+
+
+def _protocol_label(api_format: str) -> str:
+    return {
+        "openai_chat": "OpenAI 对话",
+        "anthropic": "Anthropic",
+        "openai_responses": "OpenAI Responses",
+    }.get(api_format, "OpenAI 对话")
+
+
+def _client_for(proxy_url: str | None, timeout_s: int) -> "httpx.AsyncClient":
+    """构造出站 client：有代理则走 AsyncHTTPTransport（httpx 0.27 无 proxy 直传参数）。
+
+    无代理时保持原行为（默认 trust_env，容器级 HTTP(S)_PROXY 继续有效）。
+
+    代理合法性在此处再守一次：写入入口（配置页/系统设置）虽已用 parse_proxy_url
+    校验，但环境变量 MOCKAPI_AI_PROXY_URL 未经该入口。非法值在此抛 400 业务错，
+    而不是让 httpx 内部 ValueError/ImportError 逃逸成 500。
+    """
+    if proxy_url and str(proxy_url).strip():
+        proxy = str(proxy_url).strip()
+        if not (proxy.startswith("http://") or proxy.startswith("https://")):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"出口代理地址无效（须以 http:// 或 https:// 开头）：{proxy[:60]}。"
+                "请检查 AI 配置的出口代理、系统设置全局代理或 MOCKAPI_AI_PROXY_URL 环境变量",
+            )
+        transport = httpx.AsyncHTTPTransport(proxy=proxy)
+        return httpx.AsyncClient(transport=transport, timeout=timeout_s)
+    return httpx.AsyncClient(timeout=timeout_s)
+
+
+def _extract_anthropic_content(data: Any) -> str:
+    """Anthropic /messages：content[] 中 type=text 块拼接。"""
+    if not isinstance(data, dict):
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：响应体不是 JSON 对象")
+    blocks = data.get("content")
+    if not isinstance(blocks, list):
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：缺少 content 数组")
+    parts = [
+        b.get("text", "")
+        for b in blocks
+        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+    ]
+    text = "".join(parts).strip()
+    if not text:
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应缺少文本内容（content 中无 text 块）")
+    return text
+
+
+def _extract_responses_content(data: Any) -> str:
+    """OpenAI /responses：output[] → message → output_text 拼接，兼容易 output_text 聚合字段。"""
+    if not isinstance(data, dict):
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应格式异常：响应体不是 JSON 对象")
+    parts: list[str] = []
+    output = data.get("output")
+    if isinstance(output, list):
+        for item in output:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "message":
+                for b in item.get("content") or []:
+                    if isinstance(b, dict) and b.get("type") == "output_text" \
+                            and isinstance(b.get("text"), str):
+                        parts.append(b["text"])
+            elif item.get("type") == "output_text" and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+    agg = data.get("output_text")
+    if not parts and isinstance(agg, str) and agg.strip():
+        parts.append(agg)
+    text = "".join(parts).strip()
+    if not text:
+        raise AppError(ErrorCode.BAD_REQUEST, "AI 服务响应缺少文本内容（output 中无文本块）")
+    return text
+
+
+def _extract_content_for(api_format: str, data: Any) -> str:
+    if api_format == "anthropic":
+        return _extract_anthropic_content(data)
+    if api_format == "openai_responses":
+        return _extract_responses_content(data)
+    return _extract_chat_content(data)
+
+
+def _is_truncated_for(api_format: str, data: Any) -> bool:
+    """各协议截断判定：chat 看 finish_reason；anthropic 看 stop_reason；responses 看 status。"""
+    if not isinstance(data, dict):
+        return False
+    if api_format == "anthropic":
+        return data.get("stop_reason") == "max_tokens"
+    if api_format == "openai_responses":
+        return data.get("status") == "incomplete"
+    return _is_truncated(data)
+
+
+_AUTH_REJECTION_KEYWORDS = (
+    # 英文：上游把 Key/额度/权限问题包装成 400 时的常见字样
+    "free tier", "unauthor", "invalid api key", "incorrect api key",
+    "authentication", "permission", "forbidden", "api key", "apikey",
+    "invalid_token", "expired",
+    # 中文：额度/鉴权类字样
+    "额度", "欠费", "鉴权", "无权", "未授权", "过期", "密钥",
+)
+
+
+def _looks_like_auth_rejection(summary: str) -> bool:
+    """上游 400 摘要是否更像 Key/授权问题而非模型名错误。"""
+    low = (summary or "").lower()
+    return any(k in low for k in _AUTH_REJECTION_KEYWORDS)
+
+
+def _summarize_upstream_body(resp: "httpx.Response", limit: int = 300) -> str:
+    """把上游错误响应提炼成一句人话，绝不原样倾倒整页 HTML。"""
+    try:
+        ct = resp.headers.get("content-type", "")
+    except Exception:  # noqa: BLE001
+        ct = ""
+    try:
+        text = (resp.text or "").strip()
+    except Exception:  # noqa: BLE001
+        text = ""
+    if not text:
+        return "空响应"
+    head = text[:15].lower()
+    if "html" in (ct or "").lower() or head.startswith(("<!doctype", "<html")):
+        return "返回了网页（HTML）而非 API 响应：地址可能填的是官网/控制台地址，而非 API Base URL"
+    try:
+        data = resp.json()
+    except Exception:  # noqa: BLE001
+        data = None
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])[:limit]
+        if isinstance(err, str) and err.strip():
+            return err.strip()[:limit]
+        for key in ("message", "msg", "detail"):
+            if data.get(key):
+                return str(data[key])[:limit]
+    return re.sub(r"\s+", " ", text)[:limit]
+
+
 class AIUpstreamError(AppError):
     """上游 AI 供应商返回非 200。
 
@@ -839,9 +1295,17 @@ _JSON_MODE_UNSUPPORTED_RE = re.compile(
 
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
     # 出站前过 SSRF 检查（异步，不阻塞事件循环；区分 DNS 失败与私网）
+    api_format = _normalize_api_format(getattr(settings, "api_format", "openai_chat"))
+    if api_format == "openai_chat":
+        # OpenAI 兼容：保留历史版本段盲猜（存量行为不变）
+        raw_candidates = _chat_url_candidates(settings.base_url)
+    else:
+        # 原生协议：前缀 + 固定端点单 URL，不做版本盲猜
+        endpoint = _protocol_endpoint(settings.base_url, api_format)
+        raw_candidates = [endpoint] if endpoint else []
     candidates: list[str] = []
     reason = "base_url 无效或为空"
-    for u in _chat_url_candidates(settings.base_url):
+    for u in raw_candidates:
         ok, reason = await _check_outbound_url(u)
         if ok:
             candidates.append(u)
@@ -860,27 +1324,69 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     # 常规 4000（token 基线）；截断时动态升 8000 重试（见下方 finish_reason
     # 分支）——粗筛数据显示截断仅发生在少数大输出用例，动态升档比恒 8000
     # 省 token 约 35% 且通过率一致
-    max_tokens = globals().get("_benchmark_max_tokens") or 4000
-    payload = {
-        "model": settings.model,
-        "messages": messages,
-        "temperature": 0.2,
-        # 2000 曾让长模板回复被截断成非法 JSON（用户实测"无法解析"），
-        # 提到 4000；模板本体上限 _MAX_TEMPLATE_CHARS=20000 字符仍由本地校验兜底
-        "max_tokens": max_tokens,
-        # 协议层强制 JSON 输出（OpenAI 兼容供应商广泛支持），从源头禁掉
-        # 散文/思考块；不支持的供应商见下方 400 自动降级逻辑
-        "response_format": {"type": "json_object"},
-    }
+    max_tokens = (getattr(settings, "max_tokens", None)
+                  or globals().get("_benchmark_max_tokens") or 4000)
+    temperature = getattr(settings, "temperature", None)
+    if temperature is None:
+        temperature = 0.2
+    if api_format == "anthropic":
+        # 无 response_format：JSON 约束走纯提示词（系统提示词本身已强制单 JSON 对象）。
+        # Anthropic 只接受 user/assistant 进 messages：system 必须走顶层 system 参数，
+        # 否则上游 400（invalid role）。空 system 则不传该键。
+        _sys = "\n".join(
+            m.get("content", "") for m in messages if m.get("role") == "system"
+        )
+        payload: dict[str, Any] = {
+            "model": settings.model,
+            "messages": [
+                {"role": m.get("role"), "content": m.get("content", "")}
+                for m in messages
+                if m.get("role") in ("user", "assistant")
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if _sys.strip():
+            payload["system"] = _sys
+    elif api_format == "openai_responses":
+        # system 消息折入 instructions，其余直传；输出上限走 max_output_tokens
+        instructions = "\n".join(
+            m.get("content", "") for m in messages if m.get("role") == "system"
+        )
+        payload = {
+            "model": settings.model,
+            "instructions": instructions,
+            "input": [
+                {"role": m.get("role"), "content": m.get("content", "")}
+                for m in messages
+                if m.get("role") in ("user", "assistant")
+            ],
+            "max_output_tokens": max_tokens,
+        }
+    else:
+        payload = {
+            "model": settings.model,
+            "messages": messages,
+            "temperature": temperature,
+            # 2000 曾让长模板回复被截断成非法 JSON（用户实测"无法解析"），
+            # 提到 4000；模板本体上限 _MAX_TEMPLATE_CHARS=20000 字符仍由本地校验兜底
+            "max_tokens": max_tokens,
+            # 协议层强制 JSON 输出（OpenAI 兼容供应商广泛支持），从源头禁掉
+            # 散文/思考块；不支持的供应商见下方 400 自动降级逻辑
+            "response_format": {"type": "json_object"},
+        }
     benchmark_thinking = globals().get("_benchmark_thinking")
-    if benchmark_thinking:
+    # 思考注入是 chat/completions 私有参数：仅 OpenAI 对话协议携带，
+    # 否则会污染 Anthropic/Responses 请求体导致上游 400
+    if benchmark_thinking and api_format == "openai_chat":
         payload["thinking"] = {"type": benchmark_thinking}
     # 生产：配置已探测支持思考开关且用户选了 preferred → 按已验证格式注入。
     # 任何异常 → 无参数降级（探测失败的模型本就走无参数路径）
     preferred = (settings.__dict__.get("thinking_preferred")
                  or getattr(settings, "thinking_preferred", None))
     fmt = getattr(settings, "thinking_format", None)
-    if preferred in ("off", "on") and fmt:
+    # 思考开关仅 OpenAI 对话协议生效（探测矩阵本就是 chat/completions 参数）
+    if api_format == "openai_chat" and preferred in ("off", "on") and fmt:
         if fmt == "custom":
             # AI 兜底实测通过的参数对象直接注入
             custom = (settings.__dict__.get("thinking_custom")
@@ -893,8 +1399,9 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
             extra = PROBE_MATRIX.get(fmt, {}).get(preferred)
             if extra:
                 payload.update(extra)
-    headers = {"Authorization": f"Bearer {settings.api_key}"}
-    async with httpx.AsyncClient(timeout=settings.timeout_s) as client:
+    headers = _protocol_headers(api_format, settings.api_key)
+    proxy_url = getattr(settings, "proxy_url", None)
+    async with _client_for(proxy_url, settings.timeout_s) as client:
         for url in candidates:
             tried.append(url)
             try:
@@ -928,12 +1435,17 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         settings.model, url, e,
                     )
                     raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
-                if _is_truncated(data) and "thinking" not in payload.get("_retried", ""):
+                truncated = _is_truncated_for(api_format, data)
+                bumped = False
+                if truncated and not bumped:
                     # 动态升档：常规 4000 截断 → 8000 重试一次（思考模型思考
                     # token 计入预算且不可控，复杂需求需要更大额度）。
-                    # _retried 标记防止无限重试；重试仍截断则走原报错
-                    payload["max_tokens"] = 8000
-                    payload["_retried"] = "8000"
+                    # bumped 标记防止无限重试；重试仍截断则走原报错
+                    if api_format == "openai_responses":
+                        payload["max_output_tokens"] = 8000
+                    else:
+                        payload["max_tokens"] = 8000
+                    bumped = True
                     logger.info(
                         "AI 回复截断，动态升档 max_tokens→8000 重试：model=%s",
                         settings.model,
@@ -949,8 +1461,17 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                             "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
                             "升档 8000 重试仍截断——请简化需求或分步生成",
                         )
-                    data = resp.json()
-                if _is_truncated(data):
+                    try:
+                        data = resp.json()
+                    except (ValueError, json.JSONDecodeError) as e:
+                        # 首轮解析有同样的守卫（2026-08-31 畸形响应排查沉淀）：
+                        # 升档重试拿到 200 非 JSON 时裸抛会逃逸成 500
+                        logger.warning(
+                            "AI 升档重试 200 但响应体非 JSON：model=%s url=%s err=%s",
+                            settings.model, url, e,
+                        )
+                        raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
+                if _is_truncated_for(api_format, data):
                     logger.warning(
                         "AI 回复被 max_tokens 截断（finish_reason=length）：model=%s url=%s",
                         settings.model, url,
@@ -963,23 +1484,35 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 global _last_usage, _last_raw_output
                 _last_usage = data.get("usage") or {}
                 try:
-                    content = _extract_chat_content(data)
+                    content = _extract_content_for(api_format, data)
                 except AppError:
-                    msg0 = (data.get("choices") or [{}])[0].get("message") or {}
-                    _last_raw_output = {"content": "", "reasoning": msg0.get("reasoning_content")}
+                    _last_raw_output = {"content": "", "reasoning": None}
                     raise
-                msg0 = (data.get("choices") or [{}])[0].get("message") or {}
+                reasoning = None
+                if api_format == "openai_chat":
+                    msg0 = (data.get("choices") or [{}])[0]
+                    msg0 = msg0.get("message") if isinstance(msg0, dict) else None
+                    if isinstance(msg0, dict):
+                        reasoning = msg0.get("reasoning_content")
                 _last_raw_output = {
                     "content": content,
-                    "reasoning": msg0.get("reasoning_content"),
+                    "reasoning": reasoning,
                 }
                 return content
             last_status, last_text = resp.status_code, resp.text[:300]
     readable = _upstream_detail(last_status, last_text)
     if last_status == 404:
-        readable += "——模型或接入点可能不存在：方舟请填接入点 ID（ep-xxx）或 doubao-* 模型名"
+        readable += "——模型或接入点可能不存在：请核对模型名/接入点 ID 是否正确"
     if last_status in (401, 403):
         readable += "——API Key 无效或未授权，请到 AI 配置里核对"
+    if last_status == 400 and _looks_like_auth_rejection(readable):
+        # 上游把 Key/额度/权限问题包装成 400（如免费额度限制、网关渠道凭证失效）：
+        # 与联通测试同口径，直接指向 Key/授权而非模型名（2026-09-13 用户实测
+        # OpenCode free tier 400 走生成路径时仍裸抛上游英文）
+        readable += (
+            "——模型名本身无误，上游提示偏向 Key/授权问题，请检查 API Key 是否有效、"
+            "有无欠费或免费额度限制；若经网关中转，也可能是网关侧渠道凭证失效"
+        )
     logger.warning(
         "AI 上游调用失败：status=%s model=%s tried=%s detail=%.300s",
         last_status, settings.model, tried, readable,
@@ -990,104 +1523,205 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     )
 
 
-async def test_connectivity(base_url: str, api_key: str, model: str = "") -> dict[str, Any]:
+async def test_connectivity(
+    base_url: str, api_key: str, model: str = "", probe_mode: str = "auto",
+    api_format: str = "openai_chat", proxy_url: str | None = None,
+) -> dict[str, Any]:
     """分级探测配置可用性，把三类配置错误（地址/Key/模型名）区分开。
-    出站候选过 SSRF 私网检查（与 step_runner 同标准）。
+    出站地址过 SSRF 私网检查（与 step_runner 同标准）。
 
-    1) GET /models：无 token 消耗；200 = 完全可用并返回模型列表；
-       部分供应商（如火山方舟）无此端点 → 进入 2)
-    2) POST chat/completions 探测（max_tokens=1，消耗 1 token）：
-       200 = 可用；401/403 = Key 无效；400 = 路径可达但模型名被拒；
-       404 = 路径不对，换下一个候选
+    只测用户填写的地址本身，不盲猜其它版本段。探测方式由 probe_mode 开关控制
+    （AI 配置页"连通测试"下拉框，默认 auto）：
+
+    - auto  ：GET /models（免费，无 token 消耗）→ 200 直接可用并返回模型列表；
+              部分供应商无此端点 → 再 POST chat/completions 探测
+    - models ：只 GET /models，一分钱 token 不花；非 200 即判失败
+    - chat   ：只 POST chat/completions（max_tokens=1，约 1 token），跳过 /models，
+              适合明确没有 /models 的供应商
+
+    为何必须拼接后缀：base_url 存的是"前缀"而非完整接口（OpenAI 兼容协议规定
+    /models、/chat/completions 两个端点路径），光测裸前缀一定是 404/HTML，
+    测不出任何东西；开关只能选"测哪个端点"，不能"不拼"。
     """
-    headers = {"Authorization": f"Bearer {api_key}"}
+    mode = probe_mode if probe_mode in ("auto", "models", "chat") else "auto"
+    api_format = _normalize_api_format(api_format)
+    label = _protocol_label(api_format)
+    headers = _protocol_headers(api_format, api_key)
     tried: list[str] = []
-    last_note = ""
-    model_candidates: list[str] = []
-    chat_candidates: list[str] = []
-    block_reason = ""
-    for u in _models_url_candidates(base_url):
-        ok, reason = await _check_outbound_url(u)
-        if ok:
-            model_candidates.append(u)
-        elif not block_reason:
-            block_reason = reason
-    for u in _chat_url_candidates(base_url):
-        ok, reason = await _check_outbound_url(u)
-        if ok:
-            chat_candidates.append(u)
-        elif not block_reason:
-            block_reason = reason
-    if not model_candidates and not chat_candidates:
-        return {
-            "ok": False, "url": "", "models": [], "tried": [],
-            "detail": f"API 地址不可用：{block_reason}",
-        }
-    async with httpx.AsyncClient(timeout=20) as client:
-        for url in model_candidates:
-            tried.append(url)
-            try:
-                resp = await client.get(url, headers=headers)
-            except httpx.HTTPError:
-                continue
-            if resp.status_code == 200:
-                models: list[str] = []
-                try:
-                    data = resp.json()
-                    items = data.get("data") or data.get("models") or []
-                    # items 可能是字符串/对象（网关错误页伪装 200）：逐元素容错，
-                    # 不能让单个畸形元素把整个模型列表清空（原先 except 一票否决）
-                    if isinstance(items, list):
-                        for m in items:
-                            if isinstance(m, dict):
-                                name = m.get("id") or m.get("name")
-                                if name:
-                                    models.append(str(name))
-                            elif isinstance(m, str) and m.strip():
-                                models.append(m.strip())
-                        models = models[:20]
-                except Exception:  # noqa: BLE001
-                    models = []
-                return {"ok": True, "url": url, "models": models, "tried": tried, "detail": ""}
-        # /models 全部不可用 → chat/completions 探测
-        for url in chat_candidates:
-            tried.append(url)
-            payload = {
-                "model": model or "gpt-4o-mini",
+    if api_format in ("anthropic", "openai_responses"):
+        # 原生协议无 /models：单发最小 POST 探测（约 1~2 token），忽略 probe_mode
+        endpoint = _protocol_endpoint(base_url, api_format)
+        ok, reason = await _check_outbound_url(endpoint)
+        if not ok:
+            return {
+                "ok": False, "url": "", "models": [], "tried": [],
+                "detail": f"API 地址不可用：{reason}",
+            }
+        tried.append(endpoint)
+        if api_format == "anthropic":
+            payload: dict[str, Any] = {
+                "model": model or "claude-3-5-sonnet-latest",
                 "messages": [{"role": "user", "content": "ping"}],
                 "max_tokens": 1,
             }
+        else:
+            payload = {
+                "model": model or "gpt-4o-mini",
+                "input": [{"role": "user", "content": "ping"}],
+                "max_output_tokens": 1,
+            }
+        async with _client_for(proxy_url, 20) as client:
             try:
-                resp = await client.post(url, json=payload, headers=headers)
+                resp = await client.post(endpoint, json=payload, headers=headers)
             except httpx.HTTPError as e:
                 return {
                     "ok": False, "url": "", "models": [], "tried": tried,
-                    "detail": f"网络错误：{type(e).__name__}: {e}",
+                    "detail": f"〔{label}协议〕网络错误：请求 {endpoint} 失败"
+                    f"（{type(e).__name__}: {e}），请检查地址是否可达/代理是否正确",
                 }
             if resp.status_code == 200:
                 return {
-                    "ok": True, "url": url, "models": [], "tried": tried,
+                    "ok": True, "url": endpoint, "models": [], "tried": tried,
+                    "detail": f"〔{label}协议〕连通成功（最小对话探测验证）",
+                }
+            if resp.status_code in (401, 403):
+                return {
+                    "ok": False, "url": endpoint, "models": [], "tried": tried,
+                    "detail": f"〔{label}协议〕路径可达但鉴权失败（{resp.status_code}）："
+                    "请检查 API Key 是否正确/有效",
+                }
+            if resp.status_code == 400:
+                summary400 = _summarize_upstream_body(resp)
+                if _looks_like_auth_rejection(summary400):
+                    return {
+                        "ok": False, "url": endpoint, "models": [], "tried": tried,
+                        "detail": (
+                            f"〔{label}协议〕路径可达但上游拒绝对话（400）：模型名「{model}」本身无误，"
+                            f"上游提示偏向 Key/授权问题（{summary400}），请检查 API Key 是否有效、"
+                            "有无欠费或免费额度限制；若经网关中转，也可能是网关侧渠道凭证失效。"
+                        ),
+                    }
+                return {
+                    "ok": False, "url": endpoint, "models": [], "tried": tried,
+                    "detail": (
+                        f"〔{label}协议〕路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"
+                        f"上游提示：{summary400}"
+                    ),
+                }
+            summary = _summarize_upstream_body(resp)
+            return {
+                "ok": False, "url": "", "models": [], "tried": tried,
+                "detail": f"〔{label}协议〕连通失败：{endpoint} 返回 {resp.status_code}（{summary}）。"
+                "请核对 API 地址是否与所选协议匹配（地址栏应为该协议的 Base URL 前缀）",
+            }
+    prefix = _probe_prefix(base_url)
+    models_url, chat_url = prefix + "/models", prefix + "/chat/completions"
+    want_models = mode in ("auto", "models")
+    want_chat = mode in ("auto", "chat")
+    for u in [u for u, w in ((models_url, want_models), (chat_url, want_chat)) if w]:
+        ok, reason = await _check_outbound_url(u)
+        if not ok:
+            return {
+                "ok": False, "url": "", "models": [], "tried": [],
+                "detail": f"API 地址不可用：{reason}",
+            }
+    models_note = ""
+    if want_models:
+        async with _client_for(proxy_url, 20) as client:
+            try:
+                resp = await client.get(models_url, headers=headers)
+            except httpx.HTTPError as e:
+                resp = None
+                models_note = (
+                    f"网络错误（{type(e).__name__}）：请求 {models_url} 失败，"
+                    "请检查地址是否可达/有无拼写错误"
+                )
+            tried.append(models_url)
+            if resp is not None:
+                if resp.status_code == 200:
+                    models: list[str] = []
+                    try:
+                        data = resp.json()
+                        items = data.get("data") or data.get("models") or []
+                        # items 可能是字符串/对象（网关错误页伪装 200）：逐元素容错，
+                        # 不能让单个畸形元素把整个模型列表清空（原先 except 一票否决）
+                        if isinstance(items, list):
+                            for m in items:
+                                if isinstance(m, dict):
+                                    name = m.get("id") or m.get("name") or m.get("slug")
+                                    if name:
+                                        models.append(str(name))
+                                elif isinstance(m, str) and m.strip():
+                                    models.append(m.strip())
+                            models = models[:20]
+                    except Exception:  # noqa: BLE001
+                        models = []
+                    return {"ok": True, "url": models_url, "models": models, "tried": tried, "detail": ""}
+                models_note = f"{models_url} 返回 {resp.status_code}：{_summarize_upstream_body(resp)}"
+        if mode == "models":
+            # 仅模型列表模式：不花 token 做 chat 探测，非 200 即判失败
+            return {
+                "ok": False, "url": "", "models": [], "tried": tried,
+                "detail": (
+                    f"连通失败（探测方式为「仅模型列表」，未消耗 token）：{models_note}。"
+                    "若该供应商本就没有 /models，请把探测方式切回「自动」或「仅对话探测」再测"
+                ),
+            }
+    # auto（/models 不可用）或 chat 模式 → chat/completions 探测
+    if want_chat:
+        payload = {
+            "model": model or "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+        }
+        tried.append(chat_url)
+        async with _client_for(proxy_url, 20) as client:
+            try:
+                resp = await client.post(chat_url, json=payload, headers=headers)
+            except httpx.HTTPError as e:
+                return {
+                    "ok": False, "url": "", "models": [], "tried": tried,
+                    "detail": f"网络错误：请求 {chat_url} 失败（{type(e).__name__}: {e}），请检查地址是否可达/有无拼写错误",
+                }
+            if resp.status_code == 200:
+                return {
+                    "ok": True, "url": chat_url, "models": [], "tried": tried,
                     "detail": "连通成功（该供应商不提供 /models，已用最小对话探测验证）",
                 }
             if resp.status_code in (401, 403):
                 return {
-                    "ok": False, "url": url, "models": [], "tried": tried,
+                    "ok": False, "url": chat_url, "models": [], "tried": tried,
                     "detail": f"路径可达但鉴权失败（{resp.status_code}）：请检查 API Key 是否正确/有效",
                 }
             if resp.status_code == 400:
                 return {
-                    "ok": False, "url": url, "models": [], "tried": tried,
-                    "detail": f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。响应：{resp.text[:200]}",
+                    "ok": False, "url": chat_url, "models": [], "tried": tried,
+                    "detail": (
+                        f"路径可达但请求被拒（400）：请检查模型名「{model}」是否正确。"
+                        f"上游提示：{_summarize_upstream_body(resp)}"
+                    ),
                 }
-            last_note = f"{resp.status_code} {resp.text[:200]}"
+            summary = _summarize_upstream_body(resp)
+            if resp.status_code == 404:
+                hint = (
+                    "地址路径不存在：请核对 API 地址的版本段/后缀是否正确"
+                    "（应与供应商文档中的 API Base URL 完全一致），注意不要多拼 /chat/completions"
+                )
+            else:
+                hint = "请核对 API 地址是否填成了官网/控制台地址，或联系供应商确认接入地址"
+            detail = f"连通失败：{chat_url} 返回 {resp.status_code}（{summary}）。{hint}"
+            if models_note:
+                detail += f"\n/models 探测：{models_note}"
+            return {
+                "ok": False, "url": "", "models": [], "tried": tried,
+                "detail": detail,
+            }
+    # 不可达防御：mode="models" 已在上方提前返回（非 200 即判失败），
+    # 能落到这里则 want_chat 必为 True。保留兜底返回，避免未来重构漏分支时抛 None。
     return {
         "ok": False, "url": "", "models": [], "tried": tried,
-        "detail": (
-            f"所有候选路径均不可用（最后响应：{last_note}）；请核对 API 地址的版本段"
-            "（DeepSeek=https://api.deepseek.com/v1，火山方舟=https://ark.cn-beijing.volces.com/api/v3，"
-            "GLM=https://open.bigmodel.cn/api/paas/v4）"
-        ),
-    }
+        "detail": f"连通失败：{models_note or '未执行任何探测'}",
+    }  # pragma: no cover - 防御性兜底，mode="models"已提前返回
 
 
 class GenerationCancelled(Exception):
@@ -1109,6 +1743,7 @@ async def assist(
     attempt_logger: Any = None,
     status_key: str | None = None,
     ui_lang: str = "zh",
+    override: dict | None = None,
 ) -> dict[str, Any]:
     """生成模板 + 本地试运行校验 + 失败回喂修复的完整闭环。
 
@@ -1120,11 +1755,11 @@ async def assist(
     is_disconnected：可选异步回调（每轮循环开始检查客户端是否已断开），
     断开则抛 GenerationCancelled——"停止生成"的后端协作式取消。
     """
-    settings = await resolve_ai_settings(session, project_id)
+    settings = await resolve_ai_settings(session, project_id, override)
     if settings is None:
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            "AI 助手未启用：请在「数据银行 → AI 配置」添加并激活 AI 供应商配置"
+            "AI 助手未启用：请在「项目设置 → AI 与数据」添加 AI 供应商配置"
             "（或在部署环境配置 MOCKAPI_AI_* 环境变量）",
         )
     if not intent or not intent.strip():

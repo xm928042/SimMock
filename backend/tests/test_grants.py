@@ -148,3 +148,108 @@ async def test_project_defaults_validation(session):
         r = await c.put(f"/api/v1/projects/{p1.id}", headers=_bearer("bob"), json={
             "default_ai_binding_id": None})
         assert r.status_code == 403, r.text
+
+
+# ---- Phase 3：解析链（follow/禁用跳过/默认源回落）+ 写一次 ----
+
+
+async def test_resolve_follow_and_disable_skip(session):
+    """follow 行读预设实时值；预设禁用后跳过到快照行。"""
+    from app.models.ai_config import AIConfig
+    from app.models.ai_provider import AIProvider
+    from app.models.preset_grant import AIProviderGrant
+    from app.services.ai_assist import resolve_ai_settings
+    from app.services.secret_box import encrypt_secret
+
+    admin, _, p1, _ = await _seed(session)
+    prov = AIProvider(name="FP", base_url="https://new/v1", model="new-m")
+    session.add(prov)
+    await session.commit()
+    session.add(AIProviderGrant(provider_id=prov.id, project_id=p1.id,
+                                is_enabled=True, granted_by=admin.id))
+    # follow 行（快照值是旧的）
+    session.add(AIConfig(scope="project", project_id=p1.id, name="F",
+                         base_url="https://old/v1",
+                         api_key_enc=encrypt_secret("k"), model="old-m",
+                         provider_id=prov.id, follow_preset=True,
+                         priority=0, is_enabled=True))
+    # 快照行（兜底）
+    session.add(AIConfig(scope="project", project_id=p1.id, name="S",
+                         base_url="https://snap/v1",
+                         api_key_enc=encrypt_secret("k2"), model="snap-m",
+                         priority=10, is_enabled=True))
+    await session.commit()
+    s = await resolve_ai_settings(session, p1.id)
+    assert s.source == "queue" and s.base_url == "https://new/v1", s.base_url
+    assert s.model == "new-m"
+    # 禁用预设 → follow 行跳过，落快照行
+    prov.is_enabled = False
+    await session.commit()
+    s2 = await resolve_ai_settings(session, p1.id)
+    assert s2.base_url == "https://snap/v1", s2.base_url
+
+
+async def test_resolve_default_source_fallback(session):
+    """默认源优先；默认源禁用后回落队列。"""
+    from app.models.ai_config import AIConfig
+    from app.models.project import Project
+    from app.services.ai_assist import resolve_ai_settings
+    from app.services.secret_box import encrypt_secret
+
+    _, _, p1, _ = await _seed(session)
+    b1 = AIConfig(scope="project", project_id=p1.id, name="B1",
+                  base_url="https://b1/v1",
+                  api_key_enc=encrypt_secret("k1"), model="m1",
+                  priority=5, is_enabled=True)
+    b2 = AIConfig(scope="project", project_id=p1.id, name="B2",
+                  base_url="https://b2/v1",
+                  api_key_enc=encrypt_secret("k2"), model="m2",
+                  priority=0, is_enabled=True)
+    session.add_all([b1, b2])
+    await session.commit()
+    # 默认 B1（priority 更大也会被选中）
+    p1 = await session.get(Project, p1.id)
+    p1.default_ai_binding_id = b1.id
+    await session.commit()
+    s = await resolve_ai_settings(session, p1.id)
+    assert s.ai_config_id == b1.id, s.ai_config_id
+    # 禁用 B1 → 回落 B2
+    b1.is_enabled = False
+    await session.commit()
+    s2 = await resolve_ai_settings(session, p1.id)
+    assert s2.ai_config_id == b2.id, s2.ai_config_id
+
+
+async def test_write_once_secret_rejected(session):
+    """更新带密码/Key → 422（明文与密文通道都拒）。"""
+    _, _, p1, _ = await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        r = await c.post(f"/api/v1/projects/{p1.id}/datasources", headers=H, json={
+            "name": "ds1", "db_type": "mysql", "host": "127.0.0.1",
+            "database_name": "d", "username": "u", "password": "pw"})
+        assert r.status_code == 201, r.text
+        dsid = r.json()["id"]
+        # 明文密码 422
+        r = await c.put(f"/api/v1/projects/{p1.id}/datasources/{dsid}",
+                        headers=H, json={"password": "new"})
+        assert r.status_code == 422, r.text
+        # 密文通道 422
+        r = await c.put(f"/api/v1/projects/{p1.id}/datasources/{dsid}",
+                        headers=H, json={"password_cipher": "x", "key_id": "y"})
+        assert r.status_code == 422, r.text
+        # 正常字段仍可改
+        r = await c.put(f"/api/v1/projects/{p1.id}/datasources/{dsid}",
+                        headers=H, json={"description": "hi"})
+        assert r.status_code == 200, r.text
+        # AI 侧同理
+        r = await c.post(f"/api/v1/projects/{p1.id}/ai-bindings", headers=H, json={
+            "name": "b1", "api_key": "k", "base_url": "https://x/v1", "model": "m"})
+        assert r.status_code == 201, r.text
+        bid = r.json()["id"]
+        r = await c.put(f"/api/v1/projects/{p1.id}/ai-bindings/{bid}",
+                        headers=H, json={"api_key": "new"})
+        assert r.status_code == 422, r.text
+        r = await c.put(f"/api/v1/projects/{p1.id}/ai-bindings/{bid}",
+                        headers=H, json={"priority": 7})
+        assert r.status_code == 200, r.text

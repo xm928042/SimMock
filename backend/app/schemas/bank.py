@@ -35,6 +35,10 @@ class DataSourceBase(BaseModel):
 
 
 class DataSourceCreate(PasswordCipherFields, DataSourceBase):
+    # 授权模型（0031）：从预设实例化；None=自建
+    preset_id: int | None = Field(None, description="引用的系统预设；缺省自建")
+    follow_preset: bool | None = Field(None, description="活引用开关；缺省按 Q2 自动")
+
     @model_validator(mode="after")
     def _require_password(self):
         # 密文模式：password_cipher 解密回明文；sqlite/redis 允许无密码（空串加密落库），
@@ -56,15 +60,23 @@ class DataSourceCreate(PasswordCipherFields, DataSourceBase):
         return self
 
 
-class DataSourceUpdate(PasswordCipherFields, BaseModel):
+class DataSourceUpdate(BaseModel):
+    """更新数据源：密码写一次——本接口不接受 password/password_cipher/key_id
+    （带则 422）；变更密码走"复制为模板"新建（旧密码永不复制）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(None, min_length=1, max_length=100)
     db_type: str | None = Field(None, description="mysql/postgres/sqlite/redis 白名单，router 层 400 口径")
     host: str | None = Field(None, min_length=1, max_length=255)
     port: int | None = Field(None, ge=1, le=65535)
     database_name: str | None = Field(None, min_length=1, max_length=100)
     username: str | None = Field(None, min_length=1, max_length=100)
-    password: str | None = Field(None, min_length=1)
     description: str | None = Field(None, max_length=500)
+    # 授权模型（0031）：预设引用/跟随/启用开关
+    preset_id: int | None = Field(None, description="引用的系统预设；NULL=脱离")
+    follow_preset: bool | None = Field(None, description="活引用开关")
+    is_enabled: bool | None = Field(None, description="自建源启停")
 
 
 class DataSourceRead(BaseModel):
@@ -79,6 +91,10 @@ class DataSourceRead(BaseModel):
     username: str
     description: str | None
     has_password: bool = True
+    # 授权模型（0031）
+    preset_id: int | None = None
+    follow_preset: bool = False
+    is_enabled: bool = True
 
 
 class OperationBase(BaseModel):

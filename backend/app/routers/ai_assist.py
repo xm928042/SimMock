@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -199,10 +199,14 @@ class AIBindingPayload(ApiKeyCipherFields, BaseModel):
     probe_mode: Literal["auto", "models", "chat"] = "auto"
 
 
-class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
+class AIBindingUpdate(BaseModel):
+    """更新队列行：Key 写一次——本接口不接受 api_key/api_key_cipher/key_id
+    （带则 422）；轮换 Key 走"复制"新建（旧 Key 永不复制）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(None, min_length=1, max_length=100)
     base_url: str | None = Field(None, min_length=1, max_length=500)
-    api_key: str | None = Field(None, min_length=1, description="留空/缺省 = 不修改")
     model: str | None = Field(None, min_length=1, max_length=100)
     timeout_s: int | None = Field(None, ge=5, le=300)
     proxy_url: str | None = Field(None, max_length=500)
@@ -321,10 +325,6 @@ async def update_ai_binding(session: SessionDep, project: ProjectDep,
                             binding_id: int, payload: AIBindingUpdate):
     cfg = await _get_binding(session, project.id, binding_id)
     data = payload.model_dump(exclude_unset=True)
-    if "api_key" in data:
-        key = data.pop("api_key")
-        if key:
-            cfg.api_key_enc = encrypt_secret(key)
     if "base_url" in data and (
         data["base_url"] is None or not str(data["base_url"]).strip()
     ):

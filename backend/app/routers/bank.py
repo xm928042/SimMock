@@ -71,6 +71,9 @@ def _ds_read(ds: DataSource) -> DataSourceRead:
         username=ds.username,
         description=ds.description,
         has_password=bool(ds.password_enc),
+        preset_id=getattr(ds, "preset_id", None),
+        follow_preset=getattr(ds, "follow_preset", False),
+        is_enabled=getattr(ds, "is_enabled", True),
     )
 
 
@@ -107,6 +110,30 @@ async def create_datasource(
 ):
     # db_type 白名单：未知类型 400 带可用列表（schema 层保持 str，Literal 会先 422）
     db_type = normalize_db_type(payload.db_type)
+    # 授权模型（Q1）：preset_id 非空时必须有有效授权，否则 403
+    preset_id = payload.preset_id
+    if preset_id is not None:
+        from app.models.datasource_preset import DataSourcePreset
+        from app.models.preset_grant import DataSourcePresetGrant
+
+        preset = (await session.execute(
+            select(DataSourcePreset).where(DataSourcePreset.id == preset_id)
+        )).scalar_one_or_none()
+        if preset is None:
+            raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
+        grant = (await session.execute(
+            select(DataSourcePresetGrant).where(
+                DataSourcePresetGrant.preset_id == preset_id,
+                DataSourcePresetGrant.project_id == project.id,
+                DataSourcePresetGrant.is_enabled.is_(True),
+            )
+        )).scalar_one_or_none()
+        if grant is None or not preset.is_enabled:
+            raise AppError(
+                ErrorCode.FORBIDDEN,
+                f"项目未被授权使用数据源预设「{preset.name}」（或预设已禁用），"
+                "请联系管理员授权",
+            )
     ds = DataSource(
         project_id=project.id,
         name=payload.name,
@@ -117,6 +144,12 @@ async def create_datasource(
         username=payload.username,
         password_enc=encrypt_secret(payload.password or ""),  # 密文模式由 validator 解密回明文；双空在 schema 校验拦截
         description=payload.description,
+        preset_id=preset_id,
+        # Q2 默认跟随：有预设引用即活引用
+        follow_preset=(payload.follow_preset
+                       if payload.follow_preset is not None
+                       else preset_id is not None),
+        is_enabled=True,
     )
     session.add(ds)
     await session.commit()
@@ -128,15 +161,13 @@ async def create_datasource(
 async def update_datasource(
     project: ProjectWriteDep, session: SessionDep, ds_id: int, payload: DataSourceUpdate
 ):
+    """更新数据源：密码写一次——本接口拒绝密码字段（schema forbid，带则 422）；
+    变更密码走"复制为模板"新建。"""
     ds = await _get_project_datasource(session, project, ds_id)
     data = payload.model_dump(exclude_unset=True)
     if "db_type" in data:
         # 更新同走白名单（400 口径与建源一致）
         data["db_type"] = normalize_db_type(data["db_type"])
-    if "password" in data:
-        pwd = data.pop("password")
-        if pwd:
-            ds.password_enc = encrypt_secret(pwd)
     for key, value in data.items():
         setattr(ds, key, value)
     await session.commit()
