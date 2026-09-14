@@ -1,13 +1,11 @@
-"""数据银行：AI 供应商配置管理（CC-switch 式多配置 + 激活切换）。
+"""项目 AI 队列 + 会话式生成（CC-switch 式多配置，三级设置体系）。
 
-- GET    /ai-configs                  列表（key 不回显；登录即可见）
-- POST   /ai-configs                  新增（public→admin；project→项目成员）
-- PUT    /ai-configs/{id}             更新（api_key 留空 = 不修改；权限同上）
-- DELETE /ai-configs/{id}             删除（权限同上）
-- POST   /ai-configs/{id}/activate    切换激活（同 scope 维度内唯一）
-- GET    /ai-configs/current          当前生效配置（masked，供前端展示）
+- GET    /ai-configs                  配置列表（key 不回显；登录即可见；过渡期保留）
+- GET    /projects/{id}/ai-bindings  项目 AI 队列（排序/开关/故障转移）
+- POST   /projects/{id}/ai-bindings  从预设实例化（Key 落库加密）
+- POST   /ai-providers/...            系统预设管理（ai_providers.py，仅管理员）
 
-生效优先级：项目激活配置 > 公共激活配置 > 环境变量（MOCKAPI_AI_*）。
+生效优先级：调用覆盖 > 项目队列 > 系统默认 > 环境变量（MOCKAPI_AI_*）。
 """
 
 from __future__ import annotations
@@ -16,7 +14,7 @@ from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -45,29 +43,6 @@ UserDep = Annotated[User, Depends(get_current_user)]
 ProjectDep = Annotated[Project, Depends(require_member)]
 
 
-class AIConfigPayload(ApiKeyCipherFields, BaseModel):
-    name: str = Field(..., min_length=1, max_length=100)
-    scope: Literal["public", "project"] = "public"
-    project_id: int | None = None
-    base_url: str = Field(..., min_length=1, max_length=500)
-    api_key: str = Field(..., min_length=1, description="仅写入；任何接口不回显；也接受 api_key_cipher 密文")
-    model: str = Field(..., min_length=1, max_length=100)
-    timeout_s: int = Field(60, ge=5, le=300)
-    remark: str | None = Field(None, max_length=500)
-    # 创建后立即激活（同维度内唯一）；默认 True 符合 CC-switch 心智
-    activate: bool = True
-
-
-class AIConfigUpdate(ApiKeyCipherFields, BaseModel):
-    thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
-    name: str | None = Field(None, min_length=1, max_length=100)
-    base_url: str | None = Field(None, min_length=1, max_length=500)
-    api_key: str | None = Field(None, min_length=1, description="留空/缺省 = 不修改；也接受 api_key_cipher 密文")
-    model: str | None = Field(None, min_length=1, max_length=100)
-    timeout_s: int | None = Field(None, ge=5, le=300)
-    remark: str | None = Field(None, max_length=500)
-
-
 class AIConfigRead(BaseModel):
     id: int
     scope: str
@@ -76,9 +51,18 @@ class AIConfigRead(BaseModel):
     base_url: str
     model: str
     timeout_s: int
+    probe_mode: str = "auto"
+    api_format: str = "openai_chat"
+    proxy_url: str | None = None
     remark: str | None
     is_active: bool
     has_key: bool = True
+    # 三级体系队列字段（0026；旧行 NULL/默认）
+    provider_id: int | None = None
+    priority: int | None = None
+    is_enabled: bool = True
+    # 授权模型（0030；旧行 False=快照语义）
+    follow_preset: bool = False
 
     thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测结果")
 
@@ -100,6 +84,11 @@ class TemplateAssistRequest(BaseModel):
     # 会话式：传入则装载历史并在本轮结束后追加消息（修复/调整场景）
     conversation_id: int | None = None
     ui_lang: str = Field('zh', description='界面语言 zh/en，AI 输出语言跟随')
+    # 调用级覆盖（三级体系，不落库）：指定队列行 / 临时模型 / 温度 / token 上限
+    binding_id: int | None = Field(None, description="本次调用的队列行 ID")
+    model: str | None = Field(None, max_length=100)
+    temperature: float | None = Field(None, ge=0, le=2)
+    max_tokens: int | None = Field(None, ge=1, le=32000)
 
 
 class TemplateAssistResult(BaseModel):
@@ -145,24 +134,6 @@ async def _can_manage(
     return member is not None
 
 
-async def _validate_project_scope(
-    session: AsyncSession, scope: str, project_id: int | None
-) -> None:
-    """scope=project 时 project_id 必填且项目必须存在；public 时忽略 project_id。"""
-    if scope == "project":
-        if project_id is None:
-            raise AppError(
-                ErrorCode.BAD_REQUEST, "scope=project 时必须指定 project_id"
-            )
-        exists = (
-            await session.execute(
-                select(Project.id).where(Project.id == project_id)
-            )
-        ).scalar_one_or_none()
-        if exists is None:
-            raise AppError(ErrorCode.NOT_FOUND, f"项目 {project_id} 不存在")
-
-
 def _read(cfg: AIConfig) -> AIConfigRead:
     return AIConfigRead(
         id=cfg.id,
@@ -172,29 +143,17 @@ def _read(cfg: AIConfig) -> AIConfigRead:
         base_url=cfg.base_url,
         model=cfg.model,
         timeout_s=cfg.timeout_s,
+        probe_mode=cfg.probe_mode or "auto",
+        api_format=getattr(cfg, "api_format", None) or "openai_chat",
+        proxy_url=getattr(cfg, "proxy_url", None),
         remark=cfg.remark,
         is_active=cfg.is_active,
         has_key=bool(cfg.api_key_enc),
         thinking_meta=cfg.thinking_meta,
+        provider_id=getattr(cfg, "provider_id", None),
+        priority=getattr(cfg, "priority", None),
+        is_enabled=getattr(cfg, "is_enabled", True),
     )
-
-
-async def _activate(session: AsyncSession, cfg: AIConfig) -> None:
-    """同 scope 维度内唯一激活。"""
-    if cfg.scope == "project":
-        await session.execute(
-            update(AIConfig)
-            .where(
-                AIConfig.scope == "project",
-                AIConfig.project_id == cfg.project_id,
-            )
-            .values(is_active=False)
-        )
-    else:
-        await session.execute(
-            update(AIConfig).where(AIConfig.scope == "public").values(is_active=False)
-        )
-    cfg.is_active = True
 
 
 async def _get_cfg(session: AsyncSession, cfg_id: int) -> AIConfig:
@@ -218,63 +177,149 @@ async def list_ai_configs(session: SessionDep, _user: UserDep):
     return [_read(c) for c in rows]
 
 
-@router.post("/ai-configs", response_model=AIConfigRead, status_code=201)
-async def create_ai_config(
-    session: SessionDep, user: UserDep, payload: AIConfigPayload
-):
-    """新增配置：public 需管理员；project 需该项目成员。"""
-    await _validate_project_scope(session, payload.scope, payload.project_id)
-    if payload.scope == "public" and not user.is_admin:
-        raise AppError(ErrorCode.FORBIDDEN, "公共 AI 配置仅管理员可创建")
-    if payload.scope == "project":
-        is_owner = (
-            await session.execute(
-                select(Project.id).where(
-                    Project.id == payload.project_id,
-                    Project.owner_id == user.id,
-                )
-            )
-        ).scalar_one_or_none()
-        member = (
-            await session.execute(
-                select(ProjectMember).where(
-                    ProjectMember.project_id == payload.project_id,
-                    ProjectMember.user_id == user.id,
-                )
-            )
-        ).scalar_one_or_none()
-        if is_owner is None and member is None:
-            raise AppError(ErrorCode.FORBIDDEN, "仅项目成员可创建项目 AI 配置")
+# ---- 项目 AI 队列（三级体系 Phase 3） ----
 
-    stripped_url = payload.base_url.strip()
-    if not stripped_url:
+
+class AIBindingPayload(ApiKeyCipherFields, BaseModel):
+    """从系统预设实例化队列行：provider_id 必填，Key 必填（落库加密）。"""
+    provider_id: int | None = Field(None, description="引用的系统预设；NULL=独立配置")
+    name: str = Field(..., min_length=1, max_length=100)
+    base_url: str | None = Field(None, max_length=500, description="缺省继承预设")
+    api_key: str = Field(..., min_length=1, description="仅写入；任何接口不回显")
+    model: str | None = Field(None, max_length=100, description="缺省继承预设")
+    timeout_s: int | None = Field(None, ge=5, le=300, description="缺省继承预设")
+    proxy_url: str | None = Field(None, max_length=500)
+    priority: int = 0
+    is_enabled: bool = True
+    remark: str | None = Field(None, max_length=500)
+    # Q2 默认跟随：None=有预设引用即跟随；显式传 False 建快照行
+    follow_preset: bool | None = Field(None, description="活引用开关；缺省按 Q2 自动")
+    # 独立配置（无 provider）时的协议/探测方式；有 provider 则继承预设
+    api_format: Literal["openai_chat", "anthropic", "openai_responses"] = "openai_chat"
+    probe_mode: Literal["auto", "models", "chat"] = "auto"
+
+
+class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=100)
+    base_url: str | None = Field(None, min_length=1, max_length=500)
+    api_key: str | None = Field(None, min_length=1, description="留空/缺省 = 不修改")
+    model: str | None = Field(None, min_length=1, max_length=100)
+    timeout_s: int | None = Field(None, ge=5, le=300)
+    proxy_url: str | None = Field(None, max_length=500)
+    priority: int | None = None
+    is_enabled: bool | None = None
+    remark: str | None = Field(None, max_length=500)
+    thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
+    follow_preset: bool | None = Field(None, description="活引用开关；切 False 脱离跟随转快照")
+
+
+def _read_binding(cfg: AIConfig) -> AIConfigRead:
+    r = _read(cfg)
+    r.provider_id = getattr(cfg, "provider_id", None)
+    r.priority = getattr(cfg, "priority", None)
+    r.is_enabled = getattr(cfg, "is_enabled", True)
+    r.follow_preset = getattr(cfg, "follow_preset", False)
+    return r
+
+
+async def _get_binding(session: AsyncSession, project_id: int, binding_id: int) -> AIConfig:
+    """取本项目的队列行；跨项目按 NOT_FOUND 处理（防 project_id 篡改越权）。"""
+    cfg = (
+        await session.execute(
+            select(AIConfig).where(
+                AIConfig.id == binding_id,
+                AIConfig.scope == "project",
+                AIConfig.project_id == project_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if cfg is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
+    return cfg
+
+
+@router.get("/projects/{project_id}/ai-bindings", response_model=list[AIConfigRead])
+async def list_ai_bindings(session: SessionDep, project: ProjectDep):
+    """项目 AI 队列（按 priority 排序，Key 不回显）。"""
+    rows = (await session.execute(
+        select(AIConfig)
+        .where(AIConfig.scope == "project", AIConfig.project_id == project.id)
+        .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
+    )).scalars().all()
+    return [_read_binding(c) for c in rows]
+
+
+@router.post("/projects/{project_id}/ai-bindings", response_model=AIConfigRead,
+             status_code=201)
+async def create_ai_binding(session: SessionDep, project: ProjectDep,
+                            payload: AIBindingPayload):
+    """从预设实例化（或独立新建）：Key 必填落库加密；未填字段继承预设。
+
+    授权模型（Q1）：provider_id 非空时必须有有效授权（启用且授权启用），
+    否则 403。新建默认跟随预设（Q2，follow_preset=True）。
+    """
+    from app.models.ai_provider import AIProvider
+    from app.models.preset_grant import AIProviderGrant
+    from app.services.system_settings import parse_proxy_url
+
+    prov = None
+    if payload.provider_id is not None:
+        prov = (await session.execute(
+            select(AIProvider).where(AIProvider.id == payload.provider_id)
+        )).scalar_one_or_none()
+        if prov is None:
+            raise AppError(ErrorCode.NOT_FOUND,
+                           f"AI 供应商预设 {payload.provider_id} 不存在")
+        grant = (await session.execute(
+            select(AIProviderGrant).where(
+                AIProviderGrant.provider_id == prov.id,
+                AIProviderGrant.project_id == project.id,
+                AIProviderGrant.is_enabled.is_(True),
+            )
+        )).scalar_one_or_none()
+        if grant is None or not prov.is_enabled:
+            raise AppError(
+                ErrorCode.FORBIDDEN,
+                f"项目未被授权使用预设「{prov.name}」（或预设已禁用），"
+                "请联系管理员授权",
+            )
+    base_url = (payload.base_url or "").strip() or (prov.base_url if prov else "")
+    if not base_url:
         raise AppError(ErrorCode.BAD_REQUEST, "AI 服务地址不能为空（或全空白）")
+    try:
+        proxy = parse_proxy_url(payload.proxy_url, "出口代理") or None
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e))
     cfg = AIConfig(
-        scope=payload.scope,
-        project_id=payload.project_id if payload.scope == "project" else None,
-        name=payload.name,
-        base_url=stripped_url,
+        scope="project", project_id=project.id,
+        provider_id=prov.id if prov else None,
+        name=payload.name, base_url=base_url,
         api_key_enc=encrypt_secret(payload.api_key),
-        model=payload.model,
-        timeout_s=payload.timeout_s,
+        model=payload.model or (prov.model if prov else ""),
+        timeout_s=payload.timeout_s or (prov.default_timeout_s if prov else 60),
+        api_format=prov.api_format if prov else payload.api_format,
+        probe_mode=payload.probe_mode,
+        proxy_url=proxy or (prov.default_proxy_url if prov else None),
+        priority=payload.priority, is_enabled=payload.is_enabled,
+        # Q2 默认跟随：有预设引用即活引用（用户可手动切快照）
+        follow_preset=(payload.follow_preset
+                       if payload.follow_preset is not None
+                       else prov is not None),
         remark=payload.remark,
     )
+    if not cfg.model:
+        raise AppError(ErrorCode.BAD_REQUEST, "模型名不能为空（预设未带模型时须填写）")
     session.add(cfg)
-    await session.flush()
-    if payload.activate:
-        await _activate(session, cfg)
     await session.commit()
     await session.refresh(cfg)
-    return _read(cfg)
+    return _read_binding(cfg)
 
 
-@router.put("/ai-configs/{cfg_id}", response_model=AIConfigRead)
-async def update_ai_config(
-    session: SessionDep, user: UserDep, cfg_id: int, payload: AIConfigUpdate
-):
-    cfg = await _get_cfg(session, cfg_id)
-    if not await _can_manage(session, user, cfg):
-        raise AppError(ErrorCode.FORBIDDEN, "没有修改该 AI 配置的权限")
+@router.put("/projects/{project_id}/ai-bindings/{binding_id}",
+            response_model=AIConfigRead)
+async def update_ai_binding(session: SessionDep, project: ProjectDep,
+                            binding_id: int, payload: AIBindingUpdate):
+    cfg = await _get_binding(session, project.id, binding_id)
     data = payload.model_dump(exclude_unset=True)
     if "api_key" in data:
         key = data.pop("api_key")
@@ -283,55 +328,48 @@ async def update_ai_config(
     if "base_url" in data and (
         data["base_url"] is None or not str(data["base_url"]).strip()
     ):
-        # 显式 None 也拦截：str(None)=='None' 非空会绕过 strip 校验，
-        # 落库 None 撞 nullable=False 列 → IntegrityError → 500
         raise AppError(ErrorCode.BAD_REQUEST, "AI 服务地址不能为空（或全空白）")
-    for key_, value in data.items():
-        setattr(cfg, key_, value)
+    if "proxy_url" in data:
+        from app.services.system_settings import parse_proxy_url
+
+        try:
+            data["proxy_url"] = parse_proxy_url(data["proxy_url"], "出口代理") or None
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e))
+    for k, v in data.items():
+        setattr(cfg, k, v)
     await session.commit()
     await session.refresh(cfg)
-    return _read(cfg)
+    return _read_binding(cfg)
 
 
-@router.delete("/ai-configs/{cfg_id}", status_code=204)
-async def delete_ai_config(session: SessionDep, user: UserDep, cfg_id: int):
-    cfg = await _get_cfg(session, cfg_id)
-    if not await _can_manage(session, user, cfg):
-        raise AppError(ErrorCode.FORBIDDEN, "没有删除该 AI 配置的权限")
+@router.delete("/projects/{project_id}/ai-bindings/{binding_id}", status_code=204)
+async def delete_ai_binding(session: SessionDep, project: ProjectDep, binding_id: int):
+    cfg = await _get_binding(session, project.id, binding_id)
     await session.delete(cfg)
     await session.commit()
 
 
-@router.post("/ai-configs/{cfg_id}/test-connectivity")
-async def test_ai_config_connectivity(
-    session: SessionDep, user: UserDep, cfg_id: int
-) -> dict[str, Any]:
-    """测试已保存配置的连通性：探测 /models 可用路径 + 返回模型列表（无损 GET）。"""
-    from app.services.ai_assist import test_connectivity
+@router.post("/projects/{project_id}/ai-bindings/{binding_id}/test")
+async def test_ai_binding(session: SessionDep, project: ProjectDep,
+                          binding_id: int) -> dict[str, Any]:
+    """测试队列行的连通性（与旧 test-connectivity 同口径）。"""
+    from app.services.ai_assist import _effective_proxy_url, test_connectivity
+    from app.services.secret_box import decrypt_secret as _dec
 
-    cfg = await _get_cfg(session, cfg_id)
-    if not await _can_manage(session, user, cfg):
-        raise AppError(ErrorCode.FORBIDDEN, "没有测试该 AI 配置连通性的权限")
+    cfg = await _get_binding(session, project.id, binding_id)
     try:
-        api_key = decrypt_secret(cfg.api_key_enc)
+        api_key = _dec(cfg.api_key_enc)
     except ValueError:
         raise AppError(
             ErrorCode.BAD_REQUEST,
             f"AI 配置「{cfg.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
         )
-    result = await test_connectivity(cfg.base_url, api_key, cfg.model)
-    return result
-
-
-@router.post("/ai-configs/{cfg_id}/activate", response_model=AIConfigRead)
-async def activate_ai_config(session: SessionDep, user: UserDep, cfg_id: int):
-    cfg = await _get_cfg(session, cfg_id)
-    if not await _can_manage(session, user, cfg):
-        raise AppError(ErrorCode.FORBIDDEN, "没有切换该 AI 配置的权限")
-    await _activate(session, cfg)
-    await session.commit()
-    await session.refresh(cfg)
-    return _read(cfg)
+    proxy = await _effective_proxy_url(session, getattr(cfg, "proxy_url", None))
+    return await test_connectivity(
+        cfg.base_url, api_key, cfg.model, cfg.probe_mode or "auto",
+        getattr(cfg, "api_format", None) or "openai_chat", proxy,
+    )
 
 
 @router.get(
@@ -345,19 +383,10 @@ async def current_ai_config(
     if settings is None:
         return CurrentAIConfig(enabled=False, source="none")
     name = ""
-    if settings.source in ("project_config", "public_config"):
-        stmt = (
-            select(AIConfig)
-            .where(
-                AIConfig.scope == settings.source.replace("_config", ""),
-                AIConfig.is_active.is_(True),
-            )
-            .order_by(AIConfig.id)
-            .limit(1)
-        )
-        if settings.source == "project_config":
-            stmt = stmt.where(AIConfig.project_id == project.id)
-        row = (await session.execute(stmt)).scalar_one_or_none()
+    if settings.ai_config_id is not None:
+        row = (await session.execute(
+            select(AIConfig).where(AIConfig.id == settings.ai_config_id)
+        )).scalar_one_or_none()
         name = row.name if row else ""
     return CurrentAIConfig(
         enabled=True,
@@ -636,12 +665,15 @@ async def delete_ai_conversation(
 async def probe_thinking_endpoint(
     cfg_id: int,
     session: SessionDep,
-    _user: UserDep,
+    user: UserDep,
 ) -> dict[str, Any]:
     """手动探测某配置的思考开关支持（首次使用时也会自动触发）。"""
     cfg = await session.get(AIConfig, cfg_id)
     if cfg is None:
         raise AppError(ErrorCode.NOT_FOUND, "AI 配置不存在")
+    # 越权修复（2026-09-13）：此前任意登录用户可探测任意配置；现与连通测试同口径
+    if not await _can_manage(session, user, cfg):
+        raise AppError(ErrorCode.FORBIDDEN, "没有探测该 AI 配置的权限")
     from app.services.secret_box import decrypt_secret
     from app.services.thinking_probe import probe_thinking
 
@@ -650,7 +682,9 @@ async def probe_thinking_endpoint(
     except ValueError:
         raise AppError(ErrorCode.BAD_REQUEST, "API Key 密文无效，请重新保存")
     try:
-        result = await probe_thinking(cfg.base_url, key, cfg.model)
+        result = await probe_thinking(
+            cfg.base_url, key, cfg.model, getattr(cfg, "api_format", None) or "openai_chat"
+        )
     except Exception as e:  # noqa: BLE001 —— 探测永不影响主流程
         result = {"supported": False, "format": None, "probed_error": str(e)}
     # custom 格式：把 AI 兜底实测通过的参数对象存入 meta（生成时按 preferred 注入）
@@ -691,19 +725,10 @@ async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig
     if settings is None:
         return CurrentAIConfig(enabled=False, source="none")
     name = ""
-    if settings.source in ("project_config", "public_config"):
-        stmt = (
-            select(AIConfig)
-            .where(
-                AIConfig.scope == settings.source.replace("_config", ""),
-                AIConfig.is_active.is_(True),
-            )
-            .order_by(AIConfig.id)
-            .limit(1)
-        )
-        if settings.source == "project_config":
-            stmt = stmt.where(AIConfig.project_id == project.id)
-        row = (await session.execute(stmt)).scalar_one_or_none()
+    if settings.ai_config_id is not None:
+        row = (await session.execute(
+            select(AIConfig).where(AIConfig.id == settings.ai_config_id)
+        )).scalar_one_or_none()
         name = row.name if row else ""
     return CurrentAIConfig(
         enabled=True,
@@ -760,6 +785,14 @@ async def template_assist(
             is_disconnected=_disconnected,
             status_key=status_key,
             ui_lang=payload.ui_lang,
+            override={
+                "binding_id": payload.binding_id,
+                "model": payload.model,
+                "temperature": payload.temperature,
+                "max_tokens": payload.max_tokens,
+            } if (payload.binding_id is not None or payload.model
+                  or payload.temperature is not None
+                  or payload.max_tokens is not None) else None,
         )
     except GenerationCancelled:
         # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态；

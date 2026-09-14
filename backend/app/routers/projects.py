@@ -193,9 +193,47 @@ async def update_project(
     """修改项目设置。仅 owner 可调用。
 
     code 是路由标识，V1 不允许修改（防止路由失效）；如需改 code 请重新创建项目。
+    默认源（default_ai_binding_id/default_datasource_id）：目标行必须属于
+    本项目且可用（AI 行需 is_enabled；数据源行需 is_enabled），否则 400；
+    NULL=清除默认。
     """
     snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
     update_data = body.model_dump(exclude_unset=True)
+    if "default_ai_binding_id" in update_data:
+        bid = update_data["default_ai_binding_id"]
+        if bid is not None:
+            from app.models.ai_config import AIConfig
+
+            row = (await session.execute(
+                select(AIConfig).where(
+                    AIConfig.id == bid,
+                    AIConfig.scope == "project",
+                    AIConfig.project_id == project.id,
+                )
+            )).scalar_one_or_none()
+            if row is None:
+                raise AppError(ErrorCode.BAD_REQUEST,
+                               "默认 AI 源不存在（或不属于本项目）")
+            if not row.is_enabled:
+                raise AppError(ErrorCode.BAD_REQUEST,
+                               f"默认 AI 源「{row.name}」已禁用，请先启用")
+    if "default_datasource_id" in update_data:
+        dsid = update_data["default_datasource_id"]
+        if dsid is not None:
+            from app.models.data_source import DataSource
+
+            ds = (await session.execute(
+                select(DataSource).where(
+                    DataSource.id == dsid,
+                    DataSource.project_id == project.id,
+                )
+            )).scalar_one_or_none()
+            if ds is None:
+                raise AppError(ErrorCode.BAD_REQUEST,
+                               "默认数据源不存在（或不属于本项目）")
+            if not getattr(ds, "is_enabled", True):
+                raise AppError(ErrorCode.BAD_REQUEST,
+                               f"默认数据源「{ds.name}」已禁用，请先启用")
     for key, value in update_data.items():
         setattr(project, key, value)
     await session.flush()

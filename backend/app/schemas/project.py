@@ -36,7 +36,11 @@ class ProjectRead(BaseModel):
     global_headers: dict[str, Any] | None
     owner_id: int
     is_public: bool
+    is_disabled: bool = False
     log_retention_days: int | None = None
+    # 授权模型（0032）：项目默认源（助手切换器默认位；NULL=未设置走队列）
+    default_ai_binding_id: int | None = None
+    default_datasource_id: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -49,7 +53,11 @@ class ProjectUpdate(BaseModel):
     base_path: str | None = Field(default=None, pattern=r"^/.*$")
     global_headers: dict[str, str] | None = None
     is_public: bool | None = None
+    is_disabled: bool | None = None
     log_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    # 授权模型（0032）：仅 owner 可改；归属/可用性由 update_project 校验
+    default_ai_binding_id: int | None = Field(default=None, description="项目默认 AI 源；NULL=清除")
+    default_datasource_id: int | None = Field(default=None, description="项目默认数据源；NULL=清除")
 
 
 class MemberAdd(BaseModel):
