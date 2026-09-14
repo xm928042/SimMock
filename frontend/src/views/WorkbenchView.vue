@@ -12,14 +12,81 @@
 <template>
   <app-shell>
     <div class="workbench" :class="{ 'is-narrow': isNarrow }">
+      <!--
+        三段式感应条（嵌入式，无浮层）：
+        - 上段悬停只展 API 目录，下段悬停只展响应模板，中段太极悬停同时展两边
+        - 每段独立悬停开关：开=长亮+悬停有效，关=暗+悬停无效；点击该段切换开关
+        - 悬停上方 show 对应描述 tooltip；三段互斥（同时只展一边，太极态除外）
+      -->
+      <div
+        v-show="!isLogActive && !isNarrow"
+        class="mp-peek-rail mp-peek-rail--3seg"
+        role="group"
+        aria-label="目录与模板感应条"
+      >
+        <!-- 上段：API 目录 -->
+        <div
+          class="mp-seg mp-seg--dir"
+          :class="{ 'is-on': segDirOn, 'is-hot': hotSeg === 'dir' }"
+          :title="segDirOn ? 'API 目录悬停：开（悬停展开，点击关闭）' : 'API 目录悬停：关（点击开启）'"
+          role="button"
+          aria-label="切换目录悬停"
+          tabindex="0"
+          @mouseenter="onSegEnter('dir')"
+          @mouseleave="onSegLeave('dir')"
+          @click="toggleSeg('dir')"
+          @keydown.enter="toggleSeg('dir')"
+        ></div>
+        <!-- 中段：太极（悬停同时展两边；点击同时开/关两边开关） -->
+        <div
+          class="mp-seg mp-seg--taiji"
+          :class="{ 'is-hot-dir': hotSeg === 'dir' || hotSeg === 'taiji', 'is-hot-stub': hotSeg === 'stub' || hotSeg === 'taiji' }"
+          :title="taijiActive ? '两边有展开（点击同时关闭）' : '两边都收起（点击同时开启）'"
+          role="button"
+          aria-label="同时开关目录与模板"
+          tabindex="0"
+          @mouseenter="onSegEnter('taiji')"
+          @mouseleave="onSegLeave('taiji')"
+          @click="toggleTaiji"
+          @keydown.enter="toggleTaiji"
+        >
+          <span class="mp-peek-pill mp-sysicons" :class="{ 'is-active': taijiActive }">
+            <span
+              class="mp-sysicon mp-sysicon--dir"
+              :class="{ 'is-on': segDirOn, 'is-hot': hotSeg === 'dir' || hotSeg === 'taiji' }"
+            ><el-icon><fold /></el-icon></span>
+            <span
+              class="mp-sysicon mp-sysicon--stub"
+              :class="{ 'is-on': segStubOn, 'is-hot': hotSeg === 'stub' || hotSeg === 'taiji' }"
+            ><el-icon><document /></el-icon></span>
+          </span>
+        </div>
+        <!-- 下段：响应模板 -->
+        <div
+          class="mp-seg mp-seg--stub"
+          :class="{ 'is-on': segStubOn, 'is-hot': hotSeg === 'stub' }"
+          :title="segStubOn ? '模板悬停：开（悬停展开，点击关闭）' : '模板悬停：关（点击开启）'"
+          role="button"
+          aria-label="切换模板悬停"
+          tabindex="0"
+          @mouseenter="onSegEnter('stub')"
+          @mouseleave="onSegLeave('stub')"
+          @click="toggleSeg('stub')"
+          @keydown.enter="toggleSeg('stub')"
+        ></div>
+      </div>
       <aside
         v-show="!isLogActive && (!isNarrow || sideOverlayOpen)"
         class="wb-side"
-        :class="{ 'wb-side--overlay': isNarrow }"
+        :class="{
+          'wb-side--overlay': isNarrow,
+          'wb-side--collapsed': !isNarrow && sideCollapsed,
+        }"
         :style="isNarrow ? undefined : { width: sideWidth + 'px' }"
+        @mouseleave="onSideLeave"
       >
         <div class="wb-side-head">
-          <!-- 项目标题独占第一行，避免被右侧菜单挤成几个字 -->
+          <!-- 项目标题行：悬停开关已移到左侧太极胶囊（上半单控目录），此处不再放 -->
           <div class="wb-title-row">
             <span class="wb-title-dot"></span>
             <span class="wb-title">{{ project?.name || '加载中...' }}</span>
@@ -71,6 +138,9 @@
                   <el-dropdown-item command="bank">
                     <el-icon><coin /></el-icon>数据银行
                   </el-dropdown-item>
+                  <el-dropdown-item command="toggle-auto-collapse" divided>
+                    <el-icon><fold /></el-icon>{{ autoCollapseOnSelect ? '关闭选后自动收起' : '选中接口后自动收起' }}
+                  </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -111,6 +181,17 @@
           @click="sideOverlayOpen = true"
         >
           <el-icon><fold /></el-icon><span>目录</span>
+        </button>
+        <!--
+          窄屏下三段感应条隐藏（v-show 关），收起的响应模板列表否则无任何展开入口。
+          此按钮复用 mp-toggle-stub 让详情侧翻转显隐；空态/日志下无详情监听，按钮无意义故只在接口详情路由展示。
+        -->
+        <button
+          v-if="isNarrow && !isLogActive && route.name === 'workbench-api'"
+          class="wb-dir-fab"
+          @click="emitStubEvent(STUB_TOGGLE_EVENT)"
+        >
+          <el-icon><document /></el-icon><span>{{ stubIsCollapsed ? '模板' : '收起模板' }}</span>
         </button>
         <router-view @api-basic-saved="treeRef?.reload()" />
       </section>
@@ -196,11 +277,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Coin,
+  Document,
   Download,
+  Expand,
   Fold,
   FolderAdd,
   MoreFilled,
@@ -250,16 +333,19 @@ const canEditProject = computed(() => {
 const bankVisible = ref(false)
 
 // 侧栏宽度拖拽（REQ-004：按项目持久化到 localStorage）
-const sideWidth = ref(320)
+const sideWidth = ref(360)
 const isResizing = ref(false)
-const SIDEBAR_MIN = 200
+const SIDEBAR_MIN = 300
 const SIDEBAR_MAX = 600
 function sideWidthKey(): string {
   return `simmock:side-width:${projectId.value || 0}`
 }
 function loadSideWidth() {
   try {
-    const v = Number(localStorage.getItem(sideWidthKey()))
+    const raw = localStorage.getItem(sideWidthKey())
+    let v = Number(raw)
+    // 老默认值 320 放不下一行三个按钮：存量恰好等于 320 的视为"没手动调过"，跟新默认走
+    if (raw !== null && v === 320) v = 360
     if (Number.isFinite(v)) sideWidth.value = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, v))
   } catch { /* ignore */ }
 }
@@ -298,13 +384,236 @@ function onResizeStart(e: MouseEvent) {
 }
 
 function resetSideWidth() {
-  sideWidth.value = 320
+  sideWidth.value = 360
   saveSideWidth()
 }
 // 切项目时按项目恢复宽度
 watch(projectId, () => {
   loadSideWidth()
+  loadSideCollapsed()
+  loadAutoCollapse()
 })
+
+/**
+ * 目录面板收起 / 自动收起（按项目持久化）：
+ * - sideCollapsed：手动收起态，底部按钮/细边切换，跟全局 rail 同风格
+ * - autoCollapseOnSelect：选中接口后自动收起，「更多」下拉里开关，
+ *   默认关闭（切接口频繁时自动开合会很烦），开一次就记住
+ * - 三段开关 segDirOn / segStubOn：各段独立（localStorage 全局偏好，默认关闭）
+ * - 无收起偏好的新用户：面板默认展开（悬停默认关闭，无悬停可用）
+ */
+const sideCollapsed = ref(false)
+function sideCollapsedKey(): string {
+  return `simmock:side-collapsed:${projectId.value || 0}`
+}
+function hasSidePref(): boolean {
+  try {
+    return localStorage.getItem(sideCollapsedKey()) !== null
+  } catch { return false }
+}
+function loadSideCollapsed(fallbackToHover = true) {
+  try {
+    const raw = localStorage.getItem(sideCollapsedKey())
+    if (raw !== null) {
+      sideCollapsed.value = raw === '1'
+    } else if (fallbackToHover) {
+      // 初次进入默认关闭悬停 → 面板默认展开
+      sideCollapsed.value = false
+    } else {
+      sideCollapsed.value = false
+    }
+  } catch { sideCollapsed.value = false }
+}
+function saveSideCollapsed() {
+  try {
+    localStorage.setItem(sideCollapsedKey(), sideCollapsed.value ? '1' : '0')
+  } catch { /* ignore */ }
+}
+/**
+ * 三段式感应条状态：
+ * - segDirOn / segStubOn：各段独立悬停开关（localStorage 全局偏好，默认关闭）
+ * - hotSeg：当前悬停命中的段（高亮+半鱼放大用）
+ * - 感应条常驻左侧（开关固定，不藏条）；面板显隐走各自收拢过渡
+ * - 模板收起态经 mp-stub-rail 事件同步（ApiDetailView 广播）
+ */
+const SEG_DIR_KEY = 'simmock:seg-dir-on'
+const SEG_STUB_KEY = 'simmock:seg-stub-on'
+function readSeg(key: string): boolean {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw === null ? false : raw === '1'
+  } catch { return false }
+}
+const segDirOn = ref(readSeg(SEG_DIR_KEY))
+const segStubOn = ref(readSeg(SEG_STUB_KEY))
+function saveSeg(key: string, v: boolean) {
+  try { localStorage.setItem(key, v ? '1' : '0') } catch { /* ignore */ }
+}
+const hotSeg = ref<'' | 'dir' | 'taiji' | 'stub'>('')
+/** 太极整体状态：任一边展开=激活态（彩），都收起=未激活（灰） */
+const taijiActive = computed(() => !sideCollapsed.value || !stubIsCollapsed.value)
+/** 模板收起态（经 mp-stub-rail 同步；初始与详情侧一致默认展开，避免首次进入闪烁） */
+/** 模板收起态（经 mp-stub-rail 同步；初始与详情侧一致默认展开，避免首次进入闪烁） */
+const stubIsCollapsed = ref(false)
+function onStubRailEvent(e: Event) {
+  stubIsCollapsed.value = !!(e as CustomEvent).detail
+}
+const STUB_RAIL_EVENT = 'mp-stub-rail'
+const autoCollapseOnSelect = ref(false)
+function autoCollapseKey(): string {
+  return `simmock:side-auto-collapse:${projectId.value || 0}`
+}
+function loadAutoCollapse() {
+  try {
+    autoCollapseOnSelect.value = localStorage.getItem(autoCollapseKey()) === '1'
+  } catch { autoCollapseOnSelect.value = false }
+}
+function saveAutoCollapse() {
+  try {
+    localStorage.setItem(autoCollapseKey(), autoCollapseOnSelect.value ? '1' : '0')
+  } catch { /* ignore */ }
+}
+loadSideWidth()
+
+loadSideCollapsed()
+loadAutoCollapse()
+// 模板收起态广播（mp-stub-rail）必须在 setup 期注册：
+// ApiDetailView 在 setup 同步执行 loadStubCollapsed + notifyStubRail，
+// 父组件 onMounted 晚于子组件 setup，在 onMounted 里注册会丢掉首访那次广播。
+window.addEventListener(STUB_RAIL_EVENT, onStubRailEvent)
+
+/**
+ * 目录嵌入式悬停展开/收回（文档流，无浮层）：
+ * - 收起态只剩 16px 占位条；悬停 150ms 自动展开（aside 显示，内容区被挤开）
+ * - 鼠标移出面板 300ms 自动收回；点击占位条 = 固定展开（关悬停开关）
+ * - 展开态 sideCollapsed=false，占位条 v-show 自动隐藏，无需 sidePeek 中间态
+ */
+let peekTimer: ReturnType<typeof setTimeout> | null = null
+const PEEK_OPEN_DELAY = 150
+function clearPeekTimer() {
+  if (peekTimer !== null) {
+    clearTimeout(peekTimer)
+    peekTimer = null
+  }
+}
+/**
+ * 三段式悬停（互斥，同时只展一边，太极态同时展两边）：
+ * - 上段：开关开且目录收起→150ms 展目录；进段即高亮对应半鱼
+ * - 下段：开关开且模板收起→经事件展模板
+ * - 中段太极：同时展两边
+ * 悬停只展不收——收回走各段点击（切换开关：开→展，关→收）。
+ */
+function segActive(seg: 'dir' | 'taiji' | 'stub'): boolean {
+  if (isNarrow.value || isLogActive.value) return false
+  if (seg === 'dir') return segDirOn.value && sideCollapsed.value
+  if (seg === 'stub') return segStubOn.value && stubIsCollapsed.value
+  return (segDirOn.value && sideCollapsed.value) ||
+    (segStubOn.value && stubIsCollapsed.value)
+}
+function onSegEnter(seg: 'dir' | 'taiji' | 'stub') {
+  hotSeg.value = seg
+  if (seg === 'taiji') {
+    if (!segActive('taiji')) return
+  } else if (!segActive(seg)) {
+    return
+  }
+  clearPeekTimer()
+  peekTimer = setTimeout(() => {
+    peekTimer = null
+    if (seg === 'dir' || seg === 'taiji') {
+      if (sideCollapsed.value && (seg === 'taiji' ? segDirOn.value : true)) {
+        sideCollapsed.value = false
+        saveSideCollapsed()
+        nextTick(() => {
+          document.querySelector('.wb-side .dir-tree-body')?.scrollTo({ top: 0 })
+        })
+      }
+    }
+    if (seg === 'stub' || seg === 'taiji') {
+      emitStubEvent(STUB_ENTER_EVENT)
+    }
+  }, PEEK_OPEN_DELAY)
+}
+function onSegLeave(seg: 'dir' | 'taiji' | 'stub') {
+  clearPeekTimer()
+  if (hotSeg.value === seg) hotSeg.value = ''
+}
+const PEEK_CLOSE_DELAY = 300
+/** 鼠标移出目录面板 → 悬停开关开着就自动收回（模板侧同理） */
+function onSideLeave() {
+  clearPeekTimer()
+  if (!segDirOn.value || sideCollapsed.value) return
+  peekTimer = setTimeout(() => {
+    sideCollapsed.value = true
+    saveSideCollapsed()
+    peekTimer = null
+  }, PEEK_CLOSE_DELAY)
+}
+/**
+ * 点击该段：切换对应悬停开关。
+ * 开→关：开关灭+面板固定展开常驻；关→开：开关亮（面板保持当前显隐，下次悬停展）。
+ */
+const SEG_ON_EVENT = 'mp-seg-on'
+function notifySegOn() {
+  try {
+    window.dispatchEvent(new CustomEvent(SEG_ON_EVENT, {
+      detail: { dir: segDirOn.value, stub: segStubOn.value },
+    }))
+  } catch { /* ignore */ }
+}
+/**
+ * 中段点击：同时开/关两边。
+ * 任一边展开或任一开关开着→同时关闭（两边固定展开常驻）；
+ * 都收起且开关都关→同时开启（保持收起，下次悬停展）。
+ */
+function toggleTaiji() {
+  clearPeekTimer()
+  const anyOn = segDirOn.value || segStubOn.value
+  segDirOn.value = !anyOn
+  segStubOn.value = !anyOn
+  saveSeg(SEG_DIR_KEY, segDirOn.value)
+  saveSeg(SEG_STUB_KEY, segStubOn.value)
+  notifySegOn()
+  if (!anyOn) return
+  // 同时关闭→两边固定展开常驻
+  if (sideCollapsed.value) {
+    sideCollapsed.value = false
+    saveSideCollapsed()
+  }
+  emitStubEvent(STUB_EXPAND_EVENT)
+}
+function toggleSeg(seg: 'dir' | 'stub') {
+  clearPeekTimer()
+  if (seg === 'dir') {
+    segDirOn.value = !segDirOn.value
+    saveSeg(SEG_DIR_KEY, segDirOn.value)
+    if (!segDirOn.value && sideCollapsed.value) {
+      // 关开关→目录固定展开常驻
+      sideCollapsed.value = false
+      saveSideCollapsed()
+    }
+  } else {
+    segStubOn.value = !segStubOn.value
+    saveSeg(SEG_STUB_KEY, segStubOn.value)
+    // 先同步开关态再发展开事件：详情侧 onStubZoneEnter 依赖 seg 开关守卫，
+    // 顺序反了会导致“开开关当次不展开、要再悬停一次”的问题
+    notifySegOn()
+    emitStubEvent(segStubOn.value ? STUB_ENTER_EVENT : STUB_COLLAPSE_EVENT)
+    return
+  }
+  notifySegOn()
+}
+const STUB_ENTER_EVENT = 'mp-peek-stub-enter'
+const STUB_TOGGLE_EVENT = 'mp-toggle-stub'
+const STUB_COLLAPSE_EVENT = 'mp-collapse-stub'
+const STUB_EXPAND_EVENT = 'mp-expand-stub'
+function emitStubEvent(name: string) {
+  try {
+    window.dispatchEvent(new CustomEvent(name))
+  } catch { /* ignore */ }
+}
+
+onBeforeUnmount(clearPeekTimer)
 
 /**
  * REQ-063 窄屏（<1100px）：目录树收成浮层，选接口后自动收起。
@@ -324,6 +633,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener(STUB_RAIL_EVENT, onStubRailEvent)
+
 })
 const exporting = ref(false)
 const importing = ref(false)
@@ -367,6 +678,12 @@ onMounted(async () => {
 
 function onSelectApi(apiId: number) {
   if (isNarrow.value) sideOverlayOpen.value = false
+  // 自动收起开着：选接口后目录让位给详情，偏好顺手存下
+  if (autoCollapseOnSelect.value && !isNarrow.value) {
+    clearPeekTimer()
+    sideCollapsed.value = true
+    saveSideCollapsed()
+  }
   router.push({
     name: 'workbench-api',
     params: { id: projectId.value, apiId },
@@ -392,6 +709,11 @@ function onMoreCommand(cmd: string) {
   if (cmd === 'export') onExport()
   else if (cmd === 'import' && canEditProject.value) onImportClick()
   else if (cmd === 'bank') bankVisible.value = true
+  else if (cmd === 'toggle-auto-collapse') {
+    autoCollapseOnSelect.value = !autoCollapseOnSelect.value
+    saveAutoCollapse()
+    ElMessage.success(autoCollapseOnSelect.value ? '已开启：选中接口后自动收起目录' : '已关闭自动收起目录')
+  }
 }
 
 /**
@@ -542,9 +864,11 @@ async function onConfirmImport() {
 </script>
 
 <style scoped>
+/* 嵌入式收起：aside 显示/隐藏走 width 过渡，内容区跟着挤压，无浮层 */
 .workbench {
   display: flex;
   gap: 16px;
+  position: relative;
   /* 撑满 app-main 纵向剩余空间（app-main 已是纵向 flex）；
    * min-height 保留做兜底，防非 flex 上下文 */
   flex: 1;
@@ -583,13 +907,35 @@ async function onConfirmImport() {
 
 .wb-side {
   flex: 0 0 auto;
-  width: 320px;
+  width: 360px;
   background: #fff;
   border: 1px solid #ebeef5;
   border-radius: var(--mp-radius-md);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transition: max-width 220ms ease, opacity 180ms ease, margin 220ms ease,
+    visibility 0s 220ms;
+  max-width: 640px;
+}
+/* 展开态 visibility 立刻恢复 */
+.wb-side:not(.wb-side--collapsed) {
+  transition: max-width 220ms ease, opacity 180ms ease, margin 220ms ease,
+    visibility 0s 0s;
+}
+/* 嵌入式收起：收拢到 0，内容区被占位条+面板残余挤压，无浮层 */
+.wb-side--collapsed {
+  max-width: 0;
+  opacity: 0;
+  margin: 0 -8px;
+  border-width: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-side {
+    transition: none;
+  }
 }
 
 .wb-resize-handle {
@@ -672,6 +1018,14 @@ async function onConfirmImport() {
   white-space: nowrap;
   flex: 1;
 }
+/* 标题行右侧小开关：悬停开关开态高亮，收起按钮 hover 显形 */
+.wb-title-row .mp-pane-toggle {
+  opacity: 0.75;
+}
+.wb-title-row .mp-pane-toggle:hover,
+.wb-title-row .mp-pane-toggle.is-on {
+  opacity: 1;
+}
 
 /*
  * 侧栏顶部菜单：图标+中文按钮，hover 走主色 soft，active 是当前路由（日志）。
@@ -679,7 +1033,7 @@ async function onConfirmImport() {
  */
 .wb-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
 }
 .wb-action {
@@ -689,6 +1043,8 @@ async function onConfirmImport() {
   padding: 6px 10px;
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
+  flex: 0 0 auto;
   color: var(--mp-color-text-regular);
   background: transparent;
   border: 1px solid transparent;

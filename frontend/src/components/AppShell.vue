@@ -6,9 +6,9 @@
         + 分组导航（入口 / 当前项目 / 全局）+ 底部用户卡。
 -->
 <template>
-  <div class="app-shell" :class="{ 'is-collapsed': collapsed }">
-    <!-- 左侧栏 -->
-    <aside class="app-rail">
+  <div class="app-shell" :class="{ 'is-collapsed': railNarrow }">
+    <!-- 左侧栏：收起时悬停自动展开预览 -->
+    <aside class="app-rail" @mouseenter="onRailEnter" @mouseleave="onRailLeave">
       <div class="rail-brand">
         <router-link to="/projects" class="logo-link">
           <span class="logo-mark" aria-hidden="true">
@@ -32,8 +32,8 @@
         </router-link>
       </div>
 
-      <!-- REQ-060：全局搜索（收起态隐藏） -->
-      <global-search :collapsed="collapsed" />
+      <!-- REQ-060：全局搜索（收起态隐藏；悬停预览时按展开态显示） -->
+      <global-search :collapsed="railNarrow" />
 
       <!-- 当前项目卡：项目上下文来自路由（/projects/:id/*），点卡片回工作台；
            收起态下悬停用 tooltip 显示项目名 -->
@@ -42,7 +42,7 @@
         :content="`${project?.name || '加载中…'}，点击进入工作台`"
         placement="right"
         :show-after="150"
-        :disabled="!collapsed"
+        :disabled="!railNarrow"
       >
         <button
           class="proj-card"
@@ -66,14 +66,14 @@
       <!-- 分组导航：收起态下悬停用 tooltip 显示菜单名（el-tooltip 挂载到 body，不会被 rail 的 overflow 裁剪） -->
       <nav class="rail-nav">
         <div class="nav-group">入口</div>
-        <el-tooltip content="项目列表" placement="right" :show-after="150" :disabled="!collapsed">
+        <el-tooltip content="项目列表" placement="right" :show-after="150" :disabled="!railNarrow">
           <router-link to="/projects" class="nav-item" :class="{ active: isProjectsRoot && !manualVisible }">
             <el-icon><Grid /></el-icon><span>项目列表</span>
           </router-link>
         </el-tooltip>
         <template v-if="currentProjectId">
           <div class="nav-group">当前项目</div>
-          <el-tooltip content="工作台" placement="right" :show-after="150" :disabled="!collapsed">
+          <el-tooltip content="工作台" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'workbench-home', params: { id: currentProjectId } }"
               class="nav-item"
@@ -82,7 +82,7 @@
               <el-icon><Cpu /></el-icon><span>工作台</span>
             </router-link>
           </el-tooltip>
-          <el-tooltip content="调用日志" placement="right" :show-after="150" :disabled="!collapsed">
+          <el-tooltip content="调用日志" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'workbench-logs', params: { id: currentProjectId } }"
               class="nav-item"
@@ -91,7 +91,7 @@
               <el-icon><Document /></el-icon><span>调用日志</span>
             </router-link>
           </el-tooltip>
-          <el-tooltip content="项目设置" placement="right" :show-after="150" :disabled="!collapsed">
+          <el-tooltip content="项目设置" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
               :to="{ name: 'project-settings', params: { id: currentProjectId } }"
               class="nav-item"
@@ -102,7 +102,7 @@
           </el-tooltip>
         </template>
         <div class="nav-group">全局</div>
-        <el-tooltip content="审计日志" placement="right" :show-after="150" :disabled="!collapsed">
+        <el-tooltip content="审计日志" placement="right" :show-after="150" :disabled="!railNarrow">
           <router-link to="/audit" class="nav-item" :class="{ active: activeMenu.startsWith('/audit') && !manualVisible }">
             <el-icon><Lock /></el-icon><span>审计日志</span>
           </router-link>
@@ -112,7 +112,7 @@
           content="用户管理"
           placement="right"
           :show-after="150"
-          :disabled="!collapsed"
+          :disabled="!railNarrow"
         >
           <router-link
             to="/users"
@@ -122,7 +122,22 @@
             <el-icon><User /></el-icon><span>用户管理</span>
           </router-link>
         </el-tooltip>
-        <el-tooltip content="用户手册" placement="right" :show-after="150" :disabled="!collapsed">
+        <el-tooltip
+          v-if="authStore.user?.is_admin"
+          content="系统设置"
+          placement="right"
+          :show-after="150"
+          :disabled="!railNarrow"
+        >
+          <router-link
+            to="/settings"
+            class="nav-item"
+            :class="{ active: activeMenu.startsWith('/settings') && !manualVisible }"
+          >
+            <el-icon><Operation /></el-icon><span>系统设置</span>
+          </router-link>
+        </el-tooltip>
+        <el-tooltip content="用户手册" placement="right" :show-after="150" :disabled="!railNarrow">
           <button class="nav-item nav-btn" :class="{ active: manualVisible }" @click="openManual('')">
             <el-icon><Reading /></el-icon><span>用户手册</span>
           </button>
@@ -130,20 +145,32 @@
       </nav>
 
       <div class="rail-collapse">
+        <!-- 底部只有悬停开关一个语义：展开态是整行形态，收起窄栏态是小图标形态 -->
+        <el-tooltip :content="railHoverPeek ? '悬停展开：开（点击关闭）' : '悬停展开：关（点击开启）'" placement="right" :show-after="150">
         <button
+          v-if="!collapsed"
           class="collapse-btn"
-          :title="collapsed ? '展开侧栏' : '收起侧栏'"
-          :aria-label="collapsed ? '展开侧栏' : '收起侧栏'"
-          :aria-expanded="!collapsed"
-          @click="toggleCollapsed"
+          aria-label="切换悬停"
+          :aria-expanded="true"
+          @click="toggleRailHoverPeek"
         >
-          <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
-          <span v-if="!collapsed">收起</span>
+          <el-icon><Fold /></el-icon>
+          <span>悬停：{{ railHoverPeek ? '开' : '关' }}</span>
         </button>
+        <button
+          v-else
+          class="mp-pane-toggle"
+          :class="{ 'is-on': railHoverPeek }"
+          aria-label="切换悬停"
+          @click="toggleRailHoverPeek"
+        >
+          <el-icon><Expand /></el-icon>
+        </button>
+        </el-tooltip>
       </div>
 
       <div class="rail-user">
-        <el-tooltip :content="authStore.user?.username || '用户'" placement="right" :show-after="150" :disabled="!collapsed">
+        <el-tooltip :content="authStore.user?.username || '用户'" placement="right" :show-after="150" :disabled="!railNarrow">
           <el-dropdown @command="handleMenuCmd" @visible-change="userDropdownVisible = $event" trigger="click" placement="top-start" popper-class="user-dropdown">
             <span class="user-trigger" :class="{ 'is-open': userDropdownVisible }">
             <span class="user-avatar">{{ initial }}</span>
@@ -160,6 +187,9 @@
               </el-dropdown-item>
               <el-dropdown-item v-if="authStore.user?.is_admin" command="users">
                 <el-icon><User /></el-icon><span>用户管理</span>
+              </el-dropdown-item>
+              <el-dropdown-item v-if="authStore.user?.is_admin" command="settings">
+                <el-icon><Operation /></el-icon><span>系统设置</span>
               </el-dropdown-item>
               <el-dropdown-item command="logout" divided class="is-danger">
                 <el-icon><SwitchButton /></el-icon><span>退出登录</span>
@@ -216,10 +246,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, provide, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ArrowDown, Cpu, Document, Expand, Fold, Grid, Lock, Reading, Setting, SwitchButton, User } from '@element-plus/icons-vue'
+import { ArrowDown, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Reading, Setting, SwitchButton, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { changePassword } from '@/api/auth'
 import { getProject, type Project } from '@/api/projects'
@@ -234,26 +264,95 @@ const authStore = useAuthStore()
 const userDropdownVisible = ref(false)
 
 /* ---------- 侧栏展开 / 收起（偏好持久化到 localStorage） ---------- */
-const COLLAPSED_KEY = 'simmock.rail.collapsed'
+const COLLAPSED_KEY = 'simmock.rail.collapsed.v2'
+const RAIL_PEEK_KEY = 'simmock.rail.hover-peek.v2'
+function readRailHoverPref(): boolean {
+  try {
+    const raw = localStorage.getItem(RAIL_PEEK_KEY)
+    return raw === null ? false : raw === '1'
+  } catch { return false }
+}
 function readCollapsedPref(): boolean {
   try {
     const saved = localStorage.getItem(COLLAPSED_KEY)
     if (saved !== null) return saved === '1'
-    // 无历史偏好时窄屏默认收起，给内容区让路
+    // 无历史偏好：悬停默认关闭，宽屏默认全部展开；
+    // 仅窄屏（<960px）默认收起
+    if (readRailHoverPref()) return true
     return window.innerWidth < 960
   } catch {
     return false
   }
 }
 const collapsed = ref(readCollapsedPref())
-function toggleCollapsed() {
-  collapsed.value = !collapsed.value
+/**
+ * 悬停开关翻转 + 配套默认态（无条件执行）：
+ * OFF→ON：先收起进悬停模式（否则展开态下悬停感应区不存在，机制永远触发不了）；
+ * ON→OFF：先展开进手动模式（否则收起态下手动按钮虽在但面板藏着，用户要多点一次）。
+ * 配套态会写偏好，等同于用户亲手点了一次收起/展开。
+ */
+/** 底部悬停开关即总控：开=收起进悬停，关=固定展开（无条件配套显隐）。 */
+function toggleRailHoverPeek() {
+  railHoverPeek.value = !railHoverPeek.value
+  try {
+    localStorage.setItem(RAIL_PEEK_KEY, railHoverPeek.value ? '1' : '0')
+  } catch { /* ignore */ }
+  clearRailPeekTimer()
+  collapsed.value = railHoverPeek.value
   try {
     localStorage.setItem(COLLAPSED_KEY, collapsed.value ? '1' : '0')
-  } catch {
-    /* 无痕模式等写失败可忽略，不影响本次展示 */
+  } catch { /* ignore */ }
+}
+
+/**
+ * 全局菜单嵌入式悬停展开/收回（文档流，无浮层）：
+ * 收起窄栏本身就是感应区，悬停 150ms 自动展开（width 过渡挤压内容区），
+ * 移出 300ms 自动收回。展开/收起都写偏好，与手动效果一致。
+ */
+const railHoverPeek = ref(readRailHoverPref())
+let railPeekTimer: ReturnType<typeof setTimeout> | null = null
+const RAIL_PEEK_OPEN_DELAY = 150
+const RAIL_PEEK_CLOSE_DELAY = 300
+/** 收起态 = 窄栏（文字隐藏、tooltip 生效），无中间预览态 */
+const railNarrow = computed(() => collapsed.value)
+function clearRailPeekTimer() {
+  if (railPeekTimer !== null) {
+    clearTimeout(railPeekTimer)
+    railPeekTimer = null
   }
 }
+function canRailPeek(): boolean {
+  return railHoverPeek.value && collapsed.value
+}
+function saveRailCollapsed() {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, collapsed.value ? '1' : '0')
+  } catch { /* ignore */ }
+}
+function onRailEnter() {
+  if (!canRailPeek()) return
+  clearRailPeekTimer()
+  railPeekTimer = setTimeout(() => {
+    if (!canRailPeek()) {
+      railPeekTimer = null
+      return
+    }
+    collapsed.value = false
+    saveRailCollapsed()
+    railPeekTimer = null
+  }, RAIL_PEEK_OPEN_DELAY)
+}
+function onRailLeave() {
+  clearRailPeekTimer()
+  // 只在悬停模式下自动收回；固定展开（悬停关）不收
+  if (!railHoverPeek.value || collapsed.value) return
+  railPeekTimer = setTimeout(() => {
+    collapsed.value = true
+    saveRailCollapsed()
+    railPeekTimer = null
+  }, RAIL_PEEK_CLOSE_DELAY)
+}
+onUnmounted(clearRailPeekTimer)
 
 // 高亮当前菜单
 const activeMenu = computed(() => route.path)
@@ -370,6 +469,7 @@ async function handleMenuCmd(cmd: string) {
   }
   else if (cmd === 'password') openPwdDialog()
   else if (cmd === 'users') router.push('/users')
+  else if (cmd === 'settings') router.push('/settings')
 }
 
 /* ---------- 修改密码 dialog ---------- */
@@ -460,6 +560,7 @@ async function onChangePassword() {
 .app-shell.is-collapsed .app-rail {
   width: 64px;
 }
+/* 嵌入式悬停：展开/收起走 .app-rail 自身 width 过渡，内容区跟着挤压，无浮层 */
 
 .rail-brand {
   height: 56px;
@@ -745,7 +846,7 @@ button.nav-item {
   display: none;
 }
 
-/* 底部收起按钮 */
+/* 底部收起区：展开态整行按钮，窄栏下竖排（展开图标+悬停开关） */
 .rail-collapse {
   padding: 4px 8px 8px;
 }
@@ -774,7 +875,15 @@ button.nav-item {
   font-size: 16px;
 }
 .app-shell.is-collapsed .rail-collapse {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
   padding: 4px 10px 8px;
+}
+.app-shell.is-collapsed .rail-collapse .collapse-btn.is-icon {
+  width: auto;
+  padding: 8px;
 }
 @media (prefers-reduced-motion: reduce) {
   .app-rail {

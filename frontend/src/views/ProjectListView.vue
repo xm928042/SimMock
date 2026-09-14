@@ -52,6 +52,7 @@
         <el-table-column prop="name" label="名称" min-width="180">
           <template #default="{ row }">
             <span class="cell-strong">{{ row.name }}</span>
+            <el-tag v-if="row.is_disabled" type="warning" size="small" effect="light" style="margin-left: 6px">已禁用</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="base_path" label="Base Path" width="140">
@@ -75,7 +76,6 @@
           <template #default="{ row }">
             <el-button type="primary" size="small" @click="openWorkbench(row)">工作台</el-button>
             <el-button v-if="canManage(row)" link type="primary" @click="openSettings(row)">设置</el-button>
-            <el-button v-if="canManage(row)" link type="danger" @click="onDeleteAsk(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -132,10 +132,8 @@ import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
-import { confirmAction } from '@/utils/confirm'
 import {
   createProject,
-  deleteProject,
   listProjects,
   type Project,
 } from '@/api/projects'
@@ -270,20 +268,6 @@ async function onCreate() {
     /* 拦截器已提示 */
   } finally {
     creating.value = false
-  }
-}
-
-async function onDeleteAsk(row: Project) {
-  const ok = await confirmAction(`确认删除项目「${row.name}」？删除后可在审计日志中还原`, '删除确认')
-  if (ok) await onDelete(row)
-}
-async function onDelete(row: Project) {
-  try {
-    await deleteProject(row.id)
-    ElMessage.success('已删除')
-    await loadProjects()
-  } catch {
-    /* 拦截器已提示 */
   }
 }
 

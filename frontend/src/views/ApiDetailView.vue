@@ -8,17 +8,16 @@
 <template>
   <div v-loading="loading" class="api-detail">
     <!-- 顶部 Basic Info Bar -->
-    <header class="ad-header">
-      <!-- 第一行：接口定义本体 —— 方法 / 路径 / 当前匹配方式 tag
-           第二行：Mock URL 复制 / 匹配方式下拉 + 优先级 + 保存
-           分两行是因为单行控件超过 8 个时窄视口必然挤压换行（截图里"优先级"
-           三字甚至被迫竖排），按"是什么 vs 怎么用"切开就稳定多了。 -->
-      <div class="ad-header-row ad-header-row-primary">
-        <div class="ad-method-path">
-          <el-select v-model="form.method" class="method-select" size="small" :disabled="!canEdit">
-            <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
-          </el-select>
-          <el-input v-model="form.path" class="path-input" size="small" placeholder="/api/path" :disabled="!canEdit" />
+    <header class="ad-header ad-header--v2">
+      <!-- 方案 A：标题行只放身份（方法 / 路径 / ID / 名称 / 保存），
+           调用与路由策略下沉为带标签的三栏（Mock 调用 / 路由匹配 / 优先级）。 -->
+      <div class="ad-title-row">
+        <el-select v-model="form.method" class="method-select" size="small" :disabled="!canEdit">
+          <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
+        </el-select>
+        <el-input v-model="form.path" class="path-input path-input--mono" size="small" placeholder="/api/path" :disabled="!canEdit" />
+        <span class="ad-api-id" title="接口 ID">#{{ apiId }}</span>
+        <div class="ad-name-wrap">
           <el-input
             v-model="form.name"
             class="name-input"
@@ -28,12 +27,19 @@
             show-word-limit
             :disabled="!canEdit"
           />
-          <!-- match_type tag 已下沉到左侧目录树的接口节点 chip，这里不再重复展示 -->
+        </div>
+        <div class="ad-save-zone">
+          <el-tooltip content="保存接口基本信息 + 当前模板（其他模板不受影响）；无修改时点击会提示" placement="top">
+            <span>
+              <el-button v-if="canEdit" type="primary" size="small" :disabled="saving" :loading="saving" @click="onSaveAll">保存接口+模板</el-button>
+            </span>
+          </el-tooltip>
         </div>
       </div>
-      <div class="ad-header-row ad-header-row-desc" v-if="canEdit || form.description">
+      <div class="ad-desc-row" v-if="canEdit || form.description">
         <el-input
           v-model="form.description"
+          class="ad-desc-input"
           size="small"
           placeholder="接口描述（选填，如用途、负责人）"
           maxlength="200"
@@ -41,25 +47,27 @@
         />
       </div>
 
-      <div class="ad-header-row ad-header-row-secondary">
-        <div class="ad-url-group">
-          <!-- Mock URL：点击即复制。带 hover 提示 + 末尾微型复制图标，
-               不再单独占一个"URL"按钮，节省横向空间 -->
-          <el-tooltip content="点击复制 Mock URL" placement="top">
-            <code class="mock-url-text" @click="onCopyMockUrl">
-              <span class="mock-url-value">{{ mockUrl }}</span>
+      <div class="ad-meta-grid">
+        <div class="ad-meta-cell">
+          <div class="ad-field-label">Mock 调用</div>
+          <div class="ad-url-box">
+            <code class="mock-url-text" @click="onCopyMockUrl" title="点击复制 Mock URL">
+              <span class="mock-url-value" :title="mockUrl">{{ mockUrl }}</span>
               <el-icon class="mock-url-copy-icon"><document-copy /></el-icon>
             </code>
-          </el-tooltip>
-          <el-tooltip content="复制 curl 命令" placement="top">
-            <el-button size="small" @click="onCopyCurl">
-              <el-icon><promotion /></el-icon>
-              <span>cURL</span>
-            </el-button>
-          </el-tooltip>
+            <el-tooltip content="复制 curl 命令" placement="top">
+              <el-button size="small" @click="onCopyCurl">
+                <el-icon><promotion /></el-icon>
+                <span>cURL</span>
+              </el-button>
+            </el-tooltip>
+          </div>
+          <div class="ad-field-hint">复制后可在 Postman / 终端直接调用；{id} 类占位已替换为 1。</div>
         </div>
-        <div class="ad-header-actions">
-          <span class="ad-api-id" title="接口 ID">接口 #{{ apiId }}</span>
+        <div class="ad-meta-cell">
+          <div class="ad-field-label">路由匹配
+            <help-icon tip="路径匹配方式说明；点击打开手册" anchor="match-conditions" />
+          </div>
           <!-- 路径匹配方式：决定请求 URL 如何与本接口注册的 path 比对
                * exact：完全相等才命中（默认，最常用）
                * template：path 里写 /orders/{id} 占位，抽到 path_params 供模板使用
@@ -68,7 +76,7 @@
           <el-select
             v-model="form.match_type"
             size="small"
-            style="width: 130px"
+            style="width: 150px"
             popper-class="match-type-popper"
             :disabled="!canEdit"
             @change="onMatchTypeChange"
@@ -98,37 +106,34 @@
               </div>
             </el-option>
           </el-select>
-          <help-icon
-            tip="路径匹配方式说明；点击打开手册"
-            anchor="match-conditions"
-          />
-          <el-tooltip placement="top" content="数字越大越优先">
-            <span class="ad-prio-label">优先级</span>
-          </el-tooltip>
-          <el-tooltip
-            v-if="typePeers.count > 0"
-            :content="`同匹配方式（${form.match_type}）共 ${typePeers.count} 个，最高优先级 ${typePeers.max}（${typePeers.maxPath}），数字填超过它才能压过`"
-            placement="top"
-          >
-            <span class="ad-prio-hint">同类{{ typePeers.count }}·顶{{ typePeers.max }}</span>
-          </el-tooltip>
+          <div class="ad-field-hint">
+            <span v-if="form.match_type === 'exact'">完全相等才命中，最常用。</span>
+            <span v-else-if="form.match_type === 'template'">用 {id} 占位并抽出参数供模板使用。</span>
+            <span v-else-if="form.match_type === 'contains'">子串包含即命中，适合前缀收敛。</span>
+            <span v-else-if="form.match_type === 'regex'">把 path 当正则跑，命名组进 path_params。</span>
+          </div>
+        </div>
+        <div class="ad-meta-cell">
+          <div class="ad-field-label">优先级
+            <el-tooltip placement="top" content="同一 method 下多个接口同时命中同一请求时，数字越大越先命中">
+              <span class="ad-help-q">?</span>
+            </el-tooltip>
+          </div>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" :disabled="!canEdit" />
-          <el-tooltip
-            :content="`保存接口基本信息${stubDirty ? ` + 当前模板「${currentExample?.name || ''}」` : ''}（其他模板不受影响）`"
-            placement="top"
-          >
-            <span>
-              <el-button v-if="canEdit" type="primary" size="small" :disabled="(!basicDirty && !stubDirty) || saving" :loading="saving" @click="onSaveAll">保存接口+模板</el-button>
-            </span>
-          </el-tooltip>
+          <div class="ad-field-hint">数字越大越优先；只在多接口同时命中时有用。</div>
         </div>
       </div>
     </header>
 
     <!-- 主体：左侧 Example 列表 + 右侧编辑器 -->
     <main class="ad-body">
-      <!-- 左侧 Stub 列表 -->
-      <aside class="stub-list">
+      <!-- 左侧 Stub 列表：收起态收拢到 0（嵌入式，编辑器跟着挤压）；
+        收起入口只剩目录树那边的太极胶囊下半（事件联动），此处无条 -->
+      <aside
+        class="stub-list"
+        :class="{ 'stub-list--collapsed': stubCollapsed }"
+        @mouseleave="onStubZoneLeave"
+      >
         <el-alert
           v-if="examples.length > 0 && !hasDefault"
           type="error"
@@ -143,7 +148,9 @@
         </el-alert>
         <div class="sl-head">
           <span class="sl-title">响应模板 ({{ examples.length }})</span>
-          <div class="sl-head-actions" v-if="canEdit">
+          <div class="sl-head-actions">
+            <!-- 悬停单控已移到左侧太极胶囊下半，此处不再放 -->
+            <template v-if="canEdit">
             <el-tooltip content="新增响应模板" placement="bottom">
               <el-dropdown trigger="click" @command="onCreateExample">
                 <el-button size="small" type="primary" plain>
@@ -158,39 +165,32 @@
                 </template>
               </el-dropdown>
             </el-tooltip>
-            <el-tooltip :content="multiSelectMode ? '退出多选' : '多选'" placement="bottom">
-              <el-button
-                size="small"
-                :type="multiSelectMode ? 'primary' : 'default'"
-                :plain="multiSelectMode"
-                @click="toggleMultiSelect"
-              >
-                <el-icon><operation /></el-icon>
-              </el-button>
+            <!-- 多选/全选/批量删除收进更多，避免标题栏拥挤 -->
+            <el-tooltip content="更多操作" placement="bottom">
+              <el-dropdown trigger="click" @command="onStubMoreCommand">
+                <el-button size="small">
+                  <el-icon><more-filled /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="toggle-multi">
+                      <el-icon><operation /></el-icon>{{ multiSelectMode ? '退出多选' : '多选' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="multiSelectMode" command="toggle-all">
+                      <el-icon><finished /></el-icon>{{ allStubChecked ? '取消全选' : '全选' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="multiSelectMode && checkedStubIds.length > 0"
+                      command="batch-delete"
+                      class="is-danger"
+                    >
+                      <el-icon><delete /></el-icon>删除选中 ({{ checkedStubIds.length }})
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </el-tooltip>
-            <el-tooltip v-if="multiSelectMode" :content="allStubChecked ? '取消全选' : '全选'" placement="bottom">
-              <el-button
-                size="small"
-                :type="allStubChecked ? 'primary' : 'default'"
-                :plain="allStubChecked"
-                @click="toggleSelectAllStubs"
-              >
-                <el-icon><finished /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip
-              v-if="multiSelectMode && checkedStubIds.length > 0"
-              :content="`删除选中的 ${checkedStubIds.length} 个响应模板`"
-              placement="bottom"
-            >
-              <el-button
-                size="small"
-                type="danger"
-                @click="onBatchDeleteStubs"
-              >
-                <el-icon><delete /></el-icon>
-              </el-button>
-            </el-tooltip>
+            </template>
           </div>
         </div>
         <div class="sl-items" @contextmenu.prevent="onStubListContextMenu">
@@ -242,6 +242,7 @@
       <!-- Stub 卡片右键菜单 -->
       <ul
         v-if="stubCtxMenu.visible"
+        ref="stubCtxMenuEl"
         class="stub-ctx-menu"
         :style="{ left: stubCtxMenu.x + 'px', top: stubCtxMenu.y + 'px' }"
         @click.stop
@@ -263,6 +264,7 @@
       <!-- Stub 列表空白区域右键菜单 -->
       <ul
         v-if="stubListCtxMenu.visible"
+        ref="stubListCtxMenuEl"
         class="stub-ctx-menu"
         :style="{ left: stubListCtxMenu.x + 'px', top: stubListCtxMenu.y + 'px' }"
         @click.stop
@@ -295,9 +297,9 @@
 <script setup lang="ts">
 const emit = defineEmits<{ (e: 'api-basic-saved'): void }>()
 import HelpIcon from '@/components/common/HelpIcon.vue'
-import { computed, inject, onMounted, reactive, ref, watch, type Ref } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
 import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { CopyDocument, Delete, DocumentCopy, Finished, Operation, Plus, Promotion, Star } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, DocumentCopy, Expand, Finished, MoreFilled, Operation, Plus, Promotion, Star } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
 import {
@@ -323,6 +325,7 @@ import {
 import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
 import { buildMockUrl, buildMockBaseUrl } from '@/utils/mockUrl'
 import { copyToClipboard } from '@/utils/clipboard'
+import { useCtxMenu } from '@/utils/ctxMenu'
 
 const METHODS: HttpMethod[] = [
   'GET',
@@ -342,6 +345,181 @@ const apiId = computed(() => Number(route.params.apiId))
 const workbenchProject = inject<Ref<Project | null>>('workbenchProject')
 /** 内容可编辑（公开项目访客只读）；默认 true 防止非工作台挂载时误锁 */
 const canEdit = inject<Ref<boolean>>('canEditProject', ref(true))
+/**
+ * 模板列表的悬停开关：独立偏好（按接口存），不跟目录树共用全局开关——
+ * 同一面板展开/收起态必须跟自己的开关一致，否则"固定展开了开关还亮着开"。
+ * OFF→ON 先收起进悬停模式；ON→OFF 先展开进手动模式。
+ */
+/**
+ * 模板悬停恒开（单控语义：下半鱼只管显隐，悬停行为不再设开关）。
+ * stubHoverPeek 保留为 true 供守卫复用。
+ */
+const stubHoverPeek = ref(true)
+/**
+ * 悬停开关即收起总控：开=收起进悬停，关=固定展开（无条件配套当前接口收起态）。
+ */
+/**
+ * 太极下半点击：单控模板显隐（开↔收来回切），不管悬停开关。
+ * 悬停只管悬停展开行为；显隐只归这半鱼点击。
+ */
+function toggleStubVisible() {
+  clearStubPeekTimer()
+  stubCollapsed.value = !stubCollapsed.value
+  saveStubCollapsed()
+  notifyStubRail()
+}
+
+/**
+ * 模板列表嵌入式悬停展开/收回（文档流，无浮层）：
+ * - 收起态只剩 16px 占位条；悬停 150ms 自动展开，移出 300ms 收回
+ * - 点击占位条 = 固定展开（关悬停开关）；记忆粒度按接口
+ */
+const stubCollapsed = ref(false)
+let stubPeekTimer: ReturnType<typeof setTimeout> | null = null
+const STUB_PEEK_OPEN_DELAY = 150
+const STUB_PEEK_CLOSE_DELAY = 300
+function stubCollapsedKey(): string {
+  return `simmock:stub-collapsed:${apiId.value || 0}`
+}
+function loadStubCollapsed() {
+  try {
+    const raw = localStorage.getItem(stubCollapsedKey())
+    if (raw !== null) {
+      stubCollapsed.value = raw === '1'
+    } else {
+      // 无偏好的新接口：与目录侧一致默认展开，保证首次点进接口就能看到响应模板列表
+      stubCollapsed.value = false
+    }
+  } catch { stubCollapsed.value = false }
+}
+function saveStubCollapsed() {
+  try {
+    localStorage.setItem(stubCollapsedKey(), stubCollapsed.value ? '1' : '0')
+  } catch { /* ignore */ }
+}
+function clearStubPeekTimer() {
+  if (stubPeekTimer !== null) {
+    clearTimeout(stubPeekTimer)
+    stubPeekTimer = null
+  }
+}
+/** 模板段开关态（经 mp-seg-on 同步；关=悬停无效+固定展开；默认关闭） */
+const segStubOnLocal = ref(false)
+try {
+  const raw = localStorage.getItem('simmock:seg-stub-on')
+  if (raw !== null) segStubOnLocal.value = raw === '1'
+} catch { /* ignore */ }
+function canStubPeek(): boolean {
+  return segStubOnLocal.value && stubCollapsed.value
+}
+function onStubZoneEnter() {
+  if (!canStubPeek()) return
+  clearStubPeekTimer()
+  stubPeekTimer = setTimeout(() => {
+    if (!canStubPeek()) {
+      stubPeekTimer = null
+      return
+    }
+    stubCollapsed.value = false
+    saveStubCollapsed()
+    stubPeekTimer = null
+    // 每次展开都从顶部展示：复位模板滚动容器
+    nextTick(() => {
+      document.querySelector('.stub-list .sl-items')?.scrollTo({ top: 0 })
+    })
+  }, STUB_PEEK_OPEN_DELAY)
+}
+function onStubZoneLeave() {
+  clearStubPeekTimer()
+  // 段开关关=固定展开，移出不收回；开+展着才自动收回
+  if (!segStubOnLocal.value || stubCollapsed.value) return
+  stubPeekTimer = setTimeout(() => {
+    stubCollapsed.value = true
+    saveStubCollapsed()
+    stubPeekTimer = null
+    notifyStubRail()
+  }, STUB_PEEK_CLOSE_DELAY)
+}
+/**
+ * 太极联动：目录树那边的合成胶囊需要知道模板是否收起（任一收起就露条）。
+ * 收起态变化就广播，WorkbenchView 维护显隐。
+ */
+const STUB_RAIL_EVENT = 'mp-stub-rail'
+function notifyStubRail() {
+  try {
+    window.dispatchEvent(new CustomEvent(STUB_RAIL_EVENT, { detail: stubCollapsed.value }))
+  } catch { /* ignore */ }
+}
+/**
+ * 太极联动（只剩两个事件）：
+ * - mp-peek-stub-enter：太极悬停→模板走 150ms 延迟展开
+ * - mp-toggle-stub：下半点击→单控模板显隐
+ * - mp-stub-rail：模板广播收起态→太极条显隐+下半高亮
+ */
+const STUB_ENTER_EVENT = 'mp-peek-stub-enter'
+const STUB_TOGGLE_EVENT = 'mp-toggle-stub'
+const STUB_COLLAPSE_EVENT = 'mp-collapse-stub'
+const STUB_EXPAND_EVENT = 'mp-expand-stub'
+const SEG_ON_EVENT = 'mp-seg-on'
+function onTaijiEvent(e: Event) {
+  const t = (e as CustomEvent).type
+  if (t === STUB_ENTER_EVENT) onStubZoneEnter()
+  else if (t === STUB_TOGGLE_EVENT) toggleStubVisible()
+  else if (t === STUB_EXPAND_EVENT) {
+    // 开关关/太极同时关：模板固定展开常驻
+    clearStubPeekTimer()
+    if (stubCollapsed.value) {
+      stubCollapsed.value = false
+      saveStubCollapsed()
+      notifyStubRail()
+    }
+  } else if (t === SEG_ON_EVENT) {
+    // 段开关态同步：关→悬停无效（守卫自动拦）
+    segStubOnLocal.value = !!((e as CustomEvent).detail?.stub ?? true)
+  } else {
+    // 关模板开关：模板固定展开常驻
+    clearStubPeekTimer()
+    if (stubCollapsed.value) {
+      stubCollapsed.value = false
+      saveStubCollapsed()
+      notifyStubRail()
+    }
+  }
+}
+window.addEventListener(STUB_ENTER_EVENT, onTaijiEvent)
+window.addEventListener(STUB_TOGGLE_EVENT, onTaijiEvent)
+window.addEventListener(STUB_COLLAPSE_EVENT, onTaijiEvent)
+window.addEventListener(STUB_EXPAND_EVENT, onTaijiEvent)
+window.addEventListener(SEG_ON_EVENT, onTaijiEvent)
+/**
+ * 关闭/刷新页面的原生拦截：基本信息改了但模板没改时，编辑器内部的
+ * beforeunload 不会触发，这里补上。只在卸载那一刻对比一次，无常驻消耗。
+ */
+function onPageBeforeUnload(e: BeforeUnloadEvent) {
+  if (hasBasicChanges() || hasStubChanges()) {
+    e.preventDefault()
+    e.returnValue = ''
+  }
+}
+window.addEventListener('beforeunload', onPageBeforeUnload)
+loadStubCollapsed()
+notifyStubRail()
+/** 切接口时换收起记忆、清预览态 */
+watch(apiId, () => {
+  clearStubPeekTimer()
+  loadStubCollapsed()
+  notifyStubRail()
+})
+watch(stubCollapsed, () => notifyStubRail())
+onBeforeUnmount(() => {
+  clearStubPeekTimer()
+  window.removeEventListener('beforeunload', onPageBeforeUnload)
+  window.removeEventListener(STUB_ENTER_EVENT, onTaijiEvent)
+  window.removeEventListener(STUB_TOGGLE_EVENT, onTaijiEvent)
+  window.removeEventListener(STUB_COLLAPSE_EVENT, onTaijiEvent)
+  window.removeEventListener(STUB_EXPAND_EVENT, onTaijiEvent)
+  window.removeEventListener(SEG_ON_EVENT, onTaijiEvent)
+})
 
 const loading = ref(false)
 const saving = ref(false)
@@ -354,18 +532,26 @@ const form = reactive<Partial<ApiItem>>({
   description: '',
 })
 
-// 记录上一次保存的 API 基本信息快照，判断顶部表单是否有未保存修改
+// 记录上一次保存的 API 基本信息快照；是否"有未保存修改"只在保存 / 切换 /
+// 离开等离散时机按需对比一次，不做常驻监听（之前 basicDirty/stubDirty
+// computed 被保存按钮 :disabled 绑定，每次击键都触发全量 JSON 序列化，多余消耗）。
 let savedBasicSnapshot = JSON.stringify(form)
-const basicDirty = computed(() => JSON.stringify(form) !== savedBasicSnapshot)
+/** 顶部基本信息表单是否有未保存修改（按需对比） */
+function hasBasicChanges(): boolean {
+  return JSON.stringify(form) !== savedBasicSnapshot
+}
 
-// 拿到 ExampleEditor 的 expose（isDirty / onSave），用于切换 example 前确认 + 统一保存
+// 拿到 ExampleEditor 的 expose（hasUnsavedChanges / onSave），用于切换 example 前确认 + 统一保存
 const editorRef = ref<InstanceType<typeof ExampleEditor> | null>(null)
 
-// Stub 编辑器的未保存状态：通过 editorRef 读取
-const stubDirty = computed(() => {
-  const d = editorRef.value?.isDirty
-  return typeof d === 'boolean' ? d : (d as any)?.value ?? false
-})
+/** 当前响应模板是否有未保存修改（按需对比，调编辑器快照函数） */
+function hasStubChanges(): boolean {
+  try {
+    return editorRef.value?.hasUnsavedChanges?.() ?? false
+  } catch {
+    return false
+  }
+}
 
 const examples = ref<ApiExample[]>([])
 /** 是否有默认兜底：没有时顶通栏红警（REQ-012） */
@@ -425,6 +611,13 @@ function toggleMultiSelect() {
   if (!multiSelectMode.value) {
     checkedStubIds.value = []
   }
+}
+
+/** 标题栏「更多」命令分发：多选 / 全选 / 批量删除 */
+function onStubMoreCommand(cmd: string) {
+  if (cmd === 'toggle-multi') toggleMultiSelect()
+  else if (cmd === 'toggle-all') toggleSelectAllStubs()
+  else if (cmd === 'batch-delete') onBatchDeleteStubs()
 }
 
 function toggleSelectAllStubs() {
@@ -491,6 +684,12 @@ const mockUrlHasParams = computed(() => /\{[^/]+\}/.test(mockUrl.value))
  * /orders/123 看真实命中），所以这里只给前缀。
  */
 const mockBaseUrl = computed(() => buildMockBaseUrl(workbenchProject?.value))
+
+/**
+ * Mock URL 横向滚轮：URL 超长被截断时，悬浮上去滚滚轮即可横向查看全文。
+ * 只靠 CSS 的 overflow-x 在部分浏览器（Safari）下竖滚轮不会自动转横滚，
+ * 所以这里显式接管；短 URL 无溢出时不拦截，页面正常滚动不受影响。
+ */
 
 async function onCopyMockUrl() {
   try {
@@ -565,8 +764,10 @@ async function load() {
       description: api.description || '',
       project_id: api.project_id,
     })
+    // 加载完成即为干净基线，否则保存会被误判为"有修改"
+    //（初始快照是空表单默认值，还多了 project_id 键）
+    savedBasicSnapshot = JSON.stringify(form)
     prevMatchType.value = api.match_type || 'exact'
-    loadTypePeers()
     examples.value = ex
     loadExampleHits()
     // 优先选默认 example
@@ -597,12 +798,10 @@ async function onSwitchExample(id: number) {
  * 和按钮顺序，体验一致。
  */
 async function confirmDiscardIfDirty(): Promise<boolean> {
-  const dirty = editorRef.value?.isDirty as any
-  const isDirtyVal = typeof dirty === 'boolean' ? dirty : dirty?.value
-  if (!isDirtyVal) return true
+  if (!hasBasicChanges() && !hasStubChanges()) return true
   try {
     await ElMessageBox.confirm(
-      '当前响应模板有未保存的修改（包含名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',
+      '当前接口或响应模板有未保存的修改（包含基本信息、名称、状态码、响应模板、匹配条件等），离开后将丢失。是否继续？',
       '未保存的修改',
       {
         type: 'warning',
@@ -640,21 +839,6 @@ onBeforeRouteLeave(async (_to, _from, next) => {
   next(ok)
 })
 
-/** REQ-015：同匹配方式的接口数与最高优先级（填优先级时可见压过谁） */
-const typePeers = ref<{ count: number; max: number; maxPath: string }>({ count: 0, max: 0, maxPath: '' })
-async function loadTypePeers() {
-  try {
-    const { data: list } = await shadowPreview(form.project_id || 0, form.method || 'GET', apiId.value)
-    const same = list.filter((a) => a.match_type === form.match_type)
-    if (!same.length) {
-      typePeers.value = { count: 0, max: 0, maxPath: '' }
-      return
-    }
-    const top = same.reduce((m, a) => ((a.priority || 0) > (m.priority || 0) ? a : m), same[0])
-    typePeers.value = { count: same.length, max: top.priority || 0, maxPath: top.path }
-  } catch { /* 看板失败不挡主流程 */ }
-}
-
 /** REQ-010：切离 template/regex 时，Path 条件提不出参数成死条件。
  * 有残留则二次确认，确认后立即清除落库（结构性变更不等保存按钮）。 */
 const prevMatchType = ref<string>('exact')
@@ -665,6 +849,7 @@ async function onMatchTypeChange(v: string) {
     try {
       const { data: shadowed } = await shadowPreview(
         form.project_id || 0, form.method || 'GET', apiId.value,
+        form.path || '', v,
       )
       if (shadowed.length > 0) {
         const list = shadowed.slice(0, 8)
@@ -684,7 +869,6 @@ async function onMatchTypeChange(v: string) {
     }
   }
   prevMatchType.value = v
-  loadTypePeers()
   if (v === 'template' || v === 'regex') return
   const affected = examples.value.filter(
     (e) => e.match_path_params && Object.keys(e.match_path_params).length > 0,
@@ -714,11 +898,18 @@ async function onSaveAll() {
     ElMessage.warning('请填写接口名称')
     return
   }
+  // 按需对比一次，决定本次保存什么；都没改就直接提示返回，避免空 PUT
+  const needBasic = hasBasicChanges()
+  const needStub = hasStubChanges()
+  if (!needBasic && !needStub) {
+    ElMessage.info('没有需要保存的修改')
+    return
+  }
   saving.value = true
   try {
     let savedBasic = false
     // 保存 API 基本信息（如果有修改）
-    if (basicDirty.value) {
+    if (needBasic) {
       await updateApi(apiId.value, form)
       savedBasicSnapshot = JSON.stringify(form)
       savedBasic = true
@@ -726,7 +917,7 @@ async function onSaveAll() {
       emit('api-basic-saved')
     }
     // 保存当前 Stub（如果有修改）—— onSave 内部会弹带模板名的提示，直接返回
-    if (stubDirty.value && editorRef.value?.onSave) {
+    if (needStub && editorRef.value?.onSave) {
       await editorRef.value.onSave()
       if (savedBasic) ElMessage.success('接口基本信息已保存')
       return
@@ -859,27 +1050,28 @@ const stubListCtxMenu = ref<{ visible: boolean; x: number; y: number }>({
   visible: false, x: 0, y: 0,
 })
 
+const stubCtxMenuEl = ref<HTMLElement | null>(null)
+const stubListCtxMenuEl = ref<HTMLElement | null>(null)
+const { open: openStubCtxMenu, close: closeStubCtxMenu } = useCtxMenu(stubCtxMenu, stubCtxMenuEl)
+const { open: openStubListCtxMenu, close: closeStubListCtxMenu } = useCtxMenu(
+  stubListCtxMenu,
+  stubListCtxMenuEl,
+)
+
 function onStubContextMenu(event: MouseEvent, ex: ApiExample) {
   event.preventDefault()
   event.stopPropagation()
-  stubListCtxMenu.value.visible = false
-  stubCtxMenu.value = { visible: true, x: event.clientX, y: event.clientY, stub: ex }
-  window.addEventListener('click', closeStubCtxMenu, { once: true })
+  closeStubListCtxMenu()
+  stubCtxMenu.value.stub = ex
+  // capture 阶段监听关闭，见 @/utils/ctxMenu
+  openStubCtxMenu(event.clientX, event.clientY)
 }
 
 function onStubListContextMenu(event: MouseEvent) {
   event.preventDefault()
-  stubCtxMenu.value.visible = false
-  stubListCtxMenu.value = { visible: true, x: event.clientX, y: event.clientY }
-  window.addEventListener('click', closeStubListCtxMenu, { once: true })
-}
-
-function closeStubCtxMenu() {
-  stubCtxMenu.value.visible = false
-}
-
-function closeStubListCtxMenu() {
-  stubListCtxMenu.value.visible = false
+  closeStubCtxMenu()
+  // capture 阶段监听关闭，同上
+  openStubListCtxMenu(event.clientX, event.clientY)
 }
 
 async function menuCreateStub() {
@@ -1089,20 +1281,68 @@ function onDragEnd() {
   color: var(--mp-color-primary, #409eff);
 }
 
+/* ===== 页头 v2（方案 A：身份行 + 三栏） ===== */
+.ad-header--v2 { padding: 12px 16px; }
+.ad-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.path-input--mono :deep(.el-input__inner) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+}
+.ad-name-wrap { flex: 1 1 220px; min-width: 200px; display: flex; }
+.ad-name-wrap .el-input { flex: 1; }
+.ad-save-zone { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.ad-desc-row { margin-top: 8px; }
+.ad-desc-input :deep(.el-input__wrapper) { box-shadow: none; background: transparent; }
+.ad-desc-input :deep(.el-input__wrapper):hover { box-shadow: 0 0 0 1px var(--mp-color-border) inset; background: var(--mp-color-bg-soft, #f7f8fa); }
+.ad-desc-input :deep(.el-input__wrapper.is-focus) { box-shadow: 0 0 0 1px var(--el-color-primary) inset; background: #fff; }
+.ad-meta-grid { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 0; margin-top: 10px; border-top: 1px dashed var(--mp-color-border-light, #ebeef5); padding-top: 10px; }
+.ad-meta-cell { padding: 0 16px; min-width: 0; }
+.ad-meta-cell:first-child { padding-left: 0; }
+.ad-meta-cell + .ad-meta-cell { border-left: 1px solid var(--mp-color-border-light, #eef0f3); }
+.ad-field-label { font-size: 12px; color: #909399; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
+.ad-help-q { width: 15px; height: 15px; border-radius: 50%; background: #eef2ff; color: #2f6fed; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; cursor: help; }
+.ad-url-box { display: flex; align-items: center; gap: 6px; }
+.ad-url-box .mock-url-text { flex: 1 1 auto; }
+.ad-field-hint { font-size: 12px; color: #909399; margin-top: 6px; }
+@media (max-width: 900px) {
+  .ad-meta-grid { grid-template-columns: 1fr; }
+  .ad-meta-cell { padding-left: 0; }
+  .ad-meta-cell + .ad-meta-cell { border-left: 0; border-top: 1px solid var(--mp-color-border-light, #eef0f3); padding-top: 10px; margin-top: 10px; }
+}
+
 /* ===== 主体 ===== */
 .ad-body {
   flex: 1;
   display: flex;
   min-height: 0;
+  position: relative;
 }
 
-/* ===== 左侧 Stub 列表 ===== */
+/* ===== 左侧 Stub 列表（嵌入式收起，收拢走过渡，编辑器跟着挤压） ===== */
 .stub-list {
   flex: 0 0 260px;
+  max-width: 400px;
   border-right: 1px solid var(--mp-color-border);
   display: flex;
   flex-direction: column;
   background: #fafafa;
+  overflow: hidden;
+  transition: max-width 220ms ease, opacity 180ms ease, visibility 0s 220ms;
+}
+.stub-list:not(.stub-list--collapsed) {
+  transition: max-width 220ms ease, opacity 180ms ease, visibility 0s 0s;
+}
+.stub-list--collapsed {
+  max-width: 0;
+  opacity: 0;
+  border-right-width: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stub-list {
+    transition: none;
+  }
 }
 .sl-head {
   display: flex;

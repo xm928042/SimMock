@@ -315,3 +315,205 @@ body,
     transition: none !important;
   }
 }
+
+/*
+ * 侧栏收起/悬停共用（目录树 / 响应模板列表 / 全局菜单共用一套视觉）：
+ * - .mp-pane-toggle：面板头部的小图标开关（悬停开关 / 收起 / 固定展开）
+ * - .mp-peek-rail：收起态细线感应条（视觉 1px 分隔线 + 中央悬浮胶囊，
+ *   透明感应区加宽到 16px 保证好 hover）
+ */
+.mp-pane-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mp-color-text-secondary);
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+  flex: none;
+}
+.mp-pane-toggle:hover {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-primary);
+}
+.mp-pane-toggle .el-icon {
+  font-size: 14px;
+}
+.mp-pane-toggle.is-on {
+  color: var(--mp-color-primary);
+  background: var(--mp-color-primary-soft);
+}
+.mp-peek-rail {
+  flex: 0 0 16px;
+  width: 16px;
+  align-self: stretch;
+  display: flex;
+  background: transparent;
+  border: none;
+  /* 嵌入式：文档流占位，面板显隐走 max-width 过渡挤压内容区，无浮层 */
+}
+/* 三段式：纵向 flex，上/下段自适应，太极居中 */
+.mp-peek-rail--3seg {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: stretch;
+  position: relative;
+  cursor: default;
+}
+/* 细线钉视口高度整屏不断：z-index 提到面板之上，展开时浮在面板左边缘当分界线 */
+.mp-peek-rail--3seg::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--mp-color-border-light);
+  pointer-events: none;
+  z-index: 60;
+  /* fixed横向取原位：用 margin-left 把 16px 条的中心对齐 */
+  margin-left: 8px;
+}
+.mp-seg {
+  position: relative;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background 180ms ease;
+}
+/* 上/下段：fixed 钉视口（上段占太极以上，下段占太极以下），
+ * 与色条/太极纵向对齐，悬停目标和视觉永远一致。横向取文档流原位。 */
+.mp-seg--dir,
+.mp-seg--stub {
+  position: fixed;
+  left: auto;
+  width: 16px;
+  min-height: 0;
+}
+.mp-seg--dir {
+  top: 0;
+  bottom: calc(50vh + 25px);
+}
+.mp-seg--stub {
+  top: calc(50vh + 25px);
+  bottom: 0;
+}
+.mp-seg--dir:hover,
+.mp-seg--stub:hover {
+  background: rgba(37, 99, 235, 0.06);
+}
+/* 段开关态：40px 短色条钉视口（跟太极一样纵向固定，横向取段原位）。
+ * fixed 纵向跟滚动无关，始终在屏幕固定高度：上段条在太极上方，下段条在下方。
+ * 关=灰暗，开=橙/蓝长亮。 */
+.mp-seg--dir::after,
+.mp-seg--stub::after {
+  content: '';
+  position: fixed;
+  width: 2px;
+  height: 40px;
+  margin-left: 7px;
+  border-radius: 2px;
+  background: #d7dce2;
+  transition: background 180ms ease, box-shadow 180ms ease;
+  pointer-events: none;
+}
+.mp-seg--dir::after {
+  top: calc(50vh - 70px);
+}
+.mp-seg--stub::after {
+  top: calc(50vh + 30px);
+}
+.mp-seg--dir.is-on::after {
+  background: #f59e0b;
+}
+.mp-seg--stub.is-on::after {
+  background: #6366f1;
+}
+.mp-seg--dir.is-on.is-hot::after,
+.mp-seg--stub.is-on.is-hot::after {
+  box-shadow: 0 0 6px currentColor;
+}
+.mp-seg--dir.is-on.is-hot::after { color: #f59e0b; }
+.mp-seg--stub.is-on.is-hot::after { color: #6366f1; }
+/* 中段太极：固定位，纵向居中 */
+.mp-seg--taiji {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 0;
+  cursor: default;
+}
+/* 中央悬浮胶囊（旧单胶囊样式保留给其它用量） */
+.mp-peek-rail .mp-peek-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--mp-color-primary-soft);
+  color: var(--mp-color-primary);
+  border: 1px solid #d9ecff;
+  box-shadow: var(--mp-shadow-sm);
+  overflow: hidden;
+}
+.mp-peek-rail .mp-peek-pill .el-icon {
+  font-size: 12px;
+}
+/*
+ * 系统风格双图标（替代太极鱼）：纵向胶囊，上=目录（橙）下=模板（蓝）。
+ * 开=对应段色，关=灰；悬停对应段时该半 scale(1.25)，200ms ease-out。
+ * 钉视口纵向居中（屏幕中间），横向保持感应条原位。
+ */
+.mp-peek-pill.mp-sysicons {
+  position: fixed;
+  top: 50vh;
+  transform: translateY(-50%);
+  z-index: 61;
+  width: 22px;
+  height: 48px;
+  border-radius: 999px;
+  padding: 0;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.mp-sysicon {
+  flex: 1;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #b9bec6;
+  background: #f4f6f8;
+  transition: transform 200ms ease-out, background 180ms ease, color 180ms ease;
+  pointer-events: none;
+}
+.mp-sysicon .el-icon {
+  font-size: 12px;
+}
+.mp-sysicon--dir.is-on {
+  color: #f59e0b;
+  background: #fef6e7;
+}
+.mp-sysicon--stub.is-on {
+  color: #6366f1;
+  background: #eef0fe;
+}
+.mp-sysicon--dir.is-hot {
+  transform: scale(1.25);
+  color: #fff;
+  background: #f59e0b;
+}
+.mp-sysicon--stub.is-hot {
+  transform: scale(1.25);
+  color: #fff;
+  background: #6366f1;
+}

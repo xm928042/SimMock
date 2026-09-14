@@ -131,6 +131,40 @@ const SNIPPETS: Snippet[] = [
       `}`,
   },
   {
+    key: 'xml_resp',
+    label: 'XML 响应',
+    description: '标准 XML 体，带动态字段',
+    snippet:
+      `<response>\n` +
+      `  <code>0</code>\n` +
+      `  <msg>ok</msg>\n` +
+      `  <data>\n` +
+      `    <id>\${uuid()}</id>\n` +
+      `    <name>\${faker.name()}</name>\n` +
+      `    <created_at>\${now_iso()}</created_at>\n` +
+      `  </data>\n` +
+      `</response>`,
+  },
+  {
+    key: 'html_page',
+    label: 'HTML 页面',
+    description: '最小可用 HTML 页，带动态标题',
+    snippet:
+      `<!DOCTYPE html>\n` +
+      `<html lang="zh-CN">\n` +
+      `<head>\n` +
+      `  <meta charset="UTF-8" />\n` +
+      `  <title>\${faker.name()} 的主页</title>\n` +
+      `  <style>body{font-family:sans-serif;padding:24px}h1{color:#333}</style>\n` +
+      `</head>\n` +
+      `<body>\n` +
+      `  <h1>Hello, \${faker.name()}!</h1>\n` +
+      `  <p>当前时间：\${now_iso()}</p>\n` +
+      `  <p>追踪 ID：\${uuid_short()}</p>\n` +
+      `</body>\n` +
+      `</html>`,
+  },
+  {
     key: 'error',
     label: '错误响应',
     description: '标准错误体',

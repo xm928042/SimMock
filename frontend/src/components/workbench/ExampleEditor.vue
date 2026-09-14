@@ -12,14 +12,14 @@
     <header class="ee-meta">
       <el-form :inline="true" :model="form" class="meta-form" size="small" :disabled="readonly">
         <el-form-item label="名称">
-          <el-input v-model="form.name" style="width: 160px" />
+          <el-input v-model="form.name" style="width: 150px" />
         </el-form-item>
         <el-form-item label="状态码">
           <el-autocomplete
             v-model="form.status_code"
             :fetch-suggestions="statusCodeSuggestions"
             placeholder="输入或选择"
-            style="width: 110px"
+            style="width: 100px"
             value-key="value"
             @select="(item: any) => { form.status_code = Number(item.value) }"
           >
@@ -34,7 +34,7 @@
             <el-select
               v-model="form.delay_strategy"
               size="small"
-              style="width: 110px"
+              style="width: 96px; flex: 0 0 auto"
               @change="onDelayStrategyChange"
             >
               <el-option label="无延时" value="none" />
@@ -47,7 +47,7 @@
               <el-input-number
                 v-model="form.delay_min"
                 :min="0"
-                :max="60000"
+                :max="600000"
                 size="small"
                 class="delay-num"
                 placeholder="毫秒"
@@ -59,7 +59,7 @@
               <el-input-number
                 v-model="form.delay_min"
                 :min="0"
-                :max="60000"
+                :max="600000"
                 size="small"
                 class="delay-num"
                 placeholder="下限"
@@ -68,7 +68,7 @@
               <el-input-number
                 v-model="form.delay_max"
                 :min="1"
-                :max="60000"
+                :max="600000"
                 size="small"
                 class="delay-num"
                 placeholder="上限"
@@ -357,19 +357,21 @@
                 <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
               </el-button>
             </el-tooltip>
-            <el-dropdown v-if="!readonly" trigger="click" @command="onToolCommand">
-              <el-button size="small">
-                <el-icon><more-filled /></el-icon><span class="btn-text">更多</span>
-                <el-icon class="el-icon--right"><arrow-down /></el-icon>
+            <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
+              <el-button size="small" @click="onFormatBody()">
+                <el-icon><brush /></el-icon><span class="btn-text">格式化</span>
               </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="format">格式化</el-dropdown-item>
-                  <el-dropdown-item command="functions">函数库</el-dropdown-item>
-                  <el-dropdown-item command="versions">历史版本</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            </el-tooltip>
+            <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点击插入到光标处" placement="top">
+              <el-button size="small" @click="functionVisible = true">
+                <el-icon><magic-stick /></el-icon><span class="btn-text">函数库</span>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="历史版本：查看最近 50 版修改记录，可查看/回滚" placement="top">
+              <el-button size="small" @click="openVersions">
+                <el-icon><clock /></el-icon><span class="btn-text">历史版本</span>
+              </el-button>
+            </el-tooltip>
           </div>
         </div>
         <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
@@ -380,8 +382,14 @@
           <el-tag v-if="responseFormat" size="small" type="success" style="margin-left:4px">{{ responseFormat.toUpperCase() }}</el-tag>
         </div>
         <div class="preview-output">
-          <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">{{ formatPreview(preview.output) }}</pre>
-          <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">{{ formatPreview(preview.output) }}</pre>
+          <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json" v-html="highlightJsonPreview(preview.output)"></pre>
+          <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml" v-html="highlightXmlPreview(preview.output)"></pre>
+          <div v-else-if="preview?.ok && responseFormat === 'html'" class="preview-html-wrap">
+            <div class="preview-html-label">页面效果</div>
+            <iframe class="preview-html-frame" sandbox="" :srcdoc="preview.output || ''"></iframe>
+            <div class="preview-html-label">源码</div>
+            <pre class="preview-box preview-html-src" v-html="highlightXmlPreview(preview.output)"></pre>
+          </div>
           <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
           <div v-else-if="previewErrorVisible" class="preview-error">
             <el-alert type="error" :closable="false" show-icon>
@@ -488,7 +496,7 @@
       :current-template="form.response_body || ''"
       :capture-vars="captureVarNames"
       @apply="onAiApply"
-      @goto-bank="bankVisible = true"
+      @goto-bank="onGotoProjectAiSettings"
     />
     <data-bank-drawer
       v-if="bankVisible"
@@ -502,7 +510,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
-import { ArrowDown, ChatDotRound, Clock, Cpu, Delete, MagicStick, MoreFilled, Plus, Promotion, QuestionFilled, Timer } from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Cpu, Delete, MagicStick, Plus, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -746,7 +754,7 @@ async function confirmAiApply(template: string): Promise<boolean> {
 
 // M14：命中测试相关状态
 // 用本组件局部 ref 而不是塞到 form 里，因为它跟「未保存修改」无关，
-// 不影响 isDirty 计算；matchResult 重新点测试按钮时整体替换。
+// 不进入未保存对比；matchResult 重新点测试按钮时整体替换。
 const exampleId = computed(() => form.id)
 
 // ===== 路由匹配条件（参考 wiremock-ui predicate 设计） =====
@@ -915,7 +923,7 @@ function statusCodeSuggestions(query: string, cb: (results: { value: string; lab
 
 initMatchConditions()
 
-// 监听匹配条件变化，自动同步到 form（修复编辑 key/value 不触发 dirty 的 bug）
+// 监听匹配条件变化，自动同步到 form（修复编辑 key/value 不同步的 bug）
 watch(matchConditions, () => syncMatchConditionsToForm(), { deep: true, flush: 'sync' })
 
 function syncMatchConditionsToForm() {
@@ -992,27 +1000,22 @@ const editorRef = ref<{
 } | null>(null)
 
 /**
- * "未保存修改"追踪：
- * - snapshot 是上一次"已保存"的快照 JSON 字符串
- * - isDirty 用当前 form 的 JSON 与 snapshot 对比；任何字段（包含 KV 嵌套）
- *   变了都算 dirty
+ * "未保存修改"追踪（按需对比，无持续监听）：
+ * - savedSnapshot 是上一次"已保存"的快照 JSON 字符串
+ * - hasUnsavedChanges() 在保存 / 切换 / 离开等离散时机才做一次
+ *   JSON 对比；任何字段（包含 KV 嵌套）变了都算 dirty
  * - 用 JSON.stringify 而不是浅比较，主要因为 response_headers / match_*
- *   是嵌套对象，浅比较会漏检；副作用是大模板序列化稍慢，但 example 体量
- *   一般 <10KB，可以忽略。
+ *   是嵌套对象，浅比较会漏检。之前用 deep watch 常驻监听，每次击键都全量
+ *   序列化，纯属多余消耗——离开/切换时的确认弹窗只需要在那一刻对比一次。
  */
 function snapshotOf(v: ApiExample): string {
   return JSON.stringify(v)
 }
 let savedSnapshot = snapshotOf(props.modelValue)
-const isDirty = ref(false)
-// 用 watch 监听 form 变化来更新 isDirty，比 computed 更可靠
-watch(
-  form,
-  () => {
-    isDirty.value = snapshotOf(toRaw(form)) !== savedSnapshot
-  },
-  { deep: true, immediate: true },
-)
+/** 按需对比：当前 form 与已保存快照是否一致 */
+function hasUnsavedChanges(): boolean {
+  return snapshotOf(toRaw(form)) !== savedSnapshot
+}
 
 // 模拟请求上下文：第一次进编辑器时默认 GET /demo + 空 headers/query/body
 // 用 ref 而不是 reactive，方便整体替换；初始打开折叠态由 ctxOpen 控制
@@ -1162,17 +1165,6 @@ const versions = ref<ExampleVersionMeta[]>([])
 const versionsLoading = ref(false)
 const versionDetail = ref<ExampleVersionDetail | null>(null)
 
-/** 工具栏「更多」下拉分发 */
-function onToolCommand(cmd: string) {
-  if (props.readonly && (cmd === 'format' || cmd === 'functions')) {
-    ElMessage.warning('公开项目仅项目成员可编辑')
-    return
-  }
-  if (cmd === 'format') onFormatBody()
-  else if (cmd === 'functions') functionVisible.value = true
-  else if (cmd === 'versions') openVersions()
-}
-
 async function openVersions() {
   versionsVisible.value = true
   versionDetail.value = null
@@ -1210,7 +1202,7 @@ async function onRollback(no: number) {
   try {
     const { data } = await rollbackExample(exampleId.value, no)
     Object.assign(form, data)
-    savedSnapshot = snapshotOf(toRaw(form)) // 回滚即保存态，避免 isDirty 误报
+    savedSnapshot = snapshotOf(toRaw(form)) // 回滚即保存态，后续对比以此为准
     versionDetail.value = null
     versionsVisible.value = false
     ElMessage.success(`已回滚到 v${no} 并保存`)
@@ -1253,7 +1245,7 @@ function schedulePreview() {
  * 历史 bug：原来这里写 ``v-model="form.response_body as any"``，
  * Vue 编译器会把它展开成 ``form.response_body as any = $event``，
  * 这是非法 JS，等价于回写被静默丢弃 —— 用户改了模板，``form.response_body``
- * 永远不变，``isDirty`` 一直为 false，保存按钮永远 disabled。
+ * 永远不变，保存会被误判为"无修改"而直接返回。
  *
  * 改回显式的 ``:model-value`` + ``@update:model-value``：在 handler 里
  * 既写回 form，又顺便调度预览，行为和原 v-model 一致但绑定可靠。
@@ -1312,6 +1304,9 @@ function onFormatChange(fmt: string) {
     hdrs['Content-Type'] = ct
   }
   form.response_headers = hdrs as any
+  // 切换格式后立即按新格式重跑预览+校验（防抖 400ms 内合并），
+  // 否则问题列表和预览还停在旧格式的结果上，得手动点格式化才刷新。
+  schedulePreview()
 }
 
 /**
@@ -1342,11 +1337,17 @@ function syncFormatFromHeaders() {
   }
 }
 
-function onFormatBody() {
+function onFormatBody(opts: { silent?: boolean } = {}) {
+  const silent = !!opts.silent
+  const notify = {
+    success: (msg: string) => { if (!silent) ElMessage.success(msg) },
+    warning: (msg: string) => { if (!silent) ElMessage.warning(msg) },
+    error: (msg: string) => { if (silent) console.warn("[ExampleEditor] 自动格式化：", msg); else ElMessage.error(msg) },
+  }
   const body = form.response_body || ''
   const fmt = responseFormat.value
   if (!body.trim()) {
-    ElMessage.warning('模板为空')
+    notify.warning('模板为空')
     return
   }
   try {
@@ -1362,60 +1363,21 @@ function onFormatBody() {
         result = result
       }
       form.response_body = result
-      ElMessage.success('JSON 已格式化')
+      notify.success('JSON 已格式化')
     } else if (fmt === 'xml') {
-      // XML 缩进：用简单正则缩进，避免 DOMParser 改变标签内容
-      const indent = '  '
-      let result = ''
-      let depth = 0
-      const tokens = body.split(/(<\/?[^>]+>)/)
-      for (const t of tokens) {
-        if (!t.trim()) continue
-        if (t.startsWith('</')) {
-          depth--
-          result += indent.repeat(Math.max(0, depth)) + t + '\n'
-        } else if (t.startsWith('<') && !t.endsWith('/>')) {
-          result += indent.repeat(depth) + t + '\n'
-          depth++
-        } else if (t.startsWith('<')) {
-          result += indent.repeat(depth) + t + '\n'
-        } else if (t.trim()) {
-          result += indent.repeat(depth) + t.trim() + '\n'
-        }
-      }
-      form.response_body = result.trim()
-      ElMessage.success('XML 已格式化')
+      // 复用 formatXml：叶子节点合并一行，不断开 <code>0</code> 这类行内元素
+      form.response_body = formatXml(body)
+      notify.success('XML 已格式化')
     } else if (fmt === 'html') {
-      // HTML 缩进格式化
-      const indent = '  '
-      let result = ''
-      let depth = 0
-      // 按标签分割，排除自闭合标签
-      const tokens = body.split(/(<\/?[^>]+>)/)
-      for (const t of tokens) {
-        if (!t.trim()) continue
-        if (t.startsWith('</')) {
-          depth--
-          result += indent.repeat(Math.max(0, depth)) + t + '\n'
-        } else if (t.startsWith('<!--')) {
-          result += indent.repeat(depth) + t + '\n'
-        } else if (t.startsWith('<') && !t.endsWith('/>')) {
-          result += indent.repeat(depth) + t + '\n'
-          depth++
-        } else if (t.startsWith('<')) {
-          result += indent.repeat(depth) + t + '\n'
-        } else if (t.trim()) {
-          result += indent.repeat(depth) + t.trim() + '\n'
-        }
-      }
-      form.response_body = result.trim()
-      ElMessage.success('HTML 已格式化')
+      // 复用 formatXml（含 HTML 空元素处理）：叶子节点合并一行
+      form.response_body = formatXml(body)
+      notify.success('HTML 已格式化')
     } else {
       form.response_body = body.trim()
-      ElMessage.success('已格式化')
+      notify.success('已格式化')
     }
   } catch (e: any) {
-    ElMessage.error(`格式化失败：${e?.message || e}`)
+    notify.error(`格式化失败：${e?.message || e}`)
   }
 }
 
@@ -1552,16 +1514,18 @@ async function onSave(opts: { silent?: boolean; source?: 'manual' | 'ai_apply' }
   }
   saving.value = true
   try {
+    // 保存前自动格式化（静默）：JSON 美化缩进；含 ${} 模板表达式
+    // 无法标准解析时保持原文，不阻断保存
+    onFormatBody({ silent: true })
     const payload = toRaw(form)
     const { data } = await updateExample(payload.id, payload, opts.source)
     // silent：被「保存并试一试/填入并保存」等复合动作复用时不弹本提示，
     // 由调用方弹一个带完整语义的提示（避免双弹窗，2026-08-31 用户反馈）
     if (!opts.silent) ElMessage.success(`模板「${form.name || ''}」已保存`)
     // 先把服务器返回值合入 form，再用 form 当前状态做 snapshot，
-    // 保证 snapshot 的属性顺序与 form 一致，避免 isDirty 误判为 true
+    // 保证 snapshot 的属性顺序与 form 一致，避免对比误判为有修改
     Object.assign(form, data)
     savedSnapshot = snapshotOf(toRaw(form))
-    isDirty.value = false
     emit('saved', data)
   } finally {
     saving.value = false
@@ -1635,6 +1599,90 @@ function formatPreview(out: string | null | undefined): string {
   return out
 }
 
+/**
+ * 预览区 JSON 语法着色（深色底）：key 蓝 / 字符串值橙 / 数字绿 / 布尔 null 紫。
+ * 先 escapeHtml 再套 span（防 XSS）；非 JSON 原样转义返回，不做着色。
+ */
+function highlightJsonPreview(out: string | null | undefined): string {
+  const pretty = formatPreview(out)
+  if (!pretty) return ''
+  const esc = escapeHtml(pretty)
+  try {
+    JSON.parse(pretty)
+  } catch {
+    return esc
+  }
+  return esc.replace(
+    /("(?:[^"\\]|\\.)*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)/g,
+    (m: string, str: string, colon: string, kw: string, num: string) => {
+      if (str) return colon ? `<span class="jk-key">${str}</span>${colon}` : `<span class="jk-str">${str}</span>`
+      if (kw) return `<span class="jk-bool">${kw}</span>`
+      if (num) return `<span class="jk-num">${num}</span>`
+      return m
+    },
+  )
+}
+
+/**
+ * XML 预览：先做缩进美化，再转义后套 span 着色（标签靛蓝 / 属性天蓝 /
+ * 属性值绿 / 注释灰）。非法 XML 也原样转义展示，不抛错。
+ */
+function formatXml(out: string): string {
+  // XML/HTML 通用美化：<tag>纯文本</tag> 叶子合并为一行，其余按层级缩进。
+  // 自闭合 / <?声明?> / <!--注释--> / HTML 空元素只写行不进格。
+  const VOID = new Set(['meta', 'link', 'img', 'br', 'hr', 'input', 'source', 'wbr', 'embed', 'track', 'area', 'base', 'col'])
+  const indent = '  '
+  const tokens = out.split(/(<[^>]+>)/).map((t) => t.trim()).filter(Boolean)
+  // 预合并：<tag>纯文本</tag> → 一行
+  const merged: string[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const m = /^<([A-Za-z_][\w\-\.:]*)(\s[^>]*)?>$/.exec(tokens[i])
+    const text = tokens[i + 1]
+    const close = tokens[i + 2] ?? ''
+    if (m && !tokens[i].endsWith('/>') && text !== undefined && !text.startsWith('<') && close === `</${m[1]}>`) {
+      merged.push(`${tokens[i]}${text}${close}`)
+      i += 2
+      continue
+    }
+    merged.push(tokens[i])
+  }
+  let depth = 0
+  let result = ''
+  for (const t of merged) {
+    if (t.startsWith('</')) {
+      depth = Math.max(0, depth - 1)
+      result += indent.repeat(depth) + t + '\n'
+    } else if (t.startsWith('<')) {
+      const name = /^<\/?([A-Za-z_][\w\-\.:]*)/.exec(t)?.[1]?.toLowerCase() ?? ''
+      const noDepth =
+        t.endsWith('/>') || t.startsWith('<?') || t.startsWith('<!') ||
+        VOID.has(name) || /^<[^>]+>[^<]+<\/[^>]+>$/.test(t)
+      result += indent.repeat(depth) + t + '\n'
+      if (!noDepth) depth++
+    } else {
+      result += indent.repeat(depth) + t + '\n'
+    }
+  }
+  return (result || out).trim()
+}
+function highlightXmlPreview(out: string | null | undefined): string {
+  if (!out) return ''
+  const pretty = formatXml(out.trim())
+  const esc = escapeHtml(pretty)
+  // 单次 replace：一遍扫描同时处理注释 / 标签名 / 属性，避免多遍接力时
+  // 后面的规则命中前面已注入的 <span class="xk-...">（多遍是之前着色失效的根因）
+  return esc.replace(
+    /(&lt;!--[\s\S]*?--&gt;)|(&lt;\/?!?)([A-Za-z_][\w\-\.:]*)|(\/?&gt;)|([\w\-\.:]+)(=)("[^"]*"|'[^']*')/g,
+    (m: string, cmt: string, open: string, tag: string, close: string, attr: string, eq: string, val: string) => {
+      if (cmt) return `<span class="xk-cmt">${cmt}</span>`
+      if (open) return `${open}${tag ? `<span class="xk-tag">${tag}</span>` : ''}`
+      if (close) return `<span class="xk-punc">${close}</span>`
+      if (attr) return `<span class="xk-attr">${attr}</span>${eq}<span class="xk-val">${val}</span>`
+      return m
+    },
+  )
+}
+
 // 第一次进编辑器立刻预览一次
 schedulePreview()
 
@@ -1650,9 +1698,8 @@ watch(
     schedulePreview()
     // modelValue 变化时同步路由匹配条件
     initMatchConditions()
-    // 所有 form 修改完成后再取 snapshot，避免 syncFormat/initMatch 触发 dirty
+    // 所有 form 修改完成后再取 snapshot，作为新的干净基线
     savedSnapshot = snapshotOf(toRaw(form))
-    isDirty.value = false
   },
 )
 
@@ -1668,7 +1715,7 @@ function onKeyDown(e: KeyboardEvent) {
   const isSave = (e.metaKey || e.ctrlKey) && (e.key === 's' || e.key === 'S')
   if (!isSave) return
   e.preventDefault()
-  if (isDirty.value && !saving.value) onSave()
+  if (!saving.value && hasUnsavedChanges()) onSave()
 }
 
 /**
@@ -1676,7 +1723,7 @@ function onKeyDown(e: KeyboardEvent) {
  * 注意浏览器只看 returnValue 是否被设置，不会展示自定义文案。
  */
 function onBeforeUnload(e: BeforeUnloadEvent) {
-  if (isDirty.value) {
+  if (hasUnsavedChanges()) {
     e.preventDefault()
     e.returnValue = ''
   }
@@ -1695,9 +1742,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 
-// 通过 defineExpose 把 isDirty / onSave / saving 暴露给父组件，
-// 父组件的「保存」按钮统一处理 API + Stub 保存
-defineExpose({ isDirty, onSave, saving, openTry: onOpenTry })
+// 通过 defineExpose 把 hasUnsavedChanges / onSave / saving 暴露给父组件，
+ // 父组件的「保存」按钮与离开确认统一调用按需对比
+defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 </script>
 
 <style scoped>
@@ -1711,12 +1758,17 @@ defineExpose({ isDirty, onSave, saving, openTry: onOpenTry })
 .ee-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 8px;
   padding: 6px 12px;
   border-bottom: 1px solid #ebeef5;
+  overflow: hidden;
 }
 
-.meta-form :deep(.el-form-item) { margin-bottom: 0; }
-.meta-form { display: flex; align-items: center; flex-wrap: nowrap; gap: 0; flex: 1; min-width: 0; }
+.meta-form :deep(.el-form-item) { margin-bottom: 0; margin-right: 14px; flex-shrink: 0; }
+.meta-form :deep(.el-form-item:last-child) { margin-right: 0; }
+/* 窄分栏兜底：只允许整项换到第二行（延迟整坨一起下去），行与行左对齐、垂直居中 */
+.meta-form { display: flex; align-items: center; align-content: flex-start; flex-wrap: wrap; row-gap: 8px; gap: 0; flex: 1; min-width: 0; }
 
 .ee-body {
   flex: 1;
@@ -1817,6 +1869,25 @@ defineExpose({ isDirty, onSave, saving, openTry: onOpenTry })
   overflow: auto;
 }
 
+/* 预览 JSON 配色与登录页 star-tip 同款：key 靛蓝 / 字符串绿 / 数字浅红 / 布尔紫
+   v-html 注入的内容 scoped 样式穿不透，必须 :deep（登录页同款写法） */
+.preview-json :deep(.jk-key) { color: #818cf8; }
+.preview-json :deep(.jk-str) { color: #86efac; }
+.preview-json :deep(.jk-num) { color: #fca5a5; }
+.preview-json :deep(.jk-bool) { color: #c084fc; }
+.preview-xml :deep(.xk-tag) { color: #818cf8; }
+.preview-xml :deep(.xk-attr) { color: #7dd3fc; }
+.preview-xml :deep(.xk-val) { color: #86efac; }
+.preview-xml :deep(.xk-cmt) { color: #6b7280; font-style: italic; }
+.preview-xml :deep(.xk-punc) { color: #7dd3fc; }
+.preview-html-src :deep(.xk-tag) { color: #818cf8; }
+.preview-html-src :deep(.xk-attr) { color: #7dd3fc; }
+.preview-html-src :deep(.xk-val) { color: #86efac; }
+.preview-html-src :deep(.xk-cmt) { color: #6b7280; font-style: italic; }
+.preview-html-src :deep(.xk-punc) { color: #7dd3fc; }
+.preview-html-wrap { display: flex; flex-direction: column; gap: 6px; }
+.preview-html-label { font-size: 12px; color: #909399; }
+.preview-html-frame { width: 100%; min-height: 220px; background: #fff; border: 1px solid #ebeef5; border-radius: 4px; }
 .preview-empty {
   flex: 1;
   color: #909399;
@@ -2074,18 +2145,26 @@ defineExpose({ isDirty, onSave, saving, openTry: onOpenTry })
  * - sep "~" 用更轻的灰，避免和数字争注意力
  * - 「弱网典型值」用 link 按钮，跟主操作分层
  */
+/* 延迟整坨是一个单元：内部永不换行，要换由外层整项换下去，避免下拉和数字框分居两行 */
 .delay-row {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-wrap: nowrap;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 .delay-gap {
   display: inline-block;
   width: 8px;
 }
 .delay-num {
-  width: 110px;
+  width: 92px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+.delay-num :deep(.el-input__inner) {
+  min-width: 0;
 }
 .delay-sep {
   color: #c0c4cc;

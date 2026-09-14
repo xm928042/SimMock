@@ -110,6 +110,7 @@
 
     <ul
       v-if="ctxMenu.visible"
+      ref="ctxMenuEl"
       class="ctx-menu"
       :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
       @click.stop
@@ -154,6 +155,7 @@ import {
 import { CopyDocument } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
+import { useCtxMenu } from '@/utils/ctxMenu'
 import { getProjectTree, type TreeDirectory } from '@/api/tree'
 import {
   createDirectory,
@@ -617,16 +619,15 @@ const ctxMenu = ref<{
   node: TreeNode | null
 }>({ visible: false, x: 0, y: 0, node: null })
 
+const ctxMenuEl = ref<HTMLElement | null>(null)
+const { open: openCtxMenu, close: closeCtxMenu } = useCtxMenu(ctxMenu, ctxMenuEl)
+
 function onContextMenu(event: MouseEvent, data: TreeNode) {
   if (props.readonly) return
   event.preventDefault()
-  ctxMenu.value = { visible: true, x: event.clientX, y: event.clientY, node: data }
-  // 点击页面其它位置自动关闭
-  window.addEventListener('click', closeCtxMenu, { once: true })
-}
-
-function closeCtxMenu() {
-  ctxMenu.value.visible = false
+  ctxMenu.value.node = data
+  // capture 阶段监听关闭，见 @/utils/ctxMenu
+  openCtxMenu(event.clientX, event.clientY)
 }
 
 async function menuCreateDir() {
@@ -646,8 +647,7 @@ async function menuCreateApi() {
 /**
  * 克隆当前右键命中的接口。
  *
- * 后端会自动避开 path 冲突（在同 method 下追加 -copy/-copy-2/...），
- * 并把所有 example 一起复制（is_default 强制置 false）。
+ * 后端会保持 path 不变，在名称后追加（副本）并复制所有 example。
  * 克隆成功后刷新树并把焦点切到新建出来的接口，让用户直接进入编辑。
  */
 async function menuCloneApi() {
@@ -656,7 +656,7 @@ async function menuCloneApi() {
   if (!node || node.kind !== 'api') return
   try {
     const { data } = await cloneApi(node.id)
-    ElMessage.success(`已克隆为 ${data.method} ${data.path}`)
+    ElMessage.success(`已克隆为 ${data.name || `${data.method} ${data.path}`}`)
     await reload()
     emit('select', data.id)
   } catch {

@@ -48,10 +48,10 @@ export function listApis(projectId: number) {
   return api.get<ApiListResponse>(`/api/v1/projects/${projectId}/apis`)
 }
 
-/** REQ-009：切到 contains/regex 前的覆盖预览（同 method 接口列表）。 */
-export function shadowPreview(projectId: number, method: string, excludeApiId?: number) {
+/** REQ-009：切到 contains/regex 前的覆盖预览（只返回真实相交的接口）。 */
+export function shadowPreview(projectId: number, method: string, excludeApiId?: number, path?: string, matchType?: string) {
   return api.get<ApiItem[]>(`/api/v1/projects/${projectId}/apis/shadow-preview`, {
-    params: { method, exclude_api_id: excludeApiId },
+    params: { method, exclude_api_id: excludeApiId, path: path ?? '', match_type: matchType ?? '' },
   })
 }
 
@@ -89,9 +89,9 @@ export function deleteApi(apiId: number) {
  * 克隆一个接口，连带其下所有 example。
  *
  * 后端会：
- * - 在同 project + 同 method 下选一个不冲突的 path（追加 -copy/-copy-2/...）
+ * - 保持 path 与源完全相同；在名称末尾追加（副本）/（副本）-2/... 以区分
  * - 复制所有 example 字段
- * - 把克隆出的 example.is_default 全部强制 false，避免破坏「同 API 唯一默认」约束
+ * - 源的默认兜底在克隆里仍是默认（约束按 api_id 生效）
  */
 export function cloneApi(apiId: number) {
   return api.post<ApiItem>(`/api/v1/apis/${apiId}/clone`)

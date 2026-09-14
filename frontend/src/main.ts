@@ -11,7 +11,7 @@
 import 'core-js/stable'
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import 'element-plus/dist/index.css'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 // 中文字体走系统（Apple 系 PingFang / 苹方），不再自托管 Inter
@@ -27,6 +27,19 @@ const app = createApp(App)
 app.use(createPinia())
 app.use(router)
 app.use(ElementPlus, { locale: zhCn })
+
+/**
+ * 安全默认：所有 ElMessageBox.confirm 确认弹窗，打开后不自动聚焦确认按钮。
+ * 原因：Element Plus 源码写死 autofocus → confirmRef，回车会直接触发"确定/删除"，
+ * 批量删除这类危险操作极易误触。关掉自动聚焦后，回车无响应，必须用鼠标点，
+ * Esc 照常取消（closeOnPressEscape 默认 true）。
+ * 注意：只 patch confirm，不动 prompt（重命名/新建目录的回车确认是正常语义）。
+ */
+{
+  const rawConfirm = ElMessageBox.confirm.bind(ElMessageBox)
+  ElMessageBox.confirm = ((message: any, title: any, options: any) =>
+    rawConfirm(message, title, { autofocus: false, ...options })) as typeof ElMessageBox.confirm
+}
 
 /**
  * v-no-space：输入时直接剥掉空格/制表符/换行等空白字符。

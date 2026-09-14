@@ -23,10 +23,12 @@
               @select="(v: any) => { row.k = v.value; emitUp() }"
               @clear="emitUp"
               @change="emitUp"
+              @input="emitUp"
+              @update:model-value="emitUp"
             />
           </td>
           <td>
-            <el-input v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" />
+            <el-input v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
           <td class="kv-cell-action" v-if="!readonly">
             <el-tooltip content="删除该行" placement="top">

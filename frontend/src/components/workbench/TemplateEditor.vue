@@ -51,6 +51,9 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 
 const hostRef = ref<HTMLDivElement | null>(null)
 let editor: MonacoType.editor.IStandaloneCodeEditor | null = null
+// Postman 式变量药丸：${...} 整段 inline decoration id（按编辑器实例持有）
+let varDecoIds: string[] = []
+let varDecoTimer: ReturnType<typeof setTimeout> | null = null
 const monacoOk = ref(true)
 const taRef = ref<HTMLTextAreaElement | null>(null)
 const taText = ref(props.modelValue || '')
@@ -80,27 +83,50 @@ if (typeof window !== 'undefined' && !(window as any).MonacoEnvironment) {
 // ---------------------------------------------------------------------------
 // 2) 自定义语言 mockapi-template + 主题
 //
-//    monarch 用一个简单状态机：root -> string -> placeholder。
+//    monarch 用一个简单状态机：root -> string -> placeholder，
+//    root 另兼容 XML/HTML 标签 + 文本区 ${...}（JSON 字符串外的变量）。
 //    JSON 标点 / 数字 / 关键字基本沿用；额外把 ${ ... } 与
 //    "$if" / "$repeat" / "$set" 等指令 token 化。
 // ---------------------------------------------------------------------------
 const LANG_ID = 'mockapi-template'
 function registerLanguageAndTheme() {
+// register 只做一次（重复注册会抛错），但 tokens provider 和 theme 每次都重设：
+// Monaco 单例在 Vite HMR 时不会重建，旧的守卫会导致改了标色规则后不生效。
 if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
   monaco.languages.register({ id: LANG_ID })
+}
+{
   monaco.languages.setMonarchTokensProvider(LANG_ID, {
     defaultToken: '',
     tokenPostfix: '.mpt',
     tokenizer: {
       root: [
         [/\/\/.*$/, 'comment'],
+        // XML/HTML：注释 / 声明 / DOCTYPE 先吃掉，避免被 tag 规则拆开
+        [/<!--/, 'comment', '@xmlComment'],
+        [/<\?/, { token: 'comment', next: '@xmlDecl' }],
+        [/<![A-Z]+[^>]*>/, 'comment'],
+        [/<!\[CDATA\[/, 'comment', '@xmlCdata'],
+        // XML 文本里的 ${...}：root 层直接进 placeholder，否则变量会被
+        // root 的 number 规则拆开（uuid_v + 4 变绿即来源于此）
+        [/\$\{/, { token: 'placeholder.bracket', next: '@placeholder' }],
+        // XML/HTML 标签：<tag /</tag，连同 < 一起染 tag 色；> / /> 走 delimiter
+        [/<\/?[A-Za-z_][\w\-\.:]*/, 'tag'],
+        [/\/?>/, 'delimiter'],
+        // 属性名：bare-name 后跟 =（JSON key 都是带引号的，不冲突）
+        [/[A-Za-z_][\w\-\.:]*(?=\s*=)/, 'attribute.name'],
+        [/=/, 'delimiter'],
+        // 单引号属性值（JSON 不用单引号，可安全整段染红，与双引号 string 同色）
+        [/'([^'\\]|\\.)*'/, 'attribute.value'],
         [/-?\d+(\.\d+)?([eE][-+]?\d+)?/, 'number'],
         [/\b(true|false|null)\b/, 'keyword'],
-        // 把 "$if" / "$repeat" 等指令 key 单独标
+        // 把 "$if" / "$repeat" 等指令 key 单独标（放前面优先匹配）
         [
           /"(\$if|\$then|\$else|\$repeat|\$set|\$switch|\$raw)"/,
           'type.identifier',
         ],
+        // JSON 属性名 key 单独着色（蓝色），与字符串值（暗红）区分
+        [/"([^"\\]|\\.)*"(?=\s*:)/, 'key'],
         [/"/, { token: 'string.quote', next: '@string' }],
         [/[{}\[\],:]/, 'delimiter'],
       ],
@@ -122,6 +148,21 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
         [/-?\d+(\.\d+)?/, 'number'],
         [/[+\-*/%=!<>|&?:.,()\[\]]/, 'operator'],
       ],
+      xmlComment: [
+        [/-->/, { token: 'comment', next: '@pop' }],
+        [/[^-]+/, 'comment'],
+        [/./, 'comment'],
+      ],
+      xmlDecl: [
+        [/\?>/, { token: 'comment', next: '@pop' }],
+        [/[^?]+/, 'comment'],
+        [/./, 'comment'],
+      ],
+      xmlCdata: [
+        [/\]\]>/, { token: 'comment', next: '@pop' }],
+        [/[^\]]+/, 'comment'],
+        [/./, 'comment'],
+      ],
     },
   })
 
@@ -133,6 +174,13 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
       { token: 'support.function', foreground: 'c18401' },
       { token: 'variable', foreground: '0184bc' },
       { token: 'type.identifier', foreground: 'a626a4', fontStyle: 'italic' },
+      { token: 'key', foreground: '0451a5' },
+      { token: 'tag', foreground: '0451a5' },
+      { token: 'attribute.name', foreground: '6f42c1' },
+      { token: 'attribute.value', foreground: 'a31515' },
+      { token: 'string', foreground: 'a31515' },
+      { token: 'number', foreground: '098658' },
+      { token: 'keyword', foreground: '0000ff' },
       { token: 'comment', foreground: '8e908c', fontStyle: 'italic' },
     ],
     colors: {},
@@ -383,6 +431,69 @@ function monacoSupported(): boolean {
   }
 }
 
+/**
+ * Postman 式变量药丸：把每个 ${...} 整段标上浅橙圆角底。
+ * - 括号配对扫描（支持嵌套 ${}，跳过引号内 }），未闭合的标红虚线底
+ * - 只画背景 + 圆角，内部函数名/变量的 token 颜色保留
+ * - 内容变化后 debounce 250ms 重刷，避免每键一次全量扫描
+ */
+function refreshVarDecorations() {
+  if (!editor || !monaco) return
+  const model = editor.getModel()
+  if (!model) return
+  const text = model.getValue()
+  const decorations: MonacoType.editor.IModelDeltaDecoration[] = []
+  let i = 0
+  while (i < text.length) {
+    const open = text.indexOf('${', i)
+    if (open < 0) break
+    let depth = 1
+    let j = open + 2
+    let inS = false
+    let inD = false
+    while (j < text.length && depth > 0) {
+      const ch = text[j]
+      if (inS) {
+        if (ch === '\\') j++
+        else if (ch === "'") inS = false
+      } else if (inD) {
+        if (ch === '\\') j++
+        else if (ch === '"') inD = false
+      } else if (ch === "'") inS = true
+      else if (ch === '"') inD = true
+      else if (ch === '$' && text[j + 1] === '{') {
+        depth++
+        j++
+      } else if (ch === '}') depth--
+      j++
+    }
+    if (depth === 0) {
+      decorations.push({
+        range: monaco.Range.fromPositions(
+          model.getPositionAt(open),
+          model.getPositionAt(j),
+        ),
+        options: { inlineClassName: 'mpt-var-pill' },
+      })
+      i = j
+    } else {
+      decorations.push({
+        range: monaco.Range.fromPositions(
+          model.getPositionAt(open),
+          model.getPositionAt(text.length),
+        ),
+        options: { inlineClassName: 'mpt-var-pill mpt-var-unclosed' },
+      })
+      break
+    }
+  }
+  varDecoIds = editor.deltaDecorations(varDecoIds, decorations)
+}
+function scheduleVarDecorations() {
+  if (varDecoTimer) clearTimeout(varDecoTimer)
+  varDecoTimer = setTimeout(refreshVarDecorations, 250)
+}
+
 onMounted(async () => {
   if (!monacoSupported()) {
     monacoOk.value = false
@@ -427,15 +538,18 @@ onMounted(async () => {
   })
 
   editor.onDidChangeModelContent(() => {
+    scheduleVarDecorations()
     if (isSettingProgrammatically) {
       isSettingProgrammatically = false
       return
     }
     emit('update:modelValue', editor?.getValue() ?? '')
   })
+  refreshVarDecorations()
 })
 
 onBeforeUnmount(() => {
+  if (varDecoTimer) clearTimeout(varDecoTimer)
   editor?.dispose()
   editor = null
 })
@@ -569,6 +683,17 @@ defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers })
   border: 1px solid #ebeef5;
   border-radius: 4px;
   overflow: hidden;
+}
+/* Postman 式变量药丸：${...} 浅橙底 + 圆角；未闭合标红虚线底 */
+:deep(.mpt-var-pill) {
+  background: rgba(249, 115, 22, 0.16);
+  border-radius: 4px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+:deep(.mpt-var-unclosed) {
+  background: rgba(244, 63, 94, 0.13);
+  border-bottom: 1px dashed #f43f5e;
 }
 .tpl-fallback {
   flex: 1;

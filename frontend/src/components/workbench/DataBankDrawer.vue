@@ -17,47 +17,7 @@
     @open="onOpen"
   >
     <el-tabs v-model="activeTab">
-      <!-- ============ 数据源 ============ -->
-      <el-tab-pane label="数据源" name="datasources">
-        <div class="db-toolbar">
-          <el-button v-if="!readonly" size="small" type="primary" @click="openDsDialog()">
-            <el-icon><plus /></el-icon>新建数据源
-          </el-button>
-          <span class="db-hint">数据库连接配置归数据银行管理；密码加密存储、永不回显。</span>
-        </div>
-        <el-table :data="datasources" size="small" border>
-          <el-table-column prop="name" label="名称" min-width="120" />
-          <el-table-column label="地址" min-width="160">
-            <template #default="{ row }">{{ row.host }}:{{ row.port }}</template>
-          </el-table-column>
-          <el-table-column prop="database_name" label="数据库" min-width="110" />
-          <el-table-column prop="username" label="用户" min-width="90" />
-          <el-table-column prop="description" label="备注" min-width="120" show-overflow-tooltip />
-          <el-table-column label="操作" width="150" fixed="right" align="center">
-            <template #default="{ row }">
-              <div class="ai-ops">
-                <el-tooltip content="测试连接" placement="top">
-                  <button type="button" class="ai-op" :class="{ loading: testingId === row.id }"
-                    :disabled="testingId === row.id" @click="onTestDs(row)">
-                    <el-icon v-if="testingId !== row.id" :size="18"><connection /></el-icon>
-                  </button>
-                </el-tooltip>
-                <el-tooltip v-if="!readonly" content="编辑" placement="top">
-                  <button type="button" class="ai-op" @click="openDsDialog(row)">
-                    <el-icon :size="18"><edit /></el-icon>
-                  </button>
-                </el-tooltip>
-                <el-tooltip v-if="!readonly" content="删除" placement="top">
-                  <button type="button" class="ai-op is-danger" @click="onDeleteDs(row)">
-                    <el-icon :size="18"><delete /></el-icon>
-                  </button>
-                </el-tooltip>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-tab-pane>
-
+      
       <!-- ============ 操作 ============ -->
       <el-tab-pane :label="`操作（${operations.length}）`" name="operations">
         <div class="db-toolbar">
@@ -172,121 +132,9 @@
         </el-table>
       </el-tab-pane>
 
-      <!-- ============ AI 配置（数据银行） ============ -->
-      <el-tab-pane label="AI 配置" name="ai">
-        <div class="db-toolbar">
-          <el-button v-if="!readonly" size="small" type="primary" @click="openAiDialog()">
-            <el-icon><plus /></el-icon>新建 AI 配置
-          </el-button>
-          <span class="db-hint">
-            生效优先级：项目激活配置 &gt; 公共激活配置 &gt; 环境变量。公共配置仅管理员可改，key 加密存储、永不回显。
-          </span>
-        </div>
-        <el-table :data="aiConfigs" size="small" border>
-          <el-table-column prop="name" label="名称" min-width="110" />
-          <el-table-column label="作用域" width="80">
-            <template #default="{ row }">
-              <el-tag size="small" :type="row.scope === 'public' ? 'info' : 'success'">
-                {{ row.scope === 'public' ? '公共' : '项目' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="model" label="模型" min-width="120" show-overflow-tooltip />
-          <el-table-column label="API 地址" min-width="170" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.base_url }}</template>
-          </el-table-column>
-          <el-table-column label="状态" width="80">
-            <template #default="{ row }">
-              <el-tag v-if="row.is_active" size="small" type="success">已激活</el-tag>
-              <el-tag v-else size="small" type="info">备用</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="思考" width="90">
-            <template #default="{ row }">
-              <el-switch
-                v-if="row.thinking_meta?.supported"
-                size="small"
-                :model-value="(row.thinking_meta?.preferred || 'on') !== 'off'"
-                active-text="思考"
-                inline-prompt
-                @change="(v: boolean) => onToggleThinking(row, !v)"
-              />
-              <span v-else-if="row.thinking_meta && !row.thinking_meta.supported" class="ai-no-think">不支持</span>
-              <span v-else class="ai-no-think">自动探测</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="150" fixed="right" align="center">
-            <template #default="{ row }">
-              <div class="ai-ops">
-                <el-tooltip content="测试连通" placement="top">
-                  <button type="button" class="ai-op" :class="{ loading: testingAiId === row.id }"
-                    :disabled="testingAiId === row.id" @click="onTestAi(row)">
-                    <el-icon :size="18"><connection /></el-icon>
-                  </button>
-                </el-tooltip>
-                <el-tooltip v-if="!row.is_active" content="激活" placement="top">
-                  <button v-if="!readonly" type="button" class="ai-op is-success" @click="onActivateAi(row)">
-                    <el-icon :size="18"><circle-check /></el-icon>
-                  </button>
-                </el-tooltip>
-                <el-tooltip v-if="!readonly" content="编辑" placement="top">
-                  <button type="button" class="ai-op" @click="openAiDialog(row)">
-                    <el-icon :size="18"><edit /></el-icon>
-                  </button>
-                </el-tooltip>
-                <el-tooltip v-if="!readonly" content="删除" placement="top">
-                  <button type="button" class="ai-op is-danger" @click="onDeleteAi(row)">
-                    <el-icon :size="18"><delete /></el-icon>
-                  </button>
-                </el-tooltip>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-      </el-tab-pane>
-    </el-tabs>
+          </el-tabs>
 
-    <!-- 数据源编辑对话框 -->
-    <el-dialog v-model="dsDialogVisible" :title="dsForm.id ? '编辑数据源' : '新建数据源'" width="520px" append-to-body :close-on-click-modal="false">
-      <el-form :model="dsForm" label-width="90px" size="small">
-        <el-form-item label="名称" required>
-          <el-input v-model="dsForm.name" maxlength="100" />
-        </el-form-item>
-        <el-form-item label="类型">
-          <el-select v-model="dsForm.db_type" @change="onDsTypeChange">
-            <el-option label="MySQL" value="mysql" />
-            <el-option label="PostgreSQL" value="postgres" />
-            <el-option label="SQLite（本地文件）" value="sqlite" />
-            <el-option label="Redis（只读命令）" value="redis" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="主机" required>
-          <el-input v-model="dsForm.host" placeholder="127.0.0.1" />
-        </el-form-item>
-        <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="端口" required>
-          <el-input-number v-model="dsForm.port" :min="1" :max="65535" />
-        </el-form-item>
-        <el-form-item :label="dsForm.db_type === 'redis' ? '库编号' : '数据库'" required>
-          <el-input v-model="dsForm.database_name"
-            :placeholder="dsForm.db_type === 'redis' ? '0（db index）' : dsForm.db_type === 'sqlite' ? '/data/app.db 或 :memory:' : ''" />
-        </el-form-item>
-        <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="用户名" :required="dsForm.db_type !== 'redis'">
-          <el-input v-model="dsForm.username" :placeholder="dsForm.db_type === 'redis' ? '无密码可留空' : ''" />
-        </el-form-item>
-        <el-form-item v-if="dsForm.db_type !== 'sqlite'" :label="dsForm.id ? '新密码' : '密码'" :required="!dsForm.id && dsForm.db_type !== 'redis'">
-          <el-input v-model="dsForm.password" type="password" show-password
-            :placeholder="dsForm.id ? '留空表示不修改' : dsForm.db_type === 'redis' ? '无密码留空' : ''" />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="dsForm.description" type="textarea" :rows="2" maxlength="500" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button size="small" @click="dsDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="onSaveDs">保存</el-button>
-      </template>
-    </el-dialog>
-
+    
     <!-- 操作编辑对话框 -->
     <el-dialog v-model="opDialogVisible" :title="opForm.id ? '编辑操作' : '新建操作'" width="680px" append-to-body :close-on-click-modal="false">
       <el-form :model="opForm" label-width="90px" size="small">
@@ -402,45 +250,7 @@
         <el-button size="small" type="primary" :loading="saving" @click="onSaveVar">保存</el-button>
       </template>
     </el-dialog>
-    <!-- AI 配置编辑对话框 -->
-    <el-dialog v-model="aiDialogVisible" :title="aiForm.id ? '编辑 AI 配置' : '新建 AI 配置'" width="560px" append-to-body :close-on-click-modal="false">
-      <el-form :model="aiForm" label-width="90px" size="small">
-        <el-form-item label="名称" required>
-          <el-input v-model="aiForm.name" maxlength="100" placeholder="如：DeepSeek 主力 / 通义千问" />
-        </el-form-item>
-        <el-form-item label="作用域" required>
-          <el-radio-group v-model="aiForm.scope">
-            <el-radio-button value="public">公共（管理员）</el-radio-button>
-            <el-radio-button value="project">本项目</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="API 地址" required>
-          <el-input v-model="aiForm.base_url" placeholder="https://api.deepseek.com/v1" />
-        </el-form-item>
-        <el-form-item :label="aiForm.id ? '新 Key' : 'API Key'" :required="!aiForm.id">
-          <el-input v-model="aiForm.api_key" type="password" show-password
-            :placeholder="aiForm.id ? '留空表示不修改' : ''" />
-        </el-form-item>
-        <el-form-item label="模型" required>
-          <el-input v-model="aiForm.model" placeholder="deepseek-chat / qwen-plus / glm-4 等" />
-        </el-form-item>
-        <el-form-item label="超时(秒)">
-          <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="aiForm.remark" type="textarea" :rows="2" maxlength="500" />
-        </el-form-item>
-        <el-form-item v-if="!aiForm.id" label="激活">
-          <el-switch v-model="aiForm.activate" />
-          <span class="db-hint" style="margin-left:8px">保存后立即作为{{ aiForm.scope === 'public' ? '公共' : '本项目' }}生效配置</span>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button size="small" @click="aiDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
-      </template>
-    </el-dialog>
-    <!-- AI 生成 SQL 对话框 -->
+        <!-- AI 生成 SQL 对话框 -->
     <el-dialog v-model="aiSqlVisible" title="AI 生成 SQL" width="640px" append-to-body :close-on-click-modal="false">
       <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
         title="AI 未启用"
@@ -498,18 +308,12 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { encryptField, withFreshPubkey } from '@/api/crypto'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
-import { Connection, CircleCheck, Delete, Edit, Plus, Promotion, VideoPlay } from '@element-plus/icons-vue'
+import { Connection, Delete, Edit, Plus, Promotion, VideoPlay } from '@element-plus/icons-vue'
 import {
-  activateAIConfig,
-  createAIConfig,
-  createDataSource,
   createOperation,
   createVariable,
-  deleteAIConfig,
-  deleteDataSource,
   deleteOperation,
   deleteVariable,
-  listAIConfigs,
   listDataSources,
   listOperations,
   listVariables,
@@ -545,26 +349,23 @@ const emit = defineEmits<{
   (e: 'changed'): void
 }>()
 
-const activeTab = ref('datasources')
+const activeTab = ref('operations')
 const datasources = ref<DataSource[]>([])
 const operations = ref<BankOperation[]>([])
 const variables = ref<BankVariable[]>([])
-const aiConfigs = ref<AIConfigItem[]>([])
 const saving = ref(false)
 const testingId = ref<number | null>(null)
 const runningId = ref<number | null>(null)
 
 async function reload() {
-  const [ds, ops, vars, ais] = await Promise.all([
+  const [ds, ops, vars] = await Promise.all([
     listDataSources(props.projectId),
     listOperations(props.projectId),
     listVariables(props.projectId),
-    listAIConfigs(),
   ])
   datasources.value = ds.data
   operations.value = ops.data
   variables.value = vars.data
-  aiConfigs.value = ais.data
   try {
     usage.value = (await getBankUsage(props.projectId)).data
   } catch { /* 看板失败不挡主列表 */ }
@@ -588,88 +389,6 @@ onMounted(() => {
 })
 
 // ---- 数据源 ----
-const dsDialogVisible = ref(false)
-const dsForm = ref<Partial<DataSourcePayload> & { id?: number; password?: string }>({})
-
-function openDsDialog(row?: DataSource) {
-  dsForm.value = row
-    ? { id: row.id, name: row.name, db_type: row.db_type, host: row.host, port: row.port,
-        database_name: row.database_name, username: row.username, password: '', description: row.description }
-    : { db_type: 'mysql', port: 3306, password: '' }
-  dsDialogVisible.value = true
-}
-
-// 类型切换联动默认端口；sqlite 无端口/账密，redis 默认 6379
-const DS_DEFAULT_PORTS: Record<string, number | null> = { mysql: 3306, postgres: 5432, redis: 6379, sqlite: null }
-function onDsTypeChange() {
-  const t = dsForm.value.db_type || 'mysql'
-  dsForm.value.port = DS_DEFAULT_PORTS[t] ?? undefined as unknown as number
-  if (t === 'sqlite') {
-    dsForm.value.host = dsForm.value.host || 'localhost'
-    dsForm.value.username = dsForm.value.username || '-'
-    dsForm.value.password = '-'
-  } else if (t === 'redis' && !dsForm.value.id) {
-    dsForm.value.username = dsForm.value.username || ''
-  }
-}
-
-async function onSaveDs() {
-  if (props.readonly) return
-  saving.value = true
-  try {
-    const f = dsForm.value
-    await withFreshPubkey(async () => {
-      // password 传输加密：RSA-OAEP 密文提交（明文不过线）
-      const pwEnc = await encryptField(f.password)
-      if (f.id) {
-        const payload = { ...f } as Record<string, unknown>
-        if (!f.password) delete payload.password
-        delete payload.password
-        if (pwEnc) {
-          payload.password_cipher = pwEnc.cipher
-          payload.key_id = pwEnc.key_id
-        }
-        await updateDataSource(props.projectId, f.id, payload)
-      } else if (pwEnc) {
-        const payload = { ...f } as Record<string, unknown>
-        delete payload.password
-        payload.password_cipher = pwEnc.cipher
-        payload.key_id = pwEnc.key_id
-        await createDataSource(props.projectId, payload as Required<DataSourcePayload>)
-      } else {
-        // 公钥获取失败等极端场景：明文直传兜底（兼容明文协议）
-        await createDataSource(props.projectId, f as Required<DataSourcePayload>)
-      }
-    })
-    ElMessage.success('数据源已保存')
-    dsDialogVisible.value = false
-    await reload()
-    emit('changed')
-  } finally {
-    saving.value = false
-  }
-}
-
-async function onDeleteDs(row: DataSource) {
-  if (props.readonly) return
-  if (!(await confirmAction(`删除数据源「${row.name}」？引用它的操作将缺少数据源（执行时会失败），可重新编辑绑定。`, '删除确认'))) return
-  await deleteDataSource(props.projectId, row.id)
-  ElMessage.success('已删除')
-  await reload()
-  emit('changed')
-}
-
-async function onTestDs(row: DataSource) {
-  testingId.value = row.id
-  try {
-    const { data } = await testDataSource(props.projectId, row.id)
-    if (data.ok) ElMessage.success('连接成功')
-    else ElMessage.error(`连接失败：${JSON.stringify(data.detail)}`)
-  } finally {
-    testingId.value = null
-  }
-}
-
 // ---- 操作 ----
 const opDialogVisible = ref(false)
 const opForm = ref<Partial<BankOperation> & { captureRules: { var: string; path: string }[]; httpHeadersText: string }>(
@@ -823,105 +542,6 @@ async function onDeleteVar(row: BankVariable) {
   if (props.readonly) return
   if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
   await deleteVariable(props.projectId, row.id)
-  ElMessage.success('已删除')
-  await reload()
-  emit('changed')
-}
-
-// ---- AI 配置（数据银行） ----
-const testingAiId = ref<number | null>(null)
-const aiDialogVisible = ref(false)
-const aiForm = ref<Partial<AIConfigPayload> & { id?: number; activate?: boolean }>({})
-
-function openAiDialog(row?: AIConfigItem) {
-  aiForm.value = row
-    ? {
-        id: row.id,
-        name: row.name,
-        scope: row.scope,
-        project_id: row.project_id,
-        base_url: row.base_url,
-        api_key: '',
-        model: row.model,
-        timeout_s: row.timeout_s,
-        remark: row.remark,
-      }
-    : { scope: 'public', timeout_s: 60, api_key: '', activate: true }
-  aiDialogVisible.value = true
-}
-
-/** 思考开关切换（仅已探测支持的配置展示）：写入 thinking_meta.preferred */
-async function onToggleThinking(row: AIConfigItem, disable: boolean) {
-  const meta = { ...(row.thinking_meta || {}), preferred: disable ? 'off' : 'on' }
-  await updateAIConfig(row.id, { thinking_meta: meta } as Partial<AIConfigPayload>)
-  row.thinking_meta = meta
-  ElMessage.success(disable ? '已关闭思考模式（提速）' : '已开启思考模式')
-}
-
-async function onSaveAi() {
-  if (props.readonly) return
-  saving.value = true
-  try {
-    const f = aiForm.value
-    const payload: Record<string, unknown> = {
-      name: f.name,
-      scope: f.scope,
-      base_url: (f.base_url || '').trim(),
-      model: f.model,
-      timeout_s: f.timeout_s,
-      remark: f.remark,
-    }
-    if (f.scope === 'project') payload.project_id = props.projectId
-    // api_key 传输加密：RSA-OAEP 公钥加密后以 {api_key_cipher, key_id} 提交
-    await withFreshPubkey(async () => {
-      const aiEnc = await encryptField(f.api_key)
-      if (aiEnc) {
-        payload.api_key_cipher = aiEnc.cipher
-        payload.key_id = aiEnc.key_id
-      }
-      if (f.id) {
-        await updateAIConfig(f.id, payload)
-      } else {
-        payload.activate = f.activate !== false
-        await createAIConfig(payload as unknown as AIConfigPayload)
-      }
-    })
-    ElMessage.success('AI 配置已保存')
-    aiDialogVisible.value = false
-    await reload()
-    emit('changed')
-  } finally {
-    saving.value = false
-  }
-}
-
-async function onTestAi(row: AIConfigItem) {
-  testingAiId.value = row.id
-  try {
-    const { data } = await testAIConfigConnectivity(row.id)
-    if (data.ok) {
-      const models = data.models.length ? `，可用模型（前 ${data.models.length} 个）：${data.models.join('、')}` : ''
-      ElMessage.success(`连通成功（${data.url}）${models}`)
-    } else {
-      ElMessageBox.alert(data.detail || '连通失败', `「${row.name}」连通失败`, { type: 'error' })
-    }
-  } finally {
-    testingAiId.value = null
-  }
-}
-
-async function onActivateAi(row: AIConfigItem) {
-  if (props.readonly) return
-  await activateAIConfig(row.id)
-  ElMessage.success(`已激活「${row.name}」`)
-  await reload()
-  emit('changed')
-}
-
-async function onDeleteAi(row: AIConfigItem) {
-  if (props.readonly) return
-  if (!(await confirmAction(`删除 AI 配置「${row.name}」？正在使用它的项目将回退到其他激活配置或环境变量。`, '删除确认'))) return
-  await deleteAIConfig(row.id)
   ElMessage.success('已删除')
   await reload()
   emit('changed')

@@ -42,6 +42,13 @@ const router = createRouter({
       meta: { requiresAuth: true, requiresAdmin: true },
     },
     {
+      // 系统设置：全局配置项，仅管理员可访问
+      path: '/settings',
+      name: 'settings',
+      component: () => import('@/views/SystemSettingsView.vue'),
+      meta: { requiresAuth: true, requiresAdmin: true },
+    },
+    {
       path: '/projects/:id',
       name: 'project-settings',
       component: () => import('@/views/ProjectSettingsView.vue'),

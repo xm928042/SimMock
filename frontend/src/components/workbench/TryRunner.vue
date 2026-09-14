@@ -31,6 +31,9 @@
       >
         <template #title>真实发送（写日志{{ (risks || []).length > 1 ? '、可能外呼' : '' }}）：{{ (risks || []).join('；') }}</template>
       </el-alert>
+      <el-tooltip content="粘贴 curl / wget / PowerShell / fetch / HTTP 报文 / URL / JSON，自动解析并填入上方字段" placement="top">
+        <el-button plain @click="openImport">粘贴导入</el-button>
+      </el-tooltip>
       <el-tooltip content="用当前模拟请求真打一次 Mock 端点，查看完整响应" placement="top">
         <el-button
           type="primary"
@@ -44,10 +47,10 @@
         <el-button plain :loading="dryRunning" @click="onDryRun">仅匹配</el-button>
       </el-tooltip>
       <el-tooltip content="不关抽屉，按当前模板重新预填（只补缺项）" placement="top">
-        <el-button plain size="small" @click="emit('refill', 'merge')">重填·补缺</el-button>
+        <el-button plain size="small" class="nowrap-btn" @click="emit('refill', 'merge')">补缺重填</el-button>
       </el-tooltip>
       <el-tooltip content="不关抽屉，按当前模板重新预填并覆盖已有值" placement="top">
-        <el-button plain size="small" @click="emit('refill', 'overwrite')">重填·覆盖</el-button>
+        <el-button plain size="small" class="nowrap-btn" @click="emit('refill', 'overwrite')">覆盖重填</el-button>
       </el-tooltip>
     </div>
 
@@ -139,6 +142,55 @@
         </div>
       </div>
     </section>
+    <!-- 粘贴导入：外部复制的请求描述 → 解析预览 → 补缺/覆盖填入模拟上下文 -->
+    <el-dialog
+      v-model="importOpen"
+      title="粘贴导入"
+      width="640px"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <div class="imp-desc">支持 curl、wget、PowerShell（Invoke-RestMethod / irm）、fetch、HTTP 报文、纯 URL、纯 JSON，自动识别。绝对 URL 的 host 会被去掉（试一试固定打 Mock 端点）。</div>
+      <el-input
+        v-model="importText"
+        type="textarea"
+        :rows="7"
+        placeholder="例如：curl -X POST 'http://host/api/orders?tab=2' -H 'Content-Type: application/json' -d '{&quot;name&quot;:&quot;a&quot;}'"
+      />
+      <div class="imp-bar">
+        <el-button size="small" plain @click="pasteFromClipboard">从剪贴板粘贴</el-button>
+        <el-tag v-if="importText.trim()" size="small" :type="importResult.format === 'unknown' ? 'danger' : 'success'">
+          {{ IMPORT_FORMAT_LABEL[importResult.format] }}
+        </el-tag>
+      </div>
+      <div v-if="importText.trim() && importResult.format !== 'unknown'" class="imp-preview">
+        <div class="imp-row"><span class="imp-k">method</span><span class="imp-v">{{ importResult.parsed.method || '（保持不变）' }}</span></div>
+        <div class="imp-row"><span class="imp-k">path</span><span class="imp-v">{{ importResult.parsed.path || '（保持不变）' }}</span></div>
+        <div class="imp-row"><span class="imp-k">headers</span><span class="imp-v">{{ fmtKv(importResult.parsed.headers) }}</span></div>
+        <div class="imp-row"><span class="imp-k">query</span><span class="imp-v">{{ fmtKv(importResult.parsed.query) }}</span></div>
+        <div class="imp-row"><span class="imp-k">body</span><span class="imp-v imp-body">{{ importResult.parsed.body || '（保持不变）' }}</span></div>
+      </div>
+      <el-alert
+        v-for="(w, i) in importResult.warnings"
+        :key="i"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="imp-warn"
+      >
+        <template #title>{{ w }}</template>
+      </el-alert>
+      <template #footer>
+        <div class="imp-footer">
+          <span class="imp-foot-hint">补缺：只填空项；覆盖：解析出的字段整体替换</span>
+          <span class="imp-foot-btns">
+            <el-button @click="importOpen = false">取消</el-button>
+            <el-button plain :disabled="!hasImportContent" @click="applyImport('merge')">补缺填入</el-button>
+            <el-button type="primary" plain :disabled="!hasImportContent" @click="applyImport('overwrite')">覆盖填入</el-button>
+          </span>
+        </div>
+      </template>
+    </el-dialog>
   </el-drawer>
 </template>
 
@@ -150,6 +202,7 @@ import type { RequestCtx } from '@/api/template'
 import { matchTestExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
 import { copyToClipboard } from '@/utils/clipboard'
+import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
 
 const props = defineProps<{
   visible: boolean
@@ -297,6 +350,65 @@ function fmtTime(t: number): string {
   const p = (n: number) => String(n).padStart(2, '0')
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
+/* 粘贴导入：curl / wget / PowerShell / fetch / HTTP 报文 / URL / JSON → 模拟上下文 */
+const importOpen = ref(false)
+const importText = ref('')
+const importResult = computed(() => parseImport(importText.value))
+const hasImportContent = computed(() => {
+  const p = importResult.value.parsed
+  return !!(
+    p.method || p.path || (p.headers && Object.keys(p.headers).length) ||
+    (p.query && Object.keys(p.query).length) || p.body
+  )
+})
+function openImport() {
+  importText.value = ''
+  importOpen.value = true
+}
+async function pasteFromClipboard() {
+  try {
+    importText.value = await navigator.clipboard.readText()
+    if (!importText.value.trim()) ElMessage.info('剪贴板是空的')
+  } catch {
+    ElMessage.error('读取剪贴板失败，请手动粘贴（浏览器可能没给权限）')
+  }
+}
+function fmtKv(m?: Record<string, string>): string {
+  const es = Object.entries(m || {})
+  if (!es.length) return '（保持不变）'
+  const shown = es.slice(0, 4).map(([k, v]) => `${k}=${v}`).join('；')
+  return es.length > 4 ? `${shown}；等共 ${es.length} 项` : shown
+}
+function applyImport(mode: 'merge' | 'overwrite') {
+  const p = importResult.value.parsed
+  const cur = localCtx.value
+  if (mode === 'overwrite') {
+    // 解析出的字段整体替换，没解析出的保留原值
+    localCtx.value = {
+      method: p.method || cur.method,
+      path: p.path || cur.path,
+      headers: p.headers ? { ...p.headers } : { ...(cur.headers || {}) },
+      query: p.query ? { ...p.query } : { ...(cur.query || {}) },
+      path_params: { ...(cur.path_params || {}) },
+      body: p.body ?? cur.body,
+      client_ip: cur.client_ip ?? '',
+    }
+  } else {
+    // 合并：headers/query 合并（导入优先）；method/path/body 只填空项，不冲掉已有值
+    localCtx.value = {
+      method: p.method && !cur.method ? p.method : cur.method,
+      path: p.path && (!cur.path || cur.path === '/') ? p.path : cur.path,
+      headers: { ...(cur.headers || {}), ...(p.headers || {}) },
+      query: { ...(cur.query || {}), ...(p.query || {}) },
+      path_params: { ...(cur.path_params || {}) },
+      body: p.body !== undefined && !cur.body ? p.body : cur.body,
+      client_ip: cur.client_ip ?? '',
+    }
+  }
+  importOpen.value = false
+  ElMessage.success(mode === 'merge' ? '已补缺填入模拟请求' : '已覆盖填入模拟请求')
+}
+
 const sending = ref(false)
 const sendResult = ref<SendResp | null>(null)
 
@@ -469,12 +581,27 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
 .match-alert { margin-top: 8px; }
 /* REQ-017：外呼风险提示与 dry-run 结果 */
 .try-risk, .dry-result { margin-bottom: 8px; }
+/* 粘贴导入弹窗 */
+.imp-desc { font-size: 12px; color: #909399; margin-bottom: 8px; line-height: 1.5; }
+.imp-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.imp-preview { border: 1px solid #ebeef5; border-radius: 4px; padding: 8px 10px; margin-bottom: 8px; }
+.imp-row { display: flex; gap: 8px; font-size: 12px; padding: 2px 0; }
+.imp-k { flex: 0 0 64px; color: #909399; }
+.imp-v { flex: 1; color: #303133; word-break: break-all; }
+.imp-body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; max-height: 120px; overflow: auto; white-space: pre-wrap; }
+.imp-warn { margin-bottom: 6px; }
+.imp-footer { display: flex; align-items: center; gap: 8px; }
+.imp-foot-hint { flex: 1 1 auto; min-width: 0; font-size: 12px; color: #909399; text-align: left; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.imp-foot-btns { flex-shrink: 0; display: flex; gap: 8px; align-items: center; }
+.imp-foot-btns .el-button { white-space: nowrap; flex-shrink: 0; margin-left: 0; }
+.nowrap-btn { white-space: nowrap; flex-shrink: 0; }
 /* REQ-014：命中链 */
 .dry-chain { margin-top: 6px; border-top: 1px dashed #ebeef5; padding-top: 6px; }
 .dry-chain-row { display: flex; justify-content: space-between; font-size: 12px; padding: 1px 0; color: #909399; }
 .dry-chain-row.is-hit { color: #67c23a; font-weight: 600; }
 .dry-score { flex-shrink: 0; margin-left: 8px; }
-.action-bar { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+.action-bar { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; }
+.action-bar .el-button { white-space: nowrap; flex-shrink: 0; }
 .action-bar .try-risk { flex: 1 1 100%; }
 /* REQ-019：历史试跑 */
 .try-history { margin-top: 10px; border-top: 1px dashed #ebeef5; padding-top: 8px; }
