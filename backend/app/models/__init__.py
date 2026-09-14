@@ -13,10 +13,13 @@ from app.models.example_version import ExampleVersion
 from app.models.request_log import RequestLog
 from app.models.audit_log import AuditLog
 from app.models.data_source import DataSource
+from app.models.datasource_preset import DataSourcePreset
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
 from app.models.ai_config import AIConfig
+from app.models.ai_provider import AIProvider
 from app.models.ai_conversation import AIConversation, AIMessage
+from app.models.system_setting import SystemSetting
 
 __all__ = [
     "User",
@@ -30,9 +33,12 @@ __all__ = [
     "RequestLog",
     "AuditLog",
     "DataSource",
+    "DataSourcePreset",
     "BankOperation",
     "BankVariable",
     "AIConfig",
+    "AIProvider",
     "AIConversation",
     "AIMessage",
+    "SystemSetting",
 ]
