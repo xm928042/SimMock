@@ -77,6 +77,21 @@ CREATE TABLE mockplat_project_members (
   UNIQUE KEY uk_mockplat_project_user (project_id, user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 项目 API 令牌（CI 服务账号；token_hash 唯一，明文只显示一次）
+CREATE TABLE mockplat_project_tokens (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  name VARCHAR(100) NOT NULL,
+  token_hash VARCHAR(64) NOT NULL,
+  scopes VARCHAR(16) NOT NULL,
+  expires_at DATETIME NULL,
+  revoked TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY ix_mockplat_project_tokens_token_hash (token_hash),
+  KEY ix_mockplat_project_tokens_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE mockplat_directories (
   id INT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,
@@ -114,6 +129,8 @@ CREATE TABLE mockplat_api_examples (
   match_headers JSON NULL,
   match_query JSON NULL,
   match_body JSON NULL,
+  match_mode VARCHAR(8) NOT NULL DEFAULT 'all',
+  match_path_params JSON NULL,
   status_code INT NOT NULL DEFAULT 200,
   response_headers JSON NULL,
   response_body MEDIUMTEXT NULL,
@@ -147,6 +164,8 @@ CREATE TABLE mockplat_request_logs (
   response_headers JSON NULL,
   response_body TEXT NULL,
   latency_ms INT NULL,
+  delay_ms INT NULL,
+  total_ms INT NULL,
   client_ip VARCHAR(50) NULL,
   matched_rule VARCHAR(100) NULL,
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
@@ -186,7 +205,7 @@ CREATE TABLE mockplat_data_sources (
   name VARCHAR(100) NOT NULL,
   db_type VARCHAR(20) NOT NULL DEFAULT 'mysql',
   host VARCHAR(255) NOT NULL,
-  port INT NOT NULL DEFAULT 3306,
+  port INT NULL,
   database_name VARCHAR(100) NOT NULL,
   username VARCHAR(100) NOT NULL,
   password_enc MEDIUMTEXT NOT NULL,
