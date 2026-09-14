@@ -570,6 +570,184 @@ def ai_enabled() -> bool:
     return bool(s.ai_base_url and s.ai_api_key and s.ai_model)
 
 
+async def list_ai_sources(
+    session: AsyncSession, project_id: int
+) -> dict[str, Any]:
+    """助手源切换器数据：默认位 + 项目队列启用行 + 系统默认 + env。
+
+    每项带 enabled/disabled_reason；禁用源前端置灰不可选。
+    返回 {"default_binding_id": int|None, "sources": [...]}。
+    """
+    from app.models.project import Project
+
+    sources: list[dict[str, Any]] = []
+    proj = (await session.execute(
+        select(Project).where(Project.id == project_id)
+    )).scalar_one_or_none()
+    default_bid = getattr(proj, "default_ai_binding_id", None) if proj else None
+    queue = (await session.execute(
+        select(AIConfig)
+        .where(
+            AIConfig.scope == "project",
+            AIConfig.project_id == project_id,
+        )
+        .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
+    )).scalars().all()
+    for row in queue:
+        usable = await _row_usable(session, row)
+        enabled = bool(row.is_enabled and usable)
+        reason = ""
+        if not row.is_enabled:
+            reason = "已禁用"
+        elif not usable:
+            reason = "系统预设已禁用或授权失效"
+        sources.append({
+            "kind": "binding",
+            "binding_id": row.id,
+            "name": row.name,
+            "model": row.model,
+            "is_default": row.id == default_bid,
+            "enabled": enabled,
+            "disabled_reason": reason,
+        })
+    # 系统默认：需配置 ai_default_provider_id + env 有 Key + 预设启用
+    s = get_settings()
+    sys_ok, sys_reason = False, "未配置系统默认供应商"
+    try:
+        from app.models.ai_provider import AIProvider
+        from app.services.system_settings import get_str_setting
+
+        default_pid = await get_str_setting(session, "ai_default_provider_id", "")
+        if default_pid and default_pid.strip().isdigit() and s.ai_api_key:
+            prov = (await session.execute(
+                select(AIProvider).where(AIProvider.id == int(default_pid.strip()))
+            )).scalar_one_or_none()
+            if prov is not None and prov.is_enabled:
+                sys_ok = True
+            elif prov is None:
+                sys_reason = "系统默认供应商不存在"
+            else:
+                sys_reason = "系统默认供应商已禁用"
+        elif not s.ai_api_key:
+            sys_reason = "环境变量无 Key（系统默认需 Key）"
+    except Exception:
+        sys_reason = "系统默认解析失败"
+    sources.append({
+        "kind": "system", "binding_id": None, "name": "系统默认",
+        "model": "", "is_default": False,
+        "enabled": sys_ok, "disabled_reason": "" if sys_ok else sys_reason,
+    })
+    env_ok = bool(s.ai_base_url and s.ai_api_key and s.ai_model)
+    sources.append({
+        "kind": "env", "binding_id": None, "name": "环境变量",
+        "model": s.ai_model or "", "is_default": False,
+        "enabled": env_ok,
+        "disabled_reason": "" if env_ok else "环境变量未配置 MOCKAPI_AI_*",
+    })
+    return {"default_binding_id": default_bid, "sources": sources}
+
+
+async def resolve_with_source(
+    session: AsyncSession, project_id: int | None,
+    source: dict | None,
+) -> tuple["AISettings | None", str]:
+    """按切换器选定源解析：返回 (settings, warning)。
+
+    kind=default → 走正常链路；binding → 指定队列行（不可用则回落链路+warning）；
+    system/env → 强制对应层（不可用则回落链路+warning）。可用性优先，不抛错。
+    """
+    if not source or source.get("kind") in (None, "default"):
+        return await resolve_ai_settings(session, project_id), ""
+    kind = source.get("kind")
+    if kind == "binding":
+        bid = source.get("binding_id")
+        row = None
+        if bid is not None and project_id is not None:
+            row = (await session.execute(
+                select(AIConfig).where(
+                    AIConfig.id == bid,
+                    AIConfig.scope == "project",
+                    AIConfig.project_id == project_id,
+                )
+            )).scalar_one_or_none()
+        if (row is not None and row.is_enabled
+                and await _row_usable(session, row)):
+            try:
+                key = decrypt_secret(row.api_key_enc)
+            except ValueError:
+                key = None
+            if key is not None:
+                return (await _row_settings(session, row, key, "override"), "")
+        fb = await resolve_ai_settings(session, project_id)
+        return fb, f"所选 AI 源「{row.name if row else bid}」不可用，已回落自动解析"
+    if kind in ("system", "env"):
+        # 强制对应层：复用 resolve 的下层逻辑——构造仅该层的解析
+        forced = await _resolve_forced_layer(session, kind)
+        if forced is not None:
+            return forced, ""
+        fb = await resolve_ai_settings(session, project_id)
+        label = "系统默认" if kind == "system" else "环境变量"
+        return fb, f"{label}不可用，已回落自动解析"
+    return await resolve_ai_settings(session, project_id), ""
+
+
+async def _resolve_forced_layer(
+    session: AsyncSession, kind: str
+) -> "AISettings | None":
+    """强制解析 system/env 层（切换器显式选择时）；不可用返回 None。"""
+    from app.services.system_settings import get_str_setting
+
+    s = get_settings()
+    if kind == "system":
+        try:
+            from app.models.ai_provider import AIProvider
+
+            default_pid = await get_str_setting(
+                session, "ai_default_provider_id", "")
+            if default_pid and default_pid.strip().isdigit() and s.ai_api_key:
+                prov = (await session.execute(
+                    select(AIProvider).where(
+                        AIProvider.id == int(default_pid.strip()))
+                )).scalar_one_or_none()
+                if prov is not None and prov.is_enabled:
+                    from app.services.system_settings import get_int_setting
+
+                    timeout_s = await get_int_setting(
+                        session, "ai_timeout_s", prov.default_timeout_s or 60)
+                    return AISettings(
+                        base_url=prov.base_url,
+                        api_key=s.ai_api_key,
+                        model=prov.model,
+                        timeout_s=timeout_s,
+                        source="override",
+                        api_format=_normalize_api_format(
+                            getattr(prov, "api_format", "openai_chat")),
+                        proxy_url=await _effective_proxy_url(
+                            session, getattr(prov, "default_proxy_url", None)),
+                    )
+        except Exception:
+            logger.warning("强制系统默认解析失败", exc_info=True)
+        return None
+    if kind == "env":
+        if s.ai_base_url and s.ai_api_key and s.ai_model:
+            from app.services.system_settings import get_int_setting
+
+            timeout_s = await get_int_setting(
+                session, "ai_timeout_s", s.ai_timeout_s)
+            return AISettings(
+                base_url=s.ai_base_url,
+                api_key=s.ai_api_key,
+                model=s.ai_model,
+                timeout_s=timeout_s,
+                source="override",
+                api_format=_normalize_api_format(
+                    getattr(s, "ai_api_format", "openai_chat")),
+                proxy_url=await _effective_proxy_url(session, None),
+            )
+        return None
+    return None
+
+
 def build_system_prompt(intent: str = "", knowledge_text: str = "",
                         ui_lang: str = "zh") -> str:
     """系统提示词（2026-08-31 知识检索版）。

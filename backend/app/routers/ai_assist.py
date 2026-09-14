@@ -72,6 +72,16 @@ class CurrentAIConfig(BaseModel):
     name: str = ""
     model: str = ""
     base_url: str = ""
+    # 抽屉源切换器默认选中用（None=默认位非队列行）
+    binding_id: int | None = None
+
+
+class AISourceSelect(BaseModel):
+    """助手源切换器选择：default=项目默认位（正常链路）；
+    binding=指定队列行；system=系统默认；env=环境变量。"""
+
+    kind: Literal["default", "binding", "system", "env"] = "default"
+    binding_id: int | None = None
 
 
 class TemplateAssistRequest(BaseModel):
@@ -89,6 +99,8 @@ class TemplateAssistRequest(BaseModel):
     model: str | None = Field(None, max_length=100)
     temperature: float | None = Field(None, ge=0, le=2)
     max_tokens: int | None = Field(None, ge=1, le=32000)
+    # 源切换器（Phase 4）：缺省 default；与 binding_id 二选一（source 优先）
+    source: AISourceSelect | None = None
 
 
 class TemplateAssistResult(BaseModel):
@@ -101,9 +113,44 @@ class TemplateAssistResult(BaseModel):
     error: str | None = None
     attempts: int
     thinking_nodes: list[dict[str, Any]] = Field(default_factory=list, description="生成过程节点（每轮模板产物与错误）")
+    warning: str | None = Field(None, description="源回落等非致命提示（可用性优先不抛错）")
 
 
 # ---- 权限辅助 ----
+
+
+def _source_to_override(source: "AISourceSelect | None") -> dict | None:
+    """源切换器 → generate_sql/assist 的 override（binding 归一为 binding_id；
+    system/env 由调用方先行 resolve_with_source 锁入，此处只透传 binding）。"""
+    if source is None or source.kind == "default":
+        return None
+    if source.kind == "binding" and source.binding_id is not None:
+        return {"binding_id": source.binding_id}
+    return None
+
+
+async def _sql_source_override(
+    session: AsyncSession, project_id: int,
+    source: "AISourceSelect | None",
+) -> dict | None:
+    """SQL 助手的 source → override：binding 透传；system/env 强制层锁入
+    （不可用则回落 None 走正常链路，不抛错）。"""
+    if source is None or source.kind in ("default", "binding"):
+        return _source_to_override(source)
+    from app.services.ai_assist import resolve_with_source
+
+    forced, _ = await resolve_with_source(
+        session, project_id, source.model_dump())
+    if forced is None:
+        return None
+    return {
+        "api_key": forced.api_key,
+        "base_url": forced.base_url,
+        "model": forced.model,
+        "timeout_s": forced.timeout_s,
+        "api_format": forced.api_format,
+        "proxy_url": forced.proxy_url,
+    }
 
 
 async def _can_manage(
@@ -394,6 +441,7 @@ async def current_ai_config(
         name=name,
         model=settings.model,
         base_url=settings.base_url,
+        binding_id=settings.ai_config_id,
     )
 
 
@@ -736,7 +784,16 @@ async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig
         name=name,
         model=settings.model,
         base_url=settings.base_url,
+        binding_id=settings.ai_config_id,
     )
+
+
+@router.get("/projects/{project_id}/ai/sources")
+async def ai_sources(session: SessionDep, project: ProjectDep) -> dict[str, Any]:
+    """助手源切换器数据：默认位 + 队列行 + 系统默认 + env（各带可用性）。"""
+    from app.services.ai_assist import list_ai_sources
+
+    return await list_ai_sources(session, project.id)
 
 
 @router.post(
@@ -772,6 +829,46 @@ async def template_assist(
         return await request.is_disconnected()
 
     try:
+        # Phase 4 源切换器：source 优先于旧 binding_id 覆盖；
+        # source 带 kind=binding 时归一为 binding_id 覆盖
+        src = payload.source.model_dump() if payload.source else None
+        eff_binding = (src.get("binding_id")
+                       if src and src.get("kind") == "binding"
+                       else payload.binding_id)
+        if src and src.get("kind") in ("system", "env"):
+            # system/env 走 resolve_with_source 强制层（带回落+warning）
+            from app.services.ai_assist import resolve_with_source
+
+            forced, src_warning = await resolve_with_source(
+                session, project.id, src)
+            override = {
+                "binding_id": None,
+                "model": None,
+                "temperature": payload.temperature,
+                "max_tokens": payload.max_tokens,
+            }
+            if forced is not None:
+                # 强制层命中：把解析结果锁进 override（纯临时代理覆盖分支）
+                override.update({
+                    "api_key": forced.api_key,
+                    "base_url": forced.base_url,
+                    "model": forced.model,
+                    "timeout_s": forced.timeout_s,
+                    "api_format": forced.api_format,
+                    "proxy_url": forced.proxy_url,
+                })
+        else:
+            src_warning = ""
+            override = {
+                "binding_id": eff_binding,
+                "model": payload.model,
+                "temperature": payload.temperature,
+                "max_tokens": payload.max_tokens,
+            } if (eff_binding is not None or payload.model
+                  or payload.temperature is not None
+                  or payload.max_tokens is not None) else None
+            if src and src.get("kind") == "binding" and eff_binding is None:
+                src_warning = "所选 AI 源无效，已回落自动解析"
         result = await assist(
             session,
             project.id,
@@ -785,15 +882,13 @@ async def template_assist(
             is_disconnected=_disconnected,
             status_key=status_key,
             ui_lang=payload.ui_lang,
-            override={
-                "binding_id": payload.binding_id,
-                "model": payload.model,
-                "temperature": payload.temperature,
-                "max_tokens": payload.max_tokens,
-            } if (payload.binding_id is not None or payload.model
-                  or payload.temperature is not None
-                  or payload.max_tokens is not None) else None,
+            override=override,
         )
+        if src_warning:
+            result["warning"] = (
+                (result.get("warning") + "；" if result.get("warning") else "")
+                + src_warning
+            )
     except GenerationCancelled:
         # 用户点了停止：会话落"已停止"标记，不悬挂生成中状态；
         # 已产生的轮次节点随结果返回（思考过程折叠栏可见）
@@ -841,6 +936,7 @@ class SqlAssistRequest(BaseModel):
     datasource_id: int = Field(..., description="数据银行数据源（用于读表结构 + 本地试运行）")
     max_attempts: int = Field(3, ge=1, le=5)
     conversation_id: int | None = None
+    source: AISourceSelect | None = None
 
 
 class SqlAssistResult(BaseModel):
@@ -883,7 +979,8 @@ async def sql_assist(
             session, payload.conversation_id, project.id, kind="sql"
         )
     result = await generate_sql(
-        session, ds, payload.intent, payload.max_attempts, history=history
+        session, ds, payload.intent, payload.max_attempts, history=history,
+        override=await _sql_source_override(session, project.id, payload.source),
     )
     if conv is None:
         conv = AIConversation(project_id=project.id, kind="sql", title=payload.intent[:50])

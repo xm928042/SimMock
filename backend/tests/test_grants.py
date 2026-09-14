@@ -253,3 +253,77 @@ async def test_write_once_secret_rejected(session):
         r = await c.put(f"/api/v1/projects/{p1.id}/ai-bindings/{bid}",
                         headers=H, json={"priority": 7})
         assert r.status_code == 200, r.text
+
+
+# ---- Phase 4：助手源切换（sources + source 参数） ----
+
+
+async def test_ai_sources_list(session):
+    """sources 列表：队列行 + 系统默认 + env，各带可用性。"""
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import encrypt_secret
+
+    _, _, p1, _ = await _seed(session)
+    session.add(AIConfig(scope="project", project_id=p1.id, name="B1",
+                         base_url="https://b1/v1",
+                         api_key_enc=encrypt_secret("k1"), model="m1",
+                         priority=0, is_enabled=True))
+    await session.commit()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/projects/{p1.id}/ai/sources", headers=_bearer("root"))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        kinds = [s["kind"] for s in body["sources"]]
+        assert "binding" in kinds and "system" in kinds and "env" in kinds
+        b = next(s for s in body["sources"] if s["kind"] == "binding")
+        assert b["enabled"] is True and b["name"] == "B1"
+        # env 未配 → 置灰带原因（测试环境无 MOCKAPI_AI_*）
+        e = next(s for s in body["sources"] if s["kind"] == "env")
+        assert e["enabled"] is False and e["disabled_reason"]
+
+
+async def test_template_assist_source_binding_and_fallback(session, monkeypatch):
+    """source=binding 走指定行；禁用源回落不抛错（warning）。"""
+    import app.services.ai_assist as ai_mod
+    import json as _json
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import encrypt_secret
+
+    _, _, p1, _ = await _seed(session)
+    b1 = AIConfig(scope="project", project_id=p1.id, name="B1",
+                  base_url="https://b1/v1",
+                  api_key_enc=encrypt_secret("k1"), model="m1",
+                  priority=0, is_enabled=True)
+    session.add(b1)
+    await session.commit()
+    await session.refresh(b1)
+
+    seen = {}
+
+    async def _fake_llm(settings, messages):
+        seen["model"] = settings.model
+        seen["source"] = settings.source
+        return _json.dumps({"template": '{"a": 1}', "explain": ""})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _fake_llm)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        # source=binding：走 B1
+        r = await c.post(f"/api/v1/projects/{p1.id}/ai/template-assist", headers=H,
+                         json={"intent": "做模板",
+                               "source": {"kind": "binding", "binding_id": b1.id}})
+        assert r.status_code == 200, r.text
+        assert r.json()["render_ok"] is True
+        assert seen["model"] == "m1" and seen["source"] == "override"
+        assert not r.json().get("warning")
+        # 禁用 B1 后同请求：回落队列（无其他行 → 未启用错，但不挂）
+        b1.is_enabled = False
+        await session.commit()
+        r = await c.post(f"/api/v1/projects/{p1.id}/ai/template-assist", headers=H,
+                         json={"intent": "做模板",
+                               "source": {"kind": "binding", "binding_id": b1.id}})
+        assert r.status_code == 200, r.text
+        # source=env（测试环境未配）：回落 + warning 或未启用错（不断服务）
+        r = await c.post(f"/api/v1/projects/{p1.id}/ai/template-assist", headers=H,
+                         json={"intent": "做模板", "source": {"kind": "env"}})
+        assert r.status_code == 200, r.text
