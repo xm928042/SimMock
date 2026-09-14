@@ -450,6 +450,9 @@
           <el-input v-model="aiSqlIntent" type="textarea" :rows="3"
             placeholder="例如：查最近 10 个注册用户的用户名和创建时间" />
         </el-form-item>
+        <el-form-item label="AI 源">
+          <ai-source-select v-model="aiSqlSource" :sources="aiSqlSources" />
+        </el-form-item>
       </el-form>
       <div class="db-sql-actions">
         <el-button type="primary" size="small" :loading="aiSqlLoading" :disabled="!aiSqlIntent.trim() || !opForm.datasource_id"
@@ -514,24 +517,20 @@ import {
   runOperation,
   testJsonPath,
   testDataSource,
-  updateAIConfig,
-  updateDataSource,
   updateOperation,
   updateVariable,
-  type AIConfig as AIConfigItem,
-  type AIConfigPayload,
   aiSqlAssist,
+  aiSources,
   currentAIConfig,
-  testAIConfigConnectivity,
+  type AISourceItem,
   type CurrentAIConfig,
   type SqlAssistResult,
-  type AIConfigPayload as _AIP,
   type BankOperation,
   type BankUsage,
   type BankVariable,
   type DataSource,
-  type DataSourcePayload,
 } from '@/api/bank'
+import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
 
 const props = defineProps<{
   visible: boolean
@@ -935,6 +934,16 @@ const aiSqlConvId = ref(0) // SQL 会话续用：生成后保存，下轮透传
 const aiSqlLoading = ref(false)
 const aiSqlResult = ref<SqlAssistResult | null>(null)
 const aiStatusInfo = ref<CurrentAIConfig | null>(null)
+// SQL 生成的 AI 源切换（与模板助手抽屉复用同一组件）
+const aiSqlSource = ref<SourceValue>({ kind: 'default', key: 'default:' })
+const aiSqlSources = ref<AISourceItem[]>([])
+async function loadAiSqlSources() {
+  try {
+    aiSqlSources.value = (await aiSources(props.projectId)).data.sources
+  } catch {
+    aiSqlSources.value = []
+  }
+}
 
 async function loadStatusHint() {
   try {
@@ -943,6 +952,7 @@ async function loadStatusHint() {
   } catch {
     aiStatusInfo.value = null
   }
+  await loadAiSqlSources()
 }
 
 async function onGenerateSql() {
@@ -961,6 +971,9 @@ async function onGenerateSql() {
       intent: aiSqlIntent.value,
       datasource_id: Number(opForm.value.datasource_id),
       conversation_id: aiSqlConvId.value || undefined,
+      source: aiSqlSource.value.kind === 'default'
+        ? undefined
+        : { kind: aiSqlSource.value.kind, binding_id: aiSqlSource.value.binding_id ?? undefined },
     })
     aiSqlResult.value = data
     aiSqlConvId.value = data.conversation_id

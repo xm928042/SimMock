@@ -620,6 +620,12 @@ onMounted(loadAiEnabled)
 const bankVisible = ref(false)
 const bankOps = ref<BankOperation[]>([])
 
+/** AI 未启用时跳项目设置 AI 配置 tab（新开页，保留当前编辑器状态） */
+function onGotoProjectAiSettings() {
+  const pid = props.projectId || 0
+  if (pid) window.open(`/projects/${pid}?tab=ai`, '_blank')
+}
+
 /** REQ-017：试发送外呼风险项（前置步骤 + 模板 http_ 外呼函数） */
 const tryRisks = computed<string[]>(() => {
   const risks: string[] = []

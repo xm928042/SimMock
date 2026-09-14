@@ -21,6 +21,9 @@ export interface DataSource {
   username: string
   description?: string | null
   has_password: boolean
+  preset_id?: number | null
+  follow_preset?: boolean
+  is_enabled?: boolean
 }
 
 export interface DataSourcePayload {
@@ -31,7 +34,12 @@ export interface DataSourcePayload {
   database_name: string
   username: string
   password?: string
+  password_cipher?: string
+  key_id?: string
   description?: string | null
+  preset_id?: number | null
+  follow_preset?: boolean | null
+  is_enabled?: boolean
 }
 
 export interface CaptureRule {
@@ -167,10 +175,14 @@ export interface AiAssistResult {
   error?: string | null
   attempts: number
   thinking_nodes?: AiThinkingNode[]
+  warning?: string | null
 }
 
 export function aiStatus(projectId: number) {
   return api.get<CurrentAIConfig>(`/api/v1/projects/${projectId}/ai/status`)
+}
+export function aiSources(projectId: number) {
+  return api.get<AISourceList>(`/api/v1/projects/${projectId}/ai/sources`)
 }
 const AI_TIMEOUT_MS = 5 * 60 * 1000 // LLM 多轮生成+本地校验远超默认 30s
 
@@ -185,6 +197,11 @@ export function aiTemplateAssist(
     max_attempts?: number
     conversation_id?: number
     ui_lang?: 'zh' | 'en'
+    binding_id?: number | null
+    model?: string | null
+    temperature?: number | null
+    max_tokens?: number | null
+    source?: { kind: 'default' | 'binding' | 'system' | 'env'; binding_id?: number | null } | null
   },
   options?: { signal?: AbortSignal },
 ) {
@@ -202,6 +219,11 @@ export interface AIThinkingMeta {
   preferred?: string
 }
 
+export type AIProbeMode = 'auto' | 'models' | 'chat'
+
+export type AIProtocol = 'openai_chat' | 'anthropic' | 'openai_responses'
+
+
 export interface AIConfig {
   id: number
   scope: 'public' | 'project'
@@ -209,10 +231,17 @@ export interface AIConfig {
   name: string
   base_url: string
   model: string
+  probe_mode: AIProbeMode
+  api_format: AIProtocol
+  proxy_url?: string | null
   timeout_s: number
   remark?: string | null
   is_active: boolean
   has_key: boolean
+  provider_id?: number | null
+  priority?: number | null
+  is_enabled?: boolean
+  follow_preset?: boolean
   thinking_meta?: AIThinkingMeta | null
 }
 
@@ -223,6 +252,9 @@ export interface AIConfigPayload {
   base_url: string
   api_key?: string
   model: string
+  probe_mode?: AIProbeMode
+  api_format?: AIProtocol
+  proxy_url?: string | null
   timeout_s?: number
   remark?: string | null
   activate?: boolean
@@ -234,23 +266,29 @@ export interface CurrentAIConfig {
   name: string
   model: string
   base_url: string
+  binding_id?: number | null
+}
+
+export interface AISourceItem {
+  kind: 'binding' | 'system' | 'env'
+  binding_id?: number | null
+  name: string
+  model: string
+  is_default: boolean
+  enabled: boolean
+  disabled_reason: string
+}
+
+export interface AISourceList {
+  default_binding_id?: number | null
+  sources: AISourceItem[]
 }
 
 export function listAIConfigs() {
   return api.get<AIConfig[]>('/api/v1/ai-configs')
 }
-export function createAIConfig(payload: AIConfigPayload) {
-  return api.post<AIConfig>('/api/v1/ai-configs', payload)
-}
-export function updateAIConfig(id: number, payload: Partial<AIConfigPayload>) {
-  return api.put<AIConfig>(`/api/v1/ai-configs/${id}`, payload)
-}
-export function deleteAIConfig(id: number) {
-  return api.delete(`/api/v1/ai-configs/${id}`)
-}
-export function activateAIConfig(id: number) {
-  return api.post<AIConfig>(`/api/v1/ai-configs/${id}/activate`)
-}
+// 以下旧 CRUD 已随三级体系删除（后端 404），保留签名仅防残留引用编译失败，勿调用：
+// createAIConfig / updateAIConfig / deleteAIConfig / activateAIConfig / testAIConfigConnectivity
 export function currentAIConfig(projectId: number) {
   return api.get<CurrentAIConfig>(
     `/api/v1/projects/${projectId}/ai/current-config`,
@@ -277,18 +315,17 @@ export function aiSqlAssist(
     datasource_id: number
     max_attempts?: number
     conversation_id?: number
+    binding_id?: number | null
+    model?: string | null
+    temperature?: number | null
+    max_tokens?: number | null
+    source?: { kind: 'default' | 'binding' | 'system' | 'env'; binding_id?: number | null } | null
   },
 ) {
   return api.post<SqlAssistResult>(
     `/api/v1/projects/${projectId}/ai/sql-assist`,
     payload,
     { timeout: AI_TIMEOUT_MS },
-  )
-}
-
-export function testAIConfigConnectivity(id: number) {
-  return api.post<{ ok: boolean; url: string; models: string[]; tried: string[]; detail: string }>(
-    `/api/v1/ai-configs/${id}/test-connectivity`,
   )
 }
 

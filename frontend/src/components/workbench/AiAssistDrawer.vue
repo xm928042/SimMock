@@ -54,18 +54,22 @@
     <div class="aa-layout">
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
       title="AI 助手未启用"
-      description="请到「数据银行 → AI 配置」新建并激活一个 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
+      description="请到「项目设置 → AI 与数据」新建 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
     <div v-if="!aiEnabled" style="margin-top: -6px; margin-bottom: 10px">
-      <el-button size="small" type="primary" @click="$emit('gotoBank')">前往数据银行配置 →</el-button>
+      <el-button size="small" type="primary" @click="$emit('gotoBank')">前往项目设置配置 →</el-button>
     </div>
     <template v-else>
-      <!-- 当前生效配置 + 会话选择 -->
+      <!-- 当前生效配置 + 源切换器 -->
       <div class="aa-banner">
         <el-tag size="small" type="success">AI 已启用</el-tag>
         <span v-if="currentConfig.name" class="aa-current">
           当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）
         </span>
         <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
+      </div>
+      <div class="aa-source-row">
+        <span class="aa-source-label">AI 源</span>
+        <ai-source-select v-model="sourceSel" :sources="aiSourcesList" />
       </div>
 
       <!-- 消息流 -->
@@ -226,6 +230,24 @@
             </el-input>
           </div>
         </el-form-item>
+        <el-form-item label="本次调用微调（可选，不存库）">
+          <el-collapse>
+            <el-collapse-item title="供应商与参数覆盖" name="override">
+              <div class="aa-override-hint">
+                当前生效：{{ currentConfig.name || currentConfig.model || '未配置' }}。
+                以下覆盖仅本次调用有效，留空则用项目队列解析结果。
+              </div>
+              <el-select v-model="overrideBindingId" size="small" placeholder="指定队列配置（默认自动）" clearable style="width: 100%">
+                <el-option v-for="b in queueBindings" :key="b.id" :value="b.id" :label="`${b.name}（${b.model}）`" />
+              </el-select>
+              <div class="aa-override-row">
+                <el-input v-model="overrideModel" size="small" placeholder="临时模型名（留空用配置值）" />
+                <el-input-number v-model="overrideTemperature" size="small" :min="0" :max="2" :step="0.1" placeholder="温度" controls-position="right" style="width: 110px" />
+                <el-input-number v-model="overrideMaxTokens" size="small" :min="1" :max="32000" :step="500" placeholder="上限" controls-position="right" style="width: 130px" />
+              </div>
+            </el-collapse-item>
+          </el-collapse>
+        </el-form-item>
       </el-form>
 
       <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
@@ -310,6 +332,7 @@ import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { formatTime } from '@/utils/datetime'
 import { ArrowDown, Clock, Close, Delete, EditPen, Finished, MagicStick, Plus, Promotion } from '@element-plus/icons-vue'
 import {
+  aiSources,
   aiStatus,
   aiTemplateAssist,
   listAIHistory,
@@ -321,8 +344,11 @@ import {
   currentAIConfig,
   type AIConversationBrief,
   type AiAssistResult,
+  type AISourceItem,
   type CurrentAIConfig,
 } from '@/api/bank'
+import { listAIBindings, type AIConfig } from '@/api/aiProviders'
+import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
 
 interface ThreadMsg {
   id: number | string
@@ -809,8 +835,30 @@ async function loadStatus() {
   } catch {
     aiEnabled.value = false
   }
+  try {
+    queueBindings.value = (await listAIBindings(props.projectId)).data
+  } catch {
+    queueBindings.value = []
+  }
+}
+// 调用级覆盖（仅本次调用，不落库）
+const queueBindings = ref<AIConfig[]>([])
+const overrideBindingId = ref<number | null>(null)
+const overrideModel = ref('')
+const overrideTemperature = ref<number | null>(null)
+const overrideMaxTokens = ref<number | null>(null)
+// 源切换器（Phase 4）：抽屉级状态，默认 default，切会话保留
+const sourceSel = ref<SourceValue>({ kind: 'default', key: 'default:' })
+const aiSourcesList = ref<AISourceItem[]>([])
+async function loadSources() {
+  try {
+    aiSourcesList.value = (await aiSources(props.projectId)).data.sources
+  } catch {
+    aiSourcesList.value = []
+  }
 }
 loadStatus()
+loadSources()
 loadConversations().catch(() => {})
 
 async function loadConversations() {
@@ -1058,10 +1106,19 @@ async function onGenerate() {
         sample_vars: { bank, project: {} },
         conversation_id: conversationId.value || undefined,
         ui_lang: navigator.language?.startsWith('zh') ? 'zh' : 'en',
+        binding_id: overrideBindingId.value ?? undefined,
+        model: overrideModel.value.trim() || undefined,
+        temperature: overrideTemperature.value ?? undefined,
+        max_tokens: overrideMaxTokens.value ?? undefined,
+        // 源切换器优先于旧 binding 覆盖（default 不传，后端走正常链路）
+        source: sourceSel.value.kind === 'default'
+          ? undefined
+          : { kind: sourceSel.value.kind, binding_id: sourceSel.value.binding_id ?? undefined },
       },
       { signal: currentAbort.value?.signal },
     )
     lastResult.value = data
+    if (data.warning) ElMessage.warning(data.warning)
     // 用真实落库结果替换乐观消息；若中途已切到结果会话视图（user 消息
     // 已由后端落库），重拉消息而不是本地 push——避免重复气泡
     if (conversationId.value === data.conversation_id) {
@@ -1150,6 +1207,21 @@ function formatOutput(out: string): string {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+/* 源切换器行：对齐 banner 内边距 */
+.aa-source-row {
+  padding: 8px 20px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.aa-source-label {
+  flex: none;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+.aa-source-row .el-select {
+  flex: 1;
 }
 /* 状态 pill：收敛为柔和语义色（EP 默认 tag 高饱和，显"炸"） */
 .aa-banner .el-tag,

@@ -10,9 +10,12 @@ export interface Project {
   description?: string | null
   base_path: string
   is_public: boolean
+  is_disabled?: boolean
   owner_id: number
   global_headers?: Record<string, string> | null
   log_retention_days?: number | null
+  default_ai_binding_id?: number | null
+  default_datasource_id?: number | null
   created_at?: string
   updated_at?: string
 }

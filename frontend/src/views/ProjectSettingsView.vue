@@ -75,15 +75,42 @@
           </template>
         </el-alert>
 
-        <!-- REQ-031：危险区（与保存视觉隔离） -->
-        <div v-if="canManage" class="danger-zone">
-          <div class="danger-title">危险区</div>
-          <div class="danger-row">
-            <div>
-              <div class="danger-name">删除项目</div>
-              <div class="form-tip">删除全部目录/接口/模板，可在审计日志中还原。</div>
+        <!-- 禁用和删除统一收口在此（项目列表已去掉删除按钮） -->
+        <div v-if="canManage" class="mp-danger-zone">
+          <div class="dz-header">
+            <span class="dz-header-icon" aria-hidden="true"><el-icon><WarningFilled /></el-icon></span>
+            <div class="dz-header-text">
+              <div class="dz-title">
+                危险区
+                <el-tag size="small" :type="form.is_disabled ? 'warning' : 'success'" effect="light">
+                  {{ form.is_disabled ? '已禁用' : '运行中' }}
+                </el-tag>
+              </div>
+              <div class="dz-sub">以下操作会影响线上服务或不可逆，请谨慎操作</div>
             </div>
-            <el-button type="danger" plain size="small" @click="onDeleteProjectAsk">删除</el-button>
+          </div>
+          <div class="dz-item">
+            <span class="dz-item-icon" :class="{ 'is-off': form.is_disabled }" aria-hidden="true">
+              <el-icon><component :is="form.is_disabled ? VideoPlay : VideoPause" /></el-icon>
+            </span>
+            <div class="dz-item-body">
+              <div class="dz-item-name">{{ form.is_disabled ? '启用项目' : '禁用项目' }}</div>
+              <div class="dz-item-desc">禁用后 Mock 停止服务（返回 503），管理端照常可用，可随时重新启用。</div>
+            </div>
+            <el-button
+              :type="form.is_disabled ? 'success' : 'warning'"
+              plain
+              :loading="togglingDisable"
+              @click="onToggleDisable"
+            >{{ form.is_disabled ? '启用' : '禁用' }}</el-button>
+          </div>
+          <div class="dz-item dz-item--destructive">
+            <span class="dz-item-icon is-danger" aria-hidden="true"><el-icon><Delete /></el-icon></span>
+            <div class="dz-item-body">
+              <div class="dz-item-name">删除项目</div>
+              <div class="dz-item-desc">删除全部目录 / 接口 / 模板，可在审计日志中还原。</div>
+            </div>
+            <el-button type="danger" plain @click="onDeleteProjectAsk">删除</el-button>
           </div>
         </div>
       </el-tab-pane>
@@ -359,6 +386,22 @@
           </template>
         </el-alert>
       </el-tab-pane>
+      <el-tab-pane label="AI 配置" name="ai" lazy>
+        <project-ai-data-tab
+          :project-id="projectId"
+          :readonly="!canManage"
+          initial-tab="ai"
+          hide-nav
+        />
+      </el-tab-pane>
+      <el-tab-pane label="数据源" name="datasources" lazy>
+        <project-ai-data-tab
+          :project-id="projectId"
+          :readonly="!canManage"
+          initial-tab="datasources"
+          hide-nav
+        />
+      </el-tab-pane>
     </el-tabs>
 
     <el-dialog v-model="tokenDialogVisible" title="新建 API 令牌" width="440px">
@@ -459,6 +502,27 @@
         </el-button>
       </template>
     </el-dialog>
+    <!-- 删除项目：二次确认（输入项目名称防误触） -->
+    <el-dialog v-model="deleteDialogVisible" title="删除项目" width="440px" :show-close="true">
+      <div class="delete-confirm">
+        <p class="delete-confirm-text">
+          此操作将删除项目 <strong>「{{ form.name }}」</strong> 的全部目录 / 接口 / 模板，
+          可在审计日志中还原。请在下方输入项目名称以确认。
+        </p>
+        <el-input
+          v-model="deleteConfirmName"
+          :placeholder="`输入 ${form.name || '项目名称'} 以确认删除`"
+          clearable
+          @keyup.enter="onDeleteProjectConfirm"
+        />
+      </div>
+      <template #footer>
+        <el-button @click="deleteDialogVisible = false">取消</el-button>
+        <el-button type="danger" :disabled="!deleteConfirmed" @click="onDeleteProjectConfirm">
+          确认删除
+        </el-button>
+      </template>
+    </el-dialog>
   </app-shell>
 </template>
 
@@ -505,7 +569,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const projectId = computed(() => Number(route.params.id))
 
-const activeTab = ref<'basic' | 'members' | 'audit' | 'tokens'>('basic')
+const activeTab = ref<'basic' | 'members' | 'audit' | 'tokens' | 'ai' | 'datasources' | 'aidata'>('basic')
 const loading = ref(false)
 const saving = ref(false)
 
@@ -843,14 +907,45 @@ function copyProjectLink() {
   )
 }
 async function onDeleteProjectAsk() {
-  const ok = await confirmAction(
-    `确认删除项目「${form.name}」？删除后可在审计日志中还原`,
-    '删除确认',
-  )
-  if (!ok) return
+  deleteConfirmName.value = ''
+  deleteDialogVisible.value = true
+}
+/** 二次确认：输入项目名称后方可删除（防误触） */
+const deleteDialogVisible = ref(false)
+const deleteConfirmName = ref('')
+const deleteConfirmed = computed(
+  () => deleteConfirmName.value.trim() === (form.name || '').trim() && (form.name || '').trim() !== '',
+)
+async function onDeleteProjectConfirm() {
+  if (!deleteConfirmed.value) return
+  deleteDialogVisible.value = false
+  deleteConfirmName.value = ''
   await deleteProject(projectId.value)
   ElMessage.success('项目已删除')
   router.replace('/projects')
+}
+/** 禁用 / 启用项目：禁用后 Mock 返回 503，管理端照常可用 */
+const togglingDisable = ref(false)
+async function onToggleDisable() {
+  if (!canManage.value) return
+  const toDisable = !form.is_disabled
+  const ok = await confirmAction(
+    toDisable
+      ? `确认禁用项目「${form.name}」？禁用后全部 Mock URL 返回 503，管理端照常可用。`
+      : `确认启用项目「${form.name}」？启用后 Mock 恢复服务。`,
+    toDisable ? '禁用确认' : '启用确认',
+  )
+  if (!ok) return
+  togglingDisable.value = true
+  try {
+    const { data } = await updateProject(projectId.value, { is_disabled: toDisable })
+    form.is_disabled = data.is_disabled
+    ElMessage.success(toDisable ? '项目已禁用，Mock 停止服务' : '项目已启用，Mock 恢复服务')
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    togglingDisable.value = false
+  }
 }
 /** REQ-058：项目级 API 令牌（CI 服务账号），仅负责人管理 */
 interface ProjectToken {
@@ -1010,6 +1105,10 @@ onMounted(async () => {
   if (!auth.user) {
     await auth.fetchUser()
   }
+  // 支持 ?tab=ai / datasources 直达；旧 ?tab=aidata 兼容到 ai（AI 助手未启用跳转用）
+  const qtab = String(route.query.tab || '')
+  if (qtab === 'ai' || qtab === 'datasources') activeTab.value = qtab
+  else if (qtab === 'aidata') activeTab.value = 'ai'
   await Promise.all([loadProject(), loadMembers()])
 })
 </script>
@@ -1026,50 +1125,141 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 .member-empty {
-  color: #c0c4cc;
+  color: var(--el-text-color-placeholder);
 }
+/* 提示文字走系统次级文本 token，不再用 Element 默认灰 #909399 */
 .form-tip {
   font-size: 12px;
-  color: #909399;
+  color: var(--mp-color-text-secondary);
   margin-top: 4px;
 }
-/* REQ-031：危险区（红框与保存隔离） */
-.danger-zone {
+/* 变更历史无操作占位 */
+.audit-empty {
+  color: var(--el-text-color-placeholder);
+}
+/* 危险区：系统风格卡片（中性边框 + 顶部警示条，不再用全红描边） */
+.mp-danger-zone {
   max-width: 640px;
   margin-top: 24px;
-  border: 1px solid #f56c6c;
-  border-radius: 8px;
-  padding: 12px 16px;
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  box-shadow: var(--mp-shadow-sm);
+  overflow: hidden;
 }
-.danger-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: #f56c6c;
-  margin-bottom: 8px;
+/* 顶部警示条：危险色 soft 底 + 细分隔线 */
+.dz-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px;
+  background: #fef2f2;
+  border-bottom: 1px solid var(--mp-color-border-light);
 }
-.danger-row {
+.dz-header-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--mp-radius-md);
+  background: var(--mp-color-danger);
+  color: #fff;
+  font-size: 15px;
+}
+.dz-header-text {
+  min-width: 0;
+}
+.dz-title {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.danger-name {
-  font-size: 13px;
+  gap: 8px;
+  font-size: 14px;
   font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.dz-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+/* 操作项：图标 + 文案 + 右侧按钮；项之间细分隔线 */
+.dz-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+}
+.dz-item + .dz-item {
+  border-top: 1px solid var(--mp-color-border-light);
+}
+/* 最后一项悬停给极淡的红色底，暗示破坏性 */
+.dz-item--destructive {
+  transition: background 150ms ease;
+}
+.dz-item--destructive:hover {
+  background: #fff7f7;
+}
+.dz-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--mp-radius-md);
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-secondary);
+  font-size: 16px;
+}
+/* 已禁用态：图标转绿，暗示"当前停机、可恢复" */
+.dz-item-icon.is-off {
+  background: var(--mp-color-success-soft);
+  color: var(--mp-color-success);
+}
+.dz-item-icon.is-danger {
+  background: #fee2e2;
+  color: var(--mp-color-danger);
+}
+.dz-item-body {
+  flex: 1;
+  min-width: 0;
+}
+.dz-item-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.dz-item-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  line-height: 1.5;
+}
+/* 删除二次确认框文案 */
+.delete-confirm-text {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--mp-color-text-regular);
+}
+.delete-confirm-text strong {
+  color: var(--mp-color-danger);
 }
 .token-raw {
   display: inline-block;
   max-width: 100%;
   overflow-wrap: anywhere;
   font-family: ui-monospace, Menlo, Consolas, monospace;
-  background: #f5f7fa;
+  background: var(--mp-color-bg-soft);
   padding: 4px 8px;
   border-radius: 4px;
   margin-right: 8px;
 }
 .member-pagination {
   padding: 8px 12px;
-  border-top: 1px solid #ebeef5;
+  border-top: 1px solid var(--mp-color-border-light);
   justify-content: flex-end;
 }
 
