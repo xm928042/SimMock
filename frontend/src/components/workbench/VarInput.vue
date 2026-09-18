@@ -33,36 +33,34 @@ try { new RegExp('x', 'd') } catch { monacoOk.value = false }
 const LANG_ID = 'mockapi-template'
 const THEME_ID = 'mockapi-light'
 
-// 幂等自注册：TemplateEditor 未挂载时也能独立工作；已注册则跳过 register
-// （重复注册抛错，先查 getLanguages）。tokens provider 与 defineTheme 每次重设——
-// defineTheme 覆盖安全，HMR 后规则更新能生效（参照 TemplateEditor 注释的 HMR 理由）。
-// 最小 monarch 规则只覆盖 varTokens 语义：placeholder 切分、函数名、变量名；
-// 未知/缺失/未闭合走 decoration class，不依赖主题。
+// 幂等自注册：语言已存在则 register 与 setMonarchTokensProvider 都跳过
+// （先挂载者赢；TemplateEditor 富 provider 已完全覆盖本组件 placeholder 需求）。
+// defineTheme 保持无条件（幂等覆盖安全，且该主题 ID 全库仅此一处定义）。
 function registerLanguageAndTheme() {
   if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
     monaco.languages.register({ id: LANG_ID })
+    monaco.languages.setMonarchTokensProvider(LANG_ID, {
+      defaultToken: '',
+      tokenPostfix: '.mpt',
+      tokenizer: {
+        root: [
+          [/\$\{/, { token: 'placeholder.bracket', next: '@placeholder' }],
+          [/[^$]+/, ''],
+          [/\$/, ''],
+        ],
+        placeholder: [
+          [/\}/, { token: 'placeholder.bracket', next: '@pop' }],
+          // 函数：标识符紧跟 (
+          [/[a-zA-Z_][a-zA-Z0-9_]*(?=\()/, 'support.function'],
+          [/[a-zA-Z_][a-zA-Z0-9_]*/, 'variable'],
+          [/'([^'\\]|\\.)*'/, 'string'],
+          [/"([^"\\]|\\.)*"/, 'string'],
+          [/-?\d+(\.\d+)?/, 'number'],
+          [/[+\-*/%=!<>|&?:.,()[\]]/, 'operator'],
+        ],
+      },
+    })
   }
-  monaco.languages.setMonarchTokensProvider(LANG_ID, {
-    defaultToken: '',
-    tokenPostfix: '.mpt',
-    tokenizer: {
-      root: [
-        [/\$\{/, { token: 'placeholder.bracket', next: '@placeholder' }],
-        [/[^$]+/, ''],
-        [/\$/, ''],
-      ],
-      placeholder: [
-        [/\}/, { token: 'placeholder.bracket', next: '@pop' }],
-        // 函数：标识符紧跟 (
-        [/[a-zA-Z_][a-zA-Z0-9_]*(?=\()/, 'support.function'],
-        [/[a-zA-Z_][a-zA-Z0-9_]*/, 'variable'],
-        [/'([^'\\]|\\.)*'/, 'string'],
-        [/"([^"\\]|\\.)*"/, 'string'],
-        [/-?\d+(\.\d+)?/, 'number'],
-        [/[+\-*/%=!<>|&?:.,()[\]]/, 'operator'],
-      ],
-    },
-  })
   monaco.editor.defineTheme(THEME_ID, {
     base: 'vs',
     inherit: true,
