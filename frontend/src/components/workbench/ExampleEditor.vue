@@ -85,6 +85,8 @@
 
     <div class="ee-body">
       <section class="ee-left">
+        <el-tabs v-model="activeTop" class="ee-tabs">
+          <el-tab-pane label="匹配条件" name="match" :lazy="true">
         <!-- 路由匹配条件 -->
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
@@ -96,8 +98,10 @@
             <span class="ee-card-hint">按左侧模式路由到本响应模板（含默认模板）；条件全空的默认模板作为纯兜底。打开右侧“试一试”抽屉可执行命中测试。匹配值后端按字面比对，变量写法仅用于编辑态着色与悬浮预览。</span>
             <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
+          <el-segmented v-model="activeMatch" :options="matchSegOptions" class="ee-sub-seg" />
 
           <!-- Header 条件 -->
+          <div v-show="activeMatch === 'headers'">
           <div class="ee-match-group">
             <div class="ee-match-group-title">
              Header 条件
@@ -127,11 +131,13 @@
                <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
-         </div>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
+          </div>
+          </div>
 
-         <!-- Query 条件 -->
-         <div class="ee-match-group">
+          <!-- Query 条件 -->
+          <div v-show="activeMatch === 'query'">
+          <div class="ee-match-group">
            <div class="ee-match-group-title">
             Query 条件
            </div>
@@ -160,10 +166,12 @@
                <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
-         </div>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
+          </div>
+          </div>
 
           <!-- Path 条件：仅 path 里声明了 {param} 的接口展示 -->
+          <div v-show="activeMatch === 'path'">
           <div v-if="hasPathParams" class="ee-match-group">
             <div class="ee-match-group-title">
               Path 条件
@@ -193,8 +201,9 @@
                <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
-         </div>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
+          </div>
+          </div>
           <!-- Path 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
           <div v-if="hasHiddenPathConditions" class="ee-body-hidden-warn">
             <span>当前接口 path 里没有 {"{param}"} 占位，此处 {{ matchConditions.path.length }} 条 Path 条件会导致匹配失败</span>
@@ -202,6 +211,7 @@
           </div>
 
           <!-- Body 匹配条件：GET / HEAD / DELETE / OPTIONS 不展示 -->
+          <div v-show="activeMatch === 'body'">
           <div v-if="canHaveBody" class="ee-match-group">
             <div class="ee-match-group-title">
              Body 匹配
@@ -243,7 +253,8 @@
               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-           <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
+            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
+           </div>
           </div>
           <!-- Body 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
           <div v-if="hasHiddenBodyConditions" class="ee-body-hidden-warn">
@@ -262,7 +273,10 @@
             未来某处需要"外部能看到命中状态"时再用。目前不渲染。
           -->
         </section>
-
+          </el-tab-pane>
+          <el-tab-pane label="响应" name="resp" :lazy="true">
+            <el-segmented v-model="activeResp" :options="respSegOptions" class="ee-sub-seg" />
+            <div v-show="activeResp === 'h'">
         <!-- 响应头：只保留 HTTP header 键值对，
              「模拟请求上下文」已迁到「试一试」抽屉，作为唯一入口 -->
         <section class="ee-card">
@@ -273,54 +287,8 @@
           </div>
           <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" @update:model-value="form.response_headers = $event" />
         </section>
-
-        <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
-        <section class="ee-card ee-card-match">
-          <div class="ee-card-title">
-            前置步骤（数据银行）
-            <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
-          </div>
-          <div class="ee-prestep-desc">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</div>
-          <div v-if="(form.pre_steps || []).length" class="ee-prestep-budget">
-            <span>累计超时预算 {{ preStepsBudget }} / 5000ms</span>
-            <el-progress
-              :percentage="Math.min(100, Math.round((preStepsBudget / 5000) * 100))"
-              :status="preStepsBudget > 5000 ? 'exception' : 'success'"
-              :show-text="false"
-              class="ee-prestep-bar"
-            />
-            <span v-if="preStepsBudget > 5000" class="ee-prestep-over">超预算：串行总和超过网关 5s 线，可能整体超时</span>
-          </div>
-          <div class="ee-prestep-list">
-            <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ee-prestep-row">
-              <span class="ee-prestep-idx">{{ i + 1 }}</span>
-              <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1" :disabled="readonly">
-                <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
-                  :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
-              </el-select>
-              <el-tooltip content="失败继续：该步骤失败时跳过（用兜底变量）而不是整单 500" placement="top">
-                <el-checkbox
-                  :model-value="step.required === false"
-                  :disabled="readonly"
-                  size="small"
-                  class="ee-prestep-optional"
-                  @change="(v: boolean) => { step.required = v ? false : undefined }"
-                >失败继续</el-checkbox>
-              </el-tooltip>
-              <el-button v-if="!readonly" size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
             </div>
-            <div class="ee-prestep-actions">
-              <el-button v-if="!readonly" size="small" @click="addPreStep" :disabled="!bankOps.length">
-                <el-icon><plus /></el-icon>添加步骤
-              </el-button>
-              <el-button v-if="!readonly" size="small" plain type="primary" @click="bankVisible = true; loadBankOps()">
-                <el-icon><collection /></el-icon>管理数据银行
-              </el-button>
-            </div>
-            <div v-if="!bankOps.length" class="ee-prestep-empty">{{ readonly ? '暂无数据银行操作' : '还没有数据银行操作——先到「管理数据银行」里新建一个' }}</div>
-          </div>
-        </section>
-
+            <div v-show="activeResp === 'b'">
         <!-- 响应模板：现代化两行卡片头
              第一行（heading）：标题 + 右侧返回格式分段控件
              第二行（toolbar）：所有响应体工具按钮，左对齐紧凑排布 -->
@@ -420,6 +388,57 @@
             </li>
           </ul>
         </div>
+            </div>
+          </el-tab-pane>
+          <el-tab-pane :label="`前置步骤(${preStepsCount})`" name="pre" :lazy="true">
+        <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
+        <section class="ee-card ee-card-match">
+          <div class="ee-card-title">
+            前置步骤（数据银行）
+            <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
+          </div>
+          <div class="ee-prestep-desc">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</div>
+          <div v-if="(form.pre_steps || []).length" class="ee-prestep-budget">
+            <span>累计超时预算 {{ preStepsBudget }} / 5000ms</span>
+            <el-progress
+              :percentage="Math.min(100, Math.round((preStepsBudget / 5000) * 100))"
+              :status="preStepsBudget > 5000 ? 'exception' : 'success'"
+              :show-text="false"
+              class="ee-prestep-bar"
+            />
+            <span v-if="preStepsBudget > 5000" class="ee-prestep-over">超预算：串行总和超过网关 5s 线，可能整体超时</span>
+          </div>
+          <div class="ee-prestep-list">
+            <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ee-prestep-row">
+              <span class="ee-prestep-idx">{{ i + 1 }}</span>
+              <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1" :disabled="readonly">
+                <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
+                  :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
+              </el-select>
+              <el-tooltip content="失败继续：该步骤失败时跳过（用兜底变量）而不是整单 500" placement="top">
+                <el-checkbox
+                  :model-value="step.required === false"
+                  :disabled="readonly"
+                  size="small"
+                  class="ee-prestep-optional"
+                  @change="(v: boolean) => { step.required = v ? false : undefined }"
+                >失败继续</el-checkbox>
+              </el-tooltip>
+              <el-button v-if="!readonly" size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
+            </div>
+            <div class="ee-prestep-actions">
+              <el-button v-if="!readonly" size="small" @click="addPreStep" :disabled="!bankOps.length">
+                <el-icon><plus /></el-icon>添加步骤
+              </el-button>
+              <el-button v-if="!readonly" size="small" plain type="primary" @click="bankVisible = true; loadBankOps()">
+                <el-icon><collection /></el-icon>管理数据银行
+              </el-button>
+            </div>
+            <div v-if="!bankOps.length" class="ee-prestep-empty">{{ readonly ? '暂无数据银行操作' : '还没有数据银行操作——先到「管理数据银行」里新建一个' }}</div>
+          </div>
+        </section>
+          </el-tab-pane>
+        </el-tabs>
       </section>
     </div>
 
@@ -998,6 +1017,32 @@ function pathParamSuggestions(query: string, cb: (results: { value: string }[]) 
   const filtered = all.filter((h) => h.value.toLowerCase().includes(q))
   cb(filtered.length > 0 ? filtered : all)
 }
+
+/**
+ * 两层页签本地状态（Postman 风格）：
+ * - activeTop/activeResp/activeMatch 只控制展示，不写入 form，
+ *   不进 savedSnapshot / hasUnsavedChanges 对比，切换页签永不触发未保存提示。
+ * - 默认落「响应 / 响应体」（Monaco 首屏可见初始化，避免隐藏容器量高异常）。
+ */
+const activeTop = ref<'match' | 'resp' | 'pre'>('resp')
+const activeResp = ref<'h' | 'b'>('b')
+const activeMatch = ref<'headers' | 'query' | 'path' | 'body'>('headers')
+/** 响应头条数（响应子切换计数用） */
+const respHeaderCount = computed(() => Object.keys((form.response_headers as any) || {}).length)
+/** 前置步骤条数（顶层 tab 计数用） */
+const preStepsCount = computed(() => (form.pre_steps || []).length)
+/** 匹配子切换选项（带计数） */
+const matchSegOptions = computed(() => [
+  { label: `Header(${matchConditions.value.headers.length})`, value: 'headers' },
+  { label: `Query(${matchConditions.value.query.length})`, value: 'query' },
+  { label: `Path(${matchConditions.value.path.length})`, value: 'path' },
+  { label: `Body(${matchConditions.value.body.length})`, value: 'body' },
+])
+/** 响应子切换选项（响应头带计数） */
+const respSegOptions = computed(() => [
+  { label: `响应头(${respHeaderCount.value})`, value: 'h' },
+  { label: '响应体', value: 'b' },
+])
 
 // 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)
 const editorRef = ref<{
@@ -1697,6 +1742,13 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 .ee-right { border-left: 1px solid #ebeef5; }
+
+/* 两层页签（Postman 风格）：顶层 el-tabs + 页内 segmented 子切换。
+ * 子切换用 v-show 显隐（非 v-if），Monaco / KvEditor 实例常驻不重建；
+ * el-tab-pane 开 lazy，未进过的页签不初始化 Monaco。 */
+.ee-tabs { padding: 0 4px; }
+.ee-tabs :deep(.el-tabs__header) { margin-bottom: 10px; }
+.ee-sub-seg { margin-bottom: 10px; }
 
 .ee-section-title {
   font-size: 13px;
