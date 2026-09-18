@@ -93,7 +93,7 @@
               <el-radio-button label="all">全部满足</el-radio-button>
               <el-radio-button label="any">任一满足</el-radio-button>
             </el-radio-group>
-            <span class="ee-card-hint">按左侧模式路由到本响应模板（含默认模板）；条件全空的默认模板作为纯兜底。打开右侧“试一试”抽屉可执行命中测试。</span>
+            <span class="ee-card-hint">按左侧模式路由到本响应模板（含默认模板）；条件全空的默认模板作为纯兜底。打开右侧“试一试”抽屉可执行命中测试。匹配值后端按字面比对，变量写法仅用于编辑态着色与悬浮预览。</span>
             <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
 
@@ -117,14 +117,14 @@
                     <el-option label="不存在" value="absent" />
                   </el-select>
                 </el-tooltip>
-               <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :disabled="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" size="small" class="ee-match-val" />
-             <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
-                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
-              </el-tooltip>
-              <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
-                <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
-              </el-tooltip>
-              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
+               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" class="ee-match-val" />
+              <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+               </el-tooltip>
+               <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                 <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
+               </el-tooltip>
+               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
@@ -150,14 +150,14 @@
                    <el-option label="不存在" value="absent" />
                  </el-select>
                </el-tooltip>
-             <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :disabled="readonly" placeholder="值" size="small" class="ee-match-val" />
-              <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
-                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
-              </el-tooltip>
-              <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
-                <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
-              </el-tooltip>
-              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
+              <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" class="ee-match-val" />
+               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+               </el-tooltip>
+               <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                 <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
+               </el-tooltip>
+               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
@@ -183,14 +183,14 @@
                    <el-option label="不存在" value="absent" />
                  </el-select>
                </el-tooltip>
-             <el-input v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :disabled="readonly" placeholder="值" size="small" class="ee-match-val" />
-              <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
-                <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
-              </el-tooltip>
-              <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
-                <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
-              </el-tooltip>
-              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
+              <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" class="ee-match-val" />
+               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+               </el-tooltip>
+               <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                 <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
+               </el-tooltip>
+               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
@@ -227,13 +227,13 @@
                    <el-option label="不存在" value="absent" />
                  </el-select>
                </el-tooltip>
-               <el-input
-                 v-if="!['absent','exists'].includes(item.operator)"
-                 v-model="item.value" :disabled="readonly"
-                 :placeholder="getMatchValuePlaceholder(item.operator)"
-                 size="small"
-                 class="ee-match-val"
-               />
+                <VarInput
+                  v-if="!['absent','exists'].includes(item.operator)"
+                  v-model="item.value" :readonly="readonly"
+                  :placeholder="getMatchValuePlaceholder(item.operator)"
+                  :bank-vars="captureVarNames"
+                  class="ee-match-val"
+                />
                <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                </el-tooltip>
@@ -271,7 +271,7 @@
             <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
             <help-icon tip="查看手册：响应头" anchor="response-headers" />
           </div>
-          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" @update:model-value="form.response_headers = $event" />
+          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" @update:model-value="form.response_headers = $event" />
         </section>
 
         <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
@@ -541,6 +541,7 @@ import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/a
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
 import KvEditor from './KvEditor.vue'
+import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import SnippetMenu from './SnippetMenu.vue'

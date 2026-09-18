@@ -28,7 +28,8 @@
             />
           </td>
           <td>
-            <el-input v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
+            <VarInput v-if="varsEnabled" :model-value="row.v" :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" @update:model-value="row.v = $event; emitUp()" />
+            <el-input v-else v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
           <td class="kv-cell-action" v-if="!readonly">
             <el-tooltip content="删除该行" placement="top">
@@ -47,12 +48,18 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
+import VarInput from './VarInput.vue'
 
 const props = defineProps<{
-  label: string
+  /** 内标题：为空不渲染（外层已有表单 label 时可省略，避免重复） */
+  label?: string
   modelValue: Record<string, string>
   /** 只读：禁用输入 + 隐藏增删行 */
   readonly?: boolean
+  /** 数据银行变量名（透传给 VarInput 做 bank 缺失染色） */
+  bankVars?: string[]
+  /** 变量模式开关：默认 false 保持原 el-input；仅需变量着色的场景显式开启 */
+  varsEnabled?: boolean
 }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', v: Record<string, string>): void
