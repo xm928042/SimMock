@@ -382,13 +382,19 @@
           <el-tag v-if="responseFormat" size="small" type="success" style="margin-left:4px">{{ responseFormat.toUpperCase() }}</el-tag>
         </div>
         <div class="preview-output">
-          <pre v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json" v-html="highlightJsonPreview(preview.output)"></pre>
-          <pre v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml" v-html="highlightXmlPreview(preview.output)"></pre>
+          <div v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">
+            <json-tree-view :text="preview.output || ''" format="json" />
+          </div>
+          <div v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">
+            <json-tree-view :text="preview.output || ''" format="xml" />
+          </div>
           <div v-else-if="preview?.ok && responseFormat === 'html'" class="preview-html-wrap">
             <div class="preview-html-label">页面效果</div>
             <iframe class="preview-html-frame" sandbox="" :srcdoc="preview.output || ''"></iframe>
             <div class="preview-html-label">源码</div>
-            <pre class="preview-box preview-html-src" v-html="highlightXmlPreview(preview.output)"></pre>
+            <div class="preview-box preview-html-src">
+              <json-tree-view :text="preview.output || ''" format="xml" />
+            </div>
           </div>
           <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
           <div v-else-if="previewErrorVisible" class="preview-error">
@@ -540,10 +546,16 @@ import { smartFillCtx } from '@/utils/smartRequest'
 import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/aiNotify'
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
+import {
+  escapeHtml,
+  formatPreview,
+  formatXml,
+} from '@/utils/highlight'
 import KvEditor from './KvEditor.vue'
 import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import HelpIcon from '@/components/common/HelpIcon.vue'
+import JsonTreeView from '@/components/common/JsonTreeView.vue'
 import SnippetMenu from './SnippetMenu.vue'
 import AiAssistDrawer from './AiAssistDrawer.vue'
 import DataBankDrawer from './DataBankDrawer.vue'
@@ -724,9 +736,6 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
 }
 
 /** REQ-052：AI 覆盖落库前并排预览（当前 vs AI 生成），空模板直接过 */
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
 async function confirmAiApply(template: string): Promise<boolean> {
   const old = (editorRef.value?.getValue?.() ?? form.response_body ?? '') as string
   if (!old.trim()) return true
@@ -1587,102 +1596,6 @@ function onInsertSnippet(snippet: string) {
   schedulePreview()
 }
 
-function formatPreview(out: string | null | undefined): string {
-  if (!out) return ''
-  const trimmed = out.trim()
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      return JSON.stringify(JSON.parse(trimmed), null, 2)
-    } catch {
-      return out
-    }
-  }
-  return out
-}
-
-/**
- * 预览区 JSON 语法着色（深色底）：key 蓝 / 字符串值橙 / 数字绿 / 布尔 null 紫。
- * 先 escapeHtml 再套 span（防 XSS）；非 JSON 原样转义返回，不做着色。
- */
-function highlightJsonPreview(out: string | null | undefined): string {
-  const pretty = formatPreview(out)
-  if (!pretty) return ''
-  const esc = escapeHtml(pretty)
-  try {
-    JSON.parse(pretty)
-  } catch {
-    return esc
-  }
-  return esc.replace(
-    /("(?:[^"\\]|\\.)*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)/g,
-    (m: string, str: string, colon: string, kw: string, num: string) => {
-      if (str) return colon ? `<span class="jk-key">${str}</span>${colon}` : `<span class="jk-str">${str}</span>`
-      if (kw) return `<span class="jk-bool">${kw}</span>`
-      if (num) return `<span class="jk-num">${num}</span>`
-      return m
-    },
-  )
-}
-
-/**
- * XML 预览：先做缩进美化，再转义后套 span 着色（标签靛蓝 / 属性天蓝 /
- * 属性值绿 / 注释灰）。非法 XML 也原样转义展示，不抛错。
- */
-function formatXml(out: string): string {
-  // XML/HTML 通用美化：<tag>纯文本</tag> 叶子合并为一行，其余按层级缩进。
-  // 自闭合 / <?声明?> / <!--注释--> / HTML 空元素只写行不进格。
-  const VOID = new Set(['meta', 'link', 'img', 'br', 'hr', 'input', 'source', 'wbr', 'embed', 'track', 'area', 'base', 'col'])
-  const indent = '  '
-  const tokens = out.split(/(<[^>]+>)/).map((t) => t.trim()).filter(Boolean)
-  // 预合并：<tag>纯文本</tag> → 一行
-  const merged: string[] = []
-  for (let i = 0; i < tokens.length; i++) {
-    const m = /^<([A-Za-z_][\w\-\.:]*)(\s[^>]*)?>$/.exec(tokens[i])
-    const text = tokens[i + 1]
-    const close = tokens[i + 2] ?? ''
-    if (m && !tokens[i].endsWith('/>') && text !== undefined && !text.startsWith('<') && close === `</${m[1]}>`) {
-      merged.push(`${tokens[i]}${text}${close}`)
-      i += 2
-      continue
-    }
-    merged.push(tokens[i])
-  }
-  let depth = 0
-  let result = ''
-  for (const t of merged) {
-    if (t.startsWith('</')) {
-      depth = Math.max(0, depth - 1)
-      result += indent.repeat(depth) + t + '\n'
-    } else if (t.startsWith('<')) {
-      const name = /^<\/?([A-Za-z_][\w\-\.:]*)/.exec(t)?.[1]?.toLowerCase() ?? ''
-      const noDepth =
-        t.endsWith('/>') || t.startsWith('<?') || t.startsWith('<!') ||
-        VOID.has(name) || /^<[^>]+>[^<]+<\/[^>]+>$/.test(t)
-      result += indent.repeat(depth) + t + '\n'
-      if (!noDepth) depth++
-    } else {
-      result += indent.repeat(depth) + t + '\n'
-    }
-  }
-  return (result || out).trim()
-}
-function highlightXmlPreview(out: string | null | undefined): string {
-  if (!out) return ''
-  const pretty = formatXml(out.trim())
-  const esc = escapeHtml(pretty)
-  // 单次 replace：一遍扫描同时处理注释 / 标签名 / 属性，避免多遍接力时
-  // 后面的规则命中前面已注入的 <span class="xk-...">（多遍是之前着色失效的根因）
-  return esc.replace(
-    /(&lt;!--[\s\S]*?--&gt;)|(&lt;\/?!?)([A-Za-z_][\w\-\.:]*)|(\/?&gt;)|([\w\-\.:]+)(=)("[^"]*"|'[^']*')/g,
-    (m: string, cmt: string, open: string, tag: string, close: string, attr: string, eq: string, val: string) => {
-      if (cmt) return `<span class="xk-cmt">${cmt}</span>`
-      if (open) return `${open}${tag ? `<span class="xk-tag">${tag}</span>` : ''}`
-      if (close) return `<span class="xk-punc">${close}</span>`
-      if (attr) return `<span class="xk-attr">${attr}</span>${eq}<span class="xk-val">${val}</span>`
-      return m
-    },
-  )
-}
 
 // 第一次进编辑器立刻预览一次
 schedulePreview()
@@ -1862,30 +1775,14 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .preview-box {
   flex: 1;
   margin: 0;
-  background: #1e1e1e;
+  background: #262626;
   color: #d4d4d4;
   padding: 10px 12px;
+  border: 1px solid #3e3e3e;
   border-radius: 4px;
   font-size: 12.5px;
   overflow: auto;
 }
-
-/* 预览 JSON 配色与登录页 star-tip 同款：key 靛蓝 / 字符串绿 / 数字浅红 / 布尔紫
-   v-html 注入的内容 scoped 样式穿不透，必须 :deep（登录页同款写法） */
-.preview-json :deep(.jk-key) { color: #818cf8; }
-.preview-json :deep(.jk-str) { color: #86efac; }
-.preview-json :deep(.jk-num) { color: #fca5a5; }
-.preview-json :deep(.jk-bool) { color: #c084fc; }
-.preview-xml :deep(.xk-tag) { color: #818cf8; }
-.preview-xml :deep(.xk-attr) { color: #7dd3fc; }
-.preview-xml :deep(.xk-val) { color: #86efac; }
-.preview-xml :deep(.xk-cmt) { color: #6b7280; font-style: italic; }
-.preview-xml :deep(.xk-punc) { color: #7dd3fc; }
-.preview-html-src :deep(.xk-tag) { color: #818cf8; }
-.preview-html-src :deep(.xk-attr) { color: #7dd3fc; }
-.preview-html-src :deep(.xk-val) { color: #86efac; }
-.preview-html-src :deep(.xk-cmt) { color: #6b7280; font-style: italic; }
-.preview-html-src :deep(.xk-punc) { color: #7dd3fc; }
 .preview-html-wrap { display: flex; flex-direction: column; gap: 6px; }
 .preview-html-label { font-size: 12px; color: #909399; }
 .preview-html-frame { width: 100%; min-height: 220px; background: #fff; border: 1px solid #ebeef5; border-radius: 4px; }
