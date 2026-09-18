@@ -1,6 +1,6 @@
 // frontend/src/utils/varTokens.ts
 export interface VarSpan { open: number; end: number; inner: string; closed: boolean }
-export type VarKind = 'function' | 'bank' | 'request' | 'faker' | 'path' | 'plain' | 'unknown' | 'unclosed';
+export type VarKind = 'function' | 'bank' | 'bank-missing' | 'request' | 'faker' | 'path' | 'plain' | 'unknown' | 'unclosed';
 
 /** 与 TemplateEditor.refreshVarDecorations 同算法：括号配对扫描，跳过引号内 }，未闭合标 unclosed。 */
 export function scanVarSpans(text: string): VarSpan[] {
@@ -28,18 +28,19 @@ export function scanVarSpans(text: string): VarSpan[] {
 
 export interface ClassifyCtx { functions: Set<string>; bankVars: Set<string> }
 
-/** 自动识别守卫：仅已知函数 / vars.bank. / request. / faker. / path. 判可渲染，其余 unknown（当纯文本）。 */
+/** 自动识别守卫：仅已知函数 / vars.bank.(存在) / request. / faker. / path. 判可渲染；vars.bank.缺失名判 bank-missing，其余 unknown（当纯文本）。 */
 export function classifyInner(inner: string, ctx: ClassifyCtx): VarKind {
   const s = inner.trim();
   if (!s) return 'unknown';
-  if (s.startsWith('vars.bank.')) return ctx.bankVars.has(s.slice('vars.bank.'.length)) ? 'bank' : 'unknown';
-  if (/^(request|faker|path)\b/.test(s)) return s.split('.')[0] as VarKind;
+  if (s.startsWith('vars.bank.')) return ctx.bankVars.has(s.slice('vars.bank.'.length)) ? 'bank' : 'bank-missing';
+  const m = /^(request|faker|path)\./.exec(s);
+  if (m) return m[1] as VarKind;
   const fn = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(s)?.[0] ?? '';
   if (fn && ctx.functions.has(fn)) return 'function';
   return 'unknown';
 }
 
-/** 后端/前端共用的渲染资格判断：closed 且 kind 非 unknown/plain/unclosed。 */
+/** 后端/前端共用的渲染资格判断：仅 function/bank/request/faker/path 可渲染，bank-missing/unknown/unclosed/plain 不可（含未闭合直接不可）。 */
 export function shouldRender(span: VarSpan, ctx: ClassifyCtx): boolean {
   if (!span.closed) return false;
   const k = classifyInner(span.inner, ctx);
