@@ -75,6 +75,19 @@
             <span class="dry-score">{{ c.score ? `条件${c.score[0]}·强${c.score[1]}·长${c.score[2]}` : '不命中' }}</span>
           </div>
         </div>
+        <!-- 任务 5：逐条命中色（只读渲染；无条件快照/老接口字段缺失时整块隐藏） -->
+        <div v-if="dryCondLoaded" class="dry-rows">
+          <div
+            v-for="(r, i) in dryRows"
+            :key="i"
+            class="dry-row"
+          >
+            <el-tag size="small" :type="r.hit ? 'success' : 'danger'">{{ r.hit ? '命中' : '未命中' }}</el-tag>
+            <span class="dry-row-key">{{ r.group }} · {{ r.key }}</span>
+            <span class="dry-row-op">{{ dryOpLabel(r) }}</span>
+            <code class="dry-row-actual">{{ r.actual === null ? '（缺失）' : r.actual }}</code>
+          </div>
+        </div>
       </template>
     </el-alert>
 
@@ -199,7 +212,8 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { RequestCtx } from '@/api/template'
-import { matchTestExample } from '@/api/examples'
+import { getExample, matchTestExample } from '@/api/examples'
+import type { ApiExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
@@ -245,6 +259,8 @@ watch(
       localCtx.value = cloneCtx(props.requestCtx)
       sendResult.value = null
       dryResult.value = null
+      dryRows.value = []
+      dryCondLoaded.value = false
       loadHistory()
     }
   },
@@ -519,12 +535,125 @@ const dryResult = ref<{
   reason: string
   candidates: { example_id: number; example_name: string; is_default: boolean; score: number[] | null; selected: boolean }[]
 } | null>(null)
+
+/* 任务 5：dry-run 逐条命中色 — 只读渲染，不改请求逻辑。
+ * 后端 match-test 当前只回汇总结论（matches/would_be_selected/reason/candidates），
+ * 无逐条明细字段，故行级命中由前端按后端同语义只读计算（条件快照来自 getExample，
+ * 算子语义对齐 mock_router._check_condition；body 只做 JSON dot-path + $raw 近似，
+ * 不含表单/XML 解析）；权威结论仍以后端汇总为准。条件快照拉取失败或本模板无任何
+ * 匹配条件时整块隐藏（老接口兼容）。 */
+interface DryRow {
+  group: string
+  key: string
+  operator: string
+  expected: string
+  actual: string | null
+  hit: boolean
+}
+const dryRows = ref<DryRow[]>([])
+const dryCondLoaded = ref(false)
+
+type CondShape = string | { operator?: string; value?: string | number | boolean; caseInsensitive?: boolean } | null | undefined
+function parseDryCond(cond: CondShape): { operator: string; expected: string; ci: boolean } {
+  if (typeof cond === 'string') return { operator: 'equalTo', expected: cond, ci: false }
+  if (cond && typeof cond === 'object') {
+    const v = cond.value
+    return {
+      operator: cond.operator || 'equalTo',
+      expected: v === undefined || v === null ? '' : String(v),
+      ci: cond.caseInsensitive === true,
+    }
+  }
+  return { operator: 'equalTo', expected: '', ci: false }
+}
+function checkDryCond(actual: string | null, operator: string, expected: string, ci: boolean): boolean {
+  if (operator === 'absent') return actual === null
+  if (operator === 'exists') return actual !== null
+  if (actual === null) return false
+  let a = actual
+  let e = expected
+  if (ci) { a = a.toLowerCase(); e = e.toLowerCase() }
+  if (operator === 'equalTo') return a === e
+  if (operator === 'notEqual') return a !== e
+  if (operator === 'contains') return a.includes(e)
+  if (operator === 'notContains') return !a.includes(e)
+  if (operator === 'matches') {
+    try { return new RegExp(e).test(a) } catch { return false }
+  }
+  return a === e
+}
+/** body 取值：$raw 取原文；支持 $. / @. 前缀与 dot-path（含 key[idx]）；仅 JSON 解析。 */
+function resolveDryBodyActual(body: string, fieldPath: string): string | null {
+  if (fieldPath === '$raw') return body
+  const path = fieldPath.replace(/^[@$]+\.?/, '')
+  let cur: any
+  try { cur = JSON.parse(body) } catch { return null }
+  if (!path) return typeof cur === 'string' ? cur : JSON.stringify(cur)
+  for (const seg of path.split('.')) {
+    const m = /^(\w+)\[(\d+)\]$/.exec(seg)
+    if (m) {
+      const key = m[1]
+      const idx = Number(m[2])
+      if (cur === null || typeof cur !== 'object' || Array.isArray(cur) || !(key in cur)) return null
+      cur = cur[key]
+      if (!Array.isArray(cur) || idx >= cur.length) return null
+      cur = cur[idx]
+    } else {
+      if (cur === null || typeof cur !== 'object' || Array.isArray(cur) || !(seg in cur)) return null
+      cur = cur[seg]
+    }
+  }
+  if (cur === null || cur === undefined) return null
+  return typeof cur === 'string' ? cur : JSON.stringify(cur)
+}
+function strOrNull(v: unknown): string | null {
+  if (v === undefined || v === null) return null
+  return typeof v === 'string' ? v : String(v)
+}
+function buildDryRows(ex: ApiExample, ctx: RequestCtx): DryRow[] {
+  const rows: DryRow[] = []
+  const push = (group: string, key: string, cond: CondShape, actual: string | null) => {
+    const { operator, expected, ci } = parseDryCond(cond)
+    rows.push({ group, key, operator, expected, actual, hit: checkDryCond(actual, operator, expected, ci) })
+  }
+  if (ex.match_headers) {
+    const hLower: Record<string, string> = {}
+    for (const [k, v] of Object.entries(ctx.headers || {})) hLower[k.toLowerCase()] = v ?? ''
+    for (const [k, cond] of Object.entries(ex.match_headers)) {
+      push('请求头', k, cond as CondShape, k.toLowerCase() in hLower ? hLower[k.toLowerCase()] : null)
+    }
+  }
+  if (ex.match_query) {
+    const q = ctx.query || {}
+    for (const [k, cond] of Object.entries(ex.match_query)) push('查询参数', k, cond as CondShape, strOrNull(q[k]))
+  }
+  if (ex.match_body) {
+    const body = typeof ctx.body === 'string' ? ctx.body : (ctx.body ?? '')
+    for (const [k, cond] of Object.entries(ex.match_body)) push('Body', k, cond as CondShape, resolveDryBodyActual(String(body), k))
+  }
+  if (ex.match_path_params) {
+    const p = ctx.path_params || {}
+    for (const [k, cond] of Object.entries(ex.match_path_params)) push('路径参数', k, cond as CondShape, strOrNull(p[k]))
+  }
+  return rows
+}
+const DRY_OP_LABEL: Record<string, string> = {
+  equalTo: '等于', notEqual: '不等于', contains: '包含', notContains: '不包含',
+  matches: '正则', absent: '不存在', exists: '存在',
+}
+function dryOpLabel(r: DryRow): string {
+  const label = DRY_OP_LABEL[r.operator] || r.operator
+  return (r.operator === 'absent' || r.operator === 'exists') ? label : `${label} ${r.expected}`
+}
 async function onDryRun() {
   if (!props.exampleId) return
+  const eid = props.exampleId
   dryRunning.value = true
   dryResult.value = null
+  dryRows.value = []
+  dryCondLoaded.value = false
   try {
-    const { data } = await matchTestExample(props.exampleId, {
+    const { data } = await matchTestExample(eid, {
       method: localCtx.value.method || 'GET',
       headers: { ...(localCtx.value.headers || {}) },
       query: { ...(localCtx.value.query || {}) },
@@ -536,6 +665,15 @@ async function onDryRun() {
       would_be_selected: data.would_be_selected,
       reason: (data as any).reason || '',
       candidates: (data as any).candidates || [],
+    }
+    // 只读快照：另起 getExample 取条件做行级着色，不碰上面的判定请求
+    try {
+      const ex = (await getExample(eid)).data
+      dryRows.value = buildDryRows(ex, localCtx.value)
+      dryCondLoaded.value = dryRows.value.length > 0
+    } catch {
+      dryRows.value = []
+      dryCondLoaded.value = false
     }
   } finally {
     dryRunning.value = false
@@ -600,6 +738,12 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
 .dry-chain-row { display: flex; justify-content: space-between; font-size: 12px; padding: 1px 0; color: #909399; }
 .dry-chain-row.is-hit { color: #67c23a; font-weight: 600; }
 .dry-score { flex-shrink: 0; margin-left: 8px; }
+/* 任务 5：dry-run 逐条命中色 */
+.dry-rows { margin-top: 6px; border-top: 1px dashed #ebeef5; padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.dry-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.dry-row-key { color: #606266; font-weight: 500; flex-shrink: 0; }
+.dry-row-op { color: #909399; flex-shrink: 0; }
+.dry-row-actual { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; background: #f5f7fa; border-radius: 3px; padding: 1px 6px; }
 .action-bar { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; }
 .action-bar .el-button { white-space: nowrap; flex-shrink: 0; }
 .action-bar .try-risk { flex: 1 1 100%; }

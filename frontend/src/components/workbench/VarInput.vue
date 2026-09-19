@@ -8,7 +8,8 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 import type { InputInstance } from 'element-plus'
 import { scanVarSpans, classifyInner } from '@/utils/varTokens'
-import { listFunctions } from '@/api/template'
+import { listFunctions, tryExpression } from '@/api/template'
+import type { FunctionMeta, RequestCtx } from '@/api/template'
 
 let monaco: typeof MonacoType
 const props = defineProps<{
@@ -76,7 +77,88 @@ function registerLanguageAndTheme() {
 }
 
 const fnNames = ref<Set<string>>(new Set())
-listFunctions().then((r) => { if (cancelled) return; fnNames.value = new Set(r.data.functions.map((f) => f.name)); refreshDeco() }).catch(() => {})
+const fnMetas = ref<FunctionMeta[]>([])
+listFunctions().then((r) => { if (cancelled) return; fnMetas.value = r.data.functions || []; fnNames.value = new Set(fnMetas.value.map((f) => f.name)); refreshDeco() }).catch(() => {})
+
+// 任务 5：悬浮预览（POST /template/try，300ms 防抖 + 30s 缓存，防连击）。
+// 失败只浮层显示，不阻断编辑。
+const hoverCache = new Map<string, { t: number; text: string }>()
+const hoverPending = new Map<string, Promise<string>>()
+function previewInner(inner: string, requestCtx: Record<string, any> | undefined): Promise<string> {
+  let ctxKey = '{}'
+  try { ctxKey = JSON.stringify(requestCtx || {}) } catch { ctxKey = '{}' }
+  const key = inner + '|' + ctxKey
+  const hit = hoverCache.get(key)
+  if (hit && Date.now() - hit.t < 30000) return Promise.resolve(hit.text)
+  const pending = hoverPending.get(key)
+  if (pending) return pending
+  const p = new Promise<string>((resolve) => {
+    setTimeout(async () => {
+      hoverPending.delete(key)
+      try {
+        const { data } = await tryExpression({ expression: inner.trim(), request: (requestCtx || undefined) as RequestCtx | undefined })
+        const text = data.ok
+          ? `类型 ${data.type ?? 'unknown'}：${typeof data.value === 'string' ? data.value : JSON.stringify(data.value)}`
+          : `${data.error?.code ?? 'ERROR'}：${data.error?.message ?? '未知错误'}`
+        hoverCache.set(key, { t: Date.now(), text })
+        resolve(text)
+      } catch (e: any) { resolve(`请求失败：${e?.message || e}`) }
+    }, 300)
+  })
+  hoverPending.set(key, p)
+  return p
+}
+
+// 任务 5：hover provider（每实例注册、只响应自家 model、unmount 时 dispose）。
+// 不用模块级一次守卫的原因：requestCtx / bankVars 是实例级 prop，首挂载者闭包会给后挂实例喂过期上下文；
+// 按 model 过滤 + dispose 达到同样的“不叠加、不冲突”目标（TemplateEditor 的富 provider 仍可共存，monaco 会合并展示）。
+let hoverDisposable: MonacoType.IDisposable | null = null
+function registerVarHover() {
+  if (!monaco || !editor) return
+  hoverDisposable?.dispose()
+  hoverDisposable = monaco.languages.registerHoverProvider(LANG_ID, {
+    async provideHover(model, position) {
+      if (model !== editor?.getModel()) return null
+      const offset = model.getOffsetAt(position)
+      const spans = scanVarSpans(model.getValue())
+      const span = spans.find((s) => offset > s.open && offset < s.end)
+      if (!span) return null
+      const range = monaco.Range.fromPositions(model.getPositionAt(span.open), model.getPositionAt(span.end))
+      // T2：未闭合不调接口，只给修复提示（marker 见 refreshDeco）
+      if (!span.closed) {
+        return { range, contents: [{ value: '**变量未闭合** — 缺少 `}`，补全后方可渲染' }] }
+      }
+      const inner = span.inner.trim()
+      const bank = new Set(props.bankVars || [])
+      const k = classifyInner(span.inner, { functions: fnNames.value, bankVars: bank })
+      // T1 三态 hover 文案：可渲染（函数签名/变量说明）/ unknown / bank-missing；T3 银行变量说明
+      const head: MonacoType.IMarkdownString[] = []
+      if (k === 'function') {
+        const fnName = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(inner)?.[0] ?? ''
+        const meta = fnMetas.value.find((f) => f.name === fnName)
+        if (meta) {
+          head.push({ value: `**${meta.name}** — 函数` })
+          head.push({ value: '```\n' + meta.signature + ' -> ' + meta.returns + '\n```' })
+          head.push({ value: meta.description })
+          head.push({ value: '示例：`' + meta.example + '`' })
+        } else {
+          head.push({ value: `**${fnName}** — 函数` })
+        }
+      } else if (k === 'bank') {
+        head.push({ value: `**\${${span.inner.trim()}}** — 数据银行变量（前置步骤已产出）` })
+      } else if (k === 'bank-missing') {
+        head.push({ value: `**\${${span.inner.trim()}}** — 前置步骤未产出（bank-missing），渲染时按原文保留` })
+      } else if (k === 'request' || k === 'faker' || k === 'path') {
+        head.push({ value: `**${inner.split('.')[0]}** — 上下文变量（${k}）` })
+      } else {
+        head.push({ value: `**\${${span.inner.trim()}}** — 未知变量（unknown），不参与渲染，将按原文输出` })
+      }
+      // T4：requestCtx 转正为 hover 的请求上下文来源（任务 2 留的死参，在此消费；未传则调接口时缺省）
+      const preview = await previewInner(span.inner, props.requestCtx)
+      return { range, contents: [...head, { value: '悬浮预览（300ms 防抖）：' + preview }] }
+    },
+  })
+}
 
 function refreshDeco() {
   if (!editor || !monaco) return
@@ -84,9 +166,22 @@ function refreshDeco() {
   const text = model.getValue()
   const bank = new Set(props.bankVars || [])
   const decos: MonacoType.editor.IModelDeltaDecoration[] = []
+  // T2：未闭合 error marker（与着色同循环收集，无未闭合时清空）
+  const markers: MonacoType.editor.IMarkerData[] = []
   for (const s of scanVarSpans(text)) {
     const r = monaco.Range.fromPositions(model.getPositionAt(s.open), model.getPositionAt(s.end))
-    if (!s.closed) { decos.push({ range: r, options: { inlineClassName: 'mpt-var-pill mpt-var-unclosed' } }); continue }
+    if (!s.closed) {
+      decos.push({ range: r, options: { inlineClassName: 'mpt-var-pill mpt-var-unclosed' } })
+      const sp = model.getPositionAt(s.open)
+      const ep = model.getPositionAt(s.end)
+      markers.push({
+        severity: monaco.MarkerSeverity.Error,
+        message: '变量未闭合：缺少 `}`',
+        startLineNumber: sp.lineNumber, startColumn: sp.column,
+        endLineNumber: ep.lineNumber, endColumn: Math.max(ep.column, sp.column + 1),
+      })
+      continue
+    }
     const k = classifyInner(s.inner, { functions: fnNames.value, bankVars: bank })
     if (k === 'unknown') {
       decos.push({ range: r, options: { inlineClassName: 'mpt-var-pill mpt-var-unknown' } })
@@ -97,6 +192,7 @@ function refreshDeco() {
     }
   }
   decoIds = editor.deltaDecorations(decoIds, decos)
+  monaco.editor.setModelMarkers(model, 'var-input', markers)
 }
 
 onMounted(async () => {
@@ -140,8 +236,9 @@ onMounted(async () => {
     emit('update:modelValue', cur)
   })
   refreshDeco()
+  registerVarHover()
 })
-onBeforeUnmount(() => { cancelled = true; editor?.dispose(); editor = null })
+onBeforeUnmount(() => { cancelled = true; hoverDisposable?.dispose(); hoverDisposable = null; editor?.dispose(); editor = null })
 watch(() => props.modelValue, (v) => {
   if (!editor) return
   const next = v ?? ''
