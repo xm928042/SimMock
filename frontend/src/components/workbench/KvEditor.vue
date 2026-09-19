@@ -28,7 +28,7 @@
             />
           </td>
           <td>
-            <VarInput v-if="varsEnabled" :model-value="row.v" :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" @update:model-value="row.v = $event; emitUp()" />
+            <VarInput v-if="varsEnabled" :model-value="row.v" :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
             <el-input v-else v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
           <td class="kv-cell-action" v-if="!readonly">
@@ -48,6 +48,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
+import type { RequestCtx } from '@/api/template'
 import VarInput from './VarInput.vue'
 
 const props = defineProps<{
@@ -58,6 +59,10 @@ const props = defineProps<{
   readonly?: boolean
   /** 数据银行变量名（透传给 VarInput 做 bank 缺失染色） */
   bankVars?: string[]
+  /** 银行变量名→来源 op 名（透传给 VarInput hover 显示来源） */
+  bankVarSources?: Record<string, string>
+  /** 模拟请求上下文（透传给 VarInput 悬浮预览） */
+  requestCtx?: RequestCtx | Record<string, any>
   /** 变量模式开关：默认 false 保持原 el-input；仅需变量着色的场景显式开启 */
   varsEnabled?: boolean
 }>()

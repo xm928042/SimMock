@@ -3,13 +3,25 @@
   <div v-if="monacoOk" ref="hostRef" class="var-input"></div>
   <el-input v-else ref="inputRef" :model-value="modelValue" :placeholder="placeholder" :disabled="readonly" size="small" @input="emit('update:modelValue', $event)" />
 </template>
+<script lang="ts">
+// 模块级单例（script setup 顶层是实例级的）：hover 复制 key→文本仓库 + 命令注册守卫，
+// 多 VarInput 实例共享，否则后注册的命令闭包读不到先挂实例 stash 的 key。
+const hoverCopyStore = new Map<string, string>()
+let hoverCopySeq = 0
+let hoverCopyCmdRegistered = false
+</script>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
+// editor.api 不含任何 contribution（hover/suggest 全缺），需显式引入 hover 注册，
+// 否则 registerHoverProvider 永不被调用（F9 实证：getSupportedActions() 为空）。
+// 只引 hover（edcore.main 会连带 60+ contribution，行为面过大；内置语言仍不需要）。
+import 'monaco-editor/esm/vs/editor/contrib/hover/browser/hoverContribution.js'
 import type { InputInstance } from 'element-plus'
 import { scanVarSpans, classifyInner } from '@/utils/varTokens'
 import { listFunctions, tryExpression } from '@/api/template'
 import type { FunctionMeta, RequestCtx } from '@/api/template'
+import { copyToClipboard } from '@/utils/clipboard'
 
 let monaco: typeof MonacoType
 const props = defineProps<{
@@ -17,7 +29,9 @@ const props = defineProps<{
   placeholder?: string
   readonly?: boolean
   bankVars?: string[]
-  requestCtx?: Record<string, any>
+  /** 银行变量名→来源 op 名（hover 显示“来源：<op 名>”，缺席沿用“前置步骤未产出该变量”） */
+  bankVarSources?: Record<string, string>
+  requestCtx?: RequestCtx | Record<string, any>
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 const hostRef = ref<HTMLDivElement | null>(null)
@@ -80,33 +94,107 @@ const fnNames = ref<Set<string>>(new Set())
 const fnMetas = ref<FunctionMeta[]>([])
 listFunctions().then((r) => { if (cancelled) return; fnMetas.value = r.data.functions || []; fnNames.value = new Set(fnMetas.value.map((f) => f.name)); refreshDeco() }).catch(() => {})
 
-// 任务 5：悬浮预览（POST /template/try，300ms 防抖 + 30s 缓存，防连击）。
-// 失败只浮层显示，不阻断编辑。
-const hoverCache = new Map<string, { t: number; text: string }>()
-const hoverPending = new Map<string, Promise<string>>()
-function previewInner(inner: string, requestCtx: Record<string, any> | undefined): Promise<string> {
-  let ctxKey = '{}'
-  try { ctxKey = JSON.stringify(requestCtx || {}) } catch { ctxKey = '{}' }
-  const key = inner + '|' + ctxKey
+// 任务 5：悬浮预览（POST /template/try，300ms 防抖 + 成功 30s / 失败 10s 缓存，防连击）。
+// 失败只浮层显示，不阻断编辑。缓存键 = 表达式 + bankVars 拼串 + ctx 紧凑哈希（djb2，
+// 只存哈希不存全量）；Map 上限 200，超限删最旧（LRU，命中即刷新位）。
+const HOVER_OK_TTL = 30000
+const HOVER_FAIL_TTL = 10000
+const HOVER_CACHE_MAX = 200
+interface HoverCacheEntry { t: number; ttl: number; text: string; copyText: string }
+const hoverCache = new Map<string, HoverCacheEntry>()
+const hoverPending = new Map<string, Promise<{ text: string; copyText: string }>>()
+function stableStringify(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? ''
+  if (Array.isArray(v)) return '[' + v.map(stableStringify).join(',') + ']'
+  const o = v as Record<string, unknown>
+  return '{' + Object.keys(o).sort().map((k) => JSON.stringify(k) + ':' + stableStringify(o[k])).join(',') + '}'
+}
+function djb2(s: string): string {
+  let h = 5381
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0
+  return h.toString(36)
+}
+function hoverCacheKey(inner: string, requestCtx: unknown, bankVars: string[] | undefined): string {
+  let ctxHash = '0'
+  try { ctxHash = djb2(stableStringify(requestCtx || {})) } catch { ctxHash = '0' }
+  return inner + '|' + (bankVars || []).join(',') + '|' + ctxHash
+}
+function hoverCacheSet(key: string, entry: HoverCacheEntry) {
+  if (hoverCache.has(key)) {
+    hoverCache.delete(key)
+  } else if (hoverCache.size >= HOVER_CACHE_MAX) {
+    const oldest = hoverCache.keys().next()
+    if (!oldest.done) hoverCache.delete(oldest.value)
+  }
+  hoverCache.set(key, entry)
+}
+function previewEntry(
+  inner: string,
+  requestCtx: Record<string, any> | RequestCtx | undefined,
+  bankVars: string[] | undefined,
+): Promise<{ text: string; copyText: string }> {
+  const key = hoverCacheKey(inner, requestCtx, bankVars)
   const hit = hoverCache.get(key)
-  if (hit && Date.now() - hit.t < 30000) return Promise.resolve(hit.text)
+  if (hit && Date.now() - hit.t < hit.ttl) {
+    hoverCache.delete(key)
+    hoverCache.set(key, hit)
+    return Promise.resolve({ text: hit.text, copyText: hit.copyText })
+  }
   const pending = hoverPending.get(key)
   if (pending) return pending
-  const p = new Promise<string>((resolve) => {
+  const p = new Promise<{ text: string; copyText: string }>((resolve) => {
     setTimeout(async () => {
       hoverPending.delete(key)
       try {
         const { data } = await tryExpression({ expression: inner.trim(), request: (requestCtx || undefined) as RequestCtx | undefined })
-        const text = data.ok
-          ? `类型 ${data.type ?? 'unknown'}：${typeof data.value === 'string' ? data.value : JSON.stringify(data.value)}`
-          : `${data.error?.code ?? 'ERROR'}：${data.error?.message ?? '未知错误'}`
-        hoverCache.set(key, { t: Date.now(), text })
-        resolve(text)
-      } catch (e: any) { resolve(`请求失败：${e?.message || e}`) }
+        let text: string
+        let copyText: string
+        if (data.ok) {
+          const v = typeof data.value === 'string' ? data.value : JSON.stringify(data.value)
+          text = `类型 ${data.type ?? 'unknown'}：${v}`
+          copyText = v ?? ''
+        } else {
+          // 错误态保留单行（含 code），只浮层显示
+          text = `${data.error?.code ?? 'ERROR'}：${data.error?.message ?? '未知错误'}`
+          copyText = text
+        }
+        hoverCacheSet(key, { t: Date.now(), ttl: data.ok ? HOVER_OK_TTL : HOVER_FAIL_TTL, text, copyText })
+        resolve({ text, copyText })
+      } catch (e: any) {
+        const text = `请求失败：${e?.message || e}`
+        hoverCacheSet(key, { t: Date.now(), ttl: HOVER_FAIL_TTL, text, copyText: text })
+        resolve({ text, copyText: text })
+      }
     }, 300)
   })
   hoverPending.set(key, p)
   return p
+}
+// hover 卡复制按钮：monaco hover 内容为 markdown，复制入口以 command 链接注入
+// （`command:varInput.copyHoverPreview?<key>`，isTrusted），点击由注册命令捕获并调
+// copyToClipboard；复制内容为预览值字符串。key→文本走模块级 hoverCopyStore（上限复用 200）。
+function stashHoverCopy(text: string): string {
+  const key = 'vc' + (++hoverCopySeq) + '_' + Date.now().toString(36)
+  if (hoverCopyStore.size >= HOVER_CACHE_MAX) {
+    const oldest = hoverCopyStore.keys().next()
+    if (!oldest.done) hoverCopyStore.delete(oldest.value)
+  }
+  hoverCopyStore.set(key, text)
+  return key
+}
+async function ensureHoverCopyCommand() {
+  if (hoverCopyCmdRegistered) return
+  hoverCopyCmdRegistered = true
+  try {
+    // @ts-ignore — monaco ESM 仅 root 有 monaco.d.ts，子路径无声明文件
+    const { CommandsRegistry } = await import('monaco-editor/esm/vs/platform/commands/common/commands.js')
+    CommandsRegistry.registerCommand('varInput.copyHoverPreview', (_accessor: unknown, key: unknown) => {
+      const text = hoverCopyStore.get(String(key))
+      if (text !== undefined) copyToClipboard(text).catch(() => {})
+    })
+  } catch {
+    /* 复制命令注册失败时 hover 照常显示，仅复制入口失效 */
+  }
 }
 
 // 任务 5：hover provider（每实例注册、只响应自家 model、unmount 时 dispose）。
@@ -145,7 +233,11 @@ function registerVarHover() {
           head.push({ value: `**${fnName}** — 函数` })
         }
       } else if (k === 'bank') {
-        head.push({ value: `**\${${span.inner.trim()}}** — 数据银行变量（前置步骤已产出）` })
+        const varName = inner.slice('vars.bank.'.length)
+        const src = (props.bankVarSources || {})[varName]
+        head.push({ value: src
+          ? `**\${${span.inner.trim()}}** — 数据银行变量（前置步骤已产出，来源：${src}）`
+          : `**\${${span.inner.trim()}}** — 前置步骤未产出该变量（bank-missing），渲染时按原文保留` })
       } else if (k === 'bank-missing') {
         head.push({ value: `**\${${span.inner.trim()}}** — 前置步骤未产出（bank-missing），渲染时按原文保留` })
       } else if (k === 'request' || k === 'faker' || k === 'path') {
@@ -154,8 +246,16 @@ function registerVarHover() {
         head.push({ value: `**\${${span.inner.trim()}}** — 未知变量（unknown），不参与渲染，将按原文输出` })
       }
       // T4：requestCtx 转正为 hover 的请求上下文来源（任务 2 留的死参，在此消费；未传则调接口时缺省）
-      const preview = await previewInner(span.inner, props.requestCtx)
-      return { range, contents: [...head, { value: '悬浮预览（300ms 防抖）：' + preview }] }
+      const pv = await previewEntry(span.inner, props.requestCtx, props.bankVars)
+      const copyKey = stashHoverCopy(pv.copyText)
+      return {
+        range,
+        contents: [
+          ...head,
+          { value: '悬浮预览（300ms 防抖）：' + pv.text },
+          { value: `[复制预览值](command:varInput.copyHoverPreview?${encodeURIComponent(JSON.stringify(copyKey))})`, isTrusted: true },
+        ],
+      }
     },
   })
 }
@@ -204,6 +304,8 @@ onMounted(async () => {
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '', language: LANG_ID, theme: THEME_ID,
     automaticLayout: true,
+    // 单行 28px 小框：hover/widget 渲染到 body 层 fixed 容器，否则被 .var-input 的 overflow:hidden 裁掉看不见
+    fixedOverflowWidgets: true,
     lineNumbers: 'off', minimap: { enabled: false }, folding: false, lineDecorationsWidth: 0,
     fontSize: 12.5, scrollBeyondLastLine: false, overviewRulerLanes: 0,
     scrollbar: { vertical: 'hidden', horizontal: 'hidden' },
@@ -211,6 +313,10 @@ onMounted(async () => {
     quickSuggestions: { other: true, comments: false, strings: true },
     suggestOnTriggerCharacters: true, hover: { enabled: true },
   })
+  // F5：自有 model 标记，TemplateEditor 全局 hover provider 见此标记即让路，避免双 hover 合并
+  const _m = editor.getModel()
+  if (_m) (_m as any).__varInput = true
+  void ensureHoverCopyCommand()
   editor.onDidChangeModelContent(() => {
     refreshDeco()
     if (isSettingProgrammatically) {

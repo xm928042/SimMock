@@ -77,14 +77,22 @@
         </div>
         <!-- 任务 5：逐条命中色（只读渲染；无条件快照/老接口字段缺失时整块隐藏） -->
         <div v-if="dryCondLoaded" class="dry-rows">
+          <div class="dry-rows-title">逐条预判</div>
+          <div class="dry-rows-note">行级为前端近似预判，权威结论以后端汇总为准</div>
           <div
             v-for="(r, i) in dryRows"
             :key="i"
             class="dry-row"
+            :title="dryRowTitle(r)"
           >
-            <el-tag size="small" :type="r.hit ? 'success' : 'danger'">{{ r.hit ? '命中' : '未命中' }}</el-tag>
+            <el-tooltip v-if="r.group === '路径参数'" content="后端按 path 重提，此处仅回显输入" placement="top">
+              <el-tag size="small" type="info">回显</el-tag>
+            </el-tooltip>
+            <el-tag v-else-if="r.group === 'Body' && !dryBodyParseOk" size="small" type="info">非 JSON 体以后端为准</el-tag>
+            <el-tag v-else size="small" :type="r.hit ? 'success' : 'danger'">{{ r.hit ? '命中' : '未命中' }}</el-tag>
             <span class="dry-row-key">{{ r.group }} · {{ r.key }}</span>
-            <span class="dry-row-op">{{ dryOpLabel(r) }}</span>
+            <span class="dry-row-op">{{ dryOpShort(r.operator) }}</span>
+            <span v-if="r.operator !== 'absent' && r.operator !== 'exists'" class="dry-row-expected">{{ r.expected }}</span>
             <code class="dry-row-actual">{{ r.actual === null ? '（缺失）' : r.actual }}</code>
           </div>
         </div>
@@ -261,6 +269,7 @@ watch(
       dryResult.value = null
       dryRows.value = []
       dryCondLoaded.value = false
+      dryBodyParseOk.value = false
       loadHistory()
     }
   },
@@ -552,6 +561,8 @@ interface DryRow {
 }
 const dryRows = ref<DryRow[]>([])
 const dryCondLoaded = ref(false)
+/** 本次 dry-run 请求体是否为合法 JSON：body 行仅此时给红/绿，否则中性灰（S1 收敛） */
+const dryBodyParseOk = ref(false)
 
 type CondShape = string | { operator?: string; value?: string | number | boolean; caseInsensitive?: boolean } | null | undefined
 function parseDryCond(cond: CondShape): { operator: string; expected: string; ci: boolean } {
@@ -645,6 +656,14 @@ function dryOpLabel(r: DryRow): string {
   const label = DRY_OP_LABEL[r.operator] || r.operator
   return (r.operator === 'absent' || r.operator === 'exists') ? label : `${label} ${r.expected}`
 }
+/** 算子短标签（op 与 expected 分列展示用） */
+function dryOpShort(operator: string): string {
+  return DRY_OP_LABEL[operator] || operator
+}
+/** 行 title：完整回显（实际值超长省略时悬浮可见） */
+function dryRowTitle(r: DryRow): string {
+  return `${r.group} · ${r.key} ${dryOpLabel(r)}，实际：${r.actual === null ? '（缺失）' : r.actual}`
+}
 async function onDryRun() {
   if (!props.exampleId) return
   const eid = props.exampleId
@@ -652,6 +671,7 @@ async function onDryRun() {
   dryResult.value = null
   dryRows.value = []
   dryCondLoaded.value = false
+  dryBodyParseOk.value = false
   try {
     const { data } = await matchTestExample(eid, {
       method: localCtx.value.method || 'GET',
@@ -669,6 +689,12 @@ async function onDryRun() {
     // 只读快照：另起 getExample 取条件做行级着色，不碰上面的判定请求
     try {
       const ex = (await getExample(eid)).data
+      try {
+        JSON.parse(String(typeof localCtx.value.body === 'string' ? localCtx.value.body : (localCtx.value.body ?? '')))
+        dryBodyParseOk.value = true
+      } catch {
+        dryBodyParseOk.value = false
+      }
       dryRows.value = buildDryRows(ex, localCtx.value)
       dryCondLoaded.value = dryRows.value.length > 0
     } catch {
@@ -740,9 +766,12 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
 .dry-score { flex-shrink: 0; margin-left: 8px; }
 /* 任务 5：dry-run 逐条命中色 */
 .dry-rows { margin-top: 6px; border-top: 1px dashed #ebeef5; padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.dry-rows-title { font-size: 12px; font-weight: 600; color: #606266; }
+.dry-rows-note { font-size: 11px; color: #909399; }
 .dry-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .dry-row-key { color: #606266; font-weight: 500; flex-shrink: 0; }
 .dry-row-op { color: #909399; flex-shrink: 0; }
+.dry-row-expected { color: #606266; flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dry-row-actual { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; background: #f5f7fa; border-radius: 3px; padding: 1px 6px; }
 .action-bar { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; }
 .action-bar .el-button { white-space: nowrap; flex-shrink: 0; }

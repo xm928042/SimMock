@@ -348,6 +348,7 @@ function registerHover() {
 
   monaco.languages.registerHoverProvider(LANG_ID, {
     async provideHover(model, position) {
+      if ((model as any).__varInput) return null // VarInput 自有 hover 已覆盖同 model，全局 provider 让路（RULING-2 共存延续）
       const word = model.getWordAtPosition(position)
       if (!word) return null
       const line = model.getLineContent(position.lineNumber)
