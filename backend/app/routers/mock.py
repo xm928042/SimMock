@@ -135,6 +135,33 @@ async def _run_example_pre_steps(
     return await execute_pre_steps(ops, cfgs, binds)
 
 
+def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | None:
+    """渲染单条 Stub 响应头 value；返回 None 表示跳过该头（调用处不写入）。
+
+    - key 含 CR/LF → warning + None（key 从未检查是旧缺口，防响应头注入）
+    - render_text 抛错（TemplateRenderError 及 _to_string 的 TypeError/ValueError 等）
+      → warning + 保底原文；保底原文仍含 CR/LF → warning + None
+    - 渲染结果含 CR/LF → warning + None（自带换行的存储值也不得写入）
+    - 日志只记 example_id/key/code，不记模板原文（脱敏）
+    """
+    ks = str(key)
+    if "\r" in ks or "\n" in ks:
+        logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        return None
+    try:
+        candidate = render_text(raw, ctx)
+    except Exception as e:
+        logger.warning(
+            "响应头渲染失败保底原文：example=%s key=%s code=%s",
+            example_id, ks, getattr(e, "code", type(e).__name__),
+        )
+        candidate = raw
+    if "\r" in candidate or "\n" in candidate:
+        logger.warning("响应头含换行已跳过：example=%s key=%s", example_id, ks)
+        return None
+    return candidate
+
+
 @router.api_route(
     "/mock/{project_code}/{sub_path:path}",
     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
@@ -369,25 +396,12 @@ async def mock_entry(
 
     # ---- Stub 级响应头模板渲染（ctx 构建之后）----
     # 仅 example.response_headers 参与渲染；project.global_headers 保持原样。
-    # 渲染异常保底原文 + logger.warning，绝不 500；结果含 CR/LF 用原文。
+    # 跳过/保底规则收敛在 _render_header_value 内；返回 None 的头直接丢弃。
     if isinstance(example.response_headers, dict):
         for k, v in example.response_headers.items():
-            raw = str(v)
-            try:
-                rendered = render_text(raw, ctx)
-            except TemplateRenderError as e:
-                logger.warning(
-                    "响应头渲染失败：example=%s key=%s code=%s",
-                    example.id, k, e.code,
-                )
-                rendered = raw  # 保底原文，绝不 500
-            if "\r" in rendered or "\n" in rendered:
-                logger.warning(
-                    "响应头渲染结果含换行已丢弃：example=%s key=%s",
-                    example.id, k,
-                )
-                rendered = raw
-            final_headers[str(k)] = rendered
+            rendered = _render_header_value(str(v), ctx, example.id, k)
+            if rendered is not None:
+                final_headers[str(k)] = rendered
 
     # ---- M18：Content-Type 派发（渲染之后） ----
     # 优先级：
