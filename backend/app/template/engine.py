@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 _REQUEST_DOUBLE_DOT_RE = re.compile(r"\brequest\.\.([A-Za-z_][A-Za-z0-9_]*)")
 _PLACEHOLDER_RE = re.compile(r"(?<!\$)\$\{[^{}]*\}")
 
+# 单次文本渲染输出上限（字符数）：R2 红队 D2。合法 mock 响应体是 KB 级；
+# 1MB 给足余量，同时把 'x'*1e8（100MB）这类响应挡在预算内。
+_MAX_OUTPUT_CHARS = 1_000_000
+
 
 def normalize_request_shorthand(template: str) -> str:
     """渲染前归一化 ${} 表达式内的 request..field → request.json.field。"""
@@ -149,6 +153,9 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
 
     单 ${expr} 占位且整个 template 没有其他字符时，依然返回字符串
     （文本模式不保留原始类型；如需保留类型请走 JSON 模式）。
+
+    R2 红队 D2：累计输出超 _MAX_OUTPUT_CHARS（1MB）抛 output_too_large——
+    'x'*1e8 这类百 MB 响应在预算内即可返回，必须另设输出上限。
     """
     begin_render()
     try:
@@ -161,16 +168,19 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
             return template
 
         out: list[str] = []
+        out_len = 0
         pos = 0
         for start, end, expr in placeholders:
             check_budget()
             out.append(template[pos:start])
+            out_len += start - pos  # 文字段长度（占位符本身不计）
             if expr is None:
                 out.append("${")
+                out_len += 2
             else:
                 value = eval_expression(expr, ctx)
                 try:
-                    out.append(_to_string(value))
+                    s = _to_string(value)
                 except SecurityError as e:
                     raise TemplateRenderError(
                         "sandbox_violation",
@@ -183,8 +193,21 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
                         f"变量未定义：{e.message}",
                         original=e,
                     ) from e
+                out.append(s)
+                out_len += len(s)
+            if out_len > _MAX_OUTPUT_CHARS:
+                raise TemplateRenderError(
+                    "output_too_large",
+                    f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
+                )
             pos = end
         out.append(template[pos:])
+        out_len += len(template) - pos
+        if out_len > _MAX_OUTPUT_CHARS:
+            raise TemplateRenderError(
+                "output_too_large",
+                f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
+            )
         return "".join(out)
     finally:
         end_render()

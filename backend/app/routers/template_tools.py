@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -28,6 +29,7 @@ from app.template import (
     render_json,
     render_text,
 )
+from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
 from app.template.engine import _scan_placeholders  # 内部 API：复用占位符扫描
 from app.template.manual import (
@@ -137,14 +139,35 @@ def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
 
 
 def _err_dict(e: Exception) -> dict[str, Any]:
-    """统一错误打包：模板异常 vs 普通异常。"""
+    """统一错误打包：模板异常 vs 普通异常。
+
+    R2 红队 D3：message 必须脱敏——jinja 原生报错里会带服务端模块路径
+    （如 app.template.context._RequestNs）与源码绝对路径，只保留 code 语义。
+    """
     if isinstance(e, TemplateRenderError):
-        return {"code": e.code, "message": e.message, "path": e.path}
+        return {"code": e.code, "message": _scrub_msg(e.message), "path": e.path}
     return {
         "code": "internal_error",
-        "message": f"{type(e).__name__}: {e}",
+        "message": _scrub_msg(f"{type(e).__name__}: {e}"),
         "path": None,
     }
+
+
+_SCRUB_PATTERNS = (
+    # 服务端模块路径：app.template.context._RequestNs → app.*
+    (re.compile(r"app\.[A-Za-z0-9_.]+"), "app.*"),
+    # 源码绝对路径：File "/srv/app/backend/..." → File <server-path>
+    (re.compile(r'File "[^"]*"'), "File <server-path>"),
+    (re.compile(r"/[\w\-.]+(?:/[\w\-.]+)+/backend/app/[\w/\-.]*"), "<server-path>"),
+)
+
+
+def _scrub_msg(message: str) -> str:
+    """脱敏错误文案中的服务端路径/模块名（前端直接展示，不可泄露布局）。"""
+    out = message or ""
+    for pat, repl in _SCRUB_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
 
 
 def _index_json_positions(text: str) -> dict[str, tuple[int, int]]:
@@ -517,16 +540,29 @@ async def try_expression(
 ) -> TryResponse:
     """单表达式试用。前端"试一试"按钮调这里。"""
     ctx = _build_ctx(payload.request)
+    # R2 红队 D2：裸 eval 无预算，range(1e8) 可卡死事件循环；压入 5s 渲染预算
+    #（协作式 deadline，超时抛 render_timeout，经 _err_dict 脱敏返回）。
+    begin_render()
     try:
-        value = eval_expression(payload.expression, ctx)
-    except Exception as e:  # noqa: BLE001
-        return TryResponse(ok=False, error=_err_dict(e))
-    # 转为可 JSON 化的形式：datetime / set 等会兜底转 str
-    try:
-        serialized = json.loads(json.dumps(value, default=str, ensure_ascii=False))
-    except Exception:
-        serialized = str(value)
-    return TryResponse(ok=True, value=serialized, type=type(value).__name__)
+        try:
+            value = eval_expression(payload.expression, ctx)
+        except Exception as e:  # noqa: BLE001
+            return TryResponse(ok=False, error=_err_dict(e))
+        # 转为可 JSON 化的形式：datetime / set 等会兜底转 str
+        try:
+            serialized = json.loads(json.dumps(value, default=str, ensure_ascii=False))
+        except Exception:
+            serialized = str(value)
+        # R2 红队 D2：try 是成员网关但仍需输出上限（'x'*1e8 可产出百 MB 响应）
+        if len(json.dumps(serialized, ensure_ascii=False)) > 1_000_000:
+            return TryResponse(ok=False, error={
+                "code": "output_too_large",
+                "message": "试运行输出超过上限 1000000 字符",
+                "path": None,
+            })
+        return TryResponse(ok=True, value=serialized, type=type(value).__name__)
+    finally:
+        end_render()
 
 
 @router.get("/functions")

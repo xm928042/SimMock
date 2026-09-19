@@ -45,7 +45,13 @@ def _len(x: Any) -> int:
 
 def _range(*args: int) -> list[int]:
     """模板里 range 直接返回列表（避免出现 generator 渲染问题）。"""
-    return list(range(*args))
+    # R2 红队 D2：元素上限（内存 bound；range(1e8) 的 int 列表可达 GB 级，
+    # 5s wall-clock 预算内仍可 OOM）。对标 $repeat 上限 10000，range 元素更轻，
+    # 取 10 万。上层 sandbox 把 ValueError 包成 expression_error。
+    items = range(*args)
+    if len(items) > 100000:
+        raise ValueError(f"range() 元素过多（>{100000}），请缩小范围或改用 $repeat 分段")
+    return list(items)
 
 
 def _sum(it: Iterable[float]) -> float:

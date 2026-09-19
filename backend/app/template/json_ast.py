@@ -22,6 +22,7 @@ from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
 from app.template.engine import (
+    _MAX_OUTPUT_CHARS,
     has_only_single_placeholder,
     normalize_request_shorthand,
     render_text,
@@ -330,6 +331,12 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
         if result is _REMOVE:
             # 顶层条件不满足，按 JSON null 输出
             return "null"
-        return json.dumps(result, ensure_ascii=False)
+        out = json.dumps(result, ensure_ascii=False)
+        if len(out) > _MAX_OUTPUT_CHARS:
+            raise TemplateRenderError(
+                "output_too_large",
+                f"渲染输出超过上限 {_MAX_OUTPUT_CHARS} 字符",
+            )
+        return out
     finally:
         end_render()
