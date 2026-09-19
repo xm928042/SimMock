@@ -8,12 +8,13 @@
 业务代码应当只 import app.template 顶层 API。
 """
 
-from app.template.engine import render_text, RenderTimeout
+from app.template.engine import render_text, scan_placeholders, RenderTimeout
 from app.template.json_ast import render_json
 from app.template.errors import TemplateRenderError
 
 __all__ = [
     "render_text",
+    "scan_placeholders",
     "render_json",
     "RenderTimeout",
     "TemplateRenderError",

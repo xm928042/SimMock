@@ -240,8 +240,9 @@ function registerVarHover() {
           : `**\${${span.inner.trim()}}** — 前置步骤未产出该变量（bank-missing），渲染时按原文保留` })
       } else if (k === 'bank-missing') {
         head.push({ value: `**\${${span.inner.trim()}}** — 前置步骤未产出（bank-missing），渲染时按原文保留` })
-      } else if (k === 'request' || k === 'faker' || k === 'path') {
-        head.push({ value: `**${inner.split('.')[0]}** — 上下文变量（${k}）` })
+      } else if (k === 'request' || k === 'faker' || k === 'path' || k === 'project') {
+        const ns = k === 'project' ? 'vars.project' : inner.split('.')[0]
+        head.push({ value: `**${ns}** — 上下文变量（${k}）` })
       } else {
         head.push({ value: `**\${${span.inner.trim()}}** — 未知变量（unknown），不参与渲染，将按原文输出` })
       }

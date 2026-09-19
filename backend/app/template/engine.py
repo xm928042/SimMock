@@ -190,6 +190,14 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
         end_render()
 
 
+def scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
+    """公共占位符扫描（供响应头自动识别守卫等调用，与渲染同语义）。
+
+    返回三元组 (start, end, expr_or_None)：expr 为 None 表示 "$${" 转义。
+    """
+    return _scan_placeholders(template)
+
+
 def has_only_single_placeholder(template: str) -> tuple[bool, str | None]:
     """工具：判断 template 是否"整段就是一个 ${expr}"，是的话返回表达式字符串。
 

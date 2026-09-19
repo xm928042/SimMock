@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import json
 import time
 
@@ -46,8 +47,10 @@ from app.template import (
     TemplateRenderError,
     render_json,
     render_text,
+    scan_placeholders,
 )
 from app.template.context import build_default_context
+from app.template.manual import list_functions
 from app.reserved_paths import ALL_RESERVED_SEGMENTS
 
 logger = logging.getLogger(__name__)
@@ -135,6 +138,26 @@ async def _run_example_pre_steps(
     return await execute_pre_steps(ops, cfgs, binds)
 
 
+# 响应头自动识别守卫的“已知”集合（与前端 varTokens.shouldRender、手册 §6.2
+# 三方对账，R2 契约审计）：
+# - 函数库函数名（注册表实证：random_str/random_int/uuid_v4/uuid_short/now/…，
+#   无 upper/lower/裸 uuid；动态取注册表，不硬编码）
+# - request. / faker. / path. / vars.bank. / vars.project. 前缀
+# 其余（裸表达式/字符串字面量/dict 字面量/未知函数）一律按字面量透出，永不求值。
+_HEADER_KNOWN_NS = ("request.", "faker.", "path.", "vars.bank.", "vars.project.")
+_HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
+
+
+def _header_expr_known(expr: str) -> bool:
+    """单个占位符内层表达式是否“已知”（可渲染）。"""
+    s = expr.strip()
+    if s.startswith(_HEADER_KNOWN_NS):
+        return True
+    m = _HEADER_FN_CALL_RE.match(s)
+    return bool(m) and m.group(1) in _HEADER_FN_NAMES
+
+
 def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | None:
     """渲染单条 Stub 响应头 value；返回 None 表示跳过该头（调用处不写入）。
 
@@ -148,14 +171,22 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
         return None
-    try:
-        candidate = render_text(raw, ctx)
-    except Exception as e:
-        logger.warning(
-            "响应头渲染失败保底原文：example=%s key=%s code=%s",
-            example_id, ks, getattr(e, "code", type(e).__name__),
-        )
+    # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
+    # 无占位符走 render_text 纯透出分支，与旧行为一致）
+    placeholders = scan_placeholders(raw)
+    if placeholders and not all(
+        expr is None or _header_expr_known(expr) for _, _, expr in placeholders
+    ):
         candidate = raw
+    else:
+        try:
+            candidate = render_text(raw, ctx)
+        except Exception as e:
+            logger.warning(
+                "响应头渲染失败保底原文：example=%s key=%s code=%s",
+                example_id, ks, getattr(e, "code", type(e).__name__),
+            )
+            candidate = raw
     if "\r" in candidate or "\n" in candidate:
         logger.warning("响应头含换行已跳过：example=%s key=%s", example_id, ks)
         return None

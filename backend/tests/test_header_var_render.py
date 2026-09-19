@@ -1,24 +1,14 @@
-"""响应头 value 模板渲染：自动识别守卫 + 失败保底 + CR/LF 拦截。"""
-import re
+"""响应头 value 模板渲染：自动识别守卫 + 失败保底 + CR/LF 拦截。
 
-from app.routers.mock import _render_header_value
+契约（与前端 varTokens.shouldRender / 手册 §6.2 三方对账，R2 契约审计）：
+仅“已知”（函数库函数名 / request. / faker. / path. / vars.bank. / vars.project.）
+才求值，其余一律按字面量透出——未知表达式永不求值（防存量字面误伤）。
+"""
+import json
+
+from app.routers.mock import _header_expr_known, _render_header_value
 from app.template.context import build_default_context
 from app.template.engine import render_text
-
-
-def _guard_should_render(value: str) -> bool:
-    """与前端 shouldRender 同语义的最小守卫（已知前缀才渲染）。"""
-    inners = re.findall(r"\$\{([^}]*)\}", value)
-    if not inners:
-        return False
-    known = ("request.", "faker.", "path.", "vars.bank.", "vars.project.")
-    # 注册表实证（backend/app/template/functions/*/export + manual.py）：
-    # 有 random_str/random_int/uuid_v4/uuid_short/now，无 upper/lower/裸 uuid
-    fns = ("random_str", "random_int", "uuid_v4", "uuid_short", "now")
-    return any(
-        s.strip().startswith(known) or s.strip().split("(")[0] in fns
-        for s in inners
-    )
 
 
 def _ctx(**kw):
@@ -26,21 +16,50 @@ def _ctx(**kw):
 
 
 def test_plain_passthrough():
-    assert _guard_should_render("^\\d+$") is False
-    assert _guard_should_render("application/json") is False
+    assert _header_expr_known("^\\d+$") is False
+    assert _header_expr_known("application/json") is False
 
 
 def test_request_var_renders():
-    assert _guard_should_render("Bearer ${request.method}") is True
+    assert _header_expr_known("request.method") is True
     assert render_text("Bearer ${request.method}", {"request": {"method": "GET"}}) == "Bearer GET"
 
 
 def test_unknown_fn_literal():
-    assert _guard_should_render("${no_such_fn()}") is False
+    assert _header_expr_known("no_such_fn()") is False
 
 
 def test_unclosed_literal():
-    assert _guard_should_render("abc ${oops") is False
+    assert _header_expr_known("abc ${oops") is False
+
+
+def test_bare_expression_never_evaluated():
+    # R2-D1：裸表达式前端判 unknown，后端此前实际求值（n=2）——必须按字面透出
+    assert _header_expr_known("1+1") is False
+    assert _header_expr_known("'hi'") is False
+    assert _header_expr_known("{'a': 1}") is False
+    assert _render_header_value("n=${1+1}", _ctx(), 1, "X-N") == "n=${1+1}"
+    assert _render_header_value("${'hi'}", _ctx(), 1, "X-H") == "${'hi'}"
+
+
+def test_project_var_renders():
+    # R2-D2/D6：vars.project.* 与 bank 对等可渲染（手册明示，后端须求值）
+    assert _header_expr_known("vars.project.token") is True
+    ctx = _ctx(vars={"bank": {}, "project": {"token": "p123"}})
+    assert _render_header_value("T-${vars.project.token}", ctx, 1, "X-T") == "T-p123"
+
+
+def test_dict_braces_expression_renders():
+    # R2-D3 后端侧：花括号嵌套表达式以后端扫描为准，正确求值（前端 pill 对齐另测）
+    assert _header_expr_known("json_parse('{\"a\": 1}')") is True
+    assert _render_header_value(
+        "${json_parse('{\"a\": 1}')}", _ctx(), 1, "X-J"
+    ) == json.dumps({"a": 1}, ensure_ascii=False)
+
+
+def test_escape_stays_literal():
+    # R2-D4：$${ 转义后端输出字面 ${，不求值
+    assert _render_header_value("$${foo}", _ctx(), 1, "X-E") == "${foo}"
 
 
 # ---- 生产 helper 直接断言 ----
