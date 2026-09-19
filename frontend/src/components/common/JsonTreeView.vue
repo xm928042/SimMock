@@ -614,24 +614,24 @@ const note = computed<string | null>(() => {
     #3e3e3e 16px
   );
 }
-.jt-text { color: #d4d4d4; }
-.jt-sp { white-space: pre; }
-.jt-summary {
+.jt-code :deep(.jt-text) { color: #d4d4d4; }
+.jt-code :deep(.jt-sp) { white-space: pre; }
+.jt-code :deep(.jt-summary) {
   color: #858585;
   cursor: pointer;
 }
-.jt-summary:hover { color: #fff; }
-.jt-punc { color: #d4d4d4; }
-/* Postman 配色：key 浅蓝 / 字符串橘 / 数字浅绿 / 布尔蓝 */
-.jt-code .jk-key { color: #9cdcfe; }
-.jt-code .jk-str { color: #ce9178; }
-.jt-code .jk-num { color: #b5cea8; }
-.jt-code .jk-bool { color: #569cd6; }
-.jt-code .xk-tag { color: #569cd6; }
-.jt-code .xk-attr { color: #9cdcfe; }
-.jt-code .xk-val { color: #ce9178; }
-.jt-code .xk-cmt { color: #6a9955; font-style: italic; }
-.jt-code .xk-punc { color: #808080; }
+.jt-code :deep(.jt-summary:hover) { color: #fff; }
+.jt-code :deep(.jt-punc) { color: #d4d4d4; }
+/* Postman 配色：key 浅蓝 / 字符串橘 / 数字浅绿 / 布尔蓝（:deep 穿透 <component :is> 函数式 vnode） */
+.jt-code :deep(.jk-key) { color: #9cdcfe; }
+.jt-code :deep(.jk-str) { color: #ce9178; }
+.jt-code :deep(.jk-num) { color: #b5cea8; }
+.jt-code :deep(.jk-bool) { color: #569cd6; }
+.jt-code :deep(.xk-tag) { color: #569cd6; }
+.jt-code :deep(.xk-attr) { color: #9cdcfe; }
+.jt-code :deep(.xk-val) { color: #ce9178; }
+.jt-code :deep(.xk-cmt) { color: #6a9955; font-style: italic; }
+.jt-code :deep(.xk-punc) { color: #808080; }
 .jtree-fallback {
   margin: 0;
   white-space: pre-wrap;
