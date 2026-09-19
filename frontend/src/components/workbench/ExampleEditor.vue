@@ -177,38 +177,39 @@
               Path 条件
             </div>
            <div class="ee-match-items">
-             <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
-             <div v-for="(item, idx) in matchConditions.path" :key="item._key" class="ee-match-item">
-               <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="pathParamSuggestions" placeholder="路径参数名" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
-               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                   <el-option label="等于" value="equalTo" />
-                   <el-option label="不等于" value="notEqual" />
-                   <el-option label="包含" value="contains" />
-                    <el-option label="不包含" value="notContains" />
-                   <el-option label="正则" value="matches" />
-                   <el-option label="存在" value="exists" />
-                   <el-option label="不存在" value="absent" />
-                 </el-select>
-               </el-tooltip>
-              <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" class="ee-match-val" />
-               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
-                 <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
-               </el-tooltip>
-               <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
-                 <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
-               </el-tooltip>
-               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
-             </div>
+              <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
+              <div v-for="(item, idx) in matchConditions.path" :key="item._key" class="ee-match-item">
+                <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="pathParamSuggestions" placeholder="路径参数名" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
+                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                    <el-option label="等于" value="equalTo" />
+                    <el-option label="不等于" value="notEqual" />
+                    <el-option label="包含" value="contains" />
+                     <el-option label="不包含" value="notContains" />
+                    <el-option label="正则" value="matches" />
+                    <el-option label="存在" value="exists" />
+                    <el-option label="不存在" value="absent" />
+                  </el-select>
+                </el-tooltip>
+               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" class="ee-match-val" />
+                <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
+                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
+                </el-tooltip>
+                <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
+                  <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
+                </el-tooltip>
+                <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
+              </div>
+            </div>
+             <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
            </div>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
-          </div>
-          </div>
-          <!-- Path 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
-          <div v-if="hasHiddenPathConditions" class="ee-body-hidden-warn">
-            <span>当前接口 path 里没有 {"{param}"} 占位，此处 {{ matchConditions.path.length }} 条 Path 条件会导致匹配失败</span>
-            <el-button v-if="!readonly" link type="danger" size="small" @click="clearPathConditions">清除</el-button>
-          </div>
+           <div v-else class="ee-match-empty">当前接口无路径参数</div>
+           <!-- Path 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+           <div v-show="hasHiddenPathConditions" class="ee-body-hidden-warn">
+             <span>当前接口 path 里没有 {"{param}"} 占位，此处 {{ matchConditions.path.length }} 条 Path 条件会导致匹配失败</span>
+             <el-button v-if="!readonly" link type="danger" size="small" @click="clearPathConditions">清除</el-button>
+           </div>
+           </div>
 
           <!-- Body 匹配条件：GET / HEAD / DELETE / OPTIONS 不展示 -->
           <div v-show="activeMatch === 'body'">
@@ -253,14 +254,15 @@
               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
-            <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
+             <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
+            </div>
+           <div v-else class="ee-match-empty">当前接口一般不带请求体</div>
+           <!-- Body 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+           <div v-show="hasHiddenBodyConditions" class="ee-body-hidden-warn">
+             <span>{{ (apiMethod || 'GET').toUpperCase() }} 请求一般不带 body，此处 {{ matchConditions.body.length }} 条 Body 条件会导致匹配失败</span>
+             <el-button v-if="!readonly" link type="danger" size="small" @click="clearBodyConditions">清除</el-button>
            </div>
-          </div>
-          <!-- Body 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
-          <div v-if="hasHiddenBodyConditions" class="ee-body-hidden-warn">
-            <span>{{ (apiMethod || 'GET').toUpperCase() }} 请求一般不带 body，此处 {{ matchConditions.body.length }} 条 Body 条件会导致匹配失败</span>
-            <el-button v-if="!readonly" link type="danger" size="small" @click="clearBodyConditions">清除</el-button>
-          </div>
+           </div>
 
           <!--
             命中测试结果 alert 已完全迁到「试一试」抽屉内渲染，不再在路由匹配
@@ -390,7 +392,10 @@
         </div>
             </div>
           </el-tab-pane>
-          <el-tab-pane :label="`前置步骤(${preStepsCount})`" name="pre" :lazy="true">
+          <el-tab-pane name="pre" :lazy="true">
+            <template #label>
+              <span :class="{ 'ee-pre-over': preStepsBudget > 5000 }">前置步骤({{ preStepsCount }})</span>
+            </template>
         <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
         <section class="ee-card ee-card-match">
           <div class="ee-card-title">
@@ -1926,6 +1931,8 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 .ee-prestep-bar { flex: 1; max-width: 220px; }
 .ee-prestep-over { color: #f56c6c; }
+/* F2：前置预算超 5000ms 时顶层页签 label 红色警示（pane 内预算条不动） */
+.ee-pre-over { color: #f56c6c; font-weight: 600; }
 .ee-card-match {
   border-left: 3px solid #409eff;
 }
