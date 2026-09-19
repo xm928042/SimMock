@@ -42,7 +42,9 @@ export function classifyInner(inner: string, ctx: ClassifyCtx): VarKind {
   if (s.startsWith('vars.project.')) return 'project';
   const m = /^(request|faker|path)\./.exec(s);
   if (m) return m[1] as VarKind;
-  const fn = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(s)?.[0] ?? '';
+  // R2-D1（第二轮手册审计）：裸函数名（无括号调用）后端判未知→字面透出，
+  // 前端必须同口径（名后紧跟 `(` 才算 function），否则“着色可渲染实际不渲染”。
+  const fn = /^([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/.exec(s)?.[1] ?? '';
   if (fn && ctx.functions.has(fn)) return 'function';
   return 'unknown';
 }

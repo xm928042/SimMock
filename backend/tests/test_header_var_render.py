@@ -33,8 +33,13 @@ def test_unclosed_literal():
     assert _header_expr_known("abc ${oops") is False
 
 
-def test_bare_expression_never_evaluated():
-    # R2-D1：裸表达式前端判 unknown，后端此前实际求值（n=2）——必须按字面透出
+def test_bare_fn_name_not_rendered():
+    # R2-D1（手册审计）：裸函数名无括号调用，后端判未知→字面透出（与前端同口径）
+    assert _header_expr_known("random_int") is False
+    assert _render_header_value("${random_int}", _ctx(), 1, "X-R") == "${random_int}"
+
+
+def test_bare_expression_never_evaluated():    # R2-D1：裸表达式前端判 unknown，后端此前实际求值（n=2）——必须按字面透出
     assert _header_expr_known("1+1") is False
     assert _header_expr_known("'hi'") is False
     assert _header_expr_known("{'a': 1}") is False
