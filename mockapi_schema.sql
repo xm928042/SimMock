@@ -177,7 +177,7 @@ CREATE TABLE mockplat_request_logs (
 
 CREATE TABLE mockplat_audit_logs (
   id BIGINT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
+  project_id INT NULL,
   user_id INT NULL,
   username VARCHAR(50) NOT NULL,
   action VARCHAR(20) NOT NULL,
