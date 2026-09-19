@@ -30,6 +30,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.schemas.example import ExampleBase
 from app.services.audit_writer import write_audit
+from app.services.mock_router import validate_match_regexes
 
 
 # 文件 schema 版本号；不兼容变更时递增，导入侧据此拒绝/转换
@@ -625,6 +626,15 @@ async def _execute_import(
                     ErrorCode.BAD_REQUEST,
                     f"example 「{ex_raw.get('name') or '默认响应'}」字段不合法：{loc}",
                 )
+            # matches 正则落库校验（与创建/更新接口同规则，R2 红队 D1）
+            try:
+                validate_match_regexes(
+                    ex_validated.match_headers, ex_validated.match_query,
+                    ex_validated.match_body, ex_validated.match_path_params,
+                    where=f"导入响应「{ex_validated.name or '默认响应'}」",
+                )
+            except ValueError as e:
+                raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
             ex = ApiExample(
                 api_id=api.id,
                 name=ex_validated.name or "默认响应",

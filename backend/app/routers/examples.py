@@ -48,6 +48,7 @@ from app.services.mock_router import (
     _resolve_json_path,
     _try_match,
     select_example,
+    validate_match_regexes,
 )
 from pydantic import BaseModel, Field
 
@@ -161,6 +162,13 @@ async def create_example(
     project = await load_project_or_404(session, api.project_id)
     await assert_member_strict(session, project, current_user)
     _reject_body_conds_on_bodiless_method(api.method, body.match_body)
+    try:
+        validate_match_regexes(
+            body.match_headers, body.match_query, body.match_body,
+            body.match_path_params, where="创建响应",
+        )
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
     example = ApiExample(
         api_id=api.id,        name=body.name,
@@ -230,6 +238,13 @@ async def update_example(
     if source not in ("manual", "ai_apply"):
         raise AppError(ErrorCode.BAD_REQUEST, "source 仅支持 manual / ai_apply")
     _reject_body_conds_on_bodiless_method(api.method, body.match_body)
+    try:
+        validate_match_regexes(
+            body.match_headers, body.match_query, body.match_body,
+            body.match_path_params, where="更新响应",
+        )
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
     # 写回字段（仅传入字段才覆盖）
     # 存量 example 兜底：没有版本历史时先记「修改前」为 v1，保证可回滚
@@ -578,9 +593,9 @@ async def match_test(
 
     1. 本 example 的匹配条件**是否被满足**
        —— 这一步只看自己的条件够不够严格
-    2. 在同 API 下「非 default 先匹配 → default 兜底」的实际选择顺序里，
+    2. 在同 API 下按「条件精确度统一排序」的实际选择顺序里，
        是否最终就会路由到本 example —— 这一步揭示「条件满足但被别的
-       example 抢先」这种迷惑场景
+       example 以更高精确度抢先」这种迷惑场景
 
     任何一项为否时，``reason`` 字段会给出中文原因，提示用户该改哪个条件。
     """
@@ -631,10 +646,11 @@ async def match_test(
         )
     elif would_be_selected:
         reason = "命中：当前模拟请求会被路由到该 example。"
-    elif target.is_default and selected is not None and not selected.is_default:
+    elif matches_self and target.is_default and selected is not None and not selected.is_default:
         reason = (
-            f"未命中：当前请求会先被同 API 下的非默认 example "
-            f"「{selected.name}」抢先匹配；只有它们都不命中时才会回退到本 default。"
+            f"未命中：当前请求同时命中本 default 与非默认 example "
+            f"「{selected.name}」，但对方胜出（条件更精确，或精确度并列时非默认优先）；"
+            f"如需本 default 胜出，请给它补更精确的条件。"
         )
     elif not matches_self:
         # 主要排查方向放最前，再加一行明确指引
@@ -643,8 +659,8 @@ async def match_test(
     elif selected is not None and selected.id != target.id:
         reason = (
             f"未命中：本 example 的条件满足，但同 API 下另一个 example "
-            f"「{selected.name}」更早创建并率先匹配。可以调整 example 顺序"
-            f"或缩小另一个的匹配条件。"
+            f"「{selected.name}」条件更精确（或排序更靠前）而胜出。可以给本 example "
+            f"加更精确的条件，或调整 example 顺序。"
         )
     elif selected is None:
         reason = "未命中：同 API 下没有任何 example 能匹配该请求，也没有 default。"
@@ -671,22 +687,41 @@ def _build_candidates(
     path_params: dict[str, str],
     selected_id: int | None,
 ) -> list[MatchCandidate]:
-    """REQ-014：逐个打分拼命中链（命中按精确度降序，不命中沉底）。"""
-    out: list[MatchCandidate] = []
+    """REQ-014：逐个打分拼命中链（与 select_example 同序：精确度降序，
+    精确度并列时非 default 优先，再按 sort_order/created_at）。"""
+    scored: list[tuple[tuple[int, int, int] | None, int, float, float, MatchCandidate]] = []
     for ex in examples:
         # 与 select_example 资格对齐：无条件的非默认不参选；空条件默认是纯兜底
         has_conds = ex.match_headers or ex.match_query or ex.match_body or ex.match_path_params
         score = _example_match_score(ex, headers, query, body, path_params) \
             if (has_conds or ex.is_default) else None
-        out.append(MatchCandidate(
+        cand = MatchCandidate(
             example_id=ex.id,
             example_name=ex.name,
             is_default=bool(ex.is_default),
             score=list(score) if score is not None else None,
             selected=ex.id == selected_id,
+        )
+        scored.append((
+            score,
+            0 if ex.is_default else 1,
+            -(ex.sort_order or 0),
+            -(ex.created_at.timestamp() if ex.created_at else 0.0),
+            cand,
         ))
-    out.sort(key=lambda c: (c.score is not None, c.score or [0, 0, 0]), reverse=True)
-    return out
+    # 精确度高的优先；精确度并列则非 default 优先；仍并列 sort_order 小者优先，
+    # 再 created_at 早者优先（用负数统一为降序；None 分数沉底）。
+    def _key(trio: tuple) -> tuple:
+        score, nond, neg_order, neg_ts, _ = trio
+        return (
+            score is not None,
+            tuple(score) if score is not None else (),
+            nond,
+            neg_order,
+            neg_ts,
+        )
+    scored.sort(key=_key, reverse=True)
+    return [cand for _, _, _, _, cand in scored]
 
 
 def _diagnose_mismatch(

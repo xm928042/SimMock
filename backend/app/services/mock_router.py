@@ -37,7 +37,9 @@ Example 选择：
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -50,6 +52,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.project import Project
+
+logger = logging.getLogger(__name__)
 
 # {param} 占位识别正则
 _TEMPLATE_PARAM_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
@@ -358,10 +362,20 @@ def _check_condition(actual: Any, operator: str, expected: str, case_insensitive
     if operator == "notContains":
         return expected_str not in actual_str
     if operator == "matches":
+        # 纵深防线：matches 只看输入前 64KB（主防线在落库校验；匿名请求可用
+        # 存量/直写模式命中漏网表达式时，把超线性回溯的上界钉在输入规模上）。
+        # 另有慢匹配告警（>200ms 记 warning）：存量灾难模式在落库校验前入库的，
+        # 靠这条在运行时被发现（只记录，不改判定）。
+        window = actual_str[:_MATCH_INPUT_MAX]
+        t0 = time.monotonic()
         try:
-            return re.search(expected_str, actual_str) is not None
+            return re.search(expected_str, window) is not None
         except re.error:
             return False
+        finally:
+            dt = (time.monotonic() - t0) * 1000
+            if dt > _MATCH_SLOW_WARN_MS:
+                logger.warning("matches 慢匹配：%.0fms（模式 %.60s）", dt, expected_str)
     return actual_str == expected_str
 
 
@@ -375,6 +389,96 @@ def _parse_cond(cond: Any) -> tuple[str, str]:
     if isinstance(cond, dict):
         return cond.get("operator", "equalTo"), cond.get("value", "")
     return "equalTo", ""
+
+
+# ---- matches 正则落库校验（R2 红队 D1）：灾难性回溯可在免认证 mock 请求里
+# 冻结 worker 事件循环。保存入口（examples 创建/更新、port 导入）必须调用
+# validate_match_regexes；调用方把 ValueError 转 422（路由层 AppError）。
+_REGEX_MAX_LEN = 500
+_REGEX_TRIAL_TIMEOUT_S = 2.0
+_MATCH_INPUT_MAX = 65536
+# 单次 matches 求值超此时长记 warning（存量灾难模式的运行时探针，只记录不改判定）
+_MATCH_SLOW_WARN_MS = 200
+# 试跑电池：刻意选取易触发回溯的长输入；合法模式毫秒级通过，灾难模式超时。
+_REGEX_TRIAL_INPUTS = (
+    "a" * 5000,
+    "a" * 5000 + "!",
+    "a " * 3000,
+    "0" * 5000 + "x",
+    ("ab" * 3000) + "c",
+)
+
+
+def _regex_trial_worker(pattern: str, inputs: list, queue) -> None:
+    """试跑子进程入口（模块级可 pickle，供 spawn 调用）：battery 全过置 True。"""
+    try:
+        for s in inputs:
+            re.search(pattern, s)
+        queue.put(True)
+    except Exception:
+        queue.put(False)
+
+
+def _regex_trial_safe(pattern: str) -> bool:
+    """试跑 battery，全部在预算内完成返回 True，超时/异常返回 False。
+
+    设计（线程试跑曾把测试进程自己拖死，见 R2 修复记录）：
+    - spawn 子进程试跑，超时 terminate + join，绝无流浪线程烧 CPU。
+    - spawn 全平台一致行为（Linux 不用 fork，避开 fork+锁死锁面）。
+    - 开销约 0.7s（mac 实测，Linux 更快），只发生在含 matches 的保存操作，
+      请求热路径永不调用。
+    """
+
+    import multiprocessing
+
+    ctx = multiprocessing.get_context("spawn")
+    q = ctx.Queue()
+    p = ctx.Process(
+        target=_regex_trial_worker,
+        args=(pattern, list(_REGEX_TRIAL_INPUTS), q),
+        daemon=True,
+    )
+    p.start()
+    p.join(_REGEX_TRIAL_TIMEOUT_S)
+    if p.is_alive():
+        p.terminate()
+        p.join(2)
+        return False
+    if p.exitcode != 0:
+        # 子进程非正常退出（非试跑超时，而是 spawn 环境故障，如直接脚本调用缺
+        # __main__ 守卫）：fail-closed，但给诚实报错，不冒充“回溯风险”。
+        logger.warning("正则试跑子进程异常退出：exitcode=%s", p.exitcode)
+        raise ValueError("正则安全试跑环境异常，请稍后重试")
+    try:
+        # exitcode 0 保证 worker 已 put； feeder 线程投递有微小滞后，用短超时等它
+        return bool(q.get(timeout=5))
+    except Exception:
+        return False
+
+
+def validate_match_regexes(*match_dicts: Any, where: str = "") -> None:
+    """校验若干 match 字典里的 matches 正则，不合法抛 ValueError。
+
+    - 非 matches 算子不看；空字典/None 跳过（部分更新场景）。
+    - 非法正则 / 超长（>500）/ 试跑超时（灾难性回溯）一律拒绝。
+    """
+    prefix = f"{where} " if where else ""
+    for d in match_dicts:
+        for k, cond in (d or {}).items():
+            op, val = _parse_cond(cond)
+            if op != "matches":
+                continue
+            v = str(val or "")
+            if len(v) > _REGEX_MAX_LEN:
+                raise ValueError(f"{prefix}匹配条件 {k} 正则超长（>{_REGEX_MAX_LEN} 字符）")
+            try:
+                re.compile(v)
+            except re.error as e:
+                raise ValueError(f"{prefix}匹配条件 {k} 正则非法：{e}") from e
+            if not _regex_trial_safe(v):
+                raise ValueError(
+                    f"{prefix}匹配条件 {k} 正则存在灾难性回溯风险，已拒绝（换等价写法，如用 contains 或收紧量词）"
+                )
 
 
 def _example_match_score(
@@ -480,14 +584,14 @@ def select_example(
 ) -> ApiExample | None:
     """从 examples 里挑选最合适的样本。
 
-    优先级：
-      1. 非 default 且条件匹配的候选里，按"条件精确度"取最优：
+    优先级（2026-09-18 修正 X/JX 误命中）：
+      全部候选（含 default）统一按"条件精确度"取最优：
          精确度 = (条件总数, equalTo/matches 强约束数, 命中值总长度)，越大越优先。
-         值越长越专一：contains "ZX" 优于 contains "X"。
-         精确度相同时回退 sort_order（拖拽顺序），再 created_at。
-      2. 无命中则按序考察 default：声明了条件的 default 必须全部满足才选中；
-         条件全空的 default 是纯兜底，直接选中。
-      3. 都没有 -> None
+         值越长越专一：contains "JX" 优于 contains "X"（后者仅因子串而命中）。
+      精确度相同时：非 default 优先于 default；再回退 sort_order（拖拽顺序），
+      再 created_at。条件全空的 default 是纯兜底（精确度 (0,0,0) 自然垫底）。
+      旧逻辑分两档（非 default 档命中即返回，default 档取首个命中）导致：
+      输入 JX 时 contains-X 的 default/先排模板盖过更精确的 contains-JX。
     """
     # 先按 (sort_order, created_at) 升序预排：声明顺序靠前者优先，作精确度并列时的兜底
     # created_at 统一转时间戳再比：直接 `or 0` 会在 None 与 datetime 混用时
@@ -499,35 +603,25 @@ def select_example(
             e.created_at.timestamp() if e.created_at else 0.0,
         ),
     )
-    scored: list[tuple[tuple[int, int, int], ApiExample]] = []
+    scored: list[tuple[tuple[int, int, int], int, ApiExample]] = []
     for ex in ordered:
-        if ex.is_default:
-            continue
         # ---- 关键修复 ----
-        # 非 default 候选必须显式声明至少一个匹配条件（headers 或 query）才有
-        # 资格参与选举；否则它会因为 _example_matches 对空条件返回 True 而"贪心
-        # 命中"，把真正的 default 顶掉。
-        # 用户场景：克隆出来的副本默认 is_default=False 且条件全空，老逻辑下
-        # 会盖过 default 直接命中，导致前端切了响应格式后 curl 仍拿到 default
-        # 副本的 json。
-        if not ex.match_headers and not ex.match_query and not ex.match_body and not ex.match_path_params:
-            continue
+        # 非 default 且条件全空的是克隆副本：必须跳过，否则它会因为
+        # _example_match_score 对空条件返回 (0,0,0) 而"贪心命中"，把真正的
+        # default 顶掉（前端切了响应格式后 curl 仍拿到副本 json 的旧坑）。
+        # default 的空条件是合法纯兜底，保留参选（(0,0,0) 垫底）。
+        if not ex.is_default:
+            if not ex.match_headers and not ex.match_query and not ex.match_body and not ex.match_path_params:
+                continue
         score = _example_match_score(ex, headers, query, body, path_params)
         if score is not None:
-            scored.append((score, ex))
+            # 第二维：非 default=1 优先于 default=0（精确度并列时才生效）
+            scored.append((score, 0 if ex.is_default else 1, ex))
     if scored:
-        # 精确度高的优先；相同精确度保持预排顺序（sort_order 升序）--稳定排序
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return scored[0][1]
-    # default 按序考察：有条件的必须满足，无条件的纯兜底。
-    # 试一试/真实调用都走这里，所以默认模板配了条件也必须遵守。
-    for ex in ordered:
-        if not ex.is_default:
-            continue
-        if not ex.match_headers and not ex.match_query and not ex.match_body and not ex.match_path_params:
-            return ex
-        if _example_match_score(ex, headers, query, body, path_params) is not None:
-            return ex
+        # 精确度高的优先；精确度并列则非 default 优先；仍并列保持预排顺序
+        # （sort_order 升序）--稳定排序
+        scored.sort(key=lambda trio: (trio[0], trio[1]), reverse=True)
+        return scored[0][2]
     return None
 
 
