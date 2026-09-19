@@ -1,0 +1,649 @@
+<!--
+  JsonTreeView：Postman 响应视图风格的可折叠结构树（深色底）。
+  日志详情请求/响应 Body 与接口编辑器实时预览共用，配色对标 Postman：
+  key 浅蓝 / 字符串橘 / 数字浅绿 / 布尔蓝；XML 标签蓝 / 属性浅蓝 / 属性值橘 / 注释绿。
+
+  版式（Postman 同款平铺行）：
+  - 左列行号独占（CSS counter，折叠自动重排）+ 独立折叠箭头列（∨ / ›）
+  - 代码区按深度缩进，每层级一条贯穿参考线（祖先链恒未闭合，逐行渲染即连续）
+  - 收起行内联 `{...}` / `[...]` / `<tag>...</tag>`，JSON 逗号保留
+  - format="auto" 按内容嗅探；非法结构退化高亮 <pre>，不抛错
+-->
+<template>
+  <div class="jtree">
+    <div v-if="toolbar && treeKind !== 'text'" class="jtree-bar">
+      <button type="button" class="jtree-btn" @click="setAll(true)">全部展开</button>
+      <button type="button" class="jtree-btn" @click="setAll(false)">全部收起</button>
+    </div>
+    <div v-if="note" class="jtree-note">{{ note }}</div>
+    <div v-if="treeKind !== 'text' && lines" class="jtree-body">
+      <div v-for="line in lines" :key="line.key" class="jt-line">
+        <span class="jt-gutter"><span class="jt-no" /></span>
+        <span class="jt-fold">
+          <button
+            v-if="line.caret"
+            type="button"
+            class="jt-caret"
+            :class="{ 'is-open': line.open }"
+            :title="line.open ? '收起' : '展开'"
+            :aria-label="line.open ? '收起' : '展开'"
+            :aria-expanded="line.open ? 'true' : 'false'"
+            @click="toggle(line.caret, line.depth)"
+          />
+        </span>
+        <span class="jt-code">
+          <span
+            v-if="line.depth > 0"
+            class="jt-gs"
+            :style="{ width: (line.depth * 16) + 'px' }"
+          />
+          <component :is="line.content" />
+        </span>
+      </div>
+    </div>
+    <pre v-else class="jtree-fallback" v-html="fallbackHtml"></pre>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, h, ref, watch, type VNode } from 'vue'
+
+import { highlightBody } from '@/utils/highlight'
+
+const props = withDefaults(
+  defineProps<{
+    /** 原始文本 */
+    text: string
+    /** 是否显示 全部展开/收起 工具条 */
+    toolbar?: boolean
+    /** 强制按指定格式解析，不传则自动嗅探（html 按标签树解析） */
+    format?: 'auto' | 'json' | 'xml' | 'html' | 'text'
+    /** 节点数超阈值时默认只展开前 initialDepth 层 */
+    collapseThreshold?: number
+    initialDepth?: number
+  }>(),
+  { toolbar: false, format: 'auto', collapseThreshold: 1500, initialDepth: 2 },
+)
+
+// ---------------------------------------------------------------------------
+// JSON
+// ---------------------------------------------------------------------------
+const jsonValue = computed<unknown>(() => {
+  const t = props.text.trim()
+  if (props.format === 'xml' || props.format === 'html') return undefined
+  if (props.format === 'text') return undefined
+  if (props.format === 'auto' && !(t.startsWith('{') || t.startsWith('['))) return undefined
+  try {
+    return JSON.parse(props.text)
+  } catch {
+    return undefined
+  }
+})
+const isJson = computed(() => jsonValue.value !== undefined)
+
+// ---------------------------------------------------------------------------
+// XML / HTML：轻量标签树（无依赖，容错：标签未闭合自动补齐，错位闭合退化 pre）
+// ---------------------------------------------------------------------------
+interface XmlAttr { name: string; value: string | null }
+interface XmlNode {
+  type: 'el' | 'text' | 'comment' | 'pi'
+  name?: string
+  attrs?: XmlAttr[]
+  children?: XmlNode[]
+  text?: string
+  selfClosing?: boolean
+}
+/** HTML 空元素：无闭合标签也视为自闭合 */
+const VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr',
+])
+
+function parseXml(src: string): XmlNode[] | null {
+  const tokens = src.match(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![^<>]*>|<\/?[A-Za-z_][^<>]*>|[^<>]+/g)
+  if (!tokens) return null
+  const root: XmlNode[] = []
+  const stack: { node: XmlNode; children: XmlNode[] }[] = []
+  const top = () => (stack.length ? stack[stack.length - 1].children : root)
+  for (const tok of tokens) {
+    if (tok.startsWith('<!--')) {
+      top().push({ type: 'comment', text: tok })
+      continue
+    }
+    if (tok.startsWith('<?') || tok.startsWith('<!')) {
+      top().push({ type: 'pi', text: tok })
+      continue
+    }
+    if (tok.startsWith('</')) {
+      const name = /^<\/\s*([A-Za-z_][\w\-\.:]*)/.exec(tok)?.[1]?.toLowerCase() ?? ''
+      // 栈顶同名则闭合；HTML 空元素残留自动清理；否则结构错位→退化
+      while (stack.length > 0) {
+        const cur = stack[stack.length - 1].node
+        const curName = (cur.name ?? '').toLowerCase()
+        if (curName === name) {
+          stack.pop()
+          break
+        }
+        if (VOID_TAGS.has(curName)) {
+          stack.pop()
+          continue
+        }
+        return null
+      }
+      continue
+    }
+    if (tok.startsWith('<')) {
+      const m = /^<([A-Za-z_][\w\-\.:]*)([\s\S]*?)(\/?)>$/.exec(tok)
+      if (!m) return null
+      const name = m[1]
+      const attrs: XmlAttr[] = []
+      const attrRe = /([A-Za-z_:][\w\-\.:]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/g
+      let am: RegExpExecArray | null
+      while ((am = attrRe.exec(m[2])) !== null) {
+        let v: string | null = am[2] ?? null
+        if (v !== null && v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+          v = v.slice(1, -1)
+        }
+        attrs.push({ name: am[1], value: v })
+      }
+      const selfClosing = m[3] === '/' || VOID_TAGS.has(name.toLowerCase())
+      const node: XmlNode = { type: 'el', name, attrs, children: [], selfClosing }
+      top().push(node)
+      if (!selfClosing) stack.push({ node, children: node.children! })
+      continue
+    }
+    // 纯空白文本（格式化缩进）丢弃，保留实质文本
+    if (tok.trim() !== '') top().push({ type: 'text', text: tok.trim() })
+  }
+  // 残留未闭合标签自动补齐（HTML 片段常见），栈清空即完整
+  stack.length = 0
+  return root.length ? root : null
+}
+
+const xmlNodes = computed<XmlNode[] | null>(() => {
+  const t = props.text.trim()
+  if (props.format === 'json' || props.format === 'text') return null
+  if (props.format === 'auto' && !t.startsWith('<')) return null
+  if (!t) return null
+  return parseXml(props.text)
+})
+const isXml = computed(() => !isJson.value && xmlNodes.value !== null)
+const treeKind = computed<'json' | 'xml' | 'text'>(() => {
+  if (tooLarge.value) return 'text'
+  return isJson.value ? 'json' : isXml.value ? 'xml' : 'text'
+})
+const fallbackHtml = computed(() => highlightBody(props.text))
+
+// ---------------------------------------------------------------------------
+// 安全上限（对抗 XML 炸弹 / 深递归 / 宽包）：超限不抛错，显式提示 + 退化
+// ---------------------------------------------------------------------------
+/** 文本超 1MB：跳过建树，直接原文展示（树 HTML 放大可达原文数十倍） */
+const MAX_TEXT_LEN = 1_000_000
+/** 嵌套超 100 层：不再向下展开，行内截断（正常接口 Body 深度 < 20） */
+const MAX_DEPTH = 100
+/** 节点超 5000：初始全收起 + 横幅提示，可逐层手动展开 */
+const MAX_NODES = 5000
+const tooLarge = computed(() => props.text.length > MAX_TEXT_LEN)
+
+// ---------------------------------------------------------------------------
+// 折叠状态（JSON / XML 共用一套路径集合）
+// ---------------------------------------------------------------------------
+function isContainer(v: unknown): v is Record<string, unknown> | unknown[] {
+  return typeof v === 'object' && v !== null
+}
+function jsonEntries(v: Record<string, unknown> | unknown[]): [string, unknown][] {
+  return Array.isArray(v)
+    ? v.map((item, i) => [`${i}`, item] as [string, unknown])
+    : Object.entries(v)
+}
+function countJson(v: unknown): number {
+  if (!isContainer(v)) return 1
+  let n = 1
+  for (const [, item] of jsonEntries(v)) n += countJson(item)
+  return n
+}
+function countXml(nodes: XmlNode[]): number {
+  let n = 0
+  for (const node of nodes) {
+    n += 1
+    if (node.children) n += countXml(node.children)
+  }
+  return n
+}
+const nodeCount = computed(() => {
+  try {
+    if (isJson.value) return countJson(jsonValue.value)
+    if (isXml.value) return countXml(xmlNodes.value!)
+    return 0
+  } catch {
+    // 深递归 RangeError：记为超限，走全收起 + 兜底
+    return Number.POSITIVE_INFINITY
+  }
+})
+/** 节点过多：初始全收起，避免一次性渲染数万行冻结主线程 */
+const overCap = computed(() => nodeCount.value > MAX_NODES)
+
+const collapsed = ref(new Set<string>())
+/** 单点强制展开：阈值派生收起的节点只能靠它点开（collapsed 只记关闭、forceAll 是全局的） */
+const opened = ref(new Set<string>())
+const forceAll = ref<boolean | null>(null)
+function resetCollapse() {
+  collapsed.value = new Set<string>()
+  opened.value = new Set<string>()
+  // 节点过多默认全收起（横幅提示），否则默认全展
+  try {
+    forceAll.value = overCap.value ? false : null
+  } catch {
+    forceAll.value = false
+  }
+}
+watch(() => props.text, resetCollapse)
+resetCollapse()
+
+function isOpen(path: string, depth: number): boolean {
+  if (collapsed.value.has(path)) return false
+  if (opened.value.has(path)) return true
+  if (forceAll.value !== null) return forceAll.value
+  if (nodeCount.value > props.collapseThreshold) return depth <= props.initialDepth
+  return true
+}
+function toggle(path: string, depth: number) {
+  // 按当前实际开合态取反，而非简单翻集合：
+  // 否则 forceAll=false（全部收起）后点展开，节点会被加进集合而保持收起、点两次才动
+  const open = isOpen(path, depth)
+  forceAll.value = null
+  if (open) {
+    collapsed.value.add(path)
+    opened.value.delete(path)
+  } else {
+    opened.value.add(path)
+    collapsed.value.delete(path)
+  }
+}
+function setAll(open: boolean) {
+  collapsed.value = new Set<string>()
+  opened.value = new Set<string>()
+  forceAll.value = open
+}
+
+// ---------------------------------------------------------------------------
+// 平铺行：每行 = 行号 + 箭头 + 参考线×depth + 代码段
+// ---------------------------------------------------------------------------
+interface FlatLine {
+  key: string
+  depth: number
+  /** 可折叠行的路径（箭头绑定），叶子行为 null */
+  caret: string | null
+  open: boolean
+  content: () => VNode
+}
+
+function primitiveVNode(v: unknown): VNode {
+  if (typeof v === 'string') return h('span', { class: 'jk-str' }, JSON.stringify(v))
+  if (typeof v === 'number') {
+    // 非有限数字（1e400→Infinity）：与高亮路径（JSON.stringify→null）保持一致
+    if (!Number.isFinite(v)) return h('span', { class: 'jk-bool' }, 'null')
+    return h('span', { class: 'jk-num' }, String(v))
+  }
+  if (typeof v === 'boolean' || v === null) return h('span', { class: 'jk-bool' }, String(v))
+  return h('span', {}, String(v))
+}
+function commaNode(comma: boolean): VNode | null {
+  return comma ? h('span', { class: 'jt-punc' }, ',') : null
+}
+/** key 前缀拆分着色：`"k"` 走 key 色，冒号走标点灰（Postman 同款） */
+function labelVNodes(label: string): VNode[] {
+  if (!label) return []
+  const m = /^("[^"]*")(:\s*)$/.exec(label)
+  if (m) return [h('span', { class: 'jk-key' }, m[1]), h('span', { class: 'jt-punc' }, m[2])]
+  return [h('span', { class: 'jk-key' }, label)]
+}
+
+function walkJson(
+  value: unknown, path: string, depth: number,
+  label: string, comma: boolean, out: FlatLine[],
+): void {
+  const key = `j${path || '/'}`
+  if (!isContainer(value)) {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', {}, [
+        ...labelVNodes(label),
+        primitiveVNode(value),
+        commaNode(comma),
+      ]),
+    })
+    return
+  }
+  const entries = jsonEntries(value)
+  const isArr = Array.isArray(value)
+  const openBr = isArr ? '[' : '{'
+  const closeBr = isArr ? ']' : '}'
+  // 超深截断：不再向下展开，行内静态摘要（不可点），防栈溢出
+  if (depth >= MAX_DEPTH) {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', {}, [
+        ...labelVNodes(label),
+        h('span', { class: 'jt-punc' }, openBr),
+        h('span', { class: 'jt-summary' }, `...${closeBr} // 深层已截断`),
+        commaNode(comma),
+      ]),
+    })
+    return
+  }
+  if (entries.length === 0) {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', {}, [
+        ...labelVNodes(label),
+        h('span', { class: 'jt-punc' }, openBr + closeBr),
+        commaNode(comma),
+      ]),
+    })
+    return
+  }
+  if (!isOpen(path, depth)) {
+    const summary = isArr ? '[...]' : '{...}'
+    out.push({
+      key, depth, caret: path, open: false,
+      content: () => h('span', {}, [
+        ...labelVNodes(label),
+        h('span', { class: 'jt-summary', title: `点击展开（${entries.length} 项）`, onClick: () => toggle(path, depth) }, summary),
+        commaNode(comma),
+      ]),
+    })
+    return
+  }
+  out.push({
+    key, depth, caret: path, open: true,
+    content: () => h('span', {}, [
+      ...labelVNodes(label),
+      h('span', { class: 'jt-punc' }, openBr),
+    ]),
+  })
+  entries.forEach(([k, item], i) => {
+    walkJson(item, `${path}/${encodeURIComponent(k)}`, depth + 1,
+      isArr ? '' : `"${k}": `, i < entries.length - 1, out)
+  })
+  out.push({
+    key: `${key}#c`, depth, caret: null, open: false,
+    content: () => h('span', {}, [
+      h('span', { class: 'jt-punc' }, closeBr),
+      commaNode(comma),
+    ]),
+  })
+}
+
+function attrVNodes(attrs: XmlAttr[]): VNode[] {
+  const out: VNode[] = []
+  for (const a of attrs) {
+    out.push(h('span', { class: 'jt-sp' }, ' '))
+    out.push(h('span', { class: 'xk-attr' }, a.name))
+    if (a.value !== null) {
+      out.push(h('span', { class: 'xk-punc' }, '='))
+      out.push(h('span', { class: 'xk-val' }, `"${a.value}"`))
+    }
+  }
+  return out
+}
+function openTagVNodes(node: XmlNode): VNode[] {
+  return [
+    h('span', { class: 'xk-punc' }, '<'),
+    h('span', { class: 'xk-tag' }, node.name ?? ''),
+    ...attrVNodes(node.attrs ?? []),
+    h('span', { class: 'xk-punc' }, node.selfClosing ? '/>' : '>'),
+  ]
+}
+function closeTagVNodes(name: string): VNode[] {
+  return [
+    h('span', { class: 'xk-punc' }, '</'),
+    h('span', { class: 'xk-tag' }, name),
+    h('span', { class: 'xk-punc' }, '>'),
+  ]
+}
+
+function walkXmlList(nodes: XmlNode[], path: string, depth: number, out: FlatLine[]): void {
+  nodes.forEach((node, i) => walkXmlNode(node, `${path}/${i}`, depth, out))
+}
+
+function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]): void {
+  const key = `x${path || '/'}`
+  if (node.type === 'text') {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', { class: 'jt-text' }, node.text ?? ''),
+    })
+    return
+  }
+  if (node.type === 'comment') {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', { class: 'xk-cmt' }, node.text ?? ''),
+    })
+    return
+  }
+  if (node.type === 'pi') {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', { class: 'jt-text' }, node.text ?? ''),
+    })
+    return
+  }
+  // 元素：自闭合 / 空元素 / 纯文本叶子直接单行
+  const kids = node.children ?? []
+  // 超深截断：行内静态摘要（不可点），防栈溢出
+  if (depth >= MAX_DEPTH && kids.length > 0 && !(kids.length === 1 && kids[0].type === 'text')) {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', {}, [
+        ...openTagVNodes({ ...node, selfClosing: false, children: [] }),
+        h('span', { class: 'jt-summary' }, `...${'</'}${node.name}> // 深层已截断`),
+      ]),
+    })
+    return
+  }
+  if (node.selfClosing || kids.length === 0) {
+    out.push({ key, depth, caret: null, open: false, content: () => h('span', {}, openTagVNodes(node)) })
+    return
+  }
+  if (kids.length === 1 && kids[0].type === 'text') {
+    out.push({
+      key, depth, caret: null, open: false,
+      content: () => h('span', {}, [
+        ...openTagVNodes(node),
+        h('span', { class: 'jt-text' }, kids[0].text ?? ''),
+        ...closeTagVNodes(node.name ?? ''),
+      ]),
+    })
+    return
+  }
+  if (!isOpen(path, depth)) {
+    out.push({
+      key, depth, caret: path, open: false,
+      content: () => h('span', {}, [
+        ...openTagVNodes({ ...node, selfClosing: false, children: [] }),
+        h('span', { class: 'jt-summary', title: `点击展开（${kids.length} 个子节点）`, onClick: () => toggle(path, depth) }, '...'),
+        ...closeTagVNodes(node.name ?? ''),
+      ]),
+    })
+    return
+  }
+  out.push({
+    key, depth, caret: path, open: true,
+    content: () => h('span', {}, openTagVNodes(node)),
+  })
+  walkXmlList(kids, path, depth + 1, out)
+  out.push({
+    key: `${key}#c`, depth, caret: null, open: false,
+    content: () => h('span', {}, closeTagVNodes(node.name ?? '')),
+  })
+}
+
+const lines = computed<FlatLine[] | null>(() => {
+  // 依赖全部读一遍：文本/开关/统一态变化即重排
+  void collapsed.value
+  void forceAll.value
+  try {
+    const out: FlatLine[] = []
+    if (isJson.value) {
+      walkJson(jsonValue.value, '', 0, '', false, out)
+    } else if (isXml.value) {
+      walkXmlList(xmlNodes.value!, '', 0, out)
+    }
+    return out
+  } catch {
+    // 深递归 RangeError 等：返回 null，模板退化原文展示，绝不白屏
+    return null
+  }
+})
+
+/** 顶部提示条：超限/退化时显式说明 */
+const note = computed<string | null>(() => {
+  if (tooLarge.value) return '内容过大（超过 1MB），仅原文展示'
+  if (treeKind.value !== 'text' && lines.value === null) return '结构过深或解析异常，仅原文展示'
+  if (overCap.value) {
+    const n = nodeCount.value
+    return Number.isFinite(n) ? `节点过多（${n}），已自动收起，可逐层展开` : '节点过多，已自动收起，可逐层展开'
+  }
+  return null
+})
+</script>
+
+<style scoped>
+.jtree {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #d4d4d4;
+}
+.jtree-bar {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+/* 超限/退化提示条 */
+.jtree-note {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: #9ca3af;
+}
+.jtree-btn {
+  border: none;
+  background: transparent;
+  color: var(--mp-color-primary, #2563eb);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+.jtree-btn:hover { text-decoration: underline; }
+/* 行号 counter：折叠隐藏的行不计数，重排自动正确 */
+.jtree-body {
+  counter-reset: jtline;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.jt-line {
+  counter-increment: jtline;
+  display: flex;
+  align-items: flex-start;
+}
+/* 左列行号：右对齐独占 */
+.jt-gutter {
+  flex: none;
+  min-width: 34px;
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+}
+.jt-gutter .jt-no::before {
+  content: counter(jtline);
+  color: #858585;
+  font-size: 11.5px;
+}
+/* 箭头独占一列（Postman 同款 ∨ / ›） */
+.jt-fold {
+  flex: none;
+  width: 20px;
+  display: flex;
+  justify-content: center;
+  user-select: none;
+}
+.jt-caret {
+  width: 14px;
+  height: 21px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  position: relative;
+}
+.jt-caret::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 6px;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid #cccccc;
+  border-bottom: 1.5px solid #cccccc;
+  transform: rotate(45deg);
+}
+.jt-caret:not(.is-open)::before {
+  transform: rotate(-45deg);
+}
+.jt-caret:hover::before {
+  border-right-color: #fff;
+  border-bottom-color: #fff;
+}
+.jt-code {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+}
+/* 参考线：单元素 repeating 渐变实现同等视觉，行数再多也是 O(1) 元素量 */
+.jt-gs {
+  flex: none;
+  align-self: stretch;
+  background: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent 15px,
+    #3e3e3e 15px,
+    #3e3e3e 16px
+  );
+}
+.jt-text { color: #d4d4d4; }
+.jt-sp { white-space: pre; }
+.jt-summary {
+  color: #858585;
+  cursor: pointer;
+}
+.jt-summary:hover { color: #fff; }
+.jt-punc { color: #d4d4d4; }
+/* Postman 配色：key 浅蓝 / 字符串橘 / 数字浅绿 / 布尔蓝 */
+.jt-code .jk-key { color: #9cdcfe; }
+.jt-code .jk-str { color: #ce9178; }
+.jt-code .jk-num { color: #b5cea8; }
+.jt-code .jk-bool { color: #569cd6; }
+.jt-code .xk-tag { color: #569cd6; }
+.jt-code .xk-attr { color: #9cdcfe; }
+.jt-code .xk-val { color: #ce9178; }
+.jt-code .xk-cmt { color: #6a9955; font-style: italic; }
+.jt-code .xk-punc { color: #808080; }
+.jtree-fallback {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.jtree-fallback :deep(.jk-key) { color: #9cdcfe; }
+.jtree-fallback :deep(.jk-str) { color: #ce9178; }
+.jtree-fallback :deep(.jk-num) { color: #b5cea8; }
+.jtree-fallback :deep(.jk-bool) { color: #569cd6; }
+.jtree-fallback :deep(.xk-tag) { color: #569cd6; }
+.jtree-fallback :deep(.xk-attr) { color: #9cdcfe; }
+.jtree-fallback :deep(.xk-val) { color: #ce9178; }
+.jtree-fallback :deep(.xk-cmt) { color: #6a9955; font-style: italic; }
+.jtree-fallback :deep(.xk-punc) { color: #808080; }
+</style>
