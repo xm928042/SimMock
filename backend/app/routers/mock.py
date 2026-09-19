@@ -308,44 +308,14 @@ async def mock_entry(
     example = result.example
     project = result.project
 
-    # 合并 headers：项目级 global_headers + example.response_headers
+    # 合并 headers：项目级 global_headers 先合（保持原样，不渲染）；
+    # Stub 级 example.response_headers 在模板 ctx 构建后渲染（见下文）。
     # isinstance 防御：JSON 列值理论上是 dict（schema 拦截），但历史库/手改库
     # 可能存了 list/str——免认证热路径宁可丢响应头也不能 500
     final_headers: dict[str, str] = {}
     if isinstance(project.global_headers, dict):
         for k, v in project.global_headers.items():
             final_headers[str(k)] = str(v)
-    if isinstance(example.response_headers, dict):
-        for k, v in example.response_headers.items():
-            final_headers[str(k)] = str(v)
-
-    # ---- M18：Content-Type 派发 ----
-    # 优先级：
-    #   1) 响应头里**显式**写了 Content-Type（大小写不敏感）→ 用用户值，最高权威
-    #   2) example.response_format 不为空 → 按格式派发 CT
-    #      （json→application/json, xml→application/xml, html→text/html, text→text/plain）
-    #   3) 兜底 application/json
-    # 这样即使用户在响应头里漏写或写错 Content-Type 这个 key（例如写成 "Content"），
-    # 只要在响应模板上方选了正确的格式标签，请求拿到的 Content-Type 就是对的。
-    _RESP_FORMAT_TO_CT = {
-        "json": "application/json",
-        "xml": "application/xml",
-        "html": "text/html",
-        "text": "text/plain",
-    }
-    if not any(k.lower() == "content-type" for k in final_headers):
-        fmt = (getattr(example, "response_format", None) or "").lower()
-        final_headers["Content-Type"] = _RESP_FORMAT_TO_CT.get(
-            fmt, "application/json"
-        )
-
-    # ---- M3-D：模板渲染 ----------------------------------------------------
-    raw_body: str = example.response_body or ""
-    content_type = _pick_content_type(final_headers)
-    # 仅当 Content-Type 主类型为 application/json 时走 JSON 模式
-    is_json_mode = (
-        content_type.lower().split(";", 1)[0].strip() == "application/json"
-    )
 
     # ---- 数据银行：项目变量 + 前置步骤（2026-08-29 数据银行 MVP） ----------
     # 手动变量 → ${vars.project.*}；前置步骤捕获 → ${vars.bank.*}
@@ -395,6 +365,54 @@ async def mock_entry(
         path_params=result.path_params,
         client_ip=_client_ip(request),
         vars=vars_ctx,
+    )
+
+    # ---- Stub 级响应头模板渲染（ctx 构建之后）----
+    # 仅 example.response_headers 参与渲染；project.global_headers 保持原样。
+    # 渲染异常保底原文 + logger.warning，绝不 500；结果含 CR/LF 用原文。
+    if isinstance(example.response_headers, dict):
+        for k, v in example.response_headers.items():
+            raw = str(v)
+            try:
+                rendered = render_text(raw, ctx)
+            except TemplateRenderError as e:
+                logger.warning(
+                    "响应头渲染失败：example=%s key=%s code=%s",
+                    example.id, k, e.code,
+                )
+                rendered = raw  # 保底原文，绝不 500
+            if "\r" in rendered or "\n" in rendered:
+                logger.warning(
+                    "响应头渲染结果含换行已丢弃：example=%s key=%s",
+                    example.id, k,
+                )
+                rendered = raw
+            final_headers[str(k)] = rendered
+
+    # ---- M18：Content-Type 派发（渲染之后） ----
+    # 优先级：
+    #   1) 响应头里**显式**写了 Content-Type（大小写不敏感）→ 用用户值，最高权威
+    #   2) example.response_format 不为空 → 按格式派发 CT
+    #      （json→application/json, xml→application/xml, html→text/html, text→text/plain）
+    #   3) 兜底 application/json
+    _RESP_FORMAT_TO_CT = {
+        "json": "application/json",
+        "xml": "application/xml",
+        "html": "text/html",
+        "text": "text/plain",
+    }
+    if not any(k.lower() == "content-type" for k in final_headers):
+        fmt = (getattr(example, "response_format", None) or "").lower()
+        final_headers["Content-Type"] = _RESP_FORMAT_TO_CT.get(
+            fmt, "application/json"
+        )
+
+    # ---- M3-D：模板渲染 ----------------------------------------------------
+    raw_body: str = example.response_body or ""
+    content_type = _pick_content_type(final_headers)
+    # 仅当 Content-Type 主类型为 application/json 时走 JSON 模式
+    is_json_mode = (
+        content_type.lower().split(";", 1)[0].strip() == "application/json"
     )
 
     body_out: str
