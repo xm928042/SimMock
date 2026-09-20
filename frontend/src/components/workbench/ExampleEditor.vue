@@ -355,17 +355,17 @@
         </div>
         <div class="preview-output">
           <div v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">
-            <json-tree-view :text="preview.output || ''" format="json" toolbar />
+            <json-tree-view :text="preview.output || ''" format="json" />
           </div>
           <div v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">
-            <json-tree-view :text="preview.output || ''" format="xml" toolbar />
+            <json-tree-view :text="preview.output || ''" format="xml" />
           </div>
           <div v-else-if="preview?.ok && responseFormat === 'html'" class="preview-html-wrap">
             <div class="preview-html-label">页面效果</div>
             <iframe class="preview-html-frame" sandbox="" :srcdoc="preview.output || ''"></iframe>
             <div class="preview-html-label">源码</div>
             <div class="preview-box preview-html-src">
-              <json-tree-view :text="preview.output || ''" format="xml" toolbar />
+              <json-tree-view :text="preview.output || ''" format="xml" />
             </div>
           </div>
           <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
