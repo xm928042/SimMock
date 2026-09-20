@@ -351,13 +351,21 @@
               </el-button>
             </el-tooltip>
             <el-tooltip content="复制模板全文" placement="top">
-              <el-button size="small" link class="ee-code-action" @click="onCopyTemplate">
+              <el-button size="small" link class="ee-code-action" data-testid="tpl-copy-btn" @click="onCopyTemplate">
                 <el-icon><document-copy /></el-icon>
               </el-button>
             </el-tooltip>
             <el-tooltip content="放大：大窗口编辑模板" placement="top">
-              <el-button size="small" link class="ee-code-action" @click="expandVisible = true">
+              <el-button size="small" link class="ee-code-action" data-testid="tpl-expand-btn" @click="expandVisible = true">
                 <el-icon><full-screen /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="自动换行：开/关（状态自动记忆）" placement="top">
+              <el-button
+                size="small" link class="ee-code-action" :class="{ 'is-wrap-on': wrapOn }"
+                data-testid="tpl-wrap-btn" :aria-pressed="wrapOn ? 'true' : 'false'" @click="toggleWrap"
+              >
+                <span class="wrap-glyph" aria-hidden="true">⏎</span>
               </el-button>
             </el-tooltip>
             <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
@@ -417,8 +425,8 @@
              F5：去掉 append-to-body 让弹层留在本组件 DOM 内，本文件 scoped 样式才能
              命中弹层 chrome（teleport 到 body 后 scoped 后代选择器无锚点）；定位仍是
              fixed 全屏遮罩，视觉与交互不变。 -->
-        <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" destroy-on-close class="ee-expand-dark">
-          <template-editor :model-value="form.response_body || ''" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+        <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" destroy-on-close class="ee-expand-dark" @opened="applyWrap">
+          <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :readonly="readonly" @update:model-value="onResponseBodyChange" />
         </el-dialog>
             </div>
           </el-tab-pane>
@@ -691,6 +699,30 @@ function onTogglePreview() {
 }
 /** 放大编辑抽屉开关（抽屉内第二个 TemplateEditor 经同一链双向同步） */
 const expandVisible = ref(false)
+
+/**
+ * 换行开关（code 头 ⏎ 按钮，切 wordWrap on/off，默认 off）。
+ * - 卡内 + 抽屉内两个编辑器同步下发（抽屉编辑器每次打开重建，
+ *   经 @opened 补下发；monaco 未就绪时由 TemplateEditor 排队）。
+ * - 按项目隔离记 localStorage，重载/切换后保持。
+ */
+const wrapKey = `simmock:tpl-wrap:${props.projectId || 0}`
+const wrapOn = ref(false)
+try {
+  wrapOn.value = localStorage.getItem(wrapKey) === '1'
+} catch { /* 非浏览器环境忽略 */ }
+function applyWrap() {
+  const opt: { wordWrap: 'on' | 'off' } = { wordWrap: wrapOn.value ? 'on' : 'off' }
+  editorRef.value?.updateOptions?.(opt)
+  expandEditorRef.value?.updateOptions?.(opt)
+}
+function toggleWrap() {
+  wrapOn.value = !wrapOn.value
+  try {
+    localStorage.setItem(wrapKey, wrapOn.value ? '1' : '0')
+  } catch { /* 配额异常忽略 */ }
+  applyWrap()
+}
 
 /** 复制模板全文（空模板给 warning，不 toast 成功误导；空口径对齐 onFormatBody） */
 async function onCopyTemplate() {
@@ -1129,15 +1161,20 @@ const respSegOptions = computed(() => [
   { label: '响应体', value: 'b' },
 ])
 
-// 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)
-const editorRef = ref<{
+// 编辑器实例引用：函数库插入片段时用 editorRef.value?.insert(text)；
+// 换行开关用 updateOptions 下发 wordWrap（TemplateEditor 已 expose，monaco 未就绪时排队）
+interface TplEditorHandle {
   insert: (t: string) => void
   getValue: () => string
   setValue: (v: string) => void
   focus: () => void
   setMarkers: (m: any[]) => void
   clearMarkers: () => void
-} | null>(null)
+  updateOptions: (opts: { wordWrap: 'on' | 'off' }) => void
+}
+const editorRef = ref<TplEditorHandle | null>(null)
+/** 放大抽屉内第二个编辑器：同 update 链双向同步，换行态经 @opened 同步下发 */
+const expandEditorRef = ref<TplEditorHandle | null>(null)
 
 /**
  * "未保存修改"追踪（按需对比，无持续监听）：
@@ -1799,6 +1836,8 @@ onMounted(() => {
   startAiNotify()
   // 首次挂载：根据已有 Content-Type 反推格式 tab
   syncFormatFromHeaders()
+  // 换行记忆态下发（monaco 未就绪时 TemplateEditor 侧排队，挂载后补下发）
+  applyWrap()
 })
 onBeforeUnmount(() => {
   stopAiNotify()
@@ -1998,6 +2037,17 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-code-action-danger.el-button.is-link {
   --el-button-hover-link-text-color: #f56c6c;
   --el-button-active-color: #f56c6c;
+}
+/* 换行开关 glyph：⏎ 文字符号，等宽、与图标视觉对齐；开启态用主题蓝高亮，
+ * 沿用 CSS 变量覆写（同 F1，不写 color 明文，hover 仍变白） */
+.wrap-glyph {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1;
+  font-style: normal;
+}
+.ee-code-action.is-wrap-on.el-button.is-link {
+  --el-button-text-color: #409eff;
 }
 
 /* F5：放大抽屉深色化——与 code 卡同底 #1e1e1e、圆角 12px 一致。

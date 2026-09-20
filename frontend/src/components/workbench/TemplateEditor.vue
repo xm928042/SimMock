@@ -555,6 +555,12 @@ onMounted(async () => {
     }
     emit('update:modelValue', editor?.getValue() ?? '')
   })
+  // 换行开关透传时 monaco 可能尚未就绪（如放大抽屉刚打开）：先收进 pending，
+  // 挂载后补下发，避免开关丢失
+  if (pendingOptions) {
+    editor.updateOptions(pendingOptions)
+    pendingOptions = null
+  }
   refreshVarDecorations()
 })
 
@@ -583,6 +589,12 @@ watch(
 // ---------------------------------------------------------------------------
 // 4) expose 给父组件
 // ---------------------------------------------------------------------------
+// 换行开关等编辑器选项透传：monaco 未就绪时先排队，挂载后补下发
+let pendingOptions: MonacoType.editor.IEditorOptions | null = null
+function updateOptions(opts: MonacoType.editor.IEditorOptions) {
+  if (editor) editor.updateOptions(opts)
+  else pendingOptions = { ...(pendingOptions || {}), ...opts }
+}
 function focus() {
   if (editor) editor.focus()
   else taRef.value?.focus()
@@ -683,7 +695,7 @@ function clearMarkers() {
   monaco.editor.setModelMarkers(model, 'mockapi', [])
 }
 
-defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers })
+defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers, updateOptions })
 </script>
 
 <style scoped>
