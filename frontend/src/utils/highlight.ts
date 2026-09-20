@@ -122,3 +122,14 @@ export function highlightBody(out: string | null | undefined): string {
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) return highlightJson(trimmed)
   return escapeHtml(out)
 }
+
+/** fallback 高亮输入上限（字符数）：R2 性能实测——5MB 文本全量高亮产出约
+ * 9.9M 字符 HTML，首屏 15.5s、堆 107MB。超限只取前 200KB 做着色（KB 级秒出），
+ * 调用方须同时展示截断提示（见 sliceForPreview 返回的 truncated）。 */
+export const PREVIEW_HIGHLIGHT_MAX = 200_000
+
+export function sliceForPreview(text: string): { text: string; truncated: boolean } {
+  if (!text) return { text: '', truncated: false }
+  if (text.length <= PREVIEW_HIGHLIGHT_MAX) return { text, truncated: false }
+  return { text: text.slice(0, PREVIEW_HIGHLIGHT_MAX), truncated: true }
+}

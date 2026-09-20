@@ -48,7 +48,7 @@
 <script setup lang="ts">
 import { computed, h, ref, watch, type VNode } from 'vue'
 
-import { highlightBody } from '@/utils/highlight'
+import { highlightBody, sliceForPreview } from '@/utils/highlight'
 
 const props = withDefaults(
   defineProps<{
@@ -72,7 +72,9 @@ const jsonValue = computed<unknown>(() => {
   const t = props.text.trim()
   if (props.format === 'xml' || props.format === 'html') return undefined
   if (props.format === 'text') return undefined
-  if (props.format === 'auto' && !(t.startsWith('{') || t.startsWith('['))) return undefined
+  // auto 嗅探：< 开头走标签树；其余一律试 JSON.parse（根标量 "s"/123/true 照样建树），
+  // 失败即非 JSON，走文本分支
+  if (props.format === 'auto' && t.startsWith('<')) return undefined
   try {
     return JSON.parse(props.text)
   } catch {
@@ -172,7 +174,8 @@ const treeKind = computed<'json' | 'xml' | 'text'>(() => {
   if (tooLarge.value) return 'text'
   return isJson.value ? 'json' : isXml.value ? 'xml' : 'text'
 })
-const fallbackHtml = computed(() => highlightBody(props.text))
+const fallbackSlice = computed(() => sliceForPreview(props.text))
+const fallbackHtml = computed(() => highlightBody(fallbackSlice.value.text))
 
 // ---------------------------------------------------------------------------
 // 安全上限（对抗 XML 炸弹 / 深递归 / 宽包）：超限不抛错，显式提示 + 退化
@@ -500,7 +503,9 @@ const lines = computed<FlatLine[] | null>(() => {
 
 /** 顶部提示条：超限/退化时显式说明 */
 const note = computed<string | null>(() => {
-  if (tooLarge.value) return '内容过大（超过 1MB），仅原文展示'
+  if (tooLarge.value) return fallbackSlice.value.truncated
+    ? '内容过大（超过 1MB），仅显示前 200KB 原文'
+    : '内容过大（超过 1MB），仅原文展示'
   if (treeKind.value !== 'text' && lines.value === null) return '结构过深或解析异常，仅原文展示'
   if (overCap.value) {
     const n = nodeCount.value
