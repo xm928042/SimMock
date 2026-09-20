@@ -30,7 +30,7 @@
 
 - 新建 `CodeTemplateCard.vue`（头部 + 编辑器槽 + 预览条），职责单一：布局与盒样式；编辑/预览逻辑仍由 ExampleEditor 持有（props/events 透传，不搬状态机，避免 ExampleEditor 继续膨胀）。
 - 主题统一：code 区（编辑+预览+日志 Body）共用**一个**深色主题（注册唯一归属 TemplateEditor，CodeTemplateCard 与 VarInput 不得自设主题，根治全局主题互踢）；配色：key 蓝（#569cd6 系）、string 青（#7dd3c0 系）、变量橙药丸（既有）、行号灰；圆角 12px；头部分隔线 #3e3e3e。
-- 放大：点 ⛶ 弹大抽屉（90% 宽），抽屉内 TemplateEditor 与卡内**共享同一 Monaco model**（双向实时同步，关抽屉零丢失）；ESC/× 关闭。
+- 放大：点 ⛶ 弹大抽屉（90% 宽），抽屉内第二个 TemplateEditor 经 v-model 与卡内编辑器双向实时同步（沿用现有 update/modelValue 链，无回环；undo 历史各自独立；关抽屉零丢失）；ESC/× 关闭。
 - 复制：复制模板全文（复用 copyToClipboard，成功 toast）；预览值复制已在 hover 卡，不重复。
 - 换行开关：⛶ 旁 ⏎ 按钮，切 `wordWrap: on/off`（默认 off），状态记 localStorage。
 - VarInput 不动（单行 24px 系统风已对齐）。
@@ -39,7 +39,7 @@
 
 - 编辑 → onChange → 沿用现有 debounce 预览链（preview+validate 并行，auto 嗅探）；结果进内嵌预览条（输出 / 错误二态）。
 - 空模板：跳过预览调用，预览条 `v-if` 隐藏（原 placeholder 文案删除）。
-- 放大抽屉：同一 model，不同 view state（光标/折叠各自独立）。
+- 放大抽屉：第二个 TemplateEditor 经 v-model 双向同步（光标/折叠/undo 各自独立，不跨实例同步）。
 - localStorage：预览收起态 + 换行开关（按项目隔离存 key）。
 
 ## 6. 错误处理
