@@ -303,7 +303,11 @@ onMounted(async () => {
   if (cancelled || !hostRef.value) return
   registerLanguageAndTheme()
   editor = monaco.editor.create(hostRef.value, {
-    value: props.modelValue || '', language: LANG_ID, theme: THEME_ID,
+    // 注：不传 theme（继承全局）——Monaco 主题是全局单例，任一编辑器 create 时带
+    // theme 都会把全页实例一起切过去。本组件挂载/重挂载频繁（KvEditor 行重建），
+    // 若自带 light 主题，每次重挂都会把 TemplateEditor 也闪成白底（2026-09-20 实证：
+    // 切格式→响应头对象替换→VarInput 重挂→全页翻白）。主题只由 TemplateEditor 统一设定。
+    value: props.modelValue || '', language: LANG_ID,
     automaticLayout: true,
     // 单行 24px 小框（与 el-input small 同高）：hover/widget 渲染到 body 层 fixed 容器，否则被 .var-input 的 overflow:hidden 裁掉看不见
     fixedOverflowWidgets: true,
