@@ -1085,16 +1085,33 @@ function hasUnsavedChanges(): boolean {
   return snapshotOf(toRaw(form)) !== savedSnapshot
 }
 
-// 模拟请求上下文：第一次进编辑器时默认 GET /demo + 空 headers/query/body
+// 模拟请求上下文：method/path 默认对齐所属 API（R3 前端验证 2c：此前硬编码
+// GET /demo 导致 POST 接口悬浮 request.method 显示 GET）；headers/query/body 保持空。
 // 用 ref 而不是 reactive，方便整体替换；初始打开折叠态由 ctxOpen 控制
 const requestCtx = ref<RequestCtx>({
-  method: 'GET',
-  path: '/demo',
+  method: (props.apiMethod || 'GET').toUpperCase(),
+  path: props.apiPath && props.apiPath !== '/' ? props.apiPath : '/demo',
   headers: {},
   query: {},
   path_params: {},
   body: '',
   client_ip: '',
+})
+// method/path 跟随 apiMethod/apiPath（用户在试一试里手动改过则不再覆盖——
+// 沿用 smartFillCtx“只补缺不覆盖”口径，避免洗掉用户手工上下文）
+let lastSyncedMethod = requestCtx.value.method
+let lastSyncedPath = requestCtx.value.path
+watch([() => props.apiMethod, () => props.apiPath], ([m, p]) => {
+  const nm = (m || 'GET').toUpperCase()
+  const np = p && p !== '/' ? p : '/demo'
+  if (requestCtx.value.method === lastSyncedMethod) {
+    requestCtx.value.method = nm
+    lastSyncedMethod = nm
+  }
+  if (requestCtx.value.path === lastSyncedPath) {
+    requestCtx.value.path = np
+    lastSyncedPath = np
+  }
 })
 
 /**
