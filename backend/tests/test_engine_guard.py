@@ -44,7 +44,8 @@ def test_json_output_capped():
     assert e.value.code == "output_too_large"
 
 
-def test_err_dict_scrubs_paths():    d = _err_dict(ValueError('bad File "/srv/app/backend/app/template/context.py" obj app.template.context._RequestNs'))
+def test_err_dict_scrubs_paths():
+    d = _err_dict(ValueError('bad File "/srv/app/backend/app/template/context.py" obj app.template.context._RequestNs'))
     assert "app.template.context" not in d["message"]
     assert "/srv/app/backend" not in d["message"]
     assert d["code"] == "internal_error"
