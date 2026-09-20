@@ -305,10 +305,13 @@ onMounted(async () => {
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '', language: LANG_ID, theme: THEME_ID,
     automaticLayout: true,
-    // 单行 28px 小框：hover/widget 渲染到 body 层 fixed 容器，否则被 .var-input 的 overflow:hidden 裁掉看不见
+    // 单行 24px 小框（与 el-input small 同高）：hover/widget 渲染到 body 层 fixed 容器，否则被 .var-input 的 overflow:hidden 裁掉看不见
     fixedOverflowWidgets: true,
     lineNumbers: 'off', minimap: { enabled: false }, folding: false, lineDecorationsWidth: 0,
-    fontSize: 12.5, scrollBeyondLastLine: false, overviewRulerLanes: 0,
+    // 与同行 el-input small 对齐：12px 系统字（非等宽）+ 行高 22px 恰好顶满内高（24-2 边框），多 1px 就会漏出第二行
+    fontSize: 12, lineHeight: 22,
+    fontFamily: '-apple-system, "system-ui", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif',
+    scrollBeyondLastLine: false, overviewRulerLanes: 0,
     scrollbar: { vertical: 'hidden', horizontal: 'hidden' },
     wordWrap: 'off', readOnly: props.readonly === true,
     quickSuggestions: { other: true, comments: false, strings: true },
@@ -359,7 +362,7 @@ watch(() => props.bankVars, refreshDeco)
 defineExpose({ focus: () => { if (editor) editor.focus(); else inputRef.value?.focus() } })
 </script>
 <style scoped>
-.var-input { height: 28px; border: 1px solid #dcdfe6; border-radius: 4px; overflow: hidden; }
+.var-input { height: 24px; box-sizing: border-box; border: 1px solid #dcdfe6; border-radius: 4px; overflow: hidden; }
 .var-input:focus-within { border-color: #409eff; }
 :deep(.mpt-var-pill) { background: rgba(249, 115, 22, 0.16); border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 :deep(.mpt-var-unclosed) { background: rgba(244, 63, 94, 0.13); border-bottom: 1px dashed #f43f5e; }

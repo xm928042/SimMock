@@ -98,7 +98,7 @@
             <span class="ee-card-hint">按左侧模式路由到本响应模板（含默认模板）；条件全空的默认模板作为纯兜底。打开右侧“试一试”抽屉可执行命中测试。匹配值后端按字面比对，变量写法仅用于编辑态着色与悬浮预览。</span>
             <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
-          <el-segmented v-model="activeMatch" :options="matchSegOptions" class="ee-sub-seg" />
+          <el-segmented v-model="activeMatch" :options="matchSegOptions" size="small" class="ee-sub-seg" />
 
           <!-- Header 条件 -->
           <div v-show="activeMatch === 'headers'">
@@ -279,7 +279,7 @@
         </section>
           </el-tab-pane>
           <el-tab-pane label="响应" name="resp" :lazy="true">
-            <el-segmented v-model="activeResp" :options="respSegOptions" class="ee-sub-seg" />
+            <el-segmented v-model="activeResp" :options="respSegOptions" size="small" class="ee-sub-seg" />
             <div v-show="activeResp === 'h'">
         <!-- 响应头：只保留 HTTP header 键值对，
              「模拟请求上下文」已迁到「试一试」抽屉，作为唯一入口 -->
@@ -1509,10 +1509,13 @@ async function runPreview() {
     // 两者侧重不同：纯静态错误（比如多写个逗号）validate 能命中；
     // 动态错误（比如 ${undefined_fn()}）只有 preview 才能看到。
     const [previewRes, validateRes] = await Promise.allSettled([
-      // 预览/校验的 mode 同样跟随当前选择的响应格式；silent 让偶发失败
-      // 不再触发全局 ElMessage，统一由下面的 previewRejectError 展示真因。
-      previewTemplate({ template: tpl, mode: fmtMode, request: requestCtx.value }, { silent: true }),
-      validateTemplate({ template: tpl, mode: fmtMode }, { silent: true }),
+      // 预览与校验都用 auto，由后端嗅探内容类型——XML/HTML/TXT 模板在 JSON 页签下
+      // 若强制 json 会报 json_parse_error 整行红线（2026-09-20 实证），而后端本就
+      // 支持嗅探回退。页签仅决定展示分区与保存的 response_format，不参与本次调用
+      //（preview.value.mode 无任何消费，展示分区看 responseFormat）。
+      // silent 让偶发失败不再触发全局 ElMessage，统一由下面的 previewRejectError 展示真因。
+      previewTemplate({ template: tpl, mode: 'auto', request: requestCtx.value }, { silent: true }),
+      validateTemplate({ template: tpl, mode: 'auto' }, { silent: true }),
     ])
 
     const previewData =
@@ -1778,7 +1781,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
  * el-tab-pane 开 lazy，未进过的页签不初始化 Monaco。 */
 .ee-tabs { padding: 0 4px; }
 .ee-tabs :deep(.el-tabs__header) { margin-bottom: 10px; }
+/* 与卡片标题（13px）对齐：顶层页签默认 14px 在本卡偏大 */
+.ee-tabs :deep(.el-tabs__item) { font-size: 13px; }
 .ee-sub-seg { margin-bottom: 10px; }
+/* 子切换与 small 控件（输入框/按钮 12px）对齐，size=small 兜底之外再锁一行 */
+.ee-sub-seg :deep(.el-segmented__item-label) { font-size: 12px; }
 
 .ee-section-title {
   font-size: 13px;
