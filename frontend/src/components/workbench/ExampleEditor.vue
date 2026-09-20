@@ -346,27 +346,27 @@
           </template>
           <template #actions>
             <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
-              <el-button size="small" link @click="onFormatBody()">
+              <el-button size="small" link class="ee-code-action" @click="onFormatBody()">
                 <el-icon><brush /></el-icon>
               </el-button>
             </el-tooltip>
             <el-tooltip content="复制模板全文" placement="top">
-              <el-button size="small" link @click="onCopyTemplate">
+              <el-button size="small" link class="ee-code-action" @click="onCopyTemplate">
                 <el-icon><document-copy /></el-icon>
               </el-button>
             </el-tooltip>
             <el-tooltip content="放大：大窗口编辑模板" placement="top">
-              <el-button size="small" link @click="expandVisible = true">
+              <el-button size="small" link class="ee-code-action" @click="expandVisible = true">
                 <el-icon><full-screen /></el-icon>
               </el-button>
             </el-tooltip>
             <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
-              <el-button size="small" link @click="onOpenTry">
+              <el-button size="small" link class="ee-code-action" @click="onOpenTry">
                 <el-icon><cpu /></el-icon>
               </el-button>
             </el-tooltip>
             <el-tooltip v-if="!readonly" content="删除模板：清空响应模板内容（需二次确认）" placement="top">
-              <el-button size="small" link type="danger" @click="onClearTemplate">
+              <el-button size="small" link type="danger" class="ee-code-action ee-code-action-danger" @click="onClearTemplate">
                 <el-icon><delete /></el-icon>
               </el-button>
             </el-tooltip>
@@ -401,11 +401,23 @@
                 </el-alert>
               </div>
               <div v-else class="preview-empty">预览加载中…</div>
+              <!-- F4：warning 级校验文本出口（琥珀色小字；error 行沿用上方 inline 红字，两者可共存）。
+                   放分支之外：preview ok 但 validate 有 warning 时同样需要出口。 -->
+              <ul v-if="warningIssues.length" class="preview-warns" aria-label="校验提醒">
+                <li v-for="(w, idx) in warningIssues" :key="`${w.code}-${idx}`">
+                  <span v-if="w.line" class="warn-loc">第 {{ w.line }} 行</span>
+                  <span class="warn-msg">{{ w.message }}</span>
+                  <span v-if="w.path" class="warn-path">@ {{ w.path }}</span>
+                </li>
+              </ul>
             </div>
           </template>
         </code-template-card>
-        <!-- 放大编辑：第二个 TemplateEditor 经同一 update 链与卡内编辑器双向实时同步 -->
-        <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" append-to-body destroy-on-close>
+        <!-- 放大编辑：第二个 TemplateEditor 经同一 update 链与卡内编辑器双向实时同步。
+             F5：去掉 append-to-body 让弹层留在本组件 DOM 内，本文件 scoped 样式才能
+             命中弹层 chrome（teleport 到 body 后 scoped 后代选择器无锚点）；定位仍是
+             fixed 全屏遮罩，视觉与交互不变。 -->
+        <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" destroy-on-close class="ee-expand-dark">
           <template-editor :model-value="form.response_body || ''" :readonly="readonly" @update:model-value="onResponseBodyChange" />
         </el-dialog>
             </div>
@@ -657,6 +669,8 @@ const form = reactive<ApiExample>(_initial)
 const saving = ref(false)
 const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
+/** F4：warning 级校验问题的文本出口数据源（预览条内琥珀色小字列表） */
+const warningIssues = computed(() => (issues.value || []).filter((i) => i.level === 'warning'))
 
 /**
  * 空隐藏（RULING-1）：空模板不传 preview slot，卡内 v-if="$slots.preview"
@@ -678,10 +692,15 @@ function onTogglePreview() {
 /** 放大编辑抽屉开关（抽屉内第二个 TemplateEditor 经同一链双向同步） */
 const expandVisible = ref(false)
 
-/** 复制模板全文（失败 toast，不阻断编辑） */
+/** 复制模板全文（空模板给 warning，不 toast 成功误导；空口径对齐 onFormatBody） */
 async function onCopyTemplate() {
+  const body = form.response_body || ''
+  if (!body.trim()) {
+    ElMessage.warning('模板为空')
+    return
+  }
   try {
-    await copyToClipboard(form.response_body || '')
+    await copyToClipboard(body)
     ElMessage.success('已复制模板')
   } catch {
     ElMessage.error('复制失败，请手动复制')
@@ -1946,6 +1965,60 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .preview-error { margin-bottom: 8px; }
 .err-path { margin: 4px 0 0; font-size: 12px; color: #606266; }
 
+/* F4：warning 级校验文本出口——预览条内琥珀色小字，与 error 红字共存 */
+.preview-warns {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.preview-warns li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  color: #e6a23c;
+}
+.preview-warns .warn-loc { font-weight: 600; }
+.preview-warns .warn-path { color: #a8abb2; }
+
+/* F1：code 卡头部图标——深底浅灰 #858585（vs #1e1e1e 对比度约 4.5:1，≥3:1），
+ * hover/focus 变白，删除 hover 保持红系；点击区（含 padding）≥24×24。
+ * 只覆写 element-plus link 按钮的 CSS 变量（不写 color 明文），避免 scoped 高
+ * 特异性 base 规则压住人家的 :hover 规则导致 hover 不变色。 */
+.ee-code-action.el-button.is-link {
+  --el-button-text-color: #858585;
+  --el-button-hover-link-text-color: #fff;
+  --el-button-active-color: #fff;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 4px;
+}
+.ee-code-action-danger.el-button.is-link {
+  --el-button-hover-link-text-color: #f56c6c;
+  --el-button-active-color: #f56c6c;
+}
+
+/* F5：放大抽屉深色化——与 code 卡同底 #1e1e1e、圆角 12px 一致。
+ * 抽屉已去 append-to-body（见模板注释），弹层留在本组件 DOM 内；
+ * 弹层 chrome 由 el-dialog 子组件渲染、不带本文件 scope 属性，故用 :deep()
+ * 把 scope 锚定在 .example-editor 祖先上，只影响本抽屉，不碰全局。 */
+.example-editor :deep(.ee-expand-dark) {
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
+}
+.example-editor :deep(.ee-expand-dark .el-dialog__header) {
+  border-bottom: 1px solid #3e3e3e;
+  padding-bottom: 12px;
+  margin-bottom: 6px;
+}
+.example-editor :deep(.ee-expand-dark .el-dialog__title) { color: #d4d4d4; }
+.example-editor :deep(.ee-expand-dark .el-dialog__headerbtn .el-dialog__close) { color: #858585; }
+.example-editor :deep(.ee-expand-dark .el-dialog__headerbtn:hover .el-dialog__close),
+.example-editor :deep(.ee-expand-dark .el-dialog__headerbtn:focus-visible .el-dialog__close) { color: #fff; }
+
 .ee-extra {
   margin-top: 12px;
   border: 1px dashed #ebeef5;
@@ -2059,18 +2132,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   color: #606266;
 }
 
-.ee-issues ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  font-size: 12.5px;
-}
-.ee-issues li.error { color: #f56c6c; }
-.ee-issues li.warning { color: #e6a23c; }
-.ee-issues li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
-.ee-issues .err-loc { font-weight: 600; flex: 0 0 auto; }
-.ee-issues .err-msg { flex: 1 1 auto; }
-.ee-issues .err-path-inline { font-size: 12px; color: #909399; }
+/* F2 已清理：.ee-issues 死 CSS 随校验面板删除（模板内已无引用） */
 
 /* ===== 路由匹配条件（predicate 模式） ===== */
 .ee-match-group {
