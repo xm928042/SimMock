@@ -293,12 +293,44 @@
         </section>
             </div>
             <div v-show="activeResp === 'b'">
-        <!-- 响应模板：现代化两行卡片头
-             第一行（heading）：标题 + 右侧返回格式分段控件
-             第二行（toolbar）：所有响应体工具按钮，左对齐紧凑排布 -->
-        <div class="tpl-head">
-          <div class="tpl-head-row tpl-head-row-top">
-            <span class="tpl-head-title">响应模板</span>
+        <!-- 响应模板工具条（框上）：原 toolbar 整块原样搬移，只换位置；
+             tooltip/事件/显隐条件与 AI 呼吸类全部保留 -->
+        <div class="tpl-head-row tpl-toolbar" style="margin-bottom:8px">
+          <!-- 片段：把常用模板片段插到光标处。SnippetMenu 自带 small el-button 风格，
+               与下面四个按钮视觉对齐 -->
+          <snippet-menu v-if="!readonly" @insert="onInsertSnippet" />
+          <span class="tpl-toolbar-sep" aria-hidden="true" />
+          <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
+            <el-button size="small" @click="onOpenTry">
+              <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
+            </el-button>
+          </el-tooltip>
+          <el-tooltip v-if="!readonly" content="AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒" placement="top">
+            <el-button size="small" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
+              @click="aiVisible = true">
+              <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
+              <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
+            </el-button>
+          </el-tooltip>
+          <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
+            <el-button size="small" @click="onFormatBody()">
+              <el-icon><brush /></el-icon><span class="btn-text">格式化</span>
+            </el-button>
+          </el-tooltip>
+          <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点击插入到光标处" placement="top">
+            <el-button size="small" @click="functionVisible = true">
+              <el-icon><magic-stick /></el-icon><span class="btn-text">函数库</span>
+            </el-button>
+          </el-tooltip>
+          <el-tooltip content="历史版本：查看最近 50 版修改记录，可查看/回滚" placement="top">
+            <el-button size="small" @click="openVersions">
+              <el-icon><clock /></el-icon><span class="btn-text">历史版本</span>
+            </el-button>
+          </el-tooltip>
+        </div>
+        <!-- 响应模板 Code 卡：头部（格式下拉 + 5 图标）→ 编辑器 → 内嵌预览 -->
+        <code-template-card :preview-collapsed="previewCollapsed" @toggle-preview="onTogglePreview">
+          <template #format>
             <el-radio-group
               v-model="responseFormat"
               size="small"
@@ -311,87 +343,71 @@
               <el-radio-button value="html">HTML</el-radio-button>
               <el-radio-button value="text">Text</el-radio-button>
             </el-radio-group>
-          </div>
-          <div class="tpl-head-row tpl-toolbar">
-            <!-- 片段：把常用模板片段插到光标处。SnippetMenu 自带 small el-button 风格，
-                 与下面四个按钮视觉对齐 -->
-            <snippet-menu v-if="!readonly" @insert="onInsertSnippet" />
-            <span class="tpl-toolbar-sep" aria-hidden="true" />
-            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
-              <el-button size="small" @click="onOpenTry">
-                <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip v-if="!readonly" content="AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒" placement="top">
-              <el-button size="small" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
-                @click="aiVisible = true">
-                <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
-                <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
-              </el-button>
-            </el-tooltip>
+          </template>
+          <template #actions>
             <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
-              <el-button size="small" @click="onFormatBody()">
-                <el-icon><brush /></el-icon><span class="btn-text">格式化</span>
+              <el-button size="small" link @click="onFormatBody()">
+                <el-icon><brush /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点击插入到光标处" placement="top">
-              <el-button size="small" @click="functionVisible = true">
-                <el-icon><magic-stick /></el-icon><span class="btn-text">函数库</span>
+            <el-tooltip content="复制模板全文" placement="top">
+              <el-button size="small" link @click="onCopyTemplate">
+                <el-icon><document-copy /></el-icon>
               </el-button>
             </el-tooltip>
-            <el-tooltip content="历史版本：查看最近 50 版修改记录，可查看/回滚" placement="top">
-              <el-button size="small" @click="openVersions">
-                <el-icon><clock /></el-icon><span class="btn-text">历史版本</span>
+            <el-tooltip content="放大：大窗口编辑模板" placement="top">
+              <el-button size="small" link @click="expandVisible = true">
+                <el-icon><full-screen /></el-icon>
               </el-button>
             </el-tooltip>
-          </div>
-        </div>
-        <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+            <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
+              <el-button size="small" link @click="onOpenTry">
+                <el-icon><cpu /></el-icon>
+              </el-button>
+            </el-tooltip>
+            <el-tooltip v-if="!readonly" content="删除模板：清空响应模板内容（需二次确认）" placement="top">
+              <el-button size="small" link type="danger" @click="onClearTemplate">
+                <el-icon><delete /></el-icon>
+              </el-button>
+            </el-tooltip>
+          </template>
+          <template #editor>
+            <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+          </template>
 
-        <!-- 实时预览（放在模板下方） -->
-        <div class="ee-section-title" style="margin-top:12px">
-          实时预览
-          <el-tag v-if="responseFormat" size="small" type="success" style="margin-left:4px">{{ responseFormat.toUpperCase() }}</el-tag>
-        </div>
-        <div class="preview-output">
-          <div v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">
-            <json-tree-view :text="preview.output || ''" format="json" />
-          </div>
-          <div v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">
-            <json-tree-view :text="preview.output || ''" format="xml" />
-          </div>
-          <div v-else-if="preview?.ok && responseFormat === 'html'" class="preview-html-wrap">
-            <div class="preview-html-label">页面效果</div>
-            <iframe class="preview-html-frame" sandbox="" :srcdoc="preview.output || ''"></iframe>
-            <div class="preview-html-label">源码</div>
-            <div class="preview-box preview-html-src">
-              <json-tree-view :text="preview.output || ''" format="xml" />
+          <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
+               卡内 v-if="$slots.preview" 整块不渲染；校验面板删除，问题只经 markers + 此处错误展示 -->
+          <template v-if="hasPreviewBody" #preview>
+            <div class="preview-output">
+              <div v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">
+                <json-tree-view :text="preview.output || ''" format="json" />
+              </div>
+              <div v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">
+                <json-tree-view :text="preview.output || ''" format="xml" />
+              </div>
+              <div v-else-if="preview?.ok && responseFormat === 'html'" class="preview-html-wrap">
+                <div class="preview-html-label">页面效果</div>
+                <iframe class="preview-html-frame" sandbox="" :srcdoc="preview.output || ''"></iframe>
+                <div class="preview-html-label">源码</div>
+                <div class="preview-box preview-html-src">
+                  <json-tree-view :text="preview.output || ''" format="xml" />
+                </div>
+              </div>
+              <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
+              <div v-else-if="preview?.error" class="preview-error">
+                <el-alert type="error" :closable="false" show-icon>
+                  <template #title>{{ preview!.error!.message }}</template>
+                  <p v-if="preview!.error!.path" class="err-path">位置：{{ preview!.error!.path }}</p>
+                </el-alert>
+              </div>
+              <div v-else class="preview-empty">预览加载中…</div>
             </div>
-          </div>
-          <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
-          <div v-else-if="previewErrorVisible" class="preview-error">
-            <el-alert type="error" :closable="false" show-icon>
-              <template #title>{{ preview!.error!.message }}</template>
-              <p v-if="preview!.error!.path" class="err-path">位置：{{ preview!.error!.path }}</p>
-            </el-alert>
-          </div>
-          <div v-else-if="preview?.error && !previewErrorVisible" class="preview-empty">
-            错误见下方「校验结果」
-          </div>
-          <div v-else class="preview-empty">输入模板自动预览</div>
-        </div>
-
-        <!-- 校验结果 -->
-        <div v-if="issues.length" class="ee-issues">
-          <div class="ee-section-title">校验结果</div>
-          <ul>
-            <li v-for="(i, idx) in issues" :key="idx" :class="i.level">
-              <span v-if="i.line" class="err-loc">第 {{ i.line }} 行<template v-if="i.column"> 第 {{ i.column }} 列</template></span>
-              <span class="err-msg">{{ i.message }}</span>
-              <span v-if="i.path" class="err-path-inline">位置：{{ i.path }}</span>
-            </li>
-          </ul>
-        </div>
+          </template>
+        </code-template-card>
+        <!-- 放大编辑：第二个 TemplateEditor 经同一 update 链与卡内编辑器双向实时同步 -->
+        <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" append-to-body destroy-on-close>
+          <template-editor :model-value="form.response_body || ''" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+        </el-dialog>
             </div>
           </el-tab-pane>
           <el-tab-pane name="pre" :lazy="true">
@@ -542,7 +558,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
-import { ChatDotRound, Clock, Cpu, Delete, MagicStick, Plus, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Plus, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -580,6 +596,8 @@ import {
 import KvEditor from './KvEditor.vue'
 import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
+import CodeTemplateCard from './CodeTemplateCard.vue'
+import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import JsonTreeView from '@/components/common/JsonTreeView.vue'
 import SnippetMenu from './SnippetMenu.vue'
@@ -641,14 +659,49 @@ const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
 
 /**
- * 预览区错误是否要单独展示。校验结果里已列出同 code 的错误时（典型如
- * json_parse_error：校验和预览都会命中），就不在预览区重复弹一遍，
- * 避免"实时预览和校验结果都是一样的"。
+ * 空隐藏（RULING-1）：空模板不传 preview slot，卡内 v-if="$slots.preview"
+ * 整块不渲染；有内容即回。禁传空 slot 糊弄。
  */
-const previewErrorVisible = computed(() => {
-  const pv = preview.value
-  return !!(pv && !pv.ok && pv.error && !issues.value.some((i) => i.code === pv.error!.code))
-})
+const hasPreviewBody = computed(() => !!((form.response_body || '').trim()))
+/** 预览条收起态（卡内切换，localStorage 按项目隔离记忆） */
+const previewCollapsedKey = `simmock:tpl-preview-collapsed:${props.projectId || 0}`
+const previewCollapsed = ref(false)
+try {
+  previewCollapsed.value = localStorage.getItem(previewCollapsedKey) === '1'
+} catch { /* 非浏览器环境忽略 */ }
+function onTogglePreview() {
+  previewCollapsed.value = !previewCollapsed.value
+  try {
+    localStorage.setItem(previewCollapsedKey, previewCollapsed.value ? '1' : '0')
+  } catch { /* 配额异常忽略 */ }
+}
+/** 放大编辑抽屉开关（抽屉内第二个 TemplateEditor 经同一链双向同步） */
+const expandVisible = ref(false)
+
+/** 复制模板全文（失败 toast，不阻断编辑） */
+async function onCopyTemplate() {
+  try {
+    await copyToClipboard(form.response_body || '')
+    ElMessage.success('已复制模板')
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
+}
+
+/** 删除模板：二次确认后置空（ElMessageBox.confirm；保存后才真正落库） */
+async function onClearTemplate() {
+  if (props.readonly) return
+  try {
+    await ElMessageBox.confirm(
+      '确认清空响应模板？清空后需保存才生效，历史版本中仍可找回。',
+      '删除模板',
+      { type: 'warning', confirmButtonText: '确认清空', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  onResponseBodyChange('')
+}
 const functionVisible = ref(false)
 const tryVisible = ref(false)
 const aiVisible = ref(false)
