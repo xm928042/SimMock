@@ -362,8 +362,8 @@ watch(() => props.bankVars, refreshDeco)
 defineExpose({ focus: () => { if (editor) editor.focus(); else inputRef.value?.focus() } })
 </script>
 <style scoped>
-.var-input { height: 24px; box-sizing: border-box; border: 1px solid #dcdfe6; border-radius: 4px; overflow: hidden; }
-.var-input:focus-within { border-color: #409eff; }
+.var-input { height: 24px; box-sizing: border-box; border: 0; border-radius: 8px; box-shadow: 0 0 0 1px var(--el-border-color) inset; overflow: hidden; }
+.var-input:focus-within { box-shadow: 0 0 0 1px var(--el-color-primary) inset; }
 :deep(.mpt-var-pill) { background: rgba(249, 115, 22, 0.16); border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 :deep(.mpt-var-unclosed) { background: rgba(244, 63, 94, 0.13); border-bottom: 1px dashed #f43f5e; }
 :deep(.mpt-var-unknown) { background: rgba(244,63,94,.13); border-bottom: 1px dashed #f43f5e; }

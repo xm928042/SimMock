@@ -58,7 +58,7 @@ const SNIPPETS: Snippet[] = [
       `  "data": [\n` +
       `    "\${repeat(random_int(3, 5))}",\n` +
       `    {\n` +
-      `      "id": "\${uuid()}",\n` +
+      `      "id": "\${uuid_v4()}",\n` +
       `      "name": "\${faker.name()}",\n` +
       `      "created_at": "\${now_iso()}",\n` +
       `      "index": "\${index}"\n` +
@@ -79,7 +79,7 @@ const SNIPPETS: Snippet[] = [
       `  "total": \${random_int(50, 200)},\n` +
       `  "data": [\n` +
       `    "\${repeat(request.query.size | default(10) | int)}",\n` +
-      `    { "id": "\${uuid()}", "name": "\${faker.name()}" }\n` +
+      `    { "id": "\${uuid_v4()}", "name": "\${faker.name()}" }\n` +
       `  ]\n` +
       `}`,
   },
@@ -114,7 +114,7 @@ const SNIPPETS: Snippet[] = [
     description: '$set 声明，后续字段引用',
     snippet:
       `{\n` +
-      `  "$set": { "uid": "\${uuid()}", "ts": "\${now_ms()}" },\n` +
+      `  "$set": { "uid": "\${uuid_v4()}", "ts": "\${now_ms()}" },\n` +
       `  "user_id": "\${uid}",\n` +
       `  "timestamp": "\${ts}"\n` +
       `}`,
@@ -139,7 +139,7 @@ const SNIPPETS: Snippet[] = [
       `  <code>0</code>\n` +
       `  <msg>ok</msg>\n` +
       `  <data>\n` +
-      `    <id>\${uuid()}</id>\n` +
+      `    <id>\${uuid_v4()}</id>\n` +
       `    <name>\${faker.name()}</name>\n` +
       `    <created_at>\${now_iso()}</created_at>\n` +
       `  </data>\n` +

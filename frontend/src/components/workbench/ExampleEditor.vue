@@ -1786,6 +1786,10 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .ee-sub-seg { margin-bottom: 10px; }
 /* 子切换与 small 控件（输入框/按钮 12px）对齐，size=small 兜底之外再锁一行 */
 .ee-sub-seg :deep(.el-segmented__item-label) { font-size: 12px; }
+/* 分段外框圆角向系统输入框（8px）看齐：容器 8px，滑动指示与选项 6px */
+.ee-sub-seg.el-segmented { border-radius: 8px; }
+.ee-sub-seg :deep(.el-segmented__item-selected) { border-radius: 6px; }
+.ee-sub-seg :deep(.el-segmented__item) { border-radius: 6px; }
 
 .ee-section-title {
   font-size: 13px;
