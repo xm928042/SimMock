@@ -508,6 +508,15 @@ onMounted(async () => {
     monacoOk.value = false
     return
   }
+  // 折叠 contribution：editor.api 精简入口只带了 format（包内 editor.api.js 的
+  // contrib 引入可查），不引入则 folding:true 形同虚设——行号区永无三角。
+  // 2026-09-20 实证：裸编辑器 + folding:true 依然零折叠区，引入后对照全出三角。
+  // 动态引入（与 editor.api 同模块图），失败不阻断编辑器（降级为无折叠）。
+  try {
+    await import('monaco-editor/esm/vs/editor/contrib/folding/browser/folding.js')
+  } catch (e) {
+    console.warn('[TemplateEditor] folding contribution 加载失败，折叠不可用', e)
+  }
   registerLanguageAndTheme()
   // 编辑器挂载时先打开补全注册（仅首次生效）
   registerCompletion()
