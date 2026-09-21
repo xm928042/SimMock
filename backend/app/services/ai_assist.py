@@ -1312,33 +1312,6 @@ def validate_template(
         return False, None, f"{type(e).__name__}: {e}"
 
 
-def _chat_url_candidates(base_url: str) -> list[str]:
-    """根据 base_url 生成 chat/completions 的候选 URL（按尝试顺序）。
-
-    兼容三种填写习惯（参考 CC-switch 常见供应商）：
-    - 已含 /chat/completions → 直接用
-    - 已含版本段（/v1 /v3 /v4 /api/paas/v4 ...）→ 拼 /chat/completions
-    - 只有 origin 或无版本段 → 依次尝试 /v1、/v3、/v4 版本段
-    """
-    base = (base_url or "").strip().rstrip("/")
-    if not base:
-        return []
-    if base.endswith("/chat/completions"):
-        return [base]
-    candidates = [base + "/chat/completions"]
-    has_version = re.search(r"/(v\d+|v\d+beta|paas/v\d+)(/|$)", base)
-    if not has_version:
-        for v in ("/v1", "/v3", "/v4"):
-            candidates.append(base + v + "/chat/completions")
-    seen: set[str] = set()
-    return [u for u in candidates if not (u in seen or seen.add(u))]
-
-
-def _models_url_candidates(base_url: str) -> list[str]:
-    """连通性测试用的 /models 候选（同 _chat_url_candidates 规则）。"""
-    return [u.replace("/chat/completions", "/models") for u in _chat_url_candidates(base_url)]
-
-
 def _probe_prefix(base_url: str) -> str:
     """连通性测试的前缀归一化：兼容"前缀"和"完整地址"两种填法。
 
@@ -1593,13 +1566,10 @@ _JSON_MODE_UNSUPPORTED_RE = re.compile(
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
     # 出站前过 SSRF 检查（异步，不阻塞事件循环；区分 DNS 失败与私网）
     api_format = _normalize_api_format(getattr(settings, "api_format", "openai_chat"))
-    if api_format == "openai_chat":
-        # OpenAI 兼容：保留历史版本段盲猜（存量行为不变）
-        raw_candidates = _chat_url_candidates(settings.base_url)
-    else:
-        # 原生协议：前缀 + 固定端点单 URL，不做版本盲猜
-        endpoint = _protocol_endpoint(settings.base_url, api_format)
-        raw_candidates = [endpoint] if endpoint else []
+    # 所填即所得：全协议单 URL（前缀归一 + 固定端点），不做版本盲猜；
+    # 空/空白 base 直接空候选（存量脏数据文案“base_url 无效或为空”不变）
+    endpoint = _protocol_endpoint(settings.base_url, api_format)
+    raw_candidates = [endpoint] if (settings.base_url or "").strip() and endpoint else []
     candidates: list[str] = []
     reason = "base_url 无效或为空"
     for u in raw_candidates:
@@ -1816,7 +1786,7 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     )
     raise AIUpstreamError(
         last_status,
-        f"上游 AI 服务返回 {last_status}：{readable}（已尝试路径：{tried}）",
+        f"上游 AI 服务返回 {last_status}：{readable}（请求地址：{tried[0] if tried else ''}）",
     )
 
 

@@ -33,9 +33,9 @@ async def _ensure_probe_allowed(base_url: str, api_key: str) -> str:
     """
     if not (api_key or "").strip():
         raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
-    base = (base_url or "").rstrip("/")
-    url = f"{base}/chat/completions"
-    from app.services.ai_assist import _check_outbound_url
+    from app.services.ai_assist import _check_outbound_url, _protocol_endpoint
+
+    url = _protocol_endpoint(base_url, "openai_chat")
 
     ok, reason = await _check_outbound_url(url)
     if not ok:
@@ -104,7 +104,6 @@ async def probe_thinking(
             raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
         return {"supported": False, "format": None, "probed": {}}
     url = await _ensure_probe_allowed(base_url, api_key)
-    base = (base_url or "").rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     probed: dict[str, dict[str, bool]] = {}
 
@@ -138,7 +137,7 @@ async def probe_thinking(
         }
         logger.info(
             "思考模式探测（预设命中）：%s model=%s format=%s",
-            base, model, supported_format,
+            url, model, supported_format,
         )
         return result
 
@@ -224,9 +223,11 @@ async def ai_fallback_params(base_url: str, api_key: str, model: str) -> dict | 
     """
     if not (api_key or "").strip():
         return None
-    base = (base_url or "").rstrip("/")
+    from app.services.ai_assist import _protocol_endpoint
+
+    endpoint = _protocol_endpoint(base_url, "openai_chat")
     try:
-        await _ensure_url_allowed(f"{base.rstrip('/')}/chat/completions")
+        await _ensure_url_allowed(endpoint)
     except AppError:
         return None
     system = (
@@ -237,11 +238,10 @@ async def ai_fallback_params(base_url: str, api_key: str, model: str) -> dict | 
         '"enable_params": {"thinking": {"type": "enabled"}}}\n'
         '若该模型没有思考开关，输出 {"none": true}'
     )
-    base = (base_url or "").rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(
-                f"{base.rstrip('/')}/chat/completions",
+                endpoint,
                 headers={"Authorization": f"Bearer {api_key}",
                          "Content-Type": "application/json"},
                 json={

@@ -219,7 +219,7 @@
                 <el-option label="仅模型列表（只 GET /models，不消耗 token）" value="models" />
                 <el-option label="仅对话探测（跳过 /models，消耗约 1 token）" value="chat" />
               </el-select>
-              <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址</span>
+              <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址，请含版本段填写，裸域名不再自动补/v1</span>
             </el-form-item>
             <el-form-item label="出口代理">
               <el-input v-model="aiForm.proxy_url" placeholder="http://127.0.0.1:7890（选填，需翻墙或走网关时填写）" />
@@ -262,7 +262,7 @@
               <el-option label="仅模型列表（只 GET /models，不消耗 token）" value="models" />
               <el-option label="仅对话探测（跳过 /models，消耗约 1 token）" value="chat" />
             </el-select>
-            <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址</span>
+            <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址，请含版本段填写，裸域名不再自动补/v1</span>
           </el-form-item>
           <el-form-item label="出口代理">
             <el-input v-model="aiForm.proxy_url" :disabled="editingFollow" placeholder="http://127.0.0.1:7890（选填，需翻墙或走网关时填写）" />

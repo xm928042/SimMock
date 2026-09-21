@@ -2,7 +2,7 @@
 
 目标：三文件合计 ≥90%。策略：
 - thinking_probe 主路径（probe_thinking 全 200 / 全 500+兜底None/兜底custom通过/兜底custom实测失败/_probe_one/ai_fallback/_parse_ai_params）
-- ai_assist 存量纯函数（lint 三形态/validate 三分支/candidates/prefix/endpoint回退/extract异常/parse缺字段/_check_outbound_url三分支/_effective_proxy全局与env/ai_enabled/prompt注入/payload缺字段）
+- ai_assist 存量纯函数（lint 三形态/validate 三分支/单URL前缀归一/endpoint回退/extract异常/parse缺字段/_check_outbound_url三分支/_effective_proxy全局与env/ai_enabled/prompt注入/payload缺字段）
 - test_connectivity chat 分支（models200含畸形元素/models非200+mode=models/chat各状态码/SSRF拦截/GET异常/404带models_note/空探测）
 - _call_llm 剩余分支（HTTPError继续/400降级重试/升档8000非200/升档仍截断/404与401文案/benchmark thinking与preferred注入/custom注入）
 - resolve 解密失败两分支/env无配置None/assist与generate_sql守卫分支
@@ -334,15 +334,100 @@ def test_validate_template_branches():
 
 
 def test_candidates_and_prefix():
-    assert ai_mod._chat_url_candidates("") == []
-    assert ai_mod._chat_url_candidates("https://x/v1/chat/completions") == [
-        "https://x/v1/chat/completions"]
-    c = ai_mod._chat_url_candidates("https://x/openai")
-    assert c[0] == "https://x/openai/chat/completions" and len(c) == 4
-    assert ai_mod._models_url_candidates("https://x/v1") == ["https://x/v1/models"]
+    # 版本盲猜已删除：生成走 _protocol_endpoint 单 URL，所填即所得
+    assert not hasattr(ai_mod, "_chat_url_candidates")
+    assert not hasattr(ai_mod, "_models_url_candidates")
+    # 裸 origin 只拼固定后缀，不再追加 /v1、/v3、/v4 多候选
+    bare = ai_mod._protocol_endpoint("https://x", "openai_chat")
+    assert [bare] is not None and len([bare]) == 1
+    assert bare == "https://x/chat/completions"
     assert ai_mod._probe_prefix("https://x/v1/models") == "https://x/v1"
     assert ai_mod._protocol_endpoint("https://x/v1", "weird") == "https://x/v1/chat/completions"
     assert ai_mod._protocol_label("weird") == "OpenAI 对话"
+
+
+def test_single_url_matrix_no_version_guessing():
+    """单 URL 五例：裸/尾斜杠//v1/完整/paas/v4，一律单地址无盲猜。"""
+    ep = ai_mod._protocol_endpoint
+    assert ep("https://x", "openai_chat") == "https://x/chat/completions"
+    assert ep("https://x/", "openai_chat") == "https://x/chat/completions"
+    assert ep("https://x/v1", "openai_chat") == "https://x/v1/chat/completions"
+    assert ep("https://x/v1/", "openai_chat") == "https://x/v1/chat/completions"
+    # 完整端点填法不双拼后缀
+    assert ep("https://x/v1/chat/completions", "openai_chat") == \
+        "https://x/v1/chat/completions"
+    assert ep("https://x/v1/chat/completions/", "openai_chat") == \
+        "https://x/v1/chat/completions"
+    # 非数字版本段同样所填即所得
+    assert ep("https://x/api/paas/v4", "openai_chat") == \
+        "https://x/api/paas/v4/chat/completions"
+    assert ep("https://x/api/paas/v4/chat/completions", "openai_chat") == \
+        "https://x/api/paas/v4/chat/completions"
+
+
+async def test_single_url_bare_origin_failure_points_at_address(monkeypatch):
+    """裸 origin 失败指引：单数形态请求地址 + 404 接入点文案，无复数残留。"""
+    fake = _Client(posts=[_Resp(404, "not found")])
+    _net_ok(monkeypatch, fake)
+    with pytest.raises(ai_mod.AIUpstreamError) as e:
+        await ai_mod._call_llm(
+            _settings(base_url="https://x"), [{"role": "user", "content": "hi"}])
+    msg = str(e.value)
+    assert "请求地址：https://x/chat/completions" in msg
+    assert "已尝试路径" not in msg
+    assert "接入点" in msg
+    assert len(fake.posts) == 1
+
+
+async def test_single_url_consistency_probe_generate_connectivity(monkeypatch):
+    """连通/生成/探测三者一致性锁定：同 base 同协议用同一单 URL。"""
+    # openai_chat：生成 POST 地址 == 连通 chat 地址 == 探测地址
+    base = "https://x/v1"
+    expect = ai_mod._protocol_endpoint(base, "openai_chat")
+    body = {"choices": [{"finish_reason": "stop", "message": {"content": "hi"}}]}
+    fake = _Client(posts=[_Resp(200, _json.dumps(body), body)])
+    _net_ok(monkeypatch, fake)
+    await ai_mod._call_llm(_settings(base_url=base), [{"role": "user", "content": "hi"}])
+    assert fake.posts[0][0] == expect
+    fake2 = _Client(posts=[_Resp(200, _json.dumps(body), body)])
+    _net_ok(monkeypatch, fake2)
+    r = await ai_mod.test_connectivity(base, "k", model="m", probe_mode="chat",
+                                       api_format="openai_chat")
+    assert r["ok"] is True and r["url"] == expect and r["tried"] == [expect]
+    url = await tp_mod._ensure_probe_allowed(base, "k")
+    assert url == expect
+    # 完整端点填法同样归一，不双拼
+    full = await tp_mod._ensure_probe_allowed(base + "/chat/completions", "k")
+    assert full == expect
+    # anthropic 一例：生成 == 连通 == 协议端点
+    a_base = "https://x/anthropic"
+    a_expect = ai_mod._protocol_endpoint(a_base, "anthropic")
+    a_body = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
+    fake3 = _Client(posts=[_Resp(200, _json.dumps(a_body), a_body)])
+    _net_ok(monkeypatch, fake3)
+    await ai_mod._call_llm(_settings(base_url=a_base, api_format="anthropic"),
+                           [{"role": "user", "content": "hi"}])
+    assert fake3.posts[0][0] == a_expect
+    fake4 = _Client(posts=[_Resp(200, _json.dumps(a_body), a_body)])
+    _net_ok(monkeypatch, fake4)
+    ra = await ai_mod.test_connectivity(a_base, "k", model="m",
+                                        api_format="anthropic")
+    assert ra["ok"] is True and ra["url"] == a_expect and ra["tried"] == [a_expect]
+    # responses 一例：生成 == 连通 == 协议端点
+    s_expect = ai_mod._protocol_endpoint(base, "openai_responses")
+    s_body = {"status": "completed",
+              "output": [{"type": "message", "content": [
+                  {"type": "output_text", "text": "ok"}]}]}
+    fake5 = _Client(posts=[_Resp(200, _json.dumps(s_body), s_body)])
+    _net_ok(monkeypatch, fake5)
+    await ai_mod._call_llm(_settings(base_url=base, api_format="openai_responses"),
+                           [{"role": "user", "content": "hi"}])
+    assert fake5.posts[0][0] == s_expect
+    fake6 = _Client(posts=[_Resp(200, _json.dumps(s_body), s_body)])
+    _net_ok(monkeypatch, fake6)
+    rs = await ai_mod.test_connectivity(base, "k", model="m",
+                                        api_format="openai_responses")
+    assert rs["ok"] is True and rs["url"] == s_expect and rs["tried"] == [s_expect]
 
 
 def test_extract_errors_and_branches():
@@ -648,23 +733,21 @@ async def test_fetch_schema_digest_empty_and_rows(monkeypatch):
 async def test_call_llm_http_error_continue_then_404_401_text(monkeypatch):
     import httpx as _hx
 
-    body = {"choices": [{"finish_reason": "stop", "message": {"content": "hi"}}]}
-    fake = _Client(posts=[_hx.ConnectError("down"),
-                          _Resp(200, _json.dumps(body), body)])
+    # 单 URL：ConnectError 直接汇总为失败（不再顺延第二候选），单数形态报错
+    fake = _Client(posts=[_hx.ConnectError("down")])
     _net_ok(monkeypatch, fake)
-    monkeypatch.setattr(ai_mod, "_chat_url_candidates",
-                        lambda base: ["https://a/v1/chat/completions",
-                                      "https://b/v1/chat/completions"])
-    out = await ai_mod._call_llm(_settings(), [{"role": "user", "content": "hi"}])
-    assert out == "hi" and len(fake.posts) == 2
+    with pytest.raises(ai_mod.AIUpstreamError) as e0:
+        await ai_mod._call_llm(_settings(), [{"role": "user", "content": "hi"}])
+    assert len(fake.posts) == 1
+    assert "请求地址：https://api.example.com/v1/chat/completions" in str(e0.value)
+    assert "已尝试路径" not in str(e0.value)
     # 404 文案
     fake404 = _Client(posts=[_Resp(404, "nope")])
     _net_ok(monkeypatch, fake404)
-    monkeypatch.setattr(ai_mod, "_chat_url_candidates",
-                        lambda base: ["https://a/v1/chat/completions"])
     with pytest.raises(ai_mod.AIUpstreamError) as e:
         await ai_mod._call_llm(_settings(), [{"role": "user", "content": "hi"}])
     assert "接入点" in str(e.value)
+    assert "请求地址：" in str(e.value) and "已尝试路径" not in str(e.value)
     # 401 文案
     fake401 = _Client(posts=[_Resp(401, "unauth")])
     _net_ok(monkeypatch, fake401)

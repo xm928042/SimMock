@@ -188,6 +188,7 @@
           </el-form-item>
           <el-form-item label="API 地址" required>
             <el-input v-model="provForm.base_url" placeholder="https://api.example.com/v1" />
+            <span class="ss-hint">只测所填地址本身，请含版本段填写，裸域名不再自动补/v1</span>
           </el-form-item>
           <el-form-item label="模型" required>
             <el-input v-model="provForm.model" />
