@@ -749,11 +749,18 @@ function openPreviewNewWindow() {
     return
   }
   const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
-  const w = window.open(url, '_blank', 'noopener')
+  // 注意：features 里不能带 noopener——Chrome 对带 noopener 的 open 直接返回 null，
+  // 会误判为拦截。改用拿到句柄后手动断开 opener（防模板页脚本反控本页 tabnabbing）。
+  const w = window.open(url, '_blank')
   if (!w) {
     URL.revokeObjectURL(url)
     ElMessage.error('新窗口被浏览器拦截，请允许弹出窗口后重试')
     return
+  }
+  try {
+    w.opener = null
+  } catch {
+    /* 旧内核不支持置空则保持原样，不阻断预览 */
   }
   window.setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
