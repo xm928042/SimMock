@@ -394,8 +394,13 @@
                 <json-tree-view :text="preview.output || ''" format="xml" />
               </div>
               <div v-else-if="preview?.ok && responseFormat === 'html'" class="preview-html-wrap">
-                <div class="preview-html-label">页面效果</div>
-                <iframe class="preview-html-frame" sandbox="" :srcdoc="preview.output || ''"></iframe>
+                <div class="preview-html-view">
+                  <div class="preview-html-bar">
+                    <span class="preview-html-label">页面效果</span>
+                    <button type="button" class="preview-html-open" @click="openPreviewNewWindow">新窗口打开</button>
+                  </div>
+                  <iframe class="preview-html-frame" sandbox="" :srcdoc="preview.output || ''"></iframe>
+                </div>
                 <div class="preview-html-label">源码</div>
                 <div class="preview-box preview-html-src">
                   <json-tree-view :text="preview.output || ''" format="xml" />
@@ -737,6 +742,24 @@ async function onCopyTemplate() {
   } catch {
     ElMessage.error('复制失败，请手动复制')
   }
+}
+
+/** HTML 页面效果新窗口打开：Blob URL + 用户手势 window.open（不被拦截）；
+ * 无预览输出时直接提示；URL 延时释放（新窗口已加载完，10s 足够）。 */
+function openPreviewNewWindow() {
+  const html = preview.value?.output || ''
+  if (!html.trim()) {
+    ElMessage.warning('暂无可预览的页面')
+    return
+  }
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }))
+  const w = window.open(url, '_blank', 'noopener')
+  if (!w) {
+    URL.revokeObjectURL(url)
+    ElMessage.error('新窗口被浏览器拦截，请允许弹出窗口后重试')
+    return
+  }
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
 /** 删除模板：二次确认后置空（ElMessageBox.confirm；保存后才真正落库） */
@@ -1989,7 +2012,13 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 .preview-html-wrap { display: flex; flex-direction: column; gap: 6px; }
 .preview-html-label { font-size: 12px; color: #909399; }
-.preview-html-frame { width: 100%; min-height: 220px; background: #fff; border: 1px solid #ebeef5; border-radius: 4px; }
+/* 页面效果暗框：白页面嵌在深色 chrome 里就不突兀（与 code 卡同 scale） */
+.preview-html-view { background: #262626; border: 1px solid #3e3e3e; border-radius: 8px; padding: 10px 12px; }
+.preview-html-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.preview-html-bar .preview-html-label { margin: 0; }
+.preview-html-open { background: none; border: 0; color: #9cdcfe; cursor: pointer; font-size: 12px; padding: 4px 6px; border-radius: 4px; }
+.preview-html-open:hover { color: #fff; background: rgba(255,255,255,.08); }
+.preview-html-frame { width: 100%; min-height: 220px; background: #fff; border: 0; border-radius: 6px; display: block; }
 .preview-empty {
   flex: 1;
   color: #909399;
