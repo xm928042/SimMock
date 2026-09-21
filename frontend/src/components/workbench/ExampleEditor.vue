@@ -1605,7 +1605,7 @@ function previewRejectError(reason: any): { code: string; message: string; path?
 async function runPreview() {
   const tpl = form.response_body ?? ''
   const fmtMode: 'json' | 'text' = responseFormat.value === 'json' ? 'json' : 'text'
-  if (!tpl) {
+  if (!tpl.trim()) {
     preview.value = { ok: true, mode: 'text', output: '' }
     issues.value = []
     editorRef.value?.clearMarkers()
