@@ -52,10 +52,10 @@
       </div>
     </template>
     <div class="aa-layout">
-    <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-banner"
+    <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-off"
       title="AI 助手未启用"
       description="请到「项目设置 → AI 与数据」新建 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
-    <div v-if="!aiEnabled" style="margin-top: -6px; margin-bottom: 10px">
+    <div v-if="!aiEnabled" class="aa-off-actions">
       <el-button size="small" type="primary" @click="$emit('gotoBank')">前往项目设置配置 →</el-button>
     </div>
     <template v-else>
@@ -1208,6 +1208,10 @@ function formatOutput(out: string): string {
   align-items: center;
   gap: 8px;
 }
+/* 未启用态：独立块布局（禁止复用 .aa-banner——它的 flex 行样式会和 el-alert
+ * 内部结构打架；禁止负 margin 叠块，按钮与提示保持正常文档流间距） */
+.aa-off { margin: 12px 20px 0; }
+.aa-off-actions { margin: 10px 20px 12px; }
 /* 源切换器行：对齐 banner 内边距 */
 .aa-source-row {
   padding: 8px 20px 0;
