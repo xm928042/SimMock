@@ -238,7 +238,7 @@
                 以下覆盖仅本次调用有效，留空则用项目队列解析结果。
               </div>
               <el-select v-model="overrideBindingId" size="small" placeholder="指定队列配置（默认自动）" clearable style="width: 100%">
-                <el-option v-for="b in queueBindings" :key="b.id" :value="b.id" :label="`${b.name}（${b.model}）`" />
+                <el-option v-for="b in sortedQueueBindings" :key="b.id" :value="b.id" :label="`${b.name}（${b.model}）`" />
               </el-select>
               <div class="aa-override-row">
                 <el-input v-model="overrideModel" size="small" placeholder="临时模型名（留空用配置值）" />
@@ -843,6 +843,11 @@ async function loadStatus() {
 }
 // 调用级覆盖（仅本次调用，不落库）
 const queueBindings = ref<AIConfig[]>([])
+/** 覆盖下拉与 AI 源下拉同口径：以 is_enabled 为准沉底（稳定排序；is_active 全体 false 无意义，不看它；缺字段视为可用） */
+const sortedQueueBindings = computed(() =>
+  [...queueBindings.value].sort((a, b) =>
+    Number(a.is_enabled === false) - Number(b.is_enabled === false)),
+)
 const overrideBindingId = ref<number | null>(null)
 const overrideModel = ref('')
 const overrideTemperature = ref<number | null>(null)

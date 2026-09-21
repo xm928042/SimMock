@@ -18,7 +18,7 @@
       <span v-if="defaultName" class="ass-opt-sub"> — {{ defaultName }}</span>
     </el-option>
     <el-option
-      v-for="s in sources"
+      v-for="s in sortedSources"
       :key="`${s.kind}:${s.binding_id ?? ''}`"
       :value="optionValue(s)"
       :disabled="!s.enabled"
@@ -59,6 +59,11 @@ const defaultName = computed(() => {
   const d = props.sources.find((s) => s.is_default && s.enabled)
   return d ? `${d.name}${d.model ? `（${d.model}）` : ''}` : ''
 })
+/** 可用排上、禁用沉底（稳定排序，各组内保持后端原顺序；默认项在模板内首位不动；
+ * 只认 enabled === false 为禁用，缺字段视为可用，避免误沉） */
+const sortedSources = computed(() =>
+  [...props.sources].sort((a, b) => Number(a.enabled === false) - Number(b.enabled === false)),
+)
 
 function optionValue(s: AISourceItem): SourceValue {
   if (s.kind === 'binding')
