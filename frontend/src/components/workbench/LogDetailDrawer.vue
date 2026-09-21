@@ -462,13 +462,20 @@ const CollapsibleBody = defineComponent({
 }
 
 .ld-body { margin-top: 8px; }
-.ld-body-title {
+/* 二级小标题：Body（与 KV 表格的 Headers / Query 同级同式：12px 次级灰）。
+ * 必须 :deep：标题节点由同文件 defineComponent（CollapsibleBody/BodyView 一类非 SFC）
+ * 渲染，拿不到本 SFC 的 scope id，裸 .ld-body-title 永不命中（实测回退到 16px 深色字） */
+:deep(.ld-body-title) {
   font-size: 12px;
-  color: #606266;
+  font-weight: 600;
+  color: var(--mp-color-text-secondary);
   margin-bottom: 4px;
 }
 
-.body-box, .raw-box {
+/* Body 正文 <pre>：.body-box 由同文件 defineComponent 渲染，必须 :deep，
+ * 否则深字（默认继承 --mp-color-text-primary #0f172a）落深底 #1e1e1e 不可读；
+ * .raw-box 在 SFC 模板内，保持 scoped 即可 */
+:deep(.body-box), .raw-box {
   background: #1e1e1e;
   color: #d4d4d4;
   padding: 10px 12px;
