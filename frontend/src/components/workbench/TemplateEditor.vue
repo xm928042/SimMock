@@ -574,7 +574,10 @@ watch(
   () => props.modelValue,
   (v) => {
     if (editor) {
-      if (v !== editor.getValue()) editor.setValue(v ?? '')
+      if (v !== editor.getValue()) {
+        isSettingProgrammatically = true
+        editor.setValue(v ?? '')
+      }
     } else if (v !== taText.value) {
       taText.value = v ?? ''
     }
@@ -590,9 +593,9 @@ watch(
 // 4) expose 给父组件
 // ---------------------------------------------------------------------------
 // 换行开关等编辑器选项透传：monaco 未就绪时先排队，挂载后补下发
-let pendingOptions: MonacoType.editor.IEditorOptions | null = null
-function updateOptions(opts: MonacoType.editor.IEditorOptions) {
-  if (editor) editor.updateOptions(opts)
+let pendingOptions: Pick<MonacoType.editor.IEditorOptions, 'wordWrap'> | null = null
+function updateOptions(opts: Pick<MonacoType.editor.IEditorOptions, 'wordWrap'>) {
+  if (editor) editor.updateOptions({ wordWrap: opts.wordWrap })
   else pendingOptions = { ...(pendingOptions || {}), ...opts }
 }
 function focus() {
