@@ -472,7 +472,7 @@ const CollapsibleBody = defineComponent({
   background: #1e1e1e;
   color: #d4d4d4;
   padding: 10px 12px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12.5px;
   white-space: pre-wrap;
   word-break: break-all;
@@ -497,7 +497,13 @@ const CollapsibleBody = defineComponent({
   padding: 0;
 }
 :deep(.ld-body-toggle:hover) { text-decoration: underline; }
-:deep(.body-wrap) { position: relative; }
+:deep(.body-wrap) {
+  position: relative;
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
+  overflow: auto;
+}
 :deep(.body-wrap.collapsed .body-box) {
   max-height: 220px;
   overflow: hidden;
@@ -510,8 +516,8 @@ const CollapsibleBody = defineComponent({
   height: 56px;
   pointer-events: none;
   background: linear-gradient(to bottom, rgba(30, 30, 30, 0) 0%, rgba(30, 30, 30, 0.95) 100%);
-  border-bottom-left-radius: 4px;
-  border-bottom-right-radius: 4px;
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
 }
 
 :deep(.kv-table-block) { margin-bottom: 10px; }

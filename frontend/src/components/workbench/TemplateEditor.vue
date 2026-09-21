@@ -166,24 +166,32 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
     },
   })
 
-  monaco.editor.defineTheme('mockapi-light', {
-    base: 'vs',
+  // 深色主题（对标 Postman 响应视图）：key 浅蓝 / 字符串橘 / 数字浅绿 /
+  // 布尔蓝 / 标签蓝 / 属性浅蓝 / 属性值橘 / 注释绿 / 占位符紫
+  monaco.editor.defineTheme('mockapi-dark', {
+    base: 'vs-dark',
     inherit: true,
     rules: [
-      { token: 'placeholder.bracket', foreground: 'a626a4', fontStyle: 'bold' },
-      { token: 'support.function', foreground: 'c18401' },
-      { token: 'variable', foreground: '0184bc' },
-      { token: 'type.identifier', foreground: 'a626a4', fontStyle: 'italic' },
-      { token: 'key', foreground: '0451a5' },
-      { token: 'tag', foreground: '0451a5' },
-      { token: 'attribute.name', foreground: '6f42c1' },
-      { token: 'attribute.value', foreground: 'a31515' },
-      { token: 'string', foreground: 'a31515' },
-      { token: 'number', foreground: '098658' },
-      { token: 'keyword', foreground: '0000ff' },
-      { token: 'comment', foreground: '8e908c', fontStyle: 'italic' },
+      { token: 'placeholder.bracket', foreground: 'c586c0', fontStyle: 'bold' },
+      { token: 'support.function', foreground: 'dcdcaa' },
+      { token: 'variable', foreground: '4ec9b0' },
+      { token: 'type.identifier', foreground: 'c586c0', fontStyle: 'italic' },
+      { token: 'key', foreground: '9cdcfe' },
+      { token: 'tag', foreground: '569cd6' },
+      { token: 'attribute.name', foreground: '9cdcfe' },
+      { token: 'attribute.value', foreground: 'ce9178' },
+      { token: 'string', foreground: 'ce9178' },
+      { token: 'string.quote', foreground: 'ce9178' },
+      { token: 'string.escape', foreground: 'd7ba7d' },
+      { token: 'operator', foreground: '808080' },
+      { token: 'delimiter', foreground: '808080' },
+      { token: 'number', foreground: 'b5cea8' },
+      { token: 'keyword', foreground: '569cd6' },
+      { token: 'comment', foreground: '6a9955', fontStyle: 'italic' },
     ],
-    colors: {},
+    colors: {
+      'editor.background': '#1e1e1e',
+    },
   })
 }
 }
@@ -526,7 +534,7 @@ onMounted(async () => {
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '',
     language: props.language || LANG_ID,
-    theme: 'mockapi-light',
+    theme: 'mockapi-dark',
     automaticLayout: true,
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
@@ -705,9 +713,10 @@ defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers, upda
 .tpl-editor {
   flex: 1;
   min-height: 320px;
-  border: 1px solid #ebeef5;
-  border-radius: 4px;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
   overflow: hidden;
+  background: #1e1e1e;
 }
 /* Postman 式变量药丸：${...} 浅橙底 + 圆角；未闭合标红虚线底 */
 :deep(.mpt-var-pill) {
@@ -725,8 +734,10 @@ defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers, upda
   width: 100%;
   min-height: 320px;
   padding: 8px;
-  border: 1px solid #ebeef5;
-  border-radius: 4px;
+  border: 1px solid #3e3e3e;
+  border-radius: 12px;
+  background: #1e1e1e;
+  color: #d4d4d4;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12.5px;
   resize: vertical;
