@@ -6,17 +6,16 @@
 -->
 <template>
   <el-select
+    v-if="loading || usableSources.length"
     :model-value="modelValue"
     value-key="key"
     size="small"
     style="width: 100%"
     placeholder="AI 源（默认自动）"
+    :disabled="loading"
+    :loading="loading"
     @change="$emit('update:modelValue', $event)"
   >
-    <el-option :value="defaultValue" label="默认（项目默认位）">
-      <span>默认（项目默认位）</span>
-      <span v-if="defaultName" class="ass-opt-sub"> — {{ defaultName }}</span>
-    </el-option>
     <el-option
       v-for="s in sortedSources"
       :key="`${s.kind}:${s.binding_id ?? ''}`"
@@ -29,10 +28,11 @@
       <span v-if="!s.enabled" class="ass-opt-sub"> — {{ s.disabled_reason }}</span>
     </el-option>
   </el-select>
+  <div v-else class="ass-empty">暂无相关配置，请先到项目设置配置 AI 供应商</div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import type { AISourceItem } from '@/api/bank'
 
 export interface SourceValue {
@@ -45,20 +45,14 @@ export interface SourceValue {
 const props = defineProps<{
   modelValue: SourceValue
   sources: AISourceItem[]
+  /** 数据加载中：此时不展示“暂无相关配置”，也不做自动解析 */
+  loading?: boolean
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'update:modelValue', v: SourceValue): void
 }>()
 
-function vkey(kind: string, bindingId?: number | null): string {
-  return `${kind}:${bindingId ?? ''}`
-}
-const defaultValue = { kind: 'default', key: vkey('default') } as SourceValue
-const defaultName = computed(() => {
-  const d = props.sources.find((s) => s.is_default && s.enabled)
-  return d ? `${d.name}${d.model ? `（${d.model}）` : ''}` : ''
-})
 /** 可用排上、禁用沉底（稳定排序，各组内保持后端原顺序；默认项在模板内首位不动；
  * 只认 enabled === false 为禁用，缺字段视为可用，避免误沉）。
  * 另：system/env 类条目不可用时直接隐藏（无 Key/未配置时展示无意义，有 Key 时正常出现）；
@@ -68,6 +62,26 @@ const sortedSources = computed(() =>
     .filter((s) => s.enabled !== false || (s.kind !== 'system' && s.kind !== 'env'))
     .sort((a, b) => Number(a.enabled === false) - Number(b.enabled === false)),
 )
+
+/** 可用条目（enabled !== false；system/env 不可用已在 sortedSources 过滤） */
+const usableSources = computed(() => sortedSources.value.filter((s) => s.enabled !== false))
+
+/** 自动解析：有默认配置用默认（须可用），否则取第一个可用；无可用不碰（父级展示暂无提示）。
+ * 只在当前值为 auto 哨兵（default）或已失效（不在可用中）时纠正，不跟用户显式选择抢。 */
+function resolveSource() {
+  if (props.loading) return
+  const cur = props.modelValue
+  const ok = cur && cur.kind !== 'default'
+    && usableSources.value.some((s) => optionValue(s).key === cur.key)
+  if (ok) return
+  const pick = usableSources.value.find((s) => s.is_default) ?? usableSources.value[0]
+  if (pick) emit('update:modelValue', optionValue(pick))
+}
+watch([() => props.sources, () => props.modelValue], resolveSource, { immediate: true })
+
+function vkey(kind: string, bindingId?: number | null): string {
+  return `${kind}:${bindingId ?? ''}`
+}
 
 function optionValue(s: AISourceItem): SourceValue {
   if (s.kind === 'binding')
@@ -89,5 +103,10 @@ function sourceIcon(s: AISourceItem): string {
 .ass-opt-sub {
   font-size: 12px;
   color: var(--mp-color-text-secondary);
+}
+.ass-empty {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  padding: 6px 0;
 }
 </style>

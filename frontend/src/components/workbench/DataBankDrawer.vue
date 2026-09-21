@@ -261,7 +261,7 @@
             placeholder="例如：查最近 10 个注册用户的用户名和创建时间" />
         </el-form-item>
         <el-form-item label="AI 源">
-          <ai-source-select v-model="aiSqlSource" :sources="aiSqlSources" />
+          <ai-source-select v-model="aiSqlSource" :sources="aiSqlSources" :loading="aiSqlSourcesLoading" />
         </el-form-item>
       </el-form>
       <div class="db-sql-actions">
@@ -557,11 +557,15 @@ const aiStatusInfo = ref<CurrentAIConfig | null>(null)
 // SQL 生成的 AI 源切换（与模板助手抽屉复用同一组件）
 const aiSqlSource = ref<SourceValue>({ kind: 'default', key: 'default:' })
 const aiSqlSources = ref<AISourceItem[]>([])
+const aiSqlSourcesLoading = ref(false)
 async function loadAiSqlSources() {
+  aiSqlSourcesLoading.value = true
   try {
     aiSqlSources.value = (await aiSources(props.projectId)).data.sources
   } catch {
     aiSqlSources.value = []
+  } finally {
+    aiSqlSourcesLoading.value = false
   }
 }
 
