@@ -1983,7 +1983,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   color: #d4d4d4;
   padding: 10px 12px;
   border: 1px solid #3e3e3e;
-  border-radius: 4px;
+  border-radius: 8px;
   font-size: 12.5px;
   overflow: auto;
 }
