@@ -60,9 +60,13 @@ const defaultName = computed(() => {
   return d ? `${d.name}${d.model ? `（${d.model}）` : ''}` : ''
 })
 /** 可用排上、禁用沉底（稳定排序，各组内保持后端原顺序；默认项在模板内首位不动；
- * 只认 enabled === false 为禁用，缺字段视为可用，避免误沉） */
+ * 只认 enabled === false 为禁用，缺字段视为可用，避免误沉）。
+ * 另：system/env 类条目不可用时直接隐藏（无 Key/未配置时展示无意义，有 Key 时正常出现）；
+ * binding 类禁用条目保留可见（队列管理需要看到它们）。 */
 const sortedSources = computed(() =>
-  [...props.sources].sort((a, b) => Number(a.enabled === false) - Number(b.enabled === false)),
+  [...props.sources]
+    .filter((s) => s.enabled !== false || (s.kind !== 'system' && s.kind !== 'env'))
+    .sort((a, b) => Number(a.enabled === false) - Number(b.enabled === false)),
 )
 
 function optionValue(s: AISourceItem): SourceValue {
