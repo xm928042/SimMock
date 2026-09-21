@@ -298,7 +298,7 @@
 const emit = defineEmits<{ (e: 'api-basic-saved'): void }>()
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue'
-import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { CopyDocument, Delete, DocumentCopy, Expand, Finished, MoreFilled, Operation, Plus, Promotion, Star } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
@@ -339,6 +339,7 @@ const METHODS: HttpMethod[] = [
 
 
 const route = useRoute()
+const router = useRouter()
 const apiId = computed(() => Number(route.params.apiId))
 
 // WorkbenchView 把 project 注入下来，用来拼 mock url
@@ -770,13 +771,60 @@ async function load() {
     prevMatchType.value = api.match_type || 'exact'
     examples.value = ex
     loadExampleHits()
-    // 优先选默认 example
-    const def = ex.find((e) => e.is_default) || ex[0]
-    currentExampleId.value = def?.id ?? null
+    // 调用日志可带 ?exampleId= 跳到命中模板：存在则选中，不存在（已删/跨接口）则警告并回落默认
+    const requested = requestedExampleId()
+    if (requested !== null) {
+      if (ex.some((e) => e.id === requested)) {
+        currentExampleId.value = requested
+      } else {
+        const def = ex.find((e) => e.is_default) || ex[0]
+        currentExampleId.value = def?.id ?? null
+        ElMessage.warning(`模板 #${requested} 不存在或已删除，已定位默认模板`)
+      }
+    } else {
+      // 优先选默认 example
+      const def = ex.find((e) => e.is_default) || ex[0]
+      currentExampleId.value = def?.id ?? null
+    }
   } finally {
     loading.value = false
   }
 }
+
+/**
+ * 日志跳转用：从 ?exampleId= 解析目标模板 id。
+ * 非数字（缺省/乱串）返回 null——调用方按默认模板处理，不弹警告。
+ */
+function requestedExampleId(): number | null {
+  const raw = route.query.exampleId
+  const s = Array.isArray(raw) ? raw[0] : raw
+  if (s === null || s === undefined || s === '') return null
+  const n = Number(s)
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+/** ?exampleId= 变化（同接口内跳转另一模板）：脏检查后切换；目标不存在则警告并保持当前 */
+watch(
+  () => route.query.exampleId,
+  async (v) => {
+    if (!apiId.value || examples.value.length === 0) return
+    const s = Array.isArray(v) ? v[0] : v
+    if (s === null || s === undefined || s === '') return
+    const n = Number(s)
+    if (!Number.isInteger(n) || n <= 0) return
+    if (n === currentExampleId.value) return
+    if (!examples.value.some((e) => e.id === n)) {
+      ElMessage.warning(`模板 #${n} 不存在或已删除`)
+      return
+    }
+    if ((await confirmDiscardIfDirty()) === false) {
+      // 用户选继续编辑：把 URL  query 拧回当前模板，避免地址与选中不一致
+      router.replace({ query: { ...route.query, exampleId: String(currentExampleId.value ?? '') } }).catch(() => {})
+      return
+    }
+    currentExampleId.value = n
+  },
+)
 
 /**
  * 切换 example 前的拦截：
@@ -789,6 +837,10 @@ async function onSwitchExample(id: number) {
   if (id === currentExampleId.value) return
   if (await confirmDiscardIfDirty() === false) return
   currentExampleId.value = id
+  // 手动切换后把 ?exampleId= 同步进 URL：刷新/分享可复现当前模板；replace 不污染历史
+  if (String(route.query.exampleId ?? '') !== String(id)) {
+    router.replace({ query: { ...route.query, exampleId: String(id) } }).catch(() => {})
+  }
 }
 
 /**

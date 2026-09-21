@@ -197,10 +197,6 @@ export function aiTemplateAssist(
     max_attempts?: number
     conversation_id?: number
     ui_lang?: 'zh' | 'en'
-    binding_id?: number | null
-    model?: string | null
-    temperature?: number | null
-    max_tokens?: number | null
     source?: { kind: 'default' | 'binding' | 'system' | 'env'; binding_id?: number | null } | null
   },
   options?: { signal?: AbortSignal },
@@ -238,6 +234,7 @@ export interface AIConfig {
   remark?: string | null
   is_active: boolean
   has_key: boolean
+  has_hosted_key?: boolean
   provider_id?: number | null
   priority?: number | null
   is_enabled?: boolean
@@ -315,10 +312,6 @@ export function aiSqlAssist(
     datasource_id: number
     max_attempts?: number
     conversation_id?: number
-    binding_id?: number | null
-    model?: string | null
-    temperature?: number | null
-    max_tokens?: number | null
     source?: { kind: 'default' | 'binding' | 'system' | 'env'; binding_id?: number | null } | null
   },
 ) {

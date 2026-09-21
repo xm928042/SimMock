@@ -16,7 +16,7 @@
         <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
       </header>
 
-      <!-- 每个后端分组一个 Tab + AI 供应商预设 Tab：模块多了一页放不下时按 Tab 切，不再整页堆叠 -->
+      <!-- 每个后端分组一个 Tab + AI 配置 Tab：模块多了一页放不下时按 Tab 切，不再整页堆叠 -->
       <el-tabs v-model="activeTab" class="ss-tabs">
         <el-tab-pane
           v-for="g in groups"
@@ -99,15 +99,15 @@
             </div>
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="AI 供应商预设" name="providers">
+        <el-tab-pane label="AI 配置" name="providers">
           <el-card class="ss-card" shadow="never">
             <div class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-label">系统级供应商模板（不存 Key）</div>
-                <div class="ss-row-desc">项目从预设实例化队列行时填写 Key；预设提供地址/模型/协议/超时/代理默认值。项目队列引用非复制，预设修改不影响已实例化的行。</div>
+                <div class="ss-row-label">系统级供应商模板（Key 由系统托管）</div>
+                <div class="ss-row-desc">Key 写一次、永不回显，可随时轮换；项目跟随行直接使用系统托管 Key，无需再填。预设提供地址/模型/协议/超时/代理默认值。项目队列引用非复制，预设修改不影响已实例化的快照行。</div>
               </div>
               <div class="ss-ctrl">
-                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = {}">新建预设</el-button>
+                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }">新建预设</el-button>
               </div>
             </div>
         <el-table :data="providers" size="small" border style="margin-top: 12px">
@@ -124,6 +124,11 @@
               <el-tag size="small" :type="row.is_enabled ? 'success' : 'info'">{{ row.is_enabled ? '启用' : '禁用' }}</el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="托管 Key" width="90">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.has_hosted_key ? 'success' : 'info'">{{ row.has_hosted_key ? '已配置' : '未配置' }}</el-tag>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="220" align="center">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openProvDialog(row)">编辑</el-button>
@@ -135,7 +140,7 @@
         </el-table>
           </el-card>
         </el-tab-pane>
-        <el-tab-pane label="数据源预设" name="dspresets">
+        <el-tab-pane label="数据源" name="dspresets">
           <el-card class="ss-card" shadow="never">
             <div class="ss-row">
               <div class="ss-row-main">
@@ -187,6 +192,11 @@
           <el-form-item label="模型" required>
             <el-input v-model="provForm.model" />
           </el-form-item>
+          <el-form-item label="API Key（系统托管）">
+            <el-input v-model="provForm.api_key" type="password" show-password autocomplete="new-password"
+              placeholder="写一次、永不回显；留空表示不存/不轮换" />
+            <span class="ss-hint">新建留空则托管 Key 未配置（项目跟随行不可用）；编辑留空不变更已存 Key，填入即轮换</span>
+          </el-form-item>
           <el-form-item label="默认超时">
             <el-input-number v-model="provForm.default_timeout_s" :min="5" :max="300" />
           </el-form-item>
@@ -201,19 +211,31 @@
           </el-form-item>
         </el-form>
         <template #footer>
+          <el-button
+            v-if="provForm.id && provEditingHasKey"
+            size="small" type="danger" plain :loading="provSaving" @click="onClearProvKey"
+          >清除托管 Key</el-button>
           <el-button size="small" @click="provDialogVisible = false">取消</el-button>
           <el-button size="small" type="primary" :loading="provSaving" @click="onSaveProv">保存</el-button>
         </template>
       </el-dialog>
       <el-dialog v-model="provTestVisible" title="测试预设连通" width="440px" append-to-body>
         <el-form label-width="90px" size="small">
-          <el-form-item label="API Key" required>
+          <el-form-item label="Key 来源">
+            <el-radio-group v-model="provTestMode">
+              <el-radio value="stored" :disabled="!provTestHasKey">用已存 Key 测试</el-radio>
+              <el-radio value="input">本次输入 Key</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="provTestMode === 'input'" label="API Key" required>
             <el-input v-model="provTestKey" type="password" show-password placeholder="仅本次测试用，不存库" />
           </el-form-item>
+          <el-alert v-else-if="!provTestHasKey" type="warning" :closable="false" show-icon
+            title="该预设未配置托管 Key，请先在编辑预设中填写，或切换为本次输入 Key" />
         </el-form>
         <template #footer>
           <el-button size="small" @click="provTestVisible = false">取消</el-button>
-          <el-button size="small" type="primary" :loading="provSaving" @click="onDoTestProv">测试</el-button>
+          <el-button size="small" type="primary" :loading="provSaving" :disabled="provTestMode === 'stored' && !provTestHasKey" @click="onDoTestProv">测试</el-button>
         </template>
       </el-dialog>
       <el-dialog v-model="dsProvDialogVisible" :title="dsProvForm.id ? '编辑预设' : '新建预设'" width="520px" append-to-body>
@@ -286,7 +308,56 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="grant-hint">取消授权时引用此预设的跟随行自动转快照（不断服务）；影响行数在确认框显示。</div>
+        <div v-if="grantKind === 'ai'" class="grant-hint">取消授权后引用此预设的跟随行将不可用；影响行数在确认框显示。</div>
+        <div v-else class="grant-hint">取消授权时引用此预设的跟随行自动转快照（不断服务）；影响行数在确认框显示。</div>
+        <!-- 用户级授权（仅 AI 托管 Key）：按项目逐成员授权，负责人/管理员短路默认可用 -->
+        <template v-if="grantKind === 'ai'">
+          <el-divider content-position="left">可用系统 Key 的成员</el-divider>
+          <div class="grant-usersub">负责人与系统管理员默认可用，无需授权；普通成员需逐人授权后才能使用托管 Key 的活引用行（纯模板预设与快照行不受影响）。成员可联系项目负责人或管理员申请开通。</div>
+          <el-select
+            v-model="userGrantProjectId"
+            placeholder="选择已授权项目"
+            size="small"
+            style="width: 100%; margin-bottom: 8px"
+            @change="refreshUserGrants"
+          >
+            <el-option
+              v-for="p in grantedProjects"
+              :key="p.id"
+              :value="p.id"
+              :label="`${p.name}（${p.code}）`"
+            />
+          </el-select>
+          <el-table :data="projectMembers" size="small" max-height="220" empty-text="先选择已授权项目">
+            <el-table-column label="成员" min-width="140">
+              <template #default="{ row }">{{ row.username }}{{ row.display_name ? `（${row.display_name}）` : '' }}</template>
+            </el-table-column>
+            <el-table-column label="角色" width="90">
+              <template #default="{ row }">{{ memberRoleText(row.role) }}</template>
+            </el-table-column>
+            <el-table-column label="系统 Key" width="150">
+              <template #default="{ row }">
+                <el-tag v-if="isPrivilegedMember(row)" size="small" type="success">默认可用</el-tag>
+                <el-tag v-else-if="grantedUserIds.has(row.user_id)" size="small" type="success">已授权</el-tag>
+                <span v-else class="grant-un">未授权</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="90" align="right">
+              <template #default="{ row }">
+                <template v-if="!isPrivilegedMember(row)">
+                  <el-button
+                    v-if="!grantedUserIds.has(row.user_id)"
+                    link type="primary" size="small" :loading="userGrantSaving" @click="onGrantUser(row)"
+                  >授权</el-button>
+                  <el-button
+                    v-else
+                    link type="danger" size="small" :loading="userGrantSaving" @click="onRevokeUser(row)"
+                  >取消</el-button>
+                </template>
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
         <template #footer>
           <el-button size="small" @click="grantVisible = false">关闭</el-button>
         </template>
@@ -312,23 +383,28 @@ import {
   deleteAIProvider,
   deleteDSPreset,
   grantAIProvider,
+  grantAIUsers,
   grantDSPreset,
   listAIGrants,
   listAIProviders,
+  listAIUserGrants,
   listDSGrants,
   listDSPresets,
   revokeAIGrant,
+  revokeAIUserGrant,
   revokeDSGrant,
   testAIProvider,
   updateAIProvider,
   updateDSPreset,
   type AIProvider,
   type AIProviderPayload,
+  type AIUserGrant,
   type DSPreset,
   type DSPresetPayload,
 } from '@/api/aiProviders'
 import { confirmAction } from '@/utils/confirm'
 import { listProjects } from '@/api/projects'
+import { listMembers, type ProjectMember } from '@/api/members'
 
 const auth = useAuthStore()
 const loading = ref(false)
@@ -382,7 +458,7 @@ async function load() {
   }
 }
 
-// ---- AI 供应商预设 ----
+// ---- AI 配置 ----
 const providers = ref<AIProvider[]>([])
 const provDialogVisible = ref(false)
 const provSaving = ref(false)
@@ -390,6 +466,11 @@ const provForm = ref<Partial<AIProviderPayload> & { id?: number }>({})
 const provTestVisible = ref(false)
 const provTestKey = ref('')
 const provTestId = ref(0)
+/** 测试 Key 来源：stored=用已存托管 Key（不传 Key），input=本次输入 */
+const provTestMode = ref<'stored' | 'input'>('input')
+const provTestHasKey = ref(false)
+/** 编辑态预设是否有托管 Key（清除按钮显隐用；Key 本体永不回显） */
+const provEditingHasKey = ref(false)
 
 function provProto(fmt?: string) {
   if (fmt === 'anthropic') return 'Anthropic'
@@ -398,9 +479,15 @@ function provProto(fmt?: string) {
 }
 
 function openProvDialog(row?: AIProvider) {
-  provForm.value = row
-    ? { ...row }
-    : { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }
+  if (row) {
+    // Key 永不回显：编辑态清空 Key 框，留空提交表示不轮换
+    const { has_hosted_key: _hk, ...rest } = row
+    provForm.value = { ...rest, api_key: '' }
+    provEditingHasKey.value = !!row.has_hosted_key
+  } else {
+    provForm.value = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }
+    provEditingHasKey.value = false
+  }
   provDialogVisible.value = true
 }
 
@@ -408,10 +495,24 @@ async function onSaveProv() {
   provSaving.value = true
   try {
     const f = provForm.value
+    // 显式白名单组装：不把 id/has_hosted_key 等回显字段发给后端；api_key 有填才发（写-only）
+    const payload: Record<string, unknown> = {
+      name: f.name,
+      api_format: f.api_format,
+      base_url: f.base_url,
+      model: f.model,
+      default_timeout_s: f.default_timeout_s,
+      default_proxy_url: (f.default_proxy_url || '').trim() || null,
+      is_enabled: f.is_enabled ?? true,
+      remark: f.remark,
+    }
+    if (((f.api_key as string | undefined) || '').trim()) {
+      payload.api_key = ((f.api_key as string) || '').trim()
+    }
     if (f.id) {
-      await updateAIProvider(f.id, f)
+      await updateAIProvider(f.id, payload)
     } else {
-      await createAIProvider(f as AIProviderPayload)
+      await createAIProvider(payload as unknown as AIProviderPayload)
     }
     ElMessage.success('预设已保存')
     provDialogVisible.value = false
@@ -421,8 +522,34 @@ async function onSaveProv() {
   }
 }
 
+/** 清除托管 Key：转纯模板（项目活引用行将不可用，需二次确认；空串语义后端支持） */
+async function onClearProvKey() {
+  const f = provForm.value
+  if (!f.id) return
+  const ok = await confirmAction(
+    `确认清除预设「${f.name || ''}」的托管 Key？清除后转为纯模板，` +
+    '引用此预设的活引用行将不可用（项目需自填 Key），可重新填写恢复。',
+    '清除托管 Key',
+  )
+  if (!ok) return
+  provSaving.value = true
+  try {
+    await updateAIProvider(f.id, { api_key: '' })
+    ElMessage.success('托管 Key 已清除，转为纯模板')
+    provEditingHasKey.value = false
+    provForm.value.api_key = ''
+    provDialogVisible.value = false
+    providers.value = (await listAIProviders()).data
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(msg || '清除失败')
+  } finally {
+    provSaving.value = false
+  }
+}
+
 async function onDeleteProv(row: AIProvider) {
-  if (!(await confirmAction(`删除预设「${row.name}」？已实例化的项目行保留（-provider 引用置空，可独立使用）。`, '删除确认'))) return
+  if (!(await confirmAction(`删除预设「${row.name}」？已实例化的项目行保留（预设引用置空，可独立使用）。`, '删除确认'))) return
   await deleteAIProvider(row.id)
   ElMessage.success('已删除')
   providers.value = (await listAIProviders()).data
@@ -431,17 +558,21 @@ async function onDeleteProv(row: AIProvider) {
 function onTestProv(row: AIProvider) {
   provTestId.value = row.id
   provTestKey.value = ''
+  // 有托管 Key 默认用已存 Key 测；未配置只能本次输入
+  provTestHasKey.value = !!row.has_hosted_key
+  provTestMode.value = row.has_hosted_key ? 'stored' : 'input'
   provTestVisible.value = true
 }
 
 async function onDoTestProv() {
-  if (!provTestKey.value) {
+  const key = provTestMode.value === 'stored' ? undefined : provTestKey.value.trim()
+  if (provTestMode.value === 'input' && !key) {
     ElMessage.warning('请填写 API Key（仅本次测试用）')
     return
   }
   provSaving.value = true
   try {
-    const { data } = await testAIProvider(provTestId.value, provTestKey.value)
+    const { data } = await testAIProvider(provTestId.value, key)
     if (data.ok) ElMessage.success(`连通成功（${data.url}）`)
     else ElMessageBox.alert(data.detail || '连通失败', '预设连通测试', { type: 'error' })
   } finally {
@@ -484,7 +615,7 @@ async function onSave(it: SystemSettingItem, v: boolean | number | string | unde
 
 onMounted(load)
 
-// ---- 数据源预设 ----
+// ---- 数据源 ----
 const dsPresets = ref<DSPreset[]>([])
 const dsProvDialogVisible = ref(false)
 const dsProvSaving = ref(false)
@@ -538,6 +669,10 @@ async function openGrantDialog(kind: GrantKind, row: AIProvider | DSPreset) {
   grantTargetName.value = row.name
   grantSearch.value = ''
   grantVisible.value = true
+  // 用户级授权状态重置，下拉待 refreshGrants 后自动选中
+  userGrantProjectId.value = null
+  projectMembers.value = []
+  userGrants.value = []
   await refreshGrants()
 }
 async function refreshGrants() {
@@ -555,6 +690,14 @@ async function onGrantSearch() {
   grantCandidates.value = (data.items ?? data ?? []).map((p: { id: number; name: string; code: string }) => ({
     id: p.id, name: p.name, code: p.code,
   }))
+  // 用户级授权的项目下拉默认选中首个已授权项目
+  if (grantKind.value === 'ai' && userGrantProjectId.value == null) {
+    const first = grantCandidates.value.find((p) => grantedIds.value.has(p.id))
+    if (first) {
+      userGrantProjectId.value = first.id
+      await refreshUserGrants()
+    }
+  }
 }
 async function onGrantOne(row: { id: number; name: string }) {
   grantSaving.value = true
@@ -568,23 +711,107 @@ async function onGrantOne(row: { id: number; name: string }) {
   }
 }
 async function onRevokeOne(row: { id: number; name: string }) {
-  // 二次确认（宽限语义 Q3）：取消后跟随行转快照，不断服务；精确影响数执行后告知
+  // 二次确认：AI 取消授权=跟随行将不可用（删行即失效，可重授恢复）；
+  // 数据源取消授权=跟随行转快照（不断服务）。精确影响数执行后告知
+  const aiKind = grantKind.value === 'ai'
   const ok = await confirmAction(
     `确认取消项目「${row.name}」对预设「${grantTargetName.value}」的授权？` +
-    '引用此预设的跟随行将自动转快照（不断服务），可重新授权恢复。',
+    (aiKind
+      ? '引用此预设的跟随行将不可用，可重新授权恢复。'
+      : '引用此预设的跟随行将自动转快照（不断服务），可重新授权恢复。'),
     '取消授权确认',
   )
   if (!ok) return
   grantSaving.value = true
   try {
-    const res = grantKind.value === 'ai'
+    const res = aiKind
       ? await revokeAIGrant(grantTargetId.value, row.id)
       : await revokeDSGrant(grantTargetId.value, row.id)
     const n = res.data.affected_follow_rows
-    ElMessage.success(`已取消授权${n ? `（${n} 行转快照）` : ''}`)
+    ElMessage.success(aiKind
+      ? `已取消授权${n ? `（${n} 行将不可用）` : ''}`
+      : `已取消授权${n ? `（${n} 行转快照）` : ''}`)
     await refreshGrants()
   } finally {
     grantSaving.value = false
+  }
+}
+
+// ---- 用户级授权（仅 AI 托管 Key；owner/admin 短路默认可用，普通成员逐人授权） ----
+const userGrantProjectId = ref<number | null>(null)
+const projectMembers = ref<ProjectMember[]>([])
+const userGrants = ref<AIUserGrant[]>([])
+const userGrantSaving = ref(false)
+const grantedProjects = computed(() =>
+  grantCandidates.value.filter((p) => grantedIds.value.has(p.id)),
+)
+const grantedUserIds = computed(() => new Set(userGrants.value.map((g) => g.user_id)))
+
+function memberRoleText(role?: string) {
+  if (role === 'owner') return '负责人'
+  if (role === 'viewer') return '访客'
+  return '成员'
+}
+/** 项目负责人默认可用（短路免查）；系统管理员同样免查（成员表不体现，见上方说明） */
+function isPrivilegedMember(row: ProjectMember) {
+  return row.role === 'owner'
+}
+
+async function refreshUserGrants() {
+  const pid = userGrantProjectId.value
+  if (pid == null) {
+    projectMembers.value = []
+    userGrants.value = []
+    return
+  }
+  try {
+    const [ms, gs] = await Promise.all([
+      listMembers(pid),
+      listAIUserGrants(grantTargetId.value, pid),
+    ])
+    projectMembers.value = ms.data ?? []
+    userGrants.value = gs.data ?? []
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(msg || '加载成员授权失败')
+  }
+}
+async function onGrantUser(row: ProjectMember) {
+  if (userGrantProjectId.value == null) return
+  userGrantSaving.value = true
+  try {
+    await grantAIUsers(grantTargetId.value, userGrantProjectId.value, [row.user_id])
+    ElMessage.success(`已授权成员「${row.username}」使用系统 Key`)
+    await refreshUserGrants()
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(msg || '授权失败')
+  } finally {
+    userGrantSaving.value = false
+  }
+}
+async function onRevokeUser(row: ProjectMember) {
+  const g = userGrants.value.find((x) => x.user_id === row.user_id)
+  if (!g) {
+    await refreshUserGrants()
+    return
+  }
+  const ok = await confirmAction(
+    `确认取消成员「${row.username}」使用预设「${grantTargetName.value}」托管 Key 的授权？` +
+    '取消后其活引用行将不可用，可重新授权恢复。',
+    '取消成员授权',
+  )
+  if (!ok) return
+  userGrantSaving.value = true
+  try {
+    await revokeAIUserGrant(grantTargetId.value, g.id)
+    ElMessage.success('已取消该成员的系统 Key 授权')
+    await refreshUserGrants()
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(msg || '取消失败')
+  } finally {
+    userGrantSaving.value = false
   }
 }
 </script>
@@ -651,6 +878,12 @@ async function onRevokeOne(row: { id: number; name: string }) {
   font-size: 13px;
   white-space: nowrap;
 }
+/* 表单内辅助说明：同系统次级文本 */
+.ss-hint {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  line-height: 1.5;
+}
 /* 授权 dialog */
 .grant-un {
   font-size: 12px;
@@ -658,6 +891,13 @@ async function onRevokeOne(row: { id: number; name: string }) {
 }
 .grant-hint {
   margin-top: 12px;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  line-height: 1.5;
+}
+/* 用户级授权子说明：同系统次级文本 */
+.grant-usersub {
+  margin-bottom: 8px;
   font-size: 12px;
   color: var(--mp-color-text-secondary);
   line-height: 1.5;

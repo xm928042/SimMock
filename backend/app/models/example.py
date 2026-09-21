@@ -2,7 +2,8 @@
 
 一个 API 下可以挂多个响应样本（example）：
 - match_headers / match_query：可选的"路由到该 example"的条件
-- is_default：未命中条件 example 时回退到 default
+- is_default：条件全空的 default 是纯兜底；全部候选按条件精确度统一排序，
+  精确度并列时非 default 优先（详见 docs/user-manual.md §12）
 - response_body：模板字符串，M3 接入 Jinja2/JSON 模板引擎执行
 - response_delay：毫秒级人工延迟（保留为兼容字段，已被 delay_strategy 替代）
 - delay_strategy / delay_min / delay_max：M17 引入的延迟策略

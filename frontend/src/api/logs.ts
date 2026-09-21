@@ -32,21 +32,6 @@ export interface LogDetail extends LogBrief {
   response_body?: string | null
 }
 
-export interface LogStats {
-  total: number
-  earliest_at?: string | null
-  latest_at?: string | null
-  estimated_bytes: number
-  matched_count: number
-  unmatched_count: number
-  status_2xx: number
-  status_4xx: number
-  status_5xx: number
-  avg_latency_ms: number
-  top_slow: { path: string; latency_ms: number }[]
-  top_miss: { path: string; count: number }[]
-}
-
 export interface LogFilter {
   method?: string
   status?: number
@@ -78,10 +63,6 @@ export function listLogs(projectId: number, params?: LogFilter) {
 
 export function getLogDetail(logId: number) {
   return api.get<LogDetail>(`/api/v1/logs/${logId}`)
-}
-
-export function getLogStats(projectId: number) {
-  return api.get<LogStats>(`/api/v1/projects/${projectId}/logs/stats`)
 }
 
 /** REQ-023：按项目保留期清理过期日志（未设置保留期后端 400）。 */

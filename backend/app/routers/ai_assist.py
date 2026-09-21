@@ -10,10 +10,11 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated, Any, Literal, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +39,8 @@ from app.services.secret_box import decrypt_secret, encrypt_secret
 
 router = APIRouter()
 
+logger = logging.getLogger(__name__)
+
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 UserDep = Annotated[User, Depends(get_current_user)]
 ProjectDep = Annotated[Project, Depends(require_member)]
@@ -56,6 +59,9 @@ class AIConfigRead(BaseModel):
     proxy_url: str | None = None
     remark: str | None
     is_active: bool
+    # 托管标记（有效 Key 计算，见 _effective_has_key）：
+    # has_hosted_key 为统一字段；has_key 为过渡兼容（同值，待前端切流后移除）
+    has_hosted_key: bool = False
     has_key: bool = True
     # 三级体系队列字段（0026；旧行 NULL/默认）
     provider_id: int | None = None
@@ -85,6 +91,14 @@ class AISourceSelect(BaseModel):
 
 
 class TemplateAssistRequest(BaseModel):
+    """模板助手请求：源切换走 source（default/binding/system/env）。
+
+    用户调用级覆盖（binding_id/model/temperature/max_tokens）已删除：
+    extra=ignore 静默丢弃 + warning 日志，老客户端不受影响。
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
     intent: str = Field(..., min_length=1, max_length=4000, description="自然语言需求描述（或对上一轮的修复反馈）")
     mode: str = Field("json", description="json | text")
     context: dict[str, Any] | None = None
@@ -94,13 +108,22 @@ class TemplateAssistRequest(BaseModel):
     # 会话式：传入则装载历史并在本轮结束后追加消息（修复/调整场景）
     conversation_id: int | None = None
     ui_lang: str = Field('zh', description='界面语言 zh/en，AI 输出语言跟随')
-    # 调用级覆盖（三级体系，不落库）：指定队列行 / 临时模型 / 温度 / token 上限
-    binding_id: int | None = Field(None, description="本次调用的队列行 ID")
-    model: str | None = Field(None, max_length=100)
-    temperature: float | None = Field(None, ge=0, le=2)
-    max_tokens: int | None = Field(None, ge=1, le=32000)
-    # 源切换器（Phase 4）：缺省 default；与 binding_id 二选一（source 优先）
+    # 源切换器（Phase 4）：缺省 default
     source: AISourceSelect | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_overrides(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            dropped = [k for k in (
+                "binding_id", "model", "temperature", "max_tokens",
+            ) if k in data]
+            if dropped:
+                logger.warning(
+                    "模板助手调用覆盖字段已被忽略（请改用 source 切换源）：%s",
+                    dropped,
+                )
+        return data
 
 
 class TemplateAssistResult(BaseModel):
@@ -119,28 +142,25 @@ class TemplateAssistResult(BaseModel):
 # ---- 权限辅助 ----
 
 
-def _source_to_override(source: "AISourceSelect | None") -> dict | None:
-    """源切换器 → generate_sql/assist 的 override（binding 归一为 binding_id；
-    system/env 由调用方先行 resolve_with_source 锁入，此处只透传 binding）。"""
-    if source is None or source.kind == "default":
-        return None
-    if source.kind == "binding" and source.binding_id is not None:
-        return {"binding_id": source.binding_id}
-    return None
-
-
 async def _sql_source_override(
     session: AsyncSession, project_id: int,
     source: "AISourceSelect | None",
+    user: Any | None = None,
 ) -> dict | None:
-    """SQL 助手的 source → override：binding 透传；system/env 强制层锁入
-    （不可用则回落 None 走正常链路，不抛错）。"""
-    if source is None or source.kind in ("default", "binding"):
-        return _source_to_override(source)
+    """SQL 助手的 source → 内部临时代理：binding/system/env 统一经
+    resolve_with_source 解析后锁入三件套（不可用则回落 None 走正常链路，
+    不抛错）。这是 resolve 内部临时代理分支的内部管道（误删则源切换全断）。
+    """
+    if source is None:
+        return None
     from app.services.ai_assist import resolve_with_source
 
-    forced, _ = await resolve_with_source(
-        session, project_id, source.model_dump())
+    src = source.model_dump() if hasattr(source, "model_dump") else source
+    if not src or src.get("kind") in (None, "default"):
+        return None
+    if src.get("kind") == "binding" and src.get("binding_id") is None:
+        return None  # 空 binding 选择：走正常链路（与模板助手 missing 警告对齐）
+    forced, _ = await resolve_with_source(session, project_id, src, user)
     if forced is None:
         return None
     return {
@@ -181,7 +201,33 @@ async def _can_manage(
     return member is not None
 
 
-def _read(cfg: AIConfig) -> AIConfigRead:
+def _own_has_key(enc: str | None) -> bool:
+    """本行密文是否解出有效 Key（空标记 encrypt("") 解出空串视为无）。"""
+    if not enc or not str(enc).strip():
+        return False
+    try:
+        return bool(decrypt_secret(str(enc).strip()).strip())
+    except ValueError:
+        return False
+
+
+async def _effective_has_key(session: AsyncSession, cfg: AIConfig) -> bool:
+    """队列行有效 Key 标记（G2）：活引用 + 预设托管 Key 解密非空 → True；
+    否则看本行解密非空；空标记/解密失败视为无。"""
+    if getattr(cfg, "follow_preset", False) and getattr(cfg, "provider_id", None):
+        from app.models.ai_provider import AIProvider
+
+        prov = (await session.execute(
+            select(AIProvider).where(AIProvider.id == cfg.provider_id)
+        )).scalar_one_or_none()
+        if prov is not None:
+            if _own_has_key(getattr(prov, "api_key_enc", None)):
+                return True
+            return _own_has_key(cfg.api_key_enc)
+    return _own_has_key(cfg.api_key_enc)
+
+
+def _read(cfg: AIConfig, has_key: bool = True) -> AIConfigRead:
     return AIConfigRead(
         id=cfg.id,
         scope=cfg.scope,
@@ -195,7 +241,8 @@ def _read(cfg: AIConfig) -> AIConfigRead:
         proxy_url=getattr(cfg, "proxy_url", None),
         remark=cfg.remark,
         is_active=cfg.is_active,
-        has_key=bool(cfg.api_key_enc),
+        has_hosted_key=has_key,
+        has_key=has_key,
         thinking_meta=cfg.thinking_meta,
         provider_id=getattr(cfg, "provider_id", None),
         priority=getattr(cfg, "priority", None),
@@ -221,18 +268,21 @@ async def list_ai_configs(session: SessionDep, _user: UserDep):
     rows = (
         await session.execute(select(AIConfig).order_by(AIConfig.scope, AIConfig.id))
     ).scalars().all()
-    return [_read(c) for c in rows]
+    return [_read(c, await _effective_has_key(session, c)) for c in rows]
 
 
 # ---- 项目 AI 队列（三级体系 Phase 3） ----
 
 
 class AIBindingPayload(ApiKeyCipherFields, BaseModel):
-    """从系统预设实例化队列行：provider_id 必填，Key 必填（落库加密）。"""
+    """从系统预设实例化队列行：provider_id 必填，Key 缺省必填（落库加密）。
+
+    托管预设（预设 api_key_enc 非空）+ 活引用时 Key 可免填（跟随系统 Key）。
+    """
     provider_id: int | None = Field(None, description="引用的系统预设；NULL=独立配置")
     name: str = Field(..., min_length=1, max_length=100)
     base_url: str | None = Field(None, max_length=500, description="缺省继承预设")
-    api_key: str = Field(..., min_length=1, description="仅写入；任何接口不回显")
+    api_key: str | None = Field(None, description="仅写入；任何接口不回显；托管活引用可免填")
     model: str | None = Field(None, max_length=100, description="缺省继承预设")
     timeout_s: int | None = Field(None, ge=5, le=300, description="缺省继承预设")
     proxy_url: str | None = Field(None, max_length=500)
@@ -246,9 +296,10 @@ class AIBindingPayload(ApiKeyCipherFields, BaseModel):
     probe_mode: Literal["auto", "models", "chat"] = "auto"
 
 
-class AIBindingUpdate(BaseModel):
-    """更新队列行：Key 写一次——本接口不接受 api_key/api_key_cipher/key_id
-    （带则 422）；轮换 Key 走"复制"新建（旧 Key 永不复制）。"""
+class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
+    """更新队列行：Key 仅断开转独立时可写（一次 update 同时翻
+    follow_preset=false 并写入本行 Key，RSA 密文或明文均可，落库前加密）；
+    非断开场景传 Key 一律 400；快照行轮换走"复制"新建（旧 Key 永不复制）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -262,10 +313,12 @@ class AIBindingUpdate(BaseModel):
     remark: str | None = Field(None, max_length=500)
     thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
     follow_preset: bool | None = Field(None, description="活引用开关；切 False 脱离跟随转快照")
+    api_key: str | None = Field(None, max_length=2000,
+                                description="仅断开转独立时写入；其它场景传则 400")
 
 
-def _read_binding(cfg: AIConfig) -> AIConfigRead:
-    r = _read(cfg)
+def _read_binding(cfg: AIConfig, has_key: bool = True) -> AIConfigRead:
+    r = _read(cfg, has_key)
     r.provider_id = getattr(cfg, "provider_id", None)
     r.priority = getattr(cfg, "priority", None)
     r.is_enabled = getattr(cfg, "is_enabled", True)
@@ -297,17 +350,19 @@ async def list_ai_bindings(session: SessionDep, project: ProjectDep):
         .where(AIConfig.scope == "project", AIConfig.project_id == project.id)
         .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
     )).scalars().all()
-    return [_read_binding(c) for c in rows]
+    return [_read_binding(c, await _effective_has_key(session, c)) for c in rows]
 
 
 @router.post("/projects/{project_id}/ai-bindings", response_model=AIConfigRead,
              status_code=201)
 async def create_ai_binding(session: SessionDep, project: ProjectDep,
                             payload: AIBindingPayload):
-    """从预设实例化（或独立新建）：Key 必填落库加密；未填字段继承预设。
+    """从预设实例化（或独立新建）：Key 落库加密；未填字段继承预设。
 
     授权模型（Q1）：provider_id 非空时必须有有效授权（启用且授权启用），
     否则 403。新建默认跟随预设（Q2，follow_preset=True）。
+    托管预设（预设存 Key）+ 活引用时 Key 可免填（跟随系统 Key）；
+    纯模板预设与独立配置仍须填写 Key。
     """
     from app.models.ai_provider import AIProvider
     from app.models.preset_grant import AIProviderGrant
@@ -341,11 +396,22 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
         proxy = parse_proxy_url(payload.proxy_url, "出口代理") or None
     except ValueError as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e))
+    api_key = (payload.api_key or "").strip()
+    prov_hosted = bool(
+        prov is not None and _own_has_key(getattr(prov, "api_key_enc", None))
+    )
+    follow = (payload.follow_preset
+              if payload.follow_preset is not None
+              else prov is not None)
+    if not api_key and not (prov_hosted and follow):
+        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（托管预设活引用可免填）")
     cfg = AIConfig(
         scope="project", project_id=project.id,
         provider_id=prov.id if prov else None,
         name=payload.name, base_url=base_url,
-        api_key_enc=encrypt_secret(payload.api_key),
+        # 托管免填行存空标记（解密从不走本行，_effective_row_key 只认预设 Key；
+        # 若日后切快照须重新填写 Key）
+        api_key_enc=encrypt_secret(api_key) if api_key else encrypt_secret(""),
         model=payload.model or (prov.model if prov else ""),
         timeout_s=payload.timeout_s or (prov.default_timeout_s if prov else 60),
         api_format=prov.api_format if prov else payload.api_format,
@@ -353,9 +419,7 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
         proxy_url=proxy or (prov.default_proxy_url if prov else None),
         priority=payload.priority, is_enabled=payload.is_enabled,
         # Q2 默认跟随：有预设引用即活引用（用户可手动切快照）
-        follow_preset=(payload.follow_preset
-                       if payload.follow_preset is not None
-                       else prov is not None),
+        follow_preset=follow,
         remark=payload.remark,
     )
     if not cfg.model:
@@ -363,15 +427,68 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
     session.add(cfg)
     await session.commit()
     await session.refresh(cfg)
-    return _read_binding(cfg)
+    return _read_binding(cfg, await _effective_has_key(session, cfg))
 
 
 @router.put("/projects/{project_id}/ai-bindings/{binding_id}",
             response_model=AIConfigRead)
 async def update_ai_binding(session: SessionDep, project: ProjectDep,
                             binding_id: int, payload: AIBindingUpdate):
+    """更新队列行：Key 仅断开转独立时可写（同请求须带 follow_preset=false，
+    落库加密；空 Key 400）；非断开场景传 Key 一律 400；快照轮换走复制新建。"""
     cfg = await _get_binding(session, project.id, binding_id)
     data = payload.model_dump(exclude_unset=True)
+    # Key 写口检测：明文或密文通道任一出现非空即视为尝试
+    # （显式 null 视为未传，与预设更新"缺省不动"口径一致）
+    _api_raw = data.get("api_key")
+    _cipher_raw = data.get("api_key_cipher")
+    has_key_input = (_api_raw is not None) or (
+        _cipher_raw is not None and str(_cipher_raw).strip() != ""
+    )
+    if has_key_input:
+        # 非断开场景一律 400：同请求必须显式翻 follow_preset=false
+        if data.get("follow_preset") is not False:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "API Key 仅支持断开转独立时写入（须同时传 follow_preset=false）；"
+                "独立配置轮换请复制新建",
+            )
+        # 仅允许活引用行断开（翻转语义）：快照行/独立行再传 Key 视为轮换，走复制
+        if not getattr(cfg, "follow_preset", False):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "该行已是独立配置：API Key 仅支持断开转独立时写入一次，"
+                "轮换请复制新建",
+            )
+        raw = str(_api_raw or "").strip()
+        if not raw:
+            raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
+        cfg.api_key_enc = encrypt_secret(raw)
+        data.pop("api_key", None)
+        data.pop("api_key_cipher", None)
+        data.pop("key_id", None)
+    else:
+        # 显式 null/缺省：丢弃密文通道残留，不落库
+        data.pop("api_key", None)
+        data.pop("api_key_cipher", None)
+        data.pop("key_id", None)
+        # 断开翻转守卫：托管免填行（本行空标记）切快照必须带 Key，否则成坏行
+        if data.get("follow_preset") is False and getattr(cfg, "follow_preset", False):
+            if not _own_has_key(cfg.api_key_enc):
+                from app.models.ai_provider import AIProvider
+
+                prov = None
+                if getattr(cfg, "provider_id", None):
+                    prov = (await session.execute(
+                        select(AIProvider).where(
+                            AIProvider.id == cfg.provider_id)
+                    )).scalar_one_or_none()
+                if prov is not None and _own_has_key(
+                        getattr(prov, "api_key_enc", None)):
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        "断开转独立需提供本行自用 Key（托管行本行无 Key）",
+                    )
     if "base_url" in data and (
         data["base_url"] is None or not str(data["base_url"]).strip()
     ):
@@ -387,7 +504,7 @@ async def update_ai_binding(session: SessionDep, project: ProjectDep,
         setattr(cfg, k, v)
     await session.commit()
     await session.refresh(cfg)
-    return _read_binding(cfg)
+    return _read_binding(cfg, await _effective_has_key(session, cfg))
 
 
 @router.delete("/projects/{project_id}/ai-bindings/{binding_id}", status_code=204)
@@ -400,11 +517,28 @@ async def delete_ai_binding(session: SessionDep, project: ProjectDep, binding_id
 @router.post("/projects/{project_id}/ai-bindings/{binding_id}/test")
 async def test_ai_binding(session: SessionDep, project: ProjectDep,
                           binding_id: int) -> dict[str, Any]:
-    """测试队列行的连通性（与旧 test-connectivity 同口径）。"""
-    from app.services.ai_assist import _effective_proxy_url, test_connectivity
+    """测试队列行的连通性（与旧 test-connectivity 同口径）。
+
+    托管活引用行（follow + 预设托管 Key 非空）直接 403：Key 归系统托管，
+    不支持按行单独探测（防托管 Key 被探测行为旁路消耗/越权试探）。
+    """
+    from app.services.ai_assist import (
+        _effective_proxy_url, _provider_hosted, test_connectivity,
+    )
     from app.services.secret_box import decrypt_secret as _dec
 
     cfg = await _get_binding(session, project.id, binding_id)
+    if getattr(cfg, "follow_preset", False) and getattr(cfg, "provider_id", None):
+        from app.models.ai_provider import AIProvider
+
+        prov = (await session.execute(
+            select(AIProvider).where(AIProvider.id == cfg.provider_id)
+        )).scalar_one_or_none()
+        if prov is not None and _provider_hosted(prov):
+            raise AppError(
+                ErrorCode.FORBIDDEN,
+                f"配置「{cfg.name}」跟随系统预设的托管 Key，不支持单独连通测试",
+            )
     try:
         api_key = _dec(cfg.api_key_enc)
     except ValueError:
@@ -423,10 +557,10 @@ async def test_ai_binding(session: SessionDep, project: ProjectDep,
     "/projects/{project_id}/ai/current-config", response_model=CurrentAIConfig
 )
 async def current_ai_config(
-    session: SessionDep, project: ProjectDep
+    session: SessionDep, project: ProjectDep, user: UserDep
 ):
     """当前生效配置（masked）：数据银行解析结果；无任何配置则 enabled=false。"""
-    settings = await resolve_ai_settings(session, project.id)
+    settings = await resolve_ai_settings(session, project.id, user=user)
     if settings is None:
         return CurrentAIConfig(enabled=False, source="none")
     name = ""
@@ -729,10 +863,14 @@ async def probe_thinking_endpoint(
         key = decrypt_secret(cfg.api_key_enc)
     except ValueError:
         raise AppError(ErrorCode.BAD_REQUEST, "API Key 密文无效，请重新保存")
+    if not key.strip():
+        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
     try:
         result = await probe_thinking(
             cfg.base_url, key, cfg.model, getattr(cfg, "api_format", None) or "openai_chat"
         )
+    except AppError:
+        raise
     except Exception as e:  # noqa: BLE001 —— 探测永不影响主流程
         result = {"supported": False, "format": None, "probed_error": str(e)}
     # custom 格式：把 AI 兜底实测通过的参数对象存入 meta（生成时按 preferred 注入）
@@ -767,9 +905,9 @@ async def get_generation_progress(
 
 
 @router.get("/projects/{project_id}/ai/status", response_model=CurrentAIConfig)
-async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig:
+async def ai_status(session: SessionDep, project: ProjectDep, user: UserDep) -> CurrentAIConfig:
     """当前项目视角的生效 AI 配置（masked）。"""
-    settings = await resolve_ai_settings(session, project.id)
+    settings = await resolve_ai_settings(session, project.id, user=user)
     if settings is None:
         return CurrentAIConfig(enabled=False, source="none")
     name = ""
@@ -789,11 +927,11 @@ async def ai_status(session: SessionDep, project: ProjectDep) -> CurrentAIConfig
 
 
 @router.get("/projects/{project_id}/ai/sources")
-async def ai_sources(session: SessionDep, project: ProjectDep) -> dict[str, Any]:
+async def ai_sources(session: SessionDep, project: ProjectDep, user: UserDep) -> dict[str, Any]:
     """助手源切换器数据：默认位 + 队列行 + 系统默认 + env（各带可用性）。"""
     from app.services.ai_assist import list_ai_sources
 
-    return await list_ai_sources(session, project.id)
+    return await list_ai_sources(session, project.id, user)
 
 
 @router.post(
@@ -801,9 +939,14 @@ async def ai_sources(session: SessionDep, project: ProjectDep) -> dict[str, Any]
 )
 async def template_assist(
     request: Request,
-    session: SessionDep, project: ProjectDep, payload: TemplateAssistRequest
+    session: SessionDep, project: ProjectDep, user: UserDep, payload: TemplateAssistRequest
 ) -> TemplateAssistResult:
-    """会话式模板生成：带 conversation_id 则装载历史（继续修复），否则新建会话。"""
+    """会话式模板生成：带 conversation_id 则装载历史（继续修复），否则新建会话。
+
+    AI 源只走 source 切换器（default/binding/system/env）：非 default 经
+    resolve_with_source 解析（含用户级授权校验）后锁入内部临时代理；
+    不可用则回落自动解析 + warning。调用级覆盖已删除（残留字段忽略）。
+    """
     from app.models.ai_conversation import AIConversation
 
     conv: AIConversation | None = None
@@ -829,46 +972,30 @@ async def template_assist(
         return await request.is_disconnected()
 
     try:
-        # Phase 4 源切换器：source 优先于旧 binding_id 覆盖；
-        # source 带 kind=binding 时归一为 binding_id 覆盖
+        # Phase 4 源切换器：非 default 经 resolve_with_source 解析锁入
+        # （binding 归一为内部临时代理，不再直取用户 binding 行）；
+        # default 走正常链路。不可用回落 + warning，可用性优先不抛错。
         src = payload.source.model_dump() if payload.source else None
-        eff_binding = (src.get("binding_id")
-                       if src and src.get("kind") == "binding"
-                       else payload.binding_id)
-        if src and src.get("kind") in ("system", "env"):
-            # system/env 走 resolve_with_source 强制层（带回落+warning）
-            from app.services.ai_assist import resolve_with_source
-
-            forced, src_warning = await resolve_with_source(
-                session, project.id, src)
-            override = {
-                "binding_id": None,
-                "model": None,
-                "temperature": payload.temperature,
-                "max_tokens": payload.max_tokens,
-            }
-            if forced is not None:
-                # 强制层命中：把解析结果锁进 override（纯临时代理覆盖分支）
-                override.update({
-                    "api_key": forced.api_key,
-                    "base_url": forced.base_url,
-                    "model": forced.model,
-                    "timeout_s": forced.timeout_s,
-                    "api_format": forced.api_format,
-                    "proxy_url": forced.proxy_url,
-                })
-        else:
-            src_warning = ""
-            override = {
-                "binding_id": eff_binding,
-                "model": payload.model,
-                "temperature": payload.temperature,
-                "max_tokens": payload.max_tokens,
-            } if (eff_binding is not None or payload.model
-                  or payload.temperature is not None
-                  or payload.max_tokens is not None) else None
-            if src and src.get("kind") == "binding" and eff_binding is None:
+        override: dict | None = None
+        src_warning = ""
+        if src and src.get("kind") not in (None, "default"):
+            if src.get("kind") == "binding" and src.get("binding_id") is None:
                 src_warning = "所选 AI 源无效，已回落自动解析"
+            else:
+                from app.services.ai_assist import resolve_with_source
+
+                forced, src_warning = await resolve_with_source(
+                    session, project.id, src, user)
+                if forced is not None:
+                    # 强制层/指定行命中：把解析结果锁进内部临时代理
+                    override = {
+                        "api_key": forced.api_key,
+                        "base_url": forced.base_url,
+                        "model": forced.model,
+                        "timeout_s": forced.timeout_s,
+                        "api_format": forced.api_format,
+                        "proxy_url": forced.proxy_url,
+                    }
         result = await assist(
             session,
             project.id,
@@ -883,6 +1010,7 @@ async def template_assist(
             status_key=status_key,
             ui_lang=payload.ui_lang,
             override=override,
+            user=user,
         )
         if src_warning:
             result["warning"] = (
@@ -914,7 +1042,10 @@ async def template_assist(
         # 落库失败回复并正常返回——此时用户消息已落库，返回 400/502 只会让
         # 前端视图空白、会话悬挂"生成中"（2026-08-31 用户实测）。
         # 未启用的引导文案随 error 返回，前端显示在会话内的未通过卡里。
+        # 源回落 warning 一并带上（否则回落信息在失败路径丢失）。
         msg = e.message if isinstance(e, AppError) else f"{type(e).__name__}: {e}"
+        if "src_warning" in locals() and src_warning:
+            msg = f"{src_warning}；{msg}"
         await _append_messages(
             session,
             conv,
@@ -932,11 +1063,30 @@ async def template_assist(
 
 
 class SqlAssistRequest(BaseModel):
+    """SQL 助手请求：调用级覆盖已删除（与模板助手同口径）：
+    extra=ignore 静默丢弃 + warning 日志，老客户端不受影响。"""
+
+    model_config = ConfigDict(extra="ignore")
+
     intent: str = Field(..., min_length=1, max_length=4000, description="想查什么（自然语言）")
     datasource_id: int = Field(..., description="数据银行数据源（用于读表结构 + 本地试运行）")
     max_attempts: int = Field(3, ge=1, le=5)
     conversation_id: int | None = None
     source: AISourceSelect | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_overrides(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            dropped = [k for k in (
+                "binding_id", "model", "temperature", "max_tokens",
+            ) if k in data]
+            if dropped:
+                logger.warning(
+                    "SQL 助手调用覆盖字段已被忽略（请改用 source 切换源）：%s",
+                    dropped,
+                )
+        return data
 
 
 class SqlAssistResult(BaseModel):
@@ -955,7 +1105,7 @@ class SqlAssistResult(BaseModel):
     "/projects/{project_id}/ai/sql-assist", response_model=SqlAssistResult
 )
 async def sql_assist(
-    session: SessionDep, project: ProjectDep, payload: SqlAssistRequest
+    session: SessionDep, project: ProjectDep, user: UserDep, payload: SqlAssistRequest
 ) -> SqlAssistResult:
     """AI 生成只读 SQL：读数据源表结构 → 生成 → 在该数据源真实试运行（失败回喂）。"""
     from app.models.ai_conversation import AIConversation
@@ -980,7 +1130,9 @@ async def sql_assist(
         )
     result = await generate_sql(
         session, ds, payload.intent, payload.max_attempts, history=history,
-        override=await _sql_source_override(session, project.id, payload.source),
+        override=await _sql_source_override(
+            session, project.id, payload.source, user),
+        user=user,
     )
     if conv is None:
         conv = AIConversation(project_id=project.id, kind="sql", title=payload.intent[:50])

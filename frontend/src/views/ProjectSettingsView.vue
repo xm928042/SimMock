@@ -47,7 +47,6 @@
           <el-form-item label="全局响应头">
             <div style="width: 100%">
               <kv-editor
-                label="全局响应头"
                 :model-value="form.global_headers || {}"
                 :readonly="!canManage"
                 @update:model-value="(v) => { form.global_headers = v }"

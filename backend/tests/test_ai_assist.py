@@ -1258,3 +1258,46 @@ async def test_ai_history_endpoint(session, ai_env, monkeypatch):
     # 两次独立 POST = 两个会话；状态来自配对 assistant 的 meta（bool 或 None）
     assert items[0]["conversation_id"] != items[1]["conversation_id"]
     assert all(isinstance(it["render_ok"], bool) for it in items)
+
+
+async def test_sql_assist_legacy_overrides_ignored(session, ai_env, monkeypatch):
+    """G4：SQL 助手调用级覆盖残留字段被静默忽略（extra=ignore），走正常链路 200。
+
+    与模板助手 test_assist_override_binding_end_to_end 同口径。
+    """
+    from app.models.data_source import DataSource
+    from app.services.secret_box import encrypt_secret
+
+    _, p = await _seed(session, "aisqlignore")
+    ds = DataSource(
+        project_id=p.id, name="忽略库", db_type="mysql", host="127.0.0.1",
+        port=3306, database_name="x", username="u",
+        password_enc=encrypt_secret("p"),
+    )
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+
+    async def fake_llm(settings, messages):
+        return json.dumps({"sql": "SELECT 1", "explain": "",
+                           "capture_suggestions": []})
+
+    async def fake_query(datasource, sql, timeout_ms, max_rows):
+        return {"rows": [], "row_count": 0}
+
+    monkeypatch.setattr(ai_mod, "_call_llm", fake_llm)
+    import app.services.step_runner as sr_mod
+    monkeypatch.setattr(sr_mod, "run_db_query", fake_query)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        # 旧覆盖字段随请求发送：被忽略（extra=ignore），不 422，走正常编排
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/ai/sql-assist",
+            headers=_bearer("alice"),
+            json={"intent": "查", "datasource_id": ds.id,
+                  "binding_id": 999, "model": "m-override",
+                  "temperature": 0.9, "max_tokens": 10},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["sql"] == "SELECT 1"

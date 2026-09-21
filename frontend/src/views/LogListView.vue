@@ -59,42 +59,6 @@
       </el-form>
     </header>
 
-    <!-- REQ-027：迷你看板（与当前项目全量日志联动，不随筛选变） -->
-    <section v-if="stats" class="lg-dash">
-      <div class="lg-dash-cards">
-        <div class="lg-card"><span class="lg-card-v">{{ stats.total }}</span><span class="lg-card-k">总请求</span></div>
-        <div class="lg-card"><span class="lg-card-v">{{ hitRate }}%</span><span class="lg-card-k">命中率</span></div>
-        <div class="lg-card"><span class="lg-card-v">{{ stats.avg_latency_ms }}ms</span><span class="lg-card-k">平均耗时</span></div>
-        <div class="lg-card"><span class="lg-card-v">{{ stats.status_2xx }}/{{ stats.status_4xx }}/{{ stats.status_5xx }}</span><span class="lg-card-k">2xx/4xx/5xx</span></div>
-      </div>
-      <div class="lg-dash-lists">
-        <div v-if="stats.top_slow.length" class="lg-dash-list">
-          <div class="lg-dash-title">最慢 Top{{ stats.top_slow.length }}</div>
-          <div
-            v-for="t in stats.top_slow"
-            :key="t.path"
-            class="lg-dash-row"
-            @click="jumpToPath(t.path)"
-          >
-            <span class="lg-dash-path">{{ t.path }}</span>
-            <span class="lg-dash-num">{{ t.latency_ms }}ms</span>
-          </div>
-        </div>
-        <div v-if="stats.top_miss.length" class="lg-dash-list">
-          <div class="lg-dash-title">未命中 Top{{ stats.top_miss.length }}</div>
-          <div
-            v-for="t in stats.top_miss"
-            :key="t.path"
-            class="lg-dash-row"
-            @click="jumpToPath(t.path)"
-          >
-            <span class="lg-dash-path">{{ t.path }}</span>
-            <span class="lg-dash-num">×{{ t.count }}</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <div class="lg-toolbar">
       <span class="lg-stats">共 {{ total }} 条</span>      <span class="lg-stats">已选
         <el-button
@@ -189,9 +153,22 @@
           <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="命中响应模板" min-width="130" show-overflow-tooltip>
+      <el-table-column label="命中响应模板" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
-          <span v-if="row.example_id" class="lg-stub">
+          <span v-if="row.example_id && row.api_id" class="lg-stub">
+            <span class="lg-stub-id">#{{ row.example_id }}</span>
+            <span v-if="row.example_name" class="lg-stub-name">{{ row.example_name }}</span>
+            <el-tooltip content="查看响应模板" placement="top">
+              <el-button
+                link
+                type="primary"
+                size="small"
+                class="lg-stub-go"
+                @click.stop="goExample(row)"
+              ><el-icon><TopRight /></el-icon></el-button>
+            </el-tooltip>
+          </span>
+          <span v-else-if="row.example_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
             <span v-if="row.example_name" class="lg-stub-name">{{ row.example_name }}</span>
           </span>
@@ -272,7 +249,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, ArrowUp, Delete, Download, RefreshLeft, Search } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, Delete, Download, RefreshLeft, Search, TopRight } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -280,11 +257,9 @@ import {
     cleanExpiredLogs,
     exportLogs,
     getLogDetail,
-    getLogStats,
   listLogs,
   type LogBrief,
   type LogDetail,
-  type LogStats,
   type LogFilter,
 } from '@/api/logs'
 import LogDetailDrawer from '@/components/workbench/LogDetailDrawer.vue'
@@ -315,18 +290,6 @@ const filter = reactive<LogFilter>({
 const rows = ref<LogBrief[]>([])
 const total = ref(0)
 const loading = ref(false)
-/** REQ-027 看板数据（项目全量，不随列表筛选变；列表 load 时顺带刷新） */
-const stats = ref<LogStats | null>(null)
-const hitRate = computed(() => {
-  const t = stats.value?.total || 0
-  if (!t) return 0
-  return Math.round(((stats.value?.matched_count || 0) / t) * 100)
-})
-/** 点 Top 行：按路径筛选并查询（走 onSearch，同步进 URL） */
-function jumpToPath(path: string) {
-  filter.path = path
-  onSearch()
-}
 const detail = ref<LogDetail | null>(null)
 const detailOpen = ref(false)
 const filterExpanded = ref(false)
@@ -361,10 +324,6 @@ async function load() {
     const { data } = await listLogs(projectId.value, params)
     rows.value = data.items
     total.value = data.total
-    try {
-      const { data: st } = await getLogStats(projectId.value)
-      stats.value = st
-    } catch { /* 看板失败不挡列表 */ }
     // 用本页新鲜数据刷新缓存里的同 id 记录
     for (const r of rows.value) {
       if (selectedMap.value.has(r.id)) selectedMap.value.set(r.id, r)
@@ -448,6 +407,16 @@ async function onRowClick(row: LogBrief) {
   const { data } = await getLogDetail(row.id)
   detail.value = data
   detailOpen.value = true
+}
+
+/** 跳到命中模板：打开对应接口详情并选中该模板（止冒泡，避免同时打开详情抽屉） */
+function goExample(row: LogBrief) {
+  if (!row.api_id || !row.example_id || !projectId.value) return
+  router.push({
+    name: 'workbench-api',
+    params: { id: projectId.value, apiId: row.api_id },
+    query: { exampleId: String(row.example_id) },
+  })
 }
 
 const tableRef = ref<any>(null)
@@ -670,46 +639,6 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   background: #fafafa;
 }
 .lg-stats { color: #909399; font-size: 13px; }
-/* REQ-027 迷你看板 */
-.lg-dash { margin-bottom: 12px; }
-.lg-dash-cards { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-.lg-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 110px;
-  padding: 8px 14px;
-  background: #fff;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
-}
-.lg-card-v { font-size: 17px; font-weight: 700; color: #303133; }
-.lg-card-k { font-size: 12px; color: #909399; }
-.lg-dash-lists { display: flex; gap: 10px; flex-wrap: wrap; }
-.lg-dash-list {
-  flex: 1 1 260px;
-  max-width: 420px;
-  background: #fff;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
-  padding: 8px 12px;
-}
-.lg-dash-title { font-size: 12px; font-weight: 600; color: #606266; margin-bottom: 4px; }
-.lg-dash-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  padding: 3px 0;
-  cursor: pointer;
-}
-.lg-dash-row:hover .lg-dash-path { color: #409eff; }
-.lg-dash-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: #606266;
-}
-.lg-dash-num { flex-shrink: 0; color: #909399; font-variant-numeric: tabular-nums; }
 /* 时间单行显示，不在日期空格处折行 */
 .lg-time {
   white-space: nowrap;
@@ -744,6 +673,11 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   align-items: center;
   gap: 6px;
   font-size: 12px;
+}
+/* 模板列查看按钮：紧凑，不撑行高 */
+.lg-stub-go {
+  padding: 0;
+  min-height: 0;
 }
 .lg-stub-id {
   flex-shrink: 0;

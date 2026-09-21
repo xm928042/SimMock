@@ -15,6 +15,7 @@ DROP TABLE IF EXISTS mockplat_ai_messages;
 DROP TABLE IF EXISTS mockplat_ai_conversations;
 DROP TABLE IF EXISTS mockplat_system_settings;
 DROP TABLE IF EXISTS mockplat_ai_provider_grants;
+DROP TABLE IF EXISTS mockplat_ai_provider_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_preset_grants;
 DROP TABLE IF EXISTS mockplat_ai_providers;
 DROP TABLE IF EXISTS mockplat_datasource_presets;
@@ -315,6 +316,8 @@ CREATE TABLE mockplat_ai_providers (
   model VARCHAR(100) NOT NULL,
   default_timeout_s INT NOT NULL DEFAULT 60,
   default_proxy_url VARCHAR(500) NULL,
+  -- 托管 Key 0034：NULL=纯模板（项目自填 Key）；非 NULL=托管可用（活引用免填）
+  api_key_enc TEXT NULL,
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
   sort_order INT NOT NULL DEFAULT 0,
   remark VARCHAR(500) NULL,
@@ -325,6 +328,8 @@ CREATE TABLE mockplat_ai_providers (
 
 -- ============================================================
 -- 授权模型 0029：系统预设 → 项目显式授权（Q1 默认无资格，管理员逐项目授权）。
+-- 用户级授权 0034：托管 Key 行需 (provider, project, user) 三元授权；
+-- owner/admin 短路默认可用，普通成员需授权行。取消授权=删行（引用行跳过）。
 -- 无外键约束（本脚本惯例）；级联删除由应用层保证。
 -- ============================================================
 
@@ -339,6 +344,20 @@ CREATE TABLE mockplat_ai_provider_grants (
   UNIQUE KEY uk_mockplat_ai_provider_grants_ref_project (provider_id, project_id),
   KEY ix_mockplat_ai_provider_grants_provider_id (provider_id),
   KEY ix_mockplat_ai_provider_grants_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_ai_provider_user_grants (
+  id INT NOT NULL AUTO_INCREMENT,
+  provider_id INT NOT NULL,
+  project_id INT NOT NULL,
+  user_id INT NOT NULL,
+  granted_by INT NOT NULL,
+  created_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_ai_provider_user_grants_triple (provider_id, project_id, user_id),
+  KEY ix_mockplat_ai_provider_user_grants_provider_id (provider_id),
+  KEY ix_mockplat_ai_provider_user_grants_project_id (project_id),
+  KEY ix_mockplat_ai_provider_user_grants_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_datasource_preset_grants (

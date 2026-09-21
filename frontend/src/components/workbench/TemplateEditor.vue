@@ -545,6 +545,11 @@ onMounted(async () => {
     tabSize: 2,
     renderLineHighlight: 'gutter',
     readOnly: props.readonly === true,
+    // 折叠（对标 Postman gutter 箭头）：缩进策略 + 箭头常显 + 高亮折叠区
+    folding: true,
+    foldingStrategy: 'indentation',
+    showFoldingControls: 'always',
+    foldingHighlight: true,
     // 关掉与 worker 相关的智能感知；JSON schema 校验留给后端 /template/validate
     // M9-B：把字符串内补全打开，因为我们的 ${...} 一定在字符串中。
     // other / comments 仍然关；strings 打开让 quickSuggestions 在字符串里触发。

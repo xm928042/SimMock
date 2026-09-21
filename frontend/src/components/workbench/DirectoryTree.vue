@@ -310,8 +310,20 @@ watch(filterText, async (v) => {
 
   if (stubIdMatch && (isExplicitStub || isPureNumber)) {
     const stubId = parseInt(stubIdMatch[1])
-    // 纯数字：先检查是否匹配 API ID
+    // 纯数字：文本子串优先——"001" 应先命中 "XXXPDA_001" 这类接口，
+    // 避免误跳到 stub 1 对应的接口。只有零文本命中时才走 ID/stub 逻辑。
     if (isPureNumber) {
+      const lowered = trimmed.toLowerCase()
+      const hasTextMatch = flattenNodes(treeData.value).some(
+        (n) =>
+          n.label.toLowerCase().includes(lowered) ||
+          (n.kind === 'api' && (n.path?.toLowerCase().includes(lowered) ?? false)),
+      )
+      if (hasTextMatch) {
+        stubSearchApiId.value = null
+        treeRef.value?.filter(v)
+        return
+      }
       const hasApiMatch = flattenNodes(treeData.value).some(
         (n) => n.kind === 'api' && n.id === stubId
       )
@@ -460,13 +472,28 @@ function filterNode(value: string, data: TreeNode) {  if (!value) return true
     }
     return false
   }
-  // 纯数字：先匹配 API ID，如果没有则尝试作为 Stub ID 查找
+  // 纯数字：先匹配 API ID，如果没有则尝试作为 Stub ID 查找；
+  // 同时保留子串兜底，否则 "001" 无法命中 "XXXPDA_001" 这类 path/name。
   if (/^\d+$/.test(v)) {
-    if (stubSearchApiId.value !== null) {
-      return nodeOrDescendantHasApi(data, stubSearchApiId.value)
+    const numId = parseInt(v, 10)
+    if (data.kind === 'api') {
+      if (data.id === numId) return true
+      if (stubSearchApiId.value !== null && data.id === stubSearchApiId.value) return true
+      return (
+        data.label.toLowerCase().includes(v) ||
+        (data.path?.toLowerCase().includes(v) ?? false)
+      )
     }
-    const numId = parseInt(v)
-    return nodeOrDescendantHasApi(data, numId)
+    // 目录：自身名命中，或子孙有 ID / stub / 文本命中（否则子树会被整片隐藏）
+    if (data.label.toLowerCase().includes(v)) return true
+    if (nodeOrDescendantHasApi(data, numId)) return true
+    if (
+      stubSearchApiId.value !== null &&
+      nodeOrDescendantHasApi(data, stubSearchApiId.value)
+    ) {
+      return true
+    }
+    return (data.children || []).some((c) => subtreeHasHit(c, '', v))
   }
   // REQ-002：方法 token（POST / method:POST）+ 文本混合搜索
   const { methodTok, text } = parseSearchTokens(v)
@@ -535,7 +562,34 @@ function labelHtml(data: TreeNode): string {
 /** REQ-002：回车定位首个命中的接口（展开父链 + 选中） */
 function locateFirstHit() {
   const v = (filterText.value || '').toLowerCase().trim()
-  if (!v || v.startsWith('api:') || v.startsWith('stub:') || /^\d+$/.test(v)) return
+  if (!v || v.startsWith('api:') || v.startsWith('stub:')) return
+  // 纯数字：ID 精确命中优先，否则退化为子串搜索（"001" → "XXXPDA_001"）
+  if (/^\d+$/.test(v)) {
+    const numId = parseInt(v, 10)
+    const flat = flattenNodes(treeData.value)
+    const hit =
+      flat.find((n) => n.kind === 'api' && n.id === numId) ??
+      (stubSearchApiId.value !== null
+        ? flat.find((n) => n.kind === 'api' && n.id === stubSearchApiId.value)
+        : undefined) ??
+      flat.find(
+        (n) =>
+          n.kind === 'api' &&
+          (n.label.toLowerCase().includes(v) ||
+            (n.path?.toLowerCase().includes(v) ?? false)),
+      )
+    if (!hit) return
+    const nodeKey = `api-${hit.id}`
+    const node = treeRef.value?.getNode(nodeKey)
+    let p = node?.parent
+    while (p) {
+      p.expanded = true
+      p = p.parent
+    }
+    treeRef.value?.setCurrentKey(nodeKey)
+    emit('select', hit.id)
+    return
+  }
   const { methodTok, text } = parseSearchTokens(v)
   const hit = flattenNodes(treeData.value).find(
     (n) => {

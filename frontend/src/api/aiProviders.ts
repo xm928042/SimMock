@@ -15,6 +15,8 @@ export interface AIProvider {
   is_enabled: boolean
   sort_order: number
   remark?: string | null
+  /** 服务端托管 Key 是否已配置（GET 永不返回 Key 本体） */
+  has_hosted_key?: boolean
 }
 
 export interface AIProviderPayload {
@@ -22,6 +24,8 @@ export interface AIProviderPayload {
   api_format?: AIProtocol
   base_url: string
   model: string
+  /** 写-only：新建即托管；编辑传空表示不轮换，后端永不回显 */
+  api_key?: string
   default_timeout_s?: number
   default_proxy_url?: string | null
   is_enabled?: boolean
@@ -41,9 +45,10 @@ export function updateAIProvider(id: number, payload: Partial<AIProviderPayload>
 export function deleteAIProvider(id: number) {
   return api.delete(`/api/v1/ai-providers/${id}`)
 }
-export function testAIProvider(id: number, api_key: string, model?: string) {
+export function testAIProvider(id: number, api_key?: string, model?: string) {
   return api.post<{ ok: boolean; detail: string; url: string; models: string[]; tried: string[] }>(
-    `/api/v1/ai-providers/${id}/test`, { api_key, model },
+    `/api/v1/ai-providers/${id}/test`,
+    { ...(api_key ? { api_key } : {}), ...(model ? { model } : {}) },
   )
 }
 
@@ -51,7 +56,8 @@ export interface AIBindingPayload {
   provider_id?: number | null
   name: string
   base_url?: string | null
-  api_key: string
+  /** 写-only：托管活引用可免填，故可选；独立配置新建/复制时必填（页面校验） */
+  api_key?: string
   model?: string | null
   timeout_s?: number | null
   proxy_url?: string | null
@@ -160,4 +166,31 @@ export function revokeDSGrant(presetId: number, projectId: number) {
 }
 export function listGrantedDSPresets(projectId: number) {
   return api.get<DSPreset[]>(`/api/v1/projects/${projectId}/granted-datasource-presets`)
+}
+
+// ---- 用户级授权（托管 Key 配套：普通成员需授权行；owner/admin 短路免查） ----
+export interface AIUserGrant {
+  id: number
+  provider_id: number
+  project_id: number
+  project_name?: string
+  user_id: number
+  username?: string
+  granted_by: number
+}
+export function listAIUserGrants(providerId: number, projectId?: number) {
+  return api.get<AIUserGrant[]>(`/api/v1/ai-providers/${providerId}/user-grants`, {
+    params: projectId != null ? { project_id: projectId } : {},
+  })
+}
+export function grantAIUsers(providerId: number, projectId: number, userIds: number[]) {
+  return api.post<AIUserGrant[]>(`/api/v1/ai-providers/${providerId}/user-grants`, {
+    project_id: projectId,
+    user_ids: userIds,
+  })
+}
+export function revokeAIUserGrant(providerId: number, grantId: number) {
+  return api.delete<{ revoked: boolean }>(
+    `/api/v1/ai-providers/${providerId}/user-grants/${grantId}`,
+  )
 }

@@ -1,9 +1,10 @@
 """AIProvider ORM - 对应 mockplat_ai_providers 表。
 
 系统级 AI 供应商预设（2026-09-13 三级设置体系 Phase 1）：
-- 纯模板，不存 Key：name/api_format/base_url/model/默认超时/默认代理/启用开关/排序
-- Key 只存项目级行（AIConfig.api_key_enc），项目从预设实例化时填写
-- 防系统级 Key 泄露爆炸半径、多项目配额隔离、复用 secret_box
+- name/api_format/base_url/model/默认超时/默认代理/启用开关/排序
+- api_key_enc（0034，nullable）：为空=纯模板（项目从预设实例化时自填 Key，
+  落库到 AIConfig.api_key_enc）；非空=托管可用（secret_box 加密落库，
+  项目活引用跟随使用，免填 Key；任何读接口永不回显）
 """
 
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     Integer,
     String,
+    Text,
 )
 
 from app.db import Base
@@ -37,6 +39,10 @@ class AIProvider(Base):
     model = Column(String(100), nullable=False)
     default_timeout_s = Column(Integer, nullable=False, default=60)
     default_proxy_url = Column(String(500), nullable=True)
+    # 托管 Key（0034，nullable，secret_box 加密落库，任何读接口不回显）：
+    # 为空=纯模板（项目自填 Key）；非空=托管可用（项目活引用免填 Key，
+    # 地址/模型/协议/超时/代理 + Key 全跟系统）。
+    api_key_enc = Column(Text, nullable=True)
     is_enabled = Column(Boolean, nullable=False, default=True)
     sort_order = Column(Integer, nullable=False, default=0)
     remark = Column(String(500), nullable=True)

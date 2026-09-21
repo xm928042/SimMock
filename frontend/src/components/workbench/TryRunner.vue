@@ -139,7 +139,10 @@
             </span>
             <span class="sr-body-toggle">{{ bodyOpen ? '收起' : '展开' }}</span>
           </summary>
-          <pre class="sr-body" :class="'sr-body-' + sendResult.format">{{ sendResult.body || '(空)' }}</pre>
+          <div v-if="sendResult.body" class="sr-body-wrap">
+            <json-tree-view :text="sendResult.body" :format="sendResult.format" />
+          </div>
+          <pre v-else class="sr-body">(空)</pre>
         </details>
       </template>
     </section>
@@ -223,6 +226,7 @@ import type { RequestCtx } from '@/api/template'
 import { getExample, matchTestExample } from '@/api/examples'
 import type { ApiExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
+import JsonTreeView from '@/components/common/JsonTreeView.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
 
@@ -317,7 +321,7 @@ interface SendResp {
   hitRule?: string
 }
 
-const bodyOpen = ref(false)
+const bodyOpen = ref(true)
 
 /** REQ-019：试跑历史（按接口隔离存 localStorage，最近 20 次） */
 interface TryHistoryItem {
@@ -509,6 +513,8 @@ async function onSend() {
       hitExampleId: respHeaders['x-mock-example-id'] ? Number(respHeaders['x-mock-example-id']) : null,
       hitRule: respHeaders['x-mock-matched-rule'] || '',
     }
+    // 每次新发送都展开响应体（与日志/预览默认展开一致）
+    bodyOpen.value = true
     pushHistory({
       t: Date.now(),
       method,
@@ -884,7 +890,13 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
   max-height: 320px;
   overflow: auto;
 }
-.sr-body-json { color: #b5cea8; }
-.sr-body-xml { color: #d7ba7d; }
-.sr-body-html { color: #ce9178; }
+/* 试运行响应体：与日志/预览同一树组件，深色底 */
+.sr-body-wrap {
+  background: #1e1e1e;
+  padding: 10px 12px;
+  border-radius: 4px;
+  margin: 4px 0 0;
+  max-height: 320px;
+  overflow: auto;
+}
 </style>

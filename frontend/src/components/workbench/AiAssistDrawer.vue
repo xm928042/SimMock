@@ -69,7 +69,7 @@
       </div>
       <div class="aa-source-row">
         <span class="aa-source-label">AI 源</span>
-        <ai-source-select v-model="sourceSel" :sources="aiSourcesList" />
+        <ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />
       </div>
 
       <!-- 消息流 -->
@@ -230,24 +230,6 @@
             </el-input>
           </div>
         </el-form-item>
-        <el-form-item label="本次调用微调（可选，不存库）">
-          <el-collapse>
-            <el-collapse-item title="供应商与参数覆盖" name="override">
-              <div class="aa-override-hint">
-                当前生效：{{ currentConfig.name || currentConfig.model || '未配置' }}。
-                以下覆盖仅本次调用有效，留空则用项目队列解析结果。
-              </div>
-              <el-select v-model="overrideBindingId" size="small" placeholder="指定队列配置（默认自动）" clearable style="width: 100%">
-                <el-option v-for="b in sortedQueueBindings" :key="b.id" :value="b.id" :label="`${b.name}（${b.model}）`" />
-              </el-select>
-              <div class="aa-override-row">
-                <el-input v-model="overrideModel" size="small" placeholder="临时模型名（留空用配置值）" />
-                <el-input-number v-model="overrideTemperature" size="small" :min="0" :max="2" :step="0.1" placeholder="温度" controls-position="right" style="width: 110px" />
-                <el-input-number v-model="overrideMaxTokens" size="small" :min="1" :max="32000" :step="500" placeholder="上限" controls-position="right" style="width: 130px" />
-              </div>
-            </el-collapse-item>
-          </el-collapse>
-        </el-form-item>
       </el-form>
 
       <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
@@ -347,7 +329,6 @@ import {
   type AISourceItem,
   type CurrentAIConfig,
 } from '@/api/bank'
-import { listAIBindings, type AIConfig } from '@/api/aiProviders'
 import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
 
 interface ThreadMsg {
@@ -835,31 +816,19 @@ async function loadStatus() {
   } catch {
     aiEnabled.value = false
   }
-  try {
-    queueBindings.value = (await listAIBindings(props.projectId)).data
-  } catch {
-    queueBindings.value = []
-  }
 }
-// 调用级覆盖（仅本次调用，不落库）
-const queueBindings = ref<AIConfig[]>([])
-/** 覆盖下拉与 AI 源下拉同口径：以 is_enabled 为准沉底（稳定排序；is_active 全体 false 无意义，不看它；缺字段视为可用） */
-const sortedQueueBindings = computed(() =>
-  [...queueBindings.value].sort((a, b) =>
-    Number(a.is_enabled === false) - Number(b.is_enabled === false)),
-)
-const overrideBindingId = ref<number | null>(null)
-const overrideModel = ref('')
-const overrideTemperature = ref<number | null>(null)
-const overrideMaxTokens = ref<number | null>(null)
 // 源切换器（Phase 4）：抽屉级状态，默认 default，切会话保留
 const sourceSel = ref<SourceValue>({ kind: 'default', key: 'default:' })
 const aiSourcesList = ref<AISourceItem[]>([])
+const sourcesLoading = ref(false)
 async function loadSources() {
+  sourcesLoading.value = true
   try {
     aiSourcesList.value = (await aiSources(props.projectId)).data.sources
   } catch {
     aiSourcesList.value = []
+  } finally {
+    sourcesLoading.value = false
   }
 }
 loadStatus()
@@ -1111,11 +1080,7 @@ async function onGenerate() {
         sample_vars: { bank, project: {} },
         conversation_id: conversationId.value || undefined,
         ui_lang: navigator.language?.startsWith('zh') ? 'zh' : 'en',
-        binding_id: overrideBindingId.value ?? undefined,
-        model: overrideModel.value.trim() || undefined,
-        temperature: overrideTemperature.value ?? undefined,
-        max_tokens: overrideMaxTokens.value ?? undefined,
-        // 源切换器优先于旧 binding 覆盖（default 不传，后端走正常链路）
+        // 源切换器（default 不传，后端走正常链路；温度/上限走服务端缺省）
         source: sourceSel.value.kind === 'default'
           ? undefined
           : { kind: sourceSel.value.kind, binding_id: sourceSel.value.binding_id ?? undefined },

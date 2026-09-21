@@ -451,3 +451,72 @@ def test_multiple_defaults_first_matching_wins():
     assert select_example([cond, pure], {}, {"q": "2"}) is pure
     # 条件满足时按顺序命中第一个
     assert select_example([cond, pure], {}, {"q": "1"}) is cond
+
+
+def _body_ex(name: str, cond: dict, default: bool = False, order: int = 0) -> ApiExample:
+    now = datetime.now(timezone.utc)
+    ex = ApiExample(api_id=1, name=name, is_default=default, match_body=cond)
+    ex.sort_order = order
+    ex.created_at = now
+    return ex
+
+
+def test_body_contains_X_vs_equal_JX():
+    """用户场景：body 某入参含 X vs 等于 JX，输入 JX 时后者胜（顺序反过来也一样）。"""
+    import json as _json
+
+    body = _json.dumps({"code": "JX"})
+    short = _body_ex("contains-X", {"code": {"operator": "contains", "value": "X"}}, order=1)
+    long = _body_ex("equal-JX", {"code": "JX"}, order=2)
+    assert select_example([short, long], {}, {}, body) is long
+    assert select_example([long, short], {}, {}, body) is long
+
+
+def test_body_contains_X_vs_contains_JX():
+    """同上但 JX 侧也是 contains：值更长者胜。"""
+    import json as _json
+
+    body = _json.dumps({"code": "JX"})
+    short = _body_ex("contains-X", {"code": {"operator": "contains", "value": "X"}}, order=1)
+    long = _body_ex("contains-JX", {"code": {"operator": "contains", "value": "JX"}}, order=2)
+    assert select_example([short, long], {}, {}, body) is long
+
+
+def test_precise_default_beats_vague_non_default_body():
+    """统一排序：精确的 default 应胜过模糊的非 default（旧两档逻辑会误选后者）。"""
+    import json as _json
+
+    body = _json.dumps({"code": "JX"})
+    vague = _body_ex(
+        "vague", {"code": {"operator": "contains", "value": "X"}}, default=False, order=1
+    )
+    precise = _body_ex("precise", {"code": "JX"}, default=True, order=2)
+    assert select_example([vague, precise], {}, {}, body) is precise
+
+
+def test_tie_non_default_beats_default_body():
+    """精确度并列时非 default 优先。"""
+    import json as _json
+
+    body = _json.dumps({"code": "JX"})
+    d = _body_ex("d", {"code": "JX"}, default=True, order=1)
+    s = _body_ex("s", {"code": "JX"}, default=False, order=2)
+    assert select_example([d, s], {}, {}, body) is s
+
+
+def test_build_candidates_order_matches_select():
+    """命中链排序须与真实选择一致：并列时非 default 排前且被选中。"""
+    import json as _json
+
+    from app.routers.examples import _build_candidates
+
+    body = _json.dumps({"code": "JX"})
+    d = _body_ex("d", {"code": "JX"}, default=True, order=1)
+    d.id = 101
+    s = _body_ex("s", {"code": "JX"}, default=False, order=2)
+    s.id = 102
+    chosen = select_example([d, s], {}, {}, body)
+    assert chosen is s
+    cands = _build_candidates([d, s], {}, {}, body, {}, chosen.id)
+    assert [c.example_name for c in cands] == ["s", "d"]
+    assert [c.selected for c in cands] == [True, False]

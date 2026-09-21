@@ -20,7 +20,40 @@ from typing import Any
 
 import httpx
 
+from app.errors import AppError, ErrorCode
+
 logger = logging.getLogger(__name__)
+
+
+async def _ensure_probe_allowed(base_url: str, api_key: str) -> str:
+    """探测入口守卫（S3）：空 Key 直接 400；出站地址过 SSRF 检查。
+
+    返回待探测的 /chat/completions 全地址。拦截时抛 400 业务错
+    （调用方透出，不吞成"不支持"），文案保持通用不带供应商名。
+    """
+    if not (api_key or "").strip():
+        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
+    base = (base_url or "").rstrip("/")
+    url = f"{base}/chat/completions"
+    from app.services.ai_assist import _check_outbound_url
+
+    ok, reason = await _check_outbound_url(url)
+    if not ok:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"AI 服务地址不可用：{reason}"
+        )
+    return url
+
+
+async def _ensure_url_allowed(url: str) -> None:
+    """单 URL 守卫（供 _probe_one 直调复用；拦截抛 400）。"""
+    from app.services.ai_assist import _check_outbound_url
+
+    ok, reason = await _check_outbound_url(url)
+    if not ok:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"AI 服务地址不可用：{reason}"
+        )
 
 # 单个探测请求超时与总体上限（并行 → 总耗时 ≈ 单请求上限）
 PROBE_TIMEOUT_S = 5
@@ -57,17 +90,21 @@ def _probe_payload(model: str, extra: dict) -> dict:
 async def probe_thinking(
     base_url: str, api_key: str, model: str, api_format: str = "openai_chat",
 ) -> dict[str, Any]:
-    """探测思考开关支持情况。任何异常都被吞掉——绝不影响生成。
+    """探测思考开关支持情况。探测本身的异常被吞掉——绝不影响生成；
+    但空 Key / SSRF 拦截属配置错误，直接抛 400（调用方透出）。
 
     返回：{"supported": bool, "format": str|None, "probed": {...各格式结果...}}
 
-    探测矩阵本就是 chat/completions 参数：非 OpenAI 对话协议直接返回不支持
+    探测矩阵本就是 chat/completions 参数：非对话协议直接返回不支持
     （AI 生成照常可用，只是不开思考开关）。
     """
     if str(api_format or "").strip().lower() != "openai_chat":
+        # 非对话协议不探测，但空 Key 仍属配置错误
+        if not (api_key or "").strip():
+            raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
         return {"supported": False, "format": None, "probed": {}}
+    url = await _ensure_probe_allowed(base_url, api_key)
     base = (base_url or "").rstrip("/")
-    url = f"{base}/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     probed: dict[str, dict[str, bool]] = {}
 
@@ -139,7 +176,17 @@ async def probe_thinking(
 
 
 async def _probe_one(url: str, api_key: str, model: str, extra: dict) -> bool:
-    """单次探测：参数 + 最小请求 → 200 即通过。异常 = 失败。"""
+    """单次探测：参数 + 最小请求 → 200 即通过。异常 = 失败。
+
+    出站前过 SSRF 检查：被拦截直接返回 False（不发起请求）；
+    空 Key 同样返回 False（调用方入口已 400，此处兜底不抛错）。
+    """
+    if not (api_key or "").strip():
+        return False
+    try:
+        await _ensure_url_allowed(url)
+    except AppError:
+        return False
     try:
         async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_S) as client:
             r = await client.post(
@@ -173,12 +220,20 @@ async def ai_fallback_params(base_url: str, api_key: str, model: str) -> dict | 
     """AI 兜底：问模型自身"如何开关思考模式"，返回 {"off": 参数, "on": 参数} 或 None。
 
     AI 输出必须实测验证后才采信（防幻觉）；失败返回 None（不影响生成）。
+    出站前过 SSRF 检查：被拦截/空 Key 返回 None（不发起请求）。
     """
+    if not (api_key or "").strip():
+        return None
+    base = (base_url or "").rstrip("/")
+    try:
+        await _ensure_url_allowed(f"{base.rstrip('/')}/chat/completions")
+    except AppError:
+        return None
     system = (
         '你是 API 文档专家。请输出调用模型时控制思考模式（reasoning/thinking）'
         '开关的请求参数。只输出一个 JSON 对象，不要任何解释：\n'
         '{"disable_params": <关闭思考的参数对象>, "enable_params": <开启思考的参数对象>}\n'
-        '示例（智谱格式）：{"disable_params": {"thinking": {"type": "disabled"}}, '
+        '示例：{"disable_params": {"thinking": {"type": "disabled"}}, '
         '"enable_params": {"thinking": {"type": "enabled"}}}\n'
         '若该模型没有思考开关，输出 {"none": true}'
     )

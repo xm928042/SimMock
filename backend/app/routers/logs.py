@@ -3,11 +3,10 @@
 接口设计：
 - 列表：GET    /api/v1/projects/{project_id}/logs        （多条件筛选 + 分页）
 - 详情：GET    /api/v1/logs/{log_id}
-- 统计：GET    /api/v1/projects/{project_id}/logs/stats
 - 清理：DELETE /api/v1/projects/{project_id}/logs        （手动，不自动 TTL）
 
 权限：
-- 列表 / 详情 / 统计：项目成员（含公开项目）
+- 列表 / 详情：项目成员（含公开项目）
 - 清理：仅 owner（避免误删历史排查数据）
 
 详情接口拿到 log 后还会校验关联项目权限，避免猜测 ID 越权。
@@ -36,7 +35,7 @@ from app.models.project import Project
 from app.models.request_log import RequestLog
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
-from app.schemas.log import LogBrief, LogDeleteResult, LogDetail, LogStats
+from app.schemas.log import LogBrief, LogDeleteResult, LogDetail
 
 router = APIRouter()
 
@@ -222,127 +221,6 @@ async def get_log_detail(
         # 未命中日志：仅校验当前用户已登录（上方已 Depends(get_current_user)）
         pass
     return log
-
-
-@router.get(
-    "/projects/{project_id}/logs/stats",
-    response_model=LogStats,
-)
-async def log_stats(
-    project: Annotated[Project, Depends(require_member)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> LogStats:
-    """日志统计：总数 / 最早 / 最近 / 体积估算。"""
-    total = (
-        await session.execute(
-            select(func.count(RequestLog.id)).where(
-                RequestLog.project_id == project.id
-            )
-        )
-    ).scalar_one()
-
-    earliest = (
-        await session.execute(
-            select(func.min(RequestLog.created_at)).where(
-                RequestLog.project_id == project.id
-            )
-        )
-    ).scalar_one()
-    latest = (
-        await session.execute(
-            select(func.max(RequestLog.created_at)).where(
-                RequestLog.project_id == project.id
-            )
-        )
-    ).scalar_one()
-
-    # 估算 body 占用：request_body + response_body 的字节数之和
-    # 用 length() 函数，跨 MySQL/SQLite 都可用
-    size_expr = func.coalesce(
-        func.sum(
-            func.coalesce(func.length(RequestLog.request_body), 0)
-            + func.coalesce(func.length(RequestLog.response_body), 0)
-        ),
-        0,
-    )
-    size = (
-        await session.execute(
-            select(size_expr).where(
-                RequestLog.project_id == project.id
-            )
-        )
-    ).scalar_one()
-
-    def _scope(stmt):
-        return stmt.where(
-            RequestLog.project_id == project.id
-        )
-
-    matched_count = (
-        await session.execute(
-            _scope(select(func.count(RequestLog.id))).where(
-                RequestLog.matched_rule.notin_(["not_found_api", "not_matched"])
-            )
-        )
-    ).scalar_one()
-    unmatched_count = total - matched_count
-    s2xx = (
-        await session.execute(
-            _scope(select(func.count(RequestLog.id))).where(
-                RequestLog.response_status >= 200, RequestLog.response_status < 300
-            )
-        )
-    ).scalar_one()
-    s4xx = (
-        await session.execute(
-            _scope(select(func.count(RequestLog.id))).where(
-                RequestLog.response_status >= 400, RequestLog.response_status < 500
-            )
-        )
-    ).scalar_one()
-    s5xx = (
-        await session.execute(
-            _scope(select(func.count(RequestLog.id))).where(RequestLog.response_status >= 500)
-        )
-    ).scalar_one()
-    avg_lat = (
-        await session.execute(_scope(select(func.avg(RequestLog.latency_ms))))
-    ).scalar_one()
-    slow_rows = (
-        await session.execute(
-            _scope(
-                select(RequestLog.request_path, RequestLog.latency_ms)
-                .order_by(RequestLog.latency_ms.desc())
-                .limit(5)
-            )
-        )
-    ).all()
-    miss_rows = (
-        await session.execute(
-            _scope(
-                select(RequestLog.request_path, func.count(RequestLog.id).label("n"))
-                .where(RequestLog.matched_rule.in_(["not_found_api", "not_matched"]))
-                .group_by(RequestLog.request_path)
-                .order_by(func.count(RequestLog.id).desc())
-                .limit(5)
-            )
-        )
-    ).all()
-
-    return LogStats(
-        total=total,
-        earliest_at=earliest,
-        latest_at=latest,
-        estimated_bytes=int(size or 0),
-        matched_count=matched_count,
-        unmatched_count=unmatched_count,
-        status_2xx=s2xx,
-        status_4xx=s4xx,
-        status_5xx=s5xx,
-        avg_latency_ms=round(float(avg_lat or 0), 1),
-        top_slow=[{"path": p, "latency_ms": ms} for p, ms in slow_rows],
-        top_miss=[{"path": p, "count": n} for p, n in miss_rows],
-    )
 
 
 @router.post(

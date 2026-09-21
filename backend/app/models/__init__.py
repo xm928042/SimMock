@@ -18,6 +18,8 @@ from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
 from app.models.ai_config import AIConfig
 from app.models.ai_provider import AIProvider
+from app.models.preset_grant import AIProviderGrant, DataSourcePresetGrant
+from app.models.ai_provider_user_grant import AIProviderUserGrant
 from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.system_setting import SystemSetting
 
@@ -38,6 +40,9 @@ __all__ = [
     "BankVariable",
     "AIConfig",
     "AIProvider",
+    "AIProviderGrant",
+    "DataSourcePresetGrant",
+    "AIProviderUserGrant",
     "AIConversation",
     "AIMessage",
     "SystemSetting",

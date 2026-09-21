@@ -7,7 +7,7 @@
     <el-input
       v-model="keyword"
       size="small"
-      placeholder="全站搜索"
+      placeholder="搜索项目 / 接口 / 模板…"
       clearable
       @input="onInput"
       @keyup.enter="doSearch"
@@ -129,7 +129,11 @@ async function goApi(a: { id: number; project_id: number }) {
 async function goExample(e: { id: number; api_id: number; project_id: number | null }) {
   showResults.value = false
   if (!e.project_id) return
-  router.push({ name: 'workbench-api', params: { id: e.project_id, apiId: e.api_id } })
+  router.push({
+    name: 'workbench-api',
+    params: { id: e.project_id, apiId: e.api_id },
+    query: { exampleId: String(e.id) },
+  })
 }
 
 function goLog(l: { id: number; project_id: number | null }) {

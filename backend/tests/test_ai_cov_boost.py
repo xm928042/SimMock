@@ -105,6 +105,12 @@ class _ProbeClient:
 def _patch_probe(monkeypatch, status=200, fallback_body=None):
     monkeypatch.setattr(tp_mod.httpx, "AsyncClient",
                         lambda timeout=None: _ProbeClient(status, fallback_body))
+    # S3：探测入口先过出站 SSRF 检查；单测用假地址需放行守卫（只 mock 网络层不够）
+    monkeypatch.setattr(ai_mod, "_check_outbound_url", _allow_url)
+
+
+async def _allow_url(url):
+    return True, ""
 
 
 async def test_probe_all200_supported_first_format(monkeypatch):
@@ -153,12 +159,14 @@ async def test_probe_one_ok_and_err():
     assert await tp_mod._probe_one.__wrapped__ if False else True
     import unittest.mock as _m
 
-    with _m.patch.object(tp_mod.httpx, "AsyncClient",
-                         lambda timeout=None: _ProbeClient(200)):
-        assert await tp_mod._probe_one("https://x", "k", "m", {}) is True
-    with _m.patch.object(tp_mod.httpx, "AsyncClient",
-                         lambda timeout=None: _ProbeClient(404)):
-        assert await tp_mod._probe_one("https://x", "k", "m", {}) is False
+    # S3：_probe_one 先过 SSRF 守卫；假地址需放行否则直接 False
+    with _m.patch.object(ai_mod, "_check_outbound_url", new=_allow_url):
+        with _m.patch.object(tp_mod.httpx, "AsyncClient",
+                             lambda timeout=None: _ProbeClient(200)):
+            assert await tp_mod._probe_one("https://x", "k", "m", {}) is True
+        with _m.patch.object(tp_mod.httpx, "AsyncClient",
+                             lambda timeout=None: _ProbeClient(404)):
+            assert await tp_mod._probe_one("https://x", "k", "m", {}) is False
 
     class _Boom:
         async def __aenter__(self):
@@ -183,19 +191,21 @@ def test_parse_ai_params_matrix():
 async def test_ai_fallback_params_matrix(monkeypatch):
     import unittest.mock as _m
 
-    # 非 200 → None
-    with _m.patch.object(tp_mod.httpx, "AsyncClient", lambda timeout=None: _ProbeClient(500)):
-        assert await tp_mod.ai_fallback_params("https://x", "k", "m") is None
-    # 200 但内容无 JSON → None
-    with _m.patch.object(tp_mod.httpx, "AsyncClient",
-                         lambda timeout=None: _ProbeClient(200, fallback_body="纯文本无json")):
-        assert await tp_mod.ai_fallback_params("https://x", "k", "m") is None
-    # 200 且合法 → 解析
-    body = _json.dumps({"disable_params": {"a": 1}, "enable_params": {"a": 2}})
-    with _m.patch.object(tp_mod.httpx, "AsyncClient",
-                         lambda timeout=None: _ProbeClient(200, fallback_body=body)):
-        assert await tp_mod.ai_fallback_params("https://x", "k", "m") == {
-            "off": {"a": 1}, "on": {"a": 2}}
+    # S3：兜底同样先过 SSRF 守卫；全部分支放行守卫后只 mock 网络层
+    with _m.patch.object(ai_mod, "_check_outbound_url", new=_allow_url):
+        # 非 200 → None
+        with _m.patch.object(tp_mod.httpx, "AsyncClient", lambda timeout=None: _ProbeClient(500)):
+            assert await tp_mod.ai_fallback_params("https://x", "k", "m") is None
+        # 200 但内容无 JSON → None
+        with _m.patch.object(tp_mod.httpx, "AsyncClient",
+                             lambda timeout=None: _ProbeClient(200, fallback_body="纯文本无json")):
+            assert await tp_mod.ai_fallback_params("https://x", "k", "m") is None
+        # 200 且合法 → 解析
+        body = _json.dumps({"disable_params": {"a": 1}, "enable_params": {"a": 2}})
+        with _m.patch.object(tp_mod.httpx, "AsyncClient",
+                             lambda timeout=None: _ProbeClient(200, fallback_body=body)):
+            assert await tp_mod.ai_fallback_params("https://x", "k", "m") == {
+                "off": {"a": 1}, "on": {"a": 2}}
     # 网络异常 → None
     class _Boom:
         async def __aenter__(self):
@@ -221,6 +231,8 @@ async def test_try_one_exception_path(monkeypatch):
             raise RuntimeError("net down")
 
     monkeypatch.setattr(tp_mod.httpx, "AsyncClient", lambda timeout=None: _BoomPost())
+    # S3：先放行入口 SSRF 守卫，否则假地址在 try_one 之前就 400
+    monkeypatch.setattr(ai_mod, "_check_outbound_url", _allow_url)
     orig = tp_mod.ai_fallback_params
 
     async def _none(*a, **k):
@@ -238,6 +250,62 @@ def test_probe_payload_shape():
     p = tp_mod._probe_payload("mm", {"enable_thinking": True})
     assert p["model"] == "mm" and p["enable_thinking"] is True
     assert "json" in p["messages"][0]["content"]
+
+
+# ================= S3：探测入口 SSRF 守卫 + 空 Key 400 =================
+
+
+async def test_probe_empty_key_400():
+    """空 Key 直接 400（不发起任何探测；非对话协议同样拦截）。"""
+    with pytest.raises(AppError) as e:
+        await tp_mod.probe_thinking("https://api.example.com/v1", "  ", "m")
+    assert e.value.code == ErrorCode.BAD_REQUEST.value
+    with pytest.raises(AppError) as e2:
+        await tp_mod.probe_thinking("https://api.example.com/v1", "", "m",
+                                    "anthropic")
+    assert e2.value.code == ErrorCode.BAD_REQUEST.value
+
+
+async def test_probe_ssrf_blocked_400_zero_outbound(monkeypatch):
+    """SSRF 拦截抛 400 且零出站请求（计数器证明未调 httpx）。"""
+    async def _blocked(url):
+        return False, "私网/环回地址，SSRF 防护"
+
+    monkeypatch.setattr(ai_mod, "_check_outbound_url", _blocked)
+    sent = []
+
+    class _Spy:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            sent.append(url)
+            return _Resp(200, "x")
+
+    monkeypatch.setattr(tp_mod.httpx, "AsyncClient",
+                        lambda timeout=None: _Spy())
+    with pytest.raises(AppError) as e:
+        await tp_mod.probe_thinking("http://127.0.0.1:9/v1", "k", "m")
+    assert e.value.code == ErrorCode.BAD_REQUEST.value
+    assert sent == []
+
+
+async def test_probe_one_and_fallback_blocked_no_outbound(monkeypatch):
+    """内部单次探测/兜底被拦截时吞成失败（False/None），不抛错不影响生成。"""
+    async def _blocked(url):
+        return False, "私网/环回地址，SSRF 防护"
+
+    monkeypatch.setattr(ai_mod, "_check_outbound_url", _blocked)
+    assert await tp_mod._probe_one(
+        "http://127.0.0.1:9/v1/chat/completions", "k", "m", {}) is False
+    assert await tp_mod.ai_fallback_params(
+        "http://127.0.0.1:9/v1", "k", "m") is None
+    # 空 Key 同样兜底失败（入口已 400，此处不抛）
+    assert await tp_mod._probe_one(
+        "http://127.0.0.1:9/v1/chat/completions", " ", "m", {}) is False
 
 
 # ================= 纯函数缺口 =================
@@ -1295,7 +1363,7 @@ async def _mk_proj(session, code, username):
 
 
 async def test_resolve_override_binding(session, ai_env):
-    """调用覆盖：binding_id 指定行 + 模型覆盖，source=override。"""
+    """用户 binding 覆盖已删除：残留 binding 键被忽略，回落正常链路（队列行本身）。"""
     from app.models.ai_config import AIConfig
     from app.services.secret_box import encrypt_secret
 
@@ -1308,9 +1376,9 @@ async def test_resolve_override_binding(session, ai_env):
     await session.refresh(cfg)
     s = await ai_mod.resolve_ai_settings(
         session, p.id, {"binding_id": cfg.id, "model": "m-override"})
-    assert s.source == "override" and s.model == "m-override"
+    assert s.source == "queue" and s.model == "m1"
     assert s.ai_config_id == cfg.id
-    # binding 坏 Key → 忽略覆盖，回退队列（同行 is_enabled 默认 True，坏 Key 跳过 → 落到 env）
+    # 坏 Key 行同样回落（同行坏 Key 跳过 → 落到 env）
     cfg.api_key_enc = "not-cipher"
     await session.commit()
     s2 = await ai_mod.resolve_ai_settings(session, p.id, {"binding_id": cfg.id})
@@ -1318,7 +1386,10 @@ async def test_resolve_override_binding(session, ai_env):
 
 
 async def test_resolve_override_adhoc(session):
-    """纯临时代理覆盖（无 binding，自带三件套）。"""
+    """内部临时代理保留：system/env 强制层 + 源切换锁入的三件套仍走 override。
+
+    （用户调用覆盖已删除；本分支是 resolve 内部管道，误删则源切换全断。）
+    """
     s = await ai_mod.resolve_ai_settings(session, 1, {
         "base_url": "https://adhoc/v1", "api_key": "k", "model": "m-adhoc"})
     assert s.source == "override" and s.model == "m-adhoc"

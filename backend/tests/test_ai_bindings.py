@@ -103,9 +103,10 @@ async def test_providers_crud_and_test(session, monkeypatch):
         r = await c.post(f"/api/v1/ai-providers/{pid}/test",
                          headers=_bearer("root"), json={"api_key": "k"})
         assert r.status_code == 200, r.text
-        # 删除 + 删不存在 404
+        # 删除（显式置空引用行 + 返回影响数；无引用时为 0）+ 删不存在 404
         r = await c.delete(f"/api/v1/ai-providers/{pid}", headers=_bearer("root"))
-        assert r.status_code == 204, r.text
+        assert r.status_code == 200, r.text
+        assert r.json() == {"deleted": True, "nullified_bindings": 0}, r.text
         r = await c.delete("/api/v1/ai-providers/999999", headers=_bearer("root"))
         assert r.status_code == 404, r.text
 
@@ -185,15 +186,12 @@ async def test_probe_thinking_requires_manage(session):
         assert r.status_code == 403, r.text
 
 
-async def test_assist_override_binding_end_to_end(session, monkeypatch):
-    """assist override：binding_id 指定 + 模型覆盖，全链路。"""
-    from app.models.ai_provider import AIProvider
+async def test_assist_override_binding_end_to_end(session, ai_env, monkeypatch):
+    """用户调用覆盖已删除：binding_id/model 残留字段被静默忽略，走正常链路。
 
+    源切换请用 source（见 test_template_assist_source_binding_and_fallback）。
+    """
     _, _, p = await _seed(session)
-    prov = AIProvider(name="P", base_url="https://p/v1", model="pm")
-    session.add(prov)
-    await session.commit()
-    await session.refresh(prov)
     import app.services.ai_assist as ai_mod
     import json as _json
 
@@ -207,22 +205,22 @@ async def test_assist_override_binding_end_to_end(session, monkeypatch):
     monkeypatch.setattr(ai_mod, "_call_llm", _fake_llm)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         H = _bearer("root")
-        # Q1 显式授权：先授权再实例化
-        r = await c.post(f"/api/v1/ai-providers/{prov.id}/grants", headers=H,
-                         json={"project_ids": [p.id]})
-        assert r.status_code == 201, r.text
         r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings", headers=H, json={
-            "provider_id": prov.id, "name": "B1", "api_key": "sk1"})
+            "name": "B1", "api_key": "sk1", "base_url": "https://b1/v1",
+            "model": "bm"})
+        assert r.status_code == 201, r.text
         bid = r.json()["id"]
+        # 旧覆盖字段随请求发送：被忽略（extra=ignore），走队列行本身
         r = await c.post(f"/api/v1/projects/{p.id}/ai/template-assist", headers=H,
                          json={"intent": "做模板", "binding_id": bid,
                                "model": "m-override"})
         assert r.status_code == 200, r.text
         assert r.json()["render_ok"] is True
-    assert seen["model"] == "m-override" and seen["source"] == "override"
+    assert seen["model"] == "bm" and seen["source"] == "queue"
 
 
 async def test_ds_presets_crud_and_permissions(session):
+
     """数据源预设：读放行登录用户，写仅管理员；非法类型 400。"""
     from app.models.datasource_preset import DataSourcePreset
 
@@ -263,3 +261,153 @@ async def test_ds_presets_crud_and_permissions(session):
         assert r.status_code == 204, r.text
         r = await c.delete("/api/v1/datasource-presets/999999", headers=H)
         assert r.status_code == 404, r.text
+
+
+# ---- B2：断开通路（一次 update 翻 follow_preset=false 并写入本行 Key） ----
+
+
+async def _mk_hosted_prov(c, H, name="hosted", key="hosted-k"):
+    r = await c.post("/api/v1/ai-providers", headers=H, json={
+        "name": name, "base_url": "https://h/v1", "model": "hm",
+        "api_key": key})
+    assert r.status_code == 201, r.text
+    assert r.json()["has_hosted_key"] is True
+    return r.json()["id"]
+
+
+async def _mk_exempt_binding(c, H, p, prov_id, name="exempt"):
+    r = await c.post(f"/api/v1/ai-providers/{prov_id}/grants", headers=H,
+                     json={"project_ids": [p.id]})
+    assert r.status_code == 201, r.text
+    r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings", headers=H,
+                     json={"provider_id": prov_id, "name": name})
+    assert r.status_code == 201, r.text
+    assert r.json()["follow_preset"] is True
+    return r.json()["id"]
+
+
+async def test_binding_disconnect_write_key_plaintext(session):
+    """B2 明文：托管免填行一次 update 断开并写入本行 Key；其余 Key 场景全 400。"""
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import decrypt_secret
+
+    _, _, p = await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        prov = await _mk_hosted_prov(c, H)
+        bid = await _mk_exempt_binding(c, H, p, prov)
+        # 断开不带 Key → 400（托管行本行无 Key，成坏行）
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+                        headers=H, json={"follow_preset": False})
+        assert r.status_code == 400, r.text
+        # 非断开场景传 Key → 400
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+                        headers=H, json={"api_key": "k"})
+        assert r.status_code == 400, r.text
+        # 断开带空 Key → 400
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+                        headers=H, json={"follow_preset": False, "api_key": "  "})
+        assert r.status_code == 400, r.text
+        # 断开 + 写 Key → 200，一次翻转
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+                        headers=H, json={"follow_preset": False, "api_key": "mykey"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["follow_preset"] is False
+        assert body["has_hosted_key"] is True
+        assert "mykey" not in r.text
+        row = await session.get(AIConfig, bid)
+        assert decrypt_secret(row.api_key_enc) == "mykey"
+        # 快照行再传 Key（轮换）→ 400，走复制新建
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+                        headers=H, json={"follow_preset": False, "api_key": "k2"})
+        assert r.status_code == 400, r.text
+        row = await session.get(AIConfig, bid)
+        assert decrypt_secret(row.api_key_enc) == "mykey"  # 未被覆盖
+
+
+async def test_binding_disconnect_write_key_cipher(session):
+    """B2 密文：RSA 加密通道同样一次断开写入；缺 follow 翻转则 400。"""
+    import base64
+
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import decrypt_secret
+
+    def _enc(pub_b64: str, plain: str) -> str:
+        pub = serialization.load_der_public_key(base64.b64decode(pub_b64))
+        return base64.b64encode(pub.encrypt(
+            plain.encode(),
+            padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                         algorithm=hashes.SHA256(), label=None))).decode()
+
+    _, _, p = await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        prov = await _mk_hosted_prov(c, H, name="hosted2")
+        bid = await _mk_exempt_binding(c, H, p, prov, name="exempt2")
+        pub = (await c.get("/api/v1/auth/pubkey")).json()
+        cipher = _enc(pub["public_key"], "cipherkey")
+        # 密文但不断开 → 400
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H,
+                        json={"api_key_cipher": cipher, "key_id": pub["key_id"]})
+        assert r.status_code == 400, r.text
+        # 密文 + 断开 → 200，落库解密后加密存储
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H,
+                        json={"follow_preset": False,
+                              "api_key_cipher": cipher, "key_id": pub["key_id"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["follow_preset"] is False
+        assert "cipherkey" not in r.text
+        row = await session.get(AIConfig, bid)
+        assert decrypt_secret(row.api_key_enc) == "cipherkey"
+
+
+# ---- G2：托管标记按有效 Key 计算（空标记视为无） ----
+
+
+async def test_provider_empty_mark_not_hosted(session):
+    """G2：encrypt("") 空标记密文非空串，但解密为空 → has_hosted_key 必须 False。"""
+    from app.models.ai_provider import AIProvider
+
+    _, _, _ = await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        r = await c.post("/api/v1/ai-providers", headers=H, json={
+            "name": "HP", "base_url": "https://h/v1", "model": "m",
+            "api_key": "real-k"})
+        assert r.json()["has_hosted_key"] is True
+        pid = r.json()["id"]
+        # 手工置空标记（托管免填行同类密文）：读接口必须报无托管
+        prow = await session.get(AIProvider, pid)
+        prow.api_key_enc = encrypt_secret("")
+        await session.commit()
+        r = await c.get("/api/v1/ai-providers", headers=H)
+        got = next(i for i in r.json() if i["id"] == pid)
+        assert got["has_hosted_key"] is False, r.text
+
+
+# ---- G5：删除预设显式置空引用行并返回影响数 ----
+
+
+async def test_delete_provider_nullifies_refs_and_counts(session):
+    """G5：引用行保留且 provider_id 置 NULL；返回置空数；无引用为 0。"""
+    _, _, p = await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        prov = await _mk_hosted_prov(c, H, name="todel")
+        bid = await _mk_exempt_binding(c, H, p, prov, name="keepme")
+        r = await c.delete(f"/api/v1/ai-providers/{prov}", headers=H)
+        assert r.status_code == 200, r.text
+        assert r.json() == {"deleted": True, "nullified_bindings": 1}, r.text
+        # 行保留、引用置空
+        r = await c.get(f"/api/v1/projects/{p.id}/ai-bindings", headers=H)
+        assert r.status_code == 200, r.text
+        kept = next(b for b in r.json() if b["id"] == bid)
+        assert kept["provider_id"] is None
+        # 无引用删除计数为 0
+        prov2 = await _mk_hosted_prov(c, H, name="lonely")
+        r = await c.delete(f"/api/v1/ai-providers/{prov2}", headers=H)
+        assert r.json() == {"deleted": True, "nullified_bindings": 0}, r.text

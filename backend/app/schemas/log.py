@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 
 class LogBrief(BaseModel):
@@ -55,25 +55,6 @@ class LogDetail(BaseModel):
     client_ip: str | None
     matched_rule: str | None
     created_at: datetime
-
-
-class LogStats(BaseModel):
-    """日志统计信息。"""
-
-    total: int
-    earliest_at: datetime | None
-    latest_at: datetime | None
-    # 估算大小（粗略：body 字段字节数总和）
-    estimated_bytes: int
-    # REQ-027 看板扩展（无数据时为 0/空）
-    matched_count: int = 0  # 命中模板（matched_rule 非 not_*）
-    unmatched_count: int = 0  # 未命中（not_found_api/not_matched）
-    status_2xx: int = 0
-    status_4xx: int = 0
-    status_5xx: int = 0
-    avg_latency_ms: float = 0
-    top_slow: list[dict[str, Any]] = Field(default_factory=list)  # [{path, latency_ms}]
-    top_miss: list[dict[str, Any]] = Field(default_factory=list)  # [{path, count}]
 
 
 class LogDeleteResult(BaseModel):

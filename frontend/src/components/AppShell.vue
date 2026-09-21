@@ -28,7 +28,7 @@
               <text x="12" y="22" font-family="Arial, sans-serif" font-size="4" font-weight="bold" fill="#ffffff" text-anchor="middle">SimMock</text>
             </svg>
           </span>
-          <span class="logo-text">易摹 SimMock<small>Mock API Platform</small></span>
+          <span class="logo-text">易摹 SimMock</span>
         </router-link>
       </div>
 
@@ -605,12 +605,7 @@ async function onChangePassword() {
   font-weight: 700;
   letter-spacing: -0.01em;
   line-height: 1.25;
-}
-.logo-text small {
-  display: block;
-  font-weight: 500;
-  font-size: 11px;
-  color: var(--mp-color-text-secondary);
+  white-space: nowrap;
 }
 
 /* 当前项目卡：点回工作台（对齐截图：12px 大圆角 + 绿点 + 项目名/编码两行 + 浅绿胶囊） */
