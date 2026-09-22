@@ -1799,10 +1799,15 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     async with _client_for(proxy_url, settings.timeout_s) as client:
         for url in candidates:
             tried.append(url)
+            t0 = _time.time()
             try:
                 resp = await client.post(url, json=payload, headers=headers)
             except httpx.HTTPError as e:
                 last_status, last_text = 0, f"{type(e).__name__}: {e}"
+                logger.warning(
+                    "AI 上游请求异常：model=%s url=%s elapsed=%.1fs err=%.200s",
+                    settings.model, url, _time.time() - t0, last_text,
+                )
                 continue
             if (
                 resp.status_code == 400
@@ -1893,9 +1898,20 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                     "content": content,
                     "reasoning": reasoning,
                 }
+                logger.info(
+                    "AI 上游调用成功：model=%s url=%s elapsed=%.1fs",
+                    settings.model, url, _time.time() - t0,
+                )
                 return content
             last_status, last_text = resp.status_code, resp.text[:300]
     readable = _upstream_detail(last_status, last_text)
+    if last_status == 0:
+        # 连接层失败（超时/断连/拒连）：多为链路或供应商侧波动；频繁 ReadTimeout
+        # 通常是模型生成慢（思考模型/长输出），调大 AI 配置的超时可解
+        readable += (
+            "——连接失败（超时、断连或拒连）。若频繁超时，可能是模型生成慢，"
+            "可在 AI 配置里调大超时；若经网关/代理中转，请检查网关与代理状态"
+        )
     if last_status == 404:
         readable += "——模型或接入点可能不存在：请核对模型名/接入点 ID 是否正确"
     if last_status in (401, 403):
