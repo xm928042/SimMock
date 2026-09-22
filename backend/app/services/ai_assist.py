@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from sqlalchemy import select
@@ -47,6 +47,29 @@ logger = logging.getLogger(__name__)
 
 _MAX_ATTEMPTS = 3
 _MAX_TEMPLATE_CHARS = 20_000
+# 上游网络波动额外重试总额（函数内局部 net_retries 计数，不占主轮次 attempts，不进 AISettings）
+_MAX_NET_RETRIES = 2
+
+
+class ReplyParseError(AppError):
+    """模型回复结构化解析错误（回喂分支用 kind 判定，禁止字符串匹配文案）。
+
+    kind:
+    - not_json: 回复无法解析为 JSON（含代码块/截取兜底全失败）
+    - not_object: JSON 合法但不是对象（null/数组/标量）
+    - think_truncated: 思考未闭合（预算花在思考上，无最终答案）
+    - missing_key: 对象缺少必需交付 key（missing 填缺失的 key 名）
+    """
+
+    def __init__(
+        self,
+        kind: Literal["not_json", "not_object", "think_truncated", "missing_key"],
+        message: str,
+        missing: str | None = None,
+    ):
+        self.kind = kind
+        self.missing = missing
+        super().__init__(ErrorCode.BAD_REQUEST, message)
 
 # 最近一次上游调用的 usage（评测执行器采集用；生产路径仅赋值无消费）
 _last_usage: dict = {}
@@ -947,7 +970,7 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 
 
 def _parse_reply_object(text: str) -> dict[str, Any]:
-    """把模型回复解析成 JSON 对象；失败抛带回复预览的 AppError（可回喂）。
+    """把模型回复解析成 JSON 对象；失败抛 ReplyParseError（可回喂）。
 
     "AI 返回内容无法解析为 JSON"（2026-08-31 用户实测）的三级兜底：
     1. 剥掉思考模型的 <think>...</think> 段（vLLM/ollama/部分代理会把
@@ -961,8 +984,8 @@ def _parse_reply_object(text: str) -> dict[str, Any]:
         if "</think>" not in body:
             # 思考未闭合 = 整个预算花在思考上，最终答案没生成
             logger.warning("AI 回复被思考过程占满（<think> 未闭合）：%.200s", body)
-            raise AppError(
-                ErrorCode.BAD_REQUEST,
+            raise ReplyParseError(
+                "think_truncated",
                 "模型只输出了思考过程（<think> 未闭合）没有最终答案——"
                 "通常是回复被 max_tokens 截断或模型异常，请重试或换模型",
             )
@@ -986,12 +1009,12 @@ def _parse_reply_object(text: str) -> dict[str, Any]:
             logger.warning(
                 "AI 回复不是 JSON 对象（type=%s）：%.200s", type(obj).__name__, body
             )
-            raise AppError(ErrorCode.BAD_REQUEST, "AI 返回内容不是 JSON 对象")
+            raise ReplyParseError("not_object", "AI 返回内容不是 JSON 对象")
         return obj
     preview = re.sub(r"\s+", " ", body)[:120]
     logger.warning("AI 回复无法解析为 JSON 对象：%.200s", body)
-    raise AppError(
-        ErrorCode.BAD_REQUEST,
+    raise ReplyParseError(
+        "not_json",
         f"AI 返回内容无法解析为 JSON（回复预览：{preview}）",
     )
 
@@ -1002,7 +1025,7 @@ def _extract_template_payload(text: str) -> dict[str, str]:
     template = obj.get("template")
     if not template or not isinstance(template, str):
         logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 template 字段")
+        raise ReplyParseError("missing_key", "AI 返回缺少 template 字段", missing="template")
     notes = obj.get("syntax_notes")
     return {
         "template": template[:_MAX_TEMPLATE_CHARS],
@@ -1062,13 +1085,84 @@ def _extract_sql_payload(text: str) -> dict[str, Any]:
     sql = obj.get("sql")
     if not sql or not isinstance(sql, str):
         logger.warning("AI SQL 回复缺少 sql 字段：%.200s", text)
-        raise AppError(ErrorCode.BAD_REQUEST, "AI 返回缺少 sql 字段")
+        raise ReplyParseError("missing_key", "AI 返回缺少 sql 字段", missing="sql")
     capture = obj.get("capture_suggestions") or []
     return {
         "sql": sql.strip()[:8000],
         "explain": str(obj.get("explain") or ""),
         "capture_suggestions": capture if isinstance(capture, list) else [],
     }
+
+
+# 缺 key 回喂附带的最小结构示例（只追加一次；纯格式参考，不含业务内容）
+_TEMPLATE_SHAPE_EXAMPLE_ZH = (
+    '{"template": "{\\"hello\\": \\"${request.query.name}\\"}", '
+    '"explain": "回显 name 参数", '
+    '"syntax_notes": ["request.query 取查询参数"]}'
+)
+_TEMPLATE_SHAPE_EXAMPLE_EN = (
+    '{"template": "{\\"hello\\": \\"${request.query.name}\\"}", '
+    '"explain": "Echo the name parameter", '
+    '"syntax_notes": ["request.query reads query params"]}'
+)
+_SQL_SHAPE_EXAMPLE_ZH = (
+    '{"sql": "SELECT id, name FROM users LIMIT 20", '
+    '"explain": "按需求取列并限行", '
+    '"capture_suggestions": []}'
+)
+
+
+def _parse_refeed_text(
+    e: AppError,
+    *,
+    ui_lang: str = "zh",
+    with_example: bool = False,
+    shape_example_zh: str = "",
+    shape_example_en: str = "",
+    required_zh: str = "",
+    required_en: str = "",
+    optional_zh: str = "",
+    optional_en: str = "",
+    missing_default: str = "template",
+) -> str:
+    """按解析失败类型生成回喂话术（kind 判定，不匹配文案）。
+
+    - missing_key：点名缺失 key 并要求重发完整对象；with_example 时附最小结构示例。
+    - 其余（not_json/not_object/think_truncated）：通用话术，要求只输出一个 JSON 对象。
+    - 模板链路跟随 ui_lang（zh/en）；SQL 链路暂只中文，传默认 zh。
+    """
+    is_en = (ui_lang or "zh").strip().lower() == "en"
+    kind = getattr(e, "kind", None)
+    if kind == "missing_key":
+        missing = getattr(e, "missing", None) or missing_default
+        if is_en:
+            text = (
+                f'Your reply was valid JSON but is missing the required field "{missing}". '
+                f"Resend the complete object with {required_en}; {optional_en}."
+            )
+        else:
+            text = (
+                f'你的回复是合法 JSON，但缺少必需字段 "{missing}"。'
+                f"请重发完整对象，必需含 {required_zh}，{optional_zh}。"
+            )
+        if with_example:
+            example = shape_example_en if is_en else shape_example_zh
+            if example:
+                if is_en:
+                    text += f" Minimal shape (format reference only): {example}"
+                else:
+                    text += f"最小结构示例（仅格式参考）：{example}"
+        return text
+    if is_en:
+        return (
+            f"Your reply could not be parsed: {e.message}. "
+            "Reply with exactly one JSON object only — "
+            "no explanations, no code fences, no thinking trace."
+        )
+    return (
+        f"你的回复无法解析：{e.message}。"
+        "请严格只输出一个 JSON 对象，不要任何解释文字、代码块或思考过程。"
+    )
 
 
 async def _fetch_schema_digest(session: AsyncSession, datasource: Any) -> str:
@@ -1115,6 +1209,8 @@ async def generate_sql(
 
     override 为源切换锁入的内部临时代理（路由层经 resolve_with_source 锁入）；
     user 为可选身份上下文（托管 Key 活引用行需用户级授权）。
+    attempts 口径为有效语义轮次：上游网络波动另有总额预算（_MAX_NET_RETRIES），
+    不占主轮次（纯网络耗尽时 attempts 可为 0，凭 error 后缀与取消区分）。
     """
     from app.services.step_runner import run_db_query, validate_readonly_sql
 
@@ -1150,12 +1246,15 @@ async def generate_sql(
     )
 
     attempts = 0
+    # 上游网络波动额外重试计数（总额，不占主轮次 attempts；见 _MAX_NET_RETRIES）
+    net_retries = 0
+    # 缺 key 示例是否已追加过（只追加一次，避免重复税）
+    example_appended = False
     last_error: str | None = None
     last_sql = ""
     explain = ""
     suggestions: list = []
     while attempts < max_attempts:
-        attempts += 1
         if is_disconnected is not None and await is_disconnected():
             raise GenerationCancelled()
         try:
@@ -1166,8 +1265,20 @@ async def generate_sql(
                     ErrorCode.UPSTREAM,
                     e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
                 )
+            # 上游网络波动：先响应停止再耗预算；不占主轮次、不污染 messages
+            if is_disconnected is not None and await is_disconnected():
+                raise GenerationCancelled()
+            net_retries += 1
+            if net_retries > _MAX_NET_RETRIES:
+                last_error = e.message + f"（上游网络波动，已额外重试{_MAX_NET_RETRIES}次）"
+                logger.warning(
+                    "AI SQL 上游网络连续失败：datasource_id=%s net_retries=%s err=%.200s",
+                    getattr(datasource, "id", None), net_retries, e.message,
+                )
+                break
             last_error = e.message
             continue
+        attempts += 1
         try:
             parsed = _extract_sql_payload(content)
         except AppError as e:
@@ -1177,9 +1288,26 @@ async def generate_sql(
             )
             last_error = e.message
             messages.append({"role": "assistant", "content": content})
-            messages.append(
-                {"role": "user", "content": f"你的回复无法解析：{e.message}。请严格只输出一个 JSON 对象。"}
+            show_example = (
+                getattr(e, "kind", None) == "missing_key"
+                and attempts >= 2 and not example_appended
             )
+            messages.append(
+                {
+                    "role": "user",
+                    "content": _parse_refeed_text(
+                        e,
+                        with_example=show_example,
+                        shape_example_zh=(
+                            _SQL_SHAPE_EXAMPLE_ZH + "（仅格式参考，表名与字段以表结构清单为准）"
+                        ),
+                        required_zh='"sql"（单条 SELECT 语句）',
+                        optional_zh='"explain"/"capture_suggestions" 尽量补齐',
+                        missing_default="sql",
+                    ),
+                }
+            )
+            example_appended = example_appended or show_example
             continue
         last_sql = parsed["sql"]
         explain = parsed["explain"]
@@ -1222,8 +1350,8 @@ async def generate_sql(
             }
         )
     logger.warning(
-        "AI SQL 生成最终失败：attempts=%s datasource_id=%s err=%.500s",
-        attempts, getattr(datasource, "id", None), last_error,
+        "AI SQL 生成最终失败：attempts=%s net_retries=%s datasource_id=%s err=%.500s",
+        attempts, net_retries, getattr(datasource, "id", None), last_error,
     )
     return {
         "sql": last_sql,
@@ -2023,6 +2151,8 @@ async def assist(
     history：会话历史（[{role, content}]），支持会话式继续修复。
     返回 {template, explain, syntax_notes, render_ok, sample_output, error, attempts}。
     只有 render_ok=True 才代表模板已经本地真实渲染通过。
+    attempts 口径为有效语义轮次：上游网络波动另有总额预算（_MAX_NET_RETRIES），
+    不占主轮次（纯网络耗尽时 attempts 可为 0，凭 error 后缀与取消区分）。
 
     is_disconnected：可选异步回调（每轮循环开始检查客户端是否已断开），
     断开则抛 GenerationCancelled——"停止生成"的后端协作式取消。
@@ -2040,7 +2170,7 @@ async def assist(
     max_attempts = max(1, min(max_attempts, 5))
 
     # 历史/配置的读查询在此已完成：提交以释放连接，避免 LLM 长调用
-    # （最长 5 轮 × timeout_s × 候选 URL）期间占死连接池（pool_size=5）
+    # （最长 主轮次 × timeout_s，另有总额网络重试；见 _MAX_NET_RETRIES）期间占死连接池（pool_size=5）
     await session.commit()
     messages: list[dict[str, str]] = [
         {"role": "system", "content": build_system_prompt(intent=intent, ui_lang=ui_lang)}
@@ -2057,14 +2187,16 @@ async def assist(
     )
 
     attempts = 0
+    # 上游网络波动额外重试计数（总额，不占主轮次 attempts；见 _MAX_NET_RETRIES）
+    net_retries = 0
+    # 缺 key 示例是否已追加过（只追加一次，避免重复税）
+    example_appended = False
     last_error: str | None = None
     prev_err: str | None = None
     last_template: str | None = None
     last_syntax_notes: list[str] = []
     explain = ""
     while attempts < max_attempts:
-        attempts += 1
-        _set_progress(status_key, "generating", attempts, max_attempts)
         if is_disconnected is not None and await is_disconnected():
             raise GenerationCancelled()
         try:
@@ -2078,22 +2210,55 @@ async def assist(
                     e.message + "；该错误重试不会好转，请先在「数据银行 → AI 配置」修正",
                 )
             # 上游 5xx / 429 / 网络：可重试（不追加重复 user 消息，
-            # 避免产生连续同 role 序列；原指令仍在历史中）
+            # 避免产生连续同 role 序列；原指令仍在历史中）。
+            # 先响应停止再耗预算；不占主轮次、不污染 messages；刷新进度防 stalled 误报。
+            if is_disconnected is not None and await is_disconnected():
+                raise GenerationCancelled()
+            net_retries += 1
+            if net_retries > _MAX_NET_RETRIES:
+                last_error = e.message + f"（上游网络波动，已额外重试{_MAX_NET_RETRIES}次）"
+                logger.warning(
+                    "AI 模板上游网络连续失败：project_id=%s net_retries=%s err=%.200s",
+                    project_id, net_retries, e.message,
+                )
+                break
             last_error = e.message
+            _set_progress(status_key, "generating", attempts, max_attempts)
             continue
+        attempts += 1
+        _set_progress(status_key, "generating", attempts, max_attempts)
         try:
             parsed = _extract_template_payload(content)
         except AppError as e:
-            # 模型输出不是合法 JSON：回喂要求严格输出 JSON（不算致命）
+            # 解析失败回喂（不算致命）：按 kind 精准话术，缺 key 第二轮起附最小示例
             logger.warning(
                 "AI 模板回复无法解析（第 %s/%s 轮）：%.200s",
                 attempts, max_attempts, content,
             )
             last_error = e.message
             messages.append({"role": "assistant", "content": content})
-            messages.append(
-                {"role": "user", "content": f"你的回复无法解析：{e.message}。请严格只输出一个 JSON 对象，不要任何解释文字。"}
+            show_example = (
+                getattr(e, "kind", None) == "missing_key"
+                and attempts >= 2 and not example_appended
             )
+            messages.append(
+                {
+                    "role": "user",
+                    "content": _parse_refeed_text(
+                        e,
+                        ui_lang=ui_lang,
+                        with_example=show_example,
+                        shape_example_zh=_TEMPLATE_SHAPE_EXAMPLE_ZH,
+                        shape_example_en=_TEMPLATE_SHAPE_EXAMPLE_EN,
+                        required_zh='"template"（完整模板字符串）',
+                        required_en='"template" (the full template string)',
+                        optional_zh='"explain"/"syntax_notes" 尽量补齐',
+                        optional_en='include "explain"/"syntax_notes" as well',
+                        missing_default="template",
+                    ),
+                }
+            )
+            example_appended = example_appended or show_example
             continue
         last_template = parsed["template"]
         explain = parsed["explain"]
@@ -2172,8 +2337,8 @@ async def assist(
         prev_err = err
     thinking_nodes = pop_thinking_nodes(status_key)
     logger.warning(
-        "AI 模板生成最终失败：attempts=%s mode=%s project_id=%s err=%.500s",
-        attempts, mode, project_id, last_error,
+        "AI 模板生成最终失败：attempts=%s net_retries=%s mode=%s project_id=%s err=%.500s",
+        attempts, net_retries, mode, project_id, last_error,
     )
     return {
         "thinking_nodes": thinking_nodes,

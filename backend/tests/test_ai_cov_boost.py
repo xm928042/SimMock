@@ -960,6 +960,113 @@ async def test_assist_cancel_and_upstream_continue(session, ai_env, monkeypatch)
     assert e.value.code_enum == ErrorCode.UPSTREAM
 
 
+async def test_assist_net_retry_does_not_consume_attempts(session, ai_env, monkeypatch):
+    """500一次→成功：网络重试不占主轮次，attempts==1。"""
+    calls = []
+
+    async def _flaky(settings, messages):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ai_mod.AIUpstreamError(500, "server busy")
+        return _json.dumps({"template": '{"a": 1}', "explain": "ok"})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _flaky)
+    r = await ai_mod.assist(session, 1, "做模板", max_attempts=1,
+                            context={"query": {}})
+    assert r["render_ok"] is True and r["attempts"] == 1 and len(calls) == 2
+
+
+async def test_assist_net_exhaustion_attempts_zero_with_suffix(session, ai_env, monkeypatch):
+    """纯网络失败：attempts==0，error 带额外重试后缀（与取消路径可区分）。"""
+    async def _busy(settings, messages):
+        raise ai_mod.AIUpstreamError(500, "busy")
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _busy)
+    r = await ai_mod.assist(session, 1, "做模板", max_attempts=1,
+                            context={"query": {}})
+    assert r["render_ok"] is False and r["attempts"] == 0
+    assert "busy" in (r["error"] or "") and "额外重试2次" in (r["error"] or "")
+
+
+async def test_assist_net_retry_cancel_penetrates(session, ai_env, monkeypatch):
+    """网络分支内先查取消：停止按钮在连续网络失败时仍生效。"""
+    state = {"n": 0}
+
+    async def _gone():
+        state["n"] += 1
+        return state["n"] >= 2  # 首轮顶放行，网络分支内第二次检查命中
+
+    async def _busy(settings, messages):
+        raise ai_mod.AIUpstreamError(500, "busy")
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _busy)
+    with pytest.raises(ai_mod.GenerationCancelled):
+        await ai_mod.assist(session, 1, "做模板", max_attempts=1,
+                            is_disconnected=_gone)
+
+
+async def test_assist_missing_key_refeed_names_key_and_example_once(
+    session, ai_env, monkeypatch
+):
+    """缺 key 回喂点名 key 名；示例只在第 2 轮追加一次。"""
+    seen = []
+
+    async def _seq(settings, messages):
+        seen.append([m["content"] for m in messages if m["role"] == "user"][-1])
+        if len(seen) <= 2:
+            return _json.dumps({"explain": "只有解释"})
+        return _json.dumps({"template": '{"a": 1}', "explain": "ok"})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _seq)
+    r = await ai_mod.assist(session, 1, "做模板", max_attempts=3,
+                            context={"query": {}})
+    assert r["render_ok"] is True and r["attempts"] == 3
+    assert '"template"' in seen[1] and "最小结构示例" not in seen[1]
+    assert "最小结构示例" in seen[2] and seen[2].count("最小结构示例") == 1
+
+
+async def test_generate_sql_net_retry_and_missing_key_refeed(
+    session, ai_env, monkeypatch
+):
+    """SQL：网络一次→成功不占轮次；缺 sql 回喂点名且示例单次。"""
+    ds = type("D", (), {"project_id": 1, "id": 7, "name": "ds1"})()
+
+    async def _fake_digest(session, datasource):
+        return "表 t(a INT)"
+
+    async def _fake_run(datasource, sql, timeout_ms=8000, max_rows=20):
+        return {"rows": [{"a": 1}], "row_count": 1}
+
+    monkeypatch.setattr(ai_mod, "_fetch_schema_digest", _fake_digest)
+    monkeypatch.setattr("app.services.step_runner.run_db_query", _fake_run)
+    calls = []
+
+    async def _flaky(settings, messages):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ai_mod.AIUpstreamError(503, "overloaded")
+        return _json.dumps({"sql": "SELECT a FROM t LIMIT 5", "explain": "ok"})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _flaky)
+    r = await ai_mod.generate_sql(session, ds, "查", max_attempts=1)
+    assert r["run_ok"] is True and r["attempts"] == 1 and len(calls) == 2
+
+    seen = []
+
+    async def _seq(settings, messages):
+        seen.append([m["content"] for m in messages if m["role"] == "user"][-1])
+        if len(seen) <= 2:
+            return _json.dumps({"explain": "只有解释"})
+        return _json.dumps({"sql": "SELECT a FROM t LIMIT 5", "explain": "ok"})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _seq)
+    r2 = await ai_mod.generate_sql(session, ds, "查", max_attempts=3)
+    assert r2["run_ok"] is True and r2["attempts"] == 3
+    assert '"sql"' in seen[1] and "最小结构示例" not in seen[1]
+    assert "最小结构示例" in seen[2] and seen[2].count("最小结构示例") == 1
+    assert "表结构清单" in seen[2]
+
+
 async def test_assist_repair_and_lint_autofix(session, ai_env, monkeypatch):
     """解析失败回喂 + lint 双点号自动修正 + 成功返回 + attempt_logger。"""
     calls = []
