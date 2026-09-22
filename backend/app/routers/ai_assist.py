@@ -35,7 +35,7 @@ from app.services.ai_assist import (
     get_generation_status,
     resolve_ai_settings,
 )
-from app.services.secret_box import decrypt_secret, encrypt_secret
+from app.services.secret_box import encrypt_secret
 
 router = APIRouter()
 
@@ -50,6 +50,9 @@ class AIConfigRead(BaseModel):
     id: int
     scope: str
     project_id: int | None
+    # 统一列表的行来源：system=被授系统配置（只读：可调启用与默认，不可改/删/测），
+    # project=本项目配置（全功能）
+    origin: Literal["system", "project"] = "project"
     name: str
     base_url: str
     model: str
@@ -63,12 +66,8 @@ class AIConfigRead(BaseModel):
     # has_hosted_key 为统一字段；has_key 为过渡兼容（同值，待前端切流后移除）
     has_hosted_key: bool = False
     has_key: bool = True
-    # 三级体系队列字段（0026；旧行 NULL/默认）
-    provider_id: int | None = None
     priority: int | None = None
     is_enabled: bool = True
-    # 授权模型（0030；旧行 False=快照语义）
-    follow_preset: bool = False
 
     thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测结果")
 
@@ -176,7 +175,7 @@ async def _sql_source_override(
 async def _can_manage(
     session: AsyncSession, user: User, cfg: AIConfig
 ) -> bool:
-    """public 配置仅管理员可管理；project 配置 owner/成员可管理。"""
+    """system 配置仅管理员可管理；project 配置 owner/成员可管理。"""
     if user.is_admin:
         return True
     if cfg.scope != "project" or cfg.project_id is None:
@@ -201,37 +200,20 @@ async def _can_manage(
     return member is not None
 
 
-def _own_has_key(enc: str | None) -> bool:
-    """本行密文是否解出有效 Key（空标记 encrypt("") 解出空串视为无）。"""
-    if not enc or not str(enc).strip():
-        return False
-    try:
-        return bool(decrypt_secret(str(enc).strip()).strip())
-    except ValueError:
-        return False
-
-
 async def _effective_has_key(session: AsyncSession, cfg: AIConfig) -> bool:
-    """队列行有效 Key 标记（G2）：活引用 + 预设托管 Key 解密非空 → True；
-    否则看本行解密非空；空标记/解密失败视为无。"""
-    if getattr(cfg, "follow_preset", False) and getattr(cfg, "provider_id", None):
-        from app.models.ai_provider import AIProvider
+    """行有效 Key 标记（G2）：本行密文解密非空；空标记/解密失败视为无。"""
+    from app.services.ai_assist import _row_hosted
 
-        prov = (await session.execute(
-            select(AIProvider).where(AIProvider.id == cfg.provider_id)
-        )).scalar_one_or_none()
-        if prov is not None:
-            if _own_has_key(getattr(prov, "api_key_enc", None)):
-                return True
-            return _own_has_key(cfg.api_key_enc)
-    return _own_has_key(cfg.api_key_enc)
+    return _row_hosted(cfg)
 
 
-def _read(cfg: AIConfig, has_key: bool = True) -> AIConfigRead:
+def _read(cfg: AIConfig, has_key: bool = True,
+          origin: Literal["system", "project"] = "project") -> AIConfigRead:
     return AIConfigRead(
         id=cfg.id,
         scope=cfg.scope,
         project_id=cfg.project_id,
+        origin=origin,
         name=cfg.name,
         base_url=cfg.base_url,
         model=cfg.model,
@@ -244,7 +226,6 @@ def _read(cfg: AIConfig, has_key: bool = True) -> AIConfigRead:
         has_hosted_key=has_key,
         has_key=has_key,
         thinking_meta=cfg.thinking_meta,
-        provider_id=getattr(cfg, "provider_id", None),
         priority=getattr(cfg, "priority", None),
         is_enabled=getattr(cfg, "is_enabled", True),
     )
@@ -268,38 +249,43 @@ async def list_ai_configs(session: SessionDep, _user: UserDep):
     rows = (
         await session.execute(select(AIConfig).order_by(AIConfig.scope, AIConfig.id))
     ).scalars().all()
-    return [_read(c, await _effective_has_key(session, c)) for c in rows]
+    return [_read(c, await _effective_has_key(session, c),
+                  "system" if c.scope == "system" else "project") for c in rows]
 
 
 # ---- 项目 AI 队列（三级体系 Phase 3） ----
 
 
 class AIBindingPayload(ApiKeyCipherFields, BaseModel):
-    """从系统预设实例化队列行：provider_id 必填，Key 缺省必填（落库加密）。
+    """新建本项目配置：Key 必填（落库加密，永不回显）。
 
-    托管预设（预设 api_key_enc 非空）+ 活引用时 Key 可免填（跟随系统 Key）。
+    拍平后无引用行：provider_id/follow_preset 已删除，误传直接 422
+    （extra=forbid，不静默吞掉防"名自建实跟随"）。
     """
-    provider_id: int | None = Field(None, description="引用的系统预设；NULL=独立配置")
+
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(..., min_length=1, max_length=100)
-    base_url: str | None = Field(None, max_length=500, description="缺省继承预设")
-    api_key: str | None = Field(None, description="仅写入；任何接口不回显；托管活引用可免填")
-    model: str | None = Field(None, max_length=100, description="缺省继承预设")
-    timeout_s: int | None = Field(None, ge=5, le=300, description="缺省继承预设")
+    base_url: str = Field(..., min_length=1, max_length=500)
+    api_key: str | None = Field(None, description="仅写入；新建必填，任何接口不回显")
+    model: str = Field(..., min_length=1, max_length=100)
+    timeout_s: int = Field(60, ge=5, le=300)
     proxy_url: str | None = Field(None, max_length=500)
     priority: int = 0
     is_enabled: bool = True
     remark: str | None = Field(None, max_length=500)
-    # Q2 默认跟随：None=有预设引用即跟随；显式传 False 建快照行
-    follow_preset: bool | None = Field(None, description="活引用开关；缺省按 Q2 自动")
-    # 独立配置（无 provider）时的协议/探测方式；有 provider 则继承预设
     api_format: Literal["openai_chat", "anthropic", "openai_responses"] = "openai_chat"
     probe_mode: Literal["auto", "models", "chat"] = "auto"
+    thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
 
 
 class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
-    """更新队列行：Key 仅断开转独立时可写（一次 update 同时翻
-    follow_preset=false 并写入本行 Key，RSA 密文或明文均可，落库前加密）；
-    非断开场景传 Key 一律 400；快照行轮换走"复制"新建（旧 Key 永不复制）。"""
+    """更新本项目配置：全字段可改；Key 不支持直接修改
+    （传 Key 一律 400，轮换请复制新建，旧 Key 永不复制）。
+
+    被授系统行只读（见 _is_system_row 守卫）：仅 is_enabled 可调
+    （调的是本项目授权开关，不影响其它项目），其它字段一律 400。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -312,9 +298,8 @@ class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
     is_enabled: bool | None = None
     remark: str | None = Field(None, max_length=500)
     thinking_meta: dict[str, Any] | None = Field(None, description="思考模式探测/开关状态")
-    follow_preset: bool | None = Field(None, description="活引用开关；切 False 脱离跟随转快照")
     api_key: str | None = Field(None, max_length=2000,
-                                description="仅断开转独立时写入；其它场景传则 400")
+                                description="不支持直接修改；传则 400")
     # 协议/探测方式：创建时必填，更新时缺省不动（None=不变更）
     api_format: Literal["openai_chat", "anthropic", "openai_responses"] | None = Field(
         None, description="协议类型；缺省不动")
@@ -322,89 +307,82 @@ class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
         None, description="连通探测方式；缺省不动")
 
 
-def _read_binding(cfg: AIConfig, has_key: bool = True) -> AIConfigRead:
-    r = _read(cfg, has_key)
-    r.provider_id = getattr(cfg, "provider_id", None)
-    r.priority = getattr(cfg, "priority", None)
-    r.is_enabled = getattr(cfg, "is_enabled", True)
-    r.follow_preset = getattr(cfg, "follow_preset", False)
-    return r
+def _read_binding(cfg: AIConfig, has_key: bool = True,
+                  origin: Literal["system", "project"] = "project") -> AIConfigRead:
+    return _read(cfg, has_key, origin)
 
 
 async def _get_binding(session: AsyncSession, project_id: int, binding_id: int) -> AIConfig:
-    """取本项目的队列行；跨项目按 NOT_FOUND 处理（防 project_id 篡改越权）。"""
+    """取统一列表中的行：本项目行须归属本项目；系统行须被授本项目。
+
+    跨项目/未授权一律按 NOT_FOUND 处理（防 id 猜测越权）。
+    """
+    from app.models.preset_grant import AIConfigGrant
+
     cfg = (
         await session.execute(
-            select(AIConfig).where(
-                AIConfig.id == binding_id,
-                AIConfig.scope == "project",
-                AIConfig.project_id == project_id,
-            )
+            select(AIConfig).where(AIConfig.id == binding_id)
         )
     ).scalar_one_or_none()
     if cfg is None:
         raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
-    return cfg
+    if cfg.scope == "project":
+        if cfg.project_id != project_id:
+            raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
+        return cfg
+    if cfg.scope == "system":
+        grant = (await session.execute(
+            select(AIConfigGrant).where(
+                AIConfigGrant.system_config_id == binding_id,
+                AIConfigGrant.project_id == project_id,
+            )
+        )).scalar_one_or_none()
+        if grant is None:
+            raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
+        return cfg
+    raise AppError(ErrorCode.NOT_FOUND, f"项目 AI 配置 {binding_id} 不存在")
 
 
-# 系统跟随行只读（项目侧）：provider 非空且跟随为真；内容锁定，用量保留
-FOLLOW_READONLY_MSG = "系统跟随行只读，请联系管理员"
+# 系统授权行只读（项目侧）：scope=system 的被授行；内容锁定，用量保留
+FOLLOW_READONLY_MSG = "系统授权行只读，请联系管理员"
 
 
-def _is_follow_row(cfg: AIConfig) -> bool:
-    return getattr(cfg, "provider_id", None) is not None and bool(
-        getattr(cfg, "follow_preset", False)
-    )
+def _is_system_row(cfg: AIConfig) -> bool:
+    return getattr(cfg, "scope", None) == "system"
 
 
 @router.get("/projects/{project_id}/ai-bindings", response_model=list[AIConfigRead])
 async def list_ai_bindings(session: SessionDep, project: ProjectDep):
-    """项目 AI 队列（按 priority 排序，Key 不回显）。"""
+    """项目 AI 统一列表：本项目配置（origin=project）+ 被授系统行（origin=system）。
+
+    被授即列出（授权即用，无影子行，含暂停授权）；Key 不回显。
+    系统行的 is_enabled 取本项目授权开关（项目视角）。
+    """
+    from app.services.ai_assist import _granted_system_rows, _project_grant_enabled
+
     rows = (await session.execute(
         select(AIConfig)
         .where(AIConfig.scope == "project", AIConfig.project_id == project.id)
         .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
     )).scalars().all()
-    return [_read_binding(c, await _effective_has_key(session, c)) for c in rows]
+    out = [_read_binding(c, await _effective_has_key(session, c), "project")
+           for c in rows]
+    for c in await _granted_system_rows(session, project.id):
+        r = _read_binding(c, await _effective_has_key(session, c), "system")
+        grant_on = await _project_grant_enabled(session, c.id, project.id)
+        r.is_enabled = grant_on if grant_on is not None else False
+        out.append(r)
+    return out
 
 
 @router.post("/projects/{project_id}/ai-bindings", response_model=AIConfigRead,
              status_code=201)
 async def create_ai_binding(session: SessionDep, project: ProjectDep,
                             payload: AIBindingPayload):
-    """从预设实例化（或独立新建）：Key 落库加密；未填字段继承预设。
-
-    授权模型（Q1）：provider_id 非空时必须有有效授权（启用且授权启用），
-    否则 403。新建默认跟随预设（Q2，follow_preset=True）。
-    托管预设（预设存 Key）+ 活引用时 Key 可免填（跟随系统 Key）；
-    纯模板预设与独立配置仍须填写 Key。
-    """
-    from app.models.ai_provider import AIProvider
-    from app.models.preset_grant import AIProviderGrant
+    """新建本项目配置：Key 必填落库加密；地址/模型必填（无继承间接层）。"""
     from app.services.system_settings import parse_proxy_url
 
-    prov = None
-    if payload.provider_id is not None:
-        prov = (await session.execute(
-            select(AIProvider).where(AIProvider.id == payload.provider_id)
-        )).scalar_one_or_none()
-        if prov is None:
-            raise AppError(ErrorCode.NOT_FOUND,
-                           f"AI 供应商预设 {payload.provider_id} 不存在")
-        grant = (await session.execute(
-            select(AIProviderGrant).where(
-                AIProviderGrant.provider_id == prov.id,
-                AIProviderGrant.project_id == project.id,
-                AIProviderGrant.is_enabled.is_(True),
-            )
-        )).scalar_one_or_none()
-        if grant is None or not prov.is_enabled:
-            raise AppError(
-                ErrorCode.FORBIDDEN,
-                f"项目未被授权使用预设「{prov.name}」（或预设已禁用），"
-                "请联系管理员授权",
-            )
-    base_url = (payload.base_url or "").strip() or (prov.base_url if prov else "")
+    base_url = (payload.base_url or "").strip()
     if not base_url:
         raise AppError(ErrorCode.BAD_REQUEST, "AI 服务地址不能为空（或全空白）")
     try:
@@ -412,108 +390,80 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
     except ValueError as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e))
     api_key = (payload.api_key or "").strip()
-    prov_hosted = bool(
-        prov is not None and _own_has_key(getattr(prov, "api_key_enc", None))
-    )
-    follow = (payload.follow_preset
-              if payload.follow_preset is not None
-              else prov is not None)
-    if not api_key and not (prov_hosted and follow):
-        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（托管预设活引用可免填）")
+    if not api_key:
+        raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（新建本项目配置必填）")
+    if not (payload.model or "").strip():
+        raise AppError(ErrorCode.BAD_REQUEST, "模型名不能为空")
     cfg = AIConfig(
         scope="project", project_id=project.id,
-        provider_id=prov.id if prov else None,
         name=payload.name, base_url=base_url,
-        # 托管免填行存空标记（解密从不走本行，_effective_row_key 只认预设 Key；
-        # 若日后切快照须重新填写 Key）
-        api_key_enc=encrypt_secret(api_key) if api_key else encrypt_secret(""),
-        model=payload.model or (prov.model if prov else ""),
-        timeout_s=payload.timeout_s or (prov.default_timeout_s if prov else 60),
-        api_format=prov.api_format if prov else payload.api_format,
+        api_key_enc=encrypt_secret(api_key),
+        model=payload.model.strip(),
+        timeout_s=payload.timeout_s,
+        api_format=payload.api_format,
         probe_mode=payload.probe_mode,
-        proxy_url=proxy or (prov.default_proxy_url if prov else None),
+        proxy_url=proxy,
         priority=payload.priority, is_enabled=payload.is_enabled,
-        # Q2 默认跟随：有预设引用即活引用（用户可手动切快照）
-        follow_preset=follow,
         remark=payload.remark,
+        thinking_meta=payload.thinking_meta,
     )
-    if not cfg.model:
-        raise AppError(ErrorCode.BAD_REQUEST, "模型名不能为空（预设未带模型时须填写）")
     session.add(cfg)
     await session.commit()
     await session.refresh(cfg)
-    return _read_binding(cfg, await _effective_has_key(session, cfg))
+    return _read_binding(cfg, await _effective_has_key(session, cfg), "project")
 
 
 @router.put("/projects/{project_id}/ai-bindings/{binding_id}",
             response_model=AIConfigRead)
 async def update_ai_binding(session: SessionDep, project: ProjectDep,
                             binding_id: int, payload: AIBindingUpdate):
-    """更新队列行：Key 仅断开转独立时可写（同请求须带 follow_preset=false，
-    落库加密；空 Key 400）；非断开场景传 Key 一律 400；快照轮换走复制新建。
+    """更新本项目配置：全字段可改；Key 传则 400（轮换请复制新建）。
 
-    系统跟随行（provider 非空且跟随为真）项目侧只读：仅允许 is_enabled，
-    其它字段出现一律 400（用量保留：启用与默认可在项目侧调整）。"""
+    被授系统行只读：仅允许 is_enabled（调本项目授权开关，项目侧暂停/
+    恢复，不影响其它项目），其它字段出现一律 400。"""
+    from app.models.preset_grant import AIConfigGrant
+
     cfg = await _get_binding(session, project.id, binding_id)
     data = payload.model_dump(exclude_unset=True)
-    if _is_follow_row(cfg):
+    if _is_system_row(cfg):
         if any(k != "is_enabled" for k in data):
             raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
+        # 显式 null 视为未传（缺省不动），与其它字段口径一致
+        if "is_enabled" in data and data["is_enabled"] is None:
+            data.pop("is_enabled")
+        if "is_enabled" in data:
+            grant = (await session.execute(
+                select(AIConfigGrant).where(
+                    AIConfigGrant.system_config_id == cfg.id,
+                    AIConfigGrant.project_id == project.id,
+                )
+            )).scalar_one_or_none()
+            if grant is None:
+                raise AppError(ErrorCode.NOT_FOUND, "该授权不存在")
+            grant.is_enabled = bool(data["is_enabled"])
+            await session.commit()
+            await session.refresh(cfg)
+        return _read_binding(cfg, await _effective_has_key(session, cfg), "system")
     # 协议/探测方式：显式 null 视为未传（缺省不动），否则 None 落库撞 NOT NULL → 500
     for _k in ("api_format", "probe_mode"):
         if _k in data and data[_k] is None:
             data.pop(_k)
     # Key 写口检测：明文或密文通道任一出现非空即视为尝试
-    # （显式 null 视为未传，与预设更新"缺省不动"口径一致）
+    # （显式 null 视为未传，与系统配置"缺省不动"口径一致）
     _api_raw = data.get("api_key")
     _cipher_raw = data.get("api_key_cipher")
     has_key_input = (_api_raw is not None) or (
         _cipher_raw is not None and str(_cipher_raw).strip() != ""
     )
     if has_key_input:
-        # 非断开场景一律 400：同请求必须显式翻 follow_preset=false
-        if data.get("follow_preset") is not False:
-            raise AppError(
-                ErrorCode.BAD_REQUEST,
-                "API Key 仅支持断开转独立时写入（须同时传 follow_preset=false）；"
-                "独立配置轮换请复制新建",
-            )
-        # 仅允许活引用行断开（翻转语义）：快照行/独立行再传 Key 视为轮换，走复制
-        if not getattr(cfg, "follow_preset", False):
-            raise AppError(
-                ErrorCode.BAD_REQUEST,
-                "该行已是独立配置：API Key 仅支持断开转独立时写入一次，"
-                "轮换请复制新建",
-            )
-        raw = str(_api_raw or "").strip()
-        if not raw:
-            raise AppError(ErrorCode.BAD_REQUEST, "API Key 不能为空（或全空白）")
-        cfg.api_key_enc = encrypt_secret(raw)
-        data.pop("api_key", None)
-        data.pop("api_key_cipher", None)
-        data.pop("key_id", None)
-    else:
-        # 显式 null/缺省：丢弃密文通道残留，不落库
-        data.pop("api_key", None)
-        data.pop("api_key_cipher", None)
-        data.pop("key_id", None)
-        # 断开翻转守卫：托管免填行（本行空标记）切快照必须带 Key，否则成坏行
-        if data.get("follow_preset") is False and getattr(cfg, "follow_preset", False):
-            if not _own_has_key(cfg.api_key_enc):
-                from app.models.ai_provider import AIProvider
-
-                prov = None
-                if getattr(cfg, "provider_id", None):
-                    prov = (await session.execute(
-                        select(AIProvider).where(
-                            AIProvider.id == cfg.provider_id)
-                    )).scalar_one_or_none()
-                if prov is not None and _own_has_key(
-                        getattr(prov, "api_key_enc", None)):
-                    raise AppError(
-                        ErrorCode.BAD_REQUEST,
-                        "断开转独立需提供本行自用 Key（托管行本行无 Key）",
-                    )
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "API Key 不支持直接修改，轮换请复制新建（旧 Key 永不复制）",
+        )
+    # 丢弃密文通道残留，不落库
+    data.pop("api_key", None)
+    data.pop("api_key_cipher", None)
+    data.pop("key_id", None)
     if "base_url" in data and (
         data["base_url"] is None or not str(data["base_url"]).strip()
     ):
@@ -529,14 +479,21 @@ async def update_ai_binding(session: SessionDep, project: ProjectDep,
         setattr(cfg, k, v)
     await session.commit()
     await session.refresh(cfg)
-    return _read_binding(cfg, await _effective_has_key(session, cfg))
+    return _read_binding(cfg, await _effective_has_key(session, cfg), "project")
 
 
 @router.delete("/projects/{project_id}/ai-bindings/{binding_id}", status_code=204)
 async def delete_ai_binding(session: SessionDep, project: ProjectDep, binding_id: int):
     cfg = await _get_binding(session, project.id, binding_id)
-    if _is_follow_row(cfg):
+    if _is_system_row(cfg):
         raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
+    # 删默认指针指向它的项目默认（同表 FK SET NULL 兜底外再显式清，不只依赖 FK）
+    from app.models.project import Project as _Project
+
+    for proj in (await session.execute(
+            select(_Project).where(_Project.default_ai_binding_id == cfg.id)
+    )).scalars().all():
+        proj.default_ai_binding_id = None
     await session.delete(cfg)
     await session.commit()
 
@@ -544,34 +501,31 @@ async def delete_ai_binding(session: SessionDep, project: ProjectDep, binding_id
 @router.post("/projects/{project_id}/ai-bindings/{binding_id}/test")
 async def test_ai_binding(session: SessionDep, project: ProjectDep,
                           binding_id: int) -> dict[str, Any]:
-    """测试队列行的连通性（与旧 test-connectivity 同口径）。
+    """测试本项目配置行的连通性（与旧 test-connectivity 同口径）。
 
-    托管活引用行（follow + 预设托管 Key 非空）直接 403：Key 归系统托管，
-    不支持按行单独探测（防托管 Key 被探测行为旁路消耗/越权试探）。
+    被授系统行直接 403：Key 归系统托管，不支持项目侧单独探测
+    （防托管 Key 被探测行为旁路消耗/越权试探）。
     """
-    from app.services.ai_assist import (
-        _effective_proxy_url, _provider_hosted, test_connectivity,
-    )
+    from app.services.ai_assist import _effective_proxy_url, test_connectivity
     from app.services.secret_box import decrypt_secret as _dec
 
     cfg = await _get_binding(session, project.id, binding_id)
-    if getattr(cfg, "follow_preset", False) and getattr(cfg, "provider_id", None):
-        from app.models.ai_provider import AIProvider
-
-        prov = (await session.execute(
-            select(AIProvider).where(AIProvider.id == cfg.provider_id)
-        )).scalar_one_or_none()
-        if prov is not None and _provider_hosted(prov):
-            raise AppError(
-                ErrorCode.FORBIDDEN,
-                f"配置「{cfg.name}」跟随系统预设的托管 Key，不支持单独连通测试",
-            )
+    if _is_system_row(cfg):
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            f"配置「{cfg.name}」的 Key 由系统托管，项目侧不支持单独连通测试",
+        )
     try:
-        api_key = _dec(cfg.api_key_enc)
+        api_key = _dec(cfg.api_key_enc or "")
     except ValueError:
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            f"AI 配置「{cfg.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
+            f"AI 配置「{cfg.name}」密文无效（加密密钥已变更？），请复制新建并填写 Key",
+        )
+    if not api_key.strip():
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"AI 配置「{cfg.name}」无可用 Key，请复制新建并填写 Key",
         )
     proxy = await _effective_proxy_url(session, getattr(cfg, "proxy_url", None))
     return await test_connectivity(
@@ -887,7 +841,7 @@ async def probe_thinking_endpoint(
     from app.services.thinking_probe import probe_thinking
 
     try:
-        key = decrypt_secret(cfg.api_key_enc)
+        key = decrypt_secret(cfg.api_key_enc or "")
     except ValueError:
         raise AppError(ErrorCode.BAD_REQUEST, "API Key 密文无效，请重新保存")
     if not key.strip():

@@ -1,8 +1,12 @@
-"""系统跟随行只读（项目侧）：AI 与数据源镜像守卫。
+"""被授系统行只读（项目侧）：AI 拍平守卫 + 数据源镜像守卫。
 
-定版语义：provider/preset 非空且跟随为真即跟随行；项目侧 PUT 仅允许
-is_enabled，其它字段一律 400“系统跟随行只读，请联系管理员”；DELETE 跟随行 400；
-启用与默认可在项目侧调整（PUT is_enabled 200）。
+AI 定版语义（拍平后）：统一列表中 origin=system 的行项目侧只读——
+PUT 仅允许 is_enabled（调本项目授权开关，不影响其它项目），
+其它字段一律 400“系统授权行只读，请联系管理员”；DELETE 系统行 400；
+test 系统行 403（托管 Key 不可项目侧探测）；启用与默认可在项目侧调整。
+本项目行（origin=project）全功能可写可删。
+
+数据源侧不动：preset 非空且跟随为真即跟随行，同口径守卫。
 """
 from __future__ import annotations
 
@@ -30,56 +34,61 @@ async def _seed(session):
     return admin, p
 
 
-async def _mk_ai_follow(c, H, p, name="F1"):
+async def _mk_ai_system(c, H, p, name="SYS1"):
     r = await c.post("/api/v1/ai-providers", headers=H, json={
         "name": "hosted-fr", "base_url": "https://h/v1", "model": "hm",
         "api_key": "hosted-k"})
     assert r.status_code == 201, r.text
-    prov = r.json()["id"]
-    r = await c.post(f"/api/v1/ai-providers/{prov}/grants", headers=H,
+    sys_id = r.json()["id"]
+    r = await c.post(f"/api/v1/ai-providers/{sys_id}/grants", headers=H,
                      json={"project_ids": [p.id]})
     assert r.status_code == 201, r.text
-    r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings", headers=H,
-                     json={"provider_id": prov, "name": name})
-    assert r.status_code == 201, r.text
-    assert r.json()["follow_preset"] is True
-    return r.json()["id"]
+    # 统一列表中以 origin=system 出现
+    r = await c.get(f"/api/v1/projects/{p.id}/ai-bindings", headers=H)
+    got = next(b for b in r.json() if b["id"] == sys_id)
+    assert got["origin"] == "system", r.text
+    return sys_id
 
 
-async def test_ai_follow_readonly(session):
+async def test_ai_system_row_readonly(session):
     _, p = await _seed(session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         H = _bearer("root")
-        bid = await _mk_ai_follow(c, H, p)
+        sys_id = await _mk_ai_system(c, H, p)
         # 其它字段一律 400
         for payload in ({"name": "new"}, {"priority": 1},
-                        {"remark": "x"}, {"follow_preset": False},
+                        {"remark": "x"},
                         {"thinking_meta": {"preferred": "off"}}):
-            r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+            r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{sys_id}",
                             headers=H, json=payload)
             assert r.status_code == 400, r.text
-            assert "系统跟随行只读，请联系管理员" in r.text
-        # 用量保留：启用可调 200
-        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+            assert "系统授权行只读，请联系管理员" in r.text
+        # 用量保留：启用可调 200（调本项目授权开关）
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{sys_id}",
                         headers=H, json={"is_enabled": False})
         assert r.status_code == 200, r.text
-        assert r.json()["is_enabled"] is False
-        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{sys_id}",
                         headers=H, json={"is_enabled": True})
         assert r.status_code == 200, r.text
         # 删除 400
-        r = await c.delete(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H)
+        r = await c.delete(f"/api/v1/projects/{p.id}/ai-bindings/{sys_id}", headers=H)
         assert r.status_code == 400, r.text
-        assert "系统跟随行只读，请联系管理员" in r.text
+        assert "系统授权行只读，请联系管理员" in r.text
+        # 测试 403（托管 Key 项目侧不可探测）
+        r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings/{sys_id}/test",
+                         headers=H)
+        assert r.status_code == 403, r.text
+        assert "托管" in r.text
 
 
-async def test_ai_snapshot_still_writable(session):
+async def test_ai_project_row_still_writable(session):
     _, p = await _seed(session)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         H = _bearer("root")
         r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings", headers=H, json={
-            "name": "snap", "api_key": "k", "base_url": "https://s/v1", "model": "m"})
+            "name": "own", "api_key": "k", "base_url": "https://s/v1", "model": "m"})
         assert r.status_code == 201, r.text
+        assert r.json()["origin"] == "project"
         bid = r.json()["id"]
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
                         headers=H, json={"priority": 7})

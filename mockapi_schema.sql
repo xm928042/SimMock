@@ -3,9 +3,8 @@
 -- 表名统一 mockplat_ 前缀，避免与同一数据库内其它应用冲突。
 -- 为兼容无 REFERENCES 权限的共享库账号，本脚本不创建外键约束；
 -- 删除项目 / 删除用户的级联清理由应用层保证（见 app/services/cascade.py）。
--- 注意：alembic 迁移 0026 会创建 fk_ai_configs_provider_id（ON DELETE SET NULL）；
--- 本脚本建的库无此 FK，删除供应商预设后项目行的 provider_id 可能悬空——悬空无害
--- （队列解析不依赖预设行，key/地址/模型都在 AIConfig 行内；显示层按 NULL 处理）。
+-- 注意：AI 配置拍平（0035）后无预设表，系统/项目配置同表
+-- （mockplat_ai_configs，scope=system/project），授权即用无影子行。
 -- 用法：连接到目标库（如 pwms_dev）后整段执行；可重复执行（先 DROP IF EXISTS）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 -- ============================================================
@@ -14,10 +13,9 @@ SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS mockplat_ai_messages;
 DROP TABLE IF EXISTS mockplat_ai_conversations;
 DROP TABLE IF EXISTS mockplat_system_settings;
-DROP TABLE IF EXISTS mockplat_ai_provider_grants;
-DROP TABLE IF EXISTS mockplat_ai_provider_user_grants;
+DROP TABLE IF EXISTS mockplat_ai_config_grants;
+DROP TABLE IF EXISTS mockplat_ai_config_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_preset_grants;
-DROP TABLE IF EXISTS mockplat_ai_providers;
 DROP TABLE IF EXISTS mockplat_datasource_presets;
 DROP TABLE IF EXISTS mockplat_ai_configs;
 DROP TABLE IF EXISTS mockplat_example_versions;
@@ -275,89 +273,70 @@ CREATE TABLE mockplat_bank_variables (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
--- AI 助手（0012/0013/0016）：供应商配置 / 会话 / 消息
--- api_key 经 secret_box 加密落库（api_key_enc），接口不回显；
+-- AI 助手（0012/0013/0016）：系统/项目配置同表 / 会话 / 消息
+-- 拍平 0035：一张表两种域（scope=system/project，字段完全一样）；
+-- 系统域 Key 可空（NULL=纯模板，不可解析）可存（托管，被授项目直接用），
+-- 项目域 Key 必填；api_key 经 secret_box 加密落库（api_key_enc），接口不回显；
 -- thinking_meta 存模型思考开关自动探测结果（0016）。
 -- ============================================================
 
 CREATE TABLE mockplat_ai_configs (
   id INT NOT NULL AUTO_INCREMENT,
-  scope VARCHAR(20) NOT NULL DEFAULT 'public',
+  scope VARCHAR(20) NOT NULL DEFAULT 'project',
   project_id INT NULL,
   name VARCHAR(100) NOT NULL,
   base_url VARCHAR(500) NOT NULL,
-  api_key_enc TEXT NOT NULL,
+  api_key_enc TEXT NULL,
   model VARCHAR(100) NOT NULL,
   timeout_s INT NOT NULL DEFAULT 60,
   probe_mode VARCHAR(10) NOT NULL DEFAULT 'auto',
   api_format VARCHAR(20) NOT NULL DEFAULT 'openai_chat',
   proxy_url VARCHAR(500) NULL,
   is_active TINYINT(1) NOT NULL DEFAULT 0,
-  provider_id INT NULL,
   priority INT NULL,
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
-  -- 授权模型 0030：活引用开关（True=地址/模型等跟随预设，Key 仍本行）
-  follow_preset TINYINT(1) NOT NULL DEFAULT 0,
   thinking_meta JSON NULL,
   remark VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_ai_configs_scope (scope),
-  KEY ix_mockplat_ai_configs_project_id (project_id),
-  KEY ix_mockplat_ai_configs_provider_id (provider_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_ai_providers (
-  id INT NOT NULL AUTO_INCREMENT,
-  name VARCHAR(100) NOT NULL,
-  api_format VARCHAR(20) NOT NULL DEFAULT 'openai_chat',
-  base_url VARCHAR(500) NOT NULL,
-  model VARCHAR(100) NOT NULL,
-  default_timeout_s INT NOT NULL DEFAULT 60,
-  default_proxy_url VARCHAR(500) NULL,
-  -- 托管 Key 0034：NULL=纯模板（项目自填 Key）；非 NULL=托管可用（活引用免填）
-  api_key_enc TEXT NULL,
-  is_enabled TINYINT(1) NOT NULL DEFAULT 1,
-  sort_order INT NOT NULL DEFAULT 0,
-  remark VARCHAR(500) NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (id)
+  KEY ix_mockplat_ai_configs_project_id (project_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
--- 授权模型 0029：系统预设 → 项目显式授权（Q1 默认无资格，管理员逐项目授权）。
--- 用户级授权 0034：托管 Key 行需 (provider, project, user) 三元授权；
--- owner/admin 短路默认可用，普通成员需授权行。取消授权=删行（引用行跳过）。
+-- 授权模型 0029/0035：系统配置 → 项目显式授权（Q1 默认无资格，管理员逐项目授权）。
+-- 用户级授权 0034/0035：托管 Key 行需 (system_config, project, user) 三元授权；
+-- owner/admin 短路默认可用，普通成员需授权行。取消授权=删行（系统行跳过）。
 -- 无外键约束（本脚本惯例）；级联删除由应用层保证。
 -- ============================================================
 
-CREATE TABLE mockplat_ai_provider_grants (
+CREATE TABLE mockplat_ai_config_grants (
   id INT NOT NULL AUTO_INCREMENT,
-  provider_id INT NOT NULL,
+  system_config_id INT NOT NULL,
   project_id INT NOT NULL,
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
-  granted_by INT NULL,
+  -- 审计人非空（0036 回填存量 NULL→项目 owner 后收紧；新授权由接口写入 admin.id）
+  granted_by INT NOT NULL,
   created_at DATETIME NULL,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_mockplat_ai_provider_grants_ref_project (provider_id, project_id),
-  KEY ix_mockplat_ai_provider_grants_provider_id (provider_id),
-  KEY ix_mockplat_ai_provider_grants_project_id (project_id)
+  UNIQUE KEY uk_mockplat_ai_config_grants_ref_project (system_config_id, project_id),
+  KEY ix_mockplat_ai_config_grants_system_config_id (system_config_id),
+  KEY ix_mockplat_ai_config_grants_project_id (project_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE mockplat_ai_provider_user_grants (
+CREATE TABLE mockplat_ai_config_user_grants (
   id INT NOT NULL AUTO_INCREMENT,
-  provider_id INT NOT NULL,
+  system_config_id INT NOT NULL,
   project_id INT NOT NULL,
   user_id INT NOT NULL,
   granted_by INT NOT NULL,
   created_at DATETIME NULL,
   PRIMARY KEY (id),
-  UNIQUE KEY uk_ai_provider_user_grants_triple (provider_id, project_id, user_id),
-  KEY ix_mockplat_ai_provider_user_grants_provider_id (provider_id),
-  KEY ix_mockplat_ai_provider_user_grants_project_id (project_id),
-  KEY ix_mockplat_ai_provider_user_grants_user_id (user_id)
+  UNIQUE KEY uk_ai_config_user_grants_triple (system_config_id, project_id, user_id),
+  KEY ix_mockplat_ai_config_user_grants_system_config_id (system_config_id),
+  KEY ix_mockplat_ai_config_user_grants_project_id (project_id),
+  KEY ix_mockplat_ai_config_user_grants_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_datasource_preset_grants (

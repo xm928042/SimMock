@@ -17,7 +17,6 @@ import os
 import tempfile
 from pathlib import Path
 
-import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
@@ -62,10 +61,18 @@ def test_alembic_upgrade_head_creates_autoincrement_pk_for_mockplat_request_logs
         get_settings.cache_clear()  # type: ignore[attr-defined]
         try:
             cfg = _make_alembic_cfg(async_url)
+            sync_url = f"sqlite:///{db_path}"
+            command.upgrade(cfg, "0032")
+            # 0033 原版在 SQLite 下无 ALTER COLUMN 语法（near "ALTER"）——
+            # 历史文件已冻结（终审阻塞-1，不改），真实 SQLite 库来自
+            # create_all（模型侧 project_id 已可空），从不需要 0033 改写。
+            # 此处等效置可空，0033 守卫见可空即跳过改列（FK 环在 SQLite
+            # 下本就无操作），再继续升到 head。
+            _sqlite_batch_nullable(sync_url, "mockplat_audit_logs",
+                                   "project_id")
             command.upgrade(cfg, "head")
 
             # 用同步连接验证 schema 与 INSERT 行为
-            sync_url = f"sqlite:///{db_path}"
             engine = create_engine(sync_url)
             with engine.begin() as conn:
                 # PRAGMA 校验 id 列类型 == INTEGER（rowid 别名条件）
@@ -95,3 +102,454 @@ def test_alembic_upgrade_head_creates_autoincrement_pk_for_mockplat_request_logs
             else:
                 os.environ["MOCKAPI_DB_URL"] = old_url
             get_settings.cache_clear()  # type: ignore[attr-defined]
+
+
+def _set_async_db_url(async_url: str):
+    """把 MOCKAPI_DB_URL 切到给定库（调用方负责恢复）。"""
+    import os as _os
+
+    from app.config import get_settings as _gs
+
+    old = _os.environ.get("MOCKAPI_DB_URL")
+    _os.environ["MOCKAPI_DB_URL"] = async_url
+    _gs.cache_clear()  # type: ignore[attr-defined]
+    return old
+
+
+def _restore_db_url(old_url: str | None):
+    import os as _os
+
+    from app.config import get_settings as _gs
+
+    if old_url is None:
+        _os.environ.pop("MOCKAPI_DB_URL", None)
+    else:
+        _os.environ["MOCKAPI_DB_URL"] = old_url
+    _gs.cache_clear()  # type: ignore[attr-defined]
+
+
+def _sqlite_batch_nullable(sync_url: str, table: str, column: str):
+    """测试脚手架：SQLite 下等效置列可空（batch 重建表）。
+
+    只用于模拟"真实 SQLite 库经 create_all 已是新模型"的状态，
+    让冻结的历史迁移守卫跳过不支持的语法；不替代任何迁移逻辑。
+    """
+    import sqlalchemy as _sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    engine = create_engine(sync_url)
+    with engine.begin() as conn:
+        ctx = MigrationContext.configure(conn)
+        ops = Operations(ctx)
+        with ops.batch_alter_table(table) as batch:
+            batch.alter_column(column, existing_type=_sa.Integer(),
+                               nullable=True)
+    engine.dispose()
+
+
+# ---- 0035 拍平：MySQL 临时库（禁 sqlite，方言差异 sqlite 会漏检） ----
+
+MYSQL_HOST = os.environ.get("MOCKAPI_MYSQL_HOST", "127.0.0.1")
+MYSQL_PORT = int(os.environ.get("MOCKAPI_MYSQL_PORT", "13306"))
+MYSQL_ROOT_PASSWORD = os.environ.get("MOCKAPI_MYSQL_ROOT_PASSWORD", "root")
+
+
+def _run(coro):
+    """同步测试内跑异步脚手架（无运行中 loop，与 alembic env.py 同模式）。"""
+    import asyncio as _asyncio
+
+    return _asyncio.run(coro)
+
+
+async def _recreate_mysql_db(db: str) -> None:
+    """root 重建临时库并授权 mockuser（测试脚手架，dev 环境专用）。"""
+    import aiomysql
+
+    conn = await aiomysql.connect(host=MYSQL_HOST, port=MYSQL_PORT,
+                                  user="root",
+                                  password=MYSQL_ROOT_PASSWORD,
+                                  autocommit=True)
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(f"DROP DATABASE IF EXISTS `{db}`")
+            await cur.execute(
+                f"CREATE DATABASE `{db}` CHARACTER SET utf8mb4 "
+                "COLLATE utf8mb4_unicode_ci")
+            await cur.execute(
+                f"GRANT ALL PRIVILEGES ON `{db}`.* TO 'mockuser'@'%'")
+    finally:
+        conn.close()
+
+
+def _mysql_urls(db: str) -> tuple[str, str]:
+    async_url = (f"mysql+aiomysql://mockuser:mockpass@"
+                 f"{MYSQL_HOST}:{MYSQL_PORT}/{db}")
+    sync_url = (f"mysql+pymysql://mockuser:mockpass@"
+                f"{MYSQL_HOST}:{MYSQL_PORT}/{db}")
+    return async_url, sync_url
+
+
+def _precreate_system_settings_mysql(sync_url: str) -> None:
+    """MySQL 下预建 system_settings 表（终态：value 无 TEXT 默认值）。
+
+    0023 原版 `value TEXT DEFAULT ''` 在 MySQL 8.0 报 1101，历史文件已冻结
+    （终审阻塞-1，不改）；真实库（dev mockapi / 生产 DDL）早已是无默认值
+    终态，0023 自带"表存在即跳过"守卫，此处预建即模拟该状态，0036 负责归一。
+    """
+    engine = create_engine(sync_url)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE mockplat_system_settings ("
+            "`key` VARCHAR(100) PRIMARY KEY, `value` TEXT NOT NULL, "
+            "updated_by INT NULL, updated_at DATETIME NULL)"
+        ))
+    engine.dispose()
+
+
+def _mysql_tables(conn) -> set[str]:
+    return {r[0] for r in conn.execute(
+        text("SHOW TABLES")).fetchall()}
+
+
+def _mysql_nullable(conn, table: str, column: str) -> str:
+    return conn.execute(text(
+        "SELECT IS_NULLABLE FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t AND COLUMN_NAME=:c"
+    ), {"t": table, "c": column}).scalar()
+
+
+def _seed_0034_base(conn) -> dict:
+    """0034 时代基础数据：用户 + 项目（owner=admin）。返回 id 映射。"""
+    conn.execute(text(
+        "INSERT INTO mockplat_users(username, password_hash) "
+        "VALUES ('admin', 'x'), ('bob', 'x')"
+    ))
+    conn.execute(text(
+        "INSERT INTO mockplat_projects(code, name, owner_id) "
+        "VALUES ('p1', 'p1', 1), ('p2', 'p2', 1)"
+    ))
+    return {"admin": 1, "bob": 2, "p1": 1, "p2": 2}
+
+
+def test_0035_flatten_full_data_and_downgrade_gate():
+    """0035 全量数据（MySQL）：显式 id 延续 / 碰撞退化 / 授权不断链 /
+    跟随删+默认清 / 快照保留 / downgrade 门禁拦截。
+
+    临时库 mockapi_0035tmp_a，不碰开发/生产库。
+    """
+    db = "mockapi_0035tmp_a"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "0034")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            _seed_0034_base(conn)
+            # 先插预设 H（托管，显式 id=100，无碰撞→延续）/
+            # T（纯模板，id=101）；ai_configs.provider_id 有 FK 指向预设表。
+            # DANGLE 行引用不存在的预设 999（遗留脏数据），种子期关 FK 检查。
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=0"))
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_providers(id, name, api_format, "
+                "base_url, model, default_timeout_s, default_proxy_url, "
+                "api_key_enc, is_enabled, sort_order, remark) VALUES "
+                "(100, 'H', 'anthropic', 'https://h/v1', 'hm', 90, "
+                "'http://proxy:8080', 'ENC-HOSTED', 1, 3, 'r1'), "
+                "(101, 'T', 'openai_chat', 'https://t/v1', 'tm', 60, NULL, "
+                "NULL, 1, 7, NULL)"
+            ))
+            # 跟随/快照/悬空/自建行
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_configs(scope, project_id, name, "
+                "base_url, api_key_enc, model, timeout_s, provider_id, "
+                "priority, is_enabled, follow_preset) VALUES "
+                "('public', NULL, 'PUB', 'https://pub/v1', 'ENC-PUB', "
+                "'pubm', 60, NULL, NULL, 1, 0), "
+                "('project', 1, 'F1', 'https://old/v1', 'ENC-F1', 'old', "
+                "60, 100, 0, 1, 1), "
+                "('project', 1, 'S1', 'https://s/v1', 'ENC-S1', 'sm', "
+                "60, 100, 5, 1, 0), "
+                "('project', 1, 'DANGLE', 'https://d/v1', 'ENC-D', 'dm', "
+                "60, 999, 0, 1, 1), "
+                "('project', 1, 'OWN', 'https://o/v1', 'ENC-O', 'om', "
+                "60, NULL, 1, 1, 0)"
+            ))
+            f1_id = conn.execute(text(
+                "SELECT id FROM mockplat_ai_configs WHERE name='F1'"
+            )).scalar()
+            # C 预设 id 取现存绑定行 id（必碰撞→退化自增，不断链）
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_providers(id, name, api_format, "
+                "base_url, model, default_timeout_s, default_proxy_url, "
+                "api_key_enc, is_enabled, sort_order, remark) VALUES "
+                f"({int(f1_id)}, 'C', 'openai_chat', 'https://c/v1', 'cm', "
+                "60, NULL, 'ENC-C', 1, 9, NULL)"
+            ))
+            conn.execute(text("SET FOREIGN_KEY_CHECKS=1"))
+            # 授权齐全（前置检查放行）：H→p1 + C→p2 + 用户授权 H→p1→admin
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_provider_grants(provider_id, "
+                "project_id, is_enabled, granted_by) "
+                "VALUES (100, 1, 1, 1), "
+                f"({int(f1_id)}, 2, 1, 1)"
+            ))
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_provider_user_grants(provider_id, "
+                "project_id, user_id, granted_by) VALUES (100, 1, 1, 1)"
+            ))
+            # 默认指针指向跟随行 F1
+            conn.execute(text(
+                "UPDATE mockplat_projects SET default_ai_binding_id=:f "
+                "WHERE id=1"
+            ), {"f": int(f1_id)})
+
+        command.upgrade(cfg, "head")
+
+        with engine.begin() as conn:
+            # H 行：id 显式延续 100，字段一一映射
+            h = conn.execute(text(
+                "SELECT id, scope, project_id, name, api_format, base_url, "
+                "model, timeout_s, proxy_url, api_key_enc, priority, "
+                "is_enabled, remark, probe_mode FROM mockplat_ai_configs "
+                "WHERE name='H'"
+            )).mappings().one()
+            assert h["id"] == 100, h["id"]  # 显式 id 延续
+            assert h["scope"] == "system" and h["project_id"] is None
+            assert h["api_format"] == "anthropic"
+            assert h["timeout_s"] == 90
+            assert h["proxy_url"] == "http://proxy:8080"
+            assert h["api_key_enc"] == "ENC-HOSTED"
+            assert h["priority"] == 3 and h["remark"] == "r1"
+            assert h["is_enabled"] == 1 and h["probe_mode"] == "auto"
+            # T 纯模板行：id 延续 101，Key 为 NULL（0035 放行可空）
+            t = conn.execute(text(
+                "SELECT id, api_key_enc FROM mockplat_ai_configs "
+                "WHERE name='T'"
+            )).mappings().one()
+            assert t["id"] == 101 and t["api_key_enc"] is None
+            # C 行：碰撞退化自增（新 id 不等于被占的跟随行 id）
+            c = conn.execute(text(
+                "SELECT id, scope FROM mockplat_ai_configs WHERE name='C'"
+            )).mappings().one()
+            assert c["id"] != f1_id and c["scope"] == "system", dict(c)
+            # public 行转 system
+            pub = conn.execute(text(
+                "SELECT scope, api_key_enc FROM mockplat_ai_configs "
+                "WHERE name='PUB'"
+            )).mappings().one()
+            assert pub["scope"] == "system" and pub["api_key_enc"] == "ENC-PUB"
+            # 跟随行已删；默认指针已置空
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_ai_configs WHERE name='F1'"
+            )).scalar() == 0
+            assert conn.execute(text(
+                "SELECT default_ai_binding_id FROM mockplat_projects "
+                "WHERE id=1"
+            )).scalar() is None
+            # 授权不断链：H→p1 原样（含 granted_by=1），C→p2 经映射表指新 id
+            grants = conn.execute(text(
+                "SELECT system_config_id, project_id, granted_by "
+                "FROM mockplat_ai_config_grants ORDER BY project_id"
+            )).mappings().all()
+            assert len(grants) == 2, [dict(g) for g in grants]
+            assert grants[0]["system_config_id"] == 100
+            assert grants[0]["granted_by"] == 1
+            assert grants[1]["system_config_id"] == c["id"], dict(c)
+            # 用户授权搬运（含 granted_by）
+            u = conn.execute(text(
+                "SELECT system_config_id, project_id, user_id, granted_by "
+                "FROM mockplat_ai_config_user_grants"
+            )).mappings().all()
+            assert len(u) == 1 and u[0]["granted_by"] == 1
+            assert (u[0]["system_config_id"], u[0]["project_id"],
+                    u[0]["user_id"]) == (100, 1, 1)
+            # 快照/悬空保留且 Key 不动
+            assert conn.execute(text(
+                "SELECT api_key_enc FROM mockplat_ai_configs WHERE name='S1'"
+            )).scalar() == "ENC-S1"
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_ai_configs WHERE name='DANGLE'"
+            )).scalar() == 1
+            # 引用列已删；旧表已删，新表在
+            tables = _mysql_tables(conn)
+            assert "mockplat_ai_providers" not in tables
+            assert "mockplat_ai_provider_grants" not in tables
+            assert "mockplat_ai_provider_user_grants" not in tables
+            assert "mockplat_ai_config_grants" in tables
+            assert "mockplat_ai_config_user_grants" in tables
+            cols = {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM mockplat_ai_configs")).fetchall()}
+            assert "provider_id" not in cols and "follow_preset" not in cols
+            # 0036：granted_by 已收紧非空
+            assert _mysql_nullable(
+                conn, "mockplat_ai_config_grants", "granted_by") == "NO"
+
+        # downgrade 门禁：系统域行 + NULL Key 行存在 → 中断并指引备份恢复
+        with engine.begin() as conn:
+            ver = conn.execute(
+                text("SELECT version_num FROM alembic_version")).scalar()
+            assert ver == "0036", ver
+        try:
+            command.downgrade(cfg, "0034")
+        except RuntimeError as e:
+            assert "备份" in str(e), str(e)
+        else:
+            raise AssertionError("downgrade 门禁未拦截（应存在系统域行/NULL Key）")
+        # 门禁中断后：0036 的无损逆转已执行（版本 0035），0035 的破坏性
+        # 结构回退被拦下，数据无损
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")).scalar() == "0035"
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_ai_configs WHERE name IN "
+                "('H', 'T', 'C', 'PUB')"
+            )).scalar() == 4
+            assert "mockplat_ai_providers" not in _mysql_tables(conn)
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
+
+
+def test_0035_flatten_clean_structural_cycle():
+    """0035 干净结构循环（MySQL）：无预设/无跟随/无 NULL Key 时
+    downgrade 结构可逆（api_key_enc 恢复 NOT NULL），可重升。
+
+    临时库 mockapi_0035tmp_b，不碰开发/生产库。
+    """
+    db = "mockapi_0035tmp_b"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "0034")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            _seed_0034_base(conn)
+            # 仅普通项目行（有 Key，无引用）：预设表空着
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_configs(scope, project_id, name, "
+                "base_url, api_key_enc, model, timeout_s, provider_id, "
+                "priority, is_enabled, follow_preset) VALUES "
+                "('project', 1, 'OWN1', 'https://o/v1', 'ENC-O1', 'om', "
+                "60, NULL, 1, 1, 0), "
+                "('project', 2, 'OWN2', 'https://o2/v1', 'ENC-O2', 'om2', "
+                "60, NULL, 2, 1, 0)"
+            ))
+
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_ai_configs")).scalar() == 2
+
+        # 无不可恢复数据 → downgrade 结构恢复
+        command.downgrade(cfg, "0034")
+        with engine.begin() as conn:
+            tables = _mysql_tables(conn)
+            assert "mockplat_ai_providers" in tables
+            assert "mockplat_ai_provider_grants" in tables
+            assert "mockplat_ai_provider_user_grants" in tables
+            assert "mockplat_ai_config_grants" not in tables
+            assert "mockplat_ai_config_user_grants" not in tables
+            cols = {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM mockplat_ai_configs")).fetchall()}
+            assert "provider_id" in cols and "follow_preset" in cols
+            # api_key_enc 恢复 NOT NULL
+            assert _mysql_nullable(
+                conn, "mockplat_ai_configs", "api_key_enc") == "NO"
+            # 项目行数据保留
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_ai_configs")).scalar() == 2
+
+        # 再 upgrade head：可重跑
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            tables = _mysql_tables(conn)
+            assert "mockplat_ai_providers" not in tables
+            assert "mockplat_ai_config_grants" in tables
+            assert _mysql_nullable(
+                conn, "mockplat_ai_configs", "api_key_enc") == "YES"
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
+
+
+def test_0035_flatten_missing_grant_aborts():
+    """0035 前置检查（MySQL）：预设仍存在的跟随行缺项目授权 → 中断升级
+    并列出配置 id，不做任何数据搬运。
+
+    临时库 mockapi_0035tmp_c，不碰开发/生产库。
+    """
+    db = "mockapi_0035tmp_c"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "0034")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            _seed_0034_base(conn)
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_providers(id, name, api_format, "
+                "base_url, model, default_timeout_s, default_proxy_url, "
+                "api_key_enc, is_enabled, sort_order, remark) VALUES "
+                "(50, 'H', 'openai_chat', 'https://h/v1', 'hm', 60, NULL, "
+                "'ENC-H', 1, 0, NULL)"
+            ))
+            # 跟随行 F1（H→p1）故意不建授权
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_configs(scope, project_id, name, "
+                "base_url, api_key_enc, model, timeout_s, provider_id, "
+                "priority, is_enabled, follow_preset) VALUES "
+                "('project', 1, 'F1', 'https://old/v1', 'ENC-F1', 'old', "
+                "60, 50, 0, 1, 1)"
+            ))
+            f1_id = conn.execute(text(
+                "SELECT id FROM mockplat_ai_configs WHERE name='F1'"
+            )).scalar()
+
+        try:
+            command.upgrade(cfg, "head")
+        except RuntimeError as e:
+            assert str(f1_id) in str(e), str(e)  # 列出配置 id
+            assert "granted_by=NULL" in str(e) or "补授权" in str(e), str(e)
+        else:
+            raise AssertionError("前置检查未中断（跟随行缺授权应报错）")
+        # 中断后：版本仍在 0034，跟随行与预设行都在（无数据搬运）
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")).scalar() == "0034"
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_ai_configs WHERE name='F1'"
+            )).scalar() == 1
+            assert "mockplat_ai_providers" in _mysql_tables(conn)
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
+
+
+async def _drop_mysql_db(db: str) -> None:
+    import aiomysql
+
+    conn = await aiomysql.connect(host=MYSQL_HOST, port=MYSQL_PORT,
+                                  user="root",
+                                  password=MYSQL_ROOT_PASSWORD,
+                                  autocommit=True)
+    try:
+        async with conn.cursor() as cur:
+            await cur.execute(f"DROP DATABASE IF EXISTS `{db}`")
+    finally:
+        conn.close()

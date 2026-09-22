@@ -599,14 +599,14 @@ async def test_resolve_decrypt_failure_project_and_public(session, ai_env):
     session.add(p)
     await session.commit()
     await session.refresh(p)
-    # 项目行坏 Key：队列层跳过 → 回退 env（ai_env），不再抛错（三级体系故障转移语义）
+    # 项目行坏 Key：队列层跳过 → 回退 env（故障转移语义，不抛错）
     session.add(AIConfig(scope="project", project_id=p.id, name="bad",
                          base_url="https://x/v1", api_key_enc="not-cipher",
                          model="m", is_active=True))
     await session.commit()
     s = await ai_mod.resolve_ai_settings(session, p.id)
     assert s.source == "env"
-    # 删掉项目行 → 公共解密失败（public 仍是单行语义，抛错指引重保存）
+    # 删掉项目行 → 历史 public 坏 Key 行同样被忽略 → 回退 env（拍平后无抛错链路）
     for row in (await session.execute(
             __import__("sqlalchemy").select(AIConfig))).scalars().all():
         await session.delete(row)
@@ -614,9 +614,8 @@ async def test_resolve_decrypt_failure_project_and_public(session, ai_env):
     session.add(AIConfig(scope="public", name="badpub", base_url="https://x/v1",
                          api_key_enc="not-cipher", model="m", is_active=True))
     await session.commit()
-    with pytest.raises(AppError) as e2:
-        await ai_mod.resolve_ai_settings(session, p.id)
-    assert "密文无效" in str(e2.value)
+    s2 = await ai_mod.resolve_ai_settings(session, p.id)
+    assert s2.source == "env"
 
 
 async def test_resolve_env_none(session, monkeypatch):
@@ -1621,16 +1620,18 @@ async def test_resolve_queue_all_disabled_falls_back(session, ai_env):
 
 
 async def test_resolve_system_default_layer(session, monkeypatch):
-    """系统默认层：预设地址/模型 + env Key，source=system。"""
-    from app.models.ai_provider import AIProvider
+    """系统默认层：系统行地址/模型 + 行托管 Key（无则 env Key），source=system。"""
+    from app.models.ai_config import AIConfig
+    from app.services.secret_box import encrypt_secret
     from app.services.system_settings import set_setting
 
-    prov = AIProvider(name="sysprov", api_format="openai_chat",
-                      base_url="https://sys/v1", model="sys-m")
-    session.add(prov)
+    sys_row = AIConfig(scope="system", name="sysconf",
+                       base_url="https://sys/v1",
+                       api_key_enc=encrypt_secret("row-key"), model="sys-m")
+    session.add(sys_row)
     await session.commit()
-    await session.refresh(prov)
-    await set_setting(session, "ai_default_provider_id", str(prov.id), None)
+    await session.refresh(sys_row)
+    await set_setting(session, "ai_default_provider_id", str(sys_row.id), None)
     from app.config import get_settings
 
     monkeypatch.setenv("MOCKAPI_AI_API_KEY", "env-key")
@@ -1640,13 +1641,13 @@ async def test_resolve_system_default_layer(session, monkeypatch):
     try:
         s = await ai_mod.resolve_ai_settings(session, None)
         assert s.source == "system" and s.model == "sys-m"
-        assert s.base_url == "https://sys/v1" and s.api_key == "env-key"
+        assert s.base_url == "https://sys/v1" and s.api_key == "row-key"
     finally:
         get_settings.cache_clear()
 
 
 async def test_resolve_legacy_project_link(session, ai_env):
-    """旧链路兼容：队列无行（is_enabled=False）但有 is_active 行 → project_config。"""
+    """旧 is_active 行（is_enabled=False）已惰性：不再走旧链路，回落 env。"""
     from app.models.ai_config import AIConfig
     from app.services.secret_box import encrypt_secret
 
@@ -1657,11 +1658,11 @@ async def test_resolve_legacy_project_link(session, ai_env):
                          is_active=True, is_enabled=False))
     await session.commit()
     s = await ai_mod.resolve_ai_settings(session, p.id)
-    assert s.source == "project_config" and s.model == "leg-m"
+    assert s.source == "env" and s.model == "fake-model"
 
 
 async def test_resolve_legacy_project_bad_key(session, ai_env):
-    """旧链路坏 Key → 抛错指引重保存。"""
+    """旧坏 Key 行同样跳过回落 env（拍平后无抛错链路）。"""
     from app.models.ai_config import AIConfig
 
     p = await _mk_proj(session, "leg2", "legu2")
@@ -1669,9 +1670,8 @@ async def test_resolve_legacy_project_bad_key(session, ai_env):
                          base_url="https://leg/v1", api_key_enc="not-cipher",
                          model="leg-m", is_active=True, is_enabled=False))
     await session.commit()
-    with pytest.raises(AppError) as e:
-        await ai_mod.resolve_ai_settings(session, p.id)
-    assert "密文无效" in str(e.value)
+    s = await ai_mod.resolve_ai_settings(session, p.id)
+    assert s.source == "env"
 
 
 async def test_resolve_system_layer_exception_falls_back(session, monkeypatch):

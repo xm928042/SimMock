@@ -1,8 +1,9 @@
 <!--
-  项目设置 · AI 与数据 Tab（三级设置体系 Phase 4）：
-  - AI 队列：从系统预设实例化（引用非复制，Key 落库加密）/ 排序（priority）/ 开关（is_enabled）
+  项目设置 · AI 与数据 Tab（三级设置体系 Phase 4，AI 已拍平）：
+  - 本项目配置：自建行全功能（新建/编辑/删除/测试/默认/优先级），Key 自行维护
+  - 系统授权：被授系统配置自动列出，只读卡片 + 启用 + 设为默认（内容不可改、不可删、不可测）
   - 数据源：从数据银行平移（URL 不变，仅挂载位置换）
-  - 生效优先级：调用覆盖 > 项目队列 > 系统默认 > 环境变量
+  - 生效优先级：手动指定 > 默认 > 本项目启用行（优先级排序）> 被授系统行 > 系统默认 > 环境变量
 -->
 <template>
   <div class="ai-data-tab" :class="{ 'hide-nav': hideNav }">
@@ -10,28 +11,18 @@
       <el-tab-pane label="AI 队列" name="ai">
         <div class="member-toolbar">
           <el-button v-if="!readonly" type="primary" size="small" @click="openAiDialog()">
-            <el-icon><plus /></el-icon>新建 AI 配置
+            <el-icon><plus /></el-icon>新建本项目配置
           </el-button>
-          <span class="form-tip">项目队列（坏 Key 自动顺延）&gt; 系统默认 &gt; 环境变量；Key 加密存储、永不回显；活引用行用系统托管 Key，项目侧不可测试；系统跟随行只读（启用与默认可调）。</span>
+          <span class="form-tip">本项目配置自行维护 Key；系统授权为管理员授权的系统配置，只读使用。解析顺序：手动指定 &gt; 默认 &gt; 本项目启用行（优先级排序，坏行顺延）&gt; 被授系统行 &gt; 系统默认 &gt; 环境变量。</span>
         </div>
+        <div class="ai-section-title">本项目配置</div>
         <div class="cfg-list">
-          <div v-for="row in aiConfigs" :key="row.id" class="cfg-card">
+          <div v-for="row in projectAiConfigs" :key="row.id" class="cfg-card">
             <div class="cfg-top">
               <span class="cfg-dot" :class="{ on: row.is_enabled ?? true }" aria-hidden="true"></span>
               <span class="cfg-name" :title="row.name">{{ row.name }}</span>
-              <el-tag v-if="row.provider_id && row.follow_preset" size="small" type="warning">系统托管</el-tag>
-              <el-tag v-else-if="row.provider_id" size="small" type="warning">系统</el-tag>
               <el-tag v-if="row.id === defaultAiBindingId" size="small" type="success">默认</el-tag>
               <span class="cfg-spacer"></span>
-              <label v-if="row.provider_id" class="cfg-switch" title="系统跟随行只读（请联系管理员）；启用与默认可在项目侧调整">
-                <span>跟随</span>
-                <el-switch
-                  size="small"
-                  :model-value="!!row.follow_preset"
-                  :disabled="readonly || isFollowAi(row)"
-                  @change="(v: boolean) => onToggleFollow(row, v)"
-                />
-              </label>
               <label class="cfg-switch">
                 <span>启用</span>
                 <el-switch
@@ -42,21 +33,20 @@
                 />
               </label>
               <span class="cfg-actions">
-                <!-- 活引用行用系统托管 Key：项目侧禁测（服务端同样 403），快照行保留测试 -->
-                <el-tooltip v-if="!(row.provider_id && row.follow_preset)" content="测试连通" placement="top" :show-after="300">
+                <el-tooltip content="测试连通" placement="top" :show-after="300">
                   <el-button link size="small" :icon="Connection" :loading="testingAiId === row.id" aria-label="测试连通" @click="onTestAi(row)" />
                 </el-tooltip>
                 <el-tooltip v-if="!readonly" content="编辑" placement="top" :show-after="300">
-                  <el-button link type="primary" size="small" :icon="Edit" :aria-label="isFollowAi(row) ? '查看' : '编辑'" @click="openAiDialog(row)" />
+                  <el-button link type="primary" size="small" :icon="Edit" aria-label="编辑" @click="openAiDialog(row)" />
                 </el-tooltip>
-                <el-tooltip v-if="!readonly && !isFollowAi(row)" content="复制为新配置" placement="top" :show-after="300">
+                <el-tooltip v-if="!readonly" content="复制为新配置" placement="top" :show-after="300">
                   <el-button link type="primary" size="small" :icon="CopyDocument" aria-label="复制" @click="onCloneAi(row)" />
                 </el-tooltip>
                 <el-button
                   v-if="!readonly && row.id !== defaultAiBindingId"
                   link type="success" size="small" @click="onSetDefaultAi(row)"
                 >设为默认</el-button>
-                <el-tooltip v-if="!readonly && !isFollowAi(row)" content="删除" placement="top" :show-after="300">
+                <el-tooltip v-if="!readonly" content="删除" placement="top" :show-after="300">
                   <el-button link type="danger" size="small" :icon="Delete" aria-label="删除" @click="onDeleteAi(row)" />
                 </el-tooltip>
               </span>
@@ -79,7 +69,7 @@
                   v-if="row.thinking_meta?.supported"
                   size="small"
                   :model-value="(row.thinking_meta?.preferred || 'on') !== 'off'"
-                  :disabled="isFollowAi(row)"
+                  :disabled="readonly"
                   @change="(v: boolean) => onToggleThinking(row, !v)"
                 />
                 <span v-else-if="row.thinking_meta && !row.thinking_meta.supported" class="ai-no-think">不支持</span>
@@ -87,7 +77,47 @@
               </span>
             </div>
           </div>
-          <el-empty v-if="!aiConfigs.length" description="暂无配置" :image-size="72" />
+          <el-empty v-if="!projectAiConfigs.length" description="暂无本项目配置，点“新建本项目配置”添加" :image-size="72" />
+        </div>
+        <div class="ai-section-title">系统授权<span class="ai-section-sub">被授系统配置自动列出，只读</span></div>
+        <div class="cfg-list">
+          <div v-for="row in systemAiConfigs" :key="row.id" class="cfg-card">
+            <div class="cfg-top">
+              <span class="cfg-dot" :class="{ on: row.is_enabled ?? true }" aria-hidden="true"></span>
+              <span class="cfg-name" :title="row.name">{{ row.name }}</span>
+              <el-tag size="small" type="warning">系统授权</el-tag>
+              <el-tag v-if="row.id === defaultAiBindingId" size="small" type="success">默认</el-tag>
+              <span class="cfg-spacer"></span>
+              <label class="cfg-switch" title="启用状态可在项目侧调整">
+                <span>启用</span>
+                <el-switch
+                  size="small"
+                  :model-value="row.is_enabled ?? true"
+                  :disabled="readonly"
+                  @change="(v: boolean) => onToggleSystemEnabled(row, v)"
+                />
+              </label>
+              <span class="cfg-actions">
+                <el-button
+                  v-if="!readonly && row.id !== defaultAiBindingId"
+                  link type="success" size="small" @click="onSetDefaultAi(row)"
+                >设为默认</el-button>
+              </span>
+            </div>
+            <div
+              class="cfg-meta"
+              :title="`${row.model} · ${row.base_url} · ${protoLabel(row.api_format)}`"
+            >
+              <span class="cfg-meta-item cfg-meta-model">{{ row.model }}</span>
+              <span class="cfg-meta-sep" aria-hidden="true">·</span>
+              <span class="cfg-meta-item cfg-meta-url">{{ row.base_url }}</span>
+              <span class="cfg-meta-sep" aria-hidden="true">·</span>
+              <span class="cfg-meta-fixed">{{ protoLabel(row.api_format) }}</span>
+              <span class="cfg-meta-sep" aria-hidden="true">·</span>
+              <span class="cfg-meta-fixed">内容由系统维护</span>
+            </div>
+          </div>
+          <el-empty v-if="!systemAiConfigs.length" description="暂无被授系统配置，如需使用请联系管理员授权" :image-size="72" />
         </div>
       </el-tab-pane>
 
@@ -165,131 +195,60 @@
       </el-tab-pane>
     </el-tabs>
 
-    <!-- AI 队列编辑对话框（新建默认活引用：选被授预设直接用系统托管 Key，无 Key 框；
-         切“独立配置”页签才填 Key。编辑活引用行地址/模型等只读。Key 写一次：编辑态无 Key 框；
-         系统跟随行只读：查看模式全部禁用、隐藏保存） -->
-    <el-dialog v-model="aiDialogVisible" :title="editingFollow ? '查看 AI 配置' : aiForm.id ? '编辑 AI 配置' : aiForm.isClone ? '复制 AI 配置' : '新建 AI 配置'" width="560px" append-to-body :close-on-click-modal="false">
+    <!-- AI 配置编辑对话框（本项目配置：Key 写一次，新建/复制时必填，编辑不改 Key） -->
+    <el-dialog v-model="aiDialogVisible" :title="aiForm.isClone ? '复制本项目配置' : aiForm.id ? '编辑本项目配置' : '新建本项目配置'" width="560px" append-to-body :close-on-click-modal="false">
       <el-form :model="aiForm" label-width="90px" size="small">
         <el-form-item label="名称" required>
-          <el-input v-model="aiForm.name" maxlength="100" :disabled="editingFollow" placeholder="如：DeepSeek 主力 / 通义千问" />
+          <el-input v-model="aiForm.name" maxlength="100" placeholder="如：DeepSeek 主力 / 通义千问" />
         </el-form-item>
-        <el-tabs v-if="!aiForm.id && !aiForm.isClone" v-model="aiMode">
-          <el-tab-pane label="活引用预设" name="ref">
-            <el-form-item label="系统预设" required>
-              <el-select v-model="aiForm.provider_id" placeholder="选择被授预设（直接用系统托管 Key）" clearable style="width: 100%" @change="onPickProvider">
-                <el-option v-for="p in providers" :key="p.id" :value="p.id" :label="`${p.name}（${p.model}）`" />
-              </el-select>
-              <span class="db-hint">预设由管理员在「系统设置 → AI 配置」维护并授权；跟随行地址/模型等实时取预设值，Key 用系统托管，无需填写</span>
-              <span v-if="!providers.length" class="db-hint">暂无被授预设：请切换「独立配置」或联系管理员授权</span>
-            </el-form-item>
-            <el-form-item label="API 地址">
-              <el-input v-model="aiForm.base_url" disabled placeholder="随预设自动填入" />
-            </el-form-item>
-            <el-form-item label="模型">
-              <el-input v-model="aiForm.model" disabled placeholder="随预设自动填入" />
-            </el-form-item>
-            <el-form-item label="协议类型">
-              <el-select v-model="aiForm.api_format" disabled style="width: 100%">
-                <el-option label="OpenAI 对话（/chat/completions，默认）" value="openai_chat" />
-                <el-option label="Anthropic 原生（/messages，Claude 直连）" value="anthropic" />
-                <el-option label="OpenAI Responses（/responses）" value="openai_responses" />
-              </el-select>
-            </el-form-item>
-          </el-tab-pane>
-          <el-tab-pane label="独立配置" name="standalone">
-            <el-form-item label="API 地址" required>
-              <el-input v-model="aiForm.base_url" placeholder="https://api.example.com/v1（与供应商文档中的 API Base URL 一致）" />
-            </el-form-item>
-            <el-form-item label="API Key" required>
-              <el-input v-model="aiForm.api_key" type="password" show-password
-                placeholder="必填；落库加密、永不回显" />
-            </el-form-item>
-            <el-form-item label="模型" required>
-              <el-input v-model="aiForm.model" placeholder="供应商文档中的模型名" />
-            </el-form-item>
-            <el-form-item label="协议类型" required>
-              <el-select v-model="aiForm.api_format" style="width: 100%">
-                <el-option label="OpenAI 对话（/chat/completions，默认）" value="openai_chat" />
-                <el-option label="Anthropic 原生（/messages，Claude 直连）" value="anthropic" />
-                <el-option label="OpenAI Responses（/responses）" value="openai_responses" />
-              </el-select>
-              <span class="db-hint">协议决定请求路径与鉴权头：选错会连通失败（如填 …/anthropic 地址必须选 Anthropic）</span>
-            </el-form-item>
-            <el-form-item v-if="aiForm.api_format === 'openai_chat' || !aiForm.api_format" label="连通测试">
-              <el-select v-model="aiForm.probe_mode" style="width: 100%">
-                <el-option label="自动（先免费 /models，不行再对话探测）" value="auto" />
-                <el-option label="仅模型列表（只 GET /models，不消耗 token）" value="models" />
-                <el-option label="仅对话探测（跳过 /models，消耗约 1 token）" value="chat" />
-              </el-select>
-              <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址，请含版本段填写，裸域名不再自动补/v1</span>
-            </el-form-item>
-            <el-form-item label="出口代理">
-              <el-input v-model="aiForm.proxy_url" placeholder="http://127.0.0.1:7890（选填，需翻墙或走网关时填写）" />
-              <span class="db-hint">留空则用系统设置的全局默认代理（管理员配置）</span>
-            </el-form-item>
-            <el-form-item label="超时(秒)">
-              <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
-            </el-form-item>
-          </el-tab-pane>
-        </el-tabs>
-        <template v-else>
-          <el-form-item v-if="!aiForm.id" label="系统预设">
-            <el-select v-model="aiForm.provider_id" placeholder="选择预设自动填地址/模型（可选）" clearable style="width: 100%" @change="onPickProvider">
-              <el-option v-for="p in providers" :key="p.id" :value="p.id" :label="`${p.name}（${p.model}）`" />
-            </el-select>
-            <span class="db-hint">预设由管理员在「系统设置 → AI 配置」维护；不选则独立填写</span>
-          </el-form-item>
-          <el-form-item label="API 地址" required>
-            <el-input v-model="aiForm.base_url" :disabled="editingFollow" placeholder="https://api.example.com/v1（与供应商文档中的 API Base URL 一致）" />
-          </el-form-item>
-          <el-form-item v-if="!aiForm.id || aiForm.isClone" label="API Key" required>
-            <el-input v-model="aiForm.api_key" type="password" show-password
-              placeholder="必填；落库加密、永不回显" />
-            <span v-if="aiForm.isClone" class="db-hint">复制不带旧 Key，必须重新填写</span>
-          </el-form-item>
-          <el-form-item label="模型" required>
-            <el-input v-model="aiForm.model" :disabled="editingFollow" placeholder="供应商文档中的模型名" />
-          </el-form-item>
-          <el-form-item label="协议类型" required>
-            <el-select v-model="aiForm.api_format" :disabled="editingFollow" style="width: 100%">
-              <el-option label="OpenAI 对话（/chat/completions，默认）" value="openai_chat" />
-              <el-option label="Anthropic 原生（/messages，Claude 直连）" value="anthropic" />
-              <el-option label="OpenAI Responses（/responses）" value="openai_responses" />
-            </el-select>
-            <span class="db-hint">协议决定请求路径与鉴权头：选错会连通失败（如填 …/anthropic 地址必须选 Anthropic）</span>
-          </el-form-item>
-          <el-form-item v-if="aiForm.api_format === 'openai_chat' || !aiForm.api_format" label="连通测试">
-            <el-select v-model="aiForm.probe_mode" :disabled="editingFollow" style="width: 100%">
-              <el-option label="自动（先免费 /models，不行再对话探测）" value="auto" />
-              <el-option label="仅模型列表（只 GET /models，不消耗 token）" value="models" />
-              <el-option label="仅对话探测（跳过 /models，消耗约 1 token）" value="chat" />
-            </el-select>
-            <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址，请含版本段填写，裸域名不再自动补/v1</span>
-          </el-form-item>
-          <el-form-item label="出口代理">
-            <el-input v-model="aiForm.proxy_url" :disabled="editingFollow" placeholder="http://127.0.0.1:7890（选填，需翻墙或走网关时填写）" />
-            <span class="db-hint">留空则用系统设置的全局默认代理（管理员配置）</span>
-          </el-form-item>
-          <el-form-item label="超时(秒)">
-            <el-input-number v-model="aiForm.timeout_s" :disabled="editingFollow" :min="5" :max="300" :step="5" />
-          </el-form-item>
-          <el-alert v-if="editingFollow" type="info" :closable="false" show-icon
-            title="系统跟随行只读，启用与默认可在卡片上调整；内容变更请联系管理员" />
-        </template>
+        <el-form-item label="API 地址" required>
+          <el-input v-model="aiForm.base_url" placeholder="https://api.example.com/v1（与供应商文档中的 API Base URL 一致）" />
+        </el-form-item>
+        <el-form-item v-if="!aiForm.id || aiForm.isClone" label="API Key" required>
+          <el-input v-model="aiForm.api_key" type="password" show-password
+            placeholder="必填；落库加密、永不回显" />
+          <span v-if="aiForm.isClone" class="db-hint">复制不带旧 Key，必须重新填写</span>
+        </el-form-item>
+        <el-form-item label="模型" required>
+          <el-input v-model="aiForm.model" placeholder="供应商文档中的模型名" />
+        </el-form-item>
+        <el-form-item label="协议类型" required>
+          <el-select v-model="aiForm.api_format" style="width: 100%">
+            <el-option label="OpenAI 对话（/chat/completions，默认）" value="openai_chat" />
+            <el-option label="Anthropic 原生（/messages，Claude 直连）" value="anthropic" />
+            <el-option label="OpenAI Responses（/responses）" value="openai_responses" />
+          </el-select>
+          <span class="db-hint">协议决定请求路径与鉴权头：选错会连通失败（如填 …/anthropic 地址必须选 Anthropic）</span>
+        </el-form-item>
+        <el-form-item v-if="aiForm.api_format === 'openai_chat' || !aiForm.api_format" label="连通测试">
+          <el-select v-model="aiForm.probe_mode" style="width: 100%">
+            <el-option label="自动（先免费 /models，不行再对话探测）" value="auto" />
+            <el-option label="仅模型列表（只 GET /models，不消耗 token）" value="models" />
+            <el-option label="仅对话探测（跳过 /models，消耗约 1 token）" value="chat" />
+          </el-select>
+          <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址，请含版本段填写，裸域名不再自动补/v1</span>
+        </el-form-item>
+        <el-form-item label="出口代理">
+          <el-input v-model="aiForm.proxy_url" placeholder="http://127.0.0.1:7890（选填，需代理或走网关时填写）" />
+          <span class="db-hint">留空则用系统设置的全局默认代理（管理员配置）</span>
+        </el-form-item>
+        <el-form-item label="超时(秒)">
+          <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
+        </el-form-item>
         <el-form-item label="优先级">
-          <el-input-number v-model="aiForm.priority" :disabled="editingFollow" :min="0" :max="999" />
+          <el-input-number v-model="aiForm.priority" :min="0" :max="999" />
           <span class="db-hint" style="margin-left:8px">越小越优先；故障时自动顺延下一个启用的配置</span>
         </el-form-item>
         <el-form-item label="启用">
-          <el-switch v-model="aiForm.is_enabled" :disabled="editingFollow" />
+          <el-switch v-model="aiForm.is_enabled" />
         </el-form-item>
         <el-form-item label="备注">
-          <el-input v-model="aiForm.remark" :disabled="editingFollow" type="textarea" :rows="2" maxlength="500" />
+          <el-input v-model="aiForm.remark" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button size="small" @click="aiDialogVisible = false">取消</el-button>
-        <el-button v-if="!editingFollow" size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
+        <el-button size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
       </template>
     </el-dialog>
 
@@ -358,6 +317,8 @@ import {
   testDataSource,
   updateDataSource,
   type AIConfig as AIConfigItem,
+  type AIProbeMode,
+  type AIProtocol,
   type DataSource,
   type DataSourcePayload,
 } from '@/api/bank'
@@ -365,12 +326,10 @@ import {
   createAIBinding,
   deleteAIBinding,
   listAIBindings,
-  listGrantedAIProviders,
   listGrantedDSPresets,
   testAIBinding,
   updateAIBinding,
   type AIBindingPayload,
-  type AIProvider,
   type DSPreset,
 } from '@/api/aiProviders'
 import { getProject, updateProject } from '@/api/projects'
@@ -393,7 +352,6 @@ const emit = defineEmits<{
 const innerTab = ref<'ai' | 'datasources'>(props.initialTab ?? 'ai')
 const aiConfigs = ref<AIConfigItem[]>([])
 const datasources = ref<DataSource[]>([])
-const providers = ref<AIProvider[]>([])
 const saving = ref(false)
 const testingId = ref<number | null>(null)
 const testingAiId = ref<number | null>(null)
@@ -410,72 +368,66 @@ const defaultAiBindingId = ref<number | null>(null)
 const defaultDatasourceId = ref<number | null>(null)
 
 async function reload() {
-  // Q1 显式授权：预设下拉只显示被授预设（全量列表兜底失败时为空）
-  const [ais, ds, provs, dsps, proj] = await Promise.all([
+  // 拍平后统一列表：本项目配置 + 被授系统行（origin 区分），系统行被授即列出
+  const [ais, ds, dsps, proj] = await Promise.all([
     listAIBindings(props.projectId),
     listDataSources(props.projectId),
-    listGrantedAIProviders(props.projectId).catch(() => ({ data: [] as AIProvider[] })),
     listGrantedDSPresets(props.projectId).catch(() => ({ data: [] as DSPreset[] })),
     getProject(props.projectId).catch(() => null),
   ])
   aiConfigs.value = ais.data
   datasources.value = ds.data
-  providers.value = (provs as { data: AIProvider[] }).data ?? []
   dsPresets.value = (dsps as { data: DSPreset[] }).data ?? []
   defaultAiBindingId.value = proj?.data?.default_ai_binding_id ?? null
   defaultDatasourceId.value = proj?.data?.default_datasource_id ?? null
 }
 
-// ---- AI 队列 ----
+/** 系统授权行：origin=system；缺省时兼容旧影子行（带 provider_id 视为系统行） */
+function isSystemRow(row: AIConfigItem): boolean {
+  if (row.origin === 'system') return true
+  if (row.origin === 'project') return false
+  return (row as unknown as { provider_id?: number | null }).provider_id != null
+}
+/** 本项目配置：自建行全功能 */
+const projectAiConfigs = computed(() => aiConfigs.value.filter((r) => !isSystemRow(r)))
+/** 系统授权：被授系统行自动列出，只读卡片 + 启用 + 设为默认 */
+const systemAiConfigs = computed(() => aiConfigs.value.filter(isSystemRow))
+
+// ---- AI 队列（拍平：本项目配置全功能，系统授权行只读） ----
 const aiDialogVisible = ref(false)
 const aiForm = ref<Partial<AIBindingPayload> & {
-  id?: number; isClone?: boolean; api_format?: string; probe_mode?: string; timeout_s?: number; remark?: string | null
-  follow_preset?: boolean
+  id?: number; isClone?: boolean; api_format?: AIProtocol; probe_mode?: AIProbeMode; timeout_s?: number; remark?: string | null
 }>({})
-/** 新建页签：ref=活引用预设（默认，无 Key 框）/ standalone=独立配置（Key 框） */
-const aiMode = ref<'ref' | 'standalone'>('ref')
-/** 系统跟随行：provider 非空且跟随为真；项目侧只读（启用与默认可调） */
-function isFollowAi(row: AIConfigItem): boolean {
-  return row.provider_id != null && (row as unknown as { follow_preset?: boolean }).follow_preset === true
-}
-function isFollowDs(row: DataSource): boolean {
-  return row.preset_id != null && !!row.follow_preset
-}
-/** 编辑系统跟随行：查看模式（全部禁用、隐藏保存） */
-const editingFollow = computed(() =>
-  !!aiForm.value.id && !aiForm.value.isClone
-  && aiForm.value.provider_id != null && aiForm.value.follow_preset === true,
-)
 
 function openAiDialog(row?: AIConfigItem) {
   if (row) {
+    if (isSystemRow(row)) {
+      ElMessage.warning('系统授权行只读，内容变更请联系管理员')
+      return
+    }
     aiForm.value = {
       id: row.id,
       name: row.name,
-      provider_id: row.provider_id ?? null,
-      follow_preset: row.follow_preset ?? false,
       base_url: row.base_url,
       model: row.model,
       timeout_s: row.timeout_s,
-      api_format: (row as unknown as { api_format: string }).api_format || 'openai_chat',
-      probe_mode: (row as unknown as { probe_mode: string }).probe_mode || 'auto',
+      api_format: row.api_format || 'openai_chat',
+      probe_mode: row.probe_mode || 'auto',
       proxy_url: row.proxy_url || '',
       priority: (row as unknown as { priority: number }).priority ?? 0,
       is_enabled: (row as unknown as { is_enabled: boolean }).is_enabled ?? true,
       remark: row.remark,
     }
   } else {
-    // 新建默认活引用模式；无被授预设时才默认独立配置
-    aiMode.value = providers.value.length ? 'ref' : 'standalone'
-    aiForm.value = { timeout_s: 60, api_format: 'openai_chat', probe_mode: 'auto', proxy_url: '', api_key: '', priority: 0, is_enabled: true, provider_id: null }
+    aiForm.value = { timeout_s: 60, api_format: 'openai_chat', probe_mode: 'auto', proxy_url: '', api_key: '', priority: 0, is_enabled: true }
   }
   aiDialogVisible.value = true
 }
 
-/** 复制为模板：克隆非秘密字段，Key 必填重填（旧 Key 永不复制），脱离跟随 */
+/** 复制为新配置：克隆非秘密字段，Key 必填重填（旧 Key 永不复制） */
 function onCloneAi(row: AIConfigItem) {
-  if (isFollowAi(row)) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
+  if (isSystemRow(row)) {
+    ElMessage.warning('系统授权行只读，内容变更请联系管理员')
     return
   }
   aiForm.value = {
@@ -485,77 +437,22 @@ function onCloneAi(row: AIConfigItem) {
     api_key: '',
     model: row.model,
     timeout_s: row.timeout_s,
-    api_format: (row as unknown as { api_format: string }).api_format || 'openai_chat',
-    probe_mode: (row as unknown as { probe_mode: string }).probe_mode || 'auto',
+    api_format: row.api_format || 'openai_chat',
+    probe_mode: row.probe_mode || 'auto',
     proxy_url: row.proxy_url || '',
     priority: 0,
     is_enabled: true,
-    provider_id: null,
     remark: row.remark,
   }
   aiDialogVisible.value = true
 }
 
-/** 跟随开关：系统跟随行锁定不可断开（只读，请联系管理员）；非跟随行保留切换 */
-async function onToggleFollow(row: AIConfigItem, v: boolean) {
-  if (props.readonly) return
-  if (isFollowAi(row)) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
-    return
-  }
-  const live = row.provider_id != null && (row as unknown as { follow_preset?: boolean }).follow_preset === true
-  if (!v && live) {
-    let key = ''
-    try {
-      const ret = await ElMessageBox.prompt(
-        '断开后该行转为独立配置，不再使用系统托管 Key，请输入本行自用的 API Key（落库加密、永不回显）。',
-        '断开转独立',
-        {
-          inputType: 'password',
-          inputPlaceholder: '必填：本行自用的 API Key',
-          confirmButtonText: '确认断开',
-          cancelButtonText: '取消',
-        },
-      )
-      key = (ret.value || '').trim()
-    } catch {
-      return // 用户取消：开关为受控显示，无需回滚
-    }
-    if (!key) {
-      ElMessage.warning('已取消：独立配置需要填写 Key')
-      return
-    }
-    try {
-      await withFreshPubkey(async () => {
-        const payload: Record<string, unknown> = { follow_preset: false }
-        const enc = await encryptField(key)
-        if (enc) {
-          payload.api_key_cipher = enc.cipher
-          payload.key_id = enc.key_id
-        } else {
-          payload.api_key = key
-        }
-        await updateAIBinding(props.projectId, row.id, payload as unknown as Partial<AIBindingPayload>)
-      })
-      ElMessage.success('已断开跟随，转为独立配置')
-    } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-      ElMessage.error(msg || '断开跟随失败（本行 Key 未变更）')
-    }
-  } else {
-    try {
-      await updateAIBinding(props.projectId, row.id, { follow_preset: v } as Partial<AIBindingPayload>)
-      ElMessage.success(v ? '已开启跟随预设更新' : '已转为独立快照')
-    } catch (e: unknown) {
-      const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
-      ElMessage.error(msg || '切换跟随失败')
-    }
-  }
-  await reload()
-  emit('changed')
+/** 数据源系统行判定（数据源区不动：preset 非空且跟随为真即项目侧只读） */
+function isFollowDs(row: DataSource): boolean {
+  return row.preset_id != null && !!row.follow_preset
 }
 
-/** 设为默认 AI 源（仅 owner 有效，后端 require_owner 校验） */
+/** 设为默认 AI 源（仅 owner 有效，后端 require_owner 校验；可指本项目/系统任意行） */
 async function onSetDefaultAi(row: AIConfigItem) {
   if (props.readonly) return
   await updateProject(props.projectId, { default_ai_binding_id: row.id })
@@ -564,21 +461,10 @@ async function onSetDefaultAi(row: AIConfigItem) {
   emit('changed')
 }
 
-function onPickProvider() {
-  const p = providers.value.find((x) => x.id === aiForm.value.provider_id)
-  if (!p) return
-  // 活引用页签：只读展示，始终与所选预设一致（切换预设即刷新）
-  const force = !aiForm.value.id && !aiForm.value.isClone && aiMode.value === 'ref'
-  if (force || !aiForm.value.base_url) aiForm.value.base_url = p.base_url
-  if (force || !aiForm.value.model) aiForm.value.model = p.model
-  if (force || !aiForm.value.timeout_s || aiForm.value.timeout_s === 60) aiForm.value.timeout_s = p.default_timeout_s
-  if (force || !aiForm.value.proxy_url) aiForm.value.proxy_url = p.default_proxy_url || ''
-  if (force || !aiForm.value.api_format || aiForm.value.api_format === 'openai_chat') aiForm.value.api_format = p.api_format
-}
-
 async function onToggleThinking(row: AIConfigItem, disable: boolean) {
-  if (isFollowAi(row)) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
+  if (props.readonly) return
+  if (isSystemRow(row)) {
+    ElMessage.warning('系统授权行只读，内容变更请联系管理员')
     return
   }
   const meta = { ...(row.thinking_meta || {}), preferred: disable ? 'off' : 'on' }
@@ -608,61 +494,33 @@ function dbTypeLabel(t?: string) {
 
 async function onSaveAi() {
   if (props.readonly) return
-  if (editingFollow.value) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
-    return
-  }
   const f = aiForm.value
-  // 新建·活引用：必须选被授预设，Key 用系统托管（不填不校验）
-  const isNewRef = !f.id && !f.isClone && aiMode.value === 'ref'
-  if (isNewRef) {
-    if (!f.provider_id) {
-      ElMessage.warning('请选择系统预设（仅展示被授予本项目的预设）')
-      return
-    }
-    onPickProvider()
-  }
-  // 独立配置新建/复制：Key 必填（写一次）
-  if (!isNewRef && (!f.id || f.isClone) && !((f.api_key as string | undefined) || '').trim()) {
+  // 新建/复制本项目配置：Key 必填（写一次，落库加密、永不回显）；编辑不改 Key
+  if ((!f.id || f.isClone) && !((f.api_key as string | undefined) || '').trim()) {
     ElMessage.warning('请填写 API Key（落库加密、永不回显）')
     return
   }
   saving.value = true
   try {
-    // 活引用行编辑：地址/模型等只读跟随预设，只提交白名单（名称/优先级/开关/备注）；
-    // 跟随开关与断开 Key 走卡片跟随开关（onToggleFollow），此处不提交只读连接字段
-    const payload: Record<string, unknown> = editingFollow.value
-      ? {
-          name: f.name,
-          priority: f.priority ?? 0,
-          is_enabled: f.is_enabled ?? true,
-          remark: f.remark,
-        }
-      : {
-          name: f.name,
-          base_url: (f.base_url || '').trim(),
-          model: f.model,
-          proxy_url: (f.proxy_url || '').trim() || null,
-          timeout_s: f.timeout_s,
-          remark: f.remark,
-          priority: f.priority ?? 0,
-          is_enabled: f.is_enabled ?? true,
-          api_format: f.api_format || 'openai_chat',
-          probe_mode: f.probe_mode || 'auto',
-        }
-    if (!f.id && f.provider_id) payload.provider_id = f.provider_id
-    // 新建活引用：默认跟随预设（地址等实时取预设值，Key 用系统托管）
-    if (isNewRef) payload.follow_preset = true
-    // 复制模式：显式快照（provider 置空已在 onCloneAi 处理，此处兜底）
-    if (f.isClone) payload.follow_preset = false
+    const payload: Record<string, unknown> = {
+      name: f.name,
+      base_url: (f.base_url || '').trim(),
+      model: f.model,
+      proxy_url: (f.proxy_url || '').trim() || null,
+      timeout_s: f.timeout_s,
+      remark: f.remark,
+      priority: f.priority ?? 0,
+      is_enabled: f.is_enabled ?? true,
+      api_format: f.api_format || 'openai_chat',
+      probe_mode: f.probe_mode || 'auto',
+    }
     await withFreshPubkey(async () => {
-      // 活引用新建不带 Key；其余按原逻辑处理 Key（编辑态无 Key 框=不变更）
-      if (!isNewRef) {
+      if (!f.id || f.isClone) {
         const aiEnc = await encryptField(f.api_key)
         if (aiEnc) {
           payload.api_key_cipher = aiEnc.cipher
           payload.key_id = aiEnc.key_id
-        } else if (!f.id && f.api_key) {
+        } else if (f.api_key) {
           payload.api_key = f.api_key
         }
       }
@@ -681,7 +539,25 @@ async function onSaveAi() {
   }
 }
 
+/** 系统授权行启用开关：内容只读，仅启用状态可在项目侧调整 */
+async function onToggleSystemEnabled(row: AIConfigItem, v: boolean) {
+  if (props.readonly) return
+  try {
+    await updateAIBinding(props.projectId, row.id, { is_enabled: v } as Partial<AIBindingPayload>)
+    ElMessage.success(v ? '系统授权行已启用' : '系统授权行已禁用（解析时跳过）')
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(msg || '系统授权行为只读，启用状态不可调整')
+  }
+  await reload()
+  emit('changed')
+}
+
 async function onTestAi(row: AIConfigItem) {
+  if (isSystemRow(row)) {
+    ElMessage.warning('系统授权行不可在项目侧测试')
+    return
+  }
   testingAiId.value = row.id
   try {
     const { data } = await testAIBinding(props.projectId, row.id)
@@ -715,8 +591,8 @@ async function onTestAi(row: AIConfigItem) {
 
 async function onDeleteAi(row: AIConfigItem) {
   if (props.readonly) return
-  if (isFollowAi(row)) {
-    ElMessage.warning('系统跟随行只读，请联系管理员')
+  if (isSystemRow(row)) {
+    ElMessage.warning('系统授权行只读，内容变更请联系管理员')
     return
   }
   if (!(await confirmAction(`删除 AI 配置「${row.name}」？队列将顺延到下一个启用的配置。`, '删除确认'))) return
@@ -893,6 +769,22 @@ defineExpose({ reload })
 <style scoped>
 .ai-data-tab {
   max-width: 1100px;
+}
+/* 拍平两区标题：本项目配置 / 系统授权 */
+.ai-section-title {
+  margin: 4px 0 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+}
+.ai-section-title + .cfg-list {
+  margin-bottom: 18px;
+}
+.ai-section-sub {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--mp-color-text-secondary);
 }
 .member-toolbar {
   margin-bottom: 16px;

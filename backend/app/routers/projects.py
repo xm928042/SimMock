@@ -193,9 +193,9 @@ async def update_project(
     """修改项目设置。仅 owner 可调用。
 
     code 是路由标识，V1 不允许修改（防止路由失效）；如需改 code 请重新创建项目。
-    默认源（default_ai_binding_id/default_datasource_id）：目标行必须属于
-    本项目且可用（AI 行需 is_enabled；数据源行需 is_enabled），否则 400；
-    NULL=清除默认。
+    默认源（default_ai_binding_id/default_datasource_id）：AI 行可指本项目行
+    或被授系统行（同表 id 有效；目标行须启用且有可用 Key，否则 400）；
+    数据源行必须属于本项目且可用；NULL=清除默认。
     """
     snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
     update_data = body.model_dump(exclude_unset=True)
@@ -203,20 +203,39 @@ async def update_project(
         bid = update_data["default_ai_binding_id"]
         if bid is not None:
             from app.models.ai_config import AIConfig
+            from app.models.preset_grant import AIConfigGrant
+            from app.services.ai_assist import _row_hosted
 
             row = (await session.execute(
-                select(AIConfig).where(
-                    AIConfig.id == bid,
-                    AIConfig.scope == "project",
-                    AIConfig.project_id == project.id,
-                )
+                select(AIConfig).where(AIConfig.id == bid)
             )).scalar_one_or_none()
             if row is None:
+                raise AppError(ErrorCode.BAD_REQUEST,
+                               "默认 AI 源不存在")
+            if getattr(row, "scope", None) == "project":
+                if row.project_id != project.id:
+                    raise AppError(ErrorCode.BAD_REQUEST,
+                                   "默认 AI 源不存在（或不属于本项目）")
+            elif getattr(row, "scope", None) == "system":
+                grant = (await session.execute(
+                    select(AIConfigGrant).where(
+                        AIConfigGrant.system_config_id == bid,
+                        AIConfigGrant.project_id == project.id,
+                        AIConfigGrant.is_enabled.is_(True),
+                    )
+                )).scalar_one_or_none()
+                if grant is None:
+                    raise AppError(ErrorCode.BAD_REQUEST,
+                                   "默认 AI 源未被授权给本项目，请联系管理员授权")
+            else:
                 raise AppError(ErrorCode.BAD_REQUEST,
                                "默认 AI 源不存在（或不属于本项目）")
             if not row.is_enabled:
                 raise AppError(ErrorCode.BAD_REQUEST,
                                f"默认 AI 源「{row.name}」已禁用，请先启用")
+            if not _row_hosted(row):
+                raise AppError(ErrorCode.BAD_REQUEST,
+                               f"默认 AI 源「{row.name}」暂无可用 Key，不可设为默认")
     if "default_datasource_id" in update_data:
         dsid = update_data["default_datasource_id"]
         if dsid is not None:

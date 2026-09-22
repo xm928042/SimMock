@@ -1,6 +1,6 @@
-// 三级设置体系 API：系统预设 + 项目队列
+// 三级设置体系 API：系统配置 + 本项目配置（拍平：无引用行，统一列表以 origin 区分）
 import api from './client'
-import type { AIConfig, AIProtocol } from './bank'
+import type { AIConfig, AIProbeMode, AIProtocol } from './bank'
 
 export type { AIConfig }
 
@@ -43,7 +43,9 @@ export function updateAIProvider(id: number, payload: Partial<AIProviderPayload>
   return api.put<AIProvider>(`/api/v1/ai-providers/${id}`, payload)
 }
 export function deleteAIProvider(id: number) {
-  return api.delete(`/api/v1/ai-providers/${id}`)
+  return api.delete<{ deleted: boolean; revoked_projects: number; cleared_defaults: number }>(
+    `/api/v1/ai-providers/${id}`,
+  )
 }
 export function testAIProvider(id: number, api_key?: string, model?: string) {
   return api.post<{ ok: boolean; detail: string; url: string; models: string[]; tried: string[] }>(
@@ -53,17 +55,19 @@ export function testAIProvider(id: number, api_key?: string, model?: string) {
 }
 
 export interface AIBindingPayload {
-  provider_id?: number | null
   name: string
   base_url?: string | null
-  /** 写-only：托管活引用可免填，故可选；独立配置新建/复制时必填（页面校验） */
+  /** 写-only：新建本项目配置时必填（落库加密、永不回显）；编辑不传 */
   api_key?: string
   model?: string | null
+  api_format?: AIProtocol
+  probe_mode?: AIProbeMode
   timeout_s?: number | null
   proxy_url?: string | null
   priority?: number
   is_enabled?: boolean
   remark?: string | null
+  thinking_meta?: Record<string, unknown> | null
 }
 
 export function listAIBindings(projectId: number) {
@@ -144,7 +148,7 @@ export function grantAIProvider(providerId: number, projectIds: number[]) {
   })
 }
 export function revokeAIGrant(providerId: number, projectId: number) {
-  return api.delete<{ revoked: boolean; affected_follow_rows: number }>(
+  return api.delete<{ revoked: boolean; revoked_projects: number; revoked_user_grants: number; cleared_defaults: number }>(
     `/api/v1/ai-providers/${providerId}/grants/${projectId}`,
   )
 }

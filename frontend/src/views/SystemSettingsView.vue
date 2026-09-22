@@ -103,11 +103,11 @@
           <el-card class="ss-card" shadow="never">
             <div class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-label">系统级供应商模板（Key 由系统托管）</div>
-                <div class="ss-row-desc">Key 写一次、永不回显，可随时轮换；项目跟随行直接使用系统托管 Key，无需再填。预设提供地址/模型/协议/超时/代理默认值。项目队列引用非复制，预设修改不影响已实例化的快照行。</div>
+                <div class="ss-row-label">系统配置（Key 由系统托管）</div>
+                <div class="ss-row-desc">系统统一维护地址、模型、协议、超时与代理；Key 写一次、永不回显，可随时轮换。配置保存后授权给项目即可使用，被授权项目自动可用。</div>
               </div>
               <div class="ss-ctrl">
-                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }">新建预设</el-button>
+                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }">新建系统配置</el-button>
               </div>
             </div>
         <el-table :data="providers" size="small" border style="margin-top: 12px">
@@ -174,7 +174,7 @@
           </el-card>
         </el-tab-pane>
       </el-tabs>
-      <el-dialog v-model="provDialogVisible" :title="provForm.id ? '编辑预设' : '新建预设'" width="520px" append-to-body>
+      <el-dialog v-model="provDialogVisible" :title="provForm.id ? '编辑系统配置' : '新建系统配置'" width="520px" append-to-body>
         <el-form :model="provForm" label-width="90px" size="small">
           <el-form-item label="名称" required>
             <el-input v-model="provForm.name" maxlength="100" />
@@ -196,7 +196,7 @@
           <el-form-item label="API Key（系统托管）">
             <el-input v-model="provForm.api_key" type="password" show-password autocomplete="new-password"
               placeholder="写一次、永不回显；留空表示不存/不轮换" />
-            <span class="ss-hint">新建留空则托管 Key 未配置（项目跟随行不可用）；编辑留空不变更已存 Key，填入即轮换</span>
+            <span class="ss-hint">新建留空表示不托管 Key（仅作地址与模型模板）；编辑留空不变更已存 Key，填入即轮换</span>
           </el-form-item>
           <el-form-item label="默认超时">
             <el-input-number v-model="provForm.default_timeout_s" :min="5" :max="300" />
@@ -220,7 +220,7 @@
           <el-button size="small" type="primary" :loading="provSaving" @click="onSaveProv">保存</el-button>
         </template>
       </el-dialog>
-      <el-dialog v-model="provTestVisible" title="测试预设连通" width="440px" append-to-body>
+      <el-dialog v-model="provTestVisible" title="测试系统配置连通" width="440px" append-to-body>
         <el-form label-width="90px" size="small">
           <el-form-item label="Key 来源">
             <el-radio-group v-model="provTestMode">
@@ -232,7 +232,7 @@
             <el-input v-model="provTestKey" type="password" show-password placeholder="仅本次测试用，不存库" />
           </el-form-item>
           <el-alert v-else-if="!provTestHasKey" type="warning" :closable="false" show-icon
-            title="该预设未配置托管 Key，请先在编辑预设中填写，或切换为本次输入 Key" />
+            title="该配置未托管 Key，请先在编辑页中填写，或切换为本次输入 Key" />
         </el-form>
         <template #footer>
           <el-button size="small" @click="provTestVisible = false">取消</el-button>
@@ -309,12 +309,12 @@
             </template>
           </el-table-column>
         </el-table>
-        <div v-if="grantKind === 'ai'" class="grant-hint">取消授权后引用此预设的跟随行将不可用；影响行数在确认框显示。</div>
+        <div v-if="grantKind === 'ai'" class="grant-hint">取消授权后该项目将无法使用此系统配置；影响行数在确认框显示。</div>
         <div v-else class="grant-hint">取消授权时引用此预设的跟随行自动转快照（不断服务）；影响行数在确认框显示。</div>
         <!-- 用户级授权（仅 AI 托管 Key）：按项目逐成员授权，负责人/管理员短路默认可用 -->
         <template v-if="grantKind === 'ai'">
           <el-divider content-position="left">可用系统 Key 的成员</el-divider>
-          <div class="grant-usersub">负责人与系统管理员默认可用，无需授权；普通成员需逐人授权后才能使用托管 Key 的活引用行（纯模板预设与快照行不受影响）。成员可联系项目负责人或管理员申请开通。</div>
+          <div class="grant-usersub">负责人与系统管理员默认可用，无需授权；普通成员需逐人授权后才能使用系统托管 Key（未托管 Key 的配置与项目自建配置不受影响）。成员可联系项目负责人或管理员申请开通。</div>
           <el-select
             v-model="userGrantProjectId"
             placeholder="选择已授权项目"
@@ -470,7 +470,7 @@ const provTestId = ref(0)
 /** 测试 Key 来源：stored=用已存托管 Key（不传 Key），input=本次输入 */
 const provTestMode = ref<'stored' | 'input'>('input')
 const provTestHasKey = ref(false)
-/** 编辑态预设是否有托管 Key（清除按钮显隐用；Key 本体永不回显） */
+/** 编辑态是否有托管 Key（清除按钮显隐用；Key 本体永不回显） */
 const provEditingHasKey = ref(false)
 
 function provProto(fmt?: string) {
@@ -515,7 +515,7 @@ async function onSaveProv() {
     } else {
       await createAIProvider(payload as unknown as AIProviderPayload)
     }
-    ElMessage.success('预设已保存')
+    ElMessage.success('系统配置已保存')
     provDialogVisible.value = false
     providers.value = (await listAIProviders()).data
   } finally {
@@ -523,20 +523,20 @@ async function onSaveProv() {
   }
 }
 
-/** 清除托管 Key：转纯模板（项目活引用行将不可用，需二次确认；空串语义后端支持） */
+/** 清除托管 Key：转为无 Key 配置（被授项目将无法使用该 Key，需二次确认；空串语义后端支持） */
 async function onClearProvKey() {
   const f = provForm.value
   if (!f.id) return
   const ok = await confirmAction(
-    `确认清除预设「${f.name || ''}」的托管 Key？清除后转为纯模板，` +
-    '引用此预设的活引用行将不可用（项目需自填 Key），可重新填写恢复。',
+    `确认清除系统配置「${f.name || ''}」的托管 Key？清除后该配置暂无可用 Key，` +
+    '被授项目无法使用，可重新填写恢复。',
     '清除托管 Key',
   )
   if (!ok) return
   provSaving.value = true
   try {
     await updateAIProvider(f.id, { api_key: '' })
-    ElMessage.success('托管 Key 已清除，转为纯模板')
+    ElMessage.success('托管 Key 已清除，该配置暂无可用 Key')
     provEditingHasKey.value = false
     provForm.value.api_key = ''
     provDialogVisible.value = false
@@ -550,9 +550,9 @@ async function onClearProvKey() {
 }
 
 async function onDeleteProv(row: AIProvider) {
-  if (!(await confirmAction(`删除预设「${row.name}」？已实例化的项目行保留（预设引用置空，可独立使用）。`, '删除确认'))) return
-  await deleteAIProvider(row.id)
-  ElMessage.success('已删除')
+  if (!(await confirmAction(`删除系统配置「${row.name}」？被授权项目将无法使用该配置，项目自建配置不受影响。`, '删除确认'))) return
+  const { data } = await deleteAIProvider(row.id)
+  ElMessage.success(`已删除（撤销 ${data.revoked_projects} 个项目授权，清除 ${data.cleared_defaults} 个默认）`)
   providers.value = (await listAIProviders()).data
 }
 
@@ -575,7 +575,7 @@ async function onDoTestProv() {
   try {
     const { data } = await testAIProvider(provTestId.value, key)
     if (data.ok) ElMessage.success(`连通成功（${data.url}）`)
-    else ElMessageBox.alert(data.detail || '连通失败', '预设连通测试', { type: 'error' })
+    else ElMessageBox.alert(data.detail || '连通失败', '系统配置连通测试', { type: 'error' })
   } finally {
     provSaving.value = false
   }
@@ -712,13 +712,13 @@ async function onGrantOne(row: { id: number; name: string }) {
   }
 }
 async function onRevokeOne(row: { id: number; name: string }) {
-  // 二次确认：AI 取消授权=跟随行将不可用（删行即失效，可重授恢复）；
+  // 二次确认：AI 取消授权=项目无法使用该系统配置（用户授权一并清理，可重授恢复）；
   // 数据源取消授权=跟随行转快照（不断服务）。精确影响数执行后告知
   const aiKind = grantKind.value === 'ai'
   const ok = await confirmAction(
-    `确认取消项目「${row.name}」对预设「${grantTargetName.value}」的授权？` +
+    `确认取消项目「${row.name}」对系统配置「${grantTargetName.value}」的授权？` +
     (aiKind
-      ? '引用此预设的跟随行将不可用，可重新授权恢复。'
+      ? '取消后该项目无法使用此配置（用户授权一并清理），可重新授权恢复。'
       : '引用此预设的跟随行将自动转快照（不断服务），可重新授权恢复。'),
     '取消授权确认',
   )
@@ -728,10 +728,15 @@ async function onRevokeOne(row: { id: number; name: string }) {
     const res = aiKind
       ? await revokeAIGrant(grantTargetId.value, row.id)
       : await revokeDSGrant(grantTargetId.value, row.id)
-    const n = res.data.affected_follow_rows
-    ElMessage.success(aiKind
-      ? `已取消授权${n ? `（${n} 行将不可用）` : ''}`
-      : `已取消授权${n ? `（${n} 行转快照）` : ''}`)
+    if (aiKind) {
+      const d = res.data as unknown as { revoked_user_grants: number; cleared_defaults: number }
+      ElMessage.success(
+        `已取消授权（清理 ${d.revoked_user_grants} 条用户授权`
+        + `${d.cleared_defaults ? '，已清除项目默认' : ''}）`)
+    } else {
+      const n = (res.data as unknown as { affected_follow_rows: number }).affected_follow_rows
+      ElMessage.success(`已取消授权${n ? `（${n} 行转快照）` : ''}`)
+    }
     await refreshGrants()
   } finally {
     grantSaving.value = false
@@ -798,8 +803,8 @@ async function onRevokeUser(row: ProjectMember) {
     return
   }
   const ok = await confirmAction(
-    `确认取消成员「${row.username}」使用预设「${grantTargetName.value}」托管 Key 的授权？` +
-    '取消后其活引用行将不可用，可重新授权恢复。',
+    `确认取消成员「${row.username}」使用系统配置「${grantTargetName.value}」托管 Key 的授权？` +
+    '取消后该成员无法使用系统托管 Key，可重新授权恢复。',
     '取消成员授权',
   )
   if (!ok) return

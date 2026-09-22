@@ -1,10 +1,13 @@
 """AIConfig ORM - 对应 mockplat_ai_configs 表。
 
-「数据银行」的 AI 供应商配置（CC-switch 式多配置 + 激活切换，2026-08-30）：
-- scope = public   公共配置：所有项目可用；所有人可见可用（key 不回显），管理员编辑
-- scope = project  项目配置：绑定单项目，项目内共用，项目成员可管理
-- 生效优先级：项目激活配置 > 公共激活配置 > 环境变量兜底（MOCKAPI_AI_*）
-- is_active 在同一 scope 维度内唯一激活（切换时由服务层清同维度）
+拍平后（0035，一张表两种域，两边字段完全一样）：
+- scope = system   系统配置：仅管理员可改；Key 可空（NULL=纯模板，只作地址/模型
+  模板，不可解析）可存（托管 Key，加密落库，被授项目直接用）
+- scope = project  项目配置：绑定单项目，项目内共用，项目成员可管理；Key 必填
+- 授权即用：系统配好 → 授权到项目 → 被授即列出，不建影子行
+  （授权关系见 mockplat_ai_config_grants / mockplat_ai_config_user_grants）
+- 生效优先级：默认指针 > 本项目启用行（priority）> 被授系统行（priority）
+  > 系统默认 > 环境变量兜底（MOCKAPI_AI_*）
 - api_key 加密落库（secret_box），任何接口不回显
 """
 
@@ -29,14 +32,14 @@ def _utcnow():
 
 
 class AIConfig(Base):
-    """AI 供应商配置表。"""
+    """AI 供应商配置表（系统域 + 项目域拍平）。"""
 
     __tablename__ = "mockplat_ai_configs"
 
     id = Column(Integer, primary_key=True)
-    # public | project
-    scope = Column(String(20), nullable=False, default="public", index=True)
-    # scope=project 时必填；public 为 NULL
+    # system | project（历史 public 行由 0035 转为 system）
+    scope = Column(String(20), nullable=False, default="project", index=True)
+    # scope=project 时必填；system 为 NULL
     project_id = Column(
         Integer,
         ForeignKey("mockplat_projects.id", ondelete="CASCADE"),
@@ -45,7 +48,8 @@ class AIConfig(Base):
     )
     name = Column(String(100), nullable=False)
     base_url = Column(String(500), nullable=False)
-    api_key_enc = Column(Text, nullable=False)
+    # 系统域可空（NULL=纯模板）；项目域必填（接口层校验）
+    api_key_enc = Column(Text, nullable=True)
     model = Column(String(100), nullable=False)
     timeout_s = Column(Integer, nullable=False, default=60)
     # 连通测试的探测方式开关（AI 配置页"连通测试"下拉框）：
@@ -56,24 +60,13 @@ class AIConfig(Base):
     api_format = Column(String(20), nullable=False, default="openai_chat", server_default="openai_chat")
     # 配置级出口代理（选填，如 http://127.0.0.1:7890）；为空则走全局默认/环境变量
     proxy_url = Column(String(500), nullable=True)
-    # 同一 scope 维度内的"当前激活"标记；解析时取维度内 is_active 行
-    # （三级体系后 project 维度改走 is_enabled+priority，is_active 仅 public 兼容保留）
+    # 旧单行激活时代残留（public 兼容）；拍平后解析走 is_enabled + priority，
+    # 本列保留防旧库 NOT NULL 冲突，新行默认 False
     is_active = Column(Boolean, nullable=False, default=False)
-    # 三级设置体系（0026）：项目队列行引用的系统预设；NULL=独立配置（未引用预设）
-    # provider 删除时 SET NULL，行保留、可独立覆盖 base_url/model
-    provider_id = Column(
-        Integer,
-        ForeignKey("mockplat_ai_providers.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
-    # 项目队列排序（故障转移顺序，越小越优先）；NULL=未参与队列
+    # 启用行队列排序（故障转移顺序，越小越优先）；NULL=未参与队列（排最后）
     priority = Column(Integer, nullable=True)
-    # 项目队列开关；False=禁用（跳过，不参与故障转移）
+    # 行开关；False=禁用（解析跳过，不参与故障转移）
     is_enabled = Column(Boolean, nullable=False, default=True)
-    # 授权模型（0030）：True=活引用（地址/模型/协议/超时/代理跟随预设当前值，
-    # Key 仍本行独存）；False=实例化快照（现状）。预设删除 SET NULL 后自动转快照。
-    follow_preset = Column(Boolean, nullable=False, default=False)
     remark = Column(String(500), nullable=True)
     # 思考模式探测结果（0016，2026-08-31）：
     # {"supported": bool, "format": "zhipu"|"qwen"|..., "preferred": "off"|"on"|null}

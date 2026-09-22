@@ -257,8 +257,7 @@ class AISettings:
         self.api_key = api_key
         self.model = model
         self.timeout_s = timeout_s
-        # "override" | "queue" | "system" | "project_config" | "public_config" | "env"
-        # （后三者为旧链路兼容：单行激活配置时代的来源标记）
+        # "override" | "queue" | "system" | "env"
         self.source = source
         self.api_format = api_format  # openai_chat | anthropic | openai_responses
         self.proxy_url = proxy_url  # 配置级出口代理（已按优先级折算全局/环境变量）
@@ -270,9 +269,9 @@ class AISettings:
         self.max_tokens = max_tokens  # 调用级覆盖（None=用 4000 基准）
 
 
-def _provider_hosted(prov: Any) -> bool:
-    """预设是否托管 Key（解密出非空明文才算托管；空标记/坏密文视为纯模板）。"""
-    enc = getattr(prov, "api_key_enc", None)
+def _row_hosted(row: Any) -> bool:
+    """行是否托管有效 Key（解密出非空明文才算；空标记/坏密文视为无）。"""
+    enc = getattr(row, "api_key_enc", None)
     if not enc or not str(enc).strip():
         return False
     try:
@@ -281,16 +280,25 @@ def _provider_hosted(prov: Any) -> bool:
         return False
 
 
-async def _fetch_user_grant_providers(
+def _row_key(row: Any) -> str | None:
+    """行生效 Key：解密本行密文；失败或空返回 None（调用方跳过/回落）。"""
+    try:
+        key = decrypt_secret(getattr(row, "api_key_enc", None) or "")
+    except ValueError:
+        return None
+    return key if key.strip() else None
+
+
+async def _fetch_user_grant_configs(
     session: AsyncSession, project_id: int, user_id: int,
 ) -> set[int]:
-    """该用户在该项目下被授用户级授权的预设集合（单查询；调用方缓存复用）。"""
-    from app.models.ai_provider_user_grant import AIProviderUserGrant
+    """该用户在该项目下被授用户级授权的系统配置集合（单查询；调用方缓存复用）。"""
+    from app.models.ai_config_user_grant import AIConfigUserGrant
 
     rows = (await session.execute(
-        select(AIProviderUserGrant.provider_id).where(
-            AIProviderUserGrant.project_id == project_id,
-            AIProviderUserGrant.user_id == user_id,
+        select(AIConfigUserGrant.system_config_id).where(
+            AIConfigUserGrant.project_id == project_id,
+            AIConfigUserGrant.user_id == user_id,
         )
     )).scalars().all()
     return set(rows)
@@ -305,125 +313,61 @@ def _resolve_privileged(user: Any | None, proj: Any | None) -> bool:
     return proj is not None and getattr(proj, "owner_id", None) == user.id
 
 
-async def _row_usable(
-    session: AsyncSession, row: "AIConfig",
+async def _system_row_usable(
+    session: AsyncSession, row: "AIConfig", project_id: int,
     user: Any | None = None,
     privileged: bool = False,
     grants_loader: Any | None = None,
 ) -> bool:
-    """队列行是否可用：预设引用行需授权有效 + 预设启用。
+    """被授系统行是否可用：行启用 + 项目授权有效（启用）+ 托管 Key 非空。
 
-    宽限语义（Q3）：预设禁用 / 授权失效 → 解析跳过（等同禁用），
-    项目侧开关置灰不可改；快照行（无 provider）不受影响。
-
-    托管 Key 行（0034）：仅「活引用 + 预设启用 + 项目授权有效 +
-    预设托管 Key 非空」时再查用户级授权——owner/admin 短路默认可用，
-    普通成员需用户授权行；user=None（无身份上下文）时活引用行按
-    不可用跳过（回落链路），快照行照旧。
+    未授权项目不可见（调用方只列被授行）；取消授权/系统禁用 → 解析跳过 +
+    回落，不抛错。托管 Key 行需用户级授权——owner/admin 短路默认可用，
+    普通成员需用户授权行；user=None（无身份上下文）时按不可用跳过
+    （fail-closed），快照/项目行照旧。无 Key 的纯模板行永远不可用。
     grants_loader 为可选异步回调（调用方按 (project, user) 一次预取
     后缓存，循环内内存判定，每请求最多 +1 查询）。
     """
-    provider_id = getattr(row, "provider_id", None)
-    if not provider_id:
-        return True
-    from app.models.ai_provider import AIProvider
-    from app.models.preset_grant import AIProviderGrant
-
-    prov = (await session.execute(
-        select(AIProvider).where(AIProvider.id == provider_id)
-    )).scalar_one_or_none()
-    if prov is None:
-        return True  # 预设已删（SET NULL 前的过渡态）：按快照值用
-    if not prov.is_enabled:
+    if not getattr(row, "is_enabled", True):
         return False
+    from app.models.preset_grant import AIConfigGrant
+
     grant = (await session.execute(
-        select(AIProviderGrant).where(
-            AIProviderGrant.provider_id == provider_id,
-            AIProviderGrant.project_id == row.project_id,
-            AIProviderGrant.is_enabled.is_(True),
+        select(AIConfigGrant).where(
+            AIConfigGrant.system_config_id == row.id,
+            AIConfigGrant.project_id == project_id,
+            AIConfigGrant.is_enabled.is_(True),
         )
     )).scalar_one_or_none()
     if grant is None:
         return False
-    if not _provider_hosted(prov):
-        return True  # 纯模板预设：Key 本行独存，无需用户级授权
-    # 托管 Key 的活引用行才走用户级授权
-    if not getattr(row, "follow_preset", False):
-        return True  # 快照行：Key 本行独存，不受用户授权影响
+    if not _row_hosted(row):
+        return False  # 纯模板行（无托管 Key）：不可解析，只读展示
     if user is None:
-        return False  # 无身份上下文：活引用行按不可用跳过，回落链路
+        return False  # 无身份上下文：托管行按不可用跳过，回落链路
     if privileged:
         return True
     grants = await grants_loader() if grants_loader is not None else set()
-    return provider_id in grants
-
-
-async def _effective_row_key(
-    session: AsyncSession, row: "AIConfig",
-) -> str | None:
-    """行生效 Key：活引用 + 预设托管 Key 非空 → 解预设托管 Key；
-    否则解本行 Key。解密失败或解出空 Key 返回 None
-    （调用方跳过/回落，不抛错）。
-
-    托管免填行本行 Key 为空标记：只认预设 Key；预设被删/清 Key 后
-    空标记行按坏 Key 跳过（不拿空串去调上游）。
-    """
-    if getattr(row, "follow_preset", False) and getattr(row, "provider_id", None):
-        from app.models.ai_provider import AIProvider
-
-        prov = (await session.execute(
-            select(AIProvider).where(AIProvider.id == row.provider_id)
-        )).scalar_one_or_none()
-        if prov is not None and _provider_hosted(prov):
-            try:
-                pkey = decrypt_secret(prov.api_key_enc)
-            except ValueError:
-                logger.warning(
-                    "AI 预设「%s」(id=%s) 托管 Key 密文无效，引用行「%s」已跳过",
-                    prov.name, prov.id, row.name,
-                )
-                return None
-            return pkey if pkey.strip() else None
-    try:
-        key = decrypt_secret(row.api_key_enc or "")
-    except ValueError:
-        return None
-    return key if key.strip() else None
+    return row.id in grants
 
 
 async def _row_settings(
     session: AsyncSession, row: "AIConfig", key: str, source: str,
 ) -> "AISettings":
-    """行 → AISettings：follow 行读预设实时值（地址/模型/协议/超时/代理），
-    Key 仍用本行独存；快照行用本行值。"""
-    base_url, model = row.base_url, row.model
-    timeout_s = row.timeout_s
-    api_format = getattr(row, "api_format", "openai_chat")
-    cfg_proxy = getattr(row, "proxy_url", None)
-    if getattr(row, "follow_preset", False) and getattr(row, "provider_id", None):
-        from app.models.ai_provider import AIProvider
-
-        prov = (await session.execute(
-            select(AIProvider).where(AIProvider.id == row.provider_id)
-        )).scalar_one_or_none()
-        if prov is not None:
-            base_url, model = prov.base_url, prov.model
-            timeout_s = prov.default_timeout_s
-            api_format = getattr(prov, "api_format", "openai_chat")
-            cfg_proxy = getattr(prov, "default_proxy_url", None) or cfg_proxy
+    """行 → AISettings：拍平后直接读本行值（无跟随间接层）。"""
     tm = row.thinking_meta or {}
     return AISettings(
-        base_url=base_url,
+        base_url=row.base_url,
         api_key=key,
-        model=model,
-        timeout_s=timeout_s,
+        model=row.model,
+        timeout_s=row.timeout_s,
         source=source,
         ai_config_id=row.id,
         thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
         thinking_format=tm.get("format"),
         thinking_custom=tm.get("custom"),
-        api_format=_normalize_api_format(api_format),
-        proxy_url=await _effective_proxy_url(session, cfg_proxy),
+        api_format=_normalize_api_format(getattr(row, "api_format", "openai_chat")),
+        proxy_url=await _effective_proxy_url(session, getattr(row, "proxy_url", None)),
     )
 
 
@@ -432,21 +376,22 @@ async def resolve_ai_settings(
     override: dict | None = None,
     user: Any | None = None,
 ) -> AISettings | None:
-    """解析当前生效的 AI 配置（三级体系，2026-09-13）。
+    """解析当前生效的 AI 配置（拍平后，2026-09-22）。
 
-    优先级：源切换锁入的内部临时代理（override：system/env 强制层经
+    优先级：手动指定的内部临时代理（override：system/env 强制层经
     resolve_with_source 解析后锁入的三件套 api_key/base_url/model，
     source 标记为 "override"）
-    > 项目队列（scope=project & is_enabled，按 priority 排序，解密失败跳下一个）
-    > 旧链路兼容（project is_active > public is_active：迁移过渡期兜底）
-    > 系统默认（SETTING_DEFS ai_default_provider_id/ai_default_model，暂未配置则跳过）
+    > 默认指针（可指本项目行/被授系统行任意行，同表 id 有效）
+    > 本项目启用行（scope=project & is_enabled，按 priority 排序，坏行顺延）
+    > 被授系统行（scope=system & 授权有效 & 托管 Key，按 priority 排序，坏行顺延）
+    > 系统默认（ai_default_provider_id 指向的系统行， Key 取行托管 Key，
+    否则取 env Key；暂未配置则跳过）
     > 环境变量（MOCKAPI_AI_*）。
     无任何配置返回 None。
 
-    用户调用级覆盖（binding_id/model/temperature/max_tokens）已删除：
-    override 残留 binding 键一律忽略、回落正常链路。user 为可选身份上下文：
-    托管 Key 的活引用行需用户级授权（owner/admin 短路默认可用）；
-    user=None 时活引用行按不可用跳过 + 回落，快照/env 照旧。
+    user 为可选身份上下文：托管系统行需用户级授权（owner/admin 短路
+    默认可用）；user=None 时托管系统行按不可用跳过 + 回落（fail-closed），
+    项目行/env 照旧。
     """
     # ---- 第 0 层：内部临时代理 ----
     # system/env 强制层 + 源切换锁入的内部管道（路由层经 resolve_with_source
@@ -467,7 +412,7 @@ async def resolve_ai_settings(
                 max_tokens=override.get("max_tokens"),
             )
 
-    # ---- 第一层：项目默认源 > 项目队列 ----
+    # ---- 第一层：项目默认源 > 本项目队列 > 被授系统行 ----
     # 默认源失效（被删/禁用/授权失效）→ 回落队列 + warning，不抛错（可用性优先）
     if project_id is not None:
         from app.models.project import Project
@@ -476,7 +421,7 @@ async def resolve_ai_settings(
             select(Project).where(Project.id == project_id)
         )).scalar_one_or_none()
         # 用户级授权上下文：owner/admin 短路；普通成员按 (project, user)
-        # 一次预取授权预设集合（循环内内存判定，每请求最多 +1 查询）
+        # 一次预取授权系统配置集合（循环内内存判定，每请求最多 +1 查询）
         privileged = _resolve_privileged(user, proj)
         _grant_cache: dict = {}
 
@@ -485,35 +430,32 @@ async def resolve_ai_settings(
                 if user is None or privileged:
                     _grant_cache["v"] = set()
                 else:
-                    _grant_cache["v"] = await _fetch_user_grant_providers(
+                    _grant_cache["v"] = await _fetch_user_grant_configs(
                         session, project_id, user.id)
             return _grant_cache["v"]
 
         default_bid = getattr(proj, "default_ai_binding_id", None) if proj else None
         if default_bid is not None:
             drow = (await session.execute(
-                select(AIConfig).where(
-                    AIConfig.id == default_bid,
-                    AIConfig.scope == "project",
-                    AIConfig.project_id == project_id,
-                    AIConfig.is_enabled.is_(True),
-                )
+                select(AIConfig).where(AIConfig.id == default_bid)
             )).scalar_one_or_none()
-            if drow is not None and await _row_usable(
-                    session, drow, user, privileged, _load_grants):
-                dkey = await _effective_row_key(session, drow)
-                if dkey is None:
-                    logger.warning(
-                        "项目默认 AI 源「%s」(id=%s) 密文无效，回落队列",
-                        drow.name, drow.id,
-                    )
-                else:
-                    return await _row_settings(session, drow, dkey, "queue")
-            else:
+            dkey: str | None = None
+            if drow is not None and getattr(drow, "is_enabled", True):
+                if getattr(drow, "scope", None) == "system":
+                    if await _system_row_usable(
+                            session, drow, project_id, user, privileged,
+                            _load_grants):
+                        dkey = _row_key(drow)
+                elif (getattr(drow, "scope", None) == "project"
+                        and drow.project_id == project_id):
+                    dkey = _row_key(drow)
+            if dkey is None:
                 logger.warning(
                     "项目 %s 默认 AI 源 %s 不可用（被删/禁用/授权失效），回落队列",
                     project_id, default_bid,
                 )
+            else:
+                return await _row_settings(session, drow, dkey, "queue")
         queue = (await session.execute(
             select(AIConfig)
             .where(
@@ -524,14 +466,7 @@ async def resolve_ai_settings(
             .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
         )).scalars().all()
         for row in queue:
-            if not await _row_usable(session, row, user, privileged, _load_grants):
-                # 系统禁用 / 授权失效：跳过（宽限语义 Q3）
-                logger.warning(
-                    "AI 队列配置「%s」(id=%s) 引用预设不可用（禁用/授权失效），已跳过",
-                    row.name, row.id,
-                )
-                continue
-            key = await _effective_row_key(session, row)
+            key = _row_key(row)
             if key is None:
                 # 故障转移：坏 Key 跳下一个，不整链抛错
                 logger.warning(
@@ -540,115 +475,60 @@ async def resolve_ai_settings(
                 )
                 continue
             return await _row_settings(session, row, key, "queue")
-        # 队列有行但全坏 → 不再落旧链路（同行会被旧链路捡起抛错，破坏故障转移语义）；
-        # 旧链路只在队列完全无行时才作为过渡兜底
-        if queue:
-            logger.warning(
-                "AI 项目队列 %s 行全坏/全禁，跳过旧链路继续向下解析", len(queue))
-        else:
-            # 队列完全无行 → 落到旧链路兼容（过渡期：is_active 单行时代）
-            row = (
-                await session.execute(
-                    select(AIConfig)
-                    .where(
-                        AIConfig.scope == "project",
-                        AIConfig.project_id == project_id,
-                        AIConfig.is_active.is_(True),
-                    )
-                    .order_by(AIConfig.id)
-                    .limit(1)
+        # ---- 第二层：被授系统行（授权即用，无影子行） ----
+        granted = await _granted_system_rows(session, project_id)
+        for row in granted:
+            if not await _system_row_usable(
+                    session, row, project_id, user, privileged, _load_grants):
+                # 系统禁用 / 授权失效 / 无用户授权：跳过（宽限语义）
+                logger.warning(
+                    "AI 系统配置「%s」(id=%s) 不可用（禁用/授权失效/无权用托管 Key），已跳过",
+                    row.name, row.id,
                 )
-            ).scalar_one_or_none()
-            if row is not None:
-                try:
-                    key = decrypt_secret(row.api_key_enc)
-                except ValueError:
-                    logger.warning(
-                        "AI 配置「%s」(id=%s, scope=project) 解密失败：加密密钥已变更？",
-                        row.name, row.id,
-                    )
-                    raise AppError(
-                        ErrorCode.BAD_REQUEST,
-                        f"AI 配置「{row.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
-                    )
-                tm = row.thinking_meta or {}
-                return AISettings(
-                    base_url=row.base_url,
-                    api_key=key,
-                    model=row.model,
-                    timeout_s=row.timeout_s,
-                    source="project_config",
-                    ai_config_id=row.id,
-                    thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
-                    thinking_format=tm.get("format"),
-                    thinking_custom=tm.get("custom"),
-                    api_format=_normalize_api_format(getattr(row, "api_format", "openai_chat")),
-                    proxy_url=await _effective_proxy_url(session, getattr(row, "proxy_url", None)),
+                continue
+            key = _row_key(row)
+            if key is None:
+                logger.warning(
+                    "AI 系统配置「%s」(id=%s) 密文无效，已跳过（故障转移）",
+                    row.name, row.id,
                 )
-    public = (
-        await session.execute(
-            select(AIConfig)
-            .where(AIConfig.scope == "public", AIConfig.is_active.is_(True))
-            .order_by(AIConfig.id)
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if public is not None:
-        try:
-            key = decrypt_secret(public.api_key_enc)
-        except ValueError:
-            logger.warning(
-                "AI 配置「%s」(id=%s, scope=public) 解密失败：加密密钥已变更？",
-                public.name, public.id,
-            )
-            raise AppError(
-                ErrorCode.BAD_REQUEST,
-                f"AI 配置「{public.name}」密文无效（加密密钥已变更？），请重新保存 API Key",
-            )
-        tm = public.thinking_meta or {}
-        return AISettings(
-            base_url=public.base_url,
-            api_key=key,
-            model=public.model,
-            timeout_s=public.timeout_s,
-            source="public_config",
-            ai_config_id=public.id,
-            thinking_preferred=tm.get("preferred") if tm.get("supported") else None,
-            thinking_format=tm.get("format"),
-            thinking_custom=tm.get("custom"),
-            api_format=_normalize_api_format(getattr(public, "api_format", "openai_chat")),
-            proxy_url=await _effective_proxy_url(session, getattr(public, "proxy_url", None)),
-        )
-    # ---- 系统默认层（SETTING_DEFS ai_default_provider_id，未配置则跳过） ----
-    # provider 不存 Key：本层仅当 env 有 Key 时才有意义（地址/模型取预设，Key 取 env）
+                continue
+            return await _row_settings(session, row, key, "queue")
+    # ---- 系统默认层（ai_default_provider_id 指向系统行，未配置则跳过） ----
+    # Key 取行托管 Key（无则取 env Key）：纯模板行 + env Key 仍可用（旧语义保留）
     s = get_settings()
     try:
-        from app.models.ai_provider import AIProvider
         from app.services.system_settings import get_str_setting
 
         default_pid = await get_str_setting(session, "ai_default_provider_id", "")
-        if default_pid and default_pid.strip().isdigit() and s.ai_api_key:
-            prov = (await session.execute(
-                select(AIProvider).where(AIProvider.id == int(default_pid.strip()))
-            )).scalar_one_or_none()
-            if prov is not None and prov.is_enabled:
-                from app.services.system_settings import get_int_setting
-
-                timeout_s = await get_int_setting(
-                    session, "ai_timeout_s", prov.default_timeout_s or 60)
-                return AISettings(
-                    base_url=prov.base_url,
-                    api_key=s.ai_api_key,
-                    model=prov.model,
-                    timeout_s=timeout_s,
-                    source="system",
-                    api_format=_normalize_api_format(
-                        getattr(prov, "api_format", "openai_chat")),
-                    proxy_url=await _effective_proxy_url(
-                        session, getattr(prov, "default_proxy_url", None)),
+        if default_pid and default_pid.strip().isdigit():
+            sys_row = (await session.execute(
+                select(AIConfig).where(
+                    AIConfig.id == int(default_pid.strip()),
+                    AIConfig.scope == "system",
+                    AIConfig.is_enabled.is_(True),
                 )
+            )).scalar_one_or_none()
+            if sys_row is not None:
+                sys_key = _row_key(sys_row) or s.ai_api_key
+                if sys_key:
+                    from app.services.system_settings import get_int_setting
+
+                    timeout_s = await get_int_setting(
+                        session, "ai_timeout_s", sys_row.timeout_s or 60)
+                    return AISettings(
+                        base_url=sys_row.base_url,
+                        api_key=sys_key,
+                        model=sys_row.model,
+                        timeout_s=timeout_s,
+                        source="system",
+                        api_format=_normalize_api_format(
+                            getattr(sys_row, "api_format", "openai_chat")),
+                        proxy_url=await _effective_proxy_url(
+                            session, getattr(sys_row, "proxy_url", None)),
+                    )
     except Exception:
-        logger.warning("系统默认供应商解析失败，回退环境变量", exc_info=True)
+        logger.warning("系统默认 AI 配置解析失败，回退环境变量", exc_info=True)
     if s.ai_base_url and s.ai_api_key and s.ai_model:
         # 全局超时：管理员在「系统设置」页保存后优先于环境变量（无需重启）
         from app.services.system_settings import get_int_setting
@@ -666,6 +546,43 @@ async def resolve_ai_settings(
     return None
 
 
+async def _granted_system_rows(
+    session: AsyncSession, project_id: int,
+) -> list["AIConfig"]:
+    """本项目被授系统行（授权关系存在即列出，含暂停授权；按 priority 排序）。
+
+    暂停授权（grant.is_enabled=False）的行仍列出（项目侧可恢复启用），
+    解析时由 _system_row_usable 跳过。
+    """
+    from app.models.preset_grant import AIConfigGrant
+
+    return (await session.execute(
+        select(AIConfig)
+        .join(AIConfigGrant,
+              AIConfigGrant.system_config_id == AIConfig.id)
+        .where(
+            AIConfigGrant.project_id == project_id,
+            AIConfig.scope == "system",
+        )
+        .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
+    )).scalars().all()
+
+
+async def _project_grant_enabled(
+    session: AsyncSession, config_id: int, project_id: int,
+) -> bool | None:
+    """本项目对系统行的授权开关；无授权关系返回 None。"""
+    from app.models.preset_grant import AIConfigGrant
+
+    g = (await session.execute(
+        select(AIConfigGrant).where(
+            AIConfigGrant.system_config_id == config_id,
+            AIConfigGrant.project_id == project_id,
+        )
+    )).scalar_one_or_none()
+    return None if g is None else bool(g.is_enabled)
+
+
 def ai_enabled() -> bool:
     """环境变量兜底配置是否可用（数据库配置的可用性以 resolve 结果为准）。"""
     s = get_settings()
@@ -676,11 +593,11 @@ async def list_ai_sources(
     session: AsyncSession, project_id: int,
     user: Any | None = None,
 ) -> dict[str, Any]:
-    """助手源切换器数据：默认位 + 项目队列启用行 + 系统默认 + env。
+    """助手源切换器数据：默认位 + 本项目行 + 被授系统行 + 系统默认 + env。
 
     每项带 enabled/disabled_reason；禁用源前端置灰不可选。
-    user 为可选身份上下文：托管 Key 的活引用行对无授权用户置灰；
-    user=None 时活引用行一律置灰（不可用），快照/env 照旧。
+    user 为可选身份上下文：托管系统行对无授权用户置灰；
+    user=None 时托管系统行一律置灰（不可用），项目行/env 照旧。
     返回 {"default_binding_id": int|None, "sources": [...]}。
     """
     from app.models.project import Project
@@ -698,7 +615,7 @@ async def list_ai_sources(
             if user is None or privileged:
                 _grant_cache["v"] = set()
             else:
-                _grant_cache["v"] = await _fetch_user_grant_providers(
+                _grant_cache["v"] = await _fetch_user_grant_configs(
                     session, project_id, user.id)
         return _grant_cache["v"]
 
@@ -711,15 +628,15 @@ async def list_ai_sources(
         .order_by(AIConfig.priority.is_(None), AIConfig.priority.asc(), AIConfig.id)
     )).scalars().all()
     for row in queue:
-        usable = await _row_usable(session, row, user, privileged, _load_grants)
-        enabled = bool(row.is_enabled and usable)
+        enabled = bool(row.is_enabled and _row_key(row) is not None)
         reason = ""
         if not row.is_enabled:
             reason = "已禁用"
-        elif not usable:
-            reason = "系统预设已禁用、授权失效或无权使用托管 Key"
+        elif _row_key(row) is None:
+            reason = "Key 无效，请重建该配置"
         sources.append({
             "kind": "binding",
+            "origin": "project",
             "binding_id": row.id,
             "name": row.name,
             "model": row.model,
@@ -727,26 +644,43 @@ async def list_ai_sources(
             "enabled": enabled,
             "disabled_reason": reason,
         })
-    # 系统默认：需配置 ai_default_provider_id + env 有 Key + 预设启用
+    for row in await _granted_system_rows(session, project_id):
+        usable = await _system_row_usable(
+            session, row, project_id, user, privileged, _load_grants)
+        reason = ""
+        if not usable:
+            reason = "系统配置已禁用、授权失效或无权使用托管 Key"
+        sources.append({
+            "kind": "binding",
+            "origin": "system",
+            "binding_id": row.id,
+            "name": row.name,
+            "model": row.model,
+            "is_default": row.id == default_bid,
+            "enabled": usable,
+            "disabled_reason": reason,
+        })
+    # 系统默认：需配置 ai_default_provider_id 指向可用系统行 + 有 Key（行托管或 env）
     s = get_settings()
-    sys_ok, sys_reason = False, "未配置系统默认供应商"
+    sys_ok, sys_reason = False, "未配置系统默认 AI"
     try:
-        from app.models.ai_provider import AIProvider
         from app.services.system_settings import get_str_setting
 
         default_pid = await get_str_setting(session, "ai_default_provider_id", "")
-        if default_pid and default_pid.strip().isdigit() and s.ai_api_key:
-            prov = (await session.execute(
-                select(AIProvider).where(AIProvider.id == int(default_pid.strip()))
+        if default_pid and default_pid.strip().isdigit():
+            sys_row = (await session.execute(
+                select(AIConfig).where(
+                    AIConfig.id == int(default_pid.strip()),
+                    AIConfig.scope == "system",
+                    AIConfig.is_enabled.is_(True),
+                )
             )).scalar_one_or_none()
-            if prov is not None and prov.is_enabled:
+            if sys_row is None:
+                sys_reason = "系统默认 AI 配置不存在或已禁用"
+            elif _row_key(sys_row) or s.ai_api_key:
                 sys_ok = True
-            elif prov is None:
-                sys_reason = "系统默认供应商不存在"
             else:
-                sys_reason = "系统默认供应商已禁用"
-        elif not s.ai_api_key:
-            sys_reason = "环境变量无 Key（系统默认需 Key）"
+                sys_reason = "系统默认 AI 配置无可用 Key"
     except Exception:
         sys_reason = "系统默认解析失败"
     sources.append({
@@ -771,8 +705,8 @@ async def resolve_with_source(
 ) -> tuple["AISettings | None", str]:
     """按切换器选定源解析：返回 (settings, warning)。
 
-    kind=default → 走正常链路；binding → 指定队列行（不可用则回落链路+warning，
-    含用户级授权与跨项目归属校验：行须属本项目且对 user 可用，否则回落）；
+    kind=default → 走正常链路；binding → 指定行（本项目行须归属本项目且启用，
+    系统行须被授且对 user 可用；不可用则回落链路+warning）；
     system/env → 强制对应层（不可用则回落链路+warning）。可用性优先，不抛错。
     """
     if not source or source.get("kind") in (None, "default"):
@@ -783,28 +717,29 @@ async def resolve_with_source(
         row = None
         if bid is not None and project_id is not None:
             row = (await session.execute(
-                select(AIConfig).where(
-                    AIConfig.id == bid,
-                    AIConfig.scope == "project",
-                    AIConfig.project_id == project_id,
-                )
+                select(AIConfig).where(AIConfig.id == bid)
             )).scalar_one_or_none()
         usable = False
         if row is not None and row.is_enabled:
-            from app.models.project import Project
+            if getattr(row, "scope", None) == "project" \
+                    and row.project_id == project_id:
+                usable = _row_key(row) is not None
+            elif getattr(row, "scope", None) == "system":
+                from app.models.project import Project
 
-            proj = (await session.execute(
-                select(Project).where(Project.id == project_id)
-            )).scalar_one_or_none()
-            privileged = _resolve_privileged(user, proj)
-            grants: set[int] = set()
-            if user is not None and not privileged and project_id is not None:
-                grants = await _fetch_user_grant_providers(
-                    session, project_id, user.id)
-            usable = await _row_usable(session, row, user, privileged,
-                                       _const_grants(grants))
+                proj = (await session.execute(
+                    select(Project).where(Project.id == project_id)
+                )).scalar_one_or_none()
+                privileged = _resolve_privileged(user, proj)
+                grants: set[int] = set()
+                if user is not None and not privileged and project_id is not None:
+                    grants = await _fetch_user_grant_configs(
+                        session, project_id, user.id)
+                usable = await _system_row_usable(
+                    session, row, project_id, user, privileged,
+                    _const_grants(grants))
         if usable and row is not None:
-            key = await _effective_row_key(session, row)
+            key = _row_key(row)
             if key is not None:
                 return (await _row_settings(session, row, key, "override"), "")
         fb = await resolve_ai_settings(session, project_id, user=user)
@@ -836,31 +771,34 @@ async def _resolve_forced_layer(
     s = get_settings()
     if kind == "system":
         try:
-            from app.models.ai_provider import AIProvider
-
             default_pid = await get_str_setting(
                 session, "ai_default_provider_id", "")
-            if default_pid and default_pid.strip().isdigit() and s.ai_api_key:
-                prov = (await session.execute(
-                    select(AIProvider).where(
-                        AIProvider.id == int(default_pid.strip()))
-                )).scalar_one_or_none()
-                if prov is not None and prov.is_enabled:
-                    from app.services.system_settings import get_int_setting
-
-                    timeout_s = await get_int_setting(
-                        session, "ai_timeout_s", prov.default_timeout_s or 60)
-                    return AISettings(
-                        base_url=prov.base_url,
-                        api_key=s.ai_api_key,
-                        model=prov.model,
-                        timeout_s=timeout_s,
-                        source="override",
-                        api_format=_normalize_api_format(
-                            getattr(prov, "api_format", "openai_chat")),
-                        proxy_url=await _effective_proxy_url(
-                            session, getattr(prov, "default_proxy_url", None)),
+            if default_pid and default_pid.strip().isdigit():
+                sys_row = (await session.execute(
+                    select(AIConfig).where(
+                        AIConfig.id == int(default_pid.strip()),
+                        AIConfig.scope == "system",
+                        AIConfig.is_enabled.is_(True),
                     )
+                )).scalar_one_or_none()
+                if sys_row is not None:
+                    sys_key = _row_key(sys_row) or s.ai_api_key
+                    if sys_key:
+                        from app.services.system_settings import get_int_setting
+
+                        timeout_s = await get_int_setting(
+                            session, "ai_timeout_s", sys_row.timeout_s or 60)
+                        return AISettings(
+                            base_url=sys_row.base_url,
+                            api_key=sys_key,
+                            model=sys_row.model,
+                            timeout_s=timeout_s,
+                            source="override",
+                            api_format=_normalize_api_format(
+                                getattr(sys_row, "api_format", "openai_chat")),
+                            proxy_url=await _effective_proxy_url(
+                                session, getattr(sys_row, "proxy_url", None)),
+                        )
         except Exception:
             logger.warning("强制系统默认解析失败", exc_info=True)
         return None

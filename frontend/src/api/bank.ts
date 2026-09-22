@@ -208,7 +208,7 @@ export function aiTemplateAssist(
   )
 }
 
-// ---- 数据银行 · AI 供应商配置（CC-switch 式多配置 + 激活切换） ----
+// ---- 数据银行 · AI 供应商配置（拍平后：本项目配置 + 被授系统行统一列表） ----
 export interface AIThinkingMeta {
   supported?: boolean
   format?: string
@@ -222,8 +222,13 @@ export type AIProtocol = 'openai_chat' | 'anthropic' | 'openai_responses'
 
 export interface AIConfig {
   id: number
-  scope: 'public' | 'project'
+  scope: 'public' | 'project' | 'system'
   project_id?: number | null
+  /**
+   * 统一列表的行来源：system=被授系统配置（只读：可调启用与默认，不可改/删/测），
+   * project=本项目配置（全功能）。缺省时按旧影子行兼容判断。
+   */
+  origin?: 'system' | 'project'
   name: string
   base_url: string
   model: string
@@ -235,10 +240,8 @@ export interface AIConfig {
   is_active: boolean
   has_key: boolean
   has_hosted_key?: boolean
-  provider_id?: number | null
   priority?: number | null
   is_enabled?: boolean
-  follow_preset?: boolean
   thinking_meta?: AIThinkingMeta | null
 }
 

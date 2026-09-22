@@ -267,19 +267,22 @@ from app.services.secret_box import decrypt_secret
 
 
 async def test_resolve_priority_project_over_public_over_env(session, ai_env):
-    """解析优先级：项目队列 > 公共激活 > 环境变量（三级体系，project 行默认走队列）。"""
+    """解析优先级：本项目行 > 环境变量；历史 public 行已拍平为惰性（不再解析）。
+
+    （拍平后无公共激活链路；历史 public 行由 0035 转为未授权系统行，不可见。）
+    """
     _, p = await _seed(session, "aimkt3")
     # 无 DB 配置 → env 兜底
     s0 = await resolve_ai_settings(session, p.id)
     assert s0.source == "env"
-    # 公共激活
+    # 历史 public 行：解析直接忽略，仍走 env
     session.add(AIConfig(scope="public", name="pub", base_url="https://pub/v1",
                          api_key_enc=encrypt_secret("pub-key"), model="pub-model",
                          is_active=True))
     await session.commit()
     s1 = await resolve_ai_settings(session, p.id)
-    assert s1.source == "public_config" and s1.model == "pub-model"
-    # 项目行（is_enabled 默认 True）走队列，覆盖公共
+    assert s1.source == "env"
+    # 项目行走队列，覆盖 env
     session.add(AIConfig(scope="project", project_id=p.id, name="proj",
                          base_url="https://proj/v1",
                          api_key_enc=encrypt_secret("proj-key"), model="proj-model",
@@ -287,18 +290,18 @@ async def test_resolve_priority_project_over_public_over_env(session, ai_env):
     await session.commit()
     s2 = await resolve_ai_settings(session, p.id)
     assert s2.source == "queue" and s2.model == "proj-model"
-    # 其他项目仍走公共（bob 非 admin，不影响解析）
+    # 其他项目同样不受 public 行影响（bob 非 admin，不影响解析）
     _, p2 = await _seed(session, "aimkt4", username="bob")
     s3 = await resolve_ai_settings(session, p2.id)
-    assert s3.source == "public_config"
+    assert s3.source == "env"
 
 
 async def test_assist_uses_bank_config(session, ai_env, monkeypatch):
-    """AI 助手走数据银行配置：DB 激活配置优先于 env。"""
+    """AI 助手走数据银行配置：DB 本项目行优先于 env。"""
     _, p = await _seed(session, "aimktuse")
-    session.add(AIConfig(scope="public", name="公共银行配置", base_url="https://market/v1",
-                         api_key_enc=encrypt_secret("market-key"), model="market-model",
-                         is_active=True))
+    session.add(AIConfig(scope="project", project_id=p.id, name="银行配置",
+                         base_url="https://market/v1",
+                         api_key_enc=encrypt_secret("market-key"), model="market-model"))
     await session.commit()
     seen = {}
 
@@ -326,8 +329,8 @@ async def test_assist_uses_bank_config(session, ai_env, monkeypatch):
     assert seen["model"] == "market-model"
     assert seen["base_url"] == "https://market/v1"
     body = r2.json()
-    assert body["enabled"] is True and body["source"] == "public_config"
-    assert body["name"] == "公共银行配置"
+    assert body["enabled"] is True and body["source"] == "queue"
+    assert body["name"] == "银行配置"
 
 
 # ---------------------------------------------------------------------------
@@ -787,14 +790,16 @@ async def test_test_connectivity_requires_manage_permission(session):
 
 
 async def test_double_active_config_no_500(session, ai_env):
-    """双 active 存量（手工改库场景）：端点 limit(1) 容错不 500。"""
+    """脏数据容错：坏 Key 行全部跳过，回落 env，不 500。"""
     _, p = await _seed(session, "dblact")
     from app.models.ai_config import AIConfig
 
-    session.add(AIConfig(scope="public", name="a", base_url="https://a/v1",
-                         api_key_enc=encrypt_secret("k"), model="m1", is_active=True))
-    session.add(AIConfig(scope="public", name="b", base_url="https://b/v1",
-                         api_key_enc=encrypt_secret("k"), model="m2", is_active=True))
+    session.add(AIConfig(scope="project", project_id=p.id, name="a",
+                         base_url="https://a/v1",
+                         api_key_enc="not-cipher", model="m1"))
+    session.add(AIConfig(scope="project", project_id=p.id, name="b",
+                         base_url="https://b/v1",
+                         api_key_enc="not-cipher", model="m2"))
     await session.commit()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -852,8 +857,8 @@ async def test_blank_base_url_rejected_on_create_and_assist(session):
         # 直接入库空串（模拟存量脏数据）→ 对话化：user 消息已落库，
         # 返回 200 + 失败回复（base_url 错误文案在 error 里），不再 500/400 空视图
         from app.models.ai_config import AIConfig
-        session.add(AIConfig(scope="public", name="空串", base_url="",
-                             api_key_enc=encrypt_secret("k"), model="m", is_active=True))
+        session.add(AIConfig(scope="project", project_id=p.id, name="空串", base_url="",
+                             api_key_enc=encrypt_secret("k"), model="m"))
         await session.commit()
         r2 = await c.post(
             f"/api/v1/projects/{p.id}/ai/template-assist",

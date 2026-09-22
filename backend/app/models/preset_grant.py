@@ -24,21 +24,21 @@ def _utcnow():
     return datetime.now(timezone.utc)
 
 
-class AIProviderGrant(Base):
-    """系统 AI 供应商预设 → 项目授权表。"""
+class AIConfigGrant(Base):
+    """系统 AI 配置 → 项目授权表（0035 由 AIProviderGrant 改名搬运，只改名）。"""
 
-    __tablename__ = "mockplat_ai_provider_grants"
+    __tablename__ = "mockplat_ai_config_grants"
     __table_args__ = (
         UniqueConstraint(
-            "provider_id", "project_id",
-            name="uk_mockplat_ai_provider_grants_ref_project",
+            "system_config_id", "project_id",
+            name="uk_mockplat_ai_config_grants_ref_project",
         ),
     )
 
     id = Column(Integer, primary_key=True)
-    provider_id = Column(
+    system_config_id = Column(
         Integer,
-        ForeignKey("mockplat_ai_providers.id", ondelete="CASCADE"),
+        ForeignKey("mockplat_ai_configs.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
@@ -50,11 +50,13 @@ class AIProviderGrant(Base):
     )
     # False=暂停该项目授权（不断关系）：项目侧不可见/不可用
     is_enabled = Column(Boolean, nullable=False, default=True)
-    granted_by = Column(Integer, nullable=True)
+    # 审计人非空：谁授的必须可查。0036 把存量 NULL 用项目 owner_id 回填后
+    # 收紧；新授权由 grant_provider 写入 admin.id。
+    granted_by = Column(Integer, nullable=False)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
     def __repr__(self):  # pragma: no cover
-        return f"<AIProviderGrant({self.provider_id}->{self.project_id})>"
+        return f"<AIConfigGrant({self.system_config_id}->{self.project_id})>"
 
 
 class DataSourcePresetGrant(Base):

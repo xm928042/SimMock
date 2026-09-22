@@ -1,7 +1,7 @@
 """授权链路演示数据种子（幂等，可重跑）。
 
-覆盖：多角色用户 / 演示项目（含目录+接口+模板）/ 系统预设+授权 /
-项目队列（跟随+快照+默认源）/ 数据源（预设+自建+默认）/ 助手多源会话。
+覆盖：多角色用户 / 演示项目（含目录+接口+模板）/ 系统配置+授权 /
+项目配置（自建+默认源）/ 数据源（预设+自建+默认）/ 助手多源会话。
 
 用法（项目根）：
     MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi \\
@@ -26,13 +26,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.db import Base
 from app.models.ai_config import AIConfig
 from app.models.ai_conversation import AIConversation, AIMessage
-from app.models.ai_provider import AIProvider
 from app.models.api import Api
 from app.models.data_source import DataSource
 from app.models.datasource_preset import DataSourcePreset
 from app.models.directory import Directory
 from app.models.example import ApiExample
-from app.models.preset_grant import AIProviderGrant, DataSourcePresetGrant
+from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.security import hash_password
@@ -88,7 +87,7 @@ async def main() -> None:
         proj, pc = await get_or_create(
             s, Project,
             {"name": "授权演示", "base_path": "/demo",
-             "description": "授权链路演示：预设授权/跟随/默认源/多源切换",
+             "description": "授权链路演示：系统配置授权/默认源/多源切换",
              "owner_id": zxw.id},
             code="grant-demo",
         )
@@ -119,16 +118,18 @@ async def main() -> None:
             print("接口 GET /demo/users + 默认模板: 新建")
         await s.flush()
 
-        # ---- 4. 系统预设 + 授权 ----
-        prov, _ = await get_or_create(
-            s, AIProvider,
-            {"api_format": "openai_chat", "base_url": "https://api.deepseek.com/v1",
-             "model": "deepseek-chat", "default_timeout_s": 60,
-             "remark": "演示预设（无 Key，项目实例化时填）"},
-            name="DeepSeek 演示预设",
+        # ---- 4. 系统配置 + 授权 ----
+        syscfg, _ = await get_or_create(
+            s, AIConfig,
+            {"scope": "system", "project_id": None,
+             "api_format": "openai_chat", "base_url": "https://api.deepseek.com/v1",
+             "model": "deepseek-chat", "timeout_s": 60, "api_key_enc": None,
+             "is_enabled": True, "priority": 0,
+             "remark": "演示系统配置（授权后项目直接用）"},
+            name="DeepSeek 演示系统配置",
         )
-        await get_or_create(s, AIProviderGrant, {"is_enabled": True, "granted_by": admin.id},
-                            provider_id=prov.id, project_id=proj.id)
+        await get_or_create(s, AIConfigGrant, {"is_enabled": True, "granted_by": admin.id},
+                            system_config_id=syscfg.id, project_id=proj.id)
         dsp, _ = await get_or_create(
             s, DataSourcePreset,
             {"db_type": "mysql", "host": "127.0.0.1", "port": 3306,
@@ -139,30 +140,30 @@ async def main() -> None:
         await get_or_create(s, DataSourcePresetGrant,
                             {"is_enabled": True, "granted_by": admin.id},
                             preset_id=dsp.id, project_id=proj.id)
-        print("系统预设+授权: ok")
+        print("系统配置+授权: ok")
 
-        # ---- 5. 项目队列（跟随行 + 快照行 + 默认源） ----
-        b_follow, bf = await get_or_create(
+        # ---- 5. 本项目配置（自建主力 + 备用 + 默认源） ----
+        b_main, bf = await get_or_create(
             s, AIConfig,
-            {"scope": "project", "base_url": prov.base_url,
+            {"scope": "project", "base_url": "https://api.deepseek.com/v1",
              "api_key_enc": encrypt_secret("sk-demo-would-be-real-key"),
-             "model": prov.model, "timeout_s": 60, "provider_id": prov.id,
-             "priority": 0, "is_enabled": True, "follow_preset": True,
-             "remark": "跟随行（地址/模型跟预设）"},
-            project_id=proj.id, name="主力（跟随）",
+             "model": "deepseek-chat", "timeout_s": 60,
+             "priority": 0, "is_enabled": True,
+             "remark": "自建主力"},
+            project_id=proj.id, name="主力（自建）",
         )
         await get_or_create(
             s, AIConfig,
             {"scope": "project", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
              "api_key_enc": encrypt_secret("sk-demo-snapshot"),
              "model": "doubao-seed-1-6", "timeout_s": 60,
-             "priority": 10, "is_enabled": True, "follow_preset": False,
-             "remark": "快照行（独立配置）"},
-            project_id=proj.id, name="备用（快照）",
+             "priority": 10, "is_enabled": True,
+             "remark": "自建备用"},
+            project_id=proj.id, name="备用（自建）",
         )
         proj = await s.get(Project, proj.id)
-        proj.default_ai_binding_id = b_follow.id
-        print(f"AI 队列: 跟随行({'新建' if bf else '有'}) + 快照行 + 默认源=跟随行")
+        proj.default_ai_binding_id = b_main.id
+        print(f"AI 配置: 自建主力({'新建' if bf else '有'}) + 自建备用 + 默认源=主力")
 
         # ---- 6. 数据源（预设实例化 + 自建 + 默认） ----
         ds1, d1 = await get_or_create(
