@@ -347,6 +347,16 @@ async def _get_binding(session: AsyncSession, project_id: int, binding_id: int) 
     return cfg
 
 
+# 系统跟随行只读（项目侧）：provider 非空且跟随为真；内容锁定，用量保留
+FOLLOW_READONLY_MSG = "系统跟随行只读，请联系管理员"
+
+
+def _is_follow_row(cfg: AIConfig) -> bool:
+    return getattr(cfg, "provider_id", None) is not None and bool(
+        getattr(cfg, "follow_preset", False)
+    )
+
+
 @router.get("/projects/{project_id}/ai-bindings", response_model=list[AIConfigRead])
 async def list_ai_bindings(session: SessionDep, project: ProjectDep):
     """项目 AI 队列（按 priority 排序，Key 不回显）。"""
@@ -440,9 +450,15 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
 async def update_ai_binding(session: SessionDep, project: ProjectDep,
                             binding_id: int, payload: AIBindingUpdate):
     """更新队列行：Key 仅断开转独立时可写（同请求须带 follow_preset=false，
-    落库加密；空 Key 400）；非断开场景传 Key 一律 400；快照轮换走复制新建。"""
+    落库加密；空 Key 400）；非断开场景传 Key 一律 400；快照轮换走复制新建。
+
+    系统跟随行（provider 非空且跟随为真）项目侧只读：仅允许 is_enabled，
+    其它字段出现一律 400（用量保留：启用与默认可在项目侧调整）。"""
     cfg = await _get_binding(session, project.id, binding_id)
     data = payload.model_dump(exclude_unset=True)
+    if _is_follow_row(cfg):
+        if any(k != "is_enabled" for k in data):
+            raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
     # 协议/探测方式：显式 null 视为未传（缺省不动），否则 None 落库撞 NOT NULL → 500
     for _k in ("api_format", "probe_mode"):
         if _k in data and data[_k] is None:
@@ -519,6 +535,8 @@ async def update_ai_binding(session: SessionDep, project: ProjectDep,
 @router.delete("/projects/{project_id}/ai-bindings/{binding_id}", status_code=204)
 async def delete_ai_binding(session: SessionDep, project: ProjectDep, binding_id: int):
     cfg = await _get_binding(session, project.id, binding_id)
+    if _is_follow_row(cfg):
+        raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
     await session.delete(cfg)
     await session.commit()
 

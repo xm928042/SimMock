@@ -12,7 +12,7 @@
           <el-button v-if="!readonly" type="primary" size="small" @click="openAiDialog()">
             <el-icon><plus /></el-icon>新建 AI 配置
           </el-button>
-          <span class="form-tip">项目队列（坏 Key 自动顺延）&gt; 系统默认 &gt; 环境变量；Key 加密存储、永不回显；活引用行用系统托管 Key，项目侧不可测试。</span>
+          <span class="form-tip">项目队列（坏 Key 自动顺延）&gt; 系统默认 &gt; 环境变量；Key 加密存储、永不回显；活引用行用系统托管 Key，项目侧不可测试；系统跟随行只读（启用与默认可调）。</span>
         </div>
         <div class="cfg-list">
           <div v-for="row in aiConfigs" :key="row.id" class="cfg-card">
@@ -23,12 +23,12 @@
               <el-tag v-else-if="row.provider_id" size="small" type="warning">系统</el-tag>
               <el-tag v-if="row.id === defaultAiBindingId" size="small" type="success">默认</el-tag>
               <span class="cfg-spacer"></span>
-              <label v-if="row.provider_id" class="cfg-switch" title="跟随预设更新：地址/模型等实时取预设值；关闭则断开转独立（需重填 Key）">
+              <label v-if="row.provider_id" class="cfg-switch" title="系统跟随行只读（请联系管理员）；启用与默认可在项目侧调整">
                 <span>跟随</span>
                 <el-switch
                   size="small"
                   :model-value="!!row.follow_preset"
-                  :disabled="readonly"
+                  :disabled="readonly || isFollowAi(row)"
                   @change="(v: boolean) => onToggleFollow(row, v)"
                 />
               </label>
@@ -47,16 +47,16 @@
                   <el-button link size="small" :icon="Connection" :loading="testingAiId === row.id" aria-label="测试连通" @click="onTestAi(row)" />
                 </el-tooltip>
                 <el-tooltip v-if="!readonly" content="编辑" placement="top" :show-after="300">
-                  <el-button link type="primary" size="small" :icon="Edit" aria-label="编辑" @click="openAiDialog(row)" />
+                  <el-button link type="primary" size="small" :icon="Edit" :aria-label="isFollowAi(row) ? '查看' : '编辑'" @click="openAiDialog(row)" />
                 </el-tooltip>
-                <el-tooltip v-if="!readonly" content="复制为新配置" placement="top" :show-after="300">
+                <el-tooltip v-if="!readonly && !isFollowAi(row)" content="复制为新配置" placement="top" :show-after="300">
                   <el-button link type="primary" size="small" :icon="CopyDocument" aria-label="复制" @click="onCloneAi(row)" />
                 </el-tooltip>
                 <el-button
                   v-if="!readonly && row.id !== defaultAiBindingId"
                   link type="success" size="small" @click="onSetDefaultAi(row)"
                 >设为默认</el-button>
-                <el-tooltip v-if="!readonly" content="删除" placement="top" :show-after="300">
+                <el-tooltip v-if="!readonly && !isFollowAi(row)" content="删除" placement="top" :show-after="300">
                   <el-button link type="danger" size="small" :icon="Delete" aria-label="删除" @click="onDeleteAi(row)" />
                 </el-tooltip>
               </span>
@@ -79,6 +79,7 @@
                   v-if="row.thinking_meta?.supported"
                   size="small"
                   :model-value="(row.thinking_meta?.preferred || 'on') !== 'off'"
+                  :disabled="isFollowAi(row)"
                   @change="(v: boolean) => onToggleThinking(row, !v)"
                 />
                 <span v-else-if="row.thinking_meta && !row.thinking_meta.supported" class="ai-no-think">不支持</span>
@@ -95,7 +96,7 @@
           <el-button v-if="!readonly" type="primary" size="small" @click="openDsDialog()">
             <el-icon><plus /></el-icon>新建数据源
           </el-button>
-          <span class="form-tip">数据库连接配置；密码加密存储、永不回显。</span>
+          <span class="form-tip">数据库连接配置；密码加密存储、永不回显；系统跟随行只读（启用与默认可调）。</span>
         </div>
         <div class="cfg-list">
           <div v-for="row in datasources" :key="row.id" class="cfg-card">
@@ -105,12 +106,12 @@
               <el-tag v-if="row.preset_id" size="small" type="warning">系统</el-tag>
               <el-tag v-if="row.id === defaultDatasourceId" size="small" type="success">默认</el-tag>
               <span class="cfg-spacer"></span>
-              <label v-if="row.preset_id" class="cfg-switch" title="跟随预设更新：连接参数实时取预设值，密码仍用本行">
+              <label v-if="row.preset_id" class="cfg-switch" title="系统跟随行只读（请联系管理员）；启用与默认可在项目侧调整">
                 <span>跟随</span>
                 <el-switch
                   size="small"
                   :model-value="!!row.follow_preset"
-                  :disabled="readonly"
+                  :disabled="readonly || isFollowDs(row)"
                   @change="(v: boolean) => onToggleDsFollow(row, v)"
                 />
               </label>
@@ -128,16 +129,16 @@
                   <el-button link size="small" :icon="Connection" :loading="testingId === row.id" aria-label="测试连接" @click="onTestDs(row)" />
                 </el-tooltip>
                 <el-tooltip v-if="!readonly" content="编辑" placement="top" :show-after="300">
-                  <el-button link type="primary" size="small" :icon="Edit" aria-label="编辑" @click="openDsDialog(row)" />
+                  <el-button link type="primary" size="small" :icon="Edit" :aria-label="isFollowDs(row) ? '查看' : '编辑'" @click="openDsDialog(row)" />
                 </el-tooltip>
-                <el-tooltip v-if="!readonly" content="复制为新数据源" placement="top" :show-after="300">
+                <el-tooltip v-if="!readonly && !isFollowDs(row)" content="复制为新数据源" placement="top" :show-after="300">
                   <el-button link type="primary" size="small" :icon="CopyDocument" aria-label="复制" @click="onCloneDs(row)" />
                 </el-tooltip>
                 <el-button
                   v-if="!readonly && row.id !== defaultDatasourceId"
                   link type="success" size="small" @click="onSetDefaultDs(row)"
                 >设为默认</el-button>
-                <el-tooltip v-if="!readonly" content="删除" placement="top" :show-after="300">
+                <el-tooltip v-if="!readonly && !isFollowDs(row)" content="删除" placement="top" :show-after="300">
                   <el-button link type="danger" size="small" :icon="Delete" aria-label="删除" @click="onDeleteDs(row)" />
                 </el-tooltip>
               </span>
@@ -165,11 +166,12 @@
     </el-tabs>
 
     <!-- AI 队列编辑对话框（新建默认活引用：选被授预设直接用系统托管 Key，无 Key 框；
-         切“独立配置”页签才填 Key。编辑活引用行地址/模型等只读。Key 写一次：编辑态无 Key 框） -->
-    <el-dialog v-model="aiDialogVisible" :title="aiForm.id ? '编辑 AI 配置' : aiForm.isClone ? '复制 AI 配置' : '新建 AI 配置'" width="560px" append-to-body :close-on-click-modal="false">
+         切“独立配置”页签才填 Key。编辑活引用行地址/模型等只读。Key 写一次：编辑态无 Key 框；
+         系统跟随行只读：查看模式全部禁用、隐藏保存） -->
+    <el-dialog v-model="aiDialogVisible" :title="editingFollow ? '查看 AI 配置' : aiForm.id ? '编辑 AI 配置' : aiForm.isClone ? '复制 AI 配置' : '新建 AI 配置'" width="560px" append-to-body :close-on-click-modal="false">
       <el-form :model="aiForm" label-width="90px" size="small">
         <el-form-item label="名称" required>
-          <el-input v-model="aiForm.name" maxlength="100" placeholder="如：DeepSeek 主力 / 通义千问" />
+          <el-input v-model="aiForm.name" maxlength="100" :disabled="editingFollow" placeholder="如：DeepSeek 主力 / 通义千问" />
         </el-form-item>
         <el-tabs v-if="!aiForm.id && !aiForm.isClone" v-model="aiMode">
           <el-tab-pane label="活引用预设" name="ref">
@@ -272,30 +274,30 @@
             <el-input-number v-model="aiForm.timeout_s" :disabled="editingFollow" :min="5" :max="300" :step="5" />
           </el-form-item>
           <el-alert v-if="editingFollow" type="info" :closable="false" show-icon
-            title="该行跟随预设：地址/模型等只读；断开跟随请用卡片上的跟随开关（需重填 Key）" />
+            title="系统跟随行只读，启用与默认可在卡片上调整；内容变更请联系管理员" />
         </template>
         <el-form-item label="优先级">
-          <el-input-number v-model="aiForm.priority" :min="0" :max="999" />
+          <el-input-number v-model="aiForm.priority" :disabled="editingFollow" :min="0" :max="999" />
           <span class="db-hint" style="margin-left:8px">越小越优先；故障时自动顺延下一个启用的配置</span>
         </el-form-item>
         <el-form-item label="启用">
-          <el-switch v-model="aiForm.is_enabled" />
+          <el-switch v-model="aiForm.is_enabled" :disabled="editingFollow" />
         </el-form-item>
         <el-form-item label="备注">
-          <el-input v-model="aiForm.remark" type="textarea" :rows="2" maxlength="500" />
+          <el-input v-model="aiForm.remark" :disabled="editingFollow" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button size="small" @click="aiDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
+        <el-button v-if="!editingFollow" size="small" type="primary" :loading="saving" @click="onSaveAi">保存</el-button>
       </template>
     </el-dialog>
 
-    <!-- 数据源编辑对话框（密码写一次：仅新建/复制时填写，编辑态无密码框） -->
-    <el-dialog v-model="dsDialogVisible" :title="dsForm.id ? '编辑数据源' : dsForm.isClone ? '复制数据源' : '新建数据源'" width="520px" append-to-body :close-on-click-modal="false">
+    <!-- 数据源编辑对话框（密码写一次：仅新建/复制时填写，编辑态无密码框；系统跟随行只读：查看模式全部禁用、隐藏保存） -->
+    <el-dialog v-model="dsDialogVisible" :title="isViewingDsFollow ? '查看数据源' : dsForm.id ? '编辑数据源' : dsForm.isClone ? '复制数据源' : '新建数据源'" width="520px" append-to-body :close-on-click-modal="false">
       <el-form :model="dsForm" label-width="90px" size="small">
         <el-form-item label="名称" required>
-          <el-input v-model="dsForm.name" maxlength="100" />
+          <el-input v-model="dsForm.name" :disabled="isViewingDsFollow" maxlength="100" />
         </el-form-item>
         <el-form-item v-if="!dsForm.id" label="系统预设">
           <el-select v-model="dsPresetId" placeholder="选择预设自动填连接信息（可选）" clearable style="width: 100%" @change="onPickDsPreset">
@@ -304,7 +306,7 @@
           <span class="db-hint">预设由管理员在「系统设置 → 数据源」维护；密码仍需填写</span>
         </el-form-item>
         <el-form-item label="类型">
-          <el-select v-model="dsForm.db_type" @change="onDsTypeChange">
+          <el-select v-model="dsForm.db_type" :disabled="isViewingDsFollow" @change="onDsTypeChange">
             <el-option label="MySQL" value="mysql" />
             <el-option label="PostgreSQL" value="postgres" />
             <el-option label="SQLite（本地文件）" value="sqlite" />
@@ -312,30 +314,32 @@
           </el-select>
         </el-form-item>
         <el-form-item label="主机" required>
-          <el-input v-model="dsForm.host" placeholder="127.0.0.1" />
+          <el-input v-model="dsForm.host" :disabled="isViewingDsFollow" placeholder="127.0.0.1" />
         </el-form-item>
         <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="端口" required>
-          <el-input-number v-model="dsForm.port" :min="1" :max="65535" />
+          <el-input-number v-model="dsForm.port" :disabled="isViewingDsFollow" :min="1" :max="65535" />
         </el-form-item>
         <el-form-item :label="dsForm.db_type === 'redis' ? '库编号' : '数据库'" required>
-          <el-input v-model="dsForm.database_name"
+          <el-input v-model="dsForm.database_name" :disabled="isViewingDsFollow"
             :placeholder="dsForm.db_type === 'redis' ? '0（db index）' : dsForm.db_type === 'sqlite' ? '/data/app.db 或 :memory:' : ''" />
         </el-form-item>
         <el-form-item v-if="dsForm.db_type !== 'sqlite'" label="用户名" :required="dsForm.db_type !== 'redis'">
-          <el-input v-model="dsForm.username" :placeholder="dsForm.db_type === 'redis' ? '无密码可留空' : ''" />
+          <el-input v-model="dsForm.username" :disabled="isViewingDsFollow" :placeholder="dsForm.db_type === 'redis' ? '无密码可留空' : ''" />
         </el-form-item>
         <el-form-item v-if="(!dsForm.id || dsForm.isClone) && dsForm.db_type !== 'sqlite'" label="密码" :required="!dsForm.id && dsForm.db_type !== 'redis'">
-          <el-input v-model="dsForm.password" type="password" show-password
+          <el-input v-model="dsForm.password" :disabled="isViewingDsFollow" type="password" show-password
             :placeholder="dsForm.db_type === 'redis' ? '无密码留空' : '必填；落库加密、永不回显'" />
           <span v-if="dsForm.isClone" class="db-hint">复制不带旧密码，必须重新填写</span>
         </el-form-item>
         <el-form-item label="备注">
-          <el-input v-model="dsForm.description" type="textarea" :rows="2" maxlength="500" />
+          <el-input v-model="dsForm.description" :disabled="isViewingDsFollow" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
+        <el-alert v-if="isViewingDsFollow" type="info" :closable="false" show-icon
+          title="系统跟随行只读，启用与默认可在卡片上调整；内容变更请联系管理员" />
       </el-form>
       <template #footer>
         <el-button size="small" @click="dsDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="saving" @click="onSaveDs">保存</el-button>
+        <el-button v-if="!isViewingDsFollow" size="small" type="primary" :loading="saving" @click="onSaveDs">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -430,7 +434,14 @@ const aiForm = ref<Partial<AIBindingPayload> & {
 }>({})
 /** 新建页签：ref=活引用预设（默认，无 Key 框）/ standalone=独立配置（Key 框） */
 const aiMode = ref<'ref' | 'standalone'>('ref')
-/** 编辑活引用行：地址/模型等只读（跟随预设实时值） */
+/** 系统跟随行：provider 非空且跟随为真；项目侧只读（启用与默认可调） */
+function isFollowAi(row: AIConfigItem): boolean {
+  return row.provider_id != null && (row as unknown as { follow_preset?: boolean }).follow_preset === true
+}
+function isFollowDs(row: DataSource): boolean {
+  return row.preset_id != null && !!row.follow_preset
+}
+/** 编辑系统跟随行：查看模式（全部禁用、隐藏保存） */
 const editingFollow = computed(() =>
   !!aiForm.value.id && !aiForm.value.isClone
   && aiForm.value.provider_id != null && aiForm.value.follow_preset === true,
@@ -463,6 +474,10 @@ function openAiDialog(row?: AIConfigItem) {
 
 /** 复制为模板：克隆非秘密字段，Key 必填重填（旧 Key 永不复制），脱离跟随 */
 function onCloneAi(row: AIConfigItem) {
+  if (isFollowAi(row)) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   aiForm.value = {
     isClone: true,
     name: `${row.name}（副本）`,
@@ -481,9 +496,13 @@ function onCloneAi(row: AIConfigItem) {
   aiDialogVisible.value = true
 }
 
-/** 跟随开关：开=跟随预设更新；关=断开转独立（不再用系统托管 Key，需重填本行 Key） */
+/** 跟随开关：系统跟随行锁定不可断开（只读，请联系管理员）；非跟随行保留切换 */
 async function onToggleFollow(row: AIConfigItem, v: boolean) {
   if (props.readonly) return
+  if (isFollowAi(row)) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   const live = row.provider_id != null && (row as unknown as { follow_preset?: boolean }).follow_preset === true
   if (!v && live) {
     let key = ''
@@ -558,6 +577,10 @@ function onPickProvider() {
 }
 
 async function onToggleThinking(row: AIConfigItem, disable: boolean) {
+  if (isFollowAi(row)) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   const meta = { ...(row.thinking_meta || {}), preferred: disable ? 'off' : 'on' }
   await updateAIBinding(props.projectId, row.id, { thinking_meta: meta } as Partial<AIBindingPayload>)
   row.thinking_meta = meta
@@ -585,6 +608,10 @@ function dbTypeLabel(t?: string) {
 
 async function onSaveAi() {
   if (props.readonly) return
+  if (editingFollow.value) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   const f = aiForm.value
   // 新建·活引用：必须选被授预设，Key 用系统托管（不填不校验）
   const isNewRef = !f.id && !f.isClone && aiMode.value === 'ref'
@@ -688,6 +715,10 @@ async function onTestAi(row: AIConfigItem) {
 
 async function onDeleteAi(row: AIConfigItem) {
   if (props.readonly) return
+  if (isFollowAi(row)) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   if (!(await confirmAction(`删除 AI 配置「${row.name}」？队列将顺延到下一个启用的配置。`, '删除确认'))) return
   await deleteAIBinding(props.projectId, row.id)
   ElMessage.success('已删除')
@@ -719,13 +750,24 @@ function openDsDialog(row?: DataSource) {
   dsPresetId.value = null
   dsForm.value = row
     ? { id: row.id, name: row.name, db_type: row.db_type, host: row.host, port: row.port,
-        database_name: row.database_name, username: row.username, description: row.description }
+        database_name: row.database_name, username: row.username, description: row.description,
+        preset_id: row.preset_id ?? null, follow_preset: row.follow_preset ?? false,
+        is_enabled: row.is_enabled ?? true }
     : { db_type: 'mysql', port: 3306, password: '' }
   dsDialogVisible.value = true
 }
+/** 数据源查看模式：preset 非空且跟随为真；项目侧只读 */
+const isViewingDsFollow = computed(() =>
+  !!dsForm.value.id && !dsForm.value.isClone
+  && dsForm.value.preset_id != null && dsForm.value.follow_preset === true,
+)
 
 /** 复制为模板：克隆连接参数，密码必填重填（旧密码永不复制），脱离跟随 */
 function onCloneDs(row: DataSource) {
+  if (isFollowDs(row)) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   dsPresetId.value = null
   dsForm.value = {
     isClone: true,
@@ -738,9 +780,13 @@ function onCloneDs(row: DataSource) {
   dsDialogVisible.value = true
 }
 
-/** 跟随/启用开关 */
+/** 跟随/启用开关：系统跟随行锁定不可断开（只读，请联系管理员） */
 async function onToggleDsFollow(row: DataSource, v: boolean) {
   if (props.readonly) return
+  if (isFollowDs(row)) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   await updateDataSource(props.projectId, row.id, { follow_preset: v })
   ElMessage.success(v ? '已开启跟随预设更新' : '已转为独立快照')
   await reload()
@@ -778,6 +824,10 @@ function onDsTypeChange() {
 
 async function onSaveDs() {
   if (props.readonly) return
+  if (isViewingDsFollow.value) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   saving.value = true
   try {
     const f = dsForm.value
@@ -814,6 +864,10 @@ async function onSaveDs() {
 
 async function onDeleteDs(row: DataSource) {
   if (props.readonly) return
+  if (isFollowDs(row)) {
+    ElMessage.warning('系统跟随行只读，请联系管理员')
+    return
+  }
   if (!(await confirmAction(`删除数据源「${row.name}」？引用它的操作将缺少数据源（执行时会失败），可重新编辑绑定。`, '删除确认'))) return
   await deleteDataSource(props.projectId, row.id)
   ElMessage.success('已删除')

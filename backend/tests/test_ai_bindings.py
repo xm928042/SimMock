@@ -145,10 +145,13 @@ async def test_bindings_crud_and_cross_project(session):
         # 列表排序
         r = await c.get(f"/api/v1/projects/{p.id}/ai-bindings", headers=H)
         assert r.status_code == 200 and len(r.json()) == 1
-        # 更新 Key 留空不改 + 改优先级
+        # 跟随行只读：仅 is_enabled 可调，优先级等其它字段 400
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H,
-                        json={"priority": 3, "is_enabled": False})
-        assert r.status_code == 200 and r.json()["priority"] == 3, r.text
+                        json={"is_enabled": False})
+        assert r.status_code == 200 and r.json()["is_enabled"] is False, r.text
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H,
+                        json={"priority": 3})
+        assert r.status_code == 400, r.text
         # 前端编辑态 payload（含 api_format/probe_mode）更新独立快照行不 422
         r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings", headers=H, json={
             "name": "Bsnap", "api_key": "sk2", "base_url": "https://s/v1",
@@ -192,8 +195,10 @@ async def test_bindings_crud_and_cross_project(session):
                              "name": "Bx", "api_key": "k", "base_url": "https://z/v1",
                              "model": "m"})
         assert r.status_code in (403, 404), r.text
-        # 删除
+        # 删除：跟随行只读不可删 400；独立快照行可删 204
         r = await c.delete(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H)
+        assert r.status_code == 400, r.text
+        r = await c.delete(f"/api/v1/projects/{p.id}/ai-bindings/{snap_bid}", headers=H)
         assert r.status_code == 204, r.text
 
 
@@ -313,7 +318,7 @@ async def _mk_exempt_binding(c, H, p, prov_id, name="exempt"):
 
 
 async def test_binding_disconnect_write_key_plaintext(session):
-    """B2 明文：托管免填行一次 update 断开并写入本行 Key；其余 Key 场景全 400。"""
+    """只读语义下断开通道已关闭：跟随行翻 follow_preset=false/写 Key 一律 400，Key 不被覆盖。"""
     from app.models.ai_config import AIConfig
     from app.services.secret_box import decrypt_secret
 
@@ -322,7 +327,9 @@ async def test_binding_disconnect_write_key_plaintext(session):
         H = _bearer("root")
         prov = await _mk_hosted_prov(c, H)
         bid = await _mk_exempt_binding(c, H, p, prov)
-        # 断开不带 Key → 400（托管行本行无 Key，成坏行）
+        row = await session.get(AIConfig, bid)
+        before = row.api_key_enc
+        # 断开不带 Key → 400（只读）
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
                         headers=H, json={"follow_preset": False})
         assert r.status_code == 400, r.text
@@ -334,33 +341,27 @@ async def test_binding_disconnect_write_key_plaintext(session):
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
                         headers=H, json={"follow_preset": False, "api_key": "  "})
         assert r.status_code == 400, r.text
-        # 断开 + 写 Key → 200，一次翻转
+        # 断开 + 写 Key → 400（只读，断开通路已关闭）
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
                         headers=H, json={"follow_preset": False, "api_key": "mykey"})
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["follow_preset"] is False
-        assert body["has_hosted_key"] is True
-        assert "mykey" not in r.text
-        row = await session.get(AIConfig, bid)
-        assert decrypt_secret(row.api_key_enc) == "mykey"
+        assert r.status_code == 400, r.text
+        await session.refresh(row)
+        assert row.api_key_enc == before  # 未被覆盖
+        assert row.follow_preset is True  # 仍跟随
         # 快照行再传 Key（轮换）→ 400，走复制新建
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}",
                         headers=H, json={"follow_preset": False, "api_key": "k2"})
         assert r.status_code == 400, r.text
-        row = await session.get(AIConfig, bid)
-        assert decrypt_secret(row.api_key_enc) == "mykey"  # 未被覆盖
 
 
 async def test_binding_disconnect_write_key_cipher(session):
-    """B2 密文：RSA 加密通道同样一次断开写入；缺 follow 翻转则 400。"""
+    """只读语义下密文断开同样关闭：跟随行写 Key 一律 400，Key 不被覆盖。"""
     import base64
 
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
 
     from app.models.ai_config import AIConfig
-    from app.services.secret_box import decrypt_secret
 
     def _enc(pub_b64: str, plain: str) -> str:
         pub = serialization.load_der_public_key(base64.b64decode(pub_b64))
@@ -374,21 +375,23 @@ async def test_binding_disconnect_write_key_cipher(session):
         H = _bearer("root")
         prov = await _mk_hosted_prov(c, H, name="hosted2")
         bid = await _mk_exempt_binding(c, H, p, prov, name="exempt2")
+        row = await session.get(AIConfig, bid)
+        before = row.api_key_enc
         pub = (await c.get("/api/v1/auth/pubkey")).json()
         cipher = _enc(pub["public_key"], "cipherkey")
         # 密文但不断开 → 400
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H,
                         json={"api_key_cipher": cipher, "key_id": pub["key_id"]})
         assert r.status_code == 400, r.text
-        # 密文 + 断开 → 200，落库解密后加密存储
+        # 密文 + 断开 → 400（只读，断开通路已关闭），Key 不被覆盖
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H,
                         json={"follow_preset": False,
                               "api_key_cipher": cipher, "key_id": pub["key_id"]})
-        assert r.status_code == 200, r.text
-        assert r.json()["follow_preset"] is False
+        assert r.status_code == 400, r.text
         assert "cipherkey" not in r.text
-        row = await session.get(AIConfig, bid)
-        assert decrypt_secret(row.api_key_enc) == "cipherkey"
+        await session.refresh(row)
+        assert row.api_key_enc == before
+        assert row.follow_preset is True
 
 
 # ---- G2：托管标记按有效 Key 计算（空标记视为无） ----

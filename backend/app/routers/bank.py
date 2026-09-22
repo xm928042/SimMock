@@ -92,6 +92,16 @@ async def _get_project_datasource(
     return ds
 
 
+# 系统跟随行只读（项目侧）：preset 非空且跟随为真；内容锁定，用量保留
+FOLLOW_READONLY_MSG = "系统跟随行只读，请联系管理员"
+
+
+def _is_follow_ds(ds: DataSource) -> bool:
+    return getattr(ds, "preset_id", None) is not None and bool(
+        getattr(ds, "follow_preset", False)
+    )
+
+
 @router.get("/projects/{project_id}/datasources", response_model=list[DataSourceRead])
 async def list_datasources(project: ProjectDep, session: SessionDep):
     rows = (
@@ -162,9 +172,15 @@ async def update_datasource(
     project: ProjectWriteDep, session: SessionDep, ds_id: int, payload: DataSourceUpdate
 ):
     """更新数据源：密码写一次——本接口拒绝密码字段（schema forbid，带则 422）；
-    变更密码走"复制为模板"新建。"""
+    变更密码走"复制为模板"新建。
+
+    系统跟随行（preset 非空且跟随为真）项目侧只读：仅允许 is_enabled，
+    其它字段出现一律 400（用量保留：启用与默认可在项目侧调整）。"""
     ds = await _get_project_datasource(session, project, ds_id)
     data = payload.model_dump(exclude_unset=True)
+    if _is_follow_ds(ds):
+        if any(k != "is_enabled" for k in data):
+            raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
     if "db_type" in data:
         # 更新同走白名单（400 口径与建源一致）
         data["db_type"] = normalize_db_type(data["db_type"])
@@ -180,6 +196,8 @@ async def delete_datasource(
     project: ProjectWriteDep, session: SessionDep, ds_id: int
 ):
     ds = await _get_project_datasource(session, project, ds_id)
+    if _is_follow_ds(ds):
+        raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
     await session.delete(ds)
     await session.commit()
 
