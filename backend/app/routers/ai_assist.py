@@ -315,6 +315,11 @@ class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
     follow_preset: bool | None = Field(None, description="活引用开关；切 False 脱离跟随转快照")
     api_key: str | None = Field(None, max_length=2000,
                                 description="仅断开转独立时写入；其它场景传则 400")
+    # 协议/探测方式：创建时必填，更新时缺省不动（None=不变更）
+    api_format: Literal["openai_chat", "anthropic", "openai_responses"] | None = Field(
+        None, description="协议类型；缺省不动")
+    probe_mode: Literal["auto", "models", "chat"] | None = Field(
+        None, description="连通探测方式；缺省不动")
 
 
 def _read_binding(cfg: AIConfig, has_key: bool = True) -> AIConfigRead:
@@ -438,6 +443,10 @@ async def update_ai_binding(session: SessionDep, project: ProjectDep,
     落库加密；空 Key 400）；非断开场景传 Key 一律 400；快照轮换走复制新建。"""
     cfg = await _get_binding(session, project.id, binding_id)
     data = payload.model_dump(exclude_unset=True)
+    # 协议/探测方式：显式 null 视为未传（缺省不动），否则 None 落库撞 NOT NULL → 500
+    for _k in ("api_format", "probe_mode"):
+        if _k in data and data[_k] is None:
+            data.pop(_k)
     # Key 写口检测：明文或密文通道任一出现非空即视为尝试
     # （显式 null 视为未传，与预设更新"缺省不动"口径一致）
     _api_raw = data.get("api_key")

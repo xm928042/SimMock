@@ -149,6 +149,32 @@ async def test_bindings_crud_and_cross_project(session):
         r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{bid}", headers=H,
                         json={"priority": 3, "is_enabled": False})
         assert r.status_code == 200 and r.json()["priority"] == 3, r.text
+        # 前端编辑态 payload（含 api_format/probe_mode）更新独立快照行不 422
+        r = await c.post(f"/api/v1/projects/{p.id}/ai-bindings", headers=H, json={
+            "name": "Bsnap", "api_key": "sk2", "base_url": "https://s/v1",
+            "model": "sm", "api_format": "openai_chat", "probe_mode": "auto"})
+        assert r.status_code == 201, r.text
+        snap_bid = r.json()["id"]
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{snap_bid}", headers=H,
+                        json={"name": "Bsnap", "base_url": "https://s/v1",
+                              "model": "sm", "timeout_s": 150,
+                              "api_format": "openai_chat", "probe_mode": "chat"})
+        assert r.status_code == 200, r.text
+        assert r.json()["timeout_s"] == 150
+        assert r.json()["probe_mode"] == "chat"
+        # 非法协议/探测方式 422
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{snap_bid}", headers=H,
+                        json={"api_format": "nope"})
+        assert r.status_code == 422, r.text
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{snap_bid}", headers=H,
+                        json={"probe_mode": "nope"})
+        assert r.status_code == 422, r.text
+        # 显式 null 视为未传（缺省不动），不 500 不改值
+        r = await c.put(f"/api/v1/projects/{p.id}/ai-bindings/{snap_bid}", headers=H,
+                        json={"api_format": None, "probe_mode": None})
+        assert r.status_code == 200, r.text
+        assert r.json()["api_format"] == "openai_chat"
+        assert r.json()["probe_mode"] == "chat"
         # 跨项目按 404（bob 的项目调 root 项目的 binding）
         bob_p = Project(code="bobp", name="bobp", owner_id=2)
         session.add(bob_p)
