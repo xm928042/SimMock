@@ -885,16 +885,21 @@ async def _resolve_forced_layer(
 
 
 def build_system_prompt(intent: str = "", knowledge_text: str = "",
-                        ui_lang: str = "zh") -> str:
+                        ui_lang: str = "zh", mode: str = "json") -> str:
     """系统提示词（2026-08-31 知识检索版）。
 
     结构：回复协议（不变）→ 语法速查（细则下沉到知识条目）→
     紧凑函数目录（纯签名一行）→ 按需求检索的知识条目/函数详情。
     相比全量注入：prompt 更小、注意力集中在当前需求相关的细则上。
+    mode 仅追加输出形态说明，不动知识检索与函数目录。
     """
     scan = intent + " " + knowledge_text
     knowledge = select_knowledge(scan)
     fn_details = select_functions(scan)
+    # 模式归一：仅 json/text，其它脏值回落 json（缺省保兼容）
+    mode = (mode or "json").strip().lower()
+    if mode not in ("json", "text"):
+        mode = "json"
     parts = [
         f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
 
@@ -925,6 +930,9 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
 需求：按请求体数量生成订单列表（每条含序号与金额）
 输出：
 {{"orders": [${{repeat(default(request.json.count, 3))}}, {{"seq": "${{index1}}", "amount": "${{random_int(10, 999)}}"}}]}}
+需求：按会员等级返回不同文案（条件分支）
+输出：
+{{"msg": {{"$switch": [{{"$if": "request.json.vip == true", "$then": "欢迎贵宾"}}, {{"$else": "欢迎新客"}}]}}}}
 **绝对禁止**（任一写法都会渲染失败）：`request..xxx`（双点号漏容器名）、`request.'xxx'`（点号后跟引号）、把字面文本写进 ${{}} 内部
 """
     ]
@@ -937,6 +945,33 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
         "template 的值是完整模板字符串（JSON 模板要序列化成字符串放进 JSON）。\n"
         "若需求依赖请求体字段，优先用 request.json.xxx 引用。\n"
     )
+    # 模式分支：text 追加纯文本形态说明 + 登录页 HTML 最小示例；json 追加一行重申
+    if mode == "text":
+        parts.append(
+            "## 响应格式模式：text\n"
+            "template为纯文本/HTML、整段即页面、可含${}插值；整段直接作为响应体返回，不要包 JSON。\n"
+            "登录页最小示例（15 行，整段即 template，可含插值）：\n"
+            "<div class=\"login\">\n"
+            "  <h1>欢迎回来</h1>\n"
+            "  <form method=\"post\" action=\"/login\">\n"
+            "    <label>用户名\n"
+            "      <input name=\"username\" value=\"${request.json.username}\" />\n"
+            "    </label>\n"
+            "    <label>密码\n"
+            "      <input type=\"password\" name=\"password\" />\n"
+            "    </label>\n"
+            "    <p class=\"hint\">${default(request.json.hint, \"请输入账号密码\")}</p>\n"
+            "    <button type=\"submit\">登录</button>\n"
+            "  </form>\n"
+            "  <p class=\"tip\">联系 ${vars.project.support_mail}</p>\n"
+            "  <p>登录即代表同意服务条款</p>\n"
+            "</div>\n"
+        )
+    else:
+        parts.append(
+            "## 响应格式模式：json\n"
+            "template必须是合法 JSON 模板字符串，整段可被 JSON 解析，对象/数组结构照常使用 $switch/$repeat 指令。\n"
+        )
     return "".join(parts)
 
 
@@ -1019,21 +1054,96 @@ def _parse_reply_object(text: str) -> dict[str, Any]:
     )
 
 
-def _extract_template_payload(text: str) -> dict[str, str]:
-    """从模型回复里提取 {"template", "explain", "syntax_notes"}。"""
-    obj = _parse_reply_object(text)
+def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
+    """从模型回复里提取 {"template", "explain", "syntax_notes"}。
+
+    信封兜底（实证：瓶颈是 missing_key，裸模板不套信封）：
+    missing_key 时若正文自身可用则直接采用，仍走同样 lint/渲染校验，不降质。
+    json 模式：正文能解析为 JSON 对象才采用，template 取正文原文
+    （围栏/前后缀场景重序列化已解析对象采用）；
+    text 模式：取 strip 后正文文本采用。坏信封（空对象/含信封键）不兜底。
+    """
+    # 模式归一（缺省 json 保兼容）
+    mode = (mode or "json").strip().lower()
+    if mode not in ("json", "text"):
+        mode = "json"
+    try:
+        obj = _parse_reply_object(text)
+    except ReplyParseError as e:
+        # text 模式裸 HTML/裸文本：本就不是 JSON（not_json）时才兜底；
+        # not_object/think_truncated 照旧抛，避免把 null/数组/截断误收
+        if mode == "text" and getattr(e, "kind", None) == "not_json":
+            stripped = (text or "").strip()
+            if stripped and stripped != "{}":
+                cand = stripped
+                # 代码块包裹时优先取块内正文，避免把围栏符带进页面
+                fence = re.search(r"```(?:html|text)?\s*(.*?)\s*```", stripped, flags=re.S)
+                if fence and fence.group(1).strip():
+                    cand = fence.group(1).strip()
+                # 可用性门：含页面标记或插值才收，纯散文不误收（不降质）
+                if ("${" in cand or "<" in cand):
+                    # 块内是坏信封 JSON 时不兜底（如 ```{"explain":..}```）
+                    try:
+                        _maybe = json.loads(cand)
+                    except Exception:  # noqa: BLE001 —— 非 JSON 即裸文本，直接可用
+                        _maybe = None
+                    if not (isinstance(_maybe, dict) and (
+                            not _maybe or any(
+                                k in _maybe for k in ("template", "explain", "syntax_notes")))):
+                        logger.info("AI 模板信封兜底 fallback 采用(mode=text, not_json)：%.200s", cand)
+                        return {"template": cand[:_MAX_TEMPLATE_CHARS],
+                                "explain": "", "syntax_notes": []}
+        raise
     template = obj.get("template")
-    if not template or not isinstance(template, str):
+    if template and isinstance(template, str):
+        notes = obj.get("syntax_notes")
+        return {
+            "template": template[:_MAX_TEMPLATE_CHARS],
+            "explain": str(obj.get("explain") or ""),
+            "syntax_notes": [
+                str(n) for n in notes if isinstance(n, (str, int, float))
+            ][:8] if isinstance(notes, list) else [],
+        }
+    # 缺 key 路径：先记原始错误，再判是否兜底
+    _missing = ReplyParseError("missing_key", "AI 返回缺少 template 字段", missing="template")
+    # 坏信封不兜底：空对象或含信封键（破信封）照旧 missing_key
+    if not obj or any(k in obj for k in ("template", "explain", "syntax_notes")):
         logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
-        raise ReplyParseError("missing_key", "AI 返回缺少 template 字段", missing="template")
-    notes = obj.get("syntax_notes")
-    return {
-        "template": template[:_MAX_TEMPLATE_CHARS],
-        "explain": str(obj.get("explain") or ""),
-        "syntax_notes": [
-            str(n) for n in notes if isinstance(n, (str, int, float))
-        ][:8] if isinstance(notes, list) else [],
-    }
+        raise _missing
+    stripped = (text or "").strip()
+    if not stripped or stripped == "{}":
+        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
+        raise _missing
+    if mode == "json":
+        # json 模式：正文自身能解析为 JSON 对象才采用，template 取正文原文
+        try:
+            _parsed = json.loads(stripped)
+        except Exception:  # noqa: BLE001 —— 正文非 JSON 时可能是围栏/前后缀，退回对象重序列化
+            _parsed = None
+        if isinstance(_parsed, dict) and _parsed and not any(
+                k in _parsed for k in ("template", "explain", "syntax_notes")):
+            logger.info("AI 模板信封兜底 fallback 采用(mode=json)：%.200s", stripped)
+            return {"template": stripped[:_MAX_TEMPLATE_CHARS],
+                    "explain": "", "syntax_notes": []}
+        if _parsed is None:
+            # 围栏或前后缀场景：已解析对象即裸模板，重序列化为规范 JSON 采用
+            logger.info("AI 模板信封兜底 fallback 采用(mode=json, 重序列化)：%.200s", stripped)
+            return {"template": json.dumps(obj, ensure_ascii=False)[:_MAX_TEMPLATE_CHARS],
+                    "explain": "", "syntax_notes": []}
+        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
+        raise _missing
+    # text 模式：取 strip 后正文采用（坏信封已在上游排除）
+    try:
+        _maybe = json.loads(stripped)
+    except Exception:  # noqa: BLE001 —— 非 JSON 即裸文本，直接可用
+        _maybe = None
+    if isinstance(_maybe, dict) and (
+            not _maybe or any(k in _maybe for k in ("template", "explain", "syntax_notes"))):
+        logger.warning("AI 模板回复缺少 template 字段：%.200s", text)
+        raise _missing
+    logger.info("AI 模板信封兜底 fallback 采用(mode=text)：%.200s", stripped)
+    return {"template": stripped[:_MAX_TEMPLATE_CHARS],
+            "explain": "", "syntax_notes": []}
 
 
 def _build_validation_context(
@@ -1080,21 +1190,52 @@ def build_sql_system_prompt() -> str:
 """
 
 
-def _extract_sql_payload(text: str) -> dict[str, Any]:
-    obj = _parse_reply_object(text)
+def _extract_sql_payload(text: str, mode: str = "json") -> dict[str, Any]:
+    """提取 {"sql", "explain", "capture_suggestions"}（mode 仅保兼容，SQL 兜底看语句形态）。
+
+    信封兜底：missing_key/not_json 时若正文自身像裸 SELECT 则直接采用，
+    坏信封（空对象/含信封键）不兜底照旧 missing_key。
+    """
+    try:
+        obj = _parse_reply_object(text)
+    except ReplyParseError as e:
+        # 裸 SQL 本就不是 JSON（not_json）时按语句形态兜底；其它 kind 照旧抛
+        if getattr(e, "kind", None) == "not_json":
+            cand = (text or "").strip()
+            fence = re.search(r"```(?:sql)?\s*(.*?)\s*```", cand,
+                              flags=re.S | re.IGNORECASE)
+            if fence and fence.group(1).strip():
+                cand = fence.group(1).strip()
+            if cand and re.match(r"(?i)\s*SELECT\b", cand):
+                logger.info("AI SQL 信封兜底 fallback 采用(not_json)：%.200s", cand)
+                return {"sql": cand.strip()[:8000], "explain": "",
+                        "capture_suggestions": []}
+        raise
     sql = obj.get("sql")
-    if not sql or not isinstance(sql, str):
+    if sql and isinstance(sql, str):
+        capture = obj.get("capture_suggestions") or []
+        return {
+            "sql": sql.strip()[:8000],
+            "explain": str(obj.get("explain") or ""),
+            "capture_suggestions": capture if isinstance(capture, list) else [],
+        }
+    _missing = ReplyParseError("missing_key", "AI 返回缺少 sql 字段", missing="sql")
+    # 坏信封不兜底：空对象或含信封键照旧 missing_key
+    if not obj or any(k in obj for k in ("sql", "explain", "capture_suggestions")):
         logger.warning("AI SQL 回复缺少 sql 字段：%.200s", text)
-        raise ReplyParseError("missing_key", "AI 返回缺少 sql 字段", missing="sql")
-    capture = obj.get("capture_suggestions") or []
-    return {
-        "sql": sql.strip()[:8000],
-        "explain": str(obj.get("explain") or ""),
-        "capture_suggestions": capture if isinstance(capture, list) else [],
-    }
+        raise _missing
+    # 非信封 JSON 对象：仅当正文像 SELECT 才采用，否则仍 missing_key
+    cand = (text or "").strip()
+    if cand and re.match(r"(?i)\s*SELECT\b", cand):
+        logger.info("AI SQL 信封兜底 fallback 采用(missing_key)：%.200s", cand)
+        return {"sql": cand.strip()[:8000], "explain": "",
+                "capture_suggestions": []}
+    logger.warning("AI SQL 回复缺少 sql 字段：%.200s", text)
+    raise _missing
 
 
 # 缺 key 回喂附带的最小结构示例（只追加一次；纯格式参考，不含业务内容）
+# JSON 例保留给 json 模式；text 模式改用 HTML 例（按 mode 切换）
 _TEMPLATE_SHAPE_EXAMPLE_ZH = (
     '{"template": "{\\"hello\\": \\"${request.query.name}\\"}", '
     '"explain": "回显 name 参数", '
@@ -1102,6 +1243,17 @@ _TEMPLATE_SHAPE_EXAMPLE_ZH = (
 )
 _TEMPLATE_SHAPE_EXAMPLE_EN = (
     '{"template": "{\\"hello\\": \\"${request.query.name}\\"}", '
+    '"explain": "Echo the name parameter", '
+    '"syntax_notes": ["request.query reads query params"]}'
+)
+# text 模式缺 key 回喂示例：template 为 HTML 页（整段即页面）
+_TEMPLATE_SHAPE_EXAMPLE_TEXT_ZH = (
+    '{"template": "<div>hello ${request.query.name}</div>", '
+    '"explain": "回显 name 参数", '
+    '"syntax_notes": ["request.query 取查询参数"]}'
+)
+_TEMPLATE_SHAPE_EXAMPLE_TEXT_EN = (
+    '{"template": "<div>hello ${request.query.name}</div>", '
     '"explain": "Echo the name parameter", '
     '"syntax_notes": ["request.query reads query params"]}'
 )
@@ -2189,7 +2341,7 @@ async def assist(
     # （最长 主轮次 × timeout_s，另有总额网络重试；见 _MAX_NET_RETRIES）期间占死连接池（pool_size=5）
     await session.commit()
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": build_system_prompt(intent=intent, ui_lang=ui_lang)}
+        {"role": "system", "content": build_system_prompt(intent=intent, ui_lang=ui_lang, mode=mode)}
     ]
     # 会话历史（继续修复场景）：注入到本轮用户输入之前
     for h in history or []:
@@ -2244,7 +2396,7 @@ async def assist(
         attempts += 1
         _set_progress(status_key, "generating", attempts, max_attempts)
         try:
-            parsed = _extract_template_payload(content)
+            parsed = _extract_template_payload(content, mode=mode)
         except AppError as e:
             # 解析失败回喂（不算致命）：按 kind 精准话术，缺 key 第二轮起附最小示例
             logger.warning(
@@ -2257,6 +2409,11 @@ async def assist(
                 getattr(e, "kind", None) == "missing_key"
                 and attempts >= 2 and not example_appended
             )
+            # 回喂示例按 mode 切：text 用 HTML 例，json 用既有 JSON 例
+            _shape_zh = (_TEMPLATE_SHAPE_EXAMPLE_TEXT_ZH if mode == "text"
+                         else _TEMPLATE_SHAPE_EXAMPLE_ZH)
+            _shape_en = (_TEMPLATE_SHAPE_EXAMPLE_TEXT_EN if mode == "text"
+                         else _TEMPLATE_SHAPE_EXAMPLE_EN)
             messages.append(
                 {
                     "role": "user",
@@ -2264,8 +2421,8 @@ async def assist(
                         e,
                         ui_lang=ui_lang,
                         with_example=show_example,
-                        shape_example_zh=_TEMPLATE_SHAPE_EXAMPLE_ZH,
-                        shape_example_en=_TEMPLATE_SHAPE_EXAMPLE_EN,
+                        shape_example_zh=_shape_zh,
+                        shape_example_en=_shape_en,
                         required_zh='"template"（完整模板字符串）',
                         required_en='"template" (the full template string)',
                         optional_zh='"explain"/"syntax_notes" 尽量补齐',

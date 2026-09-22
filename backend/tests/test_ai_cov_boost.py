@@ -1693,3 +1693,129 @@ async def test_resolve_system_layer_exception_falls_back(session, monkeypatch):
         assert s.source == "env"
     finally:
         get_settings.cache_clear()
+
+
+# ================= 方案一：mode 分支 + 信封兜底（2026-09 实证） =================
+
+def test_prompt_mode_branch():
+    """prompt 含 mode 断言：text 带纯文本形态 + 登录页示例；json 带重申行；$switch 共用."""
+    t = ai_mod.build_system_prompt(intent="登录页", mode="text")
+    j = ai_mod.build_system_prompt(intent="登录页", mode="json")
+    d = ai_mod.build_system_prompt(intent="登录页")
+    # text 形态关键字（方案一原文）
+    assert "template为纯文本/HTML、整段即页面、可含${}插值" in t
+    assert '<div class="login">' in t and "</div>" in t
+    assert "${request.json.username}" in t
+    # json 重申行
+    assert "template必须是合法 JSON 模板字符串" in j
+    assert "template必须是合法 JSON 模板字符串" in d
+    # 缺省即 json（其它调用方不动）
+    assert "纯文本/HTML" not in j and "纯文本/HTML" not in d
+    # $switch 条件分支示例 json/text 共用
+    assert "$switch" in t and "$switch" in j
+    assert '"$else"' in t and '"$else"' in j
+
+
+def test_envelope_fallback_bare_json_adopted():
+    """裸 JSON 兜底采用且过校验（json 模式）."""
+    raw = '{"hello": "${request.query.name}"}'
+    out = ai_mod._extract_template_payload(raw, mode="json")
+    assert out["template"] == raw.strip()
+    ok, _, err = ai_mod.validate_template(
+        out["template"], "json", {"query": {"name": "tom"}})
+    assert ok, err
+
+
+def test_envelope_fallback_bare_html_text_adopted():
+    """裸 HTML 兜底采用且过校验（text 模式）；json 模式不兜底."""
+    html = "<div>hello ${request.query.name}</div>"
+    out = ai_mod._extract_template_payload(html, mode="text")
+    assert out["template"] == html.strip()
+    ok, _, err = ai_mod.validate_template(
+        out["template"], "text", {"query": {"name": "tom"}})
+    assert ok, err
+    # json 模式下裸 HTML 照旧失败（不是合法 JSON，不降质）
+    with pytest.raises(AppError):
+        ai_mod._extract_template_payload(html, mode="json")
+
+
+def test_envelope_fallback_still_bad_fails_validation():
+    """兜底后仍坏模板照旧失败：提取成功但渲染校验不通过."""
+    raw = '{"a": "${no_such_var_xyz}"}'
+    out = ai_mod._extract_template_payload(raw, mode="json")
+    assert out["template"] == raw.strip()
+    ok, _, err = ai_mod.validate_template(out["template"], "json", None)
+    assert not ok and err
+
+
+def test_bad_envelope_no_fallback():
+    """坏信封不兜底：空对象 {} 照旧 missing_key；破信封同样."""
+    for bad in ("{}", _json.dumps({"explain": "只有解释"})):
+        for mode in ("json", "text"):
+            with pytest.raises(AppError) as e:
+                ai_mod._extract_template_payload(bad, mode=mode)
+            assert getattr(e.value, "kind", None) == "missing_key"
+    with pytest.raises(AppError) as e2:
+        ai_mod._extract_sql_payload("{}")
+    assert getattr(e2.value, "kind", None) == "missing_key"
+    # 非对象（null/数组/标量）仍走 not_object，不兜底
+    for bad in ("null", "[1,2]", '"text"', "123"):
+        with pytest.raises(AppError):
+            ai_mod._extract_template_payload(bad, mode="json")
+
+
+async def test_assist_bare_envelope_end_to_end(session, ai_env, monkeypatch):
+    """assist 端到端：裸 JSON/裸 HTML 直接采用且 render_ok."""
+    async def _bare_json(settings, messages):
+        return '{"hello": "${request.query.name}"}'
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _bare_json)
+    r = await ai_mod.assist(session, 1, "回显", mode="json",
+                            context={"query": {"name": "tom"}}, max_attempts=1)
+    assert r["render_ok"] is True and r["attempts"] == 1
+    assert '"hello"' in (r["template"] or "")
+
+    html = "<div>hello ${request.query.name}</div>"
+
+    async def _bare_html(settings, messages):
+        return html
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _bare_html)
+    r2 = await ai_mod.assist(session, 1, "页面", mode="text",
+                             context={"query": {"name": "tom"}}, max_attempts=1)
+    assert r2["render_ok"] is True and r2["attempts"] == 1
+    assert "<div>" in (r2["template"] or "")
+
+
+async def test_assist_refeed_example_switches_by_mode(session, ai_env, monkeypatch):
+    """回喂示例按 mode 切：text 用 HTML 例，json 用既有 JSON 例."""
+    seen_text: list = []
+
+    async def _seq_text(settings, messages):
+        seen_text.append([m["content"] for m in messages if m["role"] == "user"][-1])
+        if len(seen_text) <= 2:
+            return _json.dumps({"explain": "只有解释"})
+        return _json.dumps({"template": "<div>hi</div>", "explain": "ok"})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _seq_text)
+    r = await ai_mod.assist(session, 1, "做页面", mode="text",
+                            max_attempts=3, context={"query": {}})
+    assert r["render_ok"] is True and r["attempts"] == 3
+    assert "最小结构示例" in seen_text[2]
+    assert "<div>" in seen_text[2]
+
+
+async def test_assist_system_prompt_passthrough_mode(session, ai_env, monkeypatch):
+    """assist() 透传 mode 到系统提示词."""
+    seen: list = []
+
+    async def _cap(settings, messages):
+        seen.append(messages[0]["content"])
+        return _json.dumps({"template": '{"a": 1}', "explain": "ok"})
+
+    monkeypatch.setattr(ai_mod, "_call_llm", _cap)
+    await ai_mod.assist(session, 1, "做页面", mode="text", max_attempts=1)
+    assert "template为纯文本/HTML、整段即页面、可含${}插值" in seen[0]
+    seen.clear()
+    await ai_mod.assist(session, 1, "做模板", mode="json", max_attempts=1)
+    assert "template必须是合法 JSON 模板字符串" in seen[0]
