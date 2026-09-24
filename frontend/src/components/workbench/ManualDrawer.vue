@@ -17,9 +17,10 @@
     <div class="manual-wrap">
       <aside class="manual-nav">
         <div class="nav-header">目录</div>
+        <el-input v-model="navFilter" placeholder="过滤目录" clearable size="small" style="margin-bottom:8px" />
         <ul class="nav-list">
           <li
-            v-for="item in toc"
+            v-for="item in shownToc"
             :key="item.id"
             :class="[
               'nav-item',
@@ -122,6 +123,12 @@ interface TocItem {
   level: number
 }
 const toc = ref<TocItem[]>([])
+const navFilter = ref('')
+const shownToc = computed(() => {
+  const kw = navFilter.value.trim()
+  if (!kw) return toc.value
+  return toc.value.filter((t) => t.text.includes(kw))
+})
 
 marked.use({
   hooks: {
