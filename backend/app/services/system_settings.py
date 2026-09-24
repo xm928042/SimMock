@@ -37,9 +37,8 @@ SETTING_DEFS: dict[str, dict] = {
         "default": "false",
         "label": "允许 AI 访问私网地址",
         "description": (
-            "打开后 AI 助手可请求 127.0.0.1/内网等私网地址，"
-            "用于 Ollama / vLLM 等自托管 LLM 场景。默认关闭（SSRF 防护）。"
-            "对应环境变量 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1，两处任一打开即生效。"
+            "自托管 LLM（Ollama/vLLM）填内网地址时打开。默认关闭。"
+            "环境变量=1 同样生效。"
         ),
         "group": "AI 出站安全",
     },
@@ -49,10 +48,8 @@ SETTING_DEFS: dict[str, dict] = {
         "placeholder": "如 http://127.0.0.1:7890（选填）",
         "label": "AI 全局默认出口代理",
         "description": (
-            "AI 出站请求的默认出口代理（部分模型需翻墙或走公司网关时填写）。"
-            "单个 AI 配置若单独填写了出口代理则优先用配置的值；"
-            "否则用此处全局值，再否则用环境变量 MOCKAPI_AI_PROXY_URL。"
-            "留空表示不走代理。"
+            "无单配置代理时用此值，否则用环境变量。"
+            "留空不走代理。"
         ),
         "group": "AI 出站安全",
     },
@@ -63,20 +60,19 @@ SETTING_DEFS: dict[str, dict] = {
         "max": 300,
         "label": "AI 请求超时（秒）",
         "description": (
-            "自托管 LLM 首 token 慢时可调大。页面保存后优先于环境变量 "
-            "MOCKAPI_AI_TIMEOUT_S（无需重启）；数据银行里 AI 配置自带的超时不受影响。"
+            "已保存时覆盖单配置超时。"
+            "调大适配自托管首 token 慢。"
         ),
         "group": "AI 出站安全",
     },
     "ai_default_provider_id": {
         "type": "str",
         "default": "",
-        "placeholder": "如 1（系统 → AI 供应商预设的 ID，选填）",
+        "placeholder": "如 1（选填）",
         "label": "AI 默认供应商预设",
         "description": (
-            "三级设置体系的系统默认层：填供应商预设 ID 后，无项目队列的项目"
-            "用该预设的地址/模型发起（Key 仍取环境变量 MOCKAPI_AI_API_KEY）。"
-            "留空则跳过本层。预设在「系统设置 → AI 供应商预设」管理。"
+            "填 AI 配置页的 ID，无队列项目用它发起。"
+            "Key 优先用行托管，无才用环境变量。"
         ),
         "group": "AI 出站安全",
     },
@@ -86,8 +82,8 @@ SETTING_DEFS: dict[str, dict] = {
         "placeholder": "如 10/minute、5/second、100/hour",
         "label": "登录限流",
         "description": (
-            "同一 IP 登录尝试频率上限，超限返回 429。页面保存后数秒内生效且优先于"
-            "环境变量 MOCKAPI_LOGIN_RATE_LIMIT（无需重启）。"
+            "同一 IP 登录频率上限，超限 429。"
+            "保存后数秒生效。"
         ),
         "group": "登录安全",
     },
@@ -98,8 +94,8 @@ SETTING_DEFS: dict[str, dict] = {
         "max": 43200,
         "label": "登录有效期（分钟）",
         "description": (
-            "登录 Token 有效期，默认 720（12 小时）。页面保存后下次登录起生效"
-            "且优先于环境变量 MOCKAPI_JWT_EXPIRES_MIN（无需重启）；已签发 Token 不受影响。"
+            "下次登录起生效，已签发 Token 不变。"
+            "默认 720 分钟。"
         ),
         "group": "登录安全",
     },
