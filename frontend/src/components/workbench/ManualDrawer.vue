@@ -175,7 +175,9 @@ const searchResults = computed<SearchHit[]>(() => {
       hits.push({ id: s.id, title: s.title, snippet: (start > 0 ? '…' : '') + raw + (end < s.body.length ? '…' : ''), titleHit: false })
     }
   }
-  return hits
+  const titled = hits.filter((h) => h.titleHit)
+  const bodied = hits.filter((h) => !h.titleHit)
+  return [...titled, ...bodied]
 })
 
 marked.use({
