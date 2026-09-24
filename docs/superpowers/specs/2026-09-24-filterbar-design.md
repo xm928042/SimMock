@@ -8,7 +8,7 @@
 
 ## §1 日志页根因修复
 
-- `.filter-actions`：`flex:1;min-width:0` → `flex:none` + 最小宽（按钮组自然宽 296px），
+- `.filter-actions`：`flex:1;min-width:0` → `flex:1 0 296px`（可拉伸、不可压缩、基准 296px），
   空间不足时整组掉下一行；内层 nowrap、115px、margin-left:auto 不动；4 筛选列定宽不动。
 
 ## §2 用户管理页对齐（向日志基准）
