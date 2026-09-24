@@ -822,8 +822,11 @@ async function onRevokeUser(row: ProjectMember) {
 
 <style scoped>
 .sys-settings {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   padding: 16px 20px;
-  max-width: 960px;
 }
 .ss-head {
   display: flex;
