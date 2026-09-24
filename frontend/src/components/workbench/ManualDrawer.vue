@@ -26,8 +26,8 @@
               class="nav-item search-item"
               @click="scrollToAnchor(resolveAnchor(item.id))"
             >
-              <div class="search-title">{{ item.title }}</div>
-              <div v-if="item.snippet" class="search-snippet">{{ item.snippet }}</div>
+              <div class="search-title" v-html="item.titleHtml"></div>
+              <div v-if="item.snippetHtml" class="search-snippet" v-html="item.snippetHtml"></div>
             </li>
           </ul>
           <el-empty v-else description="无匹配" :image-size="60" />
@@ -157,14 +157,25 @@ const sections = computed<ManualSection[]>(() => {
     })
     .filter((s) => s.id)
 })
-interface SearchHit { id: string; title: string; snippet: string; titleHit: boolean }
+interface SearchHit { id: string; titleHtml: string; snippetHtml: string; titleHit: boolean }
+/** 先转义再标亮：摘要是 markdown 原文，可能含 <kbd> 之类的尖括号。 */
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+function highlightHtml(text: string, kw: string): string {
+  const raw = kw.trim()
+  if (!raw) return escapeHtml(text)
+  const pat = escapeHtml(raw).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return escapeHtml(text).replace(new RegExp(pat, 'gi'), (m) => `<mark>${m}</mark>`)
+}
 const searchResults = computed<SearchHit[]>(() => {
-  const kw = navFilter.value.trim().toLowerCase()
+  const q = navFilter.value.trim()
+  const kw = q.toLowerCase()
   if (!kw) return []
   const hits: SearchHit[] = []
   for (const s of sections.value) {
     if (s.title.toLowerCase().includes(kw)) {
-      hits.push({ id: s.id, title: s.title, snippet: '', titleHit: true })
+      hits.push({ id: s.id, titleHtml: highlightHtml(s.title, q), snippetHtml: '', titleHit: true })
       continue
     }
     const idx = s.body.toLowerCase().indexOf(kw)
@@ -172,7 +183,8 @@ const searchResults = computed<SearchHit[]>(() => {
       const start = Math.max(0, idx - 20)
       const end = Math.min(s.body.length, idx + kw.length + 20)
       const raw = s.body.slice(start, end).replace(/\s+/g, ' ')
-      hits.push({ id: s.id, title: s.title, snippet: (start > 0 ? '…' : '') + raw + (end < s.body.length ? '…' : ''), titleHit: false })
+      const snippet = (start > 0 ? '…' : '') + raw + (end < s.body.length ? '…' : '')
+      hits.push({ id: s.id, titleHtml: escapeHtml(s.title), snippetHtml: highlightHtml(snippet, q), titleHit: false })
     }
   }
   const titled = hits.filter((h) => h.titleHit)
@@ -339,15 +351,24 @@ onBeforeUnmount(() => {
 <style scoped>
 .manual-wrap {
   display: grid;
-  grid-template-columns: 220px 1fr;
-  gap: 16px;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 12px;
   height: 100%;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 .manual-nav {
   border-right: 1px solid #ebeef5;
   padding: 0 8px 12px 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+.manual-nav :deep(.el-input) {
+  max-width: 100%;
+  min-width: 0;
 }
 .nav-header {
   font-size: 12px;
@@ -367,6 +388,10 @@ onBeforeUnmount(() => {
   color: #303133;
   font-size: 13px;
   line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
   transition: background .15s, color .15s;
 }
 .nav-item.nav-level-3 {
@@ -395,25 +420,61 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   word-break: break-all;
 }
+.search-item mark {
+  background: #ffe58f;
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+}
 .manual-body {
-  padding: 0 8px 24px;
+  padding: 0 12px 24px 0;
   font-size: 14px;
   line-height: 1.7;
   color: #303133;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
 }
+
+.markdown-body { margin: 0; padding: 0; max-width: 100%; min-width: 0; overflow-wrap: break-word; }
+.markdown-body :deep(> :first-child) { margin-top: 0; }
+.markdown-body :deep(blockquote) {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-left: 3px solid #ebeef5;
+  color: #606266;
+  background: #fafafa;
+}
+.markdown-body :deep(blockquote p) { margin: 2px 0; }
+.markdown-body :deep(ul), .markdown-body :deep(ol) { margin: 6px 0; padding-left: 20px; }
+.markdown-body :deep(li) { margin: 2px 0; }
+.markdown-body :deep(li > p) { margin: 2px 0; }
+.markdown-body :deep(hr) { margin: 12px 0; }
 
 .markdown-body :deep(h1) { font-size: 22px; margin: 8px 0 12px; }
 .markdown-body :deep(h2) { font-size: 18px; margin: 22px 0 8px; border-bottom: 1px solid #ebeef5; padding-bottom: 4px; scroll-margin-top: 12px; }
 .markdown-body :deep(h3) { font-size: 15.5px; margin: 16px 0 6px; scroll-margin-top: 12px; }
 .markdown-body :deep(p)  { margin: 6px 0; }
-.markdown-body :deep(table) { border-collapse: collapse; margin: 8px 0; width: 100%; }
+.markdown-body :deep(table) {
+  border-collapse: collapse;
+  margin: 8px 0;
+  width: 100%;
+  max-width: 100%;
+  table-layout: auto;
+}
 .markdown-body :deep(th), .markdown-body :deep(td) {
   border: 1px solid #ebeef5;
   padding: 6px 10px;
   font-size: 13px;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  line-break: auto;
+  vertical-align: top;
 }
-.markdown-body :deep(th) { background: #fafafa; }
+.markdown-body :deep(th) { background: #fafafa; white-space: normal; }
+.markdown-body :deep(td code), .markdown-body :deep(th code) { word-break: break-all; overflow-wrap: anywhere; white-space: normal; }
 .markdown-body :deep(code) {
   background: #f5f7fa;
   padding: 2px 4px;
@@ -426,19 +487,26 @@ onBeforeUnmount(() => {
   color: #d4d4d4;
   padding: 12px 14px;
   border-radius: 4px;
+  margin: 8px 0;
   overflow: auto;
+  max-width: 100%;
+}
+.markdown-body :deep(img) { max-width: 100%; }
+.markdown-body :deep(kbd) {
+  display: inline-block;
+  background: #f5f7fa;
+  border: 1px solid #dcdfe6;
+  border-radius: 3px;
+  padding: 0 0.4em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  line-height: 1.5;
+  vertical-align: baseline;
+  white-space: nowrap;
 }
 .markdown-body :deep(pre code) {
   background: transparent;
   color: inherit;
   padding: 0;
-}
-.markdown-body :deep(kbd) {
-  background: #f5f7fa;
-  border: 1px solid #dcdfe6;
-  border-radius: 3px;
-  padding: 1px 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
 }
 </style>
