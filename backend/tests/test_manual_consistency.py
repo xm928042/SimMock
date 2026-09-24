@@ -223,6 +223,54 @@ def test_if_with_placeholder_wrapper_gets_guidance():
     assert "${" in ei.value.message  # 引导文案里说明不要包 ${}
 
 
+def test_manual_missing_key_reports_undefined_variable():
+    """手册 §7.4/§7.6：条件引用的字段缺失时报 undefined_variable，不走 $else。
+
+    回归锚点：手册曾写"不传 plan 走 $else"，引擎实测为抛错（任务 6 修正）。
+    """
+    with pytest.raises(TemplateRenderError) as ei:
+        render_json(
+            json.dumps(
+                {
+                    "$switch": [
+                        {"$if": "request.query.plan == 'free'", "$then": {"limit": 10}},
+                        {"$else": {"limit": 0}},
+                    ]
+                }
+            ),
+            _ctx(query={}),
+        )
+    assert ei.value.code == "undefined_variable"
+    with pytest.raises(TemplateRenderError) as ei2:
+        render_json(
+            json.dumps(
+                {
+                    "$if": "request.headers['X-Vip'] == 'true'",
+                    "$then": {"tier": "vip"},
+                    "$else": {"tier": "normal"},
+                }
+            ),
+            _ctx(headers={}),
+        )
+    assert ei2.value.code == "undefined_variable"
+
+
+def test_manual_default_workaround_for_missing_key():
+    """手册 §7.4/§7.6 推荐写法：default() 给缺省后缺字段可正常走分支。"""
+    out = render_json(
+        json.dumps(
+            {
+                "$switch": [
+                    {"$if": "default(request.query.plan, '') == 'free'", "$then": {"limit": 10}},
+                    {"$else": {"limit": 0}},
+                ]
+            }
+        ),
+        _ctx(query={}),
+    )
+    assert json.loads(out) == {"limit": 0}
+
+
 # ---------------------------------------------------------------------------
 # 2) 手册文本的静态防漂移：错误语法禁止再现，正确语法必须存在
 # ---------------------------------------------------------------------------
