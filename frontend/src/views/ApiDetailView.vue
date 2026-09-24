@@ -83,33 +83,24 @@
             <el-option label="精确匹配" value="exact">
               <div class="mt-opt">
                 <span class="mt-opt-label">精确匹配</span>
-                <span class="mt-opt-hint">完全相等：/orders/123 仅命中 /orders/123</span>
               </div>
             </el-option>
             <el-option label="路径参数" value="template">
               <div class="mt-opt">
                 <span class="mt-opt-label">路径参数</span>
-                <span class="mt-opt-hint">用 {id} 占位：/orders/{id} 命中 /orders/123</span>
               </div>
             </el-option>
             <el-option label="包含匹配" value="contains">
               <div class="mt-opt">
                 <span class="mt-opt-label">包含匹配</span>
-                <span class="mt-opt-hint">子串包含即命中：path 设 /orders 可匹配 /api/orders/...</span>
               </div>
             </el-option>
             <el-option label="正则匹配" value="regex">
               <div class="mt-opt">
                 <span class="mt-opt-label">正则匹配</span>
-                <span class="mt-opt-hint">把 path 当正则，命名组进 path_params</span>
               </div>
             </el-option>
           </el-select>
-          <div class="ad-field-hint">
-            <span v-if="form.match_type === 'template'">用 {id} 占位并抽出参数供模板使用。</span>
-            <span v-else-if="form.match_type === 'contains'">子串包含即命中，适合前缀收敛。</span>
-            <span v-else-if="form.match_type === 'regex'">把 path 当正则跑，命名组进 path_params。</span>
-          </div>
         </div>
         <div class="ad-meta-cell">
           <div class="ad-field-label">优先级
@@ -1352,7 +1343,6 @@ function onDragEnd() {
 .ad-help-q { width: 15px; height: 15px; border-radius: 50%; background: #eef2ff; color: #2f6fed; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; cursor: help; }
 .ad-url-box { display: flex; align-items: center; gap: 6px; }
 .ad-url-box .mock-url-text { flex: 1 1 auto; }
-.ad-field-hint { font-size: 12px; color: #909399; margin-top: 6px; }
 @media (max-width: 900px) {
   .ad-meta-grid { grid-template-columns: 1fr; }
   .ad-meta-cell { padding-left: 0; }
