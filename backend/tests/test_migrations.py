@@ -393,7 +393,7 @@ def test_0035_flatten_full_data_and_downgrade_gate():
         with engine.begin() as conn:
             ver = conn.execute(
                 text("SELECT version_num FROM alembic_version")).scalar()
-            assert ver == "0036", ver
+            assert ver == "0037", ver
         try:
             command.downgrade(cfg, "0034")
         except RuntimeError as e:

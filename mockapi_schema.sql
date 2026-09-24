@@ -16,6 +16,7 @@ DROP TABLE IF EXISTS mockplat_system_settings;
 DROP TABLE IF EXISTS mockplat_ai_config_grants;
 DROP TABLE IF EXISTS mockplat_ai_config_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_preset_grants;
+DROP TABLE IF EXISTS mockplat_datasource_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_presets;
 DROP TABLE IF EXISTS mockplat_ai_configs;
 DROP TABLE IF EXISTS mockplat_example_versions;
@@ -114,6 +115,9 @@ CREATE TABLE mockplat_apis (
   sort_order INT NOT NULL DEFAULT 0,
   name VARCHAR(100) NULL,
   description MEDIUMTEXT NULL,
+  -- 前后置上移 Api（0037）：上限 10 由应用层保证；NULL=未配置
+  pre_steps JSON NULL,
+  post_steps JSON NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -167,6 +171,8 @@ CREATE TABLE mockplat_request_logs (
   total_ms INT NULL,
   client_ip VARCHAR(50) NULL,
   matched_rule VARCHAR(100) NULL,
+  -- 步骤执行明细一行合记（0037）：口令/Key/headers 永不进
+  steps_detail JSON NULL,
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   KEY ix_mockplat_request_logs_project_id (project_id),
@@ -231,6 +237,9 @@ CREATE TABLE mockplat_datasource_presets (
   is_enabled TINYINT(1) NOT NULL DEFAULT 1,
   sort_order INT NOT NULL DEFAULT 0,
   remark VARCHAR(500) NULL,
+  -- 预设联通测试标记（0037）：grant 时要求 last_test_ok=1
+  last_test_ok TINYINT(1) NOT NULL DEFAULT 0,
+  last_test_at DATETIME NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id)
@@ -251,6 +260,8 @@ CREATE TABLE mockplat_bank_operations (
   timeout_ms INT NOT NULL DEFAULT 5000,
   max_rows INT NOT NULL DEFAULT 100,
   description VARCHAR(500) NULL,
+  -- 写入标志（0037）：0=只读 SELECT；1=允许写入但仅自建源
+  is_write TINYINT(1) NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -264,6 +275,8 @@ CREATE TABLE mockplat_bank_variables (
   name VARCHAR(100) NOT NULL,
   value TEXT NULL,
   scope VARCHAR(20) NOT NULL DEFAULT 'project',
+  -- 变量来源（0037）：手动创建或写回的操作名
+  source VARCHAR(20) NOT NULL DEFAULT '手动',
   description VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -350,6 +363,21 @@ CREATE TABLE mockplat_datasource_preset_grants (
   UNIQUE KEY uk_mockplat_datasource_preset_grants_ref_project (preset_id, project_id),
   KEY ix_mockplat_datasource_preset_grants_preset_id (preset_id),
   KEY ix_mockplat_datasource_preset_grants_project_id (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 个人授权 0037：预设 → 项目 → 用户三元授权；owner/admin 短路默认可用，
+-- 普通成员需授权行。取消授权=删行。无外键（本脚本惯例），应用层保证完整性。
+CREATE TABLE mockplat_datasource_user_grants (
+  id INT NOT NULL AUTO_INCREMENT,
+  preset_id INT NOT NULL,
+  project_id INT NOT NULL,
+  user_id INT NOT NULL,
+  created_at DATETIME NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_datasource_user_grants_triple (preset_id, project_id, user_id),
+  KEY ix_mockplat_datasource_user_grants_preset_id (preset_id),
+  KEY ix_mockplat_datasource_user_grants_project_id (project_id),
+  KEY ix_mockplat_datasource_user_grants_user_id (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_system_settings (
