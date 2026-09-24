@@ -72,6 +72,8 @@ class RequestLog(Base):
     total_ms = Column(Integer, nullable=True)
     client_ip = Column(String(50), nullable=True)
     matched_rule = Column(String(100), nullable=True)
+    # 步骤执行明细一行合记（0037）：口令/Key/headers 永不进
+    steps_detail = Column(JSON, nullable=True)
 
     created_at = Column(DateTime(timezone=True), default=_utcnow, index=True)
 

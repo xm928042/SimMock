@@ -67,6 +67,7 @@ def upgrade():
         sa.Column("preset_id", sa.Integer(), sa.ForeignKey("mockplat_datasource_presets.id", ondelete="CASCADE"), nullable=False),
         sa.Column("project_id", sa.Integer(), sa.ForeignKey("mockplat_projects.id", ondelete="CASCADE"), nullable=False),
         sa.Column("user_id", sa.Integer(), sa.ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),
         sa.UniqueConstraint("preset_id", "project_id", "user_id"),
     )
     # 存量搬迁：同api下各模板pre_steps按sort_order合并去重，上限10，超限截断+warning

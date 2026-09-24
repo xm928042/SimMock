@@ -19,6 +19,7 @@ from app.models.bank_variable import BankVariable
 from app.models.ai_config import AIConfig
 from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
 from app.models.ai_config_user_grant import AIConfigUserGrant
+from app.models.datasource_user_grant import DataSourceUserGrant
 from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.system_setting import SystemSetting
 
@@ -41,6 +42,7 @@ __all__ = [
     "AIConfigGrant",
     "DataSourcePresetGrant",
     "AIConfigUserGrant",
+    "DataSourceUserGrant",
     "AIConversation",
     "AIMessage",
     "SystemSetting",

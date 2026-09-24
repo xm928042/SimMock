@@ -19,6 +19,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
 )
@@ -55,6 +56,9 @@ class Api(Base):
     sort_order = Column(Integer, nullable=False, default=0)
     name = Column(String(100), nullable=True)
     description = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=True)
+    # 前后置上移 Api（0037）：[{op_id, ...}]，上限 10 由执行层保证；NULL=未配置
+    pre_steps = Column(JSON, nullable=True)
+    post_steps = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 

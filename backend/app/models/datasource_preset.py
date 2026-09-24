@@ -37,6 +37,9 @@ class DataSourcePreset(Base):
     is_enabled = Column(Boolean, nullable=False, default=True)
     sort_order = Column(Integer, nullable=False, default=0)
     remark = Column(String(500), nullable=True)
+    # 预设联通测试标记（0037）：grant 时要求 last_test_ok=True
+    last_test_ok = Column(Boolean, nullable=False, default=False)
+    last_test_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow

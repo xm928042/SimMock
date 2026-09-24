@@ -10,6 +10,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     ForeignKey,
@@ -66,6 +67,8 @@ class BankOperation(Base):
     capture_rules = Column(JSON, nullable=True)
     timeout_ms = Column(Integer, nullable=False, default=5000)
     max_rows = Column(Integer, nullable=False, default=100)
+    # 写入标志（0037）：False=只读 SELECT；True=允许写入但仅自建源
+    is_write = Column(Boolean, nullable=False, default=False)
     description = Column(String(500), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(
