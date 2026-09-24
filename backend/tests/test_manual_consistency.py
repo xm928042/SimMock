@@ -255,6 +255,18 @@ def test_manual_missing_key_reports_undefined_variable():
     assert ei2.value.code == "undefined_variable"
 
 
+def test_manual_null_subfield_reports_undefined_variable():
+    """手册 §7.2：body 非 JSON 时 request.json 为 null，对 null 取子字段报 undefined_variable。
+
+    回归锚点：手册曾写"访问子字段也是 null（不报错）"，引擎实测为抛错（final 修复，
+    `render_json('{"a": "${request.json.user.id}"}', body 非 JSON 上下文)` →
+    `undefined_variable: 'None' has no attribute 'user'`）。缺字段用 default() 兜底。
+    """
+    with pytest.raises(TemplateRenderError) as ei:
+        render_json('{"a": "${request.json.user.id}"}', _ctx(body="not-json{{{"))
+    assert ei.value.code == "undefined_variable"
+
+
 def test_manual_default_workaround_for_missing_key():
     """手册 §7.4/§7.6 推荐写法：default() 给缺省后缺字段可正常走分支。"""
     out = render_json(

@@ -39,18 +39,44 @@ def test_manual_free_of_nested_parens():
     assert not bad, f"手册括号嵌套：{bad[:5]}"
 
 
-def test_anchor_aliases_resolve():
-    """别名表里的每个旧 anchor 必须在手册中有对应 heading。"""
+def _manual_heading_slugs():
+    """手册 heading 的 slug 集合（唯一口径，与 scripts/audit_manual.py 同源正则）。
+
+    只扫 `##`/`###` 标题行尾 `（slug）`，不扫正文/注释/代码——旧锚点注释
+    `<!-- 旧锚点（grants）... -->` 不得计入。
+    """
     import re
     text = MANUAL.read_text(encoding="utf-8")
-    slugs = set(re.findall(r"[（(]([a-z-]+)[）)]", text))
+    return {slug for _, slug in re.findall(r"^#{2,3} (.+?)（([a-z-]+)）\s*$", text, re.M)}
+
+
+def _anchor_aliases():
+    """解析 ManualDrawer.vue 的 ANCHOR_ALIASES（旧锚点 → 现 slug）。"""
+    import re
+    src = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "src"
+        / "components"
+        / "workbench"
+        / "ManualDrawer.vue"
+    ).read_text(encoding="utf-8")
+    m = re.search(r"ANCHOR_ALIASES[^=]*=\s*\{([^}]*)\}", src)
+    assert m, "ManualDrawer.vue 中找不到 ANCHOR_ALIASES"
+    return dict(re.findall(r"['\"]([^'\"]+)['\"]\s*:\s*['\"]([^'\"]+)['\"]", m.group(1)))
+
+
+def test_anchor_aliases_resolve():
+    """别名表里的每个旧 anchor 必须在手册中有对应 heading。"""
+    slugs = _manual_heading_slugs()
     for old in ["ai-assist", "quickstart", "workbench"]:
         assert old in slugs, f"旧锚点 {old} 失联"
+    for old, target in sorted(_anchor_aliases().items()):
+        assert target in slugs, f"别名 {old} → {target} 在手册中无对应 heading"
 
 
 def test_auth_anchors_resolve():
-    import re
-    text = MANUAL.read_text(encoding="utf-8")
-    slugs = set(re.findall(r"[（(]([a-z-]+)[）)]", text))
-    for old in ["grants", "auth"]:
-        assert old in slugs, f"旧锚点 {old} 失联"
+    slugs = _manual_heading_slugs()
+    aliases = _anchor_aliases()
+    assert "auth" in slugs, "旧锚点 auth 失联"
+    assert aliases.get("grants") == "auth", "旧锚点 grants 别名未指向 auth"
