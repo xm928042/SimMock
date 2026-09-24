@@ -41,7 +41,7 @@
           v-model="form.description"
           class="ad-desc-input"
           size="small"
-          placeholder="接口描述（选填，如用途、负责人）"
+          placeholder="选填：用途、负责人"
           maxlength="200"
           :disabled="!canEdit"
         />
@@ -62,7 +62,6 @@
               </el-button>
             </el-tooltip>
           </div>
-          <div class="ad-field-hint">复制后可在 Postman / 终端直接调用；{id} 类占位已替换为 1。</div>
         </div>
         <div class="ad-meta-cell">
           <div class="ad-field-label">路由匹配
@@ -107,8 +106,7 @@
             </el-option>
           </el-select>
           <div class="ad-field-hint">
-            <span v-if="form.match_type === 'exact'">完全相等才命中，最常用。</span>
-            <span v-else-if="form.match_type === 'template'">用 {id} 占位并抽出参数供模板使用。</span>
+            <span v-if="form.match_type === 'template'">用 {id} 占位并抽出参数供模板使用。</span>
             <span v-else-if="form.match_type === 'contains'">子串包含即命中，适合前缀收敛。</span>
             <span v-else-if="form.match_type === 'regex'">把 path 当正则跑，命名组进 path_params。</span>
           </div>
@@ -120,7 +118,6 @@
             </el-tooltip>
           </div>
           <el-input-number v-model="form.priority" :min="0" :max="1000000" size="small" class="ad-prio-input" controls-position="right" :disabled="!canEdit" />
-          <div class="ad-field-hint">数字越大越优先；只在多接口同时命中时有用。</div>
         </div>
       </div>
     </header>

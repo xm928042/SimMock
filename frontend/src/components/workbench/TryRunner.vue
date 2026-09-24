@@ -206,7 +206,7 @@
       </el-alert>
       <template #footer>
         <div class="imp-footer">
-          <span class="imp-foot-hint">补缺：只填空项；覆盖：解析出的字段整体替换</span>
+          <span class="imp-foot-hint">补缺填空项，覆盖整体替换</span>
           <span class="imp-foot-btns">
             <el-button @click="importOpen = false">取消</el-button>
             <el-button plain :disabled="!hasImportContent" @click="applyImport('merge')">补缺填入</el-button>
@@ -399,7 +399,7 @@ async function pasteFromClipboard() {
     importText.value = await navigator.clipboard.readText()
     if (!importText.value.trim()) ElMessage.info('剪贴板是空的')
   } catch {
-    ElMessage.error('读取剪贴板失败，请手动粘贴（浏览器可能没给权限）')
+    ElMessage.error('读取剪贴板失败，请检查权限后手动粘贴')
   }
 }
 function fmtKv(m?: Record<string, string>): string {

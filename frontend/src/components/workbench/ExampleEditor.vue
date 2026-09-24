@@ -95,7 +95,8 @@
               <el-radio-button label="all">全部满足</el-radio-button>
               <el-radio-button label="any">任一满足</el-radio-button>
             </el-radio-group>
-            <span class="ee-card-hint">按左侧模式路由到本响应模板（含默认模板）；条件全空的默认模板作为纯兜底。打开右侧“试一试”抽屉可执行命中测试。匹配值后端按字面比对，变量写法仅用于编辑态着色与悬浮预览。</span>
+            <span class="ee-card-hint">按左侧模式路由，空条件兜底；
+              字面比对，变量仅着色预览，去试一试验证</span>
             <help-icon tip="查看手册：响应模板级匹配条件" anchor="stub-conditions" />
           </div>
           <el-segmented v-model="activeMatch" :options="matchSegOptions" size="small" class="ee-sub-seg" />
@@ -524,7 +525,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="ver-hint">回滚会立即保存并记一条「回滚」版本——错误修改仍在历史中，可再次回滚。</div>
+        <div class="ver-hint">回滚即保存并记版本，可再次回滚</div>
       </template>
       <template v-else>
         <div class="ver-detail-head">
@@ -880,18 +881,18 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
   }
   onResponseBodyChange(template)
   if (mode === 'editor') {
-    ElMessage.success('已填入编辑器（未保存，可继续编辑后手动保存）')
+    ElMessage.success('已填入编辑器，未保存需手动保存')
     return
   }
   try {
     await onSave({ silent: true, source: 'ai_apply' }) // 版本历史里标记「AI 应用」
   } catch {
-    ElMessage.error('保存失败，已填入编辑器，请检查表单修正后再试')
+    ElMessage.error('保存失败已填入编辑器，检查表单再试')
     return
   }
   if (mode === 'try') {
     onOpenTry()
-    ElMessage.success('已保存并打开试一试，点「测试发送」验证的将是新模板')
+    ElMessage.success('已保存并打开试一试，点「测试发送」验证新模板')
   } else {
     ElMessage.success('已填入并保存')
   }
