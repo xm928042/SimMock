@@ -11,7 +11,7 @@
       <header class="ss-head">
         <div class="ss-title">
           <h2>系统设置</h2>
-          <p>全局配置项，仅系统管理员可查看与修改，保存后即时生效（无需重启）</p>
+          <p>仅管理员可见，保存后即时生效</p>
         </div>
         <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
       </header>
@@ -39,15 +39,14 @@
                   :closable="false"
                   show-icon
                 >
-                  已放行私网：AI 服务地址可指向 127.0.0.1 / 内网 / 云元数据地址。
-                  公网多租户环境请保持关闭。
+                  已放行私网，含内网和元数据地址。公网环境请关闭。
                 </el-alert>
               </div>
               <div class="ss-ctrl">
                 <el-tooltip
                   v-if="it.type === 'bool'"
                   :disabled="!(it.source === 'env' && it.effective === true)"
-                  content="环境变量已强制放行，页面开关暂不生效"
+                  content="环境变量已生效，开关暂不可用"
                   placement="top"
                 >
                   <el-switch
@@ -104,7 +103,7 @@
             <div class="ss-row">
               <div class="ss-row-main">
                 <div class="ss-row-label">系统配置（Key 由系统托管）</div>
-                <div class="ss-row-desc">系统统一维护地址、模型、协议、超时与代理；Key 写一次、永不回显，可随时轮换。配置保存后授权给项目即可使用，被授权项目自动可用。</div>
+                <div class="ss-row-desc">地址、模型、协议在此维护。Key 写后不回显，可轮换。授权后项目可用。</div>
               </div>
               <div class="ss-ctrl">
                 <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }">新建系统配置</el-button>
@@ -145,7 +144,7 @@
             <div class="ss-row">
               <div class="ss-row-main">
                 <div class="ss-row-label">系统级数据源模板（不存密码）</div>
-                <div class="ss-row-desc">项目新建数据源时可选用预设自动填类型/主机/端口/库名/用户，密码仍需逐个填写。预设修改不影响已建的数据源。</div>
+                <div class="ss-row-desc">预设只填连接信息，不存密码。修改不影响已建源。</div>
               </div>
               <div class="ss-ctrl">
                 <el-button size="small" type="primary" @click="dsProvDialogVisible = true; dsProvForm = { db_type: 'mysql' }">新建预设</el-button>
@@ -188,15 +187,15 @@
           </el-form-item>
           <el-form-item label="API 地址" required>
             <el-input v-model="provForm.base_url" placeholder="https://api.example.com/v1" />
-            <span class="ss-hint">只测所填地址本身，请含版本段填写，裸域名不再自动补/v1</span>
+            <span class="ss-hint">请含版本段填写</span>
           </el-form-item>
           <el-form-item label="模型" required>
             <el-input v-model="provForm.model" />
           </el-form-item>
           <el-form-item label="API Key（系统托管）">
             <el-input v-model="provForm.api_key" type="password" show-password autocomplete="new-password"
-              placeholder="写一次、永不回显；留空表示不存/不轮换" />
-            <span class="ss-hint">新建留空表示不托管 Key（仅作地址与模型模板）；编辑留空不变更已存 Key，填入即轮换</span>
+              placeholder="留空不变更" />
+            <span class="ss-hint">留空不变更，填入即轮换。</span>
           </el-form-item>
           <el-form-item label="默认超时">
             <el-input-number v-model="provForm.default_timeout_s" :min="5" :max="300" />
@@ -309,12 +308,12 @@
             </template>
           </el-table-column>
         </el-table>
-        <div v-if="grantKind === 'ai'" class="grant-hint">取消授权后该项目将无法使用此系统配置；影响行数在确认框显示。</div>
-        <div v-else class="grant-hint">取消授权时引用此预设的跟随行自动转快照（不断服务）；影响行数在确认框显示。</div>
+        <div v-if="grantKind === 'ai'" class="grant-hint">取消后项目不可用，可重授恢复。</div>
+        <div v-else class="grant-hint">取消后引用行转快照，不断服务。</div>
         <!-- 用户级授权（仅 AI 托管 Key）：按项目逐成员授权，负责人/管理员短路默认可用 -->
         <template v-if="grantKind === 'ai'">
           <el-divider content-position="left">可用系统 Key 的成员</el-divider>
-          <div class="grant-usersub">负责人与系统管理员默认可用，无需授权；普通成员需逐人授权后才能使用系统托管 Key（未托管 Key 的配置与项目自建配置不受影响）。成员可联系项目负责人或管理员申请开通。</div>
+          <div class="grant-usersub">负责人默认可用。普通成员逐人授权。无托管 Key 的配置不受影响。</div>
           <el-select
             v-model="userGrantProjectId"
             placeholder="选择已授权项目"
@@ -528,8 +527,7 @@ async function onClearProvKey() {
   const f = provForm.value
   if (!f.id) return
   const ok = await confirmAction(
-    `确认清除系统配置「${f.name || ''}」的托管 Key？清除后该配置暂无可用 Key，` +
-    '被授项目无法使用，可重新填写恢复。',
+    `确认清除该配置的托管 Key？` + '被授项目将无法使用，可重填恢复。',
     '清除托管 Key',
   )
   if (!ok) return
