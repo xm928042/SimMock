@@ -179,7 +179,7 @@
                 :type="row.role === 'owner' ? 'success' : row.role === 'viewer' ? 'warning' : 'info'"
                 size="small"
               >
-                {{ row.role === 'owner' ? '负责人' : row.role === 'viewer' ? '只读' : '成员' }}
+                {{ row.role === 'owner' ? '负责人' : row.role === 'viewer' ? '访客' : '成员' }}
               </el-tag>
             </template>
           </el-table-column>
@@ -188,7 +188,7 @@
               <span class="member-time" :title="row.joined_at">{{ formatTime(row.joined_at) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="190" v-if="canManage">
+          <el-table-column label="操作" width="250" class-name="member-actions" v-if="canManage">
             <template #default="{ row }">
               <template v-if="row.role !== 'owner'">
                 <el-button
@@ -201,13 +201,13 @@
                   link
                   type="success"
                   @click="onSetRole(row, 'member')"
-                >升级为成员</el-button>
+                >设为成员</el-button>
                 <el-button
                   v-else
                   link
                   type="warning"
                   @click="onSetRole(row, 'viewer')"
-                >降为只读</el-button>
+                >设为访客</el-button>
                 <el-button
                   link
                   type="danger"
@@ -219,9 +219,9 @@
                 link
                 type="warning"
                 :disabled="transferCandidates.length === 0"
-                :title="transferCandidates.length === 0 ? '暂无其他成员可接任' : '转让负责人并设自己为普通成员'"
+                :title="transferCandidates.length === 0 ? '暂无其他成员可接任' : '转让负责人并设自己为成员'"
                 @click="onDemoteAsk"
-              >设为普通成员</el-button>
+              >设为成员</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -480,8 +480,8 @@
     </el-dialog>
 
     <!-- 负责人主动让位：必须选一位成员接任，保证项目始终有负责人 -->
-    <el-dialog v-model="transferDialogVisible" title="设为普通成员" width="440px">      <p style="margin: 0 0 12px; color: var(--mp-color-text-regular); font-size: 13.5px">
-        选择一位成员接任负责人，你将自动变为普通成员。
+    <el-dialog v-model="transferDialogVisible" title="设为成员" width="440px">      <p style="margin: 0 0 12px; color: var(--mp-color-text-regular); font-size: 13.5px">
+        选择一位成员接任负责人，你将自动变为成员。
       </p>
       <el-select
         v-model="transferTargetId"
@@ -781,10 +781,10 @@ function onSelectUser(item: UserBrief) {
   newMemberUsername.value = item.username
 }
 
-/** REQ-033：成员/只读互转 */
+/** REQ-033：成员/访客互转 */
 async function onSetRole(row: ProjectMember, role: 'member' | 'viewer') {
   if (!canManage.value) return
-  const label = role === 'viewer' ? '只读（不可编辑，仅查看+试一试+导出）' : '成员（可编辑）'
+  const label = role === 'viewer' ? '访客（不可编辑，仅查看+试一试+导出）' : '成员（可编辑）'
   const ok = await confirmAction(`确认将「${row.username}」设为${label}？`, '角色确认')
   if (!ok) return
   await setMemberRole(projectId.value, row.user_id, role)
@@ -815,17 +815,17 @@ const transferDialogVisible = ref(false)
 const transferTargetId = ref<number | null>(null)
 const transferring = ref(false)
 
-/** 成员行「设为负责人」：二次确认后直接转让，原负责人自动变普通成员 */
+/** 成员行「设为负责人」：二次确认后直接转让，原负责人自动变成员 */
 async function onTransferAsk(row: ProjectMember) {
   const ok = await confirmAction(
-    `确认将负责人转让给「${row.username}」？原负责人将变为普通成员。`,
+    `确认将负责人转让给「${row.username}」？原负责人将变为成员。`,
     '转让确认',
   )
   if (!ok) return
   await doTransfer(row.user_id)
 }
 
-/** 负责人行「设为普通成员」：必须先选接任者 */
+/** 负责人行「设为成员」：必须先选接任者 */
 function onDemoteAsk() {
   if (transferCandidates.value.length === 0) return
   transferTargetId.value = null
@@ -1143,6 +1143,10 @@ onUnmounted(() => {
 <style scoped>
 .member-toolbar {
   margin-bottom: 16px;
+}
+/* 操作列强制单行：3 个链接按钮不换行（列宽 250 + nowrap 双保险） */
+:deep(.member-actions .cell) {
+  white-space: nowrap;
 }
 /* 时间单行显示，不在日期空格处折行（与调用日志列表一致） */
 .member-time {
