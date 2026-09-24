@@ -51,6 +51,15 @@ const props = defineProps<{
   /** 打开后要滚动到的锚点 id（heading slug），传空字符串表示滚到顶部。 */
   anchor?: string
 }>()
+/** 旧锚点 → 新 slug 别名（手册改标题时只改这里，不改调用方）。 */
+const ANCHOR_ALIASES: Record<string, string> = {
+  'ai-assist': 'ai-assist',
+  'quickstart': 'quickstart',
+}
+function resolveAnchor(a?: string): string {
+  if (!a) return ''
+  return ANCHOR_ALIASES[a] ?? a
+}
 const emit = defineEmits<{ (e: 'update:visible', v: boolean): void }>()
 
 const open = computed({
@@ -192,7 +201,7 @@ watch(
       }
     }
     await nextTick()
-    await scrollToAnchor(props.anchor)
+    await scrollToAnchor(resolveAnchor(props.anchor))
     // 内容渲染完后绑定 scroll 监听（延迟确保 el-drawer__body 就绪）
     setTimeout(bindScrollEvent, 600)
   },
@@ -202,7 +211,7 @@ watch(
 watch(
   () => props.anchor,
   async (a) => {
-    if (props.visible && content.value) await scrollToAnchor(a)
+    if (props.visible && content.value) await scrollToAnchor(resolveAnchor(a))
   },
 )
 
