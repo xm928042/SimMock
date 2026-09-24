@@ -55,6 +55,8 @@ const props = defineProps<{
 const ANCHOR_ALIASES: Record<string, string> = {
   'ai-assist': 'ai-assist',
   'quickstart': 'quickstart',
+  'workbench': 'workbench',
+  'grants': 'auth',
 }
 function resolveAnchor(a?: string): string {
   if (!a) return ''

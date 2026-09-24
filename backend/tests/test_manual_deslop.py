@@ -9,3 +9,11 @@ def test_anchor_aliases_resolve():
     slugs = set(re.findall(r"[（(]([a-z-]+)[）)]", text))
     for old in ["ai-assist", "quickstart", "workbench"]:
         assert old in slugs, f"旧锚点 {old} 失联"
+
+
+def test_auth_anchors_resolve():
+    import re
+    text = MANUAL.read_text(encoding="utf-8")
+    slugs = set(re.findall(r"[（(]([a-z-]+)[）)]", text))
+    for old in ["grants", "auth"]:
+        assert old in slugs, f"旧锚点 {old} 失联"

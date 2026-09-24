@@ -14,11 +14,10 @@ anchors = {slug for _, slug in heads}
 if "ai-assist" not in anchors:
     fails.append("docs/user-manual.md: 缺 ai-assist 锚点")
 
-fe_src = (ROOT / "frontend" / "src").read_text if False else ""
 used = set()
 for p in (ROOT / "frontend" / "src").rglob("*.vue"):
     t = p.read_text(encoding="utf-8", errors="ignore")
-    used.update(re.findall(r'anchor="([^"]+)"', t))
+    used.update(re.findall(r'(?<![-\w:])anchor="([^"]+)"', t))
 missing = used - anchors
 for a in sorted(missing):
     fails.append(f"frontend: anchor {a} 在手册中无对应 heading")
