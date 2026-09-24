@@ -12,8 +12,9 @@ _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
 
 
 class CaptureRule(BaseModel):
-    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名")
+    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名（裸名，点号走scope）")
     path: str = Field(..., description="JSONPath，如 $.data.token")
+    scope: Literal["bank", "project"] = Field("bank", description="bank=本次调用；project=写回项目")
 
 
 class DataSourceBase(BaseModel):

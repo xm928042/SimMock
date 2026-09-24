@@ -318,6 +318,13 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     return bank
 
 
+def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, dict]:
+    """按 scope 拆成 (bank, project_writes)；提取逻辑复用 capture_values."""
+    bank_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope", "bank") == "bank"]
+    proj_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope") == "project"]
+    return capture_values(result_json, bank_rules), capture_values(result_json, proj_rules)
+
+
 async def run_db_query(
     datasource: DataSource, sql: str, timeout_ms: int, max_rows: int,
     binds: dict[str, Any] | None = None,

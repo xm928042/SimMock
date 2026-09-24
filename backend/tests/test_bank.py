@@ -472,3 +472,9 @@ async def test_jsonpath_test_endpoint(session):
             json={"sample": '{"a": 1}', "path": "$..[?(@.x"},
         )
         assert r3.status_code == 400
+
+
+async def test_capture_scope_project(session):
+    from app.services.step_runner import split_captures
+    bank, proj = split_captures([{"var": "uid", "path": "$.a", "scope": "bank"}, {"var": "token", "path": "$.a", "scope": "project"}], {"a": 1})
+    assert bank == {"uid": 1} and proj == {"token": 1}
