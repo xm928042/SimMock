@@ -218,7 +218,7 @@
             <el-option label="Anthropic 原生（/messages，Claude 直连）" value="anthropic" />
             <el-option label="OpenAI Responses（/responses）" value="openai_responses" />
           </el-select>
-          <span class="db-hint">协议决定请求路径与鉴权头：选错会连通失败（如填 …/anthropic 地址必须选 Anthropic）</span>
+          <span class="db-hint">协议决定路径与鉴权头，须与地址一致</span>
         </el-form-item>
         <el-form-item v-if="aiForm.api_format === 'openai_chat' || !aiForm.api_format" label="连通测试">
           <el-select v-model="aiForm.probe_mode" style="width: 100%">
@@ -226,18 +226,18 @@
             <el-option label="仅模型列表（只 GET /models，不消耗 token）" value="models" />
             <el-option label="仅对话探测（跳过 /models，消耗约 1 token）" value="chat" />
           </el-select>
-          <span class="db-hint">只测上方填写的地址本身，不会额外拼接其它版本地址，请含版本段填写，裸域名不再自动补/v1</span>
+          <span class="db-hint">仅测所填地址，须含版本段</span>
         </el-form-item>
         <el-form-item label="出口代理">
           <el-input v-model="aiForm.proxy_url" placeholder="http://127.0.0.1:7890（选填，需代理或走网关时填写）" />
-          <span class="db-hint">留空则用系统设置的全局默认代理（管理员配置）</span>
+          <span class="db-hint">留空用全局默认代理</span>
         </el-form-item>
         <el-form-item label="超时(秒)">
           <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
         </el-form-item>
         <el-form-item label="优先级">
           <el-input-number v-model="aiForm.priority" :min="0" :max="999" />
-          <span class="db-hint" style="margin-left:8px">越小越优先；故障时自动顺延下一个启用的配置</span>
+          <span class="db-hint" style="margin-left:8px">越小越优先，故障自动顺延</span>
         </el-form-item>
         <el-form-item label="启用">
           <el-switch v-model="aiForm.is_enabled" />
@@ -544,7 +544,7 @@ async function onToggleSystemEnabled(row: AIConfigItem, v: boolean) {
   if (props.readonly) return
   try {
     await updateAIBinding(props.projectId, row.id, { is_enabled: v } as Partial<AIBindingPayload>)
-    ElMessage.success(v ? '系统授权行已启用' : '系统授权行已禁用（解析时跳过）')
+    ElMessage.success(v ? '系统授权行已启用' : '已禁用，解析时跳过')
   } catch (e: unknown) {
     const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
     ElMessage.error(msg || '系统授权行为只读，启用状态不可调整')

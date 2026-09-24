@@ -28,7 +28,7 @@
       <span v-if="!s.enabled" class="ass-opt-sub"> — {{ s.disabled_reason }}</span>
     </el-option>
   </el-select>
-  <div v-else class="ass-empty">暂无相关配置，请先到项目设置配置 AI 供应商</div>
+  <div v-else class="ass-empty">暂无可用 AI 源，去项目设置配置</div>
 </template>
 
 <script setup lang="ts">

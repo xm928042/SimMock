@@ -231,7 +231,7 @@
             <el-input v-model="provTestKey" type="password" show-password placeholder="仅本次测试用，不存库" />
           </el-form-item>
           <el-alert v-else-if="!provTestHasKey" type="warning" :closable="false" show-icon
-            title="该配置未托管 Key，请先在编辑页中填写，或切换为本次输入 Key" />
+            title="未托管 Key，去编辑页填写或本次输入" />
         </el-form>
         <template #footer>
           <el-button size="small" @click="provTestVisible = false">取消</el-button>

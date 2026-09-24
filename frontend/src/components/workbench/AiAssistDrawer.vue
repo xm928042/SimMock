@@ -54,7 +54,7 @@
     <div class="aa-layout">
     <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-off"
       title="AI 助手未启用"
-      description="请到「项目设置 → AI 与数据」新建 AI 供应商配置（OpenAI 兼容协议，支持 DeepSeek/通义/GLM/Kimi 等）；也可由管理员配置 MOCKAPI_* 环境变量兜底。" />
+      description="去项目设置建 AI 配置，或配环境变量" />
     <div v-if="!aiEnabled" class="aa-off-actions">
       <el-button size="small" type="primary" @click="$emit('gotoBank')">前往项目设置配置 →</el-button>
     </div>
@@ -194,7 +194,7 @@
             </el-collapse-item>
           </el-collapse>
           <div v-if="stalled" class="aa-gen-stalled">
-            ⚠ 该步骤耗时异常（超过单轮上限），可能是上游服务拥堵——可停止后重试
+            ⚠ 上游拥堵，可停止后重试
           </div>
         </div>
       </div>
@@ -204,7 +204,7 @@
       <el-form label-position="top" size="small" class="aa-form">
         <el-form-item :label="conversationId ? '继续对话：描述要修改/修复的地方' : '想要什么样的响应？（自然语言描述业务逻辑）'" required>
           <el-input v-model="intent" type="textarea" :rows="3" :disabled="generating"
-            placeholder="例如：返回订单列表，vip 用户打 8 折；订单号用 uuid；再例如：上一轮 $switch 没生效，帮我修复" />
+            placeholder="如：订单列表加折扣；修复上一轮" />
         </el-form-item>
         <el-form-item v-if="!conversationId" class="aa-extra-item">
           <template #label>
@@ -219,8 +219,8 @@
           <el-input v-model="extraText" type="textarea" :rows="3"
             :placeholder="extraPlaceholder" />
           <div class="aa-extra-hint">{{ extraKind === 'request'
-            ? '作为试运行的请求入参（JSON 请求体 / k=v / 带参 URL 自动识别），也会发给 AI 做上下文。'
-            : '作为期望的格式示例发给 AI 参考，不参与试运行；自然语言需求请写在上方主输入框。' }}</div>
+            ? '试运行入参，也发给 AI 参考。'
+            : '仅作格式参考，不试运行；需求写上方。' }}</div>
         </el-form-item>
         <el-form-item v-if="captureVars.length" label="前置步骤捕获的银行变量（试运行用这些示例值）">
           <div class="aa-vars">
@@ -285,7 +285,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="aa-hist-hint">每次发送一条记录（跨会话，最新在前）——生成结果总会存入对应会话，点「打开」查看。</div>
+        <div class="aa-hist-hint">新记录在前，点打开查看。</div>
       </el-dialog>
 
       <div class="aa-actions">
@@ -389,8 +389,8 @@ const extraText = ref('')
 /** 补充信息的角色：request=示例请求（进试运行上下文）/ example=期望示例（只给 AI 看格式） */
 const extraKind = ref<'request' | 'example'>('request')
 const extraPlaceholder = computed(() => extraKind.value === 'request'
-  ? 'JSON 请求体 / 每行一个 k=v 的 Query / 带参 URL 自动识别，如：{"amount": 60000}，或 plan=pro'
-  : '粘贴期望的响应格式示例，AI 将参照其结构生成，如：{"code": 0, "data": {"list": []}}')
+  ? '如：{"amount": 60000} 或 plan=pro'
+  : '如：{"code": 0, "data": {}}')
 const generating = ref(false)
 const generatingConvId = ref<number | null>(null) // 生成所属会话（占位卡只在该会话显示）
 const currentAbort = ref<AbortController | null>(null)
@@ -668,7 +668,7 @@ async function gotoTask(t: AiTask) {
     }
     if (await pollOnce(t)) return
     startPolling()
-    ElMessage.info('生成仍在后台进行中，完成后将自动加载并提示（可放心关闭抽屉）')
+    ElMessage.info('后台生成中，完成自动提示')
   } finally {
     checkingKey.value = ''
   }
