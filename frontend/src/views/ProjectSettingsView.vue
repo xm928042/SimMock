@@ -4,7 +4,9 @@
 <template>
   <app-shell>
     <el-tabs v-model="activeTab" v-loading="loading">
-      <el-tab-pane label="基本信息" name="basic">
+      <el-tab-pane label="基本信息" name="basic" class="basic-pane">
+        <div class="basic-layout">
+          <div class="basic-main">
         <el-alert
           v-if="!canManage"
           type="info"
@@ -73,6 +75,7 @@
             <el-button link type="primary" size="small" @click="copyProjectLink">复制项目链接发给负责人</el-button>
           </template>
         </el-alert>
+          </div>
 
         <!-- 禁用和删除统一收口在此（项目列表已去掉删除按钮） -->
         <div v-if="canManage" class="mp-danger-zone">
@@ -111,6 +114,7 @@
             </div>
             <el-button type="danger" plain @click="onDeleteProjectAsk">删除</el-button>
           </div>
+        </div>
         </div>
       </el-tab-pane>
 
@@ -528,7 +532,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, WarningFilled, VideoPlay, VideoPause, Delete } from '@element-plus/icons-vue'
@@ -1089,7 +1093,19 @@ async function onRestoreAudit(row: AuditLogEntry) {
   }
 }
 
+/**
+ * §4 吸顶开关（终审必须修复-2）：sticky 需 .app-main 与 .el-tabs__content 全链路
+ * overflow 可见，但常开会波及其他 Tab 的宽表裁剪。pane 切 Tab 只是 display:none
+ * （DOM 常在），故不用 :has，而由 JS 显式管理外壳专用类：仅 activeTab 为基本
+ * 信息页时挂上，切 Tab/离页必摘；CSS 侧两条 :global 规则都窄作用域到该类。
+ */
+const STICKY_SHELL_CLASS = 'allow-basic-sticky'
+function syncStickyShell(tab: string) {
+  document.querySelector('.app-main')?.classList.toggle(STICKY_SHELL_CLASS, tab === 'basic')
+}
+
 watch(activeTab, (tab) => {
+  syncStickyShell(tab)
   if (tab === 'audit') {
     auditPage.value = 1
     loadAuditLogs()
@@ -1115,6 +1131,12 @@ onMounted(async () => {
   if (qtab === 'ai' || qtab === 'datasources') activeTab.value = qtab
   else if (qtab === 'aidata') activeTab.value = 'ai'
   await Promise.all([loadProject(), loadMembers()])
+  syncStickyShell(activeTab.value)
+})
+
+/* 离页必摘外壳吸顶类，避免残留影响其他页面 */
+onUnmounted(() => {
+  document.querySelector('.app-main')?.classList.remove(STICKY_SHELL_CLASS)
 })
 </script>
 
@@ -1142,15 +1164,67 @@ onMounted(async () => {
 .audit-empty {
   color: var(--el-text-color-placeholder);
 }
+/* 基本信息 Tab 双列：左列表单 640px，右列危险区约 320px（§4） */
+.basic-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  min-width: 0;
+}
+.basic-main {
+  flex: 0 1 640px;
+  min-width: 0;
+}
+/* 单 pane 钩子（终审必须修复-1）：只标识基本信息 pane，不做 overflow 放开
+   （pane 默认即 visible；真正的截停点是共享父盒 .el-tabs__content，见下） */
+:deep(.basic-pane) {
+  overflow: visible;
+}
+/* 吸顶生效前提：sticky 要求 .el-tabs__content 与外壳 .app-main 全链路 overflow 可见
+   （任一为 hidden/auto 即成不滚动的 scrollport，卡片随页滚走，实测 top=-106）。
+   但 .el-tabs__content 为各 Tab 共享父盒，常开会让成员/审计/令牌宽表溢出逃逸，
+   故改为仅 JS 挂类时放开（挂类逻辑见 script 的 syncStickyShell，
+   仅基本信息 Tab 在位，其余 Tab 恢复 Element Plus 默认 hidden 裁剪） */
+:global(.app-main.allow-basic-sticky .el-tabs__content) {
+  overflow: visible;
+}
+/* 同上：外壳 .app-main 的 overflow-x:hidden 会把 overflow-y 计算成 auto，
+   同样截停吸顶。窄作用域到 JS 专用类（终审必须修复-2），切 Tab/离页必摘 */
+:global(.app-main.allow-basic-sticky) {
+  overflow-x: visible;
+  overflow-y: visible;
+}
 /* 危险区：系统风格卡片（中性边框 + 顶部警示条，不再用全红描边） */
 .mp-danger-zone {
-  max-width: 640px;
-  margin-top: 24px;
+  flex: 0 0 320px;
+  width: 320px;
+  margin-top: 16px;
+  align-self: start;
+  position: sticky;
+  top: 16px;
   background: var(--mp-color-bg-card);
   border: 1px solid var(--mp-color-border);
   border-radius: var(--mp-radius-lg);
   box-shadow: var(--mp-shadow-sm);
   overflow: hidden;
+}
+/* 断点 1100px 以下回落上下堆叠，危险区回到底部 */
+@media (max-width: 1100px) {
+  .basic-layout {
+    flex-direction: column;
+  }
+  .basic-main {
+    flex: none;
+    width: 100%;
+    max-width: 640px;
+  }
+  .mp-danger-zone {
+    flex: none;
+    width: 100%;
+    max-width: 640px;
+    margin-top: 24px;
+    position: static;
+  }
 }
 /* 顶部警示条：危险色 soft 底 + 细分隔线 */
 .dz-header {
