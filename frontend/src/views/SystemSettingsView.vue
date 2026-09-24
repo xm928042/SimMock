@@ -144,7 +144,7 @@
             <div class="ss-row">
               <div class="ss-row-main">
                 <div class="ss-row-label">系统级数据源模板（不存密码）</div>
-                <div class="ss-row-desc">预设只填连接信息，不存密码。修改不影响已建源。</div>
+                <div class="ss-row-desc">只填连接、不存密码，改后不影响已建源。</div>
               </div>
               <div class="ss-ctrl">
                 <el-button size="small" type="primary" @click="dsProvDialogVisible = true; dsProvForm = { db_type: 'mysql' }">新建预设</el-button>
@@ -717,7 +717,7 @@ async function onRevokeOne(row: { id: number; name: string }) {
     `确认取消项目「${row.name}」对系统配置「${grantTargetName.value}」的授权？` +
     (aiKind
       ? '取消后该项目无法使用此配置（用户授权一并清理），可重新授权恢复。'
-      : '引用此预设的跟随行将自动转快照（不断服务），可重新授权恢复。'),
+      : '跟随行转快照，不断服务；可重授恢复。'),
     '取消授权确认',
   )
   if (!ok) return

@@ -141,8 +141,7 @@ async def create_datasource(
         if grant is None or not preset.is_enabled:
             raise AppError(
                 ErrorCode.FORBIDDEN,
-                f"项目未被授权使用数据源预设「{preset.name}」（或预设已禁用），"
-                "请联系管理员授权",
+                f"预设「{preset.name}」未授权或已禁用，请联系管理员",
             )
     ds = DataSource(
         project_id=project.id,

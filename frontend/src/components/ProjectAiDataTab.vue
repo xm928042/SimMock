@@ -262,7 +262,7 @@
           <el-select v-model="dsPresetId" placeholder="选择预设自动填连接信息（可选）" clearable style="width: 100%" @change="onPickDsPreset">
             <el-option v-for="p in dsPresets" :key="p.id" :value="p.id" :label="`${p.name}（${p.db_type}）`" />
           </el-select>
-          <span class="db-hint">预设由管理员在「系统设置 → 数据源」维护；密码仍需填写</span>
+          <span class="db-hint">必填，预设在系统设置→数据源维护，密码另填</span>
         </el-form-item>
         <el-form-item label="类型">
           <el-select v-model="dsForm.db_type" :disabled="isViewingDsFollow" @change="onDsTypeChange">
@@ -287,14 +287,14 @@
         </el-form-item>
         <el-form-item v-if="(!dsForm.id || dsForm.isClone) && dsForm.db_type !== 'sqlite'" label="密码" :required="!dsForm.id && dsForm.db_type !== 'redis'">
           <el-input v-model="dsForm.password" :disabled="isViewingDsFollow" type="password" show-password
-            :placeholder="dsForm.db_type === 'redis' ? '无密码留空' : '必填；落库加密、永不回显'" />
+            :placeholder="dsForm.db_type === 'redis' ? '无密码留空' : '必填，加密保存不回显'" />
           <span v-if="dsForm.isClone" class="db-hint">复制不带旧密码，必须重新填写</span>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="dsForm.description" :disabled="isViewingDsFollow" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
         <el-alert v-if="isViewingDsFollow" type="info" :closable="false" show-icon
-          title="系统跟随行只读，启用与默认可在卡片上调整；内容变更请联系管理员" />
+          title="系统跟随行只读，启用与默认可在卡片调整；内容变更请联系管理员" />
       </el-form>
       <template #footer>
         <el-button size="small" @click="dsDialogVisible = false">取消</el-button>
@@ -671,7 +671,7 @@ async function onToggleDsFollow(row: DataSource, v: boolean) {
 async function onToggleDsEnabled(row: DataSource, v: boolean) {
   if (props.readonly) return
   await updateDataSource(props.projectId, row.id, { is_enabled: v })
-  ElMessage.success(v ? '数据源已启用' : '数据源已禁用（助手切换器将跳过）')
+  ElMessage.success(v ? '数据源已启用' : '数据源已禁用（切换器跳过）')
   await reload()
   emit('changed')
 }

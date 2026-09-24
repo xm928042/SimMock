@@ -163,7 +163,7 @@
                 <el-button size="small" type="primary" plain :loading="aiSqlLoading" @click="aiSqlVisible = true; loadStatusHint()">
                   <el-icon><promotion /></el-icon>AI 生成 SQL
                 </el-button>
-                <span class="db-hint">生成后会用本数据源真实试运行校验，通过才可应用</span>
+                <span class="db-hint">生成后在本数据源试运行，通过才应用</span>
               </div>
             </div>
           </el-form-item>
@@ -206,7 +206,7 @@
                 type="textarea"
                 :rows="3"
                 size="small"
-                placeholder="样例 JSON（可点试运行后按“用结果填充”）"
+                placeholder="样例 JSON，可用试运行结果填充"
               />
               <div class="db-tester-row">
                 <el-button size="small" link type="primary" @click="fillTesterFromRun">用上次试运行结果填充</el-button>
@@ -608,7 +608,7 @@ async function onGenerateSql() {
 
 function applyCaptureSuggestion(s: { var: string; path: string }) {
   if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(s.var)) {
-    ElMessage.error(`变量名「${s.var}」不合法（需字母开头，仅字母/数字/下划线）`)
+    ElMessage.error(`变量名${s.var}不合法：字母开头，仅字母数字下划线`)
     return
   }
   opForm.value.captureRules.push({ var: s.var, path: s.path })
