@@ -18,7 +18,21 @@
       <aside class="manual-nav">
         <div class="nav-header">目录</div>
         <el-input v-model="navFilter" placeholder="过滤目录" clearable size="small" style="margin-bottom:8px" />
-        <ul class="nav-list">
+        <div v-if="navFilter.trim()" class="search-results">
+          <ul v-if="searchResults.length" class="nav-list">
+            <li
+              v-for="item in searchResults"
+              :key="item.id"
+              class="nav-item search-item"
+              @click="scrollToAnchor(resolveAnchor(item.id))"
+            >
+              <div class="search-title">{{ item.title }}</div>
+              <div v-if="item.snippet" class="search-snippet">{{ item.snippet }}</div>
+            </li>
+          </ul>
+          <el-empty v-else description="无匹配" :image-size="60" />
+        </div>
+        <ul v-else class="nav-list">
           <li
             v-for="item in shownToc"
             :key="item.id"
@@ -125,9 +139,43 @@ interface TocItem {
 const toc = ref<TocItem[]>([])
 const navFilter = ref('')
 const shownToc = computed(() => {
-  const kw = navFilter.value.trim()
+  const kw = navFilter.value.trim().toLowerCase()
   if (!kw) return toc.value
-  return toc.value.filter((t) => t.text.includes(kw))
+  return toc.value.filter((t) => t.text.toLowerCase().includes(kw))
+})
+
+interface ManualSection { id: string; title: string; body: string }
+const sections = computed<ManualSection[]>(() => {
+  const parts = content.value.split(/^(?=#{2,3} )/m)
+  return parts
+    .map((p) => {
+      const m = p.match(/^#{2,3} (.+?)(?:\n|$)/)
+      const title = (m ? m[1] : '').trim()
+      const id = slugify(title)
+      const body = p.slice(m ? m[0].length : 0)
+      return { id, title: title.replace(/[（(][a-zA-Z0-9_-]+[）)]$/, '').trim(), body }
+    })
+    .filter((s) => s.id)
+})
+interface SearchHit { id: string; title: string; snippet: string; titleHit: boolean }
+const searchResults = computed<SearchHit[]>(() => {
+  const kw = navFilter.value.trim().toLowerCase()
+  if (!kw) return []
+  const hits: SearchHit[] = []
+  for (const s of sections.value) {
+    if (s.title.toLowerCase().includes(kw)) {
+      hits.push({ id: s.id, title: s.title, snippet: '', titleHit: true })
+      continue
+    }
+    const idx = s.body.toLowerCase().indexOf(kw)
+    if (idx !== -1) {
+      const start = Math.max(0, idx - 20)
+      const end = Math.min(s.body.length, idx + kw.length + 20)
+      const raw = s.body.slice(start, end).replace(/\s+/g, ' ')
+      hits.push({ id: s.id, title: s.title, snippet: (start > 0 ? '…' : '') + raw + (end < s.body.length ? '…' : ''), titleHit: false })
+    }
+  }
+  return hits
 })
 
 marked.use({
@@ -332,6 +380,18 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--el-color-primary) 10%, transparent);
   color: var(--el-color-primary);
   font-weight: 600;
+}
+.search-item .search-title {
+  font-size: 13px;
+  color: #303133;
+  line-height: 1.5;
+}
+.search-item .search-snippet {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.5;
+  margin-top: 2px;
+  word-break: break-all;
 }
 .manual-body {
   padding: 0 8px 24px;
