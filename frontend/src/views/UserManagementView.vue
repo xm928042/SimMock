@@ -22,8 +22,7 @@
             v-model="kw"
             placeholder="用户名 / 姓名搜索"
             clearable
-            size="default"
-            style="width: 220px"
+            style="width: 170px"
           >
             <template #prefix>
               <el-icon><search /></el-icon>
@@ -33,7 +32,7 @@
             v-model="roleFilter"
             placeholder="角色"
             clearable
-            style="width: 130px"
+            style="width: 170px"
           >
             <el-option label="管理员" value="admin" />
             <el-option label="普通用户" value="normal" />
@@ -42,13 +41,13 @@
             v-model="statusFilter"
             placeholder="状态"
             clearable
-            style="width: 110px"
+            style="width: 170px"
           >
             <el-option label="正常" value="normal" />
             <el-option label="已禁用" value="disabled" />
           </el-select>
-          <el-button :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
-          <el-button @click="onResetFilters">重置</el-button>
+          <el-button :icon="Search" :loading="loading" style="width: 115px" @click="onQuery">查询</el-button>
+          <el-button :icon="RefreshLeft" style="width: 115px" @click="onResetFilters">重置</el-button>
           <el-button type="primary" :icon="Plus" @click="openCreateDialog">新建用户</el-button>
         </div>
       </header>
@@ -360,7 +359,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Delete, Edit, Key, Lock, Plus, Search, Unlock } from '@element-plus/icons-vue'
+import { Delete, Edit, Key, Lock, Plus, RefreshLeft, Search, Unlock } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import PasswordStrength from '@/components/PasswordStrength.vue'
@@ -846,20 +845,20 @@ async function onEdit() {
 
 .um-title h2 {
   margin: 0 0 4px;
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--mp-color-text-primary);
 }
 .um-title p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--mp-color-text-secondary);
 }
 
 .um-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
 }
 
 .um-table {
