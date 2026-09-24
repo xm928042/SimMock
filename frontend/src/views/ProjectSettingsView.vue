@@ -348,7 +348,7 @@
           </el-button>
           <span class="form-tip">CI 服务账号：只读可导出，可写可导入；明文只显示一次，泄漏可单独吊销。</span>
         </div>
-        <el-table :data="tokens" stripe empty-text="暂无令牌" style="max-width: 860px">
+        <el-table :data="tokens" stripe empty-text="暂无令牌">
           <el-table-column prop="name" label="名称" min-width="140" />
           <el-table-column prop="scopes" label="权限" width="130">
             <template #default="{ row }">
