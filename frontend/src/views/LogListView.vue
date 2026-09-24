@@ -599,8 +599,7 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
    收起推到最右白边；组内永不拆散，窄屏时整组掉到下一行 */
 .filter-actions {
   margin-left: 0;
-  flex: 1;
-  min-width: 0;
+  flex: 1 0 296px;
 }
 .filter-actions :deep(.el-form-item__content) {
   flex: 1;
