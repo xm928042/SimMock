@@ -52,3 +52,6 @@ graphify-out/
 .opencode/skills/*
 !.opencode/skills/deslop/
 .claude/
+
+# SDD worktrees (superpowers)
+.worktrees/
