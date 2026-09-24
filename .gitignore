@@ -47,5 +47,8 @@ aitest-output/
 aitest/
 _aitest-shared
 graphify-out/
-.opencode/
+.opencode/*
+!.opencode/skills/
+.opencode/skills/*
+!.opencode/skills/deslop/
 .claude/
