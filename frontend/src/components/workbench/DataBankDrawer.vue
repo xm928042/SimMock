@@ -30,11 +30,12 @@
         </div>
         <el-table :data="operations" size="small" border>
           <el-table-column prop="name" label="名称" min-width="120" />
-          <el-table-column label="类型" width="90">
+          <el-table-column label="类型" width="110">
             <template #default="{ row }">
               <el-tag size="small" :type="row.op_type === 'db_query' ? 'success' : 'warning'">
                 {{ row.op_type === 'db_query' ? '数据库查询' : '接口请求' }}
               </el-tag>
+              <el-tag v-if="row.is_write" size="small" type="danger">写</el-tag>
             </template>
           </el-table-column>
           <el-table-column label="目标" min-width="200" show-overflow-tooltip>
@@ -155,10 +156,12 @@
                 :label="`${d.name}（${d.host}:${d.port}/${d.database_name}）`" />
             </el-select>
           </el-form-item>
-          <el-form-item label="SQL（只读）" required>
+          <el-form-item :label="opForm.is_write ? 'SQL（写入）' : 'SQL（只读）'" required>
             <div class="db-sql-wrap">
               <el-input v-model="opForm.sql_text" type="textarea" :rows="5"
-                placeholder="仅允许 SELECT 语句，例如：&#10;SELECT id, name FROM users WHERE status = 1" />
+                :placeholder="opForm.is_write
+                  ? '单条 INSERT / UPDATE / DELETE，例如：\nUPDATE users SET status = 1 WHERE id = 1'
+                  : '仅允许 SELECT 语句，例如：\nSELECT id, name FROM users WHERE status = 1'" />
               <div class="db-sql-actions">
                 <el-button size="small" type="primary" plain :loading="aiSqlLoading" @click="aiSqlVisible = true; loadStatusHint()">
                   <el-icon><promotion /></el-icon>AI 生成 SQL
@@ -166,6 +169,10 @@
                 <span class="db-hint">生成后在本数据源试运行，通过才应用</span>
               </div>
             </div>
+          </el-form-item>
+          <el-form-item label="允许写入">
+            <el-switch v-model="opForm.is_write" />
+            <span class="db-hint">仅允许单条写 SQL，仅自建源</span>
           </el-form-item>
         </template>
         <template v-else>
@@ -312,6 +319,7 @@ import { Connection, Delete, Edit, Plus, Promotion, VideoPlay } from '@element-p
 import {
   createOperation,
   createVariable,
+  countBankOperation,
   deleteOperation,
   deleteVariable,
   listDataSources,
@@ -391,14 +399,15 @@ onMounted(() => {
 // ---- 数据源 ----
 // ---- 操作 ----
 const opDialogVisible = ref(false)
-const opForm = ref<Partial<BankOperation> & { captureRules: { var: string; path: string; scope?: 'bank' | 'project' }[]; httpHeadersText: string }>(
-  { captureRules: [], httpHeadersText: '' } as never,
+const opForm = ref<Partial<BankOperation> & { is_write: boolean; captureRules: { var: string; path: string; scope?: 'bank' | 'project' }[]; httpHeadersText: string }>(
+  { is_write: false, captureRules: [], httpHeadersText: '' } as never,
 )
 
 function openOpDialog(row?: BankOperation) {
   if (row) {
     opForm.value = {
       ...row,
+      is_write: !!row.is_write,
       // scope==='project' 的行拼回 `global.` 前缀显示；裸名即进 bank
       captureRules: (row.capture_rules || []).map((r) => ({
         var: r.scope === 'project' ? `global.${r.var}` : r.var,
@@ -413,6 +422,7 @@ function openOpDialog(row?: BankOperation) {
       http_method: 'GET',
       timeout_ms: 5000,
       max_rows: 100,
+      is_write: false,
       captureRules: [],
       httpHeadersText: '',
     } as never
@@ -425,6 +435,7 @@ async function onSaveOp() {
   saving.value = true
   try {
     const f = opForm.value as Partial<BankOperation> & {
+      is_write: boolean
       captureRules: { var: string; path: string; scope?: 'bank' | 'project' }[]
       httpHeadersText: string
     }
@@ -465,6 +476,7 @@ async function onSaveOp() {
       description: f.description,
       capture_rules: captureRules,
       timeout_ms: f.timeout_ms,
+      is_write: !!f.is_write,
     }
     if (f.op_type === 'db_query') {
       payload.datasource_id = f.datasource_id
@@ -526,7 +538,46 @@ async function onTestPath() {
   }
 }
 
+/** 写操作试运行先过红框：COUNT 预览行数，无 WHERE 或影响超 1 行时红色确认 */
+function guessTableName(sql: string): string {
+  const s = sql || ''
+  // 点分段（`db`.`t` / db.t / t）整体吞掉，事后去引号；UPDATE 无 FROM 也能取到
+  const seg = '[`"]?[\\w]+[`"]?(?:\\.[`"]?[\\w]+[`"]?)?'
+  const m = s.match(new RegExp(`\\b(?:update|delete\\s+from|insert\\s+into)\\s+(${seg})`, 'i'))
+    || s.match(new RegExp(`from\\s+(${seg})`, 'i'))
+  const name = (m?.[1] || '').replace(/[`"]/g, '')
+  return name || '未知表'
+}
+
+async function confirmWriteRun(row: BankOperation): Promise<boolean> {
+  const sql = row.sql_text || ''
+  const hasWhere = /\bwhere\b/i.test(sql)
+  let countText = '未知（该语句不支持行数预览，如 INSERT）'
+  let needConfirm = true
+  try {
+    const { data } = await countBankOperation(props.projectId, row.id)
+    countText = `${data.count} 行`
+    needConfirm = !hasWhere || data.count > 1
+  } catch {
+    /* COUNT 失败（如 INSERT/多表更新 400，拦截器已提示）：行数未知，照样红框确认 */
+  }
+  if (!needConfirm) return true
+  try {
+    await ElMessageBox.confirm(
+      `该操作将写入表 ${guessTableName(sql)}，预估影响 ${countText}${hasWhere ? '' : '（无 WHERE 条件）'}，确认执行？`,
+      '写入确认',
+      { type: 'error', confirmButtonText: '确认执行', cancelButtonText: '取消' },
+    )
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function onRunOp(row: BankOperation) {
+  if (row.op_type === 'db_query' && row.is_write) {
+    if (!(await confirmWriteRun(row))) return
+  }
   runningId.value = row.id
   try {
     const { data } = await runOperation(props.projectId, row.id)

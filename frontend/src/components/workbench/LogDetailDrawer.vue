@@ -146,7 +146,9 @@ const RULE_LABELS: Record<string, string> = {
  regex: '正则匹配',
   not_matched: '未命中模板',
   not_found_api: '未命中接口',
- render_failed: '模板渲染失败',
+  render_failed: '模板渲染失败',
+  pre_steps_failed: '前置步骤失败',
+  post_steps_failed: '后置步骤失败',
 }
 function ruleLabel(rule: string | null | undefined): string {
   if (!rule) return '—'

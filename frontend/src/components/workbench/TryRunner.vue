@@ -121,6 +121,20 @@
       <el-alert v-if="sendResult.error" type="error" :title="sendResult.error" show-icon :closable="false" />
 
       <template v-else>
+        <el-alert
+          v-if="stepsFailedKind"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="stepsFailedKind === 'post'
+            ? '后置步骤执行失败（post_steps_failed），详情见调用日志'
+            : '前置步骤执行失败（pre_steps_failed），详情见调用日志'"
+        >
+          <template #default>
+            <el-button v-if="projectId" link type="primary" size="small" @click="jumpToLogs">查看调用日志</el-button>
+          </template>
+        </el-alert>
+
         <details class="sr-headers">
           <summary>响应头 ({{ Object.keys(sendResult.headers).length }})</summary>
           <table class="sr-headers-table">
@@ -710,6 +724,23 @@ async function onDryRun() {
   } finally {
     dryRunning.value = false
   }
+}
+
+/** 前置/后置失败体：响应 JSON 的 error 为 pre/post_steps_failed 时横条提示并给日志入口 */
+const stepsFailedKind = computed<'pre' | 'post' | null>(() => {
+  const body = sendResult.value?.body
+  if (!body) return null
+  try {
+    const parsed = JSON.parse(body)
+    if (parsed && parsed.error === 'pre_steps_failed') return 'pre'
+    if (parsed && parsed.error === 'post_steps_failed') return 'post'
+  } catch { /* 非 JSON 体不处理 */ }
+  return null
+})
+function jumpToLogs() {
+  if (!props.projectId) return
+  open.value = false
+  router.push({ name: 'workbench-logs', params: { id: props.projectId } })
 }
 
 /** REQ-021：跳到本次命中的接口 */

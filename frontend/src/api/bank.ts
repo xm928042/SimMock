@@ -62,6 +62,8 @@ export interface BankOperation {
   capture_rules?: CaptureRule[] | null
   timeout_ms: number
   max_rows: number
+  /** 写入开关；开后仅允许自建源单条 DML，试运行走红框确认 */
+  is_write: boolean
   description?: string | null
 }
 
@@ -116,6 +118,14 @@ export function deleteOperation(projectId: number, id: number) {
 export function runOperation(projectId: number, id: number) {
   return api.post<OperationRunResult>(
     `/api/v1/projects/${projectId}/bank-operations/${id}/run`,
+  )
+}
+
+/** 行数预览：返回操作将读/写多少行，不真实改库（写操作走 COUNT 派生）。 */
+export function countBankOperation(projectId: number, opId: number) {
+  return api.post<{ count: number }>(
+    `/api/v1/projects/${projectId}/bank-op-count`,
+    { op_id: opId },
   )
 }
 
