@@ -24,6 +24,7 @@ import random
 import re
 import json
 import time
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -40,7 +41,11 @@ from app.services.mock_router import (
     missing_condition_keys,
     suggest_apis,
 )
-from app.services.step_runner import execute_steps_detailed
+from app.services.step_runner import (
+    check_datasource_access,
+    execute_steps_detailed,
+    resolve_datasource,
+)
 from app.models.project import Project
 from sqlalchemy import select
 from app.template import (
@@ -100,6 +105,7 @@ async def _resolve_and_run_steps(
     *,
     phase: str = "前置",
     details: list | None = None,
+    user: Any = None,
 ) -> tuple[dict, dict]:
     """解析并按序执行 Api 级 pre/post_steps 引用的数据银行操作。
 
@@ -110,10 +116,15 @@ async def _resolve_and_run_steps(
     形如 {变量名: {"value": 值, "source": 操作名}}，由调用方 upsert
     bank_variables。details 列表由执行器逐项填充步骤明细。
     phase 仅影响错误文案（"前置"/"后置"）。
+    user：调用方身份；mock 公开渲染传 None（匿名 fail-closed：跟随行无身份
+    可验，一律按门失败；快照/自建源不受影响）。门不过的步骤按 required 语义
+    失败（必填抛错阻断渲染；可选记 skipped、用 fallback 继续）。
     """
     kind = "pre_steps" if phase == "前置" else "post_steps"
     ops: list = []
     cfgs: list = []
+    skipped_fb: dict = {}
+    project = await session.get(Project, project_id)
     # 解析期失败（形态非法/操作不存在/缺少数据源）同样记明细行，
     # 否则"一行合记"里看不到是哪一步配错了；op 未解析出时名用 op_id 回退。
     def _resolution_failed(code, op_name: str, message: str) -> AppError:
@@ -142,7 +153,6 @@ async def _resolve_and_run_steps(
                 ErrorCode.BAD_REQUEST,
                 f"步骤#{idx}（配置非法）", f"{kind} fallback 必须是对象"
             )
-        cfgs.append(step)
         op = (
             await session.execute(
                 select(BankOperation).where(
@@ -173,10 +183,38 @@ async def _resolve_and_run_steps(
                     )
                 )
             ).scalar_one_or_none()
+            if ds is not None:
+                # 统一门 + 活读：自建/快照直接过；跟随行匿名必败（fail-closed）。
+                try:
+                    await check_datasource_access(session, project, ds, user)
+                except AppError as e:
+                    if step.get("required", True):
+                        raise _resolution_failed(
+                            e.code_enum, op.name,
+                            f"{phase}步骤#{idx}「{op.name}」无权执行：{e.message}",
+                        )
+                    if details is not None:
+                        details.append({
+                            "op_name": op.name,
+                            "ms": 0,
+                            "status": "skipped",
+                            "error": f"无权执行：{e.message}",
+                            "captured_vars": [],
+                            "captured": {},
+                        })
+                    if isinstance(fb, dict):
+                        skipped_fb.update(fb)
+                    continue
+                ds = await resolve_datasource(session, ds)
+        cfgs.append(step)
         ops.append((op, ds))
     bank, project_writes, _ = await execute_steps_detailed(
         ops, cfgs, binds, phase=phase, details=details,
     )
+    if skipped_fb:
+        # 可选门失败步的 fallback：合在真实 bank 之下（真实捕获优先；
+        # 与执行器内“失败位置顺序合并”在同名早捕获极端下有差异，已注释说明）。
+        bank = {**skipped_fb, **bank}
     return bank, project_writes
 
 

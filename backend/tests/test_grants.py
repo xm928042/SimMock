@@ -1084,3 +1084,245 @@ async def test_ds_variables_masked(session):
         got = {v["name"]: v["value"] for v in r.json()}
         assert got["tk"] == "sec***", r.text
         assert got["short"] == "***", r.text
+
+
+# ---- 第 1 轮修复（审查四发现）：快照不断服务 + mock 统一门 + 快照冻结 ----
+
+
+def _mk_file_db_pair():
+    """建一对 sqlite 文件库（A/B 不同标记），返回 (a_db, b_db)。"""
+    import os
+    import sqlite3
+    import tempfile
+
+    d = tempfile.mkdtemp(prefix="t4r1", dir="/tmp")
+    pair = []
+    for name, tag in (("a.db", "A"), ("b.db", "B")):
+        path = os.path.join(d, name)
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE t(v TEXT)")
+        conn.execute("INSERT INTO t(v) VALUES (?)", (tag,))
+        conn.commit()
+        conn.close()
+        pair.append(path)
+    return pair[0], pair[1]
+
+
+async def _mk_file_preset_follow(c, H, p, a_db, name="r1"):
+    """预设（指 a 库）→ 测通 → 项目授权 → 跟随源 + 查询操作。返回 (pid, dsid, opid)。"""
+    r = await c.post("/api/v1/datasource-presets", headers=H, json={
+        "name": f"dsp-{name}", "db_type": "sqlite", "host": "127.0.0.1",
+        "database_name": a_db, "username": "-"})
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    r = await c.post(f"/api/v1/datasource-presets/{pid}/test",
+                     headers=H, json={})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    r = await c.post(f"/api/v1/datasource-presets/{pid}/grants",
+                     headers=H, json={"project_ids": [p.id]})
+    assert r.status_code == 201, r.text
+    r = await c.post(f"/api/v1/projects/{p.id}/datasources", headers=H, json={
+        "name": f"follow-{name}", "db_type": "sqlite", "host": "127.0.0.1",
+        "database_name": a_db, "username": "-", "password": "",
+        "preset_id": pid})
+    assert r.status_code == 201, r.text
+    dsid = r.json()["id"]
+    r = await c.post(f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+        "name": f"op-{name}", "op_type": "db_query",
+        "datasource_id": dsid, "sql_text": "SELECT v FROM t"})
+    assert r.status_code == 201, r.text
+    return pid, dsid, r.json()["id"]
+
+
+async def test_r1_revoke_project_grant_snapshot_still_serves(session):
+    """修复一/四：项目 revoke 后跟随行转快照（冻结现行参数），执行仍 200（含无个人授权成员）。"""
+    from sqlalchemy import select
+
+    from app.models.data_source import DataSource
+    from app.models.project import ProjectMember
+
+    _, member, p1, _ = await _seed(session)
+    session.add(ProjectMember(project_id=p1.id, user_id=member.id, role="member"))
+    await session.commit()
+    a_db, b_db = _mk_file_db_pair()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H, B = _bearer("root"), _bearer("bob")
+        pid, dsid, opid = await _mk_file_preset_follow(c, H, p1, a_db)
+        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
+                         headers=H)
+        assert r.json()["result"]["rows"] == [{"v": "A"}], r.text
+        # 预设改库 → 活读到 B
+        r = await c.put(f"/api/v1/datasource-presets/{pid}", headers=H,
+                        json={"database_name": b_db})
+        assert r.status_code == 200, r.text
+        # 取消项目授权：转快照并冻结现行（B）参数
+        r = await c.delete(f"/api/v1/datasource-presets/{pid}/grants/{p1.id}",
+                           headers=H)
+        assert r.status_code == 200 and r.json()["affected_follow_rows"] == 1, r.text
+        ds = (await session.execute(
+            select(DataSource).where(DataSource.id == dsid))).scalar_one()
+        assert ds.follow_preset is False and ds.preset_id == pid
+        assert ds.database_name == b_db, "快照应冻结预设现行参数，而非行内旧值"
+        # 快照不断服务：owner 与无个人授权成员都 200 到 B
+        for auth in (H, B):
+            r = await c.post(
+                f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
+                headers=auth)
+            assert r.status_code == 200, r.text
+            assert r.json()["result"]["rows"] == [{"v": "B"}], r.text
+        r = await c.post(f"/api/v1/projects/{p1.id}/datasources/{dsid}/test",
+                         headers=B)
+        assert r.status_code == 200 and r.json()["ok"] is True, r.text
+
+
+async def test_r1_delete_preset_freezes_current_params(session):
+    """修复三：改库后删预设，快照冻结现行值（读到 B），行变独立自建源。"""
+    from sqlalchemy import select
+
+    from app.models.data_source import DataSource
+
+    _, _, p1, _ = await _seed(session)
+    a_db, b_db = _mk_file_db_pair()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        pid, dsid, opid = await _mk_file_preset_follow(c, H, p1, a_db, name="r1del")
+        r = await c.put(f"/api/v1/datasource-presets/{pid}", headers=H,
+                        json={"database_name": b_db})
+        assert r.status_code == 200, r.text
+        r = await c.delete(f"/api/v1/datasource-presets/{pid}", headers=H)
+        assert r.status_code == 204, r.text
+        ds = (await session.execute(
+            select(DataSource).where(DataSource.id == dsid))).scalar_one()
+        assert ds.preset_id is None and ds.follow_preset is False
+        assert ds.database_name == b_db, "删预设快照应冻结现行值"
+        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
+                         headers=H)
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["rows"] == [{"v": "B"}], r.text
+
+
+async def test_r1_mock_render_fail_closed_then_snapshot_serves(session):
+    """修复二：公开 mock 渲染跟随源 500 不泄露；项目 revoke 转快照后 200 出数。"""
+    import os
+    import sqlite3
+    import tempfile
+
+    from app.models.api import Api
+    from app.models.example import ApiExample
+    from sqlalchemy import select
+
+    _, _, p1, _ = await _seed(session)
+    d = tempfile.mkdtemp(prefix="t4mock", dir="/tmp")
+    m_db = os.path.join(d, "m.db")
+    conn = sqlite3.connect(m_db)
+    conn.execute("CREATE TABLE t(v TEXT)")
+    conn.execute("INSERT INTO t(v) VALUES ('MOCKSECRET')")
+    conn.commit()
+    conn.close()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        pid, _, opid = await _mk_file_preset_follow(c, H, p1, m_db, name="r1mock")
+        # 操作加捕获，模板消费银行变量
+        session.add(Api(project_id=p1.id, method="GET", path="/v",
+                        match_type="exact", pre_steps=[{"op_id": opid}]))
+        await session.commit()
+        api = (await session.execute(
+            select(Api).where(Api.project_id == p1.id))).scalar_one()
+        # 给操作挂捕获规则
+        from app.models.bank_operation import BankOperation
+
+        op = await session.get(BankOperation, opid)
+        op.capture_rules = [{"var": "tk", "path": "$.rows[0].v"}]
+        await session.commit()
+        session.add(ApiExample(api_id=api.id, name="默认", is_default=True,
+                               response_format="json",
+                               response_body='{"tk": "${vars.bank.tk}"}'))
+        await session.commit()
+        # 匿名公开渲染：跟随源无个人身份 → 500 且不泄露库内值
+        r = await c.get(f"/mock/{p1.code}/v")
+        assert r.status_code == 500, r.text
+        assert r.json()["error"] == "pre_steps_failed", r.text
+        assert "MOCKSECRET" not in r.text
+        # 项目 revoke 转快照后：同一公开地址 200 出数（不断服务）
+        r = await c.delete(f"/api/v1/datasource-presets/{pid}/grants/{p1.id}",
+                           headers=H)
+        assert r.status_code == 200, r.text
+        r = await c.get(f"/mock/{p1.code}/v")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"tk": "MOCKSECRET"}, r.text
+
+
+async def test_r1_personal_revoke_touches_no_rows(session):
+    """修复四：个人 revoke 只删授权行，不碰 DataSource 行；行仍跟随可用。"""
+    from sqlalchemy import select
+
+    from app.models.data_source import DataSource
+    from app.models.datasource_user_grant import DataSourceUserGrant
+
+    _, member, p1, _ = await _seed(session)
+    a_db, _ = _mk_file_db_pair()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        pid, dsid, opid = await _mk_file_preset_follow(c, H, p1, a_db, name="r1p")
+        r = await c.post(f"/api/v1/datasource-presets/{pid}/user-grants",
+                         headers=H, json={"project_id": p1.id,
+                                          "user_ids": [member.id]})
+        assert r.status_code == 201, r.text
+        gid = r.json()[0]["id"]
+        r = await c.delete(
+            f"/api/v1/datasource-presets/{pid}/user-grants/{gid}", headers=H)
+        assert r.status_code == 200 and r.json()["revoked"] is True, r.text
+        # 授权行清零，数据源行原样（仍跟随）
+        assert (await session.execute(
+            select(DataSourceUserGrant))).scalars().all() == []
+        ds = (await session.execute(
+            select(DataSource).where(DataSource.id == dsid))).scalar_one()
+        assert ds.follow_preset is True and ds.preset_id == pid
+        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
+                         headers=H)
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["rows"] == [{"v": "A"}], r.text
+
+
+async def test_r1_mock_denied_optional_step_uses_fallback(session):
+    """修复二分支：门失败的可选步记 skipped，用 fallback 继续渲染 200。"""
+    import os
+    import sqlite3
+    import tempfile
+
+    from app.models.api import Api
+    from app.models.example import ApiExample
+    from sqlalchemy import select
+
+    _, _, p1, _ = await _seed(session)
+    d = tempfile.mkdtemp(prefix="t4fb", dir="/tmp")
+    m_db = os.path.join(d, "m.db")
+    conn = sqlite3.connect(m_db)
+    conn.execute("CREATE TABLE t(v TEXT)")
+    conn.execute("INSERT INTO t(v) VALUES ('SHOULD_NOT_LEAK')")
+    conn.commit()
+    conn.close()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        H = _bearer("root")
+        _, _, opid = await _mk_file_preset_follow(c, H, p1, m_db, name="r1fb")
+        from app.models.bank_operation import BankOperation
+
+        op = await session.get(BankOperation, opid)
+        op.capture_rules = [{"var": "tk", "path": "$.rows[0].v"}]
+        await session.commit()
+        session.add(Api(project_id=p1.id, method="GET", path="/w",
+                        match_type="exact",
+                        pre_steps=[{"op_id": opid, "required": False,
+                                    "fallback": {"tk": "FB"}}]))
+        await session.commit()
+        api = (await session.execute(
+            select(Api).where(Api.project_id == p1.id,
+                              Api.path == "/w"))).scalar_one()
+        session.add(ApiExample(api_id=api.id, name="默认", is_default=True,
+                               response_format="json",
+                               response_body='{"tk": "${vars.bank.tk}"}'))
+        await session.commit()
+        r = await c.get(f"/mock/{p1.code}/w")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"tk": "FB"}, r.text
+        assert "SHOULD_NOT_LEAK" not in r.text

@@ -142,7 +142,7 @@ async def delete_preset(session: SessionDep, _: AdminDep, preset_id: int):
     )).scalar_one_or_none()
     if p is None:
         raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
-    # 删预设时生成快照：引用行先脱离跟随（冻结连接参数），再删预设；
+    # 删预设时生成快照：引用行先冻结预设现行参数并脱离跟随，再删预设；
     # 外键 SET NULL 后各行成为独立自建源（不断服务）。
     from app.models.data_source import DataSource
 
@@ -150,7 +150,7 @@ async def delete_preset(session: SessionDep, _: AdminDep, preset_id: int):
         select(DataSource).where(DataSource.preset_id == preset_id)
     )).scalars().all()
     for row in linked:
-        row.follow_preset = False
+        _freeze_row_to_preset(row, p)
     await session.delete(p)
     await session.commit()
 
@@ -213,6 +213,20 @@ async def _get_preset(session: AsyncSession, preset_id: int) -> DataSourcePreset
     if p is None:
         raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
     return p
+
+
+def _freeze_row_to_preset(row, p) -> None:
+    """快照冻结（第 1 轮修复三/四）：把预设现行连接五件套拷贝进行，再脱离跟随。
+
+    调用方：项目 revoke、删预设。冻结后行内参数即预设现行值（活读已证明行内存照
+    可 stale，不拷贝则快照沿用旧值）；密码仍本行独存（预设永不存密码）。
+    """
+    row.db_type = p.db_type
+    row.host = p.host
+    row.port = p.port
+    row.database_name = p.database_name
+    row.username = p.username
+    row.follow_preset = False
 
 
 @router.get("/datasource-presets/{preset_id}/grants",
@@ -284,7 +298,10 @@ async def grant_ds_preset(session: SessionDep, admin: AdminDep,
 @router.delete("/datasource-presets/{preset_id}/grants/{project_id}")
 async def revoke_ds_grant(session: SessionDep, admin: AdminDep,
                           preset_id: int, project_id: int) -> dict[str, Any]:
-    """取消授权：删行；follow 行转快照；返回受影响行数。记审计。"""
+    """取消项目授权：删行；跟随行转快照（冻结预设现行参数，不断服务）；返回受影响行数。
+
+    个人 revoke（DELETE user-grants/{grant_id}）只删授权行，不碰 DataSource 行。
+    记审计。"""
     from app.models.data_source import DataSource
     from app.models.preset_grant import DataSourcePresetGrant
     from app.services.audit_writer import write_audit
@@ -306,7 +323,7 @@ async def revoke_ds_grant(session: SessionDep, admin: AdminDep,
         )
     )).scalars().all()
     for row in follow_rows:
-        row.follow_preset = False
+        _freeze_row_to_preset(row, p)
     await session.delete(g)
     await write_audit(
         session, project_id=project_id, user=admin, action="delete",
@@ -471,7 +488,8 @@ async def grant_ds_users(session: SessionDep, admin: AdminDep,
 @router.delete("/datasource-presets/{preset_id}/user-grants/{grant_id}")
 async def revoke_ds_user_grant(session: SessionDep, admin: AdminDep,
                                preset_id: int, grant_id: int) -> dict[str, Any]:
-    """取消单条个人授权：删行即不可用。记审计。"""
+    """取消单条个人授权：只删授权行，不碰 DataSource 行（快照只在项目 revoke /
+    删预设时产生）。记审计。"""
     from app.models.datasource_user_grant import DataSourceUserGrant
     from app.services.audit_writer import write_audit
 

@@ -821,11 +821,14 @@ async def resolve_datasource(session: Any, ds: DataSource) -> DataSource:
 async def check_datasource_access(
     session: Any, project: Any, ds: DataSource, user: Any,
 ) -> None:
-    """三级授权统一校验（执行/test/COUNT 链共用；COUNT 端点在任务 5 接入）。
+    """三级授权统一校验（执行/test/COUNT/mock 渲染链共用）。
 
     - 自建源（preset_id 为空）→ 直接放行。
-    - 预设源（含快照行）→ 预设存在且启用 + 项目授权有效，否则 403；
-      再校验个人授权：owner/admin 短路放行，否则需持有用户授权行，否则 403。
+    - 快照行（preset 非空但跟随为假；revoke/删预设时冻结参数生成）→ 直接放行，
+      不断服务（第 1 轮修复一：快照语义就是 revoke 后冻结可用）。
+    - 跟随行 → 预设存在且启用 + 项目授权有效，否则 403；再校验个人授权：
+      user 为 None（mock 匿名渲染）直接 403（fail-closed）；owner/admin 短路
+      放行，否则需持有用户授权行，否则 403。
     """
     from app.models.datasource_preset import DataSourcePreset
     from app.models.datasource_user_grant import DataSourceUserGrant
@@ -834,6 +837,8 @@ async def check_datasource_access(
 
     preset_id = getattr(ds, "preset_id", None)
     if preset_id is None:
+        return
+    if not bool(getattr(ds, "follow_preset", False)):
         return
     preset = await session.get(DataSourcePreset, preset_id)
     if preset is None:
@@ -848,6 +853,11 @@ async def check_datasource_access(
         raise AppError(
             ErrorCode.FORBIDDEN,
             f"预设「{preset.name}」未授权或已禁用，请联系管理员",
+        )
+    if user is None:
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
         )
     if getattr(user, "is_admin", False) or project.owner_id == user.id:
         return
