@@ -1449,3 +1449,18 @@ async def test_bank_op_count_preset_disabled_403(session):
             headers=H, json={"op_id": op_id})
     assert r_count.status_code == 403, r_count.text
     assert "未授权或已禁用" in r_count.text
+
+
+async def test_write_switch_null_on_create_rejected_400(session, tmp_path):
+    """创建显式 null：直接 400（与更新路径同文案），不落非空列。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wnullc.db")
+    _, p = await _seed(session, "wnullc")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "空建", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "SELECT * FROM t", "is_write": None})
+    assert r.status_code == 400, r.text
+    assert "true" in r.text

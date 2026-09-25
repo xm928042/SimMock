@@ -421,6 +421,8 @@ async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
 async def create_operation(
     project: ProjectWriteDep, session: SessionDep, payload: OperationCreate
 ):
+    if payload.is_write is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "写入开关只接受 true 或 false")
     _validate_operation_payload(
         payload.op_type, payload.datasource_id, payload.sql_text, payload.http_url,
         bool(payload.is_write),

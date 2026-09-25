@@ -116,7 +116,8 @@ class OperationBase(BaseModel):
 
 
 class OperationCreate(OperationBase):
-    pass
+    # 显式 null 穿透到路由守卫转 400（与 update 路径同文案），避免 422/500 口径分叉
+    is_write: bool | None = Field(default=False, description="写入开关；null 直接 400")
 
 
 class OperationUpdate(BaseModel):
