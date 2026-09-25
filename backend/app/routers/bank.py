@@ -19,13 +19,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import require_member, require_member_strict
+from app.deps import get_current_user, require_member, require_member_strict
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import BankVariable
 from app.models.data_source import DataSource
 from app.models.example import ApiExample
 from app.models.project import Project
+from app.models.user import User
 from app.schemas.bank import (
     DataSourceCreate,
     DataSourceRead,
@@ -41,9 +42,13 @@ from app.schemas.bank import (
 from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     capture_values,
+    check_datasource_access,
+    mask_step_value,
     normalize_db_type,
+    resolve_datasource,
     run_db_query,
     run_http_request,
+    test_connection,
     validate_readonly_sql,
 )
 
@@ -51,6 +56,7 @@ router = APIRouter()
 
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 ProjectDep = Annotated[Project, Depends(require_member)]
+UserDep = Annotated[User, Depends(get_current_user)]
 # 写操作守卫：公开项目访客不可过（读接口继续用 ProjectDep）
 ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
 
@@ -174,12 +180,23 @@ async def update_datasource(
     变更密码走"复制为模板"新建。
 
     系统跟随行（preset 非空且跟随为真）项目侧只读：仅允许 is_enabled，
-    其它字段出现一律 400（用量保留：启用与默认可在项目侧调整）。"""
+    其它字段出现一律 400（用量保留：启用与默认可在项目侧调整）。
+    快照行（preset 非空但跟随为假，revoke/删预设时生成）禁换 preset_id：
+    换引用请新建数据源（防自锁：跟随转快照后改回跟随绕过只读守卫）。"""
     ds = await _get_project_datasource(session, project, ds_id)
     data = payload.model_dump(exclude_unset=True)
     if _is_follow_ds(ds):
         if any(k != "is_enabled" for k in data):
             raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
+    elif (
+        getattr(ds, "preset_id", None) is not None
+        and "preset_id" in data
+        and data["preset_id"] != ds.preset_id
+    ):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "快照行不允许更换预设引用（preset_id 只读），如需跟随新预设请新建数据源",
+        )
     if "db_type" in data:
         # 更新同走白名单（400 口径与建源一致）
         data["db_type"] = normalize_db_type(data["db_type"])
@@ -196,22 +213,25 @@ async def delete_datasource(
 ):
     ds = await _get_project_datasource(session, project, ds_id)
     if _is_follow_ds(ds):
-        raise AppError(ErrorCode.BAD_REQUEST, FOLLOW_READONLY_MSG)
+        # 任务 4 自锁修复：放行跟随行删除——先转快照（follow_preset=False，
+        # 复用 revoke_ds_grant 的 detach 语义）再删；删除本身即完成 detach。
+        ds.follow_preset = False
     await session.delete(ds)
     await session.commit()
 
 
 @router.post("/projects/{project_id}/datasources/{ds_id}/test")
 async def test_datasource(
-    project: ProjectDep, session: SessionDep, ds_id: int
+    project: ProjectDep, session: SessionDep, ds_id: int, user: UserDep
 ) -> dict[str, Any]:
-    """测试已保存数据源的连通性（SELECT 1）。"""
+    """测试已保存数据源的连通性（SELECT 1）。
+
+    三级授权：预设源要求项目授权有效 + 个人授权（owner/admin 短路）；
+    跟随行按预设现行参数活读（密码仍本行）。"""
     ds = await _get_project_datasource(session, project, ds_id)
-    try:
-        result = await run_db_query(ds, "SELECT 1 AS ok", timeout_ms=5000, max_rows=1)
-        return {"ok": True, "detail": result}
-    except AppError as e:
-        return {"ok": False, "detail": e.message}
+    await check_datasource_access(session, project, ds, user)
+    eff = await resolve_datasource(session, ds)
+    return await test_connection(eff)
 
 
 # ---------------------------------------------------------------------------
@@ -436,15 +456,20 @@ async def delete_operation(project: ProjectWriteDep, session: SessionDep, op_id:
     response_model=OperationRunResult,
 )
 async def run_operation(
-    project: ProjectDep, session: SessionDep, op_id: int
+    project: ProjectDep, session: SessionDep, op_id: int, user: UserDep
 ) -> OperationRunResult:
-    """试运行操作：真实执行 + JSONPath 捕获。前端调试与 AI 校验共用。"""
+    """试运行操作：真实执行 + JSONPath 捕获。前端调试与 AI 校验共用。
+
+    三级授权：db_query 引用预设源时要求项目授权有效 + 个人授权
+    （owner/admin 短路）；跟随行按预设现行参数活读（密码仍本行）。"""
     op = await _get_project_operation(session, project, op_id)
     datasource = None
     if op.op_type == "db_query":
         if op.datasource_id is None:
             raise AppError(ErrorCode.BAD_REQUEST, "db_query 操作必须选择数据源")
         datasource = await _get_project_datasource(session, project, op.datasource_id)
+        await check_datasource_access(session, project, datasource, user)
+        datasource = await resolve_datasource(session, datasource)
         result: Any = await run_db_query(
             datasource, op.sql_text or "", op.timeout_ms, op.max_rows
         )
@@ -460,7 +485,13 @@ async def run_operation(
 
 
 @router.get("/projects/{project_id}/bank-variables", response_model=list[VariableRead])
-async def list_variables(project: ProjectDep, session: SessionDep):
+async def list_variables(
+    project: ProjectDep, session: SessionDep, masked: bool = False
+):
+    """变量列表：masked=true 时 value 返回掩码（前3+***，短值全掩码）。
+
+    项目成员权限（require_member，非成员 403）；掩码口径复用
+    step_runner.mask_step_value（与 steps_detail 明细一致）。"""
     rows = (
         await session.execute(
             select(BankVariable)
@@ -468,7 +499,13 @@ async def list_variables(project: ProjectDep, session: SessionDep):
             .order_by(BankVariable.id)
         )
     ).scalars().all()
-    return [VariableRead.model_validate(v) for v in rows]
+    out: list[VariableRead] = []
+    for v in rows:
+        vr = VariableRead.model_validate(v)
+        if masked:
+            vr.value = mask_step_value(v.value)
+        out.append(vr)
+    return out
 
 
 @router.post("/projects/{project_id}/bank-variables", response_model=VariableRead, status_code=201)

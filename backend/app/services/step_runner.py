@@ -767,6 +767,104 @@ async def run_http_request(op: BankOperation) -> dict[str, Any]:
     return await asyncio.to_thread(_http_request_sync, op, timeout_s)
 
 
+async def test_connection(
+    datasource: DataSource, timeout_ms: int = 5000,
+) -> dict[str, Any]:
+    """连通测试公共函数（项目侧 test 与预设侧 test 共用）：真实执行 SELECT 1。
+
+    成功/失败都以 {"ok": bool, "detail": ...} 返回（不抛错，与项目侧
+    test_datasource 旧语义一致）；驱动原文只进日志，对外脱敏。
+    """
+    try:
+        result = await run_db_query(
+            datasource, "SELECT 1 AS ok", timeout_ms=timeout_ms, max_rows=1)
+        return {"ok": True, "detail": result}
+    except AppError as e:
+        return {"ok": False, "detail": e.message}
+
+
+async def resolve_datasource(session: Any, ds: DataSource) -> DataSource:
+    """活读解析：跟随行执行时按 preset_id 取预设现行连接参数。
+
+    - 自建源（preset 为空）或快照行（follow 为假）→ 原样返回本行。
+    - 跟随行 → 以预设现行 db_type/host/port/database_name/username 为准，
+      password_enc 仍用本行独存（预设永不存密码）；返回未入库的临时对象，
+      调用方只读其连接属性，不提交。
+    - 预设已被删（SET NULL 尚未生效的竞态）→ 回退本行快照。
+    """
+    from app.models.datasource_preset import DataSourcePreset
+
+    preset_id = getattr(ds, "preset_id", None)
+    if preset_id is None or not bool(getattr(ds, "follow_preset", False)):
+        return ds
+    preset = await session.get(DataSourcePreset, preset_id)
+    if preset is None:
+        return ds
+    eff = DataSource(
+        project_id=ds.project_id,
+        name=ds.name,
+        db_type=preset.db_type,
+        host=preset.host,
+        port=preset.port,
+        database_name=preset.database_name,
+        username=preset.username,
+        password_enc=ds.password_enc,
+        description=ds.description,
+        preset_id=ds.preset_id,
+        follow_preset=True,
+        is_enabled=ds.is_enabled,
+    )
+    eff.id = ds.id
+    return eff
+
+
+async def check_datasource_access(
+    session: Any, project: Any, ds: DataSource, user: Any,
+) -> None:
+    """三级授权统一校验（执行/test/COUNT 链共用；COUNT 端点在任务 5 接入）。
+
+    - 自建源（preset_id 为空）→ 直接放行。
+    - 预设源（含快照行）→ 预设存在且启用 + 项目授权有效，否则 403；
+      再校验个人授权：owner/admin 短路放行，否则需持有用户授权行，否则 403。
+    """
+    from app.models.datasource_preset import DataSourcePreset
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.models.preset_grant import DataSourcePresetGrant
+    from sqlalchemy import select
+
+    preset_id = getattr(ds, "preset_id", None)
+    if preset_id is None:
+        return
+    preset = await session.get(DataSourcePreset, preset_id)
+    if preset is None:
+        raise AppError(ErrorCode.FORBIDDEN, "引用的数据源预设不存在或已删除")
+    grant = (await session.execute(
+        select(DataSourcePresetGrant).where(
+            DataSourcePresetGrant.preset_id == preset_id,
+            DataSourcePresetGrant.project_id == ds.project_id,
+        )
+    )).scalar_one_or_none()
+    if not preset.is_enabled or grant is None or not grant.is_enabled:
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            f"预设「{preset.name}」未授权或已禁用，请联系管理员",
+        )
+    if getattr(user, "is_admin", False) or project.owner_id == user.id:
+        return
+    ug = (await session.execute(
+        select(DataSourceUserGrant).where(
+            DataSourceUserGrant.preset_id == preset_id,
+            DataSourceUserGrant.project_id == ds.project_id,
+            DataSourceUserGrant.user_id == user.id,
+        )
+    )).scalar_one_or_none()
+    if ug is None:
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
+        )
+
+
 async def execute_operation(
     op: BankOperation, datasource: DataSource | None,
     binds: dict[str, Any] | None = None,
