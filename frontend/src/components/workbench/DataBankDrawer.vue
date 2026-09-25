@@ -188,7 +188,7 @@
         <el-form-item label="捕获规则">
           <div class="db-capture-list">
             <div v-for="(rule, i) in opForm.captureRules" :key="i" class="db-capture-row">
-              <el-input v-model="rule.var" placeholder="变量名，如 token（模板用 ${vars.bank.token} 引用）" style="width: 240px" />
+              <el-input v-model="rule.var" placeholder="变量名：裸名进 bank，global. 写回项目（如 global.token）" style="width: 240px" />
               <el-input v-model="rule.path" placeholder="JSONPath，如 $.rows[0].id" style="flex: 1" />
               <el-button size="small" @click="fillTester(rule.path)">测试</el-button>
               <el-button size="small" text type="danger" @click="opForm.captureRules.splice(i, 1)">删除</el-button>
@@ -391,7 +391,7 @@ onMounted(() => {
 // ---- 数据源 ----
 // ---- 操作 ----
 const opDialogVisible = ref(false)
-const opForm = ref<Partial<BankOperation> & { captureRules: { var: string; path: string }[]; httpHeadersText: string }>(
+const opForm = ref<Partial<BankOperation> & { captureRules: { var: string; path: string; scope?: 'bank' | 'project' }[]; httpHeadersText: string }>(
   { captureRules: [], httpHeadersText: '' } as never,
 )
 
@@ -399,7 +399,12 @@ function openOpDialog(row?: BankOperation) {
   if (row) {
     opForm.value = {
       ...row,
-      captureRules: (row.capture_rules || []).map((r) => ({ ...r })),
+      // scope==='project' 的行拼回 `global.` 前缀显示；裸名即进 bank
+      captureRules: (row.capture_rules || []).map((r) => ({
+        var: r.scope === 'project' ? `global.${r.var}` : r.var,
+        path: r.path,
+        scope: r.scope,
+      })),
       httpHeadersText: row.http_headers ? JSON.stringify(row.http_headers) : '',
     }
   } else {
@@ -420,12 +425,31 @@ async function onSaveOp() {
   saving.value = true
   try {
     const f = opForm.value as Partial<BankOperation> & {
-      captureRules: { var: string; path: string }[]
+      captureRules: { var: string; path: string; scope?: 'bank' | 'project' }[]
       httpHeadersText: string
     }
-    const captureRules = (f.captureRules || [])
-      .filter((r) => r.var && r.path)
-      .map((r) => ({ var: r.var.trim(), path: r.path.trim() }))
+    // `global.` 前缀拆分：global.xxx → {var: xxx, scope: 'project'}，裸名 → scope 'bank'
+    // （后端含点 var 直接 422，故提交前必须剥离前缀）
+    const captureRules: { var: string; path: string; scope: 'bank' | 'project' }[] = []
+    for (const r of f.captureRules || []) {
+      const v = (r.var || '').trim()
+      const p = (r.path || '').trim()
+      if (!v || !p) continue
+      if (v.startsWith('global.')) {
+        const bare = v.slice('global.'.length).trim()
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(bare)) {
+          ElMessage.error(`变量名 ${v} 不合法：global. 后须接裸名`)
+          return
+        }
+        captureRules.push({ var: bare, path: p, scope: 'project' })
+      } else {
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(v)) {
+          ElMessage.error(`变量名 ${v} 不合法：字母开头，仅裸名`)
+          return
+        }
+        captureRules.push({ var: v, path: p, scope: 'bank' })
+      }
+    }
     let headers: Record<string, string> | null = null
     if (f.httpHeadersText && f.httpHeadersText.trim()) {
       try {

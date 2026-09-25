@@ -45,6 +45,8 @@ export interface DataSourcePayload {
 export interface CaptureRule {
   var: string
   path: string
+  /** bank=本次调用；project=写回项目（前端回显拼 `global.` 前缀） */
+  scope?: 'bank' | 'project'
 }
 
 export interface BankOperation {
