@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator, model_validator, ConfigDict, Field
@@ -172,6 +173,9 @@ class VariableRead(VariableBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    # 来源只读暴露（0037）：手动创建默认"手动"，请求期回写为操作名；写接口不接受该字段
+    source: str = "手动"
+    updated_at: datetime | None = None
 
 
 class OperationRunResult(BaseModel):

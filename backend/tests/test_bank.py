@@ -1474,3 +1474,42 @@ async def test_write_switch_null_on_create_rejected_400(session, tmp_path):
                 "sql_text": "SELECT * FROM t", "is_write": None})
     assert r.status_code == 400, r.text
     assert "true" in r.text
+
+
+async def test_bank_variable_read_exposes_source_and_updated_at(session):
+    """VariableRead 暴露 source/updated_at（全局变量页来源/更新时间列的数据源）。"""
+    from app.models.bank_variable import BankVariable
+
+    _, p = await _seed(session, "varsrc")
+    async with _client() as c:
+        H = _bearer("alice")
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-variables",
+            headers=H,
+            json={"name": "tk", "value": "secretvalue123"},
+        )
+        assert r.status_code == 201, r.text
+        body = r.json()
+        assert body["source"] == "手动", body
+        assert body["updated_at"], "更新时间不得为空"
+        # 模拟请求期回写（mock.py 口径）：source 置为操作名
+        row = (await session.execute(
+            select(BankVariable).where(BankVariable.id == body["id"])
+        )).scalar_one()
+        row.source = "查用户"
+        await session.commit()
+        for qs in ("", "?masked=true"):
+            rl = await c.get(
+                f"/api/v1/projects/{p.id}/bank-variables{qs}",
+                headers=H,
+            )
+            assert rl.status_code == 200, rl.text
+            got = {v["name"]: v for v in rl.json()}
+            assert got["tk"]["source"] == "查用户", rl.text
+            assert got["tk"]["updated_at"], "更新时间不得为空"
+        # 掩码只改写 value，不碰来源字段
+        rm = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables?masked=true", headers=H)
+        gotm = {v["name"]: v for v in rm.json()}
+        assert gotm["tk"]["value"] == "sec***", rm.text
+        assert gotm["tk"]["source"] == "查用户", rm.text
