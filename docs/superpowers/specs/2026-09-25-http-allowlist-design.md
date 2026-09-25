@@ -10,7 +10,8 @@
 
 - `SETTING_DEFS` 新增 `http_allow_private`（bool，默认关，label「允许内网回调」）
   与 `http_allowlist`（str，默认空，label「HTTP 回调白名单」）。
-- 分组 `"AI 出站安全"` 改名 `"出站安全"`（该组 3 项 + 新增 2 项，共改 5 个 group 字符串；
+- 分组 `"AI 出站安全"` 改名 `"出站安全"`（本计划动的 4 项；`ai_default_provider_id`
+  留在旧组名下——属他人待删项刻意保留，管理页短期出现双 Tab，待其分支落地后收敛；
   前端按分组自动渲染，无需改前端代码）。
 - 环境变量 `MOCKAPI_HTTP_ALLOW_PRIVATE` / `MOCKAPI_HTTP_ALLOWLIST` 同名兜底
   （库里已保存优先，未保存沿用环境变量，与其余项同优先级）。
