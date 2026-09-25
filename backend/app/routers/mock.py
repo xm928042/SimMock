@@ -652,11 +652,17 @@ async def mock_entry(
     if post_cfg and pre_steps_error is None and render_failed is None:
         t_post = time.perf_counter()
         try:
+            # 大响应先判长度：超 4KB 直接截断为文本（文本语义），不再
+            # json.loads——否则 1MB 合法 JSON 会以完整对象灌进执行上下文，
+            # 违“截断 4KB”预算意图（文本走截断、JSON 不走的绕过）。
             if body_out:
-                try:
-                    resp_body = json.loads(body_out)
-                except (json.JSONDecodeError, TypeError):
+                if len(body_out) > POST_RESPONSE_TRUNCATE:
                     resp_body = body_out[:POST_RESPONSE_TRUNCATE]
+                else:
+                    try:
+                        resp_body = json.loads(body_out)
+                    except (json.JSONDecodeError, TypeError):
+                        resp_body = body_out[:POST_RESPONSE_TRUNCATE]
             else:
                 resp_body = None
             post_binds = _request_binds()

@@ -532,6 +532,33 @@ async def test_post_response_body_bind(session):
 
 
 @pytest.mark.asyncio
+async def test_post_large_json_body_truncated(session):
+    """I1 回归：超 4KB 合法 JSON 响应进 post 时先判长度截断为文本。
+
+    修前：json.loads 全量解析 → 完整对象进 binds → :response.body 非标量
+    → post_steps_failed 500。修后：截断文本绑定，200 且调用方响应体原样。
+    """
+    from app.routers.mock import POST_RESPONSE_TRUNCATE
+
+    _, p = await _seed(session, "bigjson")
+    _, op = await _seed_sqlite_op(
+        session, p, name="大体读", sql="SELECT :response.body AS b",
+        rules=[{"var": "b", "path": "$.rows[0].b"}])
+    api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
+    full = {"pad": "x" * (POST_RESPONSE_TRUNCATE + 1000)}
+    await _seed_example(session, api, body=json.dumps(full))
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text[:200]
+    # 调用方拿到的仍是完整响应（截断只发生在 post binds 侧）
+    assert r.json() == full
+    log = await _last_log(session)
+    post = (log.steps_detail or {}).get("post") or []
+    assert post and post[0]["status"] == "ok"
+    assert post[0]["captured_vars"] == ["b"]
+
+
+@pytest.mark.asyncio
 async def test_total_warn_logged(session, monkeypatch, caplog):
     """前后置+渲染合计超预算 → warning（仅记录，不拦截，响应照常）。"""
     import app.routers.mock as _mock
