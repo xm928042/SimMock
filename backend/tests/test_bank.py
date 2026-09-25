@@ -1364,3 +1364,88 @@ async def test_write_sqlite_timeout_masked(monkeypatch):
                     password_enc=encrypt_secret(""))
     with _pt.raises(AppError):
         await _sr.run_db_write(ds, "UPDATE t SET a=1", 5000)
+
+
+async def test_write_switch_null_rejected_400(session, tmp_path):
+    """开关显式 null：更新直接 400，不落非空列（防 500 逃逸）。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wnull.db")
+    _, p = await _seed(session, "wnull")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "空", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "SELECT * FROM t"})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_null = await c.put(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=H, json={"is_write": None})
+    assert r_null.status_code == 400, r_null.text
+    assert "true" in r_null.text
+
+
+async def _mk_follow_read_op(c, H, project_id, preset_name):
+    """建预设 → 项目授权 → 跟随源 → 只读操作，返回 op_id 与 preset_id。"""
+    r = await c.post("/api/v1/datasource-presets", headers=H, json={
+        "name": preset_name, "db_type": "sqlite", "host": "127.0.0.1",
+        "database_name": ":memory:", "username": "-"})
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    r = await c.post(f"/api/v1/datasource-presets/{pid}/grants",
+                     headers=H, json={"project_ids": [project_id]})
+    assert r.status_code == 201, r.text
+    r = await c.post(
+        f"/api/v1/projects/{project_id}/datasources", headers=H, json={
+            "name": "跟随", "db_type": "sqlite", "host": "127.0.0.1",
+            "database_name": ":memory:", "username": "-", "password": "",
+            "preset_id": pid})
+    assert r.status_code == 201, r.text
+    ds_id = r.json()["id"]
+    r = await c.post(
+        f"/api/v1/projects/{project_id}/bank-operations", headers=H, json={
+            "name": "读", "op_type": "db_query", "datasource_id": ds_id,
+            "sql_text": "SELECT 1 AS one"})
+    assert r.status_code == 201, r.text
+    return r.json()["id"], pid
+
+
+async def test_bank_op_count_member_without_user_grant_403(session):
+    """COUNT 授权门：跟随源普通成员无个人授权 → 403（非 400/404）。"""
+    from app.models.project import ProjectMember
+    from app.models.user import User
+    from app.security import hash_password as _hp
+
+    _, p = await _seed(session, "count403")
+    async with _client() as c:
+        H = _bearer("alice")
+        bob = User(username="bob403", password_hash=_hp("p"), is_admin=False)
+        session.add(bob)
+        await session.commit()
+        session.add(ProjectMember(
+            project_id=p.id, user_id=bob.id, role="member"))
+        await session.commit()
+        op_id, _ = await _mk_follow_read_op(c, H, p.id, "c403")
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=_bearer("bob403"),
+            json={"op_id": op_id})
+    assert r_count.status_code == 403, r_count.text
+    assert "需要个人授权" in r_count.text
+
+
+async def test_bank_op_count_preset_disabled_403(session):
+    """COUNT 授权门：预设禁用后跟随源预览 → 403（门全分支覆盖）。"""
+    _, p = await _seed(session, "countdis")
+    async with _client() as c:
+        H = _bearer("alice")
+        op_id, pid = await _mk_follow_read_op(c, H, p.id, "cdis")
+        r = await c.put(f"/api/v1/datasource-presets/{pid}",
+                        headers=H, json={"is_enabled": False})
+        assert r.status_code == 200, r.text
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=H, json={"op_id": op_id})
+    assert r_count.status_code == 403, r_count.text
+    assert "未授权或已禁用" in r_count.text

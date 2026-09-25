@@ -753,6 +753,7 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式（如 `${函数}` 
 - 开关不开时 UPDATE 建不上，只读操作仅允许 SELECT
 - 开关打开后仅允许自建数据源，预设跟随源与快照源一律拒绝
 - 只允许单条 INSERT / UPDATE / DELETE，DDL 与多语句一律拒绝
+- SELECT 与 WITH 只放行同源调试，REPLACE 可写但不支持行数预览
 - 「行数预览」先看影响行数，不真实改库
 - 无 WHERE 的 UPDATE / DELETE 预览返回全表行数，请先补条件
 - INSERT 不支持行数预览

@@ -445,6 +445,8 @@ async def update_operation(
 ):
     op = await _get_project_operation(session, project, op_id)
     data = payload.model_dump(exclude_unset=True)
+    if "is_write" in data and data["is_write"] is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "写入开关只接受 true 或 false")
     # P2-6b：显式传 null 的 NOT NULL 列（timeout_ms/max_rows）直接 setattr 会 500；
     # 丢弃此类 null（= 不修改），与"缺省=不修改"语义一致
     for k in ("timeout_ms", "max_rows"):
