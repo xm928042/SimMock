@@ -219,5 +219,5 @@ post 输入=响应 status/body（截断 4KB）+ bank；禁改 body（检测到�
 - `Api` 读写含 `pre_steps/post_steps: [{op_id, required?, fallback?}]`（apis/examples/port 接口透传）。
 - `CaptureRule` 新增 `scope: bank|project`；含点 var 422。
 - `POST bank-op-count` → `{count}`；写执行守卫收紧。
-- sources/usage 不变；`VariableRead` 加 `value_masked`（`GET bank-variables?masked=true` 返回掩码值）。
+- sources/usage 不变；`VariableRead` 不加字段，`GET bank-variables?masked=true` 原位改写 `value` 为掩码值。
 - 错误体新增 `post_steps_failed`（500，同 pre 体裁）；`steps_detail` 仅日志可见。
