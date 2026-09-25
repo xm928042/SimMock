@@ -25,7 +25,8 @@
           :name="g.name"
         >
           <el-card class="ss-card" shadow="never">
-            <div v-for="it in g.items" :key="it.key" class="ss-row">
+            <template v-for="it in g.items" :key="it.key">
+            <div v-if="it.key !== 'http_allowlist'" class="ss-row">
               <div class="ss-row-main">
                 <div class="ss-row-label">
                   {{ it.label }}
@@ -94,6 +95,16 @@
                     <el-option label="小时" value="hour" />
                   </el-select>
                 </div>
+              </div>
+            </div>
+            </template>
+            <div v-if="g.name === '出站安全'" class="ss-row">
+              <div class="ss-row-main">
+                <div class="ss-row-label">HTTP 回调白名单</div>
+                <div class="ss-row-desc">已放行 {{ allowlistCount }} 条；总开关关闭时不可管理</div>
+              </div>
+              <div class="ss-ctrl">
+                <el-button size="small" :disabled="!httpPrivateAllowed" @click="allowVisible = true">管理</el-button>
               </div>
             </div>
           </el-card>
@@ -360,6 +371,49 @@
         </template>
         <template #footer>
           <el-button size="small" @click="grantVisible = false">关闭</el-button>
+        </template>
+      </el-dialog>
+      <!-- HTTP 回调白名单：总开关关闭时不可管理；非法条目标红且阻止保存 -->
+      <el-dialog v-model="allowVisible" title="管理 HTTP 回调白名单" width="560px" append-to-body @open="openAllow">
+        <div class="allow-hint">IP / 域名 / 网段三形态，不含端口与 scheme。清空后保存即全部删除。</div>
+        <el-table :data="allowRows" size="small" max-height="260" empty-text="暂无条目">
+          <el-table-column label="值" min-width="220">
+            <template #default="{ row, $index }">
+              <el-input
+                v-model="allowRows[$index]"
+                size="small"
+                placeholder="如 192.168.1.50 / 192.168.1.0/24 / webhook.internal"
+                :class="{ 'allow-bad': allowEntryError(row) }"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="类型" width="90">
+            <template #default="{ row }">
+              <el-tooltip :content="allowEntryError(row)" placement="top" :disabled="!allowEntryError(row)">
+                <el-tag size="small" :type="allowTypeTag(row)">{{ allowEntryType(row) }}</el-tag>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="70" align="right">
+            <template #default="{ $index }">
+              <el-button link type="danger" size="small" @click="removeAllow($index)">删除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div class="allow-add">
+          <el-input
+            v-model="allowNew"
+            size="small"
+            placeholder="新增：IP / 域名 / 网段，逗号分隔可批量，回车添加"
+            @keyup.enter="addAllow"
+          />
+          <el-button size="small" :disabled="!allowNewParts.length || !!allowNewError" @click="addAllow">添加</el-button>
+        </div>
+        <div v-if="allowNewError" class="allow-err">{{ allowNewError }}</div>
+        <div v-if="allowInvalidCount > 0" class="allow-err">表内有 {{ allowInvalidCount }} 条非法，修正后保存</div>
+        <template #footer>
+          <el-button size="small" @click="allowVisible = false">取消</el-button>
+          <el-button size="small" type="primary" :loading="allowSaving" :disabled="allowInvalidCount > 0" @click="onSaveAllow">保存</el-button>
         </template>
       </el-dialog>
     </section>
@@ -818,6 +872,127 @@ async function onRevokeUser(row: ProjectMember) {
     userGrantSaving.value = false
   }
 }
+
+// ---- HTTP 回调白名单（出站安全；总开关关闭时不可管理） ----
+const allowVisible = ref(false)
+const allowSaving = ref(false)
+const allowRows = ref<string[]>([])
+const allowNew = ref('')
+
+function settingOf(key: string): SystemSettingItem | undefined {
+  return settings.value.find((s) => s.key === key)
+}
+/** 总开关生效值：库已保存优先，未保存沿用环境变量（后端 effective 已折叠） */
+const httpPrivateAllowed = computed(() => settingOf('http_allow_private')?.effective === true)
+/** 名单生效串：逗号分隔，全角逗号容错 */
+const allowlistRaw = computed(() => String(settingOf('http_allowlist')?.effective ?? ''))
+function splitAllowlist(text: string): string[] {
+  return text.replace(/，/g, ',').split(',').map((s) => s.trim()).filter(Boolean)
+}
+const allowlistCount = computed(() => splitAllowlist(allowlistRaw.value).length)
+
+/** 后端 parse_allowlist_entry 的前端镜像（预检用，最终以后端 400 为准） */
+const ALLOW_DOMAIN_RE = /^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$/
+function isIPv4Addr(v: string): boolean {
+  const parts = v.split('.')
+  if (parts.length !== 4) return false
+  return parts.every((p) => {
+    if (!/^\d{1,3}$/.test(p)) return false
+    if (p.length > 1 && p.startsWith('0')) return false
+    return Number(p) <= 255
+  })
+}
+/** 浏览器 URL 解析器做 IPv6 判定（天然覆盖压缩形态） */
+function isIPv6Addr(v: string): boolean {
+  if (!v.includes(':')) return false
+  try {
+    return new URL(`http://[${v}]/`).hostname.toLowerCase() === `[${v.toLowerCase()}]`
+  } catch {
+    return false
+  }
+}
+function isCidrEntry(v: string): boolean {
+  const i = v.lastIndexOf('/')
+  if (i < 0) return false
+  if (!/^\d{1,3}$/.test(v.slice(i + 1))) return false
+  const n = Number(v.slice(i + 1))
+  const addr = v.slice(0, i)
+  if (isIPv4Addr(addr)) return n >= 0 && n <= 32
+  if (isIPv6Addr(addr)) return n >= 0 && n <= 128
+  return false
+}
+/** 单条目校验：返回 '' 表示合法，否则为原因（与后端同口径） */
+function allowEntryError(raw: string): string {
+  const v = (raw || '').trim().replace(/\.+$/, '')
+  if (!v) return '条目不能为空'
+  if (v.length > 253) return '条目过长（最多 253 字符）'
+  if (v.includes('://')) return '不应含 scheme，仅填主机或网段'
+  if (v.includes('/')) return isCidrEntry(v) ? '' : '非法的网段（如 192.168.1.0/24）'
+  if (isIPv4Addr(v) || isIPv6Addr(v)) return ''
+  if (/^[0-9.]+$/.test(v)) return '非法的 IP 地址'
+  if (ALLOW_DOMAIN_RE.test(v)) return ''
+  return '非法的条目（应为 IP/域名/CIDR，不含端口）'
+}
+function allowEntryType(raw: string): string {
+  const v = (raw || '').trim().replace(/\.+$/, '')
+  if (!v || allowEntryError(raw)) return '非法'
+  if (v.includes('/')) return '网段'
+  if (isIPv4Addr(v) || isIPv6Addr(v)) return 'IP'
+  return '域名'
+}
+function allowTypeTag(raw: string): 'success' | 'info' | 'warning' | 'danger' {
+  const t = allowEntryType(raw)
+  if (t === 'IP') return 'info'
+  if (t === '网段') return 'warning'
+  if (t === '域名') return 'success'
+  return 'danger'
+}
+const allowInvalidCount = computed(() => allowRows.value.filter((r) => allowEntryError(r)).length)
+const allowNewParts = computed(() => splitAllowlist(allowNew.value))
+/** 新增框校验：切分后逐段求 allowEntryError（空段跳过）；有任一非法才置灰，报错精确到段 */
+const allowNewError = computed(() => {
+  const bad = allowNewParts.value.find((p) => allowEntryError(p))
+  return bad === undefined ? '' : `「${bad}」${allowEntryError(bad)}`
+})
+
+function openAllow() {
+  allowRows.value = splitAllowlist(allowlistRaw.value)
+  allowNew.value = ''
+}
+function addAllow() {
+  const parts = splitAllowlist(allowNew.value)
+  if (!parts.length) return
+  const bad = parts.find((p) => allowEntryError(p))
+  if (bad) {
+    ElMessage.warning(`非法条目：${allowEntryError(bad)}`)
+    return
+  }
+  const seen = new Set(allowRows.value.map((r) => r.toLowerCase()))
+  for (const p of parts) {
+    if (seen.has(p.toLowerCase())) continue
+    seen.add(p.toLowerCase())
+    allowRows.value.push(p)
+  }
+  allowNew.value = ''
+}
+function removeAllow(i: number) {
+  allowRows.value.splice(i, 1)
+}
+async function onSaveAllow() {
+  if (allowInvalidCount.value > 0) return
+  allowSaving.value = true
+  try {
+    await updateSystemSetting('http_allowlist', allowRows.value.join(','))
+    allowVisible.value = false
+    await load()
+    ElMessage.success(`白名单已保存（${allowlistCount.value} 条）`)
+  } catch (e: unknown) {
+    const msg = (e as { response?: { data?: { message?: string } } })?.response?.data?.message
+    ElMessage.error(msg || '保存失败')
+  } finally {
+    allowSaving.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -908,6 +1083,27 @@ async function onRevokeUser(row: ProjectMember) {
   font-size: 12px;
   color: var(--mp-color-text-secondary);
   line-height: 1.5;
+}
+/* 白名单抽屉：说明、新增行、非法提示、非法输入红框 */
+.allow-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+  line-height: 1.5;
+}
+.allow-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+.allow-err {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-color-danger);
+  line-height: 1.5;
+}
+.allow-bad :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--el-color-danger) inset;
 }
 </style>
 
