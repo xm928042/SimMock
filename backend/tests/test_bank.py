@@ -478,3 +478,889 @@ async def test_capture_scope_project(session):
     from app.services.step_runner import split_captures
     bank, proj = split_captures([{"var": "uid", "path": "$.a", "scope": "bank"}, {"var": "token", "path": "$.a", "scope": "project"}], {"a": 1})
     assert bank == {"uid": 1} and proj == {"token": 1}
+
+
+# ---------------------------------------------------------------------------
+# 任务 5：写入安全 + COUNT 预览（TDD 先写失败测试，2026-09-26）
+# ---------------------------------------------------------------------------
+
+
+def test_validate_write_sql_gate():
+    """写闸门：UPDATE/INSERT 放行；DDL/多语句/版本注释拒绝；空拒绝。"""
+    from app.services.step_runner import validate_write_sql
+
+    assert validate_write_sql("UPDATE t SET a=1 WHERE id=2").startswith("UPDATE")
+    assert validate_write_sql("  INSERT INTO t (a) VALUES (1);  ").startswith("INSERT")
+    for bad in [
+        "",
+        "DROP TABLE t",
+        "CREATE TABLE t (a INT)",
+        "ALTER TABLE t ADD COLUMN b INT",
+        "TRUNCATE TABLE t",
+        "GRANT SELECT ON t TO 'u'",
+        "UPDATE t SET a=1; DELETE FROM t",
+        "SELECT 1 INTO OUTFILE '/tmp/x'",
+        "/*!50000 UPDATE t SET a=1 */",
+    ]:
+        with pytest.raises(AppError):
+            validate_write_sql(bad)
+
+
+def test_derive_count_sql_from_write():
+    """写语句派生 COUNT：无 WHERE 返回全表计数 SQL；有 WHERE 带条件；INSERT 拒绝。"""
+    from app.services.step_runner import derive_count_sql
+
+    sql, clamp = derive_count_sql("UPDATE t SET a=1")
+    assert sql == "SELECT COUNT(*) AS _cnt FROM t"
+    assert clamp is None
+    sql, _ = derive_count_sql("UPDATE t SET a=1 WHERE id=2")
+    assert sql == "SELECT COUNT(*) AS _cnt FROM t WHERE id=2"
+    sql, _ = derive_count_sql("DELETE FROM t WHERE id=2")
+    assert sql == "SELECT COUNT(*) AS _cnt FROM t WHERE id=2"
+    with pytest.raises(AppError):
+        derive_count_sql("INSERT INTO t (a) VALUES (1)")
+
+
+async def _mk_sqlite_file_db(tmp_path, name="w.db"):
+    """建文件型 sqlite 库并灌 3 行，供写执行/COUNT 真实验证（:memory: 跨连接不共享）。
+
+    不用 tmp_path：macOS 下其绝对路径超 database_name 100 字符上限，改用 /tmp 短名。
+    """
+    import aiosqlite
+    import os
+
+    dbf = f"/tmp/w5-{name}"
+    if os.path.exists(dbf):
+        os.remove(dbf)
+    async with aiosqlite.connect(dbf) as db:
+        await db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+        await db.executemany(
+            "INSERT INTO t (name) VALUES (?)", [("a",), ("b",), ("c",)])
+        await db.commit()
+    return dbf
+
+
+async def _mk_sqlite_ds(c, headers, project_id, dbf, name="文件库"):
+    r = await c.post(
+        f"/api/v1/projects/{project_id}/datasources",
+        headers=headers,
+        json={
+            "name": name, "db_type": "sqlite", "host": "localhost",
+            "database_name": dbf, "username": "", "password": "",
+        },
+    )
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+async def test_write_op_update_allowed_on_selfbuilt(session, tmp_path):
+    """is_write 开关：自建源 UPDATE 建操作 201，试运行真实落库且返回影响行数。"""
+    import aiosqlite
+
+    dbf = await _mk_sqlite_file_db(tmp_path)
+    _, p = await _seed(session, "wselfbuilt")
+    async with _client() as c:
+        ds_id = await _mk_sqlite_ds(c, _bearer("alice"), p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "改名", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE name='a'",
+                "is_write": True,
+            },
+        )
+        assert r.status_code == 201, r.text
+        assert r.json()["is_write"] is True
+        op_id = r.json()["id"]
+        r_run = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run",
+            headers=_bearer("alice"),
+        )
+        assert r_run.status_code == 200, r_run.text
+        assert r_run.json()["result"]["row_count"] == 1
+    async with aiosqlite.connect(dbf) as db:
+        n = (await (await db.execute(
+            "SELECT COUNT(*) FROM t WHERE name='z'")).fetchone())[0]
+    assert n == 1
+
+
+async def test_write_gate_rejects_update_without_flag(session, tmp_path):
+    """is_write 未开提交 UPDATE：建操作即 400（只读闸门）。"""
+    dbf = await _mk_sqlite_file_db(tmp_path)
+    _, p = await _seed(session, "wnoflag")
+    async with _client() as c:
+        ds_id = await _mk_sqlite_ds(c, _bearer("alice"), p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "偷写", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z'",
+            },
+        )
+    assert r.status_code == 400, r.text
+
+
+async def test_write_op_rejected_on_preset_source(session):
+    """is_write 操作引用预设源（跟随行）→ 400 写入操作仅允许自建源。"""
+    _, p = await _seed(session, "wpreset")
+    async with _client() as c:
+        H = _bearer("alice")
+        r = await c.post("/api/v1/datasource-presets", headers=H, json={
+            "name": "wpreset1", "db_type": "sqlite", "host": "127.0.0.1",
+            "database_name": ":memory:", "username": "-"})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        r = await c.post(f"/api/v1/datasource-presets/{pid}/grants",
+                         headers=H, json={"project_ids": [p.id]})
+        assert r.status_code == 201, r.text
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/datasources", headers=H, json={
+                "name": "跟随", "db_type": "sqlite", "host": "127.0.0.1",
+                "database_name": ":memory:", "username": "-", "password": "",
+                "preset_id": pid})
+        assert r.status_code == 201, r.text
+        ds_id = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=H,
+            json={
+                "name": "写预设", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z'", "is_write": True,
+            },
+        )
+    assert r.status_code == 400, r.text
+    assert "写入操作仅允许自建源" in r.text
+
+
+async def test_bank_op_count_no_where_returns_full_count(session, tmp_path):
+    """COUNT 预览：无 WHERE 的 SELECT 返回全表行数。"""
+    dbf = await _mk_sqlite_file_db(tmp_path)
+    _, p = await _seed(session, "countdemo")
+    async with _client() as c:
+        ds_id = await _mk_sqlite_ds(c, _bearer("alice"), p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "全表", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "SELECT * FROM t",
+            },
+        )
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=_bearer("alice"),
+            json={"op_id": op_id},
+        )
+    assert r_count.status_code == 200, r_count.text
+    assert r_count.json() == {"count": 3}
+
+
+async def test_bank_op_count_write_where_and_multistmt(session, tmp_path):
+    """COUNT 预览：写语句按 WHERE 计数；多语句 400。"""
+    dbf = await _mk_sqlite_file_db(tmp_path)
+    _, p = await _seed(session, "countwrite")
+    async with _client() as c:
+        ds_id = await _mk_sqlite_ds(c, _bearer("alice"), p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "写计数", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE name='a'",
+                "is_write": True,
+            },
+        )
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=_bearer("alice"),
+            json={"op_id": op_id},
+        )
+        assert r_count.status_code == 200, r_count.text
+        assert r_count.json() == {"count": 1}
+        # 写语句本身未被执行（COUNT 只是预览）
+        import aiosqlite
+        async with aiosqlite.connect(dbf) as db:
+            n = (await (await db.execute(
+                "SELECT COUNT(*) FROM t WHERE name='z'")).fetchone())[0]
+        assert n == 0
+        # 多语句操作建不出（建时即拦），直接改库塞多语句再 COUNT → 400
+        from app.models.bank_operation import BankOperation
+        op = await session.get(BankOperation, op_id)
+        op.sql_text = "SELECT * FROM t; DELETE FROM t"
+        await session.commit()
+        r_bad = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=_bearer("alice"),
+            json={"op_id": op_id},
+        )
+    assert r_bad.status_code == 400, r_bad.text
+
+
+async def test_write_op_in_mock_pre_steps_executes(session, tmp_path):
+    """mock 前置挂写操作：真实执行写，捕获 row_count 进 bank，响应 200。"""
+    import aiosqlite
+
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wpre.db")
+    _, p = await _seed(session, "wmockpre")
+    async with _client() as c:
+        ds_id = await _mk_sqlite_ds(c, _bearer("alice"), p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "前置写", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='m' WHERE name='b'",
+                "capture_rules": [{"var": "n", "path": "$.row_count"}],
+                "is_write": True,
+            },
+        )
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        api = Api(
+            project_id=p.id, directory_id=0, method="GET", path="/w",
+            match_type="exact", name="w", pre_steps=[{"op_id": op_id}],
+        )
+        session.add(api)
+        await session.commit()
+        await session.refresh(api)
+        session.add(ApiExample(
+            api_id=api.id, name="默认", is_default=True,
+            response_format="json",
+            response_body='{"n": "${vars.bank.n}"}',
+        ))
+        await session.commit()
+        r_mock = await c.get(f"/mock/{p.code}/w")
+    assert r_mock.status_code == 200, r_mock.text
+    assert r_mock.json() == {"n": 1}
+    async with aiosqlite.connect(dbf) as db:
+        n = (await (await db.execute(
+            "SELECT COUNT(*) FROM t WHERE name='m'")).fetchone())[0]
+    assert n == 1
+
+
+async def test_bank_op_count_rejects_http_missing_insert(session, tmp_path):
+    """COUNT 边界三元：http 操作 400；不存在 404；INSERT 写操作 400。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wedge.db")
+    _, p = await _seed(session, "countedge")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "网", "op_type": "http_request",
+                "http_method": "GET", "http_url": "https://example.com"})
+        assert r.status_code == 201, r.text
+        http_id = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "插", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "INSERT INTO t (name) VALUES ('d')", "is_write": True})
+        assert r.status_code == 201, r.text
+        ins_id = r.json()["id"]
+        r1 = await c.post(f"/api/v1/projects/{p.id}/bank-op-count",
+                          headers=H, json={"op_id": http_id})
+        r2 = await c.post(f"/api/v1/projects/{p.id}/bank-op-count",
+                          headers=H, json={"op_id": 999999})
+        r3 = await c.post(f"/api/v1/projects/{p.id}/bank-op-count",
+                          headers=H, json={"op_id": ins_id})
+    assert r1.status_code == 400, r1.text
+    assert r2.status_code == 404, r2.text
+    assert r3.status_code == 400, r3.text
+
+
+async def test_write_switch_toggle_guarded(session, tmp_path):
+    """开关切换双向守卫：写→关且 SQL 仍是 UPDATE 则 400；跟随源开写 400 自建源文案。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wtoggle.db")
+    _, p = await _seed(session, "wtoggle")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "切", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE name='a'", "is_write": True})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        # 关开关但 SQL 仍是 UPDATE → 只读闸门 400
+        r_off = await c.put(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=H, json={"is_write": False})
+        assert r_off.status_code == 400, r_off.text
+        # 读操作改绑跟随源后再开写 → 自建源文案 400
+        r = await c.post("/api/v1/datasource-presets", headers=H, json={
+            "name": "wtg", "db_type": "sqlite", "host": "127.0.0.1",
+            "database_name": ":memory:", "username": "-"})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        r = await c.post(f"/api/v1/datasource-presets/{pid}/grants",
+                         headers=H, json={"project_ids": [p.id]})
+        assert r.status_code == 201, r.text
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/datasources", headers=H, json={
+                "name": "跟随", "db_type": "sqlite", "host": "127.0.0.1",
+                "database_name": ":memory:", "username": "-", "password": "",
+                "preset_id": pid})
+        assert r.status_code == 201, r.text
+        fds = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "读", "op_type": "db_query", "datasource_id": fds,
+                "sql_text": "SELECT 1 AS one"})
+        assert r.status_code == 201, r.text
+        rid = r.json()["id"]
+        r_on = await c.put(
+            f"/api/v1/projects/{p.id}/bank-operations/{rid}",
+            headers=H, json={"is_write": True})
+        assert r_on.status_code == 400, r_on.text
+        assert "写入操作仅允许自建源" in r_on.text
+
+
+def test_write_gate_scanner_edges():
+    """扫描器边界：转义引号/双写引号/三类注释/反引号不干扰 WHERE 定位。"""
+    from app.services.step_runner import derive_count_sql, validate_write_sql
+
+    with __import__("pytest").raises(AppError):
+        validate_write_sql("SELECT * FROM t FOR UPDATE")
+    with __import__("pytest").raises(AppError):
+        validate_write_sql("DROP TABLE t")
+    s, _ = derive_count_sql("UPDATE t SET a='o\\'b' WHERE id=1")
+    assert s == "SELECT COUNT(*) AS _cnt FROM t WHERE id=1"
+    s, _ = derive_count_sql("UPDATE t SET a='o''b' WHERE id=2")
+    assert s == "SELECT COUNT(*) AS _cnt FROM t WHERE id=2"
+    s, _ = derive_count_sql("UPDATE t SET a=1 -- 尾注\nWHERE id=2")
+    assert s == "SELECT COUNT(*) AS _cnt FROM t WHERE id=2"
+    s, _ = derive_count_sql("UPDATE t SET a=1 # 尾注\nWHERE id=2")
+    assert s == "SELECT COUNT(*) AS _cnt FROM t WHERE id=2"
+    s, _ = derive_count_sql("UPDATE t SET a=/* c */1 WHERE id=2")
+    assert s == "SELECT COUNT(*) AS _cnt FROM t WHERE id=2"
+    s, _ = derive_count_sql("DELETE FROM `order` WHERE id=1")
+    assert s == "SELECT COUNT(*) AS _cnt FROM `order` WHERE id=1"
+    s, c = derive_count_sql("UPDATE t SET a=1 WHERE id>0 LIMIT 3")
+    assert c == 3
+    with __import__("pytest").raises(AppError):
+        derive_count_sql("UPDATE")
+    with __import__("pytest").raises(AppError):
+        derive_count_sql("DELETE")
+
+
+async def test_write_mysql_real_table(session):
+    """MySQL 真实写路径：自建源 UPDATE 影响行数正确，数据真实落库。"""
+    import pytest as _pytest
+    from sqlalchemy import text as _text
+
+    from app.db import engine as _engine
+
+    if _engine.dialect.name != "mysql":
+        _pytest.skip("需要 MySQL 真实写路径")
+    tbl = "w5_t5_write"
+    async with _engine.begin() as conn:
+        await conn.execute(_text(f"DROP TABLE IF EXISTS `{tbl}`"))
+        await conn.execute(_text(
+            f"CREATE TABLE `{tbl}` (id INT PRIMARY KEY, name VARCHAR(20))"))
+        await conn.execute(_text(f"INSERT INTO `{tbl}` VALUES (1,'a'),(2,'b')"))
+    try:
+        _, p = await _seed(session, "wmysql")
+        async with _client() as c:
+            H = _bearer("alice")
+            r = await c.post(
+                f"/api/v1/projects/{p.id}/datasources", headers=H, json={
+                    "name": "自建测库", "host": "127.0.0.1", "port": 13306,
+                    "database_name": "mockapi_test", "username": "mockuser",
+                    "password": "mockpass"})
+            assert r.status_code == 201, r.text
+            ds_id = r.json()["id"]
+            r = await c.post(
+                f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                    "name": "mysql写", "op_type": "db_query",
+                    "datasource_id": ds_id,
+                    "sql_text": f"UPDATE `{tbl}` SET name='z' WHERE id=1",
+                    "is_write": True})
+            assert r.status_code == 201, r.text
+            op_id = r.json()["id"]
+            r_run = await c.post(
+                f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run",
+                headers=H)
+            assert r_run.status_code == 200, r_run.text
+            assert r_run.json()["result"]["row_count"] == 1
+        n = (await session.execute(
+            _text(f"SELECT COUNT(*) FROM `{tbl}` WHERE name='z'"))).scalar()
+        assert n == 1
+        # 绑定参数写路径：占位走驱动转义，影响行数正确
+        from app.models.data_source import DataSource as _DS
+        from app.services import step_runner as _sr
+        from app.services.secret_box import encrypt_secret as _enc
+
+        _ds = _DS(project_id=p.id, name="直写", db_type="mysql",
+                  host="127.0.0.1", port=13306, database_name="mockapi_test",
+                  username="mockuser", password_enc=_enc("mockpass"))
+        _ds.id = ds_id
+        r2 = await _sr.run_db_write(
+            _ds, f"UPDATE `{tbl}` SET name=:request.query.n WHERE id=2", 5000,
+            {"query": {"n": "y"}, "headers": {}, "body": None,
+             "path": "/", "method": "GET"})
+        assert r2 == {"rows": [], "row_count": 1}
+    finally:
+        async with _engine.begin() as conn:
+            await conn.execute(_text(f"DROP TABLE IF EXISTS `{tbl}`"))
+
+
+async def test_write_pg_path_via_fake_driver(monkeypatch):
+    """pg 写路径单测：fake asyncpg 覆盖状态串解析与兜底（无 pg 服务时）。"""
+    import sys as _sys
+
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    class _FakeConn:
+        status = "UPDATE 3"
+
+        async def execute(self, *a, **k):
+            return self.status
+
+        async def close(self):
+            pass
+
+    class _FakePg:
+        @staticmethod
+        async def connect(**kw):
+            return _FakeConn()
+
+    monkeypatch.setitem(_sys.modules, "asyncpg", _FakePg)
+    ds = DataSource(project_id=1, name="pg", db_type="postgres", host="h",
+                    port=5432, database_name="d", username="u",
+                    password_enc=encrypt_secret("p"))
+    r = await _sr.run_db_write(ds, "UPDATE t SET a=1 WHERE id=1", 5000)
+    assert r == {"rows": [], "row_count": 3}
+    _FakeConn.status = "OK"
+    r = await _sr.run_db_write(ds, "UPDATE t SET a=1", 5000)
+    assert r["row_count"] == 0
+
+
+async def test_write_redis_rejected():
+    """redis 无写命令：写执行直接 400。"""
+    import pytest as _pytest
+
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    ds = DataSource(project_id=1, name="r", db_type="redis", host="h",
+                    port=6379, database_name="0", username="",
+                    password_enc=encrypt_secret(""))
+    with _pytest.raises(AppError):
+        await _sr.run_db_write(ds, "UPDATE t SET a=1", 5000)
+
+
+async def test_write_exec_and_count_rejected_on_preset_rows(session):
+    """执行期背刺：直接落库的写操作挂预设源 → 试运行与 COUNT 同 400 自建源文案。"""
+    from app.models.bank_operation import BankOperation
+
+    _, p = await _seed(session, "wexecpreset")
+    async with _client() as c:
+        H = _bearer("alice")
+        r = await c.post("/api/v1/datasource-presets", headers=H, json={
+            "name": "wxp", "db_type": "sqlite", "host": "127.0.0.1",
+            "database_name": ":memory:", "username": "-"})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        r = await c.post(f"/api/v1/datasource-presets/{pid}/grants",
+                         headers=H, json={"project_ids": [p.id]})
+        assert r.status_code == 201, r.text
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/datasources", headers=H, json={
+                "name": "跟随", "db_type": "sqlite", "host": "127.0.0.1",
+                "database_name": ":memory:", "username": "-", "password": "",
+                "preset_id": pid})
+        assert r.status_code == 201, r.text
+        ds_id = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "读", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "SELECT 1 AS one"})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        # 绕过建时校验，直接置写（模拟存量脏数据/竞态），执行期必须拦
+        op = await session.get(BankOperation, op_id)
+        op.is_write = True
+        op.sql_text = "UPDATE t SET a=1"
+        await session.commit()
+        r_run = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H)
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=H, json={"op_id": op_id})
+    assert r_run.status_code == 400, r_run.text
+    assert "写入操作仅允许自建源" in r_run.text
+    assert r_count.status_code == 400, r_count.text
+    assert "写入操作仅允许自建源" in r_count.text
+
+
+async def test_bank_op_count_limit_clamp(session, tmp_path):
+    """COUNT 钳位：写语句顶层 LIMIT 生效，预览数不超过 LIMIT。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wclamp.db")
+    _, p = await _seed(session, "countclamp")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "钳", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE id>0 LIMIT 2",
+                "is_write": True})
+        assert r.status_code == 201, r.text
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=H, json={"op_id": r.json()["id"]})
+    assert r_count.status_code == 200, r_count.text
+    assert r_count.json() == {"count": 2}
+
+
+async def test_bank_op_count_direct_call(session, tmp_path):
+    """COUNT 直调（非 HTTP）：同一读路径的函数级对照。"""
+    from app.models.user import User as _User
+    from app.routers.bank import OpCountRequest, bank_op_count
+
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wdirect.db")
+    u, p = await _seed(session, "countdirect")
+    async with _client() as c:
+        ds_id = await _mk_sqlite_ds(c, _bearer("alice"), p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "直", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "SELECT * FROM t WHERE name != 'zzz'",
+            },
+        )
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+    user = await session.get(_User, u.id)
+    proj = await session.get(Project, p.id)
+    out = await bank_op_count(proj, session, OpCountRequest(op_id=op_id), user)
+    assert out.count == 3
+
+
+def test_write_gate_ddl_keyword_with_valid_verb():
+    """动词头合法但含裸 DDL 关键字 → 写闸门禁区拒绝。"""
+    import pytest as _pt
+
+    from app.services.step_runner import derive_count_sql, validate_write_sql
+
+    with _pt.raises(AppError):
+        validate_write_sql("SELECT * FROM t WHERE revoke = 1")
+    with _pt.raises(AppError):
+        derive_count_sql("INSERT INTO t (a) VALUES (1)")
+
+
+async def test_write_select_delegates_to_read_path(tmp_path):
+    """写执行遇 SELECT → 委托只读路径，结果同形。"""
+    import aiosqlite
+
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wdeleg.db")
+    ds = DataSource(project_id=1, name="f", db_type="sqlite", host="localhost",
+                    port=None, database_name=dbf, username="",
+                    password_enc=encrypt_secret(""))
+    r = await _sr.run_db_write(ds, "SELECT * FROM t WHERE name='a'", 5000)
+    assert r["row_count"] == 1
+    assert r["rows"][0]["name"] == "a"
+
+
+async def test_write_sqlite_missing_file_masked():
+    """sqlite 写路径打不开文件 → 400 脱敏（不泄路径细节）。"""
+    import pytest as _pt
+
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    ds = DataSource(project_id=1, name="f", db_type="sqlite", host="localhost",
+                    port=None, database_name="/nonexistent_dir_xyz/w.db",
+                    username="", password_enc=encrypt_secret(""))
+    with _pt.raises(AppError):
+        await _sr.run_db_write(ds, "UPDATE t SET a=1", 5000)
+
+
+async def test_write_driver_error_branches(monkeypatch):
+    """驱动错误分支：连接超时/连接失败脱敏/执行超时一律 400。"""
+    import asyncio as _aio
+    import sys as _sys
+
+    import pytest as _pt
+
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    def _ds(dbtype):
+        return DataSource(project_id=1, name="x", db_type=dbtype, host="h",
+                          port=1, database_name="d", username="u",
+                          password_enc=encrypt_secret("p"))
+
+    class _TimeoutConnect:
+        @staticmethod
+        async def connect(**kw):
+            raise _aio.TimeoutError()
+
+    class _FailConnect:
+        @staticmethod
+        async def connect(**kw):
+            raise RuntimeError("boom")
+
+    class _TimeoutCursor:
+        async def execute(self, *a, **k):
+            raise _aio.TimeoutError()
+
+    class _TimeoutConn:
+        async def cursor(self):
+            return _TimeoutCursor()
+
+        def close(self):
+            pass
+
+    class _QueryTimeout:
+        @staticmethod
+        async def connect(**kw):
+            return _TimeoutConn()
+
+    monkeypatch.setitem(_sys.modules, "aiomysql", _TimeoutConnect)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("mysql"), "UPDATE t SET a=1", 5000)
+    monkeypatch.setitem(_sys.modules, "aiomysql", _FailConnect)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("mysql"), "UPDATE t SET a=1", 5000)
+    monkeypatch.setitem(_sys.modules, "aiomysql", _QueryTimeout)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("mysql"), "UPDATE t SET a=1", 5000)
+
+    class _FailCursor:
+        async def execute(self, *a, **k):
+            raise RuntimeError("deadlock")
+
+    class _FailExecConn:
+        async def cursor(self):
+            return _FailCursor()
+
+        def close(self):
+            pass
+
+    class _FailExec:
+        @staticmethod
+        async def connect(**kw):
+            return _FailExecConn()
+
+    monkeypatch.setitem(_sys.modules, "aiomysql", _FailExec)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("mysql"), "UPDATE t SET a=1", 5000)
+
+    class _AppErrCursor:
+        async def execute(self, *a, **k):
+            from app.errors import ErrorCode as _EC
+
+            raise AppError(_EC.BAD_REQUEST, "boom-app")
+
+    class _AppErrConn:
+        async def cursor(self):
+            return _AppErrCursor()
+
+        async def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    class _AppErrMysql:
+        @staticmethod
+        async def connect(**kw):
+            return _AppErrConn()
+
+    monkeypatch.setitem(_sys.modules, "aiomysql", _AppErrMysql)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("mysql"), "UPDATE t SET a=1", 5000)
+
+    class _BadCloseConn:
+        status = "UPDATE 0"
+
+        async def execute(self, *a, **k):
+            return self.status
+
+        async def close(self):
+            raise RuntimeError("gone")
+
+    class _BadClosePg:
+        @staticmethod
+        async def connect(**kw):
+            return _BadCloseConn()
+
+    class _BadCloseMysqlConn:
+        async def cursor(self):
+            class _C:
+                async def execute(self, *a, **k):
+                    return 0
+
+            return _C()
+
+        async def commit(self):
+            pass
+
+        def close(self):
+            raise RuntimeError("gone")
+
+    class _BadCloseMysql:
+        @staticmethod
+        async def connect(**kw):
+            return _BadCloseMysqlConn()
+
+    monkeypatch.setitem(_sys.modules, "aiomysql", _BadCloseMysql)
+    r = await _sr.run_db_write(_ds("mysql"), "UPDATE t SET a=1", 5000)
+    assert r == {"rows": [], "row_count": 0}
+    monkeypatch.setitem(_sys.modules, "asyncpg", _BadClosePg)
+    r = await _sr.run_db_write(_ds("postgres"), "UPDATE t SET a=1", 5000)
+    assert r == {"rows": [], "row_count": 0}
+
+    class _PgTimeoutConn:
+        async def execute(self, *a, **k):
+            raise _aio.TimeoutError()
+
+        async def close(self):
+            pass
+
+    class _PgTimeout:
+        @staticmethod
+        async def connect(**kw):
+            return _PgTimeoutConn()
+
+    class _PgConnTimeout:
+        @staticmethod
+        async def connect(**kw):
+            raise _aio.TimeoutError()
+
+    monkeypatch.setitem(_sys.modules, "asyncpg", _PgConnTimeout)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("postgres"), "UPDATE t SET a=1", 5000)
+    monkeypatch.setitem(_sys.modules, "asyncpg", _PgTimeout)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("postgres"), "UPDATE t SET a=1", 5000)
+
+    class _PgFailConnect:
+        @staticmethod
+        async def connect(**kw):
+            raise RuntimeError("refused")
+
+    class _PgFailExecConn:
+        async def execute(self, *a, **k):
+            raise RuntimeError("syntax")
+
+        async def close(self):
+            pass
+
+    class _PgFailExec:
+        @staticmethod
+        async def connect(**kw):
+            return _PgFailExecConn()
+
+    monkeypatch.setitem(_sys.modules, "asyncpg", _PgFailConnect)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("postgres"), "UPDATE t SET a=1", 5000)
+    monkeypatch.setitem(_sys.modules, "asyncpg", _PgFailExec)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds("postgres"), "UPDATE t SET a=1", 5000)
+
+
+async def test_write_pg_missing_driver_and_app_error(monkeypatch):
+    """pg 写缺口：驱动缺失 ImportError 分支；连接期 AppError 原样上抛。"""
+    import sys as _sys
+
+    import pytest as _pt
+
+    from app.errors import ErrorCode as _EC
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    def _ds():
+        return DataSource(project_id=1, name="x", db_type="postgres", host="h",
+                          port=5432, database_name="d", username="u",
+                          password_enc=encrypt_secret("p"))
+
+    monkeypatch.setitem(_sys.modules, "asyncpg", None)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds(), "UPDATE t SET a=1", 5000)
+
+    class _AppErrPg:
+        @staticmethod
+        async def connect(**kw):
+            raise AppError(_EC.BAD_REQUEST, "connect-app")
+
+    monkeypatch.setitem(_sys.modules, "asyncpg", _AppErrPg)
+    with _pt.raises(AppError):
+        await _sr.run_db_write(_ds(), "UPDATE t SET a=1", 5000)
+
+
+async def test_write_sqlite_with_binds(tmp_path):
+    """sqlite 写绑定分支：占位走驱动转义，影响行数正确。"""
+    import aiosqlite
+
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wbinds.db")
+    ds = DataSource(project_id=1, name="f", db_type="sqlite", host="localhost",
+                    port=None, database_name=dbf, username="",
+                    password_enc=encrypt_secret(""))
+    r = await _sr.run_db_write(
+        ds, "UPDATE t SET name=:request.query.n WHERE name='a'", 5000,
+        {"query": {"n": "q"}, "headers": {}, "body": None,
+         "path": "/", "method": "GET"})
+    assert r == {"rows": [], "row_count": 1}
+    async with aiosqlite.connect(dbf) as db:
+        n = (await (await db.execute(
+            "SELECT COUNT(*) FROM t WHERE name='q'")).fetchone())[0]
+    assert n == 1
+
+
+async def test_write_sqlite_timeout_masked(monkeypatch):
+    """sqlite 写超时分支：执行挂起按超时 400，不泄驱动细节。"""
+    import asyncio as _aio
+    import sys as _sys
+
+    import pytest as _pt
+
+    from app.models.data_source import DataSource
+    from app.services import step_runner as _sr
+    from app.services.secret_box import encrypt_secret
+
+    class _HangDB:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def execute(self, *a, **k):
+            raise _aio.TimeoutError()
+
+    class _FakeLite:
+        Row = object
+
+        @staticmethod
+        def connect(*a, **k):
+            return _HangDB()
+
+    monkeypatch.setitem(_sys.modules, "aiosqlite", _FakeLite)
+    ds = DataSource(project_id=1, name="f", db_type="sqlite", host="localhost",
+                    port=None, database_name="/tmp/wtimeout.db", username="",
+                    password_enc=encrypt_secret(""))
+    with _pt.raises(AppError):
+        await _sr.run_db_write(ds, "UPDATE t SET a=1", 5000)

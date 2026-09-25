@@ -43,13 +43,16 @@ from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     capture_values,
     check_datasource_access,
+    derive_count_sql,
     mask_step_value,
     normalize_db_type,
     resolve_datasource,
     run_db_query,
+    run_db_write,
     run_http_request,
     test_connection,
     validate_readonly_sql,
+    validate_write_sql,
 )
 
 router = APIRouter()
@@ -244,6 +247,7 @@ def _validate_operation_payload(
     datasource_id: int | None,
     sql_text: str | None,
     http_url: str | None,
+    is_write: bool = False,
 ) -> None:
     if op_type == "db_query":
         if datasource_id is None:
@@ -252,12 +256,27 @@ def _validate_operation_payload(
             )
         if not sql_text:
             raise AppError(ErrorCode.BAD_REQUEST, "db_query 操作必须提供 SQL")
-        validate_readonly_sql(sql_text)
+        if is_write:
+            validate_write_sql(sql_text)
+        else:
+            validate_readonly_sql(sql_text)
     elif op_type == "http_request":
         if not http_url:
             raise AppError(ErrorCode.BAD_REQUEST, "http_request 操作必须提供 http_url")
     else:  # pragma: no cover —— Literal 已挡
         raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op_type!r}")
+
+
+async def _reject_write_on_preset_source(
+    session: SessionDep, project: ProjectDep, datasource_id: int | None,
+    is_write: bool,
+) -> None:
+    """写守卫（任务 5）：is_write 操作仅允许自建源，preset 非空即 400。"""
+    if not is_write or datasource_id is None:
+        return
+    ds = await _get_project_datasource(session, project, datasource_id)
+    if ds.preset_id is not None:
+        raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
 
 
 async def _get_project_operation(
@@ -403,10 +422,13 @@ async def create_operation(
     project: ProjectWriteDep, session: SessionDep, payload: OperationCreate
 ):
     _validate_operation_payload(
-        payload.op_type, payload.datasource_id, payload.sql_text, payload.http_url
+        payload.op_type, payload.datasource_id, payload.sql_text, payload.http_url,
+        bool(payload.is_write),
     )
     if payload.op_type == "db_query" and payload.datasource_id is not None:
         await _get_project_datasource(session, project, payload.datasource_id)
+        await _reject_write_on_preset_source(
+            session, project, payload.datasource_id, bool(payload.is_write))
     op = BankOperation(
         project_id=project.id,
         **payload.model_dump(),
@@ -429,14 +451,20 @@ async def update_operation(
         if data.get(k) is None and k in data:
             del data[k]
     merged_type = op.op_type
+    merged_write = data.get("is_write", bool(op.is_write))
     _validate_operation_payload(
         merged_type,
         data.get("datasource_id", op.datasource_id),
         data.get("sql_text", op.sql_text),
         data.get("http_url", op.http_url),
+        bool(merged_write),
     )
     if "datasource_id" in data and data["datasource_id"] is not None:
         await _get_project_datasource(session, project, data["datasource_id"])
+    # 开关打开后（新建或本次 patch）且落到预设源 → 400（存量 UPDATE 切写同样拦截）
+    await _reject_write_on_preset_source(
+        session, project, data.get("datasource_id", op.datasource_id),
+        bool(merged_write) and merged_type == "db_query")
     for key, value in data.items():
         setattr(op, key, value)
     await session.commit()
@@ -461,7 +489,11 @@ async def run_operation(
     """试运行操作：真实执行 + JSONPath 捕获。前端调试与 AI 校验共用。
 
     三级授权：db_query 引用预设源时要求项目授权有效 + 个人授权
-    （owner/admin 短路）；跟随行按预设现行参数活读（密码仍本行）。"""
+    （owner/admin 短路）；跟随行按预设现行参数活读（密码仍本行）。
+    写守卫：is_write 操作仅允许自建源，走写闸门真实执行（影响行数进 row_count）。
+    """
+    from app.services.step_runner import execute_operation
+
     op = await _get_project_operation(session, project, op_id)
     datasource = None
     if op.op_type == "db_query":
@@ -470,13 +502,52 @@ async def run_operation(
         datasource = await _get_project_datasource(session, project, op.datasource_id)
         await check_datasource_access(session, project, datasource, user)
         datasource = await resolve_datasource(session, datasource)
-        result: Any = await run_db_query(
-            datasource, op.sql_text or "", op.timeout_ms, op.max_rows
-        )
+        result: Any = await execute_operation(op, datasource)
     else:
         result = await run_http_request(op)
     capture = capture_values(result, op.capture_rules)
     return OperationRunResult(op_type=op.op_type, result=result, capture=capture)
+
+
+class OpCountRequest(BaseModel):
+    op_id: int = Field(description="要预览行数的数据库查询操作 ID")
+
+
+class OpCountResult(BaseModel):
+    count: int
+
+
+@router.post("/projects/{project_id}/bank-op-count", response_model=OpCountResult)
+async def bank_op_count(
+    project: ProjectDep, session: SessionDep, body: OpCountRequest, user: UserDep
+) -> OpCountResult:
+    """行数预览：返回操作将读/写多少行，不真实改库。
+
+    - 只读操作：SELECT 包一层 COUNT(*) 执行。
+    - 写操作（UPDATE/DELETE）：按表名 + WHERE 派生 COUNT；无 WHERE 返回全表行数；
+      INSERT 无条件可数，直接 400。
+    守卫与写执行一致：三级授权 403、预设源写预览 400、多语句 400。
+    """
+    op = await _get_project_operation(session, project, body.op_id)
+    if op.op_type != "db_query" or op.datasource_id is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "仅数据库查询操作支持行数预览")
+    ds = await _get_project_datasource(session, project, op.datasource_id)
+    await check_datasource_access(session, project, ds, user)
+    eff = await resolve_datasource(session, ds)
+    if bool(getattr(op, "is_write", False)):
+        if getattr(eff, "preset_id", None) is not None:
+            raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+        count_sql, clamp = derive_count_sql(op.sql_text or "")
+    else:
+        clean = validate_readonly_sql(op.sql_text or "")
+        count_sql, clamp = (
+            f"SELECT COUNT(*) AS _cnt FROM ({clean}) AS _preview_count", None)
+    result = await run_db_query(eff, count_sql, op.timeout_ms, 1)
+    rows = result.get("rows") or []
+    count = int(list(rows[0].values())[0]) if rows else 0
+    if clamp is not None:
+        count = min(count, clamp)
+    return OpCountResult(count=count)
 
 
 # ---------------------------------------------------------------------------

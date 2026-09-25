@@ -242,9 +242,9 @@ def _strip_strings_and_comments(sql: str) -> str:
     return "".join(out)
 
 
-def _reject(reason: str) -> None:
+def _reject(reason: str, gate: str = "只读 SQL 闸门拒绝") -> None:
     """闸门拒绝统一出口：先落日志（安全审计/生产排障），再抛 400。"""
-    logger.warning("只读 SQL 闸门拒绝：%s", reason)
+    logger.warning("%s：%s", gate, reason)
     raise AppError(ErrorCode.BAD_REQUEST, reason)
 
 
@@ -308,6 +308,164 @@ def validate_readonly_sql(sql: str) -> str:
     if ";" in skeleton:
         _reject("SQL 不允许包含分号（不支持多语句）")
     return cleaned
+
+
+# 写闸门允许的语句头：DML 全放行（含 SELECT，便于读写同源调试）；
+# DDL/授权/过程类一律拒绝（见 _SQL_WRITE_FORBIDDEN_RE）
+_SQL_WRITE_VERBS = ("SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "REPLACE")
+# 写闸门禁区：DDL/授权/过程 + 写文件/锁表/版本注释夹带（与只读闸门同源，
+# 仅去掉"必须 SELECT"与"写关键字"两条，改为动词白名单）
+_SQL_WRITE_FORBIDDEN_RE = re.compile(
+    r"\b(DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|CALL|PROCEDURE)\b",
+    re.IGNORECASE,
+)
+
+
+def _scan_top_level(sql: str) -> list[tuple[str, int, int]]:
+    """扫描顶层词：跳过字符串/反引号/注释，返回 [(大写词, 起, 止)]。
+
+    括号深度>0 的词不收录（子查询里的 WHERE/LIMIT 不干扰外层解析）。
+    """
+    words: list[tuple[str, int, int]] = []
+    i, n = 0, len(sql)
+    depth = 0
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"', "`"):
+            q = ch
+            i += 1
+            while i < n:
+                if sql[i] == "\\":
+                    i += 2
+                    continue
+                if sql[i] == q:
+                    if q == "`":
+                        break
+                    if i + 1 < n and sql[i + 1] == q:
+                        i += 2
+                        continue
+                    break
+                i += 1
+            i += 1
+            continue
+        if sql.startswith("--", i):
+            nxt = sql[i + 2] if i + 2 < n else ""
+            if nxt == "" or nxt in " \t\n\r\v\f":
+                j = sql.find("\n", i)
+                i = n if j < 0 else j
+                continue
+        if sql.startswith("#", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i)
+            i = n if j < 0 else j + 2
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", sql[i:])
+        if m and depth == 0:
+            words.append((m.group(0).upper(), i, i + len(m.group(0))))
+            i += len(m.group(0))
+            continue
+        i += 1
+    return words
+
+
+def validate_write_sql(sql: str) -> str:
+    """写 SQL 校验：单条 DML（INSERT/UPDATE/DELETE/REPLACE，SELECT 同源调试也放行）。
+
+    与 validate_readonly_sql 同源（占位先剥离、骨架查关键字）， verdict 反向：
+    只读闸门"仅 SELECT"，写闸门"禁 DDL"。拒绝清单：DDL/授权/过程类关键字、
+    写文件/锁表、版本注释、多语句。合法返回 strip 后的 SQL。
+    """
+    cleaned = (sql or "").strip().rstrip(";").strip()
+    if not cleaned:
+        raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
+    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", cleaned))
+    skeleton = _strip_strings_and_comments(gate_sql)
+    if _SQL_VERSION_COMMENT_RE.search(cleaned):
+        _reject("SQL 不允许包含 /*! 版本注释（可执行注释）", gate="写 SQL 闸门拒绝")
+    if _SQL_OUTFILE_RE.search(skeleton) or _SQL_LOAD_FILE_RE.search(skeleton) or _SQL_LOCK_RE.search(skeleton):
+        _reject(
+            "SQL 不允许 INTO OUTFILE/DUMPFILE、LOAD_FILE 或锁定读（禁止读写服务器文件/锁表）",
+            gate="写 SQL 闸门拒绝",
+        )
+    if _SQL_FOR_UPDATE_RE.search(skeleton):
+        _reject("SQL 不允许 FOR UPDATE（写操作不支持锁定读）", gate="写 SQL 闸门拒绝")
+    if not skeleton.lstrip().upper().startswith(_SQL_WRITE_VERBS):
+        _reject("写入操作仅允许单条 INSERT/UPDATE/DELETE/REPLACE 语句（DDL 已拒绝）", gate="写 SQL 闸门拒绝")
+    if _SQL_WRITE_FORBIDDEN_RE.search(skeleton):
+        _reject("SQL 中包含被禁止的 DDL 或过程关键字（写入操作拒绝）", gate="写 SQL 闸门拒绝")
+    if ";" in skeleton:
+        _reject("SQL 不允许包含分号（不支持多语句）", gate="写 SQL 闸门拒绝")
+    return cleaned
+
+
+def derive_count_sql(sql: str) -> tuple[str, int | None]:
+    """从写语句派生行数预览 SQL：返回 (count_sql, limit_clamp)。
+
+    - UPDATE t SET ... [WHERE ...] → SELECT COUNT(*) AS _cnt FROM t [WHERE ...]
+    - DELETE FROM t [WHERE ...] → 同上
+    - 无 WHERE → 全表计数（调用方应提示全表写风险）
+    - 顶层 LIMIT n → clamp=n（预览数不超过 n）
+    - INSERT → 400（无 WHERE 语义，无法预览）
+    解析跑在原文上：表名保留反引号；WHERE 定位用顶层词扫描，
+    字符串里的 WHERE 不干扰。
+    """
+    cleaned = validate_write_sql(sql)
+    words = _scan_top_level(cleaned)
+    tags = [w for w, _, _ in words]
+    if not tags:  # pragma: no cover —— validate 已保证动词头，扫描必有词
+        raise AppError(ErrorCode.BAD_REQUEST, "SQL 无法解析")
+    head = tags[0]
+    table_tok = ""
+    rest_start = 0
+    if head == "UPDATE":
+        m = re.match(r"\s*UPDATE\s+(`[^`]+`|[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?)", cleaned, re.IGNORECASE)
+        if not m:
+            raise AppError(ErrorCode.BAD_REQUEST, "UPDATE 语句无法解析表名")
+        table_tok, rest_start = m.group(1), m.end()
+    elif head == "DELETE":
+        m = re.match(
+            r"\s*DELETE\s+FROM\s+(`[^`]+`|[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?)",
+            cleaned, re.IGNORECASE,
+        )
+        if not m:
+            raise AppError(ErrorCode.BAD_REQUEST, "DELETE 语句无法解析表名")
+        table_tok, rest_start = m.group(1), m.end()
+    else:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "仅 UPDATE/DELETE 支持行数预览（INSERT 无条件可数）")
+    where_idx = next(
+        (k for k, (w, s, _) in enumerate(words) if w == "WHERE" and s >= rest_start),
+        None,
+    )
+    where_clause = ""
+    if where_idx is not None:
+        _, wstart, _ = words[where_idx]
+        limit_idx = next(
+            (k for k, (w, s, _) in enumerate(words)
+             if k > where_idx and w in ("LIMIT", "ORDER", "GROUP")),
+            None,
+        )
+        wend = words[limit_idx][1] if limit_idx is not None else len(cleaned)
+        where_clause = " " + cleaned[wstart:wend].strip().rstrip(";").strip()
+    clamp: int | None = None
+    for k, (w, s, e) in enumerate(words):
+        if w == "LIMIT" and s >= rest_start:
+            m = re.match(r"\s*(\d+)", cleaned[e:])
+            if m:
+                clamp = int(m.group(1))
+            break
+    return f"SELECT COUNT(*) AS _cnt FROM {table_tok}{where_clause}", clamp
 
 
 def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:
@@ -391,6 +549,210 @@ async def run_db_query(
     if db_type == "sqlite":
         return await _run_sqlite_query(datasource, clean_sql, bind_params, timeout_ms, max_rows)
     return await _run_mysql_query(datasource, clean_sql, bind_params, timeout_ms, max_rows)
+
+
+async def run_db_write(
+    datasource: DataSource, sql: str, timeout_ms: int,
+    binds: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """在指定数据源上执行写语句，返回 {"rows": [], "row_count": 影响行数}。
+
+    - 先过 validate_write_sql（单条 DML，DDL/多语句拒绝）。
+    - SELECT/WITH 开头 → 委托只读路径（读写同源调试，闸门口径不变）。
+    - INSERT/UPDATE/DELETE → 按方言执行并 commit，返回驱动报告的影响行数。
+    - redis 无写命令 → 400（只读白名单外一律拒绝）。
+    """
+    db_type = normalize_db_type(getattr(datasource, "db_type", None))
+    if db_type == "redis":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "redis 仅允许只读命令，写入操作已拒绝",
+        )
+    clean_sql = validate_write_sql(sql)
+    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", clean_sql))
+    skeleton = _strip_strings_and_comments(gate_sql)
+    if skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
+        return await run_db_query(datasource, clean_sql, timeout_ms, 100, binds)
+    if binds:
+        clean_sql, bind_params = bind_sql_params(clean_sql, binds, db_type)
+    else:
+        bind_params: Any = [] if db_type == "postgres" else {}
+    if db_type == "postgres":
+        return await _run_pg_write(datasource, clean_sql, bind_params, timeout_ms)
+    if db_type == "sqlite":
+        return await _run_sqlite_write(datasource, clean_sql, bind_params, timeout_ms)
+    return await _run_mysql_write(datasource, clean_sql, bind_params, timeout_ms)
+
+
+async def _run_mysql_write(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    """mysql 写执行体：aiomysql 即建即用，执行后显式 commit。"""
+    import aiomysql
+
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
+    try:
+        conn = await asyncio.wait_for(
+            aiomysql.connect(
+                host=datasource.host,
+                port=int(datasource.port or 3306),
+                user=datasource.username,
+                password=decrypt_secret(datasource.password_enc),
+                db=datasource.database_name,
+                connect_timeout=int(timeout_s),
+            ),
+            timeout=timeout_s,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）"
+        )
+    except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
+        logger.warning(
+            "数据源连接失败：%s err=%s: %s", target, type(e).__name__, e
+        )
+        raise _masked_db_error()
+    try:
+        cur = await asyncio.wait_for(conn.cursor(), timeout=timeout_s)
+        if bind_params:
+            affected = await asyncio.wait_for(
+                cur.execute(clean_sql, bind_params), timeout=timeout_s)
+        else:
+            affected = await asyncio.wait_for(
+                cur.execute(clean_sql), timeout=timeout_s)
+        await asyncio.wait_for(conn.commit(), timeout=timeout_s)
+        return {"rows": [], "row_count": int(affected or 0)}
+    except asyncio.TimeoutError:
+        logger.warning(
+            "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+        )
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+        )
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _run_pg_write(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    """postgres 写执行体：asyncpg 即建即用，状态串尾段即影响行数。"""
+    try:
+        import asyncpg
+    except ImportError:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "postgres 数据源需要 asyncpg 驱动（pyproject 已声明，请安装依赖）",
+        )
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
+    args = list(bind_params) if bind_params else []
+    try:
+        conn = await asyncio.wait_for(
+            asyncpg.connect(
+                host=datasource.host,
+                port=int(datasource.port or 5432),
+                user=datasource.username,
+                password=decrypt_secret(datasource.password_enc),
+                database=datasource.database_name,
+                timeout=timeout_s,
+            ),
+            timeout=timeout_s,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
+        raise AppError(ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）")
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
+        logger.warning("数据源连接失败：%s err=%s: %s", target, type(e).__name__, e)
+        raise _masked_db_error()
+    try:
+        try:
+            status = await asyncio.wait_for(
+                conn.execute(clean_sql, *args, timeout=timeout_s), timeout=timeout_s
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+            )
+            raise AppError(
+                ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+            )
+        try:
+            affected = int(str(status).split()[-1])
+        except (ValueError, IndexError):
+            affected = 0
+        return {"rows": [], "row_count": affected}
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
+    finally:
+        try:
+            await conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _run_sqlite_write(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    """sqlite 写执行体：aiosqlite 直连，执行后显式 commit。"""
+    import aiosqlite
+
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    db_path = datasource.database_name or ":memory:"
+    target = f"datasource={datasource.id}(sqlite:{db_path})"
+    try:
+        async with aiosqlite.connect(db_path, timeout=timeout_s) as db:
+            try:
+                if bind_params:
+                    cursor = await asyncio.wait_for(
+                        db.execute(clean_sql, bind_params), timeout=timeout_s
+                    )
+                else:
+                    cursor = await asyncio.wait_for(
+                        db.execute(clean_sql), timeout=timeout_s
+                    )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+                )
+                raise AppError(
+                    ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+                )
+            affected = cursor.rowcount if cursor.rowcount is not None else 0
+            await db.commit()
+            return {"rows": [], "row_count": int(affected)}
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
 
 
 async def _run_mysql_query(
@@ -879,11 +1241,21 @@ async def execute_operation(
     op: BankOperation, datasource: DataSource | None,
     binds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。"""
+    """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。
+
+    写守卫（任务 5）：is_write 操作仅允许自建源（preset 非空即 400，
+    快照行同样拒绝）；is_write 为真走写执行（写闸门），否则走只读执行。
+    """
     if op.op_type == "db_query":
         if datasource is None:
             raise AppError(
                 ErrorCode.BAD_REQUEST, f"操作 {op.name!r} 引用的数据源不存在"
+            )
+        if bool(getattr(op, "is_write", False)):
+            if getattr(datasource, "preset_id", None) is not None:
+                raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+            return await run_db_write(
+                datasource, op.sql_text or "", op.timeout_ms, binds
             )
         return await run_db_query(
             datasource, op.sql_text or "", op.timeout_ms, op.max_rows, binds

@@ -110,6 +110,8 @@ class OperationBase(BaseModel):
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     max_rows: int = Field(100, ge=1, le=1000)
+    # 写入开关（任务 5）：True=允许单条 DML 写，但仅自建源；False=只读 SELECT
+    is_write: bool = False
     description: str | None = Field(None, max_length=500)
 
 
@@ -128,6 +130,7 @@ class OperationUpdate(BaseModel):
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int | None = Field(None, ge=100, le=30_000)
     max_rows: int | None = Field(None, ge=1, le=1000)
+    is_write: bool | None = Field(None, description="写入开关；开后仅允许自建源单条 DML")
     description: str | None = Field(None, max_length=500)
 
 
