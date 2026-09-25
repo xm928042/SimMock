@@ -113,6 +113,122 @@
       </div>
     </header>
 
+    <!-- 接口级前后置：基本信息卡之后、响应模板列表之前 -->
+    <section class="ad-steps">
+      <el-card id="api-pre-steps" shadow="never" class="ad-steps-card" :body-style="{ padding: '12px' }">
+        <template #header>
+          <div class="ad-steps-title">
+            <span>前置步骤 ({{ preStepsCount }}/10)</span>
+            <span class="ad-steps-hint">按序执行，空则回落模板级</span>
+            <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
+          </div>
+        </template>
+        <p class="ad-steps-desc">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</p>
+        <div v-if="(form.pre_steps || []).length" class="ad-steps-budget">
+          <span>累计超时预算 {{ preStepsBudget }} / 5000ms</span>
+          <el-progress
+            :percentage="Math.min(100, Math.round((preStepsBudget / 5000) * 100))"
+            :status="preStepsBudget > 5000 ? 'exception' : 'success'"
+            :show-text="false"
+            class="ad-steps-bar"
+          />
+          <span v-if="preStepsBudget > 5000" class="ad-steps-over">超预算：串行求和超网关 5s 线</span>
+        </div>
+        <div class="ad-steps-list">
+          <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ad-steps-row">
+            <span class="ad-steps-idx">{{ i + 1 }}</span>
+            <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1" :disabled="!canEdit">
+              <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
+                :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
+            </el-select>
+            <el-tooltip content="失败继续：该步骤失败时跳过（用兜底变量）而不是整单 500" placement="top">
+              <el-checkbox
+                :model-value="step.required === false"
+                :disabled="!canEdit"
+                size="small"
+                class="ad-steps-optional"
+                @change="(v: boolean) => { step.required = v ? false : undefined }"
+              >失败继续</el-checkbox>
+            </el-tooltip>
+            <el-button v-if="canEdit" size="small" text type="danger" @click="removeApiStep('pre', i)">移除</el-button>
+            <el-input
+              :model-value="fallbackText(step)"
+              type="textarea"
+              :rows="2"
+              placeholder="变量=值，每行一个"
+              size="small"
+              class="ad-steps-fallback"
+              :disabled="!canEdit"
+              @update:model-value="setFallbackText(step, $event)"
+            />
+          </div>
+          <div v-if="canEdit" class="ad-steps-actions">
+            <el-button size="small" :disabled="!bankOps.length || (form.pre_steps || []).length >= 10" @click="addApiStep('pre')">
+              <el-icon><plus /></el-icon>添加步骤
+            </el-button>
+          </div>
+          <div v-if="!(form.pre_steps || []).length" class="ad-steps-empty">暂无前置步骤</div>
+          <div v-else-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作</div>
+        </div>
+      </el-card>
+      <el-card id="api-post-steps" shadow="never" class="ad-steps-card" :body-style="{ padding: '12px' }">
+        <template #header>
+          <div class="ad-steps-title">
+            <span>后置步骤 ({{ postStepsCount }}/10)</span>
+            <span class="ad-steps-hint">响应后执行，只写回项目变量</span>
+            <help-icon tip="查看手册：后置步骤与数据银行" anchor="data-bank" />
+          </div>
+        </template>
+        <p class="ad-steps-desc">响应渲染成功后按序执行，执行失败返回后置失败错误，详情见调用日志。</p>
+        <div v-if="(form.post_steps || []).length" class="ad-steps-budget">
+          <span>累计超时预算（独立预算）{{ postStepsBudget }} / 5000ms</span>
+          <el-progress
+            :percentage="Math.min(100, Math.round((postStepsBudget / 5000) * 100))"
+            :status="postStepsBudget > 5000 ? 'exception' : 'success'"
+            :show-text="false"
+            class="ad-steps-bar"
+          />
+          <span v-if="postStepsBudget > 5000" class="ad-steps-over">超预算：串行求和超网关 5s 线</span>
+        </div>
+        <div class="ad-steps-list">
+          <div v-for="(step, i) in form.post_steps || []" :key="i" class="ad-steps-row">
+            <span class="ad-steps-idx">{{ i + 1 }}</span>
+            <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1" :disabled="!canEdit">
+              <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
+                :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
+            </el-select>
+            <el-tooltip content="失败继续：该步骤失败时跳过（用兜底变量）而不是整单 500" placement="top">
+              <el-checkbox
+                :model-value="step.required === false"
+                :disabled="!canEdit"
+                size="small"
+                class="ad-steps-optional"
+                @change="(v: boolean) => { step.required = v ? false : undefined }"
+              >失败继续</el-checkbox>
+            </el-tooltip>
+            <el-button v-if="canEdit" size="small" text type="danger" @click="removeApiStep('post', i)">移除</el-button>
+            <el-input
+              :model-value="fallbackText(step)"
+              type="textarea"
+              :rows="2"
+              placeholder="变量=值，每行一个"
+              size="small"
+              class="ad-steps-fallback"
+              :disabled="!canEdit"
+              @update:model-value="setFallbackText(step, $event)"
+            />
+          </div>
+          <div v-if="canEdit" class="ad-steps-actions">
+            <el-button size="small" :disabled="!bankOps.length || (form.post_steps || []).length >= 10" @click="addApiStep('post')">
+              <el-icon><plus /></el-icon>添加步骤
+            </el-button>
+          </div>
+          <div v-if="!(form.post_steps || []).length" class="ad-steps-empty">暂无后置步骤</div>
+          <div v-else-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作</div>
+        </div>
+      </el-card>
+    </section>
+
     <!-- 主体：左侧 Example 列表 + 右侧编辑器 -->
     <main class="ad-body">
       <!-- 左侧 Stub 列表：收起态收拢到 0（嵌入式，编辑器跟着挤压）；
@@ -275,6 +391,7 @@
           :api-method="form.method || 'GET'"
           :readonly="!canEdit"
           @saved="onExampleSaved"
+          @goto-steps="onGotoSteps"
         />
         <el-empty v-else description="请选择左侧响应模板进行编辑" />
       </section>
@@ -296,6 +413,7 @@ import {
   shadowPreview,
   updateApi,
   type ApiItem,
+  type ApiStep,
   type HttpMethod,
   type MatchType,
 } from '@/api/apis'
@@ -311,6 +429,7 @@ import {
   type ApiExample,
 } from '@/api/examples'
 import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
+import { listOperations, type BankOperation } from '@/api/bank'
 import { buildMockUrl, buildMockBaseUrl } from '@/utils/mockUrl'
 import { copyToClipboard } from '@/utils/clipboard'
 import { useCtxMenu } from '@/utils/ctxMenu'
@@ -542,6 +661,88 @@ function hasStubChanges(): boolean {
   }
 }
 
+// 接口级前后置：操作下拉数据源复用 ExampleEditor 的拉取逻辑
+const bankOps = ref<BankOperation[]>([])
+async function loadBankOps() {
+  if (!form.project_id) return
+  try {
+    const { data } = await listOperations(form.project_id)
+    bankOps.value = data
+  } catch { /* 拦截器已提示 */ }
+}
+
+/** 单区超时预算（Σtimeout vs 5000ms 网关线，算法照抄 ExampleEditor） */
+function stepsBudget(steps: ApiStep[] | null | undefined): number {
+  const byId = new Map((bankOps.value || []).map((o) => [o.id, o.timeout_ms || 0]))
+  return (steps || []).reduce((s, st) => s + (byId.get(st?.op_id) || 0), 0)
+}
+/** 前置累计预算；后置独立预算，各走 5000ms 线 */
+const preStepsBudget = computed(() => stepsBudget(form.pre_steps))
+const postStepsBudget = computed(() => stepsBudget(form.post_steps))
+const preStepsCount = computed(() => (form.pre_steps || []).length)
+const postStepsCount = computed(() => (form.post_steps || []).length)
+
+/** 后端步骤归一化：只保留 op_id/required/fallback，其余丢弃 */
+function normalizeApiSteps(raw: unknown): ApiStep[] {
+  if (!Array.isArray(raw)) return []
+  const out: ApiStep[] = []
+  for (const s of raw) {
+    if (!s || typeof s !== 'object') continue
+    const r = s as Record<string, unknown>
+    const step: ApiStep = { op_id: Number(r.op_id) || 0 }
+    if (r.required === false) step.required = false
+    if (r.fallback && typeof r.fallback === 'object') {
+      step.fallback = { ...(r.fallback as Record<string, unknown>) }
+    }
+    out.push(step)
+  }
+  return out
+}
+
+const MAX_API_STEPS = 10
+function addApiStep(kind: 'pre' | 'post') {
+  if (!canEdit.value || bankOps.value.length === 0) return
+  if (kind === 'pre') {
+    if (!Array.isArray(form.pre_steps)) form.pre_steps = []
+    if (form.pre_steps.length >= MAX_API_STEPS) return
+    form.pre_steps.push({ op_id: bankOps.value[0]?.id ?? 0 })
+  } else {
+    if (!Array.isArray(form.post_steps)) form.post_steps = []
+    if (form.post_steps.length >= MAX_API_STEPS) return
+    form.post_steps.push({ op_id: bankOps.value[0]?.id ?? 0 })
+  }
+}
+function removeApiStep(kind: 'pre' | 'post', i: number) {
+  const list = kind === 'pre' ? form.pre_steps : form.post_steps
+  list?.splice(i, 1)
+}
+
+/** fallback 双向：Record 转“变量=值”行文本展示，输入解析回 Record */
+function fallbackText(step: ApiStep): string {
+  const fb = step.fallback
+  if (!fb || typeof fb !== 'object') return ''
+  return Object.entries(fb).map(([k, v]) => `${k}=${v ?? ''}`).join('\n')
+}
+function setFallbackText(step: ApiStep, text: string) {
+  const out: Record<string, string> = {}
+  for (const line of String(text || '').split('\n')) {
+    const t = line.trim()
+    if (!t) continue
+    const eq = t.indexOf('=')
+    if (eq <= 0) continue
+    const k = t.slice(0, eq).trim()
+    if (k) out[k] = t.slice(eq + 1).trim()
+  }
+  step.fallback = Object.keys(out).length ? out : undefined
+}
+
+/** ExampleEditor 只读条“去接口编辑”落点：滚到对应分区 */
+function onGotoSteps(phase: 'pre' | 'post') {
+  nextTick(() => {
+    document.getElementById(phase === 'post' ? 'api-post-steps' : 'api-pre-steps')?.scrollIntoView()
+  })
+}
+
 const examples = ref<ApiExample[]>([])
 /** 是否有默认兜底：没有时顶通栏红警（REQ-012） */
 const hasDefault = computed(() => examples.value.some((e) => e.is_default))
@@ -752,7 +953,10 @@ async function load() {
       name: api.name || '',
       description: api.description || '',
       project_id: api.project_id,
+      pre_steps: normalizeApiSteps((api as ApiItem).pre_steps),
+      post_steps: normalizeApiSteps((api as ApiItem).post_steps),
     })
+    loadBankOps()
     // 加载完成即为干净基线，否则保存会被误判为"有修改"
     //（初始快照是空表单默认值，还多了 project_id 键）
     savedBasicSnapshot = JSON.stringify(form)
@@ -1347,6 +1551,88 @@ function onDragEnd() {
   .ad-meta-grid { grid-template-columns: 1fr; }
   .ad-meta-cell { padding-left: 0; }
   .ad-meta-cell + .ad-meta-cell { border-left: 0; border-top: 1px solid var(--mp-color-border-light, #eef0f3); padding-top: 10px; margin-top: 10px; }
+}
+
+/* ===== 接口级前后置（基本信息卡之后、响应模板之前）===== */
+.ad-steps {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--mp-color-border);
+  background: var(--mp-color-bg-card);
+}
+.ad-steps-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+}
+.ad-steps-hint {
+  font-weight: normal;
+  font-size: 12px;
+  color: #909399;
+}
+.ad-steps-desc {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.6;
+  margin: 0 0 8px;
+}
+.ad-steps-budget {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #909399;
+  margin: 6px 0 2px;
+}
+.ad-steps-bar { flex: 1; max-width: 220px; }
+.ad-steps-over { color: #f56c6c; }
+.ad-steps-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ad-steps-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ad-steps-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--mp-color-primary-soft, #ecf5ff);
+  color: var(--mp-color-primary, #409eff);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.ad-steps-fallback { flex: 1 1 100%; }
+.ad-steps-fallback :deep(textarea) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.ad-steps-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ad-steps-empty {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+@media (max-width: 900px) {
+  .ad-steps { grid-template-columns: 1fr; }
 }
 
 /* ===== 主体 ===== */

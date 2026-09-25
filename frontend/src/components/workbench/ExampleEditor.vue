@@ -454,32 +454,17 @@
             <span v-if="preStepsBudget > 5000" class="ee-prestep-over">超预算：串行总和超过网关 5s 线，可能整体超时</span>
           </div>
           <div class="ee-prestep-list">
-            <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ee-prestep-row">
-              <span class="ee-prestep-idx">{{ i + 1 }}</span>
-              <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1" :disabled="readonly">
-                <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
-                  :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
-              </el-select>
-              <el-tooltip content="失败继续：该步骤失败时跳过（用兜底变量）而不是整单 500" placement="top">
-                <el-checkbox
-                  :model-value="step.required === false"
-                  :disabled="readonly"
-                  size="small"
-                  class="ee-prestep-optional"
-                  @change="(v: boolean) => { step.required = v ? false : undefined }"
-                >失败继续</el-checkbox>
-              </el-tooltip>
-              <el-button v-if="!readonly" size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
-            </div>
-            <div class="ee-prestep-actions">
-              <el-button v-if="!readonly" size="small" @click="addPreStep" :disabled="!bankOps.length">
-                <el-icon><plus /></el-icon>添加步骤
-              </el-button>
-              <el-button v-if="!readonly" size="small" plain type="primary" @click="bankVisible = true; loadBankOps()">
-                <el-icon><collection /></el-icon>管理数据银行
-              </el-button>
-            </div>
-            <div v-if="!bankOps.length" class="ee-prestep-empty">{{ readonly ? '暂无数据银行操作' : '还没有数据银行操作——先到「管理数据银行」里新建一个' }}</div>
+            <el-alert type="info" :closable="false" show-icon class="ee-prestep-moved">
+              <template #title>前置步骤已上移到接口级{{ preStepsCount ? `（共 ${preStepsCount} 步）` : '' }}</template>
+              <template #default>
+                <div class="ee-prestep-moved-actions">
+                  <el-button link type="primary" size="small" @click="emit('goto-steps', 'pre')">点此去接口编辑</el-button>
+                  <el-button v-if="!readonly" size="small" plain type="primary" @click="bankVisible = true; loadBankOps()">
+                    <el-icon><collection /></el-icon>管理数据银行
+                  </el-button>
+                </div>
+              </template>
+            </el-alert>
           </div>
         </section>
           </el-tab-pane>
@@ -648,6 +633,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
+  (e: 'goto-steps', phase: 'pre' | 'post'): void
 }>()
 
 /**
@@ -852,14 +838,6 @@ onMounted(loadBankOps)
 onMounted(() => {
   if (consumeReplaySlot()) tryVisible.value = true
 })
-
-function addPreStep() {
-  if (!Array.isArray(form.pre_steps)) form.pre_steps = []
-  form.pre_steps.push({ op_id: bankOps.value[0]?.id ?? 0 })
-}
-function removePreStep(i: number) {
-  ;(form.pre_steps || []).splice(i, 1)
-}
 
 /**
  * AI 助手结果应用（2026-08-31 三种动作）：
@@ -2134,33 +2112,13 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   flex-direction: column;
   gap: 6px;
 }
-.ee-prestep-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.ee-prestep-idx {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--mp-color-primary-soft, #ecf5ff);
-  color: var(--mp-color-primary, #409eff);
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-}
-.ee-prestep-actions {
+/* 前置已上移接口级：只读提示条 + 去接口编辑 + 数据银行入口 */
+.ee-prestep-moved-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-}
-.ee-prestep-empty {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--el-text-color-secondary);
+  margin-top: 4px;
 }
 /* REQ-050：超时预算条 */
 .ee-prestep-budget {
