@@ -312,7 +312,8 @@ async def test_jsonpath(
 async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
     """REQ-049：操作被哪些模板前置引用 + 变量被哪些模板引用（爆炸半径可见）。
 
-    操作：掃全项目模板的 pre_steps[*].op_id；变量：模板正文包含 ${vars.<name>}。
+    操作：掃全项目模板的 pre_steps[*].op_id + Api 级 pre/post_steps[*].op_id；
+    变量：模板正文包含 ${vars.<name>}。
     """
     from app.models.api import Api
 
@@ -332,6 +333,16 @@ async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
         )
     op_use: dict[int, list] = {}
     var_use: dict[str, int] = {}
+    # Api 级前后置引用（0037）：example_id 为空，name 标 api级以区分模板级
+    for a in apis:
+        for st in (a.pre_steps or []) + (a.post_steps or []):
+            oid = (st or {}).get("op_id") if isinstance(st, dict) else None
+            if oid:
+                op_use.setdefault(oid, []).append({
+                    "api_id": a.id,
+                    "example_id": None,
+                    "name": f"{api_name.get(a.id, '')}（api级）",
+                })
     for ex in examples:
         for st in ex.pre_steps or []:
             oid = (st or {}).get("op_id") if isinstance(st, dict) else None

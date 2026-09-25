@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -23,6 +23,11 @@ class ApiBase(BaseModel):
     directory_id: int = Field(0, ge=0)
     name: str | None = Field(None, max_length=100)
     description: str | None = None
+    # Api 级前后置步骤（0037）：[{"op_id": 5}, ...]，渲染前/后按序执行；
+    # 上限 10 步：公开 mock 端点上防止超长步骤列表串行放大外部调用时长。
+    # 空=未配置（前置回落模板级 pre_steps；后置无回落）。
+    pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
+    post_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
 
     @field_validator("method")
     @classmethod
@@ -63,6 +68,9 @@ class ApiUpdate(BaseModel):
     directory_id: int | None = Field(None, ge=0)
     name: str | None = Field(None, max_length=100)
     description: str | None = None
+    # Api 级前后置（0037）：部分更新；显式传空表示清空（前置清空后回落模板级）。
+    pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
+    post_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
 
     @field_validator("method")
     @classmethod
@@ -102,6 +110,8 @@ class ApiRead(BaseModel):
     sort_order: int = 0
     name: str | None
     description: str | None
+    pre_steps: list[dict[str, Any]] | None = None
+    post_steps: list[dict[str, Any]] | None = None
     created_at: datetime
     updated_at: datetime
 

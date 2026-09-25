@@ -1,0 +1,642 @@
+"""任务3：Api 级 pre/post 步骤 + post_steps_failed + steps_detail 一行合记。
+
+TDD 红灯起点：test_post_failure_code 在无 post 链路时应 FAIL（200 而非 500）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.main import app
+from app.models.api import Api
+from app.models.bank_operation import BankOperation
+from app.models.bank_variable import BankVariable
+from app.models.data_source import DataSource
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.request_log import RequestLog
+from app.models.user import User
+from app.security import create_access_token, hash_password
+from app.services.secret_box import encrypt_secret
+
+
+def _bearer(username: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+def _client():
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+async def _seed(session, code: str = "postdemo"):
+    u = User(username=f"u-{code}", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code=code, name=code, owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return u, p
+
+
+async def _seed_api(session, project, path="/v", method="GET", **kw):
+    api = Api(project_id=project.id, method=method, path=path,
+              match_type="exact", **kw)
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    return api
+
+
+async def _seed_example(session, api, body='{"ok": true}', **kw):
+    kw.setdefault("name", "默认")
+    kw.setdefault("is_default", True)
+    kw.setdefault("response_format", "json")
+    ex = ApiExample(api_id=api.id, response_body=body, **kw)
+    session.add(ex)
+    await session.commit()
+    return ex
+
+
+async def _seed_sqlite_op(session, project, name="写回", sql="SELECT 'v1' AS tk",
+                          rules=None):
+    """免外部服务的 sqlite 内存操作（SELECT 常量，无需建表）。"""
+    ds = DataSource(project_id=project.id, name=f"ds-{name}", db_type="sqlite",
+                    host="localhost", port=None, database_name=":memory:",
+                    username="", password_enc=encrypt_secret("pwd"))
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+    op = BankOperation(project_id=project.id, name=name, op_type="db_query",
+                       datasource_id=ds.id, sql_text=sql,
+                       capture_rules=rules if rules is not None else [])
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    return ds, op
+
+
+async def _last_log(session) -> RequestLog:
+    rows = (await session.execute(
+        select(RequestLog).order_by(RequestLog.id.desc()))).scalars().all()
+    assert rows, "应有一条调用日志"
+    return rows[0]
+
+
+# ---------------------------------------------------------------------------
+# 步骤 1（简报逐字）：后置失败 → post_steps_failed 500 + 脱敏 + 日志合记
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_post_failure_code(session):
+    """后置失败返回 post_steps_failed 500 + 脱敏 body + 日志一行合记。"""
+    _, p = await _seed(session, "postfail")
+    api = await _seed_api(session, p, post_steps=[{"op_id": 99999}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] == "post_steps_failed"
+    # 脱敏：通用文案，不泄露 op_id 与内部 detail
+    body = r.json()
+    assert "后置步骤执行失败" in body["message"]
+    assert "99999" not in body["message"]
+    assert "detail" not in body
+    assert body["code"] == "not_found"
+    # 日志一行合记：含 detail + steps_detail.post
+    log = await _last_log(session)
+    assert log.matched_rule == "post_steps_failed"
+    assert "detail" in (log.response_body or "")
+    assert (log.steps_detail or {}).get("post"), "steps_detail 应合记 post 明细"
+    step = log.steps_detail["post"][0]
+    assert step["status"] == "failed"
+    assert step["op_name"]
+    assert "password" not in json.dumps(log.steps_detail)
+
+
+@pytest.mark.asyncio
+async def test_post_success_project_write_and_body_invariant(session):
+    """post 成功：scope=project 写回落库（source=操作名），响应体不受影响（禁改 body）。"""
+    _, p = await _seed(session, "postok")
+    _, op = await _seed_sqlite_op(
+        session, p, name="回写员",
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+    api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
+    await _seed_example(session, api, body='{"ok": true}')
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    # 禁改 body：post 再怎么写回，响应仍是渲染结果原样
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True}
+    # 写回落库：同项目同名 insert，source=操作名
+    row = (await session.execute(
+        select(BankVariable).where(BankVariable.project_id == p.id,
+                                   BankVariable.name == "tk"))).scalar_one_or_none()
+    assert row is not None and row.value == "v1" and row.source == "回写员"
+    # 合记：post 单步 ok + 捕获变量名 + 掩码值（无明文口令）
+    log = await _last_log(session)
+    post = (log.steps_detail or {}).get("post") or []
+    assert len(post) == 1 and post[0]["status"] == "ok"
+    assert post[0]["captured_vars"] == ["tk"]
+    assert "v1" not in json.dumps(post[0].get("captured") or {})
+
+
+@pytest.mark.asyncio
+async def test_pre_project_write_visible_same_request(session):
+    """pre 的 scope=project 写回：落库后重载，同请求模板经 ${vars.project.*} 可见。"""
+    _, p = await _seed(session, "prewrite")
+    _, op = await _seed_sqlite_op(
+        session, p, name="预写员",
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    await _seed_example(session, api, body='{"tk": "${vars.project.tk}"}')
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"tk": "v1"}
+
+
+@pytest.mark.asyncio
+async def test_post_project_write_visible_next_request(session):
+    """post 写回持久化：下一次请求经 ${vars.project.*} 可见。"""
+    _, p = await _seed(session, "postnext")
+    _, op = await _seed_sqlite_op(
+        session, p, name="后写员",
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+    api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
+    ex = await _seed_example(session, api, body='{"ok": true}')
+    async with _client() as c:
+        r1 = await c.get(f"/mock/{p.code}/v")
+        assert r1.status_code == 200, r1.text
+        ex.response_body = '{"tk": "${vars.project.tk}"}'
+        await session.commit()
+        r2 = await c.get(f"/mock/{p.code}/v")
+    assert r2.status_code == 200, r2.text
+    assert r2.json() == {"tk": "v1"}
+
+
+@pytest.mark.asyncio
+async def test_pre_fallback_to_example_warns(session, caplog):
+    """api 列为空且 example 有值 → 回落 example.pre_steps + warning。"""
+    _, p = await _seed(session, "fallback")
+    api = await _seed_api(session, p)
+    assert not api.pre_steps
+    await _seed_example(session, api, pre_steps=[{"op_id": 99998}])
+    with caplog.at_level(logging.WARNING, logger="app.routers.mock"):
+        async with _client() as c:
+            r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] == "pre_steps_failed"
+    assert "回落" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_api_pre_steps_precedence_over_example(session):
+    """api.pre_steps 非空时优先于 example.pre_steps（不回落）。"""
+    _, p = await _seed(session, "precede")
+    api = await _seed_api(session, p, pre_steps=[{"op_id": 99999}])
+    await _seed_example(session, api, pre_steps=[{"op_id": 99998}])
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    log = await _last_log(session)
+    assert "99999" in (log.response_body or "")
+    assert "99998" not in (log.response_body or "")
+
+
+@pytest.mark.asyncio
+async def test_api_crud_steps_fields(session):
+    """apis 接口透传 pre_steps/post_steps（创建/更新/详情回读）。"""
+    u, p = await _seed(session, "apicrud")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/apis", headers=_bearer(u.username),
+            json={"method": "GET", "path": "/s", "pre_steps": [{"op_id": 1}],
+                  "post_steps": [{"op_id": 2, "required": False}]})
+        assert r.status_code == 201, r.text
+        api_id = r.json()["id"]
+        assert r.json()["pre_steps"] == [{"op_id": 1}]
+        assert r.json()["post_steps"] == [{"op_id": 2, "required": False}]
+        r2 = await c.put(
+            f"/api/v1/apis/{api_id}", headers=_bearer(u.username),
+            json={"post_steps": [{"op_id": 3}]})
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["post_steps"] == [{"op_id": 3}]
+        assert r2.json()["pre_steps"] == [{"op_id": 1}]
+        # 超限 10 步 → 422
+        r3 = await c.put(
+            f"/api/v1/apis/{api_id}", headers=_bearer(u.username),
+            json={"pre_steps": [{"op_id": i} for i in range(11)]})
+        assert r3.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_steps_detail_masks_and_truncates(session):
+    """steps_detail：SQL 超 500 截断；变量值只记掩码；口令/headers 永不进。"""
+    _, p = await _seed(session, "masking")
+    long_sql = "SELECT '" + "x" * 600 + "' AS tk"
+    _, op = await _seed_sqlite_op(
+        session, p, name="掩码员", sql=long_sql,
+        rules=[{"var": "tk", "path": "$.rows[0].tk"}])
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    await _seed_example(session, api, body='{"tk": "${vars.bank.tk}"}')
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    log = await _last_log(session)
+    dump = json.dumps(log.steps_detail or {}, ensure_ascii=False)
+    assert "x" * 600 not in dump, "SQL 明文超长不得进日志"
+    pre = (log.steps_detail or {}).get("pre") or []
+    assert pre and len(pre[0].get("sql_trunc") or "") <= 500
+    assert "***" in dump, "变量值应记掩码"
+    for banned in ("password", "http_headers", "secret"):
+        assert banned not in dump
+
+
+@pytest.mark.asyncio
+async def test_upsert_updates_existing_var(session):
+    """同项目同名变量已存在 → update 值并置 source=操作名（非新建）。"""
+    _, p = await _seed(session, "upsert")
+    session.add(BankVariable(project_id=p.id, name="tk", value="old",
+                             scope="project", source="手动"))
+    await session.commit()
+    _, op = await _seed_sqlite_op(
+        session, p, name="覆盖员",
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+    api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    rows = (await session.execute(
+        select(BankVariable).where(BankVariable.project_id == p.id,
+                                   BankVariable.name == "tk"))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].value == "v1" and rows[0].source == "覆盖员"
+
+
+@pytest.mark.asyncio
+async def test_post_budget_timeout_fails(session, monkeypatch):
+    """post 独立预算超时 → 按失败走 post_steps_failed（不 hang 住 mock）。"""
+    import asyncio as _asyncio
+
+    import app.routers.mock as _mock
+    import app.services.step_runner as _sr
+
+    async def _slow(op, ds, binds=None):
+        await _asyncio.sleep(0.3)
+        return {"rows": [], "row_count": 0}
+
+    monkeypatch.setattr(_sr, "execute_operation", _slow)
+    monkeypatch.setattr(_mock, "POST_STEPS_BUDGET_MS", 50)
+    _, p = await _seed(session, "budget")
+    op = BankOperation(project_id=p.id, name="慢操作", op_type="http_request",
+                       http_method="GET", http_url="http://example.com/")
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] == "post_steps_failed"
+
+
+@pytest.mark.asyncio
+async def test_bank_usage_covers_api_steps(session):
+    """bank-usage 同步 api 级 pre/post 引用（爆炸半径含 api 级）。"""
+    u, p = await _seed(session, "usage")
+    _, op = await _seed_sqlite_op(session, p, name="被引")
+    await _seed_api(session, p, pre_steps=[{"op_id": op.id}],
+                    post_steps=[{"op_id": op.id}])
+    async with _client() as c:
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-usage",
+                        headers=_bearer(u.username))
+    assert r.status_code == 200, r.text
+    used_by = r.json()["operations"][0]["used_by"]
+    # pre+post 各记一行，且标出 api 级（example_id 为空）
+    assert len(used_by) == 2
+    assert all(e["example_id"] is None for e in used_by)
+
+
+@pytest.mark.asyncio
+async def test_port_roundtrip_keeps_api_steps(session):
+    """port 导出/导入携带 api 级 pre/post（加缺失引用 warning）。"""
+    u, p = await _seed(session, "portsrc")
+    await _seed_api(session, p, path="/s",
+                    pre_steps=[{"op_id": 111}], post_steps=[{"op_id": 222}])
+    u2, p2 = await _seed(session, "portdst")
+    async with _client() as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/export",
+                         headers=_bearer(u.username))
+        assert r.status_code == 200, r.text
+        entry = r.json()["apis"][0]
+        assert entry["pre_steps"] == [{"op_id": 111}]
+        assert entry["post_steps"] == [{"op_id": 222}]
+        r2 = await c.post(
+            f"/api/v1/projects/{p2.id}/import", headers=_bearer(u2.username),
+            json={"data": r.json(), "conflict_strategy": "rename"})
+        assert r2.status_code == 200, r2.text
+        assert any("111" in w or "222" in w for w in r2.json()["warnings"])
+    got = (await session.execute(
+        select(Api).where(Api.project_id == p2.id))).scalars().all()
+    assert got and got[0].pre_steps == [{"op_id": 111}]
+    assert got[0].post_steps == [{"op_id": 222}]
+
+
+@pytest.mark.asyncio
+async def test_recycle_restore_keeps_api_steps(session):
+    """recycle 还原 api 快照携带 pre/post（老快照缺键 → None 兼容）。"""
+    from app.services.recycle import restore_api_from_snapshot
+
+    _, p = await _seed(session, "recycle")
+    snap = {"method": "GET", "path": "/r", "match_type": "exact",
+            "pre_steps": [{"op_id": 5}], "post_steps": [{"op_id": 6}],
+            "examples": []}
+    api = await restore_api_from_snapshot(session, p.id, snap, directory_id=0)
+    assert api.pre_steps == [{"op_id": 5}]
+    assert api.post_steps == [{"op_id": 6}]
+    old = {"method": "GET", "path": "/old", "examples": []}
+    api2 = await restore_api_from_snapshot(session, p.id, old, directory_id=0)
+    assert api2.pre_steps is None and api2.post_steps is None
+
+
+# ---------------------------------------------------------------------------
+# 边界 hardening（覆盖率/DoD 真缺口定向回归）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pre_steps_malformed_config_fail_closed(session):
+    """脏步骤配置（缺 op_id / fallback 非对象）→ pre_steps_failed，不 500 逃逸。"""
+    _, p = await _seed(session, "malformed")
+    api = await _seed_api(session, p, pre_steps=[{"noid": 1}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] == "pre_steps_failed"
+    assert r.json()["code"] == "bad_request"
+    log = await _last_log(session)
+    pre = (log.steps_detail or {}).get("pre") or []
+    assert pre and pre[0]["status"] == "failed" and "配置非法" in pre[0]["op_name"]
+    # fallback 非对象同样 fail-closed
+    api.pre_steps = [{"op_id": 1, "fallback": "nope"}]
+    await session.commit()
+    async with _client() as c:
+        r2 = await c.get(f"/mock/{p.code}/v")
+    assert r2.status_code == 500 and r2.json()["error"] == "pre_steps_failed"
+
+
+@pytest.mark.asyncio
+async def test_pre_db_query_without_datasource_fails(session):
+    """db_query 操作缺数据源 → pre_steps_failed（code=bad_request，明细记操作名）。"""
+    from app.models.bank_operation import BankOperation as _Op
+
+    _, p = await _seed(session, "nods")
+    op = _Op(project_id=p.id, name="无源查", op_type="db_query",
+             datasource_id=None, sql_text="SELECT 1", capture_rules=[])
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    body = r.json()
+    assert body["error"] == "pre_steps_failed" and body["code"] == "bad_request"
+    log = await _last_log(session)
+    pre = (log.steps_detail or {}).get("pre") or []
+    assert pre and pre[0]["op_name"] == "无源查" and pre[0]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_capture_scalar_struct_none_serialization(session):
+    """写回值序列化：int→str、list→JSON、缺失→None（bank 侧同值渲染）。"""
+    _, p = await _seed(session, "serdes")
+    _, op = await _seed_sqlite_op(
+        session, p, name="序列化员", sql="SELECT 1 AS n, 's' AS s",
+        rules=[{"var": "n", "path": "$.rows[0].n", "scope": "project"},
+               {"var": "rows", "path": "$.rows", "scope": "project"},
+               {"var": "nope", "path": "$.rows[9].x", "scope": "project"},
+               {"var": "n2", "path": "$.rows[0].n"}])
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    await _seed_example(session, api, body='{"n": "${vars.bank.n2}"}')
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    # bank 上下文保持原生类型；写回落库才序列化（int→str、list→JSON、缺失→None）
+    assert r.json() == {"n": 1}
+    rows = {v.name: v.value for v in (await session.execute(
+        select(BankVariable).where(BankVariable.project_id == p.id))).scalars().all()}
+    assert rows["n"] == "1"
+    assert json.loads(rows["rows"]) == [{"n": 1, "s": "s"}]
+    assert rows["nope"] is None
+
+
+@pytest.mark.asyncio
+async def test_upsert_integrity_retry_then_best_effort(session):
+    """并发撞唯一约束：回滚重试一次成功；屡败则 best-effort 放弃且不抛错。
+
+    注：用独立会话实例级 patch commit（类级 patch 会破坏 SQLAlchemy
+    greenlet 上下文，实测 MissingGreenlet），直接驱动 _upsert_project_writes。
+    """
+    from sqlalchemy.exc import IntegrityError as _IE
+
+    from app.db import SessionLocal
+    from app.routers.mock import _upsert_project_writes
+
+    _, p = await _seed(session, "retry")
+    writes = {"tk": {"value": "v1", "source": "重试员"}}
+
+    async with SessionLocal() as s2:
+        real_commit = s2.commit
+        calls = {"n": 0}
+
+        async def flaky_once():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise _IE("INSERT", {"x": 1}, Exception("Duplicate entry"))
+            return await real_commit()
+
+        s2.commit = flaky_once
+        await _upsert_project_writes(s2, p.id, writes)
+    row = (await session.execute(
+        select(BankVariable).where(BankVariable.project_id == p.id,
+                                   BankVariable.name == "tk"))).scalar_one_or_none()
+    assert row is not None and row.value == "v1" and row.source == "重试员"
+
+    async with SessionLocal() as s3:
+        async def always_fail():
+            raise _IE("INSERT", {"x": 1}, Exception("Duplicate entry"))
+
+        s3.commit = always_fail
+        # 写回是增值语义：屡败也不抛错（mock 侧照常 200 由调用链保证）
+        await _upsert_project_writes(s3, p.id, {"other": {"value": "x"}})
+
+
+@pytest.mark.asyncio
+async def test_post_response_binds_and_text_body(session):
+    """post 输入=响应 status/body：:response.status 可绑定；文本体截断进 binds；空体为 None。"""
+    _, p = await _seed(session, "respbind")
+    _, op = await _seed_sqlite_op(
+        session, p, name="响应读", sql="SELECT :response.status AS st",
+        rules=[{"var": "st", "path": "$.rows[0].st"}])
+    api = await _seed_api(session, p, method="POST", path="/v",
+                          post_steps=[{"op_id": op.id}])
+    ex = await _seed_example(session, api, body="status Logged",
+                             response_format="text")
+    async with _client() as c:
+        # 文本请求体：body_json 解析失败走 None（fail-open.bind 侧无 :request 占位）
+        r = await c.post(f"/mock/{p.code}/v", content="not-json{{{",
+                         headers={"Content-Type": "text/plain"})
+    assert r.status_code == 200, r.text
+    log = await _last_log(session)
+    post = (log.steps_detail or {}).get("post") or []
+    assert post and post[0]["captured_vars"] == ["st"]
+    assert post[0]["captured"] == {"st": "***"}
+    # 空体 post：resp_body=None，步骤照常跑
+    ex.response_body = ""
+    await session.commit()
+    async with _client() as c:
+        r2 = await c.post(f"/mock/{p.code}/v")
+    assert r2.status_code == 200, r2.text
+
+
+@pytest.mark.asyncio
+async def test_post_response_body_bind(session):
+    """text 响应体进 :response.body 绑定（4KB 截断语义：短体原值绑定）。"""
+    _, p = await _seed(session, "respbody")
+    _, op = await _seed_sqlite_op(
+        session, p, name="体读", sql="SELECT :response.body AS b",
+        rules=[{"var": "b", "path": "$.rows[0].b"}])
+    api = await _seed_api(session, p, method="POST", path="/v",
+                          post_steps=[{"op_id": op.id}])
+    await _seed_example(session, api, body="hi", response_format="text")
+    async with _client() as c:
+        r = await c.post(f"/mock/{p.code}/v", json={"k": "v"})
+    assert r.status_code == 200, r.text
+    assert r.text == "hi"
+    log = await _last_log(session)
+    post = (log.steps_detail or {}).get("post") or []
+    assert post and post[0]["captured_vars"] == ["b"]
+
+
+@pytest.mark.asyncio
+async def test_total_warn_logged(session, monkeypatch, caplog):
+    """前后置+渲染合计超预算 → warning（仅记录，不拦截，响应照常）。"""
+    import app.routers.mock as _mock
+
+    monkeypatch.setattr(_mock, "STEPS_TOTAL_WARN_MS", -1)
+    _, p = await _seed(session, "totalwarn")
+    api = await _seed_api(session, p)
+    await _seed_example(session, api)
+    with caplog.at_level(logging.WARNING, logger="app.routers.mock"):
+        async with _client() as c:
+            r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    assert "超预算" in caplog.text
+
+
+def test_response_placeholder_variants():
+    """bind 单元：:response.* 取值/缺失/非标量/非法名 + sqlite/postgres 方言 + 闸门不误杀。"""
+    from app.errors import AppError
+    from app.services.step_runner import bind_sql_params, validate_readonly_sql
+
+    ctx = {"query": {}, "headers": {}, "body": None, "path": "/v",
+           "method": "GET",
+           "response": {"status": 201, "body": {"user": {"id": 7}}}}
+    sql, params = bind_sql_params(
+        "SELECT * FROM t WHERE st=:response.status AND uid=:response.body.user.id",
+        ctx, "sqlite")
+    assert sql.count(":rb") == 2 and params == {"rb0": 201, "rb1": 7}
+    sql_pg, params_pg = bind_sql_params("SELECT :response.status", ctx, "postgres")
+    assert sql_pg == "SELECT $1" and params_pg == [201]
+    import pytest as _pt
+    with _pt.raises(AppError):
+        bind_sql_params("SELECT :response.nope", ctx)
+    with _pt.raises(AppError):
+        bind_sql_params("SELECT :response.body.user", ctx)  # 非标量
+    with _pt.raises(AppError):
+        bind_sql_params("SELECT :response.status", {"response": {}})
+    # 闸门：占位名含写关键字（body 的 key 叫 delete）不得误杀
+    assert validate_readonly_sql(
+        "SELECT * FROM t WHERE x=:response.body.delete").startswith("SELECT")
+
+
+@pytest.mark.asyncio
+async def test_executor_unexpected_exception_paths(monkeypatch):
+    """执行器非 AppError：必填向上传播（明细 failed），可选记 skipped + fallback。"""
+    from types import SimpleNamespace
+
+    from app.services import step_runner
+    from app.services.step_runner import execute_steps_detailed
+
+    async def boom(op, ds, binds=None):
+        raise RuntimeError("crashed")
+
+    monkeypatch.setattr(step_runner, "execute_operation", boom)
+    ruler = SimpleNamespace(name="op", op_type="db_query", sql_text="SELECT 1",
+                            http_url=None, capture_rules=[])
+
+    details: list = []
+    with pytest.raises(RuntimeError):
+        await execute_steps_detailed([(ruler, None)], [{"op_id": 1}],
+                                     details=details)
+    assert details and details[0]["status"] == "failed"
+    assert details[0]["error"].startswith("RuntimeError")
+    bank, _, details2 = await execute_steps_detailed(
+        [(ruler, None)], [{"op_id": 1, "required": False,
+                           "fallback": {"t": "fb"}}], details=[])
+    assert bank == {"t": "fb"} and details2[0]["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_port_invalid_api_steps_400(session):
+    """导入包 api 级步骤非法（非列表/超限）→ 400，不入库。"""
+    u, p = await _seed(session, "portbad")
+    async with _client() as c:
+        base = {"schema_version": 2, "directories": [], "apis": [
+            {"method": "GET", "path": "/a", "examples": []}]}
+        bad = json.loads(json.dumps(base))
+        bad["apis"][0]["pre_steps"] = "nope"
+        r = await c.post(f"/api/v1/projects/{p.id}/import",
+                         headers=_bearer(u.username),
+                         json={"data": bad, "conflict_strategy": "rename"})
+        assert r.status_code == 400
+        bad2 = json.loads(json.dumps(base))
+        bad2["apis"][0]["post_steps"] = [{"op_id": i} for i in range(11)]
+        r2 = await c.post(f"/api/v1/projects/{p.id}/import",
+                          headers=_bearer(u.username),
+                          json={"data": bad2, "conflict_strategy": "rename"})
+        assert r2.status_code == 400
+    assert (await session.execute(select(Api))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_oversized_write_value_skipped(session, caplog):
+    """超大写回值（>TEXT 上限）跳过该变量并 warning，不 500、不污染其他变量。"""
+    from app.db import SessionLocal
+    from app.routers.mock import MAX_WRITE_VALUE_CHARS, _upsert_project_writes
+
+    _, p = await _seed(session, "oversize")
+    big = "x" * (MAX_WRITE_VALUE_CHARS + 1)
+    with caplog.at_level(logging.WARNING, logger="app.routers.mock"):
+        async with SessionLocal() as s2:
+            await _upsert_project_writes(s2, p.id, {
+                "big": {"value": big, "source": "大写"},
+                "ok": {"value": "v", "source": "小写"},
+            })
+    rows = {v.name: v.value for v in (await session.execute(
+        select(BankVariable).where(BankVariable.project_id == p.id))).scalars().all()}
+    assert "big" not in rows and rows.get("ok") == "v"
+    assert "超" in caplog.text or "跳过" in caplog.text

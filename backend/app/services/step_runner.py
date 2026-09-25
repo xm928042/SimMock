@@ -18,8 +18,10 @@ ${vars.project.<name>}（见 build_default_context 的 vars 参数）。
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -64,7 +66,10 @@ def normalize_db_type(db_type: str | None) -> str:
 
 # 请求参数绑定占位：:request.query.id / :request.headers.x-token /
 # :request.body.user.id / :request.path / :request.method
+# 后置步骤扩展（0037）：:response.status / :response.body.<path>，输入为
+# 已渲染响应的状态码与 body（文本超 4KB 截断，调用方负责裁剪）。
 _BIND_RE = re.compile(r":request\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
+_BIND_RESPONSE_RE = re.compile(r":response\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
 
 
 def _resolve_bind_path(root: Any, dotted: str) -> Any:
@@ -91,11 +96,26 @@ def bind_sql_params(
     - sqlite   :rb0 具名风格（aiosqlite / sqlite3 paramstyle=named）
     - postgres $1/$2 位置风格（asyncpg 只认 $n；注意 asyncpg 不接受具名
       dict，只能按占位出现顺序传 list——params 在此返回 list）
+
+    后置扩展（0037）：ctx 可带 "response": {"status": int,
+    "body": 解析后对象/截断文本}，占位 :response.status /
+    :response.body[.path]；缺失或非标量同样 400。
     """
     params: dict[str, Any] = {}
     pg_values: list[Any] = []
     counter = [0]
     dialect = normalize_db_type(db_type)
+
+    def _emit(actual: Any) -> str:
+        key = f"rb{counter[0]}"
+        counter[0] += 1
+        if dialect == "postgres":
+            pg_values.append(actual)
+            return f"${len(pg_values)}"
+        params[key] = actual
+        if dialect == "sqlite":
+            return f":{key}"
+        return f"%({key})s"
 
     def _sub(m: re.Match) -> str:
         dotted = m.group(1)
@@ -118,18 +138,32 @@ def bind_sql_params(
                 ErrorCode.BAD_REQUEST,
                 f"绑定参数 :request.{dotted} 缺失或非标量，无法注入 SQL",
             )
-        key = f"rb{counter[0]}"
-        counter[0] += 1
-        if dialect == "postgres":
-            pg_values.append(actual)
-            return f"${len(pg_values)}"
-        params[key] = actual
-        if dialect == "sqlite":
-            return f":{key}"
-        return f"%({key})s"
+        return _emit(actual)
+
+    def _sub_response(m: re.Match) -> str:
+        """后置响应占位：:response.status / :response.body[.path]。"""
+        dotted = m.group(1)
+        head, _, rest = dotted.partition(".")
+        resp = (ctx or {}).get("response") or {}
+        if head == "status" and not rest:
+            actual = resp.get("status")
+        elif head == "body":
+            actual = _resolve_bind_path(resp.get("body"), rest) if rest else resp.get("body")
+        else:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"不支持的绑定占位 :response.{dotted}（仅支持 status/body）",
+            )
+        if actual is None or isinstance(actual, (dict, list)):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"绑定参数 :response.{dotted} 缺失或非标量，无法注入 SQL",
+            )
+        return _emit(actual)
 
     try:
         new_sql = _BIND_RE.sub(_sub, sql)
+        new_sql = _BIND_RESPONSE_RE.sub(_sub_response, new_sql)
     except AppError:
         raise
     if dialect == "postgres":
@@ -230,6 +264,8 @@ def validate_readonly_sql(sql: str) -> str:
     P0-2：闸门先剥离 :request.* 绑定占位再做关键字检查——占位名
     （如 :request.query.delete）只是参数名，不是 SQL 写操作。
     绑定值走驱动转义（cur.execute(sql, params)），永不拼进 SQL 文本。
+    后置扩展（0037）：:response.* 占位同样先剥离，占位名可能是响应
+    body 的任意 key（如 :response.body.delete），不剥离会被关键字误杀。
 
     方言适配（任务 B）：
     - SELECT/WITH 单语句语义三方言一致（WITH CTE 全放行）。
@@ -245,8 +281,8 @@ def validate_readonly_sql(sql: str) -> str:
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
         raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
-    # 先把 :request.* 占位替换成中性哨兵再检查，避免占位名含写关键字被误杀
-    gate_sql = _BIND_RE.sub("?", cleaned)
+    # 先把 :request.* / :response.* 占位替换成中性哨兵再检查，避免占位名含写关键字被误杀
+    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", cleaned))
     # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
     # （检查跑在剥离后的 skeleton 上：注释拆词如 INTO/**/OUTFILE 中的 /**/
     #   会被剥离为空格，skeleton 中 OUTFILE 前的注释消失，从而被 OUTFILE
@@ -749,6 +785,113 @@ async def execute_operation(
     raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op.op_type!r}")
 
 
+def mask_step_value(value: Any) -> str | None:
+    """变量值掩码（steps_detail 专用）：前 3 字符 + ***；短值全掩码。
+
+    口令/Key/headers 从不进入明细（调用方只传捕获值）；掩码是第二道防线，
+    保证即使捕获值本身敏感，日志里也只剩形状。
+    """
+    if value is None:
+        return None
+    s = value if isinstance(value, str) else json.dumps(
+        value, ensure_ascii=False, default=str)
+    return (s[:3] + "***") if len(s) > 3 else "***"
+
+
+async def execute_steps_detailed(
+    ops: list[tuple[BankOperation, DataSource | None]],
+    steps: list[dict] | None = None,
+    binds: dict[str, Any] | None = None,
+    *,
+    phase: str = "前置",
+    details: list[dict] | None = None,
+) -> tuple[dict[str, Any], dict[str, dict], list[dict]]:
+    """按序执行银行操作，返回 (bank, project_writes, details)。
+
+    - bank：scope=bank 的捕获，进 ${vars.bank.*}（同名后写覆盖先写）。
+    - project_writes：{变量名: {"value": 值, "source": 操作名}}，
+      调用方（mock 引擎）逐项 upsert bank_variables（同名后写覆盖先写）。
+    - details：每步一行合记明细 {op_name, ms, status, error?, captured_vars,
+      captured（掩码值）, sql_trunc?, url?}；口令/Key/headers 永不进，
+      SQL 超 500 字符截断。details 参数传入时原地填充（含失败步），
+      供调用方在 AppError 逃逸后仍能写日志。
+    - phase：仅影响错误文案（"前置"/"后置"）。
+    - REQ-048 降级语义不变：required=false 的步骤失败记 skipped、用
+      fallback 变量继续；默认 required=true 保持旧语义（抛错）。
+    """
+    bank: dict[str, Any] = {}
+    project_writes: dict[str, dict] = {}
+    out: list[dict] = details if details is not None else []
+    for i, (op, ds) in enumerate(ops):
+        cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
+        entry: dict[str, Any] = {
+            "op_name": op.name,
+            "ms": 0,
+            "status": "ok",
+            "captured_vars": [],
+            "captured": {},
+        }
+        # 明细只记形状：db 记 SQL 前 500 字符（绑定值走驱动转义，永不拼进
+        # SQL 文本，故截断体无注入值）；http 记配置 URL；http_headers、
+        # password_enc 等敏感字段永不触碰。getattr 防御：调用方可能传入
+        # 仅具 name/capture_rules 的 op-like（单元测试替身）。
+        _op_type = getattr(op, "op_type", None)
+        if _op_type == "db_query":
+            entry["sql_trunc"] = (getattr(op, "sql_text", None) or "")[:500]
+        elif _op_type == "http_request":
+            entry["url"] = getattr(op, "http_url", None)
+        t0 = time.perf_counter()
+        try:
+            result = await execute_operation(op, ds, binds)
+        except AppError as e:
+            entry["ms"] = int((time.perf_counter() - t0) * 1000)
+            if cfg.get("required", True):
+                entry["status"] = "failed"
+                entry["error"] = e.message
+                out.append(entry)
+                # REQ-020：必填步骤失败带上操作名，调用方一眼定位
+                raise AppError(e.code_enum, f"{phase}步骤#{i + 1}「{op.name}」失败：{e.message}")
+            entry["status"] = "skipped"
+            entry["error"] = e.message
+            out.append(entry)
+            logging.getLogger(__name__).warning(
+                "%s步骤 %r 执行失败已跳过（optional）：%s: %s",
+                phase, op.name, type(e).__name__, e)
+            fb = cfg.get("fallback") or {}
+            if isinstance(fb, dict):
+                bank.update(fb)
+            continue
+        except Exception as e:
+            entry["ms"] = int((time.perf_counter() - t0) * 1000)
+            entry["status"] = "failed"
+            entry["error"] = f"{type(e).__name__}: {e}"
+            out.append(entry)
+            if cfg.get("required", True):
+                raise
+            entry["status"] = "skipped"
+            logging.getLogger(__name__).warning(
+                "%s步骤 %r 执行失败已跳过（optional）：%s: %s",
+                phase, op.name, type(e).__name__, e)
+            fb = cfg.get("fallback") or {}
+            if isinstance(fb, dict):
+                bank.update(fb)
+            continue
+        entry["ms"] = int((time.perf_counter() - t0) * 1000)
+        bank_part, proj_part = split_captures(op.capture_rules, result)
+        bank.update(bank_part)
+        for _name, _value in proj_part.items():
+            project_writes[_name] = {"value": _value, "source": op.name}
+        entry["captured_vars"] = list(bank_part) + [
+            n for n in proj_part if n not in bank_part
+        ]
+        entry["captured"] = {
+            n: mask_step_value(bank_part.get(n, proj_part.get(n)))
+            for n in entry["captured_vars"]
+        }
+        out.append(entry)
+    return bank, project_writes, out
+
+
 async def execute_pre_steps(
     ops: list[tuple[BankOperation, DataSource | None]],
     steps: list[dict] | None = None,
@@ -761,32 +904,9 @@ async def execute_pre_steps(
 
     REQ-048 降级：steps[i] 可带 {"required": false, "fallback": {var: 值}}；
     可选步骤失败时记日志、用 fallback 变量继续；默认 required=true 保持旧语义。
+
+    （0037：本体委托 execute_steps_detailed；scope=project 的捕获不再进
+    bank，改由调用方经 project_writes 落库后重载 vars.project 可见。）
     """
-    bank: dict[str, Any] = {}
-    for i, (op, ds) in enumerate(ops):
-        cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
-        try:
-            result = await execute_operation(op, ds, binds)
-        except AppError as e:
-            if cfg.get("required", True):
-                # REQ-020：必填步骤失败带上操作名，调用方一眼定位
-                raise AppError(e.code_enum, f"前置步骤#{i + 1}「{op.name}」失败：{e.message}")
-            logging.getLogger(__name__).warning(
-                "前置步骤 %r 执行失败已跳过（optional）：%s: %s",
-                op.name, type(e).__name__, e)
-            fb = cfg.get("fallback") or {}
-            if isinstance(fb, dict):
-                bank.update(fb)
-            continue
-        except Exception as e:
-            if cfg.get("required", True):
-                raise
-            logging.getLogger(__name__).warning(
-                "前置步骤 %r 执行失败已跳过（optional）：%s: %s",
-                op.name, type(e).__name__, e)
-            fb = cfg.get("fallback") or {}
-            if isinstance(fb, dict):
-                bank.update(fb)
-            continue
-        bank.update(capture_values(result, op.capture_rules))
+    bank, _, _ = await execute_steps_detailed(ops, steps, binds, phase="前置")
     return bank

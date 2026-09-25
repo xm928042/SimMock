@@ -62,10 +62,14 @@ async def write_log(
     client_ip: str | None,
     matched_rule: str | None,
     delay_ms: int | None = None,
+    steps_detail: dict[str, Any] | None = None,
 ) -> RequestLog:
     """插入一条 request_logs（best-effort，绝不抛异常打断 mock 响应）。
 
     所有字段都从 mock 路由层调用时显式传入，避免本模块再做参数推导。
+    steps_detail（0037）：前后置步骤执行明细一行合记
+    {"pre": [...], "post": [...]}，单步 {op_name, ms, status, error?,
+    captured_vars, captured(掩码), sql_trunc?, url?}；无步骤时传 None。
     """
     log = RequestLog(
         project_id=project_id,
@@ -86,6 +90,7 @@ async def write_log(
         total_ms=(latency_ms or 0) + (delay_ms or 0),
         client_ip=client_ip,
         matched_rule=matched_rule,
+        steps_detail=steps_detail,
     )
     session.add(log)
     try:
