@@ -71,6 +71,11 @@ const router = createRouter({
           component: () => import('@/views/ApiDetailView.vue'),
         },
         {
+          path: 'vars',
+          name: 'workbench-vars',
+          component: () => import('@/views/ProjectVarsView.vue'),
+        },
+        {
           path: 'logs',
           name: 'workbench-logs',
           component: () => import('@/views/LogListView.vue'),

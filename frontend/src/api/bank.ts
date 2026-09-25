@@ -77,6 +77,9 @@ export interface BankVariable {
   value?: string | null
   scope: 'project'
   description?: string | null
+  /** 来源（只读；后端暂未返回时按“手动”展示） */
+  source?: string | null
+  updated_at?: string | null
 }
 
 // ---- 数据源 ----
@@ -134,8 +137,15 @@ export function getBankUsage(projectId: number) {
 }
 
 // ---- 变量 ----
-export function listVariables(projectId: number) {
-  return api.get<BankVariable[]>(`/api/v1/projects/${projectId}/bank-variables`)
+/**
+ * 变量列表：masked=true 时后端把 value 原位改写为掩码（前3+***，短值全掩码），
+ * 不另加字段；silent=true 时跳过全局错误 toast（调用方自己提示，如 查看明文 403）。
+ */
+export function listVariables(projectId: number, masked = false, silent = false) {
+  return api.get<BankVariable[]>(`/api/v1/projects/${projectId}/bank-variables`, {
+    params: masked ? { masked: true } : undefined,
+    silent,
+  })
 }
 export function createVariable(projectId: number, payload: Partial<BankVariable>) {
   return api.post<BankVariable>(`/api/v1/projects/${projectId}/bank-variables`, payload)
