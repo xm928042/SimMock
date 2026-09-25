@@ -126,9 +126,7 @@
           type="error"
           :closable="false"
           show-icon
-          :title="stepsFailedKind === 'post'
-            ? '后置步骤执行失败（post_steps_failed），详情见调用日志'
-            : '前置步骤执行失败（pre_steps_failed），详情见调用日志'"
+          :title="stepsFailedTitle"
         >
           <template #default>
             <el-button v-if="projectId" link type="primary" size="small" @click="jumpToLogs">查看调用日志</el-button>
@@ -742,6 +740,10 @@ function jumpToLogs() {
   open.value = false
   router.push({ name: 'workbench-logs', params: { id: props.projectId } })
 }
+/** 失败横条标题提进 computed，模板只剩单绑定 */
+const stepsFailedTitle = computed(() => stepsFailedKind.value === 'post'
+  ? '后置步骤执行失败（post_steps_failed），详情见调用日志'
+  : '前置步骤执行失败（pre_steps_failed），详情见调用日志')
 
 /** REQ-021：跳到本次命中的接口 */
 const router = useRouter()

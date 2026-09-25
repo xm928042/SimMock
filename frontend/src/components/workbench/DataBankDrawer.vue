@@ -44,18 +44,6 @@
           <el-table-column label="捕获" width="70">
             <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
           </el-table-column>
-          <el-table-column label="引用" width="120">
-            <template #default="{ row }">
-              <el-tooltip
-                v-if="opUsedBy(row.id).length"
-                :content="opUsedBy(row.id).map((u) => u.name).join('\n')"
-                placement="top"
-              >
-                <el-tag size="small" type="success">{{ opUsedBy(row.id).length }} 个模板</el-tag>
-              </el-tooltip>
-              <span v-else class="db-empty">未被引用</span>
-            </template>
-          </el-table-column>
           <el-table-column label="操作" width="150" fixed="right" align="center">
             <template #default="{ row }">
               <div class="ai-ops">
@@ -380,9 +368,6 @@ async function reload() {
 }
 /** REQ-049：引用计数（操作被哪些模板引用 / 变量被引用次数） */
 const usage = ref<BankUsage | null>(null)
-function opUsedBy(opId: number): { api_id: number; example_id: number; name: string }[] {
-  return usage.value?.operations.find((o) => o.op_id === opId)?.used_by || []
-}
 function varUseCount(name: string): number {
   return usage.value?.variables.find((v) => v.name === name)?.used_by_count || 0
 }
