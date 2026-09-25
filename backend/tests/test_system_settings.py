@@ -122,14 +122,20 @@ async def test_new_items_groups_and_validation(session):
             "ai_default_proxy",
             "ai_timeout_s",
             "ai_default_provider_id",
+            "http_allow_private",
+            "http_allowlist",
             "login_rate_limit",
             "jwt_expires_min",
         }
-        assert items["ai_timeout_s"]["group"] == "AI 出站安全"
-        assert items["ai_default_proxy"]["group"] == "AI 出站安全"
+        assert items["ai_timeout_s"]["group"] == "出站安全"
+        assert items["ai_default_proxy"]["group"] == "出站安全"
         assert items["ai_default_provider_id"]["group"] == "AI 出站安全"
         assert items["ai_default_provider_id"]["effective"] == ""
         assert items["ai_default_proxy"]["effective"] == ""
+        assert items["http_allow_private"]["group"] == "出站安全"
+        assert items["http_allow_private"]["effective"] is False
+        assert items["http_allowlist"]["group"] == "出站安全"
+        assert items["http_allowlist"]["effective"] == ""
         assert items["jwt_expires_min"]["group"] == "登录安全"
         assert items["ai_timeout_s"]["effective"] == 60
         assert items["login_rate_limit"]["effective"] == "10/minute"
@@ -317,3 +323,90 @@ async def test_env_forced_display_and_audit(session, monkeypatch):
     sys_logs = [l for l in logs if l.resource_type == "system_setting"]
     assert len(sys_logs) >= 2
     assert {l.resource_name for l in sys_logs} >= {"ai_timeout_s", "login_rate_limit"}
+
+
+async def test_http_allowlist_entry_validation():
+    """白名单条目三形态：IP/域名/CIDR 合法归一化；端口/scheme/空/超长非法。"""
+    from app.services.system_settings import parse_allowlist_entry
+
+    assert parse_allowlist_entry("192.168.1.50") == "192.168.1.50"
+    assert parse_allowlist_entry(" 10.0.0.0/8 ") == "10.0.0.0/8"
+    assert parse_allowlist_entry("Webhook.Internal") == "webhook.internal"
+    assert parse_allowlist_entry("localhost") == "localhost"
+    assert parse_allowlist_entry("::1") == "::1"
+    assert parse_allowlist_entry("hook.internal.") == "hook.internal"
+    for bad in [
+        "", "   ", "192.168.1.50:8080", "http://192.168.1.50/x",
+        "999.1.1.1", "10.0.0.0/33", "bad_host!", "-x.com", "a" * 254,
+    ]:
+        with pytest.raises(ValueError):
+            parse_allowlist_entry(bad)
+
+
+async def test_http_allowlist_set_and_effective(session, monkeypatch):
+    """白名单写路径：中文逗号归一化；非法整单拒；生效值 DB 优先、未存走 env。"""
+    from app.services.system_settings import get_effective_settings, set_setting
+
+    await _seed(session)
+    monkeypatch.delenv("MOCKAPI_HTTP_ALLOW_PRIVATE", raising=False)
+    monkeypatch.delenv("MOCKAPI_HTTP_ALLOWLIST", raising=False)
+    get_settings.cache_clear()
+    try:
+        r = await set_setting(session, "http_allow_private", "true", None)
+        assert r["effective"] is True and r["source"] == "db"
+        r = await set_setting(session, "http_allowlist", "192.168.1.50，10.0.0.0/8", None)
+        assert r["value"] == "192.168.1.50,10.0.0.0/8", r
+        r = await set_setting(session, "http_allowlist", "", None)
+        assert r["value"] == "" and r["effective"] == ""
+        with pytest.raises(ValueError):
+            await set_setting(session, "http_allowlist", "192.168.1.1:8080", None)
+        with pytest.raises(ValueError):
+            await set_setting(session, "http_allow_private", "maybe", None)
+
+        items = {i["key"]: i for i in await get_effective_settings(session)}
+        assert items["http_allow_private"]["effective"] is True
+        assert items["http_allow_private"]["source"] == "db"
+        assert items["http_allowlist"]["effective"] == ""
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_http_allowlist_env_fallback(session, monkeypatch):
+    """未保存沿用环境变量（source=env）；库里已保存优先于环境变量。"""
+    from app.services.system_settings import get_effective_settings, set_setting
+
+    await _seed(session)
+    monkeypatch.setenv("MOCKAPI_HTTP_ALLOW_PRIVATE", "1")
+    monkeypatch.setenv("MOCKAPI_HTTP_ALLOWLIST", "192.168.9.9")
+    get_settings.cache_clear()
+    try:
+        items = {i["key"]: i for i in await get_effective_settings(session)}
+        assert items["http_allow_private"]["effective"] is True
+        assert items["http_allow_private"]["source"] == "env"
+        assert items["http_allowlist"]["effective"] == "192.168.9.9"
+        assert items["http_allowlist"]["source"] == "env"
+        await set_setting(session, "http_allow_private", "false", None)
+        items = {i["key"]: i for i in await get_effective_settings(session)}
+        assert items["http_allow_private"]["effective"] is False
+        assert items["http_allow_private"]["source"] == "db"
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_http_allowlist_api_roundtrip(session):
+    """路由层：白名单合法值 200（走审计落库），带端口值 400 且无 500。"""
+    await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.put(
+            "/api/v1/system-settings/http_allowlist",
+            headers=_bearer("root"),
+            json={"value": "192.168.1.50"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["effective"] == "192.168.1.50"
+        r = await c.put(
+            "/api/v1/system-settings/http_allowlist",
+            headers=_bearer("root"),
+            json={"value": "192.168.1.1:8080"},
+        )
+        assert r.status_code == 400, r.text

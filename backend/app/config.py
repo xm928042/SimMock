@@ -94,6 +94,14 @@ class Settings(BaseSettings):
     ai_allow_private_urls: bool = Field(
         default=False, description="允许 AI 配置指向私网/环回地址（自托管 LLM 场景）"
     )
+    # 内网 HTTP 回调（模板 http_get/http_post、接口步骤请求）总开关与白名单；
+    # 仅管理员应配置，默认关闭（SSRF 防护）。库里已保存优先于环境变量。
+    http_allow_private: bool = Field(
+        default=False, description="允许内网 HTTP 回调进入白名单判定（默认全拦）"
+    )
+    http_allowlist: str = Field(
+        default="", description="HTTP 回调白名单，逗号分隔（IP/域名/CIDR）"
+    )
 
     # 是否启用 TLS（HTTPS）。生产内网部署建议开启；本地开发保持 false（HTTP）。
     tls_enabled: bool = Field(default=False, description="Enable HTTPS/TLS in container")

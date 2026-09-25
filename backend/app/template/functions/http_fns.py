@@ -14,11 +14,15 @@
 from __future__ import annotations
 
 import ipaddress
+import logging
 import socket
+import threading
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 # SSRF 阻断的私/保留网段清单。除 RFC1918 / 回环 / link-local 外，补封：
 # - 0.0.0.0/8            unspecified/local 源地址（可被利用探测）
@@ -66,7 +70,7 @@ def _is_private(host: str) -> bool:
 
 
 def _safe_url(url: str) -> bool:
-    """简单 SSRF 防护：只允许 http/https + 公网 host。"""
+    """SSRF 防护：只允许 http/https；公网 host 直通；私网 host 需总开关开且命中白名单。"""
     try:
         parsed = urlparse(url)
     except Exception:
@@ -75,7 +79,188 @@ def _safe_url(url: str) -> bool:
         return False
     if not parsed.hostname:
         return False
-    return not _is_private(parsed.hostname)
+    if _is_private(parsed.hostname):
+        if not is_http_private_allowed():
+            return False
+        return _is_allowlisted(parsed.hostname, get_http_allowlist())
+    return True
+
+
+_sync_engine = None
+_sync_engine_lock = threading.Lock()
+
+
+def _get_sync_engine():
+    """同步短会话用的独立引擎（同步模板路径无法复用 async SessionLocal）。
+
+    asyncio.run 在事件循环线程（mock.py 直接同步渲染）会抛 RuntimeError，
+    跨线程复用 async 引擎又有连接-loop 绑定问题；故从同名配置派生同步引擎：
+    mysql+aiomysql→mysql+pymysql，其余透传。进程内单例、线程安全。
+    """
+    global _sync_engine
+    if _sync_engine is None:
+        with _sync_engine_lock:
+            if _sync_engine is None:
+                from sqlalchemy import create_engine
+
+                from app.config import get_settings
+
+                url = get_settings().db_url
+                if url.startswith("mysql+aiomysql://"):
+                    url = "mysql+pymysql://" + url[len("mysql+aiomysql://"):]
+                elif url.startswith("sqlite+aiosqlite://"):
+                    url = "sqlite://" + url[len("sqlite+aiosqlite://"):]
+                kwargs: dict = {"pool_recycle": 300, "pool_size": 2, "max_overflow": 2}
+                if url.startswith("sqlite"):
+                    kwargs = {}
+                _sync_engine = create_engine(url, **kwargs)
+    return _sync_engine
+
+
+def _read_setting_sync(key: str) -> str | None:
+    """同步短会话读 system_setting.value；失败自愈建表（checkfirst）后重试一次。
+
+    仍失败返回 None（调用方 fail-closed），绝不抛异常。
+    """
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    from app.models.system_setting import SystemSetting
+
+    def _query():
+        with Session(_get_sync_engine()) as session:
+            return session.execute(
+                select(SystemSetting.value).where(SystemSetting.key == key)
+            ).scalar_one_or_none()
+
+    try:
+        return _query()
+    except Exception:
+        logger.warning("同步读系统设置 %s 失败，尝试自愈建表后重试", key, exc_info=True)
+    try:
+        with _get_sync_engine().begin() as conn:
+            SystemSetting.__table__.create(conn, checkfirst=True)
+        return _query()
+    except Exception:
+        logger.warning("同步读系统设置 %s 失败，fail-closed", key, exc_info=True)
+        return None
+
+
+def is_http_private_allowed() -> bool:
+    """内网回调总开关（同步短会话版，供同步模板路径调用）。
+
+    库里已保存优先，未保存沿用环境变量 MOCKAPI_HTTP_ALLOW_PRIVATE；
+    任何异常 fail-closed（False，保持 SSRF 防护）。
+    """
+    try:
+        stored = _read_setting_sync("http_allow_private")
+        if stored is not None:
+            from app.services.system_settings import parse_bool
+
+            return parse_bool(stored, False)
+        from app.config import get_settings
+
+        return bool(get_settings().http_allow_private)
+    except Exception:
+        logger.warning("读取 http_allow_private 失败，fail-closed", exc_info=True)
+        return False
+
+
+def get_http_allowlist() -> list[str]:
+    """读 HTTP 回调白名单（同步短会话版）。库里已保存优先，否则沿用环境变量。
+
+    非法条目 warning 后跳过（不整单拒绝）；任何异常 fail-closed（[]）。
+    """
+    try:
+        stored = _read_setting_sync("http_allowlist")
+        if stored is None:
+            from app.config import get_settings
+
+            stored = get_settings().http_allowlist
+        return _parse_allowlist_tolerant(stored)
+    except Exception:
+        logger.warning("读取 http_allowlist 失败，fail-closed", exc_info=True)
+        return []
+
+
+def _parse_allowlist(raw: str) -> list[str]:
+    """严格解析白名单原文（逗号/中文逗号分隔）；非法条目抛 ValueError。"""
+    from app.services.system_settings import parse_allowlist_entry
+
+    out = []
+    for part in (raw or "").replace("，", ",").split(","):
+        v = part.strip()
+        if v:
+            out.append(parse_allowlist_entry(v))
+    return out
+
+
+def _parse_allowlist_tolerant(raw: str) -> list[str]:
+    """判定时刻的容错解析：非法条目 warning 后跳过，不整单拒绝。"""
+    from app.services.system_settings import parse_allowlist_entry
+
+    out = []
+    for part in (raw or "").replace("，", ",").split(","):
+        v = part.strip()
+        if not v:
+            continue
+        try:
+            out.append(parse_allowlist_entry(v))
+        except ValueError:
+            logger.warning("HTTP 回调白名单忽略非法条目：%r", v)
+    return out
+
+
+def _resolve_ip(host: str):
+    """host 转 IP：字面量直接解析，否则 DNS；失败返回 None。"""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.ip_address(socket.gethostbyname(host))
+    except (socket.gaierror, ValueError):
+        return None
+
+
+def _is_allowlisted(host: str, allowlist: list[str]) -> bool:
+    """白名单命中判定：host 解析后 IP 与条目比对（IP 相等 / 网段包含 / 域名解析后相等）。
+
+    host 解析失败（DNS 失败）直接不放；非法条目跳过（先经统一校验，
+    语法非法连 DNS 都不发起）；端口不参与判定（调用方传 parsed.hostname，已去端口）。
+    """
+    if not host or not allowlist:
+        return False
+    hip = _resolve_ip(host.strip())
+    if hip is None:
+        return False
+    from app.services.system_settings import parse_allowlist_entry
+
+    for entry in allowlist:
+        e = (entry or "").strip()
+        if not e:
+            continue
+        try:
+            norm = parse_allowlist_entry(e)
+        except ValueError:
+            continue  # 非法条目跳过（写路径/tolerant 解析已 warning）
+        if "/" in norm:
+            try:
+                if hip in ipaddress.ip_network(norm, strict=False):
+                    return True
+            except TypeError:
+                continue  # v4/v6 混用不匹配，跳过该条
+            continue
+        try:
+            if hip == ipaddress.ip_address(norm):
+                return True
+            continue
+        except ValueError:
+            pass
+        eip = _resolve_ip(norm)
+        if eip is not None and hip == eip:
+            return True
+    return False
 
 
 def _normalize(response: httpx.Response) -> dict[str, Any]:
@@ -119,7 +304,13 @@ def http_request(
         except socket.gaierror:
             return None
         if _is_private(ip):
-            return None
+            # _safe_url 已放行的私网命中（白名单）在此复验：钉住的 IP 仍需命中名单，
+            # 否则视为 DNS 重绑到表外私网而拒绝
+            allowlist = get_http_allowlist()
+            if not _is_allowlisted(ip, allowlist) and not _is_allowlisted(
+                parsed.hostname, allowlist
+            ):
+                return None
         netloc = ip if parsed.port is None else f"{ip}:{parsed.port}"
         eff_url = urlunparse(
             (

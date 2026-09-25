@@ -3,13 +3,17 @@
 注册项（SETTING_DEFS，新增全局开关只加一行 + 前端自动渲染）：
 - ai_allow_private_urls: bool，允许 AI 出站指向私网/环回地址（自托管 LLM 场景）。
 - ai_timeout_s: int，AI 请求超时（秒），页面保存后优先于环境变量。
+- http_allow_private: bool，允许内网 HTTP 回调进入白名单判定（默认全拦）。
+- http_allowlist: str，HTTP 回调白名单（逗号分隔，IP/域名/CIDR）。
 - login_rate_limit: str，登录限流（N/minute|second|hour）。
 - jwt_expires_min: int，登录有效期（分钟），下次登录起生效。
 
 生效优先级：
 - ai_allow_private_urls：环境变量 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1 OR 库=true（任一放行即放行）；
   默认 false（SSRF 防护）。
-- 其余三项：库里已保存（source=db）即优先于环境变量/默认值（无需重启）；
+- http_allow_private / http_allowlist：库里已保存优先，未保存沿用同名环境变量
+  （MOCKAPI_HTTP_ALLOW_PRIVATE / MOCKAPI_HTTP_ALLOWLIST）；默认全拦（开关关或名单空）。
+- 其余四项：库里已保存（source=db）即优先于环境变量/默认值（无需重启）；
   未保存时沿用环境变量或默认值。
 
 缺表自愈：开发环境直接跑 uvicorn（没走 alembic）时表可能不存在，
@@ -19,7 +23,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import re
 
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError, OperationalError, ProgrammingError
@@ -40,7 +46,7 @@ SETTING_DEFS: dict[str, dict] = {
             "自托管 LLM（Ollama/vLLM）填内网地址时打开。默认关闭。"
             "环境变量=1 同样生效。"
         ),
-        "group": "AI 出站安全",
+        "group": "出站安全",
     },
     "ai_default_proxy": {
         "type": "str",
@@ -51,7 +57,7 @@ SETTING_DEFS: dict[str, dict] = {
             "无单配置代理时用此值，否则用环境变量。"
             "留空不走代理。"
         ),
-        "group": "AI 出站安全",
+        "group": "出站安全",
     },
     "ai_timeout_s": {
         "type": "int",
@@ -63,7 +69,7 @@ SETTING_DEFS: dict[str, dict] = {
             "已保存时覆盖单配置超时。"
             "调大适配自托管首 token 慢。"
         ),
-        "group": "AI 出站安全",
+        "group": "出站安全",
     },
     "ai_default_provider_id": {
         "type": "str",
@@ -75,6 +81,27 @@ SETTING_DEFS: dict[str, dict] = {
             "Key 优先用行托管，无才用环境变量。"
         ),
         "group": "AI 出站安全",
+    },
+    "http_allow_private": {
+        "type": "bool",
+        "default": "false",
+        "label": "允许内网回调",
+        "description": (
+            "打开后内网回调进入白名单判定，命中才放行。默认关闭。"
+            "库里已保存优先，未保存沿用环境变量。"
+        ),
+        "group": "出站安全",
+    },
+    "http_allowlist": {
+        "type": "str",
+        "default": "",
+        "placeholder": "如 192.168.1.50, 192.168.1.0/24（逗号分隔）",
+        "label": "HTTP 回调白名单",
+        "description": (
+            "IP/域名/CIDR 三形态，端口不参与判定。为空时一个不放。"
+            "非法条目保存时拒绝，判定时刻跳过。"
+        ),
+        "group": "出站安全",
     },
     "login_rate_limit": {
         "type": "str",
@@ -158,6 +185,41 @@ def parse_proxy_url(raw: str | None, label: str = "出口代理") -> str:
     return v
 
 
+# 单 label 主机名（允许单段如 localhost；多段需每段 1~63 字符、首尾非连字符）
+_DOMAIN_RE = re.compile(
+    r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)"
+    r"(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$"
+)
+
+
+def parse_allowlist_entry(raw: str) -> str:
+    """校验 HTTP 回调白名单单条目，返回规范化形态；非法抛 ValueError（路由层转 400）。
+
+    三形态：IP（如 192.168.1.50 / ::1）、网段（如 192.168.1.0/24）、
+    域名（如 webhook.internal，不含端口与 scheme，端口不参与判定）。
+    """
+    v = (raw or "").strip().rstrip(".")
+    if not v:
+        raise ValueError("白名单条目不能为空")
+    if len(v) > 253:
+        raise ValueError(f"白名单条目过长（最多 253 字符）：{v!r}")
+    if "/" in v:
+        try:
+            return str(ipaddress.ip_network(v, strict=False))
+        except ValueError:
+            raise ValueError(f"非法的网段：{v!r}（如 192.168.1.0/24）")
+    try:
+        return str(ipaddress.ip_address(v))
+    except ValueError:
+        pass
+    if re.fullmatch(r"[0-9.]+", v):
+        # 纯数字点分却不是合法 IP（如 999.1.1.1）：多为笔误，拒绝而非当域名存成死条目
+        raise ValueError(f"非法的 IP 地址：{v!r}")
+    if _DOMAIN_RE.match(v):
+        return v.lower()
+    raise ValueError(f"非法的白名单条目：{v!r}（应为 IP/域名/CIDR，不含端口）")
+
+
 def _is_missing_table(exc: Exception) -> bool:
     msg = str(exc).lower()
     return (
@@ -218,6 +280,10 @@ async def get_effective_settings(session: AsyncSession) -> list[dict]:
         stored = await get_stored_value(session, key)
         if key == "ai_allow_private_urls" and s.ai_allow_private_urls:
             effective, source = True, "env"
+        elif key == "http_allow_private" and stored is None and s.http_allow_private:
+            effective, source = True, "env"
+        elif key == "http_allowlist" and stored is None and s.http_allowlist:
+            effective, source = s.http_allowlist, "env"
         elif stored is not None:
             effective, source = _coerce(key, stored), "db"
         else:
@@ -258,6 +324,13 @@ async def set_setting(session: AsyncSession, key: str, value: str, user_id: int 
         effective = norm
     elif key == "ai_default_proxy":
         norm = parse_proxy_url(raw if isinstance(raw, str) else str(raw), "AI 全局默认出口代理")
+        effective = norm
+    elif key == "http_allowlist":
+        # 逗号分隔存库：逐条严格校验（非法整单 400），空串视为清空
+        text = raw if isinstance(raw, str) else str(raw)
+        norm = ",".join(
+            parse_allowlist_entry(p) for p in text.replace("，", ",").split(",") if p.strip()
+        )
         effective = norm
     else:
         # 当前注册表无其它 str 型：bool/int/专属分支已全覆盖，此为防御兜底
