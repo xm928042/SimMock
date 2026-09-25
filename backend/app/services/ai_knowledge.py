@@ -93,7 +93,7 @@ _BUILTIN_ENTRIES: list[dict] = [
         "anchor": "7.9",
         "title": "变量与数据银行",
         "keywords": ["vars.project", "vars.bank", "数据银行", "前置步骤", "捕获", "银行变量"],
-        "body": "- ${vars.project.xxx}：数据银行手动变量\n- ${vars.bank.xxx}：前置步骤（pre_steps）捕获的变量\n- 变量缺失返回 Undefined，建议 default() 兜底",
+        "body": "- ${vars.project.xxx}：数据银行手动变量\n- ${vars.bank.xxx}：前置步骤（pre_steps）捕获的变量\n- 后置仅 project 写回有效，bank 捕获仅记明细；变量缺失返回 Undefined，建议 default() 兜底",
     },
 ]
 

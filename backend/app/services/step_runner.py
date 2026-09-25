@@ -301,7 +301,7 @@ def validate_readonly_sql(sql: str) -> str:
         _reject("SQL 不允许 PROCEDURE 或 FOR UPDATE（只读查询不支持）")
     if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         _reject(
-            "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）"
+            "数据银行查询操作仅允许 SELECT 只读语句，如需写入请打开操作的允许写入开关（仅自建源）"
         )
     if _SQL_FORBIDDEN_RE.search(skeleton) or _SQL_REPLACE_INTO_RE.search(skeleton):
         _reject("SQL 中包含被禁止的写操作关键字")
@@ -417,6 +417,7 @@ def derive_count_sql(sql: str) -> tuple[str, int | None]:
     - 无 WHERE → 全表计数（调用方应提示全表写风险）
     - 顶层 LIMIT n → clamp=n（预览数不超过 n）
     - INSERT → 400（无 WHERE 语义，无法预览）
+    - UPDATE/DELETE 带 JOIN（多表更新）→ 400 多表更新不支持行数预览
     解析跑在原文上：表名保留反引号；WHERE 定位用顶层词扫描，
     字符串里的 WHERE 不干扰。
     """
@@ -444,6 +445,8 @@ def derive_count_sql(sql: str) -> tuple[str, int | None]:
     else:
         raise AppError(
             ErrorCode.BAD_REQUEST, "仅 UPDATE/DELETE 支持行数预览（INSERT 无条件可数）")
+    if any(w == "JOIN" and s >= rest_start for w, s, _ in words):
+        raise AppError(ErrorCode.BAD_REQUEST, "多表更新不支持行数预览")
     where_idx = next(
         (k for k, (w, s, _) in enumerate(words) if w == "WHERE" and s >= rest_start),
         None,

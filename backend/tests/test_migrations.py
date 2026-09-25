@@ -400,7 +400,7 @@ def test_0035_flatten_full_data_and_downgrade_gate():
             assert "备份" in str(e), str(e)
         else:
             raise AssertionError("downgrade 门禁未拦截（应存在系统域行/NULL Key）")
-        # 门禁中断后：0036 的无损逆转已执行（版本 0035），0035 的破坏性
+        # 门禁中断后（0037 在位）：0036 的无损逆转已执行（版本 0035），0035 的破坏性
         # 结构回退被拦下，数据无损
         with engine.begin() as conn:
             assert conn.execute(
@@ -553,3 +553,79 @@ async def _drop_mysql_db(db: str) -> None:
             await cur.execute(f"DROP DATABASE IF EXISTS `{db}`")
     finally:
         conn.close()
+
+
+def _load_0037_module():
+    """按文件路径加载 0037 迁移模块（版本号开头，常规 import 语法进不来）。"""
+    import importlib.util as _ilu
+
+    path = REPO_ROOT / "alembic" / "versions" / "0037_prestep_poststep.py"
+    spec = _ilu.spec_from_file_location("mig_0037", path)
+    assert spec is not None and spec.loader is not None
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_0037_merge_keeps_first_template_fields():
+    """0037 搬迁保字段：去重保留首个模板的 required/fallback（_merge_step_fields）。"""
+    mod = _load_0037_module()
+
+    first = {"op_id": 5, "required": False, "fallback": {"tk": "x"}}
+    dup = {"op_id": 5, "required": True}
+    assert mod._merge_step_fields(first) == first
+    assert mod._merge_step_fields({"op_id": 7}) == {"op_id": 7}
+    # 去重语义：首个胜出，后续同 op_id 丢弃（含其 required/fallback）
+    merged, seen = [], set()
+    for st in (first, dup, {"op_id": 9}):
+        oid = st.get("op_id")
+        if oid and oid not in seen:
+            seen.add(oid)
+            merged.append(mod._merge_step_fields(st))
+    assert merged == [first, {"op_id": 9}]
+
+
+def test_0037_parse_steps_rejects_scalar():
+    """0037 脏容忍：标量 JSON（数字/字符串/对象）一律跳过返 []。"""
+    mod = _load_0037_module()
+
+    assert mod._parse_steps("5") == []
+    assert mod._parse_steps('"op"') == []
+    assert mod._parse_steps('{"op_id": 1}') == []
+    assert mod._parse_steps("not json{{") == []
+    assert mod._parse_steps(None) == []
+    assert mod._parse_steps([{"op_id": 1}]) == [{"op_id": 1}]
+
+
+def test_0037_new_columns_exist_mysql():
+    """0037 新增列/表存在断言（MySQL）：apis pre/post、logs steps_detail、
+    variables source、operations is_write、presets last_test_ok/at、user_grants 表。
+
+    临时库 mockapi_0037tmp，不碰开发/生产库。
+    """
+    db = "mockapi_0037tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "head")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            def _cols(table: str) -> set[str]:
+                return {r[0] for r in conn.execute(text(
+                    f"SHOW COLUMNS FROM `{table}`")).fetchall()}
+
+            assert {"pre_steps", "post_steps"} <= _cols("mockplat_apis")
+            assert "steps_detail" in _cols("mockplat_request_logs")
+            assert "source" in _cols("mockplat_bank_variables")
+            assert "is_write" in _cols("mockplat_bank_operations")
+            assert {"last_test_ok", "last_test_at"} <= _cols(
+                "mockplat_datasource_presets")
+            assert "mockplat_datasource_user_grants" in _mysql_tables(conn)
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))

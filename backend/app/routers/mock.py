@@ -63,6 +63,9 @@ logger = logging.getLogger(__name__)
 # 后置步骤独立预算（0037）：整个 post 阶段（解析+执行，不含写回落库）上限，
 # 超时按失败走 post_steps_failed；mock 主链路不被单个慢操作 hang 住。
 POST_STEPS_BUDGET_MS = 5000
+# 前置步骤独立预算（与后置同值同模式）：解析+执行上限，
+# 超时转失败走 pre_steps_failed；mock 主链路不被慢前置 hang 住。
+PRE_STEPS_BUDGET_MS = POST_STEPS_BUDGET_MS
 # 前置+后置+渲染合计耗时超此阈值打 warning（仅记录，不拦截）。
 STEPS_TOTAL_WARN_MS = 8000
 # 后置输入的响应 body 上限：文本超 4KB 截断后再进 binds（防大响应灌进执行上下文）。
@@ -576,10 +579,19 @@ async def mock_entry(
     if pre_cfg:
         t_pre = time.perf_counter()
         try:
-            pre_bank, pre_writes = await _resolve_and_run_steps(
-                session, project.id, pre_cfg,
-                binds=_request_binds(), phase="前置", details=pre_details,
-            )
+            try:
+                pre_bank, pre_writes = await asyncio.wait_for(
+                    _resolve_and_run_steps(
+                        session, project.id, pre_cfg,
+                        binds=_request_binds(), phase="前置", details=pre_details,
+                    ),
+                    timeout=PRE_STEPS_BUDGET_MS / 1000,
+                )
+            except asyncio.TimeoutError:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"前置步骤执行超时（预算 {PRE_STEPS_BUDGET_MS}ms）",
+                )
             vars_ctx["bank"] = pre_bank
             if pre_writes:
                 await _upsert_project_writes(session, project.id, pre_writes)

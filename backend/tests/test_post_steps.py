@@ -1,6 +1,6 @@
 """任务3：Api 级 pre/post 步骤 + post_steps_failed + steps_detail 一行合记。
 
-TDD 红灯起点：test_post_failure_code 在无 post 链路时应 FAIL（200 而非 500）。
+历史注记：test_post_failure_code 曾在无 post 链路时 FAIL（200 而非 500），现链路已实现，常绿。
 """
 
 from __future__ import annotations
@@ -308,6 +308,34 @@ async def test_post_budget_timeout_fails(session, monkeypatch):
         r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 500
     assert r.json()["error"] == "post_steps_failed"
+
+
+@pytest.mark.asyncio
+async def test_pre_budget_timeout_fails(session, monkeypatch):
+    """前置独立预算超时 → 按失败走 pre_steps_failed（不 hang 住 mock）。"""
+    import asyncio as _asyncio
+
+    import app.routers.mock as _mock
+    import app.services.step_runner as _sr
+
+    async def _slow(op, ds, binds=None):
+        await _asyncio.sleep(0.3)
+        return {"rows": [], "row_count": 0}
+
+    monkeypatch.setattr(_sr, "execute_operation", _slow)
+    monkeypatch.setattr(_mock, "PRE_STEPS_BUDGET_MS", 50)
+    _, p = await _seed(session, "prebudget")
+    op = BankOperation(project_id=p.id, name="慢前置", op_type="http_request",
+                       http_method="GET", http_url="http://example.com/")
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] == "pre_steps_failed"
 
 
 @pytest.mark.asyncio

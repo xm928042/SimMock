@@ -34,7 +34,7 @@ depends_on = None
 
 
 def _parse_steps(raw):
-    """脏数据容忍解析：坏 JSON 行跳过（warning），不中断整库升级。"""
+    """脏数据容忍解析：坏 JSON/非列表标量行跳过（warning），不中断整库升级。"""
     if not raw:
         return []
     if isinstance(raw, list):
@@ -47,11 +47,27 @@ def _parse_steps(raw):
             return []
     if isinstance(raw, str):
         try:
-            return _j.loads(raw)
+            parsed = _j.loads(raw)
         except ValueError:
             logging.getLogger("alembic").warning("pre_steps 脏 JSON 行跳过: %r", raw[:80])
             return []
+        if not isinstance(parsed, list):
+            logging.getLogger("alembic").warning("pre_steps 非列表标量行跳过: %r", raw[:80])
+            return []
+        return parsed
     return []
+
+
+def _merge_step_fields(st: dict) -> dict:
+    """首个模板的步骤字段保留：op_id 必带，required/fallback 有则带上。
+
+    搬迁去重按 op_id，首个模板胜出（含降级配置）；已升级库无法重跑，
+    旧库缺 required/fallback 属预期（新库生效）。"""
+    out: dict = {"op_id": st.get("op_id")}
+    for k in ("required", "fallback"):
+        if k in st:
+            out[k] = st[k]
+    return out
 
 
 def upgrade():
@@ -71,6 +87,8 @@ def upgrade():
         sa.UniqueConstraint("preset_id", "project_id", "user_id"),
     )
     # 存量搬迁：同api下各模板pre_steps按sort_order合并去重，上限10，超限截断+warning
+    # 注：已升级库不受影响（搬迁只在 upgrade 时跑一次），新库生效；
+    # 去重保留首个模板的 required/fallback（见 _merge_step_fields）。
     conn = op.get_bind()
     for (api_id,) in conn.execute(sa.text("SELECT id FROM mockplat_apis")).fetchall():
         rows = conn.execute(sa.text("SELECT pre_steps FROM mockplat_api_examples WHERE api_id=:a ORDER BY sort_order, id"), {"a": api_id}).fetchall()
@@ -79,7 +97,7 @@ def upgrade():
             for st in _parse_steps(raw):
                 oid = (st or {}).get("op_id") if isinstance(st, dict) else None
                 if oid and oid not in seen:
-                    seen.add(oid); merged.append({"op_id": oid})
+                    seen.add(oid); merged.append(_merge_step_fields(st))
         if len(merged) > 10:
             logging.getLogger("alembic").warning("api %s pre_steps并集超限截断 %s->10", api_id, len(merged))
             merged = merged[:10]

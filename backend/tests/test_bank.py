@@ -519,6 +519,16 @@ def test_derive_count_sql_from_write():
     assert sql == "SELECT COUNT(*) AS _cnt FROM t WHERE id=2"
     with pytest.raises(AppError):
         derive_count_sql("INSERT INTO t (a) VALUES (1)")
+    # 多表更新（JOIN）不支持行数预览（UPDATE 为真实多表语法；
+    # DELETE 以顶层 JOIN 守卫为准，预览期先于执行拒绝）
+    with pytest.raises(AppError, match="多表更新不支持行数预览"):
+        derive_count_sql("UPDATE t JOIN u ON t.id=u.id SET t.a=1 WHERE t.id=2")
+    with pytest.raises(AppError, match="多表更新不支持行数预览"):
+        derive_count_sql("DELETE FROM t JOIN u ON t.id=u.id WHERE t.id=2")
+    # 子查询里的 JOIN 不在顶层，不误伤
+    sql, _ = derive_count_sql(
+        "UPDATE t SET a=1 WHERE id IN (SELECT id FROM u JOIN v ON u.id=v.id)")
+    assert sql.startswith("SELECT COUNT(*) AS _cnt FROM t WHERE")
 
 
 async def _mk_sqlite_file_db(tmp_path, name="w.db"):

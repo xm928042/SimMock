@@ -130,6 +130,7 @@ async def update_preset(session: SessionDep, _: AdminDep,
         # 联通标记保鲜：连接参数变更后旧测试结论失效，个人授权门重新关闭，
         # 直到再次测通（执行链不受影响——执行期只看授权有效性）。
         p.last_test_ok = False
+        p.last_test_at = None
     await session.commit()
     await session.refresh(p)
     return _read(p)
