@@ -412,7 +412,9 @@ function addStep() {
 @supports (container-type: inline-size) {
   .ad-steps-pane {
     container-type: inline-size;
-    --ad-col-key: clamp(200px, 26cqi, 420px);
+    /* 下限压到 140px：窄面板下「下拉 + 超时 + 4 图标」一行约需 422px，
+       下限定得过高就必然换行。cqi 让这一列随面板连续缩放，无需断点。 */
+    --ad-col-key: clamp(140px, 26cqi, 420px);
   }
 }
 .ad-steps-op { flex: 0 0 var(--ad-col-key); min-width: 0; }
@@ -609,5 +611,17 @@ function addStep() {
   font-size: 12px;
   line-height: 1.6;
   color: var(--el-text-color-secondary);
+}
+
+/* 窄面板：尾组换行后的对齐兜底。
+   必须放在样式表末尾——上面的 .ad-steps-tail{margin-left:auto} 与本规则
+   同优先级，写在它后面才会生效（先前放在前面被覆盖，实测 460px 下
+   margin-left 仍解析成 186px）。
+   只写 .ad-steps-tail 这类「容器的后代」：@container 查的是最近祖先容器，
+   给容器自己（.ad-steps-pane）写在这里永远不匹配。 */
+@container (max-width: 460px) {
+  /* 换行后不再靠 margin-left:auto 甩到最右（左边一大段空白、看着与步骤脱节），
+     缩进 28px 与下拉左缘对齐，让这一行读起来是上一步的延续 */
+  .ad-steps-tail { margin-left: 28px; }
 }
 </style>

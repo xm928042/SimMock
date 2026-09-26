@@ -30,16 +30,21 @@
         :disabled="disabled"
         @update:model-value="(v: string) => setCell(i, 'value', v)"
       />
-      <el-tooltip :content="rows.length > 1 ? '删除这一行' : '至少保留一行（清空即不生效）'" placement="top">
-        <span>
-          <button
-            type="button"
-            class="fb-list-del"
-            :disabled="disabled"
-            @click="removeRow(i)"
-          ><el-icon><Delete /></el-icon></button>
-        </span>
-      </el-tooltip>
+      <!-- 删除槽：只有多行时才显示垃圾桶，但 26px 的槽位始终占住。
+           槽位常驻是为了让「新增一行」横条在 1 行 / 多行两种状态下右缘都与
+           「值」输入框齐平（横条末尾的 .fb-list-add-gap 同宽）。 -->
+      <span class="fb-list-del-slot">
+        <el-tooltip v-if="rows.length > 1" content="删除这一行" placement="top">
+          <span>
+            <button
+              type="button"
+              class="fb-list-del"
+              :disabled="disabled"
+              @click="removeRow(i)"
+            ><el-icon><Delete /></el-icon></button>
+          </span>
+        </el-tooltip>
+      </span>
     </div>
     <!-- 「新增一行」做成通栏横条：放在与上面各行同一个 row 容器里，左缘与
          「变量名」齐；末尾补一个与删除按钮同宽的占位，右缘才和「值」输入框
@@ -134,6 +139,14 @@ watch(() => props.modelValue, (v) => { rows.value = toRows(v) })
 .fb-list-add { flex: 1 1 auto; display: flex; }
 .fb-list-add-btn { width: 100%; border-style: dashed; }
 .fb-list-add-gap { flex: 0 0 26px; }
+/* 删除槽：宽度恒为 26px（与按钮同宽），单行时不放按钮但保留占位，
+   保证「新增一行」横条右缘在 1 行 / 多行下都与「值」输入框齐平 */
+.fb-list-del-slot {
+  flex: 0 0 26px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
 .fb-list-del {
   border: 1px solid var(--mp-color-border-light, #eef0f3);
   background: #fff;
@@ -145,7 +158,6 @@ watch(() => props.modelValue, (v) => { rows.value = toRows(v) })
   justify-content: center;
   color: #909399;
   cursor: pointer;
-  flex: 0 0 auto;
 }
 .fb-list-del:not(:disabled):hover { color: #f56c6c; border-color: #f56c6c; }
 .fb-list-del:disabled { cursor: not-allowed; opacity: 0.5; }
