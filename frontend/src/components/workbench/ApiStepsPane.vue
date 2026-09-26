@@ -93,10 +93,8 @@
                 ><el-icon><VideoPlay /></el-icon></button>
               </span>
             </el-tooltip>
-            <!-- 开启态用实心图标 + 不挂 tooltip：
-                 ① 细线条 CircleCheck 在 26px 按钮里是白描边，缩放一糊就看不见，
-                    实心图标在蓝底上是整块白，任何缩放下都清楚；
-                 ② tooltip 弹在按钮正上方会压住图标，而填充蓝底本身已自明。 -->
+            <!-- 开启态不挂 tooltip：勾已染蓝、一眼可辨，再弹一层只会压住图标。
+                 关着的状态才需要解释这个开关是干什么的。 -->
             <el-tooltip
               v-if="step.required !== false"
               :content="canEdit ? '失败继续：这一步失败时跳过（用兜底变量）而不是整单 500' : readonlyTip"
@@ -431,10 +429,13 @@ function addStep() {
   background: #f5f7fa;
 }
 .ad-steps-iconbtn:not(:disabled):hover { color: var(--mp-color-primary, #409eff); border-color: var(--mp-color-primary, #409eff); }
+/* 开启态：白框不变，只把勾染成蓝色。
+   不要反过来做成「蓝底白勾」——用户明确要求白框蓝勾；且实心勾在白底上
+   比白勾在蓝底上更醒目（细白线在深底小尺寸下发虚）。 */
 .ad-steps-iconbtn--on {
-  color: #fff;
-  background: var(--mp-color-primary, #409eff);
-  border-color: var(--mp-color-primary, #409eff);
+  color: var(--mp-color-primary, #409eff);
+  background: #fff;
+  border-color: var(--mp-color-border-light, #eef0f3);
 }
 /* 试运行中：转圈提示（与抽屉里 runningId 的 loading 态一致） */
 .ad-steps-iconbtn--busy { color: var(--mp-color-primary, #409eff); }
