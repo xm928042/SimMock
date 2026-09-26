@@ -2,7 +2,8 @@
 
 > 目标：把「凡是预览正文的地方」统一成响应模板响应预览那一套形态 —— 行号 + 三角折叠 +
 > JSON/XML/HTML/纯文本自适应。不新增渲染器，只有一个渲染内核 + 一个共用深底盒子。
-> 范围：11 处预览（B1–B11）。已达标的三处（A1–A3）结构不动。
+> 范围：14 处预览（裸 pre 的 B1–B11 + 已达标的 A1–A3 的盒子）。
+> JsonTreeView 的树渲染逻辑一行不动。
 
 ## 1. 背景
 
@@ -37,11 +38,19 @@
 | B10 | `frontend/src/components/workbench/AiAssistDrawer.vue:112,116,122,124,193` | 浅底 `.aa-pre` / `.aa-gen-node-preview` | 推理 / 流式输出 / 样例输出 `format="text"`；模板草稿 `format="auto"`；流式两处固定 `max-height` |
 | B11 | `frontend/src/components/workbench/LogDetailDrawer.vue:85` | 浅底 `.raw-box` 全量 JSON | `format="auto"` |
 
-### 2.2 不动（A1–A3）
+### 2.2 已达标的三处（A1–A3）：树渲染不动，盒子统一
 
 `ExampleEditor.vue:371-385` 响应预览的 json/xml/html 三分支、`TryRunner.vue:155` 试一试响应体、
-`LogDetailDrawer.vue` 请求/响应 Body —— 结构一行不改。它们靠 §3.1 的内核增强自动受益
-（text 分支有行号了），不需要重写。
+`LogDetailDrawer.vue` 请求/响应 Body —— **`JsonTreeView` 的用法与 props 一行不改**
+（它们已通过 §3.1 的内核增强在 text 分支受益）。但**外层盒子统一换成 `BodyPreviewBox`**：
+
+- A1 三个分支：`.preview-box` → 盒子（样式照抄自它，视觉零变化；重复 CSS 删除）。
+  html 分支的「源码 + 预览」头部进 `head` 插槽。
+- A2 `.sr-body-wrap`（`#1e1e1e`）→ 盒子。
+- A3 body wrapper（`#1e1e1e`）→ 盒子。
+
+不改盒子的话，A2/A3 的 `#1e1e1e` 与其余处的 `#262626` 就是两套深色 —— 与「全都改、
+照抄响应预览」的裁定冲突。
 
 ### 2.3 非目标
 
@@ -72,7 +81,11 @@
    所以行号列位置、字号、行高与树完全对齐。
 4. 行数 > 5000 时退回现在这个单块 `<pre>`，并在 note 里加「行数过多，仅原文展示」。
 5. 文本为空或全空白时**不切行**（走原单块 `<pre>`）：否则会出现「只有一个行号、
-   没有内容」的怪块。切行判据是 `fallbackSlice.text.split('\n').length`。
+   没有内容」的怪块。
+6. **行数判据取 `fallbackHtml.split('\n').length`（着色后的行数），不能取原文行数**：
+   `highlightBody` 嗅探到 `<` 开头会走 `highlightXml` → `formatXml`，而 `formatXml`
+   会把标签树**重排成多行**（一个单行 `<a><b>x</b></a>` 能变成 3 行）。按原文判 5000 行，
+   着色后可能几万行，上限就漏了。
 
 **为什么不能简单按 `\n` 切 HTML**：`highlightXml` 的注释正则是 `(&lt;!--[\s\S]*?--&gt;)`，
 多行 XML 注释会产出一个**跨行**的 `<span class="xk-cmt">`。直接切会切出未闭合标签。
@@ -126,7 +139,19 @@ props:
   emptyText?: string = '（空）'
 slot:
   head                                       // 盒子内顶部附加内容（响应预览 HTML 分支的「源码 + 预览」按钮）
+根元素类名：.mp-body-box（固定，供宿主写并排布局）
 ```
+
+**并排布局怎么写**：盒子要与兄弟元素并排时（B8 的左右两栏、B9 的 `-`/`+` 符号旁、
+A3 的请求/响应两栏），宿主在自己的 scoped 样式里写
+
+```css
+.mp-body-box { flex: 1; min-width: 0; }
+```
+
+即可命中 —— Vue 会把父 scope id 打到子组件根元素上，不需要 `:deep`。
+（说明：`flex: 1` 在 B6 响应预览里是**多余**的，因为那两个宿主要么非 flex、要么高度 auto；
+但在 B8/B9/A3 这种真并排的容器里是必需的。两种情况都要写清，否则实现时容易照抄错。）
 
 职责边界（避免职责漂移）：
 
@@ -154,6 +179,8 @@ slot:
 - `onRunOp` 里已有 `row`（`BankOperation`）与 `runOperation` 返回的 `data`
   （`{op_type, result, capture}`），直接调
   `buildStepTestResult(row, -1, ms, data)`（`stepIdx` 传 -1，此处不按步号展示）。
+- `ms` 现状没测：`onRunOp` 里用 `performance.now()` 包住 `runOperation` 调用，
+  与 `ExampleEditor.onTestStep` 同口径。
 - 弹窗结构：标题「试运行结果」→ 捕获变量 tags（现状保留）→ 状态摘要行
   （`操作名 · 成功 · {r.status} · {r.ms}ms`，措辞与步骤预览头一致）→ 盒子。
 - 副作用（有意为之）：正文从「全量 `formatJson(result)`」变为「http 操作只显示 body +
@@ -271,8 +298,9 @@ slot:
 - `frontend/src/components/workbench/ApiStepsPane.vue`
 - `frontend/src/components/workbench/DataBankDrawer.vue`
 - `frontend/src/components/workbench/FunctionLibrary.vue`
+- `frontend/src/components/workbench/TryRunner.vue`（A2 盒子统一）
 - `frontend/src/components/workbench/ExampleEditor.vue`
 - `frontend/src/components/workbench/AiAssistDrawer.vue`
-- `frontend/src/components/workbench/LogDetailDrawer.vue`
+- `frontend/src/components/workbench/LogDetailDrawer.vue`（A3 盒子 + B11）
 - `frontend/src/components/AuditDiff.vue`
 - `docs/user-manual.md`
