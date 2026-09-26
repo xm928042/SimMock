@@ -436,13 +436,17 @@
             <template #label>
               <span>前置步骤({{ (props.apiPreSteps || []).length }})</span>
             </template>
-        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" @edit-op="onEditStepOp" />
+        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly"
+          :results="stepTestResults.pre" :testing-step-idx="testingStepIdx.pre"
+          @manage-bank="openBank" @edit-op="onEditStepOp" @test-step="(opId: number, i: number) => onTestStep('pre', opId, i)" />
           </el-tab-pane>
           <el-tab-pane name="post" :lazy="true">
             <template #label>
               <span>后置步骤({{ (props.apiPostSteps || []).length }})</span>
             </template>
-        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" @edit-op="onEditStepOp" />
+        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly"
+          :results="stepTestResults.post" :testing-step-idx="testingStepIdx.post"
+          @manage-bank="openBank" @edit-op="onEditStepOp" @test-step="(opId: number, i: number) => onTestStep('post', opId, i)" />
           </el-tab-pane>
         </el-tabs>
       </section>
@@ -557,6 +561,7 @@ import {
 import {
   aiStatus,
   listOperations,
+  runOperation,
   type BankOperation,
 } from '@/api/bank'
 import {
@@ -582,6 +587,8 @@ import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import ApiStepsPane from './ApiStepsPane.vue'
+import type { StepTestResult } from './ApiStepsPane.vue'
+import { confirmWriteRun } from '@/utils/bankWriteGuard'
 import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
@@ -813,6 +820,64 @@ async function loadBankOps() {
     /* 拦截器已提示 */
   }
 }
+/** 步骤试运行结果：按步号存，重跑同一步覆盖旧结果；父级持有，两个页签各自一份 */
+const stepTestResults = ref<Record<'pre' | 'post', StepTestResult[]>>({ pre: [], post: [] })
+const testingStepIdx = ref<Record<'pre' | 'post', number | null>>({ pre: null, post: null })
+
+/**
+ * 试运行某一步引用的操作，结果进本区间的公共预览框（不弹窗）。
+ * 写操作先过红框确认——与数据银行抽屉的「试运行」同一条闸门
+ * （confirmWriteRun 抽到 utils/bankWriteGuard 共用，避免两处实现漂移）。
+ */
+async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) {
+  const pid = props.projectId
+  if (!pid || props.readonly) return
+  const op = bankOps.value.find((o) => o.id === opId)
+  if (!op) {
+    ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
+    return
+  }
+  if (op.op_type === 'db_query' && op.is_write) {
+    if (!(await confirmWriteRun(pid, op))) return
+  }
+  testingStepIdx.value = { ...testingStepIdx.value, [phase]: stepIdx }
+  const t0 = performance.now()
+  try {
+    const { data } = await runOperation(pid, opId)
+    const ms = Math.round(performance.now() - t0)
+    upsertResult(phase, {
+      stepIdx,
+      opName: op.name || `#${opId}`,
+      ok: true,
+      ms,
+      body: JSON.stringify(data, null, 2),
+    })
+  } catch (e: any) {
+    const ms = Math.round(performance.now() - t0)
+    upsertResult(phase, {
+      stepIdx,
+      opName: op.name || `#${opId}`,
+      ok: false,
+      ms,
+      // 失败文案只取首句：axios 拦截器已经弹过 toast，这里不再整页倾倒
+      body: e?.response?.data?.message || e?.message || '试运行失败',
+    })
+  } finally {
+    testingStepIdx.value = { ...testingStepIdx.value, [phase]: null }
+  }
+}
+/** 同一步重跑覆盖旧结果，其余步骤的结果保留（用户要对比多步） */
+function upsertResult(phase: 'pre' | 'post', r: StepTestResult) {
+  const rest = stepTestResults.value[phase].filter((x) => x.stepIdx !== r.stepIdx)
+  stepTestResults.value = {
+    ...stepTestResults.value,
+    [phase]: [...rest, r].sort((a, b) => a.stepIdx - b.stepIdx),
+  }
+}
+function clearTestResults(phase: 'pre' | 'post') {
+  stepTestResults.value = { ...stepTestResults.value, [phase]: [] }
+}
+
 /** 前后置页签里的「管理数据银行」：开抽屉并重拉一次，保证下拉是最新操作列表 */
 function openBank() {
   if (props.readonly) return
