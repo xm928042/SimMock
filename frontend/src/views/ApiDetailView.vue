@@ -1356,14 +1356,19 @@ function onDragEnd() {
 
 /* ===== 页头 v2（方案 A：身份行 + 三栏） ===== */
 .ad-header--v2 { padding: 12px 16px; }
-.ad-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ad-title-row {
+  display: grid;
+  grid-template-columns: auto minmax(120px, 1.3fr) auto minmax(140px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
 .path-input--mono :deep(.el-input__inner) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 700;
 }
-.ad-name-wrap { flex: 1 1 220px; min-width: 200px; display: flex; }
-.ad-name-wrap .el-input { flex: 1; }
-.ad-save-zone { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.ad-name-wrap { display: flex; min-width: 0; }
+.ad-name-wrap .el-input { flex: 1; min-width: 0; }
+.ad-save-zone { display: flex; align-items: center; gap: 8px; justify-self: end; }
 .ad-desc-row { margin-top: 8px; }
 .ad-desc-input :deep(.el-input__wrapper) { box-shadow: none; background: transparent; }
 .ad-desc-input :deep(.el-input__wrapper):hover { box-shadow: 0 0 0 1px var(--mp-color-border) inset; background: var(--mp-color-bg-soft, #f7f8fa); }

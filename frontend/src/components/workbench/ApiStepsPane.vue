@@ -47,16 +47,23 @@
             @change="(id: number) => { step.op_id = id }"
           >
             <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
-              :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
+              :label="`#${op.id} ${op.name} · ${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}`" />
           </el-select>
           <el-tooltip v-if="canEdit && opById(step.op_id)" content="编辑这个操作" placement="top">
-            <button type="button" class="ad-steps-opname" @click="emit('edit-op', step.op_id)">
-              {{ opById(step.op_id)?.name }}
-            </button>
+            <span>
+              <button
+                type="button"
+                class="ad-steps-iconbtn"
+                :disabled="!canEdit"
+                @click="emit('edit-op', step.op_id)"
+              ><el-icon><Edit /></el-icon></button>
+            </span>
           </el-tooltip>
-          <span v-else class="ad-steps-opname ad-steps-opname--plain">
-            {{ opById(step.op_id)?.name || `#${step.op_id}（已删除）` }}
-          </span>
+          <el-tooltip v-else-if="!opById(step.op_id)" :content="`操作 #${step.op_id} 已被删除，请重新选择`" placement="top">
+            <span class="ad-steps-opname ad-steps-opname--plain ad-steps-opname--missing">
+              #{{ step.op_id }} 已删除
+            </span>
+          </el-tooltip>
           <div class="ad-steps-tail">
             <div class="ad-steps-timeout">
               <el-tooltip content="单步超时：这一步自己最多跑多久，默认 10 秒" placement="top">
@@ -86,9 +93,10 @@
                 ><el-icon><VideoPlay /></el-icon></button>
               </span>
             </el-tooltip>
-            <!-- 开启态不挂 tooltip：填充蓝底本身已自明，再弹一层只会挡住图标
-                 （tooltip 默认在按钮正上方，正好压住图标与行内其它控件）。
-                 关着的状态才需要解释这个开关是干什么的。 -->
+            <!-- 开启态用实心图标 + 不挂 tooltip：
+                 ① 细线条 CircleCheck 在 26px 按钮里是白描边，缩放一糊就看不见，
+                    实心图标在蓝底上是整块白，任何缩放下都清楚；
+                 ② tooltip 弹在按钮正上方会压住图标，而填充蓝底本身已自明。 -->
             <el-tooltip
               v-if="step.required !== false"
               :content="canEdit ? '失败继续：这一步失败时跳过（用兜底变量）而不是整单 500' : readonlyTip"
@@ -104,15 +112,15 @@
                 ><el-icon><CircleCheck /></el-icon></button>
               </span>
             </el-tooltip>
-            <span v-else>
-              <button
-                type="button"
-                class="ad-steps-iconbtn ad-steps-iconbtn--on"
-                :disabled="!canEdit"
-                :aria-pressed="true"
-                @click="toggleOptional(step)"
-              ><el-icon><CircleCheck /></el-icon></button>
-            </span>
+            <button
+              v-else
+              type="button"
+              class="ad-steps-iconbtn ad-steps-iconbtn--on"
+              :disabled="!canEdit"
+              :aria-pressed="true"
+              title="已开启失败继续，点一下关闭"
+              @click="toggleOptional(step)"
+            ><el-icon><CircleCheckFilled /></el-icon></button>
             <el-tooltip :content="canEdit ? '移除这一步' : readonlyTip" placement="top">
               <span>
                 <button
@@ -159,8 +167,10 @@
         :aria-expanded="!previewCollapsed"
         @click="previewCollapsed = !previewCollapsed"
       >
-        {{ previewCollapsed ? '▸' : '▾' }} 步骤预览
+        <el-icon class="ad-steps-caret" :class="{ 'is-folded': previewCollapsed }"><ArrowRight /></el-icon>
+        <span>步骤预览</span>
         <span v-if="results.length" class="ad-steps-preview-count">{{ results.length }}</span>
+        <span class="ad-steps-preview-fold">{{ previewCollapsed ? '展开' : '折叠' }}</span>
       </button>
       <div v-show="!previewCollapsed" class="ad-steps-preview-body">
         <p v-if="!results.length" class="ad-steps-preview-hint">点步骤上的 ▷ 试运行，结果按步骤显示在这里。</p>
@@ -169,7 +179,8 @@
             <span class="ad-steps-preview-step">第 {{ r.stepIdx + 1 }} 步</span>
             <span class="ad-steps-preview-op">{{ r.opName }}</span>
             <span class="ad-steps-preview-status" :class="r.ok ? 'is-ok' : 'is-fail'">{{ r.ok ? '成功' : '失败' }}</span>
-            <span class="ad-steps-preview-kind">{{ r.status }}</span>
+            <!-- 失败时 status 已被徽标表达，这里不再重复一遍（曾出现两个「失败」） -->
+            <span v-if="r.ok" class="ad-steps-preview-kind">{{ r.status }}</span>
             <span class="ad-steps-preview-ms">{{ r.ms }}ms</span>
           </div>
           <!-- highlightBody 先 escapeHtml 再套自己的 span，外部响应体经它处理后
@@ -184,7 +195,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { CircleCheck, Collection, Delete, Plus, VideoPlay } from '@element-plus/icons-vue'
+import { ArrowRight, CircleCheck, CircleCheckFilled, Collection, Delete, Edit, Plus, VideoPlay } from '@element-plus/icons-vue'
 import type { ApiStep } from '@/api/apis'
 import type { BankOperation } from '@/api/bank'
 import HelpIcon from '@/components/common/HelpIcon.vue'
@@ -390,30 +401,16 @@ function addStep() {
   flex: 0 0 auto;
   margin-left: auto;
 }
-/* 操作名：可点时是链接态，悬停有下划线；只读时退化为静态文本。
-   不参与伸缩（flex:0 1 auto）——让它 grow 会把右侧「超时 + 图标」顶出老远，
-   中间留一段空白；右边的间距交给 .ad-steps-tail 的 margin-left:auto。 */
-.ad-steps-opname {
-  border: 0;
-  background: none;
-  padding: 0;
-  font-size: 13px;
-  color: var(--mp-color-primary, #409eff);
-  cursor: pointer;
-  text-align: left;
+/* 操作名不再单独显示：下拉里已经是「#id 名称 · 类型」，再挂一个同名链接
+   等于同一个名字出现两次（用户反馈「看不懂为什么要这些」）。
+   这里只保留「操作已删除」的异常态提示。 */
+.ad-steps-opname--plain {
+  color: #909399;
+  font-size: 12px;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.ad-steps-opname:hover { text-decoration: underline; }
-.ad-steps-opname--plain {
-  color: #606266;
-  cursor: default;
-}
-.ad-steps-opname--plain:hover { text-decoration: none; }
+.ad-steps-opname--missing { color: #e6a23c; }
 /* 图标按钮：替代原先的「失败继续」勾选框与「移除」文字按钮 */
 .ad-steps-iconbtn {
   border: 1px solid var(--mp-color-border-light, #eef0f3);
@@ -479,16 +476,31 @@ function addStep() {
   padding: 8px 10px;
   color: #d4d4d4;
 }
+/* 折叠开关做得显眼：整行可点、带 hover 底色、箭头会转 90°。
+   之前是 12px 浅蓝小字 + ▸/▾ 字符，太弱，看着不像能点。 */
 .ad-steps-preview-toggle {
   background: none;
   border: 0;
   color: #9cdcfe;
   cursor: pointer;
-  font-size: 12px;
-  padding: 0;
-  display: inline-flex;
+  font-size: 13px;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: 4px;
+  display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
+  text-align: left;
+}
+.ad-steps-preview-toggle:hover { background: #2a2a2a; }
+.ad-steps-caret { transition: transform 0.15s ease; }
+.ad-steps-caret.is-folded { transform: rotate(0deg); }
+.ad-steps-caret:not(.is-folded) { transform: rotate(90deg); }
+.ad-steps-preview-fold {
+  margin-left: auto;
+  font-size: 12px;
+  color: #8b949e;
 }
 .ad-steps-preview-count {
   background: #3e3e3e;

@@ -174,25 +174,33 @@
       ></div>
 
       <section class="wb-main">
-        <!-- REQ-063：窄屏下目录收成浮层，此按钮重新打开 -->
-        <button
-          v-if="isNarrow && !isLogActive && !sideOverlayOpen"
-          class="wb-dir-fab"
-          @click="sideOverlayOpen = true"
+        <!-- 目录 / 收起模板 两个入口并排放一行：原先是两个各自 block 的浮层按钮，
+             会各占满一行、把内容整体往下推（用户反馈排版不合理）。
+             仍限窄屏：宽屏侧栏常驻，没有"再展开"的必要。 -->
+        <div
+          v-if="isNarrow && !isLogActive && (route.name === 'workbench-api' || !sideOverlayOpen)"
+          class="wb-dir-fabs"
         >
-          <el-icon><fold /></el-icon><span>目录</span>
-        </button>
-        <!--
-          窄屏下三段感应条隐藏（v-show 关），收起的响应模板列表否则无任何展开入口。
-          此按钮复用 mp-toggle-stub 让详情侧翻转显隐；空态/日志下无详情监听，按钮无意义故只在接口详情路由展示。
-        -->
-        <button
-          v-if="isNarrow && !isLogActive && route.name === 'workbench-api'"
-          class="wb-dir-fab"
-          @click="emitStubEvent(STUB_TOGGLE_EVENT)"
-        >
-          <el-icon><document /></el-icon><span>{{ stubIsCollapsed ? '模板' : '收起模板' }}</span>
-        </button>
+          <!-- REQ-063：窄屏下目录收成浮层，此按钮重新打开（浮层盖住左侧系统菜单） -->
+          <button
+            v-if="!sideOverlayOpen"
+            class="wb-dir-fab"
+            @click="sideOverlayOpen = true"
+          >
+            <el-icon><fold /></el-icon><span>目录</span>
+          </button>
+          <!--
+            窄屏下三段感应条隐藏（v-show 关），收起的响应模板列表否则无任何展开入口。
+            此按钮复用 mp-toggle-stub 让详情侧翻转显隐；空态/日志下无详情监听，按钮无意义故只在接口详情路由展示。
+          -->
+          <button
+            v-if="route.name === 'workbench-api'"
+            class="wb-dir-fab"
+            @click="emitStubEvent(STUB_TOGGLE_EVENT)"
+          >
+            <el-icon><document /></el-icon><span>{{ stubIsCollapsed ? '模板' : '收起模板' }}</span>
+          </button>
+        </div>
         <router-view @api-basic-saved="treeRef?.reload()" />
       </section>
     </div>
@@ -891,11 +899,17 @@ async function onConfirmImport() {
   z-index: 99;
   background: rgba(15, 23, 42, 0.35);
 }
+/* 两个入口的容器：一行、靠左、间距 8px。按钮自身的 margin-bottom 交给容器统一管。 */
+.wb-dir-fabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
 .wb-dir-fab {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-bottom: 8px;
   padding: 6px 12px;
   font-size: 13px;
   color: #409eff;
