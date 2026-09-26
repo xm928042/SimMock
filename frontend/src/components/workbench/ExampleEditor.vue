@@ -347,22 +347,15 @@
                卡内 v-if="$slots.preview" 整块不渲染；校验面板删除，问题只经 markers + 此处错误展示 -->
           <template v-if="hasPreviewBody" #preview>
             <div class="preview-output">
-              <div v-if="preview?.ok && responseFormat === 'json'" class="preview-box preview-json">
-                <json-tree-view :text="preview.output || ''" format="json" />
-              </div>
-              <div v-else-if="preview?.ok && responseFormat === 'xml'" class="preview-box preview-xml">
-                <json-tree-view :text="preview.output || ''" format="xml" />
-              </div>
-              <div v-else-if="preview?.ok && responseFormat === 'html'" class="preview-html-wrap">
-                <div class="preview-html-src-head">
+              <body-preview-box v-if="preview?.ok && responseFormat === 'json'" :text="preview.output || ''" format="json" />
+              <body-preview-box v-else-if="preview?.ok && responseFormat === 'xml'" :text="preview.output || ''" format="xml" />
+              <body-preview-box v-else-if="preview?.ok && responseFormat === 'html'" :text="preview.output || ''" format="xml">
+                <template #head>
                   <span class="preview-html-label">源码</span>
                   <button type="button" class="preview-html-open" @click="openPreviewNewWindow">预览</button>
-                </div>
-                <div class="preview-box preview-html-src">
-                  <json-tree-view :text="preview.output || ''" format="xml" />
-                </div>
-              </div>
-              <pre v-else-if="preview?.ok" class="preview-box">{{ formatPreview(preview.output) }}</pre>
+                </template>
+              </body-preview-box>
+              <body-preview-box v-else-if="preview?.ok" :text="preview.output || ''" format="text" />
               <div v-else-if="preview?.error" class="preview-error">
                 <el-alert type="error" :closable="false" show-icon>
                   <template #title>{{ preview!.error!.message }}</template>
@@ -470,7 +463,36 @@
           </el-tag>
           <span class="ver-name">{{ versionDetail.snapshot.name }}</span>
         </div>
-        <pre class="ver-body">{{ prettyBody(versionDetail.snapshot.response_body) }}</pre>
+        <body-preview-box :text="prettyBody(versionDetail.snapshot.response_body)"
+          format="auto" max-height="360px" />
+      </template>
+    </el-dialog>
+    <!-- AI 覆盖前的并排对比：与响应预览同一套行号树 -->
+    <el-dialog
+      v-model="aiCompareVisible"
+      title="应用前确认"
+      width="720px"
+      append-to-body
+      @close="resolveAiCompare(false)"
+    >
+      <template v-if="aiCompare">
+        <p class="ai-compare-hint">
+          当前模板 {{ countLines(aiCompare.old) }} 行 → AI 生成 {{ countLines(aiCompare.gen) }} 行，确认覆盖？
+        </p>
+        <div class="ai-compare-pair">
+          <div class="ai-compare-col">
+            <div class="ai-compare-label">当前模板</div>
+            <body-preview-box :text="cutForCompare(aiCompare.old)" format="auto" />
+          </div>
+          <div class="ai-compare-col">
+            <div class="ai-compare-label">AI 生成</div>
+            <body-preview-box :text="cutForCompare(aiCompare.gen)" format="auto" />
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <el-button @click="resolveAiCompare(false)">取消</el-button>
+        <el-button type="primary" @click="resolveAiCompare(true)">确认覆盖</el-button>
       </template>
     </el-dialog>
     <try-runner
@@ -510,7 +532,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
 import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Plus, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 import {
   updateExample,
@@ -541,8 +563,6 @@ import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/a
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
 import {
-  escapeHtml,
-  formatPreview,
   formatXml,
 } from '@/utils/highlight'
 import KvEditor from './KvEditor.vue'
@@ -557,7 +577,7 @@ import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '
 import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
-import JsonTreeView from '@/components/common/JsonTreeView.vue'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import SnippetMenu from './SnippetMenu.vue'
 import AiAssistDrawer from './AiAssistDrawer.vue'
 import DataBankDrawer from './DataBankDrawer.vue'
@@ -875,31 +895,38 @@ async function onAiApply(template: string, mode: 'editor' | 'try' | 'save') {
   }
 }
 
-/** REQ-052：AI 覆盖落库前并排预览（当前 vs AI 生成），空模板直接过 */
+/** REQ-052：AI 覆盖落库前并排预览（当前 vs AI 生成），空模板直接过。
+ *  原先用 ElMessageBox 拼 HTML 字符串：弹窗里没有 Vue 宿主，三角折叠做不到，
+ *  只能两段死文本；改 el-dialog 后与响应预览同一套行号树。 */
+const aiCompareVisible = ref(false)
+const aiCompare = ref<{ old: string; gen: string } | null>(null)
+let aiCompareResolve: ((v: boolean) => void) | null = null
+
+/** 只 resolve 一次：确认 / 取消 / 右上 ✕ / ESC / 点遮罩（@close）全走这里。
+ *  确认时先置空再关弹窗，@close 二次触发即空操作。 */
+function resolveAiCompare(apply: boolean) {
+  aiCompareVisible.value = false
+  const r = aiCompareResolve
+  aiCompareResolve = null
+  aiCompare.value = null
+  r?.(apply)
+}
+
+/** 沿用原口径：单侧超 1500 字截断，避免超长模板把弹窗撑爆 */
+const COMPARE_LIMIT = 1500
+function cutForCompare(t: string): string {
+  return t.length > COMPARE_LIMIT ? t.slice(0, COMPARE_LIMIT) + '\n……（已截断）' : t
+}
+function countLines(t: string): number {
+  return t.split('\n').length
+}
+
 async function confirmAiApply(template: string): Promise<boolean> {
   const old = (editorRef.value?.getValue?.() ?? form.response_body ?? '') as string
   if (!old.trim()) return true
-  const LIMIT = 1500
-  const cut = (t: string) => t.length > LIMIT ? t.slice(0, LIMIT) + '\n……（已截断）' : t
-  try {
-    await ElMessageBox.confirm(
-      `<div style="margin-bottom:8px">当前模板 ${old.split('\n').length} 行 → AI 生成 ${template.split('\n').length} 行，确认覆盖？</div>` +
-      `<div style="display:flex;gap:8px;max-height:320px;overflow:auto">` +
-      `<pre style="flex:1;margin:0;padding:8px;background:#f5f7fa;border-radius:4px;font-size:12px;white-space:pre-wrap;word-break:break-all">${escapeHtml(cut(old))}</pre>` +
-      `<pre style="flex:1;margin:0;padding:8px;background:#f0f9eb;border-radius:4px;font-size:12px;white-space:pre-wrap;word-break:break-all">${escapeHtml(cut(template))}</pre>` +
-      `</div>`,
-      '应用前确认',
-      {
-        dangerouslyUseHTMLString: true,
-        confirmButtonText: '确认覆盖',
-        cancelButtonText: '取消',
-        customStyle: { width: '720px', maxWidth: '90vw' },
-      },
-    )
-    return true
-  } catch {
-    return false
-  }
+  aiCompare.value = { old, gen: template }
+  aiCompareVisible.value = true
+  return new Promise<boolean>((resolve) => { aiCompareResolve = resolve })
 }
 
 // M14：命中测试相关状态
@@ -1941,21 +1968,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   display: flex;
 }
 
-.preview-box {
-  flex: 1;
-  margin: 0;
-  background: #262626;
-  color: #d4d4d4;
-  padding: 10px 12px;
-  border: 1px solid #3e3e3e;
-  border-radius: 8px;
-  font-size: 12.5px;
-  overflow: auto;
-}
-.preview-html-wrap { display: flex; flex-direction: column; gap: 6px; }
 .preview-html-label { font-size: 12px; color: #909399; }
-/* 源码行：左标签右预览按钮（页面效果只走新窗口，内嵌 iframe 已删） */
-.preview-html-src-head { display: flex; justify-content: space-between; align-items: center; }
 .preview-html-open { background: none; border: 0; color: #9cdcfe; cursor: pointer; font-size: 12px; padding: 4px 6px; border-radius: 4px; }
 .preview-html-open:hover { color: #fff; background: rgba(255,255,255,.08); }
 .preview-empty {
@@ -2244,19 +2257,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   font-size: 13px;
   color: var(--el-text-color-secondary);
 }
-.ver-body {
-  max-height: 360px;
-  overflow: auto;
-  margin: 0;
-  padding: 10px;
-  background: #f5f7fa;
-  border-radius: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
+/* AI 覆盖前的并排对比（两栏等宽，行号天然对齐） */
+.ai-compare-hint { margin: 0 0 8px; font-size: 13px; color: #303133; }
+.ai-compare-pair { display: flex; gap: 8px; }
+.ai-compare-col { flex: 1; min-width: 0; }
+.ai-compare-label { margin-bottom: 4px; font-size: 12px; font-weight: 600; color: #606266; }
 /* AI 助手按钮提醒（有未读新结果时）：红色边框+底色脉冲，比呼吸更凸显 */
 @keyframes ai-btn-alert {
   0%, 100% {
