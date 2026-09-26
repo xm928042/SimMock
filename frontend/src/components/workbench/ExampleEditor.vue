@@ -436,16 +436,12 @@
             <template #label>
               <span>前置步骤({{ (props.apiPreSteps || []).length }})</span>
             </template>
-        <!-- 接口级前置步骤：多模板共享，在任一模板下编辑都是同一份 -->
-        <p class="ee-steps-shared">接口级，多模板共享：在任一模板下编辑都是同一份。</p>
         <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly" />
           </el-tab-pane>
           <el-tab-pane name="post" :lazy="true">
             <template #label>
               <span>后置步骤({{ (props.apiPostSteps || []).length }})</span>
             </template>
-        <!-- 接口级后置步骤：多模板共享，在任一模板下编辑都是同一份 -->
-        <p class="ee-steps-shared">接口级，多模板共享：在任一模板下编辑都是同一份。</p>
         <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly" />
           </el-tab-pane>
         </el-tabs>
@@ -2077,13 +2073,6 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #fafbfc;
 }
 
-/* 接口级共享说明行 */
-.ee-steps-shared {
-  font-size: 12px;
-  color: #909399;
-  line-height: 1.6;
-  margin: 0 0 8px;
-}
 .ee-card-match {
   border-left: 3px solid #409eff;
 }
