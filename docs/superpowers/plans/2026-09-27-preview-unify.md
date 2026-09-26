@@ -104,8 +104,9 @@ ok('全空白 → empty', textLinesForPreview('  \n \n ')?.kind === 'empty')
   const html = m.highlightBody('<!-- a\nb -->\n<p>x</p>')
   const lines = splitHighlightedLines(html)
   ok('多行注释：每行配平', balanced(lines), JSON.stringify(lines))
-  ok('多行注释：行数 = 原文行数', lines.length === 2, `got ${lines.length}`)
-  ok('多行注释：文本内容不丢', unescape(lines.join('')) === html, JSON.stringify(lines))
+  // 行数对齐「着色后」的 HTML 行数（不是原文行数：formatXml 会重排标签树）
+  ok('多行注释：行数 = 着色后 HTML 行数', lines.length === html.split('\n').length, `got ${lines.length}`)
+  ok('多行注释：文本内容不丢', unescape(lines.join('\n')) === unescape(html), JSON.stringify(lines))
 }
 // 5 脏 HTML：span 未闭合（不该抛，且补平）
 {
