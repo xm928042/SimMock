@@ -7,7 +7,7 @@
 - 授权即用：系统配好 → 授权到项目 → 被授即列出，不建影子行
   （授权关系见 mockplat_ai_config_grants / mockplat_ai_config_user_grants）
 - 生效优先级：默认指针 > 本项目启用行（priority）> 被授系统行（priority）
-  > 系统默认 > 环境变量兜底（MOCKAPI_AI_*）
+  > 环境变量兜底（MOCKAPI_AI_*）
 - api_key 加密落库（secret_box），任何接口不回显
 """
 
@@ -51,7 +51,7 @@ class AIConfig(Base):
     # 系统域可空（NULL=纯模板）；项目域必填（接口层校验）
     api_key_enc = Column(Text, nullable=True)
     model = Column(String(100), nullable=False)
-    timeout_s = Column(Integer, nullable=False, default=60)
+    timeout_s = Column(Integer, nullable=False, default=180)
     # 连通测试的探测方式开关（AI 配置页"连通测试"下拉框）：
     # auto=先免费 /models 再最小对话探测；models=只 /models（零 token）；chat=只对话探测
     probe_mode = Column(String(10), nullable=False, default="auto", server_default="auto")

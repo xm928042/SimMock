@@ -25,9 +25,29 @@ See [.codex/AGENTS.md](.codex/AGENTS.md) for the full guide.
 | Service | Port |
 |---|---|
 | Backend (dev) | 8000 |
-| Frontend (dev) | 5173 |
+| Frontend (dev) | **5173（唯一前端入口）** |
 | MySQL | 13306 |
 | Docker app | 8080 |
+
+## 前端只认 5173（2026-09-27 强制执行）
+
+**全项目只有一个前端 dev server：主工作区的 5173。所有验证、截图、页面效果一律以 5173 为准。**
+
+背景教训：本仓库用 git worktree 并行开发（`.worktrees/*`），worktree 是**独立代码副本**。
+曾出现 worktree 里另起 `vite --port 5174`，导致两个 agent 各看一个端口、页面效果不一致，
+排查半天才发现"改动没生效"其实是看错了代码副本。
+
+硬性规则：
+
+1. **禁止在 worktree 内启动 dev server**（`.worktrees/*/frontend` 一律不许 `npm run dev`）。
+   要测 worktree 的代码，先把改动落到主工作区，或提交后合并到主分支再测。
+2. **禁止手动指定非 5173 端口**（`--port 5174` 之类）。vite 在 5173 被占用时会自动跳端口，
+   静默换端口正是分歧的根源；要占位就显式失败，不要换端口。
+3. **验证前先自检端口**：`lsof -nP -iTCP -sTCP:LISTEN | grep 517`，确认只有主工作区一个 vite。
+   发现多出来的 vite，先杀掉再测。
+4. **报告结论时必须写明访问的是哪个端口**。若代码明明在磁盘上却"没生效"，先查端口和
+   worktree 副本归属，再怀疑代码——硬刷新（Cmd+Shift+R）后再下结论，HMR 对 teleport
+   出去的弹层/抽屉不可靠。
 
 ## DB Connection
 

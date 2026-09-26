@@ -75,6 +75,7 @@ import { reactive, watch } from 'vue'
 
 import type { RequestCtx } from '@/api/template'
 import KvEditor from './KvEditor.vue'
+import { applyCtx, ctxSnapshot, normalizeCtx } from '@/utils/requestCtxSync'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 
@@ -90,22 +91,47 @@ const emit = defineEmits<{
 // 把 props 复制成本地 reactive 以便细粒度编辑；任何字段变化都向上 emit。
 // 用 reactive 而不是 ref/computed 主要为了让 KvEditor 这种"v-model 替代"
 // 写法更直观（直接给 local.headers 赋值就行）。
-const local = reactive<RequestCtx>({
-  method: props.modelValue.method ?? 'GET',
-  path: props.modelValue.path ?? '/',
-  headers: { ...(props.modelValue.headers || {}) },
-  query: { ...(props.modelValue.query || {}) },
-  path_params: { ...(props.modelValue.path_params || {}) },
-  body: props.modelValue.body ?? '',
-  client_ip: props.modelValue.client_ip ?? '',
-})
+const local = reactive<RequestCtx>(normalizeCtx(props.modelValue))
 
-// deep watch 把 local 的任何变更同步给父组件。
-// 注意：toRaw 的解构会丢失 reactivity，这里用 ...local 直接拷一份纯对象。
+/**
+ * 本表单最近一次向上 emit 的快照。
+ *
+ * 双向同步的护栏：父组件把我们的 emit 回灌成新对象时会再触发下面的
+ * props 监听，若不比对就会和 local 的 deep watch 互相触发成环。
+ * 同时留一份引用做快路径：父级通常原样回传同一个对象，逐键回灌时不必再
+ * JSON.stringify 一遍（大 body 下这是每次击键两次序列化的开销）。
+ */
+let lastEmittedRef: RequestCtx | null = null
+let lastEmitted = ctxSnapshot(local)
+
+// 子→父：local 的任何变更整体同步给父组件。
+// 注意：normalizeCtx 会换掉容器字段的引用，顺带断开与 local 的别名。
 watch(
   local,
   () => {
-    emit('update:modelValue', { ...local })
+    const payload = normalizeCtx(local)
+    lastEmittedRef = payload
+    lastEmitted = ctxSnapshot(payload)
+    emit('update:modelValue', payload)
+  },
+  { deep: true },
+)
+
+// 父→子：父级整对象替换（打开抽屉的 cloneCtx / 智能预填 / 补缺重填 /
+// 覆盖重填 / 粘贴导入 / 历史回填 / 日志复现）后把新值灌回表单。
+//
+// 这条是修「请求体丢失」的关键：早先只有子→父单向镜像，父级换新上下文后
+// 表单仍显示旧值，而「测试发送」用的是父级新值；用户此时改任意一个字段，
+// deep watch 会把整份旧值（含 body）回灌，请求体被静默丢掉，
+// 浏览器发出 content-length: 0，调用日志里请求体为空。
+watch(
+  () => props.modelValue,
+  (v) => {
+    // 自己发出的回声：同一个对象，或内容相同（父级克隆过）就别动，
+    // 避免与上面的 deep watch 互触发
+    if (v === lastEmittedRef) return
+    if (ctxSnapshot(v) === lastEmitted) return
+    applyCtx(local, v)
   },
   { deep: true },
 )

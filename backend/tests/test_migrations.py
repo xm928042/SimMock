@@ -25,6 +25,20 @@ from sqlalchemy import create_engine, text
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _current_head_revision() -> str:
+    """从脚本目录取当前 head，不写死版本号。
+
+    原来这里硬编码 "0037"，每加一条迁移就得跟着改一次——已经因此错过两轮
+    （0038_ai_timeout、0039_grant_indexes 进来后接连变红）。downgrade 门禁
+    本来就与具体版本无关，只要求"从当前 head 退"，所以动态取更贴合断言本意。
+    """
+    from alembic.script import ScriptDirectory
+
+    cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    return ScriptDirectory.from_config(cfg).get_current_head()
+
+
 def _make_alembic_cfg(db_url: str) -> Config:
     """生成一个临时 alembic Config，sqlalchemy.url 指向给定 db。"""
     cfg = Config(str(REPO_ROOT / "alembic.ini"))
@@ -393,14 +407,14 @@ def test_0035_flatten_full_data_and_downgrade_gate():
         with engine.begin() as conn:
             ver = conn.execute(
                 text("SELECT version_num FROM alembic_version")).scalar()
-            assert ver == "0037", ver
+            assert ver == _current_head_revision(), ver
         try:
             command.downgrade(cfg, "0034")
         except RuntimeError as e:
             assert "备份" in str(e), str(e)
         else:
             raise AssertionError("downgrade 门禁未拦截（应存在系统域行/NULL Key）")
-        # 门禁中断后（0037 在位）：0036 的无损逆转已执行（版本 0035），0035 的破坏性
+        # 门禁中断后（0038 在位）：0037/0036 的无损逆转已执行（版本 0035），0035 的破坏性
         # 结构回退被拦下，数据无损
         with engine.begin() as conn:
             assert conn.execute(

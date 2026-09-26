@@ -121,7 +121,6 @@ async def test_new_items_groups_and_validation(session):
             "ai_allow_private_urls",
             "ai_default_proxy",
             "ai_timeout_s",
-            "ai_default_provider_id",
             "http_allow_private",
             "http_allowlist",
             "login_rate_limit",
@@ -129,15 +128,13 @@ async def test_new_items_groups_and_validation(session):
         }
         assert items["ai_timeout_s"]["group"] == "出站安全"
         assert items["ai_default_proxy"]["group"] == "出站安全"
-        assert items["ai_default_provider_id"]["group"] == "AI 出站安全"
-        assert items["ai_default_provider_id"]["effective"] == ""
         assert items["ai_default_proxy"]["effective"] == ""
         assert items["http_allow_private"]["group"] == "出站安全"
         assert items["http_allow_private"]["effective"] is False
         assert items["http_allowlist"]["group"] == "出站安全"
         assert items["http_allowlist"]["effective"] == ""
         assert items["jwt_expires_min"]["group"] == "登录安全"
-        assert items["ai_timeout_s"]["effective"] == 60
+        assert items["ai_timeout_s"]["effective"] == 180
         assert items["login_rate_limit"]["effective"] == "10/minute"
         assert items["jwt_expires_min"]["effective"] == 720
 
@@ -190,7 +187,7 @@ async def test_wiring_timeout_and_jwt(session, monkeypatch):
     get_settings.cache_clear()
     try:
         s1 = await resolve_ai_settings(session, None)
-        assert s1 is not None and s1.source == "env" and s1.timeout_s == 60
+        assert s1 is not None and s1.source == "env" and s1.timeout_s == 180
         await set_setting(session, "ai_timeout_s", "120", None)
         s2 = await resolve_ai_settings(session, None)
         assert s2 is not None and s2.timeout_s == 120

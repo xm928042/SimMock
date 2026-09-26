@@ -96,6 +96,19 @@ def upgrade():
         for (raw,) in rows:
             for st in _parse_steps(raw):
                 oid = (st or {}).get("op_id") if isinstance(st, dict) else None
+                # 脏数据守卫（契约见 _parse_steps docstring：脏行跳过、不中断整库升级）：
+                # op_id 必须是正整数。这里挡掉两类会让升级崩在"DDL 已提交、版本号
+                # 未推进"的半迁移状态的值——
+                #   1) list/dict：seen 是 set，`oid not in seen` 触发 hash() 抛
+                #      TypeError: unhashable，而本循环跑在 7 个 add_column 之后，
+                #      MySQL DDL 隐式提交 → 重试直接 Duplicate column，须人工改库；
+                #   2) bool / 数字字符串：是 int 的子类/可转数字，MySQL 里
+                #      `id = TRUE` 会静默命中 id=1 的操作（执行错步骤），比崩溃更危险。
+                # 模板级 pre_steps 声明为 list[dict[str, Any]]，元素零校验，
+                # 脏值可由 PUT /examples/{id} 直接写进库，故必须在迁移里兜。
+                if oid is not None and (isinstance(oid, bool) or not isinstance(oid, int) or oid <= 0):
+                    logging.getLogger("alembic").warning("pre_steps 非法 op_id 跳过: %r", oid)
+                    continue
                 if oid and oid not in seen:
                     seen.add(oid); merged.append(_merge_step_fields(st))
         if len(merged) > 10:

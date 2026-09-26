@@ -1,6 +1,6 @@
 <!--
   AI 源切换器（授权模型 Phase 5）：
-  - 默认选中项目默认位（default），可选队列行 / 系统默认 / 环境变量
+  - 默认选中项目默认位（default），可选队列行 / 环境变量
   - 禁用源置灰不可选；抽屉级状态，切会话保留
   - AiAssistDrawer 与 DataBankDrawer(SQL 生成)复用
 -->
@@ -36,7 +36,7 @@ import { computed, watch } from 'vue'
 import type { AISourceItem } from '@/api/bank'
 
 export interface SourceValue {
-  kind: 'default' | 'binding' | 'system' | 'env'
+  kind: 'default' | 'binding' | 'env'
   binding_id?: number | null
   /** el-select value-key 比对用（kind+binding 组合唯一） */
   key?: string
@@ -55,15 +55,15 @@ const emit = defineEmits<{
 
 /** 可用排上、禁用沉底（稳定排序，各组内保持后端原顺序；默认项在模板内首位不动；
  * 只认 enabled === false 为禁用，缺字段视为可用，避免误沉）。
- * 另：system/env 类条目不可用时直接隐藏（无 Key/未配置时展示无意义，有 Key 时正常出现）；
+ * 另：env 类条目不可用时直接隐藏（无 Key/未配置时展示无意义，有 Key 时正常出现）；
  * binding 类禁用条目保留可见（队列管理需要看到它们）。 */
 const sortedSources = computed(() =>
   [...props.sources]
-    .filter((s) => s.enabled !== false || (s.kind !== 'system' && s.kind !== 'env'))
+    .filter((s) => s.enabled !== false || s.kind !== 'env')
     .sort((a, b) => Number(a.enabled === false) - Number(b.enabled === false)),
 )
 
-/** 可用条目（enabled !== false；system/env 不可用已在 sortedSources 过滤） */
+/** 可用条目（enabled !== false；env 不可用已在 sortedSources 过滤） */
 const usableSources = computed(() => sortedSources.value.filter((s) => s.enabled !== false))
 
 /** 自动解析：有默认配置用默认（须可用），否则取第一个可用；无可用不碰（父级展示暂无提示）。
@@ -93,7 +93,6 @@ function optionLabel(s: AISourceItem): string {
   return s.enabled ? base : `${base} — ${s.disabled_reason}`
 }
 function sourceIcon(s: AISourceItem): string {
-  if (s.kind === 'system') return '⚙'
   if (s.kind === 'env') return '⌘'
   return ''
 }

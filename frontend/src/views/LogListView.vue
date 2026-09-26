@@ -14,21 +14,34 @@
         </div>
       </div>
       <el-form :inline="true" :model="filter" class="filter-bar" label-width="72px">
-        <div class="filter-row">
+        <div class="filter-wrap">
+          <!-- 默认排：命中状态 / 接口名称 / 路径。三条刚好在常见窗口下占满一行，
+               定位日志最常用；其余（状态码、方法、接口 ID、模板 ID）收进「展开」 -->
           <el-form-item label="命中状态">
             <el-select v-model="hitStatus" placeholder="全部" clearable class="lg-filter-input">
               <el-option label="命中" value="matched" />
               <el-option label="未命中" value="unmatched" />
             </el-select>
           </el-form-item>
-          <el-form-item label="状态">
-            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" placeholder="如 404" />
-          </el-form-item>
-          <el-form-item label="路径包含">
-            <el-input v-model="filter.path" placeholder="如 /orders" class="lg-filter-input" />
-          </el-form-item>
           <el-form-item label="接口名称">
             <el-input v-model="filter.api_name" placeholder="如 订单" class="lg-filter-input" />
+          </el-form-item>
+          <el-form-item label="路径">
+            <el-input v-model="filter.path" placeholder="如 /orders" class="lg-filter-input" />
+          </el-form-item>
+          <el-form-item v-show="filterExpanded" label="状态">
+            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" placeholder="如 404" />
+          </el-form-item>
+          <el-form-item v-show="filterExpanded" label="方法">
+            <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
+              <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-show="filterExpanded" label="接口 ID">
+            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
+          </el-form-item>
+          <el-form-item v-show="filterExpanded" label="模板 ID">
+            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
           </el-form-item>
           <el-form-item class="filter-actions">
             <el-button type="primary" :loading="loading" @click="onSearch">
@@ -41,19 +54,6 @@
               <span>{{ filterExpanded ? '收起' : '展开' }}</span>
               <el-icon><component :is="filterExpanded ? ArrowUp : ArrowDown" /></el-icon>
             </el-button>
-          </el-form-item>
-        </div>
-        <div v-show="filterExpanded" class="filter-row">
-          <el-form-item label="方法">
-            <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
-              <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="接口 ID">
-            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
-          </el-form-item>
-          <el-form-item label="模板 ID">
-            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
           </el-form-item>
         </div>
       </el-form>
@@ -308,8 +308,25 @@ function restoreFromQuery() {
   if (q.hit === 'matched' || q.hit === 'unmatched') hitStatus.value = q.hit
 }
 
+/** 收在「展开」里的筛选字段：默认不可见 */
+const COLLAPSED_KEYS = ['status', 'method', 'api_id', 'example_id'] as const
+
+/**
+ * 折叠区带值时自动撑开「展开」。
+ * 状态码这类条件已挪进折叠区，若带着 ?status=404 打开页面却看不到条件，
+ * 用户会以为列表莫名变空——所以从 URL 恢复后只要折叠区有值就自动展开。
+ */
+function autoExpandIfHiddenFilter() {
+  const has = COLLAPSED_KEYS.some((k) => {
+    const v = filter[k]
+    return v !== undefined && v !== null && v !== ('' as unknown)
+  })
+  if (has) filterExpanded.value = true
+}
+
 onMounted(() => {
   restoreFromQuery()
+  autoExpandIfHiddenFilter()
   load()
 })
 // immediate:false 是为了不和 onMounted 重复拉一次
@@ -574,20 +591,45 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   width: 100%;
 }
 
-.filter-bar :deep(.el-form-item) { margin-bottom: 4px; margin-right: 16px; }
-/* 筛选区分两行：第一行状态/路径/接口名称 + 操作按钮（定宽刚好一行，无换行变形）；
-   第二行（展开区）方法/接口 ID/模板 ID/命中状态 */
-.filter-bar { display: flex; flex-direction: column; gap: 0; }
-/* 行内允许换行（窄屏 inputs 先换行）；按钮组见下，整体行动不拆散 */
-.filter-row { display: flex; align-items: center; gap: 0; flex-wrap: wrap; }
-/* 每列定宽不定伸：label 72 + 输入 170 + 间距 16 = 258，两行严格对成四列（操作组除外） */
-.filter-row > .el-form-item:not(.filter-actions) { flex: none; }
-/* 统一筛选输入框宽度，避免参差不齐 */
-.lg-filter-input { width: 170px !important; }
-.lg-filter-input :deep(.el-input__wrapper) { width: 100%; }
-/* el-input-number 默认居中，统一改为左对齐 */
-.lg-filter-input :deep(.el-input__inner) { text-align: left; }
-/* 统一 label 宽度，保证上下两行对齐 */
+/* 行距/列距交给 grid 的 row-gap / column-gap，item 自身 margin 必须清零，
+   否则会与 gap 叠加把列挤窄（原来 16px margin 再叠 16px 间距就是右侧空档的来源） */
+.filter-bar :deep(.el-form-item) { margin-bottom: 0; margin-right: 0; }
+.filter-bar { display: block; }
+/* 条件区用 grid，而不是 flex-wrap + 每项定宽硬凑：
+   - 列宽按容器均分（1fr），右侧不再留空档，输入框随列一起变宽吃满空间；
+   - 同一列在各行宽度天然一致，不必再依赖"每项定宽 258"这种巧合式对齐；
+   - auto-fit 让列数随宽度增减：容器 496px 以下 1 列、752 以下 2 列、1008 以下 3 列……
+     最小轨宽必须 ≥ 240（= label 72 + 输入 170），否则列数会多出一档、输入框被压回 140px
+     左右（实测 667px 容器下 min 200 会排成 3 列 × 140px，比 2 列 × 254px 难看得多）；
+     定死 240 也顺带保证输入框在任何宽度下都不窄于原来的 170px；
+   - min(240px, 100%) 兜底：容器比 240 还窄时轨宽收缩到 100%，不横向溢出。
+     仅 1 列的窄容器（<496px）下输入框会拉满整行，那是常规竖排表单形态，可接受。
+   末行只剩一个条件时 grid 只占第一列、右侧留空——这正是要的（不让单个输入框拉满整行） */
+.filter-wrap {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  column-gap: 16px;
+  row-gap: 4px;
+  align-items: center;
+}
+/* 输入框吃掉列内剩余宽度（label 固定 72px），列宽变化时输入框跟着伸缩 */
+.lg-filter-input { width: 100% !important; }
+/* 统一三种控件的内框几何：EP 默认 el-input(1px 11px) / el-select(4px 12px) /
+   el-input-number(1px 15px) 各不相同，外框虽对齐但框内文字起始分别在 11/12/15px，
+   同一行扫过去明显参差。这里按 el-input 的规格统一，min-height 也一起钉死 32px */
+.lg-filter-input :deep(.el-input__wrapper),
+.lg-filter-input :deep(.el-select__wrapper) {
+  width: 100%;
+  padding: 1px 11px;
+  min-height: 32px;
+  box-sizing: border-box;
+}
+/* el-input-number 默认居中（is-center），与 el-input/el-select 的左对齐不一致，统一为左。
+   本规则(.lg-filter-input[data-v-x] .el-input__inner)与 EP 的
+   .el-input.is-center .el-input__inner 特异度相同(0,3,0)，只能靠样式表先后顺序取胜——
+   dev 与 prod 打包顺序不保证一致，故加 !important 断掉这个隐患 */
+.lg-filter-input :deep(.el-input__inner) { text-align: left !important; }
+/* 统一 label 宽度，保证各行对齐 */
 .filter-bar :deep(.el-form-item__label) {
   width: 72px !important;
   text-align: right;
@@ -595,11 +637,14 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   padding-right: 8px;
   box-sizing: border-box;
 }
-/* 操作按钮组：占满行内剩余宽度——查询/重置加宽后起点仍与"命中状态"字段名对齐，
-   收起推到最右白边；组内永不拆散，窄屏时整组掉到下一行 */
+/* 操作按钮组独占一整行：grid-column 1 / -1 跨满所有列，且它在 DOM 里排最后
+   → 查询/重置必然落在全部条件之下，任意宽度都成立。
+   之前那套 flex basis:100% + order/margin-left:auto 靠 auto margin 甩到行尾，
+   一旦同一行还有条件（宽屏 600~1600px 都会发生）按钮就与条件同行、
+   中间留 700~800px 空白，看起来像属于上一行 */
 .filter-actions {
-  margin-left: 0;
-  flex: 1 0 296px;
+  grid-column: 1 / -1;
+  box-sizing: border-box;
 }
 .filter-actions :deep(.el-form-item__content) {
   flex: 1;
@@ -609,7 +654,8 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   padding-left: 0;
   box-sizing: border-box;
 }
-/* 查询/重置定宽：115 + 12 + 115 = 242px，与下方"命中状态"整列（72 label + 170 输入）左右平齐 */
+/* 查询/重置定宽：115 + 12 + 115 = 242px；操作组无 label 从 x=0 起，
+   正好与上方"命中状态"整列（72 label + 170 输入 = 242）左右平齐 */
 .filter-actions :deep(.el-button:not(.filter-toggle-btn)) {
   width: 115px;
   padding-left: 0;
@@ -618,9 +664,12 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 .filter-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
-/* 收起推到最右白边 */
+/* 收起推到本行最右白边（操作组已独占整行，auto margin 不再影响条件的行位）。
+   注意必须 !important：上面 .el-button + .el-button 的清零规则特异度是 (0,4,0)，
+   而本规则只有 (0,3,0)，展开/收起按钮本身也是 .el-button 且前面有兄弟按钮，
+   会被那条规则连同 auto 一起压成 0（实测按钮贴在重置右侧 12px 处，推不到行尾） */
 .filter-actions :deep(.filter-toggle-btn) {
-  margin-left: auto;
+  margin-left: auto !important;
 }
 /* 展开/收起按钮缩小 */
 .filter-toggle-btn {

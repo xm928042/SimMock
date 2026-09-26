@@ -13,7 +13,6 @@
           <h2>系统设置</h2>
           <p>仅管理员可见，保存后即时生效</p>
         </div>
-        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
       </header>
 
       <!-- 每个后端分组一个 Tab + AI 配置 Tab：模块多了一页放不下时按 Tab 切，不再整页堆叠 -->
@@ -31,17 +30,16 @@
                 <div class="ss-row-label">
                   {{ it.label }}
                   <el-tag size="small" :type="sourceTag(it)">{{ sourceText(it) }}</el-tag>
+                  <el-tooltip
+                    v-if="it.key === 'ai_allow_private_urls' && it.effective === true"
+                    content="已放行私网，含内网和元数据地址。公网环境请关闭。"
+                    placement="top"
+                    :show-after="150"
+                  >
+                    <span class="ss-warn-dot" aria-label="已放行私网警告"><el-icon><WarningFilled /></el-icon></span>
+                  </el-tooltip>
                 </div>
                 <div class="ss-row-desc">{{ it.description }}</div>
-                <el-alert
-                  v-if="it.key === 'ai_allow_private_urls' && it.effective === true"
-                  class="ss-warn"
-                  type="warning"
-                  :closable="false"
-                  show-icon
-                >
-                  已放行私网，含内网和元数据地址。公网环境请关闭。
-                </el-alert>
               </div>
               <div class="ss-ctrl">
                 <el-tooltip
@@ -56,6 +54,17 @@
                     @change="(v: boolean) => onSave(it, v)"
                   />
                 </el-tooltip>
+                <el-input
+                  v-else-if="it.type === 'int' && unitOf(it.key)"
+                  :model-value="draftOf(it)"
+                  :disabled="switching"
+                  style="width: 220px"
+                  class="ss-unit"
+                  @update:modelValue="(v: string) => setDraft(it.key, v)"
+                  @change="(v: string) => onSave(it, v)"
+                >
+                  <template #append>{{ unitOf(it.key) }}</template>
+                </el-input>
                 <el-input-number
                   v-else-if="it.type === 'int'"
                   :model-value="Number(it.value)"
@@ -63,32 +72,36 @@
                   :max="it.max ?? undefined"
                   :disabled="switching"
                   controls-position="right"
+                  style="width: 220px"
                   @change="(v: number | undefined) => onSave(it, v)"
                 />
                 <el-input
                   v-else-if="it.key !== 'login_rate_limit'"
-                  :model-value="it.value"
+                  :model-value="draftOf(it)"
                   :placeholder="it.placeholder"
                   :disabled="switching"
                   style="width: 220px"
+                  @update:modelValue="(v: string) => setDraft(it.key, v)"
                   @change="(v: string) => onSave(it, v)"
                 />
-                <!-- 限流：次数 + 单位分开填，后端仍存 N/second|minute|hour -->
+                <!-- 限流：双根拼框（次数后缀 + 独立下拉，接缝压边），后端仍存 N/second|minute|hour -->
                 <div v-else class="ss-rate">
-                  <el-input-number
-                    :model-value="parseRate(it.value).count"
-                    :min="1"
-                    :max="100000"
+                  <el-input
+                    :model-value="draftOf(it)"
                     :disabled="switching"
-                    controls-position="right"
-                    @change="(v: number | undefined) => onSaveRate(it, v, parseRate(it.value).unit)"
-                  />
-                  <span class="ss-rate-sep">次 /</span>
+                    style="width: 149px"
+                    class="ss-rate-count"
+                    @update:modelValue="(v: string) => setDraft(it.key, v)"
+                    @change="(v: string) => onSaveRate(it, toCount(v), parseRate(it.value).unit)"
+                  >
+                    <template #suffix><span class="ss-rate-ci">次</span></template>
+                  </el-input>
                   <el-select
                     :model-value="parseRate(it.value).unit"
                     :disabled="switching"
-                    style="width: 110px"
-                    @change="(u: string) => onSaveRate(it, parseRate(it.value).count, u)"
+                    style="width: 72px; margin-left: -1px"
+                    class="ss-rate-unit"
+                    @change="(u: string) => onSaveRate(it, toCount(draftOf(it)), u)"
                   >
                     <el-option label="秒" value="second" />
                     <el-option label="分钟" value="minute" />
@@ -117,7 +130,7 @@
                 <div class="ss-row-desc">地址、模型、协议在此维护。Key 写后不回显，可轮换。授权后项目可用。</div>
               </div>
               <div class="ss-ctrl">
-                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }">新建系统配置</el-button>
+                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180 }">新建系统配置</el-button>
               </div>
             </div>
         <el-table :data="providers" size="small" border style="margin-top: 12px">
@@ -422,8 +435,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh } from '@element-plus/icons-vue'
 import AppShell from '@/components/AppShell.vue'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -487,11 +500,24 @@ function sourceText(it: SystemSettingItem) {
   return it.source === 'db' ? '页面配置生效中' : it.source === 'env' ? '环境变量强制' : '默认值'
 }
 
+/** 文本框本地草稿：el-input 是受控组件，只绑 model-value 不接 input 会冻住打字 */
+const drafts = ref<Record<string, string>>({})
+function draftOf(it: SystemSettingItem): string {
+  const d = drafts.value[it.key]
+  if (d !== undefined) return d
+  if (it.key === 'login_rate_limit') return String(parseRate(it.value).count)
+  return String(it.value ?? '')
+}
+function setDraft(key: string, v: string) {
+  drafts.value[key] = v
+}
+
 async function load() {
   loading.value = true
   try {
     const s = await fetchSystemSettings()
     settings.value = s.data.settings
+    drafts.value = {}
     if (!groups.value.some((g) => g.name === activeTab.value)) {
       activeTab.value = groups.value[0]?.name ?? 'providers'
     }
@@ -539,7 +565,7 @@ function openProvDialog(row?: AIProvider) {
     provForm.value = { ...rest, api_key: '' }
     provEditingHasKey.value = !!row.has_hosted_key
   } else {
-    provForm.value = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 60 }
+    provForm.value = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180 }
     provEditingHasKey.value = false
   }
   provDialogVisible.value = true
@@ -637,6 +663,20 @@ function parseRate(value: string): { count: number; unit: string } {
   const m = /^(\d+)\/(second|minute|hour)$/.exec((value || '').trim().toLowerCase())
   if (!m) return { count: 10, unit: 'minute' }
   return { count: Number(m[1]), unit: m[2] }
+}
+
+/** int 型配置的框内单位（秒/分钟）；无单位走数字步进器 */
+function unitOf(key: string): string {
+  if (key === 'ai_timeout_s') return '秒'
+  if (key === 'jwt_expires_min') return '分钟'
+  return ''
+}
+
+/** 次数输入转整数：非法/越界回 undefined（onSaveRate 会静默回滚显示，上限沿用原步进器 100000） */
+function toCount(v: string): number | undefined {
+  const n = Math.floor(Number(v))
+  if (!Number.isFinite(n) || n > 100000) return undefined
+  return n
 }
 
 async function onSaveRate(it: SystemSettingItem, count: number | undefined, unit: string) {
@@ -1043,22 +1083,55 @@ async function onSaveAllow() {
   color: var(--mp-color-text-regular);
   font-size: 13px;
 }
-.ss-warn {
-  margin-top: 8px;
+.ss-warn-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--el-color-warning);
+  font-size: 14px;
+  line-height: 1;
+  cursor: help;
+  vertical-align: middle;
+}
+.ss-warn-dot:hover {
+  background: color-mix(in srgb, var(--el-color-warning) 12%, transparent);
 }
 .ss-ctrl {
+  width: 300px;
   flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
   padding-top: 2px;
 }
 .ss-rate {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
 }
-.ss-rate-sep {
-  color: var(--mp-color-text-secondary);
-  font-size: 13px;
+.ss-rate-ci {
+  color: var(--el-text-color-regular);
+  font-size: 14px;
   white-space: nowrap;
+}
+/* 双根拼框：去相邻圆角，接缝压边 */
+.ss-rate-count :deep(.el-input__wrapper) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.ss-rate-unit :deep(.el-select__wrapper) {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+/* 聚焦整框变蓝：两段都刷整圈，接缝叠成一条蓝线（统一用 --el-color-primary：
+   select 子树没有 --el-input-focus-border-color，未定义会整条作废；该变量本就指向 primary） */
+.ss-unit:focus-within :deep(.el-input__wrapper),
+.ss-unit:focus-within :deep(.el-input-group__append),
+.ss-rate:focus-within .ss-rate-count :deep(.el-input__wrapper),
+.ss-rate:focus-within .ss-rate-unit :deep(.el-select__wrapper) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
 }
 /* 表单内辅助说明：同系统次级文本 */
 .ss-hint {

@@ -3,7 +3,7 @@
   - 本项目配置：自建行全功能（新建/编辑/删除/测试/默认/优先级），Key 自行维护
   - 系统授权：被授系统配置自动列出，只读卡片 + 启用 + 设为默认（内容不可改、不可删、不可测）
   - 数据源：从数据银行平移（URL 不变，仅挂载位置换）
-  - 生效优先级：手动指定 > 默认 > 本项目启用行（优先级排序）> 被授系统行 > 系统默认 > 环境变量
+  - 生效优先级：手动指定 > 默认 > 本项目启用行（优先级排序）> 被授系统行 > 环境变量
 -->
 <template>
   <div class="ai-data-tab" :class="{ 'hide-nav': hideNav }">
@@ -13,7 +13,7 @@
           <el-button v-if="!readonly" type="primary" size="small" @click="openAiDialog()">
             <el-icon><plus /></el-icon>新建本项目配置
           </el-button>
-          <span class="form-tip">本项目配置自行维护 Key；系统授权为管理员授权的系统配置，只读使用。解析顺序：手动指定 &gt; 默认 &gt; 本项目启用行（优先级排序，坏行顺延）&gt; 被授系统行 &gt; 系统默认 &gt; 环境变量。</span>
+          <span class="form-tip">本项目配置自行维护 Key；系统授权为管理员授权的系统配置，只读使用。解析顺序：手动指定 &gt; 默认 &gt; 本项目启用行（优先级排序，坏行顺延）&gt; 被授系统行 &gt; 环境变量。</span>
         </div>
         <div class="ai-section-title">本项目配置</div>
         <div class="cfg-list">
@@ -419,7 +419,7 @@ function openAiDialog(row?: AIConfigItem) {
       remark: row.remark,
     }
   } else {
-    aiForm.value = { timeout_s: 60, api_format: 'openai_chat', probe_mode: 'auto', proxy_url: '', api_key: '', priority: 0, is_enabled: true }
+    aiForm.value = { timeout_s: 180, api_format: 'openai_chat', probe_mode: 'auto', proxy_url: '', api_key: '', priority: 0, is_enabled: true }
   }
   aiDialogVisible.value = true
 }

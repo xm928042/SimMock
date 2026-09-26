@@ -51,7 +51,7 @@ class AIProviderPayload(BaseModel):
     api_format: Literal["openai_chat", "anthropic", "openai_responses"] = "openai_chat"
     base_url: str = Field(..., min_length=1, max_length=500)
     model: str = Field(..., min_length=1, max_length=100)
-    default_timeout_s: int = Field(60, ge=5, le=300)
+    default_timeout_s: int = Field(180, ge=5, le=300)
     default_proxy_url: str | None = Field(None, max_length=500)
     # 托管 Key（write-only）：缺省=纯模板；非空=托管可用（加密落库，永不回显）
     api_key: str | None = Field(None, max_length=500,

@@ -5,7 +5,7 @@
 - POST   /projects/{id}/ai-bindings  从预设实例化（Key 落库加密）
 - POST   /ai-providers/...            系统预设管理（ai_providers.py，仅管理员）
 
-生效优先级：调用覆盖 > 项目队列 > 系统默认 > 环境变量（MOCKAPI_AI_*）。
+生效优先级：调用覆盖 > 项目队列 > 环境变量（MOCKAPI_AI_*）。
 """
 
 from __future__ import annotations
@@ -83,14 +83,14 @@ class CurrentAIConfig(BaseModel):
 
 class AISourceSelect(BaseModel):
     """助手源切换器选择：default=项目默认位（正常链路）；
-    binding=指定队列行；system=系统默认；env=环境变量。"""
+    binding=指定队列行；env=环境变量（system 已删除，老客户端传 system 按正常链路解析）。"""
 
     kind: Literal["default", "binding", "system", "env"] = "default"
     binding_id: int | None = None
 
 
 class TemplateAssistRequest(BaseModel):
-    """模板助手请求：源切换走 source（default/binding/system/env）。
+    """模板助手请求：源切换走 source（default/binding/env；老客户端的 system 按正常链路解析）。
 
     用户调用级覆盖（binding_id/model/temperature/max_tokens）已删除：
     extra=ignore 静默丢弃 + warning 日志，老客户端不受影响。
@@ -146,7 +146,7 @@ async def _sql_source_override(
     source: "AISourceSelect | None",
     user: Any | None = None,
 ) -> dict | None:
-    """SQL 助手的 source → 内部临时代理：binding/system/env 统一经
+    """SQL 助手的 source → 内部临时代理：binding/env 统一经
     resolve_with_source 解析后锁入三件套（不可用则回落 None 走正常链路，
     不抛错）。这是 resolve 内部临时代理分支的内部管道（误删则源切换全断）。
     """
@@ -269,7 +269,7 @@ class AIBindingPayload(ApiKeyCipherFields, BaseModel):
     base_url: str = Field(..., min_length=1, max_length=500)
     api_key: str | None = Field(None, description="仅写入；新建必填，任何接口不回显")
     model: str = Field(..., min_length=1, max_length=100)
-    timeout_s: int = Field(60, ge=5, le=300)
+    timeout_s: int = Field(180, ge=5, le=300)
     proxy_url: str | None = Field(None, max_length=500)
     priority: int = 0
     is_enabled: bool = True
@@ -909,7 +909,7 @@ async def ai_status(session: SessionDep, project: ProjectDep, user: UserDep) -> 
 
 @router.get("/projects/{project_id}/ai/sources")
 async def ai_sources(session: SessionDep, project: ProjectDep, user: UserDep) -> dict[str, Any]:
-    """助手源切换器数据：默认位 + 队列行 + 系统默认 + env（各带可用性）。"""
+    """助手源切换器数据：默认位 + 队列行 + env（各带可用性）。"""
     from app.services.ai_assist import list_ai_sources
 
     return await list_ai_sources(session, project.id, user)
@@ -924,7 +924,7 @@ async def template_assist(
 ) -> TemplateAssistResult:
     """会话式模板生成：带 conversation_id 则装载历史（继续修复），否则新建会话。
 
-    AI 源只走 source 切换器（default/binding/system/env）：非 default 经
+    AI 源只走 source 切换器（default/binding/env）：非 default 经
     resolve_with_source 解析（含用户级授权校验）后锁入内部临时代理；
     不可用则回落自动解析 + warning。调用级覆盖已删除（残留字段忽略）。
     """

@@ -61,26 +61,15 @@ SETTING_DEFS: dict[str, dict] = {
     },
     "ai_timeout_s": {
         "type": "int",
-        "default": "60",
+        "default": "180",
         "min": 5,
         "max": 300,
         "label": "AI 请求超时（秒）",
         "description": (
+            "思考模型出首 token 慢，适当调大。"
             "已保存时覆盖单配置超时。"
-            "调大适配自托管首 token 慢。"
         ),
         "group": "出站安全",
-    },
-    "ai_default_provider_id": {
-        "type": "str",
-        "default": "",
-        "placeholder": "如 1（选填）",
-        "label": "AI 默认供应商预设",
-        "description": (
-            "填 AI 配置页的 ID，无队列项目用它发起。"
-            "Key 优先用行托管，无才用环境变量。"
-        ),
-        "group": "AI 出站安全",
     },
     "http_allow_private": {
         "type": "bool",

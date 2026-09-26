@@ -219,7 +219,7 @@ export function aiTemplateAssist(
     max_attempts?: number
     conversation_id?: number
     ui_lang?: 'zh' | 'en'
-    source?: { kind: 'default' | 'binding' | 'system' | 'env'; binding_id?: number | null } | null
+    source?: { kind: 'default' | 'binding' | 'env'; binding_id?: number | null } | null
   },
   options?: { signal?: AbortSignal },
 ) {
@@ -292,7 +292,7 @@ export interface CurrentAIConfig {
 }
 
 export interface AISourceItem {
-  kind: 'binding' | 'system' | 'env'
+  kind: 'binding' | 'env'
   binding_id?: number | null
   name: string
   model: string
@@ -337,7 +337,7 @@ export function aiSqlAssist(
     datasource_id: number
     max_attempts?: number
     conversation_id?: number
-    source?: { kind: 'default' | 'binding' | 'system' | 'env'; binding_id?: number | null } | null
+    source?: { kind: 'default' | 'binding' | 'env'; binding_id?: number | null } | null
   },
 ) {
   return api.post<SqlAssistResult>(

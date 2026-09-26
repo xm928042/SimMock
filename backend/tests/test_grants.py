@@ -232,7 +232,7 @@ async def test_project_defaults_validation(session):
         assert r.status_code == 403, r.text
 
 
-# ---- 拍平：解析顺序（默认 > 本项目行 > 被授系统行 > 系统默认 > env） ----
+# ---- 拍平：解析顺序（默认 > 本项目行 > 被授系统行 > env） ----
 
 
 async def test_resolve_project_beats_system(session):
@@ -364,7 +364,7 @@ async def test_write_once_secret_rejected(session):
 
 
 async def test_ai_sources_list(session):
-    """sources 列表：本项目行 + 被授系统行 + 系统默认 + env，各带可用性与 origin。"""
+    """sources 列表：本项目行 + 被授系统行 + env，各带可用性与 origin。"""
     from app.models.ai_config import AIConfig
     from app.models.preset_grant import AIConfigGrant
     from app.services.secret_box import encrypt_secret
@@ -387,7 +387,10 @@ async def test_ai_sources_list(session):
         assert r.status_code == 200, r.text
         body = r.json()
         kinds = [s["kind"] for s in body["sources"]]
-        assert "binding" in kinds and "system" in kinds and "env" in kinds
+        assert "binding" in kinds and "env" in kinds
+        # 「系统默认」层（ai_default_provider_id）已删除：正向断言删掉
+        # "system" in kinds 只是"不再提及"，钉不住"别把它加回来"，故反转断言。
+        assert "system" not in kinds, kinds
         bindings = [s for s in body["sources"] if s["kind"] == "binding"]
         assert {b["origin"] for b in bindings} == {"project", "system"}
         b = next(s for s in bindings if s["origin"] == "project")

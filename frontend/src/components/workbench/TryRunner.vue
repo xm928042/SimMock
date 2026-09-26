@@ -241,6 +241,7 @@ import RequestContextForm from './RequestContextForm.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
+import { ctxEquals } from '@/utils/requestCtxSync'
 
 const props = defineProps<{
   visible: boolean
@@ -293,6 +294,21 @@ watch(
 watch(
   localCtx,
   (v) => { emit('update:requestCtx', v) },
+  { deep: true },
+)
+
+// 父级整对象替换上下文时接进发送路径（抽屉开着也要生效）：
+// 智能预填（onOpenTry）、抽屉内补缺/覆盖重填（refillTryCtx）、日志复现
+// （consumeReplaySlot）都是直接换掉 ExampleEditor 的 requestCtx。旧版这里
+// 只在 props.visible 变化时 clone 一次，抽屉开着期间的外部替换到不了
+// onSend 用的 localCtx，表现为「重填了 body 但发出去的请求没有 body」。
+// 内容相同则跳过，避免与表单回灌互相触发。
+watch(
+  () => props.requestCtx,
+  (v) => {
+    if (!v || ctxEquals(localCtx.value, v)) return
+    localCtx.value = cloneCtx(v)
+  },
   { deep: true },
 )
 

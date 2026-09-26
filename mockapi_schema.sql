@@ -301,7 +301,7 @@ CREATE TABLE mockplat_ai_configs (
   base_url VARCHAR(500) NOT NULL,
   api_key_enc TEXT NULL,
   model VARCHAR(100) NOT NULL,
-  timeout_s INT NOT NULL DEFAULT 60,
+  timeout_s INT NOT NULL DEFAULT 180,
   probe_mode VARCHAR(10) NOT NULL DEFAULT 'auto',
   api_format VARCHAR(20) NOT NULL DEFAULT 'openai_chat',
   proxy_url VARCHAR(500) NULL,

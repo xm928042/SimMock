@@ -242,7 +242,7 @@ async def _effective_proxy_url(
 
 
 class AISettings:
-    """解析后的生效 AI 配置（三级体系：源切换(source) > 项目队列 > 系统默认 > 环境变量）。"""
+    """解析后的生效 AI 配置（优先级见 resolve_ai_settings）。"""
 
     def __init__(self, base_url: str, api_key: str, model: str, timeout_s: int, source: str,
                  ai_config_id: int | None = None,
@@ -257,7 +257,7 @@ class AISettings:
         self.api_key = api_key
         self.model = model
         self.timeout_s = timeout_s
-        # "override" | "queue" | "system" | "env"
+        # "override" | "queue" | "env"
         self.source = source
         self.api_format = api_format  # openai_chat | anthropic | openai_responses
         self.proxy_url = proxy_url  # 配置级出口代理（已按优先级折算全局/环境变量）
@@ -378,14 +378,12 @@ async def resolve_ai_settings(
 ) -> AISettings | None:
     """解析当前生效的 AI 配置（拍平后，2026-09-22）。
 
-    优先级：手动指定的内部临时代理（override：system/env 强制层经
+    优先级：手动指定的内部临时代理（override：env 强制层经
     resolve_with_source 解析后锁入的三件套 api_key/base_url/model，
     source 标记为 "override"）
     > 默认指针（可指本项目行/被授系统行任意行，同表 id 有效）
     > 本项目启用行（scope=project & is_enabled，按 priority 排序，坏行顺延）
     > 被授系统行（scope=system & 授权有效 & 托管 Key，按 priority 排序，坏行顺延）
-    > 系统默认（ai_default_provider_id 指向的系统行， Key 取行托管 Key，
-    否则取 env Key；暂未配置则跳过）
     > 环境变量（MOCKAPI_AI_*）。
     无任何配置返回 None。
 
@@ -394,7 +392,7 @@ async def resolve_ai_settings(
     项目行/env 照旧。
     """
     # ---- 第 0 层：内部临时代理 ----
-    # system/env 强制层 + 源切换锁入的内部管道（路由层经 resolve_with_source
+    # env 强制层 + 源切换锁入的内部管道（路由层经 resolve_with_source
     # 解析后锁入完整三件套）：仅接受自带三件套的 adhoc；binding 式覆盖已删除，
     # 此处只认三件套，其余残留键忽略、回落正常链路。误删本分支则源切换 B 全断。
     if override:
@@ -403,7 +401,7 @@ async def resolve_ai_settings(
                 base_url=override["base_url"],
                 api_key=override["api_key"],
                 model=override["model"],
-                timeout_s=override.get("timeout_s") or 60,
+                timeout_s=override.get("timeout_s") or 180,
                 source="override",
                 api_format=_normalize_api_format(override.get("api_format")),
                 proxy_url=await _effective_proxy_url(
@@ -494,41 +492,7 @@ async def resolve_ai_settings(
                 )
                 continue
             return await _row_settings(session, row, key, "queue")
-    # ---- 系统默认层（ai_default_provider_id 指向系统行，未配置则跳过） ----
-    # Key 取行托管 Key（无则取 env Key）：纯模板行 + env Key 仍可用（旧语义保留）
     s = get_settings()
-    try:
-        from app.services.system_settings import get_str_setting
-
-        default_pid = await get_str_setting(session, "ai_default_provider_id", "")
-        if default_pid and default_pid.strip().isdigit():
-            sys_row = (await session.execute(
-                select(AIConfig).where(
-                    AIConfig.id == int(default_pid.strip()),
-                    AIConfig.scope == "system",
-                    AIConfig.is_enabled.is_(True),
-                )
-            )).scalar_one_or_none()
-            if sys_row is not None:
-                sys_key = _row_key(sys_row) or s.ai_api_key
-                if sys_key:
-                    from app.services.system_settings import get_int_setting
-
-                    timeout_s = await get_int_setting(
-                        session, "ai_timeout_s", sys_row.timeout_s or 60)
-                    return AISettings(
-                        base_url=sys_row.base_url,
-                        api_key=sys_key,
-                        model=sys_row.model,
-                        timeout_s=timeout_s,
-                        source="system",
-                        api_format=_normalize_api_format(
-                            getattr(sys_row, "api_format", "openai_chat")),
-                        proxy_url=await _effective_proxy_url(
-                            session, getattr(sys_row, "proxy_url", None)),
-                    )
-    except Exception:
-        logger.warning("系统默认 AI 配置解析失败，回退环境变量", exc_info=True)
     if s.ai_base_url and s.ai_api_key and s.ai_model:
         # 全局超时：管理员在「系统设置」页保存后优先于环境变量（无需重启）
         from app.services.system_settings import get_int_setting
@@ -593,7 +557,7 @@ async def list_ai_sources(
     session: AsyncSession, project_id: int,
     user: Any | None = None,
 ) -> dict[str, Any]:
-    """助手源切换器数据：默认位 + 本项目行 + 被授系统行 + 系统默认 + env。
+    """助手源切换器数据：默认位 + 本项目行 + 被授系统行 + env。
 
     每项带 enabled/disabled_reason；禁用源前端置灰不可选。
     user 为可选身份上下文：托管系统行对无授权用户置灰；
@@ -660,34 +624,8 @@ async def list_ai_sources(
             "enabled": usable,
             "disabled_reason": reason,
         })
-    # 系统默认：需配置 ai_default_provider_id 指向可用系统行 + 有 Key（行托管或 env）
+    # 系统默认已删除：被授系统行之后直接走环境变量。
     s = get_settings()
-    sys_ok, sys_reason = False, "未配置系统默认 AI"
-    try:
-        from app.services.system_settings import get_str_setting
-
-        default_pid = await get_str_setting(session, "ai_default_provider_id", "")
-        if default_pid and default_pid.strip().isdigit():
-            sys_row = (await session.execute(
-                select(AIConfig).where(
-                    AIConfig.id == int(default_pid.strip()),
-                    AIConfig.scope == "system",
-                    AIConfig.is_enabled.is_(True),
-                )
-            )).scalar_one_or_none()
-            if sys_row is None:
-                sys_reason = "系统默认 AI 配置不存在或已禁用"
-            elif _row_key(sys_row) or s.ai_api_key:
-                sys_ok = True
-            else:
-                sys_reason = "系统默认 AI 配置无可用 Key"
-    except Exception:
-        sys_reason = "系统默认解析失败"
-    sources.append({
-        "kind": "system", "binding_id": None, "name": "系统默认",
-        "model": "", "is_default": False,
-        "enabled": sys_ok, "disabled_reason": "" if sys_ok else sys_reason,
-    })
     env_ok = bool(s.ai_base_url and s.ai_api_key and s.ai_model)
     sources.append({
         "kind": "env", "binding_id": None, "name": "环境变量",
@@ -707,8 +645,8 @@ async def resolve_with_source(
 
     kind=default → 走正常链路；binding → 指定行（本项目行须归属本项目且启用，
     系统行须被授且对 user 可用；不可用则回落链路+warning）；
-    system/env → 强制对应层（不可用则回落链路+warning）。可用性优先，不抛错。
-    """
+    env → 强制环境变量层（不可用则回落链路+warning）。可用性优先，不抛错。
+    kind="system" 已删除：按正常链路解析。"""
     if not source or source.get("kind") in (None, "default"):
         return await resolve_ai_settings(session, project_id, user=user), ""
     kind = source.get("kind")
@@ -744,14 +682,13 @@ async def resolve_with_source(
                 return (await _row_settings(session, row, key, "override"), "")
         fb = await resolve_ai_settings(session, project_id, user=user)
         return fb, f"所选 AI 源「{row.name if row else bid}」不可用，已回落自动解析"
-    if kind in ("system", "env"):
-        # 强制对应层：复用 resolve 的下层逻辑——构造仅该层的解析
+    if kind == "env":
+        # 强制环境变量层：复用 resolve 的下层逻辑——构造仅该层的解析
         forced = await _resolve_forced_layer(session, kind)
         if forced is not None:
             return forced, ""
         fb = await resolve_ai_settings(session, project_id, user=user)
-        label = "系统默认" if kind == "system" else "环境变量"
-        return fb, f"{label}不可用，已回落自动解析"
+        return fb, "环境变量不可用，已回落自动解析"
     return await resolve_ai_settings(session, project_id, user=user), ""
 
 
@@ -765,42 +702,10 @@ def _const_grants(grants: set[int]) -> Any:
 async def _resolve_forced_layer(
     session: AsyncSession, kind: str
 ) -> "AISettings | None":
-    """强制解析 system/env 层（切换器显式选择时）；不可用返回 None。"""
-    from app.services.system_settings import get_str_setting
-
+    """强制解析 env 层（切换器显式选择时）；不可用返回 None。
+    kind="system" 已删除：直接返回 None，调用方回落自动解析。"""
     s = get_settings()
     if kind == "system":
-        try:
-            default_pid = await get_str_setting(
-                session, "ai_default_provider_id", "")
-            if default_pid and default_pid.strip().isdigit():
-                sys_row = (await session.execute(
-                    select(AIConfig).where(
-                        AIConfig.id == int(default_pid.strip()),
-                        AIConfig.scope == "system",
-                        AIConfig.is_enabled.is_(True),
-                    )
-                )).scalar_one_or_none()
-                if sys_row is not None:
-                    sys_key = _row_key(sys_row) or s.ai_api_key
-                    if sys_key:
-                        from app.services.system_settings import get_int_setting
-
-                        timeout_s = await get_int_setting(
-                            session, "ai_timeout_s", sys_row.timeout_s or 60)
-                        return AISettings(
-                            base_url=sys_row.base_url,
-                            api_key=sys_key,
-                            model=sys_row.model,
-                            timeout_s=timeout_s,
-                            source="override",
-                            api_format=_normalize_api_format(
-                                getattr(sys_row, "api_format", "openai_chat")),
-                            proxy_url=await _effective_proxy_url(
-                                session, getattr(sys_row, "proxy_url", None)),
-                        )
-        except Exception:
-            logger.warning("强制系统默认解析失败", exc_info=True)
         return None
     if kind == "env":
         if s.ai_base_url and s.ai_api_key and s.ai_model:

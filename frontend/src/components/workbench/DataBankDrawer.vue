@@ -554,6 +554,11 @@ function fillTesterFromRun() {
 }
 async function onTestPath() {
   if (!testerPath.value.trim()) return
+  if (!testerSample.value.trim()) {
+    testerResult.value = ''
+    ElMessage.warning('请先填写样例 JSON，再点求值')
+    return
+  }
   testerRunning.value = true
   try {
     const { data } = await testJsonPath(props.projectId, testerSample.value, testerPath.value.trim())

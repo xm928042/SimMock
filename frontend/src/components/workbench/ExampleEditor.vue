@@ -303,7 +303,7 @@
               <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
             </el-button>
           </el-tooltip>
-          <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点击插入到光标处" placement="top">
+          <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点「插入」到光标处（插完自动收起抽屉），点「试运行」当场看结果" placement="top">
             <el-button size="small" @click="functionVisible = true">
               <el-icon><magic-stick /></el-icon><span class="btn-text">函数库</span>
             </el-button>
@@ -436,6 +436,7 @@
       v-model:visible="functionVisible"
       :request-ctx="requestCtx"
       @insert="onInsertSnippet"
+      @closed="focusTplEditor"
     />
     <el-dialog
       v-model="versionsVisible"
@@ -1780,6 +1781,21 @@ function onInsertSnippet(snippet: string) {
   schedulePreview()
 }
 
+/**
+ * 函数库抽屉关闭后把焦点交还给响应体模板编辑器，用户不点鼠标就能接着敲模板。
+ *
+ * 为什么等 closed 事件、且要调两次 focus：
+ *  - 抽屉可见性一 false，element-plus 的 focus-trap 立刻 stopTrap()，把焦点
+ *    tryFocus 回"打开抽屉的那个按钮"（实测点击后 ~50ms 就发生）；
+ *  - closed 是关闭动画结束后才发，晚于上面那次抢焦点，所以能覆盖它；
+ *  - 但 monaco 在"抽屉刚隐藏"这一帧的 focus() 可能不生效（编辑器可见性判定
+ *    滞后一帧），实测同步调完 activeElement 还停在按钮上，下一帧再调才落稳。
+ * 稳定态下 editor.focus() 是同步生效的，多这一次调用不花钱，只买保险。
+ */
+function focusTplEditor() {
+  editorRef.value?.focus()
+  nextTick(() => editorRef.value?.focus())
+}
 
 // 第一次进编辑器立刻预览一次
 schedulePreview()

@@ -1135,7 +1135,7 @@ def test_parse_helpers_matrix():
         parse_proxy_url("http://" + "x" * 600)
     assert _is_missing_table(ValueError("no such table: t")) is True
     assert _is_missing_table(ValueError("other")) is False
-    assert _coerce("ai_timeout_s", "not-int") == 60
+    assert _coerce("ai_timeout_s", "not-int") == 180
     assert _coerce("ai_allow_private_urls", "maybe") is False
     assert _coerce("ai_default_proxy", "zzz") == "zzz"
 
@@ -1619,33 +1619,6 @@ async def test_resolve_queue_all_disabled_falls_back(session, ai_env):
     assert s.source == "env" and s.model == "fake-model"
 
 
-async def test_resolve_system_default_layer(session, monkeypatch):
-    """系统默认层：系统行地址/模型 + 行托管 Key（无则 env Key），source=system。"""
-    from app.models.ai_config import AIConfig
-    from app.services.secret_box import encrypt_secret
-    from app.services.system_settings import set_setting
-
-    sys_row = AIConfig(scope="system", name="sysconf",
-                       base_url="https://sys/v1",
-                       api_key_enc=encrypt_secret("row-key"), model="sys-m")
-    session.add(sys_row)
-    await session.commit()
-    await session.refresh(sys_row)
-    await set_setting(session, "ai_default_provider_id", str(sys_row.id), None)
-    from app.config import get_settings
-
-    monkeypatch.setenv("MOCKAPI_AI_API_KEY", "env-key")
-    monkeypatch.delenv("MOCKAPI_AI_BASE_URL", raising=False)
-    monkeypatch.delenv("MOCKAPI_AI_MODEL", raising=False)
-    get_settings.cache_clear()
-    try:
-        s = await ai_mod.resolve_ai_settings(session, None)
-        assert s.source == "system" and s.model == "sys-m"
-        assert s.base_url == "https://sys/v1" and s.api_key == "row-key"
-    finally:
-        get_settings.cache_clear()
-
-
 async def test_resolve_legacy_project_link(session, ai_env):
     """旧 is_active 行（is_enabled=False）已惰性：不再走旧链路，回落 env。"""
     from app.models.ai_config import AIConfig
@@ -1672,27 +1645,6 @@ async def test_resolve_legacy_project_bad_key(session, ai_env):
     await session.commit()
     s = await ai_mod.resolve_ai_settings(session, p.id)
     assert s.source == "env"
-
-
-async def test_resolve_system_layer_exception_falls_back(session, monkeypatch):
-    """系统默认层异常 → 吞掉回退 env（453-454）。"""
-    import app.services.system_settings as _ss
-
-    async def _boom(session, key, fallback=""):
-        raise RuntimeError("db down")
-
-    monkeypatch.setattr(_ss, "get_str_setting", _boom)
-    from app.config import get_settings
-
-    monkeypatch.setenv("MOCKAPI_AI_BASE_URL", "http://fake-ai.local/v1")
-    monkeypatch.setenv("MOCKAPI_AI_API_KEY", "test-key")
-    monkeypatch.setenv("MOCKAPI_AI_MODEL", "fake-model")
-    get_settings.cache_clear()
-    try:
-        s = await ai_mod.resolve_ai_settings(session, None)
-        assert s.source == "env"
-    finally:
-        get_settings.cache_clear()
 
 
 # ================= 方案一：mode 分支 + 信封兜底（2026-09 实证） =================
