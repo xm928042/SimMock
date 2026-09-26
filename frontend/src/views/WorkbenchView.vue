@@ -882,12 +882,15 @@ async function onConfirmImport() {
   flex: 1;
   min-height: calc(100vh - 64px - 48px - 56px);
 }
-/* REQ-063：窄屏目录浮层 */
+/* REQ-063：窄屏目录浮层。
+   left:0 —— 浮层盖住左侧系统菜单栏（原先 left:64px 恰好让开导航条，
+   目录面板贴在导航右侧，展开时导航始终可见）。z-index 100 高于
+   .app-rail 的 sticky(auto)，同层叠上下文内浮层在上。 */
 .wb-side--overlay {
   position: fixed;
   top: 0;
   bottom: 0;
-  left: 64px;
+  left: 0;
   z-index: 100;
   width: 300px !important;
   background: #fff;
