@@ -41,9 +41,10 @@
         </span>
       </el-tooltip>
     </div>
-    <!-- 「新增一行」做成横条：放在与上面各行同一个 row 容器里，宽度与「变量名」
-         输入框一致（同为 40% 基准），左边缘自然对齐成一条竖线。
-         注意必须待 .fb-list-row（横向 flex）里：放进纵向的 .fb-list 里时
+    <!-- 「新增一行」做成通栏横条：放在与上面各行同一个 row 容器里，左缘与
+         「变量名」齐；末尾补一个与删除按钮同宽的占位，右缘才和「值」输入框
+         齐平（否则会多出删除按钮的宽度，看着没和上方框对齐）。
+         注意必须待 .fb-list-row（横向 flex）里：放进纵向的 .fb-list 时
          flex-basis 管的是高度，宽度会塌成内容宽。 -->
     <div v-if="!disabled" class="fb-list-row">
       <div class="fb-list-add">
@@ -51,6 +52,7 @@
           <el-icon><Plus /></el-icon>新增一行
         </el-button>
       </div>
+      <span class="fb-list-add-gap" aria-hidden="true"></span>
     </div>
   </div>
 </template>
@@ -124,9 +126,11 @@ watch(() => props.modelValue, (v) => { rows.value = toRows(v) })
 }
 .fb-list-key { flex: 0 1 40%; min-width: 90px; }
 .fb-list-val { flex: 1 1 50%; min-width: 90px; }
-/* 新增横条：与 .fb-list-key 同一套 flex 基准（同在 .fb-list-row 内），宽度与左边缘都齐 */
-.fb-list-add { flex: 0 1 40%; min-width: 90px; display: flex; }
+/* 新增横条通栏：左缘与「变量名」齐（外层已统一缩进），右缘靠 .fb-list-add-gap
+   让出删除按钮的宽度，与「值」输入框右缘齐平。 */
+.fb-list-add { flex: 1 1 auto; display: flex; }
 .fb-list-add-btn { width: 100%; border-style: dashed; }
+.fb-list-add-gap { flex: 0 0 26px; }
 .fb-list-del {
   border: 1px solid var(--mp-color-border-light, #eef0f3);
   background: #fff;
