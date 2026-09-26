@@ -797,9 +797,8 @@ function formatJson(v: unknown): string {
   border-color: var(--el-color-success);
   background: var(--el-color-success-light-9);
 }
-.ai-op.is-danger {
-  color: var(--el-color-danger);
-}
+/* 删除按钮与同排其它图标按钮同色（中性），红色留给悬停——
+   与全站删除图标口径一致（theme.css 的 .mp-icon-danger 注释） */
 .ai-op.is-danger:hover {
   border-color: var(--el-color-danger);
   background: var(--el-color-danger-light-9);

@@ -33,7 +33,7 @@
           </td>
           <td class="kv-cell-action" v-if="!readonly">
             <el-tooltip content="删除该行" placement="top">
-              <el-button link size="small" type="danger" @click.stop="removeRow(idx)" @mousedown.stop>
+              <el-button link size="small" class="mp-icon-danger" aria-label="删除该行" @click.stop="removeRow(idx)" @mousedown.stop>
                 <el-icon><delete /></el-icon>
               </el-button>
             </el-tooltip>

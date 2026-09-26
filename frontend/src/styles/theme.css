@@ -120,6 +120,22 @@ body,
 /* el-select 的外层类名是 .el-select__wrapper（EP 2.7+），不是 .el-input__wrapper。
    漏掉它会让下拉停在 --el-border-radius-base(4px)，而同屏的输入框是 8px，
    上下两个框圆角对不上（步骤行里尤其明显）。 */
+/* 删除类图标按钮：静止中性灰，悬停转红。
+   全站统一口径，新增删除图标一律用它，不要再各写一套——此前混用过三种：
+   红常驻（ExampleEditor 匹配条件 / KvEditor / DataBankDrawer）、
+   蓝常驻（ProjectVarsView，误继承了同排 .vars-op 的 primary 色）、
+   灰→红（ApiStepsPane / FallbackKvList / AiAssistDrawer）。
+   元素化的 el-button link 需额外一条：其自身 hover 规则 specificity 更高，
+   且不带 type 时 hover 会变主色，这里一并盖掉。 */
+.mp-icon-danger,
+.el-button.is-link.mp-icon-danger:not(.is-disabled) {
+  color: var(--mp-color-text-secondary);
+}
+.mp-icon-danger:not(:disabled):not(.is-disabled):hover,
+.el-button.is-link.mp-icon-danger:not(.is-disabled):hover {
+  color: var(--mp-color-danger);
+}
+
 .el-input__wrapper,
 .el-select__wrapper,
 .el-textarea__inner {

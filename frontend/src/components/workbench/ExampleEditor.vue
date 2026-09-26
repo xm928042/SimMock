@@ -129,7 +129,7 @@
                <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                  <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
                </el-tooltip>
-               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
+               <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('headers', idx)" aria-label="删除该 Header 条件"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
             <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
@@ -164,7 +164,7 @@
                <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                  <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
                </el-tooltip>
-               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
+               <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('query', idx)" aria-label="删除该 Query 条件"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
             <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
@@ -199,7 +199,7 @@
                 <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                   <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
                 </el-tooltip>
-                <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
+                <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('path', idx)" aria-label="删除该 Path 条件"><el-icon><delete /></el-icon></el-button>
               </div>
             </div>
              <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
@@ -254,7 +254,7 @@
                <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                 <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
               </el-tooltip>
-              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
+              <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('body', idx)" aria-label="删除该 Body 条件"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
              <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
@@ -375,7 +375,7 @@
               </el-button>
             </el-tooltip>
             <el-tooltip v-if="!readonly" content="删除模板：清空响应模板内容（需二次确认）" placement="top">
-              <el-button size="small" link type="danger" class="ee-code-action ee-code-action-danger" @click="onClearTemplate">
+              <el-button size="small" class="ee-code-action mp-icon-danger" link aria-label="清空响应模板内容" @click="onClearTemplate">
                 <el-icon><delete /></el-icon>
               </el-button>
             </el-tooltip>
@@ -2088,10 +2088,8 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   min-height: 24px;
   padding: 4px;
 }
-.ee-code-action-danger.el-button.is-link {
-  --el-button-hover-link-text-color: #f56c6c;
-  --el-button-active-color: #f56c6c;
-}
+/* 删除类图标的配色统一走 theme.css 的 .mp-icon-danger（静止灰、悬停红），
+   原先这里靠覆写 --el-button-hover-link-text-color 单独实现，已随口径统一移除 */
 /* 换行开关 glyph：⏎ 文字符号，等宽、与图标视觉对齐；开启态用主题蓝高亮，
  * 沿用 CSS 变量覆写（同 F1，不写 color 明文，hover 仍变白） */
 .wrap-glyph {

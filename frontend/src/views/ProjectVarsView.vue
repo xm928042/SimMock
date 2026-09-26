@@ -314,6 +314,11 @@ watch(
   background: var(--mp-color-bg-soft);
   color: var(--mp-color-primary);
 }
+/* 删除按钮：静止用中性色（原先误继承 .vars-op 的 primary 蓝，看着不像删除），
+   红色留给悬停——与全站删除图标口径一致 */
+.vars-op.is-danger {
+  color: var(--mp-color-text-secondary);
+}
 .vars-op.is-danger:hover {
   background: #fef2f2;
   color: var(--mp-color-danger);
