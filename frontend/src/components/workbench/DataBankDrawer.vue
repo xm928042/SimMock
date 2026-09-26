@@ -353,18 +353,27 @@ const saving = ref(false)
 const testingId = ref<number | null>(null)
 const runningId = ref<number | null>(null)
 
+/** 正在进行的加载：openOpById 这类「打开即定位」的入口要 await 它，
+ *  否则抽屉刚挂载、operations 还是空数组，定位必然落空。
+ *  在 reload 自身赋值（而不是只在 onOpen），save/delete 后的 4 个 reload
+ *  调用点也一并被追踪。 */
+let loading: Promise<void> | null = null
+
 async function reload() {
-  const [ds, ops, vars] = await Promise.all([
-    listDataSources(props.projectId),
-    listOperations(props.projectId),
-    listVariables(props.projectId),
-  ])
-  datasources.value = ds.data
-  operations.value = ops.data
-  variables.value = vars.data
-  try {
-    usage.value = (await getBankUsage(props.projectId)).data
-  } catch { /* 看板失败不挡主列表 */ }
+  loading = (async () => {
+    const [ds, ops, vars] = await Promise.all([
+      listDataSources(props.projectId),
+      listOperations(props.projectId),
+      listVariables(props.projectId),
+    ])
+    datasources.value = ds.data
+    operations.value = ops.data
+    variables.value = vars.data
+    try {
+      usage.value = (await getBankUsage(props.projectId)).data
+    } catch { /* 看板失败不挡主列表 */ }
+  })()
+  return loading
 }
 /** REQ-049：引用计数（操作被哪些模板引用 / 变量被引用次数） */
 const usage = ref<BankUsage | null>(null)
@@ -375,6 +384,24 @@ function varUseCount(name: string): number {
 function onOpen() {
   reload().catch(() => {/* axios 拦截器已提示 */})
 }
+
+/**
+ * 外部入口：打开指定操作的编辑弹窗。
+ * 由前后置步骤的「点操作名进编辑」调用——抽屉是 v-if 挂载，调用方拿实例时
+ * 数据可能还在加载中，所以先等 loading 完成再定位。
+ * 只读访客直接拒绝：编辑弹窗会展开 SQL / 请求头 / 目标，属于配置界面。
+ */
+async function openOpById(opId: number) {
+  if (props.readonly) return
+  if (loading) await loading
+  const row = operations.value.find((o) => o.id === opId)
+  if (!row) {
+    ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
+    return
+  }
+  openOpDialog(row)
+}
+defineExpose({ openOpById })
 
 // 组件用 v-if 挂载时抽屉已处于打开态，open 事件不会触发——挂载即加载
 onMounted(() => {

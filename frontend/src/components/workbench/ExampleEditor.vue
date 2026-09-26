@@ -436,13 +436,13 @@
             <template #label>
               <span>前置步骤({{ (props.apiPreSteps || []).length }})</span>
             </template>
-        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" />
+        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" @edit-op="onEditStepOp" />
           </el-tab-pane>
           <el-tab-pane name="post" :lazy="true">
             <template #label>
               <span>后置步骤({{ (props.apiPostSteps || []).length }})</span>
             </template>
-        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" />
+        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" @edit-op="onEditStepOp" />
           </el-tab-pane>
         </el-tabs>
       </section>
@@ -531,6 +531,7 @@
     />
     <data-bank-drawer
       v-if="bankVisible"
+      ref="bankDrawerRef"
       v-model:visible="bankVisible"
       :readonly="readonly"
       :project-id="props.projectId || 0"
@@ -540,7 +541,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
 import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Plus, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -762,6 +763,8 @@ async function loadAiEnabled() {
 }
 onMounted(loadAiEnabled)
 const bankVisible = ref(false)
+/** 抽屉实例：前后置步骤里「点操作名进编辑」要用它定位到具体操作 */
+const bankDrawerRef = ref<InstanceType<typeof DataBankDrawer> | null>(null)
 const bankOps = ref<BankOperation[]>([])
 
 /** AI 未启用时跳项目设置 AI 配置 tab（新开页，保留当前编辑器状态） */
@@ -812,8 +815,17 @@ async function loadBankOps() {
 }
 /** 前后置页签里的「管理数据银行」：开抽屉并重拉一次，保证下拉是最新操作列表 */
 function openBank() {
+  if (props.readonly) return
   bankVisible.value = true
   loadBankOps()
+}
+
+/** 点操作名：开抽屉并直接落在该操作的编辑弹窗（只读访客不给进编辑） */
+function onEditStepOp(opId: number) {
+  if (props.readonly) return
+  bankVisible.value = true
+  // 抽屉是 v-if 挂载的，置 true 后要等它 onMounted 跑完才能定位到操作
+  nextTick(() => bankDrawerRef.value?.openOpById(opId))
 }
 onMounted(loadBankOps)
 // REQ-025：带回放槽落地时自动打开试一试（一次性消费）
