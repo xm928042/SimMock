@@ -111,7 +111,7 @@
               <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
               <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
                 <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="headerNameSuggestions" placeholder="Header 名（联想）" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
                   <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
                     <el-option label="等于" value="equalTo" />
                     <el-option label="不等于" value="notEqual" />
@@ -146,7 +146,7 @@
              <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
              <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
                <el-input v-model="item.key" :disabled="readonly" placeholder="Query 参数名" size="small" class="ee-match-key" />
-               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
                    <el-option label="等于" value="equalTo" />
                    <el-option label="不等于" value="notEqual" />
@@ -181,7 +181,7 @@
               <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
               <div v-for="(item, idx) in matchConditions.path" :key="item._key" class="ee-match-item">
                 <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="pathParamSuggestions" placeholder="路径参数名" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
                   <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
                     <el-option label="等于" value="equalTo" />
                     <el-option label="不等于" value="notEqual" />
@@ -227,7 +227,7 @@
                  class="ee-match-key"
                  title="Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配"
                />
-               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
+               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
                    <el-option label="等于" value="equalTo" />
                    <el-option label="不等于" value="notEqual" />
@@ -452,26 +452,29 @@
       append-to-body
     >
       <template v-if="!versionDetail">
-        <el-table :data="versions" size="small" v-loading="versionsLoading" max-height="420">
-          <el-table-column prop="version_no" label="版本" width="76">
+        <!-- 列宽合计 672px < 弹窗可用宽 760-22*2=716px：留 44px 余量，
+           否则表格横向溢出、底部出滚动条。也不加 fixed="right"，
+           不溢出时固定列只会在「操作」左侧多一道阴影竖线 -->
+      <el-table :data="versions" size="small" v-loading="versionsLoading" max-height="420">
+          <el-table-column prop="version_no" label="版本" width="68">
             <template #default="{ row }">
               <el-tag size="small" :type="row.version_no === versions[0]?.version_no ? 'success' : 'info'">
                 v{{ row.version_no }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="来源" width="96">
+          <el-table-column label="来源" width="88">
             <template #default="{ row }">
               <el-tag size="small" :type="sourceTagType(row.source)">{{ sourceLabel(row.source) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="created_by_name" label="操作人" width="100" />
-          <el-table-column label="时间" width="170">
+          <el-table-column prop="created_by_name" label="操作人" width="92" />
+          <el-table-column label="时间" width="158">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="status_code" label="状态码" width="78" />
-          <el-table-column prop="body_chars" label="正文字符" width="84" />
-          <el-table-column label="操作" width="130" fixed="right">
+          <el-table-column prop="status_code" label="状态码" width="72" />
+          <el-table-column prop="body_chars" label="正文字符" width="78" />
+          <el-table-column label="操作" width="116">
             <template #default="{ row }">
               <el-button link size="small" type="primary" @click="viewVersion(row.version_no)">查看</el-button>
               <el-button v-if="!readonly" link size="small" type="warning" @click="onRollback(row.version_no)">回滚</el-button>
@@ -1012,17 +1015,20 @@ async function testMatchRegex(item: MatchCondition) {
   } catch { /* 用户取消 */ }
 }
 
-function getMatchOperatorHelp(op: string): string {  const help: Record<string, string> = {
-    equalTo: '精确匹配值，可开启忽略大小写',
-    contains: '值包含指定子串即命中',
-    notContains: '值不包含指定子串即命中',
-    matches: '正则表达式匹配',
-    absent: '请求中不包含该字段即命中',
-    exists: '请求体中包含该字段路径即命中（不校验值）',
-    notEqual: '值不等于指定值',
-    equalToJson: 'JSON 深度相等：忽略 key 顺序、空格、缩进差异，例如 {"a":1,"b":2} 匹配 {"b":2,"a":1}',
-    matchesJsonPath: 'JSONPath 表达式匹配请求体 JSON，例如 $.data.items[0].id 提取嵌套字段的值',
-    equalToXml: 'XML 语义相等（忽略属性顺序）',
+function getMatchOperatorHelp(op: string): string {  // 文案一律收短：tooltip 用 top-start 贴在运算符下拉框左缘，
+  // 语法示例交给下方输入框的 placeholder（见 getMatchValuePlaceholder），
+  // 不在 tooltip 里堆长句——密排的单行里长 tooltip 会盖住左边的 key 输入框。
+  const help: Record<string, string> = {
+    equalTo: '精确匹配',
+    contains: '包含子串即命中',
+    notContains: '不含子串即命中',
+    matches: '正则匹配',
+    absent: '字段不存在即命中',
+    exists: '字段存在即命中',
+    notEqual: '不等于',
+    equalToJson: 'JSON 深度相等',
+    matchesJsonPath: 'JSONPath 匹配',
+    equalToXml: 'XML 语义相等',
   }
   return help[op] || ''
 }
@@ -1971,6 +1977,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   padding-left: 8px;
   padding-right: 10px;
 }
+/* Element Plus 默认的 .el-button + .el-button { margin-left: 12px } 会漏进工具条：
+   el-tooltip 只有一个子节点时不产生包裹元素，按钮成了相邻兄弟，
+   于是「试一试」之后每个按钮各多 12px，与本行 gap 叠成 16px 间距——
+   单行因此差 6px 就把「历史版本」折到第二行。间距统一交给 gap，这里抹平。 */
+.tpl-toolbar .el-button + .el-button { margin-left: 0; }
 .tpl-toolbar .btn-text { margin-left: 4px; }
 .tpl-toolbar-sep {
   display: inline-block;
