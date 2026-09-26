@@ -10,6 +10,16 @@
       <span>{{ title }} ({{ (steps || []).length }}/10)</span>
       <span class="ad-steps-hint">{{ hint }}</span>
       <help-icon :tip="helpTip" anchor="data-bank" />
+      <el-button
+        v-if="canEdit"
+        size="small"
+        plain
+        type="primary"
+        class="ad-steps-bank-btn"
+        @click="emit('manage-bank')"
+      >
+        <el-icon><Collection /></el-icon>管理数据银行
+      </el-button>
     </div>
     <p class="ad-steps-desc">{{ desc }}</p>
     <div class="ad-steps-list">
@@ -62,16 +72,22 @@
         <el-button size="small" :disabled="!bankOps.length || (steps || []).length >= 10" @click="addStep">
           <el-icon><plus /></el-icon>添加步骤
         </el-button>
+        <el-button
+          v-if="!bankOps.length"
+          size="small"
+          type="primary"
+          @click="emit('manage-bank')"
+        >新建数据银行操作</el-button>
       </div>
       <div v-if="!(steps || []).length" class="ad-steps-empty">{{ emptyText }}</div>
-      <div v-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作，先到「更多 → 数据银行」新建操作后再添加步骤。</div>
+      <div v-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作，先新建一个再添加步骤。</div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Plus } from '@element-plus/icons-vue'
+import { Collection, Plus } from '@element-plus/icons-vue'
 import type { ApiStep } from '@/api/apis'
 import type { BankOperation } from '@/api/bank'
 import HelpIcon from '@/components/common/HelpIcon.vue'
@@ -89,6 +105,9 @@ const props = defineProps<{
   bankOps: BankOperation[]
   canEdit: boolean
 }>()
+
+/** 点「管理数据银行」/「新建数据银行操作」：抽屉由 ExampleEditor 持有（它有 projectId） */
+const emit = defineEmits<{ (e: 'manage-bank'): void }>()
 
 const isPre = computed(() => props.kind === 'pre')
 const title = computed(() => (isPre.value ? '前置步骤' : '后置步骤'))
@@ -157,6 +176,8 @@ function setFallbackText(step: ApiStep, text: string) {
   font-size: 12px;
   color: #909399;
 }
+/* 「管理数据银行」靠右：标题行左半是只读说明，右半留给动作 */
+.ad-steps-bank-btn { margin-left: auto; }
 .ad-steps-desc {
   font-size: 12px;
   color: #909399;

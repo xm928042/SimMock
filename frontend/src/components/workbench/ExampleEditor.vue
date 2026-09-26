@@ -436,13 +436,13 @@
             <template #label>
               <span>前置步骤({{ (props.apiPreSteps || []).length }})</span>
             </template>
-        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly" />
+        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" />
           </el-tab-pane>
           <el-tab-pane name="post" :lazy="true">
             <template #label>
               <span>后置步骤({{ (props.apiPostSteps || []).length }})</span>
             </template>
-        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly" />
+        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly" @manage-bank="openBank" />
           </el-tab-pane>
         </el-tabs>
       </section>
@@ -809,6 +809,11 @@ async function loadBankOps() {
   } catch {
     /* 拦截器已提示 */
   }
+}
+/** 前后置页签里的「管理数据银行」：开抽屉并重拉一次，保证下拉是最新操作列表 */
+function openBank() {
+  bankVisible.value = true
+  loadBankOps()
 }
 onMounted(loadBankOps)
 // REQ-025：带回放槽落地时自动打开试一试（一次性消费）
