@@ -296,7 +296,7 @@
              tooltip/事件/显隐条件与 AI 呼吸类全部保留 -->
         <div class="tpl-head-row tpl-toolbar" style="margin-bottom:8px">
           <!-- 片段：把常用模板片段插到光标处。SnippetMenu 自带 small el-button 风格，
-               与下面四个按钮视觉对齐 -->
+               与下面三个按钮视觉对齐（格式化只有代码卡工具栏里那个图标入口） -->
           <snippet-menu v-if="!readonly" @insert="onInsertSnippet" />
           <span class="tpl-toolbar-sep" aria-hidden="true" />
           <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
@@ -309,11 +309,6 @@
               @click="aiVisible = true">
               <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
               <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
-            </el-button>
-          </el-tooltip>
-          <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
-            <el-button size="small" @click="onFormatBody()">
-              <el-icon><brush /></el-icon><span class="btn-text">格式化</span>
             </el-button>
           </el-tooltip>
           <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点击插入到光标处" placement="top">
@@ -344,7 +339,7 @@
             </el-radio-group>
           </template>
           <template #actions>
-            <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
+            <el-tooltip v-if="!readonly" content="格式化" placement="top">
               <el-button size="small" link class="ee-code-action" @click="onFormatBody()">
                 <el-icon><brush /></el-icon>
               </el-button>
