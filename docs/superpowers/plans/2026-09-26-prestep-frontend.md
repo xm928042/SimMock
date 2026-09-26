@@ -67,5 +67,5 @@
 - [ ] **步骤 1：红框流程**：写操作（`is_write`）点执行 → 先调 COUNT 端点 → 无 WHERE 或 count>1 弹 `ElMessageBox.confirm`（`type: 'error'`，文案含表名+预估行数，由 COUNT 入参/ op 表单带出；表名取 SQL 首个 FROM，可用简单正则 `/from\s+(\w+)/i`，取不到显示“未知表”不断行）→ 确认才执行。
 - [ ] **步骤 2：后置失败体展示**：先 grep 前端 `pre_steps_failed` 引用位置，`post_steps_failed` 在同一位置同形态展示（加跳日志链接）。
 - [ ] **步骤 2：手册同步**：前后置章节、全局变量页入口与字段、授权模型、命名对照表（global./vars.project/vars.bank）、COUNT/红框说明。
-- [ ] **步骤 3：验证**：`vue-tsc` + audit 全干净；回归点一遍数据银行抽屉（操作/变量两 Tab 无引用列）。
+- [ ] **步骤 3：验证**：`vue-tsc` + audit 全干净；回归点一遍数据银行抽屉（操作表删引用列；变量 Tab 引用列保留）。
 - [ ] **步骤 4：Commit**。

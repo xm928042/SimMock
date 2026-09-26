@@ -630,6 +630,9 @@ const props = defineProps<{
   apiMethod?: string
   /** 只读（公开项目访客）：表单禁用 + 隐藏写操作按钮，试一试/AI 生成等照常用 */
   readonly?: boolean
+  /** 接口级前后置步数（ApiDetailView 透传）：试一试风险提示合并计数用 */
+  apiPreStepsCount?: number
+  apiPostStepsCount?: number
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
@@ -790,11 +793,12 @@ function onGotoProjectAiSettings() {
   if (pid) window.open(`/projects/${pid}?tab=ai`, '_blank')
 }
 
-/** REQ-017：试发送外呼风险项（前置步骤 + 模板 http_ 外呼函数） */
+/** REQ-017：试发送外呼风险项（模板级前置 + 接口级前后置 + 模板 http_ 外呼函数） */
 const tryRisks = computed<string[]>(() => {
   const risks: string[] = []
   const nSteps = (form.pre_steps || []).length
-  if (nSteps > 0) risks.push(`含 ${nSteps} 个前置步骤（查库/外呼将真实执行）`)
+    + (props.apiPreStepsCount || 0) + (props.apiPostStepsCount || 0)
+  if (nSteps > 0) risks.push(`含 ${nSteps} 个前后置步骤（查库/外呼将真实执行）`)
   if (/\bhttp_(get|post)\s*\(/.test(form.response_body || '')) {
     risks.push('模板调用 http_ 函数（真实外部请求）')
   }

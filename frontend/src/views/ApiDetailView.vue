@@ -168,7 +168,7 @@
             </el-button>
           </div>
           <div v-if="!(form.pre_steps || []).length" class="ad-steps-empty">暂无前置步骤</div>
-          <div v-else-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作</div>
+          <div v-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作，先到「更多 → 数据银行」新建操作后再添加步骤。</div>
         </div>
       </el-card>
       <el-card id="api-post-steps" shadow="never" class="ad-steps-card" :body-style="{ padding: '12px' }">
@@ -224,7 +224,7 @@
             </el-button>
           </div>
           <div v-if="!(form.post_steps || []).length" class="ad-steps-empty">暂无后置步骤</div>
-          <div v-else-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作</div>
+          <div v-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作，先到「更多 → 数据银行」新建操作后再添加步骤。</div>
         </div>
       </el-card>
     </section>
@@ -390,6 +390,8 @@
           :api-path="form.path || '/'"
           :api-method="form.method || 'GET'"
           :readonly="!canEdit"
+          :api-pre-steps-count="preStepsCount"
+          :api-post-steps-count="postStepsCount"
           @saved="onExampleSaved"
           @goto-steps="onGotoSteps"
         />
@@ -689,7 +691,9 @@ function normalizeApiSteps(raw: unknown): ApiStep[] {
   for (const s of raw) {
     if (!s || typeof s !== 'object') continue
     const r = s as Record<string, unknown>
-    const step: ApiStep = { op_id: Number(r.op_id) || 0 }
+    const opId = Number(r.op_id)
+    if (!Number.isInteger(opId) || opId <= 0) continue
+    const step: ApiStep = { op_id: opId }
     if (r.required === false) step.required = false
     if (r.fallback && typeof r.fallback === 'object') {
       step.fallback = { ...(r.fallback as Record<string, unknown>) }
@@ -705,11 +709,15 @@ function addApiStep(kind: 'pre' | 'post') {
   if (kind === 'pre') {
     if (!Array.isArray(form.pre_steps)) form.pre_steps = []
     if (form.pre_steps.length >= MAX_API_STEPS) return
-    form.pre_steps.push({ op_id: bankOps.value[0]?.id ?? 0 })
+    const id = bankOps.value[0]?.id
+    if (!Number.isInteger(id) || (id as number) <= 0) return
+    form.pre_steps.push({ op_id: id as number })
   } else {
     if (!Array.isArray(form.post_steps)) form.post_steps = []
     if (form.post_steps.length >= MAX_API_STEPS) return
-    form.post_steps.push({ op_id: bankOps.value[0]?.id ?? 0 })
+    const id = bankOps.value[0]?.id
+    if (!Number.isInteger(id) || (id as number) <= 0) return
+    form.post_steps.push({ op_id: id as number })
   }
 }
 function removeApiStep(kind: 'pre' | 'post', i: number) {
