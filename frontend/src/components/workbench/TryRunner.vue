@@ -152,7 +152,7 @@
             <span class="sr-body-toggle">{{ bodyOpen ? '收起' : '展开' }}</span>
           </summary>
           <div v-if="sendResult.body" class="sr-body-wrap">
-            <json-tree-view :text="sendResult.body" :format="sendResult.format" />
+            <body-preview-box :text="sendResult.body" :format="sendResult.format" />
           </div>
           <pre v-else class="sr-body">(空)</pre>
         </details>
@@ -238,7 +238,7 @@ import type { RequestCtx } from '@/api/template'
 import { getExample, matchTestExample } from '@/api/examples'
 import type { ApiExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
-import JsonTreeView from '@/components/common/JsonTreeView.vue'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
 
@@ -924,12 +924,6 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
   overflow: auto;
 }
 /* 试运行响应体：与日志/预览同一树组件，深色底 */
-.sr-body-wrap {
-  background: #1e1e1e;
-  padding: 10px 12px;
-  border-radius: 4px;
-  margin: 4px 0 0;
-  max-height: 320px;
-  overflow: auto;
-}
+/* 只留间距：底色/边框/圆角/内距/滚动都由 BodyPreviewBox 统一提供 */
+.sr-body-wrap { margin: 4px 0 0; }
 </style>

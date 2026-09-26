@@ -137,7 +137,7 @@ import { ElIcon, ElMessage } from 'element-plus'
 import type { LogDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
 import { copyToClipboard } from '@/utils/clipboard'
-import JsonTreeView from '@/components/common/JsonTreeView.vue'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 
 const RULE_LABELS: Record<string, string> = {
   exact: '精确匹配',
@@ -388,7 +388,7 @@ const KvTable = defineComponent({
  * BodyView：Body 展示（标题 + 结构化树）。
  * - JSON / XML / HTML 走公共 JsonTreeView（与接口编辑器预览同一组件），
  *   默认全展、节点可逐层折叠，工具条可一键全展/全收
- * - 纯文本退化为高亮 <pre>（JsonTreeView 内部兜底）
+ * - 纯文本走行号版式（内核 text 分支，JsonTreeView 内部处理）
  * - 空内容整块不渲染
  * 写成同文件 defineComponent，避免再开一份独立 .vue
  */
@@ -407,9 +407,7 @@ const BodyView = defineComponent({
         h('div', { class: 'ld-body-head' }, [
           h('span', { class: 'ld-body-title' }, p.title),
         ]),
-        h('div', { class: 'body-wrap' }, [
-          h(JsonTreeView, { text: body }),
-        ]),
+        h(BodyPreviewBox, { text: body, format: 'auto' }),
       ])
     }
   },
@@ -503,23 +501,8 @@ const BodyView = defineComponent({
   margin-bottom: 4px;
 }
 
-/* Body 结构树容器：深色底，与接口编辑器预览同式。
- * 必须 :deep：BodyView 是同文件 defineComponent（非 SFC），其内部 div 拿不到
- * 本 SFC 的 scope id，裸 .body-wrap 永不命中（档曾用 :deep(.ld-body-head) 修过同类问题） */
-:deep(.body-wrap) {
-  background: #1e1e1e;
-  border: 1px solid #3e3e3e;
-  border-radius: 12px;
-  padding: 10px 12px;
-  overflow: auto;
-}
-
-/* Body 纯文本 <pre>：与深底 wrapper 配套的浅色正文 #d4d4d4。
- * 必须 :deep：节点由同文件 defineComponent（CollapsibleBody/BodyView 一类非 SFC）
- * 渲染，裸 .body-box 永不命中（深字落深底不可读的根因；改前 wrapper 透明时可读） */
-:deep(.body-box) {
-  color: #d4d4d4;
-}
+/* Body 深底盒子已由 BodyPreviewBox 统一提供（原 :deep(.body-wrap) / :deep(.body-box)
+ * 随组件换掉一并删除：盒子自带 #262626 底、边框、圆角与 #d4d4d4 正文色） */
 
 .raw-box {
   background: #1e1e1e;
