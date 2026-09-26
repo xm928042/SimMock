@@ -133,3 +133,47 @@ export function sliceForPreview(text: string): { text: string; truncated: boolea
   if (text.length <= PREVIEW_HIGHLIGHT_MAX) return { text, truncated: false }
   return { text: text.slice(0, PREVIEW_HIGHLIGHT_MAX), truncated: true }
 }
+
+/** text 分支切行的行数上限：200KB 预览上限下，「每行 1 字符」能有 20 万行，
+ *  每行 3 个元素就是 60 万节点，主线程会冻结。5000 与既有节点上限同量级。 */
+export const PREVIEW_TEXT_LINES_MAX = 5_000
+
+export type TextLinesResult =
+  | { kind: 'lines'; lines: string[] }
+  | { kind: 'empty' }
+  | { kind: 'too-many'; count: number }
+
+/**
+ * 把整块着色 HTML 切成「每行自闭合」的行数组。
+ *
+ * 为什么需要：highlightXml 的注释正则是 `<!--[\s\S]*?-->`，多行 XML 注释会产出
+ * 一个**跨行**的 `<span>`；直接按 `\n` 切会切出未闭合标签，浏览器会把后面的内容吞掉。
+ * 做法：跨行未闭合的 span 在行尾补闭合、下一行行首重开，每行独立渲染都合法。
+ */
+export function splitHighlightedLines(html: string): string[] {
+  const out: string[] = []
+  /** 上一行结束时仍打开的 span class 栈（栈序 = 嵌套序） */
+  let carry: string[] = []
+  for (const raw of html.split('\n')) {
+    // CRLF：\r 归上一行尾，行内不留（否则 pre-wrap 下会渲染出多余空白）
+    const seg = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    const stack = [...carry]
+    for (const tok of seg.matchAll(/<span class="([^"]*)">|<\/span>/g)) {
+      if (tok[1] !== undefined) stack.push(tok[1])
+      else stack.pop() // 空栈也 pop：脏 HTML 不抛
+    }
+    const head = carry.map((c) => `<span class="${c}">`).join('')
+    out.push(head + seg + '</span>'.repeat(stack.length))
+    carry = stack
+  }
+  return out
+}
+
+/** 行数判据取「着色后」的行数：formatXml 会把标签树重排成多行，
+ *  按原文判上限会漏（单行 `<a><b>x</b></a>` 能变 3 行）。 */
+export function textLinesForPreview(html: string): TextLinesResult {
+  if (!html.trim()) return { kind: 'empty' }
+  const count = html.split('\n').length
+  if (count > PREVIEW_TEXT_LINES_MAX) return { kind: 'too-many', count }
+  return { kind: 'lines', lines: splitHighlightedLines(html) }
+}
