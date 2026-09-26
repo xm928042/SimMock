@@ -111,17 +111,15 @@
               <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
               <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
                 <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="headerNameSuggestions" placeholder="Header 名（联想）" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
-                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                    <el-option label="等于" value="equalTo" />
-                    <el-option label="不等于" value="notEqual" />
-                    <el-option label="包含" value="contains" />
-                    <el-option label="不包含" value="notContains" />
-                    <el-option label="正则" value="matches" />
-                    <el-option label="存在" value="exists" />
-                    <el-option label="不存在" value="absent" />
-                  </el-select>
-                </el-tooltip>
+                <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                  <el-option label="等于" value="equalTo" />
+                  <el-option label="不等于" value="notEqual" />
+                  <el-option label="包含" value="contains" />
+                  <el-option label="不包含" value="notContains" />
+                  <el-option label="正则" value="matches" />
+                  <el-option label="存在" value="exists" />
+                  <el-option label="不存在" value="absent" />
+                </el-select>
                <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
@@ -146,17 +144,15 @@
              <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
              <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
                <el-input v-model="item.key" :disabled="readonly" placeholder="Query 参数名" size="small" class="ee-match-key" />
-               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
-                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                   <el-option label="等于" value="equalTo" />
-                   <el-option label="不等于" value="notEqual" />
-                   <el-option label="包含" value="contains" />
-                    <el-option label="不包含" value="notContains" />
-                   <el-option label="正则" value="matches" />
-                   <el-option label="存在" value="exists" />
-                   <el-option label="不存在" value="absent" />
-                 </el-select>
-               </el-tooltip>
+               <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                 <el-option label="等于" value="equalTo" />
+                 <el-option label="不等于" value="notEqual" />
+                 <el-option label="包含" value="contains" />
+                  <el-option label="不包含" value="notContains" />
+                 <el-option label="正则" value="matches" />
+                 <el-option label="存在" value="exists" />
+                 <el-option label="不存在" value="absent" />
+               </el-select>
               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
                <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
@@ -181,17 +177,15 @@
               <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
               <div v-for="(item, idx) in matchConditions.path" :key="item._key" class="ee-match-item">
                 <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="pathParamSuggestions" placeholder="路径参数名" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
-                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                    <el-option label="等于" value="equalTo" />
-                    <el-option label="不等于" value="notEqual" />
-                    <el-option label="包含" value="contains" />
-                     <el-option label="不包含" value="notContains" />
-                    <el-option label="正则" value="matches" />
-                    <el-option label="存在" value="exists" />
-                    <el-option label="不存在" value="absent" />
-                  </el-select>
-                </el-tooltip>
+                <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                  <el-option label="等于" value="equalTo" />
+                  <el-option label="不等于" value="notEqual" />
+                  <el-option label="包含" value="contains" />
+                   <el-option label="不包含" value="notContains" />
+                  <el-option label="正则" value="matches" />
+                  <el-option label="存在" value="exists" />
+                  <el-option label="不存在" value="absent" />
+                </el-select>
                <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
                 <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                   <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
@@ -227,17 +221,15 @@
                  class="ee-match-key"
                  title="Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配"
                />
-               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top-start" :disabled="!getMatchOperatorHelp(item.operator)">
-                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                   <el-option label="等于" value="equalTo" />
-                   <el-option label="不等于" value="notEqual" />
-                   <el-option label="包含" value="contains" />
-                    <el-option label="不包含" value="notContains" />
-                   <el-option label="正则" value="matches" />
-                   <el-option label="存在" value="exists" />
-                   <el-option label="不存在" value="absent" />
-                 </el-select>
-               </el-tooltip>
+               <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                 <el-option label="等于" value="equalTo" />
+                 <el-option label="不等于" value="notEqual" />
+                 <el-option label="包含" value="contains" />
+                  <el-option label="不包含" value="notContains" />
+                 <el-option label="正则" value="matches" />
+                 <el-option label="存在" value="exists" />
+                 <el-option label="不存在" value="absent" />
+               </el-select>
                  <VarInput
                    v-if="!['absent','exists'].includes(item.operator)"
                    v-model="item.value" plain :readonly="readonly"
@@ -1015,23 +1007,6 @@ async function testMatchRegex(item: MatchCondition) {
   } catch { /* 用户取消 */ }
 }
 
-function getMatchOperatorHelp(op: string): string {  // 文案一律收短：tooltip 用 top-start 贴在运算符下拉框左缘，
-  // 语法示例交给下方输入框的 placeholder（见 getMatchValuePlaceholder），
-  // 不在 tooltip 里堆长句——密排的单行里长 tooltip 会盖住左边的 key 输入框。
-  const help: Record<string, string> = {
-    equalTo: '精确匹配',
-    contains: '包含子串即命中',
-    notContains: '不含子串即命中',
-    matches: '正则匹配',
-    absent: '字段不存在即命中',
-    exists: '字段存在即命中',
-    notEqual: '不等于',
-    equalToJson: 'JSON 深度相等',
-    matchesJsonPath: 'JSONPath 匹配',
-    equalToXml: 'XML 语义相等',
-  }
-  return help[op] || ''
-}
 
 function getMatchValuePlaceholder(op: string): string {
   const ph: Record<string, string> = {
