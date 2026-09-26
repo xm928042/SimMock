@@ -16,6 +16,14 @@ export type HttpMethod =
   | 'HEAD'
   | 'OPTIONS'
 
+export interface ApiStep {
+  op_id: number
+  required?: boolean
+  fallback?: Record<string, unknown> | null
+  /** 本步超时（毫秒）：缺省 10000，后端区间 100~30000 */
+  timeout_ms?: number
+}
+
 export interface ApiItem {
   id: number
   project_id: number
@@ -27,6 +35,9 @@ export interface ApiItem {
   sort_order?: number
   name?: string | null
   description?: string | null
+  // 接口级前后置（后端 0037+）：空=未配置（前置回落模板级，后置无回落），上限 10
+  pre_steps?: ApiStep[] | null
+  post_steps?: ApiStep[] | null
   created_at?: string
   updated_at?: string
 }

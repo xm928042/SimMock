@@ -1,6 +1,6 @@
 <!-- frontend/src/components/workbench/VarInput.vue -->
 <template>
-  <div v-if="monacoOk" ref="hostRef" class="var-input"></div>
+  <div v-if="monacoOk && !plain" ref="hostRef" class="var-input"></div>
   <el-input v-else ref="inputRef" :model-value="modelValue" :placeholder="placeholder" :disabled="readonly" size="small" @input="emit('update:modelValue', $event)" />
 </template>
 <script lang="ts">
@@ -28,6 +28,18 @@ const props = defineProps<{
   modelValue: string
   placeholder?: string
   readonly?: boolean
+  /**
+   * 用普通输入框而不是 Monaco。
+   *
+   * 为什么要这个开关：Monaco 的 theme 是**全局单例**——create 时带 theme 会把
+   * 全页编辑器一起切过去。本项目的主题由 TemplateEditor 统一定为 mockapi-dark
+   * （响应正文是深色代码区），而 key/value 输入框（匹配条件的 value、响应头等
+   * dict 字段）都在浅色面板上，继承深色就成了一个突兀的黑框。
+   * 同一页面没法一半深一半浅，所以浅色场景一律走 plain：普通 el-input，
+   * 与同行其它输入框同源同色。代价是这些位置没有 Monaco 的 ${变量} 彩色
+   * 标注、hover 文档与自动补全（深色代码区仍由 TemplateEditor 提供）。
+   */
+  plain?: boolean
   bankVars?: string[]
   /** 银行变量名→来源 op 名（hover 显示“来源：<op 名>”，缺席沿用“前置步骤未产出该变量”） */
   bankVarSources?: Record<string, string>

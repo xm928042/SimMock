@@ -30,11 +30,12 @@
         </div>
         <el-table :data="operations" size="small" border>
           <el-table-column prop="name" label="名称" min-width="120" />
-          <el-table-column label="类型" width="90">
+          <el-table-column label="类型" width="110">
             <template #default="{ row }">
               <el-tag size="small" :type="row.op_type === 'db_query' ? 'success' : 'warning'">
                 {{ row.op_type === 'db_query' ? '数据库查询' : '接口请求' }}
               </el-tag>
+              <el-tag v-if="row.is_write" size="small" type="danger">写</el-tag>
             </template>
           </el-table-column>
           <el-table-column label="目标" min-width="200" show-overflow-tooltip>
@@ -42,18 +43,6 @@
           </el-table-column>
           <el-table-column label="捕获" width="70">
             <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
-          </el-table-column>
-          <el-table-column label="引用" width="120">
-            <template #default="{ row }">
-              <el-tooltip
-                v-if="opUsedBy(row.id).length"
-                :content="opUsedBy(row.id).map((u) => u.name).join('\n')"
-                placement="top"
-              >
-                <el-tag size="small" type="success">{{ opUsedBy(row.id).length }} 个模板</el-tag>
-              </el-tooltip>
-              <span v-else class="db-empty">未被引用</span>
-            </template>
           </el-table-column>
           <el-table-column label="操作" width="150" fixed="right" align="center">
             <template #default="{ row }">
@@ -81,7 +70,7 @@
 
         <!-- 试运行结果 -->
         <el-dialog v-model="runResultVisible" title="试运行结果" width="640px" append-to-body :close-on-click-modal="false">
-          <template v-if="runResult">
+          <template v-if="runResult && runResultView">
             <div class="db-run-capture">
               <strong>捕获的银行变量：</strong>
               <el-tag v-for="(v, k) in runResult.capture" :key="k" size="small" class="db-cap-tag">
@@ -89,8 +78,15 @@
               </el-tag>
               <span v-if="!Object.keys(runResult.capture || {}).length" class="db-hint">（无捕获规则或全部未命中）</span>
             </div>
-            <div class="db-section-title">原始结果 JSON</div>
-            <pre class="db-pre">{{ formatJson(runResult.result) }}</pre>
+            <!-- 状态摘要：措辞与前后置步骤的步骤预览头一致（成功 + 状态 + 耗时） -->
+            <div class="db-run-head">
+              <span class="db-run-op">{{ runResultView.opName }}</span>
+              <span class="db-run-status is-ok">成功</span>
+              <span class="db-run-detail">{{ runResultView.status }}</span>
+              <span class="db-run-ms">{{ runResultView.ms }}ms</span>
+            </div>
+            <body-preview-box :text="runResultView.body" :format="runResultView.kind" />
+            <p v-if="runResultView.truncated" class="db-run-truncated">响应体过长，预览只显示前 200KB</p>
           </template>
         </el-dialog>
       </el-tab-pane>
@@ -155,10 +151,12 @@
                 :label="`${d.name}（${d.host}:${d.port}/${d.database_name}）`" />
             </el-select>
           </el-form-item>
-          <el-form-item label="SQL（只读）" required>
+          <el-form-item :label="opForm.is_write ? 'SQL（写入）' : 'SQL（只读）'" required>
             <div class="db-sql-wrap">
               <el-input v-model="opForm.sql_text" type="textarea" :rows="5"
-                placeholder="仅允许 SELECT 语句，例如：&#10;SELECT id, name FROM users WHERE status = 1" />
+                :placeholder="opForm.is_write
+                  ? '单条 INSERT / UPDATE / DELETE，例如：\nUPDATE users SET status = 1 WHERE id = 1'
+                  : '仅允许 SELECT 语句，例如：\nSELECT id, name FROM users WHERE status = 1'" />
               <div class="db-sql-actions">
                 <el-button size="small" type="primary" plain :loading="aiSqlLoading" @click="aiSqlVisible = true; loadStatusHint()">
                   <el-icon><promotion /></el-icon>AI 生成 SQL
@@ -166,6 +164,10 @@
                 <span class="db-hint">生成后在本数据源试运行，通过才应用</span>
               </div>
             </div>
+          </el-form-item>
+          <el-form-item label="允许写入">
+            <el-switch v-model="opForm.is_write" />
+            <span class="db-hint">仅允许单条写 SQL，仅自建源</span>
           </el-form-item>
         </template>
         <template v-else>
@@ -188,7 +190,7 @@
         <el-form-item label="捕获规则">
           <div class="db-capture-list">
             <div v-for="(rule, i) in opForm.captureRules" :key="i" class="db-capture-row">
-              <el-input v-model="rule.var" placeholder="变量名，如 token（模板用 ${vars.bank.token} 引用）" style="width: 240px" />
+              <el-input v-model="rule.var" placeholder="变量名：裸名进 bank，global. 写回项目（如 global.token）" style="width: 240px" />
               <el-input v-model="rule.path" placeholder="JSONPath，如 $.rows[0].id" style="flex: 1" />
               <el-button size="small" @click="fillTester(rule.path)">测试</el-button>
               <el-button size="small" text type="danger" @click="opForm.captureRules.splice(i, 1)">删除</el-button>
@@ -279,9 +281,10 @@
         <el-alert v-if="aiSqlResult.error" type="error" :closable="false" :title="aiSqlResult.error" />
         <template v-if="aiSqlResult.run_ok">
           <div class="db-section-title">生成的 SQL</div>
-          <pre class="db-pre">{{ aiSqlResult.sql }}</pre>
+          <body-preview-box :text="aiSqlResult.sql" format="text" max-height="180px" />
           <div v-if="aiSqlResult.sample_rows.length" class="db-section-title">样例数据</div>
-          <pre v-if="aiSqlResult.sample_rows.length" class="db-pre">{{ formatJson(aiSqlResult.sample_rows) }}</pre>
+          <body-preview-box v-if="aiSqlResult.sample_rows.length"
+            :text="formatJson(aiSqlResult.sample_rows)" format="json" max-height="260px" />
           <div v-if="(aiSqlResult.capture_suggestions || []).length" class="db-section-title">捕获建议（点击应用）</div>
           <div v-if="(aiSqlResult.capture_suggestions || []).length" class="db-capture-list">
             <div v-for="(s, i) in aiSqlResult.capture_suggestions" :key="i" class="db-capture-row">
@@ -305,6 +308,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { confirmWriteRun } from '@/utils/bankWriteGuard'
 import { encryptField, withFreshPubkey } from '@/api/crypto'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
@@ -312,6 +316,7 @@ import { Connection, Delete, Edit, Plus, Promotion, VideoPlay } from '@element-p
 import {
   createOperation,
   createVariable,
+  countBankOperation,
   deleteOperation,
   deleteVariable,
   listDataSources,
@@ -335,6 +340,8 @@ import {
   type DataSource,
 } from '@/api/bank'
 import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import { buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 
 const props = defineProps<{
   visible: boolean
@@ -357,24 +364,30 @@ const saving = ref(false)
 const testingId = ref<number | null>(null)
 const runningId = ref<number | null>(null)
 
+/** 正在进行的加载：openOpById 这类「打开即定位」的入口要 await 它，
+ *  否则抽屉刚挂载、operations 还是空数组，定位必然落空。
+ *  在 reload 自身赋值（而不是只在 onOpen），save/delete 后的 4 个 reload
+ *  调用点也一并被追踪。 */
+let loading: Promise<void> | null = null
+
 async function reload() {
-  const [ds, ops, vars] = await Promise.all([
-    listDataSources(props.projectId),
-    listOperations(props.projectId),
-    listVariables(props.projectId),
-  ])
-  datasources.value = ds.data
-  operations.value = ops.data
-  variables.value = vars.data
-  try {
-    usage.value = (await getBankUsage(props.projectId)).data
-  } catch { /* 看板失败不挡主列表 */ }
+  loading = (async () => {
+    const [ds, ops, vars] = await Promise.all([
+      listDataSources(props.projectId),
+      listOperations(props.projectId),
+      listVariables(props.projectId),
+    ])
+    datasources.value = ds.data
+    operations.value = ops.data
+    variables.value = vars.data
+    try {
+      usage.value = (await getBankUsage(props.projectId)).data
+    } catch { /* 看板失败不挡主列表 */ }
+  })()
+  return loading
 }
 /** REQ-049：引用计数（操作被哪些模板引用 / 变量被引用次数） */
 const usage = ref<BankUsage | null>(null)
-function opUsedBy(opId: number): { api_id: number; example_id: number; name: string }[] {
-  return usage.value?.operations.find((o) => o.op_id === opId)?.used_by || []
-}
 function varUseCount(name: string): number {
   return usage.value?.variables.find((v) => v.name === name)?.used_by_count || 0
 }
@@ -382,6 +395,24 @@ function varUseCount(name: string): number {
 function onOpen() {
   reload().catch(() => {/* axios 拦截器已提示 */})
 }
+
+/**
+ * 外部入口：打开指定操作的编辑弹窗。
+ * 由前后置步骤的「点操作名进编辑」调用——抽屉是 v-if 挂载，调用方拿实例时
+ * 数据可能还在加载中，所以先等 loading 完成再定位。
+ * 只读访客直接拒绝：编辑弹窗会展开 SQL / 请求头 / 目标，属于配置界面。
+ */
+async function openOpById(opId: number) {
+  if (props.readonly) return
+  if (loading) await loading
+  const row = operations.value.find((o) => o.id === opId)
+  if (!row) {
+    ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
+    return
+  }
+  openOpDialog(row)
+}
+defineExpose({ openOpById })
 
 // 组件用 v-if 挂载时抽屉已处于打开态，open 事件不会触发——挂载即加载
 onMounted(() => {
@@ -391,15 +422,21 @@ onMounted(() => {
 // ---- 数据源 ----
 // ---- 操作 ----
 const opDialogVisible = ref(false)
-const opForm = ref<Partial<BankOperation> & { captureRules: { var: string; path: string }[]; httpHeadersText: string }>(
-  { captureRules: [], httpHeadersText: '' } as never,
+const opForm = ref<Partial<BankOperation> & { is_write: boolean; captureRules: { var: string; path: string; scope?: 'bank' | 'project' }[]; httpHeadersText: string }>(
+  { is_write: false, captureRules: [], httpHeadersText: '' } as never,
 )
 
 function openOpDialog(row?: BankOperation) {
   if (row) {
     opForm.value = {
       ...row,
-      captureRules: (row.capture_rules || []).map((r) => ({ ...r })),
+      is_write: !!row.is_write,
+      // scope==='project' 的行拼回 `global.` 前缀显示；裸名即进 bank
+      captureRules: (row.capture_rules || []).map((r) => ({
+        var: r.scope === 'project' ? `global.${r.var}` : r.var,
+        path: r.path,
+        scope: r.scope,
+      })),
       httpHeadersText: row.http_headers ? JSON.stringify(row.http_headers) : '',
     }
   } else {
@@ -408,6 +445,7 @@ function openOpDialog(row?: BankOperation) {
       http_method: 'GET',
       timeout_ms: 5000,
       max_rows: 100,
+      is_write: false,
       captureRules: [],
       httpHeadersText: '',
     } as never
@@ -420,12 +458,32 @@ async function onSaveOp() {
   saving.value = true
   try {
     const f = opForm.value as Partial<BankOperation> & {
-      captureRules: { var: string; path: string }[]
+      is_write: boolean
+      captureRules: { var: string; path: string; scope?: 'bank' | 'project' }[]
       httpHeadersText: string
     }
-    const captureRules = (f.captureRules || [])
-      .filter((r) => r.var && r.path)
-      .map((r) => ({ var: r.var.trim(), path: r.path.trim() }))
+    // `global.` 前缀拆分：global.xxx → {var: xxx, scope: 'project'}，裸名 → scope 'bank'
+    // （后端含点 var 直接 422，故提交前必须剥离前缀）
+    const captureRules: { var: string; path: string; scope: 'bank' | 'project' }[] = []
+    for (const r of f.captureRules || []) {
+      const v = (r.var || '').trim()
+      const p = (r.path || '').trim()
+      if (!v || !p) continue
+      if (v.startsWith('global.')) {
+        const bare = v.slice('global.'.length).trim()
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(bare)) {
+          ElMessage.error(`变量名 ${v} 不合法：global. 后须接裸名`)
+          return
+        }
+        captureRules.push({ var: bare, path: p, scope: 'project' })
+      } else {
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(v)) {
+          ElMessage.error(`变量名 ${v} 不合法：字母开头，仅裸名`)
+          return
+        }
+        captureRules.push({ var: v, path: p, scope: 'bank' })
+      }
+    }
     let headers: Record<string, string> | null = null
     if (f.httpHeadersText && f.httpHeadersText.trim()) {
       try {
@@ -441,6 +499,7 @@ async function onSaveOp() {
       description: f.description,
       capture_rules: captureRules,
       timeout_ms: f.timeout_ms,
+      is_write: !!f.is_write,
     }
     if (f.op_type === 'db_query') {
       payload.datasource_id = f.datasource_id
@@ -474,6 +533,9 @@ async function onDeleteOp(row: BankOperation) {
 
 const runResultVisible = ref(false)
 const runResult = ref<{ result: unknown; capture: Record<string, unknown> } | null>(null)
+/** 展示用视图模型：kind/status/body/truncated 由 stepTestFormat 统一判定
+ *  （与前后置步骤的步骤预览同一条代码路径，响应体分形逻辑不允许两处各写一遍） */
+const runResultView = ref<StepTestResult | null>(null)
 
 /** REQ-050：JSONPath 即时求值（捕获规则保存前验证） */
 const testerPath = ref('')
@@ -502,11 +564,22 @@ async function onTestPath() {
   }
 }
 
+/** 写操作试运行先过红框：COUNT 预览行数，无 WHERE 或影响超 1 行时红色确认 */
+// 写操作红框闸门与表名猜测已抽到 utils/bankWriteGuard，与前后置步骤的
+// 「试运行这一步」共用同一份实现（破坏性路径不允许两处各写一遍）
+
+
 async function onRunOp(row: BankOperation) {
+  if (row.op_type === 'db_query' && row.is_write) {
+    if (!(await confirmWriteRun(props.projectId, row))) return
+  }
   runningId.value = row.id
+  const t0 = performance.now()
   try {
     const { data } = await runOperation(props.projectId, row.id)
+    const ms = Math.round(performance.now() - t0)
     runResult.value = data
+    runResultView.value = buildStepTestResult(row, -1, ms, data)
     runResultVisible.value = true
   } finally {
     runningId.value = null
@@ -652,15 +725,20 @@ function formatJson(v: unknown): string {
   font-weight: 600;
   margin: 10px 0 6px;
 }
-.db-pre {
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  padding: 10px;
+/* 状态摘要行：与步骤预览头同款措辞与配色 */
+.db-run-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 6px;
   font-size: 12px;
-  max-height: 320px;
-  overflow: auto;
-  margin: 0;
 }
+.db-run-op { color: #303133; font-weight: 600; }
+.db-run-status.is-ok { color: #67c23a; }
+.db-run-detail, .db-run-ms { color: #909399; }
+.db-run-ms { margin-left: auto; }
+.db-run-truncated { margin: 4px 0 0; font-size: 11px; color: #e6a23c; }
 .db-run-capture {
   margin-bottom: 8px;
 }
@@ -740,9 +818,8 @@ function formatJson(v: unknown): string {
   border-color: var(--el-color-success);
   background: var(--el-color-success-light-9);
 }
-.ai-op.is-danger {
-  color: var(--el-color-danger);
-}
+/* 删除按钮与同排其它图标按钮同色（中性），红色留给悬停——
+   与全站删除图标口径一致（theme.css 的 .mp-icon-danger 注释） */
 .ai-op.is-danger:hover {
   border-color: var(--el-color-danger);
   background: var(--el-color-danger-light-9);

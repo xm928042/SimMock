@@ -109,19 +109,19 @@
                       <div class="aa-think-note">{{ n.note }}</div>
                       <template v-if="n.reasoning">
                         <div class="aa-think-label">思考</div>
-                        <pre class="aa-gen-node-preview">{{ n.reasoning }}</pre>
+                        <body-preview-box :text="n.reasoning" format="text" max-height="200px" />
                       </template>
                       <template v-if="n.output">
                         <div class="aa-think-label">输出</div>
-                        <pre class="aa-gen-node-preview">{{ n.output }}</pre>
+                        <body-preview-box :text="n.output" format="text" max-height="200px" />
                       </template>
                     </div>
                   </el-collapse-item>
                 </el-collapse>
                 <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
-                <pre v-if="m.parsed?.template" class="aa-pre">{{ m.parsed.template }}</pre>
+                <body-preview-box v-if="m.parsed?.template" :text="m.parsed.template" format="auto" max-height="260px" />
                 <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
-                <pre v-if="m.meta?.sample_output" class="aa-pre aa-out">{{ formatOutput(m.meta.sample_output) }}</pre>
+                <body-preview-box v-if="m.meta?.sample_output" :text="formatOutput(m.meta.sample_output)" format="text" max-height="260px" />
                 <template v-if="m.parsed?.syntax_notes?.length">
                   <div class="aa-section-title">为什么这么写（语法解释）</div>
                   <ul class="aa-notes">
@@ -190,7 +190,7 @@
                 <el-tag size="small" type="danger">第 {{ n.round }} 轮未通过</el-tag>
                 <span class="aa-gen-node-note">{{ n.note }}</span>
               </template>
-              <pre v-if="n.preview" class="aa-gen-node-preview">{{ n.preview }}</pre>
+              <body-preview-box v-if="n.preview" :text="n.preview" format="text" max-height="200px" />
             </el-collapse-item>
           </el-collapse>
           <div v-if="stalled" class="aa-gen-stalled">
@@ -330,6 +330,7 @@ import {
   type CurrentAIConfig,
 } from '@/api/bank'
 import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 
 interface ThreadMsg {
   id: number | string
@@ -1348,22 +1349,6 @@ function formatOutput(out: string): string {
   margin: 10px 0 6px;
   color: var(--mp-color-text-primary);
 }
-.aa-pre {
-  background: #fff;
-  border: 1px solid var(--mp-color-border-light);
-  border-radius: var(--mp-radius-md);
-  padding: 12px 14px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  max-height: 260px;
-  overflow: auto;
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.aa-out {
-  border: 1px dashed var(--el-border-color);
-}
 .aa-notes {
   margin: 0;
   padding-left: 18px;
@@ -1664,18 +1649,6 @@ function formatOutput(out: string): string {
 .aa-gen-node-arrow {
   color: var(--el-text-color-secondary);
 }
-.aa-gen-node-preview {
-  margin: 8px 0 0;
-  padding: 8px 10px;
-  background: #fff;
-  border: 1px solid var(--mp-color-border-light);
-  border-radius: var(--mp-radius-sm);
-  font-size: 12px;
-  max-height: 200px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
 
 .aa-think-label {
   font-size: 12px;
@@ -1855,18 +1828,6 @@ function formatOutput(out: string): string {
 }
 .aa-gen-node-arrow {
   color: var(--el-text-color-secondary);
-}
-.aa-gen-node-preview {
-  margin: 8px 0 0;
-  padding: 8px 10px;
-  background: #fff;
-  border: 1px solid var(--mp-color-border-light);
-  border-radius: var(--mp-radius-sm);
-  font-size: 12px;
-  max-height: 200px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
 }
 
 .aa-think-label {

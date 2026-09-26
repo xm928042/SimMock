@@ -37,6 +37,7 @@ from app.schemas.api import (
     ApiCreate,
     ApiRead,
     ApiUpdate,
+    dump_steps,
     validate_regex_path,
 )
 from app.schemas.common import PaginatedResponse
@@ -110,6 +111,8 @@ async def create_api(
         priority=body.priority,
         name=body.name or body.path[:100],
         description=body.description,
+        pre_steps=dump_steps(body.pre_steps),
+        post_steps=dump_steps(body.post_steps),
     )
     session.add(api)
     await session.flush()
@@ -440,6 +443,8 @@ async def clone_api(
         sort_order=source.sort_order or 0,
         name=new_name,
         description=source.description,
+        pre_steps=source.pre_steps,
+        post_steps=source.post_steps,
     )
     session.add(cloned)
     await session.flush()  # 拿到 cloned.id 才能挂 example

@@ -113,6 +113,7 @@
       </div>
     </header>
 
+    <!-- 接口级前后置已搬进下方响应模板编辑器的“前置步骤 / 后置步骤”页签（ApiStepsPane），数据仍归本页 form 所有 -->
     <!-- 主体：左侧 Example 列表 + 右侧编辑器 -->
     <main class="ad-body">
       <!-- 左侧 Stub 列表：收起态收拢到 0（嵌入式，编辑器跟着挤压）；
@@ -274,6 +275,8 @@
           :api-path="form.path || '/'"
           :api-method="form.method || 'GET'"
           :readonly="!canEdit"
+          :api-pre-steps="form.pre_steps"
+          :api-post-steps="form.post_steps"
           @saved="onExampleSaved"
         />
         <el-empty v-else description="请选择左侧响应模板进行编辑" />
@@ -296,6 +299,7 @@ import {
   shadowPreview,
   updateApi,
   type ApiItem,
+  type ApiStep,
   type HttpMethod,
   type MatchType,
 } from '@/api/apis'
@@ -542,6 +546,33 @@ function hasStubChanges(): boolean {
   }
 }
 
+// 接口级前后置：数据由 ApiStepsPane 在模板页签内直接编辑 form.pre_steps/post_steps（同引用，原地变更）
+
+/** 后端步骤归一化：只保留 op_id/required/fallback/timeout_ms，其余丢弃 */
+function normalizeApiSteps(raw: unknown): ApiStep[] {
+  if (!Array.isArray(raw)) return []
+  const out: ApiStep[] = []
+  for (const s of raw) {
+    if (!s || typeof s !== 'object') continue
+    const r = s as Record<string, unknown>
+    const opId = Number(r.op_id)
+    if (!Number.isInteger(opId) || opId <= 0) continue
+    const step: ApiStep = { op_id: opId }
+    if (r.required === false) step.required = false
+    if (r.fallback && typeof r.fallback === 'object') {
+      step.fallback = { ...(r.fallback as Record<string, unknown>) }
+    }
+    // timeout_ms 缺失/脏值不落到 form：交给 ApiStepsPane 按 10s 展示，
+    // 避免把后端回落后的默认值当成用户显式配置存回去
+    const t = Number(r.timeout_ms)
+    if (Number.isFinite(t) && t >= 100 && t <= 30_000) step.timeout_ms = Math.round(t)
+    out.push(step)
+  }
+  return out
+}
+
+/** 接口级前后置编辑已搬进 ApiStepsPane（模板页签内），增删与 fallback 解析见该组件；数据仍归本页 form 所有，随保存透传 */
+
 const examples = ref<ApiExample[]>([])
 /** 是否有默认兜底：没有时顶通栏红警（REQ-012） */
 const hasDefault = computed(() => examples.value.some((e) => e.is_default))
@@ -752,6 +783,8 @@ async function load() {
       name: api.name || '',
       description: api.description || '',
       project_id: api.project_id,
+      pre_steps: normalizeApiSteps((api as ApiItem).pre_steps),
+      post_steps: normalizeApiSteps((api as ApiItem).post_steps),
     })
     // 加载完成即为干净基线，否则保存会被误判为"有修改"
     //（初始快照是空表单默认值，还多了 project_id 键）
@@ -1323,14 +1356,19 @@ function onDragEnd() {
 
 /* ===== 页头 v2（方案 A：身份行 + 三栏） ===== */
 .ad-header--v2 { padding: 12px 16px; }
-.ad-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ad-title-row {
+  display: grid;
+  grid-template-columns: auto minmax(120px, 1.3fr) auto minmax(140px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
 .path-input--mono :deep(.el-input__inner) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-weight: 700;
 }
-.ad-name-wrap { flex: 1 1 220px; min-width: 200px; display: flex; }
-.ad-name-wrap .el-input { flex: 1; }
-.ad-save-zone { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.ad-name-wrap { display: flex; min-width: 0; }
+.ad-name-wrap .el-input { flex: 1; min-width: 0; }
+.ad-save-zone { display: flex; align-items: center; gap: 8px; justify-self: end; }
 .ad-desc-row { margin-top: 8px; }
 .ad-desc-input :deep(.el-input__wrapper) { box-shadow: none; background: transparent; }
 .ad-desc-input :deep(.el-input__wrapper):hover { box-shadow: 0 0 0 1px var(--mp-color-border) inset; background: var(--mp-color-bg-soft, #f7f8fa); }

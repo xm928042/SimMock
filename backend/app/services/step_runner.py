@@ -18,8 +18,10 @@ ${vars.project.<name>}（见 build_default_context 的 vars 参数）。
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
+import time
 from typing import Any
 
 import httpx
@@ -37,6 +39,45 @@ from app.template.functions.http_fns import _normalize, _safe_url
 SUPPORTED_DB_TYPES: tuple[str, str, str, str] = ("mysql", "postgres", "sqlite", "redis")
 # 建源时按类型填充的默认端口；sqlite 是本地文件/内存，无端口（None）
 DEFAULT_PORTS: dict[str, int | None] = {"mysql": 3306, "postgres": 5432, "sqlite": None, "redis": 6379}
+
+# 步骤级超时：每个前后置步骤各自计时，不再有"整段预算"这层概念。
+# 默认 10s，按步可调；上限 30s 与驱动侧既有 clamp 一致（run_*_query/write
+# 内部都按 30s 封顶，这里先夹一次让日志/错误文案显示的就是实际生效值）。
+STEP_TIMEOUT_DEFAULT_MS = 10_000
+STEP_TIMEOUT_MIN_MS = 100
+STEP_TIMEOUT_MAX_MS = 30_000
+
+
+def resolve_step_timeout_ms(raw: Any) -> int:
+    """把步骤配置里的 timeout_ms 归一到 [100, 30000]，非法/缺省 → 默认 10s。
+
+    存量步骤（0037 之后、但没写过 timeout_ms 的）走缺省分支，执行语义
+    与之前一致（原先用 op.timeout_ms，现改为步骤默认 10s；见规格"单步
+    默认 10s"）。非整数/None/负数一律回落默认，不抛错——步骤超时是保护
+    参数，不该让脏数据把整个 mock 请求打成 500 之外的形状。
+
+    接受类型与 schemas.ApiStepIn 的入参校验同口径：int（不含 bool）与
+    整值 float（如 JSON 里的 1000.0）；字符串、bool、非整浮点都算脏值。
+    """
+    if isinstance(raw, bool):
+        return STEP_TIMEOUT_DEFAULT_MS
+    if isinstance(raw, float):
+        if not raw.is_integer():
+            return STEP_TIMEOUT_DEFAULT_MS
+        raw = int(raw)
+    if not isinstance(raw, int):
+        return STEP_TIMEOUT_DEFAULT_MS
+    return max(STEP_TIMEOUT_MIN_MS, min(raw, STEP_TIMEOUT_MAX_MS))
+
+
+def _step_required(cfg: dict) -> bool:
+    """步骤是否必填：缺省 / None / true → 必填；显式 false → 失败继续。
+
+    兼容"required 存成 null"的老脏数据：按缺省处理（必填），不因 null
+    变可选步骤（旧解析逻辑 cfg.get("required", True) 会把 null 判成假值）。
+    """
+    return cfg.get("required") is not False
+
 
 # redis 只读命令白名单（写命令默认拒绝；EVAL/SCRIPT/MODULE 等一律不进）
 _REDIS_READONLY_CMDS = frozenset({
@@ -64,7 +105,10 @@ def normalize_db_type(db_type: str | None) -> str:
 
 # 请求参数绑定占位：:request.query.id / :request.headers.x-token /
 # :request.body.user.id / :request.path / :request.method
+# 后置步骤扩展（0037）：:response.status / :response.body.<path>，输入为
+# 已渲染响应的状态码与 body（文本超 4KB 截断，调用方负责裁剪）。
 _BIND_RE = re.compile(r":request\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
+_BIND_RESPONSE_RE = re.compile(r":response\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
 
 
 def _resolve_bind_path(root: Any, dotted: str) -> Any:
@@ -91,11 +135,26 @@ def bind_sql_params(
     - sqlite   :rb0 具名风格（aiosqlite / sqlite3 paramstyle=named）
     - postgres $1/$2 位置风格（asyncpg 只认 $n；注意 asyncpg 不接受具名
       dict，只能按占位出现顺序传 list——params 在此返回 list）
+
+    后置扩展（0037）：ctx 可带 "response": {"status": int,
+    "body": 解析后对象/截断文本}，占位 :response.status /
+    :response.body[.path]；缺失或非标量同样 400。
     """
     params: dict[str, Any] = {}
     pg_values: list[Any] = []
     counter = [0]
     dialect = normalize_db_type(db_type)
+
+    def _emit(actual: Any) -> str:
+        key = f"rb{counter[0]}"
+        counter[0] += 1
+        if dialect == "postgres":
+            pg_values.append(actual)
+            return f"${len(pg_values)}"
+        params[key] = actual
+        if dialect == "sqlite":
+            return f":{key}"
+        return f"%({key})s"
 
     def _sub(m: re.Match) -> str:
         dotted = m.group(1)
@@ -118,18 +177,32 @@ def bind_sql_params(
                 ErrorCode.BAD_REQUEST,
                 f"绑定参数 :request.{dotted} 缺失或非标量，无法注入 SQL",
             )
-        key = f"rb{counter[0]}"
-        counter[0] += 1
-        if dialect == "postgres":
-            pg_values.append(actual)
-            return f"${len(pg_values)}"
-        params[key] = actual
-        if dialect == "sqlite":
-            return f":{key}"
-        return f"%({key})s"
+        return _emit(actual)
+
+    def _sub_response(m: re.Match) -> str:
+        """后置响应占位：:response.status / :response.body[.path]。"""
+        dotted = m.group(1)
+        head, _, rest = dotted.partition(".")
+        resp = (ctx or {}).get("response") or {}
+        if head == "status" and not rest:
+            actual = resp.get("status")
+        elif head == "body":
+            actual = _resolve_bind_path(resp.get("body"), rest) if rest else resp.get("body")
+        else:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"不支持的绑定占位 :response.{dotted}（仅支持 status/body）",
+            )
+        if actual is None or isinstance(actual, (dict, list)):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"绑定参数 :response.{dotted} 缺失或非标量，无法注入 SQL",
+            )
+        return _emit(actual)
 
     try:
         new_sql = _BIND_RE.sub(_sub, sql)
+        new_sql = _BIND_RESPONSE_RE.sub(_sub_response, new_sql)
     except AppError:
         raise
     if dialect == "postgres":
@@ -208,9 +281,9 @@ def _strip_strings_and_comments(sql: str) -> str:
     return "".join(out)
 
 
-def _reject(reason: str) -> None:
+def _reject(reason: str, gate: str = "只读 SQL 闸门拒绝") -> None:
     """闸门拒绝统一出口：先落日志（安全审计/生产排障），再抛 400。"""
-    logger.warning("只读 SQL 闸门拒绝：%s", reason)
+    logger.warning("%s：%s", gate, reason)
     raise AppError(ErrorCode.BAD_REQUEST, reason)
 
 
@@ -230,6 +303,8 @@ def validate_readonly_sql(sql: str) -> str:
     P0-2：闸门先剥离 :request.* 绑定占位再做关键字检查——占位名
     （如 :request.query.delete）只是参数名，不是 SQL 写操作。
     绑定值走驱动转义（cur.execute(sql, params)），永不拼进 SQL 文本。
+    后置扩展（0037）：:response.* 占位同样先剥离，占位名可能是响应
+    body 的任意 key（如 :response.body.delete），不剥离会被关键字误杀。
 
     方言适配（任务 B）：
     - SELECT/WITH 单语句语义三方言一致（WITH CTE 全放行）。
@@ -245,8 +320,8 @@ def validate_readonly_sql(sql: str) -> str:
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
         raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
-    # 先把 :request.* 占位替换成中性哨兵再检查，避免占位名含写关键字被误杀
-    gate_sql = _BIND_RE.sub("?", cleaned)
+    # 先把 :request.* / :response.* 占位替换成中性哨兵再检查，避免占位名含写关键字被误杀
+    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", cleaned))
     # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
     # （检查跑在剥离后的 skeleton 上：注释拆词如 INTO/**/OUTFILE 中的 /**/
     #   会被剥离为空格，skeleton 中 OUTFILE 前的注释消失，从而被 OUTFILE
@@ -265,13 +340,174 @@ def validate_readonly_sql(sql: str) -> str:
         _reject("SQL 不允许 PROCEDURE 或 FOR UPDATE（只读查询不支持）")
     if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         _reject(
-            "数据银行查询操作仅允许 SELECT 只读语句（写操作将在后续版本受控开放）"
+            "数据银行查询操作仅允许 SELECT 只读语句，如需写入请打开操作的允许写入开关（仅自建源）"
         )
     if _SQL_FORBIDDEN_RE.search(skeleton) or _SQL_REPLACE_INTO_RE.search(skeleton):
         _reject("SQL 中包含被禁止的写操作关键字")
     if ";" in skeleton:
         _reject("SQL 不允许包含分号（不支持多语句）")
     return cleaned
+
+
+# 写闸门允许的语句头：DML 全放行（含 SELECT，便于读写同源调试）；
+# DDL/授权/过程类一律拒绝（见 _SQL_WRITE_FORBIDDEN_RE）
+_SQL_WRITE_VERBS = ("SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "REPLACE")
+# 写闸门禁区：DDL/授权/过程 + 写文件/锁表/版本注释夹带（与只读闸门同源，
+# 仅去掉"必须 SELECT"与"写关键字"两条，改为动词白名单）
+_SQL_WRITE_FORBIDDEN_RE = re.compile(
+    r"\b(DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|CALL|PROCEDURE)\b",
+    re.IGNORECASE,
+)
+
+
+def _scan_top_level(sql: str) -> list[tuple[str, int, int]]:
+    """扫描顶层词：跳过字符串/反引号/注释，返回 [(大写词, 起, 止)]。
+
+    括号深度>0 的词不收录（子查询里的 WHERE/LIMIT 不干扰外层解析）。
+    """
+    words: list[tuple[str, int, int]] = []
+    i, n = 0, len(sql)
+    depth = 0
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"', "`"):
+            q = ch
+            i += 1
+            while i < n:
+                if sql[i] == "\\":
+                    i += 2
+                    continue
+                if sql[i] == q:
+                    if q == "`":
+                        break
+                    if i + 1 < n and sql[i + 1] == q:
+                        i += 2
+                        continue
+                    break
+                i += 1
+            i += 1
+            continue
+        if sql.startswith("--", i):
+            nxt = sql[i + 2] if i + 2 < n else ""
+            if nxt == "" or nxt in " \t\n\r\v\f":
+                j = sql.find("\n", i)
+                i = n if j < 0 else j
+                continue
+        if sql.startswith("#", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i)
+            i = n if j < 0 else j + 2
+            continue
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", sql[i:])
+        if m and depth == 0:
+            words.append((m.group(0).upper(), i, i + len(m.group(0))))
+            i += len(m.group(0))
+            continue
+        i += 1
+    return words
+
+
+def validate_write_sql(sql: str) -> str:
+    """写 SQL 校验：单条 DML（INSERT/UPDATE/DELETE/REPLACE，SELECT 同源调试也放行）。
+
+    与 validate_readonly_sql 同源（占位先剥离、骨架查关键字）， verdict 反向：
+    只读闸门"仅 SELECT"，写闸门"禁 DDL"。拒绝清单：DDL/授权/过程类关键字、
+    写文件/锁表、版本注释、多语句。合法返回 strip 后的 SQL。
+    """
+    cleaned = (sql or "").strip().rstrip(";").strip()
+    if not cleaned:
+        raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
+    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", cleaned))
+    skeleton = _strip_strings_and_comments(gate_sql)
+    if _SQL_VERSION_COMMENT_RE.search(cleaned):
+        _reject("SQL 不允许包含 /*! 版本注释（可执行注释）", gate="写 SQL 闸门拒绝")
+    if _SQL_OUTFILE_RE.search(skeleton) or _SQL_LOAD_FILE_RE.search(skeleton) or _SQL_LOCK_RE.search(skeleton):
+        _reject(
+            "SQL 不允许 INTO OUTFILE/DUMPFILE、LOAD_FILE 或锁定读（禁止读写服务器文件/锁表）",
+            gate="写 SQL 闸门拒绝",
+        )
+    if _SQL_FOR_UPDATE_RE.search(skeleton):
+        _reject("SQL 不允许 FOR UPDATE（写操作不支持锁定读）", gate="写 SQL 闸门拒绝")
+    if not skeleton.lstrip().upper().startswith(_SQL_WRITE_VERBS):
+        _reject("写入操作仅允许单条 INSERT/UPDATE/DELETE/REPLACE 语句（DDL 已拒绝）", gate="写 SQL 闸门拒绝")
+    if _SQL_WRITE_FORBIDDEN_RE.search(skeleton):
+        _reject("SQL 中包含被禁止的 DDL 或过程关键字（写入操作拒绝）", gate="写 SQL 闸门拒绝")
+    if ";" in skeleton:
+        _reject("SQL 不允许包含分号（不支持多语句）", gate="写 SQL 闸门拒绝")
+    return cleaned
+
+
+def derive_count_sql(sql: str) -> tuple[str, int | None]:
+    """从写语句派生行数预览 SQL：返回 (count_sql, limit_clamp)。
+
+    - UPDATE t SET ... [WHERE ...] → SELECT COUNT(*) AS _cnt FROM t [WHERE ...]
+    - DELETE FROM t [WHERE ...] → 同上
+    - 无 WHERE → 全表计数（调用方应提示全表写风险）
+    - 顶层 LIMIT n → clamp=n（预览数不超过 n）
+    - INSERT → 400（无 WHERE 语义，无法预览）
+    - UPDATE/DELETE 带 JOIN（多表更新）→ 400 多表更新不支持行数预览
+    解析跑在原文上：表名保留反引号；WHERE 定位用顶层词扫描，
+    字符串里的 WHERE 不干扰。
+    """
+    cleaned = validate_write_sql(sql)
+    words = _scan_top_level(cleaned)
+    tags = [w for w, _, _ in words]
+    if not tags:  # pragma: no cover —— validate 已保证动词头，扫描必有词
+        raise AppError(ErrorCode.BAD_REQUEST, "SQL 无法解析")
+    head = tags[0]
+    table_tok = ""
+    rest_start = 0
+    if head == "UPDATE":
+        m = re.match(r"\s*UPDATE\s+(`[^`]+`|[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?)", cleaned, re.IGNORECASE)
+        if not m:
+            raise AppError(ErrorCode.BAD_REQUEST, "UPDATE 语句无法解析表名")
+        table_tok, rest_start = m.group(1), m.end()
+    elif head == "DELETE":
+        m = re.match(
+            r"\s*DELETE\s+FROM\s+(`[^`]+`|[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?)",
+            cleaned, re.IGNORECASE,
+        )
+        if not m:
+            raise AppError(ErrorCode.BAD_REQUEST, "DELETE 语句无法解析表名")
+        table_tok, rest_start = m.group(1), m.end()
+    else:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "仅 UPDATE/DELETE 支持行数预览（INSERT 无条件可数）")
+    if any(w == "JOIN" and s >= rest_start for w, s, _ in words):
+        raise AppError(ErrorCode.BAD_REQUEST, "多表更新不支持行数预览")
+    where_idx = next(
+        (k for k, (w, s, _) in enumerate(words) if w == "WHERE" and s >= rest_start),
+        None,
+    )
+    where_clause = ""
+    if where_idx is not None:
+        _, wstart, _ = words[where_idx]
+        limit_idx = next(
+            (k for k, (w, s, _) in enumerate(words)
+             if k > where_idx and w in ("LIMIT", "ORDER", "GROUP")),
+            None,
+        )
+        wend = words[limit_idx][1] if limit_idx is not None else len(cleaned)
+        where_clause = " " + cleaned[wstart:wend].strip().rstrip(";").strip()
+    clamp: int | None = None
+    for k, (w, s, e) in enumerate(words):
+        if w == "LIMIT" and s >= rest_start:
+            m = re.match(r"\s*(\d+)", cleaned[e:])
+            if m:
+                clamp = int(m.group(1))
+            break
+    return f"SELECT COUNT(*) AS _cnt FROM {table_tok}{where_clause}", clamp
 
 
 def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:
@@ -318,6 +554,13 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     return bank
 
 
+def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, dict]:
+    """按 scope 拆成 (bank, project_writes)；提取逻辑复用 capture_values."""
+    bank_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope", "bank") == "bank"]
+    proj_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope") == "project"]
+    return capture_values(result_json, bank_rules), capture_values(result_json, proj_rules)
+
+
 async def run_db_query(
     datasource: DataSource, sql: str, timeout_ms: int, max_rows: int,
     binds: dict[str, Any] | None = None,
@@ -348,6 +591,210 @@ async def run_db_query(
     if db_type == "sqlite":
         return await _run_sqlite_query(datasource, clean_sql, bind_params, timeout_ms, max_rows)
     return await _run_mysql_query(datasource, clean_sql, bind_params, timeout_ms, max_rows)
+
+
+async def run_db_write(
+    datasource: DataSource, sql: str, timeout_ms: int,
+    binds: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """在指定数据源上执行写语句，返回 {"rows": [], "row_count": 影响行数}。
+
+    - 先过 validate_write_sql（单条 DML，DDL/多语句拒绝）。
+    - SELECT/WITH 开头 → 委托只读路径（读写同源调试，闸门口径不变）。
+    - INSERT/UPDATE/DELETE → 按方言执行并 commit，返回驱动报告的影响行数。
+    - redis 无写命令 → 400（只读白名单外一律拒绝）。
+    """
+    db_type = normalize_db_type(getattr(datasource, "db_type", None))
+    if db_type == "redis":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "redis 仅允许只读命令，写入操作已拒绝",
+        )
+    clean_sql = validate_write_sql(sql)
+    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", clean_sql))
+    skeleton = _strip_strings_and_comments(gate_sql)
+    if skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
+        return await run_db_query(datasource, clean_sql, timeout_ms, 100, binds)
+    if binds:
+        clean_sql, bind_params = bind_sql_params(clean_sql, binds, db_type)
+    else:
+        bind_params: Any = [] if db_type == "postgres" else {}
+    if db_type == "postgres":
+        return await _run_pg_write(datasource, clean_sql, bind_params, timeout_ms)
+    if db_type == "sqlite":
+        return await _run_sqlite_write(datasource, clean_sql, bind_params, timeout_ms)
+    return await _run_mysql_write(datasource, clean_sql, bind_params, timeout_ms)
+
+
+async def _run_mysql_write(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    """mysql 写执行体：aiomysql 即建即用，执行后显式 commit。"""
+    import aiomysql
+
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
+    try:
+        conn = await asyncio.wait_for(
+            aiomysql.connect(
+                host=datasource.host,
+                port=int(datasource.port or 3306),
+                user=datasource.username,
+                password=decrypt_secret(datasource.password_enc),
+                db=datasource.database_name,
+                connect_timeout=int(timeout_s),
+            ),
+            timeout=timeout_s,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）"
+        )
+    except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
+        logger.warning(
+            "数据源连接失败：%s err=%s: %s", target, type(e).__name__, e
+        )
+        raise _masked_db_error()
+    try:
+        cur = await asyncio.wait_for(conn.cursor(), timeout=timeout_s)
+        if bind_params:
+            affected = await asyncio.wait_for(
+                cur.execute(clean_sql, bind_params), timeout=timeout_s)
+        else:
+            affected = await asyncio.wait_for(
+                cur.execute(clean_sql), timeout=timeout_s)
+        await asyncio.wait_for(conn.commit(), timeout=timeout_s)
+        return {"rows": [], "row_count": int(affected or 0)}
+    except asyncio.TimeoutError:
+        logger.warning(
+            "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+        )
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+        )
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
+    finally:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _run_pg_write(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    """postgres 写执行体：asyncpg 即建即用，状态串尾段即影响行数。"""
+    try:
+        import asyncpg
+    except ImportError:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "postgres 数据源需要 asyncpg 驱动（pyproject 已声明，请安装依赖）",
+        )
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    target = f"datasource={datasource.id}({datasource.host}:{datasource.port}/{datasource.database_name})"
+    args = list(bind_params) if bind_params else []
+    try:
+        conn = await asyncio.wait_for(
+            asyncpg.connect(
+                host=datasource.host,
+                port=int(datasource.port or 5432),
+                user=datasource.username,
+                password=decrypt_secret(datasource.password_enc),
+                database=datasource.database_name,
+                timeout=timeout_s,
+            ),
+            timeout=timeout_s,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("数据源连接超时（%ss）：%s", timeout_s, target)
+        raise AppError(ErrorCode.BAD_REQUEST, f"连接数据源超时（{timeout_s}s）")
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001 —— 原文只进日志（P1-2 脱敏）
+        logger.warning("数据源连接失败：%s err=%s: %s", target, type(e).__name__, e)
+        raise _masked_db_error()
+    try:
+        try:
+            status = await asyncio.wait_for(
+                conn.execute(clean_sql, *args, timeout=timeout_s), timeout=timeout_s
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+            )
+            raise AppError(
+                ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+            )
+        try:
+            affected = int(str(status).split()[-1])
+        except (ValueError, IndexError):
+            affected = 0
+        return {"rows": [], "row_count": affected}
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
+    finally:
+        try:
+            await conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _run_sqlite_write(
+    datasource: DataSource, clean_sql: str, bind_params: Any,
+    timeout_ms: int,
+) -> dict[str, Any]:
+    """sqlite 写执行体：aiosqlite 直连，执行后显式 commit。"""
+    import aiosqlite
+
+    timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
+    db_path = datasource.database_name or ":memory:"
+    target = f"datasource={datasource.id}(sqlite:{db_path})"
+    try:
+        async with aiosqlite.connect(db_path, timeout=timeout_s) as db:
+            try:
+                if bind_params:
+                    cursor = await asyncio.wait_for(
+                        db.execute(clean_sql, bind_params), timeout=timeout_s
+                    )
+                else:
+                    cursor = await asyncio.wait_for(
+                        db.execute(clean_sql), timeout=timeout_s
+                    )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "数据源写入超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
+                )
+                raise AppError(
+                    ErrorCode.BAD_REQUEST, f"写入超时（{timeout_s}s），请调大 timeout_ms"
+                )
+            affected = cursor.rowcount if cursor.rowcount is not None else 0
+            await db.commit()
+            return {"rows": [], "row_count": int(affected)}
+    except AppError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "数据源写入执行失败：%s sql=%.200s err=%s: %s",
+            target, clean_sql, type(e).__name__, e,
+        )
+        raise AppError(ErrorCode.BAD_REQUEST, "写入执行失败（详情见服务端日志）")
 
 
 async def _run_mysql_query(
@@ -718,28 +1165,275 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
     }
 
 
-async def run_http_request(op: BankOperation) -> dict[str, Any]:
-    """执行数据银行的接口请求操作，返回 {status, headers, body}。"""
-    timeout_s = max(0.1, min(op.timeout_ms or 5000, 30_000) / 1000)
+async def run_http_request(
+    op: BankOperation, timeout_ms: int | None = None,
+) -> dict[str, Any]:
+    """执行数据银行的接口请求操作，返回 {status, headers, body}。
+
+    timeout_ms：步骤级覆盖（前后置步骤，缺省 10s）；None 时用操作自身的
+    timeout_ms（试运行/连通测试）。
+    """
+    raw = (op.timeout_ms or 5000) if timeout_ms is None else resolve_step_timeout_ms(timeout_ms)
+    timeout_s = max(0.1, min(raw, STEP_TIMEOUT_MAX_MS) / 1000)
     return await asyncio.to_thread(_http_request_sync, op, timeout_s)
+
+
+async def test_connection(
+    datasource: DataSource, timeout_ms: int = 5000,
+) -> dict[str, Any]:
+    """连通测试公共函数（项目侧 test 与预设侧 test 共用）：真实执行 SELECT 1。
+
+    成功/失败都以 {"ok": bool, "detail": ...} 返回（不抛错，与项目侧
+    test_datasource 旧语义一致）；驱动原文只进日志，对外脱敏。
+    """
+    try:
+        result = await run_db_query(
+            datasource, "SELECT 1 AS ok", timeout_ms=timeout_ms, max_rows=1)
+        return {"ok": True, "detail": result}
+    except AppError as e:
+        return {"ok": False, "detail": e.message}
+
+
+async def resolve_datasource(session: Any, ds: DataSource) -> DataSource:
+    """活读解析：跟随行执行时按 preset_id 取预设现行连接参数。
+
+    - 自建源（preset 为空）或快照行（follow 为假）→ 原样返回本行。
+    - 跟随行 → 以预设现行 db_type/host/port/database_name/username 为准，
+      password_enc 仍用本行独存（预设永不存密码）；返回未入库的临时对象，
+      调用方只读其连接属性，不提交。
+    - 预设已被删（SET NULL 尚未生效的竞态）→ 回退本行快照。
+    """
+    from app.models.datasource_preset import DataSourcePreset
+
+    preset_id = getattr(ds, "preset_id", None)
+    if preset_id is None or not bool(getattr(ds, "follow_preset", False)):
+        return ds
+    preset = await session.get(DataSourcePreset, preset_id)
+    if preset is None:
+        return ds
+    eff = DataSource(
+        project_id=ds.project_id,
+        name=ds.name,
+        db_type=preset.db_type,
+        host=preset.host,
+        port=preset.port,
+        database_name=preset.database_name,
+        username=preset.username,
+        password_enc=ds.password_enc,
+        description=ds.description,
+        preset_id=ds.preset_id,
+        follow_preset=True,
+        is_enabled=ds.is_enabled,
+    )
+    eff.id = ds.id
+    return eff
+
+
+async def check_datasource_access(
+    session: Any, project: Any, ds: DataSource, user: Any,
+) -> None:
+    """三级授权统一校验（执行/test/COUNT/mock 渲染链共用）。
+
+    - 自建源（preset_id 为空）→ 直接放行。
+    - 快照行（preset 非空但跟随为假；revoke/删预设时冻结参数生成）→ 直接放行，
+      不断服务（第 1 轮修复一：快照语义就是 revoke 后冻结可用）。
+    - 跟随行 → 预设存在且启用 + 项目授权有效，否则 403；再校验个人授权：
+      user 为 None（mock 匿名渲染）直接 403（fail-closed）；owner/admin 短路
+      放行，否则需持有用户授权行，否则 403。
+    """
+    from app.models.datasource_preset import DataSourcePreset
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.models.preset_grant import DataSourcePresetGrant
+    from sqlalchemy import select
+
+    preset_id = getattr(ds, "preset_id", None)
+    if preset_id is None:
+        return
+    if not bool(getattr(ds, "follow_preset", False)):
+        return
+    preset = await session.get(DataSourcePreset, preset_id)
+    if preset is None:
+        raise AppError(ErrorCode.FORBIDDEN, "引用的数据源预设不存在或已删除")
+    grant = (await session.execute(
+        select(DataSourcePresetGrant).where(
+            DataSourcePresetGrant.preset_id == preset_id,
+            DataSourcePresetGrant.project_id == ds.project_id,
+        )
+    )).scalar_one_or_none()
+    if not preset.is_enabled or grant is None or not grant.is_enabled:
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            f"预设「{preset.name}」未授权或已禁用，请联系管理员",
+        )
+    if user is None:
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
+        )
+    if getattr(user, "is_admin", False) or project.owner_id == user.id:
+        return
+    ug = (await session.execute(
+        select(DataSourceUserGrant).where(
+            DataSourceUserGrant.preset_id == preset_id,
+            DataSourceUserGrant.project_id == ds.project_id,
+            DataSourceUserGrant.user_id == user.id,
+        )
+    )).scalar_one_or_none()
+    if ug is None:
+        raise AppError(
+            ErrorCode.FORBIDDEN,
+            f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
+        )
 
 
 async def execute_operation(
     op: BankOperation, datasource: DataSource | None,
     binds: dict[str, Any] | None = None,
+    *, timeout_ms: int | None = None,
 ) -> dict[str, Any]:
-    """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。"""
+    """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。
+
+    写守卫（任务 5）：is_write 操作仅允许自建源（preset 非空即 400，
+    快照行同样拒绝）；is_write 为真走写执行（写闸门），否则走只读执行。
+
+    timeout_ms：步骤级超时覆盖（前后置步骤走这条，缺省 10s、按步可调）。
+    为 None 时用操作自身的 op.timeout_ms——试运行/连通测试没有步骤上下文，
+    仍以操作配置为准。
+    """
+    eff_timeout_ms = (
+        (op.timeout_ms or 5000) if timeout_ms is None
+        else resolve_step_timeout_ms(timeout_ms)
+    )
     if op.op_type == "db_query":
         if datasource is None:
             raise AppError(
                 ErrorCode.BAD_REQUEST, f"操作 {op.name!r} 引用的数据源不存在"
             )
+        if bool(getattr(op, "is_write", False)):
+            if getattr(datasource, "preset_id", None) is not None:
+                raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+            return await run_db_write(
+                datasource, op.sql_text or "", eff_timeout_ms, binds
+            )
         return await run_db_query(
-            datasource, op.sql_text or "", op.timeout_ms, op.max_rows, binds
+            datasource, op.sql_text or "", eff_timeout_ms, op.max_rows, binds
         )
     if op.op_type == "http_request":
-        return await run_http_request(op)
+        return await run_http_request(op, timeout_ms=timeout_ms)
     raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op.op_type!r}")
+
+
+def mask_step_value(value: Any) -> str | None:
+    """变量值掩码（steps_detail 专用）：前 3 字符 + ***；短值全掩码。
+
+    口令/Key/headers 从不进入明细（调用方只传捕获值）；掩码是第二道防线，
+    保证即使捕获值本身敏感，日志里也只剩形状。
+    """
+    if value is None:
+        return None
+    s = value if isinstance(value, str) else json.dumps(
+        value, ensure_ascii=False, default=str)
+    return (s[:3] + "***") if len(s) > 3 else "***"
+
+
+async def execute_steps_detailed(
+    ops: list[tuple[BankOperation, DataSource | None]],
+    steps: list[dict] | None = None,
+    binds: dict[str, Any] | None = None,
+    *,
+    phase: str = "前置",
+    details: list[dict] | None = None,
+) -> tuple[dict[str, Any], dict[str, dict], list[dict]]:
+    """按序执行银行操作，返回 (bank, project_writes, details)。
+
+    - bank：scope=bank 的捕获，进 ${vars.bank.*}（同名后写覆盖先写）。
+    - project_writes：{变量名: {"value": 值, "source": 操作名}}，
+      调用方（mock 引擎）逐项 upsert bank_variables（同名后写覆盖先写）。
+    - details：每步一行合记明细 {op_name, ms, status, error?, captured_vars,
+      captured（掩码值）, timeout_ms, sql_trunc?, url?}；口令/Key/headers 永不进，
+      SQL 超 500 字符截断。details 参数传入时原地填充（含失败步），
+      供调用方在 AppError 逃逸后仍能写日志。
+    - phase：仅影响错误文案（"前置"/"后置"）。
+    - 每步独立超时：steps[i].timeout_ms（缺省 10s，夹到 [100ms, 30s]）覆盖
+      操作自身的 op.timeout_ms；步骤之间不共享预算，一个慢步骤不会把
+      后续步骤的可用时间吃掉。
+    - REQ-048 降级语义不变：required=false 的步骤失败记 skipped、用
+      fallback 变量继续；默认 required=true 保持旧语义（抛错）。
+    """
+    bank: dict[str, Any] = {}
+    project_writes: dict[str, dict] = {}
+    out: list[dict] = details if details is not None else []
+    for i, (op, ds) in enumerate(ops):
+        cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
+        # 单步超时以步骤配置为准（缺省 10s），不与别的步骤相互挤占
+        step_timeout_ms = resolve_step_timeout_ms(cfg.get("timeout_ms"))
+        entry: dict[str, Any] = {
+            "op_name": op.name,
+            "ms": 0,
+            "status": "ok",
+            "captured_vars": [],
+            "captured": {},
+            "timeout_ms": step_timeout_ms,
+        }
+        # 明细只记形状：db 记 SQL 前 500 字符（绑定值走驱动转义，永不拼进
+        # SQL 文本，故截断体无注入值）；http 记配置 URL；http_headers、
+        # password_enc 等敏感字段永不触碰。getattr 防御：调用方可能传入
+        # 仅具 name/capture_rules 的 op-like（单元测试替身）。
+        _op_type = getattr(op, "op_type", None)
+        if _op_type == "db_query":
+            entry["sql_trunc"] = (getattr(op, "sql_text", None) or "")[:500]
+        elif _op_type == "http_request":
+            entry["url"] = getattr(op, "http_url", None)
+        t0 = time.perf_counter()
+        try:
+            result = await execute_operation(op, ds, binds, timeout_ms=step_timeout_ms)
+        except AppError as e:
+            entry["ms"] = int((time.perf_counter() - t0) * 1000)
+            if _step_required(cfg):
+                entry["status"] = "failed"
+                entry["error"] = e.message
+                out.append(entry)
+                # REQ-020：必填步骤失败带上操作名，调用方一眼定位
+                raise AppError(e.code_enum, f"{phase}步骤#{i + 1}「{op.name}」失败：{e.message}")
+            entry["status"] = "skipped"
+            entry["error"] = e.message
+            out.append(entry)
+            logging.getLogger(__name__).warning(
+                "%s步骤 %r 执行失败已跳过（optional）：%s: %s",
+                phase, op.name, type(e).__name__, e)
+            fb = cfg.get("fallback") or {}
+            if isinstance(fb, dict):
+                bank.update(fb)
+            continue
+        except Exception as e:
+            entry["ms"] = int((time.perf_counter() - t0) * 1000)
+            entry["status"] = "failed"
+            entry["error"] = f"{type(e).__name__}: {e}"
+            out.append(entry)
+            if _step_required(cfg):
+                raise
+            entry["status"] = "skipped"
+            logging.getLogger(__name__).warning(
+                "%s步骤 %r 执行失败已跳过（optional）：%s: %s",
+                phase, op.name, type(e).__name__, e)
+            fb = cfg.get("fallback") or {}
+            if isinstance(fb, dict):
+                bank.update(fb)
+            continue
+        entry["ms"] = int((time.perf_counter() - t0) * 1000)
+        bank_part, proj_part = split_captures(op.capture_rules, result)
+        bank.update(bank_part)
+        for _name, _value in proj_part.items():
+            project_writes[_name] = {"value": _value, "source": op.name}
+        entry["captured_vars"] = list(bank_part) + [
+            n for n in proj_part if n not in bank_part
+        ]
+        entry["captured"] = {
+            n: mask_step_value(bank_part.get(n, proj_part.get(n)))
+            for n in entry["captured_vars"]
+        }
+        out.append(entry)
+    return bank, project_writes, out
 
 
 async def execute_pre_steps(
@@ -754,32 +1448,9 @@ async def execute_pre_steps(
 
     REQ-048 降级：steps[i] 可带 {"required": false, "fallback": {var: 值}}；
     可选步骤失败时记日志、用 fallback 变量继续；默认 required=true 保持旧语义。
+
+    （0037：本体委托 execute_steps_detailed；scope=project 的捕获不再进
+    bank，改由调用方经 project_writes 落库后重载 vars.project 可见。）
     """
-    bank: dict[str, Any] = {}
-    for i, (op, ds) in enumerate(ops):
-        cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
-        try:
-            result = await execute_operation(op, ds, binds)
-        except AppError as e:
-            if cfg.get("required", True):
-                # REQ-020：必填步骤失败带上操作名，调用方一眼定位
-                raise AppError(e.code_enum, f"前置步骤#{i + 1}「{op.name}」失败：{e.message}")
-            logging.getLogger(__name__).warning(
-                "前置步骤 %r 执行失败已跳过（optional）：%s: %s",
-                op.name, type(e).__name__, e)
-            fb = cfg.get("fallback") or {}
-            if isinstance(fb, dict):
-                bank.update(fb)
-            continue
-        except Exception as e:
-            if cfg.get("required", True):
-                raise
-            logging.getLogger(__name__).warning(
-                "前置步骤 %r 执行失败已跳过（optional）：%s: %s",
-                op.name, type(e).__name__, e)
-            fb = cfg.get("fallback") or {}
-            if isinstance(fb, dict):
-                bank.update(fb)
-            continue
-        bank.update(capture_values(result, op.capture_rules))
+    bank, _, _ = await execute_steps_detailed(ops, steps, binds, phase="前置")
     return bank

@@ -85,6 +85,8 @@ def _serialize_api(
         "name": api.name,
         "description": api.description,
         "sort_order": api.sort_order,
+        "pre_steps": api.pre_steps,
+        "post_steps": api.post_steps,
         "examples": [_serialize_example(e) for e in examples],
     }
 
@@ -277,6 +279,40 @@ def _validate_payload(payload: dict[str, Any]) -> None:
     dirs = payload.get("directories")
     if dirs is not None and not isinstance(dirs, list):
         raise AppError(ErrorCode.BAD_REQUEST, "directories 字段必须是数组")
+
+
+def _validate_api_steps(
+    entry: dict[str, Any], method: str, path: str, field: str,
+) -> list[dict[str, Any]] | None:
+    """校验导入包里 api 级 pre/post_steps：缺省 None； present 则须为
+    元素含 op_id 的列表且上限 10，否则 400（与创建接口 max_length=10 同口径）。
+
+    元素里的 timeout_ms 走与创建接口同一区间（100~30000ms 整数），脏值在
+    导入时就拒掉，而不是落库后等执行期静默回落默认值。
+    """
+    steps = entry.get(field)
+    if steps is None:
+        return None
+    if (
+        not isinstance(steps, list)
+        or len(steps) > 10
+        or any(not isinstance(s, dict) or not s.get("op_id") for s in steps)
+    ):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"接口 {method} {path} 的 {field} 非法（须为元素含 op_id 的列表，上限 10）",
+        )
+    for idx, s in enumerate(steps, start=1):
+        t = s.get("timeout_ms")
+        if t is None:
+            continue
+        if isinstance(t, bool) or not isinstance(t, int) or not (100 <= t <= 30_000):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"接口 {method} {path} 的 {field} 第 {idx} 步 timeout_ms 非法"
+                "（需为 100~30000 之间的整数毫秒）",
+            )
+    return steps
 
 
 def _normalize_dir_path(p: str | None) -> str:
@@ -591,6 +627,10 @@ async def _execute_import(
         unique_path, renamed = _pick_unique_path(taken, method, path)
         if renamed:
             apis_renamed += 1
+        # Api 级前后置（0037）：随包携带；形态非法直接 400（不绕过校验入库，
+        # 否则运行时 500）；引用缺失的操作进 warnings（mock 会 *_failed）。
+        api_pre_steps = _validate_api_steps(entry, method, path, "pre_steps")
+        api_post_steps = _validate_api_steps(entry, method, path, "post_steps")
         api = Api(
             project_id=project.id,
             directory_id=directory_id,
@@ -601,6 +641,8 @@ async def _execute_import(
             name=entry.get("name"),
             description=entry.get("description"),
             sort_order=_safe_int(entry.get("sort_order"), "sort_order"),
+            pre_steps=api_pre_steps,
+            post_steps=api_post_steps,
         )
         session.add(api)
         await session.flush()
@@ -664,6 +706,14 @@ async def _execute_import(
                     warnings.append(
                         f"模板「{ex.name}」引用缺失的数据银行操作 op_id={oid}，请重绑"
                     )
+        # Api 级前后置引用缺失同样警告（mock 会 pre/post_steps_failed）；
+        # 注意放 example 循环外：无模板的接口也要告警，且只告警一次。
+        for st in (api_pre_steps or []) + (api_post_steps or []):
+            oid = (st or {}).get("op_id")
+            if oid and oid not in existing_ops:
+                warnings.append(
+                    f"接口「{api.name or path}」引用缺失的数据银行操作 op_id={oid}，请重绑"
+                )
 
     # REQ-045：导出包里的全局头回填（导出侧早已有 global_headers，导入侧一直丢弃）
     gh = data.get("global_headers")

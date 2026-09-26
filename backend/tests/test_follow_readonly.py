@@ -133,9 +133,11 @@ async def test_ds_follow_readonly(session):
         r = await c.put(f"/api/v1/projects/{p.id}/datasources/{dsid}",
                         headers=H, json={"is_enabled": True})
         assert r.status_code == 200, r.text
+        # 跟随行删除放行（任务 4：先转快照再删，不再 400 自锁）
         r = await c.delete(f"/api/v1/projects/{p.id}/datasources/{dsid}", headers=H)
-        assert r.status_code == 400, r.text
-        assert "系统跟随行只读，请联系管理员" in r.text
+        assert r.status_code == 204, r.text
+        r = await c.get(f"/api/v1/projects/{p.id}/datasources", headers=H)
+        assert all(d["id"] != dsid for d in r.json()), r.text
 
 
 async def test_ds_snapshot_still_writable(session):

@@ -111,25 +111,23 @@
               <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
               <div v-for="(item, idx) in matchConditions.headers" :key="item._key" class="ee-match-item">
                 <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="headerNameSuggestions" placeholder="Header 名（联想）" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                    <el-option label="等于" value="equalTo" />
-                    <el-option label="不等于" value="notEqual" />
-                    <el-option label="包含" value="contains" />
-                    <el-option label="不包含" value="notContains" />
-                    <el-option label="正则" value="matches" />
-                    <el-option label="存在" value="exists" />
-                    <el-option label="不存在" value="absent" />
-                  </el-select>
-                </el-tooltip>
-               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
+                <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                  <el-option label="等于" value="equalTo" />
+                  <el-option label="不等于" value="notEqual" />
+                  <el-option label="包含" value="contains" />
+                  <el-option label="不包含" value="notContains" />
+                  <el-option label="正则" value="matches" />
+                  <el-option label="存在" value="exists" />
+                  <el-option label="不存在" value="absent" />
+                </el-select>
+               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                </el-tooltip>
                <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                  <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
                </el-tooltip>
-               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('headers', idx)"><el-icon><delete /></el-icon></el-button>
+               <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('headers', idx)" aria-label="删除该 Header 条件"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
             <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('headers')"><el-icon><plus /></el-icon>添加 Header</el-button>
@@ -146,25 +144,23 @@
              <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
              <div v-for="(item, idx) in matchConditions.query" :key="item._key" class="ee-match-item">
                <el-input v-model="item.key" :disabled="readonly" placeholder="Query 参数名" size="small" class="ee-match-key" />
-               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                   <el-option label="等于" value="equalTo" />
-                   <el-option label="不等于" value="notEqual" />
-                   <el-option label="包含" value="contains" />
-                    <el-option label="不包含" value="notContains" />
-                   <el-option label="正则" value="matches" />
-                   <el-option label="存在" value="exists" />
-                   <el-option label="不存在" value="absent" />
-                 </el-select>
-               </el-tooltip>
-              <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
+               <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                 <el-option label="等于" value="equalTo" />
+                 <el-option label="不等于" value="notEqual" />
+                 <el-option label="包含" value="contains" />
+                  <el-option label="不包含" value="notContains" />
+                 <el-option label="正则" value="matches" />
+                 <el-option label="存在" value="exists" />
+                 <el-option label="不存在" value="absent" />
+               </el-select>
+              <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
                <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                </el-tooltip>
                <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                  <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
                </el-tooltip>
-               <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('query', idx)"><el-icon><delete /></el-icon></el-button>
+               <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('query', idx)" aria-label="删除该 Query 条件"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
             <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('query')"><el-icon><plus /></el-icon>添加 Query</el-button>
@@ -181,34 +177,31 @@
               <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
               <div v-for="(item, idx) in matchConditions.path" :key="item._key" class="ee-match-item">
                 <el-autocomplete v-model="item.key" :disabled="readonly" :fetch-suggestions="pathParamSuggestions" placeholder="路径参数名" size="small" class="ee-match-key" clearable @select="(v: any) => { item.key = v.value }" />
-                <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                  <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                    <el-option label="等于" value="equalTo" />
-                    <el-option label="不等于" value="notEqual" />
-                    <el-option label="包含" value="contains" />
-                     <el-option label="不包含" value="notContains" />
-                    <el-option label="正则" value="matches" />
-                    <el-option label="存在" value="exists" />
-                    <el-option label="不存在" value="absent" />
-                  </el-select>
-                </el-tooltip>
-               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
+                <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                  <el-option label="等于" value="equalTo" />
+                  <el-option label="不等于" value="notEqual" />
+                  <el-option label="包含" value="contains" />
+                   <el-option label="不包含" value="notContains" />
+                  <el-option label="正则" value="matches" />
+                  <el-option label="存在" value="exists" />
+                  <el-option label="不存在" value="absent" />
+                </el-select>
+               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
                 <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                   <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                 </el-tooltip>
                 <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                   <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
                 </el-tooltip>
-                <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('path', idx)"><el-icon><delete /></el-icon></el-button>
+                <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('path', idx)" aria-label="删除该 Path 条件"><el-icon><delete /></el-icon></el-button>
               </div>
             </div>
              <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
            </div>
            <div v-else class="ee-match-empty">当前接口无路径参数</div>
-           <!-- Path 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+           <!-- Path 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
            <div v-show="hasHiddenPathConditions" class="ee-body-hidden-warn">
              <span>当前接口 path 里没有 {"{param}"} 占位，此处 {{ matchConditions.path.length }} 条 Path 条件会导致匹配失败</span>
-             <el-button v-if="!readonly" link type="danger" size="small" @click="clearPathConditions">清除</el-button>
            </div>
            </div>
 
@@ -228,20 +221,18 @@
                  class="ee-match-key"
                  title="Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配"
                />
-               <el-tooltip :content="getMatchOperatorHelp(item.operator)" placement="top" :disabled="!getMatchOperatorHelp(item.operator)">
-                 <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
-                   <el-option label="等于" value="equalTo" />
-                   <el-option label="不等于" value="notEqual" />
-                   <el-option label="包含" value="contains" />
-                    <el-option label="不包含" value="notContains" />
-                   <el-option label="正则" value="matches" />
-                   <el-option label="存在" value="exists" />
-                   <el-option label="不存在" value="absent" />
-                 </el-select>
-               </el-tooltip>
+               <el-select v-model="item.operator" size="small" class="ee-match-op" :disabled="readonly">
+                 <el-option label="等于" value="equalTo" />
+                 <el-option label="不等于" value="notEqual" />
+                 <el-option label="包含" value="contains" />
+                  <el-option label="不包含" value="notContains" />
+                 <el-option label="正则" value="matches" />
+                 <el-option label="存在" value="exists" />
+                 <el-option label="不存在" value="absent" />
+               </el-select>
                  <VarInput
                    v-if="!['absent','exists'].includes(item.operator)"
-                   v-model="item.value" :readonly="readonly"
+                   v-model="item.value" plain :readonly="readonly"
                    :placeholder="getMatchValuePlaceholder(item.operator)"
                    :bank-vars="captureVarNames"
                    :bank-var-sources="bankVarSources"
@@ -254,16 +245,15 @@
                <el-tooltip v-if="item.operator === 'matches'" content="测试正则（浏览器端校验，仅供参考）" placement="top">
                 <el-button size="small" link type="primary" @click="testMatchRegex(item)">测</el-button>
               </el-tooltip>
-              <el-button size="small" link type="danger" v-if="!readonly" @click="removeMatchCondition('body', idx)"><el-icon><delete /></el-icon></el-button>
+              <el-button size="small" class="mp-icon-danger" link v-if="!readonly" @click="removeMatchCondition('body', idx)" aria-label="删除该 Body 条件"><el-icon><delete /></el-icon></el-button>
              </div>
            </div>
              <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
             </div>
            <div v-else class="ee-match-empty">当前接口一般不带请求体</div>
-           <!-- Body 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+           <!-- Body 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
            <div v-show="hasHiddenBodyConditions" class="ee-body-hidden-warn">
              <span>{{ (apiMethod || 'GET').toUpperCase() }} 请求一般不带 body，此处 {{ matchConditions.body.length }} 条 Body 条件会导致匹配失败</span>
-             <el-button v-if="!readonly" link type="danger" size="small" @click="clearBodyConditions">清除</el-button>
            </div>
            </div>
 
@@ -298,7 +288,7 @@
              tooltip/事件/显隐条件与 AI 呼吸类全部保留 -->
         <div class="tpl-head-row tpl-toolbar" style="margin-bottom:8px">
           <!-- 片段：把常用模板片段插到光标处。SnippetMenu 自带 small el-button 风格，
-               与下面四个按钮视觉对齐 -->
+               与下面三个按钮视觉对齐（格式化只有代码卡工具栏里那个图标入口） -->
           <snippet-menu v-if="!readonly" @insert="onInsertSnippet" />
           <span class="tpl-toolbar-sep" aria-hidden="true" />
           <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
@@ -311,11 +301,6 @@
               @click="aiVisible = true">
               <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
               <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
-            </el-button>
-          </el-tooltip>
-          <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
-            <el-button size="small" @click="onFormatBody()">
-              <el-icon><brush /></el-icon><span class="btn-text">格式化</span>
             </el-button>
           </el-tooltip>
           <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点击插入到光标处" placement="top">
@@ -346,7 +331,7 @@
             </el-radio-group>
           </template>
           <template #actions>
-            <el-tooltip v-if="!readonly" content="格式化：JSON 模板按 2 空格缩进整理" placement="top">
+            <el-tooltip v-if="!readonly" content="格式化" placement="top">
               <el-button size="small" link class="ee-code-action" @click="onFormatBody()">
                 <el-icon><brush /></el-icon>
               </el-button>
@@ -372,11 +357,6 @@
             <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
               <el-button size="small" link class="ee-code-action" @click="onOpenTry">
                 <el-icon><cpu /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip v-if="!readonly" content="删除模板：清空响应模板内容（需二次确认）" placement="top">
-              <el-button size="small" link type="danger" class="ee-code-action ee-code-action-danger" @click="onClearTemplate">
-                <el-icon><delete /></el-icon>
               </el-button>
             </el-tooltip>
           </template>
@@ -434,54 +414,19 @@
           </el-tab-pane>
           <el-tab-pane name="pre" :lazy="true">
             <template #label>
-              <span :class="{ 'ee-pre-over': preStepsBudget > 5000 }">前置步骤({{ preStepsCount }})</span>
+              <span>前置步骤({{ (props.apiPreSteps || []).length }})</span>
             </template>
-        <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
-        <section class="ee-card ee-card-match">
-          <div class="ee-card-title">
-            前置步骤（数据银行）
-            <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
-          </div>
-          <div class="ee-prestep-desc">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</div>
-          <div v-if="(form.pre_steps || []).length" class="ee-prestep-budget">
-            <span>累计超时预算 {{ preStepsBudget }} / 5000ms</span>
-            <el-progress
-              :percentage="Math.min(100, Math.round((preStepsBudget / 5000) * 100))"
-              :status="preStepsBudget > 5000 ? 'exception' : 'success'"
-              :show-text="false"
-              class="ee-prestep-bar"
-            />
-            <span v-if="preStepsBudget > 5000" class="ee-prestep-over">超预算：串行总和超过网关 5s 线，可能整体超时</span>
-          </div>
-          <div class="ee-prestep-list">
-            <div v-for="(step, i) in form.pre_steps || []" :key="i" class="ee-prestep-row">
-              <span class="ee-prestep-idx">{{ i + 1 }}</span>
-              <el-select v-model="step.op_id" size="small" placeholder="选择数据银行操作" style="flex: 1" :disabled="readonly">
-                <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
-                  :label="`#${op.id} ${op.name}（${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}）`" />
-              </el-select>
-              <el-tooltip content="失败继续：该步骤失败时跳过（用兜底变量）而不是整单 500" placement="top">
-                <el-checkbox
-                  :model-value="step.required === false"
-                  :disabled="readonly"
-                  size="small"
-                  class="ee-prestep-optional"
-                  @change="(v: boolean) => { step.required = v ? false : undefined }"
-                >失败继续</el-checkbox>
-              </el-tooltip>
-              <el-button v-if="!readonly" size="small" text type="danger" @click="removePreStep(i)">移除</el-button>
-            </div>
-            <div class="ee-prestep-actions">
-              <el-button v-if="!readonly" size="small" @click="addPreStep" :disabled="!bankOps.length">
-                <el-icon><plus /></el-icon>添加步骤
-              </el-button>
-              <el-button v-if="!readonly" size="small" plain type="primary" @click="bankVisible = true; loadBankOps()">
-                <el-icon><collection /></el-icon>管理数据银行
-              </el-button>
-            </div>
-            <div v-if="!bankOps.length" class="ee-prestep-empty">{{ readonly ? '暂无数据银行操作' : '还没有数据银行操作——先到「管理数据银行」里新建一个' }}</div>
-          </div>
-        </section>
+        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly"
+          :results="stepTestResults.pre" :testing-step-idx="testingStepIdx.pre"
+          @manage-bank="openBank" @edit-op="onEditStepOp" @test-step="(opId: number, i: number) => onTestStep('pre', opId, i)" />
+          </el-tab-pane>
+          <el-tab-pane name="post" :lazy="true">
+            <template #label>
+              <span>后置步骤({{ (props.apiPostSteps || []).length }})</span>
+            </template>
+        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly"
+          :results="stepTestResults.post" :testing-step-idx="testingStepIdx.post"
+          @manage-bank="openBank" @edit-op="onEditStepOp" @test-step="(opId: number, i: number) => onTestStep('post', opId, i)" />
           </el-tab-pane>
         </el-tabs>
       </section>
@@ -499,26 +444,29 @@
       append-to-body
     >
       <template v-if="!versionDetail">
-        <el-table :data="versions" size="small" v-loading="versionsLoading" max-height="420">
-          <el-table-column prop="version_no" label="版本" width="76">
+        <!-- 列宽合计 672px < 弹窗可用宽 760-22*2=716px：留 44px 余量，
+           否则表格横向溢出、底部出滚动条。也不加 fixed="right"，
+           不溢出时固定列只会在「操作」左侧多一道阴影竖线 -->
+      <el-table :data="versions" size="small" v-loading="versionsLoading" max-height="420">
+          <el-table-column prop="version_no" label="版本" width="68">
             <template #default="{ row }">
               <el-tag size="small" :type="row.version_no === versions[0]?.version_no ? 'success' : 'info'">
                 v{{ row.version_no }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="来源" width="96">
+          <el-table-column label="来源" width="88">
             <template #default="{ row }">
               <el-tag size="small" :type="sourceTagType(row.source)">{{ sourceLabel(row.source) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="created_by_name" label="操作人" width="100" />
-          <el-table-column label="时间" width="170">
+          <el-table-column prop="created_by_name" label="操作人" width="92" />
+          <el-table-column label="时间" width="158">
             <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column prop="status_code" label="状态码" width="78" />
-          <el-table-column prop="body_chars" label="正文字符" width="84" />
-          <el-table-column label="操作" width="130" fixed="right">
+          <el-table-column prop="status_code" label="状态码" width="72" />
+          <el-table-column prop="body_chars" label="正文字符" width="78" />
+          <el-table-column label="操作" width="116">
             <template #default="{ row }">
               <el-button link size="small" type="primary" @click="viewVersion(row.version_no)">查看</el-button>
               <el-button v-if="!readonly" link size="small" type="warning" @click="onRollback(row.version_no)">回滚</el-button>
@@ -570,6 +518,7 @@
     />
     <data-bank-drawer
       v-if="bankVisible"
+      ref="bankDrawerRef"
       v-model:visible="bankVisible"
       :readonly="readonly"
       :project-id="props.projectId || 0"
@@ -579,7 +528,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
 import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Plus, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -595,6 +544,7 @@ import {
 import {
   aiStatus,
   listOperations,
+  runOperation,
   type BankOperation,
 } from '@/api/bank'
 import {
@@ -619,6 +569,10 @@ import KvEditor from './KvEditor.vue'
 import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
+import ApiStepsPane from './ApiStepsPane.vue'
+import { confirmWriteRun } from '@/utils/bankWriteGuard'
+import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
+import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import JsonTreeView from '@/components/common/JsonTreeView.vue'
@@ -645,6 +599,9 @@ const props = defineProps<{
   apiMethod?: string
   /** 只读（公开项目访客）：表单禁用 + 隐藏写操作按钮，试一试/AI 生成等照常用 */
   readonly?: boolean
+  /** 接口级前后置步骤（ApiDetailView 透传，与 form.pre_steps/post_steps 同引用，原地编辑） */
+  apiPreSteps?: ApiStep[] | null
+  apiPostSteps?: ApiStep[] | null
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
@@ -766,20 +723,6 @@ function openPreviewNewWindow() {
   window.setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
-/** 删除模板：二次确认后置空（ElMessageBox.confirm；保存后才真正落库） */
-async function onClearTemplate() {
-  if (props.readonly) return
-  try {
-    await ElMessageBox.confirm(
-      '确认清空响应模板？清空后需保存才生效，历史版本中仍可找回。',
-      '删除模板',
-      { type: 'warning', confirmButtonText: '确认清空', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-  onResponseBodyChange('')
-}
 const functionVisible = ref(false)
 const tryVisible = ref(false)
 const aiVisible = ref(false)
@@ -796,6 +739,8 @@ async function loadAiEnabled() {
 }
 onMounted(loadAiEnabled)
 const bankVisible = ref(false)
+/** 抽屉实例：前后置步骤里「点操作名进编辑」要用它定位到具体操作 */
+const bankDrawerRef = ref<InstanceType<typeof DataBankDrawer> | null>(null)
 const bankOps = ref<BankOperation[]>([])
 
 /** AI 未启用时跳项目设置 AI 配置 tab（新开页，保留当前编辑器状态） */
@@ -804,25 +749,22 @@ function onGotoProjectAiSettings() {
   if (pid) window.open(`/projects/${pid}?tab=ai`, '_blank')
 }
 
-/** REQ-017：试发送外呼风险项（前置步骤 + 模板 http_ 外呼函数） */
+/** REQ-017：试发送外呼风险项（模板级前置 + 接口级前后置 + 模板 http_ 外呼函数） */
 const tryRisks = computed<string[]>(() => {
   const risks: string[] = []
   const nSteps = (form.pre_steps || []).length
-  if (nSteps > 0) risks.push(`含 ${nSteps} 个前置步骤（查库/外呼将真实执行）`)
+    + (props.apiPreSteps || []).length + (props.apiPostSteps || []).length
+  if (nSteps > 0) risks.push(`含 ${nSteps} 个前后置步骤（查库/外呼将真实执行）`)
   if (/\bhttp_(get|post)\s*\(/.test(form.response_body || '')) {
     risks.push('模板调用 http_ 函数（真实外部请求）')
   }
   return risks
 })
 
-/** REQ-050：前置步骤累计超时预算（Σtimeout vs 5s 网关线） */
-const preStepsBudget = computed(() => {
-  const byId = new Map((bankOps.value || []).map((o) => [o.id, o.timeout_ms || 0]))
-  return (form.pre_steps || []).reduce((s, st: any) => s + (byId.get(st?.op_id) || 0), 0)
-})
-/** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值） */
+/** 单步超时已下沉到 ApiStepsPane 的行内输入（每步独立），此处不重复计算 */
+/** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值）：模板级遗留 + 接口级 */
 const captureVarNames = computed(() => {
-  const ids = (form.pre_steps || []).map((s) => s.op_id)
+  const ids = [...(form.pre_steps || []), ...(props.apiPreSteps || []), ...(props.apiPostSteps || [])].map((s) => s.op_id)
   const names: string[] = []
   for (const op of bankOps.value) {
     if (ids.includes(op.id)) {
@@ -847,19 +789,72 @@ async function loadBankOps() {
     /* 拦截器已提示 */
   }
 }
+/** 步骤试运行结果：按步号存，重跑同一步覆盖旧结果；父级持有，两个页签各自一份 */
+const stepTestResults = ref<Record<'pre' | 'post', StepTestResult[]>>({ pre: [], post: [] })
+const testingStepIdx = ref<Record<'pre' | 'post', number | null>>({ pre: null, post: null })
+
+/**
+ * 试运行某一步引用的操作，结果进本区间的公共预览框（不弹窗）。
+ * 写操作先过红框确认——与数据银行抽屉的「试运行」同一条闸门
+ * （confirmWriteRun 抽到 utils/bankWriteGuard 共用，避免两处实现漂移）。
+ */
+async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) {
+  const pid = props.projectId
+  if (!pid || props.readonly) return
+  const op = bankOps.value.find((o) => o.id === opId)
+  if (!op) {
+    ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
+    return
+  }
+  if (op.op_type === 'db_query' && op.is_write) {
+    if (!(await confirmWriteRun(pid, op))) return
+  }
+  testingStepIdx.value = { ...testingStepIdx.value, [phase]: stepIdx }
+  const t0 = performance.now()
+  try {
+    const { data } = await runOperation(pid, opId)
+    const ms = Math.round(performance.now() - t0)
+    upsertResult(phase, buildStepTestResult(op, stepIdx, ms, data))
+  } catch (e: any) {
+    const ms = Math.round(performance.now() - t0)
+    // 只取错误首句：axios 拦截器已经弹过 toast，这里不再整页倾倒
+    const msg = e?.response?.data?.message || e?.message || '试运行失败'
+    upsertResult(phase, buildStepTestFailure(op, stepIdx, ms, msg))
+  } finally {
+    testingStepIdx.value = { ...testingStepIdx.value, [phase]: null }
+  }
+}
+/** 同一步重跑覆盖旧结果，其余步骤的结果保留（用户要对比多步） */
+function upsertResult(phase: 'pre' | 'post', r: StepTestResult) {
+  const rest = stepTestResults.value[phase].filter((x) => x.stepIdx !== r.stepIdx)
+  stepTestResults.value = {
+    ...stepTestResults.value,
+    [phase]: [...rest, r].sort((a, b) => a.stepIdx - b.stepIdx),
+  }
+}
+function clearTestResults(phase: 'pre' | 'post') {
+  stepTestResults.value = { ...stepTestResults.value, [phase]: [] }
+}
+
+/** 前后置页签里的「管理数据银行」：开抽屉并重拉一次，保证下拉是最新操作列表 */
+function openBank() {
+  if (props.readonly) return
+  bankVisible.value = true
+  loadBankOps()
+}
+
+/** 点操作名：开抽屉并直接落在该操作的编辑弹窗（只读访客不给进编辑） */
+function onEditStepOp(opId: number) {
+  if (props.readonly) return
+  bankVisible.value = true
+  // 抽屉是 v-if 挂载的，置 true 后要等它 onMounted 跑完才能定位到操作
+  nextTick(() => bankDrawerRef.value?.openOpById(opId))
+}
 onMounted(loadBankOps)
 // REQ-025：带回放槽落地时自动打开试一试（一次性消费）
 onMounted(() => {
   if (consumeReplaySlot()) tryVisible.value = true
 })
-
-function addPreStep() {
-  if (!Array.isArray(form.pre_steps)) form.pre_steps = []
-  form.pre_steps.push({ op_id: bankOps.value[0]?.id ?? 0 })
-}
-function removePreStep(i: number) {
-  ;(form.pre_steps || []).splice(i, 1)
-}
 
 /**
  * AI 助手结果应用（2026-08-31 三种动作）：
@@ -1012,20 +1007,6 @@ async function testMatchRegex(item: MatchCondition) {
   } catch { /* 用户取消 */ }
 }
 
-function getMatchOperatorHelp(op: string): string {  const help: Record<string, string> = {
-    equalTo: '精确匹配值，可开启忽略大小写',
-    contains: '值包含指定子串即命中',
-    notContains: '值不包含指定子串即命中',
-    matches: '正则表达式匹配',
-    absent: '请求中不包含该字段即命中',
-    exists: '请求体中包含该字段路径即命中（不校验值）',
-    notEqual: '值不等于指定值',
-    equalToJson: 'JSON 深度相等：忽略 key 顺序、空格、缩进差异，例如 {"a":1,"b":2} 匹配 {"b":2,"a":1}',
-    matchesJsonPath: 'JSONPath 表达式匹配请求体 JSON，例如 $.data.items[0].id 提取嵌套字段的值',
-    equalToXml: 'XML 语义相等（忽略属性顺序）',
-  }
-  return help[op] || ''
-}
 
 function getMatchValuePlaceholder(op: string): string {
   const ph: Record<string, string> = {
@@ -1123,15 +1104,10 @@ function removeMatchCondition(type: MatchGroup, idx: number) {
 const canHaveBody = computed(() =>
   !['GET', 'HEAD', 'DELETE', 'OPTIONS'].includes((props.apiMethod || 'GET').toUpperCase()),
 )
-/** Body 组被隐藏但还有存量条件：提示不生效，可一键清除 */
+/** Body 组被隐藏但还有存量条件：提示不生效（不自动删，需逐条清理） */
 const hasHiddenBodyConditions = computed(() =>
   !canHaveBody.value && matchConditions.value.body.length > 0,
 )
-function clearBodyConditions() {
-  matchConditions.value.body = []
-  syncMatchConditionsToForm()
-}
-
 /** 路由模式：all=全部满足（默认），any=任一满足 */
 const matchMode = computed<'all' | 'any'>({
   get: () => (form.match_mode === 'any' ? 'any' : 'all'),
@@ -1151,10 +1127,6 @@ const hasPathParams = computed(() => apiPathParams.value.length > 0)
 const hasHiddenPathConditions = computed(() =>
   !hasPathParams.value && matchConditions.value.path.length > 0,
 )
-function clearPathConditions() {
-  matchConditions.value.path = []
-  syncMatchConditionsToForm()
-}
 function pathParamSuggestions(query: string, cb: (results: { value: string }[]) => void) {
   const all = apiPathParams.value.map((p) => ({ value: p }))
   const q = query.toLowerCase()
@@ -1173,8 +1145,6 @@ const activeResp = ref<'h' | 'b'>('b')
 const activeMatch = ref<'headers' | 'query' | 'path' | 'body'>('headers')
 /** 响应头条数（响应子切换计数用） */
 const respHeaderCount = computed(() => Object.keys((form.response_headers as any) || {}).length)
-/** 前置步骤条数（顶层 tab 计数用） */
-const preStepsCount = computed(() => (form.pre_steps || []).length)
 /** 匹配子切换选项（带计数） */
 const matchSegOptions = computed(() => [
   { label: `Header(${matchConditions.value.headers.length})`, value: 'headers' },
@@ -1982,6 +1952,11 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   padding-left: 8px;
   padding-right: 10px;
 }
+/* Element Plus 默认的 .el-button + .el-button { margin-left: 12px } 会漏进工具条：
+   el-tooltip 只有一个子节点时不产生包裹元素，按钮成了相邻兄弟，
+   于是「试一试」之后每个按钮各多 12px，与本行 gap 叠成 16px 间距——
+   单行因此差 6px 就把「历史版本」折到第二行。间距统一交给 gap，这里抹平。 */
+.tpl-toolbar .el-button + .el-button { margin-left: 0; }
 .tpl-toolbar .btn-text { margin-left: 4px; }
 .tpl-toolbar-sep {
   display: inline-block;
@@ -2064,10 +2039,8 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   min-height: 24px;
   padding: 4px;
 }
-.ee-code-action-danger.el-button.is-link {
-  --el-button-hover-link-text-color: #f56c6c;
-  --el-button-active-color: #f56c6c;
-}
+/* 删除类图标的配色统一走 theme.css 的 .mp-icon-danger（静止灰、悬停红），
+   原先这里靠覆写 --el-button-hover-link-text-color 单独实现，已随口径统一移除 */
 /* 换行开关 glyph：⏎ 文字符号，等宽、与图标视觉对齐；开启态用主题蓝高亮，
  * 沿用 CSS 变量覆写（同 F1，不写 color 明文，hover 仍变白） */
 .wrap-glyph {
@@ -2120,61 +2093,6 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #fafbfc;
 }
 
-/* 前置步骤（数据银行）：标题 + 独立说明行 + 行式列表 */
-.ee-prestep-desc {
-  font-size: 12px;
-  font-weight: normal;
-  color: #909399;
-  line-height: 1.6;
-  margin: 0 0 8px;
-}
-.ee-prestep-list {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ee-prestep-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.ee-prestep-idx {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--mp-color-primary-soft, #ecf5ff);
-  color: var(--mp-color-primary, #409eff);
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-}
-.ee-prestep-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.ee-prestep-empty {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--el-text-color-secondary);
-}
-/* REQ-050：超时预算条 */
-.ee-prestep-budget {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: #909399;
-  margin: 6px 0 2px;
-}
-.ee-prestep-bar { flex: 1; max-width: 220px; }
-.ee-prestep-over { color: #f56c6c; }
-/* F2：前置预算超 5000ms 时顶层页签 label 红色警示（pane 内预算条不动） */
-.ee-pre-over { color: #f56c6c; font-weight: 600; }
 .ee-card-match {
   border-left: 3px solid #409eff;
 }

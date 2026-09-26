@@ -1,0 +1,601 @@
+<!--
+  接口级前后置步骤编辑区（前置/后置页签共用）。
+  - steps 与父级 form.pre_steps/post_steps 为同一数组引用，原地变更（push/splice/字段赋值），
+    与搬迁前写在 ApiDetailView 模板里的内联写法一致；保存仍由父级整 form 透传。
+  - 每步独立超时（timeout_ms，缺省 10s）：不做整段预算，步骤之间不互相挤占时间。
+-->
+<template>
+  <section class="ad-steps-pane">
+    <div class="ad-steps-title">
+      <span>{{ title }} ({{ (steps || []).length }}/10)</span>
+      <span class="ad-steps-hint">{{ hint }}</span>
+      <help-icon :tip="helpTip" anchor="data-bank" />
+      <el-button
+        v-if="canEdit"
+        size="small"
+        plain
+        type="primary"
+        class="ad-steps-bank-btn"
+        @click="emit('manage-bank')"
+      >
+        <el-icon><Collection /></el-icon>管理数据银行
+      </el-button>
+    </div>
+    <p class="ad-steps-desc">{{ desc }}</p>
+    <div class="ad-steps-list">
+      <div
+        v-for="(step, i) in steps || []"
+        :key="i"
+        :class="['ad-steps-row', { 'ad-steps-row--drag-over': dragOverIdx === i && dragFromIdx !== null && dragFromIdx !== i }]"
+        :draggable="canEdit"
+        @mousedown="onRowMouseDown"
+        @dragstart="onDragStart($event, i)"
+        @dragover.prevent="onDragOver(i)"
+        @dragleave="onDragLeave"
+        @drop.prevent="onDrop(i)"
+        @dragend="onDragEnd"
+      >
+        <div class="ad-steps-row-main">
+          <span class="ad-steps-idx">{{ i + 1 }}</span>
+          <el-select
+            :model-value="step.op_id"
+            size="small"
+            filterable
+            placeholder="选择数据银行操作"
+            class="ad-steps-op"
+            :disabled="!canEdit"
+            @change="(id: number) => { step.op_id = id }"
+          >
+            <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
+              :label="`#${op.id} ${op.name} · ${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}`" />
+          </el-select>
+          <el-tooltip v-if="!opById(step.op_id)" :content="`操作 #${step.op_id} 已被删除，请重新选择`" placement="top">
+            <span class="ad-steps-opname ad-steps-opname--plain ad-steps-opname--missing">
+              #{{ step.op_id }} 已删除
+            </span>
+          </el-tooltip>
+          <div class="ad-steps-tail">
+            <div class="ad-steps-timeout">
+              <el-tooltip content="单步超时：这一步自己最多跑多久，默认 10 秒" placement="top">
+                <span class="ad-steps-timeout-label">超时</span>
+              </el-tooltip>
+              <el-input-number
+                :model-value="timeoutSeconds(step)"
+                :min="MIN_TIMEOUT_S"
+                :max="MAX_TIMEOUT_S"
+                :step="0.5"
+                :precision="1"
+                size="small"
+                controls-position="right"
+                :disabled="!canEdit"
+                @change="(v: number | undefined) => setTimeoutSeconds(step, v)"
+              />
+              <span class="ad-steps-timeout-unit">秒</span>
+            </div>
+            <el-tooltip content="试运行这一步，结果显示在下方预览" placement="top">
+              <span>
+                <button
+                  type="button"
+                  class="ad-steps-iconbtn"
+                  :class="{ 'ad-steps-iconbtn--busy': testingStepIdx === i }"
+                  :disabled="!canEdit"
+                  @click="emit('test-step', step.op_id, i)"
+                ><el-icon><VideoPlay /></el-icon></button>
+              </span>
+            </el-tooltip>
+            <!-- 开启态不挂 tooltip：勾已染蓝、一眼可辨，再弹一层只会压住图标。
+                 关着的状态才需要解释这个开关是干什么的。 -->
+            <el-tooltip
+              v-if="step.required !== false"
+              :content="canEdit ? '失败继续：这一步失败时跳过（用兜底变量）而不是整单 500' : readonlyTip"
+              placement="top"
+            >
+              <span>
+                <button
+                  type="button"
+                  class="ad-steps-iconbtn"
+                  :disabled="!canEdit"
+                  :aria-pressed="false"
+                  @click="toggleOptional(step)"
+                ><el-icon><CircleCheck /></el-icon></button>
+              </span>
+            </el-tooltip>
+            <button
+              v-else
+              type="button"
+              class="ad-steps-iconbtn ad-steps-iconbtn--on"
+              :disabled="!canEdit"
+              :aria-pressed="true"
+              title="已开启失败继续，点一下关闭"
+              @click="toggleOptional(step)"
+            ><el-icon><CircleCheckFilled /></el-icon></button>
+            <el-tooltip v-if="canEdit && opById(step.op_id)" content="编辑这个数据银行操作" placement="top">
+              <span>
+                <button
+                  type="button"
+                  class="ad-steps-iconbtn"
+                  :disabled="!canEdit"
+                  @click="emit('edit-op', step.op_id)"
+                ><el-icon><Edit /></el-icon></button>
+              </span>
+            </el-tooltip>
+            <el-tooltip :content="canEdit ? '移除这一步' : readonlyTip" placement="top">
+              <span>
+                <button
+                  type="button"
+                  class="ad-steps-iconbtn ad-steps-iconbtn--danger"
+                  :disabled="!canEdit"
+                  @click="(steps || []).splice(i, 1)"
+                ><el-icon><Delete /></el-icon></button>
+              </span>
+            </el-tooltip>
+          </div>
+        </div>
+        <!-- 兜底变量只在「失败继续」打开时出现：它是失败继续能生效的前提，
+             但常态摊在行里只是噪音（后端 required=false 时 bank.update(fallback)） -->
+        <FallbackKvList
+          v-if="step.required === false"
+          class="ad-steps-fallback"
+          :model-value="step.fallback"
+          :disabled="!canEdit"
+          @update:model-value="(v: Record<string, unknown> | undefined) => { step.fallback = v }"
+        />
+      </div>
+      <div v-if="canEdit" class="ad-steps-actions">
+        <el-button size="small" :disabled="!bankOps.length || (steps || []).length >= 10" @click="addStep">
+          <el-icon><plus /></el-icon>添加步骤
+        </el-button>
+        <el-button
+          v-if="!bankOps.length"
+          size="small"
+          type="primary"
+          @click="emit('manage-bank')"
+        >新建数据银行操作</el-button>
+      </div>
+      <div v-if="!(steps || []).length" class="ad-steps-empty">{{ emptyText }}</div>
+      <div v-if="!bankOps.length" class="ad-steps-empty">暂无数据银行操作，先新建一个再添加步骤。</div>
+    </div>
+
+    <!-- 公共试运行预览：所有步骤的结果攒在这一块（按步号分块），不弹窗。
+         折叠粒度是「每条结果各自收放」——点头像行只收放这一条，与响应预览一致；
+         顶部只是标题 + 条数，不是开关。 -->
+    <section class="ad-steps-preview">
+      <div class="ad-steps-preview-title">
+        <span>步骤预览</span>
+        <span v-if="results.length" class="ad-steps-preview-count">{{ results.length }}</span>
+      </div>
+      <p v-if="!results.length" class="ad-steps-preview-hint">点步骤上的 ▷ 试运行，结果按步骤显示在这里。</p>
+      <div v-for="r in results" :key="r.stepIdx" class="ad-steps-preview-item">
+        <button
+          type="button"
+          class="ad-steps-preview-itemhead"
+          :aria-expanded="!isFolded(r.stepIdx)"
+          @click="toggleFold(r.stepIdx)"
+        >
+          <el-icon class="ad-steps-caret" :class="{ 'is-folded': isFolded(r.stepIdx) }"><ArrowRight /></el-icon>
+          <span class="ad-steps-preview-step">第 {{ r.stepIdx + 1 }} 步</span>
+          <span class="ad-steps-preview-op">{{ r.opName }}</span>
+          <span class="ad-steps-preview-status" :class="r.ok ? 'is-ok' : 'is-fail'">{{ r.ok ? '成功' : '失败' }}</span>
+          <!-- 失败时 status 已被徽标表达，这里不再重复一遍（曾出现两个「失败」） -->
+          <span v-if="r.ok" class="ad-steps-preview-kind">{{ r.status }}</span>
+          <span class="ad-steps-preview-ms">{{ r.ms }}ms</span>
+        </button>
+        <div v-show="!isFolded(r.stepIdx)" class="ad-steps-preview-itembody">
+          <!-- format 直接用 r.kind：stepTestFormat.detectBodyKind 已按内容嗅探 +
+               Content-Type 兜底分出 json/xml/html/text -->
+          <body-preview-box :text="r.body" :format="r.kind" />
+          <p v-if="r.truncated" class="ad-steps-preview-truncated">响应体过长，预览只显示前 200KB</p>
+        </div>
+      </div>
+    </section>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { ArrowRight, CircleCheck, CircleCheckFilled, Collection, Delete, Edit, Plus, VideoPlay } from '@element-plus/icons-vue'
+import type { ApiStep } from '@/api/apis'
+import type { BankOperation } from '@/api/bank'
+import HelpIcon from '@/components/common/HelpIcon.vue'
+import FallbackKvList from './FallbackKvList.vue'
+
+const MAX_API_STEPS = 10
+/** 单步超时：缺省 10s；区间与后端一致（100ms ~ 30s），此处按 0.1s 精度展示 */
+const DEFAULT_TIMEOUT_S = 10
+const MIN_TIMEOUT_S = 0.1
+const MAX_TIMEOUT_S = 30
+
+/** 一步的试运行结果：由父组件跑完后回填；本组件只负责按步号分块展示。
+ *  形态与判定见 utils/stepTestFormat（db 走 JSON，http 按 XML/HTML/text 分形）。 */
+import type { StepTestResult } from '@/utils/stepTestFormat'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+
+const props = defineProps<{
+  kind: 'pre' | 'post'
+  /** 与父级 form.pre_steps/post_steps 同一引用，原地变更 */
+  steps: ApiStep[] | null | undefined
+  bankOps: BankOperation[]
+  canEdit: boolean
+  /** 公共预览里的结果（父组件持有，跑一次写一条） */
+  results?: StepTestResult[]
+  /** 正在试运行的步号：该行的 ▷ 转圈，防重复点 */
+  testingStepIdx?: number | null
+}>()
+
+/** manage-bank：开数据银行抽屉；edit-op：开抽屉并落在该操作的编辑弹窗；
+ *  test-step：试运行第 idx 步引用的操作（真实执行由父组件做，它有 projectId） */
+const emit = defineEmits<{
+  (e: 'manage-bank'): void
+  (e: 'edit-op', opId: number): void
+  (e: 'test-step', opId: number, stepIdx: number): void
+}>()
+
+/** 预览默认全部展开：跑完就能看见结果；折叠粒度是每条结果各自收放 */
+const results = computed(() => props.results || [])
+/** 已折叠的步号集合（默认都展开） */
+const folded = ref<Set<number>>(new Set())
+function isFolded(stepIdx: number): boolean {
+  return folded.value.has(stepIdx)
+}
+function toggleFold(stepIdx: number) {
+  // 换新 Set 而非原地 mutate：ref 包裹的 Set 变更不保证触发依赖更新
+  const next = new Set(folded.value)
+  if (next.has(stepIdx)) next.delete(stepIdx)
+  else next.add(stepIdx)
+  folded.value = next
+}
+
+const isPre = computed(() => props.kind === 'pre')
+const title = computed(() => (isPre.value ? '前置步骤' : '后置步骤'))
+const hint = computed(() => (isPre.value ? '按序执行，空则回落模板级' : '响应后执行，只写回项目变量'))
+const desc = computed(() => (isPre.value
+  ? '按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。'
+  : '响应渲染成功后按序执行，执行失败返回后置失败错误，详情见调用日志。'))
+const helpTip = computed(() => (isPre.value ? '查看手册：前置步骤与数据银行' : '查看手册：后置步骤与数据银行'))
+const emptyText = computed(() => (isPre.value ? '暂无前置步骤' : '暂无后置步骤'))
+
+const opById = (id: number | undefined) =>
+  (props.bankOps || []).find((o) => o.id === id)
+
+/** 只读态下禁用按钮的说明（与 WorkbenchView 工具栏同一措辞） */
+const readonlyTip = '公开项目仅成员可编辑，可到项目设置页申请加入'
+
+function toggleOptional(step: ApiStep) {
+  if (!props.canEdit) return
+  step.required = step.required === false ? undefined : false
+  // 关掉失败继续时一并清掉兜底变量：它只在 required=false 时被读，
+  // 留着就成了永远不生效的死配置（下次勾上又悄悄回来，更难懂）
+  if (step.required !== false && step.fallback) step.fallback = undefined
+}
+
+// ===== 拖拽调顺序（与响应模板列表同一套原生 DnD 模式）=====
+// 整行 draggable（无单独手柄）。但行内有输入框/下拉/按钮，在这些控件上
+// 按下拖动是「选文本」或「点控件」，不能被当成拖行——所以在 mousedown
+// 记下起点，dragstart 时若起点落在交互控件内就取消本次拖拽。
+const dragFromIdx = ref<number | null>(null)
+const dragOverIdx = ref<number | null>(null)
+/** 交互控件选择器：命中则本次按下不允许起拖 */
+const NO_DRAG_SEL = 'input, textarea, button, .el-select, .el-input-number, .el-tooltip__trigger'
+
+function onRowMouseDown(e: MouseEvent) {
+  const t = e.target as HTMLElement | null
+  dragArmed = !!(t && !t.closest(NO_DRAG_SEL))
+}
+let dragArmed = false
+
+function onDragStart(event: DragEvent, idx: number) {
+  if (!dragArmed) {
+    event.preventDefault()
+    return
+  }
+  dragArmed = false
+  dragFromIdx.value = idx
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    // Firefox 要求必须 setData 才会启动拖拽
+    event.dataTransfer.setData('text/plain', String(idx))
+  }
+}
+function onDragOver(idx: number) {
+  if (dragFromIdx.value === null || dragFromIdx.value === idx) {
+    dragOverIdx.value = null
+    return
+  }
+  dragOverIdx.value = idx
+}
+function onDragLeave() {
+  dragOverIdx.value = null
+}
+function onDrop(toIdx: number) {
+  const fromIdx = dragFromIdx.value
+  dragOverIdx.value = null
+  if (fromIdx === null || fromIdx === toIdx) return
+  const list = props.steps
+  if (!Array.isArray(list) || !props.canEdit) return
+  const next = [...list]
+  const [moved] = next.splice(fromIdx, 1)
+  next.splice(toIdx, 0, moved)
+  // props.steps 是父级 form.pre_steps/post_steps 的同一引用，原地替换
+  // 数组内容（splice 搬移）以保持引用不变，父级保存时能透传新顺序
+  list.splice(0, list.length, ...next)
+}
+function onDragEnd() {
+  dragFromIdx.value = null
+  dragOverIdx.value = null
+  dragArmed = false
+}
+
+/** 展示用（秒）：缺省/脏值回落 10s，夹到后端区间，与 resolve_step_timeout_ms 同口径 */
+function timeoutSeconds(step: ApiStep): number {
+  const ms = step.timeout_ms
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return DEFAULT_TIMEOUT_S
+  return clampSeconds(ms / 1000)
+}
+function setTimeoutSeconds(step: ApiStep, v: number | undefined) {
+  const s = typeof v === 'number' && Number.isFinite(v) ? v : DEFAULT_TIMEOUT_S
+  step.timeout_ms = Math.round(clampSeconds(s) * 1000)
+}
+/** 夹到 [0.1, 30] 秒，保留 0.1s 精度（避免浮点尾数进 JSON） */
+function clampSeconds(s: number): number {
+  return Math.min(MAX_TIMEOUT_S, Math.max(MIN_TIMEOUT_S, Math.round(s * 10) / 10))
+}
+
+function addStep() {
+  const list = props.steps
+  if (!props.canEdit || !Array.isArray(list)) return
+  if ((props.bankOps || []).length === 0 || list.length >= MAX_API_STEPS) return
+  const id = props.bankOps[0]?.id
+  if (!Number.isInteger(id) || (id as number) <= 0) return
+  list.push({ op_id: id as number, timeout_ms: DEFAULT_TIMEOUT_S * 1000 })
+}
+
+/** fallback 双向已移到 FallbackKvList（列表式 key/value 编辑） */
+</script>
+
+<style scoped>
+.ad-steps-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+}
+.ad-steps-hint {
+  font-weight: normal;
+  font-size: 12px;
+  color: #909399;
+}
+/* 「管理数据银行」靠右：标题行左半是只读说明，右半留给动作 */
+.ad-steps-bank-btn { margin-left: auto; }
+.ad-steps-desc {
+  font-size: 12px;
+  color: #909399;
+  line-height: 1.6;
+  margin: 0 0 8px;
+}
+.ad-steps-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 每步一个浅底行：拖拽/图标操作都收在行内，兜底输入（开启失败继续时）占第二行 */
+.ad-steps-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--mp-color-border-light, #eef0f3);
+  border-radius: 4px;
+  background: #fafbfc;
+}
+.ad-steps-row--drag-over {
+  border-color: var(--mp-color-primary, #409eff);
+  background: var(--mp-color-primary-soft, #ecf5ff);
+}
+.ad-steps-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+/* 第一列宽度：操作下拉与兜底区的「变量名」共用同一个值。
+   两者的容器宽度差 28px（兜底区为对齐序号徽标而右移），所以不能用各自的
+   百分比——那会恒定差出一截。改用 cqi（按本面板容器宽度算的百分比），
+   两边取到同一个绝对长度，构造上就相等，且面板变宽时一起放大。
+   FallbackKvList 通过 CSS 变量继承取同一个值。 */
+.ad-steps-pane {
+  /* 回退：不支持容器查询时的定值 */
+  --ad-col-key: 240px;
+}
+@supports (container-type: inline-size) {
+  .ad-steps-pane {
+    container-type: inline-size;
+    /* 下限压到 140px：窄面板下「下拉 + 超时 + 4 图标」一行约需 422px，
+       下限定得过高就必然换行。cqi 让这一列随面板连续缩放，无需断点。 */
+    --ad-col-key: clamp(140px, 26cqi, 420px);
+  }
+}
+.ad-steps-op { flex: 0 0 var(--ad-col-key); min-width: 0; }
+/* 右侧动作组：超时 + 三个图标按钮。整体是一个 flex 单元，窄容器下
+   整组换行到第二行，不会把操作名挤没（窗口化/侧栏收起时都靠这个） */
+.ad-steps-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+/* 操作名不再单独显示：下拉里已经是「#id 名称 · 类型」，再挂一个同名链接
+   等于同一个名字出现两次（用户反馈「看不懂为什么要这些」）。
+   这里只保留「操作已删除」的异常态提示。 */
+.ad-steps-opname--plain {
+  color: #909399;
+  font-size: 12px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.ad-steps-opname--missing { color: #e6a23c; }
+/* 图标按钮：替代原先的「失败继续」勾选框与「移除」文字按钮 */
+.ad-steps-iconbtn {
+  border: 1px solid var(--mp-color-border-light, #eef0f3);
+  background: #fff;
+  border-radius: 4px;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #909399;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.ad-steps-iconbtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+  background: #f5f7fa;
+}
+.ad-steps-iconbtn:not(:disabled):hover { color: var(--mp-color-primary, #409eff); border-color: var(--mp-color-primary, #409eff); }
+/* 开启态：白框不变，只把勾染成蓝色。
+   不要反过来做成「蓝底白勾」——用户明确要求白框蓝勾；且实心勾在白底上
+   比白勾在蓝底上更醒目（细白线在深底小尺寸下发虚）。 */
+.ad-steps-iconbtn--on {
+  color: var(--mp-color-primary, #409eff);
+  background: #fff;
+  border-color: var(--mp-color-border-light, #eef0f3);
+}
+/* 试运行中：转圈提示（与抽屉里 runningId 的 loading 态一致） */
+.ad-steps-iconbtn--busy { color: var(--mp-color-primary, #409eff); }
+.ad-steps-iconbtn--danger:not(:disabled):hover { color: #f56c6c; border-color: #f56c6c; }
+/* 单步超时：标签 + 数字输入 + 单位，横向紧凑排布 */
+.ad-steps-timeout {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.ad-steps-timeout-label,
+.ad-steps-timeout-unit {
+  font-size: 12px;
+  color: #909399;
+  white-space: nowrap;
+}
+.ad-steps-timeout :deep(.el-input-number) { width: 84px; }
+.ad-steps-idx {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--mp-color-primary-soft, #ecf5ff);
+  color: var(--mp-color-primary, #409eff);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+/* 兜底变量区整体右移一个「序号徽标 + 间距」的宽度（20 + 8 = 28px），
+   让「变量名」输入框的左边缘与上方操作下拉的左边缘对齐；同一行里的
+   「新增一行」横条继承这个左边缘，于是三者左对齐成一条竖线。
+   徽标宽度写死 20px（见 .ad-steps-idx），10 步上限内不会变。 */
+.ad-steps-fallback {
+  margin-left: 28px;
+  width: calc(100% - 28px);
+}
+
+/* ===== 公共试运行预览（深色 code 块 + 折叠，与响应模板预览同一套观感）===== */
+.ad-steps-preview {
+  margin-top: 8px;
+  background: #1e1e1e;
+  border: 1px solid #3e3e3e;
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: #d4d4d4;
+}
+/* 顶部只是标题 + 条数，不是折叠开关 */
+.ad-steps-preview-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #9cdcfe;
+  font-size: 13px;
+}
+/* 每条结果的头像行：整行可点，点了只收放这一条 */
+.ad-steps-preview-itemhead {
+  background: none;
+  border: 0;
+  color: #d4d4d4;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: calc(100% + 12px);
+  text-align: left;
+}
+.ad-steps-preview-itemhead:hover { background: #2a2a2a; }
+.ad-steps-caret { transition: transform 0.15s ease; color: #8b949e; }
+.ad-steps-caret.is-folded { transform: rotate(0deg); }
+.ad-steps-caret:not(.is-folded) { transform: rotate(90deg); }
+.ad-steps-preview-count {
+  background: #3e3e3e;
+  border-radius: 8px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: #d4d4d4;
+}
+.ad-steps-preview-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #8b949e;
+}
+.ad-steps-preview-item {
+  border-top: 1px solid #3e3e3e;
+  padding-top: 6px;
+  margin-top: 6px;
+}
+.ad-steps-preview-item:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+.ad-steps-preview-itembody { margin-top: 4px; }
+.ad-steps-preview-step { color: #9cdcfe; }
+.ad-steps-preview-op { color: #d4d4d4; }
+.ad-steps-preview-status.is-ok { color: #7ee787; }
+.ad-steps-preview-status.is-fail { color: #ff7b72; }
+.ad-steps-preview-ms { color: #8b949e; margin-left: auto; }
+.ad-steps-preview-kind { color: #8b949e; }
+.ad-steps-preview-truncated {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: #d29922;
+}
+.ad-steps-fallback :deep(textarea) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.ad-steps-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ad-steps-empty {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+
+/* 窄面板：尾组换行后的对齐兜底。
+   必须放在样式表末尾——上面的 .ad-steps-tail{margin-left:auto} 与本规则
+   同优先级，写在它后面才会生效（先前放在前面被覆盖，实测 460px 下
+   margin-left 仍解析成 186px）。
+   只写 .ad-steps-tail 这类「容器的后代」：@container 查的是最近祖先容器，
+   给容器自己（.ad-steps-pane）写在这里永远不匹配。 */
+@container (max-width: 460px) {
+  /* 换行后不再靠 margin-left:auto 甩到最右（左边一大段空白、看着与步骤脱节），
+     缩进 28px 与下拉左缘对齐，让这一行读起来是上一步的延续 */
+  .ad-steps-tail { margin-left: 28px; }
+}
+</style>

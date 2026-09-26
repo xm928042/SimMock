@@ -50,11 +50,11 @@
           <div v-else class="ad-block">
             <div v-if="d.kind !== 'added'" class="ad-block-row ad-block-before">
               <span class="ad-block-sign">-</span>
-              <pre class="ad-pre">{{ prettyValue(d.before) }}</pre>
+              <body-preview-box :text="prettyValue(d.before)" format="auto" max-height="360px" />
             </div>
             <div v-if="d.kind !== 'removed'" class="ad-block-row ad-block-after">
               <span class="ad-block-sign">+</span>
-              <pre class="ad-pre">{{ prettyValue(d.after) }}</pre>
+              <body-preview-box :text="prettyValue(d.after)" format="auto" max-height="360px" />
             </div>
           </div>
         </li>
@@ -69,11 +69,11 @@
       <div v-if="showRaw" class="ad-raw-pair">
         <div v-if="before" class="ad-raw-col">
           <div class="ad-raw-label">变更前</div>
-          <pre class="ad-pre">{{ prettyValue(before) }}</pre>
+          <body-preview-box :text="prettyValue(before)" format="auto" max-height="360px" />
         </div>
         <div v-if="after" class="ad-raw-col">
           <div class="ad-raw-label">变更后</div>
-          <pre class="ad-pre">{{ prettyValue(after) }}</pre>
+          <body-preview-box :text="prettyValue(after)" format="auto" max-height="360px" />
         </div>
         <div v-if="!before && !after" class="ad-empty">无快照数据</div>
       </div>
@@ -89,6 +89,7 @@ import {
   type DiffKind,
   type FieldDiff,
 } from '@/utils/auditDiff'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 
 const props = defineProps<{
   before: Record<string, any> | null
@@ -231,6 +232,9 @@ function prettyValue(value: unknown): string {
   border-radius: 4px;
   padding: 4px 6px;
 }
+/* 盒子要与 -/+ 符号并排，需自己吃满剩余宽度
+   （Vue 会把父 scope id 打到子组件根元素，裸类名即可命中） */
+.ad-block-row .mp-body-box { flex: 1; min-width: 0; }
 .ad-block-before {
   background: rgba(245, 108, 108, 0.08);
 }
@@ -247,17 +251,6 @@ function prettyValue(value: unknown): string {
 }
 .ad-block-after .ad-block-sign {
   color: var(--mp-color-success);
-}
-
-.ad-pre {
-  margin: 0;
-  font-family: 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-all;
-  flex: 1;
-  min-width: 0;
 }
 
 .ad-raw {
@@ -279,12 +272,5 @@ function prettyValue(value: unknown): string {
   font-weight: 600;
   color: var(--mp-color-text-secondary);
   margin-bottom: 6px;
-}
-.ad-raw-col .ad-pre {
-  background: var(--mp-color-bg-soft);
-  border-radius: 6px;
-  padding: 10px;
-  max-height: 360px;
-  overflow: auto;
 }
 </style>

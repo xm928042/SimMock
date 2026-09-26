@@ -24,6 +24,7 @@ import random
 import re
 import json
 import time
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -40,7 +41,11 @@ from app.services.mock_router import (
     missing_condition_keys,
     suggest_apis,
 )
-from app.services.step_runner import execute_pre_steps
+from app.services.step_runner import (
+    check_datasource_access,
+    execute_steps_detailed,
+    resolve_datasource,
+)
 from app.models.project import Project
 from sqlalchemy import select
 from app.template import (
@@ -54,6 +59,16 @@ from app.template.manual import list_functions
 from app.reserved_paths import ALL_RESERVED_SEGMENTS
 
 logger = logging.getLogger(__name__)
+
+# 前后置步骤的超时是"每步各自计时"（step_runner.STEP_TIMEOUT_DEFAULT_MS=10s，
+# 按步可调），不再有整段预算：步骤之间不互相挤占时间，慢步骤只拖慢自己。
+# 下面这条只是排障用的慢请求线（只 warning，不拦截），不是超时上限。
+STEPS_TOTAL_WARN_MS = 8000
+# 后置输入的响应 body 上限：文本超 4KB 截断后再进 binds（防大响应灌进执行上下文）。
+POST_RESPONSE_TRUNCATE = 4096
+# 单个写回值的落库上限（MySQL TEXT 列 64KB；超限跳过该变量并 warning，
+# 不截断入库——半截 JSON 比缺失更误导，且超限 insert 会直接 500）。
+MAX_WRITE_VALUE_CHARS = 60000
 
 # 保留路径前缀（第一段就是这些值时，绝对不走 mock 引擎）
 # 保留段来源：backend/app/reserved_paths.py，避免多处维护
@@ -83,30 +98,61 @@ def _query_dict(request: Request) -> dict[str, str]:
     return {k: v for k, v in request.query_params.items()}
 
 
-async def _run_example_pre_steps(
+async def _resolve_and_run_steps(
     session, project_id: int, steps: list,
     binds: dict | None = None,
-) -> dict:
-    """解析并按序执行 example.pre_steps 引用的数据银行操作。
+    *,
+    phase: str = "前置",
+    details: list | None = None,
+    user: Any = None,
+) -> tuple[dict, dict]:
+    """解析并按序执行 Api 级 pre/post_steps 引用的数据银行操作。
 
     steps 形如 [{"op_id": 5}, {"op_id": 6}]；操作必须属于同一项目。
     步骤可带可选降级配置 {"op_id": 5, "required": false, "fallback": {"token": "x"}}
     （REQ-048）：可选步骤失败时用 fallback 变量继续，不阻断渲染。
-    返回捕获出的银行变量 dict（注入 ${vars.bank.*}）。
+    返回 (bank, project_writes)：bank 进 ${vars.bank.*}；project_writes
+    形如 {变量名: {"value": 值, "source": 操作名}}，由调用方 upsert
+    bank_variables。details 列表由执行器逐项填充步骤明细。
+    phase 仅影响错误文案（"前置"/"后置"）。
+    每步超时由步骤配置自带（timeout_ms，缺省 10s），本函数不再设整段上限。
+    user：调用方身份；mock 公开渲染传 None（匿名 fail-closed：跟随行无身份
+    可验，一律按门失败；快照/自建源不受影响）。门不过的步骤按 required 语义
+    失败（必填抛错阻断渲染；可选记 skipped、用 fallback 继续）。
     """
+    kind = "pre_steps" if phase == "前置" else "post_steps"
     ops: list = []
     cfgs: list = []
+    skipped_fb: dict = {}
+    project = await session.get(Project, project_id)
+    # 解析期失败（形态非法/操作不存在/缺少数据源）同样记明细行，
+    # 否则"一行合记"里看不到是哪一步配错了；op 未解析出时名用 op_id 回退。
+    def _resolution_failed(code, op_name: str, message: str) -> AppError:
+        if details is not None:
+            details.append({
+                "op_name": op_name,
+                "ms": 0,
+                "status": "failed",
+                "error": message,
+                "captured_vars": [],
+                "captured": {},
+            })
+        return AppError(code, message)
+
     for idx, step in enumerate(steps or [], start=1):
         if not isinstance(step, dict) or not step.get("op_id"):
-            raise AppError(
+            raise _resolution_failed(
                 ErrorCode.BAD_REQUEST,
-                'pre_steps 元素必须是 {"op_id": <数据银行操作ID>}，'
+                f"步骤#{idx}（配置非法）",
+                f'{kind} 元素必须是 {{"op_id": <数据银行操作ID>}}，'
                 '可附带 "required": false 与 "fallback": {变量: 值}',
             )
         fb = step.get("fallback", None)
         if fb is not None and not isinstance(fb, dict):
-            raise AppError(ErrorCode.BAD_REQUEST, "pre_steps fallback 必须是对象")
-        cfgs.append(step)
+            raise _resolution_failed(
+                ErrorCode.BAD_REQUEST,
+                f"步骤#{idx}（配置非法）", f"{kind} fallback 必须是对象"
+            )
         op = (
             await session.execute(
                 select(BankOperation).where(
@@ -116,15 +162,18 @@ async def _run_example_pre_steps(
             )
         ).scalar_one_or_none()
         if op is None:
-            raise AppError(
+            raise _resolution_failed(
                 ErrorCode.NOT_FOUND,
-                f"前置步骤#{idx}引用的数据银行操作 {step['op_id']} 不存在",
+                f"op_id={step['op_id']}（不存在）",
+                f"{phase}步骤#{idx}引用的数据银行操作 {step['op_id']} 不存在",
             )
         ds = None
         if op.op_type == "db_query":
             if op.datasource_id is None:
-                raise AppError(
-                    ErrorCode.BAD_REQUEST, f"前置步骤#{idx}操作 {op.name!r} 缺少数据源"
+                raise _resolution_failed(
+                    ErrorCode.BAD_REQUEST,
+                    op.name,
+                    f"{phase}步骤#{idx}操作 {op.name!r} 缺少数据源",
                 )
             ds = (
                 await session.execute(
@@ -134,8 +183,114 @@ async def _run_example_pre_steps(
                     )
                 )
             ).scalar_one_or_none()
+            if ds is not None:
+                # 统一门 + 活读：自建/快照直接过；跟随行匿名必败（fail-closed）。
+                try:
+                    await check_datasource_access(session, project, ds, user)
+                except AppError as e:
+                    if step.get("required", True):
+                        raise _resolution_failed(
+                            e.code_enum, op.name,
+                            f"{phase}步骤#{idx}「{op.name}」无权执行：{e.message}",
+                        )
+                    if details is not None:
+                        details.append({
+                            "op_name": op.name,
+                            "ms": 0,
+                            "status": "skipped",
+                            "error": f"无权执行：{e.message}",
+                            "captured_vars": [],
+                            "captured": {},
+                        })
+                    if isinstance(fb, dict):
+                        skipped_fb.update(fb)
+                    continue
+                ds = await resolve_datasource(session, ds)
+        cfgs.append(step)
         ops.append((op, ds))
-    return await execute_pre_steps(ops, cfgs, binds)
+    bank, project_writes, _ = await execute_steps_detailed(
+        ops, cfgs, binds, phase=phase, details=details,
+    )
+    if skipped_fb:
+        # 可选门失败步的 fallback：合在真实 bank 之下（真实捕获优先；
+        # 与执行器内“失败位置顺序合并”在同名早捕获极端下有差异，已注释说明）。
+        bank = {**skipped_fb, **bank}
+    return bank, project_writes
+
+
+async def _load_project_vars(session, project_id: int) -> dict:
+    """重载项目手动变量（含写回行），供模板 vars.project 上下文使用。"""
+    rows = (
+        await session.execute(
+            select(BankVariable).where(BankVariable.project_id == project_id)
+        )
+    ).scalars().all()
+    return {v.name: v.value for v in rows}
+
+
+def _serialize_write_value(value):
+    """写回值序列化：bank_variables.value 是 Text，标量转 str，结构转 JSON。"""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+async def _upsert_project_writes(session, project_id: int, project_writes: dict) -> None:
+    """把 scope=project 的捕获逐项 upsert bank_variables。
+
+    同项目同名 update 值并置 source=操作名（超 20 字符截断，防 MySQL
+    严格模式 500）；不存在则 insert。单值超 MAX_WRITE_VALUE_CHARS 跳过
+    （TEXT 列装不下，截断入库不如缺失诚实）。并发同名撞唯一约束/死锁等
+    DB 异常时回滚重试一次，仍失败则 best-effort 放弃（记 warning），
+    写回是增值语义，绝不打断 mock 响应。
+    """
+    async def _apply() -> None:
+        for name, item in (project_writes or {}).items():
+            value = _serialize_write_value((item or {}).get("value"))
+            if isinstance(value, str) and len(value) > MAX_WRITE_VALUE_CHARS:
+                logger.warning(
+                    "项目变量写回跳过（值 %s 字符超 %s 上限）：project=%s name=%s",
+                    len(value), MAX_WRITE_VALUE_CHARS, project_id, name,
+                )
+                continue
+            source = str((item or {}).get("source") or "")[:20]
+            row = (
+                await session.execute(
+                    select(BankVariable).where(
+                        BankVariable.project_id == project_id,
+                        BankVariable.name == name,
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                session.add(BankVariable(
+                    project_id=project_id,
+                    name=name,
+                    value=value,
+                    scope="project",
+                    source=source or "回写",
+                ))
+            else:
+                row.value = value
+                if source:
+                    row.source = source
+
+    try:
+        await _apply()
+        await session.commit()
+    except Exception as e:  # noqa: BLE001 —— 唯一冲突/死锁/连接抖动都重试一次
+        logger.warning("项目变量写回失败，回滚重试：project=%s err=%s",
+                       project_id, e)
+        await session.rollback()
+        try:
+            await _apply()
+            await session.commit()
+        except Exception as e2:  # noqa: BLE001 —— 写回失败不打断响应
+            logger.warning("项目变量写回重试仍失败，已放弃：project=%s err=%s",
+                           project_id, e2)
+            await session.rollback()
 
 
 # 响应头自动识别守卫的“已知”集合（与前端 varTokens.shouldRender、手册 §6.2
@@ -375,36 +530,60 @@ async def mock_entry(
         for k, v in project.global_headers.items():
             final_headers[str(k)] = str(v)
 
-    # ---- 数据银行：项目变量 + 前置步骤（2026-08-29 数据银行 MVP） ----------
-    # 手动变量 → ${vars.project.*}；前置步骤捕获 → ${vars.bank.*}
+    # ---- 数据银行：项目变量 + 前后置步骤（0037 起 Api 级，模板级回落）--
+    # 手动变量 → ${vars.project.*}；步骤捕获 → ${vars.bank.*}；
+    # scope=project 的捕获写回 bank_variables（source=操作名），落库后重载
+    # vars.project，保证同请求后续模板可见。
     vars_ctx: dict = {"bank": {}, "project": {}}
-    project_vars = (
-        await session.execute(
-            select(BankVariable).where(BankVariable.project_id == project.id)
+    vars_ctx["project"] = await _load_project_vars(session, project.id)
+
+    # 请求体 JSON 解析提前：前后置 binds 共用（:request.body.*）。
+    body_json = None
+    if body_text:
+        try:
+            body_json = json.loads(body_text)
+        except (json.JSONDecodeError, TypeError):
+            body_json = None
+
+    def _request_binds() -> dict:
+        # REQ-047：SQL 参数绑定上下文（query/headers/body/path/method）
+        return {
+            "query": query,
+            "headers": {str(k).lower(): v for k, v in headers.items()},
+            "body": body_json,
+            "path": full_sub_path,
+            "method": request.method,
+        }
+
+    # Api 级优先；api 列为空且模板有值时回落模板级 + warning（存量兼容）。
+    # ApiExample.pre_steps 列保留不删，回落是其唯一剩余职责。
+    pre_cfg = result.api.pre_steps or None
+    if not pre_cfg and example.pre_steps:
+        logger.warning(
+            "api %s 未配置 pre_steps，回落模板 example=%s 的前置步骤（api 级优先）",
+            result.api.id, example.id,
         )
-    ).scalars().all()
-    vars_ctx["project"] = {v.name: v.value for v in project_vars}
+        pre_cfg = example.pre_steps
+    post_cfg = result.api.post_steps or None
 
     pre_steps_error: AppError | None = None
-    if example.pre_steps:
+    post_steps_error: AppError | None = None
+    pre_details: list = []
+    post_details: list = []
+    pre_phase_ms = 0
+    post_phase_ms = 0
+    render_ms = 0
+    if pre_cfg:
+        t_pre = time.perf_counter()
         try:
-            # REQ-047：SQL 参数绑定上下文（query/headers/body/path/method）
-            body_json = None
-            if body_text:
-                try:
-                    body_json = json.loads(body_text)
-                except (json.JSONDecodeError, TypeError):
-                    body_json = None
-            vars_ctx["bank"] = await _run_example_pre_steps(
-                session, project.id, example.pre_steps,
-                binds={
-                    "query": query,
-                    "headers": {str(k).lower(): v for k, v in headers.items()},
-                    "body": body_json,
-                    "path": full_sub_path,
-                    "method": request.method,
-                },
+            pre_bank, pre_writes = await _resolve_and_run_steps(
+                session, project.id, pre_cfg,
+                binds=_request_binds(), phase="前置", details=pre_details,
             )
+            vars_ctx["bank"] = pre_bank
+            if pre_writes:
+                await _upsert_project_writes(session, project.id, pre_writes)
+                vars_ctx["project"] = await _load_project_vars(session, project.id)
         except AppError as e:
             # 生产排障主入口：对外 500 已脱敏，细节只在这里与调用日志
             logger.warning(
@@ -412,6 +591,8 @@ async def mock_entry(
                 project.id, result.api.id, example.id, e.code, e.message,
             )
             pre_steps_error = e
+        finally:
+            pre_phase_ms = int((time.perf_counter() - t_pre) * 1000)
 
     # 构造模板上下文：把路径参数 / headers / query / body 透传给表达式
     ctx = build_default_context(
@@ -462,6 +643,7 @@ async def mock_entry(
 
     body_out: str
     render_failed: TemplateRenderError | None = None
+    t_render = time.perf_counter()
     if not raw_body:
         # 空模板：跳过渲染，直接返回空串
         body_out = ""
@@ -490,6 +672,7 @@ async def mock_entry(
             )
             body_out = ""  # 失败时不回显原始模板，避免泄露内部表达式
 
+    render_ms = int((time.perf_counter() - t_render) * 1000)
     elapsed = int((time.perf_counter() - started) * 1000)
 
     # 人工延迟（毫秒），不计入 latency_ms
@@ -497,6 +680,74 @@ async def mock_entry(
     delay_ms = _resolve_delay_ms(example)
     if delay_ms > 0:
         await asyncio.sleep(delay_ms / 1000.0)
+
+    # ---- 后置步骤（0037）：渲染完成后执行 --------------------------------
+    # 输入=已渲染响应的 status/body（文本超 4KB 截断）+ bank 上下文；
+    # 后置是只读银行操作（db_query 走只读闸门，http 走 SSRF 防护），没有
+    # 改写响应体的通道——"禁改 body"是结构保证：body_out 在此之后只读，
+    # 后置捕获仅进 bank（本次无模板可消费）与 project 写回（持久化）。
+    # 仅前置与渲染都成功才跑；独立预算超时按失败走 post_steps_failed。
+    if post_cfg and pre_steps_error is None and render_failed is None:
+        t_post = time.perf_counter()
+        try:
+            # 大响应先判长度：超 4KB 直接截断为文本（文本语义），不再
+            # json.loads——否则 1MB 合法 JSON 会以完整对象灌进执行上下文，
+            # 违“截断 4KB”预算意图（文本走截断、JSON 不走的绕过）。
+            if body_out:
+                if len(body_out) > POST_RESPONSE_TRUNCATE:
+                    resp_body = body_out[:POST_RESPONSE_TRUNCATE]
+                else:
+                    try:
+                        resp_body = json.loads(body_out)
+                    except (json.JSONDecodeError, TypeError):
+                        resp_body = body_out[:POST_RESPONSE_TRUNCATE]
+            else:
+                resp_body = None
+            post_binds = _request_binds()
+            post_binds["response"] = {
+                "status": example.status_code,
+                "body": resp_body,
+            }
+            _, post_writes = await _resolve_and_run_steps(
+                session, project.id, post_cfg,
+                binds=post_binds, phase="后置", details=post_details,
+            )
+            if post_writes:
+                # 后置写回持久化（同请求已无模板可消费，重载仅保上下文一致）；
+                # 下一次请求的 ${vars.project.*} 可见。
+                await _upsert_project_writes(session, project.id, post_writes)
+                vars_ctx["project"] = await _load_project_vars(session, project.id)
+        except AppError as e:
+            logger.warning(
+                "后置步骤执行失败：project=%s api=%s example=%s code=%s detail=%.500s",
+                project.id, result.api.id, example.id, e.code, e.message,
+            )
+            post_steps_error = e
+        finally:
+            post_phase_ms = int((time.perf_counter() - t_post) * 1000)
+
+    # 前置+后置+渲染合计超慢请求线只打 warning（人工延迟不计，不拦截）。
+    # 注意：这不是"预算"——各步骤的超时是各自计时的（见 step_runner），
+    # 这里只留一条排障线索。
+    total_steps_ms = pre_phase_ms + post_phase_ms + render_ms
+    if total_steps_ms > STEPS_TOTAL_WARN_MS:
+        logger.warning(
+            "前后置+渲染总耗时 %sms 超慢请求线 %sms（仅记录，不拦截）："
+            "project=%s api=%s example=%s pre=%sms post=%sms render=%sms",
+            total_steps_ms, STEPS_TOTAL_WARN_MS,
+            project.id, result.api.id, example.id,
+            pre_phase_ms, post_phase_ms, render_ms,
+        )
+
+    # 后置计入真实耗时（人工延迟不计入 latency_ms 的旧口径不变）。
+    elapsed = int((time.perf_counter() - started) * 1000)
+
+    # steps_detail 一行合记：步骤配过（或跑出明细）才记，否则 None 免噪音。
+    steps_detail = (
+        {"pre": pre_details, "post": post_details}
+        if (pre_details or post_details or pre_cfg or post_cfg)
+        else None
+    )
 
     # 500 错误分支统一出口：前置步骤失败优先于渲染失败——步骤没跑成功时，
     # 模板引用的 ${vars.bank.*} 必然未定义，报 pre_steps_failed 才是根因。
@@ -512,6 +763,18 @@ async def mock_entry(
             "example_id": example.id,
         }
         error_rule = "pre_steps_failed"
+    elif post_steps_error is not None:
+        # 后置失败：500 + 标准错误体；强制 application/json。
+        # 对外脱敏：message 通用化，细节（操作 ID/内部路径）只进调用日志。
+        # 体裁照抄 pre_steps_failed（api_id/example_id 进日志、出响应时剥离）。
+        error_payload = {
+            "error": "post_steps_failed",
+            "message": "后置步骤执行失败，详情见调用日志",
+            "code": post_steps_error.code,
+            "api_id": result.api.id,
+            "example_id": example.id,
+        }
+        error_rule = "post_steps_failed"
     elif render_failed is not None:
         # 模板渲染失败：500 + 标准错误体；强制 application/json
         # 对外脱敏：message 通用化（str(e) 会暴露模板引用的命名空间/变量名）
@@ -533,6 +796,8 @@ async def mock_entry(
         log_payload["example_id"] = example.id
         if pre_steps_error is not None:
             log_payload["detail"] = pre_steps_error.message
+        elif post_steps_error is not None:
+            log_payload["detail"] = post_steps_error.message
         elif render_failed is not None:
             log_payload["detail"] = log_detail
         error_payload.pop("api_id", None)
@@ -559,6 +824,7 @@ async def mock_entry(
             client_ip=_client_ip(request),
             matched_rule=error_rule,
             delay_ms=delay_ms,
+            steps_detail=steps_detail,
         )
         return Response(
             status_code=500,
@@ -585,6 +851,7 @@ async def mock_entry(
         client_ip=_client_ip(request),
         matched_rule=result.matched_rule,
         delay_ms=delay_ms,
+        steps_detail=steps_detail,
     )
 
     return Response(

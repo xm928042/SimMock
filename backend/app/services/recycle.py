@@ -161,6 +161,9 @@ async def restore_api_from_snapshot(
         sort_order=snapshot.get("sort_order", 0) or 0,
         name=snapshot.get("name"),
         description=snapshot.get("description"),
+        # Api 级前后置（0037）：老快照缺键 → None（向后兼容）
+        pre_steps=snapshot.get("pre_steps"),
+        post_steps=snapshot.get("post_steps"),
     )
     session.add(api)
     await session.flush()

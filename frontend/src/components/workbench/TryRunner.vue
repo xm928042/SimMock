@@ -121,6 +121,18 @@
       <el-alert v-if="sendResult.error" type="error" :title="sendResult.error" show-icon :closable="false" />
 
       <template v-else>
+        <el-alert
+          v-if="stepsFailedKind"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="stepsFailedTitle"
+        >
+          <template #default>
+            <el-button v-if="projectId" link type="primary" size="small" @click="jumpToLogs">查看调用日志</el-button>
+          </template>
+        </el-alert>
+
         <details class="sr-headers">
           <summary>响应头 ({{ Object.keys(sendResult.headers).length }})</summary>
           <table class="sr-headers-table">
@@ -140,7 +152,7 @@
             <span class="sr-body-toggle">{{ bodyOpen ? '收起' : '展开' }}</span>
           </summary>
           <div v-if="sendResult.body" class="sr-body-wrap">
-            <json-tree-view :text="sendResult.body" :format="sendResult.format" />
+            <body-preview-box :text="sendResult.body" :format="sendResult.format" />
           </div>
           <pre v-else class="sr-body">(空)</pre>
         </details>
@@ -226,7 +238,7 @@ import type { RequestCtx } from '@/api/template'
 import { getExample, matchTestExample } from '@/api/examples'
 import type { ApiExample } from '@/api/examples'
 import RequestContextForm from './RequestContextForm.vue'
-import JsonTreeView from '@/components/common/JsonTreeView.vue'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
 
@@ -712,6 +724,27 @@ async function onDryRun() {
   }
 }
 
+/** 前置/后置失败体：响应 JSON 的 error 为 pre/post_steps_failed 时横条提示并给日志入口 */
+const stepsFailedKind = computed<'pre' | 'post' | null>(() => {
+  const body = sendResult.value?.body
+  if (!body) return null
+  try {
+    const parsed = JSON.parse(body)
+    if (parsed && parsed.error === 'pre_steps_failed') return 'pre'
+    if (parsed && parsed.error === 'post_steps_failed') return 'post'
+  } catch { /* 非 JSON 体不处理 */ }
+  return null
+})
+function jumpToLogs() {
+  if (!props.projectId) return
+  open.value = false
+  router.push({ name: 'workbench-logs', params: { id: props.projectId } })
+}
+/** 失败横条标题提进 computed，模板只剩单绑定 */
+const stepsFailedTitle = computed(() => stepsFailedKind.value === 'post'
+  ? '后置步骤执行失败（post_steps_failed），详情见调用日志'
+  : '前置步骤执行失败（pre_steps_failed），详情见调用日志')
+
 /** REQ-021：跳到本次命中的接口 */
 const router = useRouter()
 function jumpToHit() {
@@ -891,12 +924,6 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
   overflow: auto;
 }
 /* 试运行响应体：与日志/预览同一树组件，深色底 */
-.sr-body-wrap {
-  background: #1e1e1e;
-  padding: 10px 12px;
-  border-radius: 4px;
-  margin: 4px 0 0;
-  max-height: 320px;
-  overflow: auto;
-}
+/* 只留间距：底色/边框/圆角/内距/滚动都由 BodyPreviewBox 统一提供 */
+.sr-body-wrap { margin: 4px 0 0; }
 </style>

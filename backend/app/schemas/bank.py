@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator, model_validator, ConfigDict, Field
@@ -12,8 +13,9 @@ _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
 
 
 class CaptureRule(BaseModel):
-    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名")
+    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名（裸名，点号走scope）")
     path: str = Field(..., description="JSONPath，如 $.data.token")
+    scope: Literal["bank", "project"] = Field("bank", description="bank=本次调用；project=写回项目")
 
 
 class DataSourceBase(BaseModel):
@@ -109,11 +111,14 @@ class OperationBase(BaseModel):
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     max_rows: int = Field(100, ge=1, le=1000)
+    # 写入开关（任务 5）：True=允许单条 DML 写，但仅自建源；False=只读 SELECT
+    is_write: bool = False
     description: str | None = Field(None, max_length=500)
 
 
 class OperationCreate(OperationBase):
-    pass
+    # 显式 null 穿透到路由守卫转 400（与 update 路径同文案），避免 422/500 口径分叉
+    is_write: bool | None = Field(default=False, description="写入开关；null 直接 400")
 
 
 class OperationUpdate(BaseModel):
@@ -127,6 +132,7 @@ class OperationUpdate(BaseModel):
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int | None = Field(None, ge=100, le=30_000)
     max_rows: int | None = Field(None, ge=1, le=1000)
+    is_write: bool | None = Field(None, description="写入开关；开后仅允许自建源单条 DML")
     description: str | None = Field(None, max_length=500)
 
 
@@ -167,6 +173,9 @@ class VariableRead(VariableBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    # 来源只读暴露（0037）：手动创建默认"手动"，请求期回写为操作名；写接口不接受该字段
+    source: str = "手动"
+    updated_at: datetime | None = None
 
 
 class OperationRunResult(BaseModel):

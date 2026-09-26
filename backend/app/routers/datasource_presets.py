@@ -8,11 +8,13 @@ DELETE .../grants/{project_id}、GET /projects/{id}/granted-datasource-presets�
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
@@ -21,7 +23,7 @@ from app.errors import AppError, ErrorCode
 from app.models.datasource_preset import DataSourcePreset
 from app.models.project import Project
 from app.models.user import User
-from app.services.step_runner import normalize_db_type
+from app.services.step_runner import normalize_db_type, test_connection
 
 from typing import Any
 
@@ -124,6 +126,11 @@ async def update_preset(session: SessionDep, _: AdminDep,
             raise AppError(ErrorCode.BAD_REQUEST, str(e))
     for k, v in data.items():
         setattr(p, k, v)
+    if any(k in data for k in ("db_type", "host", "port", "database_name", "username")):
+        # 联通标记保鲜：连接参数变更后旧测试结论失效，个人授权门重新关闭，
+        # 直到再次测通（执行链不受影响——执行期只看授权有效性）。
+        p.last_test_ok = False
+        p.last_test_at = None
     await session.commit()
     await session.refresh(p)
     return _read(p)
@@ -136,8 +143,53 @@ async def delete_preset(session: SessionDep, _: AdminDep, preset_id: int):
     )).scalar_one_or_none()
     if p is None:
         raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
+    # 删预设时生成快照：引用行先冻结预设现行参数并脱离跟随，再删预设；
+    # 外键 SET NULL 后各行成为独立自建源（不断服务）。
+    from app.models.data_source import DataSource
+
+    linked = (await session.execute(
+        select(DataSource).where(DataSource.preset_id == preset_id)
+    )).scalars().all()
+    for row in linked:
+        _freeze_row_to_preset(row, p)
     await session.delete(p)
     await session.commit()
+
+
+# ---- 预设联通测试（个人授权门的前提；与项目侧 test 共用 test_connection） ----
+
+
+class DSPresetTestPayload(BaseModel):
+    password: str = Field("", max_length=500)
+
+
+@router.post("/datasource-presets/{preset_id}/test")
+async def test_preset(session: SessionDep, _: AdminDep, preset_id: int,
+                      payload: DSPresetTestPayload) -> dict[str, Any]:
+    """预设联通测试（仅管理员）：用预设连接参数 + 本次传入密码真实执行 SELECT 1。
+
+    成功置 last_test_ok=True/last_test_at=now；失败置 False+now
+    （fail-closed：未测通的预设不可用于个人授权）。"""
+    from app.models.data_source import DataSource
+    from app.services.secret_box import encrypt_secret
+
+    p = await _get_preset(session, preset_id)
+    probe = DataSource(
+        project_id=0,
+        name=p.name,
+        db_type=p.db_type,
+        host=p.host,
+        port=p.port,
+        database_name=p.database_name,
+        username=p.username,
+        password_enc=encrypt_secret(payload.password or ""),
+        description=None,
+    )
+    result = await test_connection(probe)
+    p.last_test_ok = bool(result["ok"])
+    p.last_test_at = datetime.now(timezone.utc)
+    await session.commit()
+    return result
 
 
 # ---- 授权（与 AI 侧对称；Q1 显式授权） ----
@@ -162,6 +214,20 @@ async def _get_preset(session: AsyncSession, preset_id: int) -> DataSourcePreset
     if p is None:
         raise AppError(ErrorCode.NOT_FOUND, f"数据源预设 {preset_id} 不存在")
     return p
+
+
+def _freeze_row_to_preset(row, p) -> None:
+    """快照冻结（第 1 轮修复三/四）：把预设现行连接五件套拷贝进行，再脱离跟随。
+
+    调用方：项目 revoke、删预设。冻结后行内参数即预设现行值（活读已证明行内存照
+    可 stale，不拷贝则快照沿用旧值）；密码仍本行独存（预设永不存密码）。
+    """
+    row.db_type = p.db_type
+    row.host = p.host
+    row.port = p.port
+    row.database_name = p.database_name
+    row.username = p.username
+    row.follow_preset = False
 
 
 @router.get("/datasource-presets/{preset_id}/grants",
@@ -233,7 +299,10 @@ async def grant_ds_preset(session: SessionDep, admin: AdminDep,
 @router.delete("/datasource-presets/{preset_id}/grants/{project_id}")
 async def revoke_ds_grant(session: SessionDep, admin: AdminDep,
                           preset_id: int, project_id: int) -> dict[str, Any]:
-    """取消授权：删行；follow 行转快照；返回受影响行数。记审计。"""
+    """取消项目授权：删行；跟随行转快照（冻结预设现行参数，不断服务）；返回受影响行数。
+
+    个人 revoke（DELETE user-grants/{grant_id}）只删授权行，不碰 DataSource 行。
+    记审计。"""
     from app.models.data_source import DataSource
     from app.models.preset_grant import DataSourcePresetGrant
     from app.services.audit_writer import write_audit
@@ -255,7 +324,7 @@ async def revoke_ds_grant(session: SessionDep, admin: AdminDep,
         )
     )).scalars().all()
     for row in follow_rows:
-        row.follow_preset = False
+        _freeze_row_to_preset(row, p)
     await session.delete(g)
     await write_audit(
         session, project_id=project_id, user=admin, action="delete",
@@ -288,3 +357,160 @@ async def list_granted_ds_presets(
         .order_by(DataSourcePreset.sort_order, DataSourcePreset.id)
     )).scalars().all()
     return [_read(p).model_dump() for p in rows]
+
+
+# ---- 个人授权（与 AI 侧 user-grants 对称；普通成员需持行才可用被授预设源） ----
+
+
+class DSUserGrantRead(BaseModel):
+    id: int
+    preset_id: int
+    project_id: int
+    project_name: str = ""
+    user_id: int
+    username: str = ""
+
+
+class DSUserGrantBatch(BaseModel):
+    project_id: int
+    user_ids: list[int] = Field(..., min_length=1, max_length=100)
+
+
+def _ds_user_grant_read(g: Any, project_name: str = "",
+                        username: str = "") -> DSUserGrantRead:
+    return DSUserGrantRead(
+        id=g.id, preset_id=g.preset_id, project_id=g.project_id,
+        project_name=project_name or "", user_id=g.user_id,
+        username=username or "",
+    )
+
+
+@router.get("/datasource-presets/{preset_id}/user-grants",
+            response_model=list[DSUserGrantRead])
+async def list_ds_user_grants(session: SessionDep, _: AdminDep,
+                              preset_id: int, project_id: int | None = None):
+    """个人授权列表（仅管理员；可按 project_id 过滤）。"""
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.models.project import Project as _Project
+    from app.models.user import User as _User
+
+    await _get_preset(session, preset_id)
+    stmt = (
+        select(DataSourceUserGrant, _Project.name, _User.username)
+        .outerjoin(_Project, _Project.id == DataSourceUserGrant.project_id)
+        .outerjoin(_User, _User.id == DataSourceUserGrant.user_id)
+        .where(DataSourceUserGrant.preset_id == preset_id)
+        .order_by(DataSourceUserGrant.id)
+    )
+    if project_id is not None:
+        stmt = stmt.where(DataSourceUserGrant.project_id == project_id)
+    rows = (await session.execute(stmt)).all()
+    return [_ds_user_grant_read(g, pname or "", uname or "")
+            for g, pname, uname in rows]
+
+
+@router.post("/datasource-presets/{preset_id}/user-grants",
+             response_model=list[DSUserGrantRead], status_code=201)
+async def grant_ds_users(session: SessionDep, admin: AdminDep,
+                         preset_id: int, payload: DSUserGrantBatch):
+    """批量授权个人：user_ids 去重后逐个建行（已存在跳过）；记审计。
+
+    门控：预设须已通过联通测试（last_test_ok），否则 400。
+    并发撞唯一约束转幂等读已存在行，不走 500（与 AI 侧同口径）。"""
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.models.project import Project as _Project
+    from app.models.user import User as _User
+    from app.services.audit_writer import write_audit
+
+    p = await _get_preset(session, preset_id)
+    if not p.last_test_ok:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"预设「{p.name}」尚未通过联通测试，通过后再授权个人",
+        )
+    proj = (await session.execute(
+        select(_Project).where(_Project.id == payload.project_id)
+    )).scalar_one_or_none()
+    if proj is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"项目 {payload.project_id} 不存在")
+    out: list[DSUserGrantRead] = []
+    for uid in dict.fromkeys(payload.user_ids):
+        u = (await session.execute(
+            select(_User).where(_User.id == uid)
+        )).scalar_one_or_none()
+        if u is None:
+            raise AppError(ErrorCode.NOT_FOUND, f"用户 {uid} 不存在")
+        g = (await session.execute(
+            select(DataSourceUserGrant).where(
+                DataSourceUserGrant.preset_id == preset_id,
+                DataSourceUserGrant.project_id == payload.project_id,
+                DataSourceUserGrant.user_id == uid,
+            )
+        )).scalar_one_or_none()
+        if g is None:
+            candidate = DataSourceUserGrant(
+                preset_id=preset_id, project_id=payload.project_id,
+                user_id=uid,
+            )
+            try:
+                async with session.begin_nested():
+                    session.add(candidate)
+                    await session.flush()
+                    await write_audit(
+                        session, project_id=payload.project_id, user=admin,
+                        action="create",
+                        resource_type="ds_user_grant",
+                        resource_id=candidate.id,
+                        resource_name=f"授权用户「{u.username}」使用数据源预设「{p.name}」",
+                        snapshot_before=None,
+                        snapshot_after={"preset_id": preset_id,
+                                        "user_id": uid},
+                    )
+            except IntegrityError:
+                g = (await session.execute(
+                    select(DataSourceUserGrant).where(
+                        DataSourceUserGrant.preset_id == preset_id,
+                        DataSourceUserGrant.project_id == payload.project_id,
+                        DataSourceUserGrant.user_id == uid,
+                    )
+                )).scalar_one_or_none()
+                if g is None:
+                    raise AppError(
+                        ErrorCode.CONFLICT,
+                        "授权写入冲突，请刷新后重试",
+                    )
+            else:
+                g = candidate
+        out.append(_ds_user_grant_read(g, proj.name, u.username))
+    await session.commit()
+    return out
+
+
+@router.delete("/datasource-presets/{preset_id}/user-grants/{grant_id}")
+async def revoke_ds_user_grant(session: SessionDep, admin: AdminDep,
+                               preset_id: int, grant_id: int) -> dict[str, Any]:
+    """取消单条个人授权：只删授权行，不碰 DataSource 行（快照只在项目 revoke /
+    删预设时产生）。记审计。"""
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from app.services.audit_writer import write_audit
+
+    p = await _get_preset(session, preset_id)
+    g = (await session.execute(
+        select(DataSourceUserGrant).where(
+            DataSourceUserGrant.id == grant_id,
+            DataSourceUserGrant.preset_id == preset_id,
+        )
+    )).scalar_one_or_none()
+    if g is None:
+        raise AppError(ErrorCode.NOT_FOUND, "该个人授权不存在")
+    pid, uid = g.project_id, g.user_id
+    await session.delete(g)
+    await write_audit(
+        session, project_id=pid, user=admin, action="delete",
+        resource_type="ds_user_grant", resource_id=None,
+        resource_name=f"取消用户 {uid} 使用数据源预设「{p.name}」的授权",
+        snapshot_before={"preset_id": preset_id, "user_id": uid},
+        snapshot_after=None,
+    )
+    await session.commit()
+    return {"revoked": True}

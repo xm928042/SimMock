@@ -41,6 +41,8 @@ class BankVariable(Base):
     value = Column(Text, nullable=True)
     # MVP 固定 "project"；预留环境分组
     scope = Column(String(20), nullable=False, default="project")
+    # 变量来源（0037）："手动"或写回的操作名
+    source = Column(String(20), nullable=False, default="手动")
     description = Column(String(500), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(

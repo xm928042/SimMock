@@ -1,0 +1,116 @@
+"""0037: 前后置上移Api + 日志步骤段 + 数据源个人授权 + 变量来源 + 写标志
+
+Revision ID: 0037
+Revises: 0036
+
+说明：计划原编号 0038（假定 head=0037），实际基线 head=0036，
+故顺延为 0037，单文件单链 0036→0037，DDL 内容与计划一致。
+
+upgrade：
+1. mockplat_apis 加 pre_steps/post_steps（JSON NULL，Api 级前后置，上限 10
+   由应用层保证，见任务 3）。
+2. mockplat_request_logs 加 steps_detail（JSON NULL，一行合记步骤执行明细）。
+3. mockplat_bank_variables 加 source（VARCHAR(20) 非空，默认'手动'）。
+4. mockplat_bank_operations 加 is_write（布尔非空，默认假，见任务 5 写入安全）。
+5. mockplat_datasource_presets 加 last_test_ok/last_test_at（联通测试标记）。
+6. 新建 mockplat_datasource_user_grants（preset, project, user 三元唯一）。
+7. 存量搬迁：同 api 下各模板 pre_steps 按 sort_order 合并去重（按 op_id），
+   上限 10，超限截断 + alembic warning；模板无步骤的 api 跳过（列保持 NULL）。
+
+downgrade：逆序删列/删表，无损（模板级 pre_steps 未动，api 级合并列直接丢弃）。
+"""
+
+import json as _j
+import logging
+
+from alembic import op
+import sqlalchemy as sa
+
+
+revision = "0037"
+down_revision = "0036"
+branch_labels = None
+depends_on = None
+
+
+def _parse_steps(raw):
+    """脏数据容忍解析：坏 JSON/非列表标量行跳过（warning），不中断整库升级。"""
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            logging.getLogger("alembic").warning("pre_steps 非 utf8 行跳过")
+            return []
+    if isinstance(raw, str):
+        try:
+            parsed = _j.loads(raw)
+        except ValueError:
+            logging.getLogger("alembic").warning("pre_steps 脏 JSON 行跳过: %r", raw[:80])
+            return []
+        if not isinstance(parsed, list):
+            logging.getLogger("alembic").warning("pre_steps 非列表标量行跳过: %r", raw[:80])
+            return []
+        return parsed
+    return []
+
+
+def _merge_step_fields(st: dict) -> dict:
+    """首个模板的步骤字段保留：op_id 必带，required/fallback 有则带上。
+
+    搬迁去重按 op_id，首个模板胜出（含降级配置）；已升级库无法重跑，
+    旧库缺 required/fallback 属预期（新库生效）。"""
+    out: dict = {"op_id": st.get("op_id")}
+    for k in ("required", "fallback"):
+        if k in st:
+            out[k] = st[k]
+    return out
+
+
+def upgrade():
+    op.add_column("mockplat_apis", sa.Column("pre_steps", sa.JSON(), nullable=True))
+    op.add_column("mockplat_apis", sa.Column("post_steps", sa.JSON(), nullable=True))
+    op.add_column("mockplat_request_logs", sa.Column("steps_detail", sa.JSON(), nullable=True))
+    op.add_column("mockplat_bank_variables", sa.Column("source", sa.String(20), nullable=False, server_default="手动"))
+    op.add_column("mockplat_bank_operations", sa.Column("is_write", sa.Boolean(), nullable=False, server_default=sa.false()))
+    op.add_column("mockplat_datasource_presets", sa.Column("last_test_ok", sa.Boolean(), nullable=False, server_default=sa.false()))
+    op.add_column("mockplat_datasource_presets", sa.Column("last_test_at", sa.DateTime(timezone=True), nullable=True))
+    op.create_table("mockplat_datasource_user_grants",
+        sa.Column("id", sa.Integer(), primary_key=True),
+        sa.Column("preset_id", sa.Integer(), sa.ForeignKey("mockplat_datasource_presets.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("project_id", sa.Integer(), sa.ForeignKey("mockplat_projects.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("user_id", sa.Integer(), sa.ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),
+        sa.UniqueConstraint("preset_id", "project_id", "user_id"),
+    )
+    # 存量搬迁：同api下各模板pre_steps按sort_order合并去重，上限10，超限截断+warning
+    # 注：已升级库不受影响（搬迁只在 upgrade 时跑一次），新库生效；
+    # 去重保留首个模板的 required/fallback（见 _merge_step_fields）。
+    conn = op.get_bind()
+    for (api_id,) in conn.execute(sa.text("SELECT id FROM mockplat_apis")).fetchall():
+        rows = conn.execute(sa.text("SELECT pre_steps FROM mockplat_api_examples WHERE api_id=:a ORDER BY sort_order, id"), {"a": api_id}).fetchall()
+        merged, seen = [], set()
+        for (raw,) in rows:
+            for st in _parse_steps(raw):
+                oid = (st or {}).get("op_id") if isinstance(st, dict) else None
+                if oid and oid not in seen:
+                    seen.add(oid); merged.append(_merge_step_fields(st))
+        if len(merged) > 10:
+            logging.getLogger("alembic").warning("api %s pre_steps并集超限截断 %s->10", api_id, len(merged))
+            merged = merged[:10]
+        if merged:
+            conn.execute(sa.text("UPDATE mockplat_apis SET pre_steps=:p WHERE id=:a"), {"p": _j.dumps(merged), "a": api_id})
+
+
+def downgrade():
+    op.drop_column("mockplat_datasource_presets", "last_test_at")
+    op.drop_column("mockplat_datasource_presets", "last_test_ok")
+    op.drop_table("mockplat_datasource_user_grants")
+    op.drop_column("mockplat_bank_operations", "is_write")
+    op.drop_column("mockplat_bank_variables", "source")
+    op.drop_column("mockplat_request_logs", "steps_detail")
+    op.drop_column("mockplat_apis", "post_steps")
+    op.drop_column("mockplat_apis", "pre_steps")
