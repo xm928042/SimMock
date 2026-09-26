@@ -531,7 +531,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
-import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Plus, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -991,10 +991,6 @@ const matchHeaderPreset = ref('')
 
 
 
-
-function getMatchValueType(op: string): string {
-  return (['equalToJson', 'matchesJsonPath', 'equalToXml'].includes(op)) ? 'textarea' : 'text'
-}
 
 const COMMON_HEADERS = [
   { value: 'Content-Type' },
@@ -1829,6 +1825,14 @@ onBeforeUnmount(() => {
   stopAiNotify()
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  // AI 覆盖确认弹窗还开着就卸载（切路由/关外层抽屉）时，el-dialog 随组件树
+  // 一起销毁，close 不触发 → 存起来的 resolve 永不调用 →
+  // await confirmAiApply(...) 永久挂起：不保存、不报错、无任何提示。
+  // 卸载时按「用户没确认」收口，调用方走取消分支。
+  if (aiCompareResolve) {
+    aiCompareResolve(false)
+    aiCompareResolve = null
+  }
 })
 
 // 通过 defineExpose 把 hasUnsavedChanges / onSave / saving 暴露给父组件，
