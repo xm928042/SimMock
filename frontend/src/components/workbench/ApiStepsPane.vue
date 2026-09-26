@@ -169,9 +169,13 @@
             <span class="ad-steps-preview-step">第 {{ r.stepIdx + 1 }} 步</span>
             <span class="ad-steps-preview-op">{{ r.opName }}</span>
             <span class="ad-steps-preview-status" :class="r.ok ? 'is-ok' : 'is-fail'">{{ r.ok ? '成功' : '失败' }}</span>
+            <span class="ad-steps-preview-kind">{{ r.status }}</span>
             <span class="ad-steps-preview-ms">{{ r.ms }}ms</span>
           </div>
-          <pre class="ad-steps-preview-json">{{ r.body }}</pre>
+          <!-- highlightBody 先 escapeHtml 再套自己的 span，外部响应体经它处理后
+               用 v-html 渲染是安全的（与响应模板预览同一套着色） -->
+          <pre class="ad-steps-preview-json" v-html="highlightBody(r.body)" />
+          <p v-if="r.truncated" class="ad-steps-preview-truncated">响应体过长，预览只显示前 200KB</p>
         </div>
       </div>
     </section>
@@ -192,14 +196,10 @@ const DEFAULT_TIMEOUT_S = 10
 const MIN_TIMEOUT_S = 0.1
 const MAX_TIMEOUT_S = 30
 
-/** 一步的试运行结果（由父组件跑完后回填；本组件只负责按步号分块展示） */
-export interface StepTestResult {
-  stepIdx: number
-  opName: string
-  ok: boolean
-  ms: number
-  body: string
-}
+/** 一步的试运行结果：由父组件跑完后回填；本组件只负责按步号分块展示。
+ *  形态与判定见 utils/stepTestFormat（db 走 JSON，http 按 XML/HTML/text 分形）。 */
+import type { StepTestResult } from '@/utils/stepTestFormat'
+import { highlightBody } from '@/utils/highlight'
 
 const props = defineProps<{
   kind: 'pre' | 'post'
@@ -390,7 +390,9 @@ function addStep() {
   flex: 0 0 auto;
   margin-left: auto;
 }
-/* 操作名：可点时是链接态，悬停有下划线；只读时退化为静态文本 */
+/* 操作名：可点时是链接态，悬停有下划线；只读时退化为静态文本。
+   不参与伸缩（flex:0 1 auto）——让它 grow 会把右侧「超时 + 图标」顶出老远，
+   中间留一段空白；右边的间距交给 .ad-steps-tail 的 margin-left:auto。 */
 .ad-steps-opname {
   border: 0;
   background: none;
@@ -399,8 +401,9 @@ function addStep() {
   color: var(--mp-color-primary, #409eff);
   cursor: pointer;
   text-align: left;
-  flex: 1 1 60px;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -518,6 +521,12 @@ function addStep() {
 .ad-steps-preview-status.is-ok { color: #7ee787; }
 .ad-steps-preview-status.is-fail { color: #ff7b72; }
 .ad-steps-preview-ms { color: #8b949e; margin-left: auto; }
+.ad-steps-preview-kind { color: #8b949e; }
+.ad-steps-preview-truncated {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: #d29922;
+}
 .ad-steps-preview-json {
   margin: 6px 0 0;
   padding: 8px;
@@ -533,6 +542,17 @@ function addStep() {
   white-space: pre-wrap;
   word-break: break-all;
 }
+/* highlightBody 注入的 span 没有 scoped 属性，配色得在这里补一份
+   （与 JsonTreeView 同款 Postman 配色；那边是 scoped + :deep，跨组件不生效） */
+.ad-steps-preview-json :deep(.jk-key) { color: #9cdcfe; }
+.ad-steps-preview-json :deep(.jk-str) { color: #ce9178; }
+.ad-steps-preview-json :deep(.jk-num) { color: #b5cea8; }
+.ad-steps-preview-json :deep(.jk-bool) { color: #569cd6; }
+.ad-steps-preview-json :deep(.xk-tag) { color: #569cd6; }
+.ad-steps-preview-json :deep(.xk-attr) { color: #9cdcfe; }
+.ad-steps-preview-json :deep(.xk-val) { color: #ce9178; }
+.ad-steps-preview-json :deep(.xk-cmt) { color: #6a9955; font-style: italic; }
+.ad-steps-preview-json :deep(.xk-punc) { color: #808080; }
 .ad-steps-fallback :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;

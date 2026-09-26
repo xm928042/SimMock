@@ -587,8 +587,8 @@ import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import ApiStepsPane from './ApiStepsPane.vue'
-import type { StepTestResult } from './ApiStepsPane.vue'
 import { confirmWriteRun } from '@/utils/bankWriteGuard'
+import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
@@ -845,23 +845,12 @@ async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) 
   try {
     const { data } = await runOperation(pid, opId)
     const ms = Math.round(performance.now() - t0)
-    upsertResult(phase, {
-      stepIdx,
-      opName: op.name || `#${opId}`,
-      ok: true,
-      ms,
-      body: JSON.stringify(data, null, 2),
-    })
+    upsertResult(phase, buildStepTestResult(op, stepIdx, ms, data))
   } catch (e: any) {
     const ms = Math.round(performance.now() - t0)
-    upsertResult(phase, {
-      stepIdx,
-      opName: op.name || `#${opId}`,
-      ok: false,
-      ms,
-      // 失败文案只取首句：axios 拦截器已经弹过 toast，这里不再整页倾倒
-      body: e?.response?.data?.message || e?.message || '试运行失败',
-    })
+    // 只取错误首句：axios 拦截器已经弹过 toast，这里不再整页倾倒
+    const msg = e?.response?.data?.message || e?.message || '试运行失败'
+    upsertResult(phase, buildStepTestFailure(op, stepIdx, ms, msg))
   } finally {
     testingStepIdx.value = { ...testingStepIdx.value, [phase]: null }
   }

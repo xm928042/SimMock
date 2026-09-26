@@ -1,0 +1,140 @@
+/**
+ * 步骤试运行结果 → 预览展示形态。
+ *
+ * 数据银行操作有两类，试运行返回的形状完全不同：
+ * - db_query     → {rows, row_count, ...}，本质是 JSON
+ * - http_request → {status, headers, body, truncated}，body 可能是对象
+ *                  （合法 JSON 被解析过）也可能是原始文本
+ *
+ * 后者要按 Content-Type / 内容嗅探分出 json / xml / html / text 四种，
+ * 否则请求一个页面时预览里是一坨转义后的标签源码，没法看。
+ *
+ * 单独成文件而不是塞在组件里：这段判定有分支，值得能单独推理/验证。
+ */
+import { PREVIEW_HIGHLIGHT_MAX } from './highlight'
+import type { BankOperation } from '@/api/bank'
+
+export type TestBodyKind = 'json' | 'xml' | 'html' | 'text'
+
+/** 单条步骤的试运行结果（预览框按这个渲染） */
+export interface StepTestResult {
+  stepIdx: number
+  opName: string
+  ok: boolean
+  ms: number
+  /** 状态摘要：db 显示行数，http 显示状态码与 Content-Type */
+  status: string
+  kind: TestBodyKind
+  /** 交给 highlightBody 着色的纯文本（已按上限截断） */
+  body: string
+  /** body 因超长被截断（前端预览上限，非后端 1MB 截断） */
+  truncated: boolean
+}
+
+function headerOf(headers: unknown, name: string): string {
+  if (!headers || typeof headers !== 'object') return ''
+  const h = headers as Record<string, unknown>
+  const hit = Object.keys(h).find((k) => k.toLowerCase() === name)
+  return hit ? String(h[hit] ?? '') : ''
+}
+
+/**
+ * 判定响应体展示形态。
+ *
+ * 以内容嗅探为主、Content-Type 为辅，顺序不能反：
+ * highlightBody 本身就是按文本嗅探着色的（< 开头走 XML、{ / [ 走 JSON），
+ * 如果标签按 Content-Type 判，就会出现「徽标写 HTML、实际按 JSON 着色」
+ * 的自相矛盾。服务端说 text/html 却发 JSON 的站点并不罕见。
+ * Content-Type 只在 body 为空（没内容可嗅探）时用来兜底。
+ */
+export function detectBodyKind(rawBody: string, contentType: string, isHttp: boolean): TestBodyKind {
+  if (!isHttp) return 'json'
+  const t = rawBody.trim()
+  if (t) {
+    if (t.startsWith('{') || t.startsWith('[')) return 'json'
+    if (t.startsWith('<')) {
+      const head = t.slice(0, 200).toLowerCase()
+      return head.includes('<!doctype html') || head.includes('<html') ? 'html' : 'xml'
+    }
+    return 'text'
+  }
+  // 空 body：只能问服务端要的是什么
+  const ct = contentType.toLowerCase()
+  if (ct.includes('json')) return 'json'
+  if (ct.includes('html')) return 'html'
+  if (ct.includes('xml')) return 'xml'
+  return 'text'
+}
+
+/** 后端 1MB 截断标记：http_request 结果里的 truncated 字段 */
+function httpSummary(result: Record<string, unknown>, kind: TestBodyKind): string {
+  const status = result.status
+  const ct = headerOf(result.headers, 'content-type')
+  const parts: string[] = []
+  parts.push(typeof status === 'number' ? String(status) : '未知状态')
+  if (ct) parts.push(ct.split(';')[0].trim())
+  parts.push(kind.toUpperCase())
+  if (result.truncated === true) parts.push('后端已截断')
+  return parts.join(' · ')
+}
+
+function dbSummary(result: Record<string, unknown>): string {
+  const n = Number(result.row_count)
+  const rows = Array.isArray(result.rows) ? result.rows.length : undefined
+  const parts = ['JSON']
+  if (Number.isFinite(n)) parts.push(`${n} 行`)
+  else if (rows !== undefined) parts.push(`${rows} 行`)
+  return parts.join(' · ')
+}
+
+/**
+ * 组装一条展示用结果。data 是 runOperation 的响应体
+ * （{op_type, result, capture}）；失败时 ok=false 只带错误文案。
+ */
+export function buildStepTestResult(
+  op: BankOperation, stepIdx: number, ms: number,
+  data: { op_type?: string; result?: unknown } | null,
+): StepTestResult {
+  const opName = op.name || `#${op.id}`
+  const result = (data?.result ?? {}) as Record<string, unknown>
+  const isHttp = (data?.op_type || op.op_type) === 'http_request'
+
+  let rawBody: string
+  if (isHttp) {
+    const b = result.body
+    rawBody = typeof b === 'string' ? b : b == null ? '' : JSON.stringify(b, null, 2)
+  } else {
+    rawBody = JSON.stringify(result, null, 2)
+  }
+
+  const contentType = isHttp ? headerOf(result.headers, 'content-type') : ''
+  const kind = detectBodyKind(rawBody, contentType, isHttp)
+
+  const truncated = rawBody.length > PREVIEW_HIGHLIGHT_MAX
+  return {
+    stepIdx,
+    opName,
+    ok: true,
+    ms,
+    status: isHttp ? httpSummary(result, kind) : dbSummary(result),
+    kind,
+    body: truncated ? rawBody.slice(0, PREVIEW_HIGHLIGHT_MAX) : rawBody,
+    truncated,
+  }
+}
+
+/** 失败结果：只带错误首句，不整页倾倒（拦截器已弹过 toast） */
+export function buildStepTestFailure(
+  op: BankOperation, stepIdx: number, ms: number, message: string,
+): StepTestResult {
+  return {
+    stepIdx,
+    opName: op.name || `#${op.id}`,
+    ok: false,
+    ms,
+    status: '失败',
+    kind: 'text',
+    body: message,
+    truncated: false,
+  }
+}
