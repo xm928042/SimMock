@@ -400,7 +400,22 @@ function addStep() {
   gap: 8px;
   flex-wrap: wrap;
 }
-.ad-steps-op { flex: 0 1 240px; min-width: 120px; }
+/* 第一列宽度：操作下拉与兜底区的「变量名」共用同一个值。
+   两者的容器宽度差 28px（兜底区为对齐序号徽标而右移），所以不能用各自的
+   百分比——那会恒定差出一截。改用 cqi（按本面板容器宽度算的百分比），
+   两边取到同一个绝对长度，构造上就相等，且面板变宽时一起放大。
+   FallbackKvList 通过 CSS 变量继承取同一个值。 */
+.ad-steps-pane {
+  /* 回退：不支持容器查询时的定值 */
+  --ad-col-key: 240px;
+}
+@supports (container-type: inline-size) {
+  .ad-steps-pane {
+    container-type: inline-size;
+    --ad-col-key: clamp(200px, 26cqi, 420px);
+  }
+}
+.ad-steps-op { flex: 0 0 var(--ad-col-key); min-width: 0; }
 /* 右侧动作组：超时 + 三个图标按钮。整体是一个 flex 单元，窄容器下
    整组换行到第二行，不会把操作名挤没（窗口化/侧栏收起时都靠这个） */
 .ad-steps-tail {

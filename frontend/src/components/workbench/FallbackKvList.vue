@@ -124,8 +124,11 @@ watch(() => props.modelValue, (v) => { rows.value = toRows(v) })
   gap: 6px;
   width: 100%;
 }
-.fb-list-key { flex: 0 1 40%; min-width: 90px; }
-.fb-list-val { flex: 1 1 50%; min-width: 90px; }
+/* 「变量名」与上方操作下拉同宽：取父面板给的 --ad-col-key（cqi 定值，
+   面板变宽时一起放大）。不用 40% —— 本容器比面板窄 28px（为对齐序号徽标
+   而右移），按各自百分比算会恒定差一截，右缘对不齐。 */
+.fb-list-key { flex: 0 0 var(--ad-col-key, 240px); min-width: 0; }
+.fb-list-val { flex: 1 1 auto; min-width: 90px; }
 /* 新增横条通栏：左缘与「变量名」齐（外层已统一缩进），右缘靠 .fb-list-add-gap
    让出删除按钮的宽度，与「值」输入框右缘齐平。 */
 .fb-list-add { flex: 1 1 auto; display: flex; }
