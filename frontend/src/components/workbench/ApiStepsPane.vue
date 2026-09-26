@@ -181,9 +181,9 @@
           <span class="ad-steps-preview-ms">{{ r.ms }}ms</span>
         </button>
         <div v-show="!isFolded(r.stepIdx)" class="ad-steps-preview-itembody">
-          <!-- highlightBody 先 escapeHtml 再套自己的 span，外部响应体经它处理后
-               用 v-html 渲染是安全的（与响应模板预览同一套着色） -->
-          <pre class="ad-steps-preview-json" v-html="highlightBody(r.body)" />
+          <!-- format 直接用 r.kind：stepTestFormat.detectBodyKind 已按内容嗅探 +
+               Content-Type 兜底分出 json/xml/html/text -->
+          <body-preview-box :text="r.body" :format="r.kind" />
           <p v-if="r.truncated" class="ad-steps-preview-truncated">响应体过长，预览只显示前 200KB</p>
         </div>
       </div>
@@ -208,7 +208,7 @@ const MAX_TIMEOUT_S = 30
 /** 一步的试运行结果：由父组件跑完后回填；本组件只负责按步号分块展示。
  *  形态与判定见 utils/stepTestFormat（db 走 JSON，http 按 XML/HTML/text 分形）。 */
 import type { StepTestResult } from '@/utils/stepTestFormat'
-import { highlightBody } from '@/utils/highlight'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 
 const props = defineProps<{
   kind: 'pre' | 'post'
@@ -571,32 +571,6 @@ function addStep() {
   font-size: 11px;
   color: #d29922;
 }
-.ad-steps-preview-json {
-  margin: 6px 0 0;
-  padding: 8px;
-  background: #161616;
-  border: 1px solid #2d2d2d;
-  border-radius: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  color: #d4d4d4;
-  max-height: 320px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-/* highlightBody 注入的 span 没有 scoped 属性，配色得在这里补一份
-   （与 JsonTreeView 同款 Postman 配色；那边是 scoped + :deep，跨组件不生效） */
-.ad-steps-preview-json :deep(.jk-key) { color: #9cdcfe; }
-.ad-steps-preview-json :deep(.jk-str) { color: #ce9178; }
-.ad-steps-preview-json :deep(.jk-num) { color: #b5cea8; }
-.ad-steps-preview-json :deep(.jk-bool) { color: #569cd6; }
-.ad-steps-preview-json :deep(.xk-tag) { color: #569cd6; }
-.ad-steps-preview-json :deep(.xk-attr) { color: #9cdcfe; }
-.ad-steps-preview-json :deep(.xk-val) { color: #ce9178; }
-.ad-steps-preview-json :deep(.xk-cmt) { color: #6a9955; font-style: italic; }
-.ad-steps-preview-json :deep(.xk-punc) { color: #808080; }
 .ad-steps-fallback :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;

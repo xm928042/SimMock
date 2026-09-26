@@ -70,7 +70,7 @@
 
         <!-- 试运行结果 -->
         <el-dialog v-model="runResultVisible" title="试运行结果" width="640px" append-to-body :close-on-click-modal="false">
-          <template v-if="runResult">
+          <template v-if="runResult && runResultView">
             <div class="db-run-capture">
               <strong>捕获的银行变量：</strong>
               <el-tag v-for="(v, k) in runResult.capture" :key="k" size="small" class="db-cap-tag">
@@ -78,8 +78,15 @@
               </el-tag>
               <span v-if="!Object.keys(runResult.capture || {}).length" class="db-hint">（无捕获规则或全部未命中）</span>
             </div>
-            <div class="db-section-title">原始结果 JSON</div>
-            <pre class="db-pre">{{ formatJson(runResult.result) }}</pre>
+            <!-- 状态摘要：措辞与前后置步骤的步骤预览头一致（成功 + 状态 + 耗时） -->
+            <div class="db-run-head">
+              <span class="db-run-op">{{ runResultView.opName }}</span>
+              <span class="db-run-status is-ok">成功</span>
+              <span class="db-run-detail">{{ runResultView.status }}</span>
+              <span class="db-run-ms">{{ runResultView.ms }}ms</span>
+            </div>
+            <body-preview-box :text="runResultView.body" :format="runResultView.kind" />
+            <p v-if="runResultView.truncated" class="db-run-truncated">响应体过长，预览只显示前 200KB</p>
           </template>
         </el-dialog>
       </el-tab-pane>
@@ -332,6 +339,8 @@ import {
   type DataSource,
 } from '@/api/bank'
 import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import { buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 
 const props = defineProps<{
   visible: boolean
@@ -523,6 +532,9 @@ async function onDeleteOp(row: BankOperation) {
 
 const runResultVisible = ref(false)
 const runResult = ref<{ result: unknown; capture: Record<string, unknown> } | null>(null)
+/** 展示用视图模型：kind/status/body/truncated 由 stepTestFormat 统一判定
+ *  （与前后置步骤的步骤预览同一条代码路径，响应体分形逻辑不允许两处各写一遍） */
+const runResultView = ref<StepTestResult | null>(null)
 
 /** REQ-050：JSONPath 即时求值（捕获规则保存前验证） */
 const testerPath = ref('')
@@ -561,9 +573,12 @@ async function onRunOp(row: BankOperation) {
     if (!(await confirmWriteRun(props.projectId, row))) return
   }
   runningId.value = row.id
+  const t0 = performance.now()
   try {
     const { data } = await runOperation(props.projectId, row.id)
+    const ms = Math.round(performance.now() - t0)
     runResult.value = data
+    runResultView.value = buildStepTestResult(row, -1, ms, data)
     runResultVisible.value = true
   } finally {
     runningId.value = null
@@ -709,6 +724,20 @@ function formatJson(v: unknown): string {
   font-weight: 600;
   margin: 10px 0 6px;
 }
+/* 状态摘要行：与步骤预览头同款措辞与配色 */
+.db-run-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 6px;
+  font-size: 12px;
+}
+.db-run-op { color: #303133; font-weight: 600; }
+.db-run-status.is-ok { color: #67c23a; }
+.db-run-detail, .db-run-ms { color: #909399; }
+.db-run-ms { margin-left: auto; }
+.db-run-truncated { margin: 4px 0 0; font-size: 11px; color: #e6a23c; }
 .db-pre {
   background: var(--el-fill-color-light);
   border-radius: 4px;
