@@ -513,7 +513,13 @@ import { type MatchCond as MatchCondition } from '@/utils/matchOps'
 | headers | `autocomplete` | `Header 名（联想）` | `headerNameSuggestions` | — | `removeMatchCondition('headers', idx)` |
 | query | `input` | `Query 参数名` | 不传 | — | `removeMatchCondition('query', idx)` |
 | path | `autocomplete` | `路径参数名` | `pathParamSuggestions` | — | `removeMatchCondition('path', idx)` |
-| body | `input` | `字段路径：JSON 点号 / 表单 key / XML 标签 / $raw 整文` | 不传 | Body 字段路径那段长说明原文 | `removeMatchCondition('body', idx)` |
+| body | `input` | `字段路径：JSON 点号 / 表单 key / XML 标签 / $raw 整文` | 不传 | 见下 | `removeMatchCondition('body', idx)` |
+
+body 组 `key-title` 的完整取值（原样照抄，含全角分号）：
+
+```
+Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配
+```
 
 四组都要传的四项：`:item="item"` `:readonly="readonly"` `:bank-vars="captureVarNames"` `:bank-var-sources="bankVarSources"` `:request-ctx="requestCtx"` `:key="item._key"`
 
@@ -581,7 +587,11 @@ cd frontend && ./node_modules/.bin/vite build --mode development 2>&1 | tail -2
 
 - [ ] **步骤 7：浏览器实测四组（回归重点，规格 §5）**
 
-打开 `http://localhost:5174/projects/6/workbench/apis/35` → 「匹配条件」页签，逐组核对。用 `browser.evaluate` 取真实值，不要只看渲染：
+打开 `http://localhost:5174/projects/6/workbench/apis/35` → 「匹配条件」页签，逐组核对。
+
+**四组是 `v-show` 切换的，隐藏组的表格照样在 DOM 里且结构完全正确——不切组就断言会得到「假通过」。** 所以每组都要先点分段控件（Header(1) / Query(0) / Path(0) / Body(0)）切过去，并断言目标表格 `!!el.offsetParent === true` 再继续。
+
+用 `browser.evaluate` 取真实值，不要只看渲染：
 
 ```js
 // 逐组跑：对 headers / query / path / body 各测一遍

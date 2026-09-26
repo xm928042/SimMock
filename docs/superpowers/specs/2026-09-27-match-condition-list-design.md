@@ -85,7 +85,11 @@ emits：`remove`（父级处理删除，因为要传 `group` 与 `idx`）
 
 ### 3.2 样式归属
 
-行/表格样式放子组件（`.mcr-*` 前缀，避免与 `.ee-match-*` 混）；组容器（`.ee-match-group` 的背景/边框/圆角）留在父级，四组共用。
+样式按**元素归属**拆，不按「表格 vs 行」拆：
+
+- **子组件**（`MatchCondRow.vue`，`.mcr-*` 前缀）：`<tr>` 与四个 `<td>` 的样式——竖直对齐、控件占满格宽、等宽字体、Aa/测 与删除的两端对齐。
+- **父级**（`ExampleEditor.vue`，`.ee-match-tbl`）：`<table>` / `<colgroup>` / `<thead>` / `<th>` 的框线与表头底色。**这一条是被迫的**：`<table>` 与 `<th>` 渲染在父级模板里（子组件只产出一个 `<tr>`），而 Vue 的 scoped CSS 只作用于本组件自己的模板元素，子组件的 scoped 规则够不到父级的 `<th>`。硬塞进子组件就得让每行各自包一张表，DOM 变成四张嵌套表。
+- **父级**：组容器（`.ee-match-group` 的背景/边框/圆角），四组共用。
 
 删除随之失效的样式：`.ee-match-items`、`.ee-match-item` 及其 `:deep()` 子规则、`.ee-match-group-title`、`.ee-match-op` / `.ee-match-key` / `.ee-match-val` 的旧 flex 宽度。`.ee-match-group`、`.ee-match-empty`、`.ee-match-add`、`.ci-toggle` 保留（后两个若改名需同步模板）。
 
