@@ -41,12 +41,17 @@
         </span>
       </el-tooltip>
     </div>
-    <el-button v-if="!disabled" size="small" text type="primary" @click="addRow">
-      <el-icon><Plus /></el-icon>新增一行
-    </el-button>
-    <p v-if="!rows.some((r) => r.key.trim())" class="fb-list-hint">
-      全为空则不生效：这一步失败时不会注入任何变量。
-    </p>
+    <!-- 「新增一行」做成横条：放在与上面各行同一个 row 容器里，宽度与「变量名」
+         输入框一致（同为 40% 基准），左边缘自然对齐成一条竖线。
+         注意必须待 .fb-list-row（横向 flex）里：放进纵向的 .fb-list 里时
+         flex-basis 管的是高度，宽度会塌成内容宽。 -->
+    <div v-if="!disabled" class="fb-list-row">
+      <div class="fb-list-add">
+        <el-button size="small" class="fb-list-add-btn" @click="addRow">
+          <el-icon><Plus /></el-icon>新增一行
+        </el-button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -119,6 +124,9 @@ watch(() => props.modelValue, (v) => { rows.value = toRows(v) })
 }
 .fb-list-key { flex: 0 1 40%; min-width: 90px; }
 .fb-list-val { flex: 1 1 50%; min-width: 90px; }
+/* 新增横条：与 .fb-list-key 同一套 flex 基准（同在 .fb-list-row 内），宽度与左边缘都齐 */
+.fb-list-add { flex: 0 1 40%; min-width: 90px; display: flex; }
+.fb-list-add-btn { width: 100%; border-style: dashed; }
 .fb-list-del {
   border: 1px solid var(--mp-color-border-light, #eef0f3);
   background: #fff;

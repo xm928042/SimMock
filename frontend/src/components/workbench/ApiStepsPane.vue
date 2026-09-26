@@ -49,17 +49,7 @@
             <el-option v-for="op in bankOps" :key="op.id" :value="op.id"
               :label="`#${op.id} ${op.name} · ${op.op_type === 'db_query' ? '数据库查询' : '接口请求'}`" />
           </el-select>
-          <el-tooltip v-if="canEdit && opById(step.op_id)" content="编辑这个操作" placement="top">
-            <span>
-              <button
-                type="button"
-                class="ad-steps-iconbtn"
-                :disabled="!canEdit"
-                @click="emit('edit-op', step.op_id)"
-              ><el-icon><Edit /></el-icon></button>
-            </span>
-          </el-tooltip>
-          <el-tooltip v-else-if="!opById(step.op_id)" :content="`操作 #${step.op_id} 已被删除，请重新选择`" placement="top">
+          <el-tooltip v-if="!opById(step.op_id)" :content="`操作 #${step.op_id} 已被删除，请重新选择`" placement="top">
             <span class="ad-steps-opname ad-steps-opname--plain ad-steps-opname--missing">
               #{{ step.op_id }} 已删除
             </span>
@@ -119,6 +109,16 @@
               title="已开启失败继续，点一下关闭"
               @click="toggleOptional(step)"
             ><el-icon><CircleCheckFilled /></el-icon></button>
+            <el-tooltip v-if="canEdit && opById(step.op_id)" content="编辑这个数据银行操作" placement="top">
+              <span>
+                <button
+                  type="button"
+                  class="ad-steps-iconbtn"
+                  :disabled="!canEdit"
+                  @click="emit('edit-op', step.op_id)"
+                ><el-icon><Edit /></el-icon></button>
+              </span>
+            </el-tooltip>
             <el-tooltip :content="canEdit ? '移除这一步' : readonlyTip" placement="top">
               <span>
                 <button
@@ -157,30 +157,30 @@
     </div>
 
     <!-- 公共试运行预览：所有步骤的结果攒在这一块（按步号分块），不弹窗。
-         视觉与响应模板的预览一致：深色 code 块 + 可折叠。 -->
+         折叠粒度是「每条结果各自收放」——点头像行只收放这一条，与响应预览一致；
+         顶部只是标题 + 条数，不是开关。 -->
     <section class="ad-steps-preview">
-      <button
-        type="button"
-        class="ad-steps-preview-toggle"
-        :aria-expanded="!previewCollapsed"
-        @click="previewCollapsed = !previewCollapsed"
-      >
-        <el-icon class="ad-steps-caret" :class="{ 'is-folded': previewCollapsed }"><ArrowRight /></el-icon>
+      <div class="ad-steps-preview-title">
         <span>步骤预览</span>
         <span v-if="results.length" class="ad-steps-preview-count">{{ results.length }}</span>
-        <span class="ad-steps-preview-fold">{{ previewCollapsed ? '展开' : '折叠' }}</span>
-      </button>
-      <div v-show="!previewCollapsed" class="ad-steps-preview-body">
-        <p v-if="!results.length" class="ad-steps-preview-hint">点步骤上的 ▷ 试运行，结果按步骤显示在这里。</p>
-        <div v-for="r in results" :key="r.stepIdx" class="ad-steps-preview-item">
-          <div class="ad-steps-preview-head">
-            <span class="ad-steps-preview-step">第 {{ r.stepIdx + 1 }} 步</span>
-            <span class="ad-steps-preview-op">{{ r.opName }}</span>
-            <span class="ad-steps-preview-status" :class="r.ok ? 'is-ok' : 'is-fail'">{{ r.ok ? '成功' : '失败' }}</span>
-            <!-- 失败时 status 已被徽标表达，这里不再重复一遍（曾出现两个「失败」） -->
-            <span v-if="r.ok" class="ad-steps-preview-kind">{{ r.status }}</span>
-            <span class="ad-steps-preview-ms">{{ r.ms }}ms</span>
-          </div>
+      </div>
+      <p v-if="!results.length" class="ad-steps-preview-hint">点步骤上的 ▷ 试运行，结果按步骤显示在这里。</p>
+      <div v-for="r in results" :key="r.stepIdx" class="ad-steps-preview-item">
+        <button
+          type="button"
+          class="ad-steps-preview-itemhead"
+          :aria-expanded="!isFolded(r.stepIdx)"
+          @click="toggleFold(r.stepIdx)"
+        >
+          <el-icon class="ad-steps-caret" :class="{ 'is-folded': isFolded(r.stepIdx) }"><ArrowRight /></el-icon>
+          <span class="ad-steps-preview-step">第 {{ r.stepIdx + 1 }} 步</span>
+          <span class="ad-steps-preview-op">{{ r.opName }}</span>
+          <span class="ad-steps-preview-status" :class="r.ok ? 'is-ok' : 'is-fail'">{{ r.ok ? '成功' : '失败' }}</span>
+          <!-- 失败时 status 已被徽标表达，这里不再重复一遍（曾出现两个「失败」） -->
+          <span v-if="r.ok" class="ad-steps-preview-kind">{{ r.status }}</span>
+          <span class="ad-steps-preview-ms">{{ r.ms }}ms</span>
+        </button>
+        <div v-show="!isFolded(r.stepIdx)" class="ad-steps-preview-itembody">
           <!-- highlightBody 先 escapeHtml 再套自己的 span，外部响应体经它处理后
                用 v-html 渲染是安全的（与响应模板预览同一套着色） -->
           <pre class="ad-steps-preview-json" v-html="highlightBody(r.body)" />
@@ -230,9 +230,20 @@ const emit = defineEmits<{
   (e: 'test-step', opId: number, stepIdx: number): void
 }>()
 
-/** 预览默认展开：跑完就能看见结果；用户可随手折叠 */
-const previewCollapsed = ref(false)
+/** 预览默认全部展开：跑完就能看见结果；折叠粒度是每条结果各自收放 */
 const results = computed(() => props.results || [])
+/** 已折叠的步号集合（默认都展开） */
+const folded = ref<Set<number>>(new Set())
+function isFolded(stepIdx: number): boolean {
+  return folded.value.has(stepIdx)
+}
+function toggleFold(stepIdx: number) {
+  // 换新 Set 而非原地 mutate：ref 包裹的 Set 变更不保证触发依赖更新
+  const next = new Set(folded.value)
+  if (next.has(stepIdx)) next.delete(stepIdx)
+  else next.add(stepIdx)
+  folded.value = next
+}
 
 const isPre = computed(() => props.kind === 'pre')
 const title = computed(() => (isPre.value ? '前置步骤' : '后置步骤'))
@@ -466,7 +477,14 @@ function addStep() {
   justify-content: center;
   flex: 0 0 auto;
 }
-.ad-steps-fallback { width: 100%; }
+/* 兜底变量区整体右移一个「序号徽标 + 间距」的宽度（20 + 8 = 28px），
+   让「变量名」输入框的左边缘与上方操作下拉的左边缘对齐；同一行里的
+   「新增一行」横条继承这个左边缘，于是三者左对齐成一条竖线。
+   徽标宽度写死 20px（见 .ad-steps-idx），10 步上限内不会变。 */
+.ad-steps-fallback {
+  margin-left: 28px;
+  width: calc(100% - 28px);
+}
 
 /* ===== 公共试运行预览（深色 code 块 + 折叠，与响应模板预览同一套观感）===== */
 .ad-steps-preview {
@@ -477,32 +495,35 @@ function addStep() {
   padding: 8px 10px;
   color: #d4d4d4;
 }
-/* 折叠开关做得显眼：整行可点、带 hover 底色、箭头会转 90°。
-   之前是 12px 浅蓝小字 + ▸/▾ 字符，太弱，看着不像能点。 */
-.ad-steps-preview-toggle {
-  background: none;
-  border: 0;
-  color: #9cdcfe;
-  cursor: pointer;
-  font-size: 13px;
-  padding: 4px 6px;
-  margin: -4px -6px;
-  border-radius: 4px;
+/* 顶部只是标题 + 条数，不是折叠开关 */
+.ad-steps-preview-title {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
+  color: #9cdcfe;
+  font-size: 13px;
+}
+/* 每条结果的头像行：整行可点，点了只收放这一条 */
+.ad-steps-preview-itemhead {
+  background: none;
+  border: 0;
+  color: #d4d4d4;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: calc(100% + 12px);
   text-align: left;
 }
-.ad-steps-preview-toggle:hover { background: #2a2a2a; }
-.ad-steps-caret { transition: transform 0.15s ease; }
+.ad-steps-preview-itemhead:hover { background: #2a2a2a; }
+.ad-steps-caret { transition: transform 0.15s ease; color: #8b949e; }
 .ad-steps-caret.is-folded { transform: rotate(0deg); }
 .ad-steps-caret:not(.is-folded) { transform: rotate(90deg); }
-.ad-steps-preview-fold {
-  margin-left: auto;
-  font-size: 12px;
-  color: #8b949e;
-}
 .ad-steps-preview-count {
   background: #3e3e3e;
   border-radius: 8px;
@@ -510,25 +531,18 @@ function addStep() {
   font-size: 11px;
   color: #d4d4d4;
 }
-.ad-steps-preview-body { margin-top: 8px; }
 .ad-steps-preview-hint {
-  margin: 0;
+  margin: 8px 0 0;
   font-size: 12px;
   color: #8b949e;
 }
 .ad-steps-preview-item {
   border-top: 1px solid #3e3e3e;
-  padding-top: 8px;
-  margin-top: 8px;
+  padding-top: 6px;
+  margin-top: 6px;
 }
-.ad-steps-preview-item:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
-.ad-steps-preview-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 12px;
-}
+.ad-steps-preview-item:first-of-type { border-top: 0; padding-top: 0; margin-top: 0; }
+.ad-steps-preview-itembody { margin-top: 4px; }
 .ad-steps-preview-step { color: #9cdcfe; }
 .ad-steps-preview-op { color: #d4d4d4; }
 .ad-steps-preview-status.is-ok { color: #7ee787; }
