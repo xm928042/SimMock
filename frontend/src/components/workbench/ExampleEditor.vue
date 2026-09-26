@@ -434,39 +434,19 @@
           </el-tab-pane>
           <el-tab-pane name="pre" :lazy="true">
             <template #label>
-              <span :class="{ 'ee-pre-over': preStepsBudget > 5000 }">前置步骤({{ preStepsCount }})</span>
+              <span>前置步骤({{ (props.apiPreSteps || []).length }})</span>
             </template>
-        <!-- 数据银行前置步骤：渲染前按序执行，产出注入 ${vars.bank.*} -->
-        <section class="ee-card ee-card-match">
-          <div class="ee-card-title">
-            前置步骤（数据银行）
-            <help-icon tip="查看手册：前置步骤与数据银行" anchor="data-bank" />
-          </div>
-          <div class="ee-prestep-desc">按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。</div>
-          <div v-if="(form.pre_steps || []).length" class="ee-prestep-budget">
-            <span>累计超时预算 {{ preStepsBudget }} / 5000ms</span>
-            <el-progress
-              :percentage="Math.min(100, Math.round((preStepsBudget / 5000) * 100))"
-              :status="preStepsBudget > 5000 ? 'exception' : 'success'"
-              :show-text="false"
-              class="ee-prestep-bar"
-            />
-            <span v-if="preStepsBudget > 5000" class="ee-prestep-over">超预算：串行总和超过网关 5s 线，可能整体超时</span>
-          </div>
-          <div class="ee-prestep-list">
-            <el-alert type="info" :closable="false" show-icon class="ee-prestep-moved">
-              <template #title>前置步骤已上移到接口级{{ preStepsCount ? `（共 ${preStepsCount} 步）` : '' }}</template>
-              <template #default>
-                <div class="ee-prestep-moved-actions">
-                  <el-button link type="primary" size="small" @click="emit('goto-steps', 'pre')">点此去接口编辑</el-button>
-                  <el-button v-if="!readonly" size="small" plain type="primary" @click="bankVisible = true; loadBankOps()">
-                    <el-icon><collection /></el-icon>管理数据银行
-                  </el-button>
-                </div>
-              </template>
-            </el-alert>
-          </div>
-        </section>
+        <!-- 接口级前置步骤：多模板共享，在任一模板下编辑都是同一份 -->
+        <p class="ee-steps-shared">接口级，多模板共享：在任一模板下编辑都是同一份。</p>
+        <ApiStepsPane kind="pre" :steps="props.apiPreSteps" :bank-ops="bankOps" :can-edit="!readonly" />
+          </el-tab-pane>
+          <el-tab-pane name="post" :lazy="true">
+            <template #label>
+              <span>后置步骤({{ (props.apiPostSteps || []).length }})</span>
+            </template>
+        <!-- 接口级后置步骤：多模板共享，在任一模板下编辑都是同一份 -->
+        <p class="ee-steps-shared">接口级，多模板共享：在任一模板下编辑都是同一份。</p>
+        <ApiStepsPane kind="post" :steps="props.apiPostSteps" :bank-ops="bankOps" :can-edit="!readonly" />
           </el-tab-pane>
         </el-tabs>
       </section>
@@ -604,6 +584,8 @@ import KvEditor from './KvEditor.vue'
 import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
+import ApiStepsPane from './ApiStepsPane.vue'
+import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import JsonTreeView from '@/components/common/JsonTreeView.vue'
@@ -630,13 +612,12 @@ const props = defineProps<{
   apiMethod?: string
   /** 只读（公开项目访客）：表单禁用 + 隐藏写操作按钮，试一试/AI 生成等照常用 */
   readonly?: boolean
-  /** 接口级前后置步数（ApiDetailView 透传）：试一试风险提示合并计数用 */
-  apiPreStepsCount?: number
-  apiPostStepsCount?: number
+  /** 接口级前后置步骤（ApiDetailView 透传，与 form.pre_steps/post_steps 同引用，原地编辑） */
+  apiPreSteps?: ApiStep[] | null
+  apiPostSteps?: ApiStep[] | null
 }>()
 const emit = defineEmits<{
   (e: 'saved', value: ApiExample): void
-  (e: 'goto-steps', phase: 'pre' | 'post'): void
 }>()
 
 /**
@@ -797,7 +778,7 @@ function onGotoProjectAiSettings() {
 const tryRisks = computed<string[]>(() => {
   const risks: string[] = []
   const nSteps = (form.pre_steps || []).length
-    + (props.apiPreStepsCount || 0) + (props.apiPostStepsCount || 0)
+    + (props.apiPreSteps || []).length + (props.apiPostSteps || []).length
   if (nSteps > 0) risks.push(`含 ${nSteps} 个前后置步骤（查库/外呼将真实执行）`)
   if (/\bhttp_(get|post)\s*\(/.test(form.response_body || '')) {
     risks.push('模板调用 http_ 函数（真实外部请求）')
@@ -805,14 +786,10 @@ const tryRisks = computed<string[]>(() => {
   return risks
 })
 
-/** REQ-050：前置步骤累计超时预算（Σtimeout vs 5s 网关线） */
-const preStepsBudget = computed(() => {
-  const byId = new Map((bankOps.value || []).map((o) => [o.id, o.timeout_ms || 0]))
-  return (form.pre_steps || []).reduce((s, st: any) => s + (byId.get(st?.op_id) || 0), 0)
-})
-/** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值） */
+/** 超时预算条已随 ApiStepsPane 上移（各区内部按 bankOps 计算），此处不再重复计算 */
+/** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值）：模板级遗留 + 接口级 */
 const captureVarNames = computed(() => {
-  const ids = (form.pre_steps || []).map((s) => s.op_id)
+  const ids = [...(form.pre_steps || []), ...(props.apiPreSteps || []), ...(props.apiPostSteps || [])].map((s) => s.op_id)
   const names: string[] = []
   for (const op of bankOps.value) {
     if (ids.includes(op.id)) {
@@ -1155,8 +1132,6 @@ const activeResp = ref<'h' | 'b'>('b')
 const activeMatch = ref<'headers' | 'query' | 'path' | 'body'>('headers')
 /** 响应头条数（响应子切换计数用） */
 const respHeaderCount = computed(() => Object.keys((form.response_headers as any) || {}).length)
-/** 前置步骤条数（顶层 tab 计数用） */
-const preStepsCount = computed(() => (form.pre_steps || []).length)
 /** 匹配子切换选项（带计数） */
 const matchSegOptions = computed(() => [
   { label: `Header(${matchConditions.value.headers.length})`, value: 'headers' },
@@ -2102,41 +2077,13 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #fafbfc;
 }
 
-/* 前置步骤（数据银行）：标题 + 独立说明行 + 行式列表 */
-.ee-prestep-desc {
+/* 接口级共享说明行 */
+.ee-steps-shared {
   font-size: 12px;
-  font-weight: normal;
   color: #909399;
   line-height: 1.6;
   margin: 0 0 8px;
 }
-.ee-prestep-list {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-/* 前置已上移接口级：只读提示条 + 去接口编辑 + 数据银行入口 */
-.ee-prestep-moved-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 4px;
-}
-/* REQ-050：超时预算条 */
-.ee-prestep-budget {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: #909399;
-  margin: 6px 0 2px;
-}
-.ee-prestep-bar { flex: 1; max-width: 220px; }
-.ee-prestep-over { color: #f56c6c; }
-/* F2：前置预算超 5000ms 时顶层页签 label 红色警示（pane 内预算条不动） */
-.ee-pre-over { color: #f56c6c; font-weight: 600; }
 .ee-card-match {
   border-left: 3px solid #409eff;
 }
