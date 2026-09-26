@@ -15,7 +15,7 @@
 | 目录（Directory） | 项目内部的分层结构，纯组织用，不影响匹配 |
 | 接口（Api） | 一条 `method + path` 定义，比如 `GET /users/{id}` |
 | Stub / 响应模板 | 同一接口下的多个响应样本；用「匹配条件」路由，或作为 default 兜底 |
-| 匹配条件 | Header / Query 上的等值/正则/JSONPath 等断言，控制哪个 Stub 命中 |
+| 匹配条件 | Header / Query / Path / Body 四组上的等值/正则/存在性等断言，控制哪个 Stub 命中 |
 | 模板 | Stub 的响应体，可以带 `${...}` 表达式和 `$if / $repeat / ...` JSON 指令 |
 
 ---
@@ -253,7 +253,8 @@ Header / Query / Path / Body 四组条件使用同一套算子：
  （如 `$raw` 包含 `ERROR`）。
 
 > `GET / HEAD / DELETE / OPTIONS` 接口一般不带 body，界面上不展示 Body 匹配组；
-> 若模板里残留 Body 条件会有黄色提示条，可一键清除（清除后需保存才生效）。
+> 若模板里残留 Body 条件会有黄色提示条，需切到 Body 页签逐条用行尾删除键清理
+> （不自动删，避免误伤；删除后需保存才生效）。
 
 #### 详细示例
 
