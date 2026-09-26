@@ -12,6 +12,7 @@
     title="内置函数库"
     direction="rtl"
     size="40%"
+    @closed="emit('closed')"
   >
     <el-tabs v-model="activeCat" v-loading="loading">
       <el-tab-pane
@@ -69,7 +70,7 @@
           <el-divider class="expr-divider" />
           <div v-if="result.ok" class="expr-ok">
             <span class="expr-type">类型：<el-tag size="small">{{ result.type }}</el-tag></span>
-            <pre class="expr-out">{{ formatResult(result.value) }}</pre>
+            <body-preview-box :text="formatResult(result.value)" format="auto" max-height="180px" />
           </div>
           <el-alert v-else type="error" show-icon :closable="false">
             <template #title>{{ result.error?.code }}：{{ result.error?.message }}</template>
@@ -90,6 +91,7 @@ import {
   type RequestCtx,
   type TryResult,
 } from '@/api/template'
+import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 
 const props = defineProps<{
   visible: boolean
@@ -99,6 +101,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'insert', snippet: string): void
+  /**
+   * 抽屉关闭动画已结束（透传 el-drawer 的 closed）。
+   * 父组件监听它把焦点还给模板编辑器 —— 必须等 closed 而不是 visible 变 false：
+   * 关闭瞬间 element-plus 的 focus-trap 才刚把焦点归还给触发按钮，
+   * 那时抢焦点会被 trap 覆盖掉。
+   */
+  (e: 'closed'): void
 }>()
 
 const open = computed({
@@ -127,7 +136,11 @@ function functionsOf(cat: string) {
 }
 
 function onInsert(snippet: string) {
+  // 插入即关抽屉：用户的动作链是「查函数 → 插入 → 接着改模板」。
+  // 抽屉继续盖在编辑器前面就把这条链断了（还得再点一次关闭按钮）。
+  // 只关「插入」；「试运行」留在原地，因为它的结果要看抽屉底部的输出区。
   emit('insert', snippet)
+  open.value = false
 }
 
 // 表达式调试：抽屉底部独立区域 ---------------------------
@@ -248,15 +261,4 @@ function formatResult(v: unknown): string {
 .expr-divider { margin: 12px 0 10px; }
 .expr-ok { display: flex; flex-direction: column; gap: 6px; }
 .expr-type { font-size: 12.5px; color: #606266; }
-.expr-out {
-  background: #1e1e1e;
-  color: #d4d4d4;
-  padding: 8px 10px;
-  border-radius: 4px;
-  font-size: 12.5px;
-  white-space: pre-wrap;
-  margin: 0;
-  max-height: 180px;
-  overflow: auto;
-}
 </style>

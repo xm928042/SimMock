@@ -281,9 +281,10 @@
         <el-alert v-if="aiSqlResult.error" type="error" :closable="false" :title="aiSqlResult.error" />
         <template v-if="aiSqlResult.run_ok">
           <div class="db-section-title">生成的 SQL</div>
-          <pre class="db-pre">{{ aiSqlResult.sql }}</pre>
+          <body-preview-box :text="aiSqlResult.sql" format="text" max-height="180px" />
           <div v-if="aiSqlResult.sample_rows.length" class="db-section-title">样例数据</div>
-          <pre v-if="aiSqlResult.sample_rows.length" class="db-pre">{{ formatJson(aiSqlResult.sample_rows) }}</pre>
+          <body-preview-box v-if="aiSqlResult.sample_rows.length"
+            :text="formatJson(aiSqlResult.sample_rows)" format="json" max-height="260px" />
           <div v-if="(aiSqlResult.capture_suggestions || []).length" class="db-section-title">捕获建议（点击应用）</div>
           <div v-if="(aiSqlResult.capture_suggestions || []).length" class="db-capture-list">
             <div v-for="(s, i) in aiSqlResult.capture_suggestions" :key="i" class="db-capture-row">
@@ -738,15 +739,6 @@ function formatJson(v: unknown): string {
 .db-run-detail, .db-run-ms { color: #909399; }
 .db-run-ms { margin-left: auto; }
 .db-run-truncated { margin: 4px 0 0; font-size: 11px; color: #e6a23c; }
-.db-pre {
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  padding: 10px;
-  font-size: 12px;
-  max-height: 320px;
-  overflow: auto;
-  margin: 0;
-}
 .db-run-capture {
   margin-bottom: 8px;
 }
