@@ -117,7 +117,11 @@ body,
   font-weight: 500;
 }
 
+/* el-select 的外层类名是 .el-select__wrapper（EP 2.7+），不是 .el-input__wrapper。
+   漏掉它会让下拉停在 --el-border-radius-base(4px)，而同屏的输入框是 8px，
+   上下两个框圆角对不上（步骤行里尤其明显）。 */
 .el-input__wrapper,
+.el-select__wrapper,
 .el-textarea__inner {
   box-shadow: 0 0 0 1px var(--mp-color-border) inset !important;
   border-radius: var(--mp-radius-md);
