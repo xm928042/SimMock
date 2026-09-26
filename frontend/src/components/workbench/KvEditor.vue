@@ -28,7 +28,7 @@
             />
           </td>
           <td>
-            <VarInput v-if="varsEnabled" :model-value="row.v" :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
+            <VarInput v-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
             <el-input v-else v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
           <td class="kv-cell-action" v-if="!readonly">

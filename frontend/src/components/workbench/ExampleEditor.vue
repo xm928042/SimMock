@@ -122,7 +122,7 @@
                     <el-option label="不存在" value="absent" />
                   </el-select>
                 </el-tooltip>
-               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
+               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
               <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                </el-tooltip>
@@ -157,7 +157,7 @@
                    <el-option label="不存在" value="absent" />
                  </el-select>
                </el-tooltip>
-              <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
+              <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
                <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                  <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                </el-tooltip>
@@ -192,7 +192,7 @@
                     <el-option label="不存在" value="absent" />
                   </el-select>
                 </el-tooltip>
-               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
+               <VarInput v-if="!['absent','exists'].includes(item.operator)" v-model="item.value" plain :readonly="readonly" :placeholder="getMatchValuePlaceholder(item.operator)" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" class="ee-match-val" />
                 <el-tooltip v-if="['equalTo','notEqual','contains','notContains'].includes(item.operator)" content="忽略大小写" placement="top">
                   <button type="button" class="ci-toggle" :class="{ active: item.caseInsensitive }" :disabled="readonly" @click="item.caseInsensitive = !item.caseInsensitive">Aa</button>
                 </el-tooltip>
@@ -241,7 +241,7 @@
                </el-tooltip>
                  <VarInput
                    v-if="!['absent','exists'].includes(item.operator)"
-                   v-model="item.value" :readonly="readonly"
+                   v-model="item.value" plain :readonly="readonly"
                    :placeholder="getMatchValuePlaceholder(item.operator)"
                    :bank-vars="captureVarNames"
                    :bank-var-sources="bankVarSources"
