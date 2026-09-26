@@ -60,13 +60,9 @@ from app.reserved_paths import ALL_RESERVED_SEGMENTS
 
 logger = logging.getLogger(__name__)
 
-# 后置步骤独立预算（0037）：整个 post 阶段（解析+执行，不含写回落库）上限，
-# 超时按失败走 post_steps_failed；mock 主链路不被单个慢操作 hang 住。
-POST_STEPS_BUDGET_MS = 5000
-# 前置步骤独立预算（与后置同值同模式）：解析+执行上限，
-# 超时转失败走 pre_steps_failed；mock 主链路不被慢前置 hang 住。
-PRE_STEPS_BUDGET_MS = POST_STEPS_BUDGET_MS
-# 前置+后置+渲染合计耗时超此阈值打 warning（仅记录，不拦截）。
+# 前后置步骤的超时是"每步各自计时"（step_runner.STEP_TIMEOUT_DEFAULT_MS=10s，
+# 按步可调），不再有整段预算：步骤之间不互相挤占时间，慢步骤只拖慢自己。
+# 下面这条只是排障用的慢请求线（只 warning，不拦截），不是超时上限。
 STEPS_TOTAL_WARN_MS = 8000
 # 后置输入的响应 body 上限：文本超 4KB 截断后再进 binds（防大响应灌进执行上下文）。
 POST_RESPONSE_TRUNCATE = 4096
@@ -119,6 +115,7 @@ async def _resolve_and_run_steps(
     形如 {变量名: {"value": 值, "source": 操作名}}，由调用方 upsert
     bank_variables。details 列表由执行器逐项填充步骤明细。
     phase 仅影响错误文案（"前置"/"后置"）。
+    每步超时由步骤配置自带（timeout_ms，缺省 10s），本函数不再设整段上限。
     user：调用方身份；mock 公开渲染传 None（匿名 fail-closed：跟随行无身份
     可验，一律按门失败；快照/自建源不受影响）。门不过的步骤按 required 语义
     失败（必填抛错阻断渲染；可选记 skipped、用 fallback 继续）。
@@ -579,19 +576,10 @@ async def mock_entry(
     if pre_cfg:
         t_pre = time.perf_counter()
         try:
-            try:
-                pre_bank, pre_writes = await asyncio.wait_for(
-                    _resolve_and_run_steps(
-                        session, project.id, pre_cfg,
-                        binds=_request_binds(), phase="前置", details=pre_details,
-                    ),
-                    timeout=PRE_STEPS_BUDGET_MS / 1000,
-                )
-            except asyncio.TimeoutError:
-                raise AppError(
-                    ErrorCode.BAD_REQUEST,
-                    f"前置步骤执行超时（预算 {PRE_STEPS_BUDGET_MS}ms）",
-                )
+            pre_bank, pre_writes = await _resolve_and_run_steps(
+                session, project.id, pre_cfg,
+                binds=_request_binds(), phase="前置", details=pre_details,
+            )
             vars_ctx["bank"] = pre_bank
             if pre_writes:
                 await _upsert_project_writes(session, project.id, pre_writes)
@@ -720,19 +708,10 @@ async def mock_entry(
                 "status": example.status_code,
                 "body": resp_body,
             }
-            try:
-                _, post_writes = await asyncio.wait_for(
-                    _resolve_and_run_steps(
-                        session, project.id, post_cfg,
-                        binds=post_binds, phase="后置", details=post_details,
-                    ),
-                    timeout=POST_STEPS_BUDGET_MS / 1000,
-                )
-            except asyncio.TimeoutError:
-                raise AppError(
-                    ErrorCode.BAD_REQUEST,
-                    f"后置步骤执行超时（预算 {POST_STEPS_BUDGET_MS}ms）",
-                )
+            _, post_writes = await _resolve_and_run_steps(
+                session, project.id, post_cfg,
+                binds=post_binds, phase="后置", details=post_details,
+            )
             if post_writes:
                 # 后置写回持久化（同请求已无模板可消费，重载仅保上下文一致）；
                 # 下一次请求的 ${vars.project.*} 可见。
@@ -747,11 +726,13 @@ async def mock_entry(
         finally:
             post_phase_ms = int((time.perf_counter() - t_post) * 1000)
 
-    # 前置+后置+渲染合计超预算只打 warning（人工延迟不计，不拦截）。
+    # 前置+后置+渲染合计超慢请求线只打 warning（人工延迟不计，不拦截）。
+    # 注意：这不是"预算"——各步骤的超时是各自计时的（见 step_runner），
+    # 这里只留一条排障线索。
     total_steps_ms = pre_phase_ms + post_phase_ms + render_ms
     if total_steps_ms > STEPS_TOTAL_WARN_MS:
         logger.warning(
-            "前后置+渲染总耗时 %sms 超预算 %sms（仅记录，不拦截）："
+            "前后置+渲染总耗时 %sms 超慢请求线 %sms（仅记录，不拦截）："
             "project=%s api=%s example=%s pre=%sms post=%sms render=%sms",
             total_steps_ms, STEPS_TOTAL_WARN_MS,
             project.id, result.api.id, example.id,

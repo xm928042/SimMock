@@ -786,7 +786,7 @@ const tryRisks = computed<string[]>(() => {
   return risks
 })
 
-/** 超时预算条已随 ApiStepsPane 上移（各区内部按 bankOps 计算），此处不再重复计算 */
+/** 单步超时已下沉到 ApiStepsPane 的行内输入（每步独立），此处不重复计算 */
 /** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值）：模板级遗留 + 接口级 */
 const captureVarNames = computed(() => {
   const ids = [...(form.pre_steps || []), ...(props.apiPreSteps || []), ...(props.apiPostSteps || [])].map((s) => s.op_id)

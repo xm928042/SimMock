@@ -40,6 +40,45 @@ SUPPORTED_DB_TYPES: tuple[str, str, str, str] = ("mysql", "postgres", "sqlite", 
 # 建源时按类型填充的默认端口；sqlite 是本地文件/内存，无端口（None）
 DEFAULT_PORTS: dict[str, int | None] = {"mysql": 3306, "postgres": 5432, "sqlite": None, "redis": 6379}
 
+# 步骤级超时：每个前后置步骤各自计时，不再有"整段预算"这层概念。
+# 默认 10s，按步可调；上限 30s 与驱动侧既有 clamp 一致（run_*_query/write
+# 内部都按 30s 封顶，这里先夹一次让日志/错误文案显示的就是实际生效值）。
+STEP_TIMEOUT_DEFAULT_MS = 10_000
+STEP_TIMEOUT_MIN_MS = 100
+STEP_TIMEOUT_MAX_MS = 30_000
+
+
+def resolve_step_timeout_ms(raw: Any) -> int:
+    """把步骤配置里的 timeout_ms 归一到 [100, 30000]，非法/缺省 → 默认 10s。
+
+    存量步骤（0037 之后、但没写过 timeout_ms 的）走缺省分支，执行语义
+    与之前一致（原先用 op.timeout_ms，现改为步骤默认 10s；见规格"单步
+    默认 10s"）。非整数/None/负数一律回落默认，不抛错——步骤超时是保护
+    参数，不该让脏数据把整个 mock 请求打成 500 之外的形状。
+
+    接受类型与 schemas.ApiStepIn 的入参校验同口径：int（不含 bool）与
+    整值 float（如 JSON 里的 1000.0）；字符串、bool、非整浮点都算脏值。
+    """
+    if isinstance(raw, bool):
+        return STEP_TIMEOUT_DEFAULT_MS
+    if isinstance(raw, float):
+        if not raw.is_integer():
+            return STEP_TIMEOUT_DEFAULT_MS
+        raw = int(raw)
+    if not isinstance(raw, int):
+        return STEP_TIMEOUT_DEFAULT_MS
+    return max(STEP_TIMEOUT_MIN_MS, min(raw, STEP_TIMEOUT_MAX_MS))
+
+
+def _step_required(cfg: dict) -> bool:
+    """步骤是否必填：缺省 / None / true → 必填；显式 false → 失败继续。
+
+    兼容"required 存成 null"的老脏数据：按缺省处理（必填），不因 null
+    变可选步骤（旧解析逻辑 cfg.get("required", True) 会把 null 判成假值）。
+    """
+    return cfg.get("required") is not False
+
+
 # redis 只读命令白名单（写命令默认拒绝；EVAL/SCRIPT/MODULE 等一律不进）
 _REDIS_READONLY_CMDS = frozenset({
     "GET", "MGET", "HGET", "HGETALL", "HMGET", "HEXISTS", "HLEN", "HKEYS", "HVALS",
@@ -1126,9 +1165,16 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
     }
 
 
-async def run_http_request(op: BankOperation) -> dict[str, Any]:
-    """执行数据银行的接口请求操作，返回 {status, headers, body}。"""
-    timeout_s = max(0.1, min(op.timeout_ms or 5000, 30_000) / 1000)
+async def run_http_request(
+    op: BankOperation, timeout_ms: int | None = None,
+) -> dict[str, Any]:
+    """执行数据银行的接口请求操作，返回 {status, headers, body}。
+
+    timeout_ms：步骤级覆盖（前后置步骤，缺省 10s）；None 时用操作自身的
+    timeout_ms（试运行/连通测试）。
+    """
+    raw = (op.timeout_ms or 5000) if timeout_ms is None else resolve_step_timeout_ms(timeout_ms)
+    timeout_s = max(0.1, min(raw, STEP_TIMEOUT_MAX_MS) / 1000)
     return await asyncio.to_thread(_http_request_sync, op, timeout_s)
 
 
@@ -1243,12 +1289,21 @@ async def check_datasource_access(
 async def execute_operation(
     op: BankOperation, datasource: DataSource | None,
     binds: dict[str, Any] | None = None,
+    *, timeout_ms: int | None = None,
 ) -> dict[str, Any]:
     """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。
 
     写守卫（任务 5）：is_write 操作仅允许自建源（preset 非空即 400，
     快照行同样拒绝）；is_write 为真走写执行（写闸门），否则走只读执行。
+
+    timeout_ms：步骤级超时覆盖（前后置步骤走这条，缺省 10s、按步可调）。
+    为 None 时用操作自身的 op.timeout_ms——试运行/连通测试没有步骤上下文，
+    仍以操作配置为准。
     """
+    eff_timeout_ms = (
+        (op.timeout_ms or 5000) if timeout_ms is None
+        else resolve_step_timeout_ms(timeout_ms)
+    )
     if op.op_type == "db_query":
         if datasource is None:
             raise AppError(
@@ -1258,13 +1313,13 @@ async def execute_operation(
             if getattr(datasource, "preset_id", None) is not None:
                 raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
             return await run_db_write(
-                datasource, op.sql_text or "", op.timeout_ms, binds
+                datasource, op.sql_text or "", eff_timeout_ms, binds
             )
         return await run_db_query(
-            datasource, op.sql_text or "", op.timeout_ms, op.max_rows, binds
+            datasource, op.sql_text or "", eff_timeout_ms, op.max_rows, binds
         )
     if op.op_type == "http_request":
-        return await run_http_request(op)
+        return await run_http_request(op, timeout_ms=timeout_ms)
     raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op.op_type!r}")
 
 
@@ -1295,10 +1350,13 @@ async def execute_steps_detailed(
     - project_writes：{变量名: {"value": 值, "source": 操作名}}，
       调用方（mock 引擎）逐项 upsert bank_variables（同名后写覆盖先写）。
     - details：每步一行合记明细 {op_name, ms, status, error?, captured_vars,
-      captured（掩码值）, sql_trunc?, url?}；口令/Key/headers 永不进，
+      captured（掩码值）, timeout_ms, sql_trunc?, url?}；口令/Key/headers 永不进，
       SQL 超 500 字符截断。details 参数传入时原地填充（含失败步），
       供调用方在 AppError 逃逸后仍能写日志。
     - phase：仅影响错误文案（"前置"/"后置"）。
+    - 每步独立超时：steps[i].timeout_ms（缺省 10s，夹到 [100ms, 30s]）覆盖
+      操作自身的 op.timeout_ms；步骤之间不共享预算，一个慢步骤不会把
+      后续步骤的可用时间吃掉。
     - REQ-048 降级语义不变：required=false 的步骤失败记 skipped、用
       fallback 变量继续；默认 required=true 保持旧语义（抛错）。
     """
@@ -1307,12 +1365,15 @@ async def execute_steps_detailed(
     out: list[dict] = details if details is not None else []
     for i, (op, ds) in enumerate(ops):
         cfg = steps[i] if steps and i < len(steps) and isinstance(steps[i], dict) else {}
+        # 单步超时以步骤配置为准（缺省 10s），不与别的步骤相互挤占
+        step_timeout_ms = resolve_step_timeout_ms(cfg.get("timeout_ms"))
         entry: dict[str, Any] = {
             "op_name": op.name,
             "ms": 0,
             "status": "ok",
             "captured_vars": [],
             "captured": {},
+            "timeout_ms": step_timeout_ms,
         }
         # 明细只记形状：db 记 SQL 前 500 字符（绑定值走驱动转义，永不拼进
         # SQL 文本，故截断体无注入值）；http 记配置 URL；http_headers、
@@ -1325,10 +1386,10 @@ async def execute_steps_detailed(
             entry["url"] = getattr(op, "http_url", None)
         t0 = time.perf_counter()
         try:
-            result = await execute_operation(op, ds, binds)
+            result = await execute_operation(op, ds, binds, timeout_ms=step_timeout_ms)
         except AppError as e:
             entry["ms"] = int((time.perf_counter() - t0) * 1000)
-            if cfg.get("required", True):
+            if _step_required(cfg):
                 entry["status"] = "failed"
                 entry["error"] = e.message
                 out.append(entry)
@@ -1349,7 +1410,7 @@ async def execute_steps_detailed(
             entry["status"] = "failed"
             entry["error"] = f"{type(e).__name__}: {e}"
             out.append(entry)
-            if cfg.get("required", True):
+            if _step_required(cfg):
                 raise
             entry["status"] = "skipped"
             logging.getLogger(__name__).warning(

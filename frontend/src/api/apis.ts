@@ -20,6 +20,8 @@ export interface ApiStep {
   op_id: number
   required?: boolean
   fallback?: Record<string, unknown> | null
+  /** 本步超时（毫秒）：缺省 10000，后端区间 100~30000 */
+  timeout_ms?: number
 }
 
 export interface ApiItem {

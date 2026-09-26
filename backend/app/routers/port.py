@@ -285,7 +285,11 @@ def _validate_api_steps(
     entry: dict[str, Any], method: str, path: str, field: str,
 ) -> list[dict[str, Any]] | None:
     """校验导入包里 api 级 pre/post_steps：缺省 None； present 则须为
-    元素含 op_id 的列表且上限 10，否则 400（与创建接口 max_length=10 同口径）。"""
+    元素含 op_id 的列表且上限 10，否则 400（与创建接口 max_length=10 同口径）。
+
+    元素里的 timeout_ms 走与创建接口同一区间（100~30000ms 整数），脏值在
+    导入时就拒掉，而不是落库后等执行期静默回落默认值。
+    """
     steps = entry.get(field)
     if steps is None:
         return None
@@ -298,6 +302,16 @@ def _validate_api_steps(
             ErrorCode.BAD_REQUEST,
             f"接口 {method} {path} 的 {field} 非法（须为元素含 op_id 的列表，上限 10）",
         )
+    for idx, s in enumerate(steps, start=1):
+        t = s.get("timeout_ms")
+        if t is None:
+            continue
+        if isinstance(t, bool) or not isinstance(t, int) or not (100 <= t <= 30_000):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"接口 {method} {path} 的 {field} 第 {idx} 步 timeout_ms 非法"
+                "（需为 100~30000 之间的整数毫秒）",
+            )
     return steps
 
 

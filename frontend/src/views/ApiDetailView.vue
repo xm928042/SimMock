@@ -548,7 +548,7 @@ function hasStubChanges(): boolean {
 
 // 接口级前后置：数据由 ApiStepsPane 在模板页签内直接编辑 form.pre_steps/post_steps（同引用，原地变更）
 
-/** 后端步骤归一化：只保留 op_id/required/fallback，其余丢弃 */
+/** 后端步骤归一化：只保留 op_id/required/fallback/timeout_ms，其余丢弃 */
 function normalizeApiSteps(raw: unknown): ApiStep[] {
   if (!Array.isArray(raw)) return []
   const out: ApiStep[] = []
@@ -562,6 +562,10 @@ function normalizeApiSteps(raw: unknown): ApiStep[] {
     if (r.fallback && typeof r.fallback === 'object') {
       step.fallback = { ...(r.fallback as Record<string, unknown>) }
     }
+    // timeout_ms 缺失/脏值不落到 form：交给 ApiStepsPane 按 10s 展示，
+    // 避免把后端回落后的默认值当成用户显式配置存回去
+    const t = Number(r.timeout_ms)
+    if (Number.isFinite(t) && t >= 100 && t <= 30_000) step.timeout_ms = Math.round(t)
     out.push(step)
   }
   return out

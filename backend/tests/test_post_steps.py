@@ -283,26 +283,28 @@ async def test_upsert_updates_existing_var(session):
 
 
 @pytest.mark.asyncio
-async def test_post_budget_timeout_fails(session, monkeypatch):
-    """post 独立预算超时 → 按失败走 post_steps_failed（不 hang 住 mock）。"""
+async def test_post_step_timeout_fails(session, monkeypatch):
+    """单步超时 → 按该步失败规则走 post_steps_failed（不 hang 住 mock）。
+
+    超时不再是整段预算，而是这一步自己的 timeout_ms（这里配 50ms，
+    假执行器睡 0.3s 再抛超时，模拟驱动侧行为）。
+    """
     import asyncio as _asyncio
 
-    import app.routers.mock as _mock
     import app.services.step_runner as _sr
 
-    async def _slow(op, ds, binds=None):
+    async def _slow(op, ds, binds=None, *, timeout_ms=None):
         await _asyncio.sleep(0.3)
-        return {"rows": [], "row_count": 0}
+        raise _sr.AppError(_sr.ErrorCode.BAD_REQUEST, "查询超时（0.05s）")
 
     monkeypatch.setattr(_sr, "execute_operation", _slow)
-    monkeypatch.setattr(_mock, "POST_STEPS_BUDGET_MS", 50)
     _, p = await _seed(session, "budget")
     op = BankOperation(project_id=p.id, name="慢操作", op_type="http_request",
                        http_method="GET", http_url="http://example.com/")
     session.add(op)
     await session.commit()
     await session.refresh(op)
-    api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
+    api = await _seed_api(session, p, post_steps=[{"op_id": op.id, "timeout_ms": 50}])
     await _seed_example(session, api)
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
@@ -311,31 +313,90 @@ async def test_post_budget_timeout_fails(session, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pre_budget_timeout_fails(session, monkeypatch):
-    """前置独立预算超时 → 按失败走 pre_steps_failed（不 hang 住 mock）。"""
+async def test_pre_step_timeout_fails(session, monkeypatch):
+    """前置单步超时 → 按失败走 pre_steps_failed（不 hang 住 mock）。"""
     import asyncio as _asyncio
 
-    import app.routers.mock as _mock
     import app.services.step_runner as _sr
 
-    async def _slow(op, ds, binds=None):
+    async def _slow(op, ds, binds=None, *, timeout_ms=None):
         await _asyncio.sleep(0.3)
-        return {"rows": [], "row_count": 0}
+        raise _sr.AppError(_sr.ErrorCode.BAD_REQUEST, "查询超时（0.05s）")
 
     monkeypatch.setattr(_sr, "execute_operation", _slow)
-    monkeypatch.setattr(_mock, "PRE_STEPS_BUDGET_MS", 50)
     _, p = await _seed(session, "prebudget")
     op = BankOperation(project_id=p.id, name="慢前置", op_type="http_request",
                        http_method="GET", http_url="http://example.com/")
     session.add(op)
     await session.commit()
     await session.refresh(op)
-    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id, "timeout_ms": 50}])
     await _seed_example(session, api)
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 500
     assert r.json()["error"] == "pre_steps_failed"
+
+
+@pytest.mark.asyncio
+async def test_steps_have_no_shared_phase_budget(session, monkeypatch):
+    """多步慢前置不再被整段预算腰斩：每步只受自己的 timeout_ms 约束。
+
+    0037 之前这里有 PRE_STEPS_BUDGET_MS=5000 的 wait_for 包着整段；
+    现在按步计时，2 步各睡 0.2s（合计 0.4s）都能跑完，捕获照常进模板。
+    """
+    import asyncio as _asyncio
+
+    import app.services.step_runner as _sr
+
+    seen: list[int | None] = []
+
+    async def _slow(op, ds, binds=None, *, timeout_ms=None):
+        seen.append(timeout_ms)
+        await _asyncio.sleep(0.2)
+        return {"v": 1}
+
+    monkeypatch.setattr(_sr, "execute_operation", _slow)
+    u, p = await _seed(session, "nobudget")
+    d1, op1 = await _seed_sqlite_op(session, p, name="慢1")
+    d2, op2 = await _seed_sqlite_op(session, p, name="慢2")
+    for o in (op1, op2):
+        o.capture_rules = [{"var": f"v{o.id}", "path": "$.v"}]
+    await session.commit()
+    api = await _seed_api(session, p, pre_steps=[
+        {"op_id": op1.id, "timeout_ms": 5000},
+        {"op_id": op2.id, "timeout_ms": 5000},
+    ])
+    await _seed_example(session, api, body='{"a": "${vars.bank.v' + str(op1.id) + '}"}')
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    # 每步拿到的都是自己配置的超时，没有共享的 5s 整段线
+    assert seen == [5000, 5000]
+
+
+@pytest.mark.asyncio
+async def test_step_timeout_default_10s(session, monkeypatch):
+    """没配 timeout_ms 的存量步骤 → 10s 缺省，且不再读 op 自身的 timeout_ms。"""
+    import app.services.step_runner as _sr
+
+    seen: list[int | None] = []
+
+    async def _ok(op, ds, binds=None, *, timeout_ms=None):
+        seen.append(timeout_ms)
+        return {"v": 1}
+
+    monkeypatch.setattr(_sr, "execute_operation", _ok)
+    u, p = await _seed(session, "stepdefault")
+    _, op = await _seed_sqlite_op(session, p, name="默认超时")
+    op.timeout_ms = 500  # 操作自身的老配置：挂在步骤上时应被步骤缺省 10s 覆盖
+    await session.commit()
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    assert seen == [10_000]
 
 
 @pytest.mark.asyncio
@@ -588,7 +649,10 @@ async def test_post_large_json_body_truncated(session):
 
 @pytest.mark.asyncio
 async def test_total_warn_logged(session, monkeypatch, caplog):
-    """前后置+渲染合计超预算 → warning（仅记录，不拦截，响应照常）。"""
+    """前后置+渲染合计超慢请求线 → warning（仅记录，不拦截，响应照常）。
+
+    这条线是排障线索，不是超时上限：每步超时由步骤自己的 timeout_ms 管。
+    """
     import app.routers.mock as _mock
 
     monkeypatch.setattr(_mock, "STEPS_TOTAL_WARN_MS", -1)
@@ -599,7 +663,8 @@ async def test_total_warn_logged(session, monkeypatch, caplog):
         async with _client() as c:
             r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 200, r.text
-    assert "超预算" in caplog.text
+    assert "超慢请求线" in caplog.text
+    assert "仅记录，不拦截" in caplog.text
 
 
 def test_response_placeholder_variants():
@@ -636,7 +701,7 @@ async def test_executor_unexpected_exception_paths(monkeypatch):
     from app.services import step_runner
     from app.services.step_runner import execute_steps_detailed
 
-    async def boom(op, ds, binds=None):
+    async def boom(op, ds, binds=None, *, timeout_ms=None):
         raise RuntimeError("crashed")
 
     monkeypatch.setattr(step_runner, "execute_operation", boom)
