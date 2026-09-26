@@ -205,10 +205,9 @@
              <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('path')"><el-icon><plus /></el-icon>添加 Path</el-button>
            </div>
            <div v-else class="ee-match-empty">当前接口无路径参数</div>
-           <!-- Path 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+           <!-- Path 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
            <div v-show="hasHiddenPathConditions" class="ee-body-hidden-warn">
              <span>当前接口 path 里没有 {"{param}"} 占位，此处 {{ matchConditions.path.length }} 条 Path 条件会导致匹配失败</span>
-             <el-button v-if="!readonly" link type="danger" size="small" @click="clearPathConditions">清除</el-button>
            </div>
            </div>
 
@@ -260,10 +259,9 @@
              <el-button v-if="!readonly" size="small" class="ee-match-add" @click="addMatchCondition('body')"><el-icon><plus /></el-icon>添加 Body 匹配</el-button>
             </div>
            <div v-else class="ee-match-empty">当前接口一般不带请求体</div>
-           <!-- Body 组隐藏但有存量条件：提示不生效，可一键清除（不自动删，防误伤） -->
+           <!-- Body 组隐藏但有存量条件：只提示不生效（不自动删，防误伤；逐条用行尾删除键清理） -->
            <div v-show="hasHiddenBodyConditions" class="ee-body-hidden-warn">
              <span>{{ (apiMethod || 'GET').toUpperCase() }} 请求一般不带 body，此处 {{ matchConditions.body.length }} 条 Body 条件会导致匹配失败</span>
-             <el-button v-if="!readonly" link type="danger" size="small" @click="clearBodyConditions">清除</el-button>
            </div>
            </div>
 
@@ -372,11 +370,6 @@
             <el-tooltip content="试一试：自动预填匹配条件与模板所需参数，再发送真实请求" placement="top">
               <el-button size="small" link class="ee-code-action" @click="onOpenTry">
                 <el-icon><cpu /></el-icon>
-              </el-button>
-            </el-tooltip>
-            <el-tooltip v-if="!readonly" content="删除模板：清空响应模板内容（需二次确认）" placement="top">
-              <el-button size="small" class="ee-code-action mp-icon-danger" link aria-label="清空响应模板内容" @click="onClearTemplate">
-                <el-icon><delete /></el-icon>
               </el-button>
             </el-tooltip>
           </template>
@@ -740,20 +733,6 @@ function openPreviewNewWindow() {
   window.setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 
-/** 删除模板：二次确认后置空（ElMessageBox.confirm；保存后才真正落库） */
-async function onClearTemplate() {
-  if (props.readonly) return
-  try {
-    await ElMessageBox.confirm(
-      '确认清空响应模板？清空后需保存才生效，历史版本中仍可找回。',
-      '删除模板',
-      { type: 'warning', confirmButtonText: '确认清空', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-  onResponseBodyChange('')
-}
 const functionVisible = ref(false)
 const tryVisible = ref(false)
 const aiVisible = ref(false)
@@ -1149,15 +1128,10 @@ function removeMatchCondition(type: MatchGroup, idx: number) {
 const canHaveBody = computed(() =>
   !['GET', 'HEAD', 'DELETE', 'OPTIONS'].includes((props.apiMethod || 'GET').toUpperCase()),
 )
-/** Body 组被隐藏但还有存量条件：提示不生效，可一键清除 */
+/** Body 组被隐藏但还有存量条件：提示不生效（不自动删，需逐条清理） */
 const hasHiddenBodyConditions = computed(() =>
   !canHaveBody.value && matchConditions.value.body.length > 0,
 )
-function clearBodyConditions() {
-  matchConditions.value.body = []
-  syncMatchConditionsToForm()
-}
-
 /** 路由模式：all=全部满足（默认），any=任一满足 */
 const matchMode = computed<'all' | 'any'>({
   get: () => (form.match_mode === 'any' ? 'any' : 'all'),
@@ -1177,10 +1151,6 @@ const hasPathParams = computed(() => apiPathParams.value.length > 0)
 const hasHiddenPathConditions = computed(() =>
   !hasPathParams.value && matchConditions.value.path.length > 0,
 )
-function clearPathConditions() {
-  matchConditions.value.path = []
-  syncMatchConditionsToForm()
-}
 function pathParamSuggestions(query: string, cb: (results: { value: string }[]) => void) {
   const all = apiPathParams.value.map((p) => ({ value: p }))
   const q = query.toLowerCase()
