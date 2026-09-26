@@ -82,7 +82,7 @@
       </header>
 
       <template v-if="rawMode">
-        <pre class="raw-box">{{ JSON.stringify(detail, null, 2) }}</pre>
+        <body-preview-box :text="JSON.stringify(detail, null, 2)" format="auto" max-height="480px" />
       </template>
 
       <template v-else>
@@ -501,21 +501,10 @@ const BodyView = defineComponent({
   margin-bottom: 4px;
 }
 
-/* Body 深底盒子已由 BodyPreviewBox 统一提供（原 :deep(.body-wrap) / :deep(.body-box)
- * 随组件换掉一并删除：盒子自带 #262626 底、边框、圆角与 #d4d4d4 正文色） */
+/* Body 深底盒子与「原始 JSON」盒子均已由 BodyPreviewBox 统一提供
+ * （原 :deep(.body-wrap) / :deep(.body-box) / .raw-box 随组件换掉一并删除：
+ *   盒子自带 #262626 底、边框、圆角与 #d4d4d4 正文色） */
 
-.raw-box {
-  background: #1e1e1e;
-  color: #d4d4d4;
-  padding: 10px 12px;
-  border-radius: 12px;
-  font-size: 12.5px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 480px;
-  overflow: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
 :deep(.ld-body-head) {
   display: flex;
   align-items: center;
