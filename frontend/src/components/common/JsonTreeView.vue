@@ -41,6 +41,16 @@
         </span>
       </div>
     </div>
+    <!-- 纯文本也走行号版式：行号列与树同宽对齐，着色沿用整块 highlightBody 的结果。
+         行内不用 .jt-code（它是 display:flex，v-html 里的文本节点会变成 flex item
+         而不按行内流排）；单独一个块级 span 承接，行内换行行为不变。 -->
+    <div v-else-if="textLines.kind === 'lines'" class="jtree-body">
+      <div v-for="(line, i) in textLines.lines" :key="i" class="jt-line">
+        <span class="jt-gutter"><span class="jt-no" /></span>
+        <span class="jt-fold" />
+        <span class="jt-text-line" v-html="line" />
+      </div>
+    </div>
     <pre v-else class="jtree-fallback" v-html="fallbackHtml"></pre>
   </div>
 </template>
@@ -48,7 +58,7 @@
 <script setup lang="ts">
 import { computed, h, ref, watch, type VNode } from 'vue'
 
-import { highlightBody, sliceForPreview } from '@/utils/highlight'
+import { highlightBody, sliceForPreview, textLinesForPreview } from '@/utils/highlight'
 
 const props = withDefaults(
   defineProps<{
@@ -176,6 +186,8 @@ const treeKind = computed<'json' | 'xml' | 'text'>(() => {
 })
 const fallbackSlice = computed(() => sliceForPreview(props.text))
 const fallbackHtml = computed(() => highlightBody(fallbackSlice.value.text))
+/** 纯文本分支的切行结果：lines 走行号版式，empty/too-many 退回单块 <pre> */
+const textLines = computed(() => textLinesForPreview(fallbackHtml.value))
 
 // ---------------------------------------------------------------------------
 // 安全上限（对抗 XML 炸弹 / 深递归 / 宽包）：超限不抛错，显式提示 + 退化
@@ -507,6 +519,9 @@ const note = computed<string | null>(() => {
     ? '内容过大（超过 1MB），仅显示前 200KB 原文'
     : '内容过大（超过 1MB），仅原文展示'
   if (treeKind.value !== 'text' && lines.value === null) return '结构过深或解析异常，仅原文展示'
+  if (textLines.value.kind === 'too-many') {
+    return `行数过多（${textLines.value.count} 行），仅原文展示`
+  }
   if (overCap.value) {
     const n = nodeCount.value
     return Number.isFinite(n) ? `节点过多（${n}），已自动收起，可逐层展开` : '节点过多，已自动收起，可逐层展开'
@@ -642,6 +657,8 @@ const note = computed<string | null>(() => {
   white-space: pre-wrap;
   word-break: break-all;
 }
+/* 纯文本行：占满剩余宽度，行内流由 .jtree-body 的 pre-wrap + break-all 决定 */
+.jt-text-line { flex: 1; min-width: 0; }
 .jtree-fallback :deep(.jk-key) { color: #9cdcfe; }
 .jtree-fallback :deep(.jk-str) { color: #ce9178; }
 .jtree-fallback :deep(.jk-num) { color: #b5cea8; }
