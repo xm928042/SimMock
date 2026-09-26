@@ -14,7 +14,13 @@ import app.models  # noqa: F401  populate metadata
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers 必须显式关掉：fileConfig 默认 True，会把
+    # alembic.ini [loggers] keys（root/sqlalchemy/alembic）里没列到的 logger
+    # 全部置 disabled。app.routers.mock 等应用 logger 不在名单里，一旦迁移在
+    # 同一进程内跑过（管理命令、测试夹具），这些 logger 就永久失声——
+    # 实测表现为 test_post_steps 的 3 个 caplog 断言在整文件单跑时通过、
+    # 排在 test_migrations 之后跑就全空（assert '回落' in ''）。
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 config.set_main_option("sqlalchemy.url", get_settings().db_url)
 target_metadata = Base.metadata
 
