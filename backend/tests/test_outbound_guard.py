@@ -1,0 +1,489 @@
+"""出站守门单测：DB/redis 连接与 sqlite 路径的口径。
+
+分三层覆盖：
+1. 纯函数口径（assert_host_allowed / assert_sqlite_path_allowed）——不碰 DB/网络，
+   是"两套门口径必须一致"的防回归锚点；
+2. step_runner 接入（_assert_datasource_outbound）——证明守门真的在建连前拦住，
+   且只在私网/越界时拦，不误伤公网与 :memory:；
+3. 策略读取端到端（is_db_private_allowed 等）——只在 MySQL 下跑，见 needs_mysql。
+"""
+
+import os
+
+import pytest
+
+from app.services.outbound_guard import (
+    OutboundBlocked,
+    assert_host_allowed,
+    assert_sqlite_path_allowed,
+)
+
+
+@pytest.mark.parametrize("host,port", [
+    ("127.0.0.1", 3306),
+    ("10.0.0.5", 5432),
+    ("192.168.1.1", 6379),
+    ("169.254.169.254", 80),      # 云元数据
+    ("localhost", 3306),
+    ("::1", 3306),
+])
+def test_private_host_blocked_when_switch_off(host, port):
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed(host, port, allow_private=False, allowlist=[])
+
+
+def test_public_host_allowed_when_switch_off():
+    assert_host_allowed("8.8.8.8", 3306, allow_private=False, allowlist=[])
+
+
+def test_private_allowed_when_switch_on():
+    """开关打开 = 放行进入白名单判定；名单命中才真放行。"""
+    assert_host_allowed("10.0.0.5", 3306, allow_private=True, allowlist=["10.0.0.5"])
+
+
+def test_private_still_blocked_when_switch_on_but_not_listed():
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("10.0.0.5", 3306, allow_private=True, allowlist=[])
+
+
+def test_cidr_in_allowlist():
+    assert_host_allowed("10.0.0.7", 3306, allow_private=True, allowlist=["10.0.0.0/8"])
+
+
+def test_unresolvable_host_blocked():
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("no-such-host.invalid", 3306, allow_private=False, allowlist=[])
+
+
+def test_sqlite_path_unrestricted_when_dir_empty():
+    """2A 决策：默认不限制，只告警。"""
+    assert_sqlite_path_allowed("/etc/passwd", data_dir="")   # 不抛
+
+
+def test_sqlite_path_confined_when_dir_set(tmp_path):
+    assert_sqlite_path_allowed(str(tmp_path / "a.db"), data_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "/Users/x/.ssh/id_rsa"])
+def test_sqlite_path_blocked_outside_dir(path, tmp_path):
+    with pytest.raises(OutboundBlocked):
+        assert_sqlite_path_allowed(path, data_dir=str(tmp_path))
+
+
+def test_sqlite_traversal_blocked(tmp_path):
+    with pytest.raises(OutboundBlocked):
+        assert_sqlite_path_allowed(str(tmp_path / ".." / ".." / "etc" / "passwd"),
+                                   data_dir=str(tmp_path))
+
+
+def test_sqlite_memory_allowed_even_when_dir_set(tmp_path):
+    assert_sqlite_path_allowed(":memory:", data_dir=str(tmp_path))
+
+
+# ---------------------------------------------------------------------------
+# 边界用例（超出上表的等价类/边界值）
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("host", [
+    "0.0.0.5",        # 0.0.0.0/8 unspecified
+    "100.64.0.1",     # CGNAT
+    "192.0.2.1",      # 文档段 TEST-NET-1
+    "198.18.0.1",     # 基准测试段
+    "172.16.0.1",     # RFC1918 下界
+    "fe80::1",        # IPv6 link-local
+    "2001:db8::1",    # IPv6 文档段
+])
+def test_reserved_and_documentation_nets_blocked(host):
+    """守门口径必须与 http_fns._PRIVATE_NETS 覆盖同一批段，否则两套门会漂移。"""
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed(host, 3306, allow_private=False, allowlist=[])
+
+
+def test_gate_verdicts_match_http_fns_is_private():
+    """口径锚点：http_fns._is_private 判私网的每个 host，本守门也必须判私网。
+
+    逐条对拍而不是抄一份网段表——网段表只有一处（_PRIVATE_NETS），
+    这里锁的是"两套门对同一批 host 的结论一致"。
+    """
+    from app.template.functions.http_fns import _is_private
+
+    for host in ("127.0.0.1", "10.1.2.3", "172.31.255.254", "192.168.0.1",
+                 "169.254.1.1", "0.0.0.1", "100.127.255.254", "::1",
+                 "fc00::1", "fe80::1", "8.8.8.8", "1.1.1.1"):
+        blocked = False
+        try:
+            assert_host_allowed(host, 3306, allow_private=False, allowlist=[])
+        except OutboundBlocked:
+            blocked = True
+        assert blocked is _is_private(host), f"{host} 两套门口径不一致"
+
+
+def test_public_host_allowed_when_switch_on_with_unrelated_allowlist():
+    """开关打开不改变公网判定：名单为空也应放行公网（名单只管私网）。"""
+    assert_host_allowed("8.8.8.8", 3306, allow_private=True, allowlist=[])
+    assert_host_allowed("8.8.8.8", 3306, allow_private=True, allowlist=["10.0.0.0/8"])
+
+
+def test_switch_on_allowlist_does_not_open_other_private_hosts():
+    """名单只放行自己那一条：同网段的另一台私网主机仍拒（防"一个入口开全段"）。"""
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("10.0.0.6", 3306, allow_private=True, allowlist=["10.0.0.5"])
+
+
+def test_port_not_part_of_decision():
+    """端口不参与判定：同一主机的任意端口结论一致（名单不是端口清单）。"""
+    for port in (0, 3306, 65535):
+        assert_host_allowed("8.8.8.8", port, allow_private=False, allowlist=[])
+        with pytest.raises(OutboundBlocked):
+            assert_host_allowed("127.0.0.1", port, allow_private=False, allowlist=[])
+
+
+def test_empty_host_blocked():
+    """空主机不得因"解析不出来"而被当公网放行（fail-closed）。"""
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("", 3306, allow_private=False, allowlist=[])
+
+
+def test_empty_allowlist_and_switch_on_still_blocks_private():
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("10.0.0.5", 3306, allow_private=True, allowlist=[])
+
+
+def test_allowlist_entry_without_matching_prefix_not_a_hit():
+    """CIDR 边界：条目 10.0.0.0/24 不得放行 10.0.1.5（网段包含，不是前缀字符串）。"""
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("10.0.1.5", 3306, allow_private=True, allowlist=["10.0.0.0/24"])
+    assert_host_allowed("10.0.0.255", 3306, allow_private=True, allowlist=["10.0.0.0/24"])
+
+
+def test_ipv6_cidr_allowlist_hit():
+    assert_host_allowed("fc00::5", 3306, allow_private=True, allowlist=["fc00::/7"])
+
+
+def test_sqlite_empty_path_allowed():
+    """空 database_name 走内存库（见 _run_sqlite_query 的 ":memory:" 兜底），不该拦。"""
+    assert_sqlite_path_allowed("", data_dir="/var/lib/mockapi/sqlite")
+
+
+def test_sqlite_sibling_dir_with_shared_prefix_blocked(tmp_path):
+    """`/tmp/data_evil` 不是 `/tmp/data` 的子目录：纯 startswith(无分隔符) 会漏放。"""
+    root = tmp_path / "data"
+    root.mkdir()
+    evil = tmp_path / "data_evil"
+    evil.mkdir()
+    with pytest.raises(OutboundBlocked):
+        assert_sqlite_path_allowed(str(evil / "x.db"), data_dir=str(root))
+    assert_sqlite_path_allowed(str(root / "x.db"), data_dir=str(root))
+
+
+def test_sqlite_dir_itself_blocked(tmp_path):
+    """data_dir 本身不是 sqlite 文件：指向目录应拒（避免把目录当库打开的怪癖）。"""
+    with pytest.raises(OutboundBlocked):
+        assert_sqlite_path_allowed(str(tmp_path), data_dir=str(tmp_path))
+
+
+def test_sqlite_traversal_inside_dir_resolves_back_in(tmp_path):
+    """`data/../data/a.db` 归一化后仍在目录内：收敛按解析后路径判，不按字符串前缀。"""
+    path = str(tmp_path / "sub" / ".." / "a.db")
+    assert_sqlite_path_allowed(path, data_dir=str(tmp_path))
+
+
+def test_sqlite_symlink_escape_blocked(tmp_path):
+    """目录内的软链指向目录外：靠字符串前缀判会漏放，必须按 resolve 后的真实路径判。"""
+    root = tmp_path / "data"
+    root.mkdir()
+    outside = tmp_path / "secret.db"
+    outside.write_text("x")
+    (root / "sneaky.db").symlink_to(outside)
+    with pytest.raises(OutboundBlocked):
+        assert_sqlite_path_allowed(str(root / "sneaky.db"), data_dir=str(root))
+
+
+def test_sqlite_trailing_slash_data_dir_still_confines(tmp_path):
+    """data_dir 带结尾斜杠（配置里很常见）不能把判定废掉。"""
+    assert_sqlite_path_allowed(
+        str(tmp_path / "a.db"), data_dir=str(tmp_path) + "/")
+
+
+def test_sqlite_path_with_embedded_nul_blocked_not_500(tmp_path):
+    """内嵌 NUL 让 Path 抛 ValueError：必须转 400，不能逃成 500（成员可填此值）。"""
+    with pytest.raises(OutboundBlocked):
+        assert_sqlite_path_allowed(str(tmp_path / "a\x00.db") + "/../../etc", data_dir=str(tmp_path))
+
+
+async def test_step_sqlite_nul_path_becomes_app_error(monkeypatch, tmp_path):
+    """接入层同样：脏路径只应是 400，不能让 ValueError 逃出 run_db_query。"""
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], str(tmp_path)))
+    with pytest.raises(sr.AppError) as ei:
+        await sr.run_db_query(
+            _DS("sqlite", "localhost", None, str(tmp_path) + "/a\x00.db"),
+            "SELECT 1", 1000, 1)
+    assert ei.value.status == 400
+    assert "不可解析" in ei.value.message
+
+
+# ---------------------------------------------------------------------------
+# step_runner 接入层
+# ---------------------------------------------------------------------------
+class _DS:
+    """轻量数据源替身（免 DB 落库）。"""
+
+    def __init__(self, db_type="mysql", host="10.0.0.5", port=3306, database_name="demo"):
+        self.id = 1
+        self.db_type = db_type
+        self.host = host
+        self.port = port
+        self.database_name = database_name
+
+
+async def test_step_query_blocked_before_connect(monkeypatch):
+    """守门拦下私网源时，驱动一个都不能被 import/构造（拦在建连之前）。"""
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], ""))
+    with pytest.raises(sr.AppError) as ei:
+        await sr.run_db_query(_DS(), "SELECT 1", 1000, 1)
+    assert ei.value.status == 400
+    assert "私网" in ei.value.message
+
+
+async def test_step_write_blocked_before_connect(monkeypatch):
+    """写路径同守同门：只守住读会等于把只读闸门作废。"""
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], ""))
+    with pytest.raises(sr.AppError) as ei:
+        await sr.run_db_write(_DS(), "UPDATE t SET a=1", 1000)
+    assert ei.value.status == 400
+    assert "私网" in ei.value.message
+
+
+async def test_step_redis_blocked_when_switch_off(monkeypatch):
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], ""))
+    with pytest.raises(sr.AppError) as ei:
+        await sr.run_db_query(_DS("redis", "127.0.0.1", 6379), "GET k", 1000, 1)
+    assert ei.value.status == 400
+    assert "私网" in ei.value.message
+
+
+async def test_step_public_host_passes_gate(monkeypatch):
+    """公网源过门后落到既有连接体（此处只验守门不误伤，用例会真去连故打桩驱动）。"""
+    from unittest import mock
+
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], ""))
+    with mock.patch.object(sr, "_run_mysql_query", return_value={"rows": [], "row_count": 0}) as m:
+        r = await sr.run_db_query(_DS(host="8.8.8.8"), "SELECT 1", 1000, 1)
+    assert r == {"rows": [], "row_count": 0}
+    assert m.call_count == 1
+
+
+async def test_step_allowlisted_private_passes_gate(monkeypatch):
+    from unittest import mock
+
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (True, ["10.0.0.0/8"], ""))
+    with mock.patch.object(sr, "_run_mysql_query", return_value={"rows": [], "row_count": 0}) as m:
+        await sr.run_db_query(_DS(), "SELECT 1", 1000, 1)
+    assert m.call_count == 1
+
+
+async def test_step_sqlite_path_outside_dir_blocked(monkeypatch):
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], "/var/lib/mockapi/sqlite"))
+    with pytest.raises(sr.AppError) as ei:
+        await sr.run_db_query(
+            _DS("sqlite", "localhost", None, "/etc/passwd"), "SELECT 1", 1000, 1)
+    assert ei.value.status == 400
+    assert "越出数据目录" in ei.value.message
+
+
+async def test_step_sqlite_host_not_judged(monkeypatch, tmp_path):
+    """sqlite 只看路径不看 host：host 写 10.0.0.5 的 sqlite 源不该被主机门误伤。"""
+    from unittest import mock
+
+    from app.services import step_runner as sr
+
+    db = tmp_path / "a.db"
+    monkeypatch.setattr(
+        sr, "_db_outbound_policy", lambda: (False, [], str(tmp_path)))
+    with mock.patch.object(sr, "_run_sqlite_query", return_value={"rows": [], "row_count": 0}) as m:
+        await sr.run_db_query(_DS("sqlite", "10.0.0.5", None, str(db)), "SELECT 1", 1000, 1)
+    assert m.call_count == 1
+
+
+async def test_mysql_database_name_looking_like_path_is_not_path_gated(monkeypatch):
+    """跨协议字段串扰（反向）：mysql 的 database_name 是库名不是路径，不该被路径门拦。"""
+    from unittest import mock
+
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(
+        sr, "_db_outbound_policy", lambda: (False, [], "/var/lib/mockapi/sqlite"))
+    with mock.patch.object(sr, "_run_mysql_query", return_value={"rows": [], "row_count": 0}) as m:
+        await sr.run_db_query(_DS("mysql", "8.8.8.8", 3306, "/etc/passwd"), "SELECT 1", 1000, 1)
+    assert m.call_count == 1
+
+
+async def test_step_blank_host_judged_as_loopback(monkeypatch):
+    """host 留空按驱动的环回兜底判（redis 客户端就是这么连的），不因"空"而放行。"""
+    from app.services import step_runner as sr
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], ""))
+    with pytest.raises(sr.AppError) as ei:
+        await sr.run_db_query(_DS("redis", "", None), "GET k", 1000, 1)
+    assert ei.value.status == 400
+    assert "私网" in ei.value.message
+
+
+async def test_step_uses_to_thread_for_policy_read(monkeypatch):
+    """策略读是同步短会话，必须离开事件循环（否则一次 DB 往返卡住整个 loop）。"""
+    import threading
+
+    from app.services import step_runner as sr
+
+    seen: list[str] = []
+
+    def _policy():
+        seen.append(threading.current_thread().name)
+        return False, [], ""
+
+    monkeypatch.setattr(sr, "_db_outbound_policy", _policy)
+    with pytest.raises(sr.AppError):
+        await sr.run_db_query(_DS(), "SELECT 1", 1000, 1)
+    assert seen, "策略读取函数未被调用"
+    assert threading.current_thread().name not in seen, "策略读取跑在事件循环线程上"
+
+
+# ---------------------------------------------------------------------------
+# 策略读取端到端（同步短会话需 MySQL：sqlite :memory: 跨连接不共享）
+# ---------------------------------------------------------------------------
+needs_mysql = pytest.mark.skipif(
+    os.environ.get("MOCKAPI_DB_URL", "").startswith("mysql") is False,
+    reason="同步短会话直读需 MySQL（sqlite :memory: 跨连接不共享）",
+)
+
+
+def _clear_sync_engine():
+    """同步引擎池持有 MySQL 连接会挡住后续测试的 DDL：主动释放。"""
+    from app.template.functions import http_fns as _hf
+
+    eng, _hf._sync_engine = _hf._sync_engine, None
+    if eng is not None:
+        eng.dispose()
+
+
+@needs_mysql
+async def test_db_policy_readers_end_to_end(session, monkeypatch):
+    """库里已保存优先于环境变量；未保存走环境变量。"""
+    from app.config import get_settings as _gs
+    from app.services.outbound_guard import (
+        get_db_allowlist, get_sqlite_data_dir, is_db_private_allowed,
+    )
+    from app.services.system_settings import set_setting
+
+    for var in ("MOCKAPI_DB_ALLOW_PRIVATE", "MOCKAPI_DB_ALLOWLIST",
+                "MOCKAPI_SQLITE_DATA_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    _gs.cache_clear()
+    try:
+        # 安全默认：开关关、名单空、目录空
+        assert is_db_private_allowed() is False
+        assert get_db_allowlist() == []
+        assert get_sqlite_data_dir() == ""
+
+        # 未保存 → 环境变量兜底
+        monkeypatch.setenv("MOCKAPI_DB_ALLOW_PRIVATE", "1")
+        monkeypatch.setenv("MOCKAPI_DB_ALLOWLIST", "127.0.0.1,10.0.0.0/8")
+        monkeypatch.setenv("MOCKAPI_SQLITE_DATA_DIR", "/var/lib/mockapi/sqlite")
+        _gs.cache_clear()
+        assert is_db_private_allowed() is True
+        assert get_db_allowlist() == ["127.0.0.1", "10.0.0.0/8"]
+        assert get_sqlite_data_dir() == "/var/lib/mockapi/sqlite"
+
+        # 库值优先
+        await set_setting(session, "db_allow_private", "false", None)
+        await set_setting(session, "db_allowlist", "192.168.1.50", None)
+        await set_setting(session, "sqlite_data_dir", "/srv/db", None)
+        assert is_db_private_allowed() is False
+        assert get_db_allowlist() == ["192.168.1.50"]
+        assert get_sqlite_data_dir() == "/srv/db"
+    finally:
+        _gs.cache_clear()
+        _clear_sync_engine()
+
+
+async def test_db_policy_readers_env_fallback_when_unstored(monkeypatch):
+    """库读不到值（非异常，是"未保存"）时沿用环境变量兜底。"""
+    from app.config import get_settings as _gs
+    from app.services import outbound_guard as og
+
+    monkeypatch.setattr(og, "_read_setting_sync", lambda k: None)
+    monkeypatch.setenv("MOCKAPI_DB_ALLOW_PRIVATE", "true")
+    monkeypatch.setenv("MOCKAPI_DB_ALLOWLIST", "127.0.0.1")
+    monkeypatch.setenv("MOCKAPI_SQLITE_DATA_DIR", "/srv/db")
+    _gs.cache_clear()
+    try:
+        assert og.is_db_private_allowed() is True
+        assert og.get_db_allowlist() == ["127.0.0.1"]
+        assert og.get_sqlite_data_dir() == "/srv/db"
+    finally:
+        _gs.cache_clear()
+
+
+async def test_db_policy_readers_fail_closed_on_missing_value(monkeypatch):
+    """库未保存且无环境变量：开关按关（拦），目录按不限制（不打断内存 sqlite）。"""
+    from app.config import get_settings as _gs
+    from app.services import outbound_guard as og
+
+    monkeypatch.setattr(og, "_read_setting_sync", lambda k: None)
+    for var in ("MOCKAPI_DB_ALLOW_PRIVATE", "MOCKAPI_DB_ALLOWLIST",
+                "MOCKAPI_SQLITE_DATA_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    _gs.cache_clear()
+    assert og.is_db_private_allowed() is False
+    assert og.get_db_allowlist() == []
+    assert og.get_sqlite_data_dir() == ""
+
+
+async def test_db_policy_reader_raises_still_fails_closed(monkeypatch):
+    """读设置抛异常（如表缺失/连接断）不得逃逸成 500：按"最严"落。"""
+    from app.services import outbound_guard as og
+
+    def _boom(key):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(og, "_read_setting_sync", _boom)
+    assert og.is_db_private_allowed() is False
+    assert og.get_db_allowlist() == []
+    assert og.get_sqlite_data_dir() == ""
+
+
+async def test_db_allowlist_tolerates_illegal_entries(monkeypatch):
+    """判定时刻容错：非法条目跳过不整单拒绝（与 HTTP 名单同口径）。"""
+    from app.services import outbound_guard as og
+
+    monkeypatch.setattr(og, "_read_setting_sync", lambda k: "127.0.0.1, nope!!!,10.0.0.0/8")
+    assert og.get_db_allowlist() == ["127.0.0.1", "10.0.0.0/8"]
+
+
+async def test_setting_defs_registered_with_expected_shape():
+    """三项注册齐全、默认安全（开关关/名单空/目录空）、归在「出站安全」。"""
+    from app.services.system_settings import SETTING_DEFS
+
+    assert SETTING_DEFS["db_allow_private"]["type"] == "bool"
+    assert SETTING_DEFS["db_allow_private"]["default"] == "false"
+    assert SETTING_DEFS["db_allowlist"]["type"] == "str"
+    assert SETTING_DEFS["db_allowlist"]["default"] == ""
+    assert SETTING_DEFS["sqlite_data_dir"]["type"] == "str"
+    assert SETTING_DEFS["sqlite_data_dir"]["default"] == ""
+    for key in ("db_allow_private", "db_allowlist", "sqlite_data_dir"):
+        meta = SETTING_DEFS[key]
+        assert meta["group"] == "出站安全", key
+        assert meta["label"] and meta["description"], key

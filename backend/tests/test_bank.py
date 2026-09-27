@@ -943,7 +943,9 @@ async def test_write_pg_path_via_fake_driver(monkeypatch):
             return _FakeConn()
 
     monkeypatch.setitem(_sys.modules, "asyncpg", _FakePg)
-    ds = DataSource(project_id=1, name="pg", db_type="postgres", host="h",
+    # host 用公网字面量：出站守门会拦私网与不可解析的主机，而这组用例
+    # 验的是 pg 写路径的状态串解析，守卫不该抢戏
+    ds = DataSource(project_id=1, name="pg", db_type="postgres", host="8.8.8.8",
                     port=5432, database_name="d", username="u",
                     password_enc=encrypt_secret("p"))
     r = await _sr.run_db_write(ds, "UPDATE t SET a=1 WHERE id=1", 5000)
@@ -1113,7 +1115,8 @@ async def test_write_driver_error_branches(monkeypatch):
     from app.services.secret_box import encrypt_secret
 
     def _ds(dbtype):
-        return DataSource(project_id=1, name="x", db_type=dbtype, host="h",
+        # 同上：host 必须是公网字面量，否则出站守门先拦下，测不到驱动分支
+        return DataSource(project_id=1, name="x", db_type=dbtype, host="8.8.8.8",
                           port=1, database_name="d", username="u",
                           password_enc=encrypt_secret("p"))
 
@@ -1299,7 +1302,9 @@ async def test_write_pg_missing_driver_and_app_error(monkeypatch):
     from app.services.secret_box import encrypt_secret
 
     def _ds():
-        return DataSource(project_id=1, name="x", db_type="postgres", host="h",
+        # host 用公网字面量：出站守门会拦私网与不可解析的主机，而这组用例
+        # 验的是"驱动分支"，守卫放行后不该抢戏。用字面量也免掉 DNS 解析。
+        return DataSource(project_id=1, name="x", db_type="postgres", host="8.8.8.8",
                           port=5432, database_name="d", username="u",
                           password_enc=encrypt_secret("p"))
 

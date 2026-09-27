@@ -5,6 +5,9 @@
 - ai_timeout_s: int，AI 请求超时（秒），页面保存后优先于环境变量。
 - http_allow_private: bool，允许内网 HTTP 回调进入白名单判定（默认全拦）。
 - http_allowlist: str，HTTP 回调白名单（逗号分隔，IP/域名/CIDR）。
+- db_allow_private: bool，允许内网数据源进入白名单判定（默认全拦）。
+- db_allowlist: str，数据源白名单（逗号分隔，IP/域名/CIDR）。
+- sqlite_data_dir: str，sqlite 数据目录；留空=不限制（仅告警）。
 - login_rate_limit: str，登录限流（N/minute|second|hour）。
 - jwt_expires_min: int，登录有效期（分钟），下次登录起生效。
 
@@ -13,7 +16,10 @@
   默认 false（SSRF 防护）。
 - http_allow_private / http_allowlist：库里已保存优先，未保存沿用同名环境变量
   （MOCKAPI_HTTP_ALLOW_PRIVATE / MOCKAPI_HTTP_ALLOWLIST）；默认全拦（开关关或名单空）。
-- 其余四项：库里已保存（source=db）即优先于环境变量/默认值（无需重启）；
+- db_allow_private / db_allowlist / sqlite_data_dir：与 HTTP 那两项同口径，走各自
+  同名环境变量（MOCKAPI_DB_ALLOW_PRIVATE / MOCKAPI_DB_ALLOWLIST /
+  MOCKAPI_SQLITE_DATA_DIR）；默认全拦 / 不限制。
+- 其余三项：库里已保存（source=db）即优先于环境变量/默认值（无需重启）；
   未保存时沿用环境变量或默认值。
 
 缺表自愈：开发环境直接跑 uvicorn（没走 alembic）时表可能不存在，
@@ -89,6 +95,40 @@ SETTING_DEFS: dict[str, dict] = {
         "description": (
             "IP/域名/CIDR 三形态，端口不参与判定。为空时一个不放。"
             "非法条目保存时拒绝，判定时刻跳过。"
+        ),
+        "group": "出站安全",
+    },
+    # 数据源守门独立于 HTTP 回调：开关与名单各一份，避免把数据库地址挂到
+    # "HTTP 回调白名单"名下（存量自托管部署的库就在环回，运维反直觉）。
+    "db_allow_private": {
+        "type": "bool",
+        "default": "false",
+        "label": "允许内网数据源",
+        "description": (
+            "打开后内网数据源地址进入白名单判定，命中才放行。默认关闭。"
+            "库里已保存优先，未保存沿用环境变量。"
+        ),
+        "group": "出站安全",
+    },
+    "db_allowlist": {
+        "type": "str",
+        "default": "",
+        "placeholder": "如 127.0.0.1, 10.0.0.0/8（逗号分隔）",
+        "label": "数据源白名单",
+        "description": (
+            "IP/域名/CIDR 三形态，端口不参与判定。为空时一个不放。"
+            "非法条目保存时拒绝，判定时刻跳过。"
+        ),
+        "group": "出站安全",
+    },
+    "sqlite_data_dir": {
+        "type": "str",
+        "default": "",
+        "placeholder": "留空=不限制（仅告警）；如 /var/lib/mockapi/sqlite",
+        "label": "sqlite 数据目录",
+        "description": (
+            "填写后 sqlite 数据源的 database_name 必须落在该目录内，"
+            "否则拒绝执行。留空表示不限制，仅在命中可疑路径时记告警。"
         ),
         "group": "出站安全",
     },
@@ -182,10 +222,11 @@ _DOMAIN_RE = re.compile(
 
 
 def parse_allowlist_entry(raw: str) -> str:
-    """校验 HTTP 回调白名单单条目，返回规范化形态；非法抛 ValueError（路由层转 400）。
+    """校验出站白名单单条目，返回规范化形态；非法抛 ValueError（路由层转 400）。
 
     三形态：IP（如 192.168.1.50 / ::1）、网段（如 192.168.1.0/24）、
     域名（如 webhook.internal，不含端口与 scheme，端口不参与判定）。
+    HTTP 回调白名单与数据源白名单共用本解析，保证两套门接受同一批写法。
     """
     v = (raw or "").strip().rstrip(".")
     if not v:
@@ -273,6 +314,12 @@ async def get_effective_settings(session: AsyncSession) -> list[dict]:
             effective, source = True, "env"
         elif key == "http_allowlist" and stored is None and s.http_allowlist:
             effective, source = s.http_allowlist, "env"
+        elif key == "db_allow_private" and stored is None and s.db_allow_private:
+            effective, source = True, "env"
+        elif key == "db_allowlist" and stored is None and s.db_allowlist:
+            effective, source = s.db_allowlist, "env"
+        elif key == "sqlite_data_dir" and stored is None and s.sqlite_data_dir:
+            effective, source = s.sqlite_data_dir, "env"
         elif stored is not None:
             effective, source = _coerce(key, stored), "db"
         else:
@@ -314,8 +361,9 @@ async def set_setting(session: AsyncSession, key: str, value: str, user_id: int 
     elif key == "ai_default_proxy":
         norm = parse_proxy_url(raw if isinstance(raw, str) else str(raw), "AI 全局默认出口代理")
         effective = norm
-    elif key == "http_allowlist":
-        # 逗号分隔存库：逐条严格校验（非法整单 400），空串视为清空
+    elif key in ("http_allowlist", "db_allowlist"):
+        # 逗号分隔存库：逐条严格校验（非法整单 400），空串视为清空。
+        # 两份名单共用一套解析口径，但存进不同的 key——判定时各读各的。
         text = raw if isinstance(raw, str) else str(raw)
         norm = ",".join(
             parse_allowlist_entry(p) for p in text.replace("，", ",").split(",") if p.strip()

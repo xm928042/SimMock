@@ -13,6 +13,13 @@ ${vars.project.<name>}（见 build_default_context 的 vars 参数）。
 - sqlite    经 aiosqlite 直连本地文件/:memory:（免外部服务，方便测试）
 - http_request 用同步 httpx 包在 asyncio.to_thread 里执行，不阻塞事件循环；
   与 http_fns 的同步姿态一致。
+
+出站守门（0037 之后必需）：前后置步骤挂在公开 mock 端点上，匿名流量会触发
+成员配置的数据源连接，所以 db_query / db_write 在建连前统一过一道私网与
+sqlite 路径守门（见 outbound_guard）；http_request 走的是 http_fns 那道门。
+两套门各有各的开关与名单（db_allow_private/db_allowlist vs
+http_allow_private/http_allowlist），刻意不合并——语义不同，混用会让存量
+自托管部署的库地址挂在"HTTP 回调白名单"名下，运维反直觉。
 """
 
 from __future__ import annotations
@@ -32,6 +39,14 @@ from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
 from app.services.secret_box import decrypt_secret
+from app.services.outbound_guard import (
+    OutboundBlocked,
+    assert_host_allowed,
+    assert_sqlite_path_allowed,
+    get_db_allowlist,
+    get_sqlite_data_dir,
+    is_db_private_allowed,
+)
 from app.template.functions.http_fns import _normalize, _safe_url
 
 # 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite；
@@ -561,6 +576,46 @@ def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, di
     return capture_values(result_json, bank_rules), capture_values(result_json, proj_rules)
 
 
+def _db_outbound_policy() -> tuple[bool, list[str], str]:
+    """读数据源出站策略：(私网总开关, 白名单, sqlite 数据目录)。
+
+    读法与 http_fns.is_http_private_allowed 同款——同步短会话、库里已保存优先、
+    异常 fail-closed（开关读不到按关）。这里刻意不引 async 读：策略读取必须在
+    真正建连之前同步拿到结果，而本模块的既有异步调用链（mock 渲染、AI 辅助、
+    步骤执行）都跑在事件循环里，同步短会话要丢到 to_thread 里去（见调用方），
+    换成 async 读反而让"读取失败"的 fail-closed 语义多一层 loop 绑定风险。
+
+    单独抽成函数是为了让测试能整体打桩：既有测试夹具清一色用 127.0.0.1 /
+    localhost 假数据源（免外部服务），而安全默认就该拦下这些地址。
+    """
+    return (
+        is_db_private_allowed(),
+        get_db_allowlist(),
+        get_sqlite_data_dir(),
+    )
+
+
+async def _assert_datasource_outbound(datasource: DataSource, db_type: str) -> None:
+    """建连前的出站守门：sqlite 查文件路径，其余查主机私网/白名单。
+
+    必须发生在任何驱动 import/建连之前——判定放到连上之后就没意义了，
+    而且"连上了再拒"等于已经替攻击者打通了到内网端口的往返。
+    """
+    allow_private, allowlist, data_dir = await asyncio.to_thread(_db_outbound_policy)
+    try:
+        if db_type == "sqlite":
+            assert_sqlite_path_allowed(datasource.database_name or "", data_dir=data_dir)
+        else:
+            # host 留空时与驱动自身的兜底一致（redis 客户端默认连环回），
+            # 判定的必须是"驱动真正会去连的那个地址"，不是数据源行里的空串。
+            assert_host_allowed(
+                datasource.host or "127.0.0.1", datasource.port or 0,
+                allow_private=allow_private, allowlist=allowlist,
+            )
+    except OutboundBlocked as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+
+
 async def run_db_query(
     datasource: DataSource, sql: str, timeout_ms: int, max_rows: int,
     binds: dict[str, Any] | None = None,
@@ -574,8 +629,12 @@ async def run_db_query(
     带可用列表）：mysql→aiomysql（现状不动），postgres→asyncpg，
     sqlite→aiosqlite（database_name 即文件路径/:memory:），
     redis→redis-py（sql_text 即命令行，如 GET user:1；见 run_redis_query）。
+
+    出站守门在本函数内、任何驱动建连之前执行（_assert_datasource_outbound）：
+    本函数是所有数据源步骤的公共入口，redis 子路径也经此覆盖。
     """
     db_type = normalize_db_type(getattr(datasource, "db_type", None))
+    await _assert_datasource_outbound(datasource, db_type)
     # redis 不走 SQL 闸门：sql_text 即命令行，走只读命令白名单（见 run_redis_query）
     if db_type == "redis":
         return await run_redis_query(datasource, sql, timeout_ms, max_rows)
@@ -603,8 +662,11 @@ async def run_db_write(
     - SELECT/WITH 开头 → 委托只读路径（读写同源调试，闸门口径不变）。
     - INSERT/UPDATE/DELETE → 按方言执行并 commit，返回驱动报告的影响行数。
     - redis 无写命令 → 400（只读白名单外一律拒绝）。
+    - 出站守门与只读路径同位置、同口径：只守住 SELECT 而放过 UPDATE 等于
+      把"能读不能写"这个闸门整体作废（读已经足够泄露，改只是更糟）。
     """
     db_type = normalize_db_type(getattr(datasource, "db_type", None))
+    await _assert_datasource_outbound(datasource, db_type)
     if db_type == "redis":
         raise AppError(
             ErrorCode.BAD_REQUEST,

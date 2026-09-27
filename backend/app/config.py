@@ -102,6 +102,21 @@ class Settings(BaseSettings):
     http_allowlist: str = Field(
         default="", description="HTTP 回调白名单，逗号分隔（IP/域名/CIDR）"
     )
+    # 数据银行 DB / redis 出站总开关与白名单：步骤挂上公开 mock 端点后，
+    # 匿名流量会触发成员配置的数据源连接，这里是它的私网守门。刻意不复用
+    # http_allow_private/http_allowlist——语义不同，且自托管部署的数据库地址
+    # 就在环回上，混到 HTTP 白名单名下运维反直觉。默认全拦（SSRF 防护）。
+    db_allow_private: bool = Field(
+        default=False, description="允许内网数据源进入白名单判定（默认全拦）"
+    )
+    db_allowlist: str = Field(
+        default="", description="数据源白名单，逗号分隔（IP/域名/CIDR）"
+    )
+    # sqlite 数据源的 database_name 是本地文件路径，留空=不限制（仅告警）；
+    # 填了目录才把路径收敛进去，避免打断存量部署里配了真实路径的数据源。
+    sqlite_data_dir: str = Field(
+        default="", description="sqlite 数据目录，留空=不限制（仅告警）"
+    )
 
     # 是否启用 TLS（HTTPS）。生产内网部署建议开启；本地开发保持 false（HTTP）。
     tls_enabled: bool = Field(default=False, description="Enable HTTPS/TLS in container")

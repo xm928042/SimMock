@@ -92,6 +92,25 @@ import pytest as _pytest  # noqa: E402
 from app.config import get_settings as _get_settings  # noqa: E402
 
 
+@_pytest.fixture(autouse=True)
+def _db_outbound_open_for_tests(monkeypatch):
+    """把数据源出站守门的策略读取打桩成"全放行"。
+
+    为什么必须打桩：测试夹具清一色用 127.0.0.1 / localhost 假数据源（免外部服务），
+    而出站守门的安全默认就该拦下这些地址——不桩就会把半个测试套件变成
+    "守门拦住了"的断言，而不是在测被测逻辑。
+
+    为什么桩在 _db_outbound_policy 这一个函数上：它是守门进意的唯一入口，
+    桩它既能让既有夹具照常跑，又不掩盖"判定逻辑本身"——纯函数层与
+    step_runner 接入层的用例（tests/test_outbound_guard.py）各自覆盖，
+    需要验拦截时用例会自己覆盖回严格策略。
+    """
+    monkeypatch.setattr(
+        "app.services.step_runner._db_outbound_policy",
+        lambda: (True, ["0.0.0.0/0", "::/0"], ""),
+    )
+
+
 @_pytest.fixture
 def ai_env(monkeypatch):
     """AI 环境变量兜底（与 test_ai_assist.py 的同名 fixture 同义，提升到 conftest 供全套 AI 测试复用）。"""

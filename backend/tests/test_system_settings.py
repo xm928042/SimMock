@@ -123,6 +123,9 @@ async def test_new_items_groups_and_validation(session):
             "ai_timeout_s",
             "http_allow_private",
             "http_allowlist",
+            "db_allow_private",
+            "db_allowlist",
+            "sqlite_data_dir",
             "login_rate_limit",
             "jwt_expires_min",
         }
@@ -133,6 +136,13 @@ async def test_new_items_groups_and_validation(session):
         assert items["http_allow_private"]["effective"] is False
         assert items["http_allowlist"]["group"] == "出站安全"
         assert items["http_allowlist"]["effective"] == ""
+        # 数据源守门独立于 HTTP 回调：安全默认全关/空/不限制
+        assert items["db_allow_private"]["group"] == "出站安全"
+        assert items["db_allow_private"]["effective"] is False
+        assert items["db_allowlist"]["group"] == "出站安全"
+        assert items["db_allowlist"]["effective"] == ""
+        assert items["sqlite_data_dir"]["group"] == "出站安全"
+        assert items["sqlite_data_dir"]["effective"] == ""
         assert items["jwt_expires_min"]["group"] == "登录安全"
         assert items["ai_timeout_s"]["effective"] == 180
         assert items["login_rate_limit"]["effective"] == "10/minute"
