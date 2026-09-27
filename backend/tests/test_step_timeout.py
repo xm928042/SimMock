@@ -320,3 +320,186 @@ def test_no_phase_budget_constants():
 
     assert not hasattr(mock_mod, "PRE_STEPS_BUDGET_MS")
     assert not hasattr(mock_mod, "POST_STEPS_BUDGET_MS")
+
+
+# ---------------------------------------------------------------------------
+# sqlite 超时文案：如实说明「错误会发生，但等待时长不可控」
+#
+# 实测过的因果链（不是推断）：
+#   1. aiosqlite.connect(timeout=) 是 sqlite 的 **busy 等待超时**，不是语句超时；
+#   2. 外层 asyncio.wait_for 确实在 timeout 处抛 TimeoutError（所以错误是有的）；
+#   3. 但工作线程里那条语句继续跑，async with 退出的 close() 等它跑完；
+#   4. 于是调用方实际等待 = 语句真实耗时，且调大 timeout_ms 完全无效
+#      （40M 行递归 CTE：配 0.1s 实际占住 4.37s，配 1s 仍是 4.38s）。
+# 旧文案「查询超时（0.1s），请优化 SQL 或调大 timeout_ms」后半句在骗用户。
+#
+# 夹具只在**驱动边界**换假连接，step_runner 的 sqlite 分支、文案、日志全是真跑的；
+# 不为了验一段文案去真跑几秒的递归 CTE（同 test_bank.py 里 _HangDB 的做法）。
+# ---------------------------------------------------------------------------
+
+
+def _sqlite_stub():
+    """最小数据源替身：_run_sqlite_query 只读 id 与 database_name。"""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=1, db_type="sqlite", database_name=":memory:")
+
+
+class _LiteCursor:
+    """假 cursor：step_runner 只用到 fetchmany。"""
+
+    def __init__(self, hang: bool):
+        self._hang = hang
+        self.fetch_calls: list[int] = []
+
+    async def fetchmany(self, n):
+        self.fetch_calls.append(n)
+        if self._hang:
+            raise TimeoutError()
+        return [(1,)]
+
+
+class _LiteConn:
+    """假 aiosqlite 连接：async with + row_factory + execute/fetchmany。"""
+
+    Row = object
+
+    def __init__(self, *, hang_execute=False, hang_fetch=False):
+        self._hang_execute = hang_execute
+        self._hang_fetch = hang_fetch
+        self.row_factory = None
+        self.entered = False
+        self.closed = False
+
+    async def __aenter__(self):
+        self.entered = True
+        return self
+
+    async def __aexit__(self, *exc):
+        # 真实 aiosqlite 在这里 close()，会等在飞语句跑完——文案里"连接会正常关闭"
+        # 说的就是这条路径：不泄漏，但也因此等待不可控。
+        self.closed = True
+        return False
+
+    async def execute(self, *a, **k):
+        if self._hang_execute:
+            raise TimeoutError()
+        return _LiteCursor(self._hang_fetch)
+
+
+def _install_fake_aiosqlite(monkeypatch, conn):
+    """把 sys.modules 里的 aiosqlite 换成返回 conn 的假模块。"""
+    import sys
+    from types import SimpleNamespace as _NS
+
+    monkeypatch.setitem(
+        sys.modules, "aiosqlite",
+        _NS(Row=object, connect=lambda *a, **k: conn),
+    )
+    return conn
+
+
+async def _sqlite_timeout_error(monkeypatch, *, timeout_ms, hang_execute, hang_fetch):
+    """驱动边界造超时，取回 AppError。走 _run_sqlite_query 的真实代码。"""
+    conn = _install_fake_aiosqlite(
+        monkeypatch, _LiteConn(hang_execute=hang_execute, hang_fetch=hang_fetch))
+    with pytest.raises(AppError) as ei:
+        await step_runner._run_sqlite_query(
+            _sqlite_stub(), "SELECT 1", {}, timeout_ms=timeout_ms, max_rows=10)
+    return ei.value, conn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hang_execute,hang_fetch", [
+    (True, False),   # execute 那一层的 wait_for
+    (False, True),   # fetchmany 那一层的 wait_for
+], ids=["execute", "fetchmany"])
+async def test_sqlite_timeout_message_states_driver_cannot_interrupt(
+    monkeypatch, hang_execute, hang_fetch
+):
+    """sqlite 两处超时分支的文案都必须落在真实因果上。
+
+    真跑的那一步是「错误确实抛了，但驱动无法中断语句、等待时长不可控、调大
+    timeout_ms 无效」。两个方向都不许说：既不能说"限制不生效"（错确实抛了，
+    用户会以为连报错都没有），也不能说"调大 timeout_ms 有用"（实测完全无效）。
+    """
+    err, conn = await _sqlite_timeout_error(
+        monkeypatch, timeout_ms=100, hang_execute=hang_execute, hang_fetch=hang_fetch)
+    msg = err.message
+
+    # 错误码与 mysql/pg/redis 分支一致（都是 BAD_REQUEST → 400）
+    assert err.code_enum is ErrorCode.BAD_REQUEST
+    # 点名 sqlite + 给出实际生效的配置值（100ms 就是这步配的那个数）
+    assert "sqlite" in msg.lower()
+    assert "100ms" in msg
+    # 因果：驱动无法中断 → 实际等待可能远超该值
+    assert "无法中断" in msg
+    assert "远超" in msg
+    # 结论：调大 timeout_ms 无效（不写这句，用户只会去把输入框往大调）
+    assert "调大" in msg and "无效" in msg
+    # 不许说谎的两个方向
+    assert "请优化 SQL 或调大 timeout_ms" not in msg
+    assert "不生效" not in msg
+    # 连接不泄漏：异常照样走 __aexit__ 关闭
+    assert conn.closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout_ms,shown_ms", [
+    (100, 100),        # 下边界
+    (10_000, 10_000),  # 区间内任意值
+    (30_000, 30_000),  # 上边界
+    (99, 100),         # 低于下界：wait_for 实际用夹后的 0.1s
+    (99_999, 30_000),  # 高于上界：夹到 30s
+    (0, 5_000),        # 0 是假值 → 走 `timeout_ms or 5000` 的缺省分支，报 5000ms
+    (None, 5_000),     # 缺省同理
+], ids=["min", "mid", "max", "clamp-low", "clamp-high", "zero", "none"])
+async def test_sqlite_timeout_message_shows_effective_value(
+    monkeypatch, timeout_ms, shown_ms
+):
+    """文案里的毫秒数是 wait_for 真正用的那个（夹过界的要报夹后的值）。
+
+    报原始脏值会让人拿文案里的数去对照调用日志步骤明细里的数，排障时对不上。
+    0/None 报 5000 而不是 100：这一步走的是 op.timeout_ms 原值，0 在
+    `timeout_ms or 5000` 里是假值（步骤路径上的 0 早已被 resolve_step_timeout_ms
+    夹成 100，到不了这里），如实报 5000 才是它真正等的那 5 秒。
+    """
+    err, _ = await _sqlite_timeout_error(
+        monkeypatch, timeout_ms=timeout_ms, hang_execute=True, hang_fetch=False)
+    assert f"{shown_ms}ms" in err.message
+
+
+@pytest.mark.asyncio
+async def test_sqlite_timeout_log_records_real_facts(monkeypatch, caplog):
+    """运维看的是日志：日志也必须记真实的东西，不能继续说「查询超时（0.1s）」。
+
+    日志要能回答"为什么等了这么久"：配置值 + 已超 + 驱动无法中断。
+    """
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
+        await _sqlite_timeout_error(
+            monkeypatch, timeout_ms=250, hang_execute=True, hang_fetch=False)
+
+    text = caplog.text
+    assert "250ms" in text
+    assert "无法中断" in text
+    # 旧日志措辞（暗示已按配置超时）不许残留在 sqlite 路径上
+    assert "数据源查询超时（0.25s）" not in text
+
+
+def test_sqlite_branch_source_has_no_lying_wording():
+    """源码级护栏：_run_sqlite_query 里不许再出现骗人的那句。
+
+    文案测试只覆盖已被参数化到的两条分支；这道护栏挡的是"以后又加了第三处超时
+    分支、顺手抄了旧文案"，以及"把文案搬回函数体内、两处各写一份"这两种退化。
+    """
+    import inspect
+
+    src = inspect.getsource(step_runner._run_sqlite_query)
+    assert "请优化 SQL" not in src
+    assert "不生效" not in src
+    # 两处 wait_for 超时分支必须都走同一个文案定义（改一处就留下骗人的那句）
+    assert src.count("raise _sqlite_timeout_error(") == 2, (
+        "sqlite 的两处超时分支必须共用一份文案 helper，不得各写一份字面量"
+    )

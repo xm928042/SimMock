@@ -1011,6 +1011,38 @@ async def _run_pg_query(
             pass
 
 
+def _sqlite_timeout_error(timeout_s: float, target: str, clean_sql: str) -> AppError:
+    """sqlite 查询超时的文案与日志（execute / fetchmany 两处共用一份）。
+
+    为什么单独立一个函数：两处 wait_for 的语义完全一样（都会抛 TimeoutError，
+    但都中断不了工作线程里的语句），文案必须一字不差地一致；分开写迟早只改一处，
+    于是"调大 timeout_ms 有用"的骗人说法就留在另一半路径上。
+
+    为什么这么写文案（因果是实测的，不是推断）：
+    1. asyncio.wait_for 确实在 timeout_s 处抛 TimeoutError —— **错误是有的**，
+       所以不能说"限制不生效"（那等于宣称连报错都没有，同样是骗人）；
+    2. 但 aiosqlite 的语句在工作线程里继续跑，async with 退出的 close() 等它跑完
+       —— 调用方实际等待 = 语句真实耗时，可以远超配置值；
+    3. 由此「调大 timeout_ms」完全无效（实测 40M 行递归 CTE：配 0.1s 跑 4.37s，
+       配 1s 跑 4.38s），所以也不能沿用 mysql/pg 那句"请优化 SQL 或调大
+       timeout_ms"，那会把用户引向一个无效的旋钮；
+    4. 语句跑完后连接才关闭，**不泄漏**——这点要说清，否则用户会以为有连接堆积。
+    错误码沿用 BAD_REQUEST，与 mysql / postgres / redis 的超时分支保持一致。
+    """
+    effective_ms = int(round(timeout_s * 1000))
+    logger.warning(
+        "sqlite 查询超过 %sms 未返回（sqlite 驱动无法中断正在执行的语句，"
+        "关闭连接仍会等它跑完，实际等待不可控）：%s sql=%.200s",
+        effective_ms, target, clean_sql,
+    )
+    return AppError(
+        ErrorCode.BAD_REQUEST,
+        f"sqlite 查询未在 {effective_ms}ms 内返回；sqlite 驱动无法中断正在执行的语句，"
+        f"实际等待可能远超该值，调大 timeout_ms 无效（语句结束后连接会正常关闭）；"
+        f"需要硬超时请改用 mysql / postgres / redis 数据源",
+    )
+
+
 async def _run_sqlite_query(
     datasource: DataSource, clean_sql: str, bind_params: Any,
     timeout_ms: int, max_rows: int,
@@ -1019,6 +1051,11 @@ async def _run_sqlite_query(
 
     database_name 即 sqlite 路径（":memory:" 走内存库）。aiosqlite 用
     :rb0 具名占位（sqlite3 paramstyle=named），参数透传 dict 由驱动转义。
+
+    超时语义（与其它三类数据源不同，文案必须说清，见 _sqlite_timeout_error）：
+    aiosqlite 的 connect(timeout=) 是 sqlite 的 busy 等待超时，不是语句超时；
+    下面的 asyncio.wait_for 只取消 await，不中断工作线程里那条语句，退出时的
+    close() 还会等它跑完。**调大 timeout_ms 不改变实际等待时长。**
     """
     import aiosqlite
 
@@ -1038,23 +1075,13 @@ async def _run_sqlite_query(
                         db.execute(clean_sql), timeout=timeout_s
                     )
             except asyncio.TimeoutError:
-                logger.warning(
-                    "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
-                )
-                raise AppError(
-                    ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
-                )
+                raise _sqlite_timeout_error(timeout_s, target, clean_sql)
             try:
                 rows_raw = await asyncio.wait_for(
                     cursor.fetchmany(max_rows or 100), timeout=timeout_s
                 )
             except asyncio.TimeoutError:
-                logger.warning(
-                    "数据源查询超时（%ss）：%s sql=%.200s", timeout_s, target, clean_sql
-                )
-                raise AppError(
-                    ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
-                )
+                raise _sqlite_timeout_error(timeout_s, target, clean_sql)
             return {"rows": [dict(r) for r in rows_raw], "row_count": len(rows_raw)}
     except AppError:
         raise
