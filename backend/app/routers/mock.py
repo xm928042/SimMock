@@ -77,6 +77,20 @@ _RESERVED_PREFIXES = ALL_RESERVED_SEGMENTS
 router = APIRouter()
 
 
+def _safe_exc_detail(exc: BaseException, limit: int = 500) -> str:
+    """取异常原文（截断）供服务端日志用；`__str__` 自己抛异常时退化为类名占位。
+
+    为什么必须有这层：logger.warning 的实参在**调用点**就求值（logging 只延迟
+    `%` 插值），所以 `str(e)` 是在任何 try 之外执行的——脏异常（驱动/三方库里
+    `__str__` 会抛的异常）会让这行日志自己把原异常顶掉、重新逃逸成裸 500，
+    等于兜底分支又开了个逃逸口。
+    """
+    try:
+        return str(exc)[:limit]
+    except Exception:  # noqa: BLE001 —— 脏异常兜底，这里绝不能再抛
+        return f"<{type(exc).__name__} 的 str() 不可用>"
+
+
 def _client_ip(request: Request) -> str | None:
     """优先取 X-Forwarded-For 首段，没有则用直连地址。"""
     xff = request.headers.get("x-forwarded-for")
@@ -591,6 +605,19 @@ async def mock_entry(
                 project.id, result.api.id, example.id, e.code, e.message,
             )
             pre_steps_error = e
+        except Exception as e:  # noqa: BLE001 —— 兜底：非 AppError 不许逃逸
+            # 逃逸后果有二：响应退化成全局兜底中间件的 internal_error 通用体
+            # （丢掉 pre_steps_failed 的归因，前端只能渲染"服务器内部错误"），
+            # 且 write_log 不执行 → steps_detail 随异常一起丢失，排障没有入口。
+            # 这里转成标准 AppError 走同一条失败出口。
+            logger.warning(
+                "前置步骤执行异常：project=%s api=%s example=%s %s: %.500s",
+                project.id, result.api.id, example.id,
+                type(e).__name__, _safe_exc_detail(e),
+            )
+            # 对外只给异常类名：驱动异常常含连接串/SQL/内部路径，原文只进上面那条日志
+            pre_steps_error = AppError(
+                ErrorCode.INTERNAL, f"前置步骤执行异常：{type(e).__name__}")
         finally:
             pre_phase_ms = int((time.perf_counter() - t_pre) * 1000)
 
@@ -723,6 +750,17 @@ async def mock_entry(
                 project.id, result.api.id, example.id, e.code, e.message,
             )
             post_steps_error = e
+        except Exception as e:  # noqa: BLE001 —— 兜底：非 AppError 不许逃逸
+            # 同前置边界：逃逸会让响应退化成 internal_error 通用体、丢掉归因，
+            # 且 write_log 不执行 → 那次请求在调用日志里没有记录，排障无入口。
+            logger.warning(
+                "后置步骤执行异常：project=%s api=%s example=%s %s: %.500s",
+                project.id, result.api.id, example.id,
+                type(e).__name__, _safe_exc_detail(e),
+            )
+            # 对外只给异常类名，原文只进上面那条日志（连接串/SQL 不得外泄）
+            post_steps_error = AppError(
+                ErrorCode.INTERNAL, f"后置步骤执行异常：{type(e).__name__}")
         finally:
             post_phase_ms = int((time.perf_counter() - t_post) * 1000)
 

@@ -890,3 +890,160 @@ async def test_http_failure_logs_carry_no_credentials(monkeypatch, caplog, exc_c
     assert "AKIA_LEAK" not in caplog.text
     # 正向：host 仍可见，日志不至于失去定位能力
     assert "93.184.216.34" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# 步骤边界兜底：步骤执行器抛非 AppError（驱动 bug / NoneType / 三方库炸了）
+# 两处边界原本只 except AppError，别的异常一路逃到全局兜底中间件：
+# 响应退化成 internal_error 通用体（丢掉 pre/post_steps_failed 的归因，
+# 前端只能渲染"服务器内部错误"），且 write_log 不执行 → 那次请求在
+# 调用日志里根本没记录，steps_detail 随异常一起丢，排障没有入口。
+#
+# 顺带的可观测收益：修复后驱动崩溃也带 pre/post_steps_failed，
+# 前端 TryRunner/LogDetailDrawer 既有的这两个分支（含"查看调用日志"入口）
+# 对这类故障重新可达，无需改前端。
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target_phase,cfg_key,expect_error",
+    [
+        ("前置", "pre_steps", "pre_steps_failed"),
+        ("后置", "post_steps", "post_steps_failed"),
+    ],
+)
+async def test_non_apperror_in_step_returns_standard_body(
+    session, monkeypatch, target_phase, cfg_key, expect_error
+):
+    """步骤执行器抛非 AppError（驱动 bug/NoneType）时：标准错误体 + 写调用日志。
+
+    两处边界都要兜住：只补前置会让后置继续逃逸，所以参数化跑两个相位。
+    非目标相位返回空 bank，好让链路走到目标相位（后置有前置/渲染成功的前置条件）。
+    """
+    from app.routers import mock as mock_mod
+
+    async def boom(_s, _pid, _steps, binds=None, *, phase="前置",
+                   details=None, user=None):
+        if phase == target_phase:
+            raise TypeError("模拟驱动内部 NoneType")
+        return {}, {}
+
+    monkeypatch.setattr(mock_mod, "_resolve_and_run_steps", boom)
+    _, p = await _seed(session, f"boom-{cfg_key}")
+    api = await _seed_api(session, p, **{cfg_key: [{"op_id": 1}]})
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    body = r.json()
+    assert body["error"] == expect_error
+    # 兜底分支的 AppError 用 ErrorCode.INTERNAL（映射 500），与该体裁一致
+    assert body["code"] == "internal_error"
+    assert "Traceback" not in r.text and "NoneType" not in r.text   # 不外泄
+    # 连异常类名都不进响应（对外只给通用文案，细节留给日志）
+    assert "TypeError" not in r.text
+    assert "detail" not in body
+    # 调用日志里必须留痕（原来这条路径直接逃逸，日志也没写）
+    log = await _last_log(session)
+    assert log.response_status == 500
+    assert log.matched_rule == expect_error
+    assert "TypeError" in (log.response_body or ""), "detail 应带异常类名供排障"
+    assert log.steps_detail is not None, "步骤明细也要合记，否则无从定位是哪一步"
+
+
+@pytest.mark.asyncio
+async def test_non_apperror_message_never_leaks_to_client(session, monkeypatch, caplog):
+    """异常原文（连接串形态）只进服务端 warning，响应体与调用日志都不带。
+
+    为什么单独一条：驱动异常常含连接串/SQL/内部路径。对外文案一旦回显 str(e)
+    就等于把凭据发到免认证调用者手里（与 redact 那轮同源风险）。
+    """
+    from app.routers import mock as mock_mod
+
+    async def boom(*a, **k):
+        raise AttributeError(
+            "'NoneType' object has no attribute 'cursor' "
+            "connect mysql://root:s3cr3t@10.0.0.9:3306/app?ssl=false"
+        )
+
+    monkeypatch.setattr(mock_mod, "_resolve_and_run_steps", boom)
+    _, p = await _seed(session, "boomleak")
+    api = await _seed_api(session, p, pre_steps=[{"op_id": 1}])
+    await _seed_example(session, api)
+    with caplog.at_level(logging.WARNING, logger="app.routers.mock"):
+        async with _client() as c:
+            r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500 and r.json()["error"] == "pre_steps_failed"
+    for leak in ("s3cr3t", "10.0.0.9", "mysql://", "cursor", "ssl=false"):
+        assert leak not in r.text, f"响应体泄露了 {leak}"
+    # 服务端日志保留原文（排障主入口），且不吞掉上下文
+    assert caplog.text, "本例要求日志确实被记录，否则 not in 恒真"
+    assert "AttributeError" in caplog.text and "s3cr3t" in caplog.text
+    # 调用日志只落异常类名（原文留在服务端日志，不进 DB）
+    log = await _last_log(session)
+    assert "AttributeError" in (log.response_body or "")
+    assert "s3cr3t" not in (log.response_body or "")
+
+
+@pytest.mark.asyncio
+async def test_fallback_survives_exception_with_broken_str(session, monkeypatch):
+    """异常连 __str__ 都不给（脏异常）时，兜底自己不能二次炸掉。
+
+    边界来源（本例首轮实现后确实红过）：兜底分支要把 str(e) 打进日志，而
+    logger.warning 的实参在**调用点**就求值——logging 只延迟 `%` 插值、不延迟
+    实参求值，所以 str(e) 跑在任何 try 之外；__str__ 抛异常时这一行会替代原
+    异常逃逸，又变回 internal_error + 无日志。故 str(e) 必须经 _safe_exc_detail
+    收敛，这条用例就是它的回归守卫。
+    """
+    from app.routers import mock as mock_mod
+
+    class _Weird(Exception):
+        def __str__(self):
+            raise ValueError("__str__ 也炸了")
+
+    async def boom(*a, **k):
+        raise _Weird()
+
+    monkeypatch.setattr(mock_mod, "_resolve_and_run_steps", boom)
+    _, p = await _seed(session, "boomweird")
+    api = await _seed_api(session, p, pre_steps=[{"op_id": 1}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] == "pre_steps_failed"
+    # 类名取自 type()（不碰 __str__），照旧能定位到是哪种异常
+    log = await _last_log(session)
+    assert "_Weird" in (log.response_body or "")
+
+
+@pytest.mark.asyncio
+async def test_fallback_does_not_swallow_cancellation(session, monkeypatch):
+    """兜底不许吞 CancelledError（它继承 BaseException，不在 except Exception 内）。
+
+    为什么钉：吞掉会把"客户端断开/上游取消"伪装成一次步骤失败——
+    调用日志多一条假的 500 失败、告警统计被污染，anyio 的取消语义也被破坏。
+
+    实测当前链路：CancelledError 逐层上抛，被全局兜底中间件接住转成
+    internal_error 通用 500（与本任务无关的既有行为）。本例只钉两件事：
+    不是 pre_steps_failed、且没有写调用日志。
+    """
+    import asyncio
+
+    from app.routers import mock as mock_mod
+
+    async def boom(*a, **k):
+        raise asyncio.CancelledError("客户端断开")
+
+    monkeypatch.setattr(mock_mod, "_resolve_and_run_steps", boom)
+    _, p = await _seed(session, "boomcancel")
+    api = await _seed_api(session, p, pre_steps=[{"op_id": 1}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] != "pre_steps_failed", "取消被伪装成了步骤失败"
+    # 更要紧的：取消不能被记成一次 500 失败调用
+    rows = (await session.execute(select(RequestLog))).scalars().all()
+    assert not rows, f"取消被写成了调用日志：{rows}"
