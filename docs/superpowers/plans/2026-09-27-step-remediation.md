@@ -52,27 +52,83 @@
 
 ## 任务 1：DB/redis 出站私网与 sqlite 文件路径守门
 
+> **设计决策（2026-09-27 用户已确认）**：采用独立开关 `db_allow_private` + 独立名单 `db_allowlist`，
+> **不复用** `http_allow_private` / `http_allowlist`。理由：① 存量两个 mysql 数据源在
+> `127.0.0.1`，而 `http_allowlist` 为空，复用 HTTP 名单等于要求把数据库地址挂到
+> "HTTP 回调白名单"名下，运维反直觉且易误导排查；② 语义上 HTTP 与数据库是两回事。
+> sqlite 路径用 `sqlite_data_dir`，**默认为空 = 不限制（仅告警）**，管理员主动收紧才生效，
+> 避免打断可能存在真实文件路径的存量部署。
+>
+> **落地注意**：现网 `mockplat_data_sources` 有两个 mysql 源在 `127.0.0.1`（id 4 / id 6）。
+> 新开关默认 `false`（安全默认，与 `http_allow_private` 一致），**本任务收尾时需把当前开发库的
+> `db_allow_private` 置 true**（自托管场景），并在报告中显式说明；生产部署由管理员自行决策。
+
 **文件：**
+- 修改：`backend/app/services/system_settings.py`（`SETTING_DEFS` 新增 3 项）
+- 修改：`backend/app/config.py`（新增 3 个同名字段，作为"未保存时"的环境变量兜底）
 - 创建：`backend/app/services/outbound_guard.py`
 - 创建：`backend/tests/test_outbound_guard.py`
-- 修改：`backend/app/services/step_runner.py`（`run_db_query` / `run_redis_query` 分发处、sqlite 连接处 770 与 947 附近）
-- 修改：`backend/app/schemas/bank.py:27`（`host` 加校验）
+- 修改：`backend/app/services/step_runner.py`（`run_db_query` / `run_redis_query` 分发处、sqlite 连接处 770 与 947 附近、`test_connection`）
 
-- [ ] **步骤 1：先确认现状（写下证据再动手）**
+- [ ] **步骤 1：确认现状（写下证据再动手）**
 
 ```bash
 cd backend
 grep -n "is_private\|allowlist" app/routers/bank.py app/schemas/bank.py   # 预期：无输出
 grep -n "_is_private" app/services/step_runner.py                        # 预期：只在 1090/1119（HTTP 分支）
-grep -n "def _is_private\|def _resolve_ip\|def get_http_allowlist" app/template/functions/http_fns.py
+sed -n '/"http_allow_private": {/,/^    },/p' app/services/system_settings.py   # 抄这个形状
+docker exec mockapi-mysql mysql -umockuser -pmockpass mockapi \
+  -e "SELECT id,db_type,host,port FROM mockplat_data_sources;"           # 预期：两个 127.0.0.1
 ```
 
-- [ ] **步骤 2：编写失败的测试**
+- [ ] **步骤 2：新增三个配置项**
+
+`app/services/system_settings.py` 的 `SETTING_DEFS` 里，紧跟 `http_allowlist` 之后加：
+
+```python
+    "db_allow_private": {
+        "type": "bool",
+        "default": "false",
+        "label": "允许内网数据源",
+        "description": (
+            "打开后内网数据源地址进入白名单判定，命中才放行。默认关闭。"
+            "库里已保存优先，未保存沿用环境变量。"
+        ),
+        "group": "出站安全",
+    },
+    "db_allowlist": {
+        "type": "str",
+        "default": "",
+        "placeholder": "如 127.0.0.1, 10.0.0.0/8（逗号分隔）",
+        "label": "数据源白名单",
+        "description": (
+            "IP/域名/CIDR 三形态，端口不参与判定。为空时一个不放。"
+            "非法条目保存时拒绝，判定时刻跳过。"
+        ),
+        "group": "出站安全",
+    },
+    "sqlite_data_dir": {
+        "type": "str",
+        "default": "",
+        "placeholder": "留空=不限制（仅告警）；如 /var/lib/mockapi/sqlite",
+        "label": "sqlite 数据目录",
+        "description": (
+            "填写后 sqlite 数据源的 database_name 必须落在该目录内，"
+            "否则拒绝执行。留空表示不限制，仅在命中可疑路径时记告警。"
+        ),
+        "group": "出站安全",
+    },
+```
+
+`app/config.py` 照 `http_allow_private` / `http_allowlist` 的既有写法加三个同名字段
+（`bool` / `str`，默认值与 SETTING_DEFS 一致，环境变量前缀 `MOCKAPI_`）。
+
+- [ ] **步骤 3：编写失败的测试**
 
 创建 `backend/tests/test_outbound_guard.py`：
 
 ```python
-"""出站守门单测：DB/redis 连接必须与 HTTP 步骤同一套私网口径。"""
+"""出站守门单测：DB/redis 连接与 sqlite 路径的口径。"""
 import pytest
 
 from app.services.outbound_guard import (
@@ -88,72 +144,104 @@ from app.services.outbound_guard import (
     ("localhost", 3306),
     ("::1", 3306),
 ])
-def test_private_host_blocked(host, port):
+def test_private_host_blocked_when_switch_off(host, port):
     with pytest.raises(OutboundBlocked):
-        assert_host_allowed(host, port, allowlist=[])
+        assert_host_allowed(host, port, allow_private=False, allowlist=[])
 
 
-def test_public_host_allowed():
-    assert_host_allowed("8.8.8.8", 3306, allowlist=[])   # 不抛即通过
+def test_public_host_allowed_when_switch_off():
+    assert_host_allowed("8.8.8.8", 3306, allow_private=False, allowlist=[])
 
 
-def test_allowlisted_private_host_allowed():
-    assert_host_allowed("10.0.0.5", 3306, allowlist=["10.0.0.5"])
+def test_private_allowed_when_switch_on():
+    """开关打开 = 放行进入白名单判定；名单命中才真放行。"""
+    assert_host_allowed("10.0.0.5", 3306, allow_private=True, allowlist=["10.0.0.5"])
 
 
-@pytest.mark.parametrize("path", [
-    "/etc/passwd",
-    "/var/lib/mockapi/../../../etc/shadow",
-    "/Users/x/.ssh/id_rsa",
-])
-def test_sqlite_path_outside_data_dir_blocked(path, tmp_path):
+def test_private_still_blocked_when_switch_on_but_not_listed():
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("10.0.0.5", 3306, allow_private=True, allowlist=[])
+
+
+def test_cidr_in_allowlist():
+    assert_host_allowed("10.0.0.7", 3306, allow_private=True, allowlist=["10.0.0.0/8"])
+
+
+def test_unresolvable_host_blocked():
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed("no-such-host.invalid", 3306, allow_private=False, allowlist=[])
+
+
+def test_sqlite_path_unrestricted_when_dir_empty():
+    """2A 决策：默认不限制，只告警。"""
+    assert_sqlite_path_allowed("/etc/passwd", data_dir="")   # 不抛
+
+
+def test_sqlite_path_confined_when_dir_set(tmp_path):
+    assert_sqlite_path_allowed(str(tmp_path / "a.db"), data_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "/Users/x/.ssh/id_rsa"])
+def test_sqlite_path_blocked_outside_dir(path, tmp_path):
     with pytest.raises(OutboundBlocked):
         assert_sqlite_path_allowed(path, data_dir=str(tmp_path))
 
 
-def test_sqlite_path_inside_data_dir_allowed(tmp_path):
-    assert_sqlite_path_allowed(str(tmp_path / "a.db"), data_dir=str(tmp_path))
+def test_sqlite_traversal_blocked(tmp_path):
+    with pytest.raises(OutboundBlocked):
+        assert_sqlite_path_allowed(str(tmp_path / ".." / ".." / "etc" / "passwd"),
+                                   data_dir=str(tmp_path))
+
+
+def test_sqlite_memory_allowed_even_when_dir_set(tmp_path):
+    assert_sqlite_path_allowed(":memory:", data_dir=str(tmp_path))
 ```
 
-- [ ] **步骤 3：运行测试验证失败**
+- [ ] **步骤 4：运行测试验证失败**
 
 运行：`cd backend && .venv/bin/pytest tests/test_outbound_guard.py -q`
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.outbound_guard'`
 
-- [ ] **步骤 4：实现守门件**
+- [ ] **步骤 5：实现守门件**
 
 创建 `backend/app/services/outbound_guard.py`：
 
 ```python
-"""出站守门：DB / redis / sqlite 文件路径的私网与越界拦截。
+"""出站守门：DB / redis 连接与 sqlite 文件路径的私网与越界拦截。
 
-与 HTTP 步骤（app/template/functions/http_fns.py 的 _safe_url）同一口径：
-私网默认拒绝，白名单放行。存在的理由是 0037 把接口级前后置步骤挂上了公开
-mock 端点——匿名请求会触发项目成员配置的数据源连接，而此前 DB/redis 路径
-完全没有私网判定，与 HTTP 步骤形成"两套门"的不一致。
+存在的理由：0037 把接口级前后置步骤挂上了公开 mock 端点——匿名请求会触发
+项目成员配置的数据源连接，而此前 DB/redis 路径完全没有私网判定
+（_is_private 只在 http_fns 的 HTTP 分支），与 HTTP 步骤形成"两套门"。
+
+口径与 http_fns 的 _is_private + _is_allowlisted 一致，但开关与名单独立
+（db_allow_private / db_allowlist），不与 HTTP 回调混用。
 """
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 from pathlib import Path
 
-from app.template.functions.http_fns import _is_private, _resolve_ip
+from app.template.functions.http_fns import (
+    _is_allowlisted, _is_private, _resolve_ip,
+)
+
+log = logging.getLogger(__name__)
 
 
 class OutboundBlocked(Exception):
-    """命中私网/白名单外/路径越界。调用方转成 AppError(BAD_REQUEST)。"""
+    """命中私网/名单外/路径越界。调用方转成 AppError(BAD_REQUEST)。"""
 
 
 def _to_ip(host: str) -> ipaddress._BaseAddress | None:
-    """host 可能是 IP 字面量或域名；域名交给 _resolve_ip 解析（与 HTTP 同款）。"""
     try:
         return ipaddress.ip_address(host)
     except ValueError:
         pass
     try:
         resolved = _resolve_ip(host)
-    except Exception:      # 解析失败按"拦"处理，fail-closed
+    except Exception:        # 解析失败按"拦"处理，fail-closed
         return None
     if not resolved:
         return None
@@ -163,19 +251,37 @@ def _to_ip(host: str) -> ipaddress._BaseAddress | None:
         return None
 
 
-def assert_host_allowed(host: str, port: int, allowlist: list[str]) -> None:
-    """私网默认拒绝；allowlist 精确放行（与 get_http_allowlist 口径一致）。"""
+def assert_host_allowed(
+    host: str, port: int, *, allow_private: bool, allowlist: list[str],
+) -> None:
+    """私网默认拒绝；allow_private 只是放它"进入名单判定"，不命中名单仍拒。"""
+    if not allow_private:
+        if _is_private(host):
+            raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
+        ip = _to_ip(host)
+        if ip is None:
+            raise OutboundBlocked(f"数据源地址无法解析：{host}")
+        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
+            raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
+        return
     if host in allowlist:
         return
     ip = _to_ip(host)
     if ip is None:
         raise OutboundBlocked(f"数据源地址无法解析：{host}")
-    if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved:
-        raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
+    if (ip.is_loopback or ip.is_private or ip.is_link_local
+            or ip.is_reserved) and not _is_allowlisted(ip, allowlist):
+        raise OutboundBlocked(f"数据源地址命中私网且不在数据源白名单：{host}")
 
 
-def assert_sqlite_path_allowed(database_name: str, data_dir: str) -> None:
-    """sqlite 的 database_name 是服务端文件路径，必须锁在数据目录内。"""
+def assert_sqlite_path_allowed(database_name: str, *, data_dir: str) -> None:
+    """data_dir 为空 = 不限制（仅告警），非空则必须落在其内。"""
+    if not database_name or database_name == ":memory:":
+        return
+    if not data_dir:
+        log.warning(
+            "sqlite 数据源未配置 sqlite_data_dir，路径不做限制：%s", database_name)
+        return
     root = Path(data_dir).resolve()
     try:
         target = Path(database_name).resolve()
@@ -185,60 +291,88 @@ def assert_sqlite_path_allowed(database_name: str, data_dir: str) -> None:
         raise OutboundBlocked(f"sqlite 文件路径越出数据目录：{database_name}")
 ```
 
-- [ ] **步骤 5：在连接路径接入（先 DB/redis，再 sqlite）**
+- [ ] **步骤 6：在连接路径接入**
 
-`app/services/step_runner.py` 里 `run_db_query` / `run_redis_query` 的连接建立**之前**加：
-
-```python
-from app.services.outbound_guard import OutboundBlocked, assert_host_allowed
-from app.template.functions.http_fns import get_http_allowlist
-```
-
-并在 `db_type` 分发处（mysql/postgres 分支）插入：
+`app/services/step_runner.py` 顶部：
 
 ```python
-    try:
-        assert_host_allowed(datasource.host, datasource.port or 0, get_http_allowlist())
-    except OutboundBlocked as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+from app.services.outbound_guard import OutboundBlocked, assert_host_allowed, assert_sqlite_path_allowed
 ```
 
-sqlite 的两处连接（`step_runner.py:770` 与 `:947` 附近）之前插入：
+加一个读开关的小助手（与 `is_http_private_allowed` 同款的同步短会话读法）：
 
 ```python
-    try:
-        assert_sqlite_path_allowed(
-            datasource.database_name or "", data_dir=os.path.dirname(DATASOURCE_DIR))
-    except OutboundBlocked as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+def _db_outbound_policy() -> tuple[bool, list[str], str]:
+    from app.services.system_settings import get_str_setting, parse_bool
+    from app.template.functions.http_fns import _read_setting_sync
+    allow_private = parse_bool(_read_setting_sync("db_allow_private"), False)
+    allowlist = get_str_setting("db_allowlist") or ""
+    data_dir = get_str_setting("sqlite_data_dir") or ""
+    return allow_private, parse_allowlist_tolerant(allowlist), data_dir
 ```
 
-> `DATASOURCE_DIR` 用 `app/config.py` 里已有的数据目录配置项；若该配置项不存在，本步改为 `data_dir=str(settings.data_dir)`，**不要**新建配置项（YAGNI，先用现有项）。
+> `get_str_setting` / `parse_allowlist_tolerant` 的实际名字先
+> `grep -n "def get_str_setting\|def parse_allowlist_entry\|def _parse_allowlist_tolerant" app/services/system_settings.py app/template/functions/http_fns.py` 核对，
+> **沿用既有实现，不要另写一份解析**。
 
-- [ ] **步骤 6：运行守门测试**
+在 `run_db_query` / `run_redis_query` 的连接建立**之前**插入：
+
+```python
+    allow_private, allowlist, data_dir = _db_outbound_policy()
+    if normalize_db_type(datasource.db_type) == "sqlite":
+        try:
+            assert_sqlite_path_allowed(datasource.database_name or "", data_dir=data_dir)
+        except OutboundBlocked as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+    else:
+        try:
+            assert_host_allowed(datasource.host, datasource.port or 0,
+                                allow_private=allow_private, allowlist=allowlist)
+        except OutboundBlocked as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+```
+
+- [ ] **步骤 7：运行守门测试**
 
 运行：`cd backend && .venv/bin/pytest tests/test_outbound_guard.py -q`
 预期：全部 PASS
 
-- [ ] **步骤 7：跑既有 SSRF 与步骤测试确认没打破原行为**
+- [ ] **步骤 8：放开当前开发库（否则两个 127.0.0.1 源会断）**
 
-运行：`cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_http_fns_ssrf.py tests/test_step_runner_gate.py tests/test_post_steps.py -q -p no:randomly`
-预期：全 PASS。**若 `test_post_steps.py` 出现连接被拦的失败**，说明测试用的 sqlite 源路径不在数据目录内——把测试夹具的 sqlite 路径改到数据目录下，**不要**放宽守门。
+```bash
+docker exec mockapi-mysql mysql -umockuser -pmockpass mockapi -e "
+INSERT INTO mockplat_system_settings(\`key\`, value) VALUES ('db_allow_private','true')
+ON DUPLICATE KEY UPDATE value='true';"
+```
 
-- [ ] **步骤 8：Commit**
+并在报告里写明：这是自托管开发环境（数据源在环回），生产部署需管理员按需决策。
+
+- [ ] **步骤 9：跑既有 SSRF 与步骤测试确认没打破原行为**
+
+运行：`cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_http_fns_ssrf.py tests/test_step_runner_gate.py tests/test_post_steps.py tests/test_bank.py -q -p no:randomly`
+预期：全 PASS。**若出现"连接被拦"的失败**，把该测试夹具的 sqlite 路径改成 `:memory:` 或放进配置目录，**不要**放宽守门。
+
+- [ ] **步骤 10：前端门槛**（新增了系统设置项，页面会自动渲染）
+
+运行：`cd frontend && ./node_modules/.bin/vue-tsc --noEmit`
+预期：exit 0
+
+- [ ] **步骤 11：Commit**
 
 ```bash
 git add backend/app/services/outbound_guard.py backend/tests/test_outbound_guard.py \
-        backend/app/services/step_runner.py backend/app/schemas/bank.py
-git commit -m "fix(security): DB/redis/sqlite 出站加私网与路径守门
+        backend/app/services/system_settings.py backend/app/config.py \
+        backend/app/services/step_runner.py
+git commit -m "fix(security): DB/redis 出站加私网守门，sqlite 路径按目录收敛
 
 0037 把接口级前后置步骤挂上公开 mock 端点后，匿名流量会触发项目成员配置的
-数据源连接，而 DB/redis 路径此前零私网判定（_is_private 只在 HTTP 分支），
-与 HTTP 步骤形成两套门。sqlite 的 database_name 还是服务端任意文件路径。
+数据源连接，而 DB/redis 路径此前零私网判定（_is_private 只在 HTTP 分支）。
 
-守门口径与 http_fns 的 _is_private + get_http_allowlist 保持一致：
-私网默认拒绝、白名单放行、解析失败 fail-closed。"
+新增 db_allow_private / db_allowlist（不复用 HTTP 那套：存量源在 127.0.0.1，
+挂到 HTTP 白名单名下运维反直觉），sqlite_data_dir 默认空=不限制仅告警，
+避免打断可能有真实文件路径的存量部署。"
 ```
+
 
 ## 任务 2：URL 凭据脱敏（禁入日志与 steps_detail）
 
@@ -929,4 +1063,9 @@ aiosqlite 的 timeout 是 busy 等待不是语句超时，wait_for 只取消 awa
 
 **3. 类型一致性** — 全程统一用 `AppError(ErrorCode.INTERNAL, msg)`（与 `app/errors.py:54` 一致）、`OutboundBlocked`（任务 1 新定义，任务 1 后续步骤统一引用）、`redact_url`（任务 2 新定义）、`_PROBE_SQL`（任务 6 新定义）。`normalize_db_type` 与 `run_redis_query` 的实际签名以文件内定义为准，已在对应步骤注明先 grep 核对。
 
-**4. 已知需你确认的点** — 任务 7 的 A/B 选择；任务 1 步骤 5 里 `data_dir` 用哪个现有配置项（`app/config.py` 里若无现成项，本计划要求停下问，而不是自造一个）。
+**4. 决策已确认（2026-09-27，用户已拍板）**
+- 任务 1：采用**独立开关** `db_allow_private` + 独立名单 `db_allowlist`，**不复用** HTTP 那套
+  （理由与落地注意事项见任务 1 开头的设计决策块）
+- 任务 7：走**选项 A**（补 `steps_detail` 读路径 + 前端渲染），不选 B
+- 任务 9：走**选项 A**（只改诚实文案 + 手册注明限制），不换驱动
+- 范围：**4 轮全做**；执行方式：子代理逐任务实现 + 两阶段审查
