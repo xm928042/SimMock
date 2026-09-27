@@ -232,6 +232,14 @@ _STEP_OK = {
     "sql_trunc": "SELECT balance FROM acct WHERE id = ?",
 }
 
+# 深嵌套 JSON 字符串，用来触发 json.loads 的 RecursionError。
+# 深度 20000 的来历（Python 3.13 / CPython 实测）：触发点在 9500~10000 之间，
+# 且**不受 sys.setrecursionlimit 影响**（压到 200 仍只得到 JSONDecodeError）——
+# 说明它来自 C 栈而非 Python 递归计数，所以没法用「调低上限」来稳定复现，
+# 只能留 2 倍余量硬扛。5000 这种「看起来很大」的值只会抛 JSONDecodeError
+# （ValueError 子类），那种输入锁不住宽 catch，属于假防线。
+_DEEP_JSON = "[" * 20000
+
 
 @pytest.mark.asyncio
 async def test_log_detail_exposes_steps_detail(session):
@@ -368,9 +376,10 @@ def test_normalize_steps_detail_never_raises():
         {"pre": [None, 1, "x", [], {}, {"ok": 1}]},
         {"pre": [object()]}, "\x00\xff", "{", "[", '{"pre": [}', "nan",
         {"pre": [float("inf")]}, {"a": "b", "pre": [{"z": None}]},
-        # 深嵌套字符串：json.loads 抛的是 RecursionError（不是 ValueError），
-        # 只 catch ValueError 就会从这条缝里逃出去打成 500
-        "[" * 5000, "{" * 5000,
+        # 深嵌套字符串：json.loads 抛的是 RecursionError（RuntimeError 子类，
+        # 不是 ValueError），只 catch (ValueError, TypeError) 会从这条缝逃出去
+        # 打成 500。深度取值见 _DEEP_JSON 的说明。
+        _DEEP_JSON,
     ):
         out = normalize_steps_detail(raw)
         assert out is None or isinstance(out, dict), raw
@@ -378,6 +387,36 @@ def test_normalize_steps_detail_never_raises():
             assert set(out) <= {"pre", "post"}, raw
             for v in out.values():
                 assert isinstance(v, list) and all(isinstance(i, dict) for i in v)
+
+
+def test_deep_json_really_triggers_recursion_error():
+    """金丝雀：确认 _DEEP_JSON 此刻真的抛 RecursionError，且归一把它降级掉。
+
+    为什么要有这条：RecursionError 的触发深度来自 C 栈，不受
+    sys.setrecursionlimit 影响（实测压到 200 仍只得到 JSONDecodeError），
+    只能靠加大余量硬扛。这条用例把「输入确实是 RecursionError 而不是
+    ValueError 子类」变成显式断言——阈值哪天漂了、或后人把 except 退化成
+    (ValueError, TypeError)，这里必须报错，而不是静默退化成又一条只测到
+    ValueError、看起来照样绿的假防线。
+    """
+    import json
+
+    from app.schemas.log import normalize_steps_detail
+
+    try:
+        json.loads(_DEEP_JSON)
+        raised: type[BaseException] | None = None
+    except BaseException as exc:  # noqa: BLE001 —— 就是要看它到底抛什么
+        raised = type(exc)
+
+    assert raised is not None and issubclass(raised, RecursionError), (
+        f"前置条件失效：len={len(_DEEP_JSON)} 的输入现在抛 {raised!r}，"
+        "已不再覆盖 RecursionError，请重新标定 _DEEP_JSON 的深度"
+    )
+    assert not issubclass(raised, ValueError), (
+        "RecursionError 若变成 ValueError 子类，生产端的宽 catch 就失去必要性"
+    )
+    assert normalize_steps_detail(_DEEP_JSON) is None
 
 
 def test_normalize_steps_detail_keeps_only_known_phases():

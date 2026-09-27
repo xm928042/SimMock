@@ -35,7 +35,13 @@ def normalize_steps_detail(raw: Any) -> dict[str, list[dict[str, Any]]] | None:
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except Exception:  # noqa: BLE001 —— 含 RecursionError：深嵌套串会抛这个
+        # 必须宽 catch：json.loads 的失败形态不止 ValueError/TypeError 一族。
+        # 实测深嵌套串（'[' * 20000）抛的是 RecursionError，而它是
+        # RuntimeError 的子类、不属于 ValueError——只 catch (ValueError,
+        # TypeError) 会让这个异常逃出去，把 GET /logs/{id} 打成 500。
+        # tests/test_logs.py::test_deep_json_really_triggers_recursion_error
+        # 专门盯着这条防线，退化成窄 catch 会让那条用例变红。
+        except Exception:
             return None
     if not isinstance(raw, dict):
         return None
@@ -110,9 +116,11 @@ class LogDetail(BaseModel):
     def _coerce_steps_detail(cls, v: Any) -> Any:
         """读路径唯一的防线：任何形态的 steps_detail 都先过归一，绝不放行坏值。
 
-        放在 schema 而非路由里，是因为本字段有两处消费方（GET /logs/{id} 的
-        response_model 校验、任何 model_validate 落库的调用），收在 schema
-        一处才不会出现「A 路径过了、B 路径没过」的不一致。
+        收在 schema 而非路由里，是为了给将来可能的写入侧复用兜底：目前实际
+        消费方只有 routers/logs.py 的 GET /logs/{id} 一处（同一文件
+        logs.py:131 那处 model_validate 走的是 LogBrief，不经过本字段），
+        但归一规则挂在模型上，才能保证将来谁再写一条读这条列的路径时，
+        不会因为漏抄归一而把坏值放出去。
         """
         return normalize_steps_detail(v)
 
