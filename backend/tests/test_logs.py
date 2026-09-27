@@ -208,3 +208,183 @@ async def test_clean_expired_logs(session):
     async with _SL() as s2:
         left = (await s2.execute(select(RequestLog).where(RequestLog.project_id == p.id))).scalars().all()
         assert [x.request_path for x in left] == ["/new"]
+
+
+# ---------------------------------------------------------------------------
+# 任务 7：steps_detail 读路径
+#
+# 写入侧自 0037 起就齐全（mock.py 组装 → log_writer → JSON 列），但 LogDetail
+# 一直不带该字段，前端零消费；用户手册「步骤明细里记着每步实际生效的超时毫秒
+# 数」「变量值只记掩码」两处承诺在界面上无处可看。本组锁死读路径：
+#   - 真数据原样返回（手册两处承诺必须真的看得到）
+#   - 脏数据全部降级，GET /logs/{id} 绝不 500
+# ---------------------------------------------------------------------------
+
+# 写入侧真实形态：单步 {op_name, ms, status, captured_vars, captured(掩码),
+# timeout_ms, sql_trunc?|url?}；一行合记 {"pre": [...], "post": [...]}。
+_STEP_OK = {
+    "op_name": "查余额",
+    "ms": 12,
+    "status": "ok",
+    "captured_vars": ["acct"],
+    "captured": {"acct": "6222***"},
+    "timeout_ms": 10000,
+    "sql_trunc": "SELECT balance FROM acct WHERE id = ?",
+}
+
+
+@pytest.mark.asyncio
+async def test_log_detail_exposes_steps_detail(session):
+    """详情必须带出 steps_detail：手册承诺的超时毫秒数与掩码变量值都要看得见。"""
+    _, p = await _seed(session)
+    log = await _add_log(session, p, path="/steps")
+    log.steps_detail = {
+        "pre": [_STEP_OK],
+        "post": [{**_STEP_OK, "op_name": "写流水", "ms": 3, "status": "skipped"}],
+    }
+    await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/logs/{log.id}", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "steps_detail" in body, "LogDetail 必须带 steps_detail 字段（手册两处承诺）"
+    detail = body["steps_detail"]
+    assert detail["pre"][0]["timeout_ms"] == 10000, "每步实际生效的超时毫秒数要能读到"
+    assert detail["pre"][0]["captured"] == {"acct": "6222***"}, "变量值原样透传（后端已掩码）"
+    assert detail["pre"][0]["sql_trunc"].startswith("SELECT")
+    assert detail["post"][0]["op_name"] == "写流水"
+    assert detail["post"][0]["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_log_detail_steps_detail_null_is_none(session):
+    """最常见形态：本次调用没配步骤，写入侧存 SQL NULL → 字段为 null，不 500。"""
+    _, p = await _seed(session)
+    log = await _add_log(session, p, path="/no-steps")
+    assert log.steps_detail is None
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/logs/{log.id}", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.json()["steps_detail"] is None
+
+
+@pytest.mark.asyncio
+async def test_log_detail_steps_detail_json_null_is_none(session):
+    """JSON null（列非 NULL，值是 JSON 字面量 null）→ 同样降级为 null。"""
+    from sqlalchemy import JSON
+
+    _, p = await _seed(session)
+    log = await _add_log(session, p, path="/json-null")
+    log.steps_detail = JSON.NULL
+    await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/logs/{log.id}", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.json()["steps_detail"] is None
+
+
+@pytest.mark.asyncio
+async def test_log_detail_steps_detail_string_value_degrades(session):
+    """库里存的是 JSON 字符串（历史行被人 json.dumps 过）：能解析就取，
+    解析不出就降级为 null，两条路都不许 500。"""
+    _, p = await _seed(session)
+    ok = await _add_log(session, p, path="/str-ok")
+    ok.steps_detail = '{"pre": [{"op_name": "查余额", "timeout_ms": 250}]}'
+    await session.commit()
+    bad = await _add_log(session, p, path="/str-bad")
+    bad.steps_detail = "这不是 JSON"
+    await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r1 = await c.get(f"/api/v1/logs/{ok.id}", headers=_bearer("alice"))
+        r2 = await c.get(f"/api/v1/logs/{bad.id}", headers=_bearer("alice"))
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["steps_detail"]["pre"][0]["timeout_ms"] == 250
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["steps_detail"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        # 顶层不是 dict：list / 标量 / dict 形态不对，一律降级为 null
+        ([{"op_name": "x"}], None),
+        (123, None),
+        (True, None),
+        # pre/post 不是 list：整个键丢掉；空了就整体降级为 null
+        ({"pre": {"op_name": "x"}, "post": 7}, None),
+        # 元素不是 dict：只留 dict 元素，脏元素丢掉
+        ({"pre": ["脏元素", 7, None, {"op_name": "查余额", "ms": 5}]}, {"pre": [{"op_name": "查余额", "ms": 5}]}),
+        # 只有一半脏：好的那半照常返回
+        ({"post": [{"op_name": "写流水"}], "pre": "不是 list"}, {"post": [{"op_name": "写流水"}]}),
+        # pre/post 都是空 list：等价于没步骤，降级为 null（前端不必渲染空盒）
+        ({"pre": [], "post": []}, None),
+        # 空 dict：同上
+        ({}, None),
+    ],
+)
+async def test_log_detail_steps_detail_dirty_shapes(session, raw, expected):
+    """脏数据不许把接口打挂：四种以上形态全部降级为 null 或安全子结构。"""
+    _, p = await _seed(session)
+    log = await _add_log(session, p, path="/dirty")
+    log.steps_detail = raw
+    await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/logs/{log.id}", headers=_bearer("alice"))
+    assert r.status_code == 200, f"脏 steps_detail 不许 500：raw={raw!r} → {r.text}"
+    assert r.json()["steps_detail"] == expected
+
+
+@pytest.mark.asyncio
+async def test_log_brief_omits_steps_detail(session):
+    """列表不要带 steps_detail：每行都多一坨步骤明细会放大 payload。"""
+    _, p = await _seed(session)
+    log = await _add_log(session, p, path="/brief")
+    log.steps_detail = {"pre": [_STEP_OK]}
+    await session.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get(f"/api/v1/projects/{p.id}/logs", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert "steps_detail" not in r.json()["items"][0]
+
+
+def test_normalize_steps_detail_never_raises():
+    """归一函数是纯函数：对任何输入都返回 dict|None，绝不抛异常。
+
+    读路径唯一的防线就是它，一旦它抛，GET /logs/{id} 就 500。
+    """
+    from app.schemas.log import normalize_steps_detail
+
+    # 逐个喂一批「正常人不会写、但脏数据里出现过」的形态
+    for raw in (
+        None, "", "null", "{}", "[]", 0, -1, 3.14, True, False, b"bytes",
+        object(), set(), (), [[]], [{"a": 1}], {"pre": None}, {"pre": {}},
+        {"pre": [None, 1, "x", [], {}, {"ok": 1}]},
+        {"pre": [object()]}, "\x00\xff", "{", "[", '{"pre": [}', "nan",
+        {"pre": [float("inf")]}, {"a": "b", "pre": [{"z": None}]},
+        # 深嵌套字符串：json.loads 抛的是 RecursionError（不是 ValueError），
+        # 只 catch ValueError 就会从这条缝里逃出去打成 500
+        "[" * 5000, "{" * 5000,
+    ):
+        out = normalize_steps_detail(raw)
+        assert out is None or isinstance(out, dict), raw
+        if isinstance(out, dict):
+            assert set(out) <= {"pre", "post"}, raw
+            for v in out.values():
+                assert isinstance(v, list) and all(isinstance(i, dict) for i in v)
+
+
+def test_normalize_steps_detail_keeps_only_known_phases():
+    """未知阶段键（如误加的 'middle'）不外泄给前端，只认 pre / post。"""
+    from app.schemas.log import normalize_steps_detail
+
+    out = normalize_steps_detail(
+        {"pre": [{"op_name": "a"}], "post": [{"op_name": "b"}], "middle": [{"x": 1}]}
+    )
+    assert out == {"pre": [{"op_name": "a"}], "post": [{"op_name": "b"}]}

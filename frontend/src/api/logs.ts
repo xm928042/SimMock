@@ -24,12 +24,48 @@ example_id?: number | null
   created_at: string
 }
 
+/**
+ * 步骤执行明细的一行。
+ *
+ * 写入侧在 mock 引擎里就组装好（每步实际生效的 timeout_ms、掩码后的捕获值、
+ * 截断 SQL、脱敏 URL），日志详情把它原样带出，界面只做展示、不做二次脱敏，
+ * 也不尝试还原变量值——后端存的就已经是掩码。
+ */
+export interface LogStepDetail {
+  /** 操作名 */
+  op_name?: string
+  /** 该步实际耗时（ms） */
+  ms?: number
+  /** ok / skipped / failed */
+  status?: string
+  /** 失败原因（仅非 ok 时有） */
+  error?: string
+  /** 本步捕获到的变量名 */
+  captured_vars?: string[]
+  /** 捕获值，已掩码（后端写入时 mask_step_value 处理过） */
+  captured?: Record<string, string | null>
+  /** 该步实际生效的超时毫秒数（不是操作自身的 timeout_ms） */
+  timeout_ms?: number
+  /** db 步骤：SQL 前 500 字符 */
+  sql_trunc?: string
+  /** http 步骤：脱敏后的配置 URL */
+  url?: string
+}
+
+/** 一行合记的前后置步骤明细；没配步骤时后端给 null。 */
+export interface LogStepsDetail {
+  pre?: LogStepDetail[]
+  post?: LogStepDetail[]
+}
+
 export interface LogDetail extends LogBrief {
   request_headers?: Record<string, any> | null
   request_query?: Record<string, any> | null
   request_body?: string | null
   response_headers?: Record<string, any> | null
   response_body?: string | null
+  /** 步骤明细只在详情给：列表每行挂一坨明细会放大整个列表 payload */
+  steps_detail?: LogStepsDetail | null
 }
 
 export interface LogFilter {

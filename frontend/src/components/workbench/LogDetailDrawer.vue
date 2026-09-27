@@ -120,6 +120,24 @@
               :text="detail.response_body || ''"
             />
           </el-tab-pane>
+          <!--
+            步骤明细：后端自 0037 起就一直在写，此前只写不读，界面上无处可看，
+            而手册承诺了「每步实际生效的超时毫秒数」与「变量值只记掩码」两处。
+            没配步骤（或脏数据被后端降级成 null）时不渲染这个页签，与本文件
+            「空内容整块不渲染」的既有约定一致。
+          -->
+          <el-tab-pane v-if="stepPhases.length" label="步骤" name="steps">
+            <div data-testid="log-steps-detail">
+              <div v-for="p in stepPhases" :key="p" class="ld-phase">
+                <div class="ld-body-head">
+                  <span class="ld-body-title">
+                    {{ STEP_PHASE_LABELS[p] }}（{{ stepsDetail?.[p]?.length }} 步）
+                  </span>
+                </div>
+                <body-preview-box :text="stepsText(p)" format="auto" />
+              </div>
+            </div>
+          </el-tab-pane>
         </el-tabs>
       </template>
     </template>
@@ -134,7 +152,7 @@ import { useRouter } from 'vue-router'
 import { DocumentCopy } from '@element-plus/icons-vue'
 import { ElIcon, ElMessage } from 'element-plus'
 
-import type { LogDetail } from '@/api/logs'
+import type { LogDetail, LogStepDetail, LogStepsDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
 import { copyToClipboard } from '@/utils/clipboard'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
@@ -289,8 +307,8 @@ const fullUrl = computed(() => {
 
 // "原始视图"开关：保留 JSON 全文显示，方便复制完整 payload。
 const rawMode = ref(false)
-/** 请求 / 响应小页签（仅结构化视图） */
-const activeTab = ref<'request' | 'response'>('request')
+/** 请求 / 响应 / 步骤 小页签（仅结构化视图） */
+const activeTab = ref<'request' | 'response' | 'steps'>('request')
 // 切日志时页签回到请求，避免上一条停留在响应态造成误读；
 // rawMode 是视图偏好（连看原文），切日志故意保留
 watch(
@@ -299,6 +317,43 @@ watch(
     activeTab.value = 'request'
   },
 )
+
+/** 阶段键与中文标签。只认 pre / post，与后端写入侧一致。 */
+const STEP_PHASES = ['pre', 'post'] as const
+type StepPhase = (typeof STEP_PHASES)[number]
+const STEP_PHASE_LABELS: Record<StepPhase, string> = {
+  pre: '前置步骤',
+  post: '后置步骤',
+}
+
+/**
+ * 步骤明细归一。
+ *
+ * 后端已把脏形态（SQL NULL / JSON null / 顶层非对象 / 阶段非数组）降级过了，
+ * 这里再收一道是因为抽屉是排障最后一站：万一后端归一漏了某种形态，
+ * 期望的表现是「少一个页签」，而不是整个抽屉白屏。
+ * 变量值原样透传——后端写入时就已掩码，前端不二次脱敏也不尝试还原。
+ */
+const stepsDetail = computed<LogStepsDetail | null>(() => {
+  const raw: unknown = props.detail?.steps_detail
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const out: LogStepsDetail = {}
+  for (const p of STEP_PHASES) {
+    const arr = (raw as Record<string, unknown>)[p]
+    if (Array.isArray(arr) && arr.length > 0) out[p] = arr as LogStepDetail[]
+  }
+  return Object.keys(out).length > 0 ? out : null
+})
+
+/** 实际有明细的阶段（两个都空就不渲染页签） */
+const stepPhases = computed<StepPhase[]>(() =>
+  STEP_PHASES.filter((p) => (stepsDetail.value?.[p]?.length ?? 0) > 0),
+)
+
+/** 阶段明细转 pretty JSON 交给 BodyPreviewBox，与 Body 区同一形态 */
+function stepsText(p: StepPhase): string {
+  return JSON.stringify(stepsDetail.value?.[p] ?? [], null, 2)
+}
 
 function statusTagType(s: number | null | undefined) {
   if (typeof s !== 'number') return 'info'
@@ -491,6 +546,8 @@ const BodyView = defineComponent({
 }
 
 .ld-body { margin-top: 8px; }
+/* 步骤明细的每个阶段块：前后置之间留白，其余沿用 Body 区的标题/盒子 */
+.ld-phase { margin-top: 8px; }
 /* 二级小标题：Body（与 KV 表格的 Headers / Query / 基本信息同级同式）。
  * 必须 :deep：标题节点由同文件 BodyView（defineComponent，非 SFC）渲染，
  * 拿不到本 SFC 的 scope id，裸 .ld-body-title 永不命中（实测回退到 16px 深色字） */
