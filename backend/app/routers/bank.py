@@ -50,6 +50,7 @@ from app.services.step_runner import (
     run_db_query,
     run_db_write,
     run_http_request,
+    sql_bind_placeholders,
     test_connection,
     validate_readonly_sql,
     validate_write_sql,
@@ -515,6 +516,13 @@ async def run_operation(
 
 class OpCountRequest(BaseModel):
     op_id: int = Field(description="要预览行数的数据库查询操作 ID")
+    # 与 bind_sql_params 的 ctx 同形（query/headers/body/path/method，可选 response）。
+    # 预览不是真实调用、没有天然请求，所以由调用方显式给出；缺省时含占位的
+    # 操作直接 400（见 bank_op_count），而不是把占位原样丢给驱动换语法错误。
+    request_ctx: dict[str, Any] | None = Field(
+        default=None,
+        description="可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位",
+    )
 
 
 class OpCountResult(BaseModel):
@@ -531,6 +539,11 @@ async def bank_op_count(
     - 写操作（UPDATE/DELETE）：按表名 + WHERE 派生 COUNT；无 WHERE 返回全表行数；
       INSERT 无条件可数，直接 400。
     守卫与写执行一致：三级授权 403、预设源写预览 400、多语句 400。
+
+    绑定参数（2026-09-27）：SQL 里的 :request.* / :response.* 占位由
+    body.request_ctx 绑定后执行（驱动层转义）。此前不传 binds，占位原样
+    进驱动 → 参数化写入的红框预览必失败——而那恰恰是最该被拦的形态。
+    缺 request_ctx 而 SQL 含占位 → 400 点名缺哪个占位，不放占位进驱动。
     """
     op = await _get_project_operation(session, project, body.op_id)
     if op.op_type != "db_query" or op.datasource_id is None:
@@ -546,7 +559,16 @@ async def bank_op_count(
         clean = validate_readonly_sql(op.sql_text or "")
         count_sql, clamp = (
             f"SELECT COUNT(*) AS _cnt FROM ({clean}) AS _preview_count", None)
-    result = await run_db_query(eff, count_sql, op.timeout_ms, 1)
+    binds = body.request_ctx or None  # 空 dict 与缺省同义：都不绑
+    # 闸门仍按剥离占位后的 SQL 判定（validate_readonly_sql 内先剥离），
+    # 这里只是提前拦住"没人绑的占位"，不参与也不放宽闸门。
+    pending = sql_bind_placeholders(count_sql)
+    if pending and not binds:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"SQL 含绑定占位（{'、'.join(pending)}），行数预览需在 request_ctx 中提供请求上下文",
+        )
+    result = await run_db_query(eff, count_sql, op.timeout_ms, 1, binds)
     rows = result.get("rows") or []
     count = int(list(rows[0].values())[0]) if rows else 0
     if clamp is not None:

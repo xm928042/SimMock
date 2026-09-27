@@ -817,7 +817,13 @@ AI 助手的思考与草稿，都长这样。
 - INSERT 不支持行数预览
 - 多表更新（UPDATE/DELETE 带 JOIN）不支持行数预览
 - 读分支（SELECT/WITH 走只读）不按操作 max_rows 钳制，固定取前 100 行
-- 含绑定占位（`:request.*`/`:response.*`）的操作行数预览直接 400，无请求上下文可绑
+- 含绑定占位（`:request.*`/`:response.*`）的操作，行数预览在请求里带上
+  `request_ctx`（`{query, headers, body, path, method}`，与 Mock 调用同一形态）
+  即可正常预览，按参数筛出真实影响行数；值由驱动转义，不拼进 SQL
+- 上面这条没带 `request_ctx` 时，预览 400 并点名缺哪个占位
+  （而不是把占位原样发给数据库换一个看不懂的语法错误）
+- 预览不是真实调用、没有天然请求，所以绑定值必须显式传；
+  `:response.*` 只有传了含 `response` 的 `request_ctx` 才有值可绑
 - is_write 配 SELECT：试运行可执行（走只读分支），行数预览 400（仅 UPDATE/DELETE 可预览）
 
 **命名对照**

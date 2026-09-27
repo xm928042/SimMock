@@ -127,6 +127,22 @@ _BIND_RE = re.compile(r":request\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)
 _BIND_RESPONSE_RE = re.compile(r":response\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
 
 
+def sql_bind_placeholders(sql: str) -> list[str]:
+    """列出 SQL 里的绑定占位（`:request.x` / `:response.x`），去重保序。
+
+    给"手上没有可绑上下文"的调用方用（如行数预览）：占位没人绑时
+    原样发给驱动只会换一个语焉不详的语法错误，调用方应当据此明确拒绝。
+    与 bind_sql_params 共用同一对正则，两边口径不会漂。
+    """
+    names: list[str] = []
+    for rx, prefix in ((_BIND_RE, "request"), (_BIND_RESPONSE_RE, "response")):
+        for m in rx.finditer(sql or ""):
+            name = f"{prefix}.{m.group(1)}"
+            if name not in names:
+                names.append(name)
+    return names
+
+
 def _resolve_bind_path(root: Any, dotted: str) -> Any:
     """按点号在 dict 里取值（缺失返回 None；list 不支持下标，保持简单）。"""
     cur = root

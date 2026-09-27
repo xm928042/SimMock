@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from app.errors import AppError
-from app.services.step_runner import validate_readonly_sql
+from app.services.step_runner import sql_bind_placeholders, validate_readonly_sql
 
 # (SQL, 是否应放行, 说明)
 GATE_VECTORS = [
@@ -65,3 +65,29 @@ def test_readonly_gate_vectors(sql, should_pass, label):
     else:
         with pytest.raises(AppError):
             validate_readonly_sql(sql)
+
+
+# sql_bind_placeholders：与 bind_sql_params 共用同一对正则，行数预览靠它
+# 判断"有没有需要绑的占位"。漏报会让占位原样进驱动（预览报看不懂的语法错），
+# 误报会把能预览的操作挡在门外。
+PLACEHOLDER_VECTORS = [
+    ("SELECT 1", [], "无占位"),
+    ("SELECT * FROM t WHERE a = :request.query.x", ["request.query.x"], "query 占位"),
+    ("DELETE FROM t WHERE a = :response.body.x", ["response.body.x"], "response 占位"),
+    (
+        "UPDATE t SET a=:request.body.a WHERE b=:request.path LIMIT 5",
+        ["request.body.a", "request.path"], "多占位保序",
+    ),
+    (
+        ":request.query.a AND :request.query.a AND :response.status",
+        ["request.query.a", "response.status"], "重复去重 + 双前缀",
+    ),
+    ("", [], "空串不炸"),
+]
+
+
+@pytest.mark.parametrize(
+    "sql,expected,label", PLACEHOLDER_VECTORS, ids=[v[2] for v in PLACEHOLDER_VECTORS]
+)
+def test_sql_bind_placeholders(sql, expected, label):
+    assert sql_bind_placeholders(sql) == expected, label

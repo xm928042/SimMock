@@ -1518,3 +1518,168 @@ async def test_bank_variable_read_exposes_source_and_updated_at(session):
         gotm = {v["name"]: v for v in rm.json()}
         assert gotm["tk"]["value"] == "sec***", rm.text
         assert gotm["tk"]["source"] == "查用户", rm.text
+
+
+# ---------------------------------------------------------------------------
+# 行数预览 × :request.* 绑定（2026-09-27 遗留缺陷 5）
+#
+# 红框（行数预览）是防误删的最后一道闸，而"按用户传来的参数筛选"这种形态
+# 恰恰是预览唯一失效的形态：count 预览调 run_db_query 时不传 binds，
+# 占位符原样送进驱动，数据库报未绑定参数 → 预览 500。
+# ---------------------------------------------------------------------------
+
+
+async def test_write_count_preview_with_request_bind(session, tmp_path):
+    """写入操作 + :request.query 绑定的行数预览必须真的数出影响行数。"""
+    import aiosqlite
+
+    dbf = await _mk_sqlite_file_db(tmp_path, name="wbind.db")
+    _, p = await _seed(session, "countbind")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "参数化写", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE name = :request.query.name",
+                "is_write": True})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": op_id,
+                  "request_ctx": {"query": {"name": "b"}, "headers": {},
+                                  "path": "/p", "method": "GET"}})
+    assert r_count.status_code == 200, r_count.text
+    # 断言"拿到的是真实影响行数"（只有 b 一行命中），不是"没报错"
+    assert r_count.json() == {"count": 1}
+    # 预览只读不改库：name='z' 一行都没落下
+    async with aiosqlite.connect(dbf) as db:
+        names = [row[0] for row in (await (await db.execute(
+            "SELECT name FROM t ORDER BY id")).fetchall())]
+    assert names == ["a", "b", "c"], names
+
+
+async def test_read_count_preview_with_request_bind(session, tmp_path):
+    """只读分支同样吃绑定：SELECT + :request.query 预览按参数筛出的真实行数。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="rbind.db")
+    _, p = await _seed(session, "countrbind")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "参数化读", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT id FROM t WHERE name = :request.query.name"})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        # 同一个操作、两个不同参数 → 两个不同的真实行数（证明值真的绑进去了）
+        r_b = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": op_id,
+                  "request_ctx": {"query": {"name": "b"}, "method": "GET"}})
+        r_z = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": op_id,
+                  "request_ctx": {"query": {"name": "zzz"}, "method": "GET"}})
+    assert r_b.status_code == 200, r_b.text
+    assert r_b.json() == {"count": 1}
+    assert r_z.status_code == 200, r_z.text
+    assert r_z.json() == {"count": 0}
+
+
+async def test_count_preview_bind_without_ctx_400(session, tmp_path):
+    """含绑定占位却没给请求上下文 → 400 可操作文案，不得 500「查询执行失败」。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="noctx.db")
+    _, p = await _seed(session, "countnoctx")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "无上下文", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "DELETE FROM t WHERE name = :request.query.name",
+                "is_write": True})
+        assert r.status_code == 201, r.text
+        write_op = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "读无上下文", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT id FROM t WHERE name = :request.query.name"})
+        assert r.status_code == 201, r.text
+        read_op = r.json()["id"]
+        # 两条分支都给明确的 400
+        r_w = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": write_op})
+        r_r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": read_op})
+    for rr in (r_w, r_r):
+        assert rr.status_code == 400, rr.text
+        assert "绑定" in rr.text and "上下文" in rr.text, rr.text
+        assert "查询执行失败" not in rr.text, rr.text
+
+
+async def test_count_preview_bind_escaped_and_gate_intact(session, tmp_path):
+    """占位名含写关键字不被误杀；绑定值走驱动转义，注入串换不出额外行。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="gatebind.db")
+    _, p = await _seed(session, "countgate")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "关键字占位", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT id FROM t WHERE name = :request.query.delete"})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        # 占位名 delete 含写关键字：闸门先剥离占位，仍放行
+        r_ok = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": op_id,
+                  "request_ctx": {"query": {"delete": "b"}, "method": "GET"}})
+        # 注入串必须被转义成"一个字面量"，不得把 3 行全捞出来
+        r_inj = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": op_id,
+                  "request_ctx": {"query": {"delete": "b' OR '1'='1"},
+                                  "method": "GET"}})
+        # ctx 里缺该占位 → 400「缺失或非标量」，不是 500
+        r_miss = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": op_id,
+                  "request_ctx": {"query": {"other": "b"}, "method": "GET"}})
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json() == {"count": 1}
+    assert r_inj.status_code == 200, r_inj.text
+    assert r_inj.json() == {"count": 0}
+    assert r_miss.status_code == 400, r_miss.text
+    assert "缺失或非标量" in r_miss.text, r_miss.text
+
+
+async def test_count_preview_response_placeholder_400(session, tmp_path):
+    """:response.* 占位在预览期没有可绑的响应 → 明确 400，不 500。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="resp.db")
+    _, p = await _seed(session, "countresp")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "响应占位", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT id FROM t WHERE name = :response.body.name"})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count", headers=H,
+            json={"op_id": op_id,
+                  "request_ctx": {"query": {"name": "b"}, "method": "GET"}})
+    assert r_count.status_code == 400, r_count.text
+    assert "查询执行失败" not in r_count.text, r_count.text
