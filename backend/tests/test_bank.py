@@ -1758,3 +1758,285 @@ async def test_count_preview_guards_precede_placeholder_400(session):
     assert r_write_guard.status_code == 400, r_write_guard.text
     assert "写入操作仅允许自建源" in r_write_guard.text, r_write_guard.text
     assert "占位" not in r_write_guard.text, r_write_guard.text
+
+
+# ---------------------------------------------------------------------------
+# 试运行 × :request.* 绑定（2026-09-27 遗留缺陷：run 端从来没有 body）
+#
+# count 端接了 request_ctx，run 端至今没有 body、也不传 binds —— 于是
+# "按用户传来的参数筛选"这种形态恰恰是唯一没法试运行的：红框预览 400、
+# 执行也 400，而界面里没有一处能填参数。本节钉住 run 端与 count 端的
+# 对称性：同一份 ctx、同样真的绑上、同样的 400 文案、同样的守卫次序。
+# ---------------------------------------------------------------------------
+
+
+async def test_run_write_op_with_request_ctx_binds_and_commits(session, tmp_path):
+    """参数化写入 + request_ctx：试运行真绑参数、真落库，且只落该参数那一行。"""
+    import aiosqlite
+
+    dbf = await _mk_sqlite_file_db(tmp_path, name="runbind.db")
+    _, p = await _seed(session, "runbind")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "参数化写", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE name = :request.query.name",
+                "is_write": True})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_run = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H,
+            json={"request_ctx": {"query": {"name": "b"}, "headers": {},
+                                  "path": "/p", "method": "GET"}})
+    assert r_run.status_code == 200, r_run.text
+    # 断言"绑上了"而不是"没报错"：只该命中 name='b' 那一行，不是全表 3 行
+    assert r_run.json()["result"]["row_count"] == 1, r_run.text
+    async with aiosqlite.connect(dbf) as db:
+        names = [row[0] for row in (await (await db.execute(
+            "SELECT name FROM t ORDER BY id")).fetchall())]
+    assert names == ["a", "z", "c"], names
+
+
+async def test_run_read_op_with_request_ctx_binds(session, tmp_path):
+    """只读分支同样吃 ctx：两个参数 → 两组不同的真实行（证明值真绑进去了）。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="runrbind.db")
+    _, p = await _seed(session, "runrbind")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "参数化读", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT id FROM t WHERE name = :request.query.name"})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_b = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H,
+            json={"request_ctx": {"query": {"name": "b"}, "method": "GET"}})
+        r_z = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H,
+            json={"request_ctx": {"query": {"name": "zzz"}, "method": "GET"}})
+    assert r_b.status_code == 200, r_b.text
+    assert r_b.json()["result"]["row_count"] == 1, r_b.text
+    assert r_z.status_code == 200, r_z.text
+    assert r_z.json()["result"]["row_count"] == 0, r_z.text
+
+
+async def test_run_placeholder_400_identical_to_count(session, tmp_path):
+    """缺 ctx 时 run 与 count 说法逐字一致，且点名缺哪个占位。
+
+    同一句 SQL 先过红框预览再执行：两端说辞一旦漂移，用户会以为红框里的
+    行数结论不适用于执行。逐字相等这条断言就是防漂移的钉子。
+    缺省 body / 空 body / 空 request_ctx / 空对象 ctx 四种形态都必须 400
+    （前两者是"老调用方不带 body"，不能被当成放行）。
+    """
+    dbf = await _mk_sqlite_file_db(tmp_path, name="runnoctx.db")
+    _, p = await _seed(session, "runnoctx")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "写无上下文", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "DELETE FROM t WHERE name = :request.query.name",
+                "is_write": True})
+        assert r.status_code == 201, r.text
+        write_op = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "读无上下文", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT id FROM t WHERE name = :request.query.name"})
+        assert r.status_code == 201, r.text
+        read_op = r.json()["id"]
+        results = {}
+        for op in (write_op, read_op):
+            # 老调用方形态：完全不带 body
+            no_body = await c.post(
+                f"/api/v1/projects/{p.id}/bank-operations/{op}/run", headers=H)
+            empty_body = await c.post(
+                f"/api/v1/projects/{p.id}/bank-operations/{op}/run",
+                headers=H, json={})
+            null_ctx = await c.post(
+                f"/api/v1/projects/{p.id}/bank-operations/{op}/run",
+                headers=H, json={"request_ctx": None})
+            empty_ctx = await c.post(
+                f"/api/v1/projects/{p.id}/bank-operations/{op}/run",
+                headers=H, json={"request_ctx": {}})
+            r_count = await c.post(
+                f"/api/v1/projects/{p.id}/bank-op-count",
+                headers=H, json={"op_id": op})
+            results[op] = (no_body, empty_body, null_ctx, empty_ctx, r_count)
+    for op, (no_body, empty_body, null_ctx, empty_ctx, r_count) in results.items():
+        for rr in (no_body, empty_body, null_ctx, empty_ctx, r_count):
+            assert rr.status_code == 400, (op, rr.text)
+            # 不得退化成 500「执行失败」——那正是本缺陷最初的样子
+            assert "执行失败" not in rr.text and "查询执行失败" not in rr.text, rr.text
+            assert ":request.query.name" in rr.json()["message"], rr.text
+        # 逐字一致：run（任一缺省形态）与 count 说同一句话
+        assert no_body.json()["message"] == r_count.json()["message"], (
+            op, no_body.json()["message"], r_count.json()["message"])
+        for rr in (empty_body, null_ctx, empty_ctx):
+            assert rr.json()["message"] == r_count.json()["message"], rr.text
+
+
+async def test_run_guards_precede_placeholder_400(session):
+    """次序保证（run 端同 count 端）：授权 403 / 写守卫 400 先于占位 400。
+
+    守卫之前就把"这条 SQL 缺 :request.query.x"回给调用方，等于给未授权的人
+    泄露操作内容。占位检查一旦被上移到守卫之前，本用例立刻变红。
+    两条路径都在碰数据库之前 bail，所以不需要真实 sqlite 文件。
+    """
+    from app.models.bank_operation import BankOperation
+    from app.models.project import ProjectMember
+    from app.models.user import User
+    from app.security import hash_password as _hp
+
+    _, p = await _seed(session, "runord")
+    async with _client() as c:
+        H = _bearer("alice")
+        # ---- 1) 未授权调用方 + 参数化只读 op → 403，文案不得提占位 ----
+        op_id, _ = await _mk_follow_read_op(
+            c, H, p.id, "runord",
+            sql="SELECT 1 AS one WHERE one = :request.query.id")
+        bob = User(username="bobrun", password_hash=_hp("p"), is_admin=False)
+        session.add(bob)
+        await session.commit()
+        session.add(ProjectMember(
+            project_id=p.id, user_id=bob.id, role="member"))
+        await session.commit()
+        r_403 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run",
+            headers=_bearer("bobrun"))
+        # ---- 2) 预设源写操作 + 参数化 SQL → 400 写入操作仅允许自建源 ----
+        # is_write 配预设源在**建/改**时就被拒，故按存量脏数据处理
+        r = await c.post("/api/v1/datasource-presets", headers=H, json={
+            "name": "runordw", "db_type": "sqlite", "host": "127.0.0.1",
+            "database_name": ":memory:", "username": "-"})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        r = await c.post(f"/api/v1/datasource-presets/{pid}/grants",
+                         headers=H, json={"project_ids": [p.id]})
+        assert r.status_code == 201, r.text
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/datasources", headers=H, json={
+                "name": "跟随", "db_type": "sqlite", "host": "127.0.0.1",
+                "database_name": ":memory:", "username": "-", "password": "",
+                "preset_id": pid})
+        assert r.status_code == 201, r.text
+        ds_id = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "参数化写预设", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT 1 AS one WHERE one = :request.query.id"})
+        assert r.status_code == 201, r.text
+        dirty_op_id = r.json()["id"]
+        dirty = await session.get(BankOperation, dirty_op_id)
+        dirty.is_write = True
+        dirty.sql_text = "DELETE FROM t WHERE name = :request.query.name"
+        await session.commit()
+        r_write_guard = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{dirty_op_id}/run",
+            headers=H)
+    assert r_403.status_code == 403, r_403.text
+    assert "需要个人授权" in r_403.text, r_403.text
+    assert "占位" not in r_403.text and "request_ctx" not in r_403.text, r_403.text
+    assert r_write_guard.status_code == 400, r_write_guard.text
+    assert "写入操作仅允许自建源" in r_write_guard.text, r_write_guard.text
+    assert "占位" not in r_write_guard.text, r_write_guard.text
+
+
+async def test_run_without_body_unchanged_for_plain_sql(session, tmp_path):
+    """可选 body 的兼容性：不带 body 的老调用方（无占位 SQL）行为与 HEAD 一致。"""
+    import aiosqlite
+
+    dbf = await _mk_sqlite_file_db(tmp_path, name="runplain.db")
+    _, p = await _seed(session, "runplain")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "普通写", "op_type": "db_query", "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE name='a'",
+                "is_write": True,
+                "capture_rules": [{"var": "hit", "path": "$.row_count"}]})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_run = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H)
+    assert r_run.status_code == 200, r_run.text
+    assert r_run.json()["result"]["row_count"] == 1, r_run.text
+    # 捕获规则照旧工作（body 改成可选后没把 capture 链路碰坏）
+    assert r_run.json()["capture"] == {"hit": 1}, r_run.text
+    async with aiosqlite.connect(dbf) as db:
+        n = (await (await db.execute(
+            "SELECT COUNT(*) FROM t WHERE name='z'")).fetchone())[0]
+    assert n == 1
+
+
+async def test_run_ctx_value_escaped_not_injected(session, tmp_path):
+    """ctx 值走驱动转义：注入串换不出额外行（run 端同样不许拼进 SQL）。"""
+    dbf = await _mk_sqlite_file_db(tmp_path, name="runinj.db")
+    _, p = await _seed(session, "runinj")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "注入串", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "UPDATE t SET name='z' WHERE name = :request.query.name",
+                "is_write": True})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_inj = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H,
+            json={"request_ctx": {"query": {"name": "a' OR '1'='1"},
+                                  "method": "GET"}})
+        # ctx 形状非法（query 不是 dict）：400 而不是 500
+        r_bad = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H,
+            json={"request_ctx": {"query": {"name": {"nested": 1}}}})
+    assert r_inj.status_code == 200, r_inj.text
+    # 3 行都必须没被改：注入串被转义成一个字面量，匹配不到任何行
+    assert r_inj.json()["result"]["row_count"] == 0, r_inj.text
+    assert r_bad.status_code == 400, r_bad.text
+    assert "非标量" in r_bad.json()["message"], r_bad.text
+
+
+async def test_run_response_placeholder_bound_or_400(session, tmp_path):
+    """:response.* 占位：ctx 里给了就绑，没给就点名 400，不 500。
+
+    试运行没有真实 HTTP 请求/响应，所以 :response.* 的值只能由调用方在
+    request_ctx.response 里显式给出——这正是前端那个 JSON 输入框的用途之一。
+    """
+    dbf = await _mk_sqlite_file_db(tmp_path, name="runresp.db")
+    _, p = await _seed(session, "runresp")
+    async with _client() as c:
+        H = _bearer("alice")
+        ds_id = await _mk_sqlite_ds(c, H, p.id, dbf)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "响应占位", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT id FROM t WHERE name = :response.body.name"})
+        assert r.status_code == 201, r.text
+        op_id = r.json()["id"]
+        r_only_req = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H,
+            json={"request_ctx": {"query": {"name": "b"}, "method": "GET"}})
+        r_ok = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run", headers=H,
+            json={"request_ctx": {"response": {"body": {"name": "b"}}}})
+    assert r_only_req.status_code == 400, r_only_req.text
+    assert "response.body.name" in r_only_req.json()["message"], r_only_req.text
+    assert "执行失败" not in r_only_req.text, r_only_req.text
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["result"]["row_count"] == 1, r_ok.text

@@ -308,7 +308,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { confirmWriteRun } from '@/utils/bankWriteGuard'
+import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { encryptField, withFreshPubkey } from '@/api/crypto'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { confirmAction } from '@/utils/confirm'
@@ -569,19 +569,18 @@ async function onTestPath() {
   }
 }
 
-/** 写操作试运行先过红框：COUNT 预览行数，无 WHERE 或影响超 1 行时红色确认 */
-// 写操作红框闸门与表名猜测已抽到 utils/bankWriteGuard，与前后置步骤的
+/** 试运行前先过统一入口：参数化操作采集 ctx → 写操作再过红框闸门 */
+// 采集 ctx 与红框闸门都抽到 utils/bankWriteGuard，与前后置步骤的
 // 「试运行这一步」共用同一份实现（破坏性路径不允许两处各写一遍）
 
 
 async function onRunOp(row: BankOperation) {
-  if (row.op_type === 'db_query' && row.is_write) {
-    if (!(await confirmWriteRun(props.projectId, row))) return
-  }
+  const approval = await approveOperationRun(props.projectId, row)
+  if (!approval) return
   runningId.value = row.id
   const t0 = performance.now()
   try {
-    const { data } = await runOperation(props.projectId, row.id)
+    const { data } = await runOperation(props.projectId, row.id, approval.requestCtx)
     const ms = Math.round(performance.now() - t0)
     runResult.value = data
     runResultView.value = buildStepTestResult(row, -1, ms, data)

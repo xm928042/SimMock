@@ -115,17 +115,29 @@ export function updateOperation(projectId: number, id: number, payload: Partial<
 export function deleteOperation(projectId: number, id: number) {
   return api.delete(`/api/v1/projects/${projectId}/bank-operations/${id}`)
 }
-export function runOperation(projectId: number, id: number) {
+/**
+ * 试运行：真实执行并返回结果 + JSONPath 捕获。
+ * requestCtx 可选，缺省时**不发 body**（与 2026-09-27 之前逐字一致）。
+ * 形态见后端 OpRunRequest：query / headers / body / path / method，可选 response。
+ */
+export function runOperation(
+  projectId: number, id: number,
+  requestCtx?: Record<string, unknown> | null,
+) {
   return api.post<OperationRunResult>(
     `/api/v1/projects/${projectId}/bank-operations/${id}/run`,
+    requestCtx ? { request_ctx: requestCtx } : undefined,
   )
 }
 
 /** 行数预览：返回操作将读/写多少行，不真实改库（写操作走 COUNT 派生）。 */
-export function countBankOperation(projectId: number, opId: number) {
+export function countBankOperation(
+  projectId: number, opId: number,
+  requestCtx?: Record<string, unknown> | null,
+) {
   return api.post<{ count: number }>(
     `/api/v1/projects/${projectId}/bank-op-count`,
-    { op_id: opId },
+    { op_id: opId, ...(requestCtx ? { request_ctx: requestCtx } : {}) },
   )
 }
 

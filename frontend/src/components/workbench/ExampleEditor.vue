@@ -109,7 +109,7 @@
             <div v-if="!matchConditions.headers.length" class="ee-match-empty">暂无 Header 条件，不限制请求头</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 66px" />
+                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
                 <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
@@ -140,7 +140,7 @@
             <div v-if="!matchConditions.query.length" class="ee-match-empty">暂无 Query 条件，不限制查询参数</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 66px" />
+                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
                 <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
@@ -170,7 +170,7 @@
             <div v-if="!matchConditions.path.length" class="ee-match-empty">暂无 Path 条件，不限制路径参数（{{ apiPathParams.join('、') }}）</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 66px" />
+                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
                 <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
@@ -206,7 +206,7 @@
             <div v-if="!matchConditions.body.length" class="ee-match-empty">暂无 Body 条件，不限制请求体</div>
             <table v-else class="ee-match-tbl">
               <colgroup>
-                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 66px" />
+                <col style="width: 30%" /><col style="width: 92px" /><col /><col style="width: 96px" />
               </colgroup>
               <thead>
                 <tr><th>key</th><th>运算符</th><th>value</th><th></th></tr>
@@ -572,7 +572,7 @@ import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import ApiStepsPane from './ApiStepsPane.vue'
-import { confirmWriteRun } from '@/utils/bankWriteGuard'
+import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
@@ -797,8 +797,9 @@ const testingStepIdx = ref<Record<'pre' | 'post', number | null>>({ pre: null, p
 
 /**
  * 试运行某一步引用的操作，结果进本区间的公共预览框（不弹窗）。
- * 写操作先过红框确认——与数据银行抽屉的「试运行」同一条闸门
- * （confirmWriteRun 抽到 utils/bankWriteGuard 共用，避免两处实现漂移）。
+ * 参数化操作先采集 request_ctx，写操作再过红框确认——与数据银行抽屉的
+ * 「试运行」同一条闸门（approveOperationRun 抽到 utils/bankWriteGuard
+ * 共用，避免两处实现漂移）。
  */
 async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) {
   const pid = props.projectId
@@ -808,13 +809,13 @@ async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) 
     ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
     return
   }
-  if (op.op_type === 'db_query' && op.is_write) {
-    if (!(await confirmWriteRun(pid, op))) return
-  }
+  // 参数化操作先采集 request_ctx（试运行没有真实请求），写操作再过红框
+  const approval = await approveOperationRun(pid, op)
+  if (!approval) return
   testingStepIdx.value = { ...testingStepIdx.value, [phase]: stepIdx }
   const t0 = performance.now()
   try {
-    const { data } = await runOperation(pid, opId)
+    const { data } = await runOperation(pid, opId, approval.requestCtx)
     const ms = Math.round(performance.now() - t0)
     upsertResult(phase, buildStepTestResult(op, stepIdx, ms, data))
   } catch (e: any) {
@@ -2126,7 +2127,17 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
  * （border-collapse + 每格 1px solid #ebeef5 + 表头 #fafafa）。
  * 列宽由 <colgroup> 声明，配 table-layout: fixed，列宽不随内容跳。
  * 这里只管 table/th：<tr>/<td> 的样式在 MatchCondRow.vue（.mcr-*）——
- * 那些元素由子组件渲染，本组件的 scoped 规则够不到。 */
+ * 那些元素由子组件渲染，本组件的 scoped 规则够不到。
+ *
+ * 操作列 96px 的来历（2026-09-27 Playwright 实测，非手算，1440 视口）：
+ *   66px 时 操作列内容盒 62px，.mcr-acts 实际内容 62px（24 + 14.5 两个控件
+ *   被 space-between 撑满）→ 余量 0，下一个人加任何控件立刻溢出。
+ *   96px 时 操作列内容盒 92px，同样两个控件 62px 实占不溢出，controls 仍有
+ *   30px 余量；相邻列未被挤坏：key 30% 列 124.5px 不变（固定百分比），
+ *   value 列 132.5 → 102.5px（-30px 恰为操作列增量，表格总宽 416px 不变），
+ *   四个视口（1280/1366/1600/1920）下操作列与 .mcr-acts 均无横向溢出。
+ * 窄视口（1280）value 列本就所剩无几（20.5px → 0），那是 30% + 92px 两列
+ * 固定宽在窄容器里的既有挤压，与本次放宽无关：放宽前同样是 0。 */
 .ee-match-tbl {
   width: 100%;
   border-collapse: collapse;

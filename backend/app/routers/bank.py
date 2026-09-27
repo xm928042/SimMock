@@ -484,22 +484,65 @@ async def delete_operation(project: ProjectWriteDep, session: SessionDep, op_id:
     await session.commit()
 
 
+class OpRunRequest(BaseModel):
+    """试运行的运行时上下文。**整个 body 可选**（缺省 = 与历史行为逐字一致）。"""
+
+    # 与 bind_sql_params 的 ctx 同形（query/headers/body/path/method，可选
+    # response），与 OpCountRequest.request_ctx 同一份约定。试运行没有天然
+    # 请求，所以由调用方显式给出；缺省时含占位的操作直接 400（见 _require_binds）。
+    request_ctx: dict[str, Any] | None = Field(
+        default=None,
+        description="可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位",
+    )
+
+
+def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
+    """SQL 里有没人绑定的 :request.* / :response.* 占位 → 400 点名缺哪个。
+
+    预览（bank_op_count）与执行（run_operation）共用同一份检查、同一句文案：
+    同一句 SQL 先过红框预览再执行，两处说辞一旦漂移，用户会以为红框里那个
+    行数结论并不适用于真正执行。占位没人绑时原样发给驱动只会换一个语焉不详
+    的语法错误，所以这里明确拒绝（比 500「执行失败」可操作得多）。
+
+    位置承重：必须排在授权 403 / 写守卫 400 **之后**——未授权调用方不该从
+    错误文案里读出"这条 SQL 缺哪个占位"（信息泄露）。
+    test_count_preview_guards_precede_placeholder_400 与
+    test_run_guards_precede_placeholder_400 分别钉住两端的次序。
+    """
+    pending = sql_bind_placeholders(sql)
+    if pending and not binds:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"SQL 含绑定占位（{'、'.join(pending)}），需在 request_ctx 中提供请求上下文",
+        )
+
+
 @router.post(
     "/projects/{project_id}/bank-operations/{op_id}/run",
     response_model=OperationRunResult,
 )
 async def run_operation(
-    project: ProjectDep, session: SessionDep, op_id: int, user: UserDep
+    project: ProjectDep, session: SessionDep, op_id: int, user: UserDep,
+    body: OpRunRequest | None = None,
 ) -> OperationRunResult:
     """试运行操作：真实执行 + JSONPath 捕获。前端调试与 AI 校验共用。
 
     三级授权：db_query 引用预设源时要求项目授权有效 + 个人授权
     （owner/admin 短路）；跟随行按预设现行参数活读（密码仍本行）。
     写守卫：is_write 操作仅允许自建源，走写闸门真实执行（影响行数进 row_count）。
+
+    绑定参数（2026-09-27）：body.request_ctx 可选，与 bank_op_count 同形
+    （bind_sql_params 的 ctx）。此前 execute_operation 不收 binds，于是"按
+    用户传来的参数筛选"这种形态——恰恰是最该被红框拦住的形态——在界面上
+    完全无法试运行（预览 400、执行也 400，而界面里没有一处能填参数）。
+    守卫次序：授权 403 → 写守卫 400 → 占位 400，与预览端逐项一致。
+    http_request 分支不吃 ctx（HTTP 操作没有 :request.* 概念），故不检查。
     """
     from app.services.step_runner import execute_operation
 
     op = await _get_project_operation(session, project, op_id)
+    # 空 dict 与缺省同义：都不绑（与 bank_op_count 同一口径）
+    binds = (body.request_ctx or None) if body is not None else None
     datasource = None
     if op.op_type == "db_query":
         if op.datasource_id is None:
@@ -507,7 +550,15 @@ async def run_operation(
         datasource = await _get_project_datasource(session, project, op.datasource_id)
         await check_datasource_access(session, project, datasource, user)
         datasource = await resolve_datasource(session, datasource)
-        result: Any = await execute_operation(op, datasource)
+        # 写守卫上提到占位检查之前（与 bank_op_count 同序、同一句文案）：预设源上
+        # 的写操作不该先让调用方看到"缺哪个占位"。execute_operation 内部还会
+        # 再查一次（纵深防御，两处同一句文案，不改行为）。
+        if bool(getattr(op, "is_write", False)) and getattr(
+            datasource, "preset_id", None
+        ) is not None:
+            raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+        _require_binds(op.sql_text or "", binds)
+        result: Any = await execute_operation(op, datasource, binds)
     else:
         result = await run_http_request(op)
     capture = capture_values(result, op.capture_rules)
@@ -561,16 +612,9 @@ async def bank_op_count(
             f"SELECT COUNT(*) AS _cnt FROM ({clean}) AS _preview_count", None)
     binds = body.request_ctx or None  # 空 dict 与缺省同义：都不绑
     # 闸门仍按剥离占位后的 SQL 判定（validate_readonly_sql 内先剥离），
-    # 这里只是提前拦住"没人绑的占位"，不参与也不放宽闸门。
-    # 位置承重：必须排在上面的授权 403 / 写守卫 400 之后——未授权调用方
-    # 不该从错误文案里读出"这条 SQL 缺哪个占位"（信息泄露）。
-    # test_count_preview_guards_precede_placeholder_400 钉住这个次序。
-    pending = sql_bind_placeholders(count_sql)
-    if pending and not binds:
-        raise AppError(
-            ErrorCode.BAD_REQUEST,
-            f"SQL 含绑定占位（{'、'.join(pending)}），行数预览需在 request_ctx 中提供请求上下文",
-        )
+    # _require_binds 只是提前拦住"没人绑的占位"，不参与也不放宽闸门。
+    # 与 run_operation 共用同一份检查与同一句文案（位置承重见其 docstring）。
+    _require_binds(count_sql, binds)
     result = await run_db_query(eff, count_sql, op.timeout_ms, 1, binds)
     rows = result.get("rows") or []
     count = int(list(rows[0].values())[0]) if rows else 0
