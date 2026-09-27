@@ -26,3 +26,30 @@ def test_empty_and_garbage_safe():
     assert redact_url("") == ""
     assert redact_url(None) == ""
     assert redact_url("not a url") == "not a url"
+
+
+def test_mask_renders_as_readable_stars():
+    """掩码要渲染成可搜的 `***`，不能是 `%2A%2A%2A`。
+
+    手册与 commit body 都按 `***` 描述掩码形态，运维也会照此在日志里检索；
+    转义成 %2A 之后手册就成了假描述，排障时会怀疑「日志里根本没打码」。
+    """
+    got = redact_url("https://host/x?api_key=AKIA123&page=2")
+    assert "api_key=***" in got, got
+    assert "%2A" not in got, got
+    # 顺带钉住：非敏感参数不受掩码形态改动影响
+    assert "page=2" in got, got
+
+
+def test_mask_readable_but_other_values_still_encoded():
+    """掩码可读 ≠ 放弃整体编码：换行/空格仍要转义。
+
+    若为图省事改用「原样输出」的 quote_via，`%0A` 会变成真换行，
+    攻击者就能在日志里伪造多行记录（log forging）。这里把该性质钉死，
+    防止后续为了可读性把编码整条丢掉。
+    """
+    got = redact_url("https://host/x?msg=hello world&nl=a%0Ab&api_key=v")
+    assert "api_key=***" in got, got
+    assert "\n" not in got, "真换行进日志＝可伪造多行记录"
+    assert "%0A" in got, got
+    assert " " not in got, "裸空格同样会破坏日志行结构"

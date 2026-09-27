@@ -9,6 +9,7 @@ import json
 import logging
 
 import pytest
+import httpx
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
@@ -817,3 +818,75 @@ async def test_http_step_url_credentials_not_persisted(session, monkeypatch):
     dump = json.dumps(log.steps_detail, ensure_ascii=False)
     assert "AKIA_LEAK" not in dump
     assert "cbuser:cbpass" not in dump
+
+
+@pytest.mark.asyncio
+async def test_non_str_http_url_does_not_escape_execution(monkeypatch):
+    """op-like 替身给出非 str http_url 时，redact_url 不得把整体执行打逃。
+
+    背景：调用点上一行注释写明「调用方可能传入仅具 name/capture_rules 的
+    op-like（单元测试替身）」，即非 str 的 http_url 是**被支持的输入形态**。
+    redact_url 只兜 ValueError，int 会抛 AttributeError、list 抛 TypeError；
+    而该调用点在 try/except AppError 之外，异常一旦逃出，
+    entry 不 append、步骤级 failed/skipped/fallback 逻辑全不执行——
+    一个纯日志/落库辅助函数会把业务请求打成 500。故调用点用 str(...) 收敛。
+    """
+    from types import SimpleNamespace
+
+    from app.services import step_runner
+    from app.services.step_runner import execute_steps_detailed
+
+    async def _ok(op, ds, binds=None, *, timeout_ms=None):
+        return {"v": 1}
+
+    monkeypatch.setattr(step_runner, "execute_operation", _ok)
+    for bad in (123, b"bytes", ["x"]):
+        op_like = SimpleNamespace(name="op", op_type="http_request",
+                                  http_url=bad, capture_rules=[])
+        details: list = []
+        # 不加 pytest.raises：这里就是要证明「不抛」
+        _, _, out = await execute_steps_detailed(
+            [(op_like, None)], [{"op_id": 1}], details=details)
+        assert out[0]["status"] == "ok", f"{bad!r} 让步骤整体逃逸了"
+        assert isinstance(out[0]["url"], str), f"{bad!r} 未被 str() 收敛"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc_cls", [httpx.ConnectError, RuntimeError])
+async def test_http_failure_logs_carry_no_credentials(monkeypatch, caplog, exc_cls):
+    """两条失败日志（warning / logger.exception）都不得带出 URL 凭据。
+
+    这两处是 commit 标题「禁入**日志**」的兑现点，只测 redact_url 等于
+    没测接线。分别覆盖 httpx.HTTPError 分支与兜底 Exception 分支。
+
+    host 用公网 IP 字面量：域名会走 _is_private 的 DNS 解析（查不到即
+    判私网 fail-closed），而 198.51.100/24、203.0.113/24 这类文档段
+    都在 _PRIVATE_NETS 里，会被 SSRF 门先拦下、根本到不了日志那一步。
+    """
+    import app.services.step_runner as _sr
+
+    class _Boom:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def request(self, *a, **kw):
+            raise exc_cls("boom")
+
+    monkeypatch.setattr(_sr.httpx, "Client", _Boom)
+    op = BankOperation(project_id=1, name="带凭据的操作", op_type="http_request",
+                       http_method="GET",
+                       http_url="https://cbuser:cbpass@93.184.216.34/x?api_key=AKIA_LEAK")
+    with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
+        with pytest.raises(_sr.AppError):
+            _sr._http_request_sync(op, timeout_s=1)
+    assert caplog.text, "本例要求日志确实被记录，否则 not in 恒真"
+    assert "cbuser" not in caplog.text and "cbpass" not in caplog.text
+    assert "AKIA_LEAK" not in caplog.text
+    # 正向：host 仍可见，日志不至于失去定位能力
+    assert "93.184.216.34" in caplog.text

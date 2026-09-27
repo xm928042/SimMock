@@ -1453,7 +1453,12 @@ async def execute_steps_detailed(
             # 走 redact_url：http_url 允许 userinfo（https://u:p@host/）与任意
             # query，原样落库等于把口令/密钥写进 request_logs.steps_detail，
             # 与手册「口令/密钥永不入库」冲突。此处只记脱敏后的可定位形态。
-            entry["url"] = redact_url(getattr(op, "http_url", None))
+            # str(...) 是必须的，不是防御性冗余：本行在下面的 try/except 之外，
+            # 而 redact_url 只兜 ValueError——int 会抛 AttributeError、list 抛
+            # TypeError，op-like 替身（上面注释已声明是受支持形态）一旦给出非
+            # str，异常就逃出 execute_steps_detailed，entry 不 append、步骤级
+            # failed/skipped/fallback 全不执行，一个日志辅助函数打成 500。
+            entry["url"] = redact_url(str(getattr(op, "http_url", None) or ""))
         t0 = time.perf_counter()
         try:
             result = await execute_operation(op, ds, binds, timeout_ms=step_timeout_ms)
