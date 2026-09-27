@@ -24,9 +24,14 @@ node --experimental-strip-types \
 node --experimental-strip-types \
   --import 'data:text/javascript,import{register}from"node:module";register("./scripts/bank-write-guard-alias-hook.mjs")' \
   scripts/bank-write-guard.parse.test.mts
+# matchOps 那组不需要 hook（源文件零 import），只需告诉它源文件在哪：
+MATCHOPS_SRC="$PWD/src/utils/matchOps.ts" \
+  node --experimental-strip-types scripts/match-ops.test.mts
 ```
 
-预期末行 `N passed, 0 failed`，退出码 0。基线见 `src/utils/bankWriteGuard.ts` 头部。
+预期末行分别是 `N passed, 0 failed` 与「全部通过」，退出码都 0。
+基线见 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
+（各自记着断言清单，改代码时一定会看到的地方）。
 
 ## 那个 `--import` 是干什么的
 
