@@ -69,18 +69,18 @@ def test_readonly_gate_vectors(sql, should_pass, label):
 
 # sql_bind_placeholders：与 bind_sql_params 共用同一对正则，行数预览靠它
 # 判断"有没有需要绑的占位"。漏报会让占位原样进驱动（预览报看不懂的语法错），
-# 误报会把能预览的操作挡在门外。
+# 误报会把能预览的操作挡在门外。返回值带前导冒号，与 SQL 原文逐字一致。
 PLACEHOLDER_VECTORS = [
     ("SELECT 1", [], "无占位"),
-    ("SELECT * FROM t WHERE a = :request.query.x", ["request.query.x"], "query 占位"),
-    ("DELETE FROM t WHERE a = :response.body.x", ["response.body.x"], "response 占位"),
+    ("SELECT * FROM t WHERE a = :request.query.x", [":request.query.x"], "query 占位"),
+    ("DELETE FROM t WHERE a = :response.body.x", [":response.body.x"], "response 占位"),
     (
         "UPDATE t SET a=:request.body.a WHERE b=:request.path LIMIT 5",
-        ["request.body.a", "request.path"], "多占位保序",
+        [":request.body.a", ":request.path"], "多占位保序",
     ),
     (
         ":request.query.a AND :request.query.a AND :response.status",
-        ["request.query.a", "response.status"], "重复去重 + 双前缀",
+        [":request.query.a", ":response.status"], "重复去重 + 双前缀",
     ),
     ("", [], "空串不炸"),
 ]

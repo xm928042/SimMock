@@ -133,11 +133,14 @@ def sql_bind_placeholders(sql: str) -> list[str]:
     给"手上没有可绑上下文"的调用方用（如行数预览）：占位没人绑时
     原样发给驱动只会换一个语焉不详的语法错误，调用方应当据此明确拒绝。
     与 bind_sql_params 共用同一对正则，两边口径不会漂。
+
+    返回值带前导冒号，与作者写在 SQL 里的原文逐字一致——要拿去拼错误
+    文案或日志时不必再补，读者也能直接拿去搜原文定位。
     """
     names: list[str] = []
     for rx, prefix in ((_BIND_RE, "request"), (_BIND_RESPONSE_RE, "response")):
         for m in rx.finditer(sql or ""):
-            name = f"{prefix}.{m.group(1)}"
+            name = f":{prefix}.{m.group(1)}"
             if name not in names:
                 names.append(name)
     return names

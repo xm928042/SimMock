@@ -562,6 +562,9 @@ async def bank_op_count(
     binds = body.request_ctx or None  # 空 dict 与缺省同义：都不绑
     # 闸门仍按剥离占位后的 SQL 判定（validate_readonly_sql 内先剥离），
     # 这里只是提前拦住"没人绑的占位"，不参与也不放宽闸门。
+    # 位置承重：必须排在上面的授权 403 / 写守卫 400 之后——未授权调用方
+    # 不该从错误文案里读出"这条 SQL 缺哪个占位"（信息泄露）。
+    # test_count_preview_guards_precede_placeholder_400 钉住这个次序。
     pending = sql_bind_placeholders(count_sql)
     if pending and not binds:
         raise AppError(

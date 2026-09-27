@@ -1401,8 +1401,12 @@ async def test_write_switch_null_rejected_400(session, tmp_path):
     assert "true" in r_null.text
 
 
-async def _mk_follow_read_op(c, H, project_id, preset_name):
-    """建预设 → 项目授权 → 跟随源 → 只读操作，返回 op_id 与 preset_id。"""
+async def _mk_follow_read_op(c, H, project_id, preset_name, sql="SELECT 1 AS one"):
+    """建预设 → 项目授权 → 跟随源 → 只读操作，返回 op_id 与 preset_id。
+
+    sql 可覆盖，用于造"授权门之前就该 bail、根本轮不到碰 SQL"的操作
+    （如带 :request.* 占位的读操作，见 test_count_preview_guards_precede_placeholder_400）。
+    """
     r = await c.post("/api/v1/datasource-presets", headers=H, json={
         "name": preset_name, "db_type": "sqlite", "host": "127.0.0.1",
         "database_name": ":memory:", "username": "-"})
@@ -1421,7 +1425,7 @@ async def _mk_follow_read_op(c, H, project_id, preset_name):
     r = await c.post(
         f"/api/v1/projects/{project_id}/bank-operations", headers=H, json={
             "name": "读", "op_type": "db_query", "datasource_id": ds_id,
-            "sql_text": "SELECT 1 AS one"})
+            "sql_text": sql})
     assert r.status_code == 201, r.text
     return r.json()["id"], pid
 
@@ -1683,3 +1687,74 @@ async def test_count_preview_response_placeholder_400(session, tmp_path):
                   "request_ctx": {"query": {"name": "b"}, "method": "GET"}})
     assert r_count.status_code == 400, r_count.text
     assert "查询执行失败" not in r_count.text, r_count.text
+    # 文案必须点名具体占位：否则这个 400 可能来自别的原因（如被写闸门先拦），
+    # 用例仍绿，缺的却是"缺哪个占位"这个信息
+    assert "response.body.name" in r_count.text, r_count.text
+
+
+async def test_count_preview_guards_precede_placeholder_400(session):
+    """次序保证：授权 403 / 写守卫 400 必须先于占位 400 触发。
+
+    守卫生效前就把"这条 SQL 缺 :request.query.x"回给调用方，等于给未授权
+    的人泄露操作内容；守卫之后才谈占位。这条次序一被上移，本用例立刻变红。
+    两条路径都在碰数据库之前 bail，所以不需要真实 sqlite 文件。
+    """
+    from app.models.bank_operation import BankOperation
+    from app.models.project import ProjectMember
+    from app.models.user import User
+    from app.security import hash_password as _hp
+
+    _, p = await _seed(session, "countord")
+    async with _client() as c:
+        H = _bearer("alice")
+        # ---- 1) 未授权调用方 + 参数化只读 op → 403，文案不得提占位 ----
+        op_id, _ = await _mk_follow_read_op(
+            c, H, p.id, "cord",
+            sql="SELECT 1 AS one WHERE one = :request.query.id")
+        bob = User(username="bobord", password_hash=_hp("p"), is_admin=False)
+        session.add(bob)
+        await session.commit()
+        session.add(ProjectMember(
+            project_id=p.id, user_id=bob.id, role="member"))
+        await session.commit()
+        r_403 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=_bearer("bobord"), json={"op_id": op_id})
+        # ---- 2) 预设源写操作 + 参数化 SQL → 400 写入操作仅允许自建源 ----
+        # is_write 配预设源在**建/改**时就被拒（既存用例覆盖），所以这里按
+        # 存量脏数据处理：先建只读操作，再直接改库翻 is_write + 参数化 SQL。
+        r = await c.post("/api/v1/datasource-presets", headers=H, json={
+            "name": "cordw", "db_type": "sqlite", "host": "127.0.0.1",
+            "database_name": ":memory:", "username": "-"})
+        assert r.status_code == 201, r.text
+        pid = r.json()["id"]
+        r = await c.post(f"/api/v1/datasource-presets/{pid}/grants",
+                         headers=H, json={"project_ids": [p.id]})
+        assert r.status_code == 201, r.text
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/datasources", headers=H, json={
+                "name": "跟随", "db_type": "sqlite", "host": "127.0.0.1",
+                "database_name": ":memory:", "username": "-", "password": "",
+                "preset_id": pid})
+        assert r.status_code == 201, r.text
+        ds_id = r.json()["id"]
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations", headers=H, json={
+                "name": "参数化写预设", "op_type": "db_query",
+                "datasource_id": ds_id,
+                "sql_text": "SELECT 1 AS one WHERE one = :request.query.id"})
+        assert r.status_code == 201, r.text
+        dirty_op_id = r.json()["id"]
+        dirty = await session.get(BankOperation, dirty_op_id)
+        dirty.is_write = True
+        dirty.sql_text = "DELETE FROM t WHERE name = :request.query.name"
+        await session.commit()
+        r_write_guard = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=H, json={"op_id": dirty_op_id})
+    assert r_403.status_code == 403, r_403.text
+    assert "需要个人授权" in r_403.text, r_403.text
+    assert "占位" not in r_403.text and "request_ctx" not in r_403.text, r_403.text
+    assert r_write_guard.status_code == 400, r_write_guard.text
+    assert "写入操作仅允许自建源" in r_write_guard.text, r_write_guard.text
+    assert "占位" not in r_write_guard.text, r_write_guard.text
