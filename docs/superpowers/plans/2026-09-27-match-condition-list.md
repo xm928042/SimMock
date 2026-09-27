@@ -118,6 +118,25 @@ t('虚报的三个运算符不再有专属 placeholder（回落通用文案）',
 })
 
 // ---- 显隐判定（规格 §2）----
+// ⚠️⚠️ 下面这条断言**已被 2026-09-27 之后的修正推翻**，照抄会把 bug 原样写回去 ⚠️⚠️
+//
+// 当时（规格 §2「辅助控件的出现条件沿用现状」）的判定是错的，错的只有 matches 一项：
+//   'matches' 那条 assert.equal(showsCaseToggle('matches'), false) 必须是 **true**。
+// 真源：frontend/src/utils/matchOps.ts 的 showsCaseToggle（现为
+//   `!EXISTENCE_OPS.includes(op)`，注释里记着推翻理由）。
+// 为什么当时判错：后端 mock_router._check_condition 的 `if case_insensitive: lower()`
+//   位于**所有算子分支之前**，所以 ci 对除 absent/exists 外的每个算子都生效——含 matches
+//   （re.search 收到的是已转小写的窗口）与末尾 `return actual_str == expected_str` 的
+//   未知算子兜底。用户手册算子表（matches「可开启忽略大小写」）与匹配条件示例 1 的注
+//   （「适用于除 exists/absent 外的全部值比较算子，**含正则**」）早已这样承诺，界面
+//   给不出入口 = 手册承诺落不了地；且存量数据里 `caseInsensitive: true` 的 matches
+//   条件本就会真的忽略大小写，界面上却看不到开关（隐藏状态）。
+// 为什么**标注**而不改写：这份 plan 是决策记录，抹掉当时的判定就抹掉了"这个 bug 是
+//   怎么来的"这条线索——规格 §2 里「辅助控件的出现条件沿用现状：Aa 仅
+//   equalTo/notEqual/contains/notContains」那句至今仍写着同一句错话（那里另有更正注，
+//   按内容找、不要按行号找，本注加字时它已经从 35 行漂到 36 行）。若只改 plan 不改 spec，
+//   两者对不上且无人能看出原因。
+// 现状断言（53 条基线里第 [7] 组 10 条）见 matchOps.ts 文件头的清单。
 t('Aa 只在 4 个字面算子出现', () => {
   for (const op of ['equalTo', 'notEqual', 'contains', 'notContains'])
     assert.equal(showsCaseToggle(op), true, op)
@@ -201,7 +220,15 @@ export function matchValuePlaceholder(op: string): string {
   return '输入匹配值'
 }
 
-/** Aa（忽略大小写）只对字面比较算子有意义：存在性判断与它无关 */
+/**
+ * Aa（忽略大小写）只对字面比较算子有意义：存在性判断与它无关
+ *
+ * ⚠️⚠️ 上面那句 docstring 与这段实现**都已被 2026-09-27 之后的修正推翻** ⚠️⚠️
+ * 正确写法是 `return !EXISTENCE_OPS.includes(op)`（除 absent/exists 外全部），不是这份
+ * 四算子白名单。这段比同文件里那条断言更危险——它是**待粘贴的实现**，照抄即得原 bug。
+ * 推翻理由、真源与手册承诺见上方「显隐判定」小节顶部的更正注，以及
+ * frontend/src/utils/matchOps.ts 的 showsCaseToggle。本段按决策记录保留原文。
+ */
 export function showsCaseToggle(op: string): boolean {
   return ['equalTo', 'notEqual', 'contains', 'notContains'].includes(op)
 }

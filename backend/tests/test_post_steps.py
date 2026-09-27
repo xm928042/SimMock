@@ -509,6 +509,132 @@ async def test_pre_db_query_without_datasource_fails(session):
     assert pre and pre[0]["op_name"] == "无源查" and pre[0]["status"] == "failed"
 
 
+async def _seed_follow_preset_op(session, project, name="跟随查", sql="SELECT 1 AS tk",
+                                 op_timeout_ms=999):
+    """跟随预设的数据源 + 操作；**不建项目授权行** → 出站门必然 403。
+
+    走真实 check_datasource_access 路径（不 monkeypatch）：跟随行（follow_preset=True）
+    必过"项目授权"这一关，而本夹具**不建** DataSourcePresetGrant 行，于是
+    check_datasource_access 在 step_runner.py:1471-1475 抛 403
+    「预设「…」未授权或已禁用」——比 `user is None`（:1476-1480）那道更早触发，
+    报错文案里不含"个人授权"可据此区分。mock 公开渲染传 user=None，两道门对本
+    夹具都是 fail-closed；因此这里必然命中 routers/mock.py 里
+    「门失败 + required=false」的 skipped 分支。
+
+    op_timeout_ms 故意取 999（≠ 列默认 5000）：这样"明细里的数字到底取自哪里"
+    就无歧义了——步骤配了就必须是步骤的数，没配必须是 10000；谁要是误抄
+    op.timeout_ms 或 execute_operation 的 5000 兜底，下面的断言立刻红。
+    """
+    from app.models.datasource_preset import DataSourcePreset
+
+    preset = DataSourcePreset(name=f"预-{name}", db_type="mysql",
+                              host="127.0.0.1", port=3306,
+                              database_name="d", username="u")
+    session.add(preset)
+    await session.commit()
+    await session.refresh(preset)
+    ds = DataSource(project_id=project.id, name=f"ds-{name}", db_type="mysql",
+                    host="127.0.0.1", port=3306, database_name="d",
+                    username="", password_enc=encrypt_secret("pwd"),
+                    preset_id=preset.id, follow_preset=True)
+    session.add(ds)
+    await session.commit()
+    await session.refresh(ds)
+    op = BankOperation(project_id=project.id, name=name, op_type="db_query",
+                       datasource_id=ds.id, sql_text=sql,
+                       timeout_ms=op_timeout_ms,
+                       capture_rules=[{"var": "tk", "path": "$.rows[0].tk"}])
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    return op
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_timeout,expect", [
+    (4321, 4321),                    # 正常配置：日志里就是用户配的那个数
+    (100, 100),                      # 下边界（与 op 自身的 999 拉开差距）
+    (30_000, 30_000),                 # 上边界
+    (None, 10_000),                   # 没配 → 步骤缺省 10s（**不是** op 的 999，
+                                      #  也不是 execute_operation 的 5000 兜底）
+    ("5s", 10_000),                   # 脏值 → 回落缺省（入参层拦不住手改库/导入）
+    (True, 10_000),                   # bool 是 int 子类，语义上不是毫秒
+    (1.5, 10_000),                    # 非整浮点：截断会得到 150ms 这种假精度
+    (-1, 100),                        # 下溢 → 夹到下界
+    (99_999, 30_000),                 # 上溢 → 夹到上限，与执行器同一口径
+])
+async def test_pre_optional_step_denied_grant_records_timeout(
+    session, raw_timeout, expect
+):
+    """门失败被跳过的步骤，明细里**也**有 timeout_ms（手册承诺每步都有）。
+
+    为什么这一处必须有：op 已解析出来、步骤配置也已存在，这个数一旦放行就
+    立刻生效（execute_steps_detailed 内部正是用
+    resolve_step_timeout_ms(cfg["timeout_ms"]) 算它）——恰恰是排障最想看的值，
+    却曾经整个缺失。手册 docs/user-manual.md:816 承诺「调用日志的步骤明细里记着
+    每步实际生效的超时毫秒数」，缺这一行就是静默口子。
+
+    断言的是字段本身（不是"没报错"）：entry 必须带 timeout_ms，且等于
+    resolve_step_timeout_ms(step.timeout_ms) 的归一结果。op 自身的 timeout_ms
+    被故意设成 999，所以"取错了源"同样会红。
+    """
+    from app.services.step_runner import resolve_step_timeout_ms
+
+    _, p = await _seed(session, f"g{raw_timeout}")
+    op = await _seed_follow_preset_op(session, p)
+    step = {"op_id": op.id, "required": False, "fallback": {"tk": "fb"}}
+    if raw_timeout is not None:
+        step["timeout_ms"] = raw_timeout
+    api = await _seed_api(session, p, pre_steps=[step])
+    await _seed_example(session, api, body='{"tk": "${vars.bank.tk}"}')
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    # 门失败的是「可选」步 → 跳过并用 fallback 继续，渲染仍是 200
+    assert r.status_code == 200, r.text
+    assert r.json()["tk"] == "fb", "fallback 生效才能证明确实走了 skipped 分支"
+    log = await _last_log(session)
+    pre = (log.steps_detail or {}).get("pre") or []
+    assert pre and pre[0]["status"] == "skipped", pre
+    # 点名是哪一道门：夹具缺的是**项目授权行**，不是个人授权行。写死这句既
+    # 证明走的是真实 check_datasource_access（不是被 monkeypatch 掉的假路径），
+    # 也让上面 docstring 里"哪道门先触发"的说明可被验证。
+    assert "未授权或已禁用" in pre[0]["error"], pre[0]["error"]
+    assert pre[0].get("timeout_ms") == expect, (
+        f"skipped 步骤明细缺/错 timeout_ms（实际 {pre[0].get('timeout_ms')!r}，"
+        f"期望 {expect}；op.timeout_ms=999 不是正确答案）"
+    )
+    # 归一口径与执行器完全一致（同一函数，不另写一份夹取）
+    assert expect == resolve_step_timeout_ms(raw_timeout)
+
+
+@pytest.mark.asyncio
+async def test_pre_required_step_denied_grant_detail_has_no_timeout(session):
+    """**反向护栏**：必填步被门拦下时明细不带 timeout_ms——这是有意的。
+
+    与上面那条的区别在解析期：这里走 `_resolution_failed`，op/数据源尚未
+    解析出来，"实际生效的超时"没有对应物（压根不会执行）。给一个不会执行
+    的步骤记一个超时数字，是在日志里造一条不存在的执行事实。
+
+    写死这条断言，是为了让"顺手把两处补齐"这种改动**必须显式推翻本决策**，
+    而不是当作补漏洞悄悄做掉。要改的话连同 routers/mock.py 里
+    `_resolution_failed` 上方的注释一起改。
+    """
+    _, p = await _seed(session, "grantreq")
+    op = await _seed_follow_preset_op(session, p)
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id, "timeout_ms": 4321}])
+    await _seed_example(session, api)
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 500
+    assert r.json()["error"] == "pre_steps_failed"
+    log = await _last_log(session)
+    pre = (log.steps_detail or {}).get("pre") or []
+    assert pre and pre[0]["status"] == "failed" and "无权执行" in pre[0]["error"]
+    assert "timeout_ms" not in pre[0], (
+        f"解析期失败步不应带 timeout_ms（实际 {pre[0]}）"
+    )
+
+
 @pytest.mark.asyncio
 async def test_capture_scalar_struct_none_serialization(session):
     """写回值序列化：int→str、list→JSON、缺失→None（bank 侧同值渲染）。"""

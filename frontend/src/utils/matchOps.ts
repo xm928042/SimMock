@@ -39,8 +39,12 @@
  * [8] 探针矩阵快照（3 条）——11 个探针（7 算子 + '' + zzz + EQUALTO + ABSENT）下三个判定的
  *     完整 true/false 矩阵逐格比对，作为回归基线，任何一格变化都会红。
  *
- * 改动这个文件时**连带检查** MatchCondRow.vue 的操作列宽度（66px 写死在父级 colgroup，
- * 「正则」行同列要放下 Aa+测+🗑 三件，预算写在 MatchCondRow.vue 的 .mcr-acts 上方注释里）。
+ * 改动这个文件时**连带检查** MatchCondRow.vue 的操作列宽度（**96px** 写死在父级
+ * ExampleEditor.vue 里 .ee-match-tbl 的四个 colgroup；2026-09-27 已由 66px 放宽到 96px，
+ * 这里的旧注释长期写成 66px 是个会把人引向"还有 5px 可挤"的错数字）。
+ * 「正则」行同列要放下 Aa+测+🗑 三件——**宽度预算与失效测法（别用
+ * clientWidth − scrollWidth 当余量）的权威注释在 MatchCondRow.vue 的 .mcr-acts 上方**，
+ * 别在本文件里维护第二份数字。
  * ===========================================================================
  */
 

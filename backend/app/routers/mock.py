@@ -45,6 +45,7 @@ from app.services.step_runner import (
     check_datasource_access,
     execute_steps_detailed,
     resolve_datasource,
+    resolve_step_timeout_ms,
 )
 from app.models.project import Project
 from sqlalchemy import select
@@ -141,6 +142,9 @@ async def _resolve_and_run_steps(
     project = await session.get(Project, project_id)
     # 解析期失败（形态非法/操作不存在/缺少数据源）同样记明细行，
     # 否则"一行合记"里看不到是哪一步配错了；op 未解析出时名用 op_id 回退。
+    # 这里刻意**不记** timeout_ms（理由见下方 skipped 分支的注释）：没解析出
+    # 可执行对象就没有"实际生效"可言。回归护栏见
+    # tests/test_post_steps.py::test_pre_required_step_denied_grant_detail_has_no_timeout。
     def _resolution_failed(code, op_name: str, message: str) -> AppError:
         if details is not None:
             details.append({
@@ -208,6 +212,20 @@ async def _resolve_and_run_steps(
                             f"{phase}步骤#{idx}「{op.name}」无权执行：{e.message}",
                         )
                     if details is not None:
+                        # 这一处**要**带 timeout_ms，而上面 _resolution_failed
+                        # 那几处刻意不带——两者语义不同，别当成"漏写"顺手补齐：
+                        #
+                        # · 这里：op 已解析出来、步骤配置也已在手上，这个数一旦
+                        #   放行就立刻生效（execute_steps_detailed 内部正是用
+                        #   resolve_step_timeout_ms(cfg["timeout_ms"]) 算它），
+                        #   恰恰是排障最想看的值。手册承诺"步骤明细里记着每步实际
+                        #   生效的超时毫秒数"，缺这一行就是静默口子。
+                        # · _resolution_failed 那几处：形态非法/操作不存在/缺数据
+                        #   源，压根没解析出可执行对象，"实际生效"无对应物，记一
+                        #   个数等于在日志里造一条不存在的执行事实。
+                        #
+                        # 归一必须走同一个 resolve_step_timeout_ms（步骤配置为准、
+                        # 缺省 10s、夹到 [100ms,30s]），不要就地 max/min 另写一份。
                         details.append({
                             "op_name": op.name,
                             "ms": 0,
@@ -215,6 +233,9 @@ async def _resolve_and_run_steps(
                             "error": f"无权执行：{e.message}",
                             "captured_vars": [],
                             "captured": {},
+                            "timeout_ms": resolve_step_timeout_ms(
+                                step.get("timeout_ms")
+                            ),
                         })
                     if isinstance(fb, dict):
                         skipped_fb.update(fb)

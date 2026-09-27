@@ -29,6 +29,7 @@
 ```
 
 - 列宽：`key` 30%、`运算符` 92px 固定、`value` 取剩余、操作列 66px 固定。用 `<colgroup>` + `table-layout: fixed` 声明，列宽不随内容跳。
+  - **⚠️ 2026-09-27 已改：操作列 66px → 96px**（父级 `ExampleEditor.vue` 的四个 colgroup 一起改）。根因是「正则」行要同列放下 Aa+测+🗑 **三个**控件，66px 下只剩 5px 可挤（62px 内容盒 − 最小需求 57px）。按 66px 重新推导会得出"别再往这一列加东西"的错误结论。权威宽度预算与**失效测法**（别用 `clientWidth − scrollWidth` 当余量，真判据是逐控件宽度之和）在 `frontend/src/components/workbench/MatchCondRow.vue` 的 `.mcr-acts` 上方注释；`frontend/src/utils/matchOps.ts` 文件头也提到这一列，两处都别自己维护数字。
 - 操作列内容 `display:flex; justify-content: space-between`：辅助控件（Aa 方块 / 「测」文字）在左，🗑 在右。Aa 与 🗑 之间至少 4px。
 - 表头第四格留空 `<th></th>`——响应头的操作列也是空 `<th>`，沿用先例。
 - 表头文案 `key │ 运算符 │ value`，与响应头 `key / value` 同为英文小写。
