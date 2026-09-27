@@ -17,7 +17,13 @@ upgrade：
 7. 存量搬迁：同 api 下各模板 pre_steps 按 sort_order 合并去重（按 op_id），
    上限 10，超限截断 + alembic warning；模板无步骤的 api 跳过（列保持 NULL）。
 
-downgrade：逆序删列/删表，无损（模板级 pre_steps 未动，api 级合并列直接丢弃）。
+downgrade：逆序删 7 列 + 删 1 张授权表，数据不可逆，故先过破坏性门禁
+（约定同 0035：有不可恢复数据就拦下并指引先备份，门禁实现在 downgrade 开头）——
+本次降级永久丢失且无处可去的数据：
+1. mockplat_apis.pre_steps/post_steps（接口级前后置步骤配置，整个特性的产出）
+2. mockplat_request_logs.steps_detail（全部历史步骤执行轨迹）
+3. mockplat_datasource_user_grants 全部授权行（预设→项目→用户授权关系，无人能重建）
+模板级 pre_steps（mockplat_api_examples）不在本迁移的列/表范围内，降级不动它。
 """
 
 import json as _j
@@ -119,6 +125,50 @@ def upgrade():
 
 
 def downgrade():
+    # 代码门禁（任何结构变更之前）：本次会 drop 7 列 + 1 张授权表，以下数据
+    # 一并永久丢失且无处可去——接口级前后置步骤配置（整个特性的产出）、日志
+    # steps_detail 全部历史、数据源个人授权全部行（授权关系，无人能重建）。
+    # 约定同 0035：downgrade 仅恢复结构，不恢复数据，有数据就拦下并指引先备份。
+    conn = op.get_bind()
+    tables = set(sa.inspect(conn).get_table_names())
+    blockers = []
+    if "mockplat_datasource_user_grants" in tables:
+        n_grant = conn.execute(sa.text(
+            "SELECT COUNT(*) FROM mockplat_datasource_user_grants")).scalar() or 0
+        if n_grant:
+            blockers.append(
+                f"{n_grant} 行数据源个人授权（授权关系，无人能重建）")
+    if "mockplat_apis" in tables:
+        api_cols = {c["name"]
+                    for c in sa.inspect(conn).get_columns("mockplat_apis")}
+        step_cols = [c for c in ("pre_steps", "post_steps") if c in api_cols]
+        if step_cols:
+            # 列名取自上面的字面量元组，非外部输入；按行计（同一 api 两列都配
+            # 只算 1 行，消息里的「行」数与实际要备份的 api 数一致）
+            where = " OR ".join(f"{c} IS NOT NULL" for c in step_cols)
+            n_steps = conn.execute(sa.text(
+                f"SELECT COUNT(*) FROM mockplat_apis WHERE {where}"
+            )).scalar() or 0
+            if n_steps:
+                blockers.append(
+                    f"{n_steps} 行接口级前后置步骤配置（整个特性的产出，无处备份）")
+    if "mockplat_request_logs" in tables:
+        log_cols = {c["name"]
+                    for c in sa.inspect(conn).get_columns("mockplat_request_logs")}
+        if "steps_detail" in log_cols:
+            n_log = conn.execute(sa.text(
+                "SELECT COUNT(*) FROM mockplat_request_logs "
+                "WHERE steps_detail IS NOT NULL")).scalar() or 0
+            if n_log:
+                blockers.append(
+                    f"{n_log} 行请求日志 steps_detail 明细（历史轨迹，无处备份）")
+    if blockers:
+        raise RuntimeError(
+            "0037 downgrade 中断：存在不可恢复数据——"
+            + "；".join(blockers)
+            + "。downgrade 仅恢复结构，不恢复数据；"
+            "请从迁移前备份恢复，不要强行降级。"
+        )
     op.drop_column("mockplat_datasource_presets", "last_test_at")
     op.drop_column("mockplat_datasource_presets", "last_test_ok")
     op.drop_table("mockplat_datasource_user_grants")

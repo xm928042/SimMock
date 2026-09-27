@@ -414,8 +414,9 @@ def test_0035_flatten_full_data_and_downgrade_gate():
             assert "备份" in str(e), str(e)
         else:
             raise AssertionError("downgrade 门禁未拦截（应存在系统域行/NULL Key）")
-        # 门禁中断后（0038 在位）：0037/0036 的无损逆转已执行（版本 0035），0035 的破坏性
-        # 结构回退被拦下，数据无损
+        # 门禁中断后（0038 在位）：0037/0036 的结构逆转已执行（版本 0035），0035 的破坏性
+        # 结构回退被拦下，数据无损（0037 在本库无可丢失数据：接口级步骤/授权行皆空，
+        # 其自身门禁放行）
         with engine.begin() as conn:
             assert conn.execute(
                 text("SELECT version_num FROM alembic_version")).scalar() == "0035"
@@ -639,6 +640,139 @@ def test_0037_new_columns_exist_mysql():
             assert {"last_test_ok", "last_test_at"} <= _cols(
                 "mockplat_datasource_presets")
             assert "mockplat_datasource_user_grants" in _mysql_tables(conn)
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
+
+
+def test_0037_downgrade_gate_blocks_when_steps_configured():
+    """0037 downgrade 门禁：接口级步骤配置 / 日志 steps_detail / 数据源个人授权
+    三类不可恢复数据存在时必须拦下并指向备份；逐类清空后才放行，版本落到 0036。
+
+    对齐 0035 的同款约定（有数据就拦、先备份），并验证门禁是"按数据"而非
+    "无条件"拦截：清到没有数据时 downgrade 仍要能跑完。
+    临时库 mockapi_0037tmp_g，不碰开发/生产库。
+    """
+    db = "mockapi_0037tmp_g"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "head")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            ids = _seed_0034_base(conn)  # admin=1, bob=2, p1=1, p2=2
+            # 接口级前后置步骤：整个特性的产出，降级后无处可去
+            conn.execute(text(
+                "INSERT INTO mockplat_apis(project_id, method, path, name, "
+                "pre_steps, post_steps) VALUES "
+                "(1, 'GET', '/stepped', 'STEP', :pre, :post)"
+            ), {"pre": '[{"op_id": 11}]', "post": '[{"op_id": 12}]'})
+            # 日志步骤明细历史
+            conn.execute(text(
+                "INSERT INTO mockplat_request_logs(project_id, request_method, "
+                "request_path, steps_detail) VALUES (1, 'GET', '/stepped', :d)"
+            ), {"d": '[{"op_id": 11, "status": "ok"}]'})
+            # 数据源个人授权：FK 指向 预设/项目/用户，三行都得先在
+            conn.execute(text(
+                "INSERT INTO mockplat_datasource_presets(name) VALUES ('P1')"))
+            preset_id = conn.execute(text(
+                "SELECT id FROM mockplat_datasource_presets WHERE name='P1'"
+            )).scalar()
+            conn.execute(text(
+                "INSERT INTO mockplat_datasource_user_grants"
+                "(preset_id, project_id, user_id) VALUES (:p, 1, :u)"
+            ), {"p": preset_id, "u": ids["bob"]})
+
+        def _expect_blocked() -> str:
+            """downgrade 必须抛 RuntimeError 且消息指向备份，返回消息供细断言。"""
+            try:
+                command.downgrade(cfg, "0036")
+            except RuntimeError as e:
+                msg = str(e)
+                assert "备份" in msg, msg
+                return msg
+            raise AssertionError(
+                "0037 downgrade 门禁未拦截（此时仍有不可恢复数据）")
+
+        # 0038/0039 无损降完 → 0037 门禁拦下，版本停在 0037，7 列 + 授权表原样
+        msg = _expect_blocked()
+        assert "步骤" in msg, msg
+        # 同一 api 配了 pre+post 两列，按行计只算 1 行（与要备份的 api 数一致）
+        assert "1 行接口级前后置步骤配置" in msg, msg
+        assert "1 行数据源个人授权" in msg, msg
+        assert "1 行请求日志 steps_detail 明细" in msg, msg
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar() == "0037"
+            cols = {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM `mockplat_apis`")).fetchall()}
+            assert {"pre_steps", "post_steps"} <= cols
+            assert "mockplat_datasource_user_grants" in _mysql_tables(conn)
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_datasource_user_grants"
+            )).scalar() == 1
+
+        # 清掉授权行 → 仍拦（接口步骤 + 日志明细还在），但消息里不再报授权
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM mockplat_datasource_user_grants"))
+        msg = _expect_blocked()
+        assert "授权" not in msg, msg
+        assert "步骤" in msg, msg
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar() == "0037"
+
+        # 再清掉日志 steps_detail → 仍拦（接口级步骤配置还在）
+        with engine.begin() as conn:
+            conn.execute(text(
+                "UPDATE mockplat_request_logs SET steps_detail=NULL"))
+        msg = _expect_blocked()
+        assert "步骤" in msg, msg
+
+        # 最后清掉接口级步骤配置 → 无不可恢复数据，放行并真的降到 0036
+        with engine.begin() as conn:
+            conn.execute(text(
+                "UPDATE mockplat_apis SET pre_steps=NULL, post_steps=NULL"))
+        command.downgrade(cfg, "0036")
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar() == "0036"
+            tables = _mysql_tables(conn)
+            assert "mockplat_datasource_user_grants" not in tables
+            cols = {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM `mockplat_apis`")).fetchall()}
+            assert "pre_steps" not in cols and "post_steps" not in cols
+            assert "steps_detail" not in {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM `mockplat_request_logs`")).fetchall()}
+            # 降级只丢 0037 的结构与上述数据，其他行原样保留
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_apis WHERE path='/stepped'"
+            )).scalar() == 1
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_request_logs"
+            )).scalar() == 1
+
+        # 结构可逆：再 upgrade head，7 列 + 授权表原样回来（门禁不碰 upgrade 路径）
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar() == _current_head_revision()
+            tables = _mysql_tables(conn)
+            assert "mockplat_datasource_user_grants" in tables
+            cols = {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM `mockplat_apis`")).fetchall()}
+            assert {"pre_steps", "post_steps"} <= cols
+            assert "steps_detail" in {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM `mockplat_request_logs`")).fetchall()}
         engine.dispose()
     finally:
         _restore_db_url(old_url)
