@@ -1089,12 +1089,12 @@ def _sqlite_timeout_error(
             ErrorCode.BAD_REQUEST,
             f"sqlite 提交未在 {effective_ms}ms 内返回；当前实现未调用 sqlite 的中断接口，"
             f"提交会继续跑完、关闭连接前要等它，实际等待可能远超该值；"
-            f"**这次写入可能已经生效，重试前请先确认数据**（非幂等写入会写重）；"
+            f"这次写入可能已经生效，重试前请先确认数据（非幂等写入会写重）；"
             f"调大 timeout_ms 不会缩短这次等待（等多久取决于提交本身），"
             f"它只决定跑得完的提交会不会报错；"
             f"提交耗时通常远小于 SQL 执行，优化这条 SQL 对提交没用，"
             f"想缩短提交时间请减小事务批次或检查磁盘 I/O。"
-            f"语句结束后连接会正常关闭；需要硬超时请改用 mysql / postgres / redis 数据源",
+            f"提交结束后连接会正常关闭；需要硬超时请改用 mysql / postgres / redis 数据源",
         )
     return AppError(
         ErrorCode.BAD_REQUEST,
