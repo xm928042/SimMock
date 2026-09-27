@@ -158,6 +158,8 @@ async function testMatchRegex() {
 
 <style scoped>
 .mcr-td { padding: 3px 4px; vertical-align: middle; }
+/* 操作列横向 padding 比别列少 2px，宽度预算见下方 .mcr-acts 的注释 */
+.mcr-td-act { padding: 3px 2px; }
 .mcr-td :deep(.el-input),
 .mcr-td :deep(.el-select),
 .mcr-td :deep(.el-autocomplete) { width: 100%; }
@@ -170,15 +172,30 @@ async function testMatchRegex() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 2px;
 }
+/* 操作列宽度预算（改这一列前先读）：
+ * <col style="width:66px"> 由 ExampleEditor.vue 里 .ee-match-tbl 的四个 colgroup 写死，
+ * 配 table-layout: fixed → 列宽不从内容走，单元格内容盒 = 66 - 左右 padding = 58px。
+ * 最挤的一行是「正则」：Aa 与「测」同时在场（后端 honor caseInsensitive，故 matches
+ * 也要给 Aa 入口，见 matchOps.showsCaseToggle），再加删除键 = **三个**控件：
+ *   24(Aa) + 2(gap) + 14(测) + 2(gap) + 14(🗑) = 56px ≤ 62px（66 - 左右 padding 4）
+ * 为此把 .mcr-td-act 的 padding 收到 2px、Aa 收到 24px（与设计稿「Aa 24px 方块按钮」一致）、
+ * gap 收到 2px、两个 link 按钮去掉边框并收紧 padding（去的是 Element Plus
+ * `.el-button.is-link` 那条 1px **透明**边框，视觉无变化，白赚 2px）。
+ * **要往这一列再加控件，先把那个 66px 加宽**（四个 colgroup 一起改）：固定列宽下 flex
+ * 不会溢出报警，而是把没有文字的 Aa/🗑 压成 0 宽——按钮还在，点不动。 */
+.mcr-acts :deep(.el-button.is-link) { padding: 2px 1px; border-width: 0; }
 .mcr-act-gap { flex: 1 1 auto; }
 
-/* .ci-toggle 从 ExampleEditor.vue 原样搬来：scoped 样式只作用于本组件的模板
-   元素，按钮渲染在本组件里，留在父级不会命中。 */
+/* .ci-toggle 从 ExampleEditor.vue 搬来：scoped 样式只作用于本组件的模板元素，
+   按钮渲染在本组件里，留在父级不会命中。
+   尺寸由 28px 收到 24px（不是随手改的）：「正则」行现在要同列放下 Aa+测+🗑 三件，
+   而操作列 66px 是父级 colgroup 写死的，见 .mcr-acts 上方的宽度预算。24px 与设计稿一致。 */
 .ci-toggle {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
   border: 1px solid #dcdfe6;
   border-radius: 4px;
   background: #fff;
