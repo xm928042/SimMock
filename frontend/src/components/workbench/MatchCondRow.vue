@@ -174,28 +174,34 @@ async function testMatchRegex() {
   justify-content: space-between;
   gap: 2px;
 }
-/* 操作列宽度预算（改这一列前先读）：
+/* 操作列宽度（改这一列前先读）：
  * <col style="width:66px"> 由 ExampleEditor.vue 里 .ee-match-tbl 的四个 colgroup 写死，
- * 配 table-layout: fixed → 列宽不从内容走，单元格内容盒 = 66 - 左右 padding = 58px。
+ * 配 table-layout: fixed → 列宽不从内容走，单元格内容盒 = 66 - 左右 padding 2×2 = 62px。
  * 最挤的一行是「正则」：Aa 与「测」同时在场（后端 honor caseInsensitive，故 matches
  * 也要给 Aa 入口，见 matchOps.showsCaseToggle），再加删除键 = **三个**控件：
- *   24(Aa) + 2(gap) + 14(测) + 2(gap) + 14(🗑) = 56px ≤ 62px（66 - 左右 padding 4）
- * 为此把 .mcr-td-act 的 padding 收到 2px、Aa 收到 24px（与设计稿「Aa 24px 方块按钮」一致）、
- * gap 收到 2px、两个 link 按钮去掉边框并收紧 padding（去的是 Element Plus
- * `.el-button.is-link` 那条 1px **透明**边框，视觉无变化，白赚 2px）。
- * **要往这一列再加控件，先把那个 66px 加宽**（四个 colgroup 一起改）：固定列宽下 flex
- * 不会溢出报警，而是把没有文字的 Aa/🗑 压成 0 宽——按钮还在，点不动。 */
+ *   24(Aa) + 2(gap) + 14(测) + 2(gap) + 14(🗑) = 56 ≤ 62
+ * 另有一条从 element-plus/dist/index.css 继承来的隐性宽度，下面已重置（漏算它就是 68 > 62）：
+ *   `.el-button + .el-button { margin-left: 12px }`。el-tooltip 不产生包裹元素
+ *   （OnlyChild 直接 cloneVNode），所以「测」与「🗑」是相邻兄弟，这条 margin 精确命中，
+ *   且**只在「正则」行命中**（等于行 Aa 挡在中间、存在行只有 🗑）。
+ *
+ * **改这一列请用浏览器量 scrollWidth，不要手算**：固定列宽下 flex 既不溢出报警，
+ * 也不会把按钮压成 0 宽（.ci-toggle 显式 flex-shrink:0；el-button 的 min-width:auto
+ * = min-content，有下限）。失败模式是**内容直接画出单元格右框**——padding / gap /
+ * margin / 边框任何一处改动都会翻车，肉眼还容易漏。
+ * 要往这一列再加控件，先把父级那个 66px 加宽（四个 colgroup 一起改）。 */
 .mcr-acts :deep(.el-button.is-link) { padding: 2px 1px; border-width: 0; }
+.mcr-acts :deep(.el-button + .el-button) { margin-left: 0; }
 .mcr-act-gap { flex: 1 1 auto; }
 
 /* .ci-toggle 从 ExampleEditor.vue 搬来：scoped 样式只作用于本组件的模板元素，
    按钮渲染在本组件里，留在父级不会命中。
    尺寸由 28px 收到 24px（不是随手改的）：「正则」行现在要同列放下 Aa+测+🗑 三件，
-   而操作列 66px 是父级 colgroup 写死的，见 .mcr-acts 上方的宽度预算。24px 与设计稿一致。 */
+   而操作列 66px 是父级 colgroup 写死的，见 .mcr-acts 上方的宽度注释。24px 与设计稿一致。 */
 .ci-toggle {
   width: 24px;
   height: 24px;
-  box-sizing: border-box;
+  box-sizing: border-box; /* 显式写出来，不依赖 Chrome UA 对 button 的 border-box 默认 */
   border: 1px solid #dcdfe6;
   border-radius: 4px;
   background: #fff;

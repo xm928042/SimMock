@@ -33,6 +33,7 @@
 - 表头第四格留空 `<th></th>`——响应头的操作列也是空 `<th>`，沿用先例。
 - 表头文案 `key │ 运算符 │ value`，与响应头 `key / value` 同为英文小写。
 - 辅助控件的出现条件沿用现状：Aa 仅 `equalTo/notEqual/contains/notContains`；「测」仅 `matches`；`absent/exists` 时值格与辅助位都空。
+  - **⚠️ 已于 2026-09-27 修正（见 `frontend/src/utils/matchOps.ts` 的 `showsCaseToggle`）**：上面「Aa 仅 4 个字面算子」是**错的**，本条「沿用现状」沿用的正是一个 bug。后端 `mock_router._check_condition` 的 `if case_insensitive: lower()` 位于**所有算子分支之前**，ci 对除 `absent/exists` 外的每个算子都生效（含 `matches` 与未知算子兜底）；用户手册算子表与示例 1 的注也早已承诺「可开启忽略大小写」「含正则」。正确口径是**「除 `absent/exists` 外全部」，与 `showsValueInput` 同一份排除集**。若照本条重新推导实现，会把该 bug 原样写回去。
 - **组内标题「Header 条件 / Query 条件 / …」删掉**：分段控件已经写了分组，重复。
 
 ### 已知的形态不齐（用户已确认接受）
