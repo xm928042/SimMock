@@ -1,9 +1,13 @@
 """URL 脱敏：剥 userinfo、遮敏感 query 值。
 
-step_runner 把 http_url 原样写进 request_logs.steps_detail，失败 warning 里
+step_runner 曾把 http_url 原样写进 request_logs.steps_detail，失败 warning 里
 也带完整 URL，而 http_url 允许 userinfo 与任意 query，于是
-https://user:pass@host/ 与 ?api_key=... 会明文落库——与手册「口令/密钥永不入库」
-的表述冲突。日志与明细共用这一个函数，避免两处口径漂移。
+https://user:pass@host/ 与 ?api_key=... 会明文落库。日志与明细共用这一个函数，
+避免两处口径漂移。
+
+覆盖范围有限，别当通用凭据清洗器用：只处理 userinfo 与「参数名命中
+_SENSITIVE 的 query 值」；`;` 矩阵参数、fragment、以及解析失败时的
+return raw 兜底都不覆盖（后两者见 redact_url 的 except 分支注释）。
 """
 from __future__ import annotations
 
@@ -84,12 +88,27 @@ def redact_url(raw: str | None) -> str:
             q = parts.query
         return urlunsplit((parts.scheme, netloc, parts.path, q, parts.fragment))
     except ValueError:
-        # 爆炸半径（实测）：触发条件是**畸形 IPv6 括号**（如 "https://[::1/x"），
-        # 不是 NFKC——后者在 urlsplit 内部静默归一化、不抛。
-        # 一旦触发，return raw 会把带 userinfo 与 token 的**整条 URL 原样**
-        # 吐回，例如 redact_url("https://cbuser:cbpass@[::1/x?api_key=AKIA_LEAK")
-        # 等于原样返回。这条兜底的价值是「不让脱敏失败把 URL 变空、免得排障
-        # 时凭空多一个 URL 丢失的假象」；代价是这一次脱敏彻底失效。
-        # 换成空串能堵住泄露，但会把「URL 记空了」和「URL 真没了」混为一谈，
-        # 排障成本更高，且畸形 URL 本身不是可复现的常态路径。已知取舍。
+        # 爆炸半径（CPython 3.13 实测，两条独立触发路径，都会让 return raw
+        # 把带 userinfo 与 token 的**整条 URL 原样**吐回，即本次脱敏彻底失效）：
+        #
+        # 1) NFKC netloc 守卫（**更易达，优先看这条**）。只要 NFKC 归一后的
+        #    netloc 含分隔符，urlsplit 就抛 ValueError。实测全角冒号 U+FF1A：
+        #      "https://cbuser：cbpass@example.com/x?api_key=AKIA_LEAK"
+        #      -> ValueError: netloc '...' contains invalid characters under
+        #         NFKC normalization -> redact_url 原样返回，AKIA_LEAK 在里面
+        #    全角 ＠ U+FF20 同理。仅当归一后不含分隔符才静默通过
+        #    （如全角字母 "https://ｅxample.com" 会正常脱敏）。
+        #    易达原因：用户从中文输入法/网页复制一个带全角 `：`/`＠` 的地址
+        #    就会触发，不需要构造畸形 URL。
+        #    且它不需要任何异常路径配合：entry["url"] 在 execute_steps_detailed
+        #    里早于 execute_operation 赋值，同一个 URL 过不了 _safe_url
+        #    （urlparse 同样抛 -> _safe_url 返 False）而走**常规** AppError
+        #    失败路径 append，照样落进 request_logs.steps_detail。
+        # 2) 畸形 IPv6 字面量，如 "https://cbuser:cbpass@[::1/x?api_key=AKIA_LEAK"
+        #    -> ValueError: Invalid IPv6 URL -> 原样返回。
+        #
+        # 取舍：这条兜底的价值是「不让脱敏失败把 URL 变空、免得排障时凭空多出
+        # 一个 URL 丢失的假象」；代价就是上面这一次脱敏失效。换成空串能堵住
+        # 泄露，但会把「URL 记空了」和「URL 真没了」混为一谈，排障成本更高。
+        # 已知取舍，待办跟进（不在这层改，见任务 2 报告的 L1/L2 与本节）。
         return raw
