@@ -415,8 +415,9 @@ def test_0035_flatten_full_data_and_downgrade_gate():
         else:
             raise AssertionError("downgrade 门禁未拦截（应存在系统域行/NULL Key）")
         # 门禁中断后（0038 在位）：0037/0036 的结构逆转已执行（版本 0035），0035 的破坏性
-        # 结构回退被拦下，数据无损（0037 在本库无可丢失数据：接口级步骤/授权行皆空，
-        # 其自身门禁放行）
+        # 结构回退被拦下，数据无损（0037 在本库无可丢失数据：接口级步骤、日志
+        # steps_detail、数据源授权行三类皆空——注意日志表是空的，别只写前两类），
+        # 故 0037 自身门禁放行
         with engine.begin() as conn:
             assert conn.execute(
                 text("SELECT version_num FROM alembic_version")).scalar() == "0035"
@@ -777,3 +778,168 @@ def test_0037_downgrade_gate_blocks_when_steps_configured():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+# JSON 列的「无数据」形态：应用把 Python None / [] 落库后，列里存的是这些
+# 字面量（不是 SQL NULL）——pre_steps/post_steps/steps_detail 都是裸
+# Column(JSON)，没开 none_as_null。读路径 `pre_steps or None` 也把空当未配置。
+_JSON_EMPTY_FORMS = ("null", "[]", "{}")
+_JSON_CONTENT_FORMS = ('[{"op_id": 11}]', '{"a": 1}')
+
+
+def _seed_0037_json_forms(conn, *, content: bool) -> tuple[int, int]:
+    """造 0037 三个 JSON 列的形态行，返回本次插入的 (api 行数, log 行数)。
+
+    调用前需已有 _seed_0034_base 造的 admin/bob/p1（apis.project_id 指向 p1=1）。
+    content=False：只造「无数据」形态（JSON null / [] / {}），门禁应放行。
+    content=True ：再各加一行真内容形态，门禁应拦下且计数只算真内容那些行。
+    """
+    for i, form in enumerate(_JSON_EMPTY_FORMS):
+        conn.execute(text(
+            "INSERT INTO mockplat_apis(project_id, method, path, name, "
+            "pre_steps, post_steps) VALUES "
+            "(1, 'GET', :p, 'E', :a, :b)"
+        ), {"p": f"/empty{i}", "a": form,
+            "b": _JSON_EMPTY_FORMS[(i + 1) % len(_JSON_EMPTY_FORMS)]})
+        conn.execute(text(
+            "INSERT INTO mockplat_request_logs(project_id, request_method, "
+            "request_path, steps_detail) VALUES (1, 'GET', :p, :d)"
+        ), {"p": f"/empty{i}", "d": form})
+    n_api = n_log = len(_JSON_EMPTY_FORMS)
+    if content:
+        for i, form in enumerate(_JSON_CONTENT_FORMS):
+            conn.execute(text(
+                "INSERT INTO mockplat_apis(project_id, method, path, name, "
+                "pre_steps) VALUES (1, 'GET', :p, 'C', :a)"
+            ), {"p": f"/content{i}", "a": form})
+            conn.execute(text(
+                "INSERT INTO mockplat_request_logs(project_id, request_method, "
+                "request_path, steps_detail) VALUES (1, 'GET', :p, :d)"
+            ), {"p": f"/content{i}", "d": form})
+            n_api += 1
+            n_log += 1
+    return n_api, n_log
+
+
+def test_0037_downgrade_gate_ignores_empty_json_forms_mysql():
+    """0037 downgrade 门禁：JSON 列的「无数据」形态必须放行（MySQL 实测）。
+
+    0037 的三个 JSON 列是裸 Column(JSON)（未开 none_as_null），应用写
+    Python None → 落库 JSON 字面量 `null`，写 [] → `[]`；且应用自己的语义
+    就是「空=未配置」（schemas/api.py 注释 + 读路径 `pre_steps or None`）。
+    门禁若只判 `IS NOT NULL`，这些行会被算成"有数据"→ 门禁退化为恒拦 +
+    数字造假（开发库实测：steps_detail 有 2 行 JSON null，真内容 0 行）。
+
+    临时库 mockapi_0037tmp_h，不碰开发/生产库。
+    """
+    db = "mockapi_0037tmp_h"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "head")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            _seed_0034_base(conn)  # admin=1, bob=2, p1=1, p2=2
+        # 阶段一：只有空形态行（JSON null / [] / {}）→ 必须放行
+        with engine.begin() as conn:
+            assert _seed_0037_json_forms(conn, content=False) == (3, 3)
+        command.downgrade(cfg, "0036")
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar() == "0036"
+            assert "mockplat_datasource_user_grants" not in _mysql_tables(conn)
+            cols = {r[0] for r in conn.execute(text(
+                "SHOW COLUMNS FROM `mockplat_apis`")).fetchall()}
+            assert "pre_steps" not in cols and "post_steps" not in cols
+            # 行本身没丢（只丢列）
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_apis")).scalar() == 3
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_request_logs")).scalar() == 3
+
+        # 阶段二：重升后同时造空形态 + 真内容形态 → 必须拦，且只计真内容行
+        command.upgrade(cfg, "head")
+        with engine.begin() as conn:
+            assert _seed_0037_json_forms(conn, content=True) == (5, 5)
+        try:
+            command.downgrade(cfg, "0036")
+        except RuntimeError as e:
+            msg = str(e)
+            assert "备份" in msg, msg
+            # 空形态那 3 行不算数：3 空 + 2 真内容 = 5 行，只报真内容那 2 行
+            assert "2 行接口级前后置步骤配置" in msg, msg
+            assert "2 行请求日志 steps_detail 明细" in msg, msg
+            assert "3 行" not in msg and "5 行" not in msg, msg
+        else:
+            raise AssertionError(
+                "0037 downgrade 门禁未拦截（存在真内容 JSON 形态行）")
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar() == "0037"
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
+
+
+def test_0037_downgrade_gate_json_forms_sqlite():
+    """0037 downgrade 门禁的跨方言保证（SQLite 临时文件库）。
+
+    门禁谓词要同时在 MySQL（JSON 语义）与 SQLite（TEXT 比较）下把
+    'null'/'[]'/'{}' 判为无数据，故这里在 SQLite 上真跑一次 alembic
+    downgrade：空形态放行、真内容形态拦下。SQLite 无 JSON_TYPE/JSON_LENGTH
+    （JSON1 非必备编译项），迁移体因此只能用两边都有的写法。
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "m37_gate.db"
+        async_url = f"sqlite+aiosqlite:///{db_path}"
+        sync_url = f"sqlite:///{db_path}"
+        old_url = _set_async_db_url(async_url)
+        try:
+            cfg = _make_alembic_cfg(async_url)
+            command.upgrade(cfg, "0032")
+            # 与 autoincrement_pk 用例同款：0033 在 SQLite 下无 ALTER COLUMN
+            # 语法，等效置可空让冻结迁移的守卫跳过
+            _sqlite_batch_nullable(sync_url, "mockplat_audit_logs",
+                                   "project_id")
+            command.upgrade(cfg, "head")
+
+            engine = create_engine(sync_url)
+            with engine.begin() as conn:
+                _seed_0034_base(conn)  # admin=1, bob=2, p1=1, p2=2
+            # 阶段一：空形态 → 放行（SQLite 语义下同样不能拦）
+            with engine.begin() as conn:
+                _seed_0037_json_forms(conn, content=False)
+            command.downgrade(cfg, "0036")
+            with engine.begin() as conn:
+                assert conn.execute(
+                    text("SELECT version_num FROM alembic_version")
+                ).scalar() == "0036"
+                info = conn.execute(text(
+                    "PRAGMA table_info(mockplat_apis)")).fetchall()
+                assert "pre_steps" not in {r[1] for r in info}
+
+            # 阶段二：真内容形态 → 拦下
+            command.upgrade(cfg, "head")
+            with engine.begin() as conn:
+                _seed_0037_json_forms(conn, content=True)
+            try:
+                command.downgrade(cfg, "0036")
+            except RuntimeError as e:
+                msg = str(e)
+                assert "备份" in msg, msg
+                assert "2 行接口级前后置步骤配置" in msg, msg
+                assert "2 行请求日志 steps_detail 明细" in msg, msg
+                assert "3 行" not in msg and "5 行" not in msg, msg
+            else:
+                raise AssertionError(
+                    "SQLite 上 0037 downgrade 门禁未拦截（有真内容 JSON 形态行）")
+            engine.dispose()
+        finally:
+            _restore_db_url(old_url)
