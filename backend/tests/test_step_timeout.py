@@ -336,8 +336,14 @@ def test_no_phase_budget_constants():
 #      配 30000ms 成功。所以"调大无效"和"调大有用"都是半截话。
 #   5. 当前实现**没有调用**驱动提供的中断接口（aiosqlite Connection.interrupt，
 #      core.py:228），是"没调"不是"不能调"——后者是永久技术事实，前者是待修的债。
-#   6. 语句跑完后连接才关闭，**不泄漏**（aiosqlite close() 的 finally 里
+#   6. 操作跑完后连接才关闭，**不泄漏**（aiosqlite close() 的 finally 里
 #      _stop_running() 保证线程退出；实测 5 次调用后残留线程 0 个）。
+#   7. **commit 是唯一不对称的一支**：错误是在"等 commit 返回"这一刻抛的，随后
+#      close() 仍会等 COMMIT 跑完 —— 调用方拿到错误，数据却已落库。实测真
+#      Connection.commit：wait_for(commit, 0.1) 在 0.10s 抛错，close() 等它跑完，
+#      rows=1、数据已落库。这个中间态是"给 commit 补 wait_for"时新造的，所以
+#      它的文案必须单独写：说清可能已生效 + 重试前先确认，advice 也不能再指向
+#      "优化这条 SQL"（提交卡住时 SQL 早就跑完了）。
 #
 # 覆盖查询两处（execute / fetchmany）与写两处（execute / commit）——写路径曾经
 # 留着同款骗人文案「写入超时（0.1s），请调大 timeout_ms」，且 commit 当时连
@@ -346,7 +352,10 @@ def test_no_phase_budget_constants():
 # 夹具只在**驱动边界**换假连接，step_runner 的 sqlite 分支、文案、日志全是真跑的；
 # 不为了验一段文案去真跑几秒的慢 SQL（同 test_bank.py 里 _HangDB 的做法）。
 # 假连接是**自己** raise TimeoutError，所以"wait_for 真的在 timeout_s 处抛错"这条
-# 前提另由源码护栏（test_sqlite_paths_keep_wait_for_and_shared_wording）钉住。
+# 前提在行为测试里证明不了（拆掉包装后裸 await 抛的还是同一个异常），另由两道
+# 源码护栏钉住：test_sqlite_paths_keep_wait_for（逐个 Await 节点看有没有被
+# asyncio.wait_for 包住）、test_sqlite_paths_route_all_timeouts_to_shared_wording
+# （超时分支数 == 走共享文案的条数）。
 # ---------------------------------------------------------------------------
 
 
@@ -452,6 +461,8 @@ _FALSE_CLAIMS = (
     "驱动无法中断",          # 错：是实现没调，不是驱动不能
     "调大 timeout_ms 无效",  # 错：调大能让跑得完的语句跑完（不缩短等待 ≠ 无效）
     "请优化 SQL 或调大 timeout_ms",  # 错：暗示调大能解决等待
+    "请调大 timeout_ms",     # 错：C1 消灭的正是这句（写路径原先的原话）
+    "写入超时（",            # 错：报"（Xs）"式配置值 = 宣称已按配置超时
 )
 
 
@@ -467,9 +478,10 @@ async def test_sqlite_timeout_message_states_real_cause(
 ):
     """查询两处 + 写两处的超时文案都必须落在真实因果上。
 
-    四个超时点（查询 execute/fetchmany，写 execute/commit）共用一份 helper，
-    文案一字不差——写路径曾经自己留着一份「写入超时（0.1s），请调大 timeout_ms」，
-    而那半句"调大"会把用户引向一个不缩短等待、只决定成败的旋钮。
+    四个超时点（查询 execute/fetchmany，写 execute/commit）共用一份 helper 的
+    "为什么会等这么久"，文案一字不差——写路径曾经自己留着一份
+    「写入超时（0.1s），请调大 timeout_ms」，而那半句"调大"会把用户引向一个
+    不缩短等待、只决定成败的旋钮。commit 是唯一不对称的一支（见下面两条）。
     """
     err, conn = await _capture_sqlite_timeout(
         monkeypatch, timeout_ms=100, where=where, path=path)
@@ -479,7 +491,7 @@ async def test_sqlite_timeout_message_states_real_cause(
     assert err.code_enum is ErrorCode.BAD_REQUEST
     # 点名数据源与动作 + 给出实际生效的配置值（100ms 就是这步配的那个数）
     assert "sqlite" in msg.lower()
-    assert ("查询" if path == "query" else "写入") in msg
+    assert {"query": "查询", "write": "提交" if where == "commit" else "写入"}[path] in msg
     assert "100ms" in msg
     # 真实因果三件套
     for fact in _HONEST_FACTS:
@@ -490,6 +502,33 @@ async def test_sqlite_timeout_message_states_real_cause(
     # 连接不泄漏：异常照样走 __aexit__ 关闭（文案里最让人安心的那条事实）
     assert "正常关闭" in msg
     assert conn.closed is True
+
+
+@pytest.mark.asyncio
+async def test_sqlite_commit_timeout_warns_write_may_have_landed(monkeypatch):
+    """commit 超时必须说清「可能已经生效」——这是本次修复自己造出来的中间态。
+
+    错误是在"等 commit 返回"这一刻抛的，随后 `async with` 退出的 close() 仍会等
+    COMMIT 跑完：调用方拿到的是错误，数据却已经落库。实测真 aiosqlite + 真
+    Connection.commit：wait_for(commit, 0.1) 在 0.10s 抛错，close() 等它跑完，
+    rows=1、数据已落库。改造前是裸 `await db.commit()`，只会等到成功——所以这个
+    中间态是本次给 commit 补 wait_for 时新造的，必须由文案兜住。
+    对非幂等写入（自增键 INSERT、累加 UPDATE、扣库存），不提示就会引导用户重试
+    → 重复写入。
+    """
+    err, _ = await _capture_sqlite_timeout(
+        monkeypatch, timeout_ms=100, where="commit", path="write")
+    msg = err.message
+
+    assert "提交" in msg
+    assert "可能已经生效" in msg and "重试前请先确认" in msg
+    # 提交那一支的 advice 必须对提交有意义：SQL 早就跑完了，优化它一点用没有
+    assert "优化这条 SQL 对提交没用" in msg
+    # execute 那一支的 advice 不许漏进 commit 分支（指向错误的杠杆）
+    assert "想让等待变短只能优化这条 SQL" not in msg
+    # 但"为什么会等这么久"那段仍与另两支一致
+    for fact in ("未调用", "中断接口", "调大", "正常关闭"):
+        assert fact in msg, f"提交文案缺了「{fact}」：{msg}"
 
 
 @pytest.mark.asyncio
@@ -550,14 +589,20 @@ async def test_sqlite_timeout_message_shows_effective_value(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path,where", [
-    ("query", "execute"), ("query", "fetchmany"),
-    ("write", "execute"), ("write", "commit"),
+@pytest.mark.parametrize("path,where,subject", [
+    ("query", "execute", "语句"),
+    ("query", "fetchmany", "语句"),
+    ("write", "execute", "语句"),
+    ("write", "commit", "提交"),   # 日志与正文必须同样精确到"提交"
 ])
-async def test_sqlite_timeout_log_records_real_facts(monkeypatch, caplog, path, where):
+async def test_sqlite_timeout_log_records_real_facts(
+    monkeypatch, caplog, path, where, subject
+):
     """运维看的是日志：日志也必须记真实的东西，不能继续说「查询超时（0.1s）」。
 
     日志要能回答"为什么等了这么久"：配置值 + 已超 + 实现没调中断接口。
+    并且日志与正文**同一精度**：正文说"等多久取决于语句/提交本身"，日志就不许用
+    更松的"实际等待不可控"——运维读到的不能比用户读到的更含糊。
     """
     import logging
 
@@ -568,9 +613,14 @@ async def test_sqlite_timeout_log_records_real_facts(monkeypatch, caplog, path, 
     text = caplog.text
     assert "250ms" in text
     assert "未调用" in text and "中断接口" in text
+    assert f"实际等待取决于{subject}本身" in text
+    assert "实际等待不可控" not in text   # 比正文松一刀的说法，不许出现
     # 旧日志措辞（暗示已按配置超时）不许残留在 sqlite 路径上
     assert "数据源查询超时（0.25s）" not in text
     assert "数据源写入超时（0.25s）" not in text
+    # commit 那一支的日志也要带"可能已生效"——运维同样需要知道数据可能已落库
+    if where == "commit":
+        assert "可能已经生效" in text
 
 
 def _code_only(func) -> str:
@@ -598,31 +648,60 @@ def _code_only(func) -> str:
 
 _SQLITE_PATHS = ("_run_sqlite_query", "_run_sqlite_write")
 
-# 每条路径里**必须**被 wait_for 包住的 await 点（按被 await 的调用名钉）。
-# 为什么不用"数 wait_for 出现次数"：写路径的 execute 写在 if/else 两个分支里，
-# 裸 await 的 commit 照样能让计数达到 2——第一版护栏就是这么被绕过去的。
-_SQLITE_MUST_BE_WRAPPED = {
-    "_run_sqlite_query": ("db.execute", "cursor.fetchmany"),
-    "_run_sqlite_write": ("db.execute", "db.commit"),
-}
+# 确实不需要超时的 await（按 (函数名, await 源码) 登记）。留空是有意的：sqlite
+# 这两个函数里的每个 await 都可能无限期挂住（工作线程 + FIFO 队列），谁要加一个
+# 真的不需要超时的 await，必须在这里显式登记并说明理由——不能靠"忘了包"蒙混过关。
+_AWAIT_EXEMPT: dict[str, tuple[str, ...]] = {}
+
+
+def _bare_awaits(func) -> list[str]:
+    """列出函数里**没有被 asyncio.wait_for(...) 直接包裹**的 await。
+
+    为什么必须走 AST 而不是子串/计数：
+    - 按次数数（第一版）：`execute` 写在 if/else 两个分支里，裸 await 的 commit
+      照样让计数达标 —— 这条护栏被自己的 if/else 骗过去了；
+    - 按名字"至少出现一次"（第二版）：只把**无参 SQL 那条 else 分支**的 wait_for
+      拆掉，`db.execute` 在另一分支里还包着，护栏照样绿 —— 而无参分支恰恰是
+      最常见的调用形态（bind 为空就走它）。
+    逐个 Await 节点看它自己被什么包着，才没有这两种漏法。
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
+    bare: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Await):
+            continue
+        val = node.value
+        wrapped = (
+            isinstance(val, ast.Call)
+            and isinstance(val.func, ast.Attribute)
+            and val.func.attr == "wait_for"
+            and isinstance(val.func.value, ast.Name)
+            and val.func.value.id == "asyncio"
+        )
+        if not wrapped:
+            bare.append(ast.unparse(node))
+    return [a for a in bare if a not in _AWAIT_EXEMPT.get(func.__name__, ())]
 
 
 @pytest.mark.parametrize("name", _SQLITE_PATHS)
 def test_sqlite_paths_keep_wait_for(name):
-    """会被 wait_for 超时打断的 await 点，一个都不许裸 await。
+    """每个 await 都必须被 wait_for 覆盖：拆掉任一分支的包装都要红。
 
-    夹具的假连接是**自己** raise TimeoutError，所以"wait_for 在 timeout_s 处抛错"
-    这条前提在行为测试里证明不了：把 wait_for 整个删掉它们照样全绿，而文案第一句
-    恰恰是靠它才成立的。这道源码护栏补上这个缺口（commit 就是这么裸 await 过的）。
+    为什么这道护栏是必需的：夹具的假连接是**自己** raise TimeoutError，所以
+    "wait_for 在 timeout_s 处抛错"这条前提在行为测试里证明不了——把某个 await
+    的 wait_for 拆掉，裸 await 抛的还是同一个 TimeoutError（py3.13 下
+    `asyncio.TimeoutError is TimeoutError`），行为测试与另外三道护栏全绿。
+    而文案第一句恰恰是靠它才成立的。
     """
-    code = _code_only(getattr(step_runner, name))
-    unwrapped = [
-        target for target in _SQLITE_MUST_BE_WRAPPED[name]
-        if f"asyncio.wait_for({target}(" not in code
-    ]
-    assert not unwrapped, (
-        f"{name}：{unwrapped} 裸 await，没有 wait_for 覆盖 —— "
-        f"要么等下去没有上限，要么超时了也不给错误"
+    bare = _bare_awaits(getattr(step_runner, name))
+    assert not bare, (
+        f"{name}：{bare} 是裸 await，没有 asyncio.wait_for 包装 —— "
+        f"要么等下去没有上限，要么超时了也不给错误。"
+        f"确实不需要超时的 await 请登记到 _AWAIT_EXEMPT 并说明理由"
     )
 
 
