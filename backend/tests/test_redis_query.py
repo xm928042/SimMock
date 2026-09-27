@@ -2,17 +2,27 @@
 
 fakeredis 跑单测（无外部依赖）；真 redis（127.0.0.1:6379，需预置 mock:* 数据）
 跑集成验证，无服务时自动跳过。
+
+末段是「预设联通测试按 db_type 分派探测语句」的回归：redis 预设曾对所有类型
+都跑 SELECT 1 AS ok，被只读白名单拒 → last_test_ok 永远 False → fail-closed
+硬门把 redis 预设彻底挡在个人授权之外（死功能）。
 """
 from __future__ import annotations
 
 import pytest
 
 from app.errors import AppError
-from app.services.step_runner import normalize_db_type, run_redis_query
+# 别名导入：直接 import test_connection 会被 pytest 当成本文件的测试用例收集
+from app.services.step_runner import (
+    normalize_db_type,
+    run_redis_query,
+    test_connection as _test_connection,
+)
 
 
 class _FakeDS:
     id = 1
+    db_type = "redis"
     host = "127.0.0.1"
     port = 6379
     database_name = "0"
@@ -88,3 +98,208 @@ async def test_redis_live_integration():
     r5 = await run_redis_query(_FakeDS(), "GET mock:no-such-key", 2000, 10)
     assert r5["rows"] == [] and r5["row_count"] == 0
     print("PROBE redis-live: True")
+
+
+# ---------------------------------------------------------------------------
+# 预设联通测试的探测语句按 db_type 分派
+# ---------------------------------------------------------------------------
+
+
+class _RecordingRedis:
+    """记录真正下发的 execute_command 参数，用来证明"确实探了一次活"。
+
+    只断言 ok is True 是不够的：把探测命令换成任何被拒的白名单外命令，
+    一样能拿到一个"没抛错"的假象。必须核对下发的命令头在白名单内、
+    且服务端真的回了应答。
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.commands: list[tuple] = []
+
+    def execute_command(self, *args):
+        self.commands.append(args)
+        return self._inner.execute_command(*args)
+
+    async def aclose(self):
+        await self._inner.aclose()
+
+
+def _patch_fake_redis(monkeypatch):
+    """把 redis.asyncio.Redis 指向 fakeredis，返回记录器。"""
+    pytest.importorskip("fakeredis")
+    from fakeredis.aioredis import FakeRedis
+
+    import redis.asyncio as aioredis
+
+    rec = _RecordingRedis(FakeRedis(decode_responses=True))
+    monkeypatch.setattr(aioredis, "Redis", lambda **k: rec)
+    return rec
+
+
+@pytest.mark.asyncio
+async def test_redis_preset_probe_uses_whitelisted_redis_command(monkeypatch):
+    """redis 探测必须下发白名单内的 redis 命令并真的拿到应答。
+
+    回归点：曾对所有 db_type 都下发 "SELECT 1 AS ok"，被只读白名单 400 拒，
+    预设永远测不通。
+    """
+    from app.services import step_runner as sr
+
+    rec = _patch_fake_redis(monkeypatch)
+
+    r = await _test_connection(_FakeDS())
+
+    assert r["ok"] is True, r
+    # 真的下发了一条命令（而不是"没报错就算过"）
+    assert len(rec.commands) == 1, rec.commands
+    cmd = rec.commands[0]
+    # 命令头必须在只读白名单内——这一条锚住"别再写回 SQL/PING"
+    assert cmd[0].upper() in sr._REDIS_READONLY_CMDS, cmd
+    assert cmd[0].upper() != "PING", "PING 不在只读白名单内，用了必被 400 拒"
+    # 服务端确实回了应答（连通性成立），不是静默空跑
+    assert r["detail"]["row_count"] == 1, r
+
+
+@pytest.mark.asyncio
+async def test_preset_probe_redis_sets_last_test_ok_and_opens_grant_gate(session, monkeypatch):
+    """端到端：redis 预设测通 → last_test_ok 落库为 True → 个人授权门才放行。
+
+    这才是本次修复要复活的那条链：门是 fail-closed 的，探测不通就永远授权不了。
+    """
+    from httpx import ASGITransport, AsyncClient
+
+    from app.main import app
+    from app.models.datasource_preset import DataSourcePreset
+    from app.models.project import Project
+    from app.models.user import User
+    from app.security import create_access_token, hash_password
+
+    _patch_fake_redis(monkeypatch)
+    H = {"Authorization": f"Bearer {create_access_token('root')}"}
+
+    u = User(username="root", password_hash=hash_password("p"), is_admin=True)
+    bob = User(username="bob", password_hash=hash_password("p"), is_admin=False)
+    session.add_all([u, bob])
+    await session.commit()
+    await session.refresh(u)
+    await session.refresh(bob)
+    p = Project(code="rp1", name="rp1", owner_id=u.id)
+    session.add(p)
+    pre = DataSourcePreset(
+        name="缓存", db_type="redis", host="127.0.0.1", port=6379,
+        database_name="0", username="", last_test_ok=False,
+    )
+    session.add_all([p, pre])
+    await session.commit()
+    await session.refresh(p)
+    await session.refresh(pre)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.post(f"/api/v1/datasource-presets/{pre.id}/test",
+                         headers=H, json={"password": "x"})
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] is True, r.text
+
+        # 落库断言：必须真为 True（不是"没报错"），last_test_at 也要盖上时间戳
+        await session.refresh(pre)
+        assert pre.last_test_ok is True, "探测通过了但 last_test_ok 没置 True"
+        assert pre.last_test_at is not None
+
+        # 死功能复活的终点：fail-closed 门被这次测通打开，个人授权不再 400
+        r2 = await c.post(f"/api/v1/datasource-presets/{pre.id}/user-grants",
+                          headers=H, json={"project_id": p.id, "user_ids": [bob.id]})
+        assert r2.status_code == 201, r2.text
+
+
+@pytest.mark.asyncio
+async def test_preset_probe_redis_still_passes_outbound_guard(monkeypatch):
+    """redis 探测不得绕过出站守门（SSRF 面）。
+
+    锚住"探测走 run_db_query（内含 _assert_datasource_outbound）"这条实现选择：
+    若改成直接调 run_redis_query，建连前的私网拦门就被跳过了。
+    """
+    from app.services import step_runner as sr
+
+    rec = _patch_fake_redis(monkeypatch)
+    monkeypatch.setattr(sr, "_db_outbound_policy", lambda: (False, [], ""))
+
+    class _Blocked(_FakeDS):
+        host = "10.0.0.5"
+
+    r = await _test_connection(_Blocked())
+
+    # 守门拦下 → ok False（不抛错，口径与旧行为一致），且驱动一个都没被构造
+    assert r["ok"] is False, r
+    assert "私网" in r["detail"], r
+    assert rec.commands == [], "守门必须在建连/下发命令之前"
+
+
+@pytest.mark.asyncio
+async def test_test_connection_dispatch_keeps_sql_probe_for_sql_dialects(monkeypatch):
+    """mysql/postgres/sqlite 的探测语句与分派路径不得被改坏（自审 ②）。"""
+    from app.services import step_runner as sr
+
+    seen: list[tuple[str, str]] = []
+
+    async def _fake_run_db_query(datasource, sql, timeout_ms, max_rows):
+        seen.append((datasource.db_type, sql))
+        return {"rows": [{"ok": 1}], "row_count": 1}
+
+    monkeypatch.setattr(sr, "run_db_query", _fake_run_db_query)
+
+    class _DS:
+        id = 1
+        host = "127.0.0.1"
+        port = 3306
+        database_name = "demo"
+        password_enc = ""
+
+        def __init__(self, db_type):
+            self.db_type = db_type
+
+    for db_type in ("mysql", "postgres", "sqlite"):
+        r = await _test_connection(_DS(db_type))
+        assert r["ok"] is True, (db_type, r)
+    assert seen == [
+        ("mysql", "SELECT 1 AS ok"),
+        ("postgres", "SELECT 1 AS ok"),
+        ("sqlite", "SELECT 1 AS ok"),
+    ], seen
+
+
+@pytest.mark.asyncio
+async def test_test_connection_sqlite_still_runs_real_sql():
+    """sqlite 走真实执行体跑一次 SELECT 1（证明不是只换了分派、驱动层也通）。"""
+
+    class _DS:
+        id = 1
+        db_type = "sqlite"
+        host = ""
+        port = None
+        database_name = ":memory:"
+        password_enc = ""
+
+    r = await _test_connection(_DS())
+    assert r["ok"] is True, r
+    assert r["detail"]["row_count"] == 1, r
+
+
+@pytest.mark.asyncio
+async def test_test_connection_failure_is_masked_and_never_raises():
+    """失败口径不丢：返回 ok False + 已脱敏 detail，不抛错、不外泄连接串/密码。"""
+    from app.services import secret_box
+
+    class _DS:
+        id = 1
+        db_type = "mysql"
+        host = "127.0.0.1"
+        port = 1  # 无人监听 → 必然连不上
+        database_name = "demo"
+        password_enc = secret_box.encrypt_secret("sup3r-s3cret-pw")
+
+    r = await _test_connection(_DS(), timeout_ms=2000)
+    assert r["ok"] is False, r
+    assert isinstance(r["detail"], str) and r["detail"], r
+    assert "sup3r-s3cret-pw" not in r["detail"], r
+    assert "mysql://" not in r["detail"] and "aiomysql" not in r["detail"].lower(), r

@@ -1264,17 +1264,47 @@ async def run_http_request(
     return await asyncio.to_thread(_http_request_sync, op, timeout_s)
 
 
+# 连通测试的探测语句：按 db_type 分派（不是一张配置表——只有这一个分叉，写死即可）。
+#
+# 为什么 redis 不能沿用 "SELECT 1 AS ok"：run_db_query 会把 redis 源转派到
+# run_redis_query，而后者只放行 _REDIS_READONLY_CMDS 白名单里的只读命令，
+# SELECT 必被 400 拒。后果不是"探测报错"这么轻——预设的 last_test_ok 永远
+# 落不了 True，fail-closed 硬门（grant_ds_users: if not p.last_test_ok → 400）
+# 就把 redis 预设彻底挡在个人授权之外，表现为"配好了却授权不了"的死功能，
+# 且报错文案只说"预设未测通"，完全看不出是探测语句用错了方言。
+#
+# 为什么探测用 EXISTS <key> 而不是别的：
+# - PING / ECHO / DBSIZE / INFO 都不在只读白名单里，用不了（白名单见上）；
+# - KEYS * 虽然在白名单内且能探活，但它是 O(N) 全量扫描，大库上会把 redis
+#   主线程堵住，拿"测通"去换"打挂别人的缓存"不划算；
+# - EXISTS 是 O(1) 存在性检查，缺 key 返回 0，是最便宜的"真的往返了一趟"。
+#   探针 key 取本平台专属命名空间，平台自身从不写它，所以回 0 是预期结果，
+#   不依赖用户数据。
+_SQL_PROBE = "SELECT 1 AS ok"
+_REDIS_PROBE = "EXISTS simmock:connection-probe"
+
+
 async def test_connection(
     datasource: DataSource, timeout_ms: int = 5000,
 ) -> dict[str, Any]:
-    """连通测试公共函数（项目侧 test 与预设侧 test 共用）：真实执行 SELECT 1。
+    """连通测试公共函数（项目侧 test 与预设侧 test 共用）：真实探一次活。
+
+    探测语句按 db_type 分派（redis 用 redis 方言，见 _SQL_PROBE/_REDIS_PROBE 上方
+    的原因说明）；SQL 系三类沿用 SELECT 1 AS ok。
 
     成功/失败都以 {"ok": bool, "detail": ...} 返回（不抛错，与项目侧
     test_datasource 旧语义一致）；驱动原文只进日志，对外脱敏。
     """
     try:
+        db_type = normalize_db_type(getattr(datasource, "db_type", None))
+        # 仍走 run_db_query：它自己会把 redis 源转派到 run_redis_query，且
+        # 建连前的出站守门 _assert_datasource_outbound 就在这一层。这里若直接
+        # 调 run_redis_query，守门会被整个跳过，探测就成了绕过 SSRF 拦截的口子。
+        # normalize_db_type 一并放进 try：未知类型按"探测失败"返回 ok False，
+        # 与本函数"不抛错"的旧口径一致，不让脏数据行把调用方打成 500。
+        probe = _REDIS_PROBE if db_type == "redis" else _SQL_PROBE
         result = await run_db_query(
-            datasource, "SELECT 1 AS ok", timeout_ms=timeout_ms, max_rows=1)
+            datasource, probe, timeout_ms=timeout_ms, max_rows=1)
         return {"ok": True, "detail": result}
     except AppError as e:
         return {"ok": False, "detail": e.message}

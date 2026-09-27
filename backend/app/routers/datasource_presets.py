@@ -166,7 +166,10 @@ class DSPresetTestPayload(BaseModel):
 @router.post("/datasource-presets/{preset_id}/test")
 async def test_preset(session: SessionDep, _: AdminDep, preset_id: int,
                       payload: DSPresetTestPayload) -> dict[str, Any]:
-    """预设联通测试（仅管理员）：用预设连接参数 + 本次传入密码真实执行 SELECT 1。
+    """预设联通测试（仅管理员）：用预设连接参数 + 本次传入密码真实探一次活。
+
+    探测语句按 db_type 分派（SQL 系三类用 SELECT 1，redis 用只读白名单内的
+    EXISTS——见 step_runner.test_connection），别按"统一跑 SELECT 1"理解。
 
     成功置 last_test_ok=True/last_test_at=now；失败置 False+now
     （fail-closed：未测通的预设不可用于个人授权）。"""
