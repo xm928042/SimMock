@@ -316,7 +316,6 @@ import { Connection, Delete, Edit, Plus, Promotion, VideoPlay } from '@element-p
 import {
   createOperation,
   createVariable,
-  countBankOperation,
   deleteOperation,
   deleteVariable,
   listDataSources,

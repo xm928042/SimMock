@@ -5,15 +5,69 @@
  * 「试运行这一步」是同一条破坏性路径，必须只有一份实现——两处各写一遍
  * 迟早会漏掉某处，而漏掉的后果是写操作不经确认直接落库。
  *
- * 规则（与后端 is_write + 写闸门一致）：
- * - 先调 COUNT 拿预估影响行数；COUNT 失败（如 INSERT / 多表更新）按未知处理
- * - 无 WHERE，或影响 > 1 行 → 弹红框确认；影响 1 行且有 WHERE → 免确认
- * - 用户点取消 → 返回 null，调用方必须真的不执行
- *
  * 采集请求上下文（2026-09-27）：参数化写入（`WHERE id = :request.query.id`）
  * 恰恰是最该被红框拦住的形态，而它按定义无法在界面上"试一下"——运行前
- * 没人给得出那个 id。ctx 由用户在运行时贴 JSON 提供（bankWriteGuard 的
- * promptRequestContext），前后端两端同一份。
+ * 没人给得出那个 id。ctx 由用户在运行时贴 JSON 提供，前后端两端同一份。
+ *
+ * ============================ 改这个文件后必须重跑 ============================
+ * 本仓库前端**没有测试运行器**（无 vitest/jest），按既有约定
+ * （docs/superpowers/plans/2026-09-27-preview-unify.md「纯函数测试怎么跑」）
+ * 用 node 的类型剥离跑 `frontend/scripts/` 下**已入库**的 .mts 脚本
+ * （入库理由见 scripts/README.md：/tmp 会被清空，而这些断言是本文件唯一的
+ * 防回归证据；放在 scripts/ 不在 tsconfig 的 include 里，不进 vue-tsc / vite）。
+ *
+ *   cd frontend && node --experimental-strip-types \
+ *     --import ./scripts/register-guard-hook.mjs \
+ *     scripts/bank-write-guard.placeholder.test.mts
+ *   cd frontend && node --experimental-strip-types \
+ *     --import ./scripts/register-guard-hook.mjs \
+ *     scripts/bank-write-guard.parse.test.mts
+ *
+ * 预期各自末行「N passed, 0 failed」，退出码 0。当前基线：
+ * **31 + 30 = 61 条断言全过**（node v24）。`--import` 那行是 node 解析钩子，
+ * 替 vite 补 `@/` 别名与无扩展名相对路径——没有它连本文件都 import 不进来。
+ * 红了先判断是实现错还是断言错——**不要改断言去迁就实现**。
+ *
+ * 断言清单（2 个脚本 / 61 条）：
+ *
+ * 1) mayHaveBindPlaceholder（31 条，5 组）
+ *    · 必问（14 条）= 后端 sql_bind_placeholders **实测会命中**的串逐条点名：
+ *      :request.query.* / headers.*（含 `-`@`）/ body.*（多级）/ body 整体 /
+ *      **:request.path、:request.method** / :response.body.*、:response.status /
+ *      一句多占位 / 前后空白 / 大写段名 / 多级点段。改任一侧都会红。
+ *    · 必不问（9 条）= 后端实测**不**命中：非参数化写（最常见形态，零打扰）、
+ *      无 WHERE 删、普通读、串里 `a:b`、**`12:30.00`（段首是数字）**、
+ *      注释里 `: x.y`（冒号后有空格）、缺点号的 `:request`、空串。
+ *    · 刻意偏宽（4 条）= 后端不认仍先问：`:Vars.x`、`:Request.query.x`、
+ *      `:resp.onse.x`（拼错段名，后端会 400 点名，先问给用户改的机会）、
+ *      以及非 ASCII 段名 `:变量.x` 判**不问**（后端 ASCII 正则同样不认，问了
+ *      也修不好——这是"偏宽"的例外，别把它当偏宽的例子）。
+ *    · 鲁棒性（4 条）：null/undefined/0/{} 一律不抛、返回 false。
+ *    · 幂等（1 条）：同一输入连调两次仍为 true——带 /g 的模块级共享正则会因
+ *      lastIndex 粘连而第二次返回 false，钉死"单跑绿、连点两次错"的坑。
+ * 2) parseRequestContextInput（30 条，5 组）——「解析失败不静默吞」的承重处：
+ *    · 空（4 条）：三种空白形态与 `{}` 都放行成 ctx={}（显式"不绑"，不是错误），
+ *      且空输入的 ctx 必须是真·空对象（否则 JSON.stringify 会丢字段）。
+ *    · 合法对象（5 条）：原样透传（键序不重排）；**值层面**的 0/false/数组必须
+ *      放行（它们是合法参数，不是"非对象"）；`response` 段放行；容忍前后空白。
+ *    · 非法 JSON（7 条）：6 种坏串 + 截断串都要报错，且提示里带得动的信息。
+ *    · 能 parse 但不是对象（9 条）：null/[]/[{}]/0/false/"x"/42 全部挡下——
+ *      `0` 尤其危险（element-plus inputValidator 约定假值即放行，
+ *      return true 就会把 0 当 ctx 发出去、被后端 pydantic 拒成 422）。
+ *    · 非法类型（5 条）：null/undefined 视为不绑；0/123/true 不炸且按非对象挡下。
+ *
+ * ============================ 改这个文件前先知道三件事 ============================
+ * 1) **mayHaveBindPlaceholder 不是正确性依据**，只是"要不要问用户"的 UX 提示。
+ *    真正判定缺哪个占位的是后端（sql_bind_placeholders），它猜错了后端仍会 400
+ *    点名那个占位。唯一硬要求是**超集**：后端会认的，前端一定要问。
+ * 2) **请求上下文输入框高约 52px**（element-plus 结构性限制：message-box 的
+ *    el-input 只透传 type/placeholder/class，rows 默认 2）。可用但看不全——
+ *    粘贴 JSON 不受影响，期望形状同时出现在 message 正文与 placeholder。
+ *    要变高得在 styles/theme.css 给 .el-message-box textarea 加 min-height。
+ * 3) `request_ctx` 是**运行时输入，不落库**（产品决策：不做参数持久化）。
+ *    用户在上下文里贴的 token/口令只活在这一次请求里：bank.py 不写审计日志、
+ *    main.py 无缓冲请求体的中间件。
+ * ===========================================================================
  */
 import { ElMessageBox } from 'element-plus'
 import { countBankOperation, type BankOperation } from '@/api/bank'
@@ -35,7 +89,7 @@ import { countBankOperation, type BankOperation } from '@/api/bank'
  * 仍然"偏宽"处：未知前缀（:Vars.x）、大小写不同（:Request.query.x）、
  * 拼错段名（:resp.onse.x）一律先问，后端说它不认也无妨（留空即可）。
  * 而 `12:30.00`（段首是数字）、注释里的 `: x.y`（冒号后有空格）不触发——
- * 这两类后端同样不认，多问纯属打扰。
+ * 这两类后端同样不认，多问纯属打扰。**手册里"偏宽"的例子要取自上面这一段。**
  */
 export function mayHaveBindPlaceholder(sql: string): boolean {
   return /:[A-Za-z_][A-Za-z0-9_]*\./.test(sql || '')
@@ -136,7 +190,13 @@ export async function promptRequestContext(
 }
 
 /**
- * 写操作是否需要红框确认：is_write 且（无 WHERE 或影响 > 1 行）。
+ * 写操作的红框闸门（approveOperationRun 的写分支，两处调用点共用）。
+ *
+ * 规则（与后端 is_write + 写闸门一致）：
+ * - 先调 COUNT 拿预估影响行数；COUNT 失败（如 INSERT / 多表更新）按未知处理
+ * - 无 WHERE，或影响 > 1 行 → 弹红框确认；影响 1 行且有 WHERE → 免确认
+ * - 用户点取消 → 返回 **false**，调用方必须真的不执行
+ *
  * requestCtx 给了就带给 COUNT，红框里的行数才是"按这份参数"算出来的。
  */
 export async function confirmWriteRun(
@@ -149,8 +209,12 @@ export async function confirmWriteRun(
   let needConfirm = true
   try {
     const { data } = await countBankOperation(projectId, row.id, requestCtx)
-    // 带上参数时要说清这个数字是怎么来的，否则用户会以为红框在吓人
-    countText = `${data.count} 行${requestCtx ? '（按你给的参数预览）' : ''}`
+    // 带上**真参数**时要说清这个数字是怎么来的，否则用户会以为红框在吓人。
+    // 注意不能用 `requestCtx ? …`：`{}` 在 JS 里 truthy，而空 ctx 意味着
+    // 根本没绑参数（正则误报 + 用户留空时可达），此时 count 算的是**全表**，
+    // 标上"按你给的参数预览"就是在撒谎。
+    const byParam = Object.keys(requestCtx ?? {}).length > 0
+    countText = `${data.count} 行${byParam ? '（按你给的参数预览）' : ''}`
     needConfirm = !hasWhere || data.count > 1
   } catch {
     /* COUNT 失败（如 INSERT/多表更新 400，拦截器已提示）：行数未知，照样红框确认 */
@@ -175,17 +239,25 @@ export interface OperationRunApproval {
 
 /**
  * 「试运行」前的统一入口：先采集 ctx，再过写闸门，返回放行凭证。
- * 返回 null = 用户取消，调用方必须真的不执行。
+ * 返回 null = 用户取消（输入框或红框），调用方必须真的不执行。
  *
- * 只读操作没有红框，但同样需要 ctx——否则参数化读操作在界面上照样没处填参数。
- * 写操作的红框闸门与表名猜测仍只有 confirmWriteRun 一份实现。
+ * 只读 db_query 没有红框，但同样需要 ctx——否则参数化读操作在界面上照样没处填参数。
+ * http_request 一律不碰 ctx（见下方注释）。写操作的红框闸门与表名猜测仍只有
+ * confirmWriteRun 一份实现。
  */
 export async function approveOperationRun(
   projectId: number, row: BankOperation,
 ): Promise<OperationRunApproval | null> {
-  const prompt = await promptRequestContext(row.sql_text || '')
-  if (prompt.status === 'cancelled') return null
-  const requestCtx = prompt.status === 'given' ? prompt.ctx : undefined
+  // 只有 db_query 才问上下文：http_request 分支根本不收 binds（后端走
+  // run_http_request(op)），问出来的 ctx 会被原样丢弃——而脏数据里 http 操作
+  // 是可能残留带占位的 sql_text 的（_validate_operation_payload 对 http 类型
+  // 只校验 http_url、**不清空** sql_text），那样用户会白填一个框。
+  let requestCtx: Record<string, unknown> | undefined
+  if (row.op_type === 'db_query') {
+    const prompt = await promptRequestContext(row.sql_text || '')
+    if (prompt.status === 'cancelled') return null  // 用户关掉输入框 → 中止
+    requestCtx = prompt.status === 'given' ? prompt.ctx : undefined
+  }
   if (row.op_type === 'db_query' && row.is_write) {
     if (!(await confirmWriteRun(projectId, row, requestCtx))) return null
   }
