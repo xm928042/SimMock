@@ -48,6 +48,7 @@ from app.services.outbound_guard import (
     is_db_private_allowed,
 )
 from app.template.functions.http_fns import _normalize, _safe_url
+from app.utils.redact import redact_url
 
 # 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite；
 # redis→redis-py，只读命令白名单，见 _REDIS_READONLY_CMDS）
@@ -1196,17 +1197,21 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
     except AppError:
         raise
     except httpx.HTTPError as e:
+        # 插值脱敏而非原样：url 里可能带 userinfo 与 api_key 一类 query，
+        # 排障只需要 host+path+脱敏 query，定位能力不受影响。格式串不动。
         logger.warning(
             "银行操作 HTTP 请求失败：op=%s(id=%s) %s %s err=%s: %s",
-            op.name, op.id, method, url, type(e).__name__, e,
+            op.name, op.id, method, redact_url(url), type(e).__name__, e,
         )
         raise AppError(
             ErrorCode.BAD_REQUEST, f"接口请求失败：{type(e).__name__}: {e}"
         )
     except Exception as e:  # noqa: BLE001 —— 未知异常转 400 + 完整堆栈进日志
+        # 同上：这条日志带的是同一个 url，一起脱敏避免「失败 warning 干净、
+        # 未预期异常日志泄露」的口径裂缝
         logger.exception(
             "银行操作 HTTP 请求未预期异常：op=%s(id=%s) %s %s",
-            op.name, op.id, method, url,
+            op.name, op.id, method, redact_url(url),
         )
         raise AppError(
             ErrorCode.BAD_REQUEST, f"接口请求执行异常：{type(e).__name__}: {e}"
@@ -1445,7 +1450,10 @@ async def execute_steps_detailed(
         if _op_type == "db_query":
             entry["sql_trunc"] = (getattr(op, "sql_text", None) or "")[:500]
         elif _op_type == "http_request":
-            entry["url"] = getattr(op, "http_url", None)
+            # 走 redact_url：http_url 允许 userinfo（https://u:p@host/）与任意
+            # query，原样落库等于把口令/密钥写进 request_logs.steps_detail，
+            # 与手册「口令/密钥永不入库」冲突。此处只记脱敏后的可定位形态。
+            entry["url"] = redact_url(getattr(op, "http_url", None))
         t0 = time.perf_counter()
         try:
             result = await execute_operation(op, ds, binds, timeout_ms=step_timeout_ms)

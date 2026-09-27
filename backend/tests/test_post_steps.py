@@ -760,3 +760,60 @@ async def test_oversized_write_value_skipped(session, caplog):
         select(BankVariable).where(BankVariable.project_id == p.id))).scalars().all()}
     assert "big" not in rows and rows.get("ok") == "v"
     assert "超" in caplog.text or "跳过" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# 任务 2：URL 凭据脱敏（禁入日志与 steps_detail）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_http_step_url_credentials_not_persisted(session, monkeypatch):
+    """http_url 里的 userinfo/query 凭据不得原样落进 steps_detail。
+
+    缺陷原文：entry["url"] 直接取 http_url，而 http_url 允许
+    https://u:p@host/ 与 ?api_key=...，于是口令/密钥明文进
+    request_logs.steps_detail，与手册「口令/密钥永不入库」冲突。
+
+    断言写成「两条 not in」的同时**必须**正向断言脱敏后的 url 仍在
+    （host 与参数名保留），否则 url 字段整个消失也能让 not in 恒真，
+    回归用例就成了摆设。
+    """
+    import app.services.step_runner as _sr
+
+    async def _fake_exec(op, ds, binds=None, *, timeout_ms=None):
+        return {"ok": True}
+
+    # 只桩执行器不打真网：entry["url"] 在 execute_operation 之前就已写入，
+    # 故 SSRF 守门与出网都不需要参与，本例只验「明细里写了什么」。
+    monkeypatch.setattr(_sr, "execute_operation", _fake_exec)
+
+    _, p = await _seed(session, "urlcred")
+    op = BankOperation(
+        project_id=p.id, name="带凭据的回调", op_type="http_request",
+        http_method="GET",
+        http_url="https://cbuser:cbpass@api.example.com/x?api_key=AKIA_LEAK&page=2")
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
+    await _seed_example(session, api)
+
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+
+    log = await _last_log(session)
+    post = (log.steps_detail or {}).get("post") or []
+    assert len(post) == 1 and post[0]["status"] == "ok", post
+    # 正向：脱敏后仍可定位（host、路径、非敏感参数、敏感参数名都保留）
+    url = post[0]["url"]
+    assert url, "http 步骤明细应记 url"
+    assert "api.example.com" in url and "/x" in url
+    assert "cbuser" not in url and "cbpass" not in url
+    assert "api_key" in url, "敏感参数名应保留（排障需要知道带了哪个参数）"
+    assert "page=2" in url, "非敏感参数不应被误脱敏"
+    # 反向：凭据明文不得出现在整段 steps_detail 的任何角落
+    dump = json.dumps(log.steps_detail, ensure_ascii=False)
+    assert "AKIA_LEAK" not in dump
+    assert "cbuser:cbpass" not in dump
