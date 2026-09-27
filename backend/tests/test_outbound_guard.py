@@ -613,6 +613,40 @@ async def test_db_policy_readers_fail_closed_on_missing_value(monkeypatch):
     assert og.get_sqlite_data_dir() == ""
 
 
+async def test_db_policy_unconfigured_is_quiet_not_a_fault(monkeypatch, caplog):
+    """回归：出厂默认（库无行 + env 未配）是**正常条件**，不该被当故障刷 warning。
+
+    这条钉住的是"日志卫生"而非返回值——返回值一直是 False（方向没破），
+    但曾经每跑一次数据源步骤就刷一条「读取 db_allow_private 失败」+ 栈：
+    _read_str 在未配置时返回 ""，而 parse_bool("") 抛 ValueError，被上层宽 except
+    吞掉。返回值对、却把正常配置塞进异常兜底分支，值班同学会照着文案去查
+    根本不存在的数据库故障。assert 那句 warning 不出现，才是这条的判据。
+    """
+    import logging
+
+    from app.config import get_settings as _gs
+    from app.services import outbound_guard as og
+
+    monkeypatch.setattr(og, "_read_setting_sync", lambda k: None)
+    for var in ("MOCKAPI_DB_ALLOW_PRIVATE", "MOCKAPI_DB_ALLOWLIST",
+                "MOCKAPI_SQLITE_DATA_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    _gs.cache_clear()
+
+    with caplog.at_level(logging.WARNING, logger="app.services.outbound_guard"):
+        assert og.is_db_private_allowed() is False
+        assert og.get_db_allowlist() == []
+        assert og.get_sqlite_data_dir() == ""
+
+    assert not [r for r in caplog.records if "读取 db_allow_private 失败" in r.getMessage()], (
+        f"未配置被当故障告警：{[r.getMessage() for r in caplog.records]}"
+    )
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], (
+        f"未配置路径不应产生任何 warning：{[r.getMessage() for r in caplog.records]}"
+    )
+
+
+
 async def test_db_policy_reader_raises_still_fails_closed(monkeypatch):
     """读设置抛异常（如表缺失/连接断）不得逃逸成 500：按"最严"落。"""
     from app.services import outbound_guard as og

@@ -125,8 +125,13 @@ def assert_sqlite_path_allowed(database_name: str, *, data_dir: str) -> None:
 # 策略读取（同步短会话，供 step_runner 在事件循环外调用）
 #
 # 读法照抄 http_fns.is_http_private_allowed：库里已保存优先、未保存沿用环境变量、
-# 任何异常 fail-closed。这里 fail-closed 的方向是"更严"：开关读不到按关（拒绝私网），
-# sqlite_data_dir 读不到按不限制（否则一次 DB 抖动会打断内存库 sqlite 的正常查询）。
+# 任何异常兜底到安全值。兜底方向是"不误伤存量"，两个方向各带理由，不是同一个"更严"：
+# - 私网开关读不到 → 按**关闭**（拒绝内网）：方向朝严，宁可先拦住自托管部署的内网库，
+#   也不能让一次 DB 抖动把守门敞开。
+# - sqlite_data_dir 读不到 → 按**不限制**（仅告警）：方向朝松，但这是有意的——
+#   目录一收紧就是硬边界，DB 抖一下就让所有内存库 sqlite 步骤一起报错，是拿可用性
+#   换一个还没发生的风险；"不限制 + 告警"至少还留着可观测性。
+# 两条都是"该挡的挡住"，不能笼统叫"更严"——sqlite 那条明明是往松了写。
 # --------------------------------------------------------------------------
 def _read_str(key: str, env_attr: str) -> str:
     """库里已保存优先，未保存沿用同名环境变量兜底；空值统一收敛成 ""。"""
@@ -144,10 +149,16 @@ def _read_bool(key: str, env_attr: str) -> bool:
     不写成 `bool(get_settings().env_attr)`：那样库里存 "0"/"off" 这类假值时，
     一旦哪天 env_attr 变成 str 类型，bool("0") 恒为 True 就成了 fail-open。
     统一交给 parse_bool，两种落库/落环境变量的写法都只认 true/false/1/0/on/off。
+
+    `or None` 是必需的：出厂默认（库里无行 + env 未配）下 _read_str 返回 "",
+    而 parse_bool("") 会走"既非真值也非假值"抛 ValueError——被上层的宽 except
+    吞掉后返回值仍是对的（False），但正常配置被塞进异常兜底分支，每跑一次
+    数据源步骤就刷一条"读取 db_allow_private 失败"+栈，把值班同学引向不存在的
+    数据库故障。parse_bool(None) 直接返回默认值，才是"未配置"该走的路。
     """
     from app.services.system_settings import parse_bool
 
-    return parse_bool(_read_str(key, env_attr), False)
+    return parse_bool(_read_str(key, env_attr) or None, False)
 
 
 def is_db_private_allowed() -> bool:
