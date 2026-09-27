@@ -55,6 +55,31 @@ def test_unresolvable_host_blocked():
         assert_host_allowed("no-such-host.invalid", 3306, allow_private=False, allowlist=[])
 
 
+def test_unresolvable_host_blocked_even_if_listed_verbatim():
+    """回归（审查 I-1）：名单里原串命中不能零判定放行不可解析的主机。
+
+    曾经有过 `if host in allowlist: return` 的捷径，于是
+    assert_host_allowed("no-such-host.invalid", allowlist=["no-such-host.invalid"])
+    直接 ALLOWED——而 http_fns 那边 _is_private 解析失败视为不安全、
+    _is_allowlisted 解析失败 return False，两处都不放。这条锁死两套门口径一致。
+    """
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed(
+            "no-such-host.invalid", 3306,
+            allow_private=True, allowlist=["no-such-host.invalid"])
+
+
+def test_http_side_would_also_refuse_that_host():
+    """对照组：把上一条的 host/path 喂给 HTTP 侧，两边结论必须一致（拒）。"""
+    from app.template.functions.http_fns import _is_allowlisted, _is_private
+
+    h = "no-such-host.invalid"
+    assert _is_private(h) is True, "HTTP 侧应把解析失败视为不安全"
+    assert _is_allowlisted(h, [h]) is False, "HTTP 侧解析失败不放行"
+    with pytest.raises(OutboundBlocked):
+        assert_host_allowed(h, 3306, allow_private=True, allowlist=[h])
+
+
 def test_sqlite_path_unrestricted_when_dir_empty():
     """2A 决策：默认不限制，只告警。"""
     assert_sqlite_path_allowed("/etc/passwd", data_dir="")   # 不抛
@@ -102,7 +127,7 @@ def test_gate_verdicts_match_http_fns_is_private():
     """口径锚点：http_fns._is_private 判私网的每个 host，本守门也必须判私网。
 
     逐条对拍而不是抄一份网段表——网段表只有一处（_PRIVATE_NETS），
-    这里锁的是"两套门对同一批 host 的结论一致"。
+    这里锁的是"两套门至少一样严"。
     """
     from app.template.functions.http_fns import _is_private
 
@@ -114,7 +139,32 @@ def test_gate_verdicts_match_http_fns_is_private():
             assert_host_allowed(host, 3306, allow_private=False, allowlist=[])
         except OutboundBlocked:
             blocked = True
-        assert blocked is _is_private(host), f"{host} 两套门口径不一致"
+        # 守门是超集：拦了什么都行；一旦放行，就必须与 HTTP 侧一致地不判私网
+        if not blocked:
+            assert not _is_private(host), f"{host} 守门放行但 _is_private 判私网，比 HTTP 松"
+
+
+def test_guard_stricter_than_http_fns_is_private_by_design():
+    """契约（审查 M-3）：守门是 _is_private 的**超集**，这个不对称是有意的。
+
+    判定取"_PRIVATE_NETS 命中 ∪ ipaddress 属性命中"的并集：后半段兜住
+    _PRIVATE_NETS 尚未枚举的段（240.0.0.0/4 保留段、未指定地址 ::、v4 映射段…）。
+    这些段 http_fns 判公网放行，DB 守门判私网拒——两个都是"拒"，并集只会更严，
+    不会误放。写成契约而不是留成巧合：将来谁把并集改成"只按 _PRIVATE_NETS"，
+    这条会红。
+    """
+    from app.template.functions.http_fns import _is_private
+
+    asymmetric = ("240.0.0.1", "255.255.255.255", "::", "::ffff:0:0", "64:ff9b::1.1.1.1")
+    for h in asymmetric:
+        assert not _is_private(h), f"{h} 不应被 _is_private 判私网（否则不构成不对称）"
+        with pytest.raises(OutboundBlocked):
+            assert_host_allowed(h, 3306, allow_private=False, allowlist=[])
+
+
+def test_allowlisted_host_stronger_than_http_still_passes():
+    """超集只加严默认判定，不妨碍管理员显式放行：名单命中该放仍放。"""
+    assert_host_allowed("240.0.0.1", 3306, allow_private=True, allowlist=["240.0.0.1"])
 
 
 def test_public_host_allowed_when_switch_on_with_unrelated_allowlist():
@@ -416,6 +466,117 @@ async def test_db_policy_readers_end_to_end(session, monkeypatch):
         assert get_sqlite_data_dir() == "/srv/db"
     finally:
         _gs.cache_clear()
+        _clear_sync_engine()
+
+
+# ---------------------------------------------------------------------------
+# 真实策略接线（审查 I-2）
+#
+# conftest 的 autouse 桩把 _db_outbound_policy 换成"全放行"，这让纯函数层与
+# 接入层用例都能各自控制策略，代价是**真实读取链一次都没被任何测试走过**。
+# 可假绿的缺陷很具体：返回值元组顺序写错（(data_dir, allowlist, allow_private)），
+# 或把 get_db_allowlist() 接到 data_dir 位置——989 条测试照样全绿，生产里
+# 所有数据源步骤却要么全 400、要么 sqlite 路径判定永远读空串。
+#
+# 下面几条用 monkeypatch.undo() 把 autouse 桩一起回滚（autouse fixture 与测试体
+# 拿的是同一个函数级 monkeypatch 实例，undo 会一并撤销桩），然后走真实
+# _db_outbound_policy → 三个读取器 → 同步短会话 → 库 的完整链路。
+# ---------------------------------------------------------------------------
+
+
+def _unpatch_stub(monkeypatch):
+    """撤销 conftest autouse 桩，恢复真实 _db_outbound_policy；桩没撤干净就报错。
+
+    不做这个自检的话，"monkeypatch.undo() 撤不掉 autouse 桩"会让下面三条
+    全部静默变成又一层桩，I-2 就等于没修。
+    """
+    from app.services import step_runner as sr
+
+    monkeypatch.undo()  # 同一函数级实例，桩一并回滚
+    assert sr._db_outbound_policy.__module__ == sr.__name__, (
+        "autouse 桩未被回滚，接线用例会假绿（桩的 __module__ 是 conftest 而非 step_runner）"
+    )
+
+
+@needs_mysql
+async def test_real_policy_default_blocks_loopback_source(session, monkeypatch):
+    """安全默认真的生效：库里没存、环境变量没配 → 环回数据源 400 且提示私网。"""
+    from app.config import get_settings as _gs
+    from app.services import step_runner as sr
+
+    _unpatch_stub(monkeypatch)
+    for var in ("MOCKAPI_DB_ALLOW_PRIVATE", "MOCKAPI_DB_ALLOWLIST",
+                "MOCKAPI_SQLITE_DATA_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    _gs.cache_clear()
+    try:
+        # 三个读取器真读（真同步短会话 + 真库）：安全默认
+        assert sr._db_outbound_policy() == (False, [], "")
+
+        with pytest.raises(sr.AppError) as ei:
+            await sr.run_db_query(
+                _DS("mysql", "127.0.0.1", 3306, "demo"), "SELECT 1", 1000, 1)
+        assert ei.value.status == 400
+        assert "私网" in ei.value.message
+    finally:
+        _gs.cache_clear()
+        _clear_sync_engine()
+
+
+@needs_mysql
+async def test_real_policy_allowlist_lands_in_right_tuple_slot(session, monkeypatch):
+    """元组接线：真读到 allow_private=True + 名单后，环回源必须**过门**。
+
+    这条是"顺序写错"的照妖镜——若 allow_private 拿到的是 data_dir（空串/falsy），
+    守门会拒、本用例会红；而上一条"默认拒"在同样的错位下仍然会绿，钉不住顺序。
+    """
+    from unittest import mock
+
+    from app.services import step_runner as sr
+    from app.services.system_settings import set_setting
+
+    _unpatch_stub(monkeypatch)
+    try:
+        await set_setting(session, "db_allow_private", "true", None)
+        await set_setting(session, "db_allowlist", "127.0.0.1", None)
+        assert sr._db_outbound_policy() == (True, ["127.0.0.1"], "")
+
+        with mock.patch.object(
+                sr, "_run_mysql_query", return_value={"rows": [], "row_count": 0}) as m:
+            await sr.run_db_query(_DS("mysql", "127.0.0.1", 3306, "demo"), "SELECT 1", 1000, 1)
+        assert m.call_count == 1, "名单命中的环回源被误拒：allow_private/allowlist 位置可能串了"
+    finally:
+        _clear_sync_engine()
+
+
+@needs_mysql
+async def test_real_policy_data_dir_lands_in_right_tuple_slot(session, monkeypatch, tmp_path):
+    """data_dir 位置接线：真配了目录后，目录内的 sqlite 放行、目录外拦。"""
+    from unittest import mock
+
+    from app.services import step_runner as sr
+    from app.services.system_settings import set_setting
+
+    _unpatch_stub(monkeypatch)
+    try:
+        await set_setting(session, "sqlite_data_dir", str(tmp_path), None)
+        allow_private, allowlist, data_dir = sr._db_outbound_policy()
+        assert (allow_private, allowlist) == (False, [])
+        assert data_dir == str(tmp_path), "data_dir 位置串了（可能拿到 allowlist）"
+
+        with mock.patch.object(
+                sr, "_run_sqlite_query", return_value={"rows": [], "row_count": 0}) as m:
+            await sr.run_db_query(
+                _DS("sqlite", "localhost", None, str(tmp_path / "ok.db")),
+                "SELECT 1", 1000, 1)
+        assert m.call_count == 1
+
+        with pytest.raises(sr.AppError) as ei:
+            await sr.run_db_query(
+                _DS("sqlite", "localhost", None, "/etc/passwd"), "SELECT 1", 1000, 1)
+        assert ei.value.status == 400
+        assert "越出数据目录" in ei.value.message
+    finally:
         _clear_sync_engine()
 
 

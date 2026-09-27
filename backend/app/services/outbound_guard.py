@@ -75,19 +75,20 @@ def assert_host_allowed(
 
     port 只为与调用方签名对齐/日志可读，判定不参与（与 HTTP 白名单同口径：
     同一主机的不同端口不该需要分别放行，那只会把名单变成端口清单）。
+
+    两个分支都先解析再判定，且**没有**"host 原串在名单里就直接放行"的捷径：
+    捷径会让"解析不出但字面在名单里"的主机零判定通过（如 .invalid 域名），
+    与 http_fns._safe_url 的口径相反——那边 _is_private 解析失败即视为不安全，
+    _is_allowlisted 解析失败即 return False，两处都不放。域名条目要生效，
+    必须先解析得出 IP，与 http_allowlist 完全一致。
     """
-    if not allow_private:
-        ip = _to_ip(host)
-        if ip is None:
-            raise OutboundBlocked(f"数据源地址无法解析：{host}")
-        if _is_private_ip(ip):
-            raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
-        return
-    if host in allowlist:
-        return
     ip = _to_ip(host)
     if ip is None:
         raise OutboundBlocked(f"数据源地址无法解析：{host}")
+    if not allow_private:
+        if _is_private_ip(ip):
+            raise OutboundBlocked(f"数据源地址命中私网/保留网段：{host}")
+        return
     # 传已解析的 IP 字面量给 _is_allowlisted：命中字面量快路径，避免再解析一遍
     if _is_private_ip(ip) and not _is_allowlisted(str(ip), allowlist):
         raise OutboundBlocked(f"数据源地址命中私网且不在数据源白名单：{host}")
@@ -137,6 +138,18 @@ def _read_str(key: str, env_attr: str) -> str:
     return str(stored)
 
 
+def _read_bool(key: str, env_attr: str) -> bool:
+    """bool 型策略读取。走 _read_str 统一成"库值或环境变量的字符串"再 parse_bool。
+
+    不写成 `bool(get_settings().env_attr)`：那样库里存 "0"/"off" 这类假值时，
+    一旦哪天 env_attr 变成 str 类型，bool("0") 恒为 True 就成了 fail-open。
+    统一交给 parse_bool，两种落库/落环境变量的写法都只认 true/false/1/0/on/off。
+    """
+    from app.services.system_settings import parse_bool
+
+    return parse_bool(_read_str(key, env_attr), False)
+
+
 def is_db_private_allowed() -> bool:
     """数据源私网总开关（同步短会话版）。
 
@@ -144,14 +157,7 @@ def is_db_private_allowed() -> bool:
     任何异常 fail-closed（False，保持出站防护）。
     """
     try:
-        from app.services.system_settings import parse_bool
-
-        stored = _read_setting_sync("db_allow_private")
-        if stored is not None:
-            return parse_bool(stored, False)
-        from app.config import get_settings
-
-        return bool(get_settings().db_allow_private)
+        return _read_bool("db_allow_private", "db_allow_private")
     except Exception:
         log.warning("读取 db_allow_private 失败，fail-closed", exc_info=True)
         return False

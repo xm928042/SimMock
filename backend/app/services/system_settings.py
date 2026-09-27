@@ -118,6 +118,7 @@ SETTING_DEFS: dict[str, dict] = {
         "description": (
             "IP/域名/CIDR 三形态，端口不参与判定。为空时一个不放。"
             "非法条目保存时拒绝，判定时刻跳过。"
+            "域名按 IPv4（A 记录）解析，AAAA-only 的内网库请直接写 IP 或网段。"
         ),
         "group": "出站安全",
     },
