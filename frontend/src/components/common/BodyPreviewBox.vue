@@ -8,13 +8,21 @@
 <template>
   <div class="mp-body-box" :style="{ maxHeight }">
     <div v-if="$slots.head" class="mp-body-box-head"><slot name="head" /></div>
-    <json-tree-view v-if="text.trim()" :text="text" :format="format" />
+    <json-tree-view
+      v-if="text.trim()" :text="text" :format="format"
+      :pickable="pickable" @pick="emit('pick', $event)"
+      @pick-range="emit('pick-range', $event)" />
     <p v-else class="mp-body-box-empty">{{ emptyText }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
 import JsonTreeView from './JsonTreeView.vue'
+
+const emit = defineEmits<{
+  pick: [detail: unknown]
+  'pick-range': [detail: unknown]
+}>()
 
 withDefaults(defineProps<{
   /** 原始文本 */
@@ -25,7 +33,13 @@ withDefaults(defineProps<{
   maxHeight?: string
   /** 空文本占位 */
   emptyText?: string
-}>(), { format: 'auto', maxHeight: '320px', emptyText: '（空）' })
+  /**
+   * 2026-09-29 拾取 opt-in：本壳只做透传，默认 false 时与加这个 prop 之前
+   * 完全一致（JsonTreeView 不落 data-jpath、不挂监听）。
+   * 真正的点击/拖选交互在 PickableBodyBox（任务 11），本壳不实现。
+   */
+  pickable?: boolean
+}>(), { format: 'auto', maxHeight: '320px', emptyText: '（空）', pickable: false })
 </script>
 
 <style scoped>

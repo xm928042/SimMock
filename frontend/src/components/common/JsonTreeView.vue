@@ -59,6 +59,7 @@
 import { computed, h, ref, watch, type VNode } from 'vue'
 
 import { highlightBody, sliceForPreview, textLinesForPreview } from '@/utils/highlight'
+import { toJsonPath, type JsonPathSeg } from '@/utils/pickRule'
 
 const props = withDefaults(
   defineProps<{
@@ -71,9 +72,27 @@ const props = withDefaults(
     /** 节点数超阈值时默认只展开前 initialDepth 层 */
     collapseThreshold?: number
     initialDepth?: number
+    /**
+     * 2026-09-29 拾取 opt-in：开启后叶子 span 落 data-jpath（值自己的 JSONPath），
+     * 供 PickableBodyBox 判断点击/拖选落在哪个值上。
+     * 默认 false 时**一字不变**：不落任何 data-* 属性、不挂任何额外监听，
+     * 行号/折叠/配色/DOM 结构与加这个 prop 之前完全一致。
+     * 本组件不实现拾取交互（点击/拖选/正则推导在 PickableBodyBox）。
+     */
+    pickable?: boolean
   }>(),
-  { toolbar: false, format: 'auto', collapseThreshold: 1500, initialDepth: 2 },
+  { toolbar: false, format: 'auto', collapseThreshold: 1500, initialDepth: 2, pickable: false },
 )
+
+/**
+ * 拾取事件只在 PickableBodyBox 那一层真正 emit，本组件仅声明契约。
+ * 声明（而非留空）是有意的：不声明的话 `@pick` 会退化成 attrs 落到根 div 上，
+ * 在 DOM 上凭空多一个 pick 监听。payload 形状由任务 11 定，暂用 unknown。
+ */
+defineEmits<{
+  pick: [detail: unknown]
+  'pick-range': [detail: unknown]
+}>()
 
 // ---------------------------------------------------------------------------
 // JSON
@@ -290,17 +309,35 @@ interface FlatLine {
   /** 可折叠行的路径（箭头绑定），叶子行为 null */
   caret: string | null
   open: boolean
+  /**
+   * 2026-09-29：结构化路径元数据，**逐段**携带「该段所属容器是否数组」。
+   *
+   * 不能只带一个 isArr 布尔：审计实测 jsonpath_ng 时
+   *   `$.rows[0].user_id`  命中
+   *   `$.rows.0.user_id`   解析成功、零命中、**无报错**
+   *   `$[0]` 与 `$['0']` 语义不同（数组下标 vs 数字对象键）
+   * 根因是「哪一段是数组下标」在字符串里不可推断，必须逐段标记。
+   * caret 用的 path 是 encodeURIComponent 拼的（`.` 不编码、数字键与下标同形、
+   * 根为空串），天生不可逆，折叠与拾取两套元数据各走各的。
+   * XML 不参与 JSONPath 拾取，统一传 []。
+   */
+  segs: JsonPathSeg[]
   content: () => VNode
 }
 
-function primitiveVNode(v: unknown): VNode {
-  if (typeof v === 'string') return h('span', { class: 'jk-str' }, JSON.stringify(v))
+/**
+ * 叶子 vnode。`jpath` 为 null 时不落 data-jpath —— Vue 对 null/undefined 的
+ * 属性值直接不渲染该属性，所以 pickable 关闭时 DOM 与加这个 prop 之前逐字节一致。
+ * 容器行一律不落（点容器没有取值语义）。
+ */
+function primitiveVNode(v: unknown, jpath: string | null): VNode {
+  if (typeof v === 'string') return h('span', { class: 'jk-str', 'data-jpath': jpath }, JSON.stringify(v))
   if (typeof v === 'number') {
     // 非有限数字（1e400→Infinity）：与高亮路径（JSON.stringify→null）保持一致
     if (!Number.isFinite(v)) return h('span', { class: 'jk-bool' }, 'null')
-    return h('span', { class: 'jk-num' }, String(v))
+    return h('span', { class: 'jk-num', 'data-jpath': jpath }, String(v))
   }
-  if (typeof v === 'boolean' || v === null) return h('span', { class: 'jk-bool' }, String(v))
+  if (typeof v === 'boolean' || v === null) return h('span', { class: 'jk-bool', 'data-jpath': jpath }, String(v))
   return h('span', {}, String(v))
 }
 function commaNode(comma: boolean): VNode | null {
@@ -315,16 +352,16 @@ function labelVNodes(label: string): VNode[] {
 }
 
 function walkJson(
-  value: unknown, path: string, depth: number,
+  value: unknown, path: string, segs: JsonPathSeg[], depth: number,
   label: string, comma: boolean, out: FlatLine[],
 ): void {
   const key = `j${path || '/'}`
   if (!isContainer(value)) {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs,
       content: () => h('span', {}, [
         ...labelVNodes(label),
-        primitiveVNode(value),
+        primitiveVNode(value, props.pickable ? toJsonPath(segs) : null),
         commaNode(comma),
       ]),
     })
@@ -337,7 +374,7 @@ function walkJson(
   // 超深截断：不再向下展开，行内静态摘要（不可点），防栈溢出
   if (depth >= MAX_DEPTH) {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs,
       content: () => h('span', {}, [
         ...labelVNodes(label),
         h('span', { class: 'jt-punc' }, openBr),
@@ -349,7 +386,7 @@ function walkJson(
   }
   if (entries.length === 0) {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs,
       content: () => h('span', {}, [
         ...labelVNodes(label),
         h('span', { class: 'jt-punc' }, openBr + closeBr),
@@ -361,7 +398,7 @@ function walkJson(
   if (!isOpen(path, depth)) {
     const summary = isArr ? '[...]' : '{...}'
     out.push({
-      key, depth, caret: path, open: false,
+      key, depth, caret: path, open: false, segs,
       content: () => h('span', {}, [
         ...labelVNodes(label),
         h('span', { class: 'jt-summary', title: `点击展开（${entries.length} 项）`, onClick: () => toggle(path, depth) }, summary),
@@ -371,18 +408,18 @@ function walkJson(
     return
   }
   out.push({
-    key, depth, caret: path, open: true,
+    key, depth, caret: path, open: true, segs,
     content: () => h('span', {}, [
       ...labelVNodes(label),
       h('span', { class: 'jt-punc' }, openBr),
     ]),
   })
   entries.forEach(([k, item], i) => {
-    walkJson(item, `${path}/${encodeURIComponent(k)}`, depth + 1,
+    walkJson(item, `${path}/${encodeURIComponent(k)}`, [...segs, { seg: k, isArr }], depth + 1,
       isArr ? '' : `"${k}": `, i < entries.length - 1, out)
   })
   out.push({
-    key: `${key}#c`, depth, caret: null, open: false,
+    key: `${key}#c`, depth, caret: null, open: false, segs,
     content: () => h('span', {}, [
       h('span', { class: 'jt-punc' }, closeBr),
       commaNode(comma),
@@ -426,21 +463,21 @@ function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]
   const key = `x${path || '/'}`
   if (node.type === 'text') {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs: [],
       content: () => h('span', { class: 'jt-text' }, node.text ?? ''),
     })
     return
   }
   if (node.type === 'comment') {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs: [],
       content: () => h('span', { class: 'xk-cmt' }, node.text ?? ''),
     })
     return
   }
   if (node.type === 'pi') {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs: [],
       content: () => h('span', { class: 'jt-text' }, node.text ?? ''),
     })
     return
@@ -450,7 +487,7 @@ function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]
   // 超深截断：行内静态摘要（不可点），防栈溢出
   if (depth >= MAX_DEPTH && kids.length > 0 && !(kids.length === 1 && kids[0].type === 'text')) {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs: [],
       content: () => h('span', {}, [
         ...openTagVNodes({ ...node, selfClosing: false, children: [] }),
         h('span', { class: 'jt-summary' }, `...${'</'}${node.name}> // 深层已截断`),
@@ -459,12 +496,12 @@ function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]
     return
   }
   if (node.selfClosing || kids.length === 0) {
-    out.push({ key, depth, caret: null, open: false, content: () => h('span', {}, openTagVNodes(node)) })
+    out.push({ key, depth, caret: null, open: false, segs: [], content: () => h('span', {}, openTagVNodes(node)) })
     return
   }
   if (kids.length === 1 && kids[0].type === 'text') {
     out.push({
-      key, depth, caret: null, open: false,
+      key, depth, caret: null, open: false, segs: [],
       content: () => h('span', {}, [
         ...openTagVNodes(node),
         h('span', { class: 'jt-text' }, kids[0].text ?? ''),
@@ -475,7 +512,7 @@ function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]
   }
   if (!isOpen(path, depth)) {
     out.push({
-      key, depth, caret: path, open: false,
+      key, depth, caret: path, open: false, segs: [],
       content: () => h('span', {}, [
         ...openTagVNodes({ ...node, selfClosing: false, children: [] }),
         h('span', { class: 'jt-summary', title: `点击展开（${kids.length} 个子节点）`, onClick: () => toggle(path, depth) }, '...'),
@@ -485,12 +522,12 @@ function walkXmlNode(node: XmlNode, path: string, depth: number, out: FlatLine[]
     return
   }
   out.push({
-    key, depth, caret: path, open: true,
+    key, depth, caret: path, open: true, segs: [],
     content: () => h('span', {}, openTagVNodes(node)),
   })
   walkXmlList(kids, path, depth + 1, out)
   out.push({
-    key: `${key}#c`, depth, caret: null, open: false,
+    key: `${key}#c`, depth, caret: null, open: false, segs: [],
     content: () => h('span', {}, closeTagVNodes(node.name ?? '')),
   })
 }
@@ -502,7 +539,7 @@ const lines = computed<FlatLine[] | null>(() => {
   try {
     const out: FlatLine[] = []
     if (isJson.value) {
-      walkJson(jsonValue.value, '', 0, '', false, out)
+      walkJson(jsonValue.value, '', [], 0, '', false, out)
     } else if (isXml.value) {
       walkXmlList(xmlNodes.value!, '', 0, out)
     }
