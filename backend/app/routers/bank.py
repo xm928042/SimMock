@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -481,6 +481,19 @@ async def update_operation(
 @router.delete("/projects/{project_id}/bank-operations/{op_id}", status_code=204)
 async def delete_operation(project: ProjectWriteDep, session: SessionDep, op_id: int):
     op = await _get_project_operation(session, project, op_id)
+    # 应用层级联：删操作同时删掉绑定到它的 AI 会话（op_id == op.id 的行）。
+    # 模型 ondelete="CASCADE" 只在迁移建的库（有 FK）里生效；schema.sql 建的库
+    # 无 FK（文件第 4 行规则），不显式删会残留 op_id 指向已删操作的孤儿会话，
+    # 且 list 不 JOIN 过滤，孤儿会永久可见。op_id 为 NULL 的会话不受影响。
+    # project_id 一并限定：纵深防御，不误删历史脏数据里别的项目的行。
+    from app.models.ai_conversation import AIConversation
+
+    await session.execute(
+        delete(AIConversation).where(
+            AIConversation.op_id == op.id,
+            AIConversation.project_id == project.id,
+        )
+    )
     await session.delete(op)
     await session.commit()
 

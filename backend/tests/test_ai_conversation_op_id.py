@@ -393,3 +393,30 @@ async def test_bind_then_list_by_op_id_roundtrip(
             f"/api/v1/projects/{project.id}/ai/conversations?kind=sql&op_id={bank_op.id}",
             headers=auth(member))).json()
         assert any(c["id"] == conversation.id for c in got)
+
+
+@pytest.mark.asyncio
+async def test_delete_operation_cascades_bound_conversations(
+    session, project, member, bank_op,
+):
+    """删操作连带删绑定到它的会话（应用层级联）。
+
+    schema.sql 建的库无 FK，模型 ondelete="CASCADE" 不生效；不显式删会残留
+    op_id 指向已删操作的孤儿会话（list 不 JOIN 过滤，永久可见）。
+    op_id 为 NULL 的会话不受影响。
+    """
+    bound = await _mk_conv(session, project, title="bound", op_id=bank_op.id)
+    free = await _mk_conv(session, project, title="free")
+    async with _client() as client:
+        r = await client.delete(
+            f"/api/v1/projects/{project.id}/bank-operations/{bank_op.id}",
+            headers=auth(member))
+        assert r.status_code == 204, r.text
+    from sqlalchemy import select
+
+    remaining = {c.title for c in (await session.execute(
+        select(AIConversation).where(
+            AIConversation.project_id == project.id)
+    )).scalars().all()}
+    assert "bound" not in remaining
+    assert "free" in remaining
