@@ -63,6 +63,46 @@ STEP_TIMEOUT_DEFAULT_MS = 10_000
 STEP_TIMEOUT_MIN_MS = 100
 STEP_TIMEOUT_MAX_MS = 30_000
 
+# MySQL 会话 sql_mode —— 平台**主动 pin**，不许继承服务器全局（见下方长注释）。
+# 值 = MySQL 8.0 默认那一套，**去掉** NO_BACKSLASH_ESCAPES 与 ANSI_QUOTES。
+# 名字叫 PIN 是因为它表达的是"平台按哪套词法解析"这个声明，而不是"偏好"。
+_MYSQL_SQL_MODE_PIN = (
+    "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,"
+    "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+)
+
+
+def _mysql_init_command() -> str:
+    """建连时立刻执行的 SET SESSION 语句：把会话 sql_mode 钉到 _MYSQL_SQL_MODE_PIN。
+
+    为什么必须用 init_command 而不是 aiomysql.connect(sql_mode=...)：后者由
+    PyMySQL 拼成 `SET sql_mode=A,B` —— **值不带引号**，多值直接 1064
+    （`ProgrammingError`）。init_command 走的是普通语句通道，引号能正确带过去。
+
+    为什么必须 pin（纵深防御，不是洁癖）：`_lex_sql` 对 mysql 口径假设"反斜杠是
+    字符串内的转义符"，而 `NO_BACKSLASH_ESCAPES` 会在**同一方言内部**把这个假设反转，
+    于是扫描器的字面量跨度 ⊋ 驱动跨度（见 _lex_sql 里那段注释）——`;` 被藏进
+    "字符串"，闸门放行，MySQL 却在那个 `;` 处切成两条语句。真实可利用形态实测
+    （13307 容器 + NO_BACKSLASH_ESCAPES，见 tests/test_step_mysql_sql_mode.py）：
+
+        SELECT id FROM t WHERE 1=1 AND 'a\\'='a\\'; DROP TABLE t; -- '
+        UPDATE t SET id=id WHERE 'a\\'='a\\'; DELETE FROM t; -- '
+
+    两条都真落盘（DDL 隐式提交 / 写路径显式 commit）。修法不是"改扫描器"——扫描器
+    无从知道对面会话配了什么——而是**让假设由构造成立**：自己声明按哪套词法解析，
+    服务器就必须按那套解析。
+
+    ANSI_QUOTES 一并去掉，尽管实测它不构成绕过（它改的是 `"` 的含义，不改 `;` 何时
+    可见，字面量跨度不变，仍在安全侧）。pin 的语义就是"声明平台按哪套词法解析"，
+    留一个用不上的 flag 在里面等于声明了又没声明。
+
+    **fail-closed**：init_command 执行失败时 aiomysql.connect 直接抛（13307 上实测：
+    值不认 → OperationalError 1231；语句坏 → ProgrammingError 1064），由两个建连
+    点外层既有的 `except Exception → _masked_db_error()` 接住，转成脱敏 400。
+    所以"pin 不了就算了照跑"在实现上不存在——它只会变成"这次数据源步骤失败"。
+    """
+    return f"SET SESSION sql_mode='{_MYSQL_SQL_MODE_PIN}'"
+
 
 def resolve_step_timeout_ms(raw: Any) -> int:
     """把步骤配置里的 timeout_ms 归一到 [100, 30000]，非法/缺省 → 默认 10s。
@@ -490,8 +530,28 @@ def _lex_sql(sql: str, db_type: str | None = None) -> _Lexed:
             #
             # 为什么方向判据是"扫描器跨度 ⊆ 驱动跨度"：跨度 ⊋ 意味着扫描器把
             # 驱动会当成代码的东西藏了起来（误放）；跨度 ⊆ 只意味着扫描器多看见
-            # 一些代码（误拒，fail closed 那侧）。sqlite/pg 口径本来就不开反斜杠
-            # 转义，所以它们天然落在 ⊆ 那一侧。
+            # 一些代码（误拒，fail closed 那侧）。
+            #
+            # 决定转义语义的是**会话配置**，不是方言。旧注释在这里按方言推理，漏掉的
+            # 正是"同一方言内部也会被会话配置改变"：MySQL 的 `NO_BACKSLASH_ESCAPES`
+            # 就在**同一种方言内部**把"反斜杠是转义符"这个假设反转，于是
+            # `SELECT id FROM t WHERE 1=1 AND 'a\'='a\'; DROP TABLE t; -- '`
+            # 里的 `;` 被扫描器吞进字面量、而真 MySQL 恰恰在那里切句。真实绕过，
+            # 不是理论（PyMySQL 默认带 CLIENT_MULTI_STATEMENTS）。修法是**平台 pin**
+            # 会话 sql_mode（_MYSQL_SQL_MODE_PIN / _mysql_init_command），让下面这行
+            # 假设**由构造成立**，而不是靠"默认值碰巧是这样"——平台不再把这件事
+            # 外包给 DBA（`grep -rn sql_mode app/` 曾经是空的）。
+            #
+            # pg / sqlite 为什么**不需要**同类 pin（改动这两个分支前必读，否则会把
+            # 安全方向反过来）：
+            # - pg：扫描器对 pg 的假设是"反斜杠**不是**转义"，即
+            #   standard_conforming_strings=on（PG 8.0 起的默认值）。真把它调成 off，
+            #   偏离方向是扫描器**多看见代码** → 误拒，仍在 ⊆ 那一侧，安全侧
+            #   （两种配置下闸门都拒，实测见 tests/test_step_sql_lex_pg_live.py）。
+            #   所以"加固"pg 扫描器去开反斜杠转义会把方向**反转**成误放，别做。
+            # - sqlite：按构造对齐——sqlite 本来就不把 `\` 当转义，扫描器对 sqlite
+            #   也不这么假设，两边一致，不需要额外声明。
+            # 只有 mysql 需要 pin：它是唯一一个"默认假设与偏离方向相反"的口径。
             esc = (ch != "`" and mysql_quirks) or (
                 db_type == "postgres" and ch == "'" and _is_pg_escape_string(sql, i)
             )
@@ -1134,7 +1194,11 @@ async def _run_mysql_write(
     datasource: DataSource, clean_sql: str, bind_params: Any,
     timeout_ms: int,
 ) -> dict[str, Any]:
-    """mysql 写执行体：aiomysql 即建即用，执行后显式 commit。"""
+    """mysql 写执行体：aiomysql 即建即用，执行后显式 commit。
+
+    init_command 把会话 sql_mode pin 住（_mysql_init_command）；pin 失败会让 connect
+    抛，被下面那道 except 接成脱敏 400——不 pin 的后果见 _mysql_init_command 的注释。
+    """
     import aiomysql
 
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
@@ -1148,6 +1212,7 @@ async def _run_mysql_write(
                 password=decrypt_secret(datasource.password_enc),
                 db=datasource.database_name,
                 connect_timeout=int(timeout_s),
+                init_command=_mysql_init_command(),
             ),
             timeout=timeout_s,
         )
@@ -1335,7 +1400,12 @@ async def _run_mysql_query(
     datasource: DataSource, clean_sql: str, bind_params: Any,
     timeout_ms: int, max_rows: int,
 ) -> dict[str, Any]:
-    """mysql 执行体：aiomysql 即建即用（MVP 现状，不做长驻连接池）。"""
+    """mysql 执行体：aiomysql 即建即用（MVP 现状，不做长驻连接池）。
+
+    init_command 把会话 sql_mode pin 住（_mysql_init_command）。读路径同样必须 pin：
+    "SELECT ... ; DROP TABLE t" 在这里就是完整的一条注入链，pin 失败由下面那道
+    except 接成脱敏 400（fail-closed）。
+    """
     import aiomysql
 
     timeout_s = max(0.1, min(timeout_ms or 5000, 30_000) / 1000)
@@ -1349,6 +1419,7 @@ async def _run_mysql_query(
                 password=decrypt_secret(datasource.password_enc),
                 db=datasource.database_name,
                 connect_timeout=int(timeout_s),
+                init_command=_mysql_init_command(),
             ),
             timeout=timeout_s,
         )
