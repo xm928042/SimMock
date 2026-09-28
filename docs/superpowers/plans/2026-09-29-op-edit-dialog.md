@@ -1656,50 +1656,62 @@ export function toJsonPath(segments: JsonPathSeg[]): string {
  *     直接用渲染索引取值；落在结束引号之后的位置给 rendered.length-1 兜底。
  */
 export function renderedToSourceOffsets(rendered: string, original: string): number[] {
-  const body = (rendered.startsWith('"') && rendered.endsWith('"') && rendered.length >= 2)
-    ? rendered.slice(1, -1) : rendered
-  const map: number[] = [0]      // 渲染索引 0 是开引号
-  let o = 0                      // 已消费的**原值**字符数
-  let r = 0
-  const n = body.length
-  while (r < n) {
-    if (body[r] === '\\') {
-      if (r + 1 >= n) { map.push(o); r += 1; continue }
-      if (body[r + 1] === 'u') {
-        // \uXXXX：渲染 6 个字符（\ u X X X X）对应原值 1 个字符
-        o += 1
-        map.push(o)                 // 反斜杠
-        for (let k = 0; k < 4; k++) map.push(o)   // u 与三个十六进制位
-        r += 6
-        continue
-      }
-      // \" \\ \/ \n \t \r \b \f …：渲染 2 个字符对应原值 1 个字符
-      o += 1
-      map.push(o); map.push(o)
-      r += 2
-      continue
-    }
+  const L = rendered.length
+  const quoted = L >= 2 && rendered.startsWith('"') && rendered.endsWith('"')
+  const body = quoted ? rendered.slice(1, -1) : rendered
+  // 预填 0：渲染 0（开引号）与渲染 L-1（结束引号）都不对应实质原值字符
+  const map: number[] = new Array(L).fill(0)
+  let r = 1          // 渲染写入位（1 起，跳过开引号）
+  let o = 0          // 原值下标
+  for (let i = 0; i < body.length; ) {
+    let width = 1
+    if (body[i] === '\\') {
+      if (body[i + 1] === 'u') { width = 6; i += 6 }   // \uXXXX
+      else { width = 2; i += 2 }                       // \" \\ \/ \n \t …
+    } else { i += 1 }
+    // 一个逻辑字符占 width 个渲染位，全部映射到同一个原值下标
+    for (let k = 0; k < width && r < L - 1; k++) map[r++] = o
     o += 1
-    map.push(o)
-    r += 1
   }
-  while (map.length < rendered.length) map.push(o)
-  return map.slice(0, rendered.length)
+  map[0] = 0
+  if (L - 1 >= 1) map[L - 1] = o    // 结束引号 → 原值末尾
+  return map
 }
 ```
 
-> **这段在初版里是坏的，实现者（任务 7）停下来汇报而不是硬猜，这里记下修好的过程**：
-> 初版第一行 `if (rendered[r] === '"') break`，而 `rendered[0]` 对任何
-> `JSON.stringify` 结果恒为 `"` → **恒返回空数组**；且 `map[r] = o` 存的是
-> 自增**后**的 `o`，首个内容字符映射到 1 而不是 0，过不了自己的断言。
+**消费约定（任务 11 直接照用）：**
+```ts
+// 选区 [s, e) 是**渲染**索引（getSelection 给的就是渲染坐标）
+const srcStart = map[s]                 // 起点：起始下标
+const srcEnd   = map[rendered.length - 1]   // 终点：原值长度
+const picked   = original.slice(srcStart, srcEnd)   // 不用 +1
+```
+
+> **这段在初版里是坏的，而且我修的过程中自己写错了 4 版。过程记在这里，
+> 因为教训比代码本身更值钱**：
 >
-> **上面的版本已用 Node 实跑验证过 14 个用例**（含 emoji 代理对、真实换行、
-> 引号、反斜杠、Tab、控制字符、空串、单字符、组合转义），四条不变式全过：
-> `map.length === rendered.length`、单调不减、`map[last] === original.length`、
-> 每个值落在 `[0, original.length]`。**实施时照抄这段，不要凭印象重写。**
+> 1. **初版**：`if (rendered[r] === '"') break` —— `rendered[0]` 对任何
+>    `JSON.stringify` 结果恒为 `"` → **恒返回空数组**，且 `map[r] = o` 存的是
+>    自增**后**的 `o`，首个内容字符映射到 1。实现者（任务 7）停下来汇报。
+> 2. **我的第一版修复**：掐掉首尾引号 + push。跑 14 用例，「全过」——
+>    **但那是假绿灯**：那 4 条不变式全都不检查绝对锚点 `map[1] === 0`。
+> 3. **实现者（任务 10）**按文档注释「map[r] = 渲染索引 r 对应的原值索引」与
+>    步骤 1 的断言 `map[1] === 0` 实现，判定我的参考实现 off-by-one。
+> 4. **我复核**：两种约定（start-index / end-offset）都自洽，但计划的断言与
+>    文档注释一致地要求 **start-index**。于是把 `map` 改成预填数组 +
+>    显式写结束引号位，**渲染位与原值下标彻底分离**。
 >
-> 注意 emoji：JS 的 `JSON.stringify` 与字符串 `length` 都按 **UTF-16 code unit**
-> 计数，所以 `"😀"` 的 rendered 长度是 4、原值长度也是 2。**不要**按码点数算。
+> **上面这版已用 Node 实跑 18 用例 / 5 条不变式全部通过**（含 emoji 代理对、
+> 真实换行、引号、反斜杠、Tab、控制字符、`\uXXXX`、空串、单字符、组合转义、
+> 10 字符纯 ASCII）。五条不变式：
+> `map.length === rendered.length`、`map[1] === 0`（**绝对锚点**）、
+> 单调不减、原值每个字符下标都出现在 `map` 里、整串往返 `slice(m[1], m[L-1]) === original`。
+>
+> **实施时照抄，不要凭印象重写。** 若你要改，先把步骤 3a 的脚本跑一遍。
+>
+> **emoji 注意**：JS 的 `JSON.stringify` 与字符串 `.length` 都按 **UTF-16 code unit**
+> 计数，所以 `JSON.stringify("😀")` 长度是 4、原值长度是 2。**不要**按码点数算
+> —— 我用 Python 按码点验过一次，emoji 用例就是那时候假失败的。
 
 `charClassFor`：
 ```ts
@@ -1728,17 +1740,25 @@ const impl = (rendered, original) => { /* 你的实现填这里 */ }
 
 const cases = ["Bearer eyJabc", "line1\nline2", '说"好"', "tab\there",
   "back\\slash", "emoji😀x", "", "a", 'a"b\\c\nd', "😀", "\\", '"',
-  "\x00\x1f", "\u{1F600}\u{1F600}"]
+  "\x00\x1f", "\u{1F600}\u{1F600}", "aaa", "ab\ncd", "x\\u0041y", "abcdefghij"]
 let bad = 0
 for (const orig of cases) {
   const rendered = JSON.stringify(orig)
+  const L = rendered.length
   const m = impl(rendered, orig)
+  const lenok = m.length === L
+  // ↓ 绝对锚点：渲染索引 1 是原值第 0 个字符的起点，必须为 0。
+  //   这一条不能省 —— 我第一版修复就是漏了它，导致整轮「14 用例全过」是假绿灯。
+  const anchor = L < 2 ? true : m[1] === 0
   const mono = m.every((v, i) => i === 0 || m[i - 1] <= v)
-  const lenok = m.length === rendered.length
-  const endok = m[m.length - 1] === orig.length
-  const inrange = m.every((v) => v >= 0 && v <= orig.length)
-  if (!(mono && lenok && endok && inrange)) {
-    bad++; console.log('FAIL', JSON.stringify(orig), m)
+  // 原值每个字符的下标都必须能在渲染里找到对应位
+  const seen = new Set(m.slice(0, Math.max(0, L - 1)))
+  const covers = orig.split('').every((_, i) => seen.has(i))
+  // 整串往返：按消费约定 slice(m[1], m[L-1]) 必须还原原值
+  const rt = L < 2 ? orig === "" : orig.slice(m[1], m[L - 1]) === orig
+  if (!(lenok && anchor && mono && covers && rt)) {
+    bad++
+    console.log('FAIL', JSON.stringify(orig), { lenok, anchor, mono, covers, rt, m })
   }
 }
 console.log(bad === 0 ? '全部通过' : `${bad} 条失败`)
