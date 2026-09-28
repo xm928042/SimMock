@@ -96,6 +96,22 @@ export function renderedToSourceOffsets(rendered: string, original: string): num
   return map.slice(0, rendered.length)
 }
 
+/** 转义成正则**字面量**。消费方是后端 Python `re`（无 flags）。
+ *
+ *  escape 集 = `[.*+?^${}()|[\]\\ ]`，**含空格**（规格 §4.2.2 原文是
+ *  「对 S 做 `re.escape`」，而 `re.escape` 3.7+ 确实转义空格）——
+ *  不转义就会在规则里留裸空白，一条 trim 类的后续改动就能把它弄坏。
+ *
+ *  **不转义 `-`**：字符类**外**的 `-` 在 JS 与 Python 里都是字面量。
+ *  只有把产出物塞进 `[...]` 时 `-` 才变 range（见 `charClassFor` 的注意事项）。
+ *
+ *  > 不要给拼出来的正则加 `u` 标志：`new RegExp('a\\ b', 'u')` 抛
+ *  > `Invalid escape`（`pick-rule.test.mts` 里有这条断言钉着）。
+ */
+export function escapeLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\ ]/g, '\\$&')
+}
+
 /** 选中的片段 → 最小字符类正则片段。认不出来就 escape 原样（不瞎猜）。
  *
  *  返回的是**正则片段**，不是完整的字符类：前两个分支产出字符类
@@ -110,5 +126,62 @@ export function charClassFor(sel: string): string {
   if (!sel) return ''
   if (/^[A-Za-z0-9]+$/.test(sel)) return '[A-Za-z0-9]+'
   if (/^[\w\-=.]+$/.test(sel)) return '[\\w\\-\\.=]+'
-  return sel.replace(/[.*+?^${}()|[\]\\ ]/g, '\\$&')
+  return escapeLiteral(sel)
+}
+
+/** §4.2.2：原值 `V` + 选中子串 `S`（在 `V` 里的起点 `selStart`）→ 推导正则。
+ *
+ *     prefix = V[0 : selStart]
+ *     regex  = escape(prefix) 且连续空白折叠成 \s+  +  ( charClass(S) )
+ *
+ *  三个设计点（都有测试钉着，别顺手改）：
+ * - **包裹组总是补**。规格写的是「无捕获组时补一个包裹组」，而在**这条**推导链上
+ *   它恒为真：`prefix` 是**值的字面量前缀**，不可能含捕获组；`charClassFor` 的
+ *   三个分支也都不产出未转义的 `(`（转义集里有它）。缺组不是小毛病 ——
+ *   后端 `apply_capture_regex` 走 `m.group(1) if m.re.groups >= 1 else m.group(0)`，
+ *   没组就静默退化成「整段值」。
+ * - **连续空白折叠成 `\s+`**。token 每次请求都可能变（JWT、时间戳），
+ *   逐字锁死空白必然对不上。代价是同一行里重复出现的空白会引入歧义 ——
+ *   这正是「推导结果只进 note 条、用户点应用才写入」的原因（§4.2.2 步骤 5）。
+ *   折叠要认 `\ ` 是**一个**空白单元，见实现里的注释。
+ * - **不加 flags**。消费方是后端 Python `re`，前端也不加 `u`（转义空格在 `u` 下非法）。
+ *
+ *  返回 null 的三种情况（调用方据此放弃推导 —— 宁可不给，也不给错的）：
+ *  空选段 / 起点越界 / `V[selStart : selStart+|S|] !== S`（坐标系被调用方弄错了）。
+ */
+export function deriveSubstringRegex(
+  value: string, selStart: number, selected: string,
+): { prefix: string; regex: string } | null {
+  if (!selected) return null
+  if (!Number.isInteger(selStart) || selStart < 0) return null
+  if (selStart + selected.length > value.length) return null
+  // 坐标系自检：选段必须**真的是** V 在 selStart 处的那一段。
+  // 这条断言是给「偏移换算错了一格」兜底的 —— 换算错一位时 prefix 会错、
+  // 正则会静默不匹配，而用户完全看不出是哪一环坏了。
+  if (value.slice(selStart, selStart + selected.length) !== selected) return null
+  const prefix = value.slice(0, selStart)
+  // 折叠必须**认得**转义空格 `\ ` 是一个空白单元：先 escape 再按 `\s+` 折叠会
+  // 被转义插进来的反斜杠劈开 —— `ab  cd` 会变成 `ab\s+\s+\s+cd`（三个 \s+）。
+  // 所以用 `(?:\\ |\s)+`：交替匹配「转义空格」与「未转义的空白（Tab/换行）」
+  // 组成的整个连续段，整段换成一个 `\s+`。
+  const head = escapeLiteral(prefix).replace(/(?:\\ |\s)+/g, '\\s+')
+  return { prefix, regex: head + '(' + charClassFor(selected) + ')' }
+}
+
+/** 拾取事件 payload：单击某个值（不做任何正则推导）。 */
+export interface PickDetail {
+  /** 值的 JSONPath。纯文本 body 的虚拟叶子恒为 `$.body`（规格 §4.7 裁决 A 案） */
+  path: string
+  /** 整值：JSON 叶子 = 解析后的原生值；纯文本行 = 该行文本 */
+  value: unknown
+  /** 叶子来源：JSON/XML 树的值 span，还是纯文本 body 的虚拟行 */
+  kind: 'json' | 'text'
+}
+
+/** 拖选事件 payload：在某个值里选了一段，正则已按 §4.2.2 推导好。 */
+export interface PickRangeDetail extends PickDetail {
+  /** 选中的子串（**原值**坐标，不是渲染坐标） */
+  selected: string
+  /** 按 §4.2.2 推导的正则（不带 flags；后端 `re` 消费） */
+  regex: string
 }

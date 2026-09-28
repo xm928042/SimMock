@@ -18,10 +18,11 @@
 
 <script setup lang="ts">
 import JsonTreeView from './JsonTreeView.vue'
+import type { PickDetail, PickRangeDetail } from '@/utils/pickRule'
 
 const emit = defineEmits<{
-  pick: [detail: unknown]
-  'pick-range': [detail: unknown]
+  pick: [detail: PickDetail]
+  'pick-range': [detail: PickRangeDetail]
 }>()
 
 withDefaults(defineProps<{

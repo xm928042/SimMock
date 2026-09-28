@@ -59,7 +59,7 @@
 import { computed, h, ref, watch, type VNode } from 'vue'
 
 import { highlightBody, sliceForPreview, textLinesForPreview } from '@/utils/highlight'
-import { toJsonPath, type JsonPathSeg } from '@/utils/pickRule'
+import { toJsonPath, type JsonPathSeg, type PickDetail, type PickRangeDetail } from '@/utils/pickRule'
 
 const props = withDefaults(
   defineProps<{
@@ -87,11 +87,12 @@ const props = withDefaults(
 /**
  * 拾取事件只在 PickableBodyBox 那一层真正 emit，本组件仅声明契约。
  * 声明（而非留空）是有意的：不声明的话 `@pick` 会退化成 attrs 落到根 div 上，
- * 在 DOM 上凭空多一个 pick 监听。payload 形状由任务 11 定，暂用 unknown。
+ * 在 DOM 上凭空多一个 pick 监听。payload 形状由 `utils/pickRule.ts` 定
+ * （任务 11 落地后回填，原先的 `unknown` 已收窄）。
  */
 defineEmits<{
-  pick: [detail: unknown]
-  'pick-range': [detail: unknown]
+  pick: [detail: PickDetail]
+  'pick-range': [detail: PickRangeDetail]
 }>()
 
 // ---------------------------------------------------------------------------
@@ -333,8 +334,13 @@ interface FlatLine {
 function primitiveVNode(v: unknown, jpath: string | null): VNode {
   if (typeof v === 'string') return h('span', { class: 'jk-str', 'data-jpath': jpath }, JSON.stringify(v))
   if (typeof v === 'number') {
-    // 非有限数字（1e400→Infinity）：与高亮路径（JSON.stringify→null）保持一致
-    if (!Number.isFinite(v)) return h('span', { class: 'jk-bool' }, 'null')
+    // 非有限数字（1e400 → Infinity）：显示**能解析回同一个值**的溢出字面量，
+    // 不能显示 'null' —— 源里根本没有 null，拾取方按显示文本反解原值会拿到 null。
+    // 保留 jk-bool 配色不动（改配色是 JsonTreeView 的禁区，任务 11 授权的只有这一行）。
+    // JSON.parse 产不出 NaN（JSON 无 NaN 字面量），所以正负号判据是全的。
+    if (!Number.isFinite(v)) {
+      return h('span', { class: 'jk-bool', 'data-jpath': jpath }, v > 0 ? '1e400' : '-1e400')
+    }
     return h('span', { class: 'jk-num', 'data-jpath': jpath }, String(v))
   }
   if (typeof v === 'boolean' || v === null) return h('span', { class: 'jk-bool', 'data-jpath': jpath }, String(v))
