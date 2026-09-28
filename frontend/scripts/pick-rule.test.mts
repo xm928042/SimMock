@@ -1,7 +1,6 @@
-// 路径转义：JsonTreeView 产出的结构化路径 → 可执行的 JSONPath。
-// 依据实测（jsonpath_ng）：$.rows.0.user_id 解析成功但零命中；$[0] 与 $['0']
-// 语义不同。所以必须逐段携带 isArr，不能用字符串 path 反推。
-import { toJsonPath } from '../src/utils/pickRule.ts'
+// 路径转义与偏移映射：三个核心算法。审计确认初版规格里这些是错的。
+// 依据实测：$.rows.0.user_id 解析成功但零命中；$.0 与数组下标歧义。
+import { toJsonPath, renderedToSourceOffsets, charClassFor } from '../src/utils/pickRule.ts'
 
 let fails = 0
 function eq(actual: unknown, expected: unknown, label: string) {
@@ -73,6 +72,205 @@ eq(toJsonPath([o('_priv'), o('$ref'), o('9lives')]), "$._priv['$ref']['9lives']"
     if (opens !== closes) { console.error(`✗ 括号不配平：${p}`); fails++ }
   }
   console.log('✓ 括号配平（3 例）')
+}
+
+// ============================================================================
+// 回归：控制字符**绝不能**被转义成 \uXXXX
+// ----------------------------------------------------------------------------
+// 任务 7 的审查者在后端真实求值器 jsonpath_ng 上实测了三种写法，结论与直觉相反：
+//   键含真换行   → $['a<LF>b']   ✅ HIT
+//   键含真 Tab   → $['a<TAB>b']  ✅ HIT
+//   换行转义成   → $['a\u000Ab'] ⚠️ 解析成功、零命中、无报错
+// 即：\uXXXX 形态会**静默**重新制造出这套设计要消灭的零命中 bug。
+// 所以只转义 \ 和 '，控制字符走字面量，是**正确**的 —— 钉住它。
+{
+  const p = toJsonPath([o('a\nb')])
+  eq(p, "$['a\nb']", '键含真换行 → 字面量，不转 \\u000A')
+  eq(p.includes('\\u'), false, '路径里不出现任何 \\uXXXX 转义')
+}
+{
+  const p = toJsonPath([o('a\tb')])
+  eq(p, "$['a\tb']", '键含真 Tab → 字面量，不转 \\u0009')
+  eq(p.includes('\\u'), false, 'Tab 键不产生 \\uXXXX')
+}
+{
+  const p = toJsonPath([o('\x00\x1f')])
+  eq(p.includes('\\u'), false, '控制字符 \\x00 \\x1f 不产生 \\uXXXX')
+  eq(p, "$['\x00\x1f']", '控制字符原样走字面量')
+}
+// 混合：控制字符 + 反斜杠 + 单引号三者共存时，只有后两者被转义
+{
+  const p = toJsonPath([o('a\nb\\c\'d')])
+  eq(p, "$['a\nb\\\\c\\'d']", '控制字符字面量 + 反斜杠/单引号转义共存')
+  eq(p.includes('\\u'), false, '混合键不产生 \\uXXXX')
+}
+
+// ============================================================================
+// charClassFor：选中的片段 → 最小字符类
+// ============================================================================
+eq(charClassFor('abc123'), '[A-Za-z0-9]+', '纯字母数字')
+eq(charClassFor('a-b.c=d_e'), '[\\w\\-\\.=]+', '含 - . = _')
+// 认不出来就 escape 原样：空格也要转，否则规则里会出现裸空白
+eq(charClassFor('a b'), 'a\\ b', '含空格 → escape 空格')
+eq(charClassFor(''), '', '空选段 → 空串')
+// 关键：不得多带 `+~`（初版返回 [\w\-\.=+~]+，会与实测表冲突）
+{
+  const got = charClassFor('a-b.c=d_e')
+  if (got.includes('+~')) { console.error(`✗ 字符类多带了 +~：${got}`); fails++ }
+  else console.log('✓ 字符类不多带 +~')
+}
+// 产出的片段必须能匹配回原选段
+{
+  const sels = ['abc123', 'a-b.c=d_e', 'a b', 'user.id', 'a+b', '说"好"', "it's"]
+  for (const sel of sels) {
+    const frag = charClassFor(sel)
+    if (!new RegExp(frag).test(sel)) {
+      console.error(`✗ 片段 ${frag} 匹配不回原选段 ${JSON.stringify(sel)}`); fails++
+    }
+  }
+  console.log('✓ 片段自洽（7 例，非 u 标志）')
+}
+// 提示：转义空格在 u 标志下非法 —— 记下来给任务 11，别加 u
+{
+  let threw = false
+  try { new RegExp(charClassFor('a b'), 'u') } catch { threw = true }
+  if (!threw) { console.error('✗ 转义空格在 u 标志下竟然合法，防御性检查失效'); fails++ }
+  else console.log('✓ 转义空格在 u 标志下确实抛错（消费方须用非 u 正则）')
+}
+
+// ============================================================================
+// renderedToSourceOffsets：渲染坐标 → 原值坐标
+// ============================================================================
+
+// ---- 简报步骤 1 的定点断言（这两个是「参考实现写错了」的原始证据）----
+{
+  const orig = 'Bearer eyJabc'
+  const rendered = JSON.stringify(orig)          // '"Bearer eyJabc"'
+  const map = renderedToSourceOffsets(rendered, orig)
+  eq(map[1], 0, '开引号后第一个字符 → 原值 0')
+  eq(map[rendered.length - 2], orig.length - 1, '收引号前一个字符 → 原值末位')
+}
+{
+  const orig = 'line1\nline2'                    // 真换行，11 字符
+  const rendered = JSON.stringify(orig)          // \n 展开成 2 单元，14 字符
+  const map = renderedToSourceOffsets(rendered, orig)
+  eq(rendered.length > orig.length, true, '渲染文本比原值长（转义展开）')
+  eq(map[rendered.length - 2], orig.length - 1, '含转义时末尾映射仍正确')
+}
+{
+  const orig = '说"好"'
+  const rendered = JSON.stringify(orig)
+  const map = renderedToSourceOffsets(rendered, orig)
+  eq(map[rendered.length - 2], orig.length - 1, '含引号时末尾映射仍正确')
+}
+// 同一原值字符展开出的多个渲染单元，必须**都**映射到该字符的起始下标
+{
+  const orig = 'a\nb'
+  const rendered = JSON.stringify(orig)          // '"a\nb"'
+  const map = renderedToSourceOffsets(rendered, orig)
+  eq(map[2], 1, '\\ 的位置 → 原值 1（换行符起点）')
+  eq(map[3], 1, 'n 的位置 → 同为原值 1（半个转义不可拆）')
+  eq(map[4], 2, 'b 的位置 → 原值 2')
+}
+
+// ---- 步骤 3a 的 14 个用例 × 4 条不变式 ----
+// （照搬简报检查脚本，UTF-16 语义；emoji 代理对是必测项）
+{
+  const cases = ['Bearer eyJabc', 'line1\nline2', '说"好"', 'tab\there',
+    'back\\slash', 'emoji😀x', '', 'a', 'a"b\\c\nd', '😀', '\\', '"',
+    '\x00\x1f', '\u{1F600}\u{1F600}']
+  for (const orig of cases) {
+    const rendered = JSON.stringify(orig)
+    const map = renderedToSourceOffsets(rendered, orig)
+    const mono = map.every((v, i) => i === 0 || map[i - 1] <= v)
+    if (map.length !== rendered.length) {
+      console.error(`✗ 长度不对齐 ${JSON.stringify(orig)}：${map.length} vs ${rendered.length}`); fails++
+    }
+    if (!mono) { console.error(`✗ 非单调不减 ${JSON.stringify(orig)}：${JSON.stringify(map)}`); fails++ }
+    if (map[map.length - 1] !== orig.length) {
+      console.error(`✗ 末值不等于原值长度 ${JSON.stringify(orig)}：${map[map.length - 1]} vs ${orig.length}`); fails++
+    }
+    if (!map.every((v) => v >= 0 && v <= orig.length)) {
+      console.error(`✗ 越界 ${JSON.stringify(orig)}：${JSON.stringify(map)}`); fails++
+    }
+  }
+  console.log(`✓ 四条不变式全过（14 例）`)
+}
+
+// ---- emoji 按 UTF-16 code unit 计数（别按码点算）----
+// rendered = "😀" = 开引号(1) + 代理对(2) + 收引号(1) = 4；原值长度是 2
+{
+  const orig = '😀'
+  const rendered = JSON.stringify(orig)
+  eq(rendered.length, 4, 'emoji 渲染长度按 code unit 是 4（开引号+代理对+收引号，不是码点的 3）')
+  eq(orig.length, 2, 'emoji 原值长度按 code unit 是 2（不是码点的 1）')
+  const map = renderedToSourceOffsets(rendered, orig)
+  eq(map[1], 0, 'emoji 高位代理对 → 原值 0')
+  eq(map[2], 1, 'emoji 低位代理对 → 原值 1')
+}
+{
+  const orig = '\u{1F600}\u{1F600}'
+  const rendered = JSON.stringify(orig)
+  eq(rendered.length, 6, '两个 emoji 渲染长度 6（开引号+4 代理对+收引号）')
+  const map = renderedToSourceOffsets(rendered, orig)
+  eq(map[rendered.length - 1], 4, '两个 emoji 末值 = 原值长度 4')
+}
+
+// ---- 无引号的 rendered（防御：不该崩，且仍守住 map.length === rendered.length）----
+{
+  const orig = 'abc'
+  const map = renderedToSourceOffsets('abc', orig)
+  // body 就是整个 'abc'；[0,0,1,2] 会被末尾的 slice(0, rendered.length=3) 截成 [0,0,1]。
+  // 这是「map.length === rendered.length」不变式的直接结果，不是缺陷。
+  eq(map, [0, 0, 1], '无引号输入 → 截到 rendered.length，仍守长度不变式')
+}
+{
+  // 空串：JSON.stringify('') === '""'
+  const orig = ''
+  const rendered = JSON.stringify(orig)
+  eq(rendered, '""', '空串渲染为两个引号')
+  eq(renderedToSourceOffsets(rendered, orig), [0, 0], '空串 → [0,0]')
+}
+
+// ---- 任务 11 的消费约定：选区 [s,e) → 原值 [map[s], map[e-1]+1) ----
+// 这是本函数**真正的用处**：渲染选区必须能还原出原值子串。
+{
+  const cases = ['Bearer eyJabc', 'line1\nline2', '说"好"', 'tab\there',
+    'back\\slash', 'emoji😀x', 'a"b\\c\nd', '\x00\x1f']
+  // 选区两端都必须落在完整单元的边界上（落在转义中间不可逆，是调用方的责任）
+  const unitBounds = (body: string) => {
+    const starts = new Set([1]), ends = new Set<number>()
+    let r = 0
+    while (r < body.length) {
+      const w = body[r] === '\\' && r + 1 < body.length
+        ? (body[r + 1] === 'u' ? 6 : 2) : 1
+      starts.add(r + 1)
+      ends.add(r + 1 + w)
+      r += w
+    }
+    ends.add(body.length + 1)
+    return { starts, ends }
+  }
+  let checked = 0
+  for (const orig of cases) {
+    const rendered = JSON.stringify(orig)
+    const body = rendered.slice(1, -1)
+    const map = renderedToSourceOffsets(rendered, orig)
+    const { starts, ends } = unitBounds(body)
+    for (let s = 1; s <= body.length; s++) {
+      for (let e = s + 1; e <= body.length + 1; e++) {
+        if (!starts.has(s) || !ends.has(e)) continue
+        const decoded = JSON.parse('"' + body.slice(s - 1, e - 1) + '"')
+        const restored = orig.slice(map[s], map[e - 1] + 1)
+        checked++
+        if (decoded !== restored) {
+          console.error(`✗ 选区[${s},${e})无法还原 ${JSON.stringify(orig)}：` +
+            `渲染 ${JSON.stringify(decoded)} ≠ 原值 ${JSON.stringify(restored)}`); fails++
+        }
+      }
+    }
+  }
+  console.log(`✓ 选区往返一致（${checked} 个对齐选区）`)
 }
 
 if (fails) { console.error(`\n${fails} 条断言失败`); process.exit(1) }
