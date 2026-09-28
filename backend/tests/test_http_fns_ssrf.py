@@ -70,8 +70,43 @@ def test_safe_url_rejects_non_http():
     assert _safe_url("ftp://10.0.0.1/") is False
 
 
-def test_safe_url_accepts_public_host():
+def _dns(monkeypatch, table, seen=None):
+    """把 DNS 解析入口换成本地表：``{"host": "ip"}``，表外主机一律 gaierror。
+
+    为什么必须有它：`_safe_url` 判私网靠 `gethostbyname` 的**实际返回值**，
+    而那个值由运行环境的 DNS 决定。本机（及若干容器/代理网络）是通配解析器，
+    连 RFC 6761 保留、永不解析的 `.invalid` 都回一个 `198.18.0.0/15` 地址——
+    那个段在 `ipaddress` 里算私有，于是"公网域名"在某些机器上被判私网、
+    在另一些机器上正常，测试结论随环境漂移。解析入口钉死后，
+    判定的前提（解析成功/失败/落哪个段）由用例自己给，而不是去问 DNS。
+    """
+    import socket as _socket
+
+    def _fake(host):
+        if seen is not None:
+            seen.append(host)
+        if host not in table:
+            raise _socket.gaierror(f"mock dns fail: {host}")
+        return table[host]
+
+    monkeypatch.setattr("app.template.functions.http_fns.socket.gethostbyname", _fake)
+
+
+def test_safe_url_accepts_public_host(monkeypatch):
+    """公网 host 直通 _safe_url：域名解析到公网段时不该被 SSRF 门拦下。
+
+    原意图不变（公网 host 被接受），只把"解析到公网"这一前提从环境搬进用例：
+    example.com 由桩解析到 8.8.8.8，不要求这台机器的真 DNS 恰好这么答。
+    """
+    seen: list[str] = []
+    _dns(monkeypatch, {"example.com": "8.8.8.8"}, seen)
     assert _safe_url("http://example.com/x") is True
+    assert "example.com" in seen, "判定必须真的走 DNS 解析口，否则本条恒绿"
+
+    # 反向对照：同一个解析入口下落到保留段就必须拒——否则上面的"放行"可能
+    # 来自"什么都不拦"（桩没生效 / 判定被写死成 True），钉不住被测行为
+    _dns(monkeypatch, {"example.com": "198.18.0.1"})
+    assert _safe_url("http://example.com/x") is False
 
 
 def test_http_request_pins_ip_and_keeps_host(monkeypatch):

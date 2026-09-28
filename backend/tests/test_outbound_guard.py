@@ -19,6 +19,32 @@ from app.services.outbound_guard import (
 )
 
 
+def _dns(monkeypatch, table, seen=None):
+    """把 DNS 解析入口换成本地表：``{"host": "ip"}``，表外主机一律 gaierror。
+
+    守门与 HTTP 侧共用同一个解析入口（outbound_guard 直接复用 http_fns 的
+    `_resolve_ip`，那里调的就是 `socket.gethostbyname`），所以这一处桩同时
+    决定两边看到的 IP——"两套门结论一致"才有意义。
+
+    为什么必须有它：下面几条要验的是**解析失败时**的行为，而"解析失败"是环境
+    属性不是代码属性。本机（及若干容器/代理网络）是通配解析器，连 RFC 6761 保留、
+    永不解析的 `no-such-host.invalid` 都回一个 `198.18.0.0/15` 地址——那落在
+    `ipaddress.is_private` 与 `_PRIVATE_NETS` 的私网侧，于是"原串在名单里"会
+    经"解析后 IP 相等"名正言顺命中：判定仍正确，但已不是被测的那条路径。
+    前提由用例给，两个环境下的断言才等价成立。
+    """
+    import socket as _socket
+
+    def _fake(host):
+        if seen is not None:
+            seen.append(host)
+        if host not in table:
+            raise _socket.gaierror(f"mock dns fail: {host}")
+        return table[host]
+
+    monkeypatch.setattr("app.template.functions.http_fns.socket.gethostbyname", _fake)
+
+
 @pytest.mark.parametrize("host,port", [
     ("127.0.0.1", 3306),
     ("10.0.0.5", 5432),
@@ -55,29 +81,46 @@ def test_unresolvable_host_blocked():
         assert_host_allowed("no-such-host.invalid", 3306, allow_private=False, allowlist=[])
 
 
-def test_unresolvable_host_blocked_even_if_listed_verbatim():
+def test_unresolvable_host_blocked_even_if_listed_verbatim(monkeypatch):
     """回归（审查 I-1）：名单里原串命中不能零判定放行不可解析的主机。
 
     曾经有过 `if host in allowlist: return` 的捷径，于是
     assert_host_allowed("no-such-host.invalid", allowlist=["no-such-host.invalid"])
     直接 ALLOWED——而 http_fns 那边 _is_private 解析失败视为不安全、
     _is_allowlisted 解析失败 return False，两处都不放。这条锁死两套门口径一致。
+
+    守住的东西没动：字面原串在名单里 ≠ 放行，主机必须先解析得出 IP。
+    变的只是"解析不出来"这个前提由桩给出（空表 = 全解析失败），
+    不再由这台机器的 DNS 行为决定。
     """
+    seen: list[str] = []
+    _dns(monkeypatch, {}, seen)  # 空表 = 一律解析失败
+
     with pytest.raises(OutboundBlocked):
         assert_host_allowed(
             "no-such-host.invalid", 3306,
             allow_private=True, allowlist=["no-such-host.invalid"])
+    assert "no-such-host.invalid" in seen, (
+        "守门必须先解析再判定：原串命中就 return 的捷径会一步都走不到解析口")
 
 
-def test_http_side_would_also_refuse_that_host():
+def test_http_side_would_also_refuse_that_host(monkeypatch):
     """对照组：把上一条的 host/path 喂给 HTTP 侧，两边结论必须一致（拒）。"""
     from app.template.functions.http_fns import _is_allowlisted, _is_private
 
     h = "no-such-host.invalid"
+    _dns(monkeypatch, {})  # 解析失败前提由用例给，不问环境
     assert _is_private(h) is True, "HTTP 侧应把解析失败视为不安全"
     assert _is_allowlisted(h, [h]) is False, "HTTP 侧解析失败不放行"
     with pytest.raises(OutboundBlocked):
         assert_host_allowed(h, 3306, allow_private=True, allowlist=[h])
+
+    # 反向对照（控制变量）：解析得出 IP 时，同一 host + 同一条目按"解析后 IP
+    # 相等"命中、且守门放行。钉住上面两个 False/拒来自"解析失败"这条前提，
+    # 而不是"域名条目一律不认"或"该 host 一律被拒"——否则本条会空转成恒绿。
+    _dns(monkeypatch, {h: "192.168.1.50"})
+    assert _is_allowlisted(h, [h]) is True, "能解析时同名域名条目应命中"
+    assert_host_allowed(h, 3306, allow_private=True, allowlist=[h])  # 不抛：命中即放行
 
 
 def test_sqlite_path_unrestricted_when_dir_empty():
