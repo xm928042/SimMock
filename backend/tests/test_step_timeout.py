@@ -479,8 +479,22 @@ async def test_sqlite_write_execute_timeout_really_comes_back_at_the_deadline(tm
         f"配了 100ms 却实等 {elapsed:.2f}s —— 写入语句没被中断"
     )
     assert "100ms" in ei.value.message
-    # execute 超时时 commit 根本走不到，所以这次写入没有落库（见下面的分支级用例）
     assert "没有落库" in ei.value.message
+    # 【数据级】文案里那句"没有落库"不能只靠文案自证——真去数行。
+    # 便宜是因为 fixture 已经把 tmp_path 与 dst 表建好了，不额外建库。
+    # 它守的是"语句超时的收尾状态 = 一行都没落"这件事本身。实测确认过的边界：
+    # - 写路径在语句超时后**任何一次提交**都会让它红：把那个分支改成"不中断 +
+    #   补一次 commit"，dst 会出现 1600 万行（commit 排进同一个 FIFO 队列，
+    #   等语句跑完就提交）——所以这条断言不是摆设。
+    # - 它**不是** autocommit 的守卫（这点纠正了本条第一版的说法）：实测把连接
+    #   改成 `isolation_level=None` 再加中断，dst 仍是 0 行——sqlite 会撤销
+    #   被中断语句已做的改动。autocommit 真正的风险在"语句跑完之后"，
+    #   而那条路径压根不经过这个超时分支。
+    landed = sqlite3.connect(db_file).execute("SELECT count(*) FROM dst").fetchone()[0]
+    assert landed == 0, (
+        f"语句超时后 dst 里有 {landed} 行，文案却说有'没有落库' —— "
+        f"要么连接被改成了 autocommit，要么写闸门放行了事务外的东西"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -659,7 +673,7 @@ async def test_sqlite_interrupt_failure_does_not_mask_the_timeout_error(
 _SHARED_SKELETON = (
     "调大 timeout_ms 才能让它跑得完",
     "连接会正常关闭，不会有连接堆积",
-    "需要更硬的超时或更强的可控性，请改用 mysql / postgres / redis 数据源",
+    "需要不依赖尽力而为中断的硬超时请改用 mysql / postgres / redis 数据源",
 )
 
 # 文案必须同时说清的三件事（缺一件就是又在骗人）：
@@ -681,13 +695,23 @@ _FALSE_CLAIMS = (
     "未调用",               # 错：语句层超时时确实调了；"没调"是上一轮的说法
     "调大 timeout_ms 无效",  # 错：调大能让跑得完的语句跑完
     "调大 timeout_ms 不缩短",  # 错：上一轮的"调大没用"口径，已作废
-    "实际等待可能远超该值",   # 错：语句层已有界（提交那支仍成立，故按分支断言）
     "请优化 SQL 或调大 timeout_ms",  # 错：暗示调大能解决等待
     "请调大 timeout_ms",     # 错：C1 消灭的正是这句（写路径原先的原话）
     "写入超时（",            # 错：报"（Xs）"式配置值 = 宣称已按配置超时
     "已中断",                # 错：中断是尽力而为，快跑完的语句可能不停
     "中断成功",              # 错：同上
 )
+# 上一版遗留措辞的黑名单。**刻意不叫"假话"**：这些短语在新文案里一处都没用，
+# 语义上「实际等待可能远超该值」对提交支反而是成立的（提交不打断），所以不能
+# 拿"它是假话"当禁令——那会让这道护栏在提交支上空转。
+# 禁它们的理由是**口径一致性**：它们是上一轮那套"实等不可控"说法的残留，
+# 重新出现在任何一支里都说明有人把旧文案搬了回来，要人工看一眼。
+_LEGACY_PHRASES = ("实际等待可能远超该值", "实际等待不可控")
+# 按分支的**正向**断言：真正要断的不变式，两头都有东西可断（不豁免、不空转）
+_BRANCH_CLAIMS = {
+    False: ("实际等待一般接近该值", "可能略超该值"),
+    True: ("实际等待取决于提交本身", "不对提交发中断请求"),
+}
 
 
 @pytest.mark.asyncio
@@ -722,11 +746,15 @@ async def test_sqlite_timeout_message_states_real_cause(
     # 共享骨架逐字一致
     for frag in _SHARED_SKELETON:
         assert frag in msg, f"共享骨架缺了「{frag}」：{msg}"
-    # 三个方向的假话一律不许出现
+    # 三个方向的假话一律不许出现（三支通用）
     for claim in _FALSE_CLAIMS:
-        if claim == "实际等待可能远超该值" and where == "commit":
-            continue    # 提交那支仍成立（不确定它会不会跑完），另由下面那条钉住
         assert claim not in msg, f"文案出现假话「{claim}」：{msg}"
+    # 上一版把「实际等待可能远超该值」放在 _FALSE_CLAIMS 里、又在三处把它豁免掉，
+    # 结果对提交支是**空断言**：把那句塞回提交文案，七道护栏全绿。
+    # 现在改成按分支的正向断言——那一支真正的不变式是"实等 ≈ 配置值、可能略超"，
+    # 提交支则是"实等取决于提交本身"，两头都有东西可断。
+    for frag in _BRANCH_CLAIMS[where == "commit"]:
+        assert frag in msg, f"{where} 文案缺了「{frag}」：{msg}"
     # 连接不泄漏：异常照样走 __aexit__ 关闭（文案里最让人安心的那条事实）
     assert conn.closed is True
 
@@ -926,19 +954,28 @@ def _code_only(func) -> str:
 
 _SQLITE_PATHS = ("_run_sqlite_query", "_run_sqlite_write")
 
-# 确实不需要超时的 await（按 (函数名, await 源码) 登记）。每一条都要写明理由——
-# 不能靠"忘了包"蒙混过关。
+# 确实不需要超时的 await（按 (函数名, await 源码) 登记）。
 # 唯一一条登记项是中断请求：它**必须**被 wait_for 排除在外。
 #   包上 wait_for 反而更糟：wait_for 超时只会把这次中断请求自己掐掉，
 #   工作线程里的语句照跑不误，于是"有中断代码"和"没中断"效果一样，
 #   却多了一份"我们处理了超时"的假象。所以它由另一道护栏
 #   （test_sqlite_interrupt_await_is_never_wrapped_in_wait_for）反向钉住。
+#
+# **这张表现在只允许一种形态**（第一版是无约束白名单，被 M11 变异整条打穿：
+# 把 commit 改成无界裸 await 再登记进来，七道护栏全绿——白名单成了后门，
+# 等于"给 wait_for 加了开关"而不是"列出了例外"。所以例外必须是封闭的一组，
+# 不是任意字符串；将来若真需要第二条，必须连同它的形状与理由一起加进
+# _ALLOWED_EXEMPT_AWAITS 并让对应护栏跟着改。
+_ALLOWED_EXEMPT_AWAITS = ("await _sqlite_interrupt(db)",)
+
 _AWAIT_EXEMPT: dict[str, tuple[str, ...]] = {
-    "_run_sqlite_query": ("await _sqlite_interrupt(db)",),
-    "_run_sqlite_write": ("await _sqlite_interrupt(db)",),
+    "_run_sqlite_query": _ALLOWED_EXEMPT_AWAITS,
+    "_run_sqlite_write": _ALLOWED_EXEMPT_AWAITS,
 }
 
-# 提交那支**不许**出现在上面那张表里：commit 超时绝对不发中断请求。
+# 提交那支**不许**发中断请求：它一旦出现在上面那张表里，就等于把 commit
+# 重新变成无界等待而没人拦。这半句上一版只写在注释里（只活在注释里的不变式），
+# 现在由 test_sqlite_await_exempt_is_a_closed_set 强制。
 # 两种 await 源码形态各留一个名字：带 await 关键字的给 _bare_awaits（它扫整棵树的
 # Await 节点），不带的那份给"不许被 wait_for 包住"那道护栏（它扫 wait_for 的第一个
 # 实参，是 Call 不是 Await）。写混过一次，护栏因此永远绿。
@@ -995,6 +1032,35 @@ def test_sqlite_paths_keep_wait_for(name):
         f"要么等下去没有上限，要么超时了也不给错误。"
         f"确实不需要超时的 await 请登记到 _AWAIT_EXEMPT 并说明理由"
     )
+
+
+@pytest.mark.parametrize("name", _SQLITE_PATHS)
+def test_sqlite_await_exempt_is_a_closed_set(name):
+    """_AWAIT_EXEMPT 只允许登记 _ALLOWED_EXEMPT_AWAITS 里那几条。
+
+    为什么这道护栏必需：第一版 _AWAIT_EXEMPT 是无约束白名单，于是
+    "把 commit 改成裸 await、再登记进白名单"这个变异能让七道护栏全绿——
+    白名单成了 wait_for 的后门，保护被自己撤销掉而不留痕迹。
+    例外必须是**封闭的一组**：能进白名单的只有登记在案的那几种 await，
+    每一种都有自己的反向护栏兜着（目前只有中断请求，由
+    test_sqlite_interrupt_await_is_never_wrapped_in_wait_for 反向钉）。
+    """
+    extra = [a for a in _AWAIT_EXEMPT.get(name, ()) if a not in _ALLOWED_EXEMPT_AWAITS]
+    assert not extra, (
+        f"{name}：_AWAIT_EXEMPT 里登记了没进 _ALLOWED_EXEMPT_AWAITS 的 await {extra} —— "
+        f"白名单是封闭的，不是任意字符串；真需要新的例外，先把它连同形状与理由"
+        f"加进 _ALLOWED_EXEMPT_AWAITS，并给它配一条反向护栏"
+    )
+
+
+@pytest.mark.parametrize("name", _SQLITE_PATHS)
+def test_sqlite_commit_await_is_never_exempt(name):
+    """commit 的 await 不许被登记成豁免（登记了它就变回无界等待，且没人拦）。"""
+    for src in _AWAIT_EXEMPT.get(name, ()):
+        assert "commit" not in src, (
+            f"{name}：把 {src} 登记成豁免了 —— 提交那一步会退回无界等待，"
+            f"连超时错误都不会有，而所有护栏仍然全绿"
+        )
 
 
 @pytest.mark.parametrize("name", _SQLITE_PATHS)
@@ -1088,10 +1154,14 @@ def test_sqlite_interrupt_helper_never_raises():
     handlers = [n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)]
     assert handlers, "中断请求没有包 try/except：驱动一抛就盖掉超时错误"
     for h in handlers:
-        # 抓漏网的裸 re-raise：`except Exception: raise` 等于没包
+        # 抓漏网的 re-raise。裸 `raise`（exc is None）**同样**是漏网：
+        # 它在 except 里原样抛出捕获的异常，对中断这个场景等价于"没包"。
+        # 第一版这里带了 `and n.exc is not None`，恰好把裸 raise 漏在条件之外，
+        # 而上面两行注释描述的正是裸 raise 那一支——注释描述的恰好是条件漏掉的
+        # 那种，护栏自己骗自己。（M7 当时用的是 `raise e` 形态，所以没暴露。）
         assert not any(
-            isinstance(n, ast.Raise) and n.exc is not None for n in ast.walk(h)
-        ), f"except 分支里又 raise 了：{ast.unparse(h)}"
+            isinstance(n, ast.Raise) for n in ast.walk(h)
+        ), f"except 分支里又 raise 了（含裸 raise）：{ast.unparse(h)}"
     # bare `except:`（BaseException）会把 CancelledError 也吃掉
     for h in handlers:
         assert not (h.type is None), "用了裸 except，会把 CancelledError 一起吞掉"
@@ -1099,20 +1169,16 @@ def test_sqlite_interrupt_helper_never_raises():
 
 @pytest.mark.parametrize("name", _SQLITE_PATHS)
 def test_sqlite_paths_have_no_false_claims_in_code(name):
-    """护栏扫**代码行**：sqlite 两条路径里不许出现任何一条假话字面量。"""
+    """护栏扫**代码行**：sqlite 两条路径里不许出现任何一条假话或上一版遗留措辞。"""
     code = _code_only(getattr(step_runner, name))
-    for claim in _FALSE_CLAIMS:
-        if claim == "实际等待可能远超该值":
-            continue    # 提交那支仍成立，由文案测试按分支断言
+    for claim in _FALSE_CLAIMS + _LEGACY_PHRASES:
         assert claim not in code, f"{name} 代码里出现假话「{claim}」"
 
 
 def test_sqlite_wording_helper_has_no_false_claims_in_code():
     """文案 helper 本体同样受护栏（它是唯一发文案给用户的地方）。"""
     code = _code_only(step_runner._sqlite_timeout_error)
-    for claim in _FALSE_CLAIMS:
-        if claim == "实际等待可能远超该值":
-            continue    # 提交那支仍成立
+    for claim in _FALSE_CLAIMS + _LEGACY_PHRASES:
         assert claim not in code, f"文案 helper 里出现假话「{claim}」"
     for fact in _HONEST_FACTS:
         assert fact in code, f"文案 helper 里缺了「{fact}」"
