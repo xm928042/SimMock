@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator, model_validator, ConfigDict, Field
 from app.schemas.credentials import PasswordCipherFields
-from app.services.regex_guard import MAX_PATTERN_LEN
+from app.services.regex_guard import MAX_PATTERN_LEN, RegexRejected, ensure_safe_regex
 
 # capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
 _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
@@ -20,11 +20,26 @@ class CaptureRule(BaseModel):
     # 2026-09-29：可选子串捕获。对 path 取到的**字符串**再跑一次正则，取第 1 个
     # 捕获组（无捕获组取整个匹配）。不填 = 纯 JSONPath，存量行为逐字不变。
     # 用途：字段值里抠出一段（"Bearer eyJ..." 只要 JWT 本体）。
-    # 正则会先过 services.regex_guard 的静态体检（re2 装不上，这是唯一防线）。
     regex: str | None = Field(
         None, max_length=MAX_PATTERN_LEN,
         description="可选：对 path 取到的字符串再跑一次正则，取第 1 个捕获组",
     )
+
+    @field_validator("regex")
+    @classmethod
+    def _check_regex(cls, v: str | None) -> str | None:
+        """在 schema 层就拦下危险正则，不留到执行期。
+
+        为什么必须在这里：re2 装不上（实测 ModuleNotFoundError），静态体检是
+        唯一防线。而这条正则会存进 capture_rules 并在**真实 mock 渲染路径**
+        上跑 —— 留到执行期才发现，等于已经晚了。
+        """
+        if v:
+            try:
+                ensure_safe_regex(v)
+            except RegexRejected as e:
+                raise ValueError(e.reason) from None
+        return v
 
 
 class DataSourceBase(BaseModel):
@@ -143,6 +158,37 @@ class OperationUpdate(BaseModel):
     max_rows: int | None = Field(None, ge=1, le=1000)
     is_write: bool | None = Field(None, description="写入开关；开后仅允许自建源单条 DML")
     description: str | None = Field(None, max_length=500)
+
+
+class OperationPreviewRequest(BaseModel):
+    """草稿试运行的请求体（不落库）。
+
+    为什么不能复用 ``OperationCreate``：它的 ``name`` 是必填
+    （``Field(..., min_length=1)``），而草稿试运行时用户常常还没起名字 ——
+    复用会让 pydantic 422 + 框架文案，违反规格 §8「不出现英文/框架文案」。
+
+    为什么不复用 ``OperationUpdate``：它缺 ``op_type``，而 op_type 是
+    ``execute_operation`` 的第一个分支判断，缺了就是 AttributeError。
+    """
+
+    op_type: Literal["db_query", "http_request"]
+    datasource_id: int | None = None
+    sql_text: str | None = None
+    http_method: str | None = Field(None, max_length=10)
+    http_url: str | None = Field(None, max_length=500)
+    http_headers: dict[str, str] | None = None
+    http_body: str | None = None
+    capture_rules: list[CaptureRule] | None = None
+    timeout_ms: int = Field(5000, ge=100, le=30_000)
+    max_rows: int = Field(100, ge=1, le=1000)
+    is_write: bool = False
+    # 写操作两段式：第一次只计数，第二次带 token + confirm_write 才真执行
+    confirm_write: bool = False
+    confirm_token: str | None = Field(None, max_length=200)
+    # 与 bind_sql_params 的 ctx 同形（query/headers/body/path/method，可选 response）
+    request_ctx: dict[str, Any] | None = None
+    # 仅用于日志与红框文案；草稿可无名
+    op_name: str | None = Field(None, max_length=100)
 
 
 class OperationRead(OperationBase):

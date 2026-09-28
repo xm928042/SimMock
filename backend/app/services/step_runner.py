@@ -29,6 +29,7 @@ import json
 import logging
 import re
 import time
+from types import SimpleNamespace
 from typing import Any, Literal, NamedTuple
 
 import httpx
@@ -2145,6 +2146,52 @@ async def check_datasource_access(
             ErrorCode.FORBIDDEN,
             f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
         )
+
+
+def run_operation_fields(
+    *,
+    op_type: str,
+    datasource_id: int | None,
+    sql_text: str | None,
+    http_method: str | None,
+    http_url: str | None,
+    http_headers: Any,
+    http_body: str | None,
+    timeout_ms: int | None,
+    max_rows: int | None,
+    is_write: bool,
+    op_name: str | None,
+) -> SimpleNamespace:
+    """装配 execute_operation 需要的全部 op 字段。
+
+    为什么抽出来：``execute_operation`` 与 ``_http_request_sync`` 一共读 11 个
+    属性，其中三个最容易被草稿路径漏掉，漏任何一个都是 AttributeError 变
+    500 逃逸（而规格 §4.1 明确要求「错误留在框内红条」）：
+
+      - ``op_type``（execute_operation 的**第一个**分支判断）
+      - ``name`` / ``id``（HTTP 失败路径的 logger 实参；logger 的实参在调用前
+        **立即求值**，所以「域名解析失败 / 连接超时 / 连接被拒」这类极常见的
+        错误都会炸）
+
+    preview 与 run 共用这一份清单，从根上消灭漂移。
+
+    为什么是 SimpleNamespace 而不是 ORM 实例：草稿没有 id、也绝不能落库。
+    execute_operation 只读属性不碰 session，用轻量对象最安全。
+    """
+    return SimpleNamespace(
+        id=0,  # 草稿无 id，仅 logger 用
+        name=op_name or "草稿操作",
+        op_type=op_type,
+        datasource_id=datasource_id,
+        sql_text=sql_text,
+        http_method=http_method,
+        http_url=http_url,
+        http_headers=http_headers,
+        http_body=http_body,
+        timeout_ms=timeout_ms,
+        max_rows=max_rows,
+        is_write=is_write,
+    )
 
 
 async def execute_operation(
