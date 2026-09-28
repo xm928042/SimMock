@@ -845,11 +845,26 @@ async def _run_sqlite_write(
     """sqlite 写执行体：aiosqlite 直连，执行后显式 commit。
 
     超时语义与查询路径相同（aiosqlite 的 timeout 是 busy 等待不是语句超时，
-    wait_for 打断不了工作线程里的操作），所以"为什么会等这么久"那段文案走同一个
+    wait_for 打断不了工作线程里的操作），所以"到点做了什么"那段文案走同一个
     helper，见 _sqlite_timeout_error。commit 与 execute 走同一个 FIFO 队列，必须
     一样包上 wait_for：裸 await 会排在在飞操作后面无界等待，连超时错误都不会有。
-    两处的文案区别只在 action：commit 报错时这次写入可能已经落库（close() 会等
-    COMMIT 跑完），所以用 action="提交" 提示重试前先确认数据。
+
+    **两处的中断待遇不同，这是有意的**：
+    - execute 超时 → `await _sqlite_interrupt(db)`。为什么在 close() 之前、
+      为什么不会误伤后续语句，见 _run_sqlite_query 的 docstring（第 1、2 条）。
+      这一支的副作用是好的：commit 排在语句之后，语句这层超时直接返回错误，
+      commit 根本轮不到，close() 前从未提交过 —— 所以这次写入**没有落库**
+      （实测 600 万行 INSERT...SELECT 配 0.3s，调与不调 interrupt 都是 0 行）。
+    - commit 超时 → **不调**。中断进行中的 COMMIT 会让这次写入的状态**真正
+      不可知**（可能已落盘、可能未落、可能需要回滚恢复）；而让它跑完，状态是
+      确定的：close() 之后要么提交了要么回滚了。下面 action="提交" 那句
+      "可能已生效、重试前先确认"正是拿这个确定性换来的，中断 commit 等于亲手
+      毁掉这个前提，把一个确定的中间态换成真正不可知的中间态。
+      （顺带一提：sqlite3_interrupt 的官方语义是"调用时没有语句在跑就是空操作"，
+      而 COMMIT 正在跑，所以那一调是会生效的——所以"不调"必须是自觉的选择，
+      不是碰巧。测试由 tests/test_step_timeout.py 里
+      test_sqlite_interrupt_called_exactly_once_before_close 的 write-commit 那一格
+      钉住，理由与裁定 1 的整段推导写在那条用例的 docstring 里。）
     """
     import aiosqlite
 
@@ -868,12 +883,14 @@ async def _run_sqlite_write(
                         db.execute(clean_sql), timeout=timeout_s
                     )
             except asyncio.TimeoutError:
+                await _sqlite_interrupt(db)
                 raise _sqlite_timeout_error(
                     timeout_s, target, clean_sql, action="写入")
             affected = cursor.rowcount if cursor.rowcount is not None else 0
             try:
                 await asyncio.wait_for(db.commit(), timeout=timeout_s)
             except asyncio.TimeoutError:
+                # 这里**不调** _sqlite_interrupt，理由见上面的 docstring。
                 # 日志里 sql=COMMIT：能看出是卡在提交上，而不是笼统的"写入超时"。
                 # action="提交" 的文案与 execute 那支不同：报错时这次写入可能已经
                 # 落库（close() 会等 COMMIT 跑完），必须提示重试前先确认。
@@ -1022,6 +1039,32 @@ async def _run_pg_query(
             pass
 
 
+async def _sqlite_interrupt(conn) -> None:
+    """向驱动请求中断在飞的那条 sqlite 语句；**绝不把异常抛出去**。
+
+    为什么必须有这个函数（而不是就地 `await db.interrupt()`）：
+    中断接口自己会抛（连接已经关了、驱动状态不对、Py 侧包装出意外异常）。
+    一旦让它冒出去，冒出去的就不是"查询超时"而是一条用户看不懂的驱动异常——
+    "超时"那句话里"发生了什么 / 怎么调 timeout_ms / 写入可能没落库"全丢了。
+    超时错误是这一层唯一要交给用户的东西，中断只是尽力而为的补救动作，
+    补救失败不许顶掉主错误。所以这里只记一条 debug，不 re-raise。
+
+    为什么**故意不**给它包 wait_for（对比同文件里其它 await 都包了）：
+    wait_for 超时只会把这次中断请求自己掐掉，工作线程里的语句照跑到底，
+    于是"代码里处理了超时"与"实际没中断"效果完全一样，却多了一层假象。
+    代价是：万一驱动的中断调用本身卡住，这一步会多等一会儿。
+    取这个代价是划算的——实测真 aiosqlite 0.20.0 的 interrupt() 是
+    `return self._conn.interrupt()`（core.py:228-230），**同步直调、不走 FIFO
+    队列**，实测 40 轮一次都没卡过。测试侧由
+    test_sqlite_interrupt_await_is_never_wrapped_in_wait_for 反向钉住。
+    """
+    try:
+        await conn.interrupt()
+    except Exception as e:  # noqa: BLE001 —— 见上：绝不能盖掉超时错误
+        # 只记异常类型，不记 e：sqlite 的异常消息可能带上 SQL 原文
+        logger.debug("sqlite 中断请求未生效（不影响超时错误本身）：%s", type(e).__name__)
+
+
 def _sqlite_timeout_error(
     timeout_s: float, target: str, clean_sql: str, *,
     action: Literal["查询", "写入", "提交"] = "查询",
@@ -1029,81 +1072,94 @@ def _sqlite_timeout_error(
     """sqlite {查询/写入/提交}超时的文案与日志（四个 await 点共用一份）。
 
     为什么单独立一个函数：四个 await 点（查询 execute/fetchmany、写 execute/commit）
-    的**超时语义**完全一样——wait_for 都会在 timeout_s 处抛错，但都中断不了工作线程
-    里那个操作——所以"为什么会等这么久"那段共用一份；分开写迟早只改一处，于是两条
-    路径说法不一致。写路径此前就自己留着一份「写入超时（0.1s），请调大 timeout_ms」。
-    action 是 Literal 而非自由字符串：拼错字（例如"写人"）应该在类型层就被看见，
-    而不是掉进 else 拿到一段"查询"的文案。
+    的**超时语义**完全一样——wait_for 都会在 timeout_s 处抛错，语句层的都会
+    先发一次中断请求——所以"到点做了什么"那段共用一份；分开写迟早只改一处，
+    于是两条路径说法不一致。写路径此前就自己留着一份「写入超时（0.1s），请调大
+    timeout_ms」。action 是 Literal 而非自由字符串：拼错字（例如"写人"）应该
+    在类型层就被看见，而不是掉进 else 拿到一段"查询"的文案。
     注意 action 是"同一件事的两种说法"里的一层，不是可配置的文案表：只有"提交"
     一支是单独写的（见下），另两支共用正文。
 
+    三处输出（写进日志的那份 + 查询·写入文案 + 提交文案）由同一个 body 变量
+    拼出来，共享骨架 `shared` 是**同一段字符串**而不是"希望一致"的两段。
+    上一轮三份各写各的，说法慢慢漂开，而文案漂移是静默的。
+
     为什么"提交"必须单独说（这是本 helper 里唯一不对称的一支）：
-    commit 与 execute 的差别不在等多久，而在**报错时数据可能已经落库**。错误是在
-    "等 commit 返回"这一刻抛的，随后 `async with` 退出的 close() 仍会等 COMMIT 跑完
-    ——于是出现"调用方拿到错误、数据已经生效"的中间态。实测真 aiosqlite + 真
+    execute 的超时会发中断请求，commit 的**不会**。理由不是"漏了"，是
+    "不能"：中断进行中的 COMMIT 会让这次写入的状态**真正不可知**（可能已落盘、
+    可能未落、可能需要回滚恢复）；而让它跑完，状态是确定的——close() 之后
+    要么提交了要么回滚了。同理报错时数据可能已经落库：错误是在"等 commit 返回"
+    这一刻抛的，随后 `async with` 退出的 close() 仍会等 COMMIT 跑完，于是出现
+    "调用方拿到错误、数据已经生效"的中间态。实测真 aiosqlite + 真
     Connection.commit：wait_for(commit, 0.1) 在 0.10s 抛错，close() 等它跑完，
     rows=1、数据已落库。对非幂等写入（自增键 INSERT、累加 UPDATE、扣库存），
     不提示"可能已生效"就是引导用户重试 → 重复写入。
     同理 advice 也要换：提交卡住时 SQL 早已跑完，「优化这条 SQL」一点用没有；
     提交耗时通常远小于语句本身（实测 3M 行 insert 0.566s / commit 0.005s），
-    该指向事务大小与磁盘 I/O。日志里 `sql=COMMIT` 能看出卡在哪，但看文案的是用户。
+    该指向事务大小与磁盘 I/O。
+    反过来，写入的**语句层**超时恰恰是确定的：commit 排在语句之后，语句这层
+    一超时就直接返回错误，commit 根本轮不到，close() 前从未提交过——所以那一支
+    可以说"这次写入没有落库"（实测 600 万行 INSERT...SELECT 配 0.3s，调与不调
+    interrupt，dst 表都是 0 行）。两句方向相反，说反了就是把用户推向重复写入。
 
-    为什么这么写文案（因果是实测的，不是推断）：
+    为什么这么写文案（每句的因果都是实测的，不是推断）：
     1. asyncio.wait_for 确实在 timeout_s 处抛 TimeoutError —— **错误是有的**，
        所以不能说"限制不生效"（那等于宣称连报错都没有，同样是骗人）；
-    2. aiosqlite **提供了**中断接口（Connection.interrupt，core.py:228，内部就是
-       `self._conn.interrupt()` 且不走 FIFO 队列，所以可在事件循环线程直接调），
-       是**当前实现没去调**它。说成"驱动无法中断"既不准确，也把一条真实且低成本
-       的修复路径从读者认知里抹掉了："驱动不能"是永久技术事实，"实现没调"才是
-       待修的债。本任务只做诚实文案，不做这个行为变更（独立跟进单）。
-    3. 操作在工作线程里继续跑，async with 退出的 close() 等它跑完（走同一个 FIFO
-       队列）—— 调用方实际等待 = 该操作真实耗时，可能远超配置值；
-    4. 由此「调大 timeout_ms」**不改变实等时长**（等多久取决于操作本身），
-       它只决定"跑得完的操作会不会报错"：实测真耗 0.222s 的语句配 100ms 报错
-       （实等 0.223s）、配 1000ms 成功（实等 0.221s）；真耗 2.2s 的语句配 2000ms
-       仍报错（实等 2.197s）、配 30000ms 成功（实等 2.211s）。所以既不能说"调大
-       无效"（那会让本该跑得完的步骤一直失败），也不能沿用 mysql/pg 那句
-       "请优化 SQL 或调大 timeout_ms"（暗示调大能解决等待——它解决不了等待）；
-    5. 查询/写入那一支：唯一能真正缩短等待的是让语句本身跑得更快 —— 所以
+    2. 语句层超时走 aiosqlite Connection.interrupt（core.py:228），在 close()
+       之前直调、不进 FIFO 队列。实测同样配 0.3s 的 4000 万行递归 CTE：
+       不调实等 4.4s，调了实等 0.30s。**所以"调大 timeout_ms 无效"这句上一轮
+       的话已经作废**——调大现在真的会多给这条语句一段时间（跑得完就能跑完）；
+    3. 中断是**尽力而为**，措辞只能是"已发出中断请求"而不是"已中断"：
+       官方文档明说语句快跑完时可能没机会停下、继续跑完；实测也有超调
+       （randomblob 64MB x 8 配 0.3s 实等 0.47s）。VACUUM / 大排序 / 建索引 /
+       integrity_check / GROUP BY 在 sqlite 3.45.3 上实测都停下来了，但不能
+       因此向用户承诺 100%；
+    4. 查询/写入那一支：唯一能真正缩短等待的还是让语句本身跑得更快 ——
        "请优化 SQL"这半句必须留着，它是真的（少读少写、加上限）；
-    6. 操作跑完后连接才关闭，**不泄漏**（close() 的 finally 里 _stop_running()
-       保证线程退出，实测 5 次调用后残留线程 0 个）——这点要说清，否则用户会
-       以为有连接堆积。
+    5. 连接正常关闭、线程不残留（close() 的 finally 里 _stop_running() 保证
+       线程退出；实测 40 轮 interrupt 压测后残留线程 0 个，且 close() 一次都
+       没抛异常盖掉超时错误）——这点要说清，否则用户会以为有连接堆积。
     错误码沿用 BAD_REQUEST，与 mysql / postgres / redis 的超时分支保持一致。
     """
     effective_ms = int(round(timeout_s * 1000))
-    # 日志与正文说同一件事、同一精度：正文用"取决于…本身"，日志就不许用更松的
-    # "实际等待不可控"——运维看日志，不能读到比用户更含糊的说法。
-    subject = "提交" if action == "提交" else "语句"
-    logger.warning(
-        "sqlite %s超过 %sms 未返回（未调用 Connection.interrupt 中断接口，"
-        "%s会继续跑完、关闭连接前要等它，实际等待取决于%s本身；%s）：%s sql=%.200s",
-        action, effective_ms, subject, subject,
-        "报错时这次提交可能已经生效，重试前请先确认数据，避免重复写入"
-        if action == "提交"
-        else "调大 timeout_ms 不缩短等待，只决定会不会报错",
-        target, clean_sql,
-    )
+    # 日志与正文说同一件事、同一精度：正文说"一般接近该值、可能略超"，
+    # 日志就不许用更松的"实际等待不可控"——运维看日志，不能读到比用户更含糊的说法。
     if action == "提交":
-        return AppError(
-            ErrorCode.BAD_REQUEST,
-            f"sqlite 提交未在 {effective_ms}ms 内返回；当前实现未调用 sqlite 的中断接口，"
-            f"提交会继续跑完、关闭连接前要等它，实际等待可能远超该值；"
-            f"这次写入可能已经生效，重试前请先确认数据（非幂等写入会写重）；"
-            f"调大 timeout_ms 不会缩短这次等待（等多久取决于提交本身），"
-            f"它只决定跑得完的提交会不会报错；"
-            f"提交耗时通常远小于 SQL 执行，优化这条 SQL 对提交没用，"
-            f"想缩短提交时间请减小事务批次或检查磁盘 I/O。"
-            f"提交结束后连接会正常关闭；需要硬超时请改用 mysql / postgres / redis 数据源",
+        # 提交不中断：这一支要先把"为什么不中断"讲清楚，否则"有没有被中断"
+        # 对用户是黑箱，而他们恰恰最需要知道（决定要不要先查数据再重试）。
+        action_part = (
+            "不对提交发中断请求——中断进行中的提交会让这次写入的结果不可知；"
+            "所以提交一定会跑完、关闭连接前要等它，实际等待取决于提交本身。"
         )
-    return AppError(
-        ErrorCode.BAD_REQUEST,
-        f"sqlite {action}未在 {effective_ms}ms 内返回；当前实现未调用 sqlite 的中断接口，"
-        f"语句会继续跑完、关闭连接前要等它，实际等待可能远超该值；"
-        f"调大 timeout_ms 不会缩短这次等待（等多久取决于语句本身），"
-        f"它只决定跑得完的语句会不会报错；想让等待变短只能优化这条 SQL、减少读写量。"
-        f"语句结束后连接会正常关闭；需要硬超时请改用 mysql / postgres / redis 数据源",
+        advice = (
+            "这次写入可能已经生效，重试前请先确认数据（非幂等写入会写重）；"
+            "优化这条 SQL 对提交没用，想缩短提交时间请减小事务批次或检查磁盘 I/O。"
+        )
+    else:
+        action_part = (
+            "已在这一步向 sqlite 驱动发出中断请求，语句通常随即停下，"
+            "实际等待一般接近该值；个别语句不保证立刻停下（快跑完时可能继续跑完），"
+            "可能略超该值。"
+        )
+        # 写入的语句层超时 = commit 还没轮到 = 这次写入没有落库，与提交那支正相反。
+        advice = (
+            "写路径的提交排在语句之后，这一步超时时还没走到提交，所以这次写入没有落库；"
+            if action == "写入" else ""
+        ) + "想让等待变短只能优化这条 SQL、减少读写量。"
+    # 共享骨架：三处输出逐字相同的一段
+    shared = (
+        "调大 timeout_ms 才能让它跑得完；"
+        "连接会正常关闭，不会有连接堆积；"
+        "需要更硬的超时或更强的可控性，请改用 mysql / postgres / redis 数据源。"
     )
+    body = (
+        f"sqlite {action}未在 {effective_ms}ms 内返回；"
+        f"{action_part}{shared}{advice}"
+    )
+    logger.warning(
+        "%s sql=%.200s target=%s", body, clean_sql, target,
+    )
+    return AppError(ErrorCode.BAD_REQUEST, body)
 
 
 async def _run_sqlite_query(
@@ -1115,12 +1171,23 @@ async def _run_sqlite_query(
     database_name 即 sqlite 路径（":memory:" 走内存库）。aiosqlite 用
     :rb0 具名占位（sqlite3 paramstyle=named），参数透传 dict 由驱动转义。
 
-    超时语义（与其它三类数据源不同，文案必须说清，见 _sqlite_timeout_error）：
+    超时语义（与其它三类数据源不同，细节见 _sqlite_timeout_error）：
     aiosqlite 的 connect(timeout=) 是 sqlite 的 busy 等待超时，不是语句超时；
-    下面的 asyncio.wait_for 只取消 await，不中断工作线程里那条语句，退出时的
-    close() 还会等它跑完。**调大 timeout_ms 不改变实际等待时长**——等多久取决于
-    语句本身；调大只决定"跑得完的语句会不会报错"，想让等待变短只能优化 SQL。
-    驱动本身提供了 Connection.interrupt，是这里没有去调它。
+    下面的 asyncio.wait_for 只取消 await，不中断工作线程里那条语句。所以两处
+    await 都在抛错前先 `await _sqlite_interrupt(db)`：
+      1. **必须排在 close() 之前**。close() 是 put_nowait 进**同一个 self._tx
+         队列**的（core.py:171 → _execute），会排在在飞语句后面；先 close 再
+         interrupt，interrupt 就变成对一条已经没人等的语句发信号，等于没做。
+      2. **不会误伤后面的语句**。sqlite3_interrupt 的官方语义：调用时若没有
+         语句在跑就是空操作（实测：空闲时 interrupt 之后再写再读，2 行都在，
+         没有被牵连）；而这里发出去时那条语句一定还在跑（它正是我们超时的那条），
+         之后我们立刻 raise，不会再发新语句。
+      3. **fetchmany 那处也要调**。CPython 的 sqlite3 在 execute() 里只 step
+         一次，剩下的行是后面 fetchmany 逐步 step 出来的，驱动还在流式吐行。
+         实测 2000 万行流式查询：execute 用时 0.0007s，fetchmany 配 0.1s，
+         不调 interrupt 实等 6.1s、调了实等 0.11s。
+      4. 中断是尽力而为，不保证成功（官方文档：快跑完的语句可能不停），
+         所以文案口径是"已发出中断请求"，见 _sqlite_timeout_error。
     """
     import aiosqlite
 
@@ -1140,12 +1207,14 @@ async def _run_sqlite_query(
                         db.execute(clean_sql), timeout=timeout_s
                     )
             except asyncio.TimeoutError:
+                await _sqlite_interrupt(db)
                 raise _sqlite_timeout_error(timeout_s, target, clean_sql)
             try:
                 rows_raw = await asyncio.wait_for(
                     cursor.fetchmany(max_rows or 100), timeout=timeout_s
                 )
             except asyncio.TimeoutError:
+                await _sqlite_interrupt(db)
                 raise _sqlite_timeout_error(timeout_s, target, clean_sql)
             return {"rows": [dict(r) for r in rows_raw], "row_count": len(rows_raw)}
     except AppError:

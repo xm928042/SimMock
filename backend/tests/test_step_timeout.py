@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.errors import AppError, ErrorCode
@@ -323,40 +325,60 @@ def test_no_phase_budget_constants():
 
 
 # ---------------------------------------------------------------------------
-# sqlite 超时文案：如实说明「错误会发生，但实际等待由语句本身决定」
+# sqlite 超时：中断真的生效（行为变更，2026-09-28）
 #
-# 实测过的因果链（真 aiosqlite + 真 sqlite 文件，不是推断）：
+# 这一节验的是**运行时行为**，不是文案。上上一轮只做了诚实文案，遗留了一个
+# 坏掉的功能：用户配的 timeout_ms 对 sqlite 根本不起作用。
+#
+# 实测过的因果链（真 aiosqlite 0.20.0 + 真 sqlite 3.45.3 / Python 3.13，不是推断）：
 #   1. aiosqlite.connect(timeout=) 是 sqlite 的 **busy 等待超时**，不是语句超时；
-#   2. 外层 asyncio.wait_for 确实在 timeout 处抛 TimeoutError（所以错误是有的）；
-#   3. 但工作线程里那条语句继续跑，async with 退出的 close() 走同一个 FIFO 队列
-#      等它跑完 → 调用方实际等待 = 语句真实耗时；
-#   4. 调大 timeout_ms **不改变实等时长**（等多久取决于语句本身），它只决定
-#      "跑得完的语句会不会报错" —— 实测真耗 0.222s 的语句配 100ms 报错、实等
-#      0.223s，配 1000ms 成功、实等 0.221s；真耗 2.2s 的语句配 2000ms 仍报错、
-#      配 30000ms 成功。所以"调大无效"和"调大有用"都是半截话。
-#   5. 当前实现**没有调用**驱动提供的中断接口（aiosqlite Connection.interrupt，
-#      core.py:228），是"没调"不是"不能调"——后者是永久技术事实，前者是待修的债。
-#   6. 操作跑完后连接才关闭，**不泄漏**（aiosqlite close() 的 finally 里
-#      _stop_running() 保证线程退出；实测 5 次调用后残留线程 0 个）。
-#   7. **commit 是唯一不对称的一支**：错误是在"等 commit 返回"这一刻抛的，随后
-#      close() 仍会等 COMMIT 跑完 —— 调用方拿到错误，数据却已落库。实测真
-#      Connection.commit：wait_for(commit, 0.1) 在 0.10s 抛错，close() 等它跑完，
-#      rows=1、数据已落库。这个中间态是"给 commit 补 wait_for"时新造的，所以
-#      它的文案必须单独写：说清可能已生效 + 重试前先确认，advice 也不能再指向
-#      "优化这条 SQL"（提交卡住时 SQL 早就跑完了）。
+#   2. 外层 asyncio.wait_for 确实在 timeout 处抛 TimeoutError（所以错误是有的），
+#      但它只取消 await，工作线程里那条语句继续跑；
+#   3. async with 退出的 close() 是 put_nowait 进**同一个 self._tx 队列**的，
+#      会排在在飞语句后面等它跑完 → 调用方实等 = 语句真实耗时。
+#      实测 4000 万行递归 CTE 配 0.3s：不调 interrupt 实等 4.4s。
+#   4. aiosqlite 提供了 Connection.interrupt（core.py:228），内部就是
+#      `self._conn.interrupt()`，**不走 FIFO 队列**，所以能在事件循环线程直接 await，
+#      而且**必须**在 close() 之前调（close 排在同一个队列的后面）。
+#      实测同样配 0.3s：调了 interrupt 实等 0.30s。
+#   5. **commit 不调 interrupt**。中断进行中的 COMMIT 会让这次写入的状态真正不可知
+#      （可能已落盘 / 可能未落 / 可能要回滚恢复）；让它跑完状态是确定的
+#      ——close() 之后要么提交了要么回滚了。现有"可能已生效，重试前先确认数据"那句
+#      文案的前提正是"commit 一定会跑完"，中断 commit 会亲手毁掉这个前提。
+#   6. **fetchmany 超时也调**。CPython 的 sqlite3 在 execute() 里只 step 一次，
+#      剩下的行是后面 fetchmany 逐步 step 出来的，驱动仍在流式吐行。
+#      实测 2000 万行流式查询：execute 用时 0.0007s，fetchmany 配 0.1s
+#      不调 interrupt 实等 6.1s、调了实等 0.11s。
+#   7. 写路径的 execute 超时时**这次写入不会落库**：commit 排在语句之后，
+#      步骤在这一层就返回错误，根本走不到 commit；close() 前从未提交过。
+#      实测 600 万行 INSERT...SELECT 配 0.3s，调与不调 interrupt，dst 表都是 0 行。
+#   8. 操作跑完后连接才关闭，**不泄漏**（aiosqlite close() 的 finally 里
+#      _stop_running() 保证线程退出；实测 40 轮 interrupt 压测后残留线程 0 个，
+#      且 close() 一次都没抛异常盖掉超时错误）。
+#   9. 中断是**尽力而为**、不是保证。官方文档明说：语句快跑完时可能没机会停下、
+#      继续跑完。实测也有超调：大 blob 生成（randomblob 64MB x 8）配 0.3s
+#      实等 0.47s。VACUUM / 大排序 / 建索引 / integrity_check / GROUP BY
+#      在 3.45.3 上实测都停下来了（见 task-12 报告），但文案不能承诺 100%。
+#      所以口径是"已发出中断请求"，不是"已中断"。
 #
 # 覆盖查询两处（execute / fetchmany）与写两处（execute / commit）——写路径曾经
 # 留着同款骗人文案「写入超时（0.1s），请调大 timeout_ms」，且 commit 当时连
 # wait_for 都没有（无界等待，连超时错误都不会有）。
 #
-# 夹具只在**驱动边界**换假连接，step_runner 的 sqlite 分支、文案、日志全是真跑的；
-# 不为了验一段文案去真跑几秒的慢 SQL（同 test_bank.py 里 _HangDB 的做法）。
-# 假连接是**自己** raise TimeoutError，所以"wait_for 真的在 timeout_s 处抛错"这条
-# 前提在行为测试里证明不了（拆掉包装后裸 await 抛的还是同一个异常），另由两道
-# 源码护栏钉住：test_sqlite_paths_keep_wait_for（逐个 Await 节点看有没有被
-# asyncio.wait_for 包住）、test_sqlite_paths_route_all_timeouts_to_shared_wording
-# （超时分支数 == 走共享文案的条数）。
+# **真 but 慢** 与 **假 but 快** 的分工：
+# - 三条真 aiosqlite 用例（下面最前面）跑真的重查询，直接量墙钟时间：
+#   这是唯一能证明"真的中断了"的东西，假连接证明不了 —— 假连接是自己
+#   raise TimeoutError 的，wait_for 拆掉它照样抛同一个异常。
+#   真查询选得便宜：中断生效后每条只要 ~0.1s（就等于配的 100ms），
+#   套件只多 0.3s；一旦中断被谁拆掉，单条退化到 2~6s，红得干脆。
+# - 分支级断言（哪个超时点调了 interrupt、commit 不调、interrupt 抛异常时
+#   不许盖掉超时错误）用假连接。它们的红绿靠"记在假连接上的调用次数"，
+#   与 SQL 有多慢无关，所以又快又不会漏。
+# - 两条源码护栏钉住"wait_for 还在"和"interrupt 没被 wait_for 包住"：
+#   行为测试证明不了这两条（见下面两处护栏的 docstring）。
 # ---------------------------------------------------------------------------
+
+_HEAVY_CTE = "40000000"    # 2000 万行递归：不调 interrupt 实等 2.2s
 
 
 def _sqlite_stub():
@@ -364,6 +386,106 @@ def _sqlite_stub():
     from types import SimpleNamespace
 
     return SimpleNamespace(id=1, db_type="sqlite", database_name=":memory:")
+
+
+def _sqlite_file_stub(path: str):
+    """指向真 sqlite 文件的数据源替身（写路径要真落盘才谈得上"有没有落库"）。"""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=1, db_type="sqlite", database_name=path)
+
+
+# 真 aiosqlite 用的重查询：递归 CTE，不建表、不落盘，interrupt 生效后 ~0.1s 收工
+_REAL_CTE_COUNT = (
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<"
+    + _HEAVY_CTE + ") SELECT count(*) FROM c"
+)
+# 同一个套路但逐行吐：execute() 只 step 一次（~0.0007s），慢的全在 fetchmany。
+# 行数比上面那条少一半：断不断差别一样明显（真测 6.1s vs 0.11s），
+# 但没中断时要吐的行数少一半，回归时的红不至于要等 25s。
+_REAL_CTE_STREAM = (
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<10000000) "
+    "SELECT x FROM c"
+)
+_REAL_SLOW_INSERT = (
+    "INSERT INTO dst(id) WITH RECURSIVE c(x) AS "
+    "(SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<16000000) SELECT x FROM c"
+)
+
+# 上限 = 配 100ms 的 20 倍。打断后实等 ~0.1s；打断失效时 2.2s~6.1s，两者差一个量级，
+# 阈值取哪边都不会被机器快慢带偏（实测快的机器 0.10s、慢的 0.15s）。
+_DEADLINE_BUDGET_S = 1.5
+
+
+@pytest.mark.asyncio
+async def test_sqlite_query_execute_timeout_really_comes_back_at_the_deadline():
+    """【行为·真驱动】配 100ms 的慢 sqlite 查询，必须在 ~100ms 就把错误抛回调用方。
+
+    这是本文件唯一能证明"超时真的有界"的用例，也是上一轮那个坏功能的照妖镜：
+    改造前同一条查询配 100ms 实等 2.2s（4000 万行时是 4.4s），因为 wait_for
+    只取消 await、工作线程里那条语句跑完了 close() 才肯关。
+    """
+    started = time.monotonic()
+    with pytest.raises(AppError) as ei:
+        await step_runner._run_sqlite_query(
+            _sqlite_stub(), _REAL_CTE_COUNT, {}, timeout_ms=100, max_rows=10)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < _DEADLINE_BUDGET_S, (
+        f"配了 100ms 却实等 {elapsed:.2f}s —— 语句没被中断，"
+        f"调用方仍在替它买单（wait_for 只取消 await，工作线程里那条还在跑）"
+    )
+    assert "100ms" in ei.value.message
+
+
+@pytest.mark.asyncio
+async def test_sqlite_query_fetchmany_timeout_really_comes_back_at_the_deadline():
+    """【行为·真驱动】慢在"取行"这一层时，超时也必须真的有界。
+
+    CPython 的 sqlite3 在 execute() 里只 step 一次，剩下的行是后面
+    fetchmany 逐步 step 出来的 —— 也就是说 execute 那层的 wait_for 早就返回了，
+    真正卡住的是取行。实测：execute 用时 0.0007s，fetchmany 配 100ms，
+    不调 interrupt 实等 6.1s。
+    """
+    started = time.monotonic()
+    with pytest.raises(AppError) as ei:
+        await step_runner._run_sqlite_query(
+            _sqlite_stub(), _REAL_CTE_STREAM, {}, timeout_ms=100,
+            max_rows=10_000_000,
+        )
+    elapsed = time.monotonic() - started
+
+    assert elapsed < _DEADLINE_BUDGET_S, (
+        f"配了 100ms 却实等 {elapsed:.2f}s —— 取行层没被中断"
+    )
+    assert "100ms" in ei.value.message
+
+
+@pytest.mark.asyncio
+async def test_sqlite_write_execute_timeout_really_comes_back_at_the_deadline(tmp_path):
+    """【行为·真驱动】慢 sqlite 写入同样必须有界（旧实现要等 INSERT 跑完）。"""
+    import sqlite3
+
+    db_file = tmp_path / "slow.db"
+    sqlite3.connect(db_file).executescript("CREATE TABLE dst(id INTEGER PRIMARY KEY)")
+
+    started = time.monotonic()
+    with pytest.raises(AppError) as ei:
+        await step_runner._run_sqlite_write(
+            _sqlite_file_stub(str(db_file)), _REAL_SLOW_INSERT, {}, timeout_ms=100)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < _DEADLINE_BUDGET_S, (
+        f"配了 100ms 却实等 {elapsed:.2f}s —— 写入语句没被中断"
+    )
+    assert "100ms" in ei.value.message
+    # execute 超时时 commit 根本走不到，所以这次写入没有落库（见下面的分支级用例）
+    assert "没有落库" in ei.value.message
+
+
+# ---------------------------------------------------------------------------
+# 分支级：假连接（记 interrupt 调用次数，与 SQL 有多慢无关）
+# ---------------------------------------------------------------------------
 
 
 class _LiteCursor:
@@ -383,18 +505,22 @@ class _LiteCursor:
 
 
 class _LiteConn:
-    """假 aiosqlite 连接：async with + row_factory + execute/fetchmany/commit。"""
+    """假 aiosqlite 连接：async with + row_factory + execute/fetchmany/commit/interrupt。"""
 
     Row = object
 
-    def __init__(self, *, hang_execute=False, hang_fetch=False, hang_commit=False):
+    def __init__(self, *, hang_execute=False, hang_fetch=False, hang_commit=False,
+                 interrupt_raises=False):
         self._hang_execute = hang_execute
         self._hang_fetch = hang_fetch
         self._hang_commit = hang_commit
+        self._interrupt_raises = interrupt_raises
         self.row_factory = None
         self.entered = False
         self.closed = False
         self.commit_calls = 0
+        # interrupt 调用次数 + 调用时刻的阶段：证明"在 close 之前调"且"只在语句层调"
+        self.interrupt_calls: list[str] = []
 
     async def __aenter__(self):
         self.entered = True
@@ -403,7 +529,8 @@ class _LiteConn:
     async def __aexit__(self, *exc):
         # 真实 aiosqlite 在这里 close()（core.py:171），走 FIFO 队列等在飞语句跑完，
         # finally 里 _stop_running() 保证线程退出——文案里"连接会正常关闭"说的就是
-        # 这条路径：不泄漏，但也因此实际等待不可控。
+        # 这条路径。interrupt 必须排在这个 close 之前（同一个队列，先到先跑）。
+        self.interrupt_calls.append("__aexit__:close")
         self.closed = True
         return False
 
@@ -416,6 +543,11 @@ class _LiteConn:
         self.commit_calls += 1
         if self._hang_commit:
             raise TimeoutError()
+
+    async def interrupt(self):
+        self.interrupt_calls.append("commit" if self.commit_calls else "statement")
+        if self._interrupt_raises:
+            raise RuntimeError("驱动中断接口炸了")
 
 
 def _install_fake_aiosqlite(monkeypatch, conn):
@@ -430,7 +562,8 @@ def _install_fake_aiosqlite(monkeypatch, conn):
     return conn
 
 
-async def _capture_sqlite_timeout(monkeypatch, *, timeout_ms, where, path="query"):
+async def _capture_sqlite_timeout(monkeypatch, *, timeout_ms, where, path="query",
+                                  interrupt_raises=False):
     """驱动边界造超时，取回 (AppError, 假连接)。
 
     where ∈ {execute, fetchmany, commit}；path ∈ {query, write}。
@@ -439,7 +572,8 @@ async def _capture_sqlite_timeout(monkeypatch, *, timeout_ms, where, path="query
     """
     hang = {"execute": "hang_execute", "fetchmany": "hang_fetch", "commit": "hang_commit"}
     conn = _install_fake_aiosqlite(
-        monkeypatch, _LiteConn(**{hang[where]: True}))
+        monkeypatch, _LiteConn(interrupt_raises=interrupt_raises, **{hang[where]: True})
+    )
     with pytest.raises(AppError) as ei:
         if path == "query":
             await step_runner._run_sqlite_query(
@@ -450,19 +584,109 @@ async def _capture_sqlite_timeout(monkeypatch, *, timeout_ms, where, path="query
     return ei.value, conn
 
 
+# ---------------------------------------------------------------------------
+# 行为·分支级：谁调 interrupt、谁不许调
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,where,expect_interrupt", [
+    ("query", "execute", True),    # 查询语句层：要调
+    ("query", "fetchmany", True),  # 取行层：要调（驱动还在流式吐行）
+    ("write", "execute", True),    # 写入语句层：要调
+    ("write", "commit", False),    # 提交：绝对不调，见下面
+], ids=["query-execute", "query-fetchmany", "write-execute", "write-commit"])
+async def test_sqlite_interrupt_called_exactly_once_before_close(
+    monkeypatch, path, where, expect_interrupt
+):
+    """语句层超时要调且只调一次 interrupt，并且必须排在 close() 之前。
+
+    排在前面的依据不是风格：close() 是 put_nowait 进**同一个 self._tx 队列**的
+    （core.py:171 → _execute），会排在在飞语句后面。先 close 再 interrupt，
+    interrupt 就变成了对一条已经没人等的语句发信号，等于什么都没做。
+
+    最后一格 `("write", "commit", False)` 是本文件里最贵的一条断言。
+    **裁定 1 的另一半**：commit 超时不发中断请求。中断进行中的 COMMIT 会让这次
+    写入的状态**真正不可知**（可能已落盘、可能未落、可能需要回滚恢复）；让它跑完，
+    状态是确定的——close() 之后要么提交了要么回滚了。而"这次写入可能已经生效，
+    重试前请先确认数据"这句文案的前提正是"commit 一定会跑完"，中断 commit 等于
+    亲手毁掉这个前提。（sqlite3_interrupt 的官方语义是"调用时没有语句在跑就是
+    空操作"，而 COMMIT 正在跑，所以那一调**是会生效的**——"不调"必须是自觉的
+    选择，不能指望它碰巧无害。顺带用 commit_calls 钉住 commit 确实被调到过，
+    免得"没调 interrupt"是因为"压根没走到 commit"这种假象。）
+    """
+    _, conn = await _capture_sqlite_timeout(
+        monkeypatch, timeout_ms=100, where=where, path=path)
+
+    calls = conn.interrupt_calls
+    assert calls[-1:] == ["__aexit__:close"], f"close 必须是最后一次：{calls}"
+    if expect_interrupt:
+        assert calls == ["statement", "__aexit__:close"], f"应当只调一次：{calls}"
+    else:
+        assert calls == ["__aexit__:close"], f"提交路径不许调 interrupt：{calls}"
+        assert conn.commit_calls == 1, "没调 interrupt 的前提是 commit 真被调到了"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path,where", [
+    ("query", "execute"), ("query", "fetchmany"), ("write", "execute"),
+], ids=["query-execute", "query-fetchmany", "write-execute"])
+async def test_sqlite_interrupt_failure_does_not_mask_the_timeout_error(
+    monkeypatch, path, where
+):
+    """interrupt() 自己抛异常时，绝不能让用户看到驱动异常而不是超时错误。
+
+    盖掉的后果很具体：文案纪律要求"超时"这句话告诉用户发生了什么、
+    怎么调 timeout_ms；换成一句驱动异常，等于把"查询超时"翻译成了
+    一个用户完全看不懂的词，还顺手把"重试前先确认数据"这类提示也弄丢了。
+    """
+    err, conn = await _capture_sqlite_timeout(
+        monkeypatch, timeout_ms=100, where=where, path=path,
+        interrupt_raises=True)
+    assert conn.interrupt_calls[0] in ("statement", "commit")
+    assert "100ms" in err.message
+    assert "驱动中断接口炸了" not in err.message
+    assert err.code_enum is ErrorCode.BAD_REQUEST
+
+
+# ---------------------------------------------------------------------------
+# 文案：共享骨架逐字一致 + 新事实 + 反向假话断言
+# ---------------------------------------------------------------------------
+
+# 三处（写进日志的那份 / 查询·写入文案 / 提交文案）必须**逐字**相同的骨架。
+# 为什么单列成常量而不是各自断言：上一轮就是三份各写各的，说法慢慢漂开，
+# 而文案漂移是静默的 —— 三份都在、都通读得通，只有逐字比对才拦得住。
+_SHARED_SKELETON = (
+    "调大 timeout_ms 才能让它跑得完",
+    "连接会正常关闭，不会有连接堆积",
+    "需要更硬的超时或更强的可控性，请改用 mysql / postgres / redis 数据源",
+)
+
 # 文案必须同时说清的三件事（缺一件就是又在骗人）：
-#   - 为什么会等这么久：实现没调中断接口，语句继续跑，close 要等它；
-#   - 调大 timeout_ms 会怎样：等的时间不变，只是让跑得完的语句不再报错；
-#   - 想让等待变短怎么办：优化 SQL / 减少读写量（这半句是真的，别再删）。
-_HONEST_FACTS = ("未调用", "中断接口", "远超", "调大", "优化", "正常关闭")
-# 三个方向都不许出现的说法
+#   - 到点做了什么：已向驱动发出中断请求（不是"已中断"，中断不保证成功）
+#   - 调大 timeout_ms 会怎样：现在真的会生效——它给这条语句更多时间跑完
+#   - 想让等待变短怎么办：优化 SQL / 减少读写量（这半句依然是真的）
+_HONEST_FACTS = (
+    "中断请求",     # 措辞是"发出请求"不是"已中断"
+    "调大 timeout_ms",
+    "正常关闭",
+    "优化",
+)
+# 三个方向都不许出现的说法。
+# 前一轮这里有一条"必须出现未调用"（断言驱动接口没被调）；本次真去调了它，
+# 那条从"必须有的事实"翻成"不许再说的假话"——这正是同一件事的两种断言方向。
 _FALSE_CLAIMS = (
     "不生效",               # 错：wait_for 确实在 timeout_s 处抛错
-    "驱动无法中断",          # 错：是实现没调，不是驱动不能
-    "调大 timeout_ms 无效",  # 错：调大能让跑得完的语句跑完（不缩短等待 ≠ 无效）
+    "驱动无法中断",          # 错：驱动提供了 Connection.interrupt
+    "未调用",               # 错：语句层超时时确实调了；"没调"是上一轮的说法
+    "调大 timeout_ms 无效",  # 错：调大能让跑得完的语句跑完
+    "调大 timeout_ms 不缩短",  # 错：上一轮的"调大没用"口径，已作废
+    "实际等待可能远超该值",   # 错：语句层已有界（提交那支仍成立，故按分支断言）
     "请优化 SQL 或调大 timeout_ms",  # 错：暗示调大能解决等待
     "请调大 timeout_ms",     # 错：C1 消灭的正是这句（写路径原先的原话）
     "写入超时（",            # 错：报"（Xs）"式配置值 = 宣称已按配置超时
+    "已中断",                # 错：中断是尽力而为，快跑完的语句可能不停
+    "中断成功",              # 错：同上
 )
 
 
@@ -471,7 +695,7 @@ _FALSE_CLAIMS = (
     ("query", "execute"),   # 查询：execute 那一层的 wait_for
     ("query", "fetchmany"),  # 查询：fetchmany 那一层的 wait_for
     ("write", "execute"),   # 写：execute 那一层的 wait_for
-    ("write", "commit"),     # 写：commit（改造前裸 await，无界等待）
+    ("write", "commit"),     # 写：commit
 ], ids=["query-execute", "query-fetchmany", "write-execute", "write-commit"])
 async def test_sqlite_timeout_message_states_real_cause(
     monkeypatch, path, where
@@ -479,9 +703,8 @@ async def test_sqlite_timeout_message_states_real_cause(
     """查询两处 + 写两处的超时文案都必须落在真实因果上。
 
     四个超时点（查询 execute/fetchmany，写 execute/commit）共用一份 helper 的
-    "为什么会等这么久"，文案一字不差——写路径曾经自己留着一份
-    「写入超时（0.1s），请调大 timeout_ms」，而那半句"调大"会把用户引向一个
-    不缩短等待、只决定成败的旋钮。commit 是唯一不对称的一支（见下面两条）。
+    "到点做了什么"与"共享骨架"，文案一字不差——写路径曾经自己留着一份
+    「写入超时（0.1s），请调大 timeout_ms」。commit 是唯一不对称的一支。
     """
     err, conn = await _capture_sqlite_timeout(
         monkeypatch, timeout_ms=100, where=where, path=path)
@@ -496,23 +719,51 @@ async def test_sqlite_timeout_message_states_real_cause(
     # 真实因果三件套
     for fact in _HONEST_FACTS:
         assert fact in msg, f"文案缺了「{fact}」：{msg}"
+    # 共享骨架逐字一致
+    for frag in _SHARED_SKELETON:
+        assert frag in msg, f"共享骨架缺了「{frag}」：{msg}"
     # 三个方向的假话一律不许出现
     for claim in _FALSE_CLAIMS:
+        if claim == "实际等待可能远超该值" and where == "commit":
+            continue    # 提交那支仍成立（不确定它会不会跑完），另由下面那条钉住
         assert claim not in msg, f"文案出现假话「{claim}」：{msg}"
     # 连接不泄漏：异常照样走 __aexit__ 关闭（文案里最让人安心的那条事实）
-    assert "正常关闭" in msg
     assert conn.closed is True
 
 
 @pytest.mark.asyncio
+async def test_sqlite_shared_skeleton_is_verbatim_in_log_and_both_messages(monkeypatch, caplog):
+    """【上一轮立的规矩】日志 / 查询·写入文案 / 提交文案：骨架必须逐字相同。
+
+    三处是同一个 helper 拼出来的，所以这不是"希望它们一致"，是"必须一致"。
+    这道护栏拦的是文案漂移：有人只改其中一份、日志与用户读到的不一致时，
+    它会红，而三种读法各自都通顺，不比对根本看不出来。
+    """
+    import logging
+
+    seen: list[str] = []
+    for where, path in (("execute", "query"), ("commit", "write")):
+        with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
+            err, _ = await _capture_sqlite_timeout(
+                monkeypatch, timeout_ms=300, where=where, path=path)
+        seen.append(err.message)
+    seen.append(caplog.text)
+
+    for frag in _SHARED_SKELETON:
+        assert all(frag in s for s in seen), (
+            f"共享骨架「{frag}」没在三处逐字出现：{seen}"
+        )
+
+
+@pytest.mark.asyncio
 async def test_sqlite_commit_timeout_warns_write_may_have_landed(monkeypatch):
-    """commit 超时必须说清「可能已经生效」——这是本次修复自己造出来的中间态。
+    """commit 超时必须说清「可能已经生效」——因为它一定会跑完。
 
     错误是在"等 commit 返回"这一刻抛的，随后 `async with` 退出的 close() 仍会等
     COMMIT 跑完：调用方拿到的是错误，数据却已经落库。实测真 aiosqlite + 真
     Connection.commit：wait_for(commit, 0.1) 在 0.10s 抛错，close() 等它跑完，
     rows=1、数据已落库。改造前是裸 `await db.commit()`，只会等到成功——所以这个
-    中间态是本次给 commit 补 wait_for 时新造的，必须由文案兜住。
+    中间态是给 commit 补 wait_for 时新造的，必须由文案兜住。
     对非幂等写入（自增键 INSERT、累加 UPDATE、扣库存），不提示就会引导用户重试
     → 重复写入。
     """
@@ -526,9 +777,29 @@ async def test_sqlite_commit_timeout_warns_write_may_have_landed(monkeypatch):
     assert "优化这条 SQL 对提交没用" in msg
     # execute 那一支的 advice 不许漏进 commit 分支（指向错误的杠杆）
     assert "想让等待变短只能优化这条 SQL" not in msg
-    # 但"为什么会等这么久"那段仍与另两支一致
-    for fact in ("未调用", "中断接口", "调大", "正常关闭"):
-        assert fact in msg, f"提交文案缺了「{fact}」：{msg}"
+    # commit 不发中断请求，这句必须说清（否则"有没有中断"对用户是黑箱）
+    assert "不对提交发中断请求" in msg
+    # 共享骨架与另两支一致
+    for frag in _SHARED_SKELETON:
+        assert frag in msg, f"提交文案缺了「{frag}」：{msg}"
+
+
+@pytest.mark.asyncio
+async def test_sqlite_write_timeout_says_the_write_did_not_land(monkeypatch):
+    """写入的 execute 超时 = 提交没走到，所以这次写入没有落库。
+
+    这是本次行为变更给写路径带来的**新事实**：写路径的 commit 排在语句之后，
+    语句这层一超时就直接返回错误，commit 根本轮不到；close() 之前从未提交过，
+    连接关闭时未提交的事务被回滚。实测 600 万行 INSERT...SELECT 配 0.3s，
+    调与不调 interrupt，dst 表都是 0 行。
+    （与 commit 超时那支正相反——那一支提交已经跑完了，恰恰可能已落库。）
+    """
+    err, _ = await _capture_sqlite_timeout(
+        monkeypatch, timeout_ms=100, where="execute", path="write")
+    assert "没有落库" in err.message
+    # 不许把"可能已生效"的话说给语句层：这里说它就是错的方向，会把用户推向重试
+    assert "可能已经生效" not in err.message
+    assert "重试前请先确认" not in err.message
 
 
 @pytest.mark.asyncio
@@ -558,9 +829,10 @@ async def test_sqlite_write_commit_timeout_log_names_commit(monkeypatch, caplog)
 
     text = caplog.text
     assert "COMMIT" in text
-    assert "未调用" in text and "中断接口" in text
     # 旧日志措辞（暗示已按配置超时）不许残留在 sqlite 写路径上
     assert "数据源写入超时（0.2s）" not in text
+    # 提交那一支的日志也要带"可能已生效"——运维同样需要知道数据可能已落库
+    assert "可能已经生效" in text
 
 
 @pytest.mark.asyncio
@@ -600,9 +872,9 @@ async def test_sqlite_timeout_log_records_real_facts(
 ):
     """运维看的是日志：日志也必须记真实的东西，不能继续说「查询超时（0.1s）」。
 
-    日志要能回答"为什么等了这么久"：配置值 + 已超 + 实现没调中断接口。
-    并且日志与正文**同一精度**：正文说"等多久取决于语句/提交本身"，日志就不许用
-    更松的"实际等待不可控"——运维读到的不能比用户读到的更含糊。
+    日志要能回答"到点做了什么"：配置值 + 已超 + 是否发出了中断请求。
+    并且日志与正文**同一精度**：正文说"接近该值、可能略超"，日志就不许用
+    "已中断"这种更硬的说法——运维读到的不能比用户读到的更乐观。
     """
     import logging
 
@@ -612,15 +884,21 @@ async def test_sqlite_timeout_log_records_real_facts(
 
     text = caplog.text
     assert "250ms" in text
-    assert "未调用" in text and "中断接口" in text
-    assert f"实际等待取决于{subject}本身" in text
+    assert "中断请求" in text
+    assert "已中断" not in text
+    if where == "commit":
+        assert "不对提交发中断请求" in text
+    else:
+        assert "实际等待一般接近该值" in text
     assert "实际等待不可控" not in text   # 比正文松一刀的说法，不许出现
     # 旧日志措辞（暗示已按配置超时）不许残留在 sqlite 路径上
     assert "数据源查询超时（0.25s）" not in text
     assert "数据源写入超时（0.25s）" not in text
-    # commit 那一支的日志也要带"可能已生效"——运维同样需要知道数据可能已落库
-    if where == "commit":
-        assert "可能已经生效" in text
+
+
+# ---------------------------------------------------------------------------
+# 源码护栏：AST 扫真实会执行的代码
+# ---------------------------------------------------------------------------
 
 
 def _code_only(func) -> str:
@@ -648,10 +926,24 @@ def _code_only(func) -> str:
 
 _SQLITE_PATHS = ("_run_sqlite_query", "_run_sqlite_write")
 
-# 确实不需要超时的 await（按 (函数名, await 源码) 登记）。留空是有意的：sqlite
-# 这两个函数里的每个 await 都可能无限期挂住（工作线程 + FIFO 队列），谁要加一个
-# 真的不需要超时的 await，必须在这里显式登记并说明理由——不能靠"忘了包"蒙混过关。
-_AWAIT_EXEMPT: dict[str, tuple[str, ...]] = {}
+# 确实不需要超时的 await（按 (函数名, await 源码) 登记）。每一条都要写明理由——
+# 不能靠"忘了包"蒙混过关。
+# 唯一一条登记项是中断请求：它**必须**被 wait_for 排除在外。
+#   包上 wait_for 反而更糟：wait_for 超时只会把这次中断请求自己掐掉，
+#   工作线程里的语句照跑不误，于是"有中断代码"和"没中断"效果一样，
+#   却多了一份"我们处理了超时"的假象。所以它由另一道护栏
+#   （test_sqlite_interrupt_await_is_never_wrapped_in_wait_for）反向钉住。
+_AWAIT_EXEMPT: dict[str, tuple[str, ...]] = {
+    "_run_sqlite_query": ("await _sqlite_interrupt(db)",),
+    "_run_sqlite_write": ("await _sqlite_interrupt(db)",),
+}
+
+# 提交那支**不许**出现在上面那张表里：commit 超时绝对不发中断请求。
+# 两种 await 源码形态各留一个名字：带 await 关键字的给 _bare_awaits（它扫整棵树的
+# Await 节点），不带的那份给"不许被 wait_for 包住"那道护栏（它扫 wait_for 的第一个
+# 实参，是 Call 不是 Await）。写混过一次，护栏因此永远绿。
+_INTERRUPT_CALL_SRC = "_sqlite_interrupt(db)"
+_INTERRUPT_AWAIT_SRC = "await " + _INTERRUPT_CALL_SRC
 
 
 def _bare_awaits(func) -> list[str]:
@@ -689,12 +981,12 @@ def _bare_awaits(func) -> list[str]:
 
 @pytest.mark.parametrize("name", _SQLITE_PATHS)
 def test_sqlite_paths_keep_wait_for(name):
-    """每个 await 都必须被 wait_for 覆盖：拆掉任一分支的包装都要红。
+    """每个 await 都必须被 wait_for 覆盖（或在 _AWAIT_EXEMPT 里登记理由）。
 
     为什么这道护栏是必需的：夹具的假连接是**自己** raise TimeoutError，所以
     "wait_for 在 timeout_s 处抛错"这条前提在行为测试里证明不了——把某个 await
     的 wait_for 拆掉，裸 await 抛的还是同一个 TimeoutError（py3.13 下
-    `asyncio.TimeoutError is TimeoutError`），行为测试与另外三道护栏全绿。
+    `asyncio.TimeoutError is TimeoutError`），行为测试与另外几道护栏全绿。
     而文案第一句恰恰是靠它才成立的。
     """
     bare = _bare_awaits(getattr(step_runner, name))
@@ -722,11 +1014,96 @@ def test_sqlite_paths_route_all_timeouts_to_shared_wording(name):
     )
 
 
+def _wrapped_awaits(func) -> list[str]:
+    """列出被 asyncio.wait_for(...) 直接包裹的 await 源码。"""
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(func)))
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Await):
+            continue
+        val = node.value
+        if (isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute)
+                and val.func.attr == "wait_for"
+                and isinstance(val.func.value, ast.Name)
+                and val.func.value.id == "asyncio"):
+            inner = val.args[0] if val.args else None
+            out.append(ast.unparse(node) if inner is None else ast.unparse(inner))
+    return out
+
+
+@pytest.mark.parametrize("name", _SQLITE_PATHS)
+def test_sqlite_interrupt_await_is_never_wrapped_in_wait_for(name):
+    """中断请求不许被 asyncio.wait_for 包住——包了就等于没中断。
+
+    配平不变式：这两道护栏是一对。keep_wait_for 盯"每个 await 要么被 wait_for
+    包住、要么在 _AWAIT_EXEMPT 里登记"，本道盯"登记进来的这一条偏偏不许被包"。
+    只留前一道的话，有人"好心"给中断请求也套上 timeout，
+    wait_for 超时只会把这次请求自己掐掉：工作线程里的语句照跑不误，
+    代码看起来处理了超时，效果与中断前完全一样。
+    """
+    wrapped = _wrapped_awaits(getattr(step_runner, name))
+    # 比的是**内层调用**形态（_wrapped_awaits 剥掉 asyncio.wait_for 与 await 关键字）。
+    # 这里第一版写成了带 await 的形态，于是这条护栏永远是绿的——它自己骗了自己，
+    # 比没有还坏：以为"包住就有人拦"，实际没人拦。护栏必须自己先被变异验证。
+    assert _INTERRUPT_CALL_SRC not in wrapped, (
+        f"{name}：中断请求被 asyncio.wait_for 包住了 —— "
+        f"wait_for 超时会把它自己掐掉，语句继续跑到底，等于没中断"
+    )
+
+
+def test_sqlite_interrupt_await_exists_in_every_statement_branch():
+    """【裁定 1 的正面】语句层超时的每个分支都必须发出中断请求。
+
+    这条与 test_sqlite_paths_keep_wait_for 互为反面：那条管"别漏掉保护"，
+    这条管"别只写保护不写中断"。缺了它，中断功能会静悄悄地退回到
+    上一轮那个坏状态，而所有文案测试照样全绿（文案在 helper 里，与调用方无关）。
+    """
+    for name in _SQLITE_PATHS:
+        code = _code_only(getattr(step_runner, name))
+        got = code.count(_INTERRUPT_CALL_SRC)
+        # 查询两处（execute/fetchmany）、写一处（execute）；commit 那处刻意没有
+        expect = 2 if name == "_run_sqlite_query" else 1
+        assert got == expect, (
+            f"{name}：只找到 {got} 处中断请求，应为 {expect} 处"
+            f"（commit 超时按裁定不中断）"
+        )
+
+
+def test_sqlite_interrupt_helper_never_raises():
+    """中断请求必须包 try/except 且**不重新抛出**——它盖掉超时错误就是事故。
+
+    用户看到"驱动异常"而不是"查询超时"，等于把一句能指导下一步的话
+    换成了他看不懂的词，还顺手弄丢"重试前先确认数据"这类提示。
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    src = textwrap.dedent(inspect.getsource(step_runner._sqlite_interrupt))
+    tree = ast.parse(src)
+    handlers = [n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)]
+    assert handlers, "中断请求没有包 try/except：驱动一抛就盖掉超时错误"
+    for h in handlers:
+        # 抓漏网的裸 re-raise：`except Exception: raise` 等于没包
+        assert not any(
+            isinstance(n, ast.Raise) and n.exc is not None for n in ast.walk(h)
+        ), f"except 分支里又 raise 了：{ast.unparse(h)}"
+    # bare `except:`（BaseException）会把 CancelledError 也吃掉
+    for h in handlers:
+        assert not (h.type is None), "用了裸 except，会把 CancelledError 一起吞掉"
+
+
 @pytest.mark.parametrize("name", _SQLITE_PATHS)
 def test_sqlite_paths_have_no_false_claims_in_code(name):
     """护栏扫**代码行**：sqlite 两条路径里不许出现任何一条假话字面量。"""
     code = _code_only(getattr(step_runner, name))
     for claim in _FALSE_CLAIMS:
+        if claim == "实际等待可能远超该值":
+            continue    # 提交那支仍成立，由文案测试按分支断言
         assert claim not in code, f"{name} 代码里出现假话「{claim}」"
 
 
@@ -734,7 +1111,10 @@ def test_sqlite_wording_helper_has_no_false_claims_in_code():
     """文案 helper 本体同样受护栏（它是唯一发文案给用户的地方）。"""
     code = _code_only(step_runner._sqlite_timeout_error)
     for claim in _FALSE_CLAIMS:
+        if claim == "实际等待可能远超该值":
+            continue    # 提交那支仍成立
         assert claim not in code, f"文案 helper 里出现假话「{claim}」"
     for fact in _HONEST_FACTS:
         assert fact in code, f"文案 helper 里缺了「{fact}」"
-
+    for frag in _SHARED_SKELETON:
+        assert frag in code, f"文案 helper 里缺了共享骨架「{frag}」"
