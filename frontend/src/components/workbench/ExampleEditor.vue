@@ -520,11 +520,20 @@
     />
     <data-bank-drawer
       v-if="bankVisible"
-      ref="bankDrawerRef"
       v-model:visible="bankVisible"
       :readonly="readonly"
       :project-id="props.projectId || 0"
       @changed="loadBankOps"
+    />
+    <!-- 步骤行 ✏️ 专用：只开操作编辑弹窗，不连带开抽屉（2026-09-29 用户要求）。
+         常驻挂载，不用 v-if —— 弹窗内部要按打开动作拉数据源/重置表单，v-if 会让
+         每次开关都重建组件。与抽屉里的弹窗是同一个组件（BankOpDialog）。 -->
+    <bank-op-dialog
+      v-model="bankOpDialogVisible"
+      :project-id="props.projectId || 0"
+      :readonly="readonly"
+      :op="bankOpEditing"
+      @saved="loadBankOps"
     />
   </div>
 </template>
@@ -581,6 +590,7 @@ import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import SnippetMenu from './SnippetMenu.vue'
 import AiAssistDrawer from './AiAssistDrawer.vue'
 import DataBankDrawer from './DataBankDrawer.vue'
+import BankOpDialog from './BankOpDialog.vue'
 
 /**
  * 由 WorkbenchView provide 的手册打开器。
@@ -741,9 +751,10 @@ async function loadAiEnabled() {
 }
 onMounted(loadAiEnabled)
 const bankVisible = ref(false)
-/** 抽屉实例：前后置步骤里「点操作名进编辑」要用它定位到具体操作 */
-const bankDrawerRef = ref<InstanceType<typeof DataBankDrawer> | null>(null)
 const bankOps = ref<BankOperation[]>([])
+/** 步骤行 ✏️ 的弹窗状态：待编辑行 + 开关（与抽屉各自独立，互不牵连） */
+const bankOpDialogVisible = ref(false)
+const bankOpEditing = ref<BankOperation | null>(null)
 
 /** AI 未启用时跳项目设置 AI 配置 tab（新开页，保留当前编辑器状态） */
 function onGotoProjectAiSettings() {
@@ -846,12 +857,19 @@ function openBank() {
   loadBankOps()
 }
 
-/** 点操作名：开抽屉并直接落在该操作的编辑弹窗（只读访客不给进编辑） */
+/** 步骤行 ✏️：只开这一个操作的编辑弹窗，不开数据银行抽屉。
+ *  行数据取自 bankOps —— 那正是下拉的数据源，行上的 ✏️ 也只在该操作存在时出现，
+ *  取不到说明它刚被删（另一端并发），给个提示而不是静默无反应。 */
 function onEditStepOp(opId: number) {
   if (props.readonly) return
-  bankVisible.value = true
-  // 抽屉是 v-if 挂载的，置 true 后要等它 onMounted 跑完才能定位到操作
-  nextTick(() => bankDrawerRef.value?.openOpById(opId))
+  const row = (bankOps.value || []).find((o) => o.id === opId)
+  if (!row) {
+    ElMessage.warning(`操作 #${opId} 不存在或已被删除`)
+    loadBankOps()
+    return
+  }
+  bankOpEditing.value = row
+  bankOpDialogVisible.value = true
 }
 onMounted(loadBankOps)
 // REQ-025：带回放槽落地时自动打开试一试（一次性消费）

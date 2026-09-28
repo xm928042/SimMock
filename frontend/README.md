@@ -34,7 +34,9 @@ src/
                    client.ts（请求实例）
   components/
     workbench/    工作台组件：
-                   DataBankDrawer（数据银行：数据源 / 操作资产 / 变量 / AI 配置 Tab）
+                   DataBankDrawer（数据银行：操作资产 / 变量 Tab）
+                   BankOpDialog（操作编辑页：抽屉与前后置步骤行的 ✏️ 共用，
+                                 步骤行只开它、不开抽屉）
                    AiAssistDrawer（AI 模板助手）
                    TemplateEditor / ExampleEditor / TryRunner / FunctionLibrary /
                    ManualDrawer / DirectoryTree / KvEditor / RequestContextForm /

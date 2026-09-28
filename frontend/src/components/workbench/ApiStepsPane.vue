@@ -109,7 +109,7 @@
               title="已开启失败继续，点一下关闭"
               @click="toggleOptional(step)"
             ><el-icon><CircleCheckFilled /></el-icon></button>
-            <el-tooltip v-if="canEdit && opById(step.op_id)" content="编辑这个数据银行操作" placement="top">
+            <el-tooltip v-if="canEdit && opById(step.op_id)" content="编辑这个数据银行操作（只开编辑页，不开数据银行抽屉）" placement="top">
               <span>
                 <button
                   type="button"
@@ -222,7 +222,7 @@ const props = defineProps<{
   testingStepIdx?: number | null
 }>()
 
-/** manage-bank：开数据银行抽屉；edit-op：开抽屉并落在该操作的编辑弹窗；
+/** manage-bank：开数据银行抽屉；edit-op：只开该操作的编辑弹窗（不开抽屉）；
  *  test-step：试运行第 idx 步引用的操作（真实执行由父组件做，它有 projectId） */
 const emit = defineEmits<{
   (e: 'manage-bank'): void
