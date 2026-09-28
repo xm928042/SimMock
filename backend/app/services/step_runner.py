@@ -414,10 +414,14 @@ _SQL_LOAD_FILE_RE = re.compile(r"\bLOAD_FILE\s*\(", re.IGNORECASE)
 # A 纵深防御失效（安全向）：未闭合的引号曾被当成"字符串一直延伸到结尾"，于是
 #   SELECT * FROM t WHERE a=1'; DROP TABLE t --   剥出来的骨架是干净的
 #   SELECT * FROM t WHERE a=1，两道闸门都放行——**但实际送进驱动的是整串**。
-#   当前不可利用（pg 走扩展协议、mysql 未开 CLIENT_MULTI_STATEMENTS），可那是
-#   驱动的巧合，不是闸门的保证：哪天有人把 pg 换成 conn.execute()（简单协议，
-#   允许多语句）就立刻变成注入。闸门的职责就是这道保证，所以口径改成
-#   **fail closed**：未闭合 = 不知道后面是什么 = 拒（见 _reject_unterminated）。
+#   当时判"当前不可利用"，理由写的是"mysql 未开 CLIENT_MULTI_STATEMENTS"——
+#   **那条理由是错的**（2026-09-29 实测：aiomysql/pymysql 2.2.8 握手时
+#   client_flag 默认就带 CLIENT_MULTI_STATEMENTS，两个端口实测均为 True）。
+#   也就是说凡是能骗过闸门把 `;` 藏起来的绕过，都是**直接可利用**的注入，
+#   不需要额外条件。pg 侧当时靠"走扩展协议"侥幸挡住（换成 conn.execute()
+#   简单协议就会中招），那也是驱动的巧合，不是闸门的保证。闸门的职责就是这道
+#   保证，所以口径改成 **fail closed**：未闭合 = 不知道后面是什么 = 拒
+#   （见 _reject_unterminated）。
 #
 # B 数据正确性：占位替换曾对**原文**做正则替换，字符串字面量里的
 #   ':request.query.foo' 会被换成绑定值——用户要查的字面量被静默篡改。
@@ -524,9 +528,10 @@ def _lex_sql(sql: str, db_type: str | None = None) -> _Lexed:
             # 用真 MySQL 穷举 5760 条形态定位：当扫描器在反引号内也把 `\` 当转义时，
             # 它的跨度会 ⊋ MySQL 的跨度，于是 `` a=`x\` …; DROP TABLE t -- ` ``
             # 里的 `;` 被吞进"标识符"，骨架变干净、闸门放行，而真 MySQL 恰恰在
-            # 那个 `;` 处把语句切开（语句2 = DROP TABLE t）。当前不可利用
-            # （未开 CLIENT_MULTI_STATEMENTS ⇒ 1064），但那正是本文件要消灭的
-            # "虚的保证"，且它落在**默认方言**上（保存期 lint 与真实 mysql 执行）。
+            # 那个 `;` 处把语句切开（语句2 = DROP TABLE t）。它当时被记成"当前
+            # 不可利用（未开 CLIENT_MULTI_STATEMENTS ⇒ 1064）"——**那条理由是
+            # 错的**，见文件头 2026-09-29 的更正：该 flag 默认就是开的，所以这类
+            # 绕过是直接可利用的。这条现已修好（上面那个布尔条件），复测闸门拒。
             #
             # 为什么方向判据是"扫描器跨度 ⊆ 驱动跨度"：跨度 ⊋ 意味着扫描器把
             # 驱动会当成代码的东西藏了起来（误放）；跨度 ⊆ 只意味着扫描器多看见
