@@ -4,9 +4,72 @@
 按既有约定（`docs/superpowers/plans/2026-09-27-preview-unify.md`「纯函数测试怎么跑」）
 用 node 的类型剥离（`--experimental-strip-types`）直接 import **真实源文件**。
 
+## 跑法：一条命令
+
+```bash
+cd frontend
+npm test
+```
+
+CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
+`npm test` 依次跑下面 4 个脚本，任一条红则整条退出码非 0。
+想单跑某一个，就用「逐个跑法」里的命令。
+
+### 逐个跑法（以下四条都已实跑验证，退出码 0）
+
+```bash
+cd frontend
+
+# bankWriteGuard 的三个脚本需要 --import 那个解析钩子
+node --experimental-strip-types \
+  --import ./scripts/register-guard-hook.mjs \
+  scripts/bank-write-guard.placeholder.test.mts
+node --experimental-strip-types \
+  --import ./scripts/register-guard-hook.mjs \
+  scripts/bank-write-guard.parse.test.mts
+node --experimental-strip-types \
+  --import ./scripts/register-guard-hook.mjs \
+  scripts/bank-write-guard.table-name.test.mts
+
+# matchOps 那组不需要 hook（源文件零 import），被测源文件按脚本位置自动推算
+node --experimental-strip-types scripts/match-ops.test.mts
+```
+
+预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）与「全部通过」（matchOps），
+退出码都 0。当前基线 **31 + 30 + 50 + 53 = 164 条断言全过**（node v24）。
+基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
+（各自记着逐条断言清单，改代码时一定会看到的地方）。
+
+> **不要用 `--import 'data:text/javascript,...'` 那版写法**（2026-09-29 前本文件
+> 记的就是它）：它**跑不起来**，`ERR_INVALID_URL` 退出码 1、0 条断言被执行。
+> 原因是钩子注册写在 data: URL 里时，data: URL 没有 base，
+> `register("./scripts/…")` 这个相对路径**无法再解析**。
+> 改用 `register-guard-hook.mjs`：它用 `import.meta.url` 定位同目录的钩子文件，
+> 于是 `--import` 只接一个干净的相对路径。
+
+## node 版本要求
+
+`--experimental-strip-types` 在 **Node 22.6.0** 才存在（22.5.1 及以前是
+`bad option`，退出码 9）；**22.18.0 起类型剥离默认开启**，该 flag 变成 no-op
+（带不带都能跑）。所以：
+
+| Node | `--experimental-strip-types` | 带 flag | 不带 flag |
+|------|------------------------------|---------|-----------|
+| ≤ 18（**CI 原值**） | `bad option`，退出码 9 | ✗ 跑不了 | ✗ 跑不了 |
+| 22.5.1 | `bad option`，退出码 9 | ✗ | ✗ |
+| 22.6.0 – 22.17.x | 接受 | ✓ | ✗ `ERR_UNKNOWN_FILE_EXTENSION ".mts"` |
+| **≥ 22.18.0（含 24.x）** | 接受（no-op） | ✓ | ✓ |
+
+（2026-09-29 在 18.20.8 / 22.5.1 / 22.6.0 / 22.12.0 / 22.17.0 / 22.18.0 / 24.15.0
+上逐个实跑 `scripts/match-ops.test.mts` 得出，非查文档。）
+
+`package.json` 的 `engines.node` 记的是 `>=22.18.0`：取的是「flag 可省」那一侧的
+下界，这样即使将来 Node 取消该 flag，脚本仍然能跑。
+CI 固定用 `node-version: 24`（= 本地验证通过的版本线，类型剥离已默认开启）。
+
 ## 为什么放在这里而不是 /tmp
 
-`src/utils/matchOps.ts` 的头部写着「脚本本身不入仓」——那是 2026-09-27 的状态：
+`src/utils/matchOps.ts` 的头部曾写着「脚本本身不入仓」——那是 2026-09-27 的状态：
 脚本在 /tmp，一次清理或重启就归零，而断言清单是**这个文件唯一的防回归证据**。
 三个月后没人能回答「这条不变量到底钉了哪些串」。所以本目录的脚本**入库**，
 断言清单同时抄进被测源文件的头部注释（那边才是改代码时一定会看到的地方）。
@@ -14,35 +77,41 @@
 放在 `scripts/` 而不是 `src/`：`tsconfig.json` 的 `include` 只有 `src/**/*`，
 本目录**不在 vue-tsc 的编译范围**（`vue-tsc --noEmit` 验证过），也不会被 vite 打包。
 
-## 跑法
-
-```bash
-cd frontend
-node --experimental-strip-types \
-  --import 'data:text/javascript,import{register}from"node:module";register("./scripts/bank-write-guard-alias-hook.mjs")' \
-  scripts/bank-write-guard.placeholder.test.mts
-node --experimental-strip-types \
-  --import 'data:text/javascript,import{register}from"node:module";register("./scripts/bank-write-guard-alias-hook.mjs")' \
-  scripts/bank-write-guard.parse.test.mts
-# matchOps 那组不需要 hook（源文件零 import），只需告诉它源文件在哪：
-MATCHOPS_SRC="$PWD/src/utils/matchOps.ts" \
-  node --experimental-strip-types scripts/match-ops.test.mts
-```
-
-预期末行分别是 `N passed, 0 failed` 与「全部通过」，退出码都 0。
-基线见 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
-（各自记着断言清单，改代码时一定会看到的地方）。
-
 ## 那个 `--import` 是干什么的
 
 `bank-write-guard-alias-hook.mjs` 是 node 的解析钩子，替 vite 补三件事：
 `@/` 别名、无扩展名相对路径（`./client`）、以及变异副本写在仓库外时的
 `element-plus`。没有它，node 连 `bankWriteGuard.ts` 都 import 不进来。
 
-## 改这两个被测函数时
+`register-guard-hook.mjs` 只是它的 `--import` 入口（`--import` 只接受一个
+URL/路径，而钩子注册写在 data: URL 里时无法再解析相对路径，见上文）。
+
+## 变异验证（改坏源码，确认这里变红）
+
+四个脚本都支持用环境变量把被测源文件指到**仓库外**的副本，因此不必动工作区：
+
+| 环境变量 | 作用 | 适用脚本 |
+|---|---|---|
+| `BANK_WRITE_GUARD_SRC` | 被测 `bankWriteGuard.ts` 副本（绝对路径） | 三个 guard 脚本 |
+| `FE_SRC` | `@/` 别名根，默认 `<frontend>/src` | 同上（副本在仓库外时才需要） |
+| `MATCHOPS_SRC` | 被测 `matchOps.ts` 副本（绝对路径） | match-ops |
+
+```bash
+# 例：把 guessTableName 变异成恒返回「未知表」，table-name 脚本必须变红
+cp src/utils/bankWriteGuard.ts /tmp/mutant.ts   # 改坏它
+BANK_WRITE_GUARD_SRC=/tmp/mutant.ts \
+  node --experimental-strip-types --import ./scripts/register-guard-hook.mjs \
+  scripts/bank-write-guard.table-name.test.mts   # → 13 passed, 37 failed, exit 1
+```
+
+`bank-write-guard.table-name.test.mts` 的 **11 个变异体全部变红**（清单见该文件头）。
+其中一条是「把 `guessTableName` 恒返回『未知表』」——这正是 2026-09-27 之前
+114 条断言全都放过的那个变异（当时 3 个脚本里没有任何一条碰这个函数）。
+
+## 改这些被测函数时
 
 1. 先改源码，**不要改断言去迁就实现**——先判断是实现错还是断言错
-  （`bankWriteGuard.ts` 头部记录了一次教训：断言写反了，若照错误断言改代码
-  会漏问 `:request.path`，那是个完全合法的占位）
-2. 两条命令都要跑，退出码都要 0
+   （`bankWriteGuard.ts` 头部记录了一次教训：断言写反了，若照错误断言改代码
+   会漏问 `:request.path`，那是个完全合法的占位）
+2. `npm test` 退出码要 0
 3. 顺手做一次**变异验证**（把源码改坏，确认测试变红），把变异与失败数记进任务报告

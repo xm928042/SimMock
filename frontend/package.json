@@ -5,7 +5,11 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.placeholder.test.mts && node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.parse.test.mts && node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.table-name.test.mts && node --experimental-strip-types scripts/match-ops.test.mts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.0",

@@ -3,8 +3,9 @@
  *
  * 跑法：
  *   cd frontend && node --experimental-strip-types \
- *     --import 'data:text/javascript,import{register}from"node:module";register("./scripts/bank-write-guard-alias-hook.mjs")' \
+ *     --import ./scripts/register-guard-hook.mjs \
  *     scripts/bank-write-guard.parse.test.mts
+ *   # 或整组一起跑（CI 的 `npm test` 跑的就是这条）：cd frontend && npm test
  *   预期末行「N passed, 0 failed」，退出码 0。
  *
  * 这是"解析失败不静默吞"的承重处：这里放过什么，后面就会变成用户看不懂的

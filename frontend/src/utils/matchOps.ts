@@ -7,10 +7,13 @@
  * ============================ 改这个文件后必须重跑 ============================
  * 本仓库前端**没有测试运行器**（无 vitest/jest，为这一个文件引入测试框架是本末倒置），
  * 按既有约定（docs/superpowers/plans/2026-09-27-preview-unify.md「纯函数测试怎么跑」）
- * 用 node 的类型剥离跑 /tmp 下的 .mts 脚本。脚本本身不入仓，跑法与断言清单抄在这里：
+ * 用 node 的类型剥离跑 `frontend/scripts/match-ops.test.mts`（**已入库**：/tmp 会被清空，
+ * 而这份断言清单是本文件唯一的防回归证据；放在 scripts/ 不在 tsconfig 的 include 里，
+ * 不进 vue-tsc / vite，理由见 scripts/README.md）。
  *
- *   cd frontend && MATCHOPS_SRC="$PWD/src/utils/matchOps.ts" \
- *     node --experimental-strip-types /tmp/match_ops_test.mts
+ *   cd frontend && node --experimental-strip-types scripts/match-ops.test.mts
+ *   # 或整组一起跑（CI 的 `npm test` 跑的就是这条）：
+ *   cd frontend && npm test
  *
  * 预期输出末行「全部通过」，退出码 0。当前基线：**53 条断言全过**（node v24）。
  * 任何改动（加/删算子、改显隐判定、改占位符文案、改判定顺序）都必须重跑；

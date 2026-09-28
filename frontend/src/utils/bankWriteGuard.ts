@@ -22,13 +22,19 @@
  *   cd frontend && node --experimental-strip-types \
  *     --import ./scripts/register-guard-hook.mjs \
  *     scripts/bank-write-guard.parse.test.mts
+ *   cd frontend && node --experimental-strip-types \
+ *     --import ./scripts/register-guard-hook.mjs \
+ *     scripts/bank-write-guard.table-name.test.mts
+ *   # 或整组一起跑（CI 的 `npm test` 跑的就是这条）：
+ *   cd frontend && npm test
  *
  * 预期各自末行「N passed, 0 failed」，退出码 0。当前基线：
- * **31 + 30 = 61 条断言全过**（node v24）。`--import` 那行是 node 解析钩子，
+ * **31 + 30 + 50 = 111 条断言全过**（加上 matchOps 的 53 条，前端共 164 条），
+ * node v24。`--import` 那行是 node 解析钩子，
  * 替 vite 补 `@/` 别名与无扩展名相对路径——没有它连本文件都 import 不进来。
  * 红了先判断是实现错还是断言错——**不要改断言去迁就实现**。
  *
- * 断言清单（2 个脚本 / 61 条）：
+ * 断言清单（3 个脚本 / 111 条）：
  *
  * 1) mayHaveBindPlaceholder（31 条，5 组）
  *    · 必问（14 条）= 后端 sql_bind_placeholders **实测会命中**的串逐条点名：
@@ -55,6 +61,39 @@
  *      `0` 尤其危险（element-plus inputValidator 约定假值即放行，
  *      return true 就会把 0 当 ctx 发出去、被后端 pydantic 拒成 422）。
  *    · 非法类型（5 条）：null/undefined 视为不绑；0/123/true 不炸且按非对象挡下。
+ *
+ * 3) guessTableName（50 条 / scripts/bank-write-guard.table-name.test.mts）——
+ *    红框文案「该操作将写入表 X」的**唯一**输入源，而那句话本系列刚被改过：
+ *    2026-09-27 前本函数**零断言**（变异成恒返回「未知表」，另两个脚本 61 条 +
+ *    matchOps 53 条仍全绿）。分组：
+ *    · 写入动词（15 条）：update / delete from / insert into 三个分支；关键字与表名
+ *      之间是**空白**（换行、缩进都算）；关键字优先于 from 兜底（子查询里的 from、
+ *      `insert into dst select * from src` 都不得抢跑）；分号与前后置注释不影响。
+ *    · 引号与点分段（12 条）：`` `db`.`t` ``、`"db"."t"`、反引号+双引号混写、裸引号表名
+ *      ——**引号一律要剥掉**（红框给用户看，回显原样等于没做）；表名含下划线/数字。
+ *    · 猜不出（8 条）：`SELECT 1` / 空串 / 纯空白 → 「未知表」；`truncate` 与
+ *      `replace into` 都是 **MySQL 写操作**但动词不在白名单 → 「未知表」
+ *      （**安全降级不是错名**，钉住它免得有人随手加白名单把整条正则改坏）。
+ *    · 鲁棒性（5 条）：null/undefined/0/false/{} 一律不抛、返回「未知表」。
+ *      `{}` 这条是 2026-09-27 补断言时**当场变红**的（原本 `sql || ''` 放 truthy 的
+ *      非字符串过、炸在 s.match 上），已把实现改成 `String(sql ?? '')` 与本文件
+ *      另两个函数口径一致。**但要说清：这不是修线上崩溃**——后端 pydantic
+ *      （backend/app/schemas/bank.py:106）把 sql_text 声明成 `str | None`，
+ *      非字符串过不了后端校验，生产路径上到不了这里。改它是口径对齐 + 纵深防御：
+ *      哪天这个字段被放宽、或脏数据从非 pydantic 路径进来，红框那句兜底文案
+ *      抛异常会让整条红框连同行数预览一起消失，比说错表名更糟。
+ *    · 已知反例（5 条，其中 4 条是 **characterization 基线、不是期望行为**）：
+ *      关键字后面紧跟的 token 会被无脑当表名（`delete from where id=1` → `where`）、
+ *      字符串字面量里的动词会被当真。那几条 SQL 本身语法非法/是只读语句，走不到
+ *      红框；固化现状只为有人改这条正则时会被告知"这里的行为变过了"。三段表名截断
+ *      到两段则是 docstring **明写**的契约上限，不是反例。
+ *    · 红框整句（5 条）：**从本文件源码文本里**正则取出 confirmWriteRun 里
+ *      `ElMessageBox.confirm` 的模板串再渲染，逐字比对「有 WHERE / 无 WHERE /
+ *      猜不出表名」三种整句，外加"供值口仍是 ${guessTableName(sql)}"与
+ *      "5 种带引号形态的输出无引号残留"。**这里踩过一次坑**：第一版在本测试文件里
+ *      抄了一份模板串来渲染，于是把源码里的「该操作将写入表」改成「将写入到」后
+ *      `npm test` 仍 EXIT=0——假绿灯。改成读真源码才把"改文案"变成可失败的断言。
+ *    变异验证：11 个变异体（见测试文件头）—— **全部变红**，含两种改文案与换供值口。
  *
  * ============================ 改这个文件前先知道三件事 ============================
  * 1) **mayHaveBindPlaceholder 不是正确性依据**，只是"要不要问用户"的 UX 提示。
@@ -95,9 +134,17 @@ export function mayHaveBindPlaceholder(sql: string): boolean {
   return /:[A-Za-z_][A-Za-z0-9_]*\./.test(sql || '')
 }
 
-/** 从 SQL 里猜表名（点分段 `db`.`t` / db.t / t 整体吞掉）；猜不出给「未知表」 */
+/**
+ * 从 SQL 里猜表名（点分段 `db`.`t` / db.t / t 整体吞掉）；猜不出给「未知表」。
+ *
+ * `String(sql ?? '')` 而非 `sql || ''`：后者放 truthy 的非字符串（{}、[]）过，
+ * 然后炸在 s.match 上——而本文件另两个被测函数（mayHaveBindPlaceholder 的正则
+ * .test、parseRequestContextInput 的显式 String）都保证任何入参不抛。
+ * 三者口径必须一致：红框那句「该操作将写入表 X」是脏数据下唯一还能显示的兜底文案，
+ * 在这里抛异常会让整条红框连同行数预览一起消失，比说错表名更糟。
+ */
 export function guessTableName(sql: string): string {
-  const s = sql || ''
+  const s = String(sql ?? '')
   const seg = '[`"]?[\\w]+[`"]?(?:\\.[`"]?[\\w]+[`"]?)?'
   const m = s.match(new RegExp(`\\b(?:update|delete\\s+from|insert\\s+into)\\s+(${seg})`, 'i'))
     || s.match(new RegExp(`from\\s+(${seg})`, 'i'))

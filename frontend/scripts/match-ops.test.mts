@@ -1,16 +1,26 @@
 /**
- * matchOps.ts 纯函数边界测试（不入仓，仓库无前端测试运行器）
- * 跑法：
- *   cd frontend && MATCHOPS_SRC="$PWD/src/utils/matchOps.ts" node --experimental-strip-types scripts/match-ops.test.mts
+ * matchOps.ts 纯函数边界测试（已入库；仓库无前端测试运行器）
+ * 跑法（也抄在 src/utils/matchOps.ts 的文件头注释里，改代码时一定会看到）：
+ *   cd frontend && node --experimental-strip-types scripts/match-ops.test.mts
+ *   或整组一起跑（CI 跑的就是这条）：cd frontend && npm test
+ *   预期末行「全部通过」，退出码 0。
+ *
+ * 被测源文件默认按本文件位置推算出 src/utils/matchOps.ts，因此 `npm test` 不必
+ * 再往命令行塞环境变量；只有做变异验证（改坏源码、确认这里变红）时才需要
+ * MATCHOPS_SRC 指向仓库外的副本。
  *
  * 断言清单见 frontend/src/utils/matchOps.ts 文件头注释。
  */
+import { join, dirname } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const src = process.env.MATCHOPS_SRC
-if (!src) {
-  console.error('缺少环境变量 MATCHOPS_SRC（应指向 frontend/src/utils/matchOps.ts 的绝对路径）')
-  process.exit(2)
+// scripts/ 的上一级 = frontend/
+const FE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+if (!process.env.MATCHOPS_SRC) {
+  console.log('（未设 MATCHOPS_SRC，按脚本位置推算被测源文件）')
 }
+const src = process.env.MATCHOPS_SRC
+  || pathToFileURL(join(FE_ROOT, 'src', 'utils', 'matchOps.ts')).href
 
 type Opt = { label: string; value: string }
 type Mod = {
