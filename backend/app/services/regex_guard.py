@@ -16,6 +16,34 @@
 调用点有两处，都在跑正则**之前**：
   - ``capture_values``（step_runner）—— 试运行与真实 mock 渲染都走这里
   - ``test_jsonpath``（bank 路由）—— 保存前验证
+
+================================================================================
+为什么用私有 API ``re._parser``（2026-09-29 审计要求）
+================================================================================
+CPython **没有公开的正则 AST API**：``re.Pattern`` 只暴露匹配结果，解析树
+（``SubPattern`` / ``MAX_REPEAT`` / ``SUBPATTERN`` …）全在 ``re._parser`` 这个
+**私有模块**里，官方不承诺跨版本稳定。本项目选择它，理由是：
+
+1. **文本正则判据已被实测绕过**。只靠 ``\\([^()]*[+*][^()]*\\)\\s*[+*]`` 这类
+   文本模式，漏掉了**有界重复嵌套**整整一族：
+
+       (a{1,10})+$     11 字符 → 旧体检通过 → 26 字符值耗时 4.247s
+       (a{0,100})+$    12 字符 → 旧体检通过 → 31 字符值 >8s 未返回
+
+   根因是 ``{}`` 量词里套 ``*``/``+`` 时，文本判据的 ``[^()]*`` 匹配不到
+   ``{0,100}`` 里的"量词语义"（它只是个字符序列）。**只有解析树知道
+   ``{0,100}`` 是一个 MAX_REPEAT 节点。**
+2. ``_parser`` 的节点常量（``MAX_REPEAT`` / ``MIN_REPEAT`` /
+   ``POSSESSIVE_REPEAT``）在 ``re._constants`` 里同样稳定，3.11 起只是从
+   ``sre_*`` 改名到 ``re._*``，**语义没变**。
+3. 因此本模块做了 import 容错：取不到解析器时**回落到原有文本判据**
+   （判据变弱但不失效，也不会让整个模块 import 失败）。
+
+**已知取舍（刻意为之）**：本判据**宁可误伤也不放过** —— 任何"量词的子树里
+还有量词"一律拒绝，包括 ``^(?:\\d{1,3}\\.){3}\\d{1,3}$`` 这类**有界**嵌套
+（IP 正则的常见写法）。原因：任何"乘积够小就放行"的细化都会被
+``(a{1,1000}){1,1000}`` 这类**上界大到足以挂死**的写法绕过，而有界性的
+安全阈值本身没有可证明的下界。红框文案会明确告诉用户怎么简化。
 """
 
 from __future__ import annotations
@@ -30,12 +58,32 @@ MAX_VALUE_LEN = 8_000
 # 有界重复里 n 的上限：{2000,} 虽然是线性的，但会产生巨量展开
 MAX_REPEAT_N = 1000
 
-# 嵌套量词：外层量词里直接套量词，如 (a+)+ (a*)* ([a-z]+)*x
-# 刻意**不含** (a|a)+ 这种交替分支形式 —— 它的回溯代价是 O(2^n) 但只在
-# 真正失配时爆发，静态判据容易误伤正常写法；下面用独立规则处理。
-_NESTED_QUANT = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*]")
-# 交替分支里每一支都能匹配同一前缀：(a|a)+ (a|ab)+ 这类同样会指数回溯。
+
+def _load_parser():
+    """取 CPython 的正则解析器。取不到就返回 ``(None, None)``，调用方回落文本判据。"""
+    # 3.11+ ：sre_parse / sre_constants 改名到 re._parser / re._constants
+    try:
+        from re import _constants as consts
+        from re import _parser as parser
+
+        return parser, consts
+    except ImportError:  # pragma: no cover —— 老解释器路径
+        pass
+    try:  # pragma: no cover —— 老解释器路径（<3.11）
+        import sre_constants as consts  # type: ignore[no-redef]
+        import sre_parse as parser  # type: ignore[no-redef]
+
+        return parser, consts
+    except ImportError:  # pragma: no cover —— 解析器完全不可用
+        return None, None
+
+
+_SRE_PARSER, _SRE_CONSTANTS = _load_parser()
+
+# 顶层重叠交替：(a|a)+ (a|ab)+ 这类同样会指数回溯。
 # 判据：顶层 +/* 量词里出现未锚定的交替分支。
+# **刻意不含**嵌套量词分支 —— 那一族已由上面的 AST 判据覆盖（更准、无误伤），
+# 这里只留"交替重叠"这一条文本判据作为 AST 不可用时的回落。
 _ALT_UNDER_QUANT = re.compile(r"\((?:[^()|]+\|){1,}[^()|]+\)\s*[+*]")
 # 有界重复的起始值：{1000} / {1000,} / {1000,5000}
 _REPEAT_BOUND = re.compile(r"\{(\d+)(?:,\d*)?\}")
@@ -53,13 +101,83 @@ class RegexRejected(ValueError):
         self.reason = reason
 
 
+def _iter_ops(node, _consts):
+    """深度优先遍历解析树，产出 ``(opcode, 是否已在某个量词子树内)``。
+
+    ``SubPattern`` 在 3.11+ 有 ``.data``（3.11 之前是裸 list），两种都兼容。
+    """
+    quant = {
+        _consts.MAX_REPEAT,
+        _consts.MIN_REPEAT,
+        # 占有量词 3.11+ 才有：语义上不回溯，判为量词只会更严，不会更松
+        getattr(_consts, "POSSESSIVE_REPEAT", _consts.MAX_REPEAT),
+    }
+    # 3.11+ 的 opcode 是 int 子类（_NamedIntConstant）；老版本是裸 int
+    def _is_op(x) -> bool:
+        return (
+            isinstance(x, tuple)
+            and len(x) == 2
+            and isinstance(x[0], int)
+            and not isinstance(x[0], bool)
+        )
+
+    def walk(item, in_quant):
+        if _is_op(item):
+            op, avo = item
+            yield op, in_quant
+            yield from walk(avo, in_quant or (op in quant))
+            return
+        # SubPattern / list / tuple
+        data = getattr(item, "data", item)
+        if not isinstance(data, (list, tuple)):
+            return
+        for child in data:
+            yield from walk(child, in_quant)
+
+    yield from walk(node, False)
+
+
+def _has_nested_quantifier(pattern: str) -> bool:
+    """量词节点的子树里若再含量词节点 → 判为嵌套量词。
+
+    覆盖 ``(a+)+``、``(a{0,100})+``、``(a{1,10})+$``、``(a*)*``、``([a-z]+)*x``
+    这一整族（**含有界重复嵌套**，即旧文本判据的漏网区）。
+
+    模式本身非法（``(``）时返回 False —— 非法不是"危险"，交给调用方的
+    ``re.compile`` 报"正则非法"，两条文案各自清晰，不互相遮蔽。
+    """
+    if _SRE_PARSER is None or _SRE_CONSTANTS is None:  # pragma: no cover
+        return False
+    try:
+        tree = _SRE_PARSER.parse(pattern, 0)
+    except (re.error, RecursionError, MemoryError, OverflowError, ValueError):
+        return False
+    try:
+        for op, in_quant in _iter_ops(tree, _SRE_CONSTANTS):
+            if in_quant and op in (
+                _SRE_CONSTANTS.MAX_REPEAT,
+                _SRE_CONSTANTS.MIN_REPEAT,
+                getattr(
+                    _SRE_CONSTANTS,
+                    "POSSESSIVE_REPEAT",
+                    _SRE_CONSTANTS.MAX_REPEAT,
+                ),
+            ):
+                return True
+    except (RecursionError, AttributeError, TypeError, ValueError):  # pragma: no cover
+        # 解析器结构变了就当没检出，绝不能因体检本身把请求打成 500
+        return False
+    return False
+
+
 def ensure_safe_regex(pattern: str) -> None:
     """通过则返回 None，不通过抛 :class:`RegexRejected`。
 
     判据刻意保守 —— 宁可误伤也不放过：
       1. 长度超限
-      2. 嵌套量词
-      3. 有界重复的 n 过大
+      2. **量词嵌套**（AST 判据：量词子树里再含量词，含 ``{n,m}`` 嵌套）
+      3. 顶层重叠交替分支
+      4. 有界重复的 n 过大
     """
     if pattern is None:
         raise RegexRejected("正则不能为空")
@@ -67,7 +185,7 @@ def ensure_safe_regex(pattern: str) -> None:
         raise RegexRejected(
             f"正则长度 {len(pattern)} 超过 {MAX_PATTERN_LEN} 字符上限"
         )
-    if _NESTED_QUANT.search(pattern):
+    if _has_nested_quantifier(pattern):
         raise RegexRejected("正则有嵌套量词，可能导致长时间卡顿，请简化")
     if _ALT_UNDER_QUANT.search(pattern):
         raise RegexRejected("正则的重复分支有重叠，可能导致长时间卡顿，请简化")

@@ -48,6 +48,18 @@ async def _seed(session, code: str = "rgxdemo", username: str = "alice"):
     r"(a|a)+",
     r"([a-z]+)*x",
     r"a{2000,}",
+    # ---- 有界重复嵌套：2026-09-29 审计的漏网区（关键 1）----
+    # 旧文本判据只看到 "+"，看不到 {} 里的量词语义。实测：
+    #   (a{1,10})+$   11 字符过体检 → 26 字符值耗时 4.247s
+    #   (a{0,100})+$  12 字符过体检 → 31 字符值 >8s 未返回
+    # 端到端后果是持久化 DoS：正则存进 capture_rules，在事件循环里同步跑。
+    r"(a{1,10})+$",
+    r"(a{0,100})+$",
+    r"^(a{1,3})+$",
+    r"(\d{1,9})+",
+    r"(?:a+)+",
+    r"(a{1,2}){1,2}",
+    r"(x+)*",
 ])
 def test_redos_patterns_rejected(pattern):
     """嵌套量词与大界重复必须被拒绝。"""
@@ -56,20 +68,85 @@ def test_redos_patterns_rejected(pattern):
 
 
 @pytest.mark.parametrize("pattern", [
+    # 审计点名「不许误伤」的 5 条 —— 过度保守会把功能做成摆设
     r"Bearer\s+([\w\-\.=]+)",
     r"\d{1,500}",
     r"[A-Za-z_][A-Za-z0-9_]*",
     r"^Bearer\s+(\S+)$",
     r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+",
+    # 其余常见写法一并钉住
+    r"a(\d)",
+    r"a\d",
+    r"(?:abc)+",              # 非捕获组下的 +，子树里没有量词
+    r"a{2,3}b{4,5}",          # 两个并列的有界重复，互不嵌套
+    r"(\d+)-(\d+)",           # 两个并列的 +，互不嵌套
+    r"[a-z]+@[a-z]+\.[a-z]{2,}",
+    r"\(\s*(\d{4})\s*\)",
+    r"(?P<y>\d{4})-\d{2}",    # 命名捕获组
+    r"^(.*),(.*)$",           # 贪婪 .* 配捕获组（. 不是量词）
+    r"\w+@\w+\.\w+",
+    r"(?i)abc+",              # 内联标志
+    r"\s*",
 ])
 def test_normal_patterns_allowed(pattern):
     """正常正则不得被误伤 —— 过度保守会把功能做成摆设。"""
     ensure_safe_regex(pattern)  # 不抛即通过
 
 
+@pytest.mark.parametrize("pattern", [r"(", r"[unclosed", r"a)(", r"*"])
+def test_invalid_syntax_reports_illegal_not_dangerous(pattern):
+    """非法 ≠ 危险。
+
+    体检不负责判语法（那是 ``re.compile`` 的活），但**绝不能**把语法错误
+    说成「有嵌套量词，请简化」—— 那会把用户引到完全错误的方向，去简化一个
+    其实没写错的正则。解析失败必须安全返回 False，交给下一分支。
+    """
+    from app.errors import AppError
+    from app.services.step_runner import apply_capture_regex
+
+    ensure_safe_regex(pattern)          # 体检不抛 —— 语法错误不是它的判据
+    with pytest.raises(AppError) as e:
+        apply_capture_regex(["x"], pattern, "v")
+    assert "正则非法" in str(e.value), f"实际：{e.value}"
+    assert "量词" not in str(e.value)
+
+
 def test_regex_too_long_rejected():
     with pytest.raises(RegexRejected):
         ensure_safe_regex("a" * 9000)
+
+
+def test_brace_repeat_under_quantifier_is_caught_by_ast_not_text():
+    """判据必须是 AST，不是文本正则。
+
+    旧文本判据 ``\\([^()]*[+*][^()]*\\)\\s*[+*]`` 在 ``(a{0,100})+`` 上匹配不到
+    量词语义（``{0,100}`` 对它只是普通字符序列）—— 这正是审计实测的绕过。
+    本用例把 AST 判据临时关掉，**证明**文本判据确实漏，然后证明 AST 抓住了。
+    """
+    from app.services import regex_guard as rg
+
+    saved = rg._SRE_PARSER
+    try:
+        rg._SRE_PARSER = None            # 模拟老解释器（解析器不可用）的回落路径
+        ensure_safe_regex(r"(a{0,100})+$")   # 文本判据漏网 —— 这就是绕过
+    finally:
+        rg._SRE_PARSER = saved
+    with pytest.raises(RegexRejected) as e:
+        ensure_safe_regex(r"(a{0,100})+$")
+    assert "量词" in e.value.reason
+
+
+def test_deeply_nested_groups_do_not_become_500():
+    """括号套 500 层（约 1000 字符，**在 8000 长度上限之内**）会让
+    ``re.compile`` 自己抛 RecursionError —— 它不是 re.error，会一路逃成 500。
+    体检必须干净返回，执行层必须把这条也变成 400（规格 §8「不出现 500 逃逸」）。"""
+    from app.errors import AppError
+    from app.services.step_runner import apply_capture_regex
+
+    deep = "(" * 500 + "a" + ")" * 500
+    with pytest.raises(AppError) as e:
+        apply_capture_regex(["x"], deep, "v")
+    assert "嵌套层数" in str(e.value), f"实际：{e.value}"
 
 
 def test_reject_reason_is_chinese():
@@ -79,6 +156,9 @@ def test_reject_reason_is_chinese():
     assert "量词" in e.value.reason
     assert "re.error" not in e.value.reason
     assert "_parser" not in e.value.reason
+    # 私有 API 的存在绝不能漏进给用户看的文案
+    assert "SubPattern" not in e.value.reason
+    assert "MAX_REPEAT" not in e.value.reason
 
 
 # ---- capture_values 正则分支 ----

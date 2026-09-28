@@ -1078,6 +1078,14 @@ def apply_capture_regex(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则非法：{str(pattern)[:80]}（{str(e)[:80]}）",
         )
+    except RecursionError:
+        # 括号套 500 层（约 1000 字符，**在 8000 长度上限之内**）会让
+        # re.compile 自己爆栈 —— 它不是 re.error，会一路逃成 500。
+        # 走同一条"非法"分支，规格 §8 的「不出现 500 逃逸」才成立。
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{prefix} 的正则嵌套层数过深，无法编译，请简化后重试",
+        )
     out: list[Any] = []
     for v in values:
         if not isinstance(v, str):
