@@ -123,8 +123,39 @@ def normalize_db_type(db_type: str | None) -> str:
 # :request.body.user.id / :request.path / :request.method
 # 后置步骤扩展（0037）：:response.status / :response.body.<path>，输入为
 # 已渲染响应的状态码与 body（文本超 4KB 截断，调用方负责裁剪）。
-_BIND_RE = re.compile(r":request\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
-_BIND_RESPONSE_RE = re.compile(r":response\.([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_@-]+)*)")
+#
+# 段名类为什么是"排除式"（2026-09-28 修，缺陷：静默损坏 SQL）：
+# 原来是枚举式白名单（首段 [A-Za-z_]、后续段 [A-Za-z0-9_@-]），漏掉的字符一律
+# 造成**部分匹配**——匹配成功但只覆盖了占位符的一部分，尾巴留在 SQL 文本里
+# 拼进下一条语句。
+# 最致命的一例是 :request.path.用户ID（ctx.path=/u/42）→ 拼出
+#   SQL='a=%(rb0)s.用户ID'  binds={'rb0': '/u/42'}
+# 查询照跑、WHERE 被改成 a='/u/42.用户ID'，**不报任何错**：不是 500，是给错
+# 结果（可能匹配错行或返回空集，用户什么都看不到）。非 ASCII 只是最容易触发的
+# 形态，任何不在旧白名单里的字符都同样会造成部分匹配。
+# 现在改成"除停止字符外一律吞进名字"：吞进去的名字会让 _sub/_sub_response 落到
+# else 分支，拿到一条**点名完整占位符**的 400（fail closed），而不是 500 或
+# 静默损坏。停止字符 = 全部空白（含 NBSP/全角空格）+ 全部 ASCII 标点，例外三
+# 个：`.` 是段分隔符（同一段名里本来就有）、`-` 与 `@` 是合法名字字符
+# （headers 里 x-token / x@token）。
+# 空白与标点必停的理由：它们是 SQL 的词边界，吞下去会把 AND / 逗号 / 引号
+# 一起吞进名字，正常的一行 SQL 就会被误判成不认识的占位符。
+# 段名用 `*` 而不是 `+`：`:request.`（后面没名字）或 `:request.query.`（尾点
+# 无段名）也要匹配上，才能落到 else 报 400，而不是把残缺尾巴留给驱动报错 500。
+# 单个否定字符类、不嵌套量词：既没有回溯面，也让"绝不部分匹配"这条不变量
+# 在构造上就成立（名字 = 到下一个停止字符为止的整段）。
+# `-` 不停的代价（保留旧行为，未修）：pg 的 JSON 操作符 `->>` / `->` 紧跟占位符
+# 时（`j=:request.body.j->>'k'`）会把尾随的 `-` 吞进段名，报 400 点名
+# `:request.body.j-`；在 `->` 前加一个空格即可（实测 `j=:request.body.j ->>'k'`
+# 正常绑成 `$1`）。这是**改动前就有的**行为（实测旧正则同样报
+# `:request.query.n-`），修它要靠"哪个字符在段首/段中"这类上下文判定，与本次
+# 的部分匹配根因无关，留在本轮之外。
+# 反斜杠在原始字符串里写两个（\\）：只写一个会被当成 `]` 的转义，等于把反斜杠
+# 从停止集里漏掉（第一版就是这么错的，被 tests 里独立抄的停止集当场抓到）。
+_BIND_SEG_STOP_PUNCT = r"""!"#$%&'()*+,/:;<=>?[\]\\^`{|}~"""
+_BIND_SEG = rf"[^\s{_BIND_SEG_STOP_PUNCT}]"
+_BIND_RE = re.compile(rf":request\.({_BIND_SEG}*)")
+_BIND_RESPONSE_RE = re.compile(rf":response\.({_BIND_SEG}*)")
 
 
 def sql_bind_placeholders(sql: str) -> list[str]:
@@ -136,6 +167,10 @@ def sql_bind_placeholders(sql: str) -> list[str]:
 
     返回值带前导冒号，与作者写在 SQL 里的原文逐字一致——要拿去拼错误
     文案或日志时不必再补，读者也能直接拿去搜原文定位。
+
+    段名可以是任意非空白非标点字符（见 _BIND_SEG_STOP_PUNCT），所以清单里
+    会出现中文/emoji 段名（`:request.path.用户ID`）——这是**正确**的：
+    截断成 `:request.path` 才是错的（行数预览会指向另一个占位符）。
     """
     names: list[str] = []
     for rx, prefix in ((_BIND_RE, "request"), (_BIND_RESPONSE_RE, "response")):
