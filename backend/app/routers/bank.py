@@ -32,6 +32,7 @@ from app.schemas.bank import (
     DataSourceRead,
     DataSourceUpdate,
     OperationCreate,
+    OperationPreviewRequest,
     OperationRead,
     OperationRunResult,
     OperationUpdate,
@@ -563,6 +564,123 @@ async def run_operation(
         result = await run_http_request(op)
     capture = capture_values(result, op.capture_rules)
     return OperationRunResult(op_type=op.op_type, result=result, capture=capture)
+
+
+class PreviewResult(OperationRunResult):
+    """草稿试运行结果。写操作在确认前只带计数，不带 result。"""
+
+    need_confirm: bool = False
+    affected_rows: int | None = None
+    count_unavailable: bool = False
+    confirm_token: str | None = None
+
+
+@router.post(
+    "/projects/{project_id}/bank-operations/preview",
+    response_model=PreviewResult,
+)
+async def preview_operation(
+    project: ProjectWriteDep,   # ← require_member_strict，理由见 docstring
+    session: SessionDep, user: UserDep,
+    body: OperationPreviewRequest,
+) -> PreviewResult:
+    """草稿试运行：跑未保存的操作，不落库、不产生脏记录。
+
+    权限用 ProjectWriteDep（require_member_strict）而非 ProjectDep：
+    run_operation 的权限模型建立在「只能跑别人已审核过的操作」这个前提上，
+    而 preview 跑的是**调用方自拟的 SQL** —— 前提不成立。再加上
+    check_datasource_access 对自建源（preset_id is None）直接放行
+    （step_runner.py:2039-2041），用 ProjectDep 就等于给公开项目访客
+    「对整个库结构做 ad-hoc 读」的能力（`SELECT password FROM users` 能过
+    只读闸门）。原 run_operation 保持 ProjectDep 不变。
+
+    守卫次序与 run_operation 逐项一致，且**授权必须在占位检查之前** ——
+    见下面两处注释。
+    """
+    from app.services import confirm_token as _ct
+    from app.services.step_runner import execute_operation, run_operation_fields
+
+    op_fields = run_operation_fields(
+        op_type=body.op_type,
+        datasource_id=body.datasource_id,
+        sql_text=body.sql_text,
+        http_method=body.http_method,
+        http_url=body.http_url,
+        http_headers=body.http_headers,
+        http_body=body.http_body,
+        timeout_ms=body.timeout_ms,
+        max_rows=body.max_rows,
+        is_write=body.is_write,
+        op_name=body.op_name,
+    )
+    rules = [r.model_dump() for r in (body.capture_rules or [])]
+
+    # ================= 写操作：先计数，凭票才执行 =================
+    if body.op_type == "db_query" and body.is_write:
+        if body.datasource_id is None:
+            raise AppError(ErrorCode.BAD_REQUEST, "请先选择数据源")
+        # 授权在占位检查之前（位置承重，见 _require_binds 的 docstring）
+        ds = await _get_project_datasource(session, project, body.datasource_id)
+        await check_datasource_access(session, project, ds, user)
+        ds = await resolve_datasource(session, ds)
+        if getattr(ds, "preset_id", None) is not None:
+            raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
+        _require_binds(body.sql_text or "", body.request_ctx or None)
+
+        if body.confirm_write and body.confirm_token:
+            # 凭票执行：token 绑定 SQL 摘要 + 过期 + 一次性消费
+            ok, why = _ct.verify(body.confirm_token, body.sql_text or "")
+            if not ok:
+                raise AppError(ErrorCode.CONFLICT, f"确认失败：{why}")
+            result: Any = await execute_operation(
+                op_fields, ds, body.request_ctx or None)
+            return PreviewResult(
+                op_type=body.op_type, result=result,
+                capture=capture_values(result, rules), need_confirm=False)
+
+        # 首次：只计数，绝不执行
+        try:
+            count_sql, clamp = derive_count_sql(body.sql_text or "")
+            cnt = await run_db_query(
+                ds, count_sql, body.timeout_ms, 1, body.request_ctx or None)
+            rows = cnt.get("rows") or []
+            n = int(list(rows[0].values())[0]) if rows else 0
+            if clamp is not None:
+                n = min(n, clamp)
+            return PreviewResult(
+                op_type=body.op_type, result=None, capture={},
+                need_confirm=True, affected_rows=n, count_unavailable=False,
+                confirm_token=_ct.issue(body.sql_text or ""))
+        except AppError:
+            # INSERT / 多表 UPDATE 等语句计数不了（derive_count_sql 直接 400）。
+            # 不能因此让整个 preview 失败 —— 那等于草稿 INSERT 永远试运行不了。
+            # 沿用 bankWriteGuard 的「未知」红框文案。
+            return PreviewResult(
+                op_type=body.op_type, result=None, capture={},
+                need_confirm=True, affected_rows=None, count_unavailable=True,
+                confirm_token=_ct.issue(body.sql_text or ""))
+
+    # ================= 只读 db / http：直接执行 =================
+    datasource = None
+    if body.op_type == "db_query":
+        if body.datasource_id is None:
+            raise AppError(ErrorCode.BAD_REQUEST, "请先选择数据源")
+        if not body.sql_text or not body.sql_text.strip():
+            raise AppError(ErrorCode.BAD_REQUEST, "请先填写 SQL")
+        ds = await _get_project_datasource(session, project, body.datasource_id)
+        # ↓ 授权在占位检查之前。bank.py:_require_binds 的 docstring 写着
+        #   「位置承重：必须排在授权 403 / 写守卫 400 之后——未授权调用方不该
+        #   从错误文案里读出'这条 SQL 缺哪个占位'（信息泄露）」。
+        await check_datasource_access(session, project, ds, user)
+        datasource = await resolve_datasource(session, ds)
+        _require_binds(body.sql_text, body.request_ctx or None)
+    else:
+        if not body.http_url or not body.http_url.strip():
+            raise AppError(ErrorCode.BAD_REQUEST, "请先填写 URL")
+
+    result = await execute_operation(op_fields, datasource, body.request_ctx or None)
+    return PreviewResult(
+        op_type=body.op_type, result=result, capture=capture_values(result, rules))
 
 
 class OpCountRequest(BaseModel):
