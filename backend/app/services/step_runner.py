@@ -191,6 +191,16 @@ def sql_bind_placeholders(sql: str) -> list[str]:
     sql = sql or ""
     lex = _lex_sql(sql)
     names: list[str] = []
+    # 未闭合**不在这里拒**（2026-09-28 复审 M-4 复核确认可利用性为 0）：本函数
+    # 的调用方后面都紧跟真闸门 —— bank.py 的 _require_binds 之后是
+    # run_db_query / run_db_write（走 validate_*_sql → _gate_skeleton），
+    # derive_count_sql 内部先过 validate_write_sql。更要紧的是**在这里抛会改掉
+    # 既有契约**：本函数的调用方是"要不要问用户参数"的 UX 提示
+    # （_require_binds），对未闭合的 SQL 给一句"需提供请求上下文"，比闸门随后
+    # 给的"未闭合引号（第 N 行第 M 列）"更难排查。
+    # "调用方后面必有真闸门"这个依赖由
+    # test_placeholder_listing_survives_unterminated 钉住：它把
+    # "清单不抛 + 未闭合的 SQL 随后必被闸门 400"作为可观测事实验一遍。
     for rx, prefix in ((_BIND_RE, "request"), (_BIND_RESPONSE_RE, "response")):
         for m, whole in _iter_code_matches(rx, sql, lex):
             if not whole:
@@ -403,6 +413,25 @@ def _is_line_comment_start(sql: str, i: int) -> bool:
     return nxt == "" or nxt in " \t\n\r\v\f"
 
 
+# 三个会送 SQL 给驱动的出口（fail-closed 的实际范围，2026-09-28 复审 M-4 更正
+# 上一轮"唯一出口"的自陈——当时列了 6 个 `_lex_sql` 消费点，其中 3 个确实拒，
+# 另 3 个（sql_bind_placeholders / sql_residual_placeholders / _scan_top_level）
+# 不拒。现口径：
+#   · 三个送驱动的出口**全部**过 _reject_unterminated：
+#       1) _gate_skeleton（只读闸门 / 写闸门 / run_db_write 的派发判定）
+#       2) bind_sql_params（第一遍）
+#       3) bind_sql_params（第二遍，替换物重扫）
+#   · 另外三处不拒，各有理由（都在各自函数旁写明）：
+#       sql_residual_placeholders —— **已改为拒**（它返回的 [] 曾是同一形状的
+#         哨兵，与本文件"不采用哨兵"的口径自相矛盾；见其 docstring）
+#       sql_bind_placeholders —— 不拒：调用方后面必有真闸门，且抛错会把
+#         "要不要问参数"的 UX 提示换成更难排查的未闭合文案
+#       _scan_top_level —— 不拒：唯一调用方 derive_count_sql 第一行就是
+#         validate_write_sql
+#
+# 送驱动出口清单（改动时请对着核一遍，别只看"有没有调 _reject_unterminated"：
+# 真正的判据是"这条 SQL 会不会被交给驱动"）：
+
 def _is_pg_escape_string(sql: str, i: int) -> bool:
     """`i` 处的单引号是不是 pg 的 E'...' 显式转义串的起始引号。
 
@@ -446,7 +475,21 @@ def _lex_sql(sql: str, db_type: str | None = None) -> _Lexed:
             if i > code_start:
                 spans.append((code_start, i))
             # 双写即转义（'' / "" / ``）：MySQL 实测 `a``b` 是**一个**标识符 a`b
-            esc = mysql_quirks or (
+            #
+            # 反斜杠在**反引号里不是**转义（MySQL 实测 `a\`b` → 1064；反引号里
+            # 只有双写才是转义）。这条是"误放"方向的单点修复，2026-09-28 复审
+            # 用真 MySQL 穷举 5760 条形态定位：当扫描器在反引号内也把 `\` 当转义时，
+            # 它的跨度会 ⊋ MySQL 的跨度，于是 `` a=`x\` …; DROP TABLE t -- ` ``
+            # 里的 `;` 被吞进"标识符"，骨架变干净、闸门放行，而真 MySQL 恰恰在
+            # 那个 `;` 处把语句切开（语句2 = DROP TABLE t）。当前不可利用
+            # （未开 CLIENT_MULTI_STATEMENTS ⇒ 1064），但那正是本文件要消灭的
+            # "虚的保证"，且它落在**默认方言**上（保存期 lint 与真实 mysql 执行）。
+            #
+            # 为什么方向判据是"扫描器跨度 ⊆ 驱动跨度"：跨度 ⊋ 意味着扫描器把
+            # 驱动会当成代码的东西藏了起来（误放）；跨度 ⊆ 只意味着扫描器多看见
+            # 一些代码（误拒，fail closed 那侧）。sqlite/pg 口径本来就不开反斜杠
+            # 转义，所以它们天然落在 ⊆ 那一侧。
+            esc = (ch != "`" and mysql_quirks) or (
                 db_type == "postgres" and ch == "'" and _is_pg_escape_string(sql, i)
             )
             i += 1
@@ -598,10 +641,22 @@ _RESID_RE = re.compile(
 _RESID_KNOWN_HEADS = frozenset({"request", "response"})
 # `:memory:` 是 sqlite 的内存库标记（不是占位符）；`::` 是强转，已被负向
 # 断言 (?<![:\w$]) 排除掉第一个冒号，剩下的第二个冒号同理被排除。
+#
+# rb 形态（`:rb0` …）是 bind_sql_params **自己**在 sqlite 口径下发出的参数名。
+# 本规则不得用于已绑定的 SQL（见 sql_residual_placeholders 的 docstring），
+# 但仍豁免：万一将来"gate → bind → 再 gate"那种重构真的发生（2026-09-28 复审
+# M-5 点出的方向），sqlite 写入路径不会因此整条报废。这里豁免不是为了让规则
+# "看起来完备"，而是因为 rb 形态是我们**自己**产出的、不可能来自用户输入 ——
+# 与 `:memory:` 同属"不是占位符"这一类。`rb` 后必须紧跟数字，所以用户自己写的
+# `:ruby` / `:rb` 仍然被拒（豁免不能放宽过头，见
+# test_residual_allows_our_own_bound_placeholder_names）。
 _RESID_ALLOWED_EXACT = frozenset({":memory"})
+_RESID_ALLOWED_PREFIXES = "rb"
 
 
-def sql_residual_placeholders(sql: str, db_type: str | None = None) -> list[str]:
+def sql_residual_placeholders(
+    sql: str, db_type: str | None = None, gate: str = "只读 SQL 闸门拒绝",
+) -> list[str]:
     """列出 SQL 里**没人绑**的冒号占位符（`:userId` / `:变量名` / `:Vars.x`）。
 
     为什么要它（上一轮留到本轮）：这些写法原先原样发给驱动，换一个语焉不详的
@@ -612,16 +667,32 @@ def sql_residual_placeholders(sql: str, db_type: str | None = None) -> list[str]
        实测 20 条向量 0 误报 0 漏报（见 tests 里
        test_residual_rule_agrees_with_hand_verified_vectors）。
     2. "误报代价高" —— 仍然成立，所以这里的判据是穷举各方言真带冒号的语法
-       形态（pg 数组切片三种、sqlite 具名参数、时间区间字面量、强转），
+       形态（pg 数组切片三种、时间区间字面量、强转 `::`、`:memory:`），
        而不是几个挑选用例。
+    3. sqlite 的**原生具名参数**（`= :name`）是**有意**按残留占位拒掉的，
+       不是"被保住"（2026-09-28 复审 I-2 更正上一轮的错误陈述）：sqlite 原生
+       具名参数名是 `_emit` 自己发出的 `:rb0`，用户的 `:name` 永远不会被绑上，
+       放行只会换一个更看不懂的驱动错。由 `_RESID_ALLOWED_PREFIXES` 只豁免
+       `rbN` 形态这一点说明白边界在哪里。
 
     保守只报、不改语义：本函数**只**用于闸门点名，不参与任何替换。宁可漏报
     （漏报的结局仍是 500，与改前一致）也不误报（误报会把一次正常写入拦成 400）。
+
+    **不得用于已绑定的 SQL**（2026-09-28 复审 M-5）：sqlite 口径下本函数自己
+    的产物 `:rb0`（见 _emit）会被这条规则判为残留。所以调用顺序必须是
+    闸门 → 绑定，不能反过来。"gate 之后再 gate 一次"那种重构一改就整条 sqlite
+    写入路径报废——所以除了这条注释，_RESID_ALLOWED_EXACT 里也留着 rb 形态的
+    兜底豁免（见 test_residual_allows_our_own_bound_placeholder_names）。
     """
     sql = sql or ""
     lex = _lex_sql(sql, db_type)
     if lex.unterminated is not None:
-        return []   # 未闭合由闸门另一路 400 处理（带行列号），这里不重复报
+        # 未闭合时**不能**"当作没有残留"（返回 []）：那是一个让调用方以为
+        # "这条 SQL 我全看清了"的返回值，而实际上后半段根本没被解析。上一轮
+        # 把"返回哨兵"说成是不采用的做法，却在**这一处**留了同一形状
+        # （2026-09-28 复审 M-4）。显式交给同一个出口拒。
+        _reject_unterminated(sql, lex, gate=gate)
+        return []   # pragma: no cover —— _reject_unterminated 一定抛
     hits: list[str] = []
     for start, end in lex.code_spans:
         for m in _RESID_RE.finditer(sql, start, end):
@@ -631,7 +702,11 @@ def sql_residual_placeholders(sql: str, db_type: str | None = None) -> list[str]
                 continue
             if name.split(".")[0] in _RESID_KNOWN_HEADS:
                 continue   # 这是我们支持的占位符（绑没绑上由绑定那步管）
+            # :memory: 与我们自己发出的 :rbN（`rb` 后必须紧跟数字，避免把
+            # 用户写的 :ruby / :rb 一起放过去）
             if m.group(0) in _RESID_ALLOWED_EXACT:
+                continue
+            if name.startswith(_RESID_ALLOWED_PREFIXES) and name[2:].isdigit():
                 continue
             hits.append(m.group(0))
     return hits
@@ -639,7 +714,7 @@ def sql_residual_placeholders(sql: str, db_type: str | None = None) -> list[str]
 
 def _reject_residual(sql: str, db_type: str | None, gate: str) -> None:
     """残留占位符 → 400 点名（把驱动的 500 换成一句可操作的话）。"""
-    residual = sql_residual_placeholders(sql, db_type)
+    residual = sql_residual_placeholders(sql, db_type, gate)
     if residual:
         _reject(
             f"SQL 里有无法绑定的冒号占位（{'、'.join(residual)}），"
@@ -768,6 +843,9 @@ def _scan_top_level(sql: str) -> list[tuple[str, int, int]]:
     """
     words: list[tuple[str, int, int]] = []
     depth = 0
+    # 未闭合不在这里拒：唯一调用方 derive_count_sql 的第一行就是
+    # validate_write_sql（未闭合在那里就 400 了），到这里时 SQL 必然是闭合的。
+    # 真被直接调用时只会少收录词、不会给出错误的词边界（不会误放）。
     for span_start, span_end in _lex_sql(sql).code_spans:
         i = span_start
         while i < span_end:

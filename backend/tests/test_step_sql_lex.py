@@ -35,6 +35,8 @@ _init_db（约 0.5s），拆成上百个函数会把套件拖慢几十秒。不�
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from app.errors import AppError
@@ -184,6 +186,18 @@ def test_placeholder_listing_matches_what_will_be_replaced():
     两边漂移的两种后果都不轻：清单多报 → 明明没有占位却被要求提供上下文；
     清单漏报 → 上下文没要，坏占位原样进驱动（500）。所以用"解析结果等于上下文
     里同名 key"这种可观测的方式对账，而不是两边都只看"有没有报错"。
+
+    **本条只跑缺省（MySQL）方言**，结构上抓不到两条已知的漂移轴（2026-09-28
+    复审 M-6）：清单拿不到数据源类型、固定走 MySQL 口径，而替换走真实方言。
+      轴一（`\\` 紧贴引号）：两处都会受影响，但那种 SQL 在 sqlite/pg 下本来
+        就被驱动判为语法错误，且执行期三道闸门都按真实方言 fail closed。
+      轴二（`#` 注释）：**清单 ≠ 替换**，是唯一会造成 UX 漂移的方向 ——
+        `SELECT 1 # :request.query.id` 下清单给 []（MySQL 口径 `#` 是注释，
+        占位被藏起来），而 bind_sql_params(..., "sqlite") 会替换它
+        （sqlite 口径 `#` 是代码）。后果：错误质量退化（"400 提示要参数"
+        → "400 查询执行失败"），**不是**安全口径分裂（执行期会用真实 db_type
+        再闸一次）。由 test_hash_comment_dialect_divergence_is_known_and_bounded
+        把这条漂移显式钉住。
     """
     bad: list[str] = []
     ctx = {"query": {k: k for k in ("id", "jd", "delete", "n")}}
@@ -572,6 +586,112 @@ def test_block_comments_do_not_nest():
     assert validate_readonly_sql("SELECT /*/x*/ 1")
 
 
+# 反引号内的反斜杠【不是】转义（MySQL 实测 `a\`b` → 1064；反引号里只有双写才是
+# 转义，实测 `a``b` → 1054 "Unknown column `a`b`"，即解析成**一个**标识符 a`b）。
+#
+# 方向性向量：把 `\` 放在"本该闭合的那个反引号"前面，攻击者就能让扫描器把后面的
+# `;` 一起吞进"标识符"——骨架变干净（无分号、无 DROP），闸门放行，而真 MySQL 在
+# `;` 处把语句切开（语句2 = DROP TABLE t）。当前不可利用（未开
+# CLIENT_MULTI_STATEMENTS ⇒ 1064），但这正是"虚的保证"那一类。
+# 判据用**骨架里 `;` 可见**这种可观测结构差异，不用"报不报错"。
+BACKTICK_BACKSLASH_VECTORS = [
+    "SELECT * FROM t WHERE a=`x\\` WHERE b=1; DROP TABLE t -- `",
+    "SELECT * FROM t WHERE a=`x\\`; DROP TABLE t -- `",
+    "SELECT * FROM t WHERE a=`x\\` WHERE b=1; DELETE FROM t -- `",
+    "SELECT * FROM t WHERE a=`x\\`; UPDATE t SET a=1 -- `",
+    "UPDATE t SET a=`x\\` WHERE b=1; DROP TABLE t -- `",
+    "SELECT `x\\`, y FROM t WHERE a=1; DROP TABLE t -- `",
+    # 下面两条是第一版遗漏的形态：**语句 1 本身语法与语义都合法**（标识符放在
+    # 别名位，别名不需要预先存在），所以真 MySQL 会顺利执行它、然后切到语句 2。
+    # 前六条里语句 1 会先 1054/1064（列/别名不存在），MySQL 根本走不到语句 2 ——
+    # 也就是说前六条只能证明"骨架里有分号"，证不了"真的能删表"。
+    "SELECT 1 FROM t AS `x\\`; DROP TABLE t -- `",
+    "SELECT 1 AS `x\\` FROM t; DROP TABLE t -- `",
+]
+
+
+def test_backslash_is_not_an_escape_inside_backticks():
+    """反引号内 `\\` 不是转义：`;` 必须留在骨架里可见（方向性护栏）。
+
+    判据是骨架（`;` 与写关键字可见）而不是闸门结论：闸门结论会把"因别的原因被拒"
+    也算成通过，而骨架这条是**结构**层面的话——扫描器若再把反引号里的 `\\` 当转义，
+    它就会把 `;` 吞进标识符，骨架里立刻看不到分号。
+
+    复审复现用的就是向量表最后两条（`SELECT 1 FROM t AS `x\\`; DROP TABLE t -- ``）：
+    标识符放在**别名位**，别名不需要预先存在 ⇒ 语句 1 语法语义都合法 ⇒ 真 MySQL
+    切到语句 2 时表是真的会被删掉的。实测（开 CLIENT_MULTI_STATEMENTS 验证）：
+    修复前"闸门放行 + 表被删"，修复后"闸门 400 + 表还在"。
+    """
+    bad: list[str] = []
+    for sql in BACKTICK_BACKSLASH_VECTORS:
+        for dialect in (None, "mysql"):
+            lex = sr._lex_sql(sql, dialect)
+            # 判据一（结构）：`;` 必须在骨架里可见。反引号在 `\` 之后就闭合了，
+            # 后面那整段（含 `;` 与 DROP）都回到代码区段。
+            if ";" not in lex.skeleton:
+                bad.append(
+                    f"[{dialect}] 骨架里看不到分号（`;` 被吞进反引号标识符了）："
+                    f"{lex.skeleton!r} <- {sql!r}"
+                )
+            # 判据二：写关键字必须在骨架里可见（不只是分号）
+            if not re.search(r"\b(DROP|DELETE|UPDATE|TRUNCATE)\b", lex.skeleton):
+                bad.append(f"[{dialect}] 骨架里看不到写关键字：{lex.skeleton!r} <- {sql!r}")
+            # 判据三：两道闸门都必须 400
+            for name, fn in (("只读", validate_readonly_sql), ("写", validate_write_sql)):
+                try:
+                    fn(sql, dialect)
+                    bad.append(f"{name}闸门[{dialect}]放行了 {sql!r}")
+                except AppError as e:
+                    if e.status != 400:
+                        bad.append(f"{name}闸门[{dialect}]非 400（{e.status}）<- {sql!r}")
+    assert not bad, "反引号内的反斜杠被当成了转义（误放方向）：\n" + "\n".join(bad)
+
+
+def test_backslash_backtick_vectors_are_closed_not_unterminated():
+    """这批向量**是闭合的**（不该报未闭合）——只报未闭合等于没抓住那个 bug。
+
+    尾部那个反引号落在 `-- ` 行注释里（`--` 后跟空格 ⇒ MySQL 语义是注释），
+    所以整条 SQL 的引号是配平的：反引号段 `` `x\` `` 闭合，注释闭合。
+    修掉反斜杠转义之前，扫描器把 `` `x\` `` 之后的 `; DROP TABLE t` 一起吞进
+    "标识符"，于是既不报未闭合、骨架又干净 —— 那正是"虚的保证"。
+    钉住"闭合"是为了确保没人把修复改成"一律报未闭合"那种更粗的拒法
+    （那会误拒 `` SELECT `a\` , 1 FROM t `` 这类虽非法但无害的 SQL）。
+    """
+    for sql in BACKTICK_BACKSLASH_VECTORS:
+        for dialect in (None, "mysql"):
+            assert sr._lex_sql(sql, dialect).unterminated is None, f"[{dialect}] {sql!r}"
+
+
+def test_backtick_escape_mechanics_are_mysql_correct():
+    """反引号的两条转义规则各钉一个可观测的形态（正反两面都要有）。
+
+    - 双写是转义：`a``b` 是一个标识符（实测 1054 "Unknown column `a`b`"），
+      所以**不应该**报未闭合。
+    - 反斜杠不是转义：`a\\` 后面那个反引号就闭合了 —— 若把 `\\` 也当转义，
+      它会被算成"未闭合"（更严）或"继续吞到下一个反引号"（更松，会误放）。
+      这里用"闭合 + 后续内容进代码区段"当判据，不靠报不报错。
+    """
+    # 双写：闭合，`a``b` 整段被剥成一个空格（实测 1054 "Unknown column `a`b`"
+    # ⇒ MySQL 确实把它解析成**一个**标识符 a`b，所以这里不该报未闭合）
+    lex = sr._lex_sql("SELECT `a``b` FROM t", "mysql")
+    assert lex.unterminated is None, lex
+    assert lex.skeleton == "SELECT   FROM t", repr(lex.skeleton)
+    assert "`" not in lex.skeleton, repr(lex.skeleton)
+    # 反斜杠：反引号在 `\\` 之后**就闭合了**，后面的内容回到代码区段
+    lex2 = sr._lex_sql("SELECT `a\\` , 1 FROM t", "mysql")
+    assert lex2.unterminated is None, lex2
+    assert ", 1 FROM t" in lex2.skeleton, repr(lex2.skeleton)
+    # 反斜杠不是转义这条**三个口径一致**（sqlite 实测 `` `a\` `` 也是在反斜杠后
+    # 就闭合了：sqlite 有 MySQL 兼容的反引号标识符，实测 `a``b` → "no such column:
+    # a`b" 说明双写转义同样生效）。扫描器对三种引号一视同仁，不是巧合：
+    # 误放方向（跨度 ⊋ 驱动）只可能来自"扫描器比驱动多吞"，而双写与反斜杠这两条
+    # 在 sqlite 下的口径与 MySQL 相同。
+    for dialect in (None, "mysql", "sqlite", "postgres"):
+        lex3 = sr._lex_sql("SELECT `a\\` , 1 FROM t", dialect)
+        assert lex3.unterminated is None, f"{dialect}: {lex3}"
+        assert ", 1 FROM t" in lex3.skeleton, f"{dialect}: {lex3.skeleton!r}"
+
+
 def test_pg_escape_string_only_with_its_own_dialect():
     """pg 的 E'...' 显式转义串只在 pg 口径下开反斜杠转义。
 
@@ -597,6 +717,33 @@ def test_pg_escape_string_only_with_its_own_dialect():
     # 判据用可观测的结构差异（未闭合 + 骨架），不靠"报不报错"的二值判断。
     not_e = sr._lex_sql("SELECT abcE'a\\'b' FROM t", "postgres")
     assert not_e.unterminated is not None, not_e
+
+
+# pg 的美元引号（dollar quoting）不在词法模型里：`$$…$$` / `$tag$…$tag$` 里的
+# 内容被当成**代码**（2026-09-28 复审 I-3）。方向是保守的（扫描器多看见代码，
+# 不构成绕过），所以是**误杀**而非漏洞：`$$a;b$$` 因"分号"被拒。本轮不修
+# （罕见，且修它要动词法核心），但把现状钉住 —— 否则"pg 口径已考虑周全"是错觉。
+PG_DOLLAR_QUOTING_MUST_REJECT = [
+    "SELECT $$a;b$$ FROM t",
+    "SELECT $tag$a;b$tag$ FROM t",
+    "UPDATE t SET note = $$a; b$$ WHERE id=1",
+]
+
+
+def test_pg_dollar_quoting_is_a_documented_false_reject():
+    """pg 美元引号会被误杀（已知限制，非漏洞）：分号落在"代码区段"里。
+
+    判据是"闸门确实拒"而不是"为什么拒"：拒的理由可能随实现变化（当前是
+    「不允许包含分号」），但"这条合法 pg SQL 过不了闸门"这个事实必须被钉住，
+    将来若修好它，这条会红并提醒同步删掉本条。
+    """
+    for sql in PG_DOLLAR_QUOTING_MUST_REJECT:
+        for fn in (validate_readonly_sql, validate_write_sql):
+            with pytest.raises(AppError) as ei:
+                fn(sql, "postgres")
+            assert ei.value.status == 400, sql
+    # 对照：普通单引号里的分号是放行的（两者不该被混为一谈）
+    assert validate_readonly_sql("SELECT 'a;b' FROM t", "postgres")
 
 
 def test_top_level_word_scan_never_reads_into_literals():
@@ -629,8 +776,8 @@ def test_top_level_word_scan_never_reads_into_literals():
 # 本轮做完了字面量感知，那条理由**已经不成立**（实测见
 # test_residual_rule_agrees_with_hand_verified_vectors）。剩下的理由只有一条：
 # 误报代价高——这条规则同时跑在 db_write 上，误报 = 一次正常写入被 400 拦下。
-# 所以这里的判据是"穷举一遍各方言真的带冒号的语法形态"（pg 数组切片、sqlite
-# 具名参数、时间区间字面量、强转、::），而不是几个挑选用例。
+# 所以这里的判据是"穷举一遍各方言真的带冒号的语法形态"（pg 数组切片、
+# 时间区间字面量、强转、::），而不是几个挑选用例。
 RESIDUAL_MUST_REJECT = [
     ("SELECT * FROM t WHERE id=:userId", ":userId", "无点号错法（最常见的那种）"),
     ("SELECT * FROM t WHERE id = :变量名", ":变量名", "无点号 + 非 ASCII 段名"),
@@ -638,6 +785,16 @@ RESIDUAL_MUST_REJECT = [
     ("SELECT * FROM t WHERE a=:Request.query.id", ":Request.query.id", "前缀大小写错"),
     ("SELECT * FROM t WHERE a=:request.query.id AND b=:uid", ":uid", "绑了一个漏一个"),
     ("UPDATE t SET a=:uid WHERE id=1", ":uid", "写路径上的漏网"),
+    # ↓ sqlite 的**原生具名参数**是刻意按残留占位拒掉的。2026-09-28 复审 I-2
+    # 指出上一轮的实现 docstring 与报告都写成"sqlite 具名参数被保住"，实测是
+    # **全 4 个方言都 400**，而且没有测试钉住这个决定。
+    # 行为本身是对的：sqlite 原生具名参数是 bind_sql_params **自己**的产物名
+    # （`_emit` 发出的 `:rb0`），用户的 `:name` 永远不会被绑上 —— 放行只会让驱动
+    # 换一个更看不懂的错（实测 sqlite：`no such column: :name` 那一类）。
+    # 钉在这里是为了防止下次做"优化"时把它当误报改掉。
+    ("SELECT * FROM t WHERE a = :name", ":name", "sqlite 原生具名参数（有意拒）"),
+    ("SELECT * FROM t WHERE a = :AAA", ":AAA", "同上（全大写段名）"),
+    ("SELECT * FROM t WHERE a = :_x", ":_x", "同上（下划线开头）"),
 ]
 
 # 这些**必须放行**：每一个都是真实存在、且真的会跑进驱动或闸门的形态。
@@ -698,6 +855,38 @@ def test_residual_rule_does_not_false_positive():
     assert not bad, "残留占位规则误杀：\n" + "\n".join(bad)
 
 
+def test_hash_comment_dialect_divergence_is_known_and_bounded():
+    """把 M-6 说的 `#` 漂移轴**显式钉住**（清单 ≠ 替换，方向与后果都写死）。
+
+    `SELECT 1 # :request.query.id`：
+      sql_bind_placeholders(...)      = []       ← 缺省/MySQL 口径：# 后是注释
+      bind_sql_params(..., "sqlite")  = 'SELECT 1 # :rb0'  ← 真实方言：# 后是代码
+    这是清单与替换**唯一**会造成 UX 漂移的方向。为什么只钉它、不去消除它：
+      · 不是安全口径分裂 —— 执行期 run_db_query/run_db_write 会用真实 db_type
+        再过一次闸门，坏 SQL 到不了驱动；
+      · 消除它要给 sql_bind_placeholders 加 db_type 参数，而它的调用方
+        （bank.py 的 _require_binds、derive_count_sql）都在本轮的禁改文件里。
+    所以这里把漂移的**边界**钉住：漂移只在清单侧、且只在 `#` 注释形态上。
+    """
+    sql = "SELECT 1 # :request.query.id"
+    # 清单侧（缺省 = MySQL 口径）：不报
+    assert sr.sql_bind_placeholders(sql) == []
+    # 替换侧（sqlite 真实口径）：会替换 —— 清单≠替换，这就是那条漂移
+    out_sql, params = sr.bind_sql_params(sql, _CTX, "sqlite")
+    assert out_sql == "SELECT 1 # :rb0", out_sql
+    assert params == {"rb0": 1}, params
+    # 闸门两边都放行（占位符本身合法：`request` 是已知前缀，残留规则不报它），
+    # 所以漂移的落点在**执行结果**上：
+    #   MySQL 口径：`#` 是注释 ⇒ 整条是 `SELECT 1`，占位没被替换但也无害
+    #   sqlite 口径：占位被替换成 `:rb0`，而 `#` 在 sqlite 里根本不是注释
+    #              （实测真 sqlite：`unrecognized token: "#"`）⇒ 驱动报错
+    # 这就是 M-6 说的"错误质量退化"：本该 400 提示"要参数"，实际落到
+    # "查询执行失败"。不是安全口径分裂（坏 SQL 到不了有破坏力的地方）。
+    assert validate_readonly_sql(sql, "sqlite")
+    assert validate_readonly_sql(sql, "mysql")
+    assert sr.bind_sql_params(sql, _CTX, "mysql") == (sql, {})
+
+
 def test_hash_comment_shape_is_mysql_only():
     """`#` 注释是 MySQL 独有：其余方言下 `#` 后的冒号形态按残留占位点名。"""
     bad: list[str] = []
@@ -729,6 +918,65 @@ def test_residual_rule_agrees_with_hand_verified_vectors():
         if got:
             bad.append(f"{sql!r}：清单多列了 {got}（{label}）")
     assert not bad, "残留清单与手工口径不一致：\n" + "\n".join(bad)
+
+
+def test_residual_allows_our_own_bound_placeholder_names():
+    """`:rb0` 这类**我们自己发出**的参数名不该被 residual 规则判为残留。
+
+    起因（2026-09-28 复审 M-5）：sqlite 口径下 `_emit` 发出的是 `:rb0`，若
+    哪天出现"闸门 → 绑定 → 再闸门"的重构（很自然的重构方向），整条 sqlite 写入
+    路径会被这条规则全拦下。豁免它不是为了让规则"看起来完备"，而是因为 rb
+    形态只可能来自我们自己的产物、不可能来自用户输入。
+    """
+    for name in (":rb0", ":rb1", ":rb12"):
+        assert sr.sql_residual_placeholders(
+            f"SELECT a FROM t WHERE a={name}", "sqlite") == [], name
+    # 但仍然拒真正的用户错法（豁免不能放宽过头）
+    assert ":rby" in sr.sql_residual_placeholders(
+        "SELECT a FROM t WHERE a=:rby", "sqlite")
+    assert ":rb" in sr.sql_residual_placeholders("SELECT a FROM t WHERE a=:rb", "sqlite")
+    # 真绑定一遍再看：产物的 SQL 仍然零残留
+    out_sql, _ = sr.bind_sql_params(
+        "SELECT a FROM t WHERE a=:request.query.id", {"query": {"id": 1}}, "sqlite")
+    assert out_sql.endswith(":rb0")
+    assert sr.sql_residual_placeholders(out_sql, "sqlite") == []
+
+
+def test_placeholder_listing_survives_unterminated():
+    """`sql_bind_placeholders` 对未闭合的 SQL **不抛**（M-4 复核确认可利用性 0）。
+
+    为什么这里刻意不 fail closed：它的调用方是"要不要问用户参数"的 UX 提示
+    （bank.py 的 _require_binds）。对未闭合的 SQL 给一句"需提供请求上下文"，
+    比闸门随后给的"未闭合引号（第 N 行第 M 列）"更难排查。
+    但"调用方后面必有真闸门"这个依赖必须被钉住 —— 本条就是那个断言：
+    清单能跑完（不抛），且同一条未闭合的 SQL 随后必被真闸门 400。
+    """
+    for sql in (
+        "SELECT * FROM t WHERE a=:request.query.id'; DROP TABLE t --",
+        "SELECT * FROM t WHERE a=:request.query.id /* 没关",
+    ):
+        assert isinstance(sr.sql_bind_placeholders(sql), list)   # 不抛
+        # 依赖：同串随后必被真闸门 400（这才是"没有漏网路径"的可观测形式）
+        for fn in (validate_readonly_sql, validate_write_sql):
+            with pytest.raises(AppError) as ei:
+                fn(sql)
+            assert ei.value.status == 400 and "未闭合" in ei.value.message
+
+
+def test_sql_residual_placeholders_fails_closed_on_unterminated():
+    """`sql_residual_placeholders` 对未闭合的 SQL **直接 400**（M-4 同批更正）。
+
+    上一轮在这里留了一个 `return []` 哨兵 —— 那正是同一份报告里说"不采用"的
+    形状：一个让调用方以为"这条 SQL 我全看清了"的返回值，而实际上后半段根本没
+    被解析。现在显式走 `_reject_unterminated`。
+    """
+    for sql in (
+        "SELECT * FROM t WHERE a=1'; DROP TABLE t --",
+        "SELECT * FROM t WHERE a=1 /* 没关",
+    ):
+        with pytest.raises(AppError) as ei:
+            sr.sql_residual_placeholders(sql)
+        assert ei.value.status == 400 and "未闭合" in ei.value.message, ei.value.message
 
 
 async def test_residual_never_trips_on_valid_bound_sql_end_to_end():
