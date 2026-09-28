@@ -58,6 +58,11 @@ MAX_VALUE_LEN = 8_000
 # 有界重复里 n 的上限：{2000,} 虽然是线性的，但会产生巨量展开
 MAX_REPEAT_N = 1000
 
+# 有界嵌套量词的重复次数乘积上限（见 _bounded_quant_product_ok）。
+# 4096 的依据：IP 正则 {1,3}×{3} 的乘积是 27，留两个数量级余量；
+# 又远低于实测的挂死阈值（无界的 (a+)+$ 配 101 字符就 >20s）。
+MAX_NESTED_PRODUCT = 4096
+
 
 def _load_parser():
     """取 CPython 的正则解析器。取不到就返回 ``(None, None)``，调用方回落文本判据。"""
@@ -79,6 +84,14 @@ def _load_parser():
 
 
 _SRE_PARSER, _SRE_CONSTANTS = _load_parser()
+
+# MAXREPEAT 的整数值：{n,m} 的 args[2] 若是 int 就表示显式上界，
+# 若是这个值（或等值的 NamedIntConstant）就表示 {n,} 无界。
+_MAXREPEAT = (
+    int(_SRE_CONSTANTS.MAXREPEAT)
+    if _SRE_CONSTANTS is not None and _SRE_CONSTANTS.MAXREPEAT is not None
+    else (1 << 32)
+)
 
 # 顶层重叠交替：(a|a)+ (a|ab)+ 这类同样会指数回溯。
 # 判据：顶层 +/* 量词里出现未锚定的交替分支。
@@ -170,12 +183,83 @@ def _has_nested_quantifier(pattern: str) -> bool:
     return False
 
 
+def _bounded_quant_product_ok(pattern: str) -> bool:
+    """有界嵌套的例外：全部量词都有上界，且重复次数的乘积在预算内则放行。
+
+    为什么需要这个例外：``^(?:\\d{1,3}\\.){3}\\d{1,3}$``（抠 IP 段）是
+    「从字段值里抠出一段」最核心的形态之一，无脑拒绝等于把功能砍一半。
+    而 ``[A-Za-z_][A-Za-z0-9_]*`` 这类已经自然放行（``*`` 的子树里没有量词），
+    有界的 IP 写法却因为 ``{1,3}`` 里有 ``{3}`` 而被误伤。
+
+    为什么乘积上限**不是**可以无限细化的安全阀：``(a{1,1000}){1,1000}`` 的
+    乘积是 10^6，一次匹配的候选分支上界就是百万级 —— 所以预算必须小。
+    4096 这个数字的依据：IP 正则 ``{1,3}×{3}`` 的乘积是 27，留了两个数量级余量，
+    又远低于实测的挂死阈值（101 字符的 ``(a+)+$`` 就 >20s，那是**无界**的）。
+
+    判据（刻意保守）：
+      1. 必须**每一层**量词都有显式上界（``MAX_REPEAT`` 且 ``m < MAXREPEAT``）
+      2. 重复次数乘积 ≤ ``MAX_NESTED_PRODUCT``
+    """
+    if _SRE_PARSER is None or _SRE_CONSTANTS is None:  # pragma: no cover
+        return False
+    try:
+        tree = _SRE_PARSER.parse(pattern, 0)
+    except (re.error, RecursionError, MemoryError, OverflowError, ValueError):
+        return False
+
+    product = 1
+    seen_quant = False
+
+    def walk(item) -> bool:
+        nonlocal product, seen_quant
+        # 内部出错就当作不安全（拒绝），绝不因体检本身把请求打成 500
+        try:
+            if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], int) \
+                    and not isinstance(item[0], bool):
+                op, avo = item
+                if op in (
+                    _SRE_CONSTANTS.MAX_REPEAT,
+                    _SRE_CONSTANTS.MIN_REPEAT,
+                    getattr(
+                        _SRE_CONSTANTS, "POSSESSIVE_REPEAT", _SRE_CONSTANTS.MAX_REPEAT
+                    ),
+                ):
+                    # MAX_REPEAT 的 args 结构是 (min, max, 重复体 SubPattern)。
+                    # max 为 int → 显式上界（{1,3} → 3）；为 MAXREPEAT → 无界
+                    # （a+ / {n,}）。3.11+ 的 max 是 NamedIntConstant，
+                    # 3.13 仍是 int，两者都能用 isinstance(int) 判。
+                    if len(avo) < 2:
+                        return False
+                    hi = avo[1]
+                    if not isinstance(hi, int) or isinstance(hi, bool) or hi >= _MAXREPEAT:
+                        return False
+                    seen_quant = True
+                    product *= min(int(hi), MAX_REPEAT_N)
+                    if product > MAX_NESTED_PRODUCT:
+                        return False
+                    return walk(avo[2])
+                return walk(avo)
+            data = getattr(item, "data", item)
+            if not isinstance(data, (list, tuple)):
+                return True
+            for child in data:
+                if not walk(child):
+                    return False
+            return True
+        except (RecursionError, AttributeError, TypeError, ValueError):
+            return False
+
+    return walk(tree) and seen_quant
+
+
 def ensure_safe_regex(pattern: str) -> None:
     """通过则返回 None，不通过抛 :class:`RegexRejected`。
 
     判据刻意保守 —— 宁可误伤也不放过：
       1. 长度超限
       2. **量词嵌套**（AST 判据：量词子树里再含量词，含 ``{n,m}`` 嵌套）
+         —— 例外：全部有界且乘积 ≤ ``MAX_NESTED_PRODUCT`` 时放行（见
+         ``_bounded_quant_product_ok``，为了不误伤 IP 这类有界嵌套）
       3. 顶层重叠交替分支
       4. 有界重复的 n 过大
     """
@@ -185,7 +269,7 @@ def ensure_safe_regex(pattern: str) -> None:
         raise RegexRejected(
             f"正则长度 {len(pattern)} 超过 {MAX_PATTERN_LEN} 字符上限"
         )
-    if _has_nested_quantifier(pattern):
+    if _has_nested_quantifier(pattern) and not _bounded_quant_product_ok(pattern):
         raise RegexRejected("正则有嵌套量词，可能导致长时间卡顿，请简化")
     if _ALT_UNDER_QUANT.search(pattern):
         raise RegexRejected("正则的重复分支有重叠，可能导致长时间卡顿，请简化")

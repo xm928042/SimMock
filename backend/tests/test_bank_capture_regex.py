@@ -58,7 +58,6 @@ async def _seed(session, code: str = "rgxdemo", username: str = "alice"):
     r"^(a{1,3})+$",
     r"(\d{1,9})+",
     r"(?:a+)+",
-    r"(a{1,2}){1,2}",
     r"(x+)*",
 ])
 def test_redos_patterns_rejected(pattern):
@@ -87,10 +86,42 @@ def test_redos_patterns_rejected(pattern):
     r"\w+@\w+\.\w+",
     r"(?i)abc+",              # 内联标志
     r"\s*",
+    # 有界嵌套必须放行：抠 IP 段是「从字段值里抠出一段」的核心形态之一。
+    # 审计发现纯 AST 判据把它连带拒绝了（{1,3} 里有 {3}），等于把功能砍一半，
+    # 所以加了「全部有界且重复次数乘积 ≤ MAX_NESTED_PRODUCT」的例外。
+    r"^(?:\d{1,3}\.){3}\d{1,3}$",
+    r"(?:\d{1,3}\.){3}\d{1,3}",
+    r"([0-9]{1,3}\.){3}[0-9]{1,3}",
+    r"(\w{1,64})@(\w{1,64})\.com",
+    r"([a-z]{2,8})@",
+    # (a{1,2}){1,2} 此前被列为「必须拒绝」，实测是**误判**：
+    # 乘积只有 2×2=4 个候选分支，对 n=10..800 的输入实测耗时 <0.0001s。
+    # 它与 (a{0,100})+$（实测 >8s）的区别正是「有界且乘积小」——
+    # 所以按新例外放行。把它钉在这里，避免有人以为有界嵌套一律拒绝。
+    r"(a{1,2}){1,2}",
 ])
 def test_normal_patterns_allowed(pattern):
     """正常正则不得被误伤 —— 过度保守会把功能做成摆设。"""
     ensure_safe_regex(pattern)  # 不抛即通过
+
+
+@pytest.mark.parametrize("pattern", [
+    # 有界嵌套的例外有**乘积预算**，不是无条件的放行口：
+    # {1,1000}×{1,1000} = 10^6 个候选分支，一次匹配就能拖垮事件循环。
+    r"(a{1,1000}){1,1000}",
+    r"(a{1000,2000}){1000,}",
+])
+def test_bounded_nested_product_budget_enforced(pattern):
+    with pytest.raises(RegexRejected):
+        ensure_safe_regex(pattern)
+
+
+def test_bounded_exception_did_not_open_unbounded():
+    """加了有界例外之后，无界形态一个都不能漏（逐条钉住，不实际执行）。"""
+    for p in (r"(a+)+$", r"(a*)*", r"(a+)*", r"([a-z]+)*x", r"(a{0,100})+$",
+              r"(a{1,10})+$"):
+        with pytest.raises(RegexRejected):
+            ensure_safe_regex(p)
 
 
 @pytest.mark.parametrize("pattern", [r"(", r"[unclosed", r"a)(", r"*"])
