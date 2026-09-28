@@ -26,6 +26,25 @@ if [[ -z "${MOCKAPI_JWT_SECRET:-}" ]]; then
   export MOCKAPI_JWT_SECRET
 fi
 
+# ---- 写操作确认票据的签名密钥 ----
+# 与 jwt_secret 同一 volume、同一套逻辑：多副本共享同一个 /app/data 时天然
+# 拿到同一把密钥。不做这件事的话每个副本各自 os.urandom(32)，A 签的票在 B
+# 上一张都验不过（确认功能 100% 不可用）。见 app/services/confirm_token.py。
+CONFIRM_FILE="${MOCKAPI_CONFIRM_SECRET_FILE:-/app/data/confirm_secret}"
+
+if [[ -z "${MOCKAPI_CONFIRM_SECRET:-}" ]]; then
+  if [[ -s "$CONFIRM_FILE" ]]; then
+    MOCKAPI_CONFIRM_SECRET="$(cat "$CONFIRM_FILE")"
+  else
+    mkdir -p "$(dirname "$CONFIRM_FILE")"
+    MOCKAPI_CONFIRM_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+    printf '%s' "$MOCKAPI_CONFIRM_SECRET" > "$CONFIRM_FILE"
+    chmod 600 "$CONFIRM_FILE" || true
+    echo "[entrypoint] generated new confirm-ticket secret at $CONFIRM_FILE"
+  fi
+  export MOCKAPI_CONFIRM_SECRET
+fi
+
 # 数据库表结构由部署文档中的 DDL 手动创建，启动时不再自动迁移
 
 # ---- 可选 TLS：MOCKAPI_TLS_ENABLED=true 时为 uvicorn 注入 SSL 参数 ----

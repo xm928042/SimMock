@@ -204,6 +204,23 @@ async def lifespan(app: FastAPI):
     # schema 演进统一走 alembic（docker-entrypoint 已自动 upgrade head）。
     # 2026-08-29 起移除启动影子迁移：它与 alembic 双轨并存且异常被静默吞掉，
     # 历史上它补过的列全部收敛进 0010 迁移。
+
+    # 写操作确认票据的密钥：多 worker 下必须来自部署配置，否则每个进程
+    # 各自 os.urandom(32)，A 签的票在 B 上一张都验不过 —— 确认功能
+    # 100% 不可用，而且是**静默**的（用户只看到"确认票据无效或已失效"）。
+    # 宁可启动失败也不要静默半坏。Docker 部署由 docker-entrypoint.sh 落
+    # /app/data/confirm_secret 解决（与 jwt_secret 同一套逻辑）。
+    from app.services import confirm_token as _ct
+
+    workers = _ct.detected_worker_count()
+    if workers > 1 and not _ct.secret_is_shared():
+        raise RuntimeError(
+            f"检测到 {workers} 个 worker，但未设置 MOCKAPI_CONFIRM_SECRET："
+            "写操作确认票据的签名密钥会变成每个进程一份随机值，"
+            "别的 worker 签发的票一张都验不过（确认功能将完全不可用）。"
+            "请设置 MOCKAPI_CONFIRM_SECRET，或让所有副本共享同一个 /app/data "
+            "（docker-entrypoint.sh 会自动生成 /app/data/confirm_secret）。"
+        )
     yield
 
 

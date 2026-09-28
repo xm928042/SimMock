@@ -353,6 +353,7 @@ docker run -d \
 | `MOCKAPI_TLS_HOST` | `localhost` | 自签名证书的 CN / SAN 主机名 |
 | `MOCKAPI_LOGIN_RATE_LIMIT` | `10/minute` | 登录限流，防暴力破解 |
 | `MOCKAPI_CORS_ORIGINS` | 空 | 跨域来源白名单，逗号分隔；同源部署留空 |
+| `MOCKAPI_CONFIRM_SECRET_FILE` | `/app/data/confirm_secret` | 写操作确认票据的签名密钥落盘位置；未设 `MOCKAPI_CONFIRM_SECRET` 时自动生成并写入该文件 |
 
 ### 已内置的安全措施
 
@@ -366,6 +367,17 @@ docker run -d \
 - 数据源密码 / AI 配置 api_key 经 secret_box（Fernet）对称加密落库，数据库里存的是密文，接口不回显明文（见下方「加密主密钥」）
 - SSRF 防护：模板 `http_get/http_post` 内置函数只允许 http/https + 公网 host，阻断私网/回环/保留/CGNAT 网段，并对明文 http 直连已解析 IP 防 DNS 重绑
 - `/mock/*` 响应不加平台安全头，保证 Mock 引擎响应保真
+- 写操作的红色确认框用「确认票据」把「你确认的行数」与「实际执行的语句」绑死：
+  票据同时绑 **SQL + 数据源 + 绑定参数**，且**一次性消费**（同一张票重复提交 →
+  409，不会写第二次）。一次性由数据库唯一索引保证，**跨 worker / 跨副本都成立**。
+
+> **多副本 / 多 worker 部署**：票据的签名密钥默认每个进程各生成一份，
+> **多副本之间互相验不过**（用户只会看到「确认票据无效或已失效」）。
+> 用上面挂 volume 的 `docker run` 时 `docker-entrypoint.sh` 会把密钥落到
+> `/app/data/confirm_secret`，**多副本天然共享**；若绕开 entrypoint 直接
+> `uvicorn --workers N`、或跑多个容器且不共享 volume，请显式给所有副本配同一个
+> `MOCKAPI_CONFIRM_SECRET` —— 否则服务会**拒绝启动**并说明原因
+> （宁可启动失败，也不要静默半坏）。
 
 ---
 
