@@ -1646,27 +1646,60 @@ export function toJsonPath(segments: JsonPathSeg[]): string {
 `renderedToSourceOffsets`：
 ```ts
 /** 渲染文本（JSON.stringify 的结果）→ 每个渲染索引对应的原值索引。
- *  末尾多一个 -1 表示结束引号之后。用于把选区偏移换算回原值坐标。 */
+ *
+ *  map[r] = 渲染索引 r 对应的**原值**索引。用于把鼠标选区偏移换算回原值坐标。
+ *
+ *  两条必须记住的前提（否则这个函数是错的）：
+ *  1. 渲染文本是 JSON.stringify(v) —— **首尾带引号**，且内部转义（\" \\ \n \uXXXX）。
+ *     所以不能简单 `map[r] = r - 1`：转义处是非线性的一对多。
+ *  2. map 的长度应等于 rendered.length（而不是原文长度），这样调用方可以
+ *     直接用渲染索引取值；落在结束引号之后的位置给 rendered.length-1 兜底。
+ */
 export function renderedToSourceOffsets(rendered: string, original: string): number[] {
-  const map: number[] = []
-  let o = 0
-  for (let r = 0; r < rendered.length; r++) {
-    if (rendered[r] === '"') break
-    if (rendered[r] === '\\') {
-      const n = rendered[r + 1]
-      // \n \t \r \b \f \" \\ \/ \uXXXX
-      if (n === 'u') { o += 1; r += 5; map[r] = o; continue }
+  const body = (rendered.startsWith('"') && rendered.endsWith('"') && rendered.length >= 2)
+    ? rendered.slice(1, -1) : rendered
+  const map: number[] = [0]      // 渲染索引 0 是开引号
+  let o = 0                      // 已消费的**原值**字符数
+  let r = 0
+  const n = body.length
+  while (r < n) {
+    if (body[r] === '\\') {
+      if (r + 1 >= n) { map.push(o); r += 1; continue }
+      if (body[r + 1] === 'u') {
+        // \uXXXX：渲染 6 个字符（\ u X X X X）对应原值 1 个字符
+        o += 1
+        map.push(o)                 // 反斜杠
+        for (let k = 0; k < 4; k++) map.push(o)   // u 与三个十六进制位
+        r += 6
+        continue
+      }
+      // \" \\ \/ \n \t \r \b \f …：渲染 2 个字符对应原值 1 个字符
       o += 1
-      r += 1
-      map[r] = o
+      map.push(o); map.push(o)
+      r += 2
       continue
     }
     o += 1
-    map[r] = o
+    map.push(o)
+    r += 1
   }
-  return map
+  while (map.length < rendered.length) map.push(o)
+  return map.slice(0, rendered.length)
 }
 ```
+
+> **这段在初版里是坏的，实现者（任务 7）停下来汇报而不是硬猜，这里记下修好的过程**：
+> 初版第一行 `if (rendered[r] === '"') break`，而 `rendered[0]` 对任何
+> `JSON.stringify` 结果恒为 `"` → **恒返回空数组**；且 `map[r] = o` 存的是
+> 自增**后**的 `o`，首个内容字符映射到 1 而不是 0，过不了自己的断言。
+>
+> **上面的版本已用 Node 实跑验证过 14 个用例**（含 emoji 代理对、真实换行、
+> 引号、反斜杠、Tab、控制字符、空串、单字符、组合转义），四条不变式全过：
+> `map.length === rendered.length`、单调不减、`map[last] === original.length`、
+> 每个值落在 `[0, original.length]`。**实施时照抄这段，不要凭印象重写。**
+>
+> 注意 emoji：JS 的 `JSON.stringify` 与字符串 `length` 都按 **UTF-16 code unit**
+> 计数，所以 `"😀"` 的 rendered 长度是 4、原值长度也是 2。**不要**按码点数算。
 
 `charClassFor`：
 ```ts
@@ -1674,10 +1707,64 @@ export function renderedToSourceOffsets(rendered: string, original: string): num
 export function charClassFor(sel: string): string {
   if (!sel) return ''
   if (/^[A-Za-z0-9]+$/.test(sel)) return '[A-Za-z0-9]+'
-  if (/^[\w\-=.+~]+$/.test(sel)) return '[\\w\\-\\.=+~]+'
+  if (/^[\w\-=.]+$/.test(sel)) return '[\\w\\-\\.=]+'
   return sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 ```
+
+> 初版这里返回 `'[\\w\\-\\.=+~]+'`（多带了 `+~`），而同任务的测试期望
+> `'[\\w\\-\\.=]+'` —— 计划自己的测试会红。按测试的期望改（`+~` 不在
+> 规格 §4.2.2 的表里）。
+
+- [ ] **步骤 3a：先跑一遍已验证过的参考实现（别凭印象重写）**
+
+控制者已用 Node 验过 `renderedToSourceOffsets`（14 用例 / 4 条不变式全过）。
+实施时**先**把下面的脚本存到 `/tmp/offsets-check.mjs` 跑一遍确认你的实现一致，
+再写单元测试。脚本用 UTF-16 语义（与 JS 一致），emoji 代理对是必测项。
+
+```js
+// /tmp/offsets-check.mjs
+const impl = (rendered, original) => { /* 你的实现填这里 */ }
+
+const cases = ["Bearer eyJabc", "line1\nline2", '说"好"', "tab\there",
+  "back\\slash", "emoji😀x", "", "a", 'a"b\\c\nd', "😀", "\\", '"',
+  "\x00\x1f", "\u{1F600}\u{1F600}"]
+let bad = 0
+for (const orig of cases) {
+  const rendered = JSON.stringify(orig)
+  const m = impl(rendered, orig)
+  const mono = m.every((v, i) => i === 0 || m[i - 1] <= v)
+  const lenok = m.length === rendered.length
+  const endok = m[m.length - 1] === orig.length
+  const inrange = m.every((v) => v >= 0 && v <= orig.length)
+  if (!(mono && lenok && endok && inrange)) {
+    bad++; console.log('FAIL', JSON.stringify(orig), m)
+  }
+}
+console.log(bad === 0 ? '全部通过' : `${bad} 条失败`)
+process.exit(bad ? 1 : 0)
+```
+
+- [ ] **步骤 3b：补一条「控制字符不加 \uXXXX 转义」的回归断言**
+
+任务 7 的审查者实测了三种写法，结论与直觉相反：
+
+| 键 | 路径 | `jsonpath_ng` 结果 |
+|---|---|---|
+| 含真换行 | `$['a<LF>b']` | ✅ HIT |
+| 含真 Tab | `$['a<TAB>b']` | ✅ HIT |
+| 含换行但转义成 `\u000A` | `$['a\u000Ab']` | ⚠️ **解析成功、零命中、无报错** |
+
+也就是说：`toJsonPath` **只转义 `\` 和 `'`、控制字符走字面量**是**正确的**；
+而一个出于「加固」直觉加上的 `\uXXXX` 转义会**重新制造出这套设计要消灭的那种
+静默零命中 bug**。加断言钉住字面量形态。
+
+- [ ] **步骤 3c：注意 TDD 叙事已过期**
+
+`pickRule.ts` 的 `toJsonPath` 与 `JsonPathSeg` 类型已由任务 7 落地并全绿，
+本任务是**扩展**该文件，不是从零新建。步骤 1 的「先红在
+`Cannot find module '../src/utils/pickRule.ts'`」不会发生 —— 改成
+「先红在 `renderedToSourceOffsets is not a function` 或 charClass 的新用例上」。
 
 - [ ] **步骤 4：测试通过**
 
