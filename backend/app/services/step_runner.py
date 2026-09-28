@@ -29,7 +29,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import httpx
 from jsonpath_ng import parse as jsonpath_parse
@@ -156,6 +156,12 @@ _BIND_SEG_STOP_PUNCT = r"""!"#$%&'()*+,/:;<=>?[\]\\^`{|}~"""
 _BIND_SEG = rf"[^\s{_BIND_SEG_STOP_PUNCT}]"
 _BIND_RE = re.compile(rf":request\.({_BIND_SEG}*)")
 _BIND_RESPONSE_RE = re.compile(rf":response\.({_BIND_SEG}*)")
+# 两条正则的合并式（只用于闸门掩码：两种占位一律换成同一个哨兵，与顺序无关）。
+# 单打两条正则形状的护栏（test_stop_set_and_class_shape_are_pinned）盯的是
+# _BIND_RE / _BIND_RESPONSE_RE 本身，这里由它们的 pattern 拼出来，不另写一份。
+_BIND_ANY_RE = re.compile(
+    rf"(?:{_BIND_RE.pattern})|(?:{_BIND_RESPONSE_RE.pattern})",
+)
 
 
 def sql_bind_placeholders(sql: str) -> list[str]:
@@ -163,7 +169,17 @@ def sql_bind_placeholders(sql: str) -> list[str]:
 
     给"手上没有可绑上下文"的调用方用（如行数预览）：占位没人绑时
     原样发给驱动只会换一个语焉不详的语法错误，调用方应当据此明确拒绝。
-    与 bind_sql_params 共用同一对正则，两边口径不会漂。
+
+    **字面量感知**（2026-09-28）：只在代码区段里找，与 bind_sql_params 的替换
+    范围逐字一致。清单与替换口径一旦漂移，两种后果都不轻：多报 → 明明没有占位
+    却被要求提供上下文；漏报 → 上下文没要，坏占位原样进驱动（500）。
+    以前两边都是"对原文跑正则"，于是 `WHERE note = ':request.query.foo'`
+    会被列为待绑——用户只是要查一个长得像占位符的字面量，却被迫提供上下文。
+
+    方言：这里拿不到数据源类型，按 MySQL 口径（反斜杠当转义、`#` 当注释）。
+    与 bind_sql_params 的分歧只在"`\\` 紧贴引号"的形态上（见 _lex_sql），那种
+    SQL 在 sqlite/pg 下本来就被驱动判为语法错误；且执行期三道闸门都按真实方言
+    fail closed，坏占位不会走到驱动。
 
     返回值带前导冒号，与作者写在 SQL 里的原文逐字一致——要拿去拼错误
     文案或日志时不必再补，读者也能直接拿去搜原文定位。
@@ -172,9 +188,15 @@ def sql_bind_placeholders(sql: str) -> list[str]:
     会出现中文/emoji 段名（`:request.path.用户ID`）——这是**正确**的：
     截断成 `:request.path` 才是错的（行数预览会指向另一个占位符）。
     """
+    sql = sql or ""
+    lex = _lex_sql(sql)
     names: list[str] = []
     for rx, prefix in ((_BIND_RE, "request"), (_BIND_RESPONSE_RE, "response")):
-        for m in rx.finditer(sql or ""):
+        for m, whole in _iter_code_matches(rx, sql, lex):
+            if not whole:
+                # 名字粘进注释起始符（当前只可能是 --）：不是"代码区段里的占位"，
+                # 不进清单。bind_sql_params 那一步会 400 点名它（fail closed）。
+                continue
             name = f":{prefix}.{m.group(1)}"
             if name not in names:
                 names.append(name)
@@ -191,6 +213,11 @@ def _resolve_bind_path(root: Any, dotted: str) -> Any:
     return cur
 
 
+# 绑定占位替换不是"闸门"，但未闭合的拒绝走同一个出口（同一个 _reject + 同样的
+# 审计日志格式），只把 gate 名标清楚，便于按日志区分是哪一层拒的。
+_BIND_GATE = "SQL 绑定占位替换拒绝"
+
+
 def bind_sql_params(
     sql: str, ctx: dict[str, Any] | None, db_type: str = "mysql",
 ) -> tuple[str, dict[str, Any] | list[Any]]:
@@ -199,6 +226,12 @@ def bind_sql_params(
     ctx 形态：{"query": {...}, "headers": {...}（key 已小写）,
     "body": 解析后的 JSON 或 None, "path": str, "method": str}。
     缺失值直接 400（fail fast，避免静默查错数据）；值原样透传由驱动转义。
+
+    **字面量感知**（2026-09-28，缺陷 B）：替换只在代码区段里发生，字符串字面量、
+    反引号/双引号标识符、-- / # / /* */ 注释里的内容逐字不动。改之前是对**原文**
+    做正则替换，于是 `WHERE note = ':request.query.foo'` 里的字面量被换成绑定值
+    ——用户要查的字面量被静默篡改，且不报错。
+    未闭合的引号/块注释同样 400（与两道闸门同一口径，见 _reject_unterminated）。
 
     方言占位（绑定仍走驱动转义，永不拼接进 SQL 文本）：
     - mysql    %(rb0)s 具名风格（aiomysql / PyMySQL paramstyle=pyformat）
@@ -270,11 +303,32 @@ def bind_sql_params(
             )
         return _emit(actual)
 
-    try:
-        new_sql = _BIND_RE.sub(_sub, sql)
-        new_sql = _BIND_RESPONSE_RE.sub(_sub_response, new_sql)
-    except AppError:
-        raise
+    # 只在代码区段里替换（字面量/注释逐字保留）。两遍而不是一条合并正则，是为了让
+    # rb0/rb1 的编号顺序与改造前逐字一致（先全部 request、再全部 response）——
+    # 换成位置序会顺带动 sqlite/mysql 的参数名，纯属无谓的行为变更。
+    # 未闭合先拒：区段结构不可信时，宁可不给驱动一条"看着干净"的 SQL。
+    def _reject_overlap(m: re.Match) -> None:
+        """跨边界的占位符：点名 400（不部分替换，也不留给驱动）。
+
+        段名类故意不停 `-`（headers 的 x-token），所以 `:request.query.id--` 的
+        名字会连 `--` 一起吞进去——而 `--` 后面是行注释，攻击者可以借此把分号与
+        写语句藏进"段名"里。这类写法一定是错的（合法占位符不会紧贴 `--`），所以
+        直接点名报错，附一句人话原因。
+        """
+        _reject(
+            f"绑定占位符 :request.{m.group(1)} 紧贴着注释起始符 --，"
+            "段名里不能含 --（这是行注释），请在占位符后加空格或换行",
+            gate=_BIND_GATE,
+        )
+
+    lex = _lex_sql(sql, dialect)
+    _reject_unterminated(sql, lex, _BIND_GATE)
+    new_sql = _map_code(sql, lex, _BIND_RE, _sub, on_overlap=_reject_overlap)
+    # 替换物（%(rb0)s / :rb0 / $1）里没有引号或注释符，第二遍的重扫结构必然与
+    # 原文一致；仍然重扫，让"进入驱动的 SQL 一定完全闭合"成为构造上的性质。
+    lex2 = _lex_sql(new_sql, dialect)
+    _reject_unterminated(new_sql, lex2, _BIND_GATE)
+    new_sql = _map_code(new_sql, lex2, _BIND_RESPONSE_RE, _sub_response)
     if dialect == "postgres":
         return new_sql, pg_values
     return new_sql, params
@@ -288,6 +342,9 @@ _SQL_FORBIDDEN_RE = re.compile(
     re.IGNORECASE,
 )
 _SQL_REPLACE_INTO_RE = re.compile(r"\bREPLACE\s+INTO\b", re.IGNORECASE)
+# 顶层词（行数预览定位 WHERE/LIMIT 用）。endpos 让 _scan_top_level 只在**本段代码**
+# 内匹配，不会跨到段尾的字面量里去。
+_WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SQL_LOCK_RE = re.compile(r"\bLOCK\s+IN\s+SHARE\s+MODE\b", re.IGNORECASE)
 # P2-1/P2-2：显式拒绝 PROCEDURE 与 FOR UPDATE（之前靠 UPDATE 关键字附带拦住，
 # 重构关键字表时易漏放；PROCEDURE ANALYSE() 只读但属外语法，一并拒绝）
@@ -299,56 +356,315 @@ _SQL_VERSION_COMMENT_RE = re.compile(r"/\*!")
 _SQL_LOAD_FILE_RE = re.compile(r"\bLOAD_FILE\s*\(", re.IGNORECASE)
 
 
-def _strip_strings_and_comments(sql: str) -> str:
-    """剔除字符串字面量与注释，返回用于关键字检查的骨架。
+# ===========================================================================
+# SQL 词法扫描器（字面量/注释感知）——闸门、绑定替换、行数预览共用同一份结构视图
+# ===========================================================================
+# 为什么要它（2026-09-28，两个缺陷同源：字符串/注释处理太朴素）：
+#
+# A 纵深防御失效（安全向）：未闭合的引号曾被当成"字符串一直延伸到结尾"，于是
+#   SELECT * FROM t WHERE a=1'; DROP TABLE t --   剥出来的骨架是干净的
+#   SELECT * FROM t WHERE a=1，两道闸门都放行——**但实际送进驱动的是整串**。
+#   当前不可利用（pg 走扩展协议、mysql 未开 CLIENT_MULTI_STATEMENTS），可那是
+#   驱动的巧合，不是闸门的保证：哪天有人把 pg 换成 conn.execute()（简单协议，
+#   允许多语句）就立刻变成注入。闸门的职责就是这道保证，所以口径改成
+#   **fail closed**：未闭合 = 不知道后面是什么 = 拒（见 _reject_unterminated）。
+#
+# B 数据正确性：占位替换曾对**原文**做正则替换，字符串字面量里的
+#   ':request.query.foo' 会被换成绑定值——用户要查的字面量被静默篡改。
+#
+# 一次扫描、三处复用：骨架（关键字/分号检查）、代码区段（占位替换与掩码）、
+# 顶层词（行数预览的 WHERE 定位）都从 _lex_sql 出来，三处口径不会各写一份
+# 各自漂移（旧实现里就有两份：_strip_strings_and_comments 与 _scan_top_level）。
 
-    目的：
-    - 字符串里的分号/关键字不再误伤（如 WHERE name = 'a;b'、SELECT `drop`）
-    - 注释内容整体从骨架移除（MySQL 语义下注释不执行），仅当注释伪装失败
-      （如 -- 后无空白被当作减负号）时攻击段才暴露在骨架被后续检查拦截
+
+class _Lexed(NamedTuple):
+    """一条 SQL 的结构视图。
+
+    code_spans    代码区段的 [起, 止) 列表，升序不重叠——字符串字面量与注释之外
+                  的**全部**文本。占位替换只在这里面做（缺陷 B 的修法）。
+    skeleton      剥掉字面量与注释后的骨架，供关键字/分号检查用。
+    unterminated  (构造种类, 起始记号, 起始下标)；非 None 表示**有东西没闭合**，
+                  此时 skeleton 与 code_spans 都只覆盖到闭合点为止，不可信
+                  （调用方必须拒，见 _reject_unterminated）。
     """
+
+    code_spans: tuple[tuple[int, int], ...]
+    skeleton: str
+    unterminated: tuple[str, str, int] | None
+
+
+def _is_line_comment_start(sql: str, i: int) -> bool:
+    """`--` 在**这里**是否起注释（MySQL 语义：后跟空白/控制符/行尾才算）。
+
+    SELECT 1--2 是 1-(-2)；无条件剥离会让攻击段逃过检查。不能用 Python
+    isspace——NBSP/U+0085 在 MySQL 不是注释分隔符（第五轮评审实测向量）。
+    """
+    nxt = sql[i + 2] if i + 2 < len(sql) else ""
+    return nxt == "" or nxt in " \t\n\r\v\f"
+
+
+def _is_pg_escape_string(sql: str, i: int) -> bool:
+    """`i` 处的单引号是不是 pg 的 E'...' 显式转义串的起始引号。
+
+    只认 E 处于 token 首位的情况：`abcE'a'` 里 E 属于标识符，pg 也当普通字符串
+    处理。开这个特例是为了不让 pg 用户写 E'it\\'s' 时被误判成"未闭合"（误杀）。
+    本机没有 PG 服务，端到端未实测；口径来自官方文档，词法层有单元测试钉住。
+    """
+    return (
+        i >= 1
+        and sql[i - 1] in "eE"
+        # isalnum 覆盖非 ASCII 字母（pg 标识符可以有），保守方向是不开转义
+        and (i < 2 or not (sql[i - 2].isalnum() or sql[i - 2] in "_$"))
+    )
+
+
+def _lex_sql(sql: str, db_type: str | None = None) -> _Lexed:
+    """扫一遍 SQL，产出代码区段 / 骨架 / 未闭合标记。db_type 缺省按 MySQL 口径。
+
+    方言差异（2026-09-28 真驱动实测；pg 无服务，标注在报告里）：
+    - 反斜杠转义：`SELECT 'it\\'s'` MySQL → it's；sqlite → 语法错误。所以
+      只有 MySQL 口径把 `\\` 当转义符。
+    - `#` 行注释：MySQL 有；sqlite/pg 没有（pg 的 `#` 是 jsonb 的 #> / #>> 运算符，
+      当注释会把真代码藏起来）。所以只有 MySQL 口径认 `#`。
+    - 块注释嵌套：MySQL/sqlite 实测**不**嵌套（`/* /* */ 1 */ 2` → 报错），
+      pg 允许。一律按"不嵌套"处理：pg 的嵌套读法只会让扫描器**多看见**代码而不是
+      少看见（保守方向，不构成绕过），代价只是极罕见的嵌套注释可能被多查一遍。
+    db_type 为 None = 保存期 lint（拿不到数据源类型的那条路）按 MySQL 口径，
+    与本模块既有行为逐字一致，不给"写给 MySQL 的好端"制造回归。
+    """
+    mysql_quirks = db_type is None or db_type == "mysql"
+    spans: list[tuple[int, int]] = []
     out: list[str] = []
-    i, n = 0, len(sql)
-    in_str: str | None = None
+    i, n = 0, len(sql or "")
+    code_start = 0
+    unterminated: tuple[str, str, int] | None = None
+
     while i < n:
         ch = sql[i]
-        if in_str:
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == in_str:
-                in_str = None
-            i += 1
-            continue
         if ch in ("'", '"', "`"):
-            in_str = ch
+            at = i
+            if i > code_start:
+                spans.append((code_start, i))
+            # 双写即转义（'' / "" / ``）：MySQL 实测 `a``b` 是**一个**标识符 a`b
+            esc = mysql_quirks or (
+                db_type == "postgres" and ch == "'" and _is_pg_escape_string(sql, i)
+            )
+            i += 1
+            closed = False
+            while i < n:
+                c2 = sql[i]
+                if esc and c2 == "\\":
+                    i += 2
+                    continue
+                if c2 == ch:
+                    if i + 1 < n and sql[i + 1] == ch:
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
             out.append(" ")
+            if not closed:
+                unterminated = ("quote", ch, at)
+                code_start = n
+                break
+            code_start = i
+            continue
+        if sql.startswith("--", i) and _is_line_comment_start(sql, i):
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+        elif mysql_quirks and ch == "#":
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+        elif sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)   # 结束标记必须从 /* 之后找（/*/x*/ 实测整体是注释）
+            if j < 0:
+                if i > code_start:
+                    spans.append((code_start, i))
+                out.append(" ")
+                unterminated = ("block_comment", "/*", i)
+                code_start = n
+                break
+            j += 2
+        else:
+            out.append(ch)
             i += 1
             continue
-        if sql.startswith("--", i):
-            # MySQL 语义：-- 必须后跟 ASCII 空白/控制符/行尾才是注释；
-            # SELECT 1--2 是 1-(-2)，无条件剥离会让攻击段逃过检查。
-            # 注意不能用 Python isspace（NBSP/U+0085 等在 MySQL 不是注释分隔）
-            nxt = sql[i + 2] if i + 2 < n else ""
-            if nxt == "" or nxt in " \t\n\r\v\f":
-                j = sql.find("\n", i)
-                i = n if j < 0 else j
-                out.append(" ")
+        if i > code_start:                     # -- / # / /* 起始：收尾代码区段
+            spans.append((code_start, i))
+        out.append(" ")
+        i = j
+        code_start = i
+
+    if n > code_start:
+        spans.append((code_start, n))
+    return _Lexed(tuple(spans), "".join(out), unterminated)
+
+
+def _span_at(spans: tuple[tuple[int, int], ...], pos: int) -> tuple[int, int] | None:
+    """pos 落在哪个代码区段里（不在则 None）。区段个数 = 字面量+注释个数，
+    SQL 里是常数级，线性扫足够，不必上二分。"""
+    for s, e in spans:
+        if s <= pos < e:
+            return (s, e)
+    return None
+
+
+def _iter_code_matches(rx: re.Pattern, sql: str, lex: _Lexed):
+    """遍历"整体落在代码区段里"的匹配，产出 (match, 是否整体在内)。
+
+    两类必须区别对待：
+    - 整段落在字面量/注释里 → **不是**占位符，根本不认（缺陷 B 的修法）。
+    - 起点在代码里、终点越过区段边界 → 名字粘进了注释起始符。当前只可能是 `--`：
+      段名类的停止字符里 `'` `"` `#` `/` `*` 都是停止符，所以只有 `--` 能让一个
+      匹配跨界（`:request.path--`）。处置见 _map_code。
+    """
+    for m in rx.finditer(sql):
+        sp = _span_at(lex.code_spans, m.start())
+        if sp is None:
+            continue
+        yield m, m.end() <= sp[1]
+
+
+def _map_code(sql: str, lex: _Lexed, rx: re.Pattern, repl, on_overlap=None) -> str:
+    """只在代码区段里替换，字面量与注释逐字保留。repl 可以是常量串或 callable。
+
+    跨边界匹配（名字粘了 `--`）一律**原样保留**，绝不部分替换：采用 repl 的
+    返回值就是把占位符的一部分替换回 SQL（静默损坏，正是任务 13 修掉的那类）。
+    on_overlap 是给调用方的处置钩子（绑定那侧传一个"点名 400"，掩码那侧不传）。
+
+    为什么不"先调 repl 看看它报不报错"（第一版这么写的，错）：名字带尾巴时
+    `_sub` **可能解析成功**——ctx 里真有 `id--` 这个 key 时它就返回一个绑定值，
+    于是既不报错、也不替换、还往 params 里塞了一个没人用的参数。这里实测过：
+    `a=:request.query.id-- ; DROP TABLE t --` + ctx={'query': {'id--': 7}} 在
+    第一版下返回 params={'rb0': 7} 而 SQL 原样——`--` 后面藏着的分号与 DROP
+    就这么进了驱动。处置必须由**边界**这个事实触发，不能指望 repl 抛错。
+    """
+    pieces: list[str] = []
+    last = 0
+    for m, whole in _iter_code_matches(rx, sql, lex):
+        if not whole:
+            if on_overlap is not None:
+                on_overlap(m)
+            continue
+        pieces.append(sql[last:m.start()])
+        pieces.append(repl(m) if callable(repl) else m.expand(repl))
+        last = m.end()
+    pieces.append(sql[last:])
+    return "".join(pieces)
+
+
+def _mask_placeholder(_m: re.Match) -> str:
+    """占位符 → 中性哨兵。占位名里可能带写关键字（:request.query.delete 只是
+    参数名），闸门看的是骨架，所以先掩掉。"""
+    return "?"
+
+
+def _reject_unterminated(sql: str, lex: _Lexed, gate: str) -> None:
+    """有引号/块注释没闭合 → 400（fail closed，绝不"假装干净"）。
+
+    口径为什么是"在唯一出口直接报错"而不是"返回哨兵让调用方自己拒"：
+    fail-closed 的前提是**绕不过去**。返回哨兵的话，任何一个新调用点忘了检查就
+    等于这层防御没做，而哨兵又不是 str，会在后续正则处炸成 500——比虚的保证更
+    糟。三个调用点（只读闸门 / 写闸门 / 绑定替换）在这里都是"宁可拒绝"的语义，
+    没有需要放行的场景，所以统一在扫描器这一个出口报错。
+    """
+    if lex.unterminated is None:
+        return
+    kind, tok, pos = lex.unterminated
+    line = sql.count("\n", 0, pos) + 1
+    col = pos - (sql.rfind("\n", 0, pos) + 1) + 1
+    if kind == "quote":
+        reason = (
+            f"SQL 里有未闭合的引号 {tok}（第 {line} 行第 {col} 列开始），"
+            "字符串/标识符必须成对闭合"
+        )
+    else:
+        reason = (
+            f"SQL 里有未闭合的块注释 {tok}（第 {line} 行第 {col} 列开始），"
+            "块注释必须有配对的结束符 */"
+        )
+    _reject(reason, gate=gate)
+
+
+# 残留占位符扫描：只认"冒号 + 标识符起始字符"。收紧到标识符起始是必须的——
+# 放开成"冒号 + 任意非停止字符"时，pg 的数组切片下界省略（arr[:3]）与
+# 数字区间（2:3）都会被当成残留，写路径上误报一次就是拦下一次正常写入。
+_RESID_RE = re.compile(
+    rf"(?<![:\w$]):([^\s{_BIND_SEG_STOP_PUNCT}]*)",
+)
+# 段名不是 request/response ⇒ 这不是我们支持的绑定占位。
+_RESID_KNOWN_HEADS = frozenset({"request", "response"})
+# `:memory:` 是 sqlite 的内存库标记（不是占位符）；`::` 是强转，已被负向
+# 断言 (?<![:\w$]) 排除掉第一个冒号，剩下的第二个冒号同理被排除。
+_RESID_ALLOWED_EXACT = frozenset({":memory"})
+
+
+def sql_residual_placeholders(sql: str, db_type: str | None = None) -> list[str]:
+    """列出 SQL 里**没人绑**的冒号占位符（`:userId` / `:变量名` / `:Vars.x`）。
+
+    为什么要它（上一轮留到本轮）：这些写法原先原样发给驱动，换一个语焉不详的
+    语法错误（500）。上一轮判"不可行"的两条理由：
+
+    1. "所有候选规则都会误报字面量里的 `:a.b`" —— **本轮不再成立**。字面量
+       感知（_lex_sql 的 code_spans）把这条规则的扫描范围限定在代码区段，
+       实测 20 条向量 0 误报 0 漏报（见 tests 里
+       test_residual_rule_agrees_with_hand_verified_vectors）。
+    2. "误报代价高" —— 仍然成立，所以这里的判据是穷举各方言真带冒号的语法
+       形态（pg 数组切片三种、sqlite 具名参数、时间区间字面量、强转），
+       而不是几个挑选用例。
+
+    保守只报、不改语义：本函数**只**用于闸门点名，不参与任何替换。宁可漏报
+    （漏报的结局仍是 500，与改前一致）也不误报（误报会把一次正常写入拦成 400）。
+    """
+    sql = sql or ""
+    lex = _lex_sql(sql, db_type)
+    if lex.unterminated is not None:
+        return []   # 未闭合由闸门另一路 400 处理（带行列号），这里不重复报
+    hits: list[str] = []
+    for start, end in lex.code_spans:
+        for m in _RESID_RE.finditer(sql, start, end):
+            name = m.group(1)
+            if not name or not (name[0].isalpha() or name[0] == "_"):
+                # 冒号后不是标识符起始：数字下标（arr[:3]、2:3）、行号（a:1）之类
                 continue
-        if sql.startswith("#", i):
-            # # 行注释（MySQL 方言）
-            j = sql.find("\n", i)
-            i = n if j < 0 else j
-            out.append(" ")
-            continue
-        if sql.startswith("/*", i):
-            j = sql.find("*/", i)
-            i = n if j < 0 else j + 2
-            out.append(" ")
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+            if name.split(".")[0] in _RESID_KNOWN_HEADS:
+                continue   # 这是我们支持的占位符（绑没绑上由绑定那步管）
+            if m.group(0) in _RESID_ALLOWED_EXACT:
+                continue
+            hits.append(m.group(0))
+    return hits
+
+
+def _reject_residual(sql: str, db_type: str | None, gate: str) -> None:
+    """残留占位符 → 400 点名（把驱动的 500 换成一句可操作的话）。"""
+    residual = sql_residual_placeholders(sql, db_type)
+    if residual:
+        _reject(
+            f"SQL 里有无法绑定的冒号占位（{'、'.join(residual)}），"
+            "只支持 :request.query/headers/body/path/method 与 :response.status/body；"
+            "若这里本就该是普通文本，请用单引号包成字符串",
+            gate=gate,
+        )
+
+
+def _gate_skeleton(sql: str, db_type: str | None, gate: str) -> str:
+    """闸门用的骨架：先把**代码区段里**的占位符换成中性哨兵，再剥字面量与注释。
+
+    掩码放在代码区段内，是为了让字符串/注释的边界由**原文**决定，而不是被替换物
+    决定——任务 13 §8 记的洞正是"哨兵紧跟引号时在骨架里开出一个字符串，把后面
+    的一切藏起来"（`a=:request.query.id'; DROP TABLE t --` 被放行）。现在边界只由
+    原文决定，加上未闭合一律 400，那条洞就没有了。
+    """
+    lex = _lex_sql(sql, db_type)
+    _reject_unterminated(sql, lex, gate)
+    masked = _map_code(sql, lex, _BIND_ANY_RE, _mask_placeholder)
+    # 哨兵里没有引号/注释符，区段结构与原文一致；仍然重扫一次，让"骨架只可能来自
+    # 完全闭合的 SQL"这条不变式在构造上成立，而不是靠论证。
+    lex2 = _lex_sql(masked, db_type)
+    _reject_unterminated(masked, lex2, gate)
+    return lex2.skeleton
 
 
 def _reject(reason: str, gate: str = "只读 SQL 闸门拒绝") -> None:
@@ -364,7 +680,7 @@ def _masked_db_error() -> AppError:
     return AppError(ErrorCode.BAD_REQUEST, "数据源连接失败（详情见服务端日志）")
 
 
-def validate_readonly_sql(sql: str) -> str:
+def validate_readonly_sql(sql: str, db_type: str | None = None) -> str:
     """只读 SQL 校验：只允许单条 SELECT。合法返回 strip 后的 SQL。
 
     对抗场景（2026-08-30 评审实测）：INTO OUTFILE/DUMPFILE 写文件、
@@ -375,6 +691,11 @@ def validate_readonly_sql(sql: str) -> str:
     绑定值走驱动转义（cur.execute(sql, params)），永不拼进 SQL 文本。
     后置扩展（0037）：:response.* 占位同样先剥离，占位名可能是响应
     body 的任意 key（如 :response.body.delete），不剥离会被关键字误杀。
+
+    db_type（2026-09-28 新增，缺省 None = MySQL 口径）：反斜杠转义与 `#` 注释
+    是 MySQL 独有的写法，sqlite/pg 的读法不同（见 _lex_sql 的实测注释）。
+    执行期由 run_db_query 传入真实类型；保存期 lint（bank.py，拿不到数据源
+    类型）走缺省口径，好端不会被自己的闸门拒掉。
 
     方言适配（任务 B）：
     - SELECT/WITH 单语句语义三方言一致（WITH CTE 全放行）。
@@ -390,13 +711,13 @@ def validate_readonly_sql(sql: str) -> str:
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
         raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
-    # 先把 :request.* / :response.* 占位替换成中性哨兵再检查，避免占位名含写关键字被误杀
-    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", cleaned))
-    # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
-    # （检查跑在剥离后的 skeleton 上：注释拆词如 INTO/**/OUTFILE 中的 /**/
-    #   会被剥离为空格，skeleton 中 OUTFILE 前的注释消失，从而被 OUTFILE
-    #   检查拦住；字符串字面量里的无害字样也不会误伤）
-    skeleton = _strip_strings_and_comments(gate_sql)
+    # 残留占位符先点名（`:userId` 这类没人绑的写法）：放在关键字检查之前，
+    # 因为它 400 的理由是"这不是我们支持的语法"，比"必须 SELECT"更贴近病因。
+    _reject_residual(cleaned, db_type, "只读 SQL 闸门拒绝")
+    # 骨架：代码区段里的 :request.* / :response.* 占位先掩成中性哨兵（占位名只是
+    # 参数名，不是 SQL 写操作），再剥掉字面量与注释。掩码/剥离都只认代码区段，
+    # 字符串/注释的边界由**原文**决定；未闭合一律 400（fail closed，见 _lex_sql）。
+    skeleton = _gate_skeleton(cleaned, db_type, "只读 SQL 闸门拒绝")
     # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝
     if _SQL_VERSION_COMMENT_RE.search(cleaned):
         _reject("SQL 不允许包含 /*! 版本注释（可执行注释）")
@@ -408,6 +729,10 @@ def validate_readonly_sql(sql: str) -> str:
         )
     if _SQL_PROCEDURE_RE.search(skeleton) or _SQL_FOR_UPDATE_RE.search(skeleton):
         _reject("SQL 不允许 PROCEDURE 或 FOR UPDATE（只读查询不支持）")
+    # 版本注释 /*!...*/ 是 MySQL 特有的"注释内可执行"语法，整体拒绝。
+    # 检查跑在剥离后的 skeleton 上：注释拆词（INTO/**/OUTFILE 里的 /**/ 会被剥成
+    # 空格，从而被 OUTFILE 检查拦住），字符串字面量里的无害字样也不会误伤。
+    # 这条另有一道对**原文**的检查（见上），/*!50000 ...*/ 未闭合时也会被 400。
     if not skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         _reject(
             "数据银行查询操作仅允许 SELECT 只读语句，如需写入请打开操作的允许写入开关（仅自建源）"
@@ -431,75 +756,52 @@ _SQL_WRITE_FORBIDDEN_RE = re.compile(
 
 
 def _scan_top_level(sql: str) -> list[tuple[str, int, int]]:
-    """扫描顶层词：跳过字符串/反引号/注释，返回 [(大写词, 起, 止)]。
+    """扫描顶层词：只看代码区段，返回 [(大写词, 起, 止)]。
 
     括号深度>0 的词不收录（子查询里的 WHERE/LIMIT 不干扰外层解析）。
+    深度**跨区段延续**（`(` 在一段代码、`)` 在下一段），与整串扫描等价。
+
+    与 _lex_sql 共用同一份"哪里是代码"的判定（原来这里是第二份各自为政的扫描
+    器：反引号不认双写转义、块注释从 /* 本身找结束标记）。调用方
+    derive_count_sql 先过 validate_write_sql，所以未闭合的输入到不了这里；
+    真到了（有人直接调本函数），只会少收录词，不会给出错误的词边界。
     """
     words: list[tuple[str, int, int]] = []
-    i, n = 0, len(sql)
     depth = 0
-    while i < n:
-        ch = sql[i]
-        if ch in ("'", '"', "`"):
-            q = ch
-            i += 1
-            while i < n:
-                if sql[i] == "\\":
-                    i += 2
-                    continue
-                if sql[i] == q:
-                    if q == "`":
-                        break
-                    if i + 1 < n and sql[i + 1] == q:
-                        i += 2
-                        continue
-                    break
+    for span_start, span_end in _lex_sql(sql).code_spans:
+        i = span_start
+        while i < span_end:
+            ch = sql[i]
+            if ch == "(":
+                depth += 1
                 i += 1
-            i += 1
-            continue
-        if sql.startswith("--", i):
-            nxt = sql[i + 2] if i + 2 < n else ""
-            if nxt == "" or nxt in " \t\n\r\v\f":
-                j = sql.find("\n", i)
-                i = n if j < 0 else j
                 continue
-        if sql.startswith("#", i):
-            j = sql.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if sql.startswith("/*", i):
-            j = sql.find("*/", i)
-            i = n if j < 0 else j + 2
-            continue
-        if ch == "(":
-            depth += 1
+            if ch == ")":
+                depth = max(0, depth - 1)
+                i += 1
+                continue
+            m = _WORD_RE.match(sql, i, span_end)
+            if m and depth == 0:
+                words.append((m.group(0).upper(), i, i + len(m.group(0))))
+                i = m.end()
+                continue
             i += 1
-            continue
-        if ch == ")":
-            depth = max(0, depth - 1)
-            i += 1
-            continue
-        m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", sql[i:])
-        if m and depth == 0:
-            words.append((m.group(0).upper(), i, i + len(m.group(0))))
-            i += len(m.group(0))
-            continue
-        i += 1
     return words
 
 
-def validate_write_sql(sql: str) -> str:
+def validate_write_sql(sql: str, db_type: str | None = None) -> str:
     """写 SQL 校验：单条 DML（INSERT/UPDATE/DELETE/REPLACE，SELECT 同源调试也放行）。
 
-    与 validate_readonly_sql 同源（占位先剥离、骨架查关键字）， verdict 反向：
-    只读闸门"仅 SELECT"，写闸门"禁 DDL"。拒绝清单：DDL/授权/过程类关键字、
-    写文件/锁表、版本注释、多语句。合法返回 strip 后的 SQL。
+    与 validate_readonly_sql 同源（骨架由 _gate_skeleton 出、同样未闭合 fail closed），
+    verdict 反向：只读闸门"仅 SELECT"，写闸门"禁 DDL"。拒绝清单：DDL/授权/过程类
+    关键字、写文件/锁表、版本注释、多语句。合法返回 strip 后的 SQL。
+    db_type 语义同 validate_readonly_sql。
     """
     cleaned = (sql or "").strip().rstrip(";").strip()
     if not cleaned:
         raise AppError(ErrorCode.BAD_REQUEST, "SQL 不能为空")
-    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", cleaned))
-    skeleton = _strip_strings_and_comments(gate_sql)
+    _reject_residual(cleaned, db_type, "写 SQL 闸门拒绝")
+    skeleton = _gate_skeleton(cleaned, db_type, "写 SQL 闸门拒绝")
     if _SQL_VERSION_COMMENT_RE.search(cleaned):
         _reject("SQL 不允许包含 /*! 版本注释（可执行注释）", gate="写 SQL 闸门拒绝")
     if _SQL_OUTFILE_RE.search(skeleton) or _SQL_LOAD_FILE_RE.search(skeleton) or _SQL_LOCK_RE.search(skeleton):
@@ -693,7 +995,9 @@ async def run_db_query(
     # redis 不走 SQL 闸门：sql_text 即命令行，走只读命令白名单（见 run_redis_query）
     if db_type == "redis":
         return await run_redis_query(datasource, sql, timeout_ms, max_rows)
-    clean_sql = validate_readonly_sql(sql)
+    # 闸门按**真实数据源类型**走词法口径（反斜杠/`#` 的读法随方言而变）；
+    # 保存期 lint 拿不到类型，走缺省的 MySQL 口径。
+    clean_sql = validate_readonly_sql(sql, db_type)
     # 绑定占位按方言展开：mysql %(rb0)s / sqlite :rb0 / postgres $n。
     # postgres 的 bind_params 是位置 list（asyncpg 只认 $n 顺序传参）。
     if binds:
@@ -727,9 +1031,11 @@ async def run_db_write(
             ErrorCode.BAD_REQUEST,
             "redis 仅允许只读命令，写入操作已拒绝",
         )
-    clean_sql = validate_write_sql(sql)
-    gate_sql = _BIND_RESPONSE_RE.sub("?", _BIND_RE.sub("?", clean_sql))
-    skeleton = _strip_strings_and_comments(gate_sql)
+    clean_sql = validate_write_sql(sql, db_type)
+    # 骨架复用同一份实现（validate_write_sql 内部已经算过一次；这里重算是因为
+    # 派发读分支要的是"这条语句到底是不是 SELECT/WITH"，而返回值只有 SQL 本身。
+    # 两次扫描同源同口径，不会一处拒一处放）。
+    skeleton = _gate_skeleton(clean_sql, db_type, "写 SQL 闸门拒绝")
     if skeleton.lstrip().upper().startswith(("SELECT", "WITH")):
         return await run_db_query(datasource, clean_sql, timeout_ms, 100, binds)
     if binds:
