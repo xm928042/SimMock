@@ -757,6 +757,7 @@ async def list_ai_conversations(
             "id": c.id,
             "kind": c.kind,
             "title": c.title,
+            "op_id": c.op_id,
             "updated_at": str(c.updated_at or ""),
         }
         for c in rows
@@ -1150,6 +1151,19 @@ async def sql_assist(
     ).scalar_one_or_none()
     if ds is None:
         raise AppError(ErrorCode.NOT_FOUND, f"数据源 {payload.datasource_id} 不存在")
+    # 2026-09-29 修复：op_id 落库前必须做与 PATCH 同口径的归属校验，
+    # 否则跨项目 op_id 经此入口直接落库，PATCH 的双重校验被架空（IDOR）。
+    # 前置到 LLM 调用之前：非法 op 直接 404，不浪费一次生成。
+    if payload.op_id is not None:
+        from app.models.bank_operation import BankOperation
+
+        op_row = (await session.execute(
+            select(BankOperation).where(
+                BankOperation.id == payload.op_id,
+                BankOperation.project_id == project.id,
+            ))).scalar_one_or_none()
+        if op_row is None:
+            raise AppError(ErrorCode.NOT_FOUND, f"操作 {payload.op_id} 不存在")
     conv: AIConversation | None = None
     history: list[dict[str, str]] = []
     if payload.conversation_id:

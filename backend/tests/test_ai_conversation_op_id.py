@@ -195,6 +195,61 @@ async def test_list_conversations_filters_by_op_id(
         filtered = f_r.json()
         assert 1 <= len(filtered) <= len(all_convs)
         assert all(c["title"] != "bind-b" for c in filtered)
+        assert any(c["title"] == "bind-a" for c in filtered)
+        assert all(c["op_id"] == bank_op.id for c in filtered)
+
+
+@pytest.mark.asyncio
+async def test_sql_assist_rejects_cross_project_op_id(
+    session, project, bank_op, member, other_project_op, monkeypatch,
+):
+    """sql-assist 的 op_id 同样做归属校验：跨项目 op → 404，且不创建会话。
+
+    否则 PATCH 的双重校验经此入口被架空（IDOR 同一风险换入口）。
+    """
+    monkeypatch.setattr(
+        "app.services.ai_assist.generate_sql", _fake_generate_sql)
+    async with _client() as client:
+        r = await client.post(
+            f"/api/v1/projects/{project.id}/ai/sql-assist",
+            json={"intent": "查 1 条", "datasource_id": bank_op.datasource_id,
+                  "op_id": other_project_op.id},
+            headers=auth(member),
+        )
+    assert r.status_code == 404, r.text
+    from sqlalchemy import select
+
+    n = len((await session.execute(
+        select(AIConversation).where(
+            AIConversation.project_id == project.id,
+            AIConversation.kind == "sql",
+        ))).scalars().all())
+    assert n == 0
+
+
+@pytest.mark.asyncio
+async def test_sql_assist_rejects_nonexistent_op_id(
+    session, project, bank_op, member, monkeypatch,
+):
+    """sql-assist 传不存在的 op_id → 404，不落脏数据。"""
+    monkeypatch.setattr(
+        "app.services.ai_assist.generate_sql", _fake_generate_sql)
+    async with _client() as client:
+        r = await client.post(
+            f"/api/v1/projects/{project.id}/ai/sql-assist",
+            json={"intent": "查 1 条", "datasource_id": bank_op.datasource_id,
+                  "op_id": 999999},
+            headers=auth(member),
+        )
+    assert r.status_code == 404, r.text
+    from sqlalchemy import select
+
+    n = len((await session.execute(
+        select(AIConversation).where(
+            AIConversation.project_id == project.id,
+            AIConversation.kind == "sql",
+        ))).scalars().all())
+    assert n == 0
 
 
 @pytest.mark.asyncio

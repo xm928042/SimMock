@@ -943,3 +943,60 @@ def test_0037_downgrade_gate_json_forms_sqlite():
             engine.dispose()
         finally:
             _restore_db_url(old_url)
+
+
+def test_0040_op_id_column_fk_and_cascade_mysql():
+    """0040 列+约束检查（MySQL）：op_id 列存在且可空；FK
+    fk_ai_conversations_op_id 真实存在并指向 bank_operations(id)
+    ON DELETE CASCADE；删操作级联清会话（防孤儿行）。
+
+    背景：模型声明 ForeignKey(ondelete=CASCADE) 是唯一真源，迁移必须
+    把约束建出来——只加列不加约束会让"删操作清会话" silently 不成立。
+    临时库 mockapi_0040tmp，不碰开发/生产库。
+    """
+    db = "mockapi_0040tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "head")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert _mysql_nullable(
+                conn, "mockplat_ai_conversations", "op_id") == "YES"
+            fk = conn.execute(text(
+                "SELECT REFERENCED_TABLE_NAME, DELETE_RULE "
+                "FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='mockplat_ai_conversations' "
+                "AND CONSTRAINT_NAME='fk_ai_conversations_op_id'"
+            )).mappings().one()
+            assert fk["REFERENCED_TABLE_NAME"] == "mockplat_bank_operations", dict(fk)
+            assert fk["DELETE_RULE"] == "CASCADE", dict(fk)
+            # 功能验证：删操作 → 其 op_id 会话被级联删除，不留孤儿
+            _seed_0034_base(conn)  # admin=1, bob=2, p1=1, p2=2
+            conn.execute(text(
+                "INSERT INTO mockplat_bank_operations(project_id, name, op_type, "
+                "timeout_ms, max_rows) "
+                "VALUES (1, 'OP', 'db_query', 5000, 100)"
+            ))
+            op_id = conn.execute(text(
+                "SELECT id FROM mockplat_bank_operations WHERE name='OP'"
+            )).scalar()
+            conn.execute(text(
+                "INSERT INTO mockplat_ai_conversations(project_id, kind, title, op_id) "
+                "VALUES (1, 'sql', 't', :o)"
+            ), {"o": int(op_id)})
+            conn.execute(text(
+                "DELETE FROM mockplat_bank_operations WHERE id=:o"
+            ), {"o": int(op_id)})
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM mockplat_ai_conversations"
+            )).scalar() == 0
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))

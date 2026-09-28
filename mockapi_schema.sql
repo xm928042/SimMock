@@ -395,6 +395,9 @@ CREATE TABLE mockplat_ai_conversations (
   kind VARCHAR(20) NOT NULL DEFAULT 'template',
   title VARCHAR(200) NOT NULL,
   `op_id` int DEFAULT NULL COMMENT '关联操作资产；可空（新建操作保存前无 id）',
+  -- 注意：迁移 0040 在 op_id 上建了 FK fk_ai_conversations_op_id
+  -- （REFERENCES mockplat_bank_operations(id) ON DELETE CASCADE）；
+  -- 本脚本按第 4 行规则不建外键约束，级联清理由应用层/迁移库保证。
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
