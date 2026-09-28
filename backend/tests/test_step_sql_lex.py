@@ -702,7 +702,9 @@ def test_pg_escape_string_only_with_its_own_dialect():
     MySQL 口径下**必须**同样闭合（反斜杠转义在 MySQL 是全局的，见实测），
     这条断言是为了防"为了 pg 的 E 前缀把 MySQL 弄坏"。
 
-    本机没有 PG 服务，端到端未实测（报告里已标注）；词法层把形状钉住。
+    本条只钉**词法层形状**，不依赖 PG 服务，所以无 PG 环境也能跑。端到端由
+    tests/test_step_sql_lex_pg_live.py 对真 PostgreSQL 16.15 核过
+    （standard_conforming_strings=on，E'it\\'s' → it's，与本条同口径）。
     """
     pg_e = "SELECT E'a\\'b' AS v FROM t"
     for dialect in ("postgres", "mysql", None):

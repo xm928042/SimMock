@@ -437,7 +437,10 @@ def _is_pg_escape_string(sql: str, i: int) -> bool:
 
     只认 E 处于 token 首位的情况：`abcE'a'` 里 E 属于标识符，pg 也当普通字符串
     处理。开这个特例是为了不让 pg 用户写 E'it\\'s' 时被误判成"未闭合"（误杀）。
-    本机没有 PG 服务，端到端未实测；口径来自官方文档，词法层有单元测试钉住。
+    口径已对真 PostgreSQL 16.15 逐条核过（standard_conforming_strings=on）：
+    E'it\'s' → it's、'it''s' → it's、E'a\\b' → a\b、'a\b' → a\b，判据与 PG
+    自己的解析逐条一致。回归见 tests/test_step_sql_lex_pg_live.py（无 PG 服务
+    时自动跳过；起法见该文件 docstring）。
     """
     return (
         i >= 1
