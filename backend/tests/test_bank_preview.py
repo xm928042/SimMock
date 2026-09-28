@@ -115,51 +115,211 @@ def test_preview_request_rejects_redos_regex_at_schema_layer():
     with pytest.raises((ValidationError, ValueError)):
         OperationPreviewRequest(
             op_type="db_query", datasource_id=1, sql_text="SELECT 1",
-            capture_rules=[{"var": "v", "path": "$.t", "regex": r"(a+)+$"}],
+            capture_rules=[{"var": "v", "path": "$.t", "regex": r"(a{0,100})+$"}],
         )
 
 
 # ---- confirm_token：凭票执行，不是先问后做 ----
+#
+# 无副作用的纯校验走 ``check_shape``；要消费的单次性走 ``verify``（带 session）。
+# 消费态落在 ``mockplat_confirm_token_uses`` 表的唯一索引上，所以单次消费
+# **跨进程**成立 —— ``test_confirm_token_single_use_holds_across_sessions``
+# 用两个独立 session 模拟两个 worker。
+#
+# 各用例刻意用**不同的 SQL**：既避免同秒同 SQL 的票互相干扰
+# （回归 test_confirm_token_nonce_makes_same_second_issues_distinct），
+# 也让「单次消费」的断言不被时序污染。
+_SQL_A = "SELECT 1 FROM a"
+_SQL_B = "SELECT 2 FROM b"
+_SQL_C = "SELECT 3 FROM c"
+_DS = 7
+_CTX = {"query": {"id": "42"}}
 
-def test_confirm_token_binds_sql_digest():
+
+async def test_confirm_token_binds_sql_digest(session):
     """token 必须绑定 SQL 摘要 —— 确认后改 SQL 就不该通过。"""
     from app.services import confirm_token as ct
 
-    tok = ct.issue("SELECT 1")
-    ok, why = ct.verify(tok, "SELECT 1")
+    tok = ct.issue(_SQL_A, _DS, _CTX, True)
+    ok, why = await ct.verify(session, tok, _SQL_A, _DS, _CTX, True)
     assert ok, why
-    ok2, why2 = ct.verify(tok, "SELECT 2")
+    ok2, why2 = ct.check_shape(tok, _SQL_B, _DS, _CTX, True)
     assert not ok2
     assert "变更" in why2
 
 
-def test_confirm_token_single_use():
+async def test_confirm_token_single_use(session):
     from app.services import confirm_token as ct
 
-    tok = ct.issue("SELECT 1")
-    assert ct.verify(tok, "SELECT 1")[0]
-    ok, why = ct.verify(tok, "SELECT 1")
+    tok = ct.issue(_SQL_B, _DS, _CTX, True)
+    assert (await ct.verify(session, tok, _SQL_B, _DS, _CTX, True))[0]
+    ok, why = await ct.verify(session, tok, _SQL_B, _DS, _CTX, True)
     assert not ok
     assert "用过" in why
 
 
+async def test_confirm_token_nonce_makes_same_second_issues_distinct(session):
+    """关键回归（2026-09-29 审计，关键 2）。
+
+    没有 nonce 时，``expiry`` 是秒级的 → 同一秒内为**同一条 SQL**签的两张票
+    字节完全相同 → 第二张被第一张的消费态误判为重放。本用例曾跑 6 次红 3 次，
+    也就是「S1 全绿」这句话本身不成立。
+
+    这条断言**不依赖时序**：它验的是「两次签发结果不同」这个恒等式，
+    秒内秒外都成立，所以不会再变成随机红。
+    """
+    from app.services import confirm_token as ct
+
+    a = ct.issue(_SQL_A, _DS, _CTX, True)
+    b = ct.issue(_SQL_A, _DS, _CTX, True)
+    assert a != b, "同一条 SQL 的两张票字节相同 —— nonce 没生效"
+    # 两张都必须能各自用掉，互不误伤
+    assert (await ct.verify(session, a, _SQL_A, _DS, _CTX, True))[0]
+    ok, why = await ct.verify(session, b, _SQL_A, _DS, _CTX, True)
+    assert ok, f"第二张票被误判为重放：{why}"
+
+
+async def test_confirm_token_single_use_holds_across_sessions():
+    """**跨进程**一次性（2026-09-29 审计，重要 2 场景2）。
+
+    消费态曾在进程内 dict 里，两个 worker 各认各的票 —— 同一张票在 worker B
+    上校验两次都返回通过 = 静默双写。现在落在唯一索引上，第二个 session
+    （= 另一个 worker）必然拿冲突。
+    """
+    from app.db import SessionLocal
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_C, _DS, _CTX, True)
+    async with SessionLocal() as worker_a:
+        assert (await ct.verify(worker_a, tok, _SQL_C, _DS, _CTX, True))[0]
+    async with SessionLocal() as worker_b:   # 模拟另一个 worker 进程
+        ok, why = await ct.verify(worker_b, tok, _SQL_C, _DS, _CTX, True)
+    assert not ok, "另一个进程把同一张票又接受了一次 = 双写"
+    assert "用过" in why
+
+
+# ---- 重要 1：票据必须绑数据源与绑定参数，不能只绑 SQL ----
+
+async def test_confirm_token_binds_datasource_id(session):
+    """红框在库A 数出 3 行、确认时切到库B —— 票据必须失效。
+
+    只绑 SQL 时这是一次**静默的跨库误写**（审计已实测复现：票据通过，
+    ``execute_operation`` 真的对库B 发了写）。调用方不可信（前端能改、
+    脚本能改、任何人能直接打 API），所以绑定必须由服务端做。
+    """
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, 11, _CTX, True)
+    ok, why = await ct.verify(session, tok, _SQL_A, 22, _CTX, True)
+    assert not ok
+    assert "数据源" in why
+
+
+async def test_confirm_token_binds_request_ctx(session):
+    """换一批绑定值 = 换一条实际执行的 SQL，票据同样必须失效。"""
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, _DS, {"query": {"id": "1"}}, True)
+    ok, why = await ct.verify(
+        session, tok, _SQL_A, _DS, {"query": {"id": "2"}}, True)
+    assert not ok
+    assert "绑定参数" in why
+
+
+async def test_confirm_token_request_ctx_key_order_is_not_significant(session):
+    """同一个绑定集合、字典序不同 —— 语义相同，票据必须仍然有效。
+
+    反过来钉住 :func:`context_digest` 里的 ``sort_keys=True``：漏掉它会让
+    红框在毫无意义的地方失效（用户改个 JSON 键序就得重新试运行）。
+    """
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, _DS, {"a": 1, "b": 2}, True)
+    ok, why = await ct.verify(session, tok, _SQL_A, _DS, {"b": 2, "a": 1}, True)
+    assert ok, why
+
+
+async def test_confirm_token_binds_is_write(session):
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, _DS, _CTX, True)
+    ok, why = await ct.verify(session, tok, _SQL_A, _DS, _CTX, False)
+    assert not ok
+    assert "变更" in why
+
+
+def test_context_digest_datasource_and_ctx_are_not_confusable():
+    r"""``\x00`` 分隔符的作用：拼接不许产生歧义。
+
+    没有分隔符时 ``ds=1, ctx="23"`` 与 ``ds=12, ctx="3"`` 会拼出同一个字符串，
+    于是「切数据源」和「换绑定值」两种不同的越权会互相顶包。
+    """
+    from app.services import confirm_token as ct
+
+    assert ct.context_digest(1, "23", True) != ct.context_digest(12, "3", True)
+
+
+# ---- 票据本身的形状与防伪 ----
+
 def test_confirm_token_rejects_tampered_signature():
     from app.services import confirm_token as ct
 
-    tok = ct.issue("SELECT 1")
-    d, exp, sig = tok.split(".")
-    forged = f"{d}.{exp}.{'0' * len(sig)}"
-    assert not ct.verify(forged, "SELECT 1")[0]
+    tok = ct.issue(_SQL_A, _DS, _CTX, True)
+    d, c, exp, nonce, sig = tok.split(".")
+    assert len([d, c, exp, nonce, sig]) == 5
+    forged = f"{d}.{c}.{exp}.{nonce}.{'0' * len(sig)}"
+    ok, why = ct.check_shape(forged, _SQL_A, _DS, _CTX, True)
+    assert not ok
+    assert "无效或已失效" in why
+
+
+def test_confirm_token_rejects_tampered_nonce():
+    """改 nonce 必须验不过 —— nonce 在签名覆盖范围内。"""
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, _DS, _CTX, True)
+    d, c, exp, nonce, sig = tok.split(".")
+    ok, _ = ct.check_shape(
+        f"{d}.{c}.{exp}.{'f' * len(nonce)}.{sig}", _SQL_A, _DS, _CTX, True)
+    assert not ok
+
+
+def test_confirm_token_rejects_swapped_context_digest():
+    """把「库B 的上下文摘要」拼上「库A 的签名」必须验不过 ——
+
+    上下文摘要是签名覆盖的一部分，不是只比一下就行。
+    """
+    from app.services import confirm_token as ct
+
+    tok = ct.issue(_SQL_A, 11, _CTX, True)
+    d, _c, exp, nonce, sig = tok.split(".")
+    forged = f"{d}.{ct.context_digest(22, _CTX, True)}.{exp}.{nonce}.{sig}"
+    assert not ct.check_shape(forged, _SQL_A, 22, _CTX, True)[0]
+
+
+def test_confirm_token_rejects_old_three_segment_format():
+    """老格式（3 段，无上下文 / 无 nonce）直接判格式错，不做兼容。
+
+    本来也没有需要跨版本存活的票据（过期 10 分钟 + 进程重启即失效），
+    兼容它只会让两种验签路径并存、两处必然漂移。
+    """
+    from app.services import confirm_token as ct
+
+    ok, why = ct.check_shape("a.b.c", _SQL_A, _DS, _CTX, True)
+    assert not ok
+    assert "格式不正确" in why
 
 
 def test_confirm_token_rejects_expired():
     from app.services import confirm_token as ct
 
-    tok = ct.issue("SELECT 1")
-    d, exp, sig = tok.split(".")
+    d = ct.sql_digest(_SQL_A)
+    c = ct.context_digest(_DS, _CTX, True)
     past = str(int(ct.time.time()) - 10)
-    expired = f"{d}.{past}.{ct._sign(f'{d}.{past}')}"
-    ok, why = ct.verify(expired, "SELECT 1")
+    nonce = "a" * 32
+    # 用**正确的**签名拼过期时间，精确命中「过期」分支（而不是先撞签名不匹配）
+    expired = f"{d}.{c}.{past}.{nonce}.{ct._sign(f'{d}.{c}.{past}.{nonce}')}"
+    ok, why = ct.check_shape(expired, _SQL_A, _DS, _CTX, True)
     assert not ok
     assert "过期" in why
 
@@ -167,6 +327,80 @@ def test_confirm_token_rejects_expired():
 def test_confirm_token_missing_is_rejected():
     from app.services import confirm_token as ct
 
-    ok, why = ct.verify(None, "SELECT 1")
+    ok, why = ct.check_shape(None, _SQL_A, _DS, _CTX, True)
     assert not ok
     assert "缺少" in why
+
+
+async def test_check_shape_never_writes_rows(session):
+    """签名不匹配 / 上下文不符的票据**绝不能**在消费表里留下垃圾行。
+
+    消费是最后一步，前面全是无副作用的纯校验 —— 否则攻击者可以用任意
+    垃圾字符串把表撑爆。
+    """
+    from sqlalchemy import func, select
+
+    from app.models.confirm_token_use import ConfirmTokenUse
+    from app.services import confirm_token as ct
+
+    for tok in ("", "a.b.c", "x" * 300, ct.issue(_SQL_A, _DS, _CTX, True)):
+        assert not (await ct.verify(session, tok, _SQL_A, 99, _CTX, True))[0]
+    n = (await session.execute(
+        select(func.count()).select_from(ConfirmTokenUse))).scalar_one()
+    assert n == 0, f"失败的校验留下了 {n} 行垃圾"
+
+
+async def test_consumed_rows_are_gced(session):
+    """消费表不许无限增长：过期行必须被清掉（表恒为个位数行）。"""
+    from sqlalchemy import func, select
+
+    from app.models.confirm_token_use import ConfirmTokenUse
+    from app.services import confirm_token as ct
+
+    ct._gc_ticks = ct._GC_EVERY - 1        # 下一张票就触发 GC
+    session.add(ConfirmTokenUse(token="stale." * 20, consumed_at=0))
+    await session.commit()
+    assert (await ct.verify(
+        session, ct.issue(_SQL_B, _DS), _SQL_B, _DS))[0]
+
+    n = (await session.execute(
+        select(func.count()).select_from(ConfirmTokenUse))).scalar_one()
+    assert n == 1, f"过期行没被 GC 掉，剩 {n} 行（应为 1：只有本次这条）"
+
+
+# ---- 重要 2：多 worker / 多副本的可用性前提 ----
+
+def test_detected_worker_count_reads_web_concurrency(monkeypatch):
+    from app.services import confirm_token as ct
+
+    monkeypatch.setenv("WEB_CONCURRENCY", "4")
+    assert ct.detected_worker_count() == 4
+
+
+def test_detected_worker_count_reads_argv(monkeypatch):
+    from app.services import confirm_token as ct
+
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    monkeypatch.setattr(ct.sys, "argv", ["uvicorn", "app.main:app", "-w", "2"])
+    assert ct.detected_worker_count() == 2
+    monkeypatch.setattr(
+        ct.sys, "argv", ["uvicorn", "app.main:app", "--workers=8"])
+    assert ct.detected_worker_count() == 8
+
+
+def test_detected_worker_count_defaults_to_single(monkeypatch):
+    """探测不到就当单进程 —— 宁可漏判（不 fail-fast）也不误判（卡死启动）。"""
+    from app.services import confirm_token as ct
+
+    monkeypatch.delenv("WEB_CONCURRENCY", raising=False)
+    monkeypatch.setattr(ct.sys, "argv", ["pytest", "tests/"])
+    assert ct.detected_worker_count() == 1
+
+
+def test_secret_is_shared_reflects_env(monkeypatch):
+    from app.services import confirm_token as ct
+
+    monkeypatch.delenv("MOCKAPI_CONFIRM_SECRET", raising=False)
+    assert ct.secret_is_shared() is False
+    monkeypatch.setenv("MOCKAPI_CONFIRM_SECRET", "a" * 64)
+    assert ct.secret_is_shared() is True

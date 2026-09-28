@@ -184,7 +184,10 @@ class OperationPreviewRequest(BaseModel):
     is_write: bool = False
     # 写操作两段式：第一次只计数，第二次带 token + confirm_write 才真执行
     confirm_write: bool = False
-    confirm_token: str | None = Field(None, max_length=200)
+    # 票据格式 <sql摘要>.<上下文摘要>.<过期秒>.<nonce>.<sig>：32*4 + 4 个分隔符
+    # + 最多 10 位过期秒 ≈ 142 字符。留到 400 —— 截断会让票据必然验不过，
+    # 报「确认票据格式不正确」比报 422 框架文案更可排查。
+    confirm_token: str | None = Field(None, max_length=400)
     # 与 bind_sql_params 的 ctx 同形（query/headers/body/path/method，可选 response）
     request_ctx: dict[str, Any] | None = None
     # 仅用于日志与红框文案；草稿可无名

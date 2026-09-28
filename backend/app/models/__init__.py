@@ -22,6 +22,7 @@ from app.models.ai_config_user_grant import AIConfigUserGrant
 from app.models.datasource_user_grant import DataSourceUserGrant
 from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.system_setting import SystemSetting
+from app.models.confirm_token_use import ConfirmTokenUse
 
 __all__ = [
     "User",
@@ -46,4 +47,5 @@ __all__ = [
     "AIConversation",
     "AIMessage",
     "SystemSetting",
+    "ConfirmTokenUse",
 ]

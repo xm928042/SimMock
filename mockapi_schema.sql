@@ -10,6 +10,7 @@
 -- ============================================================
 
 SET FOREIGN_KEY_CHECKS = 0;
+DROP TABLE IF EXISTS mockplat_confirm_token_uses;
 DROP TABLE IF EXISTS mockplat_ai_messages;
 DROP TABLE IF EXISTS mockplat_ai_conversations;
 DROP TABLE IF EXISTS mockplat_system_settings;
@@ -432,6 +433,23 @@ CREATE TABLE mockplat_example_versions (
   PRIMARY KEY (id),
   UNIQUE KEY uq_example_version_no (example_id, version_no),
   KEY ix_mockplat_example_versions_example_id (example_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================================
+-- 写操作确认票据的消费记录（0041）：一次性消费跨 worker / 跨副本
+-- 唯一索引 = 「一次性」的全部实现：并发或多副本下第二个插入者拿到
+-- 唯一键冲突 → 409，而不是静默双写。票据不属于任何项目/用户，
+-- 故无外键（与第 4 行规则一致）。consumed_at 用 BIGINT 存 epoch 秒：
+-- GC 只做按时间窗批量删，整数比较在 MySQL / SQLite 上逐字一致。
+-- ============================================================
+
+CREATE TABLE mockplat_confirm_token_uses (
+  id INT NOT NULL AUTO_INCREMENT,
+  token VARCHAR(200) NOT NULL,
+  consumed_at BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_mockplat_confirm_token_uses_token (token),
+  KEY ix_mockplat_confirm_token_uses_consumed_at (consumed_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 初始管理员：admin / admin123（登录后请立即修改密码）

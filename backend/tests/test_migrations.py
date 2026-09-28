@@ -20,6 +20,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -996,6 +997,89 @@ def test_0040_op_id_column_fk_and_cascade_mysql():
             assert conn.execute(text(
                 "SELECT COUNT(*) FROM mockplat_ai_conversations"
             )).scalar() == 0
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
+
+
+def test_0041_confirm_token_uses_unique_index_mysql():
+    """0041 表+索引检查（MySQL）：消费表存在、唯一索引真实存在且真的拦重复。
+
+    背景：一次性消费**全部**实现在这个唯一索引上（进程内 dict 做不到跨
+    worker）。只建表不建唯一索引 = 静默双写，正是审计场景2 的成因。
+    同时验 downgrade 可逆（表被真的 drop 掉），以及消费态是 BIGINT 而非
+    DATETIME（GC 靠它做整数比较，双库口径一致）。
+    临时库 mockapi_0041tmp，不碰开发/生产库。
+    """
+    db = "mockapi_0041tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        command.upgrade(cfg, "head")
+
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            col = conn.execute(text(
+                "SELECT DATA_TYPE, IS_NULLABLE, CHARACTER_MAXIMUM_LENGTH "
+                "FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='mockplat_confirm_token_uses' "
+                "AND COLUMN_NAME='token'"
+            )).mappings().one()
+            assert col["DATA_TYPE"] == "varchar", dict(col)
+            assert col["CHARACTER_MAXIMUM_LENGTH"] == 200, dict(col)
+            assert col["IS_NULLABLE"] == "NO", dict(col)
+            assert conn.execute(text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='mockplat_confirm_token_uses' "
+                "AND COLUMN_NAME='consumed_at'"
+            )).scalar() == "bigint"
+
+            idx = conn.execute(text(
+                "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME "
+                "FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='mockplat_confirm_token_uses' "
+                "AND INDEX_NAME='uq_mockplat_confirm_token_uses_token'"
+            )).mappings().one()
+            assert idx["NON_UNIQUE"] == 0, "唯一索引建成了普通索引 = 可重复消费"
+            assert idx["COLUMN_NAME"] == "token", dict(idx)
+        engine.dispose()
+
+        # 功能验证：同一张票插第二次必须被唯一索引拒绝（= 单次消费）
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_confirm_token_uses(token, consumed_at) "
+                "VALUES ('tk1.ck1.1.abc.def', 1000)"))
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "INSERT INTO mockplat_confirm_token_uses"
+                    "(token, consumed_at) VALUES ('tk1.ck1.1.abc.def', 1001)"))
+        except IntegrityError:
+            pass
+        else:
+            raise AssertionError("重复消费没有被唯一索引拦下 = 同一张票能写两次")
+        engine.dispose()
+
+        # downgrade 可逆：表被真的 drop 掉
+        command.downgrade(cfg, "0040")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0040"
+            gone = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='mockplat_confirm_token_uses'"
+            )).scalar()
+            assert gone == 0, "downgrade 后表还在 = 迁移不可逆"
         engine.dispose()
     finally:
         _restore_db_url(old_url)

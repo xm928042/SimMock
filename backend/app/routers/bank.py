@@ -650,9 +650,17 @@ async def preview_operation(
             raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
         _require_binds(body.sql_text or "", body.request_ctx or None)
 
+        # 票据必须同时绑 SQL 与**执行上下文**（数据源 + 绑定参数 + 写标志）。
+        # 只绑 SQL 的话，红框在库A 数出 3 行、确认时切到库B —— 计数对象与
+        # 写入对象不是同一个库，这正是最常见的误操作形态。调用方不可信
+        # （前端能改、脚本能改、任何人能直接打 API），所以由服务端绑。
         if body.confirm_write and body.confirm_token:
-            # 凭票执行：token 绑定 SQL 摘要 + 过期 + 一次性消费
-            ok, why = _ct.verify(body.confirm_token, body.sql_text or "")
+            ok, why = await _ct.verify(
+                session, body.confirm_token, body.sql_text or "",
+                datasource_id=body.datasource_id,
+                request_ctx=body.request_ctx or None,
+                is_write=True,
+            )
             if not ok:
                 raise AppError(ErrorCode.CONFLICT, f"确认失败：{why}")
             result: Any = await execute_operation(
@@ -662,26 +670,37 @@ async def preview_operation(
                 capture=capture_values(result, rules), need_confirm=False)
 
         # 首次：只计数，绝不执行
+        # try 只包 derive_count_sql 这一行 —— 它是「这条语句计不了行数」
+        # （INSERT / 多表 UPDATE）的**唯一**合法来源。run_db_query 放在
+        # try 之外：连接失败 / 超时 / SQL 错误必须原样 400 出去，
+        # 否则用户看到「行数未知（该语句不支持行数预览，如 INSERT）」，
+        # 真相却是「数据库连不上」—— 把排查方向引到完全错误的地方。
         try:
             count_sql, clamp = derive_count_sql(body.sql_text or "")
-            cnt = await run_db_query(
-                ds, count_sql, body.timeout_ms, 1, body.request_ctx or None)
-            rows = cnt.get("rows") or []
-            n = int(list(rows[0].values())[0]) if rows else 0
-            if clamp is not None:
-                n = min(n, clamp)
-            return PreviewResult(
-                op_type=body.op_type, result=None, capture={},
-                need_confirm=True, affected_rows=n, count_unavailable=False,
-                confirm_token=_ct.issue(body.sql_text or ""))
         except AppError:
-            # INSERT / 多表 UPDATE 等语句计数不了（derive_count_sql 直接 400）。
-            # 不能因此让整个 preview 失败 —— 那等于草稿 INSERT 永远试运行不了。
-            # 沿用 bankWriteGuard 的「未知」红框文案。
+            # INSERT / 多表 UPDATE 等语句计数不了。不能因此让整个 preview
+            # 失败 —— 那等于草稿 INSERT 永远试运行不了。沿用 bankWriteGuard
+            # 的「未知」红框文案。
             return PreviewResult(
                 op_type=body.op_type, result=None, capture={},
                 need_confirm=True, affected_rows=None, count_unavailable=True,
-                confirm_token=_ct.issue(body.sql_text or ""))
+                confirm_token=_ct.issue(
+                    body.sql_text or "", body.datasource_id,
+                    body.request_ctx, True),
+            )
+        cnt = await run_db_query(
+            ds, count_sql, body.timeout_ms, 1, body.request_ctx or None)
+        rows = cnt.get("rows") or []
+        n = int(list(rows[0].values())[0]) if rows else 0
+        if clamp is not None:
+            n = min(n, clamp)
+        return PreviewResult(
+            op_type=body.op_type, result=None, capture={},
+            need_confirm=True, affected_rows=n, count_unavailable=False,
+            confirm_token=_ct.issue(
+                body.sql_text or "", body.datasource_id,
+                body.request_ctx, True),
+        )
 
     # ================= 只读 db / http：直接执行 =================
     datasource = None

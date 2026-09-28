@@ -6,22 +6,72 @@
 就是会执行的那个数字」—— 没有 token 绑定，这个价值在并发 / 多标签 / 自动化
 场景下归零。
 
-token 绑定三样东西：
+票据绑四样东西，缺一样就等于红框形同虚设：
   - ``sql_digest``：草稿 SQL 的摘要 —— 防「确认后改 SQL」
+  - ``context_digest``：**数据源 + request_ctx + is_write** 的摘要
+    —— 防「切错数据源」与「换一批绑定值」（2026-09-29 审计补）
   - 过期时间 —— 防「拿旧红框确认新语句」
   - 一次性消费 —— 防「快速点两下 ▶」= 两次写入
 
-签名用进程级随机密钥：进程重启后旧 token 自动失效。宁可让用户多点一次，
-也不要让一张几天前的红框还能用。
+================================================================================
+为什么 context 也要绑（只绑 SQL 是不够的）
+================================================================================
+实测（审计复现）：红框在**库A**数出 ``affected_rows=3``，把 ``datasource_id``
+换成**库B**再带同一张票确认 → **票据通过，execute_operation 真的对库B 写了**。
+只绑 SQL 的话，**计数对象与写入对象可以不是同一个库** —— 这正是最常见的误操作
+形态（切错数据源）。调用方不可信：前端能改、脚本能改、任何人能直接打 API。
+
+票据格式（4 段，用 ``.`` 分隔）::
+
+    <sql_digest>.<context_digest>.<expiry>.<nonce>.<sig>
+
+``nonce`` 是 32 位随机十六进制。**没有 nonce 会怎样**（实测）：
+``expiry`` 是秒级的，同一秒内为**同一条 SQL**签的两张票**字节完全相同**，
+于是第二张被当成第一张的重放 —— ``test_bank_preview.py`` 跑 6 次红 3 次。
+调用方不可信不等于可以省随机性：这是签发侧的缺陷，不是调用方的问题。
+
+================================================================================
+多 worker / 多副本：密钥与消费态都必须跨进程（2026-09-29 审计补）
+================================================================================
+出厂是单进程（Dockerfile CMD 无 ``--workers``），但 ``--workers 4`` 或
+第二个容器挂 nginx 后面是这类自托管产品最常见的下一步。**双进程实测**：
+
+- 场景1（不设 ``MOCKAPI_CONFIRM_SECRET``，各进程 ``os.urandom(32)``）：
+  worker A 签发 → worker B 校验 = ``(False, '确认票据无效或已失效')``
+  → **功能 100% 不可用**。
+- 场景2（所有副本配同一个 ``MOCKAPI_CONFIRM_SECRET``，但消费态在进程内 dict）：
+  worker B 校验 #1 = ``(True,'')`` → 校验 #2 = ``(True,'')``
+  → **同一票据被重复接受 = 两次写入**。**这条比场景1 更糟**（静默双写）。
+
+所以两件事都必须落到进程外，本模块两条都做了：
+  1. **密钥**：``docker-entrypoint.sh`` 照抄 ``jwt_secret`` 的做法，把
+     ``MOCKAPI_CONFIRM_SECRET`` 落到 ``/app/data/confirm_secret``
+     （**同 volume，多副本天然共享**）。
+  2. **消费态**：``mockplat_confirm_token_uses`` 表，唯一索引
+     ``uq_mockplat_confirm_token_uses_token``。插入冲突 = 已用过 = 409，
+     由**数据库**保证跨进程一次性，不是靠进程内 dict。
+
+残留假设（明写，不假装没有）：**没有设置 ``MOCKAPI_CONFIRM_SECRET`` 时，
+多 worker 部署仍然不可用**（每进程一份随机密钥）。``app.main.lifespan``
+对此做 fail-fast：宁可启动失败，也不要静默半坏。
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
+import secrets
+import sys
 import time
-from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import delete
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.confirm_token_use import ConfirmTokenUse
 
 # 票据有效期：红框要在 10 分钟内有效，够用户看清并确认
 TTL_SECONDS = 600
@@ -29,8 +79,10 @@ TTL_SECONDS = 600
 # 已消费 token 的保留时长（略大于 TTL，够覆盖过期后的重放尝试）
 _CONSUMED_TTL = TTL_SECONDS + 60
 
-# 已消费 token 集合：token → 消费时刻。进程内即可 —— 重启后全部失效是期望行为。
-_consumed: dict[str, float] = {}
+# 消费表 GC 的节流：每 N 次消费扫一次过期行。写操作确认本来就是低频事件，
+# 不需要每张票都发一条 DELETE；这里只是不让表无限增长。
+_GC_EVERY = 50
+_gc_ticks = 0
 
 _secret_cache: str | None = None
 
@@ -44,15 +96,70 @@ def _secret() -> str:
     return _secret_cache
 
 
-@dataclass(frozen=True)
-class ConfirmTicket:
-    sql_digest: str
-    expires_at: float
+def secret_is_shared() -> bool:
+    """密钥是否来自部署配置（而非进程内随机生成）。
+
+    多 worker / 多副本下这是可用性的前提：进程内随机密钥 = 别的进程
+    一张票都验不过。``app.main.lifespan`` 用它做 fail-fast。
+    """
+    return bool(os.environ.get("MOCKAPI_CONFIRM_SECRET"))
+
+
+def detected_worker_count(default: int = 1) -> int:
+    """尽力探测 worker 数；探测不到就返回 ``default``（1 = 安全的单进程假设）。
+
+    只认两种显式声明（``WEB_CONCURRENCY`` / ``--workers N``），不做启发式猜测
+    —— 宁可漏判（退化成不 fail-fast，行为与今天一致），也不误判（把正常的
+    单进程部署卡在启动上）。
+    """
+    raw = os.environ.get("WEB_CONCURRENCY", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    argv = sys.argv
+    for i, arg in enumerate(argv):
+        if arg in ("-w", "--workers") and i + 1 < len(argv):
+            if argv[i + 1].isdigit() and int(argv[i + 1]) > 0:
+                return int(argv[i + 1])
+        elif arg.startswith("--workers="):
+            val = arg.split("=", 1)[1]
+            if val.isdigit() and int(val) > 0:
+                return int(val)
+    return default
 
 
 def sql_digest(sql: str) -> str:
     """SQL 摘要。只用于比对「是否被改过」，不需要抗碰撞的秘密性。"""
     return hashlib.sha256((sql or "").encode("utf-8")).hexdigest()[:32]
+
+
+def context_digest(
+    datasource_id: int | None,
+    request_ctx: dict[str, Any] | None,
+    is_write: bool,
+) -> str:
+    """「写到哪里、带什么绑定值、是不是写」的摘要。
+
+    用 ``\\x00`` 分隔拼一个字符串再 digest：**分隔符不可能出现在任何一个分量里**
+    （数据源 id 是 int、request_ctx 走 JSON 序列化、is_write 是单个字符），
+    所以 ``(1, "23")`` 与 ``(12, "3")`` 这类**拼接歧义**不存在。
+    （直接拼字符串而不加分隔符就会歧义 —— 这类错误一旦犯就是静默的。）
+
+    request_ctx 必须 ``sort_keys``：同一个绑定集合 ``{"a":1,"b":2}`` 与
+    ``{"b":2,"a":1}`` 语义相同，字典序不同会让红框在无意义的地方失效。
+    """
+    try:
+        ctx_blob = json.dumps(
+            request_ctx or {}, sort_keys=True, ensure_ascii=False,
+            separators=(",", ":"), default=str,
+        )
+    except (TypeError, ValueError):  # pragma: no cover —— default=str 已兜底
+        ctx_blob = repr(sorted((request_ctx or {}).items(), key=repr))
+    payload = "\x00".join([
+        "" if datasource_id is None else str(datasource_id),
+        ctx_blob,
+        "1" if is_write else "0",
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 def _sign(payload: str) -> str:
@@ -61,26 +168,47 @@ def _sign(payload: str) -> str:
     ).hexdigest()[:32]
 
 
-def issue(sql: str) -> str:
-    """签发票据：``<digest>.<expiry>.<sig>``"""
+def issue(
+    sql: str,
+    datasource_id: int | None = None,
+    request_ctx: dict[str, Any] | None = None,
+    is_write: bool = False,
+) -> str:
+    """签发票据：``<sql摘要>.<上下文摘要>.<过期秒>.<nonce>.<sig>``。
+
+    nonce 是 32 位 ``secrets.token_hex(16)``：同一秒内为同一条 SQL 签的两张票
+    必须是**不同的字节**，否则第二张会被第一张的消费态误判为重放。
+    """
     d = sql_digest(sql)
+    c = context_digest(datasource_id, request_ctx, is_write)
     exp = str(int(time.time()) + TTL_SECONDS)
-    return f"{d}.{exp}.{_sign(f'{d}.{exp}')}"
+    nonce = secrets.token_hex(16)
+    return f"{d}.{c}.{exp}.{nonce}.{_sign(f'{d}.{c}.{exp}.{nonce}')}"
 
 
-def verify(token: str | None, sql: str) -> tuple[bool, str]:
-    """校验票据。通过则消费它。
+def check_shape(
+    token: str | None, sql: str,
+    datasource_id: int | None = None,
+    request_ctx: dict[str, Any] | None = None,
+    is_write: bool = False,
+) -> tuple[bool, str]:
+    """只做**无副作用**的校验：格式 / 签名 / 过期 / SQL 摘要 / 上下文摘要。
 
-    返回 ``(是否通过, 失败原因中文短语)``。失败原因是纯短语，由调用方拼进
-    AppError 文案 —— 不含任何英文异常类名（规格 §8 硬性条款）。
+    通过返回 ``(True, "")``，否则返回 ``(False, 中文短语)``。短语是纯短语，
+    由调用方拼进 AppError 文案 —— 不含任何英文异常类名（规格 §8 硬性条款）。
+
+    消费态**不在这里**（它要写库）：见 :func:`verify`。
     """
     if not token:
         return False, "缺少确认票据"
     parts = token.split(".")
-    if len(parts) != 3:
+    if len(parts) != 5:
+        # 3 段是老格式（无 context / 无 nonce），5 段是当前格式。
+        # 本来也没有需要跨版本存活的票据（过期 10 分钟 + 进程重启即失效），
+        # 所以不做兼容，直接判格式错。
         return False, "确认票据格式不正确"
-    d, exp, sig = parts
-    if not hmac.compare_digest(sig, _sign(f"{d}.{exp}")):
+    d, c, exp, nonce, sig = parts
+    if not hmac.compare_digest(sig, _sign(f"{d}.{c}.{exp}.{nonce}")):
         return False, "确认票据无效或已失效"
     try:
         exp_i = int(exp)
@@ -88,19 +216,65 @@ def verify(token: str | None, sql: str) -> tuple[bool, str]:
         return False, "确认票据格式不正确"
     if time.time() > exp_i:
         return False, "确认已过期，请重新试运行"
-    # 先比 SQL 摘要再查消费态：反过来的话「确认过之后改了 SQL」会报
-    # 「已用过」，掩盖了「SQL 已变更」这个更有信息量、也更可操作的原因
+    # 先比 SQL 摘要再比上下文摘要：反过来的话「确认过之后改了 SQL」会报
+    # 「数据源已变更」，掩盖了「SQL 已变更」这个更有信息量、也更可操作的原因
     if d != sql_digest(sql):
         return False, "SQL 已变更，请重新试运行"
-    _gc()
-    if token in _consumed:
-        return False, "该确认已用过，请重新试运行"
-    _consumed[token] = time.time()
+    if c != context_digest(datasource_id, request_ctx, is_write):
+        return False, "数据源或绑定参数已变更，请重新试运行"
     return True, ""
 
 
-def _gc() -> None:
-    """清掉过期很久的已消费记录，避免字典无限增长。"""
-    cutoff = time.time() - _CONSUMED_TTL
-    for k in [k for k, v in _consumed.items() if v < cutoff]:
-        del _consumed[k]
+async def _consume_row(session: AsyncSession, token: str) -> tuple[bool, str]:
+    """插入消费记录。唯一索引冲突 = 已用过。
+
+    消费与业务写**分开提交**是承重的：若与业务写同事务，业务失败回滚会把
+    消费记录一起撤掉，这张票就能再用一次 —— 而它对应的红框用户已经看过了。
+    （反过来「消费成功但业务失败」只是让用户多点一次，可接受。）
+    """
+    global _gc_ticks
+    # token[:200] 只是列宽兜底。真实票据恒为 142 字符，且 verify() 先过
+    # check_shape（签名必须由本进程密钥算出），所以**截断分支不可达** ——
+    # 不会因为截断把两张不同的票撞成同一张。
+    row = ConfirmTokenUse(token=token[:200])
+    try:
+        session.add(row)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        return False, "该确认已用过，请重新试运行"
+    _gc_ticks += 1
+    if _gc_ticks % _GC_EVERY == 0:
+        await _gc(session)
+    return True, ""
+
+
+async def _gc(session: AsyncSession) -> None:
+    """清掉过期很久的消费记录，避免表无限增长。"""
+    try:
+        await session.execute(
+            delete(ConfirmTokenUse).where(
+                ConfirmTokenUse.consumed_at < time.time() - _CONSUMED_TTL
+            )
+        )
+        await session.commit()
+    except Exception:  # pragma: no cover —— GC 失败绝不能影响主流程
+        await session.rollback()
+
+
+async def verify(
+    session: AsyncSession, token: str | None, sql: str,
+    datasource_id: int | None = None,
+    request_ctx: dict[str, Any] | None = None,
+    is_write: bool = False,
+) -> tuple[bool, str]:
+    """校验并**消费**票据。通过返回 ``(True, "")``，否则 ``(False, 中文短语)``。
+
+    次序刻意固定：形状/签名/过期 → SQL 摘要 → 上下文摘要 → 消费态。
+    前三步都是无副作用的，**只有最后一步写库** —— 签名不匹配的票据
+    绝不会在库里留下一行垃圾。
+    """
+    ok, why = check_shape(token, sql, datasource_id, request_ctx, is_write)
+    if not ok:
+        return False, why
+    return await _consume_row(session, token or "")

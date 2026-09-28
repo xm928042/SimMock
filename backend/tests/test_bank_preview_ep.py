@@ -20,6 +20,8 @@ from app.models.user import User
 from app.security import create_access_token, hash_password
 
 TBL = "pv_tgt"
+# 重要 1 用的第二张表：与 TBL 同库不同表，用来证明「换数据源」确实换了写入对象
+TBL_B = "pv_tgt_b"
 
 
 def _bearer(username: str) -> dict:
@@ -62,37 +64,38 @@ def _ds_target() -> dict:
     }
 
 
-async def _mk_ds(session, project, user) -> int:
-    """建一个连到测试库的自建源，返回 ds_id。"""
+async def _mk_ds(session, project, user, name: str = "自建测库", **over) -> int:
+    """建一个自建源，返回 ds_id。``over`` 可覆盖连接参数（换库 / 换端口）。"""
+    payload = {"name": name, **_ds_target(), **over}
     async with _client() as c:
         r = await c.post(
             f"/api/v1/projects/{project.id}/datasources",
             headers=_bearer("alice"),
-            json={"name": "自建测库", **_ds_target()},
+            json=payload,
         )
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
 
-async def _mk_table(rows=("u1", "u2", "u3")) -> None:
+async def _mk_table(rows=("u1", "u2", "u3"), tbl: str = TBL) -> None:
     async with engine.begin() as conn:
-        await conn.execute(_text(f"DROP TABLE IF EXISTS `{TBL}`"))
+        await conn.execute(_text(f"DROP TABLE IF EXISTS `{tbl}`"))
         await conn.execute(_text(
-            f"CREATE TABLE `{TBL}` (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(20))"))
+            f"CREATE TABLE `{tbl}` (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(20))"))
         for r in rows:
-            await conn.execute(_text(f"INSERT INTO `{TBL}` (name) VALUES ('{r}')"))
+            await conn.execute(_text(f"INSERT INTO `{tbl}` (name) VALUES ('{r}')"))
 
 
-async def _count(name: str) -> int:
+async def _count(name: str, tbl: str = TBL) -> int:
     async with engine.begin() as conn:
         res = await conn.execute(
-            _text(f"SELECT COUNT(*) FROM `{TBL}` WHERE name = :n"), {"n": name})
+            _text(f"SELECT COUNT(*) FROM `{tbl}` WHERE name = :n"), {"n": name})
         return int(res.scalar())
 
 
-async def _names() -> list[str]:
+async def _names(tbl: str = TBL) -> list[str]:
     async with engine.begin() as conn:
-        res = await conn.execute(_text(f"SELECT name FROM `{TBL}` ORDER BY id"))
+        res = await conn.execute(_text(f"SELECT name FROM `{tbl}` ORDER BY id"))
         return [r[0] for r in res.fetchall()]
 
 
@@ -366,6 +369,193 @@ async def test_insert_reports_count_unavailable(session):
     assert d["need_confirm"] is True
     assert d["count_unavailable"] is True
     assert d["affected_rows"] is None
+
+
+@needs_mysql
+async def test_confirm_token_rejects_swapped_datasource(session):
+    """重要 1：红框在 dsA 计数 → 换 dsB 确认 → 409，且 dsB **零写入**。
+
+    审计已实测复现：只绑 SQL 时票据**通过**，`execute_operation` 真的对
+    库B 发了写 —— 计数对象与写入对象不是同一个库，这正是最常见的误操作
+    形态（切错数据源）。票据存在的全部理由是「你确认的那个数字，就是会
+    执行的那个数字」，所以必须由服务端把数据源绑进签名（调用方不可信）。
+    """
+    await _mk_table(("u1",), tbl=TBL)
+    await _mk_table(("b1", "b2"), tbl=TBL_B)
+    _, p = await _seed(session)
+    ds_a = await _mk_ds(session, p, "alice", "源A")
+    ds_b = await _mk_ds(session, p, "alice", "源B")
+    sql_a = f"UPDATE `{TBL}` SET name = 'x' WHERE name = 'u1'"
+    async with _client() as c:
+        d1 = (await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds_a, "sql_text": sql_a,
+                  "timeout_ms": 5000, "max_rows": 10, "is_write": True},
+        )).json()
+    assert d1["need_confirm"] is True and d1["affected_rows"] == 1
+    assert await _count("x", TBL) == 0, "计数阶段竟然执行了写入"
+
+    # 同一张票、同一句 SQL，只把 datasource_id 换成另一个源
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds_b, "sql_text": sql_a,
+                  "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+                  "confirm_write": True, "confirm_token": d1["confirm_token"]},
+        )
+    assert r.status_code == 409, f"实际 {r.status_code}：{r.text}"
+    assert "数据源" in r.text
+    # 关键：目标库一个字节都没动
+    assert await _names(TBL_B) == ["b1", "b2"], "切错数据源还执行了写入"
+    assert await _count("x", TBL) == 0
+
+
+@needs_mysql
+async def test_confirm_token_rejects_swapped_request_ctx(session):
+    """重要 1 的另一半：换一批绑定值 = 换一条实际执行的 SQL，同样必须拦。"""
+    await _mk_table(("u1", "u2", "u3"))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    sql = f"UPDATE `{TBL}` SET name = :request.query.v WHERE name = 'u1'"
+    base = {"op_type": "db_query", "datasource_id": ds, "sql_text": sql,
+            "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+            "request_ctx": {"query": {"v": "a"}}}
+    async with _client() as c:
+        d1 = (await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=base)).json()
+    assert d1["affected_rows"] == 1
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={**base, "request_ctx": {"query": {"v": "b"}},
+                  "confirm_write": True, "confirm_token": d1["confirm_token"]},
+        )
+    assert r.status_code == 409, f"实际 {r.status_code}：{r.text}"
+    assert "绑定参数" in r.text
+    assert await _count("b") == 0, "换绑定值还执行了写入"
+
+
+@needs_mysql
+async def test_confirm_token_still_works_end_to_end_after_binding(session):
+    """绑定变严之后，正常路径必须**一次就通**（不是把红框功能打死）。"""
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    body = {
+        "op_type": "db_query", "datasource_id": ds,
+        "sql_text": f"UPDATE `{TBL}` SET name = 'ok' WHERE name = 'u1'",
+        "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+    }
+    async with _client() as c:
+        d1 = (await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=body)).json()
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={**body, "confirm_write": True, "confirm_token": d1["confirm_token"]},
+        )
+    assert r.status_code == 200, r.text
+    assert await _count("ok") == 1
+
+
+# ---------------------------------------------------------------------------
+# 重要 3：计数阶段的真实错误不许被吞成「行数未知」
+# ---------------------------------------------------------------------------
+
+@needs_mysql
+async def test_unreachable_datasource_write_draft_is_400_not_count_unavailable(session):
+    """连接失败必须 400 且文案是连接类，不能是「行数未知」。
+
+    旧的 try 把 ``derive_count_sql`` 与 ``run_db_query`` 一起包住，
+    ``except AppError`` 把**一切** AppError 变成 ``count_unavailable: true``。
+    实测（端口 59999 连不上）：status 200 + 「行数未知（该语句不支持行数
+    预览，如 INSERT）」—— 真相是数据库连不上，排查方向被引到完全错误的地方。
+    ``count_unavailable`` 规格上只该覆盖「这条语句计不了行数」。
+    """
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice", "打不通的源", port=59999)
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds,
+                  "sql_text": f"UPDATE `{TBL}` SET name = 'x' WHERE id = 1",
+                  "timeout_ms": 2000, "max_rows": 10, "is_write": True},
+        )
+    assert r.status_code == 400, f"实际 {r.status_code}：{r.text}"
+    assert "连接" in r.text, f"文案不是连接类：{r.text}"
+    assert "行数未知" not in r.text and "count_unavailable" not in r.text
+    assert "Traceback" not in r.text and len(r.text) < 2000
+
+
+@needs_mysql
+async def test_unreachable_datasource_readonly_is_also_400(session):
+    """只读分支的同类错误本来就是干净的 400 —— 写分支现在与它口径一致。"""
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice", "打不通的源", port=59999)
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds,
+                  "sql_text": "SELECT 1", "timeout_ms": 2000,
+                  "max_rows": 10, "is_write": False},
+        )
+    assert r.status_code == 400, f"实际 {r.status_code}：{r.text}"
+    assert "连接" in r.text
+
+
+@needs_mysql
+async def test_insert_still_reports_count_unavailable(session):
+    """回归：收窄 try 之后，INSERT 的「计不了行数」必须照旧工作。
+
+    这正是收窄 try 时最怕踩的坑：把 derive_count_sql 的 AppError 也
+    放出去的话，草稿 INSERT 就永远试运行不了（功能回退）。
+    """
+    await _mk_table()
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds,
+                  "sql_text": f"INSERT INTO `{TBL}` (name) VALUES ('n1')",
+                  "timeout_ms": 5000, "max_rows": 10, "is_write": True},
+        )
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["need_confirm"] is True
+    assert d["count_unavailable"] is True
+    assert d["affected_rows"] is None
+    assert d["confirm_token"], "count_unavailable 分支也必须发票，否则 INSERT 永远确认不了"
+
+
+@needs_mysql
+async def test_multi_table_update_still_reports_count_unavailable(session):
+    """多表 UPDATE 同样计不了行数（derive_count_sql 400）→ 同一分支。"""
+    await _mk_table()
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds,
+                  "sql_text": (f"UPDATE `{TBL}` a JOIN `{TBL}` b "
+                               "SET a.name = 'x' WHERE a.id = b.id"),
+                  "timeout_ms": 5000, "max_rows": 10, "is_write": True},
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["count_unavailable"] is True
+    assert await _names() == ["u1", "u2", "u3"], "计数阶段竟然执行了写入"
 
 
 # ---------------------------------------------------------------------------
