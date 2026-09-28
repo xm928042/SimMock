@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator, model_validator, ConfigDict, Field
 from app.schemas.credentials import PasswordCipherFields
+from app.services.regex_guard import MAX_PATTERN_LEN
 
 # capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
 _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
@@ -16,6 +17,14 @@ class CaptureRule(BaseModel):
     var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名（裸名，点号走scope）")
     path: str = Field(..., description="JSONPath，如 $.data.token")
     scope: Literal["bank", "project"] = Field("bank", description="bank=本次调用；project=写回项目")
+    # 2026-09-29：可选子串捕获。对 path 取到的**字符串**再跑一次正则，取第 1 个
+    # 捕获组（无捕获组取整个匹配）。不填 = 纯 JSONPath，存量行为逐字不变。
+    # 用途：字段值里抠出一段（"Bearer eyJ..." 只要 JWT 本体）。
+    # 正则会先过 services.regex_guard 的静态体检（re2 装不上，这是唯一防线）。
+    regex: str | None = Field(
+        None, max_length=MAX_PATTERN_LEN,
+        description="可选：对 path 取到的字符串再跑一次正则，取第 1 个捕获组",
+    )
 
 
 class DataSourceBase(BaseModel):

@@ -1,0 +1,146 @@
+"""capture_rules.regex 扩展：子串捕获 + ReDoS 静态体检。
+
+安全背景（实测，非理论）：CPython 的 re 对 ``(a+)+$`` 配 ``"a"*100 + "!"``
+超过 20 秒未返回 —— 101 个字符就够挂死一个 worker 线程。
+``re2`` 未安装（ModuleNotFoundError），所以静态体检是唯一的第一道防线。
+
+本文件**绝不实际执行**危险正则 —— 只测「是否被拒绝」。拒绝发生在跑之前，
+所以测试本身是安全的。真的去跑 `(a+)+$` 会把 pytest 进程挂死。
+"""
+
+import pytest
+
+from app.errors import AppError
+from app.services.regex_guard import RegexRejected, ensure_safe_regex
+from app.services.step_runner import capture_values
+
+
+# ---- ReDoS 静态体检：只测拒绝，不测执行 ----
+
+@pytest.mark.parametrize("pattern", [
+    r"(a+)+$",
+    r"(a*)*",
+    r"(a|a)+",
+    r"([a-z]+)*x",
+    r"a{2000,}",
+])
+def test_redos_patterns_rejected(pattern):
+    """嵌套量词与大界重复必须被拒绝。"""
+    with pytest.raises(RegexRejected):
+        ensure_safe_regex(pattern)
+
+
+@pytest.mark.parametrize("pattern", [
+    r"Bearer\s+([\w\-\.=]+)",
+    r"\d{1,500}",
+    r"[A-Za-z_][A-Za-z0-9_]*",
+    r"^Bearer\s+(\S+)$",
+    r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+",
+])
+def test_normal_patterns_allowed(pattern):
+    """正常正则不得被误伤 —— 过度保守会把功能做成摆设。"""
+    ensure_safe_regex(pattern)  # 不抛即通过
+
+
+def test_regex_too_long_rejected():
+    with pytest.raises(RegexRejected):
+        ensure_safe_regex("a" * 9000)
+
+
+def test_reject_reason_is_chinese():
+    """拒绝原因要能直接展示给用户，不许出现英文异常类名。"""
+    with pytest.raises(RegexRejected) as e:
+        ensure_safe_regex(r"(a+)+$")
+    assert "量词" in e.value.reason
+    assert "re.error" not in e.value.reason
+    assert "_parser" not in e.value.reason
+
+
+# ---- capture_values 正则分支 ----
+
+def test_capture_without_regex_unchanged():
+    """存量行为：path 命中 1 个取该值。"""
+    out = capture_values({"a": {"b": 1}}, [{"var": "x", "path": "$.a.b"}])
+    assert out == {"x": 1}
+
+
+def test_capture_regex_extracts_substring():
+    """核心场景：token 字段里抠出 JWT 本体（连前缀一起去掉）。"""
+    out = capture_values(
+        {"token": "Bearer eyJhbGciOiJIUzI1NiJ9.a7f.xQ"},
+        [{"var": "jwt", "path": "$.token", "regex": r"Bearer\s+([\w\-\.=]+)"}],
+    )
+    assert out == {"jwt": "eyJhbGciOiJIUzI1NiJ9.a7f.xQ"}
+
+
+def test_capture_regex_no_group_takes_whole_match():
+    """无捕获组时取整个匹配。"""
+    out = capture_values(
+        {"t": "id=42;"}, [{"var": "v", "path": "$.t", "regex": r"\d+"}]
+    )
+    assert out == {"v": "42"}
+
+
+def test_capture_regex_no_match_is_none():
+    """0 命中 → None，与现有 JSONPath 未命中口径一致。"""
+    out = capture_values(
+        {"t": "abc"}, [{"var": "v", "path": "$.t", "regex": r"\d+"}]
+    )
+    assert out == {"v": None}
+
+
+def test_capture_regex_multiple_matches_becomes_list():
+    """多命中返回列表 —— 与现有 JSONPath 多命中口径一致。"""
+    out = capture_values(
+        {"ids": ["a1", "a2"]},
+        [{"var": "v", "path": "$.ids[*]", "regex": r"a(\d)"}],
+    )
+    assert out == {"v": ["1", "2"]}
+
+
+def test_capture_regex_on_non_string_is_400():
+    """数字配正则必须明确 400，不静默跳过。"""
+    with pytest.raises(AppError) as e:
+        capture_values({"n": 5}, [{"var": "v", "path": "$.n", "regex": r"\d+"}])
+    msg = str(e.value)
+    assert "正则只能作用于字符串" in msg
+    # 类型必须中文化，不许出现 Python 类名
+    assert "int" not in msg and "数字" in msg
+
+
+def test_capture_invalid_regex_names_the_var():
+    with pytest.raises(AppError) as e:
+        capture_values({"t": "x"}, [{"var": "myvar", "path": "$.t", "regex": "("}])
+    msg = str(e.value)
+    assert "myvar" in msg
+    assert len(msg) < 200, "异常信息过长会倾倒堆栈"
+
+
+def test_capture_redos_regex_rejected_before_running():
+    """危险正则在**跑之前**就被拒 —— 绝不能先执行再判断。"""
+    with pytest.raises(AppError) as e:
+        capture_values(
+            {"t": "a" * 30 + "!"}, [{"var": "v", "path": "$.t", "regex": r"(a+)+$"}]
+        )
+    assert "量词" in str(e.value)
+
+
+def test_capture_regex_too_long_value_is_400():
+    """长度兜底：值太长直接拒，不去跑正则。报字符数（8000），不报 KB ——
+    8000 整除 1024 得 7，说「7KB」会让用户以为阈值是 7168。"""
+    with pytest.raises(AppError) as e:
+        capture_values(
+            {"t": "a" * 20000}, [{"var": "v", "path": "$.t", "regex": r"a+"}]
+        )
+    assert "8000" in str(e.value)
+
+
+def test_backward_compat_no_regex_key():
+    """存量数据无 regex 键时行为逐字不变。"""
+    out = capture_values({"rows": [{"id": 7}]}, [{"var": "i", "path": "$.rows[0].id"}])
+    assert out == {"i": 7}
+
+
+def test_backward_compat_explicit_none_regex():
+    out = capture_values({"a": 1}, [{"var": "v", "path": "$.a", "regex": None}])
+    assert out == {"v": 1}

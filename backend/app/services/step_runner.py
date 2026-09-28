@@ -38,6 +38,12 @@ from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
+from app.services.regex_guard import (
+    MAX_PATTERN_LEN,
+    MAX_VALUE_LEN,
+    RegexRejected,
+    ensure_safe_regex,
+)
 from app.services.secret_box import decrypt_secret
 from app.services.outbound_guard import (
     OutboundBlocked,
@@ -1028,6 +1034,63 @@ def derive_count_sql(sql: str) -> tuple[str, int | None]:
     return f"SELECT COUNT(*) AS _cnt FROM {table_tok}{where_clause}", clamp
 
 
+# 类型中文化：规格 §8 硬性条款「不出现英文异常类名」
+_TYPE_ZH: dict[type, str] = {
+    type(None): "null", bool: "布尔", int: "数字", float: "数字",
+    str: "字符串", list: "数组", dict: "对象",
+}
+
+
+def _type_zh(v: Any) -> str:
+    return _TYPE_ZH.get(type(v), "未知类型")
+
+
+def apply_capture_regex(values: list[Any], pattern: str, var: str) -> list[Any]:
+    """对 JSONPath 取到的字符串再抠一段（2026-09-29 捕获规则的可选 regex）。
+
+    抽取成独立函数是因为它有两个调用点：capture_values（试运行 + 真实 mock
+    渲染）与 test_jsonpath（变量行的「测试」按钮）。两处各写一遍必然漂移 ——
+    尤其危险的是「体检」漏一处，那一处就是持久化 DoS 的入口。
+
+    顺序是承重的：**先体检再编译再匹配**。re2 装不上（实测 ModuleNotFound），
+    静态体检是唯一防线，放在匹配之后就晚了。
+    """
+    try:
+        ensure_safe_regex(str(pattern))
+    except RegexRejected as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"capture_rules[{var}] 的正则不可用：{e.reason}"
+        )
+    try:
+        rx = re.compile(str(pattern))
+    except re.error as e:
+        # re.error 的 str 常内嵌用户原串片段，截断防倾倒堆栈
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"capture_rules[{var}] 的正则非法：{str(pattern)[:80]}（{str(e)[:80]}）",
+        )
+    out: list[Any] = []
+    for v in values:
+        if not isinstance(v, str):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"capture_rules[{var}] 取到的是{_type_zh(v)}，正则只能作用于字符串",
+            )
+        if len(v) > MAX_VALUE_LEN:
+            # 报字符数而不是 KB：8000 字节整除 1024 得 7，说「7KB」会让用户
+            # 以为阈值是 7168，实际是 8000 —— 排查时会怀疑是不是有 bug
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"capture_rules[{var}] 的值超过 {MAX_VALUE_LEN} 字符，"
+                "不支持正则捕获",
+            )
+        m = rx.search(v)
+        if m is None:
+            continue
+        out.append(m.group(1) if m.re.groups >= 1 else m.group(0))
+    return out
+
+
 def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:
     """按 capture_rules 用 JSONPath 从结果 JSON 提取变量值。
 
@@ -1036,6 +1099,10 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     - 命中 1 个 → 取该值（保持原生类型）
     - 命中多个（如 $..[*].name）→ 返回值列表
     - path 非法 → 抛 BAD_REQUEST（配置错误应尽早暴露，试运行/执行期都会走到）
+
+    2026-09-29 新增可选 regex：对 path 取到的**字符串**再抠一段（如从
+    "Bearer eyJ..." 里只要 JWT 本体）。不填即纯 JSONPath —— 存量数据无此键，
+    下面的分支完全不执行，行为逐字不变。
     """
     bank: dict[str, Any] = {}
     if not capture_rules:
@@ -1063,6 +1130,10 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             )
         matches = expr.find(result_json) if result_json is not None else []
         values = [m.value for m in matches]
+        # 可选正则：放在 JSONPath 之后、0/1/多命中之前
+        pattern = rule.get("regex")
+        if pattern:
+            values = apply_capture_regex(values, str(pattern), str(var))
         if not values:
             bank[str(var)] = None
         elif len(values) == 1:
