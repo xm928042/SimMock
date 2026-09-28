@@ -42,6 +42,7 @@ from app.schemas.bank import (
 )
 from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
+    apply_capture_regex,
     capture_values,
     check_datasource_access,
     derive_count_sql,
@@ -321,6 +322,9 @@ class BankUsage(BaseModel):
 class JsonPathTestRequest(BaseModel):
     sample: str = Field(description="样例 JSON 文本")
     path: str = Field(min_length=1, description="JSONPath，如 $.rows[0].id")
+    regex: str | None = Field(
+        default=None, description="可选正则：对取到的字符串再抠一段，与捕获规则共用同一份实现"
+    )
 
 
 class JsonPathTestResult(BaseModel):
@@ -346,6 +350,10 @@ async def test_jsonpath(
         values = [m.value for m in expr.find(data)]
     except Exception as e:
         raise AppError(ErrorCode.BAD_REQUEST, f"求值失败：{e}")
+    if body.regex:
+        # 与 capture_values 共用 apply_capture_regex（体检→编译→匹配），
+        # 两处各写一遍必然漂移；AppError 由全局异常处理转成对应响应码。
+        values = apply_capture_regex(values, body.regex, "")
     return JsonPathTestResult(values=values)
 
 

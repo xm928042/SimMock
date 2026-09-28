@@ -9,10 +9,35 @@
 """
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 from app.errors import AppError
+from app.main import app
+from app.models.project import Project
+from app.models.user import User
+from app.security import create_access_token, hash_password
 from app.services.regex_guard import RegexRejected, ensure_safe_regex
 from app.services.step_runner import capture_values
+
+
+def _bearer(username: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+def _client():
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+async def _seed(session, code: str = "rgxdemo", username: str = "alice"):
+    u = User(username=username, password_hash=hash_password("p"), is_admin=True)
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code=code, name=code, owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return u, p
 
 
 # ---- ReDoS 静态体检：只测拒绝，不测执行 ----
@@ -144,3 +169,45 @@ def test_backward_compat_no_regex_key():
 def test_backward_compat_explicit_none_regex():
     out = capture_values({"a": 1}, [{"var": "v", "path": "$.a", "regex": None}])
     assert out == {"v": 1}
+
+
+# ---- test_jsonpath 接口的 regex 支持（变量行「测试」按钮） ----
+
+@pytest.mark.asyncio
+async def test_jsonpath_test_with_regex(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            json={"sample": '{"token": "Bearer abc.def"}',
+                  "path": "$.token", "regex": r"Bearer\s+(\S+)"},
+            headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.json()["values"] == ["abc.def"]
+
+
+@pytest.mark.asyncio
+async def test_jsonpath_test_regex_rejected_by_guard(session):
+    """静态体检在接口层同样生效，且文案不含英文异常类名。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            json={"sample": '{"a": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa!"}',
+                  "path": "$.a", "regex": "(a+)+$"},
+            headers=_bearer("alice"))
+    assert r.status_code == 400, r.text
+    assert "嵌套量词" in r.text
+
+
+@pytest.mark.asyncio
+async def test_jsonpath_test_without_regex_unchanged(session):
+    """不传 regex 时行为逐字不变（响应形状仍只有 values）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            json={"sample": '{"token": "Bearer abc.def"}', "path": "$.token"},
+            headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"values": ["Bearer abc.def"]}
