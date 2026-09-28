@@ -738,7 +738,8 @@ async def list_ai_history(
 
 @router.get("/projects/{project_id}/ai/conversations")
 async def list_ai_conversations(
-    session: SessionDep, project: ProjectDep, kind: str | None = None
+    session: SessionDep, project: ProjectDep, kind: str | None = None,
+    op_id: int | None = None,
 ):
     """本项目的 AI 会话列表（历史记录，便于继续使用）。"""
     from app.models.ai_conversation import AIConversation
@@ -746,6 +747,8 @@ async def list_ai_conversations(
     stmt = select(AIConversation).where(AIConversation.project_id == project.id)
     if kind in ("template", "sql"):
         stmt = stmt.where(AIConversation.kind == kind)
+    if op_id is not None:
+        stmt = stmt.where(AIConversation.op_id == op_id)
     rows = (
         await session.execute(stmt.order_by(AIConversation.updated_at.desc()).limit(50))
     ).scalars().all()
@@ -822,6 +825,48 @@ async def delete_ai_conversation(
         raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
     await session.delete(conv)
     await session.commit()
+
+
+class ConversationBind(BaseModel):
+    """会话绑定到操作资产（新建操作保存后补写 op_id 用；None=不变更）。"""
+
+    op_id: int | None = None
+
+
+@router.patch("/projects/{project_id}/ai/conversations/{conversation_id}")
+async def bind_ai_conversation(
+    session: SessionDep, project: ProjectDep, conversation_id: int,
+    payload: ConversationBind,
+) -> dict:
+    """把会话绑定到操作资产（新建操作保存后补写 op_id）。
+
+    双重归属校验（缺一不可）：
+      1. 会话属于本项目 —— 防跨项目改别人会话
+      2. op_id 属于本项目 —— 防把会话挂到别的项目的操作上。
+         AIConversation 与 BankOperation 之间**没有 ORM relationship**，
+         纯 FK 约束不会自动挡，必须显式查。
+    """
+    from app.models.ai_conversation import AIConversation
+    from app.models.bank_operation import BankOperation
+
+    conv = (await session.execute(
+        select(AIConversation).where(
+            AIConversation.id == conversation_id,
+            AIConversation.project_id == project.id,
+        ))).scalar_one_or_none()
+    if conv is None:
+        raise AppError(ErrorCode.NOT_FOUND, "AI 会话不存在")
+    if payload.op_id is not None:
+        op_row = (await session.execute(
+            select(BankOperation).where(
+                BankOperation.id == payload.op_id,
+                BankOperation.project_id == project.id,
+            ))).scalar_one_or_none()
+        if op_row is None:
+            raise AppError(ErrorCode.NOT_FOUND, f"操作 {payload.op_id} 不存在")
+        conv.op_id = payload.op_id
+    await session.commit()
+    return {"id": conv.id, "op_id": conv.op_id}
 
 
 @router.post("/ai-configs/{cfg_id}/probe-thinking")
@@ -1053,6 +1098,8 @@ class SqlAssistRequest(BaseModel):
     datasource_id: int = Field(..., description="数据银行数据源（用于读表结构 + 本地试运行）")
     max_attempts: int = Field(3, ge=1, le=5)
     conversation_id: int | None = None
+    # 2026-09-29：关联操作资产（AI 面板按操作查上一次执行记录用）
+    op_id: int | None = None
     source: AISourceSelect | None = None
 
     @model_validator(mode="before")
@@ -1116,7 +1163,8 @@ async def sql_assist(
         user=user,
     )
     if conv is None:
-        conv = AIConversation(project_id=project.id, kind="sql", title=payload.intent[:50])
+        conv = AIConversation(project_id=project.id, kind="sql", title=payload.intent[:50],
+                              op_id=payload.op_id)
         session.add(conv)
         await session.flush()
     await _append_messages(session, conv, result)

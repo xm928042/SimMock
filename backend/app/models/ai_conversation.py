@@ -42,6 +42,15 @@ class AIConversation(Base):
     kind = Column(String(20), nullable=False, default="template")
     # 默认取首条意图前 50 字，便于历史列表辨认
     title = Column(String(200), nullable=False)
+    # 2026-09-29：关联到操作资产，让「该操作的上一次执行记录」可查。
+    # 可空：新建操作在保存前没有 id；非本项目的操作由路由层显式查 project_id
+    # 校验（两者之间没有 ORM relationship，纯 FK 挡不住跨项目绑定）。
+    op_id = Column(
+        Integer,
+        ForeignKey("mockplat_bank_operations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     created_at = Column(DateTime(timezone=True), default=_utcnow)
     updated_at = Column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow

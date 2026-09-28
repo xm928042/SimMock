@@ -394,10 +394,12 @@ CREATE TABLE mockplat_ai_conversations (
   project_id INT NOT NULL,
   kind VARCHAR(20) NOT NULL DEFAULT 'template',
   title VARCHAR(200) NOT NULL,
+  `op_id` int DEFAULT NULL COMMENT '关联操作资产；可空（新建操作保存前无 id）',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  KEY ix_mockplat_ai_conversations_project_id (project_id)
+  KEY ix_mockplat_ai_conversations_project_id (project_id),
+  KEY `ix_mockplat_ai_conversations_op_id` (`op_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_ai_messages (
