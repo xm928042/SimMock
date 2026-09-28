@@ -198,6 +198,40 @@ async def test_jsonpath_test_regex_rejected_by_guard(session):
             headers=_bearer("alice"))
     assert r.status_code == 400, r.text
     assert "嵌套量词" in r.text
+    # 前缀必须是面向用户的 label，不许出现语境错位的内部表述
+    assert "capture_rules" not in r.text
+    assert "测试" in r.text
+
+
+@pytest.mark.asyncio
+async def test_jsonpath_test_bad_regex_names_test_not_capture_rules(session):
+    """编译非法：前缀是「测试」，且不含 capture_rules。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            json={"sample": '{"t": "x"}', "path": "$.t", "regex": "[unclosed"},
+            headers=_bearer("alice"))
+    assert r.status_code == 400, r.text
+    assert "正则非法" in r.text  # 钉住走的是「编译失败」这条分支
+    assert "测试" in r.text
+    assert "capture_rules" not in r.text
+    assert len(r.text) < 2000, "错误响应过长会倾倒堆栈"
+
+
+@pytest.mark.asyncio
+async def test_jsonpath_test_regex_on_non_string(session):
+    """正则作用于非字符串命中：400，前缀是「测试」，类型中文化。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            json={"sample": '{"n": 5}', "path": "$.n", "regex": r"\d+"},
+            headers=_bearer("alice"))
+    assert r.status_code == 400, r.text
+    assert "正则只能作用于字符串" in r.text
+    assert "数字" in r.text and "int" not in r.text
+    assert "capture_rules" not in r.text
 
 
 @pytest.mark.asyncio

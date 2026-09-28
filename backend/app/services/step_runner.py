@@ -1046,7 +1046,9 @@ def _type_zh(v: Any) -> str:
     return _TYPE_ZH.get(type(v), "未知类型")
 
 
-def apply_capture_regex(values: list[Any], pattern: str, var: str) -> list[Any]:
+def apply_capture_regex(
+    values: list[Any], pattern: str, var: str, label: str | None = None
+) -> list[Any]:
     """对 JSONPath 取到的字符串再抠一段（2026-09-29 捕获规则的可选 regex）。
 
     抽取成独立函数是因为它有两个调用点：capture_values（试运行 + 真实 mock
@@ -1055,12 +1057,18 @@ def apply_capture_regex(values: list[Any], pattern: str, var: str) -> list[Any]:
 
     顺序是承重的：**先体检再编译再匹配**。re2 装不上（实测 ModuleNotFound），
     静态体检是唯一防线，放在匹配之后就晚了。
+
+    ``label`` 覆盖错误文案前缀：默认 ``capture_rules[{var}]``（capture_values
+    的存量文案逐字不变）；test_jsonpath 传 ``"测试"``，否则用户在「测试」按钮
+    看到 ``capture_rules[]`` 会被误导去配捕获规则（规格 §8：文案必须面向用户，
+    不得出现语境错位的内部表述）。
     """
+    prefix = label if label is not None else f"capture_rules[{var}]"
     try:
         ensure_safe_regex(str(pattern))
     except RegexRejected as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"capture_rules[{var}] 的正则不可用：{e.reason}"
+            ErrorCode.BAD_REQUEST, f"{prefix} 的正则不可用：{e.reason}"
         )
     try:
         rx = re.compile(str(pattern))
@@ -1068,21 +1076,21 @@ def apply_capture_regex(values: list[Any], pattern: str, var: str) -> list[Any]:
         # re.error 的 str 常内嵌用户原串片段，截断防倾倒堆栈
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            f"capture_rules[{var}] 的正则非法：{str(pattern)[:80]}（{str(e)[:80]}）",
+            f"{prefix} 的正则非法：{str(pattern)[:80]}（{str(e)[:80]}）",
         )
     out: list[Any] = []
     for v in values:
         if not isinstance(v, str):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
-                f"capture_rules[{var}] 取到的是{_type_zh(v)}，正则只能作用于字符串",
+                f"{prefix} 取到的是{_type_zh(v)}，正则只能作用于字符串",
             )
         if len(v) > MAX_VALUE_LEN:
             # 报字符数而不是 KB：8000 字节整除 1024 得 7，说「7KB」会让用户
             # 以为阈值是 7168，实际是 8000 —— 排查时会怀疑是不是有 bug
             raise AppError(
                 ErrorCode.BAD_REQUEST,
-                f"capture_rules[{var}] 的值超过 {MAX_VALUE_LEN} 字符，"
+                f"{prefix} 的值超过 {MAX_VALUE_LEN} 字符，"
                 "不支持正则捕获",
             )
         m = rx.search(v)

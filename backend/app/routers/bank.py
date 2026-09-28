@@ -353,7 +353,9 @@ async def test_jsonpath(
     if body.regex:
         # 与 capture_values 共用 apply_capture_regex（体检→编译→匹配），
         # 两处各写一遍必然漂移；AppError 由全局异常处理转成对应响应码。
-        values = apply_capture_regex(values, body.regex, "")
+        # label="测试"：默认前缀 capture_rules[] 在此语境错位（用户只是在测
+        # 变量，并没有在配捕获规则），规格 §8 要求文案面向用户。
+        values = apply_capture_regex(values, body.regex, "", label="测试")
     return JsonPathTestResult(values=values)
 
 
