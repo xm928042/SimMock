@@ -1,0 +1,189 @@
+/**
+ * 「只填正则」那条路的判定与求值（规格 §5.1 / §5.2 / §5.4）—— **纯函数，无 Vue 依赖**。
+ *
+ * 单独成文件而不是塞进 `PickableBodyBox.vue`，有三个理由：
+ * 1. 这三条都是**判定**，每一条都在用户看不见的地方决定「给不给」：范围、能不能推、
+ *    能不能应用。塞进组件就只剩浏览器点得出来，而 CI 挂不了真组件（规格 §9 第 ④ 条）。
+ * 2. `BankOpDialog` 也要用其中两条（行的模式判定 + 测试闸），两边共用一份实现才
+ *    不会出现「note 条说一种、弹窗按另一种填」。
+ * 3. 正则的**作用对象**是承重的（值 vs 整段 T），必须能被单独钉住。
+ *
+ * ============================ 改这个文件后必须重跑 ============================
+ *   cd frontend && node --experimental-strip-types scripts/capture-targets.test.mts
+ *   cd frontend && npm test
+ * ===========================================================================
+ */
+
+/** 一行捕获规则里与「模式」有关的两个字段（后端 `CaptureRule` 的对应子集）。 */
+export interface DragRuleLike {
+  path?: string | null
+  regex?: string | null
+}
+
+/**
+ * 框选范围的三种模式（规格 §5.1）。
+ *
+ * | kind       | 正则跑在        | 可框范围                     |
+ * |------------|----------------|------------------------------|
+ * | `value`    | 那个**值**     | 只能在值内部（既有约束）     |
+ * | `document` | 整段规范文本 T | 任意范围（含跨行）           |
+ * | `none`     | —              | 沿用既有值内推导             |
+ *
+ * 判据是**本行有没有 path**，因为 path 决定正则将来作用在哪段文本上。
+ * `none` 不是「不给推导」而是「这一行还不构成只填正则的行」：新建的空行落在
+ * 这里，走的是与改造前一模一样的值内推导（应用后同时写入 path 与 regex），
+ * 所以这条新路不会动到任何存量交互。
+ */
+export type DragTargetKind = 'value' | 'document' | 'none'
+
+/**
+ * 空判定：后端判的是「strip 后非空」（`has_path = bool(path and str(path).strip())`），
+ * 前端必须同口径 —— 界面上看着像「只填正则」、落库却是一条带空 path 的规则，
+ * 是最难排查的一类偏差。
+ */
+function filled(v: string | null | undefined): boolean {
+  return typeof v === 'string' && v.trim() !== ''
+}
+
+export function dragTarget(
+  rule: DragRuleLike | null | undefined,
+  opts?: { regexRevealed?: boolean },
+): { kind: DragTargetKind } {
+  if (!rule) return { kind: 'none' }
+  if (filled(rule.path)) return { kind: 'value' }
+  // 「点过『＋正则』」也算声明：那一行把正则框露出来了、路径是空的，
+  // 模式在行里是看得见的（规格 §5.1 末句）。这样用户不必先手写一条正则
+  // 才能拿到跨行拖选。
+  if (filled(rule.regex) || opts?.regexRevealed) return { kind: 'document' }
+  return { kind: 'none' }
+}
+
+/** 一个标量在 T 里的文字。`undefined` 不可达（`JSON.parse` 产不出），兜底成 `null`。 */
+function renderScalar(v: unknown): string {
+  if (v === null) return 'null'
+  if (typeof v === 'string') return JSON.stringify(v)
+  if (typeof v === 'number') {
+    // **非有限值刻意渲染成 `1e400` / `-1e400` / `NaN`**，不是 `null`：
+    // 树（JsonTreeView 的非有限值分支）与后端 `canonical_text._scalar_text`
+    // 都是这个约定（规格 §9 第 ① 条）。渲染成 `null` 会让含它的选区在 T 上
+    // 匹配不上 —— 明明是同一段文字。
+    if (!Number.isFinite(v)) return Number.isNaN(v) ? 'NaN' : (v > 0 ? '1e400' : '-1e400')
+    return String(v)
+  }
+  if (typeof v === 'boolean') return v ? 'true' : 'false'
+  return 'null'
+}
+
+/** 递归渲染一个值 → 它在 T 里的那段文字。 */
+function render(v: unknown): string {
+  if (Array.isArray(v)) {
+    if (!v.length) return '[]'
+    return '[\n' + v.map(render).join(',\n') + '\n]'
+  }
+  if (typeof v === 'object' && v !== null) {
+    const obj = v as Record<string, unknown>
+    const keys = Object.keys(obj)
+    if (!keys.length) return '{}'
+    return '{\n' + keys.map((k) => `${JSON.stringify(k)}: ${render(obj[k])}`).join(',\n') + '\n}'
+  }
+  return renderScalar(v)
+}
+
+/**
+ * 产出**零缩进规范文本 T**（规格 §3.1）：每项一行、键后 `": "`、行尾 `,`、
+ * **无任何前导缩进**、空容器写作 `{}` / `[]`。
+ *
+ * 为什么**不能**用 `JSON.stringify(v, null, 0)`：ECMA-262 规定 gap 为 0 时
+ * 一律不插空白（`space` 小于 1 → 无空白），得到的是**压扁**的一行
+ * `{"a":1}`，与 T 的定义差了版式 —— 那样跨行选区在 T 上立刻失配。
+ *
+ * 数字与字符串**必须**走 JS 原生的 `String(v)` / `JSON.stringify(v)`：
+ * 树渲染叶子用的就是这两个（`JsonTreeView.primitiveVNode`），所以这一侧天然
+ * 逐字一致；真正需要小心的是**版式**，而版式是与后端 `canonical_text` 共享的
+ * 契约（跨语言对拍由 `canonical-fixed-point` 那条门禁负责）。
+ */
+export function renderCanonicalText(value: unknown): string {
+  return render(value)
+}
+
+/** 预览那段文字的 T。**非 JSON（纯文本正文 / 退化 pre）→ null**。 */
+export function canonicalTextFromSource(text: string): string | null {
+  if (!text || !text.trim()) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+  try {
+    return render(parsed)
+  } catch {
+    return null
+  }
+}
+
+/** 在 T 上求值一条正则的结果。与后端 `apply_capture_regex_document` 同语义。 */
+export type MatchDocumentOutcome =
+  | { ok: true; values: string[] }
+  | { ok: false; reason: string }
+
+/**
+ * 只填正则 → 在 `text`（T）上 `finditer` 全取。
+ *
+ * 与后端同语义的三处：取**全部**匹配（不是 `search` 的第一个）；有捕获组取
+ * group(1)、没有取 group(0)（`m.length > 1` 就是「这个模式有组」，因为
+ * `matchAll` 返回的数组长度 = 1 + 组数）；0 命中是**空结果**而不是错误。
+ *
+ * 0 命中算 ok：后端也是 0 命中（变量为 None），不是报错。判定「这条正则抓不到
+ * 东西」是**应用闸**的职责（`applyGateOpen`），不是这里的。
+ *
+ * 编译失败给中文话术且**不把引擎原文抛给界面**（规格 §11）：`SyntaxError` 之类的
+ * 英文类名对用户毫无操作价值，还会在换版本后变形。
+ */
+export function matchDocument(text: string, pattern: string): MatchDocumentOutcome {
+  if (!pattern || !pattern.trim()) {
+    return { ok: false, reason: '这条推导出来的正则是空的，没法用' }
+  }
+  let rx: RegExp
+  try {
+    // 不加任何 flags：加 g 才能取全部匹配；消费方（后端 Python re）无 flags，
+    // 加了 u/i 之类的语义差异会让「测过」与「真跑」不是一回事。
+    rx = new RegExp(pattern, 'g')
+  } catch {
+    return {
+      ok: false,
+      reason: '这条推导出来的正则语法不对，请检查括号、方括号、量词与分组名',
+    }
+  }
+  const values: string[] = []
+  try {
+    for (const m of text.matchAll(rx)) values.push(m.length > 1 ? String(m[1]) : String(m[0]))
+  } catch {
+    // 极深嵌套的分组在部分引擎上会在 exec 阶段抛 —— 与后端 RecursionError
+    // 同一个成因，同样不给引擎原文。
+    return { ok: false, reason: '这条推导出来的正则嵌套层数过深，请简化后重试' }
+  }
+  return { ok: true, values }
+}
+
+/** 「应用」闸的状态：只有两个字段，多一个就多一个能被稀释的判据。 */
+export interface DerivedGate {
+  /** 这一条推导产物**测过没有** */
+  tested: boolean
+  /** 测的结果有没有命中 */
+  ok: boolean
+}
+
+/**
+ * 「应用」在测试跑过之前禁用（规格 §5.4）——**不可绕过的闸**，不是提醒。
+ *
+ * 判据是 `tested && ok` 两个字段**同时**成立：任一被去掉，闸门就形同虚设
+ * （只判 ok → 没测过的推导产物永远 ok=false，只判 tested → 零命中的也能写进规则，
+ * 而那条规则将来每次捕获都产出 null，用户完全看不出是哪一环坏了）。
+ *
+ * 之所以抽成函数而不是在模板上写 `&&`：判据必须**只有一处**，而组件层
+ * 挂不了 CI 测试（无 jsdom）。这里被钉住，组件层只负责调它。
+ */
+export function applyGateOpen(gate: DerivedGate): boolean {
+  return gate.tested && gate.ok
+}

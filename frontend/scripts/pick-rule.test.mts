@@ -1,13 +1,29 @@
-// 路径转义与偏移映射：三个核心算法。审计确认初版规格里这些是错的。
+// 路径转义与偏移映射：五个核心算法。审计确认初版规格里这些是错的。
 // 依据实测：$.rows.0.user_id 解析成功但零命中；$.0 与数组下标歧义。
-import { toJsonPath, renderedToSourceOffsets, charClassFor, escapeLiteral, deriveSubstringRegex, truncationBlocksDrag } from '../src/utils/pickRule.ts'
+//
+// ============================ 断言清单（改源码后必须逐条重数）============================
+//   toJsonPath             24 条（根 / 数组下标 / 标识符 / bracket 边界 / 混合 / 控制字符回归）
+//   charClassFor           11 条
+//   renderedToSourceOffsets 8 组（含 14 用例 × 4 不变式、8 用例 × 对齐选区往返）
+//   escapeLiteral / deriveSubstringRegex  24 条
+//   truncationBlocksDrag   14 条
+//   escapeRegex / synthRegexFromSelection 55 条（2026-09-30 新增，规格 §5.3）
+//   末行打印 `pick-rule：N 条断言`；README 抄同一份数字
+// =========================================================================================
+import {
+  toJsonPath, renderedToSourceOffsets, charClassFor, escapeLiteral, deriveSubstringRegex,
+  truncationBlocksDrag, escapeRegex, synthRegexFromSelection, MAX_CAPTURE_PATTERN_LEN,
+} from '../src/utils/pickRule.ts'
 import { PREVIEW_HIGHLIGHT_MAX } from '../src/utils/highlight.ts'
 
 let fails = 0
+let checks = 0
+function ok(label: string) { checks++; console.log(`✓ ${label}`) }
+function bad(label: string, detail = '') { checks++; fails++; console.error(`✗ ${label}${detail ? `\n    ${detail}` : ''}`) }
 function eq(actual: unknown, expected: unknown, label: string) {
   const a = JSON.stringify(actual), e = JSON.stringify(expected)
-  if (a !== e) { console.error(`✗ ${label}\n    实际 ${a}\n    期望 ${e}`); fails++ }
-  else console.log(`✓ ${label}`)
+  if (a !== e) bad(label, `实际 ${a}\n    期望 ${e}`)
+  else ok(label)
 }
 
 type Seg = { seg: string; isArr: boolean }
@@ -35,8 +51,8 @@ eq(toJsonPath([o("it's")]), "$['it\\'s']", '含单引号 → 转义')
 // ---- 数字对象键 vs 数组下标必须产生不同结果（这是 bracket 规则存在的理由）----
 eq(toJsonPath([o('0')]), "$['0']", '数字对象键 → bracket')
 if (toJsonPath([o('0')]) === toJsonPath([a('0')])) {
-  console.error('✗ 数字对象键与数组下标产生了相同的路径'); fails++
-} else console.log('✓ 数字对象键与数组下标可区分')
+  bad('数字对象键与数组下标产生了相同的路径')
+} else ok('数字对象键与数组下标可区分')
 
 // ---- 混合结构：同一段位置上，父是数组还是对象必须影响输出 ----
 eq(toJsonPath([o('rows'), a('0'), o('meta'), a('2')]), '$.rows[0].meta[2]',
@@ -45,8 +61,8 @@ eq(toJsonPath([o('rows'), a('0'), o('meta'), a('2')]), '$.rows[0].meta[2]',
 // ---- 边界：审计实测零命中的形态（下标绝不能被写成 `.0`）绝不重新生产出来 ----
 {
   const p = toJsonPath([o('rows'), a('0'), o('user_id')])
-  if (p.includes('.0')) { console.error(`✗ 产出了点接下标的零命中形态：${p}`); fails++ }
-  else console.log('✓ 数组下标不落成 `.0`')
+  if (p.includes('.0')) bad(`产出了点接下标的零命中形态：${p}`)
+  else ok('数组下标不落成 `.0`')
 }
 
 // ---- 边界补充 ----
@@ -70,9 +86,9 @@ eq(toJsonPath([o('_priv'), o('$ref'), o('9lives')]), "$._priv['$ref']['9lives']"
     const p = toJsonPath(segs)
     const opens = (p.match(/\[/g) ?? []).length
     const closes = (p.match(/\]/g) ?? []).length
-    if (opens !== closes) { console.error(`✗ 括号不配平：${p}`); fails++ }
+    if (opens !== closes) { bad(`括号不配平：${p}`); break }
   }
-  console.log('✓ 括号配平（3 例）')
+  ok('括号配平（3 例）')
 }
 
 // ============================================================================
@@ -117,8 +133,8 @@ eq(charClassFor(''), '', '空选段 → 空串')
 // 关键：不得多带 `+~`（初版返回 [\w\-\.=+~]+，会与实测表冲突）
 {
   const got = charClassFor('a-b.c=d_e')
-  if (got.includes('+~')) { console.error(`✗ 字符类多带了 +~：${got}`); fails++ }
-  else console.log('✓ 字符类不多带 +~')
+  if (got.includes('+~')) bad(`字符类多带了 +~：${got}`)
+  else ok('字符类不多带 +~')
 }
 // 产出的片段必须能匹配回原选段
 {
@@ -126,17 +142,17 @@ eq(charClassFor(''), '', '空选段 → 空串')
   for (const sel of sels) {
     const frag = charClassFor(sel)
     if (!new RegExp(frag).test(sel)) {
-      console.error(`✗ 片段 ${frag} 匹配不回原选段 ${JSON.stringify(sel)}`); fails++
+      bad(`片段 ${frag} 匹配不回原选段 ${JSON.stringify(sel)}`); break
     }
   }
-  console.log('✓ 片段自洽（7 例，非 u 标志）')
+  ok('片段自洽（7 例，非 u 标志）')
 }
 // 提示：转义空格在 u 标志下非法 —— 记下来给任务 11，别加 u
 {
   let threw = false
   try { new RegExp(charClassFor('a b'), 'u') } catch { threw = true }
-  if (!threw) { console.error('✗ 转义空格在 u 标志下竟然合法，防御性检查失效'); fails++ }
-  else console.log('✓ 转义空格在 u 标志下确实抛错（消费方须用非 u 正则）')
+  if (!threw) bad('转义空格在 u 标志下竟然合法，防御性检查失效')
+  else ok('转义空格在 u 标志下确实抛错（消费方须用非 u 正则）')
 }
 
 // ============================================================================
@@ -185,17 +201,17 @@ eq(charClassFor(''), '', '空选段 → 空串')
     const map = renderedToSourceOffsets(rendered, orig)
     const mono = map.every((v, i) => i === 0 || map[i - 1] <= v)
     if (map.length !== rendered.length) {
-      console.error(`✗ 长度不对齐 ${JSON.stringify(orig)}：${map.length} vs ${rendered.length}`); fails++
+      bad(`长度不对齐 ${JSON.stringify(orig)}：${map.length} vs ${rendered.length}`)
     }
-    if (!mono) { console.error(`✗ 非单调不减 ${JSON.stringify(orig)}：${JSON.stringify(map)}`); fails++ }
+    if (!mono) bad(`非单调不减 ${JSON.stringify(orig)}：${JSON.stringify(map)}`)
     if (map[map.length - 1] !== orig.length) {
-      console.error(`✗ 末值不等于原值长度 ${JSON.stringify(orig)}：${map[map.length - 1]} vs ${orig.length}`); fails++
+      bad(`末值不等于原值长度 ${JSON.stringify(orig)}：${map[map.length - 1]} vs ${orig.length}`)
     }
     if (!map.every((v) => v >= 0 && v <= orig.length)) {
-      console.error(`✗ 越界 ${JSON.stringify(orig)}：${JSON.stringify(map)}`); fails++
+      bad(`越界 ${JSON.stringify(orig)}：${JSON.stringify(map)}`)
     }
   }
-  console.log(`✓ 四条不变式全过（14 例）`)
+  ok('四条不变式全过（14 例）')
 }
 
 // ---- emoji 按 UTF-16 code unit 计数（别按码点算）----
@@ -351,8 +367,8 @@ eq(deriveSubstringRegex('abc', 0.5, 'ab'), null, '非整数起点 → null')
   const d = deriveSubstringRegex(v, 2, 'b c')   // 选段含空格，起点 2（'a ' 之后）
   let threw = false
   try { new RegExp(d!.regex, 'u') } catch { threw = true }
-  if (!threw) { console.error(`✗ 推导结果在 u 标志下竟然能编译：${d!.regex}`); fails++ }
-  else console.log('✓ 推导结果在 u 标志下抛错（消费方须用无 flags 正则）')
+  if (!threw) bad(`推导结果在 u 标志下竟然能编译：${d!.regex}`)
+  else ok('推导结果在 u 标志下抛错（消费方须用无 flags 正则）')
   eq(new RegExp(d!.regex).exec(v)?.[1], 'b c', '含空格的选段无标志也能抠回')
 }
 
@@ -401,5 +417,113 @@ eq(gate(true, 0, TREE), true, '显式 truncated=true + 空正文 → 禁用')
 // ---- 显式 false 不能把自算的护栏关掉 ----
 eq(gate(false, 300_002, TREE), false, '显式未传 + 完整树 → 护栏自算也不误禁')
 
-if (fails) { console.error(`\n${fails} 条断言失败`); process.exit(1) }
-console.log('\n全部通过')
+// ===========================================================================
+// escapeRegex / synthRegexFromSelection：拖选推导正则（2026-09-30，规格 §5.3）
+//
+// 这条链与上面的 deriveSubstringRegex 是**两条不同的路**：
+//   deriveSubstringRegex  = 「有 path」：正则跑在**解码后的值**上，靠前缀锚定
+//   synthRegexFromSelection = 「只填正则」：正则跑在**整段规范文本 T** 上，
+//                            选区本身就是 T 的子串（实测 isSubstring），
+//                            所以不需要任何坐标映射 —— 但**必须**转义元字符，
+//                            否则 `"a.c"` 会误命中 `"abc"`（下面钉死这条）。
+// ===========================================================================
+
+// ---- escapeRegex：转义集 = [.*+?^${}()|[\]\\/] ----
+eq(escapeRegex('a.c'), 'a\\.c', 'escapeRegex 转义点号（不转就会让 "a.c" 误命中 "abc"）')
+eq(escapeRegex('a*b+c?d^e$f{g}h(i)j|k[l]m\\n/o'), 'a\\*b\\+c\\?d\\^e\\$f\\{g\\}h\\(i\\)j\\|k\\[l\\]m\\\\n\\/o',
+   'escapeRegex 转义全集')
+// 刻意**不**转义：引号、空格、连字符、冒号、逗号 —— 它们在正则里本就是字面量，
+// 转义了只是让规则变丑（`"\"" ` 之类），而 `escapeLiteral` 连空格都转是因为
+// 它的消费方是「前缀 + 字符类」的拼接，两处口径不同是有意的。
+eq(escapeRegex('"k": v-1,'), '"k": v-1,', '引号/空格/连字符/冒号/逗号都不转')
+// 自洽性：转义结果必须能逐字匹配回原串（含所有元字符）
+{
+  const meta = '.*+?^${}()|[]\\/abc 123'
+  eq(new RegExp(`(${escapeRegex(meta)})`).exec(meta)?.[1], meta, 'escapeRegex 自洽（元字符全集能匹配回原串）')
+}
+// 空串
+eq(escapeRegex(''), '', 'escapeRegex(空串) → 空串')
+
+// ---- 长度上限常量：必须与后端 regex_guard.MAX_PATTERN_LEN 同值 ----
+eq(MAX_CAPTURE_PATTERN_LEN, 8_000, '合成正则长度上限 8000（与后端 MAX_PATTERN_LEN 同值）')
+
+// ---- 键值对 → 锚在键上的正则（这就是「取某个 key 的值」）----
+{
+  const r = synthRegexFromSelection('"username": "viewer1"')
+  eq(r.regex, '"username"\\s*:\\s*"([^"]*)"', '框住 "username": "viewer1" → 锚键正则')
+  eq(r.shape, 'pair', '形态标记 = pair')
+  eq(r.key, 'username', '识别出键名')
+  eq(new RegExp(r.regex).test('{\n"username": "viewer1",\n}'), true, '锚键正则能命中规范文本')
+  eq(new RegExp(r.regex).exec('{\n"username": "viewer1",\n}')?.[1], 'viewer1', '捕获组抠出值')
+  // 同一段文字里出现 3 次 → finditer 命中 3 次（后端「只填正则」的列表语义）
+  const T3 = '{\n"a": "x",\n"username": "viewer1",\n"b": "y",\n"username": "viewer2",\n"username": "viewer3"\n}'
+  eq([...T3.matchAll(new RegExp(r.regex, 'g'))].map((m) => m[1]), ['viewer1', 'viewer2', 'viewer3'],
+     '键出现多次 → 多命中（对应后端 finditer 的列表）')
+}
+// ---- 键名里的元字符必须被转义：不转就会误命中 ----
+{
+  const r = synthRegexFromSelection('"a.c": "v"')
+  eq(new RegExp(r.regex).test('{"a.c": "v"}'), true, '键名含点 → 命中真键')
+  eq(new RegExp(r.regex).test('{"abc": "v"}'), false, '键名含点 → 不误命中 abc（转义生效）')
+  eq(r.key, 'a.c', '含点的键名原样带出')
+}
+// ---- 裸值（数字/布尔/null）与字符串值走两套值模式 ----
+{
+  eq(synthRegexFromSelection('"row_count": 2').regex, '"row_count"\\s*:\\s*([^\\s,}\\]]+)', '裸值 → [^\\s,}\\]]+')
+  eq(synthRegexFromSelection('"row_count": 2').shape, 'pair', '裸值形态仍是 pair')
+  eq(new RegExp(synthRegexFromSelection('"n": true').regex).test('"n": true'), true, '布尔值')
+  eq(new RegExp(synthRegexFromSelection('"n": null').regex).test('"n": null'), true, 'null 值')
+  // 行尾带逗号 / 收尾括号都要吃掉，且不吃进捕获组
+  eq(new RegExp(synthRegexFromSelection('"a": 1,').regex).exec('"a": 1,')?.[1], '1', '行尾逗号不进捕获组')
+  eq(new RegExp(synthRegexFromSelection('"a": 1}').regex).exec('"a": 1}')?.[1], '1', '收尾 } 不进捕获组')
+  // 浮点/负数/指数：一个 [^...] 类吃掉整个 token
+  eq(new RegExp(synthRegexFromSelection('"v": -1.5e-7').regex).exec('"v": -1.5e-7,')?.[1], '-1.5e-7', '浮点与指数整体抠出')
+}
+// ---- 非键值对 → 字面量（框一个符号也支持）----
+eq(synthRegexFromSelection('viewer1').regex, '(viewer1)', '非键值对 → 字面量')
+eq(synthRegexFromSelection('viewer1').shape, 'literal', '形态标记 = literal')
+{
+  const r = synthRegexFromSelection('-')
+  eq(r.regex, '(-)', '框一个 - → (-)')
+  eq(new RegExp(r.regex).test('2026-09-14'), true, '单符号字面量能命中')
+  eq(synthRegexFromSelection(',').regex, '(,)', '框一个逗号')
+  eq(synthRegexFromSelection('"').regex, '(")', '框一个引号（不转义也是字面量）')
+}
+// ---- 跨行选区：键值对分支的 `.` 不跨行 ⇒ 自动落到字面量分支（零缩进 T 的直接收益）----
+{
+  const T = '{\n"a": 1,\n"b": 2\n}'
+  const sel = '"a": 1,\n"b": 2'
+  const r = synthRegexFromSelection(sel)
+  eq(r.shape, 'literal', '跨行选区不当键值对（否则只抠到第一个值，与选区不符）')
+  eq(new RegExp(r.regex).test(T), true, '跨行字面量能匹配零缩进 T（规格 §3.2 的直接收益）')
+  eq(new RegExp(r.regex).test('{\n  "a": 1,\n  "b": 2\n}'), false,
+     '同一选区在**带缩进**的文本上匹配不上 —— 这就是 T 必须零缩进的原因')
+  eq(new RegExp(r.regex.replace(/[()\\]/g, ''), 'g').test(T), true, '字面量本体是 T 的子串')
+}
+// ---- 超长选区：明确报上限，不静默截断 ----
+{
+  let msg = ''
+  try { synthRegexFromSelection('x'.repeat(MAX_CAPTURE_PATTERN_LEN + 1)) } catch (e: any) { msg = String(e?.message || e) }
+  eq(/8000/.test(msg), true, '超长选区抛错且带 8000 字样')
+  eq(/太长/.test(msg), true, '超长选区的文案说人话（「太长」）')
+  // 边界：真正被后端判的是**产出的正则长度**（`MAX_PATTERN_LEN`），所以边界
+  // 钉在「产出恰好 8000 不抛、8001 抛」上。字面量分支的产出比选段多 2 个括号。
+  let threw = false
+  try {
+    const r = synthRegexFromSelection('x'.repeat(MAX_CAPTURE_PATTERN_LEN - 2))
+    if (r.regex.length !== MAX_CAPTURE_PATTERN_LEN) bad(`产出长度 ${r.regex.length} 与预期不符`)
+  } catch { threw = true }
+  eq(threw, false, '产出恰好 8000 → 不抛（与后端 <= 上限同口径）')
+  threw = false
+  try { synthRegexFromSelection('x'.repeat(MAX_CAPTURE_PATTERN_LEN - 1)) } catch { threw = true }
+  eq(threw, true, '产出 8001 → 抛（超 1 字符就报，不静默截断）')
+}
+// ---- 空选区：抛错而不是给一条能匹配一切的 () ----
+{
+  let msg = ''
+  try { synthRegexFromSelection('') } catch (e: any) { msg = String(e?.message || e) }
+  eq(/空/.test(msg), true, '空选区抛错并说明是空选区')
+}
+
+if (fails) { console.error(`\npick-rule：${checks} 条断言，${fails} 条失败`); process.exit(1) }
+console.log(`\n全部通过（pick-rule：${checks} 条断言）`)

@@ -12,10 +12,10 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 8 个脚本，任一条红则整条退出码非 0。
+`npm test` 依次跑下面 10 个脚本，任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
-### 逐个跑法（以下九条都已实跑验证，退出码 0）
+### 逐个跑法（以下十条都已实跑验证，退出码 0）
 
 ```bash
 cd frontend
@@ -31,22 +31,41 @@ node --experimental-strip-types \
   --import ./scripts/register-guard-hook.mjs \
   scripts/bank-write-guard.table-name.test.mts
 
-# 以下六个源文件零 alias 依赖，不需要 hook
+# 以下七个源文件零 alias 依赖，不需要 hook
 node --experimental-strip-types scripts/match-ops.test.mts
 node --experimental-strip-types scripts/pick-rule.test.mts
+node --experimental-strip-types scripts/capture-targets.test.mts
 node --experimental-strip-types scripts/sql-format.test.mts
 node --experimental-strip-types scripts/op-capture-rules.test.mts
 node --experimental-strip-types scripts/ai-sql-panel.test.mts
 node --experimental-strip-types scripts/error-text.test.mts
+
+# 真组件那条（vite SSR，见下），耗时 ~2s
+node --experimental-strip-types scripts/json-tree-pickable.test.mts
 ```
 
-预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`全部通过`（matchOps /
-pick-rule）与 `N 条断言：N 通过, 0 失败`（sql-format / op-capture-rules /
-ai-sql-panel / error-text），退出码都 0。当前基线 **31 + 30 + 51 = 112**
-（三个 guard）+ matchOps 53 + pick-rule + sql-format 43 + op-capture-rules 64 +
-ai-sql-panel 128 + error-text 89（node v24）。
+预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`全部通过（matchOps：…）`
+与 `全部通过（<脚本名>：N 条断言）`，退出码都 0。当前基线 **31 + 30 + 51 = 112**
+（三个 guard）+ matchOps 53 + pick-rule 136 + capture-targets 43 +
+json-tree-pickable 34 + sql-format 58 + op-capture-rules 76 +
+ai-sql-panel 128 + error-text 89（node v24，合计 748 条）。
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
 （各自记着逐条断言清单，改代码时一定会看到的地方）。
+
+## `json-tree-pickable.test.mts` 为什么特殊：它挂**真组件**
+
+`pickable=false` 时「DOM 与加这个 prop 之前逐字节一致」是 10 个预览框使用方的护栏，
+而仓里没有 jsdom / @vue/test-utils。所以这个脚本走 vite 的 `ssrLoadModule` 加载
+**真实的 `JsonTreeView.vue`**（真实模板 + 真实 `walkJson`），再用
+`vue/server-renderer` 渲染成 HTML 比对 sha256：
+
+- 基线常量是**改动之前**的渲染结果（记在脚本头部）。变异验证 = 把
+  `jpathFor` 里的 `props.pickable` 去掉 → 前 4 条断言必须变红。
+- `server: { middlewareMode: true }` + `appType: 'custom'` ⇒ **不监听任何端口**
+  （不是另起 dev server，更不是 5174；`vite.config.ts` 里的 `server.proxy/port`
+  在 middleware 模式下不生效）。
+- 唯一允许的归一化是 `data-v-xxxxxxxx`（scoped CSS 的 id，按**文件路径**哈希、
+  与源码内容无关；NODE_ENV 不同会让 vue 插件切到按内容哈希）。其余一个字节都不归一化。
 
 > **不要用 `--import 'data:text/javascript,...'` 那版写法**（2026-09-29 前本文件
 > 记的就是它）：它**跑不起来**，`ERR_INVALID_URL` 退出码 1、0 条断言被执行。

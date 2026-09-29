@@ -96,6 +96,109 @@ export function renderedToSourceOffsets(rendered: string, original: string): num
   return map.slice(0, rendered.length)
 }
 
+// ============================================================================
+// 「只填正则」那条路：选区 → 正则（2026-09-30，规格 §5.3）
+//
+// 与上面 `deriveSubstringRegex` 是**两条不同的推导**，不要合并：
+//   deriveSubstringRegex  「有 path」：正则跑在**解码后的值**上，靠前缀锚定，
+//                            坐标要过 `renderedToSourceOffsets`（非线性映射）
+//   synthRegexFromSelection「无 path」：正则跑在**整段规范文本 T** 上，
+//                            选区本身就是 T 的子串（零缩进 → 恒等映射，实测 isSubstring）
+//
+// 承重：下面每个分支都必须**转义元字符**。合成正则的用途是「猜」，猜错了用户
+// 看不出来 —— 不转义点号就会让 `"a.c"` 静默误命中 `"abc"`。
+// ============================================================================
+
+/**
+ * 合成正则的长度上限。与后端 `regex_guard.MAX_PATTERN_LEN`（`backend/app/services/
+ * regex_guard.py:54`）**同值** —— 两处各写一个魔数的话，迟早一个 8000 一个 4000，
+ * 而症状是「界面上没报超长，保存时后端吃一个 400」。测试 import 这个常量而不是
+ * 写字面量，正是为了让两处的漂移在测试里现形。
+ */
+export const MAX_CAPTURE_PATTERN_LEN = 8_000
+
+/**
+ * 转义成正则**字面量**。转义集 = `[.*+?^${}()|[\]\\/]`。
+ *
+ * 与 `escapeLiteral` 的差别是**有意的**，别顺手统一：
+ * - `escapeLiteral` 额外转义空格：它的消费方是「前缀 + 字符类」拼接，前缀里
+ *   留裸空白会被后续一次 trim 类改动弄坏。
+ * - 这里**不**转义空格 / 引号 / 冒号 / 逗号 / 连字符：它们在正则里本就是字面量，
+ *   转义只会让落库的正则变得没法读（`"username"\s*:\s*"([^"]*)"` 是给人看的）。
+ *
+ * 点号必须转：不转的话键名 `"a.c"` 的正则会命中 `{"abc": ...}`，
+ * 于是「取 a.c 这个 key 的值」静默取成了 abc 的值（`pick-rule.test.mts` 钉着）。
+ */
+export function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+}
+
+/** 合成结果：一条正则 + 它是**怎么**合成的（界面上要如实告诉用户「猜的」）。 */
+export interface SynthRegex {
+  regex: string
+  /** `pair` = 框住的是 `"键": 值`，锚在键上；`literal` = 字面量转义 */
+  shape: 'pair' | 'literal'
+  /** 仅 `pair`：识别出的键名（不含引号） */
+  key?: string
+}
+
+/**
+ * 键值对形态：`"键": 值`，值后面可以带行尾逗号或收尾括号。
+ *
+ * **没有 `s` 标志**是承重的：`.` 不跨行 ⇒ 任何跨行选区都**不会**被当成键值对，
+ * 而是落到字面量分支。这是对的 —— 框了 `"a": 1,\n"b": 2` 三个键，产出
+ * `"a"\s*:\s*(...)` 只会抠到第一个值，与用户框的东西不符。
+ */
+const PAIR_SEL = /^\s*("(?:[^"\\]|\\.)*")\s*:\s*(.+?)\s*[,}\]]?\s*$/
+
+/**
+ * 选中的子串 → 一条**猜的**正则（规格 §5.3）。
+ *
+ * 1. `S` 形如 `"键": 值` → 锚在键上：`"username"\s*:\s*"([^"]*)"`。
+ *    这就是「取某个 key 的值」：键在 `T` 里出现 3 次 → 后端 `finditer` 命中 3 次
+ *    → 变量是 3 元素的列表。
+ * 2. 否则 → 字面量 `(escapeRegex(S))`。**框一个符号也支持**（框一个 `-` 得到 `(-)`），
+ *    符合「哪怕取一个符号」的要求；跨行选区也走这条，匹配得上是因为 `T` 零缩进
+ *    （选区本身就是 `T` 的子串）。
+ *
+ * 抛错（不返回 null）：调用方拿到的一定是一条可用正则或一句人话，
+ * 两条失败路径都有明确文案 —— 空选区、以及超上限（`MAX_CAPTURE_PATTERN_LEN`，
+ * 文案照规格 §11「选中的内容太长，正则放不下（上限 8000 字符）」，**不静默截断**）。
+ *
+ * > 已知限制（`pair` 分支的字符串值用 `[^"]*`）：值里含**转义引号** `\"` 时，
+ * > 捕获组会在 `\"` 处提前收住。这是规格 §5.3 定的形态，不擅自改；用户界面上
+ * > 那条「猜的」标记 + 测试闸就是它的兜底 —— 测试结果会把实际抠出来的东西摆出来。
+ */
+export function synthRegexFromSelection(sel: string): SynthRegex {
+  if (!sel) throw new Error('选段为空，无法推导正则')
+  if (sel.length > MAX_CAPTURE_PATTERN_LEN) {
+    throw new Error(`选中的内容太长，正则放不下（上限 ${MAX_CAPTURE_PATTERN_LEN} 字符）`)
+  }
+  const m = PAIR_SEL.exec(sel)
+  if (m) {
+    const key = m[1]
+    const value = m[2]
+    // 字符串值带首尾引号 → 值模式取引号内的内容；裸值（数字/布尔/null）取到
+    // 空白/逗号/收尾括号为止。两种都**必须**有捕获组：后端
+    // `m.group(1) if rx.groups >= 1 else m.group(0)`，没组会静默退化成整段匹配。
+    const tail = value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+      ? '"([^"]*)"'
+      : '([^\\s,}\\]]+)'
+    const regex = `${escapeRegex(key)}\\s*:\\s*${tail}`
+    if (regex.length > MAX_CAPTURE_PATTERN_LEN) {
+      throw new Error(`选中的内容太长，正则放不下（上限 ${MAX_CAPTURE_PATTERN_LEN} 字符）`)
+    }
+    let bare = key
+    if (bare.length >= 2 && bare.startsWith('"') && bare.endsWith('"')) bare = bare.slice(1, -1)
+    return { regex, shape: 'pair', key: bare }
+  }
+  const regex = `(${escapeRegex(sel)})`
+  if (regex.length > MAX_CAPTURE_PATTERN_LEN) {
+    throw new Error(`选中的内容太长，正则放不下（上限 ${MAX_CAPTURE_PATTERN_LEN} 字符）`)
+  }
+  return { regex, shape: 'literal' }
+}
+
 /** 转义成正则**字面量**。消费方是后端 Python `re`（无 flags）。
  *
  *  escape 集 = `[.*+?^${}()|[\]\\ ]`，**含空格**（规格 §4.2.2 原文是
