@@ -108,8 +108,11 @@
               <el-tooltip :content="runTip" placement="top">
                 <!-- span 包一层：disabled 的按钮不派发 mouseenter，tooltip 会失灵 -->
                 <span>
+                  <!-- 实心、不挂 cc-btn/cc-run：深色卡（#1e1e1e）上 plain 的浅蓝底
+                       配浅天蓝字只有 1.37:1，读不出来。去掉那两条 color 覆盖后由
+                       Element Plus 配色说话，hover/active/disabled 也自动跟着走。 -->
                   <el-button
-                    size="small" type="primary" plain class="cc-btn cc-run"
+                    size="small" type="primary"
                     :loading="runLoading" :disabled="readonly || runDisabled" @click="onRun"
                   >
                     <el-icon><video-play /></el-icon>试运行
@@ -123,9 +126,6 @@
                   </el-button>
                 </span>
               </el-tooltip>
-              <span class="cc-sep" />
-              <!-- 清除入口不能藏进折叠区，理由见 Body 卡同名注释 -->
-              <button v-if="hasPreview" type="button" class="cc-link" @click="clearRun">清空试运行</button>
             </template>
             <template #editor>
               <textarea
@@ -180,8 +180,10 @@
           <div class="op-action-row">
             <el-tooltip :content="runTip" placement="top">
               <span>
+                <!-- 与 SQL 卡的 ▶ 完全同款（同一 type/size，不加任何 class），
+                     两处颜色因此由同一套 Element Plus 变量决定，不可能漂移。 -->
                 <el-button
-                  size="small" type="primary" plain class="cc-run"
+                  size="small" type="primary"
                   :loading="runLoading" :disabled="readonly || runDisabled" @click="onRun"
                 >
                   <el-icon><video-play /></el-icon>试运行
@@ -291,12 +293,6 @@
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
-              <!-- 「清空试运行」必须在**折叠区之外**（CodeTemplateCard 用 v-show 包住
-                   preview body）：折叠态下它是唯一的清除入口，跟着结果一起被藏进
-                   折叠条，用户就再也回不到「没有结果」的状态。头栏是唯一两处
-                   永远可见的 slot 之一，且与 ▶ 同一排，语义上也挨着。 -->
-              <span v-if="hasPreview" class="cc-sep" />
-              <button v-if="hasPreview" type="button" class="cc-link" @click="clearRun">清空试运行</button>
             </template>
             <template #editor>
               <textarea
@@ -467,9 +463,9 @@
     </el-form>
     <template #footer>
       <div class="op-foot">
-        <!-- 三个「清空」语义分开（规格 §4.6）：这里是「重置表单」，
-             「清空试运行」在 Code 卡头栏（预览区折叠也藏不住），「清空对话」在 AI 面板。
-             放页脚而不是 AI 面板里：它清的是**表单**，面板关闭时也得能用。 -->
+        <!-- 语义分开（规格 §4.6）：这里是「重置表单」，「清空对话」在 AI 面板。
+             放页脚而不是 AI 面板里：它清的是**表单**，面板关闭时也得能用。
+             试运行结果没有独立的手动清除入口：重置表单会带上预览区，再点一次 ▶ 也能刷新。 -->
         <el-button v-if="!readonly" size="small" text @click="onResetForm">重置表单</el-button>
         <span class="op-foot-right">
           <el-button size="small" @click="dialogVisible = false">取消</el-button>
@@ -604,8 +600,8 @@
             </el-button>
             <span class="db-hint">⌘/Ctrl + Enter 发送</span>
             <span class="cc-sep" />
-            <!-- 三个「清空」语义分开（规格 §4.6）：这里是「清空对话」，
-                 「清空试运行」在 Code 卡头栏，「重置表单」在表单页脚。 -->
+            <!-- 两个「清空」语义分开（规格 §4.6）：这里是「清空对话」，
+                 「重置表单」在表单页脚。 -->
             <button
               type="button" class="cc-link" :disabled="!aiSqlConvId || aiClearingConv || aiSqlLoading"
               @click="onClearAiConversation"
@@ -1082,7 +1078,7 @@ function clearRun() {
   // 每行「测试」的结论是**对某个样例**的判断。样例没了（被替换或被清空），
   // 结论就必须一起没 —— 留着 = 让「通过」活得比它度量的东西更久。
   // 变量**不**清：试运行结果与变量是**分开的**两件事
-  // （规格 §4.6「清空试运行」明确要保留 SQL、变量、AI 对话）。
+  // （规格 §4.6 明确：换样例/失败/重置表单都不动变量）。
   testState.value = {}
   testSeq += 1   // 作废在飞的求值：它回来时会把条目重新造出来
 }
@@ -2069,7 +2065,7 @@ function applyCaptureSuggestion(s: { var: string; path: string }) {
 }
 
 /**
- * 三个「清空」里最重的一个：**重置表单**（SQL + 变量 + 预览 + 关面板）。
+ * 现有两个「清空」里最重的一个：**重置表单**（SQL + 变量 + 预览 + 关面板）。
  * 库里已保存的操作**不受影响** —— 要删得去数据银行删操作，那是另一个入口。
  * 丢的是未保存的改动，所以必须二次确认。
  */
@@ -2399,9 +2395,6 @@ watch(() => opForm.value.op_type, (type, old) => {
 }
 .cc-btn {
   color: #d4d4d4;
-}
-.cc-run {
-  color: #9cdcfe;
 }
 .cc-dim {
   font-size: 12px;
