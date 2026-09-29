@@ -168,6 +168,49 @@ export function deriveSubstringRegex(
   return { prefix, regex: head + '(' + charClassFor(selected) + ')' }
 }
 
+/** 拖选截断护栏的输入：`renderSliced` 由调用方扫 DOM 得到（见下）。 */
+export interface TruncationGateInput {
+  /** 宿主显式告知「正文已被上游截断、不在手里」 */
+  explicit: boolean
+  /** 原始正文长度（未被任何前端切片动过的那个） */
+  textLength: number
+  /**
+   * 渲染侧的预览切片上限。传 `PREVIEW_HIGHLIGHT_MAX`（`utils/highlight.ts` 的
+   * `sliceForPreview` 用的同一个常量）——由调用方给，本模块不反向依赖
+   * 渲染层：护栏规则本身（两个条件同时成立才禁）与具体上限无关。
+   */
+  maxLen: number
+  /**
+   * 渲染是否走了 `JsonTreeView` 的 **text / fallback** 分支。
+   *
+   * 只有那两条分支的入参过 `sliceForPreview`（200KB 上限，切完再建行 /
+   * 着色退化 `<pre>`）；JSON / XML 树分支直接拿 `props.text` 解析出的值建树，
+   * **一字不切**，叶子的渲染文本就是完整的 `JSON.stringify(v)`。
+   * 调用方用 `.jt-text-line`（切行渲染）或 `.jtree-fallback`（退化 pre）
+   * 在 DOM 上判这两条分支，不去重新实现一遍格式嗅探。
+   */
+  renderSliced: boolean
+}
+
+/**
+ * 拖选推导能不能用（截断护栏）。
+ *
+ * **护栏的前提是「叶子上的文字可能只是正文的前缀」**，而这个前提只在
+ * text / fallback 分支成立。被切过的正文上算出来的 prefix 是按截断后文本
+ * 算的，与后端 1MB 值对不上 —— 那种正则落库后会静默零命中。
+ *
+ * 所以自算部分必须**同时**满足「超长」与「渲染确实被切过」两个条件：
+ * 合法 JSON 再长（实测 300KB）走的是树分支，值是完整的、坐标系没坏，
+ * 此时套护栏等于谎称「正文已截断」并静默关掉一项本来可用的功能。
+ *
+ * `explicit` 无条件尊重：宿主知道正文已不在手里（如被上游截断），
+ * 那是它的事实陈述，本组件无从证伪，也不该证伪。
+ */
+export function truncationBlocksDrag(input: TruncationGateInput): boolean {
+  if (input.explicit) return true
+  return input.textLength > input.maxLen && input.renderSliced
+}
+
 /** 拾取事件 payload：单击某个值（不做任何正则推导）。 */
 export interface PickDetail {
   /** 值的 JSONPath。纯文本 body 的虚拟叶子恒为 `$.body`（规格 §4.7 裁决 A 案） */

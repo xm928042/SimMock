@@ -1,6 +1,7 @@
 // 路径转义与偏移映射：三个核心算法。审计确认初版规格里这些是错的。
 // 依据实测：$.rows.0.user_id 解析成功但零命中；$.0 与数组下标歧义。
-import { toJsonPath, renderedToSourceOffsets, charClassFor, escapeLiteral, deriveSubstringRegex } from '../src/utils/pickRule.ts'
+import { toJsonPath, renderedToSourceOffsets, charClassFor, escapeLiteral, deriveSubstringRegex, truncationBlocksDrag } from '../src/utils/pickRule.ts'
+import { PREVIEW_HIGHLIGHT_MAX } from '../src/utils/highlight.ts'
 
 let fails = 0
 function eq(actual: unknown, expected: unknown, label: string) {
@@ -363,6 +364,42 @@ eq(escapeLiteral('a.b*c'), 'a\\.b\\*c', 'escapeLiteral 转义点与星')
 eq(charClassFor('a+b'), 'a\\+b', 'charClassFor 兜底分支改用 escapeLiteral 后不变')
 eq(charClassFor('a b'), 'a\\ b', 'charClassFor 空格分支不变')
 eq(charClassFor('a-b.c=d_e'), '[\\w\\-\\.=]+', 'charClassFor 字符类分支不变')
+
+// ===========================================================================
+// truncationBlocksDrag：拖选截断护栏
+//
+// 护栏的前提是「叶子上的文字可能只是正文的前缀」。这个前提**只在** JsonTreeView
+// 的 text / fallback 分支成立（那两条的入参过 sliceForPreview）；JSON / XML 树
+// 分支一字不切。只按长度判，会在 300KB 的**完整** JSON 树上谎称「已截断」并
+// 静默关掉拖选；而丢掉长度条件，210KB 纯文本上算出的 prefix 又会与后端 1MB
+// 值不符。两个条件缺一不可。
+// ===========================================================================
+const TREE = false   // 树分支：完整 JSON / XML，不走 sliceForPreview
+const SLICED = true  // text / fallback 分支：走 sliceForPreview，>200KB 会被切
+// 上限取渲染层真常量（与 sliceForPreview 同一份），常量漂移会让这些断言跟着走
+const K = PREVIEW_HIGHLIGHT_MAX
+eq(K, 200_000, '预览切片上限仍是 200KB（护栏与 sliceForPreview 同口径）')
+const gate = (explicit: boolean, textLength: number, renderSliced: boolean) =>
+  truncationBlocksDrag({ explicit, textLength, maxLen: K, renderSliced })
+
+// ---- 缺陷本体：超长**且**完整 → 不禁（旧实现只按长度判，在这里会误禁）----
+eq(gate(false, 300_002, TREE), false, '300KB 完整 JSON（树分支）→ 拖选仍可推导')
+eq(gate(false, 1_500_000, TREE), false, '1.5MB 完整 JSON（树分支）→ 拖选仍可推导')
+// ---- 护栏本体：超长**且**被切过 → 禁（长度条件不能丢）----
+eq(gate(false, 210_000, SLICED), true, '210KB 纯文本（text/fallback 分支）→ 拖选禁用')
+eq(gate(false, 1_500_000, SLICED), true, '1.5MB 退化 pre → 拖选禁用')
+// ---- 边界：恰好等于上限不算超长（与 sliceForPreview 的 <= 判定同口径）----
+eq(gate(false, K, SLICED), false, '恰好 200000（未超上限）→ 不禁')
+eq(gate(false, K + 1, SLICED), true, '200001（超上限 1 字符）→ 禁')
+// ---- 未超长：任何渲染形态都不禁 ----
+eq(gate(false, 199_000, SLICED), false, '199KB 对照组 → 照常推导')
+eq(gate(false, 0, TREE), false, '空正文 → 不禁（正文为空另有文案）')
+// ---- explicit 无条件尊重：宿主知道正文已不在手里，本组件无从证伪 ----
+eq(gate(true, 10, TREE), true, '显式 truncated=true + 小正文 + 完整树 → 提前禁用')
+eq(gate(true, 10, SLICED), true, '显式 truncated=true + 小正文 + 被切片 → 禁用')
+eq(gate(true, 0, TREE), true, '显式 truncated=true + 空正文 → 禁用')
+// ---- 显式 false 不能把自算的护栏关掉 ----
+eq(gate(false, 300_002, TREE), false, '显式未传 + 完整树 → 护栏自算也不误禁')
 
 if (fails) { console.error(`\n${fails} 条断言失败`); process.exit(1) }
 console.log('\n全部通过')

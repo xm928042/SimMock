@@ -81,7 +81,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BodyPreviewBox from './BodyPreviewBox.vue'
 import { PREVIEW_HIGHLIGHT_MAX } from '@/utils/highlight'
 import {
-  deriveSubstringRegex, renderedToSourceOffsets,
+  deriveSubstringRegex, renderedToSourceOffsets, truncationBlocksDrag,
   type PickDetail, type PickRangeDetail,
 } from '@/utils/pickRule'
 
@@ -100,9 +100,11 @@ const props = withDefaults(
      * 打开时禁用拖选：前缀是按截断后文本算的，而后端 capture 用的是 1MB 值
      * （规格 §4.7）。单击回填不受影响（纯 JSONPath，与文本长度无关）。
      *
-     * **可以不传**：组件内按 `text.length > PREVIEW_HIGHLIGHT_MAX` 自算
-     * （见 `effectiveTruncated`），不必为了一条护栏去改 JsonTreeView 让它外抛
-     * `sliceForPreview().truncated`。传 true 则能在 text 还没超限时**提前**禁用
+     * **可以不传**：组件内自算（见 `effectiveTruncated`）—— 扫 DOM 判渲染
+     * 形态确实是会被 `sliceForPreview` 切片的那两条分支（text / fallback），
+     * 再叠加 `text.length > PREVIEW_HIGHLIGHT_MAX`，不必为了一条护栏去改
+     * JsonTreeView 让它外抛 `sliceForPreview().truncated`。
+     * 传 true 则能在 text 还没超限时**提前**无条件禁用
      * —— 用于宿主已确知正文被上游截断、正文已不在手里的情形。
      */
     truncated?: boolean
@@ -133,6 +135,12 @@ const CLICK_EXCLUDE = '.jt-caret, .jt-summary, .pbb-note'
 const BOX_SELECTOR = '.mp-body-box'
 /** 退化原文展示（行数过多 / 超 1MB）：一个可拾取叶子都没有 */
 const FALLBACK_SELECTOR = '.jtree-fallback'
+/**
+ * 渲染确实被 `sliceForPreview` 切过的两条分支的产物：切行渲染（`.jt-text-line`）
+ * 与退化 `<pre>`（`.jtree-fallback`）。JSON / XML 树分支**不走** `sliceForPreview`
+ * （直接从 `props.text` 解析出的值建树），所以这两个 class 都不出现。
+ */
+const SLICED_RENDER_SELECTOR = '.jt-text-line, .jtree-fallback'
 /** JsonTreeView 根：存在即代表「结构或原文已渲染」 */
 const TREE_SELECTOR = '.jtree'
 const TEXT_NODE = 3
@@ -159,6 +167,14 @@ const hover = ref<PickDetail | null>(null)
  */
 const unavailable = ref<'fallback' | 'no-leaf' | null>(null)
 /**
+ * 渲染是否走了会被 `sliceForPreview` 切片的 text / fallback 分支（扫 DOM 得到）。
+ *
+ * **初值 true（保守）**：扫过 DOM 之前一律当作「可能已被切过」—— 护栏只在
+ * 「值可能只是正文前缀」时才需要，而在没看到 DOM 时这个可能性无法排除。
+ * 宁可先禁掉一次拖选，也不要在真被切过的正文上放出一个对不上的 prefix。
+ */
+const renderSliced = ref(true)
+/**
  * 最近一次「选区确实落在某个值里、但推不出正则」的原因。
  * 静默 return 是最糟的失败形态：用户看到自己有选区，界面却毫无变化，
  * 只能反复重拖。前提 8「宁可不给，也不给一个静默不匹配的正则」的精神
@@ -177,16 +193,30 @@ const pending = ref<{
 const textRows = computed(() => props.text.split('\n'))
 
 /**
- * 真正生效的截断态 = 调用方告知的 `truncated`，**或**文本长度已经超预览上限。
+ * 真正生效的截断态 = 调用方告知的 `truncated`，**或**「超长 + 渲染确实被切过」。
  *
- * 谁才知道被截断了？JsonTreeView 内部的 `sliceForPreview().truncated`。它不外抛
- * （不为此改它的渲染逻辑），所以这里用**同一个常量** `PREVIEW_HIGHLIGHT_MAX`
- * 自算：忘了传 `truncated` 时这条护栏不会空转 —— 而它一旦空转，用户在 200KB
- * 截断正文上拖选得到的 prefix 是按截断后文本算的，与后端 1MB 值不符，
- * 正是这个护栏要防的事。
+ * 为什么不只看长度：超长**不等于**被切过。`sliceForPreview` 只在 JsonTreeView 的
+ * text / fallback 分支的入参上跑；JSON / XML 树分支直接拿 `props.text` 解析出的值
+ * 建树，一字不切 —— 300KB 的合法 JSON，叶子的渲染文本就是完整的
+ * `JSON.stringify(v)`，坐标系没坏。旧实现只按长度自算，于是在一棵**完整**的
+ * 树上宣称「正文已截断，拖选已禁用」，并把 `[10,20)` 的拖选静默退化成整值 pick：
+ * 一条事实错误的用户可见声明 + 静默关掉一项本来可用的功能。
+ *
+ * 而长度条件本身也不能丢：210KB 纯文本确实被切过，那条路径上算出来的 prefix
+ * 是按前 200KB 算的，与后端 1MB 值不符 —— 正是这个护栏要防的事。
+ *
+ * 判据是「扫 DOM 得到渲染形态」而不是嗅探 `props.format`：auto 模式下
+ * 「是 JSON 还是纯文本」要重新 parse 一遍才知道（还会和 JsonTreeView 的嗅探
+ * 产生第二处真相），而渲染形态已经写在 DOM 上了 —— 同一份文件里
+ * `scanLeaves` 已经是这么判「能不能拾取」的。
  */
 const effectiveTruncated = computed(
-  () => props.truncated || props.text.length > PREVIEW_HIGHLIGHT_MAX,
+  () => truncationBlocksDrag({
+    explicit: props.truncated,
+    textLength: props.text.length,
+    maxLen: PREVIEW_HIGHLIGHT_MAX,
+    renderSliced: renderSliced.value,
+  }),
 )
 
 /**
@@ -201,8 +231,12 @@ function scanLeaves(): void {
   const el = rootEl.value
   if (!el) {
     unavailable.value = null
+    // renderSliced 保持保守初值：看不到 DOM 就不撤销护栏
     return
   }
+  // 先定「渲染有没有被切片」—— 这是拖选护栏的前提，判据同样只能是 DOM：
+  // 只有 JsonTreeView 的 text / fallback 分支的入参过 `sliceForPreview`。
+  renderSliced.value = !!el.querySelector(SLICED_RENDER_SELECTOR)
   if (el.querySelector(FALLBACK_SELECTOR)) {
     unavailable.value = 'fallback'
     return
@@ -426,7 +460,9 @@ function deriveSelection(leaf: Leaf, s: number, e: number): DeriveResult {
   const selected = original.slice(srcStart, srcEnd + 1)
   if (!selected) return { ok: false, reason: '选段为空，无法推导' }
   if (selected !== decoded) {
-    return { ok: false, reason: '选段无法与原值对齐，宁可不给也不给对不上的正则' }
+    // 这是内部自检（换算结果必须与解码结果逐字相同），理论上不可达；真到了
+    // 这里只说事实 + 下一步，不把「宁可不给」这类设计理由写进用户界面。
+    return { ok: false, reason: '选段与原值对不上，无法推导' + FAIL_NEXT }
   }
   return { ok: true, selected, start }
 }
@@ -549,8 +585,8 @@ function cut(s: string): string {
 }
 
 const hintText = computed<string>(() => {
-  // pickable=false：没挂任何监听，一个字可拾取的东西都没有，note 不该说话
-  if (!props.pickable) return ''
+  // 曾经这里有一道 `if (!props.pickable) return ''`：不可达（note 本身是
+  // `v-if="pickable"`，pickable=false 时整条都不渲染），已删。
   if (!props.text.trim()) return '正文为空，无法按值回填；可在变量行手写正则'
   if (unavailable.value === 'fallback') return '此响应不是 JSON，无法按值回填；可在变量行手写正则'
   if (unavailable.value === 'no-leaf') {
