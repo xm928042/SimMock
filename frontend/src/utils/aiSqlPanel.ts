@@ -20,7 +20,7 @@
  *
  * 两条都在下面有断言；组件只做编排。
  *
- * 断言清单（126 条，八组）抄在 `scripts/ai-sql-panel.test.mts` 的头部。
+ * 断言清单（128 条，八组）抄在 `scripts/ai-sql-panel.test.mts` 的头部。
  */
 
 /** 与后端 `_VAR_NAME_PATTERN` / `opCaptureRules.VAR_NAME_RE` 同一套判据（字母开头）。 */

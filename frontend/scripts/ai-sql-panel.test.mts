@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/ai-sql-panel.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（8 组 / 126 条）============================
+ * ============================ 断言清单（8 组 / 128 条）============================
  *   1) 四态判定（12，含 browse 优先于 convId 这条承重次序）
  *   2) 会话排序与时间显示（28，含无时区标记 UTC 这条 8 小时陷阱）
  *   3) assistant 消息解析（32，含非 JSON / 脏 meta 不吞不炸）
@@ -13,7 +13,7 @@
  *   5) 覆盖确认判据（9）
  *   6) 捕获建议合并（16，含同名追加 = 静默覆盖这条数据正确性防线）
  *   7) 丢弃分支提示语（6，含「判据必须是发起时的编号」这条回归）
- *   8) 迟到响应立即补绑的判据（16，含三个方向各一格 + 脏值）
+ *   8) 迟到响应立即补绑的判据（18，含三个方向各一格 + 脏值 + 单槽/代次键的判别力）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处：
  * 清单与实际条数对不上时，谁也说不清哪套数字是真的，这个文件唯一的职责就废了。
@@ -274,7 +274,7 @@ function yes(cond: boolean, label: string) {
     [afterSave, afterSave, afterSave], '7.6 NaN / 负数 / 小数 → 同样归到「保存后」档')
 }
 
-// ---- 8) 迟到响应立即补绑的判据（16）----
+// ---- 8) 迟到响应立即补绑的判据（18）----
 {
   // 三道判据：那一发带没带编号 / 是不是同一代弹窗 / 这一代保存过没有。
   // 记法：{sentOpId, epoch, curEpoch, savedOpId} → 返回 op_id 或 null。
@@ -309,12 +309,40 @@ function yes(cond: boolean, label: string) {
 
   // ---- 两个「不」的方向各自的可达形状（回归保护：判据被谁先写谁后写都不影响结论）----
   eq(B({ sentOpId: null, curEpoch: 4, savedOpId: 99 }), 99, '8.10 同代次 + 没带编号 + 保存过 → 绑（三个判据缺一不可，这里是唯一成立的组合）')
-  yes(
-    // 上一条操作在飞时保存了、随后关掉重开又保存了另一条：两代各绑各的
-    lateBindOpId({ sentOpId: null, epoch: 1, curEpoch: 1, savedOpId: 99 }) === 99
-    && lateBindOpId({ sentOpId: null, epoch: 2, curEpoch: 2, savedOpId: 100 }) === 100,
-    '8.11 ★两代各保存过一条时各绑各的（单槽会绑错 —— 这就是键必须是代次的原因）',
-  )
+
+  // ---- 键必须是**代次**而不是单槽：钉住真正能区分两者的那个形状 ----
+  //
+  // 单槽与代次键的差别**不在这个纯函数里**（`savedOpId` 是它收到的入参，函数无从知道
+  // 它是从哪张表来的），差别在**调用点怎么取这个值**：组件是
+  // `aiSavedOpByEpoch.get(epoch)`（键 = 代次），单槽只有一个格子、存「最近一次保存落成的
+  // 编号」。所以下面把这一步也照组件那样建出来，让两种取法跑**同一个形状**。
+  {
+    // 形状（组件里真实可达的一条线）：第 2 代弹窗保存出了操作 99；第 3 代弹窗开了个草稿就
+    // 发起一轮生成（建会话 901，飞行途中**没有保存**），响应回来时弹窗还没关、代次还是 3。
+    const savedByEpoch = new Map<number, number>([[2, 99]])   // 组件的 aiSavedOpByEpoch
+    /** 照组件那样取「发起那一代保存出过哪条」；single=true 即单槽实现（不管哪一代都用最后一个） */
+    const lateBind = (epoch: number, curEpoch: number, single = false) => lateBindOpId({
+      sentOpId: null, epoch, curEpoch,                      // 草稿发起（没带编号）· 同代次
+      savedOpId: (single ? [...savedByEpoch.values()].pop() : savedByEpoch.get(epoch)) ?? null,
+    })
+
+    eq(lateBind(3, 3), null,
+      '8.11 ★★上一代保存过、本代从没保存过 ⇒ 按代次查表查不到 ⇒ 不绑（宁可这一轮仍是孤儿）')
+    eq(lateBind(3, 3, true), 99,
+      '8.11b ★★同一个形状在单槽下会返回 99：把这条草稿的对话挂到上一条操作名下。8.11 与 8.11b 的差就是「键必须是代次」的全部 —— 把调用点换成单槽，8.11 立刻变红')
+  }
+  {
+    // ★ 旧理由那个形状**区分不了两者**，别再拿它当理由：第 1 代在飞时保存出了 99、
+    // 关掉重开又保存出 100；第 1 代那一发回来时 curEpoch 已经是 2 ⇒ 跨代次判据先挡住，
+    // 单槽与代次键**结论相同**。这条同时钉住判据的次序（代次闸在 savedOpId 之前）。
+    const twoGens = new Map<number, number>([[1, 99], [2, 100]])
+    const oldShape = (single: boolean) => lateBindOpId({
+      sentOpId: null, epoch: 1, curEpoch: 2,
+      savedOpId: (single ? [...twoGens.values()].pop() : twoGens.get(1)) ?? null,
+    })
+    eq([oldShape(false), oldShape(true)], [null, null],
+      '8.11c 「上一代在飞时保存了、关掉重开又保存了另一条」在单槽与代次键下结论相同（跨代次判据先挡住）—— 当年的理由钉不住任何实现')
+  }
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)
