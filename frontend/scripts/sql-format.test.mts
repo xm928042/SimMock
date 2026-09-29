@@ -12,13 +12,17 @@
  * 两类都不会让界面变红（除了第 2 类本文件已钉死「必须报 ok:false」）。
  * 所以断言的重点是「哪些字符不许动」与「什么时候必须整体放弃」。
  *
- * ============================ 断言清单（6 组 / 43 条）============================
- *   1) 关键字大写（5）  2) 字面量与注释不许动（11）
- *   3) 括号缩进（7）    4) 结构不闭合一律 ok:false（6）
- *   5) 外部 keyword 谓词（3）  6) 鲁棒性与不变量（9）
+ * ============================ 断言清单（7 组 / 58 条）============================
+ * 逐组条数是**实跑数出来的**（每条 `ok(` 只计一次，`{ }` 块里的也算），
+ * 不是估的 —— 估出来的清单和实跑对不上时，清单就成了骗自己的注释。
+ *   1) 关键字大写（5）           2) 字面量与注释不许动（11）
+ *   3) 括号缩进（7）             4) 结构不闭合一律 ok:false（8）
+ *   5) 外部 keyword 谓词（3）    6) 鲁棒性与不变量（9）
+ *   7) 宿主 tokenizer 退化流守卫（15：7 条单行判据 + 8 条整份文档判据）
  * ===========================================================================
  */
 import { formatSql, type SqlFormatOutcome } from '../src/utils/sqlFormat.ts'
+import { isDegradedTokenDocument, isUsableTokenStream } from '../src/utils/sqlTokens.ts'
 
 let fails = 0
 let pass = 0
@@ -135,6 +139,62 @@ ok(fmt(';'), ';', '只有分号：不凭空改写')
 {
   // 大小写无关：同一批关键字无论原样怎么写，判出来的结果必须一样
   ok(fmt('SeLeCt FrOm WhErE'), 'SELECT FROM WHERE', '关键字判定大小写无关')
+}
+
+// ---- 7) 宿主 tokenizer 判据的退化流守卫（15）----
+{
+  // 这组钉的是 2026-09-29 浏览器实测出来的真缺陷：Monaco 的 sql token provider
+  // 是**异步**注册的，`await import(sql.contribution)` 返回时 `tokenize()` 走
+  // `nullTokenize` 兜底，整行只给一个 `type:''` 的 token（见 utils/sqlTokens.ts
+  // 文件头「★」段）。用它造出来的谓词对每一列都答 false ⇒ ✎ 格式化**一个字都不改**，
+  // 而且宿主拿到的是**非 null** 的谓词，连自带表那条降级腿都走不到 ——
+  // 按钮点了跟没点一样，且零报错。
+  //
+  // 这些断言锁住「宿主必须能认出退化流」这件事：判据抽成纯函数
+  // `isUsableTokenStream`，monaco 只在浏览器里 import 得到，故此处喂形态数据。
+  const DEGENERATE = [{ offset: 0, type: '' }]
+  const REAL = [
+    { offset: 0, type: 'keyword.sql' },
+    { offset: 6, type: 'white.sql' },
+    { offset: 7, type: 'identifier.sql' },
+  ]
+  ok(isUsableTokenStream(DEGENERATE), false,
+    '退化流（整行一个空 type token）必须判为不可用')
+  ok(isUsableTokenStream(REAL), true, '真实 token 流判为可用')
+  ok(isUsableTokenStream([]), false, '空流 → 不可用')
+  ok(isUsableTokenStream(null), false, 'null → 不可用（不抛）')
+  ok(isUsableTokenStream(undefined), false, 'undefined → 不可用（不抛）')
+  ok(isUsableTokenStream([{ offset: 0, type: '' }, { offset: 5, type: '' }]),
+    false, '多个但全空 type → 仍不可用（判定器整体失灵）')
+  // 退化谓词的危害必须在这里被钉死：恒答 false 时格式化一个字都不改。
+  // 这条断言是「守卫存在的理由」，不是重复第 5 组。
+  ok(fmt('select id from users', () => false), 'select id from users',
+    '退化谓词会让格式化完全失效 —— 故宿主必须先判流是否退化')
+
+  // ---- 7b) 整份文档的退化判据：空行**不**参与（2026-09-29 真实缺陷）----
+  //
+  // 上一版把 `isUsableTokenStream` 直接 `.some()` 到整份 `Token[][]` 上，
+  // 而空行恒为 `[]`（`monarchLexer.js:717` 对空行不发 token），
+  // `standaloneEditor.js:319` 的裸 `split(/\r\n|\r|\n/)` 又让尾随换行与
+  // 子句间空行都产出空元素 ⇒ 几乎所有手写多行 SQL 被**必然**误判为退化，
+  // 每次点 ✎ 空烧 600ms 轮询预算后退回自带表。下面复用上面那份 REAL 形态。
+  // 形态取自 monaco 源码复现：`select id\n\nfrom users` → 3 行、中间空
+  const OK_LINE = REAL
+  ok(isDegradedTokenDocument([OK_LINE, [], OK_LINE]), false,
+    '★子句间空行（[真, [], 真]）不算退化 —— 否则带空行的多行 SQL 永久走不到增强腿')
+  // 尾随换行：裸 split 产出末尾空元素
+  ok(isDegradedTokenDocument([OK_LINE, []]), false,
+    '★尾随换行（[真, []]）不算退化 —— 否则每条以换行收尾的 SQL 都白等 600ms')
+  // 退化流在**有内容的行**上仍必须被抓到（守卫没被削弱）
+  ok(isDegradedTokenDocument([OK_LINE, DEGENERATE, OK_LINE]), true,
+    '有内容的行退化 ⇒ 整份判退化（空行豁免不能顺带放过真退化）')
+  ok(isDegradedTokenDocument([DEGENERATE]), true, '单行退化 ⇒ 整份判退化')
+  ok(isDegradedTokenDocument([]), false, '空文档（无任何行）不判退化')
+  ok(isDegradedTokenDocument(null), true, 'null ⇒ 判退化（不可信，走自带表）')
+  ok(fmt('select id\n\nfrom users'), 'SELECT id\n\nFROM users',
+    '端到端：带空行的多行 SQL 仍被正常格式化（空行两侧原样保留）')
+  ok(fmt('select id\n\nfrom users\n'), 'SELECT id\n\nFROM users\n',
+    '端到端：尾随换行不吞行、关键字照常大写')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过, ${fails} 失败`)

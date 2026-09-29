@@ -10,7 +10,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
-from app.models.ai_conversation import AIConversation
+from app.models.ai_conversation import AIConversation, AIMessage
 from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
 from app.models.project import Project
@@ -70,6 +70,41 @@ async def _mk_conv(session, project, kind="sql", title="t", op_id=None):
     await session.commit()
     await session.refresh(conv)
     return conv
+
+
+async def _drop_fk(session, table: str) -> str:
+    """把指定表上**指向会话表**的外键约束拆掉，返回被拆的约束名。
+
+    为什么需要：conftest 用 `Base.metadata.create_all` 建测试库，模型上的
+    ForeignKey / ondelete 是会真建出约束的。而 `mockapi_schema.sql` 明写
+    「本脚本不创建外键约束」—— 生产的默认库 `mockapi` 属于后者。两者行为
+    分叉，不拆 FK 就测不出「应用层级联有没有真的自己干活」。
+    """
+    from sqlalchemy import text as _t
+
+    name = (await session.execute(_t(
+        "SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t "
+        "AND REFERENCED_TABLE_NAME = 'mockplat_ai_conversations'",
+    ), {"t": table})).scalar()
+    assert name, f"{table} 上没有指向 mockplat_ai_conversations 的 FK，测试前提变了"
+    await session.execute(_t(f"ALTER TABLE `{table}` DROP FOREIGN KEY `{name}`"))
+    await session.commit()
+    return name
+
+
+async def _mk_msgs(session, conv, contents=("q", "a")) -> list[int]:
+    ids = []
+    for i, content in enumerate(contents):
+        m = AIMessage(
+            conversation_id=conv.id, role="user" if i % 2 == 0 else "assistant",
+            content=content,
+        )
+        session.add(m)
+        await session.commit()
+        await session.refresh(m)
+        ids.append(m.id)
+    return ids
 
 
 @pytest.fixture
@@ -420,3 +455,67 @@ async def test_delete_operation_cascades_bound_conversations(
     )).scalars().all()}
     assert "bound" not in remaining
     assert "free" in remaining
+
+
+@pytest.mark.asyncio
+async def test_delete_operation_cascades_conversation_messages(
+    session, project, member, bank_op,
+):
+    """删操作连带删**消息**（不只是会话）——应用层显式清，钉住孤儿消息不再增长。
+
+    背景（2026-09-29 审查实证）：`mockapi_schema.sql` 第 4 行明写「本脚本不
+    创建外键约束」，而 backend/.env 的默认库 `mockapi` 正是该脚本建出来的 ——
+    那类库里 AIMessage 的 `ondelete="CASCADE"` 形同虚设。原先的级联只写了
+    `delete(AIConversation)`，实测库中已攒下 conversation_id 指向已删会话的
+    孤儿消息（无界增长，且换库/导出会带着一起走）。
+
+    **先把 FK 拆掉再测**：测试库由 `Base.metadata.create_all` 建，**带** FK
+    （conftest 的 `SET FOREIGN_KEY_CHECKS=0` 只在 drop/create 期间关检查，
+    建出来的表照样带约束）。不拆的话 DB 级联会替应用层把消息删掉，这条断言
+    就是「测了一个不存在的缺陷」—— 恒绿，回归时也拦不住任何东西。
+    conftest 每个测试都 drop+create 全部表，拆掉的 FK 不会外溢到别的测试。
+
+    断言的形状就是用户后果：建操作 → 建绑定会话 + 塞消息 → 删操作，
+    会话与消息**都**得消失；op_id 为 NULL 的会话（历史）连同它的消息要留下。
+    """
+    await _drop_fk(session, "mockplat_ai_messages")
+    bound = await _mk_conv(session, project, title="bound", op_id=bank_op.id)
+    free = await _mk_conv(session, project, title="free")
+    bound_msgs = await _mk_msgs(session, bound, ("问 1 条", "SELECT 1"))
+    free_msgs = await _mk_msgs(session, free, ("历史提问", "SELECT 2"))
+    async with _client() as client:
+        r = await client.delete(
+            f"/api/v1/projects/{project.id}/bank-operations/{bank_op.id}",
+            headers=auth(member))
+        assert r.status_code == 204, r.text
+    from sqlalchemy import select
+
+    # 会话没了
+    conv_ids = set((await session.execute(
+        select(AIConversation.id).where(AIConversation.project_id == project.id)
+    )).scalars().all())
+    assert bound.id not in conv_ids
+    assert free.id in conv_ids
+    # 消息跟着没了（这是本条断言的承重点）
+    msg_ids = set((await session.execute(select(AIMessage.id))).scalars().all())
+    assert not (msg_ids & set(bound_msgs)), "绑定会话的消息被删操作连带清掉了"
+    assert set(free_msgs) <= msg_ids, "op_id 为 NULL 的历史会话的消息必须保留"
+    # 全库再无指向已删会话的孤儿消息（等价于「不残留 conversation_id 悬空的行」）
+    for mid in msg_ids:
+        cid = (await session.execute(
+            select(AIMessage.conversation_id).where(AIMessage.id == mid)
+        )).scalar_one()
+        assert cid in conv_ids, f"出现孤儿消息 id={mid} → 会话 {cid} 已不存在"
+
+
+@pytest.mark.asyncio
+async def test_delete_operation_cascade_is_idempotent_on_messages(
+    session, project, member, bank_op,
+):
+    """会话没有消息时删操作仍 204（in_([]) 的空集分支不能 500）。"""
+    await _mk_conv(session, project, title="empty", op_id=bank_op.id)
+    async with _client() as client:
+        r = await client.delete(
+            f"/api/v1/projects/{project.id}/bank-operations/{bank_op.id}",
+            headers=auth(member))
+    assert r.status_code == 204, r.text

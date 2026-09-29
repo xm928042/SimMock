@@ -13,16 +13,20 @@
  * 所以第一组钉死：`toFormCaptureRules` → `buildCaptureRules` 之后
  * 每一条规则的 regex 必须与原样**逐字相同**。
  *
- * ============================ 断言清单（6 组 / 67 条）============================
- *   1) 往返（9，含 regex 逐字守恒）  2) global. 前缀拆分（8）
- *   3) 校验与丢弃（11）             4) 建议变量名（16）
- *   5) 拾取回填的路径分派（14）  6) 鲁棒性（7）
+ * ============================ 断言清单（7 组 / 76 条）============================
+ * 逐组条数是**实跑数出来的**（`eq(` / `yes(` 每次调用都计一次），
+ * 不是估的 —— 估出来的清单和实跑对不上时，清单就成了骗自己的注释。
+ *   1) 往返（11，含 regex 逐字守恒）  2) global. 前缀拆分（8）
+ *   3) 校验与丢弃（11）                4) 建议变量名（16）
+ *   5) 拾取回填的路径分派（11）        6) 鲁棒性（7）
+ *   7) 回填落点：活动行哨兵 -1（12）
  * ===========================================================================
  */
 import {
   GLOBAL_PREFIX,
   buildCaptureRules,
   capturePathForPick,
+  pickTargetRow,
   suggestVarName,
   toFormCaptureRules,
   type FormCaptureRule,
@@ -215,6 +219,30 @@ eq(buildCaptureRules(undefined).ok, true, 'build(undefined) 不抛')
 eq(buildCaptureRules([{ var: null, path: null, regex: null } as unknown as FormCaptureRule]).ok, true,
   '行内字段全是 null（脏数据）→ 当空行丢，不抛')
 eq(suggestVarName(null as unknown as string), '', 'suggestVarName(null) 不抛')
+
+// ---- 7) 回填落点（活动行哨兵 -1）（8）----
+{
+  // 钉的是 2026-09-29 浏览器实测到的两个现象背后的同一条判定：
+  //  1. 打开一条**已有变量**的操作时活动行是 -1，「填到…」框里显示字面「-1」
+  //     （Element Plus 把无匹配的原始值当回显文本渲染）——那是**显示**问题，
+  //     宿主改成传 undefined + placeholder 解决；
+  //  2. 此时点一个值会**新建**一行而不是覆盖第 0 行 —— 这是**行为**，
+  //     由本函数决定，且是刻意选择（覆盖不可逆，新建可逆）。
+  // 两者共用同一个 -1 哨兵，所以判定必须与文案一起钉住，否则会漂。
+  eq(pickTargetRow(-1, 0), -1, '没有行 ⇒ -1（调用方新建一行）')
+  eq(pickTargetRow(-1, 3), -1,
+    '★有 3 行但没有活动行 ⇒ 仍 -1（打开已有操作时的常态；不兜第 0 行，避免无声覆盖）')
+  eq(pickTargetRow(0, 3), 0, '活动行有效 ⇒ 写活动行')
+  eq(pickTargetRow(2, 3), 2, '活动行是最后一行的边界值 ⇒ 写它')
+  eq(pickTargetRow(3, 3), -1, '活动行等于行数（越界，删行后会这样）⇒ -1')
+  eq(pickTargetRow(5, 3), -1, '活动行远超行数 ⇒ -1')
+  eq(pickTargetRow(NaN, 3), -1, 'NaN 活动行 ⇒ -1（脏状态不猜）')
+  eq(pickTargetRow(Infinity, 3), -1, 'Infinity 活动行 ⇒ -1（脏状态不猜；Number.isInteger 已挡）')
+  eq(pickTargetRow(-Infinity, 3), -1, '-Infinity 活动行 ⇒ -1（同上，避免下标取到 undefined 行）')
+  eq(pickTargetRow(0, Infinity), -1, 'Infinity 行数 ⇒ -1（脏状态不猜）')
+  eq(pickTargetRow(0, 0.5), -1, '非整数行数 ⇒ -1（脏状态不猜）')
+  eq(pickTargetRow(0.5, 3), -1, '非整数活动行 ⇒ -1（脏状态不猜）')
+}
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过, ${fails} 失败`)
 if (fails > 0) process.exit(1)

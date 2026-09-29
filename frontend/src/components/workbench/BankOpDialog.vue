@@ -235,10 +235,15 @@
               <span class="cc-lines">{{ lineCount(opForm.httpHeadersText) }} 行</span>
             </template>
             <template #actions>
+              <!-- span 包一层：disabled 的按钮不派发 mouseenter，tooltip 会失灵。
+                   Headers 的 ✎ 在非法 JSON 时同样置灰（canFormatHeaders），
+                   没有这层包裹就是一个「灰着但没有解释」的按钮。 -->
               <el-tooltip content="格式化：JSON 缩进美化" placement="top">
-                <el-button size="small" link class="cc-btn" :loading="formatting === 'headers'" :disabled="readonly || !canFormatHeaders" @click="onFormat('headers')">
-                  <el-icon><brush /></el-icon>
-                </el-button>
+                <span>
+                  <el-button size="small" link class="cc-btn" :loading="formatting === 'headers'" :disabled="readonly || !canFormatHeaders" @click="onFormat('headers')">
+                    <el-icon><brush /></el-icon>
+                  </el-button>
+                </span>
               </el-tooltip>
               <el-tooltip content="复制 Headers" placement="top">
                 <el-button size="small" link class="cc-btn" @click="onCopy(opForm.httpHeadersText, 'Headers')">
@@ -388,10 +393,18 @@
             <!-- 「填到…」= 回填目标行（规格 §4.3 的兜底：不点行也能指定落点）。
                  它显示的是**全局**活动行，所以每行显示同一个值 —— 看着冗余，
                  但它是给键盘用户的显式入口（点行是纯鼠标交互，零键盘路径）。
-                 改它 = 切活动行。 -->
+                 改它 = 切活动行。
+
+                 **activeRule = -1 时不能把 -1 直接喂给 el-select**：那是个内部哨兵值，
+                 没有对应的 option，Element Plus 会把原始值当未匹配的回显文本渲染出来
+                 —— 用户在框里看到字面的「-1」（实测）。所以 -1 一律传 undefined 走
+                 placeholder，并把「点值会新建一行」写进去：那一刻框里是空的正是原因，
+                 不说明白就成了一个看着像坏了的控件。 -->
             <span class="op-var-cell op-var-fill" role="cell">
               <el-select
-                :model-value="activeRule" size="small" :disabled="readonly" @click.stop
+                :model-value="activeRule >= 0 ? activeRule : undefined"
+                :placeholder="FILL_PLACEHOLDER"
+                size="small" :disabled="readonly" @click.stop
                 @update:model-value="setActiveRule"
               >
                 <el-option v-for="(x, j) in opForm.captureRules" :key="x.uid" :value="j"
@@ -651,7 +664,7 @@ import { loadSqlKeywordSource } from '@/utils/sqlTokens'
 import { buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 import type { PickDetail, PickRangeDetail } from '@/utils/pickRule'
 import {
-  buildCaptureRules, capturePathForPick, suggestVarName, toFormCaptureRules,
+  buildCaptureRules, capturePathForPick, pickTargetRow, suggestVarName, toFormCaptureRules,
   type FormCaptureRule,
 } from '@/utils/opCaptureRules'
 import {
@@ -1201,10 +1214,21 @@ function togglePreviewCollapsed() {
 
 // ---- 变量表 ----
 /**
- * 活动行下标。**永远有一行是活动行**（没有行时为 -1，第一次点值会自动新建一行）。
+ * 活动行下标。`-1` 是「还没有活动行」的哨兵（**不是**「永远有一行是活动行，
+ * 没有行时为 -1」—— 见 utils/opCaptureRules.pickTargetRow 的注释）：
+ * 打开一条已配好变量的操作时活动行就是 -1，此时点值会**新建**一行。
  * 它是「回填归属」的承重概念，所以除了点击还必须有键盘路径。
  */
 const activeRule = ref(-1)
+/**
+ * 「填到…」在**还没有活动行**时的占位文案。
+ *
+ * 为什么要有：`-1` 是「没有活动行」的内部哨兵（见 watch 打开时的重置），
+ * 直接喂给 el-select 会被 Element Plus 当成未匹配的值原样回显成「-1」。
+ * 而这一格此刻确实是空的、且**下一次点值会自动新建一行**（`applyPick` 的
+ * `i = addRule()`）—— 不写清楚就是一个看着像坏了的控件。
+ */
+const FILL_PLACEHOLDER = '未选，点值会新建一行'
 const rowEls: (HTMLElement | null)[] = []
 function setRowEl(i: number, el: HTMLElement | null) {
   rowEls[i] = el
@@ -1318,7 +1342,13 @@ async function onTestRule(i: number) {
   const regex = (r.regex || '').trim()
   const sample = safeStringify(lastResult.value)
   if (sample.length > SAMPLE_MAX) {
-    ElMessage.warning(`试运行结果有 ${sample.length} 字符，超过 ${SAMPLE_MAX}，无法作为求值样例（调小「行数上限」再试）`)
+    // 「行数上限」是 db_query 独有的控件（`v-if="opForm.op_type === 'db_query'"`），
+    // http_request 的表单里**根本没有它**，而超 1MB 恰恰是 http 响应的常态 ——
+    // 对着不存在的输入框让人去调，比不说还糟。两条路各给各的出路。
+    const how = opForm.value.op_type === 'db_query'
+      ? '调小「行数上限」再试'
+      : '接口请求没有行数上限，改为收窄路径范围（让路径少取些内容）或拆成多次调用'
+    ElMessage.warning(`试运行结果有 ${sample.length} 字符，超过 ${SAMPLE_MAX}，无法作为求值样例（${how}）`)
     return
   }
   const uid = r.uid
@@ -1382,9 +1412,11 @@ function applyPick(d: PickDetail | PickRangeDetail) {
     return
   }
   const path = target.path
-  // 没有行就新建一行（「永远有一行是活动行」：用户第一次点值就该有落点）
-  let i = activeRule.value
-  if (i < 0 || i >= opForm.value.captureRules.length) i = addRule()
+  // 没有活动行就新建一行（判据见 utils/opCaptureRules.pickTargetRow 的注释：
+  // 「新建一行可逆、覆盖别人配好的规则不可逆」）。打开已有规则的操作时活动行
+  // 就是 -1，此时点值**新建**而不是写进第 0 行。
+  let i = pickTargetRow(activeRule.value, opForm.value.captureRules.length)
+  if (i < 0) i = addRule()
   const r = opForm.value.captureRules[i]
   r.path = path
   if (isRange) r.regex = (d as PickRangeDetail).regex
@@ -1395,7 +1427,11 @@ function applyPick(d: PickDetail | PickRangeDetail) {
   }
   activeRule.value = i
   if (d.kind === 'text' && !isRange) {
-    ElMessage.info('已按整行回填到 $.body；要抠出一段，在预览里拖选或手写正则')
+    // 「整段正文」而不是「整行」：纯文本路径恒为 `$.body`（见
+    // opCaptureRules.capturePathForPick 的 text 分支），点第 3 行拿到的仍是
+    // **整个** $.body。说「整行」会让用户以为只回填了那一行，然后去核对
+    // 正则命中范围时对不上——文案在描述一个并不存在的粒度。
+    ElMessage.info('已按整段正文回填到 $.body；要抠出一段，在预览里拖选或手写正则')
   }
 }
 

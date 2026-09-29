@@ -132,6 +132,28 @@ export function capturePathForPick(
   return { ok: true, path }
 }
 
+/**
+ * 一次回填写到**哪一行**。
+ *
+ * `active` 是活动行下标，`-1` 是「还没有活动行」的哨兵（打开弹窗时的初值，
+ * 也是「填到…」下拉空态的来源）。`rowCount` 是当前变量行数。
+ *
+ * - 活动行**有效**（`0 <= active < rowCount`）⇒ 就写它。回填是「编辑这一行」，
+ *   不是「挑一个空位」，所以绝不因为某行字段空就绕开它。
+ * - 活动行**无效**（没有活动行，或活动行已被删掉）⇒ 返回 -1，**由调用方新建一行**。
+ *   为什么不兜到第 0 行：打开一条已有 3 行变量的操作时活动行就是 -1，
+ *   此时点一个值若写进第 0 行，会在用户毫无提示的情况下**覆盖掉别人配好的规则**。
+ *   新建一行是可逆的（删掉即可），覆盖不是。
+ *
+ * 纯函数是为了让这条判定可被断言钉住 —— 它同时决定了「填到…」空态的文案，
+ * 两边一旦漂移，用户看到的提示就会与实际落点对不上。
+ */
+export function pickTargetRow(active: number, rowCount: number): number {
+  if (!Number.isInteger(active) || !Number.isInteger(rowCount)) return -1
+  if (active < 0 || active >= rowCount) return -1
+  return active
+}
+
 /** JSONPath 末段：bracket-quoted 键去掉引号，纯下标（`[0]`）不算字段名。 */
 function lastSegment(path: string): string {
   const s = (path || '').trim()

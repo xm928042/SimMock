@@ -491,13 +491,29 @@ async def update_operation(
 @router.delete("/projects/{project_id}/bank-operations/{op_id}", status_code=204)
 async def delete_operation(project: ProjectWriteDep, session: SessionDep, op_id: int):
     op = await _get_project_operation(session, project, op_id)
-    # 应用层级联：删操作同时删掉绑定到它的 AI 会话（op_id == op.id 的行）。
-    # 模型 ondelete="CASCADE" 只在迁移建的库（有 FK）里生效；schema.sql 建的库
-    # 无 FK（文件第 4 行规则），不显式删会残留 op_id 指向已删操作的孤儿会话，
-    # 且 list 不 JOIN 过滤，孤儿会永久可见。op_id 为 NULL 的会话不受影响。
-    # project_id 一并限定：纵深防御，不误删历史脏数据里别的项目的行。
-    from app.models.ai_conversation import AIConversation
+    # 应用层级联：删操作同时删掉绑定到它的 AI **会话与消息**。
+    #
+    # 为什么要连消息一起显式删（2026-09-29 补）：模型上的 ondelete="CASCADE"
+    # 只在**有 FK 的库**（alembic 迁移建的）里生效；`mockapi_schema.sql` 明写
+    # 「本脚本不创建外键约束」（第 4 行），而 backend/.env 的默认库正是由该脚本
+    # 建出来的 `mockapi` —— 那类库里 AIMessage 的行会**永久残留**且无界增长
+    # （实测已攒下孤儿消息：conversation_id 指向已删会话）。
+    # 两层并存不冲突：有 FK 的库删完消息后再删这批行是 0 行受影响，不报错。
+    #
+    # 只删挂在**这些会话**下的消息：先取会话 id，再按 conversation_id 删 ——
+    # 不能反过来（按 op_id 关联查消息），那需要 JOIN。
+    from app.models.ai_conversation import AIConversation, AIMessage
 
+    conv_ids = list((await session.execute(
+        select(AIConversation.id).where(
+            AIConversation.op_id == op.id,
+            AIConversation.project_id == project.id,
+        )
+    )).scalars().all())
+    if conv_ids:
+        await session.execute(
+            delete(AIMessage).where(AIMessage.conversation_id.in_(conv_ids))
+        )
     await session.execute(
         delete(AIConversation).where(
             AIConversation.op_id == op.id,

@@ -77,7 +77,7 @@
               <el-tag v-for="(v, k) in runResult.capture" :key="k" size="small" class="db-cap-tag">
                 {{ k }} = {{ JSON.stringify(v) }}
               </el-tag>
-              <span v-if="!Object.keys(runResult.capture || {}).length" class="db-hint">（无捕获规则或全部未命中）</span>
+              <span v-if="!Object.keys(runResult.capture || {}).length" class="db-hint">（无新增变量或全部未命中）</span>
             </div>
             <!-- 状态摘要：措辞与前后置步骤的步骤预览头一致（成功 + 状态 + 耗时） -->
             <div class="db-run-head">
