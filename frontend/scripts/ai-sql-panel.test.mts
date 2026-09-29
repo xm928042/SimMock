@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/ai-sql-panel.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（7 组 / 110 条）============================
+ * ============================ 断言清单（8 组 / 126 条）============================
  *   1) 四态判定（12，含 browse 优先于 convId 这条承重次序）
  *   2) 会话排序与时间显示（28，含无时区标记 UTC 这条 8 小时陷阱）
  *   3) assistant 消息解析（32，含非 JSON / 脏 meta 不吞不炸）
@@ -13,6 +13,7 @@
  *   5) 覆盖确认判据（9）
  *   6) 捕获建议合并（16，含同名追加 = 静默覆盖这条数据正确性防线）
  *   7) 丢弃分支提示语（6，含「判据必须是发起时的编号」这条回归）
+ *   8) 迟到响应立即补绑的判据（16，含三个方向各一格 + 脏值）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处：
  * 清单与实际条数对不上时，谁也说不清哪套数字是真的，这个文件唯一的职责就废了。
@@ -25,6 +26,7 @@ import {
   convTitle,
   discardTurnHint,
   formatConvTime,
+  lateBindOpId,
   latestFillableTurn,
   needsOverwriteConfirm,
   panelMode,
@@ -270,6 +272,49 @@ function yes(cond: boolean, label: string) {
     [afterSave, afterSave], '7.5 undefined / 0 → 归到「保存后」档（不猜）')
   eq([discardTurnHint(NaN), discardTurnHint(-1), discardTurnHint(1.5)],
     [afterSave, afterSave, afterSave], '7.6 NaN / 负数 / 小数 → 同样归到「保存后」档')
+}
+
+// ---- 8) 迟到响应立即补绑的判据（16）----
+{
+  // 三道判据：那一发带没带编号 / 是不是同一代弹窗 / 这一代保存过没有。
+  // 记法：{sentOpId, epoch, curEpoch, savedOpId} → 返回 op_id 或 null。
+  const B = (p: Partial<Parameters<typeof lateBindOpId>[0]> = {}) =>
+    lateBindOpId({ sentOpId: null, epoch: 4, curEpoch: 4, savedOpId: 99, ...p })
+
+  // ---- 该绑的那一格（本次要修的）----
+  eq(B(), 99, '8.1 ★★草稿发起、在飞期间保存了 → 绑到刚保存出来的那条操作')
+  eq(B({ savedOpId: 1 }), 1, '8.2 判的是「保存出来的编号」，不是碰巧等于某个常量')
+
+  // ---- 三个「不绑」的方向 ----
+  eq(B({ savedOpId: null }), null, '8.3 ★飞行途中没保存就关掉弹窗 → 不绑（操作还不存在，没有 op_id 可绑）')
+  eq(B({ savedOpId: undefined as unknown as number | null }), null, '8.3b undefined 的 savedOpId 与 null 同义')
+  eq(B({ curEpoch: 5 }), null, '8.4 ★★弹窗已被换掉（代次对不上）→ 不绑（宁可漏绑也不绑错）')
+  eq(B({ epoch: 3, curEpoch: 5 }), null, '8.4b 跨代次：迟到的响应来自更早的一代，不碰')
+  eq(B({ sentOpId: 99 }), null, '8.5 ★那一发已经带过编号 → 不绑（会话已建在那个操作名下）')
+  eq(B({ sentOpId: 11, savedOpId: 99 }), null, '8.5b 带过别的编号也一样不绑（判据是「带没带」，不是「等不等于」）')
+
+  // ---- 三个方向同时不成立时，以「不绑」为准（顺序无关）----
+  eq(B({ sentOpId: 99, curEpoch: 5, savedOpId: null }), null, '8.6 三个方向全否 → 不绑')
+
+  // ---- 脏值：sentOpId 一律当「没带」（可能真绑对了，补绑幂等），savedOpId 一律当「没保存」 ----
+  eq([B({ sentOpId: 0 }), B({ sentOpId: -1 }), B({ sentOpId: 1.5 }), B({ sentOpId: NaN })],
+    [99, 99, 99, 99], '8.7 sentOpId 脏值（0/负数/小数/NaN）→ 当作「没带」⇒ 照绑（与 7.6 同一条道理）')
+  eq(B({ sentOpId: undefined as unknown as number | null }), 99, '8.7b undefined 的 sentOpId 同上')
+  eq([B({ savedOpId: 0 }), B({ savedOpId: -1 }), B({ savedOpId: 1.5 }), B({ savedOpId: NaN })],
+    [null, null, null, null], '8.8 savedOpId 脏值（0/负数/小数/NaN）→ 当作「没保存」⇒ 不绑（没有可绑的目标）')
+
+  // ---- 代次判据「判不出来」时也不绑（NaN !== NaN）----
+  eq(B({ epoch: NaN, curEpoch: NaN }), null, '8.9 代次都是 NaN → 判不出同一代 ⇒ 不绑')
+  eq(B({ curEpoch: undefined as unknown as number }), null, '8.9b curEpoch 缺失 → 同样不绑')
+
+  // ---- 两个「不」的方向各自的可达形状（回归保护：判据被谁先写谁后写都不影响结论）----
+  eq(B({ sentOpId: null, curEpoch: 4, savedOpId: 99 }), 99, '8.10 同代次 + 没带编号 + 保存过 → 绑（三个判据缺一不可，这里是唯一成立的组合）')
+  yes(
+    // 上一条操作在飞时保存了、随后关掉重开又保存了另一条：两代各绑各的
+    lateBindOpId({ sentOpId: null, epoch: 1, curEpoch: 1, savedOpId: 99 }) === 99
+    && lateBindOpId({ sentOpId: null, epoch: 2, curEpoch: 2, savedOpId: 100 }) === 100,
+    '8.11 ★两代各保存过一条时各绑各的（单槽会绑错 —— 这就是键必须是代次的原因）',
+  )
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)

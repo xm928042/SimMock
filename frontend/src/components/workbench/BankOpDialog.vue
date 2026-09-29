@@ -658,8 +658,8 @@ import {
   COUNT_UNAVAILABLE_TEXT, draftWriteConfirmText, promptRequestContext,
 } from '@/utils/bankWriteGuard'
 import {
-  captureMergeNote, convTitle, discardTurnHint, formatConvTime, latestFillableTurn,
-  needsOverwriteConfirm, panelMode, parseSqlTurn, planCaptureMerge,
+  captureMergeNote, convTitle, discardTurnHint, formatConvTime, lateBindOpId,
+  latestFillableTurn, needsOverwriteConfirm, panelMode, parseSqlTurn, planCaptureMerge,
   sortConvsByRecency, turnCount, type AiPanelMode, type SqlTurnView,
 } from '@/utils/aiSqlPanel'
 
@@ -744,6 +744,9 @@ function fillForm(row: BankOperation): OpForm {
 async function onSaveOp() {
   if (props.readonly) return
   saving.value = true
+  // 这一代弹窗的代号：**在第一个 await 之前**取。在飞响应到达时要靠它把「这次保存
+  // 落在了哪条操作上」查回来（见 aiSavedOpByEpoch），取晚了就可能记到下一代名下。
+  const saveEpoch = aiBindEpoch
   try {
     const f = opForm.value
     // 变量名 / global. 前缀拆分 / regex 三件事一次做完，校验失败给中文提示
@@ -785,18 +788,22 @@ async function onSaveOp() {
       : await createOperation(props.projectId, payload as Partial<BankOperation>)
     // 保存成功之后把本次用过的 AI 会话绑到这个操作上。**必须在保存之后**：
     // 新建操作时后端才有 id，绑定接口要的就是 op_id。
+    // 「这一代保存出的 op_id」要在**补绑之前**记：补绑是一个 await，而迟到响应随时可能
+    // 在这个 await 里到达 —— 那时它要靠这张表找到「刚才那次保存」（见 lateBindAiConv）。
+    rememberAiSavedOp(saveEpoch, saved.data.id)
     const bindFail = await bindAiSessionsToOp(saved.data.id)
     opForm.value.id = saved.data.id
     ElMessage.success('操作已保存')
-    if (bindFail) {
-      ElMessage.warning('AI 记录没能关联到这个操作：下次点 ✦ 看不到这次的历史（重新生成一次即可）')
-    }
+    if (bindFail) ElMessage.warning(AI_BIND_FAIL_TEXT)
     dialogVisible.value = false
     emit('saved')
   } finally {
     saving.value = false
   }
 }
+
+/** 补绑失败的那一句（保存时与迟到响应时**同一句**，两处各写一遍必然漂）。 */
+const AI_BIND_FAIL_TEXT = 'AI 记录没能关联到这个操作：下次点 ✦ 看不到这次的历史（重新生成一次即可）'
 
 /**
  * 把本次弹窗里用过的 AI 会话逐个绑到刚保存的操作上。
@@ -805,16 +812,58 @@ async function onSaveOp() {
  * 发不出 op_id → 会话 op_id=NULL → 面板按 op_id 过滤时永远看不见它（「上次记录」
  * 永远是空的，生成历史等于白丢）。绑完再点 ✦ 才看得到。
  *
+ * `ids` 缺省 = 待绑名单（`aiSessionConvIds`）；迟到响应那次**只传它自己那一个**
+ * （名单里的其他条目在保存时已经逐个绑过了，见 lateBindAiConv 的注释）。
+ *
  * 返回「有没有绑失败」而不是抛错：操作**已经保存成功**了，绑定是附属品，
  * 抛出去会让用户以为保存失败（进而重复点保存）。
  */
-async function bindAiSessionsToOp(opId: number): Promise<boolean> {
-  const ids = aiSessionConvIds.value
-  if (!opId || !ids.length || !props.projectId) return false
+async function bindAiSessionsToOp(opId: number, ids?: number[]): Promise<boolean> {
+  const list = (ids ?? aiSessionConvIds.value).filter((x) => x > 0)
+  if (!opId || !list.length || !props.projectId) return false
   const results = await Promise.allSettled(
-    ids.map((cid) => bindConversationOp(props.projectId, cid, opId)),
+    list.map((cid) => bindConversationOp(props.projectId, cid, opId)),
   )
   return results.some((r) => r.status === 'rejected')
+}
+
+/**
+ * 「保存恰好发生在生成飞行途中」这一格：**响应到达的当场**把这一轮补绑到那条操作上
+ * （判据在 `utils/aiSqlPanel` 的 `lateBindOpId`，有断言钉住）。
+ *
+ * 原来这一格是句兑现不了的话：那次保存会**关掉弹窗**，而下一次打开时 `modelValue`
+ * watch 把待绑名单 `aiSessionConvIds` 清空 ⇒ 这一轮刚记进去的会话再没有机会被
+ * `bindAiSessionsToOp` 绑上，永久停在 `op_id=NULL`，而左列按 op_id 过滤 ⇒
+ * 「保存这次操作后可在历史里找到它」是句兑现不了的话（丢弃路径那一句）或一次
+ * 无人知晓的静默丢失（成功路径那一句）。
+ *
+ * **丢弃路径与成功路径都要调**：面板有没有被归零（`aiGenSeq`）只决定响应往哪条路走，
+ * 两者留下的孤儿一模一样，而孤儿只有这一处能捞。
+ *
+ * **只补这一轮自己的会话 id**，不重绑整份名单：名单里的其他条目在保存那一刻已经
+ * 逐个绑过了（`onSaveOp` 的 `bindAiSessionsToOp`），重绑一遍除了多几次请求，还会把
+ * 「重置表单后保存会把上一条操作的会话搬走」这个既有口子**扩大**到新路径上。
+ *
+ * 判据三道（少一道就会绑错，见 `lateBindOpId`）：跨代次不绑、没保存不绑、
+ * 那一发已经带过编号不绑（已在正确的名下）。
+ *
+ * 失败只 `warning` 一次，与保存时同一句：操作**已经保存成功**了，绑定是附属品，
+ * 抛出去会让用户以为保存失败。
+ *
+ * **刻意不刷历史列**：能走到这里就说明这一代保存过（判据 3），而 `onSaveOp` 的最后
+ * 一句就是 `dialogVisible = false` —— 弹窗此刻必然是关着的，`aiConvs` 会在下一次打开
+ * 时被 watch 清空、由 `enterAiPanel` 重新拉。多发一次请求换不到任何界面上看得见的
+ * 东西，那就不发。
+ */
+async function lateBindAiConv(
+  convId: number, epoch: number, sentOpId: number | null,
+): Promise<void> {
+  const opId = lateBindOpId({
+    sentOpId, epoch, curEpoch: aiBindEpoch,
+    savedOpId: aiSavedOpByEpoch.get(epoch) ?? null,
+  })
+  if (!opId) return
+  if (await bindAiSessionsToOp(opId, [convId])) ElMessage.warning(AI_BIND_FAIL_TEXT)
 }
 
 // ---- 试运行（草稿预览，不落库）----
@@ -1419,6 +1468,40 @@ let aiGenSeq = 0
  */
 let aiBindEpoch = 0
 
+/**
+ * 「这一代弹窗保存下来的操作编号」：键 = 代次（`aiBindEpoch`）。
+ *
+ * 为什么记这张表、而不是在迟到响应到达时读 `opForm.value.id`：`opForm.id` 答的是
+ * 「**现在这个表单**是哪条操作」，这里要答的是「**这一代**保存时落成了哪条」。在代次闸
+ * 之内两者今天必然相等（`onSaveOp` 的最后一句就是 `dialogVisible = false`，要改表单
+ * 就得重开 ⇒ 代次就变了），但那是一条**可达性论证**而不是不变量：哪天加一条
+ * 「保存不关弹窗」的路子，论证就断了，而这一格是那句承诺的唯一兑现手段。
+ * 这张表在保存那一刻写一次、之后只读，谁也改不动它。
+ *
+ * **键必须是代次而不是单槽**：上一代在飞时保存了、随后关掉重开又保存了另一条 ⇒
+ * 单槽会让先回来的那一发绑到**后**保存的那条名下（把 A 的对话挂到 B 上）。
+ *
+ * 只在迟到响应回来时查；封顶 8 代，组件常驻挂载也不会涨。
+ */
+const aiSavedOpByEpoch = new Map<number, number>()
+const AI_SAVED_OP_KEEP = 8
+
+/**
+ * 记下「这一代弹窗保存出了哪条操作」。
+ *
+ * **同一代只认第一次保存**：第二次要么是同一条的 PUT（改表单不换操作），要么是
+ * 「重置表单 → 保存」建出来的**另一条**操作（草稿被清空后保存 = 新建）—— 而在飞的
+ * 那一轮属于**前**一条。「重置后保存会把上一条操作的会话搬走」是既有的另一个口子
+ * （待绑名单在重置时不清），这里**不把它扩大**到新路径上：新路径只按第一次保存绑。
+ */
+function rememberAiSavedOp(epoch: number, opId: number) {
+  if (!Number.isInteger(opId) || opId <= 0 || aiSavedOpByEpoch.has(epoch)) return
+  aiSavedOpByEpoch.set(epoch, opId)
+  while (aiSavedOpByEpoch.size > AI_SAVED_OP_KEEP) {
+    aiSavedOpByEpoch.delete(Math.min(...aiSavedOpByEpoch.keys()))
+  }
+}
+
 const aiMsgsError = ref('')
 const aiStreamEl = ref<HTMLElement | null>(null)
 /** el-input 的实例（只为「继续编辑」后聚焦；Element Plus 暴露 focus()） */
@@ -1768,6 +1851,10 @@ async function onGenerateSql() {
         // 左列按新编号过滤永远列不到它。判据推导与两档措辞见 `aiSqlPanel.ts` 的
         // `discardTurnHint`（那里有这条回归路径的完整时序）。
         ElMessage.warning(discardTurnHint(opIdAt))
+        // ★这一档的承诺就靠下面这句兑现。**必须排在提示语之后**：绑定是个 await，
+        // 放在前面的话绑定失败的那句告警会盖掉「已丢弃」提示，而后者才是用户此刻最需要
+        // 知道的那一句（这一轮已经落库、只是没画到面板上）。判据见 lateBindAiConv。
+        await lateBindAiConv(data.conversation_id, epoch, opIdAt)
       }
       return
     }
@@ -1792,6 +1879,13 @@ async function onGenerateSql() {
     aiSqlIntent.value = ''
     await scrollAiStreamToEnd()
     void loadAiConvs()   // 不 await：刷新历史不该挡住用户看刚生成的结果
+    // ★同一条补绑，**成功路径也要走**（判据不变，见 lateBindAiConv）。
+    // 为什么这一格也需要：面板没有被归零时响应不会被丢弃，于是走的是这里 —— 但结局
+    // 一模一样。那次飞行途中保存会**关掉弹窗**（`onSaveOp` 的最后一句），这一轮刚记进
+    // 的会话在下一次打开时随待绑名单一起被清空，永久停在 `op_id=NULL`、界面上永远列
+    // 不出来，而这一格**一句提示都没有**（面板关着，用户看不到这一轮画到哪儿去了）。
+    // 放在最后：先让用户看到刚生成的结果（一个 PATCH 的往返不该挡住渲染）。
+    await lateBindAiConv(data.conversation_id, epoch, opIdAt)
   } catch (e: any) {
     // 拦截器已弹过一次错误；这里再把**这一条**钉在流上方，下一句重试时能看到
     // 上一句问的是什么、为什么没成（不弹第二遍 toast）。

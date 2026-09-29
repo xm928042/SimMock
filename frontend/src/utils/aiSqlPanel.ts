@@ -20,7 +20,7 @@
  *
  * 两条都在下面有断言；组件只做编排。
  *
- * 断言清单（110 条，七组）抄在 `scripts/ai-sql-panel.test.mts` 的头部。
+ * 断言清单（126 条，八组）抄在 `scripts/ai-sql-panel.test.mts` 的头部。
  */
 
 /** 与后端 `_VAR_NAME_PATTERN` / `opCaptureRules.VAR_NAME_RE` 同一套判据（字母开头）。 */
@@ -388,4 +388,62 @@ export function discardTurnHint(sentOpId: number | null): string {
   // 「没带」那一档 —— 那一档的承诺由待绑名单兜底，不依赖这个判据本身。
   const bound = typeof sentOpId === 'number' && Number.isInteger(sentOpId) && sentOpId > 0
   return `${DISCARD_HEAD}${bound ? '那一轮还在历史里' : '保存这次操作后可在历史里找到它'}`
+}
+
+// ---------------------------------------------------------------------------
+// 六、迟到响应的立即补绑：绑不绑、绑到哪条操作
+// ---------------------------------------------------------------------------
+
+export interface LateBindInput {
+  /** 那一发**发起时**的操作编号（= 后端建会话那一发带没带 op_id），判据与 `discardTurnHint` 同源 */
+  sentOpId: number | null
+  /** 那一发的弹窗代号（`aiBindEpoch`） */
+  epoch: number
+  /** 现在的弹窗代号 */
+  curEpoch: number
+  /** 这一代弹窗**已经保存下来**的操作编号；null = 这一代从没保存过（没有 op_id 可绑） */
+  savedOpId: number | null
+}
+
+/** 「是操作编号」判据：只有**正整数**才算（0 / 负数 / 小数 / NaN 一律不算）。 */
+function isOpId(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v > 0
+}
+
+/**
+ * 迟到响应到达时，要不要**立刻**补绑 `op_id`，以及绑到哪条操作上。返回 op_id，不绑返回 null。
+ *
+ * ## 为什么需要这一步
+ * `discardTurnHint` 那一档承诺「保存这次操作后可在历史里找到它」，兑现它的只有补绑。
+ * 而**保存恰好发生在生成飞行途中**时，那次保存会把弹窗关掉，下一次打开时
+ * `modelValue` watch 清空待绑名单（`aiSessionConvIds`）—— 于是这一轮刚记进去的会话
+ * 再没有机会被 `bindAiSessionsToOp` 绑上，永久停在 `op_id=NULL`，界面上永远列不出来：
+ * 用户看到的是一句**已经保存过**却兑现不了的话。补绑要提前到响应到达的那一刻。
+ *
+ * ## 判据（缺一不可，返回非 null 的条件）
+ * 1. `sentOpId` **不是**正整数 ⇒ 不绑。那一发已经带过编号，会话建在那个操作名下
+ *    （`sql_assist` 只在 `if conv is None` 时写 op_id），不需要也不会被搬走。
+ * 2. `epoch === curEpoch` ⇒ 同一代弹窗。代次对不上就是**别的操作**的弹窗，
+ *    那时表单里的编号是另一条操作的，绑过去等于把上一条操作的对话挂到新操作名下
+ *    （用户会在左列里看到别的操作的对话，删也不是自己那条）。
+ * 3. `savedOpId` 是正整数 ⇒ 有一代确实保存过，才有 op_id 可绑。
+ *    飞行途中**没保存**就关掉弹窗的那一格，操作压根不存在，绑不了。
+ *
+ * ## 三个「不绑」的方向
+ * - 判据 1 不成立：已在正确的名下，绑是多余的（多一次 PATCH 还会掩盖真正的失败）。
+ * - 判据 2 不成立：**宁可漏绑也不绑错** —— 绑错的代价（别的操作的对话出现在左列里）
+ *   比漏绑（这一轮列不出来，用户看到那句已经说过一次的告警）大，且不可自愈。
+ * - 判据 3 不成立：没有可绑的目标。
+ *
+ * ## 脏值一律按「最保守的那一档」处理
+ * `sentOpId` 脏（0 / 负数 / 小数 / NaN / undefined）归到**「没带」** ⇒ 可能真绑对了，
+ * 因为补绑是幂等的（后端 `conv.op_id = payload.op_id` 无条件赋值，绑同值即 no-op），
+ * 与 `discardTurnHint` 把同一批脏值归到「保存后」档是同一条道理。
+ * `savedOpId` 脏则归到**「没保存」** ⇒ 不绑。
+ * 代次判据**判不出来**（undefined / NaN：`NaN !== NaN`）⇒ 不绑。
+ */
+export function lateBindOpId(o: LateBindInput): number | null {
+  if (isOpId(o.sentOpId)) return null      // 那一发已经带过编号：已在正确的名下
+  if (o.epoch !== o.curEpoch) return null  // 跨代次：不是本次弹窗，绝不碰
+  return isOpId(o.savedOpId) ? o.savedOpId : null
 }
