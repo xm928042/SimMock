@@ -6,7 +6,7 @@
     "dev": "vite",
     "build": "vue-tsc && vite build",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.placeholder.test.mts && node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.parse.test.mts && node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.table-name.test.mts && node --experimental-strip-types scripts/match-ops.test.mts && node --experimental-strip-types scripts/pick-rule.test.mts && node --experimental-strip-types scripts/sql-format.test.mts && node --experimental-strip-types scripts/op-capture-rules.test.mts"
+    "test": "node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.placeholder.test.mts && node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.parse.test.mts && node --experimental-strip-types --import ./scripts/register-guard-hook.mjs scripts/bank-write-guard.table-name.test.mts && node --experimental-strip-types scripts/match-ops.test.mts && node --experimental-strip-types scripts/pick-rule.test.mts && node --experimental-strip-types scripts/sql-format.test.mts && node --experimental-strip-types scripts/op-capture-rules.test.mts && node --experimental-strip-types scripts/ai-sql-panel.test.mts"
   },
   "engines": {
     "node": ">=22.18.0"

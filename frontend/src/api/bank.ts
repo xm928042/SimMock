@@ -408,6 +408,12 @@ export function aiSqlAssist(
     datasource_id: number
     max_attempts?: number
     conversation_id?: number
+    /**
+     * 关联的操作资产（2026-09-29）：**建会话时**落库，面板据此按操作查「上次记录」。
+     * 续用已有会话（带 conversation_id）时后端不改 op_id —— 那种会话已经绑过了。
+     * 跨项目 op_id 后端 404（归属校验在 LLM 调用之前，不浪费一次生成）。
+     */
+    op_id?: number
     source?: { kind: 'default' | 'binding' | 'env'; binding_id?: number | null } | null
   },
 ) {
@@ -424,6 +430,12 @@ export interface AIConversationBrief {
   kind: string
   title: string
   updated_at: string
+  /**
+   * 绑定的操作资产（2026-09-29，可为 null）。老会话建在 op_id 上线之前，一律 null ——
+   * 面板按 op_id 过滤时它们不会出现在任何操作的「上次记录」里，这是有意的：
+   * 宁可少显示，也不要把 A 操作的会话挂到 B 操作名下。
+   */
+  op_id?: number | null
 }
 
 export interface AIMessageItem {
@@ -438,10 +450,16 @@ export interface AIMessageItem {
   } | null
 }
 
-export function listAIConversations(projectId: number, kind: string) {
+/**
+ * 会话列表。`opId` 传了就只列**该操作**的会话（与 kind 是 AND 关系）。
+ * 不传 = 存量行为（本项目该 kind 的全部会话，模板助手抽屉与 aiNotify 依赖它）。
+ */
+export function listAIConversations(projectId: number, kind: string, opId?: number | null) {
   return api.get<AIConversationBrief[]>(
     `/api/v1/projects/${projectId}/ai/conversations`,
-    { params: { kind } },
+    // 不给 0/undefined/NaN：后端 `if op_id is not None` 会把 0 当真值去查，
+    // 查不到就返回空列表 —— 新建操作（还没有 id）会静默变成「这个操作没有历史」
+    { params: opId && Number.isFinite(opId) && opId > 0 ? { kind, op_id: opId } : { kind } },
   )
 }
 export function getAIConversationMessages(projectId: number, conversationId: number) {
@@ -462,6 +480,25 @@ export function probeAIThinking(cfgId: number) {
 export function deleteAIConversation(projectId: number, conversationId: number) {
   return api.delete(
     `/api/v1/projects/${projectId}/ai/conversations/${conversationId}`,
+  )
+}
+
+/**
+ * 把会话绑到操作资产（2026-09-29）。
+ *
+ * **为什么新建操作要补这一步**：`sql-assist` 只在**建会话**那一发落 op_id，而新建
+ * 操作那时还没有 id，发不出 op_id → 会话 op_id 为 NULL → 面板按 op_id 过滤时
+ * 看不见它。保存后补写一次，它才会出现在这个操作的历史列里。
+ *
+ * 传 null = 不变更（后端 `if payload.op_id is not None`）。会话与操作任一不属于
+ * 本项目一律 404（防把会话挂到别的项目）。
+ */
+export function bindConversationOp(
+  projectId: number, conversationId: number, opId: number | null,
+) {
+  return api.patch<{ id: number; op_id: number | null }>(
+    `/api/v1/projects/${projectId}/ai/conversations/${conversationId}`,
+    { op_id: opId },
   )
 }
 
