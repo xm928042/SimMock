@@ -1408,6 +1408,17 @@ let aiConvsSeq = 0
  * 新会话发起时 `conv` 恰为 0，归零后仍为 0，只比 id 的话响应会落进刚重开的空面板。
  */
 let aiGenSeq = 0
+
+/**
+ * 「本次弹窗」代号（`aiSessionConvIds` 这份待绑名单的代次）：打开弹窗时随清空自增。
+ *
+ * 迟到响应也会走 `onGenerateSql` 的丢弃分支，而那条会话**不一定属于本次弹窗** ——
+ * 上一条操作留在飞的请求，关掉弹窗、为别的操作重开之后才回来。
+ * 无条件记进名单 = 保存新操作时把上一条操作的会话绑过去（用户在左列里看到
+ * 别的操作的对话，删也不是自己那条）。所以记之前先对代号。
+ */
+let aiBindEpoch = 0
+
 const aiMsgsError = ref('')
 const aiStreamEl = ref<HTMLElement | null>(null)
 /** el-input 的实例（只为「继续编辑」后聚焦；Element Plus 暴露 focus()） */
@@ -1609,6 +1620,10 @@ function onResumeAiConv() {
  * 右边换成空白新会话。
  */
 function onNewAiWindow() {
+  // 生成在飞时不动（模板已禁用，这里是第二道，与 openAiConv / onResumeAiConv 同规格）：
+  // 把 `aiSqlConvId` 归零会让在飞那一发的「会话有没有被换掉」判据失效 —— 新会话发起时
+  // conv 恰为 0，响应回来时**判不出**换过，迟到的结果会落进这个刚开的空窗口。
+  if (aiSqlLoading.value) return
   aiSqlConvId.value = 0
   aiSqlBrowsing.value = false
   aiTurns.value = []
@@ -1689,6 +1704,10 @@ async function onGenerateSql() {
   //   的话响应会落进一个刚重开的空面板，用户看到凭空冒出的一条 AI 消息。
   const conv = aiSqlConvId.value
   const seq = ++aiGenSeq
+  // 待绑名单的代号（见 aiBindEpoch）：这一发的会话只配记进**本次弹窗**那份名单
+  const epoch = aiBindEpoch
+  // 发起时这个操作的编号：弹窗被换掉之后，靠它分辨「还是同一条操作」与「换了一条」
+  const opIdAt = aiOpId.value
   aiMsgsError.value = ''
   // 先把我方那句钉进流里：生成 + 真实试运行要几十秒，界面上不能毫无动静。
   // 后端 sql 会话**目前不落 user 消息**（`sql_assist` 只调 `_append_messages`，
@@ -1720,7 +1739,24 @@ async function onGenerateSql() {
       // 历史仍要刷：这一轮**确实落库了**（后端已经建好会话、写好消息），
       // 不刷的话下面那句「还在历史里」是假的 —— 用户点开左列根本看不到它。
       void loadAiConvs()
-      ElMessage.warning('这次生成属于别的会话，已丢弃；那一轮还在历史里')
+      // 面板被换成了**另一条操作**（关掉弹窗、为别的操作重开之后这一发才回来）：那条会话
+      // 不属于眼前这个操作 —— 记进它的补绑名单 = 保存新操作时把上一条操作的对话绑过去，
+      // 而任何「去哪找它」的说法在这时都是句假话。不记、不提示。
+      // 「还是同一条操作」（编号没变）是例外：那条会话本来就在这个操作名下，提示依然属实。
+      const sameOp = opIdAt !== null && opIdAt === aiOpId.value
+      if (epoch === aiBindEpoch || sameOp) {
+        // **和成功路径一样要记**：丢弃只丢的是面板里的位置，内容还在库里。未保存的
+        // 操作那时发不出 op_id（见上面 op_id 那行），会话成了 op_id=NULL 的孤儿，
+        // 而历史列按 op_id 过滤 —— 唯一能把它捞回来的就是保存时的 bindAiSessionsToOp。
+        // 漏了这一句的真实代价：「新开窗口」后发的那一轮（它建的是**新**会话）在飞时
+        // 被重置表单/回填归零，那一轮就永远列不出来。
+        rememberAiConv(data.conversation_id)
+        // 提示语按「这个操作有没有编号」分叉：未保存时左列**必然是空的**
+        // （loadAiConvs 早退，见那里），说「还在历史里」是在骗人。
+        ElMessage.warning(aiOpId.value
+          ? '这次生成属于别的会话，已丢弃；那一轮还在历史里'
+          : '这次生成属于别的会话，已丢弃；保存这次操作后可在历史里找到它')
+      }
       return
     }
     aiSqlConvId.value = data.conversation_id
@@ -1759,7 +1795,9 @@ async function onGenerateSql() {
 /** 「清空对话」：删掉**当前会话**（含它的全部消息）。SQL、变量、试运行结果都不动。 */
 async function onClearAiConversation() {
   const id = aiSqlConvId.value
-  if (props.readonly || !id || aiClearingConv.value) return
+  // `aiSqlLoading` 这道是第二道（模板已禁用）：生成在飞时删掉当前会话，删的正是
+  // 还在往里写的那一条，而响应回来只会被丢弃 —— 用户白等一次，还丢了一段对话。
+  if (props.readonly || !id || aiClearingConv.value || aiSqlLoading.value) return
   // **确认文案点名是哪一条**（「清空对话」四个字没说是哪个）：这是不可恢复的删除，
   // 而头栏标题可能被截到 50 字、或本来就是「（无标题会话）」，用户在确认框里
   // 必须能核对自己要删的是哪一条，而不是回头去数左列。
@@ -1945,7 +1983,15 @@ watch(() => props.modelValue, async (open) => {
   // 面板整块归零（会话 id / 浏览态 / 消息流 / 输入框）+ 本次用过的会话名单
   resetAiPanelState()
   aiSessionConvIds.value = []
+  // 名单换了一份，代号就得变：上一条操作留在飞的响应回来时（onGenerateSql 的丢弃
+  // 分支）代号对不上 ⇒ 不会把它的会话记进这一份名单
+  aiBindEpoch += 1
+  // 同理作废在飞的历史列请求（见 aiConvsSeq）：上一条操作那一发回来时序号对不上，
+  // 既不会把它的会话写进这次的左列，也不会替我们放下 loading —— 所以这里要自己放，
+  // 否则面板跨代次还开着（aiSqlVisible 不归零）时，历史列永远卡在「载入历史…」
+  aiConvsSeq += 1
   aiConvs.value = []
+  aiConvsLoading.value = false
   clearRun()
   // 旧请求的响应一律作废（用户可能在上一次试运行的等待期里关了弹窗）
   runSeq += 1
