@@ -329,7 +329,11 @@ interface FlatLine {
 /**
  * 叶子 vnode。`jpath` 为 null 时不落 data-jpath —— Vue 对 null/undefined 的
  * 属性值直接不渲染该属性，所以 pickable 关闭时 DOM 与加这个 prop 之前逐字节一致。
- * 容器行一律不落（点容器没有取值语义）。
+ *
+ * 2026-09-30（规格 §4.1）：可点节点从 1 类扩到 4 类。**旧注释写着「容器行一律不落
+ * （点容器没有取值语义）」，那是错的**，已删 —— JSONPath 寻址的是值，点容器给的
+ * 就是容器自己的路径（`$.rows` / `$`），完全合法且正是用户要的。
+ * 四类节点统一在下面 `jpathAttrs` 这一个入口落属性，判据只有一条：`pickable`。
  */
 function primitiveVNode(v: unknown, jpath: string | null): VNode {
   if (typeof v === 'string') return h('span', { class: 'jk-str', 'data-jpath': jpath }, JSON.stringify(v))
@@ -349,12 +353,41 @@ function primitiveVNode(v: unknown, jpath: string | null): VNode {
 function commaNode(comma: boolean): VNode | null {
   return comma ? h('span', { class: 'jt-punc' }, ',') : null
 }
-/** key 前缀拆分着色：`"k"` 走 key 色，冒号走标点灰（Postman 同款） */
-function labelVNodes(label: string): VNode[] {
+
+/**
+ * **唯一**的 `data-jpath` 落点（规格 §4.1/§4.2）。`path` 为 null → 返回空对象，
+ * 那个属性就**根本不存在**在 vnode 上；Vue 对 null/undefined 属性值同样不渲染，
+ * 所以 `pickable=false` 时的 DOM 与加这个 prop 之前逐字节一致
+ * （`scripts/json-tree-pickable.test.mts` 用 vite SSR 渲染真组件做逐字节比对）。
+ *
+ * 判据只有 `props.pickable` 这一条，写在调用点（`jpathFor`）里。
+ */
+function jpathAttrs(path: string | null): { 'data-jpath'?: string } {
+  return path === null ? {} : { 'data-jpath': path }
+}
+
+/** 本行要不要落 `data-jpath`：只在 `pickable` 为真时落。 */
+function jpathFor(segs: JsonPathSeg[]): string | null {
+  return props.pickable ? toJsonPath(segs) : null
+}
+
+/**
+ * key 前缀拆分着色：`"k"` 走 key 色，冒号走标点灰（Postman 同款）。
+ *
+ * `jpath` 非 null 时**键名本身也可点**，产出的是**它那个值**的路径
+ * （JSONPath 寻址的是值，所以点键名与点它的值给同一条路径 —— 这是正确的，
+ * 不是重复）。键名那一格往往比值好点得多（短、不含转义），这正是用户要的。
+ */
+function labelVNodes(label: string, jpath: string | null = null): VNode[] {
   if (!label) return []
   const m = /^("[^"]*")(:\s*)$/.exec(label)
-  if (m) return [h('span', { class: 'jk-key' }, m[1]), h('span', { class: 'jt-punc' }, m[2])]
-  return [h('span', { class: 'jk-key' }, label)]
+  if (m) {
+    return [
+      h('span', { class: 'jk-key', ...jpathAttrs(jpath) }, m[1]),
+      h('span', { class: 'jt-punc' }, m[2]),
+    ]
+  }
+  return [h('span', { class: 'jk-key', ...jpathAttrs(jpath) }, label)]
 }
 
 function walkJson(
@@ -366,8 +399,9 @@ function walkJson(
     out.push({
       key, depth, caret: null, open: false, segs,
       content: () => h('span', {}, [
-        ...labelVNodes(label),
-        primitiveVNode(value, props.pickable ? toJsonPath(segs) : null),
+        // 键名与值落在同一条路径上：JSONPath 寻址的是值（规格 §4.1）
+        ...labelVNodes(label, jpathFor(segs)),
+        primitiveVNode(value, jpathFor(segs)),
         commaNode(comma),
       ]),
     })
@@ -377,7 +411,9 @@ function walkJson(
   const isArr = Array.isArray(value)
   const openBr = isArr ? '[' : '{'
   const closeBr = isArr ? ']' : '}'
-  // 超深截断：不再向下展开，行内静态摘要（不可点），防栈溢出
+  // 超深截断：不再向下展开，行内静态摘要（不可点），防栈溢出。
+  // 摘要里的 `{... // 深层已截断` **不是**真值，所以这一行**一律不落** data-jpath ——
+  // 落了就等于宣称「点它能取到 `$.a.b.c...`」，而那个值从来没被解析出来。
   if (depth >= MAX_DEPTH) {
     out.push({
       key, depth, caret: null, open: false, segs,
@@ -391,22 +427,26 @@ function walkJson(
     return
   }
   if (entries.length === 0) {
+    // 空容器也是**可点的值**（`{}` / `[]` 是合法 JSON 值），落它自己的路径
     out.push({
       key, depth, caret: null, open: false, segs,
       content: () => h('span', {}, [
-        ...labelVNodes(label),
-        h('span', { class: 'jt-punc' }, openBr + closeBr),
+        ...labelVNodes(label, jpathFor(segs)),
+        h('span', { class: 'jt-punc', ...jpathAttrs(jpathFor(segs)) }, openBr + closeBr),
         commaNode(comma),
       ]),
     })
     return
   }
   if (!isOpen(path, depth)) {
+    // 收起行：`.jt-summary` **不落** data-jpath —— 它是展开控件（点击切换展开），
+    // 不是取值目标；点它被 PickableBodyBox 的 CLICK_EXCLUDE 排除。
+    // 这一行的**键名**仍然可点，产出的就是容器自己的路径。
     const summary = isArr ? '[...]' : '{...}'
     out.push({
       key, depth, caret: path, open: false, segs,
       content: () => h('span', {}, [
-        ...labelVNodes(label),
+        ...labelVNodes(label, jpathFor(segs)),
         h('span', { class: 'jt-summary', title: `点击展开（${entries.length} 项）`, onClick: () => toggle(path, depth) }, summary),
         commaNode(comma),
       ]),
@@ -416,8 +456,8 @@ function walkJson(
   out.push({
     key, depth, caret: path, open: true, segs,
     content: () => h('span', {}, [
-      ...labelVNodes(label),
-      h('span', { class: 'jt-punc' }, openBr),
+      ...labelVNodes(label, jpathFor(segs)),
+      h('span', { class: 'jt-punc', ...jpathAttrs(jpathFor(segs)) }, openBr),
     ]),
   })
   entries.forEach(([k, item], i) => {
@@ -427,7 +467,7 @@ function walkJson(
   out.push({
     key: `${key}#c`, depth, caret: null, open: false, segs,
     content: () => h('span', {}, [
-      h('span', { class: 'jt-punc' }, closeBr),
+      h('span', { class: 'jt-punc', ...jpathAttrs(jpathFor(segs)) }, closeBr),
       commaNode(comma),
     ]),
   })
