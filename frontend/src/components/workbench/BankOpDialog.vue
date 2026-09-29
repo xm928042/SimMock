@@ -503,7 +503,9 @@
           <li v-for="c in aiConvs" :key="c.id">
             <button
               type="button" class="op-ai-conv" :class="{ 'is-active': c.id === aiSqlConvId }"
-              :aria-current="c.id === aiSqlConvId ? 'true' : undefined" @click="openAiConv(c.id)"
+              :aria-current="c.id === aiSqlConvId ? 'true' : undefined"
+              :disabled="aiSqlLoading" :title="aiSqlLoading ? '生成中，先等这一轮出来' : undefined"
+              @click="openAiConv(c.id)"
             >
               <span class="op-ai-conv-title">{{ convTitle(c) }}</span>
               <span class="op-ai-conv-meta">
@@ -519,7 +521,9 @@
         <div class="op-ai-head">
           <el-tag size="small" :type="aiModeTagType">{{ aiModeLabel }}</el-tag>
           <span class="op-ai-head-title">{{ aiHeadTitle }}</span>
-          <el-button v-if="aiMode === 'browse'" size="small" @click="onResumeAiConv">继续编辑</el-button>
+          <el-button v-if="aiMode === 'browse'" size="small" :disabled="aiSqlLoading"
+            :title="aiSqlLoading ? '生成中，先等这一轮出来' : undefined"
+            @click="onResumeAiConv">继续编辑</el-button>
         </div>
         <el-alert v-if="aiMsgsError" type="error" :closable="false" :title="aiMsgsError" class="cc-err-alert" />
 
@@ -555,7 +559,7 @@
               </template>
             </div>
           </div>
-          <p v-if="aiSqlLoading" class="db-hint op-ai-empty">AI 正在生成并在本数据源真实试运行…（可关面板，结果会落进历史）</p>
+          <p v-if="aiSqlLoading" class="db-hint op-ai-empty">AI 正在生成并在本数据源真实试运行…（期间历史与「继续编辑」锁住）</p>
         </div>
 
         <!-- 输入区：历史浏览态是只读的（要接上先点「继续编辑」） -->
@@ -1374,13 +1378,36 @@ const aiClearingConv = ref(false)
 const aiSessionConvIds = ref<number[]>([])
 const aiStatusInfo = ref<CurrentAIConfig | null>(null)
 // SQL 生成的 AI 源切换（与模板助手抽屉复用同一组件）
-const aiSqlSource = ref<SourceValue>({ kind: 'default', key: 'default' })
+// `key` 必须与 AiSourceSelect 自己生成的 vkey 对齐：`${kind}:${bindingId ?? ''}`
+// ⇒ default 是 `'default:'`（**带冒号**）。写成 `'default'` 时 `resolveSource()` 的
+// 兜底分支会纠正它（所以功能没坏），但纠正发生在 sources 到位之后，那之前
+// `value-key` 一个都匹配不上，默认项不高亮。
+const aiSqlSource = ref<SourceValue>({ kind: 'default', key: 'default:' })
 const aiSqlSources = ref<AISourceItem[]>([])
 const aiSqlSourcesLoading = ref(false)
 
 /** 当前操作的会话历史（按最近更新倒序）。 */
 const aiConvs = ref<AIConversationBrief[]>([])
 const aiConvsLoading = ref(false)
+/**
+ * 历史列的请求序号（与试运行那侧的 `runSeq` 同一道闸）。
+ *
+ * 没有它会踩到「先返回的请求把 loading 放下」：生成完成后的 `void loadAiConvs()`
+ * 与用户手动重开面板的 `loadAiConvs()` 可以重叠，两发都改同一个 `aiConvsLoading`，
+ * **先完成的 finally 把它置 false**，历史列就在第二发还在飞的时候渲染 ——
+ * 显示的是上一次的结果（甚至空列表被读成「这个操作没有历史」）。
+ * `aiConvs.value =` 同样是后写覆盖先写，所以两处都要判序号。
+ */
+let aiConvsSeq = 0
+
+/**
+ * AI 生成的请求序号（`onRun` 的 `runSeq` 在 AI 侧的对等物）。
+ *
+ * 面板整体归零时（`resetAiPanelState`：关弹窗重开、回填后收面板）自增，
+ * 在飞的那一发回来时序号对不上 → 整份丢弃。补的是「比会话 id」判不住的漏网：
+ * 新会话发起时 `conv` 恰为 0，归零后仍为 0，只比 id 的话响应会落进刚重开的空面板。
+ */
+let aiGenSeq = 0
 const aiMsgsError = ref('')
 const aiStreamEl = ref<HTMLElement | null>(null)
 /** el-input 的实例（只为「继续编辑」后聚焦；Element Plus 暴露 focus()） */
@@ -1422,7 +1449,11 @@ const aiMode = computed<AiPanelMode>(() => panelMode({
   visible: aiSqlVisible.value, convId: aiSqlConvId.value, browsing: aiSqlBrowsing.value,
 }))
 
-const AI_MODE_LABEL = { closed: '已关闭', new: '新会话', last: '上次记录', browse: '历史浏览' } as const
+// `last` 的标签刻意写「最近会话」而不是「上次记录」：面板有两种进入 `last`
+// 的方式 —— 再点一次 ✦（确实是「上一次」），或**刚点发送**（`onGenerateSql`
+// 给 `aiSqlConvId` 赋值后状态从 new 翻成 last，这一秒之前根本没有「上次」）。
+// 「上次记录」会让用户以为看到的是别人/上一轮的记录。
+const AI_MODE_LABEL = { closed: '已关闭', new: '新会话', last: '最近会话', browse: '历史浏览' } as const
 const AI_MODE_TAG = { closed: 'info', new: 'primary', last: 'success', browse: 'warning' } as const
 const aiModeLabel = computed(() => AI_MODE_LABEL[aiMode.value])
 const aiModeTagType = computed(() => AI_MODE_TAG[aiMode.value])
@@ -1495,22 +1526,38 @@ async function enterAiPanel() {
  * sql 会话，直接列出来就等于把这个项目的 AI 历史整个搬到「新建操作」名下 ——
  * 规格 §4.6 要求「新建操作 op_id 为空 → 列表为空」。
  * 会话 id 存到组件 state 这条路兜底：保存后会补绑 op_id，那时才查得到。
+ *
+ * **序号闸**（`aiConvsSeq`）：两发可以重叠（生成完成后的后台刷新 vs 用户重开
+ * 面板），只有最新那发才允许写 `aiConvs` 与放 `aiConvsLoading`。
+ * 提前返回给调用方的**也是这份最新结果**，否则 `enterAiPanel` 会拿着上一轮
+ * 的列表去 `openAiConv(convs[0].id)`，把面板展开到别人的会话上。
  */
 async function loadAiConvs(): Promise<AIConversationBrief[]> {
   if (!props.projectId || !aiOpId.value) {
+    // 作废在飞的那一发的回写（它回来时序号已对不上 ⇒ 不会替你放下 loading），
+    // 所以这里**必须自己把转圈停掉**，否则切到新建操作后历史列永远卡在「载入历史…」
+    aiConvsSeq += 1
     aiConvs.value = []
+    aiConvsLoading.value = false
     return []
   }
+  const seq = ++aiConvsSeq
   aiConvsLoading.value = true
+  let out: AIConversationBrief[] = []
   try {
     const { data } = await listAIConversations(props.projectId, 'sql', aiOpId.value)
-    aiConvs.value = sortConvsByRecency(data || [])
+    out = sortConvsByRecency(data || [])
   } catch {
-    aiConvs.value = []
+    out = []
   } finally {
-    aiConvsLoading.value = false
+    // 只有当前这一发才落 state 并放下 loading：被丢弃的旧请求不该把
+    // 新请求的转圈停掉，也不该用它的结果覆盖更新的那份
+    if (seq === aiConvsSeq) {
+      aiConvs.value = out
+      aiConvsLoading.value = false
+    }
   }
-  return aiConvs.value
+  return seq === aiConvsSeq ? out : aiConvs.value
 }
 
 /**
@@ -1518,9 +1565,16 @@ async function loadAiConvs(): Promise<AIConversationBrief[]> {
  *
  * `browse=true` → 历史浏览（只读）；`browse=false` → 可继续追问。
  * 两者都**不动** `aiSqlIntent`：用户正在打的那句不能因为点了一下历史就没了。
+ *
+ * **生成在飞时整条拒绝**（模板里按钮也 `:disabled`，这里是第二道）：生成要几十秒，
+ * 这期间点历史项会把 `aiSqlConvId` 换成另一个会话，而 `onGenerateSql` 回来时
+ * 无条件 `aiSqlConvId = data.conversation_id` + 往 `aiSqlTurns` 里追加 ——
+ * 那一刻 `aiSqlTurns` 装的是**别的会话**的消息流，于是 B 的对话下面挂上 A 的 SQL。
+ * 与试运行那侧的 `runSeq` 是同一类闸，只是这里守卫的判据是「会话有没有被换掉」。
  */
 async function openAiConv(id: number, browse = true) {
   if (!props.projectId || !id) return
+  if (aiSqlLoading.value) return
   aiSqlConvId.value = id
   aiSqlBrowsing.value = browse
   aiMsgsError.value = ''
@@ -1543,8 +1597,9 @@ async function openAiConv(id: number, browse = true) {
   }
 }
 
-/** 「继续编辑」：从只读浏览接上同一个会话（不新建）。 */
+/** 「继续编辑」：从只读浏览接上同一个会话（不新建）。生成在飞时不动（模板已禁用）。 */
 function onResumeAiConv() {
+  if (aiSqlLoading.value) return
   aiSqlBrowsing.value = false
   void nextTick(() => aiInputRef.value?.focus?.())
 }
@@ -1623,6 +1678,17 @@ async function onGenerateSql() {
   }
   if (aiSqlLoading.value) return
   const intent = aiSqlIntent.value.trim()
+  // **发起时把会话钉住**：这一发的结果只属于它。生成期间面板上的历史项与
+  // 「继续编辑」已被禁用，但 state 仍可能被别的路径换掉（resetAiPanelState /
+  // 关闭弹窗再打开 / 未来新增的入口），回来时对不上就整份丢弃。
+  //
+  // 两道判据缺一不可：
+  // - `conv !== aiSqlConvId.value`：会话被换成**另一个**（与 openAiConv 的守卫同源）
+  // - `seq !== aiGenSeq`：面板被整体归零重开（`resetAiPanelState`）—— 这条
+  //   判据专治「开始时 conv 恰为 0（新会话），归零后仍是 0」的漏网：只比 conv
+  //   的话响应会落进一个刚重开的空面板，用户看到凭空冒出的一条 AI 消息。
+  const conv = aiSqlConvId.value
+  const seq = ++aiGenSeq
   aiMsgsError.value = ''
   // 先把我方那句钉进流里：生成 + 真实试运行要几十秒，界面上不能毫无动静。
   // 后端 sql 会话**目前不落 user 消息**（`sql_assist` 只调 `_append_messages`，
@@ -1637,14 +1703,26 @@ async function onGenerateSql() {
     const { data } = await aiSqlAssist(props.projectId, {
       intent,
       datasource_id: Number(opForm.value.datasource_id),
-      conversation_id: aiSqlConvId.value || undefined,
+      conversation_id: conv || undefined,
       // 新会话才带 op_id：后端只在**建会话**那一发落库，续用时那条会话的
       // op_id 已经定了（传了也不生效，白传反而让人以为会改）。
-      op_id: aiSqlConvId.value ? undefined : (aiOpId.value ?? undefined),
+      op_id: conv ? undefined : (aiOpId.value ?? undefined),
       source: aiSqlSource.value.kind === 'default'
         ? undefined
         : { kind: aiSqlSource.value.kind, binding_id: aiSqlSource.value.binding_id ?? undefined },
     })
+    // 迟到的响应：期间面板已经切到别的会话/新窗口了，整份丢弃。
+    // 不丢弃的话 `aiSqlConvId = data.conversation_id` 会把用户正在看的会话顶掉，
+    // 紧接着的 `aiTurns.value = [...aiSqlTurns.value, …]` 追加的却是**别的**会话
+    // 的消息流 —— 用户会看到 B 的对话下面挂着 A 的 SQL 与解释。必须说一声，
+    // 否则用户看到「点了没反应」，而这一轮其实已经落库了。
+    if (seq !== aiGenSeq || conv !== aiSqlConvId.value) {
+      // 历史仍要刷：这一轮**确实落库了**（后端已经建好会话、写好消息），
+      // 不刷的话下面那句「还在历史里」是假的 —— 用户点开左列根本看不到它。
+      void loadAiConvs()
+      ElMessage.warning('这次生成属于别的会话，已丢弃；那一轮还在历史里')
+      return
+    }
     aiSqlConvId.value = data.conversation_id
     aiSqlBrowsing.value = false
     rememberAiConv(data.conversation_id)
@@ -1668,7 +1746,9 @@ async function onGenerateSql() {
     void loadAiConvs()   // 不 await：刷新历史不该挡住用户看刚生成的结果
   } catch (e: any) {
     // 拦截器已弹过一次错误；这里再把**这一条**钉在流上方，下一句重试时能看到
-    // 上一句问的是什么、为什么没成（不弹第二遍 toast）
+    // 上一句问的是什么、为什么没成（不弹第二遍 toast）。
+    // 会话已经换掉 / 面板被归零时同样丢弃：这条报错属于别的会话，不能钉到它的流上方。
+    if (seq !== aiGenSeq || conv !== aiSqlConvId.value) return
     aiMsgsError.value = errText(e, '生成失败')
     await scrollAiStreamToEnd()
   } finally {
@@ -1680,8 +1760,12 @@ async function onGenerateSql() {
 async function onClearAiConversation() {
   const id = aiSqlConvId.value
   if (props.readonly || !id || aiClearingConv.value) return
+  // **确认文案点名是哪一条**（「清空对话」四个字没说是哪个）：这是不可恢复的删除，
+  // 而头栏标题可能被截到 50 字、或本来就是「（无标题会话）」，用户在确认框里
+  // 必须能核对自己要删的是哪一条，而不是回头去数左列。
+  const name = convTitle(aiConvs.value.find((c) => c.id === id))
   const ok = await confirmDialog(
-    '删除这个 AI 会话及其全部历史消息，无法恢复。SQL、变量、试运行结果都不受影响。',
+    `删除这个 AI 会话及其全部历史消息，无法恢复。SQL、变量、试运行结果都不受影响。\n会话：${name}`,
     '清空对话',
     '删除并清空',
   )
@@ -1766,6 +1850,8 @@ async function runAfterBackfill() {
 
 /** 面板本地状态归零（回填后 / 重置表单 / 换操作共用，避免漏清某一个字段）。 */
 function resetAiPanelState() {
+  // 在飞的生成响应立刻作废（见 aiGenSeq）：面板都归零了，那条结果不再属于任何人
+  aiGenSeq += 1
   aiSqlConvId.value = 0
   aiSqlBrowsing.value = false
   aiTurns.value = []

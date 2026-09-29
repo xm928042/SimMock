@@ -8,10 +8,14 @@
  * ============================ 断言清单（6 组 / 104 条）============================
  *   1) 四态判定（12，含 browse 优先于 convId 这条承重次序）
  *   2) 会话排序与时间显示（28，含无时区标记 UTC 这条 8 小时陷阱）
- *   3) assistant 消息解析（30，含非 JSON / 脏 meta 不吞不炸）
+ *   3) assistant 消息解析（32，含非 JSON / 脏 meta 不吞不炸）
  *   4) 可回填轮次判定（7，含「最后一条失败不能用上一条通过顶替」的形状）
  *   5) 覆盖确认判据（9）
  *   6) 捕获建议合并（16，含同名追加 = 静默覆盖这条数据正确性防线）
+ *
+ * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处：
+ * 清单与实际条数对不上时，谁也说不清哪套数字是真的，这个文件唯一的职责就废了。
+ * 编号在组内连续递增。
  * ===========================================================================
  */
 import {
@@ -64,7 +68,7 @@ function yes(cond: boolean, label: string) {
     ['last', 'closed'], '1.12 回填后的迁移：上次记录 → 关闭')
 }
 
-// ---- 2) 会话排序与时间显示（17）----
+// ---- 2) 会话排序与时间显示（28）----
 {
   eq(convTime('2026-09-29 02:41:13'), Date.UTC(2026, 8, 29, 2, 41, 13), '2.1 无时区标记按 UTC 解析（不是本地时区）')
   eq(convTime('2026-09-29T02:41:13Z'), Date.UTC(2026, 8, 29, 2, 41, 13), '2.2 带 Z 照常')
@@ -93,43 +97,43 @@ function yes(cond: boolean, label: string) {
   const now = at(2026, 8, 29, 12, 0)
   const back = (ms: number) => now - ms
   eq(formatConvTime(naiveUtc(back(30_000)), now), '刚刚', '2.9 60 秒内「刚刚」')
-  eq(formatConvTime(naiveUtc(back(2 * 60_000)), now), '2 分钟前', '2.11 分钟档')
-  eq(formatConvTime(naiveUtc(back(3 * 3_600_000)), now), '3 小时前', '2.13 同一天内的 3 小时前也走小时档，不显示时刻')
+  eq(formatConvTime(naiveUtc(back(2 * 60_000)), now), '2 分钟前', '2.10 分钟档')
+  eq(formatConvTime(naiveUtc(back(3 * 3_600_000)), now), '3 小时前', '2.11 同一天内的 3 小时前也走小时档，不显示时刻')
   eq(formatConvTime(naiveUtc(back(25 * 60_000)), now), '25 分钟前', '2.12 25 分钟前走分钟档（今天 HH:mm 档不可达）')
   const yday = at(2026, 8, 28, 11, 35)
-  eq(formatConvTime(naiveUtc(yday), now), `昨天 ${hhmmLocal(yday)}`, '2.14 昨天（按日历减一天，跨 DST 也准）')
+  eq(formatConvTime(naiveUtc(yday), now), `昨天 ${hhmmLocal(yday)}`, '2.13 昨天（按日历减一天，跨 DST 也准）')
   const thisYear = at(2026, 5, 15, 10, 30)
-  eq(formatConvTime(naiveUtc(thisYear), now), `06-15 ${hhmmLocal(thisYear)}`, '2.15 今年内不重复年份')
+  eq(formatConvTime(naiveUtc(thisYear), now), `06-15 ${hhmmLocal(thisYear)}`, '2.14 今年内不重复年份')
   const lastYear = at(2025, 5, 15, 10, 30)
-  eq(formatConvTime(naiveUtc(lastYear), now), '2025-06-15', '2.16 跨年给完整日期（无时刻）')
-  eq(formatConvTime('脏数据', now), '', '2.17 解析不出来不编时间（空串）')
-  eq(formatConvTime(null, now), '', '2.18 null 不编时间')
-  eq(formatConvTime(naiveUtc(back(59 * 60_000 + 59_000)), now), '59 分钟前', '2.19 59 分 59 秒仍走分钟档')
-  eq(formatConvTime(naiveUtc(back(24 * 3_600_000)), now), `昨天 ${hhmmLocal(back(24 * 3_600_000))}`, '2.20 恰好 24 小时前 = 昨天（不是「24 小时前」）')
-  yes(formatConvTime(naiveUtc(now + 3_600_000), now) === '刚刚', '2.21 未来时间不显示负数（后端时钟超前时兜底）')
+  eq(formatConvTime(naiveUtc(lastYear), now), '2025-06-15', '2.15 跨年给完整日期（无时刻）')
+  eq(formatConvTime('脏数据', now), '', '2.16 解析不出来不编时间（空串）')
+  eq(formatConvTime(null, now), '', '2.17 null 不编时间')
+  eq(formatConvTime(naiveUtc(back(59 * 60_000 + 59_000)), now), '59 分钟前', '2.18 59 分 59 秒仍走分钟档')
+  eq(formatConvTime(naiveUtc(back(24 * 3_600_000)), now), `昨天 ${hhmmLocal(back(24 * 3_600_000))}`, '2.19 恰好 24 小时前 = 昨天（不是「24 小时前」）')
+  yes(formatConvTime(naiveUtc(now + 3_600_000), now) === '刚刚', '2.20 未来时间不显示负数（后端时钟超前时兜底）')
 
   const sorted = sortConvsByRecency([
     { id: 1, title: '旧', updated_at: '2026-09-20 03:30:00' },
     { id: 2, title: '新', updated_at: '2026-09-29 03:30:00' },
     { id: 3, title: '中', updated_at: '2026-09-25 03:30:00' },
   ])
-  eq(sorted.map((c) => c.id), [2, 3, 1], '2.22 倒序（新→旧）')
+  eq(sorted.map((c) => c.id), [2, 3, 1], '2.21 倒序（新→旧）')
   eq(sortConvsByRecency([
     { id: 7, title: '无时间', updated_at: null },
     { id: 8, title: '有时间', updated_at: '2026-09-29 03:30:00' },
-  ]).map((c) => c.id), [8, 7], '2.23 无时间的排最后（不假装它是最新）')
+  ]).map((c) => c.id), [8, 7], '2.22 无时间的排最后（不假装它是最新）')
   eq(sortConvsByRecency([
     { id: 1, title: 'a', updated_at: '2026-09-29 03:30:00' },
     { id: 2, title: 'b', updated_at: '2026-09-29 03:30:00' },
-  ]).map((c) => c.id), [2, 1], '2.24 时间相同按 id 倒序（稳定可预期）')
-  yes(sortConvsByRecency([]).length === 0, '2.25 空数组不炸')
-  eq(convTitle({ id: 1, title: '查最近 10 个注册用户' }), '查最近 10 个注册用户', '2.26 短标题原样')
-  eq(convTitle({ id: 1, title: 'x'.repeat(80) }), `${'x'.repeat(50)}…`, '2.27 长标题截到 50 字 + 省略号')
-  eq(convTitle({ id: 1, title: '   ' }), '（无标题会话）', '2.28 空白标题给占位（不留点不着的空白行）')
-  eq(convTitle(null), '（无标题会话）', '2.29 null 条目给占位')
+  ]).map((c) => c.id), [2, 1], '2.23 时间相同按 id 倒序（稳定可预期）')
+  yes(sortConvsByRecency([]).length === 0, '2.24 空数组不炸')
+  eq(convTitle({ id: 1, title: '查最近 10 个注册用户' }), '查最近 10 个注册用户', '2.25 短标题原样')
+  eq(convTitle({ id: 1, title: 'x'.repeat(80) }), `${'x'.repeat(50)}…`, '2.26 长标题截到 50 字 + 省略号')
+  eq(convTitle({ id: 1, title: '   ' }), '（无标题会话）', '2.27 空白标题给占位（不留点不着的空白行）')
+  eq(convTitle(null), '（无标题会话）', '2.28 null 条目给占位')
 }
 
-// ---- 3) assistant 消息解析（20）----
+// ---- 3) assistant 消息解析（32）----
 {
   const ok = parseSqlTurn(JSON.stringify({
     sql: 'SELECT id FROM users LIMIT 10',
@@ -202,7 +206,7 @@ function yes(cond: boolean, label: string) {
     'SELECT 2', '4.7 多条通过 → 取最近一条')
 }
 
-// ---- 5) 覆盖确认判据（8）----
+// ---- 5) 覆盖确认判据（9）----
 {
   yes(needsOverwriteConfirm('SELECT 1', 'SELECT 2'), '5.1 已有非空 SQL 且不同 → 弹确认')
   yes(!needsOverwriteConfirm('', 'SELECT 2'), '5.2 编辑器空 → 不弹')
@@ -215,7 +219,7 @@ function yes(cond: boolean, label: string) {
   yes(needsOverwriteConfirm('SELECT 2', 'SELECT 2 /* 改 */'), '5.9 注释差异算变化')
 }
 
-// ---- 6) 捕获建议合并（14）----
+// ---- 6) 捕获建议合并（16）----
 {
   const sug = (list: unknown[]) => list
   const p = planCaptureMerge([{ var: 'token' }], sug([{ var: 'user_id', path: '$.rows[0].id' }]))
