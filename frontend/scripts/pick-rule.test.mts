@@ -7,8 +7,11 @@
 //   renderedToSourceOffsets 8 组（含 14 用例 × 4 不变式、8 用例 × 对齐选区往返）
 //   escapeLiteral / deriveSubstringRegex  24 条
 //   truncationBlocksDrag   14 条
-//   escapeRegex / synthRegexFromSelection 55 条（2026-09-30 新增，规格 §5.3）
+//   escapeRegex / synthRegexFromSelection 70 条（2026-09-30 新增规格 §5.3；
+//     其中「DOM 往返」整组 26 条是修缺陷 1 时加的 —— 见那组的头注）
 //   末行打印 `pick-rule：N 条断言`；README 抄同一份数字
+//   ⚠ 真实 `<input>` 往返的那一份在 scripts/pick-rule-dom-roundtrip.test.mts
+//     （要起浏览器，不在 npm test 里，见该文件头注与 README）
 // =========================================================================================
 import {
   toJsonPath, renderedToSourceOffsets, charClassFor, escapeLiteral, deriveSubstringRegex,
@@ -428,10 +431,25 @@ eq(gate(false, 300_002, TREE), false, '显式未传 + 完整树 → 护栏自算
 //                            否则 `"a.c"` 会误命中 `"abc"`（下面钉死这条）。
 // ===========================================================================
 
-// ---- escapeRegex：转义集 = [.*+?^${}()|[\]\\/] ----
+// ---- escapeRegex：转义集 = [.*+?^${}()|[\]\\/] **加** \n \r \t ----
 eq(escapeRegex('a.c'), 'a\\.c', 'escapeRegex 转义点号（不转就会让 "a.c" 误命中 "abc"）')
 eq(escapeRegex('a*b+c?d^e$f{g}h(i)j|k[l]m\\n/o'), 'a\\*b\\+c\\?d\\^e\\$f\\{g\\}h\\(i\\)j\\|k\\[l\\]m\\\\n\\/o',
    'escapeRegex 转义全集')
+// 2026-09-30 缺陷：控制字符必须转成**两个字符**的转义序列（判据在下面「DOM 往返」整组）
+eq(escapeRegex('a\nb'), 'a\\nb', '换行 → 反斜杠 + n（两个字符）')
+eq(escapeRegex('a\rb'), 'a\\rb', '回车 → 反斜杠 + r')
+eq(escapeRegex('a\tb'), 'a\\tb', 'Tab → 反斜杠 + t')
+eq(escapeRegex('\n\r\t').length, 6, '三个控制字符 → 6 个字符（一一对应，无合并无丢失）')
+// 单趟替换的回归：写成「先转元字符、再转控制字符」两趟的话，第二趟会把第一趟
+// 插进去的反斜杠再转一遍（`a<LF>b` 变成 `a\\nb` = 字面反斜杠 + n，语义整个反过来）
+eq(escapeRegex('a\\nb'), 'a\\\\nb', '源码里的反斜杠 + n 仍转义成字面反斜杠 + n（不被当成换行）')
+eq(new RegExp(`(${escapeRegex('a\\nb')})`).test('a\\nb'), true,
+   '反斜杠 + n 的原串不被误当成换行转义（单趟替换的判据）')
+// 转义序列两侧等价（后端 Python re 同义：2026-09-30 实测 `re.search` 命中真 Tab / 真换行）
+{
+  const s = 'a\nb\tc\rd'
+  eq(new RegExp(`(${escapeRegex(s)})`).exec(s)?.[1], s, '控制字符转义后仍能逐字匹配回原串')
+}
 // 刻意**不**转义：引号、空格、连字符、冒号、逗号 —— 它们在正则里本就是字面量，
 // 转义了只是让规则变丑（`"\"" ` 之类），而 `escapeLiteral` 连空格都转是因为
 // 它的消费方是「前缀 + 字符类」的拼接，两处口径不同是有意的。
@@ -498,7 +516,129 @@ eq(synthRegexFromSelection('viewer1').shape, 'literal', '形态标记 = literal'
   eq(new RegExp(r.regex).test(T), true, '跨行字面量能匹配零缩进 T（规格 §3.2 的直接收益）')
   eq(new RegExp(r.regex).test('{\n  "a": 1,\n  "b": 2\n}'), false,
      '同一选区在**带缩进**的文本上匹配不上 —— 这就是 T 必须零缩进的原因')
-  eq(new RegExp(r.regex.replace(/[()\\]/g, ''), 'g').test(T), true, '字面量本体是 T 的子串')
+  // 「字面量本体是 T 的子串」这条改用**恒等映射**直接断言。
+  // 原写法是 `r.regex.replace(/[()\\]/g, '')`（剥掉包裹括号与反斜杠再判子串）——
+  // 它假设字面量本体里没有反斜杠，而控制字符转义恰恰**引入**了反斜杠
+  // （2026-09-30 修缺陷 1 之后这条就红了）。剥反斜杠的代理写法已失效：
+  // 真不变式是「选区本身就是 T 的子串」，而那正是 `PickableBodyBox.deriveDocumentSelection`
+  // 放行推导时判的那一条（`T.includes(sel)`）。直接断言它，并加一条更强的捕获断言。
+  eq(T.includes(sel), true, '字面量本体是 T 的子串（恒等映射，与组件里放行推导的判据同一条）')
+  eq(new RegExp(r.regex, 'g').exec(T)?.[1], sel, '捕获组逐字等于选区本体')
+}
+
+// ============================================================================
+// 缺陷（2026-09-30，严重）：跨行拖选的正则会**静默死**，而闸门是绿的
+//
+// 根因链（每一环当时都验过，不是猜的）：
+//   1. `escapeRegex` 的字符类不含 `\n \r \t` ⇒ 合成正则里有**字面换行**
+//   2. 变量行的正则是 `<el-input>`（底层 `<input>`）。2026-09-30 在 Chromium 实测：
+//      `inp.value = "a\nb"` 读回是 `"ab"`（**换行被剥掉**），
+//      同一串进 `<textarea>` 读回仍是 `"a\nb"`（**只有 `<input>` 会清洗**）
+//   3. 于是「应用」闸跑的是**内存里**那条（没过 DOM）→ 绿灯；
+//      存下 → 重新打开 → 真捕获 **0 命中** → 变量 `null`，无任何报错。
+//
+// 「绿灯 + 规则静默死」比报错更坏：它让人**相信**一条已经死掉的规则。
+// 而跨行拖选正是本次功能的**招牌场景**（跨行选区必然含字面换行）。
+//
+// ### 为什么上面那条跨行单例**是绿的**（这正是本组存在的理由）
+// 它只做 `new RegExp(r.regex).test(T)` —— **没走 DOM 往返**。
+// 纯函数测试钉不住「序列化往返」：内存里的一切都对，只有过一趟 `<input>` 才坏。
+// 所以本组的判据必须是**往返之后**的语义，而不是产出串长什么样。
+//
+// 真实 `<input>` 的往返在 `scripts/pick-rule-dom-roundtrip.test.mts`（那里起真的
+// Chromium）。本组是**纯 node** 的那一份：用 HTML「strip newlines」算法原样
+// 复刻清洗（2026-09-30 在真浏览器逐字符实测过：只有 LF/CR 被删，Tab/FF/VT/
+// NUL/U+001F/U+2028/U+2029 都原样保留），保证 CI 里没有浏览器也能钉住这条。
+// ============================================================================
+/** `<input>` 的 value 清洗：HTML 标准「strip newlines」= 删掉 U+000A / U+000D。 */
+const inputSanitize = (s: string): string => s.replace(/[\n\r]/g, '')
+{
+  // ---- 判据 1：产出串里一个控制字符都不许有（这是「能过 DOM」的必要条件）----
+  for (const [name, sel] of [
+    ['换行', '"a": 1,\n"b": 2'],
+    ['回车', '"a": 1,\r"b": 2'],
+    ['Tab', '"a": 1,\t"b": 2'],
+    ['CRLF', '"a": 1,\r\n"b": 2'],
+  ] as const) {
+    const r = synthRegexFromSelection(sel)
+    eq(/[\n\r\t]/.test(r.regex), false, `含${name}的选区 → 产出正则里没有字面控制字符`)
+  }
+  // 判据 1 的加强版：**任何**含控制字符的选区都过一遍（不只这几个样本）
+  {
+    const dirty = ['\n', '\r', '\t', '\r\n', '\n\n', 'a\tb\rc\nd']
+    let leaked = ''
+    for (const c of dirty) {
+      const r = synthRegexFromSelection(`"k": 1,${c}"b": 2`)
+      if (/[\n\r\t]/.test(r.regex)) leaked = JSON.stringify(c)
+    }
+    eq(leaked, '', '六类含控制字符的选区逐一检查：无一字面控制字符漏出')
+  }
+
+  // ---- 判据 2：过一趟 `<input>` 之后，**用读回的值**仍能匹配原文选区 ----
+  // 这是本组的核心：不是「产出串好不好看」，而是**往返之后语义还在**。
+  //
+  // 语料按控制字符分两类，因为「匹配哪个目标」本来就不同：
+  // - **LF**：规范正文 T 里**真的**有换行（每项一行）→ 目标就是真 T，
+  //   这才是跨行拖选在真实界面上的那条路。
+  // - **CR / CRLF / Tab**：规范正文 T 里**不可能**有（`_render` 恒用 `\n`，
+  //   字符串里的 CR 会被 `json.dumps` 转义成 `\\r` 两个字符）→ 目标只能是
+  //   「含该字符的一段文字」。这里断言的是**等价性**（转义前后都匹配同一段），
+  //   而不是说它能在 T 上命中 —— 那种断言会把「不可能发生的场景」写成承诺。
+  for (const [name, sel, target] of [
+    ['换行', '"a": 1,\n"b": 2', '{\n"a": 1,\n"b": 2\n}'],
+    ['回车', '"a": 1,\r"b": 2', 'X"a": 1,\r"b": 2Y'],
+    ['Tab', '"a": 1,\t"b": 2', 'X"a": 1,\t"b": 2Y'],
+    ['CRLF', '"a": 1,\r\n"b": 2', 'X"a": 1,\r\n"b": 2Y'],
+  ] as const) {
+    const r = synthRegexFromSelection(sel)
+    const viaInput = inputSanitize(r.regex)     // ← 过 `<input>` 读回的 value
+    eq(viaInput, r.regex, `含${name}的选区 → 过 <input> 后 value 原样未被清洗`)
+    eq(new RegExp(r.regex).test(target), true, `含${name}的选区 → 往返前就匹配目标（前置条件）`)
+    eq(new RegExp(viaInput).test(target), true, `含${name}的选区 → 经 <input> 往返后仍匹配同一目标`)
+  }
+  // 判据 2 的加强版：往返之后**抠出来的东西必须还是用户框的那段**
+  {
+    const sel = '"a": 1,\n"b": 2'
+    const T = '{\n"a": 1,\n"b": 2,\n"c": 3\n}'
+    const r = synthRegexFromSelection(sel)
+    const viaInput = inputSanitize(r.regex)
+    eq([...T.matchAll(new RegExp(viaInput, 'g'))].map((m) => m[1]), [sel],
+       '往返后 group(1) 逐字等于用户框的选区（不只是「命中了」）')
+  }
+
+  // ---- 对照组：证明清洗本身是真的会伤人的（否则上面两条是恒真断言）----
+  // 把转义**去掉**的产出（即缺陷本体）过一遍清洗，必须真的失配 ——
+  // 否则上面两条断言在一个不修的世界上也会绿。
+  {
+    const sel = '"a": 1,\n"b": 2'
+    const unfixed = `(${sel})`                       // 缺陷本体：字面换行，不转义
+    const T = '{\n"a": 1,\n"b": 2\n}'
+    eq(new RegExp(unfixed).test(T), true, '对照组·修前：内存里匹配得上（闸因此是绿的）')
+    eq(new RegExp(inputSanitize(unfixed)).test(T), false,
+       '对照组·修后：过 <input> 后失配（这就是「静默死」的确切机制）')
+  }
+
+  // ---- 长度上限仍按「产出的正则」算（转义会让产出变长，必须仍受同一道闸）----
+  {
+    // 全是换行的选段：每个字符转义后变 2 个，产出长度是选段的两倍
+    const sel = '\n'.repeat(MAX_CAPTURE_PATTERN_LEN / 2 - 1)
+    let threw = false
+    let len = 0
+    try { len = synthRegexFromSelection(sel).regex.length } catch { threw = true }
+    eq(threw, false, '全换行选段：产出 8000 字符 → 不抛')
+    eq(len, MAX_CAPTURE_PATTERN_LEN, '全换行选段：产出长度 = 选段 × 2（转义各多一个字符）')
+    threw = false
+    try { synthRegexFromSelection('\n'.repeat(MAX_CAPTURE_PATTERN_LEN / 2)) } catch { threw = true }
+    eq(threw, true, '全换行选段：产出 8002 > 上限 → 抛（不静默截断）')
+  }
+  // ---- 键值对分支的键里含真换行：同样不许漏（PAIR_SEL 的 [^"\\] 能匹配换行）----
+  {
+    const r = synthRegexFromSelection('"a\nb": 1')
+    eq(r.shape, 'pair', '键里含真换行仍走 pair 分支（不是字面量）')
+    eq(/[\n\r\t]/.test(r.regex), false, 'pair 分支的产出里也没有字面控制字符')
+    eq(new RegExp(inputSanitize(r.regex)).test('{"a\nb": 1}'), true,
+       'pair 分支经 <input> 往返后仍命中')
+  }
 }
 // ---- 超长选区：明确报上限，不静默截断 ----
 {

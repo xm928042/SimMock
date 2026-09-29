@@ -453,6 +453,12 @@
                   v-if="testState[r.uid]!.error" type="error" :closable="false"
                   :title="testState[r.uid]!.error" class="cc-err-alert"
                 />
+                <!-- 0 命中的出路说明：灰色，不是红框（2026-09-30 修缺陷 2 的两处模式同色）。
+                     用 `cc-dim` 而不是 `el-alert`：alert 只有 info/warning/success/error
+                     四档，没有一档是「这件事没发生，但你可以改改再试」的灰。 -->
+                <p v-else-if="testState[r.uid]!.hint" class="cc-dim op-var-test-hint">
+                  {{ testState[r.uid]!.hint }}
+                </p>
                 <body-preview-box
                   v-else-if="testState[r.uid]!.values.length"
                   :text="testText(testState[r.uid]!.values)" format="auto" max-height="180px"
@@ -679,7 +685,7 @@ import {
   type FormCaptureRule,
 } from '@/utils/opCaptureRules'
 import {
-  applyGateOpen, canonicalTextFromSource, dragTarget, matchDocument,
+  applyGateOpen, canonicalTextFromSource, dragTarget, matchDocument, ruleTestNote,
   type DerivedTestRequest, type DerivedTestResult, type DragTargetKind,
 } from '@/utils/captureTargets'
 import {
@@ -1351,6 +1357,14 @@ interface RuleTestState {
   shown: boolean
   values: unknown[]
   error: string
+  /**
+   * 灰色出条文案，**只**给「测过了、零命中」用（2026-09-30 修缺陷 2）。
+   *
+   * 为什么不能塞进 `error`：那会让 0 命中显示成**红色「求值失败」**，而「有 path」
+   * 那条分支的 0 命中显示**灰色「无命中」** —— 同一件事实、两种颜色，用户会以为
+   * 「只填正则这条路坏了」。判据与两分支的接线在 `captureTargets.ruleTestNote`。
+   */
+  hint: string
   path: string
   regex: string
 }
@@ -1393,7 +1407,12 @@ function evaluateOnDocument(regex: string): DerivedTestResult {
   const r = matchDocument(T, regex)
   if (!r.ok) return { ok: false, hits: 0, message: r.reason }
   if (!r.values.length) {
-    return { ok: false, hits: 0, message: '在这段正文上零命中（0 个）；换个框选范围或手写正则', values: [] }
+    // `zeroHit` 显式标出「测过了、零命中」：**不是**故障（2026-09-30 修缺陷 2）。
+    // `ok` 仍是 false —— 应用闸必须继续关着，零命中的规则落库后每次捕获都是 null。
+    return {
+      ok: false, hits: 0, zeroHit: true, values: [],
+      message: '在这段正文上零命中（0 个）；换个框选范围或手写正则',
+    }
   }
   return { ok: true, hits: r.values.length, message: `在这段正文上命中 ${r.values.length} 个`, values: r.values }
 }
@@ -1427,6 +1446,9 @@ async function testDerived(req: DerivedTestRequest): Promise<DerivedTestResult> 
     return {
       ok: values.length > 0,
       hits: values.length,
+      // 零命中标 `zeroHit`：与「只填正则」那条同口径（2026-09-30 修缺陷 2）。
+      // `ok:false` 依旧关着应用闸。
+      zeroHit: values.length === 0,
       message: values.length ? `命中 ${values.length} 个` : '零命中（0 个）；换个框选范围或手写正则',
       values,
     }
@@ -1457,9 +1479,10 @@ async function onTestRule(i: number) {
   // ---- 只填正则：本地在预览那段 T 上求值（不发给后端，见 evaluateOnDocument）----
   if (!path) {
     const out = evaluateOnDocument(regex)
+    const note = ruleTestNote(out)
     testState.value[uid] = {
-      loading: false, shown: true, values: out.ok ? (out.values ?? []) : [],
-      error: out.ok ? '' : out.message, path: '', regex,
+      loading: false, shown: true, values: note.values, error: note.error,
+      hint: note.hint, path: '', regex,
     }
     return
   }
@@ -1475,7 +1498,7 @@ async function onTestRule(i: number) {
     return
   }
   const prev = testState.value[uid] || {
-    loading: false, shown: false, values: [], error: '', path: '', regex: '',
+    loading: false, shown: false, values: [], error: '', hint: '', path: '', regex: '',
   }
   testState.value[uid] = { ...prev, loading: true, shown: true, path, regex }
   try {
@@ -1483,16 +1506,26 @@ async function onTestRule(i: number) {
     // 真正捕获时正则不匹配 —— 比报错更坏，因为它让人相信了一条错规则
     const { data } = await testJsonPath(props.projectId, sample, path, regex)
     if (seq !== testSeq) return   // 样例已换（clearRun）：这份结论度量的是上一个样例
+    // 走同一个 ruleTestNote：0 命中 → 灰色「无命中」，与只填正则那条同口径
+    const note = ruleTestNote({
+      ok: (data.values ?? []).length > 0,
+      hits: (data.values ?? []).length,
+      zeroHit: (data.values ?? []).length === 0,
+      message: (data.values ?? []).length
+        ? `命中 ${(data.values ?? []).length} 个`
+        : '零命中（0 个）；换个框选范围或手写正则',
+      values: data.values ?? [],
+    })
     testState.value[uid] = {
       ...testState.value[uid],
-      loading: false, shown: true, values: data.values ?? [], error: '',
+      loading: false, shown: true, values: note.values, error: note.error, hint: note.hint,
     }
   } catch (e: any) {
     // 原来这里没有 catch：400 被静默吞成 unhandled rejection（结果不更新、无提示）
     if (seq !== testSeq) return
     testState.value[uid] = {
       ...testState.value[uid], loading: false,
-      values: [], error: errText(e, '求值失败'),
+      values: [], error: errText(e, '求值失败'), hint: '',
     }
   }
 }
@@ -2699,5 +2732,10 @@ watch(() => opForm.value.op_type, (type, old) => {
   align-items: center;
   gap: 6px;
   margin: 0 0 4px;
+}
+/* 0 命中的出路说明（2026-09-30 修缺陷 2）。刻意不套红框：它是「没匹配上」这个
+   **结果**的说明，不是「求值失败」这个**故障**。 */
+.op-var-test-hint {
+  margin: 0;
 }
 </style>

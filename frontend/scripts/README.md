@@ -17,6 +17,8 @@ CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
 
 **第 11 个脚本 `canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，
 `npm test` 必须保持纯 node 不联网）—— 跑法与理由见文末那一节。
+**第 12 个 `pick-rule-dom-roundtrip.test.mts` 同样不在 `npm test` 里**（它要起真浏览器，
+理由见文末最后一节）。
 
 ### 逐个跑法（以下十条都已实跑验证，退出码 0）
 
@@ -49,9 +51,10 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 
 预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`全部通过（matchOps：…）`
 与 `全部通过（<脚本名>：N 条断言）`，退出码都 0。当前基线（node v24，**2026-09-30 重数**）
-**31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 + pick-rule 136 +
-capture-targets 59 + json-tree-pickable 34 + sql-format 58 + op-capture-rules 88 +
-ai-sql-panel 128 + error-text 89 = **857 条**。
+**31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 + pick-rule 170 +
+capture-targets 94 + json-tree-pickable 34 + sql-format 58 + op-capture-rules 88 +
+ai-sql-panel 128 + error-text 89 = **826 条**（2026-09-30 修两个缺陷时从 757 涨上来：
+pick-rule 136→170、capture-targets 59→94）。
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
 （各自记着逐条断言清单，改代码时一定会看到的地方）。
 
@@ -105,6 +108,37 @@ cd frontend && npm run test:canonical-gate     # 或 node --experimental-strip-t
 > `register("./scripts/…")` 这个相对路径**无法再解析**。
 > 改用 `register-guard-hook.mjs`：它用 `import.meta.url` 定位同目录的钩子文件，
 > 于是 `--import` 只接一个干净的相对路径。
+
+## `pick-rule-dom-roundtrip.test.mts`：唯一一条**要起真浏览器**的门禁
+
+```bash
+cd frontend && npm run test:dom-roundtrip
+# 或 node --experimental-strip-types scripts/pick-rule-dom-roundtrip.test.mts
+```
+
+它钉的是**合成正则能不能活着穿过 `<input>`**（2026-09-30 修的缺陷 1：跨行拖选
+合成出的正则在内存里匹配得上 → 「应用」闸绿灯 → 存库那条却因为 `<input>` 的
+value 清洗（HTML「strip newlines」删掉 U+000A/U+000D）掉了换行 → 真捕获 0 命中、
+变量 `null`，**无任何报错**）。
+
+**为什么纯函数断言钉不住它**：`pick-rule.test.mts` 里原来那条跨行单例是**绿的**，
+因为它只做 `new RegExp(r.regex).test(T)` —— **没走 DOM 往返**。纯函数测试钉不住
+「序列化往返」：内存里的一切都对，只有过一趟 `<input>` 才坏。所以本脚本起**真的
+Chromium**、用**真的 `<input>`**，并用 `<textarea>` 做对照（缺陷的另一半正在于
+「只有 `<input>` 会清洗」）。
+
+- 第 1 组是**环境自证**：先证明这个环境里的 `<input>` 真的会剥换行、`textarea` 不会。
+  没有这一组，后面的断言在一个不修的世界上也可能恒绿。
+- 第 3 组是**缺陷本体的对照**：把不转义的产出原样过一遍 `<input>`，**必须真的失配**
+  —— 这样第 2 组才不是恒真断言。
+
+**为什么不在 `npm test` 上**：与 `canonical-fixed-point` 同一处置 —— CI 的 frontend
+job 只 `npm ci`，**不跑 `npx playwright install`**，把一条要起浏览器的脚本塞进去会让
+所有其他人的 `npm test` 在 CI 上全红。playwright 是既有 devDependency，本仓的
+`json-tree-pickable.test.mts` 已经用它做过浏览器级实测，所以不新增依赖。
+
+**起不来就退出码 2，不跳过** —— 静默跳过的门禁等于没有门禁。
+需要 `npx playwright install chromium`。
 
 ## node 版本要求
 

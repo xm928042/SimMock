@@ -117,8 +117,11 @@ export function renderedToSourceOffsets(rendered: string, original: string): num
  */
 export const MAX_CAPTURE_PATTERN_LEN = 8_000
 
+/** 控制字符 → **正则转义序列**（反斜杠 + 字母，两个字符）。 */
+const CTRL_ESC: Record<string, string> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' }
+
 /**
- * 转义成正则**字面量**。转义集 = `[.*+?^${}()|[\]\\/]`。
+ * 转义成正则**字面量**。转义集 = `[.*+?^${}()|[\]\\/]` **加** `\n` `\r` `\t`。
  *
  * 与 `escapeLiteral` 的差别是**有意的**，别顺手统一：
  * - `escapeLiteral` 额外转义空格：它的消费方是「前缀 + 字符类」拼接，前缀里
@@ -128,9 +131,39 @@ export const MAX_CAPTURE_PATTERN_LEN = 8_000
  *
  * 点号必须转：不转的话键名 `"a.c"` 的正则会命中 `{"abc": ...}`，
  * 于是「取 a.c 这个 key 的值」静默取成了 abc 的值（`pick-rule.test.mts` 钉着）。
+ *
+ * ### 为什么 `\n` `\r` `\t` 也必须转（2026-09-30 实测的静默死）
+ *
+ * 产出物要经过**变量行的 `<el-input>`**（底层 `<input>`）落到用户手里、再存库。
+ * 而 `<input>` 的 value 清洗算法（HTML 标准「strip newlines」）会**删掉**
+ * U+000A / U+000D —— 2026-09-30 在 Chromium 实测：`inp.value = "a\nb"` 读回是
+ * `"ab"`，同一串进 `<textarea>` 读回仍是 `"a\nb"`（**只有 `<input>` 会清洗**）。
+ * 同一轮实测里 Tab / FF / VT / NUL / U+001F / U+2028 / U+2029 **都原样保留**，
+ * 即被清洗的只有 LF 与 CR 两个。
+ *
+ * 于是合成正则里的**字面换行**在过了一趟 DOM 之后消失：
+ *   - 内存里那条规则匹配 1 个 → 「应用」闸**绿灯**（闸跑的是内存里的串，从没过 DOM）
+ *   - 存下 → 重新打开 → 真捕获 0 命中 → 变量 `null`，**无任何报错**
+ * 症状是「绿灯 + 规则静默死」，比报错更坏：它让人**相信**一条已经死掉的规则。
+ * 而这恰好是跨行拖选这个招牌场景（跨行选区必然含字面换行）。
+ *
+ * `\t` 一起转是**顺带的等价加固**，不是为了躲 `<input>`（实测它不清 Tab）：转义
+ * 序列在 JS 与后端 Python `re` 两侧都等价于原字符（`re` 实测 `\(a\tb\)` 命中
+ * 真 Tab），而消费方还有 `.trim()`（`onTestRule` 的 `regex.trim()`）这类会动空白
+ * 的代码。三个一起转的代价是零，漏掉 LF/CR 的代价是一条静默死的招牌规则。
+ *
+ * 转成 `\` + 字母两个字符后：过 `<input>` 不被清洗，**语义完全等价**，
+ * 落库的正则还顺带可读。断言与判别力自证在 `scripts/pick-rule.test.mts`，
+ * 真实 `<input>` 往返在 `scripts/pick-rule-dom-roundtrip.test.mts`。
+ *
+ * **单趟替换**（回调而不是两次 replace）：先转元字符再转控制字符的话，
+ * 第二趟会把第一趟插进去的反斜杠再转一遍（`\n` 变成 `\\n` = 字面反斜杠 + n）。
  */
 export function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+  return s.replace(
+    /[.*+?^${}()|[\]\\/\n\r\t]/g,
+    (c) => CTRL_ESC[c] ?? `\\${c}`,
+  )
 }
 
 /** 合成结果：一条正则 + 它是**怎么**合成的（界面上要如实告诉用户「猜的」）。 */

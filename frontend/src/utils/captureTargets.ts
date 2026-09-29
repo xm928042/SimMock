@@ -214,4 +214,50 @@ export interface DerivedTestResult {
    * 而那条判定在组件之外（宿主），组件手上只有这一个结论对象。
    */
   hits: number
+  /**
+   * 这条结论是「**测过了，零命中**」，而不是「没测成 / 出错了」（2026-09-30 修缺陷 2）。
+   *
+   * 0 命中的 `ok` **仍然是 false** —— 它必须继续关着应用闸（`applyGateOpen`），
+   * 零命中的规则落库后每次捕获都产出 `null`。所以光看 `ok` 分不开
+   * 「这条正则抓不到东西」（**结果**）与「正则语法错 / 正文被截断 / 求值器报错」
+   * （**故障**），而这两件事在界面上必须**不同色**。
+   *
+   * 缺省（undefined）= 故障。`hits` 也是 0，所以判据必须落在这个显式标记上，
+   * 不能靠「有没有 values 数组」这种能从别处漏出来的形状差别。
+   */
+  zeroHit?: boolean
+}
+
+/** 变量表一行「测试」结论的**呈现**（组件只渲染，不再判）。 */
+export interface RuleTestNote {
+  /** 非空 ⇒ 红色「求值失败」+ 红框。空 ⇒ 走命中/无命中那两条中性分支。 */
+  error: string
+  /** 非空 ⇒ 灰色出条文案（只给 0 命中用：它是出路说明，不是报错）。 */
+  hint: string
+  /** 命中值（0 命中恒为空数组）。 */
+  values: unknown[]
+}
+
+/**
+ * 测试结论 → note 条的呈现（2026-09-30 修缺陷 2：0 命中在两种模式下必须同色）。
+ *
+ * ### 缺陷本体
+ * 修复前 `onTestRule` 的**只填正则**分支把「0 命中」的 message 塞进 `error`，
+ * 于是界面显示**红色「求值失败」**；而**有 path** 分支的 0 命中 `error` 是空串，
+ * 显示**灰色「无命中」**。同一件事实、两种颜色 ⇒ 用户会以为「只填正则这条路坏了」。
+ * 更糟的是它与缺陷 1 同源：绿色的「应用」闸 + 红色的「求值失败」，用户看到的
+ * 是一句**关于工具的**指控，而真相是「你框的那段没匹配上」。
+ *
+ * ### 修法
+ * 判据只有一处（`r.zeroHit`），两种模式走同一条：0 命中 ⇒ `error` 空 + `hint` 有值
+ * ⇒ 灰色「无命中」；真故障 ⇒ `error` 有值 ⇒ 红色。`hint` 保留「换个框选范围或
+ * 手写正则」这句出路说明 —— 丢掉它的话用户只剩一个没有下文的灰色标签。
+ *
+ * 之所以抽成纯函数而不是在模板上写 `error ? ... : ...`：判据必须**只有一处**
+ * （与 `applyGateOpen` 同一理由），而组件层挂不了 CI 测试。`BankOpDialog` 只调它。
+ */
+export function ruleTestNote(r: DerivedTestResult): RuleTestNote {
+  if (r.ok) return { error: '', hint: '', values: r.values ?? [] }
+  if (r.zeroHit) return { error: '', hint: r.message, values: [] }
+  return { error: r.message || '求值失败', hint: '', values: [] }
 }

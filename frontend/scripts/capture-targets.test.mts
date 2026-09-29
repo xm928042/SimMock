@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs'
 
 import {
-  dragTarget, canonicalTextFromSource, matchDocument, applyGateOpen,
+  dragTarget, canonicalTextFromSource, matchDocument, applyGateOpen, ruleTestNote,
   type DragTargetKind,
 } from '../src/utils/captureTargets.ts'
 import { synthRegexFromSelection } from '../src/utils/pickRule.ts'
@@ -135,6 +135,112 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   const g = { tested: true, ok: true }
   eq(applyGateOpen(g), applyGateOpen({ tested: true, ok: true }), '判据可复算（纯函数）')
   eq(Object.keys(g).sort(), ['ok', 'tested'], '闸门状态就两个字段，别加第三个来稀释判据')
+}
+
+// ============================================================================
+// ruleTestNote：测试结论 → note 条的呈现（2026-09-30 修缺陷 2）
+//
+// 缺陷本体：`onTestRule` 的**只填正则**分支把「0 命中」的 message 塞进 `error`
+// ⇒ 界面显示**红色「求值失败」**；而**有 path** 分支的 0 命中 `error` 是空串
+// ⇒ 显示**灰色「无命中」**。同一件事实、两种颜色，用户会以为只填正则这条路坏了。
+//
+// 最强的一条判据不是「每种情况各返回什么」，而是**两种模式的 0 命中必须同色** —
+// 那正是缺陷本身。下面第一组就是这么写的。
+// ============================================================================
+{
+  // ---- 判据本体：0 命中在两种模式下必须落到**同一条**中性分支 ----
+  // 文案存在局部变量里而不是从返回值上取 —— `RuleTestNote` **没有** `message`
+  // 字段（它只带 error/hint/values），从返回值上取会取到 undefined。
+  const DOC_ZERO_MSG = '在这段正文上零命中（0 个）；换个框选范围或手写正则'
+  const VAL_ZERO_MSG = '零命中（0 个）；换个框选范围或手写正则'
+  const docZero = ruleTestNote({ ok: false, hits: 0, zeroHit: true, message: DOC_ZERO_MSG })
+  const valZero = ruleTestNote({ ok: false, hits: 0, zeroHit: true, message: VAL_ZERO_MSG })
+  eq(docZero.error === '', true, '只填正则·0 命中 → 不是 error（修前是，于是显示红「求值失败」）')
+  eq(valZero.error === '', true, '有 path·0 命中 → 不是 error')
+  eq(docZero.error, valZero.error, '★ 两种模式的 0 命中 error 同为「空」（缺陷 2 的本体）')
+  eq(docZero.values, [], '0 命中 → values 为空数组（模板据此走灰色「无命中」）')
+  eq(valZero.values, [], '有 path 的 0 命中 → values 同样为空数组')
+  // 出路说明不能跟着 0 命中一起丢：丢掉的话用户只剩一个没有下文的灰标签
+  eq(/换个框选范围|手写正则/.test(docZero.hint), true, '0 命中 → hint 保留出路说明')
+  eq(docZero.hint, DOC_ZERO_MSG, '0 命中的 hint 就是那句 message（一句话不写两遍）')
+  eq(valZero.hint, VAL_ZERO_MSG, '有 path 的 0 命中同样给 hint（两模式同口径）')
+  // 0 命中**不能**变成 ok：应用闸必须继续关着（规则落库后每次捕获都是 null）
+  eq(docZero.values.length > 0, false, '0 命中不给值（应用闸仍关着）')
+
+  // ---- 真故障仍必须是红色：这条不许被「统一口径」顺手一起变灰 ----
+  for (const [name, r] of [
+    ['正则语法错', { ok: false, hits: 0, message: '这条推导出来的正则语法不对，请检查括号、方括号、量词与分组名' }],
+    ['正文截断', { ok: false, hits: 0, message: '正文已截断（预览只有前 200KB），在截断视图上求值给出的命中数不可信；请调小行数上限或改写正则' }],
+    ['非 JSON', { ok: false, hits: 0, message: '这段正文不是 JSON，只填正则的规则跑在规范 JSON 正文上；请改用 JSONPath' }],
+    ['空正则', { ok: false, hits: 0, message: '这条推导出来的正则是空的，没法用' }],
+  ] as const) {
+    const n = ruleTestNote(r)
+    eq(n.error, r.message, `${name} → 红色「求值失败」+ 原 message（不是故障就不该变灰）`)
+    eq(n.hint, '', `${name} → 不给 hint（那是 0 命中专用的出路说明）`)
+    eq(n.values, [], `${name} → values 为空`)
+  }
+  // **不带 zeroHit 标记**的一律算故障：判据必须落在这个显式标记上，
+  // 不能靠「有没有 values 数组」这种能从别处漏出来的形状差别
+  eq(ruleTestNote({ ok: false, hits: 0, values: [], message: '零命中' }).error, '零命中',
+     '没标 zeroHit 的 0 命中形状 → 按故障处理（缺省即故障，宁可严格）')
+
+  // ---- 命中：三档（1 个 / 多个）都不该出现 error 或 hint ----
+  {
+    const one = ruleTestNote({ ok: true, hits: 1, message: '命中 1 个', values: ['a'] })
+    eq([one.error, one.hint, one.values], ['', '', ['a']], '命中 1 个 → 无 error 无 hint，值原样')
+    const many = ruleTestNote({ ok: true, hits: 3, message: '命中 3 个', values: ['a', 'b', 'c'] })
+    eq([many.error, many.hint, many.values], ['', '', ['a', 'b', 'c']], '命中多个 → 同上')
+    // 命中但没带 values（宿主省略了）→ 空数组而不是崩
+    eq(ruleTestNote({ ok: true, hits: 1, message: '命中 1 个' }).values, [], '命中但不带 values → 空数组（不抛）')
+  }
+  // ---- message 为空的故障也有话可说，不能给用户一个空红框 ----
+  eq(ruleTestNote({ ok: false, hits: 0 }).error, '求值失败', '故障且 message 为空 → 兜底「求值失败」而不是空红框')
+  // ---- 0 命中且 message 为空：仍走灰色（zeroHit 优先于 message 有无）----
+  {
+    const n = ruleTestNote({ ok: false, hits: 0, zeroHit: true })
+    eq(n.error, '', 'zeroHit 且 message 为空 → 仍是灰色（不因缺文案翻成红色）')
+  }
+}
+
+// ============================================================================
+// 接线护栏（**源码级**）：证明组件真的调了 ruleTestNote（否则上面全是死代码断言）
+// 纯函数断言钉不住「有人调用」—— 与本文件下方那组同一处置，理由见那里的注释。
+// ============================================================================
+{
+  const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const dlg = read('src/components/workbench/BankOpDialog.vue')
+  const body = (src: string, from: string, to?: string) => {
+    const i = src.indexOf(from)
+    if (i < 0) return ''
+    const j = to ? src.indexOf(to, i) : -1
+    return src.slice(i, j < 0 ? undefined : j)
+  }
+  const onTest = body(dlg, 'async function onTestRule', 'function hideTest')
+  const has = (hay: string, needle: string, label: string) => {
+    if (hay.includes(needle)) ok(label)
+    else bad(label, `源码里找不到：${JSON.stringify(needle)}`)
+  }
+  // 两条分支都走 ruleTestNote：任何一条绕过它，0 命中的颜色就又不一致了
+  eq((onTest.match(/ruleTestNote\(/g) ?? []).length, 2,
+     'onTestRule 的两条分支（只填正则 / 有 path）都调 ruleTestNote')
+  has(onTest, 'zeroHit:', 'onTestRule 显式标 zeroHit（0 命中不是故障）')
+  // 修前那行是 `error: out.ok ? \'\' : out.message` —— 它把 0 命中塞进 error
+  const stillOld = onTest.includes("error: out.ok ? '' : out.message")
+  if (stillOld) bad('onTestRule 仍把 0 命中的 message 塞进 error（修前那行回来了）')
+  else ok('修前那行 `error: out.ok ? ... : out.message` 已不在（0 命中不再进 error）')
+  // evaluateOnDocument 的 0 命中分支必须带 zeroHit
+  has(body(dlg, 'function evaluateOnDocument', 'async function testDerived'), 'zeroHit: true',
+     'evaluateOnDocument 的 0 命中分支标了 zeroHit')
+  // 模板：hint 用中性样式而不是红框
+  has(body(dlg, 'v-else-if="testState[r.uid]!.hint"'), 'cc-dim op-var-test-hint',
+     '模板把 0 命中的出路说明渲染成灰色（cc-dim），不是红框（el-alert type=error）')
+  // ---- 存量形态不许被顺手改掉：只读/加载中/异常三条老分支仍照旧 ----
+  // 只读短路在 `testDerived` 里（不是 `onTestRule`）—— 判据得落在对的函数体上，
+  // 否则这条断言会因为找错地方而恒红，把真的回归淹没掉
+  has(body(dlg, 'async function testDerived', 'async function onTestRule'), '只读模式下不能测试',
+     '只读模式的短路仍在（testDerived 里）')
+  has(onTest, "values: [], error: errText(e, '求值失败')", 'catch 分支仍是红色 error（真故障）')
+  has(onTest, 'loading: true, shown: true, path, regex', '加载态仍只置 loading，不预判 error')
 }
 
 // ============================================================================
