@@ -330,126 +330,137 @@
         </el-form-item>
       </template>
 
-      <!-- 变量表：点值回填的落点。活动行是承重概念，必须有键盘路径（上下方向键）。 -->
-      <div class="op-vars">
-        <div class="db-section-title">
-          变量
-          <span class="db-hint">在上面的结果预览里点一个值，它会填进高亮的那一行</span>
-          <el-button v-if="!readonly" size="small" class="op-add-var" @click="addRule()">
-            <el-icon><plus /></el-icon>新增变量
-          </el-button>
-        </div>
-        <div class="op-var-table" role="grid" aria-label="变量表">
-          <div class="op-var-head" role="row">
-            <span role="columnheader">变量名</span>
-            <span role="columnheader">路径</span>
-            <span role="columnheader">正则</span>
-            <span role="columnheader">填到…</span>
-            <span role="columnheader">操作</span>
-          </div>
-          <!-- aria-label 是**行**的：role 族（grid/row/cell）只给读屏结构，不给名字，
-               不写的话焦点落在行上只会念「row」—— 与它承载的信息（这是第几行变量）
-               完全无关。行的可及名是「第 N 行变量」，不塞变量名：名字是行内输入框的
-               内容，会逐字变，让容器名跟着变只会多念一次还没输完的东西。 -->
-          <div
-            v-for="(r, i) in opForm.captureRules" :key="r.uid"
-            class="op-var-row" role="row"
-            :class="{ 'is-active': i === activeRule }"
-            :aria-label="`第 ${i + 1} 行变量`"
-            :aria-selected="i === activeRule" tabindex="0"
-            :ref="(el) => setRowEl(i, el as HTMLElement | null)"
-            @click="activeRule = i"
-            @keydown="onRowKeydown($event, i)"
-          >
-            <span class="op-var-cell op-var-name" role="cell">
-              <span v-if="i === activeRule" class="op-var-caret" aria-hidden="true">▶</span>
-              <el-input
-                v-model="r.var" size="small" :readonly="readonly"
-                placeholder="裸名进 bank，global. 写回项目"
-              />
-            </span>
-            <span class="op-var-cell op-var-path" role="cell">
-              <el-input
-                v-model="r.path" size="small" :readonly="readonly"
-                placeholder="JSONPath，如 $.rows[0].id"
-              />
-            </span>
-            <span v-if="showRegex(i)" class="op-var-cell op-var-regex" role="cell">
-              <el-input
-                v-model="r.regex" size="small" :readonly="readonly"
-                placeholder="可选：从值里再抠一段"
-              />
-            </span>
-            <span v-else class="op-var-cell op-var-regex is-empty" role="cell">
-              <button
-                v-if="!readonly" type="button" class="cc-link" @click.stop="revealRegex(r.uid)"
-                title="这个变量需要一个正则（例如从 Bearer eyJ... 里只取 JWT 本体）"
-              >＋正则</button>
-            </span>
-            <!-- 「填到…」= 回填目标行（规格 §4.3 的兜底：不点行也能指定落点）。
-                 它显示的是**全局**活动行，所以每行显示同一个值 —— 看着冗余，
-                 但它是给键盘用户的显式入口（点行是纯鼠标交互，零键盘路径）。
-                 改它 = 切活动行。
+      <!-- 变量表：点值回填的落点。活动行是承重概念，必须有键盘路径（上下方向键）。
 
-                 **activeRule = -1 时不能把 -1 直接喂给 el-select**：那是个内部哨兵值，
-                 没有对应的 option，Element Plus 会把原始值当未匹配的回显文本渲染出来
-                 —— 用户在框里看到字面的「-1」（实测）。所以 -1 一律传 undefined 走
-                 placeholder，并把「点值会新建一行」写进去：那一刻框里是空的正是原因，
-                 不说明白就成了一个看着像坏了的控件。 -->
-            <span class="op-var-cell op-var-fill" role="cell">
-              <el-select
-                :model-value="activeRule >= 0 ? activeRule : undefined"
-                :placeholder="FILL_PLACEHOLDER"
-                size="small" :disabled="readonly" @click.stop
-                @update:model-value="setActiveRule"
-              >
-                <el-option v-for="(x, j) in opForm.captureRules" :key="x.uid" :value="j"
-                  :label="x.var?.trim() || `第 ${j + 1} 行`" />
-              </el-select>
-            </span>
-            <span class="op-var-cell op-var-ops" role="cell">
-              <el-tooltip :content="testTip" placement="top">
-                <span>
-                  <el-button
-                    size="small" :loading="testState[r.uid]?.loading" :disabled="readonly || !canTest"
-                    @click.stop="onTestRule(i)"
-                  >测试</el-button>
-                </span>
-              </el-tooltip>
-              <el-button v-if="!readonly" size="small" text type="danger" @click.stop="removeRule(i)">
-                <el-icon><delete /></el-icon>
-              </el-button>
-            </span>
-            <div v-if="testState[r.uid]?.shown" class="op-var-test">
-              <p class="op-var-test-head">
-                <el-tag
-                  v-if="testState[r.uid]!.error" size="small" type="danger"
-                >求值失败</el-tag>
-                <el-tag
-                  v-else-if="!testState[r.uid]!.values.length" size="small" type="info"
-                >无命中</el-tag>
-                <el-tag
-                  v-else-if="testState[r.uid]!.values.length === 1" size="small" type="success"
-                >命中 1 个</el-tag>
-                <el-tag v-else size="small" type="warning">命中 {{ testState[r.uid]!.values.length }} 个</el-tag>
-                <span class="cc-dim">{{ testState[r.uid]!.path }}{{ testState[r.uid]!.regex ? ` + ${testState[r.uid]!.regex}` : '' }}</span>
-                <button type="button" class="cc-link" @click.stop="hideTest(r.uid)">收起</button>
-              </p>
-              <el-alert
-                v-if="testState[r.uid]!.error" type="error" :closable="false"
-                :title="testState[r.uid]!.error" class="cc-err-alert"
-              />
-              <body-preview-box
-                v-else-if="testState[r.uid]!.values.length"
-                :text="testText(testState[r.uid]!.values)" format="auto" max-height="180px"
-              />
+           包在 el-form-item 里（label 留空）而不是裸 div：裸 div 会被 el-form 当成
+           无标签槽的子元素，整块从 x=form 左边界起排，比上面所有表单项的内容列
+           整整左探一个 label-width，看上去就是「歪的」。Element Plus 对
+           「无 label 无 label slot」的 form-item 会把表单的 label-width 写进
+           .el-form-item__content 的 margin-left（form-item 源码里那一行
+           `if (!props.label && !slots.label) return { marginLeft: labelWidth }`），
+           所以它跟着 :59 的 label-width 走，不是写死的数字；顺带白拿
+           .el-form-item 的 margin-bottom:18px，表格底边不再贴着「超时(ms)」。 -->
+      <el-form-item>
+        <div class="op-vars">
+          <div class="db-section-title">
+            变量
+            <span class="db-hint">在上面的结果预览里点一个值，它会填进高亮的那一行</span>
+            <el-button v-if="!readonly" size="small" class="op-add-var" @click="addRule()">
+              <el-icon><plus /></el-icon>新增变量
+            </el-button>
+          </div>
+          <div class="op-var-table" role="grid" aria-label="变量表">
+            <div class="op-var-head" role="row">
+              <span role="columnheader">变量名</span>
+              <span role="columnheader">路径</span>
+              <span role="columnheader">正则</span>
+              <span role="columnheader">填到…</span>
+              <span role="columnheader">操作</span>
+            </div>
+            <!-- aria-label 是**行**的：role 族（grid/row/cell）只给读屏结构，不给名字，
+                 不写的话焦点落在行上只会念「row」—— 与它承载的信息（这是第几行变量）
+                 完全无关。行的可及名是「第 N 行变量」，不塞变量名：名字是行内输入框的
+                 内容，会逐字变，让容器名跟着变只会多念一次还没输完的东西。 -->
+            <div
+              v-for="(r, i) in opForm.captureRules" :key="r.uid"
+              class="op-var-row" role="row"
+              :class="{ 'is-active': i === activeRule }"
+              :aria-label="`第 ${i + 1} 行变量`"
+              :aria-selected="i === activeRule" tabindex="0"
+              :ref="(el) => setRowEl(i, el as HTMLElement | null)"
+              @click="activeRule = i"
+              @keydown="onRowKeydown($event, i)"
+            >
+              <span class="op-var-cell op-var-name" role="cell">
+                <span v-if="i === activeRule" class="op-var-caret" aria-hidden="true">▶</span>
+                <el-input
+                  v-model="r.var" size="small" :readonly="readonly"
+                  placeholder="裸名进 bank，global. 写回项目"
+                />
+              </span>
+              <span class="op-var-cell op-var-path" role="cell">
+                <el-input
+                  v-model="r.path" size="small" :readonly="readonly"
+                  placeholder="JSONPath，如 $.rows[0].id"
+                />
+              </span>
+              <span v-if="showRegex(i)" class="op-var-cell op-var-regex" role="cell">
+                <el-input
+                  v-model="r.regex" size="small" :readonly="readonly"
+                  placeholder="可选：从值里再抠一段"
+                />
+              </span>
+              <span v-else class="op-var-cell op-var-regex is-empty" role="cell">
+                <button
+                  v-if="!readonly" type="button" class="cc-link" @click.stop="revealRegex(r.uid)"
+                  title="这个变量需要一个正则（例如从 Bearer eyJ... 里只取 JWT 本体）"
+                >＋正则</button>
+              </span>
+              <!-- 「填到…」= 回填目标行（规格 §4.3 的兜底：不点行也能指定落点）。
+                   它显示的是**全局**活动行，所以每行显示同一个值 —— 看着冗余，
+                   但它是给键盘用户的显式入口（点行是纯鼠标交互，零键盘路径）。
+                   改它 = 切活动行。
+
+                   **activeRule = -1 时不能把 -1 直接喂给 el-select**：那是个内部哨兵值，
+                   没有对应的 option，Element Plus 会把原始值当未匹配的回显文本渲染出来
+                   —— 用户在框里看到字面的「-1」（实测）。所以 -1 一律传 undefined 走
+                   placeholder，并把「点值会新建一行」写进去：那一刻框里是空的正是原因，
+                   不说明白就成了一个看着像坏了的控件。 -->
+              <span class="op-var-cell op-var-fill" role="cell">
+                <el-select
+                  :model-value="activeRule >= 0 ? activeRule : undefined"
+                  :placeholder="FILL_PLACEHOLDER"
+                  size="small" :disabled="readonly" @click.stop
+                  @update:model-value="setActiveRule"
+                >
+                  <el-option v-for="(x, j) in opForm.captureRules" :key="x.uid" :value="j"
+                    :label="x.var?.trim() || `第 ${j + 1} 行`" />
+                </el-select>
+              </span>
+              <span class="op-var-cell op-var-ops" role="cell">
+                <el-tooltip :content="testTip" placement="top">
+                  <span>
+                    <el-button
+                      size="small" :loading="testState[r.uid]?.loading" :disabled="readonly || !canTest"
+                      @click.stop="onTestRule(i)"
+                    >测试</el-button>
+                  </span>
+                </el-tooltip>
+                <el-button v-if="!readonly" size="small" text type="danger" @click.stop="removeRule(i)">
+                  <el-icon><delete /></el-icon>
+                </el-button>
+              </span>
+              <div v-if="testState[r.uid]?.shown" class="op-var-test">
+                <p class="op-var-test-head">
+                  <el-tag
+                    v-if="testState[r.uid]!.error" size="small" type="danger"
+                  >求值失败</el-tag>
+                  <el-tag
+                    v-else-if="!testState[r.uid]!.values.length" size="small" type="info"
+                  >无命中</el-tag>
+                  <el-tag
+                    v-else-if="testState[r.uid]!.values.length === 1" size="small" type="success"
+                  >命中 1 个</el-tag>
+                  <el-tag v-else size="small" type="warning">命中 {{ testState[r.uid]!.values.length }} 个</el-tag>
+                  <span class="cc-dim">{{ testState[r.uid]!.path }}{{ testState[r.uid]!.regex ? ` + ${testState[r.uid]!.regex}` : '' }}</span>
+                  <button type="button" class="cc-link" @click.stop="hideTest(r.uid)">收起</button>
+                </p>
+                <el-alert
+                  v-if="testState[r.uid]!.error" type="error" :closable="false"
+                  :title="testState[r.uid]!.error" class="cc-err-alert"
+                />
+                <body-preview-box
+                  v-else-if="testState[r.uid]!.values.length"
+                  :text="testText(testState[r.uid]!.values)" format="auto" max-height="180px"
+                />
+              </div>
             </div>
           </div>
+          <p v-if="!opForm.captureRules.length" class="db-hint op-var-empty">
+            还没有变量。点上面的「＋新增变量」，或在结果预览里点一个值（会自动新建一行）。
+          </p>
         </div>
-        <p v-if="!opForm.captureRules.length" class="db-hint op-var-empty">
-          还没有变量。点上面的「＋新增变量」，或在结果预览里点一个值（会自动新建一行）。
-        </p>
-      </div>
+      </el-form-item>
 
       <el-form-item label="超时(ms)">
         <el-input-number v-model="opForm.timeout_ms" :min="100" :max="30000" :step="500" :disabled="readonly" />
@@ -2468,6 +2479,11 @@ watch(() => opForm.value.op_type, (type, old) => {
 /* ---- 变量表 ---- */
 .op-vars {
   width: 100%;
+  /* 现在它是 .el-form-item__content(display:flex) 的 flex item 了。flex item 的
+     min-width:auto 会取 min-content，而这张表里有 108px + 104px 两个固定列加五个
+     输入框，min-content 比可用宽还大 —— 不钉 min-width:0，窄窗口下这一项会把
+     弹窗撑出横向滚动条。 */
+  min-width: 0;
 }
 .op-add-var {
   margin-left: auto;
@@ -2500,6 +2516,13 @@ watch(() => opForm.value.op_type, (type, old) => {
 }
 .op-var-row.is-active {
   border-left: 3px solid var(--mp-color-primary, #2563eb);
+  /* 这条 3px 左边框要从内容宽里扣掉：行和表头的 border-box 一样宽，但活动行
+     少了 3px 给轨道，于是前三个 fr 列各窄约 1px，表头「变量名/路径/正则」的
+     文字和它下面的输入框差 2px 上下，对不齐（后两个固定列不动，所以只有前三列
+     看得见）。把 padding 从 8px 收到 5px，让 border(3) + padding(5) = 表头的
+     padding(8) + border(0)：内容起点回到 307，可用宽也回到和表头一样。
+     非活动行没有这条边框，padding 本来就是 8px —— 两边都落在 8 上，才都对得上。 */
+  padding-left: 5px;
   background: var(--el-color-primary-light-9);
 }
 .op-var-cell {
