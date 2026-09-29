@@ -982,3 +982,37 @@ async def test_must_change_password_cycle(session):
         assert rr.status_code == 204, rr.text
         me2 = await c.get("/api/v1/users/me", headers=_bearer("bob"))
         assert me2.json()["must_change_password"] is True
+
+
+@pytest.mark.asyncio
+async def test_list_users_page_size_upper_limit_is_200(session):
+    """用户列表 page_size 上限是 200（前端 page-sizes 的最大档），不是 100。
+
+    回归：UserManagementView.vue 的 :page-sizes 是 [20, 50, 100, 200]，而这里曾是
+    le=100 —— 选「200条/页」直接 422，表格仍显示上一次的 20 行。
+
+    判别力：users.py 的 le=200 改回 le=100 → ok 那条断言立刻红；
+    删掉上限改成无上限 → over 那条断言立刻红。
+    """
+    # 这些用户一个都不登录，password_hash 只需非空：205 次 bcrypt 太慢，共用一个
+    shared_hash = hash_password("p")
+    session.add(User(username="admin", password_hash=shared_hash, is_admin=True))
+    for i in range(204):
+        session.add(User(username=f"u{i:03d}", password_hash=shared_hash))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        ok = await c.get("/api/v1/users", params={"page_size": 200}, headers=_bearer("admin"))
+        assert ok.status_code == 200, ok.text
+        body = ok.json()
+        assert body["page_size"] == 200
+        assert body["total"] == 205
+        assert len(body["items"]) == 200
+
+        over = await c.get("/api/v1/users", params={"page_size": 201}, headers=_bearer("admin"))
+    # 上限还在（不是被改成无上限）
+    assert over.status_code == 422, over.text
+    err = over.json()["detail"][0]
+    assert err["loc"] == ["query", "page_size"]
+    assert err["type"] == "less_than_equal"

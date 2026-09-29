@@ -12,6 +12,7 @@
  */
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
+import { detailToUserText } from '@/utils/errorText'
 
 declare module 'axios' {
   // 给 axios 的 config 扩一个布尔字段，让 TS 端能识别
@@ -59,15 +60,12 @@ api.interceptors.response.use(
     }
     const status = error?.response?.status
     const data = error?.response?.data
-    // FastAPI 422 校验错误体 detail 是数组：取第一条 msg，避免弹 “[object Object]”；
-    // 再去掉 pydantic 的 "Value error, " 英文前缀，只留人话部分
-    const detail = data?.detail
-    const detailMsg = (Array.isArray(detail)
-      ? detail[0]?.msg ?? ''
-      : typeof detail === 'string'
-        ? detail
-        : ''
-    ).replace(/^Value error, /, '')
+    // FastAPI 422 校验错误体 detail 是数组：逐条按 pydantic 的 `type` 映射成人话。
+    // 两道防漏（都收在 utils/errorText.ts 里，各自有断言钉住）：
+    // - 避免弹 “[object Object]”
+    // - 不把 pydantic 英文原文（"Input should be less than or equal to 100"）透给用户；
+    //   映射表里没有的 type 走通用兜底「参数不合法」，而不是原样透传 msg
+    const detailMsg = detailToUserText(data?.detail)
     const message =
       data?.message ||
       detailMsg ||

@@ -78,7 +78,8 @@ async def list_audit_logs(
     project: Annotated[Project, Depends(require_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    # 上限 200 = 前端 page-sizes 的最大档（ProjectSettingsView.vue 的审计列表）；同 projects.py
+    page_size: int = Query(20, ge=1, le=200),
     resource_type: str | None = Query(None, description="project/api/example/directory/member"),
     action: str | None = Query(None, description="create/update/delete"),
     user_id: int | None = Query(None, description="操作人 ID"),
@@ -120,7 +121,8 @@ async def list_all_audit_logs(
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    # 上限 200 = 前端 page-sizes 的最大档（AuditLogsView.vue）；同 projects.py
+    page_size: int = Query(20, ge=1, le=200),
     resource_type: str | None = Query(None),
     action: str | None = Query(None),
     user_id: int | None = Query(None),

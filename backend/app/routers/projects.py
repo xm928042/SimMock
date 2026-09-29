@@ -77,7 +77,10 @@ async def list_projects(
     ] = "all",
     search: Annotated[str | None, Query(description="按 name/code 模糊搜索")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    # 上限 200 = 前端 page-sizes 的最大档（ProjectListView.vue）。
+    # 原来这里是 100，于是用户选「200条/页」必 422（前端有选项、后端不认）。
+    # 与 apis.py / logs.py 的 200 保持一致，别再单独飘一个 100。
+    page_size: Annotated[int, Query(ge=1, le=200)] = 20,
 ):
     """获取项目列表。
 

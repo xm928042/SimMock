@@ -283,3 +283,40 @@ async def test_project_disable_enable(session):
                         json={"is_disabled": False})
         assert r.status_code == 200, r.text
         assert r.json()["is_disabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_list_projects_page_size_upper_limit_is_200(session):
+    """项目列表 page_size 上限是 200（前端 page-sizes 的最大档），不是 100。
+
+    回归：ProjectListView.vue 的 :page-sizes 是 [20, 50, 100, 200]，而这里曾是
+    le=100 —— 用户一选「200条/页」就 422，表格还留着上一次的 20 行，
+    页码器却已经切到 200，配一条英文报错（"Input should be less than or equal to 100"）。
+
+    判别力：把 projects.py 的 le=200 改回 le=100，下面第一条断言立刻红（422 != 200）；
+    末尾那段又钉住"上限还在"——顺手把上限删掉改成无上限，over 那段会红。
+    """
+    await _seed_user(session, "alice")
+    u = (await session.execute(select(User).where(User.username == "alice"))).scalar_one()
+    # 205 个项目：足够证明 page_size=200 时真取回 200 条（而不是"不报错但仍只给 20 条"）
+    for i in range(205):
+        session.add(Project(code=f"prj-{i:03d}", name=f"P{i}", owner_id=u.id))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        ok = await c.get("/api/v1/projects", params={"page_size": 200},
+                         headers=_bearer("alice"))
+        assert ok.status_code == 200, ok.text
+        body = ok.json()
+        assert body["page_size"] == 200
+        assert body["total"] == 205
+        assert len(body["items"]) == 200
+
+        over = await c.get("/api/v1/projects", params={"page_size": 201},
+                           headers=_bearer("alice"))
+    # 上限还在（不是被改成无上限）
+    assert over.status_code == 422, over.text
+    err = over.json()["detail"][0]
+    assert err["loc"] == ["query", "page_size"]
+    assert err["type"] == "less_than_equal"

@@ -12,10 +12,10 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 7 个脚本，任一条红则整条退出码非 0。
+`npm test` 依次跑下面 8 个脚本，任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
-### 逐个跑法（以下七条都已实跑验证，退出码 0）
+### 逐个跑法（以下九条都已实跑验证，退出码 0）
 
 ```bash
 cd frontend
@@ -31,17 +31,20 @@ node --experimental-strip-types \
   --import ./scripts/register-guard-hook.mjs \
   scripts/bank-write-guard.table-name.test.mts
 
-# 以下四个源文件零 alias 依赖，不需要 hook
+# 以下六个源文件零 alias 依赖，不需要 hook
 node --experimental-strip-types scripts/match-ops.test.mts
 node --experimental-strip-types scripts/pick-rule.test.mts
 node --experimental-strip-types scripts/sql-format.test.mts
 node --experimental-strip-types scripts/op-capture-rules.test.mts
+node --experimental-strip-types scripts/ai-sql-panel.test.mts
+node --experimental-strip-types scripts/error-text.test.mts
 ```
 
 预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`全部通过`（matchOps /
-pick-rule）与 `N 条断言：N 通过, 0 失败`（sql-format / op-capture-rules），
-退出码都 0。当前基线 **31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 +
-pick-rule + sql-format 43 + op-capture-rules 64（node v24）。
+pick-rule）与 `N 条断言：N 通过, 0 失败`（sql-format / op-capture-rules /
+ai-sql-panel / error-text），退出码都 0。当前基线 **31 + 30 + 51 = 112**
+（三个 guard）+ matchOps 53 + pick-rule + sql-format 43 + op-capture-rules 64 +
+ai-sql-panel 128 + error-text 89（node v24）。
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
 （各自记着逐条断言清单，改代码时一定会看到的地方）。
 

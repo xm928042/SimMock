@@ -427,3 +427,40 @@ async def test_clean_expired_keeps_deletes(session):
         h2 = {"Authorization": f"Bearer {create_access_token('bob')}"}
         r2 = await c.post("/api/v1/audit-logs/clean-expired", headers=h2)
         assert r2.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_list_audit_logs_page_size_upper_limit_is_200(session):
+    """两个审计列表的 page_size 上限都是 200（前端 page-sizes 的最大档），不是 100。
+
+    两个端点一起钉：
+    - GET /projects/{id}/audit-logs  ← ProjectSettingsView.vue 的审计列表
+    - GET /audit-logs                 ← AuditLogsView.vue
+
+    判别力：任一处 le=200 改回 le=100，对应那条 200 断言立刻红。
+    """
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    # 205 条审计：足够证明 page_size=200 时真取回 200 条
+    for i in range(205):
+        session.add(AuditLog(project_id=p.id, user_id=u.id, username="alice",
+                             action="update", resource_type="api",
+                             resource_name=f"api-{i:03d}"))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        for url in (f"/api/v1/projects/{p.id}/audit-logs", "/api/v1/audit-logs"):
+            ok = await c.get(url, params={"page_size": 200}, headers=_bearer("alice"))
+            assert ok.status_code == 200, f"{url}: {ok.text}"
+            body = ok.json()
+            assert body["page_size"] == 200, url
+            assert body["total"] == 205, url
+            assert len(body["items"]) == 200, url
+
+            over = await c.get(url, params={"page_size": 201}, headers=_bearer("alice"))
+            # 上限还在（不是被改成无上限）
+            assert over.status_code == 422, f"{url}: {over.text}"
+            err = over.json()["detail"][0]
+            assert err["loc"] == ["query", "page_size"], url
+            assert err["type"] == "less_than_equal", url

@@ -119,7 +119,8 @@ async def list_users(
     is_admin: Annotated[bool | None, Query(description="按角色筛选：true=管理员，false=普通用户")] = None,
     is_disabled: Annotated[bool | None, Query(description="按状态筛选：true=已禁用，false=正常")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    # 上限 200 = 前端 page-sizes 的最大档（UserManagementView.vue）；同 projects.py
+    page_size: Annotated[int, Query(ge=1, le=200)] = 20,
 ):
     """列出用户。仅 admin 可调，按 id 升序分页返回。
     支持 q（用户名/姓名模糊）+ is_admin（角色）+ is_disabled（状态）服务端筛选，替代前端内存过滤。"""

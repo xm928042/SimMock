@@ -1,0 +1,214 @@
+/**
+ * 后端 422（pydantic 校验失败）→ 中文人话的映射。
+ *
+ * ============================ 改这个文件后必须重跑 ============================
+ *   cd frontend && node --experimental-strip-types scripts/error-text.test.mts
+ *   # 或整组一起跑（CI 的 `npm test` 跑的就是这条）：
+ *   cd frontend && npm test
+ * ===========================================================================
+ *
+ * ### 为什么要有这个文件（不是"把这句话特判一下"）
+ * 事故原文：项目列表选「200条/页」，后端 page_size 上限是 100 →
+ * 422 `{"type":"less_than_equal","loc":["query","page_size"],
+ * "msg":"Input should be less than or equal to 100"}` → 弹窗里就是这句英文原文。
+ *
+ * 这类文案泄漏是个**类**问题，不是这一条的问题：任何带 `ge` / `le` / `min_length` /
+ * 枚举的入参，传越界值都会走到同一句 `Input should be ...`。所以修法是按
+ * `type` **查表**（pydantic 的 type 是稳定契约，见下表），而不是在拦截器里
+ * 特判 `less_than_equal` 一句 —— 特判只能挡住这一次，下次谁加个 `ge=` 又漏出去。
+ *
+ * 两条不可让步的规矩：
+ * 1. **查不到 type 就走通用兜底，绝不透传 `msg`。** 因为 `msg` 就是引擎原文本身
+ *    （英文），兜底才是 vendor-neutral 的那一半。
+ * 2. **`value_error` / `assertion_error` 例外**：那是**我们自己代码**抛的
+ *    ValueError，msg 是人写的（中文），必须原样留 —— 去掉前缀即可。
+ *    已知依赖它的既有链路：LoginView.vue、BankOpDialog.vue、ExampleEditor.vue。
+ *
+ * 映射表抄在 `scripts/error-text.test.mts` 的头部断言清单里，改表要同步改那份清单。
+ */
+
+/** 一条 422 明细。字段全标 unknown —— 脏数据不得把纯函数炸掉。 */
+interface DetailItem {
+  type?: unknown
+  loc?: unknown
+  msg?: unknown
+  ctx?: unknown
+}
+
+/** 一次最多展开几条：更多只报条数，别把弹窗撑成一整页（AGENTS.md：无整页倾倒）。 */
+const MAX_ITEMS = 3
+
+/** loc 里的"容器段"，不是字段名本身。 */
+const LOC_CONTAINERS = new Set(['body', 'query', 'path', 'header', 'cookie'])
+
+/**
+ * 引擎原文的指纹。真出了这些开头（一票否决）就说明某条消息没被翻译干净。
+ * 同时钉住"value_error 那条不许把英文放出来"：万一哪天有人在后端
+ * `raise ValueError("Input should be ...")`，这里兜住。
+ */
+const ENGINE_TEXT_RE =
+  /^(input should|string should|value error|assertion failed|expected |invalid |error parsing|ensure this value)/i
+
+/** 从 loc 里取字段名：取最后一段"既不是容器、又不是数组下标"的字符串。 */
+export function fieldNameOf(loc: unknown): string {
+  if (!Array.isArray(loc)) return ''
+  for (let i = loc.length - 1; i >= 0; i--) {
+    const seg = loc[i]
+    // 数字段是数组下标（body.items.0.name），跳过继续往上找真字段名
+    if (typeof seg !== 'string') continue
+    const s = seg.trim()
+    if (s && !LOC_CONTAINERS.has(s)) return s
+  }
+  return ''
+}
+
+function ctxNum(ctx: unknown, key: string): number | null {
+  if (!ctx || typeof ctx !== 'object') return null
+  const v = (ctx as Record<string, unknown>)[key]
+  return typeof v === 'number' && Number.isFinite(v) ? v : null
+}
+
+/** 有字段名就把字段名带进提示（用户要知道是哪个参数错了）；没有就不硬凑。 */
+function withField(field: string, head: string, tail = ''): string {
+  const body = field ? `${head}：${field}` : head
+  return tail ? `${body}（${tail}）` : body
+}
+
+/**
+ * 按 `type` 映射成人话。返回 '' 表示"这一条映射不了"（调用方据此走兜底）。
+ *
+ * 分三档：
+ * - 数字区间类（带 ctx 里的界）：把界写进提示，用户不用猜
+ * - 格式/缺失类：点名参数 + 说清要什么
+ * - 兜底：`参数 X 不合法`
+ */
+function mapItem(item: DetailItem): string {
+  const field = fieldNameOf(item.loc)
+  const ctx = item.ctx
+  switch (item.type) {
+    // ---- 区间：把界写出来（ctx 缺了就只说方向，不编数字）----
+    case 'less_than_equal': {
+      const le = ctxNum(ctx, 'le')
+      return le === null
+        ? withField(field, '参数超出允许范围')
+        : withField(field, '参数不能大于', String(le))
+    }
+    case 'greater_than_equal': {
+      const ge = ctxNum(ctx, 'ge')
+      return ge === null
+        ? withField(field, '参数超出允许范围')
+        : withField(field, '参数不能小于', String(ge))
+    }
+    case 'greater_than': {
+      const gt = ctxNum(ctx, 'gt')
+      return gt === null
+        ? withField(field, '参数超出允许范围')
+        : withField(field, '参数必须大于', String(gt))
+    }
+    case 'less_than': {
+      const lt = ctxNum(ctx, 'lt')
+      return lt === null
+        ? withField(field, '参数超出允许范围')
+        : withField(field, '参数必须小于', String(lt))
+    }
+    // ---- 缺失 / 类型 ----
+    case 'missing':
+      return field ? `缺少必填参数：${field}` : '缺少必填参数'
+    case 'int_parsing':
+    case 'float_parsing':
+    case 'decimal_parsing':
+      return withField(field, '参数需要填数字')
+    case 'bool_parsing':
+      return withField(field, '参数只能填「true」或「false」')
+    case 'int_type':
+      return withField(field, '参数需要填整数')
+    case 'float_type':
+    case 'decimal_type':
+      return withField(field, '参数需要填数字')
+    case 'string_type':
+      return withField(field, '参数需要填文本')
+    case 'string_pattern_mismatch':
+    case 'string_pattern':
+      return withField(field, '参数格式不对')
+    case 'uuid_type':
+    case 'uuid_parsing':
+      return withField(field, '参数不是合法的编号')
+    case 'url_parsing':
+      return withField(field, '参数不是合法的链接')
+    case 'url_scheme':
+      return withField(field, '链接协议不被允许')
+    case 'json_invalid':
+      return '请求内容不是合法的 JSON'
+    case 'datetime_parsing':
+    case 'datetime_type':
+    case 'datetime_from_date_parsing':
+      return withField(field, '参数不是合法的间')
+    case 'date_parsing':
+    case 'date_type':
+      return withField(field, '参数不是合法的日期')
+    // ---- 长度 ----
+    case 'too_short':
+    case 'string_too_short': {
+      const min = ctxNum(ctx, 'min_length')
+      return min === null
+        ? withField(field, '参数太短')
+        : withField(field, '参数至少要', `${min} 个字符`)
+    }
+    case 'too_long':
+    case 'string_too_long': {
+      const max = ctxNum(ctx, 'max_length')
+      return max === null
+        ? withField(field, '参数太长')
+        : withField(field, '参数最多要', `${max} 个字符`)
+    }
+    // ---- 取值域 ----
+    case 'enum':
+    case 'literal_error':
+      return withField(field, '参数取值不在允许范围内')
+    case 'extra_forbidden':
+      return field ? `不支持的参数：${field}` : '请求里有多余的参数'
+    // ---- 我们自己抛的：msg 是人写的，去掉框架前缀原样留 ----
+    case 'value_error':
+    case 'assertion_error':
+      return ownMessage(item.msg)
+    default:
+      return '' // 未知 type → 调用方兜底，绝不把 msg 放出来
+  }
+}
+
+/** 去掉 `Value error, ` 前缀；剩下的是英文引擎原文就当没这句（返回 ''）。 */
+function ownMessage(msg: unknown): string {
+  if (typeof msg !== 'string') return ''
+  const text = msg.replace(/^Value error, /, '').trim()
+  return !text || ENGINE_TEXT_RE.test(text) ? '' : text
+}
+
+/**
+ * 把 FastAPI 的 `detail` 变成一句可直接弹给人看的提示。
+ *
+ * 返回 '' 表示"这个 detail 变不出人话"，调用方继续走它自己的兜底
+ * （`data.message` → `error.message` → 「请求失败，请稍后再试」）。
+ */
+export function detailToUserText(detail: unknown): string {
+  // 字符串形态：{"detail": "..."}。只去掉框架前缀，原文照旧（那是后端写的人话）
+  if (typeof detail === 'string') {
+    return detail.replace(/^Value error, /, '').trim()
+  }
+  if (!Array.isArray(detail) || detail.length === 0) return ''
+  const parts: string[] = []
+  for (const raw of detail) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as DetailItem
+    // ★未知 type 一律走兜底，**不碰 msg**。理由：msg 就是引擎原文本身，
+    //   我们无法证明某个没见过的 type 的 msg 是自己写的中文（5.x 断言钉住这一条）。
+    //   只有上面显式列出的 type 才允许读 msg。
+    const text = mapItem(item) || withField(fieldNameOf(item.loc), '参数不合法')
+    parts.push(text)
+    if (parts.length >= MAX_ITEMS) break
+  }
+  // 非空数组却一条都译不出来（全是脏数据）：仍给一句兜底，比让调用方弹
+  // 「请求失败，请稍后再试」更贴近真相（确实是请求内容不合法）。
+  if (!parts.length) return '请求参数不合法'
+  const more = detail.length - parts.length
+  return parts.join('；') + (more > 0 ? `（共 ${detail.length} 项）` : '')
+}
