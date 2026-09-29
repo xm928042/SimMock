@@ -15,6 +15,9 @@ CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
 `npm test` 依次跑下面 10 个脚本，任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
+**第 11 个脚本 `canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，
+`npm test` 必须保持纯 node 不联网）—— 跑法与理由见文末那一节。
+
 ### 逐个跑法（以下十条都已实跑验证，退出码 0）
 
 ```bash
@@ -45,12 +48,41 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 ```
 
 预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`全部通过（matchOps：…）`
-与 `全部通过（<脚本名>：N 条断言）`，退出码都 0。当前基线 **31 + 30 + 51 = 112**
-（三个 guard）+ matchOps 53 + pick-rule 136 + capture-targets 43 +
-json-tree-pickable 34 + sql-format 58 + op-capture-rules 76 +
-ai-sql-panel 128 + error-text 89（node v24，合计 748 条）。
+与 `全部通过（<脚本名>：N 条断言）`，退出码都 0。当前基线（node v24，**2026-09-30 重数**）
+**31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 + pick-rule 136 +
+capture-targets 59 + json-tree-pickable 34 + sql-format 58 + op-capture-rules 88 +
+ai-sql-panel 128 + error-text 89 = **857 条**。
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
 （各自记着逐条断言清单，改代码时一定会看到的地方）。
+
+> 这张表对过两轮了：capture-targets 从 43 涨到 59、op-capture-rules 从 76 涨到 88，
+> 而表里还写着旧数与旧合计。**改任何一个脚本的断言数就回来改这张表** ——
+> 对不上的计数比没有计数更坏（它让人以为覆盖范围没变）。
+
+## `canonical-fixed-point.test.mts`：唯一一条**要打后端**的门禁
+
+```bash
+cd frontend && npm run test:canonical-gate     # 或 node --experimental-strip-types scripts/canonical-fixed-point.test.mts
+```
+
+它断言规格 §3.4 的跨语言不动点：对语料里的每个值 v，
+**JS 侧的零缩进规范化(`JSON.parse(T)`) 逐字等于后端产出的 `T`**。`T` 由**真实后端**
+（`POST /projects/{id}/bank-operations/preview` → `canonical_text`）产出，语料由本脚本
+用 `node:sqlite` 自己写一个 `.db` 再让后端真去查 —— 所以 §3.3 那 6 类数字分歧
+（`1.0` / `-0.0` / `1e-7` / `1e-5` / `1e16` / 超 2^53 整数）都是**走完整链路**拿到的。
+
+**它不挂在 `npm test` 上，是有意的**：`npm test` 必须是纯 node、不联网的（规格 §9
+第 ④ 条：CI 挂不了后端），把一条要打后端 HTTP 的脚本塞进去会让所有其他人的
+`npm test` 全红。所以单列 `test:canonical-gate`。
+
+**连不上后端就退出码 2，不跳过** —— 静默跳过的门禁等于没有门禁。
+
+环境变量（都有默认值）：`CF_GATE_BASE`（默认 `http://localhost:8000`）、
+`CF_GATE_USER` / `CF_GATE_PASS`（默认 `admin` / `admin123`）、
+`CF_GATE_DB`（默认 `/tmp/cf6-fixed-point.db`）、`CF_GATE_MYSQL_DS` /
+`CF_GATE_MYSQL_PROJECT` / `CF_GATE_SQLITE_DS` / `CF_GATE_PROJECT`。
+不设时它自建项目（描述 `cf-fixed-point-gate`）+ sqlite 源，并在项目里认出名为
+`cf-gate-mysql` 的源就跑第二遍 MySQL 链路。
 
 ## `json-tree-pickable.test.mts` 为什么特殊：它挂**真组件**
 
