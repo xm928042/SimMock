@@ -27,6 +27,23 @@
   恰恰是拖选抠一段最有价值的场景。故把每行 `.jt-text-line` 当作**虚拟叶子**：
   `path` 恒为 `$.body`，单击取整行，单行内拖选才走推导，跨行不生成正则。
 
+  ### 框选范围随「行」的模式变（2026-09-30，规格 §5.1）
+  宿主要把 `captureTargets.dragTarget(row)` 的结果传进来（`targetKind`）：
+  - `value`（缺省，= 存量行为）：正则跑在**那个解码后的值**上，只能框在值内部，
+    坐标过 `renderedToSourceOffsets`（非线性映射，**一个字都不动**）
+  - `document`：正则跑在**整段规范文本 T** 上（只填正则模式），框选**不限范围**、
+    含跨行；坐标是**恒等**映射 —— 选区本身就是 T 的子串（零缩进，见 JsonTreeView
+    的缩进是 CSS 不是文字）。产出的正则一律走 `synthRegexFromSelection`。
+  两种模式的**截断闸都生效**（规格 §3.5）：正文被切过就一律不给推导，否则用户拿着
+  截断视图推导、匹配的是全文。
+
+  ### 为什么「应用」是一道闸而不是一句提醒（规格 §5.4）
+  推导出来的正则**必然可能猜错**（同一段文字在结果里出现多次时，前缀锚定就没有
+  意义）。所以 note 条给它打「猜的」标记，且**测试跑过之前「应用」是禁用的** ——
+  不可绕过：判据在 `captureTargets.applyGateOpen`（纯函数，有断言），测试由宿主
+  注入的 `testDerived` 提供（宿主才有样例与项目上下文），组件只负责把闸门守住。
+  测试必须跑在**与规则将来会匹配的同一段文字**上，否则这道闸是假的。
+
   ### 为什么 note 条在 mouseup 的拾取范围之外
   mouseup 挂在 `.pbb` 根上，而 note 条是它的**子元素**。note 条只有 12px 字、
   又有 `min-height: 18px` + `flex-wrap`，文字右侧的空白随手一点就中：浏览器
@@ -61,14 +78,24 @@
          「点值回填路径」是骗人的。 -->
     <p v-if="pickable" class="pbb-note">
       <template v-if="pending">
-        <span class="pbb-txt">{{ pending.detail.path }}</span>
+        <!-- 只填正则模式：作用对象是整段规范正文，没有「路径」也没有「前缀」两栏 -->
+        <span v-if="isDocumentPending" class="pbb-txt">作用对象：整段规范正文</span>
+        <span v-else class="pbb-txt">{{ pending.detail.path }}</span>
         <span class="pbb-txt">选中 <code :title="cut(pending.detail.selected)">{{ cut(pending.detail.selected) }}</code></span>
-        <span class="pbb-txt">前缀 <code :title="cut(pending.prefix)">{{ cut(pending.prefix) || '（无）' }}</code></span>
+        <span v-if="!isDocumentPending" class="pbb-txt">前缀 <code :title="cut(pending.prefix)">{{ cut(pending.prefix) || '（无）' }}</code></span>
         <span class="pbb-txt">推导正则 <code :title="cut(pending.detail.regex)">{{ cut(pending.detail.regex) }}</code></span>
+        <!-- 「猜的」标记：推导**必然可能猜错**，这不是免责声明而是对抗它的闸（规格 §5.4） -->
+        <span class="pbb-guess" title="框选推出的正则可能猜错：同一段文字在结果里出现多次时无法区分">猜的</span>
         <span v-if="pending.warn" class="pbb-warn">{{ pending.warn }}</span>
         <span v-if="deriveFail" class="pbb-warn">{{ deriveFail }}</span>
-        <button type="button" class="pbb-btn" @click="applyPending">应用</button>
-        <button type="button" class="pbb-btn" @click="useWholeValue">用整值</button>
+        <span v-if="pending.testMsg" :class="pending.gate.ok ? 'pbb-ok' : 'pbb-warn'">{{ pending.testMsg }}</span>
+        <span v-if="!pending.gate.tested && !pending.testMsg" class="pbb-warn">先测这条正则，通过后才能应用</span>
+        <button type="button" class="pbb-btn" :disabled="testBusy || !testDerived" @click="testPending">测试</button>
+        <button
+          type="button" class="pbb-btn" :class="{ 'is-off': !applyOpen }"
+          :disabled="!applyOpen" @click="applyPending"
+        >应用</button>
+        <button v-if="!isDocumentPending" type="button" class="pbb-btn" @click="useWholeValue">用整值</button>
       </template>
       <template v-else>{{ hintText }}</template>
     </p>
@@ -81,9 +108,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import BodyPreviewBox from './BodyPreviewBox.vue'
 import { PREVIEW_HIGHLIGHT_MAX } from '@/utils/highlight'
 import {
-  deriveSubstringRegex, renderedToSourceOffsets, truncationBlocksDrag,
+  deriveSubstringRegex, renderedToSourceOffsets, truncationBlocksDrag, synthRegexFromSelection,
   type PickDetail, type PickRangeDetail,
 } from '@/utils/pickRule'
+import {
+  applyGateOpen, canonicalTextFromSource,
+  type DerivedGate, type DerivedTestRequest, type DerivedTestResult,
+} from '@/utils/captureTargets'
 
 const props = withDefaults(
   defineProps<{
@@ -110,8 +141,28 @@ const props = withDefaults(
     truncated?: boolean
     /** 拾取总开关。false 时**不挂任何监听**（条件绑定，不是 handler 内短路） */
     pickable?: boolean
+    /**
+     * 框选范围（`utils/captureTargets` 的 `dragTarget` 结果，由宿主按**行**算出来）。
+     *
+     * 缺省 `'value'` = 存量行为：一个字都不变。任何没显式传这个 prop 的使用方
+     * 拿到的都是改造前的那套交互 —— 新模式必须由宿主显式要。
+     * `'none'` 与 `'value'` 在组件里同义（都走值内推导）：它表示「这一行还不构成
+     * 只填正则的行」，而不是「不给推导入口」。
+     */
+    targetKind?: 'value' | 'document' | 'none'
+    /**
+     * 测一条推导产物（规格 §5.4 的闸）。宿主注入 —— 只有宿主有样例与项目上下文
+     * （后端求值接口要 projectId；只填正则模式要在预览那段 T 上本地求值）。
+     *
+     * 不传时「测试」是禁用的、「应用」永远打不开：宁可不给一条正则，也不给一条
+     * 没测过的。测试必须跑在**与规则将来会匹配的同一段文字**上。
+     */
+    testDerived?: (req: DerivedTestRequest) => Promise<DerivedTestResult> | DerivedTestResult
   }>(),
-  { format: 'auto', maxHeight: '320px', emptyText: '（空）', truncated: false, pickable: true },
+  {
+    format: 'auto', maxHeight: '320px', emptyText: '（空）',
+    truncated: false, pickable: true, targetKind: 'value',
+  },
 )
 
 const emit = defineEmits<{
@@ -143,6 +194,10 @@ const FALLBACK_SELECTOR = '.jtree-fallback'
 const SLICED_RENDER_SELECTOR = '.jt-text-line, .jtree-fallback'
 /** JsonTreeView 根：存在即代表「结构或原文已渲染」 */
 const TREE_SELECTOR = '.jtree'
+/** 行 / 代码格 / 行容器：只填正则模式下按行拼出 T 时用（见 `treeText`） */
+const ROW_SELECTOR = '.jt-line'
+const CODE_SELECTOR = '.jt-code'
+const TREE_BODY_SELECTOR = '.jtree-body'
 const TEXT_NODE = 3
 /** note 条里单段文本的展示上限：正文可能几百 KB，整段倾倒会把版式冲垮 */
 const NOTE_CUT = 160
@@ -184,10 +239,22 @@ const deriveFail = ref<string | null>(null)
 /** 拖选推导出来的待落结果：只展示，用户点「应用」才 emit */
 const pending = ref<{
   detail: PickRangeDetail
-  /** 前缀（原样未转义），给用户核对与原值是否对齐 */
+  /** 前缀（原样未转义），给用户核对与原值是否对齐。document 模式恒为 '' */
   prefix: string
   warn: string | null
+  /** 「应用」闸的状态：测过没有 / 有没有命中（判据在 captureTargets.applyGateOpen） */
+  gate: DerivedGate
+  /** 测试结论（一句人话；不给引擎原文、不给英文异常类名） */
+  testMsg: string | null
+  /** 那次测试的命中数（0 = 没测过 / 没命中）。落库那一步还要再判一次 */
+  testedHits: number
 } | null>(null)
+/** 只填正则模式（正则跑在整段 T 上）：note 条与 payload 都据此分派 */
+const documentMode = computed(() => props.targetKind === 'document')
+const isDocumentPending = computed(() => pending.value?.detail.scope === 'document')
+/** 「应用」能不能点：测试跑过**且**有命中。判据只有 captureTargets.applyGateOpen 一处 */
+const applyOpen = computed(() => applyGateOpen(pending.value?.gate ?? { tested: false, ok: false }))
+const testBusy = ref(false)
 
 /** 纯文本 body 按行切：与 JsonTreeView 的 `text.split('\n')` 同一坐标系 */
 const textRows = computed(() => props.text.split('\n'))
@@ -264,7 +331,12 @@ const looksXml = computed<boolean>(() => {
 })
 
 watch(
-  [() => props.text, () => props.format, () => props.pickable, () => props.truncated],
+  [
+    () => props.text, () => props.format, () => props.pickable, () => props.truncated,
+    // 模式一换，之前那条推导产物的闸门状态就作废了：它是按**另一种**作用对象
+    // 测的（值 vs 整段 T），留着等于给另一条正则开了后门。
+    () => props.targetKind,
+  ],
   () => {
     hover.value = null
     unavailable.value = null
@@ -345,6 +417,61 @@ function leafFromNode(node: Node): Leaf | null {
 }
 
 /**
+ * 树渲染出来的整段文字：所有 `.jt-code` 的 textContent，**行间补一个 `\n`**。
+ *
+ * 这一段就是规格 §3.1 的 T（实测：db_query 真实结果 18 行 0 不一致）。
+ * 行的顺序取 DOM 顺序，缩进不在文字里（缩进是 `.jt-gs` 的 CSS 宽度），
+ * 所以拼出来的与用户眼睛看到的、与后端 `canonical_text` 逐字相同。
+ */
+function treeText(): string | null {
+  const root = rootEl.value
+  if (!root) return null
+  const lines = Array.from(root.querySelectorAll(TREE_BODY_SELECTOR + ' ' + CODE_SELECTOR))
+  if (!lines.length) return null
+  return lines.map((el) => el.textContent ?? '').join('\n')
+}
+
+/**
+ * 选区端点 → 它在 `treeText()` 里的偏移。端点不在某行 `.jt-code` 内部就 null。
+ *
+ * ### 为什么不用 `Range.toString()` / `Selection.toString()` 当选区文本
+ * **实测（Chromium，5173 真实组件）**：`Selection.toString()` 带行末 `\n`，
+ * 而 `Range.toString()` **不带**（块级元素之间不插换行）—— 同一段选区两个 API
+ * 给出两个不同的串，而只有带 `\n` 的那个是 T 的子串。用错 API 的后果不是
+ * 「匹配不上」而是**静默地少给一条正则**（选区被判成「不在规范正文里」）。
+ * 而 `Selection.toString()` 的这个行为在 Firefox 里按规范是**不插换行**的 ——
+ * 靠它就是靠某一家引擎的实现细节。
+ *
+ * 所以改成自己算偏移：行号（`.jt-code` 在 DOM 里的次序）× 行内字符数，两段拼起来。
+ * 行内没有换行，行内偏移用 `Range.toString().length` 量是安全的（这段用法与
+ * 上面 `offsetWithin` 是同一条已验证的路）。
+ */
+function treeOffsetAt(container: Node, offset: number): number | null {
+  const root = rootEl.value
+  if (!root) return null
+  const start: Element | null = container.nodeType === TEXT_NODE
+    ? container.parentElement
+    : (container as Element)
+  const row = start?.closest(ROW_SELECTOR)
+  const code = row?.querySelector(CODE_SELECTOR) ?? null
+  if (!row || !code || !code.contains(container)) return null
+  const lines = Array.from(root.querySelectorAll(TREE_BODY_SELECTOR + ' ' + CODE_SELECTOR))
+  const i = lines.indexOf(code)
+  if (i < 0) return null
+  const r = document.createRange()
+  try {
+    r.setStart(code, 0)
+    r.setEnd(container, offset)
+  } catch {
+    return null
+  }
+  const within = r.toString().length
+  let base = 0
+  for (let k = 0; k < i; k++) base += (lines[k].textContent ?? '').length + 1
+  return base + within
+}
+
+/**
  * 把一个选区端点解析成「相对叶子 span 的文本偏移」，失败返回 null。
  *
  * **承重判定（规格 §4.2.1 第三条）**：行内值 span 只是三个兄弟之一
@@ -413,6 +540,11 @@ type DeriveResult =
 const FAIL_NEXT = '；可改为框住整个值，或直接点该值整值回填'
 const FAIL_CROSS = '选区没有落在同一个值上，无法推导；请只在一个值内部拖选'
 
+/** 只填正则模式的推导结果：不需要坐标（恒等映射），只需要一条合成出来的正则。 */
+type DeriveDocumentResult =
+  | { ok: true; selected: string; regex: string }
+  | { ok: false; reason: string }
+
 /**
  * 把渲染选区 `[s, e)` → 原值坐标下的子串。任一道校验不过就**带着原因**放弃
  * （宁可不给，也不给一个静默不匹配的正则）：
@@ -467,6 +599,48 @@ function deriveSelection(leaf: Leaf, s: number, e: number): DeriveResult {
   return { ok: true, selected, start }
 }
 
+/**
+ * 只填正则模式（规格 §5.2 / §5.3）：把选区当**整段 T 的子串**直接合成正则。
+ *
+ * 三道闸，任何一道不过都**带着原因**放弃（宁可不给，也不给一个静默不匹配的正则）：
+ *  1. **截断**：正文被切过就一律不给 —— 用户拿的是截断视图，而规则将来匹配的是全文。
+ *  2. **正文得是 JSON**：纯文本 body / 退化 pre 在 T 里是一段**转义过的字符串**
+ *     （`"{\"a\": 1}"`），选区（含真换行）**不是** T 的子串 —— 那种情况下推导出来
+ *     的正则一定匹配不上，所以直接不给。
+ *  3. **选区必须是 T 的子串**：收起的容器渲染成 `[...]`、`{...}`，跨过它框选就
+ *     出了 T。实测判据是恒等映射（`T.includes(sel)`），不是坐标换算。
+ */
+function deriveDocumentSelection(range: Range): DeriveDocumentResult {
+  if (effectiveTruncated.value) {
+    return { ok: false, reason: '正文已截断，拖选推导已禁用（只填正则模式同样禁：拿截断视图推导，匹配的是全文）' }
+  }
+  // 选区文本 = 树渲染文字（T）按偏移切出来的一段，见 treeText/treeOffsetAt 的注释
+  // （**不能**用 Range.toString()：它在块级行之间不插换行，切出来的不是 T 的子串）
+  const T = canonicalTextFromSource(props.text)
+  if (T === null) {
+    return { ok: false, reason: '这段正文不是 JSON，跨行推导只支持 JSON 预览；可在变量行手写正则' + FAIL_NEXT }
+  }
+  const rendered = treeText()
+  if (rendered === null) {
+    return { ok: false, reason: '这段正文没有按结构渲染，无法按行推导；可在变量行手写正则' }
+  }
+  const s = treeOffsetAt(range.startContainer, range.startOffset)
+  const e = treeOffsetAt(range.endContainer, range.endOffset)
+  if (s === null || e === null || e <= s) {
+    return { ok: false, reason: '选区边界不在预览正文里（多半选到了行号列或盒外），无法推导' + FAIL_NEXT }
+  }
+  const sel = rendered.slice(s, e)
+  if (!sel) return { ok: false, reason: '选段为空，无法推导' }
+  if (!T.includes(sel)) {
+    return { ok: false, reason: '选区不在规范正文里（多半跨过了收起的节点），无法推导；请先展开再框选' + FAIL_NEXT }
+  }
+  try {
+    return { ok: true, selected: sel, regex: synthRegexFromSelection(sel).regex }
+  } catch (err) {
+    return { ok: false, reason: (err as Error)?.message || '选段无法合成正则' }
+  }
+}
+
 function onOver(e: MouseEvent): void {
   const t = e.target
   if (t instanceof Element && t.closest(CLICK_EXCLUDE)) {
@@ -494,6 +668,32 @@ function onUp(e: MouseEvent): void {
   const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null
   if (!range || range.collapsed) {
     emitPick(leafAt(e.target))
+    return
+  }
+  // ---- 只填正则模式：范围不限（含跨行）。整段在这里分流，下面是「有 path」那条
+  //      既有链路，一个字都不动（规格 §5.1：有 path 时仍限制在值内）。
+  if (documentMode.value) {
+    deriveFail.value = null
+    const picked = deriveDocumentSelection(range)
+    if (!picked.ok) {
+      deriveFail.value = picked.reason
+      return
+    }
+    // 长度告警只判**模式本身**：后端在只填正则模式取消了 MAX_VALUE_LEN
+    // （规格 §6），拿 8000 的值上限去警告一条 T 上的正则是在撒谎。
+    pending.value = {
+      detail: {
+        // path 恒为空：只填正则是「路径与正则至少填一个」里的后者。写一条
+        // 非空 path 会让后端走 path+正则 分支、正则作用对象整个换掉。
+        path: '', value: null, kind: 'json',
+        selected: picked.selected, regex: picked.regex, scope: 'document', guessed: true,
+      },
+      prefix: '',
+      warn: lengthWarn(null, picked.regex),
+      gate: { tested: false, ok: false },
+      testedHits: 0,
+      testMsg: null,
+    }
     return
   }
   // 有选区时以**选区**为准：mouseup 的落点与选区终点未必是同一个叶子
@@ -546,15 +746,19 @@ function onUp(e: MouseEvent): void {
   // 长度告警按**原值**算：后端 apply_capture_regex 判的是 path 取到的那个值
   const warn = lengthWarn(typeof start.value === 'string' ? start.value : source, derived.regex)
   pending.value = {
-    detail: { ...detailOf(start), selected: picked.selected, regex: derived.regex },
+    detail: { ...detailOf(start), selected: picked.selected, regex: derived.regex, guessed: true },
     prefix: derived.prefix,
     warn,
+    // 新拖一次就是一条没测过的推导产物 —— 闸门随 pending 一起换掉
+    gate: { tested: false, ok: false },
+    testedHits: 0,
+    testMsg: null,
   }
 }
 
 /** 会被后端拒绝的已知原因；没有就 null（用户看不到多余的告警）。 */
-function lengthWarn(value: string, regex: string): string | null {
-  if (value.length > MAX_VALUE_LEN) {
+function lengthWarn(value: string | null, regex: string): string | null {
+  if (value !== null && value.length > MAX_VALUE_LEN) {
     return `所选值 ${value.length} 字符，超出后端正则捕获上限（${MAX_VALUE_LEN}）`
   }
   if (regex.length > MAX_PATTERN_LEN) {
@@ -563,9 +767,63 @@ function lengthWarn(value: string, regex: string): string | null {
   return null
 }
 
+/**
+ * 测这条推导产物（规格 §5.4）。测试由宿主注入 —— 组件没有样例也没有项目上下文。
+ *
+ * 三条纪律：
+ * - **只认宿主的结论**，组件不自己判「看着像能匹配」（那等于没有闸）。
+ * - 期间又拖了一次选（pending 换了对象）⇒ 丢弃这一份结论，否则会把 A 的结论
+ *   记到 B 的账上，B 就成了「测过」而它从没被测过。
+ * - 抛异常一律算**没过**（`tested:true, ok:false`）：没测成的闸门必须关着。
+ */
+async function testPending(): Promise<void> {
+  const p = pending.value
+  const tester = props.testDerived
+  if (!p || testBusy.value) return
+  if (!tester) {
+    p.gate = { tested: true, ok: false }
+    p.testedHits = 0
+    p.testMsg = '这个预览没有可用的测试通道，正则只能手写'
+    return
+  }
+  const mine = p
+  testBusy.value = true
+  try {
+    const r = await tester({
+      kind: mine.detail.kind,
+      scope: mine.detail.scope === 'document' ? 'document' : 'value',
+      path: mine.detail.path,
+      regex: mine.detail.regex,
+      selected: mine.detail.selected,
+    })
+    if (pending.value !== mine) return
+    // `ok` 与 `hits` 必须自洽：ok 恒由 hits>0 决定，宿主给的两者不一致时
+    // 取严的那个（hits），免得出现「说命中了、闸门却不开」或反过来。
+    const hits = r?.hits ?? 0
+    mine.gate = { tested: true, ok: !!r?.ok && hits > 0 }
+    mine.testedHits = mine.gate.ok ? hits : 0
+    mine.testMsg = r?.message || (mine.gate.ok ? '测试通过' : '测试没有通过')
+  } catch {
+    if (pending.value !== mine) return
+    mine.gate = { tested: true, ok: false }
+    mine.testedHits = 0
+    mine.testMsg = '测试没跑成，请重试'
+  } finally {
+    testBusy.value = false
+  }
+}
+
 function applyPending(): void {
-  if (!pending.value) return
-  emit('pick-range', pending.value.detail)
+  const p = pending.value
+  if (!p) return
+  // 兜底闸：模板上 :disabled 已经拦了一道，这里再判一次 —— 这是值真正写进
+  // capture_rules 之前的最后一道，判据与按钮同一个函数（applyGateOpen），
+  // 将来谁把按钮的 disabled 改漏了，值也落不下去。
+  if (!applyGateOpen(p.gate)) {
+    deriveFail.value = '这条正则还没测过（或没命中），先点「测试」通过后再应用'
+    return
+  }
+  emit('pick-range', { ...p.detail, testedHits: p.testedHits })
   pending.value = null
   deriveFail.value = null
 }
@@ -595,6 +853,16 @@ const hintText = computed<string>(() => {
     return looksXml.value
       ? '正文是 XML/HTML，不支持按值回填；可在变量行手写正则'
       : '此响应里没有可拾取的值（空结构或全部收起）；可展开后再点值，或在变量行手写正则'
+  }
+  // 只填正则模式：框选范围与作用对象都与「有 path」不同，提示必须说清。
+  // 推导失败的原因排在最前面：这条分支在 pending 为空时也会走到，而
+  // deriveFail 只在 pending 分支里渲染 —— 不在这里返回的话，用户框了选区却
+  // 什么都看不到（静默是最糟的失败形态，见 deriveFail 的注释）。
+  if (documentMode.value) {
+    if (deriveFail.value) return deriveFail.value
+    return effectiveTruncated.value
+      ? '本行只填正则：正文已截断，拖选推导已禁用'
+      : '本行只填正则：拖选（可跨行、跨节点）推导出正则，跑在整段规范正文上；点值仍然回填路径'
   }
   const h = hover.value
   if (h) {
@@ -629,6 +897,19 @@ const hintText = computed<string>(() => {
   word-break: break-all;
 }
 .pbb-warn { color: #e6a23c; }
+.pbb-ok { color: #67c23a; }
+/* 「猜的」标记（规格 §5.4）：推导出来的正则**必然可能猜错**。
+   它不是免责声明 —— 「应用」在测过之前是禁用的，这枚标记只是让人在测试前
+   就知道自己拿到的是一条机器猜的。 */
+.pbb-guess {
+  padding: 0 5px;
+  border: 1px solid rgba(230, 162, 60, 0.55);
+  border-radius: 3px;
+  color: #e6a23c;
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+}
 /* 照抄 JsonTreeView 的 .jtree-btn */
 .pbb-btn {
   border: none;
@@ -639,8 +920,16 @@ const hintText = computed<string>(() => {
   padding: 0;
 }
 .pbb-btn:hover { text-decoration: underline; }
-/* 可拾取叶子：虚线下划线 + 指针。默认 transparent 常驻是为了 hover 时只改颜色；
-   inline 盒的纵向 border 不参与行盒高度计算，所以不会引起版式抖动。 */
+/* 禁用态：不能只靠「点不动」—— 看得出来的灰才是解释。`:disabled` 不派发
+   hover，所以颜色挂在按钮自身的类上。 */
+.pbb-btn:disabled,
+.pbb-btn.is-off {
+  color: #6b7280;
+  cursor: not-allowed;
+  text-decoration: none;
+}
+/* 可拾取节点：虚线下划线 + 指针。2026-09-30 起 data-jpath 也落在**键名**与
+   **容器括号**上（规格 §4.1 的四类节点），所以这一条同时覆盖三种颜色。 */
 .pbb :deep([data-jpath]),
 .pbb :deep(.jt-text-line) {
   cursor: pointer;

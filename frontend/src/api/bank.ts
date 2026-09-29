@@ -44,12 +44,21 @@ export interface DataSourcePayload {
 
 export interface CaptureRule {
   var: string
-  path: string
+  /**
+   * JSONPath，如 `$.data.token`。
+   *
+   * 2026-09-30 起**可空**（规格 §2.1）：与 `regex` 至少填一个。
+   * 两种填法：只填 path（存量，行为不变）/ 只填 regex（新增，正则跑在整段
+   * 零缩进规范文本 `T` 上，多命中 → 列表）/ 两者都填（先 path 再 regex）。
+   * 存量规则全都带 path，**不需要数据迁移**。
+   */
+  path?: string | null
   /** bank=本次调用；project=写回项目（前端回显拼 `global.` 前缀） */
   scope?: 'bank' | 'project'
   /**
-   * 2026-09-29 可选子串捕获：对 path 取到的**字符串**再跑一次正则，取第 1 个
-   * 捕获组（无捕获组取整个匹配）。不填 = 纯 JSONPath，存量行为逐字不变。
+   * 2026-09-29 可选子串捕获：只填 path 时对 path 取到的**字符串**再跑一次正则，
+   * 取第 1 个捕获组（无捕获组取整个匹配，**只出一个结果**）；不填 path 时则是
+   * 跑在整段规范文本 `T` 上并**取全部命中**。不填 = 纯 JSONPath。
    */
   regex?: string | null
 }

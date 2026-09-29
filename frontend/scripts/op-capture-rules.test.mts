@@ -13,13 +13,13 @@
  * 所以第一组钉死：`toFormCaptureRules` → `buildCaptureRules` 之后
  * 每一条规则的 regex 必须与原样**逐字相同**。
  *
- * ============================ 断言清单（7 组 / 76 条）============================
+ * ============================ 断言清单（8 组 / 88 条）============================
  * 逐组条数是**实跑数出来的**（`eq(` / `yes(` 每次调用都计一次），
  * 不是估的 —— 估出来的清单和实跑对不上时，清单就成了骗自己的注释。
  *   1) 往返（11，含 regex 逐字守恒）  2) global. 前缀拆分（8）
  *   3) 校验与丢弃（11）                4) 建议变量名（16）
  *   5) 拾取回填的路径分派（11）        6) 鲁棒性（7）
- *   7) 回填落点：活动行哨兵 -1（12）
+ *   7) 回填落点：活动行哨兵 -1（12）   8) 只填正则的行（12，2026-09-30 新增）
  * ===========================================================================
  */
 import {
@@ -242,6 +242,50 @@ eq(suggestVarName(null as unknown as string), '', 'suggestVarName(null) 不抛')
   eq(pickTargetRow(0, Infinity), -1, 'Infinity 行数 ⇒ -1（脏状态不猜）')
   eq(pickTargetRow(0, 0.5), -1, '非整数行数 ⇒ -1（脏状态不猜）')
   eq(pickTargetRow(0.5, 3), -1, '非整数活动行 ⇒ -1（脏状态不猜）')
+}
+
+// ---- 8) 只填正则的行（2026-09-30，规格 §2.1：path 变可选）----
+// 这一组钉的是「只填正则」的规则**能活过一次往返**。沿用旧的「path 空就丢行」
+// 会让这种行在「编辑任一已有操作再保存」后凭空消失，且界面上零报错 ——
+// 与本文件头那 2026-09-29 的 regex 丢失是同一类缺陷，只是换了个字段。
+{
+  const src = [{ var: 'names', regex: '"username"\\s*:\\s*"([^"]*)"' }]
+  const form = toFormCaptureRules(src)
+  yes(form[0].path === '', '★库里 path=null → 表单里是空串（不是 null，el-input 会写回 null）')
+  const built = buildCaptureRules(form)
+  yes(built.ok, '只填正则的行往返成功')
+  if (built.ok) {
+    eq(built.rules.length, 1, '只填正则的行**没有**被当成空行丢掉')
+    eq('path' in built.rules[0], false, 'path 键不出现（不传 = 后端收 null）')
+    eq(built.rules[0].regex, src[0].regex, 'regex 逐字守恒')
+    eq(built.rules[0].var, 'names', '变量名守恒')
+    // 二次往返仍稳定（幂等，不是「第一次恰好对」）
+    const twice = buildCaptureRules(toFormCaptureRules(built.rules))
+    yes(twice.ok && JSON.stringify(twice.ok ? twice.rules : null) === JSON.stringify(built.rules),
+      '只填正则的行二次往返幂等')
+  }
+  // 两者都空仍是空行（丢弃）：那是「没填完的新增行」，不该让保存失败
+  eq(buildCaptureRules([{ var: 'x', path: '  ', regex: '  ' }]).ok
+     && (buildCaptureRules([{ var: 'x', path: '  ', regex: '  ' }]) as { rules: unknown[] }).rules.length,
+     0, 'path 与 regex 都是空白 → 当空行丢（判据是 strip 后非空，与后端同口径）')
+  // 存量规则逐字不变：带 path 的行仍然是 {var, path, scope}，一个键都不多
+  const legacy = buildCaptureRules([{ var: 'a', path: '$.a', regex: '' }])
+  yes(legacy.ok, '存量（只填 path）行仍能构造')
+  if (legacy.ok) {
+    eq(JSON.parse(JSON.stringify(legacy.rules[0])), { var: 'a', path: '$.a', scope: 'bank' },
+      '存量行逐字不变：var/path/scope，一个键都不多（键序也固定）')
+  }
+  // 混合：三种填法并存（规格 §2 的三种模式）
+  const mixed = buildCaptureRules([
+    { var: 'onlyPath', path: '$.rows[0].id', regex: '' },
+    { var: 'onlyRegex', path: '', regex: 'x(y)' },
+    { var: 'both', path: '$.data.auth', regex: 'Bearer\\s+(\\S+)' },
+  ])
+  yes(mixed.ok && mixed.rules.length === 3, '三种填法并存时三条都留下')
+  if (mixed.ok) {
+    eq(mixed.rules.map((r) => (r.path ? 'P' : '') + (r.regex ? 'R' : '')), ['P', 'R', 'PR'],
+      '三种模式各自带上对的键（path 空 ⇒ 不出现 path 键）')
+  }
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过, ${fails} 失败`)

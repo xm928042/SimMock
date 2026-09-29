@@ -187,3 +187,31 @@ export interface DerivedGate {
 export function applyGateOpen(gate: DerivedGate): boolean {
   return gate.tested && gate.ok
 }
+
+/** 交给宿主去测一条推导产物的请求（规格 §5.4：测试必须跑在**同一段文字**上）。 */
+export interface DerivedTestRequest {
+  /** 叶子来源：JSON/XML 树的值 span，还是纯文本的虚拟行 */
+  kind: 'json' | 'text'
+  /** 正则的作用对象：`value` = 那个解码后的值；`document` = 整段规范文本 T */
+  scope: 'value' | 'document'
+  /** 将来会写进 `capture_rules` 的 path（`document` 恒为 `''`） */
+  path: string
+  /** 要测的正则 */
+  regex: string
+  /** 用户框出来的那段（只用于界面核对） */
+  selected: string
+}
+
+/** 宿主回给 note 条的测试结论。文案面向用户：不给引擎原文、不给英文异常类名。 */
+export interface DerivedTestResult {
+  ok: boolean
+  message: string
+  /** 命中的值（note 条只显示条数，不倾倒内容） */
+  values?: unknown[]
+  /**
+   * 命中**条数**，必填且必须与 `ok` 自洽（`ok:true` ⇒ `hits >= 1`）。
+   * 带上它而不是让消费方数 `values`：落库那一步要判「测过且有命中」，
+   * 而那条判定在组件之外（宿主），组件手上只有这一个结论对象。
+   */
+  hits: number
+}

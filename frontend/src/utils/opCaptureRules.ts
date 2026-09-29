@@ -30,6 +30,10 @@ export const GLOBAL_PREFIX = 'global.'
 export interface FormCaptureRule {
   /** 用户看到的名字：裸名，或带 `global.` 前缀的项目级变量 */
   var: string
+  /**
+   * JSONPath。**可空**（2026-09-30 起，规格 §2.1）：与 `regex` 至少填一个。
+   * 两者都空的行在 `buildCaptureRules` 里被丢掉（多半是没填完的新行）。
+   */
   path: string
   /** 可选子串捕获；空串 = 纯 JSONPath（与后端 `regex: null` 等价） */
   regex: string
@@ -37,26 +41,34 @@ export interface FormCaptureRule {
 }
 
 export type BuildCaptureOutcome =
-  | { ok: true; rules: { var: string; path: string; regex?: string; scope: 'bank' | 'project' }[] }
+  | { ok: true; rules: { var: string; path?: string; regex?: string; scope: 'bank' | 'project' }[] }
   | { ok: false; error: string }
 
 /** 后端 → 表单行。`capture_rules` 缺失/非数组时按空表处理（脏数据不炸）。 */
 export function toFormCaptureRules(
-  rules: { var: string; path: string; scope?: 'bank' | 'project'; regex?: string | null }[] | null | undefined,
+  rules: { var: string; path?: string | null; scope?: 'bank' | 'project'; regex?: string | null }[] | null | undefined,
 ): FormCaptureRule[] {
   if (!Array.isArray(rules)) return []
   return rules.map((r) => ({
     // 展开：后端将来加的字段自动带过来（显式手抄漏字段就是本文件头那个缺陷）
     ...r,
     var: r.scope === 'project' ? `${GLOBAL_PREFIX}${r.var}` : r.var,
-    // null → ''：表单里空串表示「不填」，提交时再还原成不传
+    // null → ''：表单里空串表示「不填」，提交时再还原成不传。
+    // 2026-09-30：后端 `path` 已变**可选**（只填正则的规则库里就是 null），
+    // 不归一的话 el-input 会拿到 null（显示空白但 v-model 写回 null，
+    // `buildCaptureRules` 之外的任何读 `r.path` 的地方都要多判一次 null）。
+    path: r.path ?? '',
     regex: r.regex || '',
   }))
 }
 
 /**
- * 表单行 → 后端。丢弃不完整的行（变量名或路径为空）——那多半是用户刚点的
- * 「＋新增变量」还没填完，**不该**让整个保存失败。
+ * 表单行 → 后端。丢弃不完整的行（变量名为空，或**路径与正则都空**）——那多半是
+ * 用户刚点的「＋新增变量」还没填完，**不该**让整个保存失败。
+ *
+ * 2026-09-30：`path` 变可选（规格 §2.1），所以「只填正则」的行（path 空、regex 有）
+ * **必须原样发出去**。沿用旧的「path 空就丢」会把这种行静默吃掉 —— 界面上
+ * 明明有一条规则，保存后凭空消失，且没有任何报错。
  *
  * 返回 `ok:false` 的两种情形都是**必须提示用户**的（不能静默跳过）：
  * - `global.` 后不是合法裸名（含点、含空格、以数字开头）
@@ -64,11 +76,12 @@ export function toFormCaptureRules(
  * 两条都对应后端会 422 的输入，前端拦下来是为了给出能看懂的话。
  */
 export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): BuildCaptureOutcome {
-  const out: { var: string; path: string; regex?: string; scope: 'bank' | 'project' }[] = []
+  const out: { var: string; path?: string; regex?: string; scope: 'bank' | 'project' }[] = []
   for (const r of rules || []) {
     const raw = (r.var || '').trim()
     const path = (r.path || '').trim()
-    if (!raw || !path) continue
+    const regex = (r.regex || '').trim()
+    if (!raw || (!path && !regex)) continue
     const isProject = raw.startsWith(GLOBAL_PREFIX)
     const bare = (isProject ? raw.slice(GLOBAL_PREFIX.length) : raw).trim()
     if (!VAR_NAME_RE.test(bare)) {
@@ -79,13 +92,14 @@ export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): 
           : `变量名 ${raw} 不合法：字母开头，仅字母数字下划线`,
       }
     }
-    const rule: { var: string; path: string; regex?: string; scope: 'bank' | 'project' } = {
+    // 键序固定成 var → path → scope → regex：断言与 payload 快照都是
+    // `JSON.stringify` 逐字比，键序漂移会让它们无缘无故变红。
+    const rule: { var: string; path?: string; regex?: string; scope: 'bank' | 'project' } = {
       var: bare,
-      path,
+      ...(path ? { path } : {}),
       scope: isProject ? 'project' : 'bank',
     }
     // 空串 = 不传（不传才走「纯 JSONPath」的存量行为；传空串等价但多一个字段）
-    const regex = (r.regex || '').trim()
     if (regex) rule.regex = regex
     out.push(rule)
   }

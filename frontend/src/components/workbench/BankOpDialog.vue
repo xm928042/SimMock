@@ -149,6 +149,8 @@
                   :text="runView.body" :format="runView.kind"
                   :truncated="runView.truncated"
                   :pickable="!readonly"
+                  :target-kind="dragKind"
+                  :test-derived="testDerived"
                   max-height="320px"
                   empty-text="（结果为空）"
                   @pick="applyPick" @pick-range="applyPick"
@@ -314,6 +316,8 @@
                   :text="runView.body" :format="runView.kind"
                   :truncated="runView.truncated"
                   :pickable="!readonly"
+                  :target-kind="dragKind"
+                  :test-derived="testDerived"
                   max-height="320px"
                   empty-text="（响应正文为空）"
                   @pick="applyPick" @pick-range="applyPick"
@@ -442,7 +446,7 @@
                     v-else-if="testState[r.uid]!.values.length === 1" size="small" type="success"
                   >命中 1 个</el-tag>
                   <el-tag v-else size="small" type="warning">命中 {{ testState[r.uid]!.values.length }} 个</el-tag>
-                  <span class="cc-dim">{{ testState[r.uid]!.path }}{{ testState[r.uid]!.regex ? ` + ${testState[r.uid]!.regex}` : '' }}</span>
+                  <span class="cc-dim">{{ testState[r.uid]!.path || '整段正文' }}{{ testState[r.uid]!.regex ? ` + ${testState[r.uid]!.regex}` : '' }}</span>
                   <button type="button" class="cc-link" @click.stop="hideTest(r.uid)">收起</button>
                 </p>
                 <el-alert
@@ -675,6 +679,10 @@ import {
   type FormCaptureRule,
 } from '@/utils/opCaptureRules'
 import {
+  applyGateOpen, canonicalTextFromSource, dragTarget, matchDocument,
+  type DerivedTestRequest, type DerivedTestResult, type DragTargetKind,
+} from '@/utils/captureTargets'
+import {
   COUNT_UNAVAILABLE_TEXT, draftWriteConfirmText, promptRequestContext,
 } from '@/utils/bankWriteGuard'
 import {
@@ -742,7 +750,10 @@ function blankForm(): OpForm {
     op_type: 'db_query',
     http_method: 'GET',
     timeout_ms: 5000,
-    max_rows: 100,
+    // 2026-09-30：100 → 1000，与后端 schema 默认值（`schemas/bank.py`）一致。
+    // 两侧不一致的后果不是报错而是「界面显示 1000、实际按 100 跑」——
+    // 用户以为拿满了 1000 行，变量里其实只有前 100 行。
+    max_rows: 1000,
     is_write: false,
     captureRules: [],
     httpHeadersText: '',
@@ -946,7 +957,9 @@ function buildPayload(requestCtx?: Record<string, unknown> | null): OperationPre
   const base: OperationPreviewPayload = {
     op_type: f.op_type === 'http_request' ? 'http_request' : 'db_query',
     timeout_ms: f.timeout_ms ?? 5000,
-    max_rows: f.max_rows ?? 100,
+    // 2026-09-30：兜底 100 → 1000，与新表单初值和后端默认**三处同值**。
+    // 漏这一处的症状是「界面写 1000、实际发 100」。
+    max_rows: f.max_rows ?? 1000,
     is_write: !!(f.is_write && f.op_type === 'db_query'),
     capture_rules: built.rules,
     op_name: f.name || null,
@@ -1310,6 +1323,23 @@ function showRegex(i: number): boolean {
   return !!r.regex?.trim() || regexRevealed.value.has(r.uid) || r.path === '$.body'
 }
 
+/**
+ * 当前活动行的**框选模式**（规格 §5.1）。判据在 `utils/captureTargets.dragTarget`：
+ *
+ * - 活动行有 path（哪怕也有正则）→ `value`：正则跑在那个值上，框选限值内
+ * - 活动行**没有** path、正则有值（或用户点过「＋正则」）→ `document`：
+ *   正则跑在整段规范文本 `T` 上，框选任意范围（含跨行）
+ * - 其余（新建的空行）→ `none`，组件里与 `value` 同义（沿用存量值内推导）
+ *
+ * **没有活动行时给 `value`**：那时点值会新建一行并填上路径，落进「整段」模式
+ * 只会让「点一下就变成只填正则」变得难以预期。
+ */
+const dragKind = computed<DragTargetKind>(() => {
+  const r = opForm.value.captureRules[activeRule.value]
+  if (!r) return 'value'
+  return dragTarget(r, { regexRevealed: regexRevealed.value.has(r.uid) }).kind
+})
+
 /** 「测试」需要样例，而样例自动来自本弹窗的试运行结果（不再让用户自己贴 JSON）。 */
 const canTest = computed(() => lastResult.value !== null)
 const testTip = computed(() => (canTest.value
@@ -1339,21 +1369,100 @@ let testSeq = 0
 /** 样例上限：与前端预览切片上限同数量级。后端 json.loads 全量解析，超大样例会拖垮它。 */
 const SAMPLE_MAX = 1_000_000
 
+/**
+ * 只填正则的行在**预览那段规范文本 T** 上求值（本地，与后端
+ * `apply_capture_regex_document` 同语义：finditer 全取、0 命中是空结果不是错误）。
+ *
+ * 为什么本地算而不发请求：`bank-jsonpath-test` 的 `path` 是必填（min_length=1），
+ * 而这一行**没有** path；发过去只能报一个与用户无关的校验错。
+ *
+ * 为什么跑在 T 而不是界面上那段 2 空格缩进文本：跨行选区在缩进版上必然匹配不上
+ * （少了前导空格），拿它当测试目标会把一条好正则说成坏的（规格 §3.2）。
+ *
+ * 截断时**直接拒绝**：预览只有前 200KB，规则将来匹配的是全文，
+ * 在截断视图上求值给出的命中数是骗人的（规格 §3.5）。
+ */
+function evaluateOnDocument(regex: string): DerivedTestResult {
+  if (runView.value.truncated) {
+    return { ok: false, hits: 0, message: '正文已截断（预览只有前 200KB），在截断视图上求值给出的命中数不可信；请调小行数上限或改写正则' }
+  }
+  const T = canonicalTextFromSource(runView.value.body)
+  if (T === null) {
+    return { ok: false, hits: 0, message: '这段正文不是 JSON，只填正则的规则跑在规范 JSON 正文上；请改用 JSONPath' }
+  }
+  const r = matchDocument(T, regex)
+  if (!r.ok) return { ok: false, hits: 0, message: r.reason }
+  if (!r.values.length) {
+    return { ok: false, hits: 0, message: '在这段正文上零命中（0 个）；换个框选范围或手写正则', values: [] }
+  }
+  return { ok: true, hits: r.values.length, message: `在这段正文上命中 ${r.values.length} 个`, values: r.values }
+}
+
+/**
+ * 给 `PickableBodyBox` 的 note 条用的「测这条推导产物」（规格 §5.4 的闸）。
+ *
+ * 两种模式各跑各该跑的文本 —— **测试必须跑在规则将来会匹配的同一段文字上**，
+ * 否则这道闸是假的：
+ * - `document`：预览那段 T（本地，同 `evaluateOnDocument`）
+ * - `value`：走**真后端**求值（与行内「测试」同一个接口、同一个 `$.body` 前缀分派），
+ *   样例用本次试运行结果
+ */
+async function testDerived(req: DerivedTestRequest): Promise<DerivedTestResult> {
+  if (req.scope === 'document') return evaluateOnDocument(req.regex)
+  if (props.readonly) return { ok: false, hits: 0, message: '只读模式下不能测试' }
+  const target = capturePathForPick(
+    opForm.value.op_type === 'http_request' ? 'http_request' : 'db_query', req.kind, req.path,
+  )
+  if (!target.ok) return { ok: false, hits: 0, message: target.reason }
+  if (lastResult.value === null) {
+    return { ok: false, hits: 0, message: '请先试运行：求值用的样例来自试运行结果' }
+  }
+  const sample = safeStringify(lastResult.value)
+  if (sample.length > SAMPLE_MAX) {
+    return { ok: false, hits: 0, message: `试运行结果有 ${sample.length} 字符，超过 ${SAMPLE_MAX}，无法作为求值样例` }
+  }
+  try {
+    const { data } = await testJsonPath(props.projectId, sample, target.path, req.regex)
+    const values = data.values ?? []
+    return {
+      ok: values.length > 0,
+      hits: values.length,
+      message: values.length ? `命中 ${values.length} 个` : '零命中（0 个）；换个框选范围或手写正则',
+      values,
+    }
+  } catch (e: any) {
+    return { ok: false, hits: 0, message: errText(e, '求值失败') }
+  }
+}
+
 async function onTestRule(i: number) {
   const r = opForm.value.captureRules[i]
   if (!r) return
   const path = (r.path || '').trim()
-  if (!path) {
-    ElMessage.warning('先填路径，或在上面的结果预览里点一个值')
+  // regex 先取快照：请求回来后界面要显示的是**发出去的那条**，
+  // 期间用户改了输入框也不能让「测的是哪条」变得不可知
+  const regex = (r.regex || '').trim()
+  // 2026-09-30：`path` 可选（规格 §2.1），所以**两者都空**才提示，
+  // 不再是「缺 path 就拒」—— 只填正则的行照样能测。
+  if (!path && !regex) {
+    ElMessage.warning('先填路径或正则，或在上面的结果预览里点一个值')
     return
   }
   if (lastResult.value === null) {
     ElMessage.warning('请先试运行，测试用的样例来自试运行结果')
     return
   }
-  // regex 先取快照：请求回来后界面要显示的是**发出去的那条**，
-  // 期间用户改了输入框也不能让「测的是哪条」变得不可知
-  const regex = (r.regex || '').trim()
+  const uid = r.uid
+  const seq = testSeq
+  // ---- 只填正则：本地在预览那段 T 上求值（不发给后端，见 evaluateOnDocument）----
+  if (!path) {
+    const out = evaluateOnDocument(regex)
+    testState.value[uid] = {
+      loading: false, shown: true, values: out.ok ? (out.values ?? []) : [],
+      error: out.ok ? '' : out.message, path: '', regex,
+    }
+    return
+  }
   const sample = safeStringify(lastResult.value)
   if (sample.length > SAMPLE_MAX) {
     // 「行数上限」是 db_query 独有的控件（`v-if="opForm.op_type === 'db_query'"`），
@@ -1365,8 +1474,6 @@ async function onTestRule(i: number) {
     ElMessage.warning(`试运行结果有 ${sample.length} 字符，超过 ${SAMPLE_MAX}，无法作为求值样例（${how}）`)
     return
   }
-  const uid = r.uid
-  const seq = testSeq
   const prev = testState.value[uid] || {
     loading: false, shown: false, values: [], error: '', path: '', regex: '',
   }
@@ -1410,16 +1517,51 @@ function safeStringify(v: unknown): string {
 /**
  * 点值回填 / 拖选回填（`pick` 与 `pick-range` 共用；后者多带 regex）。
  *
- * ### 承重：路径分派判 `kind`，**不判 `typeof value`**
+ * ### 承重一：路径分派判 `kind`，**不判 `typeof value`**
  * 规则本体在 `utils/opCaptureRules.capturePathForPick`（有断言钉着），这里只做编排：
  * 组件层无从知道自己挂 db 还是 http 侧，而 §4.7 裁决 http 预览只显示 body ——
  * 于是 http 的 json 叶子 path 是**相对 body** 的（`$.data.token`），
  * capture 却是相对整个 result（`{status,headers,body}`）求值的，
  * 真路径是 `$.body.data.token`。漏前缀 = 静默零命中（变量变 null，无任何报错）。
+ *
+ * ### 承重二：**判 `scope`，不判 `path` 空不空**（2026-09-30，规格 §5.2）
+ * `kind:'text'` 的虚拟叶子 path 恒为 `$.body`，而只填正则的 payload path 恒为**空串**
+ * —— 两者都不是「普通的非空路径」，判错任何一个都会静默写出一条错规则。
+ * 只填正则的行**不经过** `capturePathForPick`：那条分派是给「预览里的一个值」的，
+ * 而只填正则没有值、没有 path，正则的作用对象是整段规范正文。
+ *
+ * ### 承重三：只填正则的闸在这里**再判一次**
+ * note 条的「应用」按钮已经 disabled，但那是 UI 层的门。这里是值真正写进
+ * `capture_rules` 之前的最后一道，用的是**同一个判据函数**
+ * （`captureTargets.applyGateOpen`）—— 将来谁把按钮的 disabled 改漏了，
+ * 值也落不下去。
  */
 function applyPick(d: PickDetail | PickRangeDetail) {
   if (props.readonly) return
   const isRange = 'regex' in d
+  const documentScope = isRange && (d as PickRangeDetail).scope === 'document'
+  if (documentScope) {
+    const det = d as PickRangeDetail
+    // 闸的**最后一道**：值真正写进 capture_rules 之前再判一次「测过且有命中」。
+    // 判据与按钮同一个函数（captureTargets.applyGateOpen），命中数由 note 条那次
+    // 测试回传 —— 将来谁把按钮的 disabled 改漏了，值也落不下去。
+    if (!applyGateOpen({ tested: (det.testedHits ?? 0) > 0, ok: (det.testedHits ?? 0) > 0 })) {
+      ElMessage.warning('这条正则还没测过（或没命中），先在预览里点「测试」通过后再应用')
+      return
+    }
+    let i = pickTargetRow(activeRule.value, opForm.value.captureRules.length)
+    if (i < 0) i = addRule()
+    const row = opForm.value.captureRules[i]
+    // 只填正则：**path 保持空**。写一条非空 path 会让后端走 path+正则 分支，
+    // 正则的作用对象从「整段规范正文」整个换成「那个值」，且多半匹配不上。
+    row.path = ''
+    row.regex = det.regex
+    // 变量名给不出建议（没有路径可推末段）→ 留空让用户自己想一个，比塞一个
+    // 叫 `regex` 的变量然后被校验打回要好。
+    activeRule.value = i
+    ElMessage.info('已回填为「只填正则」：路径留空，正则跑在整段规范正文上')
+    return
+  }
   const target = capturePathForPick(opForm.value.op_type === 'http_request' ? 'http_request' : 'db_query', d.kind, d.path)
   if (!target.ok) {
     ElMessage.warning(target.reason)

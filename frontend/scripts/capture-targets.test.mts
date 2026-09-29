@@ -3,6 +3,8 @@
 // 这三条都是**纯函数**：组件只做编排，判定与求值全在这里，所以
 // 「只填正则」这条新路的每一条分支都能在 node 上钉住（CI 挂不了真组件，
 // 见规格 §9 第 ④ 条 —— 组件层另有一道 vite SSR 的真组件差分测试）。
+import { readFileSync } from 'node:fs'
+
 import {
   dragTarget, canonicalTextFromSource, matchDocument, applyGateOpen,
   type DragTargetKind,
@@ -133,6 +135,73 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   const g = { tested: true, ok: true }
   eq(applyGateOpen(g), applyGateOpen({ tested: true, ok: true }), '判据可复算（纯函数）')
   eq(Object.keys(g).sort(), ['ok', 'tested'], '闸门状态就两个字段，别加第三个来稀释判据')
+}
+
+// ============================================================================
+// 接线护栏（**源码级**，不是行为测试 —— 说清它是什么、能钉什么、不能钉什么）
+//
+// 为什么需要：仓里没有 jsdom（规格 §9 第 ④ 条），组件里那三处「闸」既不在纯函数里、
+// 也不在可渲染的模板片段里。删掉其中任何一处，纯函数断言照样全绿 —— 上一轮的
+// `applyGateOpen` 变异只证明了**判据**被钉住了，没证明**有人调用它**。
+// 这一组钉的就是「有人调用」：三道闸各一处，全删全红。
+// 它**不能**证明行为正确（那要真浏览器），所以不放进「行为断言」的计数里，
+// 浏览器那一半由 5173 上的实测补上。
+// ============================================================================
+{
+  const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const pbb = read('src/components/common/PickableBodyBox.vue')
+  const dlg = read('src/components/workbench/BankOpDialog.vue')
+  const has = (hay: string, needle: string, label: string) => {
+    if (hay.includes(needle)) ok(label)
+    else bad(label, `源码里找不到：${JSON.stringify(needle)}`)
+  }
+  const lacks = (hay: string, needle: string, label: string) => {
+    if (!hay.includes(needle)) ok(label)
+    else bad(label, `源码里仍然有：${JSON.stringify(needle)}`)
+  }
+  // applyPending / deriveDocumentSelection 两个函数体单独切出来，避免「别处也有」
+  // 造成的假绿
+  const body = (src: string, from: string, to?: string) => {
+    const i = src.indexOf(from)
+    if (i < 0) return ''
+    const j = to ? src.indexOf(to, i) : -1
+    return src.slice(i, j < 0 ? undefined : j)
+  }
+
+  // ① 按钮：应用必须绑 :disabled="!applyOpen"，且 applyOpen 走纯函数
+  has(pbb, ':disabled="!applyOpen"', '① 「应用」按钮绑 :disabled="!applyOpen"')
+  has(pbb, 'applyGateOpen(pending.value?.gate', '① applyOpen 由 captureTargets.applyGateOpen 算出（不是模板上现写的 &&）')
+  // ② emit 之前再判一次（值真正写进 capture_rules 之前的最后一道）
+  has(body(pbb, 'function applyPending'), 'applyGateOpen(p.gate)',
+    '② applyPending 里再判一次 applyGateOpen（disabled 之外的兜底）')
+  has(body(pbb, 'function applyPending'), 'testedHits: p.testedHits',
+    '② applyPending 发出去的是带 testedHits 的 detail（落库那一步要判命中数）')
+  // ③ 宿主侧：applyPick 判 scope + 判 testedHits
+  has(body(dlg, 'function applyPick'), "scope === 'document'",
+    "③ 宿主的 applyPick 判 scope==='document'（不判 path 空不空：text 叶子恒为 $.body）")
+  has(body(dlg, 'function applyPick'), 'applyGateOpen(', '③ 宿主的 applyPick 也用 applyGateOpen + testedHits 再判一次')
+  has(body(dlg, 'function applyPick'), 'row.path = \'\'', '③ 只填正则回填时 path 保持空（否则正则作用对象整个换掉）')
+  // ④ 截断闸在 document 分支里同样生效（规格 §3.5）
+  const docBranch = body(pbb, 'function deriveDocumentSelection', 'function onOver')
+  has(docBranch, 'effectiveTruncated.value', '④ 只填正则的推导分支里先判截断（正文被切过一律不给推导）')
+  has(docBranch, 'T.includes(sel)', '④ 只填正则的推导分支要求选区是 T 的子串（恒等映射，不是坐标换算）')
+  has(docBranch, 'canonicalTextFromSource(props.text)', '④ 推导基准是预览那段 T，不是界面上那段缩进文本')
+  // 推导失败必须**看得见**（静默是最糟的失败形态）
+  has(body(pbb, 'const hintText'), 'if (deriveFail.value) return deriveFail.value',
+    '④ 只填正则模式下推导失败的原因会显示在 note 条上（不被模式提示盖掉）')
+  // ⑤ 既有链路不许被顺手改掉
+  has(pbb, 'renderedToSourceOffsets(leaf.rendered, original)', '⑤ 有 path 的那条既有推导仍在（renderedToSourceOffsets 非线性映射）')
+  {
+    const onUp = body(pbb, 'function onUp', 'function lengthWarn')
+    const docAt = onUp.indexOf('if (documentMode.value)')
+    const legacyAt = onUp.indexOf('coversWholeValue(start, s, t)')
+    if (docAt > 0 && legacyAt > docAt) ok('⑤ document 分支在既有链路**之前** return（有 path 时仍限制在值内）')
+    else bad('⑤ document 分支在既有链路**之前** return（有 path 时仍限制在值内）', `docAt=${docAt} legacyAt=${legacyAt}`)
+  }
+  // ⑥ max_rows 三处同值（界面初值 / payload 兜底 / 后端 schema 默认）
+  has(dlg, 'max_rows: 1000', '⑥ 新表单初值是 1000（与后端 schema 默认同值）')
+  has(dlg, 'f.max_rows ?? 1000', '⑥ payload 兜底是 1000（与初值同值）')
+  lacks(dlg, 'max_rows ?? 100,', '⑥ BankOpDialog 里不再有 max_rows 的 100 兜底')
 }
 
 if (fails) { console.error(`\ncapture-targets：${checks} 条断言，${fails} 条失败`); process.exit(1) }
