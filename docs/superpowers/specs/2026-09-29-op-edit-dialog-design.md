@@ -755,9 +755,19 @@ pickable?: boolean        // 默认 false
      count_unavailable: true}`，红框文案沿用现有的
      「未知（该语句不支持行数预览，如 INSERT）」（`bankWriteGuard.ts:258,270`）。
      否则草稿 INSERT **永远试运行不了** —— 功能回退。
-   - 保住 `bankWriteGuard.ts:268` 的「1 行 + 有 WHERE 免确认」体验：
-     `affected_rows <= 1 且含 WHERE` 时**不需要 confirm_token**，直接执行。
-     不得把它硬编码成一律 `need_confirm: true`。
+   - ~~保住 `bankWriteGuard.ts:268` 的「1 行 + 有 WHERE 免确认」体验：
+     `affected_rows <= 1 且含 WHERE` 时**不需要 confirm_token**，直接执行。~~
+     **已被实现推翻（2026-09-29 任务 12 终审，显式决定，不是实现时漏掉）**：
+     改为**一律确认** —— 写操作的 `need_confirm` 恒 `true`，
+     `affected_rows` 只用来拼红框文案。
+     - **理由**：这条免确认口子与票据的 TOCTOU 保证**直接冲突**。票据绑的是
+       「计数那一刻的 SQL + 上下文」，用户看着「1 行」点下去，中间那段时间里
+       匹配行可以变成 3 行；免确认等于把「刚才数到 1 行」当成「只会写 1 行」的
+       事实，**而那恰恰是票据机制存在的全部理由**。
+     - **方向是安全的**：多一次确认，不是少一次。代价只是 1 行的 UPDATE 也点一下。
+     - **与手册现状一致**（`user-manual.md` 7.9「无 WHERE 或预估影响超 1 行时弹
+       红色确认框」+ 7.10「草稿写操作是两跳」）——**以实现为准，手册不动**。
+       已保存操作仍走 `bankWriteGuard.ts` 的既有体验，本次未改。
    - **防重提交**：写操作要两次点击，「快速点两下 ▶」= 两次 `confirm_write: true`
      = **两次写入**。必须 `:loading` + 请求序号丢弃 + 同一 `confirm_token`
      **一次性消费**（用过即作废，重复提交 → 409）。

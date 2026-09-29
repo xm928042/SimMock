@@ -226,6 +226,106 @@ async def test_preview_bind_check_fires_for_authorized(session):
     assert "绑定占位" in r.text and "request.query.id" in r.text
 
 
+async def _mk_preset_follow_ds(c, H, p_id: int, name: str = "跟随预设") -> int:
+    """建预设 → 项目授权 → 跟随源（``preset_id`` 非空 ⇒ 写入守卫会拒）。"""
+    r = await c.post("/api/v1/datasource-presets", headers=H, json={
+        "name": name, "db_type": "sqlite", "host": "127.0.0.1",
+        "database_name": ":memory:", "username": "-"})
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    r = await c.post(f"/api/v1/datasource-presets/{pid}/grants", headers=H,
+                     json={"project_ids": [p_id]})
+    assert r.status_code == 201, r.text
+    r = await c.post(f"/api/v1/projects/{p_id}/datasources", headers=H, json={
+        "name": name, "db_type": "sqlite", "host": "127.0.0.1",
+        "database_name": ":memory:", "username": "-", "password": "",
+        "preset_id": pid})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+async def test_preview_write_guard_precedes_placeholder_check(session):
+    """**写路径**的次序：预设源写守卫 400 必须排在占位检查 400 之前。
+
+    读路径已有 ``test_preview_unauthorized_gets_403_not_placeholder_400`` 钉住
+    「授权在占位之前」，写路径原先**没有**对应的一格 —— 而写守卫同样会点名
+    内部信息（这条 SQL 缺哪个占位），对不该写这个源的人没有价值。
+    两处都指向 ``_require_binds`` docstring 里的「位置承重」。
+
+    判别力：把 ``_require_binds`` 挪到写守卫之前，本用例立刻变红
+    （会先撞「绑定占位」）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        H = _bearer("alice")
+        ds = await _mk_preset_follow_ds(c, H, p.id)
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=H,
+            json={"op_type": "db_query", "datasource_id": ds, "is_write": True,
+                  # 两个守卫都会触发的输入：预设源 + 未绑定的 :request.* 占位
+                  "sql_text": "UPDATE t SET a = :request.query.a WHERE id = 1",
+                  "timeout_ms": 5000, "max_rows": 10},
+        )
+    assert r.status_code == 400, r.text
+    assert "写入操作仅允许自建源" in r.text, f"写守卫没排在占位检查前面：{r.text}"
+    assert "绑定占位" not in r.text, "占位检查排到了写守卫前面 —— 信息泄露"
+
+
+@needs_mysql
+async def test_preview_write_with_bad_regex_422_and_zero_write(session):
+    """**第一次请求**就 422，数据库零写入（不是「写入之后才报错」）。
+
+    复核 I-1 的实测链路：只查 ReDoS 时，第一发 200（need_confirm、
+    affected_rows=1、落库 0 行），第二发带票执行 400「正则非法」，
+    而**库里 name='DONE' 已经 1 行**。用户心智是「试运行 = 不落库」，
+    看到 400 会合理地认为什么都没发生、再点一次 —— 那就是第二次写入。
+
+    这条用例把断言放在**第一发**上：只有 schema 层拦下坏正则才可能过。
+    """
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    body = {
+        "op_type": "db_query", "datasource_id": ds,
+        "sql_text": f"UPDATE `{TBL}` SET name = 'DONE' WHERE name = 'u1'",
+        "timeout_ms": 5000, "max_rows": 10, "is_write": True,
+        "capture_rules": [{"var": "tok", "path": "$.rows[0].name",
+                           "regex": "[unclosed"}],
+    }
+    async with _client() as c:
+        r1 = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"), json=body)
+    assert r1.status_code == 422, f"第一发应当 422，实际 {r1.status_code}：{r1.text}"
+    # 关键：数据库一个字节都没变
+    assert await _count("DONE") == 0, "第一发就写进去了"
+    assert await _names(TBL) == ["u1"], "表内容被改了"
+    # 也不许漏出 re 引擎英文原文（规格 §8 vendor-neutral）
+    assert "unterminated" not in r1.text, r1.text
+    assert "语法有误" in r1.text, r1.text
+
+
+@needs_mysql
+async def test_preview_readonly_with_bad_regex_also_422(session):
+    """只读路径同样在 schema 层就 422（capture_rules 是同一个 CaptureRule）。"""
+    await _mk_table(("u1",))
+    _, p = await _seed(session)
+    ds = await _mk_ds(session, p, "alice")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/preview",
+            headers=_bearer("alice"),
+            json={"op_type": "db_query", "datasource_id": ds,
+                  "sql_text": f"SELECT name FROM `{TBL}`",
+                  "timeout_ms": 5000, "max_rows": 10, "is_write": False,
+                  "capture_rules": [{"var": "tok", "path": "$.rows[0].name",
+                                     "regex": "a{2,1}"}]},
+        )
+    assert r.status_code == 422, r.text
+    assert "语法有误" in r.text, r.text
+
+
 # ---------------------------------------------------------------------------
 # 权限：preview 跑的是调用方自拟的 SQL，必须 require_member_strict
 # ---------------------------------------------------------------------------

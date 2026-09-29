@@ -655,6 +655,9 @@ async def preview_operation(
     rules = [r.model_dump() for r in (body.capture_rules or [])]
 
     # ================= 写操作：先计数，凭票才执行 =================
+    # **守卫次序（位置承重）**：数据源缺失 → 归属 404 → 授权 403 → 预设源写守卫 400
+    # → 占位检查 400 → 票据。预设源写守卫**必须排在占位检查之前**：否则一个
+    # 根本不允许写的源，会先回一句点名占位的 400（test_preview_write_guard_before_binds）。
     if body.op_type == "db_query" and body.is_write:
         if body.datasource_id is None:
             raise AppError(ErrorCode.BAD_REQUEST, "请先选择数据源")
@@ -681,6 +684,11 @@ async def preview_operation(
                 raise AppError(ErrorCode.CONFLICT, f"确认失败：{why}")
             result: Any = await execute_operation(
                 op_fields, ds, body.request_ctx or None)
+            # capture_values 在 execute_operation **之后** —— 顺序是承重的，
+            # 不可"优化"成先捕获。写入已提交，捕获再报错就是「数据已改、
+            # 界面报错」。所以坏正则在 schema 层（CaptureRule._check_regex
+            # 同时查 ReDoS 与可编译性）就 422，压根走不到这里。
+            # 运行期的「正则非法」400 仍保留：存量脏数据还会走到。
             return PreviewResult(
                 op_type=body.op_type, result=result,
                 capture=capture_values(result, rules), need_confirm=False)

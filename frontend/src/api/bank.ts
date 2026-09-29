@@ -181,7 +181,11 @@ export interface OperationPreviewPayload {
   confirm_write?: boolean
   confirm_token?: string | null
   request_ctx?: Record<string, unknown> | null
-  /** 仅日志与红框文案用；草稿可以无名 */
+  /**
+   * 草稿可无名（null → 后端落成「草稿操作」）。只影响**日志**：进 HTTP 失败
+   * 路径的 logger 与 request_logs 的 steps_detail[].op_name。
+   * **不在红框文案里** —— 红框只讲表名与影响行数。
+   */
   op_name?: string | null
 }
 

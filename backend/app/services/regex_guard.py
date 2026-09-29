@@ -278,3 +278,35 @@ def ensure_safe_regex(pattern: str) -> None:
             raise RegexRejected(
                 f"正则的重复次数上限 {m.group(1)} 过大（最多 {MAX_REPEAT_N}）"
             )
+
+
+def ensure_compilable_regex(pattern: str) -> None:
+    """通过则返回 None，不通过抛 :class:`RegexRejected`（reason 为中文）。
+
+    与 :func:`ensure_safe_regex` 的分工是**承重的**，不许合并：
+    体检只判「会不会卡死」，语法不合法不是它的判据
+    （``test_invalid_syntax_reports_illegal_not_dangerous`` 钉住了这一点：
+    把语法错误说成「有嵌套量词，请简化」会把用户引到完全错误的方向）。
+    但**持久化入口必须两道都过**，因为语法不合法的正则在草稿路径上是
+    「落库之后」才炸的（``preview_operation`` 先 ``execute_operation`` 提交，
+    再 ``capture_values``）—— 实测链路：第一次 200 计数、第二次 400
+    「正则非法」，而**库里已经多了一行**。
+
+    原因文案**不抄 re 引擎原文**（"unterminated character set at position 0"
+    这类是英文引擎内部话术，规格 §8 要求 vendor-neutral），只给「位置 + 检查方向」：
+    位置是数字（引擎给的），可操作；引擎话术不可操作且换个 Python 版本就变。
+    """
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        pos = getattr(e, "pos", None)
+        where = f"（第 {pos + 1} 个字符附近）" if isinstance(pos, int) else ""
+        raise RegexRejected(
+            f"正则语法有误{where}，请检查括号、方括号、量词与分组名是否写对"
+        ) from None
+    except RecursionError:
+        # 括号套 500 层（约 1000 字符，**在 8000 长度上限之内**）会让
+        # re.compile 自己爆栈 —— 它不是 re.error。schema 层不兜住就是 500 逃逸。
+        raise RegexRejected(
+            "正则嵌套层数过深，无法编译，请简化后重试"
+        ) from None

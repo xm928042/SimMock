@@ -1090,7 +1090,14 @@ function clearRun() {
 function errText(e: any, fallback: string): string {
   const d = e?.response?.data
   const detail = Array.isArray(d?.detail) ? d.detail[0]?.msg : d?.detail
-  return String(d?.message || (typeof detail === 'string' ? detail : '') || e?.message || fallback)
+  // 422 的 detail 是数组，msg 形如 "Value error, 正则语法有误…" —— 去掉框架前缀
+  // 才是一句人话（api/client.ts 的响应拦截器也做了同一件事，两处都要做：
+  // 它管 ElMessage toast，这里管框内红条）。留着 "Value error, " 就是把
+  // 框架话术漏给用户（规格 §8：不出现框架文案）。
+  return String(
+    (d?.message || (typeof detail === 'string' ? detail : '') || e?.message || fallback)
+      .replace(/^Value error, /, ''),
+  )
 }
 
 // ---- 放大编辑 ----

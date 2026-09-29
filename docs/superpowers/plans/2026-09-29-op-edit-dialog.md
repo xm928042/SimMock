@@ -882,8 +882,9 @@ async def preview_operation(
     )
 
     # ---- 写操作：先计数，凭票才执行 ----
+    # 注：规格 §7.5 曾要求「1 行 + 有 WHERE 免确认」，终审已显式推翻（改一律确认），
+    # 实现里**没有**这条分支，别照着旧草图加回来 —— 理由见规格同节。
     if body.op_type == "db_query" and body.is_write:
-        # 1 行 + 有 WHERE 免确认（沿用 bankWriteGuard 的既有体验）
         if body.confirm_write and body.confirm_token:
             ok, why = _ct.verify(body.confirm_token, body.sql_text or "")
             if not ok:

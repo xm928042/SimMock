@@ -8,8 +8,11 @@
 所以测试本身是安全的。真的去跑 `(a+)+$` 会把 pytest 进程挂死。
 """
 
+import re
+
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 
 from app.errors import AppError
 from app.main import app
@@ -126,11 +129,15 @@ def test_bounded_exception_did_not_open_unbounded():
 
 @pytest.mark.parametrize("pattern", [r"(", r"[unclosed", r"a)(", r"*"])
 def test_invalid_syntax_reports_illegal_not_dangerous(pattern):
-    """非法 ≠ 危险。
+    """非法 ≠ 危险（**运行期**这一层）。
 
     体检不负责判语法（那是 ``re.compile`` 的活），但**绝不能**把语法错误
     说成「有嵌套量词，请简化」—— 那会把用户引到完全错误的方向，去简化一个
     其实没写错的正则。解析失败必须安全返回 False，交给下一分支。
+
+    这条守的是 ``capture_values`` / ``test_jsonpath`` 的运行期兜底（存量脏数据
+    还会走到）；**持久化入口**（CaptureRule）两道都过，见
+    ``test_uncompilable_rejected_at_schema_layer``。两者不是同一层，不要合并。
     """
     from app.errors import AppError
     from app.services.step_runner import apply_capture_regex
@@ -145,6 +152,120 @@ def test_invalid_syntax_reports_illegal_not_dangerous(pattern):
 def test_regex_too_long_rejected():
     with pytest.raises(RegexRejected):
         ensure_safe_regex("a" * 9000)
+
+
+# ---- 可编译性：schema 层第二道检查（2026-09-29 任务 12 · I-1）----
+
+# 终审实测枚举的 8 个形态：全部**过 ensure_safe_regex**，全部 **re.compile 失败**。
+# 保留这份清单是为了「判别力」：其中任何一个被 ensure_safe_regex 改拒了，
+# test_guarded_alone_lets_these_through 的断言就会红 —— 那正是我们要防的
+# 「只加 ReDoS 体检就以为完事」的回归。
+UNCOMPILABLE = [
+    r"[unclosed",
+    r"(",
+    r"a)(",       # unbalanced parenthesis
+    r"a{2,1}",    # min repeat greater than max repeat
+    r"*abc",      # nothing to repeat
+    r"a**",       # multiple repeat
+    r"(?P<n>a)(?P<n>b)",   # 重复组名（合法写法里的命名组不能被误伤，见 LEGAL）
+    r"\p{Alpha}+",         # bad escape
+]
+
+
+def test_guarded_alone_lets_these_through():
+    """**判别力锚点**：这些模式只过 ReDoS 体检 —— 所以「只加体检」拦不住。
+
+    少了它，上面的 schema 层用例即使全绿，也可能是因为体检被改严了
+    （而不是因为补了可编译性检查），那就证明不了任何事。
+    """
+    for p in UNCOMPILABLE:
+        ensure_safe_regex(p)  # 不抛即通过
+        with pytest.raises(re.error):
+            re.compile(p)     # 但编译必然失败
+
+
+@pytest.mark.parametrize("pattern", UNCOMPILABLE)
+def test_uncompilable_rejected_at_schema_layer(pattern):
+    """编译不了的正则在 **schema 层**就被拒 —— 在任何写入发生之前。
+
+    为什么这条是承重的：草稿试运行是 ``execute_operation``（**已 commit**）
+    之后才 ``capture_values``。只查 ReDoS 时，坏正则在写操作路径上是
+    「第一次 200 计数 → 第二次 400 正则非法，而库里已经多了一行」。
+    用户心智是「试运行 = 不落库」，看到 400 会再点一次 —— 那就是第二次写入。
+    """
+    from app.schemas.bank import CaptureRule
+
+    with pytest.raises(ValidationError):
+        CaptureRule(var="tok", path="$.data.token", regex=pattern)
+
+
+@pytest.mark.parametrize("pattern", [
+    r"Bearer\s+([\w\-\.=]+)",
+    r"(?P<jwt>[\w\-\.=]+)",         # 命名组本身合法
+    r"(?P<y>\d{4})-\d{2}",
+    r"^(?:\d{1,3}\.){3}\d{1,3}$",
+    r"[a-z]+@[a-z]+\.[a-z]{2,}",
+    r"(?i)abc+",
+    r"\s*",
+    # 组名含下划线 / 数字（`(?P<n>a)(?P<n>b)` 被拒的依据是**重复**，不是名字形态）
+    r"(?P<a_1>x)(?P<b_2>y)",
+])
+def test_legal_regexes_survive_schema_check(pattern):
+    """合法写法一个都不能被新检查误伤 —— 尤其命名组。
+
+    重复组名是 ``re.compile`` 层的错误，与「用了命名组」无关。
+    """
+    from app.schemas.bank import CaptureRule
+
+    assert CaptureRule(var="v", path="$.t", regex=pattern).regex == pattern
+
+
+def test_schema_reason_is_chinese_and_has_no_engine_text():
+    """拒绝原因要能直接展示给用户：vendor-neutral，不许漏 re 引擎英文原文。"""
+    from app.schemas.bank import CaptureRule
+
+    for bad in (r"[unclosed", r"a{2,1}", r"(?P<n>a)(?P<n>b)", r"\p{Alpha}+"):
+        with pytest.raises(ValidationError) as e:
+            CaptureRule(var="v", path="$.t", regex=bad)
+        msg = str(e.value)
+        assert "语法有误" in msg, f"实际：{msg}"
+        for leaked in ("unterminated", "nothing to repeat", "min repeat",
+                       "multiple repeat", "redefinition", "bad escape",
+                       "re.error", "position"):
+            assert leaked not in msg, f"泄漏了引擎原文 {leaked!r}：{msg}"
+
+
+def test_schema_deep_nesting_is_rejected_not_500():
+    """括号套 500 层：schema 层 ``re.compile`` 抛的是 RecursionError，不是 re.error。
+
+    不兜住就是 500 逃逸（规格 §8）。运行期那条见
+    ``test_deeply_nested_groups_do_not_become_500``。
+    """
+    from app.schemas.bank import CaptureRule
+
+    with pytest.raises(ValidationError) as e:
+        CaptureRule(var="v", path="$.t", regex="(" * 500 + "a" + ")" * 500)
+    assert "嵌套层数过深" in str(e.value), f"实际：{e.value}"
+
+
+def test_reject_reason_is_chinese_and_no_engine_text_directly():
+    """``ensure_compilable_regex`` 直接调用时（不经 pydantic）同样 vendor-neutral。"""
+    from app.services.regex_guard import ensure_compilable_regex
+
+    with pytest.raises(RegexRejected) as e:
+        ensure_compilable_regex(r"[unclosed")
+    assert "语法有误" in e.value.reason
+    assert "unterminated" not in e.value.reason
+    # 给出位置（数字，可操作），不给引擎话术
+    assert "1 个字符" in e.value.reason
+
+
+def test_none_and_empty_regex_still_accepted():
+    """存量兼容：不填 / 显式 None 都必须逐字不变（新检查不得碰这条路径）。"""
+    from app.schemas.bank import CaptureRule
+
+    assert CaptureRule(var="v", path="$.t").regex is None
+    assert CaptureRule(var="v", path="$.t", regex=None).regex is None
 
 
 def test_brace_repeat_under_quantifier_is_caught_by_ast_not_text():

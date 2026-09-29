@@ -7,7 +7,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, field_validator, model_validator, ConfigDict, Field
 from app.schemas.credentials import PasswordCipherFields
-from app.services.regex_guard import MAX_PATTERN_LEN, RegexRejected, ensure_safe_regex
+from app.services.regex_guard import (
+    MAX_PATTERN_LEN,
+    RegexRejected,
+    ensure_compilable_regex,
+    ensure_safe_regex,
+)
 
 # capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
 _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
@@ -28,15 +33,29 @@ class CaptureRule(BaseModel):
     @field_validator("regex")
     @classmethod
     def _check_regex(cls, v: str | None) -> str | None:
-        """在 schema 层就拦下危险正则，不留到执行期。
+        """在 schema 层就拦下危险正则**与写不出编译的正则**，不留到执行期。
 
         为什么必须在这里：re2 装不上（实测 ModuleNotFoundError），静态体检是
         唯一防线。而这条正则会存进 capture_rules 并在**真实 mock 渲染路径**
         上跑 —— 留到执行期才发现，等于已经晚了。
+
+        两道检查，**缺一不可**（实测：下面 8 个全部过体检、全部编译失败
+        —— `[unclosed` / `(` / `a)(` / `a{2,1}` / `*abc` / `a**` /
+        `(?P<n>a)(?P<n>b)` / `\\p{Alpha}+`）：
+
+        1. :func:`ensure_safe_regex` —— ReDoS 体检，**不判语法**
+        2. :func:`ensure_compilable_regex` —— 可编译性
+
+        为什么第 2 条必须在 schema 层而不是执行层：草稿试运行是
+        ``execute_operation``（**已提交**）之后才 ``capture_values``，
+        坏正则在**写入发生之后**才 400，用户看到的是「数据已改、界面报错」。
+        这里拦下来，那条链路整个消失（第一发就 422，零写入）。
+        运行期那道 400 仍然保留 —— 存量脏数据还会走到。
         """
         if v:
             try:
                 ensure_safe_regex(v)
+                ensure_compilable_regex(v)
             except RegexRejected as e:
                 raise ValueError(e.reason) from None
         return v
@@ -190,7 +209,11 @@ class OperationPreviewRequest(BaseModel):
     confirm_token: str | None = Field(None, max_length=400)
     # 与 bind_sql_params 的 ctx 同形（query/headers/body/path/method，可选 response）
     request_ctx: dict[str, Any] | None = None
-    # 仅用于日志与红框文案；草稿可无名
+    # 草稿可无名（给 null → run_operation_fields 落成「草稿操作」）。
+    # 两个去向，**都只是日志侧**：① 装配进 op.name，进 HTTP 失败路径的 logger
+    # 与 details[].op_name（request_logs.steps_detail，步骤明细里显示的操作名）；
+    # ② 用户重名时给日志一点可辨识度。**不在红框文案里** —— 红框模板
+    # （bankWriteGuard.draftWriteConfirmText）只讲影响行数与表名，没有操作名。
     op_name: str | None = Field(None, max_length=100)
 
 
