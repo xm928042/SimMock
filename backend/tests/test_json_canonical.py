@@ -18,6 +18,11 @@ CSS 不是文字（实测每行 ``textContent`` 无前导空格），所以 ``T`
     变红。
   - 把 ``canonical_text`` 的版式改成带缩进 → ``test_canonical_is_zero_indent``、
     ``test_empty_containers_inline``、``test_random_doubles_match_js`` 变红。
+  - 把 ``_scalar_text`` 的 ``bytes`` 分支删掉（2026-09-30）→
+    ``test_bytes_decoded_same_as_str_not_repr``、``test_bytes_utf8_multibyte_matches_str``、
+    ``test_bytes_escaping_goes_through_json_dumps``、
+    ``test_capture_values_turns_invalid_utf8_into_400_not_500`` 变红
+    （前三条因为拿到 ``b'abc'``，第四条因为拿不到 ``CanonicalTextError`` 而 500 逃逸）。
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ import struct
 
 import pytest
 
-from app.services.json_canonical import canonical_text, js_number
+from app.services.json_canonical import CanonicalTextError, canonical_text, js_number
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +203,115 @@ def test_unknown_type_falls_back_to_string_not_500():
     # set / tuple 之类的无序或异构容器：只保证不抛（顺序无意义，不钉具体文本）
     assert isinstance(canonical_text({"v": {1, 2}}), str)
     assert isinstance(canonical_text([(1, "a"), None]), str)
+
+
+# ---------------------------------------------------------------------------
+# bytes：必须与 Pydantic 同规则（2026-09-30）
+#
+# 根因链（每一环都实测过）：MySQL VARBINARY 被驱动取成 Python bytes →
+# Pydantic model_dump(mode="json") **按 UTF-8 解码** → 前端的 T 是从 **wire 上的
+# result** 算出来的，所以前端看到的是解码后的字符串。而本模块原来没有 bytes 分支
+# （grep bytes 零命中），bytes 落进通用兜底产出 str(bytes) = b'abc'
+# ⇒ **两边的 T 分叉**：树里显示 "abc"，真捕获交出 "b'abc'"（捕获内容错误）。
+# ---------------------------------------------------------------------------
+
+def test_bytes_decoded_same_as_str_not_repr():
+    """``b"abc"`` 必须与 ``"abc"`` **完全相同**（不是 ``"b'abc'"``）。
+
+    这是「与 Pydantic 同规则」的可测形式：Pydantic 把 bytes 解码成 str，所以
+    ``canonical_text({"v": b"abc"})`` 的每一段都必须与 ``canonical_text({"v": "abc"})``
+    逐字相同（键名那段也相同）。
+    """
+    assert canonical_text({"v": b"abc"}) == canonical_text({"v": "abc"})
+    assert canonical_text({"v": b"abc"}) == '{\n"v": "abc"\n}'
+    # 落进 str(bytes) 兜底会得到的那个错答案，明确钉住它不出现
+    assert canonical_text({"v": b"abc"}) != '{\n"v": "b\'abc\'"\n}'
+
+
+def test_bytes_utf8_multibyte_matches_str():
+    """多字节 UTF-8 按 UTF-8 解（**有损的那条路必须堵死**）。"""
+    assert canonical_text({"v": "中文".encode()}) == canonical_text({"v": "中文"})
+    assert canonical_text({"v": "中文".encode()}) == '{\n"v": "中文"\n}'
+    # emoji（非 BMP，4 字节）与代理对同理
+    assert canonical_text({"v": "🙂".encode()}) == '{\n"v": "🙂"\n}'
+    # 容器 / 数组 / 空容器里也一样
+    assert canonical_text({"rows": [{"n": "李四".encode()}]}) == (
+        canonical_text({"rows": [{"n": "李四"}]})
+    )
+    assert canonical_text([b"a", b"b"]) == '[\n"a",\n"b"\n]'
+
+
+def test_bytes_escaping_goes_through_json_dumps():
+    """解码出来的引号/反斜杠/换行/控制字符要按 **JSON 字符串**转义。
+
+    这才是「拿得到真正的控制字符/引号形态」的路径：VARBINARY 存的是 UTF-8 字节，
+    过 ``_decode_bytes`` 后与 VARCHAR 走的 ``json.dumps`` 完全同一条路。
+    """
+    assert canonical_text({"v": b'a"b'}) == '{\n"v": "a\\"b"\n}'
+    assert canonical_text({"v": b"a\\b"}) == '{\n"v": "a\\\\b"\n}'
+    assert canonical_text({"v": b"a\nb"}) == '{\n"v": "a\\nb"\n}'
+    assert canonical_text({"v": b"\x00\x1f"}) == '{\n"v": "\\u0000\\u001f"\n}'
+    # bytearray 走同一条分支（驱动也可能给 memoryview 的近亲）
+    assert canonical_text({"v": bytearray(b"abc")}) == '{\n"v": "abc"\n}'
+    # 空 bytes 是合法空串，不是 "b''"
+    assert canonical_text({"v": b""}) == canonical_text({"v": ""})
+
+
+def test_invalid_utf8_raises_chinese_error_never_500():
+    """非法 UTF-8：**点名报错**，绝不允许落进 ``str(bytes)`` 兜底。
+
+    行为已定：抛 :class:`CanonicalTextError`（``ValueError`` 子类，消息是中文），
+    由 ``step_runner.capture_values`` 转成 ``AppError(BAD_REQUEST)`` → 4xx。
+    绝不允许 500 逃逸，也绝不允许产出一段看着像值、实则永远匹配不上的 repr 串。
+    """
+    with pytest.raises(CanonicalTextError) as ei:
+        canonical_text({"v": b"\xff\xfe"})
+    msg = str(ei.value)
+    assert "UTF-8" in msg, msg
+    # 不把字节内容整段倒给界面（可能是二进制/敏感数据）
+    assert "\\xff" not in msg and "\xff" not in msg
+    # 嵌套在容器里也照样抛（不是只有顶层才生效）
+    with pytest.raises(CanonicalTextError):
+        canonical_text({"rows": [{"n": b"a\x80b"}]})
+    # 用 str(bytes) 兜底是**错的**（前端那边已按 UTF-8 走），所以不许
+    assert "\\x80" not in str(canonical_text.__doc__ or "")
+
+
+def test_canonical_text_error_is_value_error_and_carries_cause():
+    """错误类型契约：``ValueError`` 子类 + 保留原始 ``UnicodeDecodeError`` 作为 cause。
+
+    ``ValueError`` 子类是给「本模块的其余部分也可能顺手 catch 一下」留的余地；
+    ``__cause__`` 是排查时能看清「第几个字节出的问题」的唯一线索，不能丢。
+    """
+    from app.services.json_canonical import CanonicalTextError
+
+    assert issubclass(CanonicalTextError, ValueError)
+    try:
+        canonical_text({"v": b"\xc3\x28"})
+    except CanonicalTextError as e:
+        assert isinstance(e.__cause__, UnicodeDecodeError)
+    else:
+        pytest.fail("没有抛")
+
+
+def test_capture_values_turns_invalid_utf8_into_400_not_500():
+    """端到端那条：**绝不允许 500 逃逸**（本模块抛的错必须被转成 4xx）。
+
+    这条是本组测试里唯一直接看 HTTP 语义的一条，所以必须用真正的
+    ``AppError``：只测 ``CanonicalTextError`` 只能证明「会抛」，证不了
+    「响应是 400 而不是 500」。
+    """
+    from app.errors import AppError, ErrorCode
+    from app.services.step_runner import capture_values
+
+    rules = [{"var": "t", "path": None, "regex": "a+"}]
+    with pytest.raises(AppError) as ei:
+        capture_values({"blob": b"\xff\xfe"}, rules)
+    assert ei.value.code_enum == ErrorCode.BAD_REQUEST
+    assert ei.value.status == 400, ei.value.status
+    # 错误消息是中文、不整页倾倒
+    assert "UTF-8" in ei.value.message
+    assert "capture_rules[t]" in ei.value.message
 
 
 # ---------------------------------------------------------------------------

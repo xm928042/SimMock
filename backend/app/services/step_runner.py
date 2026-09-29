@@ -45,7 +45,7 @@ from app.services.regex_guard import (
     RegexRejected,
     ensure_safe_regex,
 )
-from app.services.json_canonical import canonical_text
+from app.services.json_canonical import CanonicalTextError, canonical_text
 from app.services.secret_box import decrypt_secret
 from app.services.outbound_guard import (
     OutboundBlocked,
@@ -1209,8 +1209,18 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             )
         if not has_path:
             # ---- 只填正则：输入是零缩进规范文本 T（用户预览里看到的那段）----
+            try:
+                text_t = canonical_text(result_json)
+            except CanonicalTextError as e:
+                # 结果里有非法 UTF-8 的二进制列（MySQL VARBINARY / BLOB 的驱动映射）。
+                # 转 4xx 而不是让它逃成 500：这条正则是「路径与正则至少填一个」里的
+                # 正则那条路，用户能改（改成文本列、或给这条变量填个 path 绕开 T）。
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 无法在结果里匹配：{e}",
+                ) from e
             values = apply_capture_regex_document(
-                canonical_text(result_json), str(pattern), str(var)
+                text_t, str(pattern), str(var)
             )
         else:
             try:
