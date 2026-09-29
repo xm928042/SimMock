@@ -121,11 +121,12 @@ export function capturePathForPick(
     return { ok: true, path: '$.body' }
   }
   if (opType === 'http_request') {
-    // 相对 body → 相对 result。**bracket 段不能切点号**：`$['a.b']` 若按「切掉 `$`」
-    // 处理会得到 `$.body.['a.b']`，那个多余的 `.` 后面跟 bracket 段不是合法 JSONPath
-    // （`toJsonPath` 对根数组就产出 `$[0]`，所以这条**真的可达**，不是假想）。
+    // 相对 body → 相对 result。**切的是 `$` 这一个字符，不是点号**：
+    // `path.slice(1)` 把 `$` 摘掉，剩下 `.data.token` / `[0].id` / `['a.b']`
+    // 原样接在 `$.body` 后面。若改成「切掉 `$.`」，`$[0]` 这种（`toJsonPath`
+    // 对根数组就产出它，所以真的可达）会得到 `$.body[0].id` 被切坏成
+    // `$.body0].id` —— 非法路径，后端静默零命中。
     if (path === '$') return { ok: true, path: '$.body' }
-    if (path.startsWith('[')) return { ok: true, path: `$.body${path}` }
     return { ok: true, path: `$.body${path.slice(1)}` }
   }
   return { ok: true, path }

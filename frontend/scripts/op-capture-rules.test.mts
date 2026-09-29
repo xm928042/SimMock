@@ -186,7 +186,7 @@ eq(suggestVarName('  $.id  '), 'id', '首尾空白容忍')
     '★ http + json：必须补 $.body 前缀（漏了=静默零命中）')
   eq(p('http_request', 'json', '$'), { ok: true, path: '$.body' }, 'http + json 根：$.body')
   eq(p('http_request', 'json', "$['a.b']"), { ok: true, path: "$.body['a.b']" },
-    '★ http + bracket 键：切点号会产出非法的 $.body.[...]（这条真的可达：根数组就是 $[0]）')
+    '★ http + bracket 键：只切 `$` 不切点号，切点号会产出非法的 $.body.[...]（这条真的可达：根数组就是 $[0]）')
   eq(p('http_request', 'json', '$[0].id'), { ok: true, path: '$.body[0].id' },
     'http + 根数组下标：同样不能切点号')
   eq(p('http_request', 'json', '$.rows[0].id'), { ok: true, path: '$.body.rows[0].id' },

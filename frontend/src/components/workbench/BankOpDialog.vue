@@ -100,7 +100,7 @@
                 </el-button>
               </el-tooltip>
               <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" @click="expandField = 'sql'">
+                <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'sql'">
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
@@ -123,6 +123,9 @@
                   </el-button>
                 </span>
               </el-tooltip>
+              <span class="cc-sep" />
+              <!-- 清除入口不能藏进折叠区，理由见 Body 卡同名注释 -->
+              <button v-if="hasPreview" type="button" class="cc-link" @click="clearRun">清空试运行</button>
             </template>
             <template #editor>
               <textarea
@@ -139,7 +142,6 @@
                 <el-tag v-if="runError" size="small" type="danger">失败</el-tag>
                 <el-tag v-else size="small" type="success">{{ runView.status }}</el-tag>
                 <span v-if="runElapsed" class="cc-dim">{{ runElapsed }} ms</span>
-                <button type="button" class="cc-link" @click="clearRun">清空试运行</button>
               </p>
               <el-alert v-if="runError" type="error" :closable="false" :title="runError" class="cc-err-alert" />
               <template v-else>
@@ -211,7 +213,7 @@
                 </el-button>
               </el-tooltip>
               <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" @click="expandField = 'url'">
+                <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'url'">
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
@@ -244,7 +246,7 @@
                 </el-button>
               </el-tooltip>
               <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" @click="expandField = 'headers'">
+                <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'headers'">
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
@@ -280,10 +282,16 @@
                 </el-button>
               </el-tooltip>
               <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" @click="expandField = 'body'">
+                <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'body'">
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
+              <!-- 「清空试运行」必须在**折叠区之外**（CodeTemplateCard 用 v-show 包住
+                   preview body）：折叠态下它是唯一的清除入口，跟着结果一起被藏进
+                   折叠条，用户就再也回不到「没有结果」的状态。头栏是唯一两处
+                   永远可见的 slot 之一，且与 ▶ 同一排，语义上也挨着。 -->
+              <span v-if="hasPreview" class="cc-sep" />
+              <button v-if="hasPreview" type="button" class="cc-link" @click="clearRun">清空试运行</button>
             </template>
             <template #editor>
               <textarea
@@ -298,7 +306,6 @@
                 <el-tag v-if="runError" size="small" type="danger">失败</el-tag>
                 <el-tag v-else size="small" type="success">{{ runView.status }}</el-tag>
                 <span v-if="runElapsed" class="cc-dim">{{ runElapsed }} ms</span>
-                <button type="button" class="cc-link" @click="clearRun">清空试运行</button>
               </p>
               <el-alert v-if="runError" type="error" :closable="false" :title="runError" class="cc-err-alert" />
               <template v-else>
@@ -339,10 +346,15 @@
             <span role="columnheader">填到…</span>
             <span role="columnheader">操作</span>
           </div>
+          <!-- aria-label 是**行**的：role 族（grid/row/cell）只给读屏结构，不给名字，
+               不写的话焦点落在行上只会念「row」—— 与它承载的信息（这是第几行变量）
+               完全无关。行的可及名是「第 N 行变量」，不塞变量名：名字是行内输入框的
+               内容，会逐字变，让容器名跟着变只会多念一次还没输完的东西。 -->
           <div
             v-for="(r, i) in opForm.captureRules" :key="r.uid"
             class="op-var-row" role="row"
             :class="{ 'is-active': i === activeRule }"
+            :aria-label="`第 ${i + 1} 行变量`"
             :aria-selected="i === activeRule" tabindex="0"
             :ref="(el) => setRowEl(i, el as HTMLElement | null)"
             @click="activeRule = i"
@@ -452,7 +464,7 @@
     v-model="expandVisible" :title="expandTitle" width="80%" append-to-body
     :close-on-click-modal="false" class="op-expand-dark"
   >
-    <textarea v-model="expandModel" class="op-code-input op-expand-input" rows="24" spellcheck="false" />
+    <textarea v-model="expandModel" class="op-code-input op-expand-input" rows="24" spellcheck="false" :readonly="readonly" />
     <template #footer>
       <el-button size="small" @click="expandVisible = false">关闭</el-button>
     </template>
@@ -561,9 +573,14 @@ const props = defineProps<{
   /**
    * 只读（公开项目访客）。
    *
-   * 三处都关掉，缺一不可：▶ 试运行（后端 preview 端点是 require_member_strict，
-   * 访客打过去必然 403；前端也绝不能让它看起来"能点"）、✦ AI（会产生会话记录）、
-   * 变量行（点值回填是**写**表单的动作，访客改了也保存不了）。
+   * 关掉的是**所有能改到 opForm 的入口**，缺一不可：▶ 试运行（后端 preview 端点是
+   * require_member_strict，访客打过去必然 403；前端也绝不能让它看起来"能点"）、
+   * ✦ AI（会产生会话记录）、变量行（点值回填是**写**表单的动作，访客改了也保存不了）、
+   * **放大编辑**（⛶ 与它那个 textarea —— 走 expandModel 的 setter，与卡内
+   * textarea 是**同一份** opForm，漏了它就等于给访客开了一条绕过所有 `:readonly`
+   * 的写入通道；保存虽也守着，但前提是「界面上不可写的就真不可写」）。
+   * 每加一个能改 opForm 的控件，都要在这里和组件内 `:disabled="readonly"` /
+   * `:readonly="readonly"` 的清单里各落一次。
    */
   readonly?: boolean
 }>()
@@ -773,15 +790,18 @@ async function onRun() {
     let requestCtx: Record<string, unknown> | undefined
     if (opForm.value.op_type === 'db_query') {
       const prompt = await promptRequestContext(opForm.value.sql_text || '')
-      if (prompt.status === 'cancelled') { runView.value = emptyView(); return }
+      if (prompt.status === 'cancelled') { clearRun(); return }
       if (prompt.status === 'given') requestCtx = prompt.ctx
     }
     if (seq !== runSeq) return   // 防重第 3 道：采集期间用户已经又点了一次
 
     const payload = buildPayload(requestCtx)
     if ('error' in payload) {
+      // 先 clearRun 再置 runError：runError 与 runElapsed 渲染在**同一条**状态行里
+      // （v-if/v-else 只分叉下面那块正文），只置 runView 会让上一轮成功试运行的
+      // 毫秒数挂在「失败」标签旁边 —— 那数字属于上一轮，不是这次。
+      clearRun()
       runError.value = payload.error
-      runView.value = emptyView()
       return
     }
     const t0 = performance.now()
@@ -795,7 +815,7 @@ async function onRun() {
     // ---- 写操作：红框 → 带票重发 ----
     const ok = await confirmDraftWrite(payload, data, requestCtx)
     if (seq !== runSeq) return
-    if (!ok) { runView.value = emptyView(); return }   // 取消 = 真的不执行
+    if (!ok) { clearRun(); return }   // 取消 = 真的不执行
     const { data: confirmed } = await previewOperation(props.projectId, {
       ...payload,
       confirm_write: true,
@@ -806,9 +826,8 @@ async function onRun() {
     applyPreview(confirmed, t0)
   } catch (e: any) {
     if (seq !== runSeq) return
+    clearRun()
     runError.value = errText(e, '试运行失败')
-    runView.value = emptyView()
-    lastResult.value = null
   } finally {
     // 只有当前这一发才放下 loading：被丢弃的旧请求不该把新请求的转圈停掉
     if (seq === runSeq) runLoading.value = false
@@ -816,16 +835,23 @@ async function onRun() {
 }
 
 function applyPreview(data: OperationPreviewResult, t0: number) {
+  // 承重：**新样例一到，旧样例的一切结论当场作废**。
+  // 不清 testState 的话，「命中 1 个」能活得比它度量的样例还久 ——
+  // ▶样例A → 行1测试 → 改 SQL → ▶样例B，那行仍挂着 A 的通过结论，而
+  // 面板上展示的 path/regex 是**发出时**的快照，界面上没有任何「已过期」线索。
+  // 那正是 onTestRule 里那句「不发明正则会让人相信一条错规则」的翻版：
+  // 让人相信一条**测过但没测当前这条**的规则。
+  clearRun()
   const f = opForm.value
   const view = buildStepTestResult(
     { name: f.name || '草稿', op_type: f.op_type } as BankOperation,
     0, Math.round(performance.now() - t0), data,
   )
-  // 写操作执行后的实际影响行数比红框里的预估值更有信息量，补在状态摘要后
-  const n = data.affected_rows
-  runView.value = n != null && n > 0 ? { ...view, status: `${view.status} · 影响 ${n} 行` } : view
+  // 不拼「影响 N 行」：那要求后端在**带票执行**后回填 affected_rows，
+  // 而 bank.py 的执行分支构造 PreviewResult 时并不给这个字段（恒 None）。
+  // 一段永不渲染的分支 + 一句「比预估值更有信息量」的注释，比没有更坏。
+  runView.value = view
   runElapsed.value = view.ms
-  runError.value = ''
   lastResult.value = data.result
   runCapture.value = data.capture && Object.keys(data.capture).length ? data.capture : null
 }
@@ -865,8 +891,12 @@ function clearRun() {
   runElapsed.value = 0
   lastResult.value = null
   runCapture.value = null
-  // 试运行结果与变量是**分开的**两件事：清空试运行不许连带清掉已填的变量
-  // （规格 §4.6「清空试运行」明确要保留 SQL、变量、AI 对话）
+  // 每行「测试」的结论是**对某个样例**的判断。样例没了（被替换或被清空），
+  // 结论就必须一起没 —— 留着 = 让「通过」活得比它度量的东西更久。
+  // 变量**不**清：试运行结果与变量是**分开的**两件事
+  // （规格 §4.6「清空试运行」明确要保留 SQL、变量、AI 对话）。
+  testState.value = {}
+  testSeq += 1   // 作废在飞的求值：它回来时会把条目重新造出来
 }
 
 function errText(e: any, fallback: string): string {
@@ -895,6 +925,11 @@ const expandModel = computed<string>({
     } as Record<ExpandField, string | null | undefined>)[expandField.value || 'sql'] || ''
   },
   set: (v: string) => {
+    // 兜底闸：⛶ 与这个 textarea 都已按 readonly 禁用，这里再挡一次。
+    // 为什么值得：expandModel 是**卡内 textarea 的同一条写入通道**，
+    // 将来谁加一个别的打开方式（快捷键、右键菜单）忘了守 readonly，
+    // 至少值不会真的落进 opForm。
+    if (props.readonly) return
     const f = opForm.value
     if (expandField.value === 'sql') f.sql_text = v
     else if (expandField.value === 'url') f.http_url = v
@@ -1078,6 +1113,16 @@ interface RuleTestState {
 }
 const testState = ref<Record<number, RuleTestState>>({})
 
+/**
+ * 样例代次。`clearRun` 自增（「这个样例及其一切结论作废」）。
+ *
+ * 为什么光清 testState 不够：求值是**在飞**的异步请求，它回来时会
+ * `testState.value[uid] = {...}` 把条目**重新造出来** —— 那样「▶ 样例B」之后
+ * 又凭空长出一块基于**样例A**的「命中 1 个」，比不清还坏。
+ * 与 `runSeq` 同一道闸：序号对不上就整份丢弃。
+ */
+let testSeq = 0
+
 /** 样例上限：与前端预览切片上限同数量级。后端 json.loads 全量解析，超大样例会拖垮它。 */
 const SAMPLE_MAX = 1_000_000
 
@@ -1102,6 +1147,7 @@ async function onTestRule(i: number) {
     return
   }
   const uid = r.uid
+  const seq = testSeq
   const prev = testState.value[uid] || {
     loading: false, shown: false, values: [], error: '', path: '', regex: '',
   }
@@ -1110,12 +1156,14 @@ async function onTestRule(i: number) {
     // regex 一并发出（后端 2026-09-29 已支持）：不发的后果是「测试通过」但
     // 真正捕获时正则不匹配 —— 比报错更坏，因为它让人相信了一条错规则
     const { data } = await testJsonPath(props.projectId, sample, path, regex)
+    if (seq !== testSeq) return   // 样例已换（clearRun）：这份结论度量的是上一个样例
     testState.value[uid] = {
       ...testState.value[uid],
       loading: false, shown: true, values: data.values ?? [], error: '',
     }
   } catch (e: any) {
     // 原来这里没有 catch：400 被静默吞成 unhandled rejection（结果不更新、无提示）
+    if (seq !== testSeq) return
     testState.value[uid] = {
       ...testState.value[uid], loading: false,
       values: [], error: errText(e, '求值失败'),
@@ -1293,7 +1341,6 @@ watch(() => props.modelValue, async (open) => {
   runSeq += 1
   runLoading.value = false
   activeRule.value = -1
-  testState.value = {}
   regexRevealed.value = new Set()
   rowEls.length = 0
   try {
@@ -1323,11 +1370,12 @@ watch(() => props.modelValue, async (open) => {
  *
  * 变量**不清**：变量是对「这次响应」的捕获规则，与操作类型无关
  * （http 的 `$.body.x` 换成 db 的 `$.rows[0].x` 一样是同一件事）。
+ *
+ * 「测试」结论**清**（在 clearRun 里）：它是对上一个样例的判断，样例都换了。
  */
 watch(() => opForm.value.op_type, (type, old) => {
   if (type === old) return
   clearRun()
-  testState.value = {}
   if (type === 'http_request') opForm.value.is_write = false
 })
 </script>
