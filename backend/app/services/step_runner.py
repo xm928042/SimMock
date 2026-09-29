@@ -45,6 +45,7 @@ from app.services.regex_guard import (
     RegexRejected,
     ensure_safe_regex,
 )
+from app.services.json_canonical import canonical_text
 from app.services.secret_box import decrypt_secret
 from app.services.outbound_guard import (
     OutboundBlocked,
@@ -1108,18 +1109,80 @@ def apply_capture_regex(
     return out
 
 
-def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:
-    """按 capture_rules 用 JSONPath 从结果 JSON 提取变量值。
+def apply_capture_regex_document(
+    text: str, pattern: str, var: str, label: str | None = None
+) -> list[Any]:
+    """「只填正则」模式：在**整段零缩进规范文本 T** 上 ``finditer`` 取全部匹配。
 
-    规则形如 {"var": "token", "path": "$.data.token"}：
+    与 :func:`apply_capture_regex` 的分工是**承重的**（规格 §2.3）：
+
+    ==========================  ==========================  ==========================
+    模式                        取值函数                    一个值里的多处
+    ==========================  ==========================  ==========================
+    ``path + regex``（存量）    ``apply_capture_regex``     **只出 1 个**（``search``）
+    ``只填 regex``（新）        本函数                      **全部取出**（``finditer``）
+    ==========================  ==========================  ==========================
+
+    为什么不共用一个函数：存量的「0/1/多命中」语义来自「JSONPath 命中多个**值**」，
+    从来不是「一个值里抠多段」。把 ``search`` 换成 ``finditer`` 会与
+    ``CaptureRule.regex`` 写明的「取第 1 个捕获组」矛盾，并让存量规则**静默**
+    从单值变列表 —— 那是范围外的破坏性变更。**这里只做新模式，存量一个字不动。**
+
+    与存量的另一处差别：**不受 ``MAX_VALUE_LEN`` 8000 限制**。实测 100 行结果
+    ≈ 22000 字符，而行数上限默认 1000 ⇒ 8000 会把新模式挡死在真实数据上
+    （规格 §6）。``MAX_PATTERN_LEN`` 8000（模式本身的长度）**仍然生效**。
+
+    顺序是承重的：**先体检再编译再匹配** —— re2 装不上（实测 ModuleNotFound），
+    静态体检是唯一的第一道防线，放在匹配之后就晚了。
+    """
+    prefix = label if label is not None else f"capture_rules[{var}]"
+    try:
+        ensure_safe_regex(str(pattern))
+    except RegexRejected as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"{prefix} 的正则不可用：{e.reason}"
+        )
+    try:
+        rx = re.compile(str(pattern))
+    except re.error:
+        # 引擎原文含用户原串片段且不可操作（换版本就变），只报自己的话术
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{prefix} 的正则非法：{str(pattern)[:80]}"
+            "（请检查括号、方括号、量词与分组名是否写对）",
+        )
+    except RecursionError:
+        # 括号套 500 层（约 1000 字符，**在 8000 长度上限之内**）会让
+        # re.compile 自己爆栈 —— 它不是 re.error，会一路逃成 500。
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{prefix} 的正则嵌套层数过深，无法编译，请简化后重试",
+        )
+    # 是否有捕获组只取决于**模式**（rx.groups），与文本无关 —— 提出来是因为
+    # finditer 每次都要判断，放在循环外省一次属性访问，也让语义更显眼。
+    has_group = rx.groups >= 1
+    return [m.group(1) if has_group else m.group(0) for m in rx.finditer(text)]
+
+
+def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:
+    """按 capture_rules 从结果 JSON 提取变量值（三种填法，规格 §2）。
+
+    ==========================  ==========================================
+    模式                        语义
+    ==========================  ==========================================
+    只填 ``path``（存量）        JSONPath 取到的值直接当变量
+    只填 ``regex``（2026-09-30 新）正则跑在整段零缩进规范文本 ``T`` 上，
+                                ``finditer`` 取**全部**匹配
+    两者都填（存量）             先 JSONPath 过滤，再对结果按正则过滤
+    ==========================  ==========================================
+
+    三条共用的 0/1/多语义（**存量口径，逐字未变**）：
     - 命中 0 个 → 变量值为 None（不报错，模板侧可见 null 便于排查）
     - 命中 1 个 → 取该值（保持原生类型）
-    - 命中多个（如 $..[*].name）→ 返回值列表
-    - path 非法 → 抛 BAD_REQUEST（配置错误应尽早暴露，试运行/执行期都会走到）
+    - 命中多个 → 返回值列表
 
-    2026-09-29 新增可选 regex：对 path 取到的**字符串**再抠一段（如从
-    "Bearer eyJ..." 里只要 JWT 本体）。不填即纯 JSONPath —— 存量数据无此键，
-    下面的分支完全不执行，行为逐字不变。
+    注意「path + 正则」模式下「一个值里的多处」**只出 1 个**（``search``），
+    多命中只来自「JSONPath 命中多个值」—— 存量契约，见规格 §2.3。
     """
     bank: dict[str, Any] = {}
     if not capture_rules:
@@ -1129,28 +1192,39 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
             raise AppError(ErrorCode.BAD_REQUEST, "capture_rules 元素必须是对象")
         var = rule.get("var")
         path = rule.get("path")
+        pattern = rule.get("regex")
         if not var or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", str(var)):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"capture_rules 的 var 必须是合法变量名，收到 {var!r}",
             )
-        if not path:
-            raise AppError(
-                ErrorCode.BAD_REQUEST, f"capture_rules[{var}] 缺少 JSONPath path"
-            )
-        try:
-            expr = jsonpath_parse(str(path))
-        except (JsonPathLexerError, JsonPathParserError) as e:
+        # 2026-09-30：判据从「缺 path 就抛」改为「**两者都空**才抛」。
+        # 空白串与 None 同义（前端会传空串，不能让它绕过判据）。
+        has_path = bool(path and str(path).strip())
+        has_regex = bool(pattern and str(pattern).strip())
+        if not has_path and not has_regex:
             raise AppError(
                 ErrorCode.BAD_REQUEST,
-                f"capture_rules[{var}] 的 JSONPath 非法：{path}（{e}）",
+                f"capture_rules[{var}] 的路径和正则至少要填一个",
             )
-        matches = expr.find(result_json) if result_json is not None else []
-        values = [m.value for m in matches]
-        # 可选正则：放在 JSONPath 之后、0/1/多命中之前
-        pattern = rule.get("regex")
-        if pattern:
-            values = apply_capture_regex(values, str(pattern), str(var))
+        if not has_path:
+            # ---- 只填正则：输入是零缩进规范文本 T（用户预览里看到的那段）----
+            values = apply_capture_regex_document(
+                canonical_text(result_json), str(pattern), str(var)
+            )
+        else:
+            try:
+                expr = jsonpath_parse(str(path))
+            except (JsonPathLexerError, JsonPathParserError) as e:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的 JSONPath 非法：{path}（{e}）",
+                )
+            matches = expr.find(result_json) if result_json is not None else []
+            values = [m.value for m in matches]
+            # 可选正则：放在 JSONPath 之后、0/1/多命中之前
+            if pattern:
+                values = apply_capture_regex(values, str(pattern), str(var))
         if not values:
             bank[str(var)] = None
         elif len(values) == 1:
@@ -1533,7 +1607,10 @@ async def _run_mysql_query(
             await asyncio.wait_for(cur.execute(clean_sql, bind_params), timeout=timeout_s)
         else:
             await asyncio.wait_for(cur.execute(clean_sql), timeout=timeout_s)
-        rows_raw = await asyncio.wait_for(cur.fetchmany(max_rows or 100), timeout=timeout_s)
+        # 2026-09-30：100 → 1000。与 schema 的 max_rows 默认值一致（规格 §6.1）。
+        # 只改 schema 会漏这里 —— max_rows 传 0/None 时界面显示 1000 而实际按
+        # 100 静默走，用户拿到的行数对不上且没有任何提示。
+        rows_raw = await asyncio.wait_for(cur.fetchmany(max_rows or 1000), timeout=timeout_s)
         columns = [c[0] for c in cur.description or []]
         rows = [dict(zip(columns, row)) for row in rows_raw]
         return {"rows": rows, "row_count": len(rows)}
@@ -1610,7 +1687,8 @@ async def _run_pg_query(
             raise AppError(
                 ErrorCode.BAD_REQUEST, f"查询超时（{timeout_s}s），请优化 SQL 或调大 timeout_ms"
             )
-        sliced = list(records)[: (max_rows or 100)]
+        # 2026-09-30：100 → 1000，同上一处（规格 §6.1 的「连带点」两处都要改）
+        sliced = list(records)[: (max_rows or 1000)]
         return {"rows": [dict(r) for r in sliced], "row_count": len(sliced)}
     except AppError:
         raise
@@ -1811,8 +1889,10 @@ async def _run_sqlite_query(
                 await _sqlite_interrupt(db)
                 raise _sqlite_timeout_error(timeout_s, target, clean_sql)
             try:
+                # 2026-09-30：100 → 1000，同上（SQLite 分支，计划与规格 §6.1
+                # 只点了 MySQL/PG 两处，实际这里也有一个同样的硬编码兜底）
                 rows_raw = await asyncio.wait_for(
-                    cursor.fetchmany(max_rows or 100), timeout=timeout_s
+                    cursor.fetchmany(max_rows or 1000), timeout=timeout_s
                 )
             except asyncio.TimeoutError:
                 await _sqlite_interrupt(db)
@@ -1899,7 +1979,8 @@ async def run_redis_query(
     elif isinstance(raw, dict):
         rows = [dict(raw)]
     elif isinstance(raw, (list, tuple)):
-        rows = [{"value": v} for v in list(raw)[: (max_rows or 100)]]
+        # 2026-09-30：100 → 1000，同上（Redis 分支，计划与规格 §6.1 未列出）
+        rows = [{"value": v} for v in list(raw)[: (max_rows or 1000)]]
     else:
         rows = [{"value": raw}]
     return {"rows": rows, "row_count": len(rows)}

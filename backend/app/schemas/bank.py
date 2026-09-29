@@ -20,14 +20,29 @@ _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
 
 class CaptureRule(BaseModel):
     var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名（裸名，点号走scope）")
-    path: str = Field(..., description="JSONPath，如 $.data.token")
+    # 2026-09-30：path 变**可选**。此前是必填，现在有三种填法（规格 §2）：
+    #   只填 path（存量）→ 取到的值直接当变量
+    #   只填 regex（新增）→ 正则跑在**整段零缩进规范文本 T** 上，命中多个 → 列表
+    #   两者都填（存量）→ 先 JSONPath 过滤，再对结果按正则过滤（语义不动）
+    # 「两者都空」由**运行期** capture_values 判（报「至少要填一个」）——
+    # 这里不写 model_validator 拦截：那会让草稿试运行在落库前就 422，
+    # 而草稿路径本来就不落库，统一走运行期口径才与存量消息一致。
+    path: str | None = Field(
+        None, description="JSONPath，如 $.data.token；与 regex 至少要填一个"
+    )
     scope: Literal["bank", "project"] = Field("bank", description="bank=本次调用；project=写回项目")
     # 2026-09-29：可选子串捕获。对 path 取到的**字符串**再跑一次正则，取第 1 个
     # 捕获组（无捕获组取整个匹配）。不填 = 纯 JSONPath，存量行为逐字不变。
     # 用途：字段值里抠出一段（"Bearer eyJ..." 只要 JWT 本体）。
+    # 2026-09-30：**不填 path 时**语义变「跑在整段规范文本 T 上，取**全部**匹配」
+    # （这是新模式，无存量）；填了 path 时语义**一字未变**（每值一个结果）。
     regex: str | None = Field(
         None, max_length=MAX_PATTERN_LEN,
-        description="可选：对 path 取到的字符串再跑一次正则，取第 1 个捕获组",
+        description=(
+            "可选正则。填了 path：对 path 取到的字符串再跑，取第 1 个捕获组；"
+            "没填 path：跑在整段零缩进规范文本上，取全部匹配（多个 → 列表）。"
+            "与 path 至少要填一个"
+        ),
     )
 
     @field_validator("regex")
@@ -153,7 +168,9 @@ class OperationBase(BaseModel):
     http_body: str | None = None
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
-    max_rows: int = Field(100, ge=1, le=1000)
+    # 2026-09-30：默认 100 → 1000（用户决定）。执行器里两处 `max_rows or 1000`
+    # 的硬编码兜底**必须同步**，否则 max_rows 传 0/None 时会静默按 100 走。
+    max_rows: int = Field(1000, ge=1, le=1000)
     # 写入开关（任务 5）：True=允许单条 DML 写，但仅自建源；False=只读 SELECT
     is_write: bool = False
     description: str | None = Field(None, max_length=500)
@@ -199,7 +216,8 @@ class OperationPreviewRequest(BaseModel):
     http_body: str | None = None
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
-    max_rows: int = Field(100, ge=1, le=1000)
+    # 与 OperationBase 同默认值（1000）—— 草稿试运行与已存操作看到同一个数
+    max_rows: int = Field(1000, ge=1, le=1000)
     is_write: bool = False
     # 写操作两段式：第一次只计数，第二次带 token + confirm_write 才真执行
     confirm_write: bool = False

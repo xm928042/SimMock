@@ -82,7 +82,8 @@ def test_preview_request_does_not_require_name():
     assert not hasattr(r, "name"), "preview 请求体不该有 name —— 它不是要落库的实体"
     assert r.confirm_write is False
     assert r.timeout_ms == 5000
-    assert r.max_rows == 100
+    # 2026-09-30：默认 100 → 1000（用户决定，规格 §6）。草稿与已存操作看同一个数。
+    assert r.max_rows == 1000
     assert r.is_write is False
 
 

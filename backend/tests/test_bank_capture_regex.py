@@ -403,6 +403,331 @@ def test_backward_compat_explicit_none_regex():
     assert out == {"v": 1}
 
 
+# ===========================================================================
+# 2026-09-30 捕获契约：path 可选 + 「只填正则」模式（规格 §2）
+# ===========================================================================
+#
+# 三种填法：只填 path（已有）/ **只填 regex**（新增）/ 两者都填（已有，语义不动）。
+#
+# 「只填正则」的匹配对象是**零缩进规范文本 T**（``json_canonical.canonical_text``），
+# 也就是预览树渲染出来的那段文字 —— 所见即所得。命中多个 → 列表。
+#
+# ⚠️ 承重的分工（规格 §2.3，实测 ``step_runner.py:1104`` 是 ``rx.search``）：
+#   - 只填 regex  → 新函数走 ``finditer``，一个值里抠多段
+#   - path + regex → ``apply_capture_regex`` **一字不改**，每值一个结果
+# 把后者改成 finditer 会与 schema 描述「取第 1 个捕获组」矛盾，并让存量规则
+# 静默从单值变列表。
+
+# 3 行同名 username 的结果（只填正则的典型场景）
+SAMPLE_RESULT = {
+    "rows": [
+        {"user_id": 1, "username": "viewer1", "score": 1.0},
+        {"user_id": 2, "username": "viewer2", "score": 2.0},
+        {"user_id": 3, "username": "viewer3", "score": 3.0},
+    ],
+    "row_count": 3,
+}
+
+# 每值一个结果的存量场景（path + 正则）
+THREE_TOKEN_ROWS = {
+    "rows": [
+        {"h": "Bearer a"}, {"h": "Bearer b"}, {"h": "Bearer c"},
+    ]
+}
+
+
+# ---- 只填正则：0 / 1 / 多命中 ----
+
+def test_regex_only_multi_match_returns_list():
+    """核心新增场景：**多命中 → 列表**。
+
+    整段 T 上跑 finditer，「取 username 这个 key」一次命中 3 次 —— 这正是用户
+    此前做不到的事（原来只能手写 JSONPath 且点不到 rows）。
+    """
+    rules = [{"var": "names", "regex": r'"username":\s*"([^"]*)"'}]
+    result = capture_values(SAMPLE_RESULT, rules)
+    assert isinstance(result["names"], list)
+    assert result["names"] == ["viewer1", "viewer2", "viewer3"]
+
+
+def test_regex_only_zero_match_is_none():
+    """0 命中 → None，与现有 JSONPath 未命中口径一致。"""
+    out = capture_values(SAMPLE_RESULT, [{"var": "x", "regex": r'"nope":\s*(\S+)'}])
+    assert out == {"x": None}
+
+
+def test_regex_only_single_match_is_scalar():
+    """1 命中 → 单值，**不是**单元素列表。
+
+    值是**字符串**（从文本里抠出来的只能是文本）—— 与 ``path+正则`` 模式
+    同口径（``test_capture_regex_extracts_substring`` 拿到的也是字符串），
+    所以「单值」不等于「原生类型」。
+    """
+    out = capture_values(SAMPLE_RESULT, [{"var": "x", "regex": r'"row_count":\s*(\d+)'}])
+    assert out == {"x": "3"}
+    assert not isinstance(out["x"], list)
+
+
+def test_regex_only_no_group_takes_whole_match():
+    """无捕获组时取整个匹配（与 path+正则 模式同口径）。"""
+    out = capture_values(SAMPLE_RESULT, [{"var": "x", "regex": r"viewer\d"}])
+    assert out == {"x": ["viewer1", "viewer2", "viewer3"]}
+
+
+def test_regex_only_runs_on_zero_indent_canonical_text():
+    """**匹配对象是零缩进规范文本 T**（规格 §3）—— 断言钉住「所见即所得」。
+
+    这条不是「实现细节」断言：跨行选区是 T 的子串才合成得出正则，
+    而带缩进的 T 会让跨行选区静默失配。这里直接断言「\\n 后是行首无空格」。
+    """
+    from app.services.json_canonical import canonical_text
+
+    text = canonical_text(SAMPLE_RESULT)
+    assert '\n"rows"' in text and '\n{\n"user_id"' in text
+    assert "\n " not in text, "T 带缩进，跨行选区将不再是 T 的子串"
+    # 数字走 JS 口径：1.0 渲染成 1（不是 1.0）
+    assert '"score": 1\n' in text
+
+
+def test_regex_only_not_limited_by_max_value_len():
+    """只填正则模式**不受 8000 字符值上限**（规格 §6：实测 100 行 ≈ 22000 字符）。
+
+    8000 会挡死真实数据，而行数上限默认 1000 ⇒ 那等于把功能做成摆设。
+    同时证明**模式决定上限**：同一条超长值配 path 时仍然被拒。
+    """
+    from app.services.json_canonical import canonical_text
+
+    big = {"rows": [{"i": i, "token": f"tok-{i}"} for i in range(2000)]}
+    out = capture_values(big, [{"var": "t", "regex": r'"token":\s*"([^"]*)"'}])
+    assert isinstance(out["t"], list) and len(out["t"]) == 2000
+    assert out["t"][0] == "tok-0" and out["t"][-1] == "tok-1999"
+    # 真的超过 8000 字符（否则下面那条「有 path 仍生效」会空转）
+    assert len(canonical_text(big)) > 20000, "语料不够长，测试会空转"
+
+    # **模式决定上限**：同一段数据配 path 时 8000 上限依然生效（存量口径一字未动）。
+    # 取的那一格本身也要超 8000 —— 长度限的是「值」不是「整段 T」。
+    long_val = {"rows": [{"i": 1, "token": "Bearer " + "z" * 20000}]}
+    with pytest.raises(AppError) as e:
+        capture_values(long_val, [{"var": "t", "path": "$.rows[0].token",
+                                   "regex": r"Bearer\s+(\S+)"}])
+    assert "8000" in str(e.value), f"实际：{e.value}"
+
+
+def test_regex_only_pattern_len_limit_still_applies():
+    """**模式本身**仍受 8000 上限（§6：合成正则很短，但存量的超长模式要拦住）。"""
+    with pytest.raises(AppError) as e:
+        capture_values({"a": 1}, [{"var": "x", "regex": "a" * 9000}])
+    assert "8000" in str(e.value)
+
+
+# ---- 两者都填：一个字都不许改 ----
+
+def test_path_plus_regex_still_one_per_value():
+    """**判别力锚点**：``path + 正则`` 仍走 ``search``，每值一个结果。
+
+    把 ``apply_capture_regex`` 的 search 换成 finditer（或让只填正则分支复用它）
+    都会让这条红：``$.rows[*].h`` 取 3 个值，每个值里 ``Bearer\s+(\S+)`` 只出 1 个。
+    """
+    rules = [{"var": "t", "path": "$.rows[*].h", "regex": r"Bearer\s+(\S+)"}]
+    out = capture_values(THREE_TOKEN_ROWS, rules)
+    assert out == {"t": ["a", "b", "c"]}
+
+
+def test_path_plus_regex_one_value_many_hits_still_one_result():
+    """一个值里有多段时**仍然只出 1 个**（存量契约，不许被 finditer 污染）。"""
+    out = capture_values(
+        {"t": "Bearer a and Bearer b and Bearer c"},
+        [{"var": "v", "path": "$.t", "regex": r"Bearer\s+(\S+)"}],
+    )
+    assert out == {"v": "a"}
+
+
+def test_path_plus_regex_8000_still_enforced():
+    """``path + 正则`` 的 8000 值上限**仍在**（§6 明确不动 = 零存量风险）。"""
+    with pytest.raises(AppError) as e:
+        capture_values({"t": "a" * 20000},
+                       [{"var": "v", "path": "$.t", "regex": r"a+"}])
+    assert "8000" in str(e.value)
+
+
+# ---- 两者都空才报错 ----
+
+def test_neither_path_nor_regex_rejected():
+    """两者都空才 400；文案含「至少」且 vendor-neutral。"""
+    with pytest.raises(AppError) as e:
+        capture_values(SAMPLE_RESULT, [{"var": "x"}])
+    msg = str(e.value)
+    assert "至少" in msg, f"实际：{msg}"
+    assert "x" in msg
+    # 不得出现框架/引擎原文
+    for leaked in ("AppError", "re.error", "ValueError", "missing"):
+        assert leaked not in msg, f"泄漏：{msg}"
+
+
+def test_empty_string_path_and_regex_also_rejected():
+    """空串与 None 一样算「没填」（前端会传空串，不能绕过）。"""
+    for rule in ({"var": "x", "path": "", "regex": ""},
+                 {"var": "x", "path": None, "regex": None},
+                 {"var": "x", "path": "  ", "regex": None}):
+        with pytest.raises(AppError) as e:
+            capture_values(SAMPLE_RESULT, [rule])
+        assert "至少" in str(e.value), f"实际：{rule} → {e.value}"
+
+
+# ---- 坏正则：无 path 时仍在 schema 层被拒（不能因缺 path 就绕过体检） ----
+
+def test_bad_regex_rejected_without_path():
+    """**没有 path 不得成为绕过体检的缺口**（规格 §10）。
+
+    存量的脏数据 / 直接构造的 dict 仍会走到运行期，所以运行期两道体检也必须
+    在新分支里 —— 且顺序是**先体检再编译再匹配**（re2 装不上，体检是唯一防线）。
+    """
+    from app.schemas.bank import CaptureRule
+
+    with pytest.raises(ValidationError):
+        CaptureRule(var="v", regex=r"(a+)+$")
+    with pytest.raises(ValidationError):
+        CaptureRule(var="v", regex=r"[unclosed")
+
+    # 运行期兜底（存量脏数据）
+    with pytest.raises(AppError) as e:
+        capture_values({"a": 1}, [{"var": "v", "regex": r"(a+)+$"}])
+    assert "量词" in str(e.value)
+    with pytest.raises(AppError) as e:
+        capture_values({"a": 1}, [{"var": "v", "regex": r"[unclosed"}])
+    assert "正则非法" in str(e.value)
+
+
+def test_legal_regex_without_path_survives_schema_check():
+    """合法正则在无 path 时不得被误伤（尤其命名组）。"""
+    from app.schemas.bank import CaptureRule
+
+    for p in (r'"username":\s*"([^"]*)"', r"(?P<jwt>[\w\-\.=]+)",
+              r"^(?:\d{1,3}\.){3}\d{1,3}$", r"\s*"):
+        assert CaptureRule(var="v", regex=p).regex == p
+        assert CaptureRule(var="v", regex=p).path is None
+
+
+def test_capture_rule_path_becomes_optional():
+    """``path`` 变可选（``str | None = None``），但**必填的 var 不受影响**。
+
+    ``path`` 变可选不等于两者都能空 —— 那是**运行期**判据（capture_values
+    报「至少要填一个」），schema 层这里只钉「path 不再是必填」。
+    """
+    from app.schemas.bank import CaptureRule
+
+    assert CaptureRule(var="v", path="$.a").path == "$.a"
+    assert CaptureRule(var="v").path is None
+    assert CaptureRule(var="v", path=None).path is None
+    # var 仍然必填且有命名约束（放松 path 不得顺带放松 var）
+    with pytest.raises(ValidationError):
+        CaptureRule(path="$.a")
+    with pytest.raises(ValidationError):
+        CaptureRule(var="1bad")
+    # 描述要提到「至少要填一个」—— 用户靠它知道还能只填正则
+    assert "至少" in (CaptureRule.model_fields["path"].description or "")
+
+
+def test_regex_only_deep_nesting_is_rejected_not_500():
+    """括号套 500 层：``re.compile`` 抛的是 RecursionError 而不是 re.error。
+
+    不兜住就是 500 逃逸（规格 §11）。既有 ``path+正则`` 那条见
+    ``test_deeply_nested_groups_do_not_become_500``。
+    """
+    with pytest.raises(AppError) as e:
+        capture_values({"a": 1}, [{"var": "v", "regex": "(" * 500 + "a" + ")" * 500}])
+    assert "嵌套层数" in str(e.value), f"实际：{e.value}"
+
+
+def test_regex_only_error_prefix_names_the_var():
+    """错误前缀沿用 ``capture_rules[{var}]``，且不含引擎原文。"""
+    with pytest.raises(AppError) as e:
+        capture_values({"a": 1}, [{"var": "myvar", "regex": r"[unclosed"}])
+    msg = str(e.value)
+    assert "myvar" in msg
+    for leaked in ("unterminated", "re.error", "position", "set size"):
+        assert leaked not in msg, f"泄漏引擎原文 {leaked!r}：{msg}"
+    assert len(msg) < 200, "异常信息过长会倾倒堆栈"
+
+
+# ---- 存量规则逐字不变（回归） ----
+
+def test_existing_rules_unchanged():
+    """存量三类规则（纯 path / path+正则 / 多命中）逐字不变。"""
+    # 纯 path
+    assert capture_values({"a": {"b": 1}}, [{"var": "x", "path": "$.a.b"}]) == {"x": 1}
+    # path + 正则
+    assert capture_values(
+        {"token": "Bearer eyJ.a7f.xQ"},
+        [{"var": "jwt", "path": "$.token", "regex": r"Bearer\s+(\w+)"}],
+    ) == {"jwt": "eyJ"}
+    # 多命中（JSONPath 命中多个值，与「一个值多段」无关）
+    assert capture_values(
+        {"ids": ["a1", "a2"]}, [{"var": "v", "path": "$.ids[*]", "regex": r"a(\d)"}],
+    ) == {"v": ["1", "2"]}
+    # 无 regex 键 / 显式 None
+    assert capture_values({"rows": [{"id": 7}]}, [{"var": "i", "path": "$.rows[0].id"}]) \
+        == {"i": 7}
+    assert capture_values({"a": 1}, [{"var": "v", "path": "$.a", "regex": None}]) == {"v": 1}
+
+
+def test_scope_split_still_works_with_regex_only():
+    """``split_captures`` 复用 capture_values，新模式不得破坏 scope 拆分。"""
+    from app.services.step_runner import split_captures
+
+    bank, proj = split_captures(
+        [
+            # 只填正则 → 字符串（从 T 里抠出来的）
+            {"var": "bank_only", "regex": r'"row_count":\s*(\d+)'},
+            # 填了 path → 保持原生类型（数字 3，不是 "3"）
+            {"var": "proj_only", "path": "$.row_count", "scope": "project"},
+        ],
+        SAMPLE_RESULT,
+    )
+    assert bank == {"bank_only": "3"}
+    assert proj == {"proj_only": 3}
+
+
+# ---- max_rows 默认 1000（规格 §6.1：连带点易漏） ----
+
+def test_max_rows_default_is_1000():
+    """schema 层两处默认（OperationBase / OperationPreviewRequest）都必须是 1000。"""
+    from app.schemas.bank import OperationCreate, OperationPreviewRequest
+
+    assert OperationCreate(name="op", op_type="db_query").max_rows == 1000
+    assert OperationPreviewRequest(op_type="db_query").max_rows == 1000
+    # le=1000 不变
+    assert OperationCreate(name="op", op_type="db_query", max_rows=1000).max_rows == 1000
+    with pytest.raises(ValidationError):
+        OperationCreate(name="op", op_type="db_query", max_rows=1001)
+
+
+def test_max_rows_zero_falls_back_to_1000():
+    """**执行器的两处硬编码兜底必须是 1000，不是 100**（规格 §6.1）。
+
+    ``max_rows`` 为 0/None 时执行器会走 ``max_rows or <默认>``。只改 schema 默认值
+    会漏这两处 ⇒ 界面显示 1000 而实际按 100 静默走，用户拿到的行数对不上。
+
+    这里不打真库（那是 test_bank.py 的活），而**直接读源码里的那两个兜底字面量**
+    —— 兜底散落在两处不同分支（MySQL fetchmany / PG 切片），源码断言能保证
+    两处都不漏，且不依赖网络。
+    """
+    import inspect
+    from app.services import step_runner
+
+    src = inspect.getsource(step_runner)
+    assert "max_rows or 1000" in src, "执行器兜底没改成 1000"
+    # **恰好 4 处**：MySQL / PG / SQLite / Redis 四条数据源分支各一个。
+    # 计划与规格 §6.1 只点了 MySQL(:1536) 与 PG(:1614) 两处，实测另有
+    # SQLite 与 Redis 两处同样的硬编码兜底 —— 只改两处会让另外两种数据源
+    # 在 max_rows=0/None 时静默按 100 走。数字钉死，新增分支时要同步。
+    assert src.count("max_rows or 1000") == 4, \
+        f"期望恰好 4 处兜底，实际 {src.count('max_rows or 1000')} 处"
+    # 反向钉住：不得残留 100 的裸兜底（`1000` 后面必须不是 `)` 或 `]`)
+    assert "max_rows or 100)" not in src
+    assert "max_rows or 100]" not in src
+
+
 # ---- test_jsonpath 接口的 regex 支持（变量行「测试」按钮） ----
 
 @pytest.mark.asyncio
