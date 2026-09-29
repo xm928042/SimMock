@@ -63,7 +63,12 @@
 
 - 不改后端 `capture_rules` 字段名（存量兼容，只改界面文案）。
 - 不改 `JsonTreeView` 的树渲染逻辑与配色 token。
-- 不引入新的 UI 库；SQL 高亮用 Monaco 内置 `sql` 语言（已在依赖里，见 `TemplateEditor.vue`）。
+- **不引入新的 UI 库。** SQL 高亮的实现方式见 §4.8
+  （初版这里写「用 Monaco 内置 `sql` 语言，已在依赖里」——**该断言不成立**：
+  `TemplateEditor.vue:36-39` 明写「所有 language contrib 挂在主入口，`editor.api`
+  只是 namespace 本身」，`:513` 只 import `editor.api`；内置 `sql` tokenizer 在
+  `basic-languages/sql/sql.contribution`，当前 import 策略**拿不到**。
+  需动态 import 它或自写 Monarch。）
 - 不做 SQL 语句补全/方言感知（YAGNI）。
 - 不改 mock 引擎的匹配逻辑。
 
@@ -765,9 +770,27 @@ pickable?: boolean        // 默认 false
    - 措辞更正：可空列 ADD COLUMN 在 MySQL 8.0.12+ 走 INSTANT（近乎无锁），
      但同一条 `ADD INDEX` 是 INPLACE，**会拿短暂的元数据排他锁**。
      本表行数极小，运维可接受，但不得笼统说成「不锁表」。
-8. **级联删除的产品决策**：`ondelete="CASCADE"` + `delete_operation` 走
-    `session.delete(op)`（`bank.py:481-483`）→ **删一条操作会连带删掉它的 AI 会话历史**，
-    不可恢复。规格显式承认这一后果，并同步进手册。
+8. **级联删除：必须应用层做，不能指望数据库**（初版此处判断错误，已由任务 4 审查推翻）：
+
+    初版写「`ondelete="CASCADE"` + `session.delete(op)` → 删操作会连带删会话」。
+    **这只在有 FK 的库里成立**，而生产库不是那种：
+    - `mockapi_schema.sql` 第 4 行明文规定「为兼容无 REFERENCES 权限的共享库账号，
+      本脚本**不创建外键约束**；级联清理由应用层保证（见 `app/services/cascade.py`）」
+      —— 全文件零 `FOREIGN KEY`
+    - 而 `cascade.py`（写下这条时）**根本没有 `AIConversation` 相关代码**
+    - `delete_operation` 当时只有 `session.delete(op)`，没有任何连带删
+
+    → 真实行为是**残留孤儿会话**，不是级联。而 `list_ai_conversations` 不 JOIN 过滤，
+    孤儿会话会**永远出现在历史列表里且清不掉**（用户删掉操作后 AI 历史无声堆积）。
+
+    **已修**：`delete_operation` 在 `session.delete(op)` 之前先
+    `delete(AIConversation).where(op_id == op.id, project_id == project.id)`，
+    同事务提交。`op_id IS NULL` 的会话不受影响（SQL 里 `NULL == x` 为 UNKNOWN）。
+    迁移侧另在 `0040` 建了真 FK（`fk_ai_conversations_op_id`，`ON DELETE CASCADE`），
+    两层并存互不冲突：DB CASCADE 在无 FK 的库里不触发，应用层删除在有 FK 的库里
+    删不存在的行也不报错。
+
+    产品后果（**不可恢复，需同步进手册 §7.10**）：删一条操作会连带删掉它的 AI 会话历史。
 
 ## 8. 错误文案（vendor-neutral，逐条钉住）
 
