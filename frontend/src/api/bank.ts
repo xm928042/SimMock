@@ -47,6 +47,11 @@ export interface CaptureRule {
   path: string
   /** bank=本次调用；project=写回项目（前端回显拼 `global.` 前缀） */
   scope?: 'bank' | 'project'
+  /**
+   * 2026-09-29 可选子串捕获：对 path 取到的**字符串**再跑一次正则，取第 1 个
+   * 捕获组（无捕获组取整个匹配）。不填 = 纯 JSONPath，存量行为逐字不变。
+   */
+  regex?: string | null
 }
 
 export interface BankOperation {
@@ -141,11 +146,65 @@ export function countBankOperation(
   )
 }
 
-/** REQ-050：JSONPath 即时求值。 */
-export function testJsonPath(projectId: number, sample: string, path: string) {
+/** REQ-050：JSONPath 即时求值。`regex` 可选：对取到的字符串再抠一段。 */
+export function testJsonPath(
+  projectId: number, sample: string, path: string, regex?: string,
+) {
   return api.post<{ values: unknown[] }>(
     `/api/v1/projects/${projectId}/bank-jsonpath-test`,
-    { sample, path },
+    // 空串 = 不传：后端 `if body.regex` 判的是「有值」，传空串与不传等价，
+    // 但 body 里多个空字段会让排障时看到的请求体与界面上的"没填正则"对不上。
+    { sample, path, ...(regex ? { regex } : {}) },
+  )
+}
+
+/**
+ * 草稿试运行（2026-09-29）：跑**未保存**的操作，不落库。
+ *
+ * 写操作两段式（`is_write=true`）：第一次只 `derive_count_sql` 计数、
+ * **绝不执行**，回 `need_confirm:true` + `confirm_token`；用户确认后重发同一
+ * 请求并带 `confirm_write:true, confirm_token` 才真执行（票据一次性，
+ * 重放 409）。所以 `confirm_token` 与 `confirm_write` 只在**第二次**那一发里给。
+ */
+export interface OperationPreviewPayload {
+  op_type: 'db_query' | 'http_request'
+  datasource_id?: number | null
+  sql_text?: string | null
+  http_method?: string | null
+  http_url?: string | null
+  http_headers?: Record<string, string> | null
+  http_body?: string | null
+  capture_rules?: CaptureRule[] | null
+  timeout_ms: number
+  max_rows: number
+  is_write: boolean
+  confirm_write?: boolean
+  confirm_token?: string | null
+  request_ctx?: Record<string, unknown> | null
+  /** 仅日志与红框文案用；草稿可以无名 */
+  op_name?: string | null
+}
+
+export interface OperationPreviewResult {
+  op_type: string
+  /** 写操作确认前是 null（只回计数，不回结果） */
+  result: unknown
+  capture: Record<string, unknown>
+  need_confirm: boolean
+  /** 写操作预估影响行数；count_unavailable 时为 null */
+  affected_rows: number | null
+  /** true = 该语句计不出行数（INSERT 等），红框走「未知」文案 */
+  count_unavailable: boolean
+  confirm_token: string | null
+}
+
+export function previewOperation(projectId: number, payload: OperationPreviewPayload) {
+  return api.post<OperationPreviewResult>(
+    `/api/v1/projects/${projectId}/bank-operations/preview`,
+    payload,
+    // 错误不弹 toast：规格 §4.1 要求留在 Code 卡里红条展示，
+    // toast 会在红条出现的同时把它盖掉（或直接消失）。
+    { silent: true },
   )
 }
 

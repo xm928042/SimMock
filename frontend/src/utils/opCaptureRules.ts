@@ -1,0 +1,163 @@
+/**
+ * 操作编辑弹窗的「变量表」↔ `capture_rules` 双向映射（纯函数，可单测）。
+ *
+ * ============================ 改这个文件后必须重跑 ============================
+ *   cd frontend && node --experimental-strip-types scripts/op-capture-rules.test.mts
+ *   # 或整组一起跑（CI 的 `npm test` 跑的就是这条）：
+ *   cd frontend && npm test
+ * ===========================================================================
+ *
+ * ### 为什么必须独立成文件（而不是留在 BankOpDialog 里）
+ * 2026-09-29 加可选 `regex` 时，弹窗里的 `fillForm` 是**逐字段手抄**
+ * （`{var, path, scope}`），`onSaveOp` 同理。两处都没加 `regex` →
+ * **编辑任一已有操作再保存，所有正则规则静默消失**，且没有任何报错：
+ * 规则还在库里（前端根本没把它们发回去，等于用空数组整体覆盖）。
+ * 这个缺陷在 UI 上完全不可见 —— 只有把往返写成纯函数 + 断言才钉得住。
+ *
+ * ### 两条方向的口径
+ * - `toFormCaptureRules`：后端 → 表单行。`scope==='project'` 拼回 `global.` 前缀
+ *   （裸名即进 bank，见 `buildCaptureRules`）；**`regex` 原样带过来**。
+ * - `buildCaptureRules`：表单行 → 后端。剥掉 `global.` 前缀、校验裸名、丢空行。
+ */
+
+/** 变量名后端约束：与后端 `_VAR_NAME_PATTERN`（`schemas/bank.py`）逐字一致。 */
+const VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
+
+/** 项目级变量的表单前缀（裸名 = 本次调用；`global.` = 写回项目）。 */
+export const GLOBAL_PREFIX = 'global.'
+
+/** 表单里的一行变量（比后端多两个纯前端的展示态字段）。 */
+export interface FormCaptureRule {
+  /** 用户看到的名字：裸名，或带 `global.` 前缀的项目级变量 */
+  var: string
+  path: string
+  /** 可选子串捕获；空串 = 纯 JSONPath（与后端 `regex: null` 等价） */
+  regex: string
+  scope?: 'bank' | 'project'
+}
+
+export type BuildCaptureOutcome =
+  | { ok: true; rules: { var: string; path: string; regex?: string; scope: 'bank' | 'project' }[] }
+  | { ok: false; error: string }
+
+/** 后端 → 表单行。`capture_rules` 缺失/非数组时按空表处理（脏数据不炸）。 */
+export function toFormCaptureRules(
+  rules: { var: string; path: string; scope?: 'bank' | 'project'; regex?: string | null }[] | null | undefined,
+): FormCaptureRule[] {
+  if (!Array.isArray(rules)) return []
+  return rules.map((r) => ({
+    // 展开：后端将来加的字段自动带过来（显式手抄漏字段就是本文件头那个缺陷）
+    ...r,
+    var: r.scope === 'project' ? `${GLOBAL_PREFIX}${r.var}` : r.var,
+    // null → ''：表单里空串表示「不填」，提交时再还原成不传
+    regex: r.regex || '',
+  }))
+}
+
+/**
+ * 表单行 → 后端。丢弃不完整的行（变量名或路径为空）——那多半是用户刚点的
+ * 「＋新增变量」还没填完，**不该**让整个保存失败。
+ *
+ * 返回 `ok:false` 的两种情形都是**必须提示用户**的（不能静默跳过）：
+ * - `global.` 后不是合法裸名（含点、含空格、以数字开头）
+ * - 裸名不合法
+ * 两条都对应后端会 422 的输入，前端拦下来是为了给出能看懂的话。
+ */
+export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): BuildCaptureOutcome {
+  const out: { var: string; path: string; regex?: string; scope: 'bank' | 'project' }[] = []
+  for (const r of rules || []) {
+    const raw = (r.var || '').trim()
+    const path = (r.path || '').trim()
+    if (!raw || !path) continue
+    const isProject = raw.startsWith(GLOBAL_PREFIX)
+    const bare = (isProject ? raw.slice(GLOBAL_PREFIX.length) : raw).trim()
+    if (!VAR_NAME_RE.test(bare)) {
+      return {
+        ok: false,
+        error: isProject
+          ? `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`
+          : `变量名 ${raw} 不合法：字母开头，仅字母数字下划线`,
+      }
+    }
+    const rule: { var: string; path: string; regex?: string; scope: 'bank' | 'project' } = {
+      var: bare,
+      path,
+      scope: isProject ? 'project' : 'bank',
+    }
+    // 空串 = 不传（不传才走「纯 JSONPath」的存量行为；传空串等价但多一个字段）
+    const regex = (r.regex || '').trim()
+    if (regex) rule.regex = regex
+    out.push(rule)
+  }
+  return { ok: true, rules: out }
+}
+
+/**
+ * 拾取到的那条路径 → 真正该写进 capture_rules 的路径（**承重，判 `kind` 不判 `typeof`**）。
+ *
+ * 为什么要这一层（组件层做不了，弹窗必须做）：
+ * - `kind:'json'` 的叶子 path 来自预览树；db 侧预览的就是整个 result，**直接可用**。
+ *   http 侧规格 §4.7 裁决「预览只显示 body」，所以树里的 path 是**相对 body** 的
+ *   （`$.data.token`），而 capture 是对整个 result（`{status, headers, body}`）
+ *   求值的 —— 真路径必须补 `$.body` 前缀。漏了这一步 = **静默零命中**
+ *   （`capture_values` 把零命中变成 `bank[var] = None`，界面上一点错都没有）。
+ * - `kind:'text'` 是纯文本正文的虚拟叶子，path 恒为 `$.body`。对 http 合法
+ *   （result 真的有 body 字段）；对 db **不合法**（db 的 result 是 `{rows,row_count}`），
+ *   写进去是一条永远零命中的规则，用户会以为自己的 SQL 有问题 → 拒并给理由。
+ *
+ * 判 `kind` 而不是 `typeof value`：json 叶子也可能是字符串
+ * （`{"token":"abc"}` 点出来是 `'abc'`），`typeof` 分不出「json 字符串叶子」与
+ * 「纯文本整行」，而这两者要走的分派完全不同。
+ */
+export function capturePathForPick(
+  opType: 'db_query' | 'http_request',
+  kind: 'json' | 'text',
+  path: string,
+): { ok: true; path: string } | { ok: false; reason: string } {
+  if (kind === 'text') {
+    if (opType !== 'http_request') {
+      return { ok: false, reason: '这段正文不是 JSON，没法自动回填路径；请在变量行手写 JSONPath 与正则' }
+    }
+    return { ok: true, path: '$.body' }
+  }
+  if (opType === 'http_request') {
+    // 相对 body → 相对 result。**bracket 段不能切点号**：`$['a.b']` 若按「切掉 `$`」
+    // 处理会得到 `$.body.['a.b']`，那个多余的 `.` 后面跟 bracket 段不是合法 JSONPath
+    // （`toJsonPath` 对根数组就产出 `$[0]`，所以这条**真的可达**，不是假想）。
+    if (path === '$') return { ok: true, path: '$.body' }
+    if (path.startsWith('[')) return { ok: true, path: `$.body${path}` }
+    return { ok: true, path: `$.body${path.slice(1)}` }
+  }
+  return { ok: true, path }
+}
+
+/** JSONPath 末段：bracket-quoted 键去掉引号，纯下标（`[0]`）不算字段名。 */
+function lastSegment(path: string): string {
+  const s = (path || '').trim()
+  if (!s || s === '$') return ''
+  if (s.endsWith(']')) {
+    const i = s.lastIndexOf('[')
+    if (i < 0) return ''
+    const inner = s.slice(i + 1, -1).trim()
+    const quoted = (inner.length >= 2
+      && ((inner.startsWith("'") && inner.endsWith("'"))
+        || (inner.startsWith('"') && inner.endsWith('"'))))
+    if (!quoted) return ''
+    return inner.slice(1, -1).replace(/\\(.)/g, '$1')
+  }
+  const i = s.lastIndexOf('.')
+  // i<=0：`$` 本身没有点，或点紧跟 `$`（`.rows[0]` 这类非规范写法）→ 认不出
+  if (i <= 0) return ''
+  return s.slice(i + 1)
+}
+
+/**
+ * 从 JSONPath 末段推导建议变量名（`$.rows[0].user_id` → `user_id`）。
+ *
+ * 推不出来（末段是数组下标、含非法字符）时返回空串 —— 表单里**不预填**，
+ * 让用户自己想一个，比塞一个 `rows0` 然后被校验打回要好。
+ */
+export function suggestVarName(path: string): string {
+  const seg = lastSegment(path)
+  return VAR_NAME_RE.test(seg) ? seg : ''
+}

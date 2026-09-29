@@ -1,0 +1,141 @@
+/**
+ * sqlFormat 的断言（关键字大写 + 括号缩进 + 结构不闭合时不动内容）。
+ *
+ * 跑法（与 scripts/ 下另几个脚本同款，本目录无测试运行器，见 scripts/README.md）：
+ *   cd frontend && node --experimental-strip-types scripts/sql-format.test.mts
+ * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
+ *
+ * ============================ 为什么单开一个文件 ============================
+ * 格式化是**改用户 SQL 文本**的函数，两类改坏都是静默的：
+ *   1) 把字符串字面量里的 select 改成 SELECT —— 数据被改写，试运行照过、结果错了
+ *   2) 结构不闭合时照样重排 —— 把一条 SQL 改成另一条，试运行才报错
+ * 两类都不会让界面变红（除了第 2 类本文件已钉死「必须报 ok:false」）。
+ * 所以断言的重点是「哪些字符不许动」与「什么时候必须整体放弃」。
+ *
+ * ============================ 断言清单（6 组 / 43 条）============================
+ *   1) 关键字大写（5）  2) 字面量与注释不许动（11）
+ *   3) 括号缩进（7）    4) 结构不闭合一律 ok:false（6）
+ *   5) 外部 keyword 谓词（3）  6) 鲁棒性与不变量（9）
+ * ===========================================================================
+ */
+import { formatSql, type SqlFormatOutcome } from '../src/utils/sqlFormat.ts'
+
+let fails = 0
+let pass = 0
+
+function ok(actual: unknown, expected: unknown, label: string) {
+  const a = JSON.stringify(actual), e = JSON.stringify(expected)
+  if (a !== e) {
+    console.error(`✗ ${label}\n    实际 ${a}\n    期望 ${e}`)
+    fails++
+  } else {
+    pass++
+    console.log(`✓ ${label}`)
+  }
+}
+/** 格式化成功时取 text；失败时把错误串带出来（失败信息本身就是被断言的内容） */
+function fmt(sql: string, kw?: (line: number, col: number) => boolean): string {
+  const r: SqlFormatOutcome = formatSql(sql, kw)
+  return r.ok ? r.text : `[未格式化:${r.error}]`
+}
+function failsSafe(sql: string): SqlFormatOutcome {
+  return formatSql(sql)
+}
+
+// ---- 1) 关键字大写（5）----
+ok(fmt('select 1'), 'SELECT 1', '单行小写 select → 大写')
+ok(fmt('SELECT 1'), 'SELECT 1', '本来就是大写 → 不变（幂等）')
+ok(fmt('SeLeCt 1'), 'SELECT 1', '混合大小写 → 统一大写')
+ok(fmt('select id from users where id = 1'),
+  'SELECT id FROM users WHERE id = 1', '整句 where/join 常用词')
+ok(fmt('select count(*) from t'), 'SELECT count(*) FROM t',
+  '函数名 count 不是关键字，不该被大写')
+
+// ---- 2) 字面量与注释不许动（11）----
+ok(fmt("select 'select 1' from t"), "SELECT 'select 1' FROM t",
+  '单引号字面量里的 select 原样保留')
+ok(fmt("select 'it''s a select' from t"), "SELECT 'it''s a select' FROM t",
+  '双写转义的引号内不误伤（引号配对必须先判对）')
+ok(fmt('select "select" from t'), 'SELECT "select" FROM t',
+  '双引号标识符内不误伤')
+ok(fmt('select `from` from t'), 'SELECT `from` FROM t',
+  '反引号标识符内不误伤')
+ok(fmt('select 1 -- where id = 1'), 'SELECT 1 -- where id = 1',
+  '行注释里的关键字原样保留')
+ok(fmt('select 1 # from t'), 'SELECT 1 # from t',
+  '# 行注释（MySQL）里的关键字原样保留')
+ok(fmt('select /* from where */ 1'), 'SELECT /* from where */ 1',
+  '块注释里的关键字原样保留')
+ok(fmt('select 1 from t where b = "a" and c = 1'),
+  'SELECT 1 FROM t WHERE b = "a" AND c = 1',
+  '引号之后仍恢复大写（掩码边界正确）')
+ok(fmt('update `db`.`users` set a=1'),
+  'UPDATE `db`.`users` SET a=1',
+  '引号标识符之间的普通关键字照常大写（不顺便改等号间距）')
+ok(fmt("insert into t (a) values ('from')"),
+  "INSERT INTO t (a) VALUES ('from')",
+  'values 里的字面量不受影响')
+ok(fmt("select 'unclosed"), '[未格式化:引号未闭合（\' 没有配对），已保留原文不动]',
+  '引号未闭合：整条放弃并给可读原因（不静默）')
+
+// ---- 3) 括号缩进（7）----
+ok(fmt('select (1)'), 'SELECT (1)', '单行括号不产生换行缩进')
+ok(fmt('select (\n1\n) from t'), 'SELECT (\n  1\n) FROM t', '一层缩进')
+ok(fmt('select (\n(\n1\n)\n)'), 'SELECT (\n  (\n    1\n  )\n)', '两层缩进')
+ok(fmt('  select 1  '), 'SELECT 1', '行首行尾空白被规整')
+ok(fmt('select 1\n\nselect 2'), 'SELECT 1\n\nSELECT 2', '空行保留（不吞）')
+ok(fmt('select\n1\nfrom t'), 'SELECT\n1\nFROM t', '关键字与 FROM 换行分离也能认')
+ok(fmt('select 1 -- 尾注释\nfrom t'), 'SELECT 1 -- 尾注释\nFROM t',
+  '注释行之后的行仍能大写（掩码不跨行泄漏）')
+
+// ---- 4) 结构不闭合一律 ok:false（6）----
+ok(failsSafe("select 'abc").ok, false, '单引号未闭合 → ok:false')
+ok(failsSafe('select "abc').ok, false, '双引号未闭合 → ok:false')
+ok(failsSafe('select `abc').ok, false, '反引号未闭合 → ok:false')
+ok(failsSafe('select /* abc').ok, false, '块注释未闭合 → ok:false')
+ok(failsSafe('select (1').ok, false, '左括号多 → ok:false')
+ok(failsSafe('select 1)').ok, false, '右括号多 → ok:false')
+{
+  // 错误文案必须自解释：给出「不动」这个动作，且不是英文/框架串
+  const r = formatSql("select 'x")
+  const e = r.ok ? '' : r.error
+  ok(e.includes('引号未闭合') && e.includes('不动'), true, '结构错误文案含「引号未闭合」与「不动」')
+  ok(!/[<>{}]/.test(e), true, '结构错误文案不倾倒 HTML/堆栈')
+}
+
+// ---- 5) 外部 keyword 谓词（3）----
+ok(fmt('select select', () => true), 'SELECT SELECT', '谓词说全是关键字 → 照办（含字符串里的）')
+ok(fmt('select from', (_l, col) => col === 0), 'SELECT from',
+  '谓词只认第 0 列的词首 → 按谓词大写（宿主 tokenizer 口径）')
+ok(fmt('select from', () => false), 'select from', '谓词全否 → 一个字都不改（宿主可完全接管）')
+
+// ---- 6) 鲁棒性与不变量（9）----
+ok(fmt(''), '', '空串 → 空串')
+ok(fmt('   \n  '), '', '纯空白 → 空串')
+ok(formatSql(null as unknown as string).ok, true, 'null 不抛（契约：任何入参不抛）')
+ok(formatSql(undefined as unknown as string).ok, true, 'undefined 不抛')
+ok(fmt(';'), ';', '只有分号：不凭空改写')
+{
+  // 幂等：对输出再跑一次必须逐字相同（格式化不能来回漂）
+  const a = 'select a,\nb from (\nselect c from d\n) e where f = 1'
+  const once = fmt(a)
+  ok(fmt(once), once, '幂等：格式化两次结果相同')
+}
+{
+  // 行数守恒：格式化不增删行（唯一允许的是行尾空白被规整）
+  const a = 'select 1,\n2,\n3 from t'
+  ok(fmt(a).split('\n').length, a.split('\n').length, '行数守恒')
+}
+{
+  // 字面量内容守恒：把格式化结果里的字面量抽回来，必须与原文逐字相同
+  const lit = "select 'where from' from t -- update"
+  const out = fmt(lit)
+  ok(out.includes("'where from'") && out.includes('-- update'), true, '字面量与注释逐字守恒')
+}
+{
+  // 大小写无关：同一批关键字无论原样怎么写，判出来的结果必须一样
+  ok(fmt('SeLeCt FrOm WhErE'), 'SELECT FROM WHERE', '关键字判定大小写无关')
+}
+
+console.log(`\n${pass + fails} 条断言：${pass} 通过, ${fails} 失败`)
+if (fails > 0) process.exit(1)

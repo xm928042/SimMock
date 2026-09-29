@@ -150,15 +150,30 @@ name("select 'update foo' from real_t", 'foo', '已知瑕疵④：字符串字�
 // 代价是这条断言与源码的排版耦合（模板串必须仍是 ElMessageBox.confirm 的第一个实参），
 // 这正是它该报的警。
 const SRC_TEXT = readFileSync(GUARD_PATH, 'utf8')
-const TPL = SRC_TEXT.match(/ElMessageBox\.confirm\(\s*`([\s\S]*?)`\s*,/)
+// 2026-09-29 任务 8：模板串从 `ElMessageBox.confirm(\`…\`)` 搬进了
+// `draftWriteConfirmText`（草稿试运行的 preview 端点要弹同一句红框，
+// 两处各写一遍模板串必然漂移）。断言跟着搬家，**强度不许降**：
+// 仍从**源码文本**里抠出真模板串渲染，抠取点改成该函数的 return 语句。
+// 另加 6a-2) 钉住「confirmWriteRun 确实经过 draftWriteConfirmText」——
+// 否则把调用改成自己拼一句，本组照样全绿（这正是当初那个假绿灯的形态）。
+const TPL = SRC_TEXT.match(/export function draftWriteConfirmText\([\s\S]*?\{\s*\n\s*return `([\s\S]*?)`/)
 {
   if (!TPL) {
     fail++
-    console.log('FAIL  没能从源码里取出 ElMessageBox.confirm 的模板串——'
-      + 'confirmWriteRun 的调用形态变了？本组断言已失效，请同步改这里（不要直接删断言）。')
+    console.log('FAIL  没能从源码里取出 draftWriteConfirmText 的模板串——'
+      + '该函数的形态变了？本组断言已失效，请同步改这里（不要直接删断言）。')
   } else {
     const body = TPL[1]
-    // 6a) 供值口仍接在本函数上："改文案"与"改供值的人"是两件事，缺一不可见
+    // 6a-2) confirmWriteRun 必须经过这个共享函数（供值口 + 句子只有一份）
+    if (/ElMessageBox\.confirm\(\s*\n?\s*draftWriteConfirmText\(/.test(SRC_TEXT)) {
+      pass++
+      console.log('PASS  confirmWriteRun 仍走 draftWriteConfirmText（红框句子只有一份实现）')
+    } else {
+      fail++
+      console.log('FAIL  confirmWriteRun 没有调用 draftWriteConfirmText——'
+        + '它自己拼了一句？那草稿试运行的红框会与这里漂移。')
+    }
+    // 6a) 供值口仍接在本文件上："改文案"与"改供值的人"是两件事，缺一不可见
     if (body.includes('${guessTableName(sql)}')) {
       pass++
       console.log('PASS  红框模板串仍由 guessTableName(sql) 供值（供值口没被悄悄换掉）')

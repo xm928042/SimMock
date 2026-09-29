@@ -134,13 +134,13 @@
     
     <!-- 操作编辑弹窗：独立组件，抽屉与前后置步骤行共用（见 BankOpDialog 头注）。
          常驻挂载、不用 v-if：v-if 会把已填一半的表单连同生成中的 AI 任务一起丢掉。
-         lastRun 带 opId，弹窗只认「当前这条操作自己的试运行结果」，不会串味。 -->
+         2026-09-29：不再传 lastRun —— 弹窗里变量行的求值样例改成**自动取自本弹窗
+         自己的试运行结果**（preview 端点），「跨操作串味」这个隐患从根上没了。 -->
     <bank-op-dialog
       v-model="opDialogVisible"
       :project-id="props.projectId"
       :readonly="readonly"
       :op="opDialogTarget"
-      :last-run="lastRun"
       @saved="onOpSaved"
     />
 
@@ -166,7 +166,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { confirmAction } from '@/utils/confirm'
@@ -263,14 +263,6 @@ async function onDeleteOp(row: BankOperation) {
 
 const runResultVisible = ref(false)
 const runResult = ref<OperationRunResult | null>(null)
-/** 上面这次试运行属于哪条操作：编辑弹窗据此决定能不能把结果灌进 JSONPath 求值器
- *  （试了 A 再编辑 B 时，A 的样例对 B 有害，所以要把 opId 一起带过去） */
-const runResultOpId = ref<number | null>(null)
-const lastRun = computed(() =>
-  runResult.value && runResultOpId.value !== null
-    ? { opId: runResultOpId.value, payload: runResult.value }
-    : null,
-)
 /** 展示用视图模型：kind/status/body/truncated 由 stepTestFormat 统一判定
  *  （与前后置步骤的步骤预览同一条代码路径，响应体分形逻辑不允许两处各写一遍） */
 const runResultView = ref<StepTestResult | null>(null)
@@ -289,7 +281,6 @@ async function onRunOp(row: BankOperation) {
     const { data } = await runOperation(props.projectId, row.id, approval.requestCtx)
     const ms = Math.round(performance.now() - t0)
     runResult.value = data
-    runResultOpId.value = row.id
     runResultView.value = buildStepTestResult(row, -1, ms, data)
     runResultVisible.value = true
   } finally {

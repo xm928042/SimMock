@@ -29,12 +29,12 @@
  *   cd frontend && npm test
  *
  * 预期各自末行「N passed, 0 failed」，退出码 0。当前基线：
- * **31 + 30 + 50 = 111 条断言全过**（加上 matchOps 的 53 条，前端共 164 条），
- * node v24。`--import` 那行是 node 解析钩子，
+ * **31 + 30 + 51 = 112 条断言全过**（加上 matchOps 的 53 条与 pickRule / sqlFormat /
+ * opCaptureRules 三组，前端共 246 条），node v24。`--import` 那行是 node 解析钩子，
  * 替 vite 补 `@/` 别名与无扩展名相对路径——没有它连本文件都 import 不进来。
  * 红了先判断是实现错还是断言错——**不要改断言去迁就实现**。
  *
- * 断言清单（3 个脚本 / 111 条）：
+ * 断言清单（3 个脚本 / 112 条）：
  *
  * 1) mayHaveBindPlaceholder（31 条，5 组）
  *    · 必问（14 条）= 后端 sql_bind_placeholders **实测会命中**的串逐条点名：
@@ -62,7 +62,7 @@
  *      return true 就会把 0 当 ctx 发出去、被后端 pydantic 拒成 422）。
  *    · 非法类型（5 条）：null/undefined 视为不绑；0/123/true 不炸且按非对象挡下。
  *
- * 3) guessTableName（50 条 / scripts/bank-write-guard.table-name.test.mts）——
+ * 3) guessTableName（51 条 / scripts/bank-write-guard.table-name.test.mts）——
  *    红框文案「该操作将写入表 X」的**唯一**输入源，而那句话本系列刚被改过：
  *    2026-09-27 前本函数**零断言**（变异成恒返回「未知表」，另两个脚本 61 条 +
  *    matchOps 53 条仍全绿）。分组：
@@ -90,12 +90,17 @@
  *      字符串字面量里的动词会被当真。那几条 SQL 本身语法非法/是只读语句，走不到
  *      红框；固化现状只为有人改这条正则时会被告知"这里的行为变过了"。三段表名截断
  *      到两段则是 docstring **明写**的契约上限，不是反例。
- *    · 红框整句（5 条）：**从本文件源码文本里**正则取出 confirmWriteRun 里
- *      `ElMessageBox.confirm` 的模板串再渲染，逐字比对「有 WHERE / 无 WHERE /
- *      猜不出表名」三种整句，外加"供值口仍是 ${guessTableName(sql)}"与
+ *    · 红框整句（6 条）：**从本文件源码文本里**正则取出 `draftWriteConfirmText`
+ *      的模板串再渲染，逐字比对「有 WHERE / 无 WHERE / 猜不出表名」三种整句，
+ *      外加"供值口仍是 ${guessTableName(sql)}"、
+ *      **"confirmWriteRun 确实调用 draftWriteConfirmText"**（句子只有一份实现）与
  *      "5 种带引号形态的输出无引号残留"。**这里踩过一次坑**：第一版在本测试文件里
  *      抄了一份模板串来渲染，于是把源码里的「该操作将写入表」改成「将写入到」后
  *      `npm test` 仍 EXIT=0——假绿灯。改成读真源码才把"改文案"变成可失败的断言。
+ *      2026-09-29（任务 8）：模板串搬进 `draftWriteConfirmText`（草稿试运行的
+ *      preview 端点弹同一句红框，两处各写一遍必然漂移），抠取点跟着搬；
+ *      同时补了那条"confirmWriteRun 仍走共享函数"的断言 —— 只抠模板串的话，
+ *      把调用改回自己拼一句，本组仍会全绿，正是当初那个假绿灯的形态。
  *    变异验证：11 个变异体（见测试文件头）—— **全部变红**，含两种改文案与换供值口。
  *
  * ============================ 改这个文件前先知道三件事 ============================
@@ -239,6 +244,22 @@ export async function promptRequestContext(
   return parsed.ok ? { status: 'given', ctx: parsed.ctx } : { status: 'given', ctx: {} }
 }
 
+/** 行数不可预览时的红框文案（draftWriteConfirmText 与本函数共用同一句）。 */
+export const COUNT_UNAVAILABLE_TEXT = '未知（该语句不支持行数预览，如 INSERT）'
+
+/**
+ * 写操作红框的整句文案 —— **唯一**来源。
+ *
+ * 为什么抽出来：草稿试运行（BankOpDialog 的 ▶，走 bank-operations/preview 拿
+ * `affected_rows` / `count_unavailable`）也要弹同一句红框。两处各写一遍模板串，
+ * 迟早漂移出一句「抽屉里说写入表 users、弹窗里说写入表未知表」的红框。
+ * 已保存操作的走 `countBankOperation` 拿行数，草稿走 preview 端点自己算，
+ * 差别只在 `countText` 怎么来，句子必须逐字相同。
+ */
+export function draftWriteConfirmText(sql: string, countText: string, hasWhere: boolean): string {
+  return `该操作将写入表 ${guessTableName(sql)}，预估影响 ${countText}${hasWhere ? '' : '（无 WHERE 条件）'}，确认执行？`
+}
+
 /**
  * 写操作的红框闸门（approveOperationRun 的写分支，两处调用点共用）。
  *
@@ -255,7 +276,7 @@ export async function confirmWriteRun(
 ): Promise<boolean> {
   const sql = row.sql_text || ''
   const hasWhere = /\bwhere\b/i.test(sql)
-  let countText = '未知（该语句不支持行数预览，如 INSERT）'
+  let countText = COUNT_UNAVAILABLE_TEXT
   let needConfirm = true
   try {
     const { data } = await countBankOperation(projectId, row.id, requestCtx)
@@ -272,7 +293,7 @@ export async function confirmWriteRun(
   if (!needConfirm) return true
   try {
     await ElMessageBox.confirm(
-      `该操作将写入表 ${guessTableName(sql)}，预估影响 ${countText}${hasWhere ? '' : '（无 WHERE 条件）'}，确认执行？`,
+      draftWriteConfirmText(sql, countText, hasWhere),
       '写入确认',
       { type: 'error', confirmButtonText: '确认执行', cancelButtonText: '取消' },
     )
