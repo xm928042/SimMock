@@ -20,7 +20,7 @@
  *
  * 两条都在下面有断言；组件只做编排。
  *
- * 断言清单（104 条，六组）抄在 `scripts/ai-sql-panel.test.mts` 的头部。
+ * 断言清单（110 条，七组）抄在 `scripts/ai-sql-panel.test.mts` 的头部。
  */
 
 /** 与后端 `_VAR_NAME_PATTERN` / `opCaptureRules.VAR_NAME_RE` 同一套判据（字母开头）。 */
@@ -343,4 +343,49 @@ export function captureMergeNote(plan: CaptureMergePlan): string {
   if (plan.invalidNames.length) parts.push(`名字不合法已跳过：${plan.invalidNames.join('、')}`)
   if (plan.malformed > 0) parts.push(`${plan.malformed} 条建议格式不合法已跳过`)
   return parts.join('；')
+}
+
+// ---------------------------------------------------------------------------
+// 五、迟到响应被丢弃时的提示语
+// ---------------------------------------------------------------------------
+
+/** 丢弃分支的固定前半句（面板已经换人了，这一轮不会画到任何流上）。 */
+const DISCARD_HEAD = '这次生成属于别的会话，已丢弃；'
+
+/**
+ * 「这一轮被丢弃了，但用户找不找得到它」的提示语。
+ *
+ * 判据是**发起那一发**的操作编号（`sentOpId`），**不是**响应回来那一刻的当前编号。
+ * 两件事实钉死了这一点：
+ * 1. `op_id` 只在**建会话**那一发落库 —— 后端 `sql_assist` 是
+ *    `if conv is None: AIConversation(..., op_id=payload.op_id)`，续用已有会话时
+ *    压根不看 `op_id`（`frontend/src/api/bank.ts` 里的说明是同一句）。
+ * 2. 「会不会出现在左列」只由那一列 `op_id` 决定 —— `loadAiConvs` 没有 op_id 就早退，
+ *    列表接口也按 op_id 过滤。
+ *
+ * 拿**当前**编号判会在这一格上说假话（真实回归路径）：
+ *   草稿 → 新开窗口 → 发送（建会话 901，`sentOpId=null`，在飞）→ 关面板 → 重置表单
+ *   → **在飞期间保存操作**（落成 99，当前编号由 null 变 99）→ 迟到响应
+ * 会话 901 落库时 `op_id=NULL`（建会话那一刻还没有编号，发不出去），
+ * 左列按 `op_id=99` 过滤**永远列不到它** —— 说「那一轮还在历史里」就是骗人。
+ *
+ * 两档与「每一格都成立」的对应（`sentOpId` 就是那一发带没带 op_id）：
+ * - `null`（发起时是草稿）⇒ 会话是 `op_id=NULL` 的孤儿，左列**此刻必然是空的**
+ *   ⇒ 「保存这次操作后可在历史里找到它」。这句的兑现由待绑名单兜底：
+ *   `rememberAiConv` 把这一轮记进去，保存时 `bindAiSessionsToOp` 逐个补绑。
+ * - 正整数（发起时操作已保存）⇒ 会话建在那个操作名下，而这一档里可达的会话全都
+ *   带着 `op_id`（新建那一发带了编号 / 从左列点进来的 / 本次弹窗保存时已补绑的），
+ *   那个操作也还在库里（弹窗开着删不掉它，删操作是另一个入口，且删操作会连带删掉
+ *   绑在它名下的会话）⇒ 「那一轮还在历史里」属实。
+ *
+ * **唯一的缝隙**（不为它单开一档，写在这里备查）：那次保存的补绑整体失败（PATCH 404）
+ * 时，会话仍是孤儿而编号已经存在。那一刻用户已经看到「AI 记录没能关联到这个操作」的
+ * 告警，且它仍留在待绑名单里、下次保存会重试 —— 为一个已经被说过一次的失败再开一档，
+ * 只会多出一句更长但同样无法兑现的承诺。
+ */
+export function discardTurnHint(sentOpId: number | null): string {
+  // 判「带没带编号」而不是判 truthy：脏值（undefined / NaN / 0 / 负数）一律归到
+  // 「没带」那一档 —— 那一档的承诺由待绑名单兜底，不依赖这个判据本身。
+  const bound = typeof sentOpId === 'number' && Number.isInteger(sentOpId) && sentOpId > 0
+  return `${DISCARD_HEAD}${bound ? '那一轮还在历史里' : '保存这次操作后可在历史里找到它'}`
 }

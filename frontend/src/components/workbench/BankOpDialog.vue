@@ -658,7 +658,7 @@ import {
   COUNT_UNAVAILABLE_TEXT, draftWriteConfirmText, promptRequestContext,
 } from '@/utils/bankWriteGuard'
 import {
-  captureMergeNote, convTitle, formatConvTime, latestFillableTurn,
+  captureMergeNote, convTitle, discardTurnHint, formatConvTime, latestFillableTurn,
   needsOverwriteConfirm, panelMode, parseSqlTurn, planCaptureMerge,
   sortConvsByRecency, turnCount, type AiPanelMode, type SqlTurnView,
 } from '@/utils/aiSqlPanel'
@@ -1644,6 +1644,16 @@ async function scrollAiStreamToEnd() {
  * **只记生成的，不记浏览的**：浏览到的会话本来就出现在按 op_id 过滤后的列表里，
  * 说明它已经绑在这个操作上，再 PATCH 一次是白写。真正会漏绑的只有一种 ——
  * 新建操作时生成的会话（那时还没有 id，发不出 op_id）。
+ *
+ * **丢弃分支里「续用」的那一条也照记，不收窄入参**（2026-09-29 复审判为 nit，
+ * 核过之后选择保持不动）：那一轮已经建好并落在库里，丢弃丢的只是它在面板里的位置。
+ * 续用的会话恰好分两种，而**两种都得记** ——
+ * (1) 早已绑在这个操作上的：PATCH 绑同一个 op 是幂等的（后端 `conv.op_id = payload.op_id`
+ *     无条件赋值，绑同值即 no-op），多一次请求没有代价；
+ * (2) 本次弹窗里建出、还没等到保存的孤儿：不记它就永远列不出来（漏绑是不可恢复的，
+ *     多一次 PATCH 是可恢复的 —— 这类不对称才是这里保持保守的理由）。
+ * 唯一会失败的模式是会话已被删（PATCH 404），而它不可达：面板内删除会同步把 id 从
+ * 这份名单里摘掉、删操作是数据银行列表的另一个入口、生成在飞时又禁着删当前会话。
  */
 function rememberAiConv(id: number) {
   if (id > 0 && !aiSessionConvIds.value.includes(id)) {
@@ -1751,11 +1761,13 @@ async function onGenerateSql() {
         // 漏了这一句的真实代价：「新开窗口」后发的那一轮（它建的是**新**会话）在飞时
         // 被重置表单/回填归零，那一轮就永远列不出来。
         rememberAiConv(data.conversation_id)
-        // 提示语按「这个操作有没有编号」分叉：未保存时左列**必然是空的**
-        // （loadAiConvs 早退，见那里），说「还在历史里」是在骗人。
-        ElMessage.warning(aiOpId.value
-          ? '这次生成属于别的会话，已丢弃；那一轮还在历史里'
-          : '这次生成属于别的会话，已丢弃；保存这次操作后可在历史里找到它')
+        // 提示语按「**发起时**这个操作有没有编号」分叉，判据是 `opIdAt` 而不是当前的
+        // `aiOpId.value`：`op_id` 只在**建会话**那一发落库（后端 `if conv is None` 才写），
+        // 而「会不会出现在左列」只由那一列 `op_id` 决定。拿当前编号判会在「在飞期间
+        // 保存了操作」这一格上说假话：那一轮落库时还没有编号（`op_id=NULL` 的孤儿），
+        // 左列按新编号过滤永远列不到它。判据推导与两档措辞见 `aiSqlPanel.ts` 的
+        // `discardTurnHint`（那里有这条回归路径的完整时序）。
+        ElMessage.warning(discardTurnHint(opIdAt))
       }
       return
     }

@@ -5,13 +5,14 @@
  *   cd frontend && node --experimental-strip-types scripts/ai-sql-panel.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（6 组 / 104 条）============================
+ * ============================ 断言清单（7 组 / 110 条）============================
  *   1) 四态判定（12，含 browse 优先于 convId 这条承重次序）
  *   2) 会话排序与时间显示（28，含无时区标记 UTC 这条 8 小时陷阱）
  *   3) assistant 消息解析（32，含非 JSON / 脏 meta 不吞不炸）
  *   4) 可回填轮次判定（7，含「最后一条失败不能用上一条通过顶替」的形状）
  *   5) 覆盖确认判据（9）
  *   6) 捕获建议合并（16，含同名追加 = 静默覆盖这条数据正确性防线）
+ *   7) 丢弃分支提示语（6，含「判据必须是发起时的编号」这条回归）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处：
  * 清单与实际条数对不上时，谁也说不清哪套数字是真的，这个文件唯一的职责就废了。
@@ -22,6 +23,7 @@ import {
   captureMergeNote,
   convTime,
   convTitle,
+  discardTurnHint,
   formatConvTime,
   latestFillableTurn,
   needsOverwriteConfirm,
@@ -250,6 +252,24 @@ function yes(cond: boolean, label: string) {
   eq(allConflict.added, 0, '6.14 全部同名 → 一条都不加')
   eq(captureMergeNote(allConflict), '同名未覆盖：token、sid', '6.15 ★一条都没加时也必须说清跳过了谁')
   eq(captureMergeNote(planCaptureMerge([], [])), '', '6.16 什么都没有 → 空串（不弹无内容提示）')
+}
+
+// ---- 7) 丢弃分支提示语（6）----
+{
+  // 判据是**发起时**的操作编号：建会话那一发有没有带上 op_id。那一发的编号为 null
+  // （发起时还是草稿）⇒ 会话落成 op_id=NULL 的孤儿，左列此刻必然空的 ⇒ 只能承诺
+  // 「保存后能找到」；非 null ⇒ 会话建在那个操作名下 ⇒ 「还在历史里」属实。
+  const inHistory = '这次生成属于别的会话，已丢弃；那一轮还在历史里'
+  const afterSave = '这次生成属于别的会话，已丢弃；保存这次操作后可在历史里找到它'
+  eq(discardTurnHint(null), afterSave, '7.1 ★发起时是草稿（sentOpId=null）→ 说「保存后可在历史里找到」')
+  yes(!/还在历史里/.test(discardTurnHint(null)), '7.2 ★草稿那一档绝不说「还在历史里」（左列此刻必空）')
+  eq(discardTurnHint(99), inHistory, '7.3 发起时操作已保存 → 说「那一轮还在历史里」')
+  yes(!/保存这次操作后/.test(discardTurnHint(99)), '7.4 已保存那一档不说「保存后」（操作早就存过了）')
+  // 脏值一律归到「没带编号」那一档：那一档的承诺由待绑名单兜底，不依赖这个判据本身。
+  eq([discardTurnHint(undefined as unknown as number | null), discardTurnHint(0)],
+    [afterSave, afterSave], '7.5 undefined / 0 → 归到「保存后」档（不猜）')
+  eq([discardTurnHint(NaN), discardTurnHint(-1), discardTurnHint(1.5)],
+    [afterSave, afterSave, afterSave], '7.6 NaN / 负数 / 小数 → 同样归到「保存后」档')
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)
