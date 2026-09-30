@@ -9,8 +9,32 @@
  * ——**不要改断言去迁就实现**。
  * ===========================================================================
  *
- * ### 做什么
- * 关键字大写 + 按括号层级缩进。**不引 SQL parser**（YAGNI，引了也不准）。
+ * ### 做什么（2026-09-30 起：Navicat 风格子句换行）
+ * 旧版只做「保留用户换行 + 关键字大写 + 按括号深度缩进」——写一整行点格式化还是
+ * 一整行，没有可读性改善。新版**主动在子句处拆行**：
+ *
+ *     SELECT
+ *       p.id AS project_id,
+ *       u.username AS owner_name
+ *     FROM
+ *       projects p
+ *       INNER JOIN users u ON u.id = p.owner_id
+ *     WHERE
+ *       p.status = 'active'
+ *       AND u.is_disabled = 0
+ *     LIMIT 100
+ *
+ * 规格：docs/superpowers/specs/2026-09-30-sql-format-navicat-and-card-header-design.md
+ *
+ * ### 顶行子句 vs 缩进子句
+ * 顶行（各自独占一行，内容另起一行缩进两格）：
+ *   SELECT / FROM / WHERE / GROUP BY / HAVING / ORDER BY / LIMIT / OFFSET
+ *   / UNION / UNION ALL / VALUES / SET / RETURNING
+ *   以及**所有 JOIN**（INNER/LEFT/RIGHT/FULL/CROSS/JOIN —— 与 Navicat 一致顶行）。
+ * 只缩进不顶行：AND / OR / ON（跟在所属 JOIN 同一行）/ CASE-WHEN-THEN-ELSE-END。
+ *
+ * 顶行子句用一个**显式小集合**（TOP_LEVEL），不复用下面那张大而全的 KEYWORDS 表：
+ * 大表里有 CASE/WHEN/THEN/ELSE/END/FOR 等**不该顶行**的词，宁可漏拆也不错拆。
  *
  * ### 关键字表为什么自带
  * 规格初版断言「关键字表复用后端 `step_runner.py`」是错的：后端那几处
@@ -45,6 +69,67 @@ const KEYWORDS = new Set([
   'REFERENCES', 'RIGHT', 'ROLLBACK', 'SELECT', 'SET', 'TABLE', 'THEN',
   'TRANSACTION', 'TRUE', 'TRUNCATE', 'UNION', 'UNIQUE', 'UPDATE', 'USING',
   'VALUES', 'VIEW', 'WHEN', 'WHERE', 'WITH',
+])
+
+/**
+ * 顶行子句集合（2026-09-30 新增）。
+ *
+ * 与 KEYWORDS 分开维护是刻意的：KEYWORDS 里有 CASE / WHEN / THEN / ELSE / END /
+ * FOR / DESC / ASC 这些**不能顶行**的词（`CASE` 顶行会把 WHEN/THEN 甩到外面，
+ * `ORDER BY x DESC` 里的 DESC 顶行更是直接把语句改坏）。
+ *
+ * JOIN 全部顶行（与 Navicat 一致）：INNER / LEFT / RIGHT / FULL / CROSS / JOIN。
+ * CROSS 单独在 KEYWORDS 里但没列进常用 JOIN 词，这里显式收进来。
+ */
+/**
+ * 顶行子句（大小写无关）。
+ *
+ * 语句开头的动词也在这里：INSERT / UPDATE / DELETE 与 SELECT 同级，
+ * 「INSERT 顶行、内容缩进」才是 Navicat 的排版。UPDATE 的 SET 是它的子句，
+ * 故 SET 也在集合里。
+ */
+const TOP_LEVEL = new Set([
+  'SELECT', 'FROM', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'OFFSET',
+  'UNION', 'VALUES', 'SET', 'RETURNING',
+  'INSERT', 'UPDATE', 'DELETE', 'REPLACE',
+  'JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS',
+])
+
+/**
+ * 缩进子句：顶行子句内部再遇到这些词，各自另起一行缩进（Navicat 对
+ * `WHERE a AND b` 就是这么排的）。**不进 TOP_LEVEL**，否则会被顶到与
+ * WHERE 平级。
+ *
+ * ON 单独列：它跟在 JOIN 的表名之后，缩进层级与 JOIN 的内容一致。
+ */
+const INLINE_CLAUSE = new Set(['AND', 'OR'])
+
+/**
+ * 多词顶行子句：首词 → 必跟的次词（大小写无关）。
+ *
+ * 次词（BY / ALL）本身不在 TOP_LEVEL 里，因此不会被二次识别成独立子句。
+ */
+const TOP_LEVEL_PAIRS: Record<string, string> = {
+  GROUP: 'BY',
+  ORDER: 'BY',
+  UNION: 'ALL',   // UNION 单独用是顶行；UNION ALL 也要整体顶行（ALL 不能被甩下去）
+  INSERT: 'INTO', // `INSERT INTO t (...)` 是一个子句头，不拆成 INSERT / INTO 两行
+  DELETE: 'FROM', // `DELETE FROM t` 同理
+}
+
+/**
+ * JOIN 的限定词：INNER/LEFT/RIGHT/FULL/CROSS 后面必须跟 JOIN，
+ * 两者作为**一个**子句头顶行（`INNER JOIN` 一起，不拆成两行）。
+ *
+ * 与 TOP_LEVEL_PAIRS 分开是因为语义不同：这里的首词本身不是子句头，
+ * 真正的子句头是 JOIN，限定词只是它的前缀。
+ */
+const JOIN_QUALIFIERS = new Map<string, string>([
+  ['INNER', 'JOIN'],
+  ['LEFT', 'JOIN'],
+  ['RIGHT', 'JOIN'],
+  ['FULL', 'JOIN'],
+  ['CROSS', 'JOIN'],
 ])
 
 /**
@@ -158,6 +243,38 @@ function identEnd(line: string, from: number): number {
   return j
 }
 
+/** 一个代码词及其在原行中的位置。 */
+interface Word {
+  text: string
+  upper: string
+  start: number
+  end: number
+}
+
+/**
+ * 把一行切成「词 + 非词片段」序列（只收代码区里的词）。
+ *
+ * 为什么要词元序列而不是直接切字符串：顶行判定需要「词首 + 后续词」的信息
+ * （`GROUP BY` 是一整个子句，`UNION ALL` 也是），切成词才能判断多词子句的边界；
+ * 同时字面量/注释区的内容不参与切词（它们在 scan 里已标为非代码区）。
+ */
+function tokenize(line: string, offset: number, code: boolean[]): Word[] {
+  const words: Word[] = []
+  let k = 0
+  while (k < line.length) {
+    const isWord = IDENT_START.test(line[k]) && (k === 0 || !IDENT_CHAR.test(line[k - 1]))
+    if (isWord && code[offset + k]) {
+      const end = identEnd(line, k)
+      const text = line.slice(k, end)
+      words.push({ text, upper: text.toUpperCase(), start: k, end })
+      k = end
+      continue
+    }
+    k++
+  }
+  return words
+}
+
 /**
  * 格式化一条 SQL。结构不闭合时返回 `{ok:false}`，调用方**不要**写回任何内容。
  *
@@ -172,39 +289,210 @@ export function formatSql(sql: string, keyword?: KeywordPredicate): SqlFormatOut
 
   const lines = sql.split('\n')
   const out: string[] = []
+  /** 行首在整串里的全局偏移（scan 按整串算过，掩码要靠它定位）。 */
   let base = 0
+
+  /** 括号深度 → 缩进层级。子句顶行时按「当前深度 + 1」缩进其内容。 */
+  const padOf = (level: number) => INDENT_UNIT.repeat(Math.max(0, level))
+
+  /**
+   * 当前行内「列 col 处的括号深度」= 行首深度 + 该列之前净开的括号数。
+   *
+   * 为什么不能只用 depth[ln]（行首深度）：子查询的子句出现在**行中间**
+   * （`where id in (select ...)` 的 select），拿行首深度会让它按外层缩进。
+   */
+  const depthAt = (col: number, lineDepth: number, lineBase: number, raw: string) => {
+    let d = lineDepth
+    for (let k = 0; k < col && k < raw.length; k++) {
+      if (!code[lineBase + k]) continue
+      if (raw[k] === '(') d++
+      else if (raw[k] === ')') d--
+    }
+    return Math.max(0, d)
+  }
+
+  /**
+   * 当前「语句片段」的起始括号深度 —— 顶行子句本身按它缩进，其内容再 +1。
+   * 括号闭合回到更浅的深度时基准要跟着回退，否则子查询里的 FROM
+   * 会按外层深度缩进（错位）。
+   */
+  let clauseDepth = depth[0] ?? 0
+  /**
+   * 是否已经输出过顶行子句。决定「没有子句的行」要不要 +1：
+   * +1 的含义是「我是某个子句的内容」。语句开头的独立行（裸 `;`、
+   * 前导括号行）不属于任何子句，就不该 +1。
+   */
+  let hasClause = false
+
   for (let ln = 0; ln < lines.length; ln++) {
     const raw = lines[ln]
-    const trimmed = raw.trim()
-    if (!trimmed) {
+    const lineDepth = depth[ln] ?? 0
+    const lineBase = base
+    base += raw.length + 1
+
+    if (!raw.trim()) {
       out.push('')
-      base += raw.length + 1
       continue
     }
-    // 缩进 = 行首括号深度；**以右括号开头的行回退一级**（否则闭括号会挂在里层，
-    // 视觉上比常见的 SQL 排版多两格）。行的第一个字符是字面量引号时不会误判。
-    const pad = INDENT_UNIT.repeat(
-      Math.max(0, (depth[ln] ?? 0) - (trimmed.startsWith(')') ? 1 : 0)),
-    )
-    let body = ''
-    let k = 0
-    while (k < raw.length) {
-      const isWord = IDENT_START.test(raw[k])
-        && (k === 0 || !IDENT_CHAR.test(raw[k - 1]))
-      if (isWord && code[base + k]) {
-        const end = identEnd(raw, k)
-        const word = raw.slice(k, end)
-        const isKw = keyword ? keyword(ln, k) : KEYWORDS.has(word.toUpperCase())
-        body += isKw ? word.toUpperCase() : word
-        k = end
+
+    const words = tokenize(raw, lineBase, code)
+    if (!words.length) {
+      // 整行没有可切分的词：纯数字、纯符号（`1` / `)` / `,`）或整行注释。
+      // 原样保留，只算缩进 —— 层级算法与下面的顶行分支**必须一致**，
+      // 否则 `select (\n1\n)` 的 `1` 会因为走了这条分支而缩进错一级。
+      const trimmed = raw.trim()
+      const closesParen = trimmed.startsWith(')')
+      const level = hasClause ? lineDepth + (closesParen ? 0 : 1) : lineDepth
+      out.push(padOf(level) + trimmed)
+      continue
+    }
+
+    // ---- 找出这一行里的顶行子句（可能有多个：`select a from t` 有两个）----
+    // 每个记「该子句头的起止列」，多词子句（GROUP BY / UNION ALL）取到次词末。
+    const clauses: { from: number; to: number; level: number }[] = []
+
+    for (let wi = 0; wi < words.length; wi++) {
+      const w = words[wi]
+      // JOIN 的限定词（INNER/LEFT/RIGHT/FULL/CROSS）自身不是子句头 ——
+      // 真正的子句头是它后面那个 JOIN，两者要作为一个整体顶行。
+      // 这里先把限定词跳到 JOIN 那一词，让下面按 JOIN 统一处理。
+      const lead = JOIN_QUALIFIERS.get(w.upper)
+      if (lead) {
+        const jw = words[wi + 1]
+        if (jw && jw.upper === lead && !(jw.start > 0 && raw[jw.start - 1] === '.')) {
+          wi++
+          clauses.push({ from: w.start, to: jw.end, level: depthAt(w.start, lineDepth, lineBase, raw) })
+        }
         continue
       }
-      body += raw[k]
-      k++
+      if (!TOP_LEVEL.has(w.upper)) continue
+      // ON 跟在 JOIN 的表名之后，同行即可（Navicat 不把 ON 单独拆行）。
+      if (w.upper === 'ON') continue
+      // 限定名里的子句同名词不是子句：`t.left`、`a.join`。
+      // 词首紧跟 `.` 即命中（tokenizer 已保证 w.start 是完整词的起点，
+      // 所以 `from_date` 不会被切开，它整体是一个非子句词）。
+      if (w.start > 0 && raw[w.start - 1] === '.') continue
+
+      // 多词子句整体顶行：GROUP BY / ORDER BY / UNION ALL 的次词跟着走，
+      // 不能被甩到下一行变成两个子句。
+      const pairNext = TOP_LEVEL_PAIRS[w.upper]
+      const nextIsPair = !!pairNext && words[wi + 1]?.upper === pairNext
+        && !(words[wi + 1].start > 0 && raw[words[wi + 1].start - 1] === '.')
+
+      clauses.push({
+        from: w.start,
+        to: nextIsPair ? words[wi + 1].end : w.end,
+        level: depthAt(w.start, lineDepth, lineBase, raw),
+      })
+      if (nextIsPair) wi++
     }
-    // 行首行尾空白一律规整（用户自己敲的缩进由括号深度重新算）
-    out.push(pad + body.trim())
-    base += raw.length + 1
+
+    /**
+     * 取一段文本并大写其中的代码区词。
+     *
+     * `from`/`to` 是该段在 **raw 内**的列号。谓词（Monaco tokenizer）收到的是
+     * **整行偏移**（与旧实现一致）。词的列号一律用 raw 内的**绝对**列号，
+     * 段内相对位置靠减 `shift` 得到 —— 早期一版拿 `words[0].start` 当基准，
+     * 段首不是词（`.`、`,`）时整体错位，输出被撕成逐词换行。
+     */
+    const emit = (from: number, to: number) => {
+      const seg = raw.slice(from, to)
+      const lead = seg.length - seg.trimStart().length
+      const trimmed = seg.trim()
+      if (!trimmed) return ''
+      const shift = from + lead
+      const inner = words.filter(w => w.start >= shift && w.end <= to)
+      if (!inner.length) return trimmed
+      let out = ''
+      let cursor = 0
+      for (const w of inner) {
+        const rel = w.start - shift
+        const relEnd = w.end - shift
+        if (rel < cursor || relEnd > trimmed.length) continue
+        out += trimmed.slice(cursor, rel)
+        const isKw = keyword ? keyword(ln, w.start) : KEYWORDS.has(w.upper)
+        out += isKw ? w.upper : trimmed.slice(rel, relEnd)
+        cursor = relEnd
+      }
+      return out + trimmed.slice(cursor)
+    }
+
+    /**
+     * 内容行：按 INLINE_CLAUSE（AND / OR）再拆一次，各自缩进成行。
+     *
+     * `WHERE a AND b OR c` 拆成三行，与 Navicat 一致。ON 不在其中 ——
+     * 它跟 JOIN 的表名同行。
+     */
+    const emitContent = (from: number, to: number, level: number) => {
+      const seg = raw.slice(from, to)
+      const shift = from + (seg.length - seg.trimStart().length)
+      const inner = words.filter(w => w.start >= shift && w.end <= to)
+      const cuts: number[] = []
+      for (let k = 1; k < inner.length; k++) {
+        const w = inner[k]
+        // 段首那个词不是 AND/OR（否则说明这段本来就是从 AND 开始的续行）
+        if (INLINE_CLAUSE.has(w.upper) && w.start > 0 && raw[w.start - 1] !== '.') {
+          cuts.push(w.start)
+        }
+      }
+      if (!cuts.length) {
+        const s = emit(from, to)
+        return s ? [padOf(level) + s] : []
+      }
+      const rows: string[] = []
+      let c = from
+      for (const b of cuts) {
+        const s = emit(c, b)
+        if (s) rows.push(padOf(level) + s)
+        c = b
+      }
+      const tailS = emit(c, to)
+      if (tailS) rows.push(padOf(level) + tailS)
+      return rows
+    }
+
+    /**
+     * 「内容段」的缩进层级。
+     *
+     * 通常是 clauseDepth + 1（内容比它所属的子句头深一级）；
+     * 但以 `)` 开头的段例外 —— 它在关闭括号，要**回退**到所闭合的那一层，
+     * 否则 `) e where f = 1` 这种「闭括号 + 别名 + 下一个子句」的行会被缩进得
+     * 比它闭合的括号还深，破坏幂等（第二遍就回不去了）。
+     */
+    const contentLevel = (from: number) => (
+      raw.slice(from).trimStart().startsWith(')')
+        ? depthAt(from, lineDepth, lineBase, raw)
+        : clauseDepth + 1
+    )
+
+    if (!clauses.length) {
+      // 没有顶行子句：这一行属于当前片段的内容。
+      // 层级 = 行首括号深度 +1（内容比它所属的子句头深一级）；
+      // 以右括号开头的行例外 —— 它要回到所闭合的那一层（不 +1）。
+      const closesParen = raw.trimStart().startsWith(')')
+      const level = hasClause ? lineDepth + (closesParen ? 0 : 1) : lineDepth
+      out.push(...emitContent(0, raw.length, level))
+      continue
+    }
+
+    // ---- 有顶行子句：拆成「子句顶行 + 内容缩进一行」----
+    // 第一个子句之前的内容（正常 SQL 里几乎没有），以及子句之间的内容，
+    // 各自作为上一子句的缩进内容输出。
+    let cursor = 0
+    for (const c of clauses) {
+      if (c.from > cursor) {
+        // 两个子句之间的内容：归给上一个子句
+        out.push(...emitContent(cursor, c.from, contentLevel(cursor)))
+      }
+      out.push(padOf(c.level) + emit(c.from, c.to))
+      clauseDepth = c.level
+      hasClause = true
+      cursor = c.to
+    }
+
+    // 最后一个子句的残余内容（字段列表 / 条件 / LIMIT 值）
+    out.push(...emitContent(cursor, raw.length, contentLevel(cursor)))
   }
+
   return { ok: true, text: out.join('\n') }
 }
