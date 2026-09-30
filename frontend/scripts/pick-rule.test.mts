@@ -16,6 +16,7 @@
 import {
   toJsonPath, renderedToSourceOffsets, charClassFor, escapeLiteral, deriveSubstringRegex,
   truncationBlocksDrag, escapeRegex, synthRegexFromSelection, MAX_CAPTURE_PATTERN_LEN,
+  sameClassRun, verifyDerived, type DerivedRegex,
 } from '../src/utils/pickRule.ts'
 import { PREVIEW_HIGHLIGHT_MAX } from '../src/utils/highlight.ts'
 
@@ -294,70 +295,113 @@ eq(charClassFor(''), '', '空选段 → 空串')
 }
 
 // ============================================================================
-// escapeLiteral / deriveSubstringRegex：任务 11 的推导（规格 §4.2.2）
-// ----------------------------------------------------------------------------
-// 最强的一条判据不是「产出什么字符串」，而是**产出物能抠回用户选的那段**：
+// escapeLiteral / deriveSubstringRegex：任务 11 的推导
+//
+// ⚠️ 推导规则已由 `2026-09-30-capture-regex-anchor-design.md` §3.2 取代：
+//   regex = '^' + fold(escape(前锚)) + '(组内)' + fold(escape(后锚)) + '$'
+// 原规则是 `escape(prefix) + '(' + charClass(S) + ')'` —— prefix 在捕获组**外**，
+// 永远不会进值（规格 §2 的 D1：`viewer1` 里框 `iewer1` → 捕获 `iewer1`，丢 v）。
+//
+// 最强的一条判据不是「产出什么字符串」，而是**产出物能抠回用户要的那段**：
 // 后端 apply_capture_regex 走 `m.group(1) if m.re.groups >= 1 else m.group(0)`，
-// 所以下面每个用例都必须 group(1) === selected（缺组会静默退化成整段值）。
+// 所以下面每个用例都必须 group(1) === expected（缺组会静默退化成整段值）。
 // ============================================================================
 
-// ---- 规格 §4.2.2 的原例：Bearer eyJabc 选 eyJabc ----
-// 注：规格示例写的是 `Bearer\s+([\w\-\.=]+)`，而 `eyJabc` 全是字母数字，
-// `charClassFor` 的第一条判据命中 → `[A-Za-z0-9]+`。规格那一行是示意，
-// `charClassFor` 的表是逐条测死的不动契约，这里以实测形态为准。
+// ---- 容错（默认，与存量同语义）----
 {
-  const v = 'Bearer eyJabc'
-  const got = deriveSubstringRegex(v, v.indexOf('eyJabc'), 'eyJabc')
-  eq(got?.prefix, 'Bearer ', 'prefix = V[0:start]（原样，不含引号）')
-  eq(got?.regex, 'Bearer\\s+([A-Za-z0-9]+)', 'Bearer\\s+(…) + 包裹组')
-  eq(new RegExp(got!.regex).exec(v)?.[1], 'eyJabc', 'group(1) 抠回选段')
-  // 规格示例里 `[\w\-\.=]+` 那一档：选段含 - . = 时走第二条判据
-  eq(deriveSubstringRegex('tok-abc.def', 0, 'tok-abc.def')?.regex,
-     '([\\w\\-\\.=]+)', '选段含 - . = → 走 [\\w\\-\\.=]+ 那一档')
+  // 用户 2026-09-30 报的场景：viewer1 里框 iewer1，开头的 v 被吞掉
+  const v = 'viewer1'
+  const got = deriveSubstringRegex(v, v.indexOf('iewer1'), 'iewer1')
+  eq(got?.regex, '^([A-Za-z0-9]+)$', 'D1：同类段把开头的 v 一起包进组')
+  eq(got?.expected, 'viewer1', '期望捕获值 = 同类段')
+  eq(got?.mode, 'shape', '默认是容错')
+  eq(got?.prefix, '', '锚的原文（空前缀）')
+  eq(got?.suffix, '', '锚的原文（空后缀）')
+  eq(new RegExp(got!.regex).exec(v)?.[1], 'viewer1', 'D1：group(1) 抠回完整的 viewer1')
 }
-// 空前缀：没有可锚定的前缀，仍必须补包裹组
-eq(deriveSubstringRegex('eyJabc', 0, 'eyJabc')?.regex, '([A-Za-z0-9]+)', '空前缀 → 裸包裹组')
-
-// ---- 坐标往返：选段必须真的是 V 在 start 处的那一段（错一格就拒绝）----
+// 用户指定的目标形状（规格 §3.3 的 JWT 行）。注意实际产出是 `[\w\-\.=]+`
+// 而不是 `[A-Za-z0-9._-]+` —— 两者对 ASCII 完全等价，差别在 charClassFor 的
+// 第二个分支产出 `\w`（存量契约，逐字不动）。
 {
-  const v = 'line1\nline2'                     // 真换行，11 字符
+  const v = 'Bearer eyJhbGciOi.J9.abc'
+  const got = deriveSubstringRegex(v, v.indexOf('eyJ'), 'eyJhbGciOi.J9.abc')
+  eq(got?.regex, '^Bearer\\s+([\\w\\-\\.=]+)$', 'JWT：前锚 + 字符类 + 首尾锚')
+  eq(got?.prefix, 'Bearer ', 'JWT 的前锚原文')
+  eq(got?.expected, 'eyJhbGciOi.J9.abc', 'JWT 本体')
+}
+// D3 原例 2：修复前 charClass 无上界 → 捕获 user（过度捕获），且闸门放行
+{
+  const v = 'user-abc123'
+  const got = deriveSubstringRegex(v, v.indexOf('abc123'), 'abc123')
+  eq(got?.regex, '^user-([A-Za-z0-9]+)$', 'D3：分隔符让后锚生效，不再过度捕获')
+  eq(got?.expected, 'abc123', 'D3 修好：期望值是 abc123')
+  eq(new RegExp(got!.regex).exec(v)?.[1], 'abc123', 'D3：group(1) 不再是 user')
+}
+// 前后都是元字符：必须全部转义成字面量锚，否则静默误命中
+{
+  const v = 'a.b(c)*'
+  const got = deriveSubstringRegex(v, 2, 'b')
+  eq(got?.regex, '^a\\.([A-Za-z0-9]+)\\(c\\)\\*$', '括号点星全部转义成字面量锚')
+  eq(got?.prefix, 'a.', '前锚的原文不转义（供用户核对）')
+  eq(got?.suffix, '(c)*', '后锚的原文')
+  eq(new RegExp(got!.regex).exec(v)?.[1], 'b', '元字符锚也能匹配回原值')
+}
+// 两侧锚都在
+{
+  const v = 'xx abc yy'
+  const d = deriveSubstringRegex(v, v.indexOf('abc'), 'abc')
+  eq(d?.regex, '^xx\\s+([A-Za-z0-9]+)\\s+yy$', '两侧锚都在')
+  eq(d?.expected, 'abc', '分隔符两侧的同类段')
+}
+// 空白折叠成 \s+（token 每次都变，逐字锁死空白必然对不上）
+{
+  const v = 'line1\nline2'
   const d = deriveSubstringRegex(v, 6, 'line2')
-  eq(d?.prefix, 'line1\n', '含真换行的前缀原样带出')
-  eq(d?.regex, 'line1\\s+([A-Za-z0-9]+)', '真换行折叠成 \\s+')
+  eq(d?.prefix, 'line1\n', '含真换行的前锚原样带出')
+  eq(d?.regex, '^line1\\s+([A-Za-z0-9]+)$', '真换行折叠成 \\s+')
   eq(new RegExp(d!.regex).exec(v)?.[1], 'line2', '真换行值也能抠回选段')
 }
 {
-  const v = 'ab  \t cd'                        // 连续空白必须折叠成单个 \s+
+  const v = 'ab  \t cd'
   const d = deriveSubstringRegex(v, v.indexOf('cd'), 'cd')
-  eq(d?.prefix, 'ab  \t ', 'prefix 保留原始空白（供用户核对）')
-  eq(d?.regex, 'ab\\s+([A-Za-z0-9]+)', '连续空白折叠成一个 \\s+（含已转义空格与未转义 Tab）')
-  eq(new RegExp('ab\\s+(cd)').exec('ab cd')?.[1], 'cd', '折叠后仍匹配单空格变体')
-  eq(new RegExp('ab\\s+(cd)').exec('ab \t cd')?.[1], 'cd', '折叠后仍匹配原样变体')
+  eq(d?.prefix, 'ab  \t ', '前锚保留原始空白（供用户核对）')
+  eq(d?.regex, '^ab\\s+([A-Za-z0-9]+)$', '连续空白折叠成一个 \\s+（含已转义空格与未转义 Tab）')
+  eq(new RegExp('^ab\\s+(cd)$').exec('ab cd')?.[1], 'cd', '折叠后仍匹配单空格变体')
+  eq(new RegExp('^ab\\s+(cd)$').exec('ab \t cd')?.[1], 'cd', '折叠后仍匹配原样变体')
 }
 {
   // 转义插进来的反斜杠不能把空白段劈开：`ab  cd` 必须是 ab\s+，不是 ab\s+\s+\s+
-  eq(deriveSubstringRegex('ab  cd', 4, 'cd')?.regex, 'ab\\s+([A-Za-z0-9]+)', '两个转义空格折叠成一个')
-  // 原值里「反斜杠 + 空格」：反斜杠被转义成 \\，它后面那个空格仍算空白
-  eq(deriveSubstringRegex('a\\  b', 4, 'b')?.regex, 'a\\\\\\s+([A-Za-z0-9]+)', '字面反斜杠后的空白照样折叠')
-  eq(new RegExp('a\\\\\\s+([A-Za-z0-9]+)').exec('a\\  b')?.[1], 'b', '字面反斜杠场景抠回选段')
+  eq(deriveSubstringRegex('ab  cd', 4, 'cd')?.regex, '^ab\\s+([A-Za-z0-9]+)$', '两个转义空格折叠成一个')
+  eq(deriveSubstringRegex('a\\  b', 4, 'b')?.regex, '^a\\\\\\s+([A-Za-z0-9]+)$', '字面反斜杠后的空白照样折叠')
+  eq(new RegExp('^a\\\\\\s+([A-Za-z0-9]+)$').exec('a\\  b')?.[1], 'b', '字面反斜杠场景抠回选段')
 }
-{
-  const v = 'a.b(c)*d'                          // 前缀全是正则元字符
-  const d = deriveSubstringRegex(v, v.indexOf('d'), 'd')
-  eq(d?.prefix, 'a.b(c)*', '元字符前缀原样')
-  eq(d?.regex, 'a\\.b\\(c\\)\\*([A-Za-z0-9]+)', '括号点星全部转义成字面量')
-  eq(new RegExp(d!.regex).exec(v)?.[1], 'd', '元字符前缀也能匹配回原值')
-}
-// 选段自身含空格/引号等「认不出来」的字符 → 走 escape 分支，仍要能抠回来
+// 下划线是同类段边界 ⇒ 存量行为不许回归（修复前是 `v([A-Za-z0-9]+)`）
+eq(deriveSubstringRegex('v_iewer1', 2, 'iewer1')?.regex, '^v_([A-Za-z0-9]+)$',
+   '下划线是同类段边界，存量行为不变')
+// 兜底分支（选段认不出形状）不吞并，前后锚各按原文转义
 {
   const v = 'say 说"好" now'
   const sel = '说"好"'
   const d = deriveSubstringRegex(v, v.indexOf(sel), sel)
-  eq(d?.regex, 'say\\s+(说"好")', '中文与引号走 escape 分支（" 非元字符，不转义）')
+  eq(d?.regex, '^say\\s+(说"好")\\s+now$', '中文与引号走 escape 分支（" 非元字符，不转义）')
+  eq(d?.expected, sel, '兜底分支的期望值就是选段本身')
   eq(new RegExp(d!.regex).exec(v)?.[1], sel, 'escape 分支抠回中文选段')
 }
 
-// ---- 三个 return null 的守卫（坐标系被调用方弄错时宁可不推导）----
+// ---- 精确（新增）：组内逐字锁死选段，边界取选段而非同类段 ----
+{
+  const v = 'AV123IBV123I'
+  const d = deriveSubstringRegex(v, 0, 'AV123', 'literal')
+  eq(d?.regex, '^(AV123)IBV123I$', '精确：组内是选段字面量，后锚是选段之后的原文')
+  eq(d?.expected, 'AV123', '精确的期望值就是框选的那段')
+  eq(d?.mode, 'literal', 'mode 透传')
+  eq(new RegExp(d!.regex).exec(v)?.[1], 'AV123', '连写数据在精确模式下只命中一处')
+}
+// 精确模式不吞并：viewer1 里框 iviewer 的中间那段也不会多吃 v
+eq(deriveSubstringRegex('viewer1', 1, 'iewer1', 'literal')?.regex, '^v(iewer1)$',
+   '精确：边界取选段，左边的 v 留在锚外')
+
+// ---- 五个 return null 的守卫（坐标系被调用方弄错时宁可不推导）----
 eq(deriveSubstringRegex('abc', 0, ''), null, '空选段 → null')
 eq(deriveSubstringRegex('abc', 5, 'x'), null, '起点越界 → null')
 eq(deriveSubstringRegex('abc', -1, 'a'), null, '负起点 → null')
@@ -374,6 +418,64 @@ eq(deriveSubstringRegex('abc', 0.5, 'ab'), null, '非整数起点 → null')
   else ok('推导结果在 u 标志下抛错（消费方须用无 flags 正则）')
   eq(new RegExp(d!.regex).exec(v)?.[1], 'b c', '含空格的选段无标志也能抠回')
 }
+
+// ============================================================================
+// sameClassRun：捕获组的**连续同类段**（规格 §3.2 第一步）
+// ============================================================================
+{
+  const sr = (v: string, s: string): [number, number] | null => {
+    const r = sameClassRun(v, v.indexOf(s), s)
+    return r ? [r.start, r.end] : null
+  }
+  eq(sr('viewer1', 'iewer1'), [0, 7], '向左吞掉 v')
+  eq(sr('xx abc yy', 'abc'), [3, 6], '两侧被非同类挡住')
+  eq(sr('xabc', 'b'), [0, 4], '向左吞到底：xabc 整段同类（D1 的贪心吞并）')
+  // 类由**选段**的形状决定，不是由上下文决定：选段 `b` 是纯字母数字 →
+  // 类是 [A-Za-z0-9] → `=` 与 `_` 都不是同类，吞不过去
+  eq(sr('k=ab_c', 'b'), [2, 4], '类由选段形状定：= 与 _ 吞不过去')
+  // 选段本身含 - . = 时走第二个分支，类里含 _ - . =
+  eq(sr('x a.b_c y', 'a.b'), [2, 7], '第二个分支：同类含 _，吞到 y 前的空格停')
+  eq(sr('xxa+b', 'a+b'), [2, 5], '兜底分支不吞并，边界=选段本身')
+  eq(sameClassRun('abc', 99), null, '起点越界 → null')
+  eq(sameClassRun('abc', -1), null, '负起点 → null')
+  eq(sameClassRun('abc', 1.5), null, '非整数起点 → null')
+  eq(sameClassRun('abc', 1, ''), null, '空选段 → null')
+  eq(sameClassRun('abcdef', 1, 'x'), null, '选段与 V 对不上 → null')
+}
+
+// ============================================================================
+// verifyDerived：推导后自检（规格 §3.2 第四步）—— 拦下过度捕获的唯一防线
+// ============================================================================
+{
+  const v = 'user-abc123'
+  const d = deriveSubstringRegex(v, v.indexOf('abc123'), 'abc123')!
+  eq(verifyDerived(v, d).ok, true, '正常推导自检通过')
+}
+{
+  // 篡改模式让它过度捕获 → 必须拦下（D3 的核心防线）
+  const bad: DerivedRegex = {
+    prefix: '', suffix: '', regex: '^user-([A-Za-z0-9]+)$',
+    expected: 'abc123', mode: 'shape',
+  }
+  const r = verifyDerived('user-abc123EXTRA', bad)
+  eq(r.ok, false, '捕获值 ≠ 期望值 → 拦下')
+  eq(r.ok === false ? r.actual : '', 'abc123EXTRA', '把实际捕获值摆出来')
+  eq(r.ok === false && r.reason.includes('abc123EXTRA'), true, '原因里点出实际值')
+  eq(r.ok === false && r.reason.includes('精确'), true, '原因里给出「改用精确模式」这条出路')
+}
+eq(verifyDerived('abc', { prefix: '', suffix: '', regex: '^zzz([A-Za-z0-9]+)$', expected: 'abc', mode: 'shape' }).ok,
+   false, '零命中 → 拦下')
+eq(verifyDerived('abc', { prefix: '', suffix: '', regex: '^(', expected: 'abc', mode: 'shape' }).ok,
+   false, '编译失败 → 拦下')
+eq(verifyDerived('abc', { prefix: '', suffix: '', regex: '^([A-Za-z0-9]+)$', expected: 'abc', mode: 'shape' }).ok,
+   true, '最小可用模式通过')
+// D1/D3 的两条回归：自检必须能抓住原始三个缺陷例
+eq(verifyDerived('viewer1token', {
+  prefix: '', suffix: '', regex: '([A-Za-z0-9]+)', expected: 'viewer1', mode: 'shape',
+}).ok, false, 'D3 原例 1：无上界字符类 → 拦下')
+eq(verifyDerived('user-abc123', {
+  prefix: '', suffix: '', regex: '([A-Za-z0-9]+)', expected: 'abc123', mode: 'shape',
+}).ok, false, 'D3 原例 2：匹配到 user → 拦下')
 
 // ---- escapeLiteral 自身：空格必转、连字符不转（非字符类位置是字面量）----
 eq(escapeLiteral('a b'), 'a\\ b', 'escapeLiteral 转义空格')

@@ -265,43 +265,172 @@ export function charClassFor(sel: string): string {
   return escapeLiteral(sel)
 }
 
-/** §4.2.2：原值 `V` + 选中子串 `S`（在 `V` 里的起点 `selStart`）→ 推导正则。
+/**
+ * 捕获组的**连续同类段**：从 `selStart` 向两侧吞掉紧邻的同类字符。
  *
- *     prefix = V[0 : selStart]
- *     regex  = escape(prefix) 且连续空白折叠成 \s+  +  ( charClass(S) )
+ * 返回 `[start, end)`；兜底分支（`S` 认不出形状）原样返回选段边界。
+ * 起点非法或坐标系对不上时返回 null。
  *
- *  三个设计点（都有测试钉着，别顺手改）：
- * - **包裹组总是补**。规格写的是「无捕获组时补一个包裹组」，而在**这条**推导链上
- *   它恒为真：`prefix` 是**值的字面量前缀**，不可能含捕获组；`charClassFor` 的
- *   三个分支也都不产出未转义的 `(`（转义集里有它）。缺组不是小毛病 ——
- *   后端 `apply_capture_regex` 走 `m.group(1) if m.re.groups >= 1 else m.group(0)`，
- *   没组就静默退化成「整段值」。
+ * ### 为什么必须连续，不能是「向两侧各吞一遍」的并集
+ *
+ * 两个独立的 while 循环在坐标系错一格时会产出**跨过非同类字符**的跨度：
+ * `V = 'v_iewer1'`、`selStart` 误给 1，左吞一路吃到 0，拼出的段是 `v_iewer1`，
+ * 中间的 `_` **从没被检查过**。字符类 `[A-Za-z0-9]+` 永远匹配不上它，产出的
+ * 正则零命中，而用户看到的是「框得好好的却推不出来」。吞并后必须**整段同类**。
+ *
+ * 判据逐字对齐 `charClassFor` 的三个分支 —— 那边是唯一真源（11 条测试钉死），
+ * 这边改了就等于改了它的前提。**兜底分支不吞并**：那条路上 `S` 已被
+ * `escapeLiteral` 逐字转义，没有「类」的概念，吞了反而破坏它。
+ */
+export function sameClassRun(
+  value: string, selStart: number, selected: string,
+): { start: number; end: number } | null {
+  if (!selected) return null
+  if (!Number.isInteger(selStart) || selStart < 0) return null
+  if (selStart + selected.length > value.length) return null
+  if (value.slice(selStart, selStart + selected.length) !== selected) return null
+  let cls: RegExp | null
+  if (/^[A-Za-z0-9]+$/.test(selected)) cls = /[A-Za-z0-9]/
+  else if (/^[\w\-=.]+$/.test(selected)) cls = /[A-Za-z0-9_\-.=]/
+  else cls = null
+  const end0 = selStart + selected.length
+  if (!cls) return { start: selStart, end: end0 }
+  let start = selStart
+  let end = end0
+  while (start > 0 && cls.test(value[start - 1])) start -= 1
+  while (end < value.length && cls.test(value[end])) end += 1
+  return { start, end }
+}
+
+/**
+ * §4.2.2 的推导规则**已由 `2026-09-30-capture-regex-anchor-design.md` §3.2 取代**。
+ *
+ * ```
+ * a, b = mode === 'shape' ? 同类段起止 : [selStart, selStart+|S|]
+ * regex = '^' + fold(escape(V[0:a])) + '(' + 组内 + ')' + fold(escape(V[b:])) + '$'
+ * 组内   shape   = charClassFor(V[a:b])   // 按形状，token 内容可变
+ *       literal = fold(escape(V[a:b]))     // 逐字锁死
+ * ```
+ *
+ * 相对旧规则（`escape(prefix) + '(' + charClass(S) + ')'`）的三处变化，
+ * 各对应一个实测缺陷：
+ * - **`^` / `$` 总是补**。它们的作用不是「更精确」，而是**保证一个值里只可能
+ *   命中一处**（`AV123IBV123I` 上 `v([A-Za-z0-9]+)` 本会命中两处）。
+ * - **容错模式下捕获组吞并同类段**（`viewer1` 里框 `iewer1` → 捕获 `viewer1`
+ *   而不是 `iewer1`）。旧规则的 prefix 在捕获组**外**，永远不进来。
+ * - **精确模式给连写数据一条出路**（`user-abc123` 里框 `abc123`：旧规则给
+ *   `user`，精确模式给 `abc123`）。
+ *
+ * 四个仍然承重的设计点（都有测试钉着，别顺手改）：
+ * - **返回体带 `expected`**。它是 `verifyDerived` 的判据，也是「这条正则声称
+ *   自己会抠出什么」的书面承诺。
  * - **连续空白折叠成 `\s+`**。token 每次请求都可能变（JWT、时间戳），
- *   逐字锁死空白必然对不上。代价是同一行里重复出现的空白会引入歧义 ——
- *   这正是「推导结果只进 note 条、用户点应用才写入」的原因（§4.2.2 步骤 5）。
- *   折叠要认 `\ ` 是**一个**空白单元，见实现里的注释。
+ *   逐字锁死空白必然对不上。折叠要认 `\ ` 是**一个**空白单元，见 `fold`。
  * - **不加 flags**。消费方是后端 Python `re`，前端也不加 `u`（转义空格在 `u` 下非法）。
+ * - **坐标系自检保留**。换算错一位时前锚会错、正则会静默不匹配，而用户完全
+ *   看不出是哪一环坏了。
  *
- *  返回 null 的三种情况（调用方据此放弃推导 —— 宁可不给，也不给错的）：
- *  空选段 / 起点越界 / `V[selStart : selStart+|S|] !== S`（坐标系被调用方弄错了）。
+ * 返回 null 的五种情况（调用方据此放弃推导 —— 宁可不给，也不给错的）：
+ *  空选段 / 起点越界 / 非整数起点 / 负起点 / `V[selStart : selStart+|S|] !== S`。
  */
 export function deriveSubstringRegex(
-  value: string, selStart: number, selected: string,
-): { prefix: string; regex: string } | null {
+  value: string, selStart: number, selected: string, mode: DeriveMode = 'shape',
+): DerivedRegex | null {
   if (!selected) return null
   if (!Number.isInteger(selStart) || selStart < 0) return null
   if (selStart + selected.length > value.length) return null
   // 坐标系自检：选段必须**真的是** V 在 selStart 处的那一段。
-  // 这条断言是给「偏移换算错了一格」兜底的 —— 换算错一位时 prefix 会错、
+  // 这条断言是给「偏移换算错了一格」兜底的 —— 换算错一位时前锚会错、
   // 正则会静默不匹配，而用户完全看不出是哪一环坏了。
   if (value.slice(selStart, selStart + selected.length) !== selected) return null
-  const prefix = value.slice(0, selStart)
+  let a = selStart
+  let b = selStart + selected.length
+  if (mode === 'shape') {
+    const run = sameClassRun(value, selStart, selected)
+    if (!run) return null
+    a = run.start
+    b = run.end
+  }
+  const prefix = value.slice(0, a)
+  const suffix = value.slice(b)
   // 折叠必须**认得**转义空格 `\ ` 是一个空白单元：先 escape 再按 `\s+` 折叠会
   // 被转义插进来的反斜杠劈开 —— `ab  cd` 会变成 `ab\s+\s+\s+cd`（三个 \s+）。
   // 所以用 `(?:\\ |\s)+`：交替匹配「转义空格」与「未转义的空白（Tab/换行）」
   // 组成的整个连续段，整段换成一个 `\s+`。
-  const head = escapeLiteral(prefix).replace(/(?:\\ |\s)+/g, '\\s+')
-  return { prefix, regex: head + '(' + charClassFor(selected) + ')' }
+  const fold = (s: string): string => escapeLiteral(s).replace(/(?:\\ |\s)+/g, '\\s+')
+  const inner = mode === 'shape'
+    ? charClassFor(value.slice(a, b))
+    : fold(value.slice(a, b))
+  const regex = '^' + fold(prefix) + '(' + inner + ')' + fold(suffix) + '$'
+  return { prefix, suffix, regex, expected: value.slice(a, b), mode }
+}
+
+/** 推导模式：捕获组里放什么。 */
+export type DeriveMode = 'shape' | 'literal'
+
+/** 推导产物。`prefix`/`suffix` 是**锚的原文**（未转义，供 note 条核对）。 */
+export interface DerivedRegex {
+  /** 前锚的原文 `V[0:a]` */
+  prefix: string
+  /** 后锚的原文 `V[b:]` */
+  suffix: string
+  regex: string
+  /** 自检的期望捕获值：容错 = 同类段，精确 = 选段本身 */
+  expected: string
+  mode: DeriveMode
+}
+
+/** 自检结论。`ok:false` 时 `reason` 是面向用户的中文原因（可直接显示）。 */
+export type VerifyOutcome =
+  | { ok: true }
+  | { ok: false; reason: string; actual: string }
+
+/**
+ * 推导完当场在 JS 里回跑一遍，捕获值必须**逐字等于** `expected`。
+ *
+ * 这是「过度捕获」唯一的防线：「应用」闸 `applyGateOpen` 只判 `tested && ok`，
+ * **从不比对捕获值**，所以一条抠错的「猜的」正则本来会一路绿灯写进
+ * `capture_rules`，而用户看到的只是一条永远少几个字符的规则。
+ *
+ * 为什么在 JS 里跑而不是发后端：推导发生在拖选那一刻，而后端求值要走
+ * `test_jsonpath`（要 projectId、要先试运行），拖选时未必有 —— 拿不到就等于
+ * 没有闸。自检只认「这条正则能不能在它自己声称的那个值上抠出它承诺的那段」，
+ * 不需要任何外部输入。
+ *
+ * 抛异常一律算**没过**（`ok:false`）：测不成的闸门必须关着。
+ */
+export function verifyDerived(value: string, d: DerivedRegex): VerifyOutcome {
+  let rx: RegExp
+  try {
+    // 不加 flags：消费方是后端 Python `re`（无 flags），加了会让「测过」与
+    // 「真跑」不是一回事（`captureTargets.matchDocument` 的同一条理由）。
+    rx = new RegExp(d.regex)
+  } catch {
+    return { ok: false, reason: '推出的正则语法不对，无法验证，已放弃推导；请手写正则', actual: '' }
+  }
+  let m: RegExpExecArray | null
+  try {
+    m = rx.exec(value)
+  } catch {
+    return { ok: false, reason: '推出的正则嵌套层数过深，无法验证，已放弃推导；请手写正则', actual: '' }
+  }
+  if (m === null) {
+    return {
+      ok: false,
+      reason: '推出的正则匹配不上这个值，已放弃推导；请重新框选或手写正则',
+      actual: '',
+    }
+  }
+  const got = m.length > 1 ? m[1] : m[0]
+  if (got !== d.expected) {
+    return {
+      ok: false,
+      reason: `推出的正则抠出来的不是框选的那段（实际「${got}」），已放弃推导；`
+        + '请重新框选，或改用「精确」模式',
+      actual: got,
+    }
+  }
+  return { ok: true }
 }
 
 /** 拖选截断护栏的输入：`renderSliced` 由调用方扫 DOM 得到（见下）。 */
