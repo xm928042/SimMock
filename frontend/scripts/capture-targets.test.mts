@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 
 import {
   dragTarget, canonicalTextFromSource, matchDocument, applyGateOpen, ruleTestNote,
+  testNoteStale, literalInPattern,
   type DragTargetKind,
 } from '../src/utils/captureTargets.ts'
 import { synthRegexFromSelection } from '../src/utils/pickRule.ts'
@@ -308,6 +309,46 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   has(dlg, 'max_rows: 1000', '⑥ 新表单初值是 1000（与后端 schema 默认同值）')
   has(dlg, 'f.max_rows ?? 1000', '⑥ payload 兜底是 1000（与初值同值）')
   lacks(dlg, 'max_rows ?? 100,', '⑥ BankOpDialog 里不再有 max_rows 的 100 兜底')
+}
+
+// ============================================================================
+// testNoteStale：测试结论是否已过期
+//
+// 缺陷本体：note 条渲染的是 `testState[uid].regex` —— **上次测试时的快照**，
+// 而 testState 只在 clearRun()（换试运行样例）时清空。改 v-model 不让它失效，
+// 于是上一轮的绿色「命中 1 个」会一直替**当前**这条从没测过的正则背书。
+// ============================================================================
+{
+  const cur = { path: '$.rows[0].username', regex: 'v([A-Za-z0-9]+)' }
+  eq(testNoteStale(undefined, cur), false, '没测过 → 不是「过期」')
+  eq(testNoteStale({ path: cur.path, regex: cur.regex }, cur), false, '路径正则都没动 → 不过期')
+  eq(testNoteStale({ path: '$.rows[0].id', regex: cur.regex }, cur), true, '路径改了 → 过期')
+  eq(testNoteStale({ path: cur.path, regex: 'v([A-Za-z0-9]+¡)' }, cur), true, '正则改了 → 过期（D5 那条 ¡）')
+  eq(testNoteStale({ path: cur.path, regex: '' }, cur), true, '正则被清空 → 过期')
+  eq(testNoteStale({ path: cur.path, regex: undefined as unknown as string }, cur), true,
+     '正则变成 undefined → 过期（不能当成「没改」）')
+  eq(testNoteStale({ path: '', regex: '' }, { path: '', regex: '' }), false,
+     '只填正则模式：两个都空不算改动')
+}
+
+// ============================================================================
+// literalInPattern：零命中诊断（点名模式里数据中不存在的字面量）
+// ============================================================================
+{
+  eq(literalInPattern('v([A-Za-z0-9]+¡)', 'viewer1'), '¡', 'D5：点出数据里没有的那个字面量')
+  eq(literalInPattern('^tok(en)$', 'token'), null, '字面量都在 → 不诊断')
+  eq(literalInPattern('[A-Za-z0-9]+', 'viewer1'), null, '抽不出字面量 → 不诊断')
+  eq(literalInPattern('name', '用户名'), 'name', '非 ASCII 数据也能诊断（不能只认 ASCII）')
+  eq(literalInPattern('a.b', 'axb'), null, '. 是元字符，不算字面量')
+  eq(literalInPattern('a\\.b', 'a.b'), null, '转义序列还原成真字符后能找到 → 不诊断')
+  eq(literalInPattern('a\\.b', 'axb'), 'a.b', '转义序列还原后仍不在数据里 → 点出还原后的真字符')
+  eq(literalInPattern('(foo|bar)', 'baz'), 'foo',
+     '分支里的字面量是候选（启发式，允许误报 —— 调用方只当提示，不改 ok）')
+  eq(literalInPattern('(foo|barbaz)', 'baz'), 'barbaz', '等长时取先出现的那个（判据可复算）')
+  eq(literalInPattern('Bearer\\s+(eyJ)', 'Bearer abcdef'), 'eyJ', '取最长的**缺失**那段（误报率最低）')
+  eq(literalInPattern('v([A-Za-z0-9]+¡)', 'v'.repeat(300) + '¡'), null,
+     '两段字面量都在数据里 → 不诊断')
+  eq(literalInPattern('[^abc]x', 'zzz'), 'x', '否定字符类的内容不当字面量')
 }
 
 if (fails) { console.error(`\ncapture-targets：${checks} 条断言，${fails} 条失败`); process.exit(1) }
