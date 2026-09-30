@@ -10,6 +10,13 @@
 
 **规格：** `docs/superpowers/specs/2026-09-30-asset-library-design.md`
 
+**任务编号对照**（脚本按数字抽简报，正文按字母指代）：
+
+| 编号 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 段 | A1 | A2 | A3 | A4 | A5 | A6 | B1 | B2 | B3 | B4 | B5 | B6 | B7 |
+| 交付 | 嗅探 | 表与迁移 | 系统设置 | 校验配额 | 路由 | 前端 | 引用保护 | 解析 | mock 运行时 | 编辑器 | 试一试日志 | 文档 | 端到端 |
+
 ---
 
 ## 铁律（每个任务都适用，违反即返工）
@@ -44,7 +51,7 @@
 
 独立可交付：上传完就能当素材管起来，响应模板还不引用它。
 
-### 任务 A1：magic number 嗅探与图片宽高（纯函数，无 IO）
+### 任务 1（A1）：magic number 嗅探与图片宽高（纯函数，无 IO）
 
 **文件：**
 - 创建：`backend/app/services/asset_sniff.py`
@@ -349,7 +356,7 @@ git commit -m "feat(assets): magic number 嗅探与图片宽高解析（纯函�
 
 ---
 
-### 任务 A2：`mockplat_assets` 表与迁移 0042
+### 任务 2（A2）：`mockplat_assets` 表与迁移 0042
 
 **文件：**
 - 创建：`backend/app/models/asset.py`
@@ -628,7 +635,7 @@ asset_refs 存在的唯一理由：让「谁引用了这个资源」变成一次
 
 ---
 
-### 任务 A3：系统设置三项（3 行注册表 = 完整 UI）
+### 任务 3（A3）：系统设置三项（3 行注册表 = 完整 UI）
 
 **文件：**
 - 修改：`backend/app/services/system_settings.py:46`（`SETTING_DEFS`）
@@ -746,7 +753,7 @@ git commit -m "feat(assets): 系统设置新增「资源限制」分组三项
 
 ---
 
-### 任务 A4：上传校验与配额（`asset_store.py`）
+### 任务 4（A4）：上传校验与配额（`asset_store.py`）
 
 **文件：**
 - 创建：`backend/app/services/asset_store.py`
@@ -1026,7 +1033,7 @@ filename 会进 Content-Disposition，CRLF 即响应头注入 —— 存前必�
 
 ---
 
-### 任务 A5：资源 CRUD 路由
+### 任务 5（A5）：资源 CRUD 路由
 
 **文件：**
 - 创建：`backend/app/schemas/asset.py`
@@ -1495,7 +1502,7 @@ content_b64 永不出现在响应体，字节走预览端点按需取。"
 
 ---
 
-### 任务 A6：资源库前端（菜单 + 页面 + API）
+### 任务 6（A6）：资源库前端（菜单 + 页面 + API）
 
 **文件：**
 - 创建：`frontend/src/api/assets.ts`
@@ -1838,7 +1845,7 @@ git commit -m "feat(assets): 资源库菜单与页面
 
 # 第二段：响应模板引用（B 段）
 
-### 任务 B1：引用追踪与删除保护
+### 任务 7（B1）：引用追踪与删除保护
 
 **文件：**
 - 创建：`backend/app/services/asset_refs.py`
@@ -2135,7 +2142,7 @@ git commit -m "feat(assets): 静态引用提取与删除保护
 
 ---
 
-### 任务 B2：`response_format` 加值 + 响应解析（运行时与预览共用）
+### 任务 8（B2）：`response_format` 加值 + 响应解析（运行时与预览共用）
 
 **文件：**
 - 创建：`backend/app/services/asset_response.py`
@@ -2383,7 +2390,7 @@ mime 只做交叉校验，CT 一律取 magic number 嗅探结果。顺带消灭�
 
 ---
 
-### 任务 B3：mock 端点运行时（解码 + CT 反转 + 302 + 日志摘要）
+### 任务 9（B3）：mock 端点运行时（解码 + CT 反转 + 302 + 日志摘要）
 
 **文件：**
 - 修改：`backend/app/routers/mock.py:948-980`（写日志与 Response 之间）
@@ -2691,7 +2698,7 @@ CT 优先级只对 image/asset 反转：解码出的字节与头必须一致，�
 
 ---
 
-### 任务 B4：编辑器接入（格式 tab + 折叠 + 预览卡 + 资源选择器）
+### 任务 10（B4）：编辑器接入（格式 tab + 折叠 + 预览卡 + 资源选择器）
 
 **文件：**
 - 修改：`frontend/src/api/examples.ts:30`
@@ -3102,7 +3109,7 @@ CT 反推只加 image 不加 asset：asset 的 CT 由具体资源决定，无法
 
 ---
 
-### 任务 B5：试一试与调用日志
+### 任务 11（B5）：试一试与调用日志
 
 **文件：**
 - 修改：`frontend/src/components/workbench/TryRunner.vue:530` 附近
@@ -3211,7 +3218,7 @@ fetch 跟随跳转会撞外部 CORS，blob 读不回来，改为显示链接（�
 
 ---
 
-### 任务 B6：手册与部署文档同步（AGENTS.md 硬性）
+### 任务 12（B6）：手册与部署文档同步（AGENTS.md 硬性）
 
 **文件：**
 - 修改：`docs/user-manual.md`（§7.9 数据银行旁新增资源库章节 + 响应模板格式）
@@ -3285,7 +3292,7 @@ nginx client_max_body_size 12m、python-multipart、备份体积 ×1.33。
 
 ---
 
-### 任务 B7：端到端验收（DoD 第三关）
+### 任务 13（B7）：端到端验收（DoD 第三关）
 
 **文件：** 无代码改动；只在发现缺陷时回到对应任务修
 
