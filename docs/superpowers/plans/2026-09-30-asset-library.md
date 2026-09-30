@@ -21,7 +21,14 @@
 
 ## 铁律（每个任务都适用，违反即返工）
 
-1. **测试库只用 MySQL，不用 sqlite**：`MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest <文件> -q`
+1. **测试库只用 MySQL，不用 sqlite**：`MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest <文件> -q`
+
+   > **库名为什么是 `mockapi_test_assets` 而不是 `mockapi_test`**：本计划在
+   > `.worktrees/asset-library` 的独立分支上跑，而主工作区有另一会话正在
+   > `m1-foundation` 上并行开发并使用 `mockapi_test` —— 同一个 MySQL 库并发跑
+   > pytest 会互相截断表。仍然是 MySQL（满足「拒绝 sqlite」的本意：方言覆盖，
+   > 历史上 sqlite 下全绿的 `NULLS LAST`、保留字裸写等问题就是这么漏掉的）。
+   > 本仓库已有同款先例：`mockapi_test_r4/r5/r6`、`mockapi_f1` 等均为按会话隔离的库。
 2. **迁移必须临时库试跑 upgrade→downgrade→upgrade 三轮**，绝不碰开发/生产库
 3. **不建外键**：`mockapi_schema.sql` 第 3-4 行明文「本脚本不创建外键约束」，级联由 `app/services/cascade.py` 保证。迁移与 DDL 脚本必须长得一样
 4. **前端改动必跑** `cd frontend && ./node_modules/.bin/vue-tsc --noEmit`，必须干净
@@ -734,37 +741,47 @@ git commit -m "feat(assets): magic number 嗅探与图片宽高解析（纯函�
 
 - [ ] **步骤 1：编写失败的测试**
 
-在 `backend/tests/test_migrations.py` 末尾追加（先读该文件确认现有 import 与 fixture 命名后再照抄结构）：
+在 `backend/tests/test_migrations.py` 末尾追加。
+
+> ⚠️ **该文件没有 `mysql_engine` 之类的 fixture**（全文 1086 行，测试都是同步函数 +
+> 模块级 helper）。**不要新造 async fixture**，照既有形态写：
+>
+> | 用途 | 现成的 helper |
+> |---|---|
+> | 造干净的临时 MySQL 库 | `_recreate_mysql_db(db)` —— root 重建库 + `GRANT` 给 mockuser |
+> | 拿 async / sync 两种 URL | `_mysql_urls(db)` → `(async_url, sync_url)` |
+> | 构造 alembic Config | `_make_alembic_cfg(db_url)` |
+> | 驱动协程 | `_run(coro)` |
+> | 临时改 app 的 DB URL | `_set_async_db_url(u)` / `_restore_db_url(old)` |
+> | 断言表存在 | `_mysql_tables(conn)`（返回表名 set） |
+> | 断言列可空性 | `_mysql_nullable(conn, table, column)` |
+>
+> 常量 `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_ROOT_PASSWORD` 在该文件顶部，直接用。
+> 命名照既有 `test_<rev>_<什么>` 形态；**该文件已有 `..._downgrade_gate` 与
+> `..._clean_structural_cycle` 两类用例，后者就是 upgrade→downgrade→upgrade 三轮** ——
+> 0042 照抄 `_clean_structural_cycle` 的骨架，这是本仓库迁移测试的既有惯例。
+
+骨架（细节按上述 helper 调整）：
 
 ```python
-async def test_0042_assets_table_and_asset_refs_column(mysql_engine):
+def test_0042_assets_table_and_asset_refs_column():
     """0042：建 mockplat_assets 表 + api_examples.asset_refs 列，三轮可逆。"""
-    from sqlalchemy import text
-
-    async with mysql_engine.connect() as conn:
-        # 升级后：表与列都在
-        t = (await conn.execute(text("SHOW TABLES LIKE 'mockplat_assets'"))).first()
-        assert t is not None, "mockplat_assets 未建"
-        cols = (await conn.execute(text("SHOW COLUMNS FROM mockplat_assets"))).all()
-        names = {c[0] for c in cols}
-        assert {"id", "project_id", "kind", "name", "mime", "filename",
-                "size_bytes", "content_b64", "url", "delivery",
-                "width", "height", "created_by",
-                "created_at", "updated_at"} <= names, names
-        ex = (await conn.execute(
-            text("SHOW COLUMNS FROM api_examples"))).all()
-        assert "asset_refs" in {c[0] for c in ex}
+    db = "mockapi_t0042"
+    asyncio.run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    # upgrade → 断言表与列都在
+    # downgrade → 断言表与列都没了
+    # upgrade → 再断言一次（这轮才是「可逆」的真正证据）
 ```
 
-若该文件已有「迁移可逆」类的既有用例，**照它的 fixture 名与写法改**，不要新造一套。
 
 - [ ] **步骤 2：运行测试验证失败**
 
 运行：
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_migrations.py -q -k 0042
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_migrations.py -q -k 0042
 ```
-预期：FAIL，断言 `mockplat_assets 未建`
+预期：FAIL，断言 `mockplat_assets 未建`（表不存在）
 
 - [ ] **步骤 3：创建 `Asset` ORM**
 
@@ -967,7 +984,7 @@ from app.models.asset import Asset  # noqa: F401
 - [ ] **步骤 9：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_migrations.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_migrations.py -q
 ```
 预期：PASS
 
@@ -976,11 +993,11 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 ```bash
 cd backend
 mysql -h 127.0.0.1 -P 13306 -u mockuser -pmockpass -e \
-  "DROP DATABASE IF EXISTS mockapi_mig_tmp; CREATE DATABASE mockapi_mig_tmp;"
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_tmp .venv/bin/alembic upgrade head
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_tmp .venv/bin/alembic downgrade -1
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_tmp .venv/bin/alembic upgrade head
-mysql -h 127.0.0.1 -P 13306 -u mockuser -pmockpass -e "DROP DATABASE mockapi_mig_tmp;"
+  "DROP DATABASE IF EXISTS mockapi_test_assets; CREATE DATABASE mockapi_test_assets;"
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/alembic upgrade head
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/alembic downgrade -1
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/alembic upgrade head
+mysql -h 127.0.0.1 -P 13306 -u mockuser -pmockpass -e "DROP DATABASE mockapi_test_assets;"
 ```
 预期：三轮 exit 0，无 `Can't locate revision` 之类报错
 
@@ -1040,12 +1057,18 @@ async def test_asset_quota_bounds(session):
         await set_setting(session, "asset_quota_mb", "99999", None)
 ```
 
-若该文件 import 段没有 `get_effective_settings` / `set_setting`，按实际名字补上。
+> ⚠️ **该文件走 HTTP 而非直接调服务函数**：它用 `AsyncClient` + `ASGITransport` + `app`，
+> 测试签名是 `(session, monkeypatch)`，且 import 段**只有** `is_ai_private_allowed`
+> —— 没有 `get_effective_settings` / `set_setting`。
+>
+> 两种写法都可以，但**更贴合该文件风格的是走 HTTP 端点**：那样顺带把管理员鉴权
+> 一起覆盖了（这正是「只有系统管理员能改配额」这条要求的落点）。
+> 若直接调服务函数，必须自行补 import；且那样**测不到鉴权**，需另加一条 HTTP 用例。
 
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_system_settings.py -q -k asset
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_system_settings.py -q -k asset
 ```
 预期：FAIL，`KeyError: 'asset_quota_mb'`
 
@@ -1102,7 +1125,7 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_system_settings.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_system_settings.py -q
 ```
 预期：PASS
 
@@ -1249,7 +1272,7 @@ class TestProjectQuotaBytes:
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_store.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_store.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_store'`
 
@@ -1382,7 +1405,7 @@ async def check_quota(
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_store.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_store.py -q
 ```
 预期：PASS
 
@@ -1444,7 +1467,7 @@ def png_bytes() -> bytes:
     return PNG
 
 
-async def test_create_asset_upload(client, auth_headers, project):
+async def test_create_asset_upload(session):
     r = await client.post(
         f"/api/v1/projects/{project['id']}/assets",
         headers=auth_headers,
@@ -1457,7 +1480,7 @@ async def test_create_asset_upload(client, auth_headers, project):
     assert data["name"]
 
 
-async def test_create_asset_scr_disguised_as_png(client, auth_headers, project):
+async def test_create_asset_scr_disguised_as_png(session):
     """扩展名说 png，magic 说 html —— 必须 400（规格 §5-2/§10.1-6）。"""
     html = b"<!DOCTYPE html><script>alert(1)</script>"
     r = await client.post(
@@ -1469,7 +1492,7 @@ async def test_create_asset_scr_disguised_as_png(client, auth_headers, project):
     assert "安全" in r.json()["detail"]
 
 
-async def test_create_asset_url_scheme_rejected(client, auth_headers, project):
+async def test_create_asset_url_scheme_rejected(session):
     for bad in ("file:///etc/passwd", "javascript:alert(1)", "gopher://x"):
         r = await client.post(
             f"/api/v1/projects/{project['id']}/assets/url",
@@ -1479,7 +1502,7 @@ async def test_create_asset_url_scheme_rejected(client, auth_headers, project):
         assert r.status_code == 400, (bad, r.text)
 
 
-async def test_create_asset_url_private_allowed(client, auth_headers, project):
+async def test_create_asset_url_private_allowed(session):
     """URL 型不代抓，故私网地址允许存（无 SSRF 面，规格 §10.1-8）。"""
     r = await client.post(
         f"/api/v1/projects/{project['id']}/assets/url",
@@ -1489,7 +1512,7 @@ async def test_create_asset_url_private_allowed(client, auth_headers, project):
     assert r.status_code in (200, 201), r.text
 
 
-async def test_asset_name_conflict_409(client, auth_headers, project):
+async def test_asset_name_conflict_409(session):
     body = {"name": "dup", "url": "http://x/a.png"}
     a = await client.post(f"/api/v1/projects/{project['id']}/assets/url",
                           headers=auth_headers, json=body)
@@ -1499,7 +1522,7 @@ async def test_asset_name_conflict_409(client, auth_headers, project):
     assert b.status_code == 409
 
 
-async def test_cross_project_isolation(client, auth_headers, project, other_project):
+async def test_cross_project_isolation(session, other_project):
     """A 项目读不到 B 项目的资源，且不泄露存在性（规格 §9）。"""
     r = await client.post(f"/api/v1/projects/{other_project['id']}/assets/url",
                           headers=auth_headers,
@@ -1512,14 +1535,14 @@ async def test_cross_project_isolation(client, auth_headers, project, other_proj
     assert r2.status_code in (403, 404)
 
 
-async def test_list_assets_paged(client, auth_headers, project):
+async def test_list_assets_paged(session):
     r = await client.get(f"/api/v1/projects/{project['id']}/assets",
                          headers=auth_headers)
     assert r.status_code == 200
     assert isinstance(r.json()["items"], list)
 
 
-async def test_batch_too_many_files(client, auth_headers, project):
+async def test_batch_too_many_files(session):
     files = [("files", (f"a{i}.png", io.BytesIO(PNG), "image/png"))
              for i in range(11)]
     r = await client.post(f"/api/v1/projects/{project['id']}/assets",
@@ -1528,12 +1551,27 @@ async def test_batch_too_many_files(client, auth_headers, project):
     assert "11" in r.json()["detail"]
 ```
 
-> **fixture 依赖说明**：本文件用到的 `client` / `auth_headers` / `project` / `other_project` 四个 fixture，**必须来自 `backend/tests/conftest.py`**。若 conftest 里没有 `other_project`，就地加一个（返回另一个当前用户是 owner 的项目），并在文件头注释里写明这是本文件新增。
+> ⚠️ **本节原先写的 `client` / `auth_headers` / `project` / `other_project` / `api`
+> 五个 fixture 全部不存在** —— `conftest.py` 只有 `_init_db`(autouse) 等少数几个全局
+> fixture。照 `backend/tests/test_bank.py` 的既有形态写：
+>
+> | 用途 | test_bank.py 里的现成写法 |
+> |---|---|
+> | 拿 Authorization 头 | 模块级 `_bearer(username)` |
+> | 造项目与数据 | 模块级 `async _seed(session, project_code="bankdemo")` |
+> | 造 HTTP 客户端 | 模块级 `_client()`（AsyncClient + ASGITransport） |
+> | 测试签名 | 基本只吃全局 `session`，如 `(session)` / `(session, monkeypatch)` |
+>
+> **需要自建的只有 `other_project`**：造第二个项目（不同 `project_code`），
+> 用于跨项目隔离用例。放在本文件里，不要往 conftest 加全局 fixture。
+>
+> 具体路由调用的写法照 `test_bank.py` 里 `test_datasource_crud_never_leaks_password`
+> 与 `test_operation_run_blocks_private_http_target` 那两条。
 
 - [ ] **步骤 3：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_assets_api.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_assets_api.py -q
 ```
 预期：FAIL，404（路由未挂载）
 
@@ -1849,7 +1887,7 @@ app.include_router(assets.router, prefix="/api/v1")
 - [ ] **步骤 7：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_assets_api.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_assets_api.py -q
 ```
 预期：PASS
 
@@ -2292,7 +2330,7 @@ class TestParseAssetRef:
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_refs.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_refs.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_refs'`
 
@@ -2378,7 +2416,7 @@ async def referencing_examples(
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_refs.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_refs.py -q
 ```
 预期：PASS，23 passed
 
@@ -2488,7 +2526,7 @@ async def test_delete_after_unreference_ok(client, auth_headers, project, api):
 - [ ] **步骤 10：运行测试**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_refs.py tests/test_assets_api.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_refs.py tests/test_assets_api.py -q
 ```
 预期：PASS
 
@@ -2617,7 +2655,7 @@ class TestParseRedirectBody:
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_response.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_response'`
 
@@ -2737,7 +2775,7 @@ def parse_redirect_body(body: str | None) -> RedirectResponse:
 - [ ] **步骤 5：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_response.py tests/test_examples.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_response.py tests/test_examples.py -q
 ```
 预期：PASS
 
@@ -2888,7 +2926,7 @@ async def test_legacy_format_unchanged(client, mock_example_factory):
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_mock_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_mock_asset_response.py -q
 ```
 预期：FAIL（当前 mock.py 不认 image/asset 格式，返回 json 兜底）
 
@@ -3037,14 +3075,14 @@ from app.services.step_runner import redact_url
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_mock_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_mock_asset_response.py -q
 ```
 预期：PASS
 
 - [ ] **步骤 5：跑全量后端回归**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest -q
 ```
 预期：全绿。**任何存量 example 响应的逐字变化都是阻塞级回归**，重点看
 `test_mock_response_format.py`、`test_mock_template.py`、`test_post_steps.py`
@@ -3563,7 +3601,7 @@ async function onViewImage() {
 - [ ] **步骤 3：跑测试**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_mock_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_mock_asset_response.py -q
 cd ../frontend && ./node_modules/.bin/vue-tsc --noEmit
 ```
 预期：两者都通过
@@ -3611,7 +3649,7 @@ fetch 跟随跳转会撞外部 CORS，blob 读不回来，改为显示链接（�
 - [ ] **步骤 2：跑手册一致性测试**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_manual_consistency.py tests/test_manual_deslop.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_manual_consistency.py tests/test_manual_deslop.py -q
 ```
 预期：PASS。**失败就改手册措辞，不要改测试**（测试是门禁）
 
@@ -3672,7 +3710,7 @@ lsof -nP -iTCP -sTCP:LISTEN | grep 517
 - [ ] **步骤 2：后端全量回归（MySQL 测试库）**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest -q
 ```
 预期：全绿。**任何存量 example 响应逐字变化都是阻塞级回归**
 
