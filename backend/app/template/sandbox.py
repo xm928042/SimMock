@@ -22,7 +22,7 @@ from jinja2.exceptions import (
 )
 from jinja2.sandbox import SandboxedEnvironment
 
-from app.template.errors import TemplateRenderError
+from app.template.errors import TemplateRenderError, friendly_undefined_error
 
 
 class MockSandboxedEnvironment(SandboxedEnvironment):
@@ -81,7 +81,7 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
     except UndefinedError as e:
         raise TemplateRenderError(
             "undefined_variable",
-            f"变量未定义：{e.message}",
+            friendly_undefined_error(expr, ctx),
             original=e,
         ) from e
     except SecurityError as e:
@@ -108,7 +108,7 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
         except UndefinedError as e:
             raise TemplateRenderError(
                 "undefined_variable",
-                f"变量未定义：{e.message}",
+                friendly_undefined_error(expr, ctx),
                 original=e,
             ) from e
         except SecurityError as e:

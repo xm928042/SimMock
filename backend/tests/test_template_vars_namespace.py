@@ -1,0 +1,316 @@
+"""${vars.bank.*} / ${vars.project.*} 命名空间与"变量未定义"文案回归。
+
+背景（用户 2026-09-30 报）：接口编辑器「响应 → 实时预览」里，模板写
+``${vars.bank.latest_user_id}`` 直接报错，报文是 CPython 原文
+``变量未定义：'dict object' has no attribute 'bank'``。``vars.project`` 同样。
+
+两个缺陷：
+1. ``build_default_context`` 里 ``ns["vars"] = dict(vars or {})`` 只是把传进来的
+   原样包一层，**不保证** bank / project 两个子键存在。三个调用方里只有
+   ``routers/mock.py`` 显式初始化了，``routers/template_tools.py``（实时预览走这条）
+   与 ``services/ai_assist.py`` 都不保证 —— 用户踩的就是第二条。
+2. ``sandbox.py`` / ``engine.py`` 把 ``e.message`` 直接插值进中文前缀，
+   那是 jinja2 从 CPython AttributeError 抄来的英文原文，违反 AGENTS.md
+   "错误文案 vendor-neutral、不得出现英文引擎原文"。
+
+本文件对两处都做了反向断言（不只看文案"好看"，而是显式禁止英文原文回流）。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.template import TemplateRenderError, render_text
+from app.template.context import build_default_context
+from app.template.errors import friendly_undefined_error
+from app.template.sandbox import eval_expression
+
+
+# 任何一条"变量未定义"文案里都不许出现的英文引擎原文 / 内部标识
+_FORBIDDEN = (
+    "has no attribute",
+    "dict object",
+    "no attribute",
+    "UndefinedError",
+    "jinja2",
+    "StrictUndefined",
+    "AttributeError",
+    "'_RequestNs",
+    "app.template",
+)
+
+
+def _assert_clean(msg: str) -> None:
+    """文案必须是纯中文：既不许英文引擎原文，也不许服务端内部标识。"""
+    for bad in _FORBIDDEN:
+        assert bad not in msg, f"英文引擎原文/内部标识泄漏进了文案：{bad!r} -> {msg!r}"
+    assert msg.startswith("变量未定义："), f"文案前缀丢了：{msg!r}"
+    assert not msg.rstrip().endswith("："), f"文案把名字漏空了：{msg!r}"
+
+
+def _err_message(expr: str, **ctx_kwargs) -> str:
+    """跑一次求值，返回 TemplateRenderError 的文案。"""
+    ctx = build_default_context(**ctx_kwargs)
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression(expr, ctx)
+    assert ei.value.code == "undefined_variable", ei.value.code
+    return ei.value.message
+
+
+# ---------------------------------------------------------------------------
+# 缺陷 1：命名空间保证存在
+# ---------------------------------------------------------------------------
+
+def test_vars_namespace_always_has_bank_and_project_when_vars_none():
+    """vars 完全不传（template_tools 实时预览就是这条）：两个子命名空间都在。"""
+    ns = build_default_context(vars=None)["vars"]
+    assert "bank" in ns and "project" in ns
+    assert ns["bank"] == {}
+    assert ns["project"] == {}
+
+
+def test_vars_namespace_fills_missing_side_only():
+    """只传了 bank：bank 保留原值，project 兜底成空 dict（不覆盖已有值）。"""
+    ns = build_default_context(vars={"bank": {"token": "abc"}})["vars"]
+    assert ns["bank"] == {"token": "abc"}
+    assert ns["project"] == {}
+
+
+def test_vars_namespace_preserves_third_level_keys():
+    """第三层键**保留**：调用方（AI 模板校验传 sample_vars）已有的自定义命名空间
+    不能静默消失；且 ${vars.别的} 这条写法行为不变。"""
+    ns = build_default_context(
+        vars={"bank": {"b1": 1}, "自定义": {"x": 9}}
+    )["vars"]
+    assert ns["bank"] == {"b1": 1}
+    assert ns["project"] == {}
+    assert ns["自定义"] == {"x": 9}
+    # 且确实能取到值
+    ctx = build_default_context(vars={"自定义": {"x": 9}})
+    assert eval_expression("vars.自定义.x", ctx) == 9
+
+
+def test_vars_namespace_does_not_mutate_caller_dict():
+    """必须是拷贝：引擎内部补键不许改到调用方的 dict 上（mock.py 复用同一份）。"""
+    original = {"bank": {"t": 1}}
+    ns = build_default_context(vars=original)["vars"]
+    assert "project" in ns
+    assert "project" not in original, "污染了调用方的 dict"
+
+
+def test_vars_namespace_tolerates_dirty_subdict():
+    """脏数据：bank 传了字符串/None 时降级成 {}，不能炸 500 或英文原文。"""
+    for dirty in ("不是字典", None, 42, ["a"]):
+        ns = build_default_context(vars={"bank": dirty, "project": dirty})["vars"]
+        assert ns["bank"] == {}
+        assert ns["project"] == {}
+
+
+def test_vars_namespace_tolerates_non_dict_vars_itself():
+    """vars 本身是脏值（手改库 / 调用方传非 dict）时不能抛 ValueError。
+
+    实测踩过：dict("nope") 抛 "dictionary update sequence element #0 has
+    length 1; 2 is required"，实时预览会直接 500。
+    """
+    for junk in ("nope", [1, 2], 42, 0, ()):
+        ns = build_default_context(vars=junk)["vars"]  # type: ignore[arg-type]
+        assert ns["bank"] == {}
+        assert ns["project"] == {}
+
+
+def test_classifier_does_not_trigger_property_side_effects():
+    """分类器只是"找错"，绝不能执行 ctx 里的 property getter。
+
+    普通 getattr / dir 都会触发 property —— 诊断路径上跑用户代码的副作用
+    不可接受。这里用 inspect.getattr_static 静态回溯。
+    """
+    triggered: list[int] = []
+
+    class Trap:
+        @property
+        def trap(self) -> int:
+            triggered.append(1)
+            return 1
+
+    ctx = {"vars": {"bank": Trap(), "project": {}}}
+    friendly_undefined_error("vars.bank.missing", ctx)
+    friendly_undefined_error("vars.bank.trap", ctx)
+    assert not triggered, f"分类器触发了 property 副作用：{triggered}"
+
+
+def test_classifier_survives_malformed_objects():
+    """畸形对象（__dir__ 抛异常等）不许把诊断路径带崩。"""
+    class NoDir:
+        def __dir__(self):
+            raise RuntimeError("boom")
+
+    for obj in (NoDir(), object(), {1: 2}, {None: 3}, {"a": None}):
+        msg = friendly_undefined_error("vars.bank.missing",
+                                       {"vars": {"bank": obj, "project": {}}})
+        _assert_clean(msg)
+
+
+def test_classifier_handles_weird_variable_names():
+    """变量名是保留字 / 特殊字符 / 超长时，诊断不许崩也不许漏英文原文。"""
+    ctx = build_default_context(vars={"bank": {"ok": 1}})
+    for name in ("key", "value", "class", "select", "中文名", "a-b", "x" * 200):
+        with pytest.raises(TemplateRenderError) as ei:
+            eval_expression(f"vars.bank['{name}']", ctx)
+        _assert_clean(ei.value.message)
+
+
+# ---------------------------------------------------------------------------
+# 真实调用语义：命名空间存在 ≠ 命名空间总是空的
+# ---------------------------------------------------------------------------
+
+def test_bank_value_still_resolves_when_present():
+    """前置步骤捕获到变量后，${vars.bank.x} 必须照常取到值。"""
+    ctx = build_default_context(vars={"bank": {"latest_user_id": "u-42"}})
+    assert eval_expression("vars.bank.latest_user_id", ctx) == "u-42"
+    assert render_text("uid=${vars.bank.latest_user_id}", ctx) == "uid=u-42"
+
+
+def test_project_value_still_resolves_when_present():
+    """项目手动变量路径同样不能被修坏。"""
+    ctx = build_default_context(
+        vars={"project": {"base_url": "https://staging.example.com"}}
+    )
+    assert eval_expression("vars.project.base_url", ctx) == "https://staging.example.com"
+
+
+def test_bank_capture_then_project_writeback_both_visible():
+    """mock.py 的真实形状：前置捕获写 bank，同请求写回 project，两者共存。"""
+    ctx = build_default_context(
+        vars={
+            "bank": {"captured": "v1"},
+            "project": {"written": "v2"},
+        }
+    )
+    assert eval_expression("vars.bank.captured", ctx) == "v1"
+    assert eval_expression("vars.project.written", ctx) == "v2"
+    ns = ctx["vars"]
+    assert set(ns) >= {"bank", "project"}
+
+
+# ---------------------------------------------------------------------------
+# 缺陷 2：文案 —— 纯中文、点名变量、区分两种归因
+# ---------------------------------------------------------------------------
+
+def test_message_names_missing_variable_no_english():
+    """核心回归：实时预览（不传 vars）下 ${vars.bank.x} 的文案。"""
+    msg = _err_message("vars.bank.latest_user_id")
+    _assert_clean(msg)
+    # 点名到具体变量
+    assert "vars.bank.latest_user_id" in msg
+    # 归因：命名空间为空 → 引导用户去「试一试 → 测试发送」
+    assert "实时预览" in msg and "试一试" in msg
+    # 不得说"拼错了"——命名空间根本没建，不是拼写问题
+    assert "拼错" not in msg
+
+
+def test_message_for_project_namespace_also_clean():
+    """用户点名的第二条：${vars.project.x} 同样走通、同样纯中文。"""
+    msg = _err_message("vars.project.base_url")
+    _assert_clean(msg)
+    assert "vars.project.base_url" in msg
+    assert "试一试" in msg
+
+
+def test_message_for_filled_namespace_missing_key_suggests_typo():
+    """命名空间有值但没这个键 → 归因换成"拼错 / 捕获没命中"，不再说实时预览。"""
+    ctx = build_default_context(vars={"bank": {"other": 1}})
+    assert ctx["vars"]["bank"], "前提：命名空间必须非空，否则本测试无意义"
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression("vars.bank.latest_user_id", ctx)
+    msg = ei.value.message
+    _assert_clean(msg)
+    assert "拼错" in msg or "捕获规则" in msg
+    assert "实时预览不会真的执行前置步骤" not in msg, "归因给错了场景"
+
+
+def test_message_for_empty_subdict_namespace_uses_preview_hint():
+    """bank 存在但是空 dict：仍是"还没捕获到"而非"拼错"。"""
+    ctx = build_default_context(vars={"bank": {}, "project": {}})
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression("vars.bank.x", ctx)
+    msg = ei.value.message
+    _assert_clean(msg)
+    assert "试一试" in msg
+    assert "拼错" not in msg
+
+
+def test_message_for_non_vars_root_stays_clean():
+    """非 vars 的根（request.* 等）未定义时也不许漏英文原文。"""
+    msg = _err_message("request.nope.deeper")
+    _assert_clean(msg)
+    assert "request.nope.deeper" in msg
+
+
+def test_message_for_bare_undefined_identifier_is_clean():
+    """整条表达式认不出变量链时走通用兜底，仍须纯中文。"""
+    msg = _err_message("some_function_call()")
+    _assert_clean(msg)
+
+
+def test_message_truncates_absurd_expression():
+    """超长表达式不许整页倾倒。"""
+    msg = _err_message("vars.bank." + "x" * 400)
+    _assert_clean(msg)
+    assert len(msg) < 400, f"文案过长：{len(msg)}"
+
+
+# ---------------------------------------------------------------------------
+# 分类器本身：结构化，不靠英文原文
+# ---------------------------------------------------------------------------
+
+def test_classifier_uses_expr_and_ctx_not_error_text():
+    """friendly_undefined_error 不接 e、不读 e.message —— 分类纯靠 (expr, ctx)。
+
+    同一个表达式，ctx 变了归因就变，证明判据来自上下文而非错误字符串。
+    """
+    empty = build_default_context(vars=None)["vars"]
+    filled = build_default_context(vars={"bank": {"a": 1}})["vars"]
+    m_empty = friendly_undefined_error("vars.bank.missing", {"vars": empty})
+    m_filled = friendly_undefined_error("vars.bank.missing", {"vars": filled})
+    assert m_empty != m_filled
+    assert "试一试" in m_empty
+    assert "拼错" in m_filled or "捕获规则" in m_filled
+
+
+def test_classifier_handles_none_and_junk_ctx():
+    """ctx 传 None / 非 dict 也不能抛（防御：调用方可能给脏值）。"""
+    for junk in (None, "not-a-dict", 42, []):
+        msg = friendly_undefined_error("vars.bank.x", junk)  # type: ignore[arg-type]
+        _assert_clean(msg)
+
+
+def test_classifier_handles_bracket_notation():
+    """vars['bank']['x'] 这种下标写法也要能点名。"""
+    ctx = build_default_context(vars={"bank": {"x": "v"}})
+    assert eval_expression("vars['bank']['x']", ctx) == "v"
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression("vars['bank']['nope']", ctx)
+    _assert_clean(ei.value.message)
+
+
+def test_sandbox_underscore_attr_still_security_error_not_undefined():
+    """下划线属性仍归 SecurityError —— 不能被新分类器误报成"变量未定义"。"""
+    ctx = build_default_context(vars={"bank": {"a": 1}})
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression("vars.bank.__class__", ctx)
+    assert ei.value.code == "sandbox_violation", ei.value.code
+    assert "has no attribute" not in ei.value.message
+
+
+# ---------------------------------------------------------------------------
+# render_text 路径（engine.py:193 那一处也要用新文案）
+# ---------------------------------------------------------------------------
+
+def test_render_text_uses_friendly_message():
+    """render_text 的 _to_string 分支（engine.py）同样不许插值英文原文。"""
+    ctx = build_default_context(vars=None)
+    with pytest.raises(TemplateRenderError) as ei:
+        render_text("uid=${vars.bank.latest_user_id}", ctx)
+    assert ei.value.code == "undefined_variable"
+    _assert_clean(ei.value.message)
+    assert "vars.bank.latest_user_id" in ei.value.message

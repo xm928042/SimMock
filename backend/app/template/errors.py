@@ -8,7 +8,176 @@ TemplateRenderError 是所有渲染期错误的基类，承载：
 
 from __future__ import annotations
 
+import inspect
 import json
+import re
+from typing import Any
+
+
+# ---------------------------------------------------------------------------
+# "变量未定义" 的中文文案
+# ---------------------------------------------------------------------------
+# 背景（2026-09-30 用户报）：响应模板写 ${vars.bank.latest_user_id}，
+# 实时预览直接甩出 CPython 原文 "'dict object' has no attribute 'bank'"。
+# 根因有两层：
+#   1) 命名空间没保证 bank/project 存在（见 context.build_default_context）
+#   2) 文案直接插值 jinja2 的 e.message —— 那是引擎从 AttributeError
+#      抄来的英文原文，违反"文案 vendor-neutral"的规矩。
+#
+# 判据说明（重要，勿改成字符串猜测）：
+#   实测 jinja2 抛的 UndefinedError 在"命名空间缺失"与"键缺失"两种情况下
+#   **完全无法区分**——类型、mro、属性、__cause__ 全都一致，差别只藏在
+#   message 那句英文原文里。所以这里不碰 e.message，改为拿 (表达式, 上下文)
+#   自己把变量链走一遍，用结构化结果判断缺的是哪一层。
+#
+# 沙箱与本模块的"取不到"必须保持同义：下划线开头的属性沙箱本来就禁，
+# 走到那里会抛 SecurityError 而不会落到 undefined_variable 分支，故跳过
+# 整条链、退回通用文案，避免把"安全拦截"误报成"变量没定义"。
+
+_VARS_ROOTS = ("bank", "project")
+
+# 变量名在文案里的最大展示长度：够看清拼写错误，又不至于整页倾倒
+_MAX_HINT_CHARS = 80
+
+# 变量链：a.b.c / a['b'].c / a.b[0]
+_CHAIN_RE = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_]*(?:(?:\.[A-Za-z_][A-Za-z0-9_]*)|(?:\[[^\[\]]*\]))*"
+)
+_BRACKET_RE = re.compile(r"^\[(['\"])(?P<key>.*?)\1\]$", re.S)
+
+_NO_VALUE = object()  # 变量链回溯的"取不到"哨兵（区别于值本身就是 None）
+
+
+def _split_chain(raw: str) -> list[str]:
+    """把 'a.b[\'c\'].d' 拆成 ['a','b','c','d']；无法静态确定的段直接放弃。"""
+    out: list[str] = []
+    for tok in re.split(r"\.", raw):
+        tok = tok.strip()
+        if not tok:
+            return []
+        if tok.startswith("["):
+            m = _BRACKET_RE.match(tok)
+            if not m:
+                return []  # 动态下标（如 [i]）静态不可知，整条链弃用
+            out.append(m.group("key"))
+        else:
+            out.append(tok)
+    return out
+
+
+def _segment_value(obj: Any, key: str) -> Any:
+    """取 obj 上 key 的值；取不到返回 _NO_VALUE。
+
+    非 dict 对象一律用 ``inspect.getattr_static`` —— 它只查类字典与实例
+    ``__dict__``，**不触发 property / 描述符**。用普通 getattr 会在"给变量
+    链找错"这种纯诊断路径上执行用户代码的属性 getter，副作用不可接受
+    （ctx 里就有 _RequestNs 这种带活属性的对象）。
+    """
+    if isinstance(obj, dict):
+        try:
+            return obj[key]
+        except Exception:  # noqa: BLE001 —— 取不到就是取不到
+            return _NO_VALUE
+    try:
+        return inspect.getattr_static(obj, key)
+    except AttributeError:
+        return _NO_VALUE
+    except Exception:  # noqa: BLE001 —— 畸形对象不许把诊断路径带崩
+        return _NO_VALUE
+
+
+def _first_bad_segment(ctx: dict[str, Any], chain: list[str]) -> int | None:
+    """把变量链在 ctx 上走一遍，返回第一段取不到的下标；全通返回 None。"""
+    cur: Any = ctx
+    for idx, seg in enumerate(chain):
+        if seg.startswith("_"):
+            return None  # 沙箱禁的属性，交给上层按 SecurityError 归因
+        nxt = _segment_value(cur, seg)
+        if nxt is _NO_VALUE:
+            return idx
+        cur = nxt
+    return None
+
+
+def _namespace_state(ctx: dict[str, Any], ns: str) -> str:
+    """vars 下某个命名空间的状态：missing / empty / filled。"""
+    root = ctx.get("vars")
+    if not isinstance(root, dict) or ns not in root:
+        return "missing"
+    sub = root[ns]
+    if not isinstance(sub, dict) or not sub:
+        return "empty"
+    return "filled"
+
+
+def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
+    """把 jinja2 的 UndefinedError 换成点名到变量的纯中文文案。
+
+    绝不插值 e.message（那是 CPython 英文原文）。分类依据是 (expr, ctx)
+    的结构化回溯，见模块顶部注释。
+    """
+    ctx = ctx if isinstance(ctx, dict) else {}
+    chain: list[str] = []
+    bad: int | None = None
+    for m in _CHAIN_RE.finditer(expr or ""):
+        cand = _split_chain(m.group(0))
+        if not cand:
+            continue
+        bad_at = _first_bad_segment(ctx, cand)
+        if bad_at is not None:
+            chain, bad = cand, bad_at
+            break
+
+    # 连一条变量链都识别不出来（或全通）：通用兜底，只报表达式本身
+    if not chain or bad is None:
+        return (
+            f"变量未定义：{_expr_hint(expr)}。"
+            "实时预览用的是一份示例请求，请确认变量名拼写正确、"
+            "且在当前请求里确实存在。"
+        )
+
+    path = ".".join(chain)
+    if len(path) > _MAX_HINT_CHARS:
+        path = path[:_MAX_HINT_CHARS] + "…"
+    if not chain[0] == "vars":
+        return (
+            f"变量未定义：{path}。"
+            "实时预览用的是一份示例请求，请确认变量名拼写正确、"
+            "且在当前请求里确实存在。"
+        )
+
+    # 缺的就是命名空间本身（vars / vars.bank / vars.project）
+    if bad <= 1:
+        ns = chain[1] if bad == 1 and len(chain) > 1 else ""
+        where = f"vars.{ns}" if ns else "vars"
+        return (
+            f"变量未定义：{where} 命名空间里没有任何变量。"
+            "实时预览不会真的执行前置步骤，"
+            "捕获到的变量要到「试一试 → 测试发送」时才会写入。"
+        )
+
+    # 命名空间里有东西，只是没这个键
+    ns = chain[1] if chain[1] in _VARS_ROOTS else ""
+    if ns and _namespace_state(ctx, ns) == "empty":
+        # 空 dict 与"键缺失"在用户看来都是取不到值，但归因完全不同：
+        # 空 = 前置步骤还没跑（或没捕获到任何东西），不是拼错。
+        return (
+            f"变量未定义：{path}。"
+            f"实时预览不会真的执行前置步骤，"
+            f"捕获到的变量要到「试一试 → 测试发送」时才会写入。"
+        )
+    where = f"vars.{ns}" if ns else "vars"
+    leaf = _expr_hint(chain[-1])
+    return (
+        f"变量未定义：{where} 里没有名为「{leaf}」的变量"
+        "——可能是变量名拼错了，或捕获规则没有命中。"
+    )
+
+
+def _expr_hint(expr: str) -> str:
+    """给变量链/表达式一个可读的短提示（截断防整页倾倒）。"""
+    text = (expr or "").strip().replace("\n", " ")
+    return text if len(text) <= _MAX_HINT_CHARS else text[:_MAX_HINT_CHARS] + "…"
 
 
 # 常见 JSON 解析错误（Python json.JSONDecodeError.msg）→ 中文提示。

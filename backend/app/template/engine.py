@@ -22,7 +22,7 @@ import re
 from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
-from app.template.errors import TemplateRenderError
+from app.template.errors import TemplateRenderError, friendly_undefined_error
 from app.template.sandbox import eval_expression
 from jinja2.exceptions import SecurityError, UndefinedError
 
@@ -190,7 +190,7 @@ def render_text(template: str, ctx: dict[str, Any]) -> str:
                 except UndefinedError as e:
                     raise TemplateRenderError(
                         "undefined_variable",
-                        f"变量未定义：{e.message}",
+                        friendly_undefined_error(expr, ctx),
                         original=e,
                     ) from e
                 out.append(s)

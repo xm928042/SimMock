@@ -115,5 +115,21 @@ def build_default_context(
     # （2026-08-31 基准评测在 DS 上照出：multidim-03 脚本实话实说写了脚本教的
     # path_params.x，引擎却没有这个变量）
     ns["path_params"] = dict(path_params or {})
-    ns["vars"] = dict(vars or {})
+    # 命名空间**必须**带 bank / project 两个子字典：模板里 ${vars.bank.x} 要能
+    # 在「一个变量都没有」时也解析成 Undefined（而不是在空 dict 上取属性炸出
+    # CPython 原文 "'dict object' has no attribute 'bank'"）。三个调用方里只有
+    # mock 那条显式初始化了 bank/project，其余两条（template_tools 的实时预览、
+    # ai_assist 的模板校验）都不保证。
+    #
+    # 第三层键（bank/project 之外）**保留**：mock 之外的调用方（AI 模板校验
+    # 传 sample_vars）可能已经塞了自定义命名空间，静默丢掉等于让它们的既有
+    # 能力消失；保留也不会与 ${vars.别的} 冲突——那条写法今天就能用，行为不变。
+    # vars 本身也可能是脏值（手改库 / 调用方传了非 dict）：dict(...) 会抛
+    # ValueError，必须先挡一层，否则实时预览直接 500
+    _vars = dict(vars) if isinstance(vars, dict) else {}
+    for _ns in ("bank", "project"):
+        _sub = _vars.get(_ns)
+        # 非 dict 的脏值降级成 {}，免得在 .bank 上取属性时炸出 500
+        _vars[_ns] = dict(_sub) if isinstance(_sub, dict) else {}
+    ns["vars"] = _vars
     return ns
