@@ -22,6 +22,12 @@
        状态与请求仍在。consumeAskSlot 也**必须**继续挂在 watch(() => props.visible) 上 ——
        日志详情「问 AI」靠它在打开那一刻消费 sessionStorage，改成 @open 槽位就静默丢了。
   -->
+  <!-- ⚠️ 下面这个 <ai-panel-shell> 上**故意有两处不传 prop**，接线时别顺手补上：
+         - `streamError`（靠壳的默认 ''）：B 没有「整条流失败」的态 —— 失败要么走 axios
+           拦截器的全局提示，要么落在具体那条消息的卡片里（.aa-err）。原先这里绑了一个
+           `computed(() => '')`，恒空，与壳的默认值完全重复。
+         - `loadingHint`：B 有自己的 .aa-generating 进度卡（阶段文字 + 进度条 + 可中止），
+           壳那行 loadingHint 是给「只有一行文字」的宿主用的。传了会出现两行重复的生成中提示。 -->
   <ai-panel-shell
     ref="aiShellRef"
     :model-value="visible"
@@ -30,7 +36,6 @@
     :head-title="aaHeadTitle"
     :empty-hint="aaEmptyHint"
     :history-hint="aaHistoryHint"
-    :stream-error="aaStreamError"
     :loading="aaBusy"
     :convs="aaConvs"
     :convs-loading="convsLoading"
@@ -251,8 +256,28 @@
         </el-form-item>
       </el-form>
 
-      <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪 -->
-        <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="720px" append-to-body
+        <div class="aa-actions">
+          <el-button type="primary" size="small" :loading="generating" :disabled="!intent.trim()"
+            @click="onGenerate">
+            <el-icon><promotion /></el-icon>{{ conversationId ? '发送' : '生成模板' }}
+          </el-button>
+          <span v-if="lastResult" class="aa-attempts">
+            <el-tag v-if="lastResult.render_ok" type="success" size="small">本地试运行通过</el-tag>
+            <el-tag v-else type="danger" size="small">本地试运行未通过</el-tag>
+            尝试 {{ lastResult.attempts }} 轮
+          </span>
+        </div>
+      </div><!-- /.aa-foot -->
+
+      <!-- 会话历史：按时间倒序，状态标签 + 打开/恢复追踪。
+           这一块**刻意放在 .aa-foot 的 v-if="aiEnabled" 之外**，与左列的时钟按钮同门控。
+           曾经它落在 .aa-foot 里，于是：按钮无条件可点（还挂着未读角标），而 AI 未启用时
+           点它 → openHistory() 真发 listAIHistory 请求（Network 200）、historyVisible 翻
+           true，但 dialog 不在 DOM 里 → 屏幕零反应、无报错；且 historyVisible 会一直停在
+           true，AI 一旦启用 dialog 突然自己弹出来。
+           不改用「给按钮加回 v-if」：localStorage 里的任务表/未读角标在未启用时也是**真实的
+           信号**，屏蔽按钮等于把这个信号藏起来。 -->
+      <el-dialog v-model="historyVisible" title="会话历史（按更新时间）" width="720px" append-to-body
         class="aa-history-dialog">
         <div class="aa-hist-filters">
           <el-input
@@ -306,19 +331,6 @@
         </el-table>
         <div class="aa-hist-hint">新记录在前，点打开查看。</div>
       </el-dialog>
-
-      <div class="aa-actions">
-        <el-button type="primary" size="small" :loading="generating" :disabled="!intent.trim()"
-          @click="onGenerate">
-          <el-icon><promotion /></el-icon>{{ conversationId ? '发送' : '生成模板' }}
-        </el-button>
-        <span v-if="lastResult" class="aa-attempts">
-          <el-tag v-if="lastResult.render_ok" type="success" size="small">本地试运行通过</el-tag>
-          <el-tag v-else type="danger" size="small">试运行未通过</el-tag>
-          尝试 {{ lastResult.attempts }} 轮
-        </span>
-      </div>
-      </div><!-- /.aa-foot -->
     </template>
   </ai-panel-shell>
 </template>
@@ -331,8 +343,8 @@ import { prettyTemplate } from '@/utils/templateFormat'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { formatTime } from '@/utils/datetime'
 // MagicStick / Plus 随 header 整块进了壳：标题文字由壳的 title 承担，「新开窗口」
-// 用壳自己左列的按钮。（Close 是本次改造前就存在的未用导入，未动。）
-import { ArrowDown, Clock, Close, Delete, EditPen, Finished, Promotion } from '@element-plus/icons-vue'
+// 用壳自己左列的按钮。Close 原本也是这类未用导入（它随 header 一起进壳了），本轮清掉。
+import { ArrowDown, Clock, Delete, EditPen, Finished, Promotion } from '@element-plus/icons-vue'
 import {
   aiSources,
   aiStatus,
@@ -343,7 +355,6 @@ import {
   deleteAIConversation,
   getAIConversationMessages,
   listAIConversations,
-  currentAIConfig,
   type AIConversationBrief,
   type AiAssistResult,
   type AISourceItem,
@@ -495,7 +506,6 @@ interface AiTask {
 }
 
 const tasks = ref<AiTask[]>([])
-const checkingKey = ref('')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 function readAllTasks(): Record<string, AiTask[]> {
@@ -676,29 +686,6 @@ async function pollOnce(t: AiTask, jump = true): Promise<number | null> {
   return hit.id
 }
 
-/** 历史面板按会话 ID 查看结果（模板表达式是 JS，find 非空断言放脚本里） */
-async function gotoTaskOf(convId: number) {
-  const t = tasks.value.find((x) => x.conversationId === convId)
-  if (!t) return
-  await gotoTask(t)
-}
-
-/** 任务栏「查看结果」：立即跳转检查一次；仍在后台跑则启动轮询等待 */
-async function gotoTask(t: AiTask) {
-  checkingKey.value = t.key
-  try {
-    if (t.conversationId) {
-      conversationId.value = t.conversationId
-      await onSelectConversation(t.conversationId)
-    }
-    if (await pollOnce(t)) return
-    startPolling()
-    ElMessage.info('后台生成中，完成自动提示')
-  } finally {
-    checkingKey.value = ''
-  }
-}
-
 // ===== 会话历史面板：按时间展示全部会话，可打开/恢复追踪 =====
 const historyVisible = ref(false)
 
@@ -754,11 +741,6 @@ async function openHistory() {
   } finally {
     historyLoading.value = false
   }
-}
-
-async function openConversation(cv: AIConversationBrief) {
-  historyVisible.value = false
-  await onSelectConversation(cv.id)
 }
 
 function startPolling() {
@@ -873,11 +855,6 @@ const aaEmptyHint = computed(() => {
   if (aaMode.value === 'last') return '这个会话还没有回复。'
   return '用一句话描述你想要什么样的响应，AI 会生成模板并在本项目真实试运行校验。'
 })
-/**
- * 壳的流上方错误条。B 没有「整条流失败」的态 —— 失败要么走 axios 拦截器的全局提示，
- * 要么落在具体那条消息的卡片里（.aa-err），所以这里恒为空（空串 = 壳不渲染那一行）。
- */
-const aaStreamError = computed(() => '')
 /** 壳的 `loading`：生成在飞时锁住左列与「继续编辑」。
  *  顺带把「AI 未启用」也算进去 —— 那个状态下面板本就不可用（改造前主体被 v-else
  *  挡掉），用同一个锁把左列一起锁住，行为与改造前等价。 */
@@ -1378,11 +1355,11 @@ function formatOutput(out: string): string {
    2026-09-30 随共享壳一起移走：壳的 .aip-stream 承担滚动容器，.aip-msg + .aip-msg-role
    + .aip-msg-body 承担消息行骨架，user 行由壳的 .aip-user-text 渲染（取代左灰泡）。
    卡片本体（.aa-assistant-card）留下：它仍是 B 的折叠态蓝卡，一行未改。
-   注意它原来的 `align-self: flex-end` 现在没有 flex 父级了（父级是壳的 .aip-msg-body，
-   一个普通块），这一条自然失效；`max-width: 92%` 仍生效。留着不报错也不影响，
-   删掉反而要多一次「视觉是否变了」的复核。 */
+   原先那条 `align-self: flex-end` 已删：父级从 .aa-thread（column flex）变成壳的
+   .aip-msg-body（普通块）后，AI 卡片**实际从右对齐变成了左对齐** —— 是一次可见变化，
+   而结果正是我们要的（与 A 的左对齐统一）。留着一条什么都不做的声明只会让下一个人读
+   注释以为卡片还是右对齐的。`max-width: 92%` 仍生效（那是相对 .aip-msg-body 的宽度）。 */
 .aa-assistant-card {
-  align-self: flex-end;
   max-width: 92%;
   background: var(--mp-color-primary-soft);
   border: 1px solid #dbeafe;
@@ -1618,11 +1595,6 @@ function formatOutput(out: string): string {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--el-text-color-regular);
-}
-.aa-hist-id {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-right: 6px;
 }
 .aa-hist-title {
   color: var(--el-text-color-primary);

@@ -16,12 +16,23 @@
  * ⑤ 是任务 2（B 接壳）的形状护栏，读的是 **AiAssistDrawer**（B 改造前零断言）
  * 加上 **ExampleEditor** 的挂载点（常驻挂载那条铁律钉在挂载处最有效）。
  *
- * ============================ 断言清单（5 组 / 198 条）============================
+ * ============================ 断言清单（5 组 / 222 条）============================
  *   1) 壳拥有骨架，且不认识任何一方的业务（29）
- *   2) 契约齐全：五插槽 + props/emits + 复用 aiSqlPanel 纯函数（25）
+ *   2) 契约齐全：五插槽 + props/emits + 复用 aiSqlPanel 纯函数 + 抗 null 取值（32）
  *   3) 壳不引 SQL / template 专属的状态名（14）
- *   4) A 已用壳、业务块留在 A 的插槽里（45）
- *   5) B 已用壳、B 独有的 12 项能力一条不少（85；读 AiAssistDrawer + ExampleEditor 挂载点）
+ *   4) A 已用壳、业务块留在 A 的插槽里、模板用到的 .db-* 都有规则（47）
+ *   5) B 已用壳、B 独有的 12 项能力一条不少（100；读 AiAssistDrawer + ExampleEditor 挂载点）
+ *
+ * 2026-09-30 对抗性审计后又补了 4 组断言（原先 198 → 222），每一组对应一个
+ * 「不报错、只是静默失效」的缺陷，且都能用源码形状钉住：
+ *   - ② 抗 null 取值 + 空态要有文案：壳的 `!messages.length` 在 `messages: null` 时抛
+ *     TypeError（而 `convs: null` 不抛，行为不对称）；`emptyHint` 默认 '' 时空态会渲
+ *     出一个**全白的 `<p>`**（一个盒子，不是提示）。
+ *   - ④ A 侧的「模板用到的 .db-* 类名都有规则」不变量（与 ⑤-5 同款，A 侧原先没有）。
+ *   - ⑤-2 历史 dialog 的**归属**：它原来落在 `.aa-foot` 的 `v-if="aiEnabled"` 里，
+ *     而那个时钟按钮不受门控 —— AI 未启用时点它，`openHistory()` 真发请求（Network
+ *     200）、`historyVisible` 翻 true，但 dialog 不在 DOM 里，屏幕零反应无报错。
+ *   - ⑤-4 B 侧清掉的死代码逐条钉住（`lacks`）。
  *
  * 各组条数与下面的 `// ---- ① …（条数）----` 一律对得上，改断言时同步改这两处。
  * 清单与实际条数对不上时，谁也说不清哪套数字是真的 —— 这个文件唯一的职责就废了。
@@ -47,6 +58,23 @@ function has(hay: string, needle: string, label: string) {
 function lacks(hay: string, needle: string, label: string) {
   if (!hay.includes(needle)) ok(label)
   else bad(label, `壳里仍然有：${JSON.stringify(needle)}`)
+}
+/**
+ * 从 `from` 处开始配对 `<div>` / `</div>`，返回**它自己那个**闭合 `</div>` 的下标。
+ *
+ * 为什么非要它：判「某段是不是落在某个 div 的子树里」，位置比较钉不住 —— 挪到父元素
+ * **之后**但仍留在它的子树里，位置一样，行为照旧坏。只有配对能区分「兄弟」与「后代」。
+ * 这是 S-1（历史 dialog 的归属）唯一的形状判据。扫不到配对返回 -1。
+ */
+function matchingDivClose(hay: string, from: number): number {
+  let depth = 0
+  const re = /<div\b|<\/div>/g
+  re.lastIndex = from
+  for (let m = re.exec(hay); m; m = re.exec(hay)) {
+    depth += m[0] === '</div>' ? -1 : 1
+    if (depth === 0) return m.index
+  }
+  return -1
 }
 
 const SHELL = 'src/components/common/AiPanelShell.vue'
@@ -108,7 +136,7 @@ eq(
 // 契约本身就是断言对象：任务 1（A 接线）与任务 2（B 接线）都按它写，
 // 它一旦少一项，接线那两步就会各写各的兜底 —— 而兜底是静默的。
 // ============================================================================
-// ---- ② 契约齐全：四插槽 + props/emits + 复用 aiSqlPanel（23 条）----
+// ---- ② 契约齐全：四插槽 + props/emits + 复用 aiSqlPanel（32 条）----
 // needle 带 v-else / v-if 是**故意的**：`<slot v-else name="assistant">` 说明 AI 侧
 // 恰好是 user 那一行的 else 分支（两边同时渲染会重影）；`<template v-if
 // "$slots.footer" #footer>` 说明不接页脚时连空页脚条都不留。都比「能找到插槽
@@ -149,6 +177,33 @@ has(shell, "'resume-conv'", '② emit resume-conv（「继续编辑」退出浏�
 // 自己去 document.querySelector('.aip-stream')（脆）或干脆不滚（生成完停在顶部）。
 has(shell, 'defineExpose', '② 壳 expose 出行内能力（宿主拿得到消息区滚到底）')
 has(shell, 'scrollToEnd', '② 壳暴露 scrollToEnd（= 改造前宿主的 scrollAiStreamToEnd）')
+
+// ---- 抗 null 取值 + 空态要有文案（2026-09-30 对抗性审计）----
+// 背景：壳的两个数组 prop 都是 `?:` 可选，默认给 `() => []`，但**默认值只在「不传」时
+// 生效**。宿主写成 `:messages="maybeNull"` 而 maybeNull 是 null 时，默认值不接管，于是：
+//   - `!messages.length` → `Cannot read properties of null (reading 'length')` → 抛；
+//   - `v-for="(m, i) in messages"` → renderList 对 null 走 else 分支给 `[]`，**不抛**。
+// 同一个 prop 的两种读法行为不对称，是最难查的那类（一个炸一个不炸，看不出是同一个原因）。
+// 修法：两个都走同一个 `?? []` 的安全取值，模板里不再出现裸 prop 名。
+has(shell, 'const props = withDefaults(', '② props 落成变量（宿主的 null 要在壳里兜住，默认值只管「不传」）')
+has(shell, 'const safeMessages = computed(() => props.messages ?? [])', '② messages 走安全取值（messages: null 归一成空数组，与 convs 对称）')
+has(shell, 'const safeConvs = computed(() => props.convs ?? [])', '② convs 走同一个安全取值（与 messages 对称，不靠「v-for 恰好兜得住」）')
+eq(
+  shell.includes('!messages.length'), false,
+  '② 空态判据不再直接读 messages.length（那里会先抛，抛在渲染期、整块白屏）',
+)
+eq(
+  shell.includes('v-for="(m, i) in safeMessages"'), true,
+  '② 消息 v-for 走 safeMessages',
+)
+eq(
+  shell.includes('v-for="c in safeConvs"'), true,
+  '② 左列会话 v-for 走 safeConvs',
+)
+// 空态：`<p v-if="!messages.length">{{ emptyHint }}</p>` 在 emptyHint 漏传（默认 ''）时
+// 渲出一个**全白的 <p>** —— 是个盒子而不是提示，比没有更让人以为页面坏了。两侧都传了，
+// 所以这不是当前的 bug，而是契约太松：一个不传 emptyHint 的新宿主会静默拿到空白。
+has(shell, '!safeMessages.length && emptyHint', '② 空态有文案才渲染（漏传 emptyHint 时不留空白 <p>，A/B 都传了，渲染结果不变）')
 
 // ============================================================================
 // ③ 壳不引 SQL / template 专属的状态名
@@ -199,7 +254,7 @@ const aOpenTag = (() => {
   return j < 0 ? '' : a.slice(i, j + 1)
 })()
 
-// ---- ④ A 已用壳，业务块留在 A 的插槽里（43 条）----
+// ---- ④ A 已用壳，业务块留在 A 的插槽里（47 条）----
 has(a, '<ai-panel-shell', '④ A 的 AI 面板改用共享壳了')
 has(a, 'ref="aiShellRef"', '④ A 持有壳的实例（滚到底要走壳 expose 的方法）')
 has(a, 'v-model="aiSqlVisible"', '④ 开关接壳的 modelValue（v-model）')
@@ -268,6 +323,34 @@ lacks(a, 'convMetaOf', '④ A 的 convMetaOf 已删（壳直接调 formatConvTim
 eq(aOpenTag.includes('db-hint'), false, '④ 壳的开标签上没有 db-hint（壳的标记不带 A 的 scope id）')
 eq(aOpenTag.includes('cc-err-alert'), false, '④ 壳的开标签上没有 cc-err-alert（壳自带 .aip-err）')
 
+// ---- A 侧的「模板用到的 .db-* 类名都有规则」不变量（G-4，与 ⑤-5 同款）----
+// 与 ⑤-5 那条同源的问题：A 模板在用、样式没了 —— 不报错、不报警、测试全绿，只是那一处
+// 掉样式。A 侧原先**没有**这条不变量，于是 `.db-ai-input` 这种「只有类名没有规则」的类
+// 一直没人管（它落在豁免里，但豁免本身之前没有登记处 —— 没人知道它是豁免）。
+// 豁免名单必须存在：不然下一个人会把它当成新发现又去查一遍，或者更糟，直接给它编一条规则。
+const aCode = a.replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+const aTpl = aCode.slice(0, aCode.indexOf('<script setup lang="ts">'))
+const aUsedDbClasses = new Set<string>()
+for (const m of aTpl.matchAll(/class="([^"]*)"/g)) {
+  for (const c of m[1].split(' ')) if (c.startsWith('db-')) aUsedDbClasses.add(c.split('--')[0]!)
+}
+for (const m of aTpl.matchAll(/:class="([^"]*)"/g)) {
+  for (const c of m[1].match(/db-[a-zA-Z0-9_-]+/g) ?? []) aUsedDbClasses.add(c)
+}
+const aDbClassesInCss = new Set(
+  aCode.slice(aCode.indexOf('</script>')).match(/\.(db-[a-zA-Z0-9_-]*)/g)?.map((s) => s.slice(1)) ?? [],
+)
+// 唯一的历史遗留例外：`.db-ai-input` **pre-existing** —— 模板里有、样式里没有，且它在本
+// 任务范围之外（BankOpDialog.vue 是另一个并发 agent 的脏文件，本任务不动它）。
+// 所以这一条只把事实钉下来 + 登记豁免，不去改 A。新增豁免必须在这里登记并写清理由。
+const DB_CSS_ALLOWLIST = new Set(['db-ai-input'])
+eq(
+  [...aUsedDbClasses].filter((c) => !aDbClassesInCss.has(c)).filter((c) => !DB_CSS_ALLOWLIST.has(c)),
+  [],
+  '④ A 模板里用到的每个 .db-* 类名在 A 的样式里都有规则（除了显式登记的例外）',
+)
+eq(DB_CSS_ALLOWLIST.has('db-ai-input'), true, '④ .db-ai-input 是登记在册的历史遗留例外（只有类名没有规则；pre-existing，本任务不动 BankOpDialog）')
+
 // ============================================================================
 // ⑤ B（AiAssistDrawer）已用壳，B 独有的 12 项能力一条不少
 //
@@ -315,7 +398,11 @@ has(b, ':mode="aaMode"', '⑤ 四态接壳的 mode（复用 aiSqlPanel 的 panel
 has(b, ':head-title="aaHeadTitle"', '⑤ 顶栏标题接壳的 headTitle')
 has(b, ':empty-hint="aaEmptyHint"', '⑤ 消息区空态提示接壳的 emptyHint')
 has(b, ':history-hint="aaHistoryHint"', '⑤ 左列提示接壳的 historyHint')
-has(b, ':stream-error="aaStreamError"', '⑤ 流上方错误条接壳的 streamError')
+// G-8：`aaStreamError` 原本是 `computed(() => '')` 绑在 :stream-error 上，而壳的默认值
+// 就是 `''` —— 形状上的多余。真删掉（连绑定一起），靠默认值。但**不删断言**：改成钉
+// 「B 没有定义 aaStreamError」，这条不变量本身（壳的错误条在 B 侧永不出现）没变。
+lacks(b, 'aaStreamError', '⑤ B 不定义 aaStreamError（B 没有「整条流失败」的态，靠壳的默认空串；恒空的 computed 只是形状上的多余）')
+lacks(b, ':stream-error=', '⑤ B 不绑 :stream-error（B 的失败要么走 axios 全局提示，要么落在具体那条消息的 .aa-err 里）')
 has(b, ':loading="aaBusy"', '⑤ 生成中接壳的 loading（锁左列与「继续编辑」）')
 has(b, ':convs="aaConvs"', '⑤ 左列会话列表接壳的 convs')
 has(b, ':convs-loading="convsLoading"', '⑤ 左列载入中接壳的 convsLoading')
@@ -335,7 +422,7 @@ eq(b.includes('<ai-panel-shell'), true, '⑤ B 的模板根是壳（不是并排
 eq(bOpenTag.includes('aa-'), false, '⑤ 壳的开标签上没有 .aa-*（壳的标记不带 B 的 scope id，写上去只是静默掉样式）')
 eq(bOpenTag.includes('db-'), false, '⑤ 壳的开标签上没有 .db-*（那是 A 的类名）')
 
-// ---- ⑤-2 B 独有能力：12 项逐条钉（34 条）----
+// ---- ⑤-2 B 独有能力：12 项逐条钉（35 条）----
 has(b, 'aa-thinking', '⑤ 能力① 思考过程折叠 .aa-thinking（+ .aa-think-node 内的 reasoning/output）')
 has(b, 'aa-think-node', '⑤ 能力① 思考过程节点 .aa-think-node（每轮的 note/reasoning/output）')
 has(b, 'aa-notes', '⑤ 能力② 语法解释「为什么这么写」.aa-notes')
@@ -372,7 +459,43 @@ has(b, 'aa-var-input', '⑤ 能力⑪ 银行变量输入行 .aa-var-input（按�
 has(b, 'foldAllButLast', '⑤ 能力⑫ 历史轮次默认收起 foldAllButLast（只展开最新一轮）')
 has(b, 'checkTasksOnOpen()', '⑤ 能力⑫ 打开面板即查任务 checkTasksOnOpen（顶层裸调，刷新后仍提醒）')
 
-// ---- ⑤-3 壳接走后最容易**静默**丢掉的四件事（10 条）----
+// ---- 能力⑥ 720px 历史 dialog 的**归属**（S-1，阻塞级）----
+// 缺陷本体：`#side-actions` 那整块没有 `v-if="aiEnabled"`（时钟按钮无条件可点，还挂着
+// notifyCount 角标），但 720px 历史 dialog 却被包在 `#composer` 里 `.aa-foot` 的
+// `v-if="aiEnabled"` 内部。症状最恶劣的一类：AI 未启用时点时钟 → `openHistory()` 把
+// historyVisible 翻 true 并**真的发出 listAIHistory 请求**（Network 200），但 dialog 节点
+// 不在 DOM 里 → 屏幕零反应、无报错、无提示。附带一个延迟 bug：未启用态点过之后
+// historyVisible 一直是 true，AI 一旦启用 dialog 会突然自己弹出来。
+//
+// 修法（钉的是它）：dialog 必须是 `.aa-foot` 的**兄弟**而不是后代。两个方向都得钉：
+//   ① 配对判定 dialog 在 foot 自己的 `</div>` **之后**（否则它仍在子树里 —— 只比位置
+//      分不出兄弟与后代，这是 matchingDivClose 存在的理由）；
+//   ② `.aa-foot` 的 `v-if="aiEnabled"` 门控还在（防有人用「删门控」这种改法把未启用态
+//      整个输入区放出来 —— 那才是真回归）。
+// 另一个方案是给按钮加回 v-if，它会让未启用态下那些**真实存在**的信号（localStorage 里的
+// 任务表/未读角标）消失，所以不采用。
+const bFootOpen = b.indexOf('<div v-if="aiEnabled" class="aa-foot">')
+const bFootClose = matchingDivClose(b, bFootOpen)
+const bHistDialogOpen = b.indexOf('<el-dialog v-model="historyVisible"')
+eq(bFootOpen >= 0, true, '⑤ S-1 .aa-foot 仍受 v-if="aiEnabled" 门控（未启用时整个输入区隐藏，这条不能靠删门控来"修"S-1）')
+eq(
+  bHistDialogOpen > bFootClose && bFootClose > 0,
+  true,
+  '⑤ S-1 720px 历史 dialog 是 .aa-foot 的兄弟而非后代（与 #side-actions 里的时钟按钮同门控）',
+)
+// 按钮侧那一半：整块不许出现 aiEnabled（它不在 #top 的 v-if/v-else 里，也不在 .aa-foot 里）
+const bSideActions = b.slice(
+  b.indexOf('<template #side-actions>'),
+  b.indexOf('</template>', b.indexOf('<template #side-actions>')),
+)
+eq(bSideActions.includes('aiEnabled'), false, '⑤ S-1 #side-actions 整块不受 aiEnabled 门控（按钮与 dialog 必须同门控，否则又是点了没反应）')
+has(b, '@click="openHistory"', '⑤ S-1 时钟按钮绑的是 openHistory（不是空处理器，也不是别的入口）')
+// dialog 需要的状态必须留在脚本顶层（挪出 v-if 后它们仍然够得着 —— 现在与 v-if 同级，
+// 但历史面板这套状态本来就与 aiEnabled 无关：localStorage 任务表/未读在未启用时也是真的）
+has(b, 'const historyVisible = ref(false)', '⑤ S-1 historyVisible 是脚本顶层状态（与 aiEnabled 的门控无关）')
+has(b, 'const filteredHistoryItems = computed(', '⑤ S-1 filteredHistoryItems 是脚本顶层状态（挪出 v-if 仍够得着）')
+
+// ---- ⑤-3 壳接走后最容易**静默**丢掉的四件事（8 条）----
 // 1) `watch(props.visible)` 这条链：日志「问 AI」靠它在打开那一刻消费 sessionStorage。
 //    改成 `@open` 或给挂载加 v-if → 槽位静默丢失（症状：打开面板输入框是空的），
 //    没有报错、没有控制台、测试全绿。
@@ -386,6 +509,23 @@ eq(/\ncheckTasksOnOpen\(\)\n/.test(b), true, '⑤ 铁律 checkTasksOnOpen() 仍�
 has(b, 'role: m.role', '⑤ 归一化把 ThreadMsg.role 原样映射（不靠 index 猜 role）')
 has(b, 'userText: m.content', '⑤ 归一化把用户原文映射成 userText（壳自己渲染 user 行）')
 has(b, 'aiShellRef.value?.scrollToEnd()', '⑤ 滚到底走壳 expose 的方法（消息区滚动容器已搬进壳）')
+
+// ---- ⑤-4 壳接管的部分已从 B 移走（13 条）----
+lacks(b, '<el-drawer', '⑤ 抽屉容器已换成壳（560px 抽屉 → 900px dialog + 左历史列）')
+lacks(b, 'class="aa-h"', '⑤ header 整块已删（会话下拉 → 壳左列；删除/历史 → #side-actions）')
+lacks(b, '.aa-h {', '⑤ header 的 CSS 已删（.aa-h / .aa-h b / .aa-h-icon / .aa-h-select）')
+lacks(b, 'aa-thread', '⑤ 外层 .aa-thread 交给壳了（消息行骨架是壳的 .aip-msg）')
+lacks(b, '<div class="aa-layout"', '⑤ .aa-layout 布局容器已删（弹窗内布局由 .aip-body / .aip-main 承担）')
+lacks(b, '.aa-layout {', '⑤ .aa-layout 的 CSS 已删（抽屉满高弹性布局是 .el-drawer__body 那两条撑的）')
+// 规格 §5.6 的 5 处死代码（有类名无 CSS / 有 CSS 无类名）
+lacks(b, '.aa-tags', '⑤ 死代码 .aa-tags 已删（模板里从来没有这个类）')
+lacks(b, '.aa-explain {', '⑤ 死代码 .aa-explain 已删（模板用的是 aa-explain-clip/-label/-tip）')
+lacks(b, '.aa-gen-node {', '⑤ 死代码 .aa-gen-node 已删（模板用的是 aa-gen-nodes + aa-gen-node-note）')
+lacks(b, '.aa-gen-node-head', '⑤ 死代码 .aa-gen-node-head 已删（模板里没有这个类）')
+lacks(b, '.aa-gen-node-arrow', '⑤ 死代码 .aa-gen-node-arrow 已删（模板里没有这个类）')
+// 与 scoped 逐字节重复的 16 条全局规则（重复 = 改一处漏一处的典型来源）
+lacks(b, '.el-drawer.ai-assist-drawer', '⑤ 全局块里 .el-drawer.ai-assist-drawer 那 2 条已删（抽屉容器不存在了）')
+lacks(b, 'ai-assist-drawer', '⑤ 抽屉类名 ai-assist-drawer 已全部清掉（B 的内部件全在弹窗内，不靠抽屉祖先选择器）')
 
 // ---- ⑤-5 「模板里用到的 aa-* 类名都有样式」这条不变量（2 条）----
 // 反向的不变量（CSS 有、模板没有 = 死代码，规格 §5.6）在上面 ⑤-4 已经逐条钉。
@@ -412,22 +552,32 @@ eq(
 )
 eq(AA_CSS_ALLOWLIST.has('aa-gen-node-note'), false, '⑤ .aa-gen-node-note 不在例外名单里（它是活的，清死代码时误删过一次）')
 
-// ---- ⑤-4 壳接管的部分已从 B 移走（6 条）----
-lacks(b, '<el-drawer', '⑤ 抽屉容器已换成壳（560px 抽屉 → 900px dialog + 左历史列）')
-lacks(b, 'class="aa-h"', '⑤ header 整块已删（会话下拉 → 壳左列；删除/历史 → #side-actions）')
-lacks(b, '.aa-h {', '⑤ header 的 CSS 已删（.aa-h / .aa-h b / .aa-h-icon / .aa-h-select）')
-lacks(b, 'aa-thread', '⑤ 外层 .aa-thread 交给壳了（消息行骨架是壳的 .aip-msg）')
-lacks(b, '<div class="aa-layout"', '⑤ .aa-layout 布局容器已删（弹窗内布局由 .aip-body / .aip-main 承担）')
-lacks(b, '.aa-layout {', '⑤ .aa-layout 的 CSS 已删（抽屉满高弹性布局是 .el-drawer__body 那两条撑的）')
-// 规格 §5.6 的 5 处死代码（有类名无 CSS / 有 CSS 无类名）
-lacks(b, '.aa-tags', '⑤ 死代码 .aa-tags 已删（模板里从来没有这个类）')
-lacks(b, '.aa-explain {', '⑤ 死代码 .aa-explain 已删（模板用的是 aa-explain-clip/-label/-tip）')
-lacks(b, '.aa-gen-node {', '⑤ 死代码 .aa-gen-node 已删（模板用的是 aa-gen-nodes + aa-gen-node-note）')
-lacks(b, '.aa-gen-node-head', '⑤ 死代码 .aa-gen-node-head 已删（模板里没有这个类）')
-lacks(b, '.aa-gen-node-arrow', '⑤ 死代码 .aa-gen-node-arrow 已删（模板里没有这个类）')
-// 与 scoped 逐字节重复的 16 条全局规则（重复 = 改一处漏一处的典型来源）
-lacks(b, '.el-drawer.ai-assist-drawer', '⑤ 全局块里 .el-drawer.ai-assist-drawer 那 2 条已删（抽屉容器不存在了）')
-lacks(b, 'ai-assist-drawer', '⑤ 抽屉类名 ai-assist-drawer 已全部清掉（B 的内部件全在弹窗内，不靠抽屉祖先选择器）')
+// ---- 改造前就存在、本轮补清的 B 侧死代码（2026-09-30 对抗性审计 G-7）----
+// 判据统一是 `lacks`：**这类东西留着不会报错**，所以只能钉「它不在了」，钉不了
+// 「它在被谁用」—— 谁都没用。每条钉住的都是**整个符号**（函数名 / state / CSS 选择器），
+// 不是某一行代码：少一条就是真死代码回来。
+//
+// 删除前逐个 grep 确认过零引用（不是「看着像没用」）：
+//   openConversation / gotoTaskOf / gotoTask / checkingKey —— 模板零引用、脚本零调用方。
+//     gotoTaskOf → gotoTask 是同一条死链（gotoTaskOf 唯一调用它，两个一起死）。
+//     注意 openConversationById 是**活的**（历史表格行的「打开」按钮），别一起删。
+//   currentAIConfig —— 导入未使用（活的是同名的类型 CurrentAIConfig，删的是值导入）。
+//   Close —— 图标导入未使用；Close 图标随改造前的 header 整块进壳了（header 已删）。
+//   .aa-hist-id —— CSS 规则无任何规则命中/无模板引用（模板用的是 aa-hist-title）。
+// 死代码不会自己长回来，但这几条是「有人照着旧版本抄回来」的高发区，所以钉。
+lacks(b, 'function openConversation(', '⑤ 死代码 openConversation 已删（模板零引用；活的是 openConversationById）')
+lacks(b, 'function gotoTaskOf(', '⑤ 死代码 gotoTaskOf 已删（任务栏改造前的遗留入口，无调用方）')
+lacks(b, 'function gotoTask(', '⑤ 死代码 gotoTask 已删（唯一调用方 gotoTaskOf 同样是死的）')
+lacks(b, 'checkingKey', '⑤ 死代码 checkingKey 已删（只被 gotoTask 读写，那是死代码）')
+lacks(b, 'currentAIConfig,', '⑤ 死代码值导入 currentAIConfig 已删（活的是同名的类型 CurrentAIConfig）')
+lacks(b, 'Close,', '⑤ 死代码图标导入 Close 已删（它随改造前的 header 整块进壳了）')
+lacks(b, '.aa-hist-id', '⑤ 死代码 CSS .aa-hist-id 已删（模板里没有这个类，用的是 aa-hist-title）')
+// G-6：`.aa-assistant-card` 那条 `align-self: flex-end` 的注释原来断言「留着不报错也不
+// 影响」——**这是错的**。父级从 .aa-thread（column flex）变成壳的 .aip-msg-body（普通块）
+// 后，AI 卡片实际从右对齐变成了左对齐，是一次可见变化。左对齐正是与 A 统一的方向，
+// 错的是依据（据此还省掉了一次截图比对）。现在那条规则本身删掉，免得下一个人读注释
+// 以为卡片还是右对齐的。
+lacks(b, 'align-self: flex-end', '⑤ G-6 .aa-assistant-card 的 align-self: flex-end 已删（父级是普通块，这条什么都不做，留着会误导）')
 
 if (fails) { console.error(`\nai-panel-shell：${checks} 条断言，${fails} 条失败`); process.exit(1) }
 console.log(`\n全部通过（ai-panel-shell：${checks} 条断言）`)

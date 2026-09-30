@@ -44,7 +44,7 @@
         <p v-if="historyHint" class="aip-hint aip-side-hint">{{ historyHint }}</p>
         <div v-if="convsLoading" class="aip-hint aip-side-hint">载入历史…</div>
         <ul v-else class="aip-conv-list">
-          <li v-for="c in convs" :key="c.id">
+          <li v-for="c in safeConvs" :key="c.id">
             <button
               type="button" class="aip-conv" :class="{ 'is-active': c.id === activeConvId }"
               :aria-current="c.id === activeConvId ? 'true' : undefined"
@@ -73,8 +73,11 @@
         <el-alert v-if="streamError" type="error" :closable="false" :title="streamError" class="aip-err" />
 
         <div ref="streamEl" class="aip-stream">
-          <p v-if="!messages.length" class="aip-hint aip-empty">{{ emptyHint }}</p>
-          <div v-for="(m, i) in messages" :key="m.key" class="aip-msg" :class="`is-${m.role}`">
+          <!-- 空态要**有文案才渲染**：emptyHint 默认 ''，漏传时 `{{ emptyHint }}` 渲出的是
+               一个全白的 <p> —— 那是个盒子不是提示，比没有更像页面坏了。A/B 都传了，所以这不
+               是当前的 bug，是契约太松：一个新宿主漏传就会静默拿到空白。 -->
+          <p v-if="!safeMessages.length && emptyHint" class="aip-hint aip-empty">{{ emptyHint }}</p>
+          <div v-for="(m, i) in safeMessages" :key="m.key" class="aip-msg" :class="`is-${m.role}`">
             <div class="aip-msg-role">{{ m.role === 'user' ? '我' : 'AI' }}</div>
             <div class="aip-msg-body">
               <!-- user：原文留在壳里渲染（两侧没有业务差异）；
@@ -96,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import {
   convTitle, formatConvTime,
@@ -135,7 +138,13 @@ const emit = defineEmits<{
 
 // 全部是展示态与导航态，**不含任何数据加载**（规格 §3.2）。默认值给的是
 // 「宿主什么都不传」的最小可渲染形态：壳要能被单独打开看骨架，不能炸。
-withDefaults(defineProps<{
+//
+// 落成 `props` 变量（而不是裸调）：两个数组 prop 必须走同一个安全取值。`withDefaults`
+// 的默认值**只在「宿主不传」时生效** —— 宿主写成 `:messages="maybeNull"` 而 maybeNull
+// 是 null 时默认值不接管，于是空态判据直接读 messages.length 会抛 `Cannot read properties of null`
+// （抛在渲染期，整块白屏），而 `v-for="c in convs"` 走 renderList 的 else 分支给 `[]`
+// **不抛**。同一个 prop 的两种读法一个炸一个不炸，是最难查的那类。
+const props = withDefaults(defineProps<{
   /** 开关（v-model） */
   modelValue: boolean
   /** 弹窗标题 */
@@ -183,6 +192,15 @@ withDefaults(defineProps<{
   activeTurnCount: 0,
   messages: () => [],
 })
+
+/**
+ * 两个数组 prop 的**唯一**读入口。模板里不再出现裸 prop 名。
+ *
+ * `?? []` 而不是靠默认值：默认值只管「不传」，管不了「传了 null」。`safeConvs` 与
+ * `safeMessages` 刻意写成同款 —— convs 原本不炸是 renderList 恰好兜住的，不是设计。
+ */
+const safeMessages = computed(() => props.messages ?? [])
+const safeConvs = computed(() => props.convs ?? [])
 
 /**
  * 消息区（滚动容器）的元素引用 + 「滚到底」这件事，**归壳**。
