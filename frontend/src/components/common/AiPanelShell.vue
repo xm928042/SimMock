@@ -8,7 +8,8 @@
   三条不可越界的规矩（都在 scripts/ai-panel-shell.test.mts 里钉着）：
 
   1. **壳里不许有业务块。** 消息内部（SQL / 样例 / 解释 / 捕获建议 / 思考过程 /
-     模板输出…）一律走 `#assistant`，输入区走 `#composer`。理由是 scoped：
+     模板输出…）一律走 `#assistant`，输入区走 `#composer`，横跨两栏的状态条走
+     `#top`。理由是 scoped：
      插槽内容在**父组件的模板里**编译、带父组件的 scope id，壳的 scoped 规则
      碰不到它们；反过来，壳自己模板里的元素带壳的 data-v，父组件的 scoped
      规则也碰不到壳。
@@ -28,6 +29,13 @@
     append-to-body :close-on-click-modal="false" class="aip-dialog"
     @update:model-value="emit('update:modelValue', $event)"
   >
+    <!-- top：横跨两栏的全宽内容，位置在 .aip-body 之上。
+         为什么需要它：A 改造前的「AI 未启用」提示条、B 的「AI 已启用 + 当前生效」
+         banner 原本都挂在弹窗 body 顶部、横跨左右两栏；没有这一格的话它们只能塞进
+         #composer（右侧输入区之上），宽度被压到右栏 —— A 是**视觉基准**，不能位移。
+         不传就整格消失（<slot> 无内容不渲染任何节点），不影响任何一个宿主。 -->
+    <slot name="top" />
+
     <div class="aip-body">
       <!-- 左：历史列（只列宿主认定的那些会话；筛选/未读这类真功能走 #side-actions） -->
       <aside class="aip-side">

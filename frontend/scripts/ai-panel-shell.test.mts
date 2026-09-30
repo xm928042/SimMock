@@ -14,11 +14,11 @@
  * ③ 壳不引用任何 SQL / template 专属的 api 函数或状态名。
  * ④ 是任务 1（A 接壳）的形状护栏，读的是 **BankOpDialog** 而不是壳。
  *
- * ============================ 断言清单（4 组 / 109 条）============================
+ * ============================ 断言清单（4 组 / 113 条）============================
  *   1) 壳拥有骨架，且不认识任何一方的业务（29）
- *   2) 契约齐全：四插槽 + props/emits + 复用 aiSqlPanel 纯函数（23）
+ *   2) 契约齐全：五插槽 + props/emits + 复用 aiSqlPanel 纯函数（25）
  *   3) 壳不引 SQL / template 专属的状态名（14）
- *   4) A 已用壳、业务块留在 A 的插槽里（43）
+ *   4) A 已用壳、业务块留在 A 的插槽里（45）
  *
  * 各组条数与下面的 `// ---- ① …（条数）----` 一律对得上，改断言时同步改这两处。
  * 清单与实际条数对不上时，谁也说不清哪套数字是真的 —— 这个文件唯一的职责就废了。
@@ -117,6 +117,13 @@ has(shell, 'name="composer"', '② #composer 插槽存在（底部输入区）')
 has(shell, 'v-if="$slots.footer" #footer', '② el-dialog 上的 #footer 插槽先判 $slots.footer（B 不接时不留空页脚条）')
 has(shell, '<slot name="footer" />', '② #footer 是裸插槽（不带任何必填绑定 → B 不接也不报错）')
 has(shell, 'name="side-actions"', '② #side-actions 插槽存在（左列顶部额外入口）')
+// #top：横跨两栏的全宽内容，位置在 .aip-body 之上（不在右栏里）。
+// 顺序也是断言 —— 它必须排在 .aip-body **前面**，否则就退化成右列窄条了。
+has(shell, '<slot name="top" />', '② #top 插槽存在（横跨两栏的全宽内容）')
+eq(
+  shell.indexOf('<slot name="top" />') < shell.indexOf('<div class="aip-body">'), true,
+  '② #top 在 .aip-body 之前（位置就是「两栏之上」，挪到里面就变成右列窄条了）',
+)
 // 归一化消息的类型由壳定义、宿主引用（规格 §4.3）
 has(shell, 'export interface ShellMessage', '② 壳导出 ShellMessage（A/B 归一化成它）')
 has(shell, 'role: \'user\' | \'assistant\'', '② ShellMessage.role 是 user/assistant 两态')
@@ -226,7 +233,21 @@ has(a, 'aiFillable', '④ 「哪一轮可回填」的判据仍在 A（壳没有�
 has(a, 'onBackfillAiSql', '④ 回填 / 回填并试运行仍是 A 的编排')
 has(a, 'onAiIntentKeydown', '④ ⌘/Ctrl + Enter 仍在 A（键位判据是 A 的规格）')
 has(a, 'onClearAiConversation', '④ 「清空对话」仍在 A 的输入区动作行里')
-has(a, 'AI 未启用', '④ 「AI 未启用」提示条还在（搬进 #composer，文案/类型/类名未改）')
+has(a, 'AI 未启用', '④ 「AI 未启用」提示条还在（搬进 #top 全宽位，文案/类型/类名未改）')
+// 「全宽」这件事本身要钉：把提示条塞回 #composer 也算"还在"，但它会被压到右栏宽度 ——
+// A 是视觉基准（规格 §6.2），位移即回归。所以按插槽切段，判它不在 #composer 里。
+eq(
+  (() => {
+    // 从 #composer 往后找下一个 `<template #footer>` —— 本文件里还有一个更靠前的
+    // `#footer`（BankOpDialog 自己的 el-dialog 页脚），从 0 找会切错段。
+    const ci = a.indexOf('<template #composer>')
+    const fi = a.indexOf('<template #footer>', ci)
+    return ci >= 0 && fi > ci && !a.slice(ci, fi).includes('AI 未启用')
+  })(),
+  true,
+  '④ 「AI 未启用」提示条不在 #composer 里（在 #top 的全宽位，与改造前位置一致）',
+)
+has(a, '<template #top>', '④ A 接了 #top（全宽内容位）')
 has(a, '.db-hint {', '④ 宿主的 .db-hint 规则仍在（#composer 与 #assistant 里到处在用）')
 has(a, 'aiShellRef.value?.scrollToEnd()', '④ 滚到底走壳 expose 的方法（容器搬进壳后 ref 不在宿主手上）')
 // 壳标记已经不在 A 里

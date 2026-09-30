@@ -623,6 +623,15 @@
     @select-conv="openAiConv"
     @resume-conv="onResumeAiConv"
   >
+    <!-- 横跨两栏的全宽内容，位置与改造前**逐字一致**（它原本挂在 el-dialog body
+         顶部）。壳的 #top 就在 .aip-body 之上，宽度语义完全相同。
+         仍可达：openAiSql 只挡 readonly / 非 db_query / 没选数据源，**不看 AI 是否启用**。 -->
+    <template #top>
+      <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
+        title="AI 未启用"
+        description="请先到「项目设置 → AI 配置」新建并启用一个 AI 供应商配置。" class="db-hint-alert" />
+    </template>
+
     <!-- 每条 AI 消息的内部内容。壳给的 `msg` 只有 `{key, role}`（它不认识
          SqlTurnView，规格 §3.3），所以用单元素数组 v-for 把 `aiTurns` 里那一条
          取回来起个 `m` —— 目的只有一个：让下面这十几行与改造前**逐字一致**，
@@ -655,13 +664,6 @@
     </template>
 
     <template #composer>
-      <!-- 「AI 未启用」：改造前它挂在 el-dialog body 顶部（横跨两栏），壳没有那个位置
-           （#side-actions 在 200px 的左列里）。放进 #composer 的第一格 —— 文案、类型、
-           show-icon、类名一字未改，只是从「两栏之上」挪到「右列输入区之上」。
-           仍可达：openAiSql 只挡 readonly / 非 db_query / 没选数据源，**不看 AI 是否启用**。 -->
-      <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
-        title="AI 未启用"
-        description="请先到「项目设置 → AI 配置」新建并启用一个 AI 供应商配置。" class="db-hint-alert" />
       <!-- 输入区：历史浏览态是只读的（要接上先点「继续编辑」） -->
       <div v-if="aiMode === 'browse'" class="db-ai-browse-tip">
         <span class="db-hint">只读浏览。点「继续编辑」即可接着追问，或用「回填」把这一轮的 SQL 写进编辑器。</span>
