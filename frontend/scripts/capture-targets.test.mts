@@ -401,6 +401,80 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
 }
 
 // ============================================================================
+// 「填到…」列已移除（2026-09-30 用户要求）+ 活动行的键盘路径仍在承重
+//
+// 那一列把**全局** activeRule 显示成每行一格（每行渲染同一个值），是冗余 + 误导。
+// 它当初的追认理由是「键盘用户唯一的显式入口」——那条理由过期了：↑↓ 切活动行的
+// 路径（onRowKeydown → setActiveRule）是后来加的。所以删列的前提是键盘路径仍在，
+// 这一组就是把那个前提钉住：删掉 onRowKeydown 里的 `setActiveRule(next)` 必红。
+//
+// 同样是**源码级**护栏（不是行为测试）：仓里没有 jsdom，组件模板的列数与 grid 档数
+// 对不对齐、行上 ↑↓ 换不换活动行，要真浏览器验（5173）。这里钉的是
+// 「模板里没有那一列」+「grid 档数 = cell 数」+「键盘 setter 仍被调用」三件形状事实。
+// ============================================================================
+{
+  const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const dlg = read('src/components/workbench/BankOpDialog.vue')
+  const has = (hay: string, needle: string, label: string) => {
+    if (hay.includes(needle)) ok(label)
+    else bad(label, `源码里找不到：${JSON.stringify(needle)}`)
+  }
+  const lacks = (hay: string, needle: string, label: string) => {
+    if (!hay.includes(needle)) ok(label)
+    else bad(label, `源码里仍然有：${JSON.stringify(needle)}`)
+  }
+  const body = (src: string, from: string, to?: string) => {
+    const i = src.indexOf(from)
+    if (i < 0) return ''
+    const j = to ? src.indexOf(to, i) : -1
+    return src.slice(i, j < 0 ? undefined : j)
+  }
+
+  // ---- ① 那列没了：模板里不留任何一格 / 一个占位文案 ----
+  // 变量表模板整段切出来，避免「别处也有 op-var-ops」造成的假绿
+  const tpl = body(dlg, '<div class="op-var-table" role="grid"', '<p v-if="!opForm.captureRules.length"')
+  const head = body(dlg, '<div class="op-var-head" role="row">', '<!-- aria-label 是**行**的')
+  lacks(tpl, 'op-var-fill', '① 变量表模板里没有 op-var-fill 那一格了')
+  // 段内只可能残留「说明它被删了」的注释，所以另外盯住两个真会渲染的东西：
+  // 表头的列文案，和那个 el-select 本体（谁想把它加回来都会红）
+  lacks(head, '填到', '① 表头没有「填到…」这一列')
+  lacks(tpl, '<el-select', '① 变量表里不再有 el-select（下拉本体已移除）')
+  lacks(dlg, 'FILL_PLACEHOLDER', '① 占位文案常量连同它的 docstring 一起删了')
+  lacks(tpl, '@update:model-value="setActiveRule"',
+    '① 模板不再调 setActiveRule（那一列是它原先的调用方）')
+
+  // ---- ② 表头与行的 grid 档数必须都等于 cell 数（4），否则「操作」列错位 ----
+  const headCols = (head.match(/role="columnheader"/g) ?? []).length
+  eq(headCols, 4, '② 表头是 4 列（变量名 / 路径 / 正则 / 操作）')
+  const tracks = /grid-template-columns:\s*([^;]+);/.exec(dlg)?.[1]?.trim() ?? ''
+  eq(tracks.split(/\s+/).length, headCols,
+    `② grid 档数（${tracks}）= 表头列数（${headCols}）；多一档会让「操作」列落进正则列`)
+  lacks(tracks, '108px', '② 「填到…」那一档的 108px 宽度已去掉')
+  // 行内源码里 op-var-cell 出现 4 次 = 变量名 + 路径 + 正则(v-if) + 正则(v-else)，
+  // 渲染出来是 3 格（正则二选一）+「操作」= 4，与档数一致。数 4 次是为了
+  // 「多塞回去一格」必红 —— 删列时最容易漏的是把某格忘了从模板里摘干净。
+  const rowCells = (body(dlg, 'class="op-var-row" role="row"', 'class="op-var-cell op-var-ops"')
+    .match(/class="op-var-cell/g) ?? []).length
+  eq(rowCells, 4, '② 每行 3 格渲染值（正则列 v-if/v-else 二选一）+「操作」= 4，与档数一致')
+
+  // ---- ③ 键盘路径仍在承重：↑↓ 必须真的换活动行，不只是挪焦点 ----
+  const kd = body(dlg, 'function onRowKeydown', 'function revealRegex')
+  has(kd, 'setActiveRule(next)', '★ 删掉下拉后，↑↓ 切活动行靠的就是这一行（键盘用户唯一路径）')
+  has(kd, 'e.preventDefault()', '③ ↑↓ 在行上被吃掉（否则会连带滚页面）')
+  has(kd, 'rowEls[next]?.focus()', '③ 焦点跟着活动行走（不只是改了状态）')
+  has(dlg, 'function setActiveRule', '③ setActiveRule 函数还在（键盘路径的收口，不可清成死代码）')
+  has(dlg, "@keydown=\"onRowKeydown($event, i)\"", '③ 行上仍绑着 onRowKeydown')
+  // 活动行的视觉/可及标记一条都不能跟着这列一起消失
+  has(tpl, "'is-active': i === activeRule", '③ 活动行的类名绑定还在（蓝色左边框 + 淡蓝底）')
+  has(tpl, ':aria-selected="i === activeRule"', '③ aria-selected 还在')
+  has(tpl, 'class="op-var-caret"', '③ 行首「▶」徽标还在')
+  has(tpl, '@click="activeRule = i"', '③ 点行切活动行还在（鼠标路径）')
+  // 活动行有效 ⇒ 回填进它；无效 ⇒ 新建一行（键盘路径的落点语义）
+  const pick = body(dlg, 'function applyPick', 'const p2 = ')
+  has(pick, 'pickTargetRow(activeRule.value', '③ 点值回填仍经 pickTargetRow 决定落进哪一行')
+}
+
+// ============================================================================
 // crossLineRefusal：跨行选区被拒的那句人话
 //
 // 缺陷本体：原文案是「选区没有落在同一个值上，无法推导；请只在一个值内部拖选」

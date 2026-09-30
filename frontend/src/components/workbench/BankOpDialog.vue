@@ -429,7 +429,6 @@
               <span role="columnheader">变量名</span>
               <span role="columnheader">路径</span>
               <span role="columnheader">正则</span>
-              <span role="columnheader">填到…</span>
               <span role="columnheader">操作</span>
             </div>
             <!-- aria-label 是**行**的：role 族（grid/row/cell）只给读屏结构，不给名字，
@@ -471,27 +470,11 @@
                   title="这个变量需要一个正则（例如从 Bearer eyJ... 里只取 JWT 本体）"
                 >＋正则</button>
               </span>
-              <!-- 「填到…」= 回填目标行（规格 §4.3 的兜底：不点行也能指定落点）。
-                   它显示的是**全局**活动行，所以每行显示同一个值 —— 看着冗余，
-                   但它是给键盘用户的显式入口（点行是纯鼠标交互，零键盘路径）。
-                   改它 = 切活动行。
-
-                   **activeRule = -1 时不能把 -1 直接喂给 el-select**：那是个内部哨兵值，
-                   没有对应的 option，Element Plus 会把原始值当未匹配的回显文本渲染出来
-                   —— 用户在框里看到字面的「-1」（实测）。所以 -1 一律传 undefined 走
-                   placeholder，并把「点值会新建一行」写进去：那一刻框里是空的正是原因，
-                   不说明白就成了一个看着像坏了的控件。 -->
-              <span class="op-var-cell op-var-fill" role="cell">
-                <el-select
-                  :model-value="activeRule >= 0 ? activeRule : undefined"
-                  :placeholder="FILL_PLACEHOLDER"
-                  size="small" :disabled="readonly" @click.stop
-                  @update:model-value="setActiveRule"
-                >
-                  <el-option v-for="(x, j) in opForm.captureRules" :key="x.uid" :value="j"
-                    :label="x.var?.trim() || `第 ${j + 1} 行`" />
-                </el-select>
-              </span>
+              <!-- 原来这里有一列「填到…」下拉（每行一个 el-select），2026-09-30 用户要求删掉。
+                   删的理由是它把**全局** activeRule 显示成**每行一格**：界面上看着像
+                   「这一行的落点是…」，实际是弹窗级状态，是最坏的组合。它当初留下的
+                   理由是「键盘用户唯一的显式入口」——那条理由现在不成立了：上下键切
+                   活动行的路径（onRowKeydown → setActiveRule）是后来加的。 -->
               <span class="op-var-cell op-var-ops" role="cell">
                 <el-tooltip :content="testTip" placement="top">
                   <span>
@@ -1367,17 +1350,11 @@ function togglePreviewCollapsed() {
  * 没有行时为 -1」—— 见 utils/opCaptureRules.pickTargetRow 的注释）：
  * 打开一条已配好变量的操作时活动行就是 -1，此时点值会**新建**一行。
  * 它是「回填归属」的承重概念，所以除了点击还必须有键盘路径。
+ * **两条路径缺一不可**（点行 / onRowKeydown 的 ↑↓）：原先还有第三条 —— 每行的
+ * 「填到…」下拉，但它显示的是同一个全局值（每行渲染同一个 activeRule），
+ * 既冗余又误导，已于 2026-09-30 移除。所以 ↑↓ 是键盘用户的**唯一**入口。
  */
 const activeRule = ref(-1)
-/**
- * 「填到…」在**还没有活动行**时的占位文案。
- *
- * 为什么要有：`-1` 是「没有活动行」的内部哨兵（见 watch 打开时的重置），
- * 直接喂给 el-select 会被 Element Plus 当成未匹配的值原样回显成「-1」。
- * 而这一格此刻确实是空的、且**下一次点值会自动新建一行**（`applyPick` 的
- * `i = addRule()`）—— 不写清楚就是一个看着像坏了的控件。
- */
-const FILL_PLACEHOLDER = '未选，点值会新建一行'
 const rowEls: (HTMLElement | null)[] = []
 function setRowEl(i: number, el: HTMLElement | null) {
   rowEls[i] = el
@@ -1401,6 +1378,14 @@ function removeRule(i: number) {
   }
 }
 
+/**
+ * 设活动行：**唯一**的越界/脏值收口（下标必须是 [0, 行数) 的整数才认）。
+ *
+ * 模板里原先有个每行渲染的「填到…」下拉通过 `@update:model-value` 调它，
+ * 该列已于 2026-09-30 移除 —— 现在唯一调用方是 `onRowKeydown`（↑↓ 切活动行，
+ * 键盘用户唯一的路径）。**删掉这个函数会连带删掉键盘路径**，不要因为
+ * 「模板里搜不到调用」就当成死代码清掉。
+ */
 function setActiveRule(v: unknown) {
   const n = Number(v)
   if (Number.isInteger(n) && n >= 0 && n < opForm.value.captureRules.length) activeRule.value = n
@@ -2856,7 +2841,10 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-var-head,
 .op-var-row {
   display: grid;
-  grid-template-columns: 1.1fr 1.4fr 1.3fr 108px 104px;
+  /* 4 列 = 变量名 | 路径 | 正则 | 操作。原先有第 4 档 108px 给「填到…」下拉，
+     该列已于 2026-09-30 移除，表头与行的档数必须与模板里的 cell 数一致，
+     否则「操作」列会被挤进正则列（多出来的档在 grid 里自动生成）。 */
+  grid-template-columns: 1.1fr 1.4fr 1.3fr 104px;
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
