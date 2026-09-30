@@ -1118,12 +1118,15 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 
 ```bash
 cd backend
-mysql -h 127.0.0.1 -P 13306 -u mockuser -pmockpass -e \
-  "DROP DATABASE IF EXISTS mockapi_test_assets; CREATE DATABASE mockapi_test_assets;"
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/alembic upgrade head
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/alembic downgrade -1
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/alembic upgrade head
-mysql -h 127.0.0.1 -P 13306 -u mockuser -pmockpass -e "DROP DATABASE mockapi_test_assets;"
+# ⚠️ 试跑库必须是**独立的一次性库**，绝不能用 mockapi_test_assets ——
+# 那是本计划全程在用的测试库，结尾的 DROP 会把它删掉，之后每次 pytest 都会
+# Unknown database。mockuser 无 CREATE DATABASE 权限，要用 root 建。
+docker exec mockapi-mysql mysql -uroot -proot -e \
+  "DROP DATABASE IF EXISTS mockapi_mig_assets; CREATE DATABASE mockapi_mig_assets;" 2>/dev/null
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_assets .venv/bin/alembic upgrade head
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_assets .venv/bin/alembic downgrade -1
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_assets .venv/bin/alembic upgrade head
+docker exec mockapi-mysql mysql -uroot -proot -e "DROP DATABASE mockapi_mig_assets;" 2>/dev/null
 ```
 预期：三轮 exit 0，无 `Can't locate revision` 之类报错
 
