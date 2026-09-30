@@ -1,205 +1,224 @@
 <!--
-  AI 模板助手抽屉（会话式，2026-08-30）。
+  AI 模板助手（会话式，2026-08-30 起）。
 
   - 每次生成落历史会话，可回看、可继续对话修复（"$switch 写错了"这类反馈
     会连同历史一起带给 AI）
   - AI 回复带语法解释（syntax_notes：为什么这么写），帮助判断正确性
   - 生成结果本地试运行校验；「应用并试一试」= 填入模板编辑器 + 打开试一试
- *     抽屉真实发送请求验证（与既有试一试功能集成）
- *
- * 视觉：对齐 .aitest/redesign-proto-preview.html #workbench 的 dw-ai 抽屉——
- *   560px 宽 / 头部图标+标题+会话下拉 / 用户左灰泡 / AI 右蓝卡 / 白色代码块 /
- *   底部输入区顶部分隔线 + 右对齐主按钮。功能逻辑保持不变，只改样式结构。
+    （面板真实发送请求验证，与既有试一试功能集成）
+
+  2026-09-30：容器从 560px 抽屉改为共享壳 `AiPanelShell`（与前后置步骤的 AI 弹窗
+  同形，规格 §4.2）。**功能逻辑一行未改**，改的是外壳：消息行骨架 / 左历史列 /
+  滚动容器归壳，本组件只往插槽里放「是什么」。
 -->
 <template>
-  <el-drawer
+  <!--
+    2026-09-30：从 560px 抽屉改为共享壳（AiPanelShell），与前后置步骤的 AI 弹窗同形。
+    - 根容器 / 消息行骨架 / 滚到底：壳的；本组件负责「是什么」（解析、编排、进度…）。
+    - 三动作仍在**每张卡片内**（规格 §7：不并进壳的页脚，B 每轮各管各的）。
+    - 「AI 助手未启用」提示、banner、AI 源行走 #top（全宽，与改造前的抽屉 body 顶部同宽）。
+    - 删除会话 / 会话历史入口走 #side-actions（左列顶部）；720px 历史 dialog 原样保留。
+    ⚠️ 挂载是**常驻**的（ExampleEditor 里没有 v-if，规格 §5.2）：生成中关掉面板再打开，
+       状态与请求仍在。consumeAskSlot 也**必须**继续挂在 watch(() => props.visible) 上 ——
+       日志详情「问 AI」靠它在打开那一刻消费 sessionStorage，改成 @open 槽位就静默丢了。
+  -->
+  <ai-panel-shell
+    ref="aiShellRef"
     :model-value="visible"
-    class="ai-assist-drawer"
-    size="560px"
+    title="AI 助手"
+    :mode="aaMode"
+    :head-title="aaHeadTitle"
+    :empty-hint="aaEmptyHint"
+    :history-hint="aaHistoryHint"
+    :stream-error="aaStreamError"
+    :loading="aaBusy"
+    :convs="aaConvs"
+    :convs-loading="convsLoading"
+    :active-conv-id="conversationId"
+    :active-turn-count="aaTurnCount"
+    :messages="aaMessages"
     @update:model-value="$emit('update:visible', $event)"
+    @new-conv="newConversation"
+    @select-conv="aaSelectConv"
+    @resume-conv="aaResumeConv"
   >
-    <template #header>
-      <div class="aa-h">
-        <el-icon class="aa-h-icon"><MagicStick /></el-icon>
-        <b>AI 助手</b>
-        <template v-if="aiEnabled">
-          <el-select v-model="conversationId" size="small" class="aa-h-select" placeholder="新会话"
-            @change="onSelectConversation">
-            <el-option :value="0" label="＋ 新会话" />
-            <el-option v-for="cv in conversations" :key="cv.id" :value="cv.id"
-              :label="`#${cv.id} ${cv.title}`" />
-          </el-select>
-          <el-tooltip content="新建会话" placement="bottom" :show-after="300">
-            <button class="aa-icon-btn" aria-label="新建会话" :disabled="generating" @click="newConversation">
-              <el-icon><Plus /></el-icon>
-            </button>
-          </el-tooltip>
-          <el-tooltip v-if="conversationId" content="删除当前会话（含全部历史）" placement="bottom" :show-after="300">
-            <button class="aa-icon-btn is-danger" aria-label="删除当前会话" :disabled="generating" @click="onDeleteConversation">
-              <el-icon><Delete /></el-icon>
-            </button>
-          </el-tooltip>
-          <el-tooltip content="会话历史：按时间查看全部会话，可打开或恢复追踪" placement="bottom" :show-after="300">
-            <span class="aa-hist-badge" :class="{ 'has-notify': hasUnread }">
-              <el-badge :value="notifyCount" :hidden="notifyCount <= 0">
-                <button class="aa-icon-btn" aria-label="会话历史" @click="openHistory">
-                  <el-icon><Clock /></el-icon>
-                </button>
-              </el-badge>
-            </span>
-          </el-tooltip>
-        </template>
+    <!-- 全宽内容（壳的 #top 在 .aip-body 之上）：这四块改造前都挂在抽屉 body 顶部
+         横跨全宽，位置语义一致，逐字未改。 -->
+    <template #top>
+      <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-off"
+        title="AI 助手未启用"
+        description="去项目设置建 AI 配置，或配环境变量" />
+      <div v-if="!aiEnabled" class="aa-off-actions">
+        <el-button size="small" type="primary" @click="$emit('gotoBank')">前往项目设置配置 →</el-button>
+      </div>
+      <template v-else>
+        <!-- 当前生效配置 + 源切换器 -->
+        <div class="aa-banner">
+          <el-tag size="small" type="success">AI 已启用</el-tag>
+          <span v-if="currentConfig.name" class="aa-current">
+            当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）
+          </span>
+          <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
+        </div>
+        <div class="aa-source-row">
+          <span class="aa-source-label">AI 源</span>
+          <ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />
+        </div>
+      </template>
+    </template>
+
+    <!-- 左列顶部额外入口（原 header 里的两个图标按钮）：「新建会话」由壳的
+         「新开窗口」承担，会话下拉由壳左列的常驻列表承担。 -->
+    <template #side-actions>
+      <div class="aa-side-actions">
+        <el-tooltip v-if="conversationId" content="删除当前会话（含全部历史）" placement="bottom" :show-after="300">
+          <button class="aa-icon-btn is-danger" aria-label="删除当前会话" :disabled="generating" @click="onDeleteConversation">
+            <el-icon><Delete /></el-icon>
+          </button>
+        </el-tooltip>
+        <el-tooltip content="会话历史：按时间查看全部会话，可打开或恢复追踪" placement="bottom" :show-after="300">
+          <span class="aa-hist-badge" :class="{ 'has-notify': hasUnread }">
+            <el-badge :value="notifyCount" :hidden="notifyCount <= 0">
+              <button class="aa-icon-btn" aria-label="会话历史" @click="openHistory">
+                <el-icon><Clock /></el-icon>
+              </button>
+            </el-badge>
+          </span>
+        </el-tooltip>
       </div>
     </template>
-    <div class="aa-layout">
-    <el-alert v-if="!aiEnabled" type="info" :closable="false" show-icon class="aa-off"
-      title="AI 助手未启用"
-      description="去项目设置建 AI 配置，或配环境变量" />
-    <div v-if="!aiEnabled" class="aa-off-actions">
-      <el-button size="small" type="primary" @click="$emit('gotoBank')">前往项目设置配置 →</el-button>
-    </div>
-    <template v-else>
-      <!-- 当前生效配置 + 源切换器 -->
-      <div class="aa-banner">
-        <el-tag size="small" type="success">AI 已启用</el-tag>
-        <span v-if="currentConfig.name" class="aa-current">
-          当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）
-        </span>
-        <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
-      </div>
-      <div class="aa-source-row">
-        <span class="aa-source-label">AI 源</span>
-        <ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />
-      </div>
 
-      <!-- 消息流 -->
-      <div v-if="messages.length || showGeneratingCard" ref="threadRef" class="aa-thread">
-        <div v-for="m in messages" :key="m.id" class="aa-msg" :class="'aa-msg-' + m.role">
-          <template v-if="m.role === 'user'">
-            <div class="aa-user-bubble">{{ m.content }}</div>
-          </template>
-          <template v-else>
-            <div class="aa-assistant-card" :class="{ 'is-folded': !m.expanded }">
-              <!-- 折叠摘要行：轮次 + 试运行状态 + 一句话解释；点击展开/收起 -->
-              <div class="aa-fold-head" @click="toggleMsg(m)">
-                <span class="aa-round">第 {{ m.round }} 轮</span>
-                <el-tag v-if="m.parsed?.render_ok" type="success" size="small">试运行通过</el-tag>
-                <el-tag v-else-if="m.parsed && m.parsed.render_ok === false" type="danger" size="small">
-                  未通过
-                </el-tag>
-                <el-tooltip v-if="m.parsed?.explain" :content="m.parsed.explain" placement="top"
-                  :show-after="300" popper-class="aa-explain-tip">
-                  <span class="aa-explain-clip"><span class="aa-explain-label">说明</span>{{ m.parsed.explain }}</span>
-                </el-tooltip>
-                <span v-else class="aa-explain-clip"></span>
-                <el-icon class="aa-fold-arrow" :class="{ open: m.expanded }"><arrow-down /></el-icon>
-              </div>
-              <template v-if="m.expanded">
-                <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
-                  :closable="false" :title="m.meta.error" class="aa-err" />
-                <!-- 思考过程：生成过程节点（每轮模板产物与错误），默认折叠 -->
-                <el-collapse
-                  v-if="m.meta?.thinking_nodes?.length"
-                  class="aa-thinking"
-                  :model-value="m.thinkingOpen ? ['thinking'] : []"
-                  @change="(v: string[] | string) => (m.thinkingOpen = Array.isArray(v) ? v.includes('thinking') : !!v)"
-                >
-                  <el-collapse-item :name="'thinking'" :title="'思考过程'">
-                    <div v-for="(n, i) in m.meta.thinking_nodes" :key="i" class="aa-think-node">
-                      <div class="aa-think-note">{{ n.note }}</div>
-                      <template v-if="n.reasoning">
-                        <div class="aa-think-label">思考</div>
-                        <body-preview-box :text="n.reasoning" format="text" max-height="200px" />
-                      </template>
-                      <template v-if="n.output">
-                        <div class="aa-think-label">输出</div>
-                        <body-preview-box :text="n.output" format="text" max-height="200px" />
-                      </template>
-                    </div>
-                  </el-collapse-item>
-                </el-collapse>
-                <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
-                <body-preview-box v-if="m.parsed?.template" :text="m.parsed.template" format="auto" max-height="260px" />
-                <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
-                <body-preview-box v-if="m.meta?.sample_output" :text="formatOutput(m.meta.sample_output)" format="text" max-height="260px" />
-                <template v-if="m.parsed?.syntax_notes?.length">
-                  <div class="aa-section-title">为什么这么写（语法解释）</div>
-                  <ul class="aa-notes">
-                    <li v-for="(n, i) in m.parsed.syntax_notes" :key="i">{{ n }}</li>
-                  </ul>
-                </template>
-                <div v-if="m.parsed?.template" class="aa-apply-row">
-                  <el-tooltip v-if="!readonly" content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
-                    <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
-                      @click="$emit('apply', m.parsed.template, 'try')">
-                      <!-- 虫子图标（用户指定）：EP 图标库无 bug，内联 Lucide 线条 SVG -->
-                      <svg class="aa-bug-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="m8 2 1.88 1.88" /><path d="M14.12 3.88 16 2" />
-                        <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" />
-                        <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" />
-                        <path d="M12 20v-9" /><path d="M6.53 9C4.6 8.8 3 7.1 3 5" />
-                        <path d="M6 13H2" /><path d="M3 21c0-2.1 1.7-3.9 3.8-4" />
-                        <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" /><path d="M22 13h-4" />
-                        <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />
-                      </svg>保存并试一试
-                    </el-button>
-                  </el-tooltip>
-                  <el-tooltip v-if="!readonly" content="填进编辑器并立即保存，不打开试一试" placement="top">
-                    <el-button size="small" :disabled="!m.parsed?.render_ok"
-                      @click="$emit('apply', m.parsed.template, 'save')">
-                      <el-icon><finished /></el-icon>填入并保存
-                    </el-button>
-                  </el-tooltip>
-                  <el-tooltip content="只填进编辑器（不保存），可继续编辑后再手动保存" placement="top">
-                    <el-button size="small" plain :disabled="!m.parsed?.render_ok"
-                      @click="$emit('apply', m.parsed.template, 'editor')">
-                      <el-icon><edit-pen /></el-icon>仅填入
-                    </el-button>
-                  </el-tooltip>
+    <!-- 每条 AI 消息的卡片。壳给的 `msg` 只有 `{key, role}`（它不认识 ThreadMsg，
+         规格 §3.3），所以用单元素数组 v-for 把 `messages` 里那一条取回来起个 `m` ——
+         目的只有一个：让下面这几十行与改造前**逐字一致**，便于逐行 diff 复核。
+         序号即下标（`aaMessages` 是 `messages` 的一一映射，同序同长）。 -->
+    <template #assistant="{ index }">
+      <template v-for="m in [aaMsgAt(index)]" :key="m.id">
+        <div class="aa-assistant-card" :class="{ 'is-folded': !m.expanded }">
+          <!-- 折叠摘要行：轮次 + 试运行状态 + 一句话解释；点击展开/收起 -->
+          <div class="aa-fold-head" @click="toggleMsg(m)">
+            <span class="aa-round">第 {{ m.round }} 轮</span>
+            <el-tag v-if="m.parsed?.render_ok" type="success" size="small">试运行通过</el-tag>
+            <el-tag v-else-if="m.parsed && m.parsed.render_ok === false" type="danger" size="small">
+              未通过
+            </el-tag>
+            <el-tooltip v-if="m.parsed?.explain" :content="m.parsed.explain" placement="top"
+              :show-after="300" popper-class="aa-explain-tip">
+              <span class="aa-explain-clip"><span class="aa-explain-label">说明</span>{{ m.parsed.explain }}</span>
+            </el-tooltip>
+            <span v-else class="aa-explain-clip"></span>
+            <el-icon class="aa-fold-arrow" :class="{ open: m.expanded }"><arrow-down /></el-icon>
+          </div>
+          <template v-if="m.expanded">
+            <el-alert v-if="m.parsed?.render_ok === false && m.meta?.error" type="error"
+              :closable="false" :title="m.meta.error" class="aa-err" />
+            <!-- 思考过程：生成过程节点（每轮模板产物与错误），默认折叠 -->
+            <el-collapse
+              v-if="m.meta?.thinking_nodes?.length"
+              class="aa-thinking"
+              :model-value="m.thinkingOpen ? ['thinking'] : []"
+              @change="(v: string[] | string) => (m.thinkingOpen = Array.isArray(v) ? v.includes('thinking') : !!v)"
+            >
+              <el-collapse-item :name="'thinking'" :title="'思考过程'">
+                <div v-for="(n, i) in m.meta.thinking_nodes" :key="i" class="aa-think-node">
+                  <div class="aa-think-note">{{ n.note }}</div>
+                  <template v-if="n.reasoning">
+                    <div class="aa-think-label">思考</div>
+                    <body-preview-box :text="n.reasoning" format="text" max-height="200px" />
+                  </template>
+                  <template v-if="n.output">
+                    <div class="aa-think-label">输出</div>
+                    <body-preview-box :text="n.output" format="text" max-height="200px" />
+                  </template>
                 </div>
-              </template>
+              </el-collapse-item>
+            </el-collapse>
+            <div v-if="m.parsed?.template" class="aa-section-title">模板</div>
+            <body-preview-box v-if="m.parsed?.template" :text="m.parsed.template" format="auto" max-height="260px" />
+            <div v-if="m.meta?.sample_output" class="aa-section-title">本地试运行输出</div>
+            <body-preview-box v-if="m.meta?.sample_output" :text="formatOutput(m.meta.sample_output)" format="text" max-height="260px" />
+            <template v-if="m.parsed?.syntax_notes?.length">
+              <div class="aa-section-title">为什么这么写（语法解释）</div>
+              <ul class="aa-notes">
+                <li v-for="(n, i) in m.parsed.syntax_notes" :key="i">{{ n }}</li>
+              </ul>
+            </template>
+            <div v-if="m.parsed?.template" class="aa-apply-row">
+              <el-tooltip v-if="!readonly" content="保存到数据库后打开试一试：「测试发送」命中的就是这条新模板，并按模板条件预填请求参数" placement="top">
+                <el-button size="small" type="primary" :disabled="!m.parsed?.render_ok"
+                  @click="$emit('apply', m.parsed.template, 'try')">
+                  <!-- 虫子图标（用户指定）：EP 图标库无 bug，内联 Lucide 线条 SVG -->
+                  <svg class="aa-bug-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m8 2 1.88 1.88" /><path d="M14.12 3.88 16 2" />
+                    <path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" />
+                    <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" />
+                    <path d="M12 20v-9" /><path d="M6.53 9C4.6 8.8 3 7.1 3 5" />
+                    <path d="M6 13H2" /><path d="M3 21c0-2.1 1.7-3.9 3.8-4" />
+                    <path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" /><path d="M22 13h-4" />
+                    <path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" />
+                  </svg>保存并试一试
+                </el-button>
+              </el-tooltip>
+              <el-tooltip v-if="!readonly" content="填进编辑器并立即保存，不打开试一试" placement="top">
+                <el-button size="small" :disabled="!m.parsed?.render_ok"
+                  @click="$emit('apply', m.parsed.template, 'save')">
+                  <el-icon><finished /></el-icon>填入并保存
+                </el-button>
+              </el-tooltip>
+              <el-tooltip content="只填进编辑器（不保存），可继续编辑后再手动保存" placement="top">
+                <el-button size="small" plain :disabled="!m.parsed?.render_ok"
+                  @click="$emit('apply', m.parsed.template, 'editor')">
+                  <el-icon><edit-pen /></el-icon>仅填入
+                </el-button>
+              </el-tooltip>
             </div>
           </template>
         </div>
-        <!-- 任务状态占位卡：发起视图或该会话有追踪中任务时显示（打开空白会话也能看到生成中状态） -->
-        <div v-if="showGeneratingCard" class="aa-generating">
-          <div class="aa-gen-head">
-            <span class="aa-dots"><i></i><i></i><i></i></span>
-            <span class="aa-gen-stage">{{
-              generating && progress?.stage
-                ? `${STAGE_LABELS[progress.stage] || '生成中'}${progress.round ? `（第 ${progress.round}/${progress.max_rounds || 3} 轮）` : ''} —— ${STAGE_TIPS[progress.stage] || ''}`
-                : generating
-                  ? 'AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度'
-                  : '生成任务进行中，完成后会自动提醒您查看结果'
-            }}</span>
-            <el-button v-if="generating && currentAbort" size="small" type="danger" plain class="aa-stop"
-              @click="stopGeneration">停止生成</el-button>
-          </div>
-          <el-progress
-            v-if="generating && progress?.round"
-            :percentage="Math.min(100, Math.round((progress.round / (progress.max_rounds || 3)) * 100))"
-            :stroke-width="8"
-            :show-text="false"
-            class="aa-gen-bar"
-          />
-          <!-- 已完成节点：el-collapse 统一风格，点击展开该轮产物 -->
-          <el-collapse v-if="progress?.nodes?.length" class="aa-gen-nodes">
-            <el-collapse-item v-for="n in progress.nodes" :key="n.round" :name="String(n.round)">
-              <template #title>
-                <el-tag size="small" type="danger">第 {{ n.round }} 轮未通过</el-tag>
-                <span class="aa-gen-node-note">{{ n.note }}</span>
-              </template>
-              <body-preview-box v-if="n.preview" :text="n.preview" format="text" max-height="200px" />
-            </el-collapse-item>
-          </el-collapse>
-          <div v-if="stalled" class="aa-gen-stalled">
-            ⚠ 上游拥堵，可停止后重试
-          </div>
+      </template>
+    </template>
+
+    <template #composer>
+      <!-- 任务状态占位卡：发起视图或该会话有追踪中任务时显示（打开空白会话也能看到生成中状态）。
+           它原来在 .aa-thread 的末尾；壳的消息区是按 messages 逐条渲染的（占位卡不是
+           消息，进不了 #assistant），所以改挂在输入区之上 —— 阶段文案 / 进度条 /
+           停止按钮 / 卡顿提示一个不少，位置从「流内末尾」变成「流与输入之间」。 -->
+      <div v-if="aiEnabled && showGeneratingCard" class="aa-generating">
+        <div class="aa-gen-head">
+          <span class="aa-dots"><i></i><i></i><i></i></span>
+          <span class="aa-gen-stage">{{
+            generating && progress?.stage
+              ? `${STAGE_LABELS[progress.stage] || '生成中'}${progress.round ? `（第 ${progress.round}/${progress.max_rounds || 3} 轮）` : ''} —— ${STAGE_TIPS[progress.stage] || ''}`
+              : generating
+                ? 'AI 正在生成（多轮本地校验可能需要 1-2 分钟），关闭页面也不会丢失进度'
+                : '生成任务进行中，完成后会自动提醒您查看结果'
+          }}</span>
+          <el-button v-if="generating && currentAbort" size="small" type="danger" plain class="aa-stop"
+            @click="stopGeneration">停止生成</el-button>
+        </div>
+        <el-progress
+          v-if="generating && progress?.round"
+          :percentage="Math.min(100, Math.round((progress.round / (progress.max_rounds || 3)) * 100))"
+          :stroke-width="8"
+          :show-text="false"
+          class="aa-gen-bar"
+        />
+        <!-- 已完成节点：el-collapse 统一风格，点击展开该轮产物 -->
+        <el-collapse v-if="progress?.nodes?.length" class="aa-gen-nodes">
+          <el-collapse-item v-for="n in progress.nodes" :key="n.round" :name="String(n.round)">
+            <template #title>
+              <el-tag size="small" type="danger">第 {{ n.round }} 轮未通过</el-tag>
+              <span class="aa-gen-node-note">{{ n.note }}</span>
+            </template>
+            <body-preview-box v-if="n.preview" :text="n.preview" format="text" max-height="200px" />
+          </el-collapse-item>
+        </el-collapse>
+        <div v-if="stalled" class="aa-gen-stalled">
+          ⚠ 上游拥堵，可停止后重试
         </div>
       </div>
 
-      <div class="aa-foot">
+      <div v-if="aiEnabled" class="aa-foot">
       <!-- 输入区 -->
       <el-form label-position="top" size="small" class="aa-form">
         <el-form-item :label="conversationId ? '继续对话：描述要修改/修复的地方' : '想要什么样的响应？（自然语言描述业务逻辑）'" required>
@@ -301,18 +320,19 @@
       </div>
       </div><!-- /.aa-foot -->
     </template>
-    </div>
-  </el-drawer>
+  </ai-panel-shell>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
 import { prettyTemplate } from '@/utils/templateFormat'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { formatTime } from '@/utils/datetime'
-import { ArrowDown, Clock, Close, Delete, EditPen, Finished, MagicStick, Plus, Promotion } from '@element-plus/icons-vue'
+// MagicStick / Plus 随 header 整块进了壳：标题文字由壳的 title 承担，「新开窗口」
+// 用壳自己左列的按钮。（Close 是本次改造前就存在的未用导入，未动。）
+import { ArrowDown, Clock, Close, Delete, EditPen, Finished, Promotion } from '@element-plus/icons-vue'
 import {
   aiSources,
   aiStatus,
@@ -331,6 +351,10 @@ import {
 } from '@/api/bank'
 import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import AiPanelShell, { type ShellMessage } from '@/components/common/AiPanelShell.vue'
+// 壳的契约：四态判定与历史项的标题/时间/轮数共用 aiSqlPanel 的纯函数（**不改**该文件，
+// 128 条断言钉着它）—— 复用，不重写一遍。
+import { convTitle, panelMode, turnCount, type AiPanelMode } from '@/utils/aiSqlPanel'
 
 interface ThreadMsg {
   id: number | string
@@ -788,14 +812,89 @@ checkTasksOnOpen()
 onUnmounted(stopPolling)
 const sampleVars = ref<Record<string, string>>({})
 const conversations = ref<AIConversationBrief[]>([])
+const convsLoading = ref(false)
 const conversationId = ref(0)
 const messages = ref<ThreadMsg[]>([])
 const lastResult = ref<AiAssistResult | null>(null)
-const threadRef = ref<HTMLElement | null>(null)
 
-async function scrollThread() {
-  await nextTick()
-  if (threadRef.value) threadRef.value.scrollTop = threadRef.value.scrollHeight
+// ---------------------------------------------------------------------------
+// ===== 接共享壳（AiPanelShell）的一段：壳只管「长什么样」，这里管「是什么」 =====
+// ---------------------------------------------------------------------------
+
+/** 壳的实例：只为了「消息区滚到底」—— 滚动容器（.aip-stream）搬进壳的模板后
+ *  ref 不在本组件手上，壳把滚法 expose 出来了（与 A 侧同一写法）。 */
+const aiShellRef = ref<InstanceType<typeof AiPanelShell> | null>(null)
+function scrollThread() {
+  void aiShellRef.value?.scrollToEnd()
+}
+
+/**
+ * 归一化成壳认识的 `ShellMessage`（规格 §4.3 —— 壳不认识 ThreadMsg）。
+ *
+ * 一一映射、同序同长，所以模板里 `#assistant="{ index }"` 的序号即 `messages` 的下标。
+ * user 行由壳自己渲染（.aip-user-text，取代改造前的 .aa-user-bubble 灰泡）；
+ * assistant 行的内部整块走 #assistant，壳不碰 parsed / meta。
+ */
+const aaMessages = computed<ShellMessage[]>(() => messages.value.map((m) => ({
+  key: String(m.id),
+  role: m.role,
+  userText: m.content,
+})))
+/** `#assistant` 插槽里按序号取回那一条（壳给的 `msg` 只有 `{key, role}`）。 */
+function aaMsgAt(i: number): ThreadMsg {
+  return messages.value[i]
+}
+
+/** 左列会话列表：AI 未启用时不列（改造前整个主体被 v-else 挡掉，等价）。 */
+const aaConvs = computed(() => (aiEnabled.value ? conversations.value : []))
+
+const aaTurnCount = computed(() => turnCount(messages.value))
+
+/**
+ * 四态。`browsing` 恒为 false：B 没有只读浏览态 —— 720px 历史面板里的「打开」
+ * 是**可以接着追问**的（openConversationById → onSelectConversation 之后输入区
+ * 照常可发），与 A 的「历史浏览 = 只读，要先点继续编辑」语义相反。
+ * 所以壳的「历史浏览」tag 与「继续编辑」按钮在 B 里不会出现（见 aaResumeConv）。
+ */
+const aaMode = computed<AiPanelMode>(() => panelMode({
+  visible: props.visible, convId: conversationId.value, browsing: false,
+}))
+
+/** 顶栏标题：会话标题（= 首条意图）；新会话没有会话，说清楚从哪开始。 */
+const aaHeadTitle = computed(() => {
+  if (aaMode.value === 'new') return '响应模板 · 空白开始'
+  return convTitle(conversations.value.find((c) => c.id === conversationId.value))
+})
+const aaHistoryHint = computed(
+  () => `只列响应模板的会话（当前项目 ${aaConvs.value.length} 个）。`,
+)
+const aaEmptyHint = computed(() => {
+  if (!aiEnabled.value) return 'AI 助手未启用，配置一个供应商即可生成模板。'
+  if (aaMode.value === 'last') return '这个会话还没有回复。'
+  return '用一句话描述你想要什么样的响应，AI 会生成模板并在本项目真实试运行校验。'
+})
+/**
+ * 壳的流上方错误条。B 没有「整条流失败」的态 —— 失败要么走 axios 拦截器的全局提示，
+ * 要么落在具体那条消息的卡片里（.aa-err），所以这里恒为空（空串 = 壳不渲染那一行）。
+ */
+const aaStreamError = computed(() => '')
+/** 壳的 `loading`：生成在飞时锁住左列与「继续编辑」。
+ *  顺带把「AI 未启用」也算进去 —— 那个状态下面板本就不可用（改造前主体被 v-else
+ *  挡掉），用同一个锁把左列一起锁住，行为与改造前等价。 */
+const aaBusy = computed(() => generating.value || !aiEnabled.value)
+
+/** 壳左列点会话：必须显式设 conversationId —— onSelectConversation 只加载消息
+ *  不改状态，漏掉会让高亮停在旧会话（2026-08-31 用户实测的坑，见 openConversationById）。 */
+async function aaSelectConv(id: number) {
+  conversationId.value = id
+  await onSelectConversation(id)
+}
+
+/** 壳的「继续编辑」（只在 browse 态出现）。B 恒不在 browse 态（见 aaMode），所以这个
+ *  处理器今天不会被调用 —— 写出来是为了契约完整：将来真给 B 加只读浏览，按钮已经接
+ *  在这，不会静默无反应。语义上「退出浏览态」= 回到可编辑的新会话。 */
+function aaResumeConv() {
+  newConversation()
 }
 
 const captureVars = computed(() => props.captureVars || [])
@@ -837,11 +936,14 @@ loadSources()
 loadConversations().catch(() => {})
 
 async function loadConversations() {
+  convsLoading.value = true
   try {
     const { data } = await listAIConversations(props.projectId, 'template')
     conversations.value = data
   } catch {
     conversations.value = []
+  } finally {
+    convsLoading.value = false
   }
 }
 
@@ -1173,19 +1275,24 @@ function formatOutput(out: string): string {
 </script>
 
 <style scoped>
+/* ==========================================================================
+   #top 全宽区（未启用提示 / banner / AI 源行）：改造前它们挂在抽屉 body 顶部，
+   水平内边距 20px 是为了对齐 drawer 的 body 内边距；改接壳后它们在弹窗 body 里，
+   弹窗自带内边距 —— 20px 的横向缩进去掉，垂直节奏原样（不然会多缩一截显得偏左）。
+   ========================================================================== */
 .aa-banner {
-  padding: 12px 20px 0;
+  padding: 0 0 8px;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 /* 未启用态：独立块布局（禁止复用 .aa-banner——它的 flex 行样式会和 el-alert
  * 内部结构打架；禁止负 margin 叠块，按钮与提示保持正常文档流间距） */
-.aa-off { margin: 12px 20px 0; }
-.aa-off-actions { margin: 10px 20px 12px; }
+.aa-off { margin: 0 0 8px; }
+.aa-off-actions { margin: 0 0 12px; }
 /* 源切换器行：对齐 banner 内边距 */
 .aa-source-row {
-  padding: 8px 20px 0;
+  padding: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1222,28 +1329,13 @@ function formatOutput(out: string): string {
   background: #fee2e2;
   color: #b91c1c;
 }
-/* 头部：图标 + 标题 + 会话下拉 + 图标按钮（对齐原型 drawer-h） */
-.aa-h {
+/* #side-actions（左列顶部额外入口）：原 header 的两个图标按钮。
+   壳的「新开窗口」与左列会话列表已经占了左列最显眼的位置，这里只放「删除当前会话」
+   和「会话历史」（带未读角标）。图标按钮本身的样式一字未改。 */
+.aa-side-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-}
-.aa-h b {
-  font-size: 14px;
-  font-weight: 700;
-  flex: none;
-}
-.aa-h-icon {
-  font-size: 17px;
-  color: var(--mp-color-primary);
-  flex: none;
-}
-.aa-h-select {
-  flex: 1;
-  min-width: 0;
-  max-width: 230px;
+  gap: 6px;
 }
 .aa-icon-btn {
   flex: none;
@@ -1282,39 +1374,13 @@ function formatOutput(out: string): string {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
-/* 对话流（对齐原型 ai-thread）：用户左灰泡 / AI 右蓝卡 */
-.aa-thread {
-  flex: 1;
-  min-height: 120px;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 18px 20px;
-  background: transparent;
-}
-.aa-msg {
-  display: flex;
-  flex-direction: column;
-}
-.aa-msg-user {
-  align-items: flex-start;
-}
-.aa-msg-assistant {
-  align-items: flex-end;
-}
-.aa-user-bubble {
-  align-self: flex-start;
-  max-width: 88%;
-  background: var(--mp-color-bg-soft);
-  border-radius: 4px 12px 12px 12px;
-  padding: 10px 14px;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--mp-color-text-primary);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
+/* 对话流的**外层容器与消息行骨架**（.aa-thread / .aa-msg / .aa-msg-* / .aa-user-bubble）
+   2026-09-30 随共享壳一起移走：壳的 .aip-stream 承担滚动容器，.aip-msg + .aip-msg-role
+   + .aip-msg-body 承担消息行骨架，user 行由壳的 .aip-user-text 渲染（取代左灰泡）。
+   卡片本体（.aa-assistant-card）留下：它仍是 B 的折叠态蓝卡，一行未改。
+   注意它原来的 `align-self: flex-end` 现在没有 flex 父级了（父级是壳的 .aip-msg-body，
+   一个普通块），这一条自然失效；`max-width: 92%` 仍生效。留着不报错也不影响，
+   删掉反而要多一次「视觉是否变了」的复核。 */
 .aa-assistant-card {
   align-self: flex-end;
   max-width: 92%;
@@ -1323,18 +1389,6 @@ function formatOutput(out: string): string {
   border-radius: 12px 12px 4px 12px;
   padding: 12px 14px;
   font-size: 13px;
-}
-/* 状态 pill（原型 pill-green 语义：满圆角 + semibold），颜色见上方统一样式 */
-.aa-layout {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-.aa-tags {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 6px;
 }
 /* 错误提示：白底 + 浅红边 + 深红字，避免整块高饱和红 */
 .aa-err {
@@ -1365,11 +1419,14 @@ function formatOutput(out: string): string {
   gap: 8px;
   margin-top: 8px;
 }
-/* 底部输入区（原型：顶部分隔线 + 14px 20px 内边距，贴底固定） */
+/* 底部输入区（壳的 #composer，在 .aip-main 末尾）。
+   原来是抽屉里的「贴底固定条」：border-top 分隔线 + 14px 20px 内边距，撑的是
+   `.el-drawer__body` 那条满高弹性布局。改接壳后它在弹窗里，弹窗 body 自带内边距 ——
+   保留 border-top 会在「消息区 / 输入区」之间多出一道 A 没有的分隔线，
+   保留 20px 会比 A 的输入区多缩一截，所以两处去掉，让结构与 A 一致。
+   内部的 .el-form-item / .el-form-item__label 规则一字未改。 */
 .aa-foot {
   flex: none;
-  border-top: 1px solid var(--mp-color-border-light);
-  padding: 14px 20px;
 }
 .aa-form {
   margin-top: 0;
@@ -1436,10 +1493,6 @@ function formatOutput(out: string): string {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-.aa-explain {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
 }
 .aa-vars {
   display: flex;
@@ -1543,11 +1596,9 @@ function formatOutput(out: string): string {
   0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
   40% { transform: scale(1); opacity: 1; }
 }
-/* 头部区块不参与压缩，保证输入区始终贴底固定 */
-.aa-banner,
-.aa-foot {
-  flex-shrink: 0;
-}
+/* 原 `.aa-banner, .aa-foot { flex-shrink: 0 }`（抽屉满高弹性布局的配套）已删：
+   .aa-banner 现在在壳的 #top 里（不在任何 flex 容器中），.aa-foot 自己已经写了
+   `flex: none`。两条都无处可压，规则已是纯冗余。 */
 
 /* 会话历史面板 */
 .aa-task-row {
@@ -1624,19 +1675,6 @@ function formatOutput(out: string): string {
   flex-direction: column;
   gap: 4px;
 }
-.aa-gen-node {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
-  overflow: hidden;
-}
-.aa-gen-node-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  cursor: pointer;
-  background: var(--el-fill-color-light);
-}
 .aa-gen-node-note {
   flex: 1;
   min-width: 0;
@@ -1646,9 +1684,11 @@ function formatOutput(out: string): string {
   font-size: 12px;
   color: var(--el-text-color-secondary);
 }
-.aa-gen-node-arrow {
-  color: var(--el-text-color-secondary);
-}
+/* 死代码（规格 §5.6，2026-09-30 清）：模板里从来没用过 .aa-gen-node /
+   .aa-gen-node-head / .aa-gen-node-arrow —— 节点列表是 `el-collapse.aa-gen-nodes`
+   （内部节点由 EP 渲染）+ 一行上面那条 .aa-gen-node-note。留着会让人以为还有第三种
+   节点样式。⚠️ 上一版清理把 .aa-gen-node-note 一起删掉了（它不是死代码），
+   节点标题会失去单行省略号 —— 「不报错、只是样式掉了」的那一类，靠断言钉住。 */
 
 .aa-think-label {
   font-size: 12px;
@@ -1675,10 +1715,30 @@ function formatOutput(out: string): string {
 </style>
 
 <style>
-/* 抽屉满高弹性布局：EP Drawer 会 teleport 到 body，scoped :deep 与
-   body-style 都够不到 .el-drawer__body（2026-08-31 两次修复失败根因），
-   只能用全局类选择器。min-height:0 是关键——body 作为 flex 子项默认
-   min-height:auto 会被消息内容撑高，把底部输入区挤出视口。 */
+/* ==========================================================================
+   全局块存在的**唯一**理由：Element Plus 的内部节点（.el-collapse-item__* /
+   .el-alert__* / .el-badge__content / tooltip popper）由 EP 自己的组件渲染，
+   不带本组件的 scoped data-v —— scoped 规则（含 :deep）够不到，只能全局类选择器。
+   本组件自己写的类名（.aa-*）一律留在上面的 scoped 块里，不要往这里搬。
+
+   2026-09-30 接共享壳时同步清理（规格 §4.2）：
+   - 删 `.el-drawer.ai-assist-drawer` 那 2 条：抽屉容器不存在了。满高弹性布局
+     （原靠 `.el-drawer__body` 的 flex + min-height:0）现在由壳的 .aip-body /
+     .aip-main 承担，弹窗不需要满高。
+   - 删与 scoped **逐字节重复**的 16 条（会话历史面板 6 + 生成进度 4 +
+     生成节点 5 + .aa-think-label 1）：两份一模一样 = 改一处漏一处的典型来源。
+   - 删 3 条死代码 .aa-gen-node / .aa-gen-node-head / .aa-gen-node-arrow
+     （规格 §5.6）。
+   - `.ai-assist-drawer` 前缀**整体去掉**，不再靠抽屉祖先选择器定位。为什么不给壳
+     加一个同名 class 顶上（这是被问到过的备选，做法与理由记在这里）：
+     ① 壳是 A/B 共用的，挂 `ai-assist-drawer` 这种 B 专属名会让 A 也背上它，语义错；
+     ② el-dialog 是 teleport 到 body 的组件，宿主在 <ai-panel-shell> 上写 class
+        能不能落到 .el-overlay 上取决于 EP 的 attrs 继承细节，脆且没人测；
+     ③ 下面这些规则要够的全是 EP 内部节点，后代类名（.aa-thinking / .aa-err /
+        .aa-hist-badge）在仓库里**只有 B 在用**，限定祖先本来就没收窄任何东西。
+        真正起隔离作用的是 `aa-` 前缀，不是祖先。
+   ========================================================================== */
+
 /* 历史图标：有未读新结果时红色脉冲（与工具栏 AI 助手按钮同款提醒） */
 @keyframes aa-btn-alert {
   0%, 100% {
@@ -1690,16 +1750,16 @@ function formatOutput(out: string): string {
     background-color: var(--el-color-danger-light-9);
   }
 }
-.ai-assist-drawer .has-notify .aa-icon-btn {
+.has-notify .aa-icon-btn {
   border-color: var(--el-color-danger);
   animation: aa-btn-alert 1.2s infinite ease-in-out;
 }
 /* 角标数字稳定显示，不参与脉冲 */
-.ai-assist-drawer .has-notify .el-badge__content {
+.has-notify .el-badge__content {
   animation: none;
 }
 /* 角标只展示不交互，否则会挡住历史按钮的点击 */
-.ai-assist-drawer .el-badge__content {
+.aa-hist-badge .el-badge__content {
   pointer-events: none;
 }
 /* tooltip popper 挂在 body 下：scoped 限宽无效（曾致长解释横向全屏），
@@ -1722,151 +1782,37 @@ function formatOutput(out: string): string {
 .aa-history-dialog .el-table__body-wrapper {
   overflow-x: hidden;
 }
-.el-drawer.ai-assist-drawer .el-drawer__header {
-  padding: 16px 20px;
-  margin-bottom: 0;
-  border-bottom: 1px solid var(--mp-color-border-light);
-}
-.el-drawer.ai-assist-drawer .el-drawer__body {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-height: 0;
-  height: auto;
-  padding: 0;
-}
 
-/* 会话历史面板 */
-.aa-task-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 4px;
-  margin-bottom: 6px;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 4px;
-  font-size: 13px;
-}
-.aa-task-new .aa-hist-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--el-text-color-regular);
-}
-.aa-hist-id {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-right: 6px;
-}
-.aa-hist-title {
-  color: var(--el-text-color-primary);
-}
-.aa-history-dialog .aa-hist-title {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  line-height: 1.4;
-}
-.aa-hist-hint {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-
-/* 生成进度条与卡顿提示 */
-.aa-gen-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.aa-gen-stage {
-  flex: 1;
-  min-width: 0;
-}
-.aa-gen-bar {
-  margin-top: 6px;
-}
-.aa-gen-stalled {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--el-color-warning);
-}
-
-/* 生成节点列表（每轮思考过程，点击展开） */
-.aa-gen-nodes {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.aa-gen-node {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 4px;
-  overflow: hidden;
-}
-.aa-gen-node-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 8px;
-  cursor: pointer;
-  background: var(--el-fill-color-light);
-}
-.aa-gen-node-note {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-.aa-gen-node-arrow {
-  color: var(--el-text-color-secondary);
-}
-
-.aa-think-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--el-text-color-secondary);
-  margin: 6px 0 2px;
-}
-
-/* 思考过程折叠：去掉白色整块外壳，与蓝卡融为一体（EP 内部节点挂 body，需全局） */
-.ai-assist-drawer .aa-thinking.el-collapse {
+/* 思考过程折叠：去掉白色整块外壳，与蓝卡融为一体（EP 内部节点，需全局） */
+.aa-thinking.el-collapse {
   border-top: none;
   border-bottom: none;
 }
-.ai-assist-drawer .aa-thinking .el-collapse-item__header {
+.aa-thinking .el-collapse-item__header {
   background: transparent;
   border-bottom: none;
   height: 40px;
   font-size: 13px;
   color: var(--mp-color-text-regular);
 }
-.ai-assist-drawer .aa-thinking .el-collapse-item__wrap {
+.aa-thinking .el-collapse-item__wrap {
   background: transparent;
   border-bottom: none;
 }
-.ai-assist-drawer .aa-thinking .el-collapse-item__content {
+.aa-thinking .el-collapse-item__content {
   padding: 4px 0 6px;
 }
 /* 错误提示内部：深红字 + 红图标（配白底浅红边） */
-.ai-assist-drawer .aa-err .el-alert__title {
+.aa-err .el-alert__title {
   color: #b91c1c;
   font-size: 13px;
   line-height: 1.6;
   word-break: break-all;
 }
-.ai-assist-drawer .aa-err .el-alert__description {
+.aa-err .el-alert__description {
   color: #b91c1c;
 }
-.ai-assist-drawer .aa-err .el-alert__icon {
+.aa-err .el-alert__icon {
   color: #dc2626;
 }
 </style>
