@@ -5,14 +5,21 @@
 没有 FK 就没有约束去失败，只能靠测试断言「该没的确实没了」。
 
 原先全仓零 cascade 测试（继承缺口）。本文件按行为断言（行还在不在），
-不断言 SQL 语句顺序或元数据：顺序契约的守护点是 docstring 与行内注释，
-行为断言只验结果对不对。
+不断言 SQL 语句顺序或元数据。级联顺序的书面说明在 cascade.py 的 docstring，
+本文件不重复该契约、也不假装覆盖它。
 
-已用变异测试核实本文件能抓住：整段 assets 级联删除被删（FAIL）、
-project_id 过滤被误删成全表删（FAIL）。抓不住的是「assets 与 api_examples
-两段删除被调换先后」——因为零外键下两段都是独立 DELETE，最终行集完全相同，
-只有中间态的悬空引用差别，而中间态在提交后不可观测。该维度的守护点是
-cascade.py 的 docstring（顺序契约的书面表达），不是这里的断言。
+变异测试实测（改坏代码看是否变红）：
+- 整段 delete(Asset) 被删                      → FAIL（能抓）
+- project_id 过滤被误删成全表删                 → FAIL（能抓）
+- assets 与 api_examples 两段删除调换先后        → 仍全绿，**行集断言层抓不住**：
+  零外键下两段独立 DELETE 的谓词互不引用，最终行集与先后无关。SQL 的发出
+  顺序本身可观测（before_cursor_execute 收集语句序列可让调换变红），但那会
+  锁实现细节而非行为，本任务选择不锁 —— 是取舍，不是测不了。
+- 删掉 if not project_ids 早退守卫              → 仍全绿，SQLAlchemy 2.0 把
+  IN () 展开为恒假表达式。下方空列表用例是**意图记录**（保留守卫这一约定），
+  不是变异检测意义上的不变量守卫。
+
+据上一条，顺序维度的唯一书面真源是 cascade.py 的 docstring。
 """
 
 from __future__ import annotations
@@ -74,7 +81,12 @@ async def test_cascade_delete_projects_removes_assets(session):
 
 @pytest.mark.asyncio
 async def test_cascade_delete_projects_empty_list_is_noop(session):
-    """空 project_ids 不得误删任何资源（批量删除接口的边界）。"""
+    """空 project_ids 不得误删任何资源。
+
+    意图记录，非变异守卫：把 `if not project_ids: return` 整段删掉本用例仍绿
+    （SQLAlchemy 2.0 把 IN () 展开为恒假表达式）。留着是为了把「空入参是
+    no-op」写进代码，使后来者不必去读 `IN ()` 的方言展开。
+    """
     _, p1, p2 = await _setup(session)
     session.add_all([_asset(p1.id, "a1"), _asset(p2.id, "a2")])
     await session.commit()

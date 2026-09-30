@@ -25,8 +25,10 @@ async def cascade_delete_projects(
 
     删除顺序（子表在前，避免残留引用）：
     assets → api_examples → apis → directories → project_members → audit_logs → projects
-    assets 必须在 api_examples 之前：example.asset_refs 是指向资源 id 的派生列，
-    反过来删就会给已删的 example 留一条指向空资源的悬空引用（无外键兜底）。
+    其中 assets 与 api_examples 两段彼此独立：无外键互引、谓词互不引用，
+    最终行集与先后无关，此处顺序只是阅读一致性（父表排在被引用子表之后），
+    不承载功能约束。若将来引入跨表校验（如删除前检查是否仍被引用），
+    需重新评估该顺序。
     request_logs 不带外键、不级联，保留原行为（project_id 留空指向已删项目）。
     """
     if not project_ids:
@@ -40,7 +42,7 @@ async def cascade_delete_projects(
             )
         ).all()
     ]
-    # 见 docstring：assets 必须在 api_examples 之前删
+    # 见 docstring：此顺序仅为阅读一致性，非功能约束
     await session.execute(
         delete(Asset).where(Asset.project_id.in_(project_ids))
     )
