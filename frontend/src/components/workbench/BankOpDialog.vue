@@ -86,53 +86,65 @@
               <span class="cc-type">SQL</span>
               <span class="cc-sep">·</span>
               <!--
-                超时 / 行数上限：原本在下方表单里（两行、各带标签），
-                现在收进头部替代信息量很低的「N 行」。纯文本展示，点击才编辑 ——
-                头部空间有限，常驻输入框会和操作区抢地方。
+                超时 / 行数上限：原本在下方表单里（两行、各带标签），现在收进
+                头部替代信息量很低的「N 行」。
+
+                行内就地编辑：默认纯文本，点击原地换成输入框，失焦/回车确认、
+                Esc 取消。不用 popover（浮层会遮住下方编辑器、还得再点一次才能
+                关闭），也不用 el-input-number 的上下加减控件（头部空间窄，
+                加减按钮挤掉数值；且它 type=number 时浏览器还会自带 spinner）。
+                用普通 text input + inputmode=numeric，无任何附加控件。
               -->
-              <el-popover
-                v-model:visible="popTimeout"
-                trigger="click"
-                placement="bottom"
-                :width="180"
-                popper-class="op-card-popper"
+              <span
+                class="cc-knob"
+                :class="{ 'is-readonly': readonly, 'is-editing': editingKnob === 'timeout' }"
+                role="button"
+                :tabindex="readonly ? -1 : 0"
+                @click="startEditKnob('timeout')"
+                @keydown.enter.prevent="startEditKnob('timeout')"
               >
-                <template #reference>
-                  <button type="button" class="cc-knob" :class="{ 'is-readonly': readonly }">
-                    超时 <b>{{ opForm.timeout_ms }}</b> ms
-                  </button>
+                <template v-if="editingKnob === 'timeout'">
+                  <input
+                    ref="knobInputEl"
+                    v-model="knobDraft"
+                    class="cc-knob-input"
+                    type="text"
+                    inputmode="numeric"
+                    aria-label="超时(ms)"
+                    @click.stop
+                    @blur="commitKnob('timeout', 100, 30000)"
+                    @keydown.enter.prevent.stop="commitKnob('timeout', 100, 30000)"
+                    @keydown.esc.prevent.stop="cancelKnob"
+                  >
+                  <span class="cc-knob-unit">ms</span>
                 </template>
-                <div class="op-knob-row">
-                  <span class="op-knob-label">超时(ms)</span>
-                  <el-input-number
-                    v-model="opForm.timeout_ms"
-                    :min="100" :max="30000" :step="500" :disabled="readonly"
-                    size="small" controls-position="right"
-                  />
-                </div>
-              </el-popover>
-              <el-popover
+                <template v-else>超时 <b>{{ opForm.timeout_ms }}</b> ms</template>
+              </span>
+              <span
                 v-if="opForm.op_type === 'db_query'"
-                v-model:visible="popMaxRows"
-                trigger="click"
-                placement="bottom"
-                :width="180"
-                popper-class="op-card-popper"
+                class="cc-knob"
+                :class="{ 'is-readonly': readonly, 'is-editing': editingKnob === 'maxRows' }"
+                role="button"
+                :tabindex="readonly ? -1 : 0"
+                @click="startEditKnob('maxRows')"
+                @keydown.enter.prevent="startEditKnob('maxRows')"
               >
-                <template #reference>
-                  <button type="button" class="cc-knob" :class="{ 'is-readonly': readonly }">
-                    行上限 <b>{{ opForm.max_rows }}</b>
-                  </button>
+                <template v-if="editingKnob === 'maxRows'">
+                  <input
+                    ref="knobInputEl"
+                    v-model="knobDraft"
+                    class="cc-knob-input"
+                    type="text"
+                    inputmode="numeric"
+                    aria-label="行数上限"
+                    @click.stop
+                    @blur="commitKnob('maxRows', 1, 1000)"
+                    @keydown.enter.prevent.stop="commitKnob('maxRows', 1, 1000)"
+                    @keydown.esc.prevent.stop="cancelKnob"
+                  >
                 </template>
-                <div class="op-knob-row">
-                  <span class="op-knob-label">行数上限</span>
-                  <el-input-number
-                    v-model="opForm.max_rows"
-                    :min="1" :max="1000" :disabled="readonly"
-                    size="small" controls-position="right"
-                  />
-                </div>
-              </el-popover>
+                <template v-else>行上限 <b>{{ opForm.max_rows }}</b></template>
+              </span>
               <el-tag v-if="opForm.is_write" size="small" type="danger" effect="dark">写入</el-tag>
             </template>
             <template #actions>
@@ -1300,17 +1312,46 @@ function lineCount(text: string | null | undefined): number {
 }
 
 /**
- * SQL 卡片头部「超时」「行数上限」两个 popover 的开合状态。
+ * 头部「超时」「行数上限」的**行内就地编辑**状态。
  *
- * 用 v-model:visible 而不是 trigger="click" 自动开关，是为了能在这两个之间
- * 互斥：点开「超时」时若「行数上限」正开着，先关掉它，避免两个浮层叠在一起。
- * Element Plus 的 trigger 模式不给手动控制开合的口子。
+ * 不用 el-popover：浮层会盖住下方编辑器要点的地方，而且点开后还得再点别处
+ * 才能收起，多一次操作。改成点击原地把文本换成输入框。
+ *
+ * 只在 commit 时才写回 opForm —— 编辑期间改动的是草稿 knobDraft，
+ * 所以 Esc 取消天然干净（草稿丢弃、原值没被动过），不用额外回滚逻辑。
  */
-const popTimeout = ref(false)
-const popMaxRows = ref(false)
-watch([popTimeout, popMaxRows], ([a, b]) => {
-  if (a && b) popMaxRows.value = false
-})
+type KnobKey = 'timeout' | 'maxRows'
+const editingKnob = ref<KnobKey | null>(null)
+const knobDraft = ref('')
+const knobInputEl = ref<HTMLInputElement | null>(null)
+
+function startEditKnob(k: KnobKey) {
+  if (props.readonly) return
+  editingKnob.value = k
+  // 注意 opForm 是 computed（模板里能直接写 opForm.timeout_ms 是模板自动解包），
+  // 脚本里必须走 opForm.value.x —— 写成 opForm.timeout_ms.value 会被当成
+  // Ref 再取一次 .value，TS 直接报「timeout_ms 不存在于 Ref 上」。
+  knobDraft.value = String(k === 'timeout' ? opForm.value.timeout_ms : opForm.value.max_rows)
+  // 输入框是刚渲染出来的，要等 DOM 落位才能 select（否则全选会先于聚焦丢失）
+  nextTick(() => knobInputEl.value?.select())
+}
+
+/** 提交并收起。非数字输入直接放弃（保留原值），越界则夹到 [min, max]。 */
+function commitKnob(k: KnobKey, min: number, max: number) {
+  // 失焦与回车会连着触发两次，第二次靠这个判断短路（此时 editingKnob 已是 null）
+  if (editingKnob.value !== k) return
+  const n = Number(knobDraft.value.trim())
+  if (Number.isFinite(n)) {
+    const v = Math.min(max, Math.max(min, Math.round(n)))
+    if (k === 'timeout') opForm.value.timeout_ms = v
+    else opForm.value.max_rows = v
+  }
+  editingKnob.value = null
+}
+
+function cancelKnob() {
+  editingKnob.value = null
+}
 
 // ---- 预览区折叠态（按项目隔离记 localStorage，重载后保持） ----
 const previewKey = computed(() => `mp:opPreviewCollapsed:${props.projectId || 0}`)
@@ -2714,15 +2755,14 @@ watch(() => opForm.value.op_type, (type, old) => {
   color: #9ca3af;
 }
 
-/* 头部可点数值（超时 / 行数上限）。用 button 而不是纯 span：
-   span 不可聚焦、键盘 tab 不到，也拿不到 el-popover 的 reference 语义。
-   视觉上仍按纯文本呈现（去掉边框/背景），点击才在浮层里编辑。 */
+/* 头部可点数值（超时 / 行数上限）：默认纯文本，点击原地换输入框。
+   用 span + role=button 而不是 button —— 编辑态里要放一个原生 input，
+   嵌进 button 点击会冒泡、且 input 在 button 里语义上不合法。 */
 .cc-knob {
-  appearance: none;
-  border: 0;
-  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   padding: 1px 4px;
-  margin: 0;
   border-radius: 4px;
   font-size: 12px;
   line-height: 18px;
@@ -2739,7 +2779,12 @@ watch(() => opForm.value.op_type, (type, old) => {
   background: rgba(255, 255, 255, 0.08);
   color: #d4d4d4;
 }
-/* 只读态：仍可点开看数值（浮层里的输入框是 disabled），但不给「可改」的暗示 */
+/* 编辑态：光标变文本，且不再叠 hover 底色（会和输入框自身边框混在一起） */
+.cc-knob.is-editing {
+  cursor: text;
+  background: transparent;
+  color: #d4d4d4;
+}
 .cc-knob.is-readonly {
   cursor: default;
 }
@@ -2748,24 +2793,40 @@ watch(() => opForm.value.op_type, (type, old) => {
   color: #9ca3af;
 }
 .cc-knob:focus-visible {
-  outline: 2px solid #409eff;
+  outline: 2px solid #8a8a8a;
   outline-offset: 1px;
 }
 
-/* popover 内一行：标签 + 数字输入框 */
-.op-knob-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+/* 行内编辑用的输入框。
+   深色卡上不能用 Element Plus 默认白底（刺眼），也不要上下加减控件 —— 所以
+   type 用 text 而不是 number：number 会带来浏览器原生 spinner。宽度按
+   「5 位数（超时上限 30000）」定，右对齐便于扫读位数。 */
+.cc-knob-input {
+  width: 54px;
+  padding: 0 4px;
+  border: 1px solid #8a8a8a;
+  border-radius: 3px;
+  background: #1a1a1a;
+  color: #e8e8e8;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 17px;
+  text-align: right;
+  outline: none;
+  -moz-appearance: textfield;
 }
-.op-knob-label {
-  font-size: 13px;
-  color: var(--mp-color-text-regular, #606266);
-  white-space: nowrap;
+.cc-knob-input:focus {
+  border-color: #b0b0b0;
 }
-.op-knob-row :deep(.el-input-number) {
-  flex: 1;
-  min-width: 0;
+/* 兜底：万一将来有人改成 type=number，把原生 spinner 也去掉 */
+.cc-knob-input::-webkit-outer-spin-button,
+.cc-knob-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.cc-knob-unit {
+  color: #9ca3af;
+  font-size: 12px;
 }
 .cc-btn {
   color: #d4d4d4;
@@ -2773,32 +2834,33 @@ watch(() => opForm.value.op_type, (type, old) => {
 
 /*
  * 试运行按钮：深色卡上的中性主操作样式。
+ *
  * 刻意不用 Element Plus 的 primary（蓝）——那一块蓝在 #1e1e1e 上格外跳；
  * 也不用 plain（浅蓝底 + 浅天蓝字，实测对比度仅 1.37:1，读不出来）。
- * 这里只靠「有边框 + 亮文字 + 极淡底」表达主次，不引入色相：
- *   #d4d4d4 文字 vs #1e1e1e 底 ≈ 11.4:1，远超 WCAG AA 的 4.5:1。
- * 与旁边 .cc-btn（link、无边框无底）的差别就是「主 vs 辅」。
+ * 按需求也不要边框，于是只剩「更亮 + hover 才出底色」两条线索表达主次：
+ *   常态  #ffffff vs #1e1e1e = 16.67:1；旁边 .cc-btn 是 #d4d4d4（11.25:1），
+ *          亮度差一档，在一排图标里能看出主辅。
+ *   hover 加一层 rgba(255,255,255,.12) 底 —— 辅助按钮 hover 只变色不换底，
+ *          这个「手感」差异比单纯调亮更容易被注意到。
+ *
+ * border 写 transparent 而不是 0：el-button 默认 1px 边框，直接删会让本按钮
+ * 比旁边的 link 按钮窄 2px，视觉上错位；transparent 占住盒子但不画线。
  */
 .op-code-card :deep(.cc-run.el-button) {
-  color: #e8e8e8;
-  background: rgba(255, 255, 255, 0.08);
-  /* 边框选 #8a8a8a（对卡片底 4.83:1）而不是更暗的 #5a5a5a（仅 2.42:1）：
-     边框是「这是可点的按钮」的主要视觉线索，太暗等于没画。 */
-  border: 1px solid #8a8a8a;
+  color: #ffffff;
+  background: transparent;
+  border: 1px solid transparent;
 }
 .op-code-card :deep(.cc-run.el-button:hover:not(.is-disabled)) {
   color: #ffffff;
-  background: rgba(255, 255, 255, 0.16);
-  border-color: #b0b0b0;
+  background: rgba(255, 255, 255, 0.12);
 }
 .op-code-card :deep(.cc-run.el-button:active:not(.is-disabled)) {
-  background: rgba(255, 255, 255, 0.22);
-  border-color: #c8c8c8;
+  background: rgba(255, 255, 255, 0.2);
 }
 .op-code-card :deep(.cc-run.el-button.is-disabled) {
   color: #6b6b6b;
   background: transparent;
-  border-color: #3e3e3e;
 }
 .op-code-card :deep(.cc-run.el-button:focus-visible) {
   outline: 2px solid #8a8a8a;
