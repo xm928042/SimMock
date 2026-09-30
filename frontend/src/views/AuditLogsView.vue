@@ -88,10 +88,9 @@
             </div>
           </template>
         </el-table-column>
-        <!-- 行号列 64px：.cell 左右 padding 占 24px，44px 时内容区只剩 20px，
-             3 位数（26.4px）起逐字换行；后端 page_size 上限 200，序号必然到 3 位。
-             详见 UserManagementView 主表 # 列注释。 -->
-        <el-table-column type="index" label="#" width="64" />
+        <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
+             列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
+        <el-table-column type="index" label="#" width="96" :index="rowIndex" />
         <el-table-column label="操作人" width="110">
           <template #default="{ row }">
             <span class="audit-user">{{ row.username }}</span>
@@ -175,6 +174,7 @@ import { fetchAllAuditLogs, exportAuditLogs, cleanExpiredAudits, restoreAuditLog
 import { listProjects, type Project } from '@/api/projects'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { formatTime } from '@/utils/datetime'
+import { makeRowIndex } from '@/utils/rowIndex'
 
 const logs = ref<AuditLogEntry[]>([])
 const projects = ref<Project[]>([])
@@ -182,6 +182,12 @@ const loading = ref(false)
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
+
+/** # 列行号：把 el-table 的页内下标换算成跨页连续的全局行号 */
+const rowIndex = makeRowIndex(
+  () => page.value,
+  () => pageSize.value,
+)
 const filters = reactive<{
   resource_type: string | undefined
   action: string | undefined

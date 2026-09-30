@@ -121,10 +121,9 @@
       @selection-change="onSelectionChange"
     >
       <el-table-column type="selection" width="44" :selectable="() => true" :reserve-selection="true" />
-      <!-- 行号列 64px：.cell 左右 padding 占 24px，44px 时内容区只剩 20px，
-           3 位数（26.4px）起逐字换行；后端 page_size 上限 200，序号必然到 3 位。
-           详见 UserManagementView 主表 # 列注释。 -->
-      <el-table-column type="index" label="#" width="64" />
+      <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
+           列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
+      <el-table-column type="index" label="#" width="96" :index="rowIndex" />
       <el-table-column prop="request_method" label="方法" width="76">
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
@@ -216,9 +215,9 @@
     <!-- 已选清单：点“已选 N 条”查看，可逐个取消勾选 -->
     <el-dialog v-model="selectedVisible" title="已选日志" width="920px">
       <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
-        <!-- 行号列 64px：同本文件上方主表，.cell padding 会让 3 位序号换行。
-             此表不分页，行数 = 选中数，无上界，同样按 4 位数留宽。 -->
-        <el-table-column type="index" label="#" width="64" />
+        <!-- 行号列：本表不分页，页内下标即全局行号，无需 :index。
+             列宽 96px 理由见本文件上方主表。 -->
+        <el-table-column type="index" label="#" width="96" />
         <el-table-column prop="request_method" label="方法" width="76" />
         <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip>
           <template #default="{ row }">
@@ -269,6 +268,7 @@ import {
 } from '@/api/logs'
 import LogDetailDrawer from '@/components/workbench/LogDetailDrawer.vue'
 import { formatTime } from '@/utils/datetime'
+import { makeRowIndex } from '@/utils/rowIndex'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 
@@ -298,6 +298,12 @@ const loading = ref(false)
 const detail = ref<LogDetail | null>(null)
 const detailOpen = ref(false)
 const filterExpanded = ref(false)
+
+/** # 列行号：把 el-table 的页内下标换算成跨页连续的全局行号（本表分页状态在 filter 上） */
+const rowIndex = makeRowIndex(
+  () => filter.page,
+  () => filter.page_size,
+)
 
 /** REQ-024：从 URL 恢复筛选（分享链接可复现） */
 function restoreFromQuery() {

@@ -165,9 +165,9 @@
         </div>
 
         <el-table :data="pagedMembers" stripe empty-text="暂无成员">
-          <!-- 行号列 64px：.cell 左右 padding 占 24px，44px 时内容区只剩 20px，
-               3 位数（26.4px）起逐字换行。详见 UserManagementView 主表 # 列注释。 -->
-          <el-table-column type="index" label="#" width="64" />
+          <!-- 行号列：用 makeRowIndex 让分页下的行号跨页连续（否则每页从 1 重来）。
+               列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
+          <el-table-column type="index" label="#" width="96" :index="rowIndex" />
           <el-table-column prop="username" label="用户名" min-width="120" />
           <el-table-column prop="display_name" label="姓名" min-width="100">
             <template #default="{ row }">
@@ -570,6 +570,7 @@ import {
 import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatTime } from '@/utils/datetime'
+import { makeRowIndex } from '@/utils/rowIndex'
 import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
@@ -605,6 +606,11 @@ const pagedMembers = computed(() => {
   const start = (memberPage.value - 1) * memberPageSize.value
   return members.value.slice(start, start + memberPageSize.value)
 })
+/** # 列行号：把 el-table 的页内下标换算成跨页连续的全局行号 */
+const rowIndex = makeRowIndex(
+  () => memberPage.value,
+  () => memberPageSize.value,
+)
 /** 切换每页条数后从第一页看 */
 function onMemberSizeChange() {
   memberPage.value = 1
