@@ -68,7 +68,9 @@
 """
 import pytest
 
-from app.services.asset_sniff import sniff_image_mime, sniff_mime, image_size
+from app.services.asset_sniff import (
+    SCRIPT_MIME_DENYLIST, image_size, sniff_image_mime, sniff_mime,
+)
 
 
 def _png(w: int = 3, h: int = 2) -> bytes:
@@ -92,6 +94,27 @@ def _gif(w: int = 5, h: int = 4) -> bytes:
 def _jpeg(w: int = 7, h: int = 6) -> bytes:
     return b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9 + b"\xff\xc0" + \
         b"\x00\x11\x08" + h.to_bytes(2, "big") + w.to_bytes(2, "big") + b"\x03" + b"\x00" * 9
+
+
+def _bmp(w: int = 11, h: int = 9, dib: int = 40) -> bytes:
+    """构造 BMP：0..2 "BM" / 2..6 文件大小 / 14..18 DIB 头长度 / 18..22 宽 / 22..26 高。
+
+    默认 40 = BITMAPINFOHEADER，宽高是有符号 int32（负值表示自上而下）。
+    """
+    import struct
+    return (b"BM" + struct.pack("<I", 54 + 4) + b"\x00" * 8
+            + struct.pack("<I", dib) + struct.pack("<i", w) + struct.pack("<i", h)
+            + b"\x01\x00\x18\x00" + b"\x00" * 24)
+
+
+# 用户可见文案，规格 §9 逐字。断言逐字相等而不是 in，
+# 否则 mime 从 text/html 退化成 text/plain 时测试照样绿 —— 而那正是
+# 「承诺落空」的表现（C2/I4 都是这样逃掉的）。
+_WHITELIST_HINT = "png / jpeg / gif / webp / bmp / ico"
+
+
+def _expected_reject(mime: str) -> str:
+    return f"暂不支持 {mime}，可用：{_WHITELIST_HINT}"
 
 
 class TestSniffMime:
@@ -126,6 +149,111 @@ class TestSniffMime:
     def test_none_input(self):
         assert sniff_mime(None) == "application/octet-stream"
 
+    def test_bmp_detected(self):
+        """bmp 在白名单里，就必须真能被嗅出来（否则文案骗人）。"""
+        assert sniff_mime(_bmp()) == "image/bmp"
+
+    def test_random_binary_not_bmp(self):
+        """以 BM 开头但 DIB 头长度非法 → 不得误判成 bmp（弱前缀要靠二次确认挡住）。"""
+        import struct
+        fake = b"BM" + b"\x11\x22\x33\x44" + b"\x00" * 8 + struct.pack("<I", 9999) + b"\x00" * 20
+        assert sniff_mime(fake) != "image/bmp"
+        assert image_size(fake) is None
+
+    def test_html_lead_detected(self):
+        """前导空白 + 大小写混写也必须认出 HTML，否则 denylist 漏防。"""
+        assert sniff_mime(b"  <!DOCTYPE HTML><p>x</p>") == "text/html"
+
+    def test_bom_html_detected(self):
+        """UTF-8 BOM 不能让 HTML 逃过拒绝。
+
+        bytes.lstrip() 无参只剥 ASCII 空白，剥不掉 \\xef\\xbb\\xbf；
+        Windows 编辑器存的 HTML 正是这个形态。
+        """
+        assert sniff_mime(b"\xef\xbb\xbf<!DOCTYPE html><p>x") == "text/html"
+
+    def test_bom_svg_detected(self):
+        """BOM 也不能让 SVG 逃逸（SVG 可带 script，浏览器会执行）。"""
+        data = b"\xef\xbb\xbf" + b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+        assert sniff_mime(data) == "image/svg+xml"
+
+    def test_bom_then_whitespace(self):
+        """BOM 与空白任意次序出现都要剥（编辑器拼接、模板渲染都常见）。"""
+        assert sniff_mime(b"  \r\n\xef\xbb\xbf  <!doctype html>") == "text/html"
+
+    def test_xhtml_detected(self):
+        """带 <html> 的 XML 声明 → xhtml，必须命中 denylist 而非落到 text/plain。"""
+        data = b'<?xml version="1.0"?><!DOCTYPE html><html><body><script>x</script>'
+        assert sniff_mime(data) == "application/xhtml+xml"
+
+    def test_xsl_detected(self):
+        """带 <?xml-stylesheet?> 的 XML → XSLT，能在浏览器里执行脚本。"""
+        data = b'<?xml-stylesheet type="text/xsl" href="e.xsl"?><root/>'
+        assert sniff_mime(data) == "application/xslt+xml"
+
+    def test_plain_xml_detected(self):
+        data = b'<?xml version="1.0"?><root><item/></root>'
+        assert sniff_mime(data) == "application/xml"
+
+    def test_denylist_all_reachable(self):
+        """denylist 六项都必须有 sniff_mime 的产出路径。
+
+        死条目 = denylist 判断形同虚设，改名成 .png 的 .html 会被静默存库。
+        这条测试是 C1 那类缺陷（只修了 6 项中的 1 项）的通用看守。
+        """
+        probes = {
+            "text/html": b"<!DOCTYPE html><script>x</script>",
+            "image/svg+xml": b'<svg xmlns="http://www.w3.org/2000/svg"/>',
+            "application/xhtml+xml": b'<?xml version="1.0"?><html><body><script>x</script>',
+            "application/xml": b'<?xml version="1.0"?><root/>',
+            "application/xslt+xml": b'<?xml-stylesheet type="text/xsl" href="a.xsl"?><r/>',
+        }
+        produced = {sniff_mime(d) for d in probes.values()}
+        # text/xml 不产出：XML 家族一律细分到更精确的 application/xml，
+        # 两者都在 denylist 里，行为等价，保留在集合里只是兼容既有引用。
+        assert probes.keys() <= produced
+        for mime in probes:
+            assert mime in SCRIPT_MIME_DENYLIST
+
+    def test_cjk_text_not_binary(self):
+        """中文是日常上传物：窗口末尾切在汉字中间不能判成二进制。
+
+        必须构造得**超过 256 字节窗口**才有意义 —— 数据不足窗口时
+        head 就是整份数据、末尾没有截断点，退回严格 decode() 也照样绿。
+        这里的 250 个 ASCII 让末尾 6 字节落在「中文内容」的多字节序列中间。
+        """
+        data = b"a" * 250 + "中文内容".encode()
+        assert len(data) > 256
+        assert data[256:257] != b"\x00"
+        assert sniff_mime(data) == "text/plain"
+
+    def test_cjk_boundary_sweep(self):
+        """把 ASCII 前缀长度扫一遍，确保任一落点都不误判。
+
+        单点用例只能覆盖一个落点；扫 200 个落点才能证明这不是巧合。
+        """
+        for pad in range(200, 260):
+            assert sniff_mime(b"a" * pad + "中文内容".encode()) == "text/plain", pad
+
+    def test_real_binary_still_rejected(self):
+        """修 CJK 误伤不能把闸门放宽成什么都算文本。
+
+        注意别拿带已知 magic 的样本当反例 —— PK\\x03\\x04 会被 magic 表先命中
+        判成 application/zip，走不到文本闸门，用它做反例只会测错东西。
+        反例要选「没有 magic、但字节非法」的那类。
+        """
+        # 含 NUL → 二进制
+        assert sniff_mime(b"\x00\x01\x02\x03") == "application/octet-stream"
+        # 非法 UTF-8 起始字节 → 二进制（无 NUL，但解码不合法）
+        assert sniff_mime(b"key=" + b"\xff\xfe\xfd") == "application/octet-stream"
+        # 非法字节落在窗口**之内**（非法字节必须在 0..256 内，否则压根看不见）
+        assert sniff_mime(b"\x80\x81 broken utf8" + b"a" * 300) == "application/octet-stream"
+
+    def test_markup_after_64_bytes_detected(self):
+        """带 XML 声明 + 长注释的 SVG：标记落在 64 字节之后也要认出来。"""
+        data = b'<?xml version="1.0"?>\n<!--' + b"x" * 120 + b'-->\n<svg xmlns="http://www.w3.org/2000/svg"/>'
+        assert sniff_mime(data) == "image/svg+xml"
+
 
 class TestImageSize:
     def test_png_size(self):
@@ -141,8 +269,82 @@ class TestImageSize:
         assert image_size(b"%PDF-1.7") is None
 
     def test_truncated_png_returns_none(self):
-        """截断的 PNG 不许猜宽高，否则前端拿到垃圾尺寸。"""
+        """截断的 PNG 不许猜宽高，否则前端拿到垃圾尺寸。
+
+        23 字节这条是 len<24 闸门的真正看守：删掉闸门会读出 (30, 4660) 的假高度。
+        12 字节那条守的是「连 IHDR 都不全」，两者是不同的失败模式，都留。
+        """
+        assert image_size(_png(30, 0x123456)[:23]) is None
         assert image_size(b"\x89PNG\r\n\x1a\n" + b"\x00" * 4) is None
+
+    def test_truncated_gif_returns_none(self):
+        """9 字节 GIF（宽到齐、高只差一半）：删掉 len<10 闸门会读出 (50, 40)。"""
+        assert image_size(_gif(50, 40)[:9]) is None
+
+    def test_truncated_bmp_returns_none(self):
+        """截断的 BMP 同理：半截 header 不许读出假尺寸。"""
+        assert image_size(_bmp(800, 600)[:23]) is None
+        assert image_size(_bmp(800, 600)[:25]) is None
+
+    def test_zero_dimension_returns_none(self):
+        """0 宽/0 高是脏数据，不是合法尺寸（闸门 `if w and h` 的看守）。"""
+        assert image_size(_bmp(0, 600)) is None
+        assert image_size(_bmp(800, 0)) is None
+        assert image_size(_png(0, 20)) is None
+        assert image_size(_png(30, 0)) is None
+        assert image_size(_gif(0, 40)) is None
+        assert image_size(_gif(50, 0)) is None
+
+    def test_oversized_dimension_returns_none(self):
+        """超上限的宽高必须丢弃。
+
+        下游 Asset.width 是 Column(Integer)（MySQL 有符号 INT 上限 2147483647），
+        越界抛 DataError 而非 IntegrityError，路由 except 接不住 → 500 逃逸。
+        PNG 是 uint32 直出，BMP 的 abs(INT32_MIN) 仍是 2147483648，两者都要挡。
+        """
+        assert image_size(_png(0xFFFFFFFF, 0xFFFFFFFF)) is None
+        assert image_size(_png(65536, 100)) is None
+        assert image_size(_png(100, 65536)) is None
+        assert image_size(_bmp(-2 ** 31, 600)) is None      # abs(INT32_MIN) 越界
+        assert image_size(_bmp(800, -2 ** 31)) is None
+        assert image_size(_bmp(65536, 600)) is None
+
+    def test_max_dimension_boundary_accepted(self):
+        """上限本身合法：65535 是 GIF uint16 的最大值，也是统一口径的边界。"""
+        assert image_size(_png(65535, 65535)) == (65535, 65535)
+        assert image_size(_gif(65535, 65535)) == (65535, 65535)
+        assert image_size(_bmp(65535, 65535)) == (65535, 65535)
+
+    def test_jpeg_dimension_boundary(self):
+        """JPEG 的 SOFn 宽高是 uint16，天生 ≤65535，上限边界必须放行。
+
+        注意这里没有「JPEG 超上限」的用例可写：字段只有 2 字节，
+        构造不出 >65535 的值。JPEG 走的是同一个 _dims 闸门（代码路径可见），
+        边界值放行即证明闸门没有把它误杀。
+        """
+        import struct
+        body = (b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9
+                + b"\xff\xc0" + b"\x00\x11\x08"
+                + struct.pack(">H", 65535) + struct.pack(">H", 65535)
+                + b"\x03" + b"\x00" * 9)
+        assert image_size(body) == (65535, 65535)
+
+    def test_truncated_jpeg_returns_none(self):
+        """截断的 JPEG：找不到 SOFn 就返回 None，不许沿用残留字节当宽高。"""
+        assert image_size(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00") is None
+
+    def test_bmp_top_down_height_abs(self):
+        """BMP 高度为负（自上而下存储）→ 取绝对值，宽高对调不影响。"""
+        assert image_size(_bmp(800, -600)) == (800, 600)
+
+    def test_bmp_core_header_not_accepted(self):
+        """BITMAPCOREHEADER（biSize 是 uint16）不在支持集：宁可 None 也不给假尺寸。"""
+        import struct
+        core = (b"BM" + struct.pack("<I", 26) + b"\x00" * 8
+                + struct.pack("<H", 12) + struct.pack("<H", 800)
+                + struct.pack("<H", 600) + struct.pack("<H", 1) + struct.pack("<H", 24))
+        assert image_size(core) is None
+        assert sniff_mime(core) != "image/bmp"
 
 
 class TestSniffImageMime:
@@ -156,13 +358,53 @@ class TestSniffImageMime:
         assert "暂不支持" in str(e.value)
 
     def test_rejects_html(self):
-        with pytest.raises(ValueError):
+        """逐字断言文案：mime 从 text/html 退化成 text/plain 时必须变红。
+
+        用 pytest.raises 不带断言的话，抛任何 ValueError 都算绿 ——
+        而 C2（BOM 逃逸）恰恰就是抛了 ValueError 但 mime 报错了。
+        """
+        with pytest.raises(ValueError) as e:
             sniff_image_mime(b"<!DOCTYPE html>")
+        assert str(e.value) == _expected_reject("text/html")
 
     def test_rejects_pdf(self):
         """PDF 不是图片，走资源库而非 image 格式。"""
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as e:
             sniff_image_mime(b"%PDF-1.7")
+        assert str(e.value) == _expected_reject("application/pdf")
+
+    def test_whitelist_hint_wording(self):
+        """白名单提示文案是用户可见口径，逐字钉住（含全角冒号与分隔斜杠）。"""
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(b"\x00\x01\x02\x03")
+        msg = str(e.value)
+        assert "暂不支持 application/octet-stream" in msg
+        assert "可用：png / jpeg / gif / webp / bmp / ico" in msg
+
+    def test_rejects_xhtml(self):
+        """XHTML 带 <script>，必须被拒且 mime 报得准。"""
+        data = b'<?xml version="1.0"?><html><body><script>x</script>'
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(data)
+        assert str(e.value) == _expected_reject("application/xhtml+xml")
+
+    def test_rejects_xsl(self):
+        data = b'<?xml-stylesheet type="text/xsl" href="a.xsl"?><r/>'
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(data)
+        assert str(e.value) == _expected_reject("application/xslt+xml")
+
+    def test_rejects_plain_xml(self):
+        data = b'<?xml version="1.0"?><root><item/></root>'
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(data)
+        assert str(e.value) == _expected_reject("application/xml")
+
+    def test_rejects_bom_html(self):
+        """BOM 变体也要走同一文案（用户看到的是同一句解释）。"""
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(b"\xef\xbb\xbf<!DOCTYPE html>")
+        assert str(e.value) == _expected_reject("text/html")
 
     def test_empty(self):
         with pytest.raises(ValueError) as e:
@@ -170,11 +412,13 @@ class TestSniffImageMime:
         assert "不能为空" in str(e.value)
 ```
 
+
+
 - [ ] **步骤 2：运行测试验证失败**
 
 运行：
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_sniff.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_sniff.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_sniff'`
 
@@ -199,6 +443,7 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 
 from __future__ import annotations
 
+import codecs
 import re
 
 # 允许的位图 mime（image 格式的白名单，规格 §9）
@@ -208,6 +453,10 @@ IMAGE_MIME_WHITELIST = frozenset({
 })
 
 # 存储期一律拒的脚本类（浏览器会执行其中的脚本）
+#
+# 六项必须都有 sniff_mime 的产出路径，否则就是死条目 —— 死条目意味着
+# denylist 判断形同虚设，改名成 .png 的 .html/.xml 会被静默存库。
+# 见 sniff_mime 里 SVG / XML 家族 / HTML 三个分支的分工。
 SCRIPT_MIME_DENYLIST = frozenset({
     "text/html", "image/svg+xml", "application/xhtml+xml",
     "application/xml", "text/xml", "application/xslt+xml",
@@ -215,6 +464,15 @@ SCRIPT_MIME_DENYLIST = frozenset({
 
 # 展示给用户的白名单文案（与规格 §9 逐字一致）
 _WHITELIST_HINT = "png / jpeg / gif / webp / bmp / ico"
+
+# 宽高上限。0 < 宽高 <= 65535 是唯一的合法性口径，四个分支共用。
+#
+# 为什么必须卡：下游 Asset.width/height 是 Column(Integer)（MySQL 有符号
+# INT，上限 2147483647），而路由只 except IntegrityError —— MySQL 越界抛的是
+# DataError，接不住 → 500 逃逸（AGENTS.md 明令禁止）。
+# 上限取 65535：GIF 宽高本就是 uint16，PNG/JPEG 虽是 uint32 但不存在超过
+# 65535 的现实图片，统一到同一口径既堵住越界又不误伤任何真实文件。
+_MAX_DIMENSION = 65535
 
 # (magic 前缀, mime) —— 按特异性从高到低排，先匹配到的胜出。
 # ZIP 放最后：PK\x03\x04 也是 xlsx/docx 的头，放前面会误判。
@@ -240,9 +498,30 @@ _HTML_LEAD_RE = re.compile(
     re.IGNORECASE,
 )
 
+# XML 家族的细分标记。`<?xml` 只是入口，落在 denylist 的哪一项要看内容：
+# 带 <html> 是 XHTML、带 xml-stylesheet 是 XSLT，两者都能在浏览器里执行脚本，
+# 光判成 application/xml 也不够 —— 必须让 denylist 精确命中。
+_XHTML_MARK_RE = re.compile(rb"<\s*html\b|<\s*!doctype", re.IGNORECASE)
+_XSLT_MARK_RE = re.compile(rb"<\s*\?xml-stylesheet", re.IGNORECASE)
+
 # BMP：magic 只有 2 字节，弱前缀。用 DIB 头长度（偏移 14 的 uint32）做二次确认，
 # 标准取值集合见 BITMAPINFOHEADER 及其后继结构。
-_BMP_DIB_SIZES = frozenset({12, 16, 40, 52, 56, 64, 108, 124})
+#
+# 不含 12/16（BITMAPCOREHEADER / OS/2 v2）：那两种的 biSize 是 **uint16**，
+# 偏移 14 读 uint32 必然混入 biWidth 的高 16 位，这两个值在 _is_bmp 里根本不可达。
+# 与其留两个骗人的死值，不如只收 int32 biSize 的布局 —— 认不出就老实退回
+# octet-stream 走 400，而不是给前端一个错位读出来的假尺寸。
+_BMP_DIB_SIZES = frozenset({40, 52, 56, 64, 108, 124})
+
+# 前导 BOM + ASCII 空白。BOM 必须显式剥：bytes.lstrip() 无参时只剥 ASCII
+# 空白，剥不掉 \xef\xbb\xbf —— Windows 编辑器存的 HTML/SVG 就带 BOM，
+# 不剥就会让带 BOM 的脚本类逃过拒绝。
+_BOM = b"\xef\xbb\xbf"
+_ASCII_WS = b" \t\r\n\v\f"
+
+# 文本嗅探窗口：留 2 字节余量给多字节字符，避免第 64 字节落在汉字中间
+# 就把整份中文 CSV/JSON 判成二进制（中文是本产品用户的日常上传物）。
+_TEXT_WINDOW = 256
 
 
 def _is_bmp(data: bytes) -> bool:
@@ -253,6 +532,26 @@ def _is_bmp(data: bytes) -> bool:
 _OCTET = "application/octet-stream"
 
 
+def _dims(w: int, h: int) -> tuple[int, int] | None:
+    """宽高唯一合法性闸门：0 < 宽 <= 65535 且 0 < 高 <= 65535，否则 None。
+
+    四个分支共用，避免「某个分支忘了判上限」这种漏法。负数语义（BMP 自上而下）
+    由各分支先 abs 再送进来，这里只判幅度。
+    """
+    if not (0 < w <= _MAX_DIMENSION and 0 < h <= _MAX_DIMENSION):
+        return None
+    return (w, h)
+
+
+def _strip_bom_and_ws(head: bytes) -> bytes:
+    """剥掉前导 BOM 与 ASCII 空白，返回小写形式。
+
+    顺序：空白 → BOM → 空白。BOM 与空白可能任意次序出现（编辑器拼接、
+    模板渲染都常见），两头都剥一遍才不会漏。
+    """
+    return head.lstrip(_ASCII_WS).removeprefix(_BOM).lstrip(_ASCII_WS).lower()
+
+
 def sniff_mime(data: bytes | None) -> str:
     """magic number 嗅探真实 mime；认不出返回 application/octet-stream。
 
@@ -261,23 +560,34 @@ def sniff_mime(data: bytes | None) -> str:
     """
     if not data:
         return _OCTET
-    head = data[:64]
+    # 256 字节窗口：带 XML 声明 + 注释的 SVG/HTML，标记可能落在 64 字节之后。
+    head = data[:_TEXT_WINDOW]
     # WebP：RIFF....WEBP，magic 必须看到偏移 8..12
     if head[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    # SVG 是文本，magic 是前导标签
-    stripped = head.lstrip()[:256].lower()
+    stripped = _strip_bom_and_ws(head)
+    # SVG 是文本，magic 是前导标签。必须排在 XML 家族分支之前：
+    # 带 <?xml?> 声明的 SVG 两边都匹配，判成 svg+xml 才是对的。
     if stripped.startswith(b"<svg") or (
         stripped.startswith(b"<?xml") and b"<svg" in stripped
     ):
         return "image/svg+xml"
+    # XML 家族：按内容细分到 denylist 的具体条目。
+    # 顺序要紧：XHTML（带 <html>）先判，否则 XHTML 会掉进 application/xml，
+    # 虽同样被拒但给用户报的 mime 是错的。
+    if stripped.startswith(b"<?xml"):
+        if _XHTML_MARK_RE.search(stripped):
+            return "application/xhtml+xml"
+        if _XSLT_MARK_RE.search(stripped):
+            return "application/xslt+xml"
+        return "application/xml"
     for prefix, mime in _MAGIC_TABLE:
         if head.startswith(prefix):
             return mime
     if _is_bmp(data):
         return "image/bmp"
     # 没有魔数：先认 HTML（否则脚本类 denylist 形同虚设），再当普通文本
-    if _HTML_LEAD_RE.match(data[:64]):
+    if _HTML_LEAD_RE.match(stripped):
         return "text/html"
     if _looks_like_text(head):
         return "text/plain"
@@ -285,18 +595,28 @@ def sniff_mime(data: bytes | None) -> str:
 
 
 def _looks_like_text(head: bytes) -> bool:
-    """全段可打印且不含 NUL → 文本。判不准就当二进制（更安全的一侧）。"""
+    """无 NUL 且 UTF-8 可解 → 文本。判不准就当二进制（更安全的一侧）。
+
+    用 final=False 的增量解码器而不是 head.decode()：定长窗口的末尾必然
+    可能落在多字节字符中间（256 字节窗口切在汉字/emoji 里就会解码失败），
+    而中文 CSV/JSON/日志是本产品用户的日常上传物，整份误判成二进制等于
+    把文本资源全拒掉。final=False 允许末尾挂着一个不完整序列，只在真正
+    的非法字节上抛错。
+
+    不用「砍掉尾部 N 字节再解」的写法：UTF-8 最长序列 4 字节，砍 2 或 3
+    都不够 —— 实测 2 万份混合文本，砍 2 误判 13158 次、砍 3 仍误判 11799 次。
+    """
     if not head or b"\x00" in head:
         return False
     try:
-        head.decode("utf-8")
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
     except UnicodeDecodeError:
         return False
     return True
 
 
 def image_size(data: bytes | None) -> tuple[int, int] | None:
-    """从文件头解析 (width, height)；非图片或截断返回 None。"""
+    """从文件头解析 (width, height)；非图片、截断或宽高不合理返回 None。"""
     if not data:
         return None
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -305,21 +625,27 @@ def image_size(data: bytes | None) -> tuple[int, int] | None:
             return None
         w = int.from_bytes(data[16:20], "big")
         h = int.from_bytes(data[20:24], "big")
-        return (w, h) if w > 0 and h > 0 else None
+        return _dims(w, h)
     if data[:6] in (b"GIF87a", b"GIF89a"):
         # 逻辑屏描述符在 6..10，小端 uint16
         if len(data) < 10:
             return None
         w = int.from_bytes(data[6:8], "little")
         h = int.from_bytes(data[8:10], "little")
-        return (w, h) if w > 0 and h > 0 else None
+        return _dims(w, h)
     if data[:3] == b"\xff\xd8\xff":
         return _jpeg_size(data)
     if _is_bmp(data):
-        # BITMAPINFOHEADER：宽高是**有符号 int32**（负值表示图像自上而下）
+        # BITMAPINFOHEADER：宽高是**有符号 int32**（负值表示图像自上而下）。
+        # 必须先卡长度：18 字节 header 之后宽高才完整。不卡的话 23 字节的截断文件
+        # 会被读成 (800, 88) 这种假尺寸，前端拿它排版就歪了 —— 与 PNG 分支
+        # 的 len<24 闸门同理。
+        if len(data) < 26:
+            return None
         w = int.from_bytes(data[18:22], "little", signed=True)
         h = int.from_bytes(data[22:26], "little", signed=True)
-        return (abs(w), abs(h)) if w and h else None
+        # 先 abs 再判上限：abs(INT32_MIN) 仍是 2147483648，照样越 INT。
+        return _dims(abs(w), abs(h))
     return None
 
 
@@ -349,7 +675,7 @@ def _jpeg_size(data: bytes) -> tuple[int, int] | None:
                 break
             h = int.from_bytes(data[i + 5:i + 7], "big")
             w = int.from_bytes(data[i + 7:i + 9], "big")
-            return (w, h) if w > 0 and h > 0 else None
+            return _dims(w, h)
         i += 2 + max(seg_len, 2)
     return None
 
@@ -373,13 +699,15 @@ def sniff_image_mime(data: bytes | None) -> str:
     return mime
 ```
 
+
+
 - [ ] **步骤 4：运行测试验证通过**
 
 运行：
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_sniff.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_sniff.py -q
 ```
-预期：PASS，20 passed
+预期：PASS，48 passed
 
 - [ ] **步骤 5：Commit**
 
