@@ -88,7 +88,10 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column type="index" label="#" width="44" />
+        <!-- 行号列 64px：.cell 左右 padding 占 24px，44px 时内容区只剩 20px，
+             3 位数（26.4px）起逐字换行；后端 page_size 上限 200，序号必然到 3 位。
+             详见 UserManagementView 主表 # 列注释。 -->
+        <el-table-column type="index" label="#" width="64" />
         <el-table-column label="操作人" width="110">
           <template #default="{ row }">
             <span class="audit-user">{{ row.username }}</span>

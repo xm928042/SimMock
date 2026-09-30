@@ -165,7 +165,9 @@
         </div>
 
         <el-table :data="pagedMembers" stripe empty-text="暂无成员">
-          <el-table-column type="index" label="#" width="44" />
+          <!-- 行号列 64px：.cell 左右 padding 占 24px，44px 时内容区只剩 20px，
+               3 位数（26.4px）起逐字换行。详见 UserManagementView 主表 # 列注释。 -->
+          <el-table-column type="index" label="#" width="64" />
           <el-table-column prop="username" label="用户名" min-width="120" />
           <el-table-column prop="display_name" label="姓名" min-width="100">
             <template #default="{ row }">

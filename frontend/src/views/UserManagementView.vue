@@ -97,7 +97,16 @@
         @selection-change="onSelectionChange"
       >
         <el-table-column type="selection" width="44" :selectable="selectable" :reserve-selection="true" />
-        <el-table-column type="index" label="#" width="44" />
+        <!--
+          #（行号）列：与 ID 列同源的坑，根因一样 —— width 减去 .cell 的 24px padding
+          后放不下数字就会逐字换行。原来 width="44" 只剩 20px 内容区，2 位数（17.6px）
+          勉强够，3 位数（26.4px）就换行。而序号是「当前页内的位置」，后端所有分页
+          接口都是 page_size le=200，所以每页调到 200 条时序号必然是 3 位。
+          实测 200 行里有 100 行（序号 100~200）换行成两行。
+          64px → 内容区 40px，可容纳到 4 位数（35.2px）余 4.8px；后端把 page_size
+          上限提到 1000 也不会再犯。序号无下界的地方（已选用户弹窗）同样按此宽度。
+        -->
+        <el-table-column type="index" label="#" width="64" />
         <!--
           ID 列宽度是量出来的，不是拍的：
           Element Plus 的 .cell 左右各 12px padding，占掉 24px。原来 width="50"
@@ -317,7 +326,8 @@
     <!-- 已选清单：点“已选 N 个”查看，可逐个取消勾选 -->
     <el-dialog v-model="selectedVisible" title="已选用户" width="640px">
       <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
-        <el-table-column type="index" label="#" width="44" />
+        <!-- 行号列：64px 理由见主表 # 列注释（.cell padding 吃掉 24px，3 位数起换行） -->
+        <el-table-column type="index" label="#" width="64" />
         <el-table-column prop="username" label="用户名" min-width="120" />
         <el-table-column prop="display_name" label="姓名" min-width="100">
           <template #default="{ row }">

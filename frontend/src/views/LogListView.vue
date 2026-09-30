@@ -121,7 +121,10 @@
       @selection-change="onSelectionChange"
     >
       <el-table-column type="selection" width="44" :selectable="() => true" :reserve-selection="true" />
-      <el-table-column type="index" label="#" width="44" />
+      <!-- 行号列 64px：.cell 左右 padding 占 24px，44px 时内容区只剩 20px，
+           3 位数（26.4px）起逐字换行；后端 page_size 上限 200，序号必然到 3 位。
+           详见 UserManagementView 主表 # 列注释。 -->
+      <el-table-column type="index" label="#" width="64" />
       <el-table-column prop="request_method" label="方法" width="76">
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
@@ -213,7 +216,9 @@
     <!-- 已选清单：点“已选 N 条”查看，可逐个取消勾选 -->
     <el-dialog v-model="selectedVisible" title="已选日志" width="920px">
       <el-table :data="selectedList" empty-text="暂无已选" max-height="360">
-        <el-table-column type="index" label="#" width="44" />
+        <!-- 行号列 64px：同本文件上方主表，.cell padding 会让 3 位序号换行。
+             此表不分页，行数 = 选中数，无上界，同样按 4 位数留宽。 -->
+        <el-table-column type="index" label="#" width="64" />
         <el-table-column prop="request_method" label="方法" width="76" />
         <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip>
           <template #default="{ row }">
