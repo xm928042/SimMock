@@ -1236,16 +1236,19 @@ import base64
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi import Response as FastAPIResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.deps import ProjectDep
+from app.deps import require_member, require_member_strict
 from app.errors import AppError, ErrorCode
 from app.models.asset import Asset
+from app.models.project import Project
 from app.schemas.asset import AssetList, AssetRead, AssetUpdate, AssetUrlCreate
 from app.services.asset_store import (
     DEFAULT_BATCH_FILES, DEFAULT_MAX_FILE_MB, DEFAULT_QUOTA_MB,
@@ -1256,6 +1259,13 @@ from app.services.asset_store import (
 from app.services.system_settings import get_int_setting
 
 router = APIRouter()
+
+# **本地定义，不从 app.deps import ProjectDep** —— 照 routers/bank.py:70-71
+# 的既有写法：bank.py 就是这么定义的，deps.py 只导出 require_member 本体。
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+ProjectDep = Annotated[Project, Depends(require_member)]
+# 写操作守卫：公开项目访客不可过（读接口继续用 ProjectDep）
+ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
 
 _URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
 _PAGE_SIZE = 20
@@ -1272,7 +1282,7 @@ async def _limits(session: AsyncSession) -> tuple[int, int, int]:
 @router.get("/projects/{project_id}/assets", response_model=AssetList)
 async def list_assets(
     project: ProjectDep,
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
     page: int = 1,
     keyword: str | None = None,
 ):
@@ -1298,9 +1308,9 @@ async def list_assets(
 
 @router.post("/projects/{project_id}/assets", status_code=201)
 async def upload_assets(
-    project: ProjectDep,
+    project: ProjectWriteDep,
     files: list[UploadFile] = File(...),
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
 ):
     """批量上传。校验顺序即纵深防御顺序，不得调换。"""
     _, max_file_mb, max_files = await _limits(session)
@@ -1352,9 +1362,9 @@ async def upload_assets(
 
 @router.post("/projects/{project_id}/assets/url", status_code=201)
 async def create_url_asset(
-    project: ProjectDep,
+    project: ProjectWriteDep,
     body: AssetUrlCreate,
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
 ):
     """URL 型：只存地址。scheme 只允许 http/https（拒 file/javascript/data/gopher）。"""
     url = body.url.strip()
@@ -1383,10 +1393,10 @@ async def create_url_asset(
 
 @router.put("/projects/{project_id}/assets/{asset_id}")
 async def update_asset(
-    project: ProjectDep,
+    project: ProjectWriteDep,
     asset_id: int,
     body: AssetUpdate,
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
 ):
     row = await _get_or_404(session, project.id, asset_id)
     if body.name is not None:
@@ -1408,9 +1418,9 @@ async def update_asset(
 
 @router.delete("/projects/{project_id}/assets/{asset_id}", status_code=204)
 async def delete_asset(
-    project: ProjectDep,
+    project: ProjectWriteDep,
     asset_id: int,
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
 ):
     """A 段：真删即可。**引用保护在任务 B1 补上** —— 那时
     referencing_examples 才存在，在这里 import 它就是前向引用。"""
@@ -1423,7 +1433,7 @@ async def delete_asset(
 async def raw_asset(
     project: ProjectDep,
     asset_id: int,
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
 ):
     """资源预览：图片/文件字节。需成员权限（与免认证的 mock 端点不同）。"""
     row = await _get_or_404(session, project.id, asset_id)
@@ -2037,9 +2047,9 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 ```python
 @router.delete("/projects/{project_id}/assets/{asset_id}", status_code=204)
 async def delete_asset(
-    project: ProjectDep,
+    project: ProjectWriteDep,
     asset_id: int,
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
 ):
     """有引用 → 400 且逐个点名（规格 §2-D10/D12）。"""
     from app.services.asset_refs import referencing_examples
@@ -2522,7 +2532,12 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
     # CT 优先级在此**反转**：仅对 image/asset 两个新格式。理由是解码出的
     # 字节与头必须一致，否则浏览器只显示坏图；显式 Content-Type 若指向
     # 非 image/* 就会错位。正文解析见 services/asset_response。
+    # ⚠️ 三个变量必须**先无条件初始化**：Python 的条件定义在 302 分支里
+    # 不会给 upload 分支赋值，后面统一引用时会 NameError。
     asset_early: Response | None = None
+    asset_bytes: bytes | None = None
+    asset_headers: dict[str, str] = {}
+    asset_row: Asset | None = None
     fmt = (getattr(example, "response_format", None) or "").lower()
     if fmt in ("image", "asset") and raw_body:
         try:
@@ -2543,31 +2558,32 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
                 asset_bytes = ir.data
             else:
                 ref = parse_redirect_body(body_out)
-                arow = (await session.execute(
+                asset_row = (await session.execute(
                     select(Asset).where(
                         Asset.id == ref.asset_id,
                         Asset.project_id == project.id,  # 跨项目 = 查不到 = 404 语义
                     ))).scalar_one_or_none()
-                if arow is None:
-                    raise AssetResponseError(
+                if asset_row is None:
+                    raise ValueError(
                         f"引用的资源 #{ref.asset_id} 不存在或已被删除")
-                if arow.kind == "url":
+                if asset_row.kind == "url":
                     # 只 302，**不代抓**。Location 原样：脱敏了就跳不动。
                     asset_early = Response(
                         status_code=302,
-                        headers={"Location": arow.url, "Content-Length": "0"},
+                        headers={"Location": asset_row.url, "Content-Length": "0"},
                     )
                 else:
-                    asset_bytes = decode_asset(arow.content_b64 or "")
+                    asset_bytes = decode_asset(asset_row.content_b64 or "")
                     asset_headers = {
-                        "Content-Type": arow.mime,
+                        "Content-Type": asset_row.mime,
                         "X-Content-Type-Options": "nosniff",
                     }
-                    if arow.delivery == "attachment" or not arow.mime.startswith("image/"):
+                    if (asset_row.delivery == "attachment"
+                            or not asset_row.mime.startswith("image/")):
                         # filename 已在保存时净化过（无引号/CRLF），此处直接拼
                         asset_headers["Content-Disposition"] = (
-                            f'attachment; filename="{arow.filename}"')
-        except (ValueError, AssetResponseError) as e:
+                            f'attachment; filename="{asset_row.filename}"')
+        except ValueError as e:   # 解析层的全部失败都是 ValueError
             # 对外脱敏：只说"响应配置有问题"，不回显 base64/资源内容
             err_body = json.dumps(
                 {"detail": "响应内容不是有效的图片或资源", "code": "invalid_asset_body"},
@@ -2600,7 +2616,7 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
         log_body = f"{asset_headers['Content-Type']} · " \
                    f"{len(asset_bytes)}B · sha256:{hashlib.sha256(asset_bytes).hexdigest()[:8]}"
     elif asset_early is not None:
-        log_body = f"302 → {redact_url(arow.url)}"
+        log_body = f"302 → {redact_url(asset_row.url)}"
         log_rule = result.matched_rule
 
     await write_log(
@@ -2636,7 +2652,6 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 ```python
 import hashlib
 
-from app.errors import AssetResponseError
 from app.models.asset import Asset
 from app.services.asset_response import (
     ImageResponse, parse_image_body, parse_redirect_body,
@@ -2645,7 +2660,7 @@ from app.services.asset_store import decode_asset
 from app.services.step_runner import redact_url
 ```
 
-> `redact_url` 若未在 `step_runner.__all__` 暴露，直接从该模块 import 具体函数名。`AssetResponseError` 若 `app/errors.py` 没有这个类，**直接用 `ValueError`**（上面 except 已含 ValueError）并删掉这个 import 与 except 分支中的对应类。
+> `redact_url` 从 `app.services.step_runner` import（该函数已在 step_runner.py:2207 用于日志脱敏）。解析层的失败一律是 `ValueError`，**不要新造异常类** —— `app/errors.py` 里没有 `AssetResponseError`，凭空造一个只会让路由层多一层无意义的翻译。
 
 - [ ] **步骤 4：运行测试验证通过**
 
@@ -2911,7 +2926,7 @@ function onPick(row: Asset) {
 async def example_image(
     project: ProjectDep,
     example_id: int,
-    session: AsyncSession = Depends(get_session),
+    session: SessionDep,
 ):
     """从 example **当前**的 response_body 现取现解码。
 
@@ -2998,7 +3013,7 @@ import 区补 `from app.models.api import Api`。
             v-if="isBinaryFormat"
             :project-id="props.projectId || 0"
             :example-id="form.id ?? null"
-            :dirty="templateDirty"
+            :dirty="hasUnsavedChanges()"
             :kind="assetKind"
             :url="assetUrl"
           />
@@ -3019,8 +3034,9 @@ const base64Summary = computed(() => {
 /** 预览卡用：url 型资源给链接，upload 型给字节 */
 const assetKind = ref<'upload' | 'url'>('upload')
 const assetUrl = ref<string | null>(null)
-/** 模板有未保存改动时预览置灰：预览端点读的是库里那份 */
-const templateDirty = ref(false)
+// ⚠️ 不要新造 dirty ref：本组件已有 hasUnsavedChanges()（ExampleEditor:1179，
+// 拿 toRaw(form) 与 savedSnapshot 做 JSON 对比），直接复用，否则两个 dirty
+// 判断会各说各话。
 const assetPickerVisible = ref(false)
 ```
 
