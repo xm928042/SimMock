@@ -584,144 +584,139 @@
   </el-dialog>
 
   <!-- ==================== AI 生成 SQL：四态面板（规格 §4.6） ====================
+       壳（AiPanelShell）只管「长什么样」：dialog 容器、左历史列、消息流骨架、页脚位。
+       这一侧只管「是什么」：四态判定、会话加载、消息解析、回填与试运行联动 ——
+       编排函数一行没少（loadAiConvs / openAiConv / enterAiPanel / onGenerateSql /
+       onBackfillAiSql / lateBindAiConv …），规格 §3.3。
+
        左列 = **当前操作**的会话历史（按 op_id 过滤；新建操作没有 op_id → 空列）；
        右列 = 会话区，随四态变化：
          关闭   → 不渲染
          新会话 → 空白输入框（该 op 无历史 / 点了「新开窗口」）
          上次记录 → 该 op 最近一次会话的完整消息流（可接着追问）
          历史浏览 → 只读，点「继续编辑」才接上
-       判定与解析都走 utils/aiSqlPanel 的纯函数（有断言），这里只做编排。 -->
-  <!-- top=6vh：面板比表单弹窗高一截，Element Plus 默认的 15vh 会把页脚（回填按钮）
-       顶出视口外，得滚动才够得着。消息区高度用 clamp 跟着视口走，见 .op-ai-stream。 -->
-  <el-dialog v-model="aiSqlVisible" title="AI 生成 SQL" width="min(900px, 94vw)" top="6vh"
-    append-to-body :close-on-click-modal="false" class="op-ai-dialog">
-    <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
-      title="AI 未启用"
-      description="请先到「项目设置 → AI 配置」新建并启用一个 AI 供应商配置。" class="db-hint-alert" />
-    <div class="op-ai-body">
-      <!-- 左：历史列（只列当前操作的会话） -->
-      <aside class="op-ai-side">
-        <el-button size="small" :icon="Plus" :disabled="aiSqlLoading" @click="onNewAiWindow">新开窗口</el-button>
-        <p class="db-hint op-ai-side-hint">{{ aiHistoryHint }}</p>
-        <div v-if="aiConvsLoading" class="db-hint op-ai-side-hint">载入历史…</div>
-        <ul v-else class="op-ai-conv-list">
-          <li v-for="c in aiConvs" :key="c.id">
-            <button
-              type="button" class="op-ai-conv" :class="{ 'is-active': c.id === aiSqlConvId }"
-              :aria-current="c.id === aiSqlConvId ? 'true' : undefined"
-              :disabled="aiSqlLoading" :title="aiSqlLoading ? '生成中，先等这一轮出来' : undefined"
-              @click="openAiConv(c.id)"
-            >
-              <span class="op-ai-conv-title">{{ convTitle(c) }}</span>
-              <span class="op-ai-conv-meta">
-                {{ convMetaOf(c) }}<template v-if="c.id === aiSqlConvId"> · {{ aiTurnCount }} 轮</template>
-              </span>
-            </button>
-          </li>
-        </ul>
-      </aside>
+       判定与解析都走 utils/aiSqlPanel 的纯函数（有断言），这里只做编排。
 
-      <!-- 右：会话区 -->
-      <section class="op-ai-main">
-        <div class="op-ai-head">
-          <el-tag size="small" :type="aiModeTagType">{{ aiModeLabel }}</el-tag>
-          <span class="op-ai-head-title">{{ aiHeadTitle }}</span>
-          <el-button v-if="aiMode === 'browse'" size="small" :disabled="aiSqlLoading"
-            :title="aiSqlLoading ? '生成中，先等这一轮出来' : undefined"
-            @click="onResumeAiConv">继续编辑</el-button>
+       ⚠️ scoped 的分界线（规格 §5.1，本次改造最容易**静默**炸掉的地方）：
+       插槽内容在**本组件的模板里**编译、带本组件的 scope id，所以 #assistant /
+       #composer / #footer 里的 `.db-*` / `.cc-*` / `.db-ai-*` 规则原样继续生效。
+       反过来，壳自己模板里的元素带壳的 data-v，本组件的 scoped 规则**碰不到**它们 ——
+       所以壳用到的两个外部类名（`db-hint` → `aip-hint`、`cc-err-alert` → `aip-err`）
+       已在壳里改名并自带规则，**别把它们写回壳的标记上**（那样只是掉样式，不报错）。 -->
+  <ai-panel-shell
+    ref="aiShellRef"
+    v-model="aiSqlVisible"
+    title="AI 生成 SQL"
+    :mode="aiMode"
+    :head-title="aiHeadTitle"
+    :empty-hint="aiEmptyHint"
+    :history-hint="aiHistoryHint"
+    loading-hint="AI 正在生成并在本数据源真实试运行…（期间历史与「继续编辑」锁住）"
+    :stream-error="aiMsgsError"
+    :loading="aiSqlLoading"
+    :convs="aiConvs"
+    :convs-loading="aiConvsLoading"
+    :active-conv-id="aiSqlConvId"
+    :active-turn-count="aiTurnCount"
+    :messages="aiShellMessages"
+    @new-conv="onNewAiWindow"
+    @select-conv="openAiConv"
+    @resume-conv="onResumeAiConv"
+  >
+    <!-- 每条 AI 消息的内部内容。壳给的 `msg` 只有 `{key, role}`（它不认识
+         SqlTurnView，规格 §3.3），所以用单元素数组 v-for 把 `aiTurns` 里那一条
+         取回来起个 `m` —— 目的只有一个：让下面这十几行与改造前**逐字一致**，
+         便于逐行 diff 复核。序号即下标（`aiShellMessages` 是 `aiTurns` 的一一映射，
+         同序同长，壳是 `v-for` 同一份数组渲染出来的）。 -->
+    <template #assistant="{ index }">
+      <template v-for="m in [aiTurnAt(index)]" :key="m.key">
+        <div class="db-ai-msg-status">
+          <el-tag v-if="m.turn.runOk" size="small" type="success">试运行通过</el-tag>
+          <el-tag v-else size="small" type="danger">未通过<template v-if="m.turn.attempts">（第 {{ m.turn.attempts }} 轮）</template></el-tag>
         </div>
-        <el-alert v-if="aiMsgsError" type="error" :closable="false" :title="aiMsgsError" class="cc-err-alert" />
-
-        <div ref="aiStreamEl" class="op-ai-stream">
-          <p v-if="!aiTurns.length" class="db-hint op-ai-empty">{{ aiEmptyHint }}</p>
-          <div v-for="m in aiTurns" :key="m.key" class="op-ai-msg" :class="`is-${m.role}`">
-            <div class="op-ai-msg-role">{{ m.role === 'user' ? '我' : 'AI' }}</div>
-            <div class="op-ai-msg-body">
-              <!-- user：原文（本地拼的，后端 sql 会话目前不落 user 消息，见脚本注释） -->
-              <div v-if="m.role === 'user'" class="op-ai-user-text">{{ m.raw }}</div>
-              <template v-else>
-                <div class="op-ai-msg-status">
-                  <el-tag v-if="m.turn.runOk" size="small" type="success">试运行通过</el-tag>
-                  <el-tag v-else size="small" type="danger">未通过<template v-if="m.turn.attempts">（第 {{ m.turn.attempts }} 轮）</template></el-tag>
-                </div>
-                <el-alert v-if="m.turn.error" type="error" :closable="false" :title="m.turn.error" class="cc-err-alert" />
-                <div v-if="m.turn.sql" class="db-section-title">生成的 SQL</div>
-                <body-preview-box v-if="m.turn.sql" :text="m.turn.sql" format="text" max-height="180px" />
-                <div v-if="m.sampleRows.length" class="db-section-title">样例数据（{{ m.sampleRows.length }} 行）</div>
-                <body-preview-box v-if="m.sampleRows.length" :text="formatJson(m.sampleRows)" format="json" max-height="220px" />
-                <div v-if="m.turn.explain" class="db-section-title">解释</div>
-                <p v-if="m.turn.explain" class="op-ai-explain">{{ m.turn.explain }}</p>
-                <template v-if="m.turn.suggestions.length">
-                  <div class="db-section-title">捕获建议（回填时会一起写进变量表）</div>
-                  <div class="db-var-list">
-                    <div v-for="(s, si) in m.turn.suggestions" :key="si" class="db-var-row">
-                      <el-tag size="small">{{ s.var }}</el-tag>
-                      <span class="db-hint">{{ s.path }}</span>
-                      <el-button size="small" text type="primary" @click="applyCaptureSuggestion(s)">应用</el-button>
-                    </div>
-                  </div>
-                </template>
-              </template>
+        <el-alert v-if="m.turn.error" type="error" :closable="false" :title="m.turn.error" class="cc-err-alert" />
+        <div v-if="m.turn.sql" class="db-section-title">生成的 SQL</div>
+        <body-preview-box v-if="m.turn.sql" :text="m.turn.sql" format="text" max-height="180px" />
+        <div v-if="m.sampleRows.length" class="db-section-title">样例数据（{{ m.sampleRows.length }} 行）</div>
+        <body-preview-box v-if="m.sampleRows.length" :text="formatJson(m.sampleRows)" format="json" max-height="220px" />
+        <div v-if="m.turn.explain" class="db-section-title">解释</div>
+        <p v-if="m.turn.explain" class="db-ai-explain">{{ m.turn.explain }}</p>
+        <template v-if="m.turn.suggestions.length">
+          <div class="db-section-title">捕获建议（回填时会一起写进变量表）</div>
+          <div class="db-var-list">
+            <div v-for="(s, si) in m.turn.suggestions" :key="si" class="db-var-row">
+              <el-tag size="small">{{ s.var }}</el-tag>
+              <span class="db-hint">{{ s.path }}</span>
+              <el-button size="small" text type="primary" @click="applyCaptureSuggestion(s)">应用</el-button>
             </div>
           </div>
-          <p v-if="aiSqlLoading" class="db-hint op-ai-empty">AI 正在生成并在本数据源真实试运行…（期间历史与「继续编辑」锁住）</p>
-        </div>
-
-        <!-- 输入区：历史浏览态是只读的（要接上先点「继续编辑」） -->
-        <div v-if="aiMode === 'browse'" class="op-ai-browse-tip">
-          <span class="db-hint">只读浏览。点「继续编辑」即可接着追问，或用「回填」把这一轮的 SQL 写进编辑器。</span>
-        </div>
-        <template v-else>
-          <el-form label-position="top" size="small" @submit.prevent>
-            <el-form-item
-              :label="aiSqlConvId ? '继续对话：描述要修改的地方（同一数据源）' : '想查什么？（自然语言描述，AI 会自动读取本数据源的表结构）'"
-              required
-            >
-              <el-input
-                ref="aiInputRef" v-model="aiSqlIntent" type="textarea" :rows="3" class="op-ai-input"
-                placeholder="例如：查最近 10 个注册用户的用户名和创建时间"
-                @keydown="onAiIntentKeydown"
-              />
-            </el-form-item>
-            <el-form-item label="AI 源">
-              <ai-source-select v-model="aiSqlSource" :sources="aiSqlSources" :loading="aiSqlSourcesLoading" />
-            </el-form-item>
-          </el-form>
-          <div class="db-sql-actions">
-            <el-button
-              type="primary" size="small" :loading="aiSqlLoading"
-              :disabled="!canSendAi || aiSqlLoading" @click="onGenerateSql"
-            >
-              <el-icon><promotion /></el-icon>{{ aiSqlConvId ? '发送（继续修复）' : '生成并在本数据源试运行' }}
-            </el-button>
-            <span class="db-hint">⌘/Ctrl + Enter 发送</span>
-            <span class="cc-sep" />
-            <!-- 两个「清空」语义分开（规格 §4.6）：这里是「清空对话」，
-                 「重置表单」在表单页脚。 -->
-            <button
-              type="button" class="cc-link" :disabled="!aiSqlConvId || aiClearingConv || aiSqlLoading"
-              @click="onClearAiConversation"
-            >{{ aiClearingConv ? '清空中…' : '清空对话' }}</button>
-          </div>
         </template>
-      </section>
-    </div>
+      </template>
+    </template>
+
+    <template #composer>
+      <!-- 「AI 未启用」：改造前它挂在 el-dialog body 顶部（横跨两栏），壳没有那个位置
+           （#side-actions 在 200px 的左列里）。放进 #composer 的第一格 —— 文案、类型、
+           show-icon、类名一字未改，只是从「两栏之上」挪到「右列输入区之上」。
+           仍可达：openAiSql 只挡 readonly / 非 db_query / 没选数据源，**不看 AI 是否启用**。 -->
+      <el-alert v-if="aiStatusInfo && !aiStatusInfo.enabled" type="info" :closable="false" show-icon
+        title="AI 未启用"
+        description="请先到「项目设置 → AI 配置」新建并启用一个 AI 供应商配置。" class="db-hint-alert" />
+      <!-- 输入区：历史浏览态是只读的（要接上先点「继续编辑」） -->
+      <div v-if="aiMode === 'browse'" class="db-ai-browse-tip">
+        <span class="db-hint">只读浏览。点「继续编辑」即可接着追问，或用「回填」把这一轮的 SQL 写进编辑器。</span>
+      </div>
+      <template v-else>
+        <el-form label-position="top" size="small" @submit.prevent>
+          <el-form-item
+            :label="aiSqlConvId ? '继续对话：描述要修改的地方（同一数据源）' : '想查什么？（自然语言描述，AI 会自动读取本数据源的表结构）'"
+            required
+          >
+            <el-input
+              ref="aiInputRef" v-model="aiSqlIntent" type="textarea" :rows="3" class="db-ai-input"
+              placeholder="例如：查最近 10 个注册用户的用户名和创建时间"
+              @keydown="onAiIntentKeydown"
+            />
+          </el-form-item>
+          <el-form-item label="AI 源">
+            <ai-source-select v-model="aiSqlSource" :sources="aiSqlSources" :loading="aiSqlSourcesLoading" />
+          </el-form-item>
+        </el-form>
+        <div class="db-sql-actions">
+          <el-button
+            type="primary" size="small" :loading="aiSqlLoading"
+            :disabled="!canSendAi || aiSqlLoading" @click="onGenerateSql"
+          >
+            <el-icon><promotion /></el-icon>{{ aiSqlConvId ? '发送（继续修复）' : '生成并在本数据源试运行' }}
+          </el-button>
+          <span class="db-hint">⌘/Ctrl + Enter 发送</span>
+          <span class="cc-sep" />
+          <!-- 两个「清空」语义分开（规格 §4.6）：这里是「清空对话」，
+               「重置表单」在表单页脚。 -->
+          <button
+            type="button" class="cc-link" :disabled="!aiSqlConvId || aiClearingConv || aiSqlLoading"
+            @click="onClearAiConversation"
+          >{{ aiClearingConv ? '清空中…' : '清空对话' }}</button>
+        </div>
+      </template>
+    </template>
+
     <template #footer>
-      <span class="op-ai-foot-hint">{{ aiBackfillTip }}</span>
+      <span class="db-ai-foot-hint">{{ aiBackfillTip }}</span>
       <el-button size="small" @click="aiSqlVisible = false">关闭</el-button>
       <el-button size="small" :disabled="!aiFillable" @click="onBackfillAiSql(false)">回填</el-button>
       <el-button size="small" type="primary" :disabled="!aiFillable" @click="onBackfillAiSql(true)">
         回填并试运行
       </el-button>
     </template>
-  </el-dialog>
+  </ai-panel-shell>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Brush, Delete, DocumentCopy, FullScreen, Plus, Promotion, VideoPlay,
+  Brush, Delete, DocumentCopy, FullScreen, Promotion, VideoPlay,
 } from '@element-plus/icons-vue'
 import {
   aiSources,
@@ -746,6 +741,7 @@ import {
 } from '@/api/bank'
 import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import AiPanelShell, { type ShellMessage } from '@/components/common/AiPanelShell.vue'
 import PickableBodyBox from '@/components/common/PickableBodyBox.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
@@ -768,7 +764,7 @@ import {
   COUNT_UNAVAILABLE_TEXT, draftWriteConfirmText, promptRequestContext,
 } from '@/utils/bankWriteGuard'
 import {
-  captureMergeNote, convTitle, discardTurnHint, formatConvTime, lateBindOpId,
+  captureMergeNote, convTitle, discardTurnHint, lateBindOpId,
   latestFillableTurn, needsOverwriteConfirm, panelMode, parseSqlTurn, planCaptureMerge,
   sortConvsByRecency, turnCount, type AiPanelMode, type SqlTurnView,
 } from '@/utils/aiSqlPanel'
@@ -1908,7 +1904,9 @@ function rememberAiSavedOp(epoch: number, opId: number) {
 }
 
 const aiMsgsError = ref('')
-const aiStreamEl = ref<HTMLElement | null>(null)
+/** 壳的实例：只为了「消息区滚到底」—— 容器搬进壳的模板后 ref 不在本组件手上，
+ *  壳把滚法 expose 出来了（见 AiPanelShell.scrollToEnd）。 */
+const aiShellRef = ref<InstanceType<typeof AiPanelShell> | null>(null)
 /** el-input 的实例（只为「继续编辑」后聚焦；Element Plus 暴露 focus()） */
 const aiInputRef = ref<{ focus?: () => void } | null>(null)
 
@@ -1935,8 +1933,29 @@ const aiTurns = ref<AiTurn[]>([])
 /** 本地消息的 key 序号（本地拼的消息没有后端 id，见 AiTurn.key 的注释） */
 let aiTurnSeq = 0
 
-/** 轮数只数 assistant（用户那句不算「轮」）—— 与 utils 的 turnCount 同一口径。 */
+/** 轮数只数 assistant（用户那句不算「轮」）—— 与 utils 的 turnCount 同一口径。
+ *  只给**打开的那条**会话显示（壳的 activeTurnCount）：列表接口不返回消息数，
+ *  为此逐个拉 `/conversations/{id}/messages` 会在每次点 ✦ 时打出最多 50 个
+ *  满屏消息的请求（见 2026-09-27 任务 9 报告的偏离项）。 */
 const aiTurnCount = computed(() => turnCount(aiTurns.value))
+
+/**
+ * 归一化成壳认识的 `ShellMessage`（规格 §4.3，壳只认 `{key, role, userText?}`）。
+ *
+ * 壳的 user 行由它自己渲染（`.aip-user-text`），所以 `raw` 在这里映射成 `userText`；
+ * assistant 行的内部内容走 `#assistant` 插槽，壳不碰我们的 `turn` / `sampleRows`。
+ * 一一映射、同序同长 —— 模板里 `#assistant="{ index }"` 的序号即 `aiTurns` 的下标。
+ */
+const aiShellMessages = computed<ShellMessage[]>(() => aiTurns.value.map((m) => ({
+  key: m.key,
+  role: m.role,
+  userText: m.raw,
+})))
+
+/** `#assistant` 插槽里按序号取回那一条（壳给的 `msg` 只有 `{key, role}`，没有业务字段）。 */
+function aiTurnAt(i: number): AiTurn {
+  return aiTurns.value[i]
+}
 
 /** 当前操作的 id：新建操作没有 id（历史列因此为空，回填也不会绑 op_id）。 */
 const aiOpId = computed(() => {
@@ -1948,14 +1967,11 @@ const aiMode = computed<AiPanelMode>(() => panelMode({
   visible: aiSqlVisible.value, convId: aiSqlConvId.value, browsing: aiSqlBrowsing.value,
 }))
 
-// `last` 的标签刻意写「最近会话」而不是「上次记录」：面板有两种进入 `last`
-// 的方式 —— 再点一次 ✦（确实是「上一次」），或**刚点发送**（`onGenerateSql`
-// 给 `aiSqlConvId` 赋值后状态从 new 翻成 last，这一秒之前根本没有「上次」）。
-// 「上次记录」会让用户以为看到的是别人/上一轮的记录。
-const AI_MODE_LABEL = { closed: '已关闭', new: '新会话', last: '最近会话', browse: '历史浏览' } as const
-const AI_MODE_TAG = { closed: 'info', new: 'primary', last: 'success', browse: 'warning' } as const
-const aiModeLabel = computed(() => AI_MODE_LABEL[aiMode.value])
-const aiModeTagType = computed(() => AI_MODE_TAG[aiMode.value])
+// 四态的标签与配色**在壳里**（AiPanelShell 的 MODE_LABEL / MODE_TAG，值与这里
+// 原来那份逐字相同）。原来这两张表留在本组件是纯死代码：模板已经不再渲染状态 tag。
+// `last` 刻意写「最近会话」而不是「上次记录」的理由随表一起搬进壳了 —— 面板有两种
+// 进入 `last` 的方式：再点一次 ✦（确实是「上一次」），或**刚点发送**（这一秒之前
+// 根本没有「上次」）。「上次记录」会让用户以为看到的是别人/上一轮的记录。
 
 const aiDatasourceLabel = computed(() => {
   const id = opForm.value.datasource_id
@@ -1984,13 +2000,6 @@ const aiBackfillTip = computed(() => {
   if (aiFillable.value) return '回填只写编辑器与变量表，不会保存操作。'
   return '这一轮没有通过试运行的 SQL，先让它跑通才能回填。'
 })
-
-/** 历史项副标题。轮数只给**打开的那条**：列表接口不返回消息数，
- *  为此逐个拉 `/conversations/{id}/messages` 会在每次点 ✦ 时打出最多 50 个
- *  满屏消息的请求（见任务 9 报告的偏离项）。 */
-function convMetaOf(c: AIConversationBrief): string {
-  return formatConvTime(c.updated_at) || '时间未知'
-}
 
 async function openAiSql() {
   if (props.readonly || aiDisabled.value) return
@@ -2120,10 +2129,11 @@ function onNewAiWindow() {
   // 历史列不动：它本来就是「这个操作的全部会话」，新窗口不是其中一条
 }
 
+/** 消息区滚到底。触发时机仍归本组件（响应回来、会话载入、报错后），
+ *  滚动容器与「怎么滚」在壳里（AiPanelShell.scrollToEnd）。 */
 async function scrollAiStreamToEnd() {
   await nextTick()
-  const el = aiStreamEl.value
-  if (el) el.scrollTop = el.scrollHeight
+  aiShellRef.value?.scrollToEnd()
 }
 
 /**
@@ -2594,131 +2604,20 @@ watch(() => opForm.value.op_type, (type, old) => {
   gap: 8px;
 }
 
-/* ---- AI 面板：左历史列 + 右会话区 ---- */
-.op-ai-body {
-  display: flex;
-  align-items: stretch;
-  gap: 12px;
-  min-height: 280px;
-}
-.op-ai-side {
-  width: 200px;
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border-right: 1px solid var(--el-border-color-lighter);
-  padding-right: 10px;
-}
-.op-ai-side-hint {
-  line-height: 1.5;
-}
-.op-ai-conv-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  /* 与消息区同一条 clamp：历史项多了内部滚，不把面板撑高 */
-  max-height: clamp(160px, 30vh, 340px);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-/* 历史项用 button 而不是 div：它可聚焦、可回车 —— 「历史浏览」态才有键盘路径 */
-.op-ai-conv {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  width: 100%;
-  text-align: left;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  padding: 5px 7px;
-  cursor: pointer;
-}
-.op-ai-conv:hover {
-  background: var(--el-fill-color-light);
-}
-.op-ai-conv.is-active {
-  border-color: var(--mp-color-primary, #2563eb);
-  background: var(--el-color-primary-light-9);
-}
-.op-ai-conv-title {
-  font-size: 12px;
-  color: var(--el-text-color-primary);
-  line-height: 1.4;
-  word-break: break-all;
-}
-.op-ai-conv-meta {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
-}
-.op-ai-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.op-ai-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 24px;
-}
-.op-ai-head-title {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.op-ai-stream {
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 6px;
-  padding: 8px;
-  /* 高度跟着视口走：固定 300px 时，矮屏上「回填并试运行」会被顶出视口 */
-  height: clamp(160px, 30vh, 340px);
-  overflow-y: auto;
-  background: var(--el-fill-color-blank);
-}
-.op-ai-empty {
-  margin: 4px 0;
-}
-.op-ai-msg {
-  display: flex;
-  gap: 8px;
-  padding: 6px 0;
-}
-.op-ai-msg + .op-ai-msg {
-  border-top: 1px dashed var(--el-border-color-lighter);
-}
-.op-ai-msg-role {
-  flex: none;
-  width: 28px;
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
-  padding-top: 2px;
-}
-.op-ai-msg-body {
-  flex: 1;
-  min-width: 0;
-}
-.op-ai-msg-status {
+/* ---- AI 面板的**插槽内容**（#assistant / #composer / #footer）----
+   壳自己那部分（两栏骨架、左历史列、消息行骨架、user 原文、空态与载入中提示）已随
+   AiPanelShell 搬走，前缀由 `op-ai` 系改成壳的 `aip` 系（规格 §5.5）。留下的这几条
+   只服务于插槽里的业务块：它们在**本组件的模板里**编译、带本组件的 scope id，所以留在
+   本文件继续生效（规格 §5.1）。前缀一并从 `op-ai` 系改成 `db-ai` 系（跟着本组件其余
+   弹窗内样式一个前缀，免得本文件残留一个「op 是 operation」而壳已不是 operation 专用
+   的误导前缀；断言组 ④ 用 lacks 把「本文件零残留」钉住）。 */
+.db-ai-msg-status {
   display: flex;
   align-items: center;
   gap: 6px;
   margin-bottom: 4px;
 }
-.op-ai-user-text {
-  font-size: 12.5px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.op-ai-explain {
+.db-ai-explain {
   font-size: 12px;
   line-height: 1.6;
   color: var(--el-text-color-regular);
@@ -2726,10 +2625,10 @@ watch(() => opForm.value.op_type, (type, old) => {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.op-ai-browse-tip {
+.db-ai-browse-tip {
   padding: 8px 0;
 }
-.op-ai-foot-hint {
+.db-ai-foot-hint {
   float: left;
   font-size: 12px;
   color: var(--el-text-color-secondary);
