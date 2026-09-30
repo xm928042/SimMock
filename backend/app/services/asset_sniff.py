@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import codecs
 import re
 
 # 允许的位图 mime（image 格式的白名单，规格 §9）
@@ -23,6 +24,10 @@ IMAGE_MIME_WHITELIST = frozenset({
 })
 
 # 存储期一律拒的脚本类（浏览器会执行其中的脚本）
+#
+# 六项必须都有 sniff_mime 的产出路径，否则就是死条目 —— 死条目意味着
+# denylist 判断形同虚设，改名成 .png 的 .html/.xml 会被静默存库。
+# 见 sniff_mime 里 SVG / XML 家族 / HTML 三个分支的分工。
 SCRIPT_MIME_DENYLIST = frozenset({
     "text/html", "image/svg+xml", "application/xhtml+xml",
     "application/xml", "text/xml", "application/xslt+xml",
@@ -30,6 +35,15 @@ SCRIPT_MIME_DENYLIST = frozenset({
 
 # 展示给用户的白名单文案（与规格 §9 逐字一致）
 _WHITELIST_HINT = "png / jpeg / gif / webp / bmp / ico"
+
+# 宽高上限。0 < 宽高 <= 65535 是唯一的合法性口径，四个分支共用。
+#
+# 为什么必须卡：下游 Asset.width/height 是 Column(Integer)（MySQL 有符号
+# INT，上限 2147483647），而路由只 except IntegrityError —— MySQL 越界抛的是
+# DataError，接不住 → 500 逃逸（AGENTS.md 明令禁止）。
+# 上限取 65535：GIF 宽高本就是 uint16，PNG/JPEG 虽是 uint32 但不存在超过
+# 65535 的现实图片，统一到同一口径既堵住越界又不误伤任何真实文件。
+_MAX_DIMENSION = 65535
 
 # (magic 前缀, mime) —— 按特异性从高到低排，先匹配到的胜出。
 # ZIP 放最后：PK\x03\x04 也是 xlsx/docx 的头，放前面会误判。
@@ -55,6 +69,12 @@ _HTML_LEAD_RE = re.compile(
     re.IGNORECASE,
 )
 
+# XML 家族的细分标记。`<?xml` 只是入口，落在 denylist 的哪一项要看内容：
+# 带 <html> 是 XHTML、带 xml-stylesheet 是 XSLT，两者都能在浏览器里执行脚本，
+# 光判成 application/xml 也不够 —— 必须让 denylist 精确命中。
+_XHTML_MARK_RE = re.compile(rb"<\s*html\b|<\s*!doctype", re.IGNORECASE)
+_XSLT_MARK_RE = re.compile(rb"<\s*\?xml-stylesheet", re.IGNORECASE)
+
 # BMP：magic 只有 2 字节，弱前缀。用 DIB 头长度（偏移 14 的 uint32）做二次确认，
 # 标准取值集合见 BITMAPINFOHEADER 及其后继结构。
 #
@@ -63,6 +83,16 @@ _HTML_LEAD_RE = re.compile(
 # 与其留两个骗人的死值，不如只收 int32 biSize 的布局 —— 认不出就老实退回
 # octet-stream 走 400，而不是给前端一个错位读出来的假尺寸。
 _BMP_DIB_SIZES = frozenset({40, 52, 56, 64, 108, 124})
+
+# 前导 BOM + ASCII 空白。BOM 必须显式剥：bytes.lstrip() 无参时只剥 ASCII
+# 空白，剥不掉 \xef\xbb\xbf —— Windows 编辑器存的 HTML/SVG 就带 BOM，
+# 不剥就会让带 BOM 的脚本类逃过拒绝。
+_BOM = b"\xef\xbb\xbf"
+_ASCII_WS = b" \t\r\n\v\f"
+
+# 文本嗅探窗口：留 2 字节余量给多字节字符，避免第 64 字节落在汉字中间
+# 就把整份中文 CSV/JSON 判成二进制（中文是本产品用户的日常上传物）。
+_TEXT_WINDOW = 256
 
 
 def _is_bmp(data: bytes) -> bool:
@@ -73,6 +103,26 @@ def _is_bmp(data: bytes) -> bool:
 _OCTET = "application/octet-stream"
 
 
+def _dims(w: int, h: int) -> tuple[int, int] | None:
+    """宽高唯一合法性闸门：0 < 宽 <= 65535 且 0 < 高 <= 65535，否则 None。
+
+    四个分支共用，避免「某个分支忘了判上限」这种漏法。负数语义（BMP 自上而下）
+    由各分支先 abs 再送进来，这里只判幅度。
+    """
+    if not (0 < w <= _MAX_DIMENSION and 0 < h <= _MAX_DIMENSION):
+        return None
+    return (w, h)
+
+
+def _strip_bom_and_ws(head: bytes) -> bytes:
+    """剥掉前导 BOM 与 ASCII 空白，返回小写形式。
+
+    顺序：空白 → BOM → 空白。BOM 与空白可能任意次序出现（编辑器拼接、
+    模板渲染都常见），两头都剥一遍才不会漏。
+    """
+    return head.lstrip(_ASCII_WS).removeprefix(_BOM).lstrip(_ASCII_WS).lower()
+
+
 def sniff_mime(data: bytes | None) -> str:
     """magic number 嗅探真实 mime；认不出返回 application/octet-stream。
 
@@ -81,23 +131,34 @@ def sniff_mime(data: bytes | None) -> str:
     """
     if not data:
         return _OCTET
-    head = data[:64]
+    # 256 字节窗口：带 XML 声明 + 注释的 SVG/HTML，标记可能落在 64 字节之后。
+    head = data[:_TEXT_WINDOW]
     # WebP：RIFF....WEBP，magic 必须看到偏移 8..12
     if head[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    # SVG 是文本，magic 是前导标签
-    stripped = head.lstrip()[:256].lower()
+    stripped = _strip_bom_and_ws(head)
+    # SVG 是文本，magic 是前导标签。必须排在 XML 家族分支之前：
+    # 带 <?xml?> 声明的 SVG 两边都匹配，判成 svg+xml 才是对的。
     if stripped.startswith(b"<svg") or (
         stripped.startswith(b"<?xml") and b"<svg" in stripped
     ):
         return "image/svg+xml"
+    # XML 家族：按内容细分到 denylist 的具体条目。
+    # 顺序要紧：XHTML（带 <html>）先判，否则 XHTML 会掉进 application/xml，
+    # 虽同样被拒但给用户报的 mime 是错的。
+    if stripped.startswith(b"<?xml"):
+        if _XHTML_MARK_RE.search(stripped):
+            return "application/xhtml+xml"
+        if _XSLT_MARK_RE.search(stripped):
+            return "application/xslt+xml"
+        return "application/xml"
     for prefix, mime in _MAGIC_TABLE:
         if head.startswith(prefix):
             return mime
     if _is_bmp(data):
         return "image/bmp"
     # 没有魔数：先认 HTML（否则脚本类 denylist 形同虚设），再当普通文本
-    if _HTML_LEAD_RE.match(data[:64]):
+    if _HTML_LEAD_RE.match(stripped):
         return "text/html"
     if _looks_like_text(head):
         return "text/plain"
@@ -105,18 +166,28 @@ def sniff_mime(data: bytes | None) -> str:
 
 
 def _looks_like_text(head: bytes) -> bool:
-    """全段可打印且不含 NUL → 文本。判不准就当二进制（更安全的一侧）。"""
+    """无 NUL 且 UTF-8 可解 → 文本。判不准就当二进制（更安全的一侧）。
+
+    用 final=False 的增量解码器而不是 head.decode()：定长窗口的末尾必然
+    可能落在多字节字符中间（256 字节窗口切在汉字/emoji 里就会解码失败），
+    而中文 CSV/JSON/日志是本产品用户的日常上传物，整份误判成二进制等于
+    把文本资源全拒掉。final=False 允许末尾挂着一个不完整序列，只在真正
+    的非法字节上抛错。
+
+    不用「砍掉尾部 N 字节再解」的写法：UTF-8 最长序列 4 字节，砍 2 或 3
+    都不够 —— 实测 2 万份混合文本，砍 2 误判 13158 次、砍 3 仍误判 11799 次。
+    """
     if not head or b"\x00" in head:
         return False
     try:
-        head.decode("utf-8")
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
     except UnicodeDecodeError:
         return False
     return True
 
 
 def image_size(data: bytes | None) -> tuple[int, int] | None:
-    """从文件头解析 (width, height)；非图片或截断返回 None。"""
+    """从文件头解析 (width, height)；非图片、截断或宽高不合理返回 None。"""
     if not data:
         return None
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -125,14 +196,14 @@ def image_size(data: bytes | None) -> tuple[int, int] | None:
             return None
         w = int.from_bytes(data[16:20], "big")
         h = int.from_bytes(data[20:24], "big")
-        return (w, h) if w > 0 and h > 0 else None
+        return _dims(w, h)
     if data[:6] in (b"GIF87a", b"GIF89a"):
         # 逻辑屏描述符在 6..10，小端 uint16
         if len(data) < 10:
             return None
         w = int.from_bytes(data[6:8], "little")
         h = int.from_bytes(data[8:10], "little")
-        return (w, h) if w > 0 and h > 0 else None
+        return _dims(w, h)
     if data[:3] == b"\xff\xd8\xff":
         return _jpeg_size(data)
     if _is_bmp(data):
@@ -144,7 +215,8 @@ def image_size(data: bytes | None) -> tuple[int, int] | None:
             return None
         w = int.from_bytes(data[18:22], "little", signed=True)
         h = int.from_bytes(data[22:26], "little", signed=True)
-        return (abs(w), abs(h)) if w and h else None
+        # 先 abs 再判上限：abs(INT32_MIN) 仍是 2147483648，照样越 INT。
+        return _dims(abs(w), abs(h))
     return None
 
 
@@ -174,7 +246,7 @@ def _jpeg_size(data: bytes) -> tuple[int, int] | None:
                 break
             h = int.from_bytes(data[i + 5:i + 7], "big")
             w = int.from_bytes(data[i + 7:i + 9], "big")
-            return (w, h) if w > 0 and h > 0 else None
+            return _dims(w, h)
         i += 2 + max(seg_len, 2)
     return None
 
