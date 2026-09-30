@@ -85,11 +85,58 @@
             <template #format>
               <span class="cc-type">SQL</span>
               <span class="cc-sep">·</span>
-              <span class="cc-lines">{{ lineCount(opForm.sql_text) }} 行</span>
+              <!--
+                超时 / 行数上限：原本在下方表单里（两行、各带标签），
+                现在收进头部替代信息量很低的「N 行」。纯文本展示，点击才编辑 ——
+                头部空间有限，常驻输入框会和操作区抢地方。
+              -->
+              <el-popover
+                v-model:visible="popTimeout"
+                trigger="click"
+                placement="bottom"
+                :width="180"
+                popper-class="op-card-popper"
+              >
+                <template #reference>
+                  <button type="button" class="cc-knob" :class="{ 'is-readonly': readonly }">
+                    超时 <b>{{ opForm.timeout_ms }}</b> ms
+                  </button>
+                </template>
+                <div class="op-knob-row">
+                  <span class="op-knob-label">超时(ms)</span>
+                  <el-input-number
+                    v-model="opForm.timeout_ms"
+                    :min="100" :max="30000" :step="500" :disabled="readonly"
+                    size="small" controls-position="right"
+                  />
+                </div>
+              </el-popover>
+              <el-popover
+                v-if="opForm.op_type === 'db_query'"
+                v-model:visible="popMaxRows"
+                trigger="click"
+                placement="bottom"
+                :width="180"
+                popper-class="op-card-popper"
+              >
+                <template #reference>
+                  <button type="button" class="cc-knob" :class="{ 'is-readonly': readonly }">
+                    行上限 <b>{{ opForm.max_rows }}</b>
+                  </button>
+                </template>
+                <div class="op-knob-row">
+                  <span class="op-knob-label">行数上限</span>
+                  <el-input-number
+                    v-model="opForm.max_rows"
+                    :min="1" :max="1000" :disabled="readonly"
+                    size="small" controls-position="right"
+                  />
+                </div>
+              </el-popover>
               <el-tag v-if="opForm.is_write" size="small" type="danger" effect="dark">写入</el-tag>
             </template>
             <template #actions>
-              <el-tooltip content="格式化：关键字大写 + 按括号缩进" placement="top">
+              <el-tooltip content="格式化：按子句换行缩进（Navicat 风格）" placement="top">
                 <el-button size="small" link class="cc-btn" :loading="formatting === 'sql'" :disabled="readonly" @click="onFormat('sql')">
                   <el-icon><brush /></el-icon>
                 </el-button>
@@ -108,14 +155,17 @@
               <el-tooltip :content="runTip" placement="top">
                 <!-- span 包一层：disabled 的按钮不派发 mouseenter，tooltip 会失灵 -->
                 <span>
-                  <!-- 实心、不挂 cc-btn/cc-run：深色卡（#1e1e1e）上 plain 的浅蓝底
-                       配浅天蓝字只有 1.37:1，读不出来。去掉那两条 color 覆盖后由
-                       Element Plus 配色说话，hover/active/disabled 也自动跟着走。 -->
+                  <!--
+                    实心 + 仅图标：文字「试运行」去掉后头部收紧，但可发现性下降，
+                    所以 tooltip（runTip）必须留着，且保留主色实心以区别于
+                    旁边的 link 辅助按钮。深色卡（#1e1e1e）上 plain 的浅蓝底
+                    配浅天蓝字只有 1.37:1 读不出来，故不挂 cc-btn。
+                  -->
                   <el-button
                     size="small" type="primary"
                     :loading="runLoading" :disabled="readonly || runDisabled" @click="onRun"
                   >
-                    <el-icon><video-play /></el-icon>试运行
+                    <el-icon><video-play /></el-icon>
                   </el-button>
                 </span>
               </el-tooltip>
@@ -482,12 +532,8 @@
         </div>
       </el-form-item>
 
-      <el-form-item label="超时(ms)">
-        <el-input-number v-model="opForm.timeout_ms" :min="100" :max="30000" :step="500" :disabled="readonly" />
-      </el-form-item>
-      <el-form-item v-if="opForm.op_type === 'db_query'" label="行数上限">
-        <el-input-number v-model="opForm.max_rows" :min="1" :max="1000" :disabled="readonly" />
-      </el-form-item>
+      <!-- 超时 / 行数上限已移进 SQL 卡片头部（替代「N 行」），此处不再重复，
+           避免同一个值两处可编辑导致口径打架。 -->
       <el-form-item label="备注">
         <el-input v-model="opForm.description" type="textarea" :rows="2" maxlength="500" :disabled="readonly" />
       </el-form-item>
@@ -1245,6 +1291,19 @@ async function onCopy(text: string | null | undefined, what: string) {
 function lineCount(text: string | null | undefined): number {
   return text ? text.split('\n').length : 0
 }
+
+/**
+ * SQL 卡片头部「超时」「行数上限」两个 popover 的开合状态。
+ *
+ * 用 v-model:visible 而不是 trigger="click" 自动开关，是为了能在这两个之间
+ * 互斥：点开「超时」时若「行数上限」正开着，先关掉它，避免两个浮层叠在一起。
+ * Element Plus 的 trigger 模式不给手动控制开合的口子。
+ */
+const popTimeout = ref(false)
+const popMaxRows = ref(false)
+watch([popTimeout, popMaxRows], ([a, b]) => {
+  if (a && b) popMaxRows.value = false
+})
 
 // ---- 预览区折叠态（按项目隔离记 localStorage，重载后保持） ----
 const previewKey = computed(() => `mp:opPreviewCollapsed:${props.projectId || 0}`)
@@ -2646,6 +2705,60 @@ watch(() => opForm.value.op_type, (type, old) => {
 .cc-lines {
   font-size: 12px;
   color: #9ca3af;
+}
+
+/* 头部可点数值（超时 / 行数上限）。用 button 而不是纯 span：
+   span 不可聚焦、键盘 tab 不到，也拿不到 el-popover 的 reference 语义。
+   视觉上仍按纯文本呈现（去掉边框/背景），点击才在浮层里编辑。 */
+.cc-knob {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 1px 4px;
+  margin: 0;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: #9ca3af;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+.cc-knob b {
+  font-weight: 600;
+  color: #e8e8e8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.cc-knob:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #d4d4d4;
+}
+/* 只读态：仍可点开看数值（浮层里的输入框是 disabled），但不给「可改」的暗示 */
+.cc-knob.is-readonly {
+  cursor: default;
+}
+.cc-knob.is-readonly:hover {
+  background: transparent;
+  color: #9ca3af;
+}
+.cc-knob:focus-visible {
+  outline: 2px solid #409eff;
+  outline-offset: 1px;
+}
+
+/* popover 内一行：标签 + 数字输入框 */
+.op-knob-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.op-knob-label {
+  font-size: 13px;
+  color: var(--mp-color-text-regular, #606266);
+  white-space: nowrap;
+}
+.op-knob-row :deep(.el-input-number) {
+  flex: 1;
+  min-width: 0;
 }
 .cc-btn {
   color: #d4d4d4;
