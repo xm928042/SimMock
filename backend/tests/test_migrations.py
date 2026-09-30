@@ -1084,3 +1084,173 @@ def test_0041_confirm_token_uses_unique_index_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+# ---- 0042 资源库：mockplat_assets 表 + api_examples.asset_refs 派生列 ----
+
+
+def _mysql_column(conn, table: str, column: str) -> dict:
+    return conn.execute(text(
+        "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, "
+        "IS_NULLABLE, COLUMN_DEFAULT FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t AND COLUMN_NAME=:c"
+    ), {"t": table, "c": column}).mappings().one()
+
+
+def _mysql_indexes(conn, table: str) -> dict:
+    """{索引名: (NON_UNIQUE, 按 SEQ_IN_INDEX 排好的列名列表)}。
+
+    NON_UNIQUE=0 即唯一索引。只建了索引名却没 unique=1（0041 的教训：
+    「只建表不建唯一索引 = 静默双写」）时，这里能看出来。
+    """
+    out: dict = {}
+    for row in conn.execute(text(
+        "SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME "
+        "FROM information_schema.STATISTICS "
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t "
+        "ORDER BY INDEX_NAME, SEQ_IN_INDEX"
+    ), {"t": table}).mappings():
+        entry = out.setdefault(row["INDEX_NAME"], (row["NON_UNIQUE"], []))
+        entry[1].append(row["COLUMN_NAME"])
+    return out
+
+
+# 0042 契约：(DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE)
+# 与 app/models/asset.py + mockapi_schema.sql 三处逐字段对齐。
+_ASSET_COLUMNS = {
+    "id": ("int", None, "NO"),
+    "project_id": ("int", None, "NO"),
+    "kind": ("varchar", 8, "NO"),
+    "name": ("varchar", 100, "NO"),
+    "mime": ("varchar", 100, "NO"),
+    "filename": ("varchar", 255, "NO"),
+    "size_bytes": ("bigint", None, "NO"),
+    # base64 存 MEDIUMTEXT：MySQL 报上限 16,777,215 字节，正是规格 §4
+    # 反推「原文件 ≤11MB」（12MB 恰好超 1 字节）的那个数
+    "content_b64": ("mediumtext", 16777215, "YES"),
+    "url": ("varchar", 2048, "YES"),
+    "delivery": ("varchar", 10, "NO"),
+    "width": ("int", None, "YES"),
+    "height": ("int", None, "YES"),
+    "created_by": ("int", None, "YES"),
+    "created_at": ("datetime", None, "NO"),
+    "updated_at": ("datetime", None, "NO"),
+}
+
+
+def _assert_assets_shape(conn) -> None:
+    """断言 0042 的产物：mockplat_assets 表形状 + asset_refs 派生列。"""
+    assert "mockplat_assets" in _mysql_tables(conn), "mockplat_assets 未建"
+
+    actual = {
+        r["COLUMN_NAME"]: (r["DATA_TYPE"], r["CHARACTER_MAXIMUM_LENGTH"],
+                           r["IS_NULLABLE"])
+        for r in conn.execute(text(
+            "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, "
+            "IS_NULLABLE FROM information_schema.COLUMNS "
+            "WHERE TABLE_SCHEMA=DATABASE() "
+            "AND TABLE_NAME='mockplat_assets'")).mappings()
+    }
+    both = set(actual) & set(_ASSET_COLUMNS)
+    assert actual == _ASSET_COLUMNS, (
+        "mockplat_assets 列定义与契约不符 "
+        f"多={sorted(set(actual) - set(_ASSET_COLUMNS))} "
+        f"缺={sorted(set(_ASSET_COLUMNS) - set(actual))} "
+        f"定义不一致={ {k: (actual[k], _ASSET_COLUMNS[k]) for k in both if actual[k] != _ASSET_COLUMNS[k]} }")
+
+    # 项目内名字唯一（撞名给 409 而不是静默覆盖）
+    idx = _mysql_indexes(conn, "mockplat_assets")
+    assert idx.get("uq_mockplat_assets_project_name") == (
+        0, ["project_id", "name"]), idx
+    assert idx.get("ix_mockplat_assets_project_id") == (
+        1, ["project_id"]), idx
+
+    # 派生列：谁引用了这个资源靠它一次查出来，不能进版本快照
+    col = _mysql_column(conn, "mockplat_api_examples", "asset_refs")
+    assert col["DATA_TYPE"] == "json", dict(col)
+    assert col["IS_NULLABLE"] == "YES", dict(col)
+
+
+def test_0042_assets_table_and_asset_refs_column():
+    """0042：mockplat_assets 表 + api_examples.asset_refs 列，三轮可逆。
+
+    三轮 = upgrade → 断言 → downgrade → 断言 → upgrade → 再断言。
+    第三轮才是「可逆」的真正证据：只跑两轮时，一个写了一半的 downgrade
+    （drop 了列没 drop 表）不会在第一轮 upgrade 时报错。
+
+    临时库 mockapi_0042tmp，不碰开发/生产库。
+    """
+    db = "mockapi_0042tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+
+        # ---- 第 1 轮 upgrade ----
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0042"
+            _assert_assets_shape(conn)
+
+            # 时间戳有服务端默认值：不带 created_at 裸插也该成功。
+            # 少了 server_default 的话，alembic 建出来的库和
+            # mockapi_schema.sql 建出来的库行为会分叉（后者有
+            # DEFAULT CURRENT_TIMESTAMP），裸 SQL 播种只在后者能跑。
+            conn.execute(text(
+                "INSERT INTO mockplat_assets(project_id, kind, name, mime, "
+                "filename, size_bytes, delivery) "
+                "VALUES (1, 'upload', 'logo', 'image/png', 'logo.png', "
+                "1024, 'attachment')"))
+            assert conn.execute(text(
+                "SELECT created_at IS NOT NULL FROM mockplat_assets"
+            )).scalar() == 1
+        engine.dispose()
+
+        # 唯一索引真的拦重复（只建索引名没 unique = 静默覆盖）
+        engine = create_engine(sync_url)
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "INSERT INTO mockplat_assets(project_id, kind, name, mime, "
+                    "filename, size_bytes, delivery) "
+                    "VALUES (1, 'upload', 'logo', 'image/png', 'logo2.png', "
+                    "2048, 'attachment')"))
+        except IntegrityError:
+            pass
+        else:
+            raise AssertionError(
+                "同项目重名没有被 uq_mockplat_assets_project_name 拦下 "
+                "= 资源被静默覆盖")
+        engine.dispose()
+
+        # ---- 第 2 轮 downgrade：表与列都必须真的消失 ----
+        command.downgrade(cfg, "0041")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0041"
+            assert "mockplat_assets" not in _mysql_tables(conn), (
+                "downgrade 后表还在 = 迁移不可逆")
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='mockplat_api_examples' "
+                "AND COLUMN_NAME='asset_refs'"
+            )).scalar() == 0, "downgrade 后 asset_refs 列还在 = 迁移不可逆"
+        engine.dispose()
+
+        # ---- 第 3 轮 upgrade：结构必须能重建回原样 ----
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0042"
+            _assert_assets_shape(conn)
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))

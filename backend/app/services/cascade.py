@@ -11,6 +11,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.api import Api
+from app.models.asset import Asset
 from app.models.audit_log import AuditLog  # noqa: F401  (0010 起审计不随项目删除；保留 import 供类型参考)
 from app.models.directory import Directory
 from app.models.example import ApiExample
@@ -23,7 +24,7 @@ async def cascade_delete_projects(
     """级联删除一组项目及其全部子表记录。
 
     删除顺序（子表在前，避免残留引用）：
-    api_examples → apis → directories → project_members → audit_logs → projects
+    api_examples → assets → apis → directories → project_members → audit_logs → projects
     request_logs 不带外键、不级联，保留原行为（project_id 留空指向已删项目）。
     """
     if not project_ids:
@@ -37,6 +38,10 @@ async def cascade_delete_projects(
             )
         ).all()
     ]
+    # 资源先于 example 删：example.asset_refs 指向它，留着就是悬空引用
+    await session.execute(
+        delete(Asset).where(Asset.project_id.in_(project_ids))
+    )
     if api_ids:
         await session.execute(
             delete(ApiExample).where(ApiExample.api_id.in_(api_ids))

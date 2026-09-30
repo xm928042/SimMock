@@ -71,6 +71,11 @@ class ApiExample(Base):
     # 响应头时，按此字段派发 CT（json→application/json, xml→application/xml,
     # html→text/html, text→text/plain）。NULL 表示老数据未设置，走旧兜底。
     response_format = Column(String(16), nullable=True)
+    # 资源引用（2026-09-30）：body 里静态 `asset:<id>` 的 id 列表，**服务端维护的
+    # 派生列**。存在的唯一理由是「谁引用了这个资源」要能一次查出来 —— 用
+    # LIKE '%asset:12%' 反查会在 MEDIUMTEXT 上做 GB 级扫描（每行可达 16MB）。
+    # 不进 example_versions.SNAPSHOT_FIELDS：派生列，回滚时随 body 重新推导。
+    asset_refs = Column(JSON, nullable=True)
     response_delay = Column(Integer, nullable=False, default=0)
     # M17：延迟策略字段。delay_strategy 非空且默认 'none'
     delay_strategy = Column(String(20), nullable=False, default="none")

@@ -21,6 +21,7 @@ DROP TABLE IF EXISTS mockplat_datasource_user_grants;
 DROP TABLE IF EXISTS mockplat_datasource_presets;
 DROP TABLE IF EXISTS mockplat_ai_configs;
 DROP TABLE IF EXISTS mockplat_example_versions;
+DROP TABLE IF EXISTS mockplat_assets;
 DROP TABLE IF EXISTS mockplat_bank_variables;
 DROP TABLE IF EXISTS mockplat_bank_operations;
 DROP TABLE IF EXISTS mockplat_data_sources;
@@ -139,6 +140,9 @@ CREATE TABLE mockplat_api_examples (
   response_headers JSON NULL,
   response_body MEDIUMTEXT NULL,
   response_format VARCHAR(16) NULL,
+  -- 资源引用：body 里静态 asset:<id> 的 id 列表，服务端维护的派生列
+  -- （存在理由：避免在 MEDIUMTEXT 上 LIKE 反查；不进版本快照）
+  asset_refs JSON NULL,
   response_delay INT NOT NULL DEFAULT 0,
   delay_strategy VARCHAR(20) NOT NULL DEFAULT 'none',
   delay_min INT NULL,
@@ -268,6 +272,32 @@ CREATE TABLE mockplat_bank_operations (
   PRIMARY KEY (id),
   KEY ix_mockplat_bank_operations_project_id (project_id),
   KEY ix_mockplat_bank_operations_datasource_id (datasource_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE mockplat_assets (
+  id INT NOT NULL AUTO_INCREMENT,
+  project_id INT NOT NULL,
+  -- upload=存字节；url=只存地址，运行时 302 跳转（不代抓）
+  kind VARCHAR(8) NOT NULL DEFAULT 'upload',
+  name VARCHAR(100) NOT NULL,
+  -- 由 magic number 嗅探得出，不采信扩展名与客户端 Content-Type
+  mime VARCHAR(100) NOT NULL,
+  -- 进 Content-Disposition，保存前已净化（引号/CRLF 即响应头注入）
+  filename VARCHAR(255) NOT NULL,
+  size_bytes BIGINT NOT NULL DEFAULT 0,
+  -- base64 存 MEDIUMTEXT：原文件 ≤11MB（base64 ≤15,379,116 字节，留 1.4MB 余量）
+  content_b64 MEDIUMTEXT NULL,
+  url VARCHAR(2048) NULL,
+  -- inline=浏览器直接渲染；attachment=强制下载（安全默认）
+  delivery VARCHAR(10) NOT NULL DEFAULT 'attachment',
+  width INT NULL,
+  height INT NULL,
+  created_by INT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_mockplat_assets_project_name (project_id, name),
+  KEY ix_mockplat_assets_project_id (project_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE mockplat_bank_variables (
