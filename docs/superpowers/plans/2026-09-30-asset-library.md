@@ -72,11 +72,17 @@ from app.services.asset_sniff import sniff_image_mime, sniff_mime, image_size
 
 
 def _png(w: int = 3, h: int = 2) -> bytes:
-    """构造最小合法 PNG 头（IHDR 在偏移 8..16，宽高在 16..24）。"""
+    """构造最小合法 PNG 头。
+
+    **必须带 chunk header**：PNG 规范是
+    0..8 签名 / 8..12 chunk 长度 / 12..16 "IHDR" / 16..20 宽 / 20..24 高。
+    漏掉 chunk header 会让宽高落到 8..16，而 image_size 按规范读 16..24。
+    """
     import struct
-    import zlib
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + ihdr + b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    ihdr_body = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)   # 13 字节
+    return (b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", len(ihdr_body)) + b"IHDR" + ihdr_body
+            + b"\x00\x00\x00\x00IEND\xaeB`\x82")
 
 
 def _gif(w: int = 5, h: int = 4) -> bytes:
@@ -193,6 +199,8 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 
 from __future__ import annotations
 
+import re
+
 # 允许的位图 mime（image 格式的白名单，规格 §9）
 IMAGE_MIME_WHITELIST = frozenset({
     "image/png", "image/jpeg", "image/gif", "image/webp",
@@ -222,6 +230,26 @@ _MAGIC_TABLE: tuple[tuple[bytes, str], ...] = (
     (b"PK\x03\x04", "application/zip"),
 )
 
+# HTML 识别：magic 表里没有 HTML 条目的话，_looks_like_text 会把它判成
+# text/plain，SCRIPT_MIME_DENYLIST 里的 "text/html" 就成了死条目 ——
+# 改名成 .png 的 .html 会被静默存库，用户承诺的「脚本类一律拒」落空。
+# 只认确定的前导标记，避免误伤正常的文本/配置文件。
+_HTML_LEAD_RE = re.compile(
+    rb"^\s*(?:<!doctype\s+html|<html\b|<head\b|<body\b|<script\b|<iframe\b"
+    rb"|<svg\b|<style\b)",
+    re.IGNORECASE,
+)
+
+# BMP：magic 只有 2 字节，弱前缀。用 DIB 头长度（偏移 14 的 uint32）做二次确认，
+# 标准取值集合见 BITMAPINFOHEADER 及其后继结构。
+_BMP_DIB_SIZES = frozenset({12, 16, 40, 52, 56, 64, 108, 124})
+
+
+def _is_bmp(data: bytes) -> bool:
+    if len(data) < 18 or data[:2] != b"BM":
+        return False
+    return int.from_bytes(data[14:18], "little") in _BMP_DIB_SIZES
+
 _OCTET = "application/octet-stream"
 
 
@@ -246,7 +274,11 @@ def sniff_mime(data: bytes | None) -> str:
     for prefix, mime in _MAGIC_TABLE:
         if head.startswith(prefix):
             return mime
-    # 没有魔数：看是不是可打印文本
+    if _is_bmp(data):
+        return "image/bmp"
+    # 没有魔数：先认 HTML（否则脚本类 denylist 形同虚设），再当普通文本
+    if _HTML_LEAD_RE.match(data[:64]):
+        return "text/html"
     if _looks_like_text(head):
         return "text/plain"
     return _OCTET
@@ -283,6 +315,11 @@ def image_size(data: bytes | None) -> tuple[int, int] | None:
         return (w, h) if w > 0 and h > 0 else None
     if data[:3] == b"\xff\xd8\xff":
         return _jpeg_size(data)
+    if _is_bmp(data):
+        # BITMAPINFOHEADER：宽高是**有符号 int32**（负值表示图像自上而下）
+        w = int.from_bytes(data[18:22], "little", signed=True)
+        h = int.from_bytes(data[22:26], "little", signed=True)
+        return (abs(w), abs(h)) if w and h else None
     return None
 
 
@@ -342,7 +379,7 @@ def sniff_image_mime(data: bytes | None) -> str:
 ```bash
 cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_sniff.py -q
 ```
-预期：PASS，21 passed
+预期：PASS，20 passed
 
 - [ ] **步骤 5：Commit**
 
