@@ -1047,6 +1047,110 @@ def _type_zh(v: Any) -> str:
     return _TYPE_ZH.get(type(v), "未知类型")
 
 
+# 正则元字符。`\\` 单独处理（它引导一个转义序列，自己不是内容）。
+_REGEX_META = frozenset(". *+?^${}()[]|\\/".replace(" ", ""))
+
+
+def pattern_literals(pattern: str) -> list[str]:
+    """模式里全部的**字面量**片段（极大连续非元字符序列），按出现顺序。
+
+    与前端 ``captureTargets.literalInPattern`` 的抽取规则**逐条同源** ——
+    两侧判据必须一致，否则同一条正则会在两个界面上给出不同的诊断。
+
+    ### 三类「看着像字面量、其实不是」（前两类都实测踩过）
+
+    1. **字符类 ``[...]`` 的内容**：``[A-Za-z0-9]`` 里的 ``A-Za-z0-9`` 是一个
+       集合，不是一串要出现在数据里的字符。当一个单位跳过。
+    2. **简写类转义与反向引用**：``\\s \\d \\w \\b`` 与 ``\\1`` 后面那个字符
+       不是数据里会出现的字面量。只有 ``X`` 是非字母数字时（``\\.`` ``\\+``）
+       才是真字面量 —— 与 ECMAScript 的 IdentityEscape 同源。
+    3. **量词与分组** 本身。
+    """
+    lits: list[str] = []
+    cur: list[str] = []
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if not re.match(r"[A-Za-z0-9]", nxt):
+                cur.append(nxt)          # `\.` → 字面点
+            elif cur:                    # `\s` `\1` → 不是字面量，断开
+                lits.append("".join(cur))
+                cur = []
+            i += 2
+            continue
+        if ch == "[":
+            if cur:
+                lits.append("".join(cur))
+                cur = []
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            while i < n and pattern[i] != "]":
+                i += 2 if pattern[i] == "\\" else 1
+            i += 1
+            continue
+        if ch in _REGEX_META:
+            if cur:
+                lits.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        lits.append("".join(cur))
+    return lits
+
+
+def missing_literal(pattern: str, text: str) -> str | None:
+    """模式里**不在** ``text`` 中的最长的那段字面量；没有则 None。
+
+    前端 ``captureTargets.literalInPattern`` 的**逐字对应物** —— 判据
+    （先剔掉数据里有的、再取最长的、等长取先出现的）必须两侧一致。
+
+    为什么先剔「有的」再取最长：``v([A-Za-z0-9]+¡)`` 里 ``v`` 与 ``¡`` 等长，
+    只按长度挑会挑中 ``v``（而它在数据里），白白放跑真正缺失的那个。
+    """
+    missing = [lit for lit in pattern_literals(pattern) if lit not in text]
+    if not missing:
+        return None
+    best = missing[0]
+    for lit in missing:
+        if len(lit) > len(best):
+            best = lit
+    return best
+
+
+def missing_literal_hint(pattern: str, values: list[Any]) -> str:
+    """零命中诊断：点名模式里在数据中**不存在**的最长字面量；没有则空串。
+
+    只在零命中时调用。抽取是启发式、**允许误报**（``(foo|bar)`` 这种分支里的
+    字面量也会是候选），所以它只是一句追加在原有「零命中」结论后面的话 ——
+    不改 ``ok``、不关任何闸门，也不改运行期的 ``None`` 语义（存量契约）。
+
+    为什么值得做：模式里多打一个字面量（``v([A-Za-z0-9]+¡)``）会让整条规则
+    静默产出 ``None``，而运行期不报错是刻意的 —— 「这一轮没取到值」和
+    「规则写错了」是两件事，不该在取数时混为一谈。测试通道正是用户发现
+    自己写错的地方。
+
+    判据与前端一致：对**每个**字符串值各判一次「有没有缺失的字面量」，
+    取其中最长的那个 —— 单一文本上判一次会在「多个值各有缺失」时漏报。
+    """
+    best: str | None = None
+    for v in values:
+        if not isinstance(v, str):
+            continue
+        lit = missing_literal(pattern, v)
+        if lit is not None and (best is None or len(lit) > len(best)):
+            best = lit
+    if best is None:
+        return ""
+    shown = best if len(best) <= 20 else best[:20] + "…"
+    return f"模式里的「{shown}」在数据里不存在"
+
+
 def apply_capture_regex(
     values: list[Any], pattern: str, var: str, label: str | None = None
 ) -> list[Any]:

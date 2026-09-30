@@ -435,7 +435,15 @@
                 </el-button>
               </span>
               <div v-if="testState[r.uid]?.shown" class="op-var-test">
-                <p class="op-var-test-head">
+                <!-- 过期（D4）：note 条下方那条绿标是**上次测试时**的正则的结论。
+                     改了路径或正则就转黄，不让旧结论替当前这条背书。
+                     判定在 `isStaleTest`（判据只有 captureTargets.testNoteStale 一处），
+                     「收起」按钮仍在，用户看得到「上次测出 1 个」这个事实。 -->
+                <el-alert
+                  v-if="isStaleTest(r.uid)" type="warning" :closable="false"
+                  title="路径或正则已改，请重新测试" class="cc-err-alert"
+                />
+                <p v-else class="op-var-test-head">
                   <el-tag
                     v-if="testState[r.uid]!.error" size="small" type="danger"
                   >求值失败</el-tag>
@@ -686,6 +694,7 @@ import {
 } from '@/utils/opCaptureRules'
 import {
   applyGateOpen, canonicalTextFromSource, dragTarget, matchDocument, ruleTestNote,
+  testNoteStale, literalInPattern,
   type DerivedTestRequest, type DerivedTestResult, type DragTargetKind,
 } from '@/utils/captureTargets'
 import {
@@ -1478,11 +1487,16 @@ async function onTestRule(i: number) {
   const seq = testSeq
   // ---- 只填正则：本地在预览那段 T 上求值（不发给后端，见 evaluateOnDocument）----
   if (!path) {
+    // 只填正则：本地在预览那段 T 上求值（不发给后端）
     const out = evaluateOnDocument(regex)
     const note = ruleTestNote(out)
     testState.value[uid] = {
       loading: false, shown: true, values: note.values, error: note.error,
-      hint: note.hint, path: '', regex,
+      // 零命中时补一句「哪个字面量数据里根本没有」（D5）。这条正则是本地求值的、
+      // 后端那条路压根没走，所以只能在前端补 —— 判据与后端同源
+      // （captureTargets.literalInPattern）。允许误报，只追加不改 ok。
+      hint: zeroHitDocHint(regex) || note.hint,
+      path: '', regex,
     }
     return
   }
@@ -1533,6 +1547,47 @@ async function onTestRule(i: number) {
 function hideTest(uid: number) {
   const s = testState.value[uid]
   if (s) testState.value[uid] = { ...s, shown: false }
+}
+
+/**
+ * 这一行的测试结论是否已**过期**（改了路径或正则就会）。
+ *
+ * 缺陷本体：note 条渲染的是 `testState[uid].regex` —— **上次测试时的快照**，
+ * 而 testState 只在 clearRun（换试运行样例）时清空。改输入框不会让它失效，
+ * 于是上一轮的绿色「命中 1 个」一直替**当前**这条从没测过的正则背书。
+ * 判据在 `captureTargets.testNoteStale`（纯函数，可钉）。
+ *
+ * 过期**不清空**旧结论 —— 用户要看到「上次测出 1 个」这个事实。
+ */
+function isStaleTest(uid: number): boolean {
+  const s = testState.value[uid]
+  if (!s?.shown) return false
+  const r = opForm.value.captureRules.find((x) => x.uid === uid)
+  if (!r) return false
+  return testNoteStale(
+    { path: s.path, regex: s.regex },
+    { path: (r.path || '').trim(), regex: (r.regex || '').trim() },
+  )
+}
+
+/**
+ * 零命中的补充提示：点名模式里数据中**根本不存在**的那个字面量（D5）。
+ *
+ * 用户实测踩到的坑：正则写成 `v([A-Za-z0-9]+¡)`，`¡` 是字面量、数据里没有，
+ * 于是零命中 → 变量恒为 `null` 且**不报错**。运行期那条语义是存量契约、
+ * 不许改，但这里正是用户发现自己写错的地方，补一句人话成本最低。
+ *
+ * 抽取是启发式、**允许误报**，所以只在零命中时追加一句，不改 ok、不关闸门。
+ * 求值对象与 `evaluateOnDocument` 完全一致（同一段 T）—— 拿别的文本去对会
+ * 得出与实际求值不符的结论，那比不提示更坏。
+ */
+function zeroHitDocHint(pattern: string): string {
+  const T = canonicalTextFromSource(runView.value.body)
+  if (T === null) return ''
+  const lit = literalInPattern(pattern, T)
+  if (!lit) return ''
+  const shown = lit.length <= 20 ? lit : lit.slice(0, 20) + '…'
+  return `模式里的「${shown}」在数据里不存在`
 }
 
 function testText(values: unknown[]): string {

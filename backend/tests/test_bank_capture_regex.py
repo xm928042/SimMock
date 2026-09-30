@@ -20,7 +20,9 @@ from app.models.project import Project
 from app.models.user import User
 from app.security import create_access_token, hash_password
 from app.services.regex_guard import RegexRejected, ensure_safe_regex
-from app.services.step_runner import capture_values
+from app.services.step_runner import (
+    capture_values, missing_literal, missing_literal_hint, pattern_literals,
+)
 
 
 def _bearer(username: str) -> dict:
@@ -802,3 +804,93 @@ async def test_jsonpath_test_without_regex_unchanged(session):
             headers=_bearer("alice"))
     assert r.status_code == 200, r.text
     assert r.json() == {"values": ["Bearer abc.def"]}
+
+
+# ============================================================================
+# 零命中诊断：点名「模式里有字面量在数据里根本不存在」（规格 §3.6 / D5）
+#
+# 用户 2026-09-30 实测踩到：正则写成 ``v([A-Za-z0-9]+¡)``，那个 ``¡`` 是字面量、
+# 数据里没有 ⇒ ``re.search`` 零命中 ⇒ ``capture_values`` 落 ``None`` 且**不报错**。
+# 运行期那条语义是存量契约、一个字都不许改；诊断只加在**测试**通道上，
+# 因为那正是用户发现自己写错的地方。
+# ============================================================================
+
+
+def test_pattern_literals_skips_classes_and_shorthand_escapes():
+    """抽取：字符类内容与简写类转义都不是字面量。"""
+    assert pattern_literals(r"v([A-Za-z0-9]+¡)") == ["v", "¡"]
+    assert pattern_literals(r"^tok(en)$") == ["tok", "en"]
+    # 字符类内容不是字面量（否则 `[A-Za-z0-9]+` 会抽出 `A-Za-z0-9`）
+    assert pattern_literals(r"[A-Za-z0-9]+") == []
+    # 简写类转义不是字面量（否则 `Bearer\s+` 会抽出 `Bearers`）
+    assert pattern_literals(r"Bearer\s+(eyJ)") == ["Bearer", "eyJ"]
+    assert pattern_literals(r"[^abc]x") == ["x"]
+    assert pattern_literals(r"a\.b") == ["a.b"]
+    assert pattern_literals("") == []
+
+
+def test_missing_literal_matches_frontend_judgement():
+    """判据：最长的**缺失**字面量；等长时取先出现的（可复算）。"""
+    assert missing_literal(r"v([A-Za-z0-9]+¡)", "viewer1") == "¡"
+    assert missing_literal(r"^tok(en)$", "token") is None
+    assert missing_literal(r"(foo|bar)", "baz") == "foo"
+    assert missing_literal(r"v([A-Za-z0-9]+¡)", "v" * 300 + "¡") is None
+    assert missing_literal(r"[A-Za-z0-9]+", "viewer1") is None
+
+
+def test_missing_literal_hint_only_when_actually_missing():
+    assert "¡" in missing_literal_hint(r"v([A-Za-z0-9]+¡)", ["viewer1"])
+    assert missing_literal_hint(r"^tok(en)$", ["token"]) == ""
+    # **逐值判**：JSONPath 命中多个值时，每个值各判一次「有没有缺失的字面量」。
+    # 「other¡」里有 `¡` 但缺 `v`，「viewer1」反之 —— 两条都失败，各自有话说，
+    # 取其中最长的报出来。只在「所有值都缺同一段」时报一次是漏报。
+    assert "¡" in missing_literal_hint(r"v([A-Za-z0-9]+¡)", ["viewer1", "other¡"])
+    assert missing_literal_hint(r"[A-Za-z0-9]+", ["viewer1"]) == ""
+    assert missing_literal_hint(r"x(¡)", [1, 2]) == ""   # 非字符串值不参与判
+    # 截断：超长字面量不整段倾倒到界面上
+    assert "…" in missing_literal_hint("(" + "a" * 40 + ")", ["viewer1"])
+
+
+@pytest.mark.asyncio
+async def test_jsonpath_zero_hit_names_missing_literal(session):
+    _, p = await _seed(session, code="d5demo", username="d5user")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            json={"sample": '{"username": "viewer1"}',
+                  "path": "$.username", "regex": r"v([A-Za-z0-9]+¡)"},
+            headers=_bearer("d5user"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["values"] == []
+    assert "¡" in body["hint"]
+
+
+@pytest.mark.asyncio
+async def test_jsonpath_hit_has_no_hint_key(session):
+    """命中时不加 hint 键 —— 存量响应形状逐字不变。"""
+    _, p = await _seed(session, code="d5ok", username="d5okuser")
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-jsonpath-test",
+            json={"sample": '{"username": "viewer1"}',
+                  "path": "$.username", "regex": r"^v([a-z]+[0-9])$"},
+            headers=_bearer("d5okuser"))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"values": ["iewer1"]}
+
+
+def test_capture_values_zero_hit_stays_none():
+    """运行期零命中仍然是 None —— 诊断不许改存量语义（D5 的核心约束）。"""
+    assert capture_values(
+        {"username": "viewer1"},
+        [{"var": "u", "path": "$.username", "regex": r"v([A-Za-z0-9]+¡)"}],
+    ) == {"u": None}
+
+
+def test_capture_values_hit_unchanged():
+    """命中路径逐字不变（`search` 取第一个、有组取 group(1)）。"""
+    assert capture_values(
+        {"username": "viewer1"},
+        [{"var": "u", "path": "$.username", "regex": r"^v([a-z]+[0-9])$"}],
+    ) == {"u": "iewer1"}

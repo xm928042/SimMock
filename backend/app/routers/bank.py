@@ -15,14 +15,20 @@ from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
 from app.deps import get_current_user, require_member, require_member_strict
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
-from app.models.bank_variable import BankVariable
+from app.models.bank_variable import (
+    VALUE_MAX_BYTES,
+    BankVariable,
+    value_fits_column,
+    value_size_facts,
+    value_size_message,
+)
 from app.models.data_source import DataSource
 from app.models.example import ApiExample
 from app.models.project import Project
@@ -47,6 +53,7 @@ from app.services.step_runner import (
     check_datasource_access,
     derive_count_sql,
     mask_step_value,
+    missing_literal_hint,
     normalize_db_type,
     resolve_datasource,
     run_db_query,
@@ -329,9 +336,18 @@ class JsonPathTestRequest(BaseModel):
 
 class JsonPathTestResult(BaseModel):
     values: list[Any] = Field(default_factory=list)
+    # 零命中诊断（D5）：模式里有字面量在数据里根本不存在时点名它。
+    # **默认 None 且响应里直接不出现这个键**（`response_model_exclude_none`）——
+    # 存量测试断言的是 `r.json() == {"values": [...]}` 逐字相等，多一个
+    # `"hint": null` 就是形状变更。诊断是「有话才说」，不是每次都占个位。
+    hint: str | None = None
 
 
-@router.post("/projects/{project_id}/bank-jsonpath-test", response_model=JsonPathTestResult)
+@router.post(
+    "/projects/{project_id}/bank-jsonpath-test",
+    response_model=JsonPathTestResult,
+    response_model_exclude_none=True,
+)
 async def test_jsonpath(
     body: JsonPathTestRequest, project: ProjectDep, session: SessionDep
 ) -> JsonPathTestResult:
@@ -350,13 +366,19 @@ async def test_jsonpath(
         values = [m.value for m in expr.find(data)]
     except Exception as e:
         raise AppError(ErrorCode.BAD_REQUEST, f"求值失败：{e}")
+    hint = None
     if body.regex:
+        # 诊断要在**过滤之前**的原始值上判：字面量不在原值里，
+        # 才可能是正则写错了；若拿过滤后的空列表判，判据就永远不成立。
+        raw_values = values
         # 与 capture_values 共用 apply_capture_regex（体检→编译→匹配），
         # 两处各写一遍必然漂移；AppError 由全局异常处理转成对应响应码。
         # label="测试"：默认前缀 capture_rules[] 在此语境错位（用户只是在测
         # 变量，并没有在配捕获规则），规格 §8 要求文案面向用户。
         values = apply_capture_regex(values, body.regex, "", label="测试")
-    return JsonPathTestResult(values=values)
+        if not values:
+            hint = missing_literal_hint(body.regex, raw_values) or None
+    return JsonPathTestResult(values=values, hint=hint)
 
 
 @router.get("/projects/{project_id}/bank-usage", response_model=BankUsage)
@@ -812,6 +834,47 @@ async def bank_op_count(
 # ---------------------------------------------------------------------------
 
 
+def _reject_oversize_value(name: str | None, value: str | None) -> None:
+    """值按**字节**超 TEXT 列容量时抛 400，不让它走到 INSERT 变成 500。
+
+    为什么不用 pydantic 的 ``max_length``：它按**字符**数判，而 TEXT 限的是
+    **字节**（表是 utf8mb4：汉字 3 字节、emoji 4 字节）。按字符设上限对中文
+    是一道假闸门 —— 实测 21846 个汉字（21846 字符 / 65538 字节）能过 60000
+    字符的线，却在 insert 时抛 ``DataError(1406)``；而 DataError **不是**
+    IntegrityError 的子类，原来只 ``except IntegrityError`` 拦不住，直接 500
+    逃逸。所以这里按字节判，并且下面的 except 仍留一道 DataError 兜底
+    （防将来列型/字符集变化或别的写入路径绕过这道检查）。
+
+    判据走 :func:`value_fits_column`（内部 try 住 UnicodeEncodeError）：值里
+    带孤立代理时 ``.encode("utf-8")`` 会抛，直接在判据里调就是**新增一个 500
+    逃逸口**（实测这种 str 真能进到应用里，见该函数 docstring）。
+
+    报错文案走共享的 :func:`value_size_message`（点名变量、字符数、字节数、
+    上限，vendor-neutral，不透数据库原文）；前端 api/client.ts 的响应拦截器
+    直出 ``message``，用户在表单里看到的就是这一句中文。
+    """
+    if value is not None and not value_fits_column(value):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            value_size_message(name or "未命名", value, action="的值超长"),
+        )
+
+
+def _store_refused_error(name: str, value: str) -> AppError:
+    """数据库拒收写入时的 400（DataError 兜底路径的文案）。
+
+    与 :func:`_reject_oversize_value` **刻意用不同措辞**：走到这里说明我们自己的
+    字节检查放行了、但数据库仍然拒收（列型/字符集变了、或别的列触发的），
+    此时说「超过上限 65535 字节」是**撒谎**（值可能只有几十字节）。所以只陈述
+    「没存进去」这个事实 + 当前值多大 + 上限是多少，不编造原因。
+    """
+    return AppError(
+        ErrorCode.BAD_REQUEST,
+        f"变量「{name}」的值没能存进数据库：值{value_size_facts(value)}，"
+        f"单值上限 {VALUE_MAX_BYTES} 字节",
+    )
+
+
 @router.get("/projects/{project_id}/bank-variables", response_model=list[VariableRead])
 async def list_variables(
     project: ProjectDep, session: SessionDep, masked: bool = False
@@ -852,6 +915,7 @@ async def create_variable(
         raise AppError(
             ErrorCode.CONFLICT, f"变量 {payload.name!r} 已存在，请直接编辑"
         )
+    _reject_oversize_value(payload.name, payload.value)
     var = BankVariable(project_id=project.id, **payload.model_dump())
     session.add(var)
     try:
@@ -860,6 +924,12 @@ async def create_variable(
         # 并发同名创建的兜底（0014 唯一约束）
         await session.rollback()
         raise AppError(ErrorCode.CONFLICT, f"变量 {payload.name!r} 已存在，请直接编辑")
+    except DataError:
+        # 列装不下（实测驱动抛的是 DataError(1406)，不是 IntegrityError ——
+        # 不接就是 500 逃逸）。上面的 _reject_oversize_value 已拦掉常规路径，
+        # 这里是第二道：任何绕过它的写入也不逃逸。
+        await session.rollback()
+        raise _store_refused_error(payload.name, payload.value or "")
     await session.refresh(var)
     return VariableRead.model_validate(var)
 
@@ -877,6 +947,11 @@ async def update_variable(
     ).scalar_one_or_none()
     if var is None:
         raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
+    # 名字可能要改，报错用**生效后**的名字，用户才知道是哪个变量超了。
+    # 先取出来（不要留到 except 里再读 var.name：rollback 会让对象过期，
+    # 那时读属性会触发一次额外的刷新查询，而这次请求马上就要失败了）。
+    effective_name = payload.name or var.name
+    _reject_oversize_value(effective_name, payload.value)
     for key, value in payload.model_dump(exclude_unset=True).items():
         if value is None and key == "name":
             # 显式 name=null 会被 NOT NULL 列拒绝并误报 409——转为 422
@@ -888,6 +963,10 @@ async def update_variable(
         # 改名撞上已有名（0014 唯一约束）——与 create 的 409 对称
         await session.rollback()
         raise AppError(ErrorCode.CONFLICT, "变量名已存在，请换一个名称")
+    except DataError:
+        # 同 create：数据库拒收写入 → 中文 400，不 500 逃逸
+        await session.rollback()
+        raise _store_refused_error(effective_name, payload.value or "")
     await session.refresh(var)
     return VariableRead.model_validate(var)
 

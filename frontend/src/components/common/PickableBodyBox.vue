@@ -83,6 +83,20 @@
         <span v-else class="pbb-txt">{{ pending.detail.path }}</span>
         <span class="pbb-txt">选中 <code :title="cut(pending.detail.selected)">{{ cut(pending.detail.selected) }}</code></span>
         <span v-if="!isDocumentPending" class="pbb-txt">前缀 <code :title="cut(pending.prefix)">{{ cut(pending.prefix) || '（无）' }}</code></span>
+        <!-- 容错 / 精确（规格 §3.1）：唯一的取舍是「组内按形状泛化」还是「逐字锁死」。
+             切完闸门必复位 —— 换出来的是一条没测过的新正则。 -->
+        <span v-if="!isDocumentPending && canSwitchMode" class="pbb-txt">模式
+          <button
+            type="button" class="cc-link" :class="{ 'is-on': pending.mode === 'shape' }"
+            title="容错：把连续的同类字符整段包进来，用字符类匹配。token 内容每次变（JWT、时间戳）时用它"
+            @click.stop="switchMode('shape')"
+          >容错</button>
+          <button
+            type="button" class="cc-link" :class="{ 'is-on': pending.mode === 'literal' }"
+            title="精确：组内逐字锁死你框的那段。值固定时用它；连写无分隔符的数据（如 AV123IBV123I）也只能用它"
+            @click.stop="switchMode('literal')"
+          >精确</button>
+        </span>
         <span class="pbb-txt">推导正则 <code :title="cut(pending.detail.regex)">{{ cut(pending.detail.regex) }}</code></span>
         <!-- 「猜的」标记：推导**必然可能猜错**，这不是免责声明而是对抗它的闸（规格 §5.4） -->
         <span class="pbb-guess" title="框选推出的正则可能猜错：同一段文字在结果里出现多次时无法区分">猜的</span>
@@ -109,7 +123,7 @@ import BodyPreviewBox from './BodyPreviewBox.vue'
 import { PREVIEW_HIGHLIGHT_MAX } from '@/utils/highlight'
 import {
   deriveSubstringRegex, renderedToSourceOffsets, truncationBlocksDrag, synthRegexFromSelection,
-  type PickDetail, type PickRangeDetail,
+  verifyDerived, type DeriveMode, type PickDetail, type PickRangeDetail,
 } from '@/utils/pickRule'
 import {
   applyGateOpen, canonicalTextFromSource,
@@ -241,6 +255,16 @@ const pending = ref<{
   detail: PickRangeDetail
   /** 前缀（原样未转义），给用户核对与原值是否对齐。document 模式恒为 '' */
   prefix: string
+  /**
+   * 推导的**坐标系基准**（原值）与选段起点。`switchMode` 要靠它重算另一模式的
+   * 产物 —— 而 `detail` 里只有算好的 regex，没有原料，重算就无从谈起。
+   * document 模式（只填正则）恒为 `null`：那条路由 `synthRegexFromSelection` 推导，
+   * 锚在键上，本来就没有「容错 / 精确」之分。
+   */
+  source: string | null
+  selStart: number
+  /** 捕获组里放什么：容错=同类段字符类，精确=选段字面量（规格 §3.1） */
+  mode: DeriveMode
   warn: string | null
   /** 「应用」闸的状态：测过没有 / 有没有命中（判据在 captureTargets.applyGateOpen） */
   gate: DerivedGate
@@ -252,6 +276,8 @@ const pending = ref<{
 /** 只填正则模式（正则跑在整段 T 上）：note 条与 payload 都据此分派 */
 const documentMode = computed(() => props.targetKind === 'document')
 const isDocumentPending = computed(() => pending.value?.detail.scope === 'document')
+/** 能不能切容错/精确：只有「有 path」那条推导有原料（`source`）可重算 */
+const canSwitchMode = computed(() => pending.value?.source != null)
 /** 「应用」能不能点：测试跑过**且**有命中。判据只有 captureTargets.applyGateOpen 一处 */
 const applyOpen = computed(() => applyGateOpen(pending.value?.gate ?? { tested: false, ok: false }))
 const testBusy = ref(false)
@@ -689,6 +715,10 @@ function onUp(e: MouseEvent): void {
         selected: picked.selected, regex: picked.regex, scope: 'document', guessed: true,
       },
       prefix: '',
+      // 只填正则是 synthRegexFromSelection 的产物（锚在键上），没有两种模式可切
+      source: null,
+      selStart: 0,
+      mode: 'shape',
       warn: lengthWarn(null, picked.regex),
       gate: { tested: false, ok: false },
       testedHits: 0,
@@ -748,12 +778,47 @@ function onUp(e: MouseEvent): void {
   pending.value = {
     detail: { ...detailOf(start), selected: picked.selected, regex: derived.regex, guessed: true },
     prefix: derived.prefix,
+    // 存下重算另一模式所需的原料（规格 §3.4 的 switchMode 靠它）
+    source,
+    selStart: picked.start,
+    mode: 'shape',
     warn,
     // 新拖一次就是一条没测过的推导产物 —— 闸门随 pending 一起换掉
     gate: { tested: false, ok: false },
     testedHits: 0,
     testMsg: null,
   }
+}
+
+/**
+ * 切「容错 / 精确」（规格 §3.1 / §3.4）。
+ *
+ * 两种模式的差别只在**组内填什么 + 边界取哪段**（容错取同类段、填字符类；
+ * 精确取选段、填字面量）。原料（`source` + `selStart` + `selected`）在
+ * `pickRange` 里已经存下，所以这里能重算，不必让用户重新拖一次。
+ *
+ * ### 换完必须复位闸门 —— 这是不可绕过的一条
+ *
+ * 切换产出的是一条**从没测过**的新正则。留着上一轮的绿灯，就等于让
+ * 「测过的是 A、放行的是 B」这条错规则通过闸门 —— 那正是本次要修的
+ * 陈旧结论问题在 note 条内部的复刻。
+ */
+function switchMode(m: DeriveMode): void {
+  const p = pending.value
+  if (!p || p.mode === m || p.source === null) return
+  const d = deriveSubstringRegex(p.source, p.selStart, p.detail.selected, m)
+  if (!d) {
+    // 推不出来就说人话，不留在一个「切了但没生效」的中间态
+    deriveFail.value = '这个选段在「' + (m === 'shape' ? '容错' : '精确')
+      + '」模式下推不出正则；可改为框住整个值，或直接点该值整值回填'
+    return
+  }
+  p.mode = m
+  p.detail = { ...p.detail, regex: d.regex }
+  p.prefix = d.prefix
+  p.gate = { tested: false, ok: false }
+  p.testedHits = 0
+  p.testMsg = '模式已切换，请重新测试这条正则'
 }
 
 /** 会被后端拒绝的已知原因；没有就 null（用户看不到多余的告警）。 */
@@ -816,6 +881,23 @@ async function testPending(): Promise<void> {
 function applyPending(): void {
   const p = pending.value
   if (!p) return
+  // 自检：这条正则能不能在它自己声称的那个值上抠出它承诺的那段。
+  // `applyGateOpen` 只判「测过且有命中」，**从不比对捕获值** —— 少了这一道，
+  // 一条过度捕获的「猜的」正则会一路绿灯写进 capture_rules（规格 §3.2 第四步）。
+  // 只填正则模式（source 为 null）走的是 synthRegexFromSelection，键锚唯一，
+  // 不在这条链上，跳过。
+  if (p.source !== null) {
+    const v = verifyDerived(p.source, deriveSubstringRegex(
+      p.source, p.selStart, p.detail.selected, p.mode,
+    ) ?? { prefix: '', suffix: '', regex: p.detail.regex, expected: p.detail.selected, mode: p.mode })
+    if (!v.ok) {
+      deriveFail.value = v.reason
+      // 闸门一并复位：这条正则现在是不合格的，不许接着用上一轮的光环放行
+      p.gate = { tested: false, ok: false }
+      p.testedHits = 0
+      return
+    }
+  }
   // 兜底闸：模板上 :disabled 已经拦了一道，这里再判一次 —— 这是值真正写进
   // capture_rules 之前的最后一道，判据与按钮同一个函数（applyGateOpen），
   // 将来谁把按钮的 disabled 改漏了，值也落不下去。

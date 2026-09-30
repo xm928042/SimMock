@@ -351,5 +351,43 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   eq(literalInPattern('[^abc]x', 'zzz'), 'x', '否定字符类的内容不当字面量')
 }
 
+// ============================================================================
+// PickableBodyBox：容错/精确切换 + 应用前自检
+//
+// 两条纪律（都有测试钉着）：
+// - 切换模式 = 换一条正则，那条**没测过** ⇒ 闸门必须复位。不复位就是让
+//   上一轮的绿灯替一条从没测过的正则放行。
+// - 应用前必须跑 `verifyDerived`：`applyGateOpen` 只判 `tested && ok`，
+//   从不比对捕获值，不在这里拦就等于没有闸。
+// ============================================================================
+{
+  const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
+  const pbb = read('src/components/common/PickableBodyBox.vue')
+  const dlg = read('src/components/workbench/BankOpDialog.vue')
+  const body = (src: string, from: string, to?: string) => {
+    const i = src.indexOf(from)
+    if (i < 0) return ''
+    const j = to ? src.indexOf(to, i) : -1
+    return src.slice(i, j < 0 ? undefined : j)
+  }
+  const has = (hay: string, needle: string, label: string) => {
+    if (hay.includes(needle)) ok(label)
+    else bad(label, `源码里找不到：${JSON.stringify(needle)}`)
+  }
+  // 应用前的自检：过度捕获唯一的防线
+  has(body(pbb, 'function applyPending'), 'verifyDerived(', '① 应用前跑 verifyDerived')
+  has(body(pbb, 'function applyPending'), "gate = { tested: false, ok: false }", '② 自检失败就复位闸门')
+  has(body(pbb, 'function applyPending'), 'deriveFail.value = v.reason', '③ 自检失败把中文原因摆出来')
+  has(pbb, 'pending.mode', '④ note 条上有容错/精确切换')
+  has(body(pbb, 'function switchMode'), "gate = { tested: false, ok: false }", '⑤ 切换模式复位闸门')
+  has(body(pbb, 'function switchMode'), 'p.testedHits = 0', '⑥ 切换模式把命中数一并归零')
+  // 只填正模式的推导是 synthRegexFromSelection（锚在键上），没有容错/精确之分
+  has(pbb, '!isDocumentPending && canSwitchMode', '⑦ 只填正则模式不给模式切换')
+  // D4：测试结论过期
+  has(dlg, 'testNoteStale(', '⑧ 变量表接了 testNoteStale（判据只有一处，不在模板上现写）')
+  has(dlg, '路径或正则已改，请重新测试', '⑨ 过期时给出中文提示')
+  has(dlg, 'isStaleTest', '⑩ 判据经一个具名函数，模板只渲染')
+}
+
 if (fails) { console.error(`\ncapture-targets：${checks} 条断言，${fails} 条失败`); process.exit(1) }
 console.log(`\n全部通过（capture-targets：${checks} 条断言）`)
