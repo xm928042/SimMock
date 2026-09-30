@@ -98,14 +98,34 @@
       >
         <el-table-column type="selection" width="44" :selectable="selectable" :reserve-selection="true" />
         <el-table-column type="index" label="#" width="44" />
-        <el-table-column prop="id" label="ID" width="50" />
-        <el-table-column prop="username" label="用户名" min-width="100">
+        <!--
+          ID 列宽度是量出来的，不是拍的：
+          Element Plus 的 .cell 左右各 12px padding，占掉 24px。原来 width="50"
+          只剩 26px 内容区，而 4 位数（"6086"）实测要 35.2px → 溢出换行成两行。
+          之前一直没暴露，是因为 ID 两位数（最大 19）只要 ~19px；灌了 2000 条测试
+          数据把自增 ID 顶到 8000 才现形。
+          96px → 内容区 72px。逐位数实测（页内注入真实字体量得）：
+          4 位 35.2px / 6 位 52.8px / 7 位 58px / 8 位 70.3px。
+          7 位 ID = 百万用户量级（1,000,000），余量 14px，跨平台字体度量差异
+          （Windows 雅黑 vs macOS 系统字体，约 4%）也吃得下，够稳。
+          8 位只剩 1.7px 余量，属于「能显示但别指望」，真到那个量级再调。
+          ID 只增不减，宽度一次给够，免得灌数据后又要返工。
+        -->
+        <el-table-column prop="id" label="ID" width="96" />
+        <!--
+          用户名 / 姓名：用户名最长 50 字符（后端 String(50) 约束），实测 13 字符的拼音账号
+          就要 114px 列宽，50 字符的账号列宽根本不可能容下，因此一律 ellipsis + 悬浮
+          显示全文（show-overflow-tooltip 是本仓库既有约定，15 处在用）。
+          姓名实测 5 字中文名需 96px，原 min-width=70 的内容区只剩 46px，连 4 字名
+          （48px）都放不下，故提到 96。两列都是 min-width，窗口宽时自动吸收余量。
+        -->
+        <el-table-column prop="username" label="用户名" min-width="118" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="um-name">{{ row.username }}</span>
             <el-tag v-if="row.id === authStore.user?.id" size="small" type="info" class="um-me-tag">我</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="display_name" label="姓名" min-width="70">
+        <el-table-column prop="display_name" label="姓名" min-width="96" show-overflow-tooltip>
           <template #default="{ row }">
             <span v-if="row.display_name">{{ row.display_name }}</span>
             <span v-else class="um-empty">—</span>
@@ -123,9 +143,17 @@
             <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="created_at" label="创建时间" width="190">
+        <!--
+          创建时间：保持完整「YYYY-MM-DD HH:mm:ss」不缩写 —— 它是全站 formatTime
+          统一口径的一部分（utils/datetime.ts 明确说统一是为了横向对照、不让人猜年份），
+          单表缩写会让这一列和日志/审计/成员列表对不上。
+          宽度按实测下限给：最长的 "2026-04-06 23:50:24" 文本约 144px，加 24px padding
+          下限 168px，这里给 174px 留 6px 余量。show-overflow-tooltip 兜底，
+          极端窄窗口下变省略号 + 悬浮全文，而不是把文字挤进操作列。
+        -->
+        <el-table-column prop="created_at" label="创建时间" width="174" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="um-nowrap" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+            <span class="um-nowrap">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="390" align="right" class-name="um-ops-cell">
