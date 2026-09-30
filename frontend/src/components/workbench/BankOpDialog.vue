@@ -156,13 +156,20 @@
                 <!-- span 包一层：disabled 的按钮不派发 mouseenter，tooltip 会失灵 -->
                 <span>
                   <!--
-                    实心 + 仅图标：文字「试运行」去掉后头部收紧，但可发现性下降，
-                    所以 tooltip（runTip）必须留着，且保留主色实心以区别于
-                    旁边的 link 辅助按钮。深色卡（#1e1e1e）上 plain 的浅蓝底
-                    配浅天蓝字只有 1.37:1 读不出来，故不挂 cc-btn。
+                    仅图标 + 中性色。文字「试运行」去掉后头部收紧，可发现性靠
+                    tooltip（runTip）补。
+
+                    颜色：**不用蓝色**。早先这里用 type="primary"（蓝底白字），
+                    但深色卡（#1e1e1e）上那一块蓝格外跳；同时原先的备选
+                    plain（浅蓝底 + 浅天蓝字）实测对比度只有 1.37:1，读不出来。
+
+                    现在的做法：去掉 type，用 .cc-run 自己定一套中性配色 ——
+                    浅边框 + 亮文字 + 极淡底，靠边框和亮度与旁边的 link 辅助
+                    按钮区分（辅助按钮无边框、无底），保持「主操作」的层级感
+                    又不引入色相。
                   -->
                   <el-button
-                    size="small" type="primary"
+                    size="small" class="cc-run"
                     :loading="runLoading" :disabled="readonly || runDisabled" @click="onRun"
                   >
                     <el-icon><video-play /></el-icon>
@@ -2762,6 +2769,40 @@ watch(() => opForm.value.op_type, (type, old) => {
 }
 .cc-btn {
   color: #d4d4d4;
+}
+
+/*
+ * 试运行按钮：深色卡上的中性主操作样式。
+ * 刻意不用 Element Plus 的 primary（蓝）——那一块蓝在 #1e1e1e 上格外跳；
+ * 也不用 plain（浅蓝底 + 浅天蓝字，实测对比度仅 1.37:1，读不出来）。
+ * 这里只靠「有边框 + 亮文字 + 极淡底」表达主次，不引入色相：
+ *   #d4d4d4 文字 vs #1e1e1e 底 ≈ 11.4:1，远超 WCAG AA 的 4.5:1。
+ * 与旁边 .cc-btn（link、无边框无底）的差别就是「主 vs 辅」。
+ */
+.op-code-card :deep(.cc-run.el-button) {
+  color: #e8e8e8;
+  background: rgba(255, 255, 255, 0.08);
+  /* 边框选 #8a8a8a（对卡片底 4.83:1）而不是更暗的 #5a5a5a（仅 2.42:1）：
+     边框是「这是可点的按钮」的主要视觉线索，太暗等于没画。 */
+  border: 1px solid #8a8a8a;
+}
+.op-code-card :deep(.cc-run.el-button:hover:not(.is-disabled)) {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: #b0b0b0;
+}
+.op-code-card :deep(.cc-run.el-button:active:not(.is-disabled)) {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: #c8c8c8;
+}
+.op-code-card :deep(.cc-run.el-button.is-disabled) {
+  color: #6b6b6b;
+  background: transparent;
+  border-color: #3e3e3e;
+}
+.op-code-card :deep(.cc-run.el-button:focus-visible) {
+  outline: 2px solid #8a8a8a;
+  outline-offset: 1px;
 }
 .cc-dim {
   font-size: 12px;
