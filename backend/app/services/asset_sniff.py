@@ -90,8 +90,17 @@ _BMP_DIB_SIZES = frozenset({40, 52, 56, 64, 108, 124})
 _BOM = b"\xef\xbb\xbf"
 _ASCII_WS = b" \t\r\n\v\f"
 
-# 文本嗅探窗口：留 2 字节余量给多字节字符，避免第 64 字节落在汉字中间
-# 就把整份中文 CSV/JSON 判成二进制（中文是本产品用户的日常上传物）。
+# _strip_bom_and_ws 的迭代轮数上限。输入长度有界且每轮至少剥 1 字节，
+# 理论上必然收敛；这个上限是防御性的，防止将来改动引入不终止的循环。
+_STRIP_MAX_ROUNDS = 256
+
+# 文本嗅探窗口。256 而非 64：带 XML 声明 + 长注释的 SVG/HTML，前导标记
+# 可能落在 64 字节之后。代价是窗口内能藏更多「前导噪声」，所以
+# _strip_bom_and_ws 必须剥到不动点而不是固定次数。
+#
+# 已知固有限制：标记本身在 256 字节之外（如 250 字节注释后的 <html>）
+# 一律认不出 —— 这是所有「只读前 N 字节」的嗅探器的共同边界，
+# 修它要开更大的窗口或全量扫描，是另一次取舍，不在本任务范围。
 _TEXT_WINDOW = 256
 
 
@@ -115,12 +124,33 @@ def _dims(w: int, h: int) -> tuple[int, int] | None:
 
 
 def _strip_bom_and_ws(head: bytes) -> bytes:
-    """剥掉前导 BOM 与 ASCII 空白，返回小写形式。
+    """剥掉前导 BOM、ASCII 空白与 HTML 注释，返回小写形式。
 
-    顺序：空白 → BOM → 空白。BOM 与空白可能任意次序出现（编辑器拼接、
-    模板渲染都常见），两头都剥一遍才不会漏。
+    **迭代到不动点，不能固定剥几次**：BOM 与空白可以交替出现
+    （`BOM + 空白 + BOM + 空白 + 标记`），固定次数会漏掉剩下的那个 BOM ——
+    漏掉就意味着所有前缀匹配失配，脚本类落 text/plain 被静默存库。
+    实测固定两次 lstrip 时，`BOM + 247 字节空白 + <script>` 就能逃逸
+    （3 + 247 + 2 ≥ 256，标记被挤出窗口），13 种带 <script> 的载荷全部漏过。
+
+    终止性与开销：每轮至少剥 1 字节且输入有界 → 必定终止。正常输入
+    （无 BOM 无注释）第一轮就收敛并 return，不存在性能退化。
+
+    HTML 注释一并跳：合法 HTML 允许 doctype 前有注释
+    （`<!-- generated --><html>`），不跳的话它同样落 text/plain。
+    未闭合的 `<!--` 直接停手（后面没有 `-->`，不是注释，跳了会误伤）。
     """
-    return head.lstrip(_ASCII_WS).removeprefix(_BOM).lstrip(_ASCII_WS).lower()
+    cur = head
+    for _ in range(_STRIP_MAX_ROUNDS):
+        nxt = cur.lstrip(_ASCII_WS).removeprefix(_BOM).lstrip(_ASCII_WS)
+        if nxt.startswith(b"<!--"):
+            end = nxt.find(b"-->", 4)
+            if end == -1:
+                break
+            nxt = nxt[end + 3:].lstrip(_ASCII_WS)
+        if nxt == cur:
+            return cur.lower()
+        cur = nxt
+    return cur.lstrip(_ASCII_WS).lower()
 
 
 def sniff_mime(data: bytes | None) -> str:
@@ -131,7 +161,6 @@ def sniff_mime(data: bytes | None) -> str:
     """
     if not data:
         return _OCTET
-    # 256 字节窗口：带 XML 声明 + 注释的 SVG/HTML，标记可能落在 64 字节之后。
     head = data[:_TEXT_WINDOW]
     # WebP：RIFF....WEBP，magic 必须看到偏移 8..12
     if head[:4] == b"RIFF" and data[8:12] == b"WEBP":

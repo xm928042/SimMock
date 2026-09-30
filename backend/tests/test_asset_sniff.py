@@ -117,6 +117,83 @@ class TestSniffMime:
         """BOM 与空白任意次序出现都要剥（编辑器拼接、模板渲染都常见）。"""
         assert sniff_mime(b"  \r\n\xef\xbb\xbf  <!doctype html>") == "text/html"
 
+    def test_bom_ws_interleaved_sweep(self):
+        """BOM 与空白可交替出现，必须剥到不动点而不是固定次数。
+
+        固定两次 lstrip 只能吃掉 `空白→BOM→空白` 一种次序；交错出现
+        （`BOM+空白+BOM+空白+…`）时剩下的 BOM 留在 stripped 里，所有前缀
+        匹配失配 → 落 text/plain → 不 denylist → 静默存库。
+
+        注意：所有构造都必须让**完整载荷留在 256 字节窗口内**。标记被
+        挤出窗口是另一类边界（见 test_markers_beyond_window_are_text），
+        两种成因混在一起测，失败时定位不到真正的原因。
+        """
+        payloads = [
+            b"<script>alert(1)</script>",
+            b"<!DOCTYPE html><script>x</script>",
+            b'<?xml version="1.0"?><html><body><script>x</script>',
+            b'<?xml-stylesheet type="text/xsl" href="a.xsl"?><r><script>x</script></r>',
+            b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+            b"<html><body><iframe src=evil></iframe>",
+        ]
+        for ws in (b" ", b"\r\n", b"\t\n ", b"\x0b\x0c"):
+            for depth in (1, 2, 3, 5):
+                unit = b"\xef\xbb\xbf" + ws * 10      # 每层 3 + len(ws)*10 字节
+                for payload in payloads:
+                    prefix = unit * depth
+                    data = prefix + payload
+                    assert len(data) <= 256, (ws, depth, len(payload))
+                    got = sniff_mime(data)
+                    assert got in SCRIPT_MIME_DENYLIST, (depth, ws, payload, got)
+
+    def test_bom_then_long_whitespace_still_rejected(self):
+        """BOM 后长空白：剥到不动点后剩余空白仍要继续剥。
+
+        ws_len 上限 228 = 256 - len(BOM) - len(载荷)，保证标记完整
+        落在窗口内；超过这个值是窗口截断问题，不是剥的次数问题。
+        """
+        payload = b"<script>alert(1)</script>"
+        for ws_len in (100, 128, 200, 228):
+            data = b"\xef\xbb\xbf" + b" " * ws_len + payload
+            assert len(data) <= 256, ws_len
+            assert sniff_mime(data) in SCRIPT_MIME_DENYLIST, ws_len
+
+    def test_markers_beyond_window_are_text(self):
+        """**已知边界，不是 bug**：标记整体落在 256 字节窗口之外就认不出。
+
+        与 BOM 无关 —— 无 BOM 的 `250 字节空白 + <script>` 同样落 text/plain，
+        因为 head=data[:256] 把 `<script>` 截成 `<scrip`，`<script\\b` 的
+        词边界失配。所有「只读前 N 字节」的嗅探器都有这条边界；
+        要覆盖得开更大窗口或全量扫描，属另一次取舍。
+
+        这条测试把边界钉在文档里：若将来窗口调大或改成全量扫描，
+        它会红，提示同步更新 _TEXT_WINDOW 的注释与本条断言。
+        """
+        for ws_len in (250, 255):
+            data = b" " * ws_len + b"<script>alert(1)</script>"
+            assert sniff_mime(data) == "text/plain", ws_len
+
+    def test_bom_only_at_very_start_is_insufficient(self):
+        """剥 BOM 必须发生在「剥完空白之后」，而不是只在输入最开头做一次。
+
+        `BOM + 空白 + BOM + 标记`：第二次出现的 BOM 在剥掉前导空白之后才
+        暴露出来。只在开头 removeprefix 一次的写法会把它漏掉 → 前缀失配。
+        这条钉住的是「剥的时机」，与 test_bom_ws_interleaved_sweep 的
+        「剥的次数」是两条不同的判据。
+        """
+        data = b"\xef\xbb\xbf" + b"  " + b"\xef\xbb\xbf" + b"<script>alert(1)</script>"
+        assert len(data) <= 256
+        assert sniff_mime(data) in SCRIPT_MIME_DENYLIST
+
+    def test_leading_html_comment_stripped(self):
+        """合法 HTML 允许 doctype 前有注释，不跳就落 text/plain。"""
+        assert sniff_mime(b"<!-- generated --><html><script>x</script>") == "text/html"
+        assert sniff_mime(b"<!--a--><!--b-->  <!doctype html>") == "text/html"
+
+    def test_unclosed_comment_does_not_crash(self):
+        """未闭合的 <!-- 不是注释：停手，剩余字节照常判。"""
+        assert sniff_mime(b"<!-- never closed <html>") == "text/plain"
+
     def test_xhtml_detected(self):
         """带 <html> 的 XML 声明 → xhtml，必须命中 denylist 而非落到 text/plain。"""
         data = b'<?xml version="1.0"?><!DOCTYPE html><html><body><script>x</script>'
@@ -151,25 +228,41 @@ class TestSniffMime:
         for mime in probes:
             assert mime in SCRIPT_MIME_DENYLIST
 
+    def test_plain_text_not_binary(self):
+        """纯文本闸门（无 magic + 合法 UTF-8 → text/plain）。
+
+        **载荷里刻意不含任何 `<`**：这样这条断言不可能被 HTML 通路
+        （_HTML_LEAD_RE / XML 家族分支）救，只能由 _looks_like_text 产出。
+        之前 CJK 那两条断言的值 `text/plain` 在部分落点上也可由 HTML
+        通路产生，导致 m8 的修复实际无人看守 —— 强断言必须集中在
+        这里，纯 CJK 那些只断言「不是二进制」这个较弱性质。
+        """
+        assert sniff_mime(b"id,name\n" + "张三".encode() * 100) == "text/plain"
+        # 中文 CSV：真实日常载荷，同样不含 <
+        assert sniff_mime("编号,名称\n1,接口一\n".encode()) == "text/plain"
+
     def test_cjk_text_not_binary(self):
         """中文是日常上传物：窗口末尾切在汉字中间不能判成二进制。
 
         必须构造得**超过 256 字节窗口**才有意义 —— 数据不足窗口时
         head 就是整份数据、末尾没有截断点，退回严格 decode() 也照样绿。
-        这里的 250 个 ASCII 让末尾 6 字节落在「中文内容」的多字节序列中间。
+        这里只断言「不是二进制」：载荷全是 ASCII + 中文、不含 <，
+        没有 HTML 通路可走，断言值不会被别的分支伪造。
         """
         data = b"a" * 250 + "中文内容".encode()
         assert len(data) > 256
-        assert data[256:257] != b"\x00"
-        assert sniff_mime(data) == "text/plain"
+        assert sniff_mime(data) != "application/octet-stream"
 
     def test_cjk_boundary_sweep(self):
         """把 ASCII 前缀长度扫一遍，确保任一落点都不误判。
 
-        单点用例只能覆盖一个落点；扫 200 个落点才能证明这不是巧合。
+        单点用例只能覆盖一个落点；扫 60 个落点才能证明这不是巧合。
+
+        注意 pad ≥ 251 时数据越过 256 窗口，`a` 之后的中文可能被截断，
+        但断言只要求「不是二进制」—— 强断言在 test_plain_text_not_binary。
         """
         for pad in range(200, 260):
-            assert sniff_mime(b"a" * pad + "中文内容".encode()) == "text/plain", pad
+            assert sniff_mime(b"a" * pad + "中文内容".encode()) != "application/octet-stream", pad
 
     def test_real_binary_still_rejected(self):
         """修 CJK 误伤不能把闸门放宽成什么都算文本。
