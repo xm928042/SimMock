@@ -287,3 +287,22 @@ async def test_legacy_example_gets_before_version_on_first_update(session):
             f"/api/v1/examples/{ex_row.id}/versions/1", headers=_bearer("alice")
         )
         assert r.json()["snapshot"]["response_body"] == '{"old":true}'
+
+
+def test_asset_refs_not_in_version_snapshot():
+    """asset_refs 是派生列，必须留在快照之外（2026-09-30 资源库）。
+
+    守的不变量：快照只存「回滚后仍然正确」的字段。asset_refs 由 body 里的
+    静态 `asset:<id>` 推导而来，是派生列：body 回滚到旧版本，asset_refs 就该
+    跟着变。若把它存进快照，回滚会把**旧版本的引用列表**写回去——那些资源
+    可能早已被删，于是 example 指向不存在的资源，且因为零外键不会报错，
+    只在真去取那个资源时才暴露。
+
+    为什么 test_field_parity 的子集断言抓不到：那是非反向断言
+    （EXPECTED_COPY_FIELDS <= SNAPSHOT_FIELDS），往 SNAPSHOT_FIELDS 里加字段
+    只会让集合变大，子集断言照样绿。需要一条显式的「不得包含」。
+    """
+    from app.services.example_versions import SNAPSHOT_FIELDS
+
+    assert "asset_refs" not in SNAPSHOT_FIELDS, (
+        "asset_refs 是派生列，进了快照就会在版本回滚时恢复过期引用列表")
