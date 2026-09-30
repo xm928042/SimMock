@@ -64,7 +64,7 @@
         </div>
         <el-alert v-if="streamError" type="error" :closable="false" :title="streamError" class="aip-err" />
 
-        <div class="aip-stream">
+        <div ref="streamEl" class="aip-stream">
           <p v-if="!messages.length" class="aip-hint aip-empty">{{ emptyHint }}</p>
           <div v-for="(m, i) in messages" :key="m.key" class="aip-msg" :class="`is-${m.role}`">
             <div class="aip-msg-role">{{ m.role === 'user' ? '我' : 'AI' }}</div>
@@ -88,6 +88,7 @@
 </template>
 
 <script setup lang="ts">
+import { nextTick, ref } from 'vue'
 import { Plus } from '@element-plus/icons-vue'
 import {
   convTitle, formatConvTime,
@@ -174,6 +175,28 @@ withDefaults(defineProps<{
   activeTurnCount: 0,
   messages: () => [],
 })
+
+/**
+ * 消息区（滚动容器）的元素引用 + 「滚到底」这件事，**归壳**。
+ *
+ * 为什么不是宿主自己做：容器搬进壳的模板之后，宿主拿不到这个 ref 了。剩下的两条路
+ * 都更差 —— 宿主 `document.querySelector('.aip-stream')`（脆：类名一改就静默失效）
+ * 或按 `messages.length` 在壳里自动滚（把「什么时候该滚」也收进壳：宿主是**在响应
+ * 回来之后**才滚的，自动滚会在用户手动往上翻历史时把他拽回底部）。
+ *
+ * 所以壳只提供**能力**，触发时机仍由宿主决定（规格 §3.2「壳不含数据加载与时机编排」）。
+ */
+const streamEl = ref<HTMLElement | null>(null)
+
+async function scrollToEnd() {
+  // 等一次 nextTick：调用方几乎都是在「刚改完 messages」的同一段代码里调它，
+  // DOM 还没更新，此刻量 scrollHeight 量到的是上一轮的。
+  await nextTick()
+  const el = streamEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+defineExpose({ scrollToEnd })
 </script>
 
 <style scoped>
