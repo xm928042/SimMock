@@ -1,7 +1,9 @@
 # AI 面板共享壳 —— 设计规格
 
 日期：2026-09-30
-状态：**待实施**
+状态：**已实施**（2026-09-30）
+实现计划：`docs/superpowers/plans/2026-09-30-ai-panel-shell.md`
+落地提交：`f08b0a0`（A 侧接线）、`185e14d`（壳加 `#top` 全宽插槽）、`ca23648`（B 侧接线）
 取代：无（首次统一）。相关既有规格：`2026-09-30-capture-flexible-design.md`（只填正则，与本规格无关）
 
 ---
@@ -218,8 +220,8 @@ A 的 AI 面板用了 `db-hint` / `db-section-title` / `db-var-list` / `db-var-r
 
 ### 6.4 文档
 
-- [ ] `docs/user-manual.md` §7.11 从「抽屉」语义改写为「弹窗 + 左历史列」，同步三动作的位置说明
-- [ ] `frontend/README.md:40` 目录说明更新
+- [x] `docs/user-manual.md` §7.11 从「抽屉」语义改写为「弹窗 + 左历史列」，同步三动作的位置说明
+- [x] `frontend/README.md:40` 目录说明更新
 
 ---
 
