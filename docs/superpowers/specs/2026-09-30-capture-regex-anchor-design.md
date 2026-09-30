@@ -1,6 +1,7 @@
 # 捕获正则的边界与消歧 —— 设计规格
 
 日期：2026-09-30
+状态：**已实施**（计划：`docs/superpowers/plans/2026-09-30-capture-regex-anchor.md`）
 取代：`2026-09-29-op-edit-dialog-design.md` §4.2.2（推导规则）、`2026-09-30-capture-flexible-design.md` §5.3/§5.4（只填正模式的闸）
 
 ---

@@ -229,6 +229,12 @@ if (typeof v === 'string') return h('span', { class: 'jk-str' }, JSON.stringify(
 
 #### 4.2.2 子串 → 正则的推导规则（在 §4.2.1 的坐标系前提下）
 
+> ⚠️ 本节的推导规则**已由 `2026-09-30-capture-regex-anchor-design.md` §3.2 取代**：
+> 加了首尾锚 `^…$`、捕获组吞并同类字符、以及「容错 / 精确」两种模式。
+> 下面这条 `escape(prefix) + charClass(S)` 里 prefix 在捕获组**外**，永远不会进值
+> —— `viewer1` 里框 `iewer1` 只能抠到 `iewer1`，开头的 `v` 被丢掉（该规格 §2 的 D1）。
+> 保留本节原文只为记录推导链的来路。
+
 给定原值 `V`、选中片段 `S`（经偏移映射后回原值坐标，`S` 是 `V` 的真子串）：
 
 ```
