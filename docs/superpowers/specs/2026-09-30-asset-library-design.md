@@ -45,7 +45,7 @@
 | 列 | 类型 | 说明 |
 |---|---|---|
 | `id` | PK | |
-| `project_id` | FK→`mockplat_projects.id` | CASCADE |
+| `project_id` | `INT NOT NULL` | **不建外键**（见下方口径） |
 | `kind` | `VARCHAR(8)` | `upload` / `url` |
 | `name` | `VARCHAR(100)` | 项目内唯一（大小写不敏感） |
 | `mime` | `VARCHAR(100)` | 上传时由 **magic number 嗅探**得出，不信扩展名 |
@@ -56,10 +56,12 @@
 | `delivery` | `VARCHAR(10)` | `inline` / `attachment`，**默认 attachment** |
 | `width` | `INT NULL` | 图片嗅探得出 |
 | `height` | `INT NULL` | 同上 |
-| `created_by` | FK→`mockplat_users.id` | |
+| `created_by` | `INT NULL` | 同上不建外键 |
 | `created_at` / `updated_at` | `DateTime` | |
 
 `UNIQUE(project_id, name)` + `INDEX(project_id)`
+
+**⚠️ 不建外键约束**：`mockapi_schema.sql` 第 3-4 行明文「为兼容无 `REFERENCES` 权限的共享库账号，本脚本不创建外键约束；删除项目 / 删除用户的级联清理由应用层保证（见 `app/services/cascade.py`）」。迁移脚本与 DDL 脚本必须长得一样，所以 `0042` 同样不建外键，**项目级联删除要在 `cascade.py` 的 `cascade_delete_projects()` 里显式加一行**（`assets` 排在 `api_examples` 之前删，因为 `asset_refs` 指向它）。
 
 **`width`/`height` 不引图像库**：PNG/GIF/JPEG 的宽高都在文件头固定位置，手写解析约 50 行即可（PNG 读 IHDR 偏移 16..24；GIF 读逻辑屏描述符偏移 6..10；JPEG 逐段扫 SOFn 标记）。**不引 Pillow / opencv** —— 为了一张缩略图引入二进制依赖不划算。
 
@@ -308,6 +310,7 @@ URL 里的 `access_token` 一个字都不能改 —— 改了跳转就坏。密�
 **修改**
 - `backend/app/models/example.py`（`asset_refs` 列）
 - `backend/app/models/__init__.py`
+- `backend/app/services/cascade.py`（项目级联加 `assets`）
 - `backend/app/schemas/example.py`（`response_format` Literal 加 `image`/`asset`；`asset_refs` 不进 schema）
 - `backend/app/schemas/asset.py`（新增）
 - `backend/app/routers/examples.py`（写 body 时同步 `asset_refs`）
