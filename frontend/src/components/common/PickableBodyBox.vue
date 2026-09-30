@@ -128,6 +128,7 @@ import {
 import {
   applyGateOpen, canonicalTextFromSource,
   type DerivedGate, type DerivedTestRequest, type DerivedTestResult,
+  crossLineRefusal,
 } from '@/utils/captureTargets'
 
 const props = withDefaults(
@@ -165,6 +166,14 @@ const props = withDefaults(
      */
     targetKind?: 'value' | 'document' | 'none'
     /**
+     * 活动行的**路径**，只用于跨行选区被拒时的那句提示
+     * （`captureTargets.crossLineRefusal`）—— 让用户能对上自己在填什么。
+     *
+     * 不传就退化成「路径为空」那条文案，功能不受影响：判据只读它来措辞，
+     * 不读它来判定能不能推导（那是 `targetKind` 与 `start.el === end.el`）。
+     */
+    targetPath?: string
+    /**
      * 测一条推导产物（规格 §5.4 的闸）。宿主注入 —— 只有宿主有样例与项目上下文
      * （后端求值接口要 projectId；只填正则模式要在预览那段 T 上本地求值）。
      *
@@ -175,7 +184,7 @@ const props = withDefaults(
   }>(),
   {
     format: 'auto', maxHeight: '320px', emptyText: '（空）',
-    truncated: false, pickable: true, targetKind: 'value',
+    truncated: false, pickable: true, targetKind: 'value', targetPath: '',
   },
 )
 
@@ -570,7 +579,8 @@ type DeriveResult =
 
 /** 推导失败时附带的可执行下一步（不给结论也要给路） */
 const FAIL_NEXT = '；可改为框住整个值，或直接点该值整值回填'
-const FAIL_CROSS = '选区没有落在同一个值上，无法推导；请只在一个值内部拖选'
+// 跨行选区被拒的文案在 `captureTargets.crossLineRefusal`（纯函数、可钉）：
+// 它要读活动行的路径来措辞，而路径只有宿主有，所以也不能留在组件里当常量。
 
 /** 只填正则模式的推导结果：不需要坐标（恒等映射），只需要一条合成出来的正则。 */
 type DeriveDocumentResult =
@@ -739,7 +749,8 @@ function onUp(e: MouseEvent): void {
   const start = leafFromNode(range.startContainer)
   const end = leafFromNode(range.endContainer)
   if (!start || !end || start.el !== end.el) {
-    deriveFail.value = FAIL_CROSS
+    // 文案带路径、也说清「清空路径就能跨行」（文案判据在 captureTargets）
+    deriveFail.value = crossLineRefusal(props.targetPath)
     return
   }
   const s = offsetWithin(start.el, range.startContainer, range.startOffset)

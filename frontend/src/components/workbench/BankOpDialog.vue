@@ -150,6 +150,7 @@
                   :truncated="runView.truncated"
                   :pickable="!readonly"
                   :target-kind="dragKind"
+                  :target-path="dragPath"
                   :test-derived="testDerived"
                   max-height="320px"
                   empty-text="（结果为空）"
@@ -317,6 +318,7 @@
                   :truncated="runView.truncated"
                   :pickable="!readonly"
                   :target-kind="dragKind"
+                  :target-path="dragPath"
                   :test-derived="testDerived"
                   max-height="320px"
                   empty-text="（响应正文为空）"
@@ -1353,6 +1355,17 @@ const dragKind = computed<DragTargetKind>(() => {
   const r = opForm.value.captureRules[activeRule.value]
   if (!r) return 'value'
   return dragTarget(r, { regexRevealed: regexRevealed.value.has(r.uid) }).kind
+})
+/**
+ * 活动行的路径，**只**给跨行选区被拒时的提示用（`crossLineRefusal`）。
+ *
+ * 为什么必须有它：原文案是「请只在一个值内部拖选」—— 一条死路，用户只能反复
+ * 重拖。带上路径 + 「清空路径就能跨行」才是出路。
+ * 与 `dragKind` 同源（同一个活动行），不会两处指向不同的行。
+ */
+const dragPath = computed<string>(() => {
+  const r = opForm.value.captureRules[activeRule.value]
+  return r?.path ?? ''
 })
 
 /** 「测试」需要样例，而样例自动来自本弹窗的试运行结果（不再让用户自己贴 JSON）。 */

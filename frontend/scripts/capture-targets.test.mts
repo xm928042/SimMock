@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 
 import {
   dragTarget, canonicalTextFromSource, matchDocument, applyGateOpen, ruleTestNote,
-  testNoteStale, literalInPattern,
+  testNoteStale, literalInPattern, crossLineRefusal,
   type DragTargetKind,
 } from '../src/utils/captureTargets.ts'
 import { synthRegexFromSelection } from '../src/utils/pickRule.ts'
@@ -20,6 +20,11 @@ function eq(actual: unknown, expected: unknown, label: string) {
   const a = JSON.stringify(actual), e = JSON.stringify(expected)
   if (a !== e) bad(label, `实际 ${a}\n    期望 ${e}`)
   else ok(label)
+}
+/** 只要「非空」就算过的断言（文案类：内容逐字会变，要的是「有话说」） */
+function ok2true(v: unknown, label: string) {
+  if (v) ok(label)
+  else bad(label, '拿到的是假值')
 }
 function kindOf(r: Parameters<typeof dragTarget>[0], opts?: Parameters<typeof dragTarget>[1]): DragTargetKind {
   return dragTarget(r, opts).kind
@@ -393,6 +398,39 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   has(dlg, 'testNoteStale(', '⑧ 变量表接了 testNoteStale（判据只有一处，不在模板上现写）')
   has(dlg, '路径或正则已改，请重新测试', '⑨ 过期时给出中文提示')
   has(dlg, 'isStaleTest', '⑩ 判据经一个具名函数，模板只渲染')
+}
+
+// ============================================================================
+// crossLineRefusal：跨行选区被拒的那句人话
+//
+// 缺陷本体：原文案是「选区没有落在同一个值上，无法推导；请只在一个值内部拖选」
+// —— 一条**死路**。它既没说为什么被卡（这一行有 path，正则只能作用在它取到的
+// 那个值上），也没说清「清空路径就能在整段正文上跨行框选」这条出路。
+// 用户只能一次次重拖同一段。
+//
+// 判据放这里（纯函数、可钉）而不是写在组件里：文案的**分支**也是契约。
+// ============================================================================
+{
+  const has = (s: string, n: string) => (s.includes(n) ? ok(n + ` —— 命中「${n}」`) : bad(n, `实际：${s}`))
+  const no = (s: string, n: string) => (!s.includes(n) ? ok(`不含「${n}」`) : bad(n, `实际含了：${s}`))
+
+  const withPath = crossLineRefusal('$')
+  has(withPath, '$', '路径被点名（用户能对上自己在填什么）')
+  has(withPath, '清空', '说清「清空路径」这条出路')
+  has(withPath, '跨行', '说清清空之后能跨行')
+  has(withPath, '点', '保留「直接点那个值」这条更省事的出路')
+  no(withPath, '再拖一次', '不说「请再拖一次」这种空话')
+
+  const noPath = crossLineRefusal('   ')
+  eq(noPath !== withPath, true, '路径为空白时走另一条文案')
+  no(noPath, '   ', '空白路径不会被原样打印出来')
+
+  const none = crossLineRefusal(null)
+  ok2true(none.length > 0, 'path 缺省也有话可说（不返回空串）')
+  has(none, '路径', '缺省时也要点名路径这件事')
+
+  const long = crossLineRefusal('$'.repeat(200) + 'x')
+  eq(long.length < 300, true, `超长路径被截断（实际 ${long.length} 字符）`)
 }
 
 if (fails) { console.error(`\ncapture-targets：${checks} 条断言，${fails} 条失败`); process.exit(1) }
