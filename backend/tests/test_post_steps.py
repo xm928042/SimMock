@@ -871,12 +871,18 @@ async def test_port_invalid_api_steps_400(session):
 
 @pytest.mark.asyncio
 async def test_oversized_write_value_skipped(session, caplog):
-    """超大写回值（>TEXT 上限）跳过该变量并 warning，不 500、不污染其他变量。"""
+    """超大写回值（按**字节**超 TEXT 的 65535）跳过该变量并 warning，不 500、不污染其他变量。
+
+    2026-09-30：判据从 60000 **字符**改成 65535 **字节**。字符线对中文是假闸门
+    （21846 个汉字 = 21846 字符能过线，却有 65538 字节 > 65535，insert 时 500），
+    所以这里跟着用字节。多字节形态的用例见 tests/test_bank_variable_size.py。
+    """
     from app.db import SessionLocal
-    from app.routers.mock import MAX_WRITE_VALUE_CHARS, _upsert_project_writes
+    from app.models.bank_variable import VALUE_MAX_BYTES
+    from app.routers.mock import _upsert_project_writes
 
     _, p = await _seed(session, "oversize")
-    big = "x" * (MAX_WRITE_VALUE_CHARS + 1)
+    big = "x" * (VALUE_MAX_BYTES + 1)
     with caplog.at_level(logging.WARNING, logger="app.routers.mock"):
         async with SessionLocal() as s2:
             await _upsert_project_writes(s2, p.id, {
