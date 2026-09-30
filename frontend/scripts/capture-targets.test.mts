@@ -349,6 +349,12 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   eq(literalInPattern('v([A-Za-z0-9]+¡)', 'v'.repeat(300) + '¡'), null,
      '两段字面量都在数据里 → 不诊断')
   eq(literalInPattern('[^abc]x', 'zzz'), 'x', '否定字符类的内容不当字面量')
+  // \uXXXX / \xXX / \p{...} 要整段跳过：不跳的话 `00a1` 会被当成字面量，
+  // 而数据里是 `¡`、根本没有「00a1」这串字符 —— 每次都报一个**假的**缺失。
+  eq(literalInPattern('(\\u00a1)', 'x'), null, '\\u00a1 不产出假字面量 00a1')
+  eq(literalInPattern('(\\x41)', 'x'), null, '\\x41 同样不产出假字面量')
+  eq(literalInPattern('a(\\u00a1)b', 'x'), 'a', '夹在中间时照报真缺的 a，而不是 00a1')
+  eq(literalInPattern('a(\\u00a1)b', 'ab'), null, 'a/b 都在 → 不报')
 }
 
 // ============================================================================

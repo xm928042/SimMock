@@ -400,6 +400,12 @@ export type VerifyOutcome =
  * 抛异常一律算**没过**（`ok:false`）：测不成的闸门必须关着。
  */
 export function verifyDerived(value: string, d: DerivedRegex): VerifyOutcome {
+  // 空模式自检：它会匹配空串，于是 `got === expected === ''` 而「通过」——
+  // 一条什么都没抓的规则被判成合格。推导链永远产不出空模式，所以这只能是
+  // 调用方传了脏数据，而脏数据不该拿到绿灯。
+  if (!d.regex.trim()) {
+    return { ok: false, reason: '这条推导出来的正则是空的，没法用；请重新框选或手写正则', actual: '' }
+  }
   let rx: RegExp
   try {
     // 不加 flags：消费方是后端 Python `re`（无 flags），加了会让「测过」与

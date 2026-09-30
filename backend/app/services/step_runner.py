@@ -1051,6 +1051,30 @@ def _type_zh(v: Any) -> str:
 _REGEX_META = frozenset(". *+?^${}()[]|\\/".replace(" ", ""))
 
 
+def _escape_run_length(pattern: str, i: int) -> int:
+    """``\\x`` / ``\\u`` / ``\\p`` 之后**还跟着几个字符**要一起跳过。
+
+    与前端 ``captureTargets.escapeRunLength`` 同源。不跳的话 ``\\u00a1`` 会把
+    ``00a1`` 当成字面量 —— 而数据里是 ``¡``、没有「00a1」这串字符，于是每次
+    都报一个**假的**「缺失字面量」。实测踩过：这条诊断是给人看的。
+    """
+    kind = pattern[i] if i < len(pattern) else ""
+    rest = pattern[i:]
+    if kind == "x":
+        return 3 if re.match(r"x[0-9A-Fa-f]{2}", rest) else 1
+    if kind == "u":
+        m = re.match(r"u\{[0-9A-Fa-f]+\}", rest)
+        if m:
+            return m.end()
+        return 5 if re.match(r"u[0-9A-Fa-f]{4}", rest) else 1
+    if kind in ("p", "P"):
+        m = re.match(rf"{kind}\{{\w+\}}", rest)
+        if m:
+            return m.end()
+        return 1
+    return 1
+
+
 def pattern_literals(pattern: str) -> list[str]:
     """模式里全部的**字面量**片段（极大连续非元字符序列），按出现顺序。
 
@@ -1075,10 +1099,13 @@ def pattern_literals(pattern: str) -> list[str]:
             nxt = pattern[i + 1]
             if not re.match(r"[A-Za-z0-9]", nxt):
                 cur.append(nxt)          # `\.` → 字面点
-            elif cur:                    # `\s` `\1` → 不是字面量，断开
+                i += 2
+                continue
+            # `\s` `\1` `\u00a1` `\p{L}`：都不是字面量，后面若干字符一起跳过
+            if cur:
                 lits.append("".join(cur))
                 cur = []
-            i += 2
+            i += 1 + _escape_run_length(pattern, i + 1)
             continue
         if ch == "[":
             if cur:

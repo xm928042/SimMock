@@ -265,6 +265,12 @@ const pending = ref<{
   selStart: number
   /** 捕获组里放什么：容错=同类段字符类，精确=选段字面量（规格 §3.1） */
   mode: DeriveMode
+  /**
+   * 长度告警的**判长对象**（原值），存下来是为了 `switchMode` 能用**同一个**
+   * 对象重算 —— `lengthWarn` 对字符串与非字符串走的是两条判据，传错对象
+   * 就会拿模式长度去套值上限（那是撒谎）。
+   */
+  warnValue: string | null
   warn: string | null
   /** 「应用」闸的状态：测过没有 / 有没有命中（判据在 captureTargets.applyGateOpen） */
   gate: DerivedGate
@@ -719,6 +725,8 @@ function onUp(e: MouseEvent): void {
       source: null,
       selStart: 0,
       mode: 'shape',
+      // 只填正则在后端不受 MAX_VALUE_LEN 约束（规格 §6），所以没有判长对象
+      warnValue: null,
       warn: lengthWarn(null, picked.regex),
       gate: { tested: false, ok: false },
       testedHits: 0,
@@ -782,6 +790,7 @@ function onUp(e: MouseEvent): void {
     source,
     selStart: picked.start,
     mode: 'shape',
+    warnValue: typeof start.value === 'string' ? start.value : source,
     warn,
     // 新拖一次就是一条没测过的推导产物 —— 闸门随 pending 一起换掉
     gate: { tested: false, ok: false },
@@ -816,6 +825,9 @@ function switchMode(m: DeriveMode): void {
   p.mode = m
   p.detail = { ...p.detail, regex: d.regex }
   p.prefix = d.prefix
+  // 长度告警要**跟着重算**：精确模式的组内是字面量，模式会比容错的长，
+  // 不重算就会出现「note 条说没超长、保存时被后端拒」—— 又是一条静默失败。
+  p.warn = lengthWarn(p.warnValue, d.regex)
   p.gate = { tested: false, ok: false }
   p.testedHits = 0
   p.testMsg = '模式已切换，请重新测试这条正则'
@@ -887,9 +899,14 @@ function applyPending(): void {
   // 只填正则模式（source 为 null）走的是 synthRegexFromSelection，键锚唯一，
   // 不在这条链上，跳过。
   if (p.source !== null) {
-    const v = verifyDerived(p.source, deriveSubstringRegex(
-      p.source, p.selStart, p.detail.selected, p.mode,
-    ) ?? { prefix: '', suffix: '', regex: p.detail.regex, expected: p.detail.selected, mode: p.mode })
+    const d = deriveSubstringRegex(p.source, p.selStart, p.detail.selected, p.mode)
+    if (!d) {
+      deriveFail.value = '这个选段已经推不出正则了（多半是底下的预览变了）；请重新框选或手写正则'
+      p.gate = { tested: false, ok: false }
+      p.testedHits = 0
+      return
+    }
+    const v = verifyDerived(p.source, d)
     if (!v.ok) {
       deriveFail.value = v.reason
       // 闸门一并复位：这条正则现在是不合格的，不许接着用上一轮的光环放行

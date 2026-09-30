@@ -827,6 +827,12 @@ def test_pattern_literals_skips_classes_and_shorthand_escapes():
     assert pattern_literals(r"[^abc]x") == ["x"]
     assert pattern_literals(r"a\.b") == ["a.b"]
     assert pattern_literals("") == []
+    # \uXXXX / \xXX / \p{...} 整段跳过：不跳的话 `00a1` 会被当成字面量，
+    # 而数据里是 `¡`、根本没有「00a1」这串字符 —— 每次都报一个**假的**缺失。
+    assert pattern_literals(r"(\u00a1)") == []
+    assert pattern_literals(r"(\x41)") == []
+    assert pattern_literals(r"a(\u00a1)b") == ["a", "b"]
+    assert pattern_literals(r"\p{L}+") == []
 
 
 def test_missing_literal_matches_frontend_judgement():
@@ -836,6 +842,9 @@ def test_missing_literal_matches_frontend_judgement():
     assert missing_literal(r"(foo|bar)", "baz") == "foo"
     assert missing_literal(r"v([A-Za-z0-9]+¡)", "v" * 300 + "¡") is None
     assert missing_literal(r"[A-Za-z0-9]+", "viewer1") is None
+    # 修好的洞：\u00a1 不再被当成 `00a1`
+    assert missing_literal(r"(\u00a1)", "x") is None
+    assert missing_literal(r"a(\u00a1)b", "x") == "a"
 
 
 def test_missing_literal_hint_only_when_actually_missing():

@@ -476,6 +476,12 @@ eq(verifyDerived('viewer1token', {
 eq(verifyDerived('user-abc123', {
   prefix: '', suffix: '', regex: '([A-Za-z0-9]+)', expected: 'abc123', mode: 'shape',
 }).ok, false, 'D3 原例 2：匹配到 user → 拦下')
+// 空模式：它匹配空串，于是 `got === expected === ''` 而「通过」——
+// 一条什么都没抓的规则被判成合格。推导链产不出空模式，所以这只能是脏数据。
+eq(verifyDerived('abc', { prefix: '', suffix: '', regex: '', expected: '', mode: 'shape' }).ok,
+   false, '空模式 → 拦下')
+eq(verifyDerived('abc', { prefix: '', suffix: '', regex: '   ', expected: '', mode: 'shape' }).ok,
+   false, '纯空白模式 → 拦下')
 
 // ---- escapeLiteral 自身：空格必转、连字符不转（非字符类位置是字面量）----
 eq(escapeLiteral('a b'), 'a\\ b', 'escapeLiteral 转义空格')

@@ -319,6 +319,32 @@ function isLiteralEscape(ch: string): boolean {
 }
 
 /**
+ * `\uXXXX` / `\xXX` / `\u{...}` 之后**还跟着几个字符**要一起跳过。
+ *
+ * 不跳的话 `\u00a1` 会把 `00a1` 当成字面量 —— 而数据里根本没有「00a1」这串
+ * 字符（数据里是 `¡`），于是每次都报一个**假的**「缺失字面量」。
+ * 实测踩过：这条诊断是给人看的，报错了就等于没报。
+ */
+function escapeRunLength(pattern: string, i: number): number {
+  // i 指向 `\` 之后那个字符
+  const kind = pattern[i]
+  if (kind === 'x') {
+    return /^x[0-9A-Fa-f]{2}/.test(pattern.slice(i)) ? 3 : 1
+  }
+  if (kind === 'u') {
+    const braced = /^u\{[0-9A-Fa-f]+\}/.test(pattern.slice(i))
+    if (braced) return pattern.slice(i).indexOf('}') + 1
+    return /^u[0-9A-Fa-f]{4}/.test(pattern.slice(i)) ? 5 : 1
+  }
+  if (kind === 'p' || kind === 'P') {
+    const braced = new RegExp(`^${kind}\\{[^}]*\\}`).test(pattern.slice(i))
+    if (braced) return pattern.slice(i).indexOf('}') + 1
+    return 1
+  }
+  return 1
+}
+
+/**
  * 模式里**最长的**一段字面量，且它**不在** `text` 里；没有则 null。
  *
  * ### 用途：零命中时点名「你模式里有个字面量数据里根本没有」
@@ -355,10 +381,14 @@ export function literalInPattern(pattern: string, text: string): string | null {
     const ch = pattern[i]
     if (ch === '\\' && i + 1 < pattern.length) {
       const next = pattern[i + 1]
-      // `\.` → 字面点（进 cur）；`\s` `\1` → 简写类/反向引用（不是字面量）
-      if (isLiteralEscape(next)) cur += next
-      else flush()
-      i += 1
+      if (isLiteralEscape(next)) {
+        cur += next
+        i += 1
+        continue
+      }
+      // `\s` `\1` `\u00a1` `\p{L}`：都不是字面量，且后面还跟着若干字符要跳过
+      flush()
+      i += escapeRunLength(pattern, i + 1)
       continue
     }
     if (ch === '[') {
