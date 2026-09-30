@@ -1090,14 +1090,27 @@ CREATE TABLE mockplat_assets (
 修改 `backend/app/services/cascade.py`：在 import 段加 `from app.models.asset import Asset`，并在 `cascade_delete_projects()` 里 `delete(ApiExample)` 之前插入：
 
 ```python
-    # 资源先于 example 删：example.asset_refs 指向它，留着就是悬空引用
+    # assets 先于 api_examples：见 docstring（两段独立 DELETE，
+    # 最终行集与先后无关，此顺序不承载功能约束）
     await session.execute(
         delete(Asset).where(Asset.project_id.in_(project_ids))
     )
 ```
 
 同时把该函数 docstring 的删除顺序一行更新为：
-`api_examples → assets → apis → directories → project_members → audit_logs → projects`
+
+`assets → api_examples → apis → directories → project_members → audit_logs → projects`
+
+并在 docstring 里补一句，避免下一个读者把这条顺序当成有功能后果的契约：
+
+> assets 与 api_examples 两段都是独立 DELETE、无外键互引，最终行集与先后无关；
+> 此顺序仅为阅读一致性，不承载功能约束。若将来引入跨表校验（如删除前检查引用），
+> 需重新评估此处顺序。
+
+> ⚠️ 复审纠错（勿照旧文本写）：早先这里写的是「资源先于 example 删：example.asset_refs
+> 指向它，留着就是悬空引用」——**这条因果是反的**。先删掉 example 之后表里已无 example，
+> 无从「留一条」悬空引用；而「指向空资源的悬空态」恰恰是「assets 先删」**产生**的那一个。
+> 零外键下两段互不引用、互不依赖，最终行集与先后无关。
 
 - [ ] **步骤 8：在 `models/__init__.py` 注册**
 
