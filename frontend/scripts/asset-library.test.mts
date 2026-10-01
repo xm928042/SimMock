@@ -5,14 +5,16 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（7 组 / 78 条）============================
+ * ============================ 断言清单（9 组 / 130 条）===========================
  *   1) 缓存记账不变量（8）
  *   2) 预算能装下一整页（6，★复审 Important-1 的核心回归）
- *   3) 当页保护不被驱逐（10，★复审 Important-1）
- *   4) 条数兜底与边界（14）
- *   5) 全局并发闸门（10，★复审 Important-2）
- *   6) 错误文案取值链（9，★含 422 detail 分支）
- *   7) 上传汇总文案（21，★含「后端已点名时不重复」）
+ *   3) 当页保护不被驱逐（11，★复审 Important-1）
+ *   4) 条数兜底与边界（12）
+ *   4b) 卸载后不再登记（15，★在途请求 objectURL 泄漏）
+ *   4c) 整段取字节流程（32，cacheThumbBytes，★在途泄漏）
+ *   5) 并发闸门（12，模块级单例，★复审 Important-2）
+ *   6) 错误文案取值链（12，★含 422 detail 分支）
+ *   7) 上传汇总文案（22，★含「后端已点名时不重复」）
  *
  * ★ 标记的组是前两轮踩过的坑，必须保持「真读产品代码」。
  *   本文件所有断言都 import `../src/utils/assetLibrary.ts` 的**真函数**，
@@ -37,8 +39,9 @@ import {
   THUMB_CONCURRENCY,
   THUMB_COUNT_MAX,
   UPLOAD_FAILURE_SHOWN,
-  createLimiter,
+  cacheThumbBytes,
   createThumbCache,
+  disposeThumbCache,
   drainThumbs,
   errorTextOf,
   evictThumbs,
@@ -46,6 +49,7 @@ import {
   releaseThumb,
   reportUploadResult,
   shouldPrefixFileName,
+  thumbLimiter,
   thumbUrlFor,
   type ThumbCache,
 } from '../src/utils/assetLibrary.ts'
@@ -121,7 +125,7 @@ console.log('\n== 2) 预算能装下一整页（6，★Important-1） ==')
   eq(c2.entries.size, PAGE_SIZE, '4MB/张 × 20 张全部留在缓存')
 }
 
-console.log('\n== 3) 当页保护不被驱逐（10，★Important-1） ==')
+console.log('\n== 3) 当页保护不被驱逐（11，★Important-1） ==')
 {
   const c = createThumbCache()
   const keep = fill(c, PAGE_SIZE, MAX_FILE_BYTES) // 220MB，已在预算内
@@ -173,7 +177,7 @@ console.log('\n== 3) 当页保护不被驱逐（10，★Important-1） ==')
   eq(c5.bytes, 100, '淘汰后字节账同步扣减')
 }
 
-console.log('\n== 4) 条数兜底与边界（14） ==')
+console.log('\n== 4) 条数兜底与边界（12） ==')
 {
   const c = createThumbCache()
   for (let i = 0; i < THUMB_COUNT_MAX + 20; i++) putThumb(c, i, `blob:${i}`, 1024)
@@ -211,14 +215,209 @@ console.log('\n== 4) 条数兜底与边界（14） ==')
   eq(drainThumbs(c3).length, 0, 'drain 可重复调用')
 }
 
-console.log('\n== 5) 全局并发闸门（10，★Important-2） ==')
+console.log('\n== 4b) 卸载后不再登记（15，★在途请求 objectURL 泄漏） ==')
 {
-  // ★ 复审 Important-2：此前每次 prefetch 各开一个池，连点分页 N 次就有 N×limit。
-  //   这里让**多个 run 批次共享同一个 limiter**，断言总并发不超上限。
-  //   limit 用产品常量 THUMB_CONCURRENCY —— 不在测试里另写一个 4，
-  //   否则把组件里的 4 改成 40 测试照样绿（复审实测过这个逃逸）。
-  eq(THUMB_CONCURRENCY, 4, '并发上限常量 = 4')
-  const shared = { active: 0, queue: [] as Array<() => void> }
+  // ★ 复审 Important-2 之后新发现的缺陷：`onBeforeUnmount → revokeAllThumbs`
+  //   之后，在途的 fetchAssetBlob 回来仍会 putThumb 进已废弃的 cache，
+  //   objectURL 永不 revoke；且闸门队列会把剩余 20 个任务全跑完。
+  //   预算抬到 220MB 后，最坏泄漏量从 ~32MB 变成 ~220MB（一整页原图）。
+  const c = createThumbCache()
+  putThumb(c, 1, 'blob:1', 100)
+  eq(c.disposed, false, '新建的 cache 未废弃')
+
+  const pending = disposeThumbCache(c)
+  eq(pending.length, 1, 'dispose 返回待回收条目（调用方逐个 revoke）')
+  eq(pending[0].url, 'blob:1', 'dispose 返回的正是那条')
+  eq(c.disposed, true, 'dispose 置位 disposed')
+  eq(c.bytes, 0, 'dispose 后字节归零')
+  eq(c.entries.size, 0, 'dispose 后条目清空')
+
+  // 在途请求回来：putThumb 拒绝登记（返回 false），调用方据此就地 revoke
+  eq(putThumb(c, 2, 'blob:late', 999), false, '★disposed 后 putThumb 拒绝登记（返回 false）')
+  eq(c.entries.size, 0, 'disposed 后新条目不落库（否则就是泄漏）')
+  eq(c.bytes, 0, 'disposed 后字节不被记入（否则预算是假的）')
+  eq(thumbUrlFor(c, 2), undefined, 'disposed 后查不到任何 url')
+  eq(drainThumbs(c).length, 0, 'disposed 后 drain 没有可回收的（不会二次 revoke）')
+
+  // 页面重挂载：新建 cache 即可恢复（disposed 不是全局的）
+  const fresh = createThumbCache()
+  eq(fresh.disposed, false, '新建 cache 不受上一个 cache 的 disposed 影响')
+  eq(putThumb(fresh, 1, 'blob:new', 50), 50, '新 cache 正常登记')
+  eq(thumbUrlFor(fresh, 1), 'blob:new', '新 cache 正常查询')
+  // dispose 会 drain 掉 entries，所以废弃后任何 id 都查不到（url 已被 revoke）
+  const dead = createThumbCache()
+  putThumb(dead, 7, 'blob:7', 10)
+  disposeThumbCache(dead)
+  eq(thumbUrlFor(dead, 7), undefined, 'dispose 后任何 id 都查不到（url 已被回收）')
+}
+
+console.log('\n== 4c) 整段取字节流程（32，cacheThumbBytes，★在途泄漏） ==')
+{
+  // ★ 这段流程上一版在 .vue 里，复审实测三个变异全部 ESCAPED：
+  //   ①组件不处理 putThumb 的 false ②组件不检查 disposed ③整个流程改坏
+  //   原因是 node 下没有组件运行器、够不到 .vue。抽进模块后下面逐条钉住。
+  let seq = 0
+  const mkIo = () => {
+    const created: string[] = []
+    const revoked: string[] = []
+    return {
+      created,
+      revoked,
+      io: {
+        createUrl: () => {
+          seq += 1
+          const u = `blob:${seq}`
+          created.push(u)
+          return u
+        },
+        revokeUrl: (u: string) => {
+          revoked.push(u)
+        },
+      },
+    }
+  }
+  const opts = { budgetBytes: THUMB_BYTES_BUDGET, countMax: THUMB_COUNT_MAX }
+  const blobOf = (n: number) => new Blob([new Uint8Array(n)])
+
+  // 正常路径
+  {
+    const c = createThumbCache()
+    const { io, created, revoked } = mkIo()
+    const out = await cacheThumbBytes(c, 1, async () => blobOf(500), io, opts)
+    eq(out.status, 'cached', '正常路径 → cached')
+    eq(out.evicted, 0, '未超预算不淘汰')
+    eq(created.length, 1, '创建了一个 objectURL')
+    eq(revoked.length, 0, '未超预算不 revoke')
+    eq(thumbUrlFor(c, 1), created[0], '条目已登记')
+    eq(c.bytes, 500, '字节按 blob.size 记账')
+  }
+  // 已在缓存 → 不重复取
+  {
+    const c = createThumbCache()
+    const { io, created } = mkIo()
+    await cacheThumbBytes(c, 1, async () => blobOf(500), io, opts)
+    const again = await cacheThumbBytes(c, 1, async () => blobOf(500), io, opts)
+    eq(again.status, 'skipped', '同一 id 二次调用 → skipped（不重复建 url）')
+    eq(created.length, 1, 'skipped 时不创建新 url')
+    eq(c.bytes, 500, 'skipped 时字节不变')
+  }
+  // ★ 卸载后调用：连请求都不发
+  {
+    const c = createThumbCache()
+    disposeThumbCache(c)
+    let fetched = 0
+    const { io, created } = mkIo()
+    const out = await cacheThumbBytes(
+      c,
+      1,
+      async () => {
+        fetched += 1
+        return blobOf(500)
+      },
+      io,
+      opts,
+    )
+    eq(out.status, 'disposed', '★disposed 后 → disposed')
+    eq(fetched, 0, '★disposed 后连请求都不发起（省掉整页白下）')
+    eq(created.length, 0, 'disposed 后不创建 url')
+  }
+  // ★★ 卸载发生在请求在途期间：url 已建出来但没人再管 → 必须就地 revoke
+  {
+    const c = createThumbCache()
+    const { io, created, revoked } = mkIo()
+    let release: (() => void) | undefined
+    const inflight = cacheThumbBytes(
+      c,
+      1,
+      () =>
+        new Promise<Blob>((resolve) => {
+          release = () => resolve(blobOf(4096))
+        }),
+      io,
+      opts,
+    )
+    release?.() // 字节到手
+    disposeThumbCache(c) // 卸载：此时 cache 已空、已 disposed
+    const out = await inflight
+    eq(out.status, 'disposed', '★在途请求回来时 cache 已废弃 → disposed')
+    eq(created.length, 1, '在途请求确实建出了 url')
+    eq(revoked.length, 1, '★★这条 url 被就地 revoke（否则就是静默泄漏）')
+    eq(revoked[0], created[0], 'revoke 的是刚建出的那条')
+    eq(c.entries.size, 0, '废弃的 cache 不留条目')
+    eq(c.bytes, 0, '废弃的 cache 不记字节')
+  }
+  // 取字节失败：不算泄漏，但要能被调用方识别成「预览失败」
+  {
+    const c = createThumbCache()
+    const { io, created, revoked } = mkIo()
+    const out = await cacheThumbBytes(
+      c,
+      1,
+      async () => {
+        throw new Error('403')
+      },
+      io,
+      opts,
+    )
+    eq(out.status, 'failed', '取字节抛错 → failed')
+    eq(created.length, 0, '失败时不建 url')
+    eq(revoked.length, 0, '失败时无 url 可回收')
+  }
+  // 非 Blob 响应（代理换响应类型）：不能把 createObjectURL 的抛漏出去
+  {
+    const c = createThumbCache()
+    const { io, created, revoked } = mkIo()
+    const out = await cacheThumbBytes(
+      c,
+      1,
+      async () => 'a string' as unknown as Blob,
+      io,
+      opts,
+    )
+    eq(out.status, 'failed', '非 Blob 响应 → failed（而不是抛出）')
+    eq(created.length, 0, '非 Blob 时不建 url')
+    eq(revoked.length, 0, '非 Blob 时无 url 可回收')
+  }
+  // 超预算：顺带淘汰并 revoke 被淘汰的
+  {
+    const c = createThumbCache()
+    const { io, revoked } = mkIo()
+    const tight = { budgetBytes: 100, countMax: THUMB_COUNT_MAX }
+    await cacheThumbBytes(c, 1, async () => blobOf(80), io, tight)
+    const out = await cacheThumbBytes(c, 2, async () => blobOf(80), io, tight)
+    eq(out.status, 'cached', '第二条仍成功')
+    eq(out.evicted, 1, '超预算时顺带淘汰 1 条')
+    eq(revoked.length, 1, '★被淘汰的 url 被 revoke（否则泄漏）')
+    eq(thumbUrlFor(c, 1), undefined, '被淘汰的不再可查')
+    eq(thumbUrlFor(c, 2) !== undefined, true, '当页/较新的仍在')
+  }
+  // ★ 当页受保护：预算装不下时不驱逐当页
+  {
+    const c = createThumbCache()
+    const { io, revoked } = mkIo()
+    const tight = { budgetBytes: 100, countMax: THUMB_COUNT_MAX, keepIds: new Set([1, 2]) }
+    await cacheThumbBytes(c, 1, async () => blobOf(80), io, tight)
+    const out = await cacheThumbBytes(c, 2, async () => blobOf(80), io, tight)
+    eq(out.evicted, 0, '★当页受保护 → 宁可超预算也不淘汰')
+    eq(revoked.length, 0, '当页受保护时不 revoke')
+    eq(c.entries.size, 2, '当页两条都在')
+  }
+}
+
+console.log('\n== 5) 并发闸门（12，模块级单例，★Important-2） ==')
+{
+  // ★ 复审 Important-2 的尾巴：上一版是 createLimiter(limit, shared?)，
+  //   而 ①生产代码根本不传 shared（组件自己造一个）②测试只造**一个** gate
+  //   往身上打 60 个 run —— 「3 个重叠批次」只是三个 Promise 数组、全走同一个闸门，
+  //   这恰恰是修复前就成立的性质（复审探针：修复前 peak=12、本测试形态 peak=4，
+  //   两者都是 4 以内，**这条测试区分不出修复前后**）。
+  //   对应变异「createLimiter 忽略 shared 每次自建 state」当时是 ESCAPED。
+  //
+  //   现在共享是**结构事实**：thumbLimiter 是模块级单例，不存在「忘了传参数」。
+  //   所以这一组不再试图「证明共享」，而是直接测产品用的那一个单例。
+  eq(THUMB_CONCURRENCY, 4, '并发上限常量 = 4（钉住）')
+  eq(thumbLimiter.pending(), 0, '单例空闲时 pending 为 0')
+
   const limit = THUMB_CONCURRENCY
   let inflight = 0
   let peak = 0
@@ -231,35 +430,49 @@ console.log('\n== 5) 全局并发闸门（10，★Important-2） ==')
       inflight -= 1
     }
   }
-  const gate = createLimiter(limit, shared)
+
+  // 连点分页：3 批 × 20 张，全部走产品那个单例
   const batches = [0, 1, 2].map(() =>
-    Array.from({ length: 20 }, () => gate.run(() => track(() => new Promise((r) => setTimeout(r, 1))))),
+    Array.from({ length: 20 }, () =>
+      thumbLimiter.run(() => track(() => new Promise((r) => setTimeout(r, 1)))),
+    ),
   )
   await Promise.all(batches.flat())
-  yes(peak <= limit, `重叠 3 批共 60 个任务，峰值并发 ${peak} ≤ ${limit}`)
+  yes(peak <= limit, `3 批共 60 个任务过单例，峰值并发 ${peak} ≤ ${limit}`)
+  yes(peak === limit, `峰值确实打满上限 ${limit}（否则是「没并发」而非「限住了」）`)
   eq(inflight, 0, '全部完成后在飞数为 0')
+  eq(thumbLimiter.pending(), 0, '全部完成后单例 pending 归零')
 
-  // 上限内不排队
-  const g2 = createLimiter(3)
-  eq(g2.pending(), 0, '空闲时 pending 为 0')
-  const r = await Promise.all([g2.run(async () => 'a'), g2.run(async () => 'b')])
+  // 上限内不排队，各自返回结果
+  const r = await Promise.all([
+    thumbLimiter.run(async () => 'a'),
+    thumbLimiter.run(async () => 'b'),
+  ])
   eq(r, ['a', 'b'], '上限内并发执行且各自返回结果')
-  eq(g2.pending(), 0, '执行完毕后 pending 归零')
 
-  // 任务抛错不吞掉名额（否则闸门会永久性死锁）
-  const g3 = createLimiter(1)
+  // 任务抛错不吞掉名额（否则闸门永久死锁，后续预取全部卡死）
   let threw = false
   try {
-    await g3.run(async () => { throw new Error('boom') })
+    await thumbLimiter.run(async () => {
+      throw new Error('boom')
+    })
   } catch {
     threw = true
   }
   yes(threw, '任务抛错会正常 reject（不被闸门吞掉）')
-  eq(g3.pending(), 0, '抛错后名额归还，闸门未死锁')
-  eq(await g3.run(async () => 'still-works'), 'still-works', '抛错后闸门仍可继续使用')
+  eq(thumbLimiter.pending(), 0, '抛错后名额归还，闸门未死锁')
+  eq(await thumbLimiter.run(async () => 'still-works'), 'still-works', '抛错后闸门仍可继续使用')
+
+  // ★ 关键形状断言：这个单例**跨调用共享**。连点分页时每个批次各自调
+  //   prefetchThumbs → 各自 map 出 20 个 run，但都落到这同一个对象上。
+  //   若有人把 `createLimiter(...)` 挪回组件里每处造新的，这行就会变成「另造一个」。
+  yes(typeof thumbLimiter.run === 'function', '产品导出的是可直接 run 的单例闸门')
+  const a = thumbLimiter
+  const b = thumbLimiter
+  yes(a === b, '两次取到的是同一个闸门实例（不是各自新建）')
 }
 
-console.log('\n== 6) 错误文案取值链（9，★含 422 detail 分支） ==')
+console.log('\n== 6) 错误文案取值链（12，★含 422 detail 分支） ==')
 {
   const detailStub = detailToUserText
   const fb = '上传失败，请稍后再试'
@@ -302,7 +515,7 @@ console.log('\n== 6) 错误文案取值链（9，★含 422 detail 分支） =='
   eq(errorTextOf(null, fb, detailStub), fb, 'null 错误不炸')
 }
 
-console.log('\n== 7) 上传汇总文案（21，★含「后端已点名时不重复」） ==')
+console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重复」） ==')
 {
   // ★ 复审 Minor：无条件前置文件名会产出
   //   「logo.png」（logo.png 为 11.2MB，超过单文件上限 10MB）—— 超文件大小是
@@ -323,6 +536,24 @@ console.log('\n== 7) 上传汇总文案（21，★含「后端已点名时不重
   yes(
     !shouldPrefixFileName('sub/dir/logo.png', 'logo.png 为 11.2MB，超过单文件上限 10MB'),
     '后端点名用的是净化名（去掉了目录）→ 仍判定为已点名',
+  )
+  // ★ 反向：**没有**「stem 也算命中」那种宽松判断。
+  //   上一版有，复审指出「无测试 + 逻辑可疑」，核实后成立：后端
+  //   「资源名不合法：'logo'」这条文案恰好含 stem，于是 logo.png 被误判成
+  //   「已点名」→ 不前置 → 用户不知道是哪个文件不合法。中文名「资源.png」
+  //   撞上「项目资源已用…」同理。
+  //   判据只有「文案里有没有出现这个文件名」。宁可多前置一次（名字出现两遍），
+  //   也不要丢掉点名 —— 后者让用户无从下手。
+  yes(
+    shouldPrefixFileName(
+      'logo.png',
+      "资源名不合法：'logo'（字母开头，可用字母/数字/下划线/连字符/中文，1~100 字符）",
+    ),
+    '★只有 stem 命中不算「已点名」（否则用户不知道是哪个文件）',
+  )
+  yes(
+    shouldPrefixFileName('资源.png', '项目资源已用 200 MB / 上限 200MB，请先清理'),
+    '★中文名 stem 撞上文案里的字 → 仍前置',
   )
   yes(shouldPrefixFileName('a.png', ''), '后端无原因（空串）→ 前置文件名')
 

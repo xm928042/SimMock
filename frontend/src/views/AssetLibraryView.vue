@@ -194,16 +194,14 @@ import { confirmAction } from '@/utils/confirm'
 import { detailToUserText } from '@/utils/errorText'
 import {
   THUMB_BYTES_BUDGET,
-  THUMB_CONCURRENCY,
   THUMB_COUNT_MAX,
-  createLimiter,
+  cacheThumbBytes,
   createThumbCache,
-  drainThumbs,
+  disposeThumbCache,
   errorTextOf,
-  evictThumbs,
-  putThumb,
   releaseThumb,
   reportUploadResult,
+  thumbLimiter,
   thumbUrlFor,
   type UploadFailure,
 } from '@/utils/assetLibrary'
@@ -244,18 +242,13 @@ const thumbPending = new Set<number>()
  * 本组件只负责调用 + 拿返回值去 revoke。
  *
  * 预算与淘汰策略**不要**在这里改数字或改策略：那里有测试钉住
- * 「当页条目不被驱逐」「累计字节与条目一致」等性质，改这边等于绕过测试。
+ * 「当页条目不被驱逐」「累计字节与条目一致」「卸载后不再登记」等性质，
+ * 改这边等于绕过测试。
  */
 const cache = createThumbCache()
 
 /** 当前页的 id 集合。淘汰时受保护 —— 否则同页先到的缩略图会互相挤掉。 */
 let currentIds = new Set<number>()
-
-/**
- * 全局并发闸门。**必须是模块级单例**：每次预取各开一个池的话，连点分页 N 次
- * 就是 N×THUMB_CONCURRENCY 个 worker 同时在飞，而被约束的正是「大字节并发预取」本身。
- */
-const thumbLimiter = createLimiter(THUMB_CONCURRENCY)
 
 function thumbOf(row: Asset): string {
   if (!row.mime.startsWith('image/')) return ''
@@ -279,30 +272,32 @@ function releaseThumbUrl(url: string): void {
 
 async function loadThumb(row: Asset) {
   if (!row.mime.startsWith('image/')) return
-  if (thumbUrlFor(cache, row.id) !== undefined || thumbPending.has(row.id)) return
+  if (thumbPending.has(row.id)) return
   thumbPending.add(row.id)
   try {
-    const { data } = await fetchAssetBlob(projectId.value, row.id)
-    // createObjectURL 只吃 Blob：拿到别的东西（代理换了响应类型、mock 返回
-    // 字符串）会直接抛，那一次 catch 兜不住 —— 抛在 createObjectURL 里就
-    // 变成 unhandledrejection，缩略图永远不出来。所以先判类型。
-    if (!(data instanceof Blob)) throw new TypeError('预览响应不是 Blob')
-    const url = URL.createObjectURL(data)
-    putThumb(cache, row.id, url, data.size)
-    syncThumbsFromCache()
-    // 当页受保护：预算装不下时宁可短暂超出，也不驱逐正在显示的内容
-    for (const gone of evictThumbs(cache, {
-      budgetBytes: THUMB_BYTES_BUDGET,
-      countMax: THUMB_COUNT_MAX,
-      keepIds: currentIds,
-    })) {
-      URL.revokeObjectURL(gone.url)
+    const out = await cacheThumbBytes(
+      cache,
+      row.id,
+      async () => {
+        const { data } = await fetchAssetBlob(projectId.value, row.id)
+        return data
+      },
+      // 注入而非直接用 URL.*：整段流程（含卸载后的就地 revoke）因此可被
+      // node 下既有测试运行器覆盖 —— 上一版它待在 .vue 里，复审实测三个
+      // 相关变异全部 ESCAPED。
+      { createUrl: (b) => URL.createObjectURL(b), revokeUrl: (u) => URL.revokeObjectURL(u) },
+      {
+        budgetBytes: THUMB_BYTES_BUDGET,
+        countMax: THUMB_COUNT_MAX,
+        keepIds: currentIds, // 当页受保护：装不下时宁可短暂超出也不驱逐
+      },
+    )
+    if (out.status === 'cached' || out.evicted > 0) syncThumbsFromCache()
+    if (out.status === 'failed') {
+      // 预览失败（403/404/字节损坏）不弹 toast：缩略图是装饰，一页 20 张图
+      // 逐张弹提示等于把页面糊满。退回文件图标即可。
+      thumbBroken.value = { ...thumbBroken.value, [row.id]: true }
     }
-    syncThumbsFromCache()
-  } catch {
-    // 预览失败（403/404/字节损坏）不弹 toast：缩略图是装饰，一页 20 张图
-    // 逐张弹提示等于把页面糊满。退回文件图标即可。
-    thumbBroken.value = { ...thumbBroken.value, [row.id]: true }
   } finally {
     thumbPending.delete(row.id)
   }
@@ -316,7 +311,9 @@ function onThumbError(row: Asset) {
 }
 
 function revokeAllThumbs() {
-  for (const entry of drainThumbs(cache)) URL.revokeObjectURL(entry.url)
+  // disposeThumbCache 置 disposed 位并返回全部条目：在途请求回来时 putThumb
+  // 会拒绝登记（就地 revoke），闸门队列里剩余任务也不再发请求。
+  for (const entry of disposeThumbCache(cache)) URL.revokeObjectURL(entry.url)
   thumbs.value = {}
   thumbBroken.value = {}
 }
@@ -326,7 +323,10 @@ onBeforeUnmount(revokeAllThumbs)
 /**
  * 并发受限地预取整页缩略图。
  *
- * 闸门是模块级的 `thumbLimiter`，所以重叠调用的总并发也被限住。
+ * `thumbLimiter` 是 `utils/assetLibrary.ts` 的**模块级单例**（不在本组件里造），
+ * 所以重叠调用的总并发也被限住 —— 每次调用各开一个池的话，连点分页 N 次
+ * 就是 N × THUMB_CONCURRENCY 个 worker 同时在飞（复审 Important-2）。
+ *
  * 用 `allSettled` 而非 `all`：一个条目失败不该让整批的其余结果被丢弃。
  */
 async function prefetchThumbs(items: Asset[]) {
