@@ -528,15 +528,36 @@ async def test_asset_limits_admin_only(session):
 
 
 async def test_asset_max_file_ceiling_matches_mediumtext_math():
-    """硬顶 11 不是随手拍的：11MB base64 装得进 MEDIUMTEXT，12MB 恰好超 1 字节。
+    """硬顶 11 有据可依，且上限从**列类型**推出，不写死字面量。
 
-    mockplat_assets.content_b64 是 MEDIUMTEXT（上限 16777215 字节），
-    base64 长度 = 4*ceil(n/3)。哪天有人把 max 改成 12，这条会先炸。
+    验证链：mockplat_assets.content_b64 的 DDL 类型 → MySQL 该类型的字节上限 →
+    12MB/11MB 的 base64 长度装不装得下。两种漂移都会让本条变红，而不是让前提
+    悄悄消失：
+    - 列变宽（改 LONGTEXT 等）→ 12MB 装得下，"必须 ≤11" 的理由已不成立；
+    - 列变窄（改 TEXT 等）→ 11MB 都装不下，max=11 会拦掉合法上传。
     """
+    from sqlalchemy.dialects import mysql
+
+    from app.models.asset import Asset
     from app.services.system_settings import SETTING_DEFS
 
-    mediumtext_max = 16_777_215
-    b64 = lambda n: 4 * -(-n // 3)  # 4*ceil(n/3)，不依赖 float
-    assert b64(12 * 1024 * 1024) == 16_777_216 > mediumtext_max  # 超 1 字节
-    assert b64(11 * 1024 * 1024) == 15_379_116 <= mediumtext_max
+    # MySQL TEXT 家族：DDL 类型名 → 字节上限（新增类型会 KeyError，不敢默认放行）
+    limits = {
+        "TINYTEXT": 255,
+        "TEXT": 65_535,
+        "MEDIUMTEXT": 16_777_215,
+        "LONGTEXT": 4_294_967_295,
+    }
+    dll = Asset.__table__.c.content_b64.type.compile(dialect=mysql.dialect())
+    assert dll in limits, f"content_b64 类型变成 {dll}，上限未知，请重新评估 max=11"
+    limit = limits[dll]
+    b64 = lambda n: 4 * -(-n // 3)  # base64 长度 = 4*ceil(n/3)
+    assert b64(12 * 1024 * 1024) > limit, (
+        f"content_b64 已是 {dll}（上限 {limit} 字节），12MB base64 装得下，"
+        "max=11 的理由已不成立，请重新评估"
+    )
+    assert b64(11 * 1024 * 1024) <= limit, (
+        f"content_b64 是 {dll}（上限 {limit} 字节），连 11MB base64 都装不下，"
+        "max=11 会拦掉合法上传"
+    )
     assert SETTING_DEFS["asset_max_file_mb"]["max"] == 11
