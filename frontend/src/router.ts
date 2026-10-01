@@ -76,6 +76,13 @@ const router = createRouter({
           component: () => import('@/views/ProjectVarsView.vue'),
         },
         {
+          // 资源库：上传一次、多处引用。权限走父路由的 requiresAuth，
+          // 写权限由页面 inject('canEditProject') 与后端 require_member_strict 兜
+          path: 'assets',
+          name: 'workbench-assets',
+          component: () => import('@/views/AssetLibraryView.vue'),
+        },
+        {
           path: 'logs',
           name: 'workbench-logs',
           component: () => import('@/views/LogListView.vue'),
