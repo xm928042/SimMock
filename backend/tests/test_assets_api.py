@@ -405,19 +405,129 @@ async def test_upload_size_limit_checked_before_reading(session):
     assert "1MB" in msg and "big.png" in msg
 
 
-def test_upload_rejects_on_declared_size_before_reading():
-    """M5 的实质断言：按 `UploadFile.size` 拒的分支必须真的先于 read 触发。
+def test_size_reject_message_text():
+    """纯函数层：`_size_reject_message` 的文案与判定边界。
 
-    构造一个「.size 超限但 read() 会被计数」的假 UploadFile：
-    若实现在 read 之前就用 size 拒了，read 永远不会被调用，count 保持 0。
+    ⚠️ 本用例**只验纯函数**，不验调用顺序（那是下面那条的职责）。
+    端到端分辨不出是哪一层拒的（同为 400 + 同一条文案），所以顺序必须
+    由带计数的那条单独守。
     """
     from app.routers.assets import _size_reject_message
 
     msg = _size_reject_message("big.png", 20 * 1024 * 1024, 10)
     assert msg is not None
     assert "20.0MB" in msg and "10MB" in msg and "big.png" in msg
-    # 未超限时必须返回 None（不能误拒）
-    assert _size_reject_message("a.png", 1024, 10) is None
+    # 恰好等于上限不拒（等价类另一侧）
+    assert _size_reject_message("a.png", 10 * 1024 * 1024, 10) is None
+    # 超一字节就拒
+    assert _size_reject_message("a.png", 10 * 1024 * 1024 + 1, 10) is not None
+    # size 未知（None）时放行，交给读后按实际长度复判
+    assert _size_reject_message("a.png", None, 10) is None
+
+
+async def test_oversized_upload_is_rejected_without_reading_body(session, monkeypatch):
+    """**M5 的实质断言**：单文件超限时，**body 不能被读进内存**。
+
+    「先按 `UploadFile.size` 判、再 `read()`」正是 M5 修复的全部意义
+    （`asset_batch_files` 50 × `asset_max_file_mb` 11MB = 550MB 原始字节，
+    不提前拒就全进进程内存，base64 再膨胀到 ~733MB）。只断言「返回 400」
+    是**假保证**：把 `read()` 挪回闸门之前，两条旧测试照样全绿。
+
+    做法：构造一个 `.size` 超限但 `read()` 会自增计数的假 UploadFile，
+    走真实的 `upload_assets` 协程，断言 400 且**计数为 0**。
+    用真实协程而不是 ASGI 客户端，是因为 ASGI 会先自己解析 multipart、
+    替我们造好 `UploadFile`，插不进这个计数器。
+    """
+    from app.errors import AppError
+    from app.routers.assets import upload_assets
+
+    reads = []
+
+    class CountingUpload:
+        """只实现 upload_assets 用到的两个属性：filename 与 size，外加可数的 read。"""
+
+        filename = "big.png"
+        size = 20 * 1024 * 1024        # 超 10MB 默认上限
+
+        async def read(self, *a, **kw):
+            reads.append(1)
+            return b"\x89PNG\r\n\x1a\n"
+
+    monkeypatch.setattr("app.routers.assets._limits", _fake_limits(200, 10, 10))
+
+    class _P:
+        id = 1
+        owner_id = 7
+
+    class _U:
+        id = 7
+
+    class _S:
+        def add(self, *_a, **_kw):
+            raise AssertionError("超限时不得落库")
+
+    with pytest.raises(AppError) as e:
+        await upload_assets(project=_P(), session=_S(), user=_U(),
+                            files=[CountingUpload()], name=None)
+    assert e.value.code == "bad_request"
+    assert "10MB" in e.value.message
+    # 这才是本用例的实质断言
+    assert reads == [], f"超限后仍然读了 body {len(reads)} 次 —— 闸门位置错了"
+
+
+def _fake_limits(quota_mb: int, max_file_mb: int, batch: int):
+    async def _limits(_session):
+        return quota_mb, max_file_mb, batch
+    return _limits
+
+
+async def test_upload_reads_body_when_within_size_limit(monkeypatch):
+    """等价类另一侧：未超限时 body **必须**被读（否则闸门收得太紧，功能坏了）。"""
+    from app.routers.assets import upload_assets
+
+    reads = []
+
+    class CountingUpload:
+        filename = "small.png"
+        size = 1024
+
+        async def read(self, *a, **kw):
+            reads.append(1)
+            return PNG
+
+    monkeypatch.setattr("app.routers.assets._limits", _fake_limits(200, 10, 10))
+
+    class _P:
+        id = 1
+        owner_id = 7
+
+    class _U:
+        id = 7
+
+    added = []
+
+    class _FakeResult:
+        def scalar(self):
+            return 0          # 已用配额 0
+
+    class _S:
+        def add(self, row):
+            added.append(row)
+            row.id = len(added)
+
+        async def execute(self, _stmt):
+            return _FakeResult()
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+    rows = await upload_assets(project=_P(), session=_S(), user=_U(),
+                               files=[CountingUpload()], name=None)
+    assert len(reads) == 1, "未超限时 body 必须被读一次"
+    assert len(rows) == 1 and added[0].filename == "small.png"
 
 
 async def test_upload_explicit_name_form_field_wins(session):
@@ -517,6 +627,106 @@ async def test_create_asset_url_rejects_non_ascii(session, bad_url):
     assert "网址" in r.json()["message"]
     # 一个都不能落库：非 ASCII URL 一旦入库，B3 就会在公开端点上炸
     assert (await session.execute(select(Asset))).scalars().all() == []
+
+
+@pytest.mark.parametrize("label,url", [
+    ("NUL", "http://x/a\x00b"),
+    ("0x01", "http://x/a\x01b"),
+    ("0x08", "http://x/a\x08b"),
+    ("0x0e", "http://x/a\x0eb"),
+    ("0x1b(ESC)", "http://x/a\x1bb"),
+    ("0x1f", "http://x/a\x1fb"),
+    ("DEL 0x7f", "http://x/a\x7fb"),
+    ("末尾 NUL", "http://x/a.png\x00"),
+])
+async def test_create_asset_url_rejects_control_chars(session, label, url):
+    r"""**N1 回归**：URL 里的控制字符（含 NUL）必须拒 —— 且**两条闸门都拦不住**。
+
+    修 I1 时把「非 ASCII」当成了全部风险面，于是 `\x00` 从
+    `_URL_RE` 的 `[^\s]+` 与 `_ascii_url` 的 `isascii()` **同时穿过**
+    （`\x00` 不是 `\s`，`\x00` 是 ASCII），一路入库，到 B3 才炸成
+    **免认证公开端点**上的 500。json 能承载 `\\u0000`，
+    `body.url.strip()` 剥不掉它，pydantic 的 max_length 也不拦。
+
+    ⚠️ 最后几个（`\\x01`/`\\x0e`/`\\x1b`/`\\x7f`）是 h11 **接受并原样上线**的 ——
+    畸形头且**连报错都没有**。所以「跑起来没 500」不构成「它安全」，
+    判据必须是「h11 头值正则不容的字符集」，不是「非 ASCII」。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "ctl", "url": url},
+        )
+    assert r.status_code == 400, (label, r.status_code, r.text)
+    assert (await session.execute(select(Asset))).scalars().all() == []
+
+
+def test_url_gate_matches_h11_field_value():
+    """**判据对齐 h11**：我们拦的字符集必须覆盖 `field_value` 正则，不多不少。
+
+    这是 N1 的根因测试 —— 把「我们拦什么」与「h11 容什么」逐码位对照。
+    h11 的正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?`：只排 `\\x00` 与
+    `\\s`，`\\x01`/`\\x0e`/`\\x1b`/`\\x7f` **一律放行**。我们按
+    **C0 全集 + DEL** 拦（比 h11 严）—— 宁可多拦 h11 不报的，
+    也不能让畸形头有机会上响应线。
+
+    ASCII 全集 0x00-0x7F 逐码位跑一遍，任一「我们放行但 h11 拒」的字符
+    都会让本测试红 —— 那就是又一条穿库路径。
+    """
+    import re
+
+    from h11._headers import field_value
+
+    from app.errors import AppError
+    from app.routers.assets import _URL_RE, _ascii_url
+
+    we_reject = set()
+    for cp in range(0x80):
+        ch = chr(cp)
+        url = f"http://x/a{ch}b"
+        try:
+            _ascii_url(url)
+            ours_ok = True
+        except AppError:
+            ours_ok = False
+        h11_ok = bool(re.fullmatch(field_value, url, re.ASCII))
+        if not ours_ok:
+            we_reject.add(cp)
+        elif not h11_ok:
+            raise AssertionError(
+                f"U+{cp:04X} 我们放行、h11 拒 → 会在 B3 的公开端点上炸 500"
+            )
+
+    # 空白字符由更早的 _URL_RE 那一层拦（两层合起来必须无缝）
+    for cp in (0x20, 0x09):
+        assert not _URL_RE.match(f"http://x/a{chr(cp)}b"), (
+            f"U+{cp:04X} 必须在 _URL_RE 那一层就被拒"
+        )
+
+    # 剩下的恰好是 C0 全集 + DEL（空白已由 _URL_RE 拦掉，不在 _ascii_url 的职责里）
+    assert we_reject == set(range(0x20)) | {0x7F}, (
+        f"我们拦的集合应恰为 C0 + DEL，差集："
+        f"{sorted(we_reject ^ (set(range(0x20)) | {0x7F}))}"
+    )
+    # h11 会静默接受（畸形头、无报错）的那批，必须在我们这里被拒
+    assert {0x01, 0x0E, 0x1B, 0x7F} <= we_reject
+
+
+def test_ascii_url_rejects_cjk_and_keeps_escaped():
+    """`_ascii_url` 的行为面：非 ASCII 拒，已转义与 punycode 放行。"""
+    from app.errors import AppError
+    from app.routers.assets import _ascii_url
+
+    assert _ascii_url("http://x/a.png") == "http://x/a.png"
+    assert _ascii_url("https://x/%E5%9B%BE.png") == "https://x/%E5%9B%BE.png"
+    assert _ascii_url("http://xn--fsqu00a.example/a") == "http://xn--fsqu00a.example/a"
+    for bad in ("http://例子.com/图片.png", "http://x/🙂.png", "http://x/Ünï.png"):
+        with pytest.raises(AppError):
+            _ascii_url(bad)
 
 
 @pytest.mark.parametrize("good_url", [
@@ -779,20 +989,26 @@ async def test_list_assets_page_at_upper_bound_ok(session):
 
 
 def test_offset_clamps_below_bigint():
-    """纯函数层：`_offset` 必须把越界 page 收敛，绝不放行 20 位的 offset。
+    """纯函数层：`_offset` **两个方向**都收敛，绝不放行越界 offset。
 
-    这是**第二道**防线（第一道是 Query 的 le）：Query 的约束可以被将来的改动
-    摘掉，这一层不依赖它。两道都不依赖对方才叫纵深防御。
+    这是**第二道**防线（第一道是 Query 的 le/ge）：Query 的约束可以被将来的
+    改动摘掉，这一层不依赖它。两道都不依赖对方才叫纵深防御 —— 而
+    **只夹上界时这句话在下界方向是假的**：`_offset(0) = -20`，
+    `LIMIT -20, 20` 同样不是合法 SQL（1064）。
     """
     from app.routers.assets import _MAX_OFFSET, _offset
 
     assert _offset(1) == 0
     assert _offset(2) == 20
-    # 越界时收敛到上界，而不是让 offset 变成 9.2e19
+    # 上界：越界时收敛，而不是让 offset 变成 9.2e19
     assert _offset(4611686018427387903) == _MAX_OFFSET
     assert _offset(2**63 - 1) == _MAX_OFFSET
-    # 且必须落在 MySQL LIMIT 的 BIGINT 范围内（这一条才是本测试的实质断言）
-    for page in range(1, 1000):
+    # 下界：负 page 收敛到 0（Query(ge=1) 挡着，但这一层不能只依赖它）
+    assert _offset(0) == 0
+    assert _offset(-1) == 0
+    assert _offset(-999) == 0
+    # 实质断言：任意输入都落在 MySQL LIMIT 的合法范围内
+    for page in (*range(-50, 1000), 10**15, 2**62, 2**63 - 1):
         assert 0 <= _offset(page) <= 2**63 - 1
 
 
@@ -1270,20 +1486,37 @@ def test_router_never_builds_content_disposition_by_hand():
     路由层自己 f-string 拼这个头有两种失效模式，f-string 只能挡住第一种：
     CJK 文件名在 Starlette 的 latin-1 编码就 UnicodeEncodeError → 500；
     重音符文件名 latin-1 编码成功、裸高位字节直接上响应线成畸形头（连报错都没有）。
+    I3 修复（中文名不 500）正是靠这条约束兜着。
 
-    判据是「`content-disposition` 这个字符串字面量只出现在 content_disposition
-    的调用里」。原先这里挂的是一句 `assert ...parent.name == "routers"`
-    —— 恒真，与 CD 毫无关系，是被那句不实注释撑起来的假断言。
+    ⚠️ 判据必须**大小写不敏感**（`line.lower()`）。这个测试的第一版写成
+    `'"content-disposition"' in line`，而源码里用的是 title case 的
+    `headers["Content-Disposition"]` —— 全文件匹配数 0，循环体一次都不跑，
+    **恒真**。实测注入 title case 版本它绿、注入小写版本它红：
+    守不住它 docstring 声称的那条不变量。
+
+    合法形态只有一种（`headers["Content-Disposition"] = content_disposition(...)`
+    拆两行），所以判据用「出现头名的行必须同时出现 `content_disposition(`」——
+    同一行的直接赋值、以及任何形式的字符串拼接/手写都会被这条抓住。
     """
     from app.routers import assets as assets_router
 
     with open(inspect.getfile(assets_router), encoding="utf-8") as fh:
         src = fh.read()
-    # 逐行找「自己写死这个头名」的痕迹：出现 content-disposition 字面量的行，
-    # 必须是在给 dict 赋值（即调用 content_disposition()），而不是拼字符串
+    hits = 0
     for lineno, line in enumerate(src.splitlines(), 1):
-        if '"content-disposition"' in line or "'content-disposition'" in line:
+        # 跳过纯注释行：模块 docstring 里**点名**了 Content-Disposition
+        # （说明为什么只能走那一个出口），把注释也算成「手写头」会逼后人删注释
+        if line.lstrip().startswith("#"):
+            continue
+        if "content-disposition" in line.lower():
+            hits += 1
             assert "content_disposition(" in line, (
                 f"assets.py:{lineno} 手写了 Content-Disposition 头名 —— "
                 f"必须走 asset_store.content_disposition()：{line.strip()}"
             )
+    # 守卫本身要有效：先确认这个判据真能看见路由里那些 Content-Disposition 行
+    # （上面的循环每次都在跑，就说明命中数不为 0；这里把「会不会恒真」写成断言）
+    assert hits >= 1, (
+        "源码里一处 Content-Disposition 都没匹配到 —— 判据已失效（大小写？"
+        "还是头名被改名了？），这条守卫现在是恒真的"
+    )

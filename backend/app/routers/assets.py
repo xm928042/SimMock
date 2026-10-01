@@ -133,29 +133,50 @@ def _safe_mime(raw: str | None) -> str:
 
 
 def _ascii_url(url: str) -> str:
-    """URL 必须是**纯 ASCII**：B3 会把它原样搬进 302 的 `Location` 头。
+    """URL 必须能**原样放进 HTTP 响应头**：B3 会把它塞进 302 的 `Location`，
+    而那个 mock 端点是**免认证公开**的。
 
-    非 ASCII URL 会在那一行炸掉，**而 mock 端点是免认证公开的**：
-    - CJK/emoji（>U+00FF）：Starlette 的 MutableHeaders 用 latin-1 编码
-      → UnicodeEncodeError → 500
-    - 拉丁 1 区间（Ü/ï/é，如 `http://x/Ünï.png`）：Starlette 静默通过，
-      到 h11 的 `bytesify`（做 ascii 编码）才炸 → 同样是 500
+    ⚠️ **判据不是「非 ASCII」，是「h11 的 field_value 正则不容的字符集」。**
+    这一点是被坑出来的：修 I1 时把「非 ASCII」当成了全部风险面，于是
+    `\x00` 从 `_URL_RE` 的 `[^\s]+` 与本函数的 `isascii()` **两道门一起穿过**
+    （`\x00` 不是 `\s`，`\x00` 是 ASCII），一路入库，到 B3 才炸成公开端点的 500。
+    只想到「非 ASCII」就会漏掉控制字符 —— 所以判据要写成与 h11 对齐的样子：
 
-    这与 `asset_store.content_disposition` 花 14 行论证的是**同一个坑**，
-    只不过那边的主语是文件名、这边是 URL。同一个坑只在一处设防等于没设。
+    | 字符类 | h11 的行为 | 我们为什么也拦 |
+    |---|---|---|
+    | 非 ASCII（CJK/emoji） | `bytesify` 的 ascii 编码 → UnicodeEncodeError | 500（公开端点） |
+    | 拉丁 1（Ü/ï/é） | latin-1 静默通过，到 ascii 编码才炸 | 500 |
+    | `\x00`、VT 等 `\s` | `field_value` 正则 → LocalProtocolError | 500 |
+    | 其它 C0（`\x01`-`\x08`、`\x0e`-`\x1b`）、DEL | **h11 接受并原样上线** | 畸形头，**连报错都没有** |
+
+    最后一行最阴：它不报错，所以「跑起来没 500」不构成「它安全」。
+    实测 `field_value` 的正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?` ——
+    只排 `\x00` 与 `\s`，`\x01`/`\x1b`/`\x7f` 一律放行。故本函数按
+    **C0 全集 + DEL** 拦，而不是照抄 h11 的集合：宁可多拦那些 h11 不报的，
+    也不能让畸形头有机会上响应线。
 
     为什么**拒绝**而不是自动 percent-encode：URL 型资源的信息量就是「这个地址」，
     自动改写用户给的地址会让「库里存的」与「用户看到的」不一致 —— 而 302 的
-    Location 是要给人看的（用户点开资源要能对上自己填的东西）。让用户在
-    浏览器地址栏复制（浏览器会自动 percent-encode）比服务端悄悄改写更诚实。
+    Location 是要给人看的（用户点开资源要能对上自己填的东西）。
+
+    （若将来真要改成自动转义：**只转义 path / query / fragment 段**，
+    scheme 与 host 必须原样保留 —— IDN 主机名要保留 `xn--` punycode 形态，
+    对它做 percent-encode 会得到一个解析不了的 host。）
     """
-    if url.isascii():
-        return url
-    raise AppError(
-        ErrorCode.BAD_REQUEST,
-        "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址"
-        "（如 %E4%BD%A0%E5%A5%BD）",
-    )
+    if not url.isascii():
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址"
+            "（如 %E4%BD%A0%E5%A5%BD）",
+        )
+    for ch in url:
+        # C0 全集（0x00-0x1f，含 DEL 之外的空白） + DEL(0x7f)
+        if ord(ch) < 0x20 or ord(ch) == 0x7F:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "网址不能含控制字符或空格，请检查是否粘贴完整",
+            )
+    return url
 
 
 def _offset(page: int) -> int:
@@ -173,10 +194,13 @@ def _offset(page: int) -> int:
 
     上界取 100 万页 = 2000 万行偏移，远超任何真实项目的资源数（配额本身
     就把项目钉在几百 MB 内），而离 BIGINT 上限有 11 个数量级的余量。
-    同时在 Python 侧再 min 一次：Query 的 le 是给 API 用的，这一层是给
-    「将来有人去掉 le 或新增端点忘了」留的兜底 —— 两道都不依赖对方。
+
+    **两个方向都夹**：负 offset 与越界 offset 一样是 1064 语法错
+    （`LIMIT -20, 20` 不是合法 SQL），所以下界也要 `max(0, ...)` ——
+    只夹上界的话，「两道都不依赖对方」在下界方向就是假的
+    （只有 Query 的 `ge=1` 挡着，而那正是可能被摘掉的那一层）。
     """
-    return min((page - 1) * _PAGE_SIZE, _MAX_OFFSET)
+    return max(0, min((page - 1) * _PAGE_SIZE, _MAX_OFFSET))
 
 
 def _like_pattern(keyword: str) -> str:
