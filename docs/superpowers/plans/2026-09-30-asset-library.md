@@ -1323,7 +1323,7 @@ class TestSanitizeFilename:
 
     def test_quote_stripped(self):
         assert '"' not in sanitize_filename('a"b.png')
-        assert sanitize_filename('a"b.png") == "ab.png"
+        assert sanitize_filename('a"b.png') == "ab.png"
 
     def test_path_traversal_stripped(self):
         assert "/" not in sanitize_filename("../../etc/passwd")
@@ -1419,6 +1419,18 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_store'`
 
 - [ ] **步骤 3：实现**
+
+> ⚠️ **本步骤的代码块已过时，实现以仓库为准**（任务 4 已完成并通过 2 轮复审）。
+> 保留它只为记录初始意图。**不要照它重写** —— 它是复审判定有缺陷的版本：
+> `sanitize_filename` 的 `.strip()` 排在 `_CTRL_RE` 之前（9 个 `isspace()` 码位
+> 在首尾被静默剥掉而非拒绝）；且它没有 `content_disposition` /
+> `ascii_fallback_filename` —— 那是复审追加的，见实现与下面的三条不变量。
+>
+> **实现（`backend/app/services/asset_store.py`）必须守住的三条**：
+> 1. 控制字符检查排在**任何** `.strip()` 之前，且判**原始输入**
+> 2. `content_disposition(filename, delivery)` 是 `Content-Disposition` 的**唯一出口**，
+>    整个头值恒为纯 ASCII（`filename="<ascii 兜底>"` + `filename*=UTF-8''<pct>`）
+> 3. `delivery` 走白名单（它来自 DB `Column(String(10))`，脏值是第二个注入面）
 
 创建 `backend/app/services/asset_store.py`：
 
@@ -1873,9 +1885,9 @@ async def list_assets(
 @router.post("/projects/{project_id}/assets", status_code=201)
 async def upload_assets(
     project: ProjectWriteDep,
+    session: SessionDep,                      # 无默认值，必须排在有默认值之前
     files: list[UploadFile] = File(...),
     name: str | None = Form(None),   # 显式资源名；缺省用归一化 stem
-    session: SessionDep,
 ):
     """批量上传。校验顺序即纵深防御顺序，不得调换。"""
     _, max_file_mb, max_files = await _limits(session)
@@ -2007,6 +2019,14 @@ async def update_asset(
     if body.delivery is not None:
         if body.delivery not in ("inline", "attachment"):
             raise AppError(ErrorCode.BAD_REQUEST, "展示方式只能是 inline 或 attachment")
+        # mime 配对守卫：**非位图不允许 inline**。否则非位图可以从「强制下载」
+        # 退化成 inline，而 mock 端点是免认证公开的；且嗅探只读前 256 字节，
+        # 脚本类可能已被判成 text/plain。留个口子就等于把防线开在响应侧。
+        if body.delivery == "inline" and not row.mime.startswith("image/"):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"非图片资源（{row.mime}）只能用下载方式展示",
+            )
         row.delivery = body.delivery
     try:
         await session.commit()
@@ -2052,7 +2072,7 @@ async def raw_asset(
     # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
     if row.delivery == "attachment" or not row.mime.startswith("image/"):
         headers["Content-Disposition"] = (
-            content_disposition(row.filename, row.delivery)
+            content_disposition(row.filename, "attachment")
         )
     return FastAPIResponse(content=data, headers=headers)
 
@@ -3204,12 +3224,15 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
                     }
                     if (asset_row.delivery == "attachment"
                             or not asset_row.mime.startswith("image/")):
-                        # ⚠️ 必须调 asset_store 的唯一出口，不要拼 f-string：
-                        #   「保存时已净化过」只挡住了注入，挡不住非 ASCII ——
-                        #   中文名会 500，重音符名会静默上裸高位字节。
-                        #   且这里是**免认证**的 mock 端点，畸形头影响面更大。
+                        # ⚠️ 两个必须：
+                        #   1) 调 asset_store 的唯一出口，不要拼 f-string ——
+                        #      「保存时已净化过」只挡住了注入，挡不住非 ASCII：
+                        #      中文名会 500，重音符名会静默上裸高位字节。且这里是
+                        #      **免认证**端点，畸形头影响面更大。
+                        #   2) 传字面量 "attachment"，**不透传 asset_row.delivery** ——
+                        #      否则非位图可从「强制下载」退化成 inline。
                         asset_headers["Content-Disposition"] = content_disposition(
-                            asset_row.filename, asset_row.delivery)
+                            asset_row.filename, "attachment")
         except ValueError as e:   # 解析层的全部失败都是 ValueError
             # 对外脱敏：只说"响应配置有问题"，不回显 base64/资源内容
             err_body = json.dumps(
@@ -3594,12 +3617,17 @@ async def example_image(
         data = decode_asset(row.content_b64 or "")
         headers = {"Content-Type": row.mime, "X-Content-Type-Options": "nosniff"}
         # ⚠️ 安全不变量，别删：`not mime.startswith("image/")` 这一半承载 XSS 防线。
-    # 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成 text/plain
-    # 而不进脚本类 denylist（已接受的边界）。正因如此，**任何非位图资源都必须
-    # 强制 attachment**：即便 mime 判错，浏览器也只会下载而不会执行。
-    # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
-    if row.delivery == "attachment" or not row.mime.startswith("image/"):
-            headers["Content-Disposition"] = content_disposition(row.filename, row.delivery)
+        # 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成
+        # text/plain 而不进脚本类 denylist（已接受的边界）。正因如此，
+        # **任何非位图资源都必须强制 attachment**：即便 mime 判错，浏览器也只会
+        # 下载而不会执行。删掉 `or not ...` 不会有任何测试变红 —— 先想清楚再动。
+        #
+        # ⚠️⚠️ 这里必须传**字面量** "attachment"，**不要透传 row.delivery**：
+        # PUT /assets/{id} 允许把 delivery 翻成 inline 且**没有 mime 配对守卫**，
+        # 透传会让任意非位图资源从「强制下载」退化成 inline —— 而 mock 端点是
+        # **免认证公开**的。下面的 update_asset 已补 mime 守卫，两处都要。
+        if row.delivery == "attachment" or not row.mime.startswith("image/"):
+            headers["Content-Disposition"] = content_disposition(row.filename, "attachment")
         return FastAPIResponse(content=data, headers=headers)
     raise AppError(ErrorCode.BAD_REQUEST, "该响应不是图片格式")
 ```
