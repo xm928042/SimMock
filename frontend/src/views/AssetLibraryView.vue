@@ -191,6 +191,22 @@ import {
   type Asset,
 } from '@/api/assets'
 import { confirmAction } from '@/utils/confirm'
+import { detailToUserText } from '@/utils/errorText'
+import {
+  THUMB_BYTES_BUDGET,
+  THUMB_CONCURRENCY,
+  THUMB_COUNT_MAX,
+  createLimiter,
+  createThumbCache,
+  drainThumbs,
+  errorTextOf,
+  evictThumbs,
+  putThumb,
+  releaseThumb,
+  reportUploadResult,
+  thumbUrlFor,
+  type UploadFailure,
+} from '@/utils/assetLibrary'
 
 const route = useRoute()
 
@@ -223,63 +239,47 @@ const overQuota = computed(() => quotaBytes.value > 0 && usedBytes.value > quota
 const thumbs = ref<Record<number, string>>({})
 const thumbBroken = ref<Record<number, boolean>>({})
 const thumbPending = new Set<number>()
-/** objectURL → 字节数。Map 保插入序，淘汰时丢最老的。 */
-const createdUrls = new Map<string, number>()
-let thumbBytesTotal = 0
 /**
- * 缓存上限**按字节累计**，条数上限只做兜底。
+ * 缓存本体与预算都在 `utils/assetLibrary.ts`（纯函数、可被既有测试运行器 import）。
+ * 本组件只负责调用 + 拿返回值去 revoke。
  *
- * 为什么不按条数：单文件上限硬顶 11MB（`asset_max_file_mb`），按条数算
- * 120 × 11MB ≈ **1.3GB 常驻**，且一页就是 20 张原图 —— 量纲选错就成了
- * 「慢慢涨到 OOM」。字节才是这批数据的真实成本。
- *
- * 32MB ≈ 3 张满尺寸图，或几十张小图，够一屏翻页不重复拉，又不吃内存。
+ * 预算与淘汰策略**不要**在这里改数字或改策略：那里有测试钉住
+ * 「当页条目不被驱逐」「累计字节与条目一致」等性质，改这边等于绕过测试。
  */
-const THUMB_BYTES_BUDGET = 32 * 1024 * 1024
-/** 兜底：小图海量场景下条数也会涨，给一个硬顶。 */
-const THUMB_COUNT_MAX = 200
+const cache = createThumbCache()
+
+/** 当前页的 id 集合。淘汰时受保护 —— 否则同页先到的缩略图会互相挤掉。 */
+let currentIds = new Set<number>()
+
 /**
- * 缩略图并发上限。原先 `Promise.all(items.map(loadThumb))` 会并发预取整页
- * 20 张**完整原图**，一轮就把几十 MB 拉进堆。降到 4。
+ * 全局并发闸门。**必须是模块级单例**：每次预取各开一个池的话，连点分页 N 次
+ * 就是 N×THUMB_CONCURRENCY 个 worker 同时在飞，而被约束的正是「大字节并发预取」本身。
  */
-const THUMB_CONCURRENCY = 4
-
-function evictThumbsIfNeeded() {
-  // 只在被新条目挤出来时才淘汰；条数/字节任一超限都触发
-  while (
-    createdUrls.size > THUMB_COUNT_MAX ||
-    thumbBytesTotal > THUMB_BYTES_BUDGET
-  ) {
-    const oldest = createdUrls.entries().next()
-    if (oldest.done) break
-    releaseThumbUrl(oldest.value[0])
-  }
-}
-
-/** 回收一个 objectURL 并从 thumbs 里摘掉。幂等。 */
-function releaseThumbUrl(url: string) {
-  const size = createdUrls.get(url)
-  if (size === undefined) return
-  createdUrls.delete(url)
-  thumbBytesTotal -= size
-  for (const [id, u] of Object.entries(thumbs.value)) {
-    if (u === url) {
-      const next = { ...thumbs.value }
-      delete next[id as unknown as number]
-      thumbs.value = next
-    }
-  }
-}
+const thumbLimiter = createLimiter(THUMB_CONCURRENCY)
 
 function thumbOf(row: Asset): string {
   if (!row.mime.startsWith('image/')) return ''
   if (thumbBroken.value[row.id]) return ''
-  return thumbs.value[row.id] ?? ''
+  return thumbUrlFor(cache, row.id) ?? ''
+}
+
+/** 淘汰并把回收的 url 同步出 thumbs（渲染用的映射）。 */
+function syncThumbsFromCache(): void {
+  const next: Record<number, string> = {}
+  for (const entry of cache.entries.values()) next[entry.id] = entry.url
+  thumbs.value = next
+}
+
+function releaseThumbUrl(url: string): void {
+  const gone = releaseThumb(cache, url)
+  if (gone === undefined) return
+  URL.revokeObjectURL(gone.url)
+  syncThumbsFromCache()
 }
 
 async function loadThumb(row: Asset) {
   if (!row.mime.startsWith('image/')) return
-  if (thumbs.value[row.id] !== undefined || thumbPending.has(row.id)) return
+  if (thumbUrlFor(cache, row.id) !== undefined || thumbPending.has(row.id)) return
   thumbPending.add(row.id)
   try {
     const { data } = await fetchAssetBlob(projectId.value, row.id)
@@ -288,10 +288,17 @@ async function loadThumb(row: Asset) {
     // 变成 unhandledrejection，缩略图永远不出来。所以先判类型。
     if (!(data instanceof Blob)) throw new TypeError('预览响应不是 Blob')
     const url = URL.createObjectURL(data)
-    createdUrls.set(url, data.size)
-    thumbBytesTotal += data.size
-    thumbs.value = { ...thumbs.value, [row.id]: url }
-    evictThumbsIfNeeded()
+    putThumb(cache, row.id, url, data.size)
+    syncThumbsFromCache()
+    // 当页受保护：预算装不下时宁可短暂超出，也不驱逐正在显示的内容
+    for (const gone of evictThumbs(cache, {
+      budgetBytes: THUMB_BYTES_BUDGET,
+      countMax: THUMB_COUNT_MAX,
+      keepIds: currentIds,
+    })) {
+      URL.revokeObjectURL(gone.url)
+    }
+    syncThumbsFromCache()
   } catch {
     // 预览失败（403/404/字节损坏）不弹 toast：缩略图是装饰，一页 20 张图
     // 逐张弹提示等于把页面糊满。退回文件图标即可。
@@ -303,18 +310,13 @@ async function loadThumb(row: Asset) {
 
 /** <img> 解码失败（脏数据被后端降级成 octet-stream 等）→ 退回文件图标 */
 function onThumbError(row: Asset) {
-  const url = thumbs.value[row.id]
-  if (url) {
-    URL.revokeObjectURL(url)
-    releaseThumbUrl(url)
-  }
+  const url = thumbUrlFor(cache, row.id)
+  if (url !== undefined) releaseThumbUrl(url)
   thumbBroken.value = { ...thumbBroken.value, [row.id]: true }
 }
 
 function revokeAllThumbs() {
-  for (const url of createdUrls.keys()) URL.revokeObjectURL(url)
-  createdUrls.clear()
-  thumbBytesTotal = 0
+  for (const entry of drainThumbs(cache)) URL.revokeObjectURL(entry.url)
   thumbs.value = {}
   thumbBroken.value = {}
 }
@@ -324,21 +326,12 @@ onBeforeUnmount(revokeAllThumbs)
 /**
  * 并发受限地预取整页缩略图。
  *
- * 原先是 `Promise.all(items.map(loadThumb))` —— 并发无上限，一页 20 张
- * **完整原图**同时进堆，一轮几十 MB。降到 THUMB_CONCURRENCY 个 worker。
+ * 闸门是模块级的 `thumbLimiter`，所以重叠调用的总并发也被限住。
+ * 用 `allSettled` 而非 `all`：一个条目失败不该让整批的其余结果被丢弃。
  */
 async function prefetchThumbs(items: Asset[]) {
-  const queue = items.filter((r) => r.mime.startsWith('image/'))
-  let cursor = 0
-  const worker = async () => {
-    while (cursor < queue.length) {
-      const row = queue[cursor]
-      cursor += 1
-      await loadThumb(row)
-    }
-  }
-  const workers = Math.min(THUMB_CONCURRENCY, queue.length)
-  await Promise.all(Array.from({ length: workers }, () => worker()))
+  const rows = items.filter((r) => r.mime.startsWith('image/'))
+  await Promise.allSettled(rows.map((row) => thumbLimiter.run(() => loadThumb(row))))
 }
 
 /* ---------- 列表 ---------- */
@@ -357,6 +350,8 @@ async function reload(p = 1) {
     }
     page.value = target
     rows.value = data.items
+    // 换页后当页保护集合随之更新：上一页的内容这才变成可驱逐对象
+    currentIds = new Set(data.items.map((r) => r.id))
     total.value = data.total
     usedBytes.value = data.used_bytes
     quotaBytes.value = data.quota_bytes
@@ -383,6 +378,14 @@ function noop() {
  * 该换哪个；逐个传则只需拒绝这一个。
  * 批量条数由后端 check_batch_size 兜底，这里不重复实现。
  *
+ * ⚠️ 但**「点名」只对部分文案成立**，别一概而论：
+ * - 超单文件大小 → 后端文案已含净化后的文件名（页面不再前置，否则文案重复）
+ * - 撞名（唯一索引）→ 「资源名已存在，请换一个名字」，不含文件名 → 页面前置
+ * - 超项目配额 → 「项目资源已用 X MB / 上限 Y MB，请先清理」，不含文件名 → 页面前置
+ *
+ * 谁该负责点名由 `shouldPrefixFileName()` 判断，逻辑与测试都在
+ * `utils/assetLibrary.ts`。
+ *
  * 逐个串行（而不是并发）：既让按钮 loading 态有意义，也避免一次拖 20 个文件
  * 同时打满连接数。
  */
@@ -392,28 +395,27 @@ function onPick(file: File) {
   return false
 }
 
-/** 从 axios 错误里取后端文案；取不到就退回通用说法，绝不把 [object Object] 抛给用户 */
-function errorTextOf(e: unknown, fallback: string): string {
-  const data = (e as { response?: { data?: { message?: string } } })?.response?.data
-  return typeof data?.message === 'string' && data.message ? data.message : fallback
-}
-
+/**
+ * 逐个上传，一次一个。
+ *
+ * 用 `silent: true` 交出 toast 所有权：页面要组装**带文件名**的文案（后端撞名
+ * 与超配额两类文案都不含文件名），逐条 toast 会把屏幕糊满。
+ */
 async function drainQueue() {
   if (uploading.value) return
   uploading.value = true
   let ok = 0
-  const failures: { file: string; reason: string }[] = []
+  const failures: UploadFailure[] = []
   try {
     while (queue.length) {
       const f = queue.shift() as File
       try {
-        // silent：页面自己组装文案（要带上是哪个文件），不让拦截器逐条 toast
         await uploadAssets(projectId.value, [f], undefined, true)
         ok += 1
       } catch (e) {
         failures.push({
           file: f.name,
-          reason: errorTextOf(e, '上传失败，请稍后再试'),
+          reason: errorTextOf(e, '上传失败，请稍后再试', detailToUserText),
         })
       }
     }
@@ -421,30 +423,9 @@ async function drainQueue() {
     uploading.value = false
   }
   if (ok > 0) await reload(1)
-  reportUploadResult(ok, failures)
-}
-
-/**
- * 汇总成**一条**消息。
- *
- * 两个坑：
- * - 失败时不能用 success（绿色）报「成功 3 个，失败 2 个」，那是在报喜。
- *   有失败就走 warning，全成功才走 success。
- * - 逐文件 toast 会把屏幕糊满（20 个文件全失败 = 20 个弹窗），所以只报一次，
- *   最多点名 3 个文件，其余折叠成「另有 N 个」。
- */
-function reportUploadResult(ok: number, failures: { file: string; reason: string }[]) {
-  if (failures.length === 0) {
-    if (ok > 0) ElMessage.success(`已上传 ${ok} 个文件`)
-    return
-  }
-  const shown = failures
-    .slice(0, 3)
-    .map((x) => `${x.file}（${x.reason}）`)
-    .join('；')
-  const rest = failures.length > 3 ? `；另有 ${failures.length - 3} 个失败` : ''
-  const prefix = ok > 0 ? `成功 ${ok} 个，` : ''
-  ElMessage.warning(`${prefix}${failures.length} 个上传失败：${shown}${rest}`)
+  const result = reportUploadResult(ok, failures)
+  if (result.level === 'success') ElMessage.success(result.text)
+  else if (result.level === 'warning') ElMessage.warning(result.text)
 }
 
 /* ---------- 外部链接 ---------- */
@@ -545,16 +526,8 @@ async function onDelete(row: Asset) {
     await deleteAsset(projectId.value, row.id)
     ElMessage.success('已删除')
     // 缩略图缓存按 id 存，删掉后顺手回收它的 objectURL
-    const url = thumbs.value[row.id]
-    if (url) {
-      URL.revokeObjectURL(url)
-      releaseThumbUrl(url)
-    }
-    if (thumbs.value[row.id] !== undefined) {
-      const nextThumbs = { ...thumbs.value }
-      delete nextThumbs[row.id]
-      thumbs.value = nextThumbs
-    }
+    const url = thumbUrlFor(cache, row.id)
+    if (url !== undefined) releaseThumbUrl(url)
     if (thumbBroken.value[row.id] !== undefined) {
       const nextBroken = { ...thumbBroken.value }
       delete nextBroken[row.id]
