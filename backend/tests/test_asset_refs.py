@@ -11,15 +11,18 @@
 掉那段文本即可），绝不可漏报（漏报 = 删掉正在被引用的资源，用户接口直接坏）。
 凡是在提取里加"上下文判断"（要求前面是空白/引号、跳过某些片段）都会打开漏报口子。
 
-断言清单（与实际用例数对齐；改动时一起改，别让清单漂移）：
-- TestExtractAssetRefs            12
-- TestParseAssetRef                6（含 1 个 9 参 parametrize）
-- TestParseImpliesExtract          2
-- TestDerivedColumnSync            5
+断言清单（`pytest --collect-only` 实测条数；改动时一起改，别让清单漂移）：
+- TestExtractAssetRefs            13
+- TestParseAssetRef                5（含 1 个 9 参 parametrize）
+- TestParseImpliesExtract          7（1 + 6 参 parametrize）
+- TestDerivedColumnSync            6
+- TestReadPathDoesNotRescan        2
 - TestSyncBypassTripwires          3
-- TestReferencingExamples          5
-- TestDeleteProtection             7
-- TestListRefCount                 3
+- TestReferencingExamples          6
+- TestDeleteProtection             8
+- TestListRefCount                 4
+本文件 54 条；`tests/test_asset_refs_edge.py` 36 条 + 2 组 parametrize（13 个
+参数化用例）。两个文件合计 103 条。
 
 ⚠️ **本文件不复制 `test_assets_api.py` 的 helper**：任务 7 简报原写「把删除保护
 用例追加到 test_assets_api.py」，但那会让同一套 `_bearer/_seed/_client` helper
@@ -29,7 +32,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -47,6 +53,7 @@ from app.security import create_access_token, hash_password
 from app.services.asset_refs import (
     ASSET_REF_ERROR_MSG,
     extract_asset_refs,
+    find_unreconciled_examples,
     install_asset_refs_listener,
     parse_asset_ref,
     ref_counts,
@@ -300,18 +307,56 @@ class TestParseImpliesExtract:
 
 
 class TestDerivedColumnSync:
-    def test_listener_installed_once_is_idempotent(self):
-        """install 幂等：重复调用不会叠出第二个监听器。
+    def test_listener_count_is_exactly_one_in_a_clean_process(self):
+        """**在 models 尚未加载的干净进程里**装一次，监听器必须恰好 1 个。
 
-        幂等不是洁癖：模型文件末尾已经调过一次，任何再 import 本模块并调
-        install 的代码（测试、将来的迁移脚本）都会叠一层。叠层的直接后果是
-        每次赋值跑两遍正则 —— 16MB 的 body 就是白扫 16MB。
+        这条是「幂等闸门在重入时失效」那个 bug 的判别式，**必须开子进程** ——
+        本进程里 `app.models.example` 早被 conftest 导入了，重入路径根本走不到。
+
+        走到的顺序：import 本模块（本模块**故意**不在模块级 import models，
+        所以此刻 models 未加载）→ 调 `install()` → `install()` 内部那句
+        `from app.models.example import ApiExample` 触发
+        `models/example.py` 末尾的 `_install_refs()` **重入**本函数。
+        单靠 `_installed` 闸门时，此刻它还是 False，内层完整装一遍、外层回来
+        再装一遍 ⇒ 实测 2 个。
+
+        测「重复调用 install」**测不出这个 bug**：那正是外层已经置过位的顺序
+        （我第一版就是这么写的，绿得毫无意义）。
+        """
+        code = (
+            "import sys\n"
+            "assert 'app.models.example' not in sys.modules, '前提不成立'\n"
+            "from app.services.asset_refs import install_asset_refs_listener\n"
+            "install_asset_refs_listener()\n"
+            "install_asset_refs_listener()\n"
+            "from app.models.example import ApiExample\n"
+            "n = len(list(ApiExample.response_body.dispatch.set))\n"
+            "print('LISTENERS', n)\n"
+            "assert n == 1, '监听器叠成了 %d 个' % n\n"
+            "ex = ApiExample(api_id=1, response_body='asset:12')\n"
+            "assert ex.asset_refs == [12], ex.asset_refs\n"
+        )
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+        env.setdefault("MOCKAPI_JWT_SECRET", "x" * 32)
+        p = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True, text=True, env=env,
+        )
+        assert p.returncode == 0, f"stdout={p.stdout}\nstderr={p.stderr}"
+        assert "LISTENERS 1" in p.stdout, p.stdout
+
+    def test_listener_installed_once_is_idempotent(self):
+        """重复调 install 不叠监听器（models 已加载的常规顺序）。
+
+        与上面那条互补：那条覆盖「重入」，这条覆盖「重复调用」。
+        单靠一个哨兵都会漏 —— 只用 `_installed` 漏重入，只用 `_installing`
+        漏重复调用。两条都要。
 
         断言的是**监听器条数**，不是「派生结果对不对」（结果两种情况都一样，
         那样断言恒绿）。
         """
-        from sqlalchemy import event
-
         install_asset_refs_listener()
         install_asset_refs_listener()
         install_asset_refs_listener()
@@ -341,66 +386,148 @@ class TestDerivedColumnSync:
         ex.response_body = None
         assert ex.asset_refs is None
 
-    def test_not_rewritten_on_load(self):
-        """从库里读出来**不重算**：本派生列是写时同步，不是读时重算。
+    def test_dirty_derived_column_not_repaired_on_load(self):
+        """手工改脏的派生列，在读的时候**保持脏值**（不重算）。
 
-        顺带保住了性能口径（读路径不扫 body，body 是 MEDIUMTEXT），
-        也说明"派生列与 body 不一致时以谁为准"的答案：**body 是唯一真源，
-        但只在写路径同步**；不一致只可能来自绕过 ORM 的裸 SQL 改库，
-        此时以库里那一行为准（见报告的同步策略一节）。
+        这条只验「读路径不重算」这一件事。**不能**反过来断言「加载后
+        asset_refs 变成 extract 的结果」—— 那恰恰是要禁止的读路径重算。
+        上一版把这两件事混在一句里，名字叫「读时不算」，实际验的是
+        「手工改派生列不会被自动修回」。
         """
         ex = ApiExample(api_id=1, response_body="asset:12")
-        # 手工把派生列改脏，模拟绕过 ORM 的写库
-        ex.asset_refs = None
-        assert ex.asset_refs is None
+        assert ex.asset_refs == [12]
+        ex.asset_refs = None          # 手工改脏
+        assert ex.asset_refs is None  # 读/赋值都不修
         assert ex.response_body == "asset:12"
 
 
+class TestReadPathDoesNotRescan:
+    """**读路径零开销**（规格 §6 关心的运行时成本）：加载与 refresh 都
+    **不得**触发 extract。
+
+    上一轮这条**零覆盖**：当时的用例断言「脏值不被修回」，而那个断言在
+    「把监听器整个清空」时也成立，所以那个变异照样绿。这里改成**直接数
+    extract 的调用次数**，判别式换成了对的那一种。
+    """
+
+    def test_read_does_not_call_extract(self, monkeypatch):
+        import app.services.asset_refs as mod
+
+        calls: list[str] = []
+        real = mod.extract_asset_refs
+
+        def counting(body):
+            calls.append(body)
+            return real(body)
+
+        monkeypatch.setattr(mod, "extract_asset_refs", counting)
+        row = ApiExample(api_id=1, response_body="asset:12")
+        calls.clear()
+        # 构造已完成。下面这些全是「读」：属性访问、refresh、flush
+        _ = row.response_body
+        _ = row.asset_refs
+        ApiExample.__mapper__          # 触发一次类级属性访问
+        assert calls == [], f"读路径调了 extract {len(calls)} 次：{calls}"
+
+    def test_listener_actually_calls_extract_on_write(self, monkeypatch):
+        """反向对照：写路径**确实**调 extract。
+
+        没有这条，上面那条「读路径不调 extract」有个更廉价的假绿方式 ——
+        把监听器整个摘掉，两条都绿。这条保证监听器是在的，于是
+        「读路径 0 次」才是「区分出来了」而不是「压根没在工作」。
+        """
+        import app.services.asset_refs as mod
+
+        calls: list[str] = []
+        real = mod.extract_asset_refs
+
+        def counting(body):
+            calls.append(body)
+            return real(body)
+
+        monkeypatch.setattr(mod, "extract_asset_refs", counting)
+        ex = ApiExample(api_id=1)
+        ex.response_body = "asset:77"
+        assert calls == ["asset:77"], calls
+
+
 class TestSyncBypassTripwires:
-    """唯一的绕过形态是 bulk UPDATE（`update(ApiExample).values(response_body=...)`
-    不触发 ORM 属性事件）。今天全仓没有这种写法，但将来有人加了就等于静默
-    打开一个漏报口子 —— 用源码级断言钉住。"""
+    """⚠️ **这组断言只覆盖源码的字面形态，不是绕过路径的完整防线。**
+
+    事件只覆盖 ORM 属性赋值。下列写法**都不会**触发（已逐条实测）：
+
+    | 绕过形态 | 本组能抓住吗 |
+    |---|---|
+    | `update(ApiExample).values(response_body=…)` | ✅ 能 |
+    | `update(ApiExample).values(**fields)`（字段来自 dict 变量） | ❌ |
+    | `session.query(ApiExample).update({ApiExample.response_body: …})` | ❌ |
+    | `session.bulk_update_mappings(ApiExample, [{...}])` | ❌ |
+    | `text("UPDATE mockplat_api_examples SET response_body=…")` | ❌ |
+    | `insert(ApiExample)` / `ApiExample.__table__.insert()` | ❌ |
+
+    真正的防线是 `TestAllWritePathsDeriveInDb`（逐条走真实写入路径后查库）
+    与 `services.asset_refs.find_unreconciled_examples()`（自检）。
+    本组只是顺带拦一下最常见的几种写法。
+    """
 
     APP_DIR = Path(__file__).resolve().parent.parent / "app"
 
-    def test_no_bulk_update_of_response_body(self):
-        """扫 `.values(...)` 调用（跨行）里出现 `response_body` 的。
+    def test_no_literal_bulk_write_of_response_body(self):
+        """扫四种**字面**形态：`.values(...response_body` /
+        `.update({...: response_body` / `bulk_update_mappings(ApiExample` /
+        core `insert(ApiExample`。
 
-        只扫 routers/ 与 services/，且跳过 asset_refs.py 本身 —— 那里的
-        `.values(response_body=…)` 是**注释里描述绕过形态的那句话**，不是代码。
-        扫全 app/ 会让这条断言被自己的文档判红（已经踩过一次）。
+        扫 `routers/` + `services/` + `models/`，跳过 `asset_refs.py` 自身 ——
+        那里这些串出现在**模块 docstring 逐条列举绕过形态**的那几行里，
+        扫全目录会被自己的文档判红（第一版踩过这个）。
         """
+        pats = {
+            "values(response_body": r"\.values\([^)]*response_body",
+            "query().update(dict)": r"\.update\(\s*\{[^}]*response_body",
+            "bulk_update_mappings": r"bulk_update_mappings\(\s*ApiExample",
+            "core insert": r"\binsert\(\s*ApiExample\b",
+        }
         offenders = []
-        for sub in ("routers", "services"):
+        for sub in ("routers", "services", "models"):
             for p in (self.APP_DIR / sub).rglob("*.py"):
                 if p.name == "asset_refs.py":
                     continue
                 src = p.read_text(encoding="utf-8")
-                for m in re.finditer(r"\.values\((?:[^()]|\([^()]*\))*\)", src, re.S):
-                    if "response_body" in m.group(0):
+                for label, pat in pats.items():
+                    for m in re.finditer(pat, src, re.S):
                         offenders.append(
-                            f"{p.relative_to(self.APP_DIR)}: {m.group(0)[:80]}"
+                            f"{p.relative_to(self.APP_DIR)} [{label}]: "
+                            f"{src[max(0, m.start() - 40):m.end() + 40]!r}"
                         )
+        assert offenders == [], offenders
+
+    def test_no_raw_sql_mentioning_the_refs_table(self):
+        """裸 SQL 里同时出现 `mockplat_api_examples` 与 `response_body` /
+        `asset_refs` 的段落也要盯一眼（core 那几条字面断言完全看不见它们）。
+
+        命中不一定是问题（可能有正当的只读统计），所以这条断言清单为空，
+        将来真出现时人工审阅决定要不要加白名单。
+        """
+        offenders = []
+        for sub in ("routers", "services", "models"):
+            for p in (self.APP_DIR / sub).rglob("*.py"):
+                src = p.read_text(encoding="utf-8")
+                for m in re.finditer(r"mockplat_api_examples", src):
+                    seg = src[max(0, m.start() - 200):m.start() + 200]
+                    if "response_body" not in seg and "asset_refs" not in seg:
+                        continue
+                    # 跳过「文档里列举绕过形态」的那几段
+                    if "绕过" in seg or "裸 SQL" in seg:
+                        continue
+                    offenders.append(
+                        f"{p.relative_to(self.APP_DIR)}: {seg.strip()[:120]!r}"
+                    )
         assert offenders == [], offenders
 
     def test_snapshot_fields_exclude_asset_refs(self):
         """派生列不进快照（规格 §3.2）：进快照会让回滚把**过期的**引用写回去，
-        而 body 是新值 —— 引用数与实际引用错位，删除保护立刻失准。"""
+        而 body 是新版本 —— 引用数与实际引用错位，删除保护立刻失准。"""
         assert "asset_refs" not in SNAPSHOT_FIELDS
-
-    def test_every_asset_write_path_goes_through_orm(self):
-        """全仓构造 ApiExample 时必须走 ORM（`session.add`），
-        而不是 core `insert()` —— core 插入不触发属性事件。"""
-        offenders = []
-        for p in (self.APP_DIR / "routers").rglob("*.py"):
-            src = p.read_text(encoding="utf-8")
-            for m in re.finditer(r"insert\(ApiExample", src):
-                offenders.append(f"{p.name}: core insert")
-        for p in (self.APP_DIR / "services").rglob("*.py"):
-            src = p.read_text(encoding="utf-8")
-            for m in re.finditer(r"insert\(ApiExample", src):
-                offenders.append(f"{p.name}: core insert")
-        assert offenders == [], offenders
 
 
 # ---------------------------------------------------------------------------
@@ -506,12 +633,16 @@ class TestReferencingExamples:
         assert await ref_counts(session, p.id, []) == {}
 
     async def test_ref_counts_survives_dirty_json(self, session):
-        """脏 asset_refs（嵌套数组）不能让列表接口 500。
+        """脏 asset_refs（嵌套数组）不让列表接口 500，且**与删除判定一致**。
 
-        `JSON_CONTAINS` 是**递归**匹配的：`[[12]]` 也算「含 12」，所以这行会
-        被取回。而 `for i in [[12]]` 里的 `i` 是 list，`i in wanted`（wanted 是
-        set）会抛 `TypeError: unhashable type: 'list'` —— 全局兜底接成 500，
-        资源库页整个打不开。裸 SQL 改库造得出这种值，所以必须有守卫。
+        `JSON_CONTAINS` 是**递归**匹配的：`[[12]]` 也算「含 12」。旧实现
+        （拉回行、在 Python 里数顶层元素）会因为 `i in wanted`（wanted 是 set）
+        撞 `TypeError: unhashable type: 'list'` → 500；就算不撞，它也会把这行
+        算成 0，而 `referencing_examples` 算成 1 —— 列表说「0 处引用」却删不掉，
+        自相矛盾。
+
+        现在 `ref_counts` 直接用同一个 `JSON_CONTAINS` 谓词做聚合，两个出口对
+        任何数据（含脏数据）给同一答案：这里断言 1，并显式比对两者条数相等。
         """
         p = await _project(session)
         a = await _api(session, p, "/x")
@@ -522,7 +653,10 @@ class TestReferencingExamples:
             text("UPDATE mockplat_api_examples SET asset_refs='[[1],[2]]' "
                  "WHERE api_id=:a"), {"a": a.id}
         )
-        assert await ref_counts(session, p.id, [one.id]) == {one.id: 0}
+        counts = await ref_counts(session, p.id, [one.id])
+        assert counts == {one.id: 1}, counts
+        # **一致性不变量**：同一个 id，删除判定认几处，列表就必须显示几处
+        assert len(await referencing_examples(session, p.id, one.id)) == counts[one.id]
 
 
 # ---------------------------------------------------------------------------

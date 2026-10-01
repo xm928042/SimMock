@@ -21,6 +21,76 @@ depends_on = None
 _TBL = "mockplat_assets"
 _EXAMPLES = "mockplat_api_examples"
 
+# backfill 的批大小。**必须分批**：`response_body` 是 MEDIUMTEXT（每行可达
+# 16MB），一次性把全表拉进内存在大实例上就是 GB 级峰值。500 行一批在
+# 「单行 16MB」时是 8GB 的理论上界，但那要求 500 行都顶格；实际按批的
+# 行数×平均 body 大小计，通常在几十 MB 量级。要更保守可以调小。
+_BACKFILL_BATCH = 500
+
+
+def _backfill_asset_refs(bind=None) -> None:
+    """把存量 `response_body` 里的静态 `asset:<id>` 回填进派生列。
+
+    **只回填「有引用」的行**：没有引用的行保持 NULL（与运行时「空引用存
+    NULL」的口径一致，不是 `[]`）。
+
+    两条方言相关的处理：
+
+    - SQL 预筛用 `LIKE '%asset:%'` 而不是 `REGEXP`。MySQL 的 `REGEXP` 跟
+      collation 走**大小写不敏感**，`Asset:12` 会被粗筛捞进来；粗筛宽一点
+      无所谓，因为真正的判定在 Python 侧用 `extract_asset_refs` 做，而它
+      只认小写。反过来用 `REGEXP` 做**精确**判就会把 `Asset:12` 的行回填成
+      `[12]`，与运行时判定不一致。
+    - 写入绑 **Python list**，不是 `json.dumps` 出来的字符串：Core 表上的
+      `sa.JSON` 类型会自己序列化，传字符串会被**再包一层**（存成 JSON 字符串
+      `"[12]"` 而非 JSON 数组），于是反查的 `JSON_CONTAINS` 一个都匹配不上 ——
+      回填「成功」了但删除保护依然失效，且没有任何报错。
+      （这个坑在别处也踩过一次：`asset_refs=refs` 传字符串同样双重编码。）
+    """
+    from app.services.asset_refs import extract_asset_refs
+
+    # bind 参数只为可测性存在：正常由 op.get_bind() 给（迁移跑在 run_sync 里，
+    # 那是同步 facade）。测试直接传一个同步 Connection，省得在 async 测试里
+    # 跟 greenlet 缠。
+    bind = bind if bind is not None else op.get_bind()
+    t = sa.table(
+        _EXAMPLES,
+        sa.column("id", sa.Integer),
+        sa.column("response_body", _MT),
+        sa.column("asset_refs", sa.JSON(none_as_null=True)),
+    )
+    stmt = (
+        sa.update(t)
+        .where(t.c.id == sa.bindparam("b_id"))
+        .values(asset_refs=sa.bindparam("b_refs"))
+    )
+    last_id = 0
+    filled = 0
+    while True:
+        rows = bind.execute(
+            sa.select(t.c.id, t.c.response_body)
+            .where(
+                t.c.id > last_id,
+                t.c.asset_refs.is_(None),
+                t.c.response_body.like("%asset:%"),
+            )
+            .order_by(t.c.id)
+            .limit(_BACKFILL_BATCH)
+        ).fetchall()
+        if not rows:
+            break
+        last_id = rows[-1][0]
+        payload = [
+            {"b_id": rid, "b_refs": refs}
+            for rid, body in rows
+            if (refs := extract_asset_refs(body))
+        ]
+        if payload:
+            bind.execute(stmt, payload)
+            filled += len(payload)
+    if filled:
+        print(f"[0042] asset_refs backfill: 回填 {filled} 行")
+
 
 def upgrade() -> None:
     # 全新表，行数与项目数同量级，CREATE TABLE 代价可忽略。
@@ -63,11 +133,28 @@ def upgrade() -> None:
     op.create_index("ix_mockplat_assets_project_id", _TBL, ["project_id"])
     # 派生列：body 里静态 asset:<id> 的列表，服务端维护。
     # 不进 example_versions.SNAPSHOT_FIELDS，回滚时重新推导。
-    op.add_column(_EXAMPLES, sa.Column("asset_refs", sa.JSON(), nullable=True))
+    op.add_column(_EXAMPLES,
+                sa.Column("asset_refs", sa.JSON(none_as_null=True), nullable=True))
+    # ⚠️ **加列之后必须 backfill，否则存量行的删除保护是失效的**。
+    #
+    # 实测过的破口：列加好之后，`asset_refs` 全是 NULL，而事件只在
+    # `response_body` **被赋值**时触发 —— 于是「body 里早就写着 asset:12」的
+    # 存量模板既不会被回填，也不会在任何后续写入上被修正（改个无关字段
+    # name 也不行）。这些行对应的资源可以照删不误，用户毫不知情。
+    #
+    # 解析规则**不在这里重写一份**：import 运行时用的同一个
+    # `extract_asset_refs`。迁移里另写一份正则，两边就会各自漂移，然后
+    # 静默回填出一批与运行时判定不一致的值（这类不一致最难查）。
+    # `asset_refs` 模块级不 import app.models，所以这里 import 不会成环。
+    _backfill_asset_refs()
 
 
 def downgrade() -> None:
-    # 先删派生列再删表：api_examples 留着，列删掉即回到 0041 结构
+    # 先删派生列再删表：api_examples 留着，列删掉即回到 0041 结构。
+    #
+    # **backfill 无需回滚**：它只往刚新建的 asset_refs 列里写值，而这个列
+    # 在下一行就被 drop 掉了 —— 回滚后的状态与「从没跑过 backfill 一样」完全
+    # 相同（列不存在，response_body 一字未动）。所以 downgrade 是可逆的。
     op.drop_column(_EXAMPLES, "asset_refs")
     op.drop_index("ix_mockplat_assets_project_id", _TBL)
     op.drop_index("uq_mockplat_assets_project_name", _TBL)

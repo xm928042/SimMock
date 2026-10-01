@@ -75,7 +75,15 @@ class ApiExample(Base):
     # 派生列**。存在的唯一理由是「谁引用了这个资源」要能一次查出来 —— 用
     # LIKE '%asset:12%' 反查会在 MEDIUMTEXT 上做 GB 级扫描（每行可达 16MB）。
     # 不进 example_versions.SNAPSHOT_FIELDS：派生列，回滚时随 body 重新推导。
-    asset_refs = Column(JSON, nullable=True)
+    #
+    # ⚠️ **`none_as_null=True` 是承重的，不是随手加的**：`sa.JSON` 默认把 Python
+    # `None` 序列化成 JSON 字面量 `null`（**非 SQL NULL**），于是
+    # `WHERE asset_refs IS NULL` 永远不命中 —— 实测对这样的行返回 0。
+    # 影响面：迁移 0042 的 backfill 与 `find_unreconciled_examples()` 自检都以
+    # `IS NULL` 作条件，那两条会**静默失效**（「查不出问题」不等于「没问题」）。
+    # 它是 bind 处理标志，**不影响 DDL**（编译出来仍是 `asset_refs JSON`），
+    # 所以 0042 迁移与 mockapi_schema.sql 不需要跟着改。
+    asset_refs = Column(JSON(none_as_null=True), nullable=True)
     response_delay = Column(Integer, nullable=False, default=0)
     # M17：延迟策略字段。delay_strategy 非空且默认 'none'
     delay_strategy = Column(String(20), nullable=False, default="none")

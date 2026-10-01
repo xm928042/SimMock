@@ -87,6 +87,14 @@ _DELIVERIES = ("inline", "attachment")
 # 删除被拦截的 400 文案里最多点名几处。超过就只列前 N 条 + 给真实总数：
 # 用户要改的地方可能有几十条，全列出来是把一屏糊满、反而看不出还剩多少。
 _NAME_LIMIT = 10
+# 单条点名里 path / name 各自的截断长度。
+#
+# ⚠️ 这两个长度是**由 DB 列宽推出来的上界，不是随手取的**：`Api.path` 是
+# String(255)、`ApiExample.name` 是 String(100)，于是「10 条 × 355 字符」
+# 的文案最坏能到 3.5KB —— 撞规格 §9「不整页倾倒」那条（AGENTS.md 也重申）。
+# 用户手输 200 字路径 + 100 字模板名是能发生的，所以必须截，不能指望
+# 「正常情况下名字都很短」。截断后仍保留足够定位的前缀。
+_LABEL_CHARS = 60
 # 合法 mime 形态：type/subtype，token 集按 RFC 9110 §5.6.2 的 tchar。
 # 不用 `[^/]+`：那会放过含 CR/LF 与引号的脏值，而 mime 要直接进 Content-Type 响应头。
 _MIME_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
@@ -205,6 +213,22 @@ def _offset(page: int) -> int:
     （只有 Query 的 `ge=1` 挡着，而那正是可能被摘掉的那一层）。
     """
     return max(0, min((page - 1) * _PAGE_SIZE, _MAX_OFFSET))
+
+
+def _truncate_label(raw: str | None, limit: int = _LABEL_CHARS) -> str:
+    """点名文案里的单段标签截断。
+
+    **截断长度由 DB 列宽决定**：path 最长 255、name 最长 100，不截的话
+    10 条点名最坏 3.5KB，一条 toast 糊满屏（规格 §9 禁「整页倾倒」）。
+    末尾加 `…` 让用户看得出「还有」，而不是以为这就是全部。
+
+    顺带处理 None / 空串：反查那侧已把空 name 回退成「默认响应」，这里仍
+    兜一层 —— 文案里出现「/x · 」比出现一个空段更难读。
+    """
+    s = (raw or "").strip()
+    if not s:
+        return "（未命名）"
+    return s if len(s) <= limit else s[:limit] + "…"
 
 
 def _like_pattern(keyword: str) -> str:
@@ -532,28 +556,42 @@ async def delete_asset(
     asset_id: int,
     session: SessionDep,
 ):
-    """有引用 → 400 且逐个点名（规格 §2-D10/D12、§9）。
+    """被响应引用时 → 400 且逐个点名（规格 §2-D10/D12、§9）。
 
-    **删除保护是硬保证**：有模板在引用就不给删。放行的后果不是"多一个孤儿
-    资源"，而是那个模板的运行时响应直接坏掉，而用户从「删了个资源」到
-    「某个接口返回坏图」之间没有任何线索可循。
+    **口径（重要，别按「硬保证」去宣传）**：一致性由**写路径**维护 ——
+    每次给 `response_body` 赋值都会重推 `asset_refs`（见
+    `services/asset_refs.py`），迁移 0042 的 backfill 保证存量行一开始
+    就一致。所以对本仓代码写出来的数据，删除判定是完整的。但它**不是**
+    无条件保证：绕过 ORM 的写库（core bulk UPDATE / `bulk_update_mappings` /
+    裸 SQL `text()`）不触发事件，会让派生列失准。用
+    `services.asset_refs.find_unreconciled_examples()` 自检。
 
-    判定读 `api_examples.asset_refs` 这个派生列（小 JSON 列 + JSON_CONTAINS），
-    **不扫 response_body**：后者是 MEDIUMTEXT，每行可达 16MB。
+    放行的后果不是「多一个孤儿资源」，而是那个模板的运行时响应直接坏掉，
+    而用户从「删了个资源」到「某个接口返回坏图」之间没有任何线索可循。
+    这也是为什么上面那几条绕过路径值得查而不是放着。
 
-    点名到「接口路径 · 响应名」粒度，用户照着就能找到要改的地方。
-    别的项目的模板即使引用了这个 id 也不拦（资源是项目级的），且绝不在
-    文案里出现别的项目的路径/名字 —— 那等于开了跨项目存在性探测口。
+    判定读 `api_examples.asset_refs` 这个派生列（小 JSON 列 +
+    JSON_CONTAINS），**不扫 response_body**：后者是 MEDIUMTEXT，每行可达
+    16MB，几百行就是 GB 级扫描。
+
+    点名到「接口路径 · 响应名」粒度（截断到 60 字符，见 `_truncate_label`），
+    用户照着就能找到要改的地方。别的项目的模板即使引用了这个 id 也不拦
+    （资源是项目级的），且绝不在文案里出现别的项目的路径/名字 —— 那等于
+    开了跨项目存在性探测口。
     """
     row = await _get_or_404(session, project.id, asset_id)
     hits = await referencing_examples(session, project.id, asset_id)
     if hits:
-        listed = "、".join(f"{h['api_path']} · {h['name']}" for h in hits[:_NAME_LIMIT])
+        listed = "、".join(
+            f"{_truncate_label(h['api_path'])} · {_truncate_label(h['name'])}"
+            for h in hits[:_NAME_LIMIT]
+        )
         if len(hits) > _NAME_LIMIT:
             listed += f" 等 {len(hits)} 处"
         raise AppError(
             ErrorCode.BAD_REQUEST,
-            f"该资源正被响应引用：{listed}。先解除引用再删除资源。",
+            f"该资源正被响应引用：{listed}。"
+            f"请先改掉这些响应里的 asset:{asset_id}，或改成别的文本，再删本资源。",
         )
     await session.delete(row)
     await session.commit()

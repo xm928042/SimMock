@@ -24,7 +24,17 @@ import api from './client'
 export type AssetKind = 'upload' | 'url'
 export type Delivery = 'inline' | 'attachment'
 
-/** 与后端 `AssetRead` 逐字段对齐。`content_b64` 不在列表里，见模块头注释。 */
+/**
+ * 与后端 `AssetRead` 逐字段对齐。`content_b64` 不在列表里，见模块头注释。
+ *
+ * ⚠️ **`ref_count` 是列表项独有的字段**（后端 `AssetListItem`），单条返回
+ * （POST 建 / POST 建 URL / PUT 改）用的是 `AssetRead`，**没有**这个字段 ——
+ * 那三条路径没查过引用数，给了就是「看起来像数出来的 0」的假信息。
+ * 所以声明成可选，用的时候判 `!== undefined`，别当必有。
+ *
+ * 语义是「**有几份响应模板引用了它**」，不是引用出现次数：一个模板里
+ * `asset:5` 写 3 次仍然只计 1。展示文案要说「N 处引用」，不是「N 次引用」。
+ */
 export interface Asset {
   id: number
   project_id: number
@@ -38,6 +48,8 @@ export interface Asset {
   delivery: Delivery
   width: number | null
   height: number | null
+  /** 引用它的响应模板数（仅列表项有，见上方注释） */
+  ref_count?: number
   created_at?: string | null
   updated_at?: string | null
 }
