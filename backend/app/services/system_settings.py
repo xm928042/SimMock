@@ -10,6 +10,9 @@
 - sqlite_data_dir: str，sqlite 数据目录；留空=不限制（仅告警）。
 - login_rate_limit: str，登录限流（N/minute|second|hour）。
 - jwt_expires_min: int，登录有效期（分钟），下次登录起生效。
+- asset_quota_mb: int，项目资源配额（MB，默认 200），资源库上传闸门。
+- asset_max_file_mb: int，单文件大小上限（MB，默认 10，**硬顶 11** 不含 12）。
+- asset_batch_files: int，单次上传文件数上限（默认 10）。
 
 生效优先级：
 - ai_allow_private_urls：环境变量 MOCKAPI_AI_ALLOW_PRIVATE_URLS=1 OR 库=true（任一放行即放行）；
@@ -19,8 +22,9 @@
 - db_allow_private / db_allowlist / sqlite_data_dir：与 HTTP 那两项同口径，走各自
   同名环境变量（MOCKAPI_DB_ALLOW_PRIVATE / MOCKAPI_DB_ALLOWLIST /
   MOCKAPI_SQLITE_DATA_DIR）；默认全拦 / 不限制。
-- 其余三项：库里已保存（source=db）即优先于环境变量/默认值（无需重启）；
-  未保存时沿用环境变量或默认值。
+- 其余各项（含三项「资源限制」）：库里已保存（source=db）即优先于环境变量/默认值
+  （无需重启）；未保存时沿用环境变量或默认值。三项资源限制无环境变量兜底，
+  未保存即按默认值。
 
 缺表自愈：开发环境直接跑 uvicorn（没走 alembic）时表可能不存在，
 此时读按默认值返回、写先 CREATE TABLE IF NOT EXISTS 再重试，
@@ -155,6 +159,47 @@ SETTING_DEFS: dict[str, dict] = {
             "默认 720 分钟。"
         ),
         "group": "登录安全",
+    },
+    # 资源限制（2026-09-30）：资源库上传闸门。三项都是 int，
+    # 复用既有的 parse_int 范围校验；前端 SystemSettingsView 是
+    # v-for="g in groups" 通用渲染，新增分组零前端改动。
+    "asset_quota_mb": {
+        "type": "int",
+        "default": "200",
+        "min": 1,
+        "max": 10240,
+        "label": "项目资源配额（MB）",
+        "description": (
+            "单个项目可占用的资源总量，按原始字节计（实际入库 base64 约 ×1.33）。"
+            "调小后不自动删已有资源，也不阻断已有资源返回，只拦新上传；"
+            "超限的项目在资源库页会有红色提示。"
+        ),
+        "group": "资源限制",
+    },
+    "asset_max_file_mb": {
+        "type": "int",
+        "default": "10",
+        "min": 1,
+        # 硬顶 11，不是 12：base64 存 MEDIUMTEXT，12MB 恰好超上限 1 字节
+        "max": 11,
+        "label": "单文件大小上限（MB）",
+        "description": (
+            "上传单个文件的上限。最高 11MB —— 内容以 base64 存 MEDIUMTEXT，"
+            "12MB 编码后恰好超出 16777215 字节 1 字节会插入失败。"
+        ),
+        "group": "资源限制",
+    },
+    "asset_batch_files": {
+        "type": "int",
+        "default": "10",
+        "min": 1,
+        "max": 50,
+        "label": "单次上传文件数上限",
+        "description": (
+            "一次最多传几个文件。单次请求总量上界 = 本项 × 单文件上限，"
+            "调小任一项即收紧。"
+        ),
+        "group": "资源限制",
     },
 }
 
