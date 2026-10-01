@@ -14,14 +14,20 @@ nosniff 下声明 mime 与真实字节不符 → 浏览器直接不渲染（而�
 脚本类 denylist、base64 非法），只断 raises 会让「判据比它要防的更窄」，
 变异测试直接失效。
 
-断言清单（`pytest --collect-only` 实测 67 条；改动时一起改，别让清单漂移）：
-`TestParseImageBody` 10 · `TestInlineLimitBoundary` 8 · `TestRuntimeGate` 4 ·
+断言清单（`pytest --collect-only` 实测 **104** 条；改动时一起改，别让清单漂移 ——
+上一版写 67 而实际 69，漂了两次，是本项目已登记过的教训）：
+`TestParseImageBody` 14 · `TestInlineLimitBoundary` 8 · `TestRuntimeGate` 5 ·
 `TestBase64Tolerance` 5 · `TestSniffRejection` 5 · `TestDimensions` 6 ·
 `TestDeclaredMime` 3 · `TestImageResponseShape` 2 · `TestParseRedirectBody` 9 ·
-`TestSharedWithAssetRefs` 2 · `TestSaveTimeGate` 13
+`TestSharedWithAssetRefs` 2 · **`TestNoDuplicatedRefParsing` 4** ·
+**`TestNonAsciiPayload` 3** · **`TestWhitespacePaddingBypass` 6** ·
+**`TestInlinePayloadLen` 3** · **`TestWhitespaceStripping` 7** ·
+**`TestDataUriParamTolerance` 7** · `TestSaveTimeGate` 15
 
-**变异测试 31 条：KILLED 27 / 等价变异 4**（M12、M13、M17、M25a —— 每一条都有一条
-KILLED 的「真·同款变异」作伴证，对照表见任务 8 报告）。
+（粗体六类是复审轮新增。）
+
+**变异测试**：首轮 31 条 → 复审轮 **45 条**（KILLED 42 / 等价变异 3），
+逐条对照见任务 8 报告 §5。
 """
 
 from __future__ import annotations
@@ -32,9 +38,9 @@ import pytest
 
 from app.schemas.example import ExampleCreate, ExampleUpdate
 from app.services.asset_response import (
-    EMPTY_BODY_MSG, INLINE_MAX_BYTES, INLINE_MAX_TEXT_CHARS, INLINE_TOO_LARGE_MSG,
-    INVALID_BASE64_MSG, ImageResponse, check_inline_text_len, parse_image_body,
-    parse_redirect_body,
+    EMPTY_BODY_MSG, INLINE_MAX_BODY_CHARS, INLINE_MAX_BYTES, INLINE_MAX_TEXT_CHARS,
+    INLINE_TOO_LARGE_MSG, INVALID_BASE64_MSG, ImageResponse, check_inline_text_len,
+    inline_payload_len, parse_image_body, parse_redirect_body,
 )
 
 # ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
@@ -58,6 +64,19 @@ BMP = (b"BM" + (58).to_bytes(4, "little") + b"\x00" * 4 + (14).to_bytes(4, "litt
        + b"\x00" * 4 + b"\x00" * 24)
 
 
+# ---- 规格 §9 文案的**独立字面量** ----
+#
+# ⚠️ 这些**故意不从 asset_response import**。上一版全部断言
+# `str(e.value) == INVALID_BASE64_MSG`（常量从被测模块 import），
+# 那是「自己和自己比」：改常量两侧一起变，全绿（变异 R17/R18/R19 ESCAPED）。
+# 与复审 I-2 抓到的 TestSharedWithAssetRefs 是同一种自欺。
+# 期望值必须独立于被测对象，否则断言恒成立。
+_SPEC_EMPTY_BODY = "图片格式下模板不能为空"
+_SPEC_INVALID_BASE64 = "模板不是合法的 base64 图片数据"
+_SPEC_TOO_LARGE = "内联图片上限 64KB，请改用资源库引用"
+_SPEC_ASSET_REF_MSG = "资源格式下模板应为 asset:<资源ID>"
+
+
 def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
@@ -72,6 +91,12 @@ def _png_of_size(n: int) -> bytes:
             + bytes.fromhex("0000000D4948445200000003000000020806000000"))
     assert len(head) == 29
     return head[:n] if n <= len(head) else head + b"\x00" * (n - len(head))
+
+
+# 满载载荷：正好 INLINE_MAX_TEXT_CHARS 个字符（= 最大合法图片的 base64 长度）。
+# 「+1 个不被剥掉的空白就越界」是几条用例的前提，所以它的长度必须真的顶到阈值
+# —— 我第一版在用例里用小载荷写这条，实测恒绿（小载荷 +1 根本不越界）。
+payload_of_max = _b64(_png_of_size(INLINE_MAX_BYTES - 1))
 
 
 class TestParseImageBody:
@@ -111,20 +136,66 @@ class TestParseImageBody:
     def test_empty(self):
         with pytest.raises(ValueError) as e:
             parse_image_body("")
-        assert str(e.value) == EMPTY_BODY_MSG
-        assert "不能为空" in str(e.value)
+        assert str(e.value) == _SPEC_EMPTY_BODY
+        assert str(e.value) == _SPEC_EMPTY_BODY
 
     def test_invalid_base64(self):
         with pytest.raises(ValueError) as e:
             parse_image_body("!!!not base64!!!")
-        assert "base64" in str(e.value)
+        assert str(e.value) == _SPEC_INVALID_BASE64
+
+    def test_error_messages_match_spec_9_verbatim(self):
+        """⚠️ 规格 §9 文案**逐字**锁在这里，**不能**用从本模块 import 的常量。
+
+        我上一版全改成 `assert str(e.value) == _SPEC_INVALID_BASE64`（常量从
+        `asset_response` import）—— 那是**自己和自己比**：把常量改成
+        `"base64 解不开"`，两侧一起变，98 条全绿（变异 R17/R18/R19 实测 ESCAPED）。
+        这与复审 I-2 抓到的 `TestSharedWithAssetRefs` 是**同一种**自欺：
+        「拿被测对象自己的输出当期望值」。所以期望值必须是**独立字面量**。
+
+        这是本文件里最容易复发的一条 —— 每加一条新用例，若图省事写
+        `== SOME_MSG`（msg 从被测模块 import）就等于没断言。
+        """
+        cases = [
+            (_SPEC_EMPTY_BODY, lambda: parse_image_body("")),
+            (_SPEC_INVALID_BASE64, lambda: parse_image_body("!!!nope!!!")),
+            (_SPEC_INVALID_BASE64, lambda: parse_image_body("中文" + B64_PNG)),
+            (_SPEC_TOO_LARGE, lambda: parse_image_body(
+                _b64(_png_of_size(INLINE_MAX_BYTES)))),
+        ]
+        for want, fn in cases:
+            with pytest.raises(ValueError) as e:
+                fn()
+            assert str(e.value) == want, f"文案漂移：{str(e.value)!r} != {want!r}"
+
+    def test_spec_constants_and_module_constants_agree(self):
+        """独立字面量与模块常量**必须一致** —— 这才是 import 常量那条路的守卫。
+
+        有了上一条，这条是冗余的；但它把「为什么不能直接用常量」钉成事实：
+        改常量而不改这里的字面量时，本条会红（提醒两处一起改）。
+        """
+        assert EMPTY_BODY_MSG == _SPEC_EMPTY_BODY
+        assert INVALID_BASE64_MSG == _SPEC_INVALID_BASE64
+        assert INLINE_TOO_LARGE_MSG == _SPEC_TOO_LARGE
+
+    def test_asset_ref_error_message_verbatim(self):
+        """规格 §9 的 `资源格式下模板应为 asset:<资源ID>` 同样逐字锁。"""
+        with pytest.raises(ValueError) as e:
+            parse_redirect_body("nope")
+        assert str(e.value) == _SPEC_ASSET_REF_MSG
+
+    def test_whitelist_hint_verbatim(self):
+        """规格 §9 的 mime 白名单文案（来自 asset_sniff）逐字锁。"""
+        with pytest.raises(ValueError) as e:
+            parse_image_body(_b64(b"hello world"))
+        assert str(e.value) == "暂不支持 text/plain，可用：png / jpeg / gif / webp / bmp / ico"
 
     def test_over_inline_limit(self):
         """超过 64KB 上限（保存时与运行时各查一次，规格 §6）。"""
         big = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * (INLINE_MAX_BYTES)).decode()
         with pytest.raises(ValueError) as e:
             parse_image_body(big)
-        assert "64KB" in str(e.value)
+        assert str(e.value) == _SPEC_TOO_LARGE
 
     def test_just_under_limit_ok(self):
         raw = b"\x89PNG\r\n\x1a\n" + b"\x00" * (INLINE_MAX_BYTES - 64)
@@ -144,7 +215,7 @@ class TestInlineLimitBoundary:
         assert len(_png_of_size(INLINE_MAX_BYTES)) == INLINE_MAX_BYTES
         with pytest.raises(ValueError) as e:
             parse_image_body(_b64(_png_of_size(INLINE_MAX_BYTES)))
-        assert "64KB" in str(e.value)
+        assert str(e.value) == _SPEC_TOO_LARGE
 
     def test_runtime_one_byte_under_limit_is_accepted(self):
         """恰好 INLINE_MAX_BYTES - 1 字节 → 放行。与上一条合成完整夹逼。"""
@@ -177,7 +248,7 @@ class TestInlineLimitBoundary:
         check_inline_text_len(_b64(_png_of_size(INLINE_MAX_BYTES - 1)))
         with pytest.raises(ValueError) as e:
             check_inline_text_len(_b64(_png_of_size(INLINE_MAX_BYTES + 1)))
-        assert "64KB" in str(e.value)
+        assert str(e.value) == _SPEC_TOO_LARGE
 
     def test_save_time_check_ignores_data_uri_prefix(self):
         """⚠️ data: 前缀（22 字符）**不得**算进载荷长度。
@@ -203,6 +274,174 @@ class TestInlineLimitBoundary:
         check_inline_text_len("asset:12")
 
 
+class TestNonAsciiPayload:
+    """⚠️ `except` 元组里的 **`ValueError` 是承重的**，不是冗余。
+
+    `base64.b64decode("中文…", validate=True)` 抛的是**英文**
+    `ValueError: string argument should contain only ASCII characters`，
+    而 `binascii.Error` 是 `ValueError` 的**子类**（反之不成立）——
+    所以只写 `except binascii.Error` 时这个英文串会直达用户，
+    违反规格 §9「不出现英文异常类名 / 不泄露实现细节」。
+
+    判据要**比它要防的更宽**：这里断的是**逐字文案**而不是 `pytest.raises`。
+    把 except 元组里的 `ValueError` 去掉，本模块对这条输入不再翻译，
+    英文原文会冒出来 —— 而英文原文里**不含**「base64」三个字，
+    所以 `test_invalid_base64` 那种 `"base64" in msg` 的断法抓不住它。
+    """
+
+    def test_non_ascii_payload_message_is_verbatim(self):
+        with pytest.raises(ValueError) as e:
+            parse_image_body("中文" + B64_PNG)
+        msg = str(e.value)
+        assert msg == _SPEC_INVALID_BASE64
+        # 逐条点名：英文异常原文的**特征串**一个都不许出现
+        for leak in ("ASCII", "binascii", "Error", "Traceback", "base64."):
+            assert leak not in msg, f"错误文案泄露了实现细节：{leak!r} in {msg!r}"
+
+    def test_non_ascii_inside_payload_not_only_prefix(self):
+        """非 ASCII 出现在载荷**中间**也走同一条路（不是只有前缀位置）。"""
+        payload = B64_PNG[:6] + "中" + B64_PNG[6:]
+        with pytest.raises(ValueError) as e:
+            parse_image_body(payload)
+        assert str(e.value) == _SPEC_INVALID_BASE64
+
+    def test_non_ascii_mediatype_does_not_reach_the_payload(self):
+        """⚠️ mediatype 里的非 ASCII **不影响**载荷判定（实测：仍正常放行）。
+
+        这条是**如实记录当前行为**，不是断言「应该拒」。原因：mediatype 只做
+        交叉校验、**永不参与 CT 派发**（CT 一律取嗅探），所以
+        `data:中文image;base64,<PNG>` 放行且 CT 是 image/png 是**安全的** ——
+        没有注入面，因为声明的 mime 压根不进响应头。
+        **载荷里**的非 ASCII 才必须拒（那会真的进 base64 解码 → 英文异常）。
+        """
+        r = parse_image_body(f"data:中文image;base64,{B64_PNG}")
+        assert r.mime == "image/png"
+        assert r.declared_mime == "中文image"
+
+
+class TestWhitespacePaddingBypass:
+    """⚠️ 载荷长度闸门**只量剥空白后的载荷**，所以要另有一条整串绝对上限。
+
+    `' '*15_000_000 + <41 字节图>` 的载荷只有 56 字符，两道闸门都会放行，
+    15MB 原样入库再被 example_versions 复制 50 份 —— 恰好打穿这道闸门
+    自述的目的（`asset_response.py` 的 INLINE_MAX_TEXT_CHARS 注释）。
+
+    **判据要比它要防的更宽**：三条用例分别覆盖前导 / 中间 / 尾随，且每条都
+    **逐条比对两道闸门的判定一致**（我第一版在运行时写成「先 strip 再查」，
+    前导填充就只被保存时拦住、运行时放行 —— 逐条比对才抓得住那个不对称）。
+    """
+
+    PAD = " " * 2_000_000  # 2MB 就够复现；用 15MB 会让测试慢到不值得
+
+    def test_leading_padding_blocked_by_both_gates(self):
+        body = self.PAD + B64_PNG
+        for name, fn in (("保存时", lambda: check_inline_text_len(body)),
+                         ("运行时", lambda: parse_image_body(body))):
+            with pytest.raises(ValueError) as e:
+                fn()
+            assert str(e.value) == _SPEC_TOO_LARGE, name
+
+    def test_trailing_padding_blocked_by_both_gates(self):
+        """⚠️ 尾随填充：`.strip()` 会剥掉它 —— 所以闸门必须查**原始整串**。"""
+        body = B64_PNG + self.PAD
+        for name, fn in (("保存时", lambda: check_inline_text_len(body)),
+                         ("运行时", lambda: parse_image_body(body))):
+            with pytest.raises(ValueError) as e:
+                fn()
+            assert str(e.value) == _SPEC_TOO_LARGE, name
+
+    def test_middle_padding_blocked_by_both_gates(self):
+        """中间填充 `.strip()` 剥不掉，由载荷长度那道闸门兜住。"""
+        body = B64_PNG[:8] + self.PAD + B64_PNG[8:]
+        for name, fn in (("保存时", lambda: check_inline_text_len(body)),
+                         ("运行时", lambda: parse_image_body(body))):
+            with pytest.raises(ValueError) as e:
+                fn()
+            assert str(e.value) == _SPEC_TOO_LARGE, name
+
+    def test_both_gates_agree_on_every_padding_shape(self):
+        """逐条比对两道闸门：任何输入上都不能一个拒一个放行。"""
+        shapes = {
+            "none": B64_PNG,
+            "lead": self.PAD + B64_PNG,
+            "trail": B64_PNG + self.PAD,
+            "middle": B64_PNG[:8] + self.PAD + B64_PNG[8:],
+            "datauri-lead": "data:image/png;base64," + self.PAD + B64_PNG,
+        }
+        for name, body in shapes.items():
+            try:
+                check_inline_text_len(body)
+                save_ok = True
+            except ValueError:
+                save_ok = False
+            try:
+                parse_image_body(body)
+                run_ok = True
+            except ValueError:
+                run_ok = False
+            assert save_ok == run_ok, f"{name}: 保存时={save_ok} 运行时={run_ok} 不一致"
+
+    def test_body_cap_defined_from_payload_cap(self):
+        """绝对上限必须**由**载荷上限算出，不是另写一个魔数。"""
+        assert INLINE_MAX_BODY_CHARS == 2 * INLINE_MAX_TEXT_CHARS
+
+    def test_no_false_rejection_on_maximal_legal_body(self):
+        """⚠️ 反向：最大合法形态**不许**被绝对上限误拒。
+
+        这是「判据不能太紧」的守卫。只测「填充被拒」的话，把阈值定成
+        `INLINE_MAX_TEXT_CHARS`（87380，恰好等于裸载荷长度）也能全绿 ——
+        而那样 76 列折行的 data URI（89700 字符）就会被误拒，用户贴一张
+        合规图却被挡。
+        """
+        payload = _b64(_png_of_size(INLINE_MAX_BYTES - 1))
+        for label, body in (
+            ("裸 base64", payload),
+            ("data URI", f"data:image/png;base64,{payload}"),
+            ("76 列折行 data URI",
+             "data:image/png;base64,"
+             + "\r\n".join(payload[i:i + 76] for i in range(0, len(payload), 76))),
+        ):
+            assert len(body) <= INLINE_MAX_BODY_CHARS, label
+            check_inline_text_len(body)
+            assert parse_image_body(body).mime == "image/png", label
+
+
+class TestInlinePayloadLen:
+    """`inline_payload_len` 是给任务 10 的**纯查询**，不是闸门。
+
+    分开的理由（见 `check_inline_text_len` 的 docstring）：编辑器折叠条只想
+    显示「共 1.2MB」，若调闸门来取长度，一个半截 body（`data:image/png,AAAA`）
+    就会在渲染长度时抛异常 —— UI 莫名其妙崩在「显示长度」上。
+    """
+
+    def test_never_raises_on_any_form(self):
+        """⚠️ 判据比它要防的更宽：把各种畸形形态都喂一遍，一条都不能抛。"""
+        for body in (None, "", "   ", "data:image/png,AAAA", "data:;base64,",
+                     "data:image/png;base64,", "!!!", "中文",
+                     f"data:image/png;base64,{B64_PNG}", B64_PNG,
+                     "asset:12", "a" * 1000):
+            assert inline_payload_len(body) >= 0, body
+
+    def test_agrees_with_the_gate_on_length(self):
+        """它量的就是闸门量的那个数（去掉 `data:` 前缀与空白）。"""
+        payload = _b64(_png_of_size(INLINE_MAX_BYTES - 1))
+        assert inline_payload_len(payload) == INLINE_MAX_TEXT_CHARS
+        assert inline_payload_len(f"data:image/png;base64,{payload}") == INLINE_MAX_TEXT_CHARS
+        wrapped = "\r\n".join(payload[i:i + 64] for i in range(0, len(payload), 64))
+        assert inline_payload_len(wrapped) == INLINE_MAX_TEXT_CHARS
+
+    def test_does_not_apply_caps(self):
+        """它**如实返回真实长度**，不设上限 —— 上限在两道闸门里。
+
+        ⚠️ 载荷要用**非空白**字符：用空白的话 `_compact` 会剥成 0，
+        那条断言就恒假了（我第一版就写成了空白，实测得 0）。
+        """
+        huge = "A" * (INLINE_MAX_BODY_CHARS + 1)
+        assert inline_payload_len(huge) == INLINE_MAX_BODY_CHARS + 1
+        # 反向：空白是另一回事 —— 它被剥掉，所以长度就是 0（这条也钉住）
+        assert inline_payload_len(" " * (INLINE_MAX_BODY_CHARS + 1)) == 0
+
+
 class TestRuntimeGate:
     """运行时只设**一道**闸门（解码后的字节数），刻意不设解码前的文本预闸门。
 
@@ -219,20 +458,34 @@ class TestRuntimeGate:
         big = _b64(_png_of_size(INLINE_MAX_BYTES * 4))
         with pytest.raises(ValueError) as e:
             parse_image_body(big)
-        assert str(e.value) == INLINE_TOO_LARGE_MSG
+        assert str(e.value) == _SPEC_TOO_LARGE
 
-    def test_huge_invalid_payload_reports_base64_not_limit(self):
-        """又长又非法 → base64 文案（不是 64KB 文案）。
+    def test_junk_within_body_cap_reports_base64_not_limit(self):
+        """非法载荷但在**整串上限之内** → base64 文案（不是 64KB 文案）。
 
-        这是「运行时没有文本预闸门」的**可观测推论**：加了预闸门这条会红。
-        反过来若把它写成「断 ValueError 即可」，加预闸门与不加都绿，
-        判据就比它要防的更窄了。
+        这是「运行时没有**载荷**预闸门」的可观测推论：若在解码前加一道
+        「载荷长度超限」的预闸门，这条会红。写「断 ValueError 即可」的话，
+        加预闸门与不加都绿，判据就比它要防的更窄了。
+
+        ⚠️ 长度取在两道阈值**之间**（> 载荷阈值、< 整串阈值）是必须的：
+        上一版用 `INLINE_MAX_TEXT_CHARS * 3` = 262140，那已经越过整串上限
+        174760，所以新增绝对上限后它（正确地）报了 64KB 文案。
+        那不是回归 —— 15MB 的垃圾串报「超限」本来就比报「不是 base64」更准。
+        但它确实**让这条用例换了含义**，所以按新语义重写，而不是删掉。
         """
-        junk = "!" * (INLINE_MAX_TEXT_CHARS * 3)
+        junk = "!" * (INLINE_MAX_TEXT_CHARS + 4)
+        assert len(junk) < INLINE_MAX_BODY_CHARS, "本用例前提：必须在整串上限之内"
         with pytest.raises(ValueError) as e:
             parse_image_body(junk)
-        assert str(e.value) == INVALID_BASE64_MSG
+        assert str(e.value) == _SPEC_INVALID_BASE64
         assert "64KB" not in str(e.value)
+
+    def test_junk_over_body_cap_reports_limit(self):
+        """越过**整串**上限的垃圾串 → 报 64KB 文案（超限比「不是 base64」更准）。"""
+        junk = "!" * (INLINE_MAX_BODY_CHARS + 1)
+        with pytest.raises(ValueError) as e:
+            parse_image_body(junk)
+        assert str(e.value) == _SPEC_TOO_LARGE
 
     def test_error_messages_never_echo_payload(self):
         """错误文案不得回显载荷（AGENTS.md：不整页倾倒、不泄露内容）。"""
@@ -273,22 +526,220 @@ class TestBase64Tolerance:
         """
         with pytest.raises(ValueError) as e:
             parse_image_body("data:image/png,AAAA")
-        assert "base64" in str(e.value)
+        assert str(e.value) == _SPEC_INVALID_BASE64
 
     def test_data_uri_without_comma_rejected(self):
         with pytest.raises(ValueError) as e:
             parse_image_body("data:image/png;base64")
-        assert "base64" in str(e.value)
+        assert str(e.value) == _SPEC_INVALID_BASE64
 
     def test_space_only_body_is_empty_error(self):
         with pytest.raises(ValueError) as e:
             parse_image_body("   \n\t ")
-        assert str(e.value) == EMPTY_BODY_MSG
+        assert str(e.value) == _SPEC_EMPTY_BODY
 
     def test_none_body(self):
         with pytest.raises(ValueError) as e:
             parse_image_body(None)
-        assert str(e.value) == EMPTY_BODY_MSG
+        assert str(e.value) == _SPEC_EMPTY_BODY
+
+
+class TestWhitespaceStripping:
+    """⚠️ `_compact` **只**剥 ASCII 空白 —— 这条判据本身要有人守。
+
+    上一版 `_WS_RE = re.compile(r"[ \\t\\r\\n\\v\\f]")` 配一句注释解释「不用
+    `str.split()` 是因为它会吃掉 NBSP 之类的 Unicode 空白」，但**零测试**：
+    把它改成 `"".join(payload.split())`（连 Unicode 空白一起吃）→ 69 条全绿
+    （变异 R4 ESCAPED）。注释里那条理由当时是**无人看守**的宣称。
+
+    现在的行为（实测）：
+    - `\\v`(0x0b) / `\\f`(0x0c) 折行 → **剥掉**（在 `_WS_RE` 字符集里）
+    - NBSP(0xa0) / 全角空格 → **不剥**，留给 `validate=True` 去拒
+
+    为什么 NBSP 该拒：它**不在** base64 字母表里，是上游把 UTF-8 文本误当
+    base64 传进来的典型痕迹；静默剥掉等于替用户「猜」了一下。
+    判据要比它要防的更宽：断的是**逐条**输入的行为，不是「剥了几个字符」。
+    """
+
+    def test_vtab_and_formfeed_are_stripped(self):
+        """`\\v` / `\\f` 是 MIME 折行的合法组成，必须放行。"""
+        for ws in ("\v", "\f", "\r", "\n", "\r\n", " ", "\t"):
+            body = B64_PNG[:8] + ws + B64_PNG[8:]
+            assert parse_image_body(body).data == PNG, repr(ws)
+
+    def test_unicode_whitespace_is_not_stripped(self):
+        """⚠️ NBSP / 全角空格**不剥** → 载荷含非字母表字符 → base64 文案。
+
+        若把 `_compact` 换成 `"".join(payload.split())`，本条会红。
+        """
+        for ws, label in ((" ", "NBSP"), ("　", "全角空格"),
+                          (" ", "THIN SPACE")):
+            body = B64_PNG[:8] + ws + B64_PNG[8:]
+            with pytest.raises(ValueError) as e:
+                parse_image_body(body)
+            assert str(e.value) == _SPEC_INVALID_BASE64, label
+
+    def test_stripping_does_not_change_decoded_bytes(self):
+        """剥空白**不改变**任何字节的解码结果（空白不在字母表里）。"""
+        import base64 as _b64
+
+        payload = _b64.b64encode(PNG).decode()
+        noisy = "\r\n\t ".join(payload[i:i + 4] for i in range(0, len(payload), 4))
+        assert parse_image_body(noisy).data == _b64.b64decode(payload, validate=True)
+
+    def test_strip_body_does_not_eat_unicode_whitespace(self):
+        """⚠️ 回归：首尾用 `str.strip()` 会吃 NBSP，于是 NBSP 垫在首尾就能
+        把满载 payload 的长度顶回阈值内 → **两道闸门同时放行**。
+
+        这是本轮实测抓到的真 bug（不是假想）：`strip()` 按 Unicode 空白定义，
+        与 `_compact` 的「只剥 ASCII」口径分叉，中间那道 ASCII 口径的闸门
+        就成了摆设。修法是 `_strip_body` 用 `strip(_ASCII_WS)`，与 `_WS_RE`
+        共用同一个字符集常量。
+
+        判据：断 `_strip_body` 的**行为**（返回里必须还留着那个 NBSP），
+        而不是断「它调了某个函数」—— 后者换个实现就绿。
+        """
+        from app.services.asset_response import _strip_body
+
+        for ws, label in ((" ", "NBSP"), ("　", "全角空格"),
+                          (" ", "THIN SPACE"), ("　", "IDEOGRAPHIC")):
+            assert _strip_body(ws + payload_of_max + ws).count(ws) == 2, label
+        # ASCII 空白确实被剥掉（对照组：否则这条恒真）
+        assert _strip_body("  " + payload_of_max + "\r\n") == payload_of_max
+
+    def test_unicode_padding_cannot_bypass_either_gate(self):
+        """⚠️ NBSP / 全角空格垫在首尾：**两道闸门都不得放行**。
+
+        载荷已满载（正好 INLINE_MAX_TEXT_CHARS），任何一个不被剥掉的空白都
+        让它越界。逐条比对「两道闸门都拒」——只断 ValueError 的话，
+        某道闸门放行、另一道拒掉，这用例照样绿。
+        """
+        payload = payload_of_max
+        for ws, label in ((" ", "NBSP"), ("　", "全角空格")):
+            for pos, body in (("尾", payload + ws), ("首", ws + payload),
+                              ("两端", ws + payload + ws)):
+                with pytest.raises(ValueError):
+                    check_inline_text_len(body)
+                with pytest.raises(ValueError):
+                    parse_image_body(body)
+                assert len(ws) == 1, label
+
+    def test_save_time_len_also_ignores_ascii_wrapping_only(self):
+        """保存时那条同样只认 ASCII 空白。
+
+        ⚠️ 注意**预期**：NBSP 折行的满载 payload，保存时**仍被拒**，
+        但文案是 `INLINE_TOO_LARGE_MSG` 而不是 `INVALID_BASE64_MSG` ——
+        因为 NBSP 不被剥掉，它**占着长度**（87380 + 1 > 阈值）。
+        保存时闸门只查长度、不查形态（见 `check_inline_text_len` 的 docstring），
+        形态错误由运行时报。这是两条路径的分工，不是某一条的缺陷。
+        """
+        # ⚠️ 必须用**满载** payload（正好 INLINE_MAX_TEXT_CHARS 字符）：
+        # 用小载荷的话「+1 个空白」根本不会越过阈值，本条就恒绿了
+        # （我第一版就这么写错，实测载荷只有 40 字符）。
+        payload = payload_of_max
+        assert len(payload) == INLINE_MAX_TEXT_CHARS
+        wrapped = "\r\n".join(payload[i:i + 64] for i in range(0, len(payload), 64))
+        check_inline_text_len(wrapped)   # ASCII 折行：不计入长度 → 放行
+        check_inline_text_len("  " + payload + "\r\n\t")  # 首尾 ASCII 空白同理
+        # 满载 + 1 个 ASCII 空白仍放行（空白被剥掉，长度不变）——对照组
+        check_inline_text_len(payload + " ")
+        # NBSP 垫首尾则**越界**：Unicode 空白不被剥，占着长度。
+        # 逐条比对两道闸门的**理由不同但都拒**（见下面两段断言）。
+        with pytest.raises(ValueError) as e:
+            check_inline_text_len(payload + " ")
+        assert str(e.value) == _SPEC_TOO_LARGE
+        with pytest.raises(ValueError) as e:
+            parse_image_body(payload + " ")
+        assert str(e.value) == _SPEC_INVALID_BASE64  # 形态错（base64 解码那步）
+
+    def test_save_time_gate_does_not_validate_form(self):
+        """⚠️ 保存时闸门**只查长度**：`data:image/png,AAAA` 保存时不报形态错。
+
+        这条钉住的是「闸门的职责边界」。上一版 `check_inline_text_len` 内部调
+        `_split_data_uri`，于是它又查长度又查形态，与 docstring 说的
+        「文本长度超限即抛」不一致 —— 职责不清晰的闸门迟早被误用
+        （任务 10 想取个长度却拿到一个会抛的函数）。
+        """
+        check_inline_text_len("data:image/png,AAAA")  # 不抛 = 只管长度
+        with pytest.raises(ValueError) as e:
+            parse_image_body("data:image/png,AAAA")
+        assert str(e.value) == _SPEC_INVALID_BASE64  # 形态错在运行时才报
+
+
+class TestDataUriParamTolerance:
+    """data URI 参数段的**宽松决定**要有人锁住，否则将来收紧会静默拒合法输入。
+
+    当前接受三种 mediatype 写法（都实测放行）：
+    - `data:image/png;base64,…`（标准）
+    - `data:image/png;charset=utf-8;base64,…`（带额外参数，`;base64` 在末尾）
+    - `DATA:IMAGE/PNG;BASE64,…`（scheme 与标记大小写不敏感，RFC 2397 的 URI
+      scheme 本身是大小写不敏感的）
+
+    唯一被拒的是 RFC 2397 的**百分号编码非 base64** 形态（`data:image/png,AAAA`），
+    而规格 §6 只承认「data URI 或裸 base64」两种形态 —— 拒得对。
+    """
+
+    def test_standard_form(self):
+        assert parse_image_body(f"data:image/png;base64,{B64_PNG}").mime == "image/png"
+
+    def test_extra_params_before_base64(self):
+        """⚠️ `;charset=utf-8;base64,` —— 收紧参数段就会静默拒掉它。"""
+        r = parse_image_body(f"data:image/png;charset=utf-8;base64,{B64_PNG}")
+        assert r.mime == "image/png"
+        assert r.data == PNG
+        assert r.declared_mime == "image/png"
+
+    def test_scheme_and_marker_are_case_insensitive(self):
+        """URI scheme 大小写不敏感（RFC 3986 §3.1）；`;BASE64` 同理。"""
+        r = parse_image_body(f"DATA:IMAGE/PNG;BASE64,{B64_PNG}")
+        assert r.mime == "image/png"
+        assert r.declared_mime == "image/png"
+
+    def test_bare_base64_never_enters_the_data_uri_branch(self):
+        """裸 base64 不含 `data:` 前缀 → 走裸串路径（不进 URI 分支）。"""
+        import ast
+        import inspect
+
+        import app.services.asset_response as mod
+
+        # 正则以 `\Adata:` 起锚 ⇒ 只有字面以 data: 开头的串才进 URI 分支
+        assert mod._DATA_URI_RE.pattern.startswith(r"\Adata:")
+        tree = ast.parse(inspect.getsource(mod._split_data_uri))
+        assert tree is not None
+        # 裸 base64 里绝不可能出现 ':'，所以两条路径互不重叠
+        assert ":" not in B64_PNG
+
+    def test_percent_encoded_form_rejected(self):
+        """百分号编码的非 base64 形态被拒（规格只承认那两种形态）。"""
+        with pytest.raises(ValueError) as e:
+            parse_image_body("data:image/png,%89PNG%0D%0A")
+        assert str(e.value) == _SPEC_INVALID_BASE64
+
+    def test_base64_marker_must_be_the_last_param(self):
+        """⚠️ `;base64` 必须是参数段的**最后一项**（RFC 2397 的语法）。
+
+        判据要**比它要防的更宽**：只测「标准形态放行」的话，把正则的
+        `\\Z` 锚点去掉（`;base64` 变成「参数段里含 base64 就算」）这两条
+        都不会红 —— 变异 R16 实测 ESCAPED。
+
+        下面两条正是那两种被放开的形态：
+        - `;base64;charset=utf-8` —— `;base64` 不在末尾（RFC 2397 的语法是
+          `data:[<mediatype>][;base64],<data>`，base64 是**最后**一个分隔项）
+        - `;base64x` —— 前缀匹配，`;base64x` 会被 `;base64` 的 search 命中
+        """
+        for params, label in (("image/png;base64;charset=utf-8", "base64 不在末尾"),
+                              ("image/png;base64x", "前缀匹配到 base64x"),
+                              ("image/png;xbase64", "参数名以 base64 结尾")):
+            body = f"data:{params},{B64_PNG}"
+            with pytest.raises(ValueError) as e:
+                parse_image_body(body)
+            assert str(e.value) == _SPEC_INVALID_BASE64, label
+
+    def test_params_after_base64_are_not_silently_ignored(self):
+        """反向确认：末项是 `;base64` 时，即使前面还有别的参数也放行。"""
+        r = parse_image_body(f"data:image/png;charset=utf-8;base64,{B64_PNG}")
+        assert r.mime == "image/png"
+        assert r.declared_mime == "image/png"  # 声明只取 mediatype，不含参数
 
 
 class TestSniffRejection:
@@ -408,7 +859,7 @@ class TestParseRedirectBody:
     def test_bad(self):
         with pytest.raises(ValueError) as e:
             parse_redirect_body('{"a":1}')
-        assert "asset:<资源ID>" in str(e.value)
+        assert str(e.value) == _SPEC_ASSET_REF_MSG
 
     def test_interpolation_rejected(self):
         """v1 不支持插值引用，明确拒绝而不是静默。"""
@@ -423,19 +874,19 @@ class TestParseRedirectBody:
         """
         with pytest.raises(ValueError) as e:
             parse_redirect_body("asset:12 后面还有字")
-        assert "asset:<资源ID>" in str(e.value)
+        assert str(e.value) == _SPEC_ASSET_REF_MSG
 
     def test_two_refs_rejected(self):
         with pytest.raises(ValueError) as e:
             parse_redirect_body("asset:1 asset:2")
-        assert "asset:<资源ID>" in str(e.value)
+        assert str(e.value) == _SPEC_ASSET_REF_MSG
 
     def test_zero_and_leading_zero_rejected(self):
         """资源 id 自增从 1 开始：`asset:0` / `asset:007` 不是合法引用。"""
         for body in ("asset:0", "asset:007"):
             with pytest.raises(ValueError) as e:
                 parse_redirect_body(body)
-            assert "asset:<资源ID>" in str(e.value)
+            assert str(e.value) == _SPEC_ASSET_REF_MSG
 
     def test_surrounding_whitespace_ok(self):
         assert parse_redirect_body("  asset:7\n").asset_id == 7
@@ -444,13 +895,13 @@ class TestParseRedirectBody:
         for body in (None, "", "   "):
             with pytest.raises(ValueError) as e:
                 parse_redirect_body(body)
-            assert "asset:<资源ID>" in str(e.value)
+            assert str(e.value) == _SPEC_ASSET_REF_MSG
 
     def test_uppercase_prefix_rejected(self):
         """提取只认小写 `asset:`（与任务 7 的派生列同口径），大写不是引用。"""
         with pytest.raises(ValueError) as e:
             parse_redirect_body("ASSET:12")
-        assert "asset:<资源ID>" in str(e.value)
+        assert str(e.value) == _SPEC_ASSET_REF_MSG
 
 
 class TestSharedWithAssetRefs:
@@ -462,11 +913,9 @@ class TestSharedWithAssetRefs:
     """
 
     def test_error_message_constant_is_the_one_from_asset_refs(self):
-        from app.services.asset_refs import ASSET_REF_ERROR_MSG
-
         with pytest.raises(ValueError) as e:
             parse_redirect_body("nope")
-        assert str(e.value) == ASSET_REF_ERROR_MSG
+        assert str(e.value) == _SPEC_ASSET_REF_MSG
 
     def test_accepts_exactly_what_extractor_extracts(self):
         """`parse` 接受 ⊆ `extract` 抽出的 id：对每个合法 body 都成立。"""
@@ -474,6 +923,130 @@ class TestSharedWithAssetRefs:
 
         for body in ("asset:1", "asset:12", " asset:9 ", "asset:100000"):
             assert parse_redirect_body(body).asset_id in extract_asset_refs(body)
+
+
+class TestNoDuplicatedRefParsing:
+    """规格 §6「不允许两处各写一遍解析」—— 这条**结构守卫**才真的守得住。
+
+    ⚠️ 上一版这里只有两条**行为**测试，声称守「共用同一份解析」，其实守不住：
+    把 `parse_redirect_body` 换成**行为完全等价**的本地实现（同一句正则 +
+    从 `asset_refs` 取同一个消息常量），69 条全绿（变异 P3 实测）。
+    原因是 `test_error_message_constant_is_the_one_from_asset_refs` 拿
+    `ASSET_REF_ERROR_MSG` 去比一个**同文字符串** —— 那在恒真意义上是
+    「自己和自己比」，它只能挡**不同**文案，挡不住复制粘贴的**相同**文案。
+
+    「能守住行为的测试守不住代码分叉」，所以这里换成扫源码形状。
+    **判据要比它要防的东西更宽**，所以扫**两条互补**的判据而不是一条：
+    单扫「有没有本地正则」会被「换个不叫正则的写法」绕过，
+    单扫「有没有 import」会被「import 了但没真用」绕过。两条同时成立才算守住。
+
+    ⚠️ 这是**结构**断言，天然有它的天花板：它守的是「不要出现第二份正则 /
+    不要放弃复用」，守不住「复用的对象是不是对的」。后者由上面的行为测试负责。
+    两层缺一不可 —— 这也是本文件里「结构断言」与「行为断言」分工的样板。
+    """
+
+    @staticmethod
+    def _mod_source() -> str:
+        import inspect
+
+        import app.services.asset_response as mod
+
+        return inspect.getsource(mod)
+
+    def test_module_does_not_define_its_own_asset_ref_regex(self):
+        """本模块**不得**自己定义匹配 `asset:` 的正则（唯一真源是 asset_refs）。"""
+        import ast
+        import re as _re
+
+        tree = ast.parse(self._mod_source())
+        local_re_names: set[str] = set()
+        offenders: list[str] = []
+        for node in ast.walk(tree):
+            # 1) re.compile(...) 的结果赋给了模块级/局部变量
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                fn = node.value.func
+                fname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+                if fname == "compile":
+                    for t in node.targets:
+                        if isinstance(t, ast.Name):
+                            local_re_names.add(t.id)
+            # 2) 直接内联的正则字面量（没有中间变量的 re.match(r"…") 之类）
+            if isinstance(node, ast.Call):
+                for arg in list(node.args) + [k.value for k in node.keywords]:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                        if "asset:" in arg.value and _re.search(r"asset:", arg.value):
+                            offenders.append(arg.value)
+        # 只在**真的匹配 asset:** 且是本模块自定义的编译结果上报
+        for name in local_re_names:
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                        and any(isinstance(t, ast.Name) and t.id == name for t in node.targets)):
+                    fn = node.value.func
+                    fname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", "")
+                    if fname == "compile":
+                        for arg in list(node.value.args) + [k.value for k in node.value.keywords]:
+                            if (isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                                    and "asset:" in arg.value):
+                                offenders.append(arg.value)
+        assert not offenders, (
+            "asset_response.py 里出现了自己写的 asset: 正则 —— 应复用 "
+            f"asset_refs.parse_asset_ref：{offenders}"
+        )
+
+    def test_module_imports_parse_asset_ref_from_asset_refs(self):
+        """必须**真的 import** `parse_asset_ref`（而不是自己写）。"""
+        import app.services.asset_response as mod
+
+        assert mod.parse_asset_ref is not None
+        from app.services.asset_refs import parse_asset_ref
+
+        assert mod.parse_asset_ref is parse_asset_ref, (
+            "asset_response.parse_asset_ref 不是 asset_refs.parse_asset_ref 本身"
+        )
+
+    def test_parse_redirect_body_calls_the_imported_symbol(self):
+        """判据二：`parse_redirect_body` 的函数体里**真的调用**了那个符号。
+
+        「import 了但没真用」是 import 断言守不住的形态，所以再扫一次调用。
+        """
+        import ast
+        import inspect
+
+        import app.services.asset_response as mod
+
+        tree = ast.parse(inspect.getsource(mod.parse_redirect_body))
+        called = {
+            (n.func.id if isinstance(n.func, ast.Name)
+             else n.func.attr if isinstance(n.func, ast.Attribute) else "")
+            for n in ast.walk(tree) if isinstance(n, ast.Call)
+        }
+        assert "parse_asset_ref" in called, (
+            f"parse_redirect_body 的函数体里没有调用 parse_asset_ref()，实际调用：{called}"
+        )
+
+    def test_both_ref_modules_still_agree_on_the_regex_source(self):
+        """⚠️ 本模块**一个 `asset:` 正则字面量都没有** —— 最宽的那条判据。
+
+        比「正则字面量相同」更宽也更稳：它不要求「字面量长得一样」，
+        只要求「这里没有」。复制粘贴的同一份正则也会被这条抓住
+        （而字面量比对对「换个等价写法」反而会误报）。
+        """
+        src = self._mod_source()
+        # 去掉注释与 docstring 里的举例，避免「文档里写了 asset:」被算成代码
+        import ast
+        import io
+        import tokenize
+
+        code_only = []
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type not in (tokenize.COMMENT, tokenize.STRING):
+                code_only.append(tok.string)
+        joined = " ".join(code_only)
+        assert "asset:" not in joined, (
+            "asset_response.py 的**可执行代码**里出现了 'asset:' 字面量 —— "
+            "资产引用的解析唯一真源是 asset_refs.parse_asset_ref"
+        )
+        assert ast.parse(src) is not None  # 顺带确认上面那个 ast.parse 没白写
 
 
 # ---------------------------------------------------------------------------

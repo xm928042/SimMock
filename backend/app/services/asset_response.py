@@ -33,7 +33,8 @@
 | 阈值 | 定义 | 谁用 | 形态 |
 |---|---|---|---|
 | `INLINE_MAX_BYTES` | 65536 | 运行时 `parse_image_body` | **排他**，解码后字节 |
-| `INLINE_MAX_TEXT_CHARS` | 由上面**算出** | 保存时 `check_inline_text_len` | 包含，最长可接受文本 |
+| `INLINE_MAX_TEXT_CHARS` | 由上面**算出** | 保存时 `check_inline_text_len` | 包含，最长可接受文本（**剥空白后**的载荷）|
+| `INLINE_MAX_BODY_CHARS` | 上一条 ×2 | **两道闸门都用** | 包含，**原始整串**硬顶 |
 
 `INLINE_MAX_TEXT_CHARS` 与字节上限是**精确等价**的（最大合法载荷的 base64
 文本长度），不是「约 1.34 倍」那种粗估 —— `TestInlineLimitBoundary` 用
@@ -43,6 +44,25 @@
 所以两道闸门**在同一份输入上会同时命中**（这是等价性的推论，不是巧合），
 它们各自被杀掉的是不同的错：把字节判据写成 `>`，只有字节侧用例红；
 把文本阈值写成魔数或忘了剥 `data:` 前缀 / 折行，只有文本侧用例红。
+
+## ⚠️ 载荷长度闸门自己有个绕过口，所以另有一条**整串绝对上限**
+
+`INLINE_MAX_TEXT_CHARS` 量的是**剥掉空白后**的载荷，于是
+`' '*15_000_000 + <41 字节图>` 的载荷只有 56 字符 —— 两道闸门同时放行，
+15MB 原样入库，再被 `example_versions` 复制 50 份 = 750MB。
+这恰好打穿该闸门自述的目的（「防的是把巨串复制 50 份撑爆版本表」），
+是「判据比它要防的东西更窄」的典型形态。`INLINE_MAX_BODY_CHARS` 就是补这个口的，
+它量**原始整串**（含 `data:` 前缀与所有空白），两道闸门都用同一个常量。
+
+⚠️ 「查整串」有个坑：**必须在 `.strip()` 之前查**。我第一版在运行时写成
+「先 strip 再查 `len(text)`」，实测前导 15MB 空白在保存时被拒、**运行时放行**
+ —— 那道闸门在运行时形同虚设，而它自己那行注释恰好预言了这件事。
+两处现在查的是同一个表达式，`test_padding_bypass_blocked_by_both_gates` 逐条比对。
+
+⚠️ 这道闸门**只管 `image` 格式**。`json`/`xml`/`html`/`text` 的大 body 是
+**既有行为**（全仓对 `response_body` 无长度上限，`test_create_non_image_format_allows_large_body`
+把那个既有行为钉着），不在本任务范围内 —— 但「image 有闸门、json 没有」不自洽这件事
+应当被看见，所以写在这里而不是留给后人自己发现。
 
 ⚠️ 运行时**故意没有**「解码前的文本预闸门」。加上它必然在字节闸门之前命中，
 于是字节闸门变成一条永远到不了的死代码 —— 那正是本项目反复出现的
@@ -69,6 +89,26 @@ INLINE_MAX_BYTES = 64 * 1024
 # 最大合法载荷的 base64 **文本**长度，由字节上限算出，不另写魔数：
 # base64 文本长度恒为 4 的倍数，n 字节 → 4*ceil(n/3) 字符。
 INLINE_MAX_TEXT_CHARS = 4 * ((INLINE_MAX_BYTES - 1 + 2) // 3)
+
+# ⚠️ **绝对上限**：整串（含 `data:` 前缀与所有空白）的硬顶。
+#
+# 为什么需要这一条：`INLINE_MAX_TEXT_CHARS` 量的是**剥掉空白后的载荷**，
+# 而剥空白这个动作本身就成了绕过口 —— `' '*15_000_000 + <41 字节图>` 的载荷
+# 只有 56 字符，两道闸门**同时放行**，15MB 原样入库，再被 example_versions
+# 复制 50 份 = 750MB。那恰好打穿这道闸门自述的目的（`:63-64`「防的是把巨串
+# 复制 50 份撑爆版本表」），是「判据比它要防的东西更窄」的典型形态。
+#
+# 定这个数的依据（**不是**拍脑袋的「给点余量」）：
+#   合法形态的最大整串 = 22 字符 `data:image/png;base64,` 前缀
+#                      + 87380 载荷 + 76 列折行的 1149 个换行符 = 88551
+# 取 2 * INLINE_MAX_TEXT_CHARS = 174760 绰绰有余（近 2 倍余量），
+# 所以**不会误拒任何合法图片**；同时 15MB 空白填充被堵死。
+#
+# ⚠️ 它是**两道闸门共用**的常量：`check_inline_text_len` 与 `parse_image_body`
+# 各自独立检查。共用常量不是为了省事，是因为「两道闸门口径一致」本身就是
+# 一条要守的不变量 —— 两边各写一个数就会分叉（那正是 asset_refs docstring
+# 反对的「同一规则散落多处」形态）。
+INLINE_MAX_BODY_CHARS = 2 * INLINE_MAX_TEXT_CHARS
 
 # 规格 §9 逐字文案。三个常量都在这里，测试直接 import —— 文案散在函数体里
 # 时，测试只能复制一份字符串，改文案就会静默漂移。
@@ -99,8 +139,14 @@ _DATA_URI_RE = re.compile(
 _BASE64_PARAM_RE = re.compile(r";base64\Z", re.IGNORECASE)
 
 # 只剥 ASCII 空白。base64 字母表不含任何空白，所以剥掉不改变可解码性；
-# 用 `str.split()`（无参）会把 NBSP 之类的 Unicode 空白也吃掉，那超出需要。
-_WS_RE = re.compile(r"[ \t\r\n\v\f]")
+# 用 `str.split()`（无参）会把 NBSP 之类的 Unicode 空白也吃掉，那超出需要 ——
+# 非字母表字符是「上游把文本误当 base64」的痕迹，该拒不该猜。
+#
+# `_ASCII_WS` 与 `_WS_RE` **必须是同一个字符集**（`_strip_body` 与 `_compact`
+# 都要用它）：两处口径一旦分叉，就会出现「首尾按 Unicode 口径剥、中间按
+# ASCII 口径剥」的夹缝，NBSP 垫在首尾就能绕过长度闸门（实测复现过）。
+_ASCII_WS = " \t\r\n\v\f"
+_WS_RE = re.compile(f"[{_ASCII_WS}]")
 
 
 @dataclass(frozen=True)
@@ -127,10 +173,11 @@ class RedirectResponse:
 
 
 def _split_data_uri(text: str) -> tuple[str | None, str]:
-    """拆出 `(声明的 mime, base64 载荷文本)`。
+    """拆出 `(声明的 mime, base64 载荷文本)`；非 base64 形态抛 ValueError。
 
-    不是 data URI 时返回 `(None, text)`，由调用方按裸 base64 处理 ——
-    裸 base64 也走嗅探，不猜「默认 png」（见模块 docstring 第 1 条）。
+    **只有运行时的 `parse_image_body` 调它**（那里形态错误该报出来）；
+    `check_inline_text_len` 与 `inline_payload_len` 都走 `_payload_of`，
+    那条路径不校验形态 —— 见那两个函数的 docstring。
     """
     m = _DATA_URI_RE.match(text)
     if not m:
@@ -154,8 +201,48 @@ def _compact(payload: str) -> str:
     return _WS_RE.sub("", payload)
 
 
+def _payload_of(text: str) -> str:
+    """取出 base64 载荷文本（剥掉 `data:` 前缀），不做形态校验。
+
+    不是 data URI 时返回 `text` 本身，由调用方按裸 base64 处理 ——
+    裸 base64 也走嗅探，不猜「默认 png」（见模块 docstring 第 1 条）。
+    """
+    m = _DATA_URI_RE.match(text)
+    return m.group("payload") if m else text
+
+
+def _strip_body(body: str | None) -> str:
+    """去掉 body 首尾的**空白**，口径与 `_compact` 一致（只认 ASCII）。
+
+    ⚠️ **不能用 `str.strip()`**：它按 Unicode 空白定义，会连 NBSP(U+00A0)、
+    全角空格一起吃掉，而 `_compact` 只剥 ASCII 空白（见它的 docstring ——
+    非字母表字符该留给 `validate=True` 去拒，不该静默吞掉）。
+    两处口径不一致的后果是实测出来的：payload 后面跟一个 NBSP 时，
+    `strip()` 把它吃掉 → 载荷长度回到阈值内 → **两道闸门同时放行**，
+    而运行时那道又会在解码时因非 ASCII 拒掉 —— 同一个输入两处结论不一致。
+    """
+    return (body or "").strip(_ASCII_WS)
+
+
+def inline_payload_len(body: str | None) -> int:
+    """内联 body 的**载荷文本长度**（剥掉 `data:` 前缀与 ASCII 空白后）。
+
+    **纯查询，绝不抛异常**，也不做任何形态校验 —— 它只回答「有多长」。
+    给「只想显示个长度」的调用方用（任务 10 的 base64 折叠摘要条）。
+
+    刻意与 `check_inline_text_len` 分开：后者是**闸门**（会抛），若让编辑器
+    调闸门来取长度，一个还没写完的半截 body（`data:image/png,AAAA` 这类形态错误）
+    就会在渲染折叠条时抛异常，UI 侧莫名其妙地崩在「显示长度」上。
+    **闸门是闸门，查询是查询。**
+
+    注意它不设上限：上限在两道闸门里（`INLINE_MAX_BODY_CHARS`），
+    这里如实返回真实长度，调用方自己决定怎么显示。
+    """
+    return len(_compact(_payload_of(_strip_body(body))))
+
+
 def check_inline_text_len(body: str | None) -> None:
-    """保存时闸门：内联 body 的**文本长度**超限即抛 ValueError。
+    """保存时闸门：内联 body **超限**时抛 ValueError，且**只**因超限抛。
 
     与运行时 `parse_image_body` 的字节闸门口径等价（见模块 docstring 的阈值表），
     但**故意不解码**：保存时要的是「立刻给用户一句能懂的话」，不是精确判定。
@@ -163,9 +250,22 @@ def check_inline_text_len(body: str | None) -> None:
     `data:` 前缀与折行空白都**不计入**载荷长度 —— 计入的话，一张恰好
     65535 字节的合法图片（文本 87380 字符 + 22 字符前缀）会被误拒，
     那是「判据比它要防的东西更窄」的反向形态：误拒合法输入。
+
+    ⚠️ **本函数只查长度，不查形态**（上一版内部调 `_split_data_uri`，于是
+    `data:image/png,AAAA` 在保存时也被拒 —— docstring 说的是查长度、代码做的是
+    又查长度又查形态，两边不一致）。形态错误留给运行时的 `parse_image_body` 报，
+    那才是「解析失败」的正确出口；保存时的职责是**挡住撑爆版本表的大 body**。
+
+    ⚠️ **它只管 `image` 格式的模板**。`json`/`xml`/`html`/`text` 的大 body
+    是**既有行为**（全仓对 `response_body` 无长度上限），不在本闸门范围内 ——
+    `test_create_non_image_format_allows_large_body` 把那个既有行为钉着。
     """
-    _, payload = _split_data_uri((body or "").strip())
-    if len(_compact(payload)) > INLINE_MAX_TEXT_CHARS:
+    raw = body or ""
+    # 整串绝对上限先查：必须在 `.strip()` **之前**，否则前后空白填充
+    # 在这里就被剥掉了（见 INLINE_MAX_BODY_CHARS 的注释）。
+    if len(raw) > INLINE_MAX_BODY_CHARS:
+        raise ValueError(INLINE_TOO_LARGE_MSG)
+    if inline_payload_len(raw) > INLINE_MAX_TEXT_CHARS:
         raise ValueError(INLINE_TOO_LARGE_MSG)
 
 
@@ -179,19 +279,31 @@ def parse_image_body(body: str | None) -> ImageResponse:
     失败一律抛 `ValueError` —— 调用方（运行时、预览端点）据此转 400/500，
     不要新造异常类。
     """
-    text = (body or "").strip()
+    # ⚠️ 整串绝对上限**必须在 `.strip()` 之前**查，而且查的是**原始 body**。
+    # 我第一版写成「先 strip 再查 len(text)」，实测 `' '*15_000_000 + <41 字节图>`
+    # 在保存时被拒、**运行时却放行** —— 前后空白被 strip 剥掉了，那道闸门
+    # 在运行时形同虚设。这正是我自己写在那条注释里的预测，写的时候没照着验。
+    # 两道闸门现在查的是同一个表达式（`len(body or "")`），口径一致是被测试
+    # 守着的不变量：`test_padding_bypass_blocked_by_both_gates` 逐条比对。
+    if len(body or "") > INLINE_MAX_BODY_CHARS:
+        raise ValueError(INLINE_TOO_LARGE_MSG)
+
+    text = _strip_body(body)
     # ⚠️ 这道检查与下面解码后的 `if not raw` 是**等价备份**（同一条文案，
     # 且 asset_sniff 自己也拒空字节），单独删掉任何一处都不会有测试变红
     # —— 变异测试实测确认，属等价变异而非「无人看守」。留着的唯一理由是
     # 早退一步、不必为一个已知空串去跑正则。**别把它当独立防线写进任何注释。**
-    if not text:
-        raise ValueError(EMPTY_BODY_MSG)
-
     declared, payload = _split_data_uri(text)
 
     try:
         raw = base64.b64decode(_compact(payload), validate=True)
     except (binascii.Error, ValueError) as e:
+        # ⚠️ 元组里的 **`ValueError` 是承重的，不是冗余**：非 ASCII 载荷
+        # （`base64.b64decode("中文…", validate=True)`）抛的是**英文**
+        # `ValueError: string argument should contain only ASCII characters`，
+        # 它**不是** `binascii.Error` 的子类，只写 `except binascii.Error`
+        # 那个英文串就会直达用户，违反规格 §9「不出现英文异常类名」。
+        # 判据比它要防的更宽：两条分支各自的用例见 TestBase64Tolerance。
         raise ValueError(INVALID_BASE64_MSG) from e
     if not raw:
         raise ValueError(EMPTY_BODY_MSG)
