@@ -1599,8 +1599,9 @@ import io
 
 import pytest
 
+# ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
 PNG = (b"\x89PNG\r\n\x1a\n"
-       + bytes.fromhex("0000000D494844520000000300000002080600000")
+       + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"00000000" + b"IEND\xaeB`\x82")
 
 
@@ -1862,6 +1863,7 @@ async def list_assets(
 async def upload_assets(
     project: ProjectWriteDep,
     files: list[UploadFile] = File(...),
+    name: str | None = Form(None),   # 显式资源名；缺省用归一化 stem
     session: SessionDep,
 ):
     """批量上传。校验顺序即纵深防御顺序，不得调换。"""
@@ -1875,16 +1877,27 @@ async def upload_assets(
     created: list[Asset] = []
     # 先全部读进内存做校验，**全部通过再落库**：避免半个批次入库后失败，
     # 留下「用户没打算存的东西」
+    # 资源名缺省取文件名 stem，但**不能直接用原始 stem**：
+    # `我的照片 1.png` / `photo (1).png` / `Ünïcode.png` 的 stem 含
+    # 空格/括号/非 ASCII 字母，`sanitize_asset_name` 的白名单不容它们 →
+    # 中文产品里极常见的文件名一律 400，而 multipart 端点没有改名入口，用户无路可绕。
+    # 客户端可通过同名 form 字段显式指定资源名；缺省时用归一化的 stem。
     pending: list[tuple[str, str, str, int, str, int | None, int | None]] = []
     incoming = 0
     for f in files:
         raw = await f.read()
-        name = sanitize_filename(f.filename)
+        # ⚠️ 净化与校验的顺序即纵深防御顺序，且**全部必须在 try 内**：
+        #   本模块抛的是 ValueError，而全仓只注册了 AppError（app/errors.py:67），
+        #   ValueError 逃出去就是未捕获异常 = 500（撞规格 §9 的 500 禁令）。
+        #   顺序：大小（最便宜）→ 类型嗅探（最贵）→ 文件名净化 → 配额。
         try:
+            name = sanitize_filename(f.filename)
             check_single_file_limit(name, len(raw), max_file_mb)
             b64 = encode_asset(raw)          # 内含脚本类拒绝
-            asset_name = sanitize_asset_name(Path(f.filename or name).stem)
             mime, size = describe_upload(raw)
+            asset_name = sanitize_asset_name(
+                asset_name_from(f.filename, name)
+            )
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
         incoming += len(raw)
@@ -1910,6 +1923,30 @@ async def upload_assets(
         await session.rollback()
         raise AppError(ErrorCode.CONFLICT, f"资源名已存在：{e}") from e
     return [AssetRead.model_validate(r, from_attributes=True) for r in created]
+
+
+def asset_name_from(filename: str | None, explicit: str | None = None) -> str:
+    """决定资源名：显式指定优先，否则用**归一化后**的文件名 stem。
+
+    不能直接把原始 stem 丢给 sanitize_asset_name：`我的照片 1.png` /
+    `photo (1).png` / `Ünïcode.png` 的 stem 含空格、括号或非 ASCII 字母，
+    而白名单只收字母数字下划线连字符与中文 —— 中文产品里这类文件名是日常，
+    直接用会让它们一律 400，而 multipart 端点没有改名入口，用户无路可绕。
+
+    归一化只做「把非法字符换成 _」，**不改语义**：用户看到的资源名仍与
+    上传的文件名对得上。若归一化后为空（例如文件名全是空格），返回空串，
+    由调用方回退到 sanitize_filename 的产物。
+    """
+    import re as _re
+
+    if explicit and explicit.strip():
+        return explicit.strip()
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return ""
+    # \\ 与 / 都可能出现在 multipart 的原始文件名里；控制字符已在上游被拒
+    stem = stem.replace("\\", "/").split("/")[-1]
+    return _re.sub(r"[^A-Za-z0-9_\u4e00-\u9fa5-]+", "_", stem).strip("_")
 
 
 @router.post("/projects/{project_id}/assets/url", status_code=201)
@@ -1997,6 +2034,11 @@ async def raw_asset(
         "Content-Type": row.mime,
         "X-Content-Type-Options": "nosniff",
     }
+    # ⚠️ 安全不变量，别删：`not mime.startswith("image/")` 这一半承载 XSS 防线。
+    # 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成 text/plain
+    # 而不进脚本类 denylist（已接受的边界）。正因如此，**任何非位图资源都必须
+    # 强制 attachment**：即便 mime 判错，浏览器也只会下载而不会执行。
+    # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
     if row.delivery == "attachment" or not row.mime.startswith("image/"):
         headers["Content-Disposition"] = (
             f'attachment; filename="{row.filename}"'
@@ -2713,8 +2755,9 @@ from app.services.asset_response import (
     INLINE_MAX_BYTES, ImageResponse, parse_image_body, parse_redirect_body,
 )
 
+# ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
 PNG = (b"\x89PNG\r\n\x1a\n"
-       + bytes.fromhex("0000000D494844520000000300000002080600000")
+       + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9 + \
        b"\xff\xc0\x00\x11\x08\x00\x06\x00\x07\x03" + b"\x00" * 9 + b"\xff\xd9"
@@ -2953,8 +2996,9 @@ mime 只做交叉校验，CT 一律取 magic number 嗅探结果。顺带消灭�
 """
 import base64
 
+# ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
 PNG = (b"\x89PNG\r\n\x1a\n"
-       + bytes.fromhex("0000000D494844520000000300000002080600000")
+       + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 9 + \
        b"\xff\xc0\x00\x11\x08\x00\x06\x00\x07\x03" + b"\x00" * 9 + b"\xff\xd9"
@@ -3518,7 +3562,12 @@ async def example_image(
             return {"kind": "url", "url": row.url}
         data = decode_asset(row.content_b64 or "")
         headers = {"Content-Type": row.mime, "X-Content-Type-Options": "nosniff"}
-        if row.delivery == "attachment" or not row.mime.startswith("image/"):
+        # ⚠️ 安全不变量，别删：`not mime.startswith("image/")` 这一半承载 XSS 防线。
+    # 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成 text/plain
+    # 而不进脚本类 denylist（已接受的边界）。正因如此，**任何非位图资源都必须
+    # 强制 attachment**：即便 mime 判错，浏览器也只会下载而不会执行。
+    # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
+    if row.delivery == "attachment" or not row.mime.startswith("image/"):
             headers["Content-Disposition"] = f'attachment; filename="{row.filename}"'
         return FastAPIResponse(content=data, headers=headers)
     raise AppError(ErrorCode.BAD_REQUEST, "该响应不是图片格式")
