@@ -14,20 +14,23 @@ nosniff 下声明 mime 与真实字节不符 → 浏览器直接不渲染（而�
 脚本类 denylist、base64 非法），只断 raises 会让「判据比它要防的更窄」，
 变异测试直接失效。
 
-断言清单（`pytest --collect-only` 实测 **104** 条；改动时一起改，别让清单漂移 ——
-上一版写 67 而实际 69，漂了两次，是本项目已登记过的教训）：
+断言清单（`pytest --collect-only` 实测 **106** 条；改动时一起改，别让清单漂移 ——
+曾写过 67（实际 69）、98（实际 104），漂了三次，是本项目已登记过的教训）：
 `TestParseImageBody` 14 · `TestInlineLimitBoundary` 8 · `TestRuntimeGate` 5 ·
 `TestBase64Tolerance` 5 · `TestSniffRejection` 5 · `TestDimensions` 6 ·
 `TestDeclaredMime` 3 · `TestImageResponseShape` 2 · `TestParseRedirectBody` 9 ·
-`TestSharedWithAssetRefs` 2 · **`TestNoDuplicatedRefParsing` 4** ·
-**`TestNonAsciiPayload` 3** · **`TestWhitespacePaddingBypass` 6** ·
+`TestSharedWithAssetRefs` 2 · **`TestNoDuplicatedRefParsing` 3** ·
+**`TestNonAsciiPayload` 3** · **`TestWhitespacePaddingBypass` 9** ·
 **`TestInlinePayloadLen` 3** · **`TestWhitespaceStripping` 7** ·
 **`TestDataUriParamTolerance` 7** · `TestSaveTimeGate` 15
 
 （粗体六类是复审轮新增。）
 
-**变异测试**：首轮 31 条 → 复审轮 **45 条**（KILLED 42 / 等价变异 3），
-逐条对照见任务 8 报告 §5。
+**变异测试**：首轮 31 → 复审轮 45 → 收尾轮 **48 条**
+（**KILLED 47 / 等价变异 1**：M12 —— 「空 body 被拒」是两层冗余，
+删 `if not raw` 后 asset_sniff 那层照样抛同一条文案；
+M32 两层同删已 KILLED 5 条，证明这条不变量确实有人守）。
+逐条对照见任务 8 报告 §5 与 §10。
 """
 
 from __future__ import annotations
@@ -62,6 +65,27 @@ BMP = (b"BM" + (58).to_bytes(4, "little") + b"\x00" * 4 + (14).to_bytes(4, "litt
        + (40).to_bytes(4, "little")
        + (9).to_bytes(4, "little", signed=True) + (11).to_bytes(4, "little", signed=True)
        + b"\x00" * 4 + b"\x00" * 24)
+
+
+def _agree(body: str | None) -> bool:
+    """两道闸门对同一输入的结论是否一致（`True` = 都放行，`False` = 都拒）。
+
+    单独抽成 helper 是因为 agreement 要在**多处、多种形态**上重复断言，
+    而每次都写一遍 try/except 的话，某处抄漏就会变成「那条形态没人守」。
+    """
+    try:
+        check_inline_text_len(body)
+        save_ok = True
+    except ValueError:
+        save_ok = False
+    try:
+        parse_image_body(body)
+        run_ok = True
+    except ValueError:
+        run_ok = False
+    if save_ok != run_ok:
+        return False
+    return True
 
 
 # ---- 规格 §9 文案的**独立字面量** ----
@@ -369,17 +393,72 @@ class TestWhitespacePaddingBypass:
             "datauri-lead": "data:image/png;base64," + self.PAD + B64_PNG,
         }
         for name, body in shapes.items():
-            try:
-                check_inline_text_len(body)
-                save_ok = True
-            except ValueError:
-                save_ok = False
-            try:
-                parse_image_body(body)
-                run_ok = True
-            except ValueError:
-                run_ok = False
-            assert save_ok == run_ok, f"{name}: 保存时={save_ok} 运行时={run_ok} 不一致"
+            assert _agree(body), f"{name}: 两道闸门结论不一致"
+
+    def test_both_gates_agree_exactly_at_every_boundary(self):
+        """⚠️ agreement 必须**探边界**：把两个上限的正负 1 全部纳入。
+
+        上一版只用 2MB 垫（远超两个上限），于是**每个形状都同时越两个界**，
+        结论当然一致 —— 那种 agreement 守不住「两道闸门口径一致」：
+        把运行时上限收紧**恰好 1 个字符**（174759），两条一起变 ACCEPT，
+        而**没有一条测试变红**（复审实测 104 条全绿）。
+
+        关键在于**不误拒的临界点本身就是攻击形态**：满载载荷（正好
+        `INLINE_MAX_TEXT_CHARS`）+ 恰好凑到整串上限的前导空白 ——
+        它必须被**放行**（合法内容），但只要两个上限差 1 个字符，
+        它就会变成「一边放行一边拒」的裂缝。所以 ±1 必须显式覆盖。
+
+        载荷侧用「加减一个 ASCII 空白」来探 ±1 —— **不改动 base64 字符本身**，
+        那样解码结果会变（截掉一个字符是非法 base64、触发的是另一条拒绝路径，
+        就不是「长度闸门」这条不变量了）。
+        """
+        payload = payload_of_max
+        assert inline_payload_len(payload) == INLINE_MAX_TEXT_CHARS
+
+        # (载荷 ±N 个 ASCII 空白, 整串 ±M 个字符)
+        for pad_load in (-1, 0, 1):
+            for body_off in (-1, 0, 1):
+                inner = " " * max(0, pad_load) + payload
+                want_len = INLINE_MAX_BODY_CHARS + body_off
+                lead = want_len - len(inner)
+                if lead < 0:
+                    continue  # 该组合下整串必然超上限，由另一条用例覆盖
+                body = " " * lead + inner
+                assert len(body) == want_len
+                if body_off <= 0:
+                    assert _agree(body), (
+                        f"载荷+{pad_load} 整串{body_off}（len={len(body)}）：两道闸门不一致"
+                    )
+                else:
+                    # 整串 +1：两道都必须拒，且理由相同
+                    for fn in (check_inline_text_len, parse_image_body):
+                        with pytest.raises(ValueError) as e:
+                            fn(body)
+                        assert str(e.value) == _SPEC_TOO_LARGE
+
+    def test_boundary_body_is_accepted_by_both_gates(self):
+        """上面那条的正面确认：整串**恰好等于**上限的满载 body 两道都放行。
+
+        这是「不误拒」与「口径一致」的**同一条**断言 —— 若某个上限被收紧 1 字符，
+        它会以「两道闸门不一致」或「误拒合法 body」的形式变红。
+        """
+        pad = INLINE_MAX_BODY_CHARS - len(payload_of_max)
+        body = " " * pad + payload_of_max
+        assert len(body) == INLINE_MAX_BODY_CHARS
+        check_inline_text_len(body)                       # 不抛
+        assert parse_image_body(body).mime == "image/png"  # 不抛
+        assert _agree(body)
+
+    def test_one_char_over_boundary_is_rejected_by_both(self):
+        """整串上限**正 1 字符**：两道都必须拒。"""
+        pad = INLINE_MAX_BODY_CHARS - len(payload_of_max) + 1
+        body = " " * pad + payload_of_max
+        assert len(body) == INLINE_MAX_BODY_CHARS + 1
+        for fn in (check_inline_text_len, parse_image_body):
+            with pytest.raises(ValueError) as e:
+                fn(body)
+            assert str(e.value) == _SPEC_TOO_LARGE
+        assert _agree(body)
 
     def test_body_cap_defined_from_payload_cap(self):
         """绝对上限必须**由**载荷上限算出，不是另写一个魔数。"""
@@ -572,8 +651,8 @@ class TestWhitespaceStripping:
 
         若把 `_compact` 换成 `"".join(payload.split())`，本条会红。
         """
-        for ws, label in ((" ", "NBSP"), ("　", "全角空格"),
-                          (" ", "THIN SPACE")):
+        for ws, label in (("\u00a0", "NBSP"), ("\u3000", "表意空格"),
+                          ("\u2009", "THIN SPACE"), ("\u202f", "NARROW NBSP")):
             body = B64_PNG[:8] + ws + B64_PNG[8:]
             with pytest.raises(ValueError) as e:
                 parse_image_body(body)
@@ -601,8 +680,13 @@ class TestWhitespaceStripping:
         """
         from app.services.asset_response import _strip_body
 
-        for ws, label in ((" ", "NBSP"), ("　", "全角空格"),
-                          (" ", "THIN SPACE"), ("　", "IDEOGRAPHIC")):
+        # 四个**互不相同**的码位（上一版「全角空格」与「IDEOGRAPHIC」
+        # 是同一个 U+3000，等于只测了三个）。用 \uXXXX 转义而不是
+        # 字面量：这个文件里若混进全角括号/冒号，ruff 与肉眼都会漏。
+        for ws, label in (("\u00a0", "NBSP U+00A0"),
+                          ("\u3000", "表意空格 U+3000"),
+                          ("\u2009", "THIN SPACE U+2009"),
+                          ("\u202f", "NARROW NBSP U+202F")):
             assert _strip_body(ws + payload_of_max + ws).count(ws) == 2, label
         # ASCII 空白确实被剥掉（对照组：否则这条恒真）
         assert _strip_body("  " + payload_of_max + "\r\n") == payload_of_max
@@ -615,7 +699,8 @@ class TestWhitespaceStripping:
         某道闸门放行、另一道拒掉，这用例照样绿。
         """
         payload = payload_of_max
-        for ws, label in ((" ", "NBSP"), ("　", "全角空格")):
+        for ws, label in (("\u00a0", "NBSP"), ("\u3000", "表意空格"),
+                          ("\u202f", "NARROW NBSP")):
             for pos, body in (("尾", payload + ws), ("首", ws + payload),
                               ("两端", ws + payload + ws)):
                 with pytest.raises(ValueError):
@@ -646,10 +731,10 @@ class TestWhitespaceStripping:
         # NBSP 垫首尾则**越界**：Unicode 空白不被剥，占着长度。
         # 逐条比对两道闸门的**理由不同但都拒**（见下面两段断言）。
         with pytest.raises(ValueError) as e:
-            check_inline_text_len(payload + " ")
+            check_inline_text_len(payload + "\u00a0")
         assert str(e.value) == _SPEC_TOO_LARGE
         with pytest.raises(ValueError) as e:
-            parse_image_body(payload + " ")
+            parse_image_body(payload + "\u00a0")
         assert str(e.value) == _SPEC_INVALID_BASE64  # 形态错（base64 解码那步）
 
     def test_save_time_gate_does_not_validate_form(self):
@@ -943,6 +1028,23 @@ class TestNoDuplicatedRefParsing:
     ⚠️ 这是**结构**断言，天然有它的天花板：它守的是「不要出现第二份正则 /
     不要放弃复用」，守不住「复用的对象是不是对的」。后者由上面的行为测试负责。
     两层缺一不可 —— 这也是本文件里「结构断言」与「行为断言」分工的样板。
+
+    ### 曾有一条 `test_both_ref_modules_still_agree_on_the_regex_source`，已删
+
+    它想用「本模块代码里不出现 `asset:` 字面量」当**最宽**的判据，实现方式是
+    `tokenize` 过滤掉 `COMMENT` 与 `STRING` token 再扫剩下的。
+    **它恒真，而且 docstring 里的核心声称是假的**：复审实测四种变体 ——
+    私抄一份 `re.compile(r"\\A\\s*asset:…")` → **pass**（声称「复制粘贴也会被抓住」
+    不成立）；只有 `f"asset:{1}"` 那一种形态会 FAIL。
+
+    根因值得记住：**正则字面量本身就是 STRING token**，
+    「过滤 STRING 以剔除注释与 docstring」会把它一起剔掉 ——
+    **想剔除注释，结果把目标也剔了。** 这与「过滤 COMMENT 却漏掉 docstring」
+    是同一种「净化手段本身把判据削没了」的错。
+    真正抓住私抄正则的是上面第 1 条（`ast` 扫 `re.compile` 的实参）：
+    它看 AST 节点、不过滤 token，所以正则字面量对它可见。
+    名字也不诚实 —— 它叫 `both_ref_modules_still_agree` 却从头到尾没跟
+    `asset_refs` 比对过任何东西。**删掉比修更诚实。**
     """
 
     @staticmethod
@@ -1023,30 +1125,6 @@ class TestNoDuplicatedRefParsing:
         assert "parse_asset_ref" in called, (
             f"parse_redirect_body 的函数体里没有调用 parse_asset_ref()，实际调用：{called}"
         )
-
-    def test_both_ref_modules_still_agree_on_the_regex_source(self):
-        """⚠️ 本模块**一个 `asset:` 正则字面量都没有** —— 最宽的那条判据。
-
-        比「正则字面量相同」更宽也更稳：它不要求「字面量长得一样」，
-        只要求「这里没有」。复制粘贴的同一份正则也会被这条抓住
-        （而字面量比对对「换个等价写法」反而会误报）。
-        """
-        src = self._mod_source()
-        # 去掉注释与 docstring 里的举例，避免「文档里写了 asset:」被算成代码
-        import ast
-        import io
-        import tokenize
-
-        code_only = []
-        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
-            if tok.type not in (tokenize.COMMENT, tokenize.STRING):
-                code_only.append(tok.string)
-        joined = " ".join(code_only)
-        assert "asset:" not in joined, (
-            "asset_response.py 的**可执行代码**里出现了 'asset:' 字面量 —— "
-            "资产引用的解析唯一真源是 asset_refs.parse_asset_ref"
-        )
-        assert ast.parse(src) is not None  # 顺带确认上面那个 ast.parse 没白写
 
 
 # ---------------------------------------------------------------------------

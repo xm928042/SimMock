@@ -54,10 +54,13 @@
 是「判据比它要防的东西更窄」的典型形态。`INLINE_MAX_BODY_CHARS` 就是补这个口的，
 它量**原始整串**（含 `data:` 前缀与所有空白），两道闸门都用同一个常量。
 
-⚠️ 「查整串」有个坑：**必须在 `.strip()` 之前查**。我第一版在运行时写成
+⚠️ 「查整串」有个坑：**必须在剥首尾空白之前查**。我第一版在运行时写成
 「先 strip 再查 `len(text)`」，实测前导 15MB 空白在保存时被拒、**运行时放行**
  —— 那道闸门在运行时形同虚设，而它自己那行注释恰好预言了这件事。
-两处现在查的是同一个表达式，`test_padding_bypass_blocked_by_both_gates` 逐条比对。
+两处现在查的是同一个表达式（`len(body or "")`），口径一致是被测试守着的不变量：
+`TestWhitespacePaddingBypass.test_both_gates_agree_exactly_at_every_boundary`，
+且它**覆盖两个上限各自的 ±1** —— 只测「远超上限」的形态时两道闸门必然同时拒，
+那个 agreement 是恒真的（复审实测：把运行时上限收紧 1 字符，旧版 104 条全绿）。
 
 ⚠️ 这道闸门**只管 `image` 格式**。`json`/`xml`/`html`/`text` 的大 body 是
 **既有行为**（全仓对 `response_body` 无长度上限，`test_create_non_image_format_allows_large_body`
@@ -284,15 +287,16 @@ def parse_image_body(body: str | None) -> ImageResponse:
     # 在保存时被拒、**运行时却放行** —— 前后空白被 strip 剥掉了，那道闸门
     # 在运行时形同虚设。这正是我自己写在那条注释里的预测，写的时候没照着验。
     # 两道闸门现在查的是同一个表达式（`len(body or "")`），口径一致是被测试
-    # 守着的不变量：`test_padding_bypass_blocked_by_both_gates` 逐条比对。
+    # 守着的不变量：`TestWhitespacePaddingBypass.test_both_gates_agree_exactly_at_every_boundary` 逐条比对。
     if len(body or "") > INLINE_MAX_BODY_CHARS:
         raise ValueError(INLINE_TOO_LARGE_MSG)
 
+    # 空 body **不在这里**拦，落到下面解码后的 `if not raw` 抛同一条文案。
+    # 曾经这里还有一道 `if not text`，补 I-3 的绝对上限时被 `_strip_body`
+    # 重构连带删掉了 —— 行为等价（文案相同，asset_sniff 也拒空字节），
+    # 但注释还留着描述它，于是变成「注释描述一段不存在的代码」。
+    # 留着 `if not raw` 单点即可；若再加回早退，**别忘了同步这段注释**。
     text = _strip_body(body)
-    # ⚠️ 这道检查与下面解码后的 `if not raw` 是**等价备份**（同一条文案，
-    # 且 asset_sniff 自己也拒空字节），单独删掉任何一处都不会有测试变红
-    # —— 变异测试实测确认，属等价变异而非「无人看守」。留着的唯一理由是
-    # 早退一步、不必为一个已知空串去跑正则。**别把它当独立防线写进任何注释。**
     declared, payload = _split_data_uri(text)
 
     try:
