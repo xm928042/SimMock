@@ -2387,6 +2387,22 @@ onMounted(() => load(1))
 
 > `onPick` 逐个上传（一次一个）是**有意的**：超限时只需拒绝这一个，错误文案能点名是哪个文件。批量一次传 11 个的闸门由后端 `check_batch_size` 兜住。
 
+> **已核实的四处前端约定（我替你去查了，别再自己猜）**：
+>
+> 1. **`api/client.ts` 用 Bearer 头、没有 CSRF**。拦截器里只有
+>    `config.headers['Authorization'] = \`Bearer ${token}\``（第 44 行），
+>    **没有 `withCredentials`、没有 xsrf 配置**。所以 `assets.ts` 直接
+>    `import api from './client'` 即可，**不要**自己加 `withCredentials`。
+> 2. **路由条目不带 `meta`**。`router.ts` 里 `path: 'vars'` 那条是
+>    `{ path, name: 'workbench-vars', component: () => import(...) }` —— **没有 meta**。
+>    我原计划里写的 `meta: { requiresAuth: true }` 是多余的，照抄既有形态即可。
+> 3. **路由名惯例是 `workbench-<名字>`**（`workbench-vars` / `workbench-logs`），
+>    资源库用 `workbench-assets`。
+> 4. **侧栏条目是「`el-tooltip` 包 `router-link`」的结构**，且带
+>    `:disabled="!railNarrow"`、`route.name === '<name>' && !manualVisible`
+>    的 active 判定、`:to="{ name: ..., params: { id: currentProjectId } }"`。
+>    照「全局变量」那段（AppShell.vue:85-93）完整抄结构，别只抄 `<router-link>`。
+
 - [ ] **步骤 3：加路由**
 
 修改 `frontend/src/router.ts`，**照 `path: 'vars'` 那条的结构**在同层加：
