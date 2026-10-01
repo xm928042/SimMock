@@ -5,14 +5,14 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（7 组 / 61 条）============================
+ * ============================ 断言清单（7 组 / 78 条）============================
  *   1) 缓存记账不变量（8）
  *   2) 预算能装下一整页（6，★复审 Important-1 的核心回归）
- *   3) 当页保护不被驱逐（8，★复审 Important-1）
- *   4) 条数兜底与边界（9）
- *   5) 全局并发闸门（9，★复审 Important-2）
- *   6) 错误文案取值链（8，★含 422 detail 分支）
- *   7) 上传汇总文案（13，★含「后端已点名时不重复」）
+ *   3) 当页保护不被驱逐（10，★复审 Important-1）
+ *   4) 条数兜底与边界（14）
+ *   5) 全局并发闸门（10，★复审 Important-2）
+ *   6) 错误文案取值链（9，★含 422 detail 分支）
+ *   7) 上传汇总文案（21，★含「后端已点名时不重复」）
  *
  * ★ 标记的组是前两轮踩过的坑，必须保持「真读产品代码」。
  *   本文件所有断言都 import `../src/utils/assetLibrary.ts` 的**真函数**，
@@ -20,7 +20,11 @@
  *   （复审实测：预算改 512MB / 去掉正则 i flag / slice(0,3) 改 slice(0,9)，
  *   当时 12 条自测断言全部照样通过）。
  *
- * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
+ * 本文件自身也做过变异测试（22 个变异，22 个全被捕获），含复审实测逃逸过的
+ * 三个：预算改 32MB、并发常量改 40、点名上限改 9。改这份测试时建议重跑变异，
+ * 否则很容易写出一批恒真断言而自己不知道。
+ *
+ * 各组条数与下面的 `console.log('== N) …（条数）==')` 一律对得上，改断言时同步改这两处。
  * ===========================================================================
  */
 // 注入的是**真** detailToUserText，不是桩：桩对空数组的返回值与真实现不一致，
@@ -117,7 +121,7 @@ console.log('\n== 2) 预算能装下一整页（6，★Important-1） ==')
   eq(c2.entries.size, PAGE_SIZE, '4MB/张 × 20 张全部留在缓存')
 }
 
-console.log('\n== 3) 当页保护不被驱逐（8，★Important-1） ==')
+console.log('\n== 3) 当页保护不被驱逐（10，★Important-1） ==')
 {
   const c = createThumbCache()
   const keep = fill(c, PAGE_SIZE, MAX_FILE_BYTES) // 220MB，已在预算内
@@ -169,7 +173,7 @@ console.log('\n== 3) 当页保护不被驱逐（8，★Important-1） ==')
   eq(c5.bytes, 100, '淘汰后字节账同步扣减')
 }
 
-console.log('\n== 4) 条数兜底与边界（9） ==')
+console.log('\n== 4) 条数兜底与边界（14） ==')
 {
   const c = createThumbCache()
   for (let i = 0; i < THUMB_COUNT_MAX + 20; i++) putThumb(c, i, `blob:${i}`, 1024)
@@ -207,7 +211,7 @@ console.log('\n== 4) 条数兜底与边界（9） ==')
   eq(drainThumbs(c3).length, 0, 'drain 可重复调用')
 }
 
-console.log('\n== 5) 全局并发闸门（9，★Important-2） ==')
+console.log('\n== 5) 全局并发闸门（10，★Important-2） ==')
 {
   // ★ 复审 Important-2：此前每次 prefetch 各开一个池，连点分页 N 次就有 N×limit。
   //   这里让**多个 run 批次共享同一个 limiter**，断言总并发不超上限。
@@ -255,7 +259,7 @@ console.log('\n== 5) 全局并发闸门（9，★Important-2） ==')
   eq(await g3.run(async () => 'still-works'), 'still-works', '抛错后闸门仍可继续使用')
 }
 
-console.log('\n== 6) 错误文案取值链（8，★含 422 detail 分支） ==')
+console.log('\n== 6) 错误文案取值链（9，★含 422 detail 分支） ==')
 {
   const detailStub = detailToUserText
   const fb = '上传失败，请稍后再试'
@@ -298,7 +302,7 @@ console.log('\n== 6) 错误文案取值链（8，★含 422 detail 分支） =='
   eq(errorTextOf(null, fb, detailStub), fb, 'null 错误不炸')
 }
 
-console.log('\n== 7) 上传汇总文案（13，★含「后端已点名时不重复」） ==')
+console.log('\n== 7) 上传汇总文案（21，★含「后端已点名时不重复」） ==')
 {
   // ★ 复审 Minor：无条件前置文件名会产出
   //   「logo.png」（logo.png 为 11.2MB，超过单文件上限 10MB）—— 超文件大小是
