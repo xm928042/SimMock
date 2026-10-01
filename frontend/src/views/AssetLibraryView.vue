@@ -69,13 +69,15 @@
     <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
       <el-table-column label="预览" width="72" align="center">
         <template #default="{ row }">
-          <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图 -->
+          <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
+               刻意不加 loading="lazy"：字节在 prefetchThumbs 里就已进缓存，
+               lazy 拦不到任何网络请求，只给人虚假的安全感。真正的懒加载
+               由 prefetchThumbs 的并发上限 + 字节预算承担。 -->
           <img
             v-if="thumbOf(row)"
             class="al-thumb"
             :src="thumbOf(row)"
             :alt="row.name"
-            loading="lazy"
             @error="onThumbError(row)"
           />
           <!-- 外部链接：给个能看目标地址的出口，否则用户无从确认自己填了什么 -->
@@ -221,26 +223,50 @@ const overQuota = computed(() => quotaBytes.value > 0 && usedBytes.value > quota
 const thumbs = ref<Record<number, string>>({})
 const thumbBroken = ref<Record<number, boolean>>({})
 const thumbPending = new Set<number>()
-const createdUrls = new Set<string>()
+/** objectURL → 字节数。Map 保插入序，淘汰时丢最老的。 */
+const createdUrls = new Map<string, number>()
+let thumbBytesTotal = 0
 /**
- * 缓存容量上限。按 id 缓存意味着翻很多页也不重拉，但 blob 占的是真实内存，
- * 不设上限就是一个「慢慢涨」的泄漏 —— 长会话里翻页足够多就会把内存吃满。
- * 超限时按插入顺序丢最老的（Map 保持插入序），丢之前 revoke。
+ * 缓存上限**按字节累计**，条数上限只做兜底。
+ *
+ * 为什么不按条数：单文件上限硬顶 11MB（`asset_max_file_mb`），按条数算
+ * 120 × 11MB ≈ **1.3GB 常驻**，且一页就是 20 张原图 —— 量纲选错就成了
+ * 「慢慢涨到 OOM」。字节才是这批数据的真实成本。
+ *
+ * 32MB ≈ 3 张满尺寸图，或几十张小图，够一屏翻页不重复拉，又不吃内存。
  */
-const THUMB_CACHE_MAX = 120
+const THUMB_BYTES_BUDGET = 32 * 1024 * 1024
+/** 兜底：小图海量场景下条数也会涨，给一个硬顶。 */
+const THUMB_COUNT_MAX = 200
+/**
+ * 缩略图并发上限。原先 `Promise.all(items.map(loadThumb))` 会并发预取整页
+ * 20 张**完整原图**，一轮就把几十 MB 拉进堆。降到 4。
+ */
+const THUMB_CONCURRENCY = 4
 
 function evictThumbsIfNeeded() {
-  while (createdUrls.size > THUMB_CACHE_MAX) {
-    const oldest = createdUrls.values().next()
+  // 只在被新条目挤出来时才淘汰；条数/字节任一超限都触发
+  while (
+    createdUrls.size > THUMB_COUNT_MAX ||
+    thumbBytesTotal > THUMB_BYTES_BUDGET
+  ) {
+    const oldest = createdUrls.entries().next()
     if (oldest.done) break
-    URL.revokeObjectURL(oldest.value)
-    createdUrls.delete(oldest.value)
-    for (const [id, url] of Object.entries(thumbs.value)) {
-      if (url === oldest.value) {
-        const next = { ...thumbs.value }
-        delete next[id as unknown as number]
-        thumbs.value = next
-      }
+    releaseThumbUrl(oldest.value[0])
+  }
+}
+
+/** 回收一个 objectURL 并从 thumbs 里摘掉。幂等。 */
+function releaseThumbUrl(url: string) {
+  const size = createdUrls.get(url)
+  if (size === undefined) return
+  createdUrls.delete(url)
+  thumbBytesTotal -= size
+  for (const [id, u] of Object.entries(thumbs.value)) {
+    if (u === url) {
+      const next = { ...thumbs.value }
+      delete next[id as unknown as number]
+      thumbs.value = next
     }
   }
 }
@@ -262,7 +288,8 @@ async function loadThumb(row: Asset) {
     // 变成 unhandledrejection，缩略图永远不出来。所以先判类型。
     if (!(data instanceof Blob)) throw new TypeError('预览响应不是 Blob')
     const url = URL.createObjectURL(data)
-    createdUrls.add(url)
+    createdUrls.set(url, data.size)
+    thumbBytesTotal += data.size
     thumbs.value = { ...thumbs.value, [row.id]: url }
     evictThumbsIfNeeded()
   } catch {
@@ -277,18 +304,42 @@ async function loadThumb(row: Asset) {
 /** <img> 解码失败（脏数据被后端降级成 octet-stream 等）→ 退回文件图标 */
 function onThumbError(row: Asset) {
   const url = thumbs.value[row.id]
-  if (url && createdUrls.delete(url)) URL.revokeObjectURL(url)
+  if (url) {
+    URL.revokeObjectURL(url)
+    releaseThumbUrl(url)
+  }
   thumbBroken.value = { ...thumbBroken.value, [row.id]: true }
 }
 
 function revokeAllThumbs() {
-  for (const url of createdUrls) URL.revokeObjectURL(url)
+  for (const url of createdUrls.keys()) URL.revokeObjectURL(url)
   createdUrls.clear()
+  thumbBytesTotal = 0
   thumbs.value = {}
   thumbBroken.value = {}
 }
 
 onBeforeUnmount(revokeAllThumbs)
+
+/**
+ * 并发受限地预取整页缩略图。
+ *
+ * 原先是 `Promise.all(items.map(loadThumb))` —— 并发无上限，一页 20 张
+ * **完整原图**同时进堆，一轮几十 MB。降到 THUMB_CONCURRENCY 个 worker。
+ */
+async function prefetchThumbs(items: Asset[]) {
+  const queue = items.filter((r) => r.mime.startsWith('image/'))
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < queue.length) {
+      const row = queue[cursor]
+      cursor += 1
+      await loadThumb(row)
+    }
+  }
+  const workers = Math.min(THUMB_CONCURRENCY, queue.length)
+  await Promise.all(Array.from({ length: workers }, () => worker()))
+}
 
 /* ---------- 列表 ---------- */
 async function reload(p = 1) {
@@ -309,7 +360,7 @@ async function reload(p = 1) {
     total.value = data.total
     usedBytes.value = data.used_bytes
     quotaBytes.value = data.quota_bytes
-    void Promise.all(data.items.map(loadThumb))
+    void prefetchThumbs(data.items)
   } catch {
     // 拦截器已提示；列表保持上一帧，不清空成「假空态」
   } finally {
@@ -329,7 +380,7 @@ function noop() {
 /**
  * `:before-upload` 自行提交，**一次一个**。
  * 一次传一整批时，超限/超大小的错误文案说不清是哪个文件，拒了用户也不知道
- * 该换哪个；逐个传则只需拒绝这一个，拦截器弹出的文案能点名到文件。
+ * 该换哪个；逐个传则只需拒绝这一个。
  * 批量条数由后端 check_batch_size 兜底，这里不重复实现。
  *
  * 逐个串行（而不是并发）：既让按钮 loading 态有意义，也避免一次拖 20 个文件
@@ -341,31 +392,59 @@ function onPick(file: File) {
   return false
 }
 
+/** 从 axios 错误里取后端文案；取不到就退回通用说法，绝不把 [object Object] 抛给用户 */
+function errorTextOf(e: unknown, fallback: string): string {
+  const data = (e as { response?: { data?: { message?: string } } })?.response?.data
+  return typeof data?.message === 'string' && data.message ? data.message : fallback
+}
+
 async function drainQueue() {
   if (uploading.value) return
   uploading.value = true
   let ok = 0
-  let fail = 0
+  const failures: { file: string; reason: string }[] = []
   try {
     while (queue.length) {
       const f = queue.shift() as File
       try {
-        await uploadAssets(projectId.value, [f])
+        // silent：页面自己组装文案（要带上是哪个文件），不让拦截器逐条 toast
+        await uploadAssets(projectId.value, [f], undefined, true)
         ok += 1
-      } catch {
-        // 拦截器已按文件名给出错误文案（超限/超大小/重名/脏数据都点名）
-        fail += 1
+      } catch (e) {
+        failures.push({
+          file: f.name,
+          reason: errorTextOf(e, '上传失败，请稍后再试'),
+        })
       }
     }
   } finally {
     uploading.value = false
   }
   if (ok > 0) await reload(1)
-  if (ok > 0 || fail > 0) {
-    ElMessage.success(
-      fail === 0 ? `已上传 ${ok} 个文件` : `成功 ${ok} 个，失败 ${fail} 个（详见提示）`,
-    )
+  reportUploadResult(ok, failures)
+}
+
+/**
+ * 汇总成**一条**消息。
+ *
+ * 两个坑：
+ * - 失败时不能用 success（绿色）报「成功 3 个，失败 2 个」，那是在报喜。
+ *   有失败就走 warning，全成功才走 success。
+ * - 逐文件 toast 会把屏幕糊满（20 个文件全失败 = 20 个弹窗），所以只报一次，
+ *   最多点名 3 个文件，其余折叠成「另有 N 个」。
+ */
+function reportUploadResult(ok: number, failures: { file: string; reason: string }[]) {
+  if (failures.length === 0) {
+    if (ok > 0) ElMessage.success(`已上传 ${ok} 个文件`)
+    return
   }
+  const shown = failures
+    .slice(0, 3)
+    .map((x) => `${x.file}（${x.reason}）`)
+    .join('；')
+  const rest = failures.length > 3 ? `；另有 ${failures.length - 3} 个失败` : ''
+  const prefix = ok > 0 ? `成功 ${ok} 个，` : ''
+  ElMessage.warning(`${prefix}${failures.length} 个上传失败：${shown}${rest}`)
 }
 
 /* ---------- 外部链接 ---------- */
@@ -385,7 +464,13 @@ const urlRules: FormRules = {
   ],
   url: [
     { required: true, message: '请输入网址', trigger: 'blur' },
-    { pattern: /^https?:\/\/\S+$/, message: '网址需以 http:// 或 https:// 开头', trigger: 'blur' },
+    // i flag 不可省：后端 `_URL_RE` 带 re.IGNORECASE，`HTTPS://x.com` 后端收，
+    // 这里漏了 i 就会假拒用户一个后端认可的地址。
+    {
+      pattern: /^https?:\/\/\S+$/i,
+      message: '网址需以 http:// 或 https:// 开头',
+      trigger: 'blur',
+    },
   ],
 }
 
@@ -423,7 +508,8 @@ async function onRename(row: Asset) {
   try {
     const r = await ElMessageBox.prompt('新名称', '重命名', {
       inputValue: row.name,
-      // 与后端 `_NAME_RE` 逐字对齐（字母开头，字母/数字/下划线/连字符/中文，1~100）。
+      // 与后端 `_NAME_RE`（asset_store.py:23）逐字对齐：字母/数字/下划线/连字符/中文，
+      // 1~100 字符。注意该正则**没有**「字母开头」约束，别擅自收紧成那样。
       // 不在前端先卡一道的话，用户要靠一次 400 才 learn 到命名规则。
       inputPattern: /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,100}$/,
       inputErrorMessage: '只能含字母/数字/下划线/连字符/中文，1~100 字符',
@@ -460,7 +546,10 @@ async function onDelete(row: Asset) {
     ElMessage.success('已删除')
     // 缩略图缓存按 id 存，删掉后顺手回收它的 objectURL
     const url = thumbs.value[row.id]
-    if (url && createdUrls.delete(url)) URL.revokeObjectURL(url)
+    if (url) {
+      URL.revokeObjectURL(url)
+      releaseThumbUrl(url)
+    }
     if (thumbs.value[row.id] !== undefined) {
       const nextThumbs = { ...thumbs.value }
       delete nextThumbs[row.id]
@@ -480,7 +569,9 @@ async function onDelete(row: Asset) {
 /* ---------- 生命周期 ---------- */
 onMounted(() => reload(1))
 watch(projectId, () => {
-  // 切项目：缩略图缓存是按 asset.id 存的，跨项目复用会张冠李戴
+  // 切项目：缩略图缓存按 asset.id 存，换项目后同一 id 指向别的资源。
+  // 注意这只清掉**已到手的**缓存；在途的 fetchAssetBlob 没有被取消，
+  // 它们回来后仍会按自己的 id 进缓存（受字节预算约束，不会无界增长）。
   revokeAllThumbs()
   page.value = 1
   void reload(1)

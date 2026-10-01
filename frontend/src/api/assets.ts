@@ -63,21 +63,34 @@ export function listAssets(projectId: number, page = 1, keyword?: string) {
 }
 
 /**
- * 批量上传（multipart）。**一次一个**是页面侧的刻意选择：
- * 超限时只需拒绝这一个文件，错误文案能点名是哪个文件；
- * 批量一整批传时被拒的文案就说不清是谁的锅了。
+ * 批量上传（multipart）。**页面侧一次只传一个文件**，逐个串行，理由有二：
+ *
+ * 1. 超限/超大小的错误文案由后端带出**文件名**（`_size_reject_message`），
+ *    一次只传一个则只需拒绝这一个，用户明确知道该换哪个。
+ * 2. 一次拖 20 个文件并发打满连接数既无必要也让 loading 态失去意义。
+ *
+ * ⚠️ **逐个上传的已知副作用（已在页面侧补偿，勿照搬「逐个即完美」的说法）**：
+ * 同 stem 不同扩展名（`logo.png` + `logo.jpg`）的**批内**点名检查
+ * （`assets.py` 的 `seen_names`）是单次请求内局部的，一次一个永远进不去。
+ * 于是撞名改由唯一索引拦下 → **409「资源名已存在，请换一个名字」，不含文件名**。
+ * 页面侧的补偿：自己知道是哪个文件，所以由页面把文件名补进文案。
  *
  * `name` 是「一批共用一个资源名」的单数字段：不给就用归一化后的文件名 stem。
  * 页面目前走不给 name 的路径（逐个上传、按文件名自动命名）。
  *
- * ⚠️ 同 stem 不同扩展名（`logo.png` + `logo.jpg`）在**同一批内**会整批 400
- * 并点名冲突的两个文件名。逐个上传天然绕开这条，一次一个不可能自己撞自己。
+ * `silent`：默认 false（走拦截器默认 toast）。页面传 true —— 它要**自己**组装
+ * 带文件名的错误文案并汇总成一条，逐个 toast 会把屏幕糊满。
  */
-export function uploadAssets(projectId: number, files: File[], name?: string) {
+export function uploadAssets(
+  projectId: number,
+  files: File[],
+  name?: string,
+  silent = false,
+) {
   const fd = new FormData()
   files.forEach((f) => fd.append('files', f))
   if (name) fd.append('name', name)
-  return api.post<Asset[]>(`/api/v1/projects/${projectId}/assets`, fd)
+  return api.post<Asset[]>(`/api/v1/projects/${projectId}/assets`, fd, { silent })
 }
 
 /** URL 型：只存地址，服务端永不代抓（所以没有 SSRF 面，私网地址也允许存）。 */
