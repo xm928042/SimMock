@@ -196,6 +196,18 @@ export interface OperationPreviewPayload {
    * **不在红框文案里** —— 红框只讲表名与影响行数。
    */
   op_name?: string | null
+  /**
+   * 正在编辑的已存操作 id（编辑既有操作时才有）。
+   *
+   * 草稿试运行本身**不落库**（既有契约），但当这份草稿是在改一条已保存的
+   * 操作时，「试一试」捕获到的结构值得记进「上次快照」，好让响应模板的
+   * 实时预览立刻能用上、不必另跑一次真实 mock 调用。
+   *
+   * 新建（还没有 id）时不传 —— 快照按 (project_id, operation_id) 定位，
+   * 一个还不存在的操作没有行可写，凭空造一行只会让「上次调用值」指向一条
+   * 用户自己都不承认的操作。
+   */
+  op_id?: number | null
 }
 
 export interface OperationPreviewResult {
@@ -217,6 +229,30 @@ export function previewOperation(projectId: number, payload: OperationPreviewPay
     payload,
     // 错误不弹 toast：规格 §4.1 要求留在 Code 卡里红条展示，
     // toast 会在红条出现的同时把它盖掉（或直接消失）。
+    { silent: true },
+  )
+}
+
+/**
+ * 这条操作的上次捕获快照（0042）。给操作编辑弹窗显示新鲜度标注用。
+ *
+ * `stale=true` = 配置指纹对不上，即响应模板的实时预览里那些变量来自
+ * **改之前**的那条配置 —— 弹窗里必须把这件事说出来，否则用户会在
+ * "编辑器里预览正常" 的绿光下相信一条没测过当前配置的规则。
+ *
+ * `vars` 是 B 方案的 `{var, type, sample}`：**没有真值**，敏感变量名的
+ * sample 是掩码（后端落库前就掩了，见 capture_cache 模块 docstring）。
+ */
+export interface CaptureSnapshotResult {
+  found: boolean
+  captured_at: number | null
+  stale: boolean
+  vars: { var: string; type: string; sample: string }[]
+}
+
+export function getCaptureSnapshot(projectId: number, opId: number) {
+  return api.get<CaptureSnapshotResult>(
+    `/api/v1/projects/${projectId}/bank-operations/${opId}/capture-snapshot`,
     { silent: true },
   )
 }

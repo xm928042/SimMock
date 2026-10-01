@@ -1084,3 +1084,115 @@ def test_0041_confirm_token_uses_unique_index_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+_0042_TBL = "mockplat_bank_operation_capture_cache"
+_0042_COLS = {
+    "project_id", "operation_id", "captures", "captured_at",
+    "config_fp", "updated_at",
+}
+
+
+def test_0042_capture_cache_table_reversible_mysql():
+    """0042 表+主键+可逆（MySQL）：复合主键 (project_id, operation_id)、
+    无外键（与 mockapi_schema.sql 口径一致）、captured_at 是 BIGINT；
+    **upgrade → downgrade → upgrade 三轮**每轮核对结构。
+
+    三项都是承重的：
+    - 复合主键就是「一个操作一行、做一次 update」这条需求的全部实现。
+      换成自增 id + 唯一索引也行，但主键更直白，且少一次索引查找。
+    - **不建外键**：mockapi_schema.sql 第 4 行明文「本脚本不创建外键约束」，
+      两侧长得不一样的话两套环境的表就不是同一张表。
+    - captured_at 用 BIGINT epoch 秒而非 DATETIME：节流窗口要做整数比较，
+      与 mockplat_confirm_token_uses.consumed_at 同一口径。
+    临时库 mockapi_0042snap，不碰开发/生产库。
+    """
+    db = "mockapi_0042snap"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+
+    def _struct(conn) -> tuple[set[str], list[str], int]:
+        cols = {r[0] for r in conn.execute(
+            text(f"SHOW COLUMNS FROM `{_0042_TBL}`")).fetchall()}
+        pk = conn.execute(text(
+            "SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE "
+            "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t "
+            "AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION"
+        ), {"t": _0042_TBL}).scalars().all()
+        n_fk = conn.execute(text(
+            "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS "
+            "WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME=:t"
+        ), {"t": _0042_TBL}).scalar()
+        return cols, list(pk), int(n_fk)
+
+    try:
+        cfg = _make_alembic_cfg(async_url)
+        # ---- 轮 1：upgrade 到 head ----
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            cols, pk, n_fk = _struct(conn)
+            assert cols == _0042_COLS, f"列不齐：缺 {_0042_COLS - cols}，多 {cols - _0042_COLS}"
+            assert pk == ["project_id", "operation_id"], pk
+            assert n_fk == 0, "建出了外键，与 mockapi_schema.sql「不建外键」口径不一致"
+            assert conn.execute(text(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t "
+                "AND COLUMN_NAME='captured_at'"
+            ), {"t": _0042_TBL}).scalar() == "bigint"
+            # 真插一行再读回：JSON 列要能往返
+            conn.execute(
+                text(f"INSERT INTO `{_0042_TBL}`(project_id, operation_id, "
+                     "captures, captured_at, config_fp) "
+                     "VALUES (1, 1, :cap, 100, 'fp')"),
+                {"cap": '[{"var":"uid","type":"number","sample":"42"}]'})
+            row = conn.execute(text(
+                f"SELECT captures, captured_at FROM `{_0042_TBL}`"
+            )).mappings().one()
+            assert row["captured_at"] == 100
+            assert '"sample": "42"' in row["captures"]
+        # 同键再插必须被复合主键拒下 —— 这就是「一个操作一行」
+        engine = create_engine(sync_url)
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(
+                    f"INSERT INTO `{_0042_TBL}`(project_id, operation_id, "
+                    "captures, captured_at, config_fp) "
+                    "VALUES (1, 1, '[]', 101, 'fp2')"))
+        except IntegrityError:
+            pass
+        else:
+            raise AssertionError(
+                "复合主键没拦住重复行 = 一个操作不止一行，"
+                "每次调用插一行的老做法又回来了")
+        engine.dispose()
+
+        # ---- 轮 2：downgrade 到 0041，表必须真的没了 ----
+        command.downgrade(cfg, "0041")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")).scalar() == "0041"
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t"
+            ), {"t": _0042_TBL}).scalar() == 0, "downgrade 后表还在 = 迁移不可逆"
+        engine.dispose()
+
+        # ---- 轮 3：再 upgrade head，结构必须与首轮逐字一致 ----
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar() == _current_head_revision()
+            cols, pk, n_fk = _struct(conn)
+            assert cols == _0042_COLS, "重升后列与首轮不一致"
+            assert pk == ["project_id", "operation_id"], pk
+            assert n_fk == 0
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))

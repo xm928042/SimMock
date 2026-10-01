@@ -15,15 +15,25 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from pathlib import Path
+from sqlalchemy import select
 
+from app.db import get_session
 from app.deps import get_current_user
+from app.models.project import Project, ProjectMember
+from app.services.capture_cache import (
+    bank_vars_from_snapshots,
+    load_snapshots,
+    referenced_bank_vars,
+)
 from app.template import (
     TemplateRenderError,
     render_json,
@@ -41,6 +51,8 @@ from app.template.errors import friendly_json_error
 
 
 router = APIRouter(prefix="/template", tags=["template"])
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +78,29 @@ class PreviewRequest(BaseModel):
     template: str
     mode: str = "auto"  # auto / json / text
     request: _RequestCtx = Field(default_factory=_RequestCtx)
+    # 项目 id：只用来读「上次快照」（前置步骤捕获值的结构），
+    # 让预览能渲染出 ${vars.bank.*} 而不必每次点「试一试」。
+    # 缺省/传 null = 不读快照，行为与 2026-10-02 之前逐字一致。
+    project_id: int | None = None
+
+
+class PreviewSnapshotOp(BaseModel):
+    """一条快照在预览里的身份与新鲜度（前端据此显示标注）。"""
+
+    operation_id: int
+    op_name: str
+    # epoch 秒；前端按本地时区算「3 分钟前」
+    captured_at: int
+    vars: list[str] = Field(default_factory=list)
+    # true = 配置指纹对不上，这份值是**改之前**的配置跑出来的
+    stale: bool = False
+
+
+class PreviewSnapshot(BaseModel):
+    used: bool = False
+    # 任一命中的操作配置已改 → 整体标「配置已改」
+    stale: bool = False
+    ops: list[PreviewSnapshotOp] = Field(default_factory=list)
 
 
 class PreviewResponse(BaseModel):
@@ -73,6 +108,7 @@ class PreviewResponse(BaseModel):
     mode: str
     output: str | None = None
     error: dict[str, Any] | None = None
+    snapshot: PreviewSnapshot | None = None
 
 
 class ValidateRequest(BaseModel):
@@ -136,6 +172,93 @@ def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
         path_params=req.path_params,
         client_ip=req.client_ip,
     )
+
+
+async def _build_ctx_with_snapshot(
+    req: _RequestCtx, session: AsyncSession, user: Any,
+    project_id: int | None, template: str,
+) -> tuple[dict[str, Any], PreviewSnapshot]:
+    """构造预览上下文，把「上次快照」喂进 ``vars.bank``。
+
+    **预览仍然不执行前置步骤** —— 每敲一个键就真打一次库既慢又有副作用。
+    它只是**喂**上次那条操作捕获到的**结构**（B 方案：名字/类型/截断掩码样例，
+    没有真值，见 :mod:`app.services.capture_cache`）。
+
+    标注是**硬要求**，不是装饰：BankOpDialog.applyPreview 的注释记着本项目
+    已经吃过两次「绿灯 + 静默死」的亏（让人相信一条**测过但没测当前这一条**的
+    规则）。一个不标新鲜度的快照就是同一个陷阱的新形态：用户看不出预览里那个
+    ``{...}`` 是什么时候、哪条配置跑出来的。配置指纹对不上时更要明说
+    「下面是改之前的值」—— 那份值可能根本不是现在这条规则会产出的。
+
+    读快照失败（表不存在 / 脏数据 / DB 抖动）一律降级成"没有快照"：
+    预览是编辑器的辅助功能，不该因为一个增值功能挂了就整块报错。
+    """
+    ctx = _build_ctx(req)
+    empty = PreviewSnapshot()
+    if project_id is None:
+        return ctx, empty
+    # ---- 授权闸：快照里**有非敏感变量的真实片段**（B 方案只把"像凭据的"
+    # 那些变量名掩掉，不是全部掩掉）。project_id 是客户端传的，不设闸就等于
+    # 任何登录用户换一个数字就能读到**别的项目**捕获到的样例 —— 那是实打实的
+    # 跨项目信息泄露，与「变量表要成员才能看」（bank 路由 require_member）不一致。
+    # 口径与变量列表读端一致：owner / member / 管理员 / 公开项目读权限全放行，
+    # 其余一律降级成"没有快照"（**不报错**：预览是辅助功能，不该因为没权限
+    # 就让用户连普通模板都预览不了；他也没有合法理由看到这份快照）。
+    if not await _may_read_snapshots(session, user, project_id):
+        logger.warning("无权读取项目 %s 的捕获快照，预览降级为无快照", project_id)
+        return ctx, empty
+    try:
+        views = await load_snapshots(session, project_id)
+    except Exception as e:  # noqa: BLE001 —— 预览绝不被增值功能拖垮
+        logger.warning("读取捕获快照失败（预览降级为无快照）：%s: %s",
+                       type(e).__name__, e)
+        return ctx, empty
+    if not views:
+        return ctx, empty
+
+    wanted = referenced_bank_vars(template)
+    if not wanted:
+        # 模板没引用任何 ${vars.bank.*}：读了快照也用不上，不做无用功
+        return ctx, empty
+    bank, used, _owner = bank_vars_from_snapshots(views, wanted)
+    if not bank:
+        # 有快照但没一个变量对得上：仍然返回空命名空间，让
+        # friendly_undefined_error 走「还没记录到调用值，去点试一试」那句
+        return ctx, empty
+    ctx["vars"] = {**ctx["vars"], "bank": bank}
+    return ctx, PreviewSnapshot(
+        used=True,
+        stale=any(v.stale for v in used),
+        ops=[PreviewSnapshotOp(**v.as_dict()) for v in used],
+    )
+
+
+async def _may_read_snapshots(session: AsyncSession, user: Any, project_id: int) -> bool:
+    """调用方有资格读这个项目的快照吗（与 require_member 同一口径）。
+
+    自己实现而不复用 ``require_member``：那个是 FastAPI 依赖，要从 path 取
+    project_id，而这里的 project_id 来自 **请求体**。判定规则逐条对齐 deps.py：
+    管理员 / 公开项目 / owner / member 放行，其余 False。
+    拿不到 user（理论上不会，preview 挂了 get_current_user）时**保守拒绝**。
+    """
+    if user is None or not hasattr(user, "id"):
+        return False
+    if getattr(user, "is_admin", False):
+        return True
+    project = await session.get(Project, project_id)
+    if project is None:
+        return False
+    if getattr(project, "is_public", False):
+        return True
+    if project.owner_id == user.id:
+        return True
+    row = await session.execute(
+        select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user.id,
+        )
+    )
+    return row.scalar_one_or_none() is not None
 
 
 def _err_dict(e: Exception) -> dict[str, Any]:
@@ -359,11 +482,21 @@ def _attach_pos(
 @router.post("/preview", response_model=PreviewResponse)
 async def preview(
     payload: PreviewRequest,
-    _user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    user=Depends(get_current_user),
 ) -> PreviewResponse:
-    """渲染一段模板。前端编辑器实时预览用。"""
+    """渲染一段模板。前端编辑器实时预览用。
+
+    传 ``project_id`` 时会把「上次快照」喂进 ``${vars.bank.*}``（仍**不执行**
+    前置步骤），并在 ``snapshot`` 里回传新鲜度标注所需的全部信息。
+    ``project_id`` 是客户端传的：快照里含非敏感变量的真实片段，所以
+    读之前必须过成员闸（见 ``_may_read_snapshots``），否则换个数字就能读
+    到别的项目捕获到的样例。
+    """
     mode = _detect_mode(payload.template, payload.mode)
-    ctx = _build_ctx(payload.request)
+    ctx, snapshot = await _build_ctx_with_snapshot(
+        payload.request, session, user, payload.project_id, payload.template,
+    )
     try:
         if mode == "json":
             try:
@@ -378,8 +511,12 @@ async def preview(
         else:
             output = render_text(payload.template, ctx)
     except Exception as e:  # noqa: BLE001 - 预览要把所有错误返回给前端
-        return PreviewResponse(ok=False, mode=mode, error=_err_dict(e))
-    return PreviewResponse(ok=True, mode=mode, output=output)
+        # 快照标注**连同错误一起**回传：渲染失败时用户同样需要知道
+        # "上一次的值是什么时候的、配置改过没有"
+        return PreviewResponse(
+            ok=False, mode=mode, error=_err_dict(e), snapshot=snapshot,
+        )
+    return PreviewResponse(ok=True, mode=mode, output=output, snapshot=snapshot)
 
 
 def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:

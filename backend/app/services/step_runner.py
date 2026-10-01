@@ -39,6 +39,7 @@ from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
+from app.services.capture_cache import record_capture
 from app.services.regex_guard import (
     MAX_PATTERN_LEN,
     MAX_VALUE_LEN,
@@ -2550,6 +2551,7 @@ async def execute_steps_detailed(
     *,
     phase: str = "前置",
     details: list[dict] | None = None,
+    session: Any = None,
 ) -> tuple[dict[str, Any], dict[str, dict], list[dict]]:
     """按序执行银行操作，返回 (bank, project_writes, details)。
 
@@ -2561,6 +2563,12 @@ async def execute_steps_detailed(
       SQL 超 500 字符截断。details 参数传入时原地填充（含失败步），
       供调用方在 AppError 逃逸后仍能写日志。
     - phase：仅影响错误文案（"前置"/"后置"）。
+    - session：**只在给定时**才把本次捕获记进「上次快照」表
+      （app/services/capture_cache.py），供响应模板的实时预览当样例用。
+      给 None = 不记（单测替身、内层调用）。真实调用走「值变了才写 + 60s
+      节流」而非每次都写 —— 理由见 capture_cache 模块 docstring
+      「为什么不每次调用都存一条」（热路径每次多一次 commit、同一行写竞争
+      在多副本下放大、绝大多数调用值根本没变）。一个变量都没捕到的步不记。
     - 每步独立超时：steps[i].timeout_ms（缺省 10s，夹到 [100ms, 30s]）覆盖
       操作自身的 op.timeout_ms；步骤之间不共享预算，一个慢步骤不会把
       后续步骤的可用时间吃掉。
@@ -2648,6 +2656,18 @@ async def execute_steps_detailed(
             for n in entry["captured_vars"]
         }
         out.append(entry)
+        # 「上次快照」：让响应模板的实时预览不必每次点「试一试」才有变量。
+        # force=False（真实 mock 调用，热路径）→ 值变了才写 + 60s 节流。
+        # 记录失败绝不影响本次响应（capture_cache.record_capture 内部吞异常）。
+        if session is not None:
+            await record_capture(
+                session,
+                getattr(op, "project_id", None),
+                getattr(op, "id", None),
+                op,
+                bank_part,
+                force=False,
+            )
     return bank, project_writes, out
 
 

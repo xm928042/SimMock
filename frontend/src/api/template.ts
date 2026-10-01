@@ -17,11 +17,36 @@ export interface RequestCtx {
   client_ip?: string | null
 }
 
+/**
+ * 一条快照在预览里的身份与新鲜度（后端 capture_cache 产出）。
+ *
+ * `stale=true` = 配置指纹对不上，这份值是**改之前**的配置跑出来的。
+ * 这不是可选装饰：不标就等于让用户相信一条**测过但没测当前这一条**的
+ * 规则（本项目在 BankOpDialog.applyPreview 上已经吃过一次这种亏）。
+ */
+export interface PreviewSnapshotOp {
+  operation_id: number
+  op_name: string
+  /** epoch 秒（后端存 BIGINT，避��� datetime 双库方言差异） */
+  captured_at: number
+  vars: string[]
+  stale: boolean
+}
+
+export interface PreviewSnapshot {
+  used: boolean
+  /** 任一命中的操作配置已改 → 整体标「配置已改」 */
+  stale: boolean
+  ops: PreviewSnapshotOp[]
+}
+
 export interface PreviewResult {
   ok: boolean
   mode: 'json' | 'text' | string
   output?: string | null
   error?: { code: string; message: string; path?: string | null } | null
+  /** 传了 project_id 才有；渲染失败时也会回传（用户同样要知道值有多旧） */
+  snapshot?: PreviewSnapshot | null
 }
 
 export interface ValidateIssue {
@@ -64,7 +89,17 @@ export interface FunctionsResp {
 }
 
 export function previewTemplate(
-  payload: { template: string; mode?: 'auto' | 'json' | 'text'; request?: RequestCtx },
+  payload: {
+    template: string
+    mode?: 'auto' | 'json' | 'text'
+    request?: RequestCtx
+    /**
+     * 项目 id。**只用来读「上次快照」**（前置步骤捕获值的结构），
+     * 让预览能渲染出 `${vars.bank.*}` 而不必每次点「试一试」。
+     * 缺省 = 不读快照，行为与 2026-10-02 之前逐字一致。
+     */
+    project_id?: number | null
+  },
   config?: AxiosRequestConfig,
 ) {
   return api.post<PreviewResult>('/api/v1/template/preview', payload, config)

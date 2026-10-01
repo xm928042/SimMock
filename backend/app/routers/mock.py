@@ -260,6 +260,9 @@ async def _resolve_and_run_steps(
         ops.append((op, ds))
     bank, project_writes, _ = await execute_steps_detailed(
         ops, cfgs, binds, phase=phase, details=details,
+        # 传 session → 顺手把本次捕获记进「上次快照」表（供实时预览当样例）。
+        # 不传就不记，两者互不影响：快照写失败也不会影响本次响应。
+        session=session,
     )
     if skipped_fb:
         # 可选门失败步的 fallback：合在真实 bank 之下（真实捕获优先；
