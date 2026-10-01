@@ -334,8 +334,8 @@ async def test_preview_requires_member_strict(session):
     """非项目成员（含公开项目访客）不得预览。
 
     理由：run_operation 的权限模型建立在「只能跑别人已审核过的操作」上，
-    而 preview 跑的是**调用方自拟的 SQL**；且 check_datasource_access 对
-    自建源（preset_id is None）直接放行（step_runner.py:2039-2041）。
+    而 preview 跑的是**调用方自拟的 SQL**；且 check_datasource_project_access 对
+    自建源（preset_id is None）直接放行（step_runner.py 的 _load_gate_preset）。
     """
     owner = User(username="owner", password_hash=hash_password("p"), is_admin=False)
     outsider = User(username="outsider", password_hash=hash_password("p"), is_admin=False)

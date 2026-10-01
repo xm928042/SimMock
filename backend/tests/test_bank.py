@@ -1430,8 +1430,14 @@ async def _mk_follow_read_op(c, H, project_id, preset_name, sql="SELECT 1 AS one
     return r.json()["id"], pid
 
 
-async def test_bank_op_count_member_without_user_grant_403(session):
-    """COUNT 授权门：跟随源普通成员无个人授权 → 403（非 400/404）。"""
+async def test_bank_op_count_member_without_user_grant_allowed(session):
+    """行数预览：**无个人授权的普通成员照样放行**（用户规则 2026-09-30）。
+
+    改的是闸的**位置**，不是把闸拆没了：调用/试运行对所有人开放，所以个人级
+    这道对调用方不增加任何保护。这里从"403 需要个人授权"翻成"200 出数"，
+    是这次规则的正面断言；项目级那一道由
+    `test_bank_op_count_project_grant_disabled_403` 单独钉住。
+    """
     from app.models.project import ProjectMember
     from app.models.user import User
     from app.security import hash_password as _hp
@@ -1450,8 +1456,45 @@ async def test_bank_op_count_member_without_user_grant_403(session):
             f"/api/v1/projects/{p.id}/bank-op-count",
             headers=_bearer("bob403"),
             json={"op_id": op_id})
+    assert r_count.status_code == 200, r_count.text
+    assert r_count.json()["count"] == 1, r_count.text
+    # 落实"个人级不参与调用链"：把 bob 的个人授权行补上也不改变任何东西，
+    # 反过来撤掉也不会让这条变红 —— 调用侧根本不看它。
+    assert "个人授权" not in r_count.text
+
+
+async def test_bank_op_count_project_grant_disabled_403(session):
+    """项目级那一道**仍在**调用链上：项目授权被停用 → 403（非 400/404）。"""
+    from app.models.preset_grant import DataSourcePresetGrant
+    from app.models.project import ProjectMember
+    from app.models.user import User
+    from app.security import hash_password as _hp
+    from sqlalchemy import select
+
+    _, p = await _seed(session, "countoff")
+    async with _client() as c:
+        H = _bearer("alice")
+        bob = User(username="boboff", password_hash=_hp("p"), is_admin=False)
+        session.add(bob)
+        await session.commit()
+        session.add(ProjectMember(
+            project_id=p.id, user_id=bob.id, role="member"))
+        await session.commit()
+        op_id, pid = await _mk_follow_read_op(c, H, p.id, "coff")
+        g = (await session.execute(
+            select(DataSourcePresetGrant).where(
+                DataSourcePresetGrant.preset_id == pid,
+                DataSourcePresetGrant.project_id == p.id))).scalar_one()
+        g.is_enabled = False          # ← 只停**项目级**，个人级不动
+        await session.commit()
+        r_count = await c.post(
+            f"/api/v1/projects/{p.id}/bank-op-count",
+            headers=_bearer("boboff"),
+            json={"op_id": op_id})
     assert r_count.status_code == 403, r_count.text
-    assert "需要个人授权" in r_count.text
+    assert "未授权或已禁用" in r_count.text, r_count.text
+    # 点名是项目级那道，别和个人授权混为一谈
+    assert "个人授权" not in r_count.text, r_count.text
 
 
 async def test_bank_op_count_preset_disabled_403(session):
@@ -1698,8 +1741,13 @@ async def test_count_preview_guards_precede_placeholder_400(session):
     守卫生效前就把"这条 SQL 缺 :request.query.x"回给调用方，等于给未授权
     的人泄露操作内容；守卫之后才谈占位。这条次序一被上移，本用例立刻变红。
     两条路径都在碰数据库之前 bail，所以不需要真实 sqlite 文件。
+
+    2026-09-30：授权闸拆成项目级/个人级后，**项目级**那一道仍在调用链上，
+    所以这里用「停用项目授权」当未授权调用方（个人级已不再参与调用链，
+    拿 bob 无个人授权当"未授权"会得到 200）。
     """
     from app.models.bank_operation import BankOperation
+    from app.models.preset_grant import DataSourcePresetGrant
     from app.models.project import ProjectMember
     from app.models.user import User
     from app.security import hash_password as _hp
@@ -1707,10 +1755,15 @@ async def test_count_preview_guards_precede_placeholder_400(session):
     _, p = await _seed(session, "countord")
     async with _client() as c:
         H = _bearer("alice")
-        # ---- 1) 未授权调用方 + 参数化只读 op → 403，文案不得提占位 ----
-        op_id, _ = await _mk_follow_read_op(
+        # ---- 1) 项目授权被停用 + 参数化只读 op → 403，文案不得提占位 ----
+        op_id, pid = await _mk_follow_read_op(
             c, H, p.id, "cord",
             sql="SELECT 1 AS one WHERE one = :request.query.id")
+        g = (await session.execute(
+            select(DataSourcePresetGrant).where(
+                DataSourcePresetGrant.preset_id == pid,
+                DataSourcePresetGrant.project_id == p.id))).scalar_one()
+        g.is_enabled = False
         bob = User(username="bobord", password_hash=_hp("p"), is_admin=False)
         session.add(bob)
         await session.commit()
@@ -1753,7 +1806,7 @@ async def test_count_preview_guards_precede_placeholder_400(session):
             f"/api/v1/projects/{p.id}/bank-op-count",
             headers=H, json={"op_id": dirty_op_id})
     assert r_403.status_code == 403, r_403.text
-    assert "需要个人授权" in r_403.text, r_403.text
+    assert "未授权或已禁用" in r_403.text, r_403.text
     assert "占位" not in r_403.text and "request_ctx" not in r_403.text, r_403.text
     assert r_write_guard.status_code == 400, r_write_guard.text
     assert "写入操作仅允许自建源" in r_write_guard.text, r_write_guard.text
@@ -1891,8 +1944,12 @@ async def test_run_guards_precede_placeholder_400(session):
     守卫之前就把"这条 SQL 缺 :request.query.x"回给调用方，等于给未授权的人
     泄露操作内容。占位检查一旦被上移到守卫之前，本用例立刻变红。
     两条路径都在碰数据库之前 bail，所以不需要真实 sqlite 文件。
+
+    2026-09-30：同 count 端，未授权调用方改用「停用项目授权」——个人级已不
+    参与调用链（用户规则：调用所有人都可以调）。
     """
     from app.models.bank_operation import BankOperation
+    from app.models.preset_grant import DataSourcePresetGrant
     from app.models.project import ProjectMember
     from app.models.user import User
     from app.security import hash_password as _hp
@@ -1900,10 +1957,15 @@ async def test_run_guards_precede_placeholder_400(session):
     _, p = await _seed(session, "runord")
     async with _client() as c:
         H = _bearer("alice")
-        # ---- 1) 未授权调用方 + 参数化只读 op → 403，文案不得提占位 ----
-        op_id, _ = await _mk_follow_read_op(
+        # ---- 1) 项目授权被停用 + 参数化只读 op → 403，文案不得提占位 ----
+        op_id, pid = await _mk_follow_read_op(
             c, H, p.id, "runord",
             sql="SELECT 1 AS one WHERE one = :request.query.id")
+        g = (await session.execute(
+            select(DataSourcePresetGrant).where(
+                DataSourcePresetGrant.preset_id == pid,
+                DataSourcePresetGrant.project_id == p.id))).scalar_one()
+        g.is_enabled = False
         bob = User(username="bobrun", password_hash=_hp("p"), is_admin=False)
         session.add(bob)
         await session.commit()
@@ -1945,7 +2007,7 @@ async def test_run_guards_precede_placeholder_400(session):
             f"/api/v1/projects/{p.id}/bank-operations/{dirty_op_id}/run",
             headers=H)
     assert r_403.status_code == 403, r_403.text
-    assert "需要个人授权" in r_403.text, r_403.text
+    assert "未授权或已禁用" in r_403.text, r_403.text
     assert "占位" not in r_403.text and "request_ctx" not in r_403.text, r_403.text
     assert r_write_guard.status_code == 400, r_write_guard.text
     assert "写入操作仅允许自建源" in r_write_guard.text, r_write_guard.text

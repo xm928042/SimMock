@@ -50,7 +50,8 @@ from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     apply_capture_regex,
     capture_values,
-    check_datasource_access,
+    check_datasource_configure_access,
+    check_datasource_project_access,
     derive_count_sql,
     mask_step_value,
     missing_literal_hint,
@@ -235,14 +236,16 @@ async def delete_datasource(
 
 @router.post("/projects/{project_id}/datasources/{ds_id}/test")
 async def test_datasource(
-    project: ProjectDep, session: SessionDep, ds_id: int, user: UserDep
+    project: ProjectDep, session: SessionDep, ds_id: int,
+    user: UserDep,   # 只用于登录校验（get_current_user），不参与授权判定
 ) -> dict[str, Any]:
     """测试已保存数据源的连通性（SELECT 1）。
 
-    三级授权：预设源要求项目授权有效 + 个人授权（owner/admin 短路）；
+    项目级授权：预设源要求预设启用 + 项目授权有效。**不查个人授权**——
+    测试连接属于「所有人都可以调」（用户规则 2026-09-30）。
     跟随行按预设现行参数活读（密码仍本行）。"""
     ds = await _get_project_datasource(session, project, ds_id)
-    await check_datasource_access(session, project, ds, user)
+    await check_datasource_project_access(session, project, ds)
     eff = await resolve_datasource(session, ds)
     return await test_connection(eff)
 
@@ -453,8 +456,16 @@ async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
 
 @router.post("/projects/{project_id}/bank-operations", response_model=OperationRead, status_code=201)
 async def create_operation(
-    project: ProjectWriteDep, session: SessionDep, payload: OperationCreate
+    project: ProjectWriteDep, session: SessionDep, user: UserDep,
+    payload: OperationCreate,
 ):
+    """新建操作。
+
+    **编辑闸（唯一查个人授权的地方，用户规则 2026-09-30）**：指向预设跟随源
+    的操作，只有持有个人授权者才能建（admin/owner 短路）。调用与试运行侧
+    已按规则不查个人级，所以「谁有权把这个项目配置指向某个预设」只剩这一问
+    ——没它，一个无个人授权的普通成员就能建一条指向预设的操作，再经对所有人
+    开放的 mock 调用把预设数据暴露出去。"""
     if payload.is_write is None:
         raise AppError(ErrorCode.BAD_REQUEST, "写入开关只接受 true 或 false")
     _validate_operation_payload(
@@ -462,7 +473,8 @@ async def create_operation(
         bool(payload.is_write),
     )
     if payload.op_type == "db_query" and payload.datasource_id is not None:
-        await _get_project_datasource(session, project, payload.datasource_id)
+        ds = await _get_project_datasource(session, project, payload.datasource_id)
+        await check_datasource_configure_access(session, project, ds, user)
         await _reject_write_on_preset_source(
             session, project, payload.datasource_id, bool(payload.is_write))
     op = BankOperation(
@@ -477,8 +489,10 @@ async def create_operation(
 
 @router.put("/projects/{project_id}/bank-operations/{op_id}", response_model=OperationRead)
 async def update_operation(
-    project: ProjectWriteDep, session: SessionDep, op_id: int, payload: OperationUpdate
+    project: ProjectWriteDep, session: SessionDep, user: UserDep,
+    op_id: int, payload: OperationUpdate,
 ):
+    """改操作。编辑闸语义与 create_operation 逐字一致（项目级 + 个人级）。"""
     op = await _get_project_operation(session, project, op_id)
     data = payload.model_dump(exclude_unset=True)
     if "is_write" in data and data["is_write"] is None:
@@ -497,8 +511,16 @@ async def update_operation(
         data.get("http_url", op.http_url),
         bool(merged_write),
     )
-    if "datasource_id" in data and data["datasource_id"] is not None:
-        await _get_project_datasource(session, project, data["datasource_id"])
+    # 编辑闸（用户规则 2026-09-30：只编辑和保存需要授权）。按**生效后**的数据源
+    # 判 —— patch 没带 datasource_id 就沿用原绑定。只在「本次 patch 改了
+    # datasource_id」才闸会留洞：改 SQL 同样是把预设数据经 mock 暴露出去的路子，
+    # 那也是「改这个项目的配置」。
+    # 这条判据是原归属 404 的**超集**：patch 显式带了非空 datasource_id 时
+    # effective 必非空，故 cross-project id 依旧照旧 404，不泄露存在性。
+    effective_ds_id = data.get("datasource_id", op.datasource_id)
+    if effective_ds_id is not None:
+        ds = await _get_project_datasource(session, project, effective_ds_id)
+        await check_datasource_configure_access(session, project, ds, user)
     # 开关打开后（新建或本次 patch）且落到预设源 → 400（存量 UPDATE 切写同样拦截）
     await _reject_write_on_preset_source(
         session, project, data.get("datasource_id", op.datasource_id),
@@ -584,13 +606,15 @@ def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
     response_model=OperationRunResult,
 )
 async def run_operation(
-    project: ProjectDep, session: SessionDep, op_id: int, user: UserDep,
+    project: ProjectDep, session: SessionDep, op_id: int,
+    user: UserDep,   # 只用于登录校验，不参与授权判定
     body: OpRunRequest | None = None,
 ) -> OperationRunResult:
     """试运行操作：真实执行 + JSONPath 捕获。前端调试与 AI 校验共用。
 
-    三级授权：db_query 引用预设源时要求项目授权有效 + 个人授权
-    （owner/admin 短路）；跟随行按预设现行参数活读（密码仍本行）。
+    项目级授权：db_query 引用预设源时要求预设启用 + 项目授权有效
+    （**不查个人授权** —— 试运行对所有人开放，用户规则 2026-09-30）；
+    跟随行按预设现行参数活读（密码仍本行）。
     写守卫：is_write 操作仅允许自建源，走写闸门真实执行（影响行数进 row_count）。
 
     绑定参数（2026-09-27）：body.request_ctx 可选，与 bank_op_count 同形
@@ -610,7 +634,7 @@ async def run_operation(
         if op.datasource_id is None:
             raise AppError(ErrorCode.BAD_REQUEST, "db_query 操作必须选择数据源")
         datasource = await _get_project_datasource(session, project, op.datasource_id)
-        await check_datasource_access(session, project, datasource, user)
+        await check_datasource_project_access(session, project, datasource)
         datasource = await resolve_datasource(session, datasource)
         # 写守卫上提到占位检查之前（与 bank_op_count 同序、同一句文案）：预设源上
         # 的写操作不该先让调用方看到"缺哪个占位"。execute_operation 内部还会
@@ -642,7 +666,8 @@ class PreviewResult(OperationRunResult):
 )
 async def preview_operation(
     project: ProjectWriteDep,   # ← require_member_strict，理由见 docstring
-    session: SessionDep, user: UserDep,
+    session: SessionDep,
+    user: UserDep,   # 只用于登录校验，不参与授权判定
     body: OperationPreviewRequest,
 ) -> PreviewResult:
     """草稿试运行：跑未保存的操作，不落库、不产生脏记录。
@@ -650,8 +675,8 @@ async def preview_operation(
     权限用 ProjectWriteDep（require_member_strict）而非 ProjectDep：
     run_operation 的权限模型建立在「只能跑别人已审核过的操作」这个前提上，
     而 preview 跑的是**调用方自拟的 SQL** —— 前提不成立。再加上
-    check_datasource_access 对自建源（preset_id is None）直接放行
-    （step_runner.py:2039-2041），用 ProjectDep 就等于给公开项目访客
+    check_datasource_project_access 对自建源（preset_id is None）直接放行
+    （step_runner.py 的 _load_gate_preset），用 ProjectDep 就等于给公开项目访客
     「对整个库结构做 ad-hoc 读」的能力（`SELECT password FROM users` 能过
     只读闸门）。原 run_operation 保持 ProjectDep 不变。
 
@@ -685,7 +710,7 @@ async def preview_operation(
             raise AppError(ErrorCode.BAD_REQUEST, "请先选择数据源")
         # 授权在占位检查之前（位置承重，见 _require_binds 的 docstring）
         ds = await _get_project_datasource(session, project, body.datasource_id)
-        await check_datasource_access(session, project, ds, user)
+        await check_datasource_project_access(session, project, ds)
         ds = await resolve_datasource(session, ds)
         if getattr(ds, "preset_id", None) is not None:
             raise AppError(ErrorCode.BAD_REQUEST, "写入操作仅允许自建源")
@@ -759,7 +784,7 @@ async def preview_operation(
         # ↓ 授权在占位检查之前。bank.py:_require_binds 的 docstring 写着
         #   「位置承重：必须排在授权 403 / 写守卫 400 之后——未授权调用方不该
         #   从错误文案里读出'这条 SQL 缺哪个占位'（信息泄露）」。
-        await check_datasource_access(session, project, ds, user)
+        await check_datasource_project_access(session, project, ds)
         datasource = await resolve_datasource(session, ds)
         _require_binds(body.sql_text, body.request_ctx or None)
     else:
@@ -788,14 +813,15 @@ class OpCountResult(BaseModel):
 
 @router.post("/projects/{project_id}/bank-op-count", response_model=OpCountResult)
 async def bank_op_count(
-    project: ProjectDep, session: SessionDep, body: OpCountRequest, user: UserDep
+    project: ProjectDep, session: SessionDep, body: OpCountRequest,
+    user: UserDep,   # 只用于登录校验，不参与授权判定
 ) -> OpCountResult:
     """行数预览：返回操作将读/写多少行，不真实改库。
 
     - 只读操作：SELECT 包一层 COUNT(*) 执行。
     - 写操作（UPDATE/DELETE）：按表名 + WHERE 派生 COUNT；无 WHERE 返回全表行数；
       INSERT 无条件可数，直接 400。
-    守卫与写执行一致：三级授权 403、预设源写预览 400、多语句 400。
+    守卫与写执行一致：项目级授权 403、预设源写预览 400、多语句 400。
 
     绑定参数（2026-09-27）：SQL 里的 :request.* / :response.* 占位由
     body.request_ctx 绑定后执行（驱动层转义）。此前不传 binds，占位原样
@@ -806,7 +832,7 @@ async def bank_op_count(
     if op.op_type != "db_query" or op.datasource_id is None:
         raise AppError(ErrorCode.BAD_REQUEST, "仅数据库查询操作支持行数预览")
     ds = await _get_project_datasource(session, project, op.datasource_id)
-    await check_datasource_access(session, project, ds, user)
+    await check_datasource_project_access(session, project, ds)
     eff = await resolve_datasource(session, ds)
     if bool(getattr(op, "is_write", False)):
         if getattr(eff, "preset_id", None) is not None:

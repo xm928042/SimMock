@@ -2329,34 +2329,55 @@ async def resolve_datasource(session: Any, ds: DataSource) -> DataSource:
     return eff
 
 
-async def check_datasource_access(
-    session: Any, project: Any, ds: DataSource, user: Any,
-) -> None:
-    """三级授权统一校验（执行/test/COUNT/mock 渲染链共用）。
+# ---------------------------------------------------------------------------
+# 数据源授权闸（2026-09-30 拆分）
+#
+# 用户规则原话：**「试运行和调用所有人都可以调，只编辑和保存等功能需要授权。」**
+# 这条规则自洽的理由：既然调用对所有人开放，给调用路径加个人级闸**不增加任何
+# 保护**；唯一值得闸住的是「谁有权改这个项目的配置」——把操作指向某个预设、
+# 让预设数据经 mock 暴露出去。所以拆成两段，**不复制粘贴两份逻辑**：
+#
+#   check_datasource_project_access  —— 项目级：预设存在 + 项目对它有授权且启用。
+#     调用 / 试运行 / 测试连接 / 行数预览 / mock 渲染 → 只走这一段。
+#     「所有」路径都保留它：这不是个人授权，这是「这个项目有没有被允许用这个
+#     预设」。去掉它等于让没拿到项目授权的项目凭空用上预设。
+#
+#   check_datasource_configure_access —— 编辑闸 = 项目级 + 个人级（admin/owner
+#     短路，否则须持有 DataSourceUserGrant 行）。**只有**建/改操作走这一段。
+#
+# 两段都放行的行（**行为未变**）：
+#   · 自建源（preset_id 为空）—— 用户自建的库与授权无关。
+#   · 快照行（preset 非空但跟随为假，revoke/删预设时冻结参数生成）→ 不断服务
+#     （第 1 轮修复一的语义：快照就是 revoke 后仍冻结可用）。
+# ---------------------------------------------------------------------------
 
-    - 自建源（preset_id 为空）→ 直接放行。
-    - 快照行（preset 非空但跟随为假；revoke/删预设时冻结参数生成）→ 直接放行，
-      不断服务（第 1 轮修复一：快照语义就是 revoke 后冻结可用）。
-    - 跟随行 → 预设存在且启用 + 项目授权有效，否则 403；再校验个人授权：
-      user 为 None（mock 匿名渲染）直接 403（fail-closed）；owner/admin 短路
-      放行，否则需持有用户授权行，否则 403。
+
+async def _load_gate_preset(session: Any, ds: DataSource) -> Any | None:
+    """需要闸的跟随行返回活的预设；自建源 / 快照行返回 None（= 无需任何判断）。
+
+    跟随行引用的预设已被删除 → 直接 403，与旧实现逐字一致。
     """
     from app.models.datasource_preset import DataSourcePreset
-    from app.models.datasource_user_grant import DataSourceUserGrant
-    from app.models.preset_grant import DataSourcePresetGrant
-    from sqlalchemy import select
 
     preset_id = getattr(ds, "preset_id", None)
     if preset_id is None:
-        return
+        return None
     if not bool(getattr(ds, "follow_preset", False)):
-        return
+        return None
     preset = await session.get(DataSourcePreset, preset_id)
     if preset is None:
         raise AppError(ErrorCode.FORBIDDEN, "引用的数据源预设不存在或已删除")
+    return preset
+
+
+async def _require_project_grant(session: Any, project: Any, ds: Any, preset: Any) -> None:
+    """项目级：预设启用 + 本项目对它有授权且启用。跟随行的两道判定都在这里。"""
+    from app.models.preset_grant import DataSourcePresetGrant
+    from sqlalchemy import select
+
     grant = (await session.execute(
         select(DataSourcePresetGrant).where(
-            DataSourcePresetGrant.preset_id == preset_id,
+            DataSourcePresetGrant.preset_id == preset.id,
             DataSourcePresetGrant.project_id == ds.project_id,
         )
     )).scalar_one_or_none()
@@ -2365,6 +2386,19 @@ async def check_datasource_access(
             ErrorCode.FORBIDDEN,
             f"预设「{preset.name}」未授权或已禁用，请联系管理员",
         )
+
+
+async def _require_user_grant(
+    session: Any, project: Any, ds: Any, user: Any, preset: Any,
+) -> None:
+    """个人级：admin / 项目 owner 短路；否则须持有 DataSourceUserGrant 行。
+
+    user 为 None 一律 403（fail-closed）：这一段只挂在**已登录的写接口**上，
+    user 为 None 说明依赖注入出了问题，不是「匿名也要放行」。
+    """
+    from app.models.datasource_user_grant import DataSourceUserGrant
+    from sqlalchemy import select
+
     if user is None:
         raise AppError(
             ErrorCode.FORBIDDEN,
@@ -2374,7 +2408,7 @@ async def check_datasource_access(
         return
     ug = (await session.execute(
         select(DataSourceUserGrant).where(
-            DataSourceUserGrant.preset_id == preset_id,
+            DataSourceUserGrant.preset_id == preset.id,
             DataSourceUserGrant.project_id == ds.project_id,
             DataSourceUserGrant.user_id == user.id,
         )
@@ -2384,6 +2418,33 @@ async def check_datasource_access(
             ErrorCode.FORBIDDEN,
             f"预设「{preset.name}」需要个人授权，请联系管理员为你开通",
         )
+
+
+async def check_datasource_project_access(session: Any, project: Any, ds: DataSource) -> None:
+    """**项目级**闸：mock 调用 / 试运行 / 测试连接 / 行数预览都走这一段。
+
+    只判「这个项目有没有被允许用这个预设」，**不看个人授权** —— 调用对所有
+    人开放（用户规则 2026-09-30），详见文件顶部拆分说明。
+    """
+    preset = await _load_gate_preset(session, ds)
+    if preset is None:
+        return
+    await _require_project_grant(session, project, ds, preset)
+
+
+async def check_datasource_configure_access(
+    session: Any, project: Any, ds: DataSource, user: Any,
+) -> None:
+    """**编辑闸**：项目级 + 个人级。**只有**建/改操作走这一段。
+
+    调用与试运行侧的闸已按用户规则移到个人级之前（不再查个人授权）；
+    「谁有权把这个项目配置指向某个预设」这一问留在这里。
+    """
+    preset = await _load_gate_preset(session, ds)
+    if preset is None:
+        return
+    await _require_project_grant(session, project, ds, preset)
+    await _require_user_grant(session, project, ds, user, preset)
 
 
 def run_operation_fields(

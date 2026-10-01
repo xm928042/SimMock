@@ -902,8 +902,14 @@ async def test_ds_preset_test_and_user_grant_gate(session):
         assert r.status_code == 404, r.text
 
 
-async def test_ds_member_run_blocked_until_user_granted(session):
-    """未授权个人执行引用被授预设跟随源的操作 → 403；授权后放行；撤销后恢复 403。"""
+async def test_ds_member_call_allowed_edit_gated_until_user_granted(session):
+    """无个人授权的成员：**能调不能改**（用户规则 2026-09-30）。
+
+    - 调用侧（试运行 / 联通测试）：项目授权有效即放行，**不查个人授权**。
+    - 编辑侧（新建指向预设源的操作）：无个人授权 → 403；授权后放行；
+      撤销后编辑又 403，但**调用侧照常 200**（调用侧不参与个人级判定）。
+    最后那条"撤销后调用仍通"是规则的必然结果，已写进用户手册 20.3。
+    """
     from app.models.project import ProjectMember
 
     _, member, p1, _ = await _seed(session)
@@ -918,26 +924,7 @@ async def test_ds_member_run_blocked_until_user_granted(session):
         assert r.status_code == 200 and r.json()["ok"] is True, r.text
         await _grant_ds_project(c, H, pid, p1.id)
         dsid, opid = await _mk_follow_ds_and_op(c, H, p1, pid)
-        # 成员无个人授权：执行与连通测试都 403（个人授权门，非成员门）
-        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
-                         headers=B)
-        assert r.status_code == 403, r.text
-        assert "个人授权" in r.text
-        r = await c.post(f"/api/v1/projects/{p1.id}/datasources/{dsid}/test",
-                         headers=B)
-        assert r.status_code == 403, r.text
-        assert "个人授权" in r.text
-        # owner/admin 短路：root 无个人授权仍可执行
-        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
-                         headers=H)
-        assert r.status_code == 200, r.text
-        assert r.json()["result"]["rows"] == [{"one": 1}], r.text
-        # 授权个人后放行
-        r = await c.post(f"/api/v1/datasource-presets/{pid}/user-grants",
-                         headers=H, json={"project_id": p1.id,
-                                          "user_ids": [member.id]})
-        assert r.status_code == 201, r.text
-        gid = r.json()[0]["id"]
+        # ---- 调用侧：无个人授权也放行（改前这里是 403）----
         r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
                          headers=B)
         assert r.status_code == 200, r.text
@@ -945,13 +932,44 @@ async def test_ds_member_run_blocked_until_user_granted(session):
         r = await c.post(f"/api/v1/projects/{p1.id}/datasources/{dsid}/test",
                          headers=B)
         assert r.status_code == 200 and r.json()["ok"] is True, r.text
-        # 撤销个人授权：再次 403
+        # ---- 编辑侧：无个人授权 403（本次要堵的洞）----
+        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations",
+                         headers=B,
+                         json={"name": "偷渡", "op_type": "db_query",
+                               "datasource_id": dsid,
+                               "sql_text": "SELECT 1 AS one"})
+        assert r.status_code == 403, r.text
+        assert "个人授权" in r.text, r.text
+        # ---- 授权个人后编辑放行 ----
+        r = await c.post(f"/api/v1/datasource-presets/{pid}/user-grants",
+                         headers=H, json={"project_id": p1.id,
+                                          "user_ids": [member.id]})
+        assert r.status_code == 201, r.text
+        gid = r.json()[0]["id"]
+        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations",
+                         headers=B,
+                         json={"name": "授权后建的", "op_type": "db_query",
+                               "datasource_id": dsid,
+                               "sql_text": "SELECT 1 AS one"})
+        assert r.status_code == 201, r.text
+        # ---- 撤销个人授权：编辑又 403，但调用侧**仍然 200** ----
         r = await c.delete(
             f"/api/v1/datasource-presets/{pid}/user-grants/{gid}", headers=H)
         assert r.status_code == 200, r.text
+        r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations",
+                         headers=B,
+                         json={"name": "撤销后建的", "op_type": "db_query",
+                               "datasource_id": dsid,
+                               "sql_text": "SELECT 1 AS one"})
+        assert r.status_code == 403, r.text
+        r = await c.put(f"/api/v1/projects/{p1.id}/bank-operations/{opid}",
+                        headers=B, json={"sql_text": "SELECT 2 AS one"})
+        assert r.status_code == 403, r.text
+        # 调用侧纹丝不动 —— 这是"撤销个人授权不会让调用断服"的实证
         r = await c.post(f"/api/v1/projects/{p1.id}/bank-operations/{opid}/run",
                          headers=B)
-        assert r.status_code == 403, r.text
+        assert r.status_code == 200, r.text
+        assert r.json()["result"]["rows"] == [{"one": 1}], r.text
 
 
 async def test_ds_follow_liveread_after_preset_change(session):
@@ -1204,14 +1222,20 @@ async def test_r1_delete_preset_freezes_current_params(session):
         assert r.json()["result"]["rows"] == [{"v": "B"}], r.text
 
 
-async def test_r1_mock_render_fail_closed_then_snapshot_serves(session):
-    """修复二：公开 mock 渲染跟随源 500 不泄露；项目 revoke 转快照后 200 出数。"""
+async def test_r1_mock_render_project_gate_then_snapshot_serves(session):
+    """公开 mock 渲染：**项目级门**失败时 500 不泄露；revoke 转快照后 200 出数。
+
+    2026-09-30：门拆成项目级/个人级后，匿名公开渲染**只查项目级**（调用所有人
+    都可调），所以"匿名 → 500"那条 fail-closed 改成"项目授权被停用 → 500"。
+    项目级这道在所有路径上仍然 fail-closed，泄露防护不变。
+    """
     import os
     import sqlite3
     import tempfile
 
     from app.models.api import Api
     from app.models.example import ApiExample
+    from app.models.preset_grant import DataSourcePresetGrant
     from sqlalchemy import select
 
     _, _, p1, _ = await _seed(session)
@@ -1241,12 +1265,24 @@ async def test_r1_mock_render_fail_closed_then_snapshot_serves(session):
                                response_format="json",
                                response_body='{"tk": "${vars.bank.tk}"}'))
         await session.commit()
-        # 匿名公开渲染：跟随源无个人身份 → 500 且不泄露库内值
+        # 项目授权有效：匿名公开渲染照常 200 出数（调用对所有人开放）
+        r = await c.get(f"/mock/{p1.code}/v")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"tk": "MOCKSECRET"}, r.text
+        # 停用**项目级**授权 → 500 且不泄露库内值（项目级仍 fail-closed）
+        g = (await session.execute(
+            select(DataSourcePresetGrant).where(
+                DataSourcePresetGrant.preset_id == pid,
+                DataSourcePresetGrant.project_id == p1.id))).scalar_one()
+        g.is_enabled = False
+        await session.commit()
         r = await c.get(f"/mock/{p1.code}/v")
         assert r.status_code == 500, r.text
         assert r.json()["error"] == "pre_steps_failed", r.text
         assert "MOCKSECRET" not in r.text
-        # 项目 revoke 转快照后：同一公开地址 200 出数（不断服务）
+        # 恢复项目授权 + revoke → 转快照：同一公开地址 200 出数（不断服务）
+        g.is_enabled = True
+        await session.commit()
         r = await c.delete(f"/api/v1/datasource-presets/{pid}/grants/{p1.id}",
                            headers=H)
         assert r.status_code == 200, r.text
@@ -1288,13 +1324,18 @@ async def test_r1_personal_revoke_touches_no_rows(session):
 
 
 async def test_r1_mock_denied_optional_step_uses_fallback(session):
-    """修复二分支：门失败的可选步记 skipped，用 fallback 继续渲染 200。"""
+    """项目级门失败的可选步记 skipped，用 fallback 继续渲染 200。
+
+    2026-09-30：门拆段后要制造"门失败"只能停用**项目级**授权 —— 个人级已不
+    参与 mock 渲染链（匿名渲染本来就没有 user），拿它当失败条件测不到这条分支。
+    """
     import os
     import sqlite3
     import tempfile
 
     from app.models.api import Api
     from app.models.example import ApiExample
+    from app.models.preset_grant import DataSourcePresetGrant
     from sqlalchemy import select
 
     _, _, p1, _ = await _seed(session)
@@ -1307,11 +1348,18 @@ async def test_r1_mock_denied_optional_step_uses_fallback(session):
     conn.close()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         H = _bearer("root")
-        _, _, opid = await _mk_file_preset_follow(c, H, p1, m_db, name="r1fb")
+        pid, _, opid = await _mk_file_preset_follow(c, H, p1, m_db, name="r1fb")
         from app.models.bank_operation import BankOperation
 
         op = await session.get(BankOperation, opid)
         op.capture_rules = [{"var": "tk", "path": "$.rows[0].v"}]
+        await session.commit()
+        # 停用项目级授权 → 门失败（个人级与本路径无关）
+        g = (await session.execute(
+            select(DataSourcePresetGrant).where(
+                DataSourcePresetGrant.preset_id == pid,
+                DataSourcePresetGrant.project_id == p1.id))).scalar_one()
+        g.is_enabled = False
         await session.commit()
         session.add(Api(project_id=p1.id, method="GET", path="/w",
                         match_type="exact",

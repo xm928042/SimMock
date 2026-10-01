@@ -513,13 +513,13 @@ async def _seed_follow_preset_op(session, project, name="跟随查", sql="SELECT
                                  op_timeout_ms=999):
     """跟随预设的数据源 + 操作；**不建项目授权行** → 出站门必然 403。
 
-    走真实 check_datasource_access 路径（不 monkeypatch）：跟随行（follow_preset=True）
-    必过"项目授权"这一关，而本夹具**不建** DataSourcePresetGrant 行，于是
-    check_datasource_access 在 step_runner.py:1471-1475 抛 403
-    「预设「…」未授权或已禁用」——比 `user is None`（:1476-1480）那道更早触发，
-    报错文案里不含"个人授权"可据此区分。mock 公开渲染传 user=None，两道门对本
-    夹具都是 fail-closed；因此这里必然命中 routers/mock.py 里
-    「门失败 + required=false」的 skipped 分支。
+    走真实 check_datasource_project_access 路径（不 monkeypatch）：跟随行
+    （follow_preset=True）必过"项目授权"这一关，而本夹具**不建**
+    DataSourcePresetGrant 行，于是项目级闸抛 403「预设「…」未授权或已禁用」——
+    比个人级闸更早触发，报错文案里不含"个人授权"可据此区分。mock 渲染走的是
+    项目级（用户规则 2026-09-30：调用所有人都可以调，所以渲染侧压根不查个人级）；
+    本夹具缺的是**项目授权行**，项目级闸照样 fail-closed；因此这里必然命中
+    routers/mock.py 里「门失败 + required=false」的 skipped 分支。
 
     op_timeout_ms 故意取 999（≠ 列默认 5000）：这样"明细里的数字到底取自哪里"
     就无歧义了——步骤配了就必须是步骤的数，没配必须是 10000；谁要是误抄
@@ -595,9 +595,9 @@ async def test_pre_optional_step_denied_grant_records_timeout(
     log = await _last_log(session)
     pre = (log.steps_detail or {}).get("pre") or []
     assert pre and pre[0]["status"] == "skipped", pre
-    # 点名是哪一道门：夹具缺的是**项目授权行**，不是个人授权行。写死这句既
-    # 证明走的是真实 check_datasource_access（不是被 monkeypatch 掉的假路径），
-    # 也让上面 docstring 里"哪道门先触发"的说明可被验证。
+    # 点名是哪一道门：夹具缺的是**项目授权行**。写死这句既
+    # 证明走的是真实 check_datasource_project_access（不是被 monkeypatch 掉的
+    # 假路径），也让上面 docstring 里"哪道门先触发"的说明可被验证。
     assert "未授权或已禁用" in pre[0]["error"], pre[0]["error"]
     assert pre[0].get("timeout_ms") == expect, (
         f"skipped 步骤明细缺/错 timeout_ms（实际 {pre[0].get('timeout_ms')!r}，"

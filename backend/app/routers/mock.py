@@ -48,7 +48,7 @@ from app.services.mock_router import (
     suggest_apis,
 )
 from app.services.step_runner import (
-    check_datasource_access,
+    check_datasource_project_access,
     execute_steps_detailed,
     resolve_datasource,
     resolve_step_timeout_ms,
@@ -141,9 +141,11 @@ async def _resolve_and_run_steps(
     bank_variables。details 列表由执行器逐项填充步骤明细。
     phase 仅影响错误文案（"前置"/"后置"）。
     每步超时由步骤配置自带（timeout_ms，缺省 10s），本函数不再设整段上限。
-    user：调用方身份；mock 公开渲染传 None（匿名 fail-closed：跟随行无身份
-    可验，一律按门失败；快照/自建源不受影响）。门不过的步骤按 required 语义
-    失败（必填抛错阻断渲染；可选记 skipped、用 fallback 继续）。
+    user：调用方身份；mock 公开渲染传 None（匿名）。门**只查项目级**
+    （用户规则 2026-09-30：调用所有人都可以调）——所以匿名渲染遇到项目已授权
+    的跟随源照常放行；「谁有权把这个项目配置指向预设」的问在 bank.py 建/改操作
+    的编辑闸上，那儿才有个人级。项目级门不过的步骤按 required 语义失败
+    （必填抛错阻断渲染；可选记 skipped、用 fallback 继续）。
     """
     kind = "pre_steps" if phase == "前置" else "post_steps"
     ops: list = []
@@ -212,9 +214,12 @@ async def _resolve_and_run_steps(
                 )
             ).scalar_one_or_none()
             if ds is not None:
-                # 统一门 + 活读：自建/快照直接过；跟随行匿名必败（fail-closed）。
+                # 统一门 + 活读：自建/快照直接过。**只走项目级**（用户规则
+                # 2026-09-30：调用所有人都可以调）——所以公开匿名渲染（user=None）
+                # 在这里不再被拦；「谁能把这个项目配置指向预设」的问留在
+                # bank.py 的建/改操作编辑闸上。
                 try:
-                    await check_datasource_access(session, project, ds, user)
+                    await check_datasource_project_access(session, project, ds)
                 except AppError as e:
                     if step.get("required", True):
                         raise _resolution_failed(
