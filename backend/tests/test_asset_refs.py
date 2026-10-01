@@ -5,24 +5,40 @@
 `parse_asset_ref` 不碰 DB、不碰 HTTP，可直接单测；派生列的同步用 ORM 事件
 兜住全部写路径（见 `app/services/asset_refs.py` 的模块 docstring）。
 
-**最关键的一条不变量是"任何位置都算引用"**（`test_position_independent`）：
-`asset:12` 是否成立与它在 body 里的位置、与它在不在模板语法内部**完全无关**。
-这不是"聪明"而是安全方向：删除保护是**硬保证**，宁可多拦（误报 400，用户改
-掉那段文本即可），绝不可漏报（漏报 = 删掉正在被引用的资源，用户接口直接坏）。
-凡是在提取里加"上下文判断"（要求前面是空白/引号、跳过某些片段）都会打开漏报口子。
+**最关键的一条不变量是「任何位置都算引用」**（`test_position_independent`）：
+`asset:12` 是否成立与它在 body 的位置、与它在不在模板语法内部**完全无关**。
+这不是「聪明」而是安全方向：删除保护宁可多拦（误报 400，用户改掉那段文本即可），
+绝不可漏报（漏报 = 删掉正在被引用的资源，用户接口直接坏）。
+凡是在提取里加「上下文判断」（要求前面是空白/引号、跳过某些片段）都会打开漏报口子。
+
+⚠️ **但「漏报更糟」不等于「这里是硬保证」**。这个方向的选择只在**提取这一步**
+成立；删除判定整体是「一致性由写路径维护」，有三类已知例外（与
+`app/services/asset_refs.py` 模块 docstring、`routers/assets.py` 的
+`delete_asset` docstring 同口径）：
+
+1. **绕过 ORM 的写库** —— `values(**fields)` / `query().update()` /
+   `bulk_update_mappings` / 裸 `text()` / core insert 都不触发属性事件。
+   `find_unreconciled_examples()` 自检能查出来，但**没有接任何端点**。
+2. **派生列与 body 不一致时以库里那一行为准**（不在读路径重算 —— body 是
+   MEDIUMTEXT，读时重算等于把反查成本又搬回大列）。
+3. **存量行**的一致性依赖迁移 `0042` 的 backfill（已实现，并在
+   `mockapi_mig_assets` 上试跑 upgrade/downgrade/re-upgrade 三轮）。
+
+说「删除保护是硬保证 / 不漏报」是**比实现更宽的宣称**，比没有防线更坏 ——
+后人会据此以为不需要第二道防线。
 
 断言清单（`pytest --collect-only` 实测条数；改动时一起改，别让清单漂移）：
 - TestExtractAssetRefs            13
 - TestParseAssetRef                5（含 1 个 9 参 parametrize）
 - TestParseImpliesExtract          7（1 + 6 参 parametrize）
 - TestDerivedColumnSync            6
-- TestReadPathDoesNotRescan        2
+- TestReadPathDoesNotRescan        3
 - TestSyncBypassTripwires          3
 - TestReferencingExamples          6
 - TestDeleteProtection             8
 - TestListRefCount                 4
-本文件 54 条；`tests/test_asset_refs_edge.py` 36 条 + 2 组 parametrize（13 个
-参数化用例）。两个文件合计 103 条。
+本文件 55 条；`tests/test_asset_refs_edge.py` **32 条普通 + 2 组 parametrize
+（共 17 个参数化条目）= 49**。两个文件合计 104 条。
 
 ⚠️ **本文件不复制 `test_assets_api.py` 的 helper**：任务 7 简报原写「把删除保护
 用例追加到 test_assets_api.py」，但那会让同一套 `_bearer/_seed/_client` helper
@@ -402,15 +418,24 @@ class TestDerivedColumnSync:
 
 
 class TestReadPathDoesNotRescan:
-    """**读路径零开销**（规格 §6 关心的运行时成本）：加载与 refresh 都
-    **不得**触发 extract。
+    """**读路径零开销**（规格 §6 关心的运行时成本）：下面 5 类读操作
+    **都不得**触发 extract。
 
     上一轮这条**零覆盖**：当时的用例断言「脏值不被修回」，而那个断言在
     「把监听器整个清空」时也成立，所以那个变异照样绿。这里改成**直接数
     extract 的调用次数**，判别式换成了对的那一种。
+
+    ⚠️ **上一版的注释写着「属性访问、refresh、flush」，函数体里后两者一个都
+    没做** —— 又是一次「宣称宽于做到」（注释说验了、实际没验）。这版把三样
+    真的做起来：函数体覆盖的读操作与类 docstring 列的**逐条对应**。
     """
 
     def test_read_does_not_call_extract(self, monkeypatch):
+        """SELECT / refresh / 属性访问 —— 三种读都不调 extract。
+
+        前三个断言逐条对应 docstring 里的清单。**不写「大概不会调」这种总括
+        断言**：一个断言挂掉时能立刻知道是哪条读路径被破坏了。
+        """
         import app.services.asset_refs as mod
 
         calls: list[str] = []
@@ -423,11 +448,62 @@ class TestReadPathDoesNotRescan:
         monkeypatch.setattr(mod, "extract_asset_refs", counting)
         row = ApiExample(api_id=1, response_body="asset:12")
         calls.clear()
-        # 构造已完成。下面这些全是「读」：属性访问、refresh、flush
-        _ = row.response_body
+        # 构造已完成；下面这些全是「读」
+        _ = row.response_body                     # 读 1：实例属性访问
         _ = row.asset_refs
-        ApiExample.__mapper__          # 触发一次类级属性访问
+        ApiExample.__mapper__                      # 读 2：类级属性访问
         assert calls == [], f"读路径调了 extract {len(calls)} 次：{calls}"
+
+    async def test_db_reads_do_not_call_extract(self, session, monkeypatch):
+        """SELECT / refresh / refresh(指定列) / 改无关字段后 commit —— 四种。
+
+        这四条是「读路径」里唯一可能真的碰到大列（MEDIUMTEXT 的
+        `response_body`）的操作，也是规格 §6 真正关心的运行时成本。
+        **逐条清空计数再断言**，让失败时能指出是哪一步引入了 extract 调用。
+        """
+        import app.services.asset_refs as mod
+
+        p = await _project(session)
+        a = await _api(session, p, "/x")
+        ex = ApiExample(api_id=a.id, name="r", response_body="asset:12")
+        session.add(ex)
+        await session.commit()
+
+        calls: list[str] = []
+        real = mod.extract_asset_refs
+
+        def counting(body):
+            calls.append(body)
+            return real(body)
+
+        monkeypatch.setattr(mod, "extract_asset_refs", counting)
+        try:
+            calls.clear()
+            # ⚠️ **必须先 expunge**：同一 session 里刚 commit 过的对象还在
+            # identity map 里，SELECT 会直接返回那个对象、**根本不连库**，
+            # 于是「SELECT 不触发 load 事件」这条恒成立 —— 把监听器挂到
+            # `load` 上也照样绿（实测：这条测试抓不住那个变异）。
+            session.expunge_all()
+            loaded = (await session.execute(
+                select(ApiExample).where(ApiExample.id == ex.id))).scalar_one()
+            assert calls == [], f"SELECT 载入调了 extract：{calls}"
+
+            calls.clear()
+            await session.refresh(loaded)
+            assert calls == [], f"refresh() 调了 extract：{calls}"
+
+            calls.clear()
+            await session.refresh(loaded, ["asset_refs"])
+            assert calls == [], f"refresh(attribute_names) 调了 extract：{calls}"
+
+            calls.clear()
+            loaded.name = "改名了"          # 与 body 无关的字段
+            await session.commit()
+            await session.refresh(loaded)
+            assert calls == [], f"改无关字段 + commit 调了 extract：{calls}"
+            assert loaded.asset_refs == [12]   # 派生列没被读路径改动
+        finally:
+            monkeypatch.setattr(mod, "extract_asset_refs", real)
 
     def test_listener_actually_calls_extract_on_write(self, monkeypatch):
         """反向对照：写路径**确实**调 extract。

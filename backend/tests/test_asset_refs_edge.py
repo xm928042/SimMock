@@ -519,7 +519,7 @@ async def test_deleted_example_no_longer_blocks(session):
     "asset:00000000000000000000001",
 ])
 def test_extract_none_of_the_garbage_yields_a_ref(body):
-    """一串脏输入全都不产出引用。
+    r"""一串脏输入全都不产出引用。
 
     `asset:0000...01` 是特意加的：`[1-9]\d*` 要求首字符 1-9，
     所以前导零一律不算（id 自增从不产生这种串，写它进来的人是把
@@ -787,20 +787,32 @@ async def test_self_check_does_not_leak_other_projects(session):
 async def test_long_labels_truncated_in_delete_message(session):
     """超长 path/name 必须截断 —— 文案长度由 **DB 列宽** 决定，不是「名字通常很短」。
 
-    `Api.path` 是 String(255)、`ApiExample.name` 是 String(100)：10 条不截就是
-    ~3.5KB，一条 toast 糊满屏（规格 §9 禁整页倾倒）。用户手输长路径是能发生的。
+    **按真最坏造数据**：`_NAME_LIMIT`(10) 条以上的引用，每条的 `api_path`
+    与 `name` 都顶到 DB 列宽（`Api.path` String(255)、`ApiExample.name`
+    String(100)）。上一版只造 2 条就断言 `< 800`，那是个**松代理** ——
+    把 `_LABEL_CHARS` 从 60 改成 120（文案 2309 字符）照样绿，因为 2 条根本
+    撑不满那个上界。
+
+    断言有两条，缺一不可：
+    - `len(msg) <= worst`：上界。`worst` 由路由自己的常量算出，不是拍脑袋的数。
+    - `len(msg) >= worst - 120`：**下界**，证明这批数据真的顶到了上界。
+      没有它，上面的 `<=` 在「数据不够长」时是空断言 —— 正是「恒绿」的形态。
     """
-    p = await _project(session)
-    long_path = "/api/" + "p" * 240 + "/" + "q" * 200     # > 255，入库前会被 DDL 截/报错
-    long_name = "n" * 100
-    api = Api(project_id=p.id, method="GET",
-              path=long_path[:255], match_type="exact")
+    from app.routers.assets import _LABEL_CHARS, _NAME_LIMIT
+
+    _, p = await _proj(session, "trunc")
+    # 一条超长 path（顶到 255 列宽），12 个顶到 100 列宽的模板名 —— 12 > 10，
+    # 于是点名列满 _NAME_LIMIT 且走「等 N 处」分支
+    api = Api(project_id=p.id, method="GET", path="/" + "p" * 254,
+              match_type="exact")
     session.add(api)
     await session.commit()
     await session.refresh(api)
-    asset = await _asset(session, p, "trunc")
-    session.add(ApiExample(api_id=api.id, name=long_name,
-                           response_body=f"asset:{asset.id}"))
+    asset = await _asset_for(session, p, "trunc")
+    for i in range(12):
+        session.add(ApiExample(api_id=api.id, name=f"{i:02d}" + "n" * 98,
+                               response_body=f"asset:{asset.id}"))
+    # 一条短名：截断不该误伤它（用户得能按自己起的名字找到那一条）
     session.add(ApiExample(api_id=api.id, name="短名",
                            response_body=f"asset:{asset.id}"))
     await session.commit()
@@ -810,13 +822,29 @@ async def test_long_labels_truncated_in_delete_message(session):
                            headers=_bearer("alice"))
     assert r.status_code == 400, r.text
     msg = r.json()["message"]
-    # 上界：10 条 × (60+1 + 3 + 60+1) + 分隔符 ≈ 1.3KB，留足余量
-    assert len(msg) < 800, f"文案 {len(msg)} 字符，太长：{msg[:200]}"
-    assert "…" in msg, msg
+
+    # 上界推导：_NAME_LIMIT 条 × (path 截断 + 「 · 」 + name 截断) + 9 个「、」
+    #            + 首尾固定文案（宽裕按 80 算）
+    per_entry = 2 * (_LABEL_CHARS + 1) + len(" · ")
+    worst = _NAME_LIMIT * per_entry + (_NAME_LIMIT - 1) + 80
+    assert len(msg) <= worst, (
+        f"文案 {len(msg)} 字符，超过上界 {worst}（_LABEL_CHARS={_LABEL_CHARS}）"
+    )
+    # 下界：证明数据真的顶到了上界，否则上面那条是空断言。
+    # 两侧夹逼是有意的：把 _LABEL_CHARS 改成 120 时是**下界**先红（文案 2300
+    # vs 按新常量算的 2539），把造的数据改短时是上界那条失去鉴别力 ——
+    # 只写单侧的话，另一种退化就查不出来。
+    assert len(msg) >= worst - 120, (
+        f"文案 {len(msg)} 字符与按当前常量算出的上界 {worst} 相差过大 —— "
+        f"要么截断没按预期生效，要么造的数据没顶满，两者都会让这条断言失去鉴别力"
+    )
+    # 逐项核对：点名列满 10 条、短名那条排在第 11 位（不在名单里）
+    assert msg.count(" · ") == _NAME_LIMIT, msg.count(" · ")
+    assert msg.count("…") == _NAME_LIMIT * 2, msg.count("…")
+    assert "短名" not in msg, msg
+    assert " 等 13 处" in msg, msg
     # 截断后仍要能定位：保留前缀
-    assert long_path[:40] in msg, msg
-    # 短名那条没被截（否则用户找不到自己起的名字）
-    assert "短名" in msg, msg
+    assert ("/" + "p" * 40) in msg, msg[:200]
 
 
 async def test_message_gives_the_user_an_action(session):
@@ -876,33 +904,49 @@ def test_model_column_keeps_none_as_null():
 
 
 async def test_migration_upgrade_calls_backfill():
-    """`upgrade()` **必须调用** backfill —— 这条验的是接线，不是函数本身。
+    """`upgrade()` **必须调用** backfill —— 这条验的是**接线**，不是函数本身。
 
-    上一轮我只测了「`_backfill_asset_refs()` 这个函数能正确回填」，那
-    **测不到「迁移有没有调它」**：把 upgrade() 里那行调用删掉，函数照样
-    能跑，测试照样绿 —— 而发布产物就是个不 backfill 的迁移。这正是「变异
-    靠崩溃/靠别的用例才被抓」的典型。
+    上一轮我只测「`_backfill_asset_refs()` 这个函数能正确回填」，那**测不到
+    「迁移有没有调它」**：把 upgrade() 里那行调用删掉，函数照样能跑、那条用例
+    照样绿 —— 而发布产物就是个不 backfill 的迁移。这正是「变异靠别的用例才被
+    抓」的典型。
 
-    用 `ast` 找 upgrade() 函数体里的调用节点，而不是正则找那行字面 ——
-    正则会随格式变化失效，ast 不会。
+    两条断言都用 `ast`，不用正则找那行字面 —— 正则会随格式变化失效：
+      1. `upgrade()` 的函数体里有 `_backfill_asset_refs(...)` 的调用节点；
+      2. **顺序**：它在 `add_column(...)` 之后（列还不存在时回填必然报错）。
+
+    上一版这里还有一条 `assert stmts`（注释写着「只为防止变量被优化掉」）——
+    那是一条**恒真断言**，正是本项目已被 policed 8 次的同一种形态，而且我明说
+    它是恒真的就更不该留。现在顺序判定也走 ast（比较两个调用节点的 `lineno`），
+    变量 `stmts` 没有别的用途，一并删掉。
     """
     import ast
     import inspect
 
     _0042 = _load_0042()
     tree = ast.parse(inspect.getsource(_0042.upgrade))
-    called = {
-        node.func.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-    assert "_backfill_asset_refs" in called, (
-        f"upgrade() 里没有调用 _backfill_asset_refs，实际调了 {sorted(called)}"
+
+    def first_call(fname: str) -> int:
+        """函数体里第一次调用 `fname(...)` 的行号；找不到返回 -1。
+
+        裸调用（`fname(...)` → `ast.Name`）与带命名空间的调用
+        （`op.fname(...)` → `ast.Attribute`）都认：`add_column` 走后者，
+        `_backfill_asset_refs` 走前者，两种形态都要能查。
+        """
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            if (isinstance(f, ast.Name) and f.id == fname) or (
+                    isinstance(f, ast.Attribute) and f.attr == fname):
+                return node.lineno
+        return -1
+
+    add_at = first_call("add_column")
+    backfill_at = first_call("_backfill_asset_refs")
+    assert backfill_at > 0, "upgrade() 里没有调用 _backfill_asset_refs()"
+    assert add_at > 0, "upgrade() 里没有调用 add_column()（本用例的前提）"
+    assert add_at < backfill_at, (
+        f"backfill 在第 {backfill_at} 行、add_column 在第 {add_at} 行 —— "
+        f"顺序反了：列还没建就回填必然报错"
     )
-    # 顺序也重要：必须**在 add_column 之后**（列还不存在时回填会报错）
-    stmts = [n for n in ast.walk(tree) if isinstance(n, ast.Expr)]
-    src = inspect.getsource(_0042.upgrade)
-    assert src.index("add_column") < src.index("_backfill_asset_refs()"), (
-        "backfill 必须排在 add_column 之后"
-    )
-    assert stmts  # 只是防止上面两个变量被优化掉（-O 下不会，但读代码的人需要它）
