@@ -33,6 +33,21 @@ class AssetRead(BaseModel):
     updated_at: datetime | None = None
 
 
+class AssetListItem(AssetRead):
+    """列表项 = 资源元数据 + 引用数（规格 §7「列表含引用数」）。
+
+    **`ref_count` 刻意不给默认值**：pydantic 少填一个必填字段会直接抛错，
+    而给了默认值就等于「漏填时静默变成 0」——那是个**看起来像数出来的假 0**
+    （前端会拿它渲染「0 处引用」，用户据此以为删不掉的东西其实能删）。
+    必填把「必须真的查一次」变成类型系统的事。
+
+    单条返回（建/改）用的仍是 `AssetRead`，**没有** `ref_count` —— 那两条路径
+    没查过引用数，给了就是假信息。
+    """
+
+    ref_count: int
+
+
 class AssetList(BaseModel):
     """列表 + 配额概览。
 
@@ -40,7 +55,7 @@ class AssetList(BaseModel):
     也就不必把「URL 型 size_bytes=0 不占配额」这条口径复制一份到前端。
     """
 
-    items: list[AssetRead]
+    items: list[AssetListItem]
     total: int
     used_bytes: int
     quota_bytes: int

@@ -88,3 +88,19 @@ class ApiExample(Base):
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<ApiExample({self.id}, api={self.api_id}, name={self.name!r})>"
+
+
+# ⚠️ **派生列的维护点在本文件末尾，不在各写入点**。
+# `asset_refs` 是 `response_body` 的派生物（见 app/services/asset_refs.py 的
+# 模块 docstring）。写成「每个写入点手写一行 `ex.asset_refs = ...`」的话，
+# 现在 7 个写入点（创建/更新/克隆、API 克隆、版本回滚、端口导入、回收站还原）
+# 每漏一处就静默打开一个「删掉正在被引用的资源」的口子 —— 而且症状是运行时
+# 坏图，不是保存时报错，极难查。属性 set 事件一次兜全，加载时不触发（读路径零开销）。
+#
+# 放在这里是因为「这一列由谁维护」的归属地就是模型本身：任何 import 到本模块
+# 的代码都自动带上这个不变量，不依赖某个路由有没有 import 到服务。
+# 代价是 app.models → app.services 这条边，因此 asset_refs 模块**不得**在模块级
+# import app.models（会成环）—— 它内部的模型 import 全在函数体内。
+from app.services.asset_refs import install_asset_refs_listener as _install_refs
+
+_install_refs()

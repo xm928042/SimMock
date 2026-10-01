@@ -36,7 +36,8 @@ from app.errors import AppError, ErrorCode
 from app.models.asset import Asset
 from app.models.project import Project
 from app.models.user import User
-from app.schemas.asset import AssetList, AssetRead, AssetUpdate, AssetUrlCreate
+from app.schemas.asset import AssetList, AssetListItem, AssetRead, AssetUpdate, AssetUrlCreate
+from app.services.asset_refs import ref_counts, referencing_examples
 from app.services.asset_store import (
     DEFAULT_BATCH_FILES,
     DEFAULT_MAX_FILE_MB,
@@ -83,6 +84,9 @@ UserDep = Annotated[User, Depends(get_current_user)]
 _URL_RE = re.compile(r"^https?://[^\s]+\Z", re.IGNORECASE)
 
 _DELIVERIES = ("inline", "attachment")
+# 删除被拦截的 400 文案里最多点名几处。超过就只列前 N 条 + 给真实总数：
+# 用户要改的地方可能有几十条，全列出来是把一屏糊满、反而看不出还剩多少。
+_NAME_LIMIT = 10
 # 合法 mime 形态：type/subtype，token 集按 RFC 9110 §5.6.2 的 tchar。
 # 不用 `[^/]+`：那会放过含 CR/LF 与引号的脏值，而 mime 要直接进 Content-Type 响应头。
 _MIME_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
@@ -282,8 +286,17 @@ async def list_assets(
         .offset(_offset(page)).limit(_PAGE_SIZE)
     )).scalars().all()
     quota_mb, _, _ = await _limits(session)
+    # 引用数按**当前页**的 id 批量查（一次查询，不是 per-id N+1）：
+    # 传全项目 id 会把 OR 条件撑到几百个 JSON_CONTAINS，白扫一遍全表。
+    counts = await ref_counts(session, project.id, [r.id for r in rows])
     return AssetList(
-        items=[AssetRead.model_validate(r, from_attributes=True) for r in rows],
+        items=[
+            AssetListItem(
+                **AssetRead.model_validate(r, from_attributes=True).model_dump(),
+                ref_count=counts.get(r.id, 0),
+            )
+            for r in rows
+        ],
         total=total,
         used_bytes=await project_quota_bytes(session, project.id),
         quota_bytes=quota_mb * 1024 * 1024,
@@ -519,9 +532,29 @@ async def delete_asset(
     asset_id: int,
     session: SessionDep,
 ):
-    """A 段：真删即可。**引用保护在任务 B1 补上** —— 那时
-    referencing_examples 才存在，在这里 import 它就是前向引用。"""
+    """有引用 → 400 且逐个点名（规格 §2-D10/D12、§9）。
+
+    **删除保护是硬保证**：有模板在引用就不给删。放行的后果不是"多一个孤儿
+    资源"，而是那个模板的运行时响应直接坏掉，而用户从「删了个资源」到
+    「某个接口返回坏图」之间没有任何线索可循。
+
+    判定读 `api_examples.asset_refs` 这个派生列（小 JSON 列 + JSON_CONTAINS），
+    **不扫 response_body**：后者是 MEDIUMTEXT，每行可达 16MB。
+
+    点名到「接口路径 · 响应名」粒度，用户照着就能找到要改的地方。
+    别的项目的模板即使引用了这个 id 也不拦（资源是项目级的），且绝不在
+    文案里出现别的项目的路径/名字 —— 那等于开了跨项目存在性探测口。
+    """
     row = await _get_or_404(session, project.id, asset_id)
+    hits = await referencing_examples(session, project.id, asset_id)
+    if hits:
+        listed = "、".join(f"{h['api_path']} · {h['name']}" for h in hits[:_NAME_LIMIT])
+        if len(hits) > _NAME_LIMIT:
+            listed += f" 等 {len(hits)} 处"
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"该资源正被响应引用：{listed}。先解除引用再删除资源。",
+        )
     await session.delete(row)
     await session.commit()
 
