@@ -19,6 +19,7 @@ example 后返回；同时记录请求日志。
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import random
 import re
@@ -30,6 +31,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from app.db import get_session
 from app.errors import AppError, ErrorCode
+from app.models.asset import Asset
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import (
     VALUE_MAX_BYTES,
@@ -41,6 +43,13 @@ from app.models.bank_variable import (
 from app.models.data_source import DataSource
 from app.models.api import Api
 from app.models.example import ApiExample
+from app.services.asset_response import parse_image_body, parse_redirect_body
+from app.services.asset_store import (
+    content_disposition,
+    decode_asset,
+    safe_asset_mime,
+    url_header_problem,
+)
 from app.services.log_writer import write_log
 from app.services.mock_router import (
     match_request,
@@ -53,6 +62,9 @@ from app.services.step_runner import (
     resolve_datasource,
     resolve_step_timeout_ms,
 )
+# 从定义处 import 而不是从 step_runner 转发过来：step_runner 只是它的消费者，
+# 从那里 import 会把「谁在用」错记成「谁定义它」。
+from app.utils.redact import redact_url
 from app.models.project import Project
 from sqlalchemy import select
 from app.template import (
@@ -727,8 +739,13 @@ async def mock_entry(
         "html": "text/html",
         "text": "text/plain",
     }
+    # ⚠️ `fmt` 提到 if **之外**无条件求值：下面 M18-b 的图片/资源分支要用它，
+    # 而那条分支在「用户显式写了 CT」时（本 if 被跳过）也会执行 —— 藏在 if 里的
+    # 赋值在那里根本没跑过，后面统一引用就是 NameError（500 逃逸）。
+    # image/asset 两个新格式不在派发表里，仍落到兜底 application/json；
+    # 那只是**占位**，真正发出去的 CT 由 M18-b 按嗅探结果覆盖。
+    fmt = (getattr(example, "response_format", None) or "").lower()
     if not any(k.lower() == "content-type" for k in final_headers):
-        fmt = (getattr(example, "response_format", None) or "").lower()
         final_headers["Content-Type"] = _RESP_FORMAT_TO_CT.get(
             fmt, "application/json"
         )
@@ -747,6 +764,23 @@ async def mock_entry(
     if not raw_body:
         # 空模板：跳过渲染，直接返回空串
         body_out = ""
+    elif fmt == "asset":
+        # asset 格式的 body 是**静态引用**，不是模板（规格 §2-D12）：v1 只认
+        # `asset:<数字>`，插值引用一律拒。所以这里**不渲染**。
+        #
+        # 为什么不是「渲染完再严格解析」：那样 `asset:${vars.bank.avatar_id}`
+        # 会在变量有值时渲染成合法引用并被放行 —— 而那个引用对
+        # `asset_refs` 派生列（删除保护用的同一套正则）是**不可见的**，
+        # 于是「删掉正在被引用的资源」这条防线被绕开，正是 D12 要关的洞。
+        # 不渲染则它必然以模板形态进解析层，拿到确定的那条文案。
+        #
+        # 顺带一条确定性收益：变量**未定义**时 `asset:${…}` 不再先炸成
+        # `template_render_failed`（那条消息会把用户引向「模板写错了」，
+        # 而真正的问题是「资源格式下不能用插值」）。
+        #
+        # image 格式**相反**：它的 body 就是模板（动态选图走内联那条路），
+        # 必须渲染，且 64KB 闸门要判在**渲染后**的文本上。
+        body_out = raw_body
     else:
         try:
             if is_json_mode:
@@ -945,6 +979,197 @@ async def mock_entry(
             headers=err_headers,
         )
 
+    # ---- M18-b：图片 / 资源响应（2026-09-30）----
+    #
+    # ⚠️ **插入点在后置步骤之后**：后置看到的必须是**文本形态**（`asset:12`
+    # 或 ≤64KB 的 base64），因为「后置不能改 body」是结构保证 —— body_out 在
+    # 后置之后只读。若把解码提到前面，body_out 会变成 bytes，
+    # `:response.body` 绑定的形态就变了，那条结构保证也不再成立。
+    #
+    # CT 优先级在此**反转**，且**只对 image/asset 两个新格式**：解码出的字节与
+    # 头必须一致，否则 nosniff 下浏览器只显示坏图。正文解析复用
+    # `services/asset_response`（规格 §6：运行时与预览端点共用同一份，
+    # 两处各写一遍是明令禁止的）。
+    #
+    # ⚠️ 四个变量必须**先无条件初始化**：Python 里 302 分支不会给 upload 分支
+    # 赋值，后面统一引用时就是 NameError（= 500 逃逸）。
+    asset_early: Response | None = None
+    asset_bytes: bytes | None = None
+    asset_headers: dict[str, str] = {}
+    asset_row: Asset | None = None
+    # 空 body 走文本路径（下面 decode 的两个分支都要求有内容可解）；image/asset
+    # 之外的格式**永远不进这个块**，存量响应的字节与头因此逐字不变。
+    asset_fmt_active = fmt in ("image", "asset") and bool(raw_body)
+    if asset_fmt_active:
+        try:
+            if fmt == "image":
+                ir = parse_image_body(body_out)
+                if ir.declared_mime and ir.declared_mime != ir.mime:
+                    # 只记 info：声明与字节不符是常见笔误，不该让用户 500
+                    logger.info(
+                        "图片声明 mime 与实际不符：example=%s declared=%s actual=%s",
+                        example.id, ir.declared_mime, ir.mime,
+                    )
+                asset_bytes = ir.data
+                asset_headers = {
+                    # CT 只用嗅探结果，永不用 declared_mime（理由见
+                    # asset_response 模块 docstring 第 1 条）
+                    "Content-Type": ir.mime,
+                    # 强制 nosniff：不加时浏览器可能纠正 CT，而纠正意味着
+                    # 声明与字节不一致 —— 那正是我们要消灭的情况
+                    "X-Content-Type-Options": "nosniff",
+                }
+            else:
+                ref = parse_redirect_body(body_out)
+                # 跨项目与「不存在」查不到同一个结果 → 同一句文案，不区分
+                # （区分就等于开一个跨项目存在性探测口）
+                asset_row = (await session.execute(
+                    select(Asset).where(
+                        Asset.id == ref.asset_id,
+                        Asset.project_id == project.id,
+                    )
+                )).scalar_one_or_none()
+                if asset_row is None:
+                    raise ValueError(
+                        f"引用的资源 #{ref.asset_id} 不存在或已被删除")
+                if asset_row.kind == "url":
+                    # ⚠️ 只 302，**绝不代抓**：服务端永不请求那个 URL。有 fetch
+                    # 就是 SSRF 原语（哪怕出网前校验过 scheme 也一样）。
+                    # 库里的 url 是脏值时**不许**进 Location：h11 的 field_value
+                    # 会 LocalProtocolError，而全仓只注册 AppError → 500 逃逸。
+                    #
+                    # ⚠️ 空白要**在这里**补：`url_header_problem` 判的是 C0+DEL，
+                    # 空白（0x20/0x09）在入库路径上由 `_URL_RE` 那一层拦（分层
+                    # 契约见该函数 docstring）。运行时**没有** `_URL_RE` 那一层，
+                    # 而 h11 的 field_value 是**放行**内部空格的（原样上线、
+                    # 连报错都没有）—— 只差这一条就会产出一个畸形 Location。
+                    # 合法 URL 不含裸空格（要空必须 percent-encode），所以拦它
+                    # 不误拒任何合法输入。
+                    if (url_header_problem(asset_row.url)
+                            or any(c.isspace() for c in (asset_row.url or ""))):
+                        raise ValueError("资源地址已损坏，无法跳转，请重新创建该资源")
+                    asset_early = Response(
+                        status_code=302,
+                        headers={
+                            # Location **原样**：脱敏了就跳不动，密钥只在日志侧遮。
+                            "Location": asset_row.url,
+                            # Content-Length 不手写：Starlette 对 302 + 空 body 会
+                            # 自己补 `content-length: 0`（实测）。手写的那一行是
+                            # 死代码，而死代码比缺代码更容易误导后人。
+                            # 诊断头与其它 mock 响应一致（「试一试」与排障要用）
+                            "X-Mock-Api-Id": str(result.api.id),
+                            "X-Mock-Example-Id": str(example.id),
+                            "X-Mock-Matched-Rule": result.matched_rule or "",
+                        },
+                    )
+                else:
+                    asset_bytes = decode_asset(asset_row.content_b64 or "")
+                    # mime 出库再净化一次：入库时是嗅探产物，但手工改库能塞进
+                    # 含 CR/LF 的脏值，而它要直接进 Content-Type。判的是**净化后**
+                    # 的值，下面的 image/ 判定与响应头必须是同一个来源。
+                    mime = safe_asset_mime(asset_row.mime)
+                    asset_headers = {
+                        "Content-Type": mime,
+                        "X-Content-Type-Options": "nosniff",
+                    }
+                    # ⚠️ 承重安全分支，`or not mime.startswith("image/")` 那一半
+                    # 别删：嗅探只读文件前 256 字节，空白填充的 `<script>` 会被
+                    # 判成 text/plain 而不进脚本类 denylist，所以任何非位图都
+                    # 必须强制下载 —— 即便 mime 判错，浏览器也只会下载不执行。
+                    # 删掉它不会有任何测试变红，故由
+                    # tests/test_mock_asset_response.py 单独钉住。
+                    if (asset_row.delivery == "attachment"
+                            or not mime.startswith("image/")):
+                        # ⚠️ 两个必须：
+                        #   1) 调 asset_store 的唯一出口，不要拼 f-string ——
+                        #      「保存时已净化过」只挡得住注入，挡不住非 ASCII：
+                        #      中文名会 500，重音符名会静默上裸高位字节。而这里
+                        #      是**免认证**端点，畸形头的影响面更大。
+                        #   2) 传字面量 "attachment"，**不透传 asset_row.delivery**
+                        #      —— 否则非位图可从「强制下载」退化成 inline。
+                        asset_headers["Content-Disposition"] = content_disposition(
+                            asset_row.filename, "attachment")
+        except ValueError as e:
+            # 解析层的全部失败都是 ValueError，全仓只注册 AppError
+            # （app/errors.py），ValueError 逃出去就是未捕获异常 = 500 逃逸。
+            #
+            # 对外文案是 `str(e)`：这些消息**全都是我们自己写的用户文案**
+            # （asset_response / asset_refs / asset_store 的规格 §9 逐字文案
+            # 与上面两处 raise），不含载荷、资源内容或内部路径。绝不能回显
+            # base64 或异常原文。跨项目与「不存在」共用同一条文案。
+            err_payload = {
+                "error": "invalid_asset_body",
+                "message": str(e),
+                "code": "invalid_asset_body",
+            }
+            # 日志体多带 api_id/example_id/detail，与前置/后置/渲染三条失败
+            # 出口同形（响应体脱敏、日志体可排障）。少了它，这次请求在调用日志里
+            # 就只剩一句「500」，没有任何可定位信息。
+            log_payload = dict(err_payload)
+            log_payload["api_id"] = result.api.id
+            log_payload["example_id"] = example.id
+            log_payload["detail"] = str(e)
+            err_headers = {"Content-Type": "application/json"}
+            await write_log(
+                session,
+                project_id=project.id,
+                api_id=result.api.id,
+                api_name=result.api.name or result.api.path,
+                example_id=example.id,
+                example_name=example.name,
+                request_method=request.method,
+                request_path=str(request.url.path),
+                request_headers=headers,
+                request_query=query,
+                request_body=body_text,
+                response_status=500,
+                response_headers=err_headers,
+                response_body=json.dumps(log_payload, ensure_ascii=False),
+                latency_ms=elapsed,
+                client_ip=_client_ip(request),
+                matched_rule="invalid_asset_body",
+                delay_ms=delay_ms,
+                steps_detail=steps_detail,
+            )
+            return Response(
+                status_code=500,
+                content=json.dumps(err_payload, ensure_ascii=False),
+                headers=err_headers,
+            )
+
+    # ---- 日志体：图片/资源不存 base64 全文（免认证端点会把日志表灌爆）----
+    # 只存「它是什么」：CT · 字节数 · sha256 前 8 位 —— 排障要能确认
+    # 「发出去的是不是同一张图」，而 64KB×N 的正文只会撑爆 MEDIUMTEXT。
+    #
+    # ⚠️ 这一段**必须在 try 之外**：脱敏/摘要属于「写日志」这一步，把它塞进
+    # 解析的 try 里，一次日志侧的异常就会被报成 `invalid_asset_body` ——
+    # 归因错了，排查方向也错了（资源本身是好的）。
+    log_body = body_out
+    log_headers = final_headers
+    log_status = example.status_code
+    if asset_fmt_active:
+        # 不变式：`asset_early is None` ⟹ `asset_bytes` 已赋值（上面两个分支
+        # 各自只走一条，且失败都 raise 了）。下面写 `or b""` 不是兜底「脏数据」，
+        # 而是**万一将来加了第三个分支忘了赋值**，也只发出空字节而不是
+        # `len(None)` TypeError 逃逸成 500。
+        data = asset_bytes or b""
+        if asset_early is not None:
+            # 302：状态码与 Location 都记**脱敏后**的（Location 是响应头，
+            # 原样落库就把 CDN 密钥写进日志表了）
+            safe_url = redact_url(asset_row.url)
+            log_status = 302
+            log_body = f"302 → {safe_url}"
+            log_headers = _merge_asset_headers(final_headers,
+                                               {"Location": safe_url})
+        else:
+            log_body = (
+                f"{asset_headers['Content-Type']} · {len(data)}B · "
+                f"sha256:{hashlib.sha256(data).hexdigest()[:8]}"
+            )
+            # 记**真正发出去**的头（不是 final_headers 里那个 application/json
+            # 占位），否则日志里的 CT 与调用方看到的对不上
+            log_headers = _merge_asset_headers(final_headers, asset_headers)
+
     await write_log(
         session,
         project_id=project.id,
@@ -957,15 +1182,36 @@ async def mock_entry(
         request_headers=headers,
         request_query=query,
         request_body=body_text,
-        response_status=example.status_code,
-        response_headers=final_headers,
-        response_body=body_out,
+        response_status=log_status,
+        response_headers=log_headers,
+        response_body=log_body,
         latency_ms=elapsed,
         client_ip=_client_ip(request),
         matched_rule=result.matched_rule,
         delay_ms=delay_ms,
         steps_detail=steps_detail,
     )
+
+    if asset_fmt_active:
+        if asset_early is not None:
+            return asset_early
+        # 两个分支（image / asset-upload）都赋过 asset_bytes，走到这必是字节形态。
+        # **不做「万一为 None 就回落文本路径」的兜底**：那会把 `asset:12` 原文按
+        # application/json 发出去，用户看到一段神秘文本而不是图/文件 ——
+        # 静默错内容比空内容更难查。空字节也比它好认（理由同上面的 `data`）。
+        # REQ-021：试一试跳转与排查用（调用方无感知的附加头）
+        debug_headers = {
+            "X-Mock-Api-Id": str(result.api.id),
+            "X-Mock-Example-Id": str(example.id),
+            "X-Mock-Matched-Rule": result.matched_rule or "",
+        }
+        return Response(
+            status_code=example.status_code,
+            content=asset_bytes or b"",
+            # asset_headers 在后：CT 优先级只对这两个新格式反转（见 M18-b）
+            headers=_merge_asset_headers(final_headers, debug_headers,
+                                         asset_headers),
+        )
 
     return Response(
         status_code=example.status_code,
@@ -978,6 +1224,29 @@ async def mock_entry(
             "X-Mock-Matched-Rule": result.matched_rule or "",
         },
     )
+
+
+def _merge_asset_headers(*layers: dict[str, str]) -> dict[str, str]:
+    """按层覆盖响应头，**键的大小写不敏感**（后面的层赢）。
+
+    为什么不能直接 `{**final_headers, **asset_headers}`：字典按 key 精确匹配，
+    用户写小写 `content-type`（本仓明确支持大小写不敏感的显式 CT，见
+    tests/test_mock_response_format.py::test_response_format_header_key_case_insensitive）时，
+    `content-type` 与 `Content-Type` 会**同时**留在响应里 → 两个 Content-Type 头，
+    浏览器/代理取哪个是未定义行为，nosniff 下取错就是坏图。实测过这条形态：
+    修复前响应头是 `[('content-type','text/plain'), ('Content-Type','image/png')]`。
+
+    只对**后层自己带来的键**去重：用户设的别的头（X-* 等）一律保留。
+    `Content-Disposition` 也不例外 —— 非位图资源一定会带它（承重安全分支），
+    于是用户填的 inline 会被强制 attachment 覆盖，这正是要的行为。
+    """
+    out: dict[str, str] = {}
+    for layer in layers:
+        incoming = {k.lower() for k in layer}
+        for old in [k for k in out if k.lower() in incoming]:
+            del out[old]
+        out.update(layer)
+    return out
 
 
 def _pick_content_type(headers: dict[str, str]) -> str:

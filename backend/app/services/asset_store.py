@@ -3,6 +3,19 @@
 纯函数为主，只有 project_quota_bytes 需要 session。校验顺序即纵深防御
 的顺序，**不得调换**：先大小（最便宜的拒绝）→ 再类型嗅探（最贵的解析）
 → 再文件名净化（防响应头注入）→ 最后配额。
+
+## 两个「出库再净化」的出口也在这里（`safe_asset_mime` / `url_header_problem`）
+
+`mime` 与 `url` 是**从库里读出来、直接进响应头**的两个字段（预览端点的
+Content-Type、mock 端点的 Location）。入库路径上它们必然干净（mime 来自
+嗅探、url 过 `_URL_RE` + `_ascii_url`），但那一层只保证「写入时」——
+手工改库、迁移脚本写错、将来的导入功能都能塞进别的东西进来。
+
+为什么必须是**这一份**而不是各写一遍：`asset_refs` 的模块 docstring 已经
+把「同一规则散落多处必然分叉」写成过教训，而这里的分叉代价是
+**未捕获异常 = 500**（全仓只注册 `AppError`，`ValueError` 逃出去没人接），
+且 mock 端点是**免认证公开**的。两个出口（管理端预览 / 公开端点下发）
+判的是同一批字段，口径必须一致。
 """
 
 from __future__ import annotations
@@ -31,6 +44,9 @@ _NON_PRINTABLE_RE = re.compile(r"[^\x20-\x7e]+")
 _ATTR_SAFE = "!#$&+^`_|~"
 # Content-Disposition 的 disposition-type 白名单
 _DELIVERY_TYPES = ("attachment", "inline")
+# 合法 mime 形态：type/subtype，token 集按 RFC 9110 §5.6.2 的 tchar。
+# 不用 `[^/]+`：那会放过含 CR/LF 与引号的脏值，而 mime 要直接进 Content-Type。
+MIME_TOKEN_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
 
 DEFAULT_QUOTA_MB = 200
 DEFAULT_MAX_FILE_MB = 10
@@ -116,6 +132,56 @@ def content_disposition(filename: str | None, delivery: str = "attachment") -> s
         f'{delivery}; filename="{ascii_fallback_filename(name)}"; '
         f"filename*=UTF-8''{ext_value}"
     )
+
+
+def safe_asset_mime(raw: str | None) -> str:
+    """库里的 mime 能不能安全进 Content-Type 头。不能就**降级**，不抛。
+
+    **降级而不是抛**：判不出来时给 `application/octet-stream`，浏览器就只会
+    下载而不渲染，这正是安全侧想要的后果；抛错会把一条「数据坏了」升级成
+    「请求失败」—— 而这张图在库里明明是能看的。
+
+    与 `content_disposition` 同属「响应头拼装的唯一出口」：任何要把
+    `Asset.mime` 写进响应头的地方都必须走它，否则脏值（含 CR/LF）就是
+    响应头注入面 + h11 `field_value` 报错 = 500 逃逸。
+    """
+    mime = (raw or "").strip()
+    if not MIME_TOKEN_RE.match(mime):
+        return "application/octet-stream"
+    return mime
+
+
+def url_header_problem(url: str | None) -> str | None:
+    """URL 能否**原样**放进响应头（`Location`）。不能就返回原因码。
+
+    判据是「h11 的 `field_value` 正则不容的字符集」**加上** h11 会静默放行的那批
+    （h11 的正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?`：只排 `\\x00` 与
+    `\\s`，`\\x01`/`\\x1b`/`\\x7f` 一律放行且**不报错**，实测 h11 0.16）。
+    不报错的畸形头比报错更危险 ——「跑起来没 500」不构成「它安全」，所以比 h11
+    更严是对的。
+
+    ⚠️ **本函数不含空白（0x20 / 0x09）**：那一条是**入库路径**上 `_URL_RE`
+    的职责（`[^\\s]+`），两层合起来才无缝。任务 5 已把「我们拦的集合恰为
+    C0 + DEL」钉成显式断言（tests/test_assets_api.py），所以不要在这里
+    把空白也加进来 —— 会打破那条分层契约。
+    **没有 `_URL_RE` 那一层的调用方（mock 端点的 302）必须自己补空白判定**，
+    否则脏 URL 里的空格会被 h11 放行、直接产出一个畸形头值。
+
+    返回 `"non_ascii"` / `"control"` / `"empty"` 而不是抛异常：调用方要按自己的
+    场景映射文案（管理端 400 带「请用浏览器地址栏复制」，公开端点 500 脱敏），
+    判定与文案分开才不会分叉。判定顺序固定：先非 ASCII 后控制字符 ——
+    非 ASCII 的检查是 O(1) 的 `isascii()`，且一条 URL 同时坏两样时报哪一个
+    是**确定的**（不确定会让测试按运行顺序飘）。
+    """
+    if not url:
+        return "empty"
+    if not url.isascii():
+        return "non_ascii"
+    for ch in url:
+        # C0 全集（0x00-0x1f）+ DEL(0x7f)
+        if ord(ch) < 0x20 or ord(ch) == 0x7F:
+            return "control"
+    return None
 
 
 def sanitize_asset_name(raw: str | None) -> str:

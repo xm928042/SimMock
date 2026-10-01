@@ -50,8 +50,10 @@ from app.services.asset_store import (
     describe_upload,
     encode_asset,
     project_quota_bytes,
+    safe_asset_mime,
     sanitize_asset_name,
     sanitize_filename,
+    url_header_problem,
 )
 from app.services.system_settings import get_int_setting
 
@@ -95,9 +97,8 @@ _NAME_LIMIT = 10
 # 用户手输 200 字路径 + 100 字模板名是能发生的，所以必须截，不能指望
 # 「正常情况下名字都很短」。截断后仍保留足够定位的前缀。
 _LABEL_CHARS = 60
-# 合法 mime 形态：type/subtype，token 集按 RFC 9110 §5.6.2 的 tchar。
-# 不用 `[^/]+`：那会放过含 CR/LF 与引号的脏值，而 mime 要直接进 Content-Type 响应头。
-_MIME_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
+# 合法 mime 形态的判定已下沉到 asset_store.MIME_TOKEN_RE（见 _safe_mime）。
+# 本模块不再留一份正则：两处各写一遍必然分叉，而分叉的代价是 500 逃逸。
 _PAGE_SIZE = 20
 # 分页上界与 offset 兜底，见 _offset 的注释。两道防线互不依赖。
 _MAX_PAGE = 1_000_000
@@ -130,18 +131,16 @@ def _size_reject_message(filename: str, size: int | None, max_mb: int) -> str | 
 def _safe_mime(raw: str | None) -> str:
     """库里的 mime 能不能安全进 Content-Type 头。不能就**降级**，不抛。
 
+    **判定已下沉到 `asset_store.safe_asset_mime`**（本函数只做转发）：
+    B3 的 mock 端点（**免认证公开**）也要把 `Asset.mime` 写进 Content-Type，
+    两处判同一批字段，规则必须只有一份 —— 分叉的代价是其中一处漏掉 CRLF 判定，
+    而那一处的后果是 h11 报错 = 未捕获异常 = 500 逃逸。
+
     入库路径上 mime 一定是 sniff_mime 的产物（永远是干净的），但那一层保证的是
     「上传时」——手工改库、迁移脚本写错、未来的导入功能都能塞进别的东西进来。
     Content-Type 是响应头，CRLF 与引号落在里面就是注入面，所以出库再卡一次。
-
-    **降级而不是抛**：mime 判不出来时给 octet-stream，浏览器就只会下载而不渲染，
-    这正是安全侧想要的后果。抛错反而把一条「数据坏了」升级成「请求失败」——
-    而这张图在库里明明是能看的，没必要连字节都不给。
     """
-    mime = (raw or "").strip()
-    if not _MIME_RE.match(mime):
-        return "application/octet-stream"
-    return mime
+    return safe_asset_mime(raw)
 
 
 def _ascii_url(url: str) -> str:
@@ -163,9 +162,14 @@ def _ascii_url(url: str) -> str:
 
     最后一行最阴：它不报错，所以「跑起来没 500」不构成「它安全」。
     实测 `field_value` 的正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?` ——
-    只排 `\x00` 与 `\s`，`\x01`/`\x1b`/`\x7f` 一律放行。故本函数按
+    只排 `\x00` 与 `\s`，`\x01`/`\x1b`/`\x7f` 一律放行。故判定按
     **C0 全集 + DEL** 拦，而不是照抄 h11 的集合：宁可多拦那些 h11 不报的，
     也不能让畸形头有机会上响应线。
+
+    **判定本身已下沉到 `asset_store.url_header_problem`**（本函数只做
+    「原因码 → 本端点的 400 文案」的映射）：B3 的 mock 端点也会把 URL 塞进
+    `Location`，那里判的是同一批字段，只是文案口径不同（公开端点不能回显
+    库里那行地址）。规则一份、映射两处。
 
     为什么**拒绝**而不是自动 percent-encode：URL 型资源的信息量就是「这个地址」，
     自动改写用户给的地址会让「库里存的」与「用户看到的」不一致 —— 而 302 的
@@ -175,19 +179,23 @@ def _ascii_url(url: str) -> str:
     scheme 与 host 必须原样保留 —— IDN 主机名要保留 `xn--` punycode 形态，
     对它做 percent-encode 会得到一个解析不了的 host。）
     """
-    if not url.isascii():
+    problem = url_header_problem(url)
+    if problem == "non_ascii":
         raise AppError(
             ErrorCode.BAD_REQUEST,
             "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址"
             "（如 %E4%BD%A0%E5%A5%BD）",
         )
-    for ch in url:
-        # C0 全集（0x00-0x1f，含 DEL 之外的空白） + DEL(0x7f)
-        if ord(ch) < 0x20 or ord(ch) == 0x7F:
-            raise AppError(
-                ErrorCode.BAD_REQUEST,
-                "网址不能含控制字符或空格，请检查是否粘贴完整",
-            )
+    if problem == "control":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "网址不能含控制字符或空格，请检查是否粘贴完整",
+        )
+    if problem == "empty":
+        # 形状正则 `_URL_RE` 已挡住空串。走到这里是「判定被改窄了」的显式信号，
+        # 静默放行会把空 Location 发上响应线（h11 允许空 Location，但浏览器
+        # 会跳到当前 URL —— 用户看到的是「刷新了一下」，最难查的那种现象）。
+        raise AppError(ErrorCode.BAD_REQUEST, "网址不能为空")
     return url
 
 
