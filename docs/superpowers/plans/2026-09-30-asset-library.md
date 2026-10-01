@@ -1805,13 +1805,24 @@ from app.models.project import Project
 from app.schemas.asset import AssetList, AssetRead, AssetUpdate, AssetUrlCreate
 from app.services.asset_store import (
     DEFAULT_BATCH_FILES, DEFAULT_MAX_FILE_MB, DEFAULT_QUOTA_MB,
-    check_batch_size, check_quota, check_single_file_limit, decode_asset,
-    describe_upload, encode_asset, project_quota_bytes,
+    check_batch_size, check_quota, check_single_file_limit, content_disposition,
+    decode_asset, describe_upload, encode_asset, project_quota_bytes,
     sanitize_asset_name, sanitize_filename,
 )
 from app.services.system_settings import get_int_setting
 
 router = APIRouter()
+
+# ---- Content-Disposition 的唯一出口 ----
+# ⚠️ **绝不要自己拼这个头**。它有两种失效模式，f-string 只能挡住第一种：
+#   1. `头像.png` → Starlette/h11 走 latin-1 编码 → UnicodeEncodeError → **500**
+#   2. `Ünïcode.png` → latin-1 **编码成功**，裸高位字节 \xdc\xef 直接**上响应线**
+#      → 畸形头，**连报错都没有**
+# 所以解不是「别抛异常」，而是**整个头值恒为纯 ASCII**：
+#   content_disposition(filename, delivery) 内部输出
+#   `attachment; filename="<ascii fallback>"; filename*=UTF-8''<percent-encoded>`
+# 并对 delivery 走白名单（它来自 DB Column(String(10))，脏值是第二个注入面）。
+# 扩展名保留在 fallback 末尾，OS 的应用关联才认得。
 
 # **本地定义，不从 app.deps import ProjectDep** —— 照 routers/bank.py:70-71
 # 的既有写法：bank.py 就是这么定义的，deps.py 只导出 require_member 本体。
@@ -2041,7 +2052,7 @@ async def raw_asset(
     # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
     if row.delivery == "attachment" or not row.mime.startswith("image/"):
         headers["Content-Disposition"] = (
-            f'attachment; filename="{row.filename}"'
+            content_disposition(row.filename, row.delivery)
         )
     return FastAPIResponse(content=data, headers=headers)
 
@@ -3065,7 +3076,8 @@ async def test_asset_attachment_sets_disposition(client, mock_example_factory):
     ex = await mock_example_factory(response_format="asset",
                                     response_body=f"asset:{a['id']}")
     r = await client.get(ex["mock_url"])
-    assert 'attachment; filename="' in r.headers.get("content-disposition", "")
+    cd = r.headers.get("content-disposition", "")
+    assert "attachment" in cd and "filename=" in cd
 
 
 async def test_asset_url_302_location_verbatim(client, mock_example_factory):
@@ -3192,9 +3204,12 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
                     }
                     if (asset_row.delivery == "attachment"
                             or not asset_row.mime.startswith("image/")):
-                        # filename 已在保存时净化过（无引号/CRLF），此处直接拼
-                        asset_headers["Content-Disposition"] = (
-                            f'attachment; filename="{asset_row.filename}"')
+                        # ⚠️ 必须调 asset_store 的唯一出口，不要拼 f-string：
+                        #   「保存时已净化过」只挡住了注入，挡不住非 ASCII ——
+                        #   中文名会 500，重音符名会静默上裸高位字节。
+                        #   且这里是**免认证**的 mock 端点，畸形头影响面更大。
+                        asset_headers["Content-Disposition"] = content_disposition(
+                            asset_row.filename, asset_row.delivery)
         except ValueError as e:   # 解析层的全部失败都是 ValueError
             # 对外脱敏：只说"响应配置有问题"，不回显 base64/资源内容
             err_body = json.dumps(
@@ -3268,7 +3283,7 @@ from app.models.asset import Asset
 from app.services.asset_response import (
     ImageResponse, parse_image_body, parse_redirect_body,
 )
-from app.services.asset_store import decode_asset
+from app.services.asset_store import content_disposition, decode_asset
 from app.services.step_runner import redact_url
 ```
 
@@ -3584,7 +3599,7 @@ async def example_image(
     # 强制 attachment**：即便 mime 判错，浏览器也只会下载而不会执行。
     # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
     if row.delivery == "attachment" or not row.mime.startswith("image/"):
-            headers["Content-Disposition"] = f'attachment; filename="{row.filename}"'
+            headers["Content-Disposition"] = content_disposition(row.filename, row.delivery)
         return FastAPIResponse(content=data, headers=headers)
     raise AppError(ErrorCode.BAD_REQUEST, "该响应不是图片格式")
 ```
