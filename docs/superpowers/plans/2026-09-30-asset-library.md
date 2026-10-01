@@ -1927,7 +1927,11 @@ async def upload_assets(
         pending.append((asset_name, name, mime, len(raw), b64, *(size or (None, None))))
 
     try:
-        check_quota(session, project.id, incoming, quota_mb)
+        # ⚠️ **必须 await**：`check_quota` 是 async。漏掉 await 时它返回一个
+        # 协程对象，`try/except ValueError` 永远不会捕获它内部的抛出 ——
+        # 配额闸门**静默失效**（只留一条 RuntimeWarning），超限照样入库。
+        # 而且这不是类型错能挡住的：不 await 也能「通过」，最容易蒙混过关。
+        await check_quota(session, project.id, incoming, quota_mb)
     except ValueError as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
