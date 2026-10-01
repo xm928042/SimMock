@@ -76,34 +76,107 @@ UserDep = Annotated[User, Depends(get_current_user)]
 # 并对 delivery 走白名单（它来自 DB Column(String(10))，脏值是第二个注入面）。
 # 扩展名保留在 fallback 末尾，OS 的应用关联才认得。
 
-# 只收 http/https。用 \Z 不用 $：Python 的 `$` 会在**末尾换行之前**匹配，
-# 于是 "http://x/a\n" 能通过 —— 存进库、运行时又被原样搬进 Location 头。
-_URL_RE = re.compile(r"^https?://\S+\Z", re.IGNORECASE)
+# 只收 http/https。
+#
+# 用 \Z 不用 $：Python 的 `$` 会在**末尾换行之前**匹配，于是 "http://x/a\n"
+# 能通过 —— 而 CRLF 随后会被 B3 原样搬进 Location 头。
+_URL_RE = re.compile(r"^https?://[^\s]+\Z", re.IGNORECASE)
 
 _DELIVERIES = ("inline", "attachment")
 # 合法 mime 形态：type/subtype，token 集按 RFC 9110 §5.6.2 的 tchar。
 # 不用 `[^/]+`：那会放过含 CR/LF 与引号的脏值，而 mime 要直接进 Content-Type 响应头。
 _MIME_RE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
 _PAGE_SIZE = 20
+# 分页上界与 offset 兜底，见 _offset 的注释。两道防线互不依赖。
+_MAX_PAGE = 1_000_000
+_MAX_OFFSET = 20_000_000
 # LIKE 的转义符：keyword 直接进 LIKE 时 % 与 _ 是通配符，
 # 搜 "%" 会把整个项目列出来（且用户以为搜的是字面量）。
 # 少写这一个 escape 就是「搜索结果凭空多出一堆不相干资源」。
 _LIKE_ESCAPE = "\\"
 
 
+def _size_reject_message(filename: str, size: int | None, max_mb: int) -> str | None:
+    """单文件超限文案；未超限（含 size 未知）返回 None。
+
+    抽成纯函数是为了能直接单测「按 .size 提前拒」这条路径 —— 它在端到端
+    用例里与「读后复判」观察到的结果完全一样（同为 400 + 同一条文案），
+    端到端根本区分不出到底是哪一层拒的。
+
+    读前/读后**两道都要有**：
+    - 读前（按 `UploadFile.size`）：省内存。`asset_batch_files` 上限 50 ×
+      `asset_max_file_mb` 上限 11MB = 550MB 原始字节，不提前拒就是 550MB
+      先全进内存（base64 再膨胀到 ~733MB）才轮到大小闸门说话。
+    - 读后（按实际长度）：`.size` 是解析器的账，理论上可与实际字节数不符，
+      而 size_bytes / 配额 / base64 三处都按**实际长度**记账 —— 取严的一边。
+    """
+    if size is None or size <= max_mb * 1024 * 1024:
+        return None
+    return f"{filename} 为 {size / 1024 / 1024:.1f}MB，超过单文件上限 {max_mb}MB"
+
+
 def _safe_mime(raw: str | None) -> str:
-    """校验库里的 mime 能安全进 Content-Type 头。脏值抛 ValueError。
+    """库里的 mime 能不能安全进 Content-Type 头。不能就**降级**，不抛。
 
     入库路径上 mime 一定是 sniff_mime 的产物（永远是干净的），但那一层保证的是
-    「上传时」——手工改库、迁移脚本写错、未来的导入功能都能塞进别的东西。
+    「上传时」——手工改库、迁移脚本写错、未来的导入功能都能塞进别的东西进来。
     Content-Type 是响应头，CRLF 与引号落在里面就是注入面，所以出库再卡一次。
-    缺省给 octet-stream 而不是拒绝：mime 判不出来时宁可让浏览器下载，
-    也不要把内容当可执行类型渲染。
+
+    **降级而不是抛**：mime 判不出来时给 octet-stream，浏览器就只会下载而不渲染，
+    这正是安全侧想要的后果。抛错反而把一条「数据坏了」升级成「请求失败」——
+    而这张图在库里明明是能看的，没必要连字节都不给。
     """
     mime = (raw or "").strip()
     if not _MIME_RE.match(mime):
         return "application/octet-stream"
     return mime
+
+
+def _ascii_url(url: str) -> str:
+    """URL 必须是**纯 ASCII**：B3 会把它原样搬进 302 的 `Location` 头。
+
+    非 ASCII URL 会在那一行炸掉，**而 mock 端点是免认证公开的**：
+    - CJK/emoji（>U+00FF）：Starlette 的 MutableHeaders 用 latin-1 编码
+      → UnicodeEncodeError → 500
+    - 拉丁 1 区间（Ü/ï/é，如 `http://x/Ünï.png`）：Starlette 静默通过，
+      到 h11 的 `bytesify`（做 ascii 编码）才炸 → 同样是 500
+
+    这与 `asset_store.content_disposition` 花 14 行论证的是**同一个坑**，
+    只不过那边的主语是文件名、这边是 URL。同一个坑只在一处设防等于没设。
+
+    为什么**拒绝**而不是自动 percent-encode：URL 型资源的信息量就是「这个地址」，
+    自动改写用户给的地址会让「库里存的」与「用户看到的」不一致 —— 而 302 的
+    Location 是要给人看的（用户点开资源要能对上自己填的东西）。让用户在
+    浏览器地址栏复制（浏览器会自动 percent-encode）比服务端悄悄改写更诚实。
+    """
+    if url.isascii():
+        return url
+    raise AppError(
+        ErrorCode.BAD_REQUEST,
+        "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址"
+        "（如 %E4%BD%A0%E5%A5%BD）",
+    )
+
+
+def _offset(page: int) -> int:
+    """算分页 offset。**必须在进 SQL 之前收敛到 MySQL 吃得下的范围。**
+
+    SQLAlchemy 把 offset 当 Python int 直接插进 SQL 文本，MySQL 的 LIMIT
+    offset 只认 BIGINT（有符号，上限 9223372036854775807）。越界时它不是
+    「返回空集」而是 **1064 语法错** —— 因为 offset 已经变成一个 20 位的数字
+    字面量，MySQL 解析 LIMIT 时报 "You have an error in your SQL syntax"。
+
+    那个异常是 ProgrammingError，**不在** IntegrityError 里，所以任何
+    `except IntegrityError` 都接不住 → 落到全局兜底 → 500。而触发它只需要
+    一个 query 参数：`?page=4611686018427387903`，任何项目成员都能打，
+    无需特殊权限。这是一条货真价实的 500 出口。
+
+    上界取 100 万页 = 2000 万行偏移，远超任何真实项目的资源数（配额本身
+    就把项目钉在几百 MB 内），而离 BIGINT 上限有 11 个数量级的余量。
+    同时在 Python 侧再 min 一次：Query 的 le 是给 API 用的，这一层是给
+    「将来有人去掉 le 或新增端点忘了」留的兜底 —— 两道都不依赖对方。
+    """
+    return min((page - 1) * _PAGE_SIZE, _MAX_OFFSET)
 
 
 def _like_pattern(keyword: str) -> str:
@@ -166,13 +239,13 @@ async def _get_or_404(session: AsyncSession, project_id: int, asset_id: int) -> 
 async def list_assets(
     project: ProjectDep,
     session: SessionDep,
-    page: int = Query(1, ge=1, description="页码，从 1 开始"),
+    page: int = Query(1, ge=1, le=_MAX_PAGE, description="页码，从 1 开始"),
     keyword: str | None = Query(None, description="按资源名模糊搜索"),
 ):
     """列表：默认 20 条/页。缩略图不生成，字节走预览端点（规格 §3.1）。
 
     `page` 用 ge=1 而不是 `max(page-1, 0)`：后者让 page=0 / page=-999 静默
-    返回第一页，是「答非所问」而不是报错。
+    返回第一页，是「答非所问」而不是报错。上界 le=_MAX_PAGE 见 _offset 的注释。
     """
     where = [Asset.project_id == project.id]
     if keyword and keyword.strip():
@@ -182,7 +255,7 @@ async def list_assets(
     rows = (await session.execute(
         select(Asset).where(*where)
         .order_by(Asset.created_at.desc(), Asset.id.desc())
-        .offset((page - 1) * _PAGE_SIZE).limit(_PAGE_SIZE)
+        .offset(_offset(page)).limit(_PAGE_SIZE)
     )).scalars().all()
     quota_mb, _, _ = await _limits(session)
     return AssetList(
@@ -228,12 +301,25 @@ async def upload_assets(
     #
     # ⚠️ 局部变量**不能叫 name**：它会遮蔽同名 Form 字段，导致显式资源名在第一轮
     #   就被净化后的文件名覆盖 —— 客户端指定的资源名被静默忽略。
+    #
+    # ⚠️ size 闸门**先按 f.size 判、读进内存后再按实际长度判一次**。
+    # UploadFile 有解析期就知道的 .size，在 `await f.read()` 之前就能拒：
+    # 不这么做的话，「单请求 50 个文件 × 11MB」= 550MB 原始字节全部读进
+    # 进程内存才轮到 check_single_file_limit 说话（base64 再膨胀到 ~733MB）。
+    # 读后复判不是冗余：.size 是解析器的账，理论上可与实际字节数不符，
+    # 而 size_bytes / 配额 / base64 三处都按**实际长度**记账。取严的一边。
     pending: list[tuple[str, str, str, int, str, int | None, int | None]] = []
     incoming = 0
+    seen_names: dict[str, str] = {}   # 归一化后的资源名 -> 第一个占用它的文件名
     for f in files:
-        raw = await f.read()
         try:
             safe_filename = sanitize_filename(f.filename)
+            # 读之前先按 .size 拒（M5）：见下方注释。size 为 None 时跳过，
+            # 由读之后的实际长度兜底。
+            too_big = _size_reject_message(safe_filename, f.size, max_file_mb)
+            if too_big:
+                raise ValueError(too_big)
+            raw = await f.read()
             check_single_file_limit(safe_filename, len(raw), max_file_mb)
             b64 = encode_asset(raw)               # 内含脚本类拒绝
             mime, dims = describe_upload(raw)
@@ -242,6 +328,17 @@ async def upload_assets(
             )
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        # 批内撞名单独判：它与「跨请求的真重复」是两回事，必须给不同文案。
+        # `logo.png` 与 `logo.jpg` 归一化后都是 `logo` —— 拖两个同名不同扩展名的
+        # 文件进上传框是日常操作，让它整批 409「资源名已存在」既是误导（库里
+        # 之前什么都没有）又是死路（multipart 端点没有改名入口）。
+        if asset_name in seen_names:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"{safe_filename} 与 {seen_names[asset_name]} 归一化后得到同一个"
+                f"资源名「{asset_name}」，请一次只上传其中一个，或用 name 字段指定不同名字",
+            )
+        seen_names[asset_name] = safe_filename
         incoming += len(raw)
         pending.append(
             (asset_name, safe_filename, mime, len(raw), b64, *(dims or (None, None)))
@@ -286,12 +383,19 @@ async def create_url_asset(
     project: ProjectWriteDep,
     body: AssetUrlCreate,
     session: SessionDep,
+    user: UserDep,
 ) -> AssetRead:
     """URL 型：只存地址。scheme 只允许 http/https（拒 file/javascript/data/gopher）。
 
-    **不代抓** ⇒ 没有 SSRF 面 ⇒ 私网/环回地址允许存（规格 §10.1-8）；也正因如此
-    本端点不做任何出站探测，CRLF / 空白这类会被后续 302 原样搬进 `Location`
-    头的东西必须在这里挡掉。
+    **不代抓** ⇒ 没有 SSRF 面 ⇒ 私网/环回地址允许存（规格 §10.1-8）。也正因如此
+    本端点不做任何出站探测，URL 会在 B3 被**原样**搬进 302 的 `Location` 头，
+    所以凡是搬不进 HTTP 头的东西必须在这里挡掉：
+    - CRLF / 空白：`_URL_RE` 用 `\\Z` 而非 `$`（`$` 会在末尾换行前匹配）
+    - 非 ASCII：见下面的 `_ascii_url`
+
+    ⚠️ 「不代抓」不等于「无风险」：规格把 URL 型定位成「平台域名能当钓鱼跳板」，
+    其风险边界**正是「只有项目成员能创建这种资源」**。所以 `created_by` 必须记
+    （M3：这里原先漏了，审计线索恰好断在这一类资源上）。
     """
     url = body.url.strip()
     if not _URL_RE.match(url):
@@ -300,6 +404,7 @@ async def create_url_asset(
             "网址需以 http:// 或 https:// 开头，且不能含空格或换行"
             "（不接受 file/javascript/data 等协议）",
         )
+    url = _ascii_url(url)
     try:
         name = sanitize_asset_name(body.name)
     except ValueError as e:
@@ -314,6 +419,8 @@ async def create_url_asset(
         # 否则长 URL 会撞 DataError → 500（MySQL 严格模式）。
         filename=url[:255],
         size_bytes=0, url=url, delivery="inline",
+        # 见 docstring：URL 型是钓鱼跳板面，创建者就是这条防线本身
+        created_by=user.id,
     )
     session.add(row)
     try:
@@ -357,9 +464,13 @@ async def update_asset(
         # URL 型豁免：它不存字节，`/raw` 只回一个 JSON 指针，delivery 在
         # 「服务端回字节」的路径上根本没人读 —— 守卫的前提对它不成立，
         # 硬拦只会让用户在资源库页改不动一个纯外链资源的开关。
+        #
+        # 判 `row.kind != "url"` 而不是 `== "upload"`：与 /raw 的字节分支用同一套
+        # 谓词（M2）。白名单式（== upload）遇到第三种 kind 时会**放行**，
+        # 黑名单式（!= url）则是**拦下** —— 守卫要的是 fail-closed。
         if (body.delivery == "inline"
-                and row.kind == "upload"
-                and not row.mime.startswith("image/")):
+                and row.kind != "url"
+                and not _safe_mime(row.mime).startswith("image/")):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"非图片资源（{row.mime}）只能用下载方式展示",
@@ -417,11 +528,16 @@ async def raw_asset(
         raise AppError(
             ErrorCode.BAD_REQUEST, "资源内容已损坏，无法预览，请重新上传"
         ) from e
-    # mime 同样来自库，可能是被手工改坏的脏值。CT 与 Content-Disposition 都要过
-    # 净化：CRLF 落在响应头里就是注入面（第二道防线，第一道是入库时的嗅探+净化）。
+    # mime / filename 同样来自库，可能是被手工改坏的脏值。两者都要直接进响应头，
+    # 所以出库再净化一次（第二道防线，第一道是入库时的嗅探 + sanitize_filename）。
+    #
+    # 这里先调一次 content_disposition 只为「让它抛」：filename 含控制字符时它抛
+    # ValueError，而全仓只注册 AppError —— 不接住就是 500。即便本行最终走 inline
+    # 分支不发这个头，也照样先验一遍：filename 是脏的就该在预览处说清，
+    # 而不是让下一次有人改成交付 attachment 时才炸成 500。
     try:
         mime = _safe_mime(row.mime)
-        content_disposition(row.filename, "attachment")  # 校验 filename 可拼（不返回给这里）
+        content_disposition(row.filename, "attachment")
     except ValueError as e:
         raise AppError(
             ErrorCode.BAD_REQUEST, "资源元数据已损坏，无法预览，请重新上传"
