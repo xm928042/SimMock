@@ -5,11 +5,14 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（12 段 / 363 条）===========================
- *   段号即下面的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 8 / 8i / 8j / 8k / 8l / 9
- *   （条数是 node 实测末行输出的那个数。**这一行已经漂过两次**：第一版写
- *    「9 组 / 197 条」而编号段是 11 个、实测 214 条；复审轮又抓到写「323 条」
- *    而实测 325。改断言时**跑一遍拿实测值**再改这里，别照着记忆写。）
+ * ============================ 断言清单（10 组 / 395 条）===========================
+ *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9
+ *   （第 8 段是 B4 预览判读，它下面没有自己的 == 标题行，编号从 8i 起）
+ *
+ *   ⚠️ **这一行已经漂过三次**（①「9 组 / 197 条」实际 11 段/214；②写 323 实际
+ *   325；③写 363 实际 372），三次都是照着记忆写的。所以现在它**自己校验自己**：
+ *   文件末尾有两条断言把本文件读回来比对条数与组数，改断言忘了改这里会**直接红**。
+ *   （注意：那两条自己也要计数，比对时补上 `SELF_CHECK_COUNT`。）
  *   1) 缓存记账不变量（8）
  *   2) 预算能装下一整页（6，★复审 Important-1 的核心回归）
  *   3) 当页保护不被驱逐（11，★复审 Important-1）
@@ -76,6 +79,7 @@ import {
   reportUploadResult,
   sha256HexOf,
   shaHintOf,
+  shaUnknownCauseOf,
   shaVerdictOf,
   shouldPrefixFileName,
   thumbLimiter,
@@ -109,6 +113,9 @@ function yes(cond: boolean, label: string) {
 }
 
 const MB = 1024 * 1024
+
+/** sha256 的标准摘要（独立字面量，用于 9d/9g-3 的比对）。 */
+const REAL_SUM = 'abcd4497d3872c7b49428de85d16c94467'
 
 /** 攒 N 条图片进缓存，返回当页保护集合。 */
 function fill(cache: ThumbCache, n: number, bytesEach: number): Set<number> {
@@ -1111,11 +1118,9 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
 // （实测：纯 http + 非 localhost 主机名下 undefined），二值判定会在那里
 // 得出一个用户看不见的「没变」。
 {
-  const REAL = (() => {
-    // 真值：sha256('abc') 的标准摘要（前 8 位 abcd449…）。用**数学定义**算，
-    // 不 import 实现里的任何东西。
-    return 'abcd4497d3872c7b49428de85d16c94467'   // 独立字面量，非本模块产出
-  })()
+  // 真值：sha256('abc') 的标准摘要。用**数学定义**算/独立字面量，
+  // 不 import 实现里的任何东西。
+  const REAL = REAL_SUM
   eq(shaVerdictOf('abcd4497', REAL), 'same', '★前缀相同 → same')
   eq(shaVerdictOf('ABCD4497', REAL), 'same', '大写摘要也判 same（归一化后比对）')
   eq(shaVerdictOf('12345678', REAL), 'changed', '★前缀不同 → changed')
@@ -1211,6 +1216,28 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
      `★readTryBody 的结果无条件使用（赋值右侧不含三元）：${readAssign.slice(0, 60)}`)
   yes(!/\?|&&|\|\|/.test(readAssign),
      '★赋值右侧没有条件表达式（按 redirected 分叉会让同源跳转再丢正文）')
+
+  // ⚠️⚠️ **不变式的另一半：channel 的计算本身也必须无条件。**
+  // 上一版只守住了 `readTryBody` 的实参与赋值右侧，于是
+  //   `const channel = resp.redirected ? 'text' : tryChannelOf(ct, cd)`
+  // 四条守卫全部照过 —— 而那正是本轮修掉的 I-3 回归**原样回来**，
+  // 且后果更糟：跳转终点是位图时会走 text() → **出乱码**。
+  // 复审实测 M-C ESCAPED。这是同类失误的第三次复发（M39 第一次、本条第二次），
+  // 教训是：**「通道」是一个值，它的两端（怎么算、怎么用）都得无条件。**
+  const chAssign = /const channel = ([^\n;]*)/.exec(tryCode)?.[1] ?? ''
+  yes(chAssign !== '' && !/\?|&&|\|\|/.test(chAssign),
+     `★channel 的计算无条件（不得按 redirected 分叉）：${chAssign.trim().slice(0, 60)}`)
+  yes(chAssign.includes('tryChannelOf('),
+     '★channel 由 tryChannelOf 算出（不是别处写死的字面量分支）')
+  // 反向：channel 只允许来自 tryChannelOf，不许出现 'text' 这类字面量兜底
+  yes(!/['"]text['"]|['"]image['"]|['"]download['"]/.test(chAssign),
+     '★channel 计算里没有通道字面量（那正是分叉的形态）')
+  // 且通道判据的调用点数：改了签名（比如多传一个 redirected）会在这里露出来
+  const channelCallArgs = [...tryCode.matchAll(/tryChannelOf\(([^)]*)\)/g)].map((m) => m[1])
+  yes(channelCallArgs.length > 0, `（前提）定位到 ${channelCallArgs.length} 处 tryChannelOf 调用`)
+  yes(channelCallArgs.every((a) => !/redirected/.test(a)),
+     '★tryChannelOf 的实参不含 redirected（结构上无法被跳转影响）')
+  eq(tryChannelOf.length, 2, '★tryChannelOf 的形参恰好两个（签名回退了就会红）')
   // ★回收纪律现在由 createBlobSlot 承担（9i 已是行为断言），这里只钉接线：
   // 组件**不得**自己 createObjectURL（绕过槽位 = 绕过回收纪律）
   yes(!/URL\.createObjectURL\(/.test(try_),
@@ -1230,6 +1257,16 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
   // （上一版就因为 docstring 里写了 `@click="sendResult = null"` 而假红 ——
   //  一条判据被注释翻转，说明它比它要防的更脆）。
   const tryTpl = try_.slice(0, try_.indexOf('<script setup'))
+  // ⚠️ **模板段也要扫**：只扫 `<script setup>` 时，跳转提示行与可点链接被删/被改
+  // 复审实测 M46/M52 ESCAPED —— 那两处是本功能「跳转入口」的全部呈现，
+  // 删掉它们界面不报错、测试不红，但 URL 型资源就没有入口了。
+  const tryTplCode = tryTpl.replace(/<!--[\s\S]*?-->/g, '')
+  yes(/v-if="sendResult\.redirected"/.test(tryTplCode),
+     '★模板渲染跳转提示行（删掉它用户就看不出看到的是终点）')
+  yes(/<a[\s\S]{0,200}?:href="sendResult\.finalUrl"/.test(tryTplCode),
+     '★跳转终点是**可点链接**（退化成纯文本 = URL 型资源的入口没了）')
+  yes(/rel="noopener noreferrer"/.test(tryTplCode),
+     '外链带 rel="noopener noreferrer"（不交出 opener、不带 referrer）')
   yes(/@click="clearResult"/.test(tryTpl) && !/@click="sendResult = null"/.test(tryTpl),
      '★「清除」走 clearResult（先 revoke 再置空）')
   // ⚠️ 「清除」按钮只是**一条**丢结果的路径；`watch(() => props.visible)`
@@ -1245,6 +1282,8 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
   const drawerSrc = readFileSync(
     new URL('../src/components/workbench/LogDetailDrawer.vue', import.meta.url), 'utf8')
   const drawer = drawerSrc.slice(0, drawerSrc.indexOf('</script>'))
+  // 剥掉注释后的代码：下面所有否定式接线守卫都扫这份（理由见 clearPreview 那段）
+  const drawerCode = drawer.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
   yes(/logBodyKindOf\(/.test(drawer), '日志抽屉真的调用 logBodyKindOf')
   yes(/shaVerdictOf\(/.test(drawer), '日志抽屉真的调用 shaVerdictOf')
   yes(/readExampleImagePayload\(/.test(drawer),
@@ -1257,11 +1296,22 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
   yes(!/shaVerdict === 'unknown' && imgError/.test(drawer),
      '★不再有 `unknown && imgError`（那条在默认部署下恒不成立）')
 
+  // 抽屉的**模板段**同样要扫（理由同上）：准入失败的原因必须是**常驻小字**，
+  // 不能只靠 `:title` —— 原生 title 在 disabled 控件上多数浏览器不显示。
+  const drawerTpl = drawerSrc.slice(0, drawerSrc.indexOf('<script setup'))
+  yes(/v-if="!previewGate\.ok"/.test(drawerTpl) && /previewGateText/.test(drawerTpl),
+     '★准入失败的原因常驻显示（不靠悬停 title，disabled 控件上 title 不显示）')
+
   // ⚠️ I-1 接线守卫：`clearPreview` 是**唯一**的复位函数，必须复位 imgLoading。
   // 漏掉它 → `finally` 的 ticket 守卫在切日志路径下必然不执行 →
   // 按钮永久转圈且点不动（Element Plus: disabled = _disabled || loading）。
-  // 这条判据很窄（只认这一种写法），但它守的正是本轮真的犯过的错。
-  const clearPreviewBody = /function clearPreview\(\)\s*\{([\s\S]*?)\n\}/.exec(drawer)?.[1] ?? ''
+  //
+  // ⚠️⚠️ **必须扫剥掉注释的代码**（`drawerCode`）。上一版扫全文 `drawer`，于是
+  // 「删掉真正的复位、改成一行**同文字的注释**」时这条照样绿 ——
+  // 复审实测 M-A2 ESCAPED。**这已经是同一个坑的第四次**（前三次：
+  // 9e 的 crypto.subtle、「清除」按钮、9f 的 resp.redirected）。
+  // 一个反复被同一类变异绕过的判据，等于没有判据。
+  const clearPreviewBody = /function clearPreview\(\)\s*\{([\s\S]*?)\n\}/.exec(drawerCode)?.[1] ?? ''
   yes(clearPreviewBody !== '' && /imgLoading\.value\s*=\s*false/.test(clearPreviewBody),
      '★I-1：clearPreview 复位 imgLoading（漏了「查看图片」永久转圈且点不动）')
   // 且它必须复位**全部**预览态：新增状态时漏一个 = 把上一条的状态挂在新那条上
@@ -1299,7 +1349,6 @@ yes(unmountBlock !== '' && /\.release\(\)/.test(unmountBlock) && /\.dispose\(\)/
   // ⚠️ 先剥掉注释再匹配：上一版直接扫全文，被我自己写的那句
   // 「crypto.subtle 只在 secure context 里存在」的注释判成红 ——
   // **一条判据能被注释翻转，说明它比它要防的更脆**（本轮第二次踩同一个坑）。
-  const drawerCode = drawer.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
   yes(/sha256Hex\(/.test(drawerCode) && !/crypto\.subtle/.test(drawerCode),
      '★摘要经 utils 的 sha256HexOf（组件不直接碰 crypto.subtle）')
 }
@@ -1408,6 +1457,33 @@ yes(unmountBlock !== '' && /\.release\(\)/.test(unmountBlock) && /\.dispose\(\)/
   // URL 型资源没有字节可比，指纹无意义 → 不提示
   eq(shaHintOf('changed', 'url', true), '', '★URL 型不给「图已变更」（没有字节可比）')
   eq(shaHintOf('unknown', 'url', true), '', '★URL 型不给「无法核对」（同上）')
+
+  // ⚠️ unknown 的**成因**必须区分开（定向复审 Minor）：
+  // 上一版一律写「当前环境不支持计算指纹」，而 unknown 有四条成因、
+  // 其中三条**与环境无关** —— 脏数据时说「环境不支持」是**假原因**，
+  // 把排查方向带到浏览器环境上去，而真因在数据里。
+  eq(shaUnknownCauseOf('unknown', 'abcd4497', null), 'no-digest',
+     '★拿不到当前摘要 → no-digest（这才是「环境不支持」）')
+  eq(shaUnknownCauseOf('unknown', '', REAL_SUM), 'no-baseline',
+     '★日志没有可比对的摘要（302 行）→ no-baseline')
+  eq(shaUnknownCauseOf('unknown', 'abcd', REAL_SUM), 'dirty-baseline',
+     '★日志摘要不是 8 位 hex（脏数据）→ dirty-baseline')
+  eq(shaUnknownCauseOf('unknown', 'ZZZZZZZZ', REAL_SUM), 'dirty-baseline',
+     '★日志摘要非 hex → dirty-baseline')
+  eq(shaUnknownCauseOf('unknown', 'abcd4497', 'abc'), 'short-digest',
+     '★当前摘要短于 8 位 → short-digest')
+  eq(shaUnknownCauseOf('same', 'abcd4497', REAL_SUM), null, '非 unknown → 无成因')
+  // 文案按成因走
+  yes(shaHintOf('unknown', 'bytes', true, 'no-digest').includes('环境'),
+     'no-digest 的文案才提环境')
+  yes(!shaHintOf('unknown', 'bytes', true, 'dirty-baseline').includes('环境'),
+     '★dirty-baseline 的文案不提环境（那会是一句假原因）')
+  yes(shaHintOf('unknown', 'bytes', true, 'dirty-baseline').includes('指纹'),
+     'dirty-baseline 的文案指向指纹格式（而不是环境）')
+  yes(!shaHintOf('unknown', 'bytes', true, 'no-baseline').includes('环境'),
+     '★no-baseline 的文案不提环境')
+  yes(shaHintOf('unknown', 'bytes', true, null).length > 0,
+     'cause 缺省仍给一句中性文案（不塌成空串）')
   // 还没出预览时提示是噪声
   eq(shaHintOf('unknown', 'bytes', false), '', '★没出预览时不提示（纯噪声）')
   eq(shaHintOf('changed', 'bytes', false), '', '★没出预览时也不提示已变更')
@@ -1498,6 +1574,25 @@ yes(unmountBlock !== '' && /\.release\(\)/.test(unmountBlock) && /\.dispose\(\)/
     slot.dispose()              // → 回收 b
     eq(s.revoked, ['u1', 'u2'], '★两条 url 各回收恰好一次（不多不少）')
   }
+}
+
+// ⚠️ 文件头那行「N 条断言」自己就是**漂了三次**的那一行。与其靠记性，
+// 这里让它**自己校验自己**：把本文件源码读回来，对比头部声明的条数。
+// 头部没写或写了别的数 → 红，于是「改断言忘了改清单」变成不可能漏。
+{
+  const self = readFileSync(new URL(import.meta.url), 'utf8')
+  const declared = /断言清单（[^/]*\/\s*(\d+)\s*条）/.exec(self)?.[1]
+  // ⚠️ 头部声明的是**末行总数**，而本组自己还要加 SELF_CHECK_COUNT 条 ——
+  // 不加这一项就是「拿自己跟比自己」的小数点漂移（第一版就栽在这：头部写 391
+  // 而末行是 391，因为比对时把本组漏掉了）。所以这里显式补上。
+  const SELF_CHECK_COUNT = 2
+  yes(declared !== undefined && Number(declared) === pass + fails + SELF_CHECK_COUNT,
+     `★文件头声明 ${declared} 条 = 实测 ${pass + fails} + 本组 ${SELF_CHECK_COUNT} 条`
+     + '（防止清单漂移；改断言忘了改清单会红）')
+  const declaredGroups = /断言清单（(\d+)\s*组/.exec(self)?.[1]
+  const actualGroups = (self.match(/^console\.log\('\\n== /gm) || []).length
+  yes(declaredGroups !== undefined && Number(declaredGroups) === actualGroups,
+     `★文件头声明 ${declaredGroups} 组 = 实测 ${actualGroups} 个 == 段`)
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

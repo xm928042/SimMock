@@ -130,12 +130,19 @@
                 type="primary"
                 :loading="imgLoading"
                 :disabled="!previewGate.ok"
-                :title="previewGateText"
                 @click="onViewImage"
               >查看图片</el-button>
               <span v-else class="log-asset-now">
                 {{ assetPayloadKind === 'url' ? '跳转到外部地址' : '下方是当前内容' }}
               </span>
+              <!--
+                准入失败的**原因常驻显示**，不靠 `:title` 悬停：
+                原生 title 在 `disabled` 按钮上多数浏览器不显示（指针根本不触发），
+                于是「为什么按钮点不动」就成了只有知道的知道的事。
+                常驻小字也让 `onViewImage` 里那条 `if (!gate.ok)` 不再是
+                不可达的死代码 —— 它是「点得动但这一条不该有预览」时的兜底。
+              -->
+              <span v-if="!previewGate.ok" class="log-asset-gate">{{ previewGateText }}</span>
               <!-- 「收起预览」只在真有预览时出现（否则点了没反应，是个死按钮） -->
               <el-button v-if="assetPreviewUrl" size="small" link @click="clearPreview">
                 收起预览
@@ -210,6 +217,7 @@ import {
   readExampleImagePayload,
   sha256HexOf as sha256Hex,
   shaHintOf,
+  shaUnknownCauseOf,
   shaVerdictOf,
 } from '@/utils/assetLibrary'
 
@@ -441,8 +449,19 @@ const assetHolder = createObjectUrlHolder({
 // 准入与提示的**判据**都在 utils（复审：这几条原先在模板里，5 条变异全 ESCAPED）
 const previewGate = computed(() => logPreviewGate(props.detail?.example_id, props.projectId))
 const previewGateText = computed(() => logPreviewGateText(previewGate.value))
+/**
+ * 当前内容的完整摘要（拿不到时为空串）。留着是为了给 `shaHintOf` 判成因 ——
+ * 「环境不支持」与「日志摘要脏」是两回事，文案不能说错（见 ShaUnknownCause）。
+ */
+const shaCurHex = ref('')
+/** 指纹提示：成因由 `shaUnknownCauseOf` 从同一组判据推出。 */
 const shaHint = computed(() =>
-  shaHintOf(shaVerdict.value, assetPayloadKind.value, !!assetPreviewUrl.value),
+  shaHintOf(
+    shaVerdict.value,
+    assetPayloadKind.value,
+    !!assetPreviewUrl.value,
+    shaUnknownCauseOf(shaVerdict.value, logBody.value.kind === 'summary' ? logBody.value.sha : '', shaCurHex.value),
+  ),
 )
 
 /**
@@ -478,6 +497,7 @@ function clearPreview() {
   assetPayloadKind.value = 'bytes'
   imgError.value = ''
   shaVerdict.value = 'unknown'
+  shaCurHex.value = ''
   imgLoading.value = false   // ★见上：漏这一行会让「查看图片」永久转圈且点不动
 }
 
@@ -523,6 +543,7 @@ async function onViewImage() {
     const cur = await sha256HexOf(payload.blob)
     if (!assetHolder.isCurrent(ticket)) return
     const sha = logBody.value.kind === 'summary' ? logBody.value.sha : ''
+    shaCurHex.value = cur || ''
     shaVerdict.value = shaVerdictOf(sha, cur)
   } catch (e) {
     if (!assetHolder.isCurrent(ticket)) return
@@ -845,6 +866,11 @@ const BodyView = defineComponent({
 .log-asset-changed {
   font-size: 12px;
   color: #e6a23c;
+}
+/* 准入失败的原因：常驻小字（不靠 title 悬停，disabled 控件上 title 不显示） */
+.log-asset-gate {
+  font-size: 12px;
+  color: var(--mp-color-text-tertiary, #909399);
 }
 /* 正文不入库这句话是规格 §8 的硬性要求，必须**看得见**（不能只写在注释里） */
 .log-asset-note {

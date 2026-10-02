@@ -150,9 +150,18 @@
         <!--
           跳转提示是**附加**的一行，不取代正文：fetch 跟随完成后字节已在手上，
           所以同源跳转（两步 mock、跳登录页）仍照常显示终点内容（复审 I-3）。
+          ⚠️ 终点地址**必须是可点链接** —— URL 型资源的全部用途就是「跳过去看」，
+          退化成纯文本等于把这个功能的入口删了（定向复审第 1 条）。
+          rel="noopener noreferrer"：跨源打开时不把 opener 交出去、也不带 referrer。
         -->
         <p v-if="sendResult.redirected" class="sr-blob-tip">
           {{ redirectNotice(sendResult.finalUrl) }}
+          <a
+            v-if="sendResult.finalUrl"
+            :href="sendResult.finalUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >{{ sendResult.finalUrl }}</a>
         </p>
 
         <template v-if="sendResult.channel === 'image'">

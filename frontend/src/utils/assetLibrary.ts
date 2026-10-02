@@ -406,7 +406,7 @@ export async function readExampleImagePayload(data: Blob): Promise<ExampleImageP
  * 而泄漏量不是小数字 —— 资源可达 11MB，一页 20 张就是 220MB。
  * 留在 `.vue` 里时它够不着，于是「在途请求 + 卸载」这条路径无人守。
  *
- * ## 用法（**顺序不能改**）
+ * ## 用法（`begin` 必须在发起请求**之前**；`release`/`dispose` 的顺序无关）
  *
  * ```
  * const holder = createObjectUrlHolder({ createUrl, revokeUrl })
@@ -727,6 +727,37 @@ export function logPreviewGateText(gate: LogPreviewGate): string {
 }
 
 /**
+ * `unknown` 的**成因**。
+ *
+ * ⚠️ 文案必须按成因说，不能一律说成「环境不支持」—— `shaVerdictOf` 的
+ * unknown 有**四条**成因，其中**三条与环境无关**：脏数据场景下说
+ * 「环境不支持」是一句**假原因**，会把排查方向带偏（定向复审 Minor）。
+ */
+export type ShaUnknownCause =
+  /** 拿不到当前字节摘要：`crypto.subtle` 不存在（非 secure context）或 digest 抛错 */
+  | 'no-digest'
+  /** 日志里没有可比的摘要（302 行 / 非 summary 行） */
+  | 'no-baseline'
+  /** 日志摘要不是恰好 8 位小写 hex（脏数据 / 被人改过） */
+  | 'dirty-baseline'
+  /** 当前摘要短于 8 位（理论不该发生：sha256 恒 64 位） */
+  | 'short-digest'
+
+/** 由 `shaVerdictOf` 的**同一组判据**推出成因。`verdict !== 'unknown'` 给 null。 */
+export function shaUnknownCauseOf(
+  verdict: ShaVerdict,
+  logSha: string | null | undefined,
+  currentHex: string | null,
+): ShaUnknownCause | null {
+  if (verdict !== 'unknown') return null
+  if (!currentHex) return 'no-digest'
+  const sha = (logSha || '').toLowerCase()
+  if (!sha) return 'no-baseline'
+  if (!/^[0-9a-f]{8}$/.test(sha)) return 'dirty-baseline'
+  return 'short-digest'
+}
+
+/**
  * 预览出来后要不要给「指纹核对」提示，以及提示什么。
  *
  * ⚠️ 这条是复审 I-2 的修复点：上一版的模板条件是
@@ -736,20 +767,34 @@ export function logPreviewGateText(gate: LogPreviewGate): string {
  * `unknown` + 无错误 ⇒ **什么都不显示**，与用户手册承诺的
  * 「界面显示『无法核对是否变更』」直接矛盾。
  *
- * 判据改成三件事一起看，缺一不显示：
+ * 判据三件事一起看，缺一不显示：
  * - `hasPreview`：**确实**已经渲染出东西（没预览时说「无法核对」是噪声）
  * - `kind !== 'url'`：URL 型资源没有字节可比，指纹无意义
- * - `verdict`：`changed` / `unknown` 分别给两句话；`same` 给空串
+ * - `verdict`：`changed` / `unknown` 分别给句子；`same` 给空串
  *   （无警告**即**「已核对一致」，三态在界面上可区分，不构成假保证）
+ *
+ * ⚠️ `unknown` 的文案**按成因走**（第四个入参）：只有 `no-digest` 才是
+ * 「环境不支持计算指纹」；脏摘要说「摘要格式异常」，没有基线说「没有可比对的指纹」。
+ * 一律写成「当前环境不支持」会在脏数据场景下给出**假原因**，
+ * 把排查方向带到浏览器环境上，而真因在数据里（定向复审 Minor）。
  */
 export function shaHintOf(
   verdict: ShaVerdict,
   kind: 'bytes' | 'url',
   hasPreview: boolean,
+  cause: ShaUnknownCause | null = null,
 ): string {
   if (!hasPreview || kind === 'url') return ''
   if (verdict === 'changed') return '图已变更（这是当前版本）'
-  if (verdict === 'unknown') return '无法核对是否变更（当前环境不支持计算指纹）'
+  if (verdict === 'unknown') {
+    switch (cause) {
+      case 'no-digest': return '无法核对是否变更（当前环境不支持计算指纹）'
+      case 'no-baseline': return '无法核对是否变更（这条日志没有可比对的指纹）'
+      case 'dirty-baseline': return '无法核对是否变更（日志里的指纹格式异常）'
+      case 'short-digest': return '无法核对是否变更（当前内容的指纹异常）'
+      default: return '无法核对是否变更'
+    }
+  }
   return ''
 }
 
@@ -851,20 +896,24 @@ export function shaVerdictOf(logSha: string | null | undefined, currentHex: stri
   return cur.slice(0, 8) === sha ? 'same' : 'changed'
 }
 
+
 /**
  * 「发生过跳转」时的提示行文案（**附加**提示，不取代正文）。
  *
- * ⚠️ 刻意**不承诺**拿到了跳转终点：`resp.redirected` 为真时 `resp.url` 是终点，
- * 但跨源且目标无 CORS 时 fetch 会 reject，那种情形**根本走不到这里**
- * （见 `tryFetchErrorText`）。文案因此只在有地址时附上地址，
- * 且**始终说明下面显示的是终点内容** —— 否则用户会以为看到的是自己
- * 那个模板的返回，而它其实来自跳转目标（复审 I-3 的核心诉求）。
+ * ⚠️ 刻意**不承诺**拿到了跳转终点：跨源且目标无 CORS 时 fetch 会 reject，
+ * 那种情形**根本走不到这里**（见 `tryFetchErrorText`）。文案因此只在有地址时
+ * 附上地址，且**始终说明下面显示的是终点内容** —— 否则用户会以为看到的
+ * 是自己那个模板的返回，而它其实来自跳转目标（复审 I-3 的核心诉求）。
+ *
+ * ⚠️ 无地址那一支在**产品路径上不可达**：`redirected` 为真时 `resp.url` 恒为
+ * 最终地址的字符串。保留它是给本函数做**纯函数契约**用（入参可以是空），
+ * 不是给产品路径兜底 —— 所以别把它当「某条异常路径的保护」来依赖。
  */
 export function redirectNotice(finalUrl: string | null | undefined): string {
   const u = (finalUrl || '').trim()
   return u
     ? `响应发生了跳转，下面显示的是跳转终点的内容：${u}`
-    : '响应发生了跳转，下面显示的是跳转终点的内容（平台不代抓外部地址）'
+    : '响应发生了跳转，下面显示的是跳转终点的内容'
 }
 
 /**
