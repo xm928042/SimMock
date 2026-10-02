@@ -10,7 +10,10 @@
   - **配额条按原始字节展示**，并明写「实际入库约 ×1.33」：库里存的是 base64，
     体积比原始字节大 1.33 倍，不说清楚用户会以为配额算错了。
   - **超限只提示不删**：管理员把配额调小后，已有资源照常可用，只是新上传被拦。
-  - 本页**不显示「引用数」**：字段尚未实现，等引用侧落地再加。
+  - 「引用」列显示**引用它的响应模板数**（不是引用次数：同一份模板里写多次
+    `asset:12` 只计 1）。字段由后端 `AssetListItem.ref_count` 每次聚合查询返回，
+    `api/assets.ts` 有对应类型；无引用给 0。删除保护也靠同一列的语义 ——
+    引用数 0 不等于一定删得掉（绕过 ORM 的写库会让派生列失准，见手册 §7.13）。
 -->
 <template>
   <div class="al-page">
@@ -112,6 +115,18 @@
         <template #default="{ row }">
           {{ row.width && row.height ? `${row.width}×${row.height}` : '—' }}
         </template>
+      </el-table-column>
+      <!--
+        引用数：与 AssetPicker.vue 的那一列同源同语义（`ref_count`，
+        后端每次列表查询按当前页 id 聚合一次，非 N+1）。
+        语义是「**有几份响应模板引用了它**」，不是引用次数 —— 同一份模板里
+        写多次 `asset:12` 只计 1。`?? 0` 是为了单条创建/改名响应
+        （`AssetRead` 没有这个字段）被塞进 rows 时不显示空白。
+        注意 0 **不等于一定删得掉**：绕过 ORM 的写库会让派生列失准，
+        真正的删除保护口径见手册 §7.13。
+      -->
+      <el-table-column label="引用" width="76" align="right">
+        <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
       <el-table-column label="展示" width="86">
         <template #default="{ row }">

@@ -61,6 +61,7 @@ from app.services.asset_store import (
     url_unparseable,
 )
 from app.services.system_settings import get_int_setting
+from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
 
@@ -105,9 +106,10 @@ _LABEL_CHARS = 60
 # 合法 mime 形态的判定已下沉到 asset_store.MIME_TOKEN_RE（见 _safe_mime）。
 # 本模块不再留一份正则：两处各写一遍必然分叉，而分叉的代价是 500 逃逸。
 _PAGE_SIZE = 20
-# 分页上界与 offset 兜底，见 _offset 的注释。两道防线互不依赖。
-_MAX_PAGE = 1_000_000
-_MAX_OFFSET = 20_000_000
+# 分页上界与 offset 兜底已下沉到 `app/utils/pagination.py`（全仓唯一一份）。
+# 本模块只保留「每页 20 条」这个本端点自己的口径；页码上界与夹逼逻辑不要
+# 在这里重写一遍 —— 全仓 7 个分页端点各自写一份就是 7 个能各自漂移的副本。
+# 前端 `api/assets.ts` 的 MAX_PAGE 必须与 `pagination.MAX_PAGE` 一致。
 # LIKE 的转义符：keyword 直接进 LIKE 时 % 与 _ 是通配符，
 # 搜 "%" 会把整个项目列出来（且用户以为搜的是字面量）。
 # 少写这一个 escape 就是「搜索结果凭空多出一堆不相干资源」。
@@ -194,7 +196,7 @@ def _safe_mime(raw: str | None) -> str:
 
 
 def _ascii_url(url: str) -> str:
-    """URL 必须能**原样放进 HTTP 响应头**：B3 会把它塞进 302 的 `Location`，
+    r"""URL 必须能**原样放进 HTTP 响应头**：B3 会把它塞进 302 的 `Location`，
     而那个 mock 端点是**免认证公开**的。
 
     ⚠️ **判据不是「非 ASCII」，是「h11 的 field_value 正则不容的字符集」。**
@@ -247,30 +249,6 @@ def _ascii_url(url: str) -> str:
         # 会跳到当前 URL —— 用户看到的是「刷新了一下」，最难查的那种现象）。
         raise AppError(ErrorCode.BAD_REQUEST, "网址不能为空")
     return url
-
-
-def _offset(page: int) -> int:
-    """算分页 offset。**必须在进 SQL 之前收敛到 MySQL 吃得下的范围。**
-
-    SQLAlchemy 把 offset 当 Python int 直接插进 SQL 文本，MySQL 的 LIMIT
-    offset 只认 BIGINT（有符号，上限 9223372036854775807）。越界时它不是
-    「返回空集」而是 **1064 语法错** —— 因为 offset 已经变成一个 20 位的数字
-    字面量，MySQL 解析 LIMIT 时报 "You have an error in your SQL syntax"。
-
-    那个异常是 ProgrammingError，**不在** IntegrityError 里，所以任何
-    `except IntegrityError` 都接不住 → 落到全局兜底 → 500。而触发它只需要
-    一个 query 参数：`?page=4611686018427387903`，任何项目成员都能打，
-    无需特殊权限。这是一条货真价实的 500 出口。
-
-    上界取 100 万页 = 2000 万行偏移，远超任何真实项目的资源数（配额本身
-    就把项目钉在几百 MB 内），而离 BIGINT 上限有 11 个数量级的余量。
-
-    **两个方向都夹**：负 offset 与越界 offset 一样是 1064 语法错
-    （`LIMIT -20, 20` 不是合法 SQL），所以下界也要 `max(0, ...)` ——
-    只夹上界的话，「两道都不依赖对方」在下界方向就是假的
-    （只有 Query 的 `ge=1` 挡着，而那正是可能被摘掉的那一层）。
-    """
-    return max(0, min((page - 1) * _PAGE_SIZE, _MAX_OFFSET))
 
 
 def _truncate_label(raw: str | None, limit: int = _LABEL_CHARS) -> str:
@@ -349,13 +327,16 @@ async def _get_or_404(session: AsyncSession, project_id: int, asset_id: int) -> 
 async def list_assets(
     project: ProjectDep,
     session: SessionDep,
-    page: int = Query(1, ge=1, le=_MAX_PAGE, description="页码，从 1 开始"),
+    page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     keyword: str | None = Query(None, description="按资源名模糊搜索"),
 ):
     """列表：默认 20 条/页。缩略图不生成，字节走预览端点（规格 §3.1）。
 
     `page` 用 ge=1 而不是 `max(page-1, 0)`：后者让 page=0 / page=-999 静默
-    返回第一页，是「答非所问」而不是报错。上界 le=_MAX_PAGE 见 _offset 的注释。
+    返回第一页，是「答非所问」而不是报错。上界 `le=MAX_PAGE` 与下面
+    `page_offset()` 的夹逼是**两道互不依赖的防线**，理由见
+    `app/utils/pagination.py` 的模块 docstring（越界 offset 是 1064 语法错 →
+    未捕获 → 500，而触发它只需要一个 query 参数）。
     """
     where = [Asset.project_id == project.id]
     if keyword and keyword.strip():
@@ -365,7 +346,7 @@ async def list_assets(
     rows = (await session.execute(
         select(Asset).where(*where)
         .order_by(Asset.created_at.desc(), Asset.id.desc())
-        .offset(_offset(page)).limit(_PAGE_SIZE)
+        .offset(page_offset(page, _PAGE_SIZE)).limit(_PAGE_SIZE)
     )).scalars().all()
     quota_mb, _, _ = await _limits(session)
     # 引用数按**当前页**的 id 批量查（一次查询，不是 per-id N+1）：

@@ -75,6 +75,26 @@ class AssetUpdate(BaseModel):
     delivery 不给 Literal 枚举而给自由 str：要在路由层**手写**白名单判定，
     这样非法值的报错文案由我们自己控制（枚举会吐英文/Pydantic 的
     "Input should be 'inline' or 'attachment'"，违反规格 §9 的 vendor-neutral）。
+
+    ## ⚠️ 规格 §7 列的第三件事「本地↔URL 互转」**不在本 schema 里**，是有意的
+
+    规格 §7 的 PUT 行写「重命名 / 改 delivery / 本地↔URL 互转」，前两项实现了、
+    第三项**未实现**（自 A5 起就是待决项，见 `.superpowers/sdd/…/progress.md`
+    「任务 5 延后 Minor」）。转换不是「改属性」，它是**换类型且破坏性**的一步：
+
+    | 方向 | 破坏什么 |
+    |---|---|
+    | 本地 → URL | 刚上传的**字节消失**（content_b64 不再被引用，且 URL 型不存字节）|
+    | URL → 本地 | 服务端必须去抓那个 URL 才能拿到字节 —— **那正是规格 §6 禁止的代抓** |
+
+    所以它不能挂在 PUT 上（PUT 的语义是改属性，客户端可安全重试），也不该在
+    没有产品决策的情况下由我补一个 POST 端点：要不要二次确认、字节是留档还是
+    丢弃、URL→本地 是否允许代抓（以及如何处理 SSRF），这三条都属于产品裁定。
+    **本轮验收按「已登记的规格偏差」上报，不擅自实现。**
+
+    要实现的话，形状应是独立的 `POST /assets/{id}/convert`（换类型=换动作），
+    且 URL→本地 方向需要一次显式的「允许代抓」授权与 SSRF 闸门——
+    那会**突破**规格 §6 的「绝不代抓」不变式，必须先改规格。
     """
 
     name: str | None = Field(None, max_length=100)

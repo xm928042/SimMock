@@ -123,10 +123,14 @@ async function load() {
 
 // 监 exampleId 与 dirty 两个：切响应要重取，改成未保存要置灰（反之亦然）
 watch(() => [props.exampleId, props.dirty], load, { immediate: true })
-// ⚠️ 卸载时**两个都要调**，顺序也不能换：先 `release()` 回收当前在册的 url，
-// 再 `dispose()` 让在途请求回来时 adopt 被拒。
-// 只调 `dispose()` 会**泄漏当前那张图** —— dispose 按设计不 revoke
-// （它无法判断那些 url 是否还在被渲染），所以漏掉 release 就是漏掉回收。
+// ⚠️ 卸载时**两个都要调，但先后无所谓**（这一点是实测结论，不是设计意图）：
+//   - 只调 `dispose()` 会**泄漏当前那张图** —— dispose 按设计不 revoke
+//     （它无法判断那些 url 是否还在被渲染），所以 release 不能漏。
+//   - 但「必须先 release 再 dispose、顺序不能换」是**过度声称**：实测
+//     `dispose()` 不清 live 引用，两者对 live 正交，先 dispose 也照样回收。
+//     依据见 `utils/assetLibrary.ts` 的 `createObjectUrlHolder` docstring。
+//     （原注释在这里写死了顺序，与那份 docstring 的实测结论矛盾 —— 注释
+//     之间的矛盾比注释缺失更费时间，因为它会让人不敢改任一处。）
 // 这条路径没有单元测试守着（仓库无 jsdom），所以它写在这里而不是只存在于 commit 里。
 onBeforeUnmount(() => {
   holder.release()

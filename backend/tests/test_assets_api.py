@@ -988,28 +988,36 @@ async def test_list_assets_page_at_upper_bound_ok(session):
     assert r.json()["total"] == 1
 
 
-def test_offset_clamps_below_bigint():
-    """纯函数层：`_offset` **两个方向**都收敛，绝不放行越界 offset。
+def test_page_offset_clamps_below_mysql_limit_ceiling():
+    """纯函数层：`page_offset` **两个方向**都收敛，绝不放行越界 offset。
 
     这是**第二道**防线（第一道是 Query 的 le/ge）：Query 的约束可以被将来的
     改动摘掉，这一层不依赖它。两道都不依赖对方才叫纵深防御 —— 而
-    **只夹上界时这句话在下界方向是假的**：`_offset(0) = -20`，
+    **只夹上界时这句话在下界方向是假的**：`page_offset(0, 20) = -20`，
     `LIMIT -20, 20` 同样不是合法 SQL（1064）。
-    """
-    from app.routers.assets import _MAX_OFFSET, _offset
 
-    assert _offset(1) == 0
-    assert _offset(2) == 20
+    判据从 `app.routers.assets` 换到 `app.utils.pagination`：夹逼逻辑现在是
+    全仓唯一一份（7 个分页端点），端点侧再留一个同名副本就又是分叉的温床。
+    """
+    from app.utils.pagination import MAX_OFFSET, page_offset
+
+    assert page_offset(1, 20) == 0
+    assert page_offset(2, 20) == 20
     # 上界：越界时收敛，而不是让 offset 变成 9.2e19
-    assert _offset(4611686018427387903) == _MAX_OFFSET
-    assert _offset(2**63 - 1) == _MAX_OFFSET
+    assert page_offset(4611686018427387903, 20) == MAX_OFFSET
+    assert page_offset(2**63 - 1, 20) == MAX_OFFSET
     # 下界：负 page 收敛到 0（Query(ge=1) 挡着，但这一层不能只依赖它）
-    assert _offset(0) == 0
-    assert _offset(-1) == 0
-    assert _offset(-999) == 0
-    # 实质断言：任意输入都落在 MySQL LIMIT 的合法范围内
-    for page in (*range(-50, 1000), 10**15, 2**62, 2**63 - 1):
-        assert 0 <= _offset(page) <= 2**63 - 1
+    assert page_offset(0, 20) == 0
+    assert page_offset(-1, 20) == 0
+    assert page_offset(-999, 20) == 0
+    # 实质断言：任意输入都落在 MySQL LIMIT 的合法范围内。
+    #
+    # ⚠️ 上界写 `MAX_OFFSET` 而不是 `2**63 - 1`：LIMIT 的 offset 是**无符号**
+    # BIGINT，真实上界是 `2**64-1`。写成有符号上界在这个模块里恰好也恒真
+    # （MAX_OFFSET 远小于它），所以它不是一条能区分「夹逼上限设得对不对」
+    # 的判据 —— 真正的判据是上面那几条 `== MAX_OFFSET`。
+    for page in (*range(-50, 1000), 10**15, 2**62, 2**63 - 1, 2**64):
+        assert 0 <= page_offset(page, 20) <= MAX_OFFSET
 
 
 async def test_list_assets_scoped_to_project(session, other_project):

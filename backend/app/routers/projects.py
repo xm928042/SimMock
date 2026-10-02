@@ -21,6 +21,7 @@ from app.schemas.project import (
 from app.services.audit_writer import write_audit
 from app.services.cascade import cascade_delete_projects
 from app.services.recycle import dump_project_full
+from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
 
@@ -76,7 +77,7 @@ async def list_projects(
         Query(description="筛选视角：mine=我创建的, joined=我加入的, public=公开的, all=三者并集"),
     ] = "all",
     search: Annotated[str | None, Query(description="按 name/code 模糊搜索")] = None,
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
     # 上限 200 = 前端 page-sizes 的最大档（ProjectListView.vue）。
     # 原来这里是 100，于是用户选「200条/页」必 422（前端有选项、后端不认）。
     # 与 apis.py / logs.py 的 200 保持一致，别再单独飘一个 100。
@@ -128,7 +129,7 @@ async def list_projects(
     )).scalar_one()
 
     # page items
-    offset = (page - 1) * page_size
+    offset = page_offset(page, page_size)
     items_result = await session.execute(
         base_query.order_by(Project.id.desc()).offset(offset).limit(page_size)
     )

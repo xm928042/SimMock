@@ -8,7 +8,7 @@
  *    MEDIUMTEXT —— 不是 API 契约。字节一律走预览端点按需取。
  *
  * 2. **列表是分页的**：固定 20 条/页（后端 `_PAGE_SIZE = 20`，不开放
- *    page_size 参数），`page` 上界 1_000_000（后端 `le=_MAX_PAGE`）。
+ *    page_size 参数），`page` 上界 1_000_000（后端 `pagination.MAX_PAGE`）。
  *    越界不是"返回空集"而是 **422** —— 前端别把页码拼过头。
  *    分页元数据只有 `total`，没有 page/page_size，自己用 `PAGE_SIZE` 兜。
  *
@@ -65,7 +65,7 @@ export interface AssetList {
 /** 与后端 `_PAGE_SIZE` 一致。改这里要同步改后端，否则每页条数会错位。 */
 export const PAGE_SIZE = 20
 
-/** 后端 `_MAX_PAGE`：page 上界。前端做钳制，避免打 422。 */
+/** 后端 `app/utils/pagination.py` 的 `MAX_PAGE`：page 上界。前端做钳制，避免打 422。 */
 export const MAX_PAGE = 1_000_000
 
 export function listAssets(projectId: number, page = 1, keyword?: string) {

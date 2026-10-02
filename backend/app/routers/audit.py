@@ -39,6 +39,7 @@ from app.services.recycle import (
     restore_example_from_snapshot,
     restore_project_from_snapshot,
 )
+from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
 
@@ -77,7 +78,7 @@ def _apply_filters(stmt, resource_type, action, user_id, project_id,
 async def list_audit_logs(
     project: Annotated[Project, Depends(require_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     # 上限 200 = 前端 page-sizes 的最大档（ProjectSettingsView.vue 的审计列表）；同 projects.py
     page_size: int = Query(20, ge=1, le=200),
     resource_type: str | None = Query(None, description="project/api/example/directory/member"),
@@ -96,7 +97,7 @@ async def list_audit_logs(
     count_base = _apply_filters(count_base, resource_type, action, user_id, None, since, until, keyword)
 
     total = (await session.execute(count_base)).scalar_one()
-    offset = (page - 1) * page_size
+    offset = page_offset(page, page_size)
     rows = (
         await session.execute(
             base.order_by(AuditLog.created_at.desc())
@@ -120,7 +121,7 @@ async def list_audit_logs(
 async def list_all_audit_logs(
     current_user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     # 上限 200 = 前端 page-sizes 的最大档（AuditLogsView.vue）；同 projects.py
     page_size: int = Query(20, ge=1, le=200),
     resource_type: str | None = Query(None),
@@ -159,7 +160,7 @@ async def list_all_audit_logs(
     count_base = _apply_filters(count_base, resource_type, action, user_id, project_id, since, until, keyword)
 
     total = (await session.execute(count_base)).scalar_one()
-    offset = (page - 1) * page_size
+    offset = page_offset(page, page_size)
     rows = (
         await session.execute(
             base.order_by(AuditLog.created_at.desc())
