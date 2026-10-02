@@ -58,6 +58,7 @@ from app.services.asset_store import (
     sanitize_asset_name,
     sanitize_filename,
     url_header_problem,
+    url_unparseable,
 )
 from app.services.system_settings import get_int_setting
 
@@ -144,18 +145,33 @@ def _url_pointer(row: Asset) -> dict:
     **没有任何信号让用户去重建这个资源**。三处里两处 200、一处报错，
     真相只有一个却有两个答案。
 
-    ## ⚠️ 判据只查「空」，**故意不比 mock.py 那三道更严**
+    ## ⚠️ 判据是「非空 **且** 解析得出 scheme+netloc」，不是只查「空」
 
-    那三道（`url_header_problem` / 空白补判 / `url_unparseable`）拦的是两件
-    在**这里不存在**的事：响应头注入（这里的 url 只进 JSON 体，不进任何头）
-    与 `Location` 畸形（这里不发跳转）。一个非空但畸形的地址在预览端点的
-    后果只是「用户点不开」，不是安全问题。照抄三道会把一个文案统一问题
-    变成三个入口各自演进 —— 而「判据的宽度取决于它与被测对象是否独立」
-    说的正是这件事。
+    第一版这里**只查空**，理由写的是「url 只进 JSON 体、不进任何头，
+    畸形地址的后果只是用户点不开，不是安全问题」。**那个理由是错的**（复审 I-1），
+    它漏了第二跳：前端把它变成 `ImagePreviewCard` 里的
+    `<a :href="externalUrl">`，**渲染在平台自己的域名下** ——
+    脏行 `javascript:alert(1)` 的后果是**点击即执行**，不是「点不开」。
+
+    修法是**并入 `url_unparseable`**（而不是在前端另加一道 scheme 白名单）：
+    - 它恰好覆盖危险的那些形态 —— `javascript:` / `data:` 走 urlsplit 得到
+      scheme 有、**netloc 空**，所以都落进 `not (scheme and netloc)` 那一支；
+      `//evil.com/a` 则 scheme 为空。也就是说不必新造判据，
+      mock 运行时已经在用的那个出口**恰好就是**能堵住第二跳的那个。
+    - 不照抄另外两道（`url_header_problem` / 空白补判）：那两道拦的是
+      **响应头注入**与 **`Location` 畸形**，而这里既不发头也不发跳转 ——
+      照抄会把一个判据统一问题变成三个入口各自演进。
+    - 合法存量行**不受影响**：写路径的 `_URL_RE = ^https?://\S+$` 产出的地址
+      必然带 scheme 与 netloc。
+
+    ⚠️ 这**不是新增面**：`AssetLibraryView.vue` 早就在 `:href="row.url"` 上渲染
+    同一个字段，脏行只能绕过 ORM 写库进来（与 `image/svg+xml` 同一威胁模型，
+    见 `asset_store` 模块 docstring 列的三类例外）。本函数只是不再假装
+    「url 形态在这边没有安全含义」。
 
     返回的是**库里那个原样地址**（不 strip）：strip 只用来判空，指针不能被改写。
     """
-    if not (row.url or "").strip():
+    if not (row.url or "").strip() or url_unparseable(row.url):
         raise AppError(
             ErrorCode.BAD_REQUEST, "资源地址已损坏，无法预览，请重新创建该资源"
         )

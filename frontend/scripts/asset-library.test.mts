@@ -5,7 +5,9 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（10 组 / 130 条）===========================
+ * ============================ 断言清单（9 组 / 197 条）===========================
+ *   （组数按编号段算：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 8 / 8i~8k ——
+ *    「组」是编号段不是数字，避免以后加段又要改两处）
  *   1) 缓存记账不变量（8）
  *   2) 预算能装下一整页（6，★复审 Important-1 的核心回归）
  *   3) 当页保护不被驱逐（11，★复审 Important-1）
@@ -16,6 +18,7 @@
  *   6) 错误文案取值链（12，★含 422 detail 分支）
  *   7) 上传汇总文案（22，★含「后端已点名时不重复」）
  *   8) B4 预览判读与 objectURL 生命周期（★8a 跨语言白名单不变式）
+ *   8i~8k) 结构守卫：asset 不参与 CT 反推 / 内联上界与后端一致 / 卸载回收
  *
  * ★ 标记的组是前两轮踩过的坑，必须保持「真读产品代码」。
  *   本文件所有断言都 import `../src/utils/assetLibrary.ts` 的**真函数**，
@@ -639,8 +642,6 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
 // 8b) 前缀判定会放进 svg —— 这就是不能用 startswith 的原因
 {
   yes(isPreviewableImageMime('image/svg+xml') === false, 'svg 不是可内联渲染的位图')
-  yes(isPreviewableImageMime('image/svg+xml') !== 'image/svg+xml'.startsWith('image/'),
-     '（对照）前缀判定会把 svg 判成 true —— 这就是不能那样写的原因')
   for (const m of PREVIEWABLE_IMAGE_MIMES) {
     yes(isPreviewableImageMime(m), `白名单内可渲染：${m}`)
   }
@@ -745,7 +746,7 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
   const t = h.begin()
   h.dispose()                                // 组件卸载
   yes(!h.isCurrent(t), 'dispose 后 ticket 失效')
-  eq(h.adopt(t, new Blob(['x'])), '', 'dispose 后 adopt 拒收（调用方据此自己 revoke）')
+  eq(h.adopt(t, new Blob(['x'])), '', 'dispose 后 adopt 拒收（先判后建：不产生孤儿 url）')
   eq(created, 0, 'dispose 后根本不会 createObjectURL（连孤儿 url 都不产生）')
 
   const t2 = h.begin()
@@ -813,6 +814,117 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
   const order = body.indexOf('.release()')
   yes(order >= 0 && order < body.indexOf('.dispose()'),
      '顺序是 release 在 dispose 之前（先回收再废弃）')
+}
+
+// 8j) ⚠️ **「asset 不参与 CT 反推」三条不变式的结构守卫**（复审 I-3）
+//
+// 三条都是**对的**，但零守卫：任何人往 `RESP_FORMAT_TO_CT` 里加一行
+// `asset: 'application/json'`，本文件 180+ 条断言**照样全绿**，
+// 而规格 §9 已被静默违反。三条分别是：
+//   (1) `RESP_FORMAT_TO_CT` 里没有 `asset` 键
+//   (2) `syncFormatFromHeaders` 在走到 CT 反推**之前**对 asset `return`
+//   (3) `onFormatChange` 对 asset 不写 CT
+//
+// ⚠️ **这三条断言自己也需要被怀疑一次**：它们读源码认字面量，能被
+// 「换一种写法达成同一件事」骗过 —— 比如把表改名、把 `return` 挪到
+// 循环之后。所以它们守的是「**别悄悄改动这张表的成员与这两处分支**」，
+// 不是「反推行为一定正确」。反推的**行为**正确性由下面的
+// `test_asset_format_is_not_reverse_inferred_by_content_type` 那条近似覆盖。
+{
+  const ed = readFileSync(
+    new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
+
+  // (1) 表里没有 asset
+  const table = /const RESP_FORMAT_TO_CT[^=]*=\s*\{([\s\S]*?)\n\}/.exec(ed)
+  yes(table !== null, '能定位 RESP_FORMAT_TO_CT 字面量')
+  const tableBody = table?.[1] ?? ''
+  yes(/\bimage\s*:/.test(tableBody), '表里有 image（image 反推是要的）')
+  yes(!/\basset\s*:/.test(tableBody), '★表里没有 asset（规格 §9：CT 无法反推 asset）')
+
+  // (2) syncFormatFromHeaders 在 CT 反推之前对 asset 短路
+  const sync = /function syncFormatFromHeaders\(\)\s*\{([\s\S]*?)\n\}/.exec(ed)
+  yes(sync !== null, '能定位 syncFormatFromHeaders')
+  const syncBody = sync?.[1] ?? ''
+  const shortCircuit = syncBody.indexOf('isReverseUnmappableFormat')
+  const ctLoop = syncBody.indexOf('Object.entries(RESP_FORMAT_TO_CT)')
+  yes(shortCircuit >= 0, 'syncFormatFromHeaders 里出现 isReverseUnmappableFormat')
+  yes(ctLoop >= 0 && shortCircuit >= 0 && shortCircuit < ctLoop,
+     '★短路在 CT 反推循环**之前**（否则残留的 CT 会把 asset 模板拨回 JSON）')
+
+  // (3) onFormatChange 对 asset 不写 CT
+  const ofc = /function onFormatChange\(fmt: string\)\s*\{([\s\S]*?)\n\}/.exec(ed)
+  yes(ofc !== null, '能定位 onFormatChange')
+  const ofcBody = ofc?.[1] ?? ''
+  const guard = ofcBody.indexOf('isReverseUnmappableFormat')
+  const write = ofcBody.indexOf('RESP_FORMAT_TO_CT[fmt]')
+  yes(guard >= 0 && write >= 0 && guard < write,
+     '★onFormatChange 里跳过 asset 的判断在写 CT **之前**')
+}
+
+// 8k) `isPreviewDirty` 的上界必须与后端 `INLINE_MAX_BODY_CHARS` 一致
+//
+// ⚠️ **这一条是复审 C-1 的回归守卫**。上一版前端写死 `65536`，
+// 而后端 64KB 限的是**解码后的字节**，base64 文本整串上限是 174760 ——
+// 于是 48–64KB 的合法内联图（正文 65540..87380 字符）被永久判成
+// 「有未保存改动」，刷新页面也救不回来。
+//
+// 判据**读后端源码算出来**，不是 import 一个常量（那是自己和自己比），
+// 也不是在前端重抄一个魔数。改 D15 / 改后端公式时这条会红。
+{
+  const src = readFileSync(
+    new URL('../../backend/app/services/asset_response.py', import.meta.url), 'utf8')
+  // 顺序解析：后一个常量引用前一个（`INLINE_MAX_TEXT_CHARS` 引用 `INLINE_MAX_BYTES`），
+  // 所以先把已知的名字替换成数值再求值。
+  //
+  // ⚠️ **不能**像第一版那样 `.replace(/_/g, '')` —— 那会把被引用的名字本身
+  // 毁掉（`INLINE_MAX_BYTES` → `INLINEMAXBYTES`），公式随即变成
+  // 「引用一个未定义的名字」。这是「判据自己先坏掉」而不是「判据抓到缺陷」。
+  const known = new Map<string, number>()
+  const readConst = (name: string): number => {
+    if (known.has(name)) return known.get(name) as number
+    const m = new RegExp(`^${name}\\s*=\\s*(.+)$`, 'm').exec(src)
+    if (!m) throw new Error(`后端源码里找不到 ${name}`)
+    // 表达式里只允许算术与已解析的常量名（防 eval 跑到别的东西上）
+    let expr = m[1].trim()
+    for (const [k, v] of known) {
+      expr = expr.replace(new RegExp(`\\b${k}\\b`, 'g'), String(v))
+    }
+    if (/[^0-9+\-*/%().\s]/.test(expr)) {
+      throw new Error(`${name} 的表达式含非算术内容，拒绝求值：${expr}`)
+    }
+    // 后端是 Python：整除写作 `//`，JS 里是 `Math.floor(a/b)`。
+    // 不转的话 eval 会在 `//` 处当成注释 —— 表达式被截断成 `4 * ((65536 - 1 + 2)`
+    // 然后报「Unexpected end of input」，看起来像判据坏了而不是语法不兼容。
+    expr = expr.replace(/(\([^()]*(?:\([^()]*\)[^()]*)*\)|\d+)\s*\/\/\s*([^()\s][^()]*(?:\([^()]*\)[^()]*)*)/g,
+      (_m, a, b) => `Math.floor((${a})/(${b}))`)
+    const val = Number(eval(expr))   // eslint-disable-line no-eval
+    known.set(name, val)
+    return val
+  }
+  const MAX_BYTES = readConst('INLINE_MAX_BYTES')
+  const TEXT_CHARS = readConst('INLINE_MAX_TEXT_CHARS')
+  const BODY_CHARS = readConst('INLINE_MAX_BODY_CHARS')
+  eq(MAX_BYTES, 65536, '（前提）后端 INLINE_MAX_BYTES = 64*1024')
+  eq(TEXT_CHARS, 4 * Math.floor((MAX_BYTES - 1 + 2) / 3), '（前提）文本上限 = 4*ceil((MAX-1)/3)')
+  eq(BODY_CHARS, 2 * TEXT_CHARS, '（前提）整串上限 = 文本上限 ×2')
+
+  const ed = readFileSync(
+    new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
+  const fe = /const INLINE_BODY_LIMIT_CHARS\s*=\s*(\d+)/.exec(ed)
+  yes(fe !== null, '能定位前端 INLINE_BODY_LIMIT_CHARS')
+  eq(Number(fe?.[1]), BODY_CHARS,
+     '★前端上界与后端 INLINE_MAX_BODY_CHARS 逐字一致')
+
+  // 上一版的错值必须被这条抓住 —— 写死它就是 65536
+  yes(Number(fe?.[1]) !== MAX_BYTES,
+     '★前端上界**不是**解码字节上限（那是 C-1 的原始错值 65536）')
+
+  // 短路必须**只对 image 格式**成立：check_inline_text_len 只管 image 模板，
+  // json/xml/html/text 的大 body 是既有行为（无长度上限）
+  const dirty = /function isPreviewDirty\(\): boolean \{([\s\S]*?)\n\}/.exec(ed)
+  const dirtyBody = dirty?.[1] ?? ''
+  yes(/responseFormat\.value === 'image'/.test(dirtyBody),
+     '★短路带 image 格式守卫（对其它格式整串上界不存在）')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

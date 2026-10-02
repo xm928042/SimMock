@@ -259,7 +259,13 @@
             <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
             <help-icon tip="查看手册：响应头" anchor="response-headers" />
           </div>
-          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="form.response_headers = $event" />
+          <!-- ⚠️ 规格 §6 与 §8 **两处**都要求「Content-Type 响应头灰掉」。
+               理由不是「不优雅」而是**填了也不生效**：image/asset 格式下运行时
+               一律按字节/资源 mime 派发 CT 并忽略显式 CT（§6 的优先级反转）。
+               让人白填一个被忽略的值，比不让人填更糟。
+               `locked-keys` 的比对大小写不敏感 —— 用户手填的 `content-type`
+               同样要锁住（ KvEditor 的 isLocked 就是这个口径）。 -->
+          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
         </section>
             </div>
             <div v-show="activeResp === 'b'">
@@ -396,7 +402,7 @@
                 :project-id="props.projectId || 0"
                 :example-id="form.id ?? null"
                 :dirty="isPreviewDirty()"
-                :alt="`响应预览 #${form.id}`"
+                :alt="previewCardAlt"
               />
             </div>
             <div v-else class="preview-output">
@@ -1508,10 +1514,28 @@ const base64Expanded = ref(false)
 const BINARY_FORMAT_HINT = '图片/资源内容是 base64 或资源引用，不做格式化'
 
 /**
- * 折叠条的摘要。**用载荷长度而不是整串长度**（后端 `inline_payload_len`
- * 是同一个口径）：`data:image/png;base64,` 前缀与 MIME 折行都不是内容，
- * 计入会让「共 NKB」虚高，而用户是拿它核对「有没有超 64KB」的。
- * 纯展示，不做闸门 —— 闸门在保存时（后端 422）与运行时（后端 400）。
+ * image/asset 格式下被锁住的响应头（规格 §6/§8 要求「Content-Type 灰掉」）。
+ *
+ * ⚠️ **只有 Content-Type**，不是「整个响应头区」：其它头（X- 开头那些、
+ * 缓存控制、CORS）在图片响应里**照样生效**，锁掉它们是误伤。
+ * 那条优先级反转只针对 CT 一个键。
+ */
+const CONTENT_TYPE_LOCK = ['content-type']
+const CONTENT_TYPE_LOCK_HINT = '图片/资源格式下 Content-Type 由字节内容决定，此处填写不会生效'
+
+/**
+ * 折叠条的摘要。**用整串长度**（`b.length`，含 `data:` 前缀与 MIME 折行）。
+ *
+ * ⚠️ 上一版的注释在这里论证「应该用载荷长度而不是整串长度」，而代码用的
+ * 恰恰是整串长度 —— **注释在反对代码正在做的事**（复审 I-4）。
+ * 上一版注释错在它假设「用户是拿这个数字核对有没有超 64KB」，其实不是：
+ * 摘要条的职责是「让用户知道折叠着多大」，整串长度就是用户能对上的那个量
+ * （复制出来粘到别处的长度就是它）。真要核对是否超限，看的是后端 422 文案。
+ *
+ * 所以**保留整串长度、把注释改成描述它**，而不是反过来实现载荷长度 ——
+ * 后者的口径在 `asset_response.inline_payload_len`，在前端重抄一份
+ * 正是本项目反复清理的形态，而这个数字只是展示、不是判据。
+ * 纯展示，**不做闸门**：闸门在保存时（后端 422）与运行时（后端 400）。
  */
 const base64Summary = computed(() => {
   const b = form.response_body || ''
@@ -1530,18 +1554,47 @@ const assetPickerVisible = ref(false)
  * （用户刚粘进来、还没保存），此时每帧序列化 2MB 正好把折叠条
  * 「别把全文灌进 Monaco」的全部理由抵消掉 —— 折叠条省了内存，这行又还回去。
  *
- * 所以给一个上界短路，**判据是独立字面量**（不从后端 import 常量 ——
- * 那是「自己和自己比」）。它成立的理由是一条可证的不变式：
- * `response_format=image` 的**已保存**行，正文必然 <64KB（保存时 422 闸门，
- * D15 定的严格小于 65536 字节）。所以正文一旦超过这个上界，
- * 它**只可能**是未保存的 —— 短路返回 true 不改变 `hasUnsavedChanges()` 的答案，
- * 只是不再为这个答案付一次全量序列化的代价。
+ * ## ⚠️ 上界的口径：**整串字符数**，且**只对 image 格式**成立
+ *
+ * 上一版这里写的是 65536，注释声称「已保存行正文必然 <64KB」——
+ * **那条不变式不存在**（复审 C-1）：64KB 限的是**解码后的字节**
+ * （后端 `asset_response.INLINE_MAX_BYTES`），base64 **文本**上限是
+ * `INLINE_MAX_TEXT_CHARS = 4*((65536-1+2)//3) = 87380` 字符，
+ * 整串上限 `INLINE_MAX_BODY_CHARS = 2 * 87380 = 174760`。
+ * 于是一张 60000 字节的 PNG（正文 80000 字符）**完全合法可保存**，
+ * 而 65536 的上界会把它判成「有未保存改动」—— 刷新页面、重开编辑器都救不回来。
+ * 受影响的正是 (49152, 65535] 字节那段（≈48–64KB 的内联图）。
+ *
+ * 两条都要写清楚，缺一条就不成立：
+ * 1. **只对 `image` 格式**：`check_inline_text_len` **只管 image 模板**
+ *    （它自己的 docstring：「json/xml/html/text 的大 body 是既有行为，
+ *    全仓对 response_body 无长度上限」）。所以对其它格式，整串上界**不存在**，
+ *    短路会把一个合法的大 JSON 响应判成 dirty。
+ * 2. **整串长度 > 174760 ⇒ 未保存**：保存时闸门
+ *    `len(raw) > INLINE_MAX_BODY_CHARS` 即 422 拒，所以超过它的行**只可能**
+ *    是未保存的草稿。短路返回 true 不改变 `hasUnsavedChanges()` 的答案。
+ *
+ * 数值写成字面量（不从后端 import —— 那是「自己和自己比」）；
+ * 与后端常量的一致性由 `asset-library.test.mts` 的
+ * `test_inline_body_limit_matches_backend` 读 `asset_response.py` 逐项比对，
+ * 改 D15 时那条会红。
  */
-const INLINE_BODY_LIMIT = 65536
+const INLINE_BODY_LIMIT_CHARS = 174760
 function isPreviewDirty(): boolean {
-  if ((form.response_body || '').length > INLINE_BODY_LIMIT) return true
+  if (responseFormat.value === 'image'
+      && (form.response_body || '').length > INLINE_BODY_LIMIT_CHARS) return true
   return hasUnsavedChanges()
 }
+
+/**
+ * 预览卡的 alt / 下载文件名。**不为空**：`ImagePreviewCard` 把它同时用作
+ * `<img alt>` 与 `<a :download>`，给空串会让「另存为」落成无名文件。
+ * 「新建未保存」那条分支不渲染（`exampleId` 为空 → 直接显示提示），
+ * 所以这里用 `form.id` 之前会有一处 `#undefined` —— 不显示但仍然是错的。
+ */
+const previewCardAlt = computed(() =>
+  (form.response_body || '').trim().slice(0, 24) || '响应预览',
+)
 
 /** 选中资源 → 往 body 写 asset:<id>。body 仍可见可改（专家可直接写） */
 function onAssetPicked(a: { id: number }) {

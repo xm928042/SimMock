@@ -948,6 +948,38 @@ class TestBoundaryEquivalence:
         # 原样：脱敏了就跳不动，指针必须与库里那一字不差
         assert r.json() == {"kind": "url", "url": url}
 
+    @pytest.mark.parametrize("label,url", [
+        ("javascript", "javascript:alert(1)"),
+        ("data-uri", "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="),
+        ("protocol-relative", "//evil.example.com/a.png"),
+        ("no-scheme", "notaurl?access_token=SECRET"),
+        ("scheme-only", "https:cdn.example.com/a.png"),
+    ], ids=lambda v: v if isinstance(v, str) else v)
+    async def test_dangerous_scheme_url_is_400_on_both_endpoints(
+        self, client, factory, project, auth, label, url
+    ):
+        """复审 I-1：指针会变成 `<a :href>`，**渲染在平台域名下**。
+
+        上一版只查「空」，理由写的是「url 只进 JSON 体、不进任何头，
+        畸形地址只是点不开」—— **漏了第二跳**：脏行 `javascript:alert(1)`
+        的后果是**点击即执行**，不是「点不开」。
+
+        五个形态都是 `urlsplit` 能解析但**没有 netloc**（或 scheme 为空）的，
+        所以 `url_unparseable` 恰好覆盖它们 —— 不必新造判据。
+        两个端点都断：只断一边就留下「一个界面说不行、另一个给链接」。
+        """
+        aid = await factory.asset(name=f"x{label}", kind="url", url=url)
+        eid = await factory.example(response_format="asset",
+                                    response_body=f"asset:{aid}")
+        image = await _get(client, project.id, eid, auth)
+        rawr = await client.get(
+            f"/api/v1/projects/{project.id}/assets/{aid}/raw", headers=auth)
+        for name, r in (("image", image), ("/raw", rawr)):
+            assert r.status_code == 400, (label, name, r.status_code, r.text)
+            assert r.json()["message"] == SPEC_URL_CORRUPT, (label, name, r.text)
+            # 危险地址绝不能出现在响应体里（哪怕是 JSON 形式）
+            assert "javascript" not in r.text.lower(), (label, name, r.text)
+
     async def test_url_pointer_is_json_not_bytes(self, client, factory,
                                                  project, auth):
         """URL 型回的是 **JSON 指针**，前端据此判形态。
