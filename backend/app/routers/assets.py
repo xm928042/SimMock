@@ -134,7 +134,7 @@ def _size_reject_message(filename: str, size: int | None, max_mb: int) -> str | 
 
 
 def _url_pointer(row: Asset) -> dict:
-    """URL 型资源的预览指针 `{"kind":"url","url":…}`。**绝不代抓。**
+    r"""URL 型资源的预览指针 `{"kind":"url","url":…}`。**绝不代抓。**
 
     ## 空地址判为**损坏数据**，不是「一个没有链接的指针」
 

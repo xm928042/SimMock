@@ -5,9 +5,10 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（9 组 / 197 条）===========================
- *   （组数按编号段算：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 8 / 8i~8k ——
- *    「组」是编号段不是数字，避免以后加段又要改两处）
+ * ============================ 断言清单（11 段 / 214 条）===========================
+ *   段号即下面的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 8 / 8i / 8j / 8k / 8l
+ *   （条数是 node 实测末行输出的那个数；上一版这里写「9 组 / 197 条」
+ *    **两个数都错** —— 编号段是 11 个、实测是 214 条。改断言时同步改这一行。）
  *   1) 缓存记账不变量（8）
  *   2) 预算能装下一整页（6，★复审 Important-1 的核心回归）
  *   3) 当页保护不被驱逐（11，★复审 Important-1）
@@ -18,7 +19,9 @@
  *   6) 错误文案取值链（12，★含 422 detail 分支）
  *   7) 上传汇总文案（22，★含「后端已点名时不重复」）
  *   8) B4 预览判读与 objectURL 生命周期（★8a 跨语言白名单不变式）
- *   8i~8k) 结构守卫：asset 不参与 CT 反推 / 内联上界与后端一致 / 卸载回收
+ *   8j) asset 不参与 CT 反推（★全行为断言，复审 M-F/M-G 的回归）
+ *   8k) Content-Type 锁定（★全行为断言，复审 I-2 六条变异的回归）
+ *   8l) 仅剩的一条结构守卫（模板绑定）＋ 它守不住什么的声明
  *
  * ★ 标记的组是前两轮踩过的坑，必须保持「真读产品代码」。
  *   本文件所有断言都 import `../src/utils/assetLibrary.ts` 的**真函数**，
@@ -40,7 +43,9 @@ import { detailToUserText } from '../src/utils/errorText.ts'
 import {
   MAX_FILE_BYTES,
   PAGE_SIZE,
+  CONTENT_TYPE_LOCK,
   PREVIEWABLE_IMAGE_MIMES,
+  RESP_FORMAT_TO_CT,
   THUMB_BYTES_BUDGET,
   THUMB_CONCURRENCY,
   THUMB_COUNT_MAX,
@@ -52,7 +57,9 @@ import {
   drainThumbs,
   errorTextOf,
   evictThumbs,
+  isHeaderKeyLocked,
   isPreviewableImageMime,
+  isReverseUnmappableFormat,
   putThumb,
   readExampleImagePayload,
   releaseThumb,
@@ -816,115 +823,101 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
      '顺序是 release 在 dispose 之前（先回收再废弃）')
 }
 
-// 8j) ⚠️ **「asset 不参与 CT 反推」三条不变式的结构守卫**（复审 I-3）
+// 8j) **asset 不参与 CT 反推** —— 全是**行为**断言，不再读源码
 //
-// 三条都是**对的**，但零守卫：任何人往 `RESP_FORMAT_TO_CT` 里加一行
-// `asset: 'application/json'`，本文件 180+ 条断言**照样全绿**，
-// 而规格 §9 已被静默违反。三条分别是：
-//   (1) `RESP_FORMAT_TO_CT` 里没有 `asset` 键
-//   (2) `syncFormatFromHeaders` 在走到 CT 反推**之前**对 asset `return`
-//   (3) `onFormatChange` 对 asset 不写 CT
-//
-// ⚠️ **这三条断言自己也需要被怀疑一次**：它们读源码认字面量，能被
-// 「换一种写法达成同一件事」骗过 —— 比如把表改名、把 `return` 挪到
-// 循环之后。所以它们守的是「**别悄悄改动这张表的成员与这两处分支**」，
-// 不是「反推行为一定正确」。反推的**行为**正确性由下面的
-// `test_asset_format_is_not_reverse_inferred_by_content_type` 那条近似覆盖。
+// ⚠️ 上一版这三条是「读 ExampleEditor.vue 源码认字面量」，复审实测出三条逃逸：
+//   M-F：`isReverseUnmappableFormat` 改成 `return fmt === 'asset' && false`
+//         —— **一个 token 同时破坏 §9 两条行为**，而两条位置判据都抓不到；
+//   M-G：表里写 `"asset":`（**带引号的键**）—— `\basset\s*:` 穿不过闭引号；
+//   M-Q：整条短路删掉（那是**行为正确**的重构）却判红 —— 判据比它要防的更窄。
+// 所以判据与实现一起搬进了 `utils/assetLibrary.ts`：三条现在是纯行为，
+// 源码形状（引号、下标先后、删不删）都不再影响它们。
 {
-  const ed = readFileSync(
-    new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
+  // (1) 表里没有 asset —— 对**引号不敏感**，因为断的是键集合而不是文本
+  yes(!Object.keys(RESP_FORMAT_TO_CT).includes('asset'),
+     '★RESP_FORMAT_TO_CT 的键里没有 asset（规格 §9：CT 无法反推 asset）')
+  yes(Object.keys(RESP_FORMAT_TO_CT).includes('image'),
+     '表里有 image（image 反推是要的）')
+  // 四个老格式一个都不能少（存量兼容：反推表变小会让老模板的 tab 拨错）
+  for (const f of ['json', 'xml', 'html', 'text']) {
+    yes(Object.keys(RESP_FORMAT_TO_CT).includes(f), `存量格式仍在表里：${f}`)
+  }
+  // image 的 CT 必须存在 —— 它是「唯一被新增的那个」，值错会被无声吞掉
+  eq(RESP_FORMAT_TO_CT.image, 'image/png', 'image 的 CT 是 image/png')
 
-  // (1) 表里没有 asset
-  const table = /const RESP_FORMAT_TO_CT[^=]*=\s*\{([\s\S]*?)\n\}/.exec(ed)
-  yes(table !== null, '能定位 RESP_FORMAT_TO_CT 字面量')
-  const tableBody = table?.[1] ?? ''
-  yes(/\bimage\s*:/.test(tableBody), '表里有 image（image 反推是要的）')
-  yes(!/\basset\s*:/.test(tableBody), '★表里没有 asset（规格 §9：CT 无法反推 asset）')
-
-  // (2) syncFormatFromHeaders 在 CT 反推之前对 asset 短路
-  const sync = /function syncFormatFromHeaders\(\)\s*\{([\s\S]*?)\n\}/.exec(ed)
-  yes(sync !== null, '能定位 syncFormatFromHeaders')
-  const syncBody = sync?.[1] ?? ''
-  const shortCircuit = syncBody.indexOf('isReverseUnmappableFormat')
-  const ctLoop = syncBody.indexOf('Object.entries(RESP_FORMAT_TO_CT)')
-  yes(shortCircuit >= 0, 'syncFormatFromHeaders 里出现 isReverseUnmappableFormat')
-  yes(ctLoop >= 0 && shortCircuit >= 0 && shortCircuit < ctLoop,
-     '★短路在 CT 反推循环**之前**（否则残留的 CT 会把 asset 模板拨回 JSON）')
-
-  // (3) onFormatChange 对 asset 不写 CT
-  const ofc = /function onFormatChange\(fmt: string\)\s*\{([\s\S]*?)\n\}/.exec(ed)
-  yes(ofc !== null, '能定位 onFormatChange')
-  const ofcBody = ofc?.[1] ?? ''
-  const guard = ofcBody.indexOf('isReverseUnmappableFormat')
-  const write = ofcBody.indexOf('RESP_FORMAT_TO_CT[fmt]')
-  yes(guard >= 0 && write >= 0 && guard < write,
-     '★onFormatChange 里跳过 asset 的判断在写 CT **之前**')
+  // (2) 不可反推的判定：这是**返回值**判据，M-F 那条变异会红
+  yes(isReverseUnmappableFormat('asset') === true, '★asset 判为不可反推（M-F 回归）')
+  for (const f of ['json', 'xml', 'html', 'text', 'image']) {
+    yes(isReverseUnmappableFormat(f) === false, `${f} 可反推`)
+  }
+  // 空串/undefined 不得被当成 asset（否则默认值会被误锁）
+  yes(isReverseUnmappableFormat('') === false, '空串不是 asset')
 }
 
-// 8k) `isPreviewDirty` 的上界必须与后端 `INLINE_MAX_BODY_CHARS` 一致
+// 8k) **Content-Type 锁定**（规格 §6 与 §8）—— 同样全改成行为断言
 //
-// ⚠️ **这一条是复审 C-1 的回归守卫**。上一版前端写死 `65536`，
-// 而后端 64KB 限的是**解码后的字节**，base64 文本整串上限是 174760 ——
-// 于是 48–64KB 的合法内联图（正文 65540..87380 字符）被永久判成
-// 「有未保存改动」，刷新页面也救不回来。
-//
-// 判据**读后端源码算出来**，不是 import 一个常量（那是自己和自己比），
-// 也不是在前端重抄一个魔数。改 D15 / 改后端公式时这条会红。
+// ⚠️ 上一版这里**一条守卫都没有**（复审的六条变异全 ESCAPED）。
+// 判据同样搬进模块，因为 KvEditor 的 `isLocked` 只做 prop 接线。
 {
-  const src = readFileSync(
-    new URL('../../backend/app/services/asset_response.py', import.meta.url), 'utf8')
-  // 顺序解析：后一个常量引用前一个（`INLINE_MAX_TEXT_CHARS` 引用 `INLINE_MAX_BYTES`），
-  // 所以先把已知的名字替换成数值再求值。
-  //
-  // ⚠️ **不能**像第一版那样 `.replace(/_/g, '')` —— 那会把被引用的名字本身
-  // 毁掉（`INLINE_MAX_BYTES` → `INLINEMAXBYTES`），公式随即变成
-  // 「引用一个未定义的名字」。这是「判据自己先坏掉」而不是「判据抓到缺陷」。
-  const known = new Map<string, number>()
-  const readConst = (name: string): number => {
-    if (known.has(name)) return known.get(name) as number
-    const m = new RegExp(`^${name}\\s*=\\s*(.+)$`, 'm').exec(src)
-    if (!m) throw new Error(`后端源码里找不到 ${name}`)
-    // 表达式里只允许算术与已解析的常量名（防 eval 跑到别的东西上）
-    let expr = m[1].trim()
-    for (const [k, v] of known) {
-      expr = expr.replace(new RegExp(`\\b${k}\\b`, 'g'), String(v))
-    }
-    if (/[^0-9+\-*/%().\s]/.test(expr)) {
-      throw new Error(`${name} 的表达式含非算术内容，拒绝求值：${expr}`)
-    }
-    // 后端是 Python：整除写作 `//`，JS 里是 `Math.floor(a/b)`。
-    // 不转的话 eval 会在 `//` 处当成注释 —— 表达式被截断成 `4 * ((65536 - 1 + 2)`
-    // 然后报「Unexpected end of input」，看起来像判据坏了而不是语法不兼容。
-    expr = expr.replace(/(\([^()]*(?:\([^()]*\)[^()]*)*\)|\d+)\s*\/\/\s*([^()\s][^()]*(?:\([^()]*\)[^()]*)*)/g,
-      (_m, a, b) => `Math.floor((${a})/(${b}))`)
-    const val = Number(eval(expr))   // eslint-disable-line no-eval
-    known.set(name, val)
-    return val
-  }
-  const MAX_BYTES = readConst('INLINE_MAX_BYTES')
-  const TEXT_CHARS = readConst('INLINE_MAX_TEXT_CHARS')
-  const BODY_CHARS = readConst('INLINE_MAX_BODY_CHARS')
-  eq(MAX_BYTES, 65536, '（前提）后端 INLINE_MAX_BYTES = 64*1024')
-  eq(TEXT_CHARS, 4 * Math.floor((MAX_BYTES - 1 + 2) / 3), '（前提）文本上限 = 4*ceil((MAX-1)/3)')
-  eq(BODY_CHARS, 2 * TEXT_CHARS, '（前提）整串上限 = 文本上限 ×2')
+  // (a) 锁的键名就是 content-type —— 复审变异「拼成 content_type」会红
+  eq(CONTENT_TYPE_LOCK.map((k) => k.toLowerCase()), ['content-type'],
+     '★锁的键是 content-type（复审变异：拼成 content_type）')
+  // 只锁这一个：X- 头 / CORS / 缓存控制在图片响应里照样生效，锁掉是误伤
+  eq(CONTENT_TYPE_LOCK.length, 1, '★只锁一个键（锁更多是误伤）')
 
+  // (b) 大小写不敏感 —— 用户手填 content-type 与规格主口径 Content-Type 都合法。
+  //     复审变异「改成大小写敏感」会红。
+  for (const k of ['content-type', 'Content-Type', 'CONTENT-TYPE', '  Content-Type  ']) {
+    yes(isHeaderKeyLocked(k, CONTENT_TYPE_LOCK) === true, `锁定命中：${JSON.stringify(k)}`)
+  }
+  // 空 key 永不锁定（否则「+ 新增」那行空行会被锁死）
+  for (const k of ['', '   ', '\t']) {
+    yes(isHeaderKeyLocked(k, CONTENT_TYPE_LOCK) === false,
+        `空 key 不锁定：${JSON.stringify(k)}`)
+  }
+  // ⚠️ 上一版**只有上面那三条，而它们是恒真的**：CONTENT_TYPE_LOCK 里没有空串，
+  // 所以「返回 false」只是 `.some(...)` 没找到匹配，**与那个 `if (!k)` 守卫无关**
+  // —— 复审变异 I2f（删掉守卫）实测 ESCAPED 就是这么漏的。
+  // 「断言里写着『我在守 X』」这句话本身需要被怀疑一次：这里问「守住了吗」，
+  // 答案是**没有**。所以补一条**非恒真**的：把空串放进 lockedKeys，
+  // 此时那个守卫是唯一能让它返回 false 的东西。
+  yes(isHeaderKeyLocked('', ['', 'content-type']) === false,
+     '★空 key 即使出现在 lockedKeys 里也不锁定（删掉守卫这条会红）')
+  yes(isHeaderKeyLocked('   ', ['  ']) === false,
+     '★纯空白 key 即使列表里有等价项也不锁定')
+  // 其它键照常可编辑
+  for (const k of ['X-Trace-Id', 'Access-Control-Allow-Origin', 'content_type',
+                   'Content-Type-Extra', 'my-content-type']) {
+    yes(isHeaderKeyLocked(k, CONTENT_TYPE_LOCK) === false, `不该锁：${k}`)
+  }
+  // 空列表 ⇒ 什么都不锁（KvEditor 4 个未传该 prop 的调用点依赖这条）
+  yes(isHeaderKeyLocked('Content-Type', []) === false, '空 lockedKeys 什么都不锁')
+}
+
+// 8l) ⚠️ **本组唯一的结构守卫**，以及它**明确守不住**什么
+//
+// 只剩一条钉在模板绑定上（组件树挂不上，仓库无 vitest/jsdom）：
+// 「锁定条件里含 isBinaryFormat」。其余全部行为化。
+//
+// ⚠️ **它守不住的**：把绑定换成 `false ? LOCK : []`、`[]`、或
+// 把条件挪到 `:locked-keys` 之外 —— 只要**字面量里还有 isBinaryFormat**
+// 它就照样绿。真正兜住「I-2 完全消失」的是 8k 的行为断言 **+ 浏览器实测**
+// （B7 在主工作区 5173 逐点过）。写明这一点，免得它被当成 I-2 的守卫。
+{
   const ed = readFileSync(
     new URL('../src/components/workbench/ExampleEditor.vue', import.meta.url), 'utf8')
-  const fe = /const INLINE_BODY_LIMIT_CHARS\s*=\s*(\d+)/.exec(ed)
-  yes(fe !== null, '能定位前端 INLINE_BODY_LIMIT_CHARS')
-  eq(Number(fe?.[1]), BODY_CHARS,
-     '★前端上界与后端 INLINE_MAX_BODY_CHARS 逐字一致')
+  const binding = /:locked-keys="([^"]*)"/.exec(ed)
+  yes(binding !== null, '能定位 :locked-keys 绑定')
+  const expr = binding?.[1] ?? ''
+  yes(/isBinaryFormat/.test(expr),
+     '★锁定条件含 isBinaryFormat（仅图片/资源格式锁 CT）')
+  yes(/CONTENT_TYPE_LOCK/.test(expr), '绑定用的是 CONTENT_TYPE_LOCK 而不是字面量数组')
 
-  // 上一版的错值必须被这条抓住 —— 写死它就是 65536
-  yes(Number(fe?.[1]) !== MAX_BYTES,
-     '★前端上界**不是**解码字节上限（那是 C-1 的原始错值 65536）')
-
-  // 短路必须**只对 image 格式**成立：check_inline_text_len 只管 image 模板，
-  // json/xml/html/text 的大 body 是既有行为（无长度上限）
-  const dirty = /function isPreviewDirty\(\): boolean \{([\s\S]*?)\n\}/.exec(ed)
-  const dirtyBody = dirty?.[1] ?? ''
-  yes(/responseFormat\.value === 'image'/.test(dirtyBody),
-     '★短路带 image 格式守卫（对其它格式整串上界不存在）')
+  // KvEditor 必须真的把 lockedKeys 接上（漏接线 ⇒ I-2 整条消失且这里不会红，
+  // 所以这条只当「接线存在」的粗筛，不当 I-2 的证明）
+  const kv = readFileSync(
+    new URL('../src/components/workbench/KvEditor.vue', import.meta.url), 'utf8')
+  yes(/isHeaderKeyLocked\(/.test(kv), 'KvEditor 真的调用了 isHeaderKeyLocked')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

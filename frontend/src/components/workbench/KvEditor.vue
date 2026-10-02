@@ -60,6 +60,7 @@ import { computed, ref, watch } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
 import type { RequestCtx } from '@/api/template'
 import VarInput from './VarInput.vue'
+import { isHeaderKeyLocked } from '@/utils/assetLibrary'
 
 const props = defineProps<{
   /** 内标题：为空不渲染（外层已有表单 label 时可省略，避免重复） */
@@ -87,9 +88,17 @@ const props = defineProps<{
    * `content-type` 与 `Content-Type` 都合法 —— `ExampleEditor`
    * 的 `findContentTypeKey` 正是按这个口径找的）。
    *
-   * 默认空数组 ⇒ 行为与加这个 prop 之前**逐字相同**（本组件有 4 个调用方）。
+   * 类型是 `readonly string[]` 而不是 `string[]`：本组件**只读**它，
+   * 而传进来的 `CONTENT_TYPE_LOCK` 就是只读常量 —— 声明成可变数组会逼着
+   * 调用方造一份可拷贝的副本（那才是「为了迁就类型而复制数据」）。
+   * `readonly` 在结构类型上仍可赋给 `string[]` 的形参？**不能** ——
+   * `readonly string[]` 与 `string[]` 在 TS 里不兼容（这正是 vue-tsc 报
+   * TS4104 的原因），所以这里也一并用 `readonly`，两边对齐。
+   *
+   * 默认空数组 ⇒ 行为与加这个 prop 之前**逐字相同**（本组件 5 个调用点，
+   * 分布在 3 个文件：ExampleEditor / RequestContextForm(×3) / ProjectSettingsView）。
    */
-  lockedKeys?: string[]
+  lockedKeys?: readonly string[]
   /** 锁定行的 tooltip 文案。默认给一句中性的，调用方可覆盖成具体原因。 */
   lockedHint?: string
 }>()
@@ -107,11 +116,9 @@ interface Row {
 
 function newId() { return Math.random().toString(36).slice(2, 9) }
 
-/** 该 key 是否被锁定。空 key 不匹配任何一条（否则「新增」那一行会被锁死）。 */
+/** 判定本身在 utils/assetLibrary（可单测）：这里只做 prop 接线。 */
 function isLocked(key: string): boolean {
-  const k = (key || '').trim().toLowerCase()
-  if (!k) return false
-  return (props.lockedKeys || []).some((x) => x.trim().toLowerCase() === k)
+  return isHeaderKeyLocked(key, props.lockedKeys || [])
 }
 
 const lockedHint = computed(() =>

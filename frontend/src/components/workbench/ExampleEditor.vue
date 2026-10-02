@@ -401,8 +401,8 @@
               <image-preview-card
                 :project-id="props.projectId || 0"
                 :example-id="form.id ?? null"
-                :dirty="isPreviewDirty()"
-                :alt="previewCardAlt"
+                :dirty="hasUnsavedChanges()"
+                :alt="`响应预览 #${form.id}`"
               />
             </div>
             <div v-else class="preview-output">
@@ -647,6 +647,11 @@ import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import ApiStepsPane from './ApiStepsPane.vue'
+import {
+  CONTENT_TYPE_LOCK,
+  isReverseUnmappableFormat,
+  RESP_FORMAT_TO_CT,
+} from '@/utils/assetLibrary'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 import type { ApiStep } from '@/api/apis'
@@ -1513,14 +1518,6 @@ const base64Expanded = ref(false)
 /** 格式化 / AI 助手在图片格式下的统一提示文案（两处引用同一个常量，别各写一遍） */
 const BINARY_FORMAT_HINT = '图片/资源内容是 base64 或资源引用，不做格式化'
 
-/**
- * image/asset 格式下被锁住的响应头（规格 §6/§8 要求「Content-Type 灰掉」）。
- *
- * ⚠️ **只有 Content-Type**，不是「整个响应头区」：其它头（X- 开头那些、
- * 缓存控制、CORS）在图片响应里**照样生效**，锁掉它们是误伤。
- * 那条优先级反转只针对 CT 一个键。
- */
-const CONTENT_TYPE_LOCK = ['content-type']
 const CONTENT_TYPE_LOCK_HINT = '图片/资源格式下 Content-Type 由字节内容决定，此处填写不会生效'
 
 /**
@@ -1547,54 +1544,36 @@ const base64SizeLabel = computed(() => `${Math.round((form.response_body || '').
 const assetPickerVisible = ref(false)
 
 /**
- * 预览卡用的 dirty。
+ * 预览卡的 dirty。**直接用 `hasUnsavedChanges()`，没有任何短路。**
  *
- * ⚠️ **不直接调 `hasUnsavedChanges()`**：那是 `JSON.stringify(整个 form)` 与快照
- * 逐字对比，每调一次就全量序列化一次。而图片格式的正文**可能**有 2MB
- * （用户刚粘进来、还没保存），此时每帧序列化 2MB 正好把折叠条
- * 「别把全文灌进 Monaco」的全部理由抵消掉 —— 折叠条省了内存，这行又还回去。
+ * ## 这里曾经有一条「优化」，被本仓自己的测试推翻了**两次**（记录在此，
+ *   是为了让下一个人别再想一遍）：
  *
- * ## ⚠️ 上界的口径：**整串字符数**，且**只对 image 格式**成立
+ * 1. 第一版判 `len(body) > 65536`（= 后端 `INLINE_MAX_BYTES`，限的是**解码后
+ *    的字节**）。注释声称「已保存行正文必然 <64KB」—— **该不变式不存在**：
+ *    base64 文本整串上限是 `INLINE_MAX_BODY_CHARS = 174760`。一张 60000 字节的
+ *    PNG（正文 80000 字符）合法可保存却被判成 dirty，刷新也救不回来。
+ *    —— 复审 C-1（Critical）。
+ * 2. 改成 174760 之后**仍然被推翻**：`tests/test_asset_response.py` 的
+ *    `test_update_without_delay_fields_still_checked` 断言一次**不带**
+ *    `response_format` 的 PUT 写入 `INLINE_MAX_BYTES*2` 字节的图返回 **200**
+ *    （正文 174764 字符 > 174760）。理由在那条用例的注释里写着：「
+ *    response_format 本次不传 → schema 层无从得知库里的格式，只能放行」。
+ *    库里因此**可以**存在一条比上界多 4 字符的行，而前端对它永远显示
+ *    「有未保存的改动」，用户还**存不回去**（带上 format 就 422）。
+ *    —— 复审残余 Important-1。
  *
- * 上一版这里写的是 65536，注释声称「已保存行正文必然 <64KB」——
- * **那条不变式不存在**（复审 C-1）：64KB 限的是**解码后的字节**
- * （后端 `asset_response.INLINE_MAX_BYTES`），base64 **文本**上限是
- * `INLINE_MAX_TEXT_CHARS = 4*((65536-1+2)//3) = 87380` 字符，
- * 整串上限 `INLINE_MAX_BODY_CHARS = 2 * 87380 = 174760`。
- * 于是一张 60000 字节的 PNG（正文 80000 字符）**完全合法可保存**，
- * 而 65536 的上界会把它判成「有未保存改动」—— 刷新页面、重开编辑器都救不回来。
- * 受影响的正是 (49152, 65535] 字节那段（≈48–64KB 的内联图）。
+ * **结论：上界在���端根本不可证。** 能落进库里的路径不止 Pydantic 那一条 ——
+ * 版本回滚 / 回收站还原 / 审计还原都绕过 schema 校验（既有的后端分层缺口，
+ * 已单独立项）。所以「前端长度 > 上界 ⇒ 必然未保存」这句话**永远修不稳** ——
+ * 同一形态已经错了两次，第三次就该换掉机制而不是再换一个数字。
  *
- * 两条都要写清楚，缺一条就不成立：
- * 1. **只对 `image` 格式**：`check_inline_text_len` **只管 image 模板**
- *    （它自己的 docstring：「json/xml/html/text 的大 body 是既有行为，
- *    全仓对 response_body 无长度上限」）。所以对其它格式，整串上界**不存在**，
- *    短路会把一个合法的大 JSON 响应判成 dirty。
- * 2. **整串长度 > 174760 ⇒ 未保存**：保存时闸门
- *    `len(raw) > INLINE_MAX_BODY_CHARS` 即 422 拒，所以超过它的行**只可能**
- *    是未保存的草稿。短路返回 true 不改变 `hasUnsavedChanges()` 的答案。
- *
- * 数值写成字面量（不从后端 import —— 那是「自己和自己比」）；
- * 与后端常量的一致性由 `asset-library.test.mts` 的
- * `test_inline_body_limit_matches_backend` 读 `asset_response.py` 逐项比对，
- * 改 D15 时那条会红。
+ * **代价（如实记）**：2MB 正文时每帧 `JSON.stringify(整个 form)` 一次。
+ * 那是**浪费，不是错**（结果是正确的），且折叠条本身已经把 Monaco 摘掉了。
+ * 真要治，方向是给 `hasUnsavedChanges()` 换一条便宜的比较（先比长度、
+ * 长度相同再比串），而不是在前端复刻一份会漂移的长度上限。
  */
-const INLINE_BODY_LIMIT_CHARS = 174760
-function isPreviewDirty(): boolean {
-  if (responseFormat.value === 'image'
-      && (form.response_body || '').length > INLINE_BODY_LIMIT_CHARS) return true
-  return hasUnsavedChanges()
-}
 
-/**
- * 预览卡的 alt / 下载文件名。**不为空**：`ImagePreviewCard` 把它同时用作
- * `<img alt>` 与 `<a :download>`，给空串会让「另存为」落成无名文件。
- * 「新建未保存」那条分支不渲染（`exampleId` 为空 → 直接显示提示），
- * 所以这里用 `form.id` 之前会有一处 `#undefined` —— 不显示但仍然是错的。
- */
-const previewCardAlt = computed(() =>
-  (form.response_body || '').trim().slice(0, 24) || '响应预览',
-)
 
 /** 选中资源 → 往 body 写 asset:<id>。body 仍可见可改（专家可直接写） */
 function onAssetPicked(a: { id: number }) {
@@ -1611,32 +1590,6 @@ function onResponseBodyChange(next: string) {
  * 响应格式 → Content-Type 映射（与"格式化/校验/预览"使用同一套语义）
  * 单独提出来：onFormatChange 和首次进入时反向推断都依赖这张表
  */
-const RESP_FORMAT_TO_CT: Record<string, string> = {
-  json: 'application/json',
-  xml: 'application/xml',
-  html: 'text/html',
-  text: 'text/plain',
-  // 2026-09-30：image 加 image/png（规格 §9）。
-  //
-  // ⚠️ **`asset` 刻意不加**，它必须缺席这张表（而不是加一个错的 CT）。
-  // 这张表有**两个**消费者，缺席对两者的意义不同：
-  //   1) onFormatChange：加了就给 asset 格式写死一个 CT。而 asset 的 CT 由
-  //      **具体那个资源**决定（png / pdf / text 都可能），写死的那个必然与
-  //      实际不符，且运行时**会忽略显式 CT**，所以它是纯粹的错误信息。
-  //   2) syncFormatFromHeaders：这张表是反推的**权威名单** —— 表里没有的
-  //      格式不会被 CT 反推出来（见该函数里的分支）。这正是我们要的。
-  // 所以两处都靠「asset 不在这张表里」达成，不需要额外的标志位。
-  image: 'image/png',
-}
-
-/**
- * asset 格式的 Content-Type 由**具体资源**决定，无法反推（规格 §9 已定）。
- * 抽成一个函数是因为它有**两个**调用点都要「跳过 asset」，
- * 而它们跳过的方式不同 —— 见各自注释。
- */
-function isReverseUnmappableFormat(fmt: string): boolean {
-  return fmt === 'asset'
-}
 
 /**
  * 在响应头里"大小写不敏感"地找 Content-Type 这个 key。

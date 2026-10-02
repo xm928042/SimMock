@@ -488,6 +488,89 @@ export function createObjectUrlHolder(io: ObjectUrlHolderIo): ObjectUrlHolder {
 }
 
 /* ===========================================================================
+ * 一之三、响应格式 ↔ Content-Type（供编辑器与测试共用）
+ * ========================================================================= */
+
+/**
+ * 响应格式 → Content-Type（与「格式化 / 校验 / 预览」使用同一套语义）。
+ *
+ * ## 为什么从 SFC 搬出来
+ *
+ * 它原本是 `ExampleEditor.vue` 里的局部 const，两个消费者：
+ * `onFormatChange` 按它写 CT、`syncFormatFromHeaders` 按它**反推**格式。
+ * 留在组件里时，第二条只能靠**读源码**去守（上一版就是这么做的），而读源码
+ * 只认字面量 —— 复审实测出两条真实逃逸：
+ * **表里写 `"asset":`（带引号的键）** 与
+ * **`isReverseUnmappableFormat` 改成 `return fmt === 'asset' && false`**。
+ * 搬出来之后两条都变成**行为断言**（`Object.keys()` 不含 asset /
+ * `isReverseUnmappableFormat('asset') === true`），源码形状不再重要。
+ *
+ * ## ⚠️ `asset` **刻意缺席**，而且必须缺席这张表（而不是加一个错的 CT）
+ *
+ * 这张表有**两个**消费者，缺席对两者的意义不同：
+ * 1) `onFormatChange`：加了就给 asset 写死一个 CT。而 asset 的 CT 由**具体那个
+ *    资源**决定（png / pdf / text 都可能），写死的那个必然与实际不符，
+ *    且运行时**会忽略显式 CT** —— 所以它是纯粹的错误信息。
+ * 2) `syncFormatFromHeaders`：这张表是反推的**权威名单**，表里没有的格式
+ *    不会被 CT 反推出来（规格 §9 已定：asset 的 CT 无法反推）。
+ * 两处都靠「asset 不在这张表里」达成，不需要额外的标志位。
+ *
+ * 这几个值就是编辑器顶部那几个 tab 的格式名，与后端
+ * `models/example.py` 的 `response_format` 列取值一一对应。
+ */
+export const RESP_FORMAT_TO_CT: Readonly<Record<string, string>> = {
+  json: 'application/json',
+  xml: 'application/xml',
+  html: 'text/html',
+  text: 'text/plain',
+  // 2026-09-30：image 加 image/png（规格 §9）
+  image: 'image/png',
+}
+
+/**
+ * 这个格式**无法从 Content-Type 反推**吗？（`asset` 是唯一一个）
+ *
+ * 与「不在 `RESP_FORMAT_TO_CT` 里」是**两件事**，不要合并：
+ * - 表里没有它 ⇒ 反推的权威名单不含它（名单侧）
+ * - 本函数说它不可反推 ⇒ `onFormatChange` 跳过写 CT，**且**必须在反推**之前**
+ *   短路，否则模板里残留的 CT 会把 asset 模板拨回 JSON（分支侧）
+ *
+ * 抽成一个函数的理由是复审实测出来的：把它改成
+ * `return fmt === 'asset' && false` 会**同时**破坏上面两条行为，
+ * 而当时那两条「位置判据」（读源码比对下标先后）都抓不到 ——
+ * 它们只看代码在哪，没看它返回什么。有独立落点才谈得上被单测盯住。
+ */
+export function isReverseUnmappableFormat(fmt: string): boolean {
+  return fmt === 'asset'
+}
+
+/** 图片/资源格式下被锁住的响应头（规格 §6 与 §8 都要求「Content-Type 灰掉」）。 */
+export const CONTENT_TYPE_LOCK: readonly string[] = ['content-type']
+
+/**
+ * 某个 key 是否被锁住（锁定 ⇒ 置灰 + 隐藏删除 + tooltip 说明原因）。
+ *
+ * ## 为什么锁而不是删掉那一行
+ *
+ * 让人白填一个**不生效**的值比不让人填更糟：图片/资源格式下运行时一律
+ * 按字节 / 资源 mime 派发 CT 并**忽略**显式 CT（规格 §6 的优先级反转）。
+ * 但**只锁 CT 这一个键** —— 同一反转不针对 `X-` 开头那些、缓存控制、CORS，
+ * 它们在图片响应里照样生效，锁掉是误伤。
+ *
+ * ## 三条边界，每条都有行为断言（上一版全是「读源码认字面量」，能被绕）
+ *
+ * 1. **空 key 永不锁定**：否则「+ 新增」那一行空行会被锁死，用户连键都打不进去。
+ * 2. **大小写不敏感**：HTTP 头名不区分大小写，而用户手填的 `content-type`
+ *    与规格、注释里的主口径 `Content-Type` **都合法** —— 最容易漏的就是这条。
+ * 3. **只比已列出的键**：其它行（X- 头、CORS）照常可编辑。
+ */
+export function isHeaderKeyLocked(key: string, lockedKeys: readonly string[]): boolean {
+  const k = (key || '').trim().toLowerCase()
+  if (!k) return false
+  return lockedKeys.some((x) => String(x || '').trim().toLowerCase() === k)
+}
+
+/* ===========================================================================
  * 二、并发闸门
  * ========================================================================= */
 
