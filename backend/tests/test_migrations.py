@@ -1937,15 +1937,19 @@ def _assert_assets_shape(conn) -> None:
 
 
 def test_0043_assets_table_and_asset_refs_column():
-    """0042：mockplat_assets 表 + api_examples.asset_refs 列，三轮可逆。
+    """0043：mockplat_assets 表 + api_examples.asset_refs 列，三轮可逆。
+
+    0043 而非 0042：与 bank 捕获快照迁移重号。alembic 对重复 revision id 只发
+    UserWarning、不报错，会让 `upgrade head` 静默跳过其中一份。让位理由与方向
+    见 0043_assets.py 的 docstring（已应用进目标库的那个保持不动）。
 
     三轮 = upgrade → 断言 → downgrade → 断言 → upgrade → 再断言。
     第三轮才是「可逆」的真正证据：只跑两轮时，一个写了一半的 downgrade
     （drop 了列没 drop 表）不会在第一轮 upgrade 时报错。
 
-    临时库 mockapi_0042tmp，不碰开发/生产库。
+    临时库 mockapi_0043tmp，不碰开发/生产库。
     """
-    db = "mockapi_0042tmp"
+    db = "mockapi_0043tmp"
     _run(_recreate_mysql_db(db))
     async_url, sync_url = _mysql_urls(db)
     _precreate_system_settings_mysql(sync_url)
@@ -2013,7 +2017,7 @@ def test_0043_assets_table_and_asset_refs_column():
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             assert conn.execute(text(
-                "SELECT version_num FROM alembic_version")).scalar() == "0042"
+                "SELECT version_num FROM alembic_version")).scalar() == "0043"
             _assert_assets_shape(conn)
         engine.dispose()
     finally:
