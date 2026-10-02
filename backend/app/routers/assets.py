@@ -542,9 +542,12 @@ async def update_asset(
         # 「服务端回字节」的路径上根本没人读 —— 守卫的前提对它不成立，
         # 硬拦只会让用户在资源库页改不动一个纯外链资源的开关。
         #
-        # 判 `row.kind != "url"` 而不是 `== "upload"`：与 /raw 的字节分支用同一套
-        # 谓词（M2）。白名单式（== upload）遇到第三种 kind 时会**放行**，
-        # 黑名单式（!= url）则是**拦下** —— 守卫要的是 fail-closed。
+        # **不变式（与 mock 端点同一条）：不允许「看不懂的 kind 参与语义决策」。**
+        # 这里问的是「**谁豁免**」—— 只有 url 型豁免（上面已说明理由），答不上
+        # 来的 kind 不豁免 → 谓词落在否定的右侧（`!= "url"`）。
+        # mock 端点问的是「**这是**谁」，答不上来就不发 → 白名单（`== "upload"`）。
+        # 两侧的枚举位置**由问题形态导出，不是风格**；两处都对，改任何一处都要
+        # 重新推导而不是照抄另一处 —— 照抄会让这处真的 fail-open。
         if (body.delivery == "inline"
                 and row.kind != "url"
                 and not is_bitmap_mime(_safe_mime(row.mime))):
@@ -629,6 +632,17 @@ async def raw_asset(
     if row.kind == "url":
         # 不代抓：只回一个 JSON 指针告诉前端「这是外链」，不碰那个 URL
         return {"kind": "url", "url": row.url}
+    # ⚠️ **同一份损坏数据不允许在一个端点是 200、在另一个是错误。**
+    # 第三种 kind（既不是 url 也不是 upload）原来落进下面的字节分支，而
+    # `content_b64` 是 NULL 时 `decode_asset("")` 给 `b""` → 资源库 UI 拿到
+    # **200 + 0 字节附件**，只能显示一个坏预览，**没有任何信号让用户重传**；
+    # 同一行在 mock 端点却是「受控 500 +『资源数据已损坏…』」。
+    # 这里复用下面那个 `except ValueError → AppError` 脚手架（同一份坏数据
+    # 同一类 400），**不是**为了与 mock.py 对称。
+    if row.kind != "upload":
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "资源数据已损坏，无法预览，请重新上传"
+        )
     # ⚠️ **decode_asset 的 ValueError 必须接住**。库里的 content_b64 只有两个来源：
     # 本模块上传时 encode_asset 的产物（必然合法），以及手工改库的脏数据。脏数据
     # 一旦走到这里，ValueError 逃出去就是未捕获异常 = 500，撞规格 §9 的 500 禁令。

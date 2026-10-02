@@ -1086,6 +1086,33 @@ async def test_update_asset_non_image_cannot_go_inline(session):
     assert "下载" in r.json()["message"]
 
 
+async def test_update_asset_unknown_kind_is_not_exempt_from_inline_guard(session):
+    """**第三种 kind 不豁免**（不变式：不许「看不懂的 kind 参与语义决策」）。
+
+    这条守卫问的是「**谁豁免**」—— 只有 url 型豁免 → 谓词落在否定的右侧
+    （`row.kind != "url"`）。把它「照抄」成 mock 端点的白名单式
+    （`== "upload"`）就会真的 fail-open：第三种 kind 不再受守卫，
+    非位图可以从「强制下载」退化成 inline。
+
+    变异 M37 实测 **ESCAPED** 逼出来的 —— 也就是说：把不变式写进注释之前，
+    这一半是**无人守**的（与 `/raw` 那条同源，都是「看不懂的行参与了语义决策」）。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        pdf = (await _upload(c, p.id, "doc.pdf", PDF)).json()[0]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == pdf["id"]))).scalar_one()
+    row.kind = "weird"   # 脏数据：第三种 kind（API 造不出来）
+    await session.commit()
+    async with _client() as c:
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{pdf['id']}",
+                        headers=_bearer("alice"), json={"delivery": "inline"})
+    assert r.status_code == 400, f"第三种 kind 不该被放行成 inline：{r.text[:200]}"
+    assert "下载" in r.json()["message"]
+
+
 async def test_update_asset_unknown_id_404(session):
     _, p = await _seed(session)
     async with _client() as c:
@@ -1157,11 +1184,17 @@ async def test_raw_returns_bytes_and_sniffed_mime(session):
 
 
 async def test_raw_non_image_forces_attachment_even_when_delivery_says_inline(session):
-    """**安全不变量：`or not mime.startswith("image/")` 承载 XSS 防线**。
+    """**安全不变量：`or not is_bitmap_mime(mime)` 承载 XSS 防线**。
 
     嗅探只读前 256 字节，「大量空白填充 + <script>」会被判成 text/plain 而
     不进脚本类 denylist。已接受的边界 —— 正因如此任何非位图都强制下载，
     即便 mime 判错，浏览器也只会下载而不会执行。
+
+    判据是**白名单**（`asset_sniff.IMAGE_MIME_WHITELIST`）而不是
+    `mime.startswith("image/")`：前缀判定会把 `image/svg+xml` 划进可内联
+    渲染那一侧，而 nosniff 不阻止浏览器执行 SVG 里的 `<script>`。
+    共享出口是 `asset_store.is_bitmap_mime`（B3 起 mock 端点、PUT 守卫、
+    上传默认 delivery 共用同一个函数）。
     """
     from app.models.asset import Asset
 
@@ -1202,13 +1235,15 @@ async def test_raw_non_ascii_filename_produces_pure_ascii_disposition(session, f
     """**不可删**：非 ASCII 文件名走 attachment 分支时，头值必须恒为纯 ASCII。
 
     ⚠️ 这条曾经是**空转的**：载荷是 PNG → mime=image/png → delivery 默认
-    `inline` → 条件 `delivery=="attachment" or not mime.startswith("image/")`
+    `inline` → 条件 `delivery=="attachment" or not is_bitmap_mime(mime)`
     两个分支都为假 → **根本不发 Content-Disposition** → 断言走
     `cd is None or cd.isascii()` 的短路分支，`h11.bytesify` 那两行一次都没跑。
     「注释声称在守的」与「实际验了的」必须对得上，所以：
     - 载荷是 **PDF**（非位图 → 必走 attachment 分支）
     - 先 `assert cd is not None`，把「没发头」判成失败而不是通过
     - 再判 ASCII，并手工过 h11(ascii) 与 Starlette(latin-1) 两个编码器
+      （⚠️ h11 只是**测试里的一个编码器**：生产上 uvicorn `--http auto` 选
+      httptools，响应头零校验 —— 见 asset_store.url_header_problem 的 docstring）
 
     为什么必须是纯 ASCII：Starlette 的 MutableHeaders 用 latin-1、h11 的
     bytesify 用 ascii。CJK(>U+00FF) 在 Starlette 就 UnicodeEncodeError → 500；
@@ -1337,6 +1372,67 @@ async def test_raw_corrupt_base64_is_400_not_500(session):
                         headers=_bearer("alice"))
     assert r.status_code == 400, r.text
     assert r.json()["error"] == "bad_request"
+
+
+async def test_raw_unknown_kind_is_400_not_empty_200(session):
+    """**第三种 kind 必须 400**：同一份损坏数据不允许在一个端点是 200。
+
+    `kind='weird'` 原来落进字节分支，而 `content_b64` 是 NULL 时
+    `decode_asset("")` 给 `b""` → **200 + 0 字节附件**：资源库 UI 只能显示一个
+    坏预览，**没有任何信号让用户重传**；同一行在 mock 端点却是受控 500。
+    理由是**契约不一致**，不是「与 mock.py 对称」。
+
+    顺带把 `content_b64` 填成**合法** PNG：那样修前的症状更刺眼（200 + 一张
+    完整图片，但 kind 语义完全不对），而 NULL 那一支由本条的默认路径覆盖。
+    """
+    import base64 as _b64
+
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == aid))).scalar_one()
+    row.kind = "weird"
+    row.content_b64 = _b64.b64encode(PNG).decode()
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 400, f"第三种 kind 不该有响应体：{r.text[:200]}"
+    assert r.json()["error"] == "bad_request"
+    assert "损坏" in r.json()["message"]
+
+
+async def test_raw_svg_mime_is_not_treated_as_bitmap(session):
+    """`image/svg+xml` 不在位图白名单 → /raw 也必须强制下载（B3 的 I-1 同形态）。
+
+    端点是成员权限级，但判据必须是同一个：`startswith("image/")` 会把 svg
+    划进可内联渲染那一侧，而 nosniff 不阻止浏览器执行 SVG 里的 `<script>`。
+    """
+    from app.models.asset import Asset
+
+    svg = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">'
+           b"<script>alert(1)</script></svg>")
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == aid))).scalar_one()
+    row.mime = "image/svg+xml"
+    row.filename = "x.svg"
+    row.delivery = "inline"
+    row.content_b64 = __import__("base64").b64encode(svg).decode()
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    cd = r.headers.get("content-disposition")
+    assert cd is not None, "svg 不是位图，必须强制下载，本例却内联下发了"
+    assert cd.startswith("attachment; ")
+    assert r.headers["x-content-type-options"] == "nosniff"
 
 
 async def test_raw_dirty_mime_is_downgraded_not_injected(session):

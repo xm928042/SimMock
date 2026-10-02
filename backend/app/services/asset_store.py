@@ -179,43 +179,71 @@ def is_bitmap_mime(mime: str | None) -> bool:
 
 
 def url_unparseable(url: str | None) -> bool:
-    """`urlsplit` 都解析不了的地址 → 客户端会**直接拒收**（坏跳转 + 凭据泄露）。
+    """这个地址的形态**本身就坏掉**（客户端会拒收，且日志脱敏会失效）→ True。
 
-    与 `app/utils/redact.py` 的兜底是同一个 except 分支：那里在解析失败时
-    `return raw`（已登记的取舍：宁可漏一条日志，也不要把 URL 记成空串）。
-    后果是这类 URL 在 B3 之前只流过 step 配置，现在**成员自己填的资源 URL**
-    每次命中公开端点都会进 `request_logs` —— 于是 CDN 密钥**明文入库**。
+    与 `app/utils/redact.py` 是**同一个判据域**，这一点是刻意的：那个函数有
+    **两处无条件 `return raw`**（已登记的取舍：宁可漏一条日志，也不要把 URL
+    记成空串），而它正是日志侧唯一的脱敏出口：
 
-    所以这一条不只是「跳转坏掉」，它同时是泄露面。两个症状一个根因，
-    在下发前一次拒掉（入库路径由 `assets.py` 的 `_URL_RE` + `_ascii_url` 兜着，
-    本函数只服务**没有那道闸门**的运行时）。
+    | `redact_url` 的 fail-open 分支 | 后果 |
+    |---|---|
+    | `except ValueError`（`urlsplit` 抛，如 `https://[cdn.example.com]/a`） | 坏跳转（客户端 `RemoteProtocolError: Invalid URL in location header`）+ **query 明文入库** |
+    | `if not parts.scheme or not parts.netloc: return raw` | 同上，且**更容易撞到** |
 
-    典型触发形态：`https://[cdn.example.com]/a.png`（方括号主机名没替换占位符）
-    → `urlsplit` 抛 `Invalid IPv6 URL`；实测客户端直接抛
-    `RemoteProtocolError: Invalid URL in location header`。
+    第二处的实测形态（复审给的五个，全部过得了入库的两道闸门、纯 ASCII、无空白）：
+    ```
+    notaurl?access_token=LEAK                 LEAK 明文
+    mailto:a@b?access_token=LEAK              LEAK 明文
+    https:cdn.example.com/a?access_token=LEAK LEAK 明文（scheme 有、netloc 空）
+    javascript:alert(1)//x?access_token=LEAK  LEAK 明文
+    //evil.com/a?access_token=LEAK            LEAK 明文（scheme 空）
+    ```
+    只覆盖第一处 = I-2 只关了一半，所以本函数**必须同时覆盖两处**：
+    `urlsplit` 抛异常，**或** parse 出来没有 scheme / 没有 netloc。
+
+    可达性：写路径**全拒**（`assets.py` 的 `_URL_RE` 要求 `^https?://`），所以只剩
+    直改库 / 迁移写错 / 将来的导入功能 —— 与 `is_bitmap_mime` 那个 svg 同一威胁模型。
+
+    **永不抛**（判据与文案分开，调用方自己映射）。
     """
     try:
-        urlsplit(url or "")
+        parts = urlsplit(url or "")
     except ValueError:
         return True
-    return False
+    return not (parts.scheme and parts.netloc)
 
 
 def url_header_problem(url: str | None) -> str | None:
     """URL 能否**原样**放进响应头（`Location`）。不能就返回原因码。
 
-    判据是「h11 的 `field_value` 正则不容的字符集」**加上** h11 会静默放行的那批
-    （h11 的正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?`：只排 `\\x00` 与
-    `\\s`，`\\x01`/`\\x1b`/`\\x7f` 一律放行且**不报错**，实测 h11 0.16）。
-    不报错的畸形头比报错更危险 ——「跑起来没 500」不构成「它安全」，所以比 h11
-    更严是对的。
+    判据 = 「不能上响应线的字符集」，即 **C0 全集（0x00-0x1f）+ DEL + 非 ASCII**
+    （含**拉丁 1 区间 0x80-0xFF**：Starlette 用 latin-1 编码，放它们过去不会有任何
+    异常，只会把裸高位字节写上响应线）。
+
+    ## ⚠️ 为什么判据要比任何一层都严：**生产上没有一层会拦**
+
+    | 层 | 对 `\\x01` / 内部空格 / 拉丁 1 | 生产上跑吗 |
+    |---|---|---|
+    | Starlette `MutableHeaders` | `latin-1` 编码，**全部放行** | 是 |
+    | h11 `field_value` | 只排 `\\x00` 与 `\\s`，`\\x01`/`\\x1b`/`\\x7f` **放行且不报错** | **否**（见下） |
+    | httptools | 响应头是裸 `b\"\".join(...)`，**零校验** | **是** |
+
+    uvicorn 默认 `--http auto`，而 `auto` 在 **httptools 可 import 时选
+    `HttpToolsProtocol`**（本仓实测：httptools 0.8.0 已装、uvicorn 0.32，
+    `uvicorn/protocols/http/auto.py` 就是这个 try/except）—— 所以**生产路径上
+    根本没有 h11**。结论：这类畸形头**原样上响应线，不报错、不变红**，
+    「跑起来没 500」完全不构成「它安全」。
+
+    **凡是拿「X 库会报错」当理由的防御，都要先问一句「生产上跑的是 X 吗」** ——
+    判据本身的价值不因此改变（本函数按「比所有层都严」写），但理由错了会让人
+    以为可以放松判据。
 
     ⚠️ **本函数不含空白（0x20 / 0x09）**：那一条是**入库路径**上 `_URL_RE`
     的职责（`[^\\s]+`），两层合起来才无缝。任务 5 已把「我们拦的集合恰为
     C0 + DEL」钉成显式断言（tests/test_assets_api.py），所以不要在这里
     把空白也加进来 —— 会打破那条分层契约。
     **没有 `_URL_RE` 那一层的调用方（mock 端点的 302）必须自己补空白判定**，
-    否则脏 URL 里的空格会被 h11 放行、直接产出一个畸形头值。
+    否则脏 URL 里的空格会原样上响应线。
 
     返回 `"non_ascii"` / `"control"` / `"empty"` 而不是抛异常：调用方要按自己的
     场景映射文案（管理端 400 带「请用浏览器地址栏复制」，公开端点 500 脱敏），

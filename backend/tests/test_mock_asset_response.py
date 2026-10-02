@@ -775,20 +775,24 @@ class TestAssetUrlRedirect:
         await _assert_handled_asset_500(r, log_reader, ex["project_id"])
         assert "x-evil" not in {k.lower() for k in r.headers}
 
-    @pytest.mark.parametrize("cp", [0x01, 0x0B, 0x1B, 0x7F])
-    async def test_dirty_url_h11_tolerated_control_chars_rejected(
+    @pytest.mark.parametrize("cp", [0x01, 0x1B, 0x7F])
+    async def test_dirty_url_silent_header_chars_rejected(
             self, client, mock_example_factory, log_reader, cp):
-        """h11 **放行且不报错**的那批控制字符，必须由我们拒。
+        """**没有任何一层会拦**的那批控制字符，必须由我们自己拦。
 
-        h11 的 `field_value` 正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?` ——
-        只排 `\\x00` 与 `\\s`，`\\x01`/`\\x1b`/`\\x7f` 一律**原样上线**。
-        所以这批字符最难查：跑起来没 500、在 ASGITransport 下测试也全绿，
-        但响应线上是一个畸形头。
+        逐层实测（复审做的，我复核过）：Starlette `latin-1` 编码放行、h11 的
+        `field_value` 只排 `\\x00` 与 `\\s` 所以放行、**httptools 根本不校验**
+        （而 uvicorn `--http auto` 在 httptools 可 import 时选的就是它 ——
+        生产路径上**没有 h11**）。所以这些值是**原样上响应线、不报错、不变红**。
 
         这条用例是必需的，因为**空白补判抓不到它们**（`\\x01`/`\\x7f` 不是
         `isspace()`）。删掉 `url_header_problem` 的 C0+DEL 那一层时，本文件里
         **只有**这条会红 —— 变异 M31 实测 ESCAPED 逼出来的，其余脏 URL 用例
         全靠空白或非 ASCII 那一半撑住。
+
+        ⚠️ 参数里**没有** `\\x0b`/`\\x0c`：它们是 `\\s`，属空白那一族，
+        由 `isspace()` 补判与 h11 一起拒 —— 放进这条会让测试名对不上它测的东西
+        （上一版放过 `0x0B`，复审点名命名不准）。
         """
         a = await mock_example_factory.make_asset(
             name=f"ctl{cp}", url=f"https://cdn.example.com/a{chr(cp)}b.png")
@@ -799,45 +803,74 @@ class TestAssetUrlRedirect:
                                         message="资源地址已损坏")
         assert "location" not in r.headers
 
+    @pytest.mark.parametrize("bad,label", [
+        # ⚠️ 必须同时覆盖 >U+00FF 与 **拉丁 1 区间（U+0080-U+00FF）**。
+        # 两者的下场完全不同：`é`(U+00E9) 在 Starlette 的 latin-1 编码下
+        # **不抛异常**，直接变成裸高位字节上响应线（复审逐码位实测 0x80-0xFF：
+        # Starlette 放行 / h11 放行 / httptools 不管 ⇒ 全链路无一层报错）。
+        # 只测 `头像.png` 的话，那条恰好是**会报错**的一支，覆盖率是假的 ——
+        # 复审的 R8 变异（`isascii()` 改窄成 `> 0xFF`）在只跑本文件时 ESCAPED。
+        ("https://cdn.example.com/café.png?access_token=LEAK", "latin1"),
+        ("https://cdn.example.com/naïve/Ünicode.png?access_token=LEAK", "latin1b"),
+        ("https://cdn.example.com/头像.png", "cjk"),
+    ])
     async def test_dirty_url_non_ascii_is_handled_500(
-            self, client, mock_example_factory, log_reader):
-        """非 ASCII URL 在 Starlette(latin-1) 就炸 → 必须**受控**（不是靠中间件兜）。
+            self, client, mock_example_factory, log_reader, bad, label):
+        """非 ASCII URL 必须**受控**（latin 1 区间与 CJK 都要，各自的理由不同）。
 
-        这条是 M5（删掉字符集校验）的判据：没有校验时它抛的是
-        UnicodeEncodeError，被全局 catch-all 中间件兜成 500 `internal_error`，
-        **状态码与「受控 500」一模一样**。所以必须断 error 码与日志行。
+        - CJK（>U+00FF）：Starlette 的 latin-1 编码抛 UnicodeEncodeError →
+          没有校验时它会被全局 catch-all 中间件兜成 500 `internal_error`，
+          **状态码与「受控 500」一模一样** → 必须断 error 码与日志行。
+        - 拉丁 1（0x80-0xFF）：**不抛**，裸高位字节原样上响应线。没有任何一层
+          会报错，所以这条只能靠我们自己拦 + 靠用例钉住。
         """
-        a = await mock_example_factory.make_asset(
-            name="badurl2", url="https://cdn.example.com/头像.png")
+        a = await mock_example_factory.make_asset(name=f"na{label}", url=bad)
         ex = await mock_example_factory(response_format="asset",
                                         response_body=f"asset:{a['id']}")
         r = await client.get(ex["mock_url"], follow_redirects=False)
         await _assert_handled_asset_500(r, log_reader, ex["project_id"],
                                         message="资源地址已损坏")
         assert "Traceback" not in r.text
+        assert "location" not in r.headers
+        if "LEAK" in bad:
+            row = await log_reader.latest(project_id=ex["project_id"])
+            assert "LEAK" not in row["response_body"], (
+                f"密钥明文进了调用日志：{row['response_body']!r}")
+            assert "LEAK" not in json.dumps(row["response_headers"],
+                                            ensure_ascii=False)
 
     @pytest.mark.parametrize("bad", [
         "https://cdn.example.com/a b.png",   # 内部空格
         "https://cdn.example.com/a\tb.png",  # 内部 TAB
-        # ⚠️ I-2：`urlsplit` 抛 `Invalid IPv6 URL` 的形态（方括号主机名没替换
-        # 占位符）。纯 ASCII、无空白，**过得了入库的两道闸门**。它同时是
-        # 「坏跳转」（客户端直接 RemoteProtocolError）与「凭据明文入库」
-        # （redact_url 在同一个 except 分支里 return raw）。
+        "https://cdn.example.com/a\x0bb.png",  # 内部 VT（\s 族）
+        # ⚠️ I-2 第一处：`urlsplit` 抛 `Invalid IPv6 URL` 的形态（方括号主机名
+        # 没替换占位符）。纯 ASCII、无空白，**过得了入库的两道闸门**。
         "https://[cdn.example.com]/img.png?access_token=LEAK",
         "https://[not-an-ipv6]/img.png?access_token=LEAK",
+        # ⚠️ I-2 **第二处**：`redact_url` 的 `not parts.scheme or not parts.netloc
+        # → return raw` 那一支。这五个形态 urlsplit **解析成功**，所以只查
+        # 「解析不了」的判据抓不到它们（= I-2 只关一半）。而它们的 query 会
+        # **明文**进 request_logs。
+        "notaurl?access_token=LEAK",
+        "mailto:a@b?access_token=LEAK",
+        "https:cdn.example.com/a?access_token=LEAK",
+        "javascript:alert(1)//x?access_token=LEAK",
+        "//evil.com/a?access_token=LEAK",
     ])
     async def test_dirty_url_whitespace_is_rejected(self, client, mock_example_factory,
                                                     log_reader, bad):
-        """脏 URL 里的**空白**与**解析不了的形态**都必须拒。
+        """脏 URL 里的**空白**与**形态本身就坏掉的**都必须拒。
 
-        空白：h11 的 field_value 放行它且**不报错** → 畸形头静默上线。入库路径上
-        空白由 `_URL_RE` 那一层拦（任务 5 的分层契约，`url_header_problem` 刻意
-        不含空白），运行时没有那一层，所以必须自己补。
+        空白：入库路径上由 `_URL_RE` 那一层拦（任务 5 的分层契约，
+        `url_header_problem` 刻意不含空白），运行时没有那一层，所以必须自己补；
+        而空白在**任何一层都不会报错**（Starlette latin-1 放行、httptools 零校验）
+        → 原样上响应线。
 
-        解析不了：`https://[cdn.example.com]/…` 这类形态**客户端直接拒收**
-        （实测 `RemoteProtocolError: Invalid URL in location header`），而
-        `app/utils/redact.py` 的兜底是 `return raw` → `access_token=LEAK`
-        **明文进 request_logs**。两个症状一个根因，在下发前一次拒掉。
+        形态坏掉：`url_unparseable` 覆盖 `redact_url` 的**两处**无条件
+        `return raw` —— ① `urlsplit` 抛异常（`https://[cdn.example.com]/…`）；
+        ② parse 出来没有 scheme / 没有 netloc（`notaurl?…`、`mailto:…`、
+        `javascript:…`、`//evil.com/…`、`https:host/…`）。漏掉②就等于
+        `?access_token=LEAK` 明文进 request_logs —— I-2 只关一半。
 
         所以除了断响应，还要断**日志里没有密钥** —— 后者才是这条用例的价值：
         只断 500 的话，「把 URL 原样写进日志」的改法照样全绿。
@@ -1125,22 +1158,29 @@ class TestLegacyFormatsUnchanged:
         assert r.headers["x-mock-api-id"] == str(ex["api_id"])
 
 
-# 断言清单（`pytest --collect-only -q` 实测 **71** 条；改动时一起改，别让清单漂移 ——
-# 本项目已登记过的教训是清单漂了五次，其中四次是「总数对、分类不对」）：
+# 断言清单（`pytest --collect-only -q` 实测 **78** 条；改动时一起改，别让清单漂移 ——
+# 本项目已登记过的教训是清单漂了六次，其中五次是「总数对、分类不对」）：
 # `TestInlineImage` 13 · `TestAssetUpload` 18（其中 4 非 ASCII 文件名 + 6 白名单位图）
-# · `TestAssetUrlRedirect` 17（其中 4 脏 URL 展开 + 4 h11 放行的控制字符）
+# · `TestAssetUrlRedirect` 20（其中 11 脏 URL 形态 + 3 静默上线的控制字符）
 # · `TestAssetRefEdgeCases` 12（其中 8 畸形 body 展开）· `TestLogSummary` 3
 # · `TestOrdering` 2 · `TestLegacyFormatsUnchanged` 6（其中 5 存量格式展开）
+# 另有 `tests/test_assets_api.py` +3（第二轮复审加的 `/raw` fail-closed、`/raw` svg、
+# 第三种 kind 不豁免）。
 #
-# **变异测试 33 条全部 KILLED**（脚本 `/tmp/mutate_b3.py`，协议见其 docstring：
-# **两个**目标文件（mock.py + asset_store.py）都在变异前读进内存并各记 md5 →
-# finally 无条件把两个都还原 → 还原后两个 md5 与两份 git diff 都自检 →
-# 基线先证明是绿的；收集期失败单列为 INVALID 而不是 KILLED）。
+# **变异测试 37 条，KILLED 37**（脚本 `/private/.../opencode/mutate_b3.py`，协议见其
+# docstring：三个目标文件（mock.py / asset_store.py / assets.py）都在变异前落一份
+# 跨进程备份并写 state.json → finally 无条件全部还原 → 还原后 md5 + git diff 自检 →
+# 两个测试面各自的基线先证明是绿的；收集期失败单列为 INVALID 而不是 KILLED；
+# 启动时若 state.json 存在 = 上一次被 SIGKILL，立刻还原并报出来）。
 #
-# 其中三条是**被变异逼出来的用例**，不是先写测试再补实现：
+# 其中四条用例是**被变异逼出来的**，不是先写测试再补实现：
 # - M5/M6 曾 ESCAPED → 暴露「只断 status_code == 500」分辨不出「我们接住了」
 #   与「catch-all 中间件接住了」→ `_assert_handled_asset_500`。
-# - M31 曾 ESCAPED → 暴露 h11 **静默放行**的 `\x01`/`\x1b`/`\x7f` 无人守
-#   （空白补判抓不到它们）→ `test_dirty_url_h11_tolerated_control_chars_rejected`。
+# - M31 曾 ESCAPED → 暴露**没有任何一层会拦**的 `\x01`/`\x1b`/`\x7f` 无人守
+#   （空白补判抓不到它们）→ `test_dirty_url_silent_header_chars_rejected`。
+# - M34（R8）曾 ESCAPED → 拉丁 1 区间（Starlette 不抛、谁都不拦）无人守
+#   → `test_dirty_url_non_ascii_is_handled_500[latin1*]`。
+# - M37 曾 ESCAPED（在 test_assets_api.py 里）→ PUT 守卫对第三种 kind 的
+#   fail-closedness 无人守 → `test_update_asset_unknown_kind_is_not_exempt_from_inline_guard`。
 # - M27（复审 I-1 点名要跑的）KILLED 于
 #   `test_svg_mime_is_not_treated_as_bitmap`。

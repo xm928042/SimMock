@@ -1034,32 +1034,36 @@ async def mock_entry(
                 if asset_row is None:
                     raise ValueError(
                         f"引用的资源 #{ref.asset_id} 不存在或已被删除")
-                # ⚠️ **白名单式分派**（`== "upload"`），不是黑名单式
-                # （`!= "url"` 就当 upload）：第三种 kind 时黑名单式会**放行**，
-                # 实测 `kind='weird'` → 200 + `Content-Type: image/png` + **空体**
-                # （content_b64 是 None，decode_asset("") 给 b""）—— 一个既不是
-                # 跳转也不是有效字节的响应。分派要的是 fail-closed：看不懂的行
-                # 就当这行坏了，走受控 500，而不是猜一个语义发出去。
-                # （`assets.py:531-539` 为同一条理由在 delivery 守卫上写过一遍。）
+                # ⚠️ **不变式：不允许「看不懂的 kind 参与语义决策」。**
+                # 白名单式（`== "upload"`）而不是黑名单式（`!= "url"` 就当 upload）：
+                # 第三种 kind 时黑名单式会**放行**，实测给出
+                # `200 + Content-Type: image/png + **完整图片体**`（库里
+                # content_b64 有值时）；若那一列是 NULL 则更糟 ——
+                # `decode_asset("")` 给 0 字节附件。一个既不是跳转也不是有效
+                # 字节的响应，分派要的是 fail-closed：看不懂的行就当它坏了。
+                #
+                # 枚举落在否定的哪一侧**不是风格选择**，是问题形态决定的：
+                # 这里问「**这是**谁」（答不上来就不发）→ 白名单；
+                # `assets.py` 的 delivery 守卫问「**谁豁免**」（只有 url 型豁免）
+                # → 黑名单。两处由同一条不变式各自导出，**不要为了统一而统一** ——
+                # 统一成 `== "upload"` 会让 `assets.py` 那处真的 fail-open。
                 if asset_row.kind == "url":
                     # ⚠️ 只 302，**绝不代抓**：服务端永不请求那个 URL。有 fetch
                     # 就是 SSRF 原语（哪怕出网前校验过 scheme 也一样）。
-                    # 库里的 url 是脏值时**不许**进 Location：h11 的 field_value
-                    # 会 LocalProtocolError，而全仓只注册 AppError → 500 逃逸。
                     #
-                    # ⚠️ 三道判定，缺一道就有一种坏行：
-                    # 1) `url_header_problem`：C0+DEL（h11 会报错的那批）。
+                    # ⚠️ 三道判定，缺一道就有一种坏行。**它们拦的不是「某层会报错」**
+                    # ——生产上没有任何一层会拦（uvicorn `--http auto` 选中
+                    # httptools，响应头是裸 `b"".join`，零校验；h11 只在测试与
+                    # ASGITransport 之外才可能出场），这些畸形值是**原样上响应线、
+                    # 不报错、不变红**。所以判据按「比所有层都严」写：
+                    # 1) `url_header_problem`：C0+DEL+非 ASCII（含拉丁 1 区间）。
                     # 2) 空白补判：空白（0x20/0x09）在入库路径上由 `_URL_RE` 那一层
-                    #    拦（分层契约见该函数 docstring），运行时**没有**那一层，
-                    #    而 h11 的 field_value **放行**内部空格（原样上线、连报错
-                    #    都没有）—— 只差这一条就会产出一个畸形 Location。合法 URL
-                    #    不含裸空格（要空必须 percent-encode），不误拒合法输入。
-                    # 3) `url_unparseable`：`urlsplit` 解析不了的地址（如
-                    #    `https://[cdn.example.com]/a.png`）**客户端直接拒收**
-                    #    （实测 RemoteProtocolError: Invalid URL in location
-                    #    header），而 `redact_url` 在同一个 except 分支里
-                    #    `return raw` → CDN 密钥**明文落进 request_logs**。
-                    #    两个症状一个根因，在这里一次拒掉。
+                    #    拦（分层契约见该函数 docstring），运行时**没有**那一层。
+                    #    合法 URL 不含裸空格（要空必须 percent-encode），不误拒。
+                    # 3) `url_unparseable`：`urlsplit` 抛异常，**或** parse 出来
+                    #    没有 scheme / 没有 netloc —— 后者是 `redact_url` 第二处
+                    #    无条件 `return raw` 的域，漏了它就等于
+                    #    `?access_token=LEAK` 明文进 request_logs（I-2 只关一半）。
                     if (url_header_problem(asset_row.url)
                             or any(c.isspace() for c in (asset_row.url or ""))
                             or url_unparseable(asset_row.url)):
@@ -1117,7 +1121,10 @@ async def mock_entry(
                         asset_headers["Content-Disposition"] = content_disposition(
                             asset_row.filename, "attachment")
                 else:
-                    # 第三种 kind：显式失败，不猜语义（理由见上面分派处的注释）。
+                    # 第三种 kind：显式失败，不猜语义（不变式见上面分派处的注释）。
+                    # 走同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
+                    # `/raw` 预览端点守同一条不变式：同一份损坏数据不允许在一个
+                    # 端点是 200、在另一个是错误。
                     # 走的是同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
                     raise ValueError("资源数据已损坏，无法下发，请重新上传该资源")
         except ValueError as e:
