@@ -32,7 +32,7 @@
           <img v-if="thumbUrlForRow(row.id) && isPreviewableImageMime(row.mime)"
                class="ap-thumb" :src="thumbUrlForRow(row.id)" :alt="row.name" loading="lazy" />
           <el-icon v-else-if="row.kind === 'url'"><LinkIcon /></el-icon>
-          <el-icon v-else><document /></el-icon>
+          <el-icon v-else><Document /></el-icon>
         </template>
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="160" />
@@ -142,7 +142,7 @@ function prefetch(list: Asset[]) {
     if (!isPreviewableImageMime(a.mime)) continue          // 非位图不出缩略图（也不建 URL）
     if (thumbUrlFor(cache, a.id) !== undefined) continue
     void thumbLimiter.run(async () => {
-      const out = await cacheThumbBytes(
+      await cacheThumbBytes(
         cache, a.id,
         // fetchAssetBlob 回的是 AxiosResponse，要的是 .data（Blob）——
         // 直接传它会让 createObjectURL 拿到一个「不是 Blob」的对象
@@ -150,8 +150,9 @@ function prefetch(list: Asset[]) {
         { createUrl: (b) => URL.createObjectURL(b), revokeUrl: (u) => URL.revokeObjectURL(u) },
         { budgetBytes: THUMB_BUDGET, countMax: THUMB_COUNT_MAX, keepIds },
       )
-      // 渲染层读的是 cache，淘汰后要重算一遍，否则表格里会留着
-      // 一个已被 revoke 的 URL（浏览器显示裂图）
+      // 渲染层读的是普通对象 cache（不是响应式），所以每次预取完都要
+      // bump 一下让模板重算 —— 否则新到的那格永远是占位图标。
+      // 淘汰也顺带在这里重算：被 revoke 的 URL 必须从已渲染的格里消失。
       bumpThumbTick()
     })
   }
@@ -187,7 +188,6 @@ onBeforeUnmount(() => {
   for (const gone of disposeThumbCache(cache)) URL.revokeObjectURL(gone.url)
 })
 
-// 模板里用的是带依赖的包装函数
 </script>
 
 <style scoped>

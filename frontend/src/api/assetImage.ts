@@ -27,6 +27,8 @@
  *    再 JSON.parse —— 见 `exampleImageErrorText()`。
  */
 import api from './client'
+import { errorTextOf } from '@/utils/assetLibrary'
+import { detailToUserText } from '@/utils/errorText'
 
 /** 预览端点的相对地址。调试/拼地址用；**当预览地址用会 401**（见上文第 1 条）。 */
 export function exampleImageUrl(projectId: number, exampleId: number): string {
@@ -51,32 +53,31 @@ export function fetchExampleImage(projectId: number, exampleId: number, silent =
 /**
  * 从 axios 错误里取后端文案。**必须处理 Blob 形态的响应体**（模块头第 3 条）。
  *
- * 判据的宽度：走的是与 `utils/assetLibrary.ts` 的 `errorTextOf` **相同**的取值
- * 链（`data.message` → `data.detail` → 纯字符串），而本仓统一错误体是
- * `{"error": …, "message": …}`（`app/errors.py:66`），所以 `message` 分支
- * 是承重的那一个。这里只做「先把 Blob 变成对象」，其余交给同一个函数 ——
- * 两处各写一套取值链必然分叉（那是任务 6 已经清掉过的形态）。
+ * 本函数**只做一件事**：把 `error.response.data` 从 Blob 变成普通对象，
+ * 然后**原样交给 `utils/assetLibrary.ts` 的 `errorTextOf`**（连 `detailToUserText`
+ * 一起传，所以 422 的 `detail` 数组分支也在内）。
  *
- * ⚠️ 判 Blob 的依据是 `instanceof Blob`，不是 `typeof data === 'string'`：
- * 代理/拦截器换了响应类型时，data 可能是普通对象或字符串，取值链要都能走。
+ * ⚠️ 上一版把取值链**内联重抄**了一遍，还注释说「其余交给同一个函数」——
+ * 那正是注释反对的「两处各写一套取值链必然分叉」，而且漏了 `detail` 数组分支
+ * （`errorTextOf` 支持、这里不支持）。改成真调用：判据只有一份，
+ * 且以后 `errorTextOf` 加分支这里自动跟上。
+ *
+ * 判 Blob 的依据是 `instanceof Blob`，不是 `typeof data === 'string'`：
+ * 代理/拦截器换了响应类型时，data 可能是普通对象或字符串，两种都要能走。
  * 返回值恒为字符串（fallback 兜底），调用方不必判空。
  */
 export async function exampleImageErrorText(e: unknown, fallback: string): Promise<string> {
   const data = (e as { response?: { data?: unknown } })?.response?.data
-  let parsed: unknown = data
   if (typeof Blob !== 'undefined' && data instanceof Blob) {
+    let parsed: unknown
     try {
       parsed = JSON.parse(await data.text())
     } catch {
-      // 不是 JSON（例如反代塞了 HTML 错误页）：按纯文本处理，交给下面的取值链
+      // 不是 JSON（例如反代塞了 HTML 错误页）：按纯文本处理，交给取值链
       parsed = await data.text()
     }
+    return errorTextOf({ response: { data: parsed } }, fallback, detailToUserText)
   }
-  const obj = parsed as { message?: unknown; detail?: unknown } | null
-  if (obj !== null && typeof obj === 'object') {
-    if (typeof obj.message === 'string' && obj.message) return obj.message
-    if (typeof obj.detail === 'string' && obj.detail) return obj.detail
-  }
-  if (typeof parsed === 'string' && parsed) return parsed
-  return fallback
+  // 非 Blob（对象或字符串）：直接交出去，本函数不介入
+  return errorTextOf(e, fallback, detailToUserText)
 }
