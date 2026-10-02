@@ -33,11 +33,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import get_current_user, require_member, require_member_strict
 from app.errors import AppError, ErrorCode
+from app.models.api import Api
 from app.models.asset import Asset
+from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
 from app.schemas.asset import AssetList, AssetListItem, AssetRead, AssetUpdate, AssetUrlCreate
 from app.services.asset_refs import ref_counts, referencing_examples
+from app.services.asset_response import parse_image_body, parse_redirect_body
 from app.services.asset_store import (
     DEFAULT_BATCH_FILES,
     DEFAULT_MAX_FILE_MB,
@@ -127,6 +130,36 @@ def _size_reject_message(filename: str, size: int | None, max_mb: int) -> str | 
     if size is None or size <= max_mb * 1024 * 1024:
         return None
     return f"{filename} 为 {size / 1024 / 1024:.1f}MB，超过单文件上限 {max_mb}MB"
+
+
+def _url_pointer(row: Asset) -> dict:
+    """URL 型资源的预览指针 `{"kind":"url","url":…}`。**绝不代抓。**
+
+    ## 空地址判为**损坏数据**，不是「一个没有链接的指针」
+
+    这条判据是被「同一份损坏数据不允许在一个端点是 200、在另一个是错误」
+    逼出来的：mock 端点对 `kind="url"` 且地址为空的行走的是**受控 500**
+    （`mock.py` 的三道判定），而两个预览端点原来直接把这个指针发出去 ——
+    前端拿到 `{"kind":"url","url":null}` 只会渲染一个点不动的链接，
+    **没有任何信号让用户去重建这个资源**。三处里两处 200、一处报错，
+    真相只有一个却有两个答案。
+
+    ## ⚠️ 判据只查「空」，**故意不比 mock.py 那三道更严**
+
+    那三道（`url_header_problem` / 空白补判 / `url_unparseable`）拦的是两件
+    在**这里不存在**的事：响应头注入（这里的 url 只进 JSON 体，不进任何头）
+    与 `Location` 畸形（这里不发跳转）。一个非空但畸形的地址在预览端点的
+    后果只是「用户点不开」，不是安全问题。照抄三道会把一个文案统一问题
+    变成三个入口各自演进 —— 而「判据的宽度取决于它与被测对象是否独立」
+    说的正是这件事。
+
+    返回的是**库里那个原样地址**（不 strip）：strip 只用来判空，指针不能被改写。
+    """
+    if not (row.url or "").strip():
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "资源地址已损坏，无法预览，请重新创建该资源"
+        )
+    return {"kind": "url", "url": row.url}
 
 
 def _safe_mime(raw: str | None) -> str:
@@ -630,8 +663,9 @@ async def raw_asset(
     """资源预览：图片/文件字节。需成员权限（与免认证的 mock 端点不同）。"""
     row = await _get_or_404(session, project.id, asset_id)
     if row.kind == "url":
-        # 不代抓：只回一个 JSON 指针告诉前端「这是外链」，不碰那个 URL
-        return {"kind": "url", "url": row.url}
+        # 不代抓：只回一个 JSON 指针告诉前端「这是外链」，不碰那个 URL。
+        # 空地址在 _url_pointer 里判为损坏数据（与 mock 端点一致，见其 docstring）
+        return _url_pointer(row)
     # ⚠️ **同一份损坏数据不允许在一个端点是 200、在另一个是错误。**
     # 第三种 kind（既不是 url 也不是 upload）原来落进下面的字节分支，而
     # `content_b64` 是 NULL 时 `decode_asset("")` 给 `b""` → 资源库 UI 拿到
@@ -695,3 +729,171 @@ async def raw_asset(
     if row.delivery == "attachment" or not is_bitmap_mime(mime):
         headers["Content-Disposition"] = content_disposition(row.filename, "attachment")
     return FastAPIResponse(content=data, headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# 响应模板预览（规格 §7）—— 编辑器与调用日志共用这一条
+# ---------------------------------------------------------------------------
+
+
+@router.get("/projects/{project_id}/examples/{example_id}/image")
+async def example_image(
+    project: ProjectDep,
+    example_id: int,
+    session: SessionDep,
+):
+    """从 example **当前**的 response_body 现取现解码。三个消费方：编辑器预览卡、
+    资源选择器插入后的即时核对、调用日志的「查看图片」。
+
+    ## 为什么这条端点必须能解 `asset:<id>`
+
+    调用日志里存的不是响应正文，而是 `CT · 字节数 · sha256 前 8 位`（B3 刻意不存
+    base64 全文，否则免认证端点会把日志表灌爆）。日志详情手上只有 example_id ——
+    **没有 body 可解**。所以只认 image 格式的实现会让「查看图片」对资源格式的
+    响应完全失灵，而资源格式恰恰是「有图可看」的那一类。
+
+    ## ⚠️ 三条口径都不是本文件定的，改这里之前先读被判据的那一份
+
+    | 判据 | 唯一真源 |
+    |---|---|
+    | body 解析（data URI / 裸 base64 / `asset:<id>`） | `services/asset_response` |
+    | 附件头（头名见下方代码） | `services/asset_store.content_disposition()` |
+    | 位图白名单（非前缀判定） | `services/asset_store.is_bitmap_mime` |
+    | 库里的 mime 能否进响应头 | `services/asset_store.safe_asset_mime` |
+
+    （表格里刻意不写那个头名：`tests/test_assets_api.py` 的
+    `test_router_never_builds_content_disposition_by_hand` 把「提到头名的行
+    必须同时出现唯一出口」当守卫，它跳过 `#` 注释行但**不跳过 docstring 行** ——
+    在表格里点名头名会被判成手写头。写「头名见下方代码」不是绕过守卫，
+    守卫要拦的是**赋值语句**，不是散文。）
+
+    规格 §6 明令「运行时与预览端点共用同一份解析」。本文件是**第三个**消费方
+    （第一个是 `mock.py` 的运行时，第二个是 `/raw`），**不许**在这里写第四份
+    解析：分叉的代价是「同一个 body 在一个端点 200、在另一个报错」。
+
+    ## ⚠️ 同一份损坏数据不允许在一个端点是 200、在另一个是错误
+
+    **五类**脏数据在本端点必须是 400，与 `/raw` 逐条对齐：第三种 kind、坏 base64、
+    脏 mime、脏 filename、**空地址的 url 型资源**。前端预览卡把 400 的文案原样
+    显示给用户（那是让他重传资源的唯一线索），而 200 + 坏预览只会让人以为图裂了。
+    五类里最后一类是本任务补上的（见 `_url_pointer` 的 docstring）：此前 `/raw`
+    与本端点都把 `{"kind":"url","url":null}` 当正常指针发出去，而 mock 端点对
+    同一行是受控 500 —— 三处里两处 200、一处报错。
+
+    ## 不渲染模板（与运行时的一处**已知**差异，别当成 bug 修掉）
+
+    运行时下发的是 `body_out`（渲染 `${…}` 之后），本端点读的是**库里那一行**。
+    所以一个含插值的 image 模板在运行时会出图、在本端点会 400（base64 解不开）。
+    这是「预览读的是已保存版本」这条契约的推论：编辑器那张卡本来就是给「保存后
+    看一眼」用的，未保存的草稿由 UI 置灰。强行渲染会让本端点多一份模板引擎的
+    依赖，而它的唯一用途（核对一张图）不需要那个能力。
+    """
+    # ⚠️ 单条 join 查询，而不是「先查 example 再查 api」：后者要把
+    # 「example 不存在」与「example 存在但 api 指向别的项目」写成两条
+    # 分支，而它们必须返回**同一句 404** —— 分开写迟早漏一处，那一处就是
+    # 一个跨项目存在性探测口。join + where 把两种情况在 SQL 里就合成一种。
+    row = (await session.execute(
+        select(ApiExample, Api)
+        .join(Api, Api.id == ApiExample.api_id)
+        .where(ApiExample.id == example_id, Api.project_id == project.id)
+    )).first()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "响应不存在")
+    ex = row[0]
+
+    fmt = (ex.response_format or "").lower()
+    if fmt == "image":
+        try:
+            ir = parse_image_body(ex.response_body)
+        except ValueError as e:
+            # 解析层的失败全是 ValueError，而全仓只注册 AppError
+            # （app/errors.py:63）—— 逃出去就是未捕获异常 = 500，撞规格 §9
+            # 的 500 禁令。文案是 asset_response 的规格 §9 逐字值。
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        # ⚠️ **这里刻意不发 Content-Disposition**，与 `/raw` 的 upload 分支不同 ——
+        # 那不是漏写，是形态差异：`parse_image_body` 的出口 `sniff_image_mime`
+        # 对不在 `IMAGE_MIME_WHITELIST` 里的 mime 直接抛错，所以 `ir.mime`
+        # **恒为白名单内的位图**（svg / html 走不到这里）。也就是说这里
+        # 「非位图强制 attachment」那一支**不可达**，写出来就是一条无人能测的
+        # 防御分支（本项目这几轮一直在清理这种东西）。
+        # 要改判据就改 `sniff_image_mime`，那三个消费方会一起变 —— 这正是
+        # 「判据只有一份」要买到的东西。
+        return FastAPIResponse(
+            content=ir.data,
+            # CT 只用嗅探结果（data URI 自己声明的 mime 已被交叉校验掉，
+            # 不一致只记日志不采用）：nosniff 会禁止浏览器纠正 CT，
+            # 声明与字节不符时浏览器直接不渲染，见 asset_response 模块 docstring。
+            headers={
+                "Content-Type": ir.mime,
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    if fmt == "asset":
+        try:
+            ref = parse_redirect_body(ex.response_body)
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        asset = (await session.execute(
+            select(Asset).where(Asset.id == ref.asset_id,
+                                Asset.project_id == project.id)
+        )).scalar_one_or_none()
+        # 跨项目与「不存在」返回**同一句**，不区分（与 mock.py 逐字一致）
+        if asset is None:
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"引用的资源 #{ref.asset_id} 不存在或已被删除",
+            )
+        if asset.kind == "url":
+            # ⚠️ **只回一个 JSON 指针，绝不代抓**：服务端永不请求那个 URL。
+            # 有 fetch 就是 SSRF 原语（哪怕出网前校验过 scheme 也一样）。
+            # 形态与 `/raw` **调用同一个函数**（`_url_pointer`）—— 前端因此
+            # 只需要一套「字节 or 外链」的判读逻辑（`utils/assetLibrary.ts`
+            # 的 readExampleImagePayload），后端也只有一处「空地址算不算坏」的判据。
+            return _url_pointer(asset)
+        # ⚠️ 不变式：**不允许「看不懂的 kind 参与语义决策」**（枚举位置由问题形态
+        # 导出，不是风格）：这里问「**这是**谁」，答不上来就不发字节 → 白名单式
+        # `!= "upload"` 的反面。`/raw` 问「**谁豁免**」才写成 `!= "url"`。
+        # 照抄另一处会让这里真的 fail-open：第三种 kind 会掉进字节分支，
+        # 而 content_b64 为 NULL 时 `decode_asset("")` 给 **200 + 0 字节**，
+        # 前端预览卡拿到的是一张坏图、没有任何信号让用户重传。
+        if asset.kind != "upload":
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "资源数据已损坏，无法预览，请重新上传"
+            )
+        try:
+            data = decode_asset(asset.content_b64 or "")
+        except ValueError as e:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "资源内容已损坏，无法预览，请重新上传"
+            ) from e
+        # mime / filename 同样来自库、同样要直接进响应头，出库再净化一次。
+        # 先调一次 content_disposition 只为「让它抛」：filename 含控制字符时
+        # 它抛 ValueError，不接住就是 500 逃逸；即便本行最终走 inline 分支
+        # 不发这个头，也照样先验一遍（与 `/raw` 同理由）。
+        try:
+            mime = _safe_mime(asset.mime)
+            content_disposition(asset.filename, "attachment")
+        except ValueError as e:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "资源元数据已损坏，无法预览，请重新上传"
+            ) from e
+        headers = {
+            "Content-Type": mime,
+            "X-Content-Type-Options": "nosniff",
+        }
+        # ⚠️ 承重安全分支，别删 `or not is_bitmap_mime(mime)` 那一半，也别把它
+        # 改回 `mime.startswith("image/")`：前缀判定会把 `image/svg+xml` 划进
+        # 「可内联渲染」那一侧，而 nosniff 只禁止「纠正 CT」、**不禁止**浏览器按
+        # CT 执行 SVG 里的 `<script>`。另一半理由：嗅探只读文件前 256 字节，
+        # 空白填充的 `<script>` 会被判成 text/plain 而不进脚本类 denylist，
+        # 所以任何非位图都必须强制下载 —— 即便 mime 判错，浏览器也只会下载。
+        # 判的是**净化后的** mime，与上面响应头里的 CT 同一个来源。
+        # delivery 传**字面量 "attachment"**，不透传 asset.delivery：本端点要成员
+        # 权限，而 mock 端点免认证公开，让唯一出口的入参恒为最保守值。
+        if asset.delivery == "attachment" or not is_bitmap_mime(mime):
+            headers["Content-Disposition"] = content_disposition(
+                asset.filename, "attachment")
+        return FastAPIResponse(content=data, headers=headers)
+
+    raise AppError(ErrorCode.BAD_REQUEST, "该响应不是图片格式")

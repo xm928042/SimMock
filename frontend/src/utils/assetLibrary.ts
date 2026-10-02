@@ -313,6 +313,181 @@ export const thumbLimiter: Limiter = (() => {
 })()
 
 /* ===========================================================================
+ * 一之二、预览端点的判读（B4）
+ * ========================================================================= */
+
+/**
+ * **可内联渲染成 `<img>`** 的 mime 白名单。
+ *
+ * ⚠️ 刻意**不是** `mime.startsWith('image/')`。前缀判定会把
+ * `image/svg+xml` 划进「可渲染」那一侧，而 `X-Content-Type-Options: nosniff`
+ * 只禁止浏览器「纠正 CT」、**不禁止**它按 CT 去执行 SVG 里的 `<script>`。
+ * 预览卡渲染在**平台自己的域名**下，那一步就是存储型 XSS。
+ *
+ * 与后端 `asset_store.is_bitmap_mime` 判的是**同一个集合**
+ * （`asset_sniff.IMAGE_MIME_WHITELIST` 六个值）。
+ *
+ * 为什么不 import 后端的常量：那是 Python，跨不过来。
+ * **代价是这个集合有两份** —— 所以下面钉了一条不变式式用例
+ * （`asset-library.test.mts::test_previewable_mime_matches_backend_whitelist`）
+ * 把这份字面量与后端 `asset_sniff.py` 的集合**逐项比对**，
+ * 后端加一个 mime 而前端没跟，那条会红。这是两份能共存的前提。
+ */
+export const PREVIEWABLE_IMAGE_MIMES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/x-icon',
+])
+
+/** 同上，返回布尔。参数容忍 `null`/`''`/带参数（`image/png; charset=x`）。 */
+export function isPreviewableImageMime(mime: string | null | undefined): boolean {
+  if (!mime) return false
+  // 取 `;` 前的媒体类型并去空白：响应头里的 CT 常带 charset 等参数
+  const base = mime.split(';')[0].trim().toLowerCase()
+  return PREVIEWABLE_IMAGE_MIMES.has(base)
+}
+
+/**
+ * 预览端点的响应体有**两种形态**，必须在建 objectURL 之前判出来。
+ *
+ * - `{kind:'url'}`：引用的是 URL 型资源。后端**只回指针、绝不代抓**
+ *   （服务端永不请求那个地址，有 fetch 就是 SSRF 原语）。
+ * - `{kind:'bytes'}`：真正的字节，可以 createObjectURL。
+ *
+ * ⚠️ 直接 `createObjectURL(blob)` 会把一段 JSON 当图片渲染 —— 拿到
+ * 一张「坏图」且没有任何信号说明发生了什么。判读必须是**先于**建 URL 的一步。
+ */
+export type ExampleImagePayload =
+  | { kind: 'url'; url: string }
+  | { kind: 'bytes'; blob: Blob }
+
+/**
+ * 判读预览响应体。**永不抛**：形态不认识时给 `bytes`（原样交给调用方），
+ * 错误由调用方自己的错误通道显示 —— 这里抛的话，抛点会落在
+ * `try` 之外变成 unhandledrejection，预览卡永远空着。
+ *
+ * 判 JSON 的依据是**媒体的 mime**，不是「内容看起来像不像 JSON」：
+ * 后端对指针形态发的 CT 是 `application/json`，对字节形态发的是图片 mime。
+ * 两者在响应里互斥，所以 mime 是可靠判据；嗅探内容则会在
+ * 「字节恰好是一段 JSON」时误判。
+ */
+export async function readExampleImagePayload(data: Blob): Promise<ExampleImagePayload> {
+  const mime = (data?.type || '').split(';')[0].trim().toLowerCase()
+  if (mime !== 'application/json' && mime !== 'text/json') {
+    return { kind: 'bytes', blob: data }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(await data.text())
+  } catch {
+    // 声称是 JSON 却不是 JSON：当成字节，交给下游（多半渲染不出来，
+    // 但那是后端的形态问题，不该在这里被改写成「外链」）
+    return { kind: 'bytes', blob: data }
+  }
+  const obj = parsed as { kind?: unknown; url?: unknown } | null
+  if (obj !== null && typeof obj === 'object' && obj.kind === 'url'
+      && typeof obj.url === 'string' && obj.url) {
+    return { kind: 'url', url: obj.url }
+  }
+  return { kind: 'bytes', blob: data }
+}
+
+/**
+ * objectURL 生命周期：**加载期间切换 example / 组件卸载**时的正确处理。
+ *
+ * ## 为什么抽出来
+ *
+ * 这是本项目最阴的一条缺陷路径：「切一次 example 就泄漏一个 objectURL」。
+ * 而泄漏量不是小数字 —— 资源可达 11MB，一页 20 张就是 220MB。
+ * 留在 `.vue` 里时它够不着，于是「在途请求 + 卸载」这条路径无人守。
+ *
+ * ## 用法（**顺序不能改**）
+ *
+ * ```
+ * const holder = createObjectUrlHolder({ createUrl, revokeUrl })
+ * const ticket = holder.begin()              // 发起请求前
+ * try   { ...; if (!holder.isCurrent(ticket)) return   // 回来先判是否过期
+ *         const url = holder.adopt(ticket, blob)       // 登记（可能返回 ''）
+ * } finally { if (holder.isCurrent(ticket)) loading = false }
+ * ```
+ *
+ * `adopt` 在「本次已过期/已废弃」时返回 `''`。注意它**先判后建**：
+ * 被拒时**根本不会调用 `createUrl`**，所以调用方**不需要**（也无法）
+ * 去 revoke 一个自己没拿到的 url —— 没有孤儿 url 产生（用例断的是
+ * `created === 0`，不是「revoke 被调用过」）。空串在这里就是全部的信号，
+ * 比抛异常更容易在调用点被看见。
+ *
+ * `dispose()` 之后所有 `begin`/`adopt` 都不再接管，**但 dispose 不 revoke
+ * 已登记的 url** —— 它无法判断那些 url 是否还在被渲染（可能有个 `<img>`
+ * 正指着它）。所以卸载的完整写法是 **`release()` 再 `dispose()`**：
+ * 漏掉 release 就是漏掉回收（这条漏过一次：`ImagePreviewCard` 的
+ * `onBeforeUnmount` 起初只调 dispose，那张图就永远留在内存里）。
+ */
+export interface ObjectUrlHolderIo {
+  createUrl: (blob: Blob) => string
+  revokeUrl: (url: string) => void
+}
+
+export interface ObjectUrlHolder {
+  /** 本次加载的接管凭据。并发多次 begin 时，只有最后一次是 current。 */
+  begin(): symbol
+  /** 该凭据是否仍是当前的那一次（未被更新的 begin / dispose 取代）。 */
+  isCurrent(ticket: symbol): boolean
+  /** 登记一个 url 并返回它。过期/已废弃时返回 ''，调用方必须 revoke 手里那个。 */
+  adopt(ticket: symbol, blob: Blob): string
+  /** 释放并 revoke 当前登记的全部 url。 */
+  release(): void
+  /** 废弃：此后 begin/adopt 不再接管。**不** revoke（要用 release）。 */
+  dispose(): void
+}
+
+export function createObjectUrlHolder(io: ObjectUrlHolderIo): ObjectUrlHolder {
+  let current: symbol | null = null
+  let disposed = false
+  // 用 Set 不用数组：同一 url 理论上可能被 adopt 两次（两个 blob 映射到同一串），
+  // 数组会 revoke 两遍，而「一个 url 只回收一次」是这条不变式的全部内容。
+  const live = new Set<string>()
+  return {
+    begin() {
+      // 恒返回**真的** symbol。写成 `current as symbol` 是把 null 谎报成 symbol：
+      // dispose 之后拿到的「凭据」是个 null，后续 `ticket !== current` 恰好为
+      // false，把「已废弃」这层判据悄悄废掉了（变异 F16）。
+      const ticket = Symbol('load')
+      current = disposed ? null : ticket
+      return ticket
+    },
+    isCurrent(ticket) {
+      // **单一机制**：`current === null` 就是「此刻没人接管」。dispose 与 release
+      // 都只通过置空来表达它，所以这里与 adopt 都**不需要**再看 disposed ——
+      // 两个标志就要有两处同步，漏掉一处的后果正是「卸载后仍在途的请求
+      // 还是接管了」那条泄漏。
+      return current !== null && ticket === current
+    },
+    adopt(ticket, blob) {
+      if (current === null || ticket !== current) return ''
+      const url = io.createUrl(blob)
+      live.add(url)
+      return url
+    },
+    release() {
+      // 幂等：抽干后重复 release 不再 revoke（`URL.revokeObjectURL` 重复调用
+      // 本身无害，但「release 两次 → revoke 两遍」会让调用方没法用 revoke
+      // 次数判断有没有漏收，这条函数的语义也就依赖了调用次数）
+      for (const u of live) io.revokeUrl(u)
+      live.clear()
+      current = null
+    },
+    dispose() {
+      disposed = true
+      current = null
+    },
+  }
+}
+
+/* ===========================================================================
  * 二、并发闸门
  * ========================================================================= */
 

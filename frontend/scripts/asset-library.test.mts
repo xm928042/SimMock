@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（9 组 / 130 条）===========================
+ * ============================ 断言清单（10 组 / 130 条）===========================
  *   1) 缓存记账不变量（8）
  *   2) 预算能装下一整页（6，★复审 Important-1 的核心回归）
  *   3) 当页保护不被驱逐（11，★复审 Important-1）
@@ -15,6 +15,7 @@
  *   5) 并发闸门（12，模块级单例，★复审 Important-2）
  *   6) 错误文案取值链（12，★含 422 detail 分支）
  *   7) 上传汇总文案（22，★含「后端已点名时不重复」）
+ *   8) B4 预览判读与 objectURL 生命周期（★8a 跨语言白名单不变式）
  *
  * ★ 标记的组是前两轮踩过的坑，必须保持「真读产品代码」。
  *   本文件所有断言都 import `../src/utils/assetLibrary.ts` 的**真函数**，
@@ -31,21 +32,26 @@
  */
 // 注入的是**真** detailToUserText，不是桩：桩对空数组的返回值与真实现不一致，
 // 会把 errorTextOf 的空数组分支测成假绿/假红（第一轮就踩了）。
+import { readFileSync } from 'node:fs'
 import { detailToUserText } from '../src/utils/errorText.ts'
 import {
   MAX_FILE_BYTES,
   PAGE_SIZE,
+  PREVIEWABLE_IMAGE_MIMES,
   THUMB_BYTES_BUDGET,
   THUMB_CONCURRENCY,
   THUMB_COUNT_MAX,
   UPLOAD_FAILURE_SHOWN,
   cacheThumbBytes,
+  createObjectUrlHolder,
   createThumbCache,
   disposeThumbCache,
   drainThumbs,
   errorTextOf,
   evictThumbs,
+  isPreviewableImageMime,
   putThumb,
+  readExampleImagePayload,
   releaseThumb,
   reportUploadResult,
   shouldPrefixFileName,
@@ -604,6 +610,209 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
   ])
   yes(mixed.text.includes('a.png 为 11.2MB'), '混合文案里已点名的那条保持原样')
   yes(mixed.text.includes('b.png（资源名已存在'), '混合文案里未点名的那条被前置')
+}
+
+/* ===========================================================================
+ * 8) B4：预览端点的判读与 objectURL 生命周期
+ *    （createObjectUrlHolder / readExampleImagePayload / isPreviewableImageMime）
+ *
+ *    ⚠️ 判据的宽度说明：白名单那条**读后端源码**而不是 import 一个常量。
+ *    从后端 import 是「自己和自己比」；读源码文件比对才是真的跨语言不变式。
+ * =========================================================================== */
+
+// 8a) 位图白名单：与后端 asset_sniff.IMAGE_MIME_WHITELIST **逐项一致**
+{
+  const src = readFileSync(
+    new URL('../../backend/app/services/asset_sniff.py', import.meta.url), 'utf8')
+  const block = /IMAGE_MIME_WHITELIST\s*=\s*frozenset\(\{([\s\S]*?)\}\)/.exec(src)
+  yes(block !== null, '能在后端源码里定位 IMAGE_MIME_WHITELIST')
+  const backend = new Set(
+    ((block?.[1] ?? '').match(/"([^"]+)"/g) ?? []).map((s) => s.slice(1, -1)))
+  eq(backend.size, 6, '后端白名单是 6 项')
+  // 双向相等：前端多一个 → 前端会把一个后端拒掉的 mime 渲染成图；
+  // 前端少一个 → 一个后端允许的位图预览不出来。两种都是缺陷。
+  eq([...PREVIEWABLE_IMAGE_MIMES].sort(), [...backend].sort(),
+     '前端可渲染集合与后端白名单逐项一致')
+  eq(PREVIEWABLE_IMAGE_MIMES.size, backend.size, '集合大小一致（防一侧有重复项）')
+}
+
+// 8b) 前缀判定会放进 svg —— 这就是不能用 startswith 的原因
+{
+  yes(isPreviewableImageMime('image/svg+xml') === false, 'svg 不是可内联渲染的位图')
+  yes(isPreviewableImageMime('image/svg+xml') !== 'image/svg+xml'.startsWith('image/'),
+     '（对照）前缀判定会把 svg 判成 true —— 这就是不能那样写的原因')
+  for (const m of PREVIEWABLE_IMAGE_MIMES) {
+    yes(isPreviewableImageMime(m), `白名单内可渲染：${m}`)
+  }
+  yes(isPreviewableImageMime('application/pdf') === false, 'pdf 不内联')
+  yes(isPreviewableImageMime('text/plain') === false, 'text/plain 不内联')
+  yes(isPreviewableImageMime('') === false, '空串不内联')
+  yes(isPreviewableImageMime(null) === false, 'null 不内联')
+  yes(isPreviewableImageMime(undefined) === false, 'undefined 不内联')
+  // 带参数的 CT（charset 等）必须仍然命中
+  yes(isPreviewableImageMime('image/PNG; charset=utf-8'), '大小写 + 参数的 png 仍命中')
+  // 相似但不同的 mime 不许命中
+  yes(isPreviewableImageMime('image/pngx') === false, 'image/pngx 不命中')
+  yes(isPreviewableImageMime('image/vnd.microsoft.icon') === false, '不在白名单的 ico 变体不命中')
+}
+
+// 8c) 响应体判读：JSON 指针 vs 字节
+{
+  const bytes = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' })
+  const ptr = new Blob([JSON.stringify({ kind: 'url', url: 'https://cdn.example.com/a.png' })],
+    { type: 'application/json' })
+
+  const b = await readExampleImagePayload(bytes)
+  eq(b.kind, 'bytes', '图片字节判为 bytes')
+  const u = await readExampleImagePayload(ptr)
+  eq(u.kind, 'url', 'JSON 指针判为 url')
+  eq(u.kind === 'url' ? u.url : '', 'https://cdn.example.com/a.png', '指针里的 url 原样取出')
+}
+
+// 8d) 「声称是 JSON 但不是」不能变成外链；「外链但字段不对」不能变成外链
+{
+  const broken = new Blob(['<html>502</html>'], { type: 'application/json' })
+  eq((await readExampleImagePayload(broken)).kind, 'bytes',
+     '声称 JSON 却解不出 → 退 bytes，不臆造一个外链')
+
+  const noKind = new Blob([JSON.stringify({ url: 'https://x.example.com/a.png' })],
+    { type: 'application/json' })
+  eq((await readExampleImagePayload(noKind)).kind, 'bytes', '缺 kind 字段 → bytes')
+
+  const emptyUrl = new Blob([JSON.stringify({ kind: 'url', url: '' })],
+    { type: 'application/json' })
+  eq((await readExampleImagePayload(emptyUrl)).kind, 'bytes', '空 url 不算外链')
+
+  const textJson = new Blob([JSON.stringify({ kind: 'url', url: 'u://x' })],
+    { type: 'text/json; charset=utf-8' })
+  eq((await readExampleImagePayload(textJson)).kind, 'url', 'text/json 也判为指针')
+}
+
+// 8d-2) ⚠️ **字节恰好是一段 JSON 指针**（变异 F06 曾 ESCAPED 抓的就是这条）
+//
+// 形态：用户上传了一个「图片」，而那个文件的字节**字面上**就是
+// `{"kind":"url","url":"https://attacker.example/x.png"}`。
+// 判据必须是 **CT**（image/png）而不是「内容能不能解成 JSON」——
+// 后者会把这段字节判成外链，预览卡于是渲染一个指向外部站点的链接，
+// 而用户明明上传的是一张图。
+{
+  const jsonBytes = new Blob(
+    [JSON.stringify({ kind: 'url', url: 'https://attacker.example/x.png' })],
+    { type: 'image/png' })
+  eq((await readExampleImagePayload(jsonBytes)).kind, 'bytes',
+     'CT 是 image/png 时，即使字节是合法 JSON 指针也判为 bytes')
+}
+
+// 8d-3) 无 CT 的响应：axios/代理可能不给 type。判据要**保守**（不猜）
+{
+  const noType = new Blob([JSON.stringify({ kind: 'url', url: 'https://x.example.com/a.png' })])
+  eq(noType.type, '', '（前提）无 type 的 Blob 的 type 是空串')
+  eq((await readExampleImagePayload(noType)).kind, 'bytes',
+     '无 CT 时按 bytes 处理 —— 宁可渲染不出，也不要凭内容臆造一个外链')
+}
+
+// 8e) objectURL 生命周期：过期请求不得覆盖，且必须就地 revoke
+{
+  let created = 0
+  const revoked: string[] = []
+  const io = { createUrl: () => `u${++created}`, revokeUrl: (u: string) => { revoked.push(u) } }
+
+  const h = createObjectUrlHolder(io)
+  const t1 = h.begin()
+  const u1 = h.adopt(t1, new Blob(['a'], { type: 'image/png' }))
+  eq(u1, 'u1', '第一次 adopt 拿到 url')
+  yes(h.isCurrent(t1), '第一次的 ticket 仍是 current')
+
+  const t2 = h.begin()                       // 第二次加载开始
+  yes(!h.isCurrent(t1), '发了第二次之后第一次的 ticket 过期')
+  eq(h.adopt(t1, new Blob(['b'])), '', '过期 ticket 的 adopt 返回空串')
+  yes(!revoked.includes('u1'), '（尚未 release，u1 仍在册）')
+
+  const u2 = h.adopt(t2, new Blob(['c']))
+  eq(u2, 'u2', '当前 ticket 的 adopt 正常')
+
+  h.release()
+  eq(revoked.sort(), ['u1', 'u2'], 'release 释放并 revoke 全部在册 url')
+  yes(!h.isCurrent(t2), 'release 后 ticket 也不再 current')
+}
+
+// 8f) dispose 之后在途请求回来：adopt 必须拒收（否则就是一次静默泄漏）
+{
+  let created = 0
+  const revoked: string[] = []
+  const io = { createUrl: () => `d${++created}`, revokeUrl: (u: string) => { revoked.push(u) } }
+  const h = createObjectUrlHolder(io)
+  const t = h.begin()
+  h.dispose()                                // 组件卸载
+  yes(!h.isCurrent(t), 'dispose 后 ticket 失效')
+  eq(h.adopt(t, new Blob(['x'])), '', 'dispose 后 adopt 拒收（调用方据此自己 revoke）')
+  eq(created, 0, 'dispose 后根本不会 createObjectURL（连孤儿 url 都不产生）')
+
+  const t2 = h.begin()
+  eq(h.adopt(t2, new Blob(['y'])), '', 'dispose 之后 begin 也拿不到接管权')
+  // ⚠️ 这一条是**补**的（变异 F19 曾 ESCAPED 抓的就是它）：
+  // 原先只断「dispose **前**拿到的凭据失效了」，没断「dispose **后** begin
+  // 拿到的凭据无效」。两者是不同的判据 —— 前者靠 `ticket !== current`，
+  // 后者只靠 `current === null`。少断后者的话，把 `isCurrent` 写成
+  // `ticket === current`（去掉 null 判断）能全绿，而那在 begin 返回
+  // null 凭据的实现里会**恒真** —— 于是在途请求被当成有效的、接管了一个
+  // 没人会再 revoke 的 url。这正是「撤销任一处都不变，两处都撤销就致命」。
+  yes(!h.isCurrent(t2), 'dispose 之后 begin 拿到的凭据同样无效')
+}
+
+// 8g) dispose **不** revoke —— 与 disposeThumbCache 的分工一致
+{
+  const revoked: string[] = []
+  const io = { createUrl: () => 'only', revokeUrl: (u: string) => { revoked.push(u) } }
+  const h = createObjectUrlHolder(io)
+  h.adopt(h.begin(), new Blob(['a']))
+  h.dispose()
+  eq(revoked, [], 'dispose 本身不 revoke（由 release 负责，避免误释放仍在渲染的 url）')
+  h.release()
+  eq(revoked, ['only'], 'release 才 revoke')
+}
+
+// 8h) release **幂等**（变异 F14 曾 ESCAPED 抓的就是这条）
+//
+// 为什么要在乎：ImagePreviewCard 的 load() 每次先 release() 一次，
+// onBeforeUnmount 又 release() 一次 —— 同一张图被 revoke 两遍。
+// `URL.revokeObjectURL` 重复调用无害，但「release 两次 → revoke 一遍」
+// 与「release 一次 → revoke 一遍」在**计数上**无法区分，
+// 于是调用方没法用 revoke 次数判断有没有漏收，这个函数也就没法被测。
+{
+  const revoked: string[] = []
+  const io = { createUrl: () => 'once', revokeUrl: (u: string) => { revoked.push(u) } }
+  const h = createObjectUrlHolder(io)
+  h.adopt(h.begin(), new Blob(['a']))
+  h.release()
+  eq(revoked, ['once'], '第一次 release 回收')
+  h.release()
+  eq(revoked, ['once'], '重复 release 不再 revoke（幂等）')
+  h.dispose()
+  h.release()
+  eq(revoked, ['once'], 'dispose 之后再 release 也不重复 revoke')
+}
+
+// 8i) ⚠️ **结构 tripwire**：`ImagePreviewCard` 卸载时必须 release + dispose 两个都调
+//
+// 为什么只能这么验：仓库没有 vitest / jsdom，SFC 的 `<script setup>` 挂不上
+// 组件树，所以「卸载时到底回收了没有」无法用行为断言表达。
+//
+// ⚠️ **它不是证明**：读源码只认字面量，能被「把两个调用挪进一个辅助函数」
+// 或「换个 API 名字」骗过。写明这一点是为了让下一个人知道这条判据的**宽度**，
+// 而不是让它冒充行为验证。它唯一的作用是：把「漏掉 release」这个
+// 本轮真的犯过的错，钉在不会因为一次重构而静默消失的地方。
+{
+  const card = readFileSync(
+    new URL('../src/components/common/ImagePreviewCard.vue', import.meta.url), 'utf8')
+  const unmount = /onBeforeUnmount\(([\s\S]*?)\n\}\)/.exec(card)
+  yes(unmount !== null, '能在预览卡里定位 onBeforeUnmount')
+  const body = unmount?.[1] ?? ''
+  yes(/\.release\(\)/.test(body), '卸载钩子里调用了 release（回收当前在册的 url）')
+  yes(/\.dispose\(\)/.test(body), '卸载钩子里调用了 dispose（让在途请求的 adopt 被拒）')
+  const order = body.indexOf('.release()')
+  yes(order >= 0 && order < body.indexOf('.dispose()'),
+     '顺序是 release 在 dispose 之前（先回收再废弃）')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
