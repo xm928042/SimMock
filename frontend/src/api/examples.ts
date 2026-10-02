@@ -27,7 +27,14 @@ export interface ApiExample {
   response_body?: string | null
   // M18 响应格式：与编辑器顶部的 JSON/XML/HTML/Text tab 一一对应
   // 后端会按 显式 Content-Type > response_format > 兜底 json 的优先级派发 CT
-  response_format?: 'json' | 'xml' | 'html' | 'text' | null
+  //
+  // 2026-09-30 新增 image / asset（B4）：
+  // - image：body 是 data URI 或裸 base64（<64KB），运行时解码成字节。
+  //   CT 由**嗅探**决定（不信 data URI 自称的 mime），显式 CT 会被忽略。
+  // - asset：body 是 `asset:<资源id>`（仅静态数字，v1 不支持插值），
+  //   运行时按该资源当前的 kind/mime/delivery 下发。URL 型只 302 不代抓。
+  // 这两个值会让上面那条优先级**反转**（见规格 §6），但反转只作用于它们。
+  response_format?: 'json' | 'xml' | 'html' | 'text' | 'image' | 'asset' | null
   response_delay: number
   // M17 延迟策略；后端会根据 strategy + delay_min/max 计算实际延迟
   delay_strategy?: 'none' | 'fixed' | 'random_max' | 'random_range' | 'weak_network'

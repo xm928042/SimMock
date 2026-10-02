@@ -36,6 +36,7 @@ from app.models.request_log import RequestLog
 from app.models.user import User
 from app.schemas.common import PaginatedResponse
 from app.schemas.log import LogBrief, LogDeleteResult, LogDetail
+from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
 
@@ -90,7 +91,7 @@ def _build_filters(
 async def list_logs(
     project: Annotated[Project, Depends(require_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     page_size: int = Query(20, ge=1, le=200),
     method: str | None = Query(None, description="按 method 过滤"),
     status: int | None = Query(None, ge=100, le=599, description="按响应状态码过滤"),
@@ -122,7 +123,7 @@ async def list_logs(
             select(RequestLog)
             .where(and_(*conds))
             .order_by(RequestLog.created_at.desc(), RequestLog.id.desc())
-            .offset((page - 1) * page_size)
+            .offset(page_offset(page, page_size))
             .limit(page_size)
         )
     ).scalars().all()

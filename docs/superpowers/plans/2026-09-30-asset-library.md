@@ -21,7 +21,14 @@
 
 ## 铁律（每个任务都适用，违反即返工）
 
-1. **测试库只用 MySQL，不用 sqlite**：`MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest <文件> -q`
+1. **测试库只用 MySQL，不用 sqlite**：`MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest <文件> -q`
+
+   > **库名为什么是 `mockapi_test_assets` 而不是 `mockapi_test`**：本计划在
+   > `.worktrees/asset-library` 的独立分支上跑，而主工作区有另一会话正在
+   > `m1-foundation` 上并行开发并使用 `mockapi_test` —— 同一个 MySQL 库并发跑
+   > pytest 会互相截断表。仍然是 MySQL（满足「拒绝 sqlite」的本意：方言覆盖，
+   > 历史上 sqlite 下全绿的 `NULLS LAST`、保留字裸写等问题就是这么漏掉的）。
+   > 本仓库已有同款先例：`mockapi_test_r4/r5/r6`、`mockapi_f1` 等均为按会话隔离的库。
 2. **迁移必须临时库试跑 upgrade→downgrade→upgrade 三轮**，绝不碰开发/生产库
 3. **不建外键**：`mockapi_schema.sql` 第 3-4 行明文「本脚本不创建外键约束」，级联由 `app/services/cascade.py` 保证。迁移与 DDL 脚本必须长得一样
 4. **前端改动必跑** `cd frontend && ./node_modules/.bin/vue-tsc --noEmit`，必须干净
@@ -68,7 +75,9 @@
 """
 import pytest
 
-from app.services.asset_sniff import sniff_image_mime, sniff_mime, image_size
+from app.services.asset_sniff import (
+    SCRIPT_MIME_DENYLIST, image_size, sniff_image_mime, sniff_mime,
+)
 
 
 def _png(w: int = 3, h: int = 2) -> bytes:
@@ -92,6 +101,27 @@ def _gif(w: int = 5, h: int = 4) -> bytes:
 def _jpeg(w: int = 7, h: int = 6) -> bytes:
     return b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9 + b"\xff\xc0" + \
         b"\x00\x11\x08" + h.to_bytes(2, "big") + w.to_bytes(2, "big") + b"\x03" + b"\x00" * 9
+
+
+def _bmp(w: int = 11, h: int = 9, dib: int = 40) -> bytes:
+    """构造 BMP：0..2 "BM" / 2..6 文件大小 / 14..18 DIB 头长度 / 18..22 宽 / 22..26 高。
+
+    默认 40 = BITMAPINFOHEADER，宽高是有符号 int32（负值表示自上而下）。
+    """
+    import struct
+    return (b"BM" + struct.pack("<I", 54 + 4) + b"\x00" * 8
+            + struct.pack("<I", dib) + struct.pack("<i", w) + struct.pack("<i", h)
+            + b"\x01\x00\x18\x00" + b"\x00" * 24)
+
+
+# 用户可见文案，规格 §9 逐字。断言逐字相等而不是 in，
+# 否则 mime 从 text/html 退化成 text/plain 时测试照样绿 —— 而那正是
+# 「承诺落空」的表现（C2/I4 都是这样逃掉的）。
+_WHITELIST_HINT = "png / jpeg / gif / webp / bmp / ico"
+
+
+def _expected_reject(mime: str) -> str:
+    return f"暂不支持 {mime}，可用：{_WHITELIST_HINT}"
 
 
 class TestSniffMime:
@@ -126,6 +156,204 @@ class TestSniffMime:
     def test_none_input(self):
         assert sniff_mime(None) == "application/octet-stream"
 
+    def test_bmp_detected(self):
+        """bmp 在白名单里，就必须真能被嗅出来（否则文案骗人）。"""
+        assert sniff_mime(_bmp()) == "image/bmp"
+
+    def test_random_binary_not_bmp(self):
+        """以 BM 开头但 DIB 头长度非法 → 不得误判成 bmp（弱前缀要靠二次确认挡住）。"""
+        import struct
+        fake = b"BM" + b"\x11\x22\x33\x44" + b"\x00" * 8 + struct.pack("<I", 9999) + b"\x00" * 20
+        assert sniff_mime(fake) != "image/bmp"
+        assert image_size(fake) is None
+
+    def test_html_lead_detected(self):
+        """前导空白 + 大小写混写也必须认出 HTML，否则 denylist 漏防。"""
+        assert sniff_mime(b"  <!DOCTYPE HTML><p>x</p>") == "text/html"
+
+    def test_bom_html_detected(self):
+        """UTF-8 BOM 不能让 HTML 逃过拒绝。
+
+        bytes.lstrip() 无参只剥 ASCII 空白，剥不掉 \\xef\\xbb\\xbf；
+        Windows 编辑器存的 HTML 正是这个形态。
+        """
+        assert sniff_mime(b"\xef\xbb\xbf<!DOCTYPE html><p>x") == "text/html"
+
+    def test_bom_svg_detected(self):
+        """BOM 也不能让 SVG 逃逸（SVG 可带 script，浏览器会执行）。"""
+        data = b"\xef\xbb\xbf" + b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+        assert sniff_mime(data) == "image/svg+xml"
+
+    def test_bom_then_whitespace(self):
+        """BOM 与空白任意次序出现都要剥（编辑器拼接、模板渲染都常见）。"""
+        assert sniff_mime(b"  \r\n\xef\xbb\xbf  <!doctype html>") == "text/html"
+
+    def test_bom_ws_interleaved_sweep(self):
+        """BOM 与空白可交替出现，必须剥到不动点而不是固定次数。
+
+        固定两次 lstrip 只能吃掉 `空白→BOM→空白` 一种次序；交错出现
+        （`BOM+空白+BOM+空白+…`）时剩下的 BOM 留在 stripped 里，所有前缀
+        匹配失配 → 落 text/plain → 不 denylist → 静默存库。
+
+        注意：所有构造都必须让**完整载荷留在 256 字节窗口内**。标记被
+        挤出窗口是另一类边界（见 test_markers_beyond_window_are_text），
+        两种成因混在一起测，失败时定位不到真正的原因。
+        """
+        payloads = [
+            b"<script>alert(1)</script>",
+            b"<!DOCTYPE html><script>x</script>",
+            b'<?xml version="1.0"?><html><body><script>x</script>',
+            b'<?xml-stylesheet type="text/xsl" href="a.xsl"?><r><script>x</script></r>',
+            b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>',
+            b"<html><body><iframe src=evil></iframe>",
+        ]
+        for ws in (b" ", b"\r\n", b"\t\n ", b"\x0b\x0c"):
+            for depth in (1, 2, 3, 5):
+                unit = b"\xef\xbb\xbf" + ws * 10      # 每层 3 + len(ws)*10 字节
+                for payload in payloads:
+                    prefix = unit * depth
+                    data = prefix + payload
+                    assert len(data) <= 256, (ws, depth, len(payload))
+                    got = sniff_mime(data)
+                    assert got in SCRIPT_MIME_DENYLIST, (depth, ws, payload, got)
+
+    def test_bom_then_long_whitespace_still_rejected(self):
+        """BOM 后长空白：剥到不动点后剩余空白仍要继续剥。
+
+        ws_len 上限 228 = 256 - len(BOM) - len(载荷)，保证标记完整
+        落在窗口内；超过这个值是窗口截断问题，不是剥的次数问题。
+        """
+        payload = b"<script>alert(1)</script>"
+        for ws_len in (100, 128, 200, 228):
+            data = b"\xef\xbb\xbf" + b" " * ws_len + payload
+            assert len(data) <= 256, ws_len
+            assert sniff_mime(data) in SCRIPT_MIME_DENYLIST, ws_len
+
+    def test_markers_beyond_window_are_text(self):
+        """**已知边界，不是 bug**：标记整体落在 256 字节窗口之外就认不出。
+
+        与 BOM 无关 —— 无 BOM 的 `250 字节空白 + <script>` 同样落 text/plain，
+        因为 head=data[:256] 把 `<script>` 截成 `<scrip`，`<script\\b` 的
+        词边界失配。所有「只读前 N 字节」的嗅探器都有这条边界；
+        要覆盖得开更大窗口或全量扫描，属另一次取舍。
+
+        这条测试把边界钉在文档里：若将来窗口调大或改成全量扫描，
+        它会红，提示同步更新 _TEXT_WINDOW 的注释与本条断言。
+        """
+        for ws_len in (250, 255):
+            data = b" " * ws_len + b"<script>alert(1)</script>"
+            assert sniff_mime(data) == "text/plain", ws_len
+
+    def test_bom_only_at_very_start_is_insufficient(self):
+        """剥 BOM 必须发生在「剥完空白之后」，而不是只在输入最开头做一次。
+
+        `BOM + 空白 + BOM + 标记`：第二次出现的 BOM 在剥掉前导空白之后才
+        暴露出来。只在开头 removeprefix 一次的写法会把它漏掉 → 前缀失配。
+        这条钉住的是「剥的时机」，与 test_bom_ws_interleaved_sweep 的
+        「剥的次数」是两条不同的判据。
+        """
+        data = b"\xef\xbb\xbf" + b"  " + b"\xef\xbb\xbf" + b"<script>alert(1)</script>"
+        assert len(data) <= 256
+        assert sniff_mime(data) in SCRIPT_MIME_DENYLIST
+
+    def test_leading_html_comment_stripped(self):
+        """合法 HTML 允许 doctype 前有注释，不跳就落 text/plain。"""
+        assert sniff_mime(b"<!-- generated --><html><script>x</script>") == "text/html"
+        assert sniff_mime(b"<!--a--><!--b-->  <!doctype html>") == "text/html"
+
+    def test_unclosed_comment_does_not_crash(self):
+        """未闭合的 <!-- 不是注释：停手，剩余字节照常判。"""
+        assert sniff_mime(b"<!-- never closed <html>") == "text/plain"
+
+    def test_xhtml_detected(self):
+        """带 <html> 的 XML 声明 → xhtml，必须命中 denylist 而非落到 text/plain。"""
+        data = b'<?xml version="1.0"?><!DOCTYPE html><html><body><script>x</script>'
+        assert sniff_mime(data) == "application/xhtml+xml"
+
+    def test_xsl_detected(self):
+        """带 <?xml-stylesheet?> 的 XML → XSLT，能在浏览器里执行脚本。"""
+        data = b'<?xml-stylesheet type="text/xsl" href="e.xsl"?><root/>'
+        assert sniff_mime(data) == "application/xslt+xml"
+
+    def test_plain_xml_detected(self):
+        data = b'<?xml version="1.0"?><root><item/></root>'
+        assert sniff_mime(data) == "application/xml"
+
+    def test_denylist_all_reachable(self):
+        """denylist 六项都必须有 sniff_mime 的产出路径。
+
+        死条目 = denylist 判断形同虚设，改名成 .png 的 .html 会被静默存库。
+        这条测试是 C1 那类缺陷（只修了 6 项中的 1 项）的通用看守。
+        """
+        probes = {
+            "text/html": b"<!DOCTYPE html><script>x</script>",
+            "image/svg+xml": b'<svg xmlns="http://www.w3.org/2000/svg"/>',
+            "application/xhtml+xml": b'<?xml version="1.0"?><html><body><script>x</script>',
+            "application/xml": b'<?xml version="1.0"?><root/>',
+            "application/xslt+xml": b'<?xml-stylesheet type="text/xsl" href="a.xsl"?><r/>',
+        }
+        produced = {sniff_mime(d) for d in probes.values()}
+        # text/xml 不产出：XML 家族一律细分到更精确的 application/xml，
+        # 两者都在 denylist 里，行为等价，保留在集合里只是兼容既有引用。
+        assert probes.keys() <= produced
+        for mime in probes:
+            assert mime in SCRIPT_MIME_DENYLIST
+
+    def test_plain_text_not_binary(self):
+        """纯文本闸门（无 magic + 合法 UTF-8 → text/plain）。
+
+        **载荷里刻意不含任何 `<`**：这样这条断言不可能被 HTML 通路
+        （_HTML_LEAD_RE / XML 家族分支）救，只能由 _looks_like_text 产出。
+        之前 CJK 那两条断言的值 `text/plain` 在部分落点上也可由 HTML
+        通路产生，导致 m8 的修复实际无人看守 —— 强断言必须集中在
+        这里，纯 CJK 那些只断言「不是二进制」这个较弱性质。
+        """
+        assert sniff_mime(b"id,name\n" + "张三".encode() * 100) == "text/plain"
+        # 中文 CSV：真实日常载荷，同样不含 <
+        assert sniff_mime("编号,名称\n1,接口一\n".encode()) == "text/plain"
+
+    def test_cjk_text_not_binary(self):
+        """中文是日常上传物：窗口末尾切在汉字中间不能判成二进制。
+
+        必须构造得**超过 256 字节窗口**才有意义 —— 数据不足窗口时
+        head 就是整份数据、末尾没有截断点，退回严格 decode() 也照样绿。
+        这里只断言「不是二进制」：载荷全是 ASCII + 中文、不含 <，
+        没有 HTML 通路可走，断言值不会被别的分支伪造。
+        """
+        data = b"a" * 250 + "中文内容".encode()
+        assert len(data) > 256
+        assert sniff_mime(data) != "application/octet-stream"
+
+    def test_cjk_boundary_sweep(self):
+        """把 ASCII 前缀长度扫一遍，确保任一落点都不误判。
+
+        单点用例只能覆盖一个落点；扫 60 个落点才能证明这不是巧合。
+
+        注意 pad ≥ 251 时数据越过 256 窗口，`a` 之后的中文可能被截断，
+        但断言只要求「不是二进制」—— 强断言在 test_plain_text_not_binary。
+        """
+        for pad in range(200, 260):
+            assert sniff_mime(b"a" * pad + "中文内容".encode()) != "application/octet-stream", pad
+
+    def test_real_binary_still_rejected(self):
+        """修 CJK 误伤不能把闸门放宽成什么都算文本。
+
+        注意别拿带已知 magic 的样本当反例 —— PK\\x03\\x04 会被 magic 表先命中
+        判成 application/zip，走不到文本闸门，用它做反例只会测错东西。
+        反例要选「没有 magic、但字节非法」的那类。
+        """
+        # 含 NUL → 二进制
+        assert sniff_mime(b"\x00\x01\x02\x03") == "application/octet-stream"
+        # 非法 UTF-8 起始字节 → 二进制（无 NUL，但解码不合法）
+        assert sniff_mime(b"key=" + b"\xff\xfe\xfd") == "application/octet-stream"
+        # 非法字节落在窗口**之内**（非法字节必须在 0..256 内，否则压根看不见）
+        assert sniff_mime(b"\x80\x81 broken utf8" + b"a" * 300) == "application/octet-stream"
+
+    def test_markup_after_64_bytes_detected(self):
+        """带 XML 声明 + 长注释的 SVG：标记落在 64 字节之后也要认出来。"""
+        data = b'<?xml version="1.0"?>\n<!--' + b"x" * 120 + b'-->\n<svg xmlns="http://www.w3.org/2000/svg"/>'
+        assert sniff_mime(data) == "image/svg+xml"
+
 
 class TestImageSize:
     def test_png_size(self):
@@ -141,8 +369,82 @@ class TestImageSize:
         assert image_size(b"%PDF-1.7") is None
 
     def test_truncated_png_returns_none(self):
-        """截断的 PNG 不许猜宽高，否则前端拿到垃圾尺寸。"""
+        """截断的 PNG 不许猜宽高，否则前端拿到垃圾尺寸。
+
+        23 字节这条是 len<24 闸门的真正看守：删掉闸门会读出 (30, 4660) 的假高度。
+        12 字节那条守的是「连 IHDR 都不全」，两者是不同的失败模式，都留。
+        """
+        assert image_size(_png(30, 0x123456)[:23]) is None
         assert image_size(b"\x89PNG\r\n\x1a\n" + b"\x00" * 4) is None
+
+    def test_truncated_gif_returns_none(self):
+        """9 字节 GIF（宽到齐、高只差一半）：删掉 len<10 闸门会读出 (50, 40)。"""
+        assert image_size(_gif(50, 40)[:9]) is None
+
+    def test_truncated_bmp_returns_none(self):
+        """截断的 BMP 同理：半截 header 不许读出假尺寸。"""
+        assert image_size(_bmp(800, 600)[:23]) is None
+        assert image_size(_bmp(800, 600)[:25]) is None
+
+    def test_zero_dimension_returns_none(self):
+        """0 宽/0 高是脏数据，不是合法尺寸（闸门 `if w and h` 的看守）。"""
+        assert image_size(_bmp(0, 600)) is None
+        assert image_size(_bmp(800, 0)) is None
+        assert image_size(_png(0, 20)) is None
+        assert image_size(_png(30, 0)) is None
+        assert image_size(_gif(0, 40)) is None
+        assert image_size(_gif(50, 0)) is None
+
+    def test_oversized_dimension_returns_none(self):
+        """超上限的宽高必须丢弃。
+
+        下游 Asset.width 是 Column(Integer)（MySQL 有符号 INT 上限 2147483647），
+        越界抛 DataError 而非 IntegrityError，路由 except 接不住 → 500 逃逸。
+        PNG 是 uint32 直出，BMP 的 abs(INT32_MIN) 仍是 2147483648，两者都要挡。
+        """
+        assert image_size(_png(0xFFFFFFFF, 0xFFFFFFFF)) is None
+        assert image_size(_png(65536, 100)) is None
+        assert image_size(_png(100, 65536)) is None
+        assert image_size(_bmp(-2 ** 31, 600)) is None      # abs(INT32_MIN) 越界
+        assert image_size(_bmp(800, -2 ** 31)) is None
+        assert image_size(_bmp(65536, 600)) is None
+
+    def test_max_dimension_boundary_accepted(self):
+        """上限本身合法：65535 是 GIF uint16 的最大值，也是统一口径的边界。"""
+        assert image_size(_png(65535, 65535)) == (65535, 65535)
+        assert image_size(_gif(65535, 65535)) == (65535, 65535)
+        assert image_size(_bmp(65535, 65535)) == (65535, 65535)
+
+    def test_jpeg_dimension_boundary(self):
+        """JPEG 的 SOFn 宽高是 uint16，天生 ≤65535，上限边界必须放行。
+
+        注意这里没有「JPEG 超上限」的用例可写：字段只有 2 字节，
+        构造不出 >65535 的值。JPEG 走的是同一个 _dims 闸门（代码路径可见），
+        边界值放行即证明闸门没有把它误杀。
+        """
+        import struct
+        body = (b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9
+                + b"\xff\xc0" + b"\x00\x11\x08"
+                + struct.pack(">H", 65535) + struct.pack(">H", 65535)
+                + b"\x03" + b"\x00" * 9)
+        assert image_size(body) == (65535, 65535)
+
+    def test_truncated_jpeg_returns_none(self):
+        """截断的 JPEG：找不到 SOFn 就返回 None，不许沿用残留字节当宽高。"""
+        assert image_size(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00") is None
+
+    def test_bmp_top_down_height_abs(self):
+        """BMP 高度为负（自上而下存储）→ 取绝对值，宽高对调不影响。"""
+        assert image_size(_bmp(800, -600)) == (800, 600)
+
+    def test_bmp_core_header_not_accepted(self):
+        """BITMAPCOREHEADER（biSize 是 uint16）不在支持集：宁可 None 也不给假尺寸。"""
+        import struct
+        core = (b"BM" + struct.pack("<I", 26) + b"\x00" * 8
+                + struct.pack("<H", 12) + struct.pack("<H", 800)
+                + struct.pack("<H", 600) + struct.pack("<H", 1) + struct.pack("<H", 24))
+        assert image_size(core) is None
+        assert sniff_mime(core) != "image/bmp"
 
 
 class TestSniffImageMime:
@@ -156,13 +458,53 @@ class TestSniffImageMime:
         assert "暂不支持" in str(e.value)
 
     def test_rejects_html(self):
-        with pytest.raises(ValueError):
+        """逐字断言文案：mime 从 text/html 退化成 text/plain 时必须变红。
+
+        用 pytest.raises 不带断言的话，抛任何 ValueError 都算绿 ——
+        而 C2（BOM 逃逸）恰恰就是抛了 ValueError 但 mime 报错了。
+        """
+        with pytest.raises(ValueError) as e:
             sniff_image_mime(b"<!DOCTYPE html>")
+        assert str(e.value) == _expected_reject("text/html")
 
     def test_rejects_pdf(self):
         """PDF 不是图片，走资源库而非 image 格式。"""
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as e:
             sniff_image_mime(b"%PDF-1.7")
+        assert str(e.value) == _expected_reject("application/pdf")
+
+    def test_whitelist_hint_wording(self):
+        """白名单提示文案是用户可见口径，逐字钉住（含全角冒号与分隔斜杠）。"""
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(b"\x00\x01\x02\x03")
+        msg = str(e.value)
+        assert "暂不支持 application/octet-stream" in msg
+        assert "可用：png / jpeg / gif / webp / bmp / ico" in msg
+
+    def test_rejects_xhtml(self):
+        """XHTML 带 <script>，必须被拒且 mime 报得准。"""
+        data = b'<?xml version="1.0"?><html><body><script>x</script>'
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(data)
+        assert str(e.value) == _expected_reject("application/xhtml+xml")
+
+    def test_rejects_xsl(self):
+        data = b'<?xml-stylesheet type="text/xsl" href="a.xsl"?><r/>'
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(data)
+        assert str(e.value) == _expected_reject("application/xslt+xml")
+
+    def test_rejects_plain_xml(self):
+        data = b'<?xml version="1.0"?><root><item/></root>'
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(data)
+        assert str(e.value) == _expected_reject("application/xml")
+
+    def test_rejects_bom_html(self):
+        """BOM 变体也要走同一文案（用户看到的是同一句解释）。"""
+        with pytest.raises(ValueError) as e:
+            sniff_image_mime(b"\xef\xbb\xbf<!DOCTYPE html>")
+        assert str(e.value) == _expected_reject("text/html")
 
     def test_empty(self):
         with pytest.raises(ValueError) as e:
@@ -170,11 +512,15 @@ class TestSniffImageMime:
         assert "不能为空" in str(e.value)
 ```
 
+
+
+
+
 - [ ] **步骤 2：运行测试验证失败**
 
 运行：
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_sniff.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_sniff.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_sniff'`
 
@@ -199,6 +545,7 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 
 from __future__ import annotations
 
+import codecs
 import re
 
 # 允许的位图 mime（image 格式的白名单，规格 §9）
@@ -208,6 +555,10 @@ IMAGE_MIME_WHITELIST = frozenset({
 })
 
 # 存储期一律拒的脚本类（浏览器会执行其中的脚本）
+#
+# 六项必须都有 sniff_mime 的产出路径，否则就是死条目 —— 死条目意味着
+# denylist 判断形同虚设，改名成 .png 的 .html/.xml 会被静默存库。
+# 见 sniff_mime 里 SVG / XML 家族 / HTML 三个分支的分工。
 SCRIPT_MIME_DENYLIST = frozenset({
     "text/html", "image/svg+xml", "application/xhtml+xml",
     "application/xml", "text/xml", "application/xslt+xml",
@@ -215,6 +566,15 @@ SCRIPT_MIME_DENYLIST = frozenset({
 
 # 展示给用户的白名单文案（与规格 §9 逐字一致）
 _WHITELIST_HINT = "png / jpeg / gif / webp / bmp / ico"
+
+# 宽高上限。0 < 宽高 <= 65535 是唯一的合法性口径，四个分支共用。
+#
+# 为什么必须卡：下游 Asset.width/height 是 Column(Integer)（MySQL 有符号
+# INT，上限 2147483647），而路由只 except IntegrityError —— MySQL 越界抛的是
+# DataError，接不住 → 500 逃逸（AGENTS.md 明令禁止）。
+# 上限取 65535：GIF 宽高本就是 uint16，PNG/JPEG 虽是 uint32 但不存在超过
+# 65535 的现实图片，统一到同一口径既堵住越界又不误伤任何真实文件。
+_MAX_DIMENSION = 65535
 
 # (magic 前缀, mime) —— 按特异性从高到低排，先匹配到的胜出。
 # ZIP 放最后：PK\x03\x04 也是 xlsx/docx 的头，放前面会误判。
@@ -240,9 +600,39 @@ _HTML_LEAD_RE = re.compile(
     re.IGNORECASE,
 )
 
+# XML 家族的细分标记。`<?xml` 只是入口，落在 denylist 的哪一项要看内容：
+# 带 <html> 是 XHTML、带 xml-stylesheet 是 XSLT，两者都能在浏览器里执行脚本，
+# 光判成 application/xml 也不够 —— 必须让 denylist 精确命中。
+_XHTML_MARK_RE = re.compile(rb"<\s*html\b|<\s*!doctype", re.IGNORECASE)
+_XSLT_MARK_RE = re.compile(rb"<\s*\?xml-stylesheet", re.IGNORECASE)
+
 # BMP：magic 只有 2 字节，弱前缀。用 DIB 头长度（偏移 14 的 uint32）做二次确认，
 # 标准取值集合见 BITMAPINFOHEADER 及其后继结构。
-_BMP_DIB_SIZES = frozenset({12, 16, 40, 52, 56, 64, 108, 124})
+#
+# 不含 12/16（BITMAPCOREHEADER / OS/2 v2）：那两种的 biSize 是 **uint16**，
+# 偏移 14 读 uint32 必然混入 biWidth 的高 16 位，这两个值在 _is_bmp 里根本不可达。
+# 与其留两个骗人的死值，不如只收 int32 biSize 的布局 —— 认不出就老实退回
+# octet-stream 走 400，而不是给前端一个错位读出来的假尺寸。
+_BMP_DIB_SIZES = frozenset({40, 52, 56, 64, 108, 124})
+
+# 前导 BOM + ASCII 空白。BOM 必须显式剥：bytes.lstrip() 无参时只剥 ASCII
+# 空白，剥不掉 \xef\xbb\xbf —— Windows 编辑器存的 HTML/SVG 就带 BOM，
+# 不剥就会让带 BOM 的脚本类逃过拒绝。
+_BOM = b"\xef\xbb\xbf"
+_ASCII_WS = b" \t\r\n\v\f"
+
+# _strip_bom_and_ws 的迭代轮数上限。输入长度有界且每轮至少剥 1 字节，
+# 理论上必然收敛；这个上限是防御性的，防止将来改动引入不终止的循环。
+_STRIP_MAX_ROUNDS = 256
+
+# 文本嗅探窗口。256 而非 64：带 XML 声明 + 长注释的 SVG/HTML，前导标记
+# 可能落在 64 字节之后。代价是窗口内能藏更多「前导噪声」，所以
+# _strip_bom_and_ws 必须剥到不动点而不是固定次数。
+#
+# 已知固有限制：标记本身在 256 字节之外（如 250 字节注释后的 <html>）
+# 一律认不出 —— 这是所有「只读前 N 字节」的嗅探器的共同边界，
+# 修它要开更大的窗口或全量扫描，是另一次取舍，不在本任务范围。
+_TEXT_WINDOW = 256
 
 
 def _is_bmp(data: bytes) -> bool:
@@ -253,6 +643,47 @@ def _is_bmp(data: bytes) -> bool:
 _OCTET = "application/octet-stream"
 
 
+def _dims(w: int, h: int) -> tuple[int, int] | None:
+    """宽高唯一合法性闸门：0 < 宽 <= 65535 且 0 < 高 <= 65535，否则 None。
+
+    四个分支共用，避免「某个分支忘了判上限」这种漏法。负数语义（BMP 自上而下）
+    由各分支先 abs 再送进来，这里只判幅度。
+    """
+    if not (0 < w <= _MAX_DIMENSION and 0 < h <= _MAX_DIMENSION):
+        return None
+    return (w, h)
+
+
+def _strip_bom_and_ws(head: bytes) -> bytes:
+    """剥掉前导 BOM、ASCII 空白与 HTML 注释，返回小写形式。
+
+    **迭代到不动点，不能固定剥几次**：BOM 与空白可以交替出现
+    （`BOM + 空白 + BOM + 空白 + 标记`），固定次数会漏掉剩下的那个 BOM ——
+    漏掉就意味着所有前缀匹配失配，脚本类落 text/plain 被静默存库。
+    实测固定两次 lstrip 时，`BOM + 247 字节空白 + <script>` 就能逃逸
+    （3 + 247 + 2 ≥ 256，标记被挤出窗口），13 种带 <script> 的载荷全部漏过。
+
+    终止性与开销：每轮至少剥 1 字节且输入有界 → 必定终止。正常输入
+    （无 BOM 无注释）第一轮就收敛并 return，不存在性能退化。
+
+    HTML 注释一并跳：合法 HTML 允许 doctype 前有注释
+    （`<!-- generated --><html>`），不跳的话它同样落 text/plain。
+    未闭合的 `<!--` 直接停手（后面没有 `-->`，不是注释，跳了会误伤）。
+    """
+    cur = head
+    for _ in range(_STRIP_MAX_ROUNDS):
+        nxt = cur.lstrip(_ASCII_WS).removeprefix(_BOM).lstrip(_ASCII_WS)
+        if nxt.startswith(b"<!--"):
+            end = nxt.find(b"-->", 4)
+            if end == -1:
+                break
+            nxt = nxt[end + 3:].lstrip(_ASCII_WS)
+        if nxt == cur:
+            return cur.lower()
+        cur = nxt
+    return cur.lstrip(_ASCII_WS).lower()
+
+
 def sniff_mime(data: bytes | None) -> str:
     """magic number 嗅探真实 mime；认不出返回 application/octet-stream。
 
@@ -261,23 +692,33 @@ def sniff_mime(data: bytes | None) -> str:
     """
     if not data:
         return _OCTET
-    head = data[:64]
+    head = data[:_TEXT_WINDOW]
     # WebP：RIFF....WEBP，magic 必须看到偏移 8..12
     if head[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    # SVG 是文本，magic 是前导标签
-    stripped = head.lstrip()[:256].lower()
+    stripped = _strip_bom_and_ws(head)
+    # SVG 是文本，magic 是前导标签。必须排在 XML 家族分支之前：
+    # 带 <?xml?> 声明的 SVG 两边都匹配，判成 svg+xml 才是对的。
     if stripped.startswith(b"<svg") or (
         stripped.startswith(b"<?xml") and b"<svg" in stripped
     ):
         return "image/svg+xml"
+    # XML 家族：按内容细分到 denylist 的具体条目。
+    # 顺序要紧：XHTML（带 <html>）先判，否则 XHTML 会掉进 application/xml，
+    # 虽同样被拒但给用户报的 mime 是错的。
+    if stripped.startswith(b"<?xml"):
+        if _XHTML_MARK_RE.search(stripped):
+            return "application/xhtml+xml"
+        if _XSLT_MARK_RE.search(stripped):
+            return "application/xslt+xml"
+        return "application/xml"
     for prefix, mime in _MAGIC_TABLE:
         if head.startswith(prefix):
             return mime
     if _is_bmp(data):
         return "image/bmp"
     # 没有魔数：先认 HTML（否则脚本类 denylist 形同虚设），再当普通文本
-    if _HTML_LEAD_RE.match(data[:64]):
+    if _HTML_LEAD_RE.match(stripped):
         return "text/html"
     if _looks_like_text(head):
         return "text/plain"
@@ -285,18 +726,28 @@ def sniff_mime(data: bytes | None) -> str:
 
 
 def _looks_like_text(head: bytes) -> bool:
-    """全段可打印且不含 NUL → 文本。判不准就当二进制（更安全的一侧）。"""
+    """无 NUL 且 UTF-8 可解 → 文本。判不准就当二进制（更安全的一侧）。
+
+    用 final=False 的增量解码器而不是 head.decode()：定长窗口的末尾必然
+    可能落在多字节字符中间（256 字节窗口切在汉字/emoji 里就会解码失败），
+    而中文 CSV/JSON/日志是本产品用户的日常上传物，整份误判成二进制等于
+    把文本资源全拒掉。final=False 允许末尾挂着一个不完整序列，只在真正
+    的非法字节上抛错。
+
+    不用「砍掉尾部 N 字节再解」的写法：UTF-8 最长序列 4 字节，砍 2 或 3
+    都不够 —— 实测 2 万份混合文本，砍 2 误判 13158 次、砍 3 仍误判 11799 次。
+    """
     if not head or b"\x00" in head:
         return False
     try:
-        head.decode("utf-8")
+        codecs.getincrementaldecoder("utf-8")().decode(head, final=False)
     except UnicodeDecodeError:
         return False
     return True
 
 
 def image_size(data: bytes | None) -> tuple[int, int] | None:
-    """从文件头解析 (width, height)；非图片或截断返回 None。"""
+    """从文件头解析 (width, height)；非图片、截断或宽高不合理返回 None。"""
     if not data:
         return None
     if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -305,21 +756,27 @@ def image_size(data: bytes | None) -> tuple[int, int] | None:
             return None
         w = int.from_bytes(data[16:20], "big")
         h = int.from_bytes(data[20:24], "big")
-        return (w, h) if w > 0 and h > 0 else None
+        return _dims(w, h)
     if data[:6] in (b"GIF87a", b"GIF89a"):
         # 逻辑屏描述符在 6..10，小端 uint16
         if len(data) < 10:
             return None
         w = int.from_bytes(data[6:8], "little")
         h = int.from_bytes(data[8:10], "little")
-        return (w, h) if w > 0 and h > 0 else None
+        return _dims(w, h)
     if data[:3] == b"\xff\xd8\xff":
         return _jpeg_size(data)
     if _is_bmp(data):
-        # BITMAPINFOHEADER：宽高是**有符号 int32**（负值表示图像自上而下）
+        # BITMAPINFOHEADER：宽高是**有符号 int32**（负值表示图像自上而下）。
+        # 必须先卡长度：18 字节 header 之后宽高才完整。不卡的话 23 字节的截断文件
+        # 会被读成 (800, 88) 这种假尺寸，前端拿它排版就歪了 —— 与 PNG 分支
+        # 的 len<24 闸门同理。
+        if len(data) < 26:
+            return None
         w = int.from_bytes(data[18:22], "little", signed=True)
         h = int.from_bytes(data[22:26], "little", signed=True)
-        return (abs(w), abs(h)) if w and h else None
+        # 先 abs 再判上限：abs(INT32_MIN) 仍是 2147483648，照样越 INT。
+        return _dims(abs(w), abs(h))
     return None
 
 
@@ -349,7 +806,7 @@ def _jpeg_size(data: bytes) -> tuple[int, int] | None:
                 break
             h = int.from_bytes(data[i + 5:i + 7], "big")
             w = int.from_bytes(data[i + 7:i + 9], "big")
-            return (w, h) if w > 0 and h > 0 else None
+            return _dims(w, h)
         i += 2 + max(seg_len, 2)
     return None
 
@@ -373,13 +830,17 @@ def sniff_image_mime(data: bytes | None) -> str:
     return mime
 ```
 
+
+
+
+
 - [ ] **步骤 4：运行测试验证通过**
 
 运行：
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_sniff.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_sniff.py -q
 ```
-预期：PASS，20 passed
+预期：PASS，55 passed
 
 - [ ] **步骤 5：Commit**
 
@@ -406,37 +867,47 @@ git commit -m "feat(assets): magic number 嗅探与图片宽高解析（纯函�
 
 - [ ] **步骤 1：编写失败的测试**
 
-在 `backend/tests/test_migrations.py` 末尾追加（先读该文件确认现有 import 与 fixture 命名后再照抄结构）：
+在 `backend/tests/test_migrations.py` 末尾追加。
+
+> ⚠️ **该文件没有 `mysql_engine` 之类的 fixture**（全文 1086 行，测试都是同步函数 +
+> 模块级 helper）。**不要新造 async fixture**，照既有形态写：
+>
+> | 用途 | 现成的 helper |
+> |---|---|
+> | 造干净的临时 MySQL 库 | `_recreate_mysql_db(db)` —— root 重建库 + `GRANT` 给 mockuser |
+> | 拿 async / sync 两种 URL | `_mysql_urls(db)` → `(async_url, sync_url)` |
+> | 构造 alembic Config | `_make_alembic_cfg(db_url)` |
+> | 驱动协程 | `_run(coro)` |
+> | 临时改 app 的 DB URL | `_set_async_db_url(u)` / `_restore_db_url(old)` |
+> | 断言表存在 | `_mysql_tables(conn)`（返回表名 set） |
+> | 断言列可空性 | `_mysql_nullable(conn, table, column)` |
+>
+> 常量 `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_ROOT_PASSWORD` 在该文件顶部，直接用。
+> 命名照既有 `test_<rev>_<什么>` 形态；**该文件已有 `..._downgrade_gate` 与
+> `..._clean_structural_cycle` 两类用例，后者就是 upgrade→downgrade→upgrade 三轮** ——
+> 0042 照抄 `_clean_structural_cycle` 的骨架，这是本仓库迁移测试的既有惯例。
+
+骨架（细节按上述 helper 调整）：
 
 ```python
-async def test_0042_assets_table_and_asset_refs_column(mysql_engine):
+def test_0042_assets_table_and_asset_refs_column():
     """0042：建 mockplat_assets 表 + api_examples.asset_refs 列，三轮可逆。"""
-    from sqlalchemy import text
-
-    async with mysql_engine.connect() as conn:
-        # 升级后：表与列都在
-        t = (await conn.execute(text("SHOW TABLES LIKE 'mockplat_assets'"))).first()
-        assert t is not None, "mockplat_assets 未建"
-        cols = (await conn.execute(text("SHOW COLUMNS FROM mockplat_assets"))).all()
-        names = {c[0] for c in cols}
-        assert {"id", "project_id", "kind", "name", "mime", "filename",
-                "size_bytes", "content_b64", "url", "delivery",
-                "width", "height", "created_by",
-                "created_at", "updated_at"} <= names, names
-        ex = (await conn.execute(
-            text("SHOW COLUMNS FROM api_examples"))).all()
-        assert "asset_refs" in {c[0] for c in ex}
+    db = "mockapi_t0042"
+    asyncio.run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    # upgrade → 断言表与列都在
+    # downgrade → 断言表与列都没了
+    # upgrade → 再断言一次（这轮才是「可逆」的真正证据）
 ```
 
-若该文件已有「迁移可逆」类的既有用例，**照它的 fixture 名与写法改**，不要新造一套。
 
 - [ ] **步骤 2：运行测试验证失败**
 
 运行：
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_migrations.py -q -k 0042
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_migrations.py -q -k 0042
 ```
-预期：FAIL，断言 `mockplat_assets 未建`
+预期：FAIL，断言 `mockplat_assets 未建`（表不存在）
 
 - [ ] **步骤 3：创建 `Asset` ORM**
 
@@ -619,14 +1090,27 @@ CREATE TABLE mockplat_assets (
 修改 `backend/app/services/cascade.py`：在 import 段加 `from app.models.asset import Asset`，并在 `cascade_delete_projects()` 里 `delete(ApiExample)` 之前插入：
 
 ```python
-    # 资源先于 example 删：example.asset_refs 指向它，留着就是悬空引用
+    # assets 先于 api_examples：见 docstring（两段独立 DELETE，
+    # 最终行集与先后无关，此顺序不承载功能约束）
     await session.execute(
         delete(Asset).where(Asset.project_id.in_(project_ids))
     )
 ```
 
 同时把该函数 docstring 的删除顺序一行更新为：
-`api_examples → assets → apis → directories → project_members → audit_logs → projects`
+
+`assets → api_examples → apis → directories → project_members → audit_logs → projects`
+
+并在 docstring 里补一句，避免下一个读者把这条顺序当成有功能后果的契约：
+
+> assets 与 api_examples 两段都是独立 DELETE、无外键互引，最终行集与先后无关；
+> 此顺序仅为阅读一致性，不承载功能约束。若将来引入跨表校验（如删除前检查引用），
+> 需重新评估此处顺序。
+
+> ⚠️ 复审纠错（勿照旧文本写）：早先这里写的是「资源先于 example 删：example.asset_refs
+> 指向它，留着就是悬空引用」——**这条因果是反的**。先删掉 example 之后表里已无 example，
+> 无从「留一条」悬空引用；而「指向空资源的悬空态」恰恰是「assets 先删」**产生**的那一个。
+> 零外键下两段互不引用、互不依赖，最终行集与先后无关。
 
 - [ ] **步骤 8：在 `models/__init__.py` 注册**
 
@@ -639,7 +1123,7 @@ from app.models.asset import Asset  # noqa: F401
 - [ ] **步骤 9：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_migrations.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_migrations.py -q
 ```
 预期：PASS
 
@@ -647,12 +1131,15 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 
 ```bash
 cd backend
-mysql -h 127.0.0.1 -P 13306 -u mockuser -pmockpass -e \
-  "DROP DATABASE IF EXISTS mockapi_mig_tmp; CREATE DATABASE mockapi_mig_tmp;"
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_tmp .venv/bin/alembic upgrade head
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_tmp .venv/bin/alembic downgrade -1
-MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_tmp .venv/bin/alembic upgrade head
-mysql -h 127.0.0.1 -P 13306 -u mockuser -pmockpass -e "DROP DATABASE mockapi_mig_tmp;"
+# ⚠️ 试跑库必须是**独立的一次性库**，绝不能用 mockapi_test_assets ——
+# 那是本计划全程在用的测试库，结尾的 DROP 会把它删掉，之后每次 pytest 都会
+# Unknown database。mockuser 无 CREATE DATABASE 权限，要用 root 建。
+docker exec mockapi-mysql mysql -uroot -proot -e \
+  "DROP DATABASE IF EXISTS mockapi_mig_assets; CREATE DATABASE mockapi_mig_assets;" 2>/dev/null
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_assets .venv/bin/alembic upgrade head
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_assets .venv/bin/alembic downgrade -1
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_mig_assets .venv/bin/alembic upgrade head
+docker exec mockapi-mysql mysql -uroot -proot -e "DROP DATABASE mockapi_mig_assets;" 2>/dev/null
 ```
 预期：三轮 exit 0，无 `Can't locate revision` 之类报错
 
@@ -712,12 +1199,18 @@ async def test_asset_quota_bounds(session):
         await set_setting(session, "asset_quota_mb", "99999", None)
 ```
 
-若该文件 import 段没有 `get_effective_settings` / `set_setting`，按实际名字补上。
+> ⚠️ **该文件走 HTTP 而非直接调服务函数**：它用 `AsyncClient` + `ASGITransport` + `app`，
+> 测试签名是 `(session, monkeypatch)`，且 import 段**只有** `is_ai_private_allowed`
+> —— 没有 `get_effective_settings` / `set_setting`。
+>
+> 两种写法都可以，但**更贴合该文件风格的是走 HTTP 端点**：那样顺带把管理员鉴权
+> 一起覆盖了（这正是「只有系统管理员能改配额」这条要求的落点）。
+> 若直接调服务函数，必须自行补 import；且那样**测不到鉴权**，需另加一条 HTTP 用例。
 
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_system_settings.py -q -k asset
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_system_settings.py -q -k asset
 ```
 预期：FAIL，`KeyError: 'asset_quota_mb'`
 
@@ -774,7 +1267,7 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_system_settings.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_system_settings.py -q
 ```
 预期：PASS
 
@@ -830,7 +1323,7 @@ class TestSanitizeFilename:
 
     def test_quote_stripped(self):
         assert '"' not in sanitize_filename('a"b.png')
-        assert sanitize_filename('a"b.png") == "ab.png"
+        assert sanitize_filename('a"b.png') == "ab.png"
 
     def test_path_traversal_stripped(self):
         assert "/" not in sanitize_filename("../../etc/passwd")
@@ -921,11 +1414,23 @@ class TestProjectQuotaBytes:
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_store.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_store.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_store'`
 
 - [ ] **步骤 3：实现**
+
+> ⚠️ **本步骤的代码块已过时，实现以仓库为准**（任务 4 已完成并通过 2 轮复审）。
+> 保留它只为记录初始意图。**不要照它重写** —— 它是复审判定有缺陷的版本：
+> `sanitize_filename` 的 `.strip()` 排在 `_CTRL_RE` 之前（9 个 `isspace()` 码位
+> 在首尾被静默剥掉而非拒绝）；且它没有 `content_disposition` /
+> `ascii_fallback_filename` —— 那是复审追加的，见实现与下面的三条不变量。
+>
+> **实现（`backend/app/services/asset_store.py`）必须守住的三条**：
+> 1. 控制字符检查排在**任何** `.strip()` 之前，且判**原始输入**
+> 2. `content_disposition(filename, delivery)` 是 `Content-Disposition` 的**唯一出口**，
+>    整个头值恒为纯 ASCII（`filename="<ascii 兜底>"` + `filename*=UTF-8''<pct>`）
+> 3. `delivery` 走白名单（它来自 DB `Column(String(10))`，脏值是第二个注入面）
 
 创建 `backend/app/services/asset_store.py`：
 
@@ -1054,7 +1559,7 @@ async def check_quota(
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_store.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_store.py -q
 ```
 预期：PASS
 
@@ -1106,8 +1611,9 @@ import io
 
 import pytest
 
+# ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
 PNG = (b"\x89PNG\r\n\x1a\n"
-       + bytes.fromhex("0000000D494844520000000300000002080600000")
+       + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"00000000" + b"IEND\xaeB`\x82")
 
 
@@ -1116,7 +1622,7 @@ def png_bytes() -> bytes:
     return PNG
 
 
-async def test_create_asset_upload(client, auth_headers, project):
+async def test_create_asset_upload(session):
     r = await client.post(
         f"/api/v1/projects/{project['id']}/assets",
         headers=auth_headers,
@@ -1129,7 +1635,7 @@ async def test_create_asset_upload(client, auth_headers, project):
     assert data["name"]
 
 
-async def test_create_asset_scr_disguised_as_png(client, auth_headers, project):
+async def test_create_asset_scr_disguised_as_png(session):
     """扩展名说 png，magic 说 html —— 必须 400（规格 §5-2/§10.1-6）。"""
     html = b"<!DOCTYPE html><script>alert(1)</script>"
     r = await client.post(
@@ -1141,7 +1647,7 @@ async def test_create_asset_scr_disguised_as_png(client, auth_headers, project):
     assert "安全" in r.json()["detail"]
 
 
-async def test_create_asset_url_scheme_rejected(client, auth_headers, project):
+async def test_create_asset_url_scheme_rejected(session):
     for bad in ("file:///etc/passwd", "javascript:alert(1)", "gopher://x"):
         r = await client.post(
             f"/api/v1/projects/{project['id']}/assets/url",
@@ -1151,7 +1657,7 @@ async def test_create_asset_url_scheme_rejected(client, auth_headers, project):
         assert r.status_code == 400, (bad, r.text)
 
 
-async def test_create_asset_url_private_allowed(client, auth_headers, project):
+async def test_create_asset_url_private_allowed(session):
     """URL 型不代抓，故私网地址允许存（无 SSRF 面，规格 §10.1-8）。"""
     r = await client.post(
         f"/api/v1/projects/{project['id']}/assets/url",
@@ -1161,7 +1667,7 @@ async def test_create_asset_url_private_allowed(client, auth_headers, project):
     assert r.status_code in (200, 201), r.text
 
 
-async def test_asset_name_conflict_409(client, auth_headers, project):
+async def test_asset_name_conflict_409(session):
     body = {"name": "dup", "url": "http://x/a.png"}
     a = await client.post(f"/api/v1/projects/{project['id']}/assets/url",
                           headers=auth_headers, json=body)
@@ -1171,7 +1677,7 @@ async def test_asset_name_conflict_409(client, auth_headers, project):
     assert b.status_code == 409
 
 
-async def test_cross_project_isolation(client, auth_headers, project, other_project):
+async def test_cross_project_isolation(session, other_project):
     """A 项目读不到 B 项目的资源，且不泄露存在性（规格 §9）。"""
     r = await client.post(f"/api/v1/projects/{other_project['id']}/assets/url",
                           headers=auth_headers,
@@ -1184,14 +1690,14 @@ async def test_cross_project_isolation(client, auth_headers, project, other_proj
     assert r2.status_code in (403, 404)
 
 
-async def test_list_assets_paged(client, auth_headers, project):
+async def test_list_assets_paged(session):
     r = await client.get(f"/api/v1/projects/{project['id']}/assets",
                          headers=auth_headers)
     assert r.status_code == 200
     assert isinstance(r.json()["items"], list)
 
 
-async def test_batch_too_many_files(client, auth_headers, project):
+async def test_batch_too_many_files(session):
     files = [("files", (f"a{i}.png", io.BytesIO(PNG), "image/png"))
              for i in range(11)]
     r = await client.post(f"/api/v1/projects/{project['id']}/assets",
@@ -1200,12 +1706,27 @@ async def test_batch_too_many_files(client, auth_headers, project):
     assert "11" in r.json()["detail"]
 ```
 
-> **fixture 依赖说明**：本文件用到的 `client` / `auth_headers` / `project` / `other_project` 四个 fixture，**必须来自 `backend/tests/conftest.py`**。若 conftest 里没有 `other_project`，就地加一个（返回另一个当前用户是 owner 的项目），并在文件头注释里写明这是本文件新增。
+> ⚠️ **本节原先写的 `client` / `auth_headers` / `project` / `other_project` / `api`
+> 五个 fixture 全部不存在** —— `conftest.py` 只有 `_init_db`(autouse) 等少数几个全局
+> fixture。照 `backend/tests/test_bank.py` 的既有形态写：
+>
+> | 用途 | test_bank.py 里的现成写法 |
+> |---|---|
+> | 拿 Authorization 头 | 模块级 `_bearer(username)` |
+> | 造项目与数据 | 模块级 `async _seed(session, project_code="bankdemo")` |
+> | 造 HTTP 客户端 | 模块级 `_client()`（AsyncClient + ASGITransport） |
+> | 测试签名 | 基本只吃全局 `session`，如 `(session)` / `(session, monkeypatch)` |
+>
+> **需要自建的只有 `other_project`**：造第二个项目（不同 `project_code`），
+> 用于跨项目隔离用例。放在本文件里，不要往 conftest 加全局 fixture。
+>
+> 具体路由调用的写法照 `test_bank.py` 里 `test_datasource_crud_never_leaks_password`
+> 与 `test_operation_run_blocks_private_http_target` 那两条。
 
 - [ ] **步骤 3：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_assets_api.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_assets_api.py -q
 ```
 预期：FAIL，404（路由未挂载）
 
@@ -1296,13 +1817,24 @@ from app.models.project import Project
 from app.schemas.asset import AssetList, AssetRead, AssetUpdate, AssetUrlCreate
 from app.services.asset_store import (
     DEFAULT_BATCH_FILES, DEFAULT_MAX_FILE_MB, DEFAULT_QUOTA_MB,
-    check_batch_size, check_quota, check_single_file_limit, decode_asset,
-    describe_upload, encode_asset, project_quota_bytes,
+    check_batch_size, check_quota, check_single_file_limit, content_disposition,
+    decode_asset, describe_upload, encode_asset, project_quota_bytes,
     sanitize_asset_name, sanitize_filename,
 )
 from app.services.system_settings import get_int_setting
 
 router = APIRouter()
+
+# ---- Content-Disposition 的唯一出口 ----
+# ⚠️ **绝不要自己拼这个头**。它有两种失效模式，f-string 只能挡住第一种：
+#   1. `头像.png` → Starlette/h11 走 latin-1 编码 → UnicodeEncodeError → **500**
+#   2. `Ünïcode.png` → latin-1 **编码成功**，裸高位字节 \xdc\xef 直接**上响应线**
+#      → 畸形头，**连报错都没有**
+# 所以解不是「别抛异常」，而是**整个头值恒为纯 ASCII**：
+#   content_disposition(filename, delivery) 内部输出
+#   `attachment; filename="<ascii fallback>"; filename*=UTF-8''<percent-encoded>`
+# 并对 delivery 走白名单（它来自 DB Column(String(10))，脏值是第二个注入面）。
+# 扩展名保留在 fallback 末尾，OS 的应用关联才认得。
 
 # **本地定义，不从 app.deps import ProjectDep** —— 照 routers/bank.py:70-71
 # 的既有写法：bank.py 就是这么定义的，deps.py 只导出 require_member 本体。
@@ -1353,8 +1885,9 @@ async def list_assets(
 @router.post("/projects/{project_id}/assets", status_code=201)
 async def upload_assets(
     project: ProjectWriteDep,
+    session: SessionDep,                      # 无默认值，必须排在有默认值之前
     files: list[UploadFile] = File(...),
-    session: SessionDep,
+    name: str | None = Form(None),   # 显式资源名；缺省用归一化 stem
 ):
     """批量上传。校验顺序即纵深防御顺序，不得调换。"""
     _, max_file_mb, max_files = await _limits(session)
@@ -1367,23 +1900,38 @@ async def upload_assets(
     created: list[Asset] = []
     # 先全部读进内存做校验，**全部通过再落库**：避免半个批次入库后失败，
     # 留下「用户没打算存的东西」
+    # 资源名缺省取文件名 stem，但**不能直接用原始 stem**：
+    # `我的照片 1.png` / `photo (1).png` / `Ünïcode.png` 的 stem 含
+    # 空格/括号/非 ASCII 字母，`sanitize_asset_name` 的白名单不容它们 →
+    # 中文产品里极常见的文件名一律 400，而 multipart 端点没有改名入口，用户无路可绕。
+    # 客户端可通过同名 form 字段显式指定资源名；缺省时用归一化的 stem。
     pending: list[tuple[str, str, str, int, str, int | None, int | None]] = []
     incoming = 0
     for f in files:
         raw = await f.read()
-        name = sanitize_filename(f.filename)
+        # ⚠️ 净化与校验的顺序即纵深防御顺序，且**全部必须在 try 内**：
+        #   本模块抛的是 ValueError，而全仓只注册了 AppError（app/errors.py:67），
+        #   ValueError 逃出去就是未捕获异常 = 500（撞规格 §9 的 500 禁令）。
+        #   顺序：大小（最便宜）→ 类型嗅探（最贵）→ 文件名净化 → 配额。
         try:
+            name = sanitize_filename(f.filename)
             check_single_file_limit(name, len(raw), max_file_mb)
             b64 = encode_asset(raw)          # 内含脚本类拒绝
-            asset_name = sanitize_asset_name(Path(f.filename or name).stem)
             mime, size = describe_upload(raw)
+            asset_name = sanitize_asset_name(
+                asset_name_from(f.filename, name)
+            )
         except ValueError as e:
             raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
         incoming += len(raw)
         pending.append((asset_name, name, mime, len(raw), b64, *(size or (None, None))))
 
     try:
-        check_quota(session, project.id, incoming, quota_mb)
+        # ⚠️ **必须 await**：`check_quota` 是 async。漏掉 await 时它返回一个
+        # 协程对象，`try/except ValueError` 永远不会捕获它内部的抛出 ——
+        # 配额闸门**静默失效**（只留一条 RuntimeWarning），超限照样入库。
+        # 而且这不是类型错能挡住的：不 await 也能「通过」，最容易蒙混过关。
+        await check_quota(session, project.id, incoming, quota_mb)
     except ValueError as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
@@ -1402,6 +1950,30 @@ async def upload_assets(
         await session.rollback()
         raise AppError(ErrorCode.CONFLICT, f"资源名已存在：{e}") from e
     return [AssetRead.model_validate(r, from_attributes=True) for r in created]
+
+
+def asset_name_from(filename: str | None, explicit: str | None = None) -> str:
+    """决定资源名：显式指定优先，否则用**归一化后**的文件名 stem。
+
+    不能直接把原始 stem 丢给 sanitize_asset_name：`我的照片 1.png` /
+    `photo (1).png` / `Ünïcode.png` 的 stem 含空格、括号或非 ASCII 字母，
+    而白名单只收字母数字下划线连字符与中文 —— 中文产品里这类文件名是日常，
+    直接用会让它们一律 400，而 multipart 端点没有改名入口，用户无路可绕。
+
+    归一化只做「把非法字符换成 _」，**不改语义**：用户看到的资源名仍与
+    上传的文件名对得上。若归一化后为空（例如文件名全是空格），返回空串，
+    由调用方回退到 sanitize_filename 的产物。
+    """
+    import re as _re
+
+    if explicit and explicit.strip():
+        return explicit.strip()
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return ""
+    # \\ 与 / 都可能出现在 multipart 的原始文件名里；控制字符已在上游被拒
+    stem = stem.replace("\\", "/").split("/")[-1]
+    return _re.sub(r"[^A-Za-z0-9_\u4e00-\u9fa5-]+", "_", stem).strip("_")
 
 
 @router.post("/projects/{project_id}/assets/url", status_code=201)
@@ -1451,6 +2023,14 @@ async def update_asset(
     if body.delivery is not None:
         if body.delivery not in ("inline", "attachment"):
             raise AppError(ErrorCode.BAD_REQUEST, "展示方式只能是 inline 或 attachment")
+        # mime 配对守卫：**非位图不允许 inline**。否则非位图可以从「强制下载」
+        # 退化成 inline，而 mock 端点是免认证公开的；且嗅探只读前 256 字节，
+        # 脚本类可能已被判成 text/plain。留个口子就等于把防线开在响应侧。
+        if body.delivery == "inline" and not row.mime.startswith("image/"):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"非图片资源（{row.mime}）只能用下载方式展示",
+            )
         row.delivery = body.delivery
     try:
         await session.commit()
@@ -1489,9 +2069,14 @@ async def raw_asset(
         "Content-Type": row.mime,
         "X-Content-Type-Options": "nosniff",
     }
+    # ⚠️ 安全不变量，别删：`not mime.startswith("image/")` 这一半承载 XSS 防线。
+    # 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成 text/plain
+    # 而不进脚本类 denylist（已接受的边界）。正因如此，**任何非位图资源都必须
+    # 强制 attachment**：即便 mime 判错，浏览器也只会下载而不会执行。
+    # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
     if row.delivery == "attachment" or not row.mime.startswith("image/"):
         headers["Content-Disposition"] = (
-            f'attachment; filename="{row.filename}"'
+            content_disposition(row.filename, "attachment")
         )
     return FastAPIResponse(content=data, headers=headers)
 
@@ -1521,7 +2106,7 @@ app.include_router(assets.router, prefix="/api/v1")
 - [ ] **步骤 7：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_assets_api.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_assets_api.py -q
 ```
 预期：PASS
 
@@ -1837,6 +2422,22 @@ onMounted(() => load(1))
 
 > `onPick` 逐个上传（一次一个）是**有意的**：超限时只需拒绝这一个，错误文案能点名是哪个文件。批量一次传 11 个的闸门由后端 `check_batch_size` 兜住。
 
+> **已核实的四处前端约定（我替你去查了，别再自己猜）**：
+>
+> 1. **`api/client.ts` 用 Bearer 头、没有 CSRF**。拦截器里只有
+>    `config.headers['Authorization'] = \`Bearer ${token}\``（第 44 行），
+>    **没有 `withCredentials`、没有 xsrf 配置**。所以 `assets.ts` 直接
+>    `import api from './client'` 即可，**不要**自己加 `withCredentials`。
+> 2. **路由条目不带 `meta`**。`router.ts` 里 `path: 'vars'` 那条是
+>    `{ path, name: 'workbench-vars', component: () => import(...) }` —— **没有 meta**。
+>    我原计划里写的 `meta: { requiresAuth: true }` 是多余的，照抄既有形态即可。
+> 3. **路由名惯例是 `workbench-<名字>`**（`workbench-vars` / `workbench-logs`），
+>    资源库用 `workbench-assets`。
+> 4. **侧栏条目是「`el-tooltip` 包 `router-link`」的结构**，且带
+>    `:disabled="!railNarrow"`、`route.name === '<name>' && !manualVisible`
+>    的 active 判定、`:to="{ name: ..., params: { id: currentProjectId } }"`。
+>    照「全局变量」那段（AppShell.vue:85-93）完整抄结构，别只抄 `<router-link>`。
+
 - [ ] **步骤 3：加路由**
 
 修改 `frontend/src/router.ts`，**照 `path: 'vars'` 那条的结构**在同层加：
@@ -1964,7 +2565,7 @@ class TestParseAssetRef:
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_refs.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_refs.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_refs'`
 
@@ -1976,12 +2577,21 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
 """静态资源引用提取与同步（规格 §3.2、§2-D12）。
 
 v1 **只支持静态 `asset:<数字>`**：`asset:${vars.bank.avatar_id}` 这类插值
-不计入 asset_refs，因此引用保护对它无效。取静态是为了让删除保护成为
-硬保证（不漏报），代价是按请求动态选图暂不支持——那条路走
+不计入 asset_refs，因此引用保护对它无效。取静态是为了让删除保护在
+**写路径上**成为不漏报的保证，代价是按请求动态选图暂不支持——那条路走
 「内联 ≤64KB base64」。
 
-正则的 `\b` 是重点：`asset:1` 绝不能被 `asset:12` 命中
-（test_no_prefix_bleed）。写错会让删 #1 时误报 #12 在用它。
+⚠️ **口径（重要，任务 7 复审订正过，别照抄旧说法）**：
+1. **它不是无条件硬保证。** 一致性由**写路径**维护。三类已知例外：
+   绕过 ORM 的写库写法（源码断言只抓得住一部分，docstring 有逐条表）、
+   **存量脏数据**（靠迁移 0042 的 backfill 修，且需注意 `sa.JSON` 必须
+   `none_as_null=True`，否则 `IS NULL` 条件静默失效）、以及用户直接改库。
+   任何地方都**不要**再写「删除保护是硬保证」。
+2. **收尾不用 `\b` 也不用 `(?!\d)`**：`\d*` 贪婪已经把数字吃干净，
+   加任何一个都是恒真断言。真正承重的是 `[1-9]\d*` 里的 `[1-9]` 与
+   `\d*` 的组合（写成 `(\d)` 会让 `asset:12 → [1]`）。
+   `asset:1` 不得被 `asset:12` 命中这条**铁律**仍然成立，但它是
+   `\d*` 贪婪保证的，不是靠收尾守卫。
 """
 
 from __future__ import annotations
@@ -2050,7 +2660,7 @@ async def referencing_examples(
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_refs.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_refs.py -q
 ```
 预期：PASS，23 passed
 
@@ -2160,7 +2770,7 @@ async def test_delete_after_unreference_ok(client, auth_headers, project, api):
 - [ ] **步骤 10：运行测试**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_refs.py tests/test_assets_api.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_refs.py tests/test_assets_api.py -q
 ```
 预期：PASS
 
@@ -2205,8 +2815,9 @@ from app.services.asset_response import (
     INLINE_MAX_BYTES, ImageResponse, parse_image_body, parse_redirect_body,
 )
 
+# ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
 PNG = (b"\x89PNG\r\n\x1a\n"
-       + bytes.fromhex("0000000D494844520000000300000002080600000")
+       + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9 + \
        b"\xff\xc0\x00\x11\x08\x00\x06\x00\x07\x03" + b"\x00" * 9 + b"\xff\xd9"
@@ -2289,7 +2900,7 @@ class TestParseRedirectBody:
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_response.py -q
 ```
 预期：FAIL，`ModuleNotFoundError: No module named 'app.services.asset_response'`
 
@@ -2409,7 +3020,7 @@ def parse_redirect_body(body: str | None) -> RedirectResponse:
 - [ ] **步骤 5：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_asset_response.py tests/test_examples.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_asset_response.py tests/test_examples.py -q
 ```
 预期：PASS
 
@@ -2445,8 +3056,9 @@ mime 只做交叉校验，CT 一律取 magic number 嗅探结果。顺带消灭�
 """
 import base64
 
+# ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
 PNG = (b"\x89PNG\r\n\x1a\n"
-       + bytes.fromhex("0000000D494844520000000300000002080600000")
+       + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
 JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 9 + \
        b"\xff\xc0\x00\x11\x08\x00\x06\x00\x07\x03" + b"\x00" * 9 + b"\xff\xd9"
@@ -2497,7 +3109,8 @@ async def test_asset_attachment_sets_disposition(client, mock_example_factory):
     ex = await mock_example_factory(response_format="asset",
                                     response_body=f"asset:{a['id']}")
     r = await client.get(ex["mock_url"])
-    assert 'attachment; filename="' in r.headers.get("content-disposition", "")
+    cd = r.headers.get("content-disposition", "")
+    assert "attachment" in cd and "filename=" in cd
 
 
 async def test_asset_url_302_location_verbatim(client, mock_example_factory):
@@ -2560,7 +3173,7 @@ async def test_legacy_format_unchanged(client, mock_example_factory):
 - [ ] **步骤 2：运行测试验证失败**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_mock_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_mock_asset_response.py -q
 ```
 预期：FAIL（当前 mock.py 不认 image/asset 格式，返回 json 兜底）
 
@@ -2624,9 +3237,15 @@ cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/
                     }
                     if (asset_row.delivery == "attachment"
                             or not asset_row.mime.startswith("image/")):
-                        # filename 已在保存时净化过（无引号/CRLF），此处直接拼
-                        asset_headers["Content-Disposition"] = (
-                            f'attachment; filename="{asset_row.filename}"')
+                        # ⚠️ 两个必须：
+                        #   1) 调 asset_store 的唯一出口，不要拼 f-string ——
+                        #      「保存时已净化过」只挡住了注入，挡不住非 ASCII：
+                        #      中文名会 500，重音符名会静默上裸高位字节。且这里是
+                        #      **免认证**端点，畸形头影响面更大。
+                        #   2) 传字面量 "attachment"，**不透传 asset_row.delivery** ——
+                        #      否则非位图可从「强制下载」退化成 inline。
+                        asset_headers["Content-Disposition"] = content_disposition(
+                            asset_row.filename, "attachment")
         except ValueError as e:   # 解析层的全部失败都是 ValueError
             # 对外脱敏：只说"响应配置有问题"，不回显 base64/资源内容
             err_body = json.dumps(
@@ -2700,7 +3319,7 @@ from app.models.asset import Asset
 from app.services.asset_response import (
     ImageResponse, parse_image_body, parse_redirect_body,
 )
-from app.services.asset_store import decode_asset
+from app.services.asset_store import content_disposition, decode_asset
 from app.services.step_runner import redact_url
 ```
 
@@ -2709,14 +3328,14 @@ from app.services.step_runner import redact_url
 - [ ] **步骤 4：运行测试验证通过**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_mock_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_mock_asset_response.py -q
 ```
 预期：PASS
 
 - [ ] **步骤 5：跑全量后端回归**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest -q
 ```
 预期：全绿。**任何存量 example 响应的逐字变化都是阻塞级回归**，重点看
 `test_mock_response_format.py`、`test_mock_template.py`、`test_post_steps.py`
@@ -3010,8 +3629,18 @@ async def example_image(
             return {"kind": "url", "url": row.url}
         data = decode_asset(row.content_b64 or "")
         headers = {"Content-Type": row.mime, "X-Content-Type-Options": "nosniff"}
+        # ⚠️ 安全不变量，别删：`not mime.startswith("image/")` 这一半承载 XSS 防线。
+        # 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成
+        # text/plain 而不进脚本类 denylist（已接受的边界）。正因如此，
+        # **任何非位图资源都必须强制 attachment**：即便 mime 判错，浏览器也只会
+        # 下载而不会执行。删掉 `or not ...` 不会有任何测试变红 —— 先想清楚再动。
+        #
+        # ⚠️⚠️ 这里必须传**字面量** "attachment"，**不要透传 row.delivery**：
+        # PUT /assets/{id} 允许把 delivery 翻成 inline 且**没有 mime 配对守卫**，
+        # 透传会让任意非位图资源从「强制下载」退化成 inline —— 而 mock 端点是
+        # **免认证公开**的。下面的 update_asset 已补 mime 守卫，两处都要。
         if row.delivery == "attachment" or not row.mime.startswith("image/"):
-            headers["Content-Disposition"] = f'attachment; filename="{row.filename}"'
+            headers["Content-Disposition"] = content_disposition(row.filename, "attachment")
         return FastAPIResponse(content=data, headers=headers)
     raise AppError(ErrorCode.BAD_REQUEST, "该响应不是图片格式")
 ```
@@ -3235,7 +3864,7 @@ async function onViewImage() {
 - [ ] **步骤 3：跑测试**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_mock_asset_response.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_mock_asset_response.py -q
 cd ../frontend && ./node_modules/.bin/vue-tsc --noEmit
 ```
 预期：两者都通过
@@ -3283,7 +3912,7 @@ fetch 跟随跳转会撞外部 CORS，blob 读不回来，改为显示链接（�
 - [ ] **步骤 2：跑手册一致性测试**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest tests/test_manual_consistency.py tests/test_manual_deslop.py -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest tests/test_manual_consistency.py tests/test_manual_deslop.py -q
 ```
 预期：PASS。**失败就改手册措辞，不要改测试**（测试是门禁）
 
@@ -3344,7 +3973,7 @@ lsof -nP -iTCP -sTCP:LISTEN | grep 517
 - [ ] **步骤 2：后端全量回归（MySQL 测试库）**
 
 ```bash
-cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test .venv/bin/pytest -q
+cd backend && MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test_assets .venv/bin/pytest -q
 ```
 预期：全绿。**任何存量 example 响应逐字变化都是阻塞级回归**
 

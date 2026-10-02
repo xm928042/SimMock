@@ -128,6 +128,10 @@ async def test_new_items_groups_and_validation(session):
             "sqlite_data_dir",
             "login_rate_limit",
             "jwt_expires_min",
+            # 资源限制三项（2026-09-30，资源库上传闸门）
+            "asset_quota_mb",
+            "asset_max_file_mb",
+            "asset_batch_files",
         }
         assert items["ai_timeout_s"]["group"] == "出站安全"
         assert items["ai_default_proxy"]["group"] == "出站安全"
@@ -417,3 +421,143 @@ async def test_http_allowlist_api_roundtrip(session):
             json={"value": "192.168.1.1:8080"},
         )
         assert r.status_code == 400, r.text
+
+
+# ── 资源限制三项（2026-09-30，资源库上传闸门的配置来源）────────────────────
+# 走 HTTP 而非直接调 set_setting：这三项是「只有系统管理员能改的闸门」，
+# 服务层测不出 require_admin，直接调函数会漏掉越权这一面。
+
+
+async def test_asset_limits_registered(session):
+    """资源限制三项已注册，且默认值/范围符合规格 §4。"""
+    await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.get("/api/v1/system-settings", headers=_bearer("root"))
+        assert r.status_code == 200, r.text
+        by_key = {i["key"]: i for i in r.json()["settings"]}
+        assert by_key["asset_quota_mb"]["effective"] == 200
+        assert by_key["asset_max_file_mb"]["effective"] == 10
+        assert by_key["asset_batch_files"]["effective"] == 10
+        # 硬顶 11，不是 12：12MB base64 恰好超 MEDIUMTEXT（16777215 字节）1 字节
+        assert by_key["asset_max_file_mb"]["max"] == 11
+        assert by_key["asset_quota_mb"]["min"] == 1
+        assert by_key["asset_quota_mb"]["max"] == 10240
+        assert by_key["asset_batch_files"]["min"] == 1
+        assert by_key["asset_batch_files"]["max"] == 50
+        for k in ("asset_quota_mb", "asset_max_file_mb", "asset_batch_files"):
+            assert by_key[k]["group"] == "资源限制"
+            assert by_key[k]["type"] == "int"
+            assert by_key[k]["source"] == "default"  # 未落库时按默认值渲染
+
+
+async def test_asset_max_file_ceiling_enforced(session):
+    """设 12 越界 → 400 且文案含 1~11（放行就会出现差 1 字节的插入失败）。"""
+    await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        r = await c.put(
+            "/api/v1/system-settings/asset_max_file_mb",
+            headers=_bearer("root"),
+            json={"value": 12},
+        )
+        assert r.status_code == 400, r.text
+        assert r.json()["error"] == "bad_request"
+        assert "1~11" in r.json()["message"]
+        # 上下界两侧各退一格仍拒
+        for bad in (0, 12):
+            r = await c.put(
+                "/api/v1/system-settings/asset_max_file_mb",
+                headers=_bearer("root"),
+                json={"value": bad},
+            )
+            assert r.status_code == 400, (bad, r.text)
+        # 边界值 1 / 11 收
+        for good in (1, 11):
+            r = await c.put(
+                "/api/v1/system-settings/asset_max_file_mb",
+                headers=_bearer("root"),
+                json={"value": good},
+            )
+            assert r.status_code == 200, (good, r.text)
+            assert r.json()["effective"] == good
+
+
+async def test_asset_quota_and_batch_bounds(session):
+    """配额 1~10240、批量数 1~50：越界 400，边界值收。"""
+    await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        for key, bad, good in [
+            ("asset_quota_mb", (0, -1, 10241, 99999), (1, 200, 10240)),
+            ("asset_batch_files", (0, 51), (1, 10, 50)),
+        ]:
+            for v in bad:
+                r = await c.put(
+                    f"/api/v1/system-settings/{key}", headers=_bearer("root"), json={"value": v}
+                )
+                assert r.status_code == 400, (key, v, r.text)
+            for v in good:
+                r = await c.put(
+                    f"/api/v1/system-settings/{key}", headers=_bearer("root"), json={"value": v}
+                )
+                assert r.status_code == 200, (key, v, r.text)
+                assert r.json()["effective"] == v
+            # 非整数同样拒（不得静默当 0 或截断）
+            for v in ("abc", 10.5, None):
+                r = await c.put(
+                    f"/api/v1/system-settings/{key}", headers=_bearer("root"), json={"value": v}
+                )
+                assert r.status_code in (400, 422), (key, v, r.text)
+
+
+async def test_asset_limits_admin_only(session):
+    """配额是管理员闸门：普通成员 403、未登录 401，且被拒的值没落库。"""
+    await _seed(session)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        for key, v in (("asset_quota_mb", 500), ("asset_max_file_mb", 5), ("asset_batch_files", 3)):
+            r = await c.put(
+                f"/api/v1/system-settings/{key}", headers=_bearer("bob"), json={"value": v}
+            )
+            assert r.status_code == 403, (key, r.text)
+            r = await c.put(f"/api/v1/system-settings/{key}", json={"value": v})
+            assert r.status_code == 401, (key, r.text)
+        # 越权写入没生效：管理员读回仍是默认值
+        r = await c.get("/api/v1/system-settings", headers=_bearer("root"))
+        by_key = {i["key"]: i for i in r.json()["settings"]}
+        assert by_key["asset_quota_mb"]["effective"] == 200
+        assert by_key["asset_max_file_mb"]["effective"] == 10
+        assert by_key["asset_batch_files"]["effective"] == 10
+
+
+async def test_asset_max_file_ceiling_matches_mediumtext_math():
+    """硬顶 11 有据可依，且上限从**列类型**推出，不写死字面量。
+
+    验证链：mockplat_assets.content_b64 的 DDL 类型 → MySQL 该类型的字节上限 →
+    12MB/11MB 的 base64 长度装不装得下。两种漂移都会让本条变红，而不是让前提
+    悄悄消失：
+    - 列变宽（改 LONGTEXT 等）→ 12MB 装得下，"必须 ≤11" 的理由已不成立；
+    - 列变窄（改 TEXT 等）→ 11MB 都装不下，max=11 会拦掉合法上传。
+    """
+    from sqlalchemy.dialects import mysql
+
+    from app.models.asset import Asset
+    from app.services.system_settings import SETTING_DEFS
+
+    # MySQL TEXT 家族：DDL 类型名 → 字节上限（新增类型会 KeyError，不敢默认放行）
+    limits = {
+        "TINYTEXT": 255,
+        "TEXT": 65_535,
+        "MEDIUMTEXT": 16_777_215,
+        "LONGTEXT": 4_294_967_295,
+    }
+    dll = Asset.__table__.c.content_b64.type.compile(dialect=mysql.dialect())
+    assert dll in limits, f"content_b64 类型变成 {dll}，上限未知，请重新评估 max=11"
+    limit = limits[dll]
+    b64 = lambda n: 4 * -(-n // 3)  # base64 长度 = 4*ceil(n/3)
+    assert b64(12 * 1024 * 1024) > limit, (
+        f"content_b64 已是 {dll}（上限 {limit} 字节），12MB base64 装得下，"
+        "max=11 的理由已不成立，请重新评估"
+    )
+    assert b64(11 * 1024 * 1024) <= limit, (
+        f"content_b64 是 {dll}（上限 {limit} 字节），连 11MB base64 都装不下，"
+        "max=11 会拦掉合法上传"
+    )
+    assert SETTING_DEFS["asset_max_file_mb"]["max"] == 11

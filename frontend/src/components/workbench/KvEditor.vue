@@ -11,11 +11,11 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="(row, idx) in rows" :key="row._id">
+        <tr v-for="(row, idx) in rows" :key="row._id" :class="{ 'is-locked': isLocked(row.k) }">
           <td>
             <el-autocomplete
               v-model="row.k"
-              :disabled="readonly"
+              :disabled="readonly || isLocked(row.k)"
               :fetch-suggestions="responseHeaderSuggestions"
               size="small"
               placeholder="字段名（支持联想）"
@@ -28,10 +28,20 @@
             />
           </td>
           <td>
-            <VarInput v-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
+            <!-- locked 行包一层 tooltip：disabled 的输入框不派发鼠标事件，
+                 不包它就看不到「为什么这行动不了」，只剩一个灰框。
+                 用 readonly 而不是 disabled：VarInput 只认 readonly，
+                 且 readonly 仍会把值显示出来（disabled 的空框会让人以为值丢了）。 -->
+            <el-tooltip v-if="isLocked(row.k)" :content="lockedHint" placement="top">
+              <span class="kv-locked-cell">
+                <VarInput v-if="varsEnabled" :model-value="row.v" plain :readonly="true" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
+                <el-input v-else v-model="row.v" size="small" readonly />
+              </span>
+            </el-tooltip>
+            <VarInput v-else-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
             <el-input v-else v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
-          <td class="kv-cell-action" v-if="!readonly">
+          <td class="kv-cell-action" v-if="!readonly && !isLocked(row.k)">
             <el-tooltip content="删除该行" placement="top">
               <el-button link size="small" class="mp-icon-danger" aria-label="删除该行" @click.stop="removeRow(idx)" @mousedown.stop>
                 <el-icon><delete /></el-icon>
@@ -46,10 +56,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Delete } from '@element-plus/icons-vue'
 import type { RequestCtx } from '@/api/template'
 import VarInput from './VarInput.vue'
+import { isHeaderKeyLocked } from '@/utils/assetLibrary'
 
 const props = defineProps<{
   /** 内标题：为空不渲染（外层已有表单 label 时可省略，避免重复） */
@@ -65,6 +76,31 @@ const props = defineProps<{
   requestCtx?: RequestCtx | Record<string, any>
   /** 变量模式开关：默认 false 保持原 el-input；仅需变量着色的场景显式开启 */
   varsEnabled?: boolean
+  /**
+   * **锁定这些 key 的那一行**（置灰 + 隐藏删除 + tooltip 说明原因）。
+   *
+   * 为什么需要它：有些键的值不由用户填而由别的字段推导，填了也**不生效**。
+   * 规格 §6/§8 要求的就是这个 —— 图片/资源格式下 `Content-Type` 由
+   * 解码出来的字节（或资源的 mime）决定，运行时会**忽略**用户填的值。
+   * 让人白填一个不生效的键，比不让人填更糟。
+   *
+   * 比对**大小写不敏感**（HTTP 头名不区分大小写，而本组件里
+   * `content-type` 与 `Content-Type` 都合法 —— `ExampleEditor`
+   * 的 `findContentTypeKey` 正是按这个口径找的）。
+   *
+   * 类型是 `readonly string[]` 而不是 `string[]`：本组件**只读**它，
+   * 而传进来的 `CONTENT_TYPE_LOCK` 就是只读常量 —— 声明成可变数组会逼着
+   * 调用方造一份可拷贝的副本（那才是「为了迁就类型而复制数据」）。
+   * `readonly` 在结构类型上仍可赋给 `string[]` 的形参？**不能** ——
+   * `readonly string[]` 与 `string[]` 在 TS 里不兼容（这正是 vue-tsc 报
+   * TS4104 的原因），所以这里也一并用 `readonly`，两边对齐。
+   *
+   * 默认空数组 ⇒ 行为与加这个 prop 之前**逐字相同**（本组件 5 个调用点，
+   * 分布在 3 个文件：ExampleEditor / RequestContextForm(×3) / ProjectSettingsView）。
+   */
+  lockedKeys?: readonly string[]
+  /** 锁定行的 tooltip 文案。默认给一句中性的，调用方可覆盖成具体原因。 */
+  lockedHint?: string
 }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', v: Record<string, string>): void
@@ -79,6 +115,15 @@ interface Row {
 }
 
 function newId() { return Math.random().toString(36).slice(2, 9) }
+
+/** 判定本身在 utils/assetLibrary（可单测）：这里只做 prop 接线。 */
+function isLocked(key: string): boolean {
+  return isHeaderKeyLocked(key, props.lockedKeys || [])
+}
+
+const lockedHint = computed(() =>
+  props.lockedHint || '该响应头由响应格式决定，此处填写不会生效',
+)
 
 function entriesFromModel(v: Record<string, string>): Row[] {
   const entries: Row[] = Object.entries(v || {}).map(([k, v]) => ({
@@ -193,4 +238,9 @@ function emitUp() {
 }
 /* 操作列居中：图标按钮比"×"字符更需要稳定的视觉中心 */
 .kv-cell-action { text-align: center; }
+/* 锁定行：灰底 + 斜纹，一眼看出「这行不是给你填的」而不是「暂时不可用」 */
+.kv-table tr.is-locked td { background: #f5f7fa; }
+/* inline-block 而不是 block：包着 tooltip 的 span 若撑满整格，
+   hover 热区会覆盖整行，用户会以为整行都被锁了 */
+.kv-locked-cell { display: inline-block; min-width: 0; }
 </style>

@@ -71,6 +71,19 @@ class ApiExample(Base):
     # 响应头时，按此字段派发 CT（json→application/json, xml→application/xml,
     # html→text/html, text→text/plain）。NULL 表示老数据未设置，走旧兜底。
     response_format = Column(String(16), nullable=True)
+    # 资源引用（2026-09-30）：body 里静态 `asset:<id>` 的 id 列表，**服务端维护的
+    # 派生列**。存在的唯一理由是「谁引用了这个资源」要能一次查出来 —— 用
+    # LIKE '%asset:12%' 反查会在 MEDIUMTEXT 上做 GB 级扫描（每行可达 16MB）。
+    # 不进 example_versions.SNAPSHOT_FIELDS：派生列，回滚时随 body 重新推导。
+    #
+    # ⚠️ **`none_as_null=True` 是承重的，不是随手加的**：`sa.JSON` 默认把 Python
+    # `None` 序列化成 JSON 字面量 `null`（**非 SQL NULL**），于是
+    # `WHERE asset_refs IS NULL` 永远不命中 —— 实测对这样的行返回 0。
+    # 影响面：迁移 0042 的 backfill 与 `find_unreconciled_examples()` 自检都以
+    # `IS NULL` 作条件，那两条会**静默失效**（「查不出问题」不等于「没问题」）。
+    # 它是 bind 处理标志，**不影响 DDL**（编译出来仍是 `asset_refs JSON`），
+    # 所以 0042 迁移与 mockapi_schema.sql 不需要跟着改。
+    asset_refs = Column(JSON(none_as_null=True), nullable=True)
     response_delay = Column(Integer, nullable=False, default=0)
     # M17：延迟策略字段。delay_strategy 非空且默认 'none'
     delay_strategy = Column(String(20), nullable=False, default="none")
@@ -83,3 +96,19 @@ class ApiExample(Base):
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<ApiExample({self.id}, api={self.api_id}, name={self.name!r})>"
+
+
+# ⚠️ **派生列的维护点在本文件末尾，不在各写入点**。
+# `asset_refs` 是 `response_body` 的派生物（见 app/services/asset_refs.py 的
+# 模块 docstring）。写成「每个写入点手写一行 `ex.asset_refs = ...`」的话，
+# 现在 7 个写入点（创建/更新/克隆、API 克隆、版本回滚、端口导入、回收站还原）
+# 每漏一处就静默打开一个「删掉正在被引用的资源」的口子 —— 而且症状是运行时
+# 坏图，不是保存时报错，极难查。属性 set 事件一次兜全，加载时不触发（读路径零开销）。
+#
+# 放在这里是因为「这一列由谁维护」的归属地就是模型本身：任何 import 到本模块
+# 的代码都自动带上这个不变量，不依赖某个路由有没有 import 到服务。
+# 代价是 app.models → app.services 这条边，因此 asset_refs 模块**不得**在模块级
+# import app.models（会成环）—— 它内部的模型 import 全在函数体内。
+from app.services.asset_refs import install_asset_refs_listener as _install_refs
+
+_install_refs()

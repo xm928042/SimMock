@@ -115,6 +115,58 @@
               title="Headers"
               :data="detail.response_headers"
             />
+            <!--
+              任务 11（B5）：图片/资源响应。日志里存的是摘要（正文不入库，
+              免认证端点会把日志表灌爆），所以这里给的是**摘要行 + 直达预览**。
+              ⚠️ 端点读的是该响应模板**当前**的内容，不是历史快照 ——
+              底下一行字明写这件事，指纹对不上时另有提示。
+            -->
+            <div v-if="isAssetLog" class="log-asset">
+              <span class="log-asset-sum">{{ logBody.text }}</span>
+              <el-button
+                v-if="!assetPreviewUrl"
+                size="small"
+                link
+                type="primary"
+                :loading="imgLoading"
+                :disabled="!previewGate.ok"
+                @click="onViewImage"
+              >查看图片</el-button>
+              <span v-else class="log-asset-now">
+                {{ assetPayloadKind === 'url' ? '跳转到外部地址' : '下方是当前内容' }}
+              </span>
+              <!--
+                准入失败的**原因常驻显示**，不靠 `:title` 悬停：
+                原生 title 在 `disabled` 按钮上多数浏览器不显示（指针根本不触发），
+                于是「为什么按钮点不动」就成了只有知道的知道的事。
+                常驻小字也让 `onViewImage` 里那条 `if (!gate.ok)` 不再是
+                不可达的死代码 —— 它是「点得动但这一条不该有预览」时的兜底。
+              -->
+              <span v-if="!previewGate.ok" class="log-asset-gate">{{ previewGateText }}</span>
+              <!-- 「收起预览」只在真有预览时出现（否则点了没反应，是个死按钮） -->
+              <el-button v-if="assetPreviewUrl" size="small" link @click="clearPreview">
+                收起预览
+              </el-button>
+              <span v-if="shaHint" class="log-asset-changed">{{ shaHint }}</span>
+            </div>
+            <p v-if="imgError" class="log-asset-err">{{ imgError }}</p>
+            <div v-if="assetPreviewUrl" class="log-asset-preview">
+              <a
+                v-if="assetPayloadKind === 'url'"
+                :href="assetPreviewUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ assetPreviewUrl }}</a>
+              <img
+                v-else
+                :src="assetPreviewUrl"
+                class="log-asset-img"
+                alt="该响应当前的图片"
+              />
+            </div>
+            <p v-if="isAssetLog" class="log-asset-note">
+              日志不保存图片正文；下方显示的是该响应模板当前的内容。
+            </p>
             <body-view
               title="Body"
               :text="detail.response_body || ''"
@@ -147,7 +199,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { DocumentCopy } from '@element-plus/icons-vue'
 import { ElIcon, ElMessage } from 'element-plus'
@@ -156,6 +208,18 @@ import type { LogDetail, LogStepDetail, LogStepsDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
 import { copyToClipboard } from '@/utils/clipboard'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import { fetchExampleImage, exampleImageErrorText } from '@/api/assetImage'
+import {
+  createObjectUrlHolder,
+  logBodyKindOf,
+  logPreviewGate,
+  logPreviewGateText,
+  readExampleImagePayload,
+  sha256HexOf as sha256Hex,
+  shaHintOf,
+  shaUnknownCauseOf,
+  shaVerdictOf,
+} from '@/utils/assetLibrary'
 
 const RULE_LABELS: Record<string, string> = {
   exact: '精确匹配',
@@ -354,6 +418,165 @@ const stepPhases = computed<StepPhase[]>(() =>
 function stepsText(p: StepPhase): string {
   return JSON.stringify(stepsDetail.value?.[p] ?? [], null, 2)
 }
+
+/* ---------------------------------------------------------------------------
+ * 任务 11（B5）：图片/资源响应的「查看图片」
+ *
+ * 日志里存的是摘要（`CT · 字节数 · sha256 前 8 位`），**没有正文**——
+ * 免认证的 mock 端点会把日志表灌爆。所以预览只能回 §7 的预览端点
+ * 现取现解，而那读到的是**模板当前**的内容，不是这一条日志发生时的快照。
+ * 这一点写进了界面文案，不是只写在注释里。
+ * ------------------------------------------------------------------------- */
+
+/** 响应体的形态判读（判据在 utils，可单测；此处不含任何判定规则）。 */
+const logBody = computed(() => logBodyKindOf(props.detail?.response_body))
+const isAssetLog = computed(() => logBody.value.kind !== 'plain')
+
+const imgLoading = ref(false)
+const imgError = ref('')
+/** objectURL 或外链地址；URL 型资源拿到的是指针（平台不代抓），不是字节。 */
+const assetPreviewUrl = ref('')
+const assetPayloadKind = ref<'bytes' | 'url'>('bytes')
+const shaVerdict = ref<'same' | 'changed' | 'unknown'>('unknown')
+
+// 与预览卡同一套 holder：在途请求 + 卸载/切日志的 objectURL 生命周期
+// （资源可达 11MB，漏一次就是一次静默泄漏）。
+const assetHolder = createObjectUrlHolder({
+  createUrl: (b: Blob) => URL.createObjectURL(b),
+  revokeUrl: (u: string) => URL.revokeObjectURL(u),
+})
+
+// 准入与提示的**判据**都在 utils（复审：这几条原先在模板里，5 条变异全 ESCAPED）
+const previewGate = computed(() => logPreviewGate(props.detail?.example_id, props.projectId))
+const previewGateText = computed(() => logPreviewGateText(previewGate.value))
+/**
+ * 当前内容的完整摘要（拿不到时为空串）。留着是为了给 `shaHintOf` 判成因 ——
+ * 「环境不支持」与「日志摘要脏」是两回事，文案不能说错（见 ShaUnknownCause）。
+ */
+const shaCurHex = ref('')
+/** 指纹提示：成因由 `shaUnknownCauseOf` 从同一组判据推出。 */
+const shaHint = computed(() =>
+  shaHintOf(
+    shaVerdict.value,
+    assetPayloadKind.value,
+    !!assetPreviewUrl.value,
+    shaUnknownCauseOf(shaVerdict.value, logBody.value.kind === 'summary' ? logBody.value.sha : '', shaCurHex.value),
+  ),
+)
+
+/**
+ * 清空预览态。**本组件唯一的「复位函数」**。
+ *
+ * ## ⚠️ 不变式：`imgLoading` 的复位**只由这里负责**（复审 I-1）
+ *
+ * `imgLoading` 在 `onViewImage` 开头置 true，而收尾那行是
+ * `finally { if (assetHolder.isCurrent(ticket)) imgLoading = false }`
+ * —— **带 ticket 守卫的**。切日志会走 `clearPreview()` → `assetHolder.release()`
+ * → `current = null` → 在途请求的 `isCurrent(ticket)` **必然为 false**
+ * → `finally` 那行**不执行**；而上一版的 `clearPreview` 又没复位 `imgLoading`。
+ * 结果：**没有任何路径**再把它置回 false。Element Plus 的
+ * `use-button` 里 `disabled = _disabled || loading` 且 `handleClick` 直接
+ * return，于是按钮**永久转圈且点不动**，直到整页刷新或换路由
+ * （本抽屉在 `LogListView` 里是常驻挂载、不带 `v-if`，关抽屉重开也不复位）。
+ *
+ * 复现：点「查看图片」→ 请求在飞（资源可达 11MB，慢链路上是秒级）
+ * → 切到另一条日志 → 新那条的按钮就废了。
+ *
+ * 所以**凡是进入「无预览」状态的路径，都必须经过本函数**，
+ * 且本函数必须复位**全部**预览态：`assetPreviewUrl` / `assetPayloadKind` /
+ * `imgError` / `shaVerdict` / **`imgLoading`**。
+ * 新增预览态时记得同步加到这里 —— 漏一个的代价可能是「按钮永久卡死」
+ * （`imgLoading`）或「上一条的内容挂在新那条上」（其余几个）。
+ *
+ * 这条路径**没有单元测试**（仓库无 jsdom，SFC 挂不上组件树），只有
+ * `asset-library.test.mts` 9f 的接线 tripwire 盯着「本函数复位了 imgLoading」。
+ */
+function clearPreview() {
+  assetHolder.release()
+  assetPreviewUrl.value = ''
+  assetPayloadKind.value = 'bytes'
+  imgError.value = ''
+  shaVerdict.value = 'unknown'
+  shaCurHex.value = ''
+  imgLoading.value = false   // ★见上：漏这一行会让「查看图片」永久转圈且点不动
+}
+
+/** 字节的 sha256（十六进制小写）。环境不支持时给 null —— 不给空串冒充摘要。 */
+async function sha256HexOf(blob: Blob): Promise<string | null> {
+  // ⚠️ `crypto.subtle` 只在 secure context 里存在（实测：纯 http + 非 localhost
+  // 主机名下 `isSecureContext === false`，Chromium 129）。内部局域网部署正是
+  // 那个形态，所以判据（连同 null 的语义）搬进 `utils/assetLibrary.ts::sha256HexOf`，
+  // 它把 `subtle` 做成入参 —— 测试里能注入 `null` 把这条路径钉成行为，
+  // 而不是钉成一句「我记得这里要判一下」的注释。
+  return sha256Hex(await blob.arrayBuffer())
+}
+
+async function onViewImage() {
+  // ⚠️ **先** clearPreview()，**后**判准入：上一版是「先判准入、过了才清」，
+  // 于是准入失败那条路径带着上一条日志的残留状态（预览图/提示还在）。
+  // 现在无论走哪条分支，进入时都是干净的。
+  clearPreview()
+  const gate = previewGate.value
+  if (!gate.ok) {
+    imgError.value = logPreviewGateText(gate)
+    return
+  }
+  // 上面已判过 gate.ok，这里两个 id 必然存在（判据是 utils 的纯函数，单测覆盖）
+  const exId = props.detail!.example_id as number
+  const projectId = props.projectId as number
+  const ticket = assetHolder.begin()
+  imgLoading.value = true
+  try {
+    const { data } = await fetchExampleImage(projectId, exId)
+    const payload = await readExampleImagePayload(data)
+    if (!assetHolder.isCurrent(ticket)) return
+    if (payload.kind === 'url') {
+      // URL 型资源只回指针：平台不代抓（服务端永不请求那个地址）。
+      assetPayloadKind.value = 'url'
+      assetPreviewUrl.value = payload.url
+      return
+    }
+    if (!(payload.blob instanceof Blob)) throw new TypeError('预览响应不是 Blob')
+    assetPayloadKind.value = 'bytes'
+    assetPreviewUrl.value = assetHolder.adopt(ticket, payload.blob)
+    if (!assetPreviewUrl.value) return   // 已过期/已废弃：adopt 返回空串
+    const cur = await sha256HexOf(payload.blob)
+    if (!assetHolder.isCurrent(ticket)) return
+    const sha = logBody.value.kind === 'summary' ? logBody.value.sha : ''
+    shaCurHex.value = cur || ''
+    shaVerdict.value = shaVerdictOf(sha, cur)
+  } catch (e) {
+    if (!assetHolder.isCurrent(ticket)) return
+    // 错误体也是 Blob（见 api/assetImage 模块头第 3 条），必须从里面抠文案
+    imgError.value = await exampleImageErrorText(e, '预览不可用')
+  } finally {
+    if (assetHolder.isCurrent(ticket)) imgLoading.value = false
+  }
+}
+
+// 换一条日志就把上一条的预览收掉：否则「图已变更」与预览图会挂在**新**那条上，
+// 而它俩描述的是上一条 —— 那是本项目登记过的「切一次就错位」形态。
+//
+// ⚠️ 这里**只能** release，不能 dispose：`dispose` 是**永久**废弃
+// （`begin` 之后 `current` 恒为 null、`adopt` 恒返回空串），放在这里会让
+// 「查看图片」从**第二条**日志起就永远不出图。release 已经能让在途请求被判
+// 过期（`current = null`），正是这里要的语义。
+watch(
+  () => props.detail?.id,
+  () => {
+    clearPreview()
+  },
+)
+
+// 两步**都必需**：release 回收当前在册的 objectURL（漏了就是当前这张图泄漏），
+// dispose 让在途请求回来时 adopt 被拒（漏了就是卸载后接管一个没人回收的 url）。
+// ⚠️ 顺序**无关**（实测：holder.dispose() 不清 live，先 dispose 也照样回收）——
+// 上一版这里注释写「顺序不能换」并配了一条 order 断言，那是**过度声称**：
+// 断言的是一个不存在的行为差异。诚实口径：两者都要，顺序随意。
+onBeforeUnmount(() => {
+  assetHolder.release()
+  assetHolder.dispose()
+})
 
 function statusTagType(s: number | null | undefined) {
   if (typeof s !== 'number') return 'info'
@@ -622,6 +845,61 @@ const BodyView = defineComponent({
   border-radius: 3px;
   color: #fff;
 }
+/* 任务 11（B5）：图片/资源响应摘要行与预览 */
+.log-asset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+  flex-wrap: wrap;
+}
+.log-asset-sum {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary, #909399);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+.log-asset-now {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary, #909399);
+}
+.log-asset-changed {
+  font-size: 12px;
+  color: #e6a23c;
+}
+/* 准入失败的原因：常驻小字（不靠 title 悬停，disabled 控件上 title 不显示） */
+.log-asset-gate {
+  font-size: 12px;
+  color: var(--mp-color-text-tertiary, #909399);
+}
+/* 正文不入库这句话是规格 §8 的硬性要求，必须**看得见**（不能只写在注释里） */
+.log-asset-note {
+  font-size: 11px;
+  color: var(--mp-color-text-tertiary, #909399);
+  margin: 4px 0 0;
+}
+.log-asset-err {
+  font-size: 12px;
+  color: #f56c6c;
+  margin: 4px 0 0;
+  word-break: break-all;
+}
+.log-asset-preview { margin-top: 6px; }
+.log-asset-preview a {
+  color: var(--el-color-primary, #409eff);
+  font-size: 12px;
+  word-break: break-all;
+}
+.log-asset-img {
+  max-width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  border: 1px solid var(--mp-color-border-light, #eef0f3);
+  border-radius: 4px;
+  background: #fff;
+  display: block;
+}
+
 .m-get { background: #67c23a; }
 .m-post { background: #409eff; }
 .m-put { background: #e6a23c; }

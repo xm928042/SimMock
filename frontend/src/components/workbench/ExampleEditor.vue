@@ -259,7 +259,13 @@
             <span class="ee-card-hint">附加在该响应模板上的 HTTP 头</span>
             <help-icon tip="查看手册：响应头" anchor="response-headers" />
           </div>
-          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="form.response_headers = $event" />
+          <!-- ⚠️ 规格 §6 与 §8 **两处**都要求「Content-Type 响应头灰掉」。
+               理由不是「不优雅」而是**填了也不生效**：image/asset 格式下运行时
+               一律按字节/资源 mime 派发 CT 并忽略显式 CT（§6 的优先级反转）。
+               让人白填一个被忽略的值，比不让人填更糟。
+               `locked-keys` 的比对大小写不敏感 —— 用户手填的 `content-type`
+               同样要锁住（ KvEditor 的 isLocked 就是这个口径）。 -->
+          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
         </section>
             </div>
             <div v-show="activeResp === 'b'">
@@ -275,12 +281,18 @@
               <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
             </el-button>
           </el-tooltip>
-          <el-tooltip v-if="!readonly" content="AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒" placement="top">
-            <el-button size="small" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
+          <!-- ⚠️ 图片/资源格式下 AI 助手禁用（规格 §8）：它按 JSON/XML/HTML/Text 的
+                 模板知识生成正文，套到 base64 或 asset:<id> 上只会产出垃圾。
+                 同样必须包一层 span —— element-plus 的 tooltip 对 disabled
+                 按钮不触发事件，包着才看得到原因。 -->
+            <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒'" placement="top">
+              <span class="ee-code-action-wrap">
+              <el-button size="small" :disabled="isBinaryFormat" :class="{ 'ai-btn-notify': aiNotifyCount > 0 }"
               @click="aiVisible = true">
               <el-icon><chat-dot-round /></el-icon><span class="btn-text">AI 助手</span>
               <span class="ai-dot" :class="{ on: aiEnabled, off: !aiEnabled }" :title="aiEnabled ? 'AI 已启用' : 'AI 未启用'" />
             </el-button>
+              </span>
           </el-tooltip>
           <el-tooltip v-if="!readonly" content="函数库：查看可用模板函数，点「插入」到光标处（插完自动收起抽屉），点「试运行」当场看结果" placement="top">
             <el-button size="small" @click="functionVisible = true">
@@ -307,13 +319,32 @@
               <el-radio-button value="xml">XML</el-radio-button>
               <el-radio-button value="html">HTML</el-radio-button>
               <el-radio-button value="text">Text</el-radio-button>
+              <!-- 2026-09-30 B4：图片 / 资源两个格式（规格 §8）。
+                   正文形态分别是 base64 与 asset:<id>，都不是普通文本，
+                   所以折叠条 + 预览卡按 isBinaryFormat 接管。 -->
+              <el-radio-button value="image">图片</el-radio-button>
+              <el-radio-button value="asset">资源</el-radio-button>
             </el-radio-group>
           </template>
           <template #actions>
-            <el-tooltip v-if="!readonly" content="格式化" placement="top">
-              <el-button size="small" link class="ee-code-action" @click="onFormatBody()">
-                <el-icon><brush /></el-icon>
+            <!-- 资源选择器入口（只在 asset 格式出现）：选中往 body 插 asset:<id>。
+                 放在 actions 区而不是格式 tab 旁边，因为它是**这个格式的
+                 专属动作**，不是全局动作。 -->
+            <el-tooltip v-if="!readonly && responseFormat === 'asset'" content="选择资源库里的素材" placement="top">
+              <el-button size="small" link class="ee-code-action" data-testid="tpl-asset-pick-btn" @click="assetPickerVisible = true">
+                <el-icon><picture /></el-icon>
               </el-button>
+            </el-tooltip>
+            <!-- ⚠️ 图片/资源格式下格式化无意义（body 是 base64 或 asset:<id>，
+                 按 JSON/XML 去美化只会破坏它），所以禁用并说明原因。
+                 tooltip 的 content 用动态绑定，否则禁用时用户看到的是
+                 一个「为什么点不动」但没解释的灰按钮。 -->
+            <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : '格式化'" placement="top">
+              <span class="ee-code-action-wrap">
+                <el-button size="small" link class="ee-code-action" :disabled="isBinaryFormat" @click="onFormatBody()">
+                  <el-icon><brush /></el-icon>
+                </el-button>
+              </span>
             </el-tooltip>
             <el-tooltip content="复制模板全文" placement="top">
               <el-button size="small" link class="ee-code-action" data-testid="tpl-copy-btn" @click="onCopyTemplate">
@@ -340,13 +371,41 @@
             </el-tooltip>
           </template>
           <template #editor>
-            <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+            <!-- 图片格式的 base64 折叠条：2MB base64 灌进 Monaco 会卡，
+                 折叠态只渲染摘要，展开才 mount 编辑器（规格 §8）。
+                 ⚠️ **用 v-if 而不是 v-show**：Monaco 一旦 mount 就常驻，
+                 折叠掉编辑器只是让它看不见，实例与它持有的那份 2MB 文本
+                 都还在内存里 —— 而「折叠是为了不卡」这个理由就落空了。
+                 真正的节省是**不挂载**，所以下面编辑器那行也是 v-if。 -->
+            <div v-if="isBinaryFormat && !base64Expanded" class="tpl-b64-fold">
+              <el-icon><document /></el-icon>
+              <span class="tpl-b64-sum">{{ base64Summary }}</span>
+              <el-button link size="small" type="primary" data-testid="tpl-b64-expand-btn" @click="base64Expanded = true">
+                展开原文
+              </el-button>
+            </div>
+            <template-editor v-if="!isBinaryFormat || base64Expanded" ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+            <div v-else class="tpl-b64-placeholder">
+              正文已折叠（{{ base64SizeLabel }}）。展开后可编辑；预览见下方预览卡。
+            </div>
           </template>
 
           <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
                卡内 v-if="$slots.preview" 整块不渲染；校验面板删除，问题只经 markers + 此处错误展示 -->
-          <template v-if="hasPreviewBody" #preview>
-            <div class="preview-output">
+          <!-- ⚠️ 图片/资源格式走**另一个分支**：slot 的 v-if 必须包含 isBinaryFormat，
+               否则「正文为空的新建 asset 模板」整块预览区都不渲染，
+               用户永远看不到「保存后可预览」这条提示 —— 而那正是他此刻最需要知道的事。
+               预览卡自己内部处理空/未保存/加载中/错误各种形态。 -->
+          <template v-if="hasPreviewBody || isBinaryFormat" #preview>
+            <div v-if="isBinaryFormat" class="preview-output">
+              <image-preview-card
+                :project-id="props.projectId || 0"
+                :example-id="form.id ?? null"
+                :dirty="hasUnsavedChanges()"
+                :alt="`响应预览 #${form.id}`"
+              />
+            </div>
+            <div v-else class="preview-output">
               <body-preview-box v-if="preview?.ok && responseFormat === 'json'" :text="preview.output || ''" format="json" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'xml'" :text="preview.output || ''" format="xml" />
               <body-preview-box v-else-if="preview?.ok && responseFormat === 'html'" :text="preview.output || ''" format="xml">
@@ -418,6 +477,13 @@
       :request-ctx="requestCtx"
       @insert="onInsertSnippet"
       @closed="focusTplEditor"
+    />
+    <!-- 资源选择器：选中往 body 写 asset:<id>。挂在本组件内（不 teleport），
+         与放大编辑抽屉同理由：teleport 到 body 后 scoped 样式打不中。 -->
+    <asset-picker
+      v-model="assetPickerVisible"
+      :project-id="props.projectId || 0"
+      @pick="onAssetPicked"
     />
     <el-dialog
       v-model="versionsVisible"
@@ -549,7 +615,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
-import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Promotion, QuestionFilled, Timer, Brush} from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Promotion, QuestionFilled, Timer, Brush, Picture} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -591,12 +657,19 @@ import VarInput from './VarInput.vue'
 import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import ApiStepsPane from './ApiStepsPane.vue'
+import {
+  CONTENT_TYPE_LOCK,
+  isReverseUnmappableFormat,
+  RESP_FORMAT_TO_CT,
+} from '@/utils/assetLibrary'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import ImagePreviewCard from '@/components/common/ImagePreviewCard.vue'
+import AssetPicker from './AssetPicker.vue'
 import SnippetMenu from './SnippetMenu.vue'
 import AiAssistDrawer from './AiAssistDrawer.vue'
 import DataBankDrawer from './DataBankDrawer.vue'
@@ -1447,6 +1520,82 @@ function schedulePreview() {
  */
 const responseFormat = ref('json')
 
+/* ---------------------------------------------------------------------------
+ * B4（规格 §8）：image / asset 两个格式的编辑器接入
+ * ------------------------------------------------------------------------- */
+
+/** image / asset：正文是 base64 或 asset:<id>，不是普通文本 */
+const isBinaryFormat = computed(() => responseFormat.value === 'image' || responseFormat.value === 'asset')
+
+/** 折叠态不把全文灌进 Monaco（2MB base64 会卡），只渲染摘要 */
+const base64Expanded = ref(false)
+
+/** 格式化 / AI 助手在图片格式下的统一提示文案（两处引用同一个常量，别各写一遍） */
+const BINARY_FORMAT_HINT = '图片/资源内容是 base64 或资源引用，不做格式化'
+
+const CONTENT_TYPE_LOCK_HINT = '图片/资源格式下 Content-Type 由字节内容决定，此处填写不会生效'
+
+/**
+ * 折叠条的摘要。**用整串长度**（`b.length`，含 `data:` 前缀与 MIME 折行）。
+ *
+ * ⚠️ 上一版的注释在这里论证「应该用载荷长度而不是整串长度」，而代码用的
+ * 恰恰是整串长度 —— **注释在反对代码正在做的事**（复审 I-4）。
+ * 上一版注释错在它假设「用户是拿这个数字核对有没有超 64KB」，其实不是：
+ * 摘要条的职责是「让用户知道折叠着多大」，整串长度就是用户能对上的那个量
+ * （复制出来粘到别处的长度就是它）。真要核对是否超限，看的是后端 422 文案。
+ *
+ * 所以**保留整串长度、把注释改成描述它**，而不是反过来实现载荷长度 ——
+ * 后者的口径在 `asset_response.inline_payload_len`，在前端重抄一份
+ * 正是本项目反复清理的形态，而这个数字只是展示、不是判据。
+ * 纯展示，**不做闸门**：闸门在保存时（后端 422）与运行时（后端 400）。
+ */
+const base64Summary = computed(() => {
+  const b = form.response_body || ''
+  const head = b.slice(0, 48).replace(/\s+/g, ' ')
+  return b.length > 200 ? `${head}…（共 ${Math.round(b.length / 1024)}KB）` : head
+})
+const base64SizeLabel = computed(() => `${Math.round((form.response_body || '').length / 1024)}KB`)
+
+const assetPickerVisible = ref(false)
+
+/**
+ * 预览卡的 dirty。**直接用 `hasUnsavedChanges()`，没有任何短路。**
+ *
+ * ## 这里曾经有一条「优化」，被本仓自己的测试推翻了**两次**（记录在此，
+ *   是为了让下一个人别再想一遍）：
+ *
+ * 1. 第一版判 `len(body) > 65536`（= 后端 `INLINE_MAX_BYTES`，限的是**解码后
+ *    的字节**）。注释声称「已保存行正文必然 <64KB」—— **该不变式不存在**：
+ *    base64 文本整串上限是 `INLINE_MAX_BODY_CHARS = 174760`。一张 60000 字节的
+ *    PNG（正文 80000 字符）合法可保存却被判成 dirty，刷新也救不回来。
+ *    —— 复审 C-1（Critical）。
+ * 2. 改成 174760 之后**仍然被推翻**：`tests/test_asset_response.py` 的
+ *    `test_update_without_delay_fields_still_checked` 断言一次**不带**
+ *    `response_format` 的 PUT 写入 `INLINE_MAX_BYTES*2` 字节的图返回 **200**
+ *    （正文 174764 字符 > 174760）。理由在那条用例的注释里写着：「
+ *    response_format 本次不传 → schema 层无从得知库里的格式，只能放行」。
+ *    库里因此**可以**存在一条比上界多 4 字符的行，而前端对它永远显示
+ *    「有未保存的改动」，用户还**存不回去**（带上 format 就 422）。
+ *    —— 复审残余 Important-1。
+ *
+ * **结论：上界在���端根本不可证。** 能落进库里的路径不止 Pydantic 那一条 ——
+ * 版本回滚 / 回收站还原 / 审计还原都绕过 schema 校验（既有的后端分层缺口，
+ * 已单独立项）。所以「前端长度 > 上界 ⇒ 必然未保存」这句话**永远修不稳** ——
+ * 同一形态已经错了两次，第三次就该换掉机制而不是再换一个数字。
+ *
+ * **代价（如实记）**：2MB 正文时每帧 `JSON.stringify(整个 form)` 一次。
+ * 那是**浪费，不是错**（结果是正确的），且折叠条本身已经把 Monaco 摘掉了。
+ * 真要治，方向是给 `hasUnsavedChanges()` 换一条便宜的比较（先比长度、
+ * 长度相同再比串），而不是在前端复刻一份会漂移的长度上限。
+ */
+
+
+/** 选中资源 → 往 body 写 asset:<id>。body 仍可见可改（专家可直接写） */
+function onAssetPicked(a: { id: number }) {
+  form.response_body = `asset:${a.id}`
+  ElMessage.success(`已引用资源 #${a.id}`)
+}
+
 function onResponseBodyChange(next: string) {
   form.response_body = next
   schedulePreview()
@@ -1456,12 +1605,6 @@ function onResponseBodyChange(next: string) {
  * 响应格式 → Content-Type 映射（与"格式化/校验/预览"使用同一套语义）
  * 单独提出来：onFormatChange 和首次进入时反向推断都依赖这张表
  */
-const RESP_FORMAT_TO_CT: Record<string, string> = {
-  json: 'application/json',
-  xml: 'application/xml',
-  html: 'text/html',
-  text: 'text/plain',
-}
 
 /**
  * 在响应头里"大小写不敏感"地找 Content-Type 这个 key。
@@ -1485,20 +1628,32 @@ function findContentTypeKey(headers: Record<string, any>): string | undefined {
  */
 function onFormatChange(fmt: string) {
   responseFormat.value = fmt
+  // 切格式就复位折叠态：上一轮展开过的 2MB 正文不该带进新一轮，
+  // 而且「折叠」这个状态只对 image/asset 有意义（其余格式永远展开）。
+  base64Expanded.value = false
   // M18：把格式作为 example 的一等公民字段写入；保存后后端会以此为
   // Content-Type 派发依据（前提是用户没显式在响应头里写 Content-Type）。
   // 这条改动是修复"切了 XML 但请求仍返回 JSON"的根因——之前依赖响应头
   // 同步，一旦 key 写错（例如写成 "Content"），后端就走兜底 application/json。
   ;(form as any).response_format = fmt
-  const ct = RESP_FORMAT_TO_CT[fmt] || 'application/json'
-  const hdrs: Record<string, any> = { ...((form.response_headers as any) || {}) }
-  const existing = findContentTypeKey(hdrs)
-  if (existing) {
-    hdrs[existing] = ct
-  } else {
-    hdrs['Content-Type'] = ct
+  // ⚠️ asset 格式**不动 Content-Type**（规格 §9：它的 CT 由具体资源决定）。
+  // 原来会掉进下面的兜底分支写出 `application/json` —— 那是纯错误信息：
+  // 运行时会忽略显式 CT（§6 的优先级反转只在 image/asset 上），所以这个头
+  // 不会生效，却会让用户在「响应头」里看到一个与实际不符的值，
+  // 也会让 syncFormatFromHeaders 的反推落到 json 上（见该函数）。
+  // 存量已有的 CT 也**不清掉**：不清是保守的（用户自己填的），而反推侧
+  // 已经对 asset 短路，两者不冲突。
+  if (!isReverseUnmappableFormat(fmt)) {
+    const ct = RESP_FORMAT_TO_CT[fmt] || 'application/json'
+    const hdrs: Record<string, any> = { ...((form.response_headers as any) || {}) }
+    const existing = findContentTypeKey(hdrs)
+    if (existing) {
+      hdrs[existing] = ct
+    } else {
+      hdrs['Content-Type'] = ct
+    }
+    form.response_headers = hdrs as any
   }
-  form.response_headers = hdrs as any
   // 切换格式后立即按新格式重跑预览+校验（防抖 400ms 内合并），
   // 否则问题列表和预览还停在旧格式的结果上，得手动点格式化才刷新。
   schedulePreview()
@@ -1514,11 +1669,21 @@ function syncFormatFromHeaders() {
   //   1) example.response_format（M18 新字段，权威）
   //   2) response_headers.Content-Type（兼容老数据 / 用户手填的情况）
   //   3) 都没有：保持当前 responseFormat（默认 json）
+  //
+  // ⚠️ `asset` 只由第 1 步决定，**第 2 步对它跳过**（规格 §9 已定）。
+  // 原因：asset 的 CT 由**具体那个资源**决定（png / pdf / text 都可能），
+  // 从 CT 反推回去是**不可逆**的 —— 一个 `application/pdf` 的 CT 既可能是
+  // asset，也可能是手填的普通文本响应；猜错就是「保存后格式被悄悄改掉」。
+  //
+  // 这一步**必须在**落到 CT 反推之前 return，否则下面的 `includes` 会拿
+  // asset 模板里残留的 CT（比如 `application/json`）把 tab 拨回 JSON。
   const fmtField = ((form as any).response_format || '').toString().toLowerCase()
-  if (fmtField && RESP_FORMAT_TO_CT[fmtField]) {
+  if (fmtField && (isReverseUnmappableFormat(fmtField) || RESP_FORMAT_TO_CT[fmtField])) {
     responseFormat.value = fmtField
     return
   }
+  // ⚠️ `image` 反过来是**要的**：`data:` URI 自称的 mime 不可信，但
+  // response_format 字段本身是权威的（用户选的就是这个格式）。
   const hdrs: Record<string, any> = (form.response_headers as any) || {}
   const key = findContentTypeKey(hdrs)
   if (!key) return
@@ -2007,6 +2172,39 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
    单行因此差 6px 就把「历史版本」折到第二行。间距统一交给 gap，这里抹平。 */
 .tpl-toolbar .el-button + .el-button { margin-left: 0; }
 .tpl-toolbar .btn-text { margin-left: 4px; }
+/* B4：base64 折叠条。底色跟着 CodeTemplateCard 的深色代码卡（#1e1e1e），
+   不用浅色 —— 折叠态下面就是深色区，浅色块会割裂。 */
+.tpl-b64-fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #252526;
+  color: #9cdcfe;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.tpl-b64-sum {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tpl-b64-placeholder {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #252526;
+  color: #808080;
+  font-size: 12px;
+}
+/* tooltip 的触发包一层：element-plus 对 disabled 按钮不派发鼠标事件，
+   不包就看不到禁用原因。inline-flex 让 span 本身不撑满整行。 */
+.ee-code-action-wrap {
+  display: inline-flex;
+}
+
 .tpl-toolbar-sep {
   display: inline-block;
   width: 1px;

@@ -48,6 +48,7 @@ from app.services.mock_router import (
     _match_regex,
 )
 from app.services.recycle import dump_api_full
+from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
 
@@ -213,7 +214,7 @@ async def example_hits(
 async def list_apis(
     project: Annotated[Project, Depends(require_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     page_size: int = Query(20, ge=1, le=200),
     q: str | None = Query(None, description="按 path / name 模糊搜索"),
     method: str | None = Query(None, description="按 method 过滤"),
@@ -241,7 +242,7 @@ async def list_apis(
     rows = (
         await session.execute(
             base.order_by(Api.priority.desc(), Api.created_at)
-            .offset((page - 1) * page_size)
+            .offset(page_offset(page, page_size))
             .limit(page_size)
         )
     ).scalars().all()

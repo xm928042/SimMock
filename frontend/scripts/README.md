@@ -12,13 +12,33 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 10 个脚本，任一条红则整条退出码非 0。
+`npm test` 依次跑下面 14 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
-**第 11 个脚本 `canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，
+**`canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，
 `npm test` 必须保持纯 node 不联网）—— 跑法与理由见文末那一节。
-**第 12 个 `pick-rule-dom-roundtrip.test.mts` 同样不在 `npm test` 里**（它要起真浏览器，
+**`pick-rule-dom-roundtrip.test.mts` 同样不在 `npm test` 里**（它要起真浏览器，
 理由见文末最后一节）。
+
+> 脚本数这一行**已经漂过**（曾写「10 个」而 `npm test` 里实际有 12 个）。
+> 改 `package.json` 的 `test` 脚本时**数一遍**再改这里。
+
+### `log-asset-state-machine.test.mts`：SFC 状态机的**行为**替身
+
+它测的是 `LogDetailDrawer` 的「查看图片」状态机（复审 I-1：`imgLoading` 卡死
+会让按钮永久转圈且点不动）。仓库没有 jsdom，SFC 挂不上组件树，所以
+`asset-library.test.mts` 的 9f 只能做**接线 grep**。
+
+但 I-1 讲的是**状态转移**，状态机本身可以脱离模板复现：这个脚本把该组件的
+`clearPreview` / `holder` / ticket 守卫**原样搬成可跑的最小模型**（holder
+是真 `import`），然后按复审给的复现路径跑：
+
+```
+点「查看图片」→ 请求在飞 → 切到另一条日志 → 新那条的按钮还能点吗？
+```
+
+它先证明「上一版（`clearPreview` 不复位 `imgLoading`）会卡死」——**这条是前提**，
+没有它就只是一份「现在不卡」的断言，说明不了修的是什么。
 
 ### 逐个跑法（以下十条都已实跑验证，退出码 0）
 
@@ -43,7 +63,11 @@ node --experimental-strip-types scripts/capture-targets.test.mts
 node --experimental-strip-types scripts/sql-format.test.mts
 node --experimental-strip-types scripts/op-capture-rules.test.mts
 node --experimental-strip-types scripts/ai-sql-panel.test.mts
+node --experimental-strip-types scripts/asset-library.test.mts
 node --experimental-strip-types scripts/error-text.test.mts
+
+# 日志「查看图片」状态机（复审 I-1；组件树挂不上，用最小模型替身）
+node --experimental-strip-types scripts/log-asset-state-machine.test.mts
 
 # 真组件那条（vite SSR，见下），耗时 ~2s
 node --experimental-strip-types scripts/json-tree-pickable.test.mts

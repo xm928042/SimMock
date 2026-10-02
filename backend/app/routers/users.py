@@ -24,6 +24,7 @@ from app.schemas.user import (
 )
 from app.schemas.common import PaginatedResponse
 from app.security import hash_password, verify_password
+from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
 
@@ -118,7 +119,7 @@ async def list_users(
     q: Annotated[str | None, Query(description="按用户名/姓名模糊搜索")] = None,
     is_admin: Annotated[bool | None, Query(description="按角色筛选：true=管理员，false=普通用户")] = None,
     is_disabled: Annotated[bool | None, Query(description="按状态筛选：true=已禁用，false=正常")] = None,
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
     # 上限 200 = 前端 page-sizes 的最大档（UserManagementView.vue）；同 projects.py
     page_size: Annotated[int, Query(ge=1, le=200)] = 20,
 ):
@@ -138,7 +139,8 @@ async def list_users(
     ).scalar_one()
     rows = (
         await session.execute(
-            stmt.order_by(User.id.asc()).offset((page - 1) * page_size).limit(page_size)
+            stmt.order_by(User.id.asc())
+            .offset(page_offset(page, page_size)).limit(page_size)
         )
     ).scalars().all()
     return PaginatedResponse[UserRead](

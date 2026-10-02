@@ -1,0 +1,896 @@
+"""资源库路由（规格 §7）。
+
+三条硬性口径（改本文件前先读，删任何一条之前先想清楚）：
+
+1. **URL 型只存地址不代抓**：服务端**永不**请求它，运行时由 mock 端点 302。
+   所以本模块没有任何 httpx/fetch 调用、也没有 SSRF 闸门 —— 这正是选 URL 型的
+   理由（规格 §10.1-8：私网地址允许存）。`tests/test_assets_api.py` 里有源码级
+   断言守着这条：模块里一旦出现出站原语，那条断言立刻红。
+
+2. **`content_b64` 永不出现在任何响应体**：它是入库形态（base64 只是为了塞进
+   MEDIUMTEXT），不是 API 契约。字节走 `GET .../assets/{id}/raw` 按需取。
+   响应模型 AssetRead 里刻意没有这个字段。
+
+3. **跨项目一律 404**：`_get_or_404` 用 `id + project_id` 联合过滤，且不存在与
+   「属于别的项目」返回**逐字相同**的 404 —— 区分开就是资源存在性探测接口。
+
+权限：读走 `require_member`（公开项目可读），写走 `require_member_strict`
+（公开项目访客不可写），与 bank.py 同口径。
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import Response as FastAPIResponse
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.deps import get_current_user, require_member, require_member_strict
+from app.errors import AppError, ErrorCode
+from app.models.api import Api
+from app.models.asset import Asset
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.user import User
+from app.schemas.asset import AssetList, AssetListItem, AssetRead, AssetUpdate, AssetUrlCreate
+from app.services.asset_refs import ref_counts, referencing_examples
+from app.services.asset_response import parse_image_body, parse_redirect_body
+from app.services.asset_store import (
+    DEFAULT_BATCH_FILES,
+    DEFAULT_MAX_FILE_MB,
+    DEFAULT_QUOTA_MB,
+    check_batch_size,
+    check_quota,
+    check_single_file_limit,
+    content_disposition,
+    decode_asset,
+    describe_upload,
+    encode_asset,
+    is_bitmap_mime,
+    project_quota_bytes,
+    safe_asset_mime,
+    sanitize_asset_name,
+    sanitize_filename,
+    url_header_problem,
+    url_unparseable,
+)
+from app.services.system_settings import get_int_setting
+from app.utils.pagination import MAX_PAGE, page_offset
+
+router = APIRouter()
+
+# ---- 依赖别名：本地定义，不从 app.deps import ----
+# 照 routers/bank.py:70-74 的既有写法：bank.py 就是这么定义的，
+# deps.py 只导出 require_member 本体，没有 ProjectDep 这个名字。
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+ProjectDep = Annotated[Project, Depends(require_member)]
+# 写操作守卫：公开项目访客不可过（读接口继续用 ProjectDep）
+ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
+UserDep = Annotated[User, Depends(get_current_user)]
+
+# ---- Content-Disposition 的唯一出口 ----
+# ⚠️ **绝不要自己拼这个头**。它有两种失效模式，f-string 只能挡住第一种：
+#   1. `头像.png` → Starlette/h11 走 latin-1/ascii 编码 → UnicodeEncodeError → **500**
+#   2. `Ünïcode.png` → latin-1 **编码成功**，裸高位字节 \xdc\xef 直接**上响应线**
+#      → 畸形头，**连报错都没有**
+# 所以解不是「别抛异常」，而是**整个头值恒为纯 ASCII**：
+#   content_disposition(filename, delivery) 内部输出
+#   `attachment; filename="<ascii fallback>"; filename*=UTF-8''<percent-encoded>`
+# 并对 delivery 走白名单（它来自 DB Column(String(10))，脏值是第二个注入面）。
+# 扩展名保留在 fallback 末尾，OS 的应用关联才认得。
+
+# 只收 http/https。
+#
+# 用 \Z 不用 $：Python 的 `$` 会在**末尾换行之前**匹配，于是 "http://x/a\n"
+# 能通过 —— 而 CRLF 随后会被 B3 原样搬进 Location 头。
+_URL_RE = re.compile(r"^https?://[^\s]+\Z", re.IGNORECASE)
+
+_DELIVERIES = ("inline", "attachment")
+# 删除被拦截的 400 文案里最多点名几处。超过就只列前 N 条 + 给真实总数：
+# 用户要改的地方可能有几十条，全列出来是把一屏糊满、反而看不出还剩多少。
+_NAME_LIMIT = 10
+# 单条点名里 path / name 各自的截断长度。
+#
+# ⚠️ 这两个长度是**由 DB 列宽推出来的上界，不是随手取的**：`Api.path` 是
+# String(255)、`ApiExample.name` 是 String(100)，于是「10 条 × 355 字符」
+# 的文案最坏能到 3.5KB —— 撞规格 §9「不整页倾倒」那条（AGENTS.md 也重申）。
+# 用户手输 200 字路径 + 100 字模板名是能发生的，所以必须截，不能指望
+# 「正常情况下名字都很短」。截断后仍保留足够定位的前缀。
+_LABEL_CHARS = 60
+# 合法 mime 形态的判定已下沉到 asset_store.MIME_TOKEN_RE（见 _safe_mime）。
+# 本模块不再留一份正则：两处各写一遍必然分叉，而分叉的代价是 500 逃逸。
+_PAGE_SIZE = 20
+# 分页上界与 offset 兜底已下沉到 `app/utils/pagination.py`（全仓唯一一份）。
+# 本模块只保留「每页 20 条」这个本端点自己的口径；页码上界与夹逼逻辑不要
+# 在这里重写一遍 —— 全仓 7 个分页端点各自写一份就是 7 个能各自漂移的副本。
+# 前端 `api/assets.ts` 的 MAX_PAGE 必须与 `pagination.MAX_PAGE` 一致。
+# LIKE 的转义符：keyword 直接进 LIKE 时 % 与 _ 是通配符，
+# 搜 "%" 会把整个项目列出来（且用户以为搜的是字面量）。
+# 少写这一个 escape 就是「搜索结果凭空多出一堆不相干资源」。
+_LIKE_ESCAPE = "\\"
+
+
+def _size_reject_message(filename: str, size: int | None, max_mb: int) -> str | None:
+    """单文件超限文案；未超限（含 size 未知）返回 None。
+
+    抽成纯函数是为了能直接单测「按 .size 提前拒」这条路径 —— 它在端到端
+    用例里与「读后复判」观察到的结果完全一样（同为 400 + 同一条文案），
+    端到端根本区分不出到底是哪一层拒的。
+
+    读前/读后**两道都要有**：
+    - 读前（按 `UploadFile.size`）：省内存。`asset_batch_files` 上限 50 ×
+      `asset_max_file_mb` 上限 11MB = 550MB 原始字节，不提前拒就是 550MB
+      先全进内存（base64 再膨胀到 ~733MB）才轮到大小闸门说话。
+    - 读后（按实际长度）：`.size` 是解析器的账，理论上可与实际字节数不符，
+      而 size_bytes / 配额 / base64 三处都按**实际长度**记账 —— 取严的一边。
+    """
+    if size is None or size <= max_mb * 1024 * 1024:
+        return None
+    return f"{filename} 为 {size / 1024 / 1024:.1f}MB，超过单文件上限 {max_mb}MB"
+
+
+def _url_pointer(row: Asset) -> dict:
+    r"""URL 型资源的预览指针 `{"kind":"url","url":…}`。**绝不代抓。**
+
+    ## 空地址判为**损坏数据**，不是「一个没有链接的指针」
+
+    这条判据是被「同一份损坏数据不允许在一个端点是 200、在另一个是错误」
+    逼出来的：mock 端点对 `kind="url"` 且地址为空的行走的是**受控 500**
+    （`mock.py` 的三道判定），而两个预览端点原来直接把这个指针发出去 ——
+    前端拿到 `{"kind":"url","url":null}` 只会渲染一个点不动的链接，
+    **没有任何信号让用户去重建这个资源**。三处里两处 200、一处报错，
+    真相只有一个却有两个答案。
+
+    ## ⚠️ 判据是「非空 **且** 解析得出 scheme+netloc」，不是只查「空」
+
+    第一版这里**只查空**，理由写的是「url 只进 JSON 体、不进任何头，
+    畸形地址的后果只是用户点不开，不是安全问题」。**那个理由是错的**（复审 I-1），
+    它漏了第二跳：前端把它变成 `ImagePreviewCard` 里的
+    `<a :href="externalUrl">`，**渲染在平台自己的域名下** ——
+    脏行 `javascript:alert(1)` 的后果是**点击即执行**，不是「点不开」。
+
+    修法是**并入 `url_unparseable`**（而不是在前端另加一道 scheme 白名单）：
+    - 它恰好覆盖危险的那些形态 —— `javascript:` / `data:` 走 urlsplit 得到
+      scheme 有、**netloc 空**，所以都落进 `not (scheme and netloc)` 那一支；
+      `//evil.com/a` 则 scheme 为空。也就是说不必新造判据，
+      mock 运行时已经在用的那个出口**恰好就是**能堵住第二跳的那个。
+    - 不照抄另外两道（`url_header_problem` / 空白补判）：那两道拦的是
+      **响应头注入**与 **`Location` 畸形**，而这里既不发头也不发跳转 ——
+      照抄会把一个判据统一问题变成三个入口各自演进。
+    - 合法存量行**不受影响**：写路径的 `_URL_RE = ^https?://\S+$` 产出的地址
+      必然带 scheme 与 netloc。
+
+    ⚠️ 这**不是新增面**：`AssetLibraryView.vue` 早就在 `:href="row.url"` 上渲染
+    同一个字段，脏行只能绕过 ORM 写库进来（与 `image/svg+xml` 同一威胁模型，
+    见 `asset_store` 模块 docstring 列的三类例外）。本函数只是不再假装
+    「url 形态在这边没有安全含义」。
+
+    返回的是**库里那个原样地址**（不 strip）：strip 只用来判空，指针不能被改写。
+    """
+    if not (row.url or "").strip() or url_unparseable(row.url):
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "资源地址已损坏，无法预览，请重新创建该资源"
+        )
+    return {"kind": "url", "url": row.url}
+
+
+def _safe_mime(raw: str | None) -> str:
+    """库里的 mime 能不能安全进 Content-Type 头。不能就**降级**，不抛。
+
+    **判定已下沉到 `asset_store.safe_asset_mime`**（本函数只做转发）：
+    B3 的 mock 端点（**免认证公开**）也要把 `Asset.mime` 写进 Content-Type，
+    两处判同一批字段，规则必须只有一份 —— 分叉的代价是其中一处漏掉 CRLF 判定，
+    而那一处的后果是 h11 报错 = 未捕获异常 = 500 逃逸。
+
+    入库路径上 mime 一定是 sniff_mime 的产物（永远是干净的），但那一层保证的是
+    「上传时」——手工改库、迁移脚本写错、未来的导入功能都能塞进别的东西进来。
+    Content-Type 是响应头，CRLF 与引号落在里面就是注入面，所以出库再卡一次。
+    """
+    return safe_asset_mime(raw)
+
+
+def _ascii_url(url: str) -> str:
+    r"""URL 必须能**原样放进 HTTP 响应头**：B3 会把它塞进 302 的 `Location`，
+    而那个 mock 端点是**免认证公开**的。
+
+    ⚠️ **判据不是「非 ASCII」，是「h11 的 field_value 正则不容的字符集」。**
+    这一点是被坑出来的：修 I1 时把「非 ASCII」当成了全部风险面，于是
+    `\x00` 从 `_URL_RE` 的 `[^\s]+` 与本函数的 `isascii()` **两道门一起穿过**
+    （`\x00` 不是 `\s`，`\x00` 是 ASCII），一路入库，到 B3 才炸成公开端点的 500。
+    只想到「非 ASCII」就会漏掉控制字符 —— 所以判据要写成与 h11 对齐的样子：
+
+    | 字符类 | h11 的行为 | 我们为什么也拦 |
+    |---|---|---|
+    | 非 ASCII（CJK/emoji） | `bytesify` 的 ascii 编码 → UnicodeEncodeError | 500（公开端点） |
+    | 拉丁 1（Ü/ï/é） | latin-1 静默通过，到 ascii 编码才炸 | 500 |
+    | `\x00`、VT 等 `\s` | `field_value` 正则 → LocalProtocolError | 500 |
+    | 其它 C0（`\x01`-`\x08`、`\x0e`-`\x1b`）、DEL | **h11 接受并原样上线** | 畸形头，**连报错都没有** |
+
+    最后一行最阴：它不报错，所以「跑起来没 500」不构成「它安全」。
+    实测 `field_value` 的正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?` ——
+    只排 `\x00` 与 `\s`，`\x01`/`\x1b`/`\x7f` 一律放行。故判定按
+    **C0 全集 + DEL** 拦，而不是照抄 h11 的集合：宁可多拦那些 h11 不报的，
+    也不能让畸形头有机会上响应线。
+
+    **判定本身已下沉到 `asset_store.url_header_problem`**（本函数只做
+    「原因码 → 本端点的 400 文案」的映射）：B3 的 mock 端点也会把 URL 塞进
+    `Location`，那里判的是同一批字段，只是文案口径不同（公开端点不能回显
+    库里那行地址）。规则一份、映射两处。
+
+    为什么**拒绝**而不是自动 percent-encode：URL 型资源的信息量就是「这个地址」，
+    自动改写用户给的地址会让「库里存的」与「用户看到的」不一致 —— 而 302 的
+    Location 是要给人看的（用户点开资源要能对上自己填的东西）。
+
+    （若将来真要改成自动转义：**只转义 path / query / fragment 段**，
+    scheme 与 host 必须原样保留 —— IDN 主机名要保留 `xn--` punycode 形态，
+    对它做 percent-encode 会得到一个解析不了的 host。）
+    """
+    problem = url_header_problem(url)
+    if problem == "non_ascii":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址"
+            "（如 %E4%BD%A0%E5%A5%BD）",
+        )
+    if problem == "control":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "网址不能含控制字符或空格，请检查是否粘贴完整",
+        )
+    if problem == "empty":
+        # 形状正则 `_URL_RE` 已挡住空串。走到这里是「判定被改窄了」的显式信号，
+        # 静默放行会把空 Location 发上响应线（h11 允许空 Location，但浏览器
+        # 会跳到当前 URL —— 用户看到的是「刷新了一下」，最难查的那种现象）。
+        raise AppError(ErrorCode.BAD_REQUEST, "网址不能为空")
+    return url
+
+
+def _truncate_label(raw: str | None, limit: int = _LABEL_CHARS) -> str:
+    """点名文案里的单段标签截断。
+
+    **截断长度由 DB 列宽决定**：path 最长 255、name 最长 100，不截的话
+    10 条点名最坏 3.5KB，一条 toast 糊满屏（规格 §9 禁「整页倾倒」）。
+    末尾加 `…` 让用户看得出「还有」，而不是以为这就是全部。
+
+    顺带处理 None / 空串：反查那侧已把空 name 回退成「默认响应」，这里仍
+    兜一层 —— 文案里出现「/x · 」比出现一个空段更难读。
+    """
+    s = (raw or "").strip()
+    if not s:
+        return "（未命名）"
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
+def _like_pattern(keyword: str) -> str:
+    kw = (keyword or "").strip()
+    for ch in (_LIKE_ESCAPE, "%", "_"):
+        kw = kw.replace(ch, _LIKE_ESCAPE + ch)
+    return f"%{kw}%"
+
+
+def asset_name_from(filename: str | None, explicit: str | None = None) -> str:
+    """决定上传资源的缺省名：显式指定优先，否则用**归一化后**的文件名 stem。
+
+    不能把原始 stem 直接丢给 sanitize_asset_name：`我的照片 1.png` /
+    `photo (1).png` / `Ünïcode.png` 的 stem 含空格、括号或非 ASCII 字母，
+    而白名单只收字母数字下划线连字符与中文 —— 中文产品里这类文件名是日常，
+    直接用会让它们一律 400，而 multipart 端点没有改名入口，用户无路可绕。
+
+    归一化只做「把非法字符换成 _」，**不改语义**：用户看到的资源名仍与上传的
+    文件名对得上。
+
+    返回值保证非空且**一定能过 sanitize_asset_name**：全部由非法字符组成时
+    （`☺.png`）回退到 `file`。注意**不能**回退到 sanitize_filename 的产物 ——
+    那正是上面刚被白名单拒掉的那个含空格的串，回喂一遍必然再拒一次。
+    """
+    if explicit and explicit.strip():
+        return explicit.strip()
+    stem = Path(filename or "").stem.strip()
+    if not stem:
+        return "file"
+    # `\\` 与 `/` 都可能出现在 multipart 的原始文件名里；控制字符已在上游被拒
+    stem = stem.replace("\\", "/").split("/")[-1]
+    out = re.sub(r"[^A-Za-z0-9_\u4e00-\u9fa5-]+", "_", stem).strip("_")
+    return out or "file"
+
+
+async def _limits(session: AsyncSession) -> tuple[int, int, int]:
+    """读三项闸门（管理员可配）。读不到就回默认，绝不因配置问题炸上传。"""
+    quota = await get_int_setting(session, "asset_quota_mb", DEFAULT_QUOTA_MB)
+    max_file = await get_int_setting(session, "asset_max_file_mb", DEFAULT_MAX_FILE_MB)
+    batch = await get_int_setting(session, "asset_batch_files", DEFAULT_BATCH_FILES)
+    return quota, max_file, batch
+
+
+async def _get_or_404(session: AsyncSession, project_id: int, asset_id: int) -> Asset:
+    row = (await session.execute(
+        select(Asset).where(Asset.id == asset_id,
+                            Asset.project_id == project_id))).scalar_one_or_none()
+    if row is None:
+        # 跨项目与不存在返回同一句，不区分（规格 §9）—— 区分开就是存在性探测接口
+        raise AppError(ErrorCode.NOT_FOUND, "资源不存在")
+    return row
+
+
+# ---------------------------------------------------------------------------
+# 列表
+# ---------------------------------------------------------------------------
+
+
+@router.get("/projects/{project_id}/assets", response_model=AssetList)
+async def list_assets(
+    project: ProjectDep,
+    session: SessionDep,
+    page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
+    keyword: str | None = Query(None, description="按资源名模糊搜索"),
+):
+    """列表：默认 20 条/页。缩略图不生成，字节走预览端点（规格 §3.1）。
+
+    `page` 用 ge=1 而不是 `max(page-1, 0)`：后者让 page=0 / page=-999 静默
+    返回第一页，是「答非所问」而不是报错。上界 `le=MAX_PAGE` 与下面
+    `page_offset()` 的夹逼是**两道互不依赖的防线**，理由见
+    `app/utils/pagination.py` 的模块 docstring（越界 offset 是 1064 语法错 →
+    未捕获 → 500，而触发它只需要一个 query 参数）。
+    """
+    where = [Asset.project_id == project.id]
+    if keyword and keyword.strip():
+        where.append(Asset.name.like(_like_pattern(keyword), escape=_LIKE_ESCAPE))
+    total = int((await session.execute(
+        select(func.count()).select_from(Asset).where(*where))).scalar() or 0)
+    rows = (await session.execute(
+        select(Asset).where(*where)
+        .order_by(Asset.created_at.desc(), Asset.id.desc())
+        .offset(page_offset(page, _PAGE_SIZE)).limit(_PAGE_SIZE)
+    )).scalars().all()
+    quota_mb, _, _ = await _limits(session)
+    # 引用数按**当前页**的 id 批量查（一次查询，不是 per-id N+1）：
+    # 传全项目 id 会把 OR 条件撑到几百个 JSON_CONTAINS，白扫一遍全表。
+    counts = await ref_counts(session, project.id, [r.id for r in rows])
+    return AssetList(
+        items=[
+            AssetListItem(
+                **AssetRead.model_validate(r, from_attributes=True).model_dump(),
+                ref_count=counts.get(r.id, 0),
+            )
+            for r in rows
+        ],
+        total=total,
+        used_bytes=await project_quota_bytes(session, project.id),
+        quota_bytes=quota_mb * 1024 * 1024,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 上传（multipart）
+# ---------------------------------------------------------------------------
+
+
+@router.post("/projects/{project_id}/assets", status_code=201)
+async def upload_assets(
+    project: ProjectWriteDep,
+    session: SessionDep,                       # 无默认值，必须排在有默认值之前
+    user: UserDep,
+    files: list[UploadFile] = File(...),
+    name: str | None = Form(None),   # 显式资源名；缺省用归一化 stem
+) -> list[AssetRead]:
+    """批量上传。**校验顺序即纵深防御顺序，不得调换。**
+
+    实际顺序：文件名净化 → 大小 → 类型嗅探 → 配额。净化排第一不是因为它最重要，
+    而是因为它最便宜（纯正则）、且**先做才能让后面两条的报错文案带上净化后的
+    文件名**（规格 §9 的 `{name} 为 11.2MB，超过单文件上限 10MB` 要的就是用户
+    真正会上传的那个名字）。三步里任何一步失败都在 try 内转 AppError。
+    """
+    quota_mb, max_file_mb, max_files = await _limits(session)
+    try:
+        check_batch_size(len(files), max_files)
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+
+    # 先全部读进内存做校验，**全部通过再落库**：避免半个批次入库后失败，
+    # 留下「用户没打算存的东西」。
+    #
+    # ⚠️ 净化与校验**全部必须在 try 内**：本模块抛的是 ValueError，而全仓只注册了
+    #   AppError（app/errors.py:67），ValueError 逃出去就是未捕获异常 = 500
+    #   （撞规格 §9 的 500 禁令）。
+    #
+    # ⚠️ 局部变量**不能叫 name**：它会遮蔽同名 Form 字段，导致显式资源名在第一轮
+    #   就被净化后的文件名覆盖 —— 客户端指定的资源名被静默忽略。
+    #
+    # ⚠️ size 闸门**先按 f.size 判、读进内存后再按实际长度判一次**。
+    # UploadFile 有解析期就知道的 .size，在 `await f.read()` 之前就能拒：
+    # 不这么做的话，「单请求 50 个文件 × 11MB」= 550MB 原始字节全部读进
+    # 进程内存才轮到 check_single_file_limit 说话（base64 再膨胀到 ~733MB）。
+    # 读后复判不是冗余：.size 是解析器的账，理论上可与实际字节数不符，
+    # 而 size_bytes / 配额 / base64 三处都按**实际长度**记账。取严的一边。
+    pending: list[tuple[str, str, str, int, str, int | None, int | None]] = []
+    incoming = 0
+    seen_names: dict[str, str] = {}   # 归一化后的资源名 -> 第一个占用它的文件名
+    for f in files:
+        try:
+            safe_filename = sanitize_filename(f.filename)
+            # 读之前先按 .size 拒（M5）：见下方注释。size 为 None 时跳过，
+            # 由读之后的实际长度兜底。
+            too_big = _size_reject_message(safe_filename, f.size, max_file_mb)
+            if too_big:
+                raise ValueError(too_big)
+            raw = await f.read()
+            check_single_file_limit(safe_filename, len(raw), max_file_mb)
+            b64 = encode_asset(raw)               # 内含脚本类拒绝
+            mime, dims = describe_upload(raw)
+            asset_name = sanitize_asset_name(
+                asset_name_from(f.filename, name)
+            )
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        # 批内撞名单独判：它与「跨请求的真重复」是两回事，必须给不同文案。
+        # `logo.png` 与 `logo.jpg` 归一化后都是 `logo` —— 拖两个同名不同扩展名的
+        # 文件进上传框是日常操作，让它整批 409「资源名已存在」既是误导（库里
+        # 之前什么都没有）又是死路（multipart 端点没有改名入口）。
+        if asset_name in seen_names:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"{safe_filename} 与 {seen_names[asset_name]} 归一化后得到同一个"
+                f"资源名「{asset_name}」，请一次只上传其中一个，或用 name 字段指定不同名字",
+            )
+        seen_names[asset_name] = safe_filename
+        incoming += len(raw)
+        pending.append(
+            (asset_name, safe_filename, mime, len(raw), b64, *(dims or (None, None)))
+        )
+
+    try:
+        # ⚠️ **必须 await**：check_quota 是 async。漏掉 await 时它返回一个从未被
+        # await 的协程对象，**配额闸门静默失效**（只留一条 RuntimeWarning），
+        # 上传量再大都拦不住 —— 而这不是能靠测试红出来的类型错，最容易蒙混过关。
+        await check_quota(session, project.id, incoming, quota_mb)
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+
+    created: list[Asset] = []
+    for asset_name, filename, mime, size, b64, w, h in pending:
+        row = Asset(
+            project_id=project.id, kind="upload", name=asset_name, mime=mime,
+            filename=filename, size_bytes=size, content_b64=b64,
+            # 判「是不是位图」用白名单（`is_bitmap_mime`）而不是
+            # `mime.startswith("image/")`：后者是**前缀**判定，把
+            # `image/svg+xml` 划进「可内联渲染」那一侧，而 nosniff 不阻止
+            # 浏览器执行 SVG 里的 `<script>`。这里 mime 来自 `sniff_mime`，
+            # 其 image/* 产出要么在白名单里、要么 svg 被 denylist 拒收，
+            # 所以**合法上传的行为逐字不变**（svg 存不进来，tiff 之类嗅探
+            # 不到也进不来）。判据与预览端点、PUT 守卫、mock 端点共用一份。
+            delivery="inline" if is_bitmap_mime(mime) else "attachment",
+            width=w, height=h, created_by=user.id,
+        )
+        session.add(row)
+        created.append(row)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        # 只说「资源名已存在」，不把 DB 原文（含表名/列名/索引名）倾倒给用户
+        # （规格 §9 的 vendor-neutral）。`from None` 顺手掐掉 __cause__，
+        # 免得 traceback 里还挂着一条带表名的 IntegrityError。
+        raise AppError(ErrorCode.CONFLICT, "资源名已存在，请换一个名字") from None
+    return [AssetRead.model_validate(r, from_attributes=True) for r in created]
+
+
+# ---------------------------------------------------------------------------
+# URL 型（只存地址不代抓）
+# ---------------------------------------------------------------------------
+
+
+@router.post("/projects/{project_id}/assets/url", status_code=201)
+async def create_url_asset(
+    project: ProjectWriteDep,
+    body: AssetUrlCreate,
+    session: SessionDep,
+    user: UserDep,
+) -> AssetRead:
+    """URL 型：只存地址。scheme 只允许 http/https（拒 file/javascript/data/gopher）。
+
+    **不代抓** ⇒ 没有 SSRF 面 ⇒ 私网/环回地址允许存（规格 §10.1-8）。也正因如此
+    本端点不做任何出站探测，URL 会在 B3 被**原样**搬进 302 的 `Location` 头，
+    所以凡是搬不进 HTTP 头的东西必须在这里挡掉：
+    - CRLF / 空白：`_URL_RE` 用 `\\Z` 而非 `$`（`$` 会在末尾换行前匹配）
+    - 非 ASCII：见下面的 `_ascii_url`
+
+    ⚠️ 「不代抓」不等于「无风险」：规格把 URL 型定位成「平台域名能当钓鱼跳板」，
+    其风险边界**正是「只有项目成员能创建这种资源」**。所以 `created_by` 必须记
+    （M3：这里原先漏了，审计线索恰好断在这一类资源上）。
+    """
+    url = body.url.strip()
+    if not _URL_RE.match(url):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "网址需以 http:// 或 https:// 开头，且不能含空格或换行"
+            "（不接受 file/javascript/data 等协议）",
+        )
+    url = _ascii_url(url)
+    try:
+        name = sanitize_asset_name(body.name)
+    except ValueError as e:
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+    row = Asset(
+        project_id=project.id, kind="url", name=name,
+        # URL 型不存字节，mime 没有嗅探依据。**固定给 octet-stream**：绝不按
+        # 扩展名猜 `image/png` —— 那等于对着 URL 尾缀做类型判断，B3 的 302
+        # 之后由真正的目标站决定类型，这里猜错就是错的信息。
+        mime="application/octet-stream",
+        # filename 列宽 255（String(255)），url 列宽 2048：截断必须发生在入库前，
+        # 否则长 URL 会撞 DataError → 500（MySQL 严格模式）。
+        filename=url[:255],
+        size_bytes=0, url=url, delivery="inline",
+        # 见 docstring：URL 型是钓鱼跳板面，创建者就是这条防线本身
+        created_by=user.id,
+    )
+    session.add(row)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise AppError(ErrorCode.CONFLICT, "资源名已存在，请换一个名字") from None
+    return AssetRead.model_validate(row, from_attributes=True)
+
+
+# ---------------------------------------------------------------------------
+# 改名 / 改展示方式
+# ---------------------------------------------------------------------------
+
+
+@router.put("/projects/{project_id}/assets/{asset_id}")
+async def update_asset(
+    project: ProjectWriteDep,
+    asset_id: int,
+    body: AssetUpdate,
+    session: SessionDep,
+) -> AssetRead:
+    row = await _get_or_404(session, project.id, asset_id)
+    if body.name is not None:
+        try:
+            row.name = sanitize_asset_name(body.name)
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+    if body.delivery is not None:
+        if body.delivery not in _DELIVERIES:
+            # 不给 pydantic 枚举的理由：枚举吐的是英文 "Input should be
+            # 'inline' or 'attachment'"，违反规格 §9 的 vendor-neutral
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "展示方式只能是「直接显示」或「下载」",
+            )
+        # mime 配对守卫：**非位图不允许 inline**。否则非位图可以从「强制下载」
+        # 退化成 inline，而 mock 端点是免认证公开的；且嗅探只读前 256 字节，
+        # 脚本类可能已被判成 text/plain。留个口子就等于把防线开在响应侧。
+        #
+        # URL 型豁免：它不存字节，`/raw` 只回一个 JSON 指针，delivery 在
+        # 「服务端回字节」的路径上根本没人读 —— 守卫的前提对它不成立，
+        # 硬拦只会让用户在资源库页改不动一个纯外链资源的开关。
+        #
+        # **不变式（与 mock 端点同一条）：不允许「看不懂的 kind 参与语义决策」。**
+        # 这里问的是「**谁豁免**」—— 只有 url 型豁免（上面已说明理由），答不上
+        # 来的 kind 不豁免 → 谓词落在否定的右侧（`!= "url"`）。
+        # mock 端点问的是「**这是**谁」，答不上来就不发 → 白名单（`== "upload"`）。
+        # 两侧的枚举位置**由问题形态导出，不是风格**；两处都对，改任何一处都要
+        # 重新推导而不是照抄另一处 —— 照抄会让这处真的 fail-open。
+        if (body.delivery == "inline"
+                and row.kind != "url"
+                and not is_bitmap_mime(_safe_mime(row.mime))):
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"非图片资源（{row.mime}）只能用下载方式展示",
+            )
+        row.delivery = body.delivery
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise AppError(ErrorCode.CONFLICT, "资源名已存在，请换一个名字") from None
+    return AssetRead.model_validate(row, from_attributes=True)
+
+
+# ---------------------------------------------------------------------------
+# 删除
+# ---------------------------------------------------------------------------
+
+
+@router.delete("/projects/{project_id}/assets/{asset_id}", status_code=204)
+async def delete_asset(
+    project: ProjectWriteDep,
+    asset_id: int,
+    session: SessionDep,
+):
+    """被响应引用时 → 400 且逐个点名（规格 §2-D10/D12、§9）。
+
+    **口径（重要，别按「硬保证」去宣传）**：一致性由**写路径**维护 ——
+    每次给 `response_body` 赋值都会重推 `asset_refs`（见
+    `services/asset_refs.py`），迁移 0042 的 backfill 保证存量行一开始
+    就一致。所以对本仓代码写出来的数据，删除判定是完整的。但它**不是**
+    无条件保证：绕过 ORM 的写库（core bulk UPDATE / `bulk_update_mappings` /
+    裸 SQL `text()`）不触发事件，会让派生列失准。用
+    `services.asset_refs.find_unreconciled_examples()` 自检。
+
+    放行的后果不是「多一个孤儿资源」，而是那个模板的运行时响应直接坏掉，
+    而用户从「删了个资源」到「某个接口返回坏图」之间没有任何线索可循。
+    这也是为什么上面那几条绕过路径值得查而不是放着。
+
+    判定读 `api_examples.asset_refs` 这个派生列（小 JSON 列 +
+    JSON_CONTAINS），**不扫 response_body**：后者是 MEDIUMTEXT，每行可达
+    16MB，几百行就是 GB 级扫描。
+
+    点名到「接口路径 · 响应名」粒度（截断到 60 字符，见 `_truncate_label`），
+    用户照着就能找到要改的地方。别的项目的模板即使引用了这个 id 也不拦
+    （资源是项目级的），且绝不在文案里出现别的项目的路径/名字 —— 那等于
+    开了跨项目存在性探测口。
+    """
+    row = await _get_or_404(session, project.id, asset_id)
+    hits = await referencing_examples(session, project.id, asset_id)
+    if hits:
+        listed = "、".join(
+            f"{_truncate_label(h['api_path'])} · {_truncate_label(h['name'])}"
+            for h in hits[:_NAME_LIMIT]
+        )
+        if len(hits) > _NAME_LIMIT:
+            listed += f" 等 {len(hits)} 处"
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"该资源正被响应引用：{listed}。"
+            f"请先改掉这些响应里的 asset:{asset_id}，或改成别的文本，再删本资源。",
+        )
+    await session.delete(row)
+    await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# 预览 / 下载
+# ---------------------------------------------------------------------------
+
+
+@router.get("/projects/{project_id}/assets/{asset_id}/raw")
+async def raw_asset(
+    project: ProjectDep,
+    asset_id: int,
+    session: SessionDep,
+):
+    """资源预览：图片/文件字节。需成员权限（与免认证的 mock 端点不同）。"""
+    row = await _get_or_404(session, project.id, asset_id)
+    if row.kind == "url":
+        # 不代抓：只回一个 JSON 指针告诉前端「这是外链」，不碰那个 URL。
+        # 空地址在 _url_pointer 里判为损坏数据（与 mock 端点一致，见其 docstring）
+        return _url_pointer(row)
+    # ⚠️ **同一份损坏数据不允许在一个端点是 200、在另一个是错误。**
+    # 第三种 kind（既不是 url 也不是 upload）原来落进下面的字节分支，而
+    # `content_b64` 是 NULL 时 `decode_asset("")` 给 `b""` → 资源库 UI 拿到
+    # **200 + 0 字节附件**，只能显示一个坏预览，**没有任何信号让用户重传**；
+    # 同一行在 mock 端点却是「受控 500 +『资源数据已损坏…』」。
+    # 这里复用下面那个 `except ValueError → AppError` 脚手架（同一份坏数据
+    # 同一类 400），**不是**为了与 mock.py 对称。
+    if row.kind != "upload":
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "资源数据已损坏，无法预览，请重新上传"
+        )
+    # ⚠️ **decode_asset 的 ValueError 必须接住**。库里的 content_b64 只有两个来源：
+    # 本模块上传时 encode_asset 的产物（必然合法），以及手工改库的脏数据。脏数据
+    # 一旦走到这里，ValueError 逃出去就是未捕获异常 = 500，撞规格 §9 的 500 禁令。
+    # 回 400 而不是 500：字节取不出来是**这行数据坏了**，不是服务炸了。
+    try:
+        data = decode_asset(row.content_b64 or "")
+    except ValueError as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "资源内容已损坏，无法预览，请重新上传"
+        ) from e
+    # mime / filename 同样来自库，可能是被手工改坏的脏值。两者都要直接进响应头，
+    # 所以出库再净化一次（第二道防线，第一道是入库时的嗅探 + sanitize_filename）。
+    #
+    # 这里先调一次 content_disposition 只为「让它抛」：filename 含控制字符时它抛
+    # ValueError，而全仓只注册 AppError —— 不接住就是 500。即便本行最终走 inline
+    # 分支不发这个头，也照样先验一遍：filename 是脏的就该在预览处说清，
+    # 而不是让下一次有人改成交付 attachment 时才炸成 500。
+    try:
+        mime = _safe_mime(row.mime)
+        content_disposition(row.filename, "attachment")
+    except ValueError as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "资源元数据已损坏，无法预览，请重新上传"
+        ) from e
+    headers = {
+        "Content-Type": mime,
+        "X-Content-Type-Options": "nosniff",
+    }
+    # ⚠️ 安全不变量，别删：`not is_bitmap_mime(mime)` 这一半承载 XSS 防线。
+    # 两层理由，缺一层都不够：
+    # 1) 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成
+    #    text/plain 而不进脚本类 denylist（已接受的边界）。正因如此，**任何
+    #    非位图资源都必须强制 attachment**：即便 mime 判错，浏览器也只会下载
+    #    而不会执行。
+    # 2) 判据是**白名单**（`asset_sniff.IMAGE_MIME_WHITELIST`）而不是
+    #    `mime.startswith("image/")`。前缀判定会把 `image/svg+xml` 划进
+    #    「可内联渲染」那一侧，而 nosniff 只禁止「纠正 CT」、**不禁止**浏览器
+    #    按 CT 去执行 SVG 里的 `<script>` —— 落在平台域名上就是存储型 XSS。
+    #    合法存量行两种写法**完全等价**（mime 只能来自 sniff_mime，其 image/*
+    #    产出要么在白名单里、要么 svg 被 denylist 拒收），变的只是脏行的下场。
+    # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
+    #
+    # 判的是**净化后的** mime 而不是 row.mime：两者不一致时（脏值被降级成
+    # octet-stream），响应头里的 CT 与这个判定必须是同一个来源，否则会出现
+    # 「CT 说 image/png、判定说不是位图」或反过来的错配。
+    #
+    # delivery 传**字面量 "attachment"**，不透传 row.delivery：本端点要求成员权限，
+    # 而 B3 的 mock 端点是**免认证公开**的。让这个唯一出口的入参在这里恒为最保守值，
+    # 公开端点那边只需要复用同一个函数、抄不错。
+    if row.delivery == "attachment" or not is_bitmap_mime(mime):
+        headers["Content-Disposition"] = content_disposition(row.filename, "attachment")
+    return FastAPIResponse(content=data, headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# 响应模板预览（规格 §7）—— 编辑器与调用日志共用这一条
+# ---------------------------------------------------------------------------
+
+
+@router.get("/projects/{project_id}/examples/{example_id}/image")
+async def example_image(
+    project: ProjectDep,
+    example_id: int,
+    session: SessionDep,
+):
+    """从 example **当前**的 response_body 现取现解码。三个消费方：编辑器预览卡、
+    资源选择器插入后的即时核对、调用日志的「查看图片」。
+
+    ## 为什么这条端点必须能解 `asset:<id>`
+
+    调用日志里存的不是响应正文，而是 `CT · 字节数 · sha256 前 8 位`（B3 刻意不存
+    base64 全文，否则免认证端点会把日志表灌爆）。日志详情手上只有 example_id ——
+    **没有 body 可解**。所以只认 image 格式的实现会让「查看图片」对资源格式的
+    响应完全失灵，而资源格式恰恰是「有图可看」的那一类。
+
+    ## ⚠️ 三条口径都不是本文件定的，改这里之前先读被判据的那一份
+
+    | 判据 | 唯一真源 |
+    |---|---|
+    | body 解析（data URI / 裸 base64 / `asset:<id>`） | `services/asset_response` |
+    | 附件头（头名见下方代码） | `services/asset_store.content_disposition()` |
+    | 位图白名单（非前缀判定） | `services/asset_store.is_bitmap_mime` |
+    | 库里的 mime 能否进响应头 | `services/asset_store.safe_asset_mime` |
+
+    （表格里刻意不写那个头名：`tests/test_assets_api.py` 的
+    `test_router_never_builds_content_disposition_by_hand` 把「提到头名的行
+    必须同时出现唯一出口」当守卫，它跳过 `#` 注释行但**不跳过 docstring 行** ——
+    在表格里点名头名会被判成手写头。写「头名见下方代码」不是绕过守卫，
+    守卫要拦的是**赋值语句**，不是散文。）
+
+    规格 §6 明令「运行时与预览端点共用同一份解析」。本文件是**第三个**消费方
+    （第一个是 `mock.py` 的运行时，第二个是 `/raw`），**不许**在这里写第四份
+    解析：分叉的代价是「同一个 body 在一个端点 200、在另一个报错」。
+
+    ## ⚠️ 同一份损坏数据不允许在一个端点是 200、在另一个是错误
+
+    **五类**脏数据在本端点必须是 400，与 `/raw` 逐条对齐：第三种 kind、坏 base64、
+    脏 mime、脏 filename、**空地址的 url 型资源**。前端预览卡把 400 的文案原样
+    显示给用户（那是让他重传资源的唯一线索），而 200 + 坏预览只会让人以为图裂了。
+    五类里最后一类是本任务补上的（见 `_url_pointer` 的 docstring）：此前 `/raw`
+    与本端点都把 `{"kind":"url","url":null}` 当正常指针发出去，而 mock 端点对
+    同一行是受控 500 —— 三处里两处 200、一处报错。
+
+    ## 不渲染模板（与运行时的一处**已知**差异，别当成 bug 修掉）
+
+    运行时下发的是 `body_out`（渲染 `${…}` 之后），本端点读的是**库里那一行**。
+    所以一个含插值的 image 模板在运行时会出图、在本端点会 400（base64 解不开）。
+    这是「预览读的是已保存版本」这条契约的推论：编辑器那张卡本来就是给「保存后
+    看一眼」用的，未保存的草稿由 UI 置灰。强行渲染会让本端点多一份模板引擎的
+    依赖，而它的唯一用途（核对一张图）不需要那个能力。
+    """
+    # ⚠️ 单条 join 查询，而不是「先查 example 再查 api」：后者要把
+    # 「example 不存在」与「example 存在但 api 指向别的项目」写成两条
+    # 分支，而它们必须返回**同一句 404** —— 分开写迟早漏一处，那一处就是
+    # 一个跨项目存在性探测口。join + where 把两种情况在 SQL 里就合成一种。
+    row = (await session.execute(
+        select(ApiExample, Api)
+        .join(Api, Api.id == ApiExample.api_id)
+        .where(ApiExample.id == example_id, Api.project_id == project.id)
+    )).first()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "响应不存在")
+    ex = row[0]
+
+    fmt = (ex.response_format or "").lower()
+    if fmt == "image":
+        try:
+            ir = parse_image_body(ex.response_body)
+        except ValueError as e:
+            # 解析层的失败全是 ValueError，而全仓只注册 AppError
+            # （app/errors.py:63）—— 逃出去就是未捕获异常 = 500，撞规格 §9
+            # 的 500 禁令。文案是 asset_response 的规格 §9 逐字值。
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        # ⚠️ **这里刻意不发 Content-Disposition**，与 `/raw` 的 upload 分支不同 ——
+        # 那不是漏写，是形态差异：`parse_image_body` 的出口 `sniff_image_mime`
+        # 对不在 `IMAGE_MIME_WHITELIST` 里的 mime 直接抛错，所以 `ir.mime`
+        # **恒为白名单内的位图**（svg / html 走不到这里）。也就是说这里
+        # 「非位图强制 attachment」那一支**不可达**，写出来就是一条无人能测的
+        # 防御分支（本项目这几轮一直在清理这种东西）。
+        # 要改判据就改 `sniff_image_mime`，那三个消费方会一起变 —— 这正是
+        # 「判据只有一份」要买到的东西。
+        return FastAPIResponse(
+            content=ir.data,
+            # CT 只用嗅探结果（data URI 自己声明的 mime 已被交叉校验掉，
+            # 不一致只记日志不采用）：nosniff 会禁止浏览器纠正 CT，
+            # 声明与字节不符时浏览器直接不渲染，见 asset_response 模块 docstring。
+            headers={
+                "Content-Type": ir.mime,
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    if fmt == "asset":
+        try:
+            ref = parse_redirect_body(ex.response_body)
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+        asset = (await session.execute(
+            select(Asset).where(Asset.id == ref.asset_id,
+                                Asset.project_id == project.id)
+        )).scalar_one_or_none()
+        # 跨项目与「不存在」返回**同一句**，不区分（与 mock.py 逐字一致）
+        if asset is None:
+            raise AppError(
+                ErrorCode.NOT_FOUND,
+                f"引用的资源 #{ref.asset_id} 不存在或已被删除",
+            )
+        if asset.kind == "url":
+            # ⚠️ **只回一个 JSON 指针，绝不代抓**：服务端永不请求那个 URL。
+            # 有 fetch 就是 SSRF 原语（哪怕出网前校验过 scheme 也一样）。
+            # 形态与 `/raw` **调用同一个函数**（`_url_pointer`）—— 前端因此
+            # 只需要一套「字节 or 外链」的判读逻辑（`utils/assetLibrary.ts`
+            # 的 readExampleImagePayload），后端也只有一处「空地址算不算坏」的判据。
+            return _url_pointer(asset)
+        # ⚠️ 不变式：**不允许「看不懂的 kind 参与语义决策」**（枚举位置由问题形态
+        # 导出，不是风格）：这里问「**这是**谁」，答不上来就不发字节 → 白名单式
+        # `!= "upload"` 的反面。`/raw` 问「**谁豁免**」才写成 `!= "url"`。
+        # 照抄另一处会让这里真的 fail-open：第三种 kind 会掉进字节分支，
+        # 而 content_b64 为 NULL 时 `decode_asset("")` 给 **200 + 0 字节**，
+        # 前端预览卡拿到的是一张坏图、没有任何信号让用户重传。
+        if asset.kind != "upload":
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "资源数据已损坏，无法预览，请重新上传"
+            )
+        try:
+            data = decode_asset(asset.content_b64 or "")
+        except ValueError as e:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "资源内容已损坏，无法预览，请重新上传"
+            ) from e
+        # mime / filename 同样来自库、同样要直接进响应头，出库再净化一次。
+        # 先调一次 content_disposition 只为「让它抛」：filename 含控制字符时
+        # 它抛 ValueError，不接住就是 500 逃逸；即便本行最终走 inline 分支
+        # 不发这个头，也照样先验一遍（与 `/raw` 同理由）。
+        try:
+            mime = _safe_mime(asset.mime)
+            content_disposition(asset.filename, "attachment")
+        except ValueError as e:
+            raise AppError(
+                ErrorCode.BAD_REQUEST, "资源元数据已损坏，无法预览，请重新上传"
+            ) from e
+        headers = {
+            "Content-Type": mime,
+            "X-Content-Type-Options": "nosniff",
+        }
+        # ⚠️ 承重安全分支，别删 `or not is_bitmap_mime(mime)` 那一半，也别把它
+        # 改回 `mime.startswith("image/")`：前缀判定会把 `image/svg+xml` 划进
+        # 「可内联渲染」那一侧，而 nosniff 只禁止「纠正 CT」、**不禁止**浏览器按
+        # CT 执行 SVG 里的 `<script>`。另一半理由：嗅探只读文件前 256 字节，
+        # 空白填充的 `<script>` 会被判成 text/plain 而不进脚本类 denylist，
+        # 所以任何非位图都必须强制下载 —— 即便 mime 判错，浏览器也只会下载。
+        # 判的是**净化后的** mime，与上面响应头里的 CT 同一个来源。
+        # delivery 传**字面量 "attachment"**，不透传 asset.delivery：本端点要成员
+        # 权限，而 mock 端点免认证公开，让唯一出口的入参恒为最保守值。
+        if asset.delivery == "attachment" or not is_bitmap_mime(mime):
+            headers["Content-Disposition"] = content_disposition(
+                asset.filename, "attachment")
+        return FastAPIResponse(content=data, headers=headers)
+
+    raise AppError(ErrorCode.BAD_REQUEST, "该响应不是图片格式")

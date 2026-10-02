@@ -29,6 +29,7 @@ from app.reserved_paths import ALL_RESERVED_SEGMENTS, first_segment
 from app.routers import (
     ai_assist,
     ai_providers,
+    assets,
     datasource_presets,
     apis,
     audit,
@@ -252,6 +253,7 @@ def create_app() -> FastAPI:
     app.include_router(ai_providers.router, prefix="/api/v1")
     app.include_router(datasource_presets.router, prefix="/api/v1")
     app.include_router(audit.router, prefix="/api/v1")
+    app.include_router(assets.router, prefix="/api/v1")
 
     # 静态资源（/assets、favicon）必须在 mock 引擎根捕获路由之前注册，
     # 否则 /assets/* 会被 /{project_code}/{sub_path:path} 抢先匹配而 404

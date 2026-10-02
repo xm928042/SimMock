@@ -1,0 +1,1626 @@
+"""资源库 CRUD 路由（规格 §7）。
+
+**本文件不新造一套鉴权**：`_bearer` / `_seed` / `_client` 三个 helper 与
+`tests/test_bank.py` 同名同形态，照抄那边的写法。全局 conftest 只有
+`_init_db`(autouse) 与 `session`，其余一律模块级 —— 与 test_bank.py 一致。
+
+**跨项目隔离用例需要的第二个项目是本文件自建的 `other_project`**，
+刻意不放进 conftest：全局 fixture 只服务「全仓都要」的东西。
+
+三处安全不变量在本文件有对应的静态/动态断言，改动时不要删：
+1. URL 型只存地址不代抓（`test_router_module_never_imports_a_fetch_primitive`）
+2. 跨项目一律 404 且文案与「不存在」逐字相同
+3. `content_b64` 永不出现在任何响应体
+"""
+
+from __future__ import annotations
+
+import io
+import inspect
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
+
+from app.main import app
+from app.models.project import Project
+from app.models.system_setting import SystemSetting
+from app.models.user import User
+from app.security import create_access_token, hash_password
+from app.services.asset_store import content_disposition
+
+# ⚠️ hex 字面量必须是**偶数**个字符（每 2 个 = 1 字节）。此处 21 字节 = 42 字符。
+PNG = (b"\x89PNG\r\n\x1a\n"
+       + bytes.fromhex("0000000D4948445200000003000000020806000000")
+       + b"00000000" + b"IEND\xaeB`\x82")
+# 非位图资源（PDF），用来验「非图片一律强制下载」
+PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+
+_ASSETS_URL = "/api/v1/projects/{pid}/assets"
+
+# 手搓 multipart 的边界：httpx 的 files= 会把 filename 里的 CR/LF 编码掉，
+# 带裸 CRLF 的用例必须自己拼 body，否则测的是编码器而不是被测代码。
+_BOUNDARY = "----assetsapiboundary1234"
+
+
+def _raw_multipart(parts) -> bytes:
+    """parts: [(field, filename, content, content_type)]，filename 原样写入。"""
+    out = bytearray()
+    for field, filename, content, ctype in parts:
+        out += f"--{_BOUNDARY}\r\n".encode()
+        out += (f'Content-Disposition: form-data; name="{field}"; '
+                f'filename="{filename}"\r\n').encode()
+        out += f"Content-Type: {ctype}\r\n\r\n".encode()
+        out += content + b"\r\n"
+    out += f"--{_BOUNDARY}--\r\n".encode()
+    return bytes(out)
+
+
+# ---------------------------------------------------------------------------
+# helper（与 tests/test_bank.py 同形态）
+# ---------------------------------------------------------------------------
+
+
+def _bearer(username: str) -> dict:
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+async def _user(session) -> User:
+    """种子用户 alice。幂等：同一个测试里可能要建两个项目，
+    而 username 有唯一约束，第二次建会 IntegrityError。"""
+    u = (
+        await session.execute(select(User).where(User.username == "alice"))
+    ).scalar_one_or_none()
+    if u is None:
+        u = User(username="alice", password_hash=hash_password("p"), is_admin=True)
+        session.add(u)
+        await session.commit()
+        await session.refresh(u)
+    return u
+
+
+async def _project(session, code: str) -> Project:
+    u = await _user(session)
+    p = Project(code=code, name=code, owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    return p
+
+
+async def _seed(session, project_code: str = "assetdemo"):
+    """与 test_bank.py 的 _seed 同签名同返回：(user, project)。"""
+    return await _user(session), await _project(session, project_code)
+
+
+def _client():
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+async def _upload(c: AsyncClient, pid: int, filename: str, raw: bytes,
+                  name: str | None = None):
+    """上传单个文件；name 给了就作为同名 form 字段显式指定资源名。"""
+    data = {"name": name} if name else None
+    return await c.post(
+        _ASSETS_URL.format(pid=pid),
+        headers=_bearer("alice"),
+        data=data,
+        files={"files": (filename, io.BytesIO(raw), "image/png")},
+    )
+
+
+@pytest_asyncio.fixture
+async def other_project(session) -> Project:
+    """**本文件自建**的第二个项目（不同 project_code，同 owner）。
+    跨项目隔离用例需要它；不放 conftest —— 全局 fixture 只服务全仓共用的东西。"""
+    return await _project(session, "assetother")
+
+
+# ---------------------------------------------------------------------------
+# 上传（multipart）
+# ---------------------------------------------------------------------------
+
+
+async def test_create_asset_upload(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await _upload(c, p.id, "a.png", PNG)
+    assert r.status_code == 201, r.text
+    # 路由返回**数组**（一次可传多个文件），不是单个对象
+    data = r.json()
+    assert isinstance(data, list) and len(data) == 1
+    data = data[0]
+    assert data["kind"] == "upload"
+    assert data["mime"] == "image/png"
+    assert data["filename"] == "a.png"
+    assert data["size_bytes"] == len(PNG)
+    # PNG 宽高解析出来了（3×2），前端排版靠它，不解析就会退化成 1×1 方块
+    assert (data["width"], data["height"]) == (3, 2)
+    assert data["name"]
+    # 位图默认 inline（可直接 <img src>）
+    assert data["delivery"] == "inline"
+
+
+async def test_create_asset_scr_disguised_as_png(session):
+    """扩展名说 png，magic 说 html —— 必须 400（规格 §5-2/§10.1-6）。"""
+    _, p = await _seed(session)
+    html = b"<!DOCTYPE html><script>alert(1)</script>"
+    async with _client() as c:
+        r = await _upload(c, p.id, "a.png", html)
+    assert r.status_code == 400, r.text
+    # 错误体是全仓统一的 {"error", "message"}，没有 FastAPI 的 "detail"
+    assert "安全" in r.json()["message"]
+
+
+async def test_create_asset_svg_disguised_as_png(session):
+    """SVG 是脚本类，且是 asset_sniff 里最容易漏判的一个分支。"""
+    _, p = await _seed(session)
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+    async with _client() as c:
+        r = await _upload(c, p.id, "logo.png", svg)
+    assert r.status_code == 400, r.text
+    assert "安全" in r.json()["message"]
+
+
+async def test_upload_crlf_filename_cannot_inject_a_response_header(session):
+    """规格 §10.1-7：filename 里的 CRLF 不得变成响应头注入。
+
+    **断言的是「注入不发生」而不是「返回 400」** —— 这两者不是一回事：
+    实测 CRLF 根本活不到我们的代码。Starlette 的 multipart 解析器按 CRLF 切
+    头部行，`filename="a\r\nX-Injected: 1.png"` 到我们手里时已经被截成
+    `a`（前面还粘了个引号，被 sanitize_filename 的引号剥离吃掉）。
+    所以本层拿到的是 201 + 干净 filename。
+
+    这是**两层防御都成立**的证据：第一层是解析器截断，第二层是
+    sanitize_filename 拒控制字符（那层防的是别的调用方，非 multipart 路径）。
+    写死 `assert 400` 会让后人以为解析器没截断、把防线误认成只有一层。
+    """
+    _, p = await _seed(session)
+    body = _raw_multipart([("files", "a\r\nX-Injected: 1.png", PNG, "image/png")])
+    async with _client() as c:
+        r = await c.post(
+            _ASSETS_URL.format(pid=p.id),
+            headers={**_bearer("alice"),
+                     "Content-Type": f"multipart/form-data; boundary={_BOUNDARY}"},
+            content=body,
+        )
+    # 注入字段绝不能出现在响应头或响应体里（这才是本用例真正要守的东西）
+    assert "x-injected" not in {k.lower() for k in r.headers}
+    assert "X-Injected" not in r.text
+    # 落库的 filename 不含任何控制字符
+    assert r.status_code == 201, r.text
+    assert "\r" not in r.json()[0]["filename"]
+    assert "\n" not in r.json()[0]["filename"]
+
+
+async def test_sanitize_filename_still_rejects_crlf_as_second_layer():
+    """第二层防线单独验：解析器若换成别的实现（或走别的调用方），
+    sanitize_filename 仍必须**拒绝**而不是静默剥除。"""
+    from app.services.asset_store import sanitize_filename
+
+    with pytest.raises(ValueError):
+        sanitize_filename("a\r\nX-Injected: 1.png")
+
+
+async def test_upload_cjk_filename_survives_to_response(session):
+    """中文文件名必须能上传成功，且**不因为响应头编码问题变 500**。
+
+    这条守的是「不是所有非 ASCII 都要 400」：中文产品里中文文件名是日常，
+    拿功能换实现是错的解（真名走 Content-Disposition 的 filename*）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await _upload(c, p.id, "我的照片 1.png", PNG)
+        assert r.status_code == 201, r.text
+        aid = r.json()[0]["id"]
+        raw = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                          headers=_bearer("alice"))
+    assert raw.status_code == 200, raw.text
+    assert raw.content == PNG
+
+
+async def test_batch_too_many_files(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        files = [("files", (f"a{i}.png", io.BytesIO(PNG), "image/png"))
+                 for i in range(11)]
+        r = await c.post(_ASSETS_URL.format(pid=p.id),
+                         headers=_bearer("alice"), files=files)
+    assert r.status_code == 400, r.text
+    assert "11" in r.json()["message"]
+
+
+async def test_batch_at_limit_succeeds(session):
+    """等价类另一侧：恰好等于上限必须成功（规格 §10.1-3）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        files = [("files", (f"a{i}.png", io.BytesIO(PNG), "image/png"))
+                 for i in range(10)]
+        r = await c.post(_ASSETS_URL.format(pid=p.id),
+                         headers=_bearer("alice"), files=files)
+    assert r.status_code == 201, r.text
+    assert len(r.json()) == 10
+
+
+async def test_batch_rejected_atomically(session):
+    """第 2 个文件是脚本类 → 整批 400，且**一个都不能入库**。
+    半批入库等于留下用户没打算存的东西。"""
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    html = b"<!DOCTYPE html><script>alert(1)</script>"
+    async with _client() as c:
+        r = await c.post(
+            _ASSETS_URL.format(pid=p.id),
+            headers=_bearer("alice"),
+            files=[
+                ("files", ("good.png", io.BytesIO(PNG), "image/png")),
+                ("files", ("bad.png", io.BytesIO(html), "image/png")),
+            ],
+        )
+    assert r.status_code == 400, r.text
+    rows = (await session.execute(select(Asset))).scalars().all()
+    assert rows == []
+
+
+async def test_upload_default_name_normalizes_awkward_stems(session):
+    """原始 stem 含空格/括号/非 ASCII 字母时**不能**直接丢给
+    sanitize_asset_name（白名单不容它们 → 一律 400 且 multipart 无改名入口）。
+    缺省资源名必须先归一化。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await _upload(c, p.id, "我的照片 1.png", PNG)
+        r2 = await _upload(c, p.id, "photo (1).png", PNG)
+    assert r.status_code == 201, r.text
+    assert r.json()[0]["name"] == "我的照片_1"
+    assert r2.status_code == 201, r2.text
+    assert r2.json()[0]["name"] == "photo_1"
+
+
+async def test_upload_name_falls_back_when_stem_is_all_illegal(session):
+    """stem 全是非法字符时必须回退到**一定能过白名单**的兜底名。
+
+    不能回退到 sanitize_filename 的产物：那正是刚被白名单拒掉的含空格串，
+    回喂一遍必然再拒一次 → 400，而 multipart 端点没有改名入口，用户无路可绕。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await _upload(c, p.id, "☺.png", PNG)
+    assert r.status_code == 201, r.text
+    assert r.json()[0]["name"] == "file"
+
+
+def test_asset_name_from_fallbacks():
+    """纯函数层：asset_name_from 的回退与归一化路径。"""
+    from app.routers.assets import asset_name_from
+
+    assert asset_name_from("我的照片 1.png") == "我的照片_1"
+    assert asset_name_from("photo (1).png") == "photo_1"
+    assert asset_name_from("a.png", "  显式名  ") == "显式名"
+    assert asset_name_from("a.png", "   ") == "a"   # 空白显式名当没给
+    assert asset_name_from("☺.png") == "file"
+    assert asset_name_from("") == "file"
+    assert asset_name_from(None) == "file"
+    # Windows 路径：只取最后一段
+    assert asset_name_from("C:\\Users\\me\\photo.png") == "photo"
+
+
+@pytest.mark.parametrize("pair", [
+    ("logo.png", "logo.jpg"),          # 同 stem 不同扩展名：最常见的拖拽场景
+    ("photo.png", "photo.PNG"),        # 扩展名大小写不同，stem 相同
+    ("report.doc.png", "report.doc.jpg"),  # 多点文件名：stem 都是 report.doc
+    ("我的照片.png", "我的照片.jpg"),    # 中文 stem
+])
+async def test_batch_same_stem_400_not_409(session, pair):
+    """**批内撞名必须单独判 400，且文案与「跨请求真重复」不同**。
+
+    `logo.png` 与 `logo.jpg` 归一化后都是 `logo` —— 拖两个同名不同扩展名的文件
+    进上传框是日常操作。让它整批 409「资源名已存在」有双重问题：
+    1. **文案是假的**：库里之前什么都没有，「已存在」指的是同批次的第二个文件；
+    2. **是死路**：用户会去改名，而 multipart 端点没有改名入口。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            _ASSETS_URL.format(pid=p.id),
+            headers=_bearer("alice"),
+            files=[("files", (pair[0], io.BytesIO(PNG), "image/png")),
+                   ("files", (pair[1], io.BytesIO(PNG), "image/png"))],
+        )
+    assert r.status_code == 400, (pair, r.status_code, r.text)
+    msg = r.json()["message"]
+    # 文案必须点名两个原始文件名，并明确说清是「归一化后同名」
+    assert pair[0] in msg and pair[1] in msg, msg
+    assert "归一化" in msg
+    # 且不能是「已存在」那种说法
+    assert "已存在" not in msg
+
+
+async def test_batch_same_stem_with_explicit_name_400(session):
+    """显式 name + 多文件必然撞名：文案要点名两个文件名，而不是笼统报错。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            _ASSETS_URL.format(pid=p.id),
+            headers=_bearer("alice"),
+            data={"name": "batch"},
+            files=[("files", ("a.png", io.BytesIO(PNG), "image/png")),
+                   ("files", ("b.jpg", io.BytesIO(PNG), "image/png"))],
+        )
+    assert r.status_code == 400, r.text
+    msg = r.json()["message"]
+    assert "a.png" in msg and "b.jpg" in msg
+    assert "batch" in msg
+
+
+async def test_batch_same_stem_leaves_nothing_behind(session):
+    """批内撞名时整批不落库（与其它 400 分支同口径：半批入库是留下垃圾）。"""
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            _ASSETS_URL.format(pid=p.id),
+            headers=_bearer("alice"),
+            files=[("files", ("good.png", io.BytesIO(PNG), "image/png")),
+                   ("files", ("good.jpg", io.BytesIO(PNG), "image/png"))],
+        )
+    assert r.status_code == 400, r.text
+    assert (await session.execute(select(Asset))).scalars().all() == []
+
+
+async def test_batch_different_stems_same_extension_still_ok(session):
+    """等价类另一侧：stem 不同就必须能一起传（别把闸门收得过紧）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            _ASSETS_URL.format(pid=p.id),
+            headers=_bearer("alice"),
+            files=[("files", ("alpha.png", io.BytesIO(PNG), "image/png")),
+                   ("files", ("beta.png", io.BytesIO(PNG), "image/png"))],
+        )
+    assert r.status_code == 201, r.text
+    assert sorted(x["name"] for x in r.json()) == ["alpha", "beta"]
+
+
+async def test_upload_size_limit_checked_before_reading(session):
+    """**M5**：单文件大小闸门必须在 `await f.read()` 之前就能拒。
+
+    不这么做的话，「50 个文件 × 11MB」= 550MB 原始字节全部读进进程内存
+    才轮到 check_single_file_limit 说话（base64 再膨胀到 ~733MB）。
+    读后复判不是冗余：.size 是解析器的账，size_bytes / 配额 / base64 三处
+    都按实际长度记账，取严的一边。
+
+    本用例只断言**行为**（超限必 400、文案带文件名与上限）；「有没有真的
+    提前拒」靠 f.size 那个分支存在 + 下面这条纯逻辑断言。
+    """
+    _, p = await _seed(session)
+    session.add(SystemSetting(key="asset_max_file_mb", value="1"))
+    await session.commit()
+    async with _client() as c:
+        r = await _upload(c, p.id, "big.png", PNG + b"\x00" * (1024 * 1024))
+    assert r.status_code == 400, r.text
+    msg = r.json()["message"]
+    assert "1MB" in msg and "big.png" in msg
+
+
+def test_size_reject_message_text():
+    """纯函数层：`_size_reject_message` 的文案与判定边界。
+
+    ⚠️ 本用例**只验纯函数**，不验调用顺序（那是下面那条的职责）。
+    端到端分辨不出是哪一层拒的（同为 400 + 同一条文案），所以顺序必须
+    由带计数的那条单独守。
+    """
+    from app.routers.assets import _size_reject_message
+
+    msg = _size_reject_message("big.png", 20 * 1024 * 1024, 10)
+    assert msg is not None
+    assert "20.0MB" in msg and "10MB" in msg and "big.png" in msg
+    # 恰好等于上限不拒（等价类另一侧）
+    assert _size_reject_message("a.png", 10 * 1024 * 1024, 10) is None
+    # 超一字节就拒
+    assert _size_reject_message("a.png", 10 * 1024 * 1024 + 1, 10) is not None
+    # size 未知（None）时放行，交给读后按实际长度复判
+    assert _size_reject_message("a.png", None, 10) is None
+
+
+async def test_oversized_upload_is_rejected_without_reading_body(session, monkeypatch):
+    """**M5 的实质断言**：单文件超限时，**body 不能被读进内存**。
+
+    「先按 `UploadFile.size` 判、再 `read()`」正是 M5 修复的全部意义
+    （`asset_batch_files` 50 × `asset_max_file_mb` 11MB = 550MB 原始字节，
+    不提前拒就全进进程内存，base64 再膨胀到 ~733MB）。只断言「返回 400」
+    是**假保证**：把 `read()` 挪回闸门之前，两条旧测试照样全绿。
+
+    做法：构造一个 `.size` 超限但 `read()` 会自增计数的假 UploadFile，
+    走真实的 `upload_assets` 协程，断言 400 且**计数为 0**。
+    用真实协程而不是 ASGI 客户端，是因为 ASGI 会先自己解析 multipart、
+    替我们造好 `UploadFile`，插不进这个计数器。
+    """
+    from app.errors import AppError
+    from app.routers.assets import upload_assets
+
+    reads = []
+
+    class CountingUpload:
+        """只实现 upload_assets 用到的两个属性：filename 与 size，外加可数的 read。"""
+
+        filename = "big.png"
+        size = 20 * 1024 * 1024        # 超 10MB 默认上限
+
+        async def read(self, *a, **kw):
+            reads.append(1)
+            return b"\x89PNG\r\n\x1a\n"
+
+    monkeypatch.setattr("app.routers.assets._limits", _fake_limits(200, 10, 10))
+
+    class _P:
+        id = 1
+        owner_id = 7
+
+    class _U:
+        id = 7
+
+    class _S:
+        def add(self, *_a, **_kw):
+            raise AssertionError("超限时不得落库")
+
+    with pytest.raises(AppError) as e:
+        await upload_assets(project=_P(), session=_S(), user=_U(),
+                            files=[CountingUpload()], name=None)
+    assert e.value.code == "bad_request"
+    assert "10MB" in e.value.message
+    # 这才是本用例的实质断言
+    assert reads == [], f"超限后仍然读了 body {len(reads)} 次 —— 闸门位置错了"
+
+
+def _fake_limits(quota_mb: int, max_file_mb: int, batch: int):
+    async def _limits(_session):
+        return quota_mb, max_file_mb, batch
+    return _limits
+
+
+async def test_upload_reads_body_when_within_size_limit(monkeypatch):
+    """等价类另一侧：未超限时 body **必须**被读（否则闸门收得太紧，功能坏了）。"""
+    from app.routers.assets import upload_assets
+
+    reads = []
+
+    class CountingUpload:
+        filename = "small.png"
+        size = 1024
+
+        async def read(self, *a, **kw):
+            reads.append(1)
+            return PNG
+
+    monkeypatch.setattr("app.routers.assets._limits", _fake_limits(200, 10, 10))
+
+    class _P:
+        id = 1
+        owner_id = 7
+
+    class _U:
+        id = 7
+
+    added = []
+
+    class _FakeResult:
+        def scalar(self):
+            return 0          # 已用配额 0
+
+    class _S:
+        def add(self, row):
+            added.append(row)
+            row.id = len(added)
+
+        async def execute(self, _stmt):
+            return _FakeResult()
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+    rows = await upload_assets(project=_P(), session=_S(), user=_U(),
+                               files=[CountingUpload()], name=None)
+    assert len(reads) == 1, "未超限时 body 必须被读一次"
+    assert len(rows) == 1 and added[0].filename == "small.png"
+
+
+async def test_upload_explicit_name_form_field_wins(session):
+    """同名 form 字段让客户端显式指定资源名（multipart 端的改名入口）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await _upload(c, p.id, "我的照片 1.png", PNG, name="logo")
+    assert r.status_code == 201, r.text
+    assert r.json()[0]["name"] == "logo"
+
+
+async def test_upload_explicit_name_invalid_is_400_not_500(session):
+    """显式名非法走 AppError → 400；ValueError 逃出去就是 500（AGENTS.md 禁令）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await _upload(c, p.id, "a.png", PNG, name="bad name!")
+    assert r.status_code == 400, r.text
+
+
+async def test_upload_single_file_limit_enforced(session):
+    """把管理员可配的 asset_max_file_mb 调成 1，再传 1MB+1B。"""
+    _, p = await _seed(session)
+    session.add(SystemSetting(key="asset_max_file_mb", value="1"))
+    await session.commit()
+    async with _client() as c:
+        r = await _upload(c, p.id, "big.png", PNG + b"\x00" * (1024 * 1024))
+    assert r.status_code == 400, r.text
+    msg = r.json()["message"]
+    assert "1MB" in msg and "big.png" in msg
+
+
+async def test_upload_over_quota_rejected(session):
+    """配额闸门在 API 层生效，文案带当前用量与上限（规格 §9）。"""
+    _, p = await _seed(session)
+    session.add(SystemSetting(key="asset_quota_mb", value="1"))
+    await session.commit()
+    async with _client() as c:
+        r = await _upload(c, p.id, "big.png", PNG + b"\x00" * (1024 * 1024))
+    assert r.status_code == 400, r.text
+    msg = r.json()["message"]
+    assert "上限" in msg and "1MB" in msg
+
+
+# ---------------------------------------------------------------------------
+# URL 型（只存地址不代抓）
+# ---------------------------------------------------------------------------
+
+
+async def test_create_asset_url_scheme_rejected(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        for bad in ("file:///etc/passwd", "javascript:alert(1)", "gopher://x",
+                    "data:text/html,<script>1</script>", "ftp://x/a.png"):
+            r = await c.post(
+                f"{_ASSETS_URL.format(pid=p.id)}/url",
+                headers=_bearer("alice"),
+                json={"name": "x", "url": bad},
+            )
+            assert r.status_code == 400, (bad, r.status_code, r.text)
+    # 一个都不能落库
+    from app.models.asset import Asset
+
+    assert (await session.execute(select(Asset))).scalars().all() == []
+
+
+@pytest.mark.parametrize("bad_url", [
+    "http://例子.com/图片.png",      # CJK 主机 + CJK 路径
+    "http://x/Ünï.png",              # 拉丁1 区间：latin-1 能编码，h11 才炸
+    "http://x/🙂.png",               # emoji（4 字节 UTF-8）
+    "http://naïve.example.com/a",    # 拉丁1 区间在主机名
+    "https://例え.テスト/画像.png",   # 日文/片假名
+])
+async def test_create_asset_url_rejects_non_ascii(session, bad_url):
+    """**承重约束**：URL 必须纯 ASCII —— B3 会把它原样搬进 302 的 `Location`，
+    而那个 mock 端点是**免认证公开**的。
+
+    - CJK/emoji：Starlette 的 MutableHeaders 用 latin-1 → UnicodeEncodeError → 500
+    - 拉丁 1 区间（Ü/ï）：latin-1 静默通过，到 h11 的 bytesify（ascii）才炸 → 500
+
+    这与 asset_store 花 14 行论证的「CJK 文件名会 500、重音符名静默上裸高位字节」
+    是**同一个坑**，只是主语从文件名换成 URL。同一个坑只在一处设防等于没设。
+
+    为什么拒绝而不自动 percent-encode：URL 型资源的信息量就是「这个地址」，
+    悄悄改写会让「库里存的」与「用户填的」不一致，而 302 的 Location 是给人看的。
+    让用户从浏览器地址栏复制（浏览器会自动转义）更诚实。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "bad", "url": bad_url},
+        )
+    assert r.status_code == 400, (bad_url, r.status_code, r.text)
+    assert "网址" in r.json()["message"]
+    # 一个都不能落库：非 ASCII URL 一旦入库，B3 就会在公开端点上炸
+    assert (await session.execute(select(Asset))).scalars().all() == []
+
+
+@pytest.mark.parametrize("label,url", [
+    ("NUL", "http://x/a\x00b"),
+    ("0x01", "http://x/a\x01b"),
+    ("0x08", "http://x/a\x08b"),
+    ("0x0e", "http://x/a\x0eb"),
+    ("0x1b(ESC)", "http://x/a\x1bb"),
+    ("0x1f", "http://x/a\x1fb"),
+    ("DEL 0x7f", "http://x/a\x7fb"),
+    ("末尾 NUL", "http://x/a.png\x00"),
+])
+async def test_create_asset_url_rejects_control_chars(session, label, url):
+    r"""**N1 回归**：URL 里的控制字符（含 NUL）必须拒 —— 且**两条闸门都拦不住**。
+
+    修 I1 时把「非 ASCII」当成了全部风险面，于是 `\x00` 从
+    `_URL_RE` 的 `[^\s]+` 与 `_ascii_url` 的 `isascii()` **同时穿过**
+    （`\x00` 不是 `\s`，`\x00` 是 ASCII），一路入库，到 B3 才炸成
+    **免认证公开端点**上的 500。json 能承载 `\\u0000`，
+    `body.url.strip()` 剥不掉它，pydantic 的 max_length 也不拦。
+
+    ⚠️ 最后几个（`\\x01`/`\\x0e`/`\\x1b`/`\\x7f`）是 h11 **接受并原样上线**的 ——
+    畸形头且**连报错都没有**。所以「跑起来没 500」不构成「它安全」，
+    判据必须是「h11 头值正则不容的字符集」，不是「非 ASCII」。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "ctl", "url": url},
+        )
+    assert r.status_code == 400, (label, r.status_code, r.text)
+    assert (await session.execute(select(Asset))).scalars().all() == []
+
+
+def test_url_gate_matches_h11_field_value():
+    """**判据对齐 h11**：我们拦的字符集必须覆盖 `field_value` 正则，不多不少。
+
+    这是 N1 的根因测试 —— 把「我们拦什么」与「h11 容什么」逐码位对照。
+    h11 的正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?`：只排 `\\x00` 与
+    `\\s`，`\\x01`/`\\x0e`/`\\x1b`/`\\x7f` **一律放行**。我们按
+    **C0 全集 + DEL** 拦（比 h11 严）—— 宁可多拦 h11 不报的，
+    也不能让畸形头有机会上响应线。
+
+    ASCII 全集 0x00-0x7F 逐码位跑一遍，任一「我们放行但 h11 拒」的字符
+    都会让本测试红 —— 那就是又一条穿库路径。
+    """
+    import re
+
+    from h11._headers import field_value
+
+    from app.errors import AppError
+    from app.routers.assets import _URL_RE, _ascii_url
+
+    we_reject = set()
+    for cp in range(0x80):
+        ch = chr(cp)
+        url = f"http://x/a{ch}b"
+        try:
+            _ascii_url(url)
+            ours_ok = True
+        except AppError:
+            ours_ok = False
+        h11_ok = bool(re.fullmatch(field_value, url, re.ASCII))
+        if not ours_ok:
+            we_reject.add(cp)
+        elif not h11_ok:
+            raise AssertionError(
+                f"U+{cp:04X} 我们放行、h11 拒 → 会在 B3 的公开端点上炸 500"
+            )
+
+    # 空白字符由更早的 _URL_RE 那一层拦（两层合起来必须无缝）
+    for cp in (0x20, 0x09):
+        assert not _URL_RE.match(f"http://x/a{chr(cp)}b"), (
+            f"U+{cp:04X} 必须在 _URL_RE 那一层就被拒"
+        )
+
+    # 剩下的恰好是 C0 全集 + DEL（空白已由 _URL_RE 拦掉，不在 _ascii_url 的职责里）
+    assert we_reject == set(range(0x20)) | {0x7F}, (
+        f"我们拦的集合应恰为 C0 + DEL，差集："
+        f"{sorted(we_reject ^ (set(range(0x20)) | {0x7F}))}"
+    )
+    # h11 会静默接受（畸形头、无报错）的那批，必须在我们这里被拒
+    assert {0x01, 0x0E, 0x1B, 0x7F} <= we_reject
+
+
+def test_ascii_url_rejects_cjk_and_keeps_escaped():
+    """`_ascii_url` 的行为面：非 ASCII 拒，已转义与 punycode 放行。"""
+    from app.errors import AppError
+    from app.routers.assets import _ascii_url
+
+    assert _ascii_url("http://x/a.png") == "http://x/a.png"
+    assert _ascii_url("https://x/%E5%9B%BE.png") == "https://x/%E5%9B%BE.png"
+    assert _ascii_url("http://xn--fsqu00a.example/a") == "http://xn--fsqu00a.example/a"
+    for bad in ("http://例子.com/图片.png", "http://x/🙂.png", "http://x/Ünï.png"):
+        with pytest.raises(AppError):
+            _ascii_url(bad)
+
+
+@pytest.mark.parametrize("good_url", [
+    "http://x/a.png",
+    "https://example.com/path/to/a.png?w=1&h=2#frag",
+    "http://127.0.0.1/a.png",                     # 私网：不代抓故允许
+    "https://example.com/%E5%9B%BE%E7%89%87.png",  # 已转义的 CJK 路径：ASCII，201
+    "http://xn--fsqu00a.xn--0zwm56d.example/a",   # punycode 主机名：ASCII，201
+    "HTTP://X/A.PNG",                             # 大写 scheme 与 host
+])
+async def test_create_asset_url_accepts_ascii(session, good_url):
+    """上一条的等价类另一侧：纯 ASCII URL（含已转义与 punycode）必须 201。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "ok", "url": good_url},
+        )
+    assert r.status_code == 201, (good_url, r.text)
+    assert r.json()["url"] == good_url
+
+
+async def test_create_asset_url_records_created_by(session):
+    """URL 型必须记 `created_by`。
+
+    规格把 URL 型定位成「平台域名能当钓鱼跳板」，其风险边界**正是「只有项目成员
+    能创建这种资源」** —— 恰恰是这一类原先漏了创建者，审计线索断在这里。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "ext", "url": "http://x/a.png"},
+        )
+    assert r.status_code == 201, r.text
+    row = (await session.execute(select(Asset))).scalar_one()
+    assert row.created_by == p.owner_id
+
+
+async def test_create_asset_url_private_allowed(session):
+    """URL 型不代抓，故私网地址允许存（无 SSRF 面，规格 §10.1-8）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "local", "url": "http://127.0.0.1/a.png"},
+        )
+    assert r.status_code == 201, r.text
+    data = r.json()
+    assert data["kind"] == "url"
+    assert data["url"] == "http://127.0.0.1/a.png"
+    # 不代抓 ⇒ 大小未知且不该猜：不占配额
+    assert data["size_bytes"] == 0
+
+
+async def test_create_asset_url_rejects_crlf_injection(session):
+    """CRLF 会被后续 302 原样搬进 Location 头 → 必须在这里挡掉。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "evil", "url": "http://x/a\r\nSet-Cookie: a=1"},
+        )
+    assert r.status_code == 400, r.text
+
+
+async def test_create_asset_url_invalid_name_400(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "bad name", "url": "http://x/a.png"},
+        )
+    assert r.status_code == 400, r.text
+
+
+async def test_asset_name_conflict_409(session):
+    _, p = await _seed(session)
+    body = {"name": "dup", "url": "http://x/a.png"}
+    async with _client() as c:
+        a = await c.post(f"{_ASSETS_URL.format(pid=p.id)}/url",
+                         headers=_bearer("alice"), json=body)
+        assert a.status_code == 201, a.text
+        b = await c.post(f"{_ASSETS_URL.format(pid=p.id)}/url",
+                         headers=_bearer("alice"), json=body)
+    assert b.status_code == 409, b.text
+    assert b.json()["error"] == "conflict"
+
+
+async def test_same_name_allowed_across_projects(session, other_project):
+    """唯一约束是 (project_id, name) 而非 name 全局 —— 别的项目用同名不冲突。"""
+    _, p = await _seed(session)
+    body = {"name": "logo", "url": "http://x/a.png"}
+    async with _client() as c:
+        a = await c.post(f"{_ASSETS_URL.format(pid=p.id)}/url",
+                         headers=_bearer("alice"), json=body)
+        b = await c.post(f"{_ASSETS_URL.format(pid=other_project.id)}/url",
+                         headers=_bearer("alice"), json=body)
+    assert a.status_code == 201, a.text
+    assert b.status_code == 201, b.text
+
+
+# ---------------------------------------------------------------------------
+# 跨项目隔离
+# ---------------------------------------------------------------------------
+
+
+async def test_cross_project_isolation(session, other_project):
+    """A 项目读不到 B 项目的资源，且不泄露存在性（规格 §9）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(f"{_ASSETS_URL.format(pid=other_project.id)}/url",
+                         headers=_bearer("alice"),
+                         json={"name": "b", "url": "http://x/b.png"})
+        assert r.status_code == 201, r.text
+        other_id = r.json()["id"]
+        r2 = await c.delete(f"{_ASSETS_URL.format(pid=p.id)}/{other_id}",
+                            headers=_bearer("alice"))
+    assert r2.status_code in (403, 404)
+    # 资源必须还在（B 项目自己的）
+    async with _client() as c:
+        r3 = await c.get(f"{_ASSETS_URL.format(pid=other_project.id)}",
+                         headers=_bearer("alice"))
+    assert r3.json()["total"] == 1
+
+
+async def test_cross_project_404_is_identical_to_missing(session, other_project):
+    """**不变量：跨项目与不存在返回逐字相同的 404**，否则可探测资源是否存在。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(f"{_ASSETS_URL.format(pid=other_project.id)}/url",
+                         headers=_bearer("alice"),
+                         json={"name": "b", "url": "http://x/b.png"})
+        other_id = r.json()["id"]
+        foreign = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{other_id}/raw",
+                              headers=_bearer("alice"))
+        missing = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/99999999/raw",
+                              headers=_bearer("alice"))
+    assert foreign.status_code == missing.status_code == 404
+    assert foreign.json() == missing.json()
+    # 且不得回显被探测资源的任何标识（名字 / URL / 项目名）。
+    # 这条替代原先的 `assert "b" not in msg or ...` —— 那个第二子句恒真，
+    # 整条断言实际没验任何东西。资源名就叫单个字母 "b"，只查 "b" 会误伤
+    # 文案里正常出现的字；所以改成「URL 与资源名都不在文案里」。
+    msg = foreign.json()["message"]
+    assert msg == "资源不存在"
+    assert "http://x/b.png" not in foreign.text
+    assert "assetother" not in foreign.text
+
+
+async def test_cross_project_put_also_404(session, other_project):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.post(f"{_ASSETS_URL.format(pid=other_project.id)}/url",
+                         headers=_bearer("alice"),
+                         json={"name": "b", "url": "http://x/b.png"})
+        other_id = r.json()["id"]
+        r2 = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{other_id}",
+                         headers=_bearer("alice"), json={"name": "stolen"})
+    assert r2.status_code == 404, r2.text
+
+
+# ---------------------------------------------------------------------------
+# 列表
+# ---------------------------------------------------------------------------
+
+
+async def test_list_assets_paged(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.get(_ASSETS_URL.format(pid=p.id), headers=_bearer("alice"))
+    assert r.status_code == 200
+    body = r.json()
+    assert isinstance(body["items"], list)
+    assert body["total"] == 0
+    assert body["used_bytes"] == 0
+    assert body["quota_bytes"] == 200 * 1024 * 1024
+
+
+async def test_list_assets_reports_usage_and_quota(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _upload(c, p.id, "a.png", PNG)
+        r = await c.get(_ASSETS_URL.format(pid=p.id), headers=_bearer("alice"))
+    body = r.json()
+    assert body["total"] == 1
+    assert body["used_bytes"] == len(PNG)
+    assert body["items"][0]["name"]
+
+
+async def test_list_assets_keyword_filter(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _upload(c, p.id, "alpha.png", PNG)
+        await _upload(c, p.id, "beta.png", PNG)
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?keyword=alp",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 1
+    assert body["items"][0]["filename"] == "alpha.png"
+
+
+async def test_list_assets_keyword_with_like_wildcards_is_literal(session):
+    """keyword 直接进 LIKE：% 与 _ 必须被转义，否则搜 "%" 会列出全部。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _upload(c, p.id, "alpha.png", PNG)
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?keyword=%25",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200
+    assert r.json()["total"] == 0
+
+
+async def test_list_assets_page_ge_1(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?page=0",
+                        headers=_bearer("alice"))
+    assert r.status_code == 422, r.text
+
+
+async def test_list_assets_page_huge_never_500(session):
+    """**C1 回归**：page 无上界时 offset 溢出 BIGINT → MySQL 1064 →
+    ProgrammingError（**不在** IntegrityError 里）→ 500。
+
+    触发它只需要一个 query 参数，任何项目成员都能打。本用例的 `page` 值就是
+    实测会炸的那个（`offset ≈ 9.2e19`），不是随手挑的「大概安全的」值 ——
+    原先探针挑了 999999999（offset 2e10），离阈值差七个数量级，
+    于是给出了「page 越界已覆盖」的假保证。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        for page in (999_999_999, 10**15,
+                     4611686018427387903,   # offset 恰好越 BIGINT 上限
+                     10**18, 2**63 - 1):
+            r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?page={page}",
+                            headers=_bearer("alice"))
+            assert r.status_code in (200, 422), (
+                f"page={page} -> {r.status_code} {r.text}"
+            )
+
+
+async def test_list_assets_page_at_upper_bound_ok(session):
+    """上界之内（含恰好等于 le）必须 200，不是 422。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _upload(c, p.id, "a.png", PNG)
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?page=1000000",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.json()["total"] == 1
+
+
+def test_page_offset_clamps_below_mysql_limit_ceiling():
+    """纯函数层：`page_offset` **两个方向**都收敛，绝不放行越界 offset。
+
+    这是**第二道**防线（第一道是 Query 的 le/ge）：Query 的约束可以被将来的
+    改动摘掉，这一层不依赖它。两道都不依赖对方才叫纵深防御 —— 而
+    **只夹上界时这句话在下界方向是假的**：`page_offset(0, 20) = -20`，
+    `LIMIT -20, 20` 同样不是合法 SQL（1064）。
+
+    判据从 `app.routers.assets` 换到 `app.utils.pagination`：夹逼逻辑现在是
+    全仓唯一一份（7 个分页端点），端点侧再留一个同名副本就又是分叉的温床。
+    """
+    from app.utils.pagination import MAX_OFFSET, page_offset
+
+    assert page_offset(1, 20) == 0
+    assert page_offset(2, 20) == 20
+    # 上界：越界时收敛，而不是让 offset 变成 9.2e19
+    assert page_offset(4611686018427387903, 20) == MAX_OFFSET
+    assert page_offset(2**63 - 1, 20) == MAX_OFFSET
+    # 下界：负 page 收敛到 0（Query(ge=1) 挡着，但这一层不能只依赖它）
+    assert page_offset(0, 20) == 0
+    assert page_offset(-1, 20) == 0
+    assert page_offset(-999, 20) == 0
+    # 实质断言：任意输入都落在 MySQL LIMIT 的合法范围内。
+    #
+    # ⚠️ 上界写 `MAX_OFFSET` 而不是 `2**63 - 1`：LIMIT 的 offset 是**无符号**
+    # BIGINT，真实上界是 `2**64-1`。写成有符号上界在这个模块里恰好也恒真
+    # （MAX_OFFSET 远小于它），所以它不是一条能区分「夹逼上限设得对不对」
+    # 的判据 —— 真正的判据是上面那几条 `== MAX_OFFSET`。
+    for page in (*range(-50, 1000), 10**15, 2**62, 2**63 - 1, 2**64):
+        assert 0 <= page_offset(page, 20) <= MAX_OFFSET
+
+
+async def test_list_assets_scoped_to_project(session, other_project):
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _upload(c, p.id, "mine.png", PNG)
+        r_other = await c.get(_ASSETS_URL.format(pid=other_project.id),
+                              headers=_bearer("alice"))
+    assert r_other.json()["total"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 改名 / 改展示方式
+# ---------------------------------------------------------------------------
+
+
+async def test_update_asset_rename(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                        headers=_bearer("alice"), json={"name": "头像"})
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "头像"
+
+
+async def test_update_asset_rename_conflict_409(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _upload(c, p.id, "a.png", PNG, name="one")
+        two = (await _upload(c, p.id, "b.png", PNG, name="two")).json()[0]
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{two['id']}",
+                        headers=_bearer("alice"), json={"name": "one"})
+    assert r.status_code == 409, r.text
+
+
+async def test_update_asset_delivery_toggle(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                        headers=_bearer("alice"), json={"delivery": "attachment"})
+        assert r.status_code == 200, r.text
+        assert r.json()["delivery"] == "attachment"
+        r2 = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                         headers=_bearer("alice"), json={"delivery": "inline"})
+    assert r2.status_code == 200
+    assert r2.json()["delivery"] == "inline"
+
+
+async def test_update_asset_delivery_invalid_400(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                        headers=_bearer("alice"), json={"delivery": "evil"})
+    assert r.status_code == 400, r.text
+
+
+async def test_update_asset_non_image_cannot_go_inline(session):
+    """**安全不变量**：非位图不许 inline。
+
+    mock 端点是免认证公开的，而 `PUT /assets/{id}` 允许把 delivery 翻成 inline
+    且没有 mime 配对守卫的话，PDF/文本就能从「强制下载」退化成 inline。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        pdf = (await _upload(c, p.id, "doc.pdf", PDF)).json()[0]
+        assert pdf["mime"] == "application/pdf"
+        assert pdf["delivery"] == "attachment"
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{pdf['id']}",
+                        headers=_bearer("alice"), json={"delivery": "inline"})
+    assert r.status_code == 400, r.text
+    assert "下载" in r.json()["message"]
+
+
+async def test_update_asset_unknown_kind_is_not_exempt_from_inline_guard(session):
+    """**第三种 kind 不豁免**（不变式：不许「看不懂的 kind 参与语义决策」）。
+
+    这条守卫问的是「**谁豁免**」—— 只有 url 型豁免 → 谓词落在否定的右侧
+    （`row.kind != "url"`）。把它「照抄」成 mock 端点的白名单式
+    （`== "upload"`）就会真的 fail-open：第三种 kind 不再受守卫，
+    非位图可以从「强制下载」退化成 inline。
+
+    变异 M37 实测 **ESCAPED** 逼出来的 —— 也就是说：把不变式写进注释之前，
+    这一半是**无人守**的（与 `/raw` 那条同源，都是「看不懂的行参与了语义决策」）。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        pdf = (await _upload(c, p.id, "doc.pdf", PDF)).json()[0]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == pdf["id"]))).scalar_one()
+    row.kind = "weird"   # 脏数据：第三种 kind（API 造不出来）
+    await session.commit()
+    async with _client() as c:
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{pdf['id']}",
+                        headers=_bearer("alice"), json={"delivery": "inline"})
+    assert r.status_code == 400, f"第三种 kind 不该被放行成 inline：{r.text[:200]}"
+    assert "下载" in r.json()["message"]
+
+
+async def test_update_asset_unknown_id_404(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/99999999",
+                        headers=_bearer("alice"), json={"name": "x"})
+    assert r.status_code == 404, r.text
+
+
+async def test_update_asset_empty_body_is_noop(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                        headers=_bearer("alice"), json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == created["name"]
+
+
+# ---------------------------------------------------------------------------
+# 删除
+# ---------------------------------------------------------------------------
+
+
+async def test_delete_asset_204_then_gone(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await c.delete(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                           headers=_bearer("alice"))
+        assert r.status_code == 204, r.text
+        assert r.content == b""
+        r2 = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw",
+                         headers=_bearer("alice"))
+    assert r2.status_code == 404
+
+
+async def test_delete_frees_quota(session):
+    """删掉后 used_bytes 必须回落 —— 配额是现算的，不缓存。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        before = (await c.get(_ASSETS_URL.format(pid=p.id),
+                              headers=_bearer("alice"))).json()
+        assert before["used_bytes"] == len(PNG)
+        await c.delete(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                       headers=_bearer("alice"))
+        after = (await c.get(_ASSETS_URL.format(pid=p.id),
+                             headers=_bearer("alice"))).json()
+    assert after["used_bytes"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 预览 / 下载
+# ---------------------------------------------------------------------------
+
+
+async def test_raw_returns_bytes_and_sniffed_mime(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.content == PNG
+    assert r.headers["content-type"] == "image/png"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    # inline 位图不加 Content-Disposition（加了浏览器就不渲染了）
+    assert "content-disposition" not in r.headers
+
+
+async def test_raw_non_image_forces_attachment_even_when_delivery_says_inline(session):
+    """**安全不变量：`or not is_bitmap_mime(mime)` 承载 XSS 防线**。
+
+    嗅探只读前 256 字节，「大量空白填充 + <script>」会被判成 text/plain 而
+    不进脚本类 denylist。已接受的边界 —— 正因如此任何非位图都强制下载，
+    即便 mime 判错，浏览器也只会下载而不会执行。
+
+    判据是**白名单**（`asset_sniff.IMAGE_MIME_WHITELIST`）而不是
+    `mime.startswith("image/")`：前缀判定会把 `image/svg+xml` 划进可内联
+    渲染那一侧，而 nosniff 不阻止浏览器执行 SVG 里的 `<script>`。
+    共享出口是 `asset_store.is_bitmap_mime`（B3 起 mock 端点、PUT 守卫、
+    上传默认 delivery 共用同一个函数）。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+    # 直接改库造出「delivery=inline 但 mime 非位图」的脏数据
+    row = (await session.execute(
+        select(Asset).where(Asset.id == created["id"]))).scalar_one()
+    row.mime = "text/plain"
+    row.content_b64 = __import__("base64").b64encode(b"   \n<script>x</script>").decode()
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.headers["content-disposition"].startswith("attachment")
+
+
+async def test_raw_attachment_when_delivery_attachment(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                    headers=_bearer("alice"), json={"delivery": "attachment"})
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.headers["content-disposition"] == 'attachment; filename="a.png"'
+
+
+@pytest.mark.parametrize("filename", [
+    "头像.png", "Ünïcode.png", "报告 2024.pdf", "🙂.png", "日本語のファイル.txt",
+    "Ünï.png", "naïve.pdf", "café.txt",
+])
+async def test_raw_non_ascii_filename_produces_pure_ascii_disposition(session, filename):
+    """**不可删**：非 ASCII 文件名走 attachment 分支时，头值必须恒为纯 ASCII。
+
+    ⚠️ 这条曾经是**空转的**：载荷是 PNG → mime=image/png → delivery 默认
+    `inline` → 条件 `delivery=="attachment" or not is_bitmap_mime(mime)`
+    两个分支都为假 → **根本不发 Content-Disposition** → 断言走
+    `cd is None or cd.isascii()` 的短路分支，`h11.bytesify` 那两行一次都没跑。
+    「注释声称在守的」与「实际验了的」必须对得上，所以：
+    - 载荷是 **PDF**（非位图 → 必走 attachment 分支）
+    - 先 `assert cd is not None`，把「没发头」判成失败而不是通过
+    - 再判 ASCII，并手工过 h11(ascii) 与 Starlette(latin-1) 两个编码器
+      （⚠️ h11 只是**测试里的一个编码器**：生产上 uvicorn `--http auto` 选
+      httptools，响应头零校验 —— 见 asset_store.url_header_problem 的 docstring）
+
+    为什么必须是纯 ASCII：Starlette 的 MutableHeaders 用 latin-1、h11 的
+    bytesify 用 ascii。CJK(>U+00FF) 在 Starlette 就 UnicodeEncodeError → 500；
+    拉丁 1 区间字符（Ü/ï/é）静默通过、到 h11 仍是裸高位字节，直接落上
+    响应线成畸形头（连报错都没有）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, filename, PDF)).json()[0]
+        assert created["mime"] == "application/pdf"
+        assert created["delivery"] == "attachment"
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    cd = r.headers.get("content-disposition")
+    # 先确认头真的发了 —— 不给「短路通过」留缝
+    assert cd is not None, "非位图必须带 Content-Disposition，本例却没发"
+    assert cd.isascii(), f"non-ascii header: {cd!r}"
+    assert cd.startswith("attachment; ")
+    # 手工过一遍两个编码器（ASGITransport 观察不到 h11，见下方注释）
+    import h11
+    from starlette.datastructures import MutableHeaders
+
+    h11._headers.bytesify(cd)
+    MutableHeaders(raw=[]).__setitem__("content-disposition", cd)
+
+
+async def test_raw_non_ascii_filename_after_put_attachment(session):
+    """同一不变量的第二条路径：位图先 inline，PUT 翻成 attachment 后再取。
+
+    只验「非位图必下载」这一条分支会漏掉「位图被显式改成下载」这条 ——
+    两者都调同一个函数，但只有这条能证明**位图 + 非 ASCII 名**也不炸。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "头像.png", PNG)).json()[0]
+        assert created["delivery"] == "inline"
+        r_put = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}",
+                            headers=_bearer("alice"),
+                            json={"delivery": "attachment"})
+        assert r_put.status_code == 200, r_put.text
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    cd = r.headers.get("content-disposition")
+    assert cd is not None, "delivery=attachment 必须发 Content-Disposition"
+    assert cd.isascii(), f"non-ascii header: {cd!r}"
+    import h11
+
+    h11._headers.bytesify(cd)
+
+
+def test_asgitransport_cannot_observe_h11_encoding():
+    """**方法论守卫**：涉及真实 h11 头编码行为的断言，不能只靠 ASGITransport。
+
+    httpx 的 ASGITransport 直接拿 ASGI 消息里的 headers（已是 str），
+    **不经过 h11 的 bytesify**，也看不到 latin-1 编码是否抛异常。所以
+    「非 ASCII 头值会不会 500」在 ASGITransport 下**测不出来** ——
+    脏值含裸 CRLF 时它甚至会安静地 200（CRLF 在头值内部，不会变成独立头键）。
+
+    这条测试记下事实本身：**用 `h11._headers.normalize_and_validate` 直接断言
+    字节层**，那才是 h11 真正校验响应头的地方（`bytesify` 只做 ascii 编码，
+    不查 `field_value` 正则 —— 实测它放过裸 CRLF，所以只断言 bytesify 会
+    给出「CRLF 也安全」的假结论）。或起真 uvicorn。
+    """
+    from h11._headers import normalize_and_validate
+    from starlette.datastructures import MutableHeaders
+
+    def _h11_accepts(value: str) -> bool:
+        try:
+            normalize_and_validate([("content-disposition", value)])
+            return True
+        except Exception:
+            return False
+
+    # ① 裸 CRLF：h11 的 field_value 正则不容 \s → LocalProtocolError
+    assert not _h11_accepts('attachment; filename="a\r\nX-Injected: 1"')
+    # ② CJK：在 h11 的 ascii 编码就炸；Starlette 的 latin-1 编码更早炸
+    assert not _h11_accepts('attachment; filename="头像.png"')
+    with pytest.raises(UnicodeEncodeError):
+        MutableHeaders(raw=[]).__setitem__(
+            "content-disposition", 'attachment; filename="头像.png"')
+    # ③ 拉丁 1 区间（Ü/ï）才是**最难发现**的那个：Starlette 的 latin-1 编码
+    #    成功（不抛），到 h11 的 ascii 编码才炸。所以「不抛异常」根本不是
+    #    判据 —— 唯一能验的是产物恒为纯 ASCII。①②验「危险输入被拒」，
+    #    ③验「危险输入被转成安全形态」，三条合起来才覆盖两个失效模式。
+    for name in ("Ünïcode.png", "头像.png", "naïve.pdf", "日本語.txt"):
+        value = content_disposition(name)
+        assert value.isascii(), f"{name} 产生了非 ASCII 头值：{value!r}"
+        assert _h11_accepts(value), f"{name} 的头值 h11 不接受：{value!r}"
+
+
+async def test_raw_url_asset_returns_pointer_without_fetching(session):
+    """URL 型的 /raw 只回指针：服务端永不请求那个 URL（不代抓）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "ext", "url": "http://127.0.0.1:1/never.png"},
+        )).json()
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"kind": "url", "url": "http://127.0.0.1:1/never.png"}
+
+
+async def test_raw_corrupt_base64_is_400_not_500(session):
+    """**脏数据边界**：手工改库塞非法 base64 时必须 400。
+
+    decode_asset 抛 ValueError，而全仓只注册了 AppError —— 不接住就是
+    未捕获异常 = 500，撞规格 §9 的 500 禁令。回 400 而非 500 也是语义：
+    字节取不出来是「这行数据坏了」，不是「服务炸了」。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == aid))).scalar_one()
+    row.content_b64 = "!!!not-valid-base64!!!"
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 400, r.text
+    assert r.json()["error"] == "bad_request"
+
+
+async def test_raw_unknown_kind_is_400_not_empty_200(session):
+    """**第三种 kind 必须 400**：同一份损坏数据不允许在一个端点是 200。
+
+    `kind='weird'` 原来落进字节分支，而 `content_b64` 是 NULL 时
+    `decode_asset("")` 给 `b""` → **200 + 0 字节附件**：资源库 UI 只能显示一个
+    坏预览，**没有任何信号让用户重传**；同一行在 mock 端点却是受控 500。
+    理由是**契约不一致**，不是「与 mock.py 对称」。
+
+    顺带把 `content_b64` 填成**合法** PNG：那样修前的症状更刺眼（200 + 一张
+    完整图片，但 kind 语义完全不对），而 NULL 那一支由本条的默认路径覆盖。
+    """
+    import base64 as _b64
+
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == aid))).scalar_one()
+    row.kind = "weird"
+    row.content_b64 = _b64.b64encode(PNG).decode()
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 400, f"第三种 kind 不该有响应体：{r.text[:200]}"
+    assert r.json()["error"] == "bad_request"
+    assert "损坏" in r.json()["message"]
+
+
+async def test_raw_svg_mime_is_not_treated_as_bitmap(session):
+    """`image/svg+xml` 不在位图白名单 → /raw 也必须强制下载（B3 的 I-1 同形态）。
+
+    端点是成员权限级，但判据必须是同一个：`startswith("image/")` 会把 svg
+    划进可内联渲染那一侧，而 nosniff 不阻止浏览器执行 SVG 里的 `<script>`。
+    """
+    from app.models.asset import Asset
+
+    svg = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">'
+           b"<script>alert(1)</script></svg>")
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == aid))).scalar_one()
+    row.mime = "image/svg+xml"
+    row.filename = "x.svg"
+    row.delivery = "inline"
+    row.content_b64 = __import__("base64").b64encode(svg).decode()
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    cd = r.headers.get("content-disposition")
+    assert cd is not None, "svg 不是位图，必须强制下载，本例却内联下发了"
+    assert cd.startswith("attachment; ")
+    assert r.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_raw_dirty_mime_is_downgraded_not_injected(session):
+    """**脏数据边界**：mime 是含 CRLF/引号的脏值时，CT 降级成 octet-stream
+    且强制 attachment —— 绝不把脏值搬进响应头（第二道防线，第一道是入库净化）。
+
+    mime 要直接进 Content-Type 头，CRLF 落在里面就是响应头注入面。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == aid))).scalar_one()
+    row.mime = 'image/png"\r\nX-Injected: 1'
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert "x-injected" not in {k.lower() for k in r.headers}
+    # 降级而不是透传
+    assert r.headers["content-type"] == "application/octet-stream"
+    # 降级成非位图后必须强制下载，不能 inline
+    assert r.headers["content-disposition"].startswith("attachment")
+
+
+async def test_raw_requires_authentication(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{created['id']}/raw")
+    assert r.status_code == 401, r.text
+
+
+# ---------------------------------------------------------------------------
+# 鉴权 / 权限
+# ---------------------------------------------------------------------------
+
+
+async def test_assets_require_authentication(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.get(_ASSETS_URL.format(pid=p.id))
+        r2 = await c.post(_ASSETS_URL.format(pid=p.id),
+                          files={"files": ("a.png", io.BytesIO(PNG), "image/png")})
+    assert r.status_code == 401, r.text
+    assert r2.status_code == 401, r2.text
+
+
+async def test_public_project_stranger_can_read_but_not_write(session):
+    """公开项目：读走 require_member、写走 require_member_strict。"""
+    _, p = await _seed(session)
+    p.is_public = True
+    await session.commit()
+    session.add(User(username="stranger", password_hash=hash_password("p")))
+    await session.commit()
+    async with _client() as c:
+        await _upload(c, p.id, "a.png", PNG)
+        r_read = await c.get(_ASSETS_URL.format(pid=p.id),
+                             headers=_bearer("stranger"))
+        r_write = await c.post(
+            _ASSETS_URL.format(pid=p.id), headers=_bearer("stranger"),
+            files={"files": ("b.png", io.BytesIO(PNG), "image/png")})
+    assert r_read.status_code == 200, r_read.text
+    assert r_write.status_code == 403, r_write.text
+    assert r_write.json()["message"] == "公开项目仅项目成员可编辑"
+
+
+async def test_non_member_gets_403(session):
+    _, p = await _seed(session)
+    session.add(User(username="stranger", password_hash=hash_password("p")))
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(_ASSETS_URL.format(pid=p.id), headers=_bearer("stranger"))
+    assert r.status_code == 403, r.text
+
+
+# ---------------------------------------------------------------------------
+# 三处安全不变量（静态断言）
+# ---------------------------------------------------------------------------
+
+
+async def test_content_b64_absent_from_every_endpoint(session):
+    """**不变量 3：content_b64 永不出现在任何响应体。**
+
+    逐个资源端点断言两件事：字段名不出现，base64 值本身也不出现
+    （只查字段名会漏掉「有人把字节塞进别的字段」这种改法）。"""
+    import base64
+
+    _, p = await _seed(session)
+    b64_value = base64.b64encode(PNG).decode()
+    async with _client() as c:
+        upload = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        url_asset = (await c.post(
+            f"{_ASSETS_URL.format(pid=p.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "ext", "url": "http://x/a.png"},
+        )).json()
+        bodies = [
+            (await c.get(_ASSETS_URL.format(pid=p.id),
+                         headers=_bearer("alice"))).text,
+            (await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{upload['id']}",
+                         headers=_bearer("alice"),
+                         json={"name": "renamed"})).text,
+            (await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{url_asset['id']}/raw",
+                         headers=_bearer("alice"))).text,
+        ]
+        d = await c.delete(f"{_ASSETS_URL.format(pid=p.id)}/{upload['id']}",
+                           headers=_bearer("alice"))
+    for text in bodies:
+        assert "content_b64" not in text, text
+        assert b64_value not in text, text
+    assert d.status_code == 204
+
+
+def test_router_module_never_imports_a_fetch_primitive():
+    """**不变量 1：URL 型只存地址不代抓 —— 本模块零出站调用。**
+
+    源码级断言（不是运行时断言）：只要有人 import httpx/requests/aiohttp
+    或调 urlopen，这个测试立刻红。选 URL 型的全部理由就是没有 SSRF 面，
+    一旦模块里长出出站原语，这条理由连同规格 §10.1-8 的「私网可存」一起失效。
+
+    走 `tokenize` 而不是 `in source`：本模块的 docstring 里**点名**了 httpx
+    （说明为什么不能有它），裸字符串包含判定会把自己判成违规、逼着后人
+    把注释删掉。tokenize 只吐 NAME token，注释与字符串天然不在其中 ——
+    「文档里提到」与「代码里用到」必须分得开。
+    """
+    import tokenize
+
+    from app.routers import assets as assets_router
+
+    with open(inspect.getfile(assets_router), "rb") as fh:
+        names = {
+            tok.string for tok in tokenize.tokenize(fh.readline)
+            if tok.type == tokenize.NAME
+        }
+    for banned in ("httpx", "requests", "aiohttp", "urlopen", "urlretrieve",
+                   "socket", "http_client"):
+        assert banned not in names, f"资源路由里出现了出站原语：{banned}"
+
+
+def test_router_never_builds_content_disposition_by_hand():
+    """**唯一出口的守卫**：Content-Disposition 只能由 `content_disposition()` 拼。
+
+    路由层自己 f-string 拼这个头有两种失效模式，f-string 只能挡住第一种：
+    CJK 文件名在 Starlette 的 latin-1 编码就 UnicodeEncodeError → 500；
+    重音符文件名 latin-1 编码成功、裸高位字节直接上响应线成畸形头（连报错都没有）。
+    I3 修复（中文名不 500）正是靠这条约束兜着。
+
+    ⚠️ 判据必须**大小写不敏感**（`line.lower()`）。这个测试的第一版写成
+    `'"content-disposition"' in line`，而源码里用的是 title case 的
+    `headers["Content-Disposition"]` —— 全文件匹配数 0，循环体一次都不跑，
+    **恒真**。实测注入 title case 版本它绿、注入小写版本它红：
+    守不住它 docstring 声称的那条不变量。
+
+    合法形态只有一种（`headers["Content-Disposition"] = content_disposition(...)`
+    拆两行），所以判据用「出现头名的行必须同时出现 `content_disposition(`」——
+    同一行的直接赋值、以及任何形式的字符串拼接/手写都会被这条抓住。
+    """
+    from app.routers import assets as assets_router
+
+    with open(inspect.getfile(assets_router), encoding="utf-8") as fh:
+        src = fh.read()
+    hits = 0
+    for lineno, line in enumerate(src.splitlines(), 1):
+        # 跳过纯注释行：模块 docstring 里**点名**了 Content-Disposition
+        # （说明为什么只能走那一个出口），把注释也算成「手写头」会逼后人删注释
+        if line.lstrip().startswith("#"):
+            continue
+        if "content-disposition" in line.lower():
+            hits += 1
+            assert "content_disposition(" in line, (
+                f"assets.py:{lineno} 手写了 Content-Disposition 头名 —— "
+                f"必须走 asset_store.content_disposition()：{line.strip()}"
+            )
+    # 守卫本身要有效：先确认这个判据真能看见路由里那些 Content-Disposition 行
+    # （上面的循环每次都在跑，就说明命中数不为 0；这里把「会不会恒真」写成断言）
+    assert hits >= 1, (
+        "源码里一处 Content-Disposition 都没匹配到 —— 判据已失效（大小写？"
+        "还是头名被改名了？），这条守卫现在是恒真的"
+    )
