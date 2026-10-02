@@ -47,8 +47,10 @@ from app.services.asset_response import parse_image_body, parse_redirect_body
 from app.services.asset_store import (
     content_disposition,
     decode_asset,
+    is_bitmap_mime,
     safe_asset_mime,
     url_header_problem,
+    url_unparseable,
 )
 from app.services.log_writer import write_log
 from app.services.mock_router import (
@@ -1032,21 +1034,35 @@ async def mock_entry(
                 if asset_row is None:
                     raise ValueError(
                         f"引用的资源 #{ref.asset_id} 不存在或已被删除")
+                # ⚠️ **白名单式分派**（`== "upload"`），不是黑名单式
+                # （`!= "url"` 就当 upload）：第三种 kind 时黑名单式会**放行**，
+                # 实测 `kind='weird'` → 200 + `Content-Type: image/png` + **空体**
+                # （content_b64 是 None，decode_asset("") 给 b""）—— 一个既不是
+                # 跳转也不是有效字节的响应。分派要的是 fail-closed：看不懂的行
+                # 就当这行坏了，走受控 500，而不是猜一个语义发出去。
+                # （`assets.py:531-539` 为同一条理由在 delivery 守卫上写过一遍。）
                 if asset_row.kind == "url":
                     # ⚠️ 只 302，**绝不代抓**：服务端永不请求那个 URL。有 fetch
                     # 就是 SSRF 原语（哪怕出网前校验过 scheme 也一样）。
                     # 库里的 url 是脏值时**不许**进 Location：h11 的 field_value
                     # 会 LocalProtocolError，而全仓只注册 AppError → 500 逃逸。
                     #
-                    # ⚠️ 空白要**在这里**补：`url_header_problem` 判的是 C0+DEL，
-                    # 空白（0x20/0x09）在入库路径上由 `_URL_RE` 那一层拦（分层
-                    # 契约见该函数 docstring）。运行时**没有** `_URL_RE` 那一层，
-                    # 而 h11 的 field_value 是**放行**内部空格的（原样上线、
-                    # 连报错都没有）—— 只差这一条就会产出一个畸形 Location。
-                    # 合法 URL 不含裸空格（要空必须 percent-encode），所以拦它
-                    # 不误拒任何合法输入。
+                    # ⚠️ 三道判定，缺一道就有一种坏行：
+                    # 1) `url_header_problem`：C0+DEL（h11 会报错的那批）。
+                    # 2) 空白补判：空白（0x20/0x09）在入库路径上由 `_URL_RE` 那一层
+                    #    拦（分层契约见该函数 docstring），运行时**没有**那一层，
+                    #    而 h11 的 field_value **放行**内部空格（原样上线、连报错
+                    #    都没有）—— 只差这一条就会产出一个畸形 Location。合法 URL
+                    #    不含裸空格（要空必须 percent-encode），不误拒合法输入。
+                    # 3) `url_unparseable`：`urlsplit` 解析不了的地址（如
+                    #    `https://[cdn.example.com]/a.png`）**客户端直接拒收**
+                    #    （实测 RemoteProtocolError: Invalid URL in location
+                    #    header），而 `redact_url` 在同一个 except 分支里
+                    #    `return raw` → CDN 密钥**明文落进 request_logs**。
+                    #    两个症状一个根因，在这里一次拒掉。
                     if (url_header_problem(asset_row.url)
-                            or any(c.isspace() for c in (asset_row.url or ""))):
+                            or any(c.isspace() for c in (asset_row.url or ""))
+                            or url_unparseable(asset_row.url)):
                         raise ValueError("资源地址已损坏，无法跳转，请重新创建该资源")
                     asset_early = Response(
                         status_code=302,
@@ -1062,24 +1078,35 @@ async def mock_entry(
                             "X-Mock-Matched-Rule": result.matched_rule or "",
                         },
                     )
-                else:
+                elif asset_row.kind == "upload":
                     asset_bytes = decode_asset(asset_row.content_b64 or "")
                     # mime 出库再净化一次：入库时是嗅探产物，但手工改库能塞进
                     # 含 CR/LF 的脏值，而它要直接进 Content-Type。判的是**净化后**
-                    # 的值，下面的 image/ 判定与响应头必须是同一个来源。
+                    # 的值，下面的位图判定与响应头必须是同一个来源。
                     mime = safe_asset_mime(asset_row.mime)
                     asset_headers = {
                         "Content-Type": mime,
                         "X-Content-Type-Options": "nosniff",
                     }
-                    # ⚠️ 承重安全分支，`or not mime.startswith("image/")` 那一半
-                    # 别删：嗅探只读文件前 256 字节，空白填充的 `<script>` 会被
-                    # 判成 text/plain 而不进脚本类 denylist，所以任何非位图都
-                    # 必须强制下载 —— 即便 mime 判错，浏览器也只会下载不执行。
-                    # 删掉它不会有任何测试变红，故由
+                    # ⚠️ 承重安全分支，`or not is_bitmap_mime(mime)` 那一半别删，
+                    # 也**别把它改回 `mime.startswith("image/")`** —— 那是**前缀
+                    # 判定**，会把 `image/svg+xml` 划进「可内联渲染」那一侧，而
+                    # nosniff 只禁止「纠正 CT」、不禁止「按 CT 解释内容」，浏览器
+                    # 照样执行 SVG 里的 `<script>`：在**免认证公开**端点上那就是
+                    # 存储型 XSS。判据是白名单（`asset_sniff.IMAGE_MIME_WHITELIST`，
+                    # 六个位图 mime），共享出口 `is_bitmap_mime`，
+                    # 预览端点与 PUT 守卫用的是同一个函数。
+                    #
+                    # 另一半理由（与上面互补）：嗅探只读文件前 256 字节，空白填充的
+                    # `<script>` 会被判成 text/plain 而不进脚本类 denylist，所以
+                    # 任何非位图都必须强制下载 —— 即便 mime 判错，浏览器也只会
+                    # 下载不执行。
+                    # 合法存量行两种写法完全等价（mime 只能来自 sniff_mime，
+                    # 其 image/* 产出要么在白名单里、要么 svg 被 denylist 拒收），
+                    # 变的只是脏行的下场。删掉它不会有任何测试变红，故由
                     # tests/test_mock_asset_response.py 单独钉住。
                     if (asset_row.delivery == "attachment"
-                            or not mime.startswith("image/")):
+                            or not is_bitmap_mime(mime)):
                         # ⚠️ 两个必须：
                         #   1) 调 asset_store 的唯一出口，不要拼 f-string ——
                         #      「保存时已净化过」只挡得住注入，挡不住非 ASCII：
@@ -1089,6 +1116,10 @@ async def mock_entry(
                         #      —— 否则非位图可从「强制下载」退化成 inline。
                         asset_headers["Content-Disposition"] = content_disposition(
                             asset_row.filename, "attachment")
+                else:
+                    # 第三种 kind：显式失败，不猜语义（理由见上面分派处的注释）。
+                    # 走的是同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
+                    raise ValueError("资源数据已损坏，无法下发，请重新上传该资源")
         except ValueError as e:
             # 解析层的全部失败都是 ValueError，全仓只注册 AppError
             # （app/errors.py），ValueError 逃出去就是未捕获异常 = 500 逃逸。
@@ -1154,13 +1185,19 @@ async def mock_entry(
         # `len(None)` TypeError 逃逸成 500。
         data = asset_bytes or b""
         if asset_early is not None:
-            # 302：状态码与 Location 都记**脱敏后**的（Location 是响应头，
-            # 原样落库就把 CDN 密钥写进日志表了）
+            # 302：状态码记真实值，日志头**直接取自 302 实际发的那份**
+            # （`asset_early.headers` 是唯一真源），只把 Location 换成脱敏形态。
+            # ⚠️ 别写成 `{**final_headers, "Location": …}`：final_headers 里那个
+            # `Content-Type: application/json` 只是 M18 的占位兜底，**302 根本没发**
+            # 它，记进去就是日志与调用方看到的对不上（X-Mock-* 也一样会漏）。
+            # Location 原样落库 = CDN 密钥进日志表，所以只这一项换成脱敏值。
             safe_url = redact_url(asset_row.url)
             log_status = 302
             log_body = f"302 → {safe_url}"
-            log_headers = _merge_asset_headers(final_headers,
-                                               {"Location": safe_url})
+            log_headers = {
+                k: (safe_url if k.lower() == "location" else v)
+                for k, v in asset_early.headers.items()
+            }
         else:
             log_body = (
                 f"{asset_headers['Content-Type']} · {len(data)}B · "

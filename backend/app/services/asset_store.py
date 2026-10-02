@@ -22,14 +22,14 @@ from __future__ import annotations
 
 import base64
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.asset import Asset
 from app.services.asset_sniff import (
-    SCRIPT_MIME_DENYLIST, image_size, sniff_mime,
+    IMAGE_MIME_WHITELIST, SCRIPT_MIME_DENYLIST, image_size, sniff_mime,
 )
 
 # 资源名：字母数字/下划线/连字符/中文，1~100
@@ -149,6 +149,56 @@ def safe_asset_mime(raw: str | None) -> str:
     if not MIME_TOKEN_RE.match(mime):
         return "application/octet-stream"
     return mime
+
+
+def is_bitmap_mime(mime: str | None) -> bool:
+    """这个 mime 是不是**平台认可、可直接内联渲染**的位图。
+
+    ⚠️ 判据是「在 `IMAGE_MIME_WHITELIST` 里」，**不是** `mime.startswith("image/")`。
+    后者是**前缀判定**，会把 `image/svg+xml` 划进「可内联渲染」那一侧，而
+    `nosniff` **不阻止**浏览器执行一个自称 svg 的 SVG 里的 `<script>` ——
+    nosniff 只禁止「纠正 CT」，不禁止「按 CT 解释内容」。所以在前缀判定下，
+    一行 `mime=image/svg+xml` 的资源会被**内联下发**在平台域名上：存储型 XSS。
+
+    **为什么这不是「引入漏洞」而是「把既有赌注放大」**：`mime` 的两条写路径
+    都来自 `sniff_mime`，而 svg 在 `SCRIPT_MIME_DENYLIST` 里被拒 → **API 不可达**；
+    只有直改库 / 迁移脚本写错 / 将来的导入功能能造出这种行（同 `safe_asset_mime`
+    docstring 里列的三类）。但预览端点（需成员权限）与 mock 端点（**免认证公开**）
+    读的是**同一批字段**，判据必须只有一份，而且必须是精确的那一份。
+
+    ⚠️ 对**合法行**（mime 只能来自 `sniff_mime`）两种写法**完全等价** ——
+    `sniff_mime` 能产出的 `image/*` 只有 png/gif/jpeg/webp/bmp/x-icon（都在白名单里）
+    与 svg+xml（在 denylist 里、存不进来）。所以把调用点切到本函数
+    **不改变任何合法存量行的行为**，改变的只是脏行的下场。
+
+    刻意**不**管的另一处：`describe_upload` 里 `image_size(raw) if mime.startswith("image/")`
+    只决定要不要解析宽高（`image_size` 对非 png/gif/jpeg/bmp 本就返回 None），
+    不是「能不能内联下发」的安全判定，保持原样。
+    """
+    return (mime or "") in IMAGE_MIME_WHITELIST
+
+
+def url_unparseable(url: str | None) -> bool:
+    """`urlsplit` 都解析不了的地址 → 客户端会**直接拒收**（坏跳转 + 凭据泄露）。
+
+    与 `app/utils/redact.py` 的兜底是同一个 except 分支：那里在解析失败时
+    `return raw`（已登记的取舍：宁可漏一条日志，也不要把 URL 记成空串）。
+    后果是这类 URL 在 B3 之前只流过 step 配置，现在**成员自己填的资源 URL**
+    每次命中公开端点都会进 `request_logs` —— 于是 CDN 密钥**明文入库**。
+
+    所以这一条不只是「跳转坏掉」，它同时是泄露面。两个症状一个根因，
+    在下发前一次拒掉（入库路径由 `assets.py` 的 `_URL_RE` + `_ascii_url` 兜着，
+    本函数只服务**没有那道闸门**的运行时）。
+
+    典型触发形态：`https://[cdn.example.com]/a.png`（方括号主机名没替换占位符）
+    → `urlsplit` 抛 `Invalid IPv6 URL`；实测客户端直接抛
+    `RemoteProtocolError: Invalid URL in location header`。
+    """
+    try:
+        urlsplit(url or "")
+    except ValueError:
+        return True
+    return False
 
 
 def url_header_problem(url: str | None) -> str | None:

@@ -49,6 +49,7 @@ from app.services.asset_store import (
     decode_asset,
     describe_upload,
     encode_asset,
+    is_bitmap_mime,
     project_quota_bytes,
     safe_asset_mime,
     sanitize_asset_name,
@@ -426,7 +427,14 @@ async def upload_assets(
         row = Asset(
             project_id=project.id, kind="upload", name=asset_name, mime=mime,
             filename=filename, size_bytes=size, content_b64=b64,
-            delivery="inline" if mime.startswith("image/") else "attachment",
+            # 判「是不是位图」用白名单（`is_bitmap_mime`）而不是
+            # `mime.startswith("image/")`：后者是**前缀**判定，把
+            # `image/svg+xml` 划进「可内联渲染」那一侧，而 nosniff 不阻止
+            # 浏览器执行 SVG 里的 `<script>`。这里 mime 来自 `sniff_mime`，
+            # 其 image/* 产出要么在白名单里、要么 svg 被 denylist 拒收，
+            # 所以**合法上传的行为逐字不变**（svg 存不进来，tiff 之类嗅探
+            # 不到也进不来）。判据与预览端点、PUT 守卫、mock 端点共用一份。
+            delivery="inline" if is_bitmap_mime(mime) else "attachment",
             width=w, height=h, created_by=user.id,
         )
         session.add(row)
@@ -539,7 +547,7 @@ async def update_asset(
         # 黑名单式（!= url）则是**拦下** —— 守卫要的是 fail-closed。
         if (body.delivery == "inline"
                 and row.kind != "url"
-                and not _safe_mime(row.mime).startswith("image/")):
+                and not is_bitmap_mime(_safe_mime(row.mime))):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
                 f"非图片资源（{row.mime}）只能用下载方式展示",
@@ -649,10 +657,18 @@ async def raw_asset(
         "Content-Type": mime,
         "X-Content-Type-Options": "nosniff",
     }
-    # ⚠️ 安全不变量，别删：`not mime.startswith("image/")` 这一半承载 XSS 防线。
-    # 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成 text/plain
-    # 而不进脚本类 denylist（已接受的边界）。正因如此，**任何非位图资源都必须
-    # 强制 attachment**：即便 mime 判错，浏览器也只会下载而不会执行。
+    # ⚠️ 安全不变量，别删：`not is_bitmap_mime(mime)` 这一半承载 XSS 防线。
+    # 两层理由，缺一层都不够：
+    # 1) 嗅探只读文件前 256 字节，所以「大量空白填充 + <script>」会被判成
+    #    text/plain 而不进脚本类 denylist（已接受的边界）。正因如此，**任何
+    #    非位图资源都必须强制 attachment**：即便 mime 判错，浏览器也只会下载
+    #    而不会执行。
+    # 2) 判据是**白名单**（`asset_sniff.IMAGE_MIME_WHITELIST`）而不是
+    #    `mime.startswith("image/")`。前缀判定会把 `image/svg+xml` 划进
+    #    「可内联渲染」那一侧，而 nosniff 只禁止「纠正 CT」、**不禁止**浏览器
+    #    按 CT 去执行 SVG 里的 `<script>` —— 落在平台域名上就是存储型 XSS。
+    #    合法存量行两种写法**完全等价**（mime 只能来自 sniff_mime，其 image/*
+    #    产出要么在白名单里、要么 svg 被 denylist 拒收），变的只是脏行的下场。
     # 删掉 `or not ...` 不会让任何测试变红 —— 补测试或先想清楚再动。
     #
     # 判的是**净化后的** mime 而不是 row.mime：两者不一致时（脏值被降级成
@@ -662,6 +678,6 @@ async def raw_asset(
     # delivery 传**字面量 "attachment"**，不透传 row.delivery：本端点要求成员权限，
     # 而 B3 的 mock 端点是**免认证公开**的。让这个唯一出口的入参在这里恒为最保守值，
     # 公开端点那边只需要复用同一个函数、抄不错。
-    if row.delivery == "attachment" or not mime.startswith("image/"):
+    if row.delivery == "attachment" or not is_bitmap_mime(mime):
         headers["Content-Disposition"] = content_disposition(row.filename, "attachment")
     return FastAPIResponse(content=data, headers=headers)

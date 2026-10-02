@@ -6,9 +6,12 @@
 ## 承重的几条（删掉任何一条都不会让别处变红，故必须单独钉住）
 
 - **`test_non_image_asset_forces_attachment_even_when_inline`**：`or not
-  mime.startswith("image/")` 那一半承载 XSS 防线（嗅探只读前 256 字节，
+  is_bitmap_mime(mime)` 那一半承载 XSS 防线（嗅探只读前 256 字节，
   空白填充的 `<script>` 会被判成 text/plain 而不进脚本类 denylist）。
   用例先 `assert cd is not None` 把「没发头」判成失败，否则短路恒真。
+  **判据是白名单不是前缀**（复审 I-1）：`startswith("image/")` 会把
+  `image/svg+xml` 划进可内联渲染那一侧，而 nosniff 不阻止浏览器执行 SVG 里的
+  `<script>` —— 与 `test_svg_mime_is_not_treated_as_bitmap` 成对。
 - **`test_url_asset_is_never_fetched`**：起**真** HTTP server 计数请求，
   302 之后必须 0 命中。有 fetch 就是 SSRF 原语（校验了 URL 也一样）。
 - **`test_dirty_mime_degrades_instead_of_escaping_500`** / **`test_dirty_url_*`**：
@@ -160,7 +163,9 @@ class _ExampleFactory:
         """写一行 Asset。**不做任何净化/嗅探** —— 脏数据用例要的就是这个。
 
         `kind` 缺省按 `url` 是否给了来推（给了 url 就是 url 型），免得每条
-        用例都写两遍同一个参数、写漏了就静默变成 upload 型。
+        用例都写两遍同一个参数、写漏了就静默变成 upload 型。**传入的 `kind`
+        原样落库**（含 `weird` 这类第三种值）—— 否则「第三种 kind 要 fail-closed」
+        那条用例会造出一行 kind=upload 的数据，断言的东西与标题不符。
         """
         kind = kind or ("url" if url else "upload")
         if kind == "url":
@@ -176,16 +181,16 @@ class _ExampleFactory:
             b64 = content_b64 if content_b64 is not None else _b64(data or b"")
             row = Asset(
                 project_id=project_id if project_id is not None else self.project.id,
-                kind="upload", name=name,
+                kind=kind, name=name,
                 mime=mime if mime is not None else "application/octet-stream",
                 filename=filename if filename is not None else f"{name}.png",
                 size_bytes=len(data) if data is not None else 0,
                 content_b64=b64,
-                delivery=(
-                    delivery if delivery is not None
-                    else ("inline" if (mime or "").startswith("image/")
-                          else "attachment")
-                ),
+                # delivery 缺省 inline（要 attachment 的用例显式传）。
+                # 刻意**不**在这里 import 任何「是不是位图」的判据：夹具造数据
+                # 不该与被测判据共享同一个来源，否则那条判据被改窄时夹具跟着
+                # 变宽，用例照样绿。
+                delivery=delivery if delivery is not None else "inline",
             )
         self.session.add(row)
         await self.session.commit()
@@ -519,6 +524,70 @@ class TestAssetUpload:
         assert "x-evil" not in r.headers
         assert r.headers["content-disposition"].startswith("attachment; ")
 
+    async def test_svg_mime_is_not_treated_as_bitmap(self, client,
+                                                     mock_example_factory):
+        """**I-1 回归**：`image/svg+xml` 前缀像位图，但它**不是**位图。
+
+        `startswith("image/")` 是前缀判定，会把 svg 划进「可内联渲染」那一侧；
+        而 nosniff 只禁止「纠正 CT」、**不禁止**浏览器按 CT 去执行 SVG 里的
+        `<script>` —— 内联下发在免认证公开端点上就是存储型 XSS。
+        判据必须是白名单（`asset_sniff.IMAGE_MIME_WHITELIST`，六个位图 mime）。
+
+        可达性：两条写路径的 mime 都来自 `sniff_mime`，svg 在 denylist 里被拒
+        → **API 不可达**；这里造的是直改库 / 将来的导入功能才能有的脏行。
+        所以这条断言的是「脏行的下场」，不是「用户能点到的一个洞」。
+        """
+        svg = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">'
+               b"<script>alert(1)</script></svg>")
+        a = await mock_example_factory.make_asset(
+            name="svgdirty", data=svg, mime="image/svg+xml", delivery="inline",
+            filename="x.svg")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}")
+        r = await client.get(ex["mock_url"])
+        assert r.status_code == 200, r.text
+        cd = r.headers.get("content-disposition")
+        assert cd is not None, "svg 不是位图，必须强制下载，本例却内联下发了"
+        assert cd.startswith("attachment; ")
+        assert r.headers["x-content-type-options"] == "nosniff"
+
+    @pytest.mark.parametrize("mime", [
+        "image/png", "image/jpeg", "image/gif", "image/webp",
+        "image/bmp", "image/x-icon",
+    ])
+    async def test_whitelisted_bitmaps_stay_inline(self, client, mock_example_factory,
+                                                   mime):
+        """**反向闸门**：白名单里的六个位图 + inline 时**不许**被误伤成下载。
+
+        与上一条成对：只断「svg 必须下载」的话，把判据写成「一律 attachment」
+        也全绿 —— 那是把功能关掉，不是把漏洞补上。
+        """
+        a = await mock_example_factory.make_asset(
+            name=f"ok{mime.replace('/', '-')}", data=PNG, mime=mime,
+            delivery="inline")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}")
+        r = await client.get(ex["mock_url"])
+        assert r.status_code == 200, r.text
+        assert r.headers["content-type"] == mime
+        assert "content-disposition" not in r.headers
+
+    async def test_unknown_kind_is_handled_500(self, client, mock_example_factory,
+                                               log_reader):
+        """**M-5 回归**：第三种 `kind` 要 fail-closed，不能猜一个语义发出去。
+
+        黑名单式分派（`!= "url"` 就当 upload）实测会给出
+        `200 + Content-Type: image/png + **空体**`（content_b64 是 None，
+        `decode_asset("")` 给 `b""`）—— 一个既不是跳转也不是有效字节的响应。
+        """
+        a = await mock_example_factory.make_asset(
+            name="weirdkind", data=PNG, mime="image/png", kind="weird")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}")
+        r = await client.get(ex["mock_url"])
+        await _assert_handled_asset_500(r, log_reader, ex["project_id"],
+                                        message="资源数据已损坏")
+
     async def test_corrupt_base64_row_is_handled_500(self, client,
                                                      mock_example_factory,
                                                      log_reader):
@@ -669,6 +738,32 @@ class TestAssetUrlRedirect:
         row = await log_reader.latest(project_id=ex["project_id"])
         assert row["response_status"] == 302
 
+    async def test_url_log_headers_match_what_was_sent(self, client,
+                                                       mock_example_factory,
+                                                       log_reader):
+        """**M-4 回归**：302 的日志头必须与**实际发出的**头一致。
+
+        记 `{**final_headers, "Location": …}` 会多出一个 302 **根本没发**的
+        `Content-Type: application/json`（那只是 M18 的占位兜底），并漏掉
+        `X-Mock-*` 诊断头 —— 于是日志详情页显示的头与调用方看到的对不上。
+        这里反向断「没有 content-type」+ 正向断「三个诊断头都在」。
+        """
+        a = await mock_example_factory.make_asset(
+            name="u4", url="https://cdn.example.com/a")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}")
+        r = await client.get(ex["mock_url"], follow_redirects=False)
+        assert r.status_code == 302
+        row = await log_reader.latest(project_id=ex["project_id"])
+        headers = {k.lower(): v for k, v in row["response_headers"].items()}
+        assert "content-type" not in headers, (
+            f"302 没发 Content-Type，日志里却有：{headers}")
+        assert headers["x-mock-api-id"] == str(ex["api_id"])
+        assert headers["x-mock-example-id"] == str(ex["example_id"])
+        assert "x-mock-matched-rule" in headers
+        # 日志里的 Location 仍是可定位的形态（脱敏但不抹掉 host）
+        assert "cdn.example.com" in headers["location"]
+
     async def test_dirty_url_control_char_is_handled_500(
             self, client, mock_example_factory, log_reader):
         """脏 URL（含 CR/LF）不许进 Location：h11 会 LocalProtocolError → 500 逃逸。"""
@@ -679,6 +774,30 @@ class TestAssetUrlRedirect:
         r = await client.get(ex["mock_url"], follow_redirects=False)
         await _assert_handled_asset_500(r, log_reader, ex["project_id"])
         assert "x-evil" not in {k.lower() for k in r.headers}
+
+    @pytest.mark.parametrize("cp", [0x01, 0x0B, 0x1B, 0x7F])
+    async def test_dirty_url_h11_tolerated_control_chars_rejected(
+            self, client, mock_example_factory, log_reader, cp):
+        """h11 **放行且不报错**的那批控制字符，必须由我们拒。
+
+        h11 的 `field_value` 正则是 `([^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*)?` ——
+        只排 `\\x00` 与 `\\s`，`\\x01`/`\\x1b`/`\\x7f` 一律**原样上线**。
+        所以这批字符最难查：跑起来没 500、在 ASGITransport 下测试也全绿，
+        但响应线上是一个畸形头。
+
+        这条用例是必需的，因为**空白补判抓不到它们**（`\\x01`/`\\x7f` 不是
+        `isspace()`）。删掉 `url_header_problem` 的 C0+DEL 那一层时，本文件里
+        **只有**这条会红 —— 变异 M31 实测 ESCAPED 逼出来的，其余脏 URL 用例
+        全靠空白或非 ASCII 那一半撑住。
+        """
+        a = await mock_example_factory.make_asset(
+            name=f"ctl{cp}", url=f"https://cdn.example.com/a{chr(cp)}b.png")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}")
+        r = await client.get(ex["mock_url"], follow_redirects=False)
+        await _assert_handled_asset_500(r, log_reader, ex["project_id"],
+                                        message="资源地址已损坏")
+        assert "location" not in r.headers
 
     async def test_dirty_url_non_ascii_is_handled_500(
             self, client, mock_example_factory, log_reader):
@@ -700,15 +819,28 @@ class TestAssetUrlRedirect:
     @pytest.mark.parametrize("bad", [
         "https://cdn.example.com/a b.png",   # 内部空格
         "https://cdn.example.com/a\tb.png",  # 内部 TAB
+        # ⚠️ I-2：`urlsplit` 抛 `Invalid IPv6 URL` 的形态（方括号主机名没替换
+        # 占位符）。纯 ASCII、无空白，**过得了入库的两道闸门**。它同时是
+        # 「坏跳转」（客户端直接 RemoteProtocolError）与「凭据明文入库」
+        # （redact_url 在同一个 except 分支里 return raw）。
+        "https://[cdn.example.com]/img.png?access_token=LEAK",
+        "https://[not-an-ipv6]/img.png?access_token=LEAK",
     ])
     async def test_dirty_url_whitespace_is_rejected(self, client, mock_example_factory,
                                                     log_reader, bad):
-        """脏 URL 里的**空白**必须拒 —— h11 的 field_value 放行它且**不报错**。
+        """脏 URL 里的**空白**与**解析不了的形态**都必须拒。
 
-        这是最难查的一类：跑起来没 500、测试在 ASGITransport 下也是绿的，
-        但响应线上是一个畸形头。入库路径上空白由 `_URL_RE` 那一层拦
-        （任务 5 的分层契约，`url_header_problem` 刻意不含空白），
-        运行时没有那一层，所以必须自己补 —— 这条用例就是补它的那道闸门。
+        空白：h11 的 field_value 放行它且**不报错** → 畸形头静默上线。入库路径上
+        空白由 `_URL_RE` 那一层拦（任务 5 的分层契约，`url_header_problem` 刻意
+        不含空白），运行时没有那一层，所以必须自己补。
+
+        解析不了：`https://[cdn.example.com]/…` 这类形态**客户端直接拒收**
+        （实测 `RemoteProtocolError: Invalid URL in location header`），而
+        `app/utils/redact.py` 的兜底是 `return raw` → `access_token=LEAK`
+        **明文进 request_logs**。两个症状一个根因，在下发前一次拒掉。
+
+        所以除了断响应，还要断**日志里没有密钥** —— 后者才是这条用例的价值：
+        只断 500 的话，「把 URL 原样写进日志」的改法照样全绿。
         """
         a = await mock_example_factory.make_asset(name="wsurl", url=bad)
         ex = await mock_example_factory(response_format="asset",
@@ -716,6 +848,11 @@ class TestAssetUrlRedirect:
         r = await client.get(ex["mock_url"], follow_redirects=False)
         await _assert_handled_asset_500(r, log_reader, ex["project_id"])
         assert "location" not in r.headers
+        row = await log_reader.latest(project_id=ex["project_id"])
+        assert "LEAK" not in row["response_body"], (
+            f"密钥明文进了调用日志：{row['response_body']!r}")
+        assert "LEAK" not in json.dumps(row["response_headers"],
+                                        ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
@@ -877,12 +1014,17 @@ class TestLogSummary:
 class TestOrdering:
     async def test_post_steps_see_text_not_bytes(self, client, mock_example_factory,
                                                  monkeypatch):
-        """解码必须发生在**后置步骤之后**。
+        """后置步骤看到的必须是**文本形态**（`asset:12`），不是图片字节。
 
-        理由是结构性的：「后置不能改 body」这条保证依赖 `body_out` 在后置
-        之后只读，所以后置看到的只能是文本（`asset:12` 或 ≤64KB base64）。
-        若把解码提前，`body_out` 会变成 bytes，`:response.body` 绑定的
-        形态就变了 —— 而「后置看到的是什么」没有别的用例能证明。
+        理由是结构性的：「后置不能改 body」这条保证依赖 `body_out` 在后置之后
+        只读，所以后置拿到的 `:response.body` 只能是文本。本条钉的是**可观察
+        契约**（不管实现怎么写）。
+
+        ⚠️ **照实说清它抓不到什么**（复审 M-2 纠正过这里）：当前实现里解码块
+        **从不给 `body_out` 赋值**，所以把整个解码块**纯搬移**到后置之前，
+        后置看到的东西一模一样，这条用例照样绿 —— 抓纯搬移的是下面那条结构
+        tripwire。本条的价值是：任何「把解码结果写回 `body_out`」的实现
+        （那其实是很自然的写法，也是我上一版 docstring 描述的形态）都会红。
         """
         import app.services.step_runner as _sr
 
@@ -907,15 +1049,15 @@ class TestOrdering:
             f"后置看到的应是文本形态引用，实际 {seen['response']}"
 
     def test_decode_call_sites_come_after_post_step_bind(self):
-        """**结构 tripwire**（不是行为证明，行为证明是上面那条）。
+        """**结构 tripwire**：抓的是「把解码块纯搬移到后置之前」。
 
-        直接读 mock.py 的源码，断「解码调用点」在源码里位于「后置步骤把
-        response.body 绑进去」之后。这条独立于变量名与写法，所以上面那条
-        行为用例被改坏（比如有人把绑定源换成别的变量）时它还在。
+        这是**唯一**抓纯搬移的守卫（上面那条 docstring 说清了它抓不到什么）。
+        读 mock.py 的源码，断三个解码调用点在源码里位于「后置步骤把
+        response.body 绑进去」之后 —— 纯搬移会让源码偏移倒过来，红。
 
-        它**不是**证明：把解码挪进一个定义在文件前部的辅助函数就能骗过它
+        它**不是**行为证明：把解码挪进一个定义在文件前部的辅助函数就能骗过它
         （源码位置与执行顺序脱钩）。留着是因为它便宜，而本项目反复出现的
-        「顺序被改坏但没人守」值得两道闸门；不要把它当唯一依据。
+        「顺序被改坏但没人守」值得与行为用例成对；不要把它当唯一依据。
         """
         import inspect
 
@@ -983,15 +1125,22 @@ class TestLegacyFormatsUnchanged:
         assert r.headers["x-mock-api-id"] == str(ex["api_id"])
 
 
-# 断言清单（`pytest --collect-only -q` 实测 **56** 条；改动时一起改，别让清单漂移 ——
-# 本项目已登记过的教训是清单漂了三次）：
-# `TestInlineImage` 13 · `TestAssetUpload` 9（其中 4 是非 ASCII 文件名展开）
-# · `TestAssetUrlRedirect` 9（其中 2 是空白 URL 展开）· `TestAssetRefEdgeCases` 5
-# （其中 8 是畸形 body 展开）· `TestLogSummary` 3 · `TestOrdering` 2
-# · `TestLegacyFormatsUnchanged` 6（其中 5 是存量格式展开）
+# 断言清单（`pytest --collect-only -q` 实测 **71** 条；改动时一起改，别让清单漂移 ——
+# 本项目已登记过的教训是清单漂了五次，其中四次是「总数对、分类不对」）：
+# `TestInlineImage` 13 · `TestAssetUpload` 18（其中 4 非 ASCII 文件名 + 6 白名单位图）
+# · `TestAssetUrlRedirect` 17（其中 4 脏 URL 展开 + 4 h11 放行的控制字符）
+# · `TestAssetRefEdgeCases` 12（其中 8 畸形 body 展开）· `TestLogSummary` 3
+# · `TestOrdering` 2 · `TestLegacyFormatsUnchanged` 6（其中 5 存量格式展开）
 #
-# **变异测试 23 条全部 KILLED**（脚本 `/tmp/mutate_b3.py`，协议见其 docstring：
-# 备份 → finally 无条件还原 → 还原后 md5 与 git diff 自检 → 基线先证明是绿的）。
-# 其中 M5 一条**曾经 ESCAPED**，暴露了「只断 status_code == 500」的用例分辨不出
-# 「我们接住了」与「异常逃出去被全局中间件兜成 internal_error 500」——
-# 现已由 `_assert_handled_asset_500`（断 error 码 + 断日志行存在）守住。
+# **变异测试 33 条全部 KILLED**（脚本 `/tmp/mutate_b3.py`，协议见其 docstring：
+# **两个**目标文件（mock.py + asset_store.py）都在变异前读进内存并各记 md5 →
+# finally 无条件把两个都还原 → 还原后两个 md5 与两份 git diff 都自检 →
+# 基线先证明是绿的；收集期失败单列为 INVALID 而不是 KILLED）。
+#
+# 其中三条是**被变异逼出来的用例**，不是先写测试再补实现：
+# - M5/M6 曾 ESCAPED → 暴露「只断 status_code == 500」分辨不出「我们接住了」
+#   与「catch-all 中间件接住了」→ `_assert_handled_asset_500`。
+# - M31 曾 ESCAPED → 暴露 h11 **静默放行**的 `\x01`/`\x1b`/`\x7f` 无人守
+#   （空白补判抓不到它们）→ `test_dirty_url_h11_tolerated_control_chars_rejected`。
+# - M27（复审 I-1 点名要跑的）KILLED 于
+#   `test_svg_mime_is_not_treated_as_bitmap`。
