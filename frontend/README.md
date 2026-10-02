@@ -2,7 +2,8 @@
 
 前端基于 Vue 3 + TypeScript + Element Plus + Vite，提供「项目 → 目录 → 接口 →
 Example → 日志」的 Mock 管理工作台，内置**数据银行**（数据源 / 操作资产 / 变量 /
-AI 配置）与 **AI 模板助手**（会话式生成 / 修复）。
+AI 配置）、**资源库**（图片 / 文件素材，上传一次多处引用）与 **AI 模板助手**
+（会话式生成 / 修复）。
 
 ## 本地开发
 
@@ -31,6 +32,7 @@ src/
   api/            请求封装（axios）
                    apis.ts / examples.ts / logs.ts / directories.ts / members.ts /
                    audit.ts / bank.ts（数据银行）/ auth.ts / crypto.ts（登录 RSA 加密）/
+                   assets.ts（资源库）/ assetImage.ts（图片/资源响应预览）/
                    client.ts（请求实例）
   components/
     workbench/    工作台组件：
@@ -38,17 +40,22 @@ src/
                    BankOpDialog（操作编辑页：抽屉与前后置步骤行的 ✏️ 共用，
                                  步骤行只开它、不开抽屉）
                    AiAssistDrawer（AI 模板助手）
+                   AssetPicker（资源选择器：响应模板「资源」格式下选素材，
+                                插入 asset:<资源ID>）
                    TemplateEditor / ExampleEditor / TryRunner / FunctionLibrary /
                    ManualDrawer / DirectoryTree / KvEditor / RequestContextForm /
                    SnippetMenu / LogDetailDrawer ...
     AppShell.vue / AuditDiff.vue / PasswordStrength.vue / common/
+                   ImagePreviewCard（图片/资源响应预览卡，编辑器与调用日志共用）
   router.ts       路由配置
   stores/         Pinia 状态管理
   views/          页面视图（WorkbenchView / WorkbenchHome / ApiDetailView /
-                   LogListView / AuditLogsView / ProjectListView /
+                   AssetLibraryView（资源库）/ LogListView / AuditLogsView /
+                   ProjectListView /
                    ProjectSettingsView / UserManagementView / LoginView ...）
   styles/         全局样式
-  utils/          工具函数
+  utils/          工具函数（assetLibrary.ts：资源库的纯逻辑——缩略图缓存记账、
+                   预览通道判读、指纹比对、上传失败文案）
   types/          TS 类型
 ```
 
@@ -58,6 +65,11 @@ src/
   `$repeat / $if / $switch / $set / $raw`、内置函数库均支持（见 `docs/user-manual.md`）。
 - **数据银行**：数据源（密码经服务端公钥 RSA 加密传输）、操作资产（只读 SQL / HTTP）、
   项目级变量 `$vars.project.*`、AI 供应商配置（`public` / 项目 `scope` 激活切换）。
+- **资源库**：项目级图片/文件素材，上传一次、响应模板多处引用。支持本地上传与
+  外部链接两种（外链只存地址，响应时 302，**平台不代抓**，因此服务端没有 SSRF 面）。
+  响应模板多「图片」「资源」两个格式：前者贴 ≤64KB 的 base64 动态出图，后者写
+  `asset:<资源ID>` 引用库里的素材。被响应引用的资源删不掉（逐个点名引用它的响应；
+  这条保护由写入路径维护，绕过 ORM 的写库与存量脏数据不在其保证内）。
 - **AI 助手**：基于 OpenAI 兼容协议，会话式生成 / 修复响应模板；思考开关由后端
   自动探测（`thinking_meta`），是否展示由探测结果决定。
 - **响应模板历史版本**：Example 每次保存自动生成快照，可查看 / 回滚（每模板最近 50 版）。
