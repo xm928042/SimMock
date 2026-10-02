@@ -34,6 +34,7 @@ from app.services.capture_cache import (
     reset_memo,
     sample_to_preview_value,
 )
+from app.services.capture_cache import _memo_get, _memo_put
 
 #: 回滚语义类用例必须真库跑。
 #:
@@ -746,3 +747,55 @@ async def test_cascade_delete_removes_snapshots(db):
     await cascade_delete_projects(db, [pid])
     await db.commit()
     assert await db.get(BankOperationCaptureCache, (pid, 1)) is None
+
+# ---------- 进程内缓存的淘汰次序 ----------
+
+def test_memo_evicts_least_recently_used_not_oldest_inserted():
+    """触顶淘汰时，热键必须活下来 —— 被淘汰的应该是「最久没用到」的那些。
+
+    为什么这条值得钉：``dict`` 对**已存在的 key** 重新赋值**不改变它的位置**。
+    所以如果 ``_memo_put`` 只是 ``_MEMO[key] = fp``，一个每次请求都在写的热键会
+    永远停在插入顺序的最前面，触顶时第一批就被淘汰掉 —— 淘汰的恰恰是最该留的。
+    后果良性（淘汰只等于下次多回落读一次库，判定仍正确），但那正是这个缓存
+    要省掉的东西，所以必须真的按「最近用过」淘汰。
+
+    纯内存，不碰库。
+    """
+    from app.services import capture_cache as cc
+
+    reset_memo()
+    try:
+        cold = (1, 1)
+        hot = (1, 2)
+        _memo_put(cold, "fp-cold")
+        _memo_put(hot, "fp-hot")
+
+        # 灌到「差一个就触顶」，过程中持续用到热键。
+        #
+        # 两个必须做对的地方，少一个这条测试就没有判别力（两次都自己踩过）：
+        # 1. 灌到 _MEMO_MAX - **1** 就停。触顶检查在插入**之前**，多灌一个会在
+        #    循环里就触发淘汰、把长度打回一半，于是这个 while 反复灌、永远
+        #    达不到终止条件。
+        # 2. 触发淘汰之后**绝不能再 _memo_put(hot)**。热键一旦被淘汰，下一次
+        #    put 就把它加回来，末态与「顺序正确」的实现完全一样，红不起来。
+        i = 0
+        while len(cc._MEMO) < cc._MEMO_MAX - 1:
+            _memo_put((2, i), f"fp-{i}")
+            i += 1
+            _memo_put(hot, "fp-hot")
+
+        # 第 1 个只把长度顶到 _MEMO_MAX（检查在插入前，不触发淘汰）
+        _memo_put((3, 0), "fp-3")
+        # 第 2 个：进入时 len == _MEMO_MAX → 触发**一次**淘汰
+        _memo_put((3, 1), "fp-4")
+        # 此刻起不再触碰 hot
+
+        assert _memo_get(hot) == "fp-hot", (
+            "热键被淘汰了：dict 重新赋值不改变位置，不显式挪到末尾的话它永远"
+            "排在最前、第一批就被丢"
+        )
+        assert _memo_get(cold) is None, (
+            "最久没用到的那个反而留下来了，淘汰顺序不是 LRU"
+        )
+    finally:
+        reset_memo()

@@ -321,10 +321,19 @@ def _memo_get(key: tuple[int, int]) -> str | None:
 
 
 def _memo_put(key: tuple[int, int], fp: str) -> None:
+    # 淘汰的是「最久没被用到」的一半，不是「插入最早」的一半。
+    #
+    # dict 对**已存在的 key** 重新赋值不会改变它的位置（3.7+ 保序插入语义）。
+    # 所以不先把 key 挪到末尾的话，一个每次请求都在 _memo_put 的**热**键会永远
+    # 停在最前面，触顶时反被第一批淘汰掉 —— 恰恰是最该留的那些。后果良性（淘汰
+    # 只意味着下次回落读一次库，仍正确），但那正是这个缓存要省的东西，白丢。
+    #
+    # pop + 重新赋值 = 移到末尾 = 标记为「刚刚用过」，顺带把热键的命中留在内存里。
     if len(_MEMO) >= _MEMO_MAX:
-        # 丢最旧的一半（dict 保序）：只在触顶时发生，正常项目数根本到不了
+        # 只在触顶时发生；正常项目数到不了 4096。
         for k in list(_MEMO)[: _MEMO_MAX // 2]:
             _MEMO.pop(k, None)
+    _MEMO.pop(key, None)
     _MEMO[key] = fp
 
 
