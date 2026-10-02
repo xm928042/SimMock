@@ -1,4 +1,4 @@
-"""捕获快照（0042）：B 方案落库 / 稳态零写 / 节流 / 新鲜度标注。
+"""捕获快照（0042）：B 方案落库 / 稳态零写 / 节流 / 新鲜度标注 / 独立事务。
 
 跑法（必须用 MySQL 独占库，sqlite 会漏检 JSON 与 datetime 方言差异）：
     MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_snap \\
@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event
+from sqlalchemy import event, select as sa_select
 
+from app.db import SessionLocal, engine as app_engine
 from app.models.bank_operation import BankOperation
 from app.models.bank_operation_capture import BankOperationCaptureCache
+from app.models.user import User
 from app.services.capture_cache import (
     MASK,
     SAMPLE_MAX_CHARS,
@@ -32,6 +34,86 @@ from app.services.capture_cache import (
     reset_memo,
     sample_to_preview_value,
 )
+
+#: 回滚语义类用例必须真库跑。
+#:
+#: sqlite 内存库的连接池是 StaticPool —— **所有 session 共用同一条连接**，
+#: 于是"独立事务"根本不存在：请求 session 回滚会把独立 session 写的东西一起带走，
+#: 而反过来也一样。这条用例在 sqlite 下会给出与生产相反的结论（假绿或假红），
+#: 比不跑更糟，所以显式跳过并写明原因。
+requires_real_tx = pytest.mark.skipif(
+    app_engine.dialect.name != "mysql",
+    reason="sqlite 内存库 StaticPool：所有 session 共用一条连接，回滚语义测不出来",
+)
+
+
+# ---------------------------------------------------------------------------
+# 语句计数：横跨**所有**引擎，按动词分桶
+# ---------------------------------------------------------------------------
+# 为什么不能只挂一个引擎：
+#   - 快照**写**走自己的事务（app 自己的 SessionLocal → app engine）
+#   - 回落**读**走调用方的 session（测试里就是 conftest 的 db fixture）
+# 只挂测试 bind 会漏掉写，只挂 app engine 会漏掉读 —— 漏掉哪一头，
+# "零读零写"就只剩半句话。
+# 为什么数全部语句而不是数 UPDATE：ORM 对赋同值可能不产生 UPDATE，
+# 拿 UPDATE 当判据会被 no-op 变更跟踪糊弄（见 test_mutation_always_write…）。
+
+_VERBS = ("SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE", "BEGIN", "COMMIT")
+
+
+class _StmtCounter:
+    """按动词统计 SQL 条数（``SELECT`` / ``UPDATE`` … 各一个桶）。"""
+
+    def __init__(self, *engines):
+        self._engines: list = []
+        for e in engines:
+            if e is not None and all(e is not x for x in self._engines):
+                self._engines.append(e)
+        self.counts: dict[str, int] = {}
+
+    def _hook(self, conn, cursor, statement, params, context, executemany):
+        s = " ".join(statement.split()).upper()
+        for verb in _VERBS:
+            if s.startswith(verb):
+                self.counts[verb] = self.counts.get(verb, 0) + 1
+                break
+        else:
+            self.counts["OTHER"] = self.counts.get("OTHER", 0) + 1
+
+    def __enter__(self) -> _StmtCounter:
+        for e in self._engines:
+            event.listen(e.sync_engine, "before_cursor_execute", self._hook)
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        for e in self._engines:
+            event.remove(e.sync_engine, "before_cursor_execute", self._hook)
+        return False
+
+    def get(self, verb: str) -> int:
+        return self.counts.get(verb, 0)
+
+    def dml(self) -> int:
+        return self.get("INSERT") + self.get("UPDATE") + self.get("DELETE")
+
+    @property
+    def total(self) -> int:
+        return sum(self.counts.values())
+
+    def __repr__(self) -> str:  # pragma: no cover - 失败信息用
+        return f"<StmtCounter {self.counts}>"
+
+
+async def _reload_row(db, project_id: int, operation_id: int):
+    """重新从库里读一行快照（绕开 identity map 里的过期副本）。
+
+    快照写入改走**自己的事务**之后，测试 session 里已经加载过的那份 ORM 对象
+    就是内存里的旧副本了（且 conftest 的 session 是 ``expire_on_commit=False``，
+    不会自动刷新）。凡是「写完之后再断言」的用例都必须走这里 —— 否则断言的是
+    旧值，而旧值恰好是本次改动要证明不再成立的东西。
+    """
+    db.expire_all()
+    return await db.get(BankOperationCaptureCache, (project_id, operation_id))
 
 
 @pytest.fixture(autouse=True)
@@ -163,33 +245,26 @@ async def test_one_row_per_operation_not_one_per_call(db):
 
 
 # ---------------------------------------------------------------------------
-# 稳态零写
+# 稳态零读零写
 # ---------------------------------------------------------------------------
 
-async def test_steady_state_is_zero_db_roundtrip(db):
-    """连续 6 次同值调用：首发之后**零 SQL**（不只看返回值，数语句）。"""
+async def test_steady_state_is_zero_read_zero_write(db):
+    """连续 6 次同值调用：首发之后**零 SELECT 零 UPDATE**（数语句，不看返回值）。
+
+    监听挂在**所有**引擎上：写走独立事务（app engine），回落读走调用方 session
+    （测试 bind）。漏掉任一头，这句话就只剩一半。
+    """
     op = _make_op()
-    stmt_count = 0
-
-    def _count(conn, cursor, statement, params, context, executemany):
-        nonlocal stmt_count
-        s = " ".join(statement.split()).upper()
-        if s.startswith(("SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE")):
-            stmt_count += 1
-
     # 第 1 发先跑完（建行 + 填缓存），再挂监听数后面 5 发
     assert await record_capture(db, 1, 1, op, {"uid": 42}, force=False) == WROTE
-    await db.commit()
 
-    event.listen(db.bind.sync_engine, "before_cursor_execute", _count)
-    try:
+    with _StmtCounter(app_engine, db.bind) as counter:
         for _ in range(5):
             r = await record_capture(db, 1, 1, op, {"uid": 42}, force=False)
             assert r == SKIPPED_UNCHANGED
-            await db.commit()
-    finally:
-        event.remove(db.bind.sync_engine, "before_cursor_execute", _count)
-    assert stmt_count == 0, f"稳态仍产生了 {stmt_count} 条 SQL（进程内缓存没生效）"
+    assert counter.get("SELECT") == 0, f"稳态仍读了库：{counter!r}"
+    assert counter.get("UPDATE") == 0, f"稳态仍在写库：{counter!r}"
+    assert counter.total == 0, f"稳态产生了 {counter.total} 条 SQL：{counter!r}"
 
 
 async def test_mutation_always_write_would_break_steady_state(db):
@@ -200,24 +275,132 @@ async def test_mutation_always_write_would_break_steady_state(db):
     """
     op = _make_op()
     await record_capture(db, 1, 1, op, {"uid": 42}, force=False)
-    await db.commit()
 
-    stmt_count = 0
-
-    def _count(conn, cursor, statement, params, context, executemany):
-        nonlocal stmt_count
-        s = " ".join(statement.split()).upper()
-        if s.startswith(("SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE")):
-            stmt_count += 1
-
-    event.listen(db.bind.sync_engine, "before_cursor_execute", _count)
-    try:
+    with _StmtCounter(app_engine, db.bind) as counter:
         for _ in range(5):
             await record_capture(db, 1, 1, op, {"uid": 42}, force=True)  # 短路
-            await db.commit()
+    assert counter.total > 0, "短路成总是写后仍零 SQL = 上面那条断言没有判别力"
+
+
+# ---------------------------------------------------------------------------
+# 缓存未命中 → 恰好一次回落读
+# ---------------------------------------------------------------------------
+
+async def test_cache_miss_reads_db_exactly_once_then_stops(db):
+    """缓存未命中 → **恰好读一次库**，以库为准；第二次同值调用不再读。
+
+    方向性是硬的：**缓存只用来跳过，永不用来允许写**。所以任何一次判定不清都
+    必须真的去读一次库（而不是"缓存里没有就当没写过"直接跳过 —— 那会让
+    多副本 / 重启后的快照永远刷不出来）。
+    """
+    op = _make_op()
+    assert await record_capture(db, 1, 1, op, {"uid": 42}, force=True) == WROTE
+    reset_memo()  # 模拟进程重启 / 换副本：缓存未命中
+
+    reads: list[int] = []
+    for i in range(3):
+        with _StmtCounter(app_engine, db.bind) as counter:
+            r = await record_capture(db, 1, 1, op, {"uid": 42}, force=False)
+        assert r == SKIPPED_UNCHANGED, f"第 {i + 1} 次：{r}"
+        assert counter.dml() == 0, f"第 {i + 1} 次：值没变就不该写：{counter!r}"
+        reads.append(counter.get("SELECT"))
+    # 第 1 次未命中 → 读**恰好一次**库；之后同值 → 一次都不读（也不用写）
+    assert reads == [1, 0, 0], f"回落读次数不对，实测逐次 SELECT = {reads}"
+
+
+async def test_mutation_skip_the_readback_would_break_miss_test(db):
+    """**判别力自证**：把「缓存未命中回落读库」短路成「直接跳过」必变红。
+
+    变异方式：把 ``_record_capture`` 里「回落读库」那一段换成
+    ``if not force: return SKIPPED_UNCHANGED``。实测结果记在
+    ``.superpowers/sdd/2026-10-02-capture-snapshot-tx-report.md``：
+    ``test_cache_miss_reads_db_exactly_once_then_stops`` 在第 1 次调用就
+    断言 ``reads == [1, 0, 0]`` 而失败（实测 ``[0, 0, 0]``）—— 即上面那条
+    断言有判别力。本条只把"变异点是什么"钉在案上，不在测试里真的去改源码。
+    """
+    op = _make_op()
+    assert await record_capture(db, 1, 1, op, {"uid": 42}, force=True) == WROTE
+    reset_memo()
+    with _StmtCounter(app_engine, db.bind) as counter:
+        assert await record_capture(db, 1, 1, op, {"uid": 42}, force=False) == (
+            SKIPPED_UNCHANGED)
+    assert counter.get("SELECT") == 1
+
+
+# ---------------------------------------------------------------------------
+# 独立事务：请求回滚之后快照仍在（本次改动的核心证据）
+# ---------------------------------------------------------------------------
+
+@requires_real_tx
+async def test_snapshot_survives_request_transaction_rollback(db):
+    """请求事务回滚之后，快照**仍在**库里。
+
+    哨兵行是判别力所在：只断言「快照还在」会被"复用请求 session 并顺手
+    commit"蒙混过关（那种写法下回滚是 no-op，快照确实在，但请求的半截工作
+    也一起落库了）。所以同时断言**哨兵行没了** —— 回滚真的发生了，
+    而快照没有跟着消失。
+    """
+    op = _make_op()
+    req = SessionLocal()  # app 自己的 session：REPEATABLE READ，有真事务
+    try:
+        req.add(User(username="rollback_sentinel", password_hash="x"))
+        await req.flush()  # 事务里真的有一个未提交的 INSERT
+        assert await record_capture(req, 1, 1, op, {"uid": 42}, force=False) == WROTE
+        await req.rollback()  # ← 模拟渲染 / 写日志阶段炸了
     finally:
-        event.remove(db.bind.sync_engine, "before_cursor_execute", _count)
-    assert stmt_count > 0, "短路成总是写后仍零 SQL = 上面那条断言没有判别力"
+        await req.close()
+
+    # 1) 哨兵行必须没了：证明这次 rollback 真发生了（db 是独立 AUTOCOMMIT 连接，
+    #    只看已提交数据）
+    got = await db.scalar(
+        sa_select(User.id).where(User.username == "rollback_sentinel"))
+    assert got is None, "哨兵行还在 = rollback 是 no-op，本条用例失去判别力"
+
+    # 2) 快照必须还在：它走的是自己的事务，与请求事务生死无关
+    row = await db.get(BankOperationCaptureCache, (1, 1))
+    assert row is not None, "请求事务回滚把快照一起带走了（独立事务没生效？）"
+    assert row.captures == [{"var": "uid", "type": "number", "sample": "42"}]
+
+    # 3) 判定仍然自洽：缓存说"写过了"，而这次它是**真话**
+    with _StmtCounter(app_engine, db.bind) as counter:
+        r = await record_capture(db, 1, 1, op, {"uid": 42}, force=False)
+    assert r == SKIPPED_UNCHANGED
+    assert counter.total == 0, f"回滚之后不该有任何语句：{counter!r}"
+    assert await db.get(BankOperationCaptureCache, (1, 1)) is not None
+
+
+@requires_real_tx
+async def test_mutation_reuse_request_session_would_break_rollback_test(db):
+    """**判别力自证**：把独立事务改回复用请求 session → 上一条必变红。
+
+    变异方式是 monkeypatch ``capture_cache.SessionLocal``，让"自己的 session"
+    变成调用方那个 —— 效果等价于回到旧写法（复用请求 session + 自己 commit）。
+    上一条之所以有判别力，正是因为这种写法会把请求的哨兵 INSERT **连带提交**，
+    于是回滚变 no-op、"哨兵行没了"那条断言当场变红。本条把那个效应就地跑出来，
+    免得"判别力"只是一句口头承诺。
+    """
+    import app.services.capture_cache as cc
+
+    op = _make_op()
+    req = SessionLocal()
+    try:
+        req.add(User(username="rollback_sentinel", password_hash="x"))
+        await req.flush()
+        # 变异：独立 session = 调用方的 session（旧写法）
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(cc, "SessionLocal", lambda *a, **kw: req)
+            assert await record_capture(req, 1, 1, op, {"uid": 42}, force=False) == WROTE
+        await req.rollback()
+
+        # 变异体下哨兵行**被连带提交了** → 上一条那个"哨兵行必须没了"的断言
+        # 守的正是这件事（若哪天 record_capture 不再碰请求事务，这里会变红，
+        # 那时要重新想清楚：是行为回退了，还是判别力该重写了）
+        sentinel = await db.scalar(
+            sa_select(User.id).where(User.username == "rollback_sentinel"))
+        assert sentinel is not None, (
+            "复用请求 session 时哨兵行竟没被提交，这条自证的前提要重新确认")
+    finally:
+        await req.close()
 
 
 # ---------------------------------------------------------------------------
@@ -248,8 +431,7 @@ async def test_changed_value_outside_throttle_window_is_written(db):
 
     r = await record_capture(db, 1, 1, op, {"uid": 43}, force=False)
     assert r == WROTE
-    await db.commit()
-    row = await db.get(BankOperationCaptureCache, (1, 1))
+    row = await _reload_row(db, 1, 1)
     assert row.captures[0]["sample"] == "43"
 
 
@@ -290,13 +472,11 @@ async def test_force_always_writes_even_when_unchanged(db):
     """
     op = _make_op()
     assert await record_capture(db, 1, 1, op, {"uid": 42}, force=True) == WROTE
-    await db.commit()
     row = await db.get(BankOperationCaptureCache, (1, 1))
     before = row.captured_at
 
     assert await record_capture(db, 1, 1, op, {"uid": 42}, force=True) == WROTE
-    await db.commit()
-    row = await db.get(BankOperationCaptureCache, (1, 1))
+    row = await _reload_row(db, 1, 1)
     assert row.captured_at >= before
     assert len(row.captures) == 1
 

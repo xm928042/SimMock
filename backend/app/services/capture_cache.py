@@ -30,19 +30,33 @@
 
 进程内缓存**只是优化，正确性不依赖它**
 ----------------------------------------
-``_MEMO`` 记住「上次写进库的 captures 指纹」，让稳态下每次调用**零 DB 读、
-零 DB 写**。但判定逻辑的方向性是硬的：
+``_MEMO`` 记住「上次**提交进库**的 captures 指纹」，让稳态（值没变）下每次调用
+**零 DB 读、零 DB 写**。但判定逻辑的方向性是硬的：
 
     缓存只用来「**跳过**」，永远不会用来「**允许写**」。
 
 任何一次判定不清（缓存未命中 / 值对不上）都要**回落读一次库**，
-以库里的值为准。多副本、重启、回滚等场景下缓存与库不一致，
+以库里的值为准。多副本、重启等场景下缓存与库不一致，
 最坏后果是「多读一次」或「推迟一次写入」，绝不会写错或漏写到错误的行。
 
-回滚这个口子必须说清：快照写在 mock 请求自己的事务里，而那个事务
-**可能**在渲染/写日志阶段失败而回滚。此时缓存会说「这条已经写过了」，
-库里其实没有。兜底是 ``MEMO_TTL``：缓存命中只采信 ``MEMO_TTL`` 秒内的条目，
-超期一律回落读库自查。任何不一致最多存活 ``MEMO_TTL`` 秒，且不需要人工干预。
+快照走**独立事务**，所以不再需要定期读来兜底
+----------------------------------------------
+快照写在**自己的 session、自己的事务**里（:func:`_write_snapshot`），
+**不参与 mock 请求的那个事务**。此前快照与响应同处一个事务：响应在渲染 /
+写日志阶段失败而回滚时，快照跟着消失，而缓存已经记下「写过了」——
+于是之后每次判定都说「没变、跳过」，快照永远不出现，只能靠一个超期兜底
+（``MEMO_TTL_SECONDS``，2026-10-02 删掉）定期回落读库自查。
+
+现在这个洞**从根上不存在**，而且语义更诚实：前置步骤**已经真的打到数据库上了**，
+那次执行撤不回来；值确实产生了，把它的快照一起回滚反而不符合事实。快照的成败
+只由它自己的事务决定，于是再不存在「缓存说写过了而库里没有」这种不一致，
+也就不必定期读去发现它（用户 2026-10-02 明确要求省掉这次索引读的开销）。
+
+残留风险（据实记录，不假装没有）：多副本下另一个 worker 改过那一行时，
+本进程的 ``_MEMO`` 不会知道，最坏结果是**界面上显示的快照比本可以的新一点**。
+那是显示陈旧，不是写错行、不是泄密 —— 写入永远由本进程**刚捕获到的值**驱动，
+落库的也永远是本次执行真实产生的结构。判定「配置改了」的指纹比对与
+「试一试」的 force=True 都不依赖这份缓存，所以不必为它再加一条失效路径。
 """
 
 from __future__ import annotations
@@ -57,6 +71,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db import SessionLocal
 from app.models.bank_operation import BankOperation
 from app.models.bank_operation_capture import BankOperationCaptureCache
 
@@ -83,10 +98,6 @@ MASK = "***"
 #: 快照的用途是"让编辑器有东西可看"，一分钟内的新鲜度对它毫无价值，
 #: 而热路径上省下的每一次 commit 是实打实的。
 THROTTLE_SECONDS = 60
-
-#: 进程内缓存条目最长采信时间（秒）。超期强制回落读库自查，
-#: 见模块 docstring「回滚这个口子」。
-MEMO_TTL_SECONDS = 300
 
 #: 缓存条目上限，防止无界增长（操作数 × 副本数本来就有界，
 #: 但项目被删后键会残留；这里给个硬上界，超了丢最旧的）。
@@ -290,9 +301,13 @@ def fingerprint_of(op: Any) -> str:
 # ---------------------------------------------------------------------------
 # 进程内缓存
 # ---------------------------------------------------------------------------
-# (project_id, operation_id) -> (captures_fp, written_at_epoch)
+# (project_id, operation_id) -> 已提交进库的 captures 指纹
+#
+# 只记指纹、**不记时刻**：MEMO_TTL 的定期回落读删掉之后，写入时刻在这里已经
+# 没有任何消费者了。留着它会让人以为还有一条基于时间的判定（曾经有过，且被
+# 一条并不需要它的兜底掩盖着真实语义）。
 
-_MEMO: dict[tuple[int, int], tuple[str, int]] = {}
+_MEMO: dict[tuple[int, int], str] = {}
 
 
 def memo_stats() -> dict[str, int]:
@@ -300,23 +315,17 @@ def memo_stats() -> dict[str, int]:
     return {"entries": len(_MEMO)}
 
 
-def _memo_get(key: tuple[int, int], now: int) -> tuple[str, int] | None:
-    hit = _MEMO.get(key)
-    if hit is None:
-        return None
-    if now - hit[1] > MEMO_TTL_SECONDS:
-        # 超期：宁可多读一次库，也不采信一个可能来自已回滚事务的旧条目
-        _MEMO.pop(key, None)
-        return None
-    return hit
+def _memo_get(key: tuple[int, int]) -> str | None:
+    """取已提交进库的指纹；没有条目返回 None（调用方据此回落读库）。"""
+    return _MEMO.get(key)
 
 
-def _memo_put(key: tuple[int, int], fp: str, written_at: int) -> None:
+def _memo_put(key: tuple[int, int], fp: str) -> None:
     if len(_MEMO) >= _MEMO_MAX:
         # 丢最旧的一半（dict 保序）：只在触顶时发生，正常项目数根本到不了
         for k in list(_MEMO)[: _MEMO_MAX // 2]:
             _MEMO.pop(k, None)
-    _MEMO[key] = (fp, written_at)
+    _MEMO[key] = fp
 
 
 def reset_memo() -> None:
@@ -353,23 +362,12 @@ async def record_capture(
     - ``force=False``（真实 mock 调用，热路径）→ **值变了才写**，且加
       :data:`THROTTLE_SECONDS` 最小间隔节流。
 
-    **自己提交**，不蹭调用方的事务。两个原因：
-
-    1. ``app.db.get_session`` **不自动 commit**。指望别的代码顺手续上是脆的
-       —— 将来谁给 mock 处理器加一条提前 return，快照会静默地不再落库，
-       而界面上照样显示「上次调用的值」。这正是本项目反复吃亏的那类
-       "绿灯 + 静默死"。自己提交 + 自己重试，边界才清楚。
-    2. 快照不该被 mock 响应的成败绑架。响应渲染 / 写日志阶段失败回滚时，
-       「已经捕获到过什么」是既成事实，不该跟着消失。
-
-    提交时机是安全的：mock 路径上 ``execute_steps_detailed`` 执行的那一刻，
-    该 session 上**没有任何其它待提交的写**（``mock.py`` 全文只有一个
-    ``session.add``，在 ``_upsert_project_writes`` 里，而它自己就提交了）；
-    bank 路由的「试一试」两个端点同样只写这一张表。
-
     **绝不打断调用方**：任何异常都吞掉并记 warning。快照是增值功能，
     写不进去不该让 mock 响应变成 500（与 ``_upsert_project_writes`` 同一立场）。
-    冲突 / 死锁时回滚重试一次；再失败就 best-effort 放弃。
+
+    ``session`` 在这里只有两个用途，**都不用于写**：
+    1. 「调用方是不是给了上下文」的判据（``None`` → 静默跳过，不写脏行）；
+    2. 缓存不足为凭据时**回落读一次库**（拿的是调用方的事务，只读，不提交）。
     """
     try:
         return await _record_capture(
@@ -405,10 +403,8 @@ async def _record_capture(
     key = (int(project_id), int(operation_id))
 
     # ---- 缓存命中且值没变 → 零 DB 读、零 DB 写（稳态的绝大多数请求） ----
-    if not force:
-        memo = _memo_get(key, now)
-        if memo is not None and memo[0] == fp:
-            return SKIPPED_UNCHANGED
+    if not force and _memo_get(key) == fp:
+        return SKIPPED_UNCHANGED
 
     # ---- 缓存不足为凭据 → 回落读库，以库里的值为准 ----
     row = (
@@ -428,70 +424,107 @@ async def _record_capture(
         # force 分支套上指纹短路后，界面上「刚试运行过但标注还是 3 分钟前」。
         if not force:
             if captures_fingerprint(row.captures) == fp:
-                _memo_put(key, fp, int(row.captured_at or 0))
+                _memo_put(key, fp)
                 return SKIPPED_UNCHANGED
             if now - int(row.captured_at or 0) < THROTTLE_SECONDS:
                 # 值确实变了，但落在节流窗口内。缓存记的仍然是**库里那一份**的
-                # 指纹与时刻 —— 记新的会让下一次调用误判成"没变"而永久跳过，
+                # 指纹 —— 记新的会让下一次调用误判成"没变"而永久跳过，
                 # 那正是"节流退化成永不更新"的坑
-                _memo_put(key, captures_fingerprint(row.captures),
-                          int(row.captured_at or 0))
+                _memo_put(key, captures_fingerprint(row.captures))
                 return SKIPPED_THROTTLED
-        exists = True
-    else:
-        exists = False
 
     fp_config = fingerprint_of(op)
 
-    async def _apply() -> None:
-        """落库 + 提交。抽成闭包是为了失败重试时能干净地重跑一遍。"""
-        if exists:
-            # 重新取一遍：上一轮若因异常回滚过，这里的对象已过期
-            target = (
-                await session.execute(
-                    select(BankOperationCaptureCache).where(
-                        BankOperationCaptureCache.project_id == project_id,
-                        BankOperationCaptureCache.operation_id == operation_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if target is None:
-                # 竞态：并发的另一发把行删了（删操作走应用层清理）→ 退化成插入
-                session.add(BankOperationCaptureCache(
-                    project_id=int(project_id), operation_id=int(operation_id),
-                    captures=captures, captured_at=now, config_fp=fp_config,
-                ))
-            else:
-                target.captures = captures
-                target.captured_at = now
-                target.config_fp = fp_config
-        else:
-            session.add(BankOperationCaptureCache(
-                project_id=int(project_id), operation_id=int(operation_id),
-                captures=captures, captured_at=now, config_fp=fp_config,
-            ))
-        await session.commit()
+    # ---- 真要写才开独立事务（稳态 / 跳过路径上一条连接都不额外借） ----
+    written = await _write_snapshot(
+        project_id=int(project_id),
+        operation_id=int(operation_id),
+        captures=captures,
+        captured_at=now,
+        fp_config=fp_config,
+    )
+    if not written:
+        return SKIPPED_NOOP
 
-    try:
-        await _apply()
-    except Exception as e:  # noqa: BLE001 —— 并发写同一行的死锁 / 连接抖动
-        logger.warning(
-            "捕获快照写入失败，回滚重试：op=%s err=%s", operation_id, e)
-        await session.rollback()
-        try:
-            await _apply()
-        except Exception as e2:  # noqa: BLE001
-            logger.warning(
-                "捕获快照重试仍失败，已放弃（不影响本次响应）：op=%s err=%s",
-                operation_id, e2)
-            await session.rollback()
-            return SKIPPED_NOOP
-
-    # 只在**真的提交成功**之后才记缓存：记早了，一旦提交失败，缓存会说
-    # "已经写过了"而库里没有，下一次调用就被永久跳过（这正是 MEMO_TTL
-    # 要兜的那类口子，但能少一次是一次）
-    _memo_put(key, fp, now)
+    # 只在**独立事务真的提交成功**之后才记缓存。这仍是承重的一步：记早了，
+    # 提交失败时缓存会说"已经写过了"而库里没有，下一次调用就被永久跳过。
+    # （与 TTL 无关 —— TTL 兜的就是这个不一致，但它兜的根因是"快照寄生在请求
+    # 事务里"；独立事务把根因去掉了，这条顺序就再没有对应的失效场景。）
+    _memo_put(key, fp)
     return WROTE
+
+
+async def _write_snapshot(
+    *,
+    project_id: int,
+    operation_id: int,
+    captures: list[dict[str, Any]],
+    captured_at: int,
+    fp_config: str,
+) -> bool:
+    """在**自己的 session、自己的事务**里落一行快照。返回 True = 已提交。
+
+    为什么必须是独立事务（2026-10-02 改）
+    -----------------------------------
+    之前快照是拿调用方的 session 写的，于是它的生死被 mock 请求的成败绑架：
+    响应在渲染 / 写日志阶段失败 → 整个事务回滚 → 库里没有那行 → 而缓存已经
+    记下「写过了」→ 之后每次判定都说「没变、跳过」，快照永远不出现，只能靠
+    一个定期读库兜底去发现。
+
+    独立事务把这件事从语义上摆正：**前置步骤已经真的打到数据库上了，那次执行
+    撤不回来**；值确实产生了，把它的快照一起回滚反而不符合事实。快照的成败只
+    由它自己的事务决定，「缓存说写过了而库里没有」这种不一致于是不存在，
+    定期回落读也就没有存在理由了。
+
+    为什么"只有真要写"才借这条连接
+    ------------------------------
+    稳态（缓存命中且值没变）与跳过路径（空捕获 / 节流窗口内）都在到达这里之前
+    就 return 了，不会走到这里。也就是热路径稳态**不额外借连接**；多借的那一次
+    只发生在「值真的变了、且过了节流窗口」时 —— 频率以分钟计。
+
+    连接池被占满时会等 ``pool_timeout``（默认 30s）—— 这是**如实记下的取舍**，
+    不是疏忽：那个池本来就是每个请求各借一条的那一个（pool_size=5 +
+    max_overflow=10），而要走到这里必须先有 15 个并发请求把池占住，那时
+    所有请求都在排队了，快照再借一条并不改变局面。为它加超时/降级只会引入
+    "commit 被打断"这种更难查的状态，收益却接近零。
+
+    仍然吞异常（由 :func:`record_capture` 的外层兜底）：快照是增值功能，
+    写不进去不该让 mock 响应变 500（与 ``_upsert_project_writes`` 同一立场）。
+    冲突 / 死锁时换一个**全新的** session 重试一次（不能复用刚才那个 —— 它的
+    事务已经废掉），再失败就 best-effort 放弃。
+    """
+    for attempt in (1, 2):
+        try:
+            async with SessionLocal() as own:
+                target = (
+                    await own.execute(
+                        select(BankOperationCaptureCache).where(
+                            BankOperationCaptureCache.project_id == project_id,
+                            BankOperationCaptureCache.operation_id == operation_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if target is None:
+                    # 行不存在 → 插入；也覆盖"并发的另一发刚好把行删了"的竞态
+                    own.add(BankOperationCaptureCache(
+                        project_id=project_id, operation_id=operation_id,
+                        captures=captures, captured_at=captured_at,
+                        config_fp=fp_config,
+                    ))
+                else:
+                    target.captures = captures
+                    target.captured_at = captured_at
+                    target.config_fp = fp_config
+                await own.commit()
+            return True
+        except Exception as e:  # noqa: BLE001 —— 并发写同一行的死锁 / 连接抖动
+            logger.warning(
+                "捕获快照独立事务写入失败（第 %d 次）：op=%s err=%s",
+                attempt, operation_id, e,
+            )
+            # `async with` 退出时 session 已关闭（未提交的事务随之回滚），
+            # 下一轮是新 session、新事务，干净重跑。
+    return False
 
 
 async def delete_capture_snapshots(
