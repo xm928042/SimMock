@@ -46,7 +46,9 @@ src/
                    ManualDrawer / DirectoryTree / KvEditor / RequestContextForm /
                    SnippetMenu / LogDetailDrawer ...
     AppShell.vue / AuditDiff.vue / PasswordStrength.vue / common/
-                   ImagePreviewCard（图片/资源响应预览卡，编辑器与调用日志共用）
+                   ImagePreviewCard（图片/资源响应预览卡，**响应模板编辑器**用；
+                   调用日志抽屉另有一套内联实现，因为它还要出指纹核对三态
+                   提示与准入闸门，那张卡不提供——改预览逻辑记得两处都要看）
   router.ts       路由配置
   stores/         Pinia 状态管理
   views/          页面视图（WorkbenchView / WorkbenchHome / ApiDetailView /
@@ -67,9 +69,11 @@ src/
   项目级变量 `$vars.project.*`、AI 供应商配置（`public` / 项目 `scope` 激活切换）。
 - **资源库**：项目级图片/文件素材，上传一次、响应模板多处引用。支持本地上传与
   外部链接两种（外链只存地址，响应时 302，**平台不代抓**，因此服务端没有 SSRF 面）。
-  响应模板多「图片」「资源」两个格式：前者贴 ≤64KB 的 base64 动态出图，后者写
+  响应模板多「图片」「资源」两个格式：前者贴 **<64KB** 的 base64 动态出图
+  （上界是排他的，正好 64KB 就拒，与手册 §7.13 一致），后者写
   `asset:<资源ID>` 引用库里的素材。被响应引用的资源删不掉（逐个点名引用它的响应；
   这条保护由写入路径维护，绕过 ORM 的写库与存量脏数据不在其保证内）。
+  读接口要求项目成员，写接口更严——公开项目的访客可读不可写。
 - **AI 助手**：基于 OpenAI 兼容协议，会话式生成 / 修复响应模板；思考开关由后端
   自动探测（`thinking_meta`），是否展示由探测结果决定。
 - **响应模板历史版本**：Example 每次保存自动生成快照，可查看 / 回滚（每模板最近 50 版）。
