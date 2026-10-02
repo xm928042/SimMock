@@ -314,6 +314,8 @@ export const thumbLimiter: Limiter = (() => {
 
 /* ===========================================================================
  * 一之二、预览端点的判读（B4）
+ *
+ * 一之二之二 = B5：试一试的通道分流与调用日志的摘要判读（同文件，同样零 import）
  * ========================================================================= */
 
 /**
@@ -485,6 +487,303 @@ export function createObjectUrlHolder(io: ObjectUrlHolderIo): ObjectUrlHolder {
       current = null
     },
   }
+}
+
+/* ===========================================================================
+ * 一之二之二、B5：「试一试」与调用日志的判读
+ * ========================================================================= */
+
+/**
+ * 一次 fetch 拿到的响应该怎么展示：`text` / `image` / `download` / `redirect`。
+ *
+ * ## 为什么判据在这里而不是在 TryRunner.vue 里
+ *
+ * 上一轮这个决定写在 SFC 的 `<script setup>` 里，于是「二进制不许走 text()」
+ * 这条不变量只能靠 grep 源码去守 —— 而 grep 只认字面量，改一种写法就绕过。
+ * 搬进模块之后它变成**返回值**断言：任何形态喂进去都必须给出且只给出一个通道。
+ *
+ * ## ⚠️ `redirected` 必须**优先于**其余全部判据（这是实测出来的，不是推理）
+ *
+ * 试跑一次真实浏览器（Chromium，见任务 11 报告 §5）得到三条：
+ *
+ * | 场景 | 结果 |
+ * |---|---|
+ * | 同源 302 + `redirect:'follow'` | 200，`resp.redirected === true`，`resp.url` 是**终点** |
+ * | 同源 302 + `redirect:'manual'` | `status:0` / `type:'opaqueredirect'`，**`location` 读不到** |
+ * | 跨源 302 + `follow` 且目标无 CORS | **fetch 直接 reject**（`TypeError`），连 `resp` 都没有 |
+ *
+ * 三条合起来的后果：读到响应时**已经追完跳转了**，手上只有终点的字节/头。
+ * 所以 `redirected` 为真时**必须**走 `redirect` 分支 —— 那时 `resp.url` 已是
+ * 跳转终点，正是要展示给用户的那条地址；若继续按终点 CT 分流，界面会显示
+ * 一张来自外部站点的图，用户完全看不出自己的 mock 返回的是 302。
+ *
+ * 另一条同样来自实测：跨源 302 且目标无 CORS 时 fetch **reject**，
+ * 于是 `onSend` 的 catch 兜住 —— 界面显示「已跳转到 …」这条路只对
+ * 「同源跳转」或「目标站点回 CORS 头」成立。文案里因此**不承诺**一定拿得到
+ * 终点（见 `redirectNotice`），否则就是在给一句自己兜不住的保证。
+ */
+export type TryChannel = 'text' | 'image' | 'download' | 'redirect'
+
+/** 判「这一次 fetch 要展示成什么」。纯函数，永不抛。 */
+export function tryChannelOf(
+  contentType: string | null | undefined,
+  contentDisposition: string | null | undefined,
+  redirected: boolean,
+): TryChannel {
+  // 顺序是承重的，见上面那张实测表：redirected 一旦为真，手上已是终点。
+  if (redirected) return 'redirect'
+  const cd = (contentDisposition || '').toLowerCase()
+  // 附件优先于 CT：非位图资源被强制 attachment（规格 §6 的安全分支），
+  // 那类 mime 走 image 分支会拿一张 PDF 当图渲染。
+  if (cd.includes('attachment')) return 'download'
+  // ⚠️ 用白名单而不是 `ct.startsWith('image/')`：前缀判定会把 svg 划进
+  // 可渲染那一侧（与 `isPreviewableImageMime` 同一个理由，见其 docstring）。
+  if (isPreviewableImageMime(contentType)) return 'image'
+  return 'text'
+}
+
+/**
+ * 一次响应体读取的结果。
+ *
+ * `none` 不是「空正文」而是「**根本没去读**」—— 跳转通道就不该碰正文
+ * （fetch 已跟到外部站点，字节读不回来，硬读只会得到一段跨站错误页）。
+ */
+export type TryBodyRead =
+  | { kind: 'text'; text: string }
+  | { kind: 'blob'; blob: Blob }
+  | { kind: 'none' }
+
+/** 读正文所需的最小面（`Response` 满足它；测试给桩即可）。 */
+export interface TryBodySource {
+  text(): Promise<string>
+  blob(): Promise<Blob>
+}
+
+/**
+ * 按通道决定**怎么读**响应体。
+ *
+ * ## 为什么这是本文件里的一条函数而不是组件里的一行 if
+ *
+ * 「二进制不许走 `text()`」这条规则留在 SFC 里时，唯一的守卫是 grep 源码
+ * —— 而 grep 认不出语义：`await resp.text()` 少个 await、换个变量名、
+ * 挪进 helper，都照样绿。本轮实测：把组件里的 `resp.blob()` 改成
+ * `new Blob([await resp.text()])`，**全部 290 条断言照样通过**（变异 M23）。
+ *
+ * 搬进模块之后它变成**返回值**：给定通道，返回的 kind 唯一决定调用方会调
+ * 哪个方法，测试用桩 source 断言「text 通道只调 text()、blob 通道只调
+ * blob()、跳转通道一个都不调」，与 SFC 里的写法无关。
+ */
+export async function readTryBody(
+  source: TryBodySource,
+  channel: TryChannel,
+): Promise<TryBodyRead> {
+  if (channel === 'redirect') return { kind: 'none' }
+  if (channel === 'image' || channel === 'download') {
+    return { kind: 'blob', blob: await source.blob() }
+  }
+  return { kind: 'text', text: await source.text() }
+}
+
+/**
+ * 字节的 sha256（十六进制小写）。`subtle` 缺省时读全局。
+ *
+ * ⚠️ 返回 `null` 而不是空串：**空串冒充摘要**会让比对把「不知道」当成
+ * 「不一样/一样」—— 本项目已登记的三类假保证之一。
+ *
+ * ⚠️ `crypto.subtle` 只在 **secure context** 里存在（实测：纯 http + 非
+ * localhost 主机名下 `isSecureContext === false` / `crypto.subtle === undefined`，
+ * Chromium 129）。内部局域网部署正是那个形态。所以这里把 `subtle` 做成
+ * **入参**：既能在 node 里注入真实现跑真摘要，也能在测试里注入 `null`
+ * 把「环境不支持」那条路径钉成行为，而不是钉成一句注释。
+ */
+export async function sha256HexOf(
+  bytes: ArrayBuffer,
+  subtle?: SubtleCrypto | null,
+): Promise<string | null> {
+  const api = subtle === undefined ? globalThis.crypto?.subtle : subtle
+  if (!api) return null
+  try {
+    const digest = await api.digest('SHA-256', bytes)
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 一个「当前只持有一份字节」的槽位：换入时自动回收上一份。
+ *
+ * ## 为什么需要它（而不是组件里各写各的 revoke）
+ *
+ * 手写 `if (x) URL.revokeObjectURL(x)` 有**三个**漏点，而每一个都不会报错、
+ * 只是慢慢吃内存（资源可达 11MB，一次页面几十次就是几百 MB）：
+ * 1. 换入第二份时忘了回收第一份（「连点两次发送」）
+ * 2. 清空界面的按钮直接 `state = null`，字段都没了、**revoke 无从下手**
+ * 3. 卸载时忘了回收（或者只在清空时回收、卸载时漏掉）
+ *
+ * 本轮实测：把这三处分别去掉，**全部 306 条断言照样通过** —— 因为它们在 SFC 里，
+ * 判据只能 grep 源码（变异 M20/M21/M25 ESCAPED）。做成一个槽位之后：
+ * - 「换入自动回收上一份」「卸载自动 dispose」变成**行为**，可用桩 URL 断言；
+ * - 调用点只剩 `slot.set()` / `slot.clear()`，**忘记回收不再是可写的代码**。
+ */
+export interface BlobSlot {
+  /** 换入新字节（先回收上一份），返回本次的 objectURL。 */
+  set(blob: Blob): string
+  /** 回收当前这份并清空。幂等。 */
+  clear(): void
+  /** 卸载用：`clear()` + `dispose()`（顺序无关，两者都必需）。 */
+  dispose(): void
+  /** 当前 url；没有则空串。 */
+  url(): string
+}
+
+export function createBlobSlot(io?: ObjectUrlHolderIo): BlobSlot {
+  // io 可注入：node 没有 URL.createObjectURL，测试要能数 revoke 次数
+  const holder = createObjectUrlHolder(io ?? {
+    createUrl: (b: Blob) => URL.createObjectURL(b),
+    revokeUrl: (u: string) => URL.revokeObjectURL(u),
+  })
+  let current = ''
+  const forget = () => { current = '' }
+  return {
+    set(blob) {
+      // release 在最前：换入新字节前先把上一份回收掉（漏这一步就是一次泄漏）
+      holder.release()
+      forget()
+      // ⚠️ 这里**刻意没有** `if (disposed) return ''`：holder.dispose() 已经让
+      // `begin()` 拿到无效凭据、`adopt()` 恒返回空串（实测确认）。再加一个
+      // 同义的标志就是「第二道同样的检查」—— 写不出独立测试的防御分支正是
+      // 本项目这几轮在删的东西，删掉比补一条恒真断言好。
+      current = holder.adopt(holder.begin(), blob)
+      return current
+    },
+    clear() {
+      holder.release()
+      forget()
+    },
+    dispose() {
+      // 两步都必需：**顺序无关**（实测：holder.dispose() 不清 live，
+      // 所以先 dispose 也照样能回收）。先前注释写「顺序不能换」是**过度声称** ——
+      // 那条 order 断言断言的是一个不存在的行为差异，已一并删掉。
+      holder.release()
+      forget()
+      holder.dispose()
+    },
+    url() {
+      return current
+    },
+  }
+}
+
+/** 从 Content-Disposition 取下载文件名；取不到给 `fallback`。永不抛。 */
+export function downloadNameOf(
+  contentDisposition: string | null | undefined,
+  fallback: string,
+): string {
+  const cd = contentDisposition || ''
+  // 优先 RFC 5987 的 `filename*=UTF-8''…`（含非 ASCII 时后端才发这一项），
+  // 它优先于 `filename="…"`（RFC 6266 §4.3）。
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)?'[^']*'([^;]+)/i.exec(cd)
+  // token 形态（`filename=x.png`，无引号）**必须**支持：资源响应走
+  // `asset_store.content_disposition` 一定带引号，但用户可以在响应头编辑器里
+  // 给一条 text/json 模板手写 `Content-Disposition: attachment; filename=x.png`
+  // —— 那条路径同样会进「试一试」的 download 通道。只认引号形态的话，
+  // 那种响应会以 blob 的默认名（"download"）存盘，用户认不出是什么文件。
+  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]*))/i.exec(cd)
+  const raw = star?.[1] ?? plain?.[1] ?? plain?.[2] ?? ''
+  const name = raw.trim().replace(/^["']|["']$/g, '')
+  if (!name) return fallback
+  try {
+    return decodeURIComponent(name) || fallback
+  } catch {
+    // 非法百分号编码：给**原始**值而不是空串 —— 空串会让浏览器用文件名兜底成
+    // 「download」，用户看不出下载的是什么。
+    return name || fallback
+  }
+}
+
+/**
+ * 日志响应体的三种形态（后端 B3 只写这三种，见 `routers/mock.py` 的 `log_body`）。
+ *
+ * `summary` 与 `redirect` 是**结构**判读，不是「正文里有没有 sha256:」——
+ * 后者会被一条**普通**响应体里恰好出现 `sha256:` 字样骗到（用户 mock 一个
+ * 哈希接口就会），那时界面会显示「查看图片」而预览端点回 400。
+ */
+export type LogBodyKind =
+  | { kind: 'plain'; text: string }
+  /** `{CT} · {字节数}B · sha256:{前 8 位}`；`sha` 恒为 8 位小写 hex 或空串 */
+  | { kind: 'summary'; text: string; contentType: string; bytes: number; sha: string }
+  /** `302 → {脱敏地址}` */
+  | { kind: 'redirect'; text: string; url: string }
+
+/**
+ * 判读日志里的响应体。**整串**匹配，不是 `includes`。
+ *
+ * 分隔符与后端逐字一致（`routers/mock.py` 的 `log_body` 两个 f-string）：
+ * ` · ` 是 U+00B7 MIDDLE DOT 两侧各一个空格，`→` 是 U+2192。
+ * 写成 `.` 或用 `includes` 都会与写侧分叉 —— 那正是本轮要消灭的第二份判据。
+ *
+ * ⚠️ `sha` 刻意**不是**「正文里出现的第一段 hex」：`is_` 那种写法在
+ * 「CT 里带参数」「字节数后面跟别的字」时都会取错，而取错的后果是
+ * 「图已变更」这个提示**假阳**（用户被告知图变了，其实没变）。
+ * 整串正则 + 恰好 8 位，才与写侧一一对应。
+ */
+export function logBodyKindOf(body: string | null | undefined): LogBodyKind {
+  const text = typeof body === 'string' ? body : ''
+  const redirect = /^302 → (.+)$/.exec(text)
+  if (redirect) return { kind: 'redirect', text, url: redirect[1] }
+  const summary = /^(\S+) · (\d+)B · sha256:([0-9a-f]{0,8})$/.exec(text)
+  if (summary) {
+    return {
+      kind: 'summary',
+      text,
+      contentType: summary[1],
+      bytes: Number(summary[2]),
+      sha: summary[3],
+    }
+  }
+  return { kind: 'plain', text }
+}
+
+/**
+ * 「图已变更吗」的三态判定。
+ *
+ * ⚠️ 第三态 `unknown` 是**本函数存在的理由**：`crypto.subtle` 只在
+ * **secure context** 里存在（实测：纯 http + 非 localhost 主机名下
+ * `isSecureContext === false`、`crypto.subtle === undefined`，Chromium 129）。
+ * 内部局域网部署正是这个形态，那里若按二值处理就会得出
+ * 「摘要不存在 ⇒ 算作没变」——一个**用户看不到的假保证**。
+ * 摘要本身也可能缺失/短于 8 位（脏数据、302 行），同样判 unknown。
+ */
+export type ShaVerdict = 'same' | 'changed' | 'unknown'
+
+/**
+ * 比对日志里的 sha256 前缀与当前字节的实际摘要。
+ *
+ * `currentHex` 传 `null` 表示「拿不到摘要」（环境不支持），不是「摘要为空」。
+ * `logSha` 必须是**恰好 8 位小写 hex** 才参与比对 —— 少于 8 位（脏数据）
+ * 判 unknown 而不是拿它去前缀匹配。
+ */
+export function shaVerdictOf(logSha: string | null | undefined, currentHex: string | null): ShaVerdict {
+  if (!currentHex) return 'unknown'
+  const sha = (logSha || '').toLowerCase()
+  if (!/^[0-9a-f]{8}$/.test(sha)) return 'unknown'
+  const cur = currentHex.toLowerCase()
+  if (cur.length < 8) return 'unknown'
+  return cur.slice(0, 8) === sha ? 'same' : 'changed'
+}
+
+/**
+ * 「试一试」遇到跳转时的提示文案。
+ *
+ * ⚠️ 刻意**不承诺**拿到了跳转终点：`redirected` 为真时 `resp.url` 是终点，
+ * 但跨源且目标无 CORS 时 fetch 会 reject（见 `tryChannelOf` 的实测表），
+ * 那种情况下我们根本没有地址可显示。文案因此写成「响应已跳转」，
+ * 地址由 `resp.url` 有值时才附上 —— 文案与能力一一对应，不给兜不住的保证。
+ */
+export function redirectNotice(finalUrl: string | null | undefined): string {
+  const u = (finalUrl || '').trim()
+  return u ? `响应已跳转到 ${u}` : '响应已跳转到外部地址（平台不代抓）'
 }
 
 /* ===========================================================================

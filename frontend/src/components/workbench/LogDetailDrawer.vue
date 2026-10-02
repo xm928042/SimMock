@@ -115,6 +115,47 @@
               title="Headers"
               :data="detail.response_headers"
             />
+            <!--
+              任务 11（B5）：图片/资源响应。日志里存的是摘要（正文不入库，
+              免认证端点会把日志表灌爆），所以这里给的是**摘要行 + 直达预览**。
+              ⚠️ 端点读的是该响应模板**当前**的内容，不是历史快照 ——
+              底下一行字明写这件事，sha256 对不上时另有提示。
+            -->
+            <div v-if="isAssetLog" class="log-asset">
+              <span class="log-asset-sum">{{ logBody.text }}</span>
+              <el-button
+                v-if="!assetPreviewUrl"
+                size="small"
+                link
+                type="primary"
+                :loading="imgLoading"
+                @click="onViewImage"
+              >查看图片</el-button>
+              <span v-else class="log-asset-now">
+                {{ assetPreviewUrl ? (assetPayloadKind === 'url' ? '跳转到外部地址' : '下方是当前内容') : '' }}
+              </span>
+              <el-button size="small" link @click="clearPreview">收起预览</el-button>
+              <span v-if="shaVerdict === 'changed'" class="log-asset-changed">图已变更（这是当前版本）</span>
+              <span v-else-if="shaVerdict === 'unknown' && imgError" class="log-asset-changed">无法核对是否变更</span>
+            </div>
+            <p v-if="imgError" class="log-asset-err">{{ imgError }}</p>
+            <div v-if="assetPreviewUrl" class="log-asset-preview">
+              <a
+                v-if="assetPayloadKind === 'url'"
+                :href="assetPreviewUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ assetPreviewUrl }}</a>
+              <img
+                v-else
+                :src="assetPreviewUrl"
+                class="log-asset-img"
+                alt="该响应当前的图片"
+              />
+            </div>
+            <p v-if="isAssetLog" class="log-asset-note">
+              日志不保存图片正文；下方显示的是该响应模板当前的内容。
+            </p>
             <body-view
               title="Body"
               :text="detail.response_body || ''"
@@ -147,7 +188,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { DocumentCopy } from '@element-plus/icons-vue'
 import { ElIcon, ElMessage } from 'element-plus'
@@ -156,6 +197,14 @@ import type { LogDetail, LogStepDetail, LogStepsDetail } from '@/api/logs'
 import { formatTime } from '@/utils/datetime'
 import { copyToClipboard } from '@/utils/clipboard'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import { fetchExampleImage, exampleImageErrorText } from '@/api/assetImage'
+import {
+  createObjectUrlHolder,
+  logBodyKindOf,
+  readExampleImagePayload,
+  sha256HexOf as sha256Hex,
+  shaVerdictOf,
+} from '@/utils/assetLibrary'
 
 const RULE_LABELS: Record<string, string> = {
   exact: '精确匹配',
@@ -354,6 +403,111 @@ const stepPhases = computed<StepPhase[]>(() =>
 function stepsText(p: StepPhase): string {
   return JSON.stringify(stepsDetail.value?.[p] ?? [], null, 2)
 }
+
+/* ---------------------------------------------------------------------------
+ * 任务 11（B5）：图片/资源响应的「查看图片」
+ *
+ * 日志里存的是摘要（`CT · 字节数 · sha256 前 8 位`），**没有正文**——
+ * 免认证的 mock 端点会把日志表灌爆。所以预览只能回 §7 的预览端点
+ * 现取现解，而那读到的是**模板当前**的内容，不是这一条日志发生时的快照。
+ * 这一点写进了界面文案，不是只写在注释里。
+ * ------------------------------------------------------------------------- */
+
+/** 响应体的形态判读（判据在 utils，可单测；此处不含任何判定规则）。 */
+const logBody = computed(() => logBodyKindOf(props.detail?.response_body))
+const isAssetLog = computed(() => logBody.value.kind !== 'plain')
+
+const imgLoading = ref(false)
+const imgError = ref('')
+/** objectURL 或外链地址；URL 型资源拿到的是指针（平台不代抓），不是字节。 */
+const assetPreviewUrl = ref('')
+const assetPayloadKind = ref<'bytes' | 'url'>('bytes')
+const shaVerdict = ref<'same' | 'changed' | 'unknown'>('unknown')
+
+// 与预览卡同一套 holder：在途请求 + 卸载/切日志的 objectURL 生命周期
+// （资源可达 11MB，漏一次就是一次静默泄漏）。
+const assetHolder = createObjectUrlHolder({
+  createUrl: (b: Blob) => URL.createObjectURL(b),
+  revokeUrl: (u: string) => URL.revokeObjectURL(u),
+})
+
+function clearPreview() {
+  assetHolder.release()
+  assetPreviewUrl.value = ''
+  imgError.value = ''
+  shaVerdict.value = 'unknown'
+}
+
+/** 字节的 sha256（十六进制小写）。环境不支持时给 null —— 不给空串冒充摘要。 */
+async function sha256HexOf(blob: Blob): Promise<string | null> {
+  // ⚠️ `crypto.subtle` 只在 secure context 里存在（实测：纯 http + 非 localhost
+  // 主机名下 `isSecureContext === false`，Chromium 129）。内部局域网部署正是
+  // 那个形态，所以判据（连同 null 的语义）搬进 `utils/assetLibrary.ts::sha256HexOf`，
+  // 它把 `subtle` 做成入参 —— 测试里能注入 `null` 把这条路径钉成行为，
+  // 而不是钉成一句「我记得这里要判一下」的注释。
+  return sha256Hex(await blob.arrayBuffer())
+}
+
+async function onViewImage() {
+  const exId = props.detail?.example_id
+  const projectId = props.projectId
+  if (!exId || !projectId) {
+    imgError.value = '该条日志没有关联响应模板，无法预览'
+    return
+  }
+  clearPreview()
+  const ticket = assetHolder.begin()
+  imgLoading.value = true
+  try {
+    const { data } = await fetchExampleImage(projectId, exId)
+    const payload = await readExampleImagePayload(data)
+    if (!assetHolder.isCurrent(ticket)) return
+    if (payload.kind === 'url') {
+      // URL 型资源只回指针：平台不代抓（服务端永不请求那个地址）。
+      assetPayloadKind.value = 'url'
+      assetPreviewUrl.value = payload.url
+      return
+    }
+    if (!(payload.blob instanceof Blob)) throw new TypeError('预览响应不是 Blob')
+    assetPayloadKind.value = 'bytes'
+    assetPreviewUrl.value = assetHolder.adopt(ticket, payload.blob)
+    if (!assetPreviewUrl.value) return   // 已过期/已废弃：adopt 返回空串
+    const cur = await sha256HexOf(payload.blob)
+    if (!assetHolder.isCurrent(ticket)) return
+    const sha = logBody.value.kind === 'summary' ? logBody.value.sha : ''
+    shaVerdict.value = shaVerdictOf(sha, cur)
+  } catch (e) {
+    if (!assetHolder.isCurrent(ticket)) return
+    // 错误体也是 Blob（见 api/assetImage 模块头第 3 条），必须从里面抠文案
+    imgError.value = await exampleImageErrorText(e, '预览不可用')
+  } finally {
+    if (assetHolder.isCurrent(ticket)) imgLoading.value = false
+  }
+}
+
+// 换一条日志就把上一条的预览收掉：否则「图已变更」与预览图会挂在**新**那条上，
+// 而它俩描述的是上一条 —— 那是本项目登记过的「切一次就错位」形态。
+//
+// ⚠️ 这里**只能** release，不能 dispose：`dispose` 是**永久**废弃
+// （`begin` 之后 `current` 恒为 null、`adopt` 恒返回空串），放在这里会让
+// 「查看图片」从**第二条**日志起就永远不出图。release 已经能让在途请求被判
+// 过期（`current = null`），正是这里要的语义。
+watch(
+  () => props.detail?.id,
+  () => {
+    clearPreview()
+  },
+)
+
+// 两步**都必需**：release 回收当前在册的 objectURL（漏了就是当前这张图泄漏），
+// dispose 让在途请求回来时 adopt 被拒（漏了就是卸载后接管一个没人回收的 url）。
+// ⚠️ 顺序**无关**（实测：holder.dispose() 不清 live，先 dispose 也照样回收）——
+// 上一版这里注释写「顺序不能换」并配了一条 order 断言，那是**过度声称**：
+// 断言的是一个不存在的行为差异。诚实口径：两者都要，顺序随意。
+onBeforeUnmount(() => {
+  assetHolder.release()
+  assetHolder.dispose()
+})
 
 function statusTagType(s: number | null | undefined) {
   if (typeof s !== 'number') return 'info'
@@ -622,6 +776,56 @@ const BodyView = defineComponent({
   border-radius: 3px;
   color: #fff;
 }
+/* 任务 11（B5）：图片/资源响应摘要行与预览 */
+.log-asset {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+  flex-wrap: wrap;
+}
+.log-asset-sum {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary, #909399);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+.log-asset-now {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary, #909399);
+}
+.log-asset-changed {
+  font-size: 12px;
+  color: #e6a23c;
+}
+/* 正文不入库这句话是规格 §8 的硬性要求，必须**看得见**（不能只写在注释里） */
+.log-asset-note {
+  font-size: 11px;
+  color: var(--mp-color-text-tertiary, #909399);
+  margin: 4px 0 0;
+}
+.log-asset-err {
+  font-size: 12px;
+  color: #f56c6c;
+  margin: 4px 0 0;
+  word-break: break-all;
+}
+.log-asset-preview { margin-top: 6px; }
+.log-asset-preview a {
+  color: var(--el-color-primary, #409eff);
+  font-size: 12px;
+  word-break: break-all;
+}
+.log-asset-img {
+  max-width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  border: 1px solid var(--mp-color-border-light, #eef0f3);
+  border-radius: 4px;
+  background: #fff;
+  display: block;
+}
+
 .m-get { background: #67c23a; }
 .m-post { background: #409eff; }
 .m-put { background: #e6a23c; }

@@ -114,7 +114,7 @@
           type="primary"
           @click="jumpToHit"
         >跳到命中接口</el-button>
-        <el-button link size="small" type="primary" @click="sendResult = null">清除</el-button>
+        <el-button link size="small" type="primary" @click="clearResult">清除</el-button>
       </div>
       <div class="sr-url" :title="sendResult.url">{{ sendResult.url }}</div>
 
@@ -143,7 +143,43 @@
           </table>
         </details>
 
-        <details class="sr-body-group" :open="bodyOpen">
+        <!--
+          任务 11（B5）：响应体按通道分流。判定在 `tryChannelOf`（utils，可单测），
+          这里只负责按结论渲染 —— 判据与呈现分开，改判据不需要碰模板。
+        -->
+        <template v-if="sendResult.channel === 'image'">
+          <img
+            v-if="sendResult.blobUrl"
+            :src="sendResult.blobUrl"
+            class="sr-blob-img"
+            alt="响应图片预览"
+          />
+          <p v-else class="sr-blob-tip">响应是图片，但预览地址尚未就绪</p>
+          <p class="sr-blob-tip">二进制响应不按文本显示，避免乱码；上面「响应头」里是完整的头。</p>
+        </template>
+
+        <div v-else-if="sendResult.channel === 'download'" class="sr-blob-tip">
+          <span>响应是附件类内容，不内联渲染。</span>
+          <a v-if="sendResult.blobUrl" :href="sendResult.blobUrl" :download="sendResult.downloadName">
+            下载 {{ sendResult.downloadName }}
+          </a>
+        </div>
+
+        <!--
+          跳转（规格 §8）：fetch 跟随跳转会撞外部站点 CORS，字节读不回来，
+          所以不试图渲染。这里显示的是**终点**地址（fetch 已跟随完成）。
+        -->
+        <div v-else-if="sendResult.channel === 'redirect'" class="sr-blob-tip">
+          <span>{{ redirectNotice(sendResult.finalUrl) }}</span>
+          <a
+            v-if="sendResult.finalUrl"
+            :href="sendResult.finalUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >{{ sendResult.finalUrl }}</a>
+        </div>
+
+        <details v-else class="sr-body-group" :open="bodyOpen">
           <summary class="sr-body-summary" @click.prevent="bodyOpen = !bodyOpen">
             <span class="sr-body-info">
               <el-tag size="small" type="info">{{ sendResult.format.toUpperCase() }}</el-tag>
@@ -231,7 +267,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { RequestCtx } from '@/api/template'
@@ -242,6 +278,14 @@ import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
 import { ctxEquals } from '@/utils/requestCtxSync'
+import {
+  createBlobSlot,
+  downloadNameOf,
+  readTryBody,
+  redirectNotice,
+  tryChannelOf,
+  type TryChannel,
+} from '@/utils/assetLibrary'
 
 const props = defineProps<{
   visible: boolean
@@ -282,7 +326,10 @@ watch(
   (v) => {
     if (v) {
       localCtx.value = cloneCtx(props.requestCtx)
-      sendResult.value = null
+      // ⚠️ 这里也必须走 clearResult 而不是裸 `sendResult.value = null`：
+      // 重新打开抽屉会丢掉上一次那条结果的 blobUrl，裸置空等于泄漏
+      // （与「清除」按钮同一条路径，本轮一起修）。
+      clearResult()
       dryResult.value = null
       dryRows.value = []
       dryCondLoaded.value = false
@@ -347,6 +394,18 @@ interface SendResp {
   hitApiId?: number | null
   hitExampleId?: number | null
   hitRule?: string
+  /**
+   * 任务 11（B5）：响应体通道。判据在 `tryChannelOf`（utils/assetLibrary），
+   * 这里是**它的结果**而不是判据本身 —— 组件只按结论渲染。
+   *
+   * `image`/`download` 时 `body` 恒为空串，字节在 `blobUrl`（objectURL）。
+   * `redirect` 时 body/blobUrl 都空，地址在 `finalUrl`。
+   */
+  channel: TryChannel
+  blobUrl?: string
+  downloadName?: string
+  /** 跟随完跳转后的终点地址（仅 channel==='redirect' 且拿得到时） */
+  finalUrl?: string
 }
 
 const bodyOpen = ref(true)
@@ -497,6 +556,21 @@ function prettyBody(body: string, fmt: SendResp['format']): string {
   return body
 }
 
+/**
+ * 响应字节的 objectURL 槽位（`createBlobSlot`）。
+ *
+ * 换入/清空/卸载的回收纪律**全在槽位里**：手写 `if (x) revoke(x)` 有三个
+ * 漏点（换入第二次、界面清空、卸载），每一个都不报错、只是慢慢吃内存
+ * （资源可达 11MB）。详见 `createBlobSlot` 的 docstring。
+ */
+const blobSlot = createBlobSlot()
+
+/** 「清除」按钮：槽位回收 → 再置空（顺序反了等于没回收）。 */
+function clearResult() {
+  blobSlot.clear()
+  sendResult.value = null
+}
+
 async function onSend() {
   // REQ-017：真请求写日志、可触发外呼；有风险项时二次确认
   if ((props.risks || []).length > 0) {
@@ -524,23 +598,63 @@ async function onSend() {
   const start = performance.now()
   try {
     const resp = await fetch(url, init)
-    const text = await resp.text()
     const respHeaders: Record<string, string> = {}
     resp.headers.forEach((v, k) => { respHeaders[k] = v })
     const ct = respHeaders['content-type'] || ''
     const fmt = pickFormat(ct)
-    sendResult.value = {
+    const elapsed = Math.round(performance.now() - start)
+    // ⚠️ `redirected` 优先于 CT/Disposition（实测依据见 tryChannelOf 的表）：
+    // 读到响应时跳转已经追完，手上只有终点，再按终点 CT 分流会显示错东西。
+    const channel = tryChannelOf(ct, respHeaders['content-disposition'], resp.redirected)
+    const base = {
       status: resp.status,
-      durationMs: Math.round(performance.now() - start),
+      durationMs: elapsed,
       url,
       contentType: ct,
       headers: respHeaders,
-      body: prettyBody(text, fmt),
       format: fmt,
+      channel,
       hitApiId: respHeaders['x-mock-api-id'] ? Number(respHeaders['x-mock-api-id']) : null,
       hitExampleId: respHeaders['x-mock-example-id'] ? Number(respHeaders['x-mock-example-id']) : null,
       hitRule: respHeaders['x-mock-matched-rule'] || '',
     }
+    if (channel === 'redirect') {
+      // 跳转：不读正文。`resp.url` 已是终点（fetch 跟随完成）。
+      sendResult.value = { ...base, body: '', finalUrl: resp.url || undefined }
+      pushHistory({
+        t: Date.now(), method, path: localCtx.value.path || '/',
+        query: { ...(localCtx.value.query || {}) },
+        headers: { ...(localCtx.value.headers || {}) },
+        body: localCtx.value.body || '',
+        status: resp.status, durationMs: elapsed,
+        respBody: redirectNotice(resp.url),
+      })
+      return
+    }
+    // ⚠️ 读法由 `readTryBody` 按通道决定（判据在 utils，可单测）：
+    // 二进制走 text() 会按 UTF-8 解码，出来是乱码且不可逆。
+    const read = await readTryBody(resp, channel)
+    if (channel === 'image' || channel === 'download') {
+      const blob = read.kind === 'blob' ? read.blob : new Blob()
+      const name = downloadNameOf(
+        respHeaders['content-disposition'],
+        (localCtx.value.path || '/').split('/').pop() || 'download',
+      )
+      // ⚠️ set() 内部先回收上一份：连点两次发送时第一份不会泄漏
+      sendResult.value = { ...base, body: '', blobUrl: blobSlot.set(blob), downloadName: name }
+      pushHistory({
+        t: Date.now(), method, path: localCtx.value.path || '/',
+        query: { ...(localCtx.value.query || {}) },
+        headers: { ...(localCtx.value.headers || {}) },
+        body: localCtx.value.body || '',
+        status: resp.status, durationMs: elapsed,
+        // 历史里只存一行摘要，不存 base64（11MB 会撑爆 localStorage）
+        respBody: `[${channel === 'image' ? '图片' : '附件'} ${ct} · ${blob.size}B]`,
+      })
+      return
+    }
+    const text = read.kind === 'text' ? read.text : ''
+    sendResult.value = { ...base, body: prettyBody(text, fmt) }
     // 每次新发送都展开响应体（与日志/预览默认展开一致）
     bodyOpen.value = true
     pushHistory({
@@ -551,10 +665,11 @@ async function onSend() {
       headers: { ...(localCtx.value.headers || {}) },
       body: localCtx.value.body || '',
       status: resp.status,
-      durationMs: sendResult.value.durationMs,
+      durationMs: elapsed,
       respBody: text.slice(0, 4000),
     })
   } catch (e: any) {
+    blobSlot.clear()
     sendResult.value = {
       status: 0,
       durationMs: Math.round(performance.now() - start),
@@ -563,6 +678,7 @@ async function onSend() {
       headers: {},
       body: '',
       format: 'text',
+      channel: 'text',
       error: String(e?.message || e),
     }
   } finally {
@@ -779,6 +895,17 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
   if (code >= 500) return '#f56c6c'
   return '#909399'
 }
+
+/**
+ * 卸载时回收 objectURL。**必须**有：一次页面里可能开几十次「试一试」，
+ * 而单次资源可达 11MB，漏掉就是几十 MB 常驻（浏览器直到刷新才回收）。
+ *
+ * 这条路径的**回收纪律**（换入/清空/卸载三处都在回收）由 `createBlobSlot`
+ * 承担并被单测覆盖；这里只负责「卸载时把槽位 dispose 掉」这一个接线动作。
+ */
+onBeforeUnmount(() => {
+  blobSlot.dispose()
+})
 </script>
 
 <style scoped>
@@ -942,4 +1069,26 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
 /* 试运行响应体：与日志/预览同一树组件，深色底 */
 /* 只留间距：底色/边框/圆角/内距/滚动都由 BodyPreviewBox 统一提供 */
 .sr-body-wrap { margin: 4px 0 0; }
+/* 任务 11（B5）：二进制与跳转两种通道的呈现 */
+.sr-blob-img {
+  max-width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  border: 1px solid var(--mp-color-border-light, #eef0f3);
+  border-radius: 4px;
+  background: #fff;
+  display: block;
+  margin: 6px 0 0;
+}
+.sr-blob-tip {
+  font-size: 12px;
+  color: #909399;
+  margin: 6px 0 0;
+  line-height: 1.6;
+  word-break: break-all;
+}
+.sr-blob-tip a {
+  color: var(--el-color-primary, #409eff);
+  margin-left: 4px;
+}
 </style>
