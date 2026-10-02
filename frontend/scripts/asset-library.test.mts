@@ -5,11 +5,11 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（12 段 / 323 条）===========================
+ * ============================ 断言清单（12 段 / 363 条）===========================
  *   段号即下面的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 8 / 8i / 8j / 8k / 8l / 9
- *   （条数是 node 实测末行输出的那个数；上一版这里写「11 段 / 214 条」——
- *    段号当时是 11 个、实测 214 条，两数都对，但任务 11 加了第 9 段之后
- *    就都变了。改断言时同步改这一行。）
+ *   （条数是 node 实测末行输出的那个数。**这一行已经漂过两次**：第一版写
+ *    「9 组 / 197 条」而编号段是 11 个、实测 214 条；复审轮又抓到写「323 条」
+ *    而实测 325。改断言时**跑一遍拿实测值**再改这里，别照着记忆写。）
  *   1) 缓存记账不变量（8）
  *   2) 预算能装下一整页（6，★复审 Important-1 的核心回归）
  *   3) 当页保护不被驱逐（11，★复审 Important-1）
@@ -24,8 +24,9 @@
  *   8k) Content-Type 锁定（★全行为断言，复审 I-2 六条变异的回归）
  *   8l) 仅剩的一条结构守卫（模板绑定）＋ 它守不住什么的声明
  *   9) B5 试一试与调用日志（★任务 11：9a 通道分流 / 9a-2 不变式矩阵 /
- *      9b 下载文件名 / 9c 日志摘要整串判读 / 9d sha 三态 / 9e 跳转文案 /
- *      9f 接线 tripwire / 9g 读法决策 / 9h 摘要计算 / 9i 回收纪律）
+ *      9b 下载文件名 / 9c 日志摘要整串判读 / 9d sha 三态 /
+ *      9e 跳转提示 + fetch 失败文案 / 9f 接线 tripwire（含 I-1 复位守卫）/
+ *      9g 读法决策 / 9g-2 入口准入 / 9g-3 指纹提示 / 9h 摘要计算 / 9i 回收纪律）
  *
  * ★ 标记的组是前两轮踩过的坑，必须保持「真读产品代码」。
  *   本文件所有断言都 import `../src/utils/assetLibrary.ts` 的**真函数**，
@@ -74,11 +75,17 @@ import {
   releaseThumb,
   reportUploadResult,
   sha256HexOf,
+  shaHintOf,
   shaVerdictOf,
   shouldPrefixFileName,
   thumbLimiter,
   thumbUrlFor,
   tryChannelOf,
+  tryFetchErrorText,
+  logPreviewGate,
+  logPreviewGateText,
+  type LogPreviewGate,
+  type ShaVerdict,
   type ThumbCache,
   type TryChannel,
 } from '../src/utils/assetLibrary.ts'
@@ -952,50 +959,63 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
 console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
 
 // 9a) 通道分流：CT × Content-Disposition 的完整矩阵
+//
+// ⚠️ 判据**只有** CT 与 Content-Disposition 两个入参（复审 I-3）：`resp.redirected`
+// 不再参与分流，只决定要不要多给一行提示。上一版把 redirected 当最高优先级，
+// 判据过宽 → 普通同源跳转（两步 mock / 跳登录页）丢失终点正文。
 {
   // 基线：普通文本响应（存量回归闸门 —— 绝大多数试跑都是这一类）
-  eq(tryChannelOf('application/json', null, false), 'text', 'json → text')
-  eq(tryChannelOf('text/plain', null, false), 'text', 'text/plain → text')
-  eq(tryChannelOf('text/html', null, false), 'text', 'text/html → text')
-  eq(tryChannelOf('application/xml', null, false), 'text', 'xml → text')
-  eq(tryChannelOf('', null, false), 'text', '无 CT → text')
-  eq(tryChannelOf(null, null, false), 'text', 'null CT → text')
-  eq(tryChannelOf('application/json; charset=utf-8', null, false), 'text',
+  eq(tryChannelOf('application/json', null), 'text', 'json → text')
+  eq(tryChannelOf('text/plain', null), 'text', 'text/plain → text')
+  eq(tryChannelOf('text/html', null), 'text', 'text/html → text')
+  eq(tryChannelOf('application/xml', null), 'text', 'xml → text')
+  eq(tryChannelOf('', null), 'text', '无 CT → text')
+  eq(tryChannelOf(null, null), 'text', 'null CT → text')
+  eq(tryChannelOf('application/json; charset=utf-8', null), 'text',
      '带 charset 的 json → text')
 
   // 白名单位图（image 格式 / asset 引用 upload 位图）
   for (const m of [...PREVIEWABLE_IMAGE_MIMES]) {
-    eq(tryChannelOf(m, null, false), 'image', `位图 → image：${m}`)
+    eq(tryChannelOf(m, null), 'image', `位图 → image：${m}`)
   }
-  eq(tryChannelOf('image/png; charset=x', null, false), 'image', '带参数的 png → image')
+  eq(tryChannelOf('image/png; charset=x', null), 'image', '带参数的 png → image')
 
   // ⚠️ 反向闸门：svg 不是位图。与 8b 成对 —— 只断「位图要 image」的话，
   // 把判据写成「一律 image」也全绿，而那会把 svg 当图渲染（存储型 XSS 面）。
-  eq(tryChannelOf('image/svg+xml', null, false), 'text', 'svg 不内联 → text')
-  eq(tryChannelOf('application/pdf', null, false), 'text', 'pdf 无 disposition → text')
+  eq(tryChannelOf('image/svg+xml', null), 'text', 'svg 不内联 → text')
+  eq(tryChannelOf('application/pdf', null), 'text', 'pdf 无 disposition → text')
 
   // attachment 优先于 CT：非位图资源被强制 attachment（规格 §6 的安全分支）
-  eq(tryChannelOf('application/pdf', 'attachment; filename="a.pdf"', false), 'download',
+  eq(tryChannelOf('application/pdf', 'attachment; filename="a.pdf"'), 'download',
      'pdf + attachment → download')
-  eq(tryChannelOf('image/png', 'attachment; filename="a.png"', false), 'download',
+  eq(tryChannelOf('image/png', 'attachment; filename="a.png"'), 'download',
      '位图 + attachment → download（附件优先于 CT）')
   // disposition 大小写不敏感（HTTP 头值的大小写敏感性未定义，代理可能改写）
-  eq(tryChannelOf('application/pdf', 'ATTACHMENT; filename="a.pdf"', false), 'download',
+  eq(tryChannelOf('application/pdf', 'ATTACHMENT; filename="a.pdf"'), 'download',
      'Attachment 大写也判 download')
+  // ⚠️ 这条**非恒真**：disposition 里有 `attach` 但**不是** attachment。
+  // 少了它，把判据从 `includes('attachment')` 收窄成 `includes('attach')`
+  // 实测 ESCAPED（所有老用例的结果都不变）—— 判据被改窄了却没人发现。
+  eq(tryChannelOf('image/png', 'inline; filename="attach.txt"'), 'image',
+     '★inline + 文件名里含 attach → 仍按 CT 判（不是下载）')
+  // ⚠️ 但 `filename="attachment-notes.txt"` **确实**含 `attachment` 子串，
+  // 按「整串里出现 attachment 即视为附件」的口径它就是 download。
+  // 上一版我把它断言成 text，结果实现是对的、断言是错的 —— 记录在这里是为了
+  // 不让下一个人再写一遍那个「更严的解析器」：口径是**明确写死的子串判定**，
+  // 想要真正的 disposition-type 解析得改实现**并**改这一条。
+  eq(tryChannelOf('text/plain', 'inline; filename="attachment-notes.txt"'), 'download',
+     '（口径记录）文件名里含 attachment → 按当前口径判 download')
 
-  // ⚠️ 承重：`redirected` 优先于**全部**其余判据（实测依据见 tryChannelOf 的表）
-  eq(tryChannelOf('image/png', null, true), 'redirect', '★跳转即使终点是位图也判 redirect')
-  eq(tryChannelOf('application/json', null, true), 'redirect', '★跳转即使终点是 json 也判 redirect')
-  eq(tryChannelOf('application/pdf', 'attachment; filename="a.pdf"', true), 'redirect',
-     '★redirected 优先于 attachment')
-
-  // 顺序的反面：redirected=false 时上面三条都要各自成立（防「无条件 return redirect」）
-  eq(tryChannelOf('image/png', null, false), 'image',
-     '（对照）同样的入参在 redirected=false 时是 image')
+  // ⚠️ I-3 的**直接反证**：终点 CT 是文本时**必须**仍是 text（照读正文）。
+  // 这一组进例子的意义：上一版这里期望 'redirect'，而那正是回退的来源。
+  eq(tryChannelOf('application/json', null), 'text',
+     '★跳转终点是 json 时照读正文（两步 mock / 跳登录页不回退）')
+  eq(tryChannelOf('text/html', null), 'text', '★跳转终点是 html 时照读正文')
+  // 不可枚举：函数只收两个参数，**结构上**无法被 redirected 影响
+  eq(tryChannelOf.length, 2, '★tryChannelOf 只收两个判据（结构上不受 redirected 影响）')
 }
 
-// 9a-2) 不变式式断言：**每一个**非跳转输入都恰好落在一个通道上，
-// 且没有任何输入会同时满足两个通道的条件（判据不能自相矛盾）。
+// 9a-2) 不变式式断言：**每一个**输入都恰好落在一个通道上，且互不矛盾。
 // 写成「N 个形态 → 各自的判定」是因为规则会新增，而矩阵只需加一行。
 {
   const CD = ['', 'attachment; filename="a.bin"', 'inline', 'ATTACHMENT', 'form-data; name="f"']
@@ -1004,15 +1024,13 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
     'image/webp', 'image/bmp', 'image/x-icon', 'image/svg+xml', 'application/pdf',
     'application/octet-stream', 'IMAGE/PNG', '  image/png  ; charset=x',
   ]
-  const ALL: TryChannel[] = ['text', 'image', 'download', 'redirect']
+  const ALL: TryChannel[] = ['text', 'image', 'download']
   let n = 0
   let bad = ''
   for (const ct of CT) {
     for (const cd of CD) {
-      const got = tryChannelOf(ct, cd, false)
+      const got = tryChannelOf(ct, cd)
       if (!ALL.includes(got)) { bad = `${ct}|${cd} → ${got}`; break }
-      // ★不变式：**除非**带了 attachment，否则「image 通道」与「text 通道」互斥；
-      // 且只要 CT 落在白名单内，无 attachment 时**必须**是 image。
       if (got === 'image' && cd.toLowerCase().includes('attachment')) { bad = `${ct}|${cd} 同时 image+attachment`; break }
       if (!cd.toLowerCase().includes('attachment') && isPreviewableImageMime(ct) && got !== 'image') {
         bad = `${ct}|${cd} 位图却判成 ${got}`; break
@@ -1022,6 +1040,9 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
   }
   eq(bad, '', `★${CT.length}×${CD.length} 矩阵无自相矛盾判定`)
   yes(n === CT.length * CD.length, `矩阵跑满 ${n} 组`)
+  // 判据集合里**没有** redirect：规格 §8 的「302 资源」形态由 reject 路径 +
+  // 提示行处理，不需要（也不该有）第四个通道
+  yes(!ALL.includes('redirect' as TryChannel), '★通道集合里没有 redirect（I-3）')
 }
 
 // 9b) 下载文件名：从 Content-Disposition 取
@@ -1117,19 +1138,35 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
   eq(shaVerdictOf('ZZZZZZZZ', REAL), 'unknown', '非 hex 的摘要 → unknown')
 }
 
-// 9e) 跳转提示文案：**不承诺**一定拿到终点
+// 9e) 跳转提示文案 + fetch 失败文案
 //
-// 这条是「文案不得强于能力」的守卫：跨源 302 且目标无 CORS 时 fetch 直接
-// reject（实测），那种情况下**没有**地址可显示 —— 文案却写死「已跳转到 <url>」，
-// 就是在给一句兜不住的保证。
+// 两条都是「文案不得强于能力」的守卫。
 {
+  // (a) 跳转提示是**附加**的一行，必须明说「下面是终点的内容」——
+  // 否则用户会以为看到的是自己那个模板的返回（复审 I-3 的核心诉求）
   yes(redirectNotice('https://cdn.example.com/a.png').includes('https://cdn.example.com/a.png'),
      '有终点时把地址写进提示')
+  yes(redirectNotice('https://x/a.png').includes('终点'),
+     '★明说下面显示的是终点内容（否则用户会误认成自己模板的返回）')
+  yes(redirectNotice('https://x/a.png').includes('跳转'),
+     '★明说发生过跳转')
   yes(!redirectNotice('').includes('://'),
      '★拿不到终点时文案里不出现地址（不给兜不住的保证）')
-  eq(redirectNotice(''), '响应已跳转到外部地址（平台不代抓）', '无终点时的文案逐字')
+  yes(redirectNotice('').includes('终点'), '无终点时同样明说是终点内容')
   eq(redirectNotice(null), redirectNotice(''), 'null 与空串同义')
   eq(redirectNotice('  '), redirectNotice(''), '纯空白等同没有')
+
+  // (b) fetch 失败：规格 §9「不出现英文异常类名」。
+  // 跨源 302 且目标不回 CORS 是 URL 型资源的**主场景**，
+  // 那条路径给出的 e.message 就是一句 "Failed to fetch"。
+  const netErr = Object.assign(new TypeError('Failed to fetch'), { name: 'TypeError' })
+  const t = tryFetchErrorText(netErr)
+  yes(!t.includes('Failed'), '★英文浏览器报错不进界面')
+  yes(!/TypeError|Error:/.test(t), '★英文异常类名不进界面（规格 §9）')
+  yes(t.includes('跳转到外部地址'), '★说清最可能的原因（跨站策略/目标不可达）')
+  yes(tryFetchErrorText(new Error('boom')).length > 0, '其它异常也给中文文案')
+  yes(!tryFetchErrorText(new Error('boom')).includes('boom'), '其它异常也不透出原文')
+  eq(tryFetchErrorText(null), tryFetchErrorText({}), 'null / 无 name 都有兜底')
 }
 
 // 9f) 结构 tripwire：两个组件真的用上了这批判据
@@ -1140,14 +1177,50 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
 {
   const try_ = readFileSync(
     new URL('../src/components/workbench/TryRunner.vue', import.meta.url), 'utf8')
+  // 剥掉注释后的**代码**：本轮三次栽在「判据被注释翻转」上（9e 的 crypto.subtle、
+  // 「清除」那条、以及下面 resp.redirected 那条），所以所有涉及否定式的接线
+  // 守卫一律扫这份，扫全文会被我自己写的注释骗过。
+  const tryScript = try_.slice(try_.indexOf('<script setup'), try_.indexOf('</script>'))
+  const tryCode = tryScript.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
   yes(/tryChannelOf\(/.test(try_), 'TryRunner 真的调用 tryChannelOf')
-  yes(/resp\.redirected/.test(try_), 'TryRunner 把 resp.redirected 传进判据（★漏了就退回按终点 CT 分流）')
+  // ⚠️ 必须扫**剥掉注释后的代码**：上一版扫全文，于是「TryRunner 把 resp.redirected
+  // 传进判据」这条被**我自己写的注释**判成通过 —— 而真实代码里那行早已改成
+  // 「只决定提示、不参与分流」，把 `const redirected = …` 改成 `false` 实测 ESCAPED。
+  // 这是本轮第三次栽在「判据被注释翻转」上（见 9e 与「清除」那条）。
+  yes(/resp\.redirected/.test(tryCode),
+     '★TryRunner 的**代码**真的读 resp.redirected（剥掉注释后仍匹配）')
+  // I-3：`redirected` 只准影响提示行，**不准**回到分流。
+  // ⚠️ 上一版这条的正则写得太窄（只拦 `readTryBody(resp, resp.redirected`），
+  // 于是「resp.redirected ? readTryBody(resp,'text') : readTryBody(resp,channel)」
+  // 这种等价改写照样绿 —— 变异 M39 实测 ESCAPED。
+  // 现在按**结构**拦：readTryBody 的实参里**不许出现** `redirected`（无论怎么写）。
+  const readCalls = [...tryCode.matchAll(/readTryBody\(([^)]*)\)/g)].map((m) => m[1])
+  yes(readCalls.length > 0, `（前提）定位到 ${readCalls.length} 处 readTryBody 调用`)
+  yes(readCalls.every((a) => !/redirected/.test(a)),
+     '★readTryBody 的实参不含 redirected（I-3：同源跳转必须照读正文）')
+  yes(readCalls.includes('resp, channel'),
+     '★readTryBody(resp, channel) 按判据给的通道读')
+  // ⚠️ 上一条**单独**不够：变异写成
+  //   `resp.redirected ? readTryBody(resp,'text') : readTryBody(resp, channel)`
+  // 时，「存在一处 resp, channel」照样成立（实测 M39 ESCAPED）。
+  // 真正的不变式是「结果**无条件**使用」—— 三元/if 赋值本身就是按跳转分了叉。
+  // 所以断赋值语句：左边必须是 `const read = await readTryBody(...)`，
+  // 右边不得出现 `?` 或 `&&`/`||` 的条件表达式。
+  const readAssign = /const read = ([^\n]*)/.exec(tryCode)?.[1] ?? ''
+  yes(readAssign !== '' && readAssign.startsWith('await readTryBody('),
+     `★readTryBody 的结果无条件使用（赋值右侧不含三元）：${readAssign.slice(0, 60)}`)
+  yes(!/\?|&&|\|\|/.test(readAssign),
+     '★赋值右侧没有条件表达式（按 redirected 分叉会让同源跳转再丢正文）')
   // ★回收纪律现在由 createBlobSlot 承担（9i 已是行为断言），这里只钉接线：
   // 组件**不得**自己 createObjectURL（绕过槽位 = 绕过回收纪律）
   yes(!/URL\.createObjectURL\(/.test(try_),
      '★TryRunner 不自己 createObjectURL（回收纪律只在 createBlobSlot 一处）')
   yes(/createBlobSlot\(\)/.test(try_), 'TryRunner 用 createBlobSlot 托管 objectURL')
-  const tryScript = try_.slice(try_.indexOf('<script setup'), try_.indexOf('</script>'))
+  // ⚠️ 同样扫剥掉注释的代码（catch 里那句文案写在注释里就够骗过全文匹配）
+  yes(/tryFetchErrorText\(/.test(tryCode),
+     '★fetch 失败走 tryFetchErrorText（不透出 e.message 的英文）')
+  yes(!/error:\s*String\(/.test(tryCode),
+     '★error 字段不直接 String(e.message)（那正是英文浏览器报错）')
   // ⚠️ 只钉「建了槽位」不够：上一版只有那一条，于是把 onBeforeUnmount 整段删掉
   // （变异 M20）时它照样绿 —— 建了不用等于没建。现在断的是**卸载钩子里的调用**。
   const tryUnmount = /onBeforeUnmount\(\(\)\s*=>\s*\{([\s\S]*?)\n\}\)/.exec(tryScript)?.[1] ?? ''
@@ -1163,7 +1236,6 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
   // 在重新打开抽屉时也会丢（它本来就写着 `sendResult.value = null`）。
   // 只钉按钮时那条路径无人守 —— 泄漏量与不 revoke 相同。
   // 判据：整个 script 里 `sendResult.value = null` **只**允许出现在 clearResult 里。
-  const tryCode = tryScript.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
   const nullAssigns = tryCode.split('sendResult.value = null').length - 1
   eq(nullAssigns, 1, '★sendResult 置空只发生一次（且在 clearResult 里）')
   const clearBody = /function clearResult\(\)\s*\{([\s\S]*?)\n\}/.exec(tryCode)?.[1] ?? ''
@@ -1177,6 +1249,26 @@ console.log('\n== 9) B5 试一试与调用日志（★本任务） ==')
   yes(/shaVerdictOf\(/.test(drawer), '日志抽屉真的调用 shaVerdictOf')
   yes(/readExampleImagePayload\(/.test(drawer),
      '★日志抽屉经 readExampleImagePayload 判形态（URL 型资源只回指针）')
+  // 准入与提示的判据必须走 utils（原先在模板/状态机里，复审 5 条变异全 ESCAPED）
+  yes(/logPreviewGate\(/.test(drawer) && /logPreviewGateText\(/.test(drawer),
+     '★入口准入走 utils 的 logPreviewGate（复审指出的零覆盖区）')
+  yes(/shaHintOf\(/.test(drawer),
+     '★指纹提示走 utils 的 shaHintOf（I-2：模板里的 && imgError 判据已删）')
+  yes(!/shaVerdict === 'unknown' && imgError/.test(drawer),
+     '★不再有 `unknown && imgError`（那条在默认部署下恒不成立）')
+
+  // ⚠️ I-1 接线守卫：`clearPreview` 是**唯一**的复位函数，必须复位 imgLoading。
+  // 漏掉它 → `finally` 的 ticket 守卫在切日志路径下必然不执行 →
+  // 按钮永久转圈且点不动（Element Plus: disabled = _disabled || loading）。
+  // 这条判据很窄（只认这一种写法），但它守的正是本轮真的犯过的错。
+  const clearPreviewBody = /function clearPreview\(\)\s*\{([\s\S]*?)\n\}/.exec(drawer)?.[1] ?? ''
+  yes(clearPreviewBody !== '' && /imgLoading\.value\s*=\s*false/.test(clearPreviewBody),
+     '★I-1：clearPreview 复位 imgLoading（漏了「查看图片」永久转圈且点不动）')
+  // 且它必须复位**全部**预览态：新增状态时漏一个 = 把上一条的状态挂在新那条上
+  for (const field of ['assetPreviewUrl', 'assetPayloadKind', 'imgError', 'shaVerdict']) {
+    yes(new RegExp(`${field}\\.value\\s*=`).test(clearPreviewBody),
+       `clearPreview 也复位 ${field}（漏了会把上一条的状态挂在新那条上）`)
+  }
   // ⚠️ 这里断言的是「两行都在」，**不是**它们的先后。上一版配了一条 order 断言，
 // 变异把两行调换后它确实变红 —— 但那是因为断言在防一个**不存在的行为差异**：
 // 实测 `holder.dispose()` 不清 live，所以先 dispose 也照样能回收（见
@@ -1214,11 +1306,13 @@ yes(unmountBlock !== '' && /\.release\(\)/.test(unmountBlock) && /\.dispose\(\)/
 
 // 9g) 读法决策（`readTryBody`）：**返回值**判据，不是 grep 源码
 //
-// ⚠️ 这组是被变异 M23 逼出来的：把 TryRunner 里的 `resp.blob()` 改成
-// `new Blob([await resp.text()])`，当时**全部断言照样通过** —— 因为「不许走
-// text()」这条规则只存在于 SFC 里，没有任何判据看得见它。
-// 搬进模块之后，桩 source 会记录「到底哪个方法被调过」，于是这条规则
-// 第一次成为**可断言的行为**。
+// ⚠️ 这组是被变异 M23 逼出来的：把「读法」留在 SFC 里时，
+// 把它改成 `new Blob([await resp.text()])`，当时**全部断言照样通过** ——
+// 因为没有任何判据看得见它。搬进模块之后，桩 source 记录「哪个方法被调过」。
+//
+// ⚠️ 返回值以 `channel` 为**判别键**（复审 Minor）：上一版返回 `{kind}` 而调用方
+// 另按 channel 分支，于是「两者不一致」成为可能，调用点写了 `new Blob()`
+// 静默兜底。现在单一判别键让那种不一致**在类型上不可表达**。
 {
   function spy() {
     const calls: string[] = []
@@ -1233,29 +1327,93 @@ yes(unmountBlock !== '' && /\.release\(\)/.test(unmountBlock) && /\.dispose\(\)/
   for (const ch of ['image', 'download'] as TryChannel[]) {
     const s = spy()
     const r = await readTryBody(s.src, ch)
-    eq(r.kind, 'blob', `${ch} 通道读出 blob`)
+    eq(r.channel, ch, `${ch} 通道：返回值自带 channel=${ch}`)
     eq(s.calls, ['blob'], `★${ch} 通道**只**调 blob()（没碰 text()）`)
+    yes('blob' in r && r.blob instanceof Blob, `${ch} 通道确实拿到 Blob`)
   }
   {
     const s = spy()
     const r = await readTryBody(s.src, 'text')
-    eq(r.kind, 'text', 'text 通道读出 text')
+    eq(r.channel, 'text', 'text 通道：返回值自带 channel=text')
     eq(s.calls, ['text'], '★text 通道只调 text()')
+    yes('text' in r && r.text === 'BODY-TEXT', 'text 通道拿到正文')
   }
-  {
-    const s = spy()
-    const r = await readTryBody(s.src, 'redirect')
-    eq(r.kind, 'none', '★跳转通道返回 none（不是空正文，是**没读**）')
-    eq(s.calls, [], '★跳转通道一个方法都不调（跟到外部站点后读不回来，硬读得到跨站错误页）')
-  }
-  // 不变式：**每个**通道都恰好调一个方法或不调，不会调两个（两个都调 = 读两遍）
+  // 不变式：**每个**通道都恰好调一个方法，不会调两个（两个都调 = 读两遍，
+  // 而 body 只能读一次，第二个调用会 throw）
   let bad = ''
-  for (const ch of ['text', 'image', 'download', 'redirect'] as TryChannel[]) {
+  for (const ch of ['text', 'image', 'download'] as TryChannel[]) {
     const s = spy()
     await readTryBody(s.src, ch)
-    if (s.calls.length > 1) bad = `${ch} 调了 ${s.calls.length} 次`
+    if (s.calls.length !== 1) bad = `${ch} 调了 ${s.calls.length} 次`
   }
-  eq(bad, '', '★四个通道都不重复读正文')
+  eq(bad, '', '★三个通道都恰好读一次（body 只能读一次，读两遍会 throw）')
+  // 判别键的完整性：每个通道返回值都带同名 channel（调用方只按它分支）
+  let mism = ''
+  for (const ch of ['text', 'image', 'download'] as TryChannel[]) {
+    const s = spy()
+    const r = await readTryBody(s.src, ch)
+    if (r.channel !== ch) mism = `${ch} → ${r.channel}`
+  }
+  eq(mism, '', '★返回值 channel 与入参逐字相同（调用方无需二次对齐）')
+}
+
+// 9g-2) 「查看图片」入口准入（`logPreviewGate`）：复审指出这**五条**原先零行为覆盖
+//
+// 复审自拟的 5 条变异（isAssetLog 恒 true / 删过期守卫 / 删 !exId||!projectId
+// 守卫 / 摘 && imgError / assetPayloadKind 写错）**全部 ESCAPED** —— 它们都在
+// SFC 模板与状态机里，仓库无 jsdom 挂不上组件树。把准入判据搬进模块之后，
+// 下面每条都是返回值断言。
+{
+  eq(logPreviewGate(12, 3), { ok: true } as LogPreviewGate, '两个 id 都在 → 准入')
+  // 两个原因**分开**（复审 Minor：上一版合并成「没有关联响应模板」，
+  // 缺 projectId 时也归因到模板，排障方向直接被带偏）
+  eq(logPreviewGate(null, 3), { ok: false, reason: 'no-example' }, '缺 example → no-example')
+  eq(logPreviewGate(undefined, 3), { ok: false, reason: 'no-example' }, 'undefined 同 no-example')
+  eq(logPreviewGate(0, 3), { ok: false, reason: 'no-example' }, '★example=0 也判缺（id 从 1 起）')
+  eq(logPreviewGate(12, null), { ok: false, reason: 'no-project' }, '缺 project → no-project（不误报成模板）')
+  eq(logPreviewGate(12, undefined), { ok: false, reason: 'no-project' }, 'undefined 同 no-project')
+  eq(logPreviewGate(null, null), { ok: false, reason: 'no-example' }, '★两个都缺时先报模板（更需要先解决的那个）')
+  // 文案必须与 reason 对得上，且**互不相同**（否则「分开报」白做）
+  const g1 = logPreviewGate(null, 3), g2 = logPreviewGate(12, null)
+  yes(logPreviewGateText(g1) !== logPreviewGateText(g2), '★两个原因的文案不同')
+  yes(logPreviewGateText(g1).includes('模板'), 'no-example 的文案点名模板')
+  yes(logPreviewGateText(g2).includes('项目'), 'no-project 的文案点名项目')
+  eq(logPreviewGateText({ ok: true }), '', '准入通过没有提示文案')
+  // 不变式：三种入参组合穷举，ok=false 时 reason 一定非空（否则界面静默）
+  let bad = ''
+  for (const e of [null, 0, 7] as (number | null)[]) {
+    for (const p of [null, 0, 7] as (number | null)[]) {
+      const g = logPreviewGate(e, p)
+      if (!g.ok && !g.reason) bad = `${e}|${p}`
+      if (g.ok && (e === null || p === null)) bad = `ok 但缺参：${e}|${p}`
+    }
+  }
+  eq(bad, '', '★九种组合里 ok 与缺参严格对应（不出现「ok 却缺参」或「缺参却无理由」）')
+}
+
+// 9g-3) 指纹提示（`shaHintOf`）：复审 I-2 的行为化
+//
+// ⚠️ 上一版的模板条件是 `unknown && imgError` —— 而**算不出指纹这条路径
+// 恰恰不产生 imgError**（sha256HexOf 返回 null、不抛）。于是 DEPLOY.md 记载的
+// 默认部署（http://服务器IP）里 unknown + 无错误 ⇒ **什么都不显示**，
+// 与手册承诺的「界面显示『无法核对是否变更』」直接矛盾。
+{
+  // changed：明说
+  eq(shaHintOf('changed', 'bytes', true), '图已变更（这是当前版本）', 'changed → 明说已变更')
+  // unknown：★这条就是 I-2 —— 不再依赖 imgError，只要有预览就说
+  yes(shaHintOf('unknown', 'bytes', true).includes('无法核对'),
+     '★unknown + 已出预览 → 显示「无法核对」（不依赖 imgError，I-2）')
+  // same：不显示 —— 「无警告」**即**「已核对一致」，三态界面可区分
+  eq(shaHintOf('same', 'bytes', true), '', 'same → 无提示（无警告即已核对一致）')
+  // URL 型资源没有字节可比，指纹无意义 → 不提示
+  eq(shaHintOf('changed', 'url', true), '', '★URL 型不给「图已变更」（没有字节可比）')
+  eq(shaHintOf('unknown', 'url', true), '', '★URL 型不给「无法核对」（同上）')
+  // 还没出预览时提示是噪声
+  eq(shaHintOf('unknown', 'bytes', false), '', '★没出预览时不提示（纯噪声）')
+  eq(shaHintOf('changed', 'bytes', false), '', '★没出预览时也不提示已变更')
+  // 三种 verdict 必得三种可区分的界面结果（不是「都空」也不是「都一样」）
+  const r = ['same', 'changed', 'unknown'].map((v) => shaHintOf(v as ShaVerdict, 'bytes', true))
+  eq(new Set(r).size, 3, '★三态给出三种可区分的界面结果')
 }
 
 // 9h) sha256 计算（`sha256HexOf`）：`subtle` 做成入参，所以这条路径可断言

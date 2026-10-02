@@ -119,7 +119,7 @@
               任务 11（B5）：图片/资源响应。日志里存的是摘要（正文不入库，
               免认证端点会把日志表灌爆），所以这里给的是**摘要行 + 直达预览**。
               ⚠️ 端点读的是该响应模板**当前**的内容，不是历史快照 ——
-              底下一行字明写这件事，sha256 对不上时另有提示。
+              底下一行字明写这件事，指纹对不上时另有提示。
             -->
             <div v-if="isAssetLog" class="log-asset">
               <span class="log-asset-sum">{{ logBody.text }}</span>
@@ -129,14 +129,18 @@
                 link
                 type="primary"
                 :loading="imgLoading"
+                :disabled="!previewGate.ok"
+                :title="previewGateText"
                 @click="onViewImage"
               >查看图片</el-button>
               <span v-else class="log-asset-now">
-                {{ assetPreviewUrl ? (assetPayloadKind === 'url' ? '跳转到外部地址' : '下方是当前内容') : '' }}
+                {{ assetPayloadKind === 'url' ? '跳转到外部地址' : '下方是当前内容' }}
               </span>
-              <el-button size="small" link @click="clearPreview">收起预览</el-button>
-              <span v-if="shaVerdict === 'changed'" class="log-asset-changed">图已变更（这是当前版本）</span>
-              <span v-else-if="shaVerdict === 'unknown' && imgError" class="log-asset-changed">无法核对是否变更</span>
+              <!-- 「收起预览」只在真有预览时出现（否则点了没反应，是个死按钮） -->
+              <el-button v-if="assetPreviewUrl" size="small" link @click="clearPreview">
+                收起预览
+              </el-button>
+              <span v-if="shaHint" class="log-asset-changed">{{ shaHint }}</span>
             </div>
             <p v-if="imgError" class="log-asset-err">{{ imgError }}</p>
             <div v-if="assetPreviewUrl" class="log-asset-preview">
@@ -201,8 +205,11 @@ import { fetchExampleImage, exampleImageErrorText } from '@/api/assetImage'
 import {
   createObjectUrlHolder,
   logBodyKindOf,
+  logPreviewGate,
+  logPreviewGateText,
   readExampleImagePayload,
   sha256HexOf as sha256Hex,
+  shaHintOf,
   shaVerdictOf,
 } from '@/utils/assetLibrary'
 
@@ -431,11 +438,47 @@ const assetHolder = createObjectUrlHolder({
   revokeUrl: (u: string) => URL.revokeObjectURL(u),
 })
 
+// 准入与提示的**判据**都在 utils（复审：这几条原先在模板里，5 条变异全 ESCAPED）
+const previewGate = computed(() => logPreviewGate(props.detail?.example_id, props.projectId))
+const previewGateText = computed(() => logPreviewGateText(previewGate.value))
+const shaHint = computed(() =>
+  shaHintOf(shaVerdict.value, assetPayloadKind.value, !!assetPreviewUrl.value),
+)
+
+/**
+ * 清空预览态。**本组件唯一的「复位函数」**。
+ *
+ * ## ⚠️ 不变式：`imgLoading` 的复位**只由这里负责**（复审 I-1）
+ *
+ * `imgLoading` 在 `onViewImage` 开头置 true，而收尾那行是
+ * `finally { if (assetHolder.isCurrent(ticket)) imgLoading = false }`
+ * —— **带 ticket 守卫的**。切日志会走 `clearPreview()` → `assetHolder.release()`
+ * → `current = null` → 在途请求的 `isCurrent(ticket)` **必然为 false**
+ * → `finally` 那行**不执行**；而上一版的 `clearPreview` 又没复位 `imgLoading`。
+ * 结果：**没有任何路径**再把它置回 false。Element Plus 的
+ * `use-button` 里 `disabled = _disabled || loading` 且 `handleClick` 直接
+ * return，于是按钮**永久转圈且点不动**，直到整页刷新或换路由
+ * （本抽屉在 `LogListView` 里是常驻挂载、不带 `v-if`，关抽屉重开也不复位）。
+ *
+ * 复现：点「查看图片」→ 请求在飞（资源可达 11MB，慢链路上是秒级）
+ * → 切到另一条日志 → 新那条的按钮就废了。
+ *
+ * 所以**凡是进入「无预览」状态的路径，都必须经过本函数**，
+ * 且本函数必须复位**全部**预览态：`assetPreviewUrl` / `assetPayloadKind` /
+ * `imgError` / `shaVerdict` / **`imgLoading`**。
+ * 新增预览态时记得同步加到这里 —— 漏一个的代价可能是「按钮永久卡死」
+ * （`imgLoading`）或「上一条的内容挂在新那条上」（其余几个）。
+ *
+ * 这条路径**没有单元测试**（仓库无 jsdom，SFC 挂不上组件树），只有
+ * `asset-library.test.mts` 9f 的接线 tripwire 盯着「本函数复位了 imgLoading」。
+ */
 function clearPreview() {
   assetHolder.release()
   assetPreviewUrl.value = ''
+  assetPayloadKind.value = 'bytes'
   imgError.value = ''
   shaVerdict.value = 'unknown'
+  imgLoading.value = false   // ★见上：漏这一行会让「查看图片」永久转圈且点不动
 }
 
 /** 字节的 sha256（十六进制小写）。环境不支持时给 null —— 不给空串冒充摘要。 */
@@ -449,13 +492,18 @@ async function sha256HexOf(blob: Blob): Promise<string | null> {
 }
 
 async function onViewImage() {
-  const exId = props.detail?.example_id
-  const projectId = props.projectId
-  if (!exId || !projectId) {
-    imgError.value = '该条日志没有关联响应模板，无法预览'
+  // ⚠️ **先** clearPreview()，**后**判准入：上一版是「先判准入、过了才清」，
+  // 于是准入失败那条路径带着上一条日志的残留状态（预览图/提示还在）。
+  // 现在无论走哪条分支，进入时都是干净的。
+  clearPreview()
+  const gate = previewGate.value
+  if (!gate.ok) {
+    imgError.value = logPreviewGateText(gate)
     return
   }
-  clearPreview()
+  // 上面已判过 gate.ok，这里两个 id 必然存在（判据是 utils 的纯函数，单测覆盖）
+  const exId = props.detail!.example_id as number
+  const projectId = props.projectId as number
   const ticket = assetHolder.begin()
   imgLoading.value = true
   try {

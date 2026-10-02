@@ -424,9 +424,15 @@ export async function readExampleImagePayload(data: Blob): Promise<ExampleImageP
  *
  * `dispose()` 之后所有 `begin`/`adopt` 都不再接管，**但 dispose 不 revoke
  * 已登记的 url** —— 它无法判断那些 url 是否还在被渲染（可能有个 `<img>`
- * 正指着它）。所以卸载的完整写法是 **`release()` 再 `dispose()`**：
+ * 正指着它）。所以卸载的完整写法是 **`release()` 与 `dispose()` 都调**：
  * 漏掉 release 就是漏掉回收（这条漏过一次：`ImagePreviewCard` 的
  * `onBeforeUnmount` 起初只调 dispose，那张图就永远留在内存里）。
+ *
+ * ⚠️ **顺序无关**（2026-10-02 实测订正）。本段先前写的是「`release()` 再
+ * `dispose()`」并暗示顺序不可换 —— 那是**过度声称**：实测 `dispose()` 不清
+ * `live`，而 `release()` 遍历 `live` 后 `clear()`，两者对 `live` **正交**，
+ * 先 dispose 也照样回收。两步都必须调，但先后无所谓；本文件
+ * `createBlobSlot.dispose` 与 `LogDetailDrawer` 的卸载钩子都按此口径书写。
  */
 export interface ObjectUrlHolderIo {
   createUrl: (blob: Blob) => string
@@ -494,7 +500,7 @@ export function createObjectUrlHolder(io: ObjectUrlHolderIo): ObjectUrlHolder {
  * ========================================================================= */
 
 /**
- * 一次 fetch 拿到的响应该怎么展示：`text` / `image` / `download` / `redirect`。
+ * 一次 fetch 拿到的响应该怎么展示：`text` / `image` / `download`。
  *
  * ## 为什么判据在这里而不是在 TryRunner.vue 里
  *
@@ -502,36 +508,35 @@ export function createObjectUrlHolder(io: ObjectUrlHolderIo): ObjectUrlHolder {
  * 这条不变量只能靠 grep 源码去守 —— 而 grep 只认字面量，改一种写法就绕过。
  * 搬进模块之后它变成**返回值**断言：任何形态喂进去都必须给出且只给出一个通道。
  *
- * ## ⚠️ `redirected` 必须**优先于**其余全部判据（这是实测出来的，不是推理）
+ * ## ⚠️ 这里**刻意没有** `redirect` 通道（复审 I-3 推翻的上一版设计）
  *
- * 试跑一次真实浏览器（Chromium，见任务 11 报告 §5）得到三条：
+ * 上一版把 `resp.redirected` 当成最高优先级、短路成一个独立的 `redirect` 通道。
+ * 那是**过宽**的判据：`redirected` 为真只说明「**任何一个**跳转被跟随了」，
+ * 而规格 §8 限定的是「**302 资源**」。于是主调试面上的普通同源跳转
+ * （`/step1 → /step2` 两步 mock、跳登录页…）全部丢失终点正文：
+ * 本轮之前它们显示终点 body，本轮变成只显示一句「响应已跳转到 …」。
  *
- * | 场景 | 结果 |
- * |---|---|
- * | 同源 302 + `redirect:'follow'` | 200，`resp.redirected === true`，`resp.url` 是**终点** |
- * | 同源 302 + `redirect:'manual'` | `status:0` / `type:'opaqueredirect'`，**`location` 读不到** |
- * | 跨源 302 + `follow` 且目标无 CORS | **fetch 直接 reject**（`TypeError`），连 `resp` 都没有 |
+ * 正确的关系是**两条独立的轴**：
+ * - **通道**（本函数）由 `Content-Type` / `Content-Disposition` 决定 ——
+ *   它回答「手上这些字节怎么显示」，而 fetch 跟随完成后手上**确实有**字节。
+ * - **是否发生过跳转**（`resp.redirected`）只决定**要不要额外给一行提示**，
+ *   不决定读不读正文。
  *
- * 三条合起来的后果：读到响应时**已经追完跳转了**，手上只有终点的字节/头。
- * 所以 `redirected` 为真时**必须**走 `redirect` 分支 —— 那时 `resp.url` 已是
- * 跳转终点，正是要展示给用户的那条地址；若继续按终点 CT 分流，界面会显示
- * 一张来自外部站点的图，用户完全看不出自己的 mock 返回的是 302。
+ * 为什么两者可以分开：规格 §8 那句「不试图渲染」的前提是「blob 读不回来」。
+ * 前提不成立时（字节已在手上）就没有理由丢弃它。而「读不回来」的那种情形
+ * **根本走不到这里** —— 跨源 302 且目标无 CORS 时 fetch 直接 **reject**，
+ * 落进 `onSend` 的 catch（文案见 `tryFetchErrorText`）。
  *
- * 另一条同样来自实测：跨源 302 且目标无 CORS 时 fetch **reject**，
- * 于是 `onSend` 的 catch 兜住 —— 界面显示「已跳转到 …」这条路只对
- * 「同源跳转」或「目标站点回 CORS 头」成立。文案里因此**不承诺**一定拿得到
- * 终点（见 `redirectNotice`），否则就是在给一句自己兜不住的保证。
+ * XSS 面不变：内联渲染仍只认 `isPreviewableImageMime` 白名单，
+ * SVG / PDF 等一律走 download。
  */
-export type TryChannel = 'text' | 'image' | 'download' | 'redirect'
+export type TryChannel = 'text' | 'image' | 'download'
 
-/** 判「这一次 fetch 要展示成什么」。纯函数，永不抛。 */
+/** 判「手上这些字节要展示成什么」。纯函数，永不抛。 */
 export function tryChannelOf(
   contentType: string | null | undefined,
   contentDisposition: string | null | undefined,
-  redirected: boolean,
 ): TryChannel {
-  // 顺序是承重的，见上面那张实测表：redirected 一旦为真，手上已是终点。
-  if (redirected) return 'redirect'
   const cd = (contentDisposition || '').toLowerCase()
   // 附件优先于 CT：非位图资源被强制 attachment（规格 §6 的安全分支），
   // 那类 mime 走 image 分支会拿一张 PDF 当图渲染。
@@ -543,15 +548,20 @@ export function tryChannelOf(
 }
 
 /**
- * 一次响应体读取的结果。
+ * 一次响应体读取的结果。**判别式就是 channel 本身**。
  *
- * `none` 不是「空正文」而是「**根本没去读**」—— 跳转通道就不该碰正文
- * （fetch 已跟到外部站点，字节读不回来，硬读只会得到一段跨站错误页）。
+ * ⚠️ 做成以 channel 为判别键的联合（而不是 `{kind, blob}` 另配一个 channel）：
+ * 上一版返回 `{kind:'blob'|…}` 而调用方另按 `channel` 分支，于是
+ * 「kind 与 channel 不一致」成为可能 —— 调用点写了
+ * `read.kind === 'blob' ? read.blob : new Blob()`，那个 `new Blob()` 是
+ * **静默兜底**（复审 Minor）：契约上不可达，可一旦 `readTryBody` 变了，
+ * 用户看到的是一张空白坏图 + 零信号。
+ * 现在**单一判别键**让「不一致」在类型上不可表达。
  */
 export type TryBodyRead =
-  | { kind: 'text'; text: string }
-  | { kind: 'blob'; blob: Blob }
-  | { kind: 'none' }
+  | { channel: 'text'; text: string }
+  | { channel: 'image'; blob: Blob }
+  | { channel: 'download'; blob: Blob }
 
 /** 读正文所需的最小面（`Response` 满足它；测试给桩即可）。 */
 export interface TryBodySource {
@@ -560,28 +570,29 @@ export interface TryBodySource {
 }
 
 /**
- * 按通道决定**怎么读**响应体。
+ * 按通道决定**怎么读**响应体。返回值自带 channel（判别式），调用方无需再对齐。
  *
  * ## 为什么这是本文件里的一条函数而不是组件里的一行 if
  *
  * 「二进制不许走 `text()`」这条规则留在 SFC 里时，唯一的守卫是 grep 源码
  * —— 而 grep 认不出语义：`await resp.text()` 少个 await、换个变量名、
- * 挪进 helper，都照样绿。本轮实测：把组件里的 `resp.blob()` 改成
+ * 挪进 helper，都照样绿。第一轮实测：把组件里的 `resp.blob()` 改成
  * `new Blob([await resp.text()])`，**全部 290 条断言照样通过**（变异 M23）。
  *
- * 搬进模块之后它变成**返回值**：给定通道，返回的 kind 唯一决定调用方会调
- * 哪个方法，测试用桩 source 断言「text 通道只调 text()、blob 通道只调
- * blob()、跳转通道一个都不调」，与 SFC 里的写法无关。
+ * 搬进模块之后它变成**返回值**：测试用桩 source 记录「到底哪个方法被调过」，
+ * 断言「text 通道只调 text()、image/download 通道只调 blob()」，
+ * 与 SFC 里的写法无关。
+ *
+ * 返回的 `channel` 与入参**逐字相同**（不是重新判一次）——
+ * 上一版返回 `{kind}`、调用方另按 `channel` 分支，两者的「不一致」
+ * 只能靠调用点自己兜（而那个兜底是静默的）。现在判别键只有一个。
  */
 export async function readTryBody(
   source: TryBodySource,
   channel: TryChannel,
 ): Promise<TryBodyRead> {
-  if (channel === 'redirect') return { kind: 'none' }
-  if (channel === 'image' || channel === 'download') {
-    return { kind: 'blob', blob: await source.blob() }
-  }
-  return { kind: 'text', text: await source.text() }
+  if (channel === 'text') return { channel, text: await source.text() }
+  return { channel, blob: await source.blob() }
 }
 
 /**
@@ -673,6 +684,73 @@ export function createBlobSlot(io?: ObjectUrlHolderIo): BlobSlot {
       return current
     },
   }
+}
+
+/**
+ * 「查看图片」入口的准入判定 —— 复审 I-2 的 I-3 之外那条**覆盖为 0** 的主交付。
+ *
+ * ## 为什么它必须是模块里的函数而不是模板里的 `v-if`
+ *
+ * 复审自拟的 5 条变异（`isAssetLog` 恒 true / 删过期守卫 / 删
+ * `!exId||!projectId` 守卫 / 摘 `&& imgError` / `assetPayloadKind` 写错）
+ * **全部 ESCAPED**：它们全在 SFC 的模板/状态机里，仓库无 jsdom 挂不上
+ * 组件树，grep 只能认字面量。而这是本次**主交付**的入口条件 ——
+ * 覆盖为零却混在「325 条全绿」里，是最坏的一种绿。
+ *
+ * 搬进模块之后，「能不能预览 / 缺什么」变成**返回值**：改坏它必红。
+ * 模板只剩 `:disabled` / 文案一行绑定。
+ */
+export type LogPreviewGate =
+  | { ok: true }
+  /** 拿不到响应模板 id（未命中、或模板已被删除） */
+  | { ok: false; reason: 'no-example' }
+  /** 拿不到项目 id（路由没带上 / 抽屉被别处复用） */
+  | { ok: false; reason: 'no-project' }
+
+export function logPreviewGate(
+  exampleId: number | null | undefined,
+  projectId: number | null | undefined,
+): LogPreviewGate {
+  // 两个原因**分开报**：上一版合并成「该条日志没有关联响应模板」，
+  // 于是缺 projectId 时也归因到模板 —— 排障方向直接被带偏（复审 Minor）。
+  if (!exampleId) return { ok: false, reason: 'no-example' }
+  if (!projectId) return { ok: false, reason: 'no-project' }
+  return { ok: true }
+}
+
+/** 准入失败的文案（与 `LogPreviewGate.reason` 一一对应）。 */
+export function logPreviewGateText(gate: LogPreviewGate): string {
+  if (gate.ok) return ''
+  return gate.reason === 'no-example'
+    ? '该条日志没有关联响应模板（未命中，或模板已被删除），无法预览'
+    : '拿不到所属项目，无法定位响应模板'
+}
+
+/**
+ * 预览出来后要不要给「指纹核对」提示，以及提示什么。
+ *
+ * ⚠️ 这条是复审 I-2 的修复点：上一版的模板条件是
+ * `shaVerdict === 'unknown' && imgError` —— 而**算不出指纹这条路径恰恰
+ * 不产生 `imgError`**（`sha256HexOf` 返回 null、不抛、没有 catch 分支）。
+ * 于是 DEPLOY.md 记载的默认部署（`http://服务器IP`）里
+ * `unknown` + 无错误 ⇒ **什么都不显示**，与用户手册承诺的
+ * 「界面显示『无法核对是否变更』」直接矛盾。
+ *
+ * 判据改成三件事一起看，缺一不显示：
+ * - `hasPreview`：**确实**已经渲染出东西（没预览时说「无法核对」是噪声）
+ * - `kind !== 'url'`：URL 型资源没有字节可比，指纹无意义
+ * - `verdict`：`changed` / `unknown` 分别给两句话；`same` 给空串
+ *   （无警告**即**「已核对一致」，三态在界面上可区分，不构成假保证）
+ */
+export function shaHintOf(
+  verdict: ShaVerdict,
+  kind: 'bytes' | 'url',
+  hasPreview: boolean,
+): string {
+  if (!hasPreview || kind === 'url') return ''
+  if (verdict === 'changed') return '图已变更（这是当前版本）'
+  if (verdict === 'unknown') return '无法核对是否变更（当前环境不支持计算指纹）'
+  return ''
 }
 
 /** 从 Content-Disposition 取下载文件名；取不到给 `fallback`。永不抛。 */
@@ -774,16 +852,46 @@ export function shaVerdictOf(logSha: string | null | undefined, currentHex: stri
 }
 
 /**
- * 「试一试」遇到跳转时的提示文案。
+ * 「发生过跳转」时的提示行文案（**附加**提示，不取代正文）。
  *
- * ⚠️ 刻意**不承诺**拿到了跳转终点：`redirected` 为真时 `resp.url` 是终点，
- * 但跨源且目标无 CORS 时 fetch 会 reject（见 `tryChannelOf` 的实测表），
- * 那种情况下我们根本没有地址可显示。文案因此写成「响应已跳转」，
- * 地址由 `resp.url` 有值时才附上 —— 文案与能力一一对应，不给兜不住的保证。
+ * ⚠️ 刻意**不承诺**拿到了跳转终点：`resp.redirected` 为真时 `resp.url` 是终点，
+ * 但跨源且目标无 CORS 时 fetch 会 reject，那种情形**根本走不到这里**
+ * （见 `tryFetchErrorText`）。文案因此只在有地址时附上地址，
+ * 且**始终说明下面显示的是终点内容** —— 否则用户会以为看到的是自己
+ * 那个模板的返回，而它其实来自跳转目标（复审 I-3 的核心诉求）。
  */
 export function redirectNotice(finalUrl: string | null | undefined): string {
   const u = (finalUrl || '').trim()
-  return u ? `响应已跳转到 ${u}` : '响应已跳转到外部地址（平台不代抓）'
+  return u
+    ? `响应发生了跳转，下面显示的是跳转终点的内容：${u}`
+    : '响应发生了跳转，下面显示的是跳转终点的内容（平台不代抓外部地址）'
+}
+
+/**
+ * `fetch` 抛错时给用户看的话（规格 §9：**不出现英文异常类名**）。
+ *
+ * ## 为什么不能直接显示 `e.message`
+ *
+ * 最常见的那条路径给出的就是一句英文浏览器报错：`TypeError: Failed to fetch`。
+ * 它出现在跨源 302 且目标站点不回 CORS 头时 —— 而那正是 URL 型资源的**主场景**，
+ * 不是边角（DEPLOY.md 记载的默认部署 `-p 80:80` + `http://服务器IP`）。
+ * 把 `String(e.message)` 直接透出去，等于在手册主路径上给用户一句英文，
+ * 且不告诉他**最可能的原因**。
+ *
+ * `no-cors` 模式能绕开 CORS，但响应变成 opaque：status/url/headers/body
+ * **全部读不到**（实测），只剩一个空壳 —— 比报错更糟，故不采用。
+ * 服务端代取则违反规格 §6「不代抓」，且出网即 SSRF 原语。后端
+ * `routers/assets.py` 的 docstring 里写着同一条。
+ */
+export function tryFetchErrorText(e: unknown): string {
+  // ⚠️ 只看 `e.name`，**不取也不显示 `e.message`** —— 那正是英文来源。
+  // TypeError 是 fetch 层网络失败的形态（连响应头都没拿到）；
+  // 其余异常类型信息未知，一律走同一句，不给兜不住的分类。
+  const isNetwork = (e as { name?: unknown })?.name === 'TypeError'
+  return isNetwork
+    ? '请求失败：浏览器没有收到响应。若该响应跳转到外部地址，'
+      + '可能是浏览器跨站策略拦截，或目标站点不可达。'
+    : '请求失败：浏览器没有收到响应。'
 }
 
 /* ===========================================================================

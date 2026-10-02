@@ -147,6 +147,14 @@
           任务 11（B5）：响应体按通道分流。判定在 `tryChannelOf`（utils，可单测），
           这里只负责按结论渲染 —— 判据与呈现分开，改判据不需要碰模板。
         -->
+        <!--
+          跳转提示是**附加**的一行，不取代正文：fetch 跟随完成后字节已在手上，
+          所以同源跳转（两步 mock、跳登录页）仍照常显示终点内容（复审 I-3）。
+        -->
+        <p v-if="sendResult.redirected" class="sr-blob-tip">
+          {{ redirectNotice(sendResult.finalUrl) }}
+        </p>
+
         <template v-if="sendResult.channel === 'image'">
           <img
             v-if="sendResult.blobUrl"
@@ -163,20 +171,6 @@
           <a v-if="sendResult.blobUrl" :href="sendResult.blobUrl" :download="sendResult.downloadName">
             下载 {{ sendResult.downloadName }}
           </a>
-        </div>
-
-        <!--
-          跳转（规格 §8）：fetch 跟随跳转会撞外部站点 CORS，字节读不回来，
-          所以不试图渲染。这里显示的是**终点**地址（fetch 已跟随完成）。
-        -->
-        <div v-else-if="sendResult.channel === 'redirect'" class="sr-blob-tip">
-          <span>{{ redirectNotice(sendResult.finalUrl) }}</span>
-          <a
-            v-if="sendResult.finalUrl"
-            :href="sendResult.finalUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-          >{{ sendResult.finalUrl }}</a>
         </div>
 
         <details v-else class="sr-body-group" :open="bodyOpen">
@@ -284,6 +278,7 @@ import {
   readTryBody,
   redirectNotice,
   tryChannelOf,
+  tryFetchErrorText,
   type TryChannel,
 } from '@/utils/assetLibrary'
 
@@ -399,12 +394,17 @@ interface SendResp {
    * 这里是**它的结果**而不是判据本身 —— 组件只按结论渲染。
    *
    * `image`/`download` 时 `body` 恒为空串，字节在 `blobUrl`（objectURL）。
-   * `redirect` 时 body/blobUrl 都空，地址在 `finalUrl`。
    */
   channel: TryChannel
   blobUrl?: string
   downloadName?: string
-  /** 跟随完跳转后的终点地址（仅 channel==='redirect' 且拿得到时） */
+  /**
+   * 本次是否跟随过跳转。**只用于多给一行提示**，不改变通道、不影响读正文
+   * （复审 I-3：`resp.redirected` 为真的形态远多于「302 资源」，
+   * 把它当最高优先级会让普通同源跳转丢失终点正文）。
+   */
+  redirected?: boolean
+  /** 跟随完跳转后的终点地址（`redirected` 为真且拿得到时） */
   finalUrl?: string
 }
 
@@ -603,9 +603,11 @@ async function onSend() {
     const ct = respHeaders['content-type'] || ''
     const fmt = pickFormat(ct)
     const elapsed = Math.round(performance.now() - start)
-    // ⚠️ `redirected` 优先于 CT/Disposition（实测依据见 tryChannelOf 的表）：
-    // 读到响应时跳转已经追完，手上只有终点，再按终点 CT 分流会显示错东西。
-    const channel = tryChannelOf(ct, respHeaders['content-disposition'], resp.redirected)
+    // 通道**只**由 CT/Disposition 决定 —— 它回答「手上这些字节怎么显示」。
+    // `resp.redirected` 是**另一条轴**（要不要多给一行提示），不参与分流：
+    // fetch 跟随完成后字节已在手上，没有理由丢弃（复审 I-3）。
+    const channel = tryChannelOf(ct, respHeaders['content-disposition'])
+    const redirected = resp.redirected === true
     const base = {
       status: resp.status,
       durationMs: elapsed,
@@ -614,34 +616,25 @@ async function onSend() {
       headers: respHeaders,
       format: fmt,
       channel,
+      redirected,
+      finalUrl: redirected ? (resp.url || undefined) : undefined,
       hitApiId: respHeaders['x-mock-api-id'] ? Number(respHeaders['x-mock-api-id']) : null,
       hitExampleId: respHeaders['x-mock-example-id'] ? Number(respHeaders['x-mock-example-id']) : null,
       hitRule: respHeaders['x-mock-matched-rule'] || '',
     }
-    if (channel === 'redirect') {
-      // 跳转：不读正文。`resp.url` 已是终点（fetch 跟随完成）。
-      sendResult.value = { ...base, body: '', finalUrl: resp.url || undefined }
-      pushHistory({
-        t: Date.now(), method, path: localCtx.value.path || '/',
-        query: { ...(localCtx.value.query || {}) },
-        headers: { ...(localCtx.value.headers || {}) },
-        body: localCtx.value.body || '',
-        status: resp.status, durationMs: elapsed,
-        respBody: redirectNotice(resp.url),
-      })
-      return
-    }
     // ⚠️ 读法由 `readTryBody` 按通道决定（判据在 utils，可单测）：
     // 二进制走 text() 会按 UTF-8 解码，出来是乱码且不可逆。
+    // 返回值以 channel 为判别键，所以下面只能顺着 `read.channel` 走 ——
+    // 不存在「channel 是 image 但读到的是 text」这种不一致（复审 Minor：
+    // 上一版的 `new Blob()` 静默兜底已随该改动删除）。
     const read = await readTryBody(resp, channel)
-    if (channel === 'image' || channel === 'download') {
-      const blob = read.kind === 'blob' ? read.blob : new Blob()
+    if (read.channel === 'image' || read.channel === 'download') {
       const name = downloadNameOf(
         respHeaders['content-disposition'],
         (localCtx.value.path || '/').split('/').pop() || 'download',
       )
       // ⚠️ set() 内部先回收上一份：连点两次发送时第一份不会泄漏
-      sendResult.value = { ...base, body: '', blobUrl: blobSlot.set(blob), downloadName: name }
+      sendResult.value = { ...base, body: '', blobUrl: blobSlot.set(read.blob), downloadName: name }
       pushHistory({
         t: Date.now(), method, path: localCtx.value.path || '/',
         query: { ...(localCtx.value.query || {}) },
@@ -649,11 +642,11 @@ async function onSend() {
         body: localCtx.value.body || '',
         status: resp.status, durationMs: elapsed,
         // 历史里只存一行摘要，不存 base64（11MB 会撑爆 localStorage）
-        respBody: `[${channel === 'image' ? '图片' : '附件'} ${ct} · ${blob.size}B]`,
+        respBody: `[${read.channel === 'image' ? '图片' : '附件'} ${ct} · ${read.blob.size}B]`,
       })
       return
     }
-    const text = read.kind === 'text' ? read.text : ''
+    const text = read.text
     sendResult.value = { ...base, body: prettyBody(text, fmt) }
     // 每次新发送都展开响应体（与日志/预览默认展开一致）
     bodyOpen.value = true
@@ -668,7 +661,7 @@ async function onSend() {
       durationMs: elapsed,
       respBody: text.slice(0, 4000),
     })
-  } catch (e: any) {
+  } catch (e: unknown) {
     blobSlot.clear()
     sendResult.value = {
       status: 0,
@@ -679,7 +672,9 @@ async function onSend() {
       body: '',
       format: 'text',
       channel: 'text',
-      error: String(e?.message || e),
+      // ⚠️ 不再 `String(e.message)` —— 那会把英文浏览器报错
+      // （"Failed to fetch"）摆到界面上，而跨源 302 是 URL 型资源的主场景。
+      error: tryFetchErrorText(e),
     }
   } finally {
     sending.value = false
