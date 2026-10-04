@@ -246,6 +246,38 @@ async def update_example(
     except ValueError as e:
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
+    # 64KB 内联闸门的**生效格式**判定（D1）。
+    #
+    # 为什么不放在 schema 层：`response_format` 不传时，本次生效的格式是**库里
+    # 那一行**，schema 层看不到它。只按「请求里显式带的那个」判，于是「只改
+    # body、沿用库里的 image 格式」—— 最常见的保存动作 —— 整条绕过闸门，
+    # 16MB body 入库、再被 example_versions 复制 50 份 ≈ 800MB。
+    #
+    # ⚠️ 必须在下面的 setattr **之前**算：算完就写再判，拒掉的请求已经把巨串
+    # 挂到 ORM 实例上了（这次事务会回滚，但下一次 flush/refresh 之间的语义就
+    # 不干净了）。也刻意放在 `ensure_initial_version` 之前 —— 被拒的保存不该
+    # 留下一条「修改前」版本记录。
+    #
+    # ⚠️ 三条绕过路径**不经这里**（如实记录，别把它当硬保证）：审计还原
+    # （`routers/audit.py::_restore_example` 的 setattr）、回收站还原
+    # （`services/recycle.py::restore_example_from_snapshot`）、
+    # 版本回滚（`services/example_versions.py::rollback_to_version`）都直接写
+    # ORM / 构造函数，不走 Pydantic 也不走本函数。它们能过是因为**历史快照里
+    # 本来就没有超大 body**（写入时就该被这道闸门挡住），不是这里给了保证。
+    # 兜底仍是运行时那道字节闸门 `parse_image_body`。同 `asset_refs` 派生列的
+    # 口径：一致性由写路径维护，不是无条件保证。
+    effective_format = (
+        body.response_format
+        if body.response_format is not None
+        else example.response_format
+    )
+    try:
+        body.check_inline_with_format(effective_format)
+    except ValueError as e:
+        # ⚠️ ValueError 必须在这里转成 AppError：直接冒出去会被全局兜底
+        # middleware 吞成 500「服务器内部错误」，用户看不到自己贴了张巨图。
+        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+
     # 写回字段（仅传入字段才覆盖）
     # 存量 example 兜底：没有版本历史时先记「修改前」为 v1，保证可回滚
     await ensure_initial_version(session, example, user_id=current_user.id)

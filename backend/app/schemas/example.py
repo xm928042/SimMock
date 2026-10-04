@@ -158,6 +158,32 @@ class ExampleUpdate(BaseModel):
             self.delay_max = None
         return self
 
+    def check_inline_with_format(self, effective_format: str | None) -> None:
+        """按**本次生效**的响应格式跑 64KB 内联闸门。**路由层入口**。
+
+        为什么需要这个入口（D1）：`response_format=None` 在更新语义里是
+        「本次不改格式」，而**生效的格式此时是库里那一行** —— schema 层看不到它。
+        所以 `_check_inline_image_size` 那条 validator 只能覆盖「本次显式带了
+        `response_format=image`」的路，「只改 body、沿用库里的 image 格式」
+        （最常见的保存动作）原本整条绕过闸门：16MB 的 body 直接入库，再被
+        `example_versions` 复制 50 份 ≈ 800MB，恰好打穿这道闸门自述的目的
+        （见 `asset_response` 模块 docstring）。
+
+        `effective_format` 的口径由路由算：`body.response_format` 非 None 就用它，
+        否则回落到 `example.response_format`。**必须**用「生效值」而不是
+        「请求里带的那个」—— 否则两条路各查一半、漏的那一半正是最常见的更新。
+
+        ⚠️ 查的**只有 body**：本次请求没带 `response_body` 时 `self.response_body`
+        是 `None`，闸门放行（`check_inline_text_len(None)` 不抛）。这是刻意的 ——
+        「只改名字」不该被一行**存量**巨 body 挡住。
+
+        ⚠️ 抛 `ValueError`，由路由转 `AppError(BAD_REQUEST)`（400）。**不要**
+        在这里抛 HTTP 异常：schema 层本仓库一律 422（见 `TestSaveTimeGate`
+        的类 docstring），混两个状态码会让客户端没法统一处理。
+        """
+        if effective_format == "image":
+            check_inline_text_len(self.response_body)
+
     @model_validator(mode="after")
     def _check_inline_image_size(self) -> "ExampleUpdate":
         """与创建侧同一条 64KB 快速拒（规则见 `ExampleBase._check_inline_image_size`）。
@@ -169,14 +195,16 @@ class ExampleUpdate(BaseModel):
         已发生过，`TestSaveTimeGate.test_update_without_delay_fields_still_checked`
         专门守它。
 
-        ⚠️ 本检查只能覆盖「本次请求显式带了 response_format=image」的情况。
-        `response_format=None` 在更新语义里是「不改格式」，schema 层看不到库里
-        存的到底是什么，所以「只改 body、沿用库里的 image 格式」这条路**过不了
-        保存时闸门**，只能靠运行时那道字节闸门兜住。这是分层取舍，不是漏洞：
-        要补齐得让路由把库里的 format 传进校验，那是任务 9 的范围。
+        本条只覆盖「本次**显式**带了 `response_format=image`」那一半。
+        `response_format=None`（本次不改格式）时生效的格式在库里，schema 层
+        无从得知 —— 那一半由路由调 `check_inline_with_format(生效格式)` 补齐，
+        两者共用同一个判定方法，所以不会分叉成两套口径。
+
+        委托而不是抄一遍 `if`：抄一遍就出现「两处各判一次、有人只改一处」的形态，
+        而这条 validator 存在的意义恰恰是「唯一公共路径上必查」。委托之后，
+        把判定改坏会同时打红本条与路由侧那几条。
         """
-        if self.response_format == "image":
-            check_inline_text_len(self.response_body)
+        self.check_inline_with_format(self.response_format)
         return self
 
 

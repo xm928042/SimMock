@@ -14,17 +14,27 @@ nosniff 下声明 mime 与真实字节不符 → 浏览器直接不渲染（而�
 脚本类 denylist、base64 非法），只断 raises 会让「判据比它要防的更窄」，
 变异测试直接失效。
 
-断言清单（`pytest --collect-only` 实测 **106** 条；改动时一起改，别让清单漂移 ——
-曾写过 67（实际 69）、98（实际 104），漂了三次，是本项目已登记过的教训）：
+断言清单（`pytest --collect-only` 实测 **124** 条；改动时一起改，别让清单漂移 ——
+曾写过 67（实际 69）、98（实际 104）、106（实际 106 + D1 新增 16）、106
+（实际 124，D1 共新增 18），漂了三次，是本项目已登记过的教训）：
 `TestParseImageBody` 14 · `TestInlineLimitBoundary` 8 · `TestRuntimeGate` 5 ·
 `TestBase64Tolerance` 5 · `TestSniffRejection` 5 · `TestDimensions` 6 ·
 `TestDeclaredMime` 3 · `TestImageResponseShape` 2 · `TestParseRedirectBody` 9 ·
 `TestSharedWithAssetRefs` 2 · **`TestNoDuplicatedRefParsing` 3** ·
 **`TestNonAsciiPayload` 3** · **`TestWhitespacePaddingBypass` 9** ·
 **`TestInlinePayloadLen` 3** · **`TestWhitespaceStripping` 7** ·
-**`TestDataUriParamTolerance` 7** · `TestSaveTimeGate` 15
+**`TestDataUriParamTolerance` 7** · `TestSaveTimeGate` 15 ·
+**`TestUpdateEffectiveFormatGate` 18**（D1：2026-10-04 新增）
 
-（粗体六类是复审轮新增。）
+（粗体七类是复审轮及 D1 轮新增。）
+
+⚠️ **D1 修复改了一条旧断言**（`TestSaveTimeGate.test_update_without_delay_fields_still_checked`
+的第一段 `200` → `400`）：那个 `200` **就是缺陷本身**，断言方向由「必须放行
+一个超限 body」翻成「必须拒掉它」，属收紧不属放宽。它原本的变异判据（检查不许
+被 `_check_delay_fields` 的提前 return 带走）在端点上已失效（路由层那道闸门
+会把同样的请求也拒成 400，两道都拒时分不清是谁拒的），已搬到
+`TestUpdateEffectiveFormatGate.test_schema_validator_survives_delay_early_return`
+直调 schema 守住。
 
 **变异测试**：首轮 31 → 复审轮 45 → 收尾轮 **48 条**
 （**KILLED 47 / 等价变异 1**：M12 —— 「空 body 被拒」是两层冗余，
@@ -1264,8 +1274,18 @@ class TestSaveTimeGate:
     async def test_update_without_delay_fields_still_checked(self, session):
         """⚠️ 不传 delay_strategy 时也必须查（`_check_delay_fields` 会提前 return）。
 
-        判据：把更新侧的检查挪进 `_check_delay_fields` 的 `st is None` 提前
-        return **之后**，本例会红（变成 200）。只测「传了 delay 的路径」抓不住它。
+        ⚠️ **2026-10-04（D1 修复）本用例第一段的期望从 200 改成 400**，且这不是
+        「放宽断言凑绿」：原来的 `200` 断言**就是缺陷本身** —— 它把「只改 body、
+        沿用库里的 image 格式」这条绕过闸门的路钉成了期望行为（实测 16MB body
+        入库 + 一条 16,003,345 字节的版本快照）。断言方向从「必须放行一个超限
+        body」翻成「必须拒掉它」，是收紧。
+
+        判据也随之搬家：原判据是「把更新侧的检查挪进 `_check_delay_fields` 的
+        `st is None` 提前 return 之后，本例会红（变成 200）」。**修复后这条判据
+        在端点上已经失效** —— 路由层那道闸门会把同样的请求也拒成 400，两道都
+        拒时端点**分不清是哪一道在查**，那条变异会 ESCAPE。判据已搬到
+        `TestUpdateEffectiveFormatGate.test_schema_validator_survives_delay_early_return`
+        （直接构造 `ExampleUpdate`，绕开路由层），那里它仍然是承重的。
         """
         ex_id = await _create_example(
             session, {"response_format": "image", "response_body": B64_PNG})
@@ -1275,8 +1295,9 @@ class TestSaveTimeGate:
                 headers=_bearer("alice"),
                 json={"response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
             )
-        # response_format 本次不传 → schema 层无从得知库里的格式，只能放行
-        assert r.status_code == 200, r.text
+        # response_format 本次不传 → 生效格式取自库里那一行（image）→ 拒
+        assert r.status_code == 400, r.text
+        assert r.json()["message"] == _SPEC_TOO_LARGE
 
         async with _client() as c:
             r2 = await c.put(
@@ -1285,6 +1306,7 @@ class TestSaveTimeGate:
                 json={"response_format": "image",
                       "response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
             )
+        # 本次显式带 image → schema 层那条 validator 独立守着，仍是 422
         assert r2.status_code == 422, r2.text
         assert INLINE_TOO_LARGE_MSG in r2.text
 
@@ -1387,3 +1409,549 @@ class TestSaveTimeGate:
                 json={"response_format": "binary", "response_body": "x"},
             )
         assert r.status_code == 422, r.text
+
+
+# ---------------------------------------------------------------------------
+# D1（2026-10-04）：`PUT` 不带 `response_format` 时按**生效格式**判闸门
+# ---------------------------------------------------------------------------
+
+class TestUpdateEffectiveFormatGate:
+    """`PUT /examples/{id}` 的 64KB 闸门按**本次生效的格式**判，而不是只看
+    请求里显式带的那一个。
+
+    ## 缺陷本体（D1，已实测复现）
+
+    `response_format=None` 在更新语义里是「本次不改格式」，**生效格式在库里**，
+    而 schema 层看不到库。于是 `ExampleUpdate._check_inline_image_size` 那条
+    validator 判 `self.response_format == "image"` 时，「只改 body、沿用库里的
+    image 格式」这条路**整条绕过闸门**：
+
+    ```
+    PUT /api/v1/examples/289  {"response_body": "A"×16_000_000}   # 不带 format
+    → 200；库里一条 16MB 的 example 行 + 一条 16,003,345 字节的版本快照
+    ```
+
+    50 个版本 ≈ 800MB —— 而这道闸门**自述的用途**就是「防 example_versions 把
+    巨串复制 50 份撑爆历史版本表」。闸门被绕过恰好打穿它自己的目的：
+    **判据比它要防的东西更窄**。这不是「运行时有兜底所以没关系」——兜底是
+    另一层（按解码后字节数），不负责在**保存时**挡住撑爆版本表的大 body。
+
+    ## 本类的判据设计（哪些能杀掉哪些变异）
+
+    实测结果见 `d1-report.md` 的变异对照表（13 个变异，其中 M11/M12 是闸门阈值
+    的既有代码）。下表是**预期**，与实测一致：
+
+    | 变异 | 被谁杀掉 |
+    |---|---|
+    | 闸门整段删掉 / 不再调 `check_inline_with_format`（M1/M2） | T1、T10、T11 等 7 条 |
+    | 用 `example.response_format`（**忽略**请求里显式带的）（M3） | T7、T8 |
+    | 判据写成「任何格式都查」（收紧到误伤正常更新）（M4） | T4、T5、T13 等 5 条 |
+    | 不 catch `ValueError`（→ 500）（M5） | T1、T2 等 7 条 |
+    | 把检查搬到 setattr **之后**（M6） | T15（**仅此一条**，理由见那条的 docstring） |
+    | 把检查挪到 `ensure_initial_version` 之后（M8） | T17（源码顺序；实测**逃逸过**） |
+    | 挪到 404 / 鉴权之前（M7） | T14（404）、T-new（403） |
+    | 把 validator 塞进 `_check_delay_fields` 的提前 return 之后（M9） | T12 |
+    | 阈值比较写成 `>=`（差一个字符）（M11/M12） | T10、T11 |
+    | 改用 `exclude_unset` 语义而非「非 None 才覆盖」（M13） | T17 |
+
+    ## 状态码：为什么这里 400 而不是 422
+
+    两条入口，两个状态码，是**故意**的：
+
+    - **本次显式带 `response_format=image`** → schema 层 validator 抛 → **422**
+      （本仓库 schema 层一律 422，见 `TestSaveTimeGate` 类 docstring）
+    - **本次不带 format、生效格式取自库里** → 只能在路由层判 → `AppError(
+      BAD_REQUEST)` → **400**
+
+    ⚠️ 这与规格 §6「保存时用 422 而非 400」**不一致**，已作为遗留项记进
+    `d1-report.md`：规格给 422 的理由是「凑 400 要把检查复制到 5 条写入路径」，
+    而本路径**不复制**（格式只从库里那一行解析一次），所以 400 在这里是站得住的；
+    但同一个概念错误现在有两个状态码，前端需同时处理。要不要统一由规格裁定。
+
+    两段状态码都被显式钉住，免得有人把任一条「统一」掉时以为无行为变化。
+    """
+
+    # ---- D1 本体：只改 body、库里是 image ----
+
+    async def test_body_only_update_on_image_example_rejected(self, session):
+        """⚠️ 本类的核心用例，就是 D1 现在漏的那一条。
+
+        判据用**规格 §9 的独立字面量** `_SPEC_TOO_LARGE`（不从
+        `asset_response` import 常量 —— 改了常量两侧一起变，是恒真断言）。
+        """
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
+            )
+        assert r.status_code == 400, r.text
+        assert r.json()["message"] == _SPEC_TOO_LARGE
+
+    async def test_rejection_is_controlled_400_not_500(self, session):
+        """⚠️ 失败必须是**受控**的 400，不能 500。
+
+        判据里有三个独立哨兵：错误码字符串（字面量，不 import `ErrorCode`，
+        否则「把 BAD_REQUEST 换成别的码」两侧一起变）、规格文案、以及全局兜底
+        middleware 的 500 文案「服务器内部错误」——`check_inline_text_len` 抛的
+        是 `ValueError`，不接住就直接冒到那里去了，用户看到的是「服务器内部错误」
+        而不是「你贴的图太大了」。
+        """
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": "A" * (INLINE_MAX_BYTES * 2)},
+            )
+        assert r.status_code == 400, r.text
+        assert r.json()["error"] == "bad_request"
+        assert r.json()["message"] == _SPEC_TOO_LARGE
+        assert "服务器内部错误" not in r.text
+
+    async def test_rejected_update_leaves_db_and_versions_untouched(self, session):
+        """被拒的保存不许把巨 body 写进库、不许留下版本记录。
+
+        判据是**可观测事实**（库里那一行 + 版本表行数），不是源码形状。
+
+        版本数判据：创建时记 v1（source=create）→ 正常保存应变 2 →
+        **被拒必须还是 1**。
+
+        ⚠️ **本条不要当成「校验在 setattr 之前」的守卫** —— 那一半是黑盒测不出来的
+        （事务回滚会把痕迹抹掉，详见
+        `test_gate_is_called_before_setattr_and_version_snapshot`
+        里 M6/M8 的实测）。本条真正守的是「超限 body 不会被**提交**进库」，
+        这件事无论闸门放在哪都得成立。
+        """
+        from sqlalchemy import func as sa_func
+        from sqlalchemy import select
+
+        from app.models.example import ApiExample
+        from app.models.example_version import ExampleVersion
+
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+
+        async def _versions() -> int:
+            return (
+                await session.execute(
+                    select(sa_func.count(ExampleVersion.id)).where(
+                        ExampleVersion.example_id == ex_id)
+                )
+            ).scalar_one()
+
+        assert await _versions() == 1, "前置：创建只应记 v1"
+
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
+            )
+        assert r.status_code == 400, r.text
+
+        ex = await session.get(ApiExample, ex_id)
+        await session.refresh(ex)
+        assert ex.response_body == B64_PNG, "被拒的请求不许把巨 body 写进去"
+        assert ex.response_format == "image"
+        assert await _versions() == 1, "被拒的保存不许留下版本记录"
+
+    # ---- 反向：闸门不许收紧到误伤正常更新 ----
+
+    async def test_body_only_update_on_json_example_allowed(self, session):
+        """库里是 json → 只改 body 放行（json 本来就没有长度上限）。
+
+        同时断言**body 真的写进去了**：只断 200 的话，「200 但什么都没保存」
+        也会绿，那种绿灯守不住任何东西。
+        """
+        big = '{"a":"' + "x" * 90000 + '"}'
+        ex_id = await _create_example(
+            session, {"response_format": "json", "response_body": '{"a":1}'})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": big},
+            )
+        assert r.status_code == 200, r.text
+        assert r.json()["response_body"] == big
+        assert r.json()["response_format"] == "json"
+
+    async def test_body_only_update_on_asset_example_allowed(self, session):
+        """库里是 asset → 只改 body 放行（image 闸门不许外溢到 asset）。
+
+        body 形态是「合法引用 + 巨量首尾空白」：`_strip_body` 剥完只剩
+        `asset:1`（载荷 7 字符），而整串远超绝对上限 —— 所以**只要闸门误触发
+        一定是 400**，判据不会因「body 其实不大」而恒绿。
+
+        ⚠️ 这里**故意不用** `asset:` + 一长串数字的形态：实测那条会踩到
+        `asset_refs.extract_asset_refs` 里 `int(m.group(1))` 的 Python 3.11+
+        4300 位整数转换上限，`ValueError` 从 ORM 属性 `set` 监听器里冒出去变成
+        500 —— 那是**另一个**缺陷（与本次 D1 无关、与 response_format 无关，
+        任何写入路径都踩得到），已记进 d1-report 疑虑一节，不在本次三文件
+        改动范围内。别把这里的 fixture 顺手「简化」成那个形态。
+        """
+        big = " " * 200000 + "asset:1"
+        assert len(big) > INLINE_MAX_BODY_CHARS  # 前置：真的超限
+        ex_id = await _create_example(
+            session, {"response_format": "asset", "response_body": "asset:3"})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": big},
+            )
+        assert r.status_code == 200, r.text
+        assert r.json()["response_body"] == big
+        assert r.json()["response_format"] == "asset"
+
+    async def test_explicit_json_format_allows_oversized_body(self, session):
+        """显式带 `response_format=json` + 超大 body → 放行。
+
+        守住旧路上「本次显式带格式」的那一半：`check_inline_text_len` 的
+        docstring 明写「只管 image 格式」，json 没有长度上限（这是全仓既有行为，
+        `test_create_non_image_format_allows_large_body` 把创建侧钉着）。
+        """
+        big = '{"a":"' + "x" * 90000 + '"}'
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_format": "json", "response_body": big},
+            )
+        assert r.status_code == 200, r.text
+        assert r.json()["response_body"] == big
+
+    async def test_switch_image_to_json_allows_oversized_body(self, session):
+        """⚠️ **生效值**优先于库里那一行：image → json 换格式时放行。
+
+        这条杀「永远用 `example.response_format`」那个变异。只测「库里是 image
+        就该拒」的话，那个变异与正确实现在该用例上结论相同 —— 恒绿。
+        """
+        big = '{"a":"' + "x" * 90000 + '"}'
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_format": "json", "response_body": big},
+            )
+        assert r.status_code == 200, r.text
+        assert r.json()["response_format"] == "json"
+        assert r.json()["response_body"] == big
+
+    async def test_rename_only_update_on_image_example_allowed(self, session):
+        """只改名字（**不带 body**）不许被闸门挡住。
+
+        生效格式仍是 image，但本次没带 `response_body` → 闸门判的是
+        `check_inline_text_len(None)`，放行。这是刻意的：闸门查的是**本次要
+        写入的** body，不是库里那一行的存量 body。让它去查存量，就会出现
+        「一行闸门拦不住写入的脏数据、却挡住了后续所有改名」这种倒挂。
+        """
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"name": "改名后的响应"},
+            )
+        assert r.status_code == 200, r.text
+        assert r.json()["name"] == "改名后的响应"
+        assert r.json()["response_body"] == B64_PNG
+
+    # ---- 显式带格式的那条老路：schema 层 validator 独立守着 ----
+
+    async def test_explicit_image_format_still_rejected_at_schema_layer(self, session):
+        """本次显式带 image → **422**（schema 层），不是 400。
+
+        这条守的是**被保留**的那条 `_check_inline_image_size`。两段状态码都被
+        钉住：有人把路由侧闸门挪进 schema、或反过来统一状态码时，会在这里露出来。
+        """
+        ex_id = await _create_example(
+            session, {"response_format": "json", "response_body": '{"a":1}'})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_format": "image",
+                      "response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
+            )
+        assert r.status_code == 422, r.text
+        assert _SPEC_TOO_LARGE in r.text
+
+    async def test_switch_json_to_image_with_oversized_body_rejected(self, session):
+        """json → image 换格式 + 超限 body → 拒（换上去的那个格式也要查）。"""
+        ex_id = await _create_example(
+            session, {"response_format": "json", "response_body": '{"a":1}'})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_format": "image",
+                      "response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
+            )
+        assert r.status_code == 422, r.text
+        assert _SPEC_TOO_LARGE in r.text
+
+    def test_schema_validator_survives_delay_early_return(self):
+        """⚠️ schema 层那条 validator 不许被 `_check_delay_fields` 的提前 return 带走。
+
+        **直调 schema、绕开路由层**是这条存在的全部理由：修复后路由层也查，
+        两道都拒时端点观测**分不清是哪一道在查**，那个变异会 ESCAPE。
+
+        判据：构造一个**不带任何 delay 字段**的 `ExampleUpdate`
+        （`delay_strategy is None` → `_check_delay_fields` 立刻 return），
+        它**仍必须**抛。把检查挪到那个 return 之后，本条立刻红。
+        """
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as e:
+            ExampleUpdate(
+                response_format="image",
+                response_body=_b64(_png_of_size(INLINE_MAX_BYTES * 2)),
+            )
+        assert _SPEC_TOO_LARGE in str(e.value)
+
+    # ---- 边界：判据必须是「恰好等于放行、+1 拒」 ----
+
+    async def test_payload_cap_boundary_through_update(self, session):
+        """载荷长度上限的夹逼，且必须**逐字符**对齐。
+
+        载荷用 `"A" * INLINE_MAX_TEXT_CHARS` **独立构造**，不经 base64 长度
+        公式 —— 那样夹逼的判据会变成「常量 vs 常量算出来的同一个数」。
+        长度用 `inline_payload_len`（**纯查询、绝不抛**的那一套，与闸门分开）
+        核对，保证送进端点的确实是边界值而不是碰巧短一点的字符串。
+
+        杀 `>` 写成 `>=`：那样「恰好等于」会变成拒，本条前半段就红。
+        """
+        at_cap = "A" * INLINE_MAX_TEXT_CHARS
+        # 前置：确认载荷真的顶在阈值上（否则「放行」恒真）
+        assert inline_payload_len(at_cap) == INLINE_MAX_TEXT_CHARS
+        # 整串也要在绝对上限之内，否则测到的是另一道闸门（下面那条单独测）
+        assert len(at_cap) <= INLINE_MAX_BODY_CHARS
+
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": at_cap},
+            )
+        assert r.status_code == 200, r.text
+
+        over = "A" * (INLINE_MAX_TEXT_CHARS + 1)
+        assert inline_payload_len(over) == INLINE_MAX_TEXT_CHARS + 1
+        async with _client() as c:
+            r2 = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": over},
+            )
+        assert r2.status_code == 400, r2.text
+        assert r2.json()["message"] == _SPEC_TOO_LARGE
+
+    async def test_whole_string_cap_boundary_through_update(self, session):
+        """整串绝对上限的夹逼，形态就是**空白填充绕过**本身。
+
+        前导空白让载荷合法（剥空白后正好 `INLINE_MAX_TEXT_CHARS`）而整串顶到
+        `INLINE_MAX_BODY_CHARS`。这正是 `asset_response` 模块 docstring 里那个
+        「15MB 空白 + 41 字节图 → 两道闸门同时放行 → 复制 50 份 = 750MB」的
+        绕过口，在**路由层的生效格式**这一路上再走一遍。
+
+        「恰好等于」必须放行：这是「不误拒合法内容」，与前一行的「必须拒」是
+        同一条断言的两面，只测其一会漏掉「把阈值收紧 1 字符」这种改坏方式。
+        """
+        pad = INLINE_MAX_BODY_CHARS - len(payload_of_max)
+        at_cap = " " * pad + payload_of_max
+        assert len(at_cap) == INLINE_MAX_BODY_CHARS
+        assert inline_payload_len(at_cap) == INLINE_MAX_TEXT_CHARS
+
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": at_cap},
+            )
+        assert r.status_code == 200, r.text
+
+        over = " " + at_cap
+        assert len(over) == INLINE_MAX_BODY_CHARS + 1
+        async with _client() as c:
+            r2 = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_body": over},
+            )
+        assert r2.status_code == 400, r2.text
+        assert r2.json()["message"] == _SPEC_TOO_LARGE
+
+    # ---- 入口语义与顺序 ----
+
+    def test_entry_point_judges_by_effective_format_not_request_format(self):
+        """`check_inline_with_format` 的判定只看**传进来的生效格式**。
+
+        这是「两个入口共用一个判定」的守卫：改成「自己也去看 `self.response_format`」
+        的话，路由侧那一路（请求不带 format、生效格式在库里）会**静默放行**，
+        而 D1 正是从这个洞里漏出去的。
+        """
+        u = ExampleUpdate(response_body=_b64(_png_of_size(INLINE_MAX_BYTES * 2)))
+        assert u.response_format is None
+        with pytest.raises(ValueError) as e:
+            u.check_inline_with_format("image")
+        assert str(e.value) == _SPEC_TOO_LARGE
+        # 非 image 的生效格式一律放行（json/xml/html/text/asset/None）
+        for fmt in ("json", "xml", "html", "text", "asset", None):
+            u.check_inline_with_format(fmt)
+
+    async def test_unknown_example_still_404_before_gate(self, session):
+        """⚠️ 闸门不许被提到 404 / 鉴权之前。
+
+        顺序错了的话，一个对**不存在**的 example 的 PUT 只要带超限 body 就会
+        拿到 400 而不是 404 —— 那是把「资源不存在」和「你贴的图太大」混成一条
+        信息，也是个信息泄露面。
+        """
+        await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                "/api/v1/examples/99999999",
+                headers=_bearer("alice"),
+                json={"response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
+            )
+        assert r.status_code == 404, r.text
+
+    async def test_forbidden_user_gets_403_not_400(self, session):
+        """⚠️ 闸门不许抢在**成员校验**前面。
+
+        复审实测（变异 M7 首版）：把闸门整块挪到 `_get_example_or_404` 之后、
+        `assert_member_strict` 之前，**31 条用例全绿** —— 当时没有任何一条
+        覆盖「越权 + 超限 body」这个组合。那样非成员拿到的是 400「你贴的图太大」
+        而不是 403：既泄露了资源存在性，也把两种完全不同的处置混成一条。
+
+        这条是**独立**于 `test_unknown_example_still_404_before_gate` 的：
+        一个守「资源不存在」，一个守「不是你」。
+
+        ⚠️ 别在这里自己调 `_seed_api` —— `_create_example` 内部已经调过一次，
+        再调一次会插第二个 `alice` 撞唯一键（实测 IntegrityError）。
+        """
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        from app.models.user import User
+        from app.security import hash_password
+
+        # bob 不在 demo 项目里 -> 严格写操作守卫会 403
+        session.add(User(username="bob", password_hash=hash_password("p")))
+        await session.commit()
+
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("bob"),
+                json={"response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
+            )
+        assert r.status_code == 403, f"实际 {r.status_code}：{r.text}"
+        assert r.json()["error"] == "forbidden"
+
+    def test_gate_is_called_before_setattr_and_version_snapshot(self):
+        """⚠️ 「校验发生在写库之前」这条约束，黑盒层**测不出来**，
+        所以这里用源码顺序钉（项目已有同形先例：`TestSyncBypassTripwires`）。
+
+        ## 为什么必须承认黑盒不可观测（实测，不是推理）
+
+        被拒的请求抛 `AppError` → FastAPI handler 返回 400 →
+        `get_session` 的 `async with` 关闭 session 时**回滚**未提交事务。
+        于是「先写后判」在库里留下的全部痕迹（巨 body、被 set 过的
+        `response_format` 列、多出来的版本记录）**都被回滚抹掉**，响应也仍是
+        400 —— 黑盒上与正确实现**完全一致**。
+
+        变异实测（首轮，跑的是**旧**的 122 条）：
+
+        - **M8**（闸门挪到 `ensure_initial_version` 之后）：**杀 0 条**，全绿。
+        - **M6**（闸门挪到 `setattr` 之后）：只杀 1 条，且是靠它顺带弄坏了
+          显式 null 那条路，**与本不变量无关**。
+
+        两条都是「变异全绿」。M8 之所以一条都不杀，正是因为库里那两条
+        可观测断言（body 未变 / 版本数仍为 1）都被回滚掩盖了 —— 这就是本条
+        存在的理由。
+
+        ## 判据
+
+        用 `ast` 读 `update_example` 的函数体，比对三个**可定位节点**的行号：
+        `body.check_inline_with_format(...)` 调用 vs
+        写回循环里的 `setattr` 调用、`ensure_initial_version` 调用。
+        两个下界都要：闸门晚于 `ensure_initial_version` 就是 M8（实测逃逸）。
+        判据不依赖源码文本排版，也不依赖「注释里写了什么」。
+        """
+        import ast
+        import inspect
+
+        from app.routers import examples as mod
+
+        tree = ast.parse(inspect.getsource(mod.update_example))
+
+        def _lines_where(pred) -> list[int]:
+            return sorted(
+                n.lineno for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and pred(n)
+            )
+
+        gate = _lines_where(
+            lambda n: isinstance(n.func, ast.Attribute)
+            and n.func.attr == "check_inline_with_format"
+        )
+        writes = _lines_where(lambda n: isinstance(n.func, ast.Name) and n.func.id == "setattr")
+        ensure_ver = _lines_where(
+            # `from ... import ensure_initial_version` 之后调用点是 **Name**，
+            # 不是 Attribute —— 判据写错会让本条恒红（实测踩过：
+            # 上面那条 assert "判据本身失效了" 就是它兜住的）。
+            lambda n: isinstance(n.func, ast.Name)
+            and n.func.id == "ensure_initial_version"
+        )
+        assert len(gate) == 1, (
+            f"update_example 里应恰好调一次 check_inline_with_format，实际 {gate}"
+        )
+        assert writes, "update_example 里没找到 setattr —— 判据本身失效了"
+        assert ensure_ver, "update_example 里没找到 ensure_initial_version —— 判据本身失效了"
+        assert max(gate) < min(writes), (
+            f"闸门行 {gate} 必须早于 setattr 行 {writes}；"
+            "「先写后判」在黑盒上测不出来（事务回滚会抹掉痕迹），只能在这里钉"
+        )
+        assert max(gate) < min(ensure_ver), (
+            f"闸门行 {gate} 必须早于 ensure_initial_version 行 {ensure_ver}；"
+            "否则被拒的保存会先留下一条「修改前」版本记录（变异 M8 实测逃逸过）"
+        )
+
+    async def test_explicit_null_format_falls_back_to_stored_format(self, session):
+        """显式 `{"response_format": null}` 与「不传」同义，回落到库里那一行。
+
+        如实记录一处**刻意的不对称**（不是 bug，但也不该被当成没看见）：
+
+        - 闸门按**回落**后的口径判（生效格式 = image）→ 拒
+        - 而下面的 `setattr` 循环用 `exclude_unset=True`，**显式 null 是被 set
+          的** → 库里那一行的格式会真的被清成 `None`
+
+        所以这一次请求里，闸门判的格式与最终落库的格式不同，且闸门**更严**。
+        本用例把这个选择钉成可见的：口径统一成「非 None 才覆盖」，还是保持
+        「显式 null 也回落」，是有取舍的，改这里时应当是有意为之。
+        """
+        ex_id = await _create_example(
+            session, {"response_format": "image", "response_body": B64_PNG})
+        async with _client() as c:
+            r = await c.put(
+                f"/api/v1/examples/{ex_id}",
+                headers=_bearer("alice"),
+                json={"response_format": None,
+                      "response_body": _b64(_png_of_size(INLINE_MAX_BYTES * 2))},
+            )
+        assert r.status_code == 400, r.text
+        assert r.json()["message"] == _SPEC_TOO_LARGE
