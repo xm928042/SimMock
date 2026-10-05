@@ -836,6 +836,13 @@ async def example_image(
                                 Asset.project_id == project.id)
         )).scalar_one_or_none()
         # 跨项目与「不存在」返回**同一句**，不区分（与 mock.py 逐字一致）
+        #
+        # ⚠️ `ref.asset_id` 插进文案是有界的：上面那行 `parse_redirect_body`
+        # 走 `parse_asset_ref`，它的正则把数字串限死在 19 位
+        # （`asset_refs._STRICT_RE` 旁有为什么是 19 的推导）。限长之前，
+        # 超长串在 `int()` 处抛的 `ValueError` 与「不是引用」的 ValueError
+        # 同型，会被上面那个 `except ValueError` 接住、把 CPython 原文回显
+        # 给用户。限长之后 `ref.asset_id` 至多 19 位。
         if asset is None:
             raise AppError(
                 ErrorCode.NOT_FOUND,

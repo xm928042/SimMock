@@ -23,6 +23,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.security import hash_password
 from app.services.asset_refs import (
+    ASSET_REF_ERROR_MSG,
     extract_asset_refs,
     find_unreconciled_examples,
     ref_counts,
@@ -547,13 +548,26 @@ def test_extract_overcounts_on_ambiguous_suffix(body, expect):
     assert extract_asset_refs(body) == expect
 
 
-def test_extract_max_int_does_not_overflow():
-    """超 int64 的数字串不该抛异常（Python int 任意精度；转 JSON 时也不会）。
+def test_beyond_bigint_is_not_a_reference():
+    """超过 BIGINT 的数字串**不是引用**，且**不抛**（不溢出、不 500）。
 
-    真要是 MySQL BIGINT 溢出，那会在插入时报，与本函数无关。
+    ⚠️ **本用例的期望值在 2026-10-05 翻转过**：原名 `test_extract_max_int_does_not_overflow`、
+    原断言是 `extract_asset_refs("asset:" + "9"*30) == [int("9"*30)]` ——
+    它把「无界 `int()`」这个**缺陷本身**钉成了期望行为。留着它的话，下面
+    `TestOverlongDigitRuns` 那整组端到端防线都会被它拖红（两处期望直接矛盾）。
+
+    原断言的**意图**（「超 int64 不该炸」）本身是对的，只是达成方式错了：
+    正确形态是**在正则里限长**，于是 30 位串根本不进 `int()`，于是既不溢出
+    也不抛 —— 「不是引用」与「不抛」由同一条判据同时得到。
+
+    判据来源：`2**63-1` 是 MySQL BIGINT 的十进制上限（19 位），30 位越界。
     """
-    huge = "asset:" + "9" * 30
-    assert extract_asset_refs(huge) == [int("9" * 30)]
+    assert len(str(2**63 - 1)) == 19          # 判据的独立来源
+    # 越界 → 不是引用（不是「抛出来」也不是「截断成一个别的 id」）
+    assert extract_asset_refs("asset:" + "9" * 30) == []
+    assert extract_asset_refs("asset:" + "9" * 30 + " asset:12") == [12]
+    # 区间内最后一个仍然算引用（证明这不是「一律拒绝超长 body」）
+    assert extract_asset_refs("asset:" + "9" * 19) == [int("9" * 19)]
 
 
 def test_extract_newline_and_crlf_forms():
@@ -950,3 +964,234 @@ async def test_migration_upgrade_calls_backfill():
         f"backfill 在第 {backfill_at} 行、add_column 在第 {add_at} 行 —— "
         f"顺序反了：列还没建就回填必然报错"
     )
+
+
+# ---------------------------------------------------------------------------
+# 11. 超长数字串 → 未捕获 ValueError → 500（真实缺陷的端到端防线）
+# ---------------------------------------------------------------------------
+
+# 造一个 5KB 的 `asset:<数字>` body。**5000 是刻意选的**：它跨过 CPython
+# 3.11+ 的 4300 位 `int()` 上限（`sys.set_int_max_str_digits` 控制，
+# CVV-2020 缓解项），所以它是「最小可复现体积」的代表值。判据来自
+# `sys.get_int_max_str_digits()` 而不是从被测模块 import 什么常量 ——
+# 那正是本项目登记过 11 次的恒真断言形态。
+_5000 = "asset:" + "9" * 5000
+
+
+async def _make_asset_example(c, api_id: int, name: str, body: str) -> int:
+    """建一条**格式是 asset** 的模板。
+
+    ⚠️ 不能直接用从 `test_asset_refs.py` import 进来的 `_make_example` ——
+    那个 helper 把 `response_format` 写死成 `"json"`（它服务的是删除保护那组
+    用例，格式对它们无所谓）。拿它建 asset 模板的话，`assets.py` / `mock.py`
+    里那个 `if fmt == "asset"` 分支**根本进不去**，于是下面两条出货路径的
+    用例会拿到一段普通文本然后照样绿 —— 断言看着在测「asset 出货」，实际
+    测的是 json 出货。这正是「探针挑了必然安全的路径」的形态。
+
+    `is_default=True`：mock 引擎只发**默认**模板，不设的话匹配到了 API 也
+    取不到这条 body（第一版漏了它，表现为 mock 端点返回 404/非预期码）。
+    """
+    r = await c.post(
+        f"/api/v1/apis/{api_id}/examples",
+        headers=_bearer("alice"),
+        json={"name": name, "response_format": "asset",
+              "response_body": body, "is_default": True},
+    )
+    assert r.status_code == 201, f"建 asset 模板失败：{r.text}"
+    return r.json()["id"]
+
+
+def test_repro_shape_really_trips_cpython_digit_limit():
+    """**前提自检**：5000 位确实能撞上 CPython 的上限。
+
+    没有这条，下面那条端到端用例就有一个廉价的假绿方式：哪天 CPython 提高了
+    上限（或项目在入口调了 `sys.set_int_max_str_digits`），缺陷不再复现，
+    而「不是 500」那条断言**照样绿** —— 变成一条什么也没验的用例。
+    这条让「缺陷仍可复现」本身变成被断言的事实。
+    """
+    import sys
+
+    limit = sys.get_int_max_str_digits()
+    assert limit != 0, "CPython 的位数上限被关掉了，本组用例的前提不成立"
+    assert len("9" * 5000) > limit
+    with pytest.raises(ValueError):
+        int("9" * 5000)
+
+
+async def _api_mockable(session, p: Project, path: str) -> Api:
+    """建一条**能被 mock 引擎命中**的 API。
+
+    ⚠️ 不能直接用 `test_asset_refs.py` 的 `_api`：那条不设 `directory_id`
+    （默认 NULL），而 mock 的匹配查询按 `(project_id, directory_id, method,
+    path)` 走 —— 建出来的行**匹配不上**，请求打过来就是 404。第一版就踩了
+    这个：断言挂在 404 上，而 404 与「asset 出货对不对」毫无关系 ——
+    一条恒绿的假绿（它甚至没走到被测分支）。
+
+    `name` 也要给：日志/错误文案里用它。
+    """
+    a = Api(project_id=p.id, directory_id=0, method="GET", path=path,
+            match_type="exact", name=path.strip("/"))
+    session.add(a)
+    await session.commit()
+    await session.refresh(a)
+    return a
+
+
+class TestOverlongDigitRuns:
+    """`asset:` + 超过 19 位的数字串。
+
+    缺陷：`extract_asset_refs` 对匹配到的数字串做无界 `int()`，而 Python
+    3.11+ 对十进制串转整型有 4300 位上限 → `ValueError` 从 **ORM 事件
+    监听器**里抛出（`models/example.py` 末尾注册的 `set` 事件），**不在
+    任何 try/except 里** → 全局兜底 → **HTTP 500**。
+    「任何项目成员用一个 5KB 的 body 就能稳定触发服务器错误」。
+
+    修法：`_REF_RE` / `_STRICT_RE` 两条正则都把数字串限死在 19 位
+    （MySQL BIGINT 的十进制上限，`2**63-1`）。19 位以上不是合法引用 ——
+    库里不可能有那个 id，判「不是引用」是正确语义而非漏报。
+    """
+
+    async def test_post_overlong_body_is_not_500(self, session):
+        """端到端：POST 那个 5000 位 body → **绝不是 500**。
+
+        ⚠️ 断言写 `!= 500` 而不是 `== 201`：本组的职责是「不许 500」，
+        而最终码由保存路径的分层决定（此处 `asset` 格式不进 64KB 内联闸门，
+        实测 201）。把它钉成 201 会在别人合法地调整保存路径时变成假红 ——
+        那正是「宣称宽于职责」的另一种形态。**但 500 必须显式排除**，
+        否则 `500 != 500` 之外的口子（比如 200/204 也算通过）就漏了。
+        """
+        _, p = await _proj(session, "ovl")
+        a = await _api(session, p, "/ovl")
+        async with _client() as c:
+            r = await c.post(f"/api/v1/apis/{a.id}/examples",
+                             headers=_bearer("alice"),
+                             json={"name": "超长", "response_format": "asset",
+                                   "response_body": _5000})
+        assert r.status_code != 500, (
+            f"超长数字串把保存路径打成 500 了：{r.text[:300]}"
+        )
+        assert r.status_code in (200, 201, 400, 422), r.status_code
+        # 响应体里不得出现 CPython 内部措辞
+        assert "Exceeds the limit" not in r.text
+        assert "set_int_max_str_digits" not in r.text
+
+    async def test_overlong_body_does_not_break_delete_protection(self, session):
+        """超长 body 的行**照样能落库、且派生列是 NULL**（不是半写状态）。
+
+        这条守的是「修好之后没有引入新的不一致」：如果监听器被改成吞掉异常
+        （`try/except` 一包了事），派生列会留成脏值或旧值，而自检工具会把
+        这行报成不一致 —— 用户看到一条自相矛盾的自检报告。
+        """
+        _, p = await _proj(session, "ovl2")
+        a = await _api(session, p, "/ovl2")
+        session.add(ApiExample(api_id=a.id, name="超长", response_body=_5000))
+        await session.commit()
+        ex = (await session.execute(
+            select(ApiExample).where(ApiExample.name == "超长"))).scalar_one()
+        assert ex.asset_refs is None, ex.asset_refs
+        # 自检不得把它报成不一致（body 里有 `asset:` 但判定是「无引用」，
+        # SQL 粗筛会命中 `LIKE '%asset:%'`，Python 精确判必须把它排除掉）
+        assert await find_unreconciled_examples(session, p.id) == []
+
+    async def test_no_error_text_ever_contains_an_overlong_digit_run(self, session):
+        r"""**超长数字串不得出现在任何错误文案里**（题面点名要的那条断言）。
+
+        走两条真的会把它插进文案的路：
+        1. `.../examples/{id}/image` 预览端点（`assets.py`）——
+           `f"引用的资源 #{ref.asset_id} 不存在或已被删除"`
+        2. mock 运行时（`mock.py`）—— 同一句文案
+        两条的 `asset_id` 都来自 `parse_asset_ref`。限长之前，它们那条路上的
+        超长串会先在 `int()` 抛 `ValueError`（CPython 原文），被各自的
+        `except ValueError` 接住当成用户文案回显 —— 所以这条断言的不只是
+        「没有 5000 位」，还包括「没有 CPython 的内部措辞」。
+
+        判据用 `re.search(r"\d{40}")` 而不是「等于某个具体串」：40 位这个阈值
+        远高于任何合法文案里的数字（资源 id ≤19 位、统计数 ≤3 位），
+        又远低于 5000 位，两头都留了余量。
+        """
+        _, p = await _proj(session, "ovl3")
+        a = await _api_mockable(session, p, "/ovl3")
+        async with _client() as c:
+            await _create_asset(c, p.id, "ovl3")
+            eid = await _make_asset_example(c, a.id, "超长", _5000)
+            # ⚠️ 端点是 `.../examples/{id}/image`（**不是** `.../assets/{id}/raw`
+            # —— 后者是资源本身的字节出口，那条路上 `asset_id` 根本不存在）。
+            # 我第一版写成了 `/raw`，拿到的是 FastAPI 路由未匹配的
+            # `{"detail":"Not Found"}`（**不是**本 handler 的「响应不存在」）——
+            # 断言挂在 404 上却与被测行为无关，又一次恒绿的假绿。
+            raw = await c.get(f"/api/v1/projects/{p.id}/examples/{eid}/image",
+                              headers=_bearer("alice"))
+            mock = await c.get(f"/mock/{p.code}/ovl3")
+
+        import re as _re
+
+        long_digits = _re.compile(r"\d{40}")
+        for label, resp in (("/raw", raw), ("mock", mock)):
+            body = resp.text
+            assert not long_digits.search(body), (
+                f"{label} 的响应里出现了超长数字串：{body[:300]}"
+            )
+            for needle in ("Exceeds the limit", "set_int_max_str_digits"):
+                assert needle not in body, f"{label} 泄露了 CPython 内部措辞：{needle}"
+        # /raw 那条必须是受控错误（有 code、不是裸 500）
+        assert raw.status_code == 400, raw.text
+        assert raw.json()["message"] == ASSET_REF_ERROR_MSG
+        # mock 运行时那条按渲染失败处理（规格 §6：对外 500 已脱敏，细节只进日志）
+        assert mock.status_code == 500, mock.text
+        assert mock.json()["message"] == ASSET_REF_ERROR_MSG
+        assert mock.json()["code"] == "invalid_asset_body"
+
+
+class TestParseRefParityWithExtract:
+    """两条正则的判定必须一致（**只改一条不够**，这是本组的核心不变量）。
+
+    纯函数层的逐档对照在 `test_asset_refs.py::TestParseImpliesExtract`；这里
+    补的是**端到端那条同款**：模板存成 `asset` 格式后经 `/raw` 与 mock 两条
+    出货路径，判定与保存时的 `extract` 不得分叉。分叉的后果是
+    「列表说 0 处引用 / 运行时说要资源 #N」这类自相矛盾。
+    """
+
+    async def test_legal_id_still_ships_end_to_end(self, session):
+        """合法 id 的出货路径**不受影响**（别把合法的也砍了）。
+
+        对照组：与上面那条同一个 body 形态，只是数字串合法。少了它，
+        「超长串被拒」可能是靠「asset 格式整体坏掉」实现的 ——
+        那种实现同样能让上面那条绿，却把功能整个废掉。
+        """
+        _, p = await _proj(session, "oklegal")
+        a = await _api_mockable(session, p, "/oklegal")
+        async with _client() as c:
+            aid = await _create_asset(c, p.id, "oklegal")
+            eid = await _make_asset_example(c, a.id, "引用", f"asset:{aid}")
+            raw = await c.get(f"/api/v1/projects/{p.id}/examples/{eid}/image",
+                              headers=_bearer("alice"))
+            mock = await c.get(f"/mock/{p.code}/oklegal")
+        # ⚠️ 这几条断言顺带证明**格式真的是 asset、且引用解析成功**：
+        # json 格式的模板在 `/image` 上会回一段文本正文（不是 url 指针），
+        # mock 上也不会 302。少了它们，一次「helper 把格式写回 json」的
+        # 改动能让本组全部绿。
+        assert raw.status_code == 200, raw.text
+        assert raw.json() == {"kind": "url", "url": "http://x/a.png"}, raw.text
+        # ⚠️ Location 是**资源自己的 URL**，不是资源 id —— 规格 §6「302 的
+        # Location 必须原样」（url 型资源只 302、代抓才是 SSRF 原语）。
+        # 我第一版断言「Location 里有 aid」，实测拿到的是 `http://x/a.png`：
+        # 断言写错了，而它**照样红**，说明这条当时真的在跑；改的是断言不是代码。
+        assert mock.status_code == 302, mock.text
+        assert mock.headers["location"] == "http://x/a.png", mock.headers
+        assert aid > 0   # 资源确实建出来了（前提自检）
+
+    async def test_19_digit_id_is_accepted_end_to_end(self, session):
+        r"""19 位（合法区间上限）在**保存**与**解析**两侧都放行。
+
+        造法：先用 `Asset(id=…)` 显式定一个 19 位 id（自增给不出这么大的值，
+        而 `mockapi_test` 的列是 INT，实际存不下 —— 所以这条只验**解析**
+        侧：`_STRICT_RE` 认下它、`extract` 抽出它，不去真造库里那一行）。
+        为什么要这条：只测「1 位、2 位」的话，一个把量词写成 `\d{0,1}` 的变异
+        在小 id 上**看不出来**，而它恰好会在真实 id 增长后炸。
+        """
+        from app.services.asset_refs import parse_asset_ref
+
+        big = 2**63 - 1                      # 9223372036854775807，19 位
+        assert len(str(big)) == 19
+        assert parse_asset_ref(f"asset:{big}") == big
+        assert extract_asset_refs(f'asset:{big}') == [big]

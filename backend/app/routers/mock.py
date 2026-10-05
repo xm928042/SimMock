@@ -1040,6 +1040,15 @@ async def mock_entry(
                     )
                 )).scalar_one_or_none()
                 if asset_row is None:
+                    # ⚠️ `ref.asset_id` 插进文案是有界的：它来自
+                    # `parse_redirect_body` → `parse_asset_ref`，而那条正则把
+                    # 数字串限死在 19 位（见 `asset_refs._STRICT_RE` 旁注释）。
+                    # **这不是装饰**：限长之前，超长串会撞 Python 3.11+ 的 4300
+                    # 位上限在 `int()` 处抛 `ValueError`，那个异常与本函数
+                    # 「不是引用」的 ValueError 同型，于是被下面那个
+                    # `except ValueError` 接住、把 CPython 原文
+                    # （「Exceeds the limit (4300 digits) … set_int_max_str_digits」）
+                    # 当成用户文案回显。限长之后这条路上不存在超长串。
                     raise ValueError(
                         f"引用的资源 #{ref.asset_id} 不存在或已被删除")
                 # ⚠️ **不变式：不允许「看不懂的 kind 参与语义决策」。**
