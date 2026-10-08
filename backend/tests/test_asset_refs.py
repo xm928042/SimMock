@@ -158,8 +158,8 @@ class TestExtractAssetRefs:
 
         变异点（**两个都真实**，别只信一个）：
         - 把捕获组写成裸单数字 `(\d)` → "asset:12" 抽出 [1]，立刻红。
-        - 去掉收尾 `(?!\d)` → 量词有界（`\d{0,18}`）时它**承重**，去掉后
-          20 位串会被**截成前 19 位**当引用（不是「多抽一个」），
+        - 去掉收尾 `(?!\d)` → 量词有界（`\d{0,9}`）时它**承重**，去掉后
+          11 位串会被**截成前 10 位**当引用（不是「多抽一个」），
           由 `TestOverlongDigitRuns` 抓 —— 本条抓不到，因为它只测合法长度。
         """
         assert extract_asset_refs("asset:12") == [12]
@@ -259,59 +259,67 @@ class TestExtractAssetRefs:
         assert all(type(i) is int for i in out)
 
     def test_overlong_digit_run_is_not_a_reference(self):
-        """**超过 19 位的数字串不是引用** —— 且**绝不抛异常**。
+        """**超过 10 位的数字串不是引用** —— 且**绝不抛异常**。
 
         这条钉的是两个合起来的不变量：**判成「不是引用」**（语义）+
         **不抛**（可用性）。它替换掉原先那条 `test_huge_id_does_not_crash`
         —— 那条断言 20 位串抽出 `[99999999999999999999]`，等于**把缺陷钉成了
         期望行为**，必须翻掉。
 
-        ⚠️ 为什么「19 位」这个判据是**独立**的：它来自 MySQL BIGINT 的十进制
-        上限 `2**63-1`（见 `len(str(2**63-1)) == 19`），**不是**从被测模块
-        import 一个常量再拿它和自己比。这里用字面量 19/20 写死，并另外断言
-        那两个真值，让判据的来源可被独立复核。
+        ⚠️ 为什么「10 位」这个判据是**独立**的：它来自 MySQL **INT** 的十进制
+        上限 `2**31-1 = 2147483647`（10 位）—— 而 `Asset.id` 就是
+        `Column(Integer)`（`models/asset.py:36`，`mockapi_schema.sql:279`
+        同为 INT）。**不是**从被测模块 import 一个常量再拿它和自己比；这里用
+        字面量写死 10/11，并另外断言那个真值，让判据的来源可被独立复核。
 
-        ⚠️ 「不抛」这一半为什么是承重的：本函数被 ORM 的 `set` 事件调用
+        ⚠️ 曾用 19 位（BIGINT 语义，判据写成 `len(str(2**63-1)) == 19`）。那是把
+        一个更宽的整数类型套在了 INT 列上，会让 11~19 位本不该存在的串**仍算引用**
+        —— 方向是过拦而非漏拦，与「任何位置都算引用」的既有口径一致，所以两种
+        取向都不漏报。但对齐列宽的那份判据更贴近事实、边界用例也更好读。
+
+        ⚠️「不抛」这一半为什么是承重的：本函数被 ORM 的 `set` 事件调用
         （`models/example.py` 末尾注册），那条路径**不在任何 try/except 里**。
         Python 3.11+ 对十进制串转 int 有 4300 位上限（CVV-2020 缓解项，
         `sys.set_int_max_str_digits`），无界的 `int()` 遇到 5000 位抛
         `ValueError: Exceeds the limit (4300 digits)` → 全局兜底 → **HTTP 500**。
         也就是说：一个 5KB 的 body 就能让任何人拿到一个服务器错误。
         """
-        bigint_max_digits = len(str(2**63 - 1))   # 19，判据的独立来源
-        assert bigint_max_digits == 19
-        # ⚠️ **位数边界要用 `10**19`，不能拿 `2**63` 当反例**：
-        # `2**63 = 9223372036854775808` 是 **19** 位 —— 它越的是**值**的上界，
-        # 不是**位数**的上界。我第一版把 `len(str(2**63)) == 20` 写成断言，
+        int_max = 2**31 - 1                       # 2147483647，判据的独立来源
+        assert int_max == 2147483647
+        int_max_digits = len(str(int_max))       # 10
+        assert int_max_digits == 10
+        # 位数边界的反例用 10**10（11 位），不是 int_max+1：
+        # 后者是 10 位（2147483648），它越的是**值**的上界而非**位数**的上界。
+        # 我第一版拿 `2**63` 当反例、又把 `len(str(2**63)) == 20` 写成断言，
         # 实测 `assert 19 == 20` 红：一个「判据的独立来源」自己写错，
         # 等于把整组边界断言的地基抽掉（它红得对，不是环境问题）。
-        assert len(str(10**19)) == 20
-        assert str(2**63) == "9223372036854775808"   # 19 位但 > BIGINT max
+        assert len(str(10**10)) == 11
+        assert str(int_max + 1) == "2147483648"   # 10 位，但已越 INT 值上界
 
-        # 19 位（区间上限）仍算引用
-        assert extract_asset_refs("asset:" + "9" * 19) == [int("9" * 19)]
-        assert extract_asset_refs("asset:9223372036854775807") == [2**63 - 1]
-        # 20 位（越界）不是引用
-        assert extract_asset_refs("asset:" + "9" * 20) == []
-        assert extract_asset_refs("asset:" + "1" + "0" * 19) == []
+        # 10 位（区间上限）仍算引用
+        assert extract_asset_refs("asset:" + "9" * 10) == [int("9" * 10)]
+        assert extract_asset_refs("asset:2147483647") == [2147483647]
+        # 11 位（越界）不是引用
+        assert extract_asset_refs("asset:" + "9" * 11) == []
+        assert extract_asset_refs("asset:" + "1" + "0" * 10) == []
         # 5000 位：不抛（见上面那条 docstring），且什么也不产出
         assert extract_asset_refs("asset:" + "9" * 5000) == []
         assert extract_asset_refs("asset:" + "1" + "0" * 4999) == []
 
     def test_ordinary_ids_behaviour_unchanged(self):
-        """1 位 / 2 位 / 19 位的正常 id **行为不得改变**（别把合法的也砍了）。
+        """1 位 / 2 位 / 10 位的正常 id **行为不得改变**（别把合法的也砍了）。
 
         上界收紧最危险的退化是**误伤合法引用** —— 那会让删除保护漏拦，
         后果比过拦严重得多（漏拦 = 删掉正在被引用的资源，用户接口当场坏）。
-        所以这里把 1 / 2 / 19 三档各钉一遍，并逐条写出期望值而不是从别处算。
+        所以这里把 1 / 2 / 10 三档各钉一遍，并逐条写出期望值而不是从别处算。
 
-        变异点：把量词收紧成 `\\d{0,0}`（只允许 1 位）→ 2 位与 19 位立刻红。
+        变异点：把量词收紧成 `\\d{0,0}`（只允许 1 位）→ 2 位与 10 位立刻红。
         """
         assert extract_asset_refs("asset:1") == [1]
         assert extract_asset_refs("asset:9") == [9]
         assert extract_asset_refs("asset:12") == [12]
         assert extract_asset_refs("asset:99") == [99]
-        assert extract_asset_refs("asset:" + "9" * 19) == [int("9" * 19)]
+        assert extract_asset_refs("asset:" + "9" * 10) == [int("9" * 10)]
         # 多引用共存时，一个超长串不得把整条 body 的判定带偏
         assert extract_asset_refs(f"asset:1 asset:{'9' * 5000} asset:2") == [1, 2]
         assert extract_asset_refs(f"asset:{'9' * 5000} asset:12") == [12]
@@ -366,9 +374,9 @@ class TestParseAssetRef:
         with pytest.raises(ValueError) as ei:
             parse_asset_ref("asset:" + "9" * 5000)
         assert str(ei.value) == ASSET_REF_ERROR_MSG
-        # 同款：20 位（越界一位）
+        # 同款：11 位（越界一位）
         with pytest.raises(ValueError) as ei2:
-            parse_asset_ref("asset:" + "9" * 20)
+            parse_asset_ref("asset:" + "9" * 11)
         assert str(ei2.value) == ASSET_REF_ERROR_MSG
         # 任何 Python/CPython 内部措辞都不许出现
         for needle in ("Exceeds the limit", "int_str_digits", "ValueError",
@@ -376,16 +384,16 @@ class TestParseAssetRef:
             assert needle not in str(ei.value), needle
 
     def test_boundary_digits_still_parse(self):
-        """19 位仍是合法引用，20 位不是（`_STRICT_RE` 与 `_REF_RE` 同口径）。
+        """10 位仍是合法引用，11 位不是（`_STRICT_RE` 与 `_REF_RE` 同口径）。
 
-        判据的独立来源见 `TestExtractAssetRefs.test_overlong_digit_run_is_a_
-        reference`：MySQL BIGINT 的十进制上限 `2**63-1` 是 19 位。
+        判据的独立来源见 `TestExtractAssetRefs.test_overlong_digit_run_is_not_a_
+        reference`：`Asset.id` 是 INT，最大 `2**31-1 = 2147483647` = 10 位。
         """
-        assert parse_asset_ref("asset:" + "9" * 19) == int("9" * 19)
-        assert parse_asset_ref("asset:9223372036854775807") == 2**63 - 1
-        # ⚠️ 越界用例只能用**位数**越界的串：`9223372036854775808`（= 2**63）
-        # 是 19 位，判据管不着它（见上面那条的注释）。
-        for bad in ("asset:" + "9" * 20, "asset:1" + "0" * 19):
+        assert parse_asset_ref("asset:" + "9" * 10) == int("9" * 10)
+        assert parse_asset_ref("asset:2147483647") == 2**31 - 1
+        # ⚠️ 越界用例只能用**位数**越界的串：`2147483648`（= 2**31）
+        # 是 10 位，判据管不着它（见上面那条的注释）。
+        for bad in ("asset:" + "9" * 11, "asset:1" + "0" * 10):
             with pytest.raises(ValueError) as ei:
                 parse_asset_ref(bad)
             assert str(ei.value) == ASSET_REF_ERROR_MSG
@@ -416,8 +424,8 @@ class TestParseImpliesExtract:
         assert extract_asset_refs(body) == [12]
 
     @pytest.mark.parametrize("n_digits,parse_ok", [
-        (1, True), (2, True), (18, True), (19, True),
-        (20, False), (21, False), (5000, False),
+        (1, True), (2, True), (9, True), (10, True),
+        (11, False), (12, False), (5000, False),
     ])
     def test_both_functions_agree_on_digit_length(self, n_digits, parse_ok):
         """**两条正则必须给出相同判定**（只修一条不够，这是本轮的核心不变量）。

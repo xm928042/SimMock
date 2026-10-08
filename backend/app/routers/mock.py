@@ -1042,7 +1042,7 @@ async def mock_entry(
                 if asset_row is None:
                     # ⚠️ `ref.asset_id` 插进文案是有界的：它来自
                     # `parse_redirect_body` → `parse_asset_ref`，而那条正则把
-                    # 数字串限死在 19 位（见 `asset_refs._STRICT_RE` 旁注释）。
+                    # 数字串限死在 10 位（见 `asset_refs._STRICT_RE` 旁注释）。
                     # **这不是装饰**：限长之前，超长串会撞 Python 3.11+ 的 4300
                     # 位上限在 `int()` 处抛 `ValueError`，那个异常与本函数
                     # 「不是引用」的 ValueError 同型，于是被下面那个

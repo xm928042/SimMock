@@ -560,14 +560,14 @@ def test_beyond_bigint_is_not_a_reference():
     正确形态是**在正则里限长**，于是 30 位串根本不进 `int()`，于是既不溢出
     也不抛 —— 「不是引用」与「不抛」由同一条判据同时得到。
 
-    判据来源：`2**63-1` 是 MySQL BIGINT 的十进制上限（19 位），30 位越界。
+    判据来源：`Asset.id` 是 INT，最大 `2**31-1 = 2147483647` = 10 位，30 位越界。
     """
-    assert len(str(2**63 - 1)) == 19          # 判据的独立来源
+    assert len(str(2**31 - 1)) == 10# 判据的独立来源
     # 越界 → 不是引用（不是「抛出来」也不是「截断成一个别的 id」）
     assert extract_asset_refs("asset:" + "9" * 30) == []
     assert extract_asset_refs("asset:" + "9" * 30 + " asset:12") == [12]
     # 区间内最后一个仍然算引用（证明这不是「一律拒绝超长 body」）
-    assert extract_asset_refs("asset:" + "9" * 19) == [int("9" * 19)]
+    assert extract_asset_refs("asset:" + "9" * 10) == [int("9" * 10)]
 
 
 def test_extract_newline_and_crlf_forms():
@@ -1038,7 +1038,7 @@ async def _api_mockable(session, p: Project, path: str) -> Api:
 
 
 class TestOverlongDigitRuns:
-    """`asset:` + 超过 19 位的数字串。
+    """`asset:` + 超过 10 位的数字串。
 
     缺陷：`extract_asset_refs` 对匹配到的数字串做无界 `int()`，而 Python
     3.11+ 对十进制串转整型有 4300 位上限 → `ValueError` 从 **ORM 事件
@@ -1046,8 +1046,8 @@ class TestOverlongDigitRuns:
     任何 try/except 里** → 全局兜底 → **HTTP 500**。
     「任何项目成员用一个 5KB 的 body 就能稳定触发服务器错误」。
 
-    修法：`_REF_RE` / `_STRICT_RE` 两条正则都把数字串限死在 19 位
-    （MySQL BIGINT 的十进制上限，`2**63-1`）。19 位以上不是合法引用 ——
+    修法：`_REF_RE` / `_STRICT_RE` 两条正则都把数字串限死在 10 位
+    （`Asset.id` 是 INT，上限 `2**31-1 = 2147483647`）。10 位以上不是合法引用 ——
     库里不可能有那个 id，判「不是引用」是正确语义而非漏报。
     """
 
@@ -1106,7 +1106,7 @@ class TestOverlongDigitRuns:
         「没有 5000 位」，还包括「没有 CPython 的内部措辞」。
 
         判据用 `re.search(r"\d{40}")` 而不是「等于某个具体串」：40 位这个阈值
-        远高于任何合法文案里的数字（资源 id ≤19 位、统计数 ≤3 位），
+        远高于任何合法文案里的数字（资源 id ≤10 位、统计数 ≤3 位），
         又远低于 5000 位，两头都留了余量。
         """
         _, p = await _proj(session, "ovl3")
@@ -1180,18 +1180,22 @@ class TestParseRefParityWithExtract:
         assert mock.headers["location"] == "http://x/a.png", mock.headers
         assert aid > 0   # 资源确实建出来了（前提自检）
 
-    async def test_19_digit_id_is_accepted_end_to_end(self, session):
-        r"""19 位（合法区间上限）在**保存**与**解析**两侧都放行。
+    async def test_max_int_digit_id_is_accepted_end_to_end(self, session):
+        r"""10 位（合法区间上限）在**保存**与**解析**两侧都放行。
 
-        造法：先用 `Asset(id=…)` 显式定一个 19 位 id（自增给不出这么大的值，
+        造法：先用 `Asset(id=…)` 显式定一个 10 位 id（自增给不出这么大的值，
         而 `mockapi_test` 的列是 INT，实际存不下 —— 所以这条只验**解析**
         侧：`_STRICT_RE` 认下它、`extract` 抽出它，不去真造库里那一行）。
         为什么要这条：只测「1 位、2 位」的话，一个把量词写成 `\d{0,1}` 的变异
         在小 id 上**看不出来**，而它恰好会在真实 id 增长后炸。
+
+        上界取 **10 位 = `2**31-1`**：`Asset.id` 是 `Column(Integer)`，MySQL
+        INT 最大 2147483647。曾用 19 位（BIGINT）—— 那是把更宽的整数类型套在
+        INT 列上，会让 11~19 位本不该存在的串仍算引用（过拦，方向仍安全）。
         """
         from app.services.asset_refs import parse_asset_ref
 
-        big = 2**63 - 1                      # 9223372036854775807，19 位
-        assert len(str(big)) == 19
+        big = 2**31 - 1                      # 2147483647，10 位（INT 上限）
+        assert len(str(big)) == 10
         assert parse_asset_ref(f"asset:{big}") == big
         assert extract_asset_refs(f'asset:{big}') == [big]
