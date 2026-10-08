@@ -32,7 +32,7 @@ from app.schemas.audit import AuditLogRead
 from app.schemas.common import PaginatedResponse
 from app.schemas.directory import DirectoryRead
 from app.schemas.example import ExampleRead
-from app.services.audit_writer import write_audit
+from app.services.audit_writer import truncated_fields, write_audit
 from app.services.recycle import (
     restore_api_from_snapshot,
     restore_directory_tree,
@@ -253,9 +253,25 @@ async def export_audit_logs(
     else:
         stmt = select(AuditLog).where(AuditLog.project_id.in_(accessible_projects))
     stmt = _apply_filters(stmt, resource_type, action, user_id, project_id, since, until, keyword)
+    # 只投影 CSV 真正写的那 7 列。`select(AuditLog)` 会把 snapshot_before/after
+    # 两个 JSON 列**整份实例化进内存**（实测库里一条就是 15.3MB），而 CSV 一个字
+    # 都不写它们 —— limit 20000 意味着这可以是几十 GB 的无用分配。
     rows = (
-        (await session.execute(stmt.order_by(AuditLog.id.desc()).limit(20000)))
-        .scalars()
+        (
+            await session.execute(
+                stmt.with_only_columns(
+                    AuditLog.id,
+                    AuditLog.project_id,
+                    AuditLog.username,
+                    AuditLog.action,
+                    AuditLog.resource_type,
+                    AuditLog.resource_name,
+                    AuditLog.created_at,
+                )
+                .order_by(AuditLog.id.desc())
+                .limit(20000)
+            )
+        )
         .all()
     )
     buf = io.StringIO(newline="")
@@ -478,6 +494,19 @@ async def restore_audit_log(
     else:
         project = await load_project_or_404(session, log.project_id)
         await assert_member_strict(session, project, current_user)
+
+    # 截断过的快照**不能**还原：它缺了载荷字段的尾部，还原等于把一个被砍掉
+    # 尾部的响应体写回示例 —— 那是真实的数据损坏，而且用户完全看不出。
+    # 宁可在这里明确拒绝，也不静默写半份。权限已过，所以这条消息只对该看得到
+    # 的人说（放在权限校验之后）。
+    cut = truncated_fields(log.snapshot_before)
+    if cut:
+        listed = "、".join(cut[:5]) + ("…" if len(cut) > 5 else "")
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"这条审计的改前快照里 {listed} 过大已被截断，无法完整还原。"
+            "如需还原，请直接改当前内容或重新保存一次（会记一条完整的新审计）",
+        )
 
     if log.resource_type == "project":
         resource = await restore_project_from_snapshot(

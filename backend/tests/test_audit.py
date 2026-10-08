@@ -10,12 +10,15 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
 from app.main import app
 from app.models.audit_log import AuditLog
+from app.models.example import ApiExample
 from app.models.project import Project, ProjectMember
 from app.models.user import User
 from app.security import create_access_token, hash_password
@@ -550,3 +553,265 @@ async def test_audit_list_never_sorts_the_wide_snapshot_columns(session):
                         )
     finally:
         event.remove(app_engine.sync_engine, "before_cursor_execute", _capture)
+
+
+# ---------------------------------------------------------------------------
+# 快照瘦身：超限载荷不进审计表（2026-10-08）
+# ---------------------------------------------------------------------------
+
+async def test_oversized_snapshot_field_is_replaced_by_an_explicit_marker(session):
+    """超限字段换成**对象**标记，其余字段一个不少。
+
+    标记必须是对象而不是「截断后的字符串」：前端 auditDiff.ts 对 object 走 JSON
+    分支、对字符串走短串/长串分支 —— 截断字符串在界面上看起来和真值一样，
+    就是本项目吃过两次的「绿灯 + 静默」陷阱。
+    """
+    from app.services.audit_writer import (
+        MAX_SNAPSHOT_FIELD_BYTES,
+        shrink_snapshot,
+    )
+
+    big = "x" * (MAX_SNAPSHOT_FIELD_BYTES + 1)
+    out = shrink_snapshot({
+        "id": 1,
+        "name": "示例",
+        "status_code": 200,
+        "response_body": big,
+        "response_headers": {"X-A": "1"},
+    })
+
+    assert out["response_body"] == {
+        "__truncated__": True,
+        "original_bytes": MAX_SNAPSHOT_FIELD_BYTES + 1,
+        "original_chars": MAX_SNAPSHOT_FIELD_BYTES + 1,
+        "limit_bytes": MAX_SNAPSHOT_FIELD_BYTES,
+    }
+    # 「只保留关键数据」= 配置字段全部保留，不是只留几项
+    assert out["id"] == 1
+    assert out["name"] == "示例"
+    assert out["status_code"] == 200
+    assert out["response_headers"] == {"X-A": "1"}
+
+
+async def test_snapshot_limit_is_measured_in_bytes_not_characters(session):
+    """阈值按 **UTF-8 字节**判，不按字符。
+
+    本项目已经吃过字符/字节差的亏（VALUE_MAX_BYTES：21846 个汉字 = 65538 字节，
+    过了 60000 字符的线却撞上 MySQL 1406，500 逃逸）。审计表要 bound 的是存储，
+    所以必须按字节；用中文做的载荷尤其容易踩。
+    """
+    from app.services.audit_writer import (
+        MAX_SNAPSHOT_FIELD_BYTES,
+        shrink_snapshot,
+        truncated_fields,
+    )
+
+    # 汉字 UTF-8 占 3 字节：字符数远低于阈值，字节数早就超了
+    han = "响" * (MAX_SNAPSHOT_FIELD_BYTES // 3 + 10)
+    assert len(han) < MAX_SNAPSHOT_FIELD_BYTES, "前提：字符数没超阈值"
+    assert len(han.encode("utf-8")) > MAX_SNAPSHOT_FIELD_BYTES, "前提：字节数超了"
+
+    out = shrink_snapshot({"response_body": han})
+    assert truncated_fields(out) == ["response_body"], (
+        "按字符判会让 3 倍膨胀的中文载荷整个进审计表 —— 就是 id=844 那 15.3MB 的成因"
+    )
+
+
+async def test_nested_oversized_fields_are_truncated_with_dotted_paths(session):
+    """嵌套结构里的超限值也要拦，且路径要报到能让人看懂。"""
+    from app.services.audit_writer import (
+        MAX_SNAPSHOT_FIELD_BYTES,
+        shrink_snapshot,
+        truncated_fields,
+    )
+
+    big = "y" * (MAX_SNAPSHOT_FIELD_BYTES + 1)
+    out = shrink_snapshot({
+        "response_body": "小",
+        "match_body": {"payload": big, "mode": "exact"},
+        "pre_steps": [{"note": big}],
+        "response_headers": {"X-Big": big},
+    })
+
+    got = sorted(truncated_fields(out))
+    assert got == [
+        "match_body.payload",
+        "pre_steps[0].note",
+        "response_headers.X-Big",
+    ], f"实际：{got}"
+    # 小的照旧完整
+    assert out["response_body"] == "小"
+    assert out["match_body"]["mode"] == "exact"
+
+
+async def test_example_update_does_not_put_a_giant_body_into_the_audit_row(session):
+    """端到端：改一个巨型响应的示例，审计行里**不该**出现那个正文。
+
+    这是实测那15.3MB 审计行（id=844）的直接对应物。
+    """
+    from app.services.audit_writer import MAX_SNAPSHOT_FIELD_BYTES, truncated_fields
+
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/big"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "大", "response_body": "small"})
+        ex_id = r.json()["id"]
+
+        giant = "z" * (MAX_SNAPSHOT_FIELD_BYTES * 2 + 7)
+        r = await c.put(f"/api/v1/examples/{ex_id}",
+                        headers=_bearer("alice"),
+                        json={"response_body": giant})
+    assert r.status_code == 200
+
+    log = (await session.execute(
+        select(AuditLog).where(AuditLog.resource_type == "example",
+                               AuditLog.action == "update")
+    )).scalars().one()
+    assert log.snapshot_after["response_body"] == {
+        "__truncated__": True,
+        "original_bytes": len(giant.encode()),
+        "original_chars": len(giant),
+        "limit_bytes": MAX_SNAPSHOT_FIELD_BYTES,
+    }
+    assert truncated_fields(log.snapshot_after) == ["response_body"]
+    # 关键数据还在
+    assert log.snapshot_after["name"] == "大"
+    assert log.snapshot_before["response_body"] == "small"
+
+
+async def test_restore_refuses_a_truncated_snapshot_instead_of_writing_half(session):
+    """截断过的快照**拒绝还原**，绝不写回半份正文。
+
+    写回一个被砍掉尾部的响应体是真实的数据损坏，而且界面上完全看不出来。
+    """
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/r"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":1}'})
+        ex_id = r.json()["id"]
+
+    # 手工造一条「改前快照被截断」的 update 审计
+    cut_log = AuditLog(
+        project_id=p.id, username="alice", action="update",
+        resource_type="example", resource_id=ex_id, resource_name="原",
+        snapshot_before={"api_id": api_id, "name": "原",
+                         "response_body": {"__truncated__": True,
+                                            "original_bytes": 16_000_005,
+                                            "original_chars": 16_000_005,
+                                            "limit_bytes": 262_144}},
+        snapshot_after=None,
+    )
+    session.add(cut_log)
+    await session.commit()
+    # 按 action 精确定位：**不能**只按 resource_type 取 —— 建示例本身也写了一条
+    # example 的 create 审计，`first()` 会拿到那一条，于是测的其实是「create 不支持
+    # 还原」这条既有分支，截断守卫根本没被走到（这个坑我自己踩了一次）。
+    log_id = (await session.execute(
+        select(AuditLog.id).where(AuditLog.resource_type == "example",
+                                  AuditLog.action == "update")
+    )).scalars().one()
+
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/audit-logs/{log_id}/restore",
+                         headers=_bearer("alice"))
+
+    assert r.status_code == 400, r.text[:300]
+    body = r.json()
+    # vendor-neutral：说清是哪个字段、为什么，不透出引擎原文
+    assert "response_body" in (body.get("message") or "")
+    assert "截断" in (body.get("message") or "")
+    for leak in ("Out of sort", "Traceback", "1406", "MySQL"):
+        assert leak not in json.dumps(body, ensure_ascii=False), f"透出了 {leak}"
+
+    # 关键：示例正文没被动过
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":1}', "截断的快照竟然写回了示例"
+
+
+async def test_restore_still_works_for_a_snapshot_that_was_not_truncated(session):
+    """没被截断的快照照旧能还原 —— 守卫不能变成「一律拒绝」。"""
+    u = await _seed_user(session)
+    p = await _seed_project(session, u)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/apis",
+                         headers=_bearer("alice"),
+                         json={"method": "GET", "path": "/r2"})
+        api_id = r.json()["id"]
+        r = await c.post(f"/api/v1/apis/{api_id}/examples",
+                         headers=_bearer("alice"),
+                         json={"name": "原", "response_body": '{"v":1}'})
+        ex_id = r.json()["id"]
+        r = await c.put(f"/api/v1/examples/{ex_id}", headers=_bearer("alice"),
+                        json={"response_body": '{"v":2}'})
+    assert r.status_code == 200
+
+    log = (await session.execute(
+        select(AuditLog).where(AuditLog.resource_type == "example",
+                               AuditLog.action == "update"))).scalars().one()
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/audit-logs/{log.id}/restore",
+                         headers=_bearer("alice"))
+
+    assert r.status_code == 200, r.text[:300]
+    row = (await session.execute(
+        select(ApiExample).where(ApiExample.id == ex_id))).scalar_one()
+    assert row.response_body == '{"v":1}', "没被截断的快照没能还原回去"
+
+
+@pytest.mark.asyncio
+async def test_audit_export_never_selects_the_wide_snapshot_columns(session):
+    """导出 CSV **不得**把两个快照 JSON 列拉进 SELECT。
+
+    CSV 只写 7 个窄字段（id/project_id/username/action/resource_type/
+    resource_name/created_at），而 ``select(AuditLog)`` 会把整份快照实例化进内存
+    —— 实测库里一条快照就是 15.3MB，``limit 20000`` 意味着这可以是几十 GB 的
+    无用分配。live 实测：改前 0.196s，改后 0.042s。
+    """
+    from sqlalchemy import event
+
+    from app.db import engine as app_engine
+
+    u = await _seed_user(session, "expq", is_admin=True)
+    await _seed_project(session, u)
+
+    seen: list[str] = []
+
+    def _capture(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(app_engine.sync_engine, "before_cursor_execute", _capture)
+    try:
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            r = await c.get("/api/v1/audit-logs/export", headers=_bearer("expq"))
+    finally:
+        event.remove(app_engine.sync_engine, "before_cursor_execute", _capture)
+
+    assert r.status_code == 200, r.text[:200]
+    # 表头必须还是那 7 列（别把投影改窄到丢字段）
+    assert r.text.splitlines()[0].lstrip("﻿") == (
+        "id,project_id,username,action,resource_type,resource_name,created_at"
+    )
+    norm = lambda s: " ".join(s.split()).upper()  # noqa: E731
+    selects = [s for s in seen if "AUDIT_LOGS" in norm(s) and "ORDER BY" in norm(s)]
+    assert selects, f"没抓到导出的 SELECT：\n" + "\n---\n".join(seen)
+    for s in selects:
+        assert "SNAPSHOT_BEFORE" not in norm(s) and "SNAPSHOT_AFTER" not in norm(s), (
+            "导出把宽快照列拉进 SELECT 了（CSV 并不写它们）：\n" + s
+        )
