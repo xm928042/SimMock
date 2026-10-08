@@ -71,6 +71,57 @@ def _apply_filters(stmt, resource_type, action, user_id, project_id,
     return stmt
 
 
+async def _fetch_page(
+    session: AsyncSession,
+    base,
+    *,
+    page: int,
+    page_size: int,
+) -> list[AuditLog]:
+    """分页取审计行：**先走窄索引拿 id，再按主键回表取宽行**（延迟联表）。
+
+    为什么不能直接 ``select(AuditLog).order_by(...).offset().limit()``
+    ----------------------------------------------------------
+    审计行带着**整份变更前后快照**（snapshot_before / snapshot_after，JSON）。
+    一旦把这些宽列拖进排序，优化器在大 LIMIT 下会退化成
+    ``type: ALL`` + ``Using filesort``，把整行塞进 ``sort_buffer_size``
+    （MySQL 默认 262144 = 256KB）。而实测库里 id=844 一行的 snapshot_after
+    就有 16,000,425 字节（15.3MB，全表 15.85MB 的 96%）—— 单行根本装不进
+    256KB，于是 ``ERROR 1038 Out of sort memory``，冒泡成通用兜底 500
+    「服务器内部错误，请稍后再试」。
+
+    现场边界（2026-10-08 实测）：全局列表 page_size ≤97 正常、≥98 崩；
+    406 行的表上切换点在 100/200 之间。也就是**页大小越大越容易踩**，
+    而上限刚好被放到 200。
+
+    拆成两步后，排序对象只有 ``id``（几字节），256KB 绰绰有余；宽行改走
+    主键回表，不经过 sort buffer。顺带修掉第二个问题：原排序只有
+    ``created_at DESC`` 没有 id 兜底，而 created_at 大量并列（实测同一秒
+    有多条），翻页会漏行/重行 —— 现在是 ``created_at DESC, id DESC``。
+
+    ``base`` 是已应用筛选的 ``select(AuditLog)``；``with_only_columns`` 只把
+    投影收窄成 id，WHERE 原样保留（keyword 的快照 CAST 仍在 WHERE 里，
+    但那是行读取，不是排序，不占 sort buffer）。
+    """
+    offset = page_offset(page, page_size)
+    ids = (
+        await session.execute(
+            base.with_only_columns(AuditLog.id)
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+    ).scalars().all()
+    if not ids:
+        return []
+    rows = (
+        await session.execute(select(AuditLog).where(AuditLog.id.in_(ids)))
+    ).scalars().all()
+    # IN 查询不保证返回顺序，按窄查询给出的 id 顺序还原
+    by_id = {r.id: r for r in rows}
+    return [by_id[i] for i in ids if i in by_id]
+
+
 @router.get(
     "/projects/{project_id}/audit-logs",
     response_model=PaginatedResponse[AuditLogRead],
@@ -97,14 +148,7 @@ async def list_audit_logs(
     count_base = _apply_filters(count_base, resource_type, action, user_id, None, since, until, keyword)
 
     total = (await session.execute(count_base)).scalar_one()
-    offset = page_offset(page, page_size)
-    rows = (
-        await session.execute(
-            base.order_by(AuditLog.created_at.desc())
-            .offset(offset)
-            .limit(page_size)
-        )
-    ).scalars().all()
+    rows = await _fetch_page(session, base, page=page, page_size=page_size)
 
     return PaginatedResponse[AuditLogRead](
         items=[AuditLogRead.model_validate(r) for r in rows],
@@ -160,14 +204,7 @@ async def list_all_audit_logs(
     count_base = _apply_filters(count_base, resource_type, action, user_id, project_id, since, until, keyword)
 
     total = (await session.execute(count_base)).scalar_one()
-    offset = page_offset(page, page_size)
-    rows = (
-        await session.execute(
-            base.order_by(AuditLog.created_at.desc())
-            .offset(offset)
-            .limit(page_size)
-        )
-    ).scalars().all()
+    rows = await _fetch_page(session, base, page=page, page_size=page_size)
 
     return PaginatedResponse[AuditLogRead](
         items=[AuditLogRead.model_validate(r) for r in rows],

@@ -298,13 +298,20 @@ def test_every_paginated_endpoint_bounds_its_offset():
     自己手算 offset**」。真要完整，得配 `find_unreconciled_*` 那类运行期自检。
 
     ⚠️ 反向陷阱：断言写「至少命中 N 处」是**假保证**形态（N 写小了照样绿）。
-    这里改成「**扫到的每一处都必须合规**」+「必须真的扫到 ≥7 处」——
+    这里改成「**扫到的每一处都必须合规**」+「必须真的扫到 ≥6 处」——
     后者保证守卫没因为正则失配而扫了个空。
+
+    下限 7 → 6 的来历（2026-10-08）：`audit.py` 原来的两处 `.offset(` 已合并进
+    `_fetch_page()` —— 那是修「审计列表把整份前后快照拖进排序、触发 MySQL 1038
+    Out of sort memory → 通用 500」时做的延迟联表改造，顺带补上了
+    `created_at DESC, id DESC` 的 id 兜底。**分页端点数量没变（仍是两个审计
+    列表），只是两处 offset 收敛成一处。** 所以数字降了 1，不是不合格了。
+    下限再往下降就要先问「哪个端点的 offset 又被藏起来了」。
     """
     sites = _offset_call_sites()
-    assert len(sites) >= 7, (
-        f"只扫到 {len(sites)} 处 .offset(，少于已知的 7 个分页端点 —— "
-        f"守卫本身可能失配了（正则/目录变了），而不是缺陷变少了"
+    assert len(sites) >= 6, (
+        f"只扫到 {len(sites)} 处 .offset(，少于已知的 6 处 —— "
+        f"守卫本身可能失配了（正则/目录变了），或某个端点的 offset 被藏进了 helper"
     )
     offenders = []
     for name, lineno, arg in sites:

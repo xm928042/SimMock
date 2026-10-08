@@ -464,3 +464,89 @@ async def test_list_audit_logs_page_size_upper_limit_is_200(session):
             err = over.json()["detail"][0]
             assert err["loc"] == ["query", "page_size"], url
             assert err["type"] == "less_than_equal", url
+
+
+# ---------------------------------------------------------------------------
+# 分页不得对宽载荷列排序（不变式，非症状）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_audit_list_never_sorts_the_wide_snapshot_columns(session):
+    """审计列表分页**绝不允许**对 snapshot_before/after 排序。
+
+    为什么钉不变式而不是钉症状（2026-10-08 实测得出的教训）
+    ------------------------------------------------------
+    症状是 ``ERROR 1038 Out of sort memory`` → 冒泡成通用 500
+    「服务器内部错误，请稍后再试」。但**造一行大 JSON 复现不了它**：
+    实测 LIMIT ≤100 时优化器走 ``ix_mockplat_audit_logs_created_at``
+    （``Backward index scan``，无 filesort）；只有 LIMIT 够大（生产库 729 行时
+    切换点在 97/98 之间，406 行的表上在 100/200 之间）才会退化成
+    ``type: ALL`` + ``Using filesort``，而 filesort 把整行塞进
+    ``sort_buffer_size``（本机 262144 = 256KB），一条 15.3MB 的快照行直接爆掉。
+    也就是说：**触发条件是 planner 启发式 + 页大小**，写成「插几行大 JSON」的
+    用例必然脆（我第一版就这么写的，6 行的表上恒绿）。
+
+    所以这里直接断言根因不变式：分页只允许对**窄**查询排序，宽行一律按主键回表
+    取。这条在任何数据量、任何 planner 决策下都成立，也正是修复后应满足的形状。
+    """
+    from sqlalchemy import event
+
+    from app.db import engine as app_engine
+
+    u = await _seed_user(session, "wideq", is_admin=True)
+    p = await _seed_project(session, u)
+    for i in range(3):
+        session.add(AuditLog(
+            project_id=p.id, username=u.username, action="update",
+            resource_type="example", resource_id=i, resource_name=f"e{i}",
+            snapshot_after={"response_body": "x" * 2048},
+        ))
+    await session.commit()
+
+    seen: list[str] = []
+
+    def _capture(conn, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    event.listen(app_engine.sync_engine, "before_cursor_execute", _capture)
+    try:
+        transport = ASGITransport(app=app, raise_app_exceptions=False)
+        async with AsyncClient(transport=transport, base_url="http://test") as c:
+            # 两个列表端点走同一个 _fetch_page()，缺一个覆盖就等于只守了半边
+            for url in ("/api/v1/audit-logs",
+                        f"/api/v1/projects/{p.id}/audit-logs"):
+                seen.clear()
+                r = await c.get(url, headers=_bearer("wideq"),
+                                params={"page_size": 200})
+                assert r.status_code == 200, f"{url} → {r.text[:200]}"
+
+                _norm = lambda s: " ".join(s.split()).upper()  # noqa: E731
+
+                ordered = [s for s in seen if "ORDER BY" in _norm(s)]
+                offending = [s for s in ordered
+                             if "SNAPSHOT_BEFORE" in _norm(s)
+                             or "SNAPSHOT_AFTER" in _norm(s)]
+                assert not offending, (
+                    f"{url} 把整份前后快照拖进排序了 —— 这正是 1038 的成因：\n"
+                    + "\n---\n".join(offending)
+                )
+
+                # 分页必须有一条「只按 created_at/id 排序」的窄查询（索引扫描，免排序）
+                narrow = [s for s in ordered
+                          if "SNAPSHOT_BEFORE" not in _norm(s)
+                          and "SNAPSHOT_AFTER" not in _norm(s)]
+                assert narrow, (
+                    f"{url} 没有窄的分页查询：分页仍在直接对宽行排序。\n实际语句：\n"
+                    + "\n---\n".join(seen)
+                )
+
+                # 排序必须有 id 兜底：created_at 大量并列（实测同一秒有多条），
+                # 缺兜底会让翻页漏行/重行
+                for s in narrow:
+                    if "AUDIT_LOGS" in _norm(s) and "LIMIT" in _norm(s):
+                        assert "ID" in _norm(s).split("ORDER BY", 1)[1], (
+                            f"{url} 分页排序缺 id 兜底，"
+                            f"并列 created_at 会导致翻页漏行/重行：\n{s}"
+                        )
+    finally:
+        event.remove(app_engine.sync_engine, "before_cursor_execute", _capture)
