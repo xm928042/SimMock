@@ -16,12 +16,16 @@
  * ⑤ 是任务 2（B 接壳）的形状护栏，读的是 **AiAssistDrawer**（B 改造前零断言）
  * 加上 **ExampleEditor** 的挂载点（常驻挂载那条铁律钉在挂载处最有效）。
  *
- * ============================ 断言清单（5 组 / 222 条）============================
+ * ============================ 断言清单（5 组 / 234 条）============================
  *   1) 壳拥有骨架，且不认识任何一方的业务（29）
  *   2) 契约齐全：五插槽 + props/emits + 复用 aiSqlPanel 纯函数 + 抗 null 取值（32）
  *   3) 壳不引 SQL / template 专属的状态名（14）
  *   4) A 已用壳、业务块留在 A 的插槽里、模板用到的 .db-* 都有规则（47）
- *   5) B 已用壳、B 独有的 12 项能力一条不少（100；读 AiAssistDrawer + ExampleEditor 挂载点）
+ *   5) B 已用壳、B 独有的 12 项能力一条不少（112；读 AiAssistDrawer + ExampleEditor 挂载点）
+ *
+ * 2026-10-08：B 的「AI 源行」从 #top 挪进 #composer（与基准 A 同形同位）后加了 ⑤-6
+ * 一组（100 → 112）：同一个控件在两个同形面板里位置不一致，是「不报错、测试全绿」的
+ * 位置回归，只能按插槽切段钉死归属 + 顺序，并顺带钉住基准 A 没被顺手改掉。
  *
  * 2026-09-30 对抗性审计后又补了 4 组断言（原先 198 → 222），每一组对应一个
  * 「不报错、只是静默失效」的缺陷，且都能用源码形状钉住：
@@ -72,6 +76,26 @@ function matchingDivClose(hay: string, from: number): number {
   re.lastIndex = from
   for (let m = re.exec(hay); m; m = re.exec(hay)) {
     depth += m[0] === '</div>' ? -1 : 1
+    if (depth === 0) return m.index
+  }
+  return -1
+}
+/**
+ * `<template>` 版的配对（从 `from` 处那个开标签开始），返回**它自己那个**闭合
+ * `</template>` 的下标。扫不到配对返回 -1。
+ *
+ * 为什么必须配对而不能「切到下一个 `</template>`」：插槽段里到处嵌着 template ——
+ * B 的 #top 里有 `<template v-else>`，#composer 里有 `<template #label>` /
+ * `<template #title>`，A 的 #composer 里有 `<template v-else>`。按「下一个闭合标签」
+ * 切，切点会落在**嵌套的那个**上，于是后面的内容根本不在段内，而
+ * `段.includes(x)` 照样返回 false —— 断言静默通过、什么也钉不住（空洞）。
+ */
+function matchingTemplateClose(hay: string, from: number): number {
+  let depth = 0
+  const re = /<template\b|<\/template>/g
+  re.lastIndex = from
+  for (let m = re.exec(hay); m; m = re.exec(hay)) {
+    depth += m[0] === '</template>' ? -1 : 1
     if (depth === 0) return m.index
   }
   return -1
@@ -551,6 +575,60 @@ eq(
   '⑤ 模板里用到的每个 .aa-* 类名在本组件的样式里都有规则（除了显式登记的例外）',
 )
 eq(AA_CSS_ALLOWLIST.has('aa-gen-node-note'), false, '⑤ .aa-gen-node-note 不在例外名单里（它是活的，清死代码时误删过一次）')
+
+// ---- ⑤-6 AI 源行的**归属与顺序**：B 挪进 #composer，基准 A 一行未动（12 条）----
+// 缺陷本体：同一个功能（选这次问哪个 AI 源）在两个面板里位置/形态不一致 —— A 放在
+// #composer 的输入区里（B 参照的基准：「意图 → AI 源 → 动作行」），B 放在 #top 的
+// 全宽顶部（同形面板里同一个控件，一个在输入区下方、一个在面板顶端）。
+// 「只是不一致」不算可测的缺陷 —— 它是那类**没人报错、测试全绿**的位置回归，所以
+// 必须按插槽切段钉死归属，并且钉死它与动作行的相对顺序（位置对但顺序反了也算错）。
+//
+// 顺带钉一条**实现取舍**：源选择器不再另加 `v-if="aiEnabled"` 门控 —— `.aa-foot`
+// 整块已经带这个门控，源行落进它的子树就自动继承。所以这里钉的是「源行在
+// .aa-foot 的子树**里面**」（配对判据：位置比较分不出兄弟与后代），
+// 这样「有人为了让未启用态不显示、又给它加了第二个门控」会被立刻看见。
+//
+// ⚠️ 基准 A 只读不写：这三条是钉「A 没被本任务顺手改掉」。A 是视觉基准（规格 §6.2），
+// 谁动它谁背回归责任，所以连顺序一起钉住 —— 光钉「A 里还有 ai-source-select」
+// 钉不住「它被挪到了 .db-sql-actions 后面」这种改法。
+const bTopOpen = b.indexOf('<template #top>')
+const bTopClose = matchingTemplateClose(b, bTopOpen)
+const bComposerOpen = b.indexOf('<template #composer>')
+const bComposerClose = matchingTemplateClose(b, bComposerOpen)
+const bTopSeg = b.slice(bTopOpen, bTopClose)
+const bComposerSeg = b.slice(bComposerOpen, bComposerClose)
+eq(bTopOpen >= 0 && bTopClose > bTopOpen, true, '⑤-6 切段可信：#top 能配对到自己的 </template>（后面三条位置断言都建在它上面）')
+eq(bComposerOpen >= 0 && bComposerClose > bComposerOpen, true, '⑤-6 切段可信：#composer 能配对到自己的 </template>（段里嵌着 <template #label>/#title，按「下一个 </template>」切会切在半路）')
+eq(bTopSeg.includes('aa-source-row'), false, '⑤-6 AI 源行 .aa-source-row 不在 #top 里（已从全宽顶部移进输入区，与基准 A 同形）')
+has(bComposerSeg, 'aa-source-row', '⑤-6 AI 源行在 #composer 里（位置对齐 A 的输入区）')
+eq(
+  bComposerSeg.indexOf('aa-source-row') < bComposerSeg.indexOf('aa-actions'),
+  true,
+  '⑤-6 AI 源行排在动作行 .aa-actions 之前（B：意图 → 补充信息 → 变量样例 → AI 源 → 动作行；A：意图 → AI 源 → 动作行）',
+)
+// 「自动继承门控」那条：配对判据（位置比较分不出兄弟/后代）
+const bSrcRowAt = b.indexOf('<div class="aa-source-row">')
+eq(
+  bSrcRowAt > bFootOpen && bSrcRowAt < bFootClose,
+  true,
+  '⑤-6 源行落在 .aa-foot 的子树里 → 自动继承 v-if="aiEnabled"（AI 未启用时不显示，不必也不该再加一个门控）',
+)
+// 挪位置 ≠ 顺手改内容：开标签、标签文字、绑定逐字钉住
+has(b, '<div class="aa-source-row">', '⑤-6 源行开标签一字未改（没顺手加 v-if、没改类名）')
+has(b, '<span class="aa-source-label">AI 源</span>', '⑤-6 源行里的标签文字与类名一字未改')
+has(b, '<ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />', '⑤-6 源选择器的绑定一字未改（挪插槽不影响 v-model / sources / loading）')
+// ---- 基准 A：只读、一行未动（顺序一起钉）----
+const aComposerOpen = a.indexOf('<template #composer>')
+const aComposerClose = matchingTemplateClose(a, aComposerOpen)
+const aComposerSeg = a.slice(aComposerOpen, aComposerClose)
+has(aComposerSeg, '<el-form-item label="AI 源">', '⑤-6 A 的 AI 源仍是 #composer 里的 el-form-item label="AI 源"（B 参照的形态基准没变）')
+eq((a.match(/<ai-source-select/g) ?? []).length, 1, '⑤-6 A 里仍只有一个 <ai-source-select>（没被复制、也没被删）')
+eq(
+  aComposerSeg.indexOf(':label="aiSqlConvId ?') < aComposerSeg.indexOf('<ai-source-select')
+    && aComposerSeg.indexOf('<ai-source-select') < aComposerSeg.indexOf('class="db-sql-actions"'),
+  true,
+  '⑤-6 A 的「意图 → AI 源 → 动作行」相对顺序不变（B 对齐的就是这个基准）',
+)
 
 // ---- 改造前就存在、本轮补清的 B 侧死代码（2026-09-30 对抗性审计 G-7）----
 // 判据统一是 `lacks`：**这类东西留着不会报错**，所以只能钉「它不在了」，钉不了

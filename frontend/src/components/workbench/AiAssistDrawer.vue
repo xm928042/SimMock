@@ -57,17 +57,14 @@
         <el-button size="small" type="primary" @click="$emit('gotoBank')">前往项目设置配置 →</el-button>
       </div>
       <template v-else>
-        <!-- 当前生效配置 + 源切换器 -->
+        <!-- 当前生效配置（横幅）。源选择器不在这里了：它挪进了 #composer 的输入区，
+             与基准 A（BankOpDialog）同形同位 —— 「意图 → … → AI 源 → 动作行」。 -->
         <div class="aa-banner">
           <el-tag size="small" type="success">AI 已启用</el-tag>
           <span v-if="currentConfig.name" class="aa-current">
             当前生效：{{ currentConfig.name }}（{{ sourceLabel }} · {{ currentConfig.model }}）
           </span>
           <span v-else class="aa-current">当前生效：环境变量配置（{{ currentConfig.model }}）</span>
-        </div>
-        <div class="aa-source-row">
-          <span class="aa-source-label">AI 源</span>
-          <ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />
         </div>
       </template>
     </template>
@@ -255,6 +252,16 @@
           </div>
         </el-form-item>
       </el-form>
+
+        <!-- AI 源选择器：与基准 A（BankOpDialog）同形同位 —— A 是「意图 → AI 源 →
+             动作行」，B 是「意图 → 补充信息 → 变量样例 → AI 源 → 动作行」。改造前它挂在
+             #top 的全宽顶部，同一个功能在两个同形面板里位置不一致，现在统一进输入区。
+             它在 .aa-foot 的**子树**里，所以「AI 未启用时不显示」由 .aa-foot 的
+             v-if="aiEnabled" 自动继承 —— 不要在这里再加一个门控。 -->
+        <div class="aa-source-row">
+          <span class="aa-source-label">AI 源</span>
+          <ai-source-select v-model="sourceSel" :sources="aiSourcesList" :loading="sourcesLoading" />
+        </div>
 
         <div class="aa-actions">
           <el-button type="primary" size="small" :loading="generating" :disabled="!intent.trim()"
@@ -1253,9 +1260,12 @@ function formatOutput(out: string): string {
 
 <style scoped>
 /* ==========================================================================
-   #top 全宽区（未启用提示 / banner / AI 源行）：改造前它们挂在抽屉 body 顶部，
-   水平内边距 20px 是为了对齐 drawer 的 body 内边距；改接壳后它们在弹窗 body 里，
-   弹窗自带内边距 —— 20px 的横向缩进去掉，垂直节奏原样（不然会多缩一截显得偏左）。
+   #top 全宽区（未启用提示 / banner）：改造前它们挂在抽屉 body 顶部，水平内边距
+   20px 是为了对齐 drawer 的 body 内边距；改接壳后它们在弹窗 body 里，弹窗自带
+   内边距 —— 20px 的横向缩进去掉，垂直节奏原样（不然会多缩一截显得偏左）。
+   ⚠️ 源切换器**不在这一块**了：2026-10-08 挪进 #composer 的 .aa-foot（与基准 A
+   BankOpDialog 的「意图 → AI 源 → 动作行」同形同位），见下面 .aa-source-row 处的
+   注释。它的规则仍留在本文件（只是从 #top 段挪到了 .aa-foot 段的说明里）。
    ========================================================================== */
 .aa-banner {
   padding: 0 0 8px;
@@ -1267,7 +1277,21 @@ function formatOutput(out: string): string {
  * 内部结构打架；禁止负 margin 叠块，按钮与提示保持正常文档流间距） */
 .aa-off { margin: 0 0 8px; }
 .aa-off-actions { margin: 0 0 12px; }
-/* 源切换器行：对齐 banner 内边距 */
+/* 源切换器行（2026-10-08 从 #top 全宽区挪进 .aa-foot，与基准 A 同位）。
+ *
+ * 间距/缩进**实测得来**，不是估的（Playwright + getComputedStyle，项目 6 的 B 面板开
+ * 着、AI 已启用态实测值）：
+ *   - 横向：.aa-foot / .el-form / .el-form-item__content / .aa-source-row 的
+ *     left **全部 = 531px** → 源行的横向缩进天然就是 0，已经落在 form 的 label 列起点上，
+ *     与输入框、动作行左边对齐。所以 `padding: 0` 保持不动（早先为「全宽顶部」写的
+ *     20px 横向缩进，在接共享壳那轮就已经去掉了 —— 这里不是新写的）。
+ *   - 纵向：.aa-foot 内同级 .el-form-item 的 computed padding = 0px，节奏来自
+ *     `.aa-foot .el-form-item { margin-bottom: 10px }`（EP 默认 18px 被这条覆盖）。
+ *     源行紧跟 .el-form 之后，它**不需要自己的上边距**：最后一个 form-item 的
+ *     10px margin-bottom 已经穿透 .el-form 落到源行上方（实测 form 底 733.19px →
+ *     源行顶 743.19px = 10.0px，与两个 form-item 之间的间距完全相同）。
+ *     加 margin-top 会多出一截（A 的 .db-sql-actions 用 6px，但那是它自己的动作行）。
+ * 所以这一块维持 padding: 0 / 无 margin —— 值本身不动，位置变了而已。 */
 .aa-source-row {
   padding: 0;
   display: flex;
