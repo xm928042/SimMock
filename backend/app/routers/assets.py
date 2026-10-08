@@ -16,6 +16,12 @@
 
 权限：读走 `require_member`（公开项目可读），写走 `require_member_strict`
 （公开项目访客不可写），与 bank.py 同口径。
+
+第四条口径（2026-10-08 加，D16）：**转换只做「本地 → URL」一个方向**。
+`POST .../assets/{id}/convert-to-url` 是独立端点而非 PUT 的字段，理由见该
+handler 的 docstring；「URL → 本地」**不实现**（它要服务端代抓，而 mock 端点
+免认证公开 ⇒ 等于开一个开放代理，规格 §6/D9 的不变式不许破）。本模块因此
+**零出站调用**，转换的「零网络 I/O」不是顺带的性质，是它能安全存在的原因。
 """
 
 from __future__ import annotations
@@ -38,7 +44,10 @@ from app.models.asset import Asset
 from app.models.example import ApiExample
 from app.models.project import Project
 from app.models.user import User
-from app.schemas.asset import AssetList, AssetListItem, AssetRead, AssetUpdate, AssetUrlCreate
+from app.schemas.asset import (
+    AssetConvertToUrl, AssetList, AssetListItem, AssetRead, AssetUpdate,
+    AssetUrlCreate,
+)
 from app.services.asset_refs import ref_counts, referencing_examples
 from app.services.asset_response import parse_image_body, parse_redirect_body
 from app.services.asset_store import (
@@ -90,6 +99,17 @@ UserDep = Annotated[User, Depends(get_current_user)]
 # 用 \Z 不用 $：Python 的 `$` 会在**末尾换行之前**匹配，于是 "http://x/a\n"
 # 能通过 —— 而 CRLF 随后会被 B3 原样搬进 Location 头。
 _URL_RE = re.compile(r"^https?://[^\s]+\Z", re.IGNORECASE)
+
+# 形状不合格（缺 scheme / 含空白 / scheme 不是 http(s)）时的 400 文案。
+#
+# 提成模块常量是为了让 `create_url_asset` 与 `convert_asset_to_url`
+# **引用同一个对象** —— 两处各写一份字面量，早晚会有人只改一处，
+# 于是「同一个地址在建资源时能过、在转资源时被拒」这种不可预期的分叉
+# 就出现了。判据（`_URL_RE`）与文案（这里）本来就是一件事。
+_URL_SHAPE_MSG = (
+    "网址需以 http:// 或 https:// 开头，且不能含空格或换行"
+    "（不接受 file/javascript/data 等协议）"
+)
 
 _DELIVERIES = ("inline", "attachment")
 # 删除被拦截的 400 文案里最多点名几处。超过就只列前 N 条 + 给真实总数：
@@ -506,11 +526,7 @@ async def create_url_asset(
     """
     url = body.url.strip()
     if not _URL_RE.match(url):
-        raise AppError(
-            ErrorCode.BAD_REQUEST,
-            "网址需以 http:// 或 https:// 开头，且不能含空格或换行"
-            "（不接受 file/javascript/data 等协议）",
-        )
+        raise AppError(ErrorCode.BAD_REQUEST, _URL_SHAPE_MSG)
     url = _ascii_url(url)
     try:
         name = sanitize_asset_name(body.name)
@@ -591,6 +607,150 @@ async def update_asset(
     except IntegrityError:
         await session.rollback()
         raise AppError(ErrorCode.CONFLICT, "资源名已存在，请换一个名字") from None
+    return AssetRead.model_validate(row, from_attributes=True)
+
+
+# ---------------------------------------------------------------------------
+# 本地 → URL 转换（规格 §7、决策 D16）
+# ---------------------------------------------------------------------------
+
+
+@router.post("/projects/{project_id}/assets/{asset_id}/convert-to-url")
+async def convert_asset_to_url(
+    project: ProjectWriteDep,
+    asset_id: int,
+    body: AssetConvertToUrl,
+    session: SessionDep,
+) -> AssetRead:
+    """把已上传的资源转成外部链接。**不可逆**：`content_b64` 被真的清空。
+
+    ## 为什么是独立端点，而不是 PUT 的第三个字段（D16）
+
+    PUT 的语义是「改属性」，客户端**可以安全重试**。转换是「换类型 + 丢字节」：
+    同一个 body 里既改名字又转类型时，丢没丢字节说不清，而「改个名字」是
+    本文件里最无害的路径 —— 不该让它也带上丢数据的可能。换动作就该换端点，
+    且方法从幂等的 PUT 变成 POST。
+
+    ⚠️ **刻意没有 `confirm: true` 字段**：一个所有调用方都会无脑填 `true` 的
+    布尔不是确认，只是把一次调用变两次，并多造一个「忘了填 → 400」的失败模式。
+    确认在该做的地方做（UI 弹窗）；服务端这边的显式性由「独立 URL + POST」提供。
+    详见 `schemas/asset.py::AssetConvertToUrl` 的 docstring。
+
+    ## 只做「本地 → URL」这一个方向 ——「URL → 本地」被**砍掉**（D16）
+
+    那半个方向必须由**服务端代抓**外部地址才能拿到字节，而规格 §6/D9 把
+    「绝不代抓」定为**不变式**，理由是一条安全边界：
+
+        mock 端点是**免认证公开**的（`/mock/{code}/**` 无需任何 token）。
+        一旦平台提供「把任意外部 URL 抓成字节」的原语，**任何匿名请求者
+        都能让本平台替他访问内网 / 元数据服务 / 带 token 的内部系统** ——
+        那就是**开放代理**。
+
+    所以本端点**零出站调用**：整个模块没有任何 httpx/fetch
+    （`tests/test_assets_api.py::test_router_module_never_imports_a_fetch_primitive`
+    守着这条）。也因此**私网/环回地址允许存** —— 没有 SSRF 面就没有理由拦。
+    「URL → 本地」需要一次显式的「允许代抓」授权与 SSRF 闸门，那是**改规格**，
+    不是本端点该顺手带的东西；本仓**不留任何「未来可以」的钩子**。
+
+    ## 为什么转换后 mock 端点**仍然可用**（这是「不加引用闸门」的根据）
+
+    `response_body` 里写的是 `asset:<id>`，与资源自身的 kind **无关**，
+    而 mock 端点的分派读的是**当前那一行**的 kind：转成 url 型后它走
+    302 分支、`Location` 原样。也就是「原来出图的接口变成跳外链」，
+    **不是坏图、不是 500**。删除之所以要闸门，是因为删掉之后引用会悬空
+    （运行时 404/500）；转换没有悬空，所以再加一道闸门只会挡住一个
+    用户有权做的、且后果可见可逆（重新上传即可）的操作。
+
+    ## 逐字段：哪些必须动、哪些必须不动
+
+    | 字段 | 本地 → URL 后 | 为什么 |
+    |---|---|---|
+    | `kind` | `"url"` | 运行时分派就靠它 |
+    | `url` | 新地址（已过两道闸门） | 302 的 `Location` 原样取它 |
+    | `content_b64` | **NULL** | 不代抓 ⇒ 没有字节可存。留着它等于既占 MEDIUMTEXT 又让「丢字节」这件事名不副实 |
+    | `size_bytes` | `0` | 不代抓 ⇒ 大小未知且不该猜（与 `create_url_asset` 同口径）|
+    | `width` / `height` | `NULL` | 尺寸是对**字节**的描述；字节没了，尺寸是谎报 |
+    | `mime` | `application/octet-stream` | 同上：mime 是对**字节**的描述。留着 `image/png` 等于**断言**那个外链的站会返回 PNG —— 而我们拒绝去问它。与 `create_url_asset` 收敛成同一形态，两条建 URL 型的路产出同样的行 |
+    | `name` / `delivery` / `created_by` / `asset_refs` | **不动** | 见下方「三样刻意不动」 |
+
+    ### 三样刻意不动（以及为什么）
+
+    - **`name`**：转换不是改名。改了会让「我转个类型，怎么资源名也变了」。
+    - **`delivery`**：它是**用户设的展示偏好**，不是从类型推出来的。对 url 型
+      它本来就不参与任何判断（`update_asset` 的内联守卫显式豁免 url 型；
+      mock 的 url 分支与 `/raw` 都不读它），所以保留它只是保留用户的偏好，
+      重置它才是在一个与展示无关的动作里悄悄改设置。
+    - **`created_by`**：保留**原上传者**。⚠️ 这里有一个已知缺口：转换之后
+      「谁把这个 URL 设上去的」在库里查不到（`created_by` 仍指原上传者）。
+      补它要加一列 ⇒ 迁移 + 三处 DDL 同步，超出本轮范围（见报告「遗留缺口」）。
+      不覆盖 `created_by` 是因为那会**销毁**「谁上传的」这条线索，
+      而销毁一条已有线索换一条半线索是净亏。
+
+    ### `asset_refs` 为什么不动（确认过，不是「顺手没碰」）
+
+    `api_examples.asset_refs` 是从 `response_body` 派生的列，由
+    `models/example.py` 末尾注册的 `set` 事件维护。转换**不写
+    `response_body`**，事件不触发，派生列就必然保持原值 —— 它与
+    `Asset` 自身任何字段都无关。所以引用关系、引用数、删除保护在转换后
+    **全部照旧**（引用它的响应仍然引用着它，只是运行时从「发字节」
+    变成「302」）。
+
+    ⚠️ **配额确实会退回**：`project_quota_bytes` 聚合条件是
+    `project_id + kind == "upload"`。转换后本行 `kind` 变成 `"url"` **且**
+    `size_bytes=0` —— 两个条件**各自都足以**让它不计入（任缺其一结论不变：
+    只改 kind 也退、只清 size_bytes 也退）。
+    ⚠️ 所以别把「两个条件同时成立」写成「互为保险」：配额回落**证明不了**
+    任何一个字段被正确重置了。`size_bytes=0` 的理由是独立的 —— 它是
+    `AssetRead` 对外的一个数字，21 配 0 字节是谎报（见上方逐字段表）。
+    两个字段各自被谁守着见 `tests/test_assets_api.py`：
+    `test_convert_local_to_url_clears_bytes_and_metadata`（逐字段）
+    与 `test_convert_frees_quota_bytes`（只断可观察的回落）。
+    """
+
+    row = await _get_or_404(session, project.id, asset_id)
+
+    # 已是 url 型 → 明确 400 而不是静默 no-op：
+    # 静默成功会让用户以为「转换生效了」，而实际什么都没发生
+    # （这条与「第三种 kind」分开判，因为两者的用户处境不同：
+    #  一个是「重复操作」，一个是「数据坏了」）。
+    if row.kind == "url":
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "该资源已经是链接类型，无需转换"
+        )
+
+    # 不变式：**不允许「看不懂的 kind 参与语义决策」**。这里问的是
+    # 「**这是** upload 吗」→ 白名单式 `== "upload"`（与 mock.py 分派处
+    # 同问法、同枚举位置）。写成 `!= "url"` 就 fail-open：第三种 kind
+    # 会被当成可转换的资源，而它根本没有「已上传的字节」可丢。
+    if row.kind != "upload":
+        raise AppError(
+            ErrorCode.BAD_REQUEST, "该资源类型无法转换，请重新上传后再试"
+        )
+
+    # 与 `create_url_asset` **逐字复用**同一套 URL 校验，不另写一份：
+    # 同一批输入在两个端点给出同一句文案，是可预期的；两处各判一遍必然分叉。
+    url = body.url.strip()
+    if not _URL_RE.match(url):
+        raise AppError(ErrorCode.BAD_REQUEST, _URL_SHAPE_MSG)
+    url = _ascii_url(url)
+
+    row.kind = "url"
+    row.url = url
+    # 截断必须发生在入库前：url 列宽 2048、filename 列宽 255，
+    # 不截会撞 DataError → 500（MySQL 严格模式）。与 create_url_asset 同理。
+    row.filename = url[:255]
+    row.content_b64 = None
+    row.size_bytes = 0
+    row.width = None
+    row.height = None
+    # mime 与宽高同类：都是对**字节**的描述，而字节已经没了。留着
+    # `image/png` 是在替那个外链的站断言它会返回 PNG —— 我们拒绝去问它
+    # （不代抓），所以那是谎报。清成 octet-stream 与 `create_url_asset`
+    # 收敛成同一形态，让两条建 URL 型的路产出**同样的一行**。
+    row.mime = "application/octet-stream"
+    # 刻意**不**重置 delivery / name / created_by —— 见 docstring
+    # 「三样刻意不动」。PUT 才是它们的正路。
+    await session.commit()
     return AssetRead.model_validate(row, from_attributes=True)
 
 

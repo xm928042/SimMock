@@ -1140,6 +1140,579 @@ async def test_update_asset_empty_body_is_noop(session):
 
 
 # ---------------------------------------------------------------------------
+# 本地 → URL 转换（规格 §7、决策 D16）
+#
+# ## 判据独立性（本项目的核心纪律，栽过 11 次）
+#
+# 下面 `SPEC_*` 字面量全部是**独立抄写**的，**没有**一个是从
+# `app.routers.assets` import 来的。`_URL_SHAPE_MSG` 那种模块常量看着
+# 「正好可以从被测模块 import 来断言省事」，但那等于让判据与被测对象
+# **共享同一个来源**：改文案时两侧一起变，用例恒绿 —— 守不住任何东西。
+# 同理，配额回落不复用 `project_quota_bytes()`（那是被测实现），而是按
+# 规格 §3.1 的口径在测试里**自己写一遍** `SUM(size_bytes) WHERE kind='upload'`。
+#
+# ## 断言的宽度按「与被测对象是否独立」定，不按「写得多严」定
+#
+# 每条用例的注释都说明它在守什么；写「我在守 X」这句话时，本文件的纪律是
+# **对每条关键用例实际做过一次变异**（改坏实现看它是否变红），
+# 对照表见 `.superpowers/sdd/2026-09-30-asset-library/d3-report.md`。
+# ---------------------------------------------------------------------------
+
+# 形状不合格（缺 scheme / 含空白 / scheme 非 http(s)）—— 与既有「建 URL 型」
+# 端点**逐字同一条**。写成 dict 的独立副本而不是 import 路由里的常量。
+SPEC_URL_SHAPE = (
+    "网址需以 http:// 或 https:// 开头，且不能含空格或换行"
+    "（不接受 file/javascript/data 等协议）"
+)
+# 非 ASCII：这条 URL 会被原样搬进 302 的 Location（免认证公开端点），
+# Starlette 用 latin-1 → UnicodeEncodeError = 500。
+SPEC_URL_NON_ASCII = (
+    "网址不能含中文或特殊字符，请用浏览器地址栏复制已转义的完整网址"
+    "（如 %E4%BD%A0%E5%A5%BD）"
+)
+# 控制字符：h11 不报错、裸高位/控制码原样上响应线的那一类。
+SPEC_URL_CONTROL = "网址不能含控制字符或空格，请检查是否粘贴完整"
+# 本地 → URL 转换自己的两条（这两条**不在**既有 §9 表里**，是本次新增；
+# 候选文案已在报告里登记，见报告「§9 未覆盖的新增文案」）
+SPEC_ALREADY_URL = "该资源已经是链接类型，无需转换"
+SPEC_UNKNOWN_KIND = "该资源类型无法转换，请重新上传后再试"
+
+CONVERT_SUFFIX = "/convert-to-url"
+
+
+def _convert_url(pid: int, aid: int) -> str:
+    return f"{_ASSETS_URL.format(pid=pid)}/{aid}{CONVERT_SUFFIX}"
+
+
+async def _uploaded_png_id(c: AsyncClient, pid: int, name: str = "a.png") -> int:
+    r = await _upload(c, pid, name, PNG)
+    assert r.status_code == 201, r.text
+    return r.json()[0]["id"]
+
+
+async def _asset_row(session, aid: int):
+    """绕开 identity map 重新读那一行 —— 用例要验的是**落库**结果，
+    而不是同一个 session 里那个还带着内存态的 ORM 对象。
+
+    API 请求跑在**另一个** session（`get_session` 依赖）里，所以本 session
+    之前读过的 Asset 必须**强制重取**。用 `populate_existing` 而不是
+    `session.expire_all()`：后者把 Project/User 也一起过期，于是后面
+    `p.id` 那种**同步**属性访问要去 lazy load → `MissingGreenlet`。
+    """
+    from app.models.asset import Asset
+
+    return (await session.execute(
+        select(Asset).where(Asset.id == aid)
+        .execution_options(populate_existing=True))).scalar_one()
+
+
+async def _asset_example(session, project, body: str, path: str = "/conv") -> dict:
+    """建一条 `response_format=asset` 的响应，返回可直接 GET 的 mock 路径。
+
+    本文件没有这类夹具（`mock_example_factory` 在 test_mock_asset_response.py
+    里），照那边 `_ExampleFactory.__call__` 的最简形态自建，只建本节需要的东西。
+    """
+    from app.models.api import Api
+    from app.models.example import ApiExample
+
+    api = Api(project_id=project.id, method="GET", path=path, match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    ex = ApiExample(api_id=api.id, name="默认响应", is_default=True,
+                    status_code=200, response_format="asset",
+                    response_body=body)
+    session.add(ex)
+    await session.commit()
+    await session.refresh(ex)
+    return {"mock_path": f"/mock/{project.code}{path}", "api_id": api.id,
+            "example_id": ex.id, "path": path}
+
+
+async def test_convert_local_to_url_clears_bytes_and_metadata(session):
+    """**主路径**：upload → url 之后，**每一个描述「字节」的字段都必须空掉**。
+
+    我在守的是「丢字节」这件事**名副其实**：只改 `kind` 的话，这一行会同时
+    声称「我是个外链」与「我还有 21 字节 PNG 内容、3×2 尺寸、image/png 类型」，
+    而 B3 的 302 分支根本不看那些 —— 于是库里躺着一份没人能取回、却仍在占
+    MEDIUMTEXT 与配额口径的字节（`content_b64` 非空时它照样计入 `kind` 判定
+    之外的一切）。
+
+    `mime` 为什么也清：mime 是**对字节**的描述，而字节已经没了；留着
+    `image/png` 等于替那个外链的站断言它会返回 PNG —— 而我们拒绝去问它
+    （不代抓）。清成 octet-stream 与 `create_url_asset` 收敛成同一形态。
+
+    ⚠️ `name` / `delivery` / `created_by` 刻意**不动**（转换不是改名，
+    delivery 是用户的展示偏好）。这一条同时钉住「动」与「不动」两侧 ——
+    只断「该空的空了」的话，把 `name` 也一起清掉的实现照样绿。
+
+    ## ⚠️ 「不动」那三样必须**先被改成别的值**，否则断言是空的
+
+    变异实测（报告对照表 M8/M9/M10）：
+    - `delivery`：位图上传的缺省值就是 `inline`，而「重置成 inline」这个变异
+      写出来的值**恰好也是** `inline` → 断言两侧相等，**恒真**。所以本用例
+      先用 PUT 把它翻成 `attachment` 再转换。
+    - `created_by`：`_asset_row()` 每次返回的是 identity map 里的**同一个**
+      ORM 对象。若断言写成 `after.created_by == src_row.created_by`，
+      那就是**拿对象和自己比** —— 变异把两处同时改成 None，照样相等。
+      所以「转换前」的值必须**取成普通 int**（`int(...)`）再比。
+    这两条都不是理论担忧，是实测出来的两个 ESCAPED。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        before = (await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                              headers=_bearer("alice")))
+        assert before.status_code == 200 and before.content == PNG, before.text
+        # 先把 delivery 翻成 attachment：位图缺省是 inline，不翻的话
+        # 「重置 delivery」这个变异写出来的值与缺省值相同，断言恒真。
+        flipped = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{aid}",
+                              headers=_bearer("alice"),
+                              json={"delivery": "attachment"})
+        assert flipped.status_code == 200 and flipped.json()["delivery"] \
+            == "attachment", flipped.text
+        src = (await c.get(_ASSETS_URL.format(pid=p.id),
+                           headers=_bearer("alice"))).json()["items"][0]
+    # ⚠️ 取成**普通值**再比：src_row 是 identity map 里的同一个对象，
+    # 拿它跟转换后重新读到的自己比是恒真断言（实测 ESCAPED）。
+    src_created_by = int((await _asset_row(session, aid)).created_by)
+    assert src_created_by > 0, "上传时就该记下创建者（审计线索）"
+    async with _client() as c:
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={"url": "https://cdn.example.com/moved.png"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["kind"] == "url"
+    assert body["url"] == "https://cdn.example.com/moved.png"
+    assert body["size_bytes"] == 0, "不代抓 ⇒ 大小未知，不该猜"
+    assert body["width"] is None and body["height"] is None, \
+        "尺寸是对字节的描述，字节没了尺寸就是谎报"
+    assert body["mime"] == "application/octet-stream"
+    assert body["filename"] == "https://cdn.example.com/moved.png"
+    # 刻意不动的那三样
+    assert body["name"] == src["name"]
+    assert body["delivery"] == "attachment", \
+        "delivery 是用户的展示偏好，转换不该把它重置"
+
+    row = await _asset_row(session, aid)
+    assert row.content_b64 is None, "字节必须**真的**清空（不可逆，无回收站）"
+    assert row.size_bytes == 0 and row.width is None and row.height is None
+    assert row.kind == "url" and row.url == "https://cdn.example.com/moved.png"
+    # created_by 仍是原上传者：库里查得到「谁上传的」这条线索
+    assert int(row.created_by) == src_created_by, "转换不得销毁「谁上传的」线索"
+
+    # 不变式 2：content_b64 永不出现在任何响应体（转换的响应也算）
+    assert "content_b64" not in r.text
+    import base64
+    assert base64.b64encode(PNG).decode() not in r.text
+
+
+async def test_convert_frees_quota_bytes(session):
+    """**配额确实回落** —— 断的是**可观察的回落**，不是「靠哪个字段回落」。
+
+    口径（规格 §3.1）：`SUM(size_bytes) WHERE project_id=? AND kind='upload'`。
+    转换后本行 `kind='url'` 且 `size_bytes=0`，**两个条件各自都足以**让它不计入。
+
+    ⚠️ 因此本用例**不能**反过来证明 `size_bytes=0` 那一行是必要的：变异实测
+    （报告对照表 M3「不清 size_bytes」）删掉它之后本用例**照样绿** —— 配额照样
+    回落，因为 `kind` 已经变成 `'url'`。谁守 `size_bytes=0`？是主路径那条
+    （`body["size_bytes"] == 0`，那是 `AssetRead` 对外的数字，21 配 0 字节是谎报）。
+    把「配额回落」当成「字段被正确重置」的证据是这条用例最容易犯的误用。
+
+    ⚠️ 这里**不复用** `asset_store.project_quota_bytes()` —— 那是被测实现，
+    从它 import 再拿来比就是自己和自己比；口径在本测试里按规格重写一遍。
+    两条断言都要：API 口径（用户看得见的 `used_bytes`）与 SQL 口径（规格原文）。
+    """
+    from sqlalchemy import func
+
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        before = (await c.get(_ASSETS_URL.format(pid=p.id),
+                              headers=_bearer("alice"))).json()["used_bytes"]
+        assert before == len(PNG)
+        await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                     json={"url": "https://cdn.example.com/moved.png"})
+        after = (await c.get(_ASSETS_URL.format(pid=p.id),
+                             headers=_bearer("alice"))).json()["used_bytes"]
+    assert after == 0, f"转换后配额必须回落，used_bytes={after}"
+
+    used = (await session.execute(
+        select(func.coalesce(func.sum(Asset.size_bytes), 0)).where(
+            Asset.project_id == p.id, Asset.kind == "upload"))).scalar()
+    assert int(used) == 0
+
+
+async def test_convert_referenced_asset_still_serves_302(session):
+    """**最容易漏的一条**：被引用的资源转成 url 后，mock 端点必须**仍然能用**。
+
+    我在守的是「转换不制造悬空引用」。`response_body` 里写的是 `asset:<id>`，
+    与资源自身的 kind **无关**；mock 端点的分派读的是**当前那一行**的 kind。
+    所以转成 url 型之后同一个 URL 应该变成 **302 + Location 原样**，而不是
+    坏图、不是 500、不是 404。
+
+    ⚠️ 如果实现给转换加了「被引用就拒绝」的闸门，这条会红（400）—— 那也是
+    一种「安全」选择，但它把「用户有权做、后果可见、重新上传即可回退」的
+    操作一律挡住，而引用链**根本没坏**。所以这条断言的是**设计选择**本身：
+    闸门存在的话这里会是 400，请连同 docstring 一起重新评估。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        ex = await _asset_example(session, p, f"asset:{aid}")
+        first = await c.get(ex["mock_path"], follow_redirects=False)
+        assert first.status_code == 200 and first.content == PNG, first.text
+        await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                     json={"url": "https://cdn.example.com/moved.png"})
+        after = await c.get(ex["mock_path"], follow_redirects=False)
+    assert after.status_code == 302, f"引用它的 mock 端点必须仍可用：{after.text[:300]}"
+    assert after.headers["location"] == "https://cdn.example.com/moved.png"
+    assert after.content == b"", "302 不得带 body"
+    # 诊断头也还在（「试一试」与排障要能定位到是哪条响应）
+    assert after.headers["x-mock-api-id"] == str(ex["api_id"])
+    assert after.headers["x-mock-example-id"] == str(ex["example_id"])
+
+
+async def test_convert_leaves_asset_refs_derived_column_untouched(session):
+    """**`asset_refs` 不受转换影响** —— 它由 example 的 `response_body` 派生。
+
+    我在守的是「转换不碰 example」。`api_examples.asset_refs` 是派生列，
+    由 `models/example.py` 末尾注册的 `set` 事件维护；转换只写 `assets` 一行，
+    事件不触发 ⇒ 引用数、引用保护都必须**照旧**。
+
+    断三处，缺一不可：
+    1. 列表里的 `ref_count` 仍是 1（不是被「转成外链 ⇒ 没人引用了」抹掉）；
+    2. `DELETE` 仍被引用保护拦下（400 且**点名**那条响应）；
+    3. 库里那行 `asset_refs` 逐字未变。
+    只断 ①的话，一个「转换时顺手把引用摘掉」的实现照样绿 —— 而那会让
+    「删掉这个资源」从 400 变成 204，**真的制造悬空引用**。
+    """
+    from app.models.example import ApiExample
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        ex = await _asset_example(session, p, f"asset:{aid}")
+        await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                     json={"url": "https://cdn.example.com/moved.png"})
+        listed = (await c.get(_ASSETS_URL.format(pid=p.id),
+                              headers=_bearer("alice"))).json()
+        dele = await c.delete(f"{_ASSETS_URL.format(pid=p.id)}/{aid}",
+                              headers=_bearer("alice"))
+        # 被拦下的删除不得留下副作用：资源必须还在（没有 GET /assets/{id}，
+        # 用列表口径验「这一行还存在」）
+        after_list = (await c.get(_ASSETS_URL.format(pid=p.id),
+                                  headers=_bearer("alice"))).json()
+    item = next(i for i in listed["items"] if i["id"] == aid)
+    assert item["ref_count"] == 1, "引用数必须照旧（它派生自 response_body）"
+    assert dele.status_code == 400, f"引用保护必须照旧：{dele.text[:200]}"
+    msg = dele.json()["message"]
+    assert "正被响应引用" in msg and ex["path"] in msg and "默认响应" in msg
+    assert any(i["id"] == aid for i in after_list["items"]), \
+        "被拦下的删除不得留下副作用"
+
+    row = await session.get(ApiExample, ex["example_id"])
+    assert list(row.asset_refs) == [aid], f"派生列不该变，实际 {row.asset_refs!r}"
+
+
+async def test_convert_url_asset_again_is_400_not_silent_noop(session):
+    """**已是 url 型再转 → 明确 400**，不是静默成功、不是 500。
+
+    静默 200 会让用户以为「转换生效了」，而实际什么都没发生（url 被原地
+    覆盖还是被忽略都无从得知）。这条与「第三种 kind」分开判：两者的用户处境
+    不同 —— 一个是「重复操作」，一个是「数据坏了」。
+
+    同时断「报错时**什么都没改**」：已有的 url 必须是原值。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await c.post(f"{_ASSETS_URL.format(pid=p.id)}/url",
+                            headers=_bearer("alice"),
+                            json={"name": "ext",
+                                  "url": "http://127.0.0.1:1/orig.png"})).json()["id"]
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={"url": "https://cdn.example.com/second.png"})
+    assert r.status_code == 400, f"重复转换不该 200（静默成功最坏）：{r.text[:200]}"
+    assert r.json()["message"] == SPEC_ALREADY_URL
+    row = await _asset_row(session, aid)
+    assert row.url == "http://127.0.0.1:1/orig.png", "被拒的请求不得改动任何字段"
+
+
+async def test_convert_unknown_kind_is_400_not_fail_open(session):
+    """**不变式：不允许「看不懂的 kind 参与语义决策」。**
+
+    我在守的是白名单式判定（`row.kind == "upload"`）。写成黑名单
+    （`if row.kind != "url"` 就当可转换）的话，第三种 kind 会被**放行** ——
+    而它根本没有「已上传的字节」可丢，转换等于凭空给一行坏数据造一个新 URL。
+
+    ⚠️ 造这行时**故意填上合法 PNG 字节**：修前的症状更刺眼（成功转换、
+    字节被静默丢弃），而 `content_b64` 为 NULL 那一支由
+    `test_convert_local_to_url_clears_bytes_and_metadata` 覆盖。
+    断「被拒且**一行未改**」——只断状态码的话，一个「拒了但顺手清了字节」的
+    实现照样绿，而那正是不可逆的那半边。
+    """
+    import base64 as _b64
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+    row = await _asset_row(session, aid)
+    row.kind = "weird"
+    row.content_b64 = _b64.b64encode(PNG).decode()
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={"url": "https://cdn.example.com/x.png"})
+    assert r.status_code == 400, f"第三种 kind 不该被当成可转换：{r.text[:200]}"
+    assert r.json()["message"] == SPEC_UNKNOWN_KIND
+    after = await _asset_row(session, aid)
+    assert after.kind == "weird", "被拒的请求不得改动 kind"
+    assert after.url is None, "被拒的请求不得写 url"
+    assert after.content_b64 == _b64.b64encode(PNG).decode(), "字节不得被丢"
+
+
+@pytest.mark.parametrize("label,bad_url,expected", [
+    ("缺 scheme", "cdn.example.com/a.png", SPEC_URL_SHAPE),
+    ("javascript:", "javascript:alert(1)", SPEC_URL_SHAPE),
+    ("file://", "file:///etc/passwd", SPEC_URL_SHAPE),
+    ("data:", "data:text/html,<script>1</script>", SPEC_URL_SHAPE),
+    ("gopher", "gopher://x/a", SPEC_URL_SHAPE),
+    ("内部空格", "http://x/a b.png", SPEC_URL_SHAPE),
+    ("内部换行", "http://x/a\nb.png", SPEC_URL_SHAPE),
+    ("CRLF 注入", "http://x/a\r\nSet-Cookie: a=1", SPEC_URL_SHAPE),
+    ("CJK 主机+路径", "http://例子.com/图片.png", SPEC_URL_NON_ASCII),
+    ("emoji", "http://x/\U0001f642.png", SPEC_URL_NON_ASCII),
+    ("拉丁1 区间", "http://x/Ünï.png", SPEC_URL_NON_ASCII),
+    ("NUL", "http://x/a\x00b", SPEC_URL_CONTROL),
+    ("ESC", "http://x/a\x1bb", SPEC_URL_CONTROL),
+    ("DEL", "http://x/a\x7fb", SPEC_URL_CONTROL),
+])
+async def test_convert_rejects_bad_url_with_the_existing_copy(
+        session, label, bad_url, expected):
+    """**逐字复用既有 URL 文案**：转换端点不另发明一套说法。
+
+    同一批输入在「建 URL 型」与「转 URL 型」两个端点必须给出**同一句**文案 ——
+    两处各判一遍必然分叉，而分叉的后果是「同一个地址在建资源时能过、在转资源
+    时被拒」这种没法向用户解释的差别。
+
+    三个子判据各有归属，分开断：
+    - 形状（缺 scheme / 非 http(s) / 含空白）：`_URL_RE` 那道
+    - 非 ASCII：会原样搬进 302 的 `Location`，latin-1 编不了 → 公开端点 500
+    - 控制字符：h11 **不报错**、裸控制码上响应线，畸形头连现象都没有
+    全部断 400 + **逐字**文案，且**一个字节都不许落库**（含原资源不变）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={"url": bad_url})
+    assert r.status_code == 400, (label, r.status_code, r.text[:200])
+    assert r.json()["message"] == expected, label
+    row = await _asset_row(session, aid)
+    assert row.kind == "upload" and row.url is None, \
+        f"{label}: 被拒的请求不得改动原资源"
+    assert row.content_b64 is not None, f"{label}: 字节不得被丢"
+
+
+async def test_convert_does_not_fetch_the_target(session):
+    """**转换零出站调用**（D16 的安全根据）：目标是**关着的端口**也照样 200。
+
+    判据独立于被测对象：不数 HTTP 客户端的调用（那要 import httpx 去打桩，
+    反而给被测模块递刀子），而是让「如果它真去抓」这件事**必然失败** ——
+    `127.0.0.1:1` 没有监听，任何一次 connect 都是 ConnectionRefused，
+    表现会是 500。这条测试因此也顺带证明了 D16 的核心论断：
+    URL → 本地之所以不能做，是因为它**必须**引入这种出站调用。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={"url": "http://127.0.0.1:1/closed.png"})
+    assert r.status_code == 200, (
+        f"连不上的目标不该影响转换（说明服务端去抓了）：{r.text[:200]}")
+    assert r.json()["url"] == "http://127.0.0.1:1/closed.png"
+
+
+async def test_convert_long_url_is_truncated_not_500(session):
+    """**边界**：url 列宽 2048、filename 列宽 255，截断必须发生在入库前。
+
+    不截会撞 MySQL 严格模式的 DataError → 500（规格 §9 禁 500）。URL 本身
+    收在 2048（pydantic 层 422，与 `AssetUrlCreate` 同口径），但 filename
+    只有 255 —— 于是 300 字符的 URL 是**合法输入**且必须成功，`filename`
+    必须被截到 255。
+    """
+    _, p = await _seed(session)
+    long_url = "https://cdn.example.com/" + "a" * 300 + ".png"
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={"url": long_url})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["url"] == long_url, "url 列收得下就不许改写用户给的地址"
+    assert len(body["filename"]) == 255
+    row = await _asset_row(session, aid)
+    assert len(row.filename) == 255
+
+
+async def test_convert_over_2048_chars_is_422_not_500(session):
+    """**边界**：超 2048 在 pydantic 层就 422，不走到 DB。
+
+    与 `AssetUrlCreate` 同口径（同一个列宽），所以是 422 而不是本项目的 400：
+    长度是 schema 契约，不是业务判定。断它是 422 的目的就是**钉住这个分层**
+    —— 哪天有人为了「文案友好」把它挪到路由层手写 400，这条会提醒重新评估。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={"url": "https://cdn.example.com/" + "a" * 2100})
+    assert r.status_code == 422, r.text[:200]
+    row = await _asset_row(session, aid)
+    assert row.kind == "upload" and row.url is None
+
+
+async def test_convert_requires_url_field(session):
+    """缺 `url` → 422，且资源**一字未改**（没有半个「空转换」）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                         json={})
+    assert r.status_code == 422, r.text[:200]
+    row = await _asset_row(session, aid)
+    assert row.kind == "upload" and row.content_b64 is not None
+
+
+async def test_put_does_not_convert(session):
+    """**「转换不在 PUT 上」这条设计决定必须是可观察的**。
+
+    PUT 带一个 `url` 字段必须**什么也不做**（pydantic 忽略多余字段），
+    资源仍是 upload 型、字节仍在。反过来实现（把转换挂到 PUT）的话这条会红
+    —— 而那正是 D16 否掉的形态：PUT 可安全重试，不该带着丢数据。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.put(f"{_ASSETS_URL.format(pid=p.id)}/{aid}",
+                        headers=_bearer("alice"),
+                        json={"url": "https://cdn.example.com/sneaky.png",
+                              "name": "renamed"})
+        assert r.status_code == 200, r.text
+        assert r.json()["name"] == "renamed"
+    row = await _asset_row(session, aid)
+    assert row.kind == "upload", "PUT 不得顺带转换类型"
+    assert row.url is None
+    assert row.content_b64 is not None, "PUT 不得丢字节"
+
+
+def test_no_url_to_local_conversion_endpoint_exists():
+    """**D16 的负向守卫**：「URL → 本地」必须**不存在**，且不留钩子。
+
+    断的是**不存在**而不是行为：转换方向的另一半必须由服务端代抓才能拿到
+    字节，而 mock 端点**免认证公开**（`/mock/{code}/**` 无需任何 token）——
+    于是「把任意外部 URL 抓成字节」的原语对**匿名请求者**开放，那正是
+    **开放代理**（规格 §6/D9 的不变式）。将来谁想加这个端点，这一条会逼他
+    先改规格、并在报告里论证 SSRF 闸门。
+
+    ⚠️ 判据是「路径里含 convert 的路由**只有** convert-to-url 这一条」。
+    写成 `assert "convert-to-local" not in paths` 的话，改个名字
+    （`import-from-url`、`pull-into-asset`）就绕过去了 —— 那才是钩子该有的
+    自由度。
+    """
+    paths = {getattr(r, "path", "") for r in app.routes}
+    convert_paths = {p for p in paths if "convert" in p}
+    assert convert_paths == {
+        "/api/v1/projects/{project_id}/assets/{asset_id}/convert-to-url"
+    }, f"出现了 D16 之外的转换端点：{sorted(convert_paths)}"
+
+
+async def test_convert_requires_authentication(session):
+    """未登录 → 401（转换会丢字节，比读危险得多，权限门不能松）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.post(_convert_url(p.id, aid),
+                         json={"url": "https://cdn.example.com/x.png"})
+    assert r.status_code == 401, r.text
+
+
+async def test_convert_public_project_stranger_is_403(session):
+    """公开项目：读走 require_member、写走 require_member_strict（与上传同口径）。"""
+    _, p = await _seed(session)
+    p.is_public = True
+    await session.commit()
+    session.add(User(username="stranger", password_hash=hash_password("p")))
+    await session.commit()
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        r = await c.post(_convert_url(p.id, aid), headers=_bearer("stranger"),
+                         json={"url": "https://cdn.example.com/x.png"})
+    assert r.status_code == 403, r.text
+    assert r.json()["message"] == "公开项目仅项目成员可编辑"
+    row = await _asset_row(session, aid)
+    assert row.kind == "upload" and row.content_b64 is not None
+
+
+async def test_convert_cross_project_404_is_identical_to_missing(
+        session, other_project):
+    """**跨项目一律 404，且与「不存在」逐字相同**（与既有隔离口径同一个形状）。
+
+    判据与 `test_cross_project_404_is_identical_to_missing` 同款：断的是
+    `foreign.json() == missing.json()`（整份响应体相等），不是状态码相等。
+    断状态码的话，一个「跨项目 404 + 另一句文案」的实现照样绿 ——
+    而那句话本身就是存在性探测接口（规格 §9）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        other_id = (await c.post(
+            f"{_ASSETS_URL.format(pid=other_project.id)}/url",
+            headers=_bearer("alice"),
+            json={"name": "b", "url": "http://x/b.png"})).json()["id"]
+        foreign = await c.post(_convert_url(p.id, other_id),
+                               headers=_bearer("alice"),
+                               json={"url": "https://cdn.example.com/stolen.png"})
+        missing = await c.post(_convert_url(p.id, 99999999),
+                               headers=_bearer("alice"),
+                               json={"url": "https://cdn.example.com/none.png"})
+    assert foreign.status_code == missing.status_code == 404
+    assert foreign.json() == missing.json()
+    assert foreign.json()["message"] == "资源不存在"
+    # 不得回显被探测资源的任何标识
+    assert "http://x/b.png" not in foreign.text
+    assert "cdn.example.com/stolen.png" not in foreign.text
+    # 且 B 项目那行必须**原封不动**（越权写入是最坏的结果）
+    row = await _asset_row(session, other_id)
+    assert row.url == "http://x/b.png"
+
+
+async def test_convert_keeps_raw_endpoint_working(session):
+    """转换后 `/raw` 与预览端点给的是**指针**，不是坏字节。
+
+    同一份损坏数据不允许在一个端点是 200、在另一个是错误；反过来也一样：
+    转成 url 型之后两个预览端点都必须走 `_url_pointer` 那条路。断的是
+    **端到端契约**（前端只有一套判读逻辑），不是某一行实现。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = await _uploaded_png_id(c, p.id)
+        await c.post(_convert_url(p.id, aid), headers=_bearer("alice"),
+                     json={"url": "https://cdn.example.com/moved.png"})
+        ex = await _asset_example(session, p, f"asset:{aid}")
+        raw = await c.get(f"{_ASSETS_URL.format(pid=p.id)}/{aid}/raw",
+                          headers=_bearer("alice"))
+        prev = await c.get(
+            f"/api/v1/projects/{p.id}/examples/{ex['example_id']}/image",
+            headers=_bearer("alice"))
+    pointer = {"kind": "url", "url": "https://cdn.example.com/moved.png"}
+    assert raw.status_code == 200 and raw.json() == pointer, raw.text
+    assert prev.status_code == 200 and prev.json() == pointer, prev.text
+
+
+# ---------------------------------------------------------------------------
 # 删除
 # ---------------------------------------------------------------------------
 
