@@ -1303,10 +1303,43 @@ function formatOutput(out: string): string {
   font-size: 12px;
   color: var(--mp-color-text-secondary);
 }
+/* ⚠️ 这条**看着**够不到、实际生效（2026-10-08 实测钉住），别当死规则删：`.el-select`
+ * 是 el-select 组件的**根元素**。Vue 3 的 scoped 只把 data-v 打在「本组件模板里写出的
+ * 元素」+「子组件的根元素」上 —— 根元素算后者，所以它带得住宿主的 data-v。
+ * 实测（B 面板，宿主 scope = data-v-ec6fba65）：
+ *   dv = [data-v-6412a120(AiSourceSelect 自己的), data-v-ec6fba65(B 的)]、matches=true、
+ *   computed flex = 1 1 0%。删掉它源行里的 select 立刻不伸展、右侧留一截。 */
 .aa-source-row .el-select {
   flex: 1;
 }
-/* 状态 pill：收敛为柔和语义色（EP 默认 tag 高饱和，显"炸"） */
+/* 状态 pill：收敛为柔和语义色（EP 默认 tag 高饱和，显"炸"）
+ *
+ * ⚠️ 下面 4 组选择器（.el-tag 与三个 --类型 修饰类）**看着**够不到 EP 的内部节点、
+ * 实际全部生效，原因是同一个：`.el-tag` 与 `.el-tag--success/info/danger` 都是
+ * **el-tag 组件根元素**上的类（修饰类与基类在同一个 <span> 上），而子组件的根元素
+ * 带得住宿主的 data-v，所以这些 scoped 规则正常命中。
+ * 实测（项目 6 的 B 面板已开会话，宿主 scope = data-v-ec6fba65）：
+ *   - `.aa-banner .el-tag`            tag 根 dv=[data-v-ec6fba65]、matches=true、
+ *                                     border-radius=999px、font-weight=600、
+ *                                     border-color=transparent
+ *   - `.aa-banner .el-tag--success`   background-color=rgb(220,252,231)=#dcfce7
+ *     （EP 默认 --el-color-success-light-9=#f0f9eb，被这条压过 → 确实是本条在起作用，
+ *      不是碰巧同色）
+ *   - `.aa-actions .el-tag--danger`   同理 #fee2e2/#b91c1c（EP 默认 #fef0f0/#f56c6c）
+ *   - `.aa-assistant-card .el-tag--info` 同理 var(--mp-color-bg-soft)=#f1f5f9 /
+ *     var(--mp-color-text-secondary)=#64748b（EP 默认 #f4f4f5/#909399）
+ *
+ * `--info` 这两项目前在 B 的 banner / 卡片里**还没有对应的 el-tag**（banner 只有
+ * type="success"，卡片只有 success / danger），规则本身有效、只是暂时打不到东西 ——
+ * 以后往这两处加 type="info" 的 tag 会自动吃到柔和配色，不必再写规则。
+ *
+ * 真正够不到的是 EP 的**内部后代节点**（类名带 `__` 段的那种），B 侧唯一的例子
+ * `.el-form-item__label` 已于同日删掉，见下面 .aa-foot 处的留档。判别口诀与全仓机器
+ * 判据见 frontend/scripts/ai-panel-shell.test.mts 第 ⑥ 组。
+ *
+ * 2026-10-08 补：本段上一版注释只写「EP 默认 tag 高饱和，显炸」，读起来像在描述一条
+ * 够不到的规则。实测证明它一直生效，所以意图与实现一致 —— 不改值，只补上「为什么
+ * 够得到」，免得下一个人把它当死代码删掉（删了状态 pill 会当场变回高饱和方角）。 */
 .aa-banner .el-tag,
 .aa-assistant-card .el-tag,
 .aa-actions .el-tag {
@@ -1358,6 +1391,9 @@ function formatOutput(out: string): string {
   opacity: 0.4;
   cursor: not-allowed;
 }
+/* 同样是「根元素带宿主 data-v」那一类（`.el-icon` 是 el-icon 的根，判别口诀见上面
+ * .aa-source-row .el-select 处）：实测两个图标 dv=[data-v-ec6fba65]、matches=true、
+ * computed font-size=15px。别当死规则删。 */
 .aa-icon-btn .el-icon {
   font-size: 15px;
   display: block;
@@ -1425,22 +1461,61 @@ function formatOutput(out: string): string {
    `.el-drawer__body` 那条满高弹性布局。改接壳后它在弹窗里，弹窗 body 自带内边距 ——
    保留 border-top 会在「消息区 / 输入区」之间多出一道 A 没有的分隔线，
    保留 20px 会比 A 的输入区多缩一截，所以两处去掉，让结构与 A 一致。
-   内部的 .el-form-item / .el-form-item__label 规则一字未改。 */
+   内部只留 .aa-form 与下面那条 .aa-foot .el-form-item —— 原先这里还有第三条
+   `.aa-foot .el-form-item__label`，2026-10-08 删了（它从来没生效过，留档见其后）。 */
 .aa-foot {
   flex: none;
 }
 .aa-form {
   margin-top: 0;
 }
+/* 活的：`.el-form-item` 是 el-form-item 的**根元素**，带得住宿主 data-v（判别口诀见
+ * 上面 tag 那段与 .aa-source-row .el-select 处）。实测（B 面板）：
+ * dv=[data-v-ec6fba65]、
+ * matches('.aa-foot[data-v-ec6fba65] .el-form-item[data-v-ec6fba65]')=true、
+ * computed margin-bottom=10px（EP 默认 18px 被这条压住）——
+ * 上面 .aa-source-row 那段「实测间距 10.0px」的结论就是靠它成立的，所以这条不能删。 */
 .aa-foot .el-form-item {
   margin-bottom: 10px;
 }
-.aa-foot .el-form-item__label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--mp-color-text-primary);
-  padding-bottom: 6px;
-}
+
+/* ===== 2026-10-08 删掉一条**从来没生效过**的 scoped 规则（原样留档）=====
+ *
+ *   .aa-foot .el-form-item__label {
+ *     font-size: 13px;
+ *     font-weight: 600;
+ *     color: var(--mp-color-text-primary);
+ *     padding-bottom: 6px;
+ *   }
+ *
+ * 为什么它够不到：`.el-form-item__label` 是 el-form-item **内部**的 <label>，由 EP 自己
+ * 渲染，既不是「B 模板里写出的元素」也不是「子组件的根元素」，所以不带 B 的 data-v。
+ * 编译成 `.aa-foot[data-v-x] .el-form-item__label[data-v-x]` 之后永远匹配不上 ——
+ * 不报错、不报警、测试全绿，只是上面四个声明一个都不生效（静默失效的典型形态）。
+ *
+ * 实测（B 面板已开会话，宿主 scope = data-v-ec6fba65）：
+ *   - 该 <label> 的 data-v 属性列表 = **空数组**（对照：同页 .el-form-item 根节点
+ *     dv=[data-v-ec6fba65]、el-tag 根节点 dv=[data-v-ec6fba65]）
+ *   - matches('.aa-foot[data-v-ec6fba65] .el-form-item__label[data-v-ec6fba65]')=**false**
+ *   - computed：font-size=12px（EP 默认；规则想要的 13px 从未出现过）、
+ *     font-weight=400（不是 600）、color=rgb(51,65,85)（EP 的 --el-text-color-regular，
+ *     不是 --mp-color-text-primary）、padding-bottom=0px（不是 6px）
+ *   - 删掉前后把这四条的 computed 值与元素盒子（x/y/w/h）逐项对比过，**完全相同**
+ *     —— 死规则留着不留，渲染结果一个像素都不差。
+ *
+ * 连带作废的注释：原 .aa-foot 那段末尾写的「内部的 .el-form-item / .el-form-item__label
+ * 规则一字未改」，其中 `__label` 那一半已不成立，已在上面改成「原先还有第三条，已删」。
+ *
+ * ⚠️ 待定 —— **这条的意图没有实现，别当成已完成**（用户已明确：本次让 B 跟基准面板 A
+ * 走、零像素变化，所以不加 :deep()）：
+ *   那条规则想表达的是「输入区的 label 要比 EP 默认（12px / 400 / 弱化色）更醒目一点」：
+ *   13px、600、主色、6px 下间距。真要落地只能走 `:deep()`，例如
+ *     .aa-foot :deep(.el-form-item__label) { font-size: 13px; … }
+ * 而**基准 A（BankOpDialog.vue）那边必须同时改** —— A 的 #composer 里有同形状的
+ * el-form-item + AiSourceSelect，只改 B 会让 B 的输入区 label 比 A 更重，
+ * 「两个同形面板里同一个控件长得不一样」正是这一系列改造要消灭的东西（规格 §6.2 以 A
+ * 为视觉基准，A 只读不写）。所以这里只把意图与前置条件记下来，等两侧一起改时再动。
+ * 全仓同类形状的机器判据（含豁免名单）：frontend/scripts/ai-panel-shell.test.mts ⑥ 组。 */
 /* 补充信息类型切换（原型 seg 分段） */
 .aa-extra-label {
   display: flex;
@@ -1485,6 +1560,8 @@ function formatOutput(out: string): string {
   margin-top: 10px;
 }
 /* 主按钮右对齐（原型：银行变量提示居左，生成按钮居右） */
+/* 同上（`.el-button` 是 el-button 的根元素）：实测发送按钮 dv=[data-v-ec6fba65]、
+ * matches=true，这条负责把它推到动作行右端。 */
 .aa-actions > .el-button {
   margin-left: auto;
 }

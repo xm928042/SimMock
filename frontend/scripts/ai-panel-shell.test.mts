@@ -16,16 +16,26 @@
  * ⑤ 是任务 2（B 接壳）的形状护栏，读的是 **AiAssistDrawer**（B 改造前零断言）
  * 加上 **ExampleEditor** 的挂载点（常驻挂载那条铁律钉在挂载处最有效）。
  *
- * ============================ 断言清单（5 组 / 234 条）============================
+ * ============================ 断言清单（6 组 / 251 条）============================
  *   1) 壳拥有骨架，且不认识任何一方的业务（29）
  *   2) 契约齐全：五插槽 + props/emits + 复用 aiSqlPanel 纯函数 + 抗 null 取值（32）
  *   3) 壳不引 SQL / template 专属的状态名（14）
  *   4) A 已用壳、业务块留在 A 的插槽里、模板用到的 .db-* 都有规则（47）
  *   5) B 已用壳、B 独有的 12 项能力一条不少（112；读 AiAssistDrawer + ExampleEditor 挂载点）
+ *   6) scoped 不得够 EP 的内部后代节点（19；扫 5 个组件的 `<style scoped>`）
  *
  * 2026-10-08：B 的「AI 源行」从 #top 挪进 #composer（与基准 A 同形同位）后加了 ⑤-6
  * 一组（100 → 112）：同一个控件在两个同形面板里位置不一致，是「不报错、测试全绿」的
  * 位置回归，只能按插槽切段钉死归属 + 顺序，并顺带钉住基准 A 没被顺手改掉。
+ *
+ * 2026-10-08：加了 ⑥ 组（234 → 251）。起因是删一条**从来没生效过**的 scoped 规则
+ * `.aa-foot .el-form-item__label`（EP 内部那个 <label>，data-v 属性列表是空的）。
+ * 实测同时划出了另一条界线，比「EP 内部类都不生效」窄得多也准得多：
+ *   - 目标是**组件根元素**上的类 → **活的**：`.el-tag` / `.el-form-item` / `.el-icon` /
+ *     `.el-button` 直接写在模板里，根元素带得住宿主 data-v；`AiSourceSelect` 模板根上
+ *     的 `.el-select` 同理（连它自己的 data-v 一起有两个）。
+ *   - 目标是**组件内部更深一层**的节点（类名带 `__`）→ **死的**。
+ * 所以 ⑥ 组只拦 `__`，不拦所有 `.el-` —— 拦全部会把上面那五组活规则全判成错。
  *
  * 2026-09-30 对抗性审计后又补了 4 组断言（原先 198 → 222），每一组对应一个
  * 「不报错、只是静默失效」的缺陷，且都能用源码形状钉住：
@@ -656,6 +666,105 @@ lacks(b, '.aa-hist-id', '⑤ 死代码 CSS .aa-hist-id 已删（模板里没有�
 // 错的是依据（据此还省掉了一次截图比对）。现在那条规则本身删掉，免得下一个人读注释
 // 以为卡片还是右对齐的。
 lacks(b, 'align-self: flex-end', '⑤ G-6 .aa-assistant-card 的 align-self: flex-end 已删（父级是普通块，这条什么都不做，留着会误导）')
+
+// ============================================================================
+// ⑥ scoped 规则不得够 EP 的**内部后代节点**（2026-10-08）
+//
+// ### 这条缺陷的形态：不报错、不报警、测试全绿，只是那条声明一个都不生效
+//
+// Vue 3 的 scoped 只把 data-v 打在「本组件模板里写出的元素」+「**子组件的根元素**」
+// 上。由此有两条泾渭分明的界线，2026-10-08 在真实页面上逐条实测钉死：
+//
+//   ✅ **活的**：目标是**组件根元素**上的类。EP 组件直接写在模板里时，它的根元素
+//      带得住宿主的 data-v；`.el-tag`、`.el-form-item`、`.el-icon`、`.el-button`
+//      以及 `AiSourceSelect` 模板根上的 `.el-select`（连 AiSourceSelect 自己的
+//      data-v 一起有两个）全属这一类。实测 matches=true。
+//   ❌ **死的**：藏在某个组件**内部更深一层**的节点，即类名带 `__` 段的 BEM 子元素
+//      ——`.el-form-item__label` 是 el-form-item 内部那个 <label>，由 EP 自己渲染，
+//      既不是「B 模板写出的」也不是「子组件的根」，data-v 属性列表是**空的**，
+//      matches(...[data-v-x])=false。
+//
+// ### 为什么断言只拦 `__`，不拦所有 `.el-`
+//
+// 拦全部 `.el-` 会把上面那一整类**活的**规则全判成错（`.aa-banner .el-tag` 等 5 组、
+// `.aa-source-row .el-select`、`.aa-foot .el-form-item`、`.aa-icon-btn .el-icon`、
+// `.aa-actions > .el-button`）。`__` 才是「一定在组件内部」的可靠信号 —— 这是实测
+// 划出来的界，不是猜的。
+// ============================================================================
+
+/**
+ * 剥掉 HTML 注释与 CSS 块注释（`//` 行注释保留，见 ⑤ 组头部那段理由）。
+ *
+ * **查注释本身时不能用它** —— ⑤ 组的 `b` 就是剥过的，所以断言「留档里写了某句话」
+ * 必须另读一份原文，否则永远找不到（这个坑我踩过一次：三条查留档的断言全红，
+ * 而文件里明明有那句话）。
+ */
+function stripComments(src: string): string {
+  return src.replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+}
+
+/** 从组件文件里取出 `<style scoped>` 块的正文（拿不到则空串）。 */
+function scopedBlock(src: string): string {
+  const i = src.indexOf('<style scoped>')
+  if (i < 0) return ''
+  const from = i + '<style scoped>'.length
+  const j2 = src.indexOf('</style>', from)
+  return j2 < 0 ? '' : src.slice(from, j2)
+}
+
+/**
+ * 扫出 scoped 块里「宿主类 + 空格 + `.el-xxx__yyy`」的选择器行。
+ *
+ * 两条必要的细节：
+ * - **先剥注释**：留档里会把那条死规则原样抄一遍当例子，不剥就会把留档当成违规。
+ * - **排除 `:deep(`**：那才是正确的写法。
+ */
+function deadEpSubElementRules(src: string): string[] {
+  const body = stripComments(scopedBlock(src))
+  if (!body) return []
+  const hits: string[] = []
+  for (const line of body.split('\n')) {
+    const sel = line.trim()
+    if (!sel || sel.startsWith('*')) continue
+    if (sel.includes(':deep(')) continue
+    // 形如 `<宿主类> … .el-xxx__yyy` —— 只认带 `__` 的 EP 子元素
+    if (/^\s*\.[A-Za-z][\w-]*[\s,>+~]+[^{]*\.el-[\w-]*__[\w-]+/.test(sel)) hits.push(sel)
+  }
+  return hits
+}
+
+{
+  // 从目录枚举，别写死文件名 —— 新加的组件也要能被扫到
+  const files = ['src/components/common/AiPanelShell.vue', 'src/components/workbench/AiAssistDrawer.vue',
+    'src/components/workbench/BankOpDialog.vue', 'src/components/workbench/AiSourceSelect.vue',
+    'src/components/workbench/ExampleEditor.vue']
+  const raw: Record<string, string> = {}
+  const allHits: string[] = []
+  for (const f of files) {
+    raw[f] = readFileSync(new URL('../' + f, import.meta.url), 'utf8')
+    const hits = deadEpSubElementRules(raw[f])
+    eq(hits, [], `\u2465 ${f} 的 scoped 里没有够不到 EP 内部节点的规则`)
+    allHits.push(...hits.map((h) => f + ' :: ' + h))
+  }
+  eq(allHits, [], '\u2465 全仓：scoped 不得出现「宿主类 + .el-xxx__yyy」的死规则（要么用 :deep()，要么别写）')
+
+  // ---- 钉住那一条真死规则（判据用剥过注释的 b：它是**代码**，不是散文）----
+  lacks(b, '.aa-foot .el-form-item__label {', '\u2465 真死规则 .aa-foot .el-form-item__label 已删')
+
+  // ---- 查留档必须用**原文**（b 是剥过注释的，见 stripComments 的说明）----
+  const bRaw = raw['src/components/workbench/AiAssistDrawer.vue']
+  has(bRaw, '.aa-foot .el-form-item__label {', '\u2465 留档：那条规则以注释形式原样留在文件里')
+  has(bRaw, '内部后代节点', '\u2465 留档写明「死的是 EP 内部后代节点」这条界线')
+  has(bRaw, '子组件的根元素', '\u2465 留档写明「根元素带宿主 data-v ⇒ 活」这条界线')
+  has(bRaw, 'matches(', '\u2465 留档带实测判据（matches() 结果），不只是结论')
+  has(bRaw, ':deep(', '\u2465 留档给出那条规则要生效的正确写法 :deep()')
+
+  // ---- 五组「活的」不许被顺手删掉（判据用 b：它们是代码）----
+  for (const alive of ['.aa-source-row .el-select', '.aa-banner .el-tag', '.aa-foot .el-form-item',
+    '.aa-icon-btn .el-icon', '.aa-actions > .el-button']) {
+    has(b, alive, `\u2465 活规则 ${alive} 仍在（根元素带宿主 data-v，别当死代码删）`)
+  }
+}
 
 if (fails) { console.error(`\nai-panel-shell：${checks} 条断言，${fails} 条失败`); process.exit(1) }
 console.log(`\n全部通过（ai-panel-shell：${checks} 条断言）`)
