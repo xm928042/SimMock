@@ -16,6 +16,14 @@ _init_db 的两种模式（2026-10-09 起）：
 清空模式必须自己重置自增：DELETE 不重置 AUTO_INCREMENT，而测试里写死了
 具体 id（test_asset_refs_edge.py 的 assert asset.id == 12、test_audit.py 的
 out["id"] == 1），不重置会红。
+
+xdist 并行（2026-10-09 起）：
+- SQLite 无需处理——``:memory:`` 天然按worker 进程隔离，各跑各的。
+- MySQL 必须每worker 一个独立库，否则多进程同时 DROP/CREATE 同一批表会撞
+  1684「concurrent DDL」。检测到 PYTEST_XDIST_WORKER 就把库名改成
+  ``<原库名>_<worker>``（mockapi_test -> mockapi_test_gw0）。
+  库要先用 scripts/prepare_test_dbs.sh 建好——``mockuser`` 没有
+  CREATE DATABASE 权限，得用 root。
 """
 
 import os
@@ -25,6 +33,17 @@ os.environ.setdefault("MOCKAPI_DB_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("MOCKAPI_JWT_SECRET", "x" * 32)
 os.environ.setdefault("MOCKAPI_JWT_EXPIRES_MIN", "60")
 os.environ.setdefault("MOCKAPI_LOGIN_RATE_LIMIT", "10000/minute")
+
+# xdist worker 隔离：必须早于 app.config 被 import（Settings 读环境变量）。
+# 只改 MySQL；:memory: 改出来是废串且本就按进程隔离，跳过。
+_worker = os.environ.get("PYTEST_XDIST_WORKER")
+if _worker and os.environ["MOCKAPI_DB_URL"].startswith("mysql"):
+    from sqlalchemy.engine import make_url as _make_url
+
+    _u = _make_url(os.environ["MOCKAPI_DB_URL"])
+    os.environ["MOCKAPI_DB_URL"] = _u.set(
+        database=f"{_u.database}_{_worker}"
+    ).render_as_string(hide_password=False)
 
 import pytest_asyncio  # noqa: E402
 

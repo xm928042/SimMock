@@ -69,11 +69,89 @@ SQLAlchemy 的 `INTEGER PRIMARY KEY` 是 rowid 别名（无 AUTOINCREMENT 关键
 
 ## 实测结果（2026-10-09）
 
-- MySQL 单文件 A/B（tests/test_users.py，50 个测试，同一库）：
-  旧行为 69.94s → 新模式 **41.16s**
-- fixture 开销：约 580ms/测试 → **约 60ms/测试**
-- 剩余耗时是真实业务逻辑（bcrypt 密码哈希等），不是 fixture
-- SQLite：86ms → **8.5ms** 每测试
+改造前后同一台机器实测：
+
+| 场景 | 旧行为 | 新模式 | 提速 |
+|---|---|---|---|
+| fixture 单测开销（MySQL） | ~580 ms | **~60 ms** | ~10x |
+| fixture 单测开销（SQLite） | 86 ms | **8.5 ms** | ~10x |
+| MySQL `tests/test_users.py`（50 测试） | 69.94 s | **41.16 s** | 1.7x |
+| MySQL `tests/test_port.py`（13 测试） | 11.65 s | **3.58 s** | 3.3x |
+| SQLite 全量（2200 测试） | 762 s | **514 s** | 1.48x |
+
+端到端提速没有 DDL 单价暗示的那么夸张，因为剩余耗时是真实业务逻辑
+（bcrypt 密码哈希、迁移实跑等），不是 fixture。
+
+## 回归核验
+
+新旧模式各跑一次全量，失败集做 diff：
+- 存量共同失败 50 条（未提交的「资源库投送」WIP 用了 MySQL 专有的
+  `json_contains`，SQLite 下不存在，与本次改造无关）
+- 新模式**未引入**新失败
+- 新模式额外修好 3 条（test_example_versions / test_faker_ext / test_takeover）
+- `test_port.py::test_import_preview_lists_new_and_conflicts` 在四次全量里
+  出现过一次，单跑与整文件跑（新旧模式各 3 轮）全部通过，判定为存量
+  顺序相关抖动，非本次改造引入
+
+## 尚未做的优化
+
+~~**pytest-xdist 并行**~~ 已完成，见下节。
+
+## 第二阶段：pytest-xdist 并行（2026-10-09）
+
+`pytest-xdist==3.8.0` 加入 dev 依赖，8 核机器上 `-n 6 --dist loadfile`。
+
+关键约束与解法：
+- **SQLite 无需任何处理**——`:memory:` 天然按 worker 进程隔离。
+- **MySQL 必须每 worker 一个独立库**，否则多进程同时 DROP/CREATE 同一批表
+  会撞 1684「concurrent DDL」。`conftest.py` 检测 `PYTEST_XDIST_WORKER`，
+  把库名改成 `<原库名>_<worker>`（`mockapi_test` → `mockapi_test_gw0`）。
+  改写发生在 `import app.config` 之前，因为 `Settings` 读的是环境变量。
+- **建库要root**——`mockuser` 只有「对具体库」的权限，没有 CREATE DATABASE。
+  新增 `backend/scripts/prepare_test_dbs.sh` 批量建库并授权。
+- 用 `--dist loadfile` 而非 `load`：整文件不跨 worker，规避已知的顺序相关抖动。
+
+### 实测（同一代码状态，2964 个测试）
+
+| 场景 | 串行 | 并行 `-n 6` | 提速 |
+|---|---|---|---|
+| SQLite 全量 | 292.27 s | **75.85 s** | 3.85x |
+| MySQL 全量 | 406.76 s | **101.12 s** | 4.02x |
+
+### 对你最初那个痛点的总结
+
+MySQL 全量从「49 分钟没跑完」降到 **1 分 41 秒**（并行）或 6 分 46 秒（串行）。
+
+### 正确性核验
+
+- 串行与并行的失败集**完全一致**（MySQL 各 1 条、SQLite 各 50 条，
+  且 SQLite 那 50 条与改动前完全相同，均为「资源库投送」WIP 的
+  `json_contains` 方言漂移）。
+- `--collect-only` 串行与并行均收集到 2964 个用例，零差异。
+- 唯一的 MySQL 失败 `test_bank.py::test_write_mysql_real_table` 在新旧两种
+  模式（`MOCKAPI_TEST_RESET=drop` 与默认）下均失败，确认为存量问题。
+- 各 worker 库实测独立建表：`mockapi_full_gw0..gw5` 各 25 张表。
+
+### 已知抖动
+
+全量跑里偶发多 1 条失败（如 `test_port.py::test_import_preview_lists_new_and_conflicts`、
+一次多出的 `test_bank.py` 失败）。单跑、整文件跑、新旧模式多轮复跑均通过，
+判定为存量顺序相关抖动，非本次改动引入。**但未做到 100% 证明**。
+
+## 用法
+
+```bash
+# SQLite（最常用，无需任何准备）
+cd backend && .venv/bin/pytest -n 6 --dist loadfile -q
+
+# MySQL：先建库（一次即可），再跑
+./scripts/prepare_test_dbs.sh mockapi_test 6
+MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test \
+  .venv/bin/pytest -n 6 --dist loadfile -q
+
+# 需要「每测试全新表结构」时（迁移试跑等）
+MOCKAPI_TEST_RESET=drop .venv/bin/pytest ...
+```
 
 ## 保留旧行为
 
