@@ -381,38 +381,31 @@
                  折叠掉编辑器只是让它看不见，实例与它持有的那份 2MB 文本
                  都还在内存里 —— 而「折叠是为了不卡」这个理由就落空了。
                  真正的节省是**不挂载**，所以下面编辑器那行也是 v-if。 -->
-            <!-- 折叠条在**展开时也留着**：它是唯一的「收起」入口。
-                 原来 v-if 带了 `&& !base64Expanded`，一点「展开原文」整条消失，
-                 编辑器上方再没有任何收起的地方（实测用户反馈）。留着它不违反
-                 「折叠是为了不挂载 Monaco」那条 —— 决定挂不挂的是下面那行
-                 template-editor 的 v-if，不是这条。 -->
+            <!-- 折叠条：**只**留摘要与展开/收起，不带任何说明文字（2026-10-09 用户反馈
+                 「这个地方不要了吧，没有什么太大意义，保持和 json 那一块一样」）。
+                 原来这里还有一整段「本格式是…怎么填」的说明，JSON 那边没有、
+                 别的格式也没有，独此一份反而像在强调什么；帮助内容归手册，
+                 入口是下面那个 ? —— 照全站既有做法，不在编辑器里堆字。
+                 折叠条本身留着：它是唯一的「收起」入口（原来带
+                 `&& !base64Expanded`，一点展开整条消失，编辑器上方再没有
+                 回收起的地方，实测反馈过）。留着它不违反「折叠是为了不挂载
+                 Monaco」那条 —— 决定挂不挂的是下面 template-editor 的 v-if。 -->
             <div v-if="isBinaryFormat" class="tpl-b64-fold">
               <el-icon><document /></el-icon>
               <span class="tpl-b64-sum">{{ base64Summary }}</span>
               <el-button link size="small" type="primary" data-testid="tpl-b64-expand-btn" @click="base64Expanded = !base64Expanded">
                 {{ base64Expanded ? '收起原文' : '展开原文' }}
               </el-button>
+              <HelpIcon anchor="assets" tip="资源库与图片/资源响应：怎么用、两种格式的区别" />
             </div>
-            <!-- 形态不符就说出来：原先切到图片/资源后正文区一片空白，
-                 预览卡只给「有未保存的改动」，用户无法区分「我还没保存」
-                 和「这个格式根本渲染不出来」—— 实测就是这么被报成
-                 「点击没反应」的。 -->
+            <!-- 只在**形态确实不对**时说一句（原 v-else-if 那块说明已删）。
+                 这一条留着，因为它不是「用法说明」而是**当前这个值有问题**：
+                 原先切到图片/资源后正文区一片空白、预览卡只给「有未保存的改动」，
+                 用户无法区分「我还没保存」和「这格式根本渲染不出来」——
+                 实测就是这么被报成「点击没反应」的。正文合法时不占地方。 -->
             <p v-if="binaryShapeWarning" class="tpl-b64-warn" data-testid="tpl-b64-warn">
               <el-icon><warning /></el-icon>{{ binaryShapeWarning }}
             </p>
-            <!-- 「怎么填」写在编辑器里，而不是只在手册里（2026-10-09）。
-                 实测用户问「我要引用外部链接，这里怎么填」——手册资源库章节
-                 写了「外部链接 → 302」，但编辑器从头到尾没出现过 `asset:<id>`
-                 这个语法，也没提外部链接要走资源库。不明所以是必然的。
-
-                 ⚠️ 与上面的告警**二选一**（v-else-if，不同时出现）：用户反馈
-                 「描述只要一个就行」。形态不对时告警优先 —— 它更紧急，且自带
-                 出路（点「引用资源」）；形态没问题、或正文为空（不告警）时，
-                 才给这段参考说明。 -->
-            <div v-else-if="isBinaryFormat" class="tpl-b64-howto" data-testid="tpl-b64-howto">
-              <p class="tpl-b64-howto-lead">{{ binaryFormatHowto }}</p>
-              <p v-if="!base64Expanded" class="tpl-b64-howto-sub">正文已折叠（{{ base64SizeLabel }}），点「展开原文」可直接编辑。</p>
-            </div>
             <template-editor v-if="!isBinaryFormat || base64Expanded" ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
           </template>
 
@@ -677,6 +670,7 @@ import { snapshotLabel, type SnapshotLabel } from '@/utils/captureSnapshot'
 import {
   formatXml,
 } from '@/utils/highlight'
+import HelpIcon from '../common/HelpIcon.vue'
 import KvEditor from './KvEditor.vue'
 import MatchCondRow from './MatchCondRow.vue'
 import { type MatchCond as MatchCondition } from '@/utils/matchOps'
@@ -697,7 +691,6 @@ import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 import type { ApiStep } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
-import HelpIcon from '@/components/common/HelpIcon.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import ImagePreviewCard from '@/components/common/ImagePreviewCard.vue'
 import AssetPicker from './AssetPicker.vue'
@@ -1585,14 +1578,15 @@ const base64Summary = computed(() => {
   const head = b.slice(0, 48).replace(/\s+/g, ' ')
   return b.length > 200 ? `${head}…（共 ${Math.round(b.length / 1024)}KB）` : head
 })
-const base64SizeLabel = computed(() => {
-  const n = (form.response_body || '').length
-  // 原式直接 Math.round(n/1024) + 'KB'：正文 100 字节显示「0KB」，
-  // 而它上方的折叠条摘要正把那段正文显示出来 —— 两处自相矛盾。
-  if (n < 1024) return `${n} 字符`
-  return `${Math.round(n / 1024)}KB`
-})
 
+/**
+ * 正文形态与所选格式对不上时的提示。
+ *
+ * 它**不是用法说明**（用法说明归手册，入口是折叠条上那个 ?），而是「你眼前
+ * 这个值有问题」：原先切到图片/资源后正文区一片空白、预览卡只给「有未保存的
+ * 改动」，用户无法区分「我还没保存」和「这格式根本渲染不出来」—— 实测就是
+ * 这么被报成「点击没反应」的。正文合法时返回空串，不占地方。
+ */
 const binaryShapeWarning = computed(() =>
   binaryShapeWarningFor(responseFormat.value, form.response_body),
 )
@@ -1711,32 +1705,6 @@ const assetPickHint = computed(() =>
     : '从资源库选素材，往正文插入 asset:<资源ID>（引用，不限大小）',
 )
 
-/**
- * 「这个格式该怎么填」—— 写在编辑器里，不只写在手册里。
- *
- * 两条都是实测用户问出来的：
- * - 「图片里我引用资源为什么不行？按理来说应该不用限制 64KB」
- *   → 因为图片格式**不是引用**，是把字节**内联进正文**。正文存在示例行里，
- *     而且每次保存都会被复制进 `example_versions`（保留最近 50 版）——
- *     3MB 正文 × 50 版 = 150MB。那个 64KB 是**后端既有不变式**
- *     （`asset_response.INLINE_MAX_BYTES`），不是前端定的，去掉会让版本表炸。
- *     要用大图就用「资源」格式，那是引用，没有这条限制。
- * - 「我要引用外部链接，这里怎么填？」
- *   → 路径存在，但编辑器从没告诉过任何人：资源库建「链接」型资源 → `asset:<id>`
- *     引用 → 运行时 302，平台服务端**永不请求**那个地址（所以没有 SSRF 面）。
- */
-const binaryFormatHowto = computed(() =>
-  responseFormat.value === 'image'
-    ? '本格式是「把图片字节内联进正文」，不是引用：正文填 base64' +
-      '（可带「data:image/png;base64,」前缀）。因此受 ' +
-      `${formatBytes(INLINE_IMAGE_MAX_BYTES)} 限制 —— 正文存在示例行里，` +
-      '每次保存还会复制进历史版本（留 50 版）。' +
-      '大图请改用「资源」格式，那是引用、不受此限。'
-    : '本格式是「引用」：正文填「asset:<资源ID>」，如「asset:12」。' +
-      '要引用「外部链接」，先在资源库新建一个「链接」型资源填入地址，' +
-      '再用「asset:<资源ID>」引用它 —— 运行时 302 跳到那个地址，' +
-      '平台服务端不会去请求它（所以私网地址也能存）。',
-)
 
 function onResponseBodyChange(next: string) {
   form.response_body = next
@@ -2751,19 +2719,6 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 .ai-dot.on { background: #67c23a; }
 .ai-dot.off { background: #c0c4cc; }
-
-/* 「怎么填」引导区：比折叠条深一档的字色，主次分明又不抢正文。
-   要照着写的字面量（asset:<资源ID>）沿用全站惯例加「」，不用 code 标签 ——
-   这里是纯文本插值，<code> 得靠 v-html 才能生效，而那等于给一段含用户
-   可控内容的字符串开 HTML 口子，不值得。 */
-.tpl-b64-howto {
-  margin: 8px 0 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #252526;
-  font-size: 12px;
-  line-height: 1.7;
-}
 .tpl-b64-howto-lead { margin: 0; color: #c0c4cc; }
 .tpl-b64-howto-sub { margin: 6px 0 0; color: #808080; }
 </style>

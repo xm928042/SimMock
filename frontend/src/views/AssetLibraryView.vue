@@ -150,10 +150,20 @@
       <el-table-column label="引用" width="76" align="right">
         <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
+      <!-- 「展示」档位改名（2026-10-09 用户提议并确认）：内联 → 预览、下载 → 下载。
+           ⚠️ 只改**展示词**，DB 里的值仍是 inline / attachment：
+           `mock.py:1129` 按 `asset_row.delivery == "attachment"` 决定要不要下发
+           `Content-Disposition: attachment`（浏览器直接弹下载框），
+           改值等于改行为、要配迁移，没有理由动。
+
+           为什么改：「内联」这个词把「数据放哪儿」说成了「内容类型」，
+           于是「图片也算资源吧」这种误解必然发生。而这一档真实的含义是
+           **响应怎么交付** —— 预览 = 直接把这张图显示出来；
+           下载 = 带下载头、浏览器自己弹框（不需要用户先点一下）。 -->
       <el-table-column label="展示" width="86">
         <template #default="{ row }">
           <el-tag size="small" :type="row.delivery === 'inline' ? 'primary' : 'info'">
-            {{ row.delivery === 'inline' ? '内联' : '下载' }}
+            {{ row.delivery === 'inline' ? '预览' : '下载' }}
           </el-tag>
         </template>
       </el-table-column>
@@ -162,7 +172,7 @@
           <div v-if="canEdit" class="al-ops">
             <el-button link size="small" type="primary" @click="onRename(row)">重命名</el-button>
             <el-button link size="small" @click="onToggleDelivery(row)">
-              {{ row.delivery === 'inline' ? '改为下载' : '改为内联' }}
+              {{ row.delivery === 'inline' ? '改为下载' : '改为预览' }}
             </el-button>
             <el-button link size="small" type="danger" @click="onDelete(row)">删除</el-button>
           </div>
