@@ -90,6 +90,7 @@ def build_default_context(
     path_params: dict[str, Any] | None = None,
     client_ip: str | None = None,
     vars: dict[str, Any] | None = None,
+    faker_locale: str | None = None,
 ) -> dict[str, Any]:
     """构造一个标准模板上下文。
 
@@ -99,8 +100,12 @@ def build_default_context(
 
     vars：数据银行变量命名空间 {"bank": {...捕获...}, "project": {...手动...}}，
     模板里用 ${vars.bank.token} / ${vars.project.base_url} 引用。
+
+    faker_locale：项目的假数据语言（`projects.faker_locale`），决定
+    `${faker.*}` 用哪种语言生成姓名/地址等。**留空则用默认 zh_CN** ——
+    这不是「忘了传」也能过的参数：mock 运行时一定会传，传不到只有测试会碰到。
     """
-    ns = build_function_namespace()
+    ns = build_function_namespace(faker_locale)
     ns["request"] = _RequestNs(
         method=method,
         path=path,

@@ -39,6 +39,7 @@ from app.template import (
     render_json,
     render_text,
 )
+from app.template import faker_locales
 from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
 from app.template.engine import _scan_placeholders  # 内部 API：复用占位符扫描
@@ -700,6 +701,29 @@ async def try_expression(
         return TryResponse(ok=True, value=serialized, type=type(value).__name__)
     finally:
         end_render()
+
+
+@router.get("/faker/locales")
+async def faker_locales_list(
+    _user=Depends(get_current_user),
+) -> dict[str, Any]:
+    """可用假数据语言清单（项目设置的下拉数据源）。
+
+    数据来自 `faker.config.AVAILABLE_LOCALES`，**启动时随 Faker 版本自动同步**，
+    不是手抄的静态列表 —— 手抄必然与上游脱节。
+
+    每项四个字段：
+    - `code`    存进 DB 的值，如 `zh_CN`
+    - `label`   中文名（无地区后缀只写语言名：`德语`；有后缀才加括号：`德语（德国）`）
+    - `native`  该语言自称 —— 搜索要能匹配它（用户可能只认 `Deutsch`）
+    - `short`   语言标记，`${faker_en}` 用；`deprecated` 非空表示该 locale 已废弃
+
+    排序已按 UI 需求做好（默认语言钉首位、同语言前缀连续），前端直接照序渲染。
+    """
+    return {
+        "default": faker_locales.DEFAULT_LOCALE,
+        "locales": faker_locales.to_api(),
+    }
 
 
 @router.get("/functions")

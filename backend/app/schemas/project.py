@@ -38,6 +38,10 @@ class ProjectRead(BaseModel):
     is_public: bool
     is_disabled: bool = False
     log_retention_days: int | None = None
+    # 假数据语言（0045）。⚠️ **必须加在这里**，不能只加到 ProjectUpdate：
+    # update_project 用 ProjectRead 做审计快照 before/after 比对，
+    # 两侧相等才写审计日志。漏了这个字段 → 用户改了语言但审计里没有记录。
+    faker_locale: str = "zh_CN"
     # 授权模型（0032）：项目默认源（助手切换器默认位；NULL=未设置走队列）
     default_ai_binding_id: int | None = None
     default_datasource_id: int | None = None
@@ -55,6 +59,10 @@ class ProjectUpdate(BaseModel):
     is_public: bool | None = None
     is_disabled: bool | None = None
     log_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    # 假数据语言（0045）。合法值由 `faker_locales.is_supported` 在路由层校验，
+    # 非法值 422 —— 与 `page: int = Query(1, ge=1)` 同一哲学：宁可报错也不
+    # 静默忽略（静默忽略会让用户以为改生效了，实际拿到全量列表）。
+    faker_locale: str | None = Field(default=None, min_length=2, max_length=10)
     # 授权模型（0032）：仅 owner 可改；归属/可用性由 update_project 校验
     default_ai_binding_id: int | None = Field(default=None, description="项目默认 AI 源；NULL=清除")
     default_datasource_id: int | None = Field(default=None, description="项目默认数据源；NULL=清除")

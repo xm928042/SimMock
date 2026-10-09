@@ -60,6 +60,17 @@ class Project(Base):
     is_disabled = Column(Boolean, nullable=False, default=False, server_default="0")
     # 调用日志保留天数（REQ-023）：NULL=永久保留；否则 clean-expired 清理早于此的日志
     log_retention_days = Column(Integer, nullable=True)
+
+    # 假数据语言（2026-09-30）：决定 ${faker.*} 生成姓名/地址等用什么语言。
+    # default 是给新行用的，server_default 是给**已有行** ALTER 时回填用的 ——
+    # 两者都要，否则存量项目迁移后该列是 NULL。
+    #
+    # ⚠️ 不用 Enum / Check 约束：合法值来自 faker.config.AVAILABLE_LOCALES，
+    #   上游 Faker 一升级就可能变（增删 locale）。硬编码进 DB 约束会让
+    #   「上游删了 locale」变成「想改都得先改约束」。校验放在两处：
+    #   写入口（schema 层 422）与读时兜底（faker_locales.resolve 回退 + 日志）。
+    faker_locale = Column(String(10), nullable=False, default="zh_CN",
+                           server_default="zh_CN")
     # 授权模型（0032）：项目默认源（助手源切换器默认选中位，仅 owner 可改；
     # 目标行须属本项目且可用，失效回落队列；删除目标行 SET NULL）。
     # 无 DB 外键（刻意）：projects ↔ ai_configs/data_sources 双向 FK 会导致

@@ -61,6 +61,11 @@ CREATE TABLE mockplat_projects (
   is_public TINYINT(1) NOT NULL DEFAULT 0,
   is_disabled TINYINT(1) NOT NULL DEFAULT 0,
   log_retention_days INT NULL,
+  -- 0045：假数据语言。决定 ${faker.*} 用什么语言生成姓名/地址等。
+  -- 合法值取自 Faker 的可用 locale（app/template/faker_locales.py），
+  -- 刻意不加 CHECK/ENUM 约束：上游 Faker 升降级会改变可用集合，
+  -- 硬约束会让「上游删了 locale」变成「想改都得先改约束」。
+  faker_locale VARCHAR(10) NOT NULL DEFAULT 'zh_CN',
   -- 授权模型 0032：项目默认源（助手切换器默认位；无 FK，接口层保证完整性）
   default_ai_binding_id INT NULL,
   default_datasource_id INT NULL,
@@ -152,6 +157,12 @@ CREATE TABLE mockplat_api_examples (
   sort_order INT NOT NULL DEFAULT 0,
   pre_steps JSON NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  -- 0046：模板级资源展示方式，覆盖资源库那一行的 delivery。三态：
+  -- NULL=继承资源库（默认）、inline=本模板预览、attachment=本模板强制下载。
+  -- NULL 与 inline 不能合并（要能区分「用户没管过」与「用户明确要预览」）。
+  -- 排在表末尾与 ADD COLUMN 的追加语义一致；且它**不能**让非位图绕开
+  -- 强制下载那条 XSS 防线（mock 端点仍是免认证公开的）。
+  asset_delivery VARCHAR(10) NULL,
   PRIMARY KEY (id),
   KEY ix_mockplat_api_examples_api_id (api_id),
   KEY ix_mockplat_api_examples_sort_order (sort_order)

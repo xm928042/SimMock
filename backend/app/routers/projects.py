@@ -19,6 +19,7 @@ from app.schemas.project import (
     ProjectUpdate,
 )
 from app.services.audit_writer import write_audit
+from app.template import faker_locales
 from app.services.cascade import cascade_delete_projects
 from app.services.recycle import dump_project_full
 from app.utils.pagination import MAX_PAGE, page_offset
@@ -203,6 +204,21 @@ async def update_project(
     """
     snapshot_before = ProjectRead.model_validate(project).model_dump(mode="json")
     update_data = body.model_dump(exclude_unset=True)
+    if "faker_locale" in update_data:
+        # 必须在写库前校验：合法值来自 Faker 的可用 locale，而那是个**会变的**
+        # 集合（上游 Faker 升降级可能增删）。放进 DB 层 CHECK/ENUM 的话，
+        # 「上游删了一个 locale」会变成「想改都得先改约束」。
+        loc = update_data["faker_locale"]
+        if not faker_locales.is_supported(loc):
+            # ⚠️ `AppError(code, message)` 只有两个参数。多传第三个会让构造器
+            # TypeError → 500 逃逸（写测试时才发现的）。所以出路信息拼进
+            # message，而不是塞进不存在的 detail 参数。
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"不支持的假数据语言 {loc!r}；"
+                f"可用值见 GET /api/v1/template/faker/locales"
+                f"（共 {len(faker_locales.ALL_LOCALES)} 个）",
+            )
     if "default_ai_binding_id" in update_data:
         bid = update_data["default_ai_binding_id"]
         if bid is not None:

@@ -210,6 +210,94 @@ async def test_update_project_only_owner(session):
 
 
 @pytest.mark.asyncio
+async def test_project_faker_locale_defaults_to_zh_cn(session):
+    """新建项目默认简体中文 —— 不传 faker_locale 也不该是空/None。
+
+    存量项目迁移后靠 server_default 回填；新项目靠 model default。
+    两者任一失效的表现都是「每次渲染都回退 + 打 warning」的日志噪声。
+    """
+    from app.template.faker_locales import DEFAULT_LOCALE
+
+    await _seed_user(session, "alice")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/v1/projects", headers=_bearer("alice"),
+                         json={"code": "fl-1", "name": "A"})
+        assert r.status_code == 201, r.text
+        assert r.json()["faker_locale"] == DEFAULT_LOCALE
+
+
+@pytest.mark.asyncio
+async def test_update_project_faker_locale(session):
+    """合法值可存可读。"""
+    await _seed_user(session, "alice")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/v1/projects", headers=_bearer("alice"),
+                         json={"code": "fl-2", "name": "A"})
+        pid = r.json()["id"]
+
+        r = await c.put(f"/api/v1/projects/{pid}", headers=_bearer("alice"),
+                        json={"faker_locale": "ja_JP"})
+        assert r.status_code == 200, r.text
+        assert r.json()["faker_locale"] == "ja_JP"
+
+        r = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("alice"))
+        assert r.json()["faker_locale"] == "ja_JP"
+
+
+@pytest.mark.asyncio
+async def test_update_project_faker_locale_rejects_unknown(session):
+    """未知 locale → 400 且**不落库**。
+
+    为什么必须报错而不是静默忽略：用户改完设置看到「保存成功」，
+    实际 ${faker.*} 还是中文 —— 他完全不知道哪里不对。
+    """
+    await _seed_user(session, "alice")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post("/api/v1/projects", headers=_bearer("alice"),
+                         json={"code": "fl-3", "name": "A"})
+        pid = r.json()["id"]
+
+        for bad in ("zz_ZZ", "klingon", "ZH_CN", "zh-cn"):
+            r = await c.put(f"/api/v1/projects/{pid}", headers=_bearer("alice"),
+                            json={"faker_locale": bad})
+            assert r.status_code == 400, (bad, r.status_code, r.text)
+
+        # 未被写进去，仍是默认值
+        r = await c.get(f"/api/v1/projects/{pid}", headers=_bearer("alice"))
+        assert r.json()["faker_locale"] == "zh_CN"
+
+
+@pytest.mark.asyncio
+async def test_faker_locales_endpoint_lists_all(session):
+    """下拉数据源：93 条、字段齐全、默认项钉首位。
+
+    ⚠️ 条数用 `faker_locales.ALL_LOCALES` 比而不是写死 93 ——
+    写死的话 Faker 升级增减 locale 后这条会变成「必须改测试」而非「发现问题」。
+    """
+    from app.template import faker_locales
+
+    await _seed_user(session, "alice")
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/api/v1/template/faker/locales", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["default"] == "zh_CN"
+    items = body["locales"]
+    assert len(items) == len(faker_locales.ALL_LOCALES)
+    # 下拉要能直接渲染：每项四个字段都得有值
+    for it in items:
+        assert it["code"] and it["label"] and it["native"] and it["short"], it
+    assert items[0]["code"] == "zh_CN"
+    # 代码必须唯一，否则下拉里两行同 code 会选错
+    codes = [i["code"] for i in items]
+    assert len(codes) == len(set(codes))
+
+
+@pytest.mark.asyncio
 async def test_delete_project_only_owner(session):
     await _seed_user(session, "alice")
     await _seed_user(session, "bob")

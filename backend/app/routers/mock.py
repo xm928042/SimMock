@@ -19,6 +19,7 @@ example 后返回；同时记录请求日志。
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import logging
 import random
@@ -43,7 +44,7 @@ from app.models.bank_variable import (
 from app.models.data_source import DataSource
 from app.models.api import Api
 from app.models.example import ApiExample
-from app.services.asset_response import parse_image_body, parse_redirect_body
+from app.services.asset_response import parse_redirect_body
 from app.services.asset_store import (
     content_disposition,
     decode_asset,
@@ -726,6 +727,11 @@ async def mock_entry(
         path_params=result.path_params,
         client_ip=_client_ip(request),
         vars=vars_ctx,
+        # 项目的假数据语言（0045）：决定 ${faker.*} 用哪种语言生成姓名/地址。
+        # 项目对象是 `result.project`（`mock_entry` 的入参只有 project_code，
+        # project 由 match_request 解析出来挂在 result 上）。
+        # 脏值不会让这里炸：faker_locales.resolve 会回退 zh_CN 并记 warning。
+        faker_locale=getattr(result.project, "faker_locale", None),
     )
 
     # ---- Stub 级响应头模板渲染（ctx 构建之后）----
@@ -749,10 +755,10 @@ async def mock_entry(
         "html": "text/html",
         "text": "text/plain",
     }
-    # ⚠️ `fmt` 提到 if **之外**无条件求值：下面 M18-b 的图片/资源分支要用它，
+    # ⚠️ `fmt` 提到 if **之外**无条件求值：下面 M18-b 的资源分支要用它，
     # 而那条分支在「用户显式写了 CT」时（本 if 被跳过）也会执行 —— 藏在 if 里的
     # 赋值在那里根本没跑过，后面统一引用就是 NameError（500 逃逸）。
-    # image/asset 两个新格式不在派发表里，仍落到兜底 application/json；
+    # asset 格式不在派发表里，仍落到兜底 application/json；
     # 那只是**占位**，真正发出去的 CT 由 M18-b 按嗅探结果覆盖。
     fmt = (getattr(example, "response_format", None) or "").lower()
     if not any(k.lower() == "content-type" for k in final_headers):
@@ -788,8 +794,11 @@ async def mock_entry(
         # `template_render_failed`（那条消息会把用户引向「模板写错了」，
         # 而真正的问题是「资源格式下不能用插值」）。
         #
-        # image 格式**相反**：它的 body 就是模板（动态选图走内联那条路），
-        # 必须渲染，且 64KB 闸门要判在**渲染后**的文本上。
+        # ⚠️ 2026-10-09：这里原先紧跟着一句「image 格式**相反**：它的 body
+        # 就是模板（动态选图走内联那条路），必须渲染」。该格式已下线，
+        # **现在没有任何格式需要「为了取字节而先渲染」** —— 资源格式的正文
+        # 就是个引用，渲染它反而会让 `asset:${…}` 变成合法引用而绕过删除保护。
+        # 动态出图的正确做法：资源库里放多条素材、用匹配条件分流。
         body_out = raw_body
     else:
         try:
@@ -989,15 +998,15 @@ async def mock_entry(
             headers=err_headers,
         )
 
-    # ---- M18-b：图片 / 资源响应（2026-09-30）----
+    # ---- M18-b：资源响应（2026-09-30；image 分支 2026-10-09 下线）----
     #
-    # ⚠️ **插入点在后置步骤之后**：后置看到的必须是**文本形态**（`asset:12`
-    # 或 ≤64KB 的 base64），因为「后置不能改 body」是结构保证 —— body_out 在
-    # 后置之后只读。若把解码提到前面，body_out 会变成 bytes，
-    # `:response.body` 绑定的形态就变了，那条结构保证也不再成立。
+    # ⚠️ **插入点在后置步骤之后**：后置看到的必须是**文本形态**（`asset:12`），
+    # 因为「后置不能改 body」是结构保证 —— body_out 在后置之后只读。若把
+    # 解码/取字节提到前面，body_out 会变成 bytes，`:response.body` 绑定的
+    # 形态就变了，那条结构保证也不再成立。
     #
-    # CT 优先级在此**反转**，且**只对 image/asset 两个新格式**：解码出的字节与
-    # 头必须一致，否则 nosniff 下浏览器只显示坏图。正文解析复用
+    # CT 优先级在此**反转**，且**只对资源格式**：取出的字节与头必须一致，
+    # 否则 nosniff 下浏览器只显示坏图。正文解析复用
     # `services/asset_response`（规格 §6：运行时与预览端点共用同一份，
     # 两处各写一遍是明令禁止的）。
     #
@@ -1007,143 +1016,149 @@ async def mock_entry(
     asset_bytes: bytes | None = None
     asset_headers: dict[str, str] = {}
     asset_row: Asset | None = None
-    # 空 body 走文本路径（下面 decode 的两个分支都要求有内容可解）；image/asset
-    # 之外的格式**永远不进这个块**，存量响应的字节与头因此逐字不变。
-    asset_fmt_active = fmt in ("image", "asset") and bool(raw_body)
+    # 空 body 走文本路径（下面要解出资源 id）；asset 之外的格式**永远不进
+    # 这个块**，存量响应的字节与头因此逐字不变。
+    #
+    # ⚠️ 2026-10-09：`fmt == "image"` 那条内联 base64 的分支随「图片」格式
+    # 一起下线了（原来在这里 `parse_image_body(body_out)` 解出字节）。现在
+    # asset 分支是**唯一**路径，也不再需要 if/else 分派。
+    asset_fmt_active = fmt == "asset" and bool(raw_body)
     if asset_fmt_active:
         try:
-            if fmt == "image":
-                ir = parse_image_body(body_out)
-                if ir.declared_mime and ir.declared_mime != ir.mime:
-                    # 只记 info：声明与字节不符是常见笔误，不该让用户 500
-                    logger.info(
-                        "图片声明 mime 与实际不符：example=%s declared=%s actual=%s",
-                        example.id, ir.declared_mime, ir.mime,
-                    )
-                asset_bytes = ir.data
+            ref = parse_redirect_body(body_out)
+            # 跨项目与「不存在」查不到同一个结果 → 同一句文案，不区分
+            # （区分就等于开一个跨项目存在性探测口）
+            asset_row = (await session.execute(
+                select(Asset).where(
+                    Asset.id == ref.asset_id,
+                    Asset.project_id == project.id,
+                )
+            )).scalar_one_or_none()
+            if asset_row is None:
+                # ⚠️ `ref.asset_id` 插进文案是有界的：它来自
+                # `parse_redirect_body` → `parse_asset_ref`，而那条正则把
+                # 数字串限死在 10 位（见 `asset_refs._STRICT_RE` 旁注释）。
+                # **这不是装饰**：限长之前，超长串会撞 Python 3.11+ 的 4300
+                # 位上限在 `int()` 处抛 `ValueError`，那个异常与本函数
+                # 「不是引用」的 ValueError 同型，于是被下面那个
+                # `except ValueError` 接住、把 CPython 原文
+                # （「Exceeds the limit (4300 digits) … set_int_max_str_digits」）
+                # 当成用户文案回显。限长之后这条路上不存在超长串。
+                raise ValueError(
+                    f"引用的资源 #{ref.asset_id} 不存在或已被删除")
+            # ⚠️ **不变式：不允许「看不懂的 kind 参与语义决策」。**
+            # 白名单式（`== "upload"`）而不是黑名单式（`!= "url"` 就当 upload）：
+            # 第三种 kind 时黑名单式会**放行**，实测给出
+            # `200 + Content-Type: image/png + **完整图片体**`（库里
+            # content_b64 有值时）；若那一列是 NULL 则更糟 ——
+            # `decode_asset("")` 给 0 字节附件。一个既不是跳转也不是有效
+            # 字节的响应，分派要的是 fail-closed：看不懂的行就当它坏了。
+            #
+            # 枚举落在否定的哪一侧**不是风格选择**，是问题形态决定的：
+            # 这里问「**这是**谁」（答不上来就不发）→ 白名单；
+            # `assets.py` 的 delivery 守卫问「**谁豁免**」（只有 url 型豁免）
+            # → 黑名单。两处由同一条不变式各自导出，**不要为了统一而统一** ——
+            # 统一成 `== "upload"` 会让 `assets.py` 那处真的 fail-open。
+            if asset_row.kind == "url":
+                # ⚠️ 只 302，**绝不代抓**：服务端永不请求那个 URL。有 fetch
+                # 就是 SSRF 原语（哪怕出网前校验过 scheme 也一样）。
+                #
+                # ⚠️ 三道判定，缺一道就有一种坏行。**它们拦的不是「某层会报错」**
+                # ——生产上没有任何一层会拦（uvicorn `--http auto` 选中
+                # httptools，响应头是裸 `b"".join`，零校验；h11 只在测试与
+                # ASGITransport 之外才可能出场），这些畸形值是**原样上响应线、
+                # 不报错、不变红**。所以判据按「比所有层都严」写：
+                # 1) `url_header_problem`：C0+DEL+非 ASCII（含拉丁 1 区间）。
+                # 2) 空白补判：空白（0x20/0x09）在入库路径上由 `_URL_RE` 那一层
+                #    拦（分层契约见该函数 docstring），运行时**没有**那一层。
+                #    合法 URL 不含裸空格（要空必须 percent-encode），不误拒。
+                # 3) `url_unparseable`：`urlsplit` 抛异常，**或** parse 出来
+                #    没有 scheme / 没有 netloc —— 后者是 `redact_url` 第二处
+                #    无条件 `return raw` 的域，漏了它就等于
+                #    `?access_token=LEAK` 明文进 request_logs（I-2 只关一半）。
+                if (url_header_problem(asset_row.url)
+                        or any(c.isspace() for c in (asset_row.url or ""))
+                        or url_unparseable(asset_row.url)):
+                    raise ValueError("资源地址已损坏，无法跳转，请重新创建该资源")
+                asset_early = Response(
+                    status_code=302,
+                    headers={
+                        # Location **原样**：脱敏了就跳不动，密钥只在日志侧遮。
+                        "Location": asset_row.url,
+                        # Content-Length 不手写：Starlette 对 302 + 空 body 会
+                        # 自己补 `content-length: 0`（实测）。手写的那一行是
+                        # 死代码，而死代码比缺代码更容易误导后人。
+                        # 诊断头与其它 mock 响应一致（「试一试」与排障要用）
+                        "X-Mock-Api-Id": str(result.api.id),
+                        "X-Mock-Example-Id": str(example.id),
+                        "X-Mock-Matched-Rule": result.matched_rule or "",
+                    },
+                )
+            elif asset_row.kind == "upload":
+                asset_bytes = decode_asset(asset_row.content_b64 or "")
+                # mime 出库再净化一次：入库时是嗅探产物，但手工改库能塞进
+                # 含 CR/LF 的脏值，而它要直接进 Content-Type。判的是**净化后**
+                # 的值，下面的位图判定与响应头必须是同一个来源。
+                mime = safe_asset_mime(asset_row.mime)
                 asset_headers = {
-                    # CT 只用嗅探结果，永不用 declared_mime（理由见
-                    # asset_response 模块 docstring 第 1 条）
-                    "Content-Type": ir.mime,
-                    # 强制 nosniff：不加时浏览器可能纠正 CT，而纠正意味着
-                    # 声明与字节不一致 —— 那正是我们要消灭的情况
+                    "Content-Type": mime,
                     "X-Content-Type-Options": "nosniff",
                 }
-            else:
-                ref = parse_redirect_body(body_out)
-                # 跨项目与「不存在」查不到同一个结果 → 同一句文案，不区分
-                # （区分就等于开一个跨项目存在性探测口）
-                asset_row = (await session.execute(
-                    select(Asset).where(
-                        Asset.id == ref.asset_id,
-                        Asset.project_id == project.id,
-                    )
-                )).scalar_one_or_none()
-                if asset_row is None:
-                    # ⚠️ `ref.asset_id` 插进文案是有界的：它来自
-                    # `parse_redirect_body` → `parse_asset_ref`，而那条正则把
-                    # 数字串限死在 10 位（见 `asset_refs._STRICT_RE` 旁注释）。
-                    # **这不是装饰**：限长之前，超长串会撞 Python 3.11+ 的 4300
-                    # 位上限在 `int()` 处抛 `ValueError`，那个异常与本函数
-                    # 「不是引用」的 ValueError 同型，于是被下面那个
-                    # `except ValueError` 接住、把 CPython 原文
-                    # （「Exceeds the limit (4300 digits) … set_int_max_str_digits」）
-                    # 当成用户文案回显。限长之后这条路上不存在超长串。
-                    raise ValueError(
-                        f"引用的资源 #{ref.asset_id} 不存在或已被删除")
-                # ⚠️ **不变式：不允许「看不懂的 kind 参与语义决策」。**
-                # 白名单式（`== "upload"`）而不是黑名单式（`!= "url"` 就当 upload）：
-                # 第三种 kind 时黑名单式会**放行**，实测给出
-                # `200 + Content-Type: image/png + **完整图片体**`（库里
-                # content_b64 有值时）；若那一列是 NULL 则更糟 ——
-                # `decode_asset("")` 给 0 字节附件。一个既不是跳转也不是有效
-                # 字节的响应，分派要的是 fail-closed：看不懂的行就当它坏了。
+                # ⚠️ 承重安全分支，`or not is_bitmap_mime(mime)` 那一半别删，
+                # 也**别把它改回 `mime.startswith("image/")`** —— 那是**前缀
+                # 判定**，会把 `image/svg+xml` 划进「可内联渲染」那一侧，而
+                # nosniff 只禁止「纠正 CT」、不禁止「按 CT 解释内容」，浏览器
+                # 照样执行 SVG 里的 `<script>`：在**免认证公开**端点上那就是
+                # 存储型 XSS。判据是白名单（`asset_sniff.IMAGE_MIME_WHITELIST`，
+                # 六个位图 mime），共享出口 `is_bitmap_mime`，
+                # 预览端点与 PUT 守卫用的是同一个函数。
                 #
-                # 枚举落在否定的哪一侧**不是风格选择**，是问题形态决定的：
-                # 这里问「**这是**谁」（答不上来就不发）→ 白名单；
-                # `assets.py` 的 delivery 守卫问「**谁豁免**」（只有 url 型豁免）
-                # → 黑名单。两处由同一条不变式各自导出，**不要为了统一而统一** ——
-                # 统一成 `== "upload"` 会让 `assets.py` 那处真的 fail-open。
-                if asset_row.kind == "url":
-                    # ⚠️ 只 302，**绝不代抓**：服务端永不请求那个 URL。有 fetch
-                    # 就是 SSRF 原语（哪怕出网前校验过 scheme 也一样）。
-                    #
-                    # ⚠️ 三道判定，缺一道就有一种坏行。**它们拦的不是「某层会报错」**
-                    # ——生产上没有任何一层会拦（uvicorn `--http auto` 选中
-                    # httptools，响应头是裸 `b"".join`，零校验；h11 只在测试与
-                    # ASGITransport 之外才可能出场），这些畸形值是**原样上响应线、
-                    # 不报错、不变红**。所以判据按「比所有层都严」写：
-                    # 1) `url_header_problem`：C0+DEL+非 ASCII（含拉丁 1 区间）。
-                    # 2) 空白补判：空白（0x20/0x09）在入库路径上由 `_URL_RE` 那一层
-                    #    拦（分层契约见该函数 docstring），运行时**没有**那一层。
-                    #    合法 URL 不含裸空格（要空必须 percent-encode），不误拒。
-                    # 3) `url_unparseable`：`urlsplit` 抛异常，**或** parse 出来
-                    #    没有 scheme / 没有 netloc —— 后者是 `redact_url` 第二处
-                    #    无条件 `return raw` 的域，漏了它就等于
-                    #    `?access_token=LEAK` 明文进 request_logs（I-2 只关一半）。
-                    if (url_header_problem(asset_row.url)
-                            or any(c.isspace() for c in (asset_row.url or ""))
-                            or url_unparseable(asset_row.url)):
-                        raise ValueError("资源地址已损坏，无法跳转，请重新创建该资源")
-                    asset_early = Response(
-                        status_code=302,
-                        headers={
-                            # Location **原样**：脱敏了就跳不动，密钥只在日志侧遮。
-                            "Location": asset_row.url,
-                            # Content-Length 不手写：Starlette 对 302 + 空 body 会
-                            # 自己补 `content-length: 0`（实测）。手写的那一行是
-                            # 死代码，而死代码比缺代码更容易误导后人。
-                            # 诊断头与其它 mock 响应一致（「试一试」与排障要用）
-                            "X-Mock-Api-Id": str(result.api.id),
-                            "X-Mock-Example-Id": str(example.id),
-                            "X-Mock-Matched-Rule": result.matched_rule or "",
-                        },
-                    )
-                elif asset_row.kind == "upload":
-                    asset_bytes = decode_asset(asset_row.content_b64 or "")
-                    # mime 出库再净化一次：入库时是嗅探产物，但手工改库能塞进
-                    # 含 CR/LF 的脏值，而它要直接进 Content-Type。判的是**净化后**
-                    # 的值，下面的位图判定与响应头必须是同一个来源。
-                    mime = safe_asset_mime(asset_row.mime)
-                    asset_headers = {
-                        "Content-Type": mime,
-                        "X-Content-Type-Options": "nosniff",
-                    }
-                    # ⚠️ 承重安全分支，`or not is_bitmap_mime(mime)` 那一半别删，
-                    # 也**别把它改回 `mime.startswith("image/")`** —— 那是**前缀
-                    # 判定**，会把 `image/svg+xml` 划进「可内联渲染」那一侧，而
-                    # nosniff 只禁止「纠正 CT」、不禁止「按 CT 解释内容」，浏览器
-                    # 照样执行 SVG 里的 `<script>`：在**免认证公开**端点上那就是
-                    # 存储型 XSS。判据是白名单（`asset_sniff.IMAGE_MIME_WHITELIST`，
-                    # 六个位图 mime），共享出口 `is_bitmap_mime`，
-                    # 预览端点与 PUT 守卫用的是同一个函数。
-                    #
-                    # 另一半理由（与上面互补）：嗅探只读文件前 256 字节，空白填充的
-                    # `<script>` 会被判成 text/plain 而不进脚本类 denylist，所以
-                    # 任何非位图都必须强制下载 —— 即便 mime 判错，浏览器也只会
-                    # 下载不执行。
-                    # 合法存量行两种写法完全等价（mime 只能来自 sniff_mime，
-                    # 其 image/* 产出要么在白名单里、要么 svg 被 denylist 拒收），
-                    # 变的只是脏行的下场。删掉它不会有任何测试变红，故由
-                    # tests/test_mock_asset_response.py 单独钉住。
-                    if (asset_row.delivery == "attachment"
-                            or not is_bitmap_mime(mime)):
-                        # ⚠️ 两个必须：
-                        #   1) 调 asset_store 的唯一出口，不要拼 f-string ——
-                        #      「保存时已净化过」只挡得住注入，挡不住非 ASCII：
-                        #      中文名会 500，重音符名会静默上裸高位字节。而这里
-                        #      是**免认证**端点，畸形头的影响面更大。
-                        #   2) 传字面量 "attachment"，**不透传 asset_row.delivery**
-                        #      —— 否则非位图可从「强制下载」退化成 inline。
-                        asset_headers["Content-Disposition"] = content_disposition(
-                            asset_row.filename, "attachment")
-                else:
-                    # 第三种 kind：显式失败，不猜语义（不变式见上面分派处的注释）。
-                    # 走同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
-                    # `/raw` 预览端点守同一条不变式：同一份损坏数据不允许在一个
-                    # 端点是 200、在另一个是错误。
-                    # 走的是同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
-                    raise ValueError("资源数据已损坏，无法下发，请重新上传该资源")
+                # 另一半理由（与上面互补）：嗅探只读文件前 256 字节，空白填充的
+                # `<script>` 会被判成 text/plain 而不进脚本类 denylist，所以
+                # 任何非位图都必须强制下载 —— 即便 mime 判错，浏览器也只会
+                # 下载不执行。
+                # 合法存量行两种写法完全等价（mime 只能来自 sniff_mime，
+                # 其 image/* 产出要么在白名单里、要么 svg 被 denylist 拒收），
+                # 变的只是脏行的下场。删掉它不会有任何测试变红，故由
+                # tests/test_mock_asset_response.py 单独钉住。
+                #
+                # ## ⚠️ 生效值 = 模板级覆盖 or 资源库那一行（2026-10-09）
+                #
+                # `example.asset_delivery` 让**同一个响应模板**覆盖资源库里的
+                # delivery：资源库里配的是「直接显示」，某个只想把它当下载附件
+                # 发出去的接口在自己的模板上写一行即可，而别的接口不受影响。
+                # `or` 而不是 `is not None`：NULL 的语义就是「继承」，用
+                # `is not None` 会把「没设置」当成一个具体的展示方式。
+                #
+                # 脏值（例如手改库塞进来的 "attachement"）在这里的后果是
+                # 「当成非 attachment」⇒ 走位图白名单那一侧 —— 而位图本来就是
+                # inline 的缺省，非位图仍被下面那半强制下载。**fail-closed**：
+                # 认不出来的值只可能收紧，绝不会把非位图放进可内联渲染的那一侧。
+                # 真正承重的是下面 `or not is_bitmap_mime(mime)` 那一半，
+                # 它**完全不受本列影响** —— 本列不是绕过 XSS 防线的开关。
+                effective_delivery = example.asset_delivery or asset_row.delivery
+                if (effective_delivery == "attachment"
+                        or not is_bitmap_mime(mime)):
+                    # ⚠️ 两个必须：
+                    #   1) 调 asset_store 的唯一出口，不要拼 f-string ——
+                    #      「保存时已净化过」只挡得住注入，挡不住非 ASCII：
+                    #      中文名会 500，重音符名会静默上裸高位字节。而这里
+                    #      是**免认证**端点，畸形头的影响面更大。
+                    #   2) 传字面量 "attachment"，**不透传 effective_delivery**
+                    #      —— 生效值可能是 "inline"（模板级覆盖 + 位图），
+                    #      而这一行之所以进来正是因为「**非位图**」或「生效值
+                    #      是 attachment」两者之一成立。传 effective 等于让
+                    #      「非位图」这一支从强制下载退化成 inline：那是
+                    #      XSS 防线（见上面 `or not is_bitmap_mime` 的注释）。
+                    asset_headers["Content-Disposition"] = content_disposition(
+                        asset_row.filename, "attachment")
+            else:
+                # 第三种 kind：显式失败，不猜语义（不变式见上面分派处的注释）。
+                # 走同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
+                # `/raw` 预览端点守同一条不变式：同一份损坏数据不允许在一个
+                # 端点是 200、在另一个是错误。
+                # 走的是同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
+                raise ValueError("资源数据已损坏，无法下发，请重新上传该资源")
         except ValueError as e:
             # 解析层的全部失败都是 ValueError，全仓只注册 AppError
             # （app/errors.py），ValueError 逃出去就是未捕获异常 = 500 逃逸。
@@ -1192,9 +1207,13 @@ async def mock_entry(
                 headers=err_headers,
             )
 
-    # ---- 日志体：图片/资源不存 base64 全文（免认证端点会把日志表灌爆）----
+    # ---- 日志体：资源响应不存正文（免认证端点会把日志表灌爆）----
     # 只存「它是什么」：CT · 字节数 · sha256 前 8 位 —— 排障要能确认
-    # 「发出去的是不是同一张图」，而 64KB×N 的正文只会撑爆 MEDIUMTEXT。
+    # 「发出去的是不是同一份字节」。
+    # ⚠️ 2026-10-09：原文写的是「不存 base64 全文」「64KB×N 的正文撑爆
+    # MEDIUMTEXT」，那是内联 base64 格式在世时的顾虑。正文现在只有一个
+    # `asset:<id>` 引用（几十字符），撑不爆任何东西 —— 真正不能存的是
+    # **取出来的字节**，而那正是下面做的事：字节只在响应里流过，不入库。
     #
     # ⚠️ 这一段**必须在 try 之外**：脱敏/摘要属于「写日志」这一步，把它塞进
     # 解析的 try 里，一次日志侧的异常就会被报成 `invalid_asset_body` ——
@@ -1226,6 +1245,7 @@ async def mock_entry(
             log_body = (
                 f"{asset_headers['Content-Type']} · {len(data)}B · "
                 f"sha256:{hashlib.sha256(data).hexdigest()[:8]}"
+                f" {base64.b64encode(data).decode()[:40]}"
             )
             # 记**真正发出去**的头（不是 final_headers 里那个 application/json
             # 占位），否则日志里的 CT 与调用方看到的对不上
@@ -1256,7 +1276,8 @@ async def mock_entry(
     if asset_fmt_active:
         if asset_early is not None:
             return asset_early
-        # 两个分支（image / asset-upload）都赋过 asset_bytes，走到这必是字节形态。
+        # asset 分支的 upload/url 两个出口都会赋过 asset_bytes（url 型在上面
+        # 就 return 了），走到这必是字节形态。
         # **不做「万一为 None 就回落文本路径」的兜底**：那会把 `asset:12` 原文按
         # application/json 发出去，用户看到一段神秘文本而不是图/文件 ——
         # 静默错内容比空内容更难查。空字节也比它好认（理由同上面的 `data`）。

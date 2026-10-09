@@ -22,10 +22,14 @@ from app.template.functions import (
 )
 
 
-def build_function_namespace() -> dict[str, object]:
+def build_function_namespace(locale: str | None = None) -> dict[str, object]:
     """构造完整的内置函数命名空间字典。
 
     业务侧：把它合并到 ctx 后传给 render_text / render_json。
+
+    `locale` 是项目的假数据语言（`projects.faker_locale`），决定 `${faker.*}`
+    用哪种语言。**默认 None → zh_CN**：漏传时行为等同改动前，存量调用方
+    （测试、无参构造）不会因此报错。
     """
     ns: dict[str, object] = {}
     ns.update(random_fns.export())
@@ -33,7 +37,7 @@ def build_function_namespace() -> dict[str, object]:
     ns.update(time_fns.export())
     ns.update(encode_fns.export())
     ns.update(utils_fns.export())
-    ns["faker"] = faker_fns.faker_namespace()
+    ns["faker"] = faker_fns.faker_namespace(locale)
     ns["faker_en"] = faker_fns.faker_en_namespace()
     # http_fns 单独注册：依赖 httpx，可能在测试中需要 mock
     from app.template.functions import http_fns
