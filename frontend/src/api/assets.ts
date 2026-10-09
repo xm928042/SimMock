@@ -146,11 +146,17 @@ export function createUrlAsset(projectId: number, body: { name: string; url: str
   return api.post<Asset>(`/api/v1/projects/${projectId}/assets/url`, body)
 }
 
-/** 改名 / 改展示方式。两个字段都可空 → 空 body 是合法 no-op。 */
+/**
+ * 改名 / 改展示方式 / 改网址。三个字段都可空 → 空 body 是合法 no-op。
+ *
+ * ⚠️ `url` **只有 `kind === 'url'` 的资源能带**（后端 `AssetUpdate` 会在
+ * upload 型收到 url 时回 400）。所以调用方必须按 kind 分支拼 body，
+ * 别无脑把表单里的所有字段一起发出去 —— 用户只想改个名字也会被拒。
+ */
 export function updateAsset(
   projectId: number,
   id: number,
-  body: Partial<Pick<Asset, 'name' | 'delivery'>>,
+  body: Partial<Pick<Asset, 'name' | 'delivery' | 'url'>>,
 ) {
   return api.put<Asset>(`/api/v1/projects/${projectId}/assets/${id}`, body)
 }

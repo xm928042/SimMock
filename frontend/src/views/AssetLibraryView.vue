@@ -99,17 +99,32 @@
             :alt="row.name"
             @error="onThumbError(row)"
           />
-          <!-- 外部链接：给个能看目标地址的出口，否则用户无从确认自己填了什么 -->
-          <a
+          <!--
+            外部链接：给个能看目标地址的出口，否则用户无从确认自己填了什么。
+
+            ⚠️ 提示从原生 `:title` 换成了 el-tooltip（2026-10-09）。原生 title 的四条毛病：
+            ①悬停约 1 秒才出，扫一眼列表的节奏里根本等不到；
+            ②系统样式、深色底上白底黑字，而且**不可选中** —— 想复制一段长 URL 做不到；
+            ③单行不换行，超过一屏的地址只能看到开头，等于没给全；
+            ④窄屏与键盘焦点下不触发。
+            换掉之后：等宽 + 换行 + 可选中（样式见文件末尾 `:global(.al-url-tip)`）。
+            链接本身**照旧可点**（新标签打开），只把提示从原生换成 tooltip。
+          -->
+          <el-tooltip
             v-else-if="row.kind === 'url' && row.url"
-            class="al-external"
-            :href="row.url"
-            target="_blank"
-            rel="noopener noreferrer"
-            :title="row.url"
+            :content="row.url"
+            placement="top"
+            popper-class="al-url-tip"
           >
-            <el-icon :size="20"><Link /></el-icon>
-          </a>
+            <a
+              class="al-external"
+              :href="row.url"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <el-icon :size="20"><Link /></el-icon>
+            </a>
+          </el-tooltip>
           <el-icon v-else class="al-icon"><document /></el-icon>
         </template>
       </el-table-column>
@@ -142,7 +157,22 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="mime" label="MIME" width="150" show-overflow-tooltip />
+      <!--
+        文件格式（原「MIME」列，2026-10-09 改名）：从「协议里的那个串」改成
+        「这个文件是什么格式」，用户读的是格式而不是 content-type 的内部标识。
+
+        ⚠️ **url 型显示 `—`，不是 `application/octet-stream`**：
+        URL 型资源不存字节，mime 是后端硬编码的兜底值
+        （`services/asset_store.py` 建 URL 型时写死 octet-stream），
+        按扩展名推断是没有依据的 —— 那个值只表示「判不出来」，
+        把它显示出来等于告诉用户「这是个二进制文件」，而他填的是张 png。
+        与「大小」列对 url 型的同一套写法（那里是 size_bytes 恒为 0）。
+      -->
+      <el-table-column label="文件格式" width="120">
+        <template #default="{ row }">
+          {{ row.kind === 'url' ? '—' : row.mime }}
+        </template>
+      </el-table-column>
       <el-table-column label="大小" width="96" align="right">
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : formatBytes(row.size_bytes) }}
@@ -182,13 +212,35 @@
           </el-tag>
         </template>
       </el-table-column>
+      <!--
+        操作列：编辑（改名 + 改网址）/ 展示档位滑块 / 删除。
+
+        ⚠️ 仍受 `canEdit` 管，且**只有**它受管：「资源 ID」列刻意留在 gate 外
+        （只读用户也要能在响应模板里引用资源，见那一列的注释）。
+
+        「改展示」从两个互斥按钮换成 el-switch（2026-10-09）：
+        两个按钮（改为下载/改为预览）在这一行里挤掉近一半宽度，而用户读到的是
+        **否定式**表述 —— 「改为下载」得在脑子里取一次反才知道当前是预览。
+        滑块把当前档位直接画出来，开/关两态一目了然。
+
+        宽度仍是 200：控件从 3 个按钮换成「按钮 + 滑块（40px）+ 按钮」，
+        总宽比原来小（原来最长的一档是「改为下载」四个汉字 + 按钮内边距）。
+      -->
       <el-table-column label="操作" width="200" fixed="right" align="center">
         <template #default="{ row }">
           <div v-if="canEdit" class="al-ops">
-            <el-button link size="small" type="primary" @click="onRename(row)">重命名</el-button>
-            <el-button link size="small" @click="onToggleDelivery(row)">
-              {{ row.delivery === 'inline' ? '改为下载' : '改为预览' }}
-            </el-button>
+            <el-button link size="small" type="primary" @click="openEdit(row)">编辑</el-button>
+            <!-- 资源库这一级是**默认值来源**，模板级可以覆盖它，所以这里没有
+                 「继承」这一态 —— 两态滑块就是完整的取值域。 -->
+            <el-switch
+              :model-value="row.delivery"
+              active-value="inline"
+              inactive-value="attachment"
+              active-text="预览"
+              inactive-text="下载"
+              inline-prompt
+              @change="onDeliveryChange(row, $event as Delivery)"
+            />
             <el-button link size="small" type="danger" @click="onDelete(row)">删除</el-button>
           </div>
           <span v-else class="al-empty">只读</span>
@@ -204,6 +256,47 @@
       :current-page="page"
       @current-change="reload"
     />
+
+    <!--
+      编辑弹窗（2026-10-09，原先只有「重命名」一个 prompt）：
+
+      为什么不是 prompt：URL 型资源的地址此前**根本改不了** —— 填错了只能删掉重建，
+      而删掉会连引用串一起没掉，所有引用它的模板都得改。prompt 也只有一个输入框，
+      塞不下第二个字段，且没有位置放引用警告。
+    -->
+    <el-dialog
+      v-model="editDialog"
+      title="编辑资源"
+      width="520px"
+      :close-on-click-modal="false"
+      @closed="resetEditForm"
+    >
+      <!--
+        引用警告（只在 ref_count > 0 时出现）：模板里存的是 `asset:<id>`，
+        **不是地址**。所以改 url 等于让所有引用它的模板立刻指向新地址 ——
+        mock 的下游会静默看到不同内容，而界面上没有任何变化。这必须提前说。
+      -->
+      <el-alert
+        v-if="(editRow?.ref_count ?? 0) > 0"
+        type="warning"
+        show-icon
+        :closable="false"
+        class="al-edit-warn"
+        :title="`该资源被 ${editRow?.ref_count} 个响应模板引用，改网址后它们会全部指向新地址`"
+      />
+      <el-form ref="editFormRef" :model="editForm" :rules="editRules" label-width="64px" size="small">
+        <el-form-item label="名称" prop="name">
+          <el-input v-model="editForm.name" placeholder="字母/数字/下划线/连字符/中文" maxlength="100" />
+        </el-form-item>
+        <el-form-item v-if="editRow?.kind === 'url'" label="网址" prop="url">
+          <el-input v-model="editForm.url" placeholder="https://example.com/a.png" maxlength="2048" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="editDialog = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="editSaving" @click="onSaveEdit">保存</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="urlDialog"
@@ -238,7 +331,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Document, Link, Refresh, Search, Upload } from '@element-plus/icons-vue'
 import {
   MAX_PAGE,
@@ -251,6 +344,7 @@ import {
   updateAsset,
   uploadAssets,
   type Asset,
+  type Delivery,
 } from '@/api/assets'
 import { confirmAction } from '@/utils/confirm'
 import { detailToUserText } from '@/utils/errorText'
@@ -523,6 +617,26 @@ async function drainQueue() {
   else if (result.level === 'warning') ElMessage.warning(result.text)
 }
 
+/* ---------- 表单校验口径（全文件唯一一份） ----------
+ * 两个弹窗（添加外部链接 / 编辑）都要校验「名称 + 网址」，两条正则各写一份
+ * 必然漂移 —— 所以提成常量，下面两处 rules 都从这里派生。
+ *
+ * ⚠️ 名字与后端 `_NAME_RE` / `_URL_RE`（asset_store.py）逐字对齐：
+ * 不在前端先卡一道的话，用户要靠一次 400 才 learn 到规则。
+ * 两条正则**都没有**「字母开头」约束，别擅自收紧成那样。
+ */
+
+/** 名称：字母/数字/下划线/连字符/中文，1~100 字符 */
+const NAME_PATTERN = /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,100}$/
+const NAME_MSG = '只能含字母/数字/下划线/连字符/中文，1~100 字符'
+/**
+ * 网址：http/https 开头 + 不含空白。
+ * ⚠️ **i flag 不可省**：后端 `_URL_RE` 带 `re.IGNORECASE`，
+ * `HTTPS://x.com` 后端收，这里漏了 i 就会假拒用户一个后端认可的地址。
+ */
+const URL_PATTERN = /^https?:\/\/\S+$/i
+const URL_MSG = '网址需以 http:// 或 https:// 开头'
+
 /* ---------- 外部链接 ---------- */
 const urlDialog = ref(false)
 const urlSaving = ref(false)
@@ -531,22 +645,11 @@ const urlForm = ref({ name: '', url: '' })
 const urlRules: FormRules = {
   name: [
     { required: true, message: '请输入名称', trigger: 'blur' },
-    // 同 onRename：与后端 `_NAME_RE` 对齐，别让用户靠一次 400 去 learn 规则
-    {
-      pattern: /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,100}$/,
-      message: '只能含字母/数字/下划线/连字符/中文，1~100 字符',
-      trigger: 'blur',
-    },
+    { pattern: NAME_PATTERN, message: NAME_MSG, trigger: 'blur' },
   ],
   url: [
     { required: true, message: '请输入网址', trigger: 'blur' },
-    // i flag 不可省：后端 `_URL_RE` 带 re.IGNORECASE，`HTTPS://x.com` 后端收，
-    // 这里漏了 i 就会假拒用户一个后端认可的地址。
-    {
-      pattern: /^https?:\/\/\S+$/i,
-      message: '网址需以 http:// 或 https:// 开头',
-      trigger: 'blur',
-    },
+    { pattern: URL_PATTERN, message: URL_MSG, trigger: 'blur' },
   ],
 }
 
@@ -582,41 +685,91 @@ async function onCreateUrl() {
    「选择资源」弹窗要显示同一串，各写一份必然分叉（改文案/样式只改一处）。
    组件的只读态说明见那里的文件头注释。 */
 
-/* ---------- 行操作 ---------- */
-async function onRename(row: Asset) {
-  let value: string
-  try {
-    const r = await ElMessageBox.prompt('新名称', '重命名', {
-      inputValue: row.name,
-      // 与后端 `_NAME_RE`（asset_store.py:23）逐字对齐：字母/数字/下划线/连字符/中文，
-      // 1~100 字符。注意该正则**没有**「字母开头」约束，别擅自收紧成那样。
-      // 不在前端先卡一道的话，用户要靠一次 400 才 learn 到命名规则。
-      inputPattern: /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,100}$/,
-      inputErrorMessage: '只能含字母/数字/下划线/连字符/中文，1~100 字符',
-      confirmButtonText: '保存',
-      cancelButtonText: '取消',
-    })
-    value = r.value
-  } catch {
-    return // 用户取消
+/* ---------- 编辑（改名 + 改网址） ---------- */
+const editDialog = ref(false)
+const editSaving = ref(false)
+const editFormRef = ref<FormInstance>()
+/** 正在编辑的那一行。null = 弹窗关着（此时「网址」字段整个不渲染） */
+const editRow = ref<Asset | null>(null)
+const editForm = ref({ name: '', url: '' })
+
+/**
+ * 编辑弹窗的 rules：**从上面那一份共享常量派生**，不另抄正则。
+ * 「网址」只在 url 型才有校验规则 —— upload 型没有这个输入框，
+ * 挂一条它看不见的规则进来，用户改个名字却被一条不存在的字段拦住。
+ */
+const editRules = computed<FormRules>(() => {
+  const rules: FormRules = {
+    name: [
+      { required: true, message: '请输入名称', trigger: 'blur' },
+      { pattern: NAME_PATTERN, message: NAME_MSG, trigger: 'blur' },
+    ],
   }
+  if (editRow.value?.kind === 'url') {
+    rules.url = [
+      { required: true, message: '请输入网址', trigger: 'blur' },
+      { pattern: URL_PATTERN, message: URL_MSG, trigger: 'blur' },
+    ]
+  }
+  return rules
+})
+
+function openEdit(row: Asset) {
+  editRow.value = row
+  editForm.value = { name: row.name, url: row.url ?? '' }
+  editDialog.value = true
+}
+
+function resetEditForm() {
+  editRow.value = null
+  editForm.value = { name: '', url: '' }
+  editFormRef.value?.clearValidate()
+}
+
+async function onSaveEdit() {
+  if (!editFormRef.value || !editRow.value) return
+  const valid = await editFormRef.value.validate().catch(() => false)
+  if (!valid) return
+  editSaving.value = true
+  // ⚠️ url **只在 url 型带上**：后端 AssetUpdate 规定「只有 kind == "url" 的
+  // 资源能改 url」，upload 型带了会被 400 拒（而用户只想改个名字）。
+  const body: { name: string; url?: string } = { name: editForm.value.name }
+  if (editRow.value.kind === 'url') body.url = editForm.value.url
   try {
-    await updateAsset(projectId.value, row.id, { name: value })
-    ElMessage.success('已重命名')
+    await updateAsset(projectId.value, editRow.value.id, body)
+    ElMessage.success(body.url === undefined ? '已改名' : '已更新名称与网址')
+    editDialog.value = false
     await reload(page.value)
   } catch {
-    // 拦截器已提示
+    // 拦截器已提示后端文案（含「资源名已存在，请换一个名字」等）。
+    // 这里只补一句兜底：否则在「拦截器恰好没提示」的路径下用户点了没反应，
+    // 会以为已经改成功了（页面上的名字却没动）。
+    ElMessage.error('保存失败，请手动确认当前资源信息')
+  } finally {
+    editSaving.value = false
   }
 }
 
-async function onToggleDelivery(row: Asset) {
-  const next = row.delivery === 'inline' ? 'attachment' : 'inline'
+/* ---------- 行操作 ---------- */
+/**
+ * 展示档位（2 态滑块）。
+ *
+ * 资源库这一级是**默认值来源** —— 模板级可以覆盖它，所以没有「继承」这一态，
+ * inline/attachment 两态就是完整取值域（DB 里也仍是这两个值，不要改语义）。
+ *
+ * `:model-value` 是单向绑的：切换后靠 reload 用后端的真值回填。
+ * 这样失败时界面自动弹回原档位，不会停在一个后端根本没存下来的错档位上。
+ */
+async function onDeliveryChange(row: Asset, next: Delivery) {
   try {
     await updateAsset(projectId.value, row.id, { delivery: next })
-    await reload(page.value)
   } catch {
     // 拦截器已提示（非图片资源改内联会被 400 拒）
   }
+  // ⚠️ **无条件**重取，且只重取一次：成功要用后端的新档位，失败要把开关弹回真值。
+  //   放在 catch 里重取会漏掉成功路径（开关停在没存下来的错档位上），
+  //   try 与 catch 各写一次则两次请求都是多余的。
+  await reload(page.value)
 }
 
 async function onDelete(row: Asset) {
@@ -742,6 +895,30 @@ watch(projectId, () => {
   font-size: 20px;
   display: inline-flex;
   vertical-align: middle;
+}
+
+/*
+  URL 悬浮提示（需求③，替代原生 title）。
+  ⚠️ 必须 `:global(...)`：tooltip 的 popper 被 teleport 到 body 上，
+  scoped 的 data-v 属性不在它身上 —— 写成 `.al-url-tip{...}` 会编译成
+  `.al-url-tip[data-v-xxx]` 而永不命中（样式写了、界面上一点变化都没有）。
+  等宽栈与 TemplateEditor / MatchCondRow / AssetRefCell 一致
+  （仓里没有全局等宽类，`.mono` 是 ProjectListView 的 scoped）。
+  ⚠️ 类名不能叫 `.al-ref` —— 那个已经被 AssetRefCell.vue 用了。
+*/
+:global(.al-url-tip) {
+  max-width: 420px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  /* 长 URL 要能看完；也让鼠标能进去选中复制（原生提示做不到这件事） */
+  word-break: break-all;
+  user-select: text;
+}
+
+/* 编辑弹窗：引用警告与表单之间留一点间距 */
+.al-edit-warn {
+  margin-bottom: 12px;
 }
 
 /* 「引用串」一格的等宽样式已搬进 AssetRefCell.vue（弹窗那一格要用同一份） */
