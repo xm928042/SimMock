@@ -33,6 +33,74 @@
           <el-form-item label="Base Path">
             <el-input v-model="form.base_path" :disabled="!canManage" />
           </el-form-item>
+          <el-form-item label="假数据语言">
+            <el-select
+              v-model="form.faker_locale"
+              :disabled="!canManage || localesLoading"
+              filterable
+              :filter-method="onLocaleFilter"
+              :loading="localesLoading"
+              placeholder="简体中文"
+              style="width: 320px"
+              @visible-change="onLocaleDropdownToggle"
+              @change="localeQuery = ''"
+              @clear="localeQuery = ''"
+            >
+              <template #prefix><el-icon><search /></el-icon></template>
+              <!--
+                收起态**必须带代码**：da_DK 与 dk_DK 的中文名都是「丹麦语」，
+                只显示 label 时两行长得一模一样，用户不知道自己选的是哪个。
+              -->
+              <template #label="{ label, value }">
+                <span class="lo-selected">{{ label }}</span>
+                <span v-if="value" class="lo-selected-code">{{ value }}</span>
+              </template>
+              <el-option
+                v-for="it in filteredLocales"
+                :key="it.code"
+                :label="it.label"
+                :value="it.code"
+              >
+                <!--
+                  一行两栏：左中文名、右 locale 代码。
+
+                  代码**必须常显**：da_DK 与 dk_DK 的中文名都是「丹麦语」
+                  （后者标注「旧代码」），只有代码能区分；用户也可能从别处
+                  看到 `ja_JP` 这个串。代码右对齐成一列，扫读时可快速比对。
+                -->
+                <div class="lo-row">
+                  <span class="lo-label">
+                    <span v-if="it.deprecated" class="lo-dep" :title="it.deprecated">⚠</span>
+                    <span v-html="highlightMatch(it.label, localeQuery)" />
+                  </span>
+                  <span class="lo-code">{{ it.code }}</span>
+                </div>
+                <!-- 命中哪个字段就把哪个字段亮出来 -->
+                <div v-if="localeQuery && matchField(it) === 'native'" class="lo-native">
+                  自称：{{ it.native }}
+                </div>
+                <div v-if="it.deprecated" class="lo-dep-tip">{{ it.deprecated }}</div>
+              </el-option>
+              <template #empty>
+                <!--
+                  空态要给**出路**而不是干巴巴一句「无匹配」：用户很可能
+                  输了代码（de）或语言自称（Deutsch），只告诉他「没找到」
+                  会让人以为功能坏了。
+                -->
+                <div class="lo-empty">
+                  没有匹配「{{ localeQuery }}」的语言
+                  <div class="lo-empty-tip">
+                    可试试：中文名（如「德语」）、代码（如 <code>de</code>）
+                    或语言自称（如 <code>Deutsch</code>）
+                  </div>
+                </div>
+              </template>
+            </el-select>
+            <div class="form-tip">
+              决定模板里 <code>faker</code> 生成的姓名、地址等用什么语言。默认简体中文。
+              单个模板可用 <code>faker("ja_JP").name()</code> 显式指定其它语言。
+            </div>
+          </el-form-item>
           <el-form-item label="可见性">
             <el-switch v-model="form.is_public" active-text="公开" inactive-text="私有" :disabled="!canManage" />
           </el-form-item>
@@ -568,6 +636,7 @@ import {
   revokeProjectToken,
 } from '@/api/project-tokens'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
+import { listFakerLocales, type FakerLocale } from '@/api/template'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatTime } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
@@ -591,9 +660,116 @@ const form = reactive<Partial<Project>>({
   is_disabled: false,
   global_headers: {},
   log_retention_days: null as number | null,
+  faker_locale: '',
 })
 /** 加载时的原始值：保存前对比 base_path / 可见性是否变更（REQ-029 高危预警） */
 const orig = reactive({ base_path: '/', is_public: false })
+
+/* ---------- 假数据语言（faker_locale） ----------
+ *
+ * 93 个 locale 的下拉。两个要点决定了这个控件长什么样：
+ *
+ * 1. **收起态必须带代码**：da_DK 与 dk_DK 的中文名都是「丹麦语」，
+ *    只显示 label 时用户分不清自己选中的是哪个。所以选中后显示
+ *    「丹麦语 · dk_DK」。
+ * 2. **搜索要能匹配三个字段**：中文名（德语）、代码（de）、
+ *    自称（Deutsch）—— 用户三种都会试，只匹配一种会让另外两种「像是坏了」。
+ */
+const localeOptions = ref<FakerLocale[]>([])
+const localesLoading = ref(false)
+/** el-select 的搜索词。**不用 filter-method**，因为要「命中高亮」：
+   filter-method 只能决定留不留，拦不住"哪个字段命中"。 */
+const localeQuery = ref('')
+
+async function loadFakerLocales() {
+  localesLoading.value = true
+  try {
+    const { data } = await listFakerLocales()
+    localeOptions.value = data.locales ?? []
+    // 后端给了 default；存量项目若拿到空值（极老数据）兜到它
+    if (!form.faker_locale) form.faker_locale = data.default || 'zh_CN'
+  } catch {
+    localeOptions.value = []
+    ElMessage.warning('假数据语言清单加载失败，下拉暂不可用')
+  } finally {
+    localesLoading.value = false
+  }
+}
+
+/** 判断某项被哪个字段命中（用于高亮 & 提示自称）。优先级：label > code > native */
+function matchField(it: FakerLocale): 'label' | 'code' | 'native' | null {
+  const q = localeQuery.value.trim().toLowerCase()
+  if (!q) return null
+  if (it.label.toLowerCase().includes(q)) return 'label'
+  if (it.code.toLowerCase().includes(q)) return 'code'
+  if (it.native.toLowerCase().includes(q)) return 'native'
+  return null
+}
+
+/**
+ * 三字段匹配，任一命中即保留；**命中的更短的排前面**
+ * （搜 `de` 时 `de` 应在 `de_AT` 前）。
+ *
+ * 不用 el-select 自带的 filter：它按 label 匹配，
+ * 输 `de` 或 `Deutsch` 会一条都搜不出来。
+ */
+const filteredLocales = computed(() => {
+  const q = localeQuery.value.trim().toLowerCase()
+  if (!q) return localeOptions.value
+  return localeOptions.value
+    .filter((it) => matchField(it) !== null)
+    .sort((a, b) => {
+      // 命中字段的字符长度：精确的那条（短）排前
+      const la = matchField(a) === 'code' ? a.code.length : a.label.length
+      const lb = matchField(b) === 'code' ? b.code.length : b.label.length
+      return la - lb
+    })
+})
+
+/**
+ * el-select 的 filter-method：**只用它把搜索词取出来**，过滤由
+ * `filteredLocales` + `v-for` 完成。
+ *
+ * ⚠️ 两个坑（都实测踩过）：
+ *
+ * 1. **不能靠 v-model 拿搜索词**：el-select 的 filterable 内部维护自己的
+ *    query，`@change` 抛出来的是**选中的值**不是搜索词。绑一个本地 ref
+ *    到 v-model 上会得到永远为空的 computed —— 症状是「搜『德语』能筛出
+ *    4 条（那是 el-select 自带的 label 过滤），搜『de』却把 93 条全放出来」。
+ *
+ * 2. **不能指望 filterMethod 的返回值**：查 element-plus 的
+ *    `useSelect.mjs`，调用是 `props.filterMethod(val)` —— **返回值被丢弃**，
+ *    它只是个 void 通知。返回过滤数组不会有任何效果（实测：93 项恒定不变）。
+ *    所以真正决定显示哪些的是 `v-for` 绑的 `filteredLocales`。
+ */
+function onLocaleFilter(query: string): void {
+  localeQuery.value = query ?? ''
+}
+
+/** 转义后包一层 <mark>，避免用户输入被当成 HTML（v-html 是有风险的）。 */
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string
+  ))
+}
+
+function highlightMatch(label: string, query: string): string {
+  const safe = escapeHtml(label)
+  const q = query.trim()
+  if (!q) return safe
+  const idx = safe.toLowerCase().indexOf(escapeHtml(q).toLowerCase())
+  if (idx < 0) return safe
+  return (
+    safe.slice(0, idx)
+    + '<mark>' + safe.slice(idx, idx + q.length) + '</mark>'
+    + safe.slice(idx + q.length)
+  )
+}
+
+/** 下拉打开时才加载 —— 93 条一次性拉，用户未必会点开这个下拉。 */
+function onLocaleDropdownToggle(visible: boolean) {
+  if (visible && localeOptions.value.length === 0) void loadFakerLocales()
+}
 
 const members = ref<ProjectMember[]>([])
 const newMemberUsername = ref('')
@@ -657,6 +833,9 @@ async function loadProject() {
     const res = await getProject(projectId.value)
     Object.assign(form, res.data)
     if (!form.global_headers) form.global_headers = {}
+    // 存量项目可能拿到空值（老数据 / 后端回退），兜到默认语言，
+    // 免得下拉显示空白、用户以为没设置
+    if (!form.faker_locale) form.faker_locale = 'zh_CN'
     orig.base_path = res.data.base_path || '/'
     orig.is_public = !!res.data.is_public
   } catch {
@@ -717,6 +896,9 @@ async function onSave() {
       is_public: form.is_public,
       global_headers: form.global_headers || {},
       log_retention_days: form.log_retention_days ?? null,
+      // ⚠️ 这个 payload 是**白名单式**的：不加这一行，改了下拉点保存
+      // 也不会落库（且没有报错，看起来像"保存了但没生效"）。
+      faker_locale: form.faker_locale || 'zh_CN',
     })
     orig.base_path = form.base_path || '/'
     orig.is_public = !!form.is_public
@@ -1171,6 +1353,73 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--mp-color-text-secondary);
   margin-top: 4px;
+}
+/* ---------- 假数据语言下拉 ---------- */
+/* 一行两栏：左中文名（可高亮）、右 locale 代码。
+   代码右对齐成一列，93 项扫读时能快速比对 —— 而代码是区分
+   da_DK / dk_DK（中文名都是「丹麦语」）的唯一依据。 */
+.lo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 22px;
+}
+.lo-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.lo-label :deep(mark) {
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+/* 等宽：它是一段标识符，不是一个词。与全站 asset:<id> 同一套 font-family。 */
+.lo-code {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--mp-color-text-placeholder);
+}
+.lo-dep {
+  color: var(--el-color-warning);
+  cursor: help;
+}
+.lo-native {
+  font-size: 11px;
+  color: var(--mp-color-text-placeholder);
+  padding-left: 2px;
+}
+.lo-dep-tip {
+  font-size: 11px;
+  color: var(--el-color-warning);
+  padding-left: 2px;
+}
+/* 空态要给出路：「没找到」会被当成功能坏了 */
+.lo-empty {
+  padding: 12px 8px;
+  font-size: 13px;
+  color: var(--mp-color-text-secondary);
+  text-align: center;
+}
+.lo-empty-tip {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--mp-color-text-placeholder);
+}
+.lo-empty-tip code {
+  background: var(--mp-color-bg-soft, #f5f7fa);
+  padding: 0 4px;
+  border-radius: 3px;
+}
+/* 收起态：中文名 + 代码 */
+.lo-selected-code {
+  margin-left: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--mp-color-text-placeholder);
 }
 /* 变更历史无操作占位 */
 .audit-empty {

@@ -119,6 +119,42 @@ export function tryExpression(payload: {
   return api.post<TryResult>('/api/v1/template/try', payload)
 }
 
+/**
+ * 一个可用的假数据语言。
+ *
+ * `label` 已是后端算好的显示文案（无地区后缀只写语言名、有后缀才加括号），
+ * 前端**直接渲染 label**，不要再自己拼「语言（国家）」—— 那套规则依赖
+ * 「语言名是否含国名」「是否与同组无后缀项撞名」等判断，抄一份必然分叉。
+ */
+export interface FakerLocale {
+  /** 存进 DB 的值，如 `zh_CN` */
+  code: string
+  /** 中文名，如 `简体中文`、`德语（德国）` */
+  label: string
+  /** 该语言自称，如 `Deutsch` —— 搜索要能匹配它 */
+  native: string
+  /** 语言标记，`${faker_en}` 用它，如 `en` */
+  short: string
+  /** 非空表示该 locale 已被上游标记废弃，值是替代建议 */
+  deprecated: string
+}
+
+export interface FakerLocalesResp {
+  /** 后端默认语言（当前是 zh_CN） */
+  default: string
+  locales: FakerLocale[]
+}
+
+/**
+ * 可用假数据语言清单（项目设置下拉的数据源）。
+ *
+ * 列表由**后端随 Faker 版本派生**，不是前端硬编码 —— 硬编码会在
+ * Faker 升降级后与实际可用集合脱节。
+ */
+export function listFakerLocales() {
+  return api.get<FakerLocalesResp>('/api/v1/template/faker/locales')
+}
+
 export function listFunctions(category?: string) {
   return api.get<FunctionsResp>('/api/v1/template/functions', {
     params: category ? { category } : undefined,

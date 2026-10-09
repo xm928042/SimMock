@@ -14,6 +14,14 @@ export interface Project {
   owner_id: number
   global_headers?: Record<string, string> | null
   log_retention_days?: number | null
+  /**
+   * 假数据语言（Faker locale，如 `zh_CN`）。决定模板里 faker 生成的
+   * 姓名/地址用什么语言。后端缺省为简体中文。
+   *
+   * 可选值**不要在前端硬编码** —— 用 `listFakerLocales()` 取，
+   * 列表来自 Faker 当前版本的可用 locale 集合。
+   */
+  faker_locale?: string
   default_ai_binding_id?: number | null
   default_datasource_id?: number | null
   created_at?: string
