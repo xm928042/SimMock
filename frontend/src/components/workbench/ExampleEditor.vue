@@ -327,12 +327,16 @@
             </el-radio-group>
           </template>
           <template #actions>
-            <!-- 资源选择器入口（只在 asset 格式出现）：选中往 body 插 asset:<id>。
-                 放在 actions 区而不是格式 tab 旁边，因为它是**这个格式的
-                 专属动作**，不是全局动作。 -->
-            <el-tooltip v-if="!readonly && responseFormat === 'asset'" content="选择资源库里的素材" placement="top">
-              <el-button size="small" link class="ee-code-action" data-testid="tpl-asset-pick-btn" @click="assetPickerVisible = true">
-                <el-icon><picture /></el-icon>
+            <!-- 「引用资源」：图片 / 资源**两种格式都有**（2026-10-09）。
+                 原来只在 asset 格式出现、且是个 24×24 的裸图标没有文字 ——
+                 实测用户根本找不到（这就是「点资源没反应」的由来：按钮其实
+                 一直是好的，只是小到看不见）。改成带文字的按钮。
+                 放在 actions 区而不是格式 tab 旁边，因为它是**这两种格式的
+                 专属动作**，不是全局动作。两种格式塞进正文的东西语义不同，
+                 见 onAssetPicked。 -->
+            <el-tooltip v-if="!readonly && isBinaryFormat" :content="assetPickHint" placement="top">
+              <el-button size="small" class="ee-asset-pick-btn" data-testid="tpl-asset-pick-btn" @click="assetPickerVisible = true">
+                <el-icon><picture /></el-icon><span>引用资源</span>
               </el-button>
             </el-tooltip>
             <!-- ⚠️ 图片/资源格式下格式化无意义（body 是 base64 或 asset:<id>，
@@ -384,6 +388,13 @@
                 展开原文
               </el-button>
             </div>
+            <!-- ⚠️ 形态不符就说出来：原先切到图片/资源后正文区一片空白，
+                 预览卡只给「有未保存的改动」，用户无法区分「我还没保存」
+                 和「这个格式根本渲染不出来」—— 实测就是这么被报成
+                 「点击没反应」的。 -->
+            <p v-if="binaryShapeWarning" class="tpl-b64-warn" data-testid="tpl-b64-warn">
+              <el-icon><warning /></el-icon>{{ binaryShapeWarning }}
+            </p>
             <template-editor v-if="!isBinaryFormat || base64Expanded" ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
             <div v-else class="tpl-b64-placeholder">
               正文已折叠（{{ base64SizeLabel }}）。展开后可编辑；预览见下方预览卡。
@@ -615,7 +626,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch, inject, nextTick } from 'vue'
-import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Promotion, QuestionFilled, Timer, Brush, Picture} from '@element-plus/icons-vue'
+import { ChatDotRound, Clock, Cpu, Delete, DocumentCopy, FullScreen, MagicStick, Promotion, QuestionFilled, Timer, Brush, Picture, Warning} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import {
@@ -642,6 +653,7 @@ import {
 } from '@/api/template'
 import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
+import { fetchAssetBlob, formatBytes, type Asset } from '@/api/assets'
 import { smartFillCtx } from '@/utils/smartRequest'
 import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/aiNotify'
 import { confirmAction } from '@/utils/confirm'
@@ -658,6 +670,10 @@ import TemplateEditor from './TemplateEditor.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import ApiStepsPane from './ApiStepsPane.vue'
 import {
+  binaryShapeWarningFor,
+  inlineImageRefusalFor,
+  INLINE_IMAGE_MAX_BYTES,
+
   CONTENT_TYPE_LOCK,
   isReverseUnmappableFormat,
   RESP_FORMAT_TO_CT,
@@ -1554,9 +1570,21 @@ const base64Summary = computed(() => {
   const head = b.slice(0, 48).replace(/\s+/g, ' ')
   return b.length > 200 ? `${head}…（共 ${Math.round(b.length / 1024)}KB）` : head
 })
-const base64SizeLabel = computed(() => `${Math.round((form.response_body || '').length / 1024)}KB`)
+const base64SizeLabel = computed(() => {
+  const n = (form.response_body || '').length
+  // 原式直接 Math.round(n/1024) + 'KB'：正文 100 字节显示「0KB」，
+  // 而它上方的折叠条摘要正把那段正文显示出来 —— 两处自相矛盾。
+  if (n < 1024) return `${n} 字符`
+  return `${Math.round(n / 1024)}KB`
+})
+
+const binaryShapeWarning = computed(() =>
+  binaryShapeWarningFor(responseFormat.value, form.response_body),
+)
 
 const assetPickerVisible = ref(false)
+
+
 
 /**
  * 预览卡的 dirty。**直接用 `hasUnsavedChanges()`，没有任何短路。**
@@ -1597,10 +1625,76 @@ const assetPickerVisible = ref(false)
 
 
 /** 选中资源 → 往 body 写 asset:<id>。body 仍可见可改（专家可直接写） */
-function onAssetPicked(a: { id: number }) {
-  form.response_body = `asset:${a.id}`
-  ElMessage.success(`已引用资源 #${a.id}`)
+/**
+ * 「引用资源」按格式分两条路 —— 塞进正文的东西**语义不同**，不能一套代码：
+ *
+ * - `asset`：正文填 `asset:<id>`，那只是一个**引用**，运行时才去取字节，
+ *   所以多大的资源都能引。
+ * - `image`：正文必须是资源的 base64 **本体**（该格式的正文形态就是内联数据，
+ *   见 `asset_response.py`），因此受内联上限约束。
+ *
+ * 两条路的**判据都在 utils/assetLibrary.ts**（纯函数、可单测），这里只做副作用。
+ */
+async function onAssetPicked(a: Asset) {
+  if (responseFormat.value === 'asset') {
+    form.response_body = `asset:${a.id}`
+    ElMessage.success(`已引用资源 #${a.id}`)
+    return
+  }
+  // ---- image：内联 base64 ----
+  // ⚠️ 先按 size_bytes 拒（不下载）；落地前再按实际字节数核一次，
+  // 因为列表里的 size_bytes 可能是陈的（资源刚被替换过）。
+  const refusal = inlineImageRefusalFor(a)
+  if (refusal) {
+    ElMessage.warning(refusal)
+    return
+  }
+  try {
+    const pid = props.projectId
+    if (!pid) {
+      ElMessage.error('缺少项目上下文，无法读取资源')
+      return
+    }
+    const blob = (await fetchAssetBlob(pid, a.id)).data
+    const late = inlineImageRefusalFor({ ...a, size_bytes: blob.size })
+    if (late) {
+      ElMessage.warning(late)
+      return
+    }
+    form.response_body = await blobToBase64(blob)
+    ElMessage.success(
+      `已内联 ${formatBytes(blob.size)} 为 base64（${form.response_body.length} 字符）`,
+    )
+  } catch (e) {
+    ElMessage.error(`读取资源失败：${(e as Error)?.message || e}；请改用「资源」格式引用它`)
+  }
 }
+
+/** Blob → base64 文本。走 FileReader 而不是手写 charCode 循环：
+ *  后者在 64KB 上要跑 65536 次 String.fromCharCode，而上限是会长的
+ *  （INLINE_MAX_BYTES 是后端常量）。FileReader 交给浏览器原生实现。 */
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const fr = new FileReader()
+    fr.onload = () => resolve(String(fr.result || ''))
+    fr.onerror = () => reject(fr.error || new Error('读取失败'))
+    fr.readAsDataURL(blob)
+  }).then((dataUrl) => {
+    // readAsDataURL 会带上 `data:<mime>;base64,` 前缀。后端认这个前缀
+    // （asset_response.py 有 RFC 2397 的解析），但**不带 mime** 的裸串也认，
+    // 这里剥掉：留前缀会让正文凭空多出与格式无关的字符串，而 image 格式的
+    // Content-Type 由后端按实际字节判定，不靠这个前缀
+    const i = dataUrl.indexOf(',')
+    return i >= 0 ? dataUrl.slice(i + 1) : dataUrl
+  })
+}
+
+/** 按钮上的提示：说清「点了会发生什么」，两种格式的后果差别很大。 */
+const assetPickHint = computed(() =>
+  responseFormat.value === 'image'
+    ? `从资源库选一张图，把它的字节以 base64 内联进正文（上限 ${formatBytes(INLINE_IMAGE_MAX_BYTES)}，超了请改用「资源」格式）`
+    : '从资源库选素材，往正文插入 asset:<资源ID>（引用，不限大小）',
+)
 
 function onResponseBodyChange(next: string) {
   form.response_body = next
@@ -2204,6 +2298,30 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   background: #252526;
   color: #808080;
   font-size: 12px;
+}
+/* 形态不符告警：深色底 + 警告色，与折叠条区分开。
+   不用 el-alert —— 那个自带边框和图标区，在这条 1px 细缝里太重。 */
+.tpl-b64-warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--el-color-warning-light-5);
+  background: var(--el-color-warning-light-9);
+  color: var(--el-color-warning-dark-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.tpl-b64-warn :deep(.el-icon) {
+  flex: 0 0 auto;
+  font-size: 14px;
+}
+/* 「引用资源」按钮：唯一带文字的 actions 项，其余几个都是 24×24 裸图标 */
+.ee-asset-pick-btn {
+  gap: 4px;
+  font-size: 12px !important;
 }
 /* tooltip 的触发包一层：element-plus 对 disabled 按钮不派发鼠标事件，
    不包就看不到禁用原因。inline-flex 让 span 本身不撑满整行。 */

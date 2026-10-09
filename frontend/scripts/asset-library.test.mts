@@ -5,8 +5,8 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（10 组 / 395 条）===========================
- *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9
+ * ============================ 断言清单（11 组 / 430 条）===========================
+ *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9 / 10
  *   （第 8 段是 B4 预览判读，它下面没有自己的 == 标题行，编号从 8i 起）
  *
  *   ⚠️ **这一行已经漂过三次**（①「9 组 / 197 条」实际 11 段/214；②写 323 实际
@@ -92,6 +92,11 @@ import {
   type ShaVerdict,
   type ThumbCache,
   type TryChannel,
+} from '../src/utils/assetLibrary.ts'
+import {
+  binaryShapeWarningFor,
+  inlineImageRefusalFor,
+  INLINE_IMAGE_MAX_BYTES,
 } from '../src/utils/assetLibrary.ts'
 
 let fails = 0
@@ -1579,6 +1584,74 @@ yes(unmountBlock !== '' && /\.release\(\)/.test(unmountBlock) && /\.dispose\(\)/
 // ⚠️ 文件头那行「N 条断言」自己就是**漂了三次**的那一行。与其靠记性，
 // 这里让它**自己校验自己**：把本文件源码读回来，对比头部声明的条数。
 // 头部没写或写了别的数 → 红，于是「改断言忘了改清单」变成不可能漏。
+console.log('\n== 10) 正文形态 ↔ 响应格式一致性（★「点图片/资源没反应」的修复） ==')
+// 切到图片/资源这个动作总会成功（那只是个 radio），但正文形态不对时界面
+// 一声不吭 —— 用户看到的是空白与「坏了」无法区分。这两条纯函数就是那句话。
+{
+  // 非二进制格式：一律不管（图片/资源之外的格式不该被形态判据拦）
+  yes(binaryShapeWarningFor('json', 'not base64') === '', 'json 格式不做形态判据')
+  yes(binaryShapeWarningFor('xml', '<a/>') === '', 'xml 格式不做形态判据')
+  yes(binaryShapeWarningFor('html', '<p/>') === '', 'html 格式不做形态判据')
+  yes(binaryShapeWarningFor('text', '随便什么') === '', 'text 格式不做形态判据')
+  yes(binaryShapeWarningFor(null, 'x') === '', '格式缺失不做判据')
+
+  // 空正文交给「保存后可预览」那条，不在这里重复报
+  yes(binaryShapeWarningFor('image', '') === '', 'image + 空正文 → 不报')
+  yes(binaryShapeWarningFor('image', '   ') === '', 'image + 纯空白 → 不报')
+  yes(binaryShapeWarningFor('asset', '') === '', 'asset + 空正文 → 不报')
+
+  // asset：必须整串是 asset:<数字>（与后端 asset_response 同口径）
+  yes(binaryShapeWarningFor('asset', 'asset:4') === '', 'asset:4 是合法 asset 形态')
+  yes(binaryShapeWarningFor('asset', ' asset:4 ') === '', '两端空白应容忍')
+  yes(binaryShapeWarningFor('asset', 'asset:0') === '', 'asset:0 合法（0 也是 id）')
+  yes(!!binaryShapeWarningFor('asset', 'asset:'), 'asset: 缺 id → 报')
+  yes(!!binaryShapeWarningFor('asset', 'asset:x'), 'asset:x 非数字 → 报')
+  yes(!!binaryShapeWarningFor('asset', 'asset:4 后面还有字'), '整串判据：后面有字 → 报')
+  yes(!!binaryShapeWarningFor('asset', '{"code":0}'), 'asset 格式放 JSON → 报')
+  yes(!!binaryShapeWarningFor('asset', 'https://x/y.png'), 'asset 格式放 URL → 报')
+
+  // image：base64 字母表，可带 data: 前缀
+  yes(binaryShapeWarningFor('image', 'aGVsbG8=') === '', '裸 base64 → 合法')
+  yes(binaryShapeWarningFor('image', 'data:image/png;base64,aGVsbG8=') === '',
+     'data: 前缀 + base64 → 合法')
+  yes(binaryShapeWarningFor('image', 'iVBORw0KGgo=') === '', '典型 PNG base64 → 合法')
+  yes(binaryShapeWarningFor('image', 'YWJjZA==') === '', '带行尾填充 = → 合法')
+  yes(!!binaryShapeWarningFor('image', '{"code": 0}'), 'image 格式放 JSON → 报（实测就是这个）')
+  yes(!!binaryShapeWarningFor('image', 'asset:4'), 'image 格式放 asset:<id> → 报')
+  yes(!!binaryShapeWarningFor('image', 'hello world!'), '含空格叹号 → 报')
+  yes(!!binaryShapeWarningFor('image', 'data:image/png;base64,{"a":1}'), '带前缀但载荷不是 base64 → 报')
+
+  // 内联上限：必须与后端 asset_response.INLINE_MAX_BYTES 一致（跨语言不变式）
+  {
+    const src = readFileSync(
+      new URL('../../backend/app/services/asset_response.py', import.meta.url), 'utf8')
+    const m = /^INLINE_MAX_BYTES\s*=\s*(\d+)\s*\*\s*(\d+)/m.exec(src)
+    yes(m !== null, '能在后端源码里定位 INLINE_MAX_BYTES')
+    eq(Number(m?.[1]) * Number(m?.[2]), INLINE_IMAGE_MAX_BYTES,
+       '前端内联上限 = 后端 INLINE_MAX_BYTES（后端改了这里会红）')
+  }
+
+  // 超限判定发生在**下载之前**：靠 size_bytes 就该拒
+  const small = { name: '小图.png', kind: 'upload', size_bytes: 1024 }
+  const big = { name: '大图.png', kind: 'upload', size_bytes: 3 * 1024 * 1024 }
+  yes(inlineImageRefusalFor(small) === '', '1KB 资源可内联')
+  yes(!!inlineImageRefusalFor(big), '3MB 资源必须拒（实测就是这个资源）')
+  yes(!!inlineImageRefusalFor({ name: 'x', kind: 'url', size_bytes: 10 }),
+     'URL 型资源没有字节 → 拒')
+  // 边界：恰好等于上限放行，超 1 字节就拒
+  yes(inlineImageRefusalFor({ name: 'x', kind: 'upload', size_bytes: INLINE_IMAGE_MAX_BYTES }) === '',
+     `恰好 ${INLINE_IMAGE_MAX_BYTES} 字节放行（上限含端点）`)
+  yes(!!inlineImageRefusalFor({ name: 'x', kind: 'upload', size_bytes: INLINE_IMAGE_MAX_BYTES + 1 }),
+     '超上限 1 字节就拒')
+  // 拒的文案要说清「改用什么」，否则用户只知道自己不行、不知道能怎么办
+  const msg = inlineImageRefusalFor(big)
+  yes(msg.includes('64KB'), `超限文案点出上限（实测：${msg.slice(0, 40)}…）`)
+  yes(msg.includes('资源'), '超限文案点名是哪个资源')
+  yes(inlineImageRefusalFor({ name: 'y', kind: 'url', size_bytes: 1 }).includes('资源'),
+     'URL 型拒因点名资源')
+  yes(inlineImageRefusalFor(null) === '', '资源信息缺失 → 不拦（交给后面的错误分支）')
+}
+
 {
   const self = readFileSync(new URL(import.meta.url), 'utf8')
   const declared = /断言清单（[^/]*\/\s*(\d+)\s*条）/.exec(self)?.[1]

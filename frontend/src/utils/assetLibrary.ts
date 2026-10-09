@@ -1146,3 +1146,78 @@ export function reportUploadResult(ok: number, failures: UploadFailure[]): Uploa
     text: `${prefix}${failures.length} 个上传失败：${shown}${rest}`,
   }
 }
+
+/**
+ * 正文形态 ↔ 响应格式的一致性（2026-10-09）。
+ *
+ * ## 为什么要有这个判定
+ *
+ * 「切到图片/资源」这个动作**总会成功**（那只是个 radio），但正文不是
+ * base64、也不是 `asset:<id>` 时，保存后预览必然失败。界面若不吭声，用户
+ * 看到的是：编辑器被撤掉、只剩一条折叠条、预览卡只给「有未保存的改动」——
+ * **空白与「坏了」无法区分**（实测用户报的就是「点资源没反应」）。
+ *
+ * ## 判据照抄后端
+ *
+ * `asset_response.py`：base64 载荷可带 `data:` 前缀也可裸串；
+ * `asset` 必须**整串**是 `asset:<数字>`。这里只做**提示**，权威校验在后端。
+ */
+
+/** `image` 格式内联字节上限。必须与后端
+ *  `app/services/asset_response.py` 的 `INLINE_MAX_BYTES` 一致
+ *  （= 64 * 1024，解码后**字节数**，不是 base64 文本长度）。
+ *  前端也要有，是为了让超限时不必下载就能拒。 */
+export const INLINE_IMAGE_MAX_BYTES = 64 * 1024
+
+/** 二进制格式（image / asset）下正文的形态警告；正常时返回 ''。
+ *
+ *  空正文返回 ''：那种情况交给「保存后可预览」那条提示，不在这里重复报。 */
+export function binaryShapeWarningFor(
+  format: string | null | undefined,
+  body: string | null | undefined,
+): string {
+  if (format !== 'image' && format !== 'asset') return ''
+  const b = (body || '').trim()
+  if (!b) return ''
+  if (format === 'asset') {
+    return /^asset:\d+$/.test(b)
+      ? ''
+      : '正文不是 asset:<资源ID> 形态，保存后取不到资源；可点右上「引用资源」'
+  }
+  // base64 字母表（含空白与行尾填充）。data: 前缀本身不在字母表里，先剥掉。
+  const raw = b.startsWith('data:') ? b.slice(b.indexOf(',') + 1) : b
+  const looksBase64 = /^[A-Za-z0-9+/\r\n]+={0,2}$/.test(raw)
+  return looksBase64
+    ? ''
+    : '正文不是 base64 图片数据，保存后预览会失败；可点右上「引用资源」选一张图'
+}
+
+/** 字节数 → 人话。**刻意不复用 `api/assets.ts` 的 `formatBytes`**：
+ *  本文件零 import 是硬约束（见文件头），而 `api/assets.ts` 会在 import 图里
+ *  把 axios 拖进来 —— 那样 `node --experimental-strip-types` 就再也加载不了
+ *  本文件，测试全部失效。两份格式化只在「1 位小数、1024 进制」上对齐，
+ *  而文案里出现大小的每处都带上下文，不靠它区分。 */
+function formatAssetBytes(n: number): string {
+  if (n >= 1024 * 1024) return `${Math.round(n / (1024 * 1024) * 10) / 10}MB`
+  if (n >= 1024) return `${Math.round(n / 1024 * 10) / 10}KB`
+  return `${n}B`
+}
+
+/** 图片格式能不能内联这个资源。不能时给一句可执行的话（说清该改用什么）。
+ *
+ *  ⚠️ 判的是**下载之前**：Asset 带 size_bytes、弹层列表也显示大小，
+ *  先把 3MB 拉下来再报超限，是把一句提示换成了一次白下载。 */
+export function inlineImageRefusalFor(
+  asset: { name?: string | null; kind?: string | null; size_bytes?: number | null } | null | undefined,
+): string {
+  const name = asset?.name || ''
+  if (asset?.kind === 'url') {
+    return `资源「${name}」只存了地址、没有字节，无法内联成图片正文；请改用「资源」格式引用它`
+  }
+  const size = Number(asset?.size_bytes ?? 0)
+  if (size > INLINE_IMAGE_MAX_BYTES) {
+    return `资源「${name}」${formatAssetBytes(size)} 超过图片格式的内联上限 ` +
+      `${formatAssetBytes(INLINE_IMAGE_MAX_BYTES)}；请改用「资源」格式引用它（那是引用，不受此限）`
+  }
+  return ''
+}
