@@ -92,7 +92,10 @@ def test_faker_en_namespace():
     from app.template.functions import faker_fns
 
     en = faker_fns.faker_en_namespace()
-    assert en.locale == "en_US"
+    # ⚠️ 断言 `en` 而**不是** `en_US`：短标记优先选无地区后缀的那个
+    # （`en` 是合法 locale，代表中性英语）。落到 en_US 会让用户在不知情的
+    # 情况下拿到美国格式的地址/电话/邮编。规则见 faker_locales.by_short。
+    assert en.locale == "en"
     assert isinstance(en.name(), str) and en.name()
 
 
@@ -116,21 +119,141 @@ def test_template_renders_both_locales():
     assert zh and en and en2
 
 
-def test_locale_fallback_logs_warning(monkeypatch, caplog):
-    """zh_CN 方法缺失 → 回退 en_US + warning 日志。"""
+def test_locale_fallback_logs_warning(caplog):
+    """zh_CN 缺方法 → 回退 en + warning 日志。
+
+    用**真实**的 zh_CN/en 差异（`basic_phone_number`）而不是 monkeypatch：
+    namespace 现在用 `__getattribute__` 挡掉了 `_faker` 这类私有 API，
+    monkeypatch 路线走不通（实测 AttributeError）。
+    顺带钉住「回退目标不是 zh_CN 自己」—— 默认语言就是 zh_CN，
+    回退目标若也是它，回退机制对默认语言会**完全失效**。
+    """
     from app.template.functions import faker_fns
 
     ns = faker_fns.faker_namespace()
+    assert ns.locale == "zh_CN"
+    # 前置：zh_CN 确实没有、en 确实有（否则本用例测不到回退路径）
+    assert not hasattr(faker_fns._faker_for("zh_CN"), "basic_phone_number")
+    assert hasattr(faker_fns._faker_for("en"), "basic_phone_number")
 
-    def _boom(self):
-        raise AttributeError("no such provider method")
-
-    # 实例属性遮蔽（只影响 zh_CN 实例，不污染 Faker 类 → en_US 回退路径干净）
-    monkeypatch.setattr(ns._faker("zh_CN"), "name", _boom.__get__(ns._faker("zh_CN")))
     with caplog.at_level(logging.WARNING, logger="app.template.functions.faker_fns"):
-        val = ns.name()
+        val = ns.basic_phone_number()
     assert isinstance(val, str) and val
     assert any("回退" in r.message or "fallback" in r.message.lower() for r in caplog.records)
+
+
+def test_unknown_method_does_not_log_fallback(caplog):
+    """拼错方法名 → 直接报「没有此方法」，**且不打回退日志**。
+
+    顺序反了的话每个拼写错误都会产生一条 warning，日志被噪声刷满
+    （实测踩到：先 warning 再抛错）。
+    """
+    from app.template.functions import faker_fns
+
+    ns = faker_fns.faker_namespace()
+    with caplog.at_level(logging.WARNING, logger="app.template.functions.faker_fns"):
+        with pytest.raises(AttributeError):
+            ns.definitely_not_a_faker_method()
+    assert not any("回退" in r.message for r in caplog.records), caplog.records
+
+
+def test_concept_scoped_method_raises_actionable_error():
+    """「该语言无此概念」→ 报可执行错误，而不是回退给错国家的数据。
+
+    这是本轮改造的核心修正：原实现对 zh_CN 调 `military_apo()` 会静默
+    回退 en，给出 `APO AE 12345` —— 那是美国军邮，对中文业务是错数据。
+    """
+    from app.template.functions import faker_fns
+
+    ns = faker_fns.faker_namespace()
+    with pytest.raises(ValueError) as ei:
+        ns.military_apo()
+    assert "en_US" in str(ei.value), "话术必须给出可用的 locale"
+
+
+def test_blacklist_blocks_state_mutating_members():
+    """黑名单必须挡住能**永久破坏进程状态**的成员。
+
+    ⚠️ 这不是顺手加的保险：实测 jinja2 的安全检查在 `getattr()` **之后**
+    才做（沙箱只拦下划线属性），所以 `__getattr__` 代理出去的 289 个方法
+    全部对模板开放 —— 黑名单是唯一防线。
+    """
+    from app.template.functions import faker_fns
+
+    ns = faker_fns.faker_namespace()
+    for name in ("set_formatter", "add_provider", "seed_instance", "seed_locale",
+                 "providers", "factories", "random"):
+        with pytest.raises(AttributeError):
+            getattr(ns, name)
+
+
+def test_underscore_attributes_are_not_reachable():
+    """下划线属性不可达 —— 包括 `_call` / `_locale` 这种**真实存在**的。
+
+    ⚠️ 只有 `__getattr__` 拦不住：它只在常规查找失败后触发，而 `_locale`
+    是实例属性、`_call` 是类方法，常规查找就命中 → `__getattr__` 压根不执行。
+    必须靠 `__getattribute__`。这个洞是实测出来的（第一版只写 `__getattr__`，
+    探针打出 `_call -> 放行`）。
+    """
+    from app.template.functions import faker_fns
+
+    ns = faker_fns.faker_namespace()
+    for name in ("_call", "_faker", "_locale", "__class__"):
+        with pytest.raises(AttributeError):
+            getattr(ns, name)
+
+
+def test_locale_property_is_not_proxied_to_faker():
+    """`locale` 必须仍是 str。
+
+    ⚠️ Faker 实例上有个同名的 `locale` **方法**，一旦被 `__getattr__` 接管，
+    返回值会从 str 变成 bound method，依赖它的逻辑一起崩。
+    property 走常规查找、优先于 `__getattr__`，天然安全 —— 但要有测试钉住。
+    """
+    from app.template.functions import faker_fns
+
+    ns = faker_fns.faker_namespace()
+    assert isinstance(ns.locale, str)
+    assert ns.locale == "zh_CN"
+
+
+def test_explicit_locale_switch_supports_all_locales():
+    """`${faker("<locale>")}` 对全部 locale 都能出本地格式姓名。"""
+    from app.template import faker_locales
+    from app.template.functions import faker_fns
+
+    for loc in faker_locales.ALL_LOCALES:
+        ns = faker_fns.namespace_for(loc.code)
+        assert ns.locale == loc.code
+        got = ns.name()
+        assert isinstance(got, str) and got.strip(), f"{loc.code} 没出姓名"
+
+
+def test_illegal_project_locale_falls_back_without_raising():
+    """DB 里的脏值不能让请求 500 —— 回退默认。"""
+    from app.template.functions import faker_fns
+
+    ns = faker_fns.namespace_for("zz_ZZ")
+    assert ns.locale == "zh_CN"
+    assert ns.name()
+
+
+def test_self_implemented_methods_not_overridden_by_faker():
+    """自研中文业务包不能被 Faker 同名方法覆盖。
+
+    这些是真校验位实现（GB11643 身份证 / Luhn 银行卡 / GB32100 统一信用代码），
+    比 Faker 原生准。`__getattr__` 只在常规查找失败时触发，所以类里定义的
+    方法天然优先 —— 但这条不变量很脆（改个名字就失效），要有测试钉住。
+    """
+    from app.template.functions import faker_fns
+
+    ns = faker_fns.faker_namespace()
+    assert len(ns.id_card_cn()) == 18
+    assert 16 <= len(ns.bank_card_cn()) <= 19
+    assert len(ns.plate_cn()) in (7, 8)
+    assert len(ns.uscc()) == 18
+    assert ns.mobile().startswith("1") and len(ns.mobile()) == 11
+    assert len(ns.text(30)) <= 40      # 自研 text 不是 Faker 的 text
 
 
 # ---------- 中文业务包 ----------
