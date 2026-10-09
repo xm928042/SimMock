@@ -5,12 +5,13 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library-edit.test.mts
  * 预期末行「全部通过」，退出码 0。
  *
- * ============================== 断言清单（4 组 / 89 条）==============================
+ * ============================== 断言清单（5 组 / 96 条）==============================
  *   1) 需求①「MIME → 文件格式」：列改名 + url 型走 `—` 分支 + 其余 9 列没被改坏
  *   2) 需求③「URL 悬浮看全地址」：原生 title 换成 el-tooltip，链接功能仍在
  *   3) 需求②「重命名 → 编辑弹窗」：dialog/form、两条正则逐字共用一份、引用数警告、
  *      url 只在 url 型下发、失败有兜底、操作列仍是三个控件 + 只读 gate 不变
  *   4) 需求④「两个互斥按钮 → 两态滑块」
+ *   5) 回归：`AssetRefCell` 的引用串必须响应式（2026-10-09 修的 stale-const 缺陷）
  *
  * 本文件做过**变异测试**（临时脚本，跑在 /tmp 的沙盒副本上，绝不改工作区）：
  * 49 个变异全被捕获。已修的四条恒真/过窄判据在下面各自标了「实测 ESCAPED」：
@@ -395,6 +396,43 @@ console.log('\n== 4) 展示方式改两态滑块（需求④） ==')
      '★Delivery 类型仍只有 inline / attachment 两态（没加第三态）')
   yes(/active-value="inline"/.test(opsCol) && /inactive-value="attachment"/.test(opsCol) &&
      !/active-value="[^"]*\|/.test(opsCol), '滑块没有引入第三个取值')
+}
+
+// 5) 回归：`AssetRefCell` 的引用串必须响应式（2026-10-09 修的真实缺陷）
+//    —— 「资源 ID」列在两个页面都由这个共用组件渲染，所以缺陷也是两页共享的。
+{
+  const cell = readFileSync(new URL('../src/components/workbench/AssetRefCell.vue', import.meta.url), 'utf8')
+
+  // 缺陷本体：原先写 `const refText = \`asset:${props.id}\``。const 的一次性求值是
+  //   **快照**，而 `props` 是响应式的 —— 从这个快照派生出来的常量不会跟着更新。
+  //   `el-table` 的行默认按下标复用（没配 row-key），筛选后行数变、位置 0 的
+  //   组件实例是被 patch 而不是重建的，于是：名字（prop="name"，响应式）更新了，
+  //   而「资源 ID」那一格仍是上一行的值。
+  // 为什么这不只是显示问题：`onCopy` 复制的也是那个陈值 —— 点复制会拿到**另一个
+  //   资源**的引用串，粘进响应模板就返回了错的图，且用户不会怀疑复制框。
+  // 实测：名字 180aaf8c… 的资源后端 id 是 4，界面显示 asset:8。
+  yes(/const refText = computed\(\(\) => `asset:\$\{props\.id\}`\)/.test(cell),
+     '★引用串是 computed（改成 const 会退回快照 → 筛选后显示与复制都停在上一行）')
+  yes(!/const refText = `asset:/.test(stripCode(cell)),
+     '★没有把派生值写成一次性求值的 const')
+
+  // ⚠️ 必须断 `.value`：模板里 `{{ refText }}` 靠 computed 自动解包，而
+  //   `onCopy` 是**函数体内**读它，不写 `.value` 拿到的是 ComputedRef 对象本身，
+  //   `copyToClipboard(refObj)` 会把 "[object Object]" 复制走（或直接抛）。
+  yes(/await copyToClipboard\(refText\.value\)/.test(cell),
+     '★复制走的是当刻的 refText.value（漏了 .value 就复制到 ComputedRef 对象）')
+  yes(/ElMessage\.success\(`资源引用 \$\{refText\.value\} 已复制`\)/.test(cell),
+     '★成功文案也读 .value（否则提示里会出现 [object Object]）')
+
+  // 反面对照：真正的 props.id 仍然要被引用。若有人「顺手优化」成把 id 存进
+  //   另一个 ref 快照，上面两条会红但这条不会 —— 所以三条要一起看。
+  yes(/props\.id/.test(cell), '（前提）派生确实来自 props.id')
+
+  // 该组件被两页共用，所以两页都必须真的用它 —— 不然上面几条钉的是一个没人
+  // 渲染的组件，缺陷照样复发。
+  yes(view.includes('<AssetRefCell'), '（前提）资源库页用的是这个共用组件')
+  const picker = readFileSync(new URL('../src/components/workbench/AssetPicker.vue', import.meta.url), 'utf8')
+  yes(picker.includes('<AssetRefCell'), '（前提）「选择资源」弹窗用的也是同一个组件')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
