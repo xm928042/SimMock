@@ -28,13 +28,35 @@ export interface ApiExample {
   // M18 响应格式：与编辑器顶部的 JSON/XML/HTML/Text tab 一一对应
   // 后端会按 显式 Content-Type > response_format > 兜底 json 的优先级派发 CT
   //
-  // 2026-09-30 新增 image / asset（B4）：
-  // - image：body 是 data URI 或裸 base64（<64KB），运行时解码成字节。
-  //   CT 由**嗅探**决定（不信 data URI 自称的 mime），显式 CT 会被忽略。
-  // - asset：body 是 `asset:<资源id>`（仅静态数字，v1 不支持插值），
-  //   运行时按该资源当前的 kind/mime/delivery 下发。URL 型只 302 不代抓。
-  // 这两个值会让上面那条优先级**反转**（见规格 §6），但反转只作用于它们。
-  response_format?: 'json' | 'xml' | 'html' | 'text' | 'image' | 'asset' | null
+  // 2026-09-30 新增 asset（B4）：body 是 `asset:<资源id>`（仅静态数字，
+  // v1 不支持插值），运行时按该资源当前的 kind/mime/delivery 下发。
+  // URL 型只 302 不代抓。asset 会让上面那条优先级**反转**（见规格 §6）。
+  //
+  // ⚠️ `image`（内联 base64，≤64KB）2026-10-09 已下线，**别加回来**。
+  // 曾经还有一个平行值：它与 asset 在界面上无法区分（都出图），区别只是
+  // 「内联本体」vs「引用」，用户必须先想清要哪种才能选对。这个类型是
+  // `Literal[*RESPONSE_FORMATS]` 的前端镜像，后端去了 image 而这里留着，
+  // 就会出现「新建能选、存进去 422」的分叉。
+  response_format?: 'json' | 'xml' | 'html' | 'text' | 'asset' | null
+
+  // 2026-10-09：模板级「预览 / 下载」**覆盖**，与资源库那一级（`asset.delivery`）分层。
+  // - undefined / null = 跟随资源库（默认，不覆盖）
+  // - 'inline' = 这个模板强制预览；'attachment' = 这个模板强制下载
+  // 只影响**这一个** example，不回写资源库；资源库改设置时继承的模板跟着变，
+  // 显式覆盖的不变 —— 这正是要三态而不是两态开关的原因（见 ExampleEditor.vue）。
+  //
+  // ⚠️ `| null` 不能省，且**可选标记 `?` 也要留着**：
+  // - 少了 `| null`，继承态在 TS 眼里只剩 undefined，而这两者在后端
+  //   `body.model_dump(exclude_unset=True)` 下是两件不同的事（见下）。
+  // - 写成必填会让所有构造 ApiExample 字面量的地方编译失败，包括后端尚未
+  //   上线该字段的存量响应。
+  //
+  // ⚠️ 「重置为跟随」必须**显式发 `asset_delivery: null`**：`routers/examples.py`
+  //   的 update 用 `model_dump(exclude_unset=True)`，**不发这个 key 等于「没改」**，
+  //   库里原来的 inline/attachment 原样留着 —— 界面显示「跟随」而库里还是覆盖，
+  //   用户刷新后又被改回去，且全程无报错。省略 ≠ 设为 null。
+  asset_delivery?: 'inline' | 'attachment' | null
+
   response_delay: number
   // M17 延迟策略；后端会根据 strategy + delay_min/max 计算实际延迟
   delay_strategy?: 'none' | 'fixed' | 'random_max' | 'random_range' | 'weak_network'

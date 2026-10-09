@@ -260,7 +260,7 @@
             <help-icon tip="查看手册：响应头" anchor="response-headers" />
           </div>
           <!-- ⚠️ 规格 §6 与 §8 **两处**都要求「Content-Type 响应头灰掉」。
-               理由不是「不优雅」而是**填了也不生效**：image/asset 格式下运行时
+               理由不是「不优雅」而是**填了也不生效**：资源格式下运行时
                一律按字节/资源 mime 派发 CT 并忽略显式 CT（§6 的优先级反转）。
                让人白填一个被忽略的值，比不让人填更糟。
                `locked-keys` 的比对大小写不敏感 —— 用户手填的 `content-type`
@@ -281,7 +281,7 @@
               <el-icon><cpu /></el-icon><span class="btn-text">试一试</span>
             </el-button>
           </el-tooltip>
-          <!-- ⚠️ 图片/资源格式下 AI 助手禁用（规格 §8）：它按 JSON/XML/HTML/Text 的
+          <!-- ⚠️ 资源格式下 AI 助手禁用（规格 §8）：它按 JSON/XML/HTML/Text 的
                  模板知识生成正文，套到 asset:<id> 上只会产出垃圾。
                  同样必须包一层 span —— element-plus 的 tooltip 对 disabled
                  按钮不触发事件，包着才看得到原因。 -->
@@ -330,6 +330,55 @@
                    类型，有必要区分吗」）。现在只有一个格式、一个语法。 -->
               <el-radio-button value="asset">资源</el-radio-button>
             </el-radio-group>
+            <!-- tpl-asset-delivery:begin -->
+            <!-- 模板级「预览 / 下载」覆盖，三段：跟随资源库 | 预览 | 下载。
+                 仅资产格式显示（资源格式是**唯一**解析资源引用的路径，见 mock.py 的
+                 `fmt == "asset"`），别的格式下这个开关没有任何运行时含义。
+
+                 ## 为什么是**三段**而不是两态滑块
+
+                 若滑块位置只是**镜像资源库的值**，「我在继承」与「我显式设成了
+                 和库里一样的值」在界面上分不出来 —— 两者都停在同一个格子上。
+                 但区别是真实的：将来有人在资源库改了 delivery，**继承**的模板会
+                 跟着变，**显式覆盖**的不会，而两个界面长得一模一样。所以必须给
+                 「继承」一个独立的位置，并把资源库当前值显示在括号里，让用户在
+                 改动资源库之前就能看出自己这条会不会跟着动。
+
+                 ## 「跟随资源库（当前：X）」的 X 从哪来
+
+                 编辑器手上只有 example，不知道被引用的资源那一级的 delivery。
+                 所以：正文**整串**是合法 `asset:<id>` 时，按 id 发一次
+                 `listAssets({ assetId })` 定向取，取引用变化时重取（见
+                 loadReferencedAsset）。标量字段够用 —— 一个模板恰好一个引用。
+
+                 ⚠️ **已知陈旧性（如实记）**：资源库里改了 delivery 而这个编辑器
+                 没重新打开时，括号里显示的是**打开时那一份**。重新打开编辑器
+                 （或切换 example）会重新取。这是有意接受的：为了一个括号里的
+                 提示去做轮询/订阅，代价大于收益；真正生效的值由后端在运行时读
+                 资源行，不依赖这个显示。 -->
+            <div v-if="isBinaryFormat" class="tpl-delivery-wrap">
+              <el-radio-group
+                v-model="assetDelivery"
+                size="small"
+                :disabled="deliveryControlDisabled"
+                class="tpl-delivery-switch"
+              >
+                <el-radio-button value="inherit">{{ inheritDeliveryLabel }}</el-radio-button>
+                <!-- 「预览」这一段在**非位图**时禁用：后端 mock.py 的下发条件是
+                     `asset_row.delivery == "attachment" or not is_bitmap_mime(mime)`，
+                     mime 不是位图时**强制下载**，拖到「预览」也没用 —— 不禁用就是
+                     让控件许愿。判据用 utils 里那个与后端白名单同源的函数
+                     `isPreviewableImageMime`，**不自己写 `startsWith('image/')`**：
+                     前缀判定会把 `image/svg+xml` 放进来，而 nosniff 只禁止浏览器
+                     「纠正 CT」、不禁止它按 CT 执行 SVG 里的 `<script>` ——
+                     预览卡渲染在平台自己的域名下，那就是存储型 XSS。 -->
+                <el-radio-button value="inline" :disabled="deliveryPreviewDisabled">预览</el-radio-button>
+                <el-radio-button value="attachment">下载</el-radio-button>
+              </el-radio-group>
+              <!-- 禁用必须给出「为什么」：只给一个点不动的按钮，用户只能猜。 -->
+              <span v-if="deliveryDisabledNote" class="tpl-delivery-note">{{ deliveryDisabledNote }}</span>
+            </div>
+            <!-- tpl-asset-delivery:end -->
           </template>
           <template #actions>
             <!-- 「引用资源」：图片 / 资源**两种格式都有**（2026-10-09）。
@@ -400,7 +449,7 @@
 
           <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
                卡内 v-if="$slots.preview" 整块不渲染；校验面板删除，问题只经 markers + 此处错误展示 -->
-          <!-- ⚠️ 图片/资源格式走**另一个分支**：slot 的 v-if 必须包含 isBinaryFormat，
+          <!-- ⚠️ 资源格式走**另一个分支**：slot 的 v-if 必须包含 isBinaryFormat，
                否则「正文为空的新建 asset 模板」整块预览区都不渲染，
                用户永远看不到「保存后可预览」这条提示 —— 而那正是他此刻最需要知道的事。
                预览卡自己内部处理空/未保存/加载中/错误各种形态。 -->
@@ -650,7 +699,7 @@ import {
 } from '@/api/template'
 import FunctionLibrary from './FunctionLibrary.vue'
 import TryRunner from './TryRunner.vue'
-import { fetchAssetBlob, formatBytes, type Asset } from '@/api/assets'
+import { fetchAssetBlob, formatBytes, listAssets, type Asset } from '@/api/assets'
 import { smartFillCtx } from '@/utils/smartRequest'
 import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/aiNotify'
 import { confirmAction } from '@/utils/confirm'
@@ -670,8 +719,10 @@ import {
   binaryShapeWarningFor,
 
   CONTENT_TYPE_LOCK,
+  isPreviewableImageMime,
   isReverseUnmappableFormat,
   RESP_FORMAT_TO_CT,
+  resolveFormatOnLoad,
 } from '@/utils/assetLibrary'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
@@ -1531,24 +1582,24 @@ function schedulePreview() {
 const responseFormat = ref('json')
 
 /* ---------------------------------------------------------------------------
- * B4（规格 §8）：image / asset 两个格式的编辑器接入
+ * B4（规格 §8）：资源格式的编辑器接入
  * ------------------------------------------------------------------------- */
 
 /** asset：正文是 `asset:<id>` 一个引用，不是普通文本 */
 const isBinaryFormat = computed(() => responseFormat.value === 'asset')
 
-/** 格式化 / AI 助手在图片格式下的统一提示文案（两处引用同一个常量，别各写一遍） */
+/** 格式化 / AI 助手在资源格式下的统一提示文案（两处引用同一个常量，别各写一遍） */
 const BINARY_FORMAT_HINT = '资源格式的正文是 asset:<资源ID> 引用，不做格式化'
 
-const CONTENT_TYPE_LOCK_HINT = '图片/资源格式下 Content-Type 由字节内容决定，此处填写不会生效'
+const CONTENT_TYPE_LOCK_HINT = '资源格式下 Content-Type 由所引用资源的字节内容决定，此处填写不会生效'
 
 /**
  * 正文形态与所选格式对不上时的提示。
  *
- * 它**不是用法说明**（用法说明归手册，入口是折叠条上那个 ?），而是「你眼前
- * 这个值有问题」：原先切到图片/资源后正文区一片空白、预览卡只给「有未保存的
- * 改动」，用户无法区分「我还没保存」和「这格式根本渲染不出来」—— 实测就是
- * 这么被报成「点击没反应」的。正文合法时返回空串，不占地方。
+ * 它**不是用法说明**（用法说明归手册），而是「你眼前这个值有问题」：
+ * 切到资源后正文若是别的东西，保存后预览必然失败，而界面只给「有未保存的
+ * 改动」—— 用户无法区分「我还没保存」和「这格式根本渲染不出来」。
+ * 正文合法时返回空串，不占地方。
  */
 const binaryShapeWarning = computed(() =>
   binaryShapeWarningFor(responseFormat.value, form.response_body),
@@ -1556,47 +1607,6 @@ const binaryShapeWarning = computed(() =>
 
 const assetPickerVisible = ref(false)
 
-
-
-/**
- * 预览卡的 dirty。**直接用 `hasUnsavedChanges()`，没有任何短路。**
- *
- * ## 这里曾经有一条「优化」，被本仓自己的测试推翻了**两次**（记录在此，
- *   是为了让下一个人别再想一遍）：
- *
- * 1. 第一版判 `len(body) > 65536`（= 后端 `INLINE_MAX_BYTES`，限的是**解码后
- *    的字节**）。注释声称「已保存行正文必然 <64KB」—— **该不变式不存在**：
- *    base64 文本整串上限是 `INLINE_MAX_BODY_CHARS = 174760`。一张 60000 字节的
- *    PNG（正文 80000 字符）合法可保存却被判成 dirty，刷新也救不回来。
- *    —— 复审 C-1（Critical）。
- * 2. 改成 174760 之后**仍然被推翻**。⚠️ **2026-10-05：本条原先引用的
- *    事实已失效，引用它的那句一并改掉**（**结论没改**，见下面那段）。
- *    原文写的是 `tests/test_asset_response.py` 的
- *    `test_update_without_delay_fields_still_checked`「断言一次**不带**
- *    `response_format` 的 PUT 写入 `INLINE_MAX_BYTES*2` 字节的图返回 **200**」
- *    —— **那条用例现在断言 400**：上一笔 `85503a5` 修的就是它原先能过的那个洞
- *    （请求不带 format 时生效格式取自**库里那一行**，路由层照样过闸门；
- *    同一条用例第二段显式带 `response_format=image` 才是 422）。
- *    所以「库里可以存在一条比上界多 4 字符的行」这个**具体证据已经没有了**：
- *    经 PUT 这条路，174764 字符的正文一个字节都进不去。
- *
- * **结论（不变）：上界在前端根本不可证。** 依据换成现在真实成立的那条 ——
- * 能落进库里的路径不止 Pydantic/路由层那一条：**版本回滚 / 回收站还原 /
- * 审计还原**三条直接 `setattr` / `ApiExample(**kwargs)`，既不经 Pydantic 也不经
- * `routers/examples.py` 那道闸门（同一份记录见 `examples.py::update_example`
- * 里「三条绕过路径不经这里」那段注释）。这三条一旦落进库里一行超上界的正文，
- * 前端就仍然会对着它显示「有未保存的改动」而用户存不回去。所以
- * 「前端长度 > 上界 ⇒ 必然未保存」这句话**永远修不稳** ——
- * 同一形态已经错了两次，第三次就该换掉机制而不是再换一个数字。
- *
- * **代价（如实记）**：2MB 正文时每帧 `JSON.stringify(整个 form)` 一次。
- * 那是**浪费，不是错**（结果是正确的），且折叠条本身已经把 Monaco 摘掉了。
- * 真要治，方向是给 `hasUnsavedChanges()` 换一条便宜的比较（先比长度、
- * 长度相同再比串），而不是在前端复刻一份会漂移的长度上限。
- */
-
-
-/** 选中资源 → 往 body 写 asset:<id>。body 仍可见可改（专家可直接写） */
 /**
  * 选中资源 → 往 body 写 `asset:<id>`。body 始终可见可改（专家可直接手写）。
  *
@@ -1615,6 +1625,169 @@ const assetPickHint = computed(
   () => '从资源库选素材，往正文插入 asset:<资源ID>（引用，不限大小）',
 )
 
+/* ---------------------------------------------------------------------------
+ * 模板级「预览 / 下载」覆盖（asset_delivery，2026-10-09）
+ *
+ * 分层：资源库那一级是 `asset.delivery`（默认），模板这一级是
+ * `example.asset_delivery`，**只覆盖这一个模板**，不回写资源库。
+ * ------------------------------------------------------------------------- */
+
+/**
+ * UI 上的三态取值。`'inherit'` **不是**后端的值 —— 后端只有
+ * `'inline' | 'attachment' | null`，UI 需要一个独立的格子表示「我在继承」。
+ *
+ * ## 为什么必须三态（这是本题最容易做错的地方）
+ *
+ * 若做成两态滑块、位置**镜像资源库的值**：「我在继承」和「我显式设成了和库里
+ * 一样的值」会停在同一个格子上，界面上分不出来。但区别是真实的 ——
+ * 将来有人在资源库改了 delivery，**继承**的模板跟着变，**显式覆盖**的不变，
+ * 而两个界面长得一模一样。所以「继承」必须有自己的位置。
+ *
+ * ## 为什么用可写 computed 而不是 ref + watch 同步
+ *
+ * 单一真源就是 `form.asset_delivery`：读写它就等于读写表单，载入
+ * （`Object.assign(form, next)`）、保存（`payload = toRaw(form)`）、
+ * 未保存检测（`JSON.stringify(form)` 对比快照）三条路径自动全对。
+ * 用 ref 的话还得额外写 watch 双向同步，漏一处就是「界面改了、保存没带」。
+ */
+const assetDelivery = computed<'inherit' | 'inline' | 'attachment'>({
+  // 存量行 / 后端尚未上线该字段时字段缺失（undefined），与显式 null 一律归成继承。
+  // ⚠️ 收窄成联合类型而不是断言成 `string`：断言成 string 会让 TS 拒绝整个
+  // computed（返回类型与声明的三态值域不符），这个控件就会连编译都过不了。
+  get: (): 'inherit' | 'inline' | 'attachment' => {
+    const v = (form as any).asset_delivery as 'inline' | 'attachment' | null | undefined
+    return v === 'inline' || v === 'attachment' ? v : 'inherit'
+  },
+  set: (v: 'inherit' | 'inline' | 'attachment') => {
+    // ⚠️ 「重置为跟随」写的是**显式 null**，不是 `delete`、不是 `undefined`：
+    // 后端 `routers/examples.py` 的 update 走 `body.model_dump(exclude_unset=True)`，
+    // **不发这个 key 等于「这次没改它」** —— 库里原来的 inline/attachment 原样留着，
+    // 而界面显示「跟随」。省略 ≠ 设为 null，两者在这条路径上是两件不同的事。
+    // 同理不能用 `undefined`：axios 的 `JSON.stringify` 会**丢掉** undefined 这个
+    // key，于是「显式发 null」在序列化那一步又被退回成「省略」，重置静默失效。
+    ;(form as any).asset_delivery = v === 'inherit' ? null : v
+  },
+})
+
+/**
+ * 正文里的资源引用 id。**整串**必须是 `asset:<数字>`，与后端
+ * `services/asset_response._STRICT_RE` 同一形态（`\A\s*asset:([1-9]\d{0,9})\s*\Z`）。
+ *
+ * ⚠️ 必须整串：后端 `mock.py` 只在 `fmt == "asset"` 时才解析引用，而正文里
+ * 出现两个引用 / 前后带别的东西都判不出 id —— 界面上却会「看起来有引用」。
+ * 一条模板因此**至多一个**引用，标量 ref 够用，不需要数组。
+ */
+const STRICT_ASSET_REF_RE = /^\s*asset:([1-9]\d{0,9})\s*$/
+const referencedAssetId = computed<number | null>(() => {
+  if (!isBinaryFormat.value) return null
+  const m = STRICT_ASSET_REF_RE.exec(form.response_body || '')
+  return m ? Number(m[1]) : null
+})
+
+/** 取资源的状态。用来在「取不到」时**说清为什么**，而不是让控件默默许愿。 */
+const refState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const referencedAsset = ref<Asset | null>(null)
+/** 请求序号：慢的旧响应不能覆盖新的（连着改两次引用，先发的后到是常态）。 */
+let refSeq = 0
+
+/**
+ * 按 id 定向取一次被引用的资源 —— 为了拿到资源库那一级的 delivery，
+ * 让「跟随资源库（当前：X）」里的 X 有值可显示。
+ *
+ * 用 `listAssets({ assetId })` 而不是取全量再前端过滤：全量是分页的（20/页），
+ * 「翻到某一页找到 id 5」既慢又不可靠。
+ *
+ * ⚠️ **已知陈旧性（如实记，不掩饰）**：资源库里改了 delivery 而这个编辑器
+ * **没有重新打开**时，括号里显示的是**打开时那一份**。重新打开编辑器或切换
+ * example 会重新取。这是**有意接受**的：为了一个括号里的提示去做轮询或订阅，
+ * 代价（请求量 + 一套失效同步）大于收益；真正生效的值由后端在运行时读资源行，
+ * 不依赖这里的显示 —— 这里显示旧值不会让响应行为出错，只会让提示过期。
+ */
+async function loadReferencedAsset() {
+  const id = referencedAssetId.value
+  const seq = ++refSeq
+  if (id == null || !props.projectId) {
+    referencedAsset.value = null
+    refState.value = 'idle'
+    return
+  }
+  refState.value = 'loading'
+  try {
+    const { data } = await listAssets(props.projectId, { assetId: id })
+    if (seq !== refSeq) return // 竞态：过期的响应直接丢
+    referencedAsset.value = data?.items?.[0] || null
+    refState.value = 'ready'
+  } catch {
+    if (seq !== refSeq) return
+    referencedAsset.value = null
+    refState.value = 'error'
+  }
+}
+// 引用变化就重取。非资源格式 / 正文为空时 id 为 null，loadReferencedAsset 直接
+// 短路成 idle，**不发请求** —— 绝大多数模板是 JSON 格式，编辑器打开时零额外开销。
+watch([referencedAssetId, () => props.projectId], loadReferencedAsset, { immediate: true })
+
+/** 资源库那一级当前的 delivery 的中文名，取不到时如实说「未知」而不是假装知道。 */
+const libraryDeliveryText = computed(() => {
+  const a = referencedAsset.value
+  if (!a) return '未知'
+  return a.delivery === 'attachment' ? '下载' : '预览'
+})
+const inheritDeliveryLabel = computed(() => `跟随资源库（当前：${libraryDeliveryText.value}）`)
+
+/**
+ * url 型（`kind === 'url'`）：运行时固定 302 跳转，delivery **完全不起作用** ——
+ * 后端只回指针、绝不代抓（服务端去请求那个地址就是 SSRF 原语）。控件禁用。
+ */
+const deliveryIsUrlKind = computed(() => referencedAsset.value?.kind === 'url')
+
+/**
+ * 非位图 mime：后端 `mock.py` 的下发条件是
+ * `asset_row.delivery == "attachment" or not is_bitmap_mime(mime)` ——
+ * mime 不是位图时**强制下载**，拖到「预览」也没用。
+ *
+ * 判据用 `isPreviewableImageMime`（与后端白名单 `asset_sniff.IMAGE_MIME_WHITELIST`
+ * 有跨语言双向比对断言保证一致），**不自己写 `startsWith('image/')`**：
+ * 前缀判定会把 `image/svg+xml` 划进可内联那一侧，而 `nosniff` 只禁止浏览器
+ * 「纠正 CT」、**不禁止**它按 CT 去执行 SVG 里的 `<script>` —— 预览渲染在平台
+ * 自己的域名下，那就是存储型 XSS。白名单六项里没有 svg，正是为此。
+ *
+ * ⚠️ 取不到资源时（还没填引用 / 仍在加载 / 拉取失败）也**判为不可预览**：
+ * 控件承诺不了它做不到的事。与其让用户先设好「预览」、保存后才发现被强制下载，
+ * 不如先不给选，并把原因写在旁边。
+ */
+const deliveryIsBitmap = computed(() =>
+  !!referencedAsset.value && isPreviewableImageMime(referencedAsset.value.mime),
+)
+
+/** 整组禁用：只读（公开项目访客），或 url 型（外链固定跳转，选了也没用）。 */
+const deliveryControlDisabled = computed(() => !!props.readonly || deliveryIsUrlKind.value)
+
+/** 「预览」这一段单独禁用：外链 / 只读 / 非位图 / 还没取到资源。 */
+const deliveryPreviewDisabled = computed(() => deliveryControlDisabled.value || !deliveryIsBitmap.value)
+
+/**
+ * 禁用原因。**禁用必须给理由**：一个点不动又不说话的按钮，用户只能猜，
+ * 而「我明明拖了预览为什么不生效」正是要避免的误报。
+ */
+const deliveryDisabledNote = computed(() => {
+  if (deliveryIsUrlKind.value) return '外部链接固定跳转，不受预览/下载影响'
+  if (props.readonly) return '只读模式下不可修改'
+  if (referencedAsset.value && !deliveryIsBitmap.value) {
+    return `「${referencedAsset.value.mime || '未知类型'}」不是位图，运行时一律强制下载，预览不生效`
+  }
+  if (refState.value === 'loading') return '正在读取所引用资源…'
+  if (refState.value === 'error') return '读取所引用资源失败，预览/下载判断暂不可用'
+  if (refState.value === 'idle') return '正文还不是合法的 asset:<资源ID> 引用，取到资源后才能判断'
+  // ⚠️ 2026-10-09 浏览器实测补的分支：接口查得到、但**返回空集**。
+  // 那只有两种情形 —— 资源不存在，或**它不属于当前项目**（`listAssets` 带的是
+  // 项目 id，跨项目的资源在这里查不到，运行时同样取不到）。
+  // 走到这里 referencedAsset 是 null 而状态是 ready，所以上面那几条都不匹配 ——
+  // 没有这一句的话，界面会给一个**点不动又不解释**的「预览」，用户无从判断
+  // 是自己写错了 id，还是这条引用压根不成立。
+  if (!referencedAsset.value) return '引用的资源不存在或不属于当前项目，预览/下载判断不可用'
+  return ''
+})
 
 function onResponseBodyChange(next: string) {
   form.response_body = next
@@ -1655,7 +1828,7 @@ function onFormatChange(fmt: string) {
   ;(form as any).response_format = fmt
   // ⚠️ asset 格式**不动 Content-Type**（规格 §9：它的 CT 由具体资源决定）。
   // 原来会掉进下面的兜底分支写出 `application/json` —— 那是纯错误信息：
-  // 运行时会忽略显式 CT（§6 的优先级反转只在 image/asset 上），所以这个头
+  // 运行时会忽略显式 CT（§6 的优先级反转只在资源格式上），所以这个头
   // 不会生效，却会让用户在「响应头」里看到一个与实际不符的值，
   // 也会让 syncFormatFromHeaders 的反推落到 json 上（见该函数）。
   // 存量已有的 CT 也**不清掉**：不清是保守的（用户自己填的），而反推侧
@@ -1671,6 +1844,26 @@ function onFormatChange(fmt: string) {
     }
     form.response_headers = hdrs as any
   }
+  // ⚠️ 切离「资源」格式 → 把模板级 asset_delivery **清成 null（= 回到继承）**。
+  //
+  // ## 为什么必须清
+  // 这个字段只在资源格式下有意义（`mock.py` 只在 `fmt == "asset"` 时解析引用）。
+  // 留着不清的后果不是「多一个无害字段」：用户切到 JSON 又切回来时，那个覆盖会
+  // **原地复活**，而他中间已经看过一遍界面、以为设置重置过了 —— 于是又是一条
+  // 「我明明什么都没选，它却变了」的报告。
+  //
+  // ## 为什么条件里有 `!= null`
+  // 存量 JSON 模板压根没有这个键，不该因为「切了下格式」就被凭空写一个 null 出去
+  // —— 那会给一条与资源无关的模板带上一辈子垃圾字段。已经 null 的更是别碰。
+  //
+  // ## ★ 这里**只清前端 state，绝不发请求**
+  // 用户还没点保存，改个格式不该产生一次写库（那会让「取消编辑」也留下痕迹）。
+  // 真正落库是 onSave 把 `toRaw(form)` 整体 PUT，那一刻 payload 里带的是显式的
+  // `asset_delivery: null` —— 后端 `exclude_unset` 下这是「设为继承」而不是「没改」。
+  // 所以这里**不需要**自己调接口，加一条就等于多一条绕过保存的写路径。
+  if (fmt !== 'asset' && (form as any).asset_delivery != null) {
+    (form as any).asset_delivery = null
+  }
   // 切换格式后立即按新格式重跑预览+校验（防抖 400ms 内合并），
   // 否则问题列表和预览还停在旧格式的结果上，得手动点格式化才刷新。
   schedulePreview()
@@ -1682,36 +1875,18 @@ function onFormatChange(fmt: string) {
  * 找不到任何映射时不动 responseFormat（保留上一轮选择 / 默认 json）。
  */
 function syncFormatFromHeaders() {
-  // 反推优先级：
-  //   1) example.response_format（M18 新字段，权威）
-  //   2) response_headers.Content-Type（兼容老数据 / 用户手填的情况）
-  //   3) 都没有：保持当前 responseFormat（默认 json）
+  // ⚠️ 2026-10-09：判定逻辑搬进 `utils/assetLibrary.ts::resolveFormatOnLoad`。
   //
-  // ⚠️ `asset` 只由第 1 步决定，**第 2 步对它跳过**（规格 §9 已定）。
-  // 原因：asset 的 CT 由**具体那个资源**决定（png / pdf / text 都可能），
-  // 从 CT 反推回去是**不可逆**的 —— 一个 `application/pdf` 的 CT 既可能是
-  // asset，也可能是手填的普通文本响应；猜错就是「保存后格式被悄悄改掉」。
-  //
-  // 这一步**必须在**落到 CT 反推之前 return，否则下面的 `includes` 会拿
-  // asset 模板里残留的 CT（比如 `application/json`）把 tab 拨回 JSON。
-  const fmtField = ((form as any).response_format || '').toString().toLowerCase()
-  if (fmtField && (isReverseUnmappableFormat(fmtField) || RESP_FORMAT_TO_CT[fmtField])) {
-    responseFormat.value = fmtField
-    return
-  }
-  // ⚠️ `image` 反过来是**要的**：`data:` URI 自称的 mime 不可信，但
-  // response_format 字段本身是权威的（用户选的就是这个格式）。
-  const hdrs: Record<string, any> = (form.response_headers as any) || {}
-  const key = findContentTypeKey(hdrs)
-  if (!key) return
-  const ctValue = String(hdrs[key] || '').toLowerCase().trim()
-  // 用 includes 是为了兼容 "application/json; charset=utf-8" 这种带参数的写法
-  for (const [fmt, ct] of Object.entries(RESP_FORMAT_TO_CT)) {
-    if (ctValue.includes(ct)) {
-      responseFormat.value = fmt
-      return
-    }
-  }
+  // 搬动理由（实测，不是推测）：原先它内联在这里，而测试运行器**无法 import
+  // .vue**（没有 SFC 编译），于是「把短路条件 `|| RESP_FORMAT_TO_CT[fmtField]`
+  // 去掉」这条变异全绿逃逸 —— 而去掉的后果是存量 json 模板遇到用户手填的
+  // `Content-Type: application/xml` 时，tab 被拨到 xml，**格式被悄悄改掉**。
+  // 现在它是纯函数，值断言盯得住。
+  const next = resolveFormatOnLoad(
+    (form as any).response_format,
+    form.response_headers as Record<string, unknown> | null | undefined,
+  )
+  if (next) responseFormat.value = next
 }
 
 function onFormatBody(opts: { silent?: boolean } = {}) {
@@ -2019,6 +2194,13 @@ watch(
     schedulePreview()
     // modelValue 变化时同步路由匹配条件
     initMatchConditions()
+    // ⚠️ `Object.assign` **不会删除**目标上多出来的键：从一条 asset 模板
+    // （asset_delivery='inline'）切到一条 JSON 模板（后端没这个键 → undefined），
+    // 赋值覆盖不了「目标上原本就有」的值，于是上一条模板的覆盖会**跟着走**，
+    // 保存时写进一条与资源无关的模板。缺键一律显式归位成 null（= 继承）。
+    if ((next as any).asset_delivery === undefined) {
+      (form as any).asset_delivery = null
+    }
     // 所有 form 修改完成后再取 snapshot，作为新的干净基线
     savedSnapshot = snapshotOf(toRaw(form))
   },
@@ -2123,6 +2305,29 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 .ee-right { border-left: 1px solid #ebeef5; }
+
+/* 模板级「预览/下载」三段控件（仅资源格式出现，紧跟格式单选组之后）。
+ * 竖线分隔 + 一点左间距：不加的话它会和格式 tab 糊成一条 8 连段的按钮墙，
+ * 用户分不清「切格式」和「切这一条模板的下发方式」是两种操作。 */
+.tpl-delivery-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid #dcdfe6;
+  vertical-align: middle;
+}
+/* 三段控件字号比格式 tab 再小一档：它是更细一级的设置，不该与格式 tab 抢眼。 */
+.tpl-delivery-switch :deep(.el-radio-button__inner) { font-size: 11px; padding: 5px 9px; }
+/* 禁用理由就地显示，不走 tooltip：这三段控件在小号下 tooltip 很难命中，
+ * 而「为什么点不动」正是用户此刻最需要的信息。 */
+.tpl-delivery-note {
+  font-size: 11px;
+  color: #909399;
+  line-height: 1.4;
+  max-width: 260px;
+}
 
 /* 两层页签（Postman 风格）：顶层 el-tabs + 页内 segmented 子切换。
  * 子切换用 v-show 显隐（非 v-if），Monaco / KvEditor 实例常驻不重建；
