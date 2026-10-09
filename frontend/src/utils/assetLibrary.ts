@@ -979,8 +979,13 @@ export const RESP_FORMAT_TO_CT: Readonly<Record<string, string>> = {
   xml: 'application/xml',
   html: 'text/html',
   text: 'text/plain',
-  // 2026-09-30：image 加 image/png（规格 §9）
-  image: 'image/png',
+  // 2026-10-09 删掉 `image: 'image/png'`：内联 base64 的「图片」格式下线了。
+  //
+  // ⚠️ 别把它加回来 —— 这个表是**反推**表（从响应头 Content-Type 拨回
+  // 编辑器的格式 tab）。`image` 一旦留在这里，一个 `image/png` 的响应头
+  // 就会把模板拨到一个**已经不存在**的格式上；而 `asset` 恰恰**不能**放在
+  // 这里（它的 CT 由被引用的资源决定，同一个 CT 可以来自任何格式）。
+  // 加回 image 等于让「资源格式」和「图片格式」在反推路径上重新纠缠。
 }
 
 /**
@@ -1000,7 +1005,60 @@ export function isReverseUnmappableFormat(fmt: string): boolean {
   return fmt === 'asset'
 }
 
-/** 图片/资源格式下被锁住的响应头（规格 §6 与 §8 都要求「Content-Type 灰掉」）。 */
+/**
+ * 首次进入 / 切换 example 时，从已有数据反推该高亮哪个格式 tab。
+ * 返回 `''` 表示**不动**（保留上一轮选择 / 默认 json）。
+ *
+ * ## 为什么要把它从组件里搬出来（2026-10-09）
+ *
+ * 判定原先内联在 `ExampleEditor.vue::syncFormatFromHeaders` 里，**没有任何
+ * 测试**能碰到它 —— 那个运行器没有 SFC 编译，只能读源码认字面量，于是
+ * 「把短路条件 `|| RESP_FORMAT_TO_CT[fmtField]` 去掉」这条变异**全绿逃逸**
+ * （实测：445 条断言无一变红）。而去掉它的后果是：存量
+ * `response_format='json'` 的模板不再被短路，若用户手填过
+ * `Content-Type: application/xml`，编辑器会把 tab 拨到 xml ——
+ * **「保存后格式被悄悄改掉」**，正是本函数自己注释里反对的那类事故。
+ *
+ * 与 `isReverseUnmappableFormat` 是同一条理由（那里也记着「把它改成
+ * `&& false` 会同时破坏两条行为，而当时那两条位置判据都抓不到」）：
+ * **判据必须是可被返回值断言盯住的纯函数**，位置判据只说明代码在哪，
+ * 不说明它返回什么。
+ *
+ * 三级优先级（照搬组件原注释）：
+ *   1) `response_format` 字段本身（权威）
+ *   2) `Content-Type` 反推（兼容老数据 / 用户手填）
+ *   3) 都没有 → 返回 `''`，不动
+ *
+ * ⚠️ 第 1 步对 `asset` 同样生效（规格 §9）：asset 的 CT 由**具体那个资源**
+ * 决定（png / pdf / text 都可能），从 CT 反推回去不可逆 —— 一个
+ * `application/pdf` 既可能是 asset 模板，也可能是手填的普通文本响应。
+ */
+export function resolveFormatOnLoad(
+  responseFormat: string | null | undefined,
+  headers: Record<string, unknown> | null | undefined,
+): string {
+  const fmtField = String(responseFormat || '').toLowerCase()
+  if (fmtField && (isReverseUnmappableFormat(fmtField) || RESP_FORMAT_TO_CT[fmtField])) {
+    return fmtField
+  }
+  // CT 的 key 大小写不敏感（'content-type' / 'Content-Type' 都认）
+  const hdrs = headers || {}
+  let ct = ''
+  for (const k of Object.keys(hdrs)) {
+    if (k.toLowerCase() === 'content-type') {
+      ct = String(hdrs[k] || '').toLowerCase().trim()
+      break
+    }
+  }
+  if (!ct) return ''
+  // 用 includes 兼容 "application/json; charset=utf-8" 这种带参数的写法
+  for (const [fmt, mapped] of Object.entries(RESP_FORMAT_TO_CT)) {
+    if (ct.includes(mapped)) return fmt
+  }
+  return ''
+}
+
+/** 资源格式下被锁住的响应头（规格 §6 与 §8 都要求「Content-Type 灰掉」）。 */
 export const CONTENT_TYPE_LOCK: readonly string[] = ['content-type']
 
 /**
@@ -1008,10 +1066,10 @@ export const CONTENT_TYPE_LOCK: readonly string[] = ['content-type']
  *
  * ## 为什么锁而不是删掉那一行
  *
- * 让人白填一个**不生效**的值比不让人填更糟：图片/资源格式下运行时一律
+ * 让人白填一个**不生效**的值比不让人填更糟：资源格式下运行时一律
  * 按字节 / 资源 mime 派发 CT 并**忽略**显式 CT（规格 §6 的优先级反转）。
  * 但**只锁 CT 这一个键** —— 同一反转不针对 `X-` 开头那些、缓存控制、CORS，
- * 它们在图片响应里照样生效，锁掉是误伤。
+ * 它们在资源响应里照样生效，锁掉是误伤。
  *
  * ## 三条边界，每条都有行为断言（上一版全是「读源码认字面量」，能被绕）
  *
@@ -1152,74 +1210,37 @@ export function reportUploadResult(ok: number, failures: UploadFailure[]): Uploa
  *
  * ## 为什么要有这个判定
  *
- * 「切到图片/资源」这个动作**总会成功**（那只是个 radio），但正文不是
- * base64、也不是 `asset:<id>` 时，保存后预览必然失败。界面若不吭声，用户
- * 看到的是：编辑器被撤掉、只剩一条折叠条、预览卡只给「有未保存的改动」——
- * **空白与「坏了」无法区分**（实测用户报的就是「点资源没反应」）。
+ * 「切到资源」这个动作**总会成功**（那只是个 radio），但正文不是
+ * `asset:<id>` 时，保存后预览必然失败。界面若不吭声，用户看到的是：
+ * 预览卡只给「有未保存的改动」—— **空白与「坏了」无法区分**
+ * （实测用户报的就是「点资源没反应」）。
  *
  * ## 判据照抄后端
  *
- * `asset_response.py`：base64 载荷可带 `data:` 前缀也可裸串；
- * `asset` 必须**整串**是 `asset:<数字>`。这里只做**提示**，权威校验在后端。
+ * `asset_response.py`：`asset` 必须**整串**是 `asset:<数字>`。
+ * 这里只做**提示**，权威校验在后端。
  */
 
-/** `image` 格式内联字节上限。必须与后端
- *  `app/services/asset_response.py` 的 `INLINE_MAX_BYTES` 一致
- *  （= 64 * 1024，解码后**字节数**，不是 base64 文本长度）。
- *  前端也要有，是为了让超限时不必下载就能拒。 */
-export const INLINE_IMAGE_MAX_BYTES = 64 * 1024
-
-/** 二进制格式（image / asset）下正文的形态警告；正常时返回 ''。
+/** 资源格式下正文的形态警告；正常时返回 ''。
+ *
+ *  ⚠️ 2026-10-09 起**只服务 asset 一个格式**（内联 base64 的 image 格式下线，
+ *  那条 base64 字母表判据随之删除）。
+ *
+ *  它**不是用法说明**（用法说明归手册），而是「你眼前这个值有问题」：原先
+ * 切到资源后正文区一片空白、预览卡只给「有未保存的改动」，用户无法区分
+ * 「我还没保存」和「这格式根本渲染不出来」。正文合法时返回空串，不占地方。
  *
  *  空正文返回 ''：那种情况交给「保存后可预览」那条提示，不在这里重复报。 */
 export function binaryShapeWarningFor(
   format: string | null | undefined,
   body: string | null | undefined,
 ): string {
-  if (format !== 'image' && format !== 'asset') return ''
+  if (format !== 'asset') return ''
   const b = (body || '').trim()
   if (!b) return ''
-  if (format === 'asset') {
-    return /^asset:\d+$/.test(b)
-      ? ''
-      : '正文不是 asset:<资源ID> 形态，保存后取不到资源；可点右上「引用资源」'
-  }
-  // base64 字母表（含空白与行尾填充）。data: 前缀本身不在字母表里，先剥掉。
-  const raw = b.startsWith('data:') ? b.slice(b.indexOf(',') + 1) : b
-  const looksBase64 = /^[A-Za-z0-9+/\r\n]+={0,2}$/.test(raw)
-  return looksBase64
+  return /^asset:\d+$/.test(b)
     ? ''
-    : '正文不是 base64 图片数据，保存后预览会失败；可点右上「引用资源」选一张图'
-}
-
-/** 字节数 → 人话。**刻意不复用 `api/assets.ts` 的 `formatBytes`**：
- *  本文件零 import 是硬约束（见文件头），而 `api/assets.ts` 会在 import 图里
- *  把 axios 拖进来 —— 那样 `node --experimental-strip-types` 就再也加载不了
- *  本文件，测试全部失效。两份格式化只在「1 位小数、1024 进制」上对齐，
- *  而文案里出现大小的每处都带上下文，不靠它区分。 */
-function formatAssetBytes(n: number): string {
-  if (n >= 1024 * 1024) return `${Math.round(n / (1024 * 1024) * 10) / 10}MB`
-  if (n >= 1024) return `${Math.round(n / 1024 * 10) / 10}KB`
-  return `${n}B`
-}
-
-/** 图片格式能不能内联这个资源。不能时给一句可执行的话（说清该改用什么）。
- *
- *  ⚠️ 判的是**下载之前**：Asset 带 size_bytes、弹层列表也显示大小，
- *  先把 3MB 拉下来再报超限，是把一句提示换成了一次白下载。 */
-export function inlineImageRefusalFor(
-  asset: { name?: string | null; kind?: string | null; size_bytes?: number | null } | null | undefined,
-): string {
-  const name = asset?.name || ''
-  if (asset?.kind === 'url') {
-    return `资源「${name}」只存了地址、没有字节，无法内联成图片正文；请改用「资源」格式引用它`
-  }
-  const size = Number(asset?.size_bytes ?? 0)
-  if (size > INLINE_IMAGE_MAX_BYTES) {
-    return `资源「${name}」${formatAssetBytes(size)} 超过图片格式的内联上限 ` +
-      `${formatAssetBytes(INLINE_IMAGE_MAX_BYTES)}；请改用「资源」格式引用它（那是引用，不受此限）`
-  }
-  return ''
+    : '正文不是 asset:<资源ID> 形态，保存后取不到资源；可点右上「引用资源」'
 }
 
 /* ===========================================================================

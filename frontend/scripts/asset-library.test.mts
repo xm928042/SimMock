@@ -5,12 +5,14 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（12 组 / 466 条）===========================
+ * ============================ 断言清单（12 组 / 459 条）===========================
  *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9 / 10 / 11
  *   （第 8 段是 B4 预览判读，它下面没有自己的 == 标题行，编号从 8i 起）
  *
- *   ⚠️ **这一行已经漂过三次**（①「9 组 / 197 条」实际 11 段/214；②写 323 实际
- *   325；③写 363 实际 372），三次都是照着记忆写的。所以现在它**自己校验自己**：
+ *   ⚠️ **这一行已经漂过五次**（①「9 组 / 197 条」实际 11 段/214；②写 323 实际
+ *   325；③写 363 实际 372；④2026-10-09 写 466 实际 445 —— 内联 base64
+ *   那个格式下线随它删掉 21 条；⑤同日写 445 实际 459 —— 新增
+ *   `resolveFormatOnLoad` 那组），五次都是照着记忆写的。所以现在它**自己校验自己**：
  *   文件末尾有两条断言把本文件读回来比对条数与组数，改断言忘了改这里会**直接红**。
  *   （注意：那两条自己也要计数，比对时补上 `SELF_CHECK_COUNT`。）
  *   1) 缓存记账不变量（8）
@@ -23,8 +25,11 @@
  *   6) 错误文案取值链（12，★含 422 detail 分支）
  *   7) 上传汇总文案（22，★含「后端已点名时不重复」）
  *   8) B4 预览判读与 objectURL 生命周期（★8a 跨语言白名单不变式）
- *   8j) asset 不参与 CT 反推（★全行为断言，复审 M-F/M-G 的回归）
+ *   8j) asset/image 都不参与 CT 反推（★全行为断言，复审 M-F/M-G 的回归；
+ *        2026-10-09 起**反向**守卫：表里既没有 asset 也不该有 image）
  *   8k) Content-Type 锁定（★全行为断言，复审 I-2 六条变异的回归）
+ *   8k-2) resolveFormatOnLoad：首屏/切换 example 的格式反推（★纯返回值断言；
+ *        此前该判定内联在 .vue 里，实测有一条变异全绿逃逸）
  *   8l) 仅剩的一条结构守卫（模板绑定）＋ 它守不住什么的声明
  *   9) B5 试一试与调用日志（★任务 11：9a 通道分流 / 9a-2 不变式矩阵 /
  *      9b 下载文件名 / 9c 日志摘要整串判读 / 9d sha 三态 /
@@ -56,6 +61,7 @@ import {
   CONTENT_TYPE_LOCK,
   PREVIEWABLE_IMAGE_MIMES,
   RESP_FORMAT_TO_CT,
+  resolveFormatOnLoad,
   THUMB_BYTES_BUDGET,
   THUMB_CONCURRENCY,
   THUMB_COUNT_MAX,
@@ -97,8 +103,6 @@ import {
 } from '../src/utils/assetLibrary.ts'
 import {
   binaryShapeWarningFor,
-  inlineImageRefusalFor,
-  INLINE_IMAGE_MAX_BYTES,
 } from '../src/utils/assetLibrary.ts'
 
 let fails = 0
@@ -870,18 +874,22 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
   // (1) 表里没有 asset —— 对**引号不敏感**，因为断的是键集合而不是文本
   yes(!Object.keys(RESP_FORMAT_TO_CT).includes('asset'),
      '★RESP_FORMAT_TO_CT 的键里没有 asset（规格 §9：CT 无法反推 asset）')
-  yes(Object.keys(RESP_FORMAT_TO_CT).includes('image'),
-     '表里有 image（image 反推是要的）')
+  // ⚠️ 2026-10-09：`image` 已从表里删除（内联 base64 的「图片」格式下线）。
+  // 下面这条**反向**守卫是从「表里有 image」翻过来的 —— 原来那版会绿，
+  // 而它绿的时候前端正在把模板拨到一个已经不存在的格式上。
+  yes(!Object.keys(RESP_FORMAT_TO_CT).includes('image'),
+     '★表里没有 image（该格式 2026-10-09 下线；留着会把模板反推到死格式）')
   // 四个老格式一个都不能少（存量兼容：反推表变小会让老模板的 tab 拨错）
   for (const f of ['json', 'xml', 'html', 'text']) {
     yes(Object.keys(RESP_FORMAT_TO_CT).includes(f), `存量格式仍在表里：${f}`)
   }
-  // image 的 CT 必须存在 —— 它是「唯一被新增的那个」，值错会被无声吞掉
-  eq(RESP_FORMAT_TO_CT.image, 'image/png', 'image 的 CT 是 image/png')
+  // 表的键集合必须**恰好**是这四个 —— 只断「含」会放过「多了别的死格式」
+  eq(Object.keys(RESP_FORMAT_TO_CT).sort().join(','), 'html,json,text,xml',
+     '★反推表的键集合恰好是四个文本类格式（image 2026-10-09 已删、asset 不可反推）')
 
   // (2) 不可反推的判定：这是**返回值**判据，M-F 那条变异会红
   yes(isReverseUnmappableFormat('asset') === true, '★asset 判为不可反推（M-F 回归）')
-  for (const f of ['json', 'xml', 'html', 'text', 'image']) {
+  for (const f of ['json', 'xml', 'html', 'text']) {
     yes(isReverseUnmappableFormat(f) === false, `${f} 可反推`)
   }
   // 空串/undefined 不得被当成 asset（否则默认值会被误锁）
@@ -926,6 +934,53 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
   }
   // 空列表 ⇒ 什么都不锁（KvEditor 4 个未传该 prop 的调用点依赖这条）
   yes(isHeaderKeyLocked('Content-Type', []) === false, '空 lockedKeys 什么都不锁')
+}
+
+// 8k-2) `resolveFormatOnLoad`：**首屏/切换 example 时的格式反推**
+//
+// ⚠️ 2026-10-09 新增。此前这段判定内联在 `ExampleEditor.vue::syncFormatFromHeaders`
+// 里，而本运行器**没有 SFC 编译**、只能读源码认字面量 —— 实测那条变异
+// 「把短路条件 `|| RESP_FORMAT_TO_CT[fmtField]` 去掉」**445 条全绿逃逸**。
+// 去掉它的后果：存量 `response_format='json'` 的模板，若用户手填过
+// `Content-Type: application/xml`，编辑器会把 tab 拨到 xml ——
+// **「保存后格式被悄悄改掉」**，正是这段判定自己注释里反对的事故。
+//
+// 所以把它连同判据一起搬进 `utils/assetLibrary.ts`，下面是**纯返回值断言**。
+{
+  // 第 1 步（字段本身是权威）压过第 2 步（CT 反推）
+  yes(resolveFormatOnLoad('json', { 'Content-Type': 'application/xml' }) === 'json',
+     '★存量 json + 手填 xml CT → 仍 json（这正是那条逃逸变异守的东西）')
+  yes(resolveFormatOnLoad('text', { 'Content-Type': 'application/json' }) === 'text',
+     '存量 text + 手填 json CT → 仍 text')
+  // 大小写：字段与 key 都不敏感
+  yes(resolveFormatOnLoad('JSON', {}) === 'json', '字段大写照样认')
+  yes(resolveFormatOnLoad('json', { 'content-type': 'application/xml' }) === 'json',
+     'CT 的 key 小写也照样被第 1 步压过')
+
+  // asset 只由第 1 步决定（规格 §9）：CT 反推对它无效
+  yes(resolveFormatOnLoad('asset', { 'Content-Type': 'application/json' }) === 'asset',
+     '★asset + 残留 json CT → 仍 asset')
+  yes(resolveFormatOnLoad('asset', {}) === 'asset', 'asset 无 CT 也是 asset')
+
+  // 第 2 步：字段为空/非法时才轮到 CT
+  yes(resolveFormatOnLoad('', { 'Content-Type': 'application/xml' }) === 'xml',
+     '无格式 + xml CT → xml')
+  yes(resolveFormatOnLoad(null, { 'Content-Type': 'text/html' }) === 'html',
+     'null 格式 + html CT → html')
+  // 带参数的 CT 写法（兼容 "application/json; charset=utf-8"）
+  yes(resolveFormatOnLoad('', { 'Content-Type': 'application/json; charset=utf-8' }) === 'json',
+     '带 charset 的 CT 仍能反推')
+  // ⚠️ 死格式 image 不在表里 → **掉到第 2 步**。这是有意为之：
+  // image 已被迁移归一为 text，落到第 2 步让 CT 去定夺，比静默认它更诚实。
+  yes(resolveFormatOnLoad('image', { 'Content-Type': 'application/xml' }) === 'xml',
+     '★死格式 image 不被特殊照顾，掉到 CT 反推')
+
+  // 第 3 步：什么都没有 → 不动（空串 = 调用方不覆盖当前选择）
+  yes(resolveFormatOnLoad('', {}) === '', '无格式无 CT → 不动')
+  yes(resolveFormatOnLoad(null, null) === '', '两个都 null → 不动')
+  yes(resolveFormatOnLoad('', { 'Content-Type': '' }) === '', 'CT 为空串 → 不动')
+  yes(resolveFormatOnLoad('', { 'Content-Type': 'application/pdf' }) === '',
+     '★CT 不在反推表里 → 不动（pdf 可能是 asset 或手填文本，猜错就是改掉格式）')
 }
 
 // 8l) ⚠️ **本组唯一的结构守卫**，以及它**明确守不住**什么
@@ -1598,9 +1653,12 @@ console.log('\n== 10) 正文形态 ↔ 响应格式一致性（★「点图片/�
   yes(binaryShapeWarningFor(null, 'x') === '', '格式缺失不做判据')
 
   // 空正文交给「保存后可预览」那条，不在这里重复报
-  yes(binaryShapeWarningFor('image', '') === '', 'image + 空正文 → 不报')
-  yes(binaryShapeWarningFor('image', '   ') === '', 'image + 纯空白 → 不报')
+  // ⚠️ 2026-10-09：原先这里还有 image + 空正文 / 纯空白两条。内联 base64
+  // 那个格式下线后它们测不到任何真实路径（image 已不在合法格式集合里，
+  // 而 null/未知格式由上面那条短路），所以删掉而不是把它们改写成
+  // 「image 已不是合法格式」—— 那是后端 422 的事，本文件断的是提示文案。
   yes(binaryShapeWarningFor('asset', '') === '', 'asset + 空正文 → 不报')
+  yes(binaryShapeWarningFor('asset', '   ') === '', 'asset + 纯空白 → 不报')
 
   // asset：必须整串是 asset:<数字>（与后端 asset_response 同口径）
   yes(binaryShapeWarningFor('asset', 'asset:4') === '', 'asset:4 是合法 asset 形态')
@@ -1611,48 +1669,8 @@ console.log('\n== 10) 正文形态 ↔ 响应格式一致性（★「点图片/�
   yes(!!binaryShapeWarningFor('asset', 'asset:4 后面还有字'), '整串判据：后面有字 → 报')
   yes(!!binaryShapeWarningFor('asset', '{"code":0}'), 'asset 格式放 JSON → 报')
   yes(!!binaryShapeWarningFor('asset', 'https://x/y.png'), 'asset 格式放 URL → 报')
-
-  // image：base64 字母表，可带 data: 前缀
-  yes(binaryShapeWarningFor('image', 'aGVsbG8=') === '', '裸 base64 → 合法')
-  yes(binaryShapeWarningFor('image', 'data:image/png;base64,aGVsbG8=') === '',
-     'data: 前缀 + base64 → 合法')
-  yes(binaryShapeWarningFor('image', 'iVBORw0KGgo=') === '', '典型 PNG base64 → 合法')
-  yes(binaryShapeWarningFor('image', 'YWJjZA==') === '', '带行尾填充 = → 合法')
-  yes(!!binaryShapeWarningFor('image', '{"code": 0}'), 'image 格式放 JSON → 报（实测就是这个）')
-  yes(!!binaryShapeWarningFor('image', 'asset:4'), 'image 格式放 asset:<id> → 报')
-  yes(!!binaryShapeWarningFor('image', 'hello world!'), '含空格叹号 → 报')
-  yes(!!binaryShapeWarningFor('image', 'data:image/png;base64,{"a":1}'), '带前缀但载荷不是 base64 → 报')
-
-  // 内联上限：必须与后端 asset_response.INLINE_MAX_BYTES 一致（跨语言不变式）
-  {
-    const src = readFileSync(
-      new URL('../../backend/app/services/asset_response.py', import.meta.url), 'utf8')
-    const m = /^INLINE_MAX_BYTES\s*=\s*(\d+)\s*\*\s*(\d+)/m.exec(src)
-    yes(m !== null, '能在后端源码里定位 INLINE_MAX_BYTES')
-    eq(Number(m?.[1]) * Number(m?.[2]), INLINE_IMAGE_MAX_BYTES,
-       '前端内联上限 = 后端 INLINE_MAX_BYTES（后端改了这里会红）')
-  }
-
-  // 超限判定发生在**下载之前**：靠 size_bytes 就该拒
-  const small = { name: '小图.png', kind: 'upload', size_bytes: 1024 }
-  const big = { name: '大图.png', kind: 'upload', size_bytes: 3 * 1024 * 1024 }
-  yes(inlineImageRefusalFor(small) === '', '1KB 资源可内联')
-  yes(!!inlineImageRefusalFor(big), '3MB 资源必须拒（实测就是这个资源）')
-  yes(!!inlineImageRefusalFor({ name: 'x', kind: 'url', size_bytes: 10 }),
-     'URL 型资源没有字节 → 拒')
-  // 边界：恰好等于上限放行，超 1 字节就拒
-  yes(inlineImageRefusalFor({ name: 'x', kind: 'upload', size_bytes: INLINE_IMAGE_MAX_BYTES }) === '',
-     `恰好 ${INLINE_IMAGE_MAX_BYTES} 字节放行（上限含端点）`)
-  yes(!!inlineImageRefusalFor({ name: 'x', kind: 'upload', size_bytes: INLINE_IMAGE_MAX_BYTES + 1 }),
-     '超上限 1 字节就拒')
-  // 拒的文案要说清「改用什么」，否则用户只知道自己不行、不知道能怎么办
-  const msg = inlineImageRefusalFor(big)
-  yes(msg.includes('64KB'), `超限文案点出上限（实测：${msg.slice(0, 40)}…）`)
-  yes(msg.includes('资源'), '超限文案点名是哪个资源')
-  yes(inlineImageRefusalFor({ name: 'y', kind: 'url', size_bytes: 1 }).includes('资源'),
-     'URL 型拒因点名资源')
-  yes(inlineImageRefusalFor(null) === '', '资源信息缺失 → 不拦（交给后面的错误分支）')
 }
+
 
 /* ---------------------------------------------------------------------------
  * 11) 资源库列表的「资源 ID」列
