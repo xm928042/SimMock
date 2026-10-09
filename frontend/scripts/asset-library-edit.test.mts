@@ -284,10 +284,17 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
   //   `v-if="!(editRow?.ref_count ?? 0) > 0"`（取反）也含那串字符，
   //   而它的后果恰恰相反 —— 0 个引用时反而弹警告、真正被引用的那条静悄悄。
   //   复审实测那条变异 ESCAPED，已改成整串比对。
-  const warnCond = /<el-alert[\s\S]{0,200}?v-if="([^"]*)"/.exec(editDialogTpl)
+  const warnCond = /<el-alert[\s\S]{0,240}?v-if="([^"]*)"/.exec(editDialogTpl)
   yes(warnCond !== null, '（前提）能定位到编辑弹窗里那条警告的 v-if')
-  eq(warnCond?.[1], '(editRow?.ref_count ?? 0) > 0',
-     '★警告条件是「引用数 > 0」（取反/换成 != 都会误报或漏报）')
+  // ⚠️ 条件里必须**同时**有 `kind === 'url'` 与 `ref_count > 0`，两个都少不得：
+  //   · 少了 url 那一半 → 本地上传型也弹「改网址后…」的警告，而它根本没有网址
+  //     字段，用户会去找一个不存在的输入框（这是本条断言最初写成只判 ref_count
+  //     时被评审打回的真实缺陷，2026-09-30 规格原文就漏了这一半）。
+  //   · 少了 ref_count 那一半 → 没有下游依赖也照样警告，变成噪音，且用户学不到
+  //     「什么时候真的会出事」。
+  //   · 取反写法（含那两串字符但语义相反）同样要红，所以断**整串**。
+  eq(warnCond?.[1], "editRow?.kind === 'url' && (editRow?.ref_count ?? 0) > 0",
+     '★警告条件 = url 型 且 引用数 > 0（两个条件缺一都误报或漏报）')
   yes(/该资源被/.test(editDialogTpl) && /个响应模板引用/.test(editDialogTpl),
      '★警告文案点明「被 N 个响应模板引用」')
   yes(/改网址后它们会全部指向新地址/.test(editDialogTpl),

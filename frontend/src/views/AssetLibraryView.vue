@@ -272,12 +272,21 @@
       @closed="resetEditForm"
     >
       <!--
-        引用警告（只在 ref_count > 0 时出现）：模板里存的是 `asset:<id>`，
-        **不是地址**。所以改 url 等于让所有引用它的模板立刻指向新地址 ——
-        mock 的下游会静默看到不同内容，而界面上没有任何变化。这必须提前说。
+        引用警告：**只在 `kind === 'url' && ref_count > 0` 时出现**。
+
+        为什么必须有 `kind === 'url'` 这一半（2026-10-09 修）：
+        原文案讲的是「改网址」，而**本地上传型压根没有网址字段** —— 对它说
+        「改网址后它们会全部指向新地址」是句空转的话，用户会去找一个不存在的输入框。
+
+        为什么 `ref_count > 0` 单独也不够：这条警告真正在提醒的副作用是
+        「**下游行为会静默改变**」，而 PUT 只会改 `name` / `delivery` / `url`
+        三个字段，**`filename` 全程不动**（见 `routers/assets.py` 的 PUT）。
+        所以改名字**不会**改变下游收到的下载文件名，改展示档位也不改 ——
+        唯独改 url 会让所有引用它的模板立刻指向新地址。
+        警告只该出现在那个真的会出事的地方。
       -->
       <el-alert
-        v-if="(editRow?.ref_count ?? 0) > 0"
+        v-if="editRow?.kind === 'url' && (editRow?.ref_count ?? 0) > 0"
         type="warning"
         show-icon
         :closable="false"
