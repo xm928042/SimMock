@@ -10,11 +10,11 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +43,7 @@ from app.schemas.bank import (
     OperationRunResult,
     OperationUpdate,
     VariableCreate,
+    VariablePage,
     VariableRead,
     VariableUpdate,
 )
@@ -66,6 +67,8 @@ from app.services.step_runner import (
     validate_readonly_sql,
     validate_write_sql,
 )
+from app.utils.like import LIKE_ESCAPE, like_pattern
+from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
 
@@ -74,6 +77,12 @@ ProjectDep = Annotated[Project, Depends(require_member)]
 UserDep = Annotated[User, Depends(get_current_user)]
 # 写操作守卫：公开项目访客不可过（读接口继续用 ProjectDep）
 ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
+
+# 变量列表的默认页长。前端 `api/bank.ts::PAGE_SIZE` 必须与它一致，
+# 否则每页条数会错位（前端分页器按 20 一页切、后端按别的切）。
+# page_size 的上界 200 由本端点自己的 `Query(le=200)` 负责 ——
+# 那是接口契约的一部分（前端 page-sizes 的最大档），不由 pagination 模块替它决定。
+_VAR_PAGE_SIZE = 20
 
 
 # ---------------------------------------------------------------------------
@@ -968,19 +977,70 @@ def _store_refused_error(name: str, value: str) -> AppError:
     )
 
 
-@router.get("/projects/{project_id}/bank-variables", response_model=list[VariableRead])
+@router.get("/projects/{project_id}/bank-variables", response_model=VariablePage)
 async def list_variables(
-    project: ProjectDep, session: SessionDep, masked: bool = False
+    project: ProjectDep,
+    session: SessionDep,
+    page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
+    page_size: int = Query(_VAR_PAGE_SIZE, ge=1, le=200, description="每页条数"),
+    keyword: str | None = Query(None, description="按变量名模糊搜索"),
+    masked: bool = False,
 ):
-    """变量列表：masked=true 时 value 返回掩码（前3+***，短值全掩码）。
+    """变量列表：默认 20 条/页，支持按变量名模糊搜索。
 
     项目成员权限（require_member，非成员 403）；掩码口径复用
-    step_runner.mask_step_value（与 steps_detail 明细一致）。"""
+    step_runner.mask_step_value（与 steps_detail 明细一致）。
+
+    实现与 `routers/assets.py::list_assets` 同构，理由逐条抄在下面 ——
+    那个 docstring 是这两处分页端点的唯一真源，改一处就要看另一处。
+
+    ## 筛选为什么必须落在这一层（而不是前端过滤 rows）
+
+    本端点是**服务端分页**：先 count 再 offset/limit。前端过滤只能筛当前这
+    20 条，`total` 仍是未筛前的数，翻页还会漏项 —— 用户搜一个确实存在的
+    变量名却看到空列表，还以为变量没了。所以 keyword 进 where。
+
+    ## `page` 用 ge=1 而不是 max(page-1, 0)
+
+    后者让 `page=0` / `page=-999` 静默返回第一页，是「答非所问」而不是报错。
+    同理 `page_size=0` 也报错：它与「不分页」是两件事，后者本端点没提供。
+
+    上界 `le=MAX_PAGE` 与下面 `page_offset()` 的夹逼是**两道互不依赖的防线**：
+    越界 offset 不是「返回空集」而是 MySQL 1064 语法错（`LIMIT` 的 offset 是
+    **无符号** BIGINT，`2**64` 就炸），而该异常是 `ProgrammingError`、不在
+    `IntegrityError` 里 → 全仓只给 `AppError` 挂了 handler → **500 逃逸**。
+    完整实测表见 `app/utils/pagination.py` 的模块 docstring。
+
+    ## `keyword` 的 LIKE 必须转义
+
+    `%` / `_` 是 LIKE 通配符。用户搜 `%` 若不转义就是 `LIKE '%%%'` = 匹配
+    **全部行**，而他以为搜的是一个百分号。转义走全仓唯一一份的
+    `app/utils/like.py`（与 `list_assets` 同一份，两处各写必然分叉）。
+
+    ## `total` 是筛选后的总数
+
+    与 `list_assets` 同一口径：`total` 驱动分页器，所以它必须是「当前条件下
+    还剩多少条」而不是「全项目一共多少条」。不带 keyword 时两者相等，
+    所以「默认第一页 total = 变量全量数」是特例而非另一套规则。
+    """
+    where = [BankVariable.project_id == project.id]
+    if keyword and keyword.strip():
+        where.append(BankVariable.name.like(like_pattern(keyword), escape=LIKE_ESCAPE))
+    total = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(BankVariable).where(*where)
+            )
+        ).scalar()
+        or 0
+    )
     rows = (
         await session.execute(
             select(BankVariable)
-            .where(BankVariable.project_id == project.id)
+            .where(*where)
             .order_by(BankVariable.id)
+            .offset(page_offset(page, page_size))
+            .limit(page_size)
         )
     ).scalars().all()
     out: list[VariableRead] = []
@@ -989,7 +1049,7 @@ async def list_variables(
         if masked:
             vr.value = mask_step_value(v.value)
         out.append(vr)
-    return out
+    return VariablePage(items=out, total=total)
 
 
 @router.post("/projects/{project_id}/bank-variables", response_model=VariableRead, status_code=201)

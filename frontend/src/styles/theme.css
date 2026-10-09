@@ -537,3 +537,56 @@ body,
   color: #fff;
   background: #6366f1;
 }
+
+/* =========================================================================
+ * 列表页页头：标题 + 副标题上下堆叠，右侧放主操作。
+ *
+ * 原本在 ProjectListView / AuditLogsView 各存一份逐字相同的副本；本轮起
+ * 全局一份，资源库 / 全局变量页也走这套。
+ * 「标题与副标题同一行并排」是 16px/700 那套旧写法，与本文件其余部分不一致。
+ * ========================================================================= */
+.page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+.page-title {
+  margin: 0 0 4px;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  line-height: 1.2;
+}
+.page-subtitle {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mp-color-text-secondary);
+}
+
+/* 列表页筛选行：auto-fit 栅格，列数随容器自动换。
+   用它而不是 flex + flex-wrap —— 后者给按钮组留不出确定的宽度基准，
+   窄屏下按钮会掉到任意位置（LogListView 曾为此迭代过两轮）。 */
+.page-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  column-gap: 16px;
+  row-gap: 4px;
+  align-items: center;
+}
+.page-filters .el-form-item {
+  margin-bottom: 0;
+  margin-right: 0;
+}
+.page-filter-input {
+  width: 100% !important;
+}
+/* 统一控件内框几何：EP 默认 el-input(1px 11px) / el-select(4px 12px)
+   各不相同，外框对齐但框内文字起始差 1~4px，同行扫过去明显参差。
+   ⚠️ theme.css 不是 scoped 样式，:deep() 无效，必须写裸后代选择器。 */
+.page-filter-input .el-input__wrapper,
+.page-filter-input .el-select__wrapper {
+  padding: 1px 11px;
+  min-height: 32px;
+  box-sizing: border-box;
+}

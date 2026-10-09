@@ -172,6 +172,7 @@ import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { confirmAction } from '@/utils/confirm'
 import { Delete, Edit, Plus, VideoPlay } from '@element-plus/icons-vue'
 import {
+  MAX_PAGE_SIZE,
   createVariable,
   deleteOperation,
   deleteVariable,
@@ -212,10 +213,13 @@ const runningId = ref<number | null>(null)
 async function reload() {
   const [ops, vars] = await Promise.all([
     listOperations(props.projectId),
-    listVariables(props.projectId),
+    // 列表端点已分页（2026-10-10），取响应信封里的 items；page_size 顶到后端上界
+    // 200 —— 抽屉这个 Tab 不分页，它要的是「本项目全部变量」，而变量是人工维护的
+    // 项目级数据（几十上百条到头），200 条足够；再多的走「全局变量」页翻页。
+    listVariables(props.projectId, { pageSize: MAX_PAGE_SIZE }),
   ])
   operations.value = ops.data
-  variables.value = vars.data
+  variables.value = vars.data.items
   try {
     usage.value = (await getBankUsage(props.projectId)).data
   } catch { /* 看板失败不挡主列表 */ }

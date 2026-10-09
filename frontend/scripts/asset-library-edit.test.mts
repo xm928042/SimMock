@@ -5,20 +5,28 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library-edit.test.mts
  * 预期末行「全部通过」，退出码 0。
  *
- * ============================== 断言清单（5 组 / 96 条）==============================
- *   1) 需求①「MIME → 文件格式」：列改名 + url 型走 `—` 分支 + 其余 9 列没被改坏
+ * ============================== 断言清单（6 组 / 162 条）==============================
+ *   1) 需求①「MIME → 文件格式」：列改名 + url 型走 `—` 分支 + 其余列没被改坏
  *   2) 需求③「URL 悬浮看全地址」：原生 title 换成 el-tooltip，链接功能仍在
  *   3) 需求②「重命名 → 编辑弹窗」：dialog/form、两条正则逐字共用一份、引用数警告、
  *      url 只在 url 型下发、失败有兜底、操作列仍是三个控件 + 只读 gate 不变
  *   4) 需求④「两个互斥按钮 → 两态滑块」
  *   5) 回归：`AssetRefCell` 的引用串必须响应式（2026-10-09 修的 stale-const 缺陷）
+ *   6) 2026-10-10 改版：页头走全局 page-* 三件套且上下堆叠 / 删「刷新」/
+ *      筛选改 `el-form :inline` + 「查询」「重置」（触发规则逐条）/ ID 校验挪到
+ *      点查询时 / 配额行降为次级并把 ×1.33 搬进 tooltip / 删「展示」列 + 操作列 130
  *
  * 本文件做过**变异测试**（临时脚本，跑在 /tmp 的沙盒副本上，绝不改工作区）：
- * 49 个变异全被捕获。已修的四条恒真/过窄判据在下面各自标了「实测 ESCAPED」：
+ * 累计 84 个变异全部被捕获（2026-10-09 轮 49 个 + 2026-10-10 轮 35 个）。
+ * 已修的恒真/过窄判据在下面各自标了「实测 ESCAPED」：
  * ①`ref_count > 0` 断成子串匹配 → 取反的写法照样含那串字符；
  * ②`Delivery` 类型断「含 inline | attachment」→ 加第三态照样含；
  * ③切换后重取只断「含 reload」→ 挪进 catch（成功路径不重取）照样绿；
- * ④网址校验文案扫「剥掉注释后的代码」→ `http://` 被当注释起点、文案后半句被吃掉。
+ * ④网址校验文案扫「剥掉注释后的代码」→ `http://` 被当注释起点、文案后半句被吃掉；
+ * ⑤（2026-10-10）非法 id 分支只断「`if (!res.ok)` 在 reload 之前」→ 把 return
+ *   去掉（非法 id 也照样发请求、后端回 422）照样绿，已改成断**分支体里有 return**；
+ * ⑥（2026-10-10）操作列宽度断 `width="1[0-4][0-9]"`（规格 §4 原文）→ `width="100"`
+ *   也满足，而 100 装不下 编辑+滑块+删除，已改成钉确切值 130。
  *
  * ⚠️ 安全：这条断言（`raw-content` 必须不设）值得单独记住 —— el-tooltip 的
  *   content 在 `raw-content` 打开时是 `innerHTML`。这里的 content 是**用户自己
@@ -145,13 +153,13 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
     }
   })
   eq(columns.map((c) => c.label),
-     ['预览', '名称', '资源 ID', '类型', '文件格式', '大小', '尺寸', '引用', '展示', '操作'],
-     '★十列的 label 与顺序完全不变（只把 MIME 换成文件格式）')
+     ['预览', '名称', '资源 ID', '类型', '文件格式', '大小', '尺寸', '引用', '操作'],
+     '★九列的 label 与顺序不变（2026-10-10 删掉了「展示」列，其余一列没动）')
   eq(columns.map((c) => c.width || (c.minWidth ? `min ${c.minWidth}` : '')),
-     ['72', 'min 160', '136', '110', '120', '96', '96', '76', '86', '200'],
-     '★十列的宽度逐一不变（只有「文件格式」从 150 收到 120）')
+     ['72', 'min 160', '136', '110', '120', '96', '96', '76', '130'],
+     '★九列的宽度逐一不变（「操作」200 → 130，其余八列一个都没动）')
   eq(columns.filter((c) => c.fixed === 'right').map((c) => c.label), ['操作'],
-     '只有「操作」列是固定右侧（其余九列都没被加上 fixed）')
+     '只有「操作」列是固定右侧（其余八列都没被加上 fixed）')
   // 「名称」必须还是 min-width：它要吃掉改动让出来的余量
   yes(/label="名称"[^>]*min-width="160"/.test(tpl), '「名称」仍是 min-width=160（继续吃余量）')
 }
@@ -335,7 +343,10 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
   const opsCol = columnOf('操作')
   yes(/v-if="canEdit"/.test(opsCol), '★操作列仍受 canEdit gate（编辑弹窗在操作列里，自然受管）')
   yes(/fixed="right"/.test(opsCol), '★操作列仍 fixed="right"')
-  yes(/width="200"/.test(opsCol), '★操作列宽度仍是 200')
+  // 宽度 2026-10-10 由 200 收到 130：档位列删掉后这一列只剩 编辑 + 滑块 + 删除。
+  // ⚠️ 断的是**开标签上的 width="130"**，不是「宽度变小了」——
+  //   只断 `<140` 的话，写成 `width="100"`（控件挤不下、编辑/删除换行）也绿。
+  yes(/label="操作"[^>]*width="130"/.test(view), '★操作列宽度是 130')
   // 三个操作控件：编辑（按钮）+ 展示滑块 + 删除（按钮）
   const opButtons = (opsCol.match(/<el-button\b/g) ?? []).length
   const opSwitches = (opsCol.match(/<el-switch\b/g) ?? []).length
@@ -433,6 +444,180 @@ console.log('\n== 4) 展示方式改两态滑块（需求④） ==')
   yes(view.includes('<AssetRefCell'), '（前提）资源库页用的是这个共用组件')
   const picker = readFileSync(new URL('../src/components/workbench/AssetPicker.vue', import.meta.url), 'utf8')
   yes(picker.includes('<AssetRefCell'), '（前提）「选择资源」弹窗用的也是同一个组件')
+}
+
+/* ===========================================================================
+ * 6) 2026-10-10 改版：页头排版 / 筛选「点了才查」/ 配额层级 / 删「展示」列
+ * ========================================================================= */
+console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作列（2026-10-10） ==')
+{
+  /**
+   * 剥掉**全部**注释（HTML 注释 + 块注释）后的全文。
+   *
+   * ⚠️ 为什么不能只用 stripTpl：本轮在页头、筛选行、档位列三处都写了
+   *   「为什么这么改」的长注释，里面**必然**出现被删掉的东西的字面名
+   *   （`.al-title` / 「刷新」/ 「展示」列 / @change="applyFilters()"）。
+   *   只剥模板注释的话，下列所有否定式守卫都会把**解释**当成**残留**而恒假。
+   */
+  const naked = stripTpl(view).replace(/\/\*[\s\S]*?\*\//g, '')
+
+  // ── 6.1 页头：改用全局三件套，标题与副标题上下堆叠 ───────────────────────
+  yes(/<header class="page-header">/.test(tpl), '★页头用全局 class="page-header"')
+  yes(/<h1 class="page-title">资源库<\/h1>/.test(tpl), '★标题是 <h1 class="page-title">')
+  yes(/<p class="page-subtitle">上传一次，响应模板多处引用<\/p>/.test(tpl),
+     '★副标题是 <p class="page-subtitle">')
+  // ⚠️ 断「同 div 里 h1 在前、p 在后」而不是断「出现了这两个类」——
+  //   旧版那种「同一行 baseline 并排」照样含这两个类，只是父容器不同；
+  //   而并排正是这轮要根治的排版不一致（全项目三套标题规格的来源之一）。
+  yes(/<div>\s*<h1 class="page-title">[\s\S]*?<\/h1>\s*<p class="page-subtitle">[\s\S]*?<\/p>\s*<\/div>/.test(tpl),
+     '★标题与副标题上下堆叠（同一 div 里先后两个，不是同一行并排）')
+  // ⚠️ 四个旧类必须**模板与样式都没有**：只查 class="..." 的话，
+  //   把 .al-title 从模板删了却把样式留在 scoped 里（死样式）也绿。
+  for (const gone of ['al-head', 'al-title-row', 'al-title', 'al-hint']) {
+    yes(!new RegExp(`class="[^"]*\\b${gone}\\b`).test(naked) &&
+       !new RegExp(`\\.${gone}\\s*[,{]`).test(naked),
+       `★旧类 ${gone} 已彻底消失（模板用法与样式定义都没有）`)
+  }
+  // .al-actions 是唯一保留的本地类（上传 / 添加外部链接那一组）
+  yes(/class="al-actions"/.test(tpl), '.al-actions 保留（上传/添加按钮那一组）')
+  yes(/class="al-actions[^"]*"[\s\S]*?上传文件[\s\S]*?添加外部链接/.test(tpl),
+     '（防误伤）上传文件 / 添加外部链接都还在页头里')
+
+  // ── 6.2 「刷新」按钮下线 ────────────────────────────────────────────────
+  // 缺陷：页头三个按钮里「刷新」的动作与筛选行新增的「查询」「重置」完全重合，
+  //   摆在那儿只会让人分不清「刷新」和「查询」到底差在哪（其实不差）。
+  yes(!/>\s*刷新\s*</.test(tpl), '★「刷新」按钮已消失')
+  yes(!/<refresh\s*\/>/.test(tpl), '★refresh 图标也不再出现（重置按钮用的是 refresh-left）')
+  // ⚠️ reload 本身不许被顺手删掉：分页器、上传后、删除后、切换档位后都还在调它，
+  //   「刷新按钮没了」不等于「列表不再刷新」。
+  yes(/function reload\(/.test(code) && /@current-change="reload"/.test(tpl) &&
+     /void reload\(1\)/.test(code),
+     '（防误伤）reload 仍在被分页器/查询/重置调用，不是跟着按钮一起删了')
+
+  // ── 6.3 「查询」「重置」两个按钮 ─────────────────────────────────────────
+  // ⚠️ 用「整枚元素」而不是全文匹配：`.includes('<span>查询</span>')` 只能证明
+  //   界面上有那两个字，证明不了**这枚按钮**绑了 applyFilters。
+  const buttons = [...tpl.matchAll(/<el-button\b[^>]*>[\s\S]*?<\/el-button>/g)].map((m) => m[0])
+  const btnWithText = (text: string): string =>
+    buttons.find((b) => b.includes(`<span>${text}</span>`)) ?? ''
+
+  const queryBtn = btnWithText('查询')
+  yes(queryBtn !== '', '（前提）能定位到「查询」按钮')
+  yes(/type="primary"/.test(queryBtn), '「查询」是主按钮（筛选区只有一个主动作）')
+  yes(/@click="applyFilters\(\)"/.test(queryBtn),
+     '★「查询」调 applyFilters（剥掉这条绑定它就是个死装饰，点了没反应）')
+  yes(/size="small"/.test(queryBtn), '「查询」是 size="small"（与页头按钮一致）')
+  yes(/:loading="loading"/.test(queryBtn), '「查询」带 loading（连点不会并发打请求）')
+
+  const resetBtn = btnWithText('重置')
+  yes(resetBtn !== '', '（前提）能定位到「重置」按钮')
+  yes(/@click="onResetFilters"/.test(resetBtn), '★「重置」调 onResetFilters')
+  yes(!/type="primary"/.test(resetBtn), '「重置」不是主按钮（两个主按钮会互相抢焦点）')
+  yes(/<refresh-left\s*\/>/.test(resetBtn), '「重置」用 refresh-left 图标')
+
+  // ── 6.4 触发规则表（2026-10-10 用户确认「点了才查」）─────────────────────
+  const formTpl = /<el-form\s[^>]*class="[^"]*page-filters[^"]*"[\s\S]*?<\/el-form>/.exec(tpl)?.[0] ?? ''
+  yes(formTpl !== '', '（前提）能定位到筛选 form（el-form + page-filters）')
+  yes(/:inline="true"/.test(formTpl), '筛选区是 el-form :inline（与调用日志同构）')
+  // ⚠️ 取「开标签」再判 @change：只断全文没有 `@change` 的话，
+  //   断的是整个筛选区，某个无关的 @change（比如将来加的别的控件）也能糊弄过去；
+  //   反过来只看开标签又漏掉 `:change` 之类改写。这里两者都断。
+  const kindSelTag = /<el-select\b[^>]*>/.exec(formTpl)?.[0] ?? ''
+  yes(/v-model="kindFilter"/.test(kindSelTag), '（前提）类型下拉仍绑 kindFilter')
+  yes(!/@change/.test(kindSelTag),
+     '★类型下拉不再自动查（改下拉与改字行为必须一致，否则用户猜不出列表对应哪组条件）')
+  // clear 原来也查 —— 现在条件已空，等点查询
+  yes(!/@clear=/.test(formTpl), '★✕ clear 不再触发查询（三个条件都没绑 clear）')
+  // Enter 快捷键：用户明确要保留。断**恰好两处**（名称框 / ID 框）：
+  //   只断「至少一处」的话，把 ID 框那个删掉也绿。
+  eq((formTpl.match(/@keyup\.enter="applyFilters\(\)"/g) ?? []).length, 2,
+     '★名称框与 ID 框各留一个 Enter 快捷键（不多不少）')
+  yes(!/@change="applyFilters/.test(formTpl) && !/@clear="applyFilters/.test(formTpl),
+     '（对照）筛选行里没有第二个自动触发入口（多一个就等于规则表失守）')
+  // 按钮组是普通栅格项：不许 `grid-column: 1 / -1` 独占整行 ——
+  // LogListView 为此踩过坑（600~1600px 之间按钮与条件同行、中间留大片空白）。
+  yes(!/grid-column/.test(style), '按钮组没被写成独占整行（grid-column）')
+
+  // ── 6.5 onResetFilters 的形状 ──────────────────────────────────────────
+  const reset = fnBody('onResetFilters')
+  yes(reset !== '', '（前提）能定位 onResetFilters')
+  yes(/keyword\.value = ''/.test(reset), '★重置清空 keyword')
+  yes(/kindFilter\.value = ''/.test(reset), '★重置清空 kindFilter')
+  yes(/assetIdRaw\.value = ''/.test(reset), '★重置清空 assetIdRaw')
+  yes(/idError\.value = ''/.test(reset), '★重置清掉 idError（校验态也要复位）')
+  // ⚠️ 这一条规格 §3.3 的清单里漏了，而漏了就是一个真实的缺陷：
+  //   reload() 读的是 assetIdFilter（校验通过后那个 number），不是输入框的字符串。
+  //   只清 assetIdRaw 的话，「重置」之后三个框看着都空了，列表却仍按旧 id 过滤 ——
+  //   用户没地方找错，也没法把那个 id 再敲回去解除。
+  yes(/assetIdFilter\.value = null/.test(reset), '★重置也清 assetIdFilter（reload 读的是它，不是输入框）')
+  yes(/reload\(1\)/.test(reset), '★重置后回第 1 页重取')
+  yes(reset.indexOf('reload(1)') > reset.indexOf('assetIdFilter.value = null'),
+     '★先清条件再重取（顺序反了就是拿旧条件查一遍再清，等于没重置）')
+
+  // ── 6.6 ID 校验时机：从「输入时」挪到「点查询时」 ─────────────────────────
+  const apply = fnBody('applyFilters')
+  yes(apply !== '', '（前提）能定位 applyFilters')
+  yes(/parseAssetIdFilter\(assetIdRaw\.value\)/.test(apply), 'applyFilters 入口做 ID 校验')
+  // ⚠️ 断**分支里有 return**，不是只断「if (!res.ok) 出现在 reload 之前」——
+  //   变异测试实测：`if (!res.ok) idError.value = res.message`（去掉 return，
+  //   于是非法 id 也照样发请求、后端回 422）那条 ESCAPED，已改成断分支体。
+  const guard = /if \(!res\.ok\) \{([\s\S]*?)\n\s*\}/.exec(apply)?.[1] ?? ''
+  yes(guard !== '', '（前提）能定位非法 id 的那个分支')
+  yes(/\breturn\b/.test(guard), '★非法 id 的分支里就地 return（不发请求，等后端回 422）')
+  yes(/idError\.value = res\.message/.test(guard), '非法时照旧显示 idError')
+  yes(!/assetIdFilter\.value = res\.value/.test(guard),
+     '（对照）非法时不写 assetIdFilter（否则上一次的 id 会顶着新条件继续筛）')
+  const badAt = apply.indexOf('if (!res.ok)')
+  const reloadAt = apply.search(/reload\(/)
+  yes(badAt > -1 && reloadAt > badAt, '★校验整段在 reload 之前')
+  // 校验通过的那一侧必须真的把值落进 assetIdFilter —— 否则 ID 框填了也不筛
+  yes(/assetIdFilter\.value = res\.value/.test(apply), '★校验通过时写进 assetIdFilter（ID 框真会筛）')
+  // 断「全篇只有一处」：把校验挪回输入事件（watch / @input）会多出一处调用，
+  // 于是「填到一半就红着提示不是数字」的旧缺陷复发。
+  eq((code.match(/parseAssetIdFilter\(/g) ?? []).length, 1,
+     '★ID 校验只在 applyFilters 一处（没被挪回输入时——填一半不该红）')
+
+  // ── 6.7 配额行：降为次级信息，口径搬进 tooltip ─────────────────────────
+  const quotaP = /<p v-else class="al-quota-hint">[\s\S]*?<\/p>/.exec(tpl)?.[0] ?? ''
+  yes(quotaP !== '', '（前提）能定位常态配额行')
+  yes(/{{ quotaText }}/.test(quotaP), '配额行仍显示「已用 / 上限」')
+  yes(/<el-tooltip[^>]*content="[^"]*按原始字节[^"]*"/.test(quotaP),
+     '★×1.33 的口径说明搬进 el-tooltip（不再常驻占一行宽度）')
+  yes(/content="[^"]*×1\.33/.test(quotaP), '★tooltip 里仍写着 ×1.33（信息不许丢）')
+  yes(/<info-filled\s*\/>/.test(quotaP), '用 info 图标做悬浮触发区')
+  yes(!/<span class="al-quota-note">（/.test(tpl),
+     '★口径说明不再以正文形式常驻（那等于没搬，仍在抢注意力）')
+  const quotaRule = /\.al-quota-hint\s*\{([^}]*)\}/.exec(style)?.[1] ?? ''
+  yes(quotaRule !== '', '（前提）定位得到 .al-quota-hint 的样式')
+  yes(/font-size:\s*12px/.test(quotaRule), '配额行 12px（次级信息，不与页头标题同档）')
+  yes(/--mp-color-text-secondary/.test(quotaRule), '★配额行用 text-secondary')
+  // 防误伤：超限是要人处理的事，仍走红色告警
+  yes(/<el-alert\s+v-if="overQuota"[\s\S]{0,200}?type="error"/.test(tpl),
+     '★超限仍是 el-alert error（没被顺手降级成普通文字）')
+
+  // ── 6.8 表格：删掉「展示」列，操作列收窄 ───────────────────────────────
+  yes(!/label="展示"/.test(tpl),
+     '★「展示」列已删除（同一信息显示两遍的根因就是它与操作列的滑块）')
+  // ⚠️ 规格 §4 的判据写的是 `width="1[0-4][0-9]"`（≤140）—— 那条太松：
+  //   `width="100"` 也满足，而 100 装不下 编辑(32)+滑块(40)+删除(32)+间距，
+  //   控件会挤到换行。这里钉**确切值** 130，与 spec §3.5 的宽度依据一致。
+  yes(/label="操作"[^>]*width="130"/.test(view), '★操作列宽度恰好 130')
+  // 删列时最容易连带删掉的是滑块 —— 所以这里重新钉一遍它的六个要件
+  yes(/active-value="inline"/.test(columnOf('操作')) &&
+     /inactive-value="attachment"/.test(columnOf('操作')) &&
+     /inline-prompt/.test(columnOf('操作')) &&
+     /active-text="预览"/.test(columnOf('操作')) &&
+     /inactive-text="下载"/.test(columnOf('操作')) &&
+     /@change="onDeliveryChange\(row, \$event/.test(columnOf('操作')),
+     '★滑块一字未动（两态值 / inline-prompt / 两态文案 / @change 全在）')
+  // 反面对照：档位不许退回成只读 tag —— 那样就是「同一信息显示两遍」的复发
+  yes(!/<el-tag/.test(columnOf('操作')), '操作列里没有只读 tag（档位不再显示两遍）')
+  // 防误伤（规格 §3.6 列的四条，一并钉住）
+  yes(/label="资源 ID" width="136"/.test(tpl), '（防误伤）「资源 ID」列宽仍是 136')
+  yes(/row-key="id"/.test(tpl), '（防误伤）表格仍是 row-key="id"')
+  yes(/data-testid="al-id-error"/.test(tpl), '（防误伤）ID 错误的 E2E 选择器仍在')
+  yes(!/canEdit/.test(columnOf('资源 ID')), '（防误伤）「资源 ID」列仍不进 canEdit gate')
+  yes(/class="page-bar"|al-page-bar/.test(tpl) && /el-pagination/.test(tpl), '（防误伤）分页器仍在')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

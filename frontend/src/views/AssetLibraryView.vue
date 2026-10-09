@@ -7,20 +7,37 @@
   - **预览必须走 `fetchAssetBlob()`**，不能用 `rawUrl()` 直接喂 `<img>` ——
     预览端点要成员权限，而 `<img>` 发不了 Authorization 头（Bearer-only 鉴权）。
     详见 `@/api/assets` 的模块头注释。
-  - **配额条按原始字节展示**，并明写「实际入库约 ×1.33」：库里存的是 base64，
-    体积比原始字节大 1.33 倍，不说清楚用户会以为配额算错了。
+  - **配额条按原始字节展示**，并把「实际入库约 ×1.33」这条口径放在 info 图标的
+    悬浮提示里（2026-10-10 从常驻正文搬进去）：库里存的是 base64，体积比原始字节
+    大 1.33 倍，不说清楚用户会以为配额算错了；只是它只值得在有人细究时出现，
+    不该常驻占一行宽度、还跟页头标题抢同一档视觉权重。
   - **超限只提示不删**：管理员把配额调小后，已有资源照常可用，只是新上传被拦。
   - 「引用」列显示**引用它的响应模板数**（不是引用次数：同一份模板里写多次
     `asset:12` 只计 1）。字段由后端 `AssetListItem.ref_count` 每次聚合查询返回，
     `api/assets.ts` 有对应类型；无引用给 0。删除保护也靠同一列的语义 ——
     引用数 0 不等于一定删得掉（绕过 ORM 的写库会让派生列失准，见手册 §7.13）。
+  - **筛选「点了才查」**（2026-10-10 用户确认）：只有「查询」按钮与名称框 / ID 框的
+    Enter 会查；改字、改类型下拉、点 ✕ clear 都不查。原因是不一致的行为
+    （改字不查、改下拉查）会让用户搞不清当前列表对应哪组条件。
+  - **档位（预览 / 下载）只由操作列那个滑块呈现**（2026-10-10 删掉了并列的只读
+    「展示」列：同一信息显示两遍）。DB 里仍是 inline / attachment，别动值。
 -->
 <template>
   <div class="al-page">
-    <header class="al-head">
-      <div class="al-title-row">
-        <span class="al-title">资源库</span>
-        <span class="al-hint">上传一次，响应模板多处引用</span>
+    <!--
+      页头（2026-10-10 改版）：改用全局 `.page-header` / `.page-title` /
+      `.page-subtitle`（`styles/theme.css`），**本页不再自带那三段的副本**。
+
+      原来这里是自己一套 16px/700 的 `.al-title` + `.al-hint`，标题与副标题
+      同一行 baseline 并排 —— 与项目列表 / 审计日志那套 22px/600 上下堆叠
+      对不上，是「标题规格三套并存」的来源之一。现在全项目一套。
+      上传 / 添加外部链接的位置、样式、canEdit 门禁**一字未动**；
+      原先的「刷新」按钮已删：它的作用被筛选行的「查询」「重置」完全覆盖。
+    -->
+    <header class="page-header">
+      <div>
+        <h1 class="page-title">资源库</h1>
+        <p class="page-subtitle">上传一次，响应模板多处引用</p>
       </div>
       <div class="al-actions">
         <el-upload
@@ -37,9 +54,6 @@
         <el-button v-if="canEdit" size="small" @click="openUrlDialog">
           <el-icon><Link /></el-icon><span>添加外部链接</span>
         </el-button>
-        <el-button size="small" :loading="loading" @click="reload()">
-          <el-icon><refresh /></el-icon><span>刷新</span>
-        </el-button>
       </div>
     </header>
 
@@ -55,34 +69,65 @@
     />
     <p v-else class="al-quota-hint">
       {{ quotaText }}
-      <span class="al-quota-note">（按原始字节计，实际入库约 ×1.33）</span>
+      <!--
+        ×1.33 的口径说明（2026-10-10）从常驻正文搬进 tooltip：
+        它只是细究时才需要的解释，常驻占一行宽度、还把这一行拉到和页头标题
+        同一档的视觉权重，抢注意力。悬浮在一个 info 图标上，信息一点没少。
+      -->
+      <el-tooltip content="按原始字节计；库里存的是 base64，实际入库约 ×1.33">
+        <span class="al-quota-note"><el-icon><info-filled /></el-icon></span>
+      </el-tooltip>
     </p>
 
-    <!-- 三个筛选条件一行：名称 / 类型 / 资源ID。窄屏（<900px）换行，
-         而不是把 ID 框挤出可视区。 -->
-    <div class="al-filters">
-      <el-input
-        v-model="keyword"
-        placeholder="搜索资源名"
-        clearable
-        class="al-search"
-        @keyup.enter="applyFilters()"
-        @clear="applyFilters()"
-      >
-        <template #prefix><el-icon><search /></el-icon></template>
-      </el-input>
-      <el-select v-model="kindFilter" class="al-kind" @change="applyFilters()">
-        <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-      </el-select>
-      <el-input
-        v-model="assetIdRaw"
-        placeholder="资源 ID"
-        clearable
-        class="al-id"
-        @keyup.enter="applyFilters()"
-        @clear="applyFilters()"
-      />
-    </div>
+    <!--
+      筛选行（2026-10-10 改版，照 LogListView 的写法）：`el-form :inline` +
+      `.page-filters` 栅格 + 「查询」「重置」两按钮。
+
+      **触发规则（2026-10-10 用户确认「点了才查」）**：
+        · Enter        → 查（保留为快捷键，但不是唯一入口）
+        · 改字 / 改下拉 → **不查**（原来改下拉会查，改字不会 ——
+          这套不一致的行为会让用户搞不清当前列表对应哪组条件）
+        · 点 ✕ clear   → 不查（条件已空，等点查询）
+        · 点「查询」    → 查；点「重置」→ 清空三条件 + 回第 1 页 + 查
+      ⚠️ 类型下拉**不再**绑 @change="applyFilters()"。
+    -->
+    <el-form :inline="true" class="page-filters al-filters" @submit.prevent>
+      <el-form-item>
+        <el-input
+          v-model="keyword"
+          placeholder="搜索资源名"
+          clearable
+          class="page-filter-input"
+          @keyup.enter="applyFilters()"
+        />
+      </el-form-item>
+      <el-form-item>
+        <el-select v-model="kindFilter" class="page-filter-input">
+          <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+        </el-select>
+      </el-form-item>
+      <el-form-item>
+        <el-input
+          v-model="assetIdRaw"
+          placeholder="资源 ID"
+          clearable
+          class="page-filter-input"
+          @keyup.enter="applyFilters()"
+        />
+      </el-form-item>
+      <!-- 按钮组只是**普通栅格项**，与三个条件同排；不 `grid-column: 1 / -1`
+           独占整行 —— LogListView 为此踩过坑（600~1600px 区间按钮与条件同行、
+           中间留 700~800px 空白），记在 LogListView 的 .filter-actions 注释里。
+           本页 3 条件 + 2 按钮，1280px 容器下 minmax(200px,1fr) 恰好 4 列一行。 -->
+      <el-form-item class="filter-actions">
+        <el-button type="primary" size="small" :loading="loading" @click="applyFilters()">
+          <el-icon><search /></el-icon><span>查询</span>
+        </el-button>
+        <el-button size="small" @click="onResetFilters">
+          <el-icon><refresh-left /></el-icon><span>重置</span>
+        </el-button>
+      </el-form-item>
+    </el-form>
     <p v-if="idError" class="al-err" data-testid="al-id-error">{{ idError }}</p>
 
     <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
@@ -195,23 +240,27 @@
       <el-table-column label="引用" width="76" align="right">
         <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
-      <!-- 「展示」档位改名（2026-10-09 用户提议并确认）：内联 → 预览、下载 → 下载。
-           ⚠️ 只改**展示词**，DB 里的值仍是 inline / attachment：
-           `mock.py:1129` 按 `asset_row.delivery == "attachment"` 决定要不要下发
-           `Content-Disposition: attachment`（浏览器直接弹下载框），
-           改值等于改行为、要配迁移，没有理由动。
+      <!--
+        档位列（2026-10-10 删）：原先有一列 `label="展示"` 的**只读 tag**，
+        而操作列里那个滑块显示的是**同一件事**（`inline-prompt` + active-text
+        「预览」/ inactive-text「下载」），而且能改。同一信息在一张表里出现两遍，
+        「预览与展示合二为一」这条反馈的根因就在这儿。
 
-           为什么改：「内联」这个词把「数据放哪儿」说成了「内容类型」，
-           于是「图片也算资源吧」这种误解必然发生。而这一档真实的含义是
+        删掉的是**列**，不是信息：档位仍由操作列的滑块独占呈现，且那是可改控件，
+        用户可发现性比只读 tag 更高。
+
+        ⚠️ 两处**没变**的语义，别顺手改回去：
+        ① **只改展示词，DB 里的值仍是 inline / attachment**（`mock.py:1129` 按
+           `asset_row.delivery == "attachment"` 决定要不要下发
+           `Content-Disposition: attachment`，浏览器直接弹下载框）；
+           改值等于改行为、要配迁移，没有理由动。
+        ② 「内联 → 预览、下载 → 下载」这个改名（2026-10-09 用户确认）**继续成立**，
+           只是现在只体现在滑块的 `active-text` / `inactive-text` 上。
+           改它的理由：「内联」把「数据放哪儿」说成了「内容类型」，于是
+           「图片也算资源吧」这种误解必然发生；这一档真实的含义是
            **响应怎么交付** —— 预览 = 直接把这张图显示出来；
-           下载 = 带下载头、浏览器自己弹框（不需要用户先点一下）。 -->
-      <el-table-column label="展示" width="86">
-        <template #default="{ row }">
-          <el-tag size="small" :type="row.delivery === 'inline' ? 'primary' : 'info'">
-            {{ row.delivery === 'inline' ? '预览' : '下载' }}
-          </el-tag>
-        </template>
-      </el-table-column>
+           下载 = 带下载头、浏览器自己弹框（不需要用户先点一下）。
+      -->
       <!--
         操作列：编辑（改名 + 改网址）/ 展示档位滑块 / 删除。
 
@@ -223,10 +272,11 @@
         **否定式**表述 —— 「改为下载」得在脑子里取一次反才知道当前是预览。
         滑块把当前档位直接画出来，开/关两态一目了然。
 
-        宽度仍是 200：控件从 3 个按钮换成「按钮 + 滑块（40px）+ 按钮」，
-        总宽比原来小（原来最长的一档是「改为下载」四个汉字 + 按钮内边距）。
+        宽度 200 → 130（2026-10-10）：档位列删掉后这一列只剩
+        编辑(≈32) + 滑块(40) + 删除(32) + gap(8×2) + 内边距(16) ≈ 130。
+        滑块本身一个字都没动（两态值 / inline-prompt / 两态文案 / @change 全在）。
       -->
-      <el-table-column label="操作" width="200" fixed="right" align="center">
+      <el-table-column label="操作" width="130" fixed="right" align="center">
         <template #default="{ row }">
           <div v-if="canEdit" class="al-ops">
             <el-button link size="small" type="primary" @click="openEdit(row)">编辑</el-button>
@@ -341,7 +391,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Document, Link, Refresh, Search, Upload } from '@element-plus/icons-vue'
+import { Document, InfoFilled, Link, RefreshLeft, Search, Upload } from '@element-plus/icons-vue'
 import {
   MAX_PAGE,
   PAGE_SIZE,
@@ -401,7 +451,12 @@ const assetIdFilter = ref<number | null>(null)
 const idError = ref('')
 
 /**
- * 应用筛选并回到第一页。ID 非法时**就地提示且不发请求** ——
+ * 应用筛选并回到第一页。**唯一的查询入口**（2026-10-10：「点了才查」）：
+ * 「查询」按钮、名称框 / ID 框的 Enter 都落到这里；改字、改下拉、点 ✕ 都不查。
+ *
+ * ⚠️ ID 校验因此从「输入时」挪到了**这个函数入口**（2026-10-10）：
+ * 填到一半（先输 `1` 再改成 `12`）不该红着提示「不是数字」——那是在用户还没
+ * 打算查的时候替他下结论。非法时不发请求、照旧显示 `idError`：
  * 前端这道拦体验，后端 `asset_id: int = Query(None, ge=1)` 拦契约，互不依赖。
  */
 function applyFilters() {
@@ -412,6 +467,22 @@ function applyFilters() {
   }
   idError.value = ''
   assetIdFilter.value = res.value
+  void reload(1)
+}
+
+/**
+ * 「重置」：清空三个条件 + 回第 1 页 + 查（照 LogListView 的 `onReset`）。
+ *
+ * ⚠️ `assetIdFilter` 也必须一起清，规格 §3.3 的清单里漏了它：
+ *   `reload()` 读的是 `assetIdFilter` 而不是 `assetIdRaw`，只清输入框的话，
+ *   「重置」之后三个框看着都是空的、列表却仍按旧 id 过滤 —— 用户没地方查错。
+ */
+function onResetFilters() {
+  keyword.value = ''
+  kindFilter.value = ''
+  assetIdRaw.value = ''
+  idError.value = ''
+  assetIdFilter.value = null
   void reload(1)
 }
 
@@ -819,28 +890,13 @@ watch(projectId, () => {
   min-height: 0;
 }
 
-.al-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-.al-title-row {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-}
-.al-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--mp-color-text-primary);
-}
-.al-hint {
-  font-size: 12px;
-  color: var(--mp-color-text-placeholder);
-}
+<!--
+  页头的 `.page-header` / `.page-title` / `.page-subtitle` 已抽到
+  `styles/theme.css`（2026-10-10）—— 本文件原先那份 `.al-head` /
+  `.al-title-row` / `.al-title` / `.al-hint` 副本**已删**，别再写回来：
+  那正是「全项目三套标题规格并存」的成因。
+  只留 `.al-actions`（上传 / 添加外部链接那一组）。
+-->
 .al-actions {
   display: flex;
   align-items: center;
@@ -851,7 +907,7 @@ watch(projectId, () => {
   display: inline-flex;
 }
 
-/* 配额：常态一行小字，超限换成 el-alert */
+/* 配额：常态一行**次级**小字，超限换成 el-alert（那是真要人处理的事，别降级） */
 .al-quota {
   margin-bottom: 12px;
 }
@@ -860,26 +916,31 @@ watch(projectId, () => {
   font-size: 12px;
   color: var(--mp-color-text-secondary);
 }
-/* ×1.33 是 base64 入库的膨胀系数，必须跟着配额一起出现，否则用户以为算错了 */
+/* ×1.33 的口径说明（2026-10-10）：从常驻正文搬进 tooltip 的 info 图标。
+   信息一点没少（正文 → 悬浮），但不再常驻占一行宽度、也不再抢注意力。 */
 .al-quota-note {
+  margin-left: 2px;
+  cursor: help;
   color: var(--mp-color-text-placeholder);
+  vertical-align: -1px;
 }
 
-/* 筛选栏：名称输入吃余量（但不超过 320px，免得一行全是框没有留白），
-   类型与 ID 定宽。窄屏（<900px）换行，不把 ID 框挤出可视区。 */
+/* 筛选行的栅格与控件几何（.page-filters / .page-filter-input）在全局
+   theme.css —— 与项目列表 / 调用日志同源，各页不再各抄一份。
+   这里只留本页特有的：按钮组参与栅格流时不允许被内容撑宽。
+   ⚠️ **不要**在这里写 `.page-filters { … }`：那五个类是全局唯一定义，
+   本地再写一份就是「第三份副本」，`page-style.test.mts` 的负向守卫会红。
+   所以下外边距挂在页面私有的 .al-filters 上（原来它也带 margin-bottom: 12px，
+   改用全局栅格后这层间距没了，表格会贴上来）。 */
 .al-filters {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
   margin-bottom: 12px;
 }
-.al-search { flex: 1 1 200px; max-width: 320px; min-width: 0; }
-.al-kind { flex: 0 0 118px; }
-.al-id { flex: 0 0 130px; }
+.filter-actions {
+  min-width: 0;
+}
 /* 错误提示独立成行，不挤动表格 —— 表格跳动会让「哪行被筛掉了」更难判断 */
 .al-err {
-  margin: 0 0 12px;
+  margin: 12px 0 12px;
   font-size: 12px;
   color: var(--mp-color-danger, #f56c6c);
 }

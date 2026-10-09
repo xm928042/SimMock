@@ -301,25 +301,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.page-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  margin-bottom: 20px;
-}
-.page-title {
-  margin: 0 0 4px;
-  font-size: 22px;
-  font-weight: 600;
-  color: var(--mp-color-text-primary);
-  line-height: 1.2;
-}
-.page-subtitle {
-  margin: 0;
-  font-size: 13px;
-  color: var(--mp-color-text-secondary);
-}
-
 .surface {
   background: var(--mp-color-bg-card);
   border: 1px solid var(--mp-color-border);

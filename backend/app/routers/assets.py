@@ -70,6 +70,7 @@ from app.services.asset_store import (
     url_unparseable,
 )
 from app.services.system_settings import get_int_setting
+from app.utils.like import LIKE_ESCAPE, like_pattern
 from app.utils.pagination import MAX_PAGE, page_offset
 
 router = APIRouter()
@@ -130,10 +131,9 @@ _PAGE_SIZE = 20
 # 本模块只保留「每页 20 条」这个本端点自己的口径；页码上界与夹逼逻辑不要
 # 在这里重写一遍 —— 全仓 7 个分页端点各自写一份就是 7 个能各自漂移的副本。
 # 前端 `api/assets.ts` 的 MAX_PAGE 必须与 `pagination.MAX_PAGE` 一致。
-# LIKE 的转义符：keyword 直接进 LIKE 时 % 与 _ 是通配符，
-# 搜 "%" 会把整个项目列出来（且用户以为搜的是字面量）。
-# 少写这一个 escape 就是「搜索结果凭空多出一堆不相干资源」。
-_LIKE_ESCAPE = "\\"
+# LIKE 的转义（`_LIKE_ESCAPE` / `_like_pattern`）已下沉到 `app/utils/like.py`：
+# 全局变量的变量名筛选也走同一份，两处各写一个转义表必然分叉 ——
+# 只改一处的后果是另一个搜索框里敲 `%` 会列出全部行，且不报错。
 
 
 def _size_reject_message(filename: str, size: int | None, max_mb: int) -> str | None:
@@ -287,13 +287,6 @@ def _truncate_label(raw: str | None, limit: int = _LABEL_CHARS) -> str:
     return s if len(s) <= limit else s[:limit] + "…"
 
 
-def _like_pattern(keyword: str) -> str:
-    kw = (keyword or "").strip()
-    for ch in (_LIKE_ESCAPE, "%", "_"):
-        kw = kw.replace(ch, _LIKE_ESCAPE + ch)
-    return f"%{kw}%"
-
-
 def asset_name_from(filename: str | None, explicit: str | None = None) -> str:
     """决定上传资源的缺省名：显式指定优先，否则用**归一化后**的文件名 stem。
 
@@ -385,7 +378,7 @@ async def list_assets(
     """
     where = [Asset.project_id == project.id]
     if keyword and keyword.strip():
-        where.append(Asset.name.like(_like_pattern(keyword), escape=_LIKE_ESCAPE))
+        where.append(Asset.name.like(like_pattern(keyword), escape=LIKE_ESCAPE))
     if kind is not None:
         where.append(Asset.kind == kind)
     if asset_id is not None:

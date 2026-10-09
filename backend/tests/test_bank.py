@@ -1556,13 +1556,13 @@ async def test_bank_variable_read_exposes_source_and_updated_at(session):
                 headers=H,
             )
             assert rl.status_code == 200, rl.text
-            got = {v["name"]: v for v in rl.json()}
+            got = {v["name"]: v for v in rl.json()["items"]}
             assert got["tk"]["source"] == "查用户", rl.text
             assert got["tk"]["updated_at"], "更新时间不得为空"
         # 掩码只改写 value，不碰来源字段
         rm = await c.get(
             f"/api/v1/projects/{p.id}/bank-variables?masked=true", headers=H)
-        gotm = {v["name"]: v for v in rm.json()}
+        gotm = {v["name"]: v for v in rm.json()["items"]}
         assert gotm["tk"]["value"] == "sec***", rm.text
         assert gotm["tk"]["source"] == "查用户", rm.text
 
@@ -2102,3 +2102,350 @@ async def test_run_response_placeholder_bound_or_400(session, tmp_path):
     assert "执行失败" not in r_only_req.text, r_only_req.text
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["result"]["row_count"] == 1, r_ok.text
+
+
+# ---------------------------------------------------------------------------
+# 全局变量列表：服务端筛选 + 分页（2026-10-10，规格 §5.1）
+#
+# 响应形状从 `list[VariableRead]` 换成 `VariablePage{items,total}`。下面 10 条
+# 与规格 §5.1 一一对应，每条都标了「反向改动会让它变红」—— 没有判别力的断言
+# 在本仓被反复点名为「看起来在验某条不变量、实际什么都没验」。
+# ---------------------------------------------------------------------------
+
+_VAR_URL = "/api/v1/projects/{pid}/bank-variables"
+
+
+async def _seed_vars(c: AsyncClient, pid: int, names: list[str]) -> list[dict]:
+    """按 `names` 顺序建变量，返回建完后的列表（顺序即 id 升序）。"""
+    out = []
+    for n in names:
+        r = await c.post(
+            f"/api/v1/projects/{pid}/bank-variables",
+            headers=_bearer("alice"),
+            json={"name": n, "value": f"v-{n}"},
+        )
+        assert r.status_code == 201, r.text
+        out.append(r.json())
+    return out
+
+
+# 1
+
+
+@pytest.mark.asyncio
+async def test_list_variables_returns_envelope_not_bare_array(session):
+    """#1 响应是 `{items,total}` 信封，**不是**裸数组。
+
+    破坏性变更守门：改回 `list[VariableRead]` 时前端 `rows.value = data.data`
+    拿到的是对象、表格整个空掉且**不报错**（`for...of` 迭代对象得空数组）。
+    这里钉住两个键都在，且 items 仍是 VariableRead 的形状。
+    """
+    _, p = await _seed(session, "varenv")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["tk"])
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-variables",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert isinstance(body, dict), f"信封应是对象，实得 {type(body).__name__}"
+    assert set(body) == {"items", "total"}, body
+    assert isinstance(body["items"], list), body
+    assert isinstance(body["total"], int), body
+    # items 里仍是一条 VariableRead（字段没被信封层吃掉）
+    assert {"id", "name", "value", "source", "updated_at"} <= set(body["items"][0])
+
+
+# 2
+
+
+@pytest.mark.asyncio
+async def test_list_variables_default_page_size_20_and_total_is_full_count(session):
+    """#2 默认 20 条/页，且不带筛选时 `total` 是**全量**数（不是当页条数）。
+
+    判别力来自两个数不同：建 25 条 → items 必须**恰好** 20 条、total 必须是 25。
+    一个「total 写成 len(items)」的改动会让 total=20 而红。
+    ⚠ 不能用「items 长度 < 建的数量」这种弱判据：那条被
+    「page_size 默认值被改成 5」骗得过（本项目反复吃过的亏）。
+    """
+    _, p = await _seed(session, "varpage")
+    async with _client() as c:
+        await _seed_vars(c, p.id, [f"v{i:02d}" for i in range(25)])
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-variables",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 25, f"total 应是未分页的全量 25，实得 {body['total']}"
+    assert len(body["items"]) == 20, (
+        f"默认每页必须 20 条，实得 {len(body['items'])} —— "
+        "改动 page_size 默认值会让它红"
+    )
+
+
+# 3
+
+
+@pytest.mark.asyncio
+async def test_list_variables_keyword_matches_name_substring(session):
+    """#3 keyword 命中**变量名里含该子串**的条目，且只命中它们。
+
+    刻意搜中间子串（`base`）而不是全名：搜全名时「等于匹配」与「包含匹配」
+    观察到的结果完全一样，这条用例就白写了。
+    """
+    _, p = await _seed(session, "varkw")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["api_base_url", "web_base_url", "db_host"])
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-variables?keyword=base",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 2, body
+    assert {v["name"] for v in body["items"]} == {"api_base_url", "web_base_url"}
+
+
+# 4
+
+
+@pytest.mark.asyncio
+async def test_list_variables_keyword_no_match_is_empty_not_everything(session):
+    """#4 无命中 → `items=[]` **且 `total=0`**：不是 404，也不是把全量吐回来。
+
+    `total` 这半边才是判别力所在：只断言 `items == []` 的话，一个
+    「total 恒等于项目全量数」的改动照样绿 —— 而那正是前端分页器被喂
+    「共 25 条」却显示空列表的形态（规格 §3.1 说的「翻页漏项」）。
+    """
+    _, p = await _seed(session, "varnone")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["alpha", "beta"])
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-variables?keyword=zzzz",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["items"] == [], f"无命中不该返回条目：{body}"
+    assert body["total"] == 0, f"无命中时 total 必须为 0，实得 {body['total']}"
+
+
+# 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_page", ["0", "-1", "-999"])
+async def test_list_variables_page_below_one_is_422(session, bad_page):
+    """#5 `page=0` / `page=-1` → **422**，不是静默回第一页。
+
+    反向改动（`max(page-1, 0)`）会让这里全绿通过 200 —— 那正是「答非所问」：
+    用户问第 0 页，系统回第 1 页，他以为翻页坏了。
+
+    ⚠ 断言必须写 `422`：写成「不是 500」的话，一个把页码原样送进 SQL 的
+    改动也可能通过 —— 400/404 都得排除掉。
+    """
+    _, p = await _seed(session, "varp0")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["a"])
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-variables?page={bad_page}",
+                        headers=_bearer("alice"))
+    assert r.status_code == 422, (
+        f"page={bad_page} 应 422，实得 {r.status_code}；"
+        f"200 说明被静默夹成第一页，500 说明 offset 越界成了未捕获异常"
+    )
+
+
+# 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_page", ["1000001", "92233720368547760", str(2**64)])
+async def test_list_variables_page_over_max_is_422_not_500(session, bad_page):
+    """#6 `page` 超 `MAX_PAGE` → **422**，不是 500。
+
+    ⚠ `MAX_PAGE = 1_000_000`，所以**刚好**用 `page=10**7` 抓 `le=MAX_PAGE`。
+    而 `page=2**64` 是另一个量级：它抓的是 offset 是否过了 `page_offset()`
+    的夹逼（`(page-1)*page_size` 越过 MySQL `LIMIT` offset 的无符号上界
+    `2**64-1` → 1064 语法错 → 未捕获 → 500）。**两个数守的是两道不同的防线**，
+    少一个就有一层没人守 —— 见 `app/utils/pagination.py` 的模块 docstring。
+    """
+    _, p = await _seed(session, "varpmax")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["a"])
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-variables?page={bad_page}",
+                        headers=_bearer("alice"))
+    assert r.status_code == 422, (
+        f"page={bad_page} 应 422（入参上界拦下），实得 {r.status_code}；"
+        f"500 说明 offset 越界成了未捕获异常"
+    )
+    assert "detail" in r.json(), r.text
+
+
+# 7
+
+
+@pytest.mark.asyncio
+async def test_list_variables_page_size_over_200_is_422(session):
+    """#7 `page_size=201` → 422（`le=200` 是接口契约的一部分）。
+
+    `le=200` 由本端点自己负责，不由 `pagination.py` 替它决定 ——
+    那个模块的 docstring 明确写了它只管 offset 不管 limit。
+    反向改动（去掉 `le=200`）会让这条变红。
+    """
+    _, p = await _seed(session, "varpsize")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["a"])
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables?page_size=201",
+            headers=_bearer("alice"))
+    assert r.status_code == 422, (
+        f"page_size=201 应 422，实得 {r.status_code} —— 上界被摘掉了")
+
+
+# 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wild,decoded", [("%25", "%"), ("_", "_")])
+async def test_list_variables_keyword_like_wildcards_are_literal(session, wild, decoded):
+    """#8 keyword 里的 `%` / `_` 按**字面量**匹配，不命中全部。
+
+    这是本组判别力最强的一条：未转义时 `keyword=%` 展开成 `LIKE '%%%'` =
+    匹配全部行（2 条全中），转义后是 0 条。**项目里建了变量而返回空**，
+    正是用户搜了「%」却以为「没有叫 % 的变量」时该看到的。
+
+    ⚠ URL 里 `%` 要写成 `%25`，而 httpx **不会**自动编码 query 里的 `%`
+    （实测：传 `keyword=%25` 时 MySQL 收到的是 `%`）。这里显式写 `%25`，
+    不是笔误 —— 直接写 `%` 会被 httpx 当成非法转义序列。
+    `_` 那条不需编码，直接原样传。
+    """
+    _, p = await _seed(session, "varlike")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["alpha", "beta"])
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables?keyword={wild}",
+            headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["items"] == [], (
+        f"keyword={decoded!r}（通配符）返回了 {len(body['items'])} 条："
+        f"{[v['name'] for v in body['items']]} —— LIKE 未转义"
+    )
+    assert body["total"] == 0, body
+
+
+# 8b：反向对照，证明上面那条不是「项目本来就没数据 / 参数没送到」而恒绿
+
+
+@pytest.mark.asyncio
+async def test_list_variables_keyword_matching_literal_underscore_hits(session):
+    """对照组：变量名白名单 `^[a-zA-Z_][a-zA-Z0-9_]*$` **允许** `_`，
+    所以「确实存在名字里带下划线的变量」是能构造出来的 —— 而它必须能被搜到。
+
+    没有这一条的话，上面那条可能是因为「URL 里根本没把参数送到位」而恒绿
+    —— 那正是本仓点名的「判据自己先坏」形态。这里断言同一个 `_` 参数在
+    **确实存在**字面 `_` 的行时只返回那一条（未转义时会返回全部），
+    于是这条同时证明：转义没把通配符当字面量（#8），也没把字面量当通配符（本条）。
+
+    ⚠ `%` 没法做这个对照：`VariableBase.name` 的白名单**不接受** `%`
+    （实测 POST `name="rate%_x"` → 422 `string_pattern_mismatch`），
+    所以「存在名字里带 % 的变量」这个状态不可达，硬造会得到一条恒绿用例。
+    宁可只留 `_` 这一半并在注释里写明为什么没有 `%` 那一半。
+    """
+    _, p = await _seed(session, "varlike2")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["a_b", "ab", "cd"])
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables?keyword=_",
+            headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 1, (
+        f"keyword='_'（转义后是字面量）应只命中 a_b 一条，实得 {body['total']} 条 —— "
+        f"{[v['name'] for v in body['items']]}；3 条说明 LIKE 未转义"
+    )
+    assert [v["name"] for v in body["items"]] == ["a_b"], body
+
+
+# 9
+
+
+@pytest.mark.asyncio
+async def test_list_variables_masked_composes_with_pagination(session):
+    """#9 `masked=true` 与分页**叠加**仍生效。
+
+    掩码口径照旧复用 `mask_step_value`（前 3 字符 + `***`，短值全掩码），
+    断言语义的深度不因加了分页而放松：既验掩码值，也验**跨页**都掩码
+    （只验第 1 页的话，「掩码只作用于当页」的改动能混过去）。
+    """
+    _, p = await _seed(session, "varmask")
+    async with _client() as c:
+        await _seed_vars(c, p.id, [f"k{i}" for i in range(25)])
+        r1 = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables?masked=true&page=1",
+            headers=_bearer("alice"))
+        r2 = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables?masked=true&page=2",
+            headers=_bearer("alice"))
+    assert r1.status_code == 200, r1.text
+    assert r2.status_code == 200, r2.text
+    assert len(r1.json()["items"]) == 20, r1.text
+    assert len(r2.json()["items"]) == 5, r2.text
+    for page_no, r in ((1, r1), (2, r2)):
+        body = r.json()
+        assert body["total"] == 25, (
+            f"第 {page_no} 页 total 应仍是筛选后的全量 25，实得 {body['total']}")
+        for v in body["items"]:
+            # 掩码口径复用 mask_step_value：值 "v-kNN" → 前 3 字符 "v-k" + "***"
+            assert v["value"] == "v-k***", (
+                f"第 {page_no} 页 {v['name']} 未被掩码：{v['value']!r}")
+            # 掩码不许动其他字段（与 test_bank_variable_read_exposes_source 一致）
+            assert v["source"] and v["updated_at"], v
+
+
+# 10
+
+
+@pytest.mark.asyncio
+async def test_list_variables_still_ordered_by_id_asc(session):
+    """#10 排序仍按 id **升序**（分页下顺序错了就是「翻页时条目在动」）。
+
+    跨页验：第 1 页最后一条的 id 必须小于第 2 页第一条。只验单页升序的话，
+    一个「每页各自排序、页间不连续」的改动（典型是加了 id 兜底降序）能混过去。
+    """
+    _, p = await _seed(session, "varorder")
+    async with _client() as c:
+        await _seed_vars(c, p.id, [f"v{i:02d}" for i in range(25)])
+        r1 = await c.get(f"/api/v1/projects/{p.id}/bank-variables?page=1",
+                         headers=_bearer("alice"))
+        r2 = await c.get(f"/api/v1/projects/{p.id}/bank-variables?page=2",
+                         headers=_bearer("alice"))
+    assert r1.status_code == 200 and r2.status_code == 200
+    ids1 = [v["id"] for v in r1.json()["items"]]
+    ids2 = [v["id"] for v in r2.json()["items"]]
+    assert ids1 == sorted(ids1), f"第 1 页未按 id 升序：{ids1}"
+    assert ids2 == sorted(ids2), f"第 2 页未按 id 升序：{ids2}"
+    assert max(ids1) < min(ids2), (
+        f"跨页不连续（第 1 页末 {max(ids1)} >= 第 2 页首 {min(ids2)}）—— "
+        "翻页时条目会重复或漏掉")
+
+
+# 附加：page 越界到夹逼区间仍应是合法空页，不是 500
+# （`page=MAX_PAGE` 在 le 之内，必须照常 200 —— 只测 422 那一侧的话，
+#   一个「所有 page 都 422」的改动也能全绿）
+
+
+@pytest.mark.asyncio
+async def test_list_variables_max_page_still_returns_200(session):
+    """反向对照：`page=MAX_PAGE`（上界之内）必须照常 200 + 空 items。
+
+    夹逼 `MAX_OFFSET = MAX_PAGE × 200 = 2e8`，所以任何通过 `le=MAX_PAGE` 的
+    请求 offset 都**不会被夹**（夹逼只对「本来就不该到达」的输入生效）。
+    """
+    from app.utils.pagination import MAX_PAGE
+
+    _, p = await _seed(session, "varmaxpage")
+    async with _client() as c:
+        await _seed_vars(c, p.id, ["a"])
+        r = await c.get(
+            f"/api/v1/projects/{p.id}/bank-variables?page={MAX_PAGE}",
+            headers=_bearer("alice"))
+    assert r.status_code == 200, (
+        f"page=MAX_PAGE（合法）应 200，实得 {r.status_code} —— "
+        f"上界收得太紧，把正常翻页也堵了")
+    body = r.json()
+    assert body["items"] == [] and body["total"] == 1, body

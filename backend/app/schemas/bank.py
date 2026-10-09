@@ -284,6 +284,21 @@ class VariableRead(VariableBase):
     updated_at: datetime | None = None
 
 
+class VariablePage(BaseModel):
+    """变量列表的分页信封（2026-10-10）。与 `schemas/asset.py::AssetList` 同形。
+
+    `total` 是**当前筛选条件下**的命中总数（不是当页条数），供分页器驱动。
+    「不带筛选时 total = 项目变量全量」是它的特例，不是另一套口径。
+
+    单条返回（建/改/删后）用的仍是 `VariableRead`，**没有** total ——
+    那条路径不查总数，给了就是假信息（与 `AssetListItem` 不给默认值的
+    同一条哲学，见 `schemas/asset.py`）。
+    """
+
+    items: list[VariableRead]
+    total: int
+
+
 class OperationRunResult(BaseModel):
     """试运行结果：result 供 JSONPath 捕获；capture 是提取出的银行变量。"""
 

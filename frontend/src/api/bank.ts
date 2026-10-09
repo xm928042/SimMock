@@ -268,12 +268,69 @@ export function getBankUsage(projectId: number) {
 
 // ---- 变量 ----
 /**
- * 变量列表：masked=true 时后端把 value 原位改写为掩码（前3+***，短值全掩码），
- * 不另加字段；silent=true 时跳过全局错误 toast（调用方自己提示，如 查看明文 403）。
+ * 变量列表的**分页信封**（2026-10-10）。与后端 `schemas/bank.py::VariablePage`
+ * 同形，与 `assets.ts::AssetList` 口径一致。
+ *
+ * ⚠️ **响应从 `BankVariable[]` 变成 `{items,total}`**（破坏性变更）。两个前端
+ * 消费者（`ProjectVarsView.vue` / `DataBankDrawer.vue`）都必须读 `.data.items`，
+ * 直接把 `.data` 当数组用的话，运行时是一个对象，`rows.value = data` 之后表格
+ * 整个空掉 —— 而且**不报错**，是最难查的那种坏。
+ *
+ * `total` 是**筛选后的总数**（服务端分页，见规格 §3.1），不是当页条数；
+ * 但它不等于前端能自己数出来的条数，所以拿它驱动分页器，别用 `items.length`。
  */
-export function listVariables(projectId: number, masked = false, silent = false) {
-  return api.get<BankVariable[]>(`/api/v1/projects/${projectId}/bank-variables`, {
-    params: masked ? { masked: true } : undefined,
+export interface BankVariableList {
+  items: BankVariable[]
+  total: number
+}
+
+/** 与后端列表默认页长一致。改这里要同步改后端默认值，否则每页条数会错位。 */
+export const PAGE_SIZE = 20
+
+/** 后端 `app/utils/pagination.py` 的 `MAX_PAGE`：page 上界。前端做钳制，避免打 422。 */
+export const MAX_PAGE = 1_000_000
+
+/** 后端 `page_size` 上界。拉明文时按这个值一把拉满（见 ProjectVarsView 的 ensurePlaintext）。 */
+export const MAX_PAGE_SIZE = 200
+
+/**
+ * 变量列表查询条件。
+ *
+ * 与 `assets.ts::AssetListQuery` 同理改成对象：位置参数再加两个就会变成
+ * `listVariables(pid, false, true, 3, 'x')` 这种「两个布尔挨着两个数字」的调用，
+ * 传错顺序编译不报错、运行时安静地查错页。
+ */
+export interface VariableListQuery {
+  /** 从 1 起。越界（0 / 负数 / 超 MAX_PAGE）是 422，不是「静默回第一页」。 */
+  page?: number
+  /** 每页条数，后端上限 200。不传用后端默认 20。 */
+  pageSize?: number
+  /** 按**变量名**模糊搜索（后端转义后 LIKE，`%` / `_` 按字面匹配）。 */
+  keyword?: string
+  /**
+   * true 时后端把 `value` **原位改写**为掩码（前3+***，短值全掩码），不另加字段。
+   * false / 不传 = 拉明文（要成员权限，403）。
+   */
+  masked?: boolean
+  /** true 时跳过全局错误 toast，调用方自己提示（如「查看」明文 403）。 */
+  silent?: boolean
+}
+
+/**
+ * 变量列表。masked / silent 的语义见 `VariableListQuery`。
+ *
+ * ⚠️ `keyword` 空串一律不发（`|| undefined`）：后端 `if keyword:` 判的是「有值」，
+ * 发空串与不发等价，但排障时请求 URL 里那个 `keyword=` 会让人以为筛了个空串。
+ */
+export function listVariables(projectId: number, query: VariableListQuery = {}) {
+  const { page = 1, pageSize = PAGE_SIZE, keyword, masked = false, silent = false } = query
+  return api.get<BankVariableList>(`/api/v1/projects/${projectId}/bank-variables`, {
+    params: {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      masked: masked ? true : undefined,
+    },
     silent,
   })
 }

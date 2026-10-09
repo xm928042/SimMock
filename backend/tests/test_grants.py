@@ -1096,13 +1096,13 @@ async def test_ds_variables_masked(session):
         # 成员：缺省返回原文
         r = await c.get(f"/api/v1/projects/{p1.id}/bank-variables", headers=B)
         assert r.status_code == 200, r.text
-        assert next(v for v in r.json() if v["name"] == "tk")["value"] == \
+        assert next(v for v in r.json()["items"] if v["name"] == "tk")["value"] == \
             "secretvalue123"
         # 掩码：前3+***；短值全掩码
         r = await c.get(f"/api/v1/projects/{p1.id}/bank-variables?masked=true",
                         headers=B)
         assert r.status_code == 200, r.text
-        got = {v["name"]: v["value"] for v in r.json()}
+        got = {v["name"]: v["value"] for v in r.json()["items"]}
         assert got["tk"] == "sec***", r.text
         assert got["short"] == "***", r.text
 
