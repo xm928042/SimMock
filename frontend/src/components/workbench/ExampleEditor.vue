@@ -12,7 +12,7 @@
     <header class="ee-meta">
       <el-form :inline="true" :model="form" class="meta-form" size="small" :disabled="readonly">
         <el-form-item label="名称">
-          <el-input v-model="form.name" style="width: 150px" />
+          <el-input v-model="form.name" class="meta-name-input" />
         </el-form-item>
         <el-form-item label="状态码">
           <el-autocomplete
@@ -335,8 +335,8 @@
                  专属动作**，不是全局动作。两种格式塞进正文的东西语义不同，
                  见 onAssetPicked。 -->
             <el-tooltip v-if="!readonly && isBinaryFormat" :content="assetPickHint" placement="top">
-              <el-button size="small" class="ee-asset-pick-btn" data-testid="tpl-asset-pick-btn" @click="assetPickerVisible = true">
-                <el-icon><picture /></el-icon><span>引用资源</span>
+              <el-button size="small" link class="ee-code-action" data-testid="tpl-asset-pick-btn" @click="assetPickerVisible = true">
+                <el-icon><picture /></el-icon>
               </el-button>
             </el-tooltip>
             <!-- ⚠️ 图片/资源格式下格式化无意义（body 是 base64 或 asset:<id>，
@@ -395,10 +395,17 @@
             <p v-if="binaryShapeWarning" class="tpl-b64-warn" data-testid="tpl-b64-warn">
               <el-icon><warning /></el-icon>{{ binaryShapeWarning }}
             </p>
-            <template-editor v-if="!isBinaryFormat || base64Expanded" ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
-            <div v-else class="tpl-b64-placeholder">
-              正文已折叠（{{ base64SizeLabel }}）。展开后可编辑；预览见下方预览卡。
+            <!-- 「怎么填」写在编辑器里，而不是只在手册里（2026-10-09）。
+                 实测用户问「我要引用外部链接，这里怎么填」——手册资源库章节
+                 写了「外部链接 → 302」，但编辑器从头到尾没出现过 `asset:<id>`
+                 这个语法，也没提外部链接要走资源库。不明所以是必然的。
+                 这块同时顶掉了原先那块 `v-else` 占位（它和折叠条条件完全相同、
+                 会与折叠条同时渲染），顺带修掉重复。 -->
+            <div v-if="isBinaryFormat && !base64Expanded" class="tpl-b64-howto" data-testid="tpl-b64-howto">
+              <p class="tpl-b64-howto-lead">{{ binaryFormatHowto }}</p>
+              <p class="tpl-b64-howto-sub">正文已折叠（{{ base64SizeLabel }}），点「展开原文」可直接编辑。</p>
             </div>
+            <template-editor v-if="!isBinaryFormat || base64Expanded" ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
           </template>
 
           <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
@@ -1696,6 +1703,33 @@ const assetPickHint = computed(() =>
     : '从资源库选素材，往正文插入 asset:<资源ID>（引用，不限大小）',
 )
 
+/**
+ * 「这个格式该怎么填」—— 写在编辑器里，不只写在手册里。
+ *
+ * 两条都是实测用户问出来的：
+ * - 「图片里我引用资源为什么不行？按理来说应该不用限制 64KB」
+ *   → 因为图片格式**不是引用**，是把字节**内联进正文**。正文存在示例行里，
+ *     而且每次保存都会被复制进 `example_versions`（保留最近 50 版）——
+ *     3MB 正文 × 50 版 = 150MB。那个 64KB 是**后端既有不变式**
+ *     （`asset_response.INLINE_MAX_BYTES`），不是前端定的，去掉会让版本表炸。
+ *     要用大图就用「资源」格式，那是引用，没有这条限制。
+ * - 「我要引用外部链接，这里怎么填？」
+ *   → 路径存在，但编辑器从没告诉过任何人：资源库建「链接」型资源 → `asset:<id>`
+ *     引用 → 运行时 302，平台服务端**永不请求**那个地址（所以没有 SSRF 面）。
+ */
+const binaryFormatHowto = computed(() =>
+  responseFormat.value === 'image'
+    ? '本格式是「把图片字节内联进正文」，不是引用：正文填 base64' +
+      '（可带「data:image/png;base64,」前缀）。因此受 ' +
+      `${formatBytes(INLINE_IMAGE_MAX_BYTES)} 限制 —— 正文存在示例行里，` +
+      '每次保存还会复制进历史版本（留 50 版）。' +
+      '大图请改用「资源」格式，那是引用、不受此限。'
+    : '本格式是「引用」：正文填「asset:<资源ID>」，如「asset:12」。' +
+      '要引用「外部链接」，先在资源库新建一个「链接」型资源填入地址，' +
+      '再用「asset:<资源ID>」引用它 —— 运行时 302 跳到那个地址，' +
+      '平台服务端不会去请求它（所以私网地址也能存）。',
+)
+
 function onResponseBodyChange(next: string) {
   form.response_body = next
   schedulePreview()
@@ -2180,6 +2214,15 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 .meta-form :deep(.el-form-item) { margin-bottom: 0; margin-right: 14px; flex-shrink: 0; }
+/* 「名称」默认保持原来的 150px 定宽：宽屏下铺满整行反而不像「名称」字段。 */
+.meta-name-input { width: 150px; }
+/* 窄屏改让它独占一行并铺满，把「状态码/延迟」挤到第二行并排 ——
+   实测 800px 视口、容器 354px：死白 227px → 62px，且总高度不变（仍两行）。
+   注意只能限窄屏用 flex-basis:100%：它在任何宽度下都会让后两项换行。 */
+@media (max-width: 900px) {
+  .meta-form :deep(.el-form-item:first-child) { flex: 1 1 100%; min-width: 0; max-width: none; }
+  .meta-name-input { width: 100%; }
+}
 .meta-form :deep(.el-form-item:last-child) { margin-right: 0; }
 /* 窄分栏兜底：只允许整项换到第二行（延迟整坨一起下去），行与行左对齐、垂直居中 */
 .meta-form { display: flex; align-items: center; align-content: flex-start; flex-wrap: wrap; row-gap: 8px; gap: 0; flex: 1; min-width: 0; }
@@ -2318,11 +2361,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
   flex: 0 0 auto;
   font-size: 14px;
 }
-/* 「引用资源」按钮：唯一带文字的 actions 项，其余几个都是 24×24 裸图标 */
-.ee-asset-pick-btn {
-  gap: 4px;
-  font-size: 12px !important;
-}
+
 /* tooltip 的触发包一层：element-plus 对 disabled 按钮不派发鼠标事件，
    不包就看不到禁用原因。inline-flex 让 span 本身不撑满整行。 */
 .ee-code-action-wrap {
@@ -2704,4 +2743,19 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 .ai-dot.on { background: #67c23a; }
 .ai-dot.off { background: #c0c4cc; }
+
+/* 「怎么填」引导区：比折叠条深一档的字色，主次分明又不抢正文。
+   要照着写的字面量（asset:<资源ID>）沿用全站惯例加「」，不用 code 标签 ——
+   这里是纯文本插值，<code> 得靠 v-html 才能生效，而那等于给一段含用户
+   可控内容的字符串开 HTML 口子，不值得。 */
+.tpl-b64-howto {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #252526;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.tpl-b64-howto-lead { margin: 0; color: #c0c4cc; }
+.tpl-b64-howto-sub { margin: 6px 0 0; color: #808080; }
 </style>
