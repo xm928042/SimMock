@@ -11,6 +11,13 @@
       <div class="lg-head-top">
         <div class="lg-back-row">
           <span class="lg-title">调用日志</span>
+          <!-- 折叠开关搬到这里（2026-10-09）：它是**整个筛选区**的显隐开关，
+               不是哪个筛选字段的动作，放在字段栅格里语义不对，而且占掉一个格子。
+               标题行本来只有标题，左侧这块空位正好用它。 -->
+          <el-button link type="primary" class="lg-filter-toggle" @click="filterExpanded = !filterExpanded">
+            <span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
+            <el-icon><component :is="filterExpanded ? ArrowUp : ArrowDown" /></el-icon>
+          </el-button>
         </div>
       </div>
       <el-form :inline="true" :model="filter" class="filter-bar" label-width="72px">
@@ -49,10 +56,6 @@
             </el-button>
             <el-button @click="onReset">
               <el-icon><refresh-left /></el-icon><span>重置</span>
-            </el-button>
-            <el-button link type="primary" class="filter-toggle-btn" @click="filterExpanded = !filterExpanded">
-              <span>{{ filterExpanded ? '收起' : '展开' }}</span>
-              <el-icon><component :is="filterExpanded ? ArrowUp : ArrowDown" /></el-icon>
             </el-button>
           </el-form-item>
         </div>
@@ -671,24 +674,29 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 .filter-actions :deep(.el-form-item__content) {
   flex: 1;
   /* 动作区不再独占整行，所在栅格列可能只有一轨宽（窄容器下 240px）。
-     nowrap 会在那里硬溢出，所以改成 wrap：宽容器下本来就不折，
-     只有真的放不下时「展开」才落到组内下一行 —— 是收在动作区内部，
-     不是把按钮甩到别处去。 */
+     wrap 在那里兜底：宽容器下本来就不折，只有真的放不下时按钮才落到组内下一行
+     —— 是收在动作区内部，不是把按钮甩到别处去，也不会横向溢出。 */
   flex-wrap: wrap;
   align-items: center;
   gap: 12px; /* 按钮间距只走 gap，不叠加 EP 相邻边距 */
-  padding-left: 0;
+  /* 空标签位 72px：动作项没有 label，若从列左边界起排，按钮会比同一列上方的
+     「状态」输入框左边缘往左突出约一截，跟标签文字也对不齐（实测截图里就是这样）。
+     补齐这 72px 后，按钮与所有输入框共享同一条起始边，一列看下来成一条直线。
+     代价是最窄轨（240px）下内容 72+84+12+84=252 > 240 会折行 —— 见下面的注释。 */
+  padding-left: 72px;
   box-sizing: border-box;
 }
-/* 查询/重置定宽 84px。这个数字是被**最窄轨**逼出来的，不是随手定的：
-   动作区进了栅格流后，所在列在容器 496~820px 区间只有 240px（auto-fit 的
-   minmax 下限），而「两枚按钮 + 两个 12px gap + 展开 42px」必须 ≤240 才排得进
-   一行：(240 - 12 - 12 - 42) / 2 = 87，留 3px 余量取 84。
-   原来的 115px 是配合「独占整行」布局的（115+12+115=242 对齐上方整列），
-   那个前提已经不存在了 —— 845px 实测：115px 时三件套 296px 塞不进 289px 的
-   3 列轨，wrap 成两行把整行从 68px 撑到 98px，比改之前还高。 */
-.filter-actions :deep(.el-button:not(.filter-toggle-btn)) {
-  width: 84px;
+/* 查询/重置定宽 74px。这个数字是被**对齐位 + 最窄轨** jointly 逼出来的：
+   加上 72px 空标签位后，组内容 = 72 + 2×按钮 + 12(gap) 必须 ≤ 轨道宽。
+   auto-fit 的 minmax 下限是 240px，于是 (240 - 72 - 12) / 2 = 78；
+   取 74 留 4px 余量，这样**任何容器宽度下都不会折行**（实测阈值：
+   74px 时折行需要轨道 <232px，而轨道永远 ≥240px）。
+   84px 时会在容器 752~788 / 1008~1056 等窄带折成两行（实测 760px 容器
+   总高 68 → 112px，比改之前还高）。
+   原来的 115px 则是配合「独占整行」布局的（115+12+115=242 对齐上方整列），
+   那个前提在动作区进入栅格流之后就不存在了。 */
+.filter-actions :deep(.el-button) {
+  width: 74px;
   min-width: 0;
   padding-left: 0;
   padding-right: 0;
@@ -696,18 +704,13 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 .filter-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
-/* 「展开/收起」紧跟在「重置」右侧，不再 margin-left:auto 甩到行尾。
-   独占整行时靠 auto 推到最右白边是合理的，但动作区已经回到栅格流里，
-   auto 只会把两者之间撑出一段几百 px 的空洞（实测 383px）。 */
-.filter-actions :deep(.filter-toggle-btn) {
-  margin-left: 0 !important;
-}
-/* 展开/收起按钮缩小 */
-.filter-toggle-btn {
+/* 折叠开关已搬到标题旁（.lg-filter-toggle），这里只留样式 */
+.lg-filter-toggle {
   font-size: 12px !important;
-  flex: 0 0 auto;
+  padding: 0 !important;
+  height: auto;
 }
-.filter-toggle-btn :deep(.el-icon) {
+.lg-filter-toggle :deep(.el-icon) {
   font-size: 12px;
 }
 .lg-toolbar {
