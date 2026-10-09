@@ -5,8 +5,8 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（11 组 / 430 条）===========================
- *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9 / 10
+ * ============================ 断言清单（12 组 / 451 条）===========================
+ *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9 / 10 / 11
  *   （第 8 段是 B4 预览判读，它下面没有自己的 == 标题行，编号从 8i 起）
  *
  *   ⚠️ **这一行已经漂过三次**（①「9 组 / 197 条」实际 11 段/214；②写 323 实际
@@ -30,6 +30,8 @@
  *      9b 下载文件名 / 9c 日志摘要整串判读 / 9d sha 三态 /
  *      9e 跳转提示 + fetch 失败文案 / 9f 接线 tripwire（含 I-1 复位守卫）/
  *      9g 读法决策 / 9g-2 入口准入 / 9g-3 指纹提示 / 9h 摘要计算 / 9i 回收纪律）
+ *   11) 资源库列表的「资源 ID」列（★用户报「不知道用什么 id」；
+ *      源码形状断言，局限见该段开头的声明）
  *
  * ★ 标记的组是前两轮踩过的坑，必须保持「真读产品代码」。
  *   本文件所有断言都 import `../src/utils/assetLibrary.ts` 的**真函数**，
@@ -1650,6 +1652,115 @@ console.log('\n== 10) 正文形态 ↔ 响应格式一致性（★「点图片/�
   yes(inlineImageRefusalFor({ name: 'y', kind: 'url', size_bytes: 1 }).includes('资源'),
      'URL 型拒因点名资源')
   yes(inlineImageRefusalFor(null) === '', '资源信息缺失 → 不拦（交给后面的错误分支）')
+}
+
+/* ---------------------------------------------------------------------------
+ * 11) 资源库列表的「资源 ID」列
+ *
+ * 用户原话：「资源库里没有展示对应的资源id，导致我填写接口是引用也不知道用什么id」。
+ *
+ * 数据侧早就给了 id（`AssetRead.id` / `Asset.id`，列表接口一直返回），缺的**只是展示**，
+ * 所以这是一组**源码形状断言**：`.vue` 没法在本运行器里 import（无 SFC 编译），
+ * 只能把 `AssetLibraryView.vue` 读回来按形状钉。
+ *
+ * 形状断言的已知局限（声明清楚，免得以后有人以为它比看起来强）：
+ * 它**只**说明源码里写着这些字符串，管不到运行时。真值域仍由 `npm run vue-tsc`
+ * （模板表达式类型检查）与浏览器里的实际点击兜底。
+ * ------------------------------------------------------------------------- */
+console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么 id」的修复） ==')
+{
+  const view = readFileSync(new URL('../src/views/AssetLibraryView.vue', import.meta.url), 'utf8')
+  const style = view.slice(view.indexOf('<style scoped>'))
+  /** [start, end) 片段；任一端越界返回 ''（后面的 yes 会红，而不是悄悄通过） */
+  const between = (start: number, end: number): string =>
+    start < 0 || end < 0 ? '' : view.slice(start, end)
+  /** 从 `at` 起找到 `until` 之后的片段（`at` 取负表示找不到） */
+  const span = (at: number, until: string): string => between(at, view.indexOf(until, at + 1))
+  /**
+   * 取「label="X"」那一列的**整段**源码：从它所属的 `<el-table-column` 开标签起，
+   * 到下一个 `<el-table-column` 为止。
+   *
+   * ⚠️ 起点必须回退到开标签，**不能**从 `label="X"` 本身起 —— 否则写在开标签上的
+   *   `v-if="canEdit"`（`<el-table-column v-if="canEdit" label="资源 ID">`，最自然的一种
+   *   gate 写法）整个落在片段**之外**，断言会漏。本组第一版就是这么漏掉的：
+   *   变异测试实测该变异 ESCAPED（自测时才发现，已修）。
+   */
+  const columnOf = (label: string): string => {
+    const at = view.indexOf(`label="${label}"`)
+    if (at < 0) return ''
+    // 末列后面没有下一个 <el-table-column>（-1），退回 </el-table> 收尾
+    const next = view.indexOf('<el-table-column', at + 1)
+    const end = next < 0 ? view.indexOf('</el-table>', at) : next
+    return between(view.lastIndexOf('<el-table-column', at), end)
+  }
+
+  // ── 1. 有没有这一列，以及排在哪 ──────────────────────────────────────────
+  // 缺陷：列表里压根没有 id 列，用户配引用时无从得知该填什么
+  yes(/<el-table-column[^>]*label="资源 ID"/.test(view), '列表有「资源 ID」列')
+  // 缺陷：插在「操作」（fixed="right"）之后会被固定列盖住，或要横向滚动才看得到
+  const nameColAt = view.indexOf('label="名称"')
+  const refColAt = view.indexOf('label="资源 ID"')
+  const refCol = columnOf('资源 ID')
+  yes(nameColAt > -1 && refColAt > nameColAt, '「资源 ID」列排在「名称」列之后')
+  // 缺陷：排在「操作」（fixed="right"）之后 → 被固定列盖住，或得横向滚动才看得到。
+  //   第一版只钉了「在名称之后」，实测「挪到操作列之后」这个变异 ESCAPED，已补。
+  const opsColAt = view.indexOf('label="操作"')
+  yes(opsColAt > -1 && refColAt < opsColAt, '「资源 ID」列排在「操作」列之前（不被固定列盖住）')
+  // 缺陷：新列抢「名称」的余量 → 窄屏下名称被挤扁（窄屏布局由 8a01a3f 钉过）
+  yes(/\swidth="\d+"/.test(refCol) && !/min-width/.test(refCol),
+     '「资源 ID」列用固定 width 而非 min-width（不抢「名称」的余量）')
+  // 缺陷：新列把「操作」列挤出可视区（操作列必须仍固定在右侧）
+  yes(/label="操作"[^>]*fixed="right"/.test(view), '操作列仍是 fixed="right"（没被新列挤走）')
+
+  // ── 2. 显示的是引用串，不是裸数字 ────────────────────────────────────────
+  // 缺陷：只显示 `12`，用户还得自己拼出 `asset:12` 才能填，等于没解决
+  yes(view.includes('`asset:${row.id}`'), '模板里按 `asset:${row.id}` 拼引用串')
+  // 缺陷：某一处退回裸 id（哪怕只是退化渲染），用户粘进模板就是坏的
+  yes(!/{{\s*row\.id\s*}}/.test(view), '没有任何一处把裸 row.id 直接渲染出来')
+
+  // ── 3. 点一下能复制走 ───────────────────────────────────────────────────
+  const copyFn = span(view.indexOf('async function onCopyRef'), '\n}\n')
+  // 缺陷：这一列只能看不能复制，用户得手抄到响应模板里去
+  yes(copyFn !== '' && copyFn.includes('copyToClipboard('), '点一下走 copyToClipboard')
+  // 缺陷：复制的是裸 id 而不是引用串 → 粘进模板一样是坏的
+  yes(copyFn.includes('`asset:${row.id}`'), '复制走的是 `asset:<id>` 整串')
+  // 缺陷：点了没反馈，用户不知道到底复制成功没有
+  yes(/ElMessage\.success\(/.test(copyFn), '复制成功有 ElMessage 反馈')
+  // 缺陷：文案只写「已复制」，用户不知道复制的是哪一串（页面上有多个资源）
+  yes(/ElMessage\.success\(`资源引用 \$\{\w+\} 已复制`\)/.test(copyFn),
+     '成功文案点名复制的是哪个引用串（如 asset:12）')
+  // 缺陷：非安全上下文/旧浏览器下 copyToClipboard 会抛，抛了就没提示（静默失败）
+  yes(copyFn.includes("ElMessage.error('复制失败，请手动复制')"), '复制失败有兜底提示')
+  // 缺陷：只 import 了工具却没实际调用（写了个没人用的导入）
+  yes(view.includes("import { copyToClipboard } from '@/utils/clipboard'"), '确实引入了 copyToClipboard')
+
+  // ── 4. 只读态照样能引用 ─────────────────────────────────────────────────
+  // 缺陷：把新列也 gate 进 canEdit → 只读用户（公开项目访客/viewer）还是没法引用。
+  // refCol 取整列（见 columnOf 的注释），写在开标签上的 v-if 也算 gate。
+  yes(refCol !== '' && !/canEdit/.test(refCol), '「资源 ID」列不在 canEdit 的 gate 里（只读也能显示/复制）')
+  // 缺陷：复制入口藏进 v-if（新版写法：v-if 写在开标签上）
+  yes(!/v-if="canEdit"[^>]*class="al-ref/.test(view), '复制按钮本身也没有被 v-if="canEdit" 包住')
+  // 反面对照：为了做上面两条把只读保护拆了，同样是缺陷
+  yes(columnOf('操作').includes('v-if="canEdit"'),
+     '只读保护没被顺手拆掉：操作列仍受 canEdit 管')
+
+  // ── 5. 这串是干什么的，得写在脸上 ───────────────────────────────────────
+  // 缺陷：只显示 `asset:12` 而不说往哪填，用户仍不知道该粘到哪
+  yes(/:title="REF_HINT"/.test(refCol), '该格带 title 说明用途')
+  const hint = span(view.indexOf('const REF_HINT'), '\n')
+  yes(hint.includes('响应模板') && hint.includes('asset:'),
+     'title 文案点明「填进响应模板」的引用串')
+  // 缺陷：id 长得像一串数字，不等宽显示读不出「这是段代码」
+  yes(/\.al-ref\s*\{[^}]*font-family:[^;]*monospace/.test(style), '引用串用等宽字体')
+
+  // ── 6. 跨语言/跨文件口径：拼出来的必须就是后端认的那一串 ─────────────────
+  // 缺陷：后端正则换了前缀/写法，这里还在拼 `asset:` → 粘进去被判「不是资源形态」
+  const py = readFileSync(new URL('../../backend/app/services/asset_refs.py', import.meta.url), 'utf8')
+  yes(/_STRICT_RE\s*=\s*re\.compile\(r"\\A\\s\*asset:/.test(py),
+     '后端 _STRICT_RE 仍认 `asset:<数字>`（我们拼的前缀没和后端对不上）')
+  // 缺陷：有人把 id 从前端类型里删了 → 模板编译期才炸
+  const api = readFileSync(new URL('../src/api/assets.ts', import.meta.url), 'utf8')
+  yes(/export interface Asset \{[\s\S]*?\n\s+id: number/.test(api), 'Asset 类型里带 id（数据早就返回了，缺的只是展示）')
 }
 
 {

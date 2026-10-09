@@ -98,6 +98,28 @@
         </template>
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
+      <!--
+        资源 ID：**显示的就是引用串 `asset:<id>`，不是裸数字**。
+        用户往响应模板「资源」格式正文里要粘的就是这一串（后端严格口径见
+        `services/asset_refs.py::_STRICT_RE`）；只给个 `12` 他还得自己拼语法，
+        等于没解决问题——这正是「资源库里没展示 id，不知道用什么 id」那条反馈。
+
+        点一下复制走，成功给 toast 说清复制的是哪一串（页面上不止一个资源）。
+        **刻意不进 `canEdit` 的 gate**：`canEdit` 只管「操作」列的增删改，
+        而只读用户（viewer / 公开项目访客）同样要在响应模板里引用资源。
+
+        宽度 136：实测等宽 12px 下每字符 7.23px，格内可用 136 - 左右各 8px 边距 = 120px。
+        用 124 的话可用只剩 108px，放不下 10 位 id（后端列宽是 INT，理论上界 10 位）；
+        136 能把 `asset:9999999999` 整串放下不截断。给固定 width 而不是 min-width，
+        是为了让「名称」继续吃掉剩余余量（窄屏布局见 8a01a3f）。
+      -->
+      <el-table-column label="资源 ID" width="136">
+        <template #default="{ row }">
+          <button type="button" class="al-ref" :title="REF_HINT" @click="onCopyRef(row)">
+            {{ `asset:${row.id}` }}
+          </button>
+        </template>
+      </el-table-column>
       <el-table-column label="类型" width="110">
         <template #default="{ row }">
           <el-tag size="small" :type="row.kind === 'upload' ? 'success' : 'warning'">
@@ -206,6 +228,7 @@ import {
   type Asset,
 } from '@/api/assets'
 import { confirmAction } from '@/utils/confirm'
+import { copyToClipboard } from '@/utils/clipboard'
 import { detailToUserText } from '@/utils/errorText'
 import {
   THUMB_BYTES_BUDGET,
@@ -498,6 +521,31 @@ async function onCreateUrl() {
   }
 }
 
+/* ---------- 引用串复制 ---------- */
+/** 「资源 ID」列每格的 title：光显示 `asset:12` 说不清往哪儿粘，得说清去处 */
+const REF_HINT = '填进响应模板「资源」格式正文的引用串（asset:<资源ID>），点一下复制'
+
+/**
+ * 复制资源引用串。
+ *
+ * **只读态也给复制**：viewer / 公开项目访客看不到「操作」列，却照样要在响应模板里
+ * 引用资源，所以这一列不能进 `canEdit` 的 gate。
+ *
+ * 拼法 `asset:` + id 与模板里显示的那一串逐字相同，两处各写一次是刻意的：
+ * 那边管「看得见」、这边管「粘得走」，`scripts/asset-library.test.mts` 第 11 组
+ * 分别钉住两处，光钉一处等于没钉住「显示的和复制的是同一个串」。
+ */
+async function onCopyRef(row: Asset) {
+  const ref = `asset:${row.id}`
+  try {
+    await copyToClipboard(ref)
+    ElMessage.success(`资源引用 ${ref} 已复制`)
+  } catch {
+    // 非安全上下文/旧浏览器下 copyToClipboard 会抛；不提示等于点了没反应
+    ElMessage.error('复制失败，请手动复制')
+  }
+}
+
 /* ---------- 行操作 ---------- */
 async function onRename(row: Asset) {
   let value: string
@@ -644,6 +692,23 @@ watch(projectId, () => {
   font-size: 20px;
   display: inline-flex;
   vertical-align: middle;
+}
+
+/* 引用串：等宽显示（它是一段代码，不是一串数字）+ 原生 button 的边框/背景全抹掉。
+   仓里没有全局等宽类（`.mono` 是 ProjectListView 的 scoped），所以按各组件既有
+   口径就地写一条（与 TemplateEditor/MatchCondRow 等同一份 font-family）。 */
+.al-ref {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--mp-color-primary);
+}
+.al-ref:hover {
+  text-decoration: underline;
 }
 
 .al-ops {
