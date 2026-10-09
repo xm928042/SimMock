@@ -23,10 +23,25 @@
 -->
 <template>
   <el-dialog v-model="visible" title="选择资源" width="720px" class="ap-dialog" @open="onOpen">
-    <el-input v-model="keyword" placeholder="搜索资源名" clearable class="ap-search"
-              @keyup.enter="search()" @clear="search()" />
+    <!-- 三个筛选条件一行：名称 / 类型 / 资源ID。窄屏（<900px）下 flex-wrap 换行，
+         不会把 ID 框挤出弹窗 —— 那样用户会以为筛选不存在。 -->
+    <div class="ap-filters">
+      <el-input v-model="keyword" placeholder="搜索资源名" clearable class="ap-search"
+                @keyup.enter="search()" @clear="search()" />
+      <el-select v-model="kindFilter" class="ap-kind" @change="search()">
+        <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+      </el-select>
+      <el-input v-model="assetIdRaw" placeholder="资源 ID" clearable class="ap-id"
+                @keyup.enter="search()" @clear="search()" />
+    </div>
+    <p v-if="idError" class="ap-err" data-testid="ap-id-error">{{ idError }}</p>
+    <!-- `row-key="id"` 不是可选项，是**筛选能正确工作的前提**（实测踩出来的）。
+         el-table 缺 row-key 时按**数组下标**识别行：`?asset_id=6` 筛出 1 行后
+         再筛 `?asset_id=1`，下标 0 的那行被复用成新数据，但 DOM 节点没重建，
+         结果停在上一帧 —— 界面上是「筛了没反应」，请求其实每次都发出去了。
+         资源库页一直有 row-key="id"，只有这个弹窗漏了。 -->
     <el-table :data="items" v-loading="loading" border height="380"
-              @row-click="onPick" highlight-current-row>
+              row-key="id" @row-click="onPick" highlight-current-row>
       <el-table-column label="" width="56">
         <template #default="{ row }">
           <img v-if="thumbUrlForRow(row.id) && isPreviewableImageMime(row.mime)"
@@ -36,6 +51,12 @@
         </template>
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="160" />
+      <!-- 资源 ID：显示可复制的 `asset:<id>` 而不是裸数字 —— 用户要往正文里粘
+           就是这一整串。与资源库页同一份实现（AssetRefCell），不各写一份。
+           宽度 136 = 10 位 id 整串不截断的理由见 AssetLibraryView 同列注释。 -->
+      <el-table-column label="资源 ID" width="136">
+        <template #default="{ row }"><AssetRefCell :id="row.id" /></template>
+      </el-table-column>
       <el-table-column label="类型" width="110">
         <template #default="{ row }">
           <el-tag size="small" :type="row.kind === 'upload' ? 'success' : 'warning'">
@@ -77,17 +98,21 @@ import {
   type Asset,
 } from '@/api/assets'
 import {
+  assetKindParam,
+  ASSET_KIND_OPTIONS,
   cacheThumbBytes,
   createThumbCache,
   disposeThumbCache,
   evictThumbs,
   isPreviewableImageMime,
+  parseAssetIdFilter,
   thumbLimiter,
   thumbUrlFor,
   THUMB_BYTES_BUDGET as THUMB_BUDGET,
   THUMB_COUNT_MAX,
   type ThumbCache,
 } from '@/utils/assetLibrary'
+import AssetRefCell from './AssetRefCell.vue'
 
 const visible = defineModel<boolean>({ default: false })
 const props = defineProps<{ projectId: number }>()
@@ -99,17 +124,52 @@ const page = ref(1)
 const keyword = ref('')
 const loading = ref(false)
 
+/* ---------- 筛选（2026-10-09）---------- */
+/** 类型筛选。空串 = 不过滤（不是「什么都不返回」，那会被当成 bug 报上来） */
+const kindFilter = ref<'' | 'upload' | 'url'>('')
+/** ID 输入框的**原始**字符串：单独存是因为校验要针对用户实际敲的东西 */
+const assetIdRaw = ref('')
+/** 校验通过、真正发给后端的 id。null = 不过滤 */
+const assetIdFilter = ref<number | null>(null)
+/** ID 非法时的就地提示；非空时**不发请求** */
+const idError = ref('')
+
 /** 缩略图缓存与资源库页共用同一套记账/淘汰逻辑（模块级单例闸门） */
 let cache: ThumbCache = createThumbCache()
 /** 当前这一页的 id：淘汰时受保护，否则一整页原图会互相挤掉（见 evictThumbs） */
 const keepIds = new Set<number>()
 
+/**
+ * 读 ID 输入框。
+ *
+ * 返回 `undefined` 表示「**不要发请求**」—— 非法值就地提示就停。
+ * 这是前端那道防线；后端 `asset_id: int = Query(None, ge=1)` 是第二道，
+ * 两者互不依赖（前端拦体验，后端拦契约）。
+ */
+function readIdFilter(): number | null | undefined {
+  const res = parseAssetIdFilter(assetIdRaw.value)
+  if (!res.ok) {
+    idError.value = res.message
+    return undefined
+  }
+  idError.value = ''
+  return res.value
+}
+
 async function search() {
+  const id = readIdFilter()
+  if (id === undefined) return
+  assetIdFilter.value = id
   page.value = 1
   await load(1)
 }
 
 function goPage(p: number) {
+  // 翻页也走一遍校验：用户可能先搜成功了、再把 ID 改成非法值然后点下一页。
+  // 那时若照发，上一页的结果会带着一个**根本没生效**的筛选条件显示出来。
+  const id = readIdFilter()
+  if (id === undefined) return
+  assetIdFilter.value = id
   load(p)
 }
 
@@ -118,7 +178,12 @@ async function load(p: number) {
   loading.value = true
   page.value = p
   try {
-    const { data } = await listAssets(props.projectId, p, keyword.value)
+    const { data } = await listAssets(props.projectId, {
+      page: p,
+      keyword: keyword.value,
+      kind: assetKindParam(kindFilter.value),
+      assetId: assetIdFilter.value,
+    })
     items.value = data.items
     total.value = data.total
     keepIds.clear()
@@ -172,8 +237,13 @@ function onPick(row: Asset) {
 }
 
 function onOpen() {
-  // 每次打开都从第一页重新查 —— 上次的关键词不该悄悄留着
+  // 每次打开都从第一页重新查 —— 上次的筛选不该悄悄留着。
+  // 四个都要重置：漏掉任何一个，用户会看到「上次筛出来的结果」却毫无提示。
   keyword.value = ''
+  kindFilter.value = ''
+  assetIdRaw.value = ''
+  assetIdFilter.value = null
+  idError.value = ''
   load(1)
 }
 
@@ -191,7 +261,23 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.ap-search { margin-bottom: 8px; }
+/* 筛选栏：名称输入自适应占满余量，另两个定宽。窄屏换行而不是把 ID 框挤出去。 */
+.ap-filters {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.ap-search { flex: 1 1 220px; min-width: 0; }
+.ap-kind { flex: 0 0 118px; }
+.ap-id { flex: 0 0 130px; }
+/* 错误提示占独立一行，不挤动表格 —— 表格在跳动会让「哪行被筛掉了」更难判断 */
+.ap-err {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--mp-color-danger, #f56c6c);
+}
 .ap-thumb { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
 .ap-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .ap-total { font-size: 12px; color: #909399; }

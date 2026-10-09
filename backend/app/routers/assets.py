@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi import Response as FastAPIResponse
@@ -349,6 +349,8 @@ async def list_assets(
     session: SessionDep,
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     keyword: str | None = Query(None, description="按资源名模糊搜索"),
+    kind: Literal["upload", "url"] | None = Query(None, description="按类型筛选；不传=全部"),
+    asset_id: int | None = Query(None, ge=1, description="按资源 ID 精确匹配；不传=不限"),
 ):
     """列表：默认 20 条/页。缩略图不生成，字节走预览端点（规格 §3.1）。
 
@@ -357,10 +359,37 @@ async def list_assets(
     `page_offset()` 的夹逼是**两道互不依赖的防线**，理由见
     `app/utils/pagination.py` 的模块 docstring（越界 offset 是 1064 语法错 →
     未捕获 → 500，而触发它只需要一个 query 参数）。
+
+    ## 筛选为什么必须落在这一层（而不是前端过滤 rows）
+
+    本端点是**服务端分页**：先 count 再 offset/limit。前端过滤只能筛当前
+    这 20 条，`total` 仍是未筛前的数，翻页还会漏项 —— 用户搜一个存在的
+    资源 ID 却看到空列表，还以为资源没了。所以 kind / asset_id 都进 where。
+
+    ## 三个条件是 AND，不是 OR
+
+    「搜名字里带 logo 的**本地上传**且 **id=12**」是一句话，不是三个候选集。
+
+    ## `asset_id` 精确匹配而不是 LIKE
+
+    用户手上是 `asset:12` 这个引用串，扒下数字粘进来就要**那一条**。
+    模糊匹配（`LIKE '%1%'`）会把 id 13/31/135 全拽出来，反而更难找。
+
+    ## `ge=1` 与 `page` 同一哲学：宁可报错也不静默忽略
+
+    传 `asset_id=abc` 若被当成「不限」，用户会以为筛选生效了；
+    传 `asset_id=0` 同理。两条都是「答非所问」，所以交给 422。
+
+    `kind` 用 `Literal` 而非 `str`：非法值自动 422，且 OpenAPI 自文档化
+    （全仓既有约定，见 `routers/project_tokens.py`、`routers/ai_providers.py`）。
     """
     where = [Asset.project_id == project.id]
     if keyword and keyword.strip():
         where.append(Asset.name.like(_like_pattern(keyword), escape=_LIKE_ESCAPE))
+    if kind is not None:
+        where.append(Asset.kind == kind)
+    if asset_id is not None:
+        where.append(Asset.id == asset_id)
     total = int((await session.execute(
         select(func.count()).select_from(Asset).where(*where))).scalar() or 0)
     rows = (await session.execute(

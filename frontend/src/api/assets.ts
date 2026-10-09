@@ -68,9 +68,36 @@ export const PAGE_SIZE = 20
 /** 后端 `app/utils/pagination.py` 的 `MAX_PAGE`：page 上界。前端做钳制，避免打 422。 */
 export const MAX_PAGE = 1_000_000
 
-export function listAssets(projectId: number, page = 1, keyword?: string) {
+/**
+ * 列表查询条件。
+ *
+ * ## 为什么是对象而不是继续加位置参数
+ *
+ * 原来只有 `(projectId, page, keyword)`。加类型与 ID 后会变成 5 个位置参数 ——
+ * `listAssets(pid, 1, '', 'upload', 12)` 里两个数字和两个字符串紧挨着，
+ * 传错顺序编译器不报错，只在运行时安静地筛错。这类 bug 极难查。
+ */
+export interface AssetListQuery {
+  page?: number
+  keyword?: string
+  /** 不传 / undefined / null = 不过滤。后端用 Literal，非法值会 422。 */
+  kind?: AssetKind | null
+  /** 资源 ID **精确**匹配。不传 / undefined / null = 不限。 */
+  assetId?: number | null
+}
+
+export function listAssets(projectId: number, query: AssetListQuery = {}) {
+  const { page = 1, keyword, kind, assetId } = query
   return api.get<AssetList>(`/api/v1/projects/${projectId}/assets`, {
-    params: { page, keyword: keyword || undefined },
+    params: {
+      page,
+      keyword: keyword || undefined,
+      kind: kind || undefined,
+      // ⚠️ **线上参数名是 `asset_id`（下划线）**，不是驼峰。
+      // 写 `assetId` 的话 axios 会照原样发出 `?assetId=12`，后端把它当未知 query
+      // 忽略 → 筛选静默失效、列表返回全量，界面上看不出任何异常。
+      asset_id: assetId || undefined,
+    },
   })
 }
 

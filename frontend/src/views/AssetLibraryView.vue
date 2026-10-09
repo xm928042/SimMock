@@ -58,16 +58,32 @@
       <span class="al-quota-note">（按原始字节计，实际入库约 ×1.33）</span>
     </p>
 
-    <el-input
-      v-model="keyword"
-      placeholder="搜索资源名"
-      clearable
-      class="al-search"
-      @keyup.enter="reload(1)"
-      @clear="reload(1)"
-    >
-      <template #prefix><el-icon><search /></el-icon></template>
-    </el-input>
+    <!-- 三个筛选条件一行：名称 / 类型 / 资源ID。窄屏（<900px）换行，
+         而不是把 ID 框挤出可视区。 -->
+    <div class="al-filters">
+      <el-input
+        v-model="keyword"
+        placeholder="搜索资源名"
+        clearable
+        class="al-search"
+        @keyup.enter="applyFilters()"
+        @clear="applyFilters()"
+      >
+        <template #prefix><el-icon><search /></el-icon></template>
+      </el-input>
+      <el-select v-model="kindFilter" class="al-kind" @change="applyFilters()">
+        <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+      </el-select>
+      <el-input
+        v-model="assetIdRaw"
+        placeholder="资源 ID"
+        clearable
+        class="al-id"
+        @keyup.enter="applyFilters()"
+        @clear="applyFilters()"
+      />
+    </div>
+    <p v-if="idError" class="al-err" data-testid="al-id-error">{{ idError }}</p>
 
     <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
       <el-table-column label="预览" width="72" align="center">
@@ -108,17 +124,16 @@
         **刻意不进 `canEdit` 的 gate**：`canEdit` 只管「操作」列的增删改，
         而只读用户（viewer / 公开项目访客）同样要在响应模板里引用资源。
 
+        实现抽在 `AssetRefCell.vue`：响应编辑器的「选择资源」弹窗要显示同一串，
+        各写一份必然分叉（文案/样式改一处忘一处）。
+
         宽度 136：实测等宽 12px 下每字符 7.23px，格内可用 136 - 左右各 8px 边距 = 120px。
         用 124 的话可用只剩 108px，放不下 10 位 id（后端列宽是 INT，理论上界 10 位）；
         136 能把 `asset:9999999999` 整串放下不截断。给固定 width 而不是 min-width，
         是为了让「名称」继续吃掉剩余余量（窄屏布局见 8a01a3f）。
       -->
       <el-table-column label="资源 ID" width="136">
-        <template #default="{ row }">
-          <button type="button" class="al-ref" :title="REF_HINT" @click="onCopyRef(row)">
-            {{ `asset:${row.id}` }}
-          </button>
-        </template>
+        <template #default="{ row }"><AssetRefCell :id="row.id" /></template>
       </el-table-column>
       <el-table-column label="类型" width="110">
         <template #default="{ row }">
@@ -238,15 +253,18 @@ import {
   type Asset,
 } from '@/api/assets'
 import { confirmAction } from '@/utils/confirm'
-import { copyToClipboard } from '@/utils/clipboard'
 import { detailToUserText } from '@/utils/errorText'
+import AssetRefCell from '@/components/workbench/AssetRefCell.vue'
 import {
+  ASSET_KIND_OPTIONS,
   THUMB_BYTES_BUDGET,
   THUMB_COUNT_MAX,
+  assetKindParam,
   cacheThumbBytes,
   createThumbCache,
   disposeThumbCache,
   errorTextOf,
+  parseAssetIdFilter,
   releaseThumb,
   reportUploadResult,
   thumbLimiter,
@@ -269,6 +287,30 @@ const quotaBytes = ref(0)
 const loading = ref(false)
 const page = ref(1)
 const keyword = ref('')
+
+/* ---------- 筛选（2026-10-09）---------- */
+/** 类型筛选。空串 = 不过滤（与 AssetPicker 同一口径与同一个选项表） */
+const kindFilter = ref<'' | 'upload' | 'url'>('')
+/** ID 输入框原始串；校验要针对用户实际敲的东西，所以不直接存 number */
+const assetIdRaw = ref('')
+/** 校验通过、真正发给后端的 id */
+const assetIdFilter = ref<number | null>(null)
+const idError = ref('')
+
+/**
+ * 应用筛选并回到第一页。ID 非法时**就地提示且不发请求** ——
+ * 前端这道拦体验，后端 `asset_id: int = Query(None, ge=1)` 拦契约，互不依赖。
+ */
+function applyFilters() {
+  const res = parseAssetIdFilter(assetIdRaw.value)
+  if (!res.ok) {
+    idError.value = res.message
+    return
+  }
+  idError.value = ''
+  assetIdFilter.value = res.value
+  void reload(1)
+}
 
 const quotaText = computed(
   () => `已用 ${formatBytes(usedBytes.value)} / 上限 ${formatBytes(quotaBytes.value)}`,
@@ -388,13 +430,18 @@ async function reload(p = 1) {
   // 后端 page 上界 1_000_000，越界是 422 不是空集，所以前端自己钳住
   let target = Math.min(Math.max(1, Math.floor(p)), MAX_PAGE)
   loading.value = true
+  const query = {
+    keyword: keyword.value,
+    kind: assetKindParam(kindFilter.value),
+    assetId: assetIdFilter.value,
+  }
   try {
-    let { data } = await listAssets(projectId.value, target, keyword.value)
+    let { data } = await listAssets(projectId.value, { page: target, ...query })
     // 删掉本页最后一条后回退一页重取，别把用户晾在空白页上。
     // 只回退一级：列表在重取期间不会变得更空，一级足够，且不给请求放大留口子。
     if (data.items.length === 0 && target > 1) {
       target -= 1
-      ;({ data } = await listAssets(projectId.value, target, keyword.value))
+      ;({ data } = await listAssets(projectId.value, { page: target, ...query }))
     }
     page.value = target
     rows.value = data.items
@@ -531,30 +578,9 @@ async function onCreateUrl() {
   }
 }
 
-/* ---------- 引用串复制 ---------- */
-/** 「资源 ID」列每格的 title：光显示 `asset:12` 说不清往哪儿粘，得说清去处 */
-const REF_HINT = '填进响应模板「资源」格式正文的引用串（asset:<资源ID>），点一下复制'
-
-/**
- * 复制资源引用串。
- *
- * **只读态也给复制**：viewer / 公开项目访客看不到「操作」列，却照样要在响应模板里
- * 引用资源，所以这一列不能进 `canEdit` 的 gate。
- *
- * 拼法 `asset:` + id 与模板里显示的那一串逐字相同，两处各写一次是刻意的：
- * 那边管「看得见」、这边管「粘得走」，`scripts/asset-library.test.mts` 第 11 组
- * 分别钉住两处，光钉一处等于没钉住「显示的和复制的是同一个串」。
- */
-async function onCopyRef(row: Asset) {
-  const ref = `asset:${row.id}`
-  try {
-    await copyToClipboard(ref)
-    ElMessage.success(`资源引用 ${ref} 已复制`)
-  } catch {
-    // 非安全上下文/旧浏览器下 copyToClipboard 会抛；不提示等于点了没反应
-    ElMessage.error('复制失败，请手动复制')
-  }
-}
+/* 引用串（`asset:<id>`）的显示与复制已搬进 components/workbench/AssetRefCell.vue：
+   「选择资源」弹窗要显示同一串，各写一份必然分叉（改文案/样式只改一处）。
+   组件的只读态说明见那里的文件头注释。 */
 
 /* ---------- 行操作 ---------- */
 async function onRename(row: Asset) {
@@ -677,9 +703,23 @@ watch(projectId, () => {
   color: var(--mp-color-text-placeholder);
 }
 
-.al-search {
-  max-width: 320px;
+/* 筛选栏：名称输入吃余量（但不超过 320px，免得一行全是框没有留白），
+   类型与 ID 定宽。窄屏（<900px）换行，不把 ID 框挤出可视区。 */
+.al-filters {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
   margin-bottom: 12px;
+}
+.al-search { flex: 1 1 200px; max-width: 320px; min-width: 0; }
+.al-kind { flex: 0 0 118px; }
+.al-id { flex: 0 0 130px; }
+/* 错误提示独立成行，不挤动表格 —— 表格跳动会让「哪行被筛掉了」更难判断 */
+.al-err {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--mp-color-danger, #f56c6c);
 }
 
 /* 缩略图：原字节 + CSS 缩放，服务端不生成任何缩略图 */
@@ -704,22 +744,7 @@ watch(projectId, () => {
   vertical-align: middle;
 }
 
-/* 引用串：等宽显示（它是一段代码，不是一串数字）+ 原生 button 的边框/背景全抹掉。
-   仓里没有全局等宽类（`.mono` 是 ProjectListView 的 scoped），所以按各组件既有
-   口径就地写一条（与 TemplateEditor/MatchCondRow 等同一份 font-family）。 */
-.al-ref {
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: pointer;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--mp-color-primary);
-}
-.al-ref:hover {
-  text-decoration: underline;
-}
+/* 「引用串」一格的等宽样式已搬进 AssetRefCell.vue（弹窗那一格要用同一份） */
 
 .al-ops {
   display: flex;

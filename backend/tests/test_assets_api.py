@@ -948,6 +948,186 @@ async def test_list_assets_keyword_with_like_wildcards_is_literal(session):
     assert r.json()["total"] == 0
 
 
+# ---- 类型 / 资源ID 筛选（2026-10-09） ---------------------------------------
+#
+# 这两个筛选**必须在服务端**：本端点是服务端分页（先 count 再 offset/limit），
+# 前端过滤只能筛当前 20 条，total 仍是未筛前的数，翻页还会漏项 ——
+# 用户搜一个确实存在的资源 ID 却看到空列表，还以为资源没了。
+
+
+async def _seed_upload(c: AsyncClient, pid: int, filename: str = "a.png",
+                       name: str | None = None) -> int:
+    r = await _upload(c, pid, filename, PNG, name)
+    assert r.status_code == 201, r.text
+    # 上传端点是**批量**语义（一次可传多个 files），返回的是列表而非单个对象
+    return r.json()[0]["id"]
+
+
+async def _seed_url(c: AsyncClient, pid: int, name: str = "u") -> int:
+    r = await c.post(
+        f"{_ASSETS_URL.format(pid=pid)}/url",
+        headers=_bearer("alice"),
+        json={"name": name, "url": "https://example.com/a.png"},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+async def test_list_assets_kind_filter_selects_only_that_kind(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _seed_upload(c, p.id, "a.png")
+        await _seed_upload(c, p.id, "b.png")
+        await _seed_url(c, p.id)
+
+        r_url = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?kind=url",
+                            headers=_bearer("alice"))
+        r_upload = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?kind=upload",
+                               headers=_bearer("alice"))
+    assert r_url.status_code == 200
+    body = r_url.json()
+    # total 也要跟着筛 —— 只筛 items 不筛 total 的话，分页器会说谎
+    assert body["total"] == 1
+    assert [i["kind"] for i in body["items"]] == ["url"]
+    assert r_upload.json()["total"] == 2
+
+
+async def test_list_assets_kind_absent_returns_all(session):
+    """不传 kind = 不过滤（不是「什么都不返回」，那是另一种 bug）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _seed_upload(c, p.id, "a.png")
+        await _seed_url(c, p.id)
+        r = await c.get(_ASSETS_URL.format(pid=p.id), headers=_bearer("alice"))
+    assert r.status_code == 200
+    assert r.json()["total"] == 2
+
+
+async def test_list_assets_asset_id_exact_hit(session):
+    _, p = await _seed(session)
+    async with _client() as c:
+        first = await _seed_upload(c, p.id, "a.png")
+        await _seed_upload(c, p.id, "b.png")
+        third = await _seed_upload(c, p.id, "c.png")
+
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?asset_id={third}",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 1
+    assert [i["id"] for i in body["items"]] == [third]
+    assert first != third
+
+
+async def test_list_assets_asset_id_is_exact_not_substring(session):
+    """asset_id 必须精确匹配，**不是** LIKE '%x%'。
+
+    构造刻意不依赖 id 的具体取值（测试库跨用例累积，id 不是从 1 开始的）：
+    本项目只有 target 这一个资源，取它十进制串**去掉末位**得到的 sub，
+    必然不等于 target。于是精确实现必然 0 条；
+    若误写成 LIKE，str(sub) 是 str(target) 的前缀，会把 target 拽出来 —— 1 条。
+
+    两条断言差的就是这一点，所以这条用例真的能判别，不是恒真。
+
+    需要 target 是**两位数以上**：单个数字的十进制串没有「更短的子串」，
+    而判别必须靠「比它短的那个数恰好是它的前缀」。所以这里循环建到 id 两位数为止
+    —— 不能拿「id 还小就 skip」糊过去，skip 掉的判别式等于没有判别式。
+
+    ⚠️ 断言写成「**target 不在结果里**」而不是「结果为空」：测试库从不清表，
+    而 `_seed` 又是幂等的（复用同一个 project_code），项目里必然留着历次运行
+    的资源。写成 total==0 会因为一条不相干的历史资源而误报失败。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        target = 0
+        for i in range(20):
+            target = await _seed_upload(c, p.id, f"probe{i}.png", name=f"probe{i}")
+            if target >= 10:
+                break
+        assert target >= 10, "连建 20 个资源都没拿到两位数 id，判别式无从构造"
+        sub = int(str(target)[:-1])
+        assert sub != target and str(target).startswith(str(sub)), "子串构造失效"
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?asset_id={sub}",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200
+    hit = [i["id"] for i in r.json()["items"]]
+    assert target not in hit, (
+        f"asset_id={sub} 命中了 id={target} —— 这正是子串匹配（LIKE '%{sub}%'）的表现")
+
+
+async def test_list_assets_asset_id_no_match_is_empty(session):
+    """不存在的 id → 空集（不是报错，也不是忽略该条件返回全部）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        await _seed_upload(c, p.id, "a.png")
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?asset_id=99999999",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 0
+    assert body["items"] == []
+
+
+async def test_list_assets_filters_are_and_together(session):
+    """三个条件是 AND：名字命中 + 类型对上 + id 对上，三者缺一不可。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        # 名字**显式**给全：上传端点会从文件名推导资源名（去扩展名），
+        # 推导出来的名字可能正好撞上下面那个 url 资源，409 会让本用例失去意义
+        up = await _seed_upload(c, p.id, "logo-up.png", name="logo-up")
+        await _seed_url(c, p.id, "logo-link")       # 同含 logo 但是 url 型
+        await _seed_upload(c, p.id, "other.png", name="other")  # 同类型但不同名
+
+        ok = await c.get(
+            f"{_ASSETS_URL.format(pid=p.id)}?keyword=logo&kind=upload&asset_id={up}",
+            headers=_bearer("alice"))
+        wrong_kind = await c.get(
+            f"{_ASSETS_URL.format(pid=p.id)}?keyword=logo&kind=url",
+            headers=_bearer("alice"))
+        wrong_name = await c.get(
+            f"{_ASSETS_URL.format(pid=p.id)}?keyword=nope&kind=upload",
+            headers=_bearer("alice"))
+    assert ok.json()["total"] == 1
+    assert ok.json()["items"][0]["id"] == up
+    # 同名但类型不同 → 只剩 url 那条，说明 kind 真的参与了 AND
+    assert wrong_kind.json()["total"] == 1
+    assert wrong_kind.json()["items"][0]["kind"] == "url"
+    assert wrong_name.json()["total"] == 0
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "abc", "1.5", ""])
+async def test_list_assets_asset_id_rejects_non_positive_int(session, bad):
+    """asset_id 必须是正整数：非法值 422，而不是被当成「不筛选」。
+
+    静默忽略比报错更坏 —— 用户以为筛选生效了，实际拿到的是全量列表。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?asset_id={bad}",
+                        headers=_bearer("alice"))
+    assert r.status_code == 422, r.text
+
+
+async def test_list_assets_kind_rejects_unknown_value(session):
+    """kind 用 Literal：未知值 422，且 OpenAPI 里自文档化只有两种。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?kind=bogus",
+                        headers=_bearer("alice"))
+    assert r.status_code == 422, r.text
+
+
+async def test_list_assets_asset_id_scoped_to_project(session, other_project):
+    """别的项目的资源 id 查不到 —— 筛选不能成为跨项目探测存在性的旁路。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        foreign = await _seed_upload(c, other_project.id, "x.png")
+        r = await c.get(f"{_ASSETS_URL.format(pid=p.id)}?asset_id={foreign}",
+                        headers=_bearer("alice"))
+    assert r.status_code == 200
+    assert r.json()["total"] == 0
+
+
 async def test_list_assets_page_ge_1(session):
     _, p = await _seed(session)
     async with _client() as c:

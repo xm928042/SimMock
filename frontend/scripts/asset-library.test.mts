@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（12 组 / 451 条）===========================
+ * ============================ 断言清单（12 组 / 466 条）===========================
  *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9 / 10 / 11
  *   （第 8 段是 B4 预览判读，它下面没有自己的 == 标题行，编号从 8i 起）
  *
@@ -1713,45 +1713,70 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
   yes(/label="操作"[^>]*fixed="right"/.test(view), '操作列仍是 fixed="right"（没被新列挤走）')
 
   // ── 2. 显示的是引用串，不是裸数字 ────────────────────────────────────────
-  // 缺陷：只显示 `12`，用户还得自己拼出 `asset:12` 才能填，等于没解决
-  yes(view.includes('`asset:${row.id}`'), '模板里按 `asset:${row.id}` 拼引用串')
+  // ⚠️ 这一串现在住在 `AssetRefCell.vue`（两页共用一份），不在 view 里。
+  //   下面 2/3/5 组的断言都已改指向 cell —— 断言的对象跟着实现走，
+  //   但**意图不变**：显示的、复制的必须是同一个串。
+  const cell = readFileSync(new URL('../src/components/workbench/AssetRefCell.vue', import.meta.url), 'utf8')
+  const cellStyle = cell.slice(cell.indexOf('<style scoped>'))
+  const cellSpan = (at: number, until: string): string =>
+    at < 0 ? '' : cell.slice(at, cell.indexOf(until, at + 1))
+  yes(cell.includes('`asset:${props.id}`'), '共用组件按 `asset:<id>` 拼引用串')
   // 缺陷：某一处退回裸 id（哪怕只是退化渲染），用户粘进模板就是坏的
-  yes(!/{{\s*row\.id\s*}}/.test(view), '没有任何一处把裸 row.id 直接渲染出来')
+  yes(!/{{\s*(?:row|props)\.id\s*}}/.test(cell), '组件里没有任何一处把裸 id 直接渲染出来')
+
+  // 缺陷：抽了组件却没让两页都用上 → 其中一页退回自己的内联复制，两份分叉
+  yes(view.includes('<AssetRefCell'), '资源库页用的是共用组件')
+  const picker = readFileSync(new URL('../src/components/workbench/AssetPicker.vue', import.meta.url), 'utf8')
+  yes(picker.includes('<AssetRefCell'), '「选择资源」弹窗用的也是同一个组件')
+  // 缺陷：两页各写一份拼串 —— 改前缀只改一处，另一处静默发出去还是坏的
+  yes(!view.includes('`asset:${row.id}`') && !picker.includes('`asset:${row.id}`'),
+     '两页都不再各自拼引用串（唯一真源在 AssetRefCell）')
 
   // ── 3. 点一下能复制走 ───────────────────────────────────────────────────
-  const copyFn = span(view.indexOf('async function onCopyRef'), '\n}\n')
+  const copyFn = cellSpan(cell.indexOf('async function onCopy'), '\n}\n')
   // 缺陷：这一列只能看不能复制，用户得手抄到响应模板里去
   yes(copyFn !== '' && copyFn.includes('copyToClipboard('), '点一下走 copyToClipboard')
   // 缺陷：复制的是裸 id 而不是引用串 → 粘进模板一样是坏的
-  yes(copyFn.includes('`asset:${row.id}`'), '复制走的是 `asset:<id>` 整串')
+  yes(copyFn.includes('refText'), '复制走的是 `asset:<id>` 整串（不是裸 id）')
   // 缺陷：点了没反馈，用户不知道到底复制成功没有
   yes(/ElMessage\.success\(/.test(copyFn), '复制成功有 ElMessage 反馈')
   // 缺陷：文案只写「已复制」，用户不知道复制的是哪一串（页面上有多个资源）
-  yes(/ElMessage\.success\(`资源引用 \$\{\w+\} 已复制`\)/.test(copyFn),
+  // ⚠️ 插值两侧允许 `.value`（组件里用 ref 时就是这个形态）。
+  //   原正则只认 `\w+`，搬到组件里写成 `${refText.value}` 就整条变红 ——
+  //   而这条红是**正则没跟上重构**，不是实现坏了。放宽到「任意标识符 + 可选 .value」。
+  yes(/ElMessage\.success\(`资源引用 \$\{\w+(?:\.value)?\} 已复制`\)/.test(copyFn),
      '成功文案点名复制的是哪个引用串（如 asset:12）')
   // 缺陷：非安全上下文/旧浏览器下 copyToClipboard 会抛，抛了就没提示（静默失败）
   yes(copyFn.includes("ElMessage.error('复制失败，请手动复制')"), '复制失败有兜底提示')
   // 缺陷：只 import 了工具却没实际调用（写了个没人用的导入）
-  yes(view.includes("import { copyToClipboard } from '@/utils/clipboard'"), '确实引入了 copyToClipboard')
+  yes(cell.includes("import { copyToClipboard } from '@/utils/clipboard'"), '组件确实引入了 copyToClipboard')
 
   // ── 4. 只读态照样能引用 ─────────────────────────────────────────────────
   // 缺陷：把新列也 gate 进 canEdit → 只读用户（公开项目访客/viewer）还是没法引用。
   // refCol 取整列（见 columnOf 的注释），写在开标签上的 v-if 也算 gate。
   yes(refCol !== '' && !/canEdit/.test(refCol), '「资源 ID」列不在 canEdit 的 gate 里（只读也能显示/复制）')
   // 缺陷：复制入口藏进 v-if（新版写法：v-if 写在开标签上）
-  yes(!/v-if="canEdit"[^>]*class="al-ref/.test(view), '复制按钮本身也没有被 v-if="canEdit" 包住')
+  yes(!/v-if="canEdit"[^>]*class="a[rl]-ref/.test(view + picker), '复制按钮本身也没有被 v-if="canEdit" 包住')
+  // 缺陷：把只读保护搬到了共用组件里 → 组件整体对只读用户消失。
+  //   ⚠️ 必须连 `<template #default>` 一起查：写在插槽上的 v-if 是最自然的写法，
+  //   只扫属性会漏（下面那条专门盯它）。
+  yes(!/canEdit/.test(cell), '共用组件整体没被塞进 canEdit（只读用户也得能用）')
+  // 缺陷：插槽里给复制入口加了 v-if="canEdit"（改写法的第二常见形态）
+  yes(!/<template #default>[^<]*(<[^>]*>)*v-if="canEdit"/.test(view + picker)
+     && !/class="a[rl]-ref"[^>]*v-if="canEdit"/.test(view + picker),
+     '复制入口本身也没有被 v-if="canEdit" 包住（含插槽写法）')
   // 反面对照：为了做上面两条把只读保护拆了，同样是缺陷
   yes(columnOf('操作').includes('v-if="canEdit"'),
      '只读保护没被顺手拆掉：操作列仍受 canEdit 管')
 
   // ── 5. 这串是干什么的，得写在脸上 ───────────────────────────────────────
   // 缺陷：只显示 `asset:12` 而不说往哪填，用户仍不知道该粘到哪
-  yes(/:title="REF_HINT"/.test(refCol), '该格带 title 说明用途')
-  const hint = span(view.indexOf('const REF_HINT'), '\n')
+  yes(/:title="REF_HINT"/.test(cell), '该格带 title 说明用途')
+  const hint = cellSpan(cell.indexOf('const REF_HINT'), '\n')
   yes(hint.includes('响应模板') && hint.includes('asset:'),
      'title 文案点明「填进响应模板」的引用串')
   // 缺陷：id 长得像一串数字，不等宽显示读不出「这是段代码」
-  yes(/\.al-ref\s*\{[^}]*font-family:[^;]*monospace/.test(style), '引用串用等宽字体')
+  yes(/\.ar-ref\s*\{[^}]*font-family:[^;]*monospace/.test(cellStyle), '引用串用等宽字体')
 
   // ── 6. 跨语言/跨文件口径：拼出来的必须就是后端认的那一串 ─────────────────
   // 缺陷：后端正则换了前缀/写法，这里还在拼 `asset:` → 粘进去被判「不是资源形态」
@@ -1761,6 +1786,47 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
   // 缺陷：有人把 id 从前端类型里删了 → 模板编译期才炸
   const api = readFileSync(new URL('../src/api/assets.ts', import.meta.url), 'utf8')
   yes(/export interface Asset \{[\s\S]*?\n\s+id: number/.test(api), 'Asset 类型里带 id（数据早就返回了，缺的只是展示）')
+
+  // ── 7. 筛选：口径与「不会静默失效」 ──────────────────────────────────────
+  // ⚠️ 组 12 钉的是 `parseAssetIdFilter` 这个**纯函数**的行为；这里钉的是
+  //   「它真的被接进了两个页面，且接线没接错」——纯函数对、忘了调用照样是死代码。
+  const lib = readFileSync(new URL('../src/utils/assetLibrary.ts', import.meta.url), 'utf8')
+  // 缺陷：ID 筛选的线上参数名写成驼峰 `assetId` → 后端收不到、列表返回全量，
+  //   而且**界面看不出任何异常**（不报错、只是筛不动）。这是本次最容易踩的一脚。
+  yes(/asset_id:\s*assetId \|\| undefined/.test(api),
+     '列表请求把 assetId 映射成后端的 asset_id（驼峰会被静默忽略）')
+  // 缺陷：kind 空串原样发出 → `?kind=` 撞上 Literal 的 422
+  yes(/kind:\s*kind \|\| undefined/.test(api), 'kind 为空串时不下发该参数')
+  // 缺陷：漏接筛选 → 控件摆在那儿但列表不受影响（用户以为是自己筛错了）
+  yes(view.includes('parseAssetIdFilter') && view.includes('assetKindParam')
+     && picker.includes('parseAssetIdFilter') && picker.includes('assetKindParam'),
+     '两个页面都真的接上了 ID 与类型筛选（不是只摆控件）')
+  // 缺陷：ID 非法时仍然发请求 → 用户看到后端 422，而提示与「我敲错了」毫无关系
+  yes(view.includes("data-testid=\"al-id-error\"") && picker.includes("data-testid=\"ap-id-error\""),
+     '两页都有 ID 校验的就地提示位')
+
+  // ── 7b. 弹窗表格必须有 row-key（★活体实测踩出来的，不是想当然）──────
+  // 缺陷：`?asset_id=6` 筛出 1 行后再筛 `?asset_id=1`，el-table 缺 row-key 时
+  //   按**数组下标**识别行 → 下标 0 的行被复用，DOM 不重建，界面停在上一帧。
+  //   症状是「筛了没反应」，而 XHR 每次都发出去了 —— 只看请求会误判成正常。
+  //   这条断言钉源码；真正的判别在活体（见提交说明里 6→1→6→1 的逐帧比对）。
+  const pickerTable = picker.slice(picker.indexOf('<el-table :data="items"'))
+  yes(/row-key="id"/.test(pickerTable),
+     '弹窗表格有 row-key="id"（否则筛选后表格停在上一帧）')
+  // 缺陷：row-key 给了却写成 name（同一项目内可能重名 → 复用同样出错）
+  yes(!/row-key="name"/.test(pickerTable), 'row-key 用的是 id 而不是可能重名的 name')
+  // 缺陷：合法化时忘了置空上次那条错误，提示挂着不走
+  yes(/idError\.value\s*=\s*res\.message/.test(view) && /idError\.value\s*=\s*''/.test(view),
+     '非法时写提示、合法时清提示（不会挂着不走）')
+  // 缺陷：两个页面各维护一份选项表 → 加一种类型只改了一处
+  yes(/ASSET_KIND_OPTIONS/.test(view) && /ASSET_KIND_OPTIONS/.test(picker)
+     && /export const ASSET_KIND_OPTIONS/.test(lib), '选项表只有一份（utils 里那份）')
+
+  // ── 8. 纯函数自身行为（12 组的重复口径，此处只钉接线，不重复钉算法）───────
+  // ⚠️ `parseAssetIdFilter` 的等价类/边界值矩阵在 **scripts/parse-asset-id.test.mts**
+  //   （独立的可执行用例，不只是读源码）。这里只确认 utils 里导出的就是被调用的那个。
+  yes(/export function parseAssetIdFilter/.test(lib), 'parseAssetIdFilter 是导出的纯函数')
+  yes(/export function assetKindParam/.test(lib), 'assetKindParam 是导出的纯函数')
 }
 
 {
