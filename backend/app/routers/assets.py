@@ -49,7 +49,7 @@ from app.schemas.asset import (
     AssetUrlCreate,
 )
 from app.services.asset_refs import ref_counts, referencing_examples
-from app.services.asset_response import parse_image_body, parse_redirect_body
+from app.services.asset_response import parse_redirect_body
 from app.services.asset_store import (
     DEFAULT_BATCH_FILES,
     DEFAULT_MAX_FILE_MB,
@@ -584,7 +584,10 @@ async def create_url_asset(
 
 
 # ---------------------------------------------------------------------------
-# 改名 / 改展示方式
+# 改名 / 改展示方式 / 改网址（规格 §7、决策 D16）
+#
+# 三者都是「改属性」：不丢字节、不换类型，所以共用一个幂等 PUT。
+# 「换类型」不在这里 —— 见下方 convert-to-url 的 docstring。
 # ---------------------------------------------------------------------------
 
 
@@ -631,6 +634,49 @@ async def update_asset(
                 f"非图片资源（{row.mime}）只能用下载方式展示",
             )
         row.delivery = body.delivery
+    if body.url is not None:
+        # ⚠️ 判据/文案/截断**逐字复用**模块顶部的 `_URL_RE` / `_URL_SHAPE_MSG`
+        # 与 `_ascii_url`：同一个地址在「创建」「转链接」「改地址」三条路上必须
+        # 给出同一句结论，三处各判一遍必然分叉（分叉的后果是「新建时能填的地址，
+        # 改不了」）。
+        #
+        # ## 第一条闸门：只有 url 型能改网址（**不变式：不许看不懂的 kind 参与决策**）
+        #
+        # 这里问的是「**这是** url 吗」→ 白名单式 `== "url"`（与 `convert_asset_to_url`
+        # 的 `!= "upload"` 问法相反，见那处的注释：两处的枚举位置**由问题形态导出**，
+        # 不是风格）。写成 `kind != "upload"` 就 fail-open：第三种（脏）kind 会被
+        # 当成可改网址的资源，而它连「地址」这个概念都不成立。
+        #
+        # 为什么不把「改网址」也做成 upload → url 的入口：那是**换类型 + 丢字节**，
+        # D16 已经论证过它必须走独立端点（`convert-to-url`）。这里只回答
+        # 「已经是指向外部的资源，把指针挪到另一个外部地址」—— 不丢任何东西。
+        if row.kind != "url":
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "只有外部链接类型的资源可以修改网址"
+                "（上传的资源请先转为链接类型）",
+            )
+        url = body.url.strip()
+        # 第二条闸门：长度对齐 DB 列宽 String(2048)。**必须在入库前判**，
+        # 否则 MySQL 严格模式下是 DataError → 500（用户改个地址看到服务器错误）。
+        # 与 `AssetUrlCreate` 的 pydantic 约束是同一个上限，但**刻意不在同一层**：
+        # 见 `schemas/asset.py::AssetUpdate` 「为什么不与 AssetUrlCreate 分道扬镳」。
+        if len(url) > 2048:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "网址过长，请粘贴一个不超过 2048 个字符的完整网址",
+            )
+        # 第三条闸门：scheme + 空白/CRLF。URL 会被 B3 **原样**搬进 302 的
+        # Location（那个端点免认证公开），所以搬不进头的东西必须在这里挡掉。
+        if not _URL_RE.match(url):
+            raise AppError(ErrorCode.BAD_REQUEST, _URL_SHAPE_MSG)
+        url = _ascii_url(url)
+        row.url = url
+        # filename 跟着地址一起更新（截断到 255 = 该列列宽）：url 型的 filename
+        # 在创建与转换两条路上都等于 `url[:255]`，PUT 若只改 url 不改它，这一行
+        # 就成了三条写路径里唯一形状不一致的那种，而列表页展示的文件名会与
+        # 实际地址对不上。
+        row.filename = url[:255]
     try:
         await session.commit()
     except IntegrityError:
@@ -931,18 +977,22 @@ async def example_image(
     """从 example **当前**的 response_body 现取现解码。三个消费方：编辑器预览卡、
     资源选择器插入后的即时核对、调用日志的「查看图片」。
 
-    ## 为什么这条端点必须能解 `asset:<id>`
+    ⚠️ 2026-10-09：内联 base64 的「图片」格式已下线，本端点现在只处理
+    `asset:<id>` 一种格式，`parse_image_body` 那条分支随之删除（原来在这里
+    先解 base64、再按 `fmt` 分派）。曾经只有「图片」格式的端点会与资源格式
+    完全失灵 —— 那正是它必须解 `asset:<id>` 的原因，如今该格式本身没了。
 
-    调用日志里存的不是响应正文，而是 `CT · 字节数 · sha256 前 8 位`（B3 刻意不存
-    base64 全文，否则免认证端点会把日志表灌爆）。日志详情手上只有 example_id ——
-    **没有 body 可解**。所以只认 image 格式的实现会让「查看图片」对资源格式的
-    响应完全失灵，而资源格式恰恰是「有图可看」的那一类。
+    ## 为什么日志侧只有 example_id 也够用
+
+    调用日志里存的不是响应正文，而是 `CT · 字节数 · sha256 前 8 位`（不存全文，
+    否则免认证端点会把日志表灌爆）。日志详情手上只有 example_id —— **没有
+    body 可解**，所以字节要从**当前**这一行现取。这也是本端点存在的全部理由。
 
     ## ⚠️ 三条口径都不是本文件定的，改这里之前先读被判据的那一份
 
     | 判据 | 唯一真源 |
     |---|---|
-    | body 解析（data URI / 裸 base64 / `asset:<id>`） | `services/asset_response` |
+    | body 解析（`asset:<id>`） | `services/asset_response` |
     | 附件头（头名见下方代码） | `services/asset_store.content_disposition()` |
     | 位图白名单（非前缀判定） | `services/asset_store.is_bitmap_mime` |
     | 库里的 mime 能否进响应头 | `services/asset_store.safe_asset_mime` |
@@ -969,7 +1019,8 @@ async def example_image(
     ## 不渲染模板（与运行时的一处**已知**差异，别当成 bug 修掉）
 
     运行时下发的是 `body_out`（渲染 `${…}` 之后），本端点读的是**库里那一行**。
-    所以一个含插值的 image 模板在运行时会出图、在本端点会 400（base64 解不开）。
+    资源格式本身不做模板渲染，所以两边今天恰好一致；但这条契约仍在：若将来
+    允许插值引用（`asset:${…}`），本端点会因「整串解析」拒掉，运行时却能出图。
     这是「预览读的是已保存版本」这条契约的推论：编辑器那张卡本来就是给「保存后
     看一眼」用的，未保存的草稿由 UI 置灰。强行渲染会让本端点多一份模板引擎的
     依赖，而它的唯一用途（核对一张图）不需要那个能力。
@@ -988,33 +1039,6 @@ async def example_image(
     ex = row[0]
 
     fmt = (ex.response_format or "").lower()
-    if fmt == "image":
-        try:
-            ir = parse_image_body(ex.response_body)
-        except ValueError as e:
-            # 解析层的失败全是 ValueError，而全仓只注册 AppError
-            # （app/errors.py:63）—— 逃出去就是未捕获异常 = 500，撞规格 §9
-            # 的 500 禁令。文案是 asset_response 的规格 §9 逐字值。
-            raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
-        # ⚠️ **这里刻意不发 Content-Disposition**，与 `/raw` 的 upload 分支不同 ——
-        # 那不是漏写，是形态差异：`parse_image_body` 的出口 `sniff_image_mime`
-        # 对不在 `IMAGE_MIME_WHITELIST` 里的 mime 直接抛错，所以 `ir.mime`
-        # **恒为白名单内的位图**（svg / html 走不到这里）。也就是说这里
-        # 「非位图强制 attachment」那一支**不可达**，写出来就是一条无人能测的
-        # 防御分支（本项目这几轮一直在清理这种东西）。
-        # 要改判据就改 `sniff_image_mime`，那三个消费方会一起变 —— 这正是
-        # 「判据只有一份」要买到的东西。
-        return FastAPIResponse(
-            content=ir.data,
-            # CT 只用嗅探结果（data URI 自己声明的 mime 已被交叉校验掉，
-            # 不一致只记日志不采用）：nosniff 会禁止浏览器纠正 CT，
-            # 声明与字节不符时浏览器直接不渲染，见 asset_response 模块 docstring。
-            headers={
-                "Content-Type": ir.mime,
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
-
     if fmt == "asset":
         try:
             ref = parse_redirect_body(ex.response_body)

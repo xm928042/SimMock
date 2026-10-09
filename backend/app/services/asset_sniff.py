@@ -33,9 +33,6 @@ SCRIPT_MIME_DENYLIST = frozenset({
     "application/xml", "text/xml", "application/xslt+xml",
 })
 
-# 展示给用户的白名单文案（与规格 §9 逐字一致）
-_WHITELIST_HINT = "png / jpeg / gif / webp / bmp / ico"
-
 # 宽高上限。0 < 宽高 <= 65535 是唯一的合法性口径，四个分支共用。
 #
 # 为什么必须卡：下游 Asset.width/height 是 Column(Integer)（MySQL 有符号
@@ -278,22 +275,3 @@ def _jpeg_size(data: bytes) -> tuple[int, int] | None:
             return _dims(w, h)
         i += 2 + max(seg_len, 2)
     return None
-
-
-def sniff_image_mime(data: bytes | None) -> str:
-    """嗅探并要求是**位图白名单内**的 mime，否则抛 ValueError。
-
-    错误文案与规格 §9 逐字一致，调用方（路由层）转 400。
-    """
-    if not data or not data.strip():
-        raise ValueError("图片格式下模板不能为空")
-    mime = sniff_mime(data)
-    if mime in SCRIPT_MIME_DENYLIST:
-        raise ValueError(
-            f"暂不支持 {mime}，可用：{_WHITELIST_HINT}"
-        )
-    if mime not in IMAGE_MIME_WHITELIST:
-        raise ValueError(
-            f"暂不支持 {mime}，可用：{_WHITELIST_HINT}"
-        )
-    return mime

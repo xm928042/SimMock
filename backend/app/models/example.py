@@ -12,6 +12,10 @@
   * random_max     0~delay_max ms 均匀随机
   * random_range   delay_min~delay_max ms 均匀随机
   * weak_network    弱网模拟（默认 800~3000 ms 范围）
+- asset_delivery：模板级资源展示方式（2026-10-09），**三态**
+  * NULL            继承资源库那一行的 delivery
+  * inline          本模板引用的资源直接预览
+  * attachment      本模板引用的资源强制下载
 """
 
 from datetime import datetime, timezone
@@ -93,6 +97,31 @@ class ApiExample(Base):
     sort_order = Column(Integer, nullable=False, default=0, index=True)
 
     created_at = Column(DateTime(timezone=True), default=_utcnow)
+
+    # 模板级资源展示方式（2026-10-09）：让**同一个响应模板**覆盖资源库里的
+    # delivery 设置 —— 资源库里「直接显示」，某个只想拿它当下载附件的接口，
+    # 在模板上写一行即可，不必去改全局的资源。
+    #
+    # ## 必须是**三态**（NULL 不能收敛成 'inline'）
+    #
+    # | 值 | 含义 |
+    # |---|---|
+    # | `NULL`      | 继承资源库那一行的 delivery（默认，绝大多数用户要的就是它）|
+    # | `'inline'`  | 这个接口直接预览 |
+    # | `'attachment'` | 这个接口强制下载 |
+    #
+    # 若把「未设置」与「设置成预览」合并进同一列，就再也区分不出「用户没管过」
+    # 与「用户明确要预览」—— 而版本回滚、脏库排查、以及前端「这项被覆盖了吗」
+    # 的提示全都依赖这个区别。所以列宽给 10（'attachment' 是 10 个字符），
+    # 不用更短的别名去做「省空间的合并」。
+    #
+    # ## 为什么排在**表末尾**
+    #
+    # MySQL 的 `ALTER TABLE ... ADD COLUMN` 只能追加：插在中间会让本列的物理
+    # 位置与 `mockapi_schema.sql` 的列序对不上，而 AGENTS.md 要求
+    # 「模型 / 迁移 / 全量 DDL」三处逐字段一致 —— 列序是其中最容易漏的一项。
+    # 同理，它排在 `created_at` **之后**：时间戳列是全仓约定放在末尾的。
+    asset_delivery = Column(String(10), nullable=True)
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<ApiExample({self.id}, api={self.api_id}, name={self.name!r})>"

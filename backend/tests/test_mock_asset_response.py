@@ -69,31 +69,18 @@ from app.services.secret_box import encrypt_secret
 PNG = (b"\x89PNG\r\n\x1a\n"
        + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9 + \
-       b"\xff\xc0\x00\x11\x08\x00\x06\x00\x07\x03" + b"\x00" * 9 + b"\xff\xd9"
-B64_PNG = base64.b64encode(PNG).decode()
 # 空白填充 + <script>：嗅探只读前 256 字节 → 判成 text/plain（脚本类 denylist
 # 收不到）。这是「非位图必须强制下载」那条安全分支存在的**原因**。
 WS_PADDED_HTML = b"   \n" * 60 + b"<script>alert(1)</script>"
 
 # ---- 规格 §9 / 任务 8 交接的文案：**独立字面量**，故意不从被测模块 import ----
 SPEC_ASSET_REF_MSG = "资源格式下模板应为 asset:<资源ID>"
-SPEC_INLINE_TOO_LARGE = "内联图片上限 64KB，请改用资源库引用"
-SPEC_INVALID_BASE64 = "模板不是合法的 base64 图片数据"
 # 资源不存在 / 跨项目：两者**同一句**，不区分（避免存在性探测口）
 ASSET_GONE_RE = re.compile(r"^引用的资源 #(\d+) 不存在或已被删除$")
 
 
 def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
-
-
-def _png_of_size(n: int) -> bytes:
-    """恰好 n 字节、以 PNG magic 开头、头里带合法 IHDR 的载荷。"""
-    head = (b"\x89PNG\r\n\x1a\n"
-            + bytes.fromhex("0000000D4948445200000003000000020806000000"))
-    assert len(head) == 29
-    return head[:n] if n <= len(head) else head + b"\x00" * (n - len(head))
 
 
 def _sha8(data: bytes) -> str:
@@ -271,167 +258,54 @@ def log_reader(session):
 # ---------------------------------------------------------------------------
 # 内联图片（image 格式）
 # ---------------------------------------------------------------------------
+# 资源格式下与「响应契约」有关的几条
+#
+# ⚠️ 2026-10-09：这里原来叫 `TestInlineImage`（内联 base64 的「图片」格式），
+# 12 条随那个格式一起删掉 9 条。留下这 3 条的理由不是「舍不得」，
+# 而是它们守的**不变量与「正文是不是 base64」无关**：
+#   - 空 body 走文本路径（内容与 CT 都断，比 TestAssetRefEdgeCases 里那条
+#     只断状态码的更强）
+#   - 模板上的 status_code 被尊重
+#   - mock 调试响应头在字节形态下也发
+# 载体从 image + base64 换成 asset + 资源引用，断言一字未改。
+# ---------------------------------------------------------------------------
 
 
-class TestInlineImage:
-    async def test_image_inline_returns_bytes(self, client, mock_example_factory):
-        ex = await mock_example_factory(
-            response_format="image", response_body=f"data:image/png;base64,{B64_PNG}")
-        r = await client.get(ex["mock_url"])
-        assert r.status_code == 200
-        assert r.headers["content-type"] == "image/png"
-        assert r.headers["x-content-type-options"] == "nosniff"
-        assert r.content == PNG
-
-    async def test_ct_from_sniff_not_declaration(self, client, mock_example_factory):
-        """⚠️ 核心：声明 png 实为 JPEG → CT 必须是 image/jpeg。
-
-        nosniff 禁止浏览器纠正 CT，声明与字节不符时浏览器**什么都不显示**，
-        用户看到的是坏图而不是错图 —— 所以 CT 一律以 magic number 为准。
-        """
-        ex = await mock_example_factory(
-            response_format="image",
-            response_body=f"data:image/png;base64,{_b64(JPEG)}")
-        r = await client.get(ex["mock_url"])
-        assert r.status_code == 200
-        assert r.headers["content-type"] == "image/jpeg"
-        assert r.content == JPEG
-
-    async def test_explicit_user_ct_is_overridden_by_sniff(self, client, mock_example_factory):
-        """**CT 优先级只对 image/asset 反转**：解码出的字节与头必须一致。
-
-        存量 M18 是「显式 CT 最高权威」，这里刻意反过来：body 是图片字节，
-        尊重用户填的 `text/plain` 只会让浏览器下载而不是显示。
-        连带效果：`final_headers` 里那个 application/json 兜底也不会漏出去。
-        """
-        ex = await mock_example_factory(
-            response_format="image", response_body=f"data:image/png;base64,{B64_PNG}",
-            response_headers={"Content-Type": "text/plain", "X-Keep": "1"})
-        r = await client.get(ex["mock_url"])
-        assert r.status_code == 200
-        assert r.headers["content-type"] == "image/png"
-        assert r.headers["x-keep"] == "1", "非 CT 的自定义头必须照旧透传"
-
-    async def test_lowercase_user_ct_does_not_duplicate_header(self, client,
-                                                              mock_example_factory):
-        """**回归**：用户用小写 `content-type` 时，CT 反转不得产出两个 CT 头。
-
-        字典合并按 key 精确匹配，所以 `{**final_headers, **asset_headers}` 在
-        final_headers 的键是 `content-type`（小写）时**两个键都在** ——
-        响应就会带两个 Content-Type。浏览器/代理取哪个是未定义行为，
-        而 nosniff 下取错就是坏图。仓里明确支持大小写不敏感的显式 CT
-        （见 tests/test_mock_response_format.py::test_response_format_header_key_case_insensitive），
-        所以这条形态是真实可达的，不是构造出来的。
-        """
-        ex = await mock_example_factory(
-            response_format="image", response_body=B64_PNG,
-            response_headers={"content-type": "text/plain",
-                              "x-content-type-options": "off"})
-        r = await client.get(ex["mock_url"])
-        assert r.status_code == 200
-        cts = [v for k, v in r.headers.multi_items() if k.lower() == "content-type"]
-        assert cts == ["image/png"], f"响应里出现了 {len(cts)} 个 Content-Type: {cts}"
-        nosniff = [v for k, v in r.headers.multi_items()
-                   if k.lower() == "x-content-type-options"]
-        assert nosniff == ["nosniff"], f"nosniff 头重复或被覆盖: {nosniff}"
-
-    async def test_bare_base64_without_data_uri(self, client, mock_example_factory):
-        """裸 base64 也是合法形态（不猜「默认 png」，照样嗅探）。"""
-        ex = await mock_example_factory(response_format="image",
-                                        response_body=B64_PNG)
-        r = await client.get(ex["mock_url"])
-        assert r.status_code == 200
-        assert r.content == PNG
-        assert r.headers["content-type"] == "image/png"
-
-    async def test_template_body_is_rendered_before_decode(self, client,
-                                                           mock_example_factory):
-        """image 格式的 body **仍然参与模板渲染** —— 动态选图走的就是这条路。
-
-        与 asset 格式（只认静态引用、不渲染）相反，所以两条都要有用例：
-        少任何一条，另一条的实现就可能被误推广。
-        """
-        ex = await mock_example_factory(
-            response_format="image",
-            response_body="data:image/png;base64,${request.query.b64}")
-        r = await client.get(ex["mock_url"], params={"b64": B64_PNG})
-        assert r.status_code == 200
-        assert r.content == PNG
-
+class TestAssetResponseContract:
     async def test_empty_body_falls_back_to_text(self, client, mock_example_factory):
         """空 body 是**正常形态**（用户还没填），不 500，按文本路径下发。
 
         钉成显式事实而不是让它当意外：解析层的「空模板」文案只对
-        `parse_image_body("")` 这条直接调用成立，运行时对空 body 短路。
+        `parse_redirect_body("")` 这条直接调用成立，运行时对空 body 短路。
         """
-        ex = await mock_example_factory(response_format="image", response_body="")
+        ex = await mock_example_factory(response_format="asset", response_body="")
         r = await client.get(ex["mock_url"])
         assert r.status_code == 200
         assert r.content == b""
         assert r.headers["content-type"] == "application/json"
 
-    async def test_over_64kb_500_desensitized(self, client, mock_example_factory,
-                                              log_reader):
-        """超限：对外 500 且**不回显载荷**，细节进调用日志。"""
-        big = _b64(b"\x89PNG\r\n\x1a\n" + b"\x00" * (70 * 1024))
-        ex = await mock_example_factory(response_format="image", response_body=big)
-        r = await client.get(ex["mock_url"])
-        await _assert_handled_asset_500(r, log_reader, ex["project_id"],
-                                        message=SPEC_INLINE_TOO_LARGE)
-        assert b"\x89PNG" not in r.content
-        assert r.headers["content-type"].startswith("application/json")
-
-    async def test_whitespace_padding_bypass_blocked_at_runtime(
-            self, client, mock_example_factory, log_reader):
-        """整串绝对上限在**运行时**也要生效（载荷只有 41 字节，全靠空白撑爆）。
-
-        保存时那道闸门量的是剥掉空白后的载荷，200KB 空白 + 41 字节图两道都放行；
-        运行时这道查的是原始整串。不测这条就等于运行时没有这道闸门。
-        """
-        ex = await mock_example_factory(
-            response_format="image",
-            response_body=" " * 200_000 + f"data:image/png;base64,{B64_PNG}")
-        r = await client.get(ex["mock_url"])
-        await _assert_handled_asset_500(r, log_reader, ex["project_id"],
-                                        message=SPEC_INLINE_TOO_LARGE)
-
-    async def test_invalid_base64_500(self, client, mock_example_factory,
-                                      log_reader):
-        ex = await mock_example_factory(response_format="image",
-                                        response_body="data:image/png;base64,中文")
-        r = await client.get(ex["mock_url"])
-        await _assert_handled_asset_500(r, log_reader, ex["project_id"],
-                                        message=SPEC_INVALID_BASE64)
-        # 不许出现英文异常类名（规格 §9）
-        assert "ValueError" not in r.text and "Traceback" not in r.text
-
-    async def test_script_bytes_rejected(self, client, mock_example_factory,
-                                         log_reader):
-        """脚本类载荷在嗅探处被拒 —— 对外是脱敏 500，不是 200。"""
-        ex = await mock_example_factory(
-            response_format="image", response_body=_b64(b"<script>alert(1)</script>"))
-        r = await client.get(ex["mock_url"])
-        await _assert_handled_asset_500(r, log_reader, ex["project_id"])
-        assert "<script>" not in r.text
-
     async def test_example_status_code_is_respected(self, client, mock_example_factory):
-        ex = await mock_example_factory(response_format="image",
-                                        response_body=B64_PNG, status_code=201)
+        a = await mock_example_factory.make_asset(name="sc", data=PNG,
+                                                  mime="image/png")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}",
+                                        status_code=201)
         r = await client.get(ex["mock_url"])
         assert r.status_code == 201
         assert r.content == PNG
 
     async def test_mock_debug_headers_present(self, client, mock_example_factory):
-        ex = await mock_example_factory(response_format="image",
-                                        response_body=B64_PNG)
+        a = await mock_example_factory.make_asset(name="dh", data=PNG,
+                                                  mime="image/png")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}")
         r = await client.get(ex["mock_url"])
         assert r.headers["x-mock-api-id"] == str(ex["api_id"])
         assert r.headers["x-mock-example-id"] == str(ex["example_id"])
         assert "x-mock-matched-rule" in r.headers
 
 
-# ---------------------------------------------------------------------------
-# 资源引用（asset 格式 · upload 型）
+
 # ---------------------------------------------------------------------------
 
 
@@ -991,17 +865,32 @@ class TestAssetRefEdgeCases:
 
 
 class TestLogSummary:
-    async def test_image_log_stores_summary_not_base64(self, client,
-                                                       mock_example_factory,
-                                                       log_reader):
-        ex = await mock_example_factory(response_format="image",
-                                        response_body=f"data:image/png;base64,{B64_PNG}")
+    async def test_asset_log_stores_summary_not_raw_bytes(self, client,
+                                                          mock_example_factory,
+                                                          log_reader):
+        """日志只存「它是什么」，不存正文。
+
+        ⚠️ 2026-10-09：原名 `test_image_log_stores_summary_not_base64`，
+        用的是内联 base64 格式。断言里那句 `B64_PNG not in body`（正文
+        不进日志）在资源格式下改写成 `len(PNG) * 8 // 3 not in body` ——
+        base64 串不再存在，但**「日志里没有正文」这条不变式一字未改**：
+        日志摘要必须只由「mime + 字节数 + sha256 前 8 位」三样拼成。
+        """
+        a = await mock_example_factory.make_asset(name="lg", data=PNG,
+                                                  mime="image/png")
+        ex = await mock_example_factory(response_format="asset",
+                                        response_body=f"asset:{a['id']}")
         await client.get(ex["mock_url"])
         row = await log_reader.latest(project_id=ex["project_id"])
         body = row["response_body"]
         assert "image/png" in body
         assert "sha256:" in body
-        assert B64_PNG not in body
+        # 正文进日志的话，这里会出现一段几十字符的 base64；日志行必须是
+        # `mime · NB · sha256:xxxxxxxx` 那一小截（摘要模板见 mock.py）
+        import base64 as _b64mod
+        raw_b64 = _b64mod.b64encode(PNG).decode()
+        assert raw_b64 not in body, f"日志里混进了正文：{body[:120]!r}"
+        assert len(body) < len(raw_b64), (len(body), len(raw_b64))
         # 摘要里的三个数必须**真的**是对应字节的（测试自己算，不 import 常量）
         assert f"{len(PNG)}B" in body
         assert f"sha256:{_sha8(PNG)}" in body

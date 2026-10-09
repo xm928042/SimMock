@@ -52,8 +52,6 @@ from app.security import create_access_token, hash_password
 PNG = (b"\x89PNG\r\n\x1a\n"
        + bytes.fromhex("0000000D4948445200000003000000020806000000")
        + b"\x00\x00\x00\x00" + b"IEND\xaeB`\x82")
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00\x10JFIF\x00" + b"\x00" * 9 + \
-       b"\xff\xc0\x00\x11\x08\x00\x06\x00\x07\x03" + b"\x00" * 9 + b"\xff\xd9"
 # 非位图（PDF）：验「非位图一律强制下载」
 PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"
 # 空白填充 + <script>：嗅探只读前 256 字节 → 判成 text/plain（进不了脚本类
@@ -62,9 +60,6 @@ WS_PADDED_HTML = b"   \n" * 60 + b"<script>alert(1)</script>"
 
 # ---- 规格 §9 / 交接文案：**独立字面量**，故意不从被测模块 import ----
 SPEC_ASSET_REF_MSG = "资源格式下模板应为 asset:<资源ID>"
-SPEC_EMPTY_BODY_MSG = "图片格式下模板不能为空"
-SPEC_INVALID_BASE64 = "模板不是合法的 base64 图片数据"
-SPEC_INLINE_TOO_LARGE = "内联图片上限 64KB，请改用资源库引用"
 SPEC_NOT_IMAGE_FMT = "该响应不是图片格式"
 SPEC_BODY_CORRUPT = "资源内容已损坏，无法预览，请重新上传"
 SPEC_META_CORRUPT = "资源元数据已损坏，无法预览，请重新上传"
@@ -73,21 +68,8 @@ SPEC_URL_CORRUPT = "资源地址已损坏，无法预览，请重新创建该资
 EXAMPLE_GONE_RE = re.compile(r"^响应不存在$")
 ASSET_GONE_RE = re.compile(r"^引用的资源 #(\d+) 不存在或已被删除$")
 
-# 字节闸门是**排他**的：65535 成功、65536 拒（规格 §10.1-11）。
-MAX_OK = 65535
-MAX_REJECT = 65536
-
-
 def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
-
-
-def _png_of_size(n: int) -> bytes:
-    """恰好 n 字节、以 PNG magic 开头、头里带合法 IHDR 的载荷。"""
-    head = (b"\x89PNG\r\n\x1a\n"
-            + bytes.fromhex("0000000D4948445200000003000000020806000000"))
-    assert len(head) == 29
-    return head[:n] if n <= len(head) else head + b"\x00" * (n - len(head))
 
 
 def _hdrs(r) -> dict:
@@ -214,8 +196,12 @@ class TestAuthAndScope:
         assert r.status_code == 401, r.text
 
     async def test_not_found_body_is_exact(self, client, factory, project, auth):
-        eid = await factory.example(response_format="image",
-                                    response_body=_b64(PNG))
+        # ⚠️ 夹具用 asset 格式：这条要验的是「**不存在**」的 404 文案，不是
+        # 某个响应格式。图片格式下线前这里写的是 image + base64，那让本条
+        # 额外依赖了一个已删功能 —— 删掉后本条一度变成「造不出夹具」的假红。
+        aid = await factory.asset(name="logo", data=PNG, mime="image/png")
+        eid = await factory.example(response_format="asset",
+                                    response_body=f"asset:{aid}")
         ok = await _get(client, project.id, eid, auth)
         assert ok.status_code == 200
         r = await _get(client, project.id, 999999, auth)
@@ -249,141 +235,6 @@ class TestAuthAndScope:
 
 # ---------------------------------------------------------------------------
 # image 格式
-# ---------------------------------------------------------------------------
-
-
-class TestImageFormat:
-    async def test_data_uri_returns_sniffed_bytes(self, client, factory,
-                                                  project, auth):
-        eid = await factory.example(
-            response_format="image",
-            response_body=f"data:image/png;base64,{_b64(PNG)}")
-        r = await _get(client, project.id, eid, auth)
-        assert r.status_code == 200, r.text
-        assert r.content == PNG
-        h = _hdrs(r)
-        assert h["content-type"] == "image/png"
-        # nosniff 必带：没有它浏览器可能「纠正」CT，而纠正 = 声明与字节不符
-        assert h["x-content-type-options"] == "nosniff"
-        # 位图不必带 Content-Disposition（见端点内注释：那一支不可达）
-        assert "content-disposition" not in h
-
-    async def test_bare_base64_same_result(self, client, factory, project,
-                                           auth):
-        """裸 base64 与 data URI 必须走同一份解析（不是两条路径各自实现）。"""
-        e1 = await factory.example(response_format="image",
-                                   response_body=_b64(PNG))
-        e2 = await factory.example(
-            response_format="image",
-            response_body=f"data:image/png;base64,{_b64(PNG)}")
-        r1 = await _get(client, project.id, e1, auth)
-        r2 = await _get(client, project.id, e2, auth)
-        assert r1.status_code == r2.status_code == 200
-        assert r1.content == r2.content == PNG
-
-    async def test_ct_follows_sniff_not_declared(self, client, factory,
-                                                 project, auth):
-        """声明 png、字节是 JPEG —— CT 必须以嗅探为准（nosniff 下否则是坏图）。"""
-        eid = await factory.example(
-            response_format="image",
-            response_body=f"data:image/png;base64,{_b64(JPEG)}")
-        r = await _get(client, project.id, eid, auth)
-        assert r.status_code == 200, r.text
-        assert _hdrs(r)["content-type"] == "image/jpeg"
-        assert r.content == JPEG
-
-    async def test_folded_base64_accepted(self, client, factory, project, auth):
-        """MIME 折行的 base64 是合法输入（规格 §6 的典型来源）。"""
-        text = _b64(PNG)
-        folded = "\r\n".join(text[i:i + 20] for i in range(0, len(text), 20))
-        eid = await factory.example(
-            response_format="image",
-            response_body=f"data:image/png;base64,{folded}")
-        r = await _get(client, project.id, eid, auth)
-        assert r.status_code == 200, r.text
-        assert r.content == PNG
-
-    async def test_empty_body_400(self, client, factory, project, auth):
-        for body in (None, "", "   \n\t "):
-            eid = await factory.example(response_format="image",
-                                        response_body=body)
-            r = await _get(client, project.id, eid, auth)
-            assert r.status_code == 400, (body, r.text)
-            assert r.json()["message"] == SPEC_EMPTY_BODY_MSG, r.text
-
-    async def test_invalid_base64_400(self, client, factory, project, auth):
-        for body in ("data:image/png;base64,%%%", "中文", "data:image/png,AAAA"):
-            eid = await factory.example(response_format="image",
-                                        response_body=body)
-            r = await _get(client, project.id, eid, auth)
-            assert r.status_code == 400, (body, r.text)
-            assert r.json()["message"] == SPEC_INVALID_BASE64, r.text
-
-    async def test_script_class_rejected_not_served(self, client, factory,
-                                                    project, auth):
-        """svg / html 字节不能作为 image 格式下发（会执行其中的脚本）。
-
-        拒绝文案里**点名被拒的 mime**（规格 §9 的「暂不支持 X，可用：…」）是
-        有意为之 —— 用户贴错格式时要能一眼看出差在哪。所以这里断的是
-        「状态码 + 没有字节被发出去」，不是「响应里不出现那个 mime」。
-        """
-        for raw, expect in ((b"<svg xmlns='x'><script>alert(1)</script></svg>",
-                             "image/svg+xml"),
-                            (b"<!DOCTYPE html><script>alert(1)</script>",
-                             "text/html")):
-            eid = await factory.example(
-                response_format="image",
-                response_body=f"data:image/png;base64,{_b64(raw)}")
-            r = await _get(client, project.id, eid, auth)
-            assert r.status_code == 400, (raw[:16], r.text)
-            assert raw not in r.content, "脚本字节不得出现在响应体里"
-            msg = r.json()["message"]
-            assert msg.startswith("暂不支持 ") and expect in msg, r.text
-
-    async def test_inline_limit_is_exclusive(self, client, factory, project,
-                                             auth):
-        """⚠️ 判据用**字面量** 65535/65536，不 import `INLINE_MAX_BYTES`：
-
-        从被测模块 import 常量再与被测模块比 = 自己和自己比（任务 8 的 R17-R19）。
-        65536 是**首个被拒**的字节数，写成 `>` 会让恰好 64KB 的载荷通过。
-        """
-        ok = await factory.example(
-            response_format="image", response_body=_b64(_png_of_size(MAX_OK)))
-        r = await _get(client, project.id, ok, auth)
-        assert r.status_code == 200, r.text
-        assert len(r.content) == MAX_OK
-
-        bad = await factory.example(
-            response_format="image",
-            response_body=_b64(_png_of_size(MAX_REJECT)))
-        r2 = await _get(client, project.id, bad, auth)
-        assert r2.status_code == 400, r2.text
-        assert r2.json()["message"] == SPEC_INLINE_TOO_LARGE
-
-    async def test_whitespace_padded_body_still_bounded(self, client, factory,
-                                                        project, auth):
-        """空白填充不能绕过闸门（载荷很短、整串很大）。"""
-        # 载荷 41 字节（合法），前后各垫 9 万空白 —— 载荷闸门看不见，整串闸门要拦
-        padded = " " * 90000 + _b64(PNG) + "\n" * 90000
-        eid = await factory.example(response_format="image",
-                                    response_body=padded)
-        r = await _get(client, project.id, eid, auth)
-        assert r.status_code == 400, r.text
-        assert r.json()["message"] == SPEC_INLINE_TOO_LARGE
-
-    async def test_modest_padding_accepted(self, client, factory, project,
-                                           auth):
-        """反过来也钉住：合法的少量折行/空白不得被整串闸门误拒。"""
-        eid = await factory.example(
-            response_format="image",
-            response_body="  \n" + f"data:image/png;base64,{_b64(PNG)}" + "\n ")
-        r = await _get(client, project.id, eid, auth)
-        assert r.status_code == 200, r.text
-        assert r.content == PNG
-
-
-# ---------------------------------------------------------------------------
-# asset 格式
 # ---------------------------------------------------------------------------
 
 
@@ -679,9 +530,17 @@ class TestNonBinaryFormat:
 
     async def test_format_case_insensitive(self, client, factory, project,
                                            auth):
-        """库里存大写 `IMAGE`（手改库/导入）也要能解，不该 400。"""
-        eid = await factory.example(response_format="IMAGE",
-                                    response_body=_b64(PNG))
+        """库里存大写 `ASSET`（手改库/导入）也要能解，不该 400。
+
+        ⚠️ 2026-10-09 载体从 `IMAGE` 换成 `ASSET`：要守的是**「格式比较大小写
+        不敏感」这条不变式**（`fmt = (ex.response_format or "").lower()`），
+        它与具体是哪个格式无关 —— 换个载体后这条依然在守同一件事。
+        对照组见上面 `test_not_an_image_response`：那里断的是**未知**格式必须 400，
+        两条合起来才是「只容忍大小写差异，不容忍别的错」。
+        """
+        aid = await factory.asset(name="logo", data=PNG, mime="image/png")
+        eid = await factory.example(response_format="ASSET",
+                                    response_body=f"asset:{aid}")
         r = await _get(client, project.id, eid, auth)
         assert r.status_code == 200, r.text
         assert r.content == PNG
@@ -720,14 +579,6 @@ class TestHandlerOwnSecurityHeaders:
     @staticmethod
     def _low(resp) -> dict:
         return {k.lower(): v for k, v in resp.headers.items()}
-
-    async def test_image_branch_sets_nosniff_itself(self, session, factory,
-                                                     project):
-        eid = await factory.example(response_format="image",
-                                    response_body=_b64(PNG))
-        h = self._low(await self._resp(session, project, eid))
-        assert h.get("x-content-type-options") == "nosniff", h
-        assert h["content-type"] == "image/png"
 
     async def test_asset_branch_sets_nosniff_itself(self, session, factory,
                                                     project):
@@ -801,47 +652,6 @@ class TestSharedParser:
     端点若自己写了第四份解析，矩阵里总有一条会分叉。
     """
 
-    BODIES = [
-        _b64(PNG),
-        f"data:image/png;base64,{_b64(PNG)}",
-        f"data:image/png;base64,{_b64(JPEG)}",
-        f"data:image/jpeg;base64,{_b64(PNG)}",   # 声明与字节不符
-        "",
-        "   ",
-        None,
-        "%%%",
-        "中文",
-        "data:image/png,AAAA",
-        f"data:image/png;base64,{_b64(WS_PADDED_HTML)}",
-        f"data:image/svg+xml;base64,{_b64(b'<svg onload=1/>')}",
-        _b64(_png_of_size(MAX_OK)),
-        _b64(_png_of_size(MAX_REJECT)),
-        " " * 90000 + _b64(PNG),
-        _b64(PNG)[:20],                        # 截断的 base64
-    ]
-
-    @pytest.mark.parametrize("body", BODIES, ids=[repr(b)[:24] for b in BODIES])
-    async def test_verdict_matches_shared_parser_for_every_body(
-        self, client, factory, project, auth, body
-    ):
-        from app.services.asset_response import parse_image_body
-
-        eid = await factory.example(response_format="image",
-                                    response_body=body)
-        r = await _get(client, project.id, eid, auth)
-        try:
-            ir = parse_image_body(body)
-            expect_status, expect_ct = 200, ir.mime
-        except ValueError as e:
-            expect_status, expect_ct, expect_msg = 400, None, str(e)
-        if expect_status == 200:
-            assert r.status_code == 200, (repr(body)[:40], r.text)
-            assert _hdrs(r)["content-type"] == expect_ct
-            assert r.content == parse_image_body(body).data
-        else:
-            assert r.status_code == 400, (repr(body)[:40], r.text)
-            assert r.json()["message"] == expect_msg, r.text
-
     REFS = ["asset:1", "asset:12", " asset:12\n", "asset:0", "asset:abc",
             "asset:12 后", "asset:${x}", "ASSET:12", "", None,
             "asset:999999999999999999999"]
@@ -873,43 +683,6 @@ class TestSharedParser:
 
 
 class TestBoundaryEquivalence:
-    """这些形态**不在**规格 §10.1 的用例表里，是按等价类 / 边界值自己补的。
-
-    挑它们的标准：每一类都对应一种**用户真的会写出来**的 body，且不同的类
-    必须落到**不同的判定**上。把它们放进一个参数化用例里，是因为
-    「N 个形态 → 各自的判定」这件事写 N 条断言就要人工对照 N 次，
-    而对照漏一次就是一条假保证。
-    """
-
-    async def test_cross_format_body_is_not_silently_accepted(
-        self, client, factory, project, auth
-    ):
-        """**跨格式串扰**：格式与 body 对不上时必须 400，不能按另一套解析放行。
-
-        四个方向各来一个。这是最容易出「同一个 body 在两个格式下都能 200」
-        的地方 —— 比如 asset 格式的 body 若也走 `parse_image_body`，
-        `asset:12` 会解不出字节；若 image 格式的 body 若也走
-        `parse_redirect_body`，则一张真图会被当成引用。
-        """
-        aid = await factory.asset(name="x", data=PNG, mime="image/png")
-        cases = [
-            ("asset", f"data:image/png;base64,{_b64(PNG)}"),  # 图字节写在 asset 格式
-            ("asset", _b64(PNG)),                              # 裸 base64 同理
-            ("image", f"asset:{aid}"),                         # 引用写在 image 格式
-            ("image", f"asset:{aid} 后面还有字"),
-        ]
-        for fmt, body in cases:
-            eid = await factory.example(response_format=fmt,
-                                        response_body=body)
-            r = await _get(client, project.id, eid, auth)
-            assert r.status_code == 400, (fmt, body[:24], r.status_code, r.text)
-            # 两个方向的文案分别来自两个解析层的规格 §9 逐字值
-            msg = r.json()["message"]
-            if fmt == "asset":
-                assert msg == SPEC_ASSET_REF_MSG, (body[:24], r.text)
-            else:
-                assert msg == SPEC_INVALID_BASE64, (body[:24], r.text)
-
     async def test_empty_url_asset_is_400_on_both_preview_endpoints(
         self, client, factory, project, auth
     ):

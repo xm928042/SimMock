@@ -5,7 +5,7 @@
 import pytest
 
 from app.services.asset_sniff import (
-    SCRIPT_MIME_DENYLIST, image_size, sniff_image_mime, sniff_mime,
+    SCRIPT_MIME_DENYLIST, image_size, sniff_mime,
 )
 
 
@@ -41,16 +41,6 @@ def _bmp(w: int = 11, h: int = 9, dib: int = 40) -> bytes:
     return (b"BM" + struct.pack("<I", 54 + 4) + b"\x00" * 8
             + struct.pack("<I", dib) + struct.pack("<i", w) + struct.pack("<i", h)
             + b"\x01\x00\x18\x00" + b"\x00" * 24)
-
-
-# 用户可见文案，规格 §9 逐字。断言逐字相等而不是 in，
-# 否则 mime 从 text/html 退化成 text/plain 时测试照样绿 —— 而那正是
-# 「承诺落空」的表现（C2/I4 都是这样逃掉的）。
-_WHITELIST_HINT = "png / jpeg / gif / webp / bmp / ico"
-
-
-def _expected_reject(mime: str) -> str:
-    return f"暂不支持 {mime}，可用：{_WHITELIST_HINT}"
 
 
 class TestSniffMime:
@@ -374,68 +364,3 @@ class TestImageSize:
                 + struct.pack("<H", 600) + struct.pack("<H", 1) + struct.pack("<H", 24))
         assert image_size(core) is None
         assert sniff_mime(core) != "image/bmp"
-
-
-class TestSniffImageMime:
-    def test_whitelist_png(self):
-        assert sniff_image_mime(_png()) == "image/png"
-
-    def test_rejects_svg(self):
-        """SVG 即使在位图白名单逻辑里也必须被拒（规格 §2-D3）。"""
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
-        assert "暂不支持" in str(e.value)
-
-    def test_rejects_html(self):
-        """逐字断言文案：mime 从 text/html 退化成 text/plain 时必须变红。
-
-        用 pytest.raises 不带断言的话，抛任何 ValueError 都算绿 ——
-        而 C2（BOM 逃逸）恰恰就是抛了 ValueError 但 mime 报错了。
-        """
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(b"<!DOCTYPE html>")
-        assert str(e.value) == _expected_reject("text/html")
-
-    def test_rejects_pdf(self):
-        """PDF 不是图片，走资源库而非 image 格式。"""
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(b"%PDF-1.7")
-        assert str(e.value) == _expected_reject("application/pdf")
-
-    def test_whitelist_hint_wording(self):
-        """白名单提示文案是用户可见口径，逐字钉住（含全角冒号与分隔斜杠）。"""
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(b"\x00\x01\x02\x03")
-        msg = str(e.value)
-        assert "暂不支持 application/octet-stream" in msg
-        assert "可用：png / jpeg / gif / webp / bmp / ico" in msg
-
-    def test_rejects_xhtml(self):
-        """XHTML 带 <script>，必须被拒且 mime 报得准。"""
-        data = b'<?xml version="1.0"?><html><body><script>x</script>'
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(data)
-        assert str(e.value) == _expected_reject("application/xhtml+xml")
-
-    def test_rejects_xsl(self):
-        data = b'<?xml-stylesheet type="text/xsl" href="a.xsl"?><r/>'
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(data)
-        assert str(e.value) == _expected_reject("application/xslt+xml")
-
-    def test_rejects_plain_xml(self):
-        data = b'<?xml version="1.0"?><root><item/></root>'
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(data)
-        assert str(e.value) == _expected_reject("application/xml")
-
-    def test_rejects_bom_html(self):
-        """BOM 变体也要走同一文案（用户看到的是同一句解释）。"""
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime(b"\xef\xbb\xbf<!DOCTYPE html>")
-        assert str(e.value) == _expected_reject("text/html")
-
-    def test_empty(self):
-        with pytest.raises(ValueError) as e:
-            sniff_image_mime("")
-        assert "不能为空" in str(e.value)

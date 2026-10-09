@@ -1770,9 +1770,21 @@ async def test_convert_requires_url_field(session):
 async def test_put_does_not_convert(session):
     """**「转换不在 PUT 上」这条设计决定必须是可观察的**。
 
-    PUT 带一个 `url` 字段必须**什么也不做**（pydantic 忽略多余字段），
-    资源仍是 upload 型、字节仍在。反过来实现（把转换挂到 PUT）的话这条会红
+    PUT 带着一个「看起来像是要换类型」的 `url` 字段，资源必须**仍然是 upload 型、
+    字节仍然在、地址仍然是空**。反过来实现（把转换挂到 PUT）的话这条会红
     —— 而那正是 D16 否掉的形态：PUT 可安全重试，不该带着丢数据。
+
+    ## ⚠️ 2026-10-09：`url` 成了 PUT 的**真字段**，期望状态码从 200 变成 400
+
+    本用例的第一版断言的是「PUT 带 url → 200 且什么也不做（pydantic 忽略
+    多余字段）」。需求②给 url 型加了改地址的能力，`url` 于是不再是被忽略的
+    多余字段，而是一个要被校验的真字段 —— upload 型带它就是**非法输入**，
+    明确 400 比「静默忽略」好（后者让用户以为改成功了）。
+
+    ⚠️ **要守的不变量没变，而且更严了**：以前「静默 no-op」与「真的执行了
+    转换但恰好失败了」在这条用例里同为 200；现在 400 把「压根不接受这种请求」
+    变成可观察的，而 kind / url / 字节三侧的断言**逐条保留** —— 它们才是
+    D16 的正题（PUT 不碰类型、不丢字节、不写地址）。
     """
     _, p = await _seed(session)
     async with _client() as c:
@@ -1781,12 +1793,17 @@ async def test_put_does_not_convert(session):
                         headers=_bearer("alice"),
                         json={"url": "https://cdn.example.com/sneaky.png",
                               "name": "renamed"})
-        assert r.status_code == 200, r.text
-        assert r.json()["name"] == "renamed"
+        assert r.status_code == 400, (
+            f"PUT 带 url 绝不能顺带转换类型（成功或静默忽略都不行）：{r.text[:200]}")
+        assert "外部链接" in r.json()["message"], r.json()
     row = await _asset_row(session, aid)
     assert row.kind == "upload", "PUT 不得顺带转换类型"
     assert row.url is None
     assert row.content_b64 is not None, "PUT 不得丢字节"
+    # ⚠️ **同名与「资源名冲突」无关**：这里断的是「这一行没被改坏」，
+    # 不是「改名能不能成功」（那是 test_update_asset_rename 的职责）。
+    # 400 的路径必须**整条事务放弃** —— 实现若在闸门之前 commit 了 name，
+    # 下一行会挂在别的资源上，而本例断不出来；那种写法由 409 那条断。
 
 
 def test_no_url_to_local_conversion_endpoint_exists():
@@ -2377,3 +2394,723 @@ def test_router_never_builds_content_disposition_by_hand():
         "源码里一处 Content-Disposition 都没匹配到 —— 判据已失效（大小写？"
         "还是头名被改名了？），这条守卫现在是恒真的"
     )
+
+
+# ---------------------------------------------------------------------------
+# PUT 改网址（需求②）
+#
+# ## 判据独立性
+#
+# 文案写成**独立字面量**，不从 `app.routers.assets` import `_URL_SHAPE_MSG` ——
+# 常量从被测模块 import 就是「自己和自己比」，改文案两侧一起变、用例恒绿
+# （本文件 1322 行起的纪律）。下面只断**语义片段**（"外部链接" / "2048" /
+# "http://" / "中文"），这些片段即使文案润色也应当保留。
+# ---------------------------------------------------------------------------
+
+_URL_LEN_LIMIT = 2048
+# 构造「恰好 2048 字符」与「2049 字符」两个地址。基准前缀固定 20 字符，
+# 让两条用例共用同一个前缀 ⇒ 差异**只在长度**上，不掺 scheme/字符集别的变量。
+_URL_PREFIX = "https://example.com/"
+_URL_EXACT_2048 = _URL_PREFIX + "a" * (_URL_LEN_LIMIT - len(_URL_PREFIX))
+_URL_OVER_2048 = _URL_EXACT_2048 + "a"
+
+# 「本次不传该字段」的哨兵：不能用 None，因为 None 本身是一个**有语义**的取值
+# （asset_delivery 的 null = 继承；AssetUpdate.url 的 null = 不改）。
+_UNSET = object()
+
+
+async def _url_asset(c: AsyncClient, pid: int, name: str = "外链",
+                     url: str = "https://example.com/old.png") -> dict:
+    """建一条 URL 型资源。走真实端点，这样 url 型那一行的形状天然一致。"""
+    r = await c.post(f"{_ASSETS_URL.format(pid=pid)}/url",
+                     headers=_bearer("alice"), json={"name": name, "url": url})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def _put_asset(c: AsyncClient, pid: int, aid: int, **body):
+    return await c.put(f"{_ASSETS_URL.format(pid=pid)}/{aid}",
+                       headers=_bearer("alice"), json=body)
+
+
+async def _api_row(session, project, path: str = "/dl") -> int:
+    """建一条 GET 接口，返回 api_id（mock 端点用得上 response_body 的那条路径）。"""
+    from app.models.api import Api
+
+    api = Api(project_id=project.id, method="GET", path=path, match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    return api.id
+
+
+async def _post_asset_example(c: AsyncClient, api_id: int, body: str,
+                              *, asset_delivery=_UNSET):
+    """**经真实端点**建一条引用资源的响应模板。
+
+    刻意不走 ORM 直接插行：那样会漏掉「schema 校验 → 路由逐字段构造 → 读回」
+    这一整段 —— 而 `create_example` 是**逐字段白名单**构造的，漏一列不会有任何
+    报错，只是那一列永远是 NULL（本轮实际差点就这么发生，见该 handler 里的注释）。
+    """
+    payload = {
+        "name": "默认响应", "status_code": 200, "is_default": True,
+        "response_format": "asset", "response_body": body,
+    }
+    if asset_delivery is not _UNSET:
+        payload["asset_delivery"] = asset_delivery
+    return await c.post(f"/api/v1/apis/{api_id}/examples",
+                        headers=_bearer("alice"), json=payload)
+
+
+async def _example_asset_delivery(session, example_id: int):
+    """绕开 identity map 重读模板行的 asset_delivery（验的是**落库**结果）。"""
+    from app.models.example import ApiExample
+
+    return (await session.execute(
+        select(ApiExample).where(ApiExample.id == example_id)
+        .execution_options(populate_existing=True))).scalar_one().asset_delivery
+
+
+async def test_update_asset_url_changes_address(session):
+    """**主路径**：url 型资源的网址可改，且**真的落库**。
+
+    断三处而不断一处：响应体、库里的行、以及 mock 端点的 Location。只断响应体的话，
+    「写到了别处 / 事务回滚 / 读的是内存态对象」都能通过 ——
+    `_asset_row` 用 `populate_existing` 就是为了绕开 identity map（见它的 docstring）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"],
+                             url="https://example.com/new.png")
+        assert r.status_code == 200, r.text
+        assert r.json()["url"] == "https://example.com/new.png"
+        row = await _asset_row(session, created["id"])
+        assert row.url == "https://example.com/new.png"
+        api_id = await _api_row(session, p)
+        ex = await _post_asset_example(c, api_id, f"asset:{created['id']}")
+        assert ex.status_code == 201, ex.text
+        # mock 端点免认证：改完的地址必须**原样**出现在 302 的 Location 上。
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert mock.status_code == 302, mock.text
+    assert mock.headers["location"] == "https://example.com/new.png", mock.headers
+
+
+async def test_update_asset_upload_kind_rejects_url(session):
+    """**只有 url 型能改网址**。upload 型带 url → 400，且**一个字节都不许写**。
+
+    最后那半（「不许写」）是这条用例真正的价值：只断 400 的实现里，
+    「先 `row.url = ...` 再判 kind」的写法照样绿，而它会把一个 upload 型资源
+    悄悄填上一个它根本不使用的地址 —— 那行会在 D16 的转换/删除判定里变成噪音。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        png = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+        r = await _put_asset(c, p.id, png["id"],
+                             url="https://example.com/x.png")
+    assert r.status_code == 400, r.text
+    assert "外部链接" in r.json()["message"], r.json()
+    row = await _asset_row(session, png["id"])
+    assert row.url is None, "upload 型被写上了地址（改网址只给 url 型）"
+    assert row.kind == "upload"
+
+
+async def test_update_asset_unknown_kind_rejects_url(session):
+    """**第三种 kind 不许改网址**（不变式：不许「看不懂的 kind」参与语义决策）。
+
+    这里问的是「**这是** url 吗」→ 白名单式 `!= "url"`。把实现「照抄」成
+    `kind != "upload"`（`convert_asset_to_url` 的问法）就真的 fail-open：
+    脏 kind 会被当成有地址可改的资源。这与
+    `test_update_asset_unknown_kind_is_not_exempt_from_inline_guard` 是同一个
+    不变量的两个方向（那里问「谁豁免」，这里问「这是谁」）。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        png = (await _upload(c, p.id, "a.png", PNG)).json()[0]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == png["id"]))).scalar_one()
+    row.kind = "weird"   # 脏数据：第三种 kind（API 造不出来）
+    await session.commit()
+    async with _client() as c:
+        r = await _put_asset(c, p.id, png["id"], url="https://example.com/x.png")
+    assert r.status_code == 400, f"第三种 kind 不该被放行改网址：{r.text[:200]}"
+    assert "外部链接" in r.json()["message"]
+
+
+@pytest.mark.parametrize("bad_url", [
+    "javascript:alert(1)",          # 前端 :href 上点击即执行
+    "data:text/html;base64,PHN2Zz4=",  # 同样能带 <script>
+    "ftp://example.com/a.png",
+    "file:///etc/passwd",
+    "//evil.example.com/a.png",     # 无 scheme，协议相对
+    "http://example.com/a b.png",   # 裸空格（合法 URL 必须 percent-encode）
+    "http://example.com/a\nb.png",  # 末尾换行：Python 的 `$` 会放过它
+])
+async def test_update_asset_url_rejects_bad_scheme(session, bad_url):
+    """scheme / 空白 / 换行三道闸门，与**创建端点同一个正则、同一个文案常量**。
+
+    「同一个正则」是本条的核心：改网址若另写一份正则（比如漏了 `\\Z` 那一半），
+    这条会红；而一个 `http://…/a\\nb.png` 混进库里之后，mock 端点会把它**原样**
+    搬进 302 的 Location —— 那是**免认证公开**端点上的头注入。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], url=bad_url)
+    assert r.status_code == 400, f"{bad_url!r} 本该被拒：{r.text[:200]}"
+    msg = r.json()["message"]
+    assert "http://" in msg and "https://" in msg, msg   # 形状文案的语义片段
+    row = await _asset_row(session, created["id"])
+    assert row.url == "https://example.com/old.png", "非法地址不许落库"
+
+
+@pytest.mark.parametrize("label, bad_url, expect", [
+    ("非 ASCII", "https://例子.example.com/a.png", "中文"),
+    ("控制字符", "https://example.com/a\x01b.png", "控制字符"),
+])
+async def test_update_asset_url_rejects_header_unsafe_chars(session, label, bad_url,
+                                                            expect):
+    """`_ascii_url` 那道闸门在**改网址这条路上也必须跑**。
+
+    这道闸门挡的不是形状（`\\x01` 与 `\\n` 都不是 `\\s`，能过 `_URL_RE`），
+    而是「能不能原样搬进 HTTP 响应头」。漏掉它的后果是：改地址这条路上
+    什么提示都没有，而 mock 端点在**免认证公开**的 URL 上抛 UnicodeEncodeError
+    或 LocalProtocolError ⇒ 500 逃逸（规格 §9 禁令）。
+
+    `_ascii_url` 是与创建/转换端点**同一个函数**，所以这里是三条写路径的第三份
+    覆盖，不是第四套判据。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], url=bad_url)
+    assert r.status_code == 400, f"{label} 本该被拒：{r.text[:200]}"
+    assert expect in r.json()["message"], r.json()
+    row = await _asset_row(session, created["id"])
+    assert row.url == "https://example.com/old.png", f"{label} 混进了库"
+
+
+async def test_update_asset_url_over_2048_rejected(session):
+    """超长 → 400（中文），**不是** 500：越界必须在入库前挡住。
+
+    `url` 列是 `String(2048)`，MySQL 严格模式下超长是 DataError ⇒ 500，
+    而用户做的事只是「粘了个长地址」。注意这条**没有** pydantic 兜底
+    （`AssetUpdate.url` 刻意不给 max_length，见 schema 的 docstring），
+    所以删掉路由里的长度判断时**只有这条用例会红**。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], url=_URL_OVER_2048)
+    assert r.status_code == 400, f"超长地址不该走到 DB：{r.text[:200]}"
+    assert "2048" in r.json()["message"], r.json()
+    row = await _asset_row(session, created["id"])
+    assert row.url == "https://example.com/old.png", "超长地址落库了"
+
+
+async def test_update_asset_url_at_exact_2048_accepted(session):
+    """**边界对侧**：恰好 2048 字符**必须**通过（判据是 `> 2048`，不是 `>=`）。
+
+    与上一条成对：只有「超长被拒」一条时，`>= 2048` 这个 off-by-one 照样绿
+    —— 而它会让一条合法地址在用户手里莫名其妙存不进去。
+    """
+    assert len(_URL_EXACT_2048) == _URL_LEN_LIMIT
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], url=_URL_EXACT_2048)
+    assert r.status_code == 200, f"恰好 {_URL_LEN_LIMIT} 字符不该被拒：{r.text[:200]}"
+    row = await _asset_row(session, created["id"])
+    assert row.url == _URL_EXACT_2048
+    assert len(row.url) == _URL_LEN_LIMIT
+
+
+async def test_update_asset_without_url_field_keeps_existing_address(session):
+    """**省略 = 不改**（需求②的核心语义）。
+
+    URL 型资源的地址是用户填进去的；一次「只改名字」的保存请求把它清成 NULL，
+    后果是运行时的 302 分支判定「地址已损坏」⇒ **免认证公开**端点上的受控 500。
+    只断 200 的实现里，`if body.url is not None:` 写成 `if True:` / `row.url = None`
+    都能过；所以这条断的是「**库里的原值还在**」。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], name="只改名字")
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "只改名字"
+    assert r.json()["url"] == "https://example.com/old.png", r.json()
+    row = await _asset_row(session, created["id"])
+    assert row.url == "https://example.com/old.png", "没传 url 却把地址清了"
+
+
+async def test_update_asset_explicit_null_url_is_noop(session):
+    """**显式传 `{"url": null}` 也是「不改」**，不是「清空」。
+
+    `AssetUpdate` 的三个字段统一用 `is not None` 判「本次不改」，
+    所以显式 null 与省略等价。钉它的理由：`_delivery` 守卫之外，另一条同样
+    常见的实现是 `exclude_unset` + 「显式 null 即清空」，那条实现会让前端一个
+    `{...form, url: null}` 的整体回传把地址清成 NULL（见 schema docstring
+    「三态语义」一节 —— 清空地址没有正路，只有删资源）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], url=None)
+    assert r.status_code == 200, r.text
+    assert r.json()["url"] == "https://example.com/old.png", r.json()
+    row = await _asset_row(session, created["id"])
+    assert row.url == "https://example.com/old.png", "显式 null 把地址清了"
+
+
+async def test_update_asset_empty_body_is_noop_for_url_asset(session):
+    """空 body 对 url 型资源同样 no-op（name 与 url 都得留住）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"])
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == created["name"]
+    assert r.json()["url"] == created["url"]
+    row = await _asset_row(session, created["id"])
+    assert row.url == created["url"] and row.name == created["name"]
+
+
+async def test_update_asset_name_and_url_together(session):
+    """**同一次 PUT 改两个字段，两个都要生效**（PUT 是幂等的整体替换，不是增量补丁）。
+
+    钉的是「后一段覆盖前一段」这类实现：把 name 块和 url 块写成同一个
+    `row.url = ...; row.name = ...` 分支、或在 url 块里 `continue` 掉后面的逻辑，
+    只有这条会红。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], name="新名字",
+                             url="https://cdn.example.org/avatar.png")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["name"] == "新名字" and body["url"] == "https://cdn.example.org/avatar.png"
+    row = await _asset_row(session, created["id"])
+    assert row.name == "新名字"
+    assert row.url == "https://cdn.example.org/avatar.png"
+
+
+async def test_update_asset_url_keeps_filename_within_column_width(session):
+    """改网址时 `filename` 跟着走，且**截断到 255**（该列列宽）。
+
+    `create_url_asset` 与 `convert_asset_to_url` 都把 filename 定成 `url[:255]`；
+    PUT 若只改 url 不改它，这一行就成了三条写路径里唯一形状不一致的 ——
+    而列表页展示的文件名会与实际地址对不上。不截断则撞 DataError ⇒ 500。
+    载荷取恰好 2048 的那条：它长于 255，**不截断必然红**。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created = await _url_asset(c, p.id)
+        r = await _put_asset(c, p.id, created["id"], url=_URL_EXACT_2048)
+    assert r.status_code == 200, r.text
+    row = await _asset_row(session, created["id"])
+    assert row.filename == _URL_EXACT_2048[:255]
+    assert len(row.filename) <= 255
+
+
+# ---------------------------------------------------------------------------
+# 模板级资源展示方式 asset_delivery（需求④）
+#
+# ## 语义（必读，否则看不懂下面每条在守什么）
+#
+# 生效值 = `example.asset_delivery or asset_row.delivery`，三态：
+#   NULL          继承资源库那一行
+#   inline        本模板预览（**仅位图**）
+#   attachment    本模板强制下载
+#
+# ## 承重的安全不变量：**模板覆盖不是绕过 XSS 防线的开关**
+# mock 端点是免认证公开的，而 `is_bitmap_mime(mime)` 那一半防的是
+# 「空白填充的 <script> 被嗅探成 text/plain，于是 SVG/HTML 被浏览器执行」。
+# 模板级 inline **不能**把非位图放回可内联渲染的那一侧。
+# ---------------------------------------------------------------------------
+
+
+async def _mk_asset_example(session, c, p, *, filename="a.png", raw=PNG,
+                            asset_delivery="inline", example_delivery=_UNSET,
+                            path="/dl"):
+    """建一条 upload 型资源 + 一条引用它的模板（模板**经端点**建）。
+
+    `asset_delivery` 走 PUT 改资源库那一行；`example_delivery` 走模板。
+    两者刻意分开成两个参数：下面每条用例要验的正是「谁赢」，
+    混成一个参数就没法表达「资源库 inline + 模板 attachment」。
+    """
+    created = (await _upload(c, p.id, filename, raw)).json()[0]
+    if asset_delivery != created["delivery"]:
+        flipped = await _put_asset(c, p.id, created["id"],
+                                   delivery=asset_delivery)
+        assert flipped.status_code == 200, flipped.text
+        # ⚠️ 同步回 `created`：它是**上传时**的响应体，不跟着 PUT 变。
+        # 留着旧值的话，下面每条用例的「前提」断言（`created["delivery"] == ...`）
+        # 断的是一个已经不成立的设定，而断言本身看着还是绿的。
+        created = flipped.json()
+    api_id = await _api_row(session, p, path=path)
+    r = await _post_asset_example(c, api_id, f"asset:{created['id']}",
+                                  asset_delivery=example_delivery)
+    assert r.status_code == 201, r.text
+    return created, r.json()
+
+
+async def test_example_asset_delivery_attachment_sends_disposition(session):
+    """模板设 `attachment` → mock 端点**真的**发 `Content-Disposition: attachment`。
+
+    前提：资源库那一行是位图 + inline（缺省）。所以这条**只能**由模板覆盖实现，
+    不存在「碰巧资源库就是 attachment」的恒真路径。
+    另外断资源库那一行**没被改** —— 覆盖必须是模板级、一次性的，
+    否则「改一个接口的展示方式」会变成「改整个资源」。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="inline",
+            example_delivery="attachment")
+        assert created["delivery"] == "inline", "前提：资源库默认就是 inline"
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert mock.status_code == 200, mock.text
+    assert mock.headers["content-disposition"].startswith("attachment"), (
+        f"模板设了下载却内联下发了：{dict(mock.headers)}")
+    assert mock.content == PNG
+    row = await _asset_row(session, created["id"])
+    assert row.delivery == "inline", "模板覆盖不该改资源库那一行"
+
+
+async def test_example_asset_delivery_inline_omits_disposition_for_bitmap(session):
+    """模板设 `inline` + **白名单位图** → **不发**该头（覆盖压过资源库的 attachment）。
+
+    前提是资源库那一行是 attachment（位图 + attachment 合法），所以这条同样
+    只能由「模板覆盖生效」实现。⚠️ 断言写成 `not in r.headers`：
+    用 `get(...) or startswith(...)` 那种短路写法的话，「没发头」会判成通过，
+    而这里「没发头」正是要断的东西（`test_mock_asset_response.py` 踩过这个坑，
+    它把「没发头」显式判成失败）。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="attachment",
+            example_delivery="inline")
+        assert created["delivery"] == "attachment", "前提：资源库被翻成了下载"
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert mock.status_code == 200, mock.text
+    assert "content-disposition" not in mock.headers, (
+        f"模板说预览却发了下载头：{dict(mock.headers)}")
+    assert mock.content == PNG
+
+
+async def test_example_asset_delivery_none_follows_asset_attachment(session):
+    """`None` 跟随资源库的 attachment（**方向一**：NULL = 继承，不是「总是预览」）。"""
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="attachment",
+            example_delivery=None)
+        assert ex["asset_delivery"] is None
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert mock.status_code == 200, mock.text
+    assert mock.headers["content-disposition"].startswith("attachment"), (
+        f"模板为 None 时没跟随资源库的下载设置：{dict(mock.headers)}")
+
+
+async def test_example_asset_delivery_none_follows_asset_inline(session):
+    """`None` 跟随资源库的 inline（**方向二**：与上一条成对）。
+
+    只测方向一时，`effective = example.asset_delivery or "attachment"`
+    （把 None 当成 attachment 的实现）能过；只测方向二时，
+    `effective = example.asset_delivery or "inline"` 能过。两条都在才夹住。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="inline", example_delivery=None)
+        assert ex["asset_delivery"] is None
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert mock.status_code == 200, mock.text
+    assert "content-disposition" not in mock.headers, (
+        f"资源库是预览、模板为 None，却发了下载头：{dict(mock.headers)}")
+
+
+async def test_example_asset_delivery_inline_cannot_defeat_non_bitmap_guard(session):
+    """**安全不变量**：模板说 inline，但资源是 PDF → 仍然强制下载。
+
+    这是本轮最承重的一条。`or not is_bitmap_mime(mime)` 那一半承载 XSS 防线：
+    嗅探只读前 256 字节，「大量空白填充 + <script>」会被判成 text/plain 而不进
+    脚本类 denylist，于是任何非位图都必须强制下载。模板级 inline 是用户可写的
+    字段，把它当成「可以关掉这半」的开关就等于开了一个免认证端点上的
+    存储型 XSS 口子。
+
+    载荷刻意用 **PDF**：它在 `/raw` 与上传路径上都是 application/pdf，
+    且上传时缺省 delivery 就是 attachment —— 断的是「模板覆盖 + 白名单守卫」
+    两者的合成，而不是任何一个单独的机制。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, filename="doc.pdf", raw=PDF,
+            asset_delivery="attachment", example_delivery="inline")
+        assert created["mime"] == "application/pdf"
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert mock.status_code == 200, mock.text
+    cd = mock.headers.get("content-disposition")
+    assert cd is not None, (
+        "非位图被模板的 inline 放进了可内联渲染的一侧 —— XSS 防线被绕过了："
+        f"{dict(mock.headers)}")
+    assert cd.startswith("attachment"), cd
+    assert mock.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_example_asset_delivery_inline_cannot_defeat_svg_guard(session):
+    """同一条不变式的**判据边界**：svg 不是位图（白名单判定，不是 `image/` 前缀）。
+
+    `startswith("image/")` 会把 `image/svg+xml` 划进可内联渲染那一侧，而 nosniff
+    只禁止「纠正 CT」、不禁止浏览器按 CT 执行 SVG 里的 `<script>`。所以资源行是
+    **直接写 ORM 造的脏 mime**（上传路径会把这种脚本收掉，见 sniff 的 denylist），
+    而模板上写 inline —— 这正是「绕过判据」最可能发生的形态。
+    """
+    from app.models.asset import Asset
+
+    _, p = await _seed(session)
+    svg = (b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">'
+           b"<script>alert(1)</script></svg>")
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+    row = (await session.execute(
+        select(Asset).where(Asset.id == aid))).scalar_one()
+    row.mime = "image/svg+xml"
+    row.filename = "x.svg"
+    row.delivery = "inline"
+    row.content_b64 = __import__("base64").b64encode(svg).decode()
+    await session.commit()
+    api_id = await _api_row(session, p, path="/dl")
+    async with _client() as c:
+        r = await _post_asset_example(c, api_id, f"asset:{aid}",
+                                      asset_delivery="inline")
+        assert r.status_code == 201, r.text
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert mock.status_code == 200, mock.text
+    cd = mock.headers.get("content-disposition")
+    assert cd is not None and cd.startswith("attachment"), (
+        f"svg 被模板的 inline 放行了：{dict(mock.headers)}")
+
+
+async def test_example_asset_delivery_does_not_loosen_member_preview(session):
+    """**成员预览端点恒为最保守值**：模板覆盖只作用于 mock 端点。
+
+    「试一试」预览端点（`GET .../examples/{id}/image`）要成员权限，而 mock 端点
+    免认证公开；它的 Content-Disposition 传**字面量 "attachment"**、
+    **不透传模板覆盖**（见该端点 docstring「让唯一出口的入参恒为最保守值」）。
+
+    这条是**刻意的不对称**，钉它是为了防止有人把「预览应该和线上看到的一致」
+    当成 bug 去「修」：改完之后，一个免认证公开端点上就多了一个由用户可写字段
+    驱动的渲染面。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="inline",
+            example_delivery="attachment")
+        # ⚠️ 预览端点在 `/projects/{pid}/examples/{eid}/image`，**不在 /assets 下**
+        # （它读的是 example，不是资源；挂到 assets 下会让人以为它要 asset_id）。
+        preview = await c.get(
+            f"/api/v1/projects/{p.id}/examples/{ex['id']}/image",
+            headers=_bearer("alice"))
+        mock = await c.get(f"/mock/{p.code}/dl")
+    assert preview.status_code == 200, preview.text
+    # 资源库那一行是 inline，位图 ⇒ 预览端点不发头；mock 端点发。
+    assert "content-disposition" not in preview.headers, dict(preview.headers)
+    assert mock.headers["content-disposition"].startswith("attachment"), (
+        "前提失效：mock 端点没发下载头，说明覆盖根本没生效")
+
+
+@pytest.mark.parametrize("bad_value", [
+    "evil", "INLINE", "inline ", " inline", "attach", "attachment\n",
+    "下载", "", "1",
+])
+def test_asset_delivery_whitelist_rejects_everything_else(bad_value):
+    """**schema 层**白名单：create 与 update 共用同一个判定。
+
+    走 pydantic 直接构造（不经 HTTP）：HTTP 层的 422 用例断的是「端点拒了」，
+    这里断的是「**两个 schema 都拒**」—— 复制一份白名单到 `ExampleUpdate` 时
+    只改一边的话，只有这条会红。
+    大小写与前后空白都在参数里：`"INLINE"` 与 `"inline "` 在任何「先 strip /
+    先 lower」的宽容实现下都会变成合法，而宽容正是这里要防的（省得前端枚举
+    与后端列值对不上时静默存进去）。
+    """
+    from app.schemas.example import ExampleCreate, ExampleUpdate
+
+    for schema in (ExampleCreate, ExampleUpdate):
+        with pytest.raises(ValueError) as ei:
+            schema(name="x", asset_delivery=bad_value)
+        assert "展示方式" in str(ei.value), (
+            f"{schema.__name__} 拒了 {bad_value!r} 但文案不是中文：{ei.value}")
+
+
+def test_asset_delivery_allows_none_and_both_legal_values():
+    """对照组：三个合法取值（含 None）都必须**通过**。
+
+    没有这条的话，把白名单写成「一律拒绝」的实现能让上一条全绿。
+    """
+    from app.schemas.example import ExampleCreate, ExampleUpdate
+
+    for value in (None, "inline", "attachment"):
+        assert ExampleCreate(name="x", asset_delivery=value).asset_delivery == value
+        assert ExampleUpdate(name="x", asset_delivery=value).asset_delivery == value
+
+
+async def test_example_asset_delivery_invalid_value_rejected_by_create(session):
+    """**经端点**：非法值在创建时就是 422，且**响应里不能出现英文 Pydantic 文案**。
+
+    后半条是规格 §9 的 vendor-neutral：`Literal` 会吐
+    "Input should be 'inline' or 'attachment'"。所以这里断「英文枚举文案不存在」，
+    而不只是「状态码是 422」—— 后者对 Literal 与手写判定同样成立，守不住任何东西。
+    另外断**没有半条数据入库**（422 的路径必须整条失败）。
+    """
+    from app.models.example import ApiExample
+
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+        api_id = await _api_row(session, p)
+        r = await _post_asset_example(c, api_id, f"asset:{aid}",
+                                      asset_delivery="attachment!")
+    assert r.status_code == 422, r.text
+    assert "展示方式" in r.text, r.text
+    assert "Input should be" not in r.text, (
+        f"英文 Pydantic 文案漏给了用户（规格 §9）：{r.text}")
+    rows = (await session.execute(
+        select(ApiExample).where(ApiExample.api_id == api_id))).scalars().all()
+    assert rows == [], f"422 之后仍落了行：{[x.id for x in rows]}"
+
+
+async def test_example_asset_delivery_invalid_value_rejected_by_update(session):
+    """**经端点**：更新时非法值也拒，且**原值不许被清掉**。
+
+    只断 422 的实现里，「先 `setattr` 再校验」的写法照样绿，而它把一个本来
+    正确的 attachment 覆盖改成了 NULL（= 跟随资源库）—— 用户没要求任何改动，
+    线上行为却变了。所以断的是「库里那行没变」。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="attachment",
+            example_delivery="attachment")
+        r = await c.put(f"/api/v1/examples/{ex['id']}",
+                        headers=_bearer("alice"),
+                        json={"asset_delivery": "inline-please"})
+    assert r.status_code == 422, r.text
+    assert "展示方式" in r.text, r.text
+    assert await _example_asset_delivery(session, ex["id"]) == "attachment", (
+        "被拒的更新仍改了库里的覆盖值")
+
+
+async def test_example_asset_delivery_roundtrip_create_update_clear(session):
+    """创建 → 读回 → 改 → 读回 → **显式置 null 清除覆盖** → 读回。
+
+    钉的是三件事：
+    1. `create_example` 的逐字段构造**没有漏掉**这一列（漏了不报错、201 成功、
+       只是永远 NULL —— 本轮实际差点发生）；
+    2. `ExampleRead` 带这一列，否则编辑页看不出「被覆盖了」；
+    3. **显式 null = 取消覆盖**（`exclude_unset` 会把它写回）。没有第 3 条的话，
+       覆盖一旦设上就再也撤不掉，只能删模板重配。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+        api_id = await _api_row(session, p)
+        made = await _post_asset_example(c, api_id, f"asset:{aid}",
+                                         asset_delivery="attachment")
+        assert made.status_code == 201, made.text
+        eid = made.json()["id"]
+        assert made.json()["asset_delivery"] == "attachment"
+        read = await c.get(f"/api/v1/examples/{eid}", headers=_bearer("alice"))
+        assert read.json()["asset_delivery"] == "attachment"
+        upd = await c.put(f"/api/v1/examples/{eid}", headers=_bearer("alice"),
+                          json={"asset_delivery": "inline"})
+        assert upd.status_code == 200, upd.text
+        assert upd.json()["asset_delivery"] == "inline", upd.json()
+        cleared = await c.put(f"/api/v1/examples/{eid}", headers=_bearer("alice"),
+                              json={"asset_delivery": None})
+        assert cleared.status_code == 200, cleared.text
+        assert cleared.json()["asset_delivery"] is None, cleared.json()
+    assert await _example_asset_delivery(session, eid) is None, "库里还是旧值"
+
+
+async def test_example_asset_delivery_survives_clone(session):
+    """**克隆要带上这一项**（`clone_example` 的构造是逐字段白名单，漏列不报错）。
+
+    与 `create_example` 同一类风险：白名单式构造里漏掉一列，schema 校验通过、
+    201 返回成功，只是那一列永远是 NULL。副本的存在意义是「拿现成的改一改」，
+    而档位是用户已经做出的决定 —— 副本的正文与匹配条件全对得上，唯独下载方式
+    悄悄变回「跟随资源库」，用户看不出发生了什么。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="attachment",
+            example_delivery="attachment")
+        cloned = await c.post(f"/api/v1/examples/{ex['id']}/clone",
+                              headers=_bearer("alice"))
+    assert cloned.status_code == 201, cloned.text
+    assert cloned.json()["asset_delivery"] == "attachment", cloned.json()
+    assert await _example_asset_delivery(session, cloned.json()["id"]) == "attachment"
+
+
+async def test_example_asset_delivery_lands_in_audit_snapshot(session):
+    """**审计快照**带这一项（快照 = `ExampleRead` 全字段 `model_dump`，天然带上）。
+
+    断它是因为审计快照是「谁把这一项改成什么」的证据：前端审计页与「还原」
+    都读它。快照构造是 `ExampleRead.model_validate(example).model_dump(mode="json")`
+    （`routers/examples.py` 三处），所以**只要 `ExampleRead` 带这一列就自动带上**
+    —— 本条钉的是「`ExampleRead` 别把它摘掉」。
+
+    ⚠️ 刻意**不**断版本快照（`GET .../versions/{n}` 的 `snapshot`）：
+    那份是 `services/example_versions.py::SNAPSHOT_FIELDS` 这个**显式白名单**，
+    本轮未改（不在本任务的文件范围内）。两者的差别写在下面报告的遗留缺口里。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        aid = (await _upload(c, p.id, "a.png", PNG)).json()[0]["id"]
+        api_id = await _api_row(session, p)
+        made = await _post_asset_example(c, api_id, f"asset:{aid}",
+                                         asset_delivery="attachment")
+        assert made.status_code == 201, made.text
+        logs = await c.get("/api/v1/audit-logs?resource_type=example&page_size=50",
+                           headers=_bearer("alice"))
+    assert logs.status_code == 200, logs.text
+    items = logs.json()["items"]
+    created = [i for i in items
+               if i["action"] == "create" and i["resource_id"] == made.json()["id"]]
+    assert created, f"没有创建那条审计记录：{[(i['action'], i['resource_id']) for i in items]}"
+    snap = created[0]["snapshot_after"]
+    assert "asset_delivery" in snap, f"审计快照里没有这一项：{sorted(snap)}"
+    assert snap["asset_delivery"] == "attachment", snap.get("asset_delivery")
+
+
+async def test_example_asset_delivery_update_audit_records_both_sides(session):
+    """更新时审计快照的**前后两侧**分别记着旧值与新值。
+
+    只断「快照里有这一项」的话，一个永远写 `snapshot_after=新值、
+    snapshot_before=新值` 的实现也能过 —— 而那让「谁把它从继承改成下载」这条
+    审计线索彻底失效。所以断的是**两侧不同**。
+    """
+    _, p = await _seed(session)
+    async with _client() as c:
+        created, ex = await _mk_asset_example(
+            session, c, p, asset_delivery="inline", example_delivery="inline")
+        upd = await c.put(f"/api/v1/examples/{ex['id']}", headers=_bearer("alice"),
+                          json={"asset_delivery": "attachment"})
+        assert upd.status_code == 200, upd.text
+        logs = await c.get("/api/v1/audit-logs?resource_type=example&page_size=50",
+                           headers=_bearer("alice"))
+    assert logs.status_code == 200, logs.text
+    rows = [i for i in logs.json()["items"]
+            if i["action"] == "update" and i["resource_id"] == ex["id"]]
+    assert rows, "没有更新那条审计记录"
+    row = rows[0]
+    assert row["snapshot_before"]["asset_delivery"] == "inline", row["snapshot_before"]
+    assert row["snapshot_after"]["asset_delivery"] == "attachment", row["snapshot_after"]

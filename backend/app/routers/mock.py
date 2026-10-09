@@ -19,7 +19,6 @@ example 后返回；同时记录请求日志。
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import logging
 import random
@@ -1157,7 +1156,6 @@ async def mock_entry(
                 # 走同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
                 # `/raw` 预览端点守同一条不变式：同一份损坏数据不允许在一个
                 # 端点是 200、在另一个是错误。
-                # 走的是同一个 ValueError 出口 → 受控 500 + 一条可排障的日志。
                 raise ValueError("资源数据已损坏，无法下发，请重新上传该资源")
         except ValueError as e:
             # 解析层的全部失败都是 ValueError，全仓只注册 AppError
@@ -1242,10 +1240,16 @@ async def mock_entry(
                 for k, v in asset_early.headers.items()
             }
         else:
+            # ⚠️ 2026-10-09 删掉了一行 `f" {base64.b64encode(data).decode()[:40]}"`。
+            # 那行由提交 2951967（项目级假数据语言，与本文件此处无关）误带入，
+            # 是一条**调试残留**：它把字节的 base64 前缀拼在日志摘要行末尾，
+            # 而摘要行是与前端**逐字契约**（前端 `logBodyKindOf` 的正则带 `$`
+            # 锚点，整串匹配）。后果是「查看图片」按钮在日志列表里**整块不出现**
+            # —— 不报错、不崩，只是功能静默消失，正是该前端文件自己警告的形态。
+            # 保留的摘要三段与前端正则 `^(\S+) · (\d+)B · sha256:([0-9a-f]{0,8})$` 逐字对齐。
             log_body = (
                 f"{asset_headers['Content-Type']} · {len(data)}B · "
                 f"sha256:{hashlib.sha256(data).hexdigest()[:8]}"
-                f" {base64.b64encode(data).decode()[:40]}"
             )
             # 记**真正发出去**的头（不是 final_headers 里那个 application/json
             # 占位），否则日志里的 CT 与调用方看到的对不上

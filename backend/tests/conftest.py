@@ -3,7 +3,19 @@
 设计要点：
 - 全部测试默认用内存 SQLite，启动飞快，互不干扰
 - 必须在 import app.* 之前先把 MOCKAPI_* 环境变量设好
-- 每个测试函数自动跑 _init_db fixture：drop + create 所有表，保证干净状态
+- 每个测试函数自动跑 _init_db fixture，保证干净状态
+
+_init_db 的两种模式（2026-10-09 起）：
+- 默认「清空模式」：首次建表走 drop+create，之后每个测试只 DELETE 全部表
+  + 仅对 auto_increment>1 的脏表重置自增。MySQL 下 DDL 每次都 fsync 落盘
+  （innodb_flush_log_at_trx_commit=1 + sync_binlog=1），实测单次 2465ms →
+  49ms，全量 2200 个测试的 DDL 开销从 90 分钟降到 1.8 分钟。
+- 「重建模式」：设MOCKAPI_TEST_RESET=drop 即退回每个测试都 drop+create
+  的老行为，迁移试跑等依赖「表结构全新」的场景用它。
+
+清空模式必须自己重置自增：DELETE 不重置 AUTO_INCREMENT，而测试里写死了
+具体 id（test_asset_refs_edge.py 的 assert asset.id == 12、test_audit.py 的
+out["id"] == 1），不重置会红。
 """
 
 import os
@@ -30,29 +42,139 @@ from sqlalchemy import text  # noqa: E402
 # - 推荐命令：MOCKAPI_DB_URL=mysql+aiomysql://root:<pwd>@127.0.0.1:13306/<新库> pytest
 
 
+# MySQL 结构指纹：表/列/约束/外键引用四项计数。
+# 用它检测「某个测试改了表结构且没还原」的漂移（实测 test_ai_conversation_op_id.py
+# 的 _drop_fk 会 DROP FOREIGN KEY 且从不恢复，老方案靠「每测试重建表」隐式兜住，
+# 换成清空模式后必须自己兜）。任一项变化即触发整库重建。
+_MYSQL_FINGERPRINT_SQL = text(
+    "SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()),"
+    "       (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()),"
+    "       (SELECT COUNT(*) FROM information_schema.table_constraints"
+    "         WHERE constraint_schema=DATABASE()),"
+    "       (SELECT COUNT(*) FROM information_schema.key_column_usage"
+    "         WHERE table_schema=DATABASE())"
+)
+
+# 记录「本会话建表时的结构指纹」，与每测试实测值比对。
+# 仅 MySQL 需要：它的库跨连接存活，可以用指纹判断结构有没有被改过。
+_baseline_fingerprint: tuple | None = None
+
+
+async def _sqlite_tables_present(conn, tables: list[str]) -> bool:
+    """SQLite：表是否都在。
+
+    不能像 MySQL 那样用会话级标志位判断「建过表没有」——内存库走 StaticPool，
+    每个测试结束的 engine.dispose() 会把整个内存库销毁掉（实测：
+    dispose 后 DELETE 直接报 no such table）。所以每次都问一次库本身，
+    这条查询是sqlite_master 上的count，亚毫秒级。
+    """
+    found = {
+        row[0]
+        for row in (
+            await conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table'")
+            )
+        ).all()
+    }
+    return all(name in found for name in tables)
+
+
+async def _mysql_fingerprint(conn) -> tuple:
+    """读当前库结构指纹（MySQL 专用）。
+
+    注意必须先 SET SESSION information_schema_stats_expiry=0：MySQL 8 的
+    information_schema 统计默认缓存 86400 秒，不关掉会读到陈旧值。
+    """
+    await conn.execute(text("SET SESSION information_schema_stats_expiry = 0"))
+    return tuple((await conn.execute(_MYSQL_FINGERPRINT_SQL)).one())
+
+
+async def _rebuild_all(conn, dialect: str) -> None:
+    """drop + create 全部表（首次建表 / schema漂移 / MOCKAPI_TEST_RESET=drop）。"""
+    if dialect == "sqlite":
+        await conn.execute(text("PRAGMA foreign_keys = ON"))
+    if dialect == "mysql":
+        # 外键存在时 drop_all 可能被引用关系挡住（级联缺表），会话级关闭
+        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+    await conn.run_sync(Base.metadata.drop_all)
+    await conn.run_sync(Base.metadata.create_all)
+    if dialect == "mysql":
+        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+
+
+async def _truncate_all_data(conn, dialect: str) -> None:
+    """清空全部表数据，并把自增计数器归位。
+
+    MySQL：先查哪些表 auto_increment>1（本轮被写过），只 ALTER 那几张——
+    典型测试只碰 2~5 张表，全量 ALTER 要 669ms，按需只要 49ms。
+    SQLite：INTEGER PRIMARY KEY 是 rowid 别名（无 AUTOINCREMENT 关键字），
+    空表插入自动从 1 开始，无需额外处理（已实测 last_insert_rowid() 归 1）。
+
+    删除顺序按「先子后父」（reversed(sorted_tables)）。当前不是必需的——
+    实测 31 条外键里26 条 ON DELETE CASCADE、5 条 SET NULL，两种都能优雅处理
+    父行消失，照Base.metadata.tables 的插入顺序删也不会报约束错误。留着这个
+    顺序是防御性的：以后若有人加一条 RESTRICT/NO ACTION 外键，子表优先才不会
+    半夜炸 FOREIGN KEY constraint failed。
+    """
+    if dialect == "mysql":
+        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+    for table in reversed(Base.metadata.sorted_tables):
+        await conn.execute(text(f"DELETE FROM `{table.name}`"))
+    if dialect == "mysql":
+        await conn.execute(text("SET SESSION information_schema_stats_expiry = 0"))
+        dirty = [
+            row[0]
+            for row in (
+                await conn.execute(
+                    text(
+                        "SELECT table_name FROM information_schema.tables "
+                        "WHERE table_schema=DATABASE() AND auto_increment > 1"
+                    )
+                )
+            ).all()
+        ]
+        for name in dirty:
+            await conn.execute(text(f"ALTER TABLE `{name}` AUTO_INCREMENT = 1"))
+        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+
+
 @pytest_asyncio.fixture(autouse=True)
 async def _init_db():
-    """每个测试前后重建所有表，确保干净环境。
+    """每个测试前把库清成干净状态。
 
     autouse=True 表示自动应用到每个测试函数，无需显式声明依赖。
     """
+    global _baseline_fingerprint
+
+    dialect = engine.dialect.name
+    force_rebuild = os.environ.get("MOCKAPI_TEST_RESET", "").lower() == "drop"
+    tables = list(Base.metadata.tables)
+
     async with engine.begin() as conn:
-        # SQLite 默认不启用外键约束，需要手动打开，否则 ON DELETE SET NULL 等不生效
-        # （MySQL 无需此步；导出 MOCKAPI_DB_URL=mysql+aiomysql://... 即可用 MySQL 跑全量测试）
-        if engine.dialect.name == "sqlite":
-            await conn.execute(text("PRAGMA foreign_keys = ON"))
-        if engine.dialect.name == "mysql":
-            # 外键存在时 drop_all 可能被引用关系挡住（级联缺表），会话级关闭
-            await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
-        if engine.dialect.name == "mysql":
-            await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+        if dialect == "mysql":
+            fingerprint = await _mysql_fingerprint(conn)
+            # 首次（指纹还没记）或有测试改过表结构 → 重建
+            need_rebuild = _baseline_fingerprint is None or fingerprint != _baseline_fingerprint
+        else:
+            need_rebuild = not await _sqlite_tables_present(conn, tables)
+
+        if force_rebuild or need_rebuild:
+            await _rebuild_all(conn, dialect)
+            if dialect == "mysql":
+                _baseline_fingerprint = await _mysql_fingerprint(conn)
+        else:
+            await _truncate_all_data(conn, dialect)
+
     yield
     # 关键：每个测试结束后清空连接池。pytest-asyncio 每个测试用独立事件循环，
     # aiomysql 连接绑定创建时的 loop，不清理会让下一个测试拿到跨 loop 的坏连接
     # （SQLite 无此问题，MySQL 下表现为大面积 RuntimeError）
-    await engine.dispose()
+    #
+    # SQLite 例外（2026-10-09）：内存库走 StaticPool，dispose 会把整个内存库销毁，
+    # 下一个测试就变成「表都没了」，清空模式完全失效。aiosqlite 的连接跑在自己的
+    # 线程里、不绑定事件循环，跨 loop 复用是安全的，故SQLite 不 dispose。
+    if dialect == "mysql":
+        await engine.dispose()
 
 
 @pytest_asyncio.fixture

@@ -218,9 +218,9 @@ class TestSummaryExactShape:
         `B` 的位置改了，前端正则就匹配不上，而界面表现是「图片摘要整块不渲染」
         —— 不报错、不变红，只是功能静默消失。
         """
-        eid = await factory.example(
-            response_format="image",
-            response_body=f"data:image/png;base64,{_b64(PNG)}")
+        aid = await factory.asset(name="logo", data=PNG, mime="image/png")
+        await factory.example(response_format="asset",
+                              response_body=f"asset:{aid}")
         await client.get(f"/mock/{project.code}/l")
         row = await logs.latest(project_id=project.id)
         assert row["response_body"] == (
@@ -255,8 +255,9 @@ class TestSummaryExactShape:
         前 8 位仍然对得上，`in` 断言照样通过，于是「图已变更」这个提示
         静默失效（永远判 changed 或永远判 same，取决于实现）。
         """
-        await factory.example(response_format="image",
-                              response_body=f"data:image/png;base64,{_b64(PNG)}")
+        aid = await factory.asset(name="logo", data=PNG, mime="image/png")
+        await factory.example(response_format="asset",
+                              response_body=f"asset:{aid}")
         await client.get(f"/mock/{project.code}/l")
         body = (await logs.latest(project_id=project.id))["response_body"]
         m = re.search(r"sha256:([0-9a-f]+)", body)
@@ -330,8 +331,9 @@ class TestFrontendParserAgreement:
         summary_re, redirect_re = self._frontend_regexes()
 
         # 一张位图（路径必须与下一个例子不同，否则第二个请求命中第一个）
-        await factory.example(response_format="image", path="/img",
-                              response_body=f"data:image/png;base64,{_b64(PNG)}")
+        aid = await factory.asset(name="logo", data=PNG, mime="image/png")
+        await factory.example(response_format="asset", path="/img",
+                              response_body=f"asset:{aid}")
         await client.get(f"/mock/{project.code}/img")
         img_body = (await logs.latest(project_id=project.id))["response_body"]
         m = summary_re.match(img_body)
@@ -407,7 +409,8 @@ class TestBoundaryEquivalence:
         边界在两端同时取到：既不是字节形态（没有字节），也不是纯文本（有行内容）。
         界面上它必须被当成普通空正文，而不是触发一个指向空图的「查看图片」。
         """
-        await factory.example(response_format="image", response_body="")
+        aid = await factory.asset(name="logo", data=PNG, mime="image/png")
+        await factory.example(response_format="asset", response_body="")
         await client.get(f"/mock/{project.code}/l")
         body = (await logs.latest(project_id=project.id))["response_body"]
         assert body == "", repr(body)
@@ -458,8 +461,9 @@ class TestBoundaryEquivalence:
         若摘要取的不是本次响应的字节（例如复用了上一条），
         这个提示就会给出与事实相反的结论。
         """
-        await factory.example(response_format="image",
-                              response_body=f"data:image/png;base64,{_b64(PNG)}")
+        aid = await factory.asset(name="logo", data=PNG, mime="image/png")
+        await factory.example(response_format="asset",
+                              response_body=f"asset:{aid}")
         await client.get(f"/mock/{project.code}/l")
         first = (await logs.latest(project_id=project.id))["response_body"]
         await client.get(f"/mock/{project.code}/l")

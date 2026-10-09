@@ -70,11 +70,33 @@ class AssetUrlCreate(BaseModel):
 
 
 class AssetUpdate(BaseModel):
-    """改名 / 改展示方式。两个字段都可空 → 空 body 是合法 no-op。
+    """改名 / 改展示方式 / 改网址。三个字段都可空 → 空 body 是合法 no-op。
 
     delivery 不给 Literal 枚举而给自由 str：要在路由层**手写**白名单判定，
     这样非法值的报错文案由我们自己控制（枚举会吐英文/Pydantic 的
     "Input should be 'inline' or 'attachment'"，违反规格 §9 的 vendor-neutral）。
+
+    ## `url` 为什么也不给 `Field(max_length=2048)`（与 `AssetUrlCreate` 分道扬镳）
+
+    创建侧的 `AssetUrlCreate.url` 走 pydantic 长度约束 → 超长是 **422 + 英文文案**
+    （"String should have at most 2048 characters"）。这里刻意**不**照抄：
+    url 的长度与 scheme 是**同一类**闸门（都在回答「这个地址能不能安全地
+    原样搬进 302 的 Location」），却要由两套机制产出两种状态码与两种语言的
+    文案 —— 用户改一次地址看到 400 中文、创建时看到 422 英文，没法解释。
+    所以更新侧三条闸门全部落在路由层、全部是中文 400，判据（`_URL_RE`）
+    与文案（`_URL_SHAPE_MSG`）都与创建端**共用同一个模块常量**。
+
+    ⚠️ 因此 `url` 没有 pydantic 层的长度兜底：**长度检查在路由里**，
+    漏加就是长地址入库撞 DataError → 500。改这条 schema 时记得它有三个伴生
+    检查在 `routers/assets.py::update_asset`（kind / 长度 / scheme）。
+
+    ## 三态语义：`url=None` 是「本次不改」，不是「清空网址」
+
+    `name` / `delivery` 都用 `is not None` 判「本次不改」，`url` 同语义 ——
+    于是**显式传 `{"url": null}` 也表示不改**。这是刻意的：清空网址等于把一条
+    URL 型资源变成「有 kind、无地址」的坏行，而运行时那条 302 分支会拿它去
+    判「地址是否损坏」，结果是免认证端点上的受控 500。要清空只有一条正路：
+    删掉这个资源。
 
     ## ⚠️ 规格 §7 的 PUT 行原写「本地↔URL 互转」，那一半已从本 schema 移走（D16）
 
@@ -92,6 +114,9 @@ class AssetUpdate(BaseModel):
 
     name: str | None = Field(None, max_length=100)
     delivery: str | None = None
+    # 只有 url 型能改（路由层判 kind）。**刻意没有 max_length**：见上面
+    # 「为什么不与 AssetUrlCreate 分道扬镳」一节，长度由路由层出中文 400。
+    url: str | None = None
 
 
 class AssetConvertToUrl(BaseModel):

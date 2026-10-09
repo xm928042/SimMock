@@ -7,19 +7,52 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.services.asset_response import check_inline_text_len
-
 # response_format 的取值集合，创建侧与更新侧**共用同一个常量**。
-# 2026-09-30 新增 image / asset：
-# - image：body 渲染后是 data URI 或裸 base64（≤64KB），运行时解码成字节
-# - asset：body 渲染后是 asset:<id>，引用资源库（url 型则 302 跳转）
-# DB 列是 VARCHAR(16)，装得下这两个值，**无需 ALTER**。
+# 2026-09-30 曾加过 image（body 是 data URI 或裸 base64，≤64KB），2026-10-09
+# 下线 —— 它与 asset 的区别只是「内联本体」vs「引用」，而内联既限体积又要多一
+# 整套 base64 解析，还多一个标签让用户先想清要哪种；详见 0044 迁移的 docstring。
+# 现在 asset 一档：body 渲染后是 asset:<id>，引用资源库（url 型则 302 跳转）。
+# DB 列是 VARCHAR(16)，装得下，**无需 ALTER**。
 #
 # 两处 Literal 都用 `Literal[*RESPONSE_FORMATS]` 从这里派生（PEP 646 星号解包，
 # Python 3.11+ / pydantic 2.9 实测可用），**不是**两处各写一遍字面量：
 # 分叉的后果是「新建能选、编辑存不进去」，而 Pydantic 不会报「两边不一致」，
 # 只会在两个字段上分别给出各自的合法集合 —— 那正是变异 M28 要抓的东西。
-RESPONSE_FORMATS = ("json", "xml", "html", "text", "image", "asset")
+RESPONSE_FORMATS = ("json", "xml", "html", "text", "asset")
+
+
+# asset_delivery（模板级资源展示方式）的取值集合，与 response_format 一样
+# **只用一处**。三态：None=继承资源库、inline=预览、attachment=下载。
+#
+# 刻意**不给 Literal**（理由与 `schemas/asset.py::AssetUpdate` 的 delivery 同源）：
+# 枚举/字面量类型吐的是英文 Pydantic 文案（"Input should be 'inline' or
+# 'attachment'"），违反规格 §9 的 vendor-neutral。白名单由 `_check_asset_delivery`
+# 手写，**文案由我们自己给**。
+ASSET_DELIVERIES = ("inline", "attachment")
+
+# 该字段非法时的 400/422 文案。**独立抄写**而不是 import `app.errors` 或
+# `routers/assets` 的同名常量：assets 那边是「资源级」字段、这边是「模板级」，
+# 语义相近但不是同一件事，将来改一边不该顺带改掉另一边的文案。
+_ASSET_DELIVERY_MSG = "资源展示方式只能是「直接显示」或「下载」"
+
+
+def _check_asset_delivery(value: str | None) -> None:
+    """模板级资源展示方式的白名单判定。None = 继承资源库，**合法**。
+
+    抽成模块级函数、让两个 validator 都**委托**它，而不是各抄一遍
+    `if value is not None and value not in ASSET_DELIVERIES`：抄一遍就出现
+    「创建时能选、编辑时存不进去」这种分叉，而 Pydantic 不会报「两边不一致」，
+    只会分别给出各自的合法集合 —— 那正是本文件上面为 response_format 记下
+    的同一类教训。
+
+    抛 ``ValueError`` ⇒ Pydantic 包成 422。**不要**在这里抛 HTTP 异常：
+    schema 层本仓库一律 422（见 `_check_delay_fields` 附近的纪律），
+    混两个状态码会让客户端没法统一处理。
+    """
+    if value is None:
+        return
+    if value not in ASSET_DELIVERIES:
+        raise ValueError(_ASSET_DELIVERY_MSG)
 
 
 class ExampleBase(BaseModel):
@@ -51,6 +84,23 @@ class ExampleBase(BaseModel):
     delay_min: int | None = Field(None, ge=0, le=600_000)
     delay_max: int | None = Field(None, ge=0, le=600_000)
     is_default: bool = False
+    # 模板级资源展示方式（2026-10-09）：只作用于「本模板 response_body 引用了
+    # 资源」的那条路径。None = 继承资源库那一行的 delivery。
+    # 自由 str 而非 Literal，理由见 `_check_asset_delivery`。
+    asset_delivery: str | None = None
+
+    @model_validator(mode="after")
+    def _check_asset_delivery_value(self) -> "ExampleBase":
+        """本条**刻意独立**成一个 validator，不并进 `_check_delay_fields`。
+
+        原因与本文件历史里那次修复完全同源：`ExampleUpdate._check_delay_fields`
+        在 `delay_strategy is None`（本次不改延迟）时**提前 return**，把检查
+        写在它后面就等于「不传延迟策略就不查展示方式」—— 而「只改 body」
+        恰恰是最常见的保存请求。两个 after validator 互相独立，
+        任一个提前 return 都不影响另一个跑。
+        """
+        _check_asset_delivery(self.asset_delivery)
+        return self
 
     @model_validator(mode="after")
     def _check_delay_fields(self) -> "ExampleBase":
@@ -82,24 +132,6 @@ class ExampleBase(BaseModel):
             self.delay_max = None
         return self
 
-    @model_validator(mode="after")
-    def _check_inline_image_size(self) -> "ExampleBase":
-        """保存时对 image 格式做 64KB 快速拒（规格 §6「64KB 双重校验」的第一道）。
-
-        为什么不放在路由层：body 的写入点有 8 处（见 asset_refs 模块 docstring
-        的清单），逐个加一行 `if response_format == "image": ...` 每漏一处就是
-        一个「模板存得进去、上线才炸」的口子。Pydantic 这一层是**唯一**所有写入点
-        （含 `port.py` 导入、`clone_example`、`clone_api`）都会经过的地方。
-
-        ⚠️ **它不是硬保证，只是一道快速拒**：审计还原 / 回收站还原 / 版本回滚
-        三条路径直接 `setattr` 到模型，**不经过 Pydantic**，所以它们不受这里约束；
-        运行时那道字节闸门（`parse_image_body`）才是兜底。同 asset_refs 派生列的
-        口径：一致性由写路径维护，不是无条件保证。
-        """
-        if self.response_format == "image":
-            check_inline_text_len(self.response_body)
-        return self
-
 
 class ExampleCreate(ExampleBase):
     pass
@@ -124,6 +156,24 @@ class ExampleUpdate(BaseModel):
     delay_min: int | None = Field(None, ge=0, le=600_000)
     delay_max: int | None = Field(None, ge=0, le=600_000)
     is_default: bool | None = None
+    # 与创建侧同名字段、同语义（None = 继承资源库）。
+    # ⚠️ **更新侧「显式传 null」= 清掉覆盖、回落成继承**（路由用
+    # `model_dump(exclude_unset=True)`，显式传的 null 会被写回）。
+    # 这与资源库那个 `AssetUpdate.url` 刻意相反：那边「null = 不改」是因为
+    # 清空地址会造出坏行，这边「null = 恢复默认」是用户唯一能取消覆盖的办法
+    # （否则覆盖一旦设上就再也撤不掉，只能删模板）。两条规则各自成立。
+    asset_delivery: str | None = None
+
+    @model_validator(mode="after")
+    def _check_asset_delivery_value(self) -> "ExampleUpdate":
+        """与创建侧同一条白名单（委托 `_check_asset_delivery`，不抄一遍）。
+
+        **独立成条**的理由见 `ExampleBase._check_asset_delivery_value`：
+        下面的 `_check_delay_fields` 在 `delay_strategy is None` 时会提前
+        return，两者必须互不依赖。
+        """
+        _check_asset_delivery(self.asset_delivery)
+        return self
 
     @model_validator(mode="after")
     def _check_delay_fields(self) -> "ExampleUpdate":
@@ -158,55 +208,6 @@ class ExampleUpdate(BaseModel):
             self.delay_max = None
         return self
 
-    def check_inline_with_format(self, effective_format: str | None) -> None:
-        """按**本次生效**的响应格式跑 64KB 内联闸门。**路由层入口**。
-
-        为什么需要这个入口（D1）：`response_format=None` 在更新语义里是
-        「本次不改格式」，而**生效的格式此时是库里那一行** —— schema 层看不到它。
-        所以 `_check_inline_image_size` 那条 validator 只能覆盖「本次显式带了
-        `response_format=image`」的路，「只改 body、沿用库里的 image 格式」
-        （最常见的保存动作）原本整条绕过闸门：16MB 的 body 直接入库，再被
-        `example_versions` 复制 50 份 ≈ 800MB，恰好打穿这道闸门自述的目的
-        （见 `asset_response` 模块 docstring）。
-
-        `effective_format` 的口径由路由算：`body.response_format` 非 None 就用它，
-        否则回落到 `example.response_format`。**必须**用「生效值」而不是
-        「请求里带的那个」—— 否则两条路各查一半、漏的那一半正是最常见的更新。
-
-        ⚠️ 查的**只有 body**：本次请求没带 `response_body` 时 `self.response_body`
-        是 `None`，闸门放行（`check_inline_text_len(None)` 不抛）。这是刻意的 ——
-        「只改名字」不该被一行**存量**巨 body 挡住。
-
-        ⚠️ 抛 `ValueError`，由路由转 `AppError(BAD_REQUEST)`（400）。**不要**
-        在这里抛 HTTP 异常：schema 层本仓库一律 422（见 `TestSaveTimeGate`
-        的类 docstring），混两个状态码会让客户端没法统一处理。
-        """
-        if effective_format == "image":
-            check_inline_text_len(self.response_body)
-
-    @model_validator(mode="after")
-    def _check_inline_image_size(self) -> "ExampleUpdate":
-        """与创建侧同一条 64KB 快速拒（规则见 `ExampleBase._check_inline_image_size`）。
-
-        ⚠️ 必须是**独立**的 validator，不能塞进 `_check_delay_fields`：那个在
-        `delay_strategy is None`（本次不改延迟策略）时提前 return，把检查写在它
-        后面就等于「不传 delay 就不查体积极限」—— 而那恰好是最常见的更新请求
-        （只改 body）。这类「被前面分支的提前 return 顺带跳过」的漏法在本项目
-        已发生过，`TestSaveTimeGate.test_update_without_delay_fields_still_checked`
-        专门守它。
-
-        本条只覆盖「本次**显式**带了 `response_format=image`」那一半。
-        `response_format=None`（本次不改格式）时生效的格式在库里，schema 层
-        无从得知 —— 那一半由路由调 `check_inline_with_format(生效格式)` 补齐，
-        两者共用同一个判定方法，所以不会分叉成两套口径。
-
-        委托而不是抄一遍 `if`：抄一遍就出现「两处各判一次、有人只改一处」的形态，
-        而这条 validator 存在的意义恰恰是「唯一公共路径上必查」。委托之后，
-        把判定改坏会同时打红本条与路由侧那几条。
-        """
-        self.check_inline_with_format(self.response_format)
-        return self
-
 
 class ExampleRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -230,6 +231,10 @@ class ExampleRead(BaseModel):
     delay_max: int | None
     is_default: bool
     sort_order: int = 0
+    # 读侧必须带，否则前端编辑页打开时看不到「这一项被模板覆盖了」，
+    # 用户改资源库的 delivery 却发现这个接口没变，只能猜。
+    # 无默认值 = 缺字段直接报错，避免「漏查时静默当成继承」（假信息）。
+    asset_delivery: str | None
     created_at: datetime
 
 

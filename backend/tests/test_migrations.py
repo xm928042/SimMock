@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import json
+
 import os
 import tempfile
 from pathlib import Path
@@ -1958,7 +1960,11 @@ def test_0043_assets_table_and_asset_refs_column():
         cfg = _make_alembic_cfg(async_url)
 
         # ---- 第 1 轮 upgrade ----
-        command.upgrade(cfg, "head")
+        # ⚠️ 钉到 **"0043"** 而不是 "head"（2026-10-09 改）：本条验的是 0043
+        # 自己的结构可逆性，用 head 会让它随**后面每一条迁移**一起变红 ——
+        # 0044 一来就红了，而 0044 与资源表毫无关系（实测踩过）。钉版本号
+        # 才让「哪条迁移弄坏了它」一眼可见。
+        command.upgrade(cfg, "0043")
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             assert conn.execute(text(
@@ -2013,12 +2019,192 @@ def test_0043_assets_table_and_asset_refs_column():
         engine.dispose()
 
         # ---- 第 3 轮 upgrade：结构必须能重建回原样 ----
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0043")
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             assert conn.execute(text(
                 "SELECT version_num FROM alembic_version")).scalar() == "0043"
             _assert_assets_shape(conn)
+        engine.dispose()
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
+
+
+def test_0044_normalizes_legacy_image_rows():
+    """0044：`response_format='image'` 归一为 `'text'`，**正文一字不动**。
+
+    ## 为什么正文必须留着
+
+    归一只改格式那一列。被归一的行正文还是那段 base64 —— 用户可能只是
+    把它当文本用（base64 串本身也是合法文本），也可能想从历史版本里捞回来
+    重新配。删正文是不可逆的产品决定，不该由一条迁移顺手做掉。
+
+    ## 为什么测「不误伤」而不只测「改对了」
+
+    只断 `image → text` 的话，一条写成 `WHERE 1=1` 的 UPDATE 也能通过。
+    所以这里同时放三行对照：一条 `text`、一条 `asset`、一条 `json`，
+    逐条断它们**原样未动** —— 归一的 WHERE 子句漏了条件（漏 `= 'image'`）
+    是这类迁移最常见的事故。
+
+    ## downgrade 钉成 no-op，且必须**不抛**
+
+    这不是「忘了写」而是刻意的（理由见 0044 的 downgrade docstring）：
+    「哪些 text 行原本是 image」在 upgrade 时就丢了，硬还原会把用户自己写的
+    文本模板也改成 image。而 `raise` 会堵死 `downgrade -1` 整条链。
+    这里断的是「回滚**能跑完**」+「跑完后那些行仍是可用的 text」。
+
+    临时库 mockapi_0044tmp，不碰开发/生产库。
+    """
+    db = "mockapi_0044tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+
+        # ---- 播种：四条样例，各自一种格式 ----
+        command.upgrade(cfg, "0043")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_users(id, username, password_hash) "
+                "VALUES (1, 'u', 'x')"))
+            conn.execute(text(
+                "INSERT INTO mockplat_projects(id, code, name, owner_id) "
+                "VALUES (1, 'p1', 'p1', 1)"))
+            conn.execute(text(
+                "INSERT INTO mockplat_apis(id, project_id, name, method, path) "
+                "VALUES (9001, 1, 't', 'GET', '/__m44')"))
+            for eid, fmt, body in (
+                (9001, "image", "aGVsbG8="),      # 该被归一
+                (9002, "text", "plain"),           # 不该被动
+                (9003, "asset", "asset:12"),       # 不该被动
+                (9004, "json", '{"a":1}'),        # 不该被动
+                (9005, "IMAGE", "aGVsbG8="),      # 大写：MySQL 默认排序规则
+                                                    # 不区分大小写，也要归一
+            ):
+                conn.execute(text(
+                    "INSERT INTO mockplat_api_examples"
+                    "(id, api_id, name, response_body, response_format) "
+                    "VALUES (:i, 9001, :n, :b, :f)"),
+                    {"i": eid, "n": f"e{eid}", "b": body, "f": fmt})
+
+            # 两处 JSON 快照：版本回滚 / 审计还原 / 回收站还原的唯一来源。
+            # 播种时 examples 表里那些行的格式已归一，但快照里还是 image ——
+            # 这正是「只归一 examples 表」会漏掉的那张脸。
+            conn.execute(text(
+                "INSERT INTO mockplat_example_versions"
+                "(example_id, version_no, snapshot, source) "
+                "VALUES (9001, 1, :s, 'manual')"),
+                {"s": json.dumps({"name": "v", "response_format": "image",
+                                 "response_body": "aGVsbG8="})})
+            conn.execute(text(
+                "INSERT INTO mockplat_example_versions"
+                "(example_id, version_no, snapshot, source) "
+                "VALUES (9002, 1, :s, 'manual')"),
+                {"s": json.dumps({"name": "v", "response_format": "text",
+                                 "response_body": "plain"})})
+            # 承重：正文里**含 image 字样**的快照不该被误伤。
+            # 若归一条件写成「文档里出现 image 这个子串」（JSON_SEARCH/
+            # JSON_CONTAINS 那条路），这条会被改掉 —— 而它的格式本来就是
+            # json，一格都不该动。
+            conn.execute(text(
+                "INSERT INTO mockplat_audit_logs"
+                "(username, action, resource_type, resource_id, snapshot_before,"
+                " created_at) VALUES ('u', 'update', 'example', 9004, :s, NOW())"),
+                {"s": json.dumps({"response_format": "json",
+                                 "response_body": '{"note":"image 格式的说明"}'})})
+            conn.execute(text(
+                "INSERT INTO mockplat_audit_logs"
+                "(username, action, resource_type, resource_id, snapshot_before,"
+                " created_at) VALUES ('u', 'update', 'example', 9001, :s, NOW())"),
+                {"s": json.dumps({"response_format": "image",
+                                 "response_body": "aGVsbG8="})})
+            # snapshot_before 可空：JSON_SET(NULL) 是 NULL，不会炸，但种子
+            # 里放一条 NULL 行，确保 WHERE 不把它算进去
+            conn.execute(text(
+                "INSERT INTO mockplat_audit_logs"
+                "(username, action, resource_type, resource_id, snapshot_before,"
+                " created_at) VALUES ('u', 'update', 'example', 9002, NULL, NOW())"))
+        engine.dispose()
+
+        # ---- upgrade 到 0044 ----
+        command.upgrade(cfg, "0044")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0044"
+            rows = dict(conn.execute(text(
+                "SELECT id, response_format FROM mockplat_api_examples")).all())
+        engine.dispose()
+
+        assert rows[9001] == "text", f"image 行没被归一：{rows}"
+        assert rows[9002] == "text", f"原有 text 行被误伤：{rows}"
+        assert rows[9003] == "asset", f"asset 行被误伤：{rows}"
+        assert rows[9004] == "json", f"json 行被误伤：{rows}"
+        # 大写也要归一：MySQL 的 utf8mb4_unicode_ci 默认不区分大小写比较，
+        # 所以 `= 'image'` 会命中 'IMAGE'。这是**依赖 collation 的巧合**，
+        # 断出来是为了让人看见 —— 若哪天把库换成区分大小写的 collation，
+        # 这条会红，而那时 9005 就成了漏网的 image 行。
+        assert rows[9005] == "text", f"大写 IMAGE 没被归一：{rows}"
+
+        # ---- 快照表：版本回滚 / 审计还原 / 回收站还原的来源 ----
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            vers = list(conn.execute(text(
+                "SELECT example_id, JSON_UNQUOTE(JSON_EXTRACT("
+                "snapshot, '$.response_format')) FROM mockplat_example_versions "
+                "ORDER BY example_id")).all())
+            auds = list(conn.execute(text(
+                "SELECT resource_id, JSON_UNQUOTE(JSON_EXTRACT("
+                "snapshot_before, '$.response_format')) FROM mockplat_audit_logs "
+                "ORDER BY resource_id")).all())
+        engine.dispose()
+        assert vers == [(9001, "text"), (9002, "text")], (
+            f"版本快照里的 image 没被归一 = 点一次「回滚」就复活：{vers}")
+        assert auds == [(9001, "text"), (9002, None), (9004, "json")], (
+            f"审计快照归一错了（正文含 image 字样的那条不该被动）：{auds}")
+
+        # 承重：正文里带 image 字样的快照，其 response_body 一字未动
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            kept = conn.execute(text(
+                "SELECT JSON_UNQUOTE(JSON_EXTRACT(snapshot_before, "
+                "'$.response_body')) FROM mockplat_audit_logs "
+                "WHERE resource_id = 9004")).scalar()
+        engine.dispose()
+        assert kept == '{"note":"image 格式的说明"}', f"正文被误改：{kept!r}"
+
+        # 正文一字未动（迁移只 UPDATE 格式列）
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            body = conn.execute(text(
+                "SELECT response_body FROM mockplat_api_examples "
+                "WHERE id = 9001")).scalar()
+        engine.dispose()
+        assert body == "aGVsbG8=", f"正文被迁移动了：{body!r}"
+
+        # ---- downgrade：必须跑完，且不抛 ----
+        command.downgrade(cfg, "0043")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0043"
+            after = dict(conn.execute(text(
+                "SELECT id, response_format FROM mockplat_api_examples")).all())
+        engine.dispose()
+        # no-op 的语义：行保持 text（一个**正确可用**的状态），不被错改成 image
+        assert after[9001] == "text", f"downgrade 把行错改成了 image：{after}"
+        assert after[9003] == "asset", f"downgrade 动到了别的行：{after}"
+
+        # ---- 再 upgrade 一次：可重复执行（幂等）----
+        command.upgrade(cfg, "0044")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0044"
         engine.dispose()
     finally:
         _restore_db_url(old_url)

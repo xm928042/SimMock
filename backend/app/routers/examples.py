@@ -187,6 +187,11 @@ async def create_example(
         delay_min=body.delay_min,
         delay_max=body.delay_max,
         is_default=body.is_default,
+        # 模板级资源展示方式：显式列出来（**不要**改成 `**body.model_dump()`）。
+        # 本构造是逐字段白名单的，改成整体 dump 会把 name 之外的默认值也一起
+        # 灌进去，而「字段漏列」在这条路径上**没有任何报错** —— schema 校验通过、
+        # 201 返回成功，只是那一列永远是 NULL。这是本仓库反复吃亏的那类静默丢失。
+        asset_delivery=body.asset_delivery,
     )
     # 新 example 排到最后：取当前最大 sort_order + 1
     max_order = (
@@ -244,38 +249,6 @@ async def update_example(
             body.match_path_params, where="更新响应",
         )
     except ValueError as e:
-        raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
-
-    # 64KB 内联闸门的**生效格式**判定（D1）。
-    #
-    # 为什么不放在 schema 层：`response_format` 不传时，本次生效的格式是**库里
-    # 那一行**，schema 层看不到它。只按「请求里显式带的那个」判，于是「只改
-    # body、沿用库里的 image 格式」—— 最常见的保存动作 —— 整条绕过闸门，
-    # 16MB body 入库、再被 example_versions 复制 50 份 ≈ 800MB。
-    #
-    # ⚠️ 必须在下面的 setattr **之前**算：算完就写再判，拒掉的请求已经把巨串
-    # 挂到 ORM 实例上了（这次事务会回滚，但下一次 flush/refresh 之间的语义就
-    # 不干净了）。也刻意放在 `ensure_initial_version` 之前 —— 被拒的保存不该
-    # 留下一条「修改前」版本记录。
-    #
-    # ⚠️ 三条绕过路径**不经这里**（如实记录，别把它当硬保证）：审计还原
-    # （`routers/audit.py::_restore_example` 的 setattr）、回收站还原
-    # （`services/recycle.py::restore_example_from_snapshot`）、
-    # 版本回滚（`services/example_versions.py::rollback_to_version`）都直接写
-    # ORM / 构造函数，不走 Pydantic 也不走本函数。它们能过是因为**历史快照里
-    # 本来就没有超大 body**（写入时就该被这道闸门挡住），不是这里给了保证。
-    # 兜底仍是运行时那道字节闸门 `parse_image_body`。同 `asset_refs` 派生列的
-    # 口径：一致性由写路径维护，不是无条件保证。
-    effective_format = (
-        body.response_format
-        if body.response_format is not None
-        else example.response_format
-    )
-    try:
-        body.check_inline_with_format(effective_format)
-    except ValueError as e:
-        # ⚠️ ValueError 必须在这里转成 AppError：直接冒出去会被全局兜底
-        # middleware 吞成 500「服务器内部错误」，用户看不到自己贴了张巨图。
         raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
 
     # 写回字段（仅传入字段才覆盖）
@@ -500,6 +473,10 @@ async def clone_example(
     - is_default 强制 False：避免与现有 default 冲突
     - match_headers / match_query 原样保留；用户通常会立刻去改它们来
       让新 example 命中不同请求
+    - **asset_delivery 原样复制**（2026-10-09）：它和 match_headers 同属
+      「用户已经做出的决定」，不是「这个副本要重新定的默认值」。漏掉它 ⇒
+      副本静默回落成「跟随资源库」，而副本的正文、匹配条件全都对得上，
+      用户看不出「我克隆过来的模板，下载方式变了」。
     """
     source = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, source.api_id)
@@ -540,6 +517,10 @@ async def clone_example(
         delay_min=source.delay_min,
         delay_max=source.delay_max,
         is_default=False,
+        # 克隆要**连展示档位一起复制**：副本的存在意义就是「拿现有的改一改」，
+        # 而档位是用户已经做出的决定。漏掉它 ⇒ 副本静默回落成「跟随资源库」，
+        # 而用户看不出「我克隆过来的模板预览方式变了」。
+        asset_delivery=source.asset_delivery,
     )
     # 排到同 API 下最后
     max_order = (
