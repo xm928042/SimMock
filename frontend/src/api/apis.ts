@@ -73,9 +73,16 @@ export function getExampleHits(apiId: number, days = 7) {
   })
 }
 
-/** 单个接口详情。*/
-export function getApi(apiId: number) {
-  return api.get<ApiItem>(`/api/v1/apis/${apiId}`)
+/**
+ * 单个接口详情。
+ *
+ * options.silent=true 时不让 axios 拦截器弹默认错误提示，业务方自己处理。
+ * 用于「这个接口可能刚好被删了」这类**预期内**的失败 —— 例如侧栏「工作台」
+ * 会还原上次看的接口，而那个接口可能已被删除。此时要说的是
+ * 「上次看的接口已不存在」而不是把接口层的原始报错直接抛给用户。
+ */
+export function getApi(apiId: number, options?: { silent?: boolean }) {
+  return api.get<ApiItem>(`/api/v1/apis/${apiId}`, { silent: options?.silent })
 }
 
 /** 新建接口。directory_id 不传走根目录。*/

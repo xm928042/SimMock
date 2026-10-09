@@ -318,6 +318,7 @@ import ExampleEditor from '@/components/workbench/ExampleEditor.vue'
 import { buildMockUrl, buildMockBaseUrl } from '@/utils/mockUrl'
 import { copyToClipboard } from '@/utils/clipboard'
 import { useCtxMenu } from '@/utils/ctxMenu'
+import { writeSelection, clearSelection } from '@/utils/workbenchMemory'
 
 const METHODS: HttpMethod[] = [
   'GET',
@@ -611,6 +612,27 @@ async function onCreateFallback() {
   ElMessage.success('已新建默认兜底响应')
 }
 const currentExampleId = ref<number | null>(null)
+
+/**
+ * 把「当前位置」记进 workbench 记忆，供侧栏「工作台」返回时还原。
+ *
+ * 为什么记这里而不是在 AppShell 里监听路由：模板的选中项有几条**不经过路由**
+ * 的变化路径——新建（onCreateFallback）、克隆、删除当前项后回落默认。
+ * 只认路由的话，这几种切走再回来会落到旧模板上。挂在 `currentExampleId` 上
+ * 则「屏幕上显示的是哪张」与「记下来的是哪张」永远一致。
+ */
+watch(
+  [currentExampleId, apiId],
+  ([exId, id]) => {
+    if (typeof id !== 'number' || id <= 0) return
+    // 项目 id 取 form.project_id（load() 从接口填的），而不是路由的 params.id ——
+    // 后者在接口详情页存在，但换成 form 这份「已与后端对齐」的值更稳，
+    // 且写记忆发生在接口加载之后，不存在「project_id 还没填就先记了空」。
+    writeSelection(form.project_id, { apiId: id, exampleId: exId })
+  },
+  { immediate: true },
+)
+
 // 单独跟踪当前正在切换默认的 example id，让按钮显示 loading 同时屏蔽重复点击
 const settingDefaultId = ref<number | null>(null)
 // 同理，跟踪当前正在克隆的 example id，避免双击重复发起
@@ -772,7 +794,9 @@ async function load() {
   loading.value = true
   try {
     const [{ data: api }, { data: ex }] = await Promise.all([
-      getApi(apiId.value),
+      // silent：接口可能刚好被删了（尤其从侧栏「工作台」还原上次位置时）。
+      // 那不是异常路径，交给下面的 catch 说人话，而不是弹接口层的原始报错。
+      getApi(apiId.value, { silent: true }),
       listExamples(apiId.value),
     ])
     Object.assign(form, {
@@ -807,6 +831,19 @@ async function load() {
       const def = ex.find((e) => e.is_default) || ex[0]
       currentExampleId.value = def?.id ?? null
     }
+  } catch (e) {
+    // 接口取不到（被删 / 无权 / 网络故障）。原本这里是 `try/finally` 无 catch，
+    // 失败会变成 unhandled rejection 并把人留在半加载的坏页面上。
+    // 侧栏「工作台」会还原上次看的位置，这让「那个接口已被删除」变得可达。
+    // 清掉这条失效记录并退回工作台空态——空态是安全的一侧。
+    clearSelection(form.project_id)
+    const pid = Number(route.params.id)
+    ElMessage.warning('上次看的接口已不存在，已回到工作台')
+    router.replace(
+      Number.isFinite(pid) && pid > 0
+        ? { name: 'workbench-home', params: { id: pid } }
+        : { name: 'projects' },
+    ).catch(() => {})
   } finally {
     loading.value = false
   }

@@ -75,7 +75,7 @@
           <div class="nav-group">当前项目</div>
           <el-tooltip content="工作台" placement="right" :show-after="150" :disabled="!railNarrow">
             <router-link
-              :to="{ name: 'workbench-home', params: { id: currentProjectId } }"
+              :to="workbenchTarget"
               class="nav-item"
               :class="{ active: inWorkbench && !manualVisible }"
             >
@@ -275,6 +275,7 @@ import PasswordStrength from '@/components/PasswordStrength.vue'
 import GlobalSearch from '@/components/GlobalSearch.vue'
 import ManualDrawer from '@/components/workbench/ManualDrawer.vue'
 import { validatePassword } from '@/utils/passwordRules'
+import { readSelection } from '@/utils/workbenchMemory'
 
 const route = useRoute()
 const router = useRouter()
@@ -440,6 +441,37 @@ function clearLastProject() {
   }
 }
 const currentProjectId = computed(() => routeProjectId.value ?? rememberedProjectId.value)
+
+/**
+ * 侧栏「工作台」的目标：**带上上次看的接口与响应模板**，而不是固定回空态。
+ *
+ * 从资源库/调用日志切回来时，若回 `workbench-home` 就等于把刚才那张卡片丢了。
+ * 那两个值在切走时已记进 workbench 记忆（由 ApiDetailView 写，见
+ * `utils/workbenchMemory.ts`），这里读回来拼成路由对象；没有记录时退回
+ * `workbench-home`（安全的一侧）。
+ *
+ * 用 `computed` 而非 `:to` 内联对象：`:to` 传新对象时 router 每次都当新
+ * location 比较，内联会制造多余导航与重复点击态。
+ */
+const workbenchTarget = computed(() => {
+  // ⚠️ **必须显式依赖 `route.fullPath`**。记忆存在 localStorage 里，那是
+  // **非响应式**来源；本组件又比 ApiDetailView 先挂载，所以挂载那一刻记忆
+  // 还没写。若只依赖 `currentProjectId`，这个 computed 只算一次就把
+  // 「空态目标」缓存住，之后永不重算 —— 表现正是「记忆写了但点工作台仍回空态」。
+  // 挂上路由后：只要发生导航（含从资源库/日志切回来）就会重算，此时记忆已在。
+  void route.fullPath
+  const id = currentProjectId.value
+  if (id == null) return { name: 'workbench-home' }
+  const sel = readSelection(id)
+  if (!sel) return { name: 'workbench-home', params: { id } }
+  return {
+    name: 'workbench-api',
+    params: { id, apiId: sel.apiId },
+    // 有具体模板才带 ?exampleId=，否则让详情页走「默认模板」那条路
+    ...(sel.exampleId != null ? { query: { exampleId: String(sel.exampleId) } } : {}),
+  }
+})
+
 const isProjectsRoot = computed(() => route.name === 'projects')
 const inWorkbench = computed(() => {
   const n = route.name as string | undefined

@@ -3,9 +3,13 @@
     左侧：项目目录 / 接口树（DirectoryTree）
     右侧：根据子路由展示 接口详情 / 调用日志 / 空态
 
-  日志视图（workbench-logs）下隐藏左侧树：日志入口已在全局侧栏，
-  树在此无操作意义，隐藏后日志表格独占整宽。用 v-show（而非 v-if），
-  切回工作台时树状态（展开/选中/滚动）与数据都在，无需重拉。
+  **三个「不针对某个接口」的页面走全屏**（`isFullWidthRoute`）：调用日志、
+  全局变量、资源库。它们与接口树没有操作关系——日志/变量/资源都是**项目级**的，
+  树在这里既选不中什么、也改不了什么，留着只是把内容挤窄。于是隐藏左栏，
+  让表格独占整宽。
+
+  用 `v-show`（而非 `v-if`）是关键：切回工作台时树状态（展开/选中/滚动）
+  与数据都还在，无需重拉、也不会闪一下。
 
   这层组件只负责框架；树本身的逻辑、详情逻辑都在子组件里。
 -->
@@ -19,7 +23,7 @@
         - 悬停上方 show 对应描述 tooltip；三段互斥（同时只展一边，太极态除外）
       -->
       <div
-        v-show="!isLogActive && !isNarrow"
+        v-show="!isFullWidthRoute && !isNarrow"
         class="mp-peek-rail mp-peek-rail--3seg"
         role="group"
         aria-label="目录与模板感应条"
@@ -76,7 +80,7 @@
         ></div>
       </div>
       <aside
-        v-show="!isLogActive && (!isNarrow || sideOverlayOpen)"
+        v-show="!isFullWidthRoute && (!isNarrow || sideOverlayOpen)"
         class="wb-side"
         :class="{
           'wb-side--overlay': isNarrow,
@@ -167,7 +171,7 @@
 
       <!-- 拖拽调整宽度的手柄（日志视图无侧栏时一并隐藏） -->
       <div
-        v-show="!isLogActive"
+        v-show="!isFullWidthRoute"
         class="wb-resize-handle"
         @mousedown="onResizeStart"
         @dblclick="resetSideWidth"
@@ -178,7 +182,7 @@
              会各占满一行、把内容整体往下推（用户反馈排版不合理）。
              仍限窄屏：宽屏侧栏常驻，没有"再展开"的必要。 -->
         <div
-          v-if="isNarrow && !isLogActive && (route.name === 'workbench-api' || !sideOverlayOpen)"
+          v-if="isNarrow && !isFullWidthRoute && (route.name === 'workbench-api' || !sideOverlayOpen)"
           class="wb-dir-fabs"
         >
           <!-- REQ-063：窄屏下目录收成浮层，此按钮重新打开（浮层盖住左侧系统菜单） -->
@@ -205,7 +209,7 @@
       </section>
     </div>
     <div
-      v-if="isNarrow && sideOverlayOpen && !isLogActive"
+      v-if="isNarrow && sideOverlayOpen && !isFullWidthRoute"
       class="wb-side-mask"
       @click="sideOverlayOpen = false"
     />
@@ -512,7 +516,7 @@ function clearPeekTimer() {
  * 悬停只展不收——收回走各段点击（切换开关：开→展，关→收）。
  */
 function segActive(seg: 'dir' | 'taiji' | 'stub'): boolean {
-  if (isNarrow.value || isLogActive.value) return false
+  if (isNarrow.value || isFullWidthRoute.value) return false
   if (seg === 'dir') return segDirOn.value && sideCollapsed.value
   if (seg === 'stub') return segStubOn.value && stubIsCollapsed.value
   return (segDirOn.value && sideCollapsed.value) ||
@@ -661,7 +665,13 @@ provide('canEditProject', canEditProject)
 const selectedApiId = computed(() =>
   route.params.apiId ? Number(route.params.apiId) : null,
 )
-const isLogActive = computed(() => route.name === 'workbench-logs')
+/**
+ * 「不针对某个接口」的三个页面走全屏：调用日志 / 全局变量 / 资源库。
+ * 它们的入口都在全局侧栏，与接口树没有操作关系；树留着只会把内容挤窄。
+ * 侧栏、拖拽手柄、三段感应条、遮罩都跟着它走（见模板里 5 处 v-show）。
+ */
+const FULL_WIDTH_ROUTES = new Set(['workbench-logs', 'workbench-vars', 'workbench-assets'])
+const isFullWidthRoute = computed(() => FULL_WIDTH_ROUTES.has(route.name as string))
 
 onMounted(async () => {
   if (!auth.user) {
