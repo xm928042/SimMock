@@ -1221,3 +1221,70 @@ export function inlineImageRefusalFor(
   }
   return ''
 }
+
+/* ===========================================================================
+ * 资源列表筛选（2026-10-09）
+ * =========================================================================
+ *
+ * 「资源 ID」筛选框的取值校验。
+ *
+ * ## 为什么要一个纯函数，而不是在 SFC 里随手 Number()
+ *
+ * 两条边界都很难靠肉眼在 SFC 里发现，而它们的后果都是「筛选悄悄失效」：
+ *
+ * 1. `Number('')` 是 **0**，不是 NaN。空输入会被当成「查 id=0」——
+ *    若前端不加校验直接发出去，后端 `ge=1` 会 422，用户看到一个
+ *    「参数不合法」的报错，却完全不知道是自己清空了搜索框。
+ * 2. `Number('12abc')` 是 NaN，但 `Number(' 12 ')` 是 12（空格被吞）、
+ *    `Number('1e3')` 是 1000、`Number('+12')` 是 12、`Number('0x1f')` 是 31
+ *    —— 这些「看起来像数字」的写法直接发出去要么 422、要么**悄悄查了另一个 id**。
+ *
+ * 所以把判定收成一处、返回可执行的话，UI 只需照着显示。
+ * 两道互不依赖的防线：前端拦体验（就地提示、不发请求），
+ * 后端 `asset_id: int = Query(None, ge=1)` 拦契约。
+ */
+
+/** 校验结果。`value: null` 表示「空输入 = 不过滤」，不是错误。 */
+export type AssetIdFilterResult =
+  | { ok: true; value: number | null }
+  | { ok: false; message: string }
+
+/** 资源 ID 非法时的统一话术。有意只此一句，UI 与测试都引用它。 */
+export const ASSET_ID_INVALID_MESSAGE = '资源 ID 只能是正整数'
+
+/**
+ * 把输入框原始字符串判成「要查的 id」或「不给 id」。
+ *
+ * 判定口径刻意收紧到 **ASCII 数字**：`Number()` 那一套会把 `1e3` / `+12` /
+ * 全角 `１２` 也收下，只认 `/^\d+$/` 时「用户到底输了什么」与「我们发了什么」
+ * 永远一致，出错时能一眼看出来。
+ *
+ * 另外拒绝超过 `Number.MAX_SAFE_INTEGER` 的值：后端列是 INT（32 位），
+ * 超出范围的 id 本来就不存在，早点在界面上说清比换一个后端 422 友好。
+ */
+export function parseAssetIdFilter(raw: string | null | undefined): AssetIdFilterResult {
+  const s = (raw ?? '').trim()
+  if (s === '') return { ok: true, value: null }
+  if (!/^\d+$/.test(s)) return { ok: false, message: ASSET_ID_INVALID_MESSAGE }
+  const n = Number(s)
+  if (!Number.isSafeInteger(n) || n <= 0) return { ok: false, message: ASSET_ID_INVALID_MESSAGE }
+  return { ok: true, value: n }
+}
+
+/** 类型筛选下拉的三个选项。空串 = 不过滤（不是「什么都不返回」）。 */
+export const ASSET_KIND_OPTIONS: ReadonlyArray<{ value: '' | 'upload' | 'url'; label: string }> = [
+  { value: '', label: '全部类型' },
+  { value: 'upload', label: '本地上传' },
+  { value: 'url', label: '外部链接' },
+]
+
+/**
+ * 类型筛选值 → 传给后端的 kind。空串映射成 null（=不过滤）。
+ *
+ * 单独抽出来的理由：**后端只认 `upload` / `url` 两个字面量**。
+ * 直接把下拉的 value 发过去时空串会变成 `?kind=`，而 `Literal` 会给 422。
+ * 记在这里而不是散在两个 SFC 里，因为这是「下拉值 ↔ 后端枚举」的唯一映射表。
+ */
+export function assetKindParam(v: string | null | undefined): 'upload' | 'url' | null {
+  return v === 'upload' || v === 'url' ? v : null
+}
