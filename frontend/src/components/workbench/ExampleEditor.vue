@@ -336,7 +336,7 @@
                  见 onAssetPicked。 -->
             <el-tooltip v-if="!readonly && isBinaryFormat" :content="assetPickHint" placement="top">
               <el-button size="small" link class="ee-code-action" data-testid="tpl-asset-pick-btn" @click="assetPickerVisible = true">
-                <el-icon><picture /></el-icon>
+                <el-icon><Picture /></el-icon>
               </el-button>
             </el-tooltip>
             <!-- ⚠️ 图片/资源格式下格式化无意义（body 是 base64 或 asset:<id>，
@@ -381,14 +381,19 @@
                  折叠掉编辑器只是让它看不见，实例与它持有的那份 2MB 文本
                  都还在内存里 —— 而「折叠是为了不卡」这个理由就落空了。
                  真正的节省是**不挂载**，所以下面编辑器那行也是 v-if。 -->
-            <div v-if="isBinaryFormat && !base64Expanded" class="tpl-b64-fold">
+            <!-- 折叠条在**展开时也留着**：它是唯一的「收起」入口。
+                 原来 v-if 带了 `&& !base64Expanded`，一点「展开原文」整条消失，
+                 编辑器上方再没有任何收起的地方（实测用户反馈）。留着它不违反
+                 「折叠是为了不挂载 Monaco」那条 —— 决定挂不挂的是下面那行
+                 template-editor 的 v-if，不是这条。 -->
+            <div v-if="isBinaryFormat" class="tpl-b64-fold">
               <el-icon><document /></el-icon>
               <span class="tpl-b64-sum">{{ base64Summary }}</span>
-              <el-button link size="small" type="primary" data-testid="tpl-b64-expand-btn" @click="base64Expanded = true">
-                展开原文
+              <el-button link size="small" type="primary" data-testid="tpl-b64-expand-btn" @click="base64Expanded = !base64Expanded">
+                {{ base64Expanded ? '收起原文' : '展开原文' }}
               </el-button>
             </div>
-            <!-- ⚠️ 形态不符就说出来：原先切到图片/资源后正文区一片空白，
+            <!-- 形态不符就说出来：原先切到图片/资源后正文区一片空白，
                  预览卡只给「有未保存的改动」，用户无法区分「我还没保存」
                  和「这个格式根本渲染不出来」—— 实测就是这么被报成
                  「点击没反应」的。 -->
@@ -399,11 +404,14 @@
                  实测用户问「我要引用外部链接，这里怎么填」——手册资源库章节
                  写了「外部链接 → 302」，但编辑器从头到尾没出现过 `asset:<id>`
                  这个语法，也没提外部链接要走资源库。不明所以是必然的。
-                 这块同时顶掉了原先那块 `v-else` 占位（它和折叠条条件完全相同、
-                 会与折叠条同时渲染），顺带修掉重复。 -->
-            <div v-if="isBinaryFormat && !base64Expanded" class="tpl-b64-howto" data-testid="tpl-b64-howto">
+
+                 ⚠️ 与上面的告警**二选一**（v-else-if，不同时出现）：用户反馈
+                 「描述只要一个就行」。形态不对时告警优先 —— 它更紧急，且自带
+                 出路（点「引用资源」）；形态没问题、或正文为空（不告警）时，
+                 才给这段参考说明。 -->
+            <div v-else-if="isBinaryFormat" class="tpl-b64-howto" data-testid="tpl-b64-howto">
               <p class="tpl-b64-howto-lead">{{ binaryFormatHowto }}</p>
-              <p class="tpl-b64-howto-sub">正文已折叠（{{ base64SizeLabel }}），点「展开原文」可直接编辑。</p>
+              <p v-if="!base64Expanded" class="tpl-b64-howto-sub">正文已折叠（{{ base64SizeLabel }}），点「展开原文」可直接编辑。</p>
             </div>
             <template-editor v-if="!isBinaryFormat || base64Expanded" ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
           </template>
