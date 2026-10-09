@@ -282,7 +282,7 @@
             </el-button>
           </el-tooltip>
           <!-- ⚠️ 图片/资源格式下 AI 助手禁用（规格 §8）：它按 JSON/XML/HTML/Text 的
-                 模板知识生成正文，套到 base64 或 asset:<id> 上只会产出垃圾。
+                 模板知识生成正文，套到 asset:<id> 上只会产出垃圾。
                  同样必须包一层 span —— element-plus 的 tooltip 对 disabled
                  按钮不触发事件，包着才看得到原因。 -->
             <el-tooltip v-if="!readonly" :content="isBinaryFormat ? BINARY_FORMAT_HINT : 'AI 助手：用自然语言生成响应模板，有任务/未读结果时呼吸提醒'" placement="top">
@@ -319,10 +319,15 @@
               <el-radio-button value="xml">XML</el-radio-button>
               <el-radio-button value="html">HTML</el-radio-button>
               <el-radio-button value="text">Text</el-radio-button>
-              <!-- 2026-09-30 B4：图片 / 资源两个格式（规格 §8）。
-                   正文形态分别是 base64 与 asset:<id>，都不是普通文本，
-                   所以折叠条 + 预览卡按 isBinaryFormat 接管。 -->
-              <el-radio-button value="image">图片</el-radio-button>
+              <!-- 「资源」格式（2026-09-30 B4，规格 §8）：正文是一个
+                   `asset:<id>` 引用，不是普通文本，所以格式化 / AI 助手对它禁用，
+                   预览卡按 isBinaryFormat 接管。
+                   ⚠️ 曾有一个「图片」格式（正文贴 base64，≤64KB），2026-10-09 下线：
+                   它与本格式的区别只是「内联本体」vs「引用」，而内联那条既限大小、
+                   又只能走 JSON 那侧的资源库流程，还多一整套 base64 解析与闸门。
+                   保留两个标签的代价是用户必须先想清「我要的是内联还是引用」——
+                   而这两件事在界面上长得一模一样（实测反馈：「图片应该也属于资源
+                   类型，有必要区分吗」）。现在只有一个格式、一个语法。 -->
               <el-radio-button value="asset">资源</el-radio-button>
             </el-radio-group>
           </template>
@@ -339,7 +344,7 @@
                 <el-icon><Picture /></el-icon>
               </el-button>
             </el-tooltip>
-            <!-- ⚠️ 图片/资源格式下格式化无意义（body 是 base64 或 asset:<id>，
+            <!-- ⚠️ 资源格式下格式化无意义（body 是 asset:<id>，
                  按 JSON/XML 去美化只会破坏它），所以禁用并说明原因。
                  tooltip 的 content 用动态绑定，否则禁用时用户看到的是
                  一个「为什么点不动」但没解释的灰按钮。 -->
@@ -375,38 +380,22 @@
             </el-tooltip>
           </template>
           <template #editor>
-            <!-- 图片格式的 base64 折叠条：2MB base64 灌进 Monaco 会卡，
-                 折叠态只渲染摘要，展开才 mount 编辑器（规格 §8）。
-                 ⚠️ **用 v-if 而不是 v-show**：Monaco 一旦 mount 就常驻，
-                 折叠掉编辑器只是让它看不见，实例与它持有的那份 2MB 文本
-                 都还在内存里 —— 而「折叠是为了不卡」这个理由就落空了。
-                 真正的节省是**不挂载**，所以下面编辑器那行也是 v-if。 -->
-            <!-- 折叠条：**只**留摘要与展开/收起，不带任何说明文字（2026-10-09 用户反馈
-                 「这个地方不要了吧，没有什么太大意义，保持和 json 那一块一样」）。
-                 原来这里还有一整段「本格式是…怎么填」的说明，JSON 那边没有、
-                 别的格式也没有，独此一份反而像在强调什么；帮助内容归手册，
-                 入口是下面那个 ? —— 照全站既有做法，不在编辑器里堆字。
-                 折叠条本身留着：它是唯一的「收起」入口（原来带
-                 `&& !base64Expanded`，一点展开整条消失，编辑器上方再没有
-                 回收起的地方，实测反馈过）。留着它不违反「折叠是为了不挂载
-                 Monaco」那条 —— 决定挂不挂的是下面 template-editor 的 v-if。 -->
-            <div v-if="isBinaryFormat" class="tpl-b64-fold">
-              <el-icon><document /></el-icon>
-              <span class="tpl-b64-sum">{{ base64Summary }}</span>
-              <el-button link size="small" type="primary" data-testid="tpl-b64-expand-btn" @click="base64Expanded = !base64Expanded">
-                {{ base64Expanded ? '收起原文' : '展开原文' }}
-              </el-button>
-              <HelpIcon anchor="assets" tip="资源库与图片/资源响应：怎么用、两种格式的区别" />
-            </div>
-            <!-- 只在**形态确实不对**时说一句（原 v-else-if 那块说明已删）。
-                 这一条留着，因为它不是「用法说明」而是**当前这个值有问题**：
-                 原先切到图片/资源后正文区一片空白、预览卡只给「有未保存的改动」，
-                 用户无法区分「我还没保存」和「这格式根本渲染不出来」——
-                 实测就是这么被报成「点击没反应」的。正文合法时不占地方。 -->
+            <!-- 原先这里有两条只服务 base64 的东西，2026-10-09 随「图片」格式一起下线：
+                 1) 折叠条（摘要 + 展开/收起）：它存在的唯一理由是 2MB base64 正文
+                    把 Monaco 拖卡（规格 §8）。正文只剩 `asset:<id>` 十来个字符后，
+                    没有要折的东西，留着只是让资源格式比 JSON 多一道无用开关。
+                 2) 编辑器上那道 `v-if="!isBinaryFormat || base64Expanded"`：
+                    同样只为「折叠时不挂载 Monaco」，折叠条一撤就该去掉 ——
+                    否则资源格式下编辑器默认不挂载，进来是一片空白。
+                 现在与 JSON 一样：编辑器始终可编辑，不挂载判断一律取消。 -->
+            <!-- 只在**形态确实不对**时说一句。它不是用法说明（用法归手册，入口是
+                 actions 那排的 ?），而是「你眼前这个值有问题」—— 没有它，切到资源
+                 格式后正文空白与「坏了」无法区分，实测就是被报成「点击没反应」的。
+                 正文合法时返回空串，不占地方。 -->
             <p v-if="binaryShapeWarning" class="tpl-b64-warn" data-testid="tpl-b64-warn">
               <el-icon><warning /></el-icon>{{ binaryShapeWarning }}
             </p>
-            <template-editor v-if="!isBinaryFormat || base64Expanded" ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+            <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
           </template>
 
           <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
@@ -670,7 +659,6 @@ import { snapshotLabel, type SnapshotLabel } from '@/utils/captureSnapshot'
 import {
   formatXml,
 } from '@/utils/highlight'
-import HelpIcon from '../common/HelpIcon.vue'
 import KvEditor from './KvEditor.vue'
 import MatchCondRow from './MatchCondRow.vue'
 import { type MatchCond as MatchCondition } from '@/utils/matchOps'
@@ -680,8 +668,6 @@ import CodeTemplateCard from './CodeTemplateCard.vue'
 import ApiStepsPane from './ApiStepsPane.vue'
 import {
   binaryShapeWarningFor,
-  inlineImageRefusalFor,
-  INLINE_IMAGE_MAX_BYTES,
 
   CONTENT_TYPE_LOCK,
   isReverseUnmappableFormat,
@@ -1548,36 +1534,13 @@ const responseFormat = ref('json')
  * B4（规格 §8）：image / asset 两个格式的编辑器接入
  * ------------------------------------------------------------------------- */
 
-/** image / asset：正文是 base64 或 asset:<id>，不是普通文本 */
-const isBinaryFormat = computed(() => responseFormat.value === 'image' || responseFormat.value === 'asset')
-
-/** 折叠态不把全文灌进 Monaco（2MB base64 会卡），只渲染摘要 */
-const base64Expanded = ref(false)
+/** asset：正文是 `asset:<id>` 一个引用，不是普通文本 */
+const isBinaryFormat = computed(() => responseFormat.value === 'asset')
 
 /** 格式化 / AI 助手在图片格式下的统一提示文案（两处引用同一个常量，别各写一遍） */
-const BINARY_FORMAT_HINT = '图片/资源内容是 base64 或资源引用，不做格式化'
+const BINARY_FORMAT_HINT = '资源格式的正文是 asset:<资源ID> 引用，不做格式化'
 
 const CONTENT_TYPE_LOCK_HINT = '图片/资源格式下 Content-Type 由字节内容决定，此处填写不会生效'
-
-/**
- * 折叠条的摘要。**用整串长度**（`b.length`，含 `data:` 前缀与 MIME 折行）。
- *
- * ⚠️ 上一版的注释在这里论证「应该用载荷长度而不是整串长度」，而代码用的
- * 恰恰是整串长度 —— **注释在反对代码正在做的事**（复审 I-4）。
- * 上一版注释错在它假设「用户是拿这个数字核对有没有超 64KB」，其实不是：
- * 摘要条的职责是「让用户知道折叠着多大」，整串长度就是用户能对上的那个量
- * （复制出来粘到别处的长度就是它）。真要核对是否超限，看的是后端 422 文案。
- *
- * 所以**保留整串长度、把注释改成描述它**，而不是反过来实现载荷长度 ——
- * 后者的口径在 `asset_response.inline_payload_len`，在前端重抄一份
- * 正是本项目反复清理的形态，而这个数字只是展示、不是判据。
- * 纯展示，**不做闸门**：闸门在保存时（后端 422）与运行时（后端 400）。
- */
-const base64Summary = computed(() => {
-  const b = form.response_body || ''
-  const head = b.slice(0, 48).replace(/\s+/g, ' ')
-  return b.length > 200 ? `${head}…（共 ${Math.round(b.length / 1024)}KB）` : head
-})
 
 /**
  * 正文形态与所选格式对不上时的提示。
@@ -1635,74 +1598,21 @@ const assetPickerVisible = ref(false)
 
 /** 选中资源 → 往 body 写 asset:<id>。body 仍可见可改（专家可直接写） */
 /**
- * 「引用资源」按格式分两条路 —— 塞进正文的东西**语义不同**，不能一套代码：
+ * 选中资源 → 往 body 写 `asset:<id>`。body 始终可见可改（专家可直接手写）。
  *
- * - `asset`：正文填 `asset:<id>`，那只是一个**引用**，运行时才去取字节，
- *   所以多大的资源都能引。
- * - `image`：正文必须是资源的 base64 **本体**（该格式的正文形态就是内联数据，
- *   见 `asset_response.py`），因此受内联上限约束。
- *
- * 两条路的**判据都在 utils/assetLibrary.ts**（纯函数、可单测），这里只做副作用。
+ * 2026-10-09 原本还有一条「image → 内联 base64」的路，一并下线：
+ * 内联既受 64KB 上限约束（正文存在示例行里、每次保存还会复制进历史版本），
+ * 又要多一套 base64 解析与体积闸门；而它换来的「不依赖资源库」这个好处，
+ * 直接改成「先在资源库里建一条」就覆盖了。现在只有一种形态。
  */
-async function onAssetPicked(a: Asset) {
-  if (responseFormat.value === 'asset') {
-    form.response_body = `asset:${a.id}`
-    ElMessage.success(`已引用资源 #${a.id}`)
-    return
-  }
-  // ---- image：内联 base64 ----
-  // ⚠️ 先按 size_bytes 拒（不下载）；落地前再按实际字节数核一次，
-  // 因为列表里的 size_bytes 可能是陈的（资源刚被替换过）。
-  const refusal = inlineImageRefusalFor(a)
-  if (refusal) {
-    ElMessage.warning(refusal)
-    return
-  }
-  try {
-    const pid = props.projectId
-    if (!pid) {
-      ElMessage.error('缺少项目上下文，无法读取资源')
-      return
-    }
-    const blob = (await fetchAssetBlob(pid, a.id)).data
-    const late = inlineImageRefusalFor({ ...a, size_bytes: blob.size })
-    if (late) {
-      ElMessage.warning(late)
-      return
-    }
-    form.response_body = await blobToBase64(blob)
-    ElMessage.success(
-      `已内联 ${formatBytes(blob.size)} 为 base64（${form.response_body.length} 字符）`,
-    )
-  } catch (e) {
-    ElMessage.error(`读取资源失败：${(e as Error)?.message || e}；请改用「资源」格式引用它`)
-  }
+function onAssetPicked(a: Asset) {
+  form.response_body = `asset:${a.id}`
+  ElMessage.success(`已引用资源 #${a.id}`)
 }
 
-/** Blob → base64 文本。走 FileReader 而不是手写 charCode 循环：
- *  后者在 64KB 上要跑 65536 次 String.fromCharCode，而上限是会长的
- *  （INLINE_MAX_BYTES 是后端常量）。FileReader 交给浏览器原生实现。 */
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    const fr = new FileReader()
-    fr.onload = () => resolve(String(fr.result || ''))
-    fr.onerror = () => reject(fr.error || new Error('读取失败'))
-    fr.readAsDataURL(blob)
-  }).then((dataUrl) => {
-    // readAsDataURL 会带上 `data:<mime>;base64,` 前缀。后端认这个前缀
-    // （asset_response.py 有 RFC 2397 的解析），但**不带 mime** 的裸串也认，
-    // 这里剥掉：留前缀会让正文凭空多出与格式无关的字符串，而 image 格式的
-    // Content-Type 由后端按实际字节判定，不靠这个前缀
-    const i = dataUrl.indexOf(',')
-    return i >= 0 ? dataUrl.slice(i + 1) : dataUrl
-  })
-}
-
-/** 按钮上的提示：说清「点了会发生什么」，两种格式的后果差别很大。 */
-const assetPickHint = computed(() =>
-  responseFormat.value === 'image'
-    ? `从资源库选一张图，把它的字节以 base64 内联进正文（上限 ${formatBytes(INLINE_IMAGE_MAX_BYTES)}，超了请改用「资源」格式）`
-    : '从资源库选素材，往正文插入 asset:<资源ID>（引用，不限大小）',
+/** 按钮上的提示：说清「点了会发生什么」。 */
+const assetPickHint = computed(
+  () => '从资源库选素材，往正文插入 asset:<资源ID>（引用，不限大小）',
 )
 
 
@@ -1738,9 +1648,6 @@ function findContentTypeKey(headers: Record<string, any>): string | undefined {
  */
 function onFormatChange(fmt: string) {
   responseFormat.value = fmt
-  // 切格式就复位折叠态：上一轮展开过的 2MB 正文不该带进新一轮，
-  // 而且「折叠」这个状态只对 image/asset 有意义（其余格式永远展开）。
-  base64Expanded.value = false
   // M18：把格式作为 example 的一等公民字段写入；保存后后端会以此为
   // Content-Type 派发依据（前提是用户没显式在响应头里写 Content-Type）。
   // 这条改动是修复"切了 XML 但请求仍返回 JSON"的根因——之前依赖响应头
@@ -2230,95 +2137,7 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 /* 分段外框圆角向系统输入框（8px）看齐：容器 8px，滑动指示与选项 6px */
 .ee-sub-seg.el-segmented { border-radius: 8px; }
 .ee-sub-seg :deep(.el-segmented__item-selected) { border-radius: 6px; }
-.ee-sub-seg :deep(.el-segmented__item) { border-radius: 6px; }
-
-.ee-section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #606266;
-  margin-bottom: 6px;
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-}
-
-/* 响应模板「现代化卡片头」：分两行
- * - 第一行：标题左 + 返回格式分段控件右；视觉上呼应卡片标题感
- * - 第二行：工具按钮带；左对齐紧凑排布，按语义分组用浅色竖线分隔
- *
- * 选择两行而不是一行，是因为单行在中等宽度（如 800~1000px）下挤压
- * 会让"分段控件"和"按钮带"同时换行，反而出现错位。两行布局即便在
- * 窄屏依然干净：第一行始终是 标题 ↔ 格式切换，第二行才是工具。
- */
-.tpl-head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-.tpl-head-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.tpl-head-row-top {
-  justify-content: space-between;
-}
-.tpl-head-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #606266;
-  letter-spacing: 0.2px;
-}
-.tpl-format-switch { flex: 0 0 auto; }
-
-/* 工具栏：左对齐紧凑按钮带；浅色背景营造"工具区"语义 */
-.tpl-toolbar {
-  gap: 4px;
-  padding: 4px 6px;
-  background: #fafbfc;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-}
-.tpl-toolbar .el-button {
-  padding-left: 8px;
-  padding-right: 10px;
-}
-/* Element Plus 默认的 .el-button + .el-button { margin-left: 12px } 会漏进工具条：
-   el-tooltip 只有一个子节点时不产生包裹元素，按钮成了相邻兄弟，
-   于是「试一试」之后每个按钮各多 12px，与本行 gap 叠成 16px 间距——
-   单行因此差 6px 就把「历史版本」折到第二行。间距统一交给 gap，这里抹平。 */
-.tpl-toolbar .el-button + .el-button { margin-left: 0; }
-.tpl-toolbar .btn-text { margin-left: 4px; }
-/* B4：base64 折叠条。底色跟着 CodeTemplateCard 的深色代码卡（#1e1e1e），
-   不用浅色 —— 折叠态下面就是深色区，浅色块会割裂。 */
-.tpl-b64-fold {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #252526;
-  color: #9cdcfe;
-  font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.tpl-b64-sum {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tpl-b64-placeholder {
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #252526;
-  color: #808080;
-  font-size: 12px;
-}
-/* 形态不符告警：深色底 + 警告色，与折叠条区分开。
+.ee-sub-seg :deep(.el-segmented__item) { border-radius: 6px; }/* 形态不符告警：深色底 + 警告色，与折叠条区分开。
    不用 el-alert —— 那个自带边框和图标区，在这条 1px 细缝里太重。 */
 .tpl-b64-warn {
   display: flex;
