@@ -22,7 +22,7 @@
   弹层级只能靠 watch 那个 visible。
 -->
 <template>
-  <el-dialog v-model="visible" title="选择资源" width="720px" class="ap-dialog" @open="onOpen">
+  <el-dialog v-model="visible" title="选择资源" width="800px" class="ap-dialog" @open="onOpen">
     <!-- 三个筛选条件一行：名称 / 类型 / 资源ID。窄屏（<900px）下 flex-wrap 换行，
          不会把 ID 框挤出弹窗 —— 那样用户会以为筛选不存在。 -->
     <div class="ap-filters">
@@ -46,7 +46,19 @@
         <template #default="{ row }">
           <img v-if="thumbUrlForRow(row.id) && isPreviewableImageMime(row.mime)"
                class="ap-thumb" :src="thumbUrlForRow(row.id)" :alt="row.name" loading="lazy" />
-          <el-icon v-else-if="row.kind === 'url'"><LinkIcon /></el-icon>
+          <!-- url 型的图标：悬浮显示**完整** URL。
+               ⚠️ 包一层 `<span>` 不是装饰：`el-icon` 是组件根节点，一旦被谁加上
+               `pointer-events: none`（或将来换图标组件时带上），tooltip 的
+               mouseenter 收不到就**静默不弹且不报错** —— 这种失败最难查。
+               span 是「能收到鼠标事件」的结构性保证。
+               ⚠️ **故意不做成链接**：这个弹窗里点击整行 = 选中资源并插入引用，
+               要加链接目标就得 @click.stop 挡误触（漏了 stop → 点图标变成选中，
+               stop 位置写错 → 图标点不动），多一个出错面且没有对应的收益。 -->
+          <el-tooltip v-else-if="row.kind === 'url'" placement="top" :show-after="200"
+                      popper-class="ap-url-tip">
+            <span class="ap-url-icon"><el-icon :size="20"><LinkIcon /></el-icon></span>
+            <template #content>{{ row.url }}</template>
+          </el-tooltip>
           <el-icon v-else><Document /></el-icon>
         </template>
       </el-table-column>
@@ -62,6 +74,17 @@
           <el-tag size="small" :type="row.kind === 'upload' ? 'success' : 'warning'">
             {{ row.kind === 'upload' ? '本地上传' : '外部链接' }}
           </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column prop="mime" label="文件格式" width="110" show-overflow-tooltip>
+        <!-- ⚠️ 必须用 slot 而不是 `prop="mime"`：URL 型资源的 mime **恒为**
+             `application/octet-stream` —— 后端 `create_url_asset` 硬编码，
+             注释写明「URL 型不存字节，mime 没有嗅探依据，绝不按扩展名推断」。
+             直接渲染 row.mime 等于**把一个没有依据的值当事实展示**，比不显示更糟
+             （用户会以为那就是对方的 Content-Type）。所以这一列对 url 型显示 `—`，
+             与同一行的「大小」列同一口径（那里也是 url 型给 `—`）。 -->
+        <template #default="{ row }">
+          {{ row.kind === 'url' ? '—' : row.mime }}
         </template>
       </el-table-column>
       <el-table-column label="大小" width="96">
@@ -279,6 +302,36 @@ onBeforeUnmount(() => {
   color: var(--mp-color-danger, #f56c6c);
 }
 .ap-thumb { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
+/* url 型图标的触发壳：撑满行高让小图标也有个稳定的悬浮热区，
+   且**保证**鼠标事件落在普通 span 上而不是 el-icon（见模板里的注释） */
+.ap-url-icon { display: inline-flex; align-items: center; cursor: help; }
+
+/* ── URL tooltip 的 popper ──────────────────────────────────────────────
+   ⚠️ 必须 `:global`：popper 被 teleport 到 body 下，scoped 的 data 属性选择器
+   够不到它 —— 写在 scoped 里**会静默失效**（不报错，只是长 URL 又变回一条
+   被截断的黑条）。同类先例：AiAssistDrawer 的 .aa-explain-tip。
+   字体栈与 TemplateEditor / MatchCondRow / AssetRefCell 同一份：同一段 URL 在
+   两个界面长得不一样，用户会以为是两样东西。（仓库没有全局等宽类，.mono 是
+   ProjectListView 的 scoped，用不了。） */
+:global(.el-popper.ap-url-tip) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* content-box 默认会让 padding 把实际宽度撑破 max-width（实测 460>440） */
+  box-sizing: border-box;
+  max-width: 460px;
+  /* 极长 URL 不至于高过视口；滚动仍可读、可选中 */
+  max-height: 40vh;
+  overflow: auto;
+  line-height: 1.5;
+  font-size: 12px;
+  /* ⚠️ 必须是 `break-all` 而不是 `break-word`：`el-popper` 自带的是
+     `overflow-wrap: break-word`，它只在**有空格处**断，而 URL 通常一整段没有
+     空格 → 结果横向溢出、还是看不全。这一条是「长 URL 必须能看完」的关键。 */
+  word-break: break-all;
+  /* 鼠标要能进得去、选中、复制。默认 enterable=true 只保证 popper 不消失，
+     选中与否还得显式写出来 —— 将来谁给全局加 user-select: none 就废了。 */
+  user-select: text;
+  cursor: text;
+}
 .ap-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
 .ap-total { font-size: 12px; color: #909399; }
 .ap-hint { font-size: 12px; color: #909399; margin: 8px 0 0; }
