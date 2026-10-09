@@ -71,7 +71,6 @@
         <el-button type="primary" :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
         <el-button :icon="Download" :loading="exporting" @click="onExport">导出</el-button>
         <el-button :loading="cleaning" @click="onCleanExpired">清理过期</el-button>
-        <span class="audit-count" v-if="!loading">共 {{ total }} 条</span>
       </div>
 
       <el-table
@@ -443,9 +442,10 @@ onMounted(async () => {
   gap: 12px;
   margin-bottom: 16px;
 }
-.audit-count {
-  font-size: 12.5px;
-  color: var(--mp-color-text-secondary);
+/* 「共 X 条」原本在这里，现已移除——分页栏（layout 的 total）已经有一份，
+   同一页显示两遍是冗余。但那个 span 带着 `margin-left:auto`，整个工具栏的
+   右对齐就是靠它撑起来的，所以把自动外边距移给最后一个按钮。 */
+.toolbar > :last-child {
   margin-left: auto;
 }
 .audit-user {
