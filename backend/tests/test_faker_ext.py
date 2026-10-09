@@ -238,6 +238,101 @@ def test_illegal_project_locale_falls_back_without_raising():
     assert ns.name()
 
 
+@pytest.mark.parametrize("n", [0, 1, 2, 3, 4, 5, -5, -100])
+def test_text_lower_bound_does_not_crash(n):
+    """`text()` 下界：少于 5 个字符会让 Faker 抛 ValueError。
+
+    原实现下界写的是 `max(1, ...)`，于是 `text(1)`/`text(2)` 必崩成模板
+    渲染错误；`text(0)` 又因为 `int(max_length or 100)` 把 0 当 falsy，
+    给出 87 字符。既存缺陷，开放到全集后用户更容易碰到。
+    """
+    from app.template.functions import faker_fns as faker_fns
+
+    got = faker_fns.faker_namespace().text(n)
+    assert isinstance(got, str)
+    assert 1 <= len(got) <= 10000, f"text({n}) 长度异常: {len(got)}"
+
+
+def test_text_upper_bound_still_clamped():
+    """上界钳制仍在（P1-3：防单模板分配 GB 级字符串烧 worker）。"""
+    from app.template.functions import faker_fns as faker_fns
+
+    got = faker_fns.faker_namespace().text(999_999_999)
+    assert len(got) <= 10_100
+
+
+def test_state_scopes_allow_real_local_values():
+    """真本地州/省名的 locale 必须放行 —— 禁掉是把好数据当错误拦。
+
+    实测踩过两轮：手写允许集漏掉 de_DE/it_IT/pt_BR（Bremen、Benevento…），
+    后来 import 时同步探测又因超时退化成「只信英语系」，把它们二次误伤。
+    """
+    from app.template.functions import faker_fns as faker_fns
+
+    # 触发惰性探测
+    faker_fns.namespace_for("de").state()
+    for loc in ("de_DE", "it_IT", "pt_BR", "es_ES", "hi_IN", "en_US", "en"):
+        got = faker_fns.namespace_for(loc).state()
+        assert isinstance(got, str) and got.strip(), f"{loc} 的 state 被误拦"
+
+
+def test_state_scopes_block_english_fallback():
+    """非英语且只有英语兜底实现的 locale 必须拦（不拦就给的是美国州名）。
+
+    实测 bg_BG.state() 返回 "Montana" —— 方法**存在**（Faker 沿 provider 链
+    向上回退），所以只在「方法缺失」分支里查概念会漏掉这一整类。
+    """
+    from app.template.functions import faker_fns as faker_fns
+
+    for loc in ("zh_CN", "ja_JP", "ko_KR", "th"):
+        with pytest.raises(ValueError):
+            faker_fns.namespace_for(loc).state()
+
+
+@pytest.mark.parametrize("loc", ["zh_CN", "ja_JP", "ko_KR", "th"])
+def test_state_on_locale_without_local_impl_raises(loc):
+    """非英语且无本地州名实现的 locale → 报错，不给美国州名。
+
+    zh_CN 这类：`hasattr(faker, 'state')` 为 False，方法压根不存在，
+    正常会走「回退 en」分支拿到美国州名 —— 概念校验必须在**回退之前**拦住。
+    """
+    from app.template.functions import faker_fns as faker_fns
+
+    with pytest.raises(ValueError) as ei:
+        faker_fns.namespace_for(loc).state()
+    # 话术要给出处：列出哪些 locale 支持
+    assert "de_DE" in str(ei.value) or "en_US" in str(ei.value), str(ei.value)
+
+
+def test_concept_check_precedes_the_success_path():
+    """概念校验必须**先于**成功路径，不能只挂在回退分支里。
+
+    Faker 的 provider 链会让某些 locale「方法存在但值是别国兜底」——
+    实测 bg_BG / lt_LT 的 state 返回 Massachusetts / Montana（美国州名）。
+    那一类的 `getattr` 不为 None，根本不会进回退分支，所以概念校验
+    若写在 `attr is None` 里面就会漏掉。
+
+    这里不写死具体 locale（bg_BG 单次采样可能侥幸出本地值），
+    而是钉住**性质**：任何被判定为「只有英语兜底」的 locale 都必须报错。
+    """
+    from app.template.functions import faker_fns as faker_fns
+
+    faker_fns.namespace_for("de").state()   # 触发惰性探测
+    allowed = faker_fns.CONCEPT_SCOPED["state"]
+    # 至少要拦下中文（一定有本地实现缺失且不在允许集）
+    for loc in faker_locales_all():
+        if loc in allowed:
+            continue
+        with pytest.raises(ValueError):
+            faker_fns.namespace_for(loc).state()
+
+
+def faker_locales_all() -> list[str]:
+    from app.template import faker_locales
+
+    return list(faker_locales.all_codes())
+
+
 def test_self_implemented_methods_not_overridden_by_faker():
     """自研中文业务包不能被 Faker 同名方法覆盖。
 

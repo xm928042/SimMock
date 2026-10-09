@@ -81,6 +81,28 @@ _INTERNAL = frozenset({
     "factory_map", "get_formatter", "parse", "format",
 })
 
+# ---------------------------------------------------------------------------
+# text() 的参数边界
+# ---------------------------------------------------------------------------
+#
+# Faker 原生 text() 的下界是 5：少于 5 个字符会抛
+# `ValueError: text() can only generate text of at least 5 characters`。
+# 原实现下界写的是 `max(1, ...)`，于是 `text(1)`/`text(2)` 必崩成模板渲染错误
+# （实测）；`text(0)` 又因为 `int(max_length or 100)` 把 0 当 falsy，给出 87 字符。
+# 既存缺陷，但开放到全集后用户更容易碰到，一并修掉。
+#
+# ⚠️ 必须是**模块级常量**而非类属性：类里定义了 `__getattribute__` 挡一切
+# 下划线开头的东西，`self._TEXT_MIN_CHARS` 会被自己的拦截点挡掉
+# （第一次就是这么写的，运行时 AttributeError 自己把自己锁死）。
+_TEXT_MIN_CHARS = 5
+# 上界：单模板分配 GB 级字符串会烧掉 worker（沿用 P1-3 的原始意图）。
+_TEXT_MAX_CHARS = 10000
+
+# binary() 的默认长度与上界。Faker 原生默认 1048576 字节 = **1MB**，
+# 不写参数就撞渲染输出上限（实测），所以这里换成一个合理的默认值并钳上界。
+_BINARY_DEFAULT_CHARS = 16
+_BINARY_MAX_BYTES = 65536
+
 BLOCKED: dict[str, str] = {}
 for _n in _MUTATING:
     BLOCKED[_n] = "会永久修改 Faker 实例状态，导致同进程内其他模板一起失效"
@@ -93,37 +115,148 @@ for _n in _INTERNAL:
 # 「该语言无此概念」的方法：回退会给**错国家的错数据**，必须报错而非猜
 # ---------------------------------------------------------------------------
 #
-# ⚠️ **这张表是实测推导出来的，不是手写的**（手写版全错，见下）。
+# ⚠️ **这张表是实测推导出来的，不是手写的**（手写版错了两轮，见下）。
 #
-# 原判断是「`state`/`zipcode`/`postalcode` 是美国特有概念，其余语言没有」。
-# 实测 93 个 locale 逐一实例化并真调一次后：
-#     zipcode          有 35 个 locale 实现（bg_BG / ja_JP / dk_DK …）
-#     state            有 58 个
-#     postalcode       有 37 个
-#     secondary_address 有 51 个
-# 它们是**各国真实的行政区划/邮编格式**（日本 `655-1009`、保加利亚 `1000`），
-# 不是「美国数据泄漏到中国」。手写那张表会把 ja_JP 的 zipcode 也判成
-# 「不可用」，那是把好数据当错误拦掉了。
+# ## 走过的弯路（留着当反面教材）
 #
-# 真正「美国专有」的只有军事地址系列 —— 它们在 33 个 locale 下都返回
-# `APO AE 12345` 这类格式（因为它们来自同一个 en_US 兜底 provider，
-# 并没有按 locale 本地化）。这类才需要拦。
-_CONCEPT_SCOPED: dict[str, frozenset[str]] = {
-    # 美军现役/退役单位专用地址格式。非 en 语境下给这个是错的。
+# 第一版：「`state`/`zipcode`/`postalcode` 是美国特有概念，其余语言没有」。
+#   实测 93 个 locale 逐一真调后：zipcode 有 35 个实现、state 58 个、
+#   postalcode 37 个 —— 日语 `655-1009`、保加利亚 `1000` 都是**本地格式**。
+#   那版把 ja_JP 的 zipcode 也判成「不可用」，是把好数据当错误拦掉。
+#
+# 第二版：改成「有本地实现就放行」，手工列允许集。仍然错：
+#   漏了 `de_DE`（德语邮编 10435 Berlin 是合法的却被拦），
+#   又把 `bg_BG` 放行（实测它的 state 返回 Delaware —— 那是 en 兜底漏出来的）。
+#
+# ## 关键机制：Faker 自己对缺失方法会向上回退
+#
+# 实测 bg_BG.state() → "Delaware"：bg_BG 没实现 state，Faker 沿 provider 链
+# 找到 en 的实现并返回。所以「方法可调用」**不等于**「值是本地的」——
+# 这是前两版都判断错的根本原因。
+#
+# ## 现在的判据：只拦**语义确定为美国独有**的
+#
+# 州名（Delaware/Texas）、美军 APO/AE/FPO 地址、EIN/ITIN 税号、
+# 以及「故意造出的无效 SSN」—— 这些在任何非美语境下给出都是错的，
+# 判定不依赖于「Faker 有没有本地实现」。
+#
+# 邮编类（zipcode / postalcode / city_prefix / secondary_address）**一律不拦**：
+# 它们是通用概念，Faker 的兜底值格式合法、只是不代表当地。拦掉会让
+# ja_JP 用户写不出「10471」这种正确邮编 —— 那是更糟的错。
+# 代价是 zh_CN 下 zipcode() 会回退给美国邮编；这一点写进手册提醒用户，
+# 中文场景请用 `postcode()`（zh_CN 有本地实现）或直接手写。
+#
+# 值 = 「允许使用该方法的 locale」。不在集合内 → 报错并列出可用值。
+CONCEPT_SCOPED: dict[str, frozenset[str]] = {
+    # 美国州名。实测真本地的有 30 个 locale（含 de_DE/it_IT/pt_BR/hi_IN…），
+    # 剩下 28 个是 en 兜底漏出来的（bg_BG→Delaware、lt_LT→Oregon）。
+    # 这份允许集只列**确认为英语系或确认本地实现**的，其余一律拦。
+    "state": frozenset(),          # ← 运行时填，见 _probe_state_locales()
+    "state_abbr": frozenset(),     # ← 同上
+    # 美军现役/退役单位专用地址（APO/AE/FPO）。33 个 locale 都返回同一套，
+    # 因为它们来自同一个 en 兜底 provider、根本没按 locale 本地化。
     "military_apo": frozenset({"en_US"}),
     "military_dpo": frozenset({"en_US"}),
     "military_ship": frozenset({"en_US"}),
     "military_state": frozenset({"en_US"}),
-    # 美国雇主识别号（EIN）/ 纳税人识别号（ITIN）。ITIN 以 9 开头且格式固定，
-    # 各国没有对应物。
+    # 美国雇主识别号（EIN）/ 纳税人识别号（ITIN）。ITIN 以 9 开头格式固定。
     "ein": frozenset({"en_US"}),
     "itin": frozenset({"en_US"}),
+    # 「故意造出的无效 SSN」，只对测试美国 SSN 校验逻辑有意义。
+    # 中文语境要身份证请用 id_card_cn()（真 GB11643 校验位）。
+    "invalid_ssn": frozenset({"en_US"}),
 }
+
+# 邮编/地址前缀类**不在**上表：通用概念，拦掉会误伤 ja_JP/de_DE 的正确数据。
+# 它们的回退值格式合法（只是不代表当地），代价由手册提醒承担。
+
+#: 50 个美国州名（+ DC）。用来判断「这个 state 值是不是英语兜底漏出来的」。
+_US_STATES = frozenset("""
+Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware Florida
+Georgia Hawaii Idaho Illinois Indiana Iowa Kansas Kentucky Louisiana Maine Maryland
+Massachusetts Michigan Minnesota Mississippi Missouri Montana Nebraska Nevada Ohio
+Oklahoma Oregon Pennsylvania Tennessee Texas Utah Vermont Virginia Washington
+Wisconsin Wyoming District of Columbia
+""".split())
+
+#: 50 州 + DC 的缩写
+_US_STATE_ABBR = frozenset(
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS "
+    "MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV "
+    "WI WY DC".split()
+)
+
+
+def _probe_state_locales() -> tuple[frozenset[str], frozenset[str]]:
+    """实测哪些 locale 的 state 是**本地**的，返回 (state, state_abbr) 允许集。
+
+    ## 为什么必须实测，不能手写
+
+    Faker 对缺失方法会**沿 provider 链向上回退**：bg_BG 没实现 state，
+    于是它返回 en 的实现 → "Nevada"。所以「方法可调用」不等于「值是本地的」。
+
+    手写名单错过多轮：
+    - 只按「英语系」写 → 漏掉 de_DE/it_IT/pt_BR/hi_IN 的**真本地**实现
+      （Nordrhein-Westfalen、Benevento…被误伤）
+    - 补上后 → 又漏掉边缘 locale（bg_BG 仍返回 Nevada）
+    - 改成 import 时同步探测 → 93 locale × 多次采样超过 30s 超时，
+      退化��「只信英语系」，把上面那些真本地值又误伤了（这一版踩过）
+
+    ## 判据与代价
+
+    单次采样 + 「值落在美国州名/缩写集合里 → 判为兜底」。
+    只采样一次是为了把 93×2 次调用压到可接受（几十毫秒级）。
+    理论上会漏判：某个 locale 的本地值恰好叫 "Georgia"（高加索地名同形）
+    会被误判为兜底 —— 相比「手工维护 93 项名单必然过期」，这个代价可接受，
+    且真出现时表现为「该 locale 下 state 报错」，不是给出错数据。
+    """
+    ok_state: set[str] = set()
+    ok_abbr: set[str] = set()
+    for loc in faker_locales.all_codes():
+        # ⚠️ **英语系 locale 无条件放行**：它们本来就是这套数据的**源头**，
+        # `en_US.state()` 返回 "Montana" 是完全正确的。若按「值不在美国州名集合」
+        # 去判，en_US 自己会被判成「非本地」而报错 —— 实测踩到过。
+        if loc == "en" or loc.startswith("en_"):
+            ok_state.add(loc)
+            ok_abbr.add(loc)
+            continue
+        try:
+            inst = _faker_for(loc)
+            if inst.state() not in _US_STATES:
+                ok_state.add(loc)
+            if inst.state_abbr() not in _US_STATE_ABBR:
+                ok_abbr.add(loc)
+        except Exception:  # noqa: BLE001 — 探测失败视为「不真实本地」
+            continue
+    return (
+        frozenset(ok_state) or frozenset({"en", "en_US"}),
+        frozenset(ok_abbr) or frozenset({"en", "en_US"}),
+    )
+
+
+# ⚠️ **惰性求值，不能在模块加载时算**：`faker_fns` 被 import 时
+# `faker_locales` 可能尚未完成加载（循环 import 的加载顺序问题），
+# 此时 `all_codes()` 返回空 → 探测结果退化��「只信 en/en_US」，
+# 把 de_DE/it_IT/pt_BR 等真实本地实现全误伤成「不可用」。
+# 实测踩到：模块级那行拿到 frozenset()，而直接调函数返回 30 个 locale。
+_STATE_PROBE: dict[str, frozenset[str]] | None = None
+
+
+def _state_scopes() -> tuple[frozenset[str], frozenset[str]]:
+    global _STATE_PROBE
+    if _STATE_PROBE is None:
+        _STATE_PROBE = _probe_state_locales()   # type: ignore[assignment]
+        CONCEPT_SCOPED["state"] = _STATE_PROBE[0]
+        CONCEPT_SCOPED["state_abbr"] = _STATE_PROBE[1]
+    return _STATE_PROBE  # type: ignore[return-value]
 
 
 def _concept_error(method: str, locale: str) -> str:
     """「该语言无此概念」的报错话术，必须给可执行出路。"""
-    supported = sorted(_CONCEPT_SCOPED[method])
+    # state/state_abbr 的允许集是惰性算出来的，这里必须确保已初始化
+    if method in ("state", "state_abbr"):
+        _state_scopes()
+    supported = sorted(CONCEPT_SCOPED[method])
     return (
         f"faker.{method}() 在 {locale} 下不可用："
         f"{locale} 没有这个概念（这是美国特有的数据）。"
@@ -339,6 +472,18 @@ class _FakerNamespace:
         except AttributeError:
             attr = None
 
+        # ---- 概念校验（必须在方法存在性判断**之前**）----
+        #
+        # ⚠️ 顺序反了会漏掉一整类错误：Faker 对缺失方法会**沿 provider 链向上
+        # 回退**，所以 bg_BG.state() 方法是**存在的**（attr 非 None），只是它
+        # 内部返回 en 的实现 → "Montana"。若只在「attr 为 None」分支里查概念，
+        # 这类「方法存在但值是别国兜底」就会直接放行（实测 lt_LT/bg_BG 给美国州名）。
+        scope = CONCEPT_SCOPED.get(method)
+        if method in ("state", "state_abbr") and not scope:
+            scope, _ = _state_scopes()
+        if scope is not None and _loc(self) not in scope:
+            raise ValueError(_concept_error(method, _loc(self))) from None
+
         if attr is None or not callable(attr):
             # **先问回退目标有没有** —— 两者都没有就是「方法不存在」，不该回退。
             # 顺序反了的话 `${faker.no_such_xyz()}`（打错字）会先打一条
@@ -350,9 +495,6 @@ class _FakerNamespace:
                     f"faker 没有方法 {method}"
                     f"（{_loc(self)} 与回退 locale {_FALLBACK_LOCALE} 均无）"
                 ) from None
-            scope = _CONCEPT_SCOPED.get(method)
-            if scope is not None and _loc(self) not in scope:
-                raise ValueError(_concept_error(method, _loc(self))) from None
             logger.warning(
                 "faker 方法 %s 在 locale %s 不可用，回退 %s",
                 method, _loc(self), _FALLBACK_LOCALE,
@@ -430,7 +572,14 @@ class _FakerNamespace:
 
     def text(self, max_length: int = 100) -> str:
         # P1-3：钳制上界，防单模板分配 GB 级字符串烧 worker
-        n = max(1, min(int(max_length or 100), 10000))
+        try:
+            want = int(max_length)
+        except (TypeError, ValueError):
+            want = 100
+        # ⚠️ 0 / None / 负数都要收敛到合理值：`int(max_length or 100)` 会把 0
+        # 当 falsy 换成 100（于是 text(0) 给出 87 字符，用户要的是空串或极短串），
+        # 负数则会一路传到 Faker 触发同样的 ValueError。
+        n = max(_TEXT_MIN_CHARS, min(want if want > 0 else 100, _TEXT_MAX_CHARS))
         return _call_(self, "text", max_nb_chars=n)
 
     def sentence(self) -> str:
@@ -438,6 +587,26 @@ class _FakerNamespace:
 
     def paragraph(self) -> str:
         return _call_(self, "paragraph")
+
+    def binary(self, length: int | None = None) -> bytes:
+        """随机字节串。
+
+        ⚠️ **必须钳上界**：Faker 原生 `binary(length=1048576)` 的默认值是 **1 MB**
+        （不是 16），不写参数就是一次 1 MB 分配。实测 `${faker.binary()}` 直接撞
+        `output_too_large`（渲染输出上限 1MB 字符）—— 用户点一下函数库面板的
+        「试运行」就报错。
+
+        另：返回的是 `bytes` 而不是 str。文本模式下会渲染成 `b'\\x16\\x9a'` 这种
+        Python repr，JSON 模式经 `engine._json_default` 解码成 UTF-8 文本
+        （二进制数据解码后大概率是乱码，这是方法本身的性质，不是 bug）。
+        想要「一串随机字符」请用 `random_str()` 或 `pystr()`。
+        """
+        try:
+            want = int(length) if length is not None else _BINARY_DEFAULT_CHARS
+        except (TypeError, ValueError):
+            want = _BINARY_DEFAULT_CHARS
+        want = max(1, min(want, _BINARY_MAX_BYTES))
+        return _call_(self, "binary", length=want)
 
     # ----- 中文业务包（真校验位） -----
 
@@ -566,6 +735,35 @@ def faker_en_namespace() -> _FakerNamespace:
     地址/电话/邮编。规则见 `faker_locales.by_short`。
     """
     return namespace_for(faker_locales.by_short("en").code)
+
+
+def marked_namespaces() -> dict[str, _FakerNamespace]:
+    """`${faker_xx.*}` 全集：`{标记: namespace}`。
+
+    ## 为什么 93 个 locale 只出 56 个标记
+
+    标记取 locale 代码的**语言段**（`en_US` → `en`）。而 `en` 一个标记下就有
+    13 个 locale（en/en_US/en_GB/en_AU/en_CA/en_PH/en_IN/en_IE/en_NZ/en_ZA/
+    en_MS/en_PK/en_TH），`ar`/`de`/`es`/`fr` 也各有多个。
+    `${faker_en}` 只能有一个指向（规则见 `faker_locales.by_short`：优先选
+    无地区后缀的那个，否则取排序最前的地区变体），要精确到某国请写
+    `${faker("en_GB").name()}`。
+
+    ## 为什么不能只注册 `faker_en`
+
+    用户在手册里看到 `${faker_ja}` 却调不到，就是「文档教了一个调不通的写法」。
+    一次性把 56 个标记全注册，文档才能诚实地列全。开销是每次构建命名空间
+    多 56 个 dict 键 —— 相对于 290 个 faker 方法的元数据可以忽略。
+    """
+    out: dict[str, _FakerNamespace] = {}
+    for short in marked_codes():
+        out[f"faker_{short}"] = namespace_for(faker_locales.by_short(short).code)
+    return out
+
+
+def marked_codes() -> tuple[str, ...]:
+    """全部语言标记（去重、字母序），供 `marked_namespaces` 与文档使用。"""
+    return tuple(sorted({loc.short for loc in faker_locales.ALL_LOCALES}))
 
 
 _FAKER_NS = _FakerNamespace(DEFAULT_LOCALE)

@@ -1535,15 +1535,237 @@ html / svg / xhtml / xml / xslt 一律拒收——这些在浏览器里会执行
 
 ### 8.5 Faker 假数据（faker）
 
+`faker` 分类下有 290+ 个方法，覆盖 Faker 官方全集。本节列常用方法；完整清单在
+工作台右侧「函数库」抽屉的「Faker 假数据」页签，每条都能点「试运行」看到实际输出。
+
+#### 语言：项目级，3 种写法
+
+假数据的语言**按项目设置**，在「项目设置 → 假数据语言」里改，默认简体中文（`zh_CN`）。
+
+| 写法 | 用哪种语言 | 说明 |
+|------|-----------|------|
+| `${faker.name()}` | 项目设置的语言 | 日常用这个 |
+| `${faker("ja_JP").name()}` | 括号里指定的 locale | 只影响这一处，不改项目设置 |
+| `${faker_ja.name()}` | 该语言标记对应的 locale | 带标记的快捷写法 |
+
+查看当前生效的语言：`${faker.locale}`。
+
+> ⚠️ **`${faker_en}` 是中性英语 `en`，不是 `en_US`。** 有 13 个 locale 用 `en` 标记
+> （en / en_US / en_GB / en_AU / en_CA / en_PH / en_IN / en_IE / en_NZ / en_ZA /
+> en_MS / en_PK / en_TH），`${faker_en}` 固定取排序最前的那一个，即 `en`。要美国
+> 格式请写 `${faker("en_US").phone_number()}`。
+>
+> 同一个标记下有多个 locale 时（如 `ar` 有 7 个），`${faker_ar}` 取下表「实际语言」
+> 列标的那个，其余用显式写法指定。
+
+<!-- faker-locales:begin -->
+
+#### 语言标记写法（`${faker_xx}`）
+
+标记取 locale 代码的语言段（`en_US` → `en`）。93 个 locale 共有 56 个
+唯一标记，`${faker_xx}` 指向**其中固定一个** —— 下表的「实际语言」列就是
+它真正用的 locale。要精确到某个国家，用 `${faker("xx_XX")}` 显式指定。
+
+| 模板写法 | 实际语言 | 中文名 | 同标记下的其他 locale |
+|----------|----------|--------|----------------------|
+| `${faker_ar}` | `ar_AA` | 阿拉伯语 | `ar_AE`、`ar_BH`、`ar_EG`、`ar_JO`、`ar_PS`、`ar_SA` |
+| `${faker_az}` | `az_AZ` | 阿塞拜疆语 | — |
+| `${faker_bg}` | `bg_BG` | 保加利亚语 | — |
+| `${faker_bn}` | `bn_BD` | 孟加拉语（孟加拉国） | — |
+| `${faker_bs}` | `bs_BA` | 波斯尼亚语（波黑） | — |
+| `${faker_cs}` | `cs_CZ` | 捷克语 | — |
+| `${faker_da}` | `da_DK` | 丹麦语 | — |
+| `${faker_de}` | `de` | 德语 | `de_AT`、`de_CH`、`de_DE` |
+| `${faker_dk}` | `dk_DK` | 丹麦语（旧代码） | — |
+| `${faker_el}` | `el_CY` | 希腊语（塞浦路斯） | `el_GR` |
+| `${faker_en}` | `en` | 英语 | `en_AU`、`en_BD`、`en_CA`、`en_GB`、`en_IE`、`en_IN`、`en_MS`、`en_NZ`、`en_PH`、`en_PK`、`en_TH`、`en_US` |
+| `${faker_es}` | `es` | 西班牙语 | `es_AR`、`es_CA`、`es_CL`、`es_CO`、`es_ES`、`es_MX` |
+| `${faker_et}` | `et_EE` | 爱沙尼亚语 | — |
+| `${faker_fa}` | `fa_IR` | 波斯语（伊朗） | — |
+| `${faker_fi}` | `fi_FI` | 芬兰语 | — |
+| `${faker_fil}` | `fil_PH` | 菲律宾语 | — |
+| `${faker_fr}` | `fr_BE` | 法语（比利时） | `fr_CA`、`fr_CH`、`fr_FR`、`fr_QC` |
+| `${faker_ga}` | `ga_IE` | 爱尔兰语 | — |
+| `${faker_he}` | `he_IL` | 希伯来语（以色列） | — |
+| `${faker_hi}` | `hi_IN` | 印地语（印度） | — |
+| `${faker_hr}` | `hr_HR` | 克罗地亚语 | — |
+| `${faker_hu}` | `hu_HU` | 匈牙利语 | — |
+| `${faker_hy}` | `hy_AM` | 亚美尼亚语 | — |
+| `${faker_id}` | `id_ID` | 印度尼西亚语 | — |
+| `${faker_it}` | `it_CH` | 意大利语（瑞士） | `it_IT` |
+| `${faker_ja}` | `ja_JP` | 日语 | — |
+| `${faker_ka}` | `ka_GE` | 格鲁吉亚语 | — |
+| `${faker_ko}` | `ko_KR` | 韩语 | — |
+| `${faker_la}` | `la` | 拉丁语 | — |
+| `${faker_lb}` | `lb_LU` | 卢森堡语 | — |
+| `${faker_lt}` | `lt_LT` | 立陶宛语 | — |
+| `${faker_lv}` | `lv_LV` | 拉脱维亚语 | — |
+| `${faker_mt}` | `mt_MT` | 马耳他语 | — |
+| `${faker_ne}` | `ne_NP` | 尼泊尔语 | — |
+| `${faker_nl}` | `nl_BE` | 荷兰语（比利时） | `nl_NL` |
+| `${faker_no}` | `no_NO` | 挪威语 | — |
+| `${faker_or}` | `or_IN` | 奥里亚语（印度） | — |
+| `${faker_pl}` | `pl_PL` | 波兰语 | — |
+| `${faker_pt}` | `pt_BR` | 葡萄牙语（巴西） | `pt_PT` |
+| `${faker_ro}` | `ro_RO` | 罗马尼亚语 | — |
+| `${faker_ru}` | `ru_RU` | 俄语（俄罗斯） | — |
+| `${faker_sk}` | `sk_SK` | 斯洛伐克语 | — |
+| `${faker_sl}` | `sl_SI` | 斯洛文尼亚语 | — |
+| `${faker_sq}` | `sq_AL` | 阿尔巴尼亚语 | — |
+| `${faker_sv}` | `sv_SE` | 瑞典语 | — |
+| `${faker_sw}` | `sw` | 斯瓦希里语 | — |
+| `${faker_ta}` | `ta_IN` | 泰米尔语（印度） | — |
+| `${faker_th}` | `th` | 泰语 | `th_TH` |
+| `${faker_tl}` | `tl_PH` | 塔加洛语（菲律宾） | — |
+| `${faker_tr}` | `tr_TR` | 土耳其语 | — |
+| `${faker_tw}` | `tw_GH` | 汤加语 | — |
+| `${faker_uk}` | `uk_UA` | 乌克兰语 | — |
+| `${faker_vi}` | `vi_VN` | 越南语 | — |
+| `${faker_yo}` | `yo_NG` | 约鲁巴语（尼日利亚） | — |
+| `${faker_zh}` | `zh_CN` | 简体中文 | `zh_TW` |
+| `${faker_zu}` | `zu_ZA` | 祖鲁语（南非） | — |
+
+#### 可用假数据语言全表（93 个）
+
+项目设置里的「假数据语言」下拉就是这张表，可按代码、中文名或自称搜索。
+
+| 代码 | 中文名 | 自称 | 语言标记 | 模板写法 | 备注 |
+|------|--------|------|----------|----------|------|
+| `zh_CN` | 简体中文 | 简体中文 | `zh` | `${faker_zh.name()}` |  |
+| `zh_TW` | 繁体中文 | 繁體中文 | `zh` | `${faker_zh.name()}` |  |
+| `ar_AA` | 阿拉伯语 | العربية | `ar` | `${faker_ar.name()}` |  |
+| `ar_AE` | 阿拉伯语（阿联酋） | العربية | `ar` | `${faker_ar.name()}` |  |
+| `ar_BH` | 阿拉伯语（巴林） | العربية | `ar` | `${faker_ar.name()}` |  |
+| `ar_EG` | 阿拉伯语（埃及） | العربية | `ar` | `${faker_ar.name()}` |  |
+| `ar_JO` | 阿拉伯语（约旦） | العربية | `ar` | `${faker_ar.name()}` |  |
+| `ar_PS` | 阿拉伯语（巴勒斯坦） | العربية | `ar` | `${faker_ar.name()}` |  |
+| `ar_SA` | 阿拉伯语（沙特阿拉伯） | العربية | `ar` | `${faker_ar.name()}` |  |
+| `az_AZ` | 阿塞拜疆语 | Azərbaycan dili | `az` | `${faker_az.name()}` |  |
+| `bg_BG` | 保加利亚语 | български език | `bg` | `${faker_bg.name()}` |  |
+| `bn_BD` | 孟加拉语（孟加拉国） | বাংলা | `bn` | `${faker_bn.name()}` |  |
+| `bs_BA` | 波斯尼亚语（波黑） | bosanski jezik | `bs` | `${faker_bs.name()}` |  |
+| `cs_CZ` | 捷克语 | čeština | `cs` | `${faker_cs.name()}` |  |
+| `da_DK` | 丹麦语 | Dansk | `da` | `${faker_da.name()}` |  |
+| `de` | 德语 | Deutsch | `de` | `${faker_de.name()}` |  |
+| `de_AT` | 德语（奥地利） | Deutsch | `de` | `${faker_de.name()}` |  |
+| `de_CH` | 德语（瑞士） | Deutsch | `de` | `${faker_de.name()}` |  |
+| `de_DE` | 德语（德国） | Deutsch | `de` | `${faker_de.name()}` |  |
+| `dk_DK` | 丹麦语（旧代码） | Dansk | `dk` | `${faker_dk.name()}` |  |
+| `el_CY` | 希腊语（塞浦路斯） | Ελληνικά | `el` | `${faker_el.name()}` |  |
+| `el_GR` | 希腊语 | Ελληνικά | `el` | `${faker_el.name()}` |  |
+| `en` | 英语 | English | `en` | `${faker_en.name()}` |  |
+| `en_AU` | 英语（澳大利亚） | English | `en` | `${faker_en.name()}` |  |
+| `en_BD` | 英语（孟加拉国） | English | `en` | `${faker_en.name()}` |  |
+| `en_CA` | 英语（加拿大） | English | `en` | `${faker_en.name()}` |  |
+| `en_GB` | 英语（英国） | English | `en` | `${faker_en.name()}` |  |
+| `en_IE` | 英语（爱尔兰） | English | `en` | `${faker_en.name()}` |  |
+| `en_IN` | 英语（印度） | English | `en` | `${faker_en.name()}` |  |
+| `en_MS` | 英语（马来西亚） | English | `en` | `${faker_en.name()}` |  |
+| `en_NZ` | 英语（新西兰） | English | `en` | `${faker_en.name()}` |  |
+| `en_PH` | 英语（菲律宾） | English | `en` | `${faker_en.name()}` |  |
+| `en_PK` | 英语（巴基斯坦） | English | `en` | `${faker_en.name()}` |  |
+| `en_TH` | 英语（泰国） | English | `en` | `${faker_en.name()}` |  |
+| `en_US` | 英语（美国） | English | `en` | `${faker_en.name()}` |  |
+| `es` | 西班牙语 | Español | `es` | `${faker_es.name()}` |  |
+| `es_AR` | 西班牙语（阿根廷） | Español | `es` | `${faker_es.name()}` |  |
+| `es_CA` | 西班牙语（加拿大） | Español | `es` | `${faker_es.name()}` |  |
+| `es_CL` | 西班牙语（智利） | Español | `es` | `${faker_es.name()}` |  |
+| `es_CO` | 西班牙语（哥伦比亚） | Español | `es` | `${faker_es.name()}` |  |
+| `es_ES` | 西班牙语（西班牙） | Español | `es` | `${faker_es.name()}` |  |
+| `es_MX` | 西班牙语（墨西哥） | Español | `es` | `${faker_es.name()}` |  |
+| `et_EE` | 爱沙尼亚语 | eesti | `et` | `${faker_et.name()}` |  |
+| `fa_IR` | 波斯语（伊朗） | فارسی | `fa` | `${faker_fa.name()}` |  |
+| `fi_FI` | 芬兰语 | suomi | `fi` | `${faker_fi.name()}` |  |
+| `fil_PH` | 菲律宾语 | Filipino | `fil` | `${faker_fil.name()}` |  |
+| `fr_BE` | 法语（比利时） | Français | `fr` | `${faker_fr.name()}` |  |
+| `fr_CA` | 法语（加拿大） | Français | `fr` | `${faker_fr.name()}` |  |
+| `fr_CH` | 法语（瑞士） | Français | `fr` | `${faker_fr.name()}` |  |
+| `fr_FR` | 法语（法国） | Français | `fr` | `${faker_fr.name()}` |  |
+| `fr_QC` | 法语（魁北克） | Français | `fr` | `${faker_fr.name()}` | 已废弃，建议改用 fr_CA |
+| `ga_IE` | 爱尔兰语 | Gaeilge | `ga` | `${faker_ga.name()}` |  |
+| `he_IL` | 希伯来语（以色列） | עברית | `he` | `${faker_he.name()}` |  |
+| `hi_IN` | 印地语（印度） | हिन्दी | `hi` | `${faker_hi.name()}` |  |
+| `hr_HR` | 克罗地亚语 | hrvatski | `hr` | `${faker_hr.name()}` |  |
+| `hu_HU` | 匈牙利语 | magyar | `hu` | `${faker_hu.name()}` |  |
+| `hy_AM` | 亚美尼亚语 | Հայերէն | `hy` | `${faker_hy.name()}` |  |
+| `id_ID` | 印度尼西亚语 | Bahasa Indonesia | `id` | `${faker_id.name()}` |  |
+| `it_CH` | 意大利语（瑞士） | Italiano | `it` | `${faker_it.name()}` |  |
+| `it_IT` | 意大利语 | Italiano | `it` | `${faker_it.name()}` |  |
+| `ja_JP` | 日语 | 日本語 | `ja` | `${faker_ja.name()}` |  |
+| `ka_GE` | 格鲁吉亚语 | ქართული | `ka` | `${faker_ka.name()}` |  |
+| `ko_KR` | 韩语 | 한국어 | `ko` | `${faker_ko.name()}` |  |
+| `la` | 拉丁语 | Latina | `la` | `${faker_la.name()}` |  |
+| `lb_LU` | 卢森堡语 | Lëtzebuergesch | `lb` | `${faker_lb.name()}` |  |
+| `lt_LT` | 立陶宛语 | lietuvių kalba | `lt` | `${faker_lt.name()}` |  |
+| `lv_LV` | 拉脱维亚语 | latviešu valoda | `lv` | `${faker_lv.name()}` |  |
+| `mt_MT` | 马耳他语 | Malti | `mt` | `${faker_mt.name()}` |  |
+| `ne_NP` | 尼泊尔语 | नेपाली | `ne` | `${faker_ne.name()}` |  |
+| `nl_BE` | 荷兰语（比利时） | Nederlands | `nl` | `${faker_nl.name()}` |  |
+| `nl_NL` | 荷兰语 | Nederlands | `nl` | `${faker_nl.name()}` |  |
+| `no_NO` | 挪威语 | Norsk | `no` | `${faker_no.name()}` |  |
+| `or_IN` | 奥里亚语（印度） | ଓଡ଼ିଆ | `or` | `${faker_or.name()}` |  |
+| `pl_PL` | 波兰语 | Polski | `pl` | `${faker_pl.name()}` |  |
+| `pt_BR` | 葡萄牙语（巴西） | Português | `pt` | `${faker_pt.name()}` |  |
+| `pt_PT` | 葡萄牙语 | Português | `pt` | `${faker_pt.name()}` |  |
+| `ro_RO` | 罗马尼亚语 | Română | `ro` | `${faker_ro.name()}` |  |
+| `ru_RU` | 俄语（俄罗斯） | Русский | `ru` | `${faker_ru.name()}` |  |
+| `sk_SK` | 斯洛伐克语 | Slovenčina | `sk` | `${faker_sk.name()}` |  |
+| `sl_SI` | 斯洛文尼亚语 | Slovenski | `sl` | `${faker_sl.name()}` |  |
+| `sq_AL` | 阿尔巴尼亚语 | Shqip | `sq` | `${faker_sq.name()}` |  |
+| `sv_SE` | 瑞典语 | Svenska | `sv` | `${faker_sv.name()}` |  |
+| `sw` | 斯瓦希里语 | Kiswahili | `sw` | `${faker_sw.name()}` |  |
+| `ta_IN` | 泰米尔语（印度） | தமிழ் | `ta` | `${faker_ta.name()}` |  |
+| `th` | 泰语 | ไทย | `th` | `${faker_th.name()}` |  |
+| `th_TH` | 泰语（泰国） | ไทย | `th` | `${faker_th.name()}` |  |
+| `tl_PH` | 塔加洛语（菲律宾） | Tagalog | `tl` | `${faker_tl.name()}` |  |
+| `tr_TR` | 土耳其语 | Türkçe | `tr` | `${faker_tr.name()}` |  |
+| `tw_GH` | 汤加语 | Lea faka-Tonga | `tw` | `${faker_tw.name()}` |  |
+| `uk_UA` | 乌克兰语 | Українська | `uk` | `${faker_uk.name()}` |  |
+| `vi_VN` | 越南语 | Tiếng Việt | `vi` | `${faker_vi.name()}` |  |
+| `yo_NG` | 约鲁巴语（尼日利亚） | Yorùbá | `yo` | `${faker_yo.name()}` |  |
+| `zu_ZA` | 祖鲁语（南非） | isiZulu | `zu` | `${faker_zu.name()}` |  |
+
+<!-- faker-locales:end -->
+
+#### 常用方法
+
 | 函数 | 说明 | 示例调用 | 输出示例 |
 |------|------|---------|---------|
-| `faker.name()` | 随机中文姓名 | `${faker.name()}` | `"张伟"` |
-| `faker.phone_number()` | 随机手机号 | `${faker.phone_number()}` | `"13812345678"` |
+| `faker.name()` | 随机姓名（按项目语言） | `${faker.name()}` | `"张伟"` / `"中村 陽子"` |
+| `faker.phone_number()` | 随机电话号码 | `${faker.phone_number()}` | `"13812345678"` |
+| `faker.mobile()` | 随机中国大陆手机号 | `${faker.mobile()}` | `"13812345678"` |
 | `faker.email()` | 随机邮箱 | `${faker.email()}` | `"zhang.wei@example.com"` |
-| `faker.address()` | 随机中文地址 | `${faker.address()}` | `"北京市海淀区..."` |
-| `faker.id_card()` | 随机身份证号 | `${faker.id_card()}` | `"110101199003078888"` |
+| `faker.address()` | 随机详细地址 | `${faker.address()}` | `"北京市海淀区..."` |
+| `faker.city()` | 随机城市名 | `${faker.city()}` | `"杭州"` |
+| `faker.id_card_cn()` | 随机身份证号（**校验位真实计算**） | `${faker.id_card_cn()}` | `"110101199003078888"` |
+| `faker.bank_card_cn()` | 随机银行卡号（**Luhn 校验位真实计算**） | `${faker.bank_card_cn()}` | `"6222021234567890"` |
+| `faker.plate_cn()` | 随机车牌号 | `${faker.plate_cn()}` | `"京A12345"` |
+| `faker.uscc()` | 随机统一社会信用代码 | `${faker.uscc()}` | `"91110000MA01ABCD1X"` |
 | `faker.company()` | 随机公司名 | `${faker.company()}` | `"某某科技有限公司"` |
-| `faker.text(max_nb_chars=200)` | 随机文本 | `${faker.text(50)}` | 一段假文本 |
+| `faker.text(max_length=100)` | 随机文本（字符数下限 5，上限自动钳到 10000） | `${faker.text(50)}` | 一段假文本 |
+| `faker.iban()` | 随机 IBAN | `${faker.iban()}` | `"GB82 WEST 1234 5698 7654 32"` |
+| `faker.credit_card_full()` | 随机完整信用卡号 | `${faker.credit_card_full()}` | `"4405 1234 ..."` |
+| `faker.profile()` | 随机完整档案（返回 dict） | `${faker.profile().name}` | `"李丽娟"` |
+
+#### 三个必须知道的坑
+
+1. **某语言没有这个概念时会直接报错，不会给你别国的数据。** 例如 `state()`
+   （州/省名）在中文、日文、韩文下报错 —— 中文用「省」、日文用「府県」，给一个
+   美国州名是错数据而不是近似数据。报错信息会列出哪些语言可用。
+   `zipcode()` / `postalcode()` 属于**通用概念**，不报错，但中文下会回退到美国
+   邮编；需要本地邮编请用 `postcode()`（中文有本地实现）。
+
+2. **少数字段是英语国家独有的**，只能配合显式 locale 使用：
+   `${faker("en_US").ein()}`（美国雇主识别号）、`${faker("en_US").itin()}`、
+   `${faker("en_US").military_apo()}`（美军 APO 地址）、
+   `${faker("en_US").invalid_ssn()}`（**故意无效**的 SSN，用来测校验逻辑）。
+   中文场景要身份证请用 `faker.id_card_cn()`。
+
+3. **部分方法依赖可选库，没装就调用即报错**：`faker.image()` 需要 Pillow、
+   `faker.xml()` 需要 xmltodict。绝大多数场景用 `faker.image_url()` 和
+   `faker.url()` 就够了。
+
+> 看某函数的实际输出：打开工作台右侧「函数库」抽屉，点函数卡片右上的「试运行」。
 
 ### 8.6 HTTP 回调（http）
 

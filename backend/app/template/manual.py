@@ -6,11 +6,18 @@
 1. 函数签名里 Sequence[Any] 等类型不便直接渲染成前端友好的形式；
 2. 想给每个函数附中文描述、示例、所属分类；
 3. 反射会泄露内部参数名（min_value 这种），而对外文档用 min。
+
+**faker 分类例外**：faker 的暴露面是 Faker 全集（290 余个方法），手抄签名
+必然漂移、手抄中文名必然漏，所以它的条目由 `faker_doc.py` 生成 ——
+中文名手写（机器推不出来的那一半），签名与示例从真实 Faker 实例反射
+（不会与实现脱节的那一半）。`test_faker_doc.py` 守着两侧一致。
 """
 
 from __future__ import annotations
 
 from typing import TypedDict
+
+from app.template.faker_doc import faker_locale_entries, faker_method_entries
 
 
 class FunctionMeta(TypedDict, total=False):
@@ -59,13 +66,8 @@ _FUNCTIONS: list[FunctionMeta] = [
     {"name": "jwt_encode", "category": "encode", "signature": "jwt_encode(payload, secret, algorithm='HS256')", "description": "生成 JWT。", "example": "${jwt_encode({'sub':1}, 'k')}", "returns": "string"},
     {"name": "jwt_decode", "category": "encode", "signature": "jwt_decode(token, secret, algorithm='HS256')", "description": "解析 JWT，失败抛错。", "example": "${jwt_decode(token, 'k')}", "returns": "dict"},
     # ---------------- faker ----------------
-    {"name": "faker.name", "category": "faker", "signature": "faker.name()", "description": "随机姓名（中文）。", "example": "${faker.name()}", "returns": "string"},
-    {"name": "faker.phone_number", "category": "faker", "signature": "faker.phone_number()", "description": "随机手机号。", "example": "${faker.phone_number()}", "returns": "string"},
-    {"name": "faker.email", "category": "faker", "signature": "faker.email()", "description": "随机邮箱。", "example": "${faker.email()}", "returns": "string"},
-    {"name": "faker.address", "category": "faker", "signature": "faker.address()", "description": "随机详细地址（中文）。", "example": "${faker.address()}", "returns": "string"},
-    {"name": "faker.id_card", "category": "faker", "signature": "faker.id_card()", "description": "随机身份证号。", "example": "${faker.id_card()}", "returns": "string"},
-    {"name": "faker.company", "category": "faker", "signature": "faker.company()", "description": "随机公司名。", "example": "${faker.company()}", "returns": "string"},
-    {"name": "faker.text", "category": "faker", "signature": "faker.text(max_nb_chars=200)", "description": "随机文本段落。", "example": "${faker.text(50)}", "returns": "string"},
+    # ⚠️ faker 的条目**不在这里手写**：290+ 方法手抄签名必然漂移。
+    # 由 faker_fns 反射真实方法集 + faker_doc 的中文说明生成，见下方拼装。
     # ---------------- http ----------------
     {"name": "http_get", "category": "http", "signature": "http_get(url, headers=None, params=None, timeout=3)", "description": "GET 请求，返回 {status, headers, text, json}。SSRF 黑名单已生效，内网回调需系统设置白名单放行。", "example": "${http_get('https://example.com')}", "returns": "dict"},
     {"name": "http_post", "category": "http", "signature": "http_post(url, headers=None, json=None, data=None, timeout=3)", "description": "POST 请求。", "example": "${http_post('https://example.com', json={'a':1})}", "returns": "dict"},
@@ -82,6 +84,12 @@ _FUNCTIONS: list[FunctionMeta] = [
 ]
 
 
+# 拼装 faker 条目：手写的内置函数在前，faker 的 290+ 方法与方法语言写法在后。
+# 生成放在模块加载时做一次（纯内存、无 IO），`list_functions` 每次调用只做浅拷贝。
+_FUNCTIONS.extend(faker_method_entries())
+_FUNCTIONS.extend(faker_locale_entries())
+
+
 # 分类显示名（前端 tab 用）
 _CATEGORY_LABELS: dict[str, str] = {
     "random": "随机",
@@ -89,6 +97,7 @@ _CATEGORY_LABELS: dict[str, str] = {
     "time": "时间",
     "encode": "编解码",
     "faker": "Faker 假数据",
+    "faker_lang": "假数据语言",
     "http": "HTTP 回调",
     "utils": "工具",
 }

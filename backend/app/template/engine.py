@@ -16,9 +16,12 @@ JSON 模式见 app.template.json_ast，本模块只暴露文本模式。
 
 from __future__ import annotations
 
+import datetime
+import decimal
 import json
 import logging
 import re
+import uuid
 from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
@@ -72,12 +75,64 @@ class RenderTimeout(TemplateRenderError):
 # - 不进入字符串里（'...' / "..."）扫描花括号，避免字符串里的 } 误终止表达式
 
 
+#: JSON 序列化兜底：把 date/datetime/Decimal 等「JSON 没有原生类型」的
+#: 对象转成字符串。
+#:
+#: ## 为什么需要它
+#:
+#: faker 从 30 个方法开放到 290 个之后，**大量方法返回非 JSON 原生类型**：
+#: `date()` → `datetime.date`、`pydecimal()` → `Decimal`、`profile()` → 嵌套
+#: date/Decimal 的 dict。原来的 `json.dumps(value)` 没有 `default=`，于是
+#: `${faker.profile()}` 直接抛
+#: `TypeError: Object of type Decimal is not JSON serializable`（实测）——
+#: 这是引擎级 bug，不是 faker 的问题：**任何**在 dict/list 里塞了
+#: date/Decimal 的表达式都会中招。
+#:
+#: ## 为什么转字符串而不是转原生类型
+#:
+#: date → ISO 字符串（`2026-09-30`）是 JSON 生态的既有约定，调用方一眼能认；
+#: 转成时间戳数字会让人猜时区。Decimal → str 而不是 float：`0.1` 变
+#: `0.1000000000000000055511151231257827` 是 float 的经典精度陷阱，
+#: 原始十进制字符串才是无损的。
+#:
+#: 兜底链的最后一环是 `str()`：保证**任何**对象都不会让整次渲染 500。
+def _json_default(value: Any) -> Any:
+    """`json.dumps(default=...)`：非 JSON 原生类型的统一出口。"""
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, datetime.timedelta):
+        # 总秒数（带小数）：timedelta 没有无损的字符串表示，转成 ISO8601
+        # 会被解析成日期而不是时长，秒数更符合「随机时间间隔」的用途
+        return value.total_seconds()
+    if isinstance(value, decimal.Decimal):
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return value.decode("utf-8", errors="replace")
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    # 最后一环：未知对象退化成 repr 文本，绝不抛异常
+    return str(value)
+
+
+def dumps_safe(value: Any, **kwargs: Any) -> str:
+    """带兜底的 `json.dumps`。`engine._to_string` 与 `json_ast.render_json` 共用。
+
+    单点定义是有意的：两个调用点各写一份 `default=` 的话，将来新增类型时
+    很容易只改一处，另一处继续 500。
+    """
+    kwargs.setdefault("ensure_ascii", False)
+    kwargs.setdefault("default", _json_default)
+    return json.dumps(value, **kwargs)
+
+
 def _to_string(value: Any) -> str:
     """把任意求值结果转成字符串，方便拼接。
 
     - None  → "null"（与 JSON 习惯保持一致）
     - bool  → "true"/"false"
-    - 字典/列表 → json.dumps
+    - 字典/列表 → dumps_safe（带非 JSON 原生类型的兜底，见 _json_default）
     - 其他 → str()
     """
     if value is None:
@@ -85,7 +140,7 @@ def _to_string(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False)
+        return dumps_safe(value)
     return str(value)
 
 

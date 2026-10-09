@@ -23,6 +23,7 @@ from typing import Any
 from app.template.budget import begin_render, check_budget, end_render
 from app.template.engine import (
     _MAX_OUTPUT_CHARS,
+    dumps_safe,
     has_only_single_placeholder,
     normalize_request_shorthand,
     render_text,
@@ -331,7 +332,10 @@ def render_json(template_str: str, ctx: dict[str, Any]) -> str:
         if result is _REMOVE:
             # 顶层条件不满足，按 JSON null 输出
             return "null"
-        out = json.dumps(result, ensure_ascii=False)
+        # 用 dumps_safe 而非 json.dumps：faker 的 profile()/pydict() 等会返回
+        # 嵌套 date/Decimal 的 dict，没有 default= 会直接 TypeError 500。
+        # 与 engine._to_string 共用同一个兜底实现，别在这里另写一份。
+        out = dumps_safe(result)
         if len(out) > _MAX_OUTPUT_CHARS:
             raise TemplateRenderError(
                 "output_too_large",

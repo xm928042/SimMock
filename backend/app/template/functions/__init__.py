@@ -38,7 +38,9 @@ def build_function_namespace(locale: str | None = None) -> dict[str, object]:
     ns.update(encode_fns.export())
     ns.update(utils_fns.export())
     ns["faker"] = faker_fns.faker_namespace(locale)
+    # `${faker_en}` 是历史写法，保留；其余语言标记一并注册（手册列了就得能用）。
     ns["faker_en"] = faker_fns.faker_en_namespace()
+    ns.update(faker_fns.marked_namespaces())
     # http_fns 单独注册：依赖 httpx，可能在测试中需要 mock
     from app.template.functions import http_fns
     ns.update(http_fns.export())

@@ -16,6 +16,17 @@
     size="40%"
     @closed="emit('closed')"
   >
+    <div class="fn-search">
+      <el-input
+        v-model="keyword"
+        placeholder="搜索函数名或说明，如 zipcode / 身份证 / iban"
+        clearable
+      />
+      <div class="fn-search-count">
+        {{ functionsOf(activeCat).length }} / {{ totalOf(activeCat) }} 条
+      </div>
+    </div>
+
     <el-tabs v-model="activeCat" v-loading="loading">
       <el-tab-pane
         v-for="cat in categories"
@@ -114,13 +125,20 @@ const emit = defineEmits<{
 
 const open = computed({
   get: () => props.visible,
-  set: (v) => emit('update:visible', v),
+  // 重新打开时清掉搜索词：上一次留下的 "zipcode" 会让这次打开的抽屉
+  // 只剩一条，用户以为函数库坏了。
+  set: (v) => {
+    if (v && !props.visible) keyword.value = ''
+    emit('update:visible', v)
+  },
 })
 
 const categories = ref<{ key: string; label: string }[]>([])
 const functions = ref<FunctionMeta[]>([])
 const activeCat = ref('random')
 const loading = ref(false)
+/** 函数库搜索词。faker 分类有 288 条，没这个基本没法用 */
+const keyword = ref('')
 
 onMounted(async () => {
   loading.value = true
@@ -133,8 +151,27 @@ onMounted(async () => {
   }
 })
 
+/**
+ * 当前分类下的函数，按搜索词过滤。
+ *
+ * 搜索是 faker 放开到全集之后的必需品：那个分类有 288 条，不搜的话翻到
+ * `zipcode_in_state` 要滚过 250 多张卡片。匹配函数名与说明两处 —— 用户
+ * 找 `state` 时可能只记得「州」，找 `iban` 时只记得「银行账号」。
+ */
 function functionsOf(cat: string) {
-  return functions.value.filter((f) => f.category === cat)
+  const list = functions.value.filter((f) => f.category === cat)
+  const kw = keyword.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter(
+    (f) =>
+      f.name.toLowerCase().includes(kw) ||
+      f.description.toLowerCase().includes(kw),
+  )
+}
+
+/** 该分类的条目总数（搜索前），给「N / M 条」用 */
+function totalOf(cat: string) {
+  return functions.value.filter((f) => f.category === cat).length
 }
 
 function onInsert(snippet: string) {
@@ -203,6 +240,19 @@ function formatResult(v: unknown): string {
 </script>
 
 <style scoped>
+/* 搜索框常驻在 tab 之上：切分类时不清空，换个分类接着找同一个词 */
+.fn-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.fn-search-count {
+  flex: none;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
 .fn-list { display: flex; flex-direction: column; gap: 10px; }
 .fn-card {
   border: 1px solid #ebeef5;
