@@ -1418,10 +1418,21 @@ function onDragEnd() {
 .ad-help-q { width: 15px; height: 15px; border-radius: 50%; background: #eef2ff; color: #2f6fed; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; cursor: help; }
 .ad-url-box { display: flex; align-items: center; gap: 6px; }
 .ad-url-box .mock-url-text { flex: 1 1 auto; }
+/* 窄屏**不要**把三格齐平塌成三行。
+   「Mock 调用」确实需要满宽（URL 长），但「路由匹配」(150px) 与「优先级」(96px)
+   是固定宽控件 —— 齐平塌成整行会在右侧各空出约 460px，还白占两行高度：
+   实测 800px 视口下这块 194px，内容只需约 85px。
+   改成「URL 独占一行 + 两个窄控件并排一行」，行高省回约 110px。 */
 @media (max-width: 900px) {
-  .ad-meta-grid { grid-template-columns: 1fr; }
-  .ad-meta-cell { padding-left: 0; }
-  .ad-meta-cell + .ad-meta-cell { border-left: 0; border-top: 1px solid var(--mp-color-border-light, #eef0f3); padding-top: 10px; margin-top: 10px; }
+  /* 三列：前两列 max-content 贴着「路由匹配」「优先级」这两个固定宽控件并排，
+     第三列 minmax(0,1fr) 只负责吃掉余量。**不能只写两列**——那样
+     「Mock 调用」的 grid-column:1/-1 只跨到两列之和，URL 反而比原来更挤。 */
+  .ad-meta-grid { grid-template-columns: max-content max-content minmax(0, 1fr); column-gap: 16px; }
+  .ad-meta-cell { padding: 0; }
+  .ad-meta-cell:first-child { grid-column: 1 / -1; }
+  /* 两格并排，竖分隔线会紧贴控件故去掉；上边框与行间距沿用基础规则，
+     两格同在第二行，保留反而左右一致 */
+  .ad-meta-cell + .ad-meta-cell { border-left: 0; }
 }
 
 /* ===== 主体 ===== */

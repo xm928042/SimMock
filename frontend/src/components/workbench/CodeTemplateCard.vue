@@ -20,7 +20,13 @@ const emit = defineEmits<{ (e: 'toggle-preview'): void }>()
 </script>
 <style scoped>
 .code-card { background: #1e1e1e; border: 1px solid #3e3e3e; border-radius: 12px; padding: 12px 14px; color: #d4d4d4; }
-.code-card__header { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #3e3e3e; padding-bottom: 10px; margin-bottom: 6px; }
+/* 窄屏必须能换行：格式 tab 组是定宽的 radio-group（实测 297px），
+   与图标组塞不进同一行时，原先的 nowrap 会把图标组压成 36px 并溢出 33px，
+   6 个按钮（引用资源/格式化/复制/放大/换行/试一试）**全部**被裁掉看不见。
+   允许换行后图标组整体落到第二行，正是期望的位置；宽屏放得下时行为不变。 */
+.code-card__header { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #3e3e3e; padding-bottom: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+/* 自身也要能换行：图标组落到第二行后若仍比头部宽，得在组内折行而不是再次溢出。 */
+.code-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .code-card__preview { border-top: 1px solid #3e3e3e; margin-top: 8px; padding-top: 8px; font-size: 12px; }
 .code-card__preview-toggle { background: none; border: 0; color: #9cdcfe; cursor: pointer; font-size: 12px; padding: 0; }
 </style>
