@@ -2209,3 +2209,140 @@ def test_0044_normalizes_legacy_image_rows():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+def test_0046_asset_delivery_column_reversible_mysql():
+    """0046：模板级资源展示方式列，**upgrade/downgrade 都跑得完**且语义正确。
+
+    临时库 mockapi_0046tmp，不碰开发/生产库（AGENTS.md）。
+
+    ## 为什么必须断 downgrade
+
+    AGENTS.md 要求迁移「upgrade/downgrade 可逆，临时库试跑」。本列的 downgrade
+    是 DROP COLUMN，而 DROP COLUMN 会**静默丢数据** —— 丢掉的是模板级覆盖，
+    回落成「继承资源库」。这个语义是安全且明确的（不是把用户拉回某个错误的档位），
+    但「安全」不等于「不用测」：一条写成 `drop_column` 打错表名的 downgrade
+    同样能跑完，而列还在，一切看起来正常。
+
+    ## 为什么断「存量行为 NULL」
+
+    刻意**不**用 server_default（0046 的 docstring 写了理由）：任何默认值都等于
+    替全部存量行做一次决定，而 NULL 才是「继承」的语义。所以升级后每一条存量行
+    都必须是 NULL —— 若有人后来「顺手补个 server_default='attachment'」，
+    全部存量模板会**静默变成强制下载**，而界面上看不出任何变化。这条断的就是它。
+
+    ## 对照行：别的列一个都不许动
+
+    只断「新列存在」的话，一条 `ADD COLUMN asset_delivery VARCHAR(10)`（长度错、
+    NOT NULL 错）也能通过。所以同时断列定义、存量行取值，以及 response_format /
+    response_body 这些**同表邻列**逐字未变。
+    """
+    db = "mockapi_0046tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+
+        command.upgrade(cfg, "0045")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_users(id, username, password_hash) "
+                "VALUES (1, 'u', 'x')"))
+            conn.execute(text(
+                "INSERT INTO mockplat_projects(id, code, name, owner_id) "
+                "VALUES (1, 'p1', 'p1', 1)"))
+            conn.execute(text(
+                "INSERT INTO mockplat_apis(id, project_id, name, method, path) "
+                "VALUES (9001, 1, 't', 'GET', '/__m46')"))
+            # 存量行：一条 asset 格式（真正会用到这一列的），一条 json（用不到）
+            for eid, fmt, body in ((9001, "asset", "asset:12"),
+                                   (9002, "json", '{"a":1}')):
+                conn.execute(text(
+                    "INSERT INTO mockplat_api_examples"
+                    "(id, api_id, name, response_body, response_format) "
+                    "VALUES (:i, 9001, :n, :b, :f)"),
+                    {"i": eid, "n": f"e{eid}", "b": body, "f": fmt})
+        engine.dispose()
+
+        # ---- upgrade 到 0046 ----
+        command.upgrade(cfg, "0046")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0046"
+            col = conn.execute(text(
+                "SELECT column_type, is_nullable, column_default "
+                "FROM information_schema.columns "
+                "WHERE table_schema = :db AND table_name = 'mockplat_api_examples' "
+                "AND column_name = 'asset_delivery'"), {"db": db}).first()
+        engine.dispose()
+        assert col is not None, "0046 upgrade 后 asset_delivery 列不存在"
+        # VARCHAR(10)：'attachment' 恰好 10 字符，短了截断、长了是误导
+        assert col[0].lower() == "varchar(10)", f"列宽错：{col[0]}"
+        assert col[1] == "YES", f"可空性没断：{col}"
+        assert col[2] is None, (
+            f"不该有默认值 —— 任何默认值都是替存量行做决定：{col[2]!r}")
+
+        # 存量行必须是 NULL（继承），一条都不能被替成某个具体档位
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            vals = dict(conn.execute(text(
+                "SELECT id, asset_delivery FROM mockplat_api_examples")).all())
+            neighbours = dict(conn.execute(text(
+                "SELECT id, CONCAT(response_format, '|', response_body) "
+                "FROM mockplat_api_examples")).all())
+        engine.dispose()
+        assert vals == {9001: None, 9002: None}, (
+            f"存量行没拿到 NULL（=继承）：{vals}")
+        # 同表邻列逐字未动 —— 一条只 ADD COLUMN 的迁移不该碰它们
+        assert neighbours == {9001: "asset|asset:12", 9002: 'json|{"a":1}'}, (
+            f"邻列被动过：{neighbours}")
+
+        # ---- 三态都能写进去，且长度边界成立 ----
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            for eid, want in ((9001, "attachment"), (9002, "inline")):
+                conn.execute(text(
+                    "UPDATE mockplat_api_examples SET asset_delivery = :v "
+                    "WHERE id = :i"), {"v": want, "i": eid})
+            got = dict(conn.execute(text(
+                "SELECT id, asset_delivery FROM mockplat_api_examples")).all())
+        engine.dispose()
+        assert got == {9001: "attachment", 9002: "inline"}, (
+            f"两个显式档位写不进去：{got}")
+        # 'attachment' 恰好 10 字符，塞进 VARCHAR(10) 不能被截断
+        assert len("attachment") == 10
+
+        # ---- downgrade：列消失、版本回退、**同表邻列不动** ----
+        command.downgrade(cfg, "0045")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0045"
+            left = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.columns "
+                "WHERE table_schema = :db "
+                "AND table_name = 'mockplat_api_examples' "
+                "AND column_name = 'asset_delivery'"), {"db": db}).scalar()
+            after = dict(conn.execute(text(
+                "SELECT id, CONCAT(response_format, '|', response_body) "
+                "FROM mockplat_api_examples")).all())
+        engine.dispose()
+        assert left == 0, "downgrade 后列还在（丢数据但看不出）"
+        # 回落成「继承」是安全且明确的语义：模板还在，只是不再带覆盖
+        assert after == {9001: "asset|asset:12", 9002: 'json|{"a":1}'}, (
+            f"downgrade 动到了模板正文：{after}")
+
+        # ---- 再 upgrade 回来：可反复执行 ----
+        command.upgrade(cfg, "0046")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            again = dict(conn.execute(text(
+                "SELECT id, asset_delivery FROM mockplat_api_examples")).all())
+        engine.dispose()
+        assert again == {9001: None, 9002: None}, (
+            f"回滚后再升级，存量行应重新是 NULL（继承）：{again}")
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
