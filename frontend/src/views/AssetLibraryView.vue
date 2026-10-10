@@ -47,22 +47,36 @@
       </div>
     </div>
 
-    <!-- 命令式上传：上传动作现在由「新增」下拉触发，不能再让 el-upload 包着按钮
-         （那样它自己就是触发区）。这里放一个 ref 载体，onAddCommand 里调
-         $refs.uploadRef.submit() 打开文件选择框。
-         ⚠️ 必须保留 multiple / :before-upload / :http-request="noop" 三件套：
-         noop 是「不要 el-upload 自己发请求」——实际上传走 onPick 里的逻辑。 -->
-    <el-upload
+    <!--
+      命令式上传：上传动作现在由「新增」下拉触发，文件选择框交给一个**原生
+      隐藏 input** 持住，onAddCommand 里调 fileInput.value.click() 打开它。
+
+      ⚠️ 为什么必须换掉 el-upload（2026-10-11 回归修复，根因已对 EP 2.14.2
+         源码实证，不是猜的）：
+        el-upload 的 submit() **根本不是打开文件框** ——
+        `element-plus/es/components/upload/src/use-handlers.mjs:87`：
+          uploadFiles.value.filter(({ status }) => status === 'ready')
+                             .forEach(({ raw }) => raw && uploadRef.value.upload(raw))
+        它只把**已经在 EP 内部列表里、状态还是 ready** 的文件重新提交一遍。
+        而 `:before-upload` 返回 false 时，EP 在
+        `upload-content.vue_vue_type_script_setup_true_lang.mjs:63` 走
+        `props.onRemove(rawFile); return` —— 文件被踢出列表。于是 submit()
+        过滤出来的是空数组，什么都不做：用户点「上传文件」毫无反应。
+        （载体还被 .al-upload-hidden 藏成 0×0 + pointer-events:none，
+         用户也没法直接点它选文件，两条路都是死的。）
+        原生 input 没这套内部状态机：脚本 click() 直接开文件框，
+        display:none 也不影响。
+      ⚠️ 刻意不写 accept：后端按**内容嗅探**定类型，没有扩展名白名单（只拒
+        脚本类），写任何 accept 都会把后端本来收的文件挡在选择框外。
+    -->
+    <input
       v-if="canEdit"
-      ref="uploadRef"
+      ref="fileInput"
+      type="file"
       multiple
-      :show-file-list="false"
-      :before-upload="onPick"
-      :http-request="noop"
-      class="al-upload-hidden"
-    >
-      <el-button size="small">选择文件</el-button>
-    </el-upload>
+      style="display: none"
+      @change="onFilesPicked"
+    />
 
     <!-- 配额超限告警：只在超限时出现，管理员调小配额后不自动删已有资源，只提示 -->
     <div v-if="overQuota" class="mp-sec al-quota-sec">
@@ -147,20 +161,6 @@
               </template>
             </el-dropdown>
           </div>
-        </div>
-        <!-- ⚠️ 顺序固定为 查询 → 重置 → 新增，与其余四页一致（资源库原来把两个
-             「新增」动作排在查询/重置之前，扫过去按钮顺序不齐）。
-             「新增」是 el-dropdown 混合按钮：上传文件 + 添加外部链接原本是两枚
-             并列按钮，占掉一行里两个位置；合成一枚下拉后与全局变量的「+ 新建变量」
-             等宽同位。样式用 type="primary" plain（浅绿/浅蓝底）而不是实心 ——
-             实心 primary 是「查询」的，两个实心主按钮会抢焦点。 -->
-        <div class="mp-acts">
-          <el-button type="primary" :loading="loading" @click="applyFilters()">
-            <el-icon><search /></el-icon><span>查询</span>
-          </el-button>
-          <el-button @click="onResetFilters">
-            <el-icon><refresh-left /></el-icon><span>重置</span>
-          </el-button>
         </div>
       </form>
     </div>
@@ -656,20 +656,20 @@ function applyFilters() {
 /**
  * 「新增」下拉的命令分发：upload 打开文件选择框，url 打开外链弹窗。
  *
- * ⚠️ 上传为什么走 `uploadRef.submit()` 而不是让 el-upload 包着按钮：
+ * ⚠️ 上传走**原生隐藏 file input** 的 click()，不用 el-upload 的 submit()：
  *    混合按钮（el-dropdown + el-button）的点击被 dropdown 接管，el-upload 的
- *    触发区套不上去。所以这里用一个**隐藏的 el-upload 载体**持住
- *    before-upload / http-request 配置，用命令式 submit() 打开文件框 ——
- *    配置与逻辑都还在原处，只是触发方式换了。
+ *    触发区套不上去；而它「命令式 submit()」那条路也走不通 —— EP 2.14.2 的
+ *    submit() 只重传内部列表里 status === 'ready' 的文件（use-handlers.mjs:87），
+ *    而 before-upload 返回 false 会把文件踢出列表（upload-content…mjs:63），
+ *    所以 submit() 是空操作（2026-10-11 回归：点「上传文件」没反应）。
+ *    原生 input 没有这层内部状态机，脚本 click() 直接开文件框。
  */
 async function onAddCommand(command: 'upload' | 'url') {
   if (command === 'url') {
     openUrlDialog()
     return
   }
-  // EP 的 el-upload 实例方法在模板 ref 上；类型上它是组件实例，这里按需取
-  const inst = uploadRef.value as { submit?: () => void } | null
-  inst?.submit?.()
+  fileInput.value?.click()
 }
 
 function onResetFilters() {
@@ -832,13 +832,8 @@ async function reload(p = 1) {
 const uploading = ref(false)
 const queue: File[] = []
 
-/** el-upload 的 http-request 置空：真正提交走 uploadAssets，便于自己控错误与文案 */
-function noop() {
-  /* 见上方注释 */
-}
-
 /**
- * `:before-upload` 自行提交，**一次一个**。
+ * 选完文件后入队，**一次一个**地传。
  * 一次传一整批时，超限/超大小的错误文案说不清是哪个文件，拒了用户也不知道
  * 该换哪个；逐个传则只需拒绝这一个。
  * 批量条数由后端 check_batch_size 兜底，这里不重复实现。
@@ -853,11 +848,18 @@ function noop() {
  *
  * 逐个串行（而不是并发）：既让按钮 loading 态有意义，也避免一次拖 20 个文件
  * 同时打满连接数。
+ *
+ * ⚠️ `input.value = ''` 不可省：不清空的话，同一个文件第二次再选不会触发
+ *    change（浏览器认为「值没变」），用户会遇到「选了没反应」。
  */
-function onPick(file: File) {
-  queue.push(file)
+function onFilesPicked(e: Event) {
+  const input = e.target as HTMLInputElement
+  // 先取数组再清空：FileList 是实况视图，input.value = '' 会把它清掉
+  const picked = Array.from(input.files ?? [])
+  input.value = ''
+  if (!picked.length) return
+  picked.forEach((f) => queue.push(f))
   void drainQueue()
-  return false
 }
 
 /**
@@ -1049,8 +1051,8 @@ async function onDeliveryChange(row: Asset, next: Delivery) {
 }
 
 // ---- 批量删除（2026-10-10 新增，与调用日志/全局变量同一套交互）----
-/** 隐藏的 el-upload 载体（见 onAddCommand） */
-const uploadRef = useTemplateRef<{ submit?: () => void }>('uploadRef')
+/** 隐藏的文件选择器（见 onAddCommand）：原生 input，display:none 也能被脚本 click() */
+const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 const tableRef = useTemplateRef<{
   clearSelection?: () => void
   toggleRowSelection?: (row: unknown, selected?: boolean) => void
@@ -1162,16 +1164,6 @@ watch(projectId, () => {
 </script>
 
 <style scoped>
-/* 命令式上传的载体：不能 display:none（EP 的 submit() 依赖触发区可聚焦），
-   用一个不占布局但仍在渲染树里的方式藏起来。 */
-.al-upload-hidden {
-  position: absolute;
-  width: 0;
-  height: 0;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
 /* 「新增」混合按钮里下拉箭头与文字的间距（与调用日志的「清理」「导出」一致） */
 .mp-act-arrow {
   margin-left: 2px;
@@ -1203,6 +1195,7 @@ watch(projectId, () => {
 .al-quota-inline {
   display: inline-flex;
   align-items: center;
+  margin-left: auto;
   font-size: 12px;
   color: var(--mp-color-text-secondary);
   white-space: nowrap;
