@@ -393,7 +393,6 @@
                   >
                     <el-option v-for="r in RAW_TYPES" :key="r.value" :value="r.value" :label="r.label" />
                   </el-select>
-                  <span class="op-ct-chip" :class="{ warn: !ctSynced }">{{ ctChipText }}</span>
                 </div>
 
                 <p v-if="bodyFormat === 'none'" class="op-pane-note">
@@ -965,9 +964,6 @@ const urlencRows = ref<BodyFormRow[]>([])
 const formDataRows = ref<BodyFormRow[]>([])
 const bodyFormat = ref<BodyFormat>('raw')
 const bodyRawType = ref<RawType>('json')
-/** Content-Type 自动同步是否成功（false = 用户那段 Headers 不是合法 JSON） */
-const ctSynced = ref(true)
-
 const rawPlaceholder = computed(() =>
   bodyRawType.value === 'json' ? '{"key": "value"}'
     : bodyRawType.value === 'xml' ? '<root>\n  <item/>\n</root>' : '纯文本 body')
@@ -1041,19 +1037,10 @@ function syncContentType() {
   const ct = contentTypeOfFormat(
     bodyFormat.value, bodyFormat.value === 'raw' ? bodyRawType.value : null)
   const text = opForm.value.httpHeadersText || ''
-  if (!ct) { ctSynced.value = true; return }
+  if (!ct) return
   const res = setContentTypeHeader(text, ct)
-  ctSynced.value = res.ok
   if (res.ok && res.text !== text) opForm.value.httpHeadersText = res.text
 }
-
-const ctChipText = computed(() => {
-  if (bodyFormat.value === 'form_data') return 'Content-Type 由 multipart boundary 决定（执行端）'
-  if (bodyFormat.value === 'none') return '没有正文，不发 Content-Type'
-  const ct = contentTypeOfFormat(bodyFormat.value, bodyRawType.value)
-  if (!ctSynced.value) return 'Headers 不是合法 JSON，未自动写入 Content-Type'
-  return `Content-Type: ${ct} · 已同步到 Headers`
-})
 
 
 const bodyHasBody = computed(() => formatHasBody(
@@ -3318,12 +3305,6 @@ watch(() => opForm.value.op_type, (type, old) => {
   background: #22323d; border-color: #3f5a6b; color: #9cdcfe; font-weight: 600;
   box-shadow: -1px 0 0 0 #3f5a6b;
 }
-.op-ct-chip {
-  font-size: 11.5px; color: #9cdcfe; background: rgba(156, 220, 254, 0.08);
-  border: 1px solid rgba(156, 220, 254, 0.22); border-radius: 999px; padding: 1px 9px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.op-ct-chip.warn { color: #e6c07b; background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.3); }
 .op-pane-note {
   font-size: 12px; color: #9ca3af; background: rgba(255, 255, 255, 0.04);
   border: 1px solid #3e3e3e; border-radius: 6px; padding: 6px 9px; margin-top: 8px;
