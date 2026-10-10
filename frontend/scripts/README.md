@@ -12,7 +12,7 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 14 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
+`npm test` 依次跑下面 21 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
 **`canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，
@@ -65,6 +65,9 @@ node --experimental-strip-types scripts/op-capture-rules.test.mts
 node --experimental-strip-types scripts/ai-sql-panel.test.mts
 node --experimental-strip-types scripts/asset-library.test.mts
 node --experimental-strip-types scripts/error-text.test.mts
+
+# 函数库「snippet 不给按钮」（真渲染 + 真点击，~1s）
+node --experimental-strip-types scripts/function-library-snippet.test.mts
 
 # 日志「查看图片」状态机（复审 I-1；组件树挂不上，用最小模型替身）
 node --experimental-strip-types scripts/log-asset-state-machine.test.mts
@@ -212,6 +215,13 @@ URL/路径，而钩子注册写在 data: URL 里时无法再解析相对路径�
 | `BANK_WRITE_GUARD_SRC` | 被测 `bankWriteGuard.ts` 副本（绝对路径） | 三个 guard 脚本 |
 | `FE_SRC` | `@/` 别名根，默认 `<frontend>/src` | 同上（副本在仓库外时才需要） |
 | `MATCHOPS_SRC` | 被测 `matchOps.ts` 副本（绝对路径） | match-ops |
+| `FN_LIBRARY_SRC` | 被测 `FunctionLibrary.vue` 副本（绝对路径） | function-library-snippet |
+
+`function-library-snippet.test.mts` 的 **10 个变异体全部变红**（2026-10-10），
+含最承重的两条：去掉模板里的 `v-if="isSnippet(fn)"`（30 红）、
+把 `isSnippet` 的判据从 `kind === 'snippet'` 改成 `kind !== 'expr'`
+（16 红 —— 那正是会误伤 385 条无 `kind` 的 faker 条目的写法）。
+也含「只隐藏试运行、保留插入」这个**错误但字面合规**的写法（3 红）。
 
 ```bash
 # 例：把 guessTableName 变异成恒返回「未知表」，table-name 脚本必须变红
