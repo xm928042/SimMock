@@ -270,9 +270,15 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
   yes(!/class="mp-query"/.test(queryBlock) || !/查询栏/.test(queryBlock),
      '（对照）查询栏区块里也不再有「查询栏」这三个字')
   // 按钮组容器
-  yes(/class="mp-acts"/.test(queryBlock), '★按钮组在 .mp-acts 里（窄屏可整组换行）')
+  // ⚠️ 两条都断前缀而不是全等：按钮组现在是 class="mp-acts mp-acts--wide"
+  //    （3 个按钮横跨 2 列），栅格是 class="mp-grid mp-grid-fixed"（五页统一列基准）。
+  yes(/class="mp-acts[^"]*"/.test(queryBlock), '★按钮组在 .mp-acts 里（窄屏可整组换行）')
   // 栅格来自全局 .mp-grid，本页不自定义
-  yes(/class="mp-grid"/.test(queryBlock), '★筛选项栅格用全局 .mp-grid（不在本页自定义）')
+  yes(/class="mp-grid[^"]*"/.test(queryBlock), '★筛选项栅格用全局 .mp-grid（不在本页自定义）')
+  yes(/class="mp-grid mp-grid-fixed"/.test(queryBlock),
+     '★栅格带 mp-grid-fixed（五页同一套 5 列基准，输入框宽度才统一）')
+  yes(/class="mp-acts mp-acts--wide"/.test(queryBlock),
+     '★按钮组带 --wide（3 个按钮占 2 列；不放 2 列会被 flex-wrap 折行）')
   yes(!/\.mp-grid\s*[,{]/.test(stripAll(view)), '★本页没有自带 .mp-grid 定义（负向守卫）')
   const globalGrid = /\.mp-grid\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
   yes(/display:\s*grid/.test(globalGrid), '（前提）theme.css 的 .mp-grid 是 grid')

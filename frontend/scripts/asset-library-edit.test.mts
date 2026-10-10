@@ -547,8 +547,14 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   //   必须双向都断 —— 只断定义的话，模板里留着 class="al-actions" 照样绿，
   //   而那一组会整条掉样式（gap / flex 全没）。
   yes(!/al-actions/.test(naked), '★.al-actions 定义与用法都已删（按钮搬进 .mp-acts）')
-  yes(/class="mp-acts"[\s\S]*?上传文件[\s\S]*?添加外部链接/.test(tpl),
+  // ⚠️ 类名判据断前缀而不是全等：现在是 class="mp-acts mp-acts--wide"
+  //    （--wide 表示 3 个按钮横跨 2 列），写死全等会漏。
+  yes(/class="mp-acts[^"]*"[\s\S]*?上传文件[\s\S]*?添加外部链接/.test(tpl),
      '（防误伤）上传文件 / 添加外部链接都搬到了 .mp-acts 里（没被删掉）')
+  yes(/class="mp-acts mp-acts--wide"/.test(tpl),
+     '★资源库按钮组带 --wide（3 个按钮横跨 2 列，1 列装不下会折行）')
+  yes(/class="mp-grid mp-grid-fixed"/.test(tpl),
+     '★查询栏栅格用统一的 mp-grid-fixed（五页同一套列基准）')
 
   // ── 6.2 「刷新」按钮下线 ────────────────────────────────────────────────
   // 缺陷：页头三个按钮里「刷新」的动作与筛选行新增的「查询」「重置」完全重合，
@@ -601,7 +607,8 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(/<form class="mp-query-body" @submit\.prevent="applyFilters\(\)">/.test(queryTpl),
      '★查询栏是 <form @submit.prevent="applyFilters()">（任意输入框回车即查）')
   // ⚡ 对抗审计 #2 的「两页都带 label」这条**保留**，只是换成新写法的判据
-  yes(/class="mp-grid"/.test(queryTpl), '★筛选项栅格用全局 .mp-grid')
+  // ⚠️ 断前缀：现在是 class="mp-grid mp-grid-fixed"（五页统一列基准的标记类）
+  yes(/class="mp-grid[^"]*"/.test(queryTpl), '★筛选项栅格用全局 .mp-grid')
   for (const lab of ['\u8d44\u6e90\u540d', '\u7c7b\u578b', '\u8d44\u6e90 ID']) {
     yes(new RegExp(`<span class="mp-fld-l">${lab}<\/span>`).test(queryTpl),
        `★筛选项「${lab}」带 label（不只是 placeholder）`)

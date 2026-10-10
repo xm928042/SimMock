@@ -96,7 +96,7 @@
     -->
     <div class="mp-sec mp-query">
       <form class="mp-query-body" @submit.prevent="applyFilters()">
-        <div class="mp-grid">
+        <div class="mp-grid mp-grid-fixed">
           <div class="mp-fld">
             <span class="mp-fld-l">资源名</span>
             <el-input
@@ -121,6 +121,32 @@
               class="page-filter-input"
             />
           </div>
+          <!-- ⚠️ 按钮是栅格最后一项（3 个按钮占 2 列，故 mp-acts--wide）——
+               与输入框共享列基准、真正并排。 -->
+          <div class="mp-acts mp-acts--wide">
+            <el-button type="primary" :loading="loading" @click="applyFilters()">
+              <el-icon><search /></el-icon><span>查询</span>
+            </el-button>
+            <el-button @click="onResetFilters">
+              <el-icon><refresh-left /></el-icon><span>重置</span>
+            </el-button>
+            <el-dropdown v-if="canEdit" trigger="click" @command="onAddCommand">
+              <el-button type="primary" plain>
+                <el-icon><plus /></el-icon><span>新增</span>
+                <el-icon class="mp-act-arrow"><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="upload">
+                    <el-icon><upload /></el-icon>上传文件
+                  </el-dropdown-item>
+                  <el-dropdown-item command="url">
+                    <el-icon><Link /></el-icon>添加外部链接
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </div>
         </div>
         <!-- ⚠️ 顺序固定为 查询 → 重置 → 新增，与其余四页一致（资源库原来把两个
              「新增」动作排在查询/重置之前，扫过去按钮顺序不齐）。
@@ -135,22 +161,6 @@
           <el-button @click="onResetFilters">
             <el-icon><refresh-left /></el-icon><span>重置</span>
           </el-button>
-          <el-dropdown v-if="canEdit" trigger="click" @command="onAddCommand">
-            <el-button type="primary" plain>
-              <el-icon><plus /></el-icon><span>新增</span>
-              <el-icon class="mp-act-arrow"><arrow-down /></el-icon>
-            </el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="upload">
-                  <el-icon><upload /></el-icon>上传文件
-                </el-dropdown-item>
-                <el-dropdown-item command="url">
-                  <el-icon><Link /></el-icon>添加外部链接
-                </el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
         </div>
       </form>
     </div>

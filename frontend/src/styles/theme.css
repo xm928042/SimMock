@@ -117,6 +117,40 @@ body,
   font-weight: 500;
 }
 
+/* 开关/勾选旁边的文字（可见性「私有/公开」、日志保留「永久保留」…）按**普通说明
+ * 文字**处理：次级灰、400 字重，不高亮。
+ *
+ * 两条要压的默认值，都是 Element 写死的：
+ *   1. 字重 500（--el-font-weight-primary）—— 比旁边 400 的 label 粗一档；
+ *   2. **当前态上主色** —— `.el-switch__label.is-active` 与
+ *      `.el-checkbox__input.is-checked + .el-checkbox__label` 都取 primary。
+ *      第 2 条视觉冲击更大：「私有」/「永久保留」变成蓝字夹在灰底表单里，
+ *      一眼就跳出来，看着像可点的链接而不是一行说明。
+ *
+ * 放弃的是「当前选中哪一侧」的色彩反馈 —— 靠控件本身的位置和填充色表达
+ * （滑块在左/右、勾选框打勾），颜色不再重复表达一遍。
+ *
+ * ⚠️ 只改颜色，不改字号：这两处与 .el-form-item__label（14px）同行，
+ * 压到 .form-tip 的 12px 会比它们自己的 label 还小，反而更突兀。
+ *
+ * ⚠️ 这段曾被一次并行的 theme.css 改版整体覆盖掉过（.mp-grid 那一轮），
+ *    两个 .vue 都还引用着这两个类，结果样式静默失效。改 theme.css 前先
+ *    grep 一下 mp-page-head / mp-item-name 还在不在。
+ */
+.el-checkbox {
+  --el-checkbox-font-weight: 400;
+}
+.el-checkbox__label,
+.el-switch__label {
+  font-weight: 400;
+  color: var(--mp-color-text-secondary);
+}
+/* is-active / is-checked 的主色特异性更高，必须同级单独覆盖才压得住 */
+.el-switch__label.is-active,
+.el-checkbox__input.is-checked + .el-checkbox__label {
+  color: var(--mp-color-text-secondary);
+}
+
 /* el-select 的外层类名是 .el-select__wrapper（EP 2.7+），不是 .el-input__wrapper。
    漏掉它会让下拉停在 --el-border-radius-base(4px)，而同屏的输入框是 8px，
    上下两个框圆角对不上（步骤行里尤其明显）。 */
@@ -784,6 +818,76 @@ body,
 .mp-sec { border-bottom: 1px solid var(--mp-color-border-light); }
 .mp-sec:last-child { border-bottom: none; }
 
+/* ---------- 设置页卡片外壳 .set-page（系统设置 / 项目设置 共用）----------
+   2026-10-11。与列表页骨架 .mp-page 同宗（白底 + 1px 边框 + 12px 圆角），但**不共用 .mp-page**：
+   ① .mp-page 被 page-style.test.mts 钉死「恰有 5 个列表页接入」，设置页不能占名额；
+   ② .mp-page 的 max-height + 列表专用内部滚动（.mp-tbl-scroll）会把设置页超高 Tab 锁死/裁掉。
+   故另立此外壳：卡片外观 + flex 铺满，但**不锁 max-height** —— 内容多时撑高、随页面滚，
+   overflow:hidden 仅用于裁圆角（高度自适应内容，不触发裁切）。
+   ⚠️ theme.css 非 scoped、无 :deep()，选 EP 内部类一律写裸后代选择器。 */
+.set-page {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  box-shadow: var(--mp-shadow-sm);
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
+}
+/* 卡片内页头：贴分隔线（覆盖 .mp-page-head 默认的 margin-bottom:12px），自带上下左右内距 */
+.set-page .mp-page-head { margin-bottom: 0; padding: 18px 24px 16px; }
+/* 卡片内 Tab 栏：__header 左右内距 24px + 底部分隔线（即「Tab|内容」线）；内容区上下 20px 左右 24px。
+   active 下划线沿用 EP 默认主色，不另设。 */
+.set-page .el-tabs__header { padding: 0 24px; border-bottom: 1px solid var(--mp-color-border-light); margin-bottom: 0; }
+.set-page .el-tabs__content { padding: 20px 24px; }
+
+/* ---------- 设置页页头 + 配置项名/描述（系统设置 / 项目设置 共用）---------- */
+/* 2026-10-10。这两页原先各写各的：系统设置有 h2+副标题、项目设置干脆没有页头；
+ * 配置项名一个 600 一个 400，描述一个 13px 一个 12px；系统设置还多叠了一层
+ * padding（52px vs 32px）。「两页长得不一样」就是这么攒出来的 —— 所以规格搬
+ * 到这里，两边都用同一套类，以后再要改只改这一处。
+ *
+ * ⚠️ 不要与下面的 .mp-head / .mp-title 混用：那套是**列表页**卡片内的标题
+ *    （14px/600，带 15px 20px 内边距），尺寸与用途都不同。
+ */
+.mp-page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+.mp-page-head h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+  color: var(--mp-color-text-primary);
+}
+.mp-page-head p {
+  margin: 4px 0 0;
+  color: var(--mp-color-text-secondary);
+  font-size: 13px;
+}
+
+/* 配置项名 + 说明：与项目设置同规格。
+ * ⚠️ 颜色必须跟 el-form-item__label 一样是 **text-regular**，不是 text-primary。
+ *   项目设置那侧的表单 label 走 --el-text-color-regular（= --mp-color-text-regular，
+ *   rgb(51,65,85)）；这里若取 text-primary（rgb(15,23,42)），字号字重都一样、
+ *   唯独深浅差一档 —— 实测正是「两页还是不一样」的残余部分。 */
+.mp-item-name {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--mp-color-text-regular);
+}
+.mp-item-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+
 /* ---------- 页头 ---------- */
 .mp-head {
   display: flex;
@@ -844,38 +948,77 @@ body,
   flex-wrap: wrap;
   justify-content: flex-end;
 }
-/* 调用日志查询栏：主筛选区与展开区**共用同一套列基准**。
-   不这样做的话，auto-fit 会按各自项数算列数 —— 实测主区 3 项 → 3 列各 377px，
-   展开区 4 项 → 4 列各 279px，两行输入框左右都对不齐（用户反馈）。
-   固定列数后两行始终同列同宽。列数随容器宽度降档（容器查询，不是视口）。 */
-/* ⚠️ 选择器必须写 `.mp-grid.lg-grid`（特异度 0,2,0）而不是裸 `.lg-grid`：
-   文件末尾的响应式分档块里也有 `.mp-grid { grid-template-columns: … }`，
-   裸 `.lg-grid` 与它同特异度且写在它前面 → 被覆盖（实测 1200px 档两行框宽
-   277 vs 204，就是主栅格掉回了 auto-fit）。 */
-.mp-grid.au-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+/* =========================================================================
+ * 查询栏栅格：五页统一（2026-10-11）
+ *
+ * 用户要求「5 个页面查询输入框宽度统一」。实测当时五页栅格列数 4/4/5/6 各不
+ * 相同，且有三页的按钮根本不在栅格里（form 内的独立 flex 项），所以输入框
+ * 没有共同的宽度基准。
+ *
+ * 统一规则（以容器内容宽 1163 为基准）：
+ *   · 栅格固定 **5 列**，单列 = (1163 - 4×16) / 5 ≈ 220px；
+ *   · **按钮是栅格的最后一项**（不是 form 里的 flex 项）—— 只有这样才与输入框
+ *     共享列基准、真正并排；
+ *   · 按钮按实际宽度占列：2 个按钮（查询/重置，约 173px）占 1 列；
+ *     3 个按钮（+新建，约 271~297px）占 2 列（.mp-acts--wide）；
+ *   · 筛选项填满剩余列。所以：
+ *       2 按钮 → 4 个筛选项（调用日志 / 审计日志）
+ *       3 按钮 → 3 个筛选项（资源库 / 用户管理）
+ *   · 展开态按钮移到最后一行右侧，筛选项占满 5 列 → 一排 5 个。
+ *
+ * ⚠️ 选择器必须写 `.mp-grid.mp-grid-fixed`（特异度 0,2,0）：文件末尾的响应式
+ *    分档块里也有 `.mp-grid { grid-template-columns: … }`，单类选择器与它同特异度
+ *    且写在前面会被覆盖（实测踩到：1200px 档主栅格掉回 auto-fit，两行框宽不一致）。
+ * ========================================================================= */
+.mp-grid.mp-grid-fixed {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-.mp-grid.lg-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+/* 按钮在栅格内：不拉伸到整列（grid 项默认 stretch），靠右对齐。
+   ⚠️ 没有这条按钮会被拉成和一列输入框等宽，看着像个空输入框。 */
+.mp-grid.mp-grid-fixed > .mp-acts {
+  justify-self: end;
+  min-width: 0;
 }
+/* 3 个按钮（查询/重置/新建）放不进 1 列，跨 2 列并拉伸填满 */
+.mp-grid.mp-grid-fixed > .mp-acts--wide {
+  grid-column: span 2;
+  justify-self: stretch;
+}
+/* 列数随容器宽度降档（容器查询，基准是卡片自身宽度，不是视口） */
 @container mp-page (max-width: 1199px) {
-  .mp-grid.au-grid,
-  .mp-grid.lg-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mp-grid.mp-grid-fixed { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @container mp-page (max-width: 859px) {
-  .mp-grid.au-grid,
-  .mp-grid.lg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mp-grid.mp-grid-fixed { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container mp-page (max-width: 559px) {
-  .mp-grid.au-grid,
-  .mp-grid.lg-grid { grid-template-columns: 1fr; }
+  .mp-grid.mp-grid-fixed { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* 展开筛选时按钮独占一行右对齐（调用日志用，见该页模板注释） */
-.mp-acts--own-row {
-  flex-basis: 100%;
-  justify-content: flex-end;
+/* ---------- 展开/收起开关（调用日志 + 审计日志）----------
+   ☰ 三横线图标 + 「展开筛选」文字，普通按钮（不是 link 纯文字）——
+   一个可点的开关要看起来能点。 */
+.lg-filter-toggle,
+.au-filter-toggle {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--mp-color-text-regular);
 }
+.lg-filter-toggle .el-icon,
+.au-filter-toggle .el-icon {
+  font-size: 13px;
+  margin-right: 2px;
+}
+
+/* ---------- 展开区 ----------
+   ⚠️ 不画分隔线（用户：「展开后这里的虚线不要」）。展开区与主筛选区之间只留
+   间距，用空白分层而不是线条 —— 一条虚线横在中间会把查询栏切成两截。 */
+.lg-filter-more,
+.au-filter-more {
+  flex-basis: 100%;
+  margin-top: 10px;
+}
+
 /* 筛选项字段：label 定宽 + 控件吃余量。复用 .page-filter-input（已钉过
    内框几何），不另写一份输入框样式 —— 重抄的那份迟早会漂。 */
 .mp-fld {

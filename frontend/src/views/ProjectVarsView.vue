@@ -54,7 +54,7 @@
     -->
     <div class="mp-sec mp-query">
       <form class="mp-query-body" @submit.prevent="onQuery()">
-        <div class="mp-grid">
+        <div class="mp-grid mp-grid-fixed">
           <div class="mp-fld">
             <span class="mp-fld-l">变量名</span>
             <el-input
@@ -64,17 +64,18 @@
               class="page-filter-input"
             />
           </div>
-        </div>
-        <div class="mp-acts">
-          <el-button type="primary" :loading="loading" @click="onQuery()">
-            <el-icon><search /></el-icon><span>查询</span>
-          </el-button>
-          <el-button @click="onResetFilters">
-            <el-icon><refresh-left /></el-icon><span>重置</span>
-          </el-button>
-          <el-button v-if="canEdit" type="primary" plain @click="openDialog()">
-            <el-icon><plus /></el-icon><span>新建变量</span>
-          </el-button>
+          <!-- 按钮是栅格最后一项（3 个按钮占 2 列，故 mp-acts--wide） -->
+          <div class="mp-acts mp-acts--wide">
+            <el-button type="primary" :loading="loading" @click="onQuery()">
+              <el-icon><search /></el-icon><span>查询</span>
+            </el-button>
+            <el-button @click="onResetFilters">
+              <el-icon><refresh-left /></el-icon><span>重置</span>
+            </el-button>
+            <el-button v-if="canEdit" type="primary" plain @click="openDialog()">
+              <el-icon><plus /></el-icon><span>新建变量</span>
+            </el-button>
+          </div>
         </div>
       </form>
     </div>

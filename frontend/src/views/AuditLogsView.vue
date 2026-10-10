@@ -12,11 +12,18 @@
     <div class="mp-page">
       <div class="mp-sec mp-head">
         <h1 class="mp-title">审计日志</h1>
-        <div class="mp-head-r" />
+        <!-- 展开/收起筛选项：☰ 图标 + 文字，与调用日志同一套。
+             本页 5 个筛选项，主区放最常用的 4 个，「关键字」收进展开区。 -->
+        <div class="mp-head-r">
+          <el-button class="au-filter-toggle" @click="filterExpanded = !filterExpanded">
+            <el-icon><Menu /></el-icon><span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
+          </el-button>
+        </div>
       </div>
 
       <!--
-        查询栏：五个筛选项 + 查询/重置/导出/清理过期。
+        查询栏：五个筛选项分两段 —— 主区放最常用的三个（项目/资源类型/操作），
+        「时间」「关键字」收进展开区（与调用日志同一套展开收起逻辑）。
         ⚠️ Enter 统一由 <form @submit.prevent> 兜住（原来只有 keyword 那个框挂了
            @keyup.enter，日期选择器里回车不会查 —— 现在五个条件任何一个都能回车）。
         ⚠️ 原 .toolbar 的定宽 style 全部去掉，宽度交给 .mp-grid 的 auto-fit 栅格。
@@ -27,7 +34,7 @@
                第二行两个框被拉宽、和第一行 3 个框对不齐；关键字更会被 1fr
                拉满整行（用户截图指出的「变形」）。固定列数后每行框宽一致，
                最后一行不满时空在右侧，不会被拉变形。 -->
-          <div class="mp-grid au-grid">
+          <div class="mp-grid mp-grid-fixed">
             <div class="mp-fld">
               <span class="mp-fld-l">项目</span>
               <el-select
@@ -74,6 +81,23 @@
                 <el-option label="接管" value="takeover" />
               </el-select>
             </div>
+            <!-- ⚠️ 按钮是栅格**最后一项**，不是 form 里的独立 flex 项 —— 只有这样才和
+                 输入框真正并排（同一行、同一列基准）。实测放在 form 末尾时，主栅格
+                 flex:1 占满整行，按钮被挤到下一行，与输入框对不齐。
+                 展开时按钮移到展开区那一行（见 au-filter-more 内那份），两份按状态
+                 二选一，不会同时出现。 -->
+            <!-- ⚠️ 查询栏只留「查询/重置」：导出与清理过期已移到列表操作栏（与调用日志
+                 一致 —— 那两个是对一批数据的操作，不是查询条件）。这样按钮只占 1 列，
+                 主区能放满 4 个筛选项。 -->
+            <div class="mp-acts" v-if="!filterExpanded">
+              <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
+              <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
+            </div>
+          </div>
+          <!-- 展开区：只放「关键字」。默认收起，与调用日志同一套逻辑。 -->
+          <div v-show="filterExpanded" class="au-filter-more">
+            <div class="mp-grid mp-grid-fixed">
+
             <div class="mp-fld">
               <span class="mp-fld-l">时间</span>
               <el-date-picker
@@ -88,30 +112,33 @@
                 class="page-filter-input"
               />
             </div>
-            <div class="mp-fld">
-              <span class="mp-fld-l">关键字</span>
-              <el-input
-                v-model="filters.keyword"
-                placeholder="资源名 / 快照"
-                clearable
-                class="page-filter-input"
-              />
+              <div class="mp-fld">
+                <span class="mp-fld-l">关键字</span>
+                <el-input
+                  v-model="filters.keyword"
+                  placeholder="资源名 / 快照"
+                  clearable
+                  class="page-filter-input"
+                />
+              </div>
+              <!-- 展开时按钮跟着到这一行 -->
+              <div class="mp-acts" v-if="filterExpanded">
+                <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
+                <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
+              </div>
             </div>
-          </div>
-          <!-- ⚠️ 按钮独占一行右对齐：本页 5 个筛选项 + 4 个按钮，混在同一行会全挤在
-               一起（实测第一行 8 个控件）。筛选归筛选、动作归动作，分两行。 -->
-          <div class="mp-acts mp-acts--own-row">
-            <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
-            <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
-            <el-button :loading="exporting" @click="onExport"><el-icon><download /></el-icon><span>导出</span></el-button>
-            <el-button :loading="cleaning" @click="onCleanExpired"><el-icon><delete /></el-icon><span>清理过期</span></el-button>
           </div>
         </form>
       </div>
 
       <!-- 列表操作栏：计数（本页无多选，故没有批量操作） -->
+      <!-- 列表操作栏：导出 / 清理过期 从查询栏移到这里（与调用日志一致）。 -->
       <div class="mp-sec mp-bar">
-        <div class="mp-bar-l"><span class="mp-sel">共 <b>{{ total }}</b> 条</span></div>
+        <div class="mp-bar-l">
+          <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
+          <el-button :loading="exporting" @click="onExport"><el-icon><download /></el-icon><span>导出</span></el-button>
+          <el-button :loading="cleaning" @click="onCleanExpired"><el-icon><delete /></el-icon><span>清理过期</span></el-button>
+        </div>
         <div class="mp-bar-r" />
       </div>
 
@@ -216,6 +243,7 @@ import { ElMessage } from 'element-plus'
 import {
   Delete,
   Download,
+  Menu,
   RefreshLeft,
   Search,
 } from '@element-plus/icons-vue'
@@ -240,6 +268,9 @@ const rowIndex = makeRowIndex(
   () => page.value,
   () => pageSize.value,
 )
+/** 筛选项展开态：默认只显示前 4 个，「关键字」收起来（与调用日志同一套逻辑） */
+const filterExpanded = ref(false)
+
 const filters = reactive<{
   resource_type: string | undefined
   action: string | undefined

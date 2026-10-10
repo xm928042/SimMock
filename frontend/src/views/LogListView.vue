@@ -18,9 +18,10 @@
            的显隐开关，不是哪个筛选字段的动作，放在字段栅格里语义不对，
            而且占掉一个格子。 -->
       <div class="mp-head-r">
-        <el-button link type="primary" class="lg-filter-toggle" @click="filterExpanded = !filterExpanded">
-          <span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
-          <el-icon><component :is="filterExpanded ? ArrowUp : ArrowDown" /></el-icon>
+        <!-- 展开/收起筛选项。图标与样式按用户给的参照图：☰ 三横线 + 文字，
+             普通按钮（不是 link 纯文字）—— 一个可点的开关要看起来能点。 -->
+        <el-button class="lg-filter-toggle" @click="filterExpanded = !filterExpanded">
+          <el-icon><Menu /></el-icon><span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
         </el-button>
       </div>
     </div>
@@ -35,7 +36,7 @@
     -->
     <div class="mp-sec mp-query">
       <form class="mp-query-body" @submit.prevent="onSearch">
-        <div class="mp-grid lg-grid">
+        <div class="mp-grid mp-grid-fixed">
           <div class="mp-fld">
             <span class="mp-fld-l">命中状态</span>
             <el-select v-model="hitStatus" placeholder="全部" clearable class="page-filter-input">
@@ -55,6 +56,27 @@
             <span class="mp-fld-l">状态</span>
             <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="page-filter-input" placeholder="如 404" />
           </div>
+          <!-- 第 5 个筛选项：收起时隐藏（v-show），展开后主区正好满 5 个。
+               这样「带按钮时一排 4 个、展开后一排 5 个」才对得上。 -->
+          <div class="mp-fld" v-show="filterExpanded">
+            <span class="mp-fld-l">方法</span>
+            <el-select v-model="filter.method" placeholder="全部" clearable class="page-filter-input">
+              <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
+            </el-select>
+          </div>
+          <!-- ⚠️ 按钮是栅格的**最后一项**，不是 flex 行内的独立项 —— 只有这样才和
+               输入框真正并排（同一行、同一列基准）。之前 .mp-acts 单独占一行，
+               用户反馈「查询按钮和输入框应该并排啊」。
+               展开时按钮移到展开区那一行（见下方 v-if="filterExpanded" 的那份），
+               两份按状态二选一，不会同时出现。 -->
+          <div class="mp-acts" v-if="!filterExpanded">
+            <el-button type="primary" :loading="loading" @click="onSearch">
+              <el-icon><search /></el-icon><span>查询</span>
+            </el-button>
+            <el-button @click="onReset">
+              <el-icon><refresh-left /></el-icon><span>重置</span>
+            </el-button>
+          </div>
         </div>
         <!-- ⚠️ 展开筛选时按钮换到整行右对齐（filterExpanded 控制）。
              两个原因，都是实测出来的：
@@ -64,13 +86,7 @@
              ② 展开后人是在下面几行填条件，按钮孤零零留在第一行右侧，要往上看。 -->
       <!-- 展开区：只有展开时才渲染（v-show 会留下空行，这里要的是真的收起来） -->
       <div v-show="filterExpanded" class="lg-filter-more">
-        <div class="mp-grid lg-grid">
-          <div class="mp-fld">
-            <span class="mp-fld-l">方法</span>
-            <el-select v-model="filter.method" placeholder="全部" clearable class="page-filter-input">
-              <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
-            </el-select>
-          </div>
+        <div class="mp-grid mp-grid-fixed">
           <div class="mp-fld">
             <span class="mp-fld-l">接口 ID</span>
             <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="page-filter-input" placeholder="请输入" />
@@ -79,17 +95,18 @@
             <span class="mp-fld-l">模板 ID</span>
             <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="page-filter-input" placeholder="请输入" />
           </div>
+          <!-- 展开时按钮跟着到这一行 -->
+          <div class="mp-acts" v-if="filterExpanded">
+            <el-button type="primary" :loading="loading" @click="onSearch">
+              <el-icon><search /></el-icon><span>查询</span>
+            </el-button>
+            <el-button @click="onReset">
+              <el-icon><refresh-left /></el-icon><span>重置</span>
+            </el-button>
+          </div>
         </div>
       </div>
 
-        <div class="mp-acts" :class="{ 'mp-acts--own-row': filterExpanded }">
-          <el-button type="primary" :loading="loading" @click="onSearch">
-            <el-icon><search /></el-icon><span>查询</span>
-          </el-button>
-          <el-button @click="onReset">
-            <el-icon><refresh-left /></el-icon><span>重置</span>
-          </el-button>
-        </div>
       </form>
     </div>
 
@@ -128,7 +145,7 @@
         </el-button>
         <el-dropdown trigger="click" @command="onClearCommand">
           <el-button type="danger" plain>
-            <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+            <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><ArrowDown /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
@@ -140,7 +157,7 @@
         </el-dropdown>
         <el-dropdown trigger="click" @command="onExportCommand">
           <el-button plain :loading="exporting">
-            <el-icon><download /></el-icon><span>导出</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+            <el-icon><download /></el-icon><span>导出</span><el-icon class="lg-cd-arrow"><ArrowDown /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
@@ -309,10 +326,10 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
-  ArrowUp,
   Close,
   Delete,
   Download,
+  Menu,
   RefreshLeft,
   Search,
   TopRight,
@@ -664,13 +681,7 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   font-size: 12px;
 }
 
-/* 展开筛选区：与主筛选区之间一条虚线，收起时整块不占位（v-show） */
-.lg-filter-more {
-  flex-basis: 100%;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--mp-color-border);
-}
+/* 展开区：与主筛选区之间只留间距，不画分隔线（用户要求去掉虚线）。样式统一在 theme.css 的 .lg-filter-more 里。 */
 
 
 
