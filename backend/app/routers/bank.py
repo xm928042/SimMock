@@ -1124,6 +1124,52 @@ async def update_variable(
     return VariableRead.model_validate(var)
 
 
+class BankVariableBatchDeleteIn(BaseModel):
+    """批量删除变量。"""
+
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+
+
+class BankVariableBatchDeleteOut(BaseModel):
+    deleted: list[int]
+    failed: list[dict[str, int | str]]
+
+
+@router.post(
+    "/projects/{project_id}/bank-variables/batch-delete",
+    response_model=BankVariableBatchDeleteOut,
+)
+async def batch_delete_variables(
+    project: ProjectWriteDep, session: SessionDep, payload: BankVariableBatchDeleteIn
+):
+    """批量删除变量：逐条删、逐条记账，不做整批原子。
+
+    变量没有单删那样的引用判定（删除变量不影响任何模板 —— 模板引用的是
+    `${vars.project.名}` 这个**名字**，渲染时找不到就留空，不会坏掉），
+    所以这里唯一的失败原因是「不存在 / 已被别人删掉」。仍然逐条记账而不是
+    整批原子：并发下有人删掉了其中一条，整批回滚会让用户以为一条都没删。
+    """
+    deleted: list[int] = []
+    failed: list[dict[str, int | str]] = []
+
+    for var_id in payload.ids:
+        var = (
+            await session.execute(
+                select(BankVariable).where(
+                    BankVariable.id == var_id, BankVariable.project_id == project.id
+                )
+            )
+        ).scalar_one_or_none()
+        if var is None:
+            failed.append({"id": var_id, "reason": "变量不存在"})
+            continue
+        await session.delete(var)
+        await session.commit()
+        deleted.append(var_id)
+
+    return BankVariableBatchDeleteOut(deleted=deleted, failed=failed)
+
+
 @router.delete("/projects/{project_id}/bank-variables/{var_id}", status_code=204)
 async def delete_variable(project: ProjectWriteDep, session: SessionDep, var_id: int):
     var = (
