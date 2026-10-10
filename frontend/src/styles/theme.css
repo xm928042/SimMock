@@ -882,6 +882,21 @@ body,
   height: 16px;
   line-height: 16px;
   padding: 0 2px;
+  /* 字号必须跟 .mp-sel 一致（12.5px）：EP 的 .el-button 自带 13.5px，数字于是
+     比旁边的「已选 / 条」大一号 —— 盒子是对齐的（实测底边差 0.5px），但字号跳，
+     看着就是「X 没和其余文字对齐」（用户反馈）。
+     只改字号，不动 height/line-height：那两个数是为与 17px 行盒齐平算出来的。 */
+  font-size: 12.5px;
+}
+/* ⚠️ 操作栏的 link 按钮（「清空」）也要压到与文字行齐高：EP 的 link 按钮默认
+   height:32px + 自身 padding，实测渲染出 19.5px —— 比旁边 17px 的 .mp-sel 高出
+   2.5px，上下沿突出来，看着就是「清空还是有点没对齐」（用户反馈）。
+   这里给 17px（不是 .mp-sel 里那个 16px：它不在 inline-flex 容器里，没人帮它
+   兜到 17，所以直接给最终值）。 */
+.mp-bar-l > .el-button.is-link {
+  height: 17px;
+  line-height: 17px;
+  padding: 0 2px;
 }
 .mp-total { font-size: 12.5px; color: var(--mp-color-text-secondary); }
 

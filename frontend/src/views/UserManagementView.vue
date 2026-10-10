@@ -928,17 +928,13 @@ async function onEdit() {
    标题层级与其余四页不同（屏幕阅读器与大纲导航会读成下级标题）。
    ⚠️ 原 .um-batchcount-num 保留（计数那枚 link 按钮的紧凑内距还要用）。 */
 
-/* 已选计数可点：空选时禁用态，没有 hover affordance 误导。
-   ⚠️ 高度要跟其余四页的计数对齐（20px，即 .mp-sel 那一行的高度）。
-   原来只有 font-size 12.5px + padding 0 2px，EP 的 link 按钮按内容撑出 15px，
-   比调用日志/资源库那几页矮 5px —— 操作栏一行里数字和「已选 N 个」基线对不上。
-   line-height 20px 是承重的一条：只给 height 不给 line-height 的话文字会贴顶。 */
-.um-batchcount-num {
-  font-size: 12.5px;
-  padding: 0 2px;
-  height: 20px;
-  line-height: 20px;
-}
+/* ⚠️ 2026-10-10：.um-batchcount-num 的 height/line-height 覆盖**已删**。
+   原来这里写死 height:20px 想让计数「跟别页齐平」，但它是 scoped 样式，
+   特异度高于 theme.css 的 `.mp-sel .el-button.is-link`（16px）—— 结果这一页
+   的计数被撑到 20px、.mp-sel 那行跟着变 20px，而其余四页是 17px，
+   用户管理反而是五页里唯一不对齐的（用户反馈）。
+   高度现在统一由 theme.css 的那两条规则管（.mp-sel 内 16px、被 inline-flex
+   兜到 17px），本页不再自带一份。 */
 .um-batchreset-tip {
   margin: 0 0 12px;
   font-size: 13px;
