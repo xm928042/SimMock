@@ -241,6 +241,10 @@ _DIRECTIVE_EXPECTED = {
 # 范围不是拍脑袋的 —— `random_int` 实现是 `random.randint(min, max)`
 # （`app/template/functions/random_fns.py:10-14`，**闭区间** [min, max]），
 # 且实测 200 次恰好落在 1~5 五个值上、与闭区间一致。
+#
+# ⚠️ 这个 `[1-5]` 与示例源码里的 `random_int(1, 5)` **只靠这条注释绑定**，
+# 没有代码层面的关联。**改示例的 `random_int` 参数必须同步改这里**，
+# 否则这条用例会红（方向是安全的：变红而非静默变绿）。
 _SET_PATTERN = re.compile(r'^\{"count": [1-5]\}$')
 # `as='x'` 那条示例必须用**下标**取数组。这不是风格偏好：点号写法在字段名
 # 撞上 dict 方法（items / keys / values / get）时取到的是绑定方法不是值，会报
@@ -290,6 +294,10 @@ def test_every_directive_example_renders_expected_value():
     from app.template.json_ast import render_json
 
     ctx = _ctx()
+    # ⚠️ 断言放在**循环之前**：分类没注册时 list_functions("directive") 是空列表，
+    # 循环体一次都不执行，for 里的 `name in _DIRECTIVE_EXPECTED` 断言同样不执行 ——
+    # 写进循环体等于没写，用例会静默通过。理由同本文件其它 directive 用例。
+    assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):
         out = render_json(e["example"], ctx).strip()
         name = e["name"]
