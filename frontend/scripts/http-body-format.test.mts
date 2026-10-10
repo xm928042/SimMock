@@ -11,13 +11,13 @@
  * 跑法：cd frontend && node --experimental-strip-types scripts/http-body-format.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（6 组 / 62 条）============================
+ * ============================= 断言清单（6 组 / 61 条）============================
  *   1) splitUrl / queryPairsFromUrl 拆解（12）
  *   2) applyQueryRows 行 → URL（10）
  *   3) mergeQueryRows 双向合并不丢行（12）
  *   4) serializeUrlencoded 与 contentTypeOfFormat（8）
  *   5) setContentTypeHeader / readContentType（12）
- *   6) deriveBodyFormat 存量推导 + formatHasBody（8）
+ *   6) deriveBodyFormat 存量推导 + formatHasBody（7）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * ===========================================================================
@@ -121,9 +121,8 @@ console.log('\n== 4) urlencoded 序列化 / Content-Type（8 条）==')
   eq(contentTypeOfFormat('raw', 'json'), 'application/json', '4.6 raw·json')
   eq(contentTypeOfFormat('raw', null), 'application/json', '4.7 ★rawType 为 NULL（存量）按 json')
   eq(contentTypeOfFormat('urlencoded', null), 'application/x-www-form-urlencoded', '4.8 urlencoded')
-  eq(contentTypeOfFormat('binary', 'json'), null, '4.9 binary 的 CT 取 asset.mime，前端不猜')
-  eq(contentTypeOfFormat('form_data', null), null, '4.10 multipart 的 boundary 执行端生成')
-  eq(contentTypeOfFormat('none', null), null, '4.11 none 没有正文')
+  eq(contentTypeOfFormat('form_data', null), null, '4.9 multipart 的 boundary 执行端生成')
+  eq(contentTypeOfFormat('none', null), null, '4.10 none 没有正文')
 }
 
 // ---- 5) setContentTypeHeader / readContentType（12 条）----
@@ -176,18 +175,17 @@ console.log('\n== 6) 存量推导 / 有没有正文（8 条）==')
 
 console.log('\n== 附) formatHasBody（Body 页签的蓝点）（6 条）==')
 {
-  yes(!formatHasBody('none', [], '{"a":1}', 1), '附.1 none 永远算没有正文')
-  yes(formatHasBody('raw', [], '{"a":1}', null), '附.2 raw 有文本')
-  yes(!formatHasBody('raw', [], '   ', null), '附.3 raw 只有空白不算')
-  yes(formatHasBody('urlencoded', [row('a', '1')], '', null), '附.4 urlencoded 有启用行')
-  yes(!formatHasBody('urlencoded', [row('a', '1', false)], '', null), '附.5 全停用不算')
-  yes(formatHasBody('binary', [], '', 12), '附.6 binary 选了资产')
-  yes(formatHasBody('form_data', [{ key: 'f', value: '', enabled: true, type: 'file' }], '', null),
-    '附.7 form-data 的文件行算正文（哪怕 value 空）')
+  yes(!formatHasBody('none', [], '{"a":1}'), '附.1 none 永远算没有正文')
+  yes(formatHasBody('raw', [], '{"a":1}'), '附.2 raw 有文本')
+  yes(!formatHasBody('raw', [], '   '), '附.3 raw 只有空白不算')
+  yes(formatHasBody('urlencoded', [row('a', '1')], ''), '附.4 urlencoded 有启用行')
+  yes(!formatHasBody('urlencoded', [row('a', '1', false)], ''), '附.5 全停用不算')
+  yes(formatHasBody('form_data', [{ key: 'f', value: '', enabled: true, type: 'file' }], ''),
+    '附.6 form-data 的文件行算正文（哪怕 value 空）')
 }
 
 eq(BODY_FORMATS.map((f) => f.value).join(','),
-  'none,form_data,urlencoded,raw,binary', '附.8 五个格式的顺序与后端取值域一致')
+  'none,form_data,urlencoded,raw', '附.7 四个格式的顺序与后端取值域一致')
 eq(Object.keys(CONTENT_TYPE_BY_RAW).join(','), 'json,text,xml', '附.9 raw 三个子类型')
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)

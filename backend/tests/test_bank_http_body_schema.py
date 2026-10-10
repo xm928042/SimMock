@@ -22,7 +22,7 @@ from app.schemas.bank import (
     OperationUpdate,
 )
 
-FMT = ("none", "urlencoded", "raw", "form_data", "binary")
+FMT = ("none", "urlencoded", "raw", "form_data")
 
 
 # ---------------------------------------------------------------------------
@@ -111,13 +111,11 @@ def test_preview_request_carries_format_fields():
         "http_raw_type": "json",
         "http_urlencoded": [{"key": "a", "value": "b"}],
         "http_form_data": [{"key": "f", "type": "file", "asset_id": 9}],
-        "http_body_asset_id": 12,
     })
     assert body.http_body_format == "form_data"
     assert body.http_raw_type == "json"
     assert [r.key for r in body.http_urlencoded] == ["a"]
     assert body.http_form_data[0].asset_id == 9
-    assert body.http_body_asset_id == 12
 
 
 def test_preview_request_format_defaults_to_none():
@@ -127,7 +125,6 @@ def test_preview_request_format_defaults_to_none():
     assert body.http_raw_type is None
     assert body.http_urlencoded is None
     assert body.http_form_data is None
-    assert body.http_body_asset_id is None
 
 
 @pytest.mark.parametrize("fmt", FMT)
@@ -171,7 +168,6 @@ def test_update_absent_field_means_unchanged():
     data = payload.model_dump(exclude_unset=True)
     assert "http_body_format" not in data
     assert "http_form_data" not in data
-    assert "http_body_asset_id" not in data
     assert data == {"name": "新名字"}
 
 
@@ -183,11 +179,10 @@ def test_update_explicit_null_clears():
     """
     payload = OperationUpdate.model_validate({
         "http_body_format": None, "http_form_data": None,
-        "http_body_asset_id": None, "http_urlencoded": None})
+        "http_urlencoded": None})
     data = payload.model_dump(exclude_unset=True)
     assert data["http_body_format"] is None
     assert data["http_form_data"] is None
-    assert data["http_body_asset_id"] is None
     assert data["http_urlencoded"] is None
 
 

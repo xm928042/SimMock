@@ -2498,3 +2498,71 @@ def test_0047_http_body_format_columns_reversible_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+def test_0048_drops_http_body_asset_id_mysql():
+    """0048：删掉 binary 专用的 asset 列（binary 格式已整块取消）。
+
+    临时库 mockapi_0048tmp，不碰开发/生产库（AGENTS.md）。
+
+    ## 为什么必须断 downgrade
+
+    downgrade 是 ADD COLUMN。一条把列加回来却漏了「可空、无默认值」的 downgrade
+    同样能跑完，而列还在但形态不对；更要紧的是加索引——本列刻意**不建索引**
+    （0047 的 docstring 写了理由：没有按资产反查的查询，白付写入成本）。
+
+    ## 为什么断「格式取值已退回四种」
+
+    列删了但 schema 的 Literal 还留着 'binary' 的话，用户能存进一个执行端不认的
+    格式。这条断的是列与取值域一起退。
+    """
+    db = "mockapi_0048tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+
+        command.upgrade(cfg, "0048")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0048"
+            cols = {r[0] for r in conn.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = :db "
+                "AND table_name = 'mockplat_bank_operations'"), {"db": db}).all()}
+        engine.dispose()
+        assert "http_body_asset_id" not in cols, "0048 upgrade 后列还在"
+        # 0047 加的五列里，另外四个必须还在（只删 binary 那一根）
+        for name in ("http_body_format", "http_raw_type",
+                     "http_urlencoded", "http_form_data"):
+            assert name in cols, f"误删了 {name}"
+
+        # ---- downgrade：列回来，且可空、无默认值、无索引 ----
+        command.downgrade(cfg, "0047")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0047"
+            col = conn.execute(text(
+                "SELECT column_type, is_nullable, column_default "
+                "FROM information_schema.columns "
+                "WHERE table_schema = :db "
+                "AND table_name = 'mockplat_bank_operations' "
+                "AND column_name = 'http_body_asset_id'"), {"db": db}).first()
+            idx = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.statistics "
+                "WHERE table_schema = :db "
+                "AND table_name = 'mockplat_bank_operations' "
+                "AND column_name = 'http_body_asset_id'"), {"db": db}).scalar()
+        engine.dispose()
+        assert col is not None, "downgrade 后列没回来"
+        assert col[0].lower() == "int", f"列类型错：{col[0]}"
+        assert col[1] == "YES", f"可空性没断：{col}"
+        assert col[2] is None, f"不该有默认值：{col[2]!r}"
+        assert idx == 0, f"不该有索引（白付写入成本）：{idx} 个"
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))

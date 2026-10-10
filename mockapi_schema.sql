@@ -283,10 +283,6 @@ CREATE TABLE mockplat_bank_operations (
   -- form-data 有序行（0047）：[{"key","value","type","asset_id","enabled"}, ...]
   -- type=text|file；file 行的字节按行各自的 asset_id 从资产库取
   http_form_data JSON NULL,
-  -- binary 正文取自哪个资产（0047）。**不建外键**（本脚本第 4 行口径），
-  -- 删除拦截由 app/services/asset_refs.py 的 referencing_operations 负责；
-  -- 也不建索引——没有按资产反查操作的查询
-  http_body_asset_id INT NULL,
   capture_rules JSON NULL,
   timeout_ms INT NOT NULL DEFAULT 5000,
   max_rows INT NOT NULL DEFAULT 100,

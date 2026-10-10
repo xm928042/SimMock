@@ -304,8 +304,8 @@ async def referencing_operations(
 ) -> list[dict]:
     """哪些**接口请求操作**把这个资源当作请求体（0047）。
 
-    两种用法：``binary`` 的 ``http_body_asset_id``，以及 ``form-data`` 里
-    ``type='file'`` 行的 ``asset_id``。
+    只认一种用法：``form-data`` 里 ``type='file'`` 行的 ``asset_id``。
+    （``binary`` 格式在 0048 被整块去掉，原先的 ``http_body_asset_id`` 列也随之删除。）
 
     ## 为什么在 Python 里逐行扫，而不用 ``JSON_CONTAINS``
 
@@ -337,8 +337,7 @@ async def referencing_operations(
     rows = (
         await session.execute(
             select(
-                BankOperation.id, BankOperation.name,
-                BankOperation.http_body_asset_id, BankOperation.http_form_data,
+                BankOperation.id, BankOperation.name, BankOperation.http_form_data,
             ).where(
                 BankOperation.project_id == project_id
             ).order_by(BankOperation.id)
@@ -346,12 +345,8 @@ async def referencing_operations(
     ).all()
     wanted = int(asset_id)
     hits: list[dict] = []
-    for op_id, name, body_asset_id, form_data in rows:
-        # 用 SimpleNamespace 而不是把四个值再传一遍：判定逻辑只关心「这个操作
-        # 有没有用这个资产」，与它是 ORM 行还是替身无关
-        op = SimpleNamespace(
-            http_body_asset_id=body_asset_id, http_form_data=form_data)
-        if _operation_uses_asset(op, wanted):
+    for op_id, name, form_data in rows:
+        if _operation_uses_asset(SimpleNamespace(http_form_data=form_data), wanted):
             hits.append({"id": op_id, "name": name or f"操作 {op_id}"})
     return hits
 
@@ -359,15 +354,13 @@ async def referencing_operations(
 def _operation_uses_asset(op: Any, asset_id: int) -> bool:
     """这个操作有没有把 asset_id 当请求体。
 
-    只认两种写法：``http_body_asset_id``（binary）与 ``http_form_data`` 里
-    ``type='file'`` 行的 ``asset_id``。刻意**不做**模糊匹配 —— 在 JSON 文本里
-    搜 ``"asset_id": 12`` 之类的串会把 ``value`` 里恰好写着这个数字的文本行也算
-    成引用（误拦），而误拦的代价是用户删不掉自己的资源。
+    只认一种写法：``http_form_data`` 里 ``type='file'`` 行的 ``asset_id``。
+    刻意**不做**模糊匹配 —— 在 JSON 文本里搜 ``"asset_id": 12`` 之类的串会把
+    ``value`` 里恰好写着这个数字的文本行也算成引用（误拦），而误拦的代价是用户
+    删不掉自己的资源。
 
     读列用 ``getattr`` 兜底：调用方可能传 op-like 替身（测试替身没有这些属性）。
     """
-    if getattr(op, "http_body_asset_id", None) == asset_id:
-        return True
     for row in getattr(op, "http_form_data", None) or []:
         if isinstance(row, dict) and row.get("type") == "file" \
                 and row.get("asset_id") == asset_id:

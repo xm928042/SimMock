@@ -195,11 +195,10 @@ class OperationBase(BaseModel):
     http_body: str | None = None
     # 正文格式（0047）：NULL = raw（改造前的唯一形态）。执行端与前端都按这个口径
     # 解释 NULL，存量行的发送行为因此与改造前逐字节一致。
-    http_body_format: Literal["none", "urlencoded", "raw", "form_data", "binary"] | None = None
+    http_body_format: Literal["none", "urlencoded", "raw", "form_data"] | None = None
     http_raw_type: Literal["json", "text", "xml"] | None = None
     http_urlencoded: list[HttpFormRow] | None = None
     http_form_data: list[HttpFormRow] | None = None
-    http_body_asset_id: int | None = Field(None, ge=1)
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     # 2026-09-30：默认 100 → 1000（用户决定）。执行器里两处 `max_rows or 1000`
@@ -224,11 +223,10 @@ class OperationUpdate(BaseModel):
     http_headers: dict[str, str] | None = None
     http_body: str | None = None
     # 与 OperationBase 同取值域；显式传 null = 清空（回落成 raw）
-    http_body_format: Literal["none", "urlencoded", "raw", "form_data", "binary"] | None = None
+    http_body_format: Literal["none", "urlencoded", "raw", "form_data"] | None = None
     http_raw_type: Literal["json", "text", "xml"] | None = None
     http_urlencoded: list[HttpFormRow] | None = None
     http_form_data: list[HttpFormRow] | None = None
-    http_body_asset_id: int | None = Field(None, ge=1)
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int | None = Field(None, ge=100, le=30_000)
     max_rows: int | None = Field(None, ge=1, le=1000)
@@ -256,11 +254,10 @@ class OperationPreviewRequest(BaseModel):
     http_body: str | None = None
     # 与 OperationBase 同取值域（0047）。草稿试运行必须带上格式字段，否则
     # 「在编辑器里配好 form-data 再点试运行」会按 raw 发出去。
-    http_body_format: Literal["none", "urlencoded", "raw", "form_data", "binary"] | None = None
+    http_body_format: Literal["none", "urlencoded", "raw", "form_data"] | None = None
     http_raw_type: Literal["json", "text", "xml"] | None = None
     http_urlencoded: list[HttpFormRow] | None = None
     http_form_data: list[HttpFormRow] | None = None
-    http_body_asset_id: int | None = Field(None, ge=1)
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     # 与 OperationBase 同默认值（1000）—— 草稿试运行与已存操作看到同一个数
@@ -303,6 +300,25 @@ class OperationRead(OperationBase):
         if not v:
             return v
         return {k: "***" for k in v}
+
+    @field_validator("http_urlencoded", "http_form_data", mode="after")
+    @classmethod
+    def _mask_secret_form_values(cls, v: list[HttpFormRow] | None) -> list[HttpFormRow] | None:
+        """（0047）表单文本值同样掩码，与 http_headers 同一条理由。
+
+        ``x-www-form-urlencoded`` 与 ``form-data`` 的文本行就是明文口令/token 的
+        常见落点（登录表单的 password 字段），公开项目里任何登录用户都能读列表。
+        只掩 ``type != 'file'`` 的行：文件行没有文本秘密，掩了反而让人以为配错了。
+        资产 id 保留 —— 它是本项目的资源 id，不是秘密，且删资源守卫要靠用户看得见。
+
+        编辑侧走 ``OperationEditRead``（不掩码），那里挂着写权限。
+        """
+        if not v:
+            return v
+        return [
+            r if r.type == "file" else r.model_copy(update={"value": "***"})
+            for r in v
+        ]
 
 
 class OperationEditRead(OperationBase):

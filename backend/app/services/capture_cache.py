@@ -294,8 +294,11 @@ def operation_fingerprint(
             "sql_text": sql_text or "",
             "http_url": http_url or "",
             "capture_rules": capture_rules if capture_rules is not None else [],
-            # 下面八个只在 http_request 下有值；db_query 全是 None，序列化成
-            # 固定形状，不影响 db 分支的指纹（也因此改前改后 db 的指纹不变）。
+            # 下面八个只在 http_request 下有值；db_query 全是 None/空。
+            # ⚠️ 但**指纹值对每一行都变**（payload 多了 8 个键，sha 必然不同）——
+            # 包括 db_query。所以升级后所有存量快照都会显示一次「配置已改」，
+            # 那是诚实的：它们确实不是在当前请求形状下跑出来的。变的是绝对值，
+            # 不是相对关系（两条一模一样的 db_query 仍然同指纹）。
             "http_method": http_method or "",
             "http_headers": http_headers if http_headers is not None else {},
             "http_body": http_body or "",

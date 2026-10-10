@@ -887,7 +887,11 @@ async def preview_operation(
         if not body.http_url or not body.http_url.strip():
             raise AppError(ErrorCode.BAD_REQUEST, "请先填写 URL")
 
-    result = await execute_operation(op_fields, datasource, body.request_ctx or None)
+    # session 必须传：binary / form-data 的文件字段要读资产字节（0047）。
+    # 漏传的后果不是「按 raw 发」，而是 build_http_body_plan 里 AttributeError
+    # 逃成 500 —— 编辑器里点「试运行」永远跑不了这两种格式，且报的是句废话。
+    result = await execute_operation(
+        op_fields, datasource, body.request_ctx or None, session=session)
     capture = capture_values(result, rules)
     # 草稿「试一试」→ **总是**更新快照（force=True，与 run_operation 同款理由：
     # 用户此刻明确在编辑器里发起，节流只会让界面上"刚跑完却说没记录"）。

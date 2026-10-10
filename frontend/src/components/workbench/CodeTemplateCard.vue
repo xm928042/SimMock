@@ -1,6 +1,11 @@
 <!-- frontend/src/components/workbench/CodeTemplateCard.vue -->
 <template>
   <section class="code-card">
+    <!-- 顶部附加区（可选）：给「与编辑器同属一个框」的内容用，例如接口请求的 URL
+         行。只有传了 slot 才渲染，其它使用方（SQL 卡 / 响应模板卡）不受影响。 -->
+    <div v-if="$slots.top" class="code-card__top">
+      <slot name="top" />
+    </div>
     <header class="code-card__header">
       <slot name="format" />
       <span class="code-card__actions"><slot name="actions" /></span>
@@ -24,6 +29,8 @@ const emit = defineEmits<{ (e: 'toggle-preview'): void }>()
    与图标组塞不进同一行时，原先的 nowrap 会把图标组压成 36px 并溢出 33px，
    6 个按钮（引用资源/格式化/复制/放大/换行/试一试）**全部**被裁掉看不见。
    允许换行后图标组整体落到第二行，正是期望的位置；宽屏放得下时行为不变。 */
+/* 顶部附加区与页签条之间的分隔：同一张卡里上下两段，靠这条线分界 */
+.code-card__top { padding-bottom: 10px; margin-bottom: 8px; border-bottom: 1px solid #3e3e3e; }
 .code-card__header { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #3e3e3e; padding-bottom: 10px; margin-bottom: 6px; flex-wrap: wrap; }
 /* 自身也要能换行：图标组落到第二行后若仍比头部宽，得在组内折行而不是再次溢出。 */
 .code-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }

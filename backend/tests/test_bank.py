@@ -2526,11 +2526,11 @@ async def _run_op(p, op_id, monkeypatch):
     ("raw", {"http_body": '{"a":1}', "http_raw_type": "json"},
      {"content": '{"a":1}', "Content-Type": "application/json"}),
     ("urlencoded", {"http_urlencoded": [{"key": "a", "value": "1"}]},
-     {"data": [("a", "1")]}),
+     {"data": {"a": ["1"]}}),
     ("none", {"http_body": '{"a":1}'}, {}),
 ])
 async def test_run_sends_each_format(session, monkeypatch, fmt, extra, expect):
-    """四种「不需要资产」的格式，run 之后 httpx 收到的入参。
+    """三种「不需要资产」的格式，run 之后 httpx 收到的入参。
 
     data 是 list of tuple：同名字段不能丢（dict 会静默只剩最后一个）。
     """
@@ -2574,7 +2574,7 @@ async def test_run_form_data_strips_leftover_content_type(session, monkeypatch):
         http_form_data=[{"key": "a", "value": "b"}])
     call = await _run_op(p, op_id, monkeypatch)
     assert not any(k.lower() == "content-type" for k in call["headers"]), call["headers"]
-    assert call["data"] == [("a", "b")]
+    assert call["data"] == {"a": ["b"]}
 
 
 async def test_run_get_with_form_data_sends_no_body(session, monkeypatch):
@@ -2587,36 +2587,6 @@ async def test_run_get_with_form_data_sends_no_body(session, monkeypatch):
     assert not any(k in call for k in ("content", "data", "files")), call
 
 
-async def test_run_binary_uploads_asset_bytes(session, monkeypatch):
-    """binary：字节取自资产库，Content-Type 用嗅探出的 mime。"""
-    from app.models.asset import Asset
-
-    u, p = await _seed(session, "bankbin")
-    a = Asset(project_id=p.id, kind="upload", name="n.png", mime="image/png",
-              filename="n.png", size_bytes=2, content_b64="aGk=")
-    session.add(a)
-    await session.commit()
-    await session.refresh(a)
-    op_id = await _mk_http_op(session, p, http_body_format="binary",
-                              http_body_asset_id=a.id)
-    call = await _run_op(p, op_id, monkeypatch)
-    assert call["content"] == b"hi"
-    assert call["headers"]["Content-Type"] == "image/png"
-
-
-async def test_run_binary_without_asset_is_400_and_sends_nothing(session, monkeypatch):
-    """没选文件就发 = 发空 body，必须 400 且不发出请求。"""
-    import app.services.step_runner as _sr
-
-    u, p = await _seed(session, "bankbin2")
-    op_id = await _mk_http_op(session, p, http_body_format="binary")
-    rec = _Recorder()
-    monkeypatch.setattr(_sr.httpx, "Client", lambda *a, **kw: rec)
-    async with _client() as c:
-        r = await c.post(f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run",
-                         headers=_bearer("alice"))
-    assert r.status_code == 400, r.text
-    assert rec.calls == [], "400 之前就把请求发出去了"
 
 
 # ---------------------------------------------------------------------------
@@ -2715,3 +2685,41 @@ async def test_edit_endpoint_cross_project_is_404(session):
             headers=_bearer("alice"))
     assert r.status_code == 404, r.text
     assert "s3cret" not in r.text
+
+
+# ---------------------------------------------------------------------------
+# 0047 补漏（对抗审计召回）：preview 路由要传 session / 列表侧要掩码表单值
+#
+# S1：草稿试运行走的是 preview 端点，而它原先调 execute_operation 时**没带**
+#     session —— form-data 的文件字段取不到资产字节，AttributeError
+#     逃成 500「服务器内部错误」。编辑器里点「试运行」永远跑不了这两种格式，
+#     而报的是句废话。/run 那条路当初改了，这条漏了。
+# S2：OperationRead 只掩码 http_headers；urlencoded / form-data 的文本行同样是
+#     口令/token 的常见落点，公开项目里任何登录用户读列表就能看到。
+# ---------------------------------------------------------------------------
+
+
+async def test_list_masks_form_values_but_edit_returns_them(session):
+    """列表掩码表单文本值；编辑接口出原文（与 Header 同一套口径）。"""
+    u, p = await _seed(session, "bankfm")
+    op_id = await _mk_http_op(
+        session, p,
+        http_urlencoded=[{"key": "user", "value": "alice"},
+                         {"key": "pwd", "value": "s3cret"}],
+        http_form_data=[{"key": "f", "type": "file", "asset_id": None},
+                        {"key": "pwd", "value": "s3cret"}],
+    )
+    async with _client() as c:
+        listed = (await c.get(f"/api/v1/projects/{p.id}/bank-operations",
+                              headers=_bearer("alice"))).json()
+        one = await c.get(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=_bearer("alice"))
+    item = next(i for i in listed if i["id"] == op_id)
+    assert [r["value"] for r in item["http_urlencoded"]] == ["***", "***"], \
+        f"列表必须掩码表单文本值：{item['http_urlencoded']}"
+    # 文件行没有文本秘密，不该被掩码（掩了会让人以为配错了）
+    assert item["http_form_data"][0]["type"] == "file"
+    assert item["http_form_data"][1]["value"] == "***"
+    assert one.json()["http_urlencoded"][1]["value"] == "s3cret", \
+        "编辑接口必须出原文"

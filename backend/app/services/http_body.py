@@ -21,7 +21,7 @@ boundary）。此时用户头里若残留一个 ``Content-Type: application/json
 这样：用户不手写头，服务端就收不到 CT）。
 
 所以本模块连 headers 一起收、一起还：multipart 与 urlencoded **删掉**用户 CT，
-raw 与 binary 在缺失时**补上**。前端也会写 CT（为了界面一致、为了给人看），但
+raw 在缺失时**补上**。前端也会写 CT（为了界面一致、为了给人看），但
 真正的权威在这里 —— API 可以被直接调用，前端不是唯一写入口。
 """
 
@@ -40,7 +40,6 @@ from app.services.asset_store import load_asset_payload
 RAW = "raw"
 URLENCODED = "urlencoded"
 FORM_DATA = "form_data"
-BINARY = "binary"
 NONE = "none"
 
 _CT_BY_RAW_TYPE = {
@@ -54,13 +53,16 @@ _CT_BY_RAW_TYPE = {
 class HttpBodyPlan:
     """要发出去的东西。三个入参对应 httpx 的三种发法，同时只会有一种。"""
 
-    # content：整串/整块发（raw 的文本、binary 的字节）
+    # content：整串/整块发（raw 的文本）
     content: str | bytes | None = None
     # content 形态下「缺失时才补」的 Content-Type
     content_type: str | None = None
-    # data：表单字段（urlencoded / multipart 的文本部分）。用 list of tuple 而不是
-    # dict：表单字段名可以重复，dict 会静默吞掉后者 —— 又是「同名只发一个」那类丢失
-    data: list[tuple[str, str]] | None = None
+    # data：表单字段（urlencoded / multipart 的文本部分）。**必须是 Mapping** ——
+    # httpx 的 encode_request 第一句就是 `if data is not None and not isinstance(
+    # data, Mapping): return encode_content(data)`，传 list of tuple 会被当成 raw
+    # content：urlencoded 直接 TypeError 变 400，form-data 则静默丢掉 files 发个空 body。
+    # 同键多值靠 dict[str, list[str]] 保住（httpx 会把 list 值展开成重复键）。
+    data: dict[str, list[str]] | None = None
     # files：multipart 的文件部分。同样用 list of tuple，理由同上
     files: list[tuple[str, tuple[str, bytes, str]]] | None = None
 
@@ -93,9 +95,11 @@ def apply_body_kwargs(
     if m in ("GET", "HEAD"):
         return {}, out
     if plan.files is not None:
-        # boundary 由 httpx 生成，用户的 CT 必须让位
+        # boundary 由 httpx 生成，用户的 CT 必须让位。
+        # data 给 {} 而不是省掉：只有文件行时省掉 data 也能正确发出 multipart，
+        # 但给个空 dict 更直白，且两种形态走同一条分支、少一个特例。
         _drop_content_type(out)
-        return {"data": plan.data or [], "files": plan.files}, out
+        return {"data": plan.data or {}, "files": plan.files}, out
     if plan.data is not None:
         # urlencoded：httpx 会写 application/x-www-form-urlencoded
         _drop_content_type(out)
@@ -104,6 +108,20 @@ def apply_body_kwargs(
         _ensure_content_type(out, plan.content_type)
         return {"content": plan.content}, out
     return {}, out
+
+
+def form_dict(rows: list[HttpFormRow]) -> dict[str, list[str]]:
+    """行 → httpx 的 form data。同键多值合成 list（httpx 会展开成重复键）。
+
+    空 key 的行跳过：``?=value`` / ``=value`` 没有意义，前端预览与 Params 的
+    URL 重建也都跳过它。两边口径不一致会出现「预览说发 a=1、线上发 =value&a=1」。
+    """
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        if not r.enabled or r.key == "":
+            continue
+        out.setdefault(r.key, []).append(r.value)
+    return out
 
 
 def _rows(raw: Any) -> list[HttpFormRow]:
@@ -162,11 +180,10 @@ async def build_http_body_plan(
             content_type=_CT_BY_RAW_TYPE.get(raw_type, "application/json"))
 
     if fmt == URLENCODED:
-        rows = _rows(getattr(op, "http_urlencoded", None))
-        return HttpBodyPlan(data=[(r.key, r.value) for r in rows if r.enabled])
+        return HttpBodyPlan(data=form_dict(_rows(getattr(op, "http_urlencoded", None))))
 
     if fmt == FORM_DATA:
-        data: list[tuple[str, str]] = []
+        text_rows: list[HttpFormRow] = []
         files: list[tuple[str, tuple[str, bytes, str]]] = []
         for r in _rows(getattr(op, "http_form_data", None)):
             if not r.enabled:
@@ -176,16 +193,11 @@ async def build_http_body_plan(
                     session, project_id, r.asset_id)
                 files.append((r.key, (filename, raw, mime)))
             else:
-                data.append((r.key, r.value))
-        if not data and not files:
+                text_rows.append(r)
+        if not text_rows and not files:
             # 全是停用行/空配置：发一个空 multipart 只会让服务端多解析一次空报文
             return HttpBodyPlan()
-        return HttpBodyPlan(data=data, files=files)
-
-    if fmt == BINARY:
-        raw, mime, _filename = await load_asset_payload(
-            session, project_id, getattr(op, "http_body_asset_id", None))
-        return HttpBodyPlan(content=raw, content_type=mime)
+        return HttpBodyPlan(data=form_dict(text_rows), files=files)
 
     # 不认识的格式必须炸，不能静默按 raw 发 —— 用户配了 form-data 却发出 raw，
     # 是那种「界面看着对、发出去不对」的静默错。schema 层已封闭取值，这里防的是

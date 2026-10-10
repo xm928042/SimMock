@@ -86,15 +86,21 @@ async def _op(session, p, name: str, **kw) -> BankOperation:
 # 1) 判定函数本身：只认真的引用
 # ---------------------------------------------------------------------------
 
-async def test_binary_reference_is_detected(session):
-    _, p = await _seed(session, "opref1")
-    a = await _asset(session, p, 9001)
-    op = await _op(session, p, "上传头像", http_body_format="binary",
-                   http_body_asset_id=a.id)
-    hits = await referencing_operations(session, p.id, a.id)
-    assert [h["name"] for h in hits] == ["上传头像"]
-    assert hits[0]["id"] == op.id
+async def test_binary_column_is_gone(session):
+    """0048 把 binary 整块去掉了——列不该还在模型里。
 
+    「不认识的格式必须 400 而不是静默按 raw 发」那条在
+    ``test_step_runner_http.py::test_unknown_format_fails_instead_of_falling_back_to_raw``
+    里钉（手改库写成 binary 时会走到），这里只钉列本身。
+    """
+    from app.models.bank_operation import BankOperation
+
+    cols = {c.name for c in BankOperation.__table__.columns}
+    assert "http_body_asset_id" not in cols, "列已删，模型里不该还有"
+    _, p = await _seed(session, "opref1")
+    # 用得少的字段也要能正常建行（删列不能把 db_query 也带坏）
+    op = await _op(session, p, "普通操作", http_body_format="raw")
+    assert op.id is not None
 
 async def test_form_data_file_row_is_detected(session):
     """嵌套在行里的 asset_id 也要认 —— 这是 JSON_CONTAINS 判不了的那一半。"""
@@ -148,8 +154,8 @@ async def test_other_project_operation_is_out_of_scope(session):
     await session.commit()
     await session.refresh(other)
     a = await _asset(session, p, 9005)
-    await _op(session, other, "别项目的操作", http_body_format="binary",
-              http_body_asset_id=a.id)
+    await _op(session, other, "别项目的操作", http_body_format="form_data",
+              http_form_data=[{"key": "avatar", "type": "file", "asset_id": a.id}])
     assert await referencing_operations(session, p.id, a.id) == []
 
 
@@ -176,8 +182,8 @@ async def test_dirty_form_data_does_not_explode(session):
 async def test_delete_asset_blocked_by_operation_reference(session):
     _, p = await _seed(session, "opref7")
     a = await _asset(session, p, 9007)
-    await _op(session, p, "别删我", http_body_format="binary",
-              http_body_asset_id=a.id)
+    await _op(session, p, "别删我", http_body_format="form_data",
+              http_form_data=[{"key": "avatar", "type": "file", "asset_id": a.id}])
     async with _client() as c:
         r = await c.delete(_ASSETS.format(pid=p.id) + f"/{a.id}",
                            headers=_bearer())
@@ -202,8 +208,8 @@ async def test_batch_delete_reports_operation_reference(session):
     """
     _, p = await _seed(session, "opref8")
     used = await _asset(session, p, 9008)
-    await _op(session, p, "占着 9008", http_body_format="binary",
-              http_body_asset_id=used.id)
+    await _op(session, p, "占着 9008", http_body_format="form_data",
+              http_form_data=[{"key": "avatar", "type": "file", "asset_id": used.id}])
     async with _client() as c:
         r = await c.post(_ASSETS.format(pid=p.id) + "/batch-delete",
                          headers=_bearer(), json={"ids": [used.id]})
@@ -219,8 +225,8 @@ async def test_convert_to_url_blocked_by_operation_reference(session):
     """转外链会清空 content_b64 —— 请求体会跟着变空，必须拦。"""
     _, p = await _seed(session, "opref9")
     a = await _asset(session, p, 9010)
-    await _op(session, p, "还在用", http_body_format="binary",
-              http_body_asset_id=a.id)
+    await _op(session, p, "还在用", http_body_format="form_data",
+              http_form_data=[{"key": "avatar", "type": "file", "asset_id": a.id}])
     async with _client() as c:
         r = await c.post(
             _ASSETS.format(pid=p.id) + f"/{a.id}/convert-to-url",
@@ -243,8 +249,8 @@ async def test_unreferenced_asset_still_deletable(session):
     used = await _asset(session, p, 9011)
     free = await _asset(session, p, 9012)
     free2 = await _asset(session, p, 9013)
-    await _op(session, p, "用别的资源", http_body_format="binary",
-              http_body_asset_id=used.id)
+    await _op(session, p, "用别的资源", http_body_format="form_data",
+              http_form_data=[{"key": "avatar", "type": "file", "asset_id": used.id}])
     # 单删：没被引用的照常删
     async with _client() as c:
         r = await c.delete(_ASSETS.format(pid=p.id) + f"/{free.id}",

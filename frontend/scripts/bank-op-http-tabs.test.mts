@@ -17,7 +17,7 @@
  * 跑法：cd frontend && node --experimental-strip-types scripts/bank-op-http-tabs.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（5 组 / 26 条）============================
+ * ============================= 断言清单（6 组 / 30 条）============================
  *   1) 三张卡没了，一张卡 + 页签条（5）
  *   2) 页签条的 ARIA 与键盘路径（5）
  *   3) 面板用 v-show 而非 hidden 属性（3）
@@ -52,7 +52,10 @@ console.log('== 1) 三张卡没了，一张卡 + 页签条（5 条）==')
     '1.1 http 分支恰有一个 code-template-card（原来是三张）')
   yes(!/label="Headers"/.test(httpBranch), '1.2 不再有独立的 Headers 表单项')
   yes(!/label="Body"/.test(httpBranch), '1.3 不再有独立的 Body 表单项')
-  yes(/label="URL" required/.test(httpBranch), '1.4 URL 仍是必填项（没被藏进页签）')
+  yes(/label="请求" required/.test(httpBranch),
+    '1.4 必填标记还在（label 用「请求」：这一行里有方法/URL/试运行三样）')
+  yes(/op-method/.test(httpBranch) && /op-req-row/.test(httpBranch),
+    '1.4b 方法与 URL 在同一行里（Postman 的 URL 行形态）')
   yes(/op-url-input/.test(httpBranch), '1.5 URL 用单行输入（新类 op-url-input）')
 }
 
@@ -101,22 +104,42 @@ console.log('== 4) 两条钉子（6 条）==')
   yes(!/class="op-code-input"[^>]*v-model="opForm.http_url"/.test(httpBranch),
     '4.4 URL 输入框没有复用 op-code-input')
   // 新类一律 .op- 前缀（ai-panel-shell 要求 .db-* 必须有 CSS）
-  const newClasses = ['op-url-field', 'op-url-input', 'op-tabs', 'op-tab', 'op-fmt-row',
-    'op-ct-chip', 'op-pane-note', 'op-asset-box', 'op-asset-chip']
+  const newClasses = ['op-req-row', 'op-method', 'op-run', 'op-url-field', 'op-url-input',
+    'op-tabs', 'op-tab', 'op-fmt-row', 'op-ct-chip', 'op-pane-note']
   yes(newClasses.every((c) => DIALOG.includes(`.${c}`)),
-    '4.5 九个新类在 BankOpDialog 里都有 CSS 定义')
+    '4.5 十个新类在 BankOpDialog 里都有 CSS 定义')
   const dbClasses = [...httpBranch.matchAll(/\.(db-[a-z-]+)\s*\{/g)].map((m) => m[1])
   yes(dbClasses.length === 0,
     `4.6 http 分支没有新增 .db-* 类（那套类受 ai-panel-shell 白名单管），实际 ${dbClasses.join(',') || '无'}`)
 }
 
-console.log('== 5) 五格式与资产选择接进去了（3 条）==')
+console.log('== 5) 打开已存操作必须把格式搬进 UI 态（4 条）==')
+{
+  // ★对抗审计召回的 BLOCKER：syncFormatStateFromForm 曾只有定义、从未被调用
+  //  （补丁脚本中途 assert 失败没落盘）。症状：打开一条 form-data 操作显示
+  //  raw·JSON 的空编辑器，一保存就把五列写回成 raw/[]/[]/null —— 配置被静默清空。
+  //  Params 那一半侥幸不丢（URL watcher 会补），格式五列没人补。
+  const defs = (dlg.match(/syncFormatStateFromForm/g) ?? []).length
+  yes(defs >= 3, `5.0 syncFormatStateFromForm 出现 ${defs} 次（1 定义 + 打开 + 重置，少于 3 就是没接上）`)
+  const openWatch = dlg.slice(dlg.indexOf('watch(() => props.modelValue'))
+  const openBlk = openWatch.slice(0, openWatch.indexOf('resetAiPanelState()'))
+  yes(/syncFormatStateFromForm\(\)/.test(openBlk),
+    '5.1 打开弹窗时调用它（否则已有操作的格式配置被静默清空）')
+  const resetFn = dlg.slice(dlg.indexOf('function onResetForm'))
+  const resetBlk = resetFn.slice(0, resetFn.indexOf('clearRun()'))
+  yes(/syncFormatStateFromForm\(\)/.test(resetBlk),
+    '5.2 重置表单时也调用它（否则点一下重置就把格式打回初值）')
+  yes(/fillForm\(row\)/.test(openBlk) && /editRow/.test(dlg),
+    '5.3 仍走 editRow 那条未脱敏路径（与 Header 回读修复不冲突）')
+}
+
+console.log('== 6) 五格式与资产选择接进去了（5 条）==')
 {
   yes(/BODY_FORMATS/.test(dlg) && /RAW_TYPES/.test(dlg), '5.1 五个格式 + raw 三子类型来自 utils')
   yes(/body-kv-rows/.test(httpBranch), '5.2 键值行用 BodyKvRows 组件（三处复用）')
-  yes(/asset-picker/.test(httpBranch), '5.3 binary 走 AssetPicker（复用真组件）')
-  yes(/binaryAsset/.test(dlg) && /onPickBinaryAsset/.test(dlg), '5.4 binary 选中态与 pick 处理都在')
-  yes(/外部链接/.test(dlg), '5.5 URL 型资产被拒（不存字节，选了对请求体没贡献）')
+  yes(!/asset-picker/.test(httpBranch), '5.3 binary 已移除，不再引 AssetPicker')
+  yes(!/binaryAsset/.test(dlg), '5.4 binary 的选中态已移除')
+  yes(/URL 型不存字节/.test(dlg), '5.5 form-data 文件字段仍拒 URL 型资源')
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)

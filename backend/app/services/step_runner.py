@@ -2264,6 +2264,16 @@ async def run_http_request(
     """
     raw = (op.timeout_ms or 5000) if timeout_ms is None else resolve_step_timeout_ms(timeout_ms)
     timeout_s = max(0.1, min(raw, STEP_TIMEOUT_MAX_MS) / 1000)
+    # SSRF 闸先过一遍，再备 body。备 body 可能读资产字节（最大 11MB），
+    # 而一个指向私网的 URL 根本不会发出请求 —— 顺序倒过来的代价是「先读 11MB
+    # 再报 URL 不合法」。同步体里还有同一道闸（纵深防御），这里只是提前拒。
+    from app.template.functions.http_fns import _safe_url
+
+    if not _safe_url(op.http_url or ""):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            "http_url 不合法或指向私网地址（复用 mock 引擎 SSRF 防护）",
+        )
     # 计划在**异步侧**备：取资产字节要 await，而 _http_request_sync 是同步的
     plan = await build_http_body_plan(op, session)
     return await asyncio.to_thread(_http_request_sync, op, timeout_s, plan)

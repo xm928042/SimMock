@@ -12,7 +12,7 @@
  */
 
 /** 正文格式。与后端 schemas/bank.py 的取值域逐字一致。 */
-export type BodyFormat = 'none' | 'urlencoded' | 'raw' | 'form_data' | 'binary'
+export type BodyFormat = 'none' | 'urlencoded' | 'raw' | 'form_data'
 
 /** raw 的子类型。NULL（存量行）按 json 呈现。 */
 export type RawType = 'json' | 'text' | 'xml'
@@ -75,7 +75,6 @@ export const BODY_FORMATS: { value: BodyFormat; label: string }[] = [
   { value: 'form_data', label: 'form-data' },
   { value: 'urlencoded', label: 'x-www-form-urlencoded' },
   { value: 'raw', label: 'raw' },
-  { value: 'binary', label: 'binary' },
 ]
 
 export const RAW_TYPES: { value: RawType; label: string }[] = [
@@ -101,8 +100,6 @@ export function contentTypeOfFormat(
       return CONTENT_TYPE_BY_RAW[rawType ?? 'json']
     case 'urlencoded':
       return 'application/x-www-form-urlencoded'
-    case 'binary':
-      return null // 取 asset.mime，前端不知道
     case 'form_data':
       return null // multipart + boundary，执行端生成
     default:
@@ -297,7 +294,6 @@ export function formatHasBody(
   format: BodyFormat,
   rows: BodyFormRow[],
   rawText: string,
-  assetId: number | null | undefined,
 ): boolean {
   switch (format) {
     case 'none':
@@ -307,7 +303,5 @@ export function formatHasBody(
     case 'urlencoded':
     case 'form_data':
       return rows.some((r) => r.enabled && (r.key !== '' || r.type === 'file'))
-    case 'binary':
-      return assetId != null
   }
 }
