@@ -149,9 +149,109 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# 控制指令
+# ---------------------------------------------------------------------------
+#
+# 这些**不是函数**，是 JSON 结构级的指令：`$if` 单独插到编辑器光标处插进去
+# 就是语法错，`/template/try` 也只接受裸表达式、跑不了它们。所以统一标
+# `kind="snippet"`，前端据此隐藏「试运行」「插入」按钮，只作参考与复制。
+#
+# 每条示例都是**可直接粘贴的完整 JSON 片段**，且每条都过了两道守卫：
+# `json.loads` 验语法、`render_json` 验指令名与结构真的对（后者能挡住
+# 「JSON 合法但指令拼错」——光验语法等于没验）。
+
+_LOOP_VARS = (
+    "循环体可用变量：`index`（0 起）、`index1`（1 起）、`total`、"
+    "`first`、`last`"
+)
+
+_DIRECTIVE_ENTRIES: list[FunctionMeta] = [
+    {
+        "name": "$set", "category": "directive", "kind": "snippet",
+        "signature": '"$set": {"变量名": "表达式"}',
+        "description": (
+            "声明局部变量，必须是对象的**第一个 key**；后续用 `${变量名}` 引用。"
+        ),
+        "example": '{"$set": {"n": "${random_int(1, 5)}"}, "count": "${n}"}',
+        "returns": "object",
+    },
+    {
+        "name": "$if", "category": "directive", "kind": "snippet",
+        "signature": '"$if": "条件表达式"',
+        "description": (
+            "条件分支，值是**表达式本身**、不要再包 `${...}`。true 走 "
+            "`$then`，false 走 `$else`；两者都没写时整个对象被移除。"
+            "`$then` / `$else` **不能单独使用** —— `{\"$else\": {...}}` "
+            "会被静默丢成 `{}`，不报错。"
+        ),
+        "example": '{"$if": "request.headers[\'X-Vip\'] == \'true\'", "$then": {"tier": "vip"}, "$else": {"tier": "normal"}}',
+        "returns": "object",
+    },
+    {
+        "name": "$switch", "category": "directive", "kind": "snippet",
+        "signature": '"$switch": [{"$if": ..., "$then": ...}, ..., {"$else": ...}]',
+        "description": (
+            "多分支，从上到下取第一个命中的。值**必须是数组**；对象写法会被"
+            "校验器拒（`switch_must_be_list`）。全不命中且无 `$else` 时整个"
+            "对象被移除。"
+        ),
+        "example": '{"$switch": [{"$if": "default(request.query.plan, \'\') == \'pro\'", "$then": {"limit": 100}}, {"$else": {"limit": 0}}]}',
+        "returns": "object",
+    },
+    {
+        "name": "$raw", "category": "directive", "kind": "snippet",
+        "signature": '"$raw": <任意 JSON>',
+        "description": "原样输出、绕过模板渲染。优先级最高，写在对象任意位置都生效。",
+        "example": '{"literal": {"$raw": "${not_rendered}"}}',
+        "returns": "any",
+    },
+    {
+        "name": "${repeat(n)}", "category": "directive", "kind": "snippet",
+        "signature": '"${repeat(次数表达式)}"',
+        "description": (
+            "数组首元素是字符串 `\"${repeat(n)}\"` 标记，后面的元素是循环体"
+            f"模板，按次数展开。上限 10000。{_LOOP_VARS}。"
+        ),
+        "example": '{"items": ["${repeat(3)}", {"i": "${index}"}]}',
+        "returns": "list",
+    },
+    {
+        "name": "${repeat(arr, as='x')}", "category": "directive", "kind": "snippet",
+        "signature": "\"${repeat(数组表达式, as='变量名')}\"",
+        "description": (
+            f"遍历数组展开循环体，`as` 指定当前元素的变量名。{_LOOP_VARS}。"
+            "数组字段名与 dict 方法同名（`items` / `keys` / `values` / "
+            "`get`）时**必须用下标** `request.json['rows']` —— 点号写法取到的"
+            "是绑定方法不是值，会报「repeat 参数必须是整数或数组」。"
+        ),
+        "example": '{"rows": ["${repeat(request.json[\'rows\'], as=\'it\')}", "${it.name}"]}',
+        "returns": "list",
+    },
+    {
+        "name": "${repeat(arr)}", "category": "directive", "kind": "snippet",
+        "signature": '"${repeat(数组表达式)}"',
+        "description": (
+            f"遍历数组展开，但不给当前元素起名字，循环体里只能用 index "
+            f"系列变量。需要元素本身请用 `as='x'`。{_LOOP_VARS}。"
+        ),
+        "example": '{"rows": ["${repeat(request.json.rows)}", "${index1}"]}',
+        "returns": "list",
+    },
+    {
+        "name": "$${ 转义", "category": "directive", "kind": "snippet",
+        "signature": '"$${原样文字}"',
+        "description": "输出字面量 `${`，不触发渲染。",
+        "example": '{"literal": "$${not_a_placeholder}"}',
+        "returns": "string",
+    },
+]
+
+
 # 拼装 faker 条目：手写的内置函数在前，faker 的 290+ 方法与方法语言写法在后。
 # 生成放在模块加载时做一次（纯内存、无 IO），`list_functions` 每次调用只做浅拷贝。
 _FUNCTIONS.extend(_CONTEXT_ENTRIES)
+_FUNCTIONS.extend(_DIRECTIVE_ENTRIES)
 _FUNCTIONS.extend(faker_method_entries())
 _FUNCTIONS.extend(faker_locale_entries())
 
@@ -165,6 +265,7 @@ _CATEGORY_LABELS: dict[str, str] = {
     "faker": "Faker 假数据",
     "faker_lang": "假数据语言",
     "context": "上下文变量",
+    "directive": "控制指令",
     "http": "HTTP 回调",
     "utils": "工具",
 }

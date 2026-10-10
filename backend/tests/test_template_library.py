@@ -197,3 +197,44 @@ def test_switch_example_is_an_array():
     for e in list_functions("directive"):
         if "$switch" in e["name"]:
             assert isinstance(json.loads(e["example"])["$switch"], list), e["example"]
+
+
+def test_directive_entries_are_non_empty():
+    """防「分类没注册 → 循环体一次都不跑 → 下面所有断言假绿」。"""
+    assert len(list_functions("directive")) >= 8
+
+
+def test_repeat_examples_mention_loop_vars():
+    """`${repeat(...)}` 的循环体变量必须写出来，否则用户写了 `${index}` 不知道从哪来。"""
+    assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
+    for e in list_functions("directive"):
+        if "repeat" in e["name"]:
+            for v in ("index", "total", "first", "last"):
+                assert v in e["description"], f"{e['name']} 的说明里没有 {v}"
+
+
+def test_every_directive_example_renders_in_template():
+    """合法 JSON 只是底线 —— 示例还要真的渲染得出东西。
+
+    用 `render_json` 走完整 AST 遍历，覆盖 `$set` / `$if` / `$switch` /
+    `$repeat` 的结构处理。`json.loads` 只能验语法，验不了「指令名字写错了
+    没有」—— 把 `$raw` 拼成 `$raww` 它照样是合法 JSON，只是不生效。
+
+    上下文沿用 `_ctx()`（与简报里内联的那份逐字段相同）：body 里特意带了
+    `rows` 字段 —— 数组字段名如果叫 `items`，点号写法会撞上 `dict.items`
+    绑定方法（实测报「repeat 参数必须是整数或数组，收到
+    builtin_function_or_method」），示例必须演示下标写法。
+
+    注意：控制指令示例引用的是 `request.headers['X-Vip']` /
+    `request.query.plan` / `request.json['rows']` 这些**只在填满上下文里
+    才存在**的字段。这里只守「示例本身能渲染出非空结果」；面板默认空上下文
+    下会渲染成 fallback/被移除，那不是缺陷 —— snippet 类卡片本就不给
+    「试运行」按钮（前端按 `kind` 隐藏）。
+    """
+    from app.template.json_ast import render_json
+
+    ctx = _ctx()
+    assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
+    for e in list_functions("directive"):
+        out = render_json(e["example"], ctx)
+        assert out.strip() not in ("", "{}"), f"{e['name']} 渲染出空对象: {e['example']}"
