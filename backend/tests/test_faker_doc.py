@@ -246,9 +246,17 @@ def test_signature_does_not_leak_internals():
 def test_method_entries_are_sorted_own_first():
     """排序：自研中文方法在前，其余按名字 —— 面板首屏是用户最常用的。"""
     entries = faker_method_entries()
-    own = {n for n in vars(type(faker_fns.faker_namespace()))
-           if not n.startswith("_") and callable(n)}
+    # 必须按 `.items()` 拿 (name, member)：写成 `for n in vars(...)` 时 n 是
+    # 字符串键，`callable(n)` 恒 False → own 恒空集 → flags 全 1 → 断言恒真，
+    # 这个守卫曾经零有效覆盖（把生产侧排序的 0/1 对调也不会红）。
+    # 口径与生产侧 `faker_doc._own_method_names()` 对齐（那里多算一个 `locale`，
+    # 但 locale 走 faker_locale_entries()，不进本表，故此处不算）。
+    own = {
+        name for name, member in vars(type(faker_fns.faker_namespace())).items()
+        if not name.startswith("_") and callable(member)
+    }
     flags = [0 if e["name"][len("faker."):] in own else 1 for e in entries]
+    assert own, "自研方法集合推导为空，守卫会空转（own 推导写错了？）"
     assert flags == sorted(flags), "自研方法没有排在前面"
 
 

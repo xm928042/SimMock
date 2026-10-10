@@ -5,6 +5,13 @@
  *   cd frontend && node --experimental-strip-types scripts/function-library-snippet.test.mts
  * 预期末行「全部通过（function-library-snippet：N 条断言）」，退出码 0。整组跑：npm test
  *
+ * ⚠️ **本脚本当前在 CI 里不可达**：`npm test` 的 `&&` 链在第 13 段
+ * `asset-library-edit.test.mts` 处短路，本脚本排第 21（最后一段），**从未被执行** ——
+ * 连带第 14~21 段共 8 个守卫在 CI 里都是死的。**这是既有失败，非本分支引入**；
+ * 8 个单跑全部绿。⇒ **验证本守卫请用上面那条单跑命令，不要只看 `npm test` 的结果。**
+ * `&&` 链改造另开条目（不能简单改 `;` —— 退出码会取自最后一段的绿，那 2 条真实
+ * 失败会被彻底吞掉，从「守卫跑不到」变成「失败被隐藏」，严格更糟）。
+ *
  * ============================ 断言清单（6 组）================================
  *   0) 前提：SFC 能解析、模板能编译、`isSnippet` 能从真源码里求值（5）
  *   1) `isSnippet` 的判据语义（★跑的是**真实现**，10）
@@ -74,7 +81,7 @@ const MANUAL = process.env.FN_MANUAL_PY ?? 'backend/app/template/manual.py'
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const read = (rel: string): string => readFileSync(resolve(ROOT, rel), 'utf8')
 
-/** 函数库条目。`kind` 刻意**可选** —— 385 条 faker 条目根本没有这个键。 */
+/** 函数库条目。`kind` 刻意**可选** —— 407 条里只有 22 条带它（context 14 + directive 8）。 */
 interface Fn {
   name: string
   category: string
@@ -118,10 +125,11 @@ yes(snippetEvalOk, '0.4 能从真源码里抠出并求值 isSnippet（抠不出�
 /* ===========================================================================
  * 1) `isSnippet` 的判据语义
  * ---------------------------------------------------------------------------
- * 承重的是「`kind` 缺失 ⇒ false」：后端 407 条里只有 22 条带 `kind`，faker 的
- * 385 条由 faker_doc.py 批量生成、不写这个键。判据一旦写成 `kind !== 'expr'`
- * 或 `!fn.kind`，**整个函数库会集体失去两个按钮**，而没有任何后端测试会红 ——
- * 后端不渲染模板。
+ * 承重的是「`kind` 缺失 ⇒ false」：后端 407 条里只有 22 条带 `kind`，另外 385 条
+ * 没有这个键 —— 其中 346 条由 faker_doc.py 批量生成（288 方法 + 58 语言），
+ * 另 39 条是手写在 manual.py 里的（不是「只有 faker 分类缺 kind」）。判据一旦写成
+ * `kind !== 'expr'` 或 `!fn.kind`，**整个函数库会集体失去两个按钮**，而没有任何后端
+ * 测试会红 —— 后端不渲染模板。
  * ========================================================================= */
 console.log('\n== 1) isSnippet 的判据语义 ==')
 if (snippetEvalOk) {
@@ -129,7 +137,7 @@ if (snippetEvalOk) {
     ({ name: 'n', category: 'c', description: '', example: '', ...(kind === undefined ? {} : { kind }) })
   eq(isSnippet(f('snippet')), true, '1.1 kind=snippet ⇒ true（控制指令不给按钮）')
   eq(isSnippet(f('expr')), false, '1.2 kind=expr ⇒ false（上下文变量照常给按钮）')
-  eq(isSnippet(f()), false, '★1.3 kind 缺失 ⇒ false（385 条 faker 条目的真实形状）')
+  eq(isSnippet(f()), false, '★1.3 kind 缺失 ⇒ false（385 条存量条目的真实形状）')
   eq(isSnippet({ name: 'n', category: 'c', description: '', example: '', kind: undefined }), false,
      '1.4 kind 显式 undefined ⇒ false')
   eq(isSnippet(f(null)), false, '1.5 kind=null ⇒ false（脏数据不当 snippet）')
@@ -160,7 +168,15 @@ const EXPRS: Fn[] = [
   { name: 'request.method', category: 'context', kind: 'expr', description: 'd', example: '${request.method}' },
   { name: 'path.x', category: 'context', kind: 'expr', description: 'd', example: "${default(path.id, '')}" },
 ]
-/** 缺 kind 的存量条目：faker 那 385 条就是这个形状。 */
+/**
+ * 缺 `kind` 的存量条目：407−22 = 385 条就是这个形状。
+ *
+ * ⚠️ 别把这 385 条当成「faker 那一批」—— 缺 kind 有两个来源，语料两类都覆盖了：
+ *   - 手写在 manual.py 的（random 7 / time 6 / encode 11 / http 3 / id 4 / utils 8）：
+ *     `random_int`、`now_iso` 是这一类；
+ *   - faker_doc.py 批量生成的（288 方法 + 58 语言）：`faker.name` 是这一类。
+ * 这份语料是组 2 全部「对照组」的输入，上面两行注释写错分类就会让对照失去意义。
+ */
 const NO_KIND: Fn[] = [
   { name: 'random_int', category: 'random', description: 'd', example: '${random_int(1, 100)}' },
   { name: 'faker.name', category: 'faker', description: 'd', example: '${faker.name}' },
