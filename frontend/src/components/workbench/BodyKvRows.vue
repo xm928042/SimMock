@@ -31,19 +31,19 @@
         :aria-label="`启用第 ${i + 1} 行`"
         @change="onToggle(i, ($event.target as HTMLInputElement).checked)"
       >
-      <el-input
-        :model-value="r.key" size="small" :disabled="readonly" placeholder="Key"
+      <input
+        class="bkr-in" type="text" :value="r.key" :disabled="readonly" placeholder="Key"
         :aria-label="`第 ${i + 1} 行字段名`"
-        @update:model-value="onKey(i, $event)"
-      />
-      <el-select
-        v-if="mode === 'form_data'" :model-value="r.type ?? 'text'" size="small"
-        :disabled="readonly" :aria-label="`第 ${i + 1} 行类型`" class="bkr-type"
-        @update:model-value="onType(i, $event)"
+        @input="onKey(i, ($event.target as HTMLInputElement).value)"
       >
-        <el-option label="文本" value="text" />
-        <el-option label="文件" value="file" />
-      </el-select>
+      <select
+        v-if="mode === 'form_data'" class="bkr-in bkr-type" :value="r.type ?? 'text'"
+        :disabled="readonly" :aria-label="`第 ${i + 1} 行类型`"
+        @change="onType(i, ($event.target as HTMLSelectElement).value as 'text' | 'file')"
+      >
+        <option value="text">文本</option>
+        <option value="file">文件</option>
+      </select>
       <!-- 文件行：Value 位放资产选择，不放文本输入 -->
       <div v-if="mode === 'form_data' && (r.type ?? 'text') === 'file'" class="bkr-file">
         <span v-if="r.assetName" class="bkr-file-name" :title="r.assetName">{{ r.assetName }}</span>
@@ -51,11 +51,11 @@
           {{ r.assetId ? '更换' : '选择文件' }}
         </button>
       </div>
-      <el-input
-        v-else :model-value="r.value" size="small" :disabled="readonly" placeholder="Value"
+      <input
+        v-else class="bkr-in" type="text" :value="r.value" :disabled="readonly" placeholder="Value"
         :aria-label="`第 ${i + 1} 行字段值`"
-        @update:model-value="onValue(i, $event)"
-      />
+        @input="onValue(i, ($event.target as HTMLInputElement).value)"
+      >
       <button
         type="button" class="bkr-del" :disabled="readonly" :aria-label="`删除第 ${i + 1} 行`"
         @click="onRemove(i)"
@@ -154,14 +154,6 @@ function onPicked(asset: Asset) {
 <style scoped>
 .bkr {
   display: flex; flex-direction: column; gap: 6px;
-  /* 与 BankOpDialog 的 .op-fmt-row 同一条理由：喂 EP 的变量而不是压它的规则。
-     input 的底色走 var(--el-input-bg-color, var(--el-fill-color-blank)（白），
-     把变量在本容器内设成深色，EP 自己的规则生效出来也是深的。 */
-  --el-fill-color-blank: #262626;
-  --el-input-bg-color: #262626;
-  --el-input-border-color: #3e3e3e;
-  --el-input-text-color: #d4d4d4;
-  --el-input-placeholder-color: #7a7a7a;
 }
 .bkr-row { display: flex; align-items: center; gap: 6px; }
 /* 栅格活在本组件里，不进 BankOpDialog（capture-targets.test.mts 取那里的第一条） */
@@ -169,29 +161,26 @@ function onPicked(asset: Asset) {
 .bkr-row > :nth-child(2) { flex: 1 1 40%; min-width: 0; }
 .bkr-row > :nth-child(3) { flex: 1 1 60%; min-width: 0; }
 .bkr-row > :nth-child(4) { flex: 0 0 26px; display: flex; justify-content: center; }
-/* 键值输入框：与代码卡同配色。EP 的 el-input 默认白底，放在 #1e1e1e 上就是白块。
-   box-shadow 用 !important：EP 自己那条 `.el-input__wrapper{box-shadow:0 0 0 1px
-   var(--el-input-border-color) inset}` 在实测里赢过了普通特异性的覆盖（连同 background
-   一起），浅色 1px 内描边留在深色面上就是一道亮边。 */
-.bkr :deep(.el-input__wrapper.el-input__wrapper) {
-  background: #262626 !important;
-  box-shadow: none !important;
+/* 键值输入框：原生 input/select，不用 EP 那套（理由同 BankOpDialog 的 .op-native-*：
+   在深色卡上覆盖一旦不生效就是一块白）。 */
+.bkr-in {
+  width: 100%; min-width: 0;
+  background: #262626;
   border: 1px solid #3e3e3e;
   border-radius: 6px;
-  padding: 1px 8px;
+  color: #d4d4d4;
+  font: inherit; font-size: 12.5px;
+  padding: 4px 8px;
 }
-.bkr :deep(.el-input__inner) { color: #d4d4d4; }
-.bkr :deep(.el-input__inner::placeholder) { color: #7a7a7a; }
-.bkr :deep(.el-input__wrapper:hover) { border-color: #4a4a4a; }
-.bkr :deep(.el-input__wrapper.is-focus) { border-color: var(--mp-color-primary, #2563eb); }
-.bkr :deep(.el-select__wrapper.el-select__wrapper) {
-  background: #262626 !important;
-  box-shadow: none !important;
-  border: 1px solid #3e3e3e;
-  border-radius: 6px;
+.bkr-in::placeholder { color: #7a7a7a; }
+.bkr-in:hover:not(:disabled) { border-color: #4a4a4a; }
+.bkr-in:focus-visible { outline: none; border-color: var(--mp-color-primary, #2563eb); }
+.bkr-in:disabled { background: #232323; color: #8a8a8a; }
+.bkr-type {
+  appearance: none; -webkit-appearance: none; cursor: pointer; padding-right: 22px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239ca3af' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 7px center;
 }
-.bkr :deep(.el-select__selected-item) { color: #d4d4d4; font-size: 12px; }
-.bkr :deep(.el-select__icon) { color: #9ca3af; }
 /* 勾选框：accent-color 让原生 checkbox 跟着深色面走，不再是个白框 */
 .bkr input[type="checkbox"] { accent-color: #4b5563; }
 

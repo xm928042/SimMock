@@ -274,16 +274,20 @@
           >
             <template #top>
               <div class="op-req-row">
-                <el-select
-                  v-model="opForm.http_method" class="op-method" size="small"
+                <!-- 原生 select 而不是 el-select：EP 那套 wrapper 的底色/描边走自己的
+                     变量与规则，在深色卡上要一路覆盖，而覆盖一旦不生效就是一块白。
+                     原生控件 + 自己的类，样式 100% 可控。 -->
+                <select
+                  v-model="opForm.http_method" class="op-native-sel op-method"
                   :disabled="readonly" aria-label="请求方法"
                 >
-                  <el-option v-for="m in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']" :key="m" :value="m" :label="m" />
-                </el-select>
+                  <option v-for="m in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']" :key="m" :value="m">{{ m }}</option>
+                </select>
                 <div class="op-url-field">
-                  <el-input
-                    v-model="opForm.http_url" class="op-url-input" size="small"
+                  <input
+                    v-model="opForm.http_url" class="op-native-input op-url-input" type="text"
                     placeholder="https://example.com/api/xxx" :disabled="readonly" spellcheck="false"
+                    aria-label="请求 URL"
                   />
                   <span class="op-url-acts">
                     <el-tooltip content="复制 URL" placement="top">
@@ -382,17 +386,27 @@
 
               <div v-show="activeTab === 'body'" id="op-pane-body" role="tabpanel" aria-labelledby="op-tab-body">
                 <div class="op-fmt-row">
-                  <el-radio-group v-model="bodyFormat" size="small" :disabled="readonly">
-                    <el-radio-button v-for="f in BODY_FORMATS" :key="f.value" :value="f.value">
+                  <!-- 不用 el-radio-button：EP 那套的底色/描边走自己的变量与规则，
+                       在深色卡上要靠一路覆盖才能变深，而覆盖一旦不生效就是一块白
+                       （用户连着五轮反馈的就是它）。改成普通 button + 自己的类，
+                       样式 100% 可控。ARIA 按 radio 组补：roving tabindex + 方向键。 -->
+                  <div class="op-fmt-group" role="radiogroup" aria-label="Body 格式" @keydown="onFmtKeydown">
+                    <button
+                      v-for="f in BODY_FORMATS" :key="f.value" type="button" class="op-fmt-btn"
+                      :class="{ 'is-on': bodyFormat === f.value }"
+                      role="radio" :aria-checked="bodyFormat === f.value ? 'true' : 'false'"
+                      :tabindex="bodyFormat === f.value ? 0 : -1"
+                      :disabled="readonly" @click="bodyFormat = f.value"
+                    >
                       {{ f.label }}
-                    </el-radio-button>
-                  </el-radio-group>
-                  <el-select
-                    v-if="bodyFormat === 'raw'" v-model="bodyRawType" size="small"
-                    class="op-fmt-raw" :disabled="readonly" aria-label="raw 子类型"
+                    </button>
+                  </div>
+                  <select
+                    v-if="bodyFormat === 'raw'" v-model="bodyRawType"
+                    class="op-native-sel op-fmt-raw" :disabled="readonly" aria-label="raw 子类型"
                   >
-                    <el-option v-for="r in RAW_TYPES" :key="r.value" :value="r.value" :label="r.label" />
-                  </el-select>
+                    <option v-for="r in RAW_TYPES" :key="r.value" :value="r.value">{{ r.label }}</option>
+                  </select>
                 </div>
 
                 <p v-if="bodyFormat === 'none'" class="op-pane-note">
@@ -1063,6 +1077,24 @@ const httpTabs = computed(() => {
     },
   ]
 })
+
+/** 格式单选的键盘路径（与页签条同一套工艺：roving tabindex + ←/→/Home/End）。 */
+function onFmtKeydown(e: KeyboardEvent) {
+  const keys = BODY_FORMATS.map((f) => f.value)
+  const i = keys.indexOf(bodyFormat.value)
+  let next: string | null = null
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = keys[(i + 1) % keys.length]
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = keys[(i - 1 + keys.length) % keys.length]
+  else if (e.key === 'Home') next = keys[0]
+  else if (e.key === 'End') next = keys[keys.length - 1]
+  if (!next) return
+  e.preventDefault()
+  bodyFormat.value = next as BodyFormat
+  nextTick(() => {
+    const el = document.querySelector('.op-fmt-btn.is-on') as HTMLElement | null
+    el?.focus()
+  })
+}
 
 /** 页签条键盘路径：←/→/Home/End。焦点落在按钮上，不在输入框里，所以不用像变量表
     那样判 event.target —— 那条判据是给行内输入框用的。 */
@@ -3192,6 +3224,40 @@ watch(() => opForm.value.op_type, (type, old) => {
   gap: 6px;
   margin-top: 6px;
 }
+/* ===== 深色卡内的原生控件（把 EP 请出去）=====
+   为什么不接着用 el-radio-button / el-select / el-input：它们的底色与描边走 EP
+   自己的变量和规则，在 #1e1e1e 上要靠一路覆盖才能变深；只要哪一环没生效（特异性、
+   规则顺序、变量作用域，任一环不对），退回的就是一块白。用户连着五轮反馈白块，
+   根因全在这一类博弈上。原生控件 + 自己的类，样式 100% 由这里决定。 */
+.op-native-sel, .op-native-input {
+  background: #262626;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+  color: #d4d4d4;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 8px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.op-native-sel { cursor: pointer; }
+.op-native-input::placeholder { color: #7a7a7a; }
+.op-native-sel:disabled, .op-native-input:disabled {
+  background: #232323; color: #8a8a8a; cursor: default;
+}
+.op-native-sel:hover:not(:disabled), .op-native-input:hover:not(:disabled) { border-color: #4a4a4a; }
+.op-native-sel:focus-visible, .op-native-input:focus-visible {
+  outline: none; border-color: var(--mp-color-primary, #2563eb);
+}
+/* 原生 select 的箭头在深色下几乎看不见，自己画一个 */
+.op-native-sel {
+  appearance: none; -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239ca3af' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  padding-right: 24px;
+}
+
 /* ---- 接口请求：第一行（方法 + URL + 试运行）（0047）---- */
 /* 一行里塞四样，靠 flex + min-width:0 让 URL 输入框吃掉剩余宽度；
    窄屏时整行换行（flex-wrap），不会把 URL 压成一条缝。 */
@@ -3266,14 +3332,6 @@ watch(() => opForm.value.op_type, (type, old) => {
   --el-fill-color-blank: #262626;
   --el-input-border-color: #3e3e3e;
 }
-/* 选中态那三个变量必须声明在 **.el-radio-button 元素自己身上**：EP 就是在那一层
-   声明它们的（`.el-radio-button{--el-radio-button-checked-bg-color:var(--el-color-primary)}`），
-   写在容器行上会被它盖掉 —— 实测选中态仍是主题蓝 #2563eb。 */
-.op-fmt-row :deep(.el-radio-button) {
-  --el-radio-button-checked-bg-color: #22323d;
-  --el-radio-button-checked-text-color: #9cdcfe;
-  --el-radio-button-checked-border-color: #3f5a6b;
-}
 .op-fmt-raw { width: 96px; }
 
 /* ===== 深色面上的 Element Plus 控件 =====
@@ -3326,18 +3384,23 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-req-row :deep(.el-select__wrapper.is-focused),
 .op-fmt-row :deep(.el-select__wrapper.is-focused) { border-color: var(--mp-color-primary, #2563eb); }
 
-/* 格式单选：EP 的 radio-button 是「白底 + 灰边 + 选中描蓝边」，深色面上照抄即成白块 */
-.op-fmt-row :deep(.el-radio-button__inner) {
-  background: #262626; border-color: #3e3e3e; color: #9ca3af;
-  box-shadow: none; font-size: 12px; padding: 5px 12px; border-radius: 0;
+/* 格式单选：一组连体的原生按钮（不再是 el-radio-button）。选中态用卡内一贯的
+   #9cdcfe（页签条、类型标识都是它），不引入新色相。 */
+.op-fmt-group { display: inline-flex; }
+.op-fmt-btn {
+  background: #262626; border: 1px solid #3e3e3e; color: #9ca3af;
+  font: inherit; font-size: 12px; padding: 5px 12px; cursor: pointer;
+  margin-left: -1px; white-space: nowrap;
 }
-.op-fmt-row :deep(.el-radio-button:first-child .el-radio-button__inner) { border-radius: 6px 0 0 6px; }
-.op-fmt-row :deep(.el-radio-button:last-child .el-radio-button__inner) { border-radius: 0 6px 6px 0; }
-.op-fmt-row :deep(.el-radio-button__inner:hover) { color: #d4d4d4; background: #2d2d2d; }
-.op-fmt-row :deep(.el-radio-button.is-active .el-radio-button__inner) {
+.op-fmt-btn:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+.op-fmt-btn:last-child { border-radius: 0 6px 6px 0; }
+.op-fmt-btn:hover:not(:disabled) { color: #d4d4d4; background: #2d2d2d; }
+.op-fmt-btn.is-on {
   background: #22323d; border-color: #3f5a6b; color: #9cdcfe; font-weight: 600;
-  box-shadow: -1px 0 0 0 #3f5a6b;
+  position: relative; z-index: 1;
 }
+.op-fmt-btn:disabled { color: #6b6b6b; cursor: default; }
+.op-fmt-btn:focus-visible { outline: 2px solid var(--mp-color-primary, #2563eb); outline-offset: 1px; z-index: 2; }
 .op-pane-note {
   font-size: 12px; color: #9ca3af; background: rgba(255, 255, 255, 0.04);
   border: 1px solid #3e3e3e; border-radius: 6px; padding: 6px 9px; margin-top: 8px;

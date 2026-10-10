@@ -142,21 +142,24 @@ console.log('== 6) 五格式与资产选择接进去了（5 条）==')
   yes(/URL 型不存字节/.test(dlg), '5.5 form-data 文件字段仍拒 URL 型资源')
 }
 
-console.log('== 7) 深色控件规则必须在文件里（防 CSS 静默丢失）（5 条）==')
+console.log('== 7) 深色卡里不许再出现 EP 的控件（5 条）==')
 {
-  // 本轮被「补丁脚本 assert 失败没落盘」坑过两次：规则没了、界面退回白块、而任何
-  // 现有断言都是绿的（源码形状断言查的是模板，查不到 <style>）。所以把承重规则
-  // 的存在性钉在这里。
-  yes(/op-fmt-row :deep\(\.el-radio-button__inner\)/.test(dlg),
-    '7.1 格式单选的深色规则在（漏了就是一块白）')
-  yes(/op-fmt-row :deep\(\.el-select__wrapper/.test(dlg),
-    '7.2 select 的深色规则在（且用的是 el-select__wrapper，EP 2.9 的类名）')
-  yes(/box-shadow: none !important/.test(dlg),
-    '7.3 input/select 的 box-shadow 用 !important（EP 自己那条会赢普通特异性）')
+  // 用户连着五轮反馈「白块没处理」。根因：EP 的 radio-button / select / input 在
+  // #1e1e1e 上默认是白底，要靠一路覆盖才能变深，而覆盖一旦不生效（特异性、规则
+  // 顺序、变量作用域，任一环不对）就静默退回一块白。最终解法是**把 EP 请出这张
+  // 卡**：全换原生控件 + 自己的类，样式 100% 由我们的 CSS 决定。这组钉「不许回来」。
+  const httpNoComment = httpBranch.replace(/<!--[\s\S]*?-->/g, '')
+  yes(!/el-radio-button|el-radio-group/.test(httpNoComment),
+    '7.1 请求卡里不再用 el-radio-button（格式单选换成原生按钮）')
+  yes(!/<el-select[\s/>]/.test(httpNoComment),
+    '7.2 请求卡里不再用 el-select（方法与子类型换成原生 select）')
+  yes(!/<el-input[\s/>]/.test(httpNoComment),
+    '7.3 请求卡里不再用 el-input（URL 换成原生 input）')
   const kv = readFileSync(
     new URL('../src/components/workbench/BodyKvRows.vue', import.meta.url), 'utf8')
-  yes(/\.bkr :deep\(\.el-input__wrapper/.test(kv),
-    '7.4 BodyKvRows 的输入框也改了深色（这处漏过，是用户还能看到白块的原因）')
+  const kvNoComment = kv.replace(/<!--[\s\S]*?-->/g, '')
+  yes(!/<el-input[\s/>]/.test(kvNoComment) && !/<el-select[\s/>]/.test(kvNoComment),
+    '7.4 BodyKvRows 也不再用 EP 的 input/select')
   yes(!/op-ct-chip/.test(dlg), '7.5 Content-Type 提示 chip 已删（用户要求去掉）')
 }
 
