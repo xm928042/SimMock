@@ -95,12 +95,23 @@ const style = view.slice(styleStart)
 
 /** 取某列的整段源码：从它所属的 `<el-table-column` 开标签到下一列为止（含开标签属性）。 */
 const columnOf = (label: string): string => {
-  // ⚠️ 必须**从 <el-table> 之后**开始找 `label="X"`：筛选框的 el-form-item
+  // ⚠️ 必须**从主表的 <el-table> 之后**开始找 `label="X"`：筛选框的 el-form-item
   //   也叫 label（本轮给资源库的三个筛选项加了 `label="资源名"` 等），
   //   全局 indexOf 会先命中筛选框，把「资源 ID」列定位到 el-form-item 上，
   //   于是下面三条列断言全部假红（实测踩到）。
+  // ⚠️ 2026-10-10 二次踩坑：页面里现在有**两个** el-table —— 主表 + 「已选资源」
+  //   弹窗里的表。而 `indexOf('<el-table ')`（带空格）首次命中的是**弹窗那个**
+  //   （它写成单行 `<el-table :data=...`），主表是多行 `<el-table\n` 匹配不到。
+  //   于是 searchFrom 被推到弹窗里，位于它之前的主表列全都定位不到。
+  //   改成：认 `<el-table` 前缀（不要求空格），且从 `.mp-page` 之后开始找 ——
+  //   弹窗按约定放在 .mp-page **外面**，天然被排除。
   //   判据用 `<el-table-column` 前缀而不是裸 label= —— 前者只有表格列会有。
-  const tableAt = view.indexOf('<el-table ')
+  const tableAt = (() => {
+    const pageAt = view.indexOf('class="mp-page"')
+    const from = pageAt < 0 ? 0 : pageAt
+    const at = view.indexOf('<el-table', from)
+    return at < 0 ? view.indexOf('<el-table ') : at
+  })()
   const searchFrom = tableAt < 0 ? 0 : tableAt
   const at = view.indexOf(`<el-table-column`, searchFrom)
   let found = -1
@@ -156,7 +167,18 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
   // 缺陷：改列时顺手动了别的列的 width（最容易发生的是「文件格式」宽度让出来的
   //   余量随手补给「名称」，而名称是 min-width，一改就挤坏窄屏布局）。
   //   这条把十列的 label / width / min-width / 顺序一次性钉住。
-  const columns = [...view.matchAll(/<el-table-column\b([^>]*)>/g)].map((m) => {
+  // ⚠️ 只抓**主表**的列：全文件 matchAll 会把「已选资源」弹窗里那张表的 5 列
+  //   也算进来（那批的宽度是另一套），九列断言立刻假红。
+  //   ⚠️ 不能简单「从 .mp-page 起点截断」：弹窗按约定放在 .mp-page 的 </div>
+  //   之后，仍在截断区间内（实测那样仍抓到 16 列）。正确做法是**截到主表的
+  //   </el-table> 为止** —— 弹窗里的表在它之后，天然被排除。
+  const mainTableSrc = (() => {
+    const start = view.indexOf('<el-table')
+    if (start < 0) return view
+    const end = view.indexOf('</el-table>', start)
+    return end < 0 ? view.slice(start) : view.slice(start, end + '</el-table>'.length)
+  })()
+  const columns = [...mainTableSrc.matchAll(/<el-table-column\b([^>]*)>/g)].map((m) => {
     const attrs = m[1] ?? ''
     const pick = (n: string) => new RegExp(`${n}="([^"]*)"`).exec(attrs)?.[1] ?? ''
     // ⚠️ 必须先取 min-width：`width="([^"]*)"` 也会在 `min-width="160"` 里命中

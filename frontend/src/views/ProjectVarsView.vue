@@ -91,8 +91,19 @@
       <div class="mp-bar-l">
         <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
         <template v-if="canEdit">
-          <span class="mp-sel">已选 <b>{{ selectedIds.length }}</b> 条</span>
-          <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">清空</el-button>
+          <!-- 计数可点：弹出来看选了哪些、能单条移除。与调用日志/资源库同一处置。 -->
+          <span class="mp-sel">已选
+            <el-button
+              link
+              type="primary"
+              class="vars-sel-count"
+              :disabled="selectedIds.length === 0"
+              @click="selectedVisible = true"
+            >{{ selectedIds.length }}</el-button>
+            条</span>
+          <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">
+            <el-icon><close /></el-icon><span>清空</span>
+          </el-button>
           <el-button
             type="danger"
             plain
@@ -228,6 +239,34 @@
   <!-- ⚠️ 弹窗放在 .mp-page **外面**：.mp-page 有 overflow:hidden（圆角裁切用），
        弹窗留在里面会被它裁掉一角。el-dialog 本就该是页面的兄弟节点而不是子节点。 -->
   <!-- 新建/编辑对话框：三字段 + 来源只读行（照抄 DataBankDrawer 变量弹窗） -->
+    <!-- 已选变量：与调用日志/资源库同一处置（可核对、可单条移除）。
+         ⚠️ 放在 .mp-page **外面**：.mp-page 有 overflow:hidden，留在里面会被裁。
+         ⚠️ 值列显示掩码还是明文，跟主表同一套逻辑（displayValue）—— 弹窗里
+            突然露出明文会造成「这里不用权限」的错觉。 -->
+    <el-dialog v-model="selectedVisible" title="已选变量" width="720px">
+      <el-table :data="selectedRows" empty-text="暂无已选" max-height="360">
+        <el-table-column type="index" label="#" width="72" />
+        <el-table-column prop="name" label="变量名" min-width="150" />
+        <el-table-column label="值" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="vars-value">{{ displayValue(row) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="来源" width="110">
+          <template #default="{ row }">{{ row.source || '手动' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="right">
+          <template #default="{ row }">
+            <el-button link type="danger" size="small" @click="unselectVariable(row.id)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="clearSelection">清空</el-button>
+        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog
       v-model="dialogVisible"
       :title="form.id ? '编辑变量' : '新建变量'"
@@ -543,17 +582,35 @@ async function onDelete(row: BankVariable) {
 }
 
 // ---- 批量删除（2026-10-10 新增，与调用日志页同一套交互）----
-const tableRef = useTemplateRef<{ clearSelection?: () => void }>('tableRef')
+const tableRef = useTemplateRef<{
+  clearSelection?: () => void
+  toggleRowSelection?: (row: unknown, selected?: boolean) => void
+}>('tableRef')
 /** 当前勾选的变量 id。el-table 的 selection-change 给的是行对象，这里只留 id */
 const selectedIds = ref<number[]>([])
 /** 批量删除进行中：与 saving 分开，避免和单条编辑弹窗的 loading 互相抢占 */
 const batchDeleting = ref(false)
 
+/** 已选弹窗显隐 */
+const selectedVisible = ref(false)
+/** 已选行快照。必须另存：翻页后上一页的选中不在 rows 里，只存 id 取不到行数据。 */
+const selectedRows = ref<BankVariable[]>([])
+
 function onSelectionChange(sel: BankVariable[]) {
+  selectedRows.value = sel
   selectedIds.value = sel.map((r) => r.id)
 }
 
+/** 单条移除。⚠️ 必须调 toggleRowSelection：el-table 的 reserve-selection 靠
+    row-key 跨页保留，只改我们自己的状态的话，翻页回来那行又变成选中态。 */
+function unselectVariable(id: number) {
+  selectedRows.value = selectedRows.value.filter((r) => r.id !== id)
+  selectedIds.value = selectedIds.value.filter((x) => x !== id)
+  tableRef.value?.toggleRowSelection?.(rows.value.find((r) => r.id === id), false)
+}
+
 function clearSelection() {
+  selectedVisible.value = false
   selectedIds.value = []
   tableRef.value?.clearSelection?.()
 }

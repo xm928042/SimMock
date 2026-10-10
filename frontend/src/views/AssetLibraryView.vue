@@ -143,8 +143,20 @@
       <div class="mp-bar-l">
         <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
         <template v-if="canEdit">
-          <span class="mp-sel">已选 <b>{{ selectedIds.length }}</b> 条</span>
-          <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">清空</el-button>
+          <!-- 计数可点：弹出来看选了哪些、能单条移除。与调用日志页同一处置 ——
+               只显示一个数字的话，选多了想核对得回表格里逐行找。 -->
+          <span class="mp-sel">已选
+            <el-button
+              link
+              type="primary"
+              class="al-sel-count"
+              :disabled="selectedIds.length === 0"
+              @click="selectedVisible = true"
+            >{{ selectedIds.length }}</el-button>
+            条</span>
+          <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">
+            <el-icon><close /></el-icon><span>清空</span>
+          </el-button>
           <el-button
             type="danger"
             plain
@@ -370,6 +382,36 @@
       而删掉会连引用串一起没掉，所有引用它的模板都得改。prompt 也只有一个输入框，
       塞不下第二个字段，且没有位置放引用警告。
     -->
+    <!-- 已选资源：与调用日志页同一处置（可核对、可单条移除）。
+         ⚠️ 放在 .mp-page **外面**：.mp-page 有 overflow:hidden，留在里面会被裁。 -->
+    <el-dialog v-model="selectedVisible" title="已选资源" width="920px">
+      <el-table :data="selectedRows" empty-text="暂无已选" max-height="360">
+        <el-table-column type="index" label="#" width="72" />
+        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
+        <el-table-column prop="id" label="资源 ID" width="110" />
+        <el-table-column label="类型" width="110">
+          <template #default="{ row }">
+            {{ ASSET_KIND_OPTIONS.find((o) => o.value === row.kind)?.label ?? row.kind }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="updated_at" label="更新时间" width="170">
+          <template #default="{ row }">
+            <span v-if="row.updated_at" :title="row.updated_at">{{ formatTime(row.updated_at) }}</span>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="80" align="right">
+          <template #default="{ row }">
+            <el-button link type="danger" size="small" @click="unselectAsset(row.id)">移除</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="clearSelection">清空</el-button>
+        <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog
       v-model="editDialog"
       title="编辑资源"
@@ -462,6 +504,7 @@ import {
   type Delivery,
 } from '@/api/assets'
 import { confirmAction } from '@/utils/confirm'
+import { formatTime } from '@/utils/datetime'
 import { detailToUserText } from '@/utils/errorText'
 import AssetRefCell from '@/components/workbench/AssetRefCell.vue'
 import {
@@ -922,17 +965,35 @@ async function onDeliveryChange(row: Asset, next: Delivery) {
 }
 
 // ---- 批量删除（2026-10-10 新增，与调用日志/全局变量同一套交互）----
-const tableRef = useTemplateRef<{ clearSelection?: () => void }>('tableRef')
+const tableRef = useTemplateRef<{
+  clearSelection?: () => void
+  toggleRowSelection?: (row: unknown, selected?: boolean) => void
+}>('tableRef')
 /** 当前勾选的资源 id */
 const selectedIds = ref<number[]>([])
 /** 批量删除进行中（与 uploading 分开，那是上传的 loading） */
 const batchDeleting = ref(false)
 
+/** 已选弹窗显隐 */
+const selectedVisible = ref(false)
+/** 已选行快照。必须另存：翻页后上一页的选中不在 rows 里，只存 id 取不到行数据。 */
+const selectedRows = ref<Asset[]>([])
+
 function onSelectionChange(sel: Asset[]) {
+  selectedRows.value = sel
   selectedIds.value = sel.map((r) => r.id)
 }
 
+/** 单条移除。⚠️ 必须调 toggleRowSelection：el-table 的 reserve-selection 靠
+    row-key 跨页保留，只改我们自己的状态的话，翻页回来那行又变成选中态。 */
+function unselectAsset(id: number) {
+  selectedRows.value = selectedRows.value.filter((r) => r.id !== id)
+  selectedIds.value = selectedIds.value.filter((x) => x !== id)
+  tableRef.value?.toggleRowSelection?.(rows.value.find((r) => r.id === id), false)
+}
+
 function clearSelection() {
+  selectedVisible.value = false
   selectedIds.value = []
   tableRef.value?.clearSelection?.()
 }

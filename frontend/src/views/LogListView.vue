@@ -107,7 +107,7 @@
           type="primary"
           :disabled="selectedCount === 0"
           @click="clearSelection"
-        >清空</el-button>
+        ><el-icon><close /></el-icon><span>清空</span></el-button>
         <el-button
           type="danger"
           plain
@@ -141,8 +141,10 @@
         </el-dropdown>
       </div>
       <!-- 总数只在这里报：分页器 layout 里的 total 与它重复（实测同一个 69），
-           重复一遍只会挤占按钮行。故分页器 layout 去掉 total。 -->
-      <div class="mp-bar-r"><span class="mp-total">共 {{ total }} 条</span></div>
+           重复一遍只会挤占按钮行。故分页器 layout 去掉 total。
+           ⚠️ 位置与其余四页一致放在 .mp-bar-l 左侧（用 .mp-sel 而不是 .mp-total：
+           后者在 XS 档会被 display:none 藏掉，而窄屏才更需要知道总数）。 -->
+      <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
     </div>
 
     <!-- 表格外包 .mp-tbl-scroll：11 列在窄屏下横向滚，不被 .app-main 裁掉 -->
@@ -332,7 +334,9 @@ const filter = reactive<LogFilter>({
   api_id: undefined,
   example_id: undefined,
   page: 1,
-  page_size: 50,
+  // ⚠️ 默认 20，与其余四页一致（资源库/全局变量/审计日志/用户管理都是 20）。
+  //    此前这里是 50，是五页里唯一的例外 —— 用户反馈「默认选中了展示 50 条」。
+  page_size: 20,
 })
 
 const rows = ref<LogBrief[]>([])
