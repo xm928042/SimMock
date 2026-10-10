@@ -126,7 +126,7 @@
         :data="rows"
         v-loading="loading"
         size="small"
-        border
+        stripe
         row-key="id"
         @selection-change="onSelectionChange"
       >
