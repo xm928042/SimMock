@@ -38,9 +38,14 @@ class FunctionMeta(TypedDict, total=False):
     # 漏第 3 处」返工的成因，且前端那份才是描述真实行为的那份。
     #
     # ⚠️ 覆盖范围**只有 context / directive 两个分类**，不是「每个分类都显式写」。
-    # 实测 407 条里只有 22 条带 `kind`：faker 的 385 条由
-    # `faker_method_entries()` / `faker_locale_entries()` 批量生成，不写这个键，
-    # 靠缺省当 expr。所以读侧**必须**按缺省处理，不能假设键一定存在。
+    # 实测 407 条里只有 22 条带 `kind`；另外 **385 条没有这个键**，分两类来源：
+    #   - 346 条由 `faker_method_entries()`（288）/ `faker_locale_entries()`（58）
+    #     批量生成；
+    #   - 39 条**手写**在本文件里：random 7 / time 6 / encode 11 / http 3 /
+    #     id 4 / utils 8（`_FUNCTIONS` 的开头几段）。
+    # ⚠️ 别把它简化成「只有 faker 分类缺 kind」—— 手写那 39 条同样没有，
+    #    写成那样下一个人会去给 faker 补 key，却漏掉真正需要一起看的两类。
+    # 所以读侧**必须**按缺省（expr）处理，不能假设键一定存在。
     # context 那 14 条仍逐条显式写 `kind="expr"`（`test_context_entries_are_expr`
     # 守的就是这个），因为它们是手写的、漏写就会静默变成另一种形态。
     kind: str

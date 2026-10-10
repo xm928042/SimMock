@@ -425,8 +425,14 @@ console.log('\n== 4) 按钮接线（真调用 onClick）==')
   yes(/function onTry\s*\(/.test(scriptSrc), '4.8 onTry 有实现')
   yes(/function onInsert\s*\(/.test(scriptSrc), '4.9 onInsert 有实现')
   yes(/function isSnippet\s*\(/.test(scriptSrc), '4.10 isSnippet 有实现（不是只写了个 v-if 引用）')
-  ge((tpl.match(/isSnippet\(fn\)/g) || []).length, 3,
-     '4.11 模板里 isSnippet(fn) 至少被用三次（灰标 / 按钮分支 / 示例元素）')
+  // ⚠️ 这里**曾经**有一条「模板里 isSnippet(fn) 至少被用三次」的源码文本断言，
+  //   本轮删掉了：它是过度约束，会对等价实现假红。实测把
+  //   `<component :is="isSnippet(fn) ? 'pre' : 'code'" :class="{…}">`
+  //   改写成语义等价的 `<pre v-if="isSnippet(fn)"> / <code v-else>`（各写一次
+  //   isSnippet，调用次数一样，但源码里 `isSnippet(fn)` 的字面量从 3 处变成 2 处），
+  //   105 条里就它一条红 —— 而其余 104 条全绿，正说明那次重写没改行为。
+  //   「模板真的用了 isSnippet 而不是内联字面量」已由 0.4 + 4.10 覆盖
+  //   （抠不出 / 没实现就红），这条只是在数出现次数，不承载契约。
 }
 
 /* ===========================================================================
@@ -455,10 +461,23 @@ console.log('\n== 5) 跨语言不变式 ==')
      '5.4 每条 context 条目都写了 kind=expr')
 
   // faker_doc.py 批量生成的条目**不写** kind —— 这是「缺 kind 必须当 expr」这条
-  // 前端判据的全部理由，也钉住它（改了就该同步改前端判据与本组）
+  // 前端判据的理由之一，也钉住它（改了就该同步改前端判据与本组）
+  //
+  // ⚠️ 截取函数体必须**从 `def faker_method_entries` 到下一个 `\ndef `**。
+  //   第一版写成 `/def faker_method_entries[\s\S]*?\nreturn out|[\s\S]*?\n    entries\.sort/`，
+  //   第二个分支从 index 0 就命中，匹配到的是「文件开头 → 第一个 entries.sort」
+  //   整整 22623 字符的**前缀**（实测），而不是 1363 字符的函数体 —— `return out`
+  //   根本不在该函数里（它在 `faker_locale_entries` 里）。今天恰好覆盖到目标区域
+  //   所以 5.6 是绿的，但它断的不是它声称的东西：把 sort 挪到构造之前、
+  //   或在函数尾部追加 `kind`，都会假绿。
   const fakerDoc = read('backend/app/template/faker_doc.py')
-  const batch = /def faker_method_entries[\s\S]*?\nreturn out|[\s\S]*?\n    entries\.sort/.exec(fakerDoc)?.[0] ?? ''
-  ge(batch.length, 1, '5.5 找得到 faker_method_entries 的源码段')
+  const defAt = fakerDoc.indexOf('def faker_method_entries')
+  const nextDef = fakerDoc.indexOf('\ndef ', defAt + 1)
+  yes(defAt > -1, '5.5 找得到 faker_method_entries 的定义')
+  yes(nextDef > defAt, '5.5b 找得到它后面的下一个函数定义（函数体右边界）')
+  const batch = fakerDoc.slice(defAt, nextDef)
+  ge(batch.length, 100, `5.5c 截到的函数体长度合理（${batch.length} 字符，不是整份文件）`)
+  yes(batch.includes('entries.append'), '5.5d 函数体确实是构造条目的那段（自证截对了地方）')
   yes(!/"kind"/.test(batch), '★5.6 faker_method_entries 不写 kind（缺键路径真实存在）')
 
   // manual.py 里不该再有「前端还没消费 kind」这类过期承诺 —— 前端已落地且有守卫。

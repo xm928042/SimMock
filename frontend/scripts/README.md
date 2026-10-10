@@ -77,17 +77,24 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 ```
 
 预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`全部通过（matchOps：…）`
-与 `全部通过（<脚本名>：N 条断言）`，退出码都 0。当前基线（node v24，**2026-09-30 重数**）
-**31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 + pick-rule 170 +
-capture-targets 94 + json-tree-pickable 34 + sql-format 58 + op-capture-rules 88 +
-ai-sql-panel 128 + error-text 89 = **826 条**（2026-09-30 修两个缺陷时从 757 涨上来：
-pick-rule 136→170、capture-targets 59→94）。
+与 `全部通过（<脚本名>：N 条断言）`，退出码都 0。当前基线（node v24，
+**2026-10-10 全量重数**）**31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 +
+pick-rule 210 + capture-targets 156 + json-tree-pickable 34 + sql-format 74 +
+op-capture-rules 88 + ai-sql-panel 128 + error-text 89 + page-style 120 +
+project-vars 175 + function-library-snippet 104 = **1343 条**。
+
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
 （各自记着逐条断言清单，改代码时一定会看到的地方）。
 
-> 这张表对过两轮了：capture-targets 从 43 涨到 59、op-capture-rules 从 76 涨到 88，
-> 而表里还写着旧数与旧合计。**改任何一个脚本的断言数就回来改这张表** ——
+> ⚠️ **2026-10-10 这次重数发现这张表漂得比预想远**：上一版写的 826 条里，
+> pick-rule（170→**210**）、capture-targets（94→**156**）、sql-format（58→**74**）
+> 三个都是旧数，而 page-style（120）、project-vars（175）**根本没在表里**。
+> 也就是说「对过两轮」的那句自我评价并不成立。逐个实跑重数后整张重写，
+> 下次再改断言数请直接重跑，别照着记忆填。
+
+> **改任何一个脚本的断言数就回来重跑这张表，别照着记忆填** ——
 > 对不上的计数比没有计数更坏（它让人以为覆盖范围没变）。
+> （2026-10-10 已因「照着记忆填」付出代价，见上面那条⚠️。）
 
 ## `canonical-fixed-point.test.mts`：唯一一条**要打后端**的门禁
 
@@ -208,7 +215,7 @@ URL/路径，而钩子注册写在 data: URL 里时无法再解析相对路径�
 
 ## 变异验证（改坏源码，确认这里变红）
 
-四个脚本都支持用环境变量把被测源文件指到**仓库外**的副本，因此不必动工作区：
+五个脚本支持用环境变量把被测源文件指到**仓库外**的副本，因此不必动工作区：
 
 | 环境变量 | 作用 | 适用脚本 |
 |---|---|---|
@@ -216,12 +223,36 @@ URL/路径，而钩子注册写在 data: URL 里时无法再解析相对路径�
 | `FE_SRC` | `@/` 别名根，默认 `<frontend>/src` | 同上（副本在仓库外时才需要） |
 | `MATCHOPS_SRC` | 被测 `matchOps.ts` 副本（绝对路径） | match-ops |
 | `FN_LIBRARY_SRC` | 被测 `FunctionLibrary.vue` 副本（绝对路径） | function-library-snippet |
+| `FN_MANUAL_PY` | 被测 `manual.py` 路径（相对仓库根，默认 `backend/app/template/manual.py`） | function-library-snippet |
 
-`function-library-snippet.test.mts` 的 **10 个变异体全部变红**（2026-10-10），
-含最承重的两条：去掉模板里的 `v-if="isSnippet(fn)"`（30 红）、
-把 `isSnippet` 的判据从 `kind === 'snippet'` 改成 `kind !== 'expr'`
-（16 红 —— 那正是会误伤 385 条无 `kind` 的 faker 条目的写法）。
-也含「只隐藏试运行、保留插入」这个**错误但字面合规**的写法（3 红）。
+`function-library-snippet.test.mts` 的 **10 个变异体全部变红**（2026-10-10 定稿，
+复审后重跑核对，数字以本节为准）。含最承重的两条：去掉模板里的
+`v-if="isSnippet(fn)"`（**29** 红）、把 `isSnippet` 的判据从 `kind === 'snippet'`
+改成 `kind !== 'expr'`（**16** 红 —— 那正是会误伤 385 条无 `kind` 条目的写法）。
+
+**「只隐藏试运行、保留插入」= 21 红**，复现方式（这个数字在 2026-10-10 复审里
+被订正过一次：上一版这里写的是 3 红，但那个变异体其实不是这一类，改坏的是
+「灰标那个 div」而不是按钮，实际只有 3 条断言响。按下面这样造才是真的半吊子）：
+
+```bash
+# 把「插入」那个 el-button 从 v-else 容器里挪出来，变成无条件渲染
+cp src/components/workbench/FunctionLibrary.vue /tmp/mutant.vue
+#   编辑：<div v-else class="fn-head-actions"> 里只留「试运行」，
+#        「插入」单独放一个没有 v-if 的 <div class="fn-head-actions">
+FN_LIBRARY_SRC=/tmp/mutant.vue \
+  node --experimental-strip-types scripts/function-library-snippet.test.mts   # → 83 passed, 21 failed, exit 1
+```
+
+其余 8 个变异体的红条数（同一份定稿脚本，104 条基线）：M1 删 `v-if` **29**、
+M2 `v-if` 反转 **44**、M3 `!== 'expr'` **16**、M4 恒 false **32**、
+M5 恒 true **25**、M7 删 `.fn-badge` 样式 **1**、M8 示例不换 `<pre>` **1**、
+M9 「插入」传 signature **3**、M10 灰标文案改「试运行」 **9**。
+
+⚠️ 反过来记一条**不该红的**：只在「试运行」按钮上加 `v-if="!isSnippet(fn)"`
+而**不动外层容器**，104 条**全绿** —— 这是**对的**，因为整个
+`fn-head-actions` 已经在 `v-if="isSnippet(fn)"` 的 `v-else` 里，snippet 卡片
+压根不渲染它，内层那个 v-if 是冗余但无害的。半吊子的判据是「snippet 卡片上
+真的多出了那个按钮」，不是「源码里有没有第二层 v-if」。
 
 ```bash
 # 例：把 guessTableName 变异成恒返回「未知表」，table-name 脚本必须变红

@@ -88,7 +88,9 @@ export interface FunctionMeta {
    *   插到光标处插进去就是语法错；「试运行」也只会**假成功**
    *   （`/template/try` 走 eval_expression，把它当 dict 字面量求值后原样回显）
    *
-   * ⚠️ **可选**：后端 407 条里只有 22 条带这个键，faker 的 385 条没有 ——
+   * ⚠️ **可选**：后端 407 条里只有 22 条带这个键；另外 385 条没有 ——
+   * 346 条由 faker_doc 批量生成，39 条手写在 manual.py 里（random / time /
+   * encode / http / id / utils），**不只是 faker 分类**。
    * 读侧必须按缺省（expr）处理，不能假设它一定存在。
    */
   kind?: 'expr' | 'snippet'

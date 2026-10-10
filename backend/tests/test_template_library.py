@@ -164,11 +164,13 @@ def test_directive_entries_are_snippets():
 
     ⚠️ 这条**只钉后端这一半**。真正把它落成「不渲染按钮」的是前端的
     `FunctionLibrary.vue`，由 `frontend/scripts/function-library-snippet.test.mts`
-    守住 —— 后端测试碰不到那段模板，两边都要有才闭环。
+    守住 —— 后端测试碰不到那段模板，两边都要有才闭环。第三层「序列化后
+    `kind` 还在不在」由 `test_template_tools.py::test_functions_passes_kind_through_to_the_wire`
+    守（响应体一旦套上漏字段的 `response_model`，`kind` 会被静默丢掉）。
 
-    另有 8 条存量 faker 条目**没有** `kind` 键（`faker_doc.py` 批量生成），
-    前端读侧必须按缺省当 expr，这条的后半段（`test_context_entries_are_expr`）
-    与前端守卫的 1.3 / 5.6 一起守着那个「缺省」路径。
+    另有 **385 条**存量条目**没有** `kind` 键（346 条由 `faker_doc.py` 批量生成，
+    其余 39 条手写在 `manual.py` 里），前端读侧必须按缺省当 expr。
+    `test_context_entries_are_expr` 与前端守卫的 1.3 / 5.6 一起守着那个缺省路径。
     """
     assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):

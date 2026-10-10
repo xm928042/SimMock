@@ -188,9 +188,11 @@ onMounted(async () => {
  * 右上角用一个灰标占位（否则卡片头右侧空一大块，像这一类坏了）。
  *
  * ⚠️ **判据只能写 `kind === 'snippet'`**，不能写 `kind !== 'expr'`：
- * 后端 407 条里只有 22 条带 `kind`，faker 的 385 条由 `faker_doc.py` 批量
- * 生成、**根本没有这个键**。按「不等于 expr」判会把它们全部误伤成片段 ——
- * 等于给整个函数库去掉两个按钮，而**没有任何后端测试会红**（后端不渲染模板）。
+ * 后端 407 条里只有 22 条带 `kind`；另外 **385 条根本没有这个键** ——
+ * 346 条由 `faker_doc.py` 批量生成，39 条手写在 `manual.py` 里
+ * （random / time / encode / http / id / utils，**不只是 faker 分类**）。
+ * 按「不等于 expr」判会把它们全部误伤成片段 —— 等于给整个函数库去掉两个按钮，
+ * 而**没有任何后端测试会红**（后端不渲染模板）。
  *
  * 守卫：`frontend/scripts/function-library-snippet.test.mts`（真渲染 + 真点击）。
  * 这段理由原先以散文形式在 `backend/app/template/manual.py` 里复述了四处，
