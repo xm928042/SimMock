@@ -189,7 +189,7 @@
             :loading="batchDeleting"
             @click="onBatchDelete"
           >
-            <el-icon><delete /></el-icon><span>删除选中({{ selectedIds.length }})</span>
+            <el-icon><delete /></el-icon><span>删除选中</span>
           </el-button>
         </template>
       </div>

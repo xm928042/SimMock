@@ -117,7 +117,7 @@
           :disabled="selectedCount === 0"
           @click="onDeleteSelected"
         >
-          <el-icon><delete /></el-icon><span>删除选中({{ selectedCount }})</span>
+          <el-icon><delete /></el-icon><span>删除选中</span>
         </el-button>
         <el-dropdown trigger="click" @command="onClearCommand">
           <el-button type="danger" plain>
