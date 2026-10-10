@@ -514,10 +514,18 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(/@click="onResetFilters"/.test(resetBtn), '★「重置」调 onResetFilters')
   yes(!/type="primary"/.test(resetBtn), '「重置」不是主按钮（两个主按钮会互相抢焦点）')
   yes(/<refresh-left\s*\/>/.test(resetBtn), '「重置」用 refresh-left 图标')
+  // ⚡ 补强（对抗审计 G1）：上面只断了「查询」的 size，
+  //   把「重置」的 size="small" 删掉 162 条全绿 —— 两个按钮会一快一慢。
+  yes(/size="small"/.test(resetBtn), '「重置」也是 size="small"（与「查询」同档，否则一快一慢）')
 
   // ── 6.4 触发规则表（2026-10-10 用户确认「点了才查」）─────────────────────
   const formTpl = /<el-form\s[^>]*class="[^"]*page-filters[^"]*"[\s\S]*?<\/el-form>/.exec(tpl)?.[0] ?? ''
   yes(formTpl !== '', '（前提）能定位到筛选 form（el-form + page-filters）')
+  // ⚡ 补强（对抗审计 G2）：`@submit.prevent` 没有断言。去掉后 162/162 全绿。
+  //   el-form 渲染的是真 <form>：一旦以后被加上 submit 按钮，Enter 会同时「查」和「提交表单」
+  //   → 页面刷新/跳转，用户看到的是「列表被冲掉」。
+  yes(/@submit\.prevent/.test(formTpl),
+     '★筛选 form 带 @submit.prevent（Enter 既是快捷键又会提交表单）')
   yes(/:inline="true"/.test(formTpl), '筛选区是 el-form :inline（与调用日志同构）')
   // ⚠️ 取「开标签」再判 @change：只断全文没有 `@change` 的话，
   //   断的是整个筛选区，某个无关的 @change（比如将来加的别的控件）也能糊弄过去；

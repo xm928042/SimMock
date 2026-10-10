@@ -378,6 +378,14 @@ console.log('\n== 4) 明文缓存的跨页取舍 ==')
      '★ensurePlaintext 只有一个出口（total 判据那个 break），没有提前 break')
   yes(/pageSize: MAX_PAGE_SIZE/.test(ensure), '★翻页时按 page_size 上界一次拉满（少发请求）')
   yes(/data\.total/.test(ensure), '★ensurePlaintext 拿 total 判断「翻完了还没有」而不是死循环')
+  // ⚡ 补强（对抗审计 S2）：上面三条子判据在「只跑一次、p 恒为 1」的
+  //   退化循环（`for (let p = 1; p < 2; p++)`）里**全部成立** —— 实测 118 条断言全绿。
+  //   真实后果：变量超过 page_size(200) 时，第 2 页及之后的变量点「查看」/「编辑」
+  //   必然失败。因此直接钉循环头整串 + 禁止出现任何上界。
+  yes(/for \(let p = 1; ; p\+\+\)/.test(ensure),
+     '★循环头是无上界的 `for (let p = 1; ; p++)`（p < 2 这类退化循环只取第 1 页）')
+  yes(!/\bp\s*[<>]=?\s*\d/.test(ensure),
+     '★循环变量 p 不得与任何数字比较（只能用 total 判断）')
   const openDialog = fnBody('openDialog')
   yes(openDialog !== '', '（前提）能定位 openDialog 函数体')
   const ensureAt = openDialog.indexOf('ensurePlaintext(row)')

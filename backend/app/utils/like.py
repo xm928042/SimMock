@@ -20,9 +20,16 @@
 **转义符自身也必须转**，否则用户输入 `\%` 时，先替 `%` 加转义符得到 `\\%`，
 而 LIKE 引擎读成「字面反斜杠 + 通配 %」—— 转义反而被自己打开了。
 
-所以 `.like(like_pattern(kw), escape=LIKE_ESCAPE)` 这一对**必须成对出现**：
-漏了 `escape=` 参数时转义符会被当普通字符，转义彻底失效（且不报错，
-只是搜索结果莫名其妙变多 —— 最难查的那种坏）。
+所以 `.like(like_pattern(kw), escape=LIKE_ESCAPE)` 这一对要**成对出现**。
+
+⚠️ 但这里的「必须」比它看起来的弱（对抗审计 G3 实测）：**去掉 `escape=` 并不会让
+转义失效**。本机 `sql_mode` 不含 `NO_BACKSLASH_ESCAPES`，MySQL 默认就把反斜杠当
+LIKE 转义符 —— 两者等价，实测删掉 `escape=` 后 17 passed。它要真归零，得开
+`NO_BACKSLASH_ESCAPES`（或换一个非 MySQL 后端）。
+
+**真正的风险是反向的**：有人为了「看起来更安全」把 `LIKE_ESCAPE` 改成 `!` 之类
+非反斜杠字符，那时才是真失效。所以 `escape=` 要保留并与 `LIKE_ESCAPE` 同步改 ——
+**本模块不能被当成可省略的工具函数**，两个 router 都得引用它而不是自己拼。
 
 ## 为什么是公共模块而不是每个 router 各写一份
 

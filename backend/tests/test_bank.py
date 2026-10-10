@@ -2409,14 +2409,27 @@ async def test_list_variables_still_ordered_by_id_asc(session):
     """
     _, p = await _seed(session, "varorder")
     async with _client() as c:
-        await _seed_vars(c, p.id, [f"v{i:02d}" for i in range(25)])
+        # ⚠️ 名字必须与 id **反序**：原夹具 `v00…v24` 的字典序恰好等于 id 升序，
+        # 于是 `ORDER BY name` 能混过「按 id 升序」这条断言 —— 实测删掉 order_by
+        # 或改成 order_by(name) 都是 17 passed，零判别力（对抗审计 S1）。
+        # 反序后「按 name 排」与「按 id 排」在断言里可区分。
+        await _seed_vars(c, p.id, [f"v{24 - i:02d}" for i in range(25)])
         r1 = await c.get(f"/api/v1/projects/{p.id}/bank-variables?page=1",
                          headers=_bearer("alice"))
         r2 = await c.get(f"/api/v1/projects/{p.id}/bank-variables?page=2",
                          headers=_bearer("alice"))
     assert r1.status_code == 200 and r2.status_code == 200
-    ids1 = [v["id"] for v in r1.json()["items"]]
+    items1 = r1.json()["items"]
+    ids1 = [v["id"] for v in items1]
     ids2 = [v["id"] for v in r2.json()["items"]]
+    # 前置自证：第 1 页的**名字**是降序的。只有夹具与排序键反向时，
+    # 「按 id 升序」与「按 name 排」才是两个可区分的答案 —— 少了这条，
+    # 夹具被改回同序时下面那条断言会静默变成恒真（对抗审计 S1 的根因）。
+    names1 = [v["name"] for v in items1]
+    assert names1 == sorted(names1, reverse=True), (
+        f"前置失效：第 1 页名字不是降序 {names1[:5]}…，"
+        "说明夹具与 id 同序，本用例已失去判别力"
+    )
     assert ids1 == sorted(ids1), f"第 1 页未按 id 升序：{ids1}"
     assert ids2 == sorted(ids2), f"第 2 页未按 id 升序：{ids2}"
     assert max(ids1) < min(ids2), (
