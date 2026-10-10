@@ -95,11 +95,27 @@ const style = view.slice(styleStart)
 
 /** 取某列的整段源码：从它所属的 `<el-table-column` 开标签到下一列为止（含开标签属性）。 */
 const columnOf = (label: string): string => {
-  const at = view.indexOf(`label="${label}"`)
-  if (at < 0) return ''
-  const next = view.indexOf('<el-table-column', at + 1)
-  const end = next < 0 ? view.indexOf('</el-table>', at) : next
-  return view.slice(view.lastIndexOf('<el-table-column', at), end)
+  // ⚠️ 必须**从 <el-table> 之后**开始找 `label="X"`：筛选框的 el-form-item
+  //   也叫 label（本轮给资源库的三个筛选项加了 `label="资源名"` 等），
+  //   全局 indexOf 会先命中筛选框，把「资源 ID」列定位到 el-form-item 上，
+  //   于是下面三条列断言全部假红（实测踩到）。
+  //   判据用 `<el-table-column` 前缀而不是裸 label= —— 前者只有表格列会有。
+  const tableAt = view.indexOf('<el-table ')
+  const searchFrom = tableAt < 0 ? 0 : tableAt
+  const at = view.indexOf(`<el-table-column`, searchFrom)
+  let found = -1
+  let from = searchFrom
+  for (;;) {
+    const hit = view.indexOf(`<el-table-column`, from)
+    if (hit < 0) break
+    const tagEnd = view.indexOf('>', hit)
+    if (view.slice(hit, tagEnd).includes(`label="${label}"`)) { found = hit; break }
+    from = hit + 1
+  }
+  if (found < 0) return ''
+  const next = view.indexOf('<el-table-column', found + 1)
+  const end = next < 0 ? view.indexOf('</el-table>', found) : next
+  return view.slice(found, end)
 }
 /** 取从 `start` 起的函数体（到顶格 `}` 为止）；找不到返回 ''。 */
 const fnBody = (name: string): string => {
@@ -156,8 +172,11 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
      ['预览', '名称', '资源 ID', '类型', '文件格式', '大小', '尺寸', '引用', '操作'],
      '★九列的 label 与顺序不变（2026-10-10 删掉了「展示」列，其余一列没动）')
   eq(columns.map((c) => c.width || (c.minWidth ? `min ${c.minWidth}` : '')),
-     ['72', 'min 160', '136', '110', '120', '96', '96', '76', '130'],
-     '★九列的宽度逐一不变（「操作」200 → 130，其余八列一个都没动）')
+     // 「操作」列 130 → 148（2026-10-10 对抗审计 D/E 项）：130 是「.al-ops 没有 gap」
+    //   时代的值 —— 编辑/滑块/删除三个控件零间距贴死，在 130px 格里读起来像一坡。
+    //   现在 .al-ops 补了 gap:10px，窄度需要 132px 才不挤，故放到 148。
+    ['72', 'min 160', '136', '110', '120', '96', '96', '76', '148'],
+     '★九列的宽度逐一不变（「操作」200 → 148，其余八列一个都没动）')
   eq(columns.filter((c) => c.fixed === 'right').map((c) => c.label), ['操作'],
      '只有「操作」列是固定右侧（其余八列都没被加上 fixed）')
   // 「名称」必须还是 min-width：它要吃掉改动让出来的余量
@@ -344,9 +363,9 @@ console.log('\n== 3) 「编辑」弹窗（需求②） ==')
   yes(/v-if="canEdit"/.test(opsCol), '★操作列仍受 canEdit gate（编辑弹窗在操作列里，自然受管）')
   yes(/fixed="right"/.test(opsCol), '★操作列仍 fixed="right"')
   // 宽度 2026-10-10 由 200 收到 130：档位列删掉后这一列只剩 编辑 + 滑块 + 删除。
-  // ⚠️ 断的是**开标签上的 width="130"**，不是「宽度变小了」——
+  // ⚠️ 断的是**开标签上的 width="148"**，不是「宽度变小了」——
   //   只断 `<140` 的话，写成 `width="100"`（控件挤不下、编辑/删除换行）也绿。
-  yes(/label="操作"[^>]*width="130"/.test(view), '★操作列宽度是 130')
+  yes(/label="操作"[^>]*width="148"/.test(view), '★操作列宽度是 130')
   // 三个操作控件：编辑（按钮）+ 展示滑块 + 删除（按钮）
   const opButtons = (opsCol.match(/<el-button\b/g) ?? []).length
   const opSwitches = (opsCol.match(/<el-switch\b/g) ?? []).length
@@ -506,7 +525,9 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(/type="primary"/.test(queryBtn), '「查询」是主按钮（筛选区只有一个主动作）')
   yes(/@click="applyFilters\(\)"/.test(queryBtn),
      '★「查询」调 applyFilters（剥掉这条绑定它就是个死装饰，点了没反应）')
-  yes(/size="small"/.test(queryBtn), '「查询」是 size="small"（与页头按钮一致）')
+  // ⚡ 已改（2026-10-10 对抗审计 D 项）：size="small" 给 24px 高，与 32px 的输入框不等高、
+  //   基线错位 4px。logs/audit 两页都是 32px，「参考调用日志」在这一条上就是参考 32px。
+  yes(!/size="small"/.test(queryBtn), '★「查询」不用 size="small"（32px 与输入框同高、基线对齐）')
   yes(/:loading="loading"/.test(queryBtn), '「查询」带 loading（连点不会并发打请求）')
 
   const resetBtn = btnWithText('重置')
@@ -514,9 +535,7 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(/@click="onResetFilters"/.test(resetBtn), '★「重置」调 onResetFilters')
   yes(!/type="primary"/.test(resetBtn), '「重置」不是主按钮（两个主按钮会互相抢焦点）')
   yes(/<refresh-left\s*\/>/.test(resetBtn), '「重置」用 refresh-left 图标')
-  // ⚡ 补强（对抗审计 G1）：上面只断了「查询」的 size，
-  //   把「重置」的 size="small" 删掉 162 条全绿 —— 两个按钮会一快一慢。
-  yes(/size="small"/.test(resetBtn), '「重置」也是 size="small"（与「查询」同档，否则一快一慢）')
+  yes(!/size="small"/.test(resetBtn), '★「重置」也不用 size="small"（与「查询」同档）')
 
   // ── 6.4 触发规则表（2026-10-10 用户确认「点了才查」）─────────────────────
   const formTpl = /<el-form\s[^>]*class="[^"]*page-filters[^"]*"[\s\S]*?<\/el-form>/.exec(tpl)?.[0] ?? ''
@@ -524,6 +543,16 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   // ⚡ 补强（对抗审计 G2）：`@submit.prevent` 没有断言。去掉后 162/162 全绿。
   //   el-form 渲染的是真 <form>：一旦以后被加上 submit 按钮，Enter 会同时「查」和「提交表单」
   //   → 页面刷新/跳转，用户看到的是「列表被冲掉」。
+  // ⚡ 新增（2026-10-10 对抗审计 #2）：页面坐标偏快，「筛选框加 label」
+  //   只落地在了全局变量页。现在两页都带 label（logs/audit 也带），内部才自洽。
+  yes(/label-width="72px"/.test(formTpl), '★筛选 form 带 label-width="72px"（与调用日志同档）')
+  for (const [lab, name] of [['\u8d44\u6e90\u540d', '\u8d44\u6e90\u540d'], ['\u7c7b\u578b', '\u7c7b\u578b'], ['\u8d44\u6e90 ID', '\u8d44\u6e90 ID']]) {
+    yes(new RegExp(`<el-form-item[^>]*label="${lab}"`).test(formTpl),
+       `★筛选项「${name}」带 label（不只是 placeholder）`)
+  }
+  // 轨宽必须从 200 提到 272：label 要吃掉 72px，不提的话输入框只剩 128px
+  yes(/grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(272px/.test(style),
+     '\u2605\u7b5b选\u8f68\u5bbd 272px（让出 72px label，\u5426则\u8f93\u5165\u6846\u53ea\u5269 128px\uff09')
   yes(/@submit\.prevent/.test(formTpl),
      '★筛选 form 带 @submit.prevent（Enter 既是快捷键又会提交表单）')
   yes(/:inline="true"/.test(formTpl), '筛选区是 el-form :inline（与调用日志同构）')
@@ -609,7 +638,7 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   // ⚠️ 规格 §4 的判据写的是 `width="1[0-4][0-9]"`（≤140）—— 那条太松：
   //   `width="100"` 也满足，而 100 装不下 编辑(32)+滑块(40)+删除(32)+间距，
   //   控件会挤到换行。这里钉**确切值** 130，与 spec §3.5 的宽度依据一致。
-  yes(/label="操作"[^>]*width="130"/.test(view), '★操作列宽度恰好 130')
+  yes(/label="操作"[^>]*width="148"/.test(view), '★操作列宽度恰好 130')
   // 删列时最容易连带删掉的是滑块 —— 所以这里重新钉一遍它的六个要件
   yes(/active-value="inline"/.test(columnOf('操作')) &&
      /inactive-value="attachment"/.test(columnOf('操作')) &&

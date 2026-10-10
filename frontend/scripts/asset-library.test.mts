@@ -1703,26 +1703,41 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
    *   gate 写法）整个落在片段**之外**，断言会漏。本组第一版就是这么漏掉的：
    *   变异测试实测该变异 ESCAPED（自测时才发现，已修）。
    */
+  // ⚡ 必须只在**表格列**里找，不能全文 `indexOf('label="X"')`（2026-10-10 实测踩到）：
+  //   本轮给资源库的三个筛选项加了 label（「资源名/类型/资源 ID」），
+  //   它们是 el-form-item、也写 label="X"，全文搜索会先命中筛选框而不是表格列。
+  //   后果：下面三条「资源 ID 列」断言全部假红，而实际叠在的是另一处
+  //   引入的 <style scoped> 里。判据用 `<el-table-column` 前缀而不是裸 label=。
+  const columnStart = (label: string): number => {
+    let from = 0
+    for (;;) {
+      const hit = view.indexOf('<el-table-column', from)
+      if (hit < 0) return -1
+      const tagEnd = view.indexOf('>', hit)
+      if (view.slice(hit, tagEnd).includes(`label="${label}"`)) return hit
+      from = hit + 1
+    }
+  }
   const columnOf = (label: string): string => {
-    const at = view.indexOf(`label="${label}"`)
+    const at = columnStart(label)
     if (at < 0) return ''
     // 末列后面没有下一个 <el-table-column>（-1），退回 </el-table> 收尾
     const next = view.indexOf('<el-table-column', at + 1)
     const end = next < 0 ? view.indexOf('</el-table>', at) : next
-    return between(view.lastIndexOf('<el-table-column', at), end)
+    return between(at, end)
   }
 
   // ── 1. 有没有这一列，以及排在哪 ──────────────────────────────────────────
   // 缺陷：列表里压根没有 id 列，用户配引用时无从得知该填什么
   yes(/<el-table-column[^>]*label="资源 ID"/.test(view), '列表有「资源 ID」列')
   // 缺陷：插在「操作」（fixed="right"）之后会被固定列盖住，或要横向滚动才看得到
-  const nameColAt = view.indexOf('label="名称"')
-  const refColAt = view.indexOf('label="资源 ID"')
+  const nameColAt = columnStart('名称')
+  const refColAt = columnStart('资源 ID')
   const refCol = columnOf('资源 ID')
   yes(nameColAt > -1 && refColAt > nameColAt, '「资源 ID」列排在「名称」列之后')
   // 缺陷：排在「操作」（fixed="right"）之后 → 被固定列盖住，或得横向滚动才看得到。
   //   第一版只钉了「在名称之后」，实测「挪到操作列之后」这个变异 ESCAPED，已补。
-  const opsColAt = view.indexOf('label="操作"')
+  const opsColAt = columnStart('操作')
   yes(opsColAt > -1 && refColAt < opsColAt, '「资源 ID」列排在「操作」列之前（不被固定列盖住）')
   // 缺陷：新列抢「名称」的余量 → 窄屏下名称被挤扁（窄屏布局由 8a01a3f 钉过）
   yes(/\swidth="\d+"/.test(refCol) && !/min-width/.test(refCol),

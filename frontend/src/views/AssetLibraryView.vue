@@ -91,8 +91,8 @@
         · 点「查询」    → 查；点「重置」→ 清空三条件 + 回第 1 页 + 查
       ⚠️ 类型下拉**不再**绑 @change="applyFilters()"。
     -->
-    <el-form :inline="true" class="page-filters al-filters" @submit.prevent>
-      <el-form-item>
+    <el-form :inline="true" class="page-filters al-filters" label-width="72px" @submit.prevent>
+      <el-form-item label="资源名">
         <el-input
           v-model="keyword"
           placeholder="搜索资源名"
@@ -101,12 +101,12 @@
           @keyup.enter="applyFilters()"
         />
       </el-form-item>
-      <el-form-item>
+      <el-form-item label="类型">
         <el-select v-model="kindFilter" class="page-filter-input">
           <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
         </el-select>
       </el-form-item>
-      <el-form-item>
+      <el-form-item label="资源 ID">
         <el-input
           v-model="assetIdRaw"
           placeholder="资源 ID"
@@ -120,10 +120,13 @@
            中间留 700~800px 空白），记在 LogListView 的 .filter-actions 注释里。
            本页 3 条件 + 2 按钮，1280px 容器下 minmax(200px,1fr) 恰好 4 列一行。 -->
       <el-form-item class="filter-actions">
-        <el-button type="primary" size="small" :loading="loading" @click="applyFilters()">
+        <el-button type="primary" :loading="loading" @click="applyFilters()">
+      <!-- ⚠️ **刻意不用 size="small"**：它给 24px 高，与 32px 的输入框不等高、
+           基线错位 4px（对抗审计 D 项实测；logs/audit 两页都是 32px）。
+           「参考调用日志」在这一条上就是参考 32px 那一档。 -->
           <el-icon><search /></el-icon><span>查询</span>
         </el-button>
-        <el-button size="small" @click="onResetFilters">
+        <el-button @click="onResetFilters">
           <el-icon><refresh-left /></el-icon><span>重置</span>
         </el-button>
       </el-form-item>
@@ -276,21 +279,26 @@
         编辑(≈32) + 滑块(40) + 删除(32) + gap(8×2) + 内边距(16) ≈ 130。
         滑块本身一个字都没动（两态值 / inline-prompt / 两态文案 / @change 全在）。
       -->
-      <el-table-column label="操作" width="130" fixed="right" align="center">
+      <!-- 148：编辑(≈28) + gap10 + 滑块(≈40) + gap10 + 删除(≈28) = 116，
+               加格内左右各 8px 边距 = 132。原 130 是**三个控件零间距**
+               时代的值（.al-ops 当时没有 gap），挤在一起看着像一坨
+               （对抗审计 D/E 项截图实测）。 --><el-table-column label="操作" width="148" fixed="right" align="center">
         <template #default="{ row }">
           <div v-if="canEdit" class="al-ops">
             <el-button link size="small" type="primary" @click="openEdit(row)">编辑</el-button>
             <!-- 资源库这一级是**默认值来源**，模板级可以覆盖它，所以这里没有
                  「继承」这一态 —— 两态滑块就是完整的取值域。 -->
-            <el-switch
-              :model-value="row.delivery"
-              active-value="inline"
-              inactive-value="attachment"
-              active-text="预览"
-              inactive-text="下载"
-              inline-prompt
-              @change="onDeliveryChange(row, $event as Delivery)"
-            />
+            <el-tooltip content="响应的展示方式：预览=直接显示，下载=带下载头" placement="top">
+              <el-switch
+                :model-value="row.delivery"
+                active-value="inline"
+                inactive-value="attachment"
+                active-text="预览"
+                inactive-text="下载"
+                inline-prompt
+                @change="onDeliveryChange(row, $event as Delivery)"
+              />
+            </el-tooltip>
             <el-button link size="small" type="danger" @click="onDelete(row)">删除</el-button>
           </div>
           <span v-else class="al-empty">只读</span>
@@ -937,8 +945,24 @@ watch(projectId, () => {
    本地再写一份就是「第三份副本」，`page-style.test.mts` 的负向守卫会红。
    所以下外边距挂在页面私有的 .al-filters 上（原来它也带 margin-bottom: 12px，
    改用全局栅格后这层间距没了，表格会贴上来）。 */
+/* 筛选轨流头通用的 200px 是给「无 label」页面定的；本页三个筛选项都带 label
+   （label-width 72px），轨宽到 272px 才能让输入框保持可用宽度（否则只剩 128px）。
+   与 ProjectVarsView 同设，同理。 */
 .al-filters {
   margin-bottom: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(272px, 100%), 1fr));
+}
+/* 动作区自身没有 label，补 72px 空栏位才能与各列输入框左边缘成一条纵线
+   （否则按钮比上方输入框向左突出一截，一列列扫过去全是锯齿）。 */
+.filter-actions :deep(.el-form-item__content) {
+  padding-left: 72px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+}
+.filter-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 .filter-actions {
   min-width: 0;
@@ -998,10 +1022,13 @@ watch(projectId, () => {
 
 /* 「引用串」一格的等宽样式已搬进 AssetRefCell.vue（弹窗那一格要用同一份） */
 
+/* gap 是必须的：原先这里**没有间距**，编辑/滑块/删除三个控件直接贴死，
+   在 130px 格里读起来像一坨而不是三个动作（对抗审计实测）。 */
 .al-ops {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: 10px;
 }
 .al-empty {
   font-size: 12px;

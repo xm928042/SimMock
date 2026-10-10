@@ -358,7 +358,9 @@ console.log('\n== 2b) 「新建变量」挪进筛选行 ==')
   // 防误伤：三条数据通路一个都不能跟着搬家丢掉
   yes(/@click="openDialog\(\)"/.test(createBtn), '★「新建变量」仍调 openDialog()')
   yes(/v-if="canEdit"/.test(createBtn), '★仍受 canEdit 门禁（只读用户这一格不渲染）')
-  yes(/size="small"/.test(createBtn), '仍是 size="small"（与同行按钮同档）')
+  // 已改（2026-10-10 对抗审计 D 项）：small = 24px，与 32px 输入框不等高、基线错位 4px。
+  //   三枚按钮现在同为 32px，与 logs/audit 对齐。
+  yes(!/size="small"/.test(createBtn), '★「新建变量」不用 size="small"（与同行按钮同档 32px）')
   // ⚠️ 视觉档位要跟着改：原来在页头是唯一的 primary 实心按钮；现在同格里
   //   「查询」也是 primary，再来一枚实心 primary 就是两个主按钮抢焦点。
   //   所以它必须 plain（次级），而「查询」仍是实心。

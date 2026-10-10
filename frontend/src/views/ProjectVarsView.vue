@@ -67,13 +67,17 @@
         />
       </el-form-item>
       <el-form-item class="filter-actions">
-        <el-button type="primary" size="small" :loading="loading" @click="onQuery()">
+      <!-- ⚠️ 筛选行三枚按钮**刻意不用 size="small"**：它给 24px 高，
+           与 32px 的输入框不等高、基线错位 4px（对抗审计 D 项实测；
+           logs/audit 两页都是 32px）。表格与弹窗内的 small 不改 ——
+           那是密排区域，缩小是对的。 -->
+        <el-button type="primary" :loading="loading" @click="onQuery()">
           <el-icon><search /></el-icon><span>查询</span>
         </el-button>
-        <el-button size="small" @click="onResetFilters">
+        <el-button @click="onResetFilters">
           <el-icon><refresh-left /></el-icon><span>重置</span>
         </el-button>
-        <el-button v-if="canEdit" type="primary" plain size="small" @click="openDialog()">
+        <el-button v-if="canEdit" type="primary" plain @click="openDialog()">
           <el-icon><plus /></el-icon><span>新建变量</span>
         </el-button>
       </el-form-item>
@@ -95,40 +99,6 @@
               拉明文是一次成员权限请求 + 翻页扫描，可能几百毫秒，这段时间
               既要看得见在动（:loading 转圈）又要能问出为什么（tooltip 仍在）。
           -->
-          <span class="vars-value-ops">
-            <el-tooltip :content="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'" placement="top">
-              <span class="vars-op-wrap">
-                <el-button
-                  link
-                  class="vars-op-btn"
-                  :icon="revealedIds.has(row.id) ? Hide : View"
-                  :loading="revealingId === row.id"
-                  :aria-label="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'"
-                  @click="toggleReveal(row)"
-                />
-              </span>
-            </el-tooltip>
-            <!-- 放大：值可能极长（一整份 JSON / 私钥），单元格看不完、列的
-                 overflow-tooltip 也会被窗口裁掉。⚠️ 没点过「查看」时**先拉
-                 明文** —— 掩码串放大没意义，弹窗里就是一串 abc***。
-                 取不到明文（403）就不弹窗，ensurePlaintext 里已给过 toast。
-                 ⚠️ 文案是「放大查看」而不是照抄 BankOpDialog 的「放大编辑」：
-                 那边的弹窗能改能存，这边是**只读**查看器（textarea readonly、
-                 页脚只有关闭）。写「编辑」会让人以为进去能改，改完还能保存，
-                     而实际上改动静默丢失 —— 文案比图标更早被当成承诺。 -->
-            <el-tooltip content="放大查看" placement="top">
-              <span class="vars-op-wrap">
-                <el-button
-                  link
-                  class="vars-op-btn"
-                  :icon="FullScreen"
-                  :loading="expandingId === row.id"
-                  aria-label="放大查看"
-                  @click="openExpand(row)"
-                />
-              </span>
-            </el-tooltip>
-          </span>
         </template>
       </el-table-column>
       <el-table-column label="来源" width="110">
@@ -142,9 +112,49 @@
           <span v-else class="vars-empty">—</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="130" fixed="right" align="center">
+      <!-- 190：查看(30) + 放大(30) + gap + 编辑(30) + gap + 删除(30)，加格内边距。
+           操作列是 **sticky** 的一位（固定在右），所以横向滚动时不会被挤出可视区。 -->
+      <el-table-column label="操作" width="190" fixed="right" align="center">
         <template #default="{ row }">
           <div class="vars-ops">
+            <!-- 从值列搬来的两枚。操作列可见性优先于值列：
+                 值列 min-width 220 是最宽的一列，窄屏下它是第一个被挤出去的。
+                 且两者都是「看这一行」的操作，放在一起不拆。 -->
+            <span class="vars-value-ops">
+              <el-tooltip :content="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'" placement="top">
+                <span class="vars-op-wrap">
+                  <el-button
+                    link
+                    class="vars-op-btn"
+                    :icon="revealedIds.has(row.id) ? Hide : View"
+                    :loading="revealingId === row.id"
+                    :aria-label="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'"
+                    @click="toggleReveal(row)"
+                  />
+                </span>
+              </el-tooltip>
+              <!-- 放大：值可能极长（一整份 JSON / 私钥），单元格看不完、列的
+                   overflow-tooltip 也会被窗口裁掉。⚠️ 没点过「查看」时**先拉
+                   明文** —— 掩码串放大没意义，弹窗里就是一串 abc***。
+                   取不到明文（403）就不弹窗，ensurePlaintext 里已给过 toast。
+                   ⚠️ 文案是「放大查看」而不是照抄 BankOpDialog 的「放大编辑」：
+                   那边的弹窗能改能存，这边是**只读**查看器（textarea readonly、
+                   页脚只有关闭）。写「编辑」会让人以为进去能改，改完还能保存，
+                       而实际上改动静默丢失 —— 文案比图标更早被当成承诺。 -->
+              <el-tooltip content="放大查看" placement="top">
+                <span class="vars-op-wrap">
+                  <el-button
+                    link
+                    class="vars-op-btn"
+                    :icon="FullScreen"
+                    :loading="expandingId === row.id"
+                    aria-label="放大查看"
+                    @click="openExpand(row)"
+                  />
+                </span>
+              </el-tooltip>
+            </span>
+
             <el-tooltip v-if="canEdit" content="编辑" placement="top">
               <button type="button" class="vars-op" @click="openDialog(row)">
                 <el-icon :size="18"><edit /></el-icon>

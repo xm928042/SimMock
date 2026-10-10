@@ -798,9 +798,15 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   gap: 8px;
 }
 .lg-title {
+  /* 与全局 `.page-title` 对齐（对抗审计 D 项实测：字号已对齐到 14px，
+     但色值 #303133 与 line-height 仍各说各话，并排时标题基线差 ~9px）。
+     #303133 是 Element Plus 的默认正文色、硬编码；改用项目 token 后
+     两页同源 —— 方向是「让硬编码的迁就 token 的」，不是反过来：
+     token 是这个仓的颜色真源（theme.css:21）。 */
   font-size: 14px;
   font-weight: 600;
-  color: #303133;
+  color: var(--mp-color-text-primary);
+  line-height: 1.2;
 }
 .lg-cd-arrow {
   margin-left: 4px;
