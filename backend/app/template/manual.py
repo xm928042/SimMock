@@ -29,16 +29,26 @@ class FunctionMeta(TypedDict, total=False):
     description: str
     example: str
     returns: str
-    # 条目形态：`expr` = `${...}` 表达式（可「试运行」「插入」），
-    # `snippet` = JSON 结构片段（只给「插入」，整段塞进模板才有意义）。
-    # **每个分类的条目都显式写**，不靠「缺省即 expr」：少写一个键就静默变成
-    # 另一种形态，而读侧的 `.get("kind", "expr")` 会把漏写继续放过。
+    # 条目形态，决定前端给不给「试运行」按钮：
+    # - `expr`（缺省）= `${...}` 表达式，可「试运行」「插入」；
+    # - `snippet` = JSON 结构片段，**只给「插入」**，整段塞进模板才有意义。
     #
-    # TODO(任务 5 / 前端)：目前**前端还没有消费这个键** ——
+    # ⚠️ 覆盖范围**只有 context / directive 两个分类**，不是「每个分类都显式写」。
+    # 实测 407 条里只有 22 条带 `kind`：faker 的 385 条由
+    # `faker_method_entries()` / `faker_locale_entries()` 批量生成，不写这个键，
+    # 靠缺省当 expr。所以读侧**必须**用 `.get("kind", "expr")` 兜底 ——
+    # 这 385 条永远走不到「缺键就红」那条路。context 那 22 条仍逐条显式写
+    # （`test_context_entries_are_expr` 守的就是这个），因为它们是手写的、
+    # 漏写就会静默变成另一种形态。
+    #
+    # ⚠️ **隐藏「试运行」按钮是 snippet 的唯一防线，不是「优雅报错」**：
+    # `/template/try` 走 `eval_expression`，`{"$if": ...}` 是合法 Python dict
+    # 字面量，会**求值成功并把未渲染的模板原样回显**（实测 8/8 全部 ok=true）。
+    # 见 `_DIRECTIVE_ENTRIES` 区块注释。
+    #
+    # TODO(前端任务)：目前**前端还没有消费这个键** ——
     # `FunctionLibrary.vue:46` 对每条都无条件渲染「试运行」「插入」两个按钮。
-    # 任务 5 引入 `snippet` 条目时，要一并让面板按 `kind` 决定给不给
-    # 「试运行」（整段 JSON 片段当表达式跑没有意义）。开关生效前，
-    # 这里的 `kind` 只是给测试与后来者看的声明，不是行为契约。
+    # 引入 `snippet` 条目后，要一并让面板按 `kind` 决定给不给「试运行」。
     kind: str
 
 
@@ -157,9 +167,27 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
 # 就是语法错，`/template/try` 也只接受裸表达式、跑不了它们。所以统一标
 # `kind="snippet"`，前端据此隐藏「试运行」「插入」按钮，只作参考与复制。
 #
-# 每条示例都是**可直接粘贴的完整 JSON 片段**，且每条都过了两道守卫：
+# 每条示例都是**可直接粘贴的完整 JSON 片段**，且每条都过了三道守卫：
 # `json.loads` 验语法、`render_json` 验指令名与结构真的对（后者能挡住
-# 「JSON 合法但指令拼错」——光验语法等于没验）。
+# 「JSON 合法但指令拼错」——光验语法等于没验）、`_EXPECTED_DIRECTIVE`
+# 钉死渲染结果（能挡住「渲染得出东西但语义是错的」，见测试文件）。
+#
+# ⚠️⚠️ **`kind="snippet"` 隐藏「试运行」按钮是唯一防线，绝不能指望它优雅报错。**
+#
+# 面板「试运行」的**真实代码路径**是 `FunctionLibrary.vue:199` 的
+# `unwrapTemplateExpr` → `POST /template/try` → `eval_expression`
+# （`routers/template_tools.py:686`），**不是** `render_json`。这 8 条示例
+# 整段都是合法 Python dict 字面量，`eval_expression` 会**直接求值成功**，
+# 把未渲染的模板原样回显 —— 实测 8/8 `ok=true`、零报错：
+#
+#     $if  → {"$if": "request.headers['X-Vip'] == 'true'", "$then": {...}, "$else": {...}}
+#
+# 注意输出里出现了 `$then` / `$else` 这种**真实渲染结果里根本不存在的键**
+# （`render_json` 早已把它们吃掉了），用户会以为自己看到了引擎的真实行为。
+#
+# 所以下一个前端任务的验收标准是「**snippet 卡片不渲染试运行按钮**」，
+# **不是**「试运行能优雅报错」—— 按后者验收会当场通过而 bug 依旧。
+# 在按钮隐藏之前，本区块的示例若被误当表达式试运行，一律是「假成功」。
 
 _LOOP_VARS = (
     "循环体可用变量：`index`（0 起）、`index1`（1 起）、`total`、"

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -205,16 +206,50 @@ def test_directive_entries_are_non_empty():
 
 
 def test_repeat_examples_mention_loop_vars():
-    """`${repeat(...)}` 的循环体变量必须写出来，否则用户写了 `${index}` 不知道从哪来。"""
+    """`${repeat(...)}` 的循环体变量必须写出来，否则用户写了 `${index}` 不知道从哪来。
+
+    元组里的 5 个词与 `_LOOP_VARS` **逐字对应** —— `index1` 也在承诺范围内，
+    漏掉它就会出现「文档说有、说明里没写、守卫也没查」的三方不一致。
+    """
     assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):
         if "repeat" in e["name"]:
-            for v in ("index", "total", "first", "last"):
+            for v in ("index", "index1", "total", "first", "last"):
                 assert v in e["description"], f"{e['name']} 的说明里没有 {v}"
 
 
+# 控制指令的期望输出，表与 `_EXPECTED` 同构：**全部是实跑 `_ctx()` 打印出来的**，
+# 不是照着示例推的。
+#
+# 为什么必须钉死取值 —— 只断言「渲染出了非空结果」时，下面这类 mutant 全部存活：
+# - `${index1}` 改成 `${total}`：3 行变成 `{"rows": [2, 2]}`，**非空、语法合法、
+#   不报错**，但语义完全错（用户以为在拿序号，实际拿到总数）；
+# - `as='x'` 示例的下标改成点号（`rows` 不撞 dict 方法名，两种写法都跑得通）：
+#   输出一模一样，示例却不再演示 description 强调的「撞方法名时必须用下标」。
+#
+# 前者只有钉取值才杀得掉；后者要靠示例源码本身的形状（见下 `_SUBSCRIPT_EXAMPLE`）。
+_DIRECTIVE_EXPECTED = {
+    "$if": '{"tier": "vip"}',        # headers={"X-Vip": "true"} → 命中 $then
+    "$switch": '{"limit": 100}',     # query={"plan": "pro"} → 命中第一个分支
+    "$raw": '{"literal": "${not_rendered}"}',
+    "${repeat(n)}": '{"items": [{"i": 0}, {"i": 1}, {"i": 2}]}',   # index 0 起，共 3 次
+    "${repeat(arr, as='x')}": '{"rows": ["a", "b"]}',   # body 里 rows 长度 2
+    "${repeat(arr)}": '{"rows": [1, 2]}',              # 同上，取 index1（1 起）
+    "$${ 转义": '{"literal": "${not_a_placeholder}"}',
+}
+# `$set` 只能正则匹配：示例里是 `${random_int(1, 5)}`，每次渲染都不同。
+# 范围不是拍脑袋的 —— `random_int` 实现是 `random.randint(min, max)`
+# （`app/template/functions/random_fns.py:10-14`，**闭区间** [min, max]），
+# 且实测 200 次恰好落在 1~5 五个值上、与闭区间一致。
+_SET_PATTERN = re.compile(r'^\{"count": [1-5]\}$')
+# `as='x'` 那条示例必须用**下标**取数组。这不是风格偏好：点号写法在字段名
+# 撞上 dict 方法（items / keys / values / get）时取到的是绑定方法不是值，会报
+# 「repeat 参数必须是整数或数组」。示例要教会用户下标写法，就得自己先下标。
+_SUBSCRIPT_EXAMPLE = "${repeat(request.json['rows'], as='it')}"
+
+
 def test_every_directive_example_renders_in_template():
-    """合法 JSON 只是底线 —— 示例还要真的渲染得出东西。
+    """合法 JSON 只是底线 —— 示例还要真的渲染出**正确**的东西。
 
     用 `render_json` 走完整 AST 遍历，覆盖 `$set` / `$if` / `$switch` /
     `$repeat` 的结构处理。`json.loads` 只能验语法，验不了「指令名字写错了
@@ -225,11 +260,12 @@ def test_every_directive_example_renders_in_template():
     绑定方法（实测报「repeat 参数必须是整数或数组，收到
     builtin_function_or_method」），示例必须演示下标写法。
 
-    注意：控制指令示例引用的是 `request.headers['X-Vip']` /
-    `request.query.plan` / `request.json['rows']` 这些**只在填满上下文里
-    才存在**的字段。这里只守「示例本身能渲染出非空结果」；面板默认空上下文
-    下会渲染成 fallback/被移除，那不是缺陷 —— snippet 类卡片本就不给
-    「试运行」按钮（前端按 `kind` 隐藏）。
+    ⚠️ 这里守的是**渲染语义**，不是面板「试运行」。面板「试运行」走的是
+    `unwrapTemplateExpr` → `/template/try` → `eval_expression`，那 8 条示例
+    全是合法 Python dict 字面量，会**求值成功并原样回显未渲染的模板**
+    （实测 8/8 ok=true，`$if` 那条还会显示 `$then` / `$else` 这种真实结果里
+    不存在的键）。所以**隐藏按钮是唯一防线**，见 `manual.py` 的
+    `_DIRECTIVE_ENTRIES` 区块注释；不要指望那里「优雅报错」。
     """
     from app.template.json_ast import render_json
 
@@ -237,4 +273,49 @@ def test_every_directive_example_renders_in_template():
     assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):
         out = render_json(e["example"], ctx)
-        assert out.strip() not in ("", "{}"), f"{e['name']} 渲染出空对象: {e['example']}"
+        # ⚠️ `"null"` 必须在黑名单里：顶层条件不成立时 `render_json` 返回的是
+        # 字符串 "null"（`json_ast.py:332-334`，_REMOVE → JSON null），
+        # **不是** "{}"。漏了它，「把 $if 条件改成恒假 / 删掉 $else」这种
+        # 最贴近真实编辑事故的 mutant 会静默存活。
+        assert out.strip() not in ("", "{}", "null"), f"{e['name']} 渲染出空结果: {e['example']}"
+
+
+def test_every_directive_example_renders_expected_value():
+    """「渲染出非空结果」仍不够 —— 必须钉死**取值**，否则语义错也全绿。
+
+    典型 mutant：`${repeat(arr)}` 的循环体里把 `${index1}` 改成 `${total}`，
+    输出从 `{"rows": [1, 2]}` 变成 `{"rows": [2, 2]}` —— 非空、合法、不报错，
+    但用户以为在拿序号、实际拿到总数。这类 bug 只有取值守卫杀得掉。
+    """
+    from app.template.json_ast import render_json
+
+    ctx = _ctx()
+    for e in list_functions("directive"):
+        out = render_json(e["example"], ctx).strip()
+        name = e["name"]
+        if name == "$set":
+            # 唯一的随机条目：示例用 random_int(1, 5)，闭区间，值必然是 1~5。
+            assert _SET_PATTERN.match(out), (
+                f"$set 应渲染成 {{\"count\": 1..5}}（random_int 是闭区间），实得 {out!r}"
+            )
+            continue
+        assert name in _DIRECTIVE_EXPECTED, (
+            f"{name} 不在 _DIRECTIVE_EXPECTED 里 —— 新增 directive 条目请一并登记期望值，"
+            f"否则它不受取值守卫保护"
+        )
+        assert out == _DIRECTIVE_EXPECTED[name], (
+            f"{name} 渲染成 {out!r} 而不是 {_DIRECTIVE_EXPECTED[name]!r}"
+            f"（示例：{e['example']}）"
+        )
+
+
+def test_as_example_demonstrates_subscript_access():
+    """`as='x'` 那条示例必须用下标取数组，否则它没在教用户该用的写法。
+
+    光靠取值守卫杀不掉这个 mutant：`rows` 不撞 dict 方法名，点号与下标
+    渲染结果一模一样，示例却悄悄从「示范下标」退化成「示范点号」。
+    """
+    ex = next(e for e in list_functions("directive") if e["name"] == "${repeat(arr, as='x')}")
+    assert _SUBSCRIPT_EXAMPLE in ex["example"], (
+        f"示例应演示下标写法 {_SUBSCRIPT_EXAMPLE}，实得 {ex['example']}"
+    )
