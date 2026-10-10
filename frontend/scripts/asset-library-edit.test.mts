@@ -191,13 +191,27 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
       fixed: pick('fixed'),
     }
   })
-  // ⚠️ 2026-10-10 四轮：加了批量删除，表格多出**一列多选**（type="selection"），
-  //    九列变十列。把多选列单列出来断，其余九列的 label / 顺序 / 宽度**逐一不变**
-  //    —— 那九条才是这组原本要守的东西（删「展示」列的成果不能被这波顺手改掉）。
-  const bodyCols = columns.filter((c) => c.type !== 'selection')
+  // ⚠️ 2026-10-10 四轮：加了批量删除，表格多出**一列多选**（type="selection"）。
+  // ⚠️ 2026-10-10 七轮：又加了**一列行号**（type="index" label="#"），与调用日志/
+  //    用户管理一致（用户反馈「缺少序号」）。所以现在是：多选 + 行号 + 原九列。
+  //    把这两列功能列单列出来断，原九列的 label / 顺序 / 宽度**逐一不变**
+  //    —— 那九条才是这组原本要守的东西（删「展示」列的成果不能被后续改动顺手改掉）。
   const selCols = columns.filter((c) => c.type === 'selection')
+  const idxCols = columns.filter((c) => c.type === 'index')
+  const bodyCols = columns.filter((c) => c.type !== 'selection' && c.type !== 'index')
   eq(selCols.length, 1, '★恰有一列多选（批量删除用，不能多也不能少）')
   eq(selCols[0]?.width, '44', '多选列宽 44（勾选框 14 + 单元格内距，再窄就点不准）')
+  // 行号列：宽 96 与调用日志/用户管理逐字一致，且必须跨页连续（服务端分页）
+  eq(idxCols.length, 1, '★恰有一列行号（用户反馈「缺少序号」）')
+  eq(idxCols[0]?.label, '#', '行号列 label 是 #')
+  eq(idxCols[0]?.width, '96', '★行号列宽 96（与调用日志/用户管理一致；.cell padding 吃 24px，数字放不下会逐字换行）')
+  yes(/:index="rowIndex"/.test(tpl),
+     '★行号列绑 :index="rowIndex"（服务端分页下跨页连续，否则每页都从 1 重来）')
+  yes(/makeRowIndex/.test(code), '★rowIndex 由 makeRowIndex 生成（(page-1)*pageSize + 下标 + 1）')
+  // 行号列必须在多选列之后、其余列之前
+  const order = columns.map((c) => c.type === 'selection' ? 'sel' : c.type === 'index' ? 'idx' : c.label)
+  const selAt = order.indexOf('sel'), idxAt = order.indexOf('idx')
+  yes(selAt === 0 && idxAt === 1, '★列序是 多选 → 行号 → 业务列')
   eq(bodyCols.map((c) => c.label),
      ['预览', '名称', '资源 ID', '类型', '文件格式', '大小', '尺寸', '引用', '操作'],
      '★其余九列的 label 与顺序不变（2026-10-10 删掉了「展示」列，其余一列没动）')
@@ -208,7 +222,7 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
      ['72', 'min 160', '136', '110', '120', '96', '96', '76', '148'],
      '★其余九列的宽度逐一不变（「操作」200 → 148，那八列一个都没动）')
   eq(bodyCols.filter((c) => c.fixed === 'right').map((c) => c.label), ['操作'],
-     '只有「操作」列是固定右侧（其余八列都没被加上 fixed）')
+     '只有「操作」列是固定右侧（其余列都没被加上 fixed）')
   // 「名称」必须还是 min-width：它要吃掉改动让出来的余量
   yes(/label="名称"[^>]*min-width="160"/.test(tpl), '「名称」仍是 min-width=160（继续吃余量）')
 }

@@ -746,6 +746,23 @@ body,
   border: 1px solid var(--mp-color-border);
   border-radius: var(--mp-radius-lg);
   overflow: hidden;
+  /* ── 五页等高（宽也等）────────────────────────────────────────────────────
+     卡片最高一屏，超出由表格内部滚，而不是把整页顶高。
+     实测：不锁的话，调用日志 20 行时卡片 907.8、全局变量 20 行时 1027.8、
+     审计日志 956.8、用户管理 926.7，而资源库/全局变量（行少时）是 896 ——
+     四个数，用户「几个菜单来回点感觉宽高有点不一样」就是这个。
+     根因在 .app-shell：它是 min-height:100vh（不是 height），内容更高就更高，
+     整条 flex 链（app-main → workbench → wb-main）的 min-height 都是 auto/兜底值，
+     拦不住。改 .app-shell 会波及登录页与各设置页，所以只在这里锁卡片。
+
+     52px = .app-main 上下 padding(28+24)。
+     ⚠️ 两条必须配套，少一条五页就还差 2px：
+       ① box-sizing:border-box —— 否则 height/max-height 不含 border，自带
+          1px 边框的两页（审计日志/用户管理）会比退壳的三页高 2px；
+       ② .wb-main 改用 inset box-shadow 代替 border —— 否则它的 2px 边框会
+          让里面三页的卡片窄 2px、可用高度少 2px（见 WorkbenchView 的注释）。 */
+  box-sizing: border-box;
+  max-height: calc(100vh - 52px);
   /* 容器查询基准：量的是这张卡片自己的宽度，不是视口。
      左侧栏收起时 232px→64px，内容宽度变了而视口没变 —— 用视口断点会判错，
      容器查询量卡片自己，rail 收不收起都准。 */
@@ -905,11 +922,16 @@ body,
    此前 .app-main 是 overflow-x:hidden，宽表格是被**直接裁掉**的
    （375px 下调用日志右侧操作点不到，就是这么来的），不是滚动。 */
 .mp-tbl-scroll {
-  overflow-x: auto;
+  /* x/y 都开：横向滚宽表格，纵向滚「本页放不下的行」。
+     ⚠️ 纵向必须能滚，否则内容高的那一页会把整张卡片撑高（见 .mp-page 的
+     max-height 注释），五页高度就不齐了。 */
+  overflow: auto;
   overscroll-behavior-x: contain;
   /* 吃掉卡片内剩余高度，把分页栏推到卡片底部。不这么做的话，数据少时表格与
-     分页栏之间是一片「哪都不属于」的空白，看着像页面没加载完。 */
-  flex: 1 0 auto;
+     分页栏之间是一片「哪都不属于」的空白，看着像页面没加载完。
+     ⚠️ shrink 必须是 1（不是 0）：0 表示「内容再高也不压缩」，那只会在数据多的
+     页面把卡片顶出视口；1 + min-height:0 才是「高度由 flex 分配定，超出内部滚」。 */
+  flex: 1 1 auto;
   min-height: 0;
   /* ⚠️ 表格区与分页栏之间**不画分隔线**（2026-10-10 用户判定后移除）。
      原来靠 .mp-sec 的 border-bottom 画了一条，但它与表格自己的行边框重复

@@ -1096,7 +1096,11 @@ async function onConfirmImport() {
 .wb-main {
   flex: 1;
   background: #fff;
-  border: 1px solid #ebeef5;
+  /* ⚠️ 用 inset box-shadow 而不是 border：border 会占 2px 布局空间，使里面的
+     列表卡片比 app-main 直下的两页（审计日志/用户管理）窄 2px、矮 2px ——
+     实测五页卡片宽 1201 vs 1203、高 896 vs 898，「几个菜单来回点感觉宽高
+     有点不一样」就是这 2px。inset shadow 视觉上是同一条 1px 线，但不占位。 */
+  box-shadow: inset 0 0 0 1px #ebeef5;
   border-radius: var(--mp-radius-md);
   min-width: 0;
   display: flex;

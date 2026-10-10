@@ -344,10 +344,16 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
   yes(/min-height:\s*30px/.test(tierM), '★M 档输入框同步降到 30px（与按钮同基线）')
   yes(tierXS !== '', '（前提）theme.css 有 XS 档容器查询（≤559px）')
   yes(/height:\s*28px/.test(tierXS), '★XS 档按钮 28px（触摸可点下限，不再继续缩）')
-  // 表格滚动容器：宽表格在容器内横向滚，而不是被 .app-main 的 overflow-x:hidden 裁掉
+  // 表格滚动容器：宽表格横向滚、行多的表格纵向滚，而不是把整页顶高
   yes(/class="mp-sec mp-tbl-scroll"/.test(tpl), '★表格外包 .mp-tbl-scroll（窄屏横向滚，不被裁）')
   const tblScroll = /\.mp-tbl-scroll\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
-  yes(/overflow-x:\s*auto/.test(tblScroll), '★.mp-tbl-scroll 是 overflow-x:auto（不是 hidden）')
+  // ⚠️ 2026-10-10 起是 overflow:auto（x/y 都开），不再是只开 x：
+  //   只开 x 的话，某一页数据多几行会把整张卡片顶高，五页高度不齐
+  //   （实测调用日志 20 行时 907.8、全局变量 20 行时 1027.8，而资源库是 896）。
+  yes(/overflow:\s*auto/.test(tblScroll),
+     '★.mp-tbl-scroll 是 overflow:auto（横向滚宽表 + 纵向滚行多的表，不是 hidden）')
+  yes(/flex:\s*1 1 auto/.test(tblScroll),
+     '★表格区 flex 是 1 1 auto（shrink=1 才会被压回一屏内；0 会把卡片顶出视口）')
 }
 
 /* ===========================================================================

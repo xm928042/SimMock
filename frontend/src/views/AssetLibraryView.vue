@@ -211,6 +211,10 @@
         <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
              el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
         <el-table-column type="selection" width="44" :selectable="() => canEdit" />
+        <!-- 行号列：跨页连续（服务端分页，否则每页都从 1 重来）。
+             列宽 96px 与调用日志/用户管理一致 —— .cell 左右各 12px padding 吃掉
+             24px，数字放不下会逐字换行；96px 覆盖到 7 位数。 -->
+        <el-table-column type="index" label="#" width="96" :index="rowIndex" />
       <el-table-column label="预览" width="72" align="center">
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
@@ -550,6 +554,7 @@ import {
 } from '@/api/assets'
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
+import { makeRowIndex } from '@/utils/rowIndex'
 import { detailToUserText } from '@/utils/errorText'
 import AssetRefCell from '@/components/workbench/AssetRefCell.vue'
 import {
@@ -588,6 +593,11 @@ const page = ref(1)
  *  page_size（前端 assets.ts 的注释写「固定 20 条/页」）。这次前后端一起补：
  *  后端 list_assets 加 page_size(ge=1, le=200)，前端 listAssets 透传。 */
 const pageSize = ref(PAGE_SIZE)
+/** 行号跨页连续：(page-1)*pageSize + 页内下标 + 1。见 utils/rowIndex.ts */
+const rowIndex = makeRowIndex(
+  () => page.value,
+  () => pageSize.value,
+)
 const keyword = ref('')
 
 /** 切每页条数：必须回第 1 页。停在原页码会「跳页」—— 原来在第 5 页、每页

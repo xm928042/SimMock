@@ -133,6 +133,9 @@
         <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
              el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
         <el-table-column type="selection" width="44" :selectable="() => canEdit" />
+        <!-- 行号列：跨页连续（服务端分页，否则每页都从 1 重来）。
+             列宽 96px 与调用日志/用户管理一致。 -->
+        <el-table-column type="index" label="#" width="96" :index="rowIndex" />
       <el-table-column prop="name" label="变量名" min-width="140" />
       <el-table-column label="值" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">
@@ -358,6 +361,7 @@ import {
 } from '@/api/bank'
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
+import { makeRowIndex } from '@/utils/rowIndex'
 
 const route = useRoute()
 const projectId = ref(Number(route.params.id))
@@ -377,6 +381,11 @@ const total = ref(0)
  *  （ge=1, le=200），前端 listVariables 也早就透传，所以这只是把已有的能力
  *  接到界面上，不是新加一条数据通路。 */
 const pageSize = ref(PAGE_SIZE)
+/** 行号跨页连续：(page-1)*pageSize + 页内下标 + 1。见 utils/rowIndex.ts */
+const rowIndex = makeRowIndex(
+  () => page.value,
+  () => pageSize.value,
+)
 /** 变量名关键字。只在 onQuery / onResetFilters 时才真正发给后端（见模板注释） */
 const keyword = ref('')
 /** 已明文展示的行 id；掩码行不在此集合 */
