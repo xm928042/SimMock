@@ -751,6 +751,18 @@ body,
      容器查询量卡片自己，rail 收不收起都准。 */
   container-type: inline-size;
   container-name: mp-page;
+  /* ── 铺满一屏 ────────────────────────────────────────────────────────────
+     父级 .app-main 与 .wb-main 都是「纵向 flex + 高度确定」，所以用 flex 撑满，
+     不写 calc(100vh - …)：那条路要把 .app-main 的 padding(28+24) 与页头高度
+     全算进去，改一处就错一处，而 flex 会自动跟着变。
+     ⚠️ 必须是 `1 0 auto` 而不是 `1`（= 1 1 0%）：flex-basis 归 0 会让卡片在
+     内容高于容器时被压下去，而 .mp-page 有 overflow:hidden —— 那是直接把
+     表格下半部分裁掉。shrink 归 0 保证「内容更高时就长出去、页面滚动」，
+     只有「有剩余」时才撑满。 */
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
 }
 .mp-sec { border-bottom: 1px solid var(--mp-color-border-light); }
 .mp-sec:last-child { border-bottom: none; }
@@ -863,6 +875,22 @@ body,
 .mp-tbl-scroll {
   overflow-x: auto;
   overscroll-behavior-x: contain;
+  /* 吃掉卡片内剩余高度，把分页栏推到卡片底部。不这么做的话，数据少时表格与
+     分页栏之间是一片「哪都不属于」的空白，看着像页面没加载完。 */
+  flex: 1 0 auto;
+  min-height: 0;
+}
+
+/* 工作台里 .wb-main 已经是一张白卡（白底 + 1px border + 8px 圆角，且**没有
+   内边距**）。.mp-page 再画一张就是卡片套卡片：两张边框只差 1px，8px 与 12px
+   的圆角还错开，看着像一条糊掉的线。所以在 .wb-main 里 .mp-page 退化成
+   「只负责分块 + 铺满」，外壳交给 .wb-main。
+   ⚠️ 只撤背景/边框/圆角这三条，flex 与 container-type 必须留着 —— 后者是
+   响应式分档的基准，撤了四档全部失效。 */
+.wb-main .mp-page {
+  background: transparent;
+  border: none;
+  border-radius: 0;
 }
 
 /* ---------- 分页 ---------- */

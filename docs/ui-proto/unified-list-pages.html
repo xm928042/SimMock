@@ -75,7 +75,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
  *          容器查询直接量卡片自己，rail 收不收起都准。
  * ========================================================================= */
 .mp-page{background:var(--mp-color-bg-card);border:1px solid var(--mp-color-border);
-  border-radius:var(--mp-radius-lg);overflow:hidden;container-type:inline-size;container-name:page}
+  border-radius:var(--mp-radius-lg);overflow:hidden;container-type:inline-size;container-name:mp-page;
+  display:flex;flex-direction:column;flex:1 0 auto;min-height:0}
 .mp-sec{border-bottom:1px solid var(--mp-color-border-light)}
 .mp-sec:last-child{border-bottom:none}
 
@@ -128,7 +129,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
 .mp-total{font-size:12.5px;color:var(--mp-color-text-secondary)}
 
 /* -- 表格：外层滚动容器是关键 -- */
-.mp-tbl-scroll{overflow-x:auto;overscroll-behavior-x:contain}
+.mp-tbl-scroll{overflow-x:auto;overscroll-behavior-x:contain;flex:1 0 auto;min-height:0}
 .mp-tbl{width:100%;border-collapse:collapse;font-size:13px}
 .mp-tbl th{background:#f8fafc;color:var(--mp-color-text-secondary);font-weight:500;font-size:12px;
   letter-spacing:.02em;text-align:left;padding:9px 14px;border-bottom:1px solid var(--mp-color-border-light);white-space:nowrap}
@@ -219,7 +220,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
 .note b{color:var(--mp-color-text-primary)}
 .bad{color:#b91c1c;font-weight:500}
 .pane{display:none}
-.pane.on{display:block}
+/* ⚠️ .pane 必须跟着 flex 一起吃剩余高度，否则里面的 .mp-page 的 flex:1 没有
+   可填的空间（真实应用里 .mp-page 直接挂在 .app-main 下，没这一层）。 */
+.pane.on{display:flex;flex-direction:column;flex:1 0 auto;min-height:0}
 @media (max-width:760px){.rail{display:none}.main{padding:16px}}
 </style>
 </head>
@@ -275,6 +278,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
         <li><b>已定 · 按钮尺寸</b>：不写死，走容器查询三档 —— L 32px / M 30px / XS 28px。28px 是触摸可点下限，窄屏靠<b>换行</b>而不是继续缩小来腾地方。</li>
         <li><b>为什么用容器查询</b>：左侧栏收起时 232px→64px，内容宽度变了但视口没变。视口断点会判错，容器查询量卡片自己，rail 收不收起都准。</li>
         <li><b>表格不变形的做法</b>：表格外包一层 <span class="mono">overflow-x:auto</span>，列宽保持自然宽度横向滚。现状是 <span class="mono">.app-main{overflow-x:hidden}</span> 直接裁掉——这就是"375px 图标点不到"的成因。</li>
+        <li><b>铺满一屏</b>：卡片用 <span class="mono">flex:1 0 auto</span> 撑满父级剩余高度（.app-main / .wb-main 本就是纵向 flex），表格区再 <span class="mono">flex:1</span> 把分页栏推到卡片底部。不写 <span class="mono">calc(100vh-…)</span>：那条路要把父级 padding 和页头高度全算进去，改一处错一处。<b>shrink 必须是 0</b> —— 归 0 会让内容高于容器时被压下去，而卡片有 overflow:hidden，那是直接把表格下半部分裁掉。</li>
         <li><b>四档</b>：L ≥1200 原样 ｜ M 860–1199 按钮 30px、actions 可换行 ｜ S 560–859 页头纵排、按钮组独占一行 ｜ XS &lt;560 单列、按钮 28px、分页隐藏"共 N 条"。</li>
         <li><b>窄屏表格还有一个选择</b>：横向滚（本原型默认）还是换成卡片列表？卡片列表在 375px 体验更好，但五页都要多写一套模板。</li>
         <li><b>批量删除已按需求加上</b>（资源库 / 全局变量，交互照调用日志）：选中计数 + 清空 + 删除选中(N)。结果分三种提示 —— 全成 / 部分成并点名失败 id / 全败；只显示「已删除 N 条」会让人以为选中的都删了。后端<b>刻意不做成整批原子</b>：一个被引用就整批回滚，用户选中 20 条只为一个删不掉而全部失败。</li>
@@ -317,8 +321,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
           <div class="mp-bar-r"><button class="btn ghost">列设置</button><button class="btn ghost">刷新</button></div>
         </div>
 
-        <div class="mp-sec">
-          <div class="mp-tbl-scroll">
+        <div class="mp-sec mp-tbl-scroll">
             <table class="mp-tbl" style="min-width:900px">
               <thead><tr>
                 <th class="c" style="width:44px"><input type="checkbox" class="ck"></th>
@@ -348,7 +351,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
                   <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
               </tbody>
             </table>
-          </div>
         </div>
         <div class="mp-pager"><span class="mp-total">共 6 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg plain">›</button></div>
       </div>
@@ -380,8 +382,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
           </div>
           <div class="mp-bar-r"><button class="btn ghost">刷新</button></div>
         </div>
-        <div class="mp-sec">
-          <div class="mp-tbl-scroll">
+        <div class="mp-sec mp-tbl-scroll">
             <table class="mp-tbl" style="min-width:720px">
               <thead><tr><th style="min-width:150px">变量名</th><th style="min-width:240px">值</th><th style="width:120px">来源</th><th class="nowrap" style="width:160px">更新时间</th><th class="c" style="width:112px">操作</th></tr></thead>
               <tbody>
@@ -390,7 +391,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
                 <tr><td class="nowrap">timeout_ms</td><td><span class="mono">3000</span></td><td><span class="tag b">外部导入</span></td><td class="nowrap">2026-10-06 16:02</td><td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
               </tbody>
             </table>
-          </div>
         </div>
         <div class="mp-pager"><span class="mp-total">共 4 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg plain">›</button></div>
       </div>
@@ -439,8 +439,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
           <div class="mp-bar-r"><span class="mp-total">共 1,284 条</span><button class="btn ghost">刷新</button></div>
         </div>
 
-        <div class="mp-sec">
-          <div class="mp-tbl-scroll">
+        <div class="mp-sec mp-tbl-scroll">
             <table class="mp-tbl" style="min-width:1180px">
               <thead><tr>
                 <th class="c" style="width:44px"><input type="checkbox" class="ck"></th>
@@ -470,7 +469,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
                   <td class="c mono">39</td><td class="nowrap mono">127.0.0.1</td><td class="nowrap">2026-10-09 02:13:11</td></tr>
               </tbody>
             </table>
-          </div>
         </div>
         <div class="mp-pager"><span class="mp-total">共 1,284 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg">2</button><button class="pg">3</button><button class="pg plain">›</button></div>
       </div>
@@ -503,8 +501,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
           <div class="mp-bar-l"><span class="mp-sel">共 <b>326</b> 条</span></div>
           <div class="mp-bar-r"><button class="btn ghost">刷新</button></div>
         </div>
-        <div class="mp-sec">
-          <div class="mp-tbl-scroll">
+        <div class="mp-sec mp-tbl-scroll">
             <table class="mp-tbl" style="min-width:760px">
               <thead><tr><th style="width:48px"></th><th style="width:56px">#</th><th style="width:120px">操作人</th><th style="min-width:160px">项目</th><th class="c" style="width:88px">操作</th><th style="min-width:220px">资源</th><th class="nowrap" style="width:160px">时间</th></tr></thead>
               <tbody>
@@ -522,7 +519,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
                   <td><span class="mono">目录 #12</span> 旧版接口</td><td class="nowrap">2026-10-09 11:47</td></tr>
               </tbody>
             </table>
-          </div>
         </div>
         <div class="mp-pager"><span class="mp-total">共 326 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg">2</button><button class="pg plain">›</button></div>
       </div>
@@ -551,8 +547,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
           <div class="mp-bar-l"><span class="mp-sel">共 <b>5</b> 个账号</span></div>
           <div class="mp-bar-r"><button class="btn ghost">刷新</button></div>
         </div>
-        <div class="mp-sec">
-          <div class="mp-tbl-scroll">
+        <div class="mp-sec mp-tbl-scroll">
             <table class="mp-tbl" style="min-width:820px">
               <thead><tr><th style="width:56px">#</th><th style="width:72px">ID</th><th style="min-width:130px">用户名</th><th style="min-width:120px">姓名</th><th class="c" style="width:100px">角色</th><th class="c" style="width:88px">状态</th><th class="nowrap" style="width:160px">创建时间</th><th class="c" style="width:190px">操作</th></tr></thead>
               <tbody>
@@ -570,7 +565,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
                   <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk">重置密码</button><button class="lnk">启用</button></span></td></tr>
               </tbody>
             </table>
-          </div>
         </div>
         <div class="mp-pager"><span class="mp-total">共 5 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg plain">›</button></div>
       </div>
