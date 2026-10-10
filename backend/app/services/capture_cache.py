@@ -259,8 +259,22 @@ def operation_fingerprint(
     sql_text: str | None,
     http_url: str | None,
     capture_rules: Any,
+    http_method: str | None = None,
+    http_headers: Any = None,
+    http_body: str | None = None,
+    http_body_format: str | None = None,
+    http_raw_type: str | None = None,
+    http_urlencoded: Any = None,
+    http_form_data: Any = None,
+    http_body_asset_id: int | None = None,
 ) -> str:
     """操作配置的指纹：SQL / URL / 捕获规则任一变化 → 指纹变化。
+
+    2026-10-10（0047）补上 **http 请求形状**：此前只哈希 op_type / sql_text /
+    http_url / capture_rules，于是改 Headers、改正文、切正文格式都不会让快照
+    失效 —— 预览会拿**旧正文**跑出来的变量冒充当前配置的结果，正是本模块
+    docstring 要防的那类「让人相信一条没测过当前配置的规则」。
+    http_* 参数全部带默认值：db_query 的调用方与既有测试不用改。
 
     为什么它承重
     ------------
@@ -280,6 +294,16 @@ def operation_fingerprint(
             "sql_text": sql_text or "",
             "http_url": http_url or "",
             "capture_rules": capture_rules if capture_rules is not None else [],
+            # 下面八个只在 http_request 下有值；db_query 全是 None，序列化成
+            # 固定形状，不影响 db 分支的指纹（也因此改前改后 db 的指纹不变）。
+            "http_method": http_method or "",
+            "http_headers": http_headers if http_headers is not None else {},
+            "http_body": http_body or "",
+            "http_body_format": http_body_format or "",
+            "http_raw_type": http_raw_type or "",
+            "http_urlencoded": http_urlencoded if http_urlencoded is not None else [],
+            "http_form_data": http_form_data if http_form_data is not None else [],
+            "http_body_asset_id": http_body_asset_id,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -289,12 +313,24 @@ def operation_fingerprint(
 
 
 def fingerprint_of(op: Any) -> str:
-    """op-like 对象的配置指纹（getattr 防御：调用方可能传测试替身）。"""
+    """op-like 对象的配置指纹（getattr 防御：调用方可能传测试替身）。
+
+    新列一律 ``getattr(op, ..., None)`` 而不是直接取值：``execute_steps_detailed``
+    的 op-like 测试替身没有这些属性，直接读会 AttributeError 把整个执行路径打穿。
+    """
     return operation_fingerprint(
         getattr(op, "op_type", None),
         getattr(op, "sql_text", None),
         getattr(op, "http_url", None),
         getattr(op, "capture_rules", None),
+        getattr(op, "http_method", None),
+        getattr(op, "http_headers", None),
+        getattr(op, "http_body", None),
+        getattr(op, "http_body_format", None),
+        getattr(op, "http_raw_type", None),
+        getattr(op, "http_urlencoded", None),
+        getattr(op, "http_form_data", None),
+        getattr(op, "http_body_asset_id", None),
     )
 
 

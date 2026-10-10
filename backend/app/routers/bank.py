@@ -753,6 +753,13 @@ async def preview_operation(
         http_url=body.http_url,
         http_headers=body.http_headers,
         http_body=body.http_body,
+        # 正文格式五列（0047）：草稿试运行必须带上，否则编辑器里配好的
+        # form-data / binary 会按 raw 发出去，快照指纹也会与已存操作对不上
+        http_body_format=body.http_body_format,
+        http_raw_type=body.http_raw_type,
+        http_urlencoded=body.http_urlencoded,
+        http_form_data=body.http_form_data,
+        http_body_asset_id=body.http_body_asset_id,
         timeout_ms=body.timeout_ms,
         max_rows=body.max_rows,
         is_write=body.is_write,

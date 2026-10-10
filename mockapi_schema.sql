@@ -272,7 +272,21 @@ CREATE TABLE mockplat_bank_operations (
   http_method VARCHAR(10) NULL,
   http_url VARCHAR(500) NULL,
   http_headers JSON NULL,
+  -- raw 正文。MySQL TEXT = 64KB；超限的正文走 binary 格式 + 资产库
   http_body TEXT NULL,
+  -- 正文格式（0047）：none/urlencoded/raw/form_data/binary；NULL=raw（改造前唯一形态）
+  http_body_format VARCHAR(16) NULL,
+  -- raw 子类型（0047）：json/text/xml；NULL=json。只影响占位与 Content-Type 补全
+  http_raw_type VARCHAR(8) NULL,
+  -- urlencoded 有序行（0047）：[{"key","value","enabled"}, ...]
+  http_urlencoded JSON NULL,
+  -- form-data 有序行（0047）：[{"key","value","type","asset_id","enabled"}, ...]
+  -- type=text|file；file 行的字节按行各自的 asset_id 从资产库取
+  http_form_data JSON NULL,
+  -- binary 正文取自哪个资产（0047）。**不建外键**（本脚本第 4 行口径），
+  -- 删除拦截由 app/services/asset_refs.py 的 referencing_operations 负责；
+  -- 也不建索引——没有按资产反查操作的查询
+  http_body_asset_id INT NULL,
   capture_rules JSON NULL,
   timeout_ms INT NOT NULL DEFAULT 5000,
   max_rows INT NOT NULL DEFAULT 100,

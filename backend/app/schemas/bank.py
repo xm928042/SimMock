@@ -157,6 +157,33 @@ class DataSourceRead(BaseModel):
     is_enabled: bool = True
 
 
+class HttpFormRow(BaseModel):
+    """正文键值行（0047）：urlencoded 与 form-data 共用这个形状。
+
+    为什么要建模而不是 ``dict[str, Any]``：``http_urlencoded`` / ``http_form_data``
+    是 JSON 列，更新路径是 ``exclude_unset=True`` + 盲 ``setattr``
+    （``routers/bank.py``），也就是说**任何形状都能被写进去** —— 包括用户直接
+    调 API 塞进来的脏数据。``_normalize_headers`` 存在的原因就是这类脏数据；
+    不建模的话，执行端每读一行都要先判十种可能，漏一种就是 500。
+
+    长度上限的依据：key 128（HTTP 头名/表单字段名的实际上限量级）、
+    value 4096（单行长文本够用，再大就该用 raw 或走文件）、
+    ``enabled`` 默认 True（关闭的行不进请求，与 Postman 的勾选同一语义）。
+    """
+
+    key: str = Field("", max_length=128)
+    value: str = Field("", max_length=4096)
+    # form-data 专用：text=普通字段；file=字节取自 asset_id 指向的资产。
+    # urlencoded 行**不读**这一字段（那一列只可能是文本），默认 text。
+    type: Literal["text", "file"] = "text"
+    # file 行的资产 id。跨项目引用按「不存在」处理（执行端 fail-closed）。
+    # **strict=True**：宽松模式下 `True` 会被 coerce 成 1 —— 手改 JSON 时写下
+    # `"asset_id": true` 就静默指向资产 1，而这种错在界面上看不出来。严格模式下
+    # 只有真 int 过得去，数字字符串同样被拒（前端发的一直是 number，被拒的是脏数据）。
+    asset_id: int | None = Field(None, ge=1, strict=True)
+    enabled: bool = True
+
+
 class OperationBase(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     op_type: Literal["db_query", "http_request"]
@@ -166,6 +193,13 @@ class OperationBase(BaseModel):
     http_url: str | None = Field(None, max_length=500)
     http_headers: dict[str, str] | None = None
     http_body: str | None = None
+    # 正文格式（0047）：NULL = raw（改造前的唯一形态）。执行端与前端都按这个口径
+    # 解释 NULL，存量行的发送行为因此与改造前逐字节一致。
+    http_body_format: Literal["none", "urlencoded", "raw", "form_data", "binary"] | None = None
+    http_raw_type: Literal["json", "text", "xml"] | None = None
+    http_urlencoded: list[HttpFormRow] | None = None
+    http_form_data: list[HttpFormRow] | None = None
+    http_body_asset_id: int | None = Field(None, ge=1)
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     # 2026-09-30：默认 100 → 1000（用户决定）。执行器里两处 `max_rows or 1000`
@@ -189,6 +223,12 @@ class OperationUpdate(BaseModel):
     http_url: str | None = Field(None, max_length=500)
     http_headers: dict[str, str] | None = None
     http_body: str | None = None
+    # 与 OperationBase 同取值域；显式传 null = 清空（回落成 raw）
+    http_body_format: Literal["none", "urlencoded", "raw", "form_data", "binary"] | None = None
+    http_raw_type: Literal["json", "text", "xml"] | None = None
+    http_urlencoded: list[HttpFormRow] | None = None
+    http_form_data: list[HttpFormRow] | None = None
+    http_body_asset_id: int | None = Field(None, ge=1)
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int | None = Field(None, ge=100, le=30_000)
     max_rows: int | None = Field(None, ge=1, le=1000)
@@ -214,6 +254,13 @@ class OperationPreviewRequest(BaseModel):
     http_url: str | None = Field(None, max_length=500)
     http_headers: dict[str, str] | None = None
     http_body: str | None = None
+    # 与 OperationBase 同取值域（0047）。草稿试运行必须带上格式字段，否则
+    # 「在编辑器里配好 form-data 再点试运行」会按 raw 发出去。
+    http_body_format: Literal["none", "urlencoded", "raw", "form_data", "binary"] | None = None
+    http_raw_type: Literal["json", "text", "xml"] | None = None
+    http_urlencoded: list[HttpFormRow] | None = None
+    http_form_data: list[HttpFormRow] | None = None
+    http_body_asset_id: int | None = Field(None, ge=1)
     capture_rules: list[CaptureRule] | None = None
     timeout_ms: int = Field(5000, ge=100, le=30_000)
     # 与 OperationBase 同默认值（1000）—— 草稿试运行与已存操作看到同一个数

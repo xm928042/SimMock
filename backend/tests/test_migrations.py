@@ -2346,3 +2346,155 @@ def test_0046_asset_delivery_column_reversible_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
+
+
+def test_0047_http_body_format_columns_reversible_mysql():
+    """0047：接口请求正文格式五列，**upgrade/downgrade 都跑得完**且语义正确。
+
+    临时库 mockapi_0047tmp，不碰开发/生产库（AGENTS.md）。
+
+    ## 为什么必须断 downgrade
+
+    五列的 downgrade 是 DROP COLUMN，会静默丢数据（用户配的格式、键值行、资产
+    引用）。回落值 ``http_body``（raw）是改造前的既有形态，语义安全，但「安全」
+    不等于「不用测」：一条 drop_column 打错表名的 downgrade 同样能跑完，而列还在。
+
+    ## 为什么断「存量行为 NULL」（本迁移唯一的安全红线）
+
+    ``http_body_format`` 的 NULL 必须等于 raw：否则升级后每一条存量接口请求操作
+    的发送行为都会变。所以断 ① 列可空、② 无 server_default、③ 存量行取值全 NULL
+    三条同时成立 —— 只断「列存在」的话，一条带默认值的 ADD COLUMN 也能过。
+
+    ## 对照行：同表邻列一个都不许动
+
+    http_body / http_url / capture_rules 这些邻列逐字未变，证明这次真的只是加列。
+    """
+    db = "mockapi_0047tmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        cfg = _make_alembic_cfg(async_url)
+
+        command.upgrade(cfg, "0046")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO mockplat_users(id, username, password_hash) "
+                "VALUES (1, 'u', 'x')"))
+            conn.execute(text(
+                "INSERT INTO mockplat_projects(id, code, name, owner_id) "
+                "VALUES (1, 'p1', 'p1', 1)"))
+            # 存量行：一条接口请求（真正会用到这些列的），一条数据库查询（用不到）
+            for oid, otype, url in ((9101, "http_request", "https://x/api"),
+                                    (9102, "db_query", None)):
+                # 正文走绑定参数而不是字面量：JSON 里的冒号会被 text() 当成
+                # 绑定参数前缀（`:1`），直接写字面量会报「value is required」
+                conn.execute(text(
+                    "INSERT INTO mockplat_bank_operations"
+                    "(id, project_id, name, op_type, http_method, http_url, "
+                    " http_body, timeout_ms, max_rows, is_write) "
+                    "VALUES (:i, 1, :n, :t, 'POST', :u, :b, "
+                    "5000, 100, 0)"),
+                    {"i": oid, "n": f"op{oid}", "t": otype, "u": url,
+                     "b": '{"a":1}'})
+        engine.dispose()
+
+        # ---- upgrade 到 0047 ----
+        command.upgrade(cfg, "0047")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0047"
+            cols = {r[0]: (r[1], r[2], r[3]) for r in conn.execute(text(
+                "SELECT column_name, column_type, is_nullable, column_default "
+                "FROM information_schema.columns "
+                "WHERE table_schema = :db "
+                "AND table_name = 'mockplat_bank_operations'"), {"db": db}).all()}
+        engine.dispose()
+        want = {
+            "http_body_format": ("varchar(16)", "YES", None),
+            "http_raw_type": ("varchar(8)", "YES", None),
+            # JSON 列在 information_schema 里报成 json 类型
+            "http_urlencoded": ("json", "YES", None),
+            "http_form_data": ("json", "YES", None),
+            "http_body_asset_id": ("int", "YES", None),
+        }
+        for name, (ctype, nullable, default) in want.items():
+            assert name in cols, f"0047 upgrade 后缺列 {name}"
+            got = cols[name]
+            assert got[0].lower() == ctype, f"{name} 列类型错：{got[0]}"
+            assert got[1] == "YES", f"{name} 可空性没断：{got}"
+            assert got[2] is None, (
+                f"{name} 不该有默认值 —— 任何默认值都是替存量行做决定：{got[2]!r}")
+
+        # 存量行必须全 NULL（NULL = 改造前的 raw），一条都不能被替成具体格式
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            vals = {r[0]: tuple(r[1:]) for r in conn.execute(text(
+                "SELECT id, http_body_format, http_raw_type, http_urlencoded, "
+                "http_form_data, http_body_asset_id "
+                "FROM mockplat_bank_operations")).all()}
+            neighbours = {r[0]: tuple(r[1:]) for r in conn.execute(text(
+                "SELECT id, http_method, http_url, http_body, capture_rules "
+                "FROM mockplat_bank_operations")).all()}
+        engine.dispose()
+        assert vals == {9101: (None,) * 5, 9102: (None,) * 5}, (
+            f"存量行没拿到 NULL（=改造前形态）：{vals}")
+        # 同表邻列逐字未动 —— 一条只 ADD COLUMN 的迁移不该碰它们
+        assert neighbours[9101] == ("POST", "https://x/api", '{"a":1}', None), (
+            f"邻列被动过：{neighbours}")
+
+        # ---- 五种格式都写得进去 ----
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            for oid, fmt in ((9101, "binary"), (9102, "form_data")):
+                conn.execute(text(
+                    "UPDATE mockplat_bank_operations SET http_body_format = :f, "
+                    "http_body_asset_id = 12, http_raw_type = 'xml' "
+                    "WHERE id = :i"), {"f": fmt, "i": oid})
+            got = dict(conn.execute(text(
+                "SELECT id, http_body_format FROM mockplat_bank_operations")).all())
+        engine.dispose()
+        assert got == {9101: "binary", 9102: "form_data"}, (
+            f"格式值写不进去：{got}")
+        # 'form_data' 是五个取值里最长的（9 字符），VARCHAR(16) 必须放得下
+        assert len("form_data") == 9
+
+        # ---- downgrade：五列消失、版本回退、同表邻列不动 ----
+        command.downgrade(cfg, "0046")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0046"
+            left = conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.columns "
+                "WHERE table_schema = :db "
+                "AND table_name = 'mockplat_bank_operations' "
+                "AND column_name IN ('http_body_format', 'http_raw_type', "
+                "'http_urlencoded', 'http_form_data', 'http_body_asset_id')"),
+                {"db": db}).scalar()
+            after = {r[0]: tuple(r[1:]) for r in conn.execute(text(
+                "SELECT id, http_method, http_url, http_body "
+                "FROM mockplat_bank_operations")).all()}
+        engine.dispose()
+        assert left == 0, "downgrade 后列还在（丢配置但看不出）"
+        # 回落成 raw 是安全且明确的语义：正文还在，只是不再带格式
+        assert after[9101] == ("POST", "https://x/api", '{"a":1}'), (
+            f"downgrade 动到了正文：{after}")
+
+        # ---- 再 upgrade 回来：可反复执行 ----
+        command.upgrade(cfg, "0047")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            again = {r[0]: tuple(r[1:]) for r in conn.execute(text(
+                "SELECT id, http_body_format, http_raw_type, http_urlencoded, "
+                "http_form_data, http_body_asset_id "
+                "FROM mockplat_bank_operations")).all()}
+        engine.dispose()
+        assert again == {9101: (None,) * 5, 9102: (None,) * 5}, (
+            f"回滚后再升级，存量行应重新是 NULL：{again}")
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))

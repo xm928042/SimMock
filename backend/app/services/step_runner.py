@@ -2457,6 +2457,18 @@ def run_operation_fields(
     http_url: str | None,
     http_headers: Any,
     http_body: str | None,
+    # 正文格式五列（0047）。必须一路带到 SimpleNamespace：一是执行端要按格式
+    # 分支发送，二是 ``fingerprint_of`` 要拿它们算配置指纹 —— 草稿路径缺一项，
+    # 草稿与已存操作的指纹就永远对不上，快照会一直显示「配置已改」。
+    http_body_format: Any = None,
+    http_raw_type: Any = None,
+    http_urlencoded: Any = None,
+    http_form_data: Any = None,
+    http_body_asset_id: Any = None,
+    # 这四个**不给默认值**：新列给默认值是因为存量 op-like 替身没有它们
+    # （getattr 兜底），而漏传 timeout_ms/max_rows 会让执行端静默回落到操作级
+    # 超时/行上限 —— 那正是「调用方写错却不报错」的一类。保持必填，让 TypeError
+    # 在开发期就响。
     timeout_ms: int | None,
     max_rows: int | None,
     is_write: bool,
@@ -2464,7 +2476,7 @@ def run_operation_fields(
 ) -> SimpleNamespace:
     """装配 execute_operation 需要的全部 op 字段。
 
-    为什么抽出来：``execute_operation`` 与 ``_http_request_sync`` 一共读 11 个
+    为什么抽出来：``execute_operation`` 与 ``_http_request_sync`` 一共读 16 个
     属性，其中三个最容易被草稿路径漏掉，漏任何一个都是 AttributeError 变
     500 逃逸（而规格 §4.1 明确要求「错误留在框内红条」）：
 
@@ -2488,6 +2500,11 @@ def run_operation_fields(
         http_url=http_url,
         http_headers=http_headers,
         http_body=http_body,
+        http_body_format=http_body_format,
+        http_raw_type=http_raw_type,
+        http_urlencoded=http_urlencoded,
+        http_form_data=http_form_data,
+        http_body_asset_id=http_body_asset_id,
         timeout_ms=timeout_ms,
         max_rows=max_rows,
         is_write=is_write,
