@@ -266,7 +266,6 @@ def operation_fingerprint(
     http_raw_type: str | None = None,
     http_urlencoded: Any = None,
     http_form_data: Any = None,
-    http_body_asset_id: int | None = None,
 ) -> str:
     """操作配置的指纹：SQL / URL / 捕获规则任一变化 → 指纹变化。
 
@@ -294,7 +293,7 @@ def operation_fingerprint(
             "sql_text": sql_text or "",
             "http_url": http_url or "",
             "capture_rules": capture_rules if capture_rules is not None else [],
-            # 下面八个只在 http_request 下有值；db_query 全是 None/空。
+            # 下面七个只在 http_request 下有值；db_query 全是 None/空。
             # ⚠️ 但**指纹值对每一行都变**（payload 多了 8 个键，sha 必然不同）——
             # 包括 db_query。所以升级后所有存量快照都会显示一次「配置已改」，
             # 那是诚实的：它们确实不是在当前请求形状下跑出来的。变的是绝对值，
@@ -306,7 +305,6 @@ def operation_fingerprint(
             "http_raw_type": http_raw_type or "",
             "http_urlencoded": http_urlencoded if http_urlencoded is not None else [],
             "http_form_data": http_form_data if http_form_data is not None else [],
-            "http_body_asset_id": http_body_asset_id,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -333,7 +331,6 @@ def fingerprint_of(op: Any) -> str:
         getattr(op, "http_raw_type", None),
         getattr(op, "http_urlencoded", None),
         getattr(op, "http_form_data", None),
-        getattr(op, "http_body_asset_id", None),
     )
 
 

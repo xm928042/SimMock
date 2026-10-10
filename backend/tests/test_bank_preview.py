@@ -63,21 +63,19 @@ def test_fields_carry_everything_execute_operation_reads():
         http_body="{}", timeout_ms=1234, max_rows=7, is_write=False, op_name="n",
         http_body_format="form_data", http_raw_type="json",
         http_urlencoded=[], http_form_data=[{"key": "a", "value": "b"}],
-        http_body_asset_id=9,
     )
     for attr in ("id", "name", "op_type", "datasource_id", "sql_text",
                  "http_method", "http_url", "http_headers", "http_body",
-                 # 正文格式五列（0047）：执行端按格式分支发送，缺一个就
-                 # AttributeError 变 500；指纹也要读它们
+                 # 正文格式四列（0047；0048 去掉了 binary 那一列）：执行端按
+                 # 格式分支发送，缺一个就 AttributeError 变 500；指纹也要读它们
                  "http_body_format", "http_raw_type", "http_urlencoded",
-                 "http_form_data", "http_body_asset_id",
+                 "http_form_data",
                  "timeout_ms", "max_rows", "is_write"):
         assert hasattr(op, attr), f"缺属性 {attr} —— execute_operation 会 AttributeError"
     assert op.http_headers == {"A": "b"}
     assert op.timeout_ms == 1234
     # 草稿与已存操作的指纹口径必须一致：格式字段漏传会让快照永远显示「配置已改」
     assert op.http_body_format == "form_data"
-    assert op.http_body_asset_id == 9
 
 
 # ---- preview 请求体 schema：不能复用 OperationCreate ----

@@ -256,7 +256,9 @@ async def test_run_http_request_timeout_override(monkeypatch):
         return {"status": 200, "headers": {}, "body": ""}
 
     monkeypatch.setattr(step_runner, "_http_request_sync", _fake_sync)
-    op = SimpleNamespace(name="op", timeout_ms=5000)
+    # http_url 必给：异步层备 body 之前要先过 SSRF 闸（0047 的 M7），读的就是它
+    op = SimpleNamespace(name="op", timeout_ms=5000,
+                         http_url="https://93.184.216.34/api")
     await run_http_request(op, timeout_ms=12_000)
     await run_http_request(op)
     assert seen == [12.0, 5.0]

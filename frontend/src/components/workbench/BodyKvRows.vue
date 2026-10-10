@@ -159,6 +159,32 @@ function onPicked(asset: Asset) {
 .bkr-row > :nth-child(2) { flex: 1 1 40%; min-width: 0; }
 .bkr-row > :nth-child(3) { flex: 1 1 60%; min-width: 0; }
 .bkr-row > :nth-child(4) { flex: 0 0 26px; display: flex; justify-content: center; }
+/* 键值输入框：与代码卡同配色。EP 的 el-input 默认白底，放在 #1e1e1e 上就是白块。
+   box-shadow 用 !important：EP 自己那条 `.el-input__wrapper{box-shadow:0 0 0 1px
+   var(--el-input-border-color) inset}` 在实测里赢过了普通特异性的覆盖（连同 background
+   一起），浅色 1px 内描边留在深色面上就是一道亮边。 */
+.bkr :deep(.el-input__wrapper.el-input__wrapper) {
+  background: #262626 !important;
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+  padding: 1px 8px;
+}
+.bkr :deep(.el-input__inner) { color: #d4d4d4; }
+.bkr :deep(.el-input__inner::placeholder) { color: #7a7a7a; }
+.bkr :deep(.el-input__wrapper:hover) { border-color: #4a4a4a; }
+.bkr :deep(.el-input__wrapper.is-focus) { border-color: var(--mp-color-primary, #2563eb); }
+.bkr :deep(.el-select__wrapper.el-select__wrapper) {
+  background: #262626 !important;
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+}
+.bkr :deep(.el-select__selected-item) { color: #d4d4d4; font-size: 12px; }
+.bkr :deep(.el-select__icon) { color: #9ca3af; }
+/* 勾选框：accent-color 让原生 checkbox 跟着深色面走，不再是个白框 */
+.bkr input[type="checkbox"] { accent-color: #4b5563; }
+
 .bkr-head { font-size: 11px; color: var(--code-dim, #9ca3af); }
 .bkr-head > span { padding-inline: 2px; }
 .bkr-type { width: 100%; }

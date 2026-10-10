@@ -3255,6 +3255,69 @@ watch(() => opForm.value.op_type, (type, old) => {
 /* ---- 接口请求：Body 格式行（0047）---- */
 .op-fmt-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .op-fmt-raw { width: 96px; }
+
+/* ===== 深色面上的 Element Plus 控件 =====
+   EP 的 radio-button / select 默认是**白底**（--el-fill-color-blank / __wrapper），
+   放在 #1e1e1e 的代码卡上就是一块块白。按卡片自己的配色重画：底 #262626、
+   边 #3e3e3e、字 #9ca3af，选中态用卡内一贯的 #9cdcfe（页签条、类型标识、
+   预览折叠条都是它）。**不引入新色相**——整张卡只有蓝灰两色，加第三种就花了。
+   边框用 border 而不是 EP 的 box-shadow：那层 shadow 是白底设计，留着会在深色面
+   上描出一道灰边。 */
+
+/* 输入框（URL）：wrapper 类是 el-input__wrapper */
+.op-req-row :deep(.el-input__wrapper.el-input__wrapper),
+.op-fmt-row :deep(.el-input__wrapper.el-input__wrapper) {
+  background: #262626;
+  /* !important：EP 那条 .el-input__wrapper{box-shadow:0 0 0 1px …} 实测赢过普通
+     特异性覆盖，浅色 1px 内描边留在深色面上就是一道亮边（用户说的「白块」感）。 */
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+  padding: 1px 10px;
+}
+.op-req-row :deep(.el-input__inner),
+.op-fmt-row :deep(.el-input__inner) { color: #d4d4d4; }
+.op-req-row :deep(.el-input__inner::placeholder),
+.op-fmt-row :deep(.el-input__inner::placeholder) { color: #7a7a7a; }
+.op-req-row :deep(.el-input__wrapper:hover),
+.op-fmt-row :deep(.el-input__wrapper:hover) { border-color: #4a4a4a; }
+.op-req-row :deep(.el-input__wrapper.is-focus),
+.op-fmt-row :deep(.el-input__wrapper.is-focus) { border-color: var(--mp-color-primary, #2563eb); }
+
+/* 下拉选择器（方法 / raw 子类型）：EP 2.9 起 wrapper 类是 **el-select__wrapper**，
+   不是 el-input__wrapper —— 写错一个字整块规则静默不生效（这次踩过）。 */
+.op-req-row :deep(.el-select__wrapper.el-select__wrapper),
+.op-fmt-row :deep(.el-select__wrapper.el-select__wrapper) {
+  background: #262626;
+  box-shadow: none !important;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+  padding: 4px 10px;
+  min-height: 28px;
+}
+.op-req-row :deep(.el-select__placeholder),
+.op-fmt-row :deep(.el-select__placeholder),
+.op-req-row :deep(.el-select__selected-item),
+.op-fmt-row :deep(.el-select__selected-item) { color: #d4d4d4; font-size: 12.5px; line-height: 20px; }
+.op-req-row :deep(.el-select__icon),
+.op-fmt-row :deep(.el-select__icon) { color: #9ca3af; }
+.op-req-row :deep(.el-select__wrapper:hover),
+.op-fmt-row :deep(.el-select__wrapper:hover) { border-color: #4a4a4a; }
+.op-req-row :deep(.el-select__wrapper.is-focused),
+.op-fmt-row :deep(.el-select__wrapper.is-focused) { border-color: var(--mp-color-primary, #2563eb); }
+
+/* 格式单选：EP 的 radio-button 是「白底 + 灰边 + 选中描蓝边」，深色面上照抄即成白块 */
+.op-fmt-row :deep(.el-radio-button__inner) {
+  background: #262626; border-color: #3e3e3e; color: #9ca3af;
+  box-shadow: none; font-size: 12px; padding: 5px 12px; border-radius: 0;
+}
+.op-fmt-row :deep(.el-radio-button:first-child .el-radio-button__inner) { border-radius: 6px 0 0 6px; }
+.op-fmt-row :deep(.el-radio-button:last-child .el-radio-button__inner) { border-radius: 0 6px 6px 0; }
+.op-fmt-row :deep(.el-radio-button__inner:hover) { color: #d4d4d4; background: #2d2d2d; }
+.op-fmt-row :deep(.el-radio-button.is-active .el-radio-button__inner) {
+  background: #22323d; border-color: #3f5a6b; color: #9cdcfe; font-weight: 600;
+  box-shadow: -1px 0 0 0 #3f5a6b;
+}
 .op-ct-chip {
   font-size: 11.5px; color: #9cdcfe; background: rgba(156, 220, 254, 0.08);
   border: 1px solid rgba(156, 220, 254, 0.22); border-radius: 999px; padding: 1px 9px;

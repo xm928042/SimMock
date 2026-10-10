@@ -783,7 +783,6 @@ async def preview_operation(
         http_raw_type=body.http_raw_type,
         http_urlencoded=body.http_urlencoded,
         http_form_data=body.http_form_data,
-        http_body_asset_id=body.http_body_asset_id,
         timeout_ms=body.timeout_ms,
         max_rows=body.max_rows,
         is_write=body.is_write,
