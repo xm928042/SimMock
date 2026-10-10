@@ -84,8 +84,46 @@ _FUNCTIONS: list[FunctionMeta] = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# 上下文变量
+# ---------------------------------------------------------------------------
+#
+# 手册 §7.2 一直在教这些写法，但函数库里原来一条都没有 —— 用户看得见语法，
+# 却得自己手敲。这些**都是 `${...}` 里的合法表达式**（`kind="expr"`），
+# 面板的「试运行」「插入」照常给。
+#
+# 每条的示例都经过 `test_every_context_entry_renders` 真实渲染验证，
+# 上下文缺字段的一律用 `default()` 兜底 —— 面板「试运行」直接跑示例，
+# 报「变量未定义」就是教了个调不通的写法。
+
+_CONTEXT_ENTRIES: list[FunctionMeta] = [
+    {"name": "request.method", "category": "context", "signature": "request.method", "description": "请求方法（GET / POST / …）。", "example": "${request.method}", "returns": "string"},
+    {"name": "request.path", "category": "context", "signature": "request.path", "description": "命中的路径，不含 `/mock/{项目码}` 前缀。", "example": "${request.path}", "returns": "string"},
+    {"name": "request.client_ip", "category": "context", "signature": "request.client_ip", "description": "调用方 IP。**必须带 `request.` 前缀**，裸写 `client_ip` 会报「变量未定义」。", "example": "${request.client_ip}", "returns": "string"},
+    {"name": "request.headers", "category": "context", "signature": "request.headers['X-Xxx']", "description": "请求头，key 大小写不敏感。key 含 `-`、空格或与 dict 方法同名（`items` / `keys` / `values` / `get`）时必须用下标。", "example": "${request.headers['X-Vip']}", "returns": "string"},
+    {"name": "request.query", "category": "context", "signature": "request.query.foo", "description": "查询参数 `?foo=1` 里的 `foo`。字段缺失用 `default()` 兜底。", "example": "${request.query.plan}", "returns": "string"},
+    {"name": "request.body", "category": "context", "signature": "request.body", "description": "请求体**原始字符串**。", "example": "${request.body}", "returns": "string"},
+    {"name": "request.json", "category": "context", "signature": "request.json", "description": "请求体解析成的 JSON 对象；解析失败为 `null`。key 与 dict 方法同名时用下标 `request.json['items']`。", "example": "${request.json.amount}", "returns": "any"},
+    {"name": "request.body_json", "category": "context", "signature": "request.body_json", "description": "`request.json` 的别名，二者等价。", "example": "${request.body_json.amount}", "returns": "any"},
+    {"name": "request.form", "category": "context", "signature": "request.form.foo", "description": "表单字段（`application/x-www-form-urlencoded`）。", "example": "${default(request.form.username, 'N/A')}", "returns": "string"},
+    {"name": "path.x", "category": "context", "signature": "path.<name>", "description": "路径参数。接口 path 写成 `/orders/{id}` 时可读 `${path.id}`。", "example": "${path.id}", "returns": "string"},
+    {"name": "path_params.x", "category": "context", "signature": "path_params.<name>", "description": "`path.<name>` 的别名，两种写法等价。", "example": "${path_params.id}", "returns": "string"},
+    {"name": "vars.bank.x", "category": "context", "signature": "vars.bank.<name>", "description": "数据银行里捕获的变量。", "example": "${default(vars.bank.token, 'N/A')}", "returns": "string"},
+    # 示例用 `default()` 兜底而不是裸 `${vars.project.base_url}`：面板「试运行」
+    # 走 `/template/try`，那里的 `_RequestCtx` **没有 vars 字段**，项目变量
+    # 永远是空 dict —— 裸写法点一下就报「变量未定义」，正是本条目要避免的。
+    {"name": "vars.project.x", "category": "context", "signature": "vars.project.<name>", "description": "项目设置里手动定义的变量。面板「试运行」不注入项目变量（模拟上下文里没有这一项），所以示例用 `default()` 兜底，真实接口里取值正常。", "example": "${default(vars.project.base_url, 'N/A')}", "returns": "string"},
+    # ⚠️ 引擎只保证 `vars.bank` / `vars.project` 两个命名空间存在（见
+    # `context.build_default_context`），自定义命名空间整个缺失时
+    # `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
+    # 在取属性那一步就抛了，default() 根本拿不到值。必须先给命名空间兜底。
+    {"name": "vars.<自定义>.x", "category": "context", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与前两者同级。命名空间本身可能不存在（引擎只保证 `bank` / `project` 存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
+]
+
+
 # 拼装 faker 条目：手写的内置函数在前，faker 的 290+ 方法与方法语言写法在后。
 # 生成放在模块加载时做一次（纯内存、无 IO），`list_functions` 每次调用只做浅拷贝。
+_FUNCTIONS.extend(_CONTEXT_ENTRIES)
 _FUNCTIONS.extend(faker_method_entries())
 _FUNCTIONS.extend(faker_locale_entries())
 
@@ -98,6 +136,7 @@ _CATEGORY_LABELS: dict[str, str] = {
     "encode": "编解码",
     "faker": "Faker 假数据",
     "faker_lang": "假数据语言",
+    "context": "上下文变量",
     "http": "HTTP 回调",
     "utils": "工具",
 }
