@@ -4,74 +4,121 @@
 -->
 <template>
   <app-shell>
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">审计日志</h1>
-        <p class="page-subtitle">查看你能访问的项目的配置变更记录</p>
+    <!-- ★ 统一列表页骨架 .mp-*（theme.css，五页共用）。
+         本页原来是「页头 + .surface 卡片包着 .toolbar + 表格」—— 一页两个框，
+         且 .toolbar 是 flex 定宽硬凑（项目 200 / 类型 140 / 操作 120 / 时间 340），
+         窄屏只能横向溢出。现改为查询栏栅格 + 整页一个外框。
+         ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
+    <div class="mp-page">
+      <div class="mp-sec mp-head">
+        <h1 class="mp-title">审计日志</h1>
+        <div class="mp-head-r" />
       </div>
-    </header>
 
-    <section class="surface">
-      <div class="toolbar">
-        <el-select
-          v-model="filters.project_id"
-          placeholder="项目"
-          clearable
-          filterable
-          style="width: 200px"
-        >
-          <el-option
-            v-for="p in projects"
-            :key="p.id"
-            :label="`${p.name} (${p.code})`"
-            :value="p.id"
-          />
-        </el-select>
-        <el-select
-          v-model="filters.resource_type"
-          placeholder="资源类型"
-          clearable
-          style="width: 140px"
-        >
-          <el-option label="项目" value="project" />
-          <el-option label="API" value="api" />
-          <el-option label="响应模板" value="example" />
-          <el-option label="目录" value="directory" />
-          <el-option label="成员" value="member" />
-        </el-select>
-        <el-select
-          v-model="filters.action"
-          placeholder="操作类型"
-          clearable
-          style="width: 120px"
-        >
-          <el-option label="创建" value="create" />
-          <el-option label="修改" value="update" />
-          <el-option label="删除" value="delete" />
-          <el-option label="接管" value="takeover" />
-        </el-select>
-        <el-date-picker
-          v-model="timeRange"
-          type="datetimerange"
-          range-separator="至"
-          start-placeholder="开始"
-          end-placeholder="结束"
-          format="YYYY-MM-DD HH:mm"
-          value-format="YYYY-MM-DDTHH:mm:ss"
-          clearable
-          style="width: 340px"
-        />
-        <el-input
-          v-model="filters.keyword"
-          placeholder="关键字（资源名/快照）"
-          clearable
-          style="width: 200px"
-          @keyup.enter="onQuery"
-        />
-        <el-button type="primary" :icon="Search" :loading="loading" @click="onQuery">查询</el-button>
-        <el-button :icon="Download" :loading="exporting" @click="onExport">导出</el-button>
-        <el-button :loading="cleaning" @click="onCleanExpired">清理过期</el-button>
+      <!--
+        查询栏：五个筛选项 + 查询/重置/导出/清理过期。
+        ⚠️ Enter 统一由 <form @submit.prevent> 兜住（原来只有 keyword 那个框挂了
+           @keyup.enter，日期选择器里回车不会查 —— 现在五个条件任何一个都能回车）。
+        ⚠️ 原 .toolbar 的定宽 style 全部去掉，宽度交给 .mp-grid 的 auto-fit 栅格。
+      -->
+      <div class="mp-sec mp-query">
+        <span class="mp-query-label">查询栏</span>
+        <form class="mp-query-body" @submit.prevent="onQuery">
+          <div class="mp-grid">
+            <div class="mp-fld">
+              <span class="mp-fld-l">项目</span>
+              <el-select
+                v-model="filters.project_id"
+                placeholder="全部"
+                clearable
+                filterable
+                class="page-filter-input"
+              >
+                <el-option
+                  v-for="p in projects"
+                  :key="p.id"
+                  :label="`${p.name} (${p.code})`"
+                  :value="p.id"
+                />
+              </el-select>
+            </div>
+            <div class="mp-fld">
+              <span class="mp-fld-l">资源类型</span>
+              <el-select
+                v-model="filters.resource_type"
+                placeholder="全部"
+                clearable
+                class="page-filter-input"
+              >
+                <el-option label="项目" value="project" />
+                <el-option label="API" value="api" />
+                <el-option label="响应模板" value="example" />
+                <el-option label="目录" value="directory" />
+                <el-option label="成员" value="member" />
+              </el-select>
+            </div>
+            <div class="mp-fld">
+              <span class="mp-fld-l">操作</span>
+              <el-select
+                v-model="filters.action"
+                placeholder="全部"
+                clearable
+                class="page-filter-input"
+              >
+                <el-option label="创建" value="create" />
+                <el-option label="修改" value="update" />
+                <el-option label="删除" value="delete" />
+                <el-option label="接管" value="takeover" />
+              </el-select>
+            </div>
+            <div class="mp-fld">
+              <span class="mp-fld-l">时间</span>
+              <el-date-picker
+                v-model="timeRange"
+                type="datetimerange"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                format="YYYY-MM-DD HH:mm"
+                value-format="YYYY-MM-DDTHH:mm:ss"
+                clearable
+                class="page-filter-input"
+              />
+            </div>
+            <div class="mp-fld">
+              <span class="mp-fld-l">关键字</span>
+              <el-input
+                v-model="filters.keyword"
+                placeholder="资源名 / 快照"
+                clearable
+                class="page-filter-input"
+              />
+            </div>
+          </div>
+          <div class="mp-acts">
+            <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
+            <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
+            <el-button :loading="exporting" @click="onExport"><el-icon><download /></el-icon><span>导出</span></el-button>
+            <el-button :loading="cleaning" @click="onCleanExpired"><el-icon><delete /></el-icon><span>清理过期</span></el-button>
+          </div>
+        </form>
       </div>
+
+      <!-- 列表操作栏：计数（本页无多选，故没有批量操作） -->
+      <div class="mp-sec mp-bar">
+        <div class="mp-bar-l"><span class="mp-sel">共 <b>{{ total }}</b> 条</span></div>
+        <div class="mp-bar-r" />
+      </div>
+
+      <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏横向滚而不被裁 -->
+      <div class="mp-sec mp-tbl-scroll">
+      <el-table
+        v-loading="loading"
+        :data="logs"
+        stripe
+        empty-text="暂无变更记录"
+        class="audit-table"
+      >
 
       <el-table
         v-loading="loading"
@@ -146,18 +193,21 @@
             </template>
           </el-table-column>
       </el-table>
+      </div>
 
-      <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
-        :page-sizes="[20, 50, 100, 200]"
-        :total="total"
-        layout="prev, pager, next, sizes, total"
-        class="audit-pagination"
-        @current-change="load"
-        @size-change="onSizeChange"
-      />
-    </section>
+      <!-- 分页走全局 .mp-pager；layout 去掉 total（操作栏已有「共 N 条」） -->
+      <div class="mp-sec mp-pager">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[20, 50, 100, 200]"
+          :total="total"
+          layout="prev, pager, next, sizes"
+          @current-change="load"
+          @size-change="onSizeChange"
+        />
+      </div>
+    </div>
   </app-shell>
 </template>
 
@@ -165,7 +215,6 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Download, Search } from '@element-plus/icons-vue'
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
 import { confirmAction } from '@/utils/confirm'
@@ -313,6 +362,28 @@ function onQuery() {
   load()
 }
 
+/**
+ * 重置：清空全部五个条件 + 回第 1 页 + 查。
+ *
+ * ⚠️ 这页原先**没有**「重置」按钮（.toolbar 里只有 查询/导出/清理过期）。
+ *   统一骨架要求五页的查询栏都是「查询 + 重置」（资源库/全局变量/调用日志
+ *   三页早有），否则用户改了一串条件下线后只能一个个手动清。
+ *   timeRange 必须一起清 —— 它绑 date-picker，只清 filters.since/until 的话
+ *   选择器上还留着那段日期，下次点查询又会把它带出去（看着像「重置没生效」）。
+ */
+function onReset() {
+  filters.resource_type = undefined
+  filters.action = undefined
+  filters.project_id = undefined
+  filters.since = undefined
+  filters.until = undefined
+  filters.keyword = undefined
+  timeRange.value = null
+  page.value = 1
+  router.replace({ query: {} }).catch(() => {})
+  load()
+}
+
 /** 切换每页条数后从第一页查 */
 function onSizeChange() {
   page.value = 1
@@ -411,25 +482,11 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.surface {
-  background: var(--mp-color-bg-card);
-  border: 1px solid var(--mp-color-border);
-  border-radius: var(--mp-radius-lg);
-  overflow: hidden;
-  padding: 16px;
-}
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-/* 「共 X 条」原本在这里，现已移除——分页栏（layout 的 total）已经有一份，
-   同一页显示两遍是冗余。但那个 span 带着 `margin-left:auto`，整个工具栏的
-   右对齐就是靠它撑起来的，所以把自动外边距移给最后一个按钮。 */
-.toolbar > :last-child {
-  margin-left: auto;
-}
+/* ⚠️ .surface / .toolbar 已随 .mp-* 骨架删除（2026-10-10 三轮）：
+   本页原来是「页头 + .surface 卡片包着 .toolbar + 表格」，一页两个框；
+   查询区改走全局 .mp-query 栅格后 .toolbar（flex + 逐个定宽硬凑）不再需要，
+   .surface 的卡片角色由 .mp-page 承担（整页一个框，块间 1px 分隔线）。
+   「共 X 条」现在在 .mp-bar 的 .mp-sel 里，与其余四页同一处。 */
 .audit-user {
   font-weight: 500;
   color: var(--mp-color-text-primary);
@@ -477,9 +534,5 @@ onMounted(async () => {
 .audit-expand {
   padding: 8px 16px 16px;
 }
-.audit-pagination {
-  margin-top: 16px;
-  justify-content: flex-end;
-  padding: 0 4px 4px;
-}
+/* ⚠️ .audit-pagination 已删：分页走全局 .mp-pager（右对齐 + 内距都在那儿）。 */
 </style>

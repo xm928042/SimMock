@@ -11,80 +11,113 @@
 -->
 <template>
   <app-shell>
-    <section class="user-mgmt">
-      <header class="um-head">
-        <div class="um-title">
-          <h2>用户管理</h2>
-          <p>当前已有 {{ total }} 个账号</p>
-        </div>
-        <div class="um-actions">
-          <el-input
-            v-model="kw"
-            placeholder="用户名 / 姓名搜索"
-            clearable
-            style="width: 170px"
-          >
-            <template #prefix>
-              <el-icon><search /></el-icon>
-            </template>
-          </el-input>
-          <el-select
-            v-model="roleFilter"
-            placeholder="角色"
-            clearable
-            style="width: 170px"
-          >
-            <el-option label="管理员" value="admin" />
-            <el-option label="普通用户" value="normal" />
-          </el-select>
-          <el-select
-            v-model="statusFilter"
-            placeholder="状态"
-            clearable
-            style="width: 170px"
-          >
-            <el-option label="正常" value="normal" />
-            <el-option label="已禁用" value="disabled" />
-          </el-select>
-          <el-button :icon="Search" :loading="loading" style="width: 115px" @click="onQuery">查询</el-button>
-          <el-button :icon="RefreshLeft" style="width: 115px" @click="onResetFilters">重置</el-button>
-          <el-button type="primary" :icon="Plus" @click="openCreateDialog">新建用户</el-button>
-        </div>
-      </header>
-
-      <div class="um-batchbar">
-        <span class="um-batchcount">
-          已选
-          <el-button
-            link
-            type="primary"
-            :disabled="selectedCount === 0"
-            class="um-batchcount-num"
-            @click="selectedVisible = true"
-          >{{ selectedCount }}</el-button>
-          个
-        </span>
-        <el-button link type="primary" :disabled="selectedCount === 0" @click="clearSelection">清空</el-button>
-        <el-button size="small" :icon="Key" :disabled="selectedCount === 0" @click="openBatchResetDialog">批量重置密码</el-button>
-        <el-button
-          size="small"
-          type="warning"
-          plain
-          :icon="Lock"
-          :disabled="batchDisableForbidden !== ''"
-          :title="batchDisableForbidden"
-          @click="onBatchDisableAsk"
-        >批量禁用</el-button>
-        <el-button
-          size="small"
-          type="danger"
-          plain
-          :icon="Delete"
-          :disabled="batchDeleteForbidden !== ''"
-          :title="batchDeleteForbidden"
-          @click="onBatchDeleteAsk"
-        >批量删除</el-button>
+    <!-- ★ 统一列表页骨架 .mp-*（theme.css，五页共用）。
+         本页原来是「页头塞满搜索+角色+状态+三个按钮 + 独立 .um-batchbar + 表格」，
+         标题还是 <h2>（其余四页是 h1）—— 五页里唯一一个标题层级都不同的。
+         现改为页头 / 查询栏 / 操作栏 / 表格 / 分页五段式，整页一个外框。
+         ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）——
+            原来那行「当前已有 N 个账号」由查询栏上方的计数条承担。 -->
+    <div class="mp-page">
+      <div class="mp-sec mp-head">
+        <h1 class="mp-title">用户管理</h1>
+        <div class="mp-head-r" />
       </div>
+
+      <!--
+        查询栏：用户名 / 角色 / 状态 + 查询 / 重置 / 新建用户。
+        ⚠️ 原来这五个控件全在页头右侧、逐个 style="width:170px" 定宽硬凑，
+           窄屏只能横向溢出。现由 .mp-grid 的 auto-fit 栅格接管列宽。
+        ⚠️ Enter 统一由 <form @submit.prevent> 兜住（原来只有 kw 那个框挂了
+           @keyup.enter，角色/状态下拉里回车不会查）。
+      -->
+      <div class="mp-sec mp-query">
+        <span class="mp-query-label">查询栏</span>
+        <form class="mp-query-body" @submit.prevent="onQuery">
+          <div class="mp-grid">
+            <div class="mp-fld">
+              <span class="mp-fld-l">用户名</span>
+              <el-input
+                v-model="kw"
+                placeholder="用户名 / 姓名"
+                clearable
+                class="page-filter-input"
+              >
+                <template #prefix>
+                  <el-icon><search /></el-icon>
+                </template>
+              </el-input>
+            </div>
+            <div class="mp-fld">
+              <span class="mp-fld-l">角色</span>
+              <el-select v-model="roleFilter" placeholder="全部" clearable class="page-filter-input">
+                <el-option label="管理员" value="admin" />
+                <el-option label="普通用户" value="normal" />
+              </el-select>
+            </div>
+            <div class="mp-fld">
+              <span class="mp-fld-l">状态</span>
+              <el-select v-model="statusFilter" placeholder="全部" clearable class="page-filter-input">
+                <el-option label="正常" value="normal" />
+                <el-option label="已禁用" value="disabled" />
+              </el-select>
+            </div>
+          </div>
+          <div class="mp-acts">
+            <el-button type="primary" :loading="loading" @click="onQuery">
+              <el-icon><search /></el-icon><span>查询</span>
+            </el-button>
+            <el-button @click="onResetFilters">
+              <el-icon><refresh-left /></el-icon><span>重置</span>
+            </el-button>
+            <el-button type="primary" plain @click="openCreateDialog">
+              <el-icon><plus /></el-icon><span>新建用户</span>
+            </el-button>
+          </div>
+        </form>
+      </div>
+
+      <!--
+        列表操作栏（统一骨架 .mp-bar）：选中计数 + 批量操作。
+        ⚠️ 「当前已有 N 个账号」原来在页头副标题里，描述行删除后挪到这里。
+        ⚠️ 批量四枚按钮原来用 size="small"（24px），与查询栏按钮不等高；
+           现在统一由 theme.css 的容器查询分档给高度（L 32 / M 30 / XS 28）。
+      -->
+      <div class="mp-sec mp-bar">
+        <div class="mp-bar-l">
+          <span class="mp-sel">共 <b>{{ total }}</b> 个账号</span>
+          <span class="mp-sel">已选
+            <el-button
+              link
+              type="primary"
+              :disabled="selectedCount === 0"
+              class="um-batchcount-num"
+              @click="selectedVisible = true"
+            >{{ selectedCount }}</el-button>
+            个</span>
+          <el-button link type="primary" :disabled="selectedCount === 0" @click="clearSelection">清空</el-button>
+          <el-button :disabled="selectedCount === 0" @click="openBatchResetDialog">
+            <el-icon><key /></el-icon><span>批量重置密码</span>
+          </el-button>
+          <el-button
+            type="warning"
+            plain
+            :disabled="batchDisableForbidden !== ''"
+            :title="batchDisableForbidden"
+            @click="onBatchDisableAsk"
+          ><el-icon><lock /></el-icon><span>批量禁用</span></el-button>
+          <el-button
+            type="danger"
+            plain
+            :disabled="batchDeleteForbidden !== ''"
+            :title="batchDeleteForbidden"
+            @click="onBatchDeleteAsk"
+          ><el-icon><delete /></el-icon><span>批量删除</span></el-button>
+        </div>
+        <div class="mp-bar-r" />
+      </div>
+
+      <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏横向滚而不被裁 -->
+      <div class="mp-sec mp-tbl-scroll">
 
       <el-table
         ref="tableRef"
@@ -196,18 +229,21 @@
           </template>
         </el-table-column>
       </el-table>
+      </div>
 
-      <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
-        :page-sizes="[20, 50, 100, 200]"
-        :total="total"
-        layout="prev, pager, next, sizes, total"
-        class="um-pagination"
-        @current-change="load"
-        @size-change="onSizeChange"
-      />
-    </section>
+      <!-- 分页走全局 .mp-pager；layout 去掉 total（操作栏已有「共 N 个账号」） -->
+      <div class="mp-sec mp-pager">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[20, 50, 100, 200]"
+          :total="total"
+          layout="prev, pager, next, sizes"
+          @current-change="load"
+          @size-change="onSizeChange"
+        />
+      </div>
+    </div>
 
     <!-- 新建用户 -->
     <el-dialog v-model="createVisible" title="新建用户" width="460px">
@@ -872,60 +908,15 @@ async function onEdit() {
 </script>
 
 <style scoped>
-.user-mgmt {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  padding: 8px 4px 0;
-  min-height: 0;
-}
+/* ⚠️ 2026-10-10 三轮：.user-mgmt / .um-head / .um-title / .um-actions /
+   .um-batchbar / .um-batchcount / .um-pagination 已随 .mp-* 骨架删除。
+   它们原本各管一段（页头 flex、批量条、分页上边框），现在这五段全由
+   theme.css 的 .mp-head / .mp-bar / .mp-pager 承担，五页共用一份。
+   ⚠️ 标题从 <h2> 改成 <h1 class="mp-title">：本页曾是五页里唯一一个用 h2 的，
+   标题层级与其余四页不同（屏幕阅读器与大纲导航会读成下级标题）。
+   ⚠️ 原 .um-batchcount-num 保留（计数那枚 link 按钮的紧凑内距还要用）。 */
 
-.um-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-}
-
-.um-title h2 {
-  margin: 0 0 4px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--mp-color-text-primary);
-}
-.um-title p {
-  margin: 0;
-  font-size: 12px;
-  color: var(--mp-color-text-secondary);
-}
-
-.um-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.um-table {
-  width: 100%;
-}
-
-/* 批量操作条：已选计数 + 三个批量按钮 */
-.um-batchbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.um-batchcount {
-  font-size: 12.5px;
-  color: var(--mp-color-text-secondary);
-  margin-right: 4px;
-  display: inline-flex;
-  align-items: center;
-}
-/* 已选计数可点：空选时禁用态，没有 hover  affordance 误导 */
+/* 已选计数可点：空选时禁用态，没有 hover affordance 误导 */
 .um-batchcount-num {
   font-size: 12.5px;
   padding: 0 2px;
@@ -934,11 +925,6 @@ async function onEdit() {
   margin: 0 0 12px;
   font-size: 13px;
   color: var(--mp-color-text-regular);
-}
-.um-pagination {
-  padding: 8px 12px;
-  border-top: 1px solid #ebeef5;
-  justify-content: flex-end;
 }
 
 .um-name {

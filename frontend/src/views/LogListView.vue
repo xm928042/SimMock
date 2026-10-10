@@ -6,121 +6,153 @@
   - "清理"按钮二次确认；会带上当前筛选条件，仅清理可见集合
 -->
 <template>
-  <div class="log-list">
-    <header class="lg-head">
-      <div class="lg-head-top">
-        <div class="lg-back-row">
-          <span class="lg-title">调用日志</span>
-          <!-- 折叠开关搬到这里（2026-10-09）：它是**整个筛选区**的显隐开关，
-               不是哪个筛选字段的动作，放在字段栅格里语义不对，而且占掉一个格子。
-               标题行本来只有标题，左侧这块空位正好用它。 -->
-          <el-button link type="primary" class="lg-filter-toggle" @click="filterExpanded = !filterExpanded">
-            <span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
-            <el-icon><component :is="filterExpanded ? ArrowUp : ArrowDown" /></el-icon>
-          </el-button>
-        </div>
+  <!-- ★ 统一列表页骨架 .mp-*（theme.css，五页共用）：页头 → 查询栏 → 操作栏
+       → 表格 → 分页，整页一个外框，块间 1px 分隔线。
+       本页是这套骨架的**参照物**（.lg-title 的 14px/600 当年就是被对齐的那一端），
+       现在反过来了：它自己接入骨架，标题类从 .lg-title 换成 .mp-title。
+       ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
+  <div class="mp-page">
+    <div class="mp-sec mp-head">
+      <h1 class="mp-title">调用日志</h1>
+      <!-- 折叠开关放在页头右侧（2026-10-09 从标题行搬来）：它是**整个筛选区**
+           的显隐开关，不是哪个筛选字段的动作，放在字段栅格里语义不对，
+           而且占掉一个格子。 -->
+      <div class="mp-head-r">
+        <el-button link type="primary" class="lg-filter-toggle" @click="filterExpanded = !filterExpanded">
+          <span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
+          <el-icon><component :is="filterExpanded ? ArrowUp : ArrowDown" /></el-icon>
+        </el-button>
       </div>
-      <el-form :inline="true" :model="filter" class="filter-bar" label-width="72px">
-        <div class="filter-wrap">
-          <!-- 默认排：命中状态 / 接口名称 / 路径。三条刚好在常见窗口下占满一行，
-               定位日志最常用；其余（状态码、方法、接口 ID、模板 ID）收进「展开」 -->
-          <el-form-item label="命中状态">
-            <el-select v-model="hitStatus" placeholder="全部" clearable class="lg-filter-input">
+    </div>
+
+    <!--
+      查询栏（统一骨架）：默认三条（命中状态 / 接口名称 / 路径）刚好在常见窗口下
+      占满一行，定位日志最常用；其余（状态码、方法、接口 ID、模板 ID）收进
+      「展开」，展开区用一条虚线与主筛选区分隔。
+
+      ⚠️ Enter 统一由 <form @submit.prevent> 兜住（原来逐个 el-form-item 靠
+         el-form 的 submit 行为）—— 与其余四页同一种写法。
+    -->
+    <div class="mp-sec mp-query">
+      <span class="mp-query-label">查询栏</span>
+      <form class="mp-query-body" @submit.prevent="onSearch">
+        <div class="mp-grid">
+          <div class="mp-fld">
+            <span class="mp-fld-l">命中状态</span>
+            <el-select v-model="hitStatus" placeholder="全部" clearable class="page-filter-input">
               <el-option label="命中" value="matched" />
               <el-option label="未命中" value="unmatched" />
             </el-select>
-          </el-form-item>
-          <el-form-item label="接口名称">
-            <el-input v-model="filter.api_name" placeholder="如 订单" class="lg-filter-input" />
-          </el-form-item>
-          <el-form-item label="路径">
-            <el-input v-model="filter.path" placeholder="如 /orders" class="lg-filter-input" />
-          </el-form-item>
-          <el-form-item v-show="filterExpanded" label="状态">
-            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="lg-filter-input" placeholder="如 404" />
-          </el-form-item>
-          <el-form-item v-show="filterExpanded" label="方法">
-            <el-select v-model="filter.method" placeholder="全部" clearable class="lg-filter-input">
+          </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">接口名称</span>
+            <el-input v-model="filter.api_name" placeholder="如 订单" class="page-filter-input" />
+          </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">路径</span>
+            <el-input v-model="filter.path" placeholder="如 /orders" class="page-filter-input" />
+          </div>
+        </div>
+        <div class="mp-acts">
+          <el-button type="primary" :loading="loading" @click="onSearch">
+            <el-icon><search /></el-icon><span>查询</span>
+          </el-button>
+          <el-button @click="onReset">
+            <el-icon><refresh-left /></el-icon><span>重置</span>
+          </el-button>
+        </div>
+      </form>
+      <!-- 展开区：只有展开时才渲染（v-show 会留下空行，这里要的是真的收起来） -->
+      <div v-show="filterExpanded" class="lg-filter-more">
+        <div class="mp-grid">
+          <div class="mp-fld">
+            <span class="mp-fld-l">状态</span>
+            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="page-filter-input" placeholder="如 404" />
+          </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">方法</span>
+            <el-select v-model="filter.method" placeholder="全部" clearable class="page-filter-input">
               <el-option v-for="m in METHODS" :key="m" :label="m" :value="m" />
             </el-select>
-          </el-form-item>
-          <el-form-item v-show="filterExpanded" label="接口 ID">
-            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
-          </el-form-item>
-          <el-form-item v-show="filterExpanded" label="模板 ID">
-            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="lg-filter-input" placeholder="请输入" />
-          </el-form-item>
-          <el-form-item class="filter-actions">
-            <el-button type="primary" :loading="loading" @click="onSearch">
-              <el-icon><search /></el-icon><span>查询</span>
-            </el-button>
-            <el-button @click="onReset">
-              <el-icon><refresh-left /></el-icon><span>重置</span>
-            </el-button>
-          </el-form-item>
+          </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">接口 ID</span>
+            <el-input-number v-model="filter.api_id" :min="1" :controls="false" class="page-filter-input" placeholder="请输入" />
+          </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">模板 ID</span>
+            <el-input-number v-model="filter.example_id" :min="1" :controls="false" class="page-filter-input" placeholder="请输入" />
+          </div>
         </div>
-      </el-form>
-    </header>
+      </div>
+    </div>
 
-    <div class="lg-toolbar">
-      <!-- 总数不在这里报：分页器 layout 里的 total 已经显示「共 N 条」
-           （实测工具栏与分页器同时显示同一个 69），重复一遍只会挤占按钮行 -->
-      <span class="lg-stats">已选
+    <!--
+      列表操作栏（统一骨架 .mp-bar）：只放**批量操作**与选中计数。
+      查询 / 重置已归查询栏；导出按图 3 的决定也归查询栏一侧 —— 但本页导出是
+      带下拉（CSV / JSON）的复合按钮，和「删除选中」「清理」同属「对一批数据
+      做什么」，放操作栏更贴近语义，故留在这里。
+    -->
+    <div class="mp-sec mp-bar">
+      <div class="mp-bar-l">
+        <span class="mp-sel">已选
+          <el-button
+            link
+            type="primary"
+            :disabled="selectedCount === 0"
+            @click="selectedVisible = true"
+          >{{ selectedCount }}</el-button>
+          条</span>
         <el-button
           link
           type="primary"
-          size="small"
           :disabled="selectedCount === 0"
-          @click="selectedVisible = true"
-        >{{ selectedCount }}</el-button>
-        条</span>
-      <el-button
-        link
-        type="primary"
-        size="small"
-        :disabled="selectedCount === 0"
-        @click="clearSelection"
-      >清空</el-button>
-      <el-button
-        type="danger"
-        plain
-        size="small"
-        :disabled="selectedCount === 0"
-        @click="onDeleteSelected"
-      >
-        <el-icon><delete /></el-icon><span>删除选中({{ selectedCount }})</span>
-      </el-button>
-      <el-dropdown trigger="click" @command="onClearCommand">
-        <el-button type="danger" plain size="small">
-          <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+          @click="clearSelection"
+        >清空</el-button>
+        <el-button
+          type="danger"
+          plain
+          :disabled="selectedCount === 0"
+          @click="onDeleteSelected"
+        >
+          <el-icon><delete /></el-icon><span>删除选中({{ selectedCount }})</span>
         </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="expired">清理过期日志（按保留期）</el-dropdown-item>
-            <el-dropdown-item command="filtered">按当前筛选清理</el-dropdown-item>
-            <el-dropdown-item command="all" divided>清空全部日志</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-      <el-dropdown trigger="click" @command="onExportCommand">
-        <el-button plain size="small" :loading="exporting">
-          <el-icon><download /></el-icon><span>导出</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
-        </el-button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="csv">按当前筛选导出 CSV</el-dropdown-item>
-            <el-dropdown-item command="json">按当前筛选导出 JSON</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+        <el-dropdown trigger="click" @command="onClearCommand">
+          <el-button type="danger" plain>
+            <el-icon><delete /></el-icon><span>清理</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="expired">清理过期日志（按保留期）</el-dropdown-item>
+              <el-dropdown-item command="filtered">按当前筛选清理</el-dropdown-item>
+              <el-dropdown-item command="all" divided>清空全部日志</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-dropdown trigger="click" @command="onExportCommand">
+          <el-button plain :loading="exporting">
+            <el-icon><download /></el-icon><span>导出</span><el-icon class="lg-cd-arrow"><arrow-down /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="csv">按当前筛选导出 CSV</el-dropdown-item>
+              <el-dropdown-item command="json">按当前筛选导出 JSON</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+      <!-- 总数只在这里报：分页器 layout 里的 total 与它重复（实测同一个 69），
+           重复一遍只会挤占按钮行。故分页器 layout 去掉 total。 -->
+      <div class="mp-bar-r"><span class="mp-total">共 {{ total }} 条</span></div>
     </div>
 
+    <!-- 表格外包 .mp-tbl-scroll：11 列在窄屏下横向滚，不被 .app-main 裁掉 -->
+    <div class="mp-sec mp-tbl-scroll">
     <el-table
       ref="tableRef"
       v-loading="loading"
       :data="rows"
       stripe
-      height="100%"
       row-key="id"
       @row-click="onRowClick"
       @selection-change="onSelectionChange"
@@ -203,17 +235,22 @@
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
-    <el-pagination
-      class="lg-page"
-      :current-page="filter.page"
-      :page-size="filter.page_size"
-      :total="total"
-      layout="prev, pager, next, sizes, total"
-      :page-sizes="[20, 50, 100, 200]"
-      @current-change="onPage"
-      @size-change="onSize"
-    />
+    <!-- 分页走全局 .mp-pager。layout 去掉 total：操作栏已经有「共 N 条」，
+         两处显示同一个数是冗余（原注释即此理由）。 -->
+    <div class="mp-sec mp-pager">
+      <el-pagination
+        :current-page="filter.page"
+        :page-size="filter.page_size"
+        :total="total"
+        layout="prev, pager, next, sizes"
+        :page-sizes="[20, 50, 100, 200]"
+        @current-change="onPage"
+        @size-change="onSize"
+      />
+    </div>
+  </div>
 
     <log-detail-drawer v-model:visible="detailOpen" :detail="detail" :project-id="projectId" />
 
@@ -585,129 +622,16 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 </script>
 
 <style scoped>
-.log-list {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
 
-.lg-head {
-  padding: 8px 12px;
-  border-bottom: 1px solid #ebeef5;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* el-input-number 默认居中（is-center），与 el-input / el-select 的左对齐不一致，
+   统一为左。本规则与 EP 的 `.el-input.is-center .el-input__inner` 特异度相同
+   (0,3,0)，只能靠样式表先后顺序取胜 —— dev 与 prod 打包顺序不保证一致，
+   故加 !important 断掉这个隐患。
+   选择器从 .lg-filter-input 改为 .mp-query（控件已不用 .lg-filter-input 包着，
+   但左对齐这件事与包它的类无关）。 */
+.mp-query :deep(.el-input__inner) { text-align: left !important; }
 
-.lg-head-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-}
-
-/* 行距/列距交给 grid 的 row-gap / column-gap，item 自身 margin 必须清零，
-   否则会与 gap 叠加把列挤窄（原来 16px margin 再叠 16px 间距就是右侧空档的来源） */
-.filter-bar :deep(.el-form-item) { margin-bottom: 0; margin-right: 0; }
-.filter-bar { display: block; }
-/* 条件区用 grid，而不是 flex-wrap + 每项定宽硬凑：
-   - 列宽按容器均分（1fr），右侧不再留空档，输入框随列一起变宽吃满空间；
-   - 同一列在各行宽度天然一致，不必再依赖"每项定宽 258"这种巧合式对齐；
-   - auto-fit 让列数随宽度增减：容器 496px 以下 1 列、752 以下 2 列、1008 以下 3 列……
-     最小轨宽必须 ≥ 240（= label 72 + 输入 170），否则列数会多出一档、输入框被压回 140px
-     左右（实测 667px 容器下 min 200 会排成 3 列 × 140px，比 2 列 × 254px 难看得多）；
-     定死 240 也顺带保证输入框在任何宽度下都不窄于原来的 170px；
-   - min(240px, 100%) 兜底：容器比 240 还窄时轨宽收缩到 100%，不横向溢出。
-     仅 1 列的窄容器（<496px）下输入框会拉满整行，那是常规竖排表单形态，可接受。
-   末行只剩一个条件时 grid 只占第一列、右侧留空——这正是要的（不让单个输入框拉满整行） */
-.filter-wrap {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  column-gap: 16px;
-  row-gap: 4px;
-  align-items: center;
-}
-/* 输入框吃掉列内剩余宽度（label 固定 72px），列宽变化时输入框跟着伸缩 */
-.lg-filter-input { width: 100% !important; }
-/* 「查询/重置/展开」参与栅格流，与筛选条件同排排布。
-   原来是 `grid-column: 1 / -1` 独占一整行 + 「展开」margin-left:auto 甩到最右，
-   于是在 667px 容器下量到：重置结束于 x=520、展开却在 x=903，中间 383px 空洞 ——
-   看上去就是「按钮掉到下一行、孤零零一个展开挂在右边」（实测 1000px 视口）。
-   现在它只是普通栅格项：
-   - 容器 1250px（4 列）→ 3 个条件 + 动作区正好排满第一行；
-   - 容器 667px（2 列 × 325px）→ 动作区落进第二行第二列，296px 内容放得下；
-   - 仅 1 列的窄容器放不下时，靠下面 content 的 wrap + min-width:0 兜住，
-     不会横向溢出。 */
-.filter-actions { min-width: 0; }
-/* 统一三种控件的内框几何：EP 默认 el-input(1px 11px) / el-select(4px 12px) /
-   el-input-number(1px 15px) 各不相同，外框虽对齐但框内文字起始分别在 11/12/15px，
-   同一行扫过去明显参差。这里按 el-input 的规格统一，min-height 也一起钉死 32px */
-.lg-filter-input :deep(.el-input__wrapper),
-.lg-filter-input :deep(.el-select__wrapper) {
-  width: 100%;
-  padding: 1px 11px;
-  min-height: 32px;
-  box-sizing: border-box;
-}
-/* el-input-number 默认居中（is-center），与 el-input/el-select 的左对齐不一致，统一为左。
-   本规则(.lg-filter-input[data-v-x] .el-input__inner)与 EP 的
-   .el-input.is-center .el-input__inner 特异度相同(0,3,0)，只能靠样式表先后顺序取胜——
-   dev 与 prod 打包顺序不保证一致，故加 !important 断掉这个隐患 */
-.lg-filter-input :deep(.el-input__inner) { text-align: left !important; }
-/* 统一 label 宽度，保证各行对齐 */
-.filter-bar :deep(.el-form-item__label) {
-  width: 72px !important;
-  text-align: right;
-  justify-content: flex-end;
-  padding-right: 8px;
-  box-sizing: border-box;
-}
-/* 操作按钮组独占一整行：grid-column 1 / -1 跨满所有列，且它在 DOM 里排最后
-   → 查询/重置必然落在全部条件之下，任意宽度都成立。
-   之前那套 flex basis:100% + order/margin-left:auto 靠 auto margin 甩到行尾，
-   一旦同一行还有条件（宽屏 600~1600px 都会发生）按钮就与条件同行、
-   中间留 700~800px 空白，看起来像属于上一行 */
-.filter-actions {
-  box-sizing: border-box;
-}
-.filter-actions :deep(.el-form-item__content) {
-  flex: 1;
-  /* 动作区不再独占整行，所在栅格列可能只有一轨宽（窄容器下 240px）。
-     wrap 在那里兜底：宽容器下本来就不折，只有真的放不下时按钮才落到组内下一行
-     —— 是收在动作区内部，不是把按钮甩到别处去，也不会横向溢出。 */
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px; /* 按钮间距只走 gap，不叠加 EP 相邻边距 */
-  /* 空标签位 72px：动作项没有 label，若从列左边界起排，按钮会比同一列上方的
-     「状态」输入框左边缘往左突出约一截，跟标签文字也对不齐（实测截图里就是这样）。
-     补齐这 72px 后，按钮与所有输入框共享同一条起始边，一列看下来成一条直线。
-     代价是最窄轨（240px）下内容 72+84+12+84=252 > 240 会折行 —— 见下面的注释。 */
-  padding-left: 72px;
-  box-sizing: border-box;
-}
-/* 查询/重置**吃满**可用宽度，不定宽。
-   定宽是错的：可用宽度 = 列宽 - 72(对齐位)，而列宽随窗口变。实测同一份代码
-   在我模拟的窄容器里列宽 241px（按钮只能 74px，看着偏小），在你窗口里列宽
-   约 329px（同样 74px 就更显得小、且两键合计 160px 比上方输入框 169px 窄一截 ——
-   左边缘齐了右边缘差 9px，眼睛就读成「没对齐」）。
-   改成 flex 均分：两键 + 12px gap 正好铺满与输入框同宽的内容区，
-   左右边缘同时对齐，宽度还随窗口自适应。
-     窄容器（内容 169px）→ 每枚约 78px，仍不折行
-     你的窗口（内容约 257px）→ 每枚约 122px，与输入框同量级
-   min-width 48px = 图标 14 + 文字 28 + 按钮自身间距，保证任何宽度都不裁字；
-   max-width 160px 防止超宽屏上被拉成一条荒谬的长条。 */
-.filter-actions :deep(.el-button) {
-  flex: 1 1 0;
-  min-width: 48px;
-  max-width: 160px;
-  padding-left: 0;
-  padding-right: 0;
-}
-.filter-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-/* 折叠开关已搬到标题旁（.lg-filter-toggle），这里只留样式 */
+/* 折叠开关（仍在模板里用，只是从标题行搬到了 .mp-head-r） */
 .lg-filter-toggle {
   font-size: 12px !important;
   padding: 0 !important;
@@ -716,20 +640,17 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 .lg-filter-toggle :deep(.el-icon) {
   font-size: 12px;
 }
-.lg-toolbar {
-  display: flex;
-  align-items: center;
-  /* 允许换行而不是横向溢出：容器变窄时（侧栏占位、窗口缩小）按钮组整体
-     折到下一行，仍旧是左对齐的一条，不会把「导出」顶出可视区。
-     row-gap 给折行后的行距，避免两行贴在一起 */
-  flex-wrap: wrap;
-  column-gap: 12px;
-  row-gap: 6px;
-  padding: 6px 12px;
-  border-bottom: 1px solid #ebeef5;
-  background: #fafafa;
+
+/* 展开筛选区：与主筛选区之间一条虚线，收起时整块不占位（v-show） */
+.lg-filter-more {
+  flex-basis: 100%;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--mp-color-border);
 }
-.lg-stats { color: #909399; font-size: 13px; }
+
+
+
 /* 时间单行显示，不在日期空格处折行 */
 .lg-time {
   white-space: nowrap;
@@ -738,11 +659,6 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   font-variant-numeric: tabular-nums;
 }
 
-.lg-page {
-  padding: 8px 12px;
-  border-top: 1px solid #ebeef5;
-  justify-content: flex-end;
-}
 
 .m-tag {
   font-size: 10px;
@@ -792,22 +708,10 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
   font-size: 12px;
   color: #303133;
 }
-.lg-back-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.lg-title {
-  /* 与全局 `.page-title` 对齐（对抗审计 D 项实测：字号已对齐到 14px，
-     但色值 #303133 与 line-height 仍各说各话，并排时标题基线差 ~9px）。
-     #303133 是 Element Plus 的默认正文色、硬编码；改用项目 token 后
-     两页同源 —— 方向是「让硬编码的迁就 token 的」，不是反过来：
-     token 是这个仓的颜色真源（theme.css:21）。 */
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--mp-color-text-primary);
-  line-height: 1.2;
-}
+/* ⚠️ .lg-back-row / .lg-title 已随 .mp-* 骨架删除（2026-10-10 三轮）：
+   标题改用全局 .mp-title，标题行那层 flex 容器由 .mp-head 承担。
+   .lg-title 曾是「与全局 .page-title 对齐」的那个参照物（14px/600/token 色），
+   现在五页共用同一个 .mp-title，不存在「两个地方要对齐」这件事了。
 .lg-cd-arrow {
   margin-left: 4px;
   font-size: 12px;

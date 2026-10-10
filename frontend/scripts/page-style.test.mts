@@ -144,7 +144,8 @@ const stripTsComments = (s: string): string =>
   s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '')
 
 const VIEW_DIR = 'frontend/src/views'
-const PAGES = ['ProjectListView.vue', 'AuditLogsView.vue']
+/** ⚠️ 2026-10-10 三轮起只剩 ProjectListView —— AuditLogsView 已迁到 .mp-* 骨架。 */
+const PAGES = ['ProjectListView.vue']
 const HEADER_CLASSES = ['page-header', 'page-title', 'page-subtitle']
 
 /* ===========================================================================
@@ -202,9 +203,17 @@ console.log('\n== 1) 抽到全局的五个选择器 ==')
 }
 
 /* ===========================================================================
- * 2) 两个旧页面不再自带定义，但用法仍在，别的样式没被误删
+ * 2) ProjectListView 不再自带定义，但用法仍在，别的样式没被误删
+ * ---------------------------------------------------------------------------
+ * ⚠️ 2026-10-10 三轮起 PAGES 从两个页面缩到一个：AuditLogsView 已接入
+ *    .mp-* 统一骨架，它不再用 .page-header 那三个类，`.surface` / `.toolbar`
+ *    也随骨架一起删掉了（查询区改走全局 .mp-query 栅格，卡片角色由 .mp-page
+ *    承担）。所以针对它的三条「用法仍在」+ 两条「回归」判定**整体失效**，
+ *    换成 AuditLogsView 专属的一组（见 2b）。
+ *    ProjectListView 本轮不在统一范围内（用户圈定五页），它继续用
+ *    .page-header 那套 —— 所以这条对它的判据原样保留。
  * ========================================================================= */
-console.log('\n== 2) 两个旧页面的本地副本已删除 ==')
+console.log('\n== 2) ProjectListView 的本地副本已删除、用法仍在 ==')
 {
   for (const f of PAGES) {
     const view = stripComments(read(`src/views/${f}`))
@@ -222,12 +231,46 @@ console.log('\n== 2) 两个旧页面的本地副本已删除 ==')
       // 就必须还在；少了 class 会静默变成「完全没样式的裸标题」。
       yes(view.includes(`class="${cls}"`), `${f}：模板里 class="${cls}" 的用法仍在`)
     }
-
-    // 本轮只准删那三段。同文件的其它页面专属样式若被顺手带走，
-    // 编译不会报错、页面只是「表格没了边框」—— 所以逐个钉住。
-    yes(defines(style, 'surface'), `${f}：（回归）页面专属的 .surface 还在`)
-    yes(defines(style, 'toolbar'), `${f}：（回归）页面专属的 .toolbar 还在`)
   }
+}
+
+/* ===========================================================================
+ * 2b) AuditLogsView 接入 .mp-* 骨架：旧类清干净、新类接上了
+ * ---------------------------------------------------------------------------
+ * 这组是 group 2 的对偶：那边守「ProjectListView 继续用旧骨架」，这边守
+ * 「AuditLogsView 已迁到新骨架」。两边都断，才不会出现「新旧骨架混用」的
+ * 中间态（那种状态下五页仍然不是一套样式，而测试全绿）。
+ * ========================================================================= */
+console.log('\n== 2b) AuditLogsView 已接入 .mp-* 骨架 ==')
+{
+  const view = stripComments(read('src/views/AuditLogsView.vue'))
+  const styleAt = view.indexOf('<style')
+  yes(styleAt > -1, 'AuditLogsView：（前提）仍定位得到 <style> 段')
+  const style = view.slice(styleAt)
+
+  // 旧骨架的用法必须真的没了（不是只删定义留着 class）
+  for (const cls of HEADER_CLASSES) {
+    yes(!view.includes(`class="${cls}"`),
+       `★AuditLogsView：class="${cls}" 的用法已消失（迁到 .mp-* 了）`)
+  }
+  // 新骨架必须真的接上了
+  yes(/class="mp-page"/.test(view), '★AuditLogsView：最外层是 class="mp-page"')
+  yes(/class="mp-sec mp-head"/.test(view), '★AuditLogsView：页头是 .mp-sec.mp-head')
+  yes(/class="mp-sec mp-query"/.test(view), '★AuditLogsView：查询栏是 .mp-sec.mp-query')
+  yes(/class="mp-sec mp-tbl-scroll"/.test(view), '★AuditLogsView：表格外包 .mp-tbl-scroll')
+  // .surface / .toolbar 是**被这次改动删掉**的：留着就是死类（模板不用而样式
+  //   还在），下一个人照着加规则会以为「这个页面还有一层卡片」。
+  yes(!defines(style, 'surface') && !defines(style, 'toolbar'),
+     '★AuditLogsView：.surface / .toolbar 定义与用法都已删（不再是死类）')
+  yes(!/class="surface"|class="toolbar"/.test(view),
+     '（对照）模板里也没有 class="surface" / class="toolbar" 了')
+  // ⚠️ 重置按钮是本轮**新加**的（这页原先只有 查询/导出/清理过期，统一骨架
+  //   要求五页都是「查询 + 重置」）。必须连实现一起断 —— 只断模板有按钮的话，
+  //   点下去没反应的那种半成品会绿。
+  yes(/<span>重置<\/span>/.test(view), '★AuditLogsView：查询栏有「重置」按钮（本轮新增）')
+  yes(/function onReset\(/.test(view), '★onReset 已实现（不是留了个空壳按钮）')
+  yes(/timeRange\.value = null/.test(view),
+     '★onReset 连 timeRange 一起清（只清 filters 的话日期选择器还留着，下次查询又带出去）')
 }
 
 /* ===========================================================================
@@ -283,13 +326,31 @@ console.log('\n== 3b) 标题字号与副标题的层级 ==')
   //   它们的标题在同一层导航里。22px 的标题与调用日志页的 14px 标题并排时，
   //   一眼就能看出不是一套东西（LogListView:800 `.lg-title` 就是 14px/600）。
   eq(propOf(title, 'font-size'), '14px', '★标题是 14px（对齐调用日志页的 .lg-title）')
-  // 反面对照：真的对齐了参照物，而不是碰巧同号。改的是 LogListView 的
-  // .lg-title 的话两页会一起漂，所以它的字号也得**读出来比**，不能只钉自己。
-  const logStyle = styleOf(read('src/views/LogListView.vue'))
-  const logTitle = ruleOf(logStyle, '.lg-title')
-  yes(logTitle !== null, '（前提）读得到 LogListView 的 .lg-title（参照物）')
-  eq(propOf(logTitle, 'font-size'), propOf(title, 'font-size'),
-     '（对照）LogListView .lg-title 与全局 .page-title 同字号（真对齐，不是碰巧）')
+  // ⚠️ 反面对照的**对象换了**（2026-10-10 三轮）：原来比的是 LogListView 的
+  //    .lg-title（那时它是唯一一个 14px 的标题，其余四页是 22px，所以要证
+  //    「真的对齐了参照物而不是碰巧同号」）。现在五页统一走 .mp-title，一个
+  //    真源，不存在「两个地方可能各漂」的情况 —— 所以对照改成「五页的标题
+  //    类**都必须是 .mp-title**，谁自带一份本地标题样式谁红」。
+  //    这样断比原来的字号相等更强：字号相等只保证数字巧了，这里保证结构同源。
+  const vues: string[] = (readdirSync(new URL('../src/', import.meta.url), { recursive: true }) as string[])
+    .filter((p) => p.endsWith('.vue'))
+  // 五个目标页（本轮统一的页面）
+  const UNIFIED = ['AssetLibraryView.vue', 'ProjectVarsView.vue', 'LogListView.vue',
+                   'AuditLogsView.vue', 'UserManagementView.vue']
+  const LOCAL_TITLE = ['mp-title', 'mp-page', 'mp-head', 'mp-query']
+  for (const f of UNIFIED) {
+    const src = read(`src/views/${f}`)
+    yes(/class="mp-title"/.test(src), `（对照）${f} 用全局 class="mp-title"`)
+    for (const cls of LOCAL_TITLE) {
+      yes(!defines(stripComments(src), cls),
+         `★${f} 没有自带 .${cls} 定义（五页共用一个真源，不许本地再抄一份）`)
+    }
+  }
+  // LogListView 的 .lg-title 必须真的没了（它曾是参照物，留着就是死类 ——
+  //   模板不用它而样式还在，会让上面那条「同号是对齐」变成跟空气比）
+  const logSrc = stripComments(read('src/views/LogListView.vue'))
+  yes(!defines(logSrc, 'lg-title') && !/class="lg-title"/.test(logSrc),
+     '★LogListView 的死类 .lg-title 已删（不再有第二处标题样式）')
 
   // ★ 层级（这一组才是改动的重点）：14 vs 13 只差 1px，字号已经撑不住层级了。
   //   剩下能撑的只有字重与颜色 —— 两条一起钉，少一条层级就糊。
@@ -391,9 +452,17 @@ console.log('\n== 4) 与旧页面的副本逐字一致 ==')
 
   // 反面对照：两页旧副本本来就不一样的话（历史上重抄过一次），单独说出来，
   // 而不是让上面三条 eq 变成「各自都对、整体不同」的假绿。
-  const p = ruleOf(olds[0].style, '.page-title')
-  const a = ruleOf(olds[1].style, '.page-title')
-  eq(p, a, '（对照）两个旧页面原本就是逐字相同的副本（不存在「只迁了其中一个」）')
+  // ⚠️ 2026-10-10 三轮：PAGES 从两页缩到一页（AuditLogsView 迁到 .mp-*），
+  //   olds[1] 不存在了。这条对照**只在还有第二页时才有意义**，所以加长度守卫；
+  //   不守卫就是 `ruleOf(undefined.style, ...)` 直接 TypeError 崩掉 —— 而崩溃
+  //   会被当成「测试挂了」，看不出是判据本身该退场。
+  if (olds.length >= 2) {
+    const p = ruleOf(olds[0].style, '.page-title')
+    const a = ruleOf(olds[1].style, '.page-title')
+    eq(p, a, '（对照）两个旧页面原本就是逐字相同的副本（不存在「只迁了其中一个」）')
+  } else {
+    yes(olds.length === 1, '（对照）本轮只剩一个旧骨架页面，跨页副本对照不适用')
+  }
 }
 
 /* ===========================================================================
@@ -419,8 +488,23 @@ console.log('\n== 5) 全仓无本地副本 ==')
   eq(offenders, [], '★全仓没有任何 .vue 自带这套类的定义（没有第三份副本）')
 
   // 反面对照：用法必须还在有人用 —— 全删干净说明抽错了方向（页面会裸奔）
+  // ⚠️ 2026-10-10 三轮：旧骨架的消费者从四页缩到一页（ProjectListView）——
+  //    资源库/全局变量/审计日志迁到 .mp-*，调用日志/用户管理本来就不用这套。
+  //    所以阈值从 >=2 降到 >=1，并额外钉「新骨架有五页在用」：旧骨架退场
+  //    不等于没人在用，新骨架没人用才是真退场（五页会集体裸奔）。
   const users = vues.filter((rel) => HEADER_CLASSES.some((c) => read(`src/${rel}`).includes(`class="${c}"`)))
-  yes(users.length >= 2, `（对照）仍有 ${users.length} 个页面在用 class="page-header" 等`)
+  yes(users.length >= 1, `（对照）仍有 ${users.length} 个页面在用 class="page-header" 等（ProjectListView）`)
+  const mpUsers = vues.filter((rel) => read(`src/${rel}`).includes('class="mp-page"'))
+  eq(mpUsers.length, 5,
+     '★恰有 5 个页面接入 .mp-page（本轮统一的五页，少一个就说明有页面漏迁）')
+  // 新骨架同样不许有人本地自带定义
+  const mpOffenders: string[] = []
+  for (const rel of vues) {
+    for (const cls of ['mp-page', 'mp-title', 'mp-head', 'mp-query', 'mp-bar', 'mp-pager', 'mp-tbl-scroll']) {
+      if (defines(stripComments(read(`src/${rel}`)), cls)) mpOffenders.push(`${rel}: .${cls}`)
+    }
+  }
+  eq(mpOffenders, [], '★全仓没有任何 .vue 自带 .mp-* 的定义（与旧骨架同一条规矩）')
 }
 
 /* ===========================================================================

@@ -157,7 +157,7 @@
               <el-tag v-if="opForm.is_write" size="small" type="danger" effect="dark">写入</el-tag>
             </template>
             <template #actions>
-              <el-tooltip content="格式化：按子句换行缩进（Navicat 风格）" placement="top">
+              <el-tooltip content="格式化" placement="top">
                 <el-button size="small" link class="cc-btn" :loading="formatting === 'sql'" :disabled="readonly" @click="onFormat('sql')">
                   <el-icon><brush /></el-icon>
                 </el-button>
@@ -321,7 +321,7 @@
               <!-- span 包一层：disabled 的按钮不派发 mouseenter，tooltip 会失灵。
                    Headers 的 ✎ 在非法 JSON 时同样置灰（canFormatHeaders），
                    没有这层包裹就是一个「灰着但没有解释」的按钮。 -->
-              <el-tooltip content="格式化：JSON 缩进美化" placement="top">
+              <el-tooltip content="格式化" placement="top">
                 <span>
                   <el-button size="small" link class="cc-btn" :loading="formatting === 'headers'" :disabled="readonly || !canFormatHeaders" @click="onFormat('headers')">
                     <el-icon><brush /></el-icon>
@@ -494,12 +494,17 @@
                    理由是「键盘用户唯一的显式入口」——那条理由现在不成立了：上下键切
                    活动行的路径（onRowKeydown → setActiveRule）是后来加的。 -->
               <span class="op-var-cell op-var-ops" role="cell">
+                <!-- 图标按钮（2026-10-10 用户要求「按钮改成图标样式」）：这一列只有两个
+                     都是纯动作，一个「测试」文字按钮把图标按钮撑得不成比例。名称只留在
+                     aria-label 与 tooltip 里，视觉上不再占位。 -->
                 <el-tooltip :content="testTip" placement="top">
                   <span>
                     <el-button
-                      size="small" :loading="testState[r.uid]?.loading" :disabled="readonly || !canTest"
+                      size="small" text :icon="Search"
+                      :loading="testState[r.uid]?.loading || autoRunUid === r.uid"
+                      :disabled="!canTest" :aria-label="`测试第 ${i + 1} 行变量`"
                       @click.stop="onTestRule(i)"
-                    >测试</el-button>
+                    />
                   </span>
                 </el-tooltip>
                 <el-button v-if="!readonly" size="small" text type="danger" @click.stop="removeRule(i)">
@@ -722,7 +727,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Brush, Delete, DocumentCopy, FullScreen, Promotion, VideoPlay,
+  Brush, Delete, DocumentCopy, FullScreen, Promotion, Search, VideoPlay,
 } from '@element-plus/icons-vue'
 import {
   aiSources,
@@ -1086,10 +1091,10 @@ function buildPayload(requestCtx?: Record<string, unknown> | null): OperationPre
   return base
 }
 
-async function onRun() {
-  if (props.readonly) return
+async function onRun(): Promise<boolean> {
+  if (props.readonly) return false
   // 防重第 1 道（同步闸）：:loading 之前的那一瞬，第二次点击仍会进函数
-  if (runLoading.value) return
+  if (runLoading.value) return false
   runLoading.value = true
   const seq = ++runSeq
   runError.value = ''
@@ -1098,10 +1103,10 @@ async function onRun() {
     let requestCtx: Record<string, unknown> | undefined
     if (opForm.value.op_type === 'db_query') {
       const prompt = await promptRequestContext(opForm.value.sql_text || '')
-      if (prompt.status === 'cancelled') { clearRun(); return }
+      if (prompt.status === 'cancelled') { clearRun(); return false }
       if (prompt.status === 'given') requestCtx = prompt.ctx
     }
-    if (seq !== runSeq) return   // 防重第 3 道：采集期间用户已经又点了一次
+    if (seq !== runSeq) return false   // 防重第 3 道：采集期间用户已经又点了一次
 
     const payload = buildPayload(requestCtx)
     if ('error' in payload) {
@@ -1110,32 +1115,34 @@ async function onRun() {
       // 毫秒数挂在「失败」标签旁边 —— 那数字属于上一轮，不是这次。
       clearRun()
       runError.value = payload.error
-      return
+      return false
     }
     const t0 = performance.now()
     const { data } = await previewOperation(props.projectId, payload)
-    if (seq !== runSeq) return
+    if (seq !== runSeq) return false
 
     if (!data.need_confirm) {
       applyPreview(data, t0)
-      return
+      return true
     }
     // ---- 写操作：红框 → 带票重发 ----
     const ok = await confirmDraftWrite(payload, data, requestCtx)
-    if (seq !== runSeq) return
-    if (!ok) { clearRun(); return }   // 取消 = 真的不执行
+    if (seq !== runSeq) return false
+    if (!ok) { clearRun(); return false }   // 取消 = 真的不执行
     const { data: confirmed } = await previewOperation(props.projectId, {
       ...payload,
       confirm_write: true,
       // 票据一次性：只在这一发里给，给完不留在任何 state 里（后端重放会 409）
       confirm_token: data.confirm_token,
     })
-    if (seq !== runSeq) return
+    if (seq !== runSeq) return false
     applyPreview(confirmed, t0)
+    return true
   } catch (e: any) {
-    if (seq !== runSeq) return
+    if (seq !== runSeq) return false
     clearRun()
     runError.value = errText(e, '试运行失败')
+    return false
   } finally {
     // 只有当前这一发才放下 loading：被丢弃的旧请求不该把新请求的转圈停掉
     if (seq === runSeq) runLoading.value = false
@@ -1278,7 +1285,7 @@ const canFormatBody = computed(() => {
   try { JSON.parse(s); return true } catch { return false }
 })
 const bodyFormatTip = computed(() => (canFormatBody.value
-  ? '格式化：JSON 缩进美化'
+  ? '格式化'
   : 'Body 不是合法 JSON，无法格式化（可以原样保存）'))
 
 async function onFormat(field: FormatField) {
@@ -1499,11 +1506,21 @@ const dragPath = computed<string>(() => {
   return r?.path ?? ''
 })
 
-/** 「测试」需要样例，而样例自动来自本弹窗的试运行结果（不再让用户自己贴 JSON）。 */
-const canTest = computed(() => lastResult.value !== null)
-const testTip = computed(() => (canTest.value
-  ? '用本次试运行的结果当样例求值（带本行的正则）'
-  : '请先试运行：求值用的样例来自试运行结果'))
+/**
+ * 「测试」能不能点：**不再看有没有试运行过**。
+ *
+ * 2026-10-10 用户原话「这里的测试应无需先试一试，点击测试的时候直接调用试一试就行了」——
+ * 原来把 `lastResult === null` 当禁用条件，等于让用户先猜「我该去点上面那个 ▶」；
+ * 而试运行就是测试的**前置步骤**，把它藏起来只会让人以为功能坏了。
+ * 现在缺样例时 onTestRule 会自己跑一次，跑不出来才停。
+ */
+const canTest = computed(() => !props.readonly && !runDisabled.value)
+/** 悬浮注释只说「干了什么」，不复述样例来源、也不给操作指引。 */
+const testTip = computed(() => (props.readonly
+  ? '只读模式下不能测试'
+  : (runDisabled.value ? '先选数据源并写 SQL' : '按当前 SQL 试运行后测试这一行')))
+/** 正在为这一行代跑试运行的 uid：让图标按钮转圈（testState.loading 那时还没建）。 */
+const autoRunUid = ref<number | null>(null)
 
 interface RuleTestState {
   loading: boolean
@@ -1623,12 +1640,20 @@ async function onTestRule(i: number) {
     ElMessage.warning('先填路径或正则，或在上面的结果预览里点一个值')
     return
   }
-  if (lastResult.value === null) {
-    ElMessage.warning('请先试运行，测试用的样例来自试运行结果')
-    return
-  }
   const uid = r.uid
   const seq = testSeq
+  // 缺样例就地代跑一次试运行（2026-10-10：不再要求用户先手工点 ▶）。
+  // 跑不出来就地停：失败原因已经画在上面的结果预览里，不重复弹提示。
+  if (lastResult.value === null) {
+    autoRunUid.value = uid
+    try {
+      if (!await onRun()) return
+    } finally {
+      autoRunUid.value = null
+    }
+    // 代跑期间用户可能已经点了别的行/改了输入框：结论会挂到错的行上
+    if (seq !== testSeq || opForm.value.captureRules[i]?.uid !== uid) return
+  }
   // ---- 只填正则：本地在预览那段 T 上求值（不发给后端，见 evaluateOnDocument）----
   if (!path) {
     // 只填正则：本地在预览那段 T 上求值（不发给后端）
