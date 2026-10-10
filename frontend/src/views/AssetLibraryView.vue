@@ -350,11 +350,13 @@
     <!-- 分页走全局 .mp-pager；「共 N 条」已移到列表操作栏，故 layout 不带 total -->
     <div class="mp-sec mp-pager">
       <el-pagination
-        layout="prev, pager, next"
+        layout="prev, pager, next, sizes"
         :total="total"
-        :page-size="PAGE_SIZE"
+        :page-size="pageSize"
+        :page-sizes="[20, 50, 100, 200]"
         :current-page="page"
         @current-change="reload"
+        @size-change="onSizeChange"
       />
     </div>
   </div>
@@ -493,7 +495,19 @@ const usedBytes = ref(0)
 const quotaBytes = ref(0)
 const loading = ref(false)
 const page = ref(1)
+/** 每页条数。默认仍是 PAGE_SIZE(20)，但用户可切档（2026-10-10 五页页脚统一）。
+ *  ⚠️ 此前这里**刻意不给切档**，理由是「资源库一页 20 条够看」；后端也一直没开放
+ *  page_size（前端 assets.ts 的注释写「固定 20 条/页」）。这次前后端一起补：
+ *  后端 list_assets 加 page_size(ge=1, le=200)，前端 listAssets 透传。 */
+const pageSize = ref(PAGE_SIZE)
 const keyword = ref('')
+
+/** 切每页条数：必须回第 1 页。停在原页码会「跳页」—— 原来在第 5 页、每页
+ *  从 20 变 200 后总页数可能只剩 1 页，用户看到的是莫名其妙的一页数据。 */
+function onSizeChange(size: number) {
+  pageSize.value = size
+  void reload(1)
+}
 
 /* ---------- 筛选（2026-10-09）---------- */
 /** 类型筛选。空串 = 不过滤（与 AssetPicker 同一口径与同一个选项表） */
@@ -658,18 +672,19 @@ async function reload(p = 1) {
   // 后端 page 上界 1_000_000，越界是 422 不是空集，所以前端自己钳住
   let target = Math.min(Math.max(1, Math.floor(p)), MAX_PAGE)
   loading.value = true
+  const size = pageSize.value
   const query = {
     keyword: keyword.value,
     kind: assetKindParam(kindFilter.value),
     assetId: assetIdFilter.value,
   }
   try {
-    let { data } = await listAssets(projectId.value, { page: target, ...query })
+    let { data } = await listAssets(projectId.value, { page: target, pageSize: size, ...query })
     // 删掉本页最后一条后回退一页重取，别把用户晾在空白页上。
     // 只回退一级：列表在重取期间不会变得更空，一级足够，且不给请求放大留口子。
     if (data.items.length === 0 && target > 1) {
       target -= 1
-      ;({ data } = await listAssets(projectId.value, { page: target, ...query }))
+      ;({ data } = await listAssets(projectId.value, { page: target, pageSize: size, ...query }))
     }
     page.value = target
     rows.value = data.items

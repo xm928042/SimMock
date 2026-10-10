@@ -214,11 +214,13 @@
          「一个项目几十上百条就到头」，改档位的收益抵不上多一个控件。 -->
     <div class="mp-sec mp-pager">
       <el-pagination
-        layout="prev, pager, next"
+        layout="prev, pager, next, sizes"
         :total="total"
-        :page-size="PAGE_SIZE"
+        :page-size="pageSize"
+        :page-sizes="[20, 50, 100, 200]"
         :current-page="page"
         @current-change="onPageChange"
+        @size-change="onSizeChange"
       />
     </div>
   </div>
@@ -314,6 +316,13 @@ const saving = ref(false)
 /** 服务端分页：page 从 1 起，total 是**筛选后**的总数（不是当页条数） */
 const page = ref(1)
 const total = ref(0)
+/** 每页条数。默认仍是 PAGE_SIZE(20)，但用户可切档（与其余四页统一）。
+ *  ⚠️ 2026-10-10 前这里是**刻意不给切档**的：注释写「变量是人工维护的项目级
+ *  数据，一个项目几十上百条就到头，改档位的收益抵不上多一个控件」。后来用户
+ *  要求五页页脚一致，于是加回来 —— 后端 list_variables 本来就有 page_size
+ *  （ge=1, le=200），前端 listVariables 也早就透传，所以这只是把已有的能力
+ *  接到界面上，不是新加一条数据通路。 */
+const pageSize = ref(PAGE_SIZE)
 /** 变量名关键字。只在 onQuery / onResetFilters 时才真正发给后端（见模板注释） */
 const keyword = ref('')
 /** 已明文展示的行 id；掩码行不在此集合 */
@@ -349,20 +358,21 @@ async function reload(p = 1) {
   let target = Math.min(Math.max(1, Math.floor(p)), MAX_PAGE)
   loading.value = true
   const query = { keyword: keyword.value }
+  const size = pageSize.value
   try {
     let { data } = await listVariables(projectId.value, {
-      page: target, pageSize: PAGE_SIZE, masked: true, ...query,
+      page: target, pageSize: size, masked: true, ...query,
     })
     if (data.items.length === 0 && target > 1) {
       target -= 1
       ;({ data } = await listVariables(projectId.value, {
-        page: target, pageSize: PAGE_SIZE, masked: true, ...query,
+        page: target, pageSize: size, masked: true, ...query,
       }))
     }
     rows.value = data.items
     total.value = data.total
     // 页码不得越过末页（删完最后一页 / 筛选后条目变少时，分页器会自己纠正）
-    page.value = Math.min(target, Math.max(1, Math.ceil(data.total / PAGE_SIZE)))
+    page.value = Math.min(target, Math.max(1, Math.ceil(data.total / size)))
   } catch {
     // 拦截器已提示；列表保持上一帧，不清空成「假空态」
   } finally {
@@ -384,6 +394,13 @@ function onResetFilters() {
 /** 分页器切页。**不清明文**（理由见 reload 的注释） */
 function onPageChange(p: number) {
   void reload(p)
+}
+
+/** 切每页条数：必须回第 1 页。停在原页码会「跳页」—— 原来在第 5 页、每页
+ *  从 20 变 200 后总页数可能只剩 1 页，用户看到的是莫名其妙的一页数据。 */
+function onSizeChange(size: number) {
+  pageSize.value = size
+  void reload(1)
 }
 
 /**

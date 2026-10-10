@@ -7,8 +7,9 @@
  *    `AssetRead` 刻意没有这个字段）。base64 只是入库形态 —— 为了塞进
  *    MEDIUMTEXT —— 不是 API 契约。字节一律走预览端点按需取。
  *
- * 2. **列表是分页的**：固定 20 条/页（后端 `_PAGE_SIZE = 20`，不开放
- *    page_size 参数），`page` 上界 1_000_000（后端 `pagination.MAX_PAGE`）。
+ * 2. **列表是分页的**：默认 20 条/页（后端 `_PAGE_SIZE = 20`），2026-10-10 起
+ *    后端开放 `page_size`（ge=1, le=200），前端可切档；`page` 上界 1_000_000
+ *    （后端 `pagination.MAX_PAGE`）。
  *    越界不是"返回空集"而是 **422** —— 前端别把页码拼过头。
  *    分页元数据只有 `total`，没有 page/page_size，自己用 `PAGE_SIZE` 兜。
  *
@@ -79,6 +80,8 @@ export const MAX_PAGE = 1_000_000
  */
 export interface AssetListQuery {
   page?: number
+  /** 每页条数。不传 = 后端默认 20。2026-10-10 后端才开放这个参数（此前刻意不开放）。 */
+  pageSize?: number
   keyword?: string
   /** 不传 / undefined / null = 不过滤。后端用 Literal，非法值会 422。 */
   kind?: AssetKind | null
@@ -87,10 +90,13 @@ export interface AssetListQuery {
 }
 
 export function listAssets(projectId: number, query: AssetListQuery = {}) {
-  const { page = 1, keyword, kind, assetId } = query
+  const { page = 1, pageSize, keyword, kind, assetId } = query
   return api.get<AssetList>(`/api/v1/projects/${projectId}/assets`, {
     params: {
       page,
+      // 不传时**不要**发 page_size=PAGE_SIZE：后端默认值就是同一个常量，
+      // 发出去只是多一个 query 参数，且会让「默认值只有一个真源」这件事变糊。
+      page_size: pageSize || undefined,
       keyword: keyword || undefined,
       kind: kind || undefined,
       // ⚠️ **线上参数名是 `asset_id`（下划线）**，不是驼峰。

@@ -344,11 +344,18 @@ async def list_assets(
     project: ProjectDep,
     session: SessionDep,
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
+    page_size: int = Query(_PAGE_SIZE, ge=1, le=200, description="每页条数"),
     keyword: str | None = Query(None, description="按资源名模糊搜索"),
     kind: Literal["upload", "url"] | None = Query(None, description="按类型筛选；不传=全部"),
     asset_id: int | None = Query(None, ge=1, description="按资源 ID 精确匹配；不传=不限"),
 ):
     """列表：默认 20 条/页。缩略图不生成，字节走预览端点（规格 §3.1）。
+
+    `page_size` 2026-10-10 开放（此前**刻意不开放**，前端 assets.ts 的注释
+    写「固定 20 条/页」）。动因是用户要求五页页脚一致 —— 调用日志/审计日志/
+    用户管理三页早就有每页条数档位，资源库没有就显得少一块。上界 200 与
+    `bank.py::list_variables` 逐字相同，也与前端五个页面的 `[20, 50, 100, 200]`
+    对齐。
 
     `page` 用 ge=1 而不是 `max(page-1, 0)`：后者让 page=0 / page=-999 静默
     返回第一页，是「答非所问」而不是报错。上界 `le=MAX_PAGE` 与下面
@@ -391,7 +398,7 @@ async def list_assets(
     rows = (await session.execute(
         select(Asset).where(*where)
         .order_by(Asset.created_at.desc(), Asset.id.desc())
-        .offset(page_offset(page, _PAGE_SIZE)).limit(_PAGE_SIZE)
+        .offset(page_offset(page, page_size)).limit(page_size)
     )).scalars().all()
     quota_mb, _, _ = await _limits(session)
     # 引用数按**当前页**的 id 批量查（一次查询，不是 per-id N+1）：

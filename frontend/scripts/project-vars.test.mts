@@ -513,15 +513,35 @@ console.log('\n== 3) 分页器 ==')
   //   `:total` 漏了 → 分页器永远停在第 1 页；`:current-page` 漏了 → 删完最后一页
   //   停在空白页；`@current-change` 漏了 → 点了没反应。
   yes(/:total="total"/.test(pagerBlock), '★分页器绑 :total="total"')
-  yes(/:page-size="PAGE_SIZE"/.test(pagerBlock), '分页器绑 :page-size="PAGE_SIZE"')
+  // ⚠️ 2026-10-10：`:page-size` 从常量 PAGE_SIZE 改成**状态** pageSize ——
+  //    用户要求五页页脚一致，本页加了每页条数档位（后端 list_variables 本来
+  //    就支持 page_size，前端 listVariables 也早就透传，只是此前刻意不接）。
+  yes(/:page-size="pageSize"/.test(pagerBlock), '★分页器绑 :page-size="pageSize"（可切档，不是写死常量）')
+  yes(/const pageSize = ref\(PAGE_SIZE\)/.test(code), '★pageSize 状态存在且默认 PAGE_SIZE(20)')
   yes(/:current-page="page"/.test(pagerBlock), '分页器绑 :current-page="page"')
   yes(/@current-change="onPageChange"/.test(pagerBlock), '分页器走 @current-change="onPageChange"')
+  // 切档必须回第 1 页，且必须真的重新请求
+  yes(/@size-change="onSizeChange"/.test(pagerBlock), '★分页器有 @size-change="onSizeChange"')
+  const onSize = fnBody('onSizeChange')
+  yes(onSize !== '', '（前提）能定位 onSizeChange 函数体')
+  yes(/pageSize\.value = size/.test(onSize), '★onSizeChange 写回 pageSize')
+  yes(/reload\(1\)/.test(onSize),
+     '★切每页条数回第 1 页（否则原在第 5 页、20→200 后总页数只剩 1 页，用户看到莫名其妙的一页数据）')
+  // reload 必须用 pageSize.value 而不是常量 PAGE_SIZE，否则切了档不生效
+  const reloadFn = fnBody('reload')
+  yes(/pageSize: size/.test(reloadFn) && /const size = pageSize\.value/.test(reloadFn),
+     '★reload 用 pageSize.value 发请求（不是写死 PAGE_SIZE，否则切档是假动画）')
+  yes(/Math\.ceil\(data\.total \/ size\)/.test(reloadFn),
+     '★末页钳制也用 size（用常量会把总页数算错，翻页直接失灵）')
   // ⚠️ layout 里的 `total` 被**这次改动去掉**了：「共 N 条」现在由列表操作栏
   //   的 .mp-sel 承担（.mp-total 在 XS 档还会隐藏），分页器再显示一遍就是
   //   同一页两处计数。断死新 layout，防止有人把 total 加回来。
-  eq(/layout="([^"]*)"/.exec(pagerBlock)?.[1] ?? '', 'prev, pager, next',
-     '★layout 是 prev, pager, next（不带 total，计数已移到列表操作栏）')
-  yes(!/sizes/.test(pagerBlock), '★layout 不含 sizes（页长固定 20，变量量级不需要改档）')
+  eq(/layout="([^"]*)"/.exec(pagerBlock)?.[1] ?? '', 'prev, pager, next, sizes',
+     '★layout 是 prev, pager, next, sizes（sizes 与其余四页一致；仍不带 total，计数在操作栏）')
+  // ⚠️ 档位必须与其余三页逐字相同（[20, 50, 100, 200]）—— 五页页脚一致是这次
+  //    改动的**全部内容**，某页偷偷少一档就又分裂了。
+  eq(/:page-sizes="([^"]*)"/.exec(pagerBlock)?.[1] ?? '', '[20, 50, 100, 200]',
+     '★档位是 [20, 50, 100, 200]（与调用日志/审计日志/用户管理逐字一致）')
   // 计数必须真的搬到了操作栏，而不是两边都没有
   yes(/class="mp-sel">共 <b>\{\{ total \}\}<\/b> 条/.test(tpl),
      '★「共 N 条」落在列表操作栏 .mp-sel 里（分页器不再重复显示）')
