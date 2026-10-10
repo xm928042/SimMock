@@ -38,7 +38,6 @@ from app.template.faker_doc import (
     faker_locale_entries,
     faker_method_entries,
     locale_markdown_table,
-    marked_writing_markdown_table,
 )
 from app.template.manual import list_categories, list_functions
 from app.template.functions import faker_fns
@@ -320,18 +319,33 @@ def test_locale_tables_match_source():
     assert len(body) == len(faker_locales.ALL_LOCALES)
 
 
-def test_marked_writing_table_returns_list():
-    """`marked_writing_markdown_table()` 必须返回 **list**，不是 str。
+def test_locale_table_stars_match_by_short():
+    """★ 必须且只能打在 `by_short()` 判定的那一行。
 
-    这条是被真实事故逼出来的：`gen_manual_locales.py` 里两个生成函数的返回
-    类型不一样（这个返回 list、locale 表返回已 join 好的 str），脚本对两个都
-    调了 `"\n".join(...)` —— 对 str 再 join 等于**每个字符拆一行**，手册从
-    2100 行变成 8397 行、6 万字被逐字符打散。
-    守卫钉住返回类型，下次再写错 join 会在 CI 里立刻红，而不是等手册被毁。
+    这是合并两张表后唯一的新语义：93 行里每行都写 `${faker_en.name()}`，
+    只有带 ★ 的那一行才是「`${faker_en}` 真的解析到这儿」。少打会让用户
+    找不到默认 locale，多打会让规则失效。
     """
-    lines = marked_writing_markdown_table()
-    assert isinstance(lines, list), type(lines)
-    assert all(isinstance(x, str) for x in lines)
+    lines = locale_markdown_table().splitlines()
+    body = [ln for ln in lines if ln.startswith("| `")]
+
+    def code_of(line: str) -> str:
+        return line.split("`")[1]
+
+    def starred(line: str) -> bool:
+        return "★" in line
+
+    marks = {loc.short for loc in faker_locales.ALL_LOCALES}
+    assert len(body) == len(faker_locales.ALL_LOCALES)
+    assert sum(1 for ln in body if starred(ln)) == len(marks), (
+        f"★ 数量 {sum(1 for ln in body if starred(ln))} != 唯一标记数 {len(marks)}"
+    )
+
+    for ln in body:
+        code = code_of(ln)
+        loc = next(l for l in faker_locales.ALL_LOCALES if l.code == code)
+        should = faker_locales.by_short(loc.short).code == code
+        assert starred(ln) is should, f"{code} 的 ★ 应为 {should}: {ln}"
 
 
 def test_generated_tables_have_no_character_split_lines():
@@ -343,29 +357,12 @@ def test_generated_tables_have_no_character_split_lines():
     allowed = {"", "|", "-", "#", ">", "*", ":", "："}
     for name, table in (
         ("locale_markdown_table", locale_markdown_table().splitlines()),
-        ("marked_writing_markdown_table", marked_writing_markdown_table()),
     ):
         bad = [
             ln for ln in table
             if len(ln.strip()) == 1 and ln.strip() not in allowed
         ]
         assert not bad, f"{name} 出现逐字符拆行: {bad[:5]}"
-
-
-def test_marked_writing_table_matches_by_short():
-    """标记表每行都指向 `by_short` 真正解析到的 locale。"""
-    lines = marked_writing_markdown_table()
-    # 过滤要按**渲染后**的行首匹配：`marked_writing_markdown_table` 返回的
-    # 已经是插好值的字符串（`| `${faker_ar}` | ...`），不是 f-string 模板。
-    body = [ln for ln in lines if ln.startswith("| `${faker_")]
-    marks = {loc.short for loc in faker_locales.ALL_LOCALES}
-    assert len(body) == len(marks), (
-        f"标记表 {len(body)} 行，唯一标记 {len(marks)} 个"
-    )
-    for line in body:
-        short = line.split("`${faker_")[1].split("}`")[0]
-        picked = faker_locales.by_short(short)
-        assert f"`{picked.code}`" in line, line
 
 
 def test_labels_table_has_no_stale_entries():

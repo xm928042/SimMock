@@ -747,41 +747,27 @@ def locale_markdown_table() -> str:
     """「可用假数据语言」全表，供 `docs/user-manual.md` 内联。
 
     由 `ALL_LOCALES` 生成，与函数库面板、下拉框同源 —— 改一处三处同步。
+
+    ## ★ 列
+
+    93 个 locale 只有 56 个唯一语言标记，同一标记下常有多个 locale
+    （`en` 下面挂着 13 个）。`${faker_xx}` 只能解析到**其中一个**，就是
+    `by_short()` 判定的那一个。表格每行都写「模板写法」（同一标记的 13 行
+    写的是同一个写法，方便复制），★ 额外标出**哪个 locale 才是真的**。
+
+    没有 ★ 的话，`en_US` 那行写着 `${faker_en.name()}` 会让用户以为
+    `${faker_en}` 就是美国英语 —— 它其实是中性英语 `en`。
     """
     lines = [
-        "| 代码 | 中文名 | 自称 | 语言标记 | 模板写法 | 备注 |",
-        "|------|--------|------|----------|----------|------|",
+        "| 代码 | 中文名 | 自称 | 语言标记 | 模板写法 | ★ 默认 | 备注 |",
+        "|------|--------|------|----------|----------|--------|------|",
     ]
     for loc in faker_locales.ALL_LOCALES:
         note = loc.deprecated or ""
+        picked = faker_locales.by_short(loc.short)
+        star = "★" if picked.code == loc.code else ""
         lines.append(
             f"| `{loc.code}` | {loc.label} | {loc.native} | `{loc.short}` | "
-            f"`${{faker_{loc.short}.name()}}` | {note} |"
+            f"`${{faker_{loc.short}.name()}}` | {star} | {note} |"
         )
     return "\n".join(lines)
-
-
-def marked_writing_markdown_table() -> list[str]:
-    """每个 `${faker_xx}` 标记的说明表（按标记聚合，不按 locale 展开 93 行）。
-
-    同一标记可能有多个 locale（如 `en` / `en_US` / `en_GB`），此时要写清
-    「实际取哪一个」——这是 `${faker_en}` 最容易误解的地方。
-    """
-    by_short: dict[str, list[faker_locales.FakerLocale]] = {}
-    for loc in faker_locales.ALL_LOCALES:
-        by_short.setdefault(loc.short, []).append(loc)
-
-    lines = [
-        "| 模板写法 | 实际语言 | 中文名 | 同标记下的其他 locale |",
-        "|----------|----------|--------|----------------------|",
-    ]
-    for short in sorted(by_short):
-        group = by_short[short]
-        picked = faker_locales.by_short(short)
-        others = "、".join(
-            f"`{g.code}`" for g in group if g.code != picked.code
-        ) or "—"
-        lines.append(
-            f"| `${{faker_{short}}}` | `{picked.code}` | {picked.label} | {others} |"
-        )
-    return lines
