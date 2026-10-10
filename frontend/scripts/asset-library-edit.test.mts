@@ -480,16 +480,17 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
    */
   const naked = stripTpl(view).replace(/\/\*[\s\S]*?\*\//g, '')
 
-  // ── 6.1 页头：改用全局三件套，标题与副标题上下堆叠 ───────────────────────
-  yes(/<header class="page-header">/.test(tpl), '★页头用全局 class="page-header"')
-  yes(/<h1 class="page-title">资源库<\/h1>/.test(tpl), '★标题是 <h1 class="page-title">')
-  yes(/<p class="page-subtitle">上传一次，响应模板多处引用<\/p>/.test(tpl),
-     '★副标题是 <p class="page-subtitle">')
-  // ⚠️ 断「同 div 里 h1 在前、p 在后」而不是断「出现了这两个类」——
-  //   旧版那种「同一行 baseline 并排」照样含这两个类，只是父容器不同；
-  //   而并排正是这轮要根治的排版不一致（全项目三套标题规格的来源之一）。
-  yes(/<div>\s*<h1 class="page-title">[\s\S]*?<\/h1>\s*<p class="page-subtitle">[\s\S]*?<\/p>\s*<\/div>/.test(tpl),
-     '★标题与副标题上下堆叠（同一 div 里先后两个，不是同一行并排）')
+  // ── 6.1 页头：2026-10-10 三轮改走统一骨架 .mp-*，描述已移除 ────────────
+  // ⚠️ 本组原先是「改用全局 page-header 三件套 + 上下堆叠」——那次改版解决的是
+  //   「三套标题规格并存」，但 .page-header 那套骨架只覆盖了标题，筛选区/操作栏/
+  //   表格容器仍是各页各写。三轮换成 .mp-* 统一骨架后，本组判据跟着改：
+  //   标题类从 .page-title 变 .mp-title，副标题**整条删除**（用户：「把页面
+  //   描述去掉，没什么用」）。
+  yes(/<div class="mp-sec mp-head">/.test(tpl), '★页头用统一骨架 div.mp-sec.mp-head')
+  yes(/<h1 class="mp-title">资源库<\/h1>/.test(tpl), '★标题是 <h1 class="mp-title">')
+  yes(!/page-subtitle/.test(tpl), '★副标题已移除（页面描述按需求删除）')
+  yes(!/上传一次，响应模板多处引用/.test(naked),
+     '★那句描述没有漂到别处（删就删干净，不留半截说明）')
   // ⚠️ 四个旧类必须**模板与样式都没有**：只查 class="..." 的话，
   //   把 .al-title 从模板删了却把样式留在 scoped 里（死样式）也绿。
   for (const gone of ['al-head', 'al-title-row', 'al-title', 'al-hint']) {
@@ -497,10 +498,13 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
        !new RegExp(`\\.${gone}\\s*[,{]`).test(naked),
        `★旧类 ${gone} 已彻底消失（模板用法与样式定义都没有）`)
   }
-  // .al-actions 是唯一保留的本地类（上传 / 添加外部链接那一组）
-  yes(/class="al-actions"/.test(tpl), '.al-actions 保留（上传/添加按钮那一组）')
-  yes(/class="al-actions[^"]*"[\s\S]*?上传文件[\s\S]*?添加外部链接/.test(tpl),
-     '（防误伤）上传文件 / 添加外部链接都还在页头里')
+  // ⚠️ .al-actions 是**被这次改动删掉**的类：上传 / 添加外部链接两个按钮
+  //   已搬进查询栏右侧的 .mp-acts（图 3 决定：查询、重置、新增都在查询栏）。
+  //   必须双向都断 —— 只断定义的话，模板里留着 class="al-actions" 照样绿，
+  //   而那一组会整条掉样式（gap / flex 全没）。
+  yes(!/al-actions/.test(naked), '★.al-actions 定义与用法都已删（按钮搬进 .mp-acts）')
+  yes(/class="mp-acts"[\s\S]*?上传文件[\s\S]*?添加外部链接/.test(tpl),
+     '（防误伤）上传文件 / 添加外部链接都搬到了 .mp-acts 里（没被删掉）')
 
   // ── 6.2 「刷新」按钮下线 ────────────────────────────────────────────────
   // 缺陷：页头三个按钮里「刷新」的动作与筛选行新增的「查询」「重置」完全重合，
@@ -538,38 +542,51 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(!/size="small"/.test(resetBtn), '★「重置」也不用 size="small"（与「查询」同档）')
 
   // ── 6.4 触发规则表（2026-10-10 用户确认「点了才查」）─────────────────────
-  const formTpl = /<el-form\s[^>]*class="[^"]*page-filters[^"]*"[\s\S]*?<\/el-form>/.exec(tpl)?.[0] ?? ''
-  yes(formTpl !== '', '（前提）能定位到筛选 form（el-form + page-filters）')
+  // ⚠️ 2026-10-10 三轮：el-form + .page-filters 那套已换成 div.mp-query 骨架。
+  //   label 不再借 el-form-item 的 label 位，改由 .mp-fld 自带的
+  //   <span class="mp-fld-l"> 承担 —— 所以 label-width="72px" 与「轨宽抬到
+  //   272 给 label 让位」这两件事**都不复存在**（272 那条覆盖本是给 el-form-item
+  //   的 label 位补位的，没有 label 位就不需要补）。
+  const queryTpl = /<div class="mp-sec mp-query">[\s\S]*?<\/form>/.exec(tpl)?.[0] ?? ''
+  yes(queryTpl !== '', '（前提）能定位到查询栏 div.mp-sec.mp-query 整段')
+  yes(/<span class="mp-query-label">查询栏<\/span>/.test(queryTpl),
+     '★查询栏有前置标题 label（图 3 要求）')
   // ⚡ 补强（对抗审计 G2）：`@submit.prevent` 没有断言。去掉后 162/162 全绿。
-  //   el-form 渲染的是真 <form>：一旦以后被加上 submit 按钮，Enter 会同时「查」和「提交表单」
+  //   渲染成真 <form>：一旦被加上 submit 按钮，Enter 会同时「查」和「提交表单」
   //   → 页面刷新/跳转，用户看到的是「列表被冲掉」。
-  // ⚡ 新增（2026-10-10 对抗审计 #2）：页面坐标偏快，「筛选框加 label」
-  //   只落地在了全局变量页。现在两页都带 label（logs/audit 也带），内部才自洽。
-  yes(/label-width="72px"/.test(formTpl), '★筛选 form 带 label-width="72px"（与调用日志同档）')
-  for (const [lab, name] of [['\u8d44\u6e90\u540d', '\u8d44\u6e90\u540d'], ['\u7c7b\u578b', '\u7c7b\u578b'], ['\u8d44\u6e90 ID', '\u8d44\u6e90 ID']]) {
-    yes(new RegExp(`<el-form-item[^>]*label="${lab}"`).test(formTpl),
-       `★筛选项「${name}」带 label（不只是 placeholder）`)
+  yes(/<form class="mp-query-body" @submit\.prevent="applyFilters\(\)">/.test(queryTpl),
+     '★查询栏是 <form @submit.prevent="applyFilters()">（任意输入框回车即查）')
+  // ⚡ 对抗审计 #2 的「两页都带 label」这条**保留**，只是换成新写法的判据
+  yes(/class="mp-grid"/.test(queryTpl), '★筛选项栅格用全局 .mp-grid')
+  for (const lab of ['\u8d44\u6e90\u540d', '\u7c7b\u578b', '\u8d44\u6e90 ID']) {
+    yes(new RegExp(`<span class="mp-fld-l">${lab}<\/span>`).test(queryTpl),
+       `★筛选项「${lab}」带 label（不只是 placeholder）`)
   }
-  // 轨宽必须从 200 提到 272：label 要吃掉 72px，不提的话输入框只剩 128px
-  yes(/grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(272px/.test(style),
-     '\u2605\u7b5b选\u8f68\u5bbd 272px（让出 72px label，\u5426则\u8f93\u5165\u6846\u53ea\u5269 128px\uff09')
-  yes(/@submit\.prevent/.test(formTpl),
-     '★筛选 form 带 @submit.prevent（Enter 既是快捷键又会提交表单）')
-  yes(/:inline="true"/.test(formTpl), '筛选区是 el-form :inline（与调用日志同构）')
+  // 上传/添加链接两个按钮在查询栏里（不在页头）
+  yes(/<span>上传文件<\/span>/.test(queryTpl) && /<span>添加外部链接<\/span>/.test(queryTpl),
+     '★上传 / 添加外部链接在查询栏里（与查询/重置同组）')
+  // 表格滚动容器：宽表格在容器内横向滚，而不是被 .app-main 裁掉
+  yes(/class="mp-sec mp-tbl-scroll"/.test(tpl), '★表格外包 .mp-tbl-scroll（窄屏横向滚，不被裁）')
   // ⚠️ 取「开标签」再判 @change：只断全文没有 `@change` 的话，
   //   断的是整个筛选区，某个无关的 @change（比如将来加的别的控件）也能糊弄过去；
   //   反过来只看开标签又漏掉 `:change` 之类改写。这里两者都断。
-  const kindSelTag = /<el-select\b[^>]*>/.exec(formTpl)?.[0] ?? ''
+  const kindSelTag = /<el-select\b[^>]*>/.exec(queryTpl)?.[0] ?? ''
   yes(/v-model="kindFilter"/.test(kindSelTag), '（前提）类型下拉仍绑 kindFilter')
   yes(!/@change/.test(kindSelTag),
      '★类型下拉不再自动查（改下拉与改字行为必须一致，否则用户猜不出列表对应哪组条件）')
   // clear 原来也查 —— 现在条件已空，等点查询
-  yes(!/@clear=/.test(formTpl), '★✕ clear 不再触发查询（三个条件都没绑 clear）')
-  // Enter 快捷键：用户明确要保留。断**恰好两处**（名称框 / ID 框）：
-  //   只断「至少一处」的话，把 ID 框那个删掉也绿。
-  eq((formTpl.match(/@keyup\.enter="applyFilters\(\)"/g) ?? []).length, 2,
-     '★名称框与 ID 框各留一个 Enter 快捷键（不多不少）')
-  yes(!/@change="applyFilters/.test(formTpl) && !/@clear="applyFilters/.test(formTpl),
+  yes(!/@clear=/.test(queryTpl), '★✕ clear 不再触发查询（三个条件都没绑 clear）')
+  // Enter 快捷键：用户明确要保留。三轮改法 —— 不再逐个输入框挂
+  //   @keyup.enter（原来两处：名称框 / ID 框），改成 `<form @submit.prevent>`
+  //   包住整个查询栏：任何一个输入框里回车都会 submit。这样新增筛选项时
+  //   不用记得再补一条，漏补就是「有的框能回车、有的不能」。
+  //   ⚠️ 判据因此从「数 @keyup.enter 的个数」变成「form 上必须有
+  //   @submit.prevent 且 onQuery 入口还在」—— 前者在新写法下恒 0。
+  eq((queryTpl.match(/@keyup\.enter=/g) ?? []).length, 0,
+     '★不再逐个输入框挂 @keyup.enter（改由 form 的 @submit.prevent 统一兜住）')
+  yes(/@submit\.prevent="applyFilters\(\)"/.test(queryTpl),
+     '★form 带 @submit.prevent="applyFilters()"（回车即查，且不会真的提交表单）')
+  yes(!/@change="applyFilters/.test(queryTpl) && !/@clear="applyFilters/.test(queryTpl),
      '（对照）筛选行里没有第二个自动触发入口（多一个就等于规则表失守）')
   // 按钮组是普通栅格项：不许 `grid-column: 1 / -1` 独占整行 ——
   // LogListView 为此踩过坑（600~1600px 之间按钮与条件同行、中间留大片空白）。
@@ -614,23 +631,30 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   eq((code.match(/parseAssetIdFilter\(/g) ?? []).length, 1,
      '★ID 校验只在 applyFilters 一处（没被挪回输入时——填一半不该红）')
 
-  // ── 6.7 配额行：降为次级信息，口径搬进 tooltip ─────────────────────────
-  const quotaP = /<p v-else class="al-quota-hint">[\s\S]*?<\/p>/.exec(tpl)?.[0] ?? ''
-  yes(quotaP !== '', '（前提）能定位常态配额行')
-  yes(/{{ quotaText }}/.test(quotaP), '配额行仍显示「已用 / 上限」')
-  yes(/<el-tooltip[^>]*content="[^"]*按原始字节[^"]*"/.test(quotaP),
-     '★×1.33 的口径说明搬进 el-tooltip（不再常驻占一行宽度）')
-  yes(/content="[^"]*×1\.33/.test(quotaP), '★tooltip 里仍写着 ×1.33（信息不许丢）')
-  yes(/<info-filled\s*\/>/.test(quotaP), '用 info 图标做悬浮触发区')
+  // ── 6.7 配额：2026-10-10 三轮从「一整条 <p>」收进页头右侧小号计量条 ────
+  // 原判据断的是 `<p class="al-quota-hint">` 那一整行。三轮后它不再是独立
+  // 一行，而是 .mp-head-r 里的一个 <span class="al-quota-inline"> ——
+  // 常驻占一行宽度、和标题抢视觉权重这个问题，靠「收进页头右侧」解决。
+  const quotaSpan = /<span class="al-quota-inline">[\s\S]*?<\/span>/.exec(tpl)?.[0] ?? ''
+  yes(quotaSpan !== '', '（前提）能定位常态配额（.al-quota-inline）')
+  yes(/{{ quotaText }}/.test(quotaSpan), '配额仍显示「已用 / 上限」')
+  yes(/<el-tooltip[^>]*content="[^"]*按原始字节[^"]*"/.test(quotaSpan),
+     '★×1.33 的口径说明仍在 el-tooltip 里（不常驻占宽度）')
+  yes(/content="[^"]*×1\.33/.test(quotaSpan), '★tooltip 里仍写着 ×1.33（信息不许丢）')
+  yes(/<info-filled\s*\/>/.test(quotaSpan), '用 info 图标做悬浮触发区')
   yes(!/<span class="al-quota-note">（/.test(tpl),
      '★口径说明不再以正文形式常驻（那等于没搬，仍在抢注意力）')
-  const quotaRule = /\.al-quota-hint\s*\{([^}]*)\}/.exec(style)?.[1] ?? ''
-  yes(quotaRule !== '', '（前提）定位得到 .al-quota-hint 的样式')
-  yes(/font-size:\s*12px/.test(quotaRule), '配额行 12px（次级信息，不与页头标题同档）')
-  yes(/--mp-color-text-secondary/.test(quotaRule), '★配额行用 text-secondary')
-  // 防误伤：超限是要人处理的事，仍走红色告警
-  yes(/<el-alert\s+v-if="overQuota"[\s\S]{0,200}?type="error"/.test(tpl),
+  const quotaRule = /\.al-quota-inline\s*\{([^}]*)\}/.exec(style)?.[1] ?? ''
+  yes(quotaRule !== '', '（前提）定位得到 .al-quota-inline 的样式')
+  yes(/font-size:\s*12px/.test(quotaRule), '配额 12px（次级信息，不与页头标题同档）')
+  yes(/--mp-color-text-secondary/.test(quotaRule), '★配额用 text-secondary')
+  yes(/white-space:\s*nowrap/.test(quotaRule), '★配额不折行（折行会把页头撑高）')
+  // 防误伤：超限是要人处理的事，仍走红色告警（且现在在查询栏上方独立一块）
+  yes(/<el-alert\s+type="error"[\s\S]{0,200}?v-if="overQuota"/.test(tpl) ||
+     /v-if="overQuota"[\s\S]{0,200}?type="error"/.test(tpl),
      '★超限仍是 el-alert error（没被顺手降级成普通文字）')
+  yes(/class="mp-sec al-quota-sec"/.test(tpl),
+     '★超限告警在独立的 .mp-sec 块里（不与常态计量条抢同一行）')
 
   // ── 6.8 表格：删掉「展示」列，操作列收窄 ───────────────────────────────
   yes(!/label="展示"/.test(tpl),
@@ -654,7 +678,9 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(/row-key="id"/.test(tpl), '（防误伤）表格仍是 row-key="id"')
   yes(/data-testid="al-id-error"/.test(tpl), '（防误伤）ID 错误的 E2E 选择器仍在')
   yes(!/canEdit/.test(columnOf('资源 ID')), '（防误伤）「资源 ID」列仍不进 canEdit gate')
-  yes(/class="page-bar"|al-page-bar/.test(tpl) && /el-pagination/.test(tpl), '（防误伤）分页器仍在')
+  yes(/class="mp-sec mp-pager"/.test(tpl) && /el-pagination/.test(tpl),
+     '（防误伤）分页器仍在（走全局 .mp-pager）')
+  yes(!/al-page-bar/.test(naked), '★.al-page-bar 定义与用法都已删（分页改走 .mp-pager）')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

@@ -23,117 +23,127 @@
     「展示」列：同一信息显示两遍）。DB 里仍是 inline / attachment，别动值。
 -->
 <template>
-  <div class="al-page">
-    <!--
-      页头（2026-10-10 改版）：改用全局 `.page-header` / `.page-title` /
-      `.page-subtitle`（`styles/theme.css`），**本页不再自带那三段的副本**。
-
-      原来这里是自己一套 16px/700 的 `.al-title` + `.al-hint`，标题与副标题
-      同一行 baseline 并排 —— 与项目列表 / 审计日志那套 22px/600 上下堆叠
-      对不上，是「标题规格三套并存」的来源之一。现在全项目一套。
-      上传 / 添加外部链接的位置、样式、canEdit 门禁**一字未动**；
-      原先的「刷新」按钮已删：它的作用被筛选行的「查询」「重置」完全覆盖。
-    -->
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">资源库</h1>
-        <p class="page-subtitle">上传一次，响应模板多处引用</p>
+  <!-- ★ 统一列表页骨架 .mp-*（theme.css，五页共用）：整页一个外框，块间 1px
+       分隔线 —— 页头 → 查询栏 → 操作栏 → 表格 → 分页。
+       旧的 .al-page + .page-header 是本次改版前的老骨架，已由 .mp-* 取代。
+       ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
+  <div class="mp-page">
+    <div class="mp-sec mp-head">
+      <h1 class="mp-title">资源库</h1>
+      <!-- 页头右侧：存储配额。原来是页面上方一整条 el-alert / <p>，
+           常驻占一行宽度、还和标题抢视觉权重；改成小号计量条后只在
+           超限时才变红告警（超限的那条 alert 仍在，见下方 mp-query 之后）。 -->
+      <div class="mp-head-r">
+        <span class="al-quota-inline">
+          {{ quotaText }}
+          <!--
+            ×1.33 的口径说明从常驻正文搬进 tooltip：它只是细究时才需要的解释，
+            常驻占一行宽度。悬浮在一个 info 图标上，信息一点没少。
+          -->
+          <el-tooltip content="按原始字节计；库里存的是 base64，实际入库约 ×1.33">
+            <span class="al-quota-note"><el-icon><info-filled /></el-icon></span>
+          </el-tooltip>
+        </span>
       </div>
-      <div class="al-actions">
-        <el-upload
-          v-if="canEdit"
-          multiple
-          :show-file-list="false"
-          :before-upload="onPick"
-          :http-request="noop"
-        >
-          <el-button size="small" type="primary" :loading="uploading">
-            <el-icon><upload /></el-icon><span>上传文件</span>
-          </el-button>
-        </el-upload>
-        <el-button v-if="canEdit" size="small" @click="openUrlDialog">
-          <el-icon><Link /></el-icon><span>添加外部链接</span>
-        </el-button>
-      </div>
-    </header>
+    </div>
 
-    <!-- 配额：超限变红告警。管理员调小配额后不自动删已有资源，只提示 -->
-    <el-alert
-      v-if="overQuota"
-      type="error"
-      show-icon
-      :closable="false"
-      :title="quotaText"
-      description="管理员已把配额调小。已有资源照常可用（不会自动删），但新上传会被拦。请先清理。"
-      class="al-quota"
-    />
-    <p v-else class="al-quota-hint">
-      {{ quotaText }}
-      <!--
-        ×1.33 的口径说明（2026-10-10）从常驻正文搬进 tooltip：
-        它只是细究时才需要的解释，常驻占一行宽度、还把这一行拉到和页头标题
-        同一档的视觉权重，抢注意力。悬浮在一个 info 图标上，信息一点没少。
-      -->
-      <el-tooltip content="按原始字节计；库里存的是 base64，实际入库约 ×1.33">
-        <span class="al-quota-note"><el-icon><info-filled /></el-icon></span>
-      </el-tooltip>
-    </p>
+    <!-- 配额超限告警：只在超限时出现，管理员调小配额后不自动删已有资源，只提示 -->
+    <div v-if="overQuota" class="mp-sec al-quota-sec">
+      <el-alert
+        type="error"
+        show-icon
+        :closable="false"
+        :title="quotaText"
+        description="管理员已把配额调小。已有资源照常可用（不会自动删），但新上传会被拦。请先清理。"
+        class="al-quota"
+      />
+    </div>
 
     <!--
-      筛选行（2026-10-10 改版，照 LogListView 的写法）：`el-form :inline` +
-      `.page-filters` 栅格 + 「查询」「重置」两按钮。
+      查询栏（统一骨架）：前置「查询栏」label + 三个筛选项，按钮组在右侧。
 
       **触发规则（2026-10-10 用户确认「点了才查」）**：
-        · Enter        → 查（保留为快捷键，但不是唯一入口）
-        · 改字 / 改下拉 → **不查**（原来改下拉会查，改字不会 ——
-          这套不一致的行为会让用户搞不清当前列表对应哪组条件）
+        · Enter        → 查（保留为快捷键，但不是唯一入口；<form @submit.prevent>
+                          兜住所有输入框，新增筛选项不用再补 @keyup.enter）
+        · 改字 / 改下拉 → **不查**（原来改下拉会查、改字不会 —— 这套不一致的
+          行为会让用户搞不清当前列表对应哪组条件）
         · 点 ✕ clear   → 不查（条件已空，等点查询）
         · 点「查询」    → 查；点「重置」→ 清空三条件 + 回第 1 页 + 查
-      ⚠️ 类型下拉**不再**绑 @change="applyFilters()"。
-    -->
-    <el-form :inline="true" class="page-filters al-filters" label-width="72px" @submit.prevent>
-      <el-form-item label="资源名">
-        <el-input
-          v-model="keyword"
-          placeholder="搜索资源名"
-          clearable
-          class="page-filter-input"
-          @keyup.enter="applyFilters()"
-        />
-      </el-form-item>
-      <el-form-item label="类型">
-        <el-select v-model="kindFilter" class="page-filter-input">
-          <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="资源 ID">
-        <el-input
-          v-model="assetIdRaw"
-          placeholder="资源 ID"
-          clearable
-          class="page-filter-input"
-          @keyup.enter="applyFilters()"
-        />
-      </el-form-item>
-      <!-- 按钮组只是**普通栅格项**，与三个条件同排；不 `grid-column: 1 / -1`
-           独占整行 —— LogListView 为此踩过坑（600~1600px 区间按钮与条件同行、
-           中间留 700~800px 空白），记在 LogListView 的 .filter-actions 注释里。
-           本页 3 条件 + 2 按钮，1280px 容器下 minmax(200px,1fr) 恰好 4 列一行。 -->
-      <el-form-item class="filter-actions">
-        <el-button type="primary" :loading="loading" @click="applyFilters()">
-      <!-- ⚠️ **刻意不用 size="small"**：它给 24px 高，与 32px 的输入框不等高、
-           基线错位 4px（对抗审计 D 项实测；logs/audit 两页都是 32px）。
-           「参考调用日志」在这一条上就是参考 32px 那一档。 -->
-          <el-icon><search /></el-icon><span>查询</span>
-        </el-button>
-        <el-button @click="onResetFilters">
-          <el-icon><refresh-left /></el-icon><span>重置</span>
-        </el-button>
-      </el-form-item>
-    </el-form>
-    <p v-if="idError" class="al-err" data-testid="al-id-error">{{ idError }}</p>
 
-    <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
+      ⚠️ 上传 / 添加外部链接 从页头搬到查询栏右侧（图 3 决定：查询、重置、
+         新增、导入导出都在查询栏）。它们与筛选/查询是同一组「准备数据」的
+         动作；放页头右侧会被读成页面级操作。canEdit 门禁与位置迁移前一致。
+      ⚠️ 按钮**刻意不用 size="small"**：24px 与 30px 的输入框不等高、基线错位
+         4px（对抗审计 D 项实测）。高度由 theme.css 容器查询分档给
+         （L 32 / M 30 / XS 28），不逐页写死。
+    -->
+    <div class="mp-sec mp-query">
+      <span class="mp-query-label">查询栏</span>
+      <form class="mp-query-body" @submit.prevent="applyFilters()">
+        <div class="mp-grid">
+          <div class="mp-fld">
+            <span class="mp-fld-l">资源名</span>
+            <el-input
+              v-model="keyword"
+              placeholder="搜索资源名"
+              clearable
+              class="page-filter-input"
+            />
+          </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">类型</span>
+            <el-select v-model="kindFilter" class="page-filter-input">
+              <el-option v-for="o in ASSET_KIND_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">资源 ID</span>
+            <el-input
+              v-model="assetIdRaw"
+              placeholder="资源 ID"
+              clearable
+              class="page-filter-input"
+            />
+          </div>
+        </div>
+        <div class="mp-acts">
+          <el-upload
+            v-if="canEdit"
+            multiple
+            :show-file-list="false"
+            :before-upload="onPick"
+            :http-request="noop"
+          >
+            <el-button type="primary" :loading="uploading">
+              <el-icon><upload /></el-icon><span>上传文件</span>
+            </el-button>
+          </el-upload>
+          <el-button v-if="canEdit" @click="openUrlDialog">
+            <el-icon><Link /></el-icon><span>添加外部链接</span>
+          </el-button>
+          <el-button type="primary" :loading="loading" @click="applyFilters()">
+            <el-icon><search /></el-icon><span>查询</span>
+          </el-button>
+          <el-button @click="onResetFilters">
+            <el-icon><refresh-left /></el-icon><span>重置</span>
+          </el-button>
+        </div>
+      </form>
+    </div>
+    <div v-if="idError" class="mp-sec al-err-sec">
+      <p class="al-err" data-testid="al-id-error">{{ idError }}</p>
+    </div>
+
+    <!-- 列表操作栏：计数 + 右侧工具。本页无多选，故没有批量操作。 -->
+    <div class="mp-sec mp-bar">
+      <div class="mp-bar-l"><span class="mp-sel">共 <b>{{ total }}</b> 条</span></div>
+      <div class="mp-bar-r" />
+    </div>
+
+    <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏在容器内横向滚。
+         .app-main 是 overflow-x:hidden，不包这一层宽表格会被裁掉而不是滚动。 -->
+    <div class="mp-sec mp-tbl-scroll">
+      <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
       <el-table-column label="预览" width="72" align="center">
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
@@ -305,16 +315,20 @@
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
-    <el-pagination
-      class="al-page-bar"
-      layout="prev, pager, next, total"
-      :total="total"
-      :page-size="PAGE_SIZE"
-      :current-page="page"
-      @current-change="reload"
-    />
-
+    <!-- 分页走全局 .mp-pager；「共 N 条」已移到列表操作栏，故 layout 不带 total -->
+    <div class="mp-sec mp-pager">
+      <el-pagination
+        layout="prev, pager, next"
+        :total="total"
+        :page-size="PAGE_SIZE"
+        :current-page="page"
+        @current-change="reload"
+      />
+    </div>
+  </div>
+</template>
     <!--
       编辑弹窗（2026-10-09，原先只有「重命名」一个 prompt）：
 
@@ -892,42 +906,33 @@ watch(projectId, () => {
 </script>
 
 <style scoped>
-.al-page {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
 /*
-  页头的 `.page-header` / `.page-title` / `.page-subtitle` 已抽到
-  `styles/theme.css`（2026-10-10）—— 本文件原先那份 `.al-head` /
-  `.al-title-row` / `.al-title` / `.al-hint` 副本**已删**，别再写回来：
-  那正是「全项目三套标题规格并存」的成因。
-  只留 `.al-actions`（上传 / 添加外部链接那一组）。
+  页头的三段标题类已抽到 `styles/theme.css`（2026-10-10）—— 本文件原先那份
+  `.al-head` / `.al-title-row` / `.al-title` / `.al-hint` 副本**已删**，别再写
+  回来：那正是「全项目三套标题规格并存」的成因。
+  2026-10-10 三轮：`.al-actions` 也随之删除 —— 上传 / 添加外部链接两个按钮
+  已搬进查询栏右侧的 `.mp-acts`（图 3 决定：查询、重置、新增都在查询栏），
+  页头右侧现在只剩配额计量条。
 
   ⚠️ 这里原本写的是 HTML 注释 `<!-- … -->`，而它**在 `<style>` 段里**：
   Vue 的 SFC 编译器把 style 段交给 postcss，postcss 认 HTML 注释但认不完整，
   `npm run build` 直接挂在 `Unexpected '!'`（`npm test` / `vue-tsc` 都不碰 CSS，
   所以那两道闸门全绿，只有打包才炸）。CSS 段里一律写 C 风格块注释。
 */
-.al-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-.al-actions :deep(.el-upload) {
-  display: inline-flex;
-}
 
 /* 配额：常态一行**次级**小字，超限换成 el-alert（那是真要人处理的事，别降级） */
-.al-quota {
-  margin-bottom: 12px;
+.al-quota-sec .al-quota {
+  margin: 0;
 }
-.al-quota-hint {
-  margin: 0 0 12px;
+/* 页头右侧的配额小号计量条（2026-10-10 三轮）：原来是一整条 el-alert / <p>，
+   常驻占一行宽度、还和标题抢视觉权重；现在收进 .mp-head-r，只有超限时才在
+   查询栏下方另出一条 error alert。 */
+.al-quota-inline {
+  display: inline-flex;
+  align-items: center;
   font-size: 12px;
   color: var(--mp-color-text-secondary);
+  white-space: nowrap;
 }
 /* ×1.33 的口径说明（2026-10-10）：从常驻正文搬进 tooltip 的 info 图标。
    信息一点没少（正文 → 悬浮），但不再常驻占一行宽度、也不再抢注意力。 */
@@ -938,35 +943,12 @@ watch(projectId, () => {
   vertical-align: -1px;
 }
 
-/* 筛选行的栅格与控件几何（.page-filters / .page-filter-input）在全局
-   theme.css —— 与项目列表 / 调用日志同源，各页不再各抄一份。
-   这里只留本页特有的：按钮组参与栅格流时不允许被内容撑宽。
-   ⚠️ **不要**在这里写 `.page-filters { … }`：那五个类是全局唯一定义，
-   本地再写一份就是「第三份副本」，`page-style.test.mts` 的负向守卫会红。
-   所以下外边距挂在页面私有的 .al-filters 上（原来它也带 margin-bottom: 12px，
-   改用全局栅格后这层间距没了，表格会贴上来）。 */
-/* 筛选轨流头通用的 200px 是给「无 label」页面定的；本页三个筛选项都带 label
-   （label-width 72px），轨宽到 272px 才能让输入框保持可用宽度（否则只剩 128px）。
-   与 ProjectVarsView 同设，同理。 */
-.al-filters {
-  margin-bottom: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(min(272px, 100%), 1fr));
-}
-/* 动作区自身没有 label，补 72px 空栏位才能与各列输入框左边缘成一条纵线
-   （否则按钮比上方输入框向左突出一截，一列列扫过去全是锯齿）。 */
-.filter-actions :deep(.el-form-item__content) {
-  padding-left: 72px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  box-sizing: border-box;
-}
-.filter-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-.filter-actions {
-  min-width: 0;
-}
+/* 查询栏的栅格与控件几何（.mp-grid / .mp-query / .page-filter-input）在全局
+   theme.css —— 五页同源，各页不再各抄一份。
+   2026-10-10 三轮：本页私有的 .al-filters（抬轨宽到 272 给 72px label 让位）
+   与 .filter-actions（补 72px 空标签位）**整套删除** —— 新骨架里 label 由
+   .mp-fld 自带的 <span class="mp-fld-l"> 承担，不再借 el-form-item 的 label
+   位，所以「给 label 让位」这件事不复存在，两页的 272px 覆盖也不需要了。 */
 /* 错误提示独立成行，不挤动表格 —— 表格跳动会让「哪行被筛掉了」更难判断 */
 .al-err {
   margin: 12px 0 12px;
@@ -1035,8 +1017,4 @@ watch(projectId, () => {
   color: var(--mp-color-text-placeholder);
 }
 
-.al-page-bar {
-  margin-top: 12px;
-  justify-content: flex-end;
-}
 </style>
