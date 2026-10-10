@@ -298,7 +298,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, ArrowUp, Delete, Download, RefreshLeft, Search, TopRight } from '@element-plus/icons-vue'
+import {
+  ArrowDown,
+  ArrowUp,
+  Close,
+  Delete,
+  Download,
+  RefreshLeft,
+  Search,
+  TopRight,
+} from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {

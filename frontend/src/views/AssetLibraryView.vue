@@ -488,7 +488,16 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Document, InfoFilled, Link, RefreshLeft, Search, Upload } from '@element-plus/icons-vue'
+import {
+  Close,
+  Delete,
+  Document,
+  InfoFilled,
+  Link,
+  RefreshLeft,
+  Search,
+  Upload,
+} from '@element-plus/icons-vue'
 import {
   MAX_PAGE,
   PAGE_SIZE,

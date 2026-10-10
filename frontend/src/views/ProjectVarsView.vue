@@ -329,7 +329,17 @@
 import { inject, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Delete, Edit, FullScreen, Hide, Plus, RefreshLeft, Search, View } from '@element-plus/icons-vue'
+import {
+  Close,
+  Delete,
+  Edit,
+  FullScreen,
+  Hide,
+  Plus,
+  RefreshLeft,
+  Search,
+  View,
+} from '@element-plus/icons-vue'
 import {
   MAX_PAGE,
   MAX_PAGE_SIZE,

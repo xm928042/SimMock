@@ -207,6 +207,12 @@
 import { onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import {
+  Delete,
+  Download,
+  RefreshLeft,
+  Search,
+} from '@element-plus/icons-vue'
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
 import { confirmAction } from '@/utils/confirm'
