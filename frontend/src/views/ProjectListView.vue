@@ -17,7 +17,6 @@
       <!-- 查询栏：scope 分段器 + 关键字 + 查询/重置/新建。
            ⚠️ 按钮是栅格最后一项（与其余五页同一套列基准），3 个按钮占 2 列。 -->
       <div class="mp-sec mp-query">
-        <span class="mp-query-label">查询栏</span>
         <form class="mp-query-body" @submit.prevent="onQuery">
           <div class="mp-grid mp-grid-fixed">
             <div class="mp-fld">
@@ -346,13 +345,17 @@ onMounted(async () => {
    .project-table / .project-pagination 的改动见下方保留段。 */
 
 /* scope 分段：选中态走主色实心，强化"当前视图"感知 */
-/* ⚠️ min-width:0 + overflow 隐藏：scope 有 4 个 radio-button（合计约 320px），
+/* ⚠️ min-width:0 + nowrap + overflow-x：scope 有 4 个 radio-button（合计约 320px），
    栅格列窄于它时会撑破列宽、把邻列挤走（.mp-fld 的 min-width:0 只对直接子项
-   生效，radio-group 是孙级，要在这里补）。横向滚而不折行 —— 折行会让查询栏
-   高度跳变。 */
+   生效，radio-group 是孙级，要在这里补）。
+   ⚠️ flex-wrap:nowrap 是承重的一条：EP 的 .el-radio-group 默认 flex-wrap:wrap，
+   只写 overflow-x:auto 根本不生效（子项直接换行，scrollWidth 恒等于 clientWidth，
+   实测 768/360 折成 4 行 120px，而且非单调 —— 560 时 1 行、414 时 2 行、768 时
+   4 行）。nowrap 让子项溢出，overflow-x 才有东西可滚。 */
 .scope-seg {
   flex: 1;
   min-width: 0;
+  flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
 }
