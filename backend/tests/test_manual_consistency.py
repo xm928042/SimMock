@@ -651,14 +651,20 @@ def test_frontend_snippet_menu_has_no_bare_context_vars():
     # HTML 的 `</body>`，真正要守的只是插进模板的表达式。
     leaves = {"client_ip", "method", "path", "headers", "query", "body", "json", "body_json", "form"}
     bare = []
-    for expr in re.findall(r"\\$\\{([^{}]+)\\}", src):
+    found = re.findall(r"\$\{([^{}]+)\}", src)
+    # ⚠️ 这条 `assert` 不许删：正则写错时 findall 返回 []、下面的循环一次都不执行，
+    # `assert not bare` 变成恒真 —— 守卫曾因此在裸写真实存在时依然全绿（实测
+    # `${method}` mutant 穿过去了）。抽取不到插值点 = 探针坏了，不是文件干净。
+    assert found, "没从 SnippetMenu.vue 抽取到任何 ${...} 插值点：正则坏了或结构变了"
+    bare = []
+    for expr in found:
         bare += [
             (leaf, expr)
             for leaf in leaves
             if re.search(r"(?<![\w.])" + re.escape(leaf) + r"\b", expr)
         ]
     assert not bare, (
-        "SnippetMenu.vue 的 `\\${...}` 插值里出现了裸写的上下文变量"
+        "SnippetMenu.vue 的 `${...}` 插值里出现了裸写的上下文变量"
         "（一键插入后会直接 500，必须挂 request. 命名空间）：" + str(bare)
     )
 
