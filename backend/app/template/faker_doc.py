@@ -634,10 +634,7 @@ def faker_method_entries() -> list[dict[str, str]]:
     排序：自研中文方法在前（模板里最常用），其余按方法名字母序。
     """
     methods = _public_methods()
-    own = {
-        name for name, member in vars(type(faker_fns.faker_namespace())).items()
-        if not name.startswith("_") and callable(member) or name == "locale"
-    }
+    own = _own_method_names()
     entries: list[dict[str, str]] = []
     for name in sorted(methods):
         if name in _HIDDEN:

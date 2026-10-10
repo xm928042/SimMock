@@ -456,18 +456,22 @@ def test_generated_table_functions_return_expected_types():
 
 
 def test_faker_method_tables_header_and_separator_columns_match():
-    """两段表各自的表头、分隔线、正文列数必须一致。
+    """两段表的所有行，列数必须与表头一致。
 
-    markdown 表格少一列不会报错，只会静默渲染歪，所以列数要钉死。
+    markdown 表格少一列/多一列不会报错，只会静默渲染歪，所以列数要逐行钉死。
+    说明列里出现一个裸 `|`（比如往 `_NOTES` 写「A|B」这种文案）就会多出一列，
+    而这种行可能出现在任何位置 —— 只抽查首尾会漏掉。
     """
     common, rest = faker_method_markdown_tables()
     for name, table in (("常用段", common), ("折叠段", rest)):
         assert len(table) > 2, f"{name} 只有表头没有正文"
-        for idx in (0, 1, 2, len(table) - 1):
-            cols = len(table[idx].split("|"))
-            assert cols == len(table[0].split("|")), (
-                f"{name} 第 {idx} 行列数与表头不一致: {table[idx]!r}"
-            )
+        want = len(table[0].split("|"))
+        wrong = [
+            (i, ln) for i, ln in enumerate(table) if len(ln.split("|")) != want
+        ]
+        assert not wrong, (
+            f"{name} 有 {len(wrong)} 行列数与表头({want} 列)不一致: {wrong[:3]}"
+        )
 
 
 def test_labels_table_has_no_stale_entries():

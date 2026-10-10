@@ -29,6 +29,7 @@ MANUAL = REPO / "docs" / "user-manual.md"
 
 sys.path.insert(0, str(BACKEND))
 
+from app.template import faker_locales  # noqa: E402
 from app.template.faker_doc import (  # noqa: E402
     faker_method_markdown_tables,
     locale_markdown_table,
@@ -43,32 +44,42 @@ def build_block() -> str:
     # - faker_method_markdown_tables() -> (list[str], list[str])，要 join
     # - locale_markdown_table()       -> str（内部已 join 过），**再 join 会把
     #   每一个字符拆成一行**，手册直接变成 6000+ 行乱码（踩过一次）。
+    #
+    # ⚠️ 标题里的**所有数字都从数据源算**，一个字面量都不写死：上游 Faker
+    # 加删一个方法/locale 后重新生成，标题必须自己跟着变。写死的话
+    # `--check` 会「发现不一致 → 重新生成 → 又变绿」，而手册里留着一个错的
+    # 数字 —— 正是这个脚本要消灭的那类手抄漂移。
     common, rest = faker_method_markdown_tables()
     locales = locale_markdown_table()
+    # 每段表头 + 分隔线各占 2 行（两段共 4 行），不是数据行。
+    common_n, rest_n = len(common) - 2, len(rest) - 2
+    methods_n = common_n + rest_n
+    locale_n = len(faker_locales.ALL_LOCALES)
+    mark_n = len({loc.short for loc in faker_locales.ALL_LOCALES})
     return "\n".join([
         BEGIN,
         "",
-        "#### 可用假数据语言全表（93 个）",
+        f"#### 可用假数据语言全表（{locale_n} 个）",
         "",
         "项目设置里的「假数据语言」下拉就是这张表，可按代码、中文名或自称搜索。",
         "",
-        "标记取 locale 代码的语言段（`en_US` → `en`）。93 个 locale 共 56 个",
+        f"标记取 locale 代码的语言段（`en_US` → `en`）。{locale_n} 个 locale 共 {mark_n} 个",
         "唯一标记，同一标记下有多个 locale 时，`${faker_xx}` 固定解析到**带 ★ 的",
         "那一行**；要精确到某个国家，用 `${faker(\"xx_XX\")}` 显式指定。",
         "",
         locales,
         "",
-        "#### faker 方法全表（288 个）",
+        f"#### faker 方法全表（{methods_n} 个）",
         "",
         "下面列的是「Faker 假数据」分类的全集，与工作台右侧「函数库」抽屉",
         "逐条对应，每条都能点「试运行」看到真实输出。",
         "",
-        f"自研中文方法（模板里最常用，{len(common) - 2} 个）：",
+        f"自研中文方法（模板里最常用，{common_n} 个）：",
         "",
         "\n".join(common),
         "",
         "<details>",
-        f"<summary>其余 {len(rest) - 2} 个 Faker 官方方法（点击展开）</summary>",
+        f"<summary>其余 {rest_n} 个 Faker 官方方法（点击展开）</summary>",
         "",
         "\n".join(rest),
         "",
@@ -91,12 +102,12 @@ def main() -> int:
     if "--check" in sys.argv:
         if current != build_block():
             print(
-                f"✗ 手册的 faker 语言表与代码不一致：{MANUAL}\n"
+                f"✗ 手册的 faker 区块（语言表 + 方法表）与代码不一致：{MANUAL}\n"
                 "  修法：.venv/bin/python scripts/gen_manual_locales.py",
                 file=sys.stderr,
             )
             return 1
-        print("✓ 手册的 faker 语言表与代码一致")
+        print("✓ 手册的 faker 区块（语言表 + 方法表）与代码一致")
         return 0
 
     MANUAL.write_text(head + build_block() + tail, encoding="utf-8")
