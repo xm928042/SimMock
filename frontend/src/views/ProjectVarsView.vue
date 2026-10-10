@@ -20,69 +20,76 @@
     同理页头也没有「新建变量」——它与筛选是同一组动作，已挪到筛选行末尾。
 -->
 <template>
-  <div class="vars-page">
-    <!-- 标题与副标题上下堆叠（`.page-header` / `.page-title` / `.page-subtitle`
-         是 styles/theme.css 的全局类，本页不自带副本——各页各抄一份正是
-         「标题规格分叉」的成因，见 page-style.test.mts 的负向守卫。
-         ⚠️ 标题 14px 与副标题 13px 只差 1px，层级靠**字重 + 颜色**撑住
-         （600/primary vs 常规/secondary），不靠字号——见 theme.css 那段注释。 -->
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">全局变量</h1>
-        <p class="page-subtitle">模板用 ${vars.project.名} 引用，值掩码显示</p>
-      </div>
-    </header>
+  <!-- ★ 统一列表页骨架 .mp-*（theme.css，五页共用）。
+       整页一个外框，块间 1px 分隔线：页头 → 查询栏 → 操作栏 → 表格 → 分页。
+       此前的 .page-header/.page-filters 是本页与资源库页各写一份的旧骨架，
+       已由 .mp-* 取代（本页不再自带副本，见 page-style.test.mts 负向守卫）。
+       ⚠️ 页面描述已移除（2026-10-10 用户决定「没什么用」）——
+          所以本页只有标题，没有副标题。 -->
+  <div class="mp-page">
+    <div class="mp-sec mp-head">
+      <h1 class="mp-title">全局变量</h1>
+      <div class="mp-head-r" />
+    </div>
 
     <!--
-      筛选行（照调用日志页 LogListView）：一个带 label 的变量名框 + 「查询」
-      「重置」，末尾再跟一枚「新建变量」（见下）。
+      查询栏（统一骨架）：前置「查询栏」label + 变量名框，按钮组在右侧。
 
       触发规则（与资源库页一致，「点了才查」）：
-        · Enter      → 查（保留快捷键）
+        · Enter      → 查（保留快捷键；<form @submit.prevent> 兜住所有输入框）
         · 改字 / ✕   → **不查**（条件已填好，等点查询；自动查会让用户搞不清
                        当前列表对应哪组条件）
         · 点「查询」  → 查（回第 1 页）
         · 点「重置」  → 清空关键词 + 回第 1 页 + 查
 
-      label-width="72px" 与 LogListView:23 一致（同样的 72px 标签位，
-      两页筛选项的标签左边缘才对得上）。栅格因此要给标签让出 72px：轨道
-      最小宽从全局的 200px 抬到 **272px = 200 + 72**，否则输入框只剩 128px。
-      `.page-filters` 是全局唯一定义不能改，用页面私有的 `.vars-filters`
-      覆盖 —— 同一手法见 AssetLibraryView 的 `.al-filters`。
-
-      ⚠️「新建变量」放这里而不是页头（2026-10-10 用户原话「新增变量丢在
-        查询后面」）：它是**列表数据**的入口，和筛选/query/reset 是同一组
+      ⚠️「新建变量」放查询栏右侧而不是页头（2026-10-10 用户原话「新增变量
+        丢在查询后面」）：它是**列表数据**的入口，和筛选/query/reset 是同一组
         动作；放页头右侧会被读成「页面级操作」。用 plain 而不是默认实心，
-        与同一格里同为次要的「重置」区分开（primary 是「查询」的）。
-        canEdit 门禁照旧保留 —— 只读用户这一格不渲染，不是禁用。
-    -->
-    <el-form :inline="true" class="page-filters vars-filters" label-width="72px" @submit.prevent>
-      <el-form-item label="变量名">
-        <el-input
-          v-model="keyword"
-          placeholder="搜索变量名"
-          clearable
-          class="page-filter-input"
-          @keyup.enter="onQuery()"
-        />
-      </el-form-item>
-      <el-form-item class="filter-actions">
-      <!-- ⚠️ 筛选行三枚按钮**刻意不用 size="small"**：它给 24px 高，
-           与 32px 的输入框不等高、基线错位 4px（对抗审计 D 项实测；
-           logs/audit 两页都是 32px）。表格与弹窗内的 small 不改 ——
-           那是密排区域，缩小是对的。 -->
-        <el-button type="primary" :loading="loading" @click="onQuery()">
-          <el-icon><search /></el-icon><span>查询</span>
-        </el-button>
-        <el-button @click="onResetFilters">
-          <el-icon><refresh-left /></el-icon><span>重置</span>
-        </el-button>
-        <el-button v-if="canEdit" type="primary" plain @click="openDialog()">
-          <el-icon><plus /></el-icon><span>新建变量</span>
-        </el-button>
-      </el-form-item>
-    </el-form>
+        与同排次要的「重置」区分开（primary 是「查询」的）。
+        canEdit 门禁照旧保留 —— 只读用户这个按钮不渲染，不是禁用。
 
+      ⚠️ 按钮**刻意不用 size="small"**：24px 与 30px 的输入框不等高、基线
+         错位（对抗审计 D 项实测）。高度由 theme.css 的容器查询分档给
+         （L 32 / M 30 / XS 28），不逐页写死。
+    -->
+    <div class="mp-sec mp-query">
+      <span class="mp-query-label">查询栏</span>
+      <form class="mp-query-body" @submit.prevent="onQuery()">
+        <div class="mp-grid">
+          <div class="mp-fld">
+            <span class="mp-fld-l">变量名</span>
+            <el-input
+              v-model="keyword"
+              placeholder="搜索变量名"
+              clearable
+              class="page-filter-input"
+            />
+          </div>
+        </div>
+        <div class="mp-acts">
+          <el-button type="primary" :loading="loading" @click="onQuery()">
+            <el-icon><search /></el-icon><span>查询</span>
+          </el-button>
+          <el-button @click="onResetFilters">
+            <el-icon><refresh-left /></el-icon><span>重置</span>
+          </el-button>
+          <el-button v-if="canEdit" type="primary" plain @click="openDialog()">
+            <el-icon><plus /></el-icon><span>新建变量</span>
+          </el-button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 列表操作栏：只放计数。本页没有批量操作（无多选），右侧留空。 -->
+    <div class="mp-sec mp-bar">
+      <div class="mp-bar-l"><span class="mp-sel">共 <b>{{ total }}</b> 条</span></div>
+      <div class="mp-bar-r" />
+    </div>
+
+    <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏在容器内横向滚。
+         此前 .app-main 是 overflow-x:hidden，宽表格是被裁掉而不是滚动。 -->
+    <div class="mp-sec mp-tbl-scroll">
+      <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
     <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
       <el-table-column prop="name" label="变量名" min-width="140" />
       <el-table-column label="值" min-width="220" show-overflow-tooltip>
@@ -170,18 +177,21 @@
         </template>
       </el-table-column>
     </el-table>
+    </div>
 
     <!-- 页长固定 20，不开 sizes：变量是人工维护的项目级数据，
          「一个项目几十上百条就到头」，改档位的收益抵不上多一个控件。 -->
-    <el-pagination
-      class="vars-page-bar"
-      layout="prev, pager, next, total"
-      :total="total"
-      :page-size="PAGE_SIZE"
-      :current-page="page"
-      @current-change="onPageChange"
-    />
-
+    <div class="mp-sec mp-pager">
+      <el-pagination
+        layout="prev, pager, next"
+        :total="total"
+        :page-size="PAGE_SIZE"
+        :current-page="page"
+        @current-change="onPageChange"
+      />
+    </div>
+  </div>
+</template>
     <!-- 新建/编辑对话框：三字段 + 来源只读行（照抄 DataBankDrawer 变量弹窗） -->
     <el-dialog
       v-model="dialogVisible"
@@ -498,44 +508,12 @@ watch(
 </script>
 
 <style scoped>
-/* 筛选行栅格与控件内框几何走全局 .page-filters / .page-filter-input
+/* 查询栏栅格与控件内框几何走全局 .mp-grid / .mp-query / .page-filter-input
    （styles/theme.css），本页不再自带副本 —— 各页各抄一份正是「标题规格分叉」
-   的成因，由 scripts/page-style.test.mts 的负向守卫挡住。 */
-.vars-page {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-height: 0;
-}
-/* 本页唯一对全局栅格的覆盖：轨宽 200 → 272，给 72px 的 label 让位。
-   ⚠️ **不要**在这里写 `.page-filters { … }`（全局唯一定义，另页再抄一份
-   就是「第三份副本」，page-style.test.mts 第 5 组的负向守卫会红）。
-   覆盖挂在页面私有的 .vars-filters 上 —— 与 AssetLibraryView 的
-   `.al-filters` 同一个手法（那里是补回 margin-bottom，这里是抬轨宽）。 */
-.vars-filters {
-  grid-template-columns: repeat(auto-fit, minmax(min(272px, 100%), 1fr));
-}
-/* 按钮组栅格项：min-width:auto 会让它被内部按钮撑开、挤窄上一列 */
-.filter-actions {
-  min-width: 0;
-}
-/* 动作区自己没有 label，却和带 label 的筛选项排在同一片栅格里。补上这 72px
-   空标签位，按钮的左边缘才与各列输入框的左边缘落在同一条竖线上（照
-   LogListView `.filter-actions` 的同一写法与同一理由：不补的话按钮会比
-   那一列上方的输入框往左突出一截，一列列扫过去全是锯齿）。
-   wrap 是配套的：最窄轨 272 - 72 = 200px 装不下三枚按钮合计约 280px，
-   真装不下时按钮在**动作区内部**折行，不会顶破栅格或把按钮甩到别处。 */
-.filter-actions :deep(.el-form-item__content) {
-  padding-left: 72px;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  box-sizing: border-box;
-}
-/* 相邻按钮的 12px 外边距由 gap 统一给了，两处叠加会让间距看着不匀 */
-.filter-actions :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
+   的成因，由 scripts/page-style.test.mts 的负向守卫挡住。
+   2026-10-10 三轮：旧的 .vars-page / .vars-filters / .filter-actions /
+   .vars-page-bar 随 .mp-* 骨架一起删掉（筛选项现在由 .mp-fld 自带 label，
+   不再借 el-form-item 的 label 位，所以「给 label 让 72px」这件事不存在了）。 */
 .vars-value {
   margin-right: 8px;
   word-break: break-all;
@@ -618,9 +596,5 @@ watch(
 .vars-op.is-danger:hover {
   background: #fef2f2;
   color: var(--mp-color-danger);
-}
-.vars-page-bar {
-  margin-top: 12px;
-  justify-content: flex-end;
 }
 </style>

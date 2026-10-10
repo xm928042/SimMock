@@ -1,0 +1,680 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>统一列表页原型 · 响应式</title>
+<style>
+/* ============ tokens：逐字复制自 frontend/src/styles/theme.css ============ */
+:root{
+  --mp-color-primary:#2563eb; --mp-color-primary-hover:#1d4ed8; --mp-color-primary-active:#1e40af;
+  --mp-color-primary-soft:#eff6ff;
+  --mp-color-text-primary:#0f172a; --mp-color-text-regular:#334155;
+  --mp-color-text-secondary:#64748b; --mp-color-text-placeholder:#94a3b8;
+  --mp-color-border:#e2e8f0; --mp-color-border-light:#f1f5f9;
+  --mp-color-bg-page:#f8fafc; --mp-color-bg-card:#ffffff; --mp-color-bg-soft:#f1f5f9;
+  --mp-color-success:#16a34a; --mp-color-success-soft:#dcfce7;
+  --mp-color-danger:#dc2626;
+  --mp-radius-sm:4px; --mp-radius-md:8px; --mp-radius-lg:12px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Helvetica Neue","Microsoft YaHei",sans-serif;
+  font-size:13px;color:var(--mp-color-text-regular);background:#eef2f7;-webkit-font-smoothing:antialiased}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.nowrap{white-space:nowrap}
+
+/* ============ 宽度模拟器 ============ */
+.sim{position:sticky;top:0;z-index:50;background:#0f172a;padding:9px 16px;display:flex;
+  align-items:center;gap:10px;flex-wrap:wrap;box-shadow:0 2px 12px rgba(15,23,42,.18)}
+.sim b{color:#fff;font-size:12.5px;font-weight:600;margin-right:2px}
+.sim .w{min-width:44px;height:26px;padding:0 9px;border-radius:5px;border:1px solid #334155;background:#1e293b;
+  color:#cbd5e1;font-size:12px;font-family:inherit;cursor:pointer}
+.sim .w:hover{border-color:#475569;color:#fff}
+.sim .w.on{background:var(--mp-color-primary);border-color:var(--mp-color-primary);color:#fff}
+.sim .rd{color:#94a3b8;font-size:12px;margin-left:auto}
+.sim .rd b{color:#5eead4;font-weight:600}
+.stage{margin:0 auto;background:var(--mp-color-bg-page);transition:width .18s ease}
+
+/* ============ 外壳 ============ */
+.shell{display:flex;min-height:100vh;align-items:stretch}
+.rail{width:232px;flex:none;background:var(--mp-color-bg-card);border-right:1px solid var(--mp-color-border);
+  display:flex;flex-direction:column}
+.rail-brand{height:56px;flex:none;display:flex;align-items:center;gap:9px;padding:0 16px;
+  border-bottom:1px solid var(--mp-color-border-light)}
+.logo-mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#2563eb,#1e40af);
+  display:grid;place-items:center;color:#fff;font-weight:700;font-size:13px}
+.rail-brand b{font-size:13.5px;color:var(--mp-color-text-primary);font-weight:600}
+.rail-nav{padding:12px 10px;display:flex;flex-direction:column;gap:2px}
+.rail-grp{font-size:11px;color:var(--mp-color-text-placeholder);padding:10px 8px 4px;letter-spacing:.04em}
+.rail-item{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:var(--mp-radius-md);
+  font-size:13px;color:var(--mp-color-text-regular);cursor:pointer}
+.rail-item:hover{background:var(--mp-color-bg-soft)}
+.rail-item.on{background:var(--mp-color-primary-soft);color:var(--mp-color-primary);font-weight:500}
+.rail-item svg{width:15px;height:15px;flex:none}
+.main{flex:1;min-width:0;padding:28px 32px 24px;display:flex;flex-direction:column}
+.shell.narrow .rail{display:none}
+
+/* ============ 页签 ============ */
+.tabs{display:flex;gap:4px;margin-bottom:16px;border-bottom:1px solid var(--mp-color-border);flex-wrap:wrap}
+.tab{padding:7px 13px;font-size:13px;color:var(--mp-color-text-secondary);cursor:pointer;border:none;
+  background:none;border-bottom:2px solid transparent;margin-bottom:-1px;font-family:inherit}
+.tab:hover{color:var(--mp-color-text-primary)}
+.tab.on{color:var(--mp-color-primary);border-bottom-color:var(--mp-color-primary);font-weight:500}
+.tab.warn{color:#b45309}
+.tab.warn.on{border-bottom-color:#f59e0b;color:#b45309}
+.legend{background:#fffbeb;border:1px solid #fde68a;border-radius:var(--mp-radius-lg);padding:12px 15px;margin-bottom:16px}
+.legend h4{margin:0 0 7px;font-size:12.5px;color:#92400e;font-weight:600}
+.legend ol{margin:0;padding-left:19px;font-size:12.5px;color:#78350f;line-height:1.8}
+.legend b{color:#92400e}
+
+/* =========================================================================
+ * ★ 统一页面骨架
+ * 容器查询：以 .mp-page 自身宽度分档，不看视口。
+ * 理由 —— 左侧栏收起(232→64px)会改变内容宽度但视口没变，用视口断点会判错；
+ *          容器查询直接量卡片自己，rail 收不收起都准。
+ * ========================================================================= */
+.mp-page{background:var(--mp-color-bg-card);border:1px solid var(--mp-color-border);
+  border-radius:var(--mp-radius-lg);overflow:hidden;container-type:inline-size;container-name:page}
+.mp-sec{border-bottom:1px solid var(--mp-color-border-light)}
+.mp-sec:last-child{border-bottom:none}
+
+/* -- 页头（描述已按需求移除） -- */
+.mp-head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:15px 20px}
+.mp-title{margin:0;font-size:14px;font-weight:600;color:var(--mp-color-text-primary);line-height:1.2}
+.mp-head-r{flex:none;display:flex;align-items:center;gap:8px}
+
+/* -- 查询栏 -- */
+.mp-query{display:flex;align-items:flex-start;gap:12px;padding:13px 20px;background:#fcfdfe}
+.mp-query-label{flex:none;font-size:12px;color:var(--mp-color-text-secondary);font-weight:500;
+  line-height:32px;white-space:nowrap}
+.mp-query-body{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
+.mp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));
+  column-gap:16px;row-gap:10px;align-items:center;flex:1;min-width:0}
+.mp-acts{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.fld{display:flex;align-items:center;gap:8px;min-width:0}
+.fld-l{flex:none;font-size:12.5px;color:var(--mp-color-text-regular);white-space:nowrap}
+.ipt,.sel{flex:1;min-width:0;height:32px;padding:1px 11px;font-size:13px;font-family:inherit;
+  color:var(--mp-color-text-primary);background:var(--mp-color-bg-card);border:none;
+  border-radius:var(--mp-radius-md);box-shadow:0 0 0 1px var(--mp-color-border) inset;outline:none}
+.ipt::placeholder{color:var(--mp-color-text-placeholder)}
+.ipt:hover,.sel:hover{box-shadow:0 0 0 1px #cbd5e1 inset}
+.ipt:focus,.sel:focus{box-shadow:0 0 0 1px var(--mp-color-primary) inset}
+.sel{appearance:none;background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2394a3b8' stroke-width='1.4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 10px center;padding-right:26px;cursor:pointer}
+
+/* -- 按钮（三档，见 @container） -- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:32px;padding:0 14px;
+  font-size:13.5px;font-weight:500;font-family:inherit;border-radius:var(--mp-radius-md);cursor:pointer;
+  border:1px solid var(--mp-color-border);background:var(--mp-color-bg-card);color:var(--mp-color-text-regular);
+  white-space:nowrap;transition:all .2s ease}
+.btn:hover{border-color:#cbd5e1;background:#fcfdfe}
+.btn.pri{background:var(--mp-color-primary);border-color:var(--mp-color-primary);color:#fff;
+  box-shadow:0 1px 0 rgba(15,23,42,.04)}
+.btn.pri:hover{background:var(--mp-color-primary-hover);border-color:var(--mp-color-primary-hover)}
+.btn.pri-plain{background:var(--mp-color-primary-soft);border-color:#bfdbfe;color:var(--mp-color-primary)}
+.btn.pri-plain:hover{background:#dbeafe;border-color:#93c5fd}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--mp-color-text-secondary);padding:0 8px}
+.btn.ghost:hover{color:var(--mp-color-primary);background:var(--mp-color-primary-soft);border-color:transparent}
+.btn.danger{color:var(--mp-color-danger);border-color:#fecaca;background:#fef2f2}
+.btn.danger:hover{background:#fee2e2;border-color:#fca5a5}
+.btn[disabled]{opacity:.55;cursor:not-allowed}
+.btn svg{width:14px;height:14px;flex:none}
+
+/* -- 列表操作栏 -- */
+.mp-bar{display:flex;align-items:center;gap:10px;padding:10px 20px;flex-wrap:wrap}
+.mp-bar-l{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.mp-bar-r{margin-left:auto;display:flex;align-items:center;gap:12px;flex:none}
+.mp-sel{font-size:12.5px;color:var(--mp-color-text-secondary)}
+.mp-sel b{color:var(--mp-color-primary);font-weight:600}
+.mp-total{font-size:12.5px;color:var(--mp-color-text-secondary)}
+
+/* -- 表格：外层滚动容器是关键 -- */
+.mp-tbl-scroll{overflow-x:auto;overscroll-behavior-x:contain}
+.mp-tbl{width:100%;border-collapse:collapse;font-size:13px}
+.mp-tbl th{background:#f8fafc;color:var(--mp-color-text-secondary);font-weight:500;font-size:12px;
+  letter-spacing:.02em;text-align:left;padding:9px 14px;border-bottom:1px solid var(--mp-color-border-light);white-space:nowrap}
+.mp-tbl td{padding:10px 14px;border-bottom:1px solid var(--mp-color-border-light);
+  color:var(--mp-color-text-regular);vertical-align:middle}
+.mp-tbl tbody tr:last-child td{border-bottom:none}
+.mp-tbl tbody tr:hover{background:var(--mp-color-primary-soft)}
+.mp-tbl .c{text-align:center}
+.ell{display:block;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:var(--mp-radius-sm);
+  font-size:12px;font-weight:500;line-height:1}
+.tag.g{background:var(--mp-color-success-soft);color:#15803d}
+.tag.b{background:var(--mp-color-primary-soft);color:var(--mp-color-primary)}
+.tag.n{background:var(--mp-color-bg-soft);color:var(--mp-color-text-secondary)}
+.tag.r{background:#fee2e2;color:#b91c1c}
+.tag.y{background:#fef3c7;color:#b45309}
+.meth{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:var(--mp-radius-sm);
+  font-size:12px;font-weight:600;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  background:var(--mp-color-success-soft);color:#15803d}
+.op{display:inline-flex;align-items:center;gap:2px;flex-wrap:wrap;justify-content:center}
+.lnk{font-size:12.5px;color:var(--mp-color-primary);cursor:pointer;padding:4px 6px;border-radius:4px;
+  border:none;background:none;font-family:inherit}
+.lnk:hover{background:var(--mp-color-primary-soft)}
+.lnk.dg{color:var(--mp-color-text-secondary)}
+.lnk.dg:hover{color:var(--mp-color-danger);background:#fef2f2}
+.empty{padding:44px 0;text-align:center;color:var(--mp-color-text-placeholder);font-size:13px}
+.mp-pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 20px;flex-wrap:wrap}
+.pg{min-width:28px;height:28px;padding:0 6px;display:inline-grid;place-items:center;font-size:12.5px;
+  border:1px solid var(--mp-color-border);border-radius:var(--mp-radius-sm);background:#fff;cursor:pointer;
+  color:var(--mp-color-text-regular);font-family:inherit}
+.pg.on{background:var(--mp-color-primary);border-color:var(--mp-color-primary);color:#fff}
+.pg.plain{border:none;background:none;color:var(--mp-color-text-placeholder);cursor:default}
+.ck{width:14px;height:14px;accent-color:var(--mp-color-primary);cursor:pointer;margin:0}
+.quota{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--mp-color-text-secondary);white-space:nowrap}
+.quota-bar{width:88px;height:5px;border-radius:3px;background:var(--mp-color-bg-soft);overflow:hidden}
+.quota-bar i{display:block;height:100%;width:12%;background:var(--mp-color-primary);border-radius:3px}
+.pin{position:absolute;z-index:5;width:17px;height:17px;border-radius:50%;background:#f59e0b;color:#fff;
+  font-size:11px;font-weight:700;display:grid;place-items:center;cursor:help;box-shadow:0 0 0 2px #fff,0 1px 4px rgba(15,23,42,.18)}
+.pin:hover::after{content:attr(data-t);position:absolute;left:22px;top:-2px;width:250px;padding:7px 9px;
+  background:#0f172a;color:#fff;font-size:12px;font-weight:400;line-height:1.55;border-radius:6px;
+  white-space:normal;box-shadow:0 8px 24px rgba(15,23,42,.25)}
+.mk{position:relative}
+
+/* =========================================================================
+ * ★ 响应式分档（容器查询，按 .mp-page 自身宽度）
+ *   L ≥1200  宽屏：原样
+ *   M 860-1199 中屏：按钮降一档、actions 允许换行、栅格列宽下限降
+ *   S 560-859  窄屏：查询栏 label 独占行、actions 独占行、页头纵排
+ *   XS <560   手机：单列、按钮最小可点、分页精简、栅格单列
+ * ========================================================================= */
+@container page (max-width:1199px){
+  .btn{height:30px;padding:0 12px;font-size:13px}
+  .mp-grid{grid-template-columns:repeat(auto-fit,minmax(min(176px,100%),1fr))}
+  .mp-query-label{line-height:30px}
+  .ipt,.sel{height:30px}
+  .ell{max-width:200px}
+}
+@container page (max-width:859px){
+  .mp-head{flex-direction:column;align-items:flex-start;gap:10px}
+  .mp-head-r{width:100%;justify-content:flex-end}
+  .mp-query{flex-direction:column;gap:8px}
+  .mp-query-label{line-height:1.4}
+  .mp-query-body{flex-direction:column;align-items:stretch}
+  .mp-acts{justify-content:flex-start}
+  .mp-bar-r{margin-left:0;width:100%;justify-content:flex-end}
+  .ell{max-width:160px}
+}
+@container page (max-width:559px){
+  .btn{height:28px;padding:0 10px;font-size:12.5px}
+  .btn svg{width:13px;height:13px}
+  .mp-grid{grid-template-columns:1fr;row-gap:8px}
+  .mp-query-label{line-height:1.4}
+  .ipt,.sel{height:28px;font-size:12.5px}
+  .mp-head,.mp-query,.mp-bar,.mp-pager{padding-left:14px;padding-right:14px}
+  .mp-total{display:none}
+  .ell{max-width:120px}
+  .quota-bar{width:56px}
+  .lnk{padding:5px 5px}
+}
+
+/* ============ 现状对照 ============ */
+.old-hd{display:flex;align-items:flex-end;justify-content:space-between;margin-bottom:20px}
+.old-hd h1{margin:0 0 4px;font-size:14px;font-weight:600;color:var(--mp-color-text-primary);line-height:1.2}
+.old-hd p{margin:0;font-size:13px;color:var(--mp-color-text-secondary)}
+.old-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));
+  column-gap:16px;row-gap:4px;align-items:center;margin-bottom:20px}
+.btn.sm{height:24px;padding:0 10px;font-size:12.5px}
+.old-bar{display:flex;align-items:center;gap:10px;padding:8px 12px;background:#fff;
+  border:1px solid var(--mp-color-border);border-radius:var(--mp-radius-md);margin-bottom:14px}
+.note{font-size:12.5px;color:var(--mp-color-text-secondary);line-height:1.75}
+.note b{color:var(--mp-color-text-primary)}
+.bad{color:#b91c1c;font-weight:500}
+.pane{display:none}
+.pane.on{display:block}
+@media (max-width:760px){.rail{display:none}.main{padding:16px}}
+</style>
+</head>
+<body>
+
+<div class="sim">
+  <b>视口宽度模拟</b>
+  <button class="w on" data-w="0">自适应</button>
+  <button class="w" data-w="1600">1600</button>
+  <button class="w" data-w="1280">1280</button>
+  <button class="w" data-w="1024">1024</button>
+  <button class="w" data-w="860">860</button>
+  <button class="w" data-w="768">768</button>
+  <button class="w" data-w="560">560</button>
+  <button class="w" data-w="414">414</button>
+  <button class="w" data-w="375">375</button>
+  <span class="rd">当前内容宽 <b id="rd">—</b> ｜ 分档 <b id="tier">—</b></span>
+</div>
+
+<div class="stage" id="stage">
+<div class="shell" id="shell">
+  <aside class="rail">
+    <div class="rail-brand"><span class="logo-mark">M</span><b>MockPlatfrom</b></div>
+    <nav class="rail-nav">
+      <div class="rail-grp">项目</div>
+      <div class="rail-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7h6l2 2h10v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z"/></svg>项目列表</div>
+      <div class="rail-item on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></svg>工作台</div>
+      <div class="rail-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg>调用日志</div>
+      <div class="rail-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v6c0 4.5-3.4 7.4-8 8-4.6-.6-8-3.5-8-8V7l8-4z"/></svg>审计日志</div>
+      <div class="rail-grp">系统</div>
+      <div class="rail-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.4"/><path d="M5 20c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5"/></svg>用户管理</div>
+      <div class="rail-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9M4.6 9a1.7 1.7 0 00-.3-1.9"/></svg>系统设置</div>
+    </nav>
+  </aside>
+
+  <main class="main">
+    <div class="tabs" id="tabs">
+      <button class="tab on" data-p="p-assets">资源库</button>
+      <button class="tab" data-p="p-vars">全局变量</button>
+      <button class="tab" data-p="p-logs">调用日志</button>
+      <button class="tab" data-p="p-audit">审计日志</button>
+      <button class="tab" data-p="p-users">用户管理</button>
+      <button class="tab warn" data-p="p-old">现状对照</button>
+    </div>
+
+    <div class="legend">
+      <h4>响应式分档规则（容器查询，量的是页面卡片自身宽度，不是视口）</h4>
+      <ol>
+        <li><b>为什么用容器查询</b>：左侧栏收起时 232px→64px，内容宽度变了但视口没变。视口断点会判错，容器查询量卡片自己，rail 收不收起都准。</li>
+        <li><b>表格不变形的做法</b>：表格外包一层 <span class="mono">overflow-x:auto</span>，列宽保持自然宽度横向滚。现状是 <span class="mono">.app-main{overflow-x:hidden}</span> 直接裁掉——这就是"375px 图标点不到"的成因。</li>
+        <li><b>四档</b>：L ≥1200 原样 ｜ M 860–1199 按钮 30px、actions 可换行 ｜ S 560–859 页头纵排、查询栏 label 独占行 ｜ XS &lt;560 单列、按钮 28px、分页隐藏"共 N 条"。</li>
+        <li><b>窄屏表格还有一个选择</b>：横向滚（本原型默认）还是换成卡片列表？卡片列表在 375px 体验更好，但五页都要多写一套模板。</li>
+      </ol>
+    </div>
+
+    <!-- ==================== 1. 资源库 ==================== -->
+    <section class="pane on" id="p-assets">
+      <div class="mp-page">
+        <div class="mp-sec mp-head mk">
+          <div class="pin" style="right:-24px" data-t="页头右侧的配额条：窄屏时整行右对齐，不与标题抢位。">1</div>
+          <h1 class="mp-title">资源库</h1>
+          <div class="mp-head-r"><span class="quota"><span>已用 12.4 MB</span><span class="quota-bar"><i></i></span><span>/ 100 MB</span></span></div>
+        </div>
+
+        <div class="mp-sec mp-query mk">
+          <div class="pin" style="left:4px;top:-8px" data-t="查询/重置/上传/添加链接 全在查询栏。窄屏时按钮组换行到栅格下方左对齐，不挤压输入框。">2</div>
+          <div class="mp-query-label">查询栏</div>
+          <div class="mp-query-body">
+            <div class="mp-grid">
+              <div class="fld"><span class="fld-l">资源名</span><input class="ipt" placeholder="搜索资源名"></div>
+              <div class="fld"><span class="fld-l">类型</span><select class="sel"><option>全部</option><option>图片</option><option>JSON</option></select></div>
+              <div class="fld"><span class="fld-l">资源 ID</span><input class="ipt" placeholder="如 12"></div>
+            </div>
+            <div class="mp-acts">
+              <button class="btn pri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>查询</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12a8 8 0 10-2.6 5.9M20 5v5h-5"/></svg>重置</button>
+              <button class="btn pri-plain"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4m0 0L7 9m5-5l5 5M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>上传文件</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a4 4 0 005.7 0l2.6-2.6a4 4 0 00-5.7-5.7L11 6.3"/><path d="M14 11a4 4 0 00-5.7 0L5.7 13.6a4 4 0 005.7 5.7L13 17.7"/></svg>添加外部链接</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mp-sec mp-bar">
+          <div class="mp-bar-l"><span class="mp-sel">共 <b>6</b> 条</span></div>
+          <div class="mp-bar-r"><button class="btn ghost">列设置</button><button class="btn ghost">刷新</button></div>
+        </div>
+
+        <div class="mp-sec">
+          <div class="mp-tbl-scroll">
+            <table class="mp-tbl" style="min-width:900px">
+              <thead><tr>
+                <th class="c" style="width:44px"><input type="checkbox" class="ck"></th>
+                <th style="width:72px">预览</th><th style="min-width:160px">名称</th><th style="width:110px">资源 ID</th>
+                <th style="width:96px">类型</th><th style="width:96px">文件格式</th><th class="c" style="width:88px">大小</th>
+                <th class="c" style="width:104px">尺寸</th><th class="c" style="width:72px">引用</th>
+                <th class="nowrap" style="width:150px">更新时间</th><th class="c" style="width:112px">操作</th>
+              </tr></thead>
+              <tbody>
+                <tr><td class="c"><input type="checkbox" class="ck"></td>
+                  <td class="c"><span style="display:inline-grid;place-items:center;width:32px;height:32px;border-radius:6px;background:var(--mp-color-bg-soft);color:var(--mp-color-text-secondary)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-4 4-2-2-5 5"/></svg></span></td>
+                  <td><span class="ell">banner-home@2x.png</span></td><td class="mono nowrap">#301</td>
+                  <td><span class="tag b">图片</span></td><td>PNG</td><td class="c nowrap">186 KB</td><td class="c nowrap">1200×400</td>
+                  <td class="c">3</td><td class="nowrap">2026-10-09 14:22</td>
+                  <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
+                <tr><td class="c"><input type="checkbox" class="ck"></td>
+                  <td class="c"><span style="display:inline-grid;place-items:center;width:32px;height:32px;border-radius:6px;background:var(--mp-color-bg-soft);color:var(--mp-color-text-secondary)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8l-5-5z"/><path d="M14 3v5h5"/></svg></span></td>
+                  <td><span class="ell">order-error.json</span></td><td class="mono nowrap">#302</td>
+                  <td><span class="tag n">JSON</span></td><td>JSON</td><td class="c nowrap">1.2 KB</td><td class="c">—</td>
+                  <td class="c">12</td><td class="nowrap">2026-10-08 09:41</td>
+                  <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
+                <tr><td class="c"><input type="checkbox" class="ck"></td>
+                  <td class="c"><span style="display:inline-grid;place-items:center;width:32px;height:32px;border-radius:6px;background:var(--mp-color-bg-soft);color:var(--mp-color-text-secondary)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a4 4 0 005.7 0l2.6-2.6a4 4 0 00-5.7-5.7L11 6.3"/><path d="M14 11a4 4 0 00-5.7 0L5.7 13.6a4 4 0 005.7 5.7L13 17.7"/></svg></span></td>
+                  <td><span class="ell">https://cdn.example.com/fonts/inter.woff2</span></td><td class="mono nowrap">#303</td>
+                  <td><span class="tag y">外部链接</span></td><td>WOFF2</td><td class="c">—</td><td class="c">—</td>
+                  <td class="c">0</td><td class="nowrap">2026-10-07 18:03</td>
+                  <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="mp-pager"><span class="mp-total">共 6 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg plain">›</button></div>
+      </div>
+    </section>
+
+    <!-- ==================== 2. 全局变量 ==================== -->
+    <section class="pane" id="p-vars">
+      <div class="mp-page">
+        <div class="mp-sec mp-head"><h1 class="mp-title">全局变量</h1><div class="mp-head-r"></div></div>
+        <div class="mp-sec mp-query">
+          <div class="mp-query-label">查询栏</div>
+          <div class="mp-query-body">
+            <div class="mp-grid">
+              <div class="fld"><span class="fld-l">变量名</span><input class="ipt" placeholder="搜索变量名"></div>
+              <div class="fld"><span class="fld-l">来源</span><select class="sel"><option>全部</option><option>手动创建</option><option>外部导入</option></select></div>
+            </div>
+            <div class="mp-acts">
+              <button class="btn pri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>查询</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12a8 8 0 10-2.6 5.9M20 5v5h-5"/></svg>重置</button>
+              <button class="btn pri-plain"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>新建变量</button>
+            </div>
+          </div>
+        </div>
+        <div class="mp-sec mp-bar">
+          <div class="mp-bar-l"><span class="mp-sel">共 <b>4</b> 条</span></div>
+          <div class="mp-bar-r"><button class="btn ghost">刷新</button></div>
+        </div>
+        <div class="mp-sec">
+          <div class="mp-tbl-scroll">
+            <table class="mp-tbl" style="min-width:720px">
+              <thead><tr><th style="min-width:150px">变量名</th><th style="min-width:240px">值</th><th style="width:120px">来源</th><th class="nowrap" style="width:160px">更新时间</th><th class="c" style="width:112px">操作</th></tr></thead>
+              <tbody>
+                <tr><td class="nowrap">api_token</td><td><span class="mono" style="color:var(--mp-color-text-secondary)">••••••••••••••••</span></td><td><span class="tag n">手动创建</span></td><td class="nowrap">2026-10-09 11:20</td><td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
+                <tr><td class="nowrap">base_url</td><td><span class="mono ell">https://mock.internal/api/v1</span></td><td><span class="tag n">手动创建</span></td><td class="nowrap">2026-10-09 11:20</td><td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
+                <tr><td class="nowrap">timeout_ms</td><td><span class="mono">3000</span></td><td><span class="tag b">外部导入</span></td><td class="nowrap">2026-10-06 16:02</td><td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk dg">删除</button></span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="mp-pager"><span class="mp-total">共 4 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg plain">›</button></div>
+      </div>
+    </section>
+
+    <!-- ==================== 3. 调用日志 ==================== -->
+    <section class="pane" id="p-logs">
+      <div class="mp-page">
+        <div class="mp-sec mp-head mk">
+          <div class="pin" style="right:-24px" data-t="「展开筛选」只给筛选项多的页面（调用日志/审计日志）。资源库、全局变量、用户管理 不显示。">3</div>
+          <h1 class="mp-title">调用日志</h1>
+          <div class="mp-head-r"><button class="btn ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M6 12h12M10 18h4"/></svg>展开筛选</button></div>
+        </div>
+
+        <div class="mp-sec mp-query mk">
+          <div class="pin" style="left:4px;top:-8px" data-t="查询/重置/导出 在查询栏；删除选中、清理 在列表操作栏。导出的归属按你的决定归查询栏。">4</div>
+          <div class="mp-query-label">查询栏</div>
+          <div class="mp-query-body">
+            <div class="mp-grid">
+              <div class="fld"><span class="fld-l">命中状态</span><select class="sel"><option>全部</option><option>命中</option><option>未命中</option></select></div>
+              <div class="fld"><span class="fld-l">接口名称</span><input class="ipt" placeholder="如 订单"></div>
+              <div class="fld"><span class="fld-l">路径</span><input class="ipt" placeholder="如 /orders"></div>
+            </div>
+            <div class="mp-acts">
+              <button class="btn pri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>查询</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12a8 8 0 10-2.6 5.9M20 5v5h-5"/></svg>重置</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>导出</button>
+            </div>
+          </div>
+          <div style="flex-basis:100%;margin-top:10px;padding-top:10px;border-top:1px dashed var(--mp-color-border)">
+            <div class="mp-grid">
+              <div class="fld"><span class="fld-l">状态</span><input class="ipt" placeholder="如 404"></div>
+              <div class="fld"><span class="fld-l">方法</span><select class="sel"><option>全部</option><option>GET</option><option>POST</option></select></div>
+              <div class="fld"><span class="fld-l">接口 ID</span><input class="ipt" placeholder="请输入"></div>
+              <div class="fld"><span class="fld-l">模板 ID</span><input class="ipt" placeholder="请输入"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mp-sec mp-bar">
+          <div class="mp-bar-l">
+            <span class="mp-sel">已选 <b>0</b> 条</span>
+            <button class="btn ghost" disabled>清空</button>
+            <button class="btn danger" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>删除选中(0)</button>
+            <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>清理<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:11px;height:11px"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="mp-bar-r"><span class="mp-total">共 1,284 条</span><button class="btn ghost">刷新</button></div>
+        </div>
+
+        <div class="mp-sec">
+          <div class="mp-tbl-scroll">
+            <table class="mp-tbl" style="min-width:1180px">
+              <thead><tr>
+                <th class="c" style="width:44px"><input type="checkbox" class="ck"></th>
+                <th style="width:56px">#</th><th style="width:78px">方法</th><th style="min-width:200px">路径</th>
+                <th style="min-width:180px">接口名称</th><th class="c" style="width:72px">状态</th>
+                <th class="c" style="width:90px">是否命中</th><th style="min-width:180px">命中响应模板</th>
+                <th class="c" style="width:92px">耗时(ms)</th><th class="nowrap" style="width:120px">客户端</th><th class="nowrap" style="width:160px">时间</th>
+              </tr></thead>
+              <tbody>
+                <tr><td class="c"><input type="checkbox" class="ck"></td><td class="mono">1</td>
+                  <td><span class="meth">GET</span></td><td><span class="mono ell">/mock/grant-demo/mock/order/list</span></td>
+                  <td><span class="ell">大屏-# 年压降率：同比环比双轴</span></td>
+                  <td class="c"><span class="tag g">302</span></td><td class="c"><span class="tag g">命中</span></td>
+                  <td class="nowrap"><span class="tag b mono">#301</span> <span style="font-size:12.5px">ZZ-临时往返</span></td>
+                  <td class="c mono">9</td><td class="nowrap mono">127.0.0.1</td><td class="nowrap">2026-10-09 09:40:35</td></tr>
+                <tr><td class="c"><input type="checkbox" class="ck"></td><td class="mono">6</td>
+                  <td><span class="meth">GET</span></td><td><span class="mono ell">/mock/grant-demo/mock/order/list</span></td>
+                  <td><span class="ell">大屏-# 年压降率：同比环比双轴</span></td>
+                  <td class="c"><span class="tag g">200</span></td><td class="c"><span class="tag g">命中</span></td>
+                  <td class="nowrap"><span class="tag n mono">#62</span> <span style="font-size:12.5px">默认响应</span></td>
+                  <td class="c mono">16</td><td class="nowrap mono">127.0.0.1</td><td class="nowrap">2026-10-09 09:39:08</td></tr>
+                <tr><td class="c"><input type="checkbox" class="ck"></td><td class="mono">10</td>
+                  <td><span class="meth">GET</span></td><td><span class="mono ell">/mock/grant-demo/mock/user/profile</span></td>
+                  <td><span class="ell">大屏-# 年压降率：同比环比双轴</span></td>
+                  <td class="c"><span class="tag r">500</span></td><td class="c"><span class="tag g">命中</span></td>
+                  <td class="nowrap"><span class="tag n mono">#4</span> <span style="font-size:12.5px">默认成功</span></td>
+                  <td class="c mono">39</td><td class="nowrap mono">127.0.0.1</td><td class="nowrap">2026-10-09 02:13:11</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="mp-pager"><span class="mp-total">共 1,284 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg">2</button><button class="pg">3</button><button class="pg plain">›</button></div>
+      </div>
+    </section>
+
+    <!-- ==================== 4. 审计日志 ==================== -->
+    <section class="pane" id="p-audit">
+      <div class="mp-page">
+        <div class="mp-sec mp-head mk">
+          <div class="pin" style="right:-24px" data-t="审计日志原本没有「展开筛选」，5 个筛选项一字排开。统一后也给它加开关。">5</div>
+          <h1 class="mp-title">审计日志</h1>
+          <div class="mp-head-r"><button class="btn ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M6 12h12M10 18h4"/></svg>展开筛选</button></div>
+        </div>
+        <div class="mp-sec mp-query">
+          <div class="mp-query-label">查询栏</div>
+          <div class="mp-query-body">
+            <div class="mp-grid">
+              <div class="fld"><span class="fld-l">项目</span><select class="sel"><option>全部</option><option>grant-demo</option></select></div>
+              <div class="fld"><span class="fld-l">资源类型</span><select class="sel"><option>全部</option><option>项目</option><option>API</option><option>响应模板</option></select></div>
+              <div class="fld"><span class="fld-l">操作</span><select class="sel"><option>全部</option><option>创建</option><option>修改</option><option>删除</option></select></div>
+            </div>
+            <div class="mp-acts">
+              <button class="btn pri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>查询</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12a8 8 0 10-2.6 5.9M20 5v5h-5"/></svg>重置</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14"/></svg>导出</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>清理过期</button>
+            </div>
+          </div>
+        </div>
+        <div class="mp-sec mp-bar">
+          <div class="mp-bar-l"><span class="mp-sel">共 <b>326</b> 条</span></div>
+          <div class="mp-bar-r"><button class="btn ghost">刷新</button></div>
+        </div>
+        <div class="mp-sec">
+          <div class="mp-tbl-scroll">
+            <table class="mp-tbl" style="min-width:760px">
+              <thead><tr><th style="width:48px"></th><th style="width:56px">#</th><th style="width:120px">操作人</th><th style="min-width:160px">项目</th><th class="c" style="width:88px">操作</th><th style="min-width:220px">资源</th><th class="nowrap" style="width:160px">时间</th></tr></thead>
+              <tbody>
+                <tr><td class="c" style="color:var(--mp-color-text-placeholder)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></td>
+                  <td class="mono">1</td><td class="nowrap" style="font-weight:500;color:var(--mp-color-text-primary)">xm928042</td>
+                  <td>grant-demo</td><td class="c"><span class="tag b">修改</span></td>
+                  <td><span class="mono">API #128</span> 订单查询</td><td class="nowrap">2026-10-09 21:14</td></tr>
+                <tr><td class="c" style="color:var(--mp-color-text-placeholder)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></td>
+                  <td class="mono">2</td><td class="nowrap" style="font-weight:500;color:var(--mp-color-text-primary)">admin</td>
+                  <td>grant-demo</td><td class="c"><span class="tag g">创建</span></td>
+                  <td><span class="mono">模板 #301</span> ZZ-临时往返</td><td class="nowrap">2026-10-09 18:02</td></tr>
+                <tr><td class="c" style="color:var(--mp-color-text-placeholder)"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></td>
+                  <td class="mono">3</td><td class="nowrap" style="font-weight:500;color:var(--mp-color-text-primary)">xm928042</td>
+                  <td>grant-demo</td><td class="c"><span class="tag r">删除</span></td>
+                  <td><span class="mono">目录 #12</span> 旧版接口</td><td class="nowrap">2026-10-09 11:47</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="mp-pager"><span class="mp-total">共 326 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg">2</button><button class="pg plain">›</button></div>
+      </div>
+    </section>
+
+    <!-- ==================== 5. 用户管理 ==================== -->
+    <section class="pane" id="p-users">
+      <div class="mp-page">
+        <div class="mp-sec mp-head"><h1 class="mp-title">用户管理</h1><div class="mp-head-r"></div></div>
+        <div class="mp-sec mp-query mk">
+          <div class="pin" style="left:4px;top:-8px" data-t="「新建用户」从标题右侧挪到查询栏右侧，与其余四页一致。搜索框原来在标题行，现在收进查询栏。">6</div>
+          <div class="mp-query-label">查询栏</div>
+          <div class="mp-query-body">
+            <div class="mp-grid">
+              <div class="fld"><span class="fld-l">用户名</span><input class="ipt" placeholder="用户名 / 姓名"></div>
+              <div class="fld"><span class="fld-l">角色</span><select class="sel"><option>全部</option><option>管理员</option><option>开发者</option></select></div>
+              <div class="fld"><span class="fld-l">状态</span><select class="sel"><option>全部</option><option>启用</option><option>禁用</option></select></div>
+            </div>
+            <div class="mp-acts">
+              <button class="btn pri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>查询</button>
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12a8 8 0 10-2.6 5.9M20 5v5h-5"/></svg>重置</button>
+              <button class="btn pri-plain"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>新建用户</button>
+            </div>
+          </div>
+        </div>
+        <div class="mp-sec mp-bar">
+          <div class="mp-bar-l"><span class="mp-sel">共 <b>5</b> 个账号</span></div>
+          <div class="mp-bar-r"><button class="btn ghost">刷新</button></div>
+        </div>
+        <div class="mp-sec">
+          <div class="mp-tbl-scroll">
+            <table class="mp-tbl" style="min-width:820px">
+              <thead><tr><th style="width:56px">#</th><th style="width:72px">ID</th><th style="min-width:130px">用户名</th><th style="min-width:120px">姓名</th><th class="c" style="width:100px">角色</th><th class="c" style="width:88px">状态</th><th class="nowrap" style="width:160px">创建时间</th><th class="c" style="width:190px">操作</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">1</td><td class="mono">1</td><td class="nowrap">admin</td><td class="nowrap">系统管理员</td>
+                  <td class="c"><span class="tag b">管理员</span></td><td class="c"><span class="tag g">启用</span></td>
+                  <td class="nowrap">2026-08-01 10:00</td>
+                  <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk">重置密码</button><button class="lnk dg">禁用</button></span></td></tr>
+                <tr><td class="mono">2</td><td class="mono">2</td><td class="nowrap">xm928042</td><td class="nowrap">王</td>
+                  <td class="c"><span class="tag n">开发者</span></td><td class="c"><span class="tag g">启用</span></td>
+                  <td class="nowrap">2026-08-12 14:31</td>
+                  <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk">重置密码</button><button class="lnk dg">禁用</button></span></td></tr>
+                <tr><td class="mono">3</td><td class="mono">3</td><td class="nowrap">qa01</td><td class="nowrap">测试</td>
+                  <td class="c"><span class="tag n">开发者</span></td><td class="c"><span class="tag y">禁用</span></td>
+                  <td class="nowrap">2026-09-03 09:12</td>
+                  <td class="c"><span class="op"><button class="lnk">编辑</button><button class="lnk">重置密码</button><button class="lnk">启用</button></span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="mp-pager"><span class="mp-total">共 5 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg plain">›</button></div>
+      </div>
+    </section>
+
+    <!-- ==================== 现状对照 ==================== -->
+    <section class="pane" id="p-old">
+      <p class="note" style="margin:0 0 18px">左：现在的全局变量页。右：现在的调用日志页。两页的标题、筛选区、操作栏、表格容器四件事各写一套——这就是「不统一」的本体。</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr));gap:20px;align-items:start">
+        <div>
+          <div class="note" style="margin-bottom:8px"><b>现状 · 全局变量</b>（.page-header + .page-filters + 裸表格）</div>
+          <div style="background:var(--mp-color-bg-card);border:1px solid var(--mp-color-border);border-radius:var(--mp-radius-lg);padding:20px">
+            <div class="old-hd"><div><h1>全局变量</h1><p>模板用 ${vars.project.名} 引用，值掩码显示</p></div></div>
+            <div class="old-filters">
+              <div class="fld"><span class="fld-l">变量名</span><input class="ipt" placeholder="搜索变量名"></div>
+              <div class="mp-acts" style="grid-column:-2/-1">
+                <button class="btn pri sm">查询</button><button class="btn sm">重置</button><button class="btn pri-plain sm">新建变量</button>
+              </div>
+            </div>
+            <table class="mp-tbl" style="border:1px solid var(--mp-color-border-light);border-radius:var(--mp-radius-md);overflow:hidden">
+              <thead><tr><th>变量名</th><th>值</th><th>来源</th><th>更新时间</th><th class="c">操作</th></tr></thead>
+              <tbody><tr><td colspan="5" class="empty">暂无数据</td></tr></tbody>
+            </table>
+            <div class="mp-pager" style="padding:12px 0 0"><span class="mp-total">共 0 条</span><button class="pg plain">‹</button><button class="pg on">1</button><button class="pg plain">›</button></div>
+          </div>
+          <div class="note" style="margin-top:10px">
+            <span class="bad">①</span> 只有它和资源库用 <span class="mono">.page-header</span>；<br>
+            <span class="bad">②</span> 按钮 <span class="mono">size="small"</span>（24px）；<br>
+            <span class="bad">③</span> 「新建变量」混在筛选行里；<br>
+            <span class="bad">④</span> 表格没有外框，和页面背景直接贴在一起；<br>
+            <span class="bad">⑤</span> 全文件 0 个 <span class="mono">@media</span>，窄屏无任何适配。
+          </div>
+        </div>
+        <div>
+          <div class="note" style="margin-bottom:8px"><b>现状 · 调用日志</b>（.lg-head + .filter-bar + .lg-toolbar + 裸表格）</div>
+          <div style="background:var(--mp-color-bg-card);border:1px solid var(--mp-color-border);border-radius:var(--mp-radius-lg);padding:20px">
+            <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+              <span style="font-size:14px;font-weight:600;color:var(--mp-color-text-primary)">调用日志</span>
+              <button class="btn ghost sm">展开筛选</button>
+            </div>
+            <div class="old-filters">
+              <div class="fld"><span class="fld-l">命中状态</span><select class="sel"><option>全部</option></select></div>
+              <div class="fld"><span class="fld-l">接口名称</span><input class="ipt" placeholder="如 订单"></div>
+              <div class="fld"><span class="fld-l">路径</span><input class="ipt" placeholder="如 /orders"></div>
+              <div class="mp-acts" style="grid-column:-2/-1"><button class="btn pri sm">查询</button><button class="btn sm">重置</button></div>
+            </div>
+            <div class="old-bar">
+              <span class="mp-sel">已选 <b>0</b> 条</span>
+              <button class="btn ghost sm" disabled>清空</button>
+              <button class="btn danger sm" disabled>删除选中(0)</button>
+              <button class="btn sm">清理</button>
+              <span class="mp-total" style="margin-left:auto">共 1,284 条</span>
+            </div>
+            <table class="mp-tbl" style="border:1px solid var(--mp-color-border-light);border-radius:var(--mp-radius-md);overflow:hidden">
+              <thead><tr><th class="c" style="width:40px"><input type="checkbox" class="ck"></th><th style="width:44px">#</th><th>方法</th><th>路径</th><th>接口名称</th><th class="c">状态</th><th class="c">是否命中</th><th>耗时(ms)</th><th>时间</th></tr></thead>
+              <tbody>
+                <tr><td class="c"><input type="checkbox" class="ck"></td><td class="mono">1</td><td><span class="meth">GET</span></td><td class="mono">/mock/grant-demo/m...</td><td>大屏-# 年压降率</td><td class="c"><span class="tag g">302</span></td><td class="c"><span class="tag g">命中</span></td><td class="c mono">9</td><td class="nowrap">2026-10-09 09:40:35</td></tr>
+                <tr><td class="c"><input type="checkbox" class="ck"></td><td class="mono">2</td><td><span class="meth">GET</span></td><td class="mono">/mock/grant-demo/m...</td><td>大屏-# 年压降率</td><td class="c"><span class="tag g">302</span></td><td class="c"><span class="tag g">命中</span></td><td class="c mono">15</td><td class="nowrap">2026-10-09 09:40:35</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="note" style="margin-top:10px">
+            <span class="bad">①</span> 标题是 <span class="mono">&lt;span&gt;</span> 不是 <span class="mono">&lt;h1&gt;</span>，类名 <span class="mono">.lg-title</span> 独一份；<br>
+            <span class="bad">②</span> 操作栏是独立一块卡片，表格又是另一块，一页三个框；<br>
+            <span class="bad">③</span> 11 列在 375px 下被 <span class="mono">overflow-x:hidden</span> 裁掉，右侧操作点不到。
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</div>
+
+<script>
+(function(){
+  var stage=document.getElementById('stage'),shell=document.getElementById('shell');
+  var rd=document.getElementById('rd'),tierEl=document.getElementById('tier');
+  var ws=[].slice.call(document.querySelectorAll('.sim .w'));
+  var tabs=[].slice.call(document.querySelectorAll('.tab'));
+  var panes=[].slice.call(document.querySelectorAll('.pane'));
+
+  function readout(){
+    var card=document.querySelector('.pane.on .mp-page');
+    var w=card?Math.round(card.getBoundingClientRect().width):0;
+    rd.textContent=w?w+'px':'—';
+    tierEl.textContent = w===0?'—' : w>=1200?'L 宽屏' : w>=860?'M 中屏' : w>=560?'S 窄屏' : 'XS 手机';
+    shell.classList.toggle('narrow', stage.getBoundingClientRect().width < 760);
+  }
+  ws.forEach(function(b){
+    b.addEventListener('click',function(){
+      ws.forEach(function(x){x.classList.remove('on')});
+      b.classList.add('on');
+      var w=parseInt(b.dataset.w,10);
+      stage.style.width = w? w+'px' : '';
+      requestAnimationFrame(readout);
+    });
+  });
+  tabs.forEach(function(t){
+    t.addEventListener('click',function(){
+      tabs.forEach(function(x){x.classList.remove('on')});
+      panes.forEach(function(x){x.classList.remove('on')});
+      t.classList.add('on');
+      var el=document.getElementById(t.dataset.p);
+      if(el) el.classList.add('on');
+      readout();
+    });
+  });
+  window.addEventListener('resize',readout);
+  readout();
+})();
+</script>
+</body>
+</html>

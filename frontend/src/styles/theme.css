@@ -643,3 +643,210 @@ body,
   background: #232323;
   color: #b5b5b5;
 }
+
+/* =========================================================================
+ * 统一列表页骨架 `.mp-*`（2026-10-10，资源库 / 全局变量 / 调用日志 /
+ * 审计日志 / 用户管理 五页共用）
+ *
+ * 为什么不再各页写一套 —— 这五页此前是四套标题 + 三套筛选区 + 两种按钮高度 +
+ * 两种表格容器（.page-header / .lg-head / .um-head / .toolbar 并存），
+ * 改一处忘一处就开始漂，而且没人说得清哪份才是对的。与 .page-title 当年
+ * 抽全局是同一条理由，这次连**结构**一起统一，不只是几个类名。
+ *
+ * 骨架顺序（整页一个外框，块间 1px 分隔线，表格不再单独包卡片）：
+ *   .mp-page ─┬─ .mp-head     页头：标题 + 右侧配额/开关
+ *             ├─ .mp-query    查询栏：前置「查询栏」label + 筛选项 + 按钮组
+ *             ├─ .mp-bar      列表操作栏：选中计数 + 批量操作 + 右侧计数/刷新
+ *             ├─ .mp-tbl-scroll  表格滚动容器（窄屏横向滚，不被裁）
+ *             └─ .mp-pager    分页
+ *
+ * ⚠️ theme.css 不是 scoped 样式，:deep() 在这里不生效，一律写裸后代选择器
+ *   （page-style.test.mts 第 2 组有钉）。
+ * ========================================================================= */
+.mp-page {
+  background: var(--mp-color-bg-card);
+  border: 1px solid var(--mp-color-border);
+  border-radius: var(--mp-radius-lg);
+  overflow: hidden;
+  /* 容器查询基准：量的是这张卡片自己的宽度，不是视口。
+     左侧栏收起时 232px→64px，内容宽度变了而视口没变 —— 用视口断点会判错，
+     容器查询量卡片自己，rail 收不收起都准。 */
+  container-type: inline-size;
+  container-name: mp-page;
+}
+.mp-sec { border-bottom: 1px solid var(--mp-color-border-light); }
+.mp-sec:last-child { border-bottom: none; }
+
+/* ---------- 页头 ---------- */
+.mp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 15px 20px;
+}
+/* 标题与 .page-title 同规格（14px / 600 / text-primary）：五页标题必须同号，
+   大回去就是当初「四个工具列表页标题比调用日志大一倍」那个缺陷复发。 */
+.mp-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mp-color-text-primary);
+  line-height: 1.2;
+}
+.mp-head-r {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ---------- 查询栏 ---------- */
+.mp-query {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 20px;
+  background: #fcfdfe;
+}
+.mp-query-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mp-color-text-secondary);
+  line-height: 32px;
+  white-space: nowrap;
+}
+/* body 是 flex 而不是直接放栅格：按钮组要在窄屏时**整组换行**到栅格下方，
+   而不是被栅格挤成任意宽度。栅格 flex:1 吃余量，.mp-acts flex:none 保按钮。 */
+.mp-query-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.mp-grid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  column-gap: 16px;
+  row-gap: 10px;
+  align-items: center;
+}
+.mp-acts {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+/* 筛选项字段：label 定宽 + 控件吃余量。复用 .page-filter-input（已钉过
+   内框几何），不另写一份输入框样式 —— 重抄的那份迟早会漂。 */
+.mp-fld {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mp-fld-l {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--mp-color-text-regular);
+  white-space: nowrap;
+}
+
+/* ---------- 列表操作栏 ---------- */
+.mp-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  flex-wrap: wrap;
+}
+.mp-bar-l {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.mp-bar-r {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.mp-sel { font-size: 12.5px; color: var(--mp-color-text-secondary); }
+.mp-sel b { color: var(--mp-color-primary); font-weight: 600; }
+.mp-total { font-size: 12.5px; color: var(--mp-color-text-secondary); }
+
+/* ---------- 表格滚动容器 ---------- */
+/* 这一层是「表格不变形」的关键：列宽保持自然宽度，超出则在容器内横向滚。
+   此前 .app-main 是 overflow-x:hidden，宽表格是被**直接裁掉**的
+   （375px 下调用日志右侧操作点不到，就是这么来的），不是滚动。 */
+.mp-tbl-scroll {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* ---------- 分页 ---------- */
+.mp-pager {
+  display: flex;
+  align-items: center;
+  justify-content:flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  flex-wrap: wrap;
+}
+
+/* =========================================================================
+ * 响应式分档（容器查询，基准 = .mp-page 自身宽度）
+ *   L ≥1200      宽屏：原样
+ *   M 860–1199   中屏：控件降一档（32→30px）、actions 可换行、栅格列宽下限降
+ *   S 560–859    窄屏：页头纵排、查询栏 label 独占行、按钮组独占行
+ *   XS <560      手机：栅格单列、按钮再降一档（28px，仍是可点尺寸）、
+ *                     分页隐藏「共 N 条」、区块左右内距收紧
+ *
+ * 为什么按钮只降到 28px 不再降 —— 28px 是触摸可点的下限（再小就点不准），
+ * 窄屏靠**换行**而不是**继续缩小**来腾地方。
+ * ========================================================================= */
+@container mp-page (max-width: 1199px) {
+  .mp-query .el-button,
+  .mp-bar .el-button,
+  .mp-head-r .el-button { height: 30px; padding: 0 12px; font-size: 13px; }
+  .mp-query-label { line-height: 30px; }
+  .mp-grid { grid-template-columns: repeat(auto-fit, minmax(min(176px, 100%), 1fr)); }
+  .mp-query .page-filter-input .el-input__wrapper,
+  .mp-query .page-filter-input .el-select__wrapper { min-height: 30px; }
+}
+
+@container mp-page (max-width: 859px) {
+  /* 页头纵排：标题与右侧配额/开关不再抢同一行 */
+  .mp-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .mp-head-r { width: 100%; justify-content: flex-end; }
+  /* 查询栏 label 独占一行，按钮组独占一行左对齐 —— 都不和输入框抢宽 */
+  .mp-query { flex-direction: column; gap: 8px; }
+  .mp-query-label { line-height: 1.4; }
+  .mp-query-body { flex-direction: column; align-items: stretch; }
+  .mp-acts { justify-content: flex-start; }
+  /* 操作栏左右两组各占一行 */
+  .mp-bar-r { margin-left: 0; width: 100%; justify-content: flex-end; }
+}
+
+@container mp-page (max-width: 559px) {
+  .mp-query .el-button,
+  .mp-bar .el-button,
+  .mp-head-r .el-button { height: 28px; padding: 0 10px; font-size: 12.5px; }
+  .mp-query-label { line-height: 1.4; }
+  .mp-query .page-filter-input .el-input__wrapper,
+  .mp-query .page-filter-input .el-select__wrapper { min-height: 28px; }
+  .mp-grid { grid-template-columns: 1fr; row-gap: 8px; }
+  .mp-head, .mp-query, .mp-bar, .mp-pager { padding-left: 14px; padding-right: 14px; }
+  /* 分页只留页码，「共 N 条」在操作栏已经有一份 */
+  .mp-total { display: none; }
+}

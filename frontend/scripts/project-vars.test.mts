@@ -148,18 +148,35 @@ const buttonWith = (src: string, label: string): string => {
   return openAt < 0 || end < 0 ? '' : src.slice(openAt, end + '</el-button>'.length)
 }
 
-const headerBlock = blockAround(tpl, /<header\b[^>]*class="page-header"[^>]*>/, '</header>')
-// ⚠️ 二轮起筛选行是 `class="page-filters vars-filters"`（页面私有类覆盖轨宽，
-//   见第 2 组）—— 正则必须断 `class="page-filters` 这个**前缀**而不是
-//   `class="page-filters"`，否则定位直接落空，后面 20 条断言会一起变成
-//   「（前提）拿不到块」的假红，看不出到底哪条变了。
-const filtersBlock = blockAround(tpl, /<el-form\b[^>]*class="page-filters[^"]*"[^>]*>/, '</el-form>')
+/**
+ * 取一个 `.mp-sec` 区块的整段源码：从 `<div class="mp-sec xxx">` 到**下一个**
+ * `.mp-sec` 开始处为止。
+ *
+ * ⚠️ 不能复用 blockAround(..., '</div>')：新区块里嵌套 div（.mp-query 里有
+ *   .mp-query-body > .mp-grid > .mp-fld），第一个 `</div>` 是 .mp-fld 的收尾，
+ *    整段会被截断 —— 于是「按钮在不在查询栏里」这类判据全部假红。
+ *    按「下一个 mp-sec 起点」切才与真实区块边界一致。
+ */
+const mpSection = (src: string, cls: string): string => {
+  const open = new RegExp(`<div\\b[^>]*class="mp-sec ${cls}"[^>]*>`).exec(src)
+  if (open === null) return ''
+  const from = open.index
+  // ⚠️ 必须从**开标签结束之后**再找下一个 mp-sec：`class="mp-sec mp-head"`
+  //    自身就含 `class="mp-sec ` 这个前缀，从 from+1 找会命中自己，切片只剩
+  //    `<div ` —— 于是块内所有判据一起假红。
+  const after = from + open[0].length
+  const next = src.indexOf('class="mp-sec ', after)
+  return next < 0 ? src.slice(from) : src.slice(from, next)
+}
+const headerBlock = mpSection(tpl, 'mp-head')
+const queryBlock = mpSection(tpl, 'mp-query')
 const pagerBlock = (() => {
   const m = /<el-pagination\b[\s\S]*?\/>/.exec(tpl)
   return m === null ? '' : m[0]
 })()
+// 筛选项输入框：现在直接挂在 .mp-grid 里（不再有 el-form-item 包着）
 const searchInput = (() => {
-  const m = /<el-input\b[^>]*v-model="keyword"[\s\S]*?\/>/.exec(filtersBlock)
+  const m = /<el-input\b[^>]*v-model="keyword"[\s\S]*?\/>/.exec(queryBlock)
   return m === null ? '' : m[0]
 })()
 
@@ -177,13 +194,13 @@ console.log('\n== 0) 前提 ==')
 /* ===========================================================================
  * 1) 页头（规格 §2 / §4.2）
  * ========================================================================= */
-console.log('\n== 1) 页头：删「刷新」+ 换全局类 + 上下堆叠 ==')
+console.log('\n== 1) 页头：删「刷新」+ 统一骨架 .mp-* + 无描述 ==')
 {
   // ── 1.1 「刷新」按钮消失 ──────────────────────────────────────────────────
   // 缺陷：刷新按钮与「查询」重复，且它拉的是**未筛选的全量** —— 用户筛完变量名
   // 点一下刷新，筛选条件还在、列表却换成服务端的第一页，看起来像「筛选失效」。
   // ★ 判据扫剥掉注释后的模板：页头注释里写了「页头没有『刷新』按钮」。
-  yes(headerBlock !== '', '（前提）能定位到 `<header class="page-header">` 整段')
+  yes(headerBlock !== '', '（前提）能定位到 `<div class="mp-sec mp-head">` 整段')
   yes(!/刷新/.test(headerBlock), '★页头里已无「刷新」文案')
   yes(!/>刷新</.test(tpl), '★全模板已无「刷新」按钮')
   // 反面对照：icon 也得走。留一个 `<el-icon><refresh /></el-icon>` 的空按钮更糟
@@ -199,19 +216,17 @@ console.log('\n== 1) 页头：删「刷新」+ 换全局类 + 上下堆叠 ==')
   // 「查询」按钮要 loading 态，否则点了之后没有任何反馈
   yes(/:loading="loading"/.test(buttonWith(tpl, '查询')), '「查询」按钮带 :loading="loading"')
 
-  // ── 1.2 全局类 + 上下堆叠 ─────────────────────────────────────────────────
-  yes(/<h1 class="page-title">全局变量<\/h1>/.test(headerBlock), '标题用 <h1 class="page-title">')
-  yes(/<p class="page-subtitle">/.test(headerBlock), '副标题用 <p class="page-subtitle">')
-  // 副标题文案逐字钉：它是「变量名怎么引用 / 值是掩码」的唯一说明，
-  // 改版时被顺手删掉的话，用户不知道值为什么是 `abc***`。
-  yes(/模板用 \$\{vars\.project\.名\} 引用，值掩码显示<\/p>/.test(headerBlock),
-     '★副标题文案逐字未变（引用方式与掩码口径是本页唯一的说明）')
-  // ⚠️ 上下堆叠要断「结构」，不能只断「两个 class 都在」：把两行塞回
-  //   `.vars-title-row` 那个 flex 容器里（同一行 baseline 并排）也照样含这两个 class。
-  //   所以断 h1 之后紧跟 p、中间没有别的标签 —— 即两个块级元素同父级依次排列。
-  yes(/<h1 class="page-title">[\s\S]{0,40}?<\/h1>\s*<p class="page-subtitle">/.test(headerBlock),
-     '★标题与副标题是上下堆叠（`</h1>` 后紧跟 `<p>`，中间没有并排容器）')
-  yes(!/vars-title-row/.test(stripAll(view)), '★旧的并排容器 vars-title-row 已删')
+  // ── 1.2 统一骨架类 ───────────────────────────────────────────────────────
+  yes(/<h1 class="mp-title">全局变量<\/h1>/.test(headerBlock), '标题用 <h1 class="mp-title">')
+  // ★ 页面描述**已移除**（2026-10-10 三轮，用户「把页面描述去掉，没什么用」）。
+  //   断死它：副标题是「唯一说明变量怎么引用/值为什么是掩码」的那行字，删掉
+  //   之后用户看到 `abc***` 会以为变量本身就是这个值 —— 所以这里同时断
+  //   ① 本页不再有副标题节点；② 那句文案没有漂到别处（比如查询栏 label）。
+  yes(!/page-subtitle/.test(tpl), '★本页已无副标题节点（描述已按需求移除）')
+  yes(!/vars\.project\.名/.test(tpl),
+     '★「模板用 ${vars.project.名} 引用」那句说明没有漂到别处（删就删干净）')
+  yes(/class="mp-sec mp-head"/.test(tpl), '★页头用统一骨架 .mp-sec.mp-head（不再 .page-header）')
+  yes(!/class="page-header"/.test(tpl), '（对照）旧骨架 .page-header 的用法已消失')
 
   // ── 1.3 `.vars-actions` 整个消失（2026-10-10 二轮：按钮挪进筛选行）───────
   // ⚠️ 扫**剥掉注释后**的源码：模板里留了「它已挪进筛选行」的说明注释，
@@ -224,53 +239,66 @@ console.log('\n== 1) 页头：删「刷新」+ 换全局类 + 上下堆叠 ==')
   for (const cls of ['vars-head', 'vars-title', 'vars-hint']) {
     yes(!new RegExp(cls).test(stripAll(view)), `★旧类 ${cls} 已彻底消失（定义与用法都没有）`)
   }
-  // ⚠️ 定义式判据（`.page-title {`）与用法式（`class="page-title"`）要分开：
+  // ⚠️ 定义式判据（`.mp-title {`）与用法式（`class="mp-title"`）要分开：
   //   本页**不许自带定义**，但**必须**在用全局类。
-  yes(!new RegExp('\\.page-title\\s*[,{]').test(stripAll(view)), '本页没有自带 .page-title 定义')
-  yes(!new RegExp('\\.page-subtitle\\s*[,{]').test(stripAll(view)), '本页没有自带 .page-subtitle 定义')
-  yes(!new RegExp('\\.page-header\\s*[,{]').test(stripAll(view)), '本页没有自带 .page-header 定义')
-  for (const cls of ['vars-value', 'vars-empty', 'vars-ops', 'vars-op', 'vars-page-bar']) {
+  yes(!new RegExp('\\.mp-title\\s*[,{]').test(stripAll(view)), '本页没有自带 .mp-title 定义')
+  yes(!new RegExp('\\.mp-page\\s*[,{]').test(stripAll(view)), '本页没有自带 .mp-page 定义')
+  for (const cls of ['vars-value', 'vars-empty', 'vars-ops', 'vars-op', 'vars-op-wrap']) {
     yes(new RegExp(`\\.${cls}\\b`).test(stripAll(style)), `（回归）页面专属的 .${cls} 样式还在`)
   }
+  // ⚠️ `.vars-page-bar` 是**被这次改动删掉**的那个类（分页改走全局 .mp-pager）。
+  //   必须双向都断：定义没了、用法也没了 —— 只断定义的话，模板里留一个
+  //   class="vars-page-bar" 照样绿，而那个元素会整条掉样式。
+  yes(!/vars-page-bar/.test(stripAll(view)),
+     '★.vars-page-bar 定义与用法都已删（分页改走全局 .mp-pager）')
+  const mpPager = /\.mp-pager\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
+  yes(mpPager !== '', '（前提）theme.css 里有 .mp-pager 定义（分页样式有着落）')
 }
 
 /* ===========================================================================
- * 2) 筛选行（规格 §4.1）
+ * 2) 查询栏（规格 §4.1，2026-10-10 三轮改走 .mp-query）
  * ========================================================================= */
-console.log('\n== 2) 筛选行：变量名 + 查询/重置 ==')
+console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
 {
-  yes(filtersBlock !== '', '（前提）能定位到筛选行 el-form 整段')
-  yes(/<el-form\b[^>]*:inline="true"[^>]*>/.test(filtersBlock), '筛选行是 el-form :inline')
-  yes(/class="page-filters[^"]*"/.test(filtersBlock), '★筛选行用全局 class="page-filters"（不在本页自定义栅格）')
+  yes(queryBlock !== '', '（前提）能定位到查询栏 `div.mp-sec.mp-query` 整段')
+  yes(/class="mp-sec mp-query"/.test(queryBlock), '★查询栏用统一骨架 .mp-sec.mp-query')
+  // 前置「查询栏」label：这是图 3 明确要的（查询栏需要有前置标题）
+  yes(/<span class="mp-query-label">查询栏<\/span>/.test(queryBlock),
+     '★查询栏有前置标题 label（图 3 要求）')
+  // 按钮组容器
+  yes(/class="mp-acts"/.test(queryBlock), '★按钮组在 .mp-acts 里（窄屏可整组换行）')
+  // 栅格来自全局 .mp-grid，本页不自定义
+  yes(/class="mp-grid"/.test(queryBlock), '★筛选项栅格用全局 .mp-grid（不在本页自定义）')
+  yes(!/\.mp-grid\s*[,{]/.test(stripAll(view)), '★本页没有自带 .mp-grid 定义（负向守卫）')
+  const globalGrid = /\.mp-grid\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
+  yes(/display:\s*grid/.test(globalGrid), '（前提）theme.css 的 .mp-grid 是 grid')
+  yes(/grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(200px,\s*100%\),\s*1fr\)\)/.test(globalGrid),
+     '★全局栅格仍是 auto-fit minmax(min(200px,100%),1fr)')
 
-  // ── 2.1 变量名框（2026-10-10 二轮起**带 label**，照 LogListView:23）──────
-  // ⚠️ 规格 §4.1 原文是「只有一个筛选项，不用 label」，二轮按用户要求推翻：
-  //   资源库页三个筛选项都只有 placeholder，与调用日志页（7 个筛选项、每个都
-  //   带 label）并排时一眼就是两套写法。label 吃掉 72px，代价是轨宽要同步让位
-  //   —— 下面 2.5 把那一条也钉住，否则 label 加了而输入框被压扁。
+  // ── 2.1 变量名框（带 label，照调用日志页）────────────────────────────────
   yes(searchInput !== '', '（前提）能定位到绑 keyword 的那个 el-input')
   yes(/placeholder="搜索变量名"/.test(searchInput), '变量名框 placeholder 是「搜索变量名」')
   yes(/clearable/.test(searchInput), '变量名框可清空')
   yes(/class="page-filter-input"/.test(searchInput), '变量名框用全局 class="page-filter-input"')
-  // ★ Enter 快捷键：§4.1 的触发规则表里明确保留
-  yes(/@keyup\.enter="onQuery\(\)"/.test(searchInput), '★Enter 仍触发查询（快捷键不许被改版顺手删掉）')
-  // ⚠️ label 绑在这个 el-form-item 上（不是整个 form 或别的项）——断「整块里
-  //   至少有一个 label=」的话，把它挪到「重置」那项上照样绿，而那毫无意义。
-  const varNameItem = (() => {
-    const at = filtersBlock.indexOf('v-model="keyword"')
+  // ★ Enter 快捷键：§4.1 的触发规则表里明确保留。
+  //   三轮改法：不再逐个 el-input 挂 @keyup.enter，改成 `<form @submit.prevent>`
+  //   包住整个查询栏 —— 任何一个输入框里回车都会 submit，新增筛选项时
+  //   不用记得再补一条 @keyup.enter（漏补就是「有的框能回车、有的不能」）。
+  yes(/<form class="mp-query-body" @submit\.prevent="onQuery\(\)">/.test(queryBlock),
+     '★查询栏是 <form @submit.prevent="onQuery()">（任意输入框回车即查）')
+  // ⚠️ label 现在由 .mp-fld 自带的 <span class="mp-fld-l"> 承担（不再是
+  //   el-form-item 的 label 位），所以「给 label 让 72px」那套补丁不复存在。
+  const fldBlock = (() => {
+    const at = queryBlock.indexOf('v-model="keyword"')
     if (at < 0) return ''
-    const open = filtersBlock.lastIndexOf('<el-form-item', at)
-    return open < 0 ? '' : filtersBlock.slice(open, at)
+    const open = queryBlock.lastIndexOf('<div class="mp-fld">', at)
+    return open < 0 ? '' : queryBlock.slice(open, at)
   })()
-  yes(/<el-form-item[^>]*label="变量名"/.test(varNameItem),
-     '★变量名框所在的 el-form-item 带 label="变量名"（不是绑在别的项上）')
-  // label-width 逐字钉 72px：LogListView:23 与 theme.css 的标签位都是 72，
-  // 差一个数两页的筛选项就左边缘对不齐（这是本页照抄它的全部意义）。
-  yes(/<el-form\b[^>]*label-width="72px"/.test(filtersBlock),
-     '★筛选行 label-width="72px"（与调用日志页同一标签位）')
+  yes(/<span class="mp-fld-l">变量名<\/span>/.test(fldBlock),
+     '★变量名框所在的 .mp-fld 带 label 文案（不是绑在别的项上）')
 
   // ── 2.2 「查询」按钮 ─────────────────────────────────────────────────────
-  const queryBtn = buttonWith(filtersBlock, '查询')
+  const queryBtn = buttonWith(queryBlock, '查询')
   yes(queryBtn !== '', '（前提）能定位到「查询」按钮')
   yes(/@click="onQuery\(\)"/.test(queryBtn), '★「查询」按钮调 onQuery')
   yes(/type="primary"/.test(queryBtn), '「查询」是主按钮')
@@ -285,7 +313,7 @@ console.log('\n== 2) 筛选行：变量名 + 查询/重置 ==')
   yes(!/clearPlaintext\(/.test(onQuery), '查询不清明文缓存（跨页保留明文，§4.4）')
 
   // ── 2.3 「重置」按钮 ─────────────────────────────────────────────────────
-  const resetBtn = buttonWith(filtersBlock, '重置')
+  const resetBtn = buttonWith(queryBlock, '重置')
   yes(resetBtn !== '', '（前提）能定位到「重置」按钮')
   yes(/@click="onResetFilters"/.test(resetBtn), '★「重置」按钮调 onResetFilters')
   yes(/<el-icon><refresh-left \/><\/el-icon>/.test(resetBtn), '「重置」带 refresh-left 图标')
@@ -299,44 +327,23 @@ console.log('\n== 2) 筛选行：变量名 + 查询/重置 ==')
   // ── 2.4 触发规则：改了字 / 点 ✕ 都**不**自动查（§4.1 表格）───────────────
   // 缺陷：自动查的话用户改一个字就发一次请求，且分页器会跟着跳，用户根本
   // 说不清当前列表对应哪组条件。
-  yes(!/@change=/.test(filtersBlock), '★筛选行没有 @change（改条件不自动查）')
-  yes(!/@clear=/.test(filtersBlock), '★筛选行没有 @clear（点 ✕ 不自动查）')
-  yes(/@submit\.prevent/.test(filtersBlock), 'form 带 @submit.prevent（回车不触发页面刷新/跳走）')
+  yes(!/@change=/.test(queryBlock), '★查询栏没有 @change（改条件不自动查）')
+  yes(!/@clear=/.test(queryBlock), '★查询栏没有 @clear（点 ✕ 不自动查）')
 
-  // ── 2.5 栅格来自全局（§2「本页不新增任何样式约定」）──────────────────────
-  yes(!/\.page-filters\s*[,{]/.test(stripAll(view)), '★本页没有自带 .page-filters 定义（负向守卫）')
-  yes(!/\.page-filter-input\s*[,{]/.test(stripAll(view)), '★本页没有自带 .page-filter-input 定义')
-  const globalFilters = /\.page-filters\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
-  yes(/display:\s*grid/.test(globalFilters), '（前提）theme.css 的 .page-filters 是 grid')
-  yes(/grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(200px,\s*100%\),\s*1fr\)\)/.test(globalFilters),
-     '★全局栅格仍是 auto-fit minmax(min(200px,100%),1fr)（资源库页无 label，不许被本页带偏）')
-  // ⚠️ 二轮加 label 之后，全局那个 200px 最小轨宽对本页**不够**了：
-  //   200 减去 72px 的 label，输入框只剩 128px（LogListView 的注释里为这件事
-  //   把自己的最小轨宽定成 240 = 72 + 170）。所以本页用页面私有的
-  //   `.vars-filters` 抬到 272 = 200 + 72 —— 但**只能抬本页**：
-  //   资源库页三个筛选项都没有 label，跟着抬就凭空多出 72px 的空列。
-  const varsFilters = /\.vars-filters\s*\{([^}]*)\}/.exec(stripAll(view))?.[1] ?? ''
-  yes(varsFilters !== '', '（前提）本页用页面私有的 .vars-filters 覆盖轨宽（不改全局定义）')
-  yes(/grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(272px,\s*100%\),\s*1fr\)\)/.test(varsFilters),
-     '★轨宽抬到 272px = 全局 200 + label 72（否则输入框被压到 128px）')
-  // 覆盖必须挂在**模板真的带上**的那个类上，否则写了也不生效（静默）。
-  yes(/class="page-filters vars-filters"/.test(filtersBlock),
-     '★筛选行同时带 page-filters 与 vars-filters（覆盖才落得到元素上）')
-  eq((stripAll(view).match(/grid-template-columns/g) ?? []).length, 1,
-     '（对照）本页只有这一处 grid-template-columns（没有另起一套栅格）')
-
-  // ⚠️ 加了 label 之后还有第二处要补：动作区**自己没有 label**，却和带 label 的
-  //   筛选项排在同一片栅格里。不给它补 72px 空标签位，按钮的左边缘会比那一列
-  //   上方的输入框往左突出一截 —— 正是 LogListView 注释里记的那个锯齿。
-  //   wrap 是配套的：三枚按钮合计约 280px > 最窄轨的 200px 内容宽，装不下时
-  //   在动作区**内部**折行，而不是撑破栅格。
-  const actionsContent = /\.filter-actions\s*:deep\(\.el-form-item__content\)\s*\{([^}]*)\}/.exec(style)?.[1] ?? ''
-  yes(actionsContent !== '', '（前提）动作区有 :deep(.el-form-item__content) 规则（补 label 位用）')
-  yes(/padding-left:\s*72px/.test(actionsContent),
-     '★动作区补 72px 空标签位（按钮与各列输入框左边缘对齐成一条竖线）')
-  yes(/flex-wrap:\s*wrap/.test(actionsContent),
-     '★动作区内部允许折行（最窄轨装不下三枚按钮时不撑破栅格）')
-  yes(/gap:\s*12px/.test(actionsContent), '按钮间距统一走 gap（不叠加 EP 相邻外边距）')
+  // ── 2.5 按钮高度走容器查询，不逐页写死 ──────────────────────────────────
+  // 旧判据「不用 size="small"」升级成「高度由 theme.css 的分档给」：
+  // L 32 / M 30 / XS 28，rail 收起导致内容宽度变化时也跟着换档。
+  const tierM = /@container mp-page \(max-width: 1199px\)\s*\{([\s\S]*?)\n\}/.exec(theme)?.[1] ?? ''
+  const tierXS = /@container mp-page \(max-width: 559px\)\s*\{([\s\S]*?)\n\}/.exec(theme)?.[1] ?? ''
+  yes(tierM !== '', '（前提）theme.css 有 M 档容器查询（≤1199px）')
+  yes(/height:\s*30px/.test(tierM), '★M 档按钮降到 30px（跟着内容宽度走，不写死）')
+  yes(/min-height:\s*30px/.test(tierM), '★M 档输入框同步降到 30px（与按钮同基线）')
+  yes(tierXS !== '', '（前提）theme.css 有 XS 档容器查询（≤559px）')
+  yes(/height:\s*28px/.test(tierXS), '★XS 档按钮 28px（触摸可点下限，不再继续缩）')
+  // 表格滚动容器：宽表格在容器内横向滚，而不是被 .app-main 的 overflow-x:hidden 裁掉
+  yes(/class="mp-sec mp-tbl-scroll"/.test(tpl), '★表格外包 .mp-tbl-scroll（窄屏横向滚，不被裁）')
+  const tblScroll = /\.mp-tbl-scroll\s*\{([^}]*)\}/.exec(stripTpl(theme))?.[1] ?? ''
+  yes(/overflow-x:\s*auto/.test(tblScroll), '★.mp-tbl-scroll 是 overflow-x:auto（不是 hidden）')
 }
 
 /* ===========================================================================
@@ -344,7 +351,7 @@ console.log('\n== 2) 筛选行：变量名 + 查询/重置 ==')
  * ========================================================================= */
 console.log('\n== 2b) 「新建变量」挪进筛选行 ==')
 {
-  const createBtn = buttonWith(filtersBlock, '新建变量')
+  const createBtn = buttonWith(queryBlock, '新建变量')
   yes(createBtn !== '', '（前提）能在筛选行里定位到「新建变量」按钮')
   // ⚠️ 位置是这次改动的**全部内容**，必须断它确实落在筛选行里而不是页头。
   //   只断「按钮存在」的话，挪回页头照样绿。
@@ -352,7 +359,7 @@ console.log('\n== 2b) 「新建变量」挪进筛选行 ==')
   // 顺序：用户原话「新增变量丢在查询后面」→ 紧跟「查询」「重置」之后。
   //   ⚠️ 断的是**下标顺序**，不是「三枚按钮都在」——三枚都在但排成
   //   「新建 / 查询 / 重置」同样不合要求。
-  const at = (label: string): number => filtersBlock.indexOf(`<span>${label}</span>`)
+  const at = (label: string): number => queryBlock.indexOf(`<span>${label}</span>`)
   const q = at('查询'), r = at('重置'), c = at('新建变量')
   yes(q > -1 && r > q && c > r, '★顺序是 查询 → 重置 → 新建变量（紧跟在「重置」之后）')
   // 防误伤：三条数据通路一个都不能跟着搬家丢掉
@@ -365,7 +372,7 @@ console.log('\n== 2b) 「新建变量」挪进筛选行 ==')
   //   「查询」也是 primary，再来一枚实心 primary 就是两个主按钮抢焦点。
   //   所以它必须 plain（次级），而「查询」仍是实心。
   yes(/type="primary"\s+plain/.test(createBtn), '「新建变量」是 primary plain（不与「查询」抢主按钮）')
-  yes(!/plain/.test(buttonWith(filtersBlock, '查询')), '（对照）「查询」仍是实心 primary（它才是主动作）')
+  yes(!/plain/.test(buttonWith(queryBlock, '查询')), '（对照）「查询」仍是实心 primary（它才是主动作）')
   yes(/openDialog/.test(code) && /<el-icon><plus \/><\/el-icon>/.test(createBtn),
      '（防误伤）openDialog 实现还在，且 plus 图标没丢')
 }
@@ -423,7 +430,7 @@ console.log('\n== 2c) 值列查看/隐藏改图标 ==')
      '★图标按钮是 30×30 方块（与操作列 .vars-op 同规格）')
   yes(/margin-left:\s*0/.test(opBtn), '★归零 EP 相邻按钮的 margin-left（间距交给父容器 gap）')
   // 操作列的原生图标按钮不能被这次改动静默打掉
-  for (const cls of ['vars-ops', 'vars-op', 'vars-value', 'vars-empty', 'vars-page-bar', 'vars-op-wrap']) {
+  for (const cls of ['vars-ops', 'vars-op', 'vars-value', 'vars-empty', 'vars-op-wrap']) {
     yes(new RegExp(`\\.${cls}\\b`).test(stripAll(style)), `（回归）页面专属的 .${cls} 样式还在`)
   }
 }
@@ -505,9 +512,15 @@ console.log('\n== 3) 分页器 ==')
   yes(/:page-size="PAGE_SIZE"/.test(pagerBlock), '分页器绑 :page-size="PAGE_SIZE"')
   yes(/:current-page="page"/.test(pagerBlock), '分页器绑 :current-page="page"')
   yes(/@current-change="onPageChange"/.test(pagerBlock), '分页器走 @current-change="onPageChange"')
-  eq(/layout="([^"]*)"/.exec(pagerBlock)?.[1] ?? '', 'prev, pager, next, total',
-     '★layout 与资源库页逐字一致（prev, pager, next, total）')
+  // ⚠️ layout 里的 `total` 被**这次改动去掉**了：「共 N 条」现在由列表操作栏
+  //   的 .mp-sel 承担（.mp-total 在 XS 档还会隐藏），分页器再显示一遍就是
+  //   同一页两处计数。断死新 layout，防止有人把 total 加回来。
+  eq(/layout="([^"]*)"/.exec(pagerBlock)?.[1] ?? '', 'prev, pager, next',
+     '★layout 是 prev, pager, next（不带 total，计数已移到列表操作栏）')
   yes(!/sizes/.test(pagerBlock), '★layout 不含 sizes（页长固定 20，变量量级不需要改档）')
+  // 计数必须真的搬到了操作栏，而不是两边都没有
+  yes(/class="mp-sel">共 <b>\{\{ total \}\}<\/b> 条/.test(tpl),
+     '★「共 N 条」落在列表操作栏 .mp-sel 里（分页器不再重复显示）')
 
   // 状态与常量必须真的存在（模板引用了它们）
   yes(/const total = ref\(0\)/.test(code), '存在 total 状态')
