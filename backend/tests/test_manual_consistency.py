@@ -325,3 +325,69 @@ def test_manual_contains_correct_switch_and_repeat():
     ]
     for label, needle in required:
         assert needle in text, f"手册缺少正确语法说明：{label}"
+
+
+# ---------------------------------------------------------------------------
+# 3) 上下文变量守卫：手册 §7.2 教的写法必须真的能跑
+# ---------------------------------------------------------------------------
+
+
+def _probe_contexts() -> list[tuple[str, dict]]:
+    """§7.2 表格里可能出现的两类请求场景，各给一份上下文。
+
+    守卫的职责是「手册教的上下文变量写法必须真的能跑」，不是「把表里每一格
+    都当断言」：`request.form.*` 只在表单请求里有值（引擎的 form 是拿
+    parse_qs 解析 body 得到的，JSON body 下必然取不到），这是正常的请求语义、
+    不是手册写错。所以这里给一份 JSON 请求 + 一份表单请求，任一能跑通即算
+    该写法有效；两种都不通，才是真的教错了（比如裸 `client_ip`）。
+    """
+    return [
+        ("json", _ctx()),
+        (
+            "form",
+            _ctx(
+                body="foo=1&amount=99",
+                headers={"X-Vip": "true", "Content-Type": "application/x-www-form-urlencoded"},
+            ),
+        ),
+    ]
+
+
+# 表里的占位符 → 上下文里真实存在的键。`X-Xxx` 是头名占位符，`foo` 是
+# 「用户自己的字段名」占位符；不替换的话测到的是「字段缺失」而不是「写法对不对」。
+_PLACEHOLDER_SUBS = [
+    (re.compile(r"'X-Xxx'"), "'X-Vip'"),  # headers 头名占位符
+    (re.compile(r"\bquery\.foo\b"), "query.plan"),  # 查询参数占位符 → 上下文里的 plan
+]
+
+
+def test_manual_documented_context_vars_render():
+    """手册 §7.2 表格里出现的每个上下文变量都要能真实渲染。
+
+    2026-10-10 实测事故：手册把调用方 IP 写成裸 `client_ip`，而 `context.py`
+    一直只把它挂在 `request.client_ip` 下面 —— 用户照抄直接报「变量未定义」。
+    这类错误没有任何现有测试能抓到：markdown 里的表格从来没人解析。
+    """
+    manual = MANUAL.read_text(encoding="utf-8")
+    assert "### 7.2 请求上下文" in manual, "手册缺少 §7.2 请求上下文 章节"
+    # 只取 §7.2 请求上下文那张表的「表达式」列（每行首列反引号里的内容）
+    section = manual.split("### 7.2 请求上下文")[1].split("### 7.3")[0]
+    exprs = re.findall(r"^\| `([^`]+)` \|", section, re.M)
+    assert exprs, "§7.2 的上下文变量表没解析出任何表达式（表格结构变了？）"
+
+    for expr in exprs:
+        probe = expr
+        for pattern, repl in _PLACEHOLDER_SUBS:
+            probe = pattern.sub(repl, probe)
+        errors = []
+        for scenario, ctx in _probe_contexts():
+            try:
+                render_text("${" + probe + "}", ctx)
+                break
+            except Exception as e:  # noqa: BLE001 — 任何失败都算该写法不可用
+                errors.append(f"[{scenario}] {type(e).__name__}: {e}")
+        else:
+            pytest.fail(
+                f"手册 §7.2 教的 `{probe}`（原文 `{expr}`）渲染失败：\n  "
+                + "\n  ".join(errors)
+            )

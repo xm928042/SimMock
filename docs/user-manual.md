@@ -493,7 +493,7 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
 | `request.body_json` | `request.json` 的别名（二者等价） |
 | `request.form.foo` | 表单字段（`application/x-www-form-urlencoded`） |
 | `path_params.id` | 路径参数（接口 path 为 `/orders/{id}` 时） |
-| `client_ip` | 调用方 IP |
+| `request.client_ip` | 调用方 IP |
 
 **在响应里引用请求体字段**（业务逻辑最常用）：
 
