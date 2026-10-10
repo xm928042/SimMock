@@ -6,37 +6,60 @@
 -->
 <template>
   <app-shell>
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">项目</h1>
-        <p class="page-subtitle">管理你能访问的 mock 项目</p>
-      </div>
-      <el-button type="primary" @click="openCreateDialog">
-        <el-icon><plus /></el-icon>
-        <span>新建项目</span>
-      </el-button>
-    </header>
-
-    <section class="surface">
-      <div class="toolbar">
-        <el-radio-group v-model="scope" size="default" class="scope-seg" @change="onQuery">
-          <el-radio-button value="all">全部</el-radio-button>
-          <el-radio-button value="mine">我创建的</el-radio-button>
-          <el-radio-button value="joined">我加入的</el-radio-button>
-          <el-radio-button value="public">公开</el-radio-button>
-        </el-radio-group>
-        <el-input
-          v-model="keyword"
-          placeholder="搜索编码 / 名称"
-          clearable
-          style="max-width: 260px"
-          :prefix-icon="Search"
-          @keyup.enter="onQuery"
-          @clear="onQuery"
-        />
-        <span class="count" v-if="!loading">共 {{ total }} 个</span>
+    <!-- ★ 统一列表页骨架 .mp-*（2026-10-11 接入，与其余五页一致）。
+         ⚠️ 页面描述已移除（五页统一口径：用户「没什么用」）。 -->
+    <div class="mp-page">
+      <div class="mp-sec mp-head">
+        <h1 class="mp-title">项目</h1>
+        <div class="mp-head-r" />
       </div>
 
+      <!-- 查询栏：scope 分段器 + 关键字 + 查询/重置/新建。
+           ⚠️ 按钮是栅格最后一项（与其余五页同一套列基准），3 个按钮占 2 列。 -->
+      <div class="mp-sec mp-query">
+        <span class="mp-query-label">查询栏</span>
+        <form class="mp-query-body" @submit.prevent="onQuery">
+          <div class="mp-grid mp-grid-fixed">
+            <div class="mp-fld">
+              <span class="mp-fld-l">范围</span>
+              <el-radio-group v-model="scope" size="default" class="scope-seg" @change="onQuery">
+                <el-radio-button value="all">全部</el-radio-button>
+                <el-radio-button value="mine">我创建的</el-radio-button>
+                <el-radio-button value="joined">我加入的</el-radio-button>
+                <el-radio-button value="public">公开</el-radio-button>
+              </el-radio-group>
+            </div>
+            <div class="mp-fld">
+              <span class="mp-fld-l">关键字</span>
+              <el-input
+                v-model="keyword"
+                placeholder="编码 / 名称"
+                clearable
+                class="page-filter-input"
+                :prefix-icon="Search"
+              />
+            </div>
+            <div class="mp-acts mp-acts--wide">
+              <el-button type="primary" :loading="loading" @click="onQuery">
+                <el-icon><search /></el-icon><span>查询</span>
+              </el-button>
+              <el-button @click="onResetFilters">
+                <el-icon><refresh-left /></el-icon><span>重置</span>
+              </el-button>
+              <el-button type="primary" plain @click="openCreateDialog">
+                <el-icon><plus /></el-icon><span>新建项目</span>
+              </el-button>
+            </div>
+          </div>
+        </form>
+      </div>
+
+      <div class="mp-sec mp-bar">
+        <div class="mp-bar-l"><span class="mp-sel" v-if="!loading">共 <b>{{ total }}</b> 个</span></div>
+        <div class="mp-bar-r" />
+      </div>
+
+      <div class="mp-sec mp-tbl-scroll">
       <el-table
         v-loading="loading"
         :data="projects"
@@ -79,18 +102,21 @@
           </template>
         </el-table-column>
       </el-table>
+      </div>
 
-      <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
-        :page-sizes="[20, 50, 100, 200]"
-        :total="total"
-        layout="prev, pager, next, sizes, total"
-        class="project-pagination"
-        @current-change="loadProjects"
-        @size-change="onSizeChange"
-      />
-    </section>
+      <!-- 分页走全局 .mp-pager；layout 去掉 total（操作栏已有「共 N 个」） -->
+      <div class="mp-sec mp-pager">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :page-sizes="[20, 50, 100, 200]"
+          :total="total"
+          layout="prev, pager, next, sizes"
+          @current-change="loadProjects"
+          @size-change="onSizeChange"
+        />
+      </div>
+    </div>
 
     <!-- 新建项目对话框 -->
     <el-dialog v-model="createDialogVisible" title="新建项目" width="480px">
@@ -129,7 +155,7 @@
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Plus, Search } from '@element-plus/icons-vue'
+import { Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import {
@@ -235,6 +261,19 @@ function onQuery() {
   loadProjects()
 }
 
+/**
+ * 重置：清空关键字 + 范围回「全部」+ 回第 1 页 + 查。
+ * 2026-10-11 接入统一骨架时新增 —— 五页查询栏都是「查询/重置」成对，
+ * 少一个就不统一。scope 必须一起回默认，只清 keyword 的话范围筛选还生效，
+ * 用户看到的是「重置了但列表没变全」。
+ */
+function onResetFilters() {
+  keyword.value = ''
+  scope.value = 'all'
+  page.value = 1
+  loadProjects()
+}
+
 /** 切换每页条数后从第一页查 */
 function onSizeChange() {
   page.value = 1
@@ -301,29 +340,23 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.surface {
-  background: var(--mp-color-bg-card);
-  border: 1px solid var(--mp-color-border);
-  border-radius: var(--mp-radius-lg);
-  overflow: hidden;
-}
-
-.toolbar {
-  display: flex;
-  align-items: center;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--mp-color-border-light);
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.count {
-  margin-left: auto;
-  font-size: 12.5px;
-  color: var(--mp-color-text-secondary);
-  white-space: nowrap;
-}
+/* ⚠️ 2026-10-11：.surface / .toolbar / .count 三段整块删除 —— 本页接入统一
+   骨架 .mp-* 后，卡片外壳、查询栏、计数分别由 theme.css 的 .mp-page /
+   .mp-query / .mp-sel 承担（五页共用一份，本页不再自带）。
+   .project-table / .project-pagination 的改动见下方保留段。 */
 
 /* scope 分段：选中态走主色实心，强化"当前视图"感知 */
+/* ⚠️ min-width:0 + overflow 隐藏：scope 有 4 个 radio-button（合计约 320px），
+   栅格列窄于它时会撑破列宽、把邻列挤走（.mp-fld 的 min-width:0 只对直接子项
+   生效，radio-group 是孙级，要在这里补）。横向滚而不折行 —— 折行会让查询栏
+   高度跳变。 */
+.scope-seg {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.scope-seg::-webkit-scrollbar { display: none; }
 .scope-seg :deep(.el-radio-button__inner) {
   border-color: var(--mp-color-border);
   color: var(--mp-color-text-regular);

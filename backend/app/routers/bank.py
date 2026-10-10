@@ -1011,6 +1011,30 @@ def _store_refused_error(name: str, value: str) -> AppError:
     )
 
 
+@router.get("/projects/{project_id}/bank-variables/sources")
+async def list_variable_sources(project: ProjectDep, session: SessionDep):
+    """返回本项目变量**实际出现过**的 source 取值（distinct，按出现次数降序）。
+
+    为什么不能在前端硬编码选项：`source` 不是固定枚举，而是**写入来源**——
+    手工建的是「手动」，mock 捕获回写的是「回写」或具体操作名（见
+    `routers/mock.py::_upsert_project_writes`，`source=操作名`，超 20 字符截断）。
+    硬编码「手动/导入」这类列表会漏掉真实值，用户在下拉里看不到自己要筛的那项，
+    而这没有任何报错。所以选项必须由后端给。
+
+    上限 50：一个项目的写入来源通常个位数；截断只为防脏数据把下拉撑爆。
+    """
+    rows = (
+        await session.execute(
+            select(BankVariable.source, func.count())
+            .where(BankVariable.project_id == project.id)
+            .group_by(BankVariable.source)
+            .order_by(func.count().desc(), BankVariable.source)
+            .limit(50)
+        )
+    ).all()
+    return {"items": [r[0] for r in rows if r[0]]}
+
+
 @router.get("/projects/{project_id}/bank-variables", response_model=VariablePage)
 async def list_variables(
     project: ProjectDep,
@@ -1018,9 +1042,10 @@ async def list_variables(
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     page_size: int = Query(_VAR_PAGE_SIZE, ge=1, le=200, description="每页条数"),
     keyword: str | None = Query(None, description="按变量名模糊搜索"),
+    source: str | None = Query(None, description="按来源精确筛选；不传=全部"),
     masked: bool = False,
 ):
-    """变量列表：默认 20 条/页，支持按变量名模糊搜索。
+    """变量列表：默认 20 条/页，支持按变量名模糊搜索、按来源精确筛选。
 
     项目成员权限（require_member，非成员 403）；掩码口径复用
     step_runner.mask_step_value（与 steps_detail 明细一致）。
@@ -1060,6 +1085,11 @@ async def list_variables(
     where = [BankVariable.project_id == project.id]
     if keyword and keyword.strip():
         where.append(BankVariable.name.like(like_pattern(keyword), escape=LIKE_ESCAPE))
+    # 来源精确匹配（等值，不是 LIKE）：source 是受控枚举（手动/导入），
+    # 前端下拉给值，用户填不出自由文本。⚠️ 必须 strip() 后判空 —— 空串传给
+    # SQL 是 `source = ''`，一条都不返回，而用户看到的是「筛选条件没生效」。
+    if source and source.strip():
+        where.append(BankVariable.source == source.strip())
     total = int(
         (
             await session.execute(

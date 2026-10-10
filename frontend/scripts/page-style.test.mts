@@ -145,7 +145,10 @@ const stripTsComments = (s: string): string =>
 
 const VIEW_DIR = 'frontend/src/views'
 /** ⚠️ 2026-10-10 三轮起只剩 ProjectListView —— AuditLogsView 已迁到 .mp-* 骨架。 */
-const PAGES = ['ProjectListView.vue']
+/** ⚠️ 2026-10-11 起为空：ProjectListView 也接入 .mp-* 了，旧骨架
+    （.page-header 那五个类）在全仓已无任何消费者。group 2 因此整组跳过，
+    group 5 的「用法必须还有人用」反证改成断「旧骨架确实退场了」。 */
+const PAGES: string[] = []
 const HEADER_CLASSES = ['page-header', 'page-title', 'page-subtitle']
 
 /* ===========================================================================
@@ -215,6 +218,11 @@ console.log('\n== 1) 抽到全局的五个选择器 ==')
  * ========================================================================= */
 console.log('\n== 2) ProjectListView 的本地副本已删除、用法仍在 ==')
 {
+  // ⚠️ PAGES 为空时整组无条件跳过：没有旧骨架页面了，「本地副本已删」这个
+  //    守点失去对象。留着空转会让人以为还有页面在用旧骨架。
+  if (PAGES.length === 0) {
+    console.log('（跳过：旧骨架 .page-header 已无消费者 —— ProjectListView 也已接入 .mp-*）')
+  }
   for (const f of PAGES) {
     const view = stripComments(read(`src/views/${f}`))
     const styleAt = view.indexOf('<style')
@@ -461,7 +469,10 @@ console.log('\n== 4) 与旧页面的副本逐字一致 ==')
     const a = ruleOf(olds[1].style, '.page-title')
     eq(p, a, '（对照）两个旧页面原本就是逐字相同的副本（不存在「只迁了其中一个」）')
   } else {
-    yes(olds.length === 1, '（对照）本轮只剩一个旧骨架页面，跨页副本对照不适用')
+    // ⚠️ 2026-10-11：PAGES 为空 → 连一个旧骨架页面都没有了，跨页副本对照
+    //    彻底失去对象。这里断「确实为空」而不是放行 —— 空转的 else 分支会让
+    //    group 4 看着还在守东西，其实什么都没守。
+    yes(olds.length === 0, '（对照）旧骨架页面已清零，跨页副本对照不再适用')
   }
 }
 
@@ -492,11 +503,14 @@ console.log('\n== 5) 全仓无本地副本 ==')
   //    资源库/全局变量/审计日志迁到 .mp-*，调用日志/用户管理本来就不用这套。
   //    所以阈值从 >=2 降到 >=1，并额外钉「新骨架有五页在用」：旧骨架退场
   //    不等于没人在用，新骨架没人用才是真退场（五页会集体裸奔）。
+  // ⚠️ 2026-10-11：ProjectListView 也迁到 .mp-*，旧骨架**彻底退场**。
+  //    反证从「必须还有人用」翻转成「必须已无人在用」—— 旧类若还有消费者，
+  //    说明有页面没迁完，而那正是「五页不统一」的漏网页面。
   const users = vues.filter((rel) => HEADER_CLASSES.some((c) => read(`src/${rel}`).includes(`class="${c}"`)))
-  yes(users.length >= 1, `（对照）仍有 ${users.length} 个页面在用 class="page-header" 等（ProjectListView）`)
+  eq(users, [], '★旧骨架 .page-header 已无任何消费者（六页全迁 .mp-*，漏一页就不统一）')
   const mpUsers = vues.filter((rel) => read(`src/${rel}`).includes('class="mp-page"'))
-  eq(mpUsers.length, 5,
-     '★恰有 5 个页面接入 .mp-page（本轮统一的五页，少一个就说明有页面漏迁）')
+  eq(mpUsers.length, 6,
+     '★恰有 6 个页面接入 .mp-page（资源库/全局变量/调用日志/审计日志/用户管理/项目列表）')
   // 新骨架同样不许有人本地自带定义
   const mpOffenders: string[] = []
   for (const rel of vues) {
@@ -576,14 +590,13 @@ console.log('\n== 7) 设置页共享类 / 开关勾选文字 ==')
   //   所以是 "font-size: 18px" 而不是 "font-size:18px"（踩过一次，全红）。
   const need = [
     ['.mp-page-head', ['display: flex', 'margin-bottom: 12px']],
-    ['.mp-page-head h2', ['font-size: 18px']],
-    ['.mp-page-head p', ['font-size: 13px', 'var(--mp-color-text-secondary)']],
+    ['.mp-page-head h2', ['font-size: 14px']],
     ['.mp-item-name', ['font-size: 14px', 'font-weight: 400', 'var(--mp-color-text-regular)']],
     ['.mp-item-desc', ['font-size: 12px', 'var(--mp-color-text-secondary)']],
     ['.el-checkbox', ['--el-checkbox-font-weight: 400']],
     ['.el-checkbox__label', ['font-weight: 400', 'var(--mp-color-text-secondary)']],
     ['.el-switch__label', ['font-weight: 400', 'var(--mp-color-text-secondary)']],
-    ['.el-switch__label.is-active', ['var(--mp-color-text-secondary)']],
+    ['.el-switch__label.is-active', ['var(--mp-color-primary)']],
     ['.el-checkbox__input.is-checked + .el-checkbox__label', ['var(--mp-color-text-secondary)']],
   ] as const
   for (const [sel, decls] of need) {

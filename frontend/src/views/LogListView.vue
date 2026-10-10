@@ -672,16 +672,12 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 .mp-query :deep(.el-input__inner) { text-align: left !important; }
 
 /* 折叠开关（仍在模板里用，只是从标题行搬到了 .mp-head-r） */
-.lg-filter-toggle {
-  font-size: 12px !important;
-  padding: 0 !important;
-  height: auto;
-}
-.lg-filter-toggle :deep(.el-icon) {
-  font-size: 12px;
-}
-
-/* 展开区：与主筛选区之间只留间距，不画分隔线（用户要求去掉虚线）。样式统一在 theme.css 的 .lg-filter-more 里。 */
+/* ⚠️ 2026-10-11：.lg-filter-toggle 的样式整块删除，统一走 theme.css。
+   原先这里是 `font-size:12px !important; padding:0 !important; height:auto`
+   （配 link 型按钮的旧写法）—— 带 !important，把 theme.css 里两页统一的
+   「☰ 图标 + 文字 + 普通按钮」规格全压掉了。结果调用日志的开关是纯文字
+   link 样式，审计日志是普通按钮样式，两页不一致（用户实测发现）。
+   scoped 样式的 !important 会跨作用域赢过全局样式，这是它能压住的根本原因。 */
 
 
 

@@ -1013,6 +1013,26 @@ body,
      gap 收到 6px：3 个按钮约 291px，4 列档每列约 288px，8px gap 会差 3px 折行。 */
   .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -2 / -1; gap: 6px; }
 }
+/* ★ 筛选项按档位递减（2026-10-11 修「展开后变形」回归）
+   按钮用 grid-column 负索引钉末尾列后，筛选项可用的列数 = 总列数 - 按钮列数。
+   若不限制筛选项数，字段会折行 —— 实测调用日志 4 字段 + 按钮 span1 在 4 列档
+   （视口 1280，容器 984px）折成 3 行、3 列档折成 4 行，查询栏整体塌掉。
+   规则：每档最多显示「列数-1」个筛选项，超出的用 nth-child 隐藏
+   （5 列档最多 4 / 4 列档最多 3 / 3 列档最多 2 / 2 列档最多 1）。
+   ⚠️ 选择器写 `.mp-fld:nth-child(n+K)` 而不是裸 `:nth-child`：按钮也是栅格子项，
+     但它的类是 .mp-acts 不是 .mp-fld，所以按钮永不被误藏。
+   ⚠️ 代价：窄屏下部分筛选项不可见（调用日志 4 列档收起只剩 3 个）。这是
+     「不变形」与「全部筛选项可见」的权衡 —— 用户明确要求不变形，故取前者。
+     调用日志/审计日志的被藏项仍可通过「展开筛选」看到一部分。 */
+@container mp-page (max-width: 1199px) {
+  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+4) { display: none; }
+}
+@container mp-page (max-width: 859px) {
+  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+3) { display: none; }
+}
+@container mp-page (max-width: 559px) {
+  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+2) { display: none; }
+
 /* 列数随容器宽度降档（容器查询，基准是卡片自身宽度，不是视口） */
 @container mp-page (max-width: 1199px) {
   .mp-grid.mp-grid-fixed { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -1152,6 +1172,10 @@ body,
      页面把卡片顶出视口；1 + min-height:0 才是「高度由 flex 分配定，超出内部滚」。 */
   flex: 1 1 auto;
   min-height: 0;
+  /* 表格本身至少和内容同宽：EP 的 .el-table 是 width:100% + overflow:hidden，
+     列宽总和超过容器时会被压扁（内容超出但外层 scrollWidth 不变 → 没有滚动条、
+     右侧列点不到）。min-width:max-content 让溢出传给本滚动容器。 */
+  .el-table { min-width: max-content; }
   /* ⚠️ 表格区与分页栏之间**不画分隔线**（2026-10-10 用户判定后移除）。
      原来靠 .mp-sec 的 border-bottom 画了一条，但它与表格自己的行边框重复
      （有数据时最后一行底下紧贴着就是这条），而且卡片铺满一屏后它把空态区域
@@ -1210,10 +1234,7 @@ body,
  *   即空态在「表头以下的剩余区域」里垂直居中）。有数据的宽表格（项目 6，
  *   11 列 50 行）在 1600/900/520/375px 四个宽度下**逐项不变**、页溢 0。
  * ------------------------------------------------------------------------- */
-.mp-tbl-scroll {
-  display: flex;
-  flex-direction: column;
-}
+
 .mp-tbl-scroll > .el-table {
   flex: 1 0 auto;
   display: flex;
@@ -1317,8 +1338,16 @@ body,
   .mp-head-r .el-button { height: 28px; padding: 0 10px; font-size: 12.5px; }
   .mp-query .page-filter-input .el-input__wrapper,
   .mp-query .page-filter-input .el-select__wrapper { min-height: 28px; }
+  /* ⚠️ 两条都要写，且必须都带 .mp-grid.mp-grid-fixed 双类：
+       .mp-grid{1fr}                       特异度 (0,1,0) —— 会被统一栅格压过
+       .mp-grid.mp-grid-fixed{repeat(2,…)}  特异度 (0,2,0) —— 只有它能在 XS 档生效
+     只写前者 = 被压过（实测 360px 首框输入框只剩 42~44px，2 列均分的结果）；
+     只写后者 = 与「筛选项分档递减」的 nth-child(n+2) 配不上（那个按 2 列设计）。
+     实测教训：上一轮只写了前者，XS 档静默退回 2 列。 */
   .mp-grid { grid-template-columns: 1fr; row-gap: 8px; }
+  .mp-grid.mp-grid-fixed { grid-template-columns: 1fr; row-gap: 8px; }
   .mp-head, .mp-query, .mp-bar, .mp-pager { padding-left: 14px; padding-right: 14px; }
   /* 分页只留页码，「共 N 条」在操作栏已经有一份 */
   .mp-total { display: none; }
+}
 }

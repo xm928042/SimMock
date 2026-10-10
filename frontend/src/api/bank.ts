@@ -335,6 +335,8 @@ export interface VariableListQuery {
   pageSize?: number
   /** 按**变量名**模糊搜索（后端转义后 LIKE，`%` / `_` 按字面匹配）。 */
   keyword?: string
+  /** 按**来源**精确筛选（后端等值匹配）。不传 = 全部。 */
+  source?: string
   /**
    * true 时后端把 `value` **原位改写**为掩码（前3+***，短值全掩码），不另加字段。
    * false / 不传 = 拉明文（要成员权限，403）。
@@ -351,17 +353,34 @@ export interface VariableListQuery {
  * 发空串与不发等价，但排障时请求 URL 里那个 `keyword=` 会让人以为筛了个空串。
  */
 export function listVariables(projectId: number, query: VariableListQuery = {}) {
-  const { page = 1, pageSize = PAGE_SIZE, keyword, masked = false, silent = false } = query
+  const { page = 1, pageSize = PAGE_SIZE, keyword, source, masked = false, silent = false } = query
   return api.get<BankVariableList>(`/api/v1/projects/${projectId}/bank-variables`, {
     params: {
       page,
       page_size: pageSize,
       keyword: keyword || undefined,
+      // ⚠️ 空串不能发：后端对空串是 `source = ''`，一条都不返回，
+      //   而用户看到的是「筛选条件没生效」。undefined 才表示「不限」。
+      source: source || undefined,
       masked: masked ? true : undefined,
     },
     silent,
   })
 }
+/**
+ * 取本项目变量**实际出现过**的 source 取值（distinct）。
+ *
+ * ⚠️ 不能在前端硬编码选项：source 是**写入来源**，不是固定枚举 —— 手工建的是
+ * 「手动」，mock 捕获回写的是「回写」或具体操作名（见后端
+ * mock.py::_upsert_project_writes）。硬编码会漏真实值，而漏掉时没有任何报错，
+ * 只是用户在下拉里找不到要筛的那一项。
+ */
+export function listVariableSources(projectId: number) {
+  return api.get<{ items: string[] }>(
+    `/api/v1/projects/${projectId}/bank-variables/sources`,
+  )
+}
+
 export function createVariable(projectId: number, payload: Partial<BankVariable>) {
   return api.post<BankVariable>(`/api/v1/projects/${projectId}/bank-variables`, payload)
 }

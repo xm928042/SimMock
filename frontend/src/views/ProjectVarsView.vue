@@ -64,6 +64,20 @@
               class="page-filter-input"
             />
           </div>
+          <!-- 来源筛选（2026-10-11 用户要求「加回来」）。
+               ⚠️ 放在变量名之后、按钮之前：栅格里按钮钉末尾列，筛选项按顺序填充，
+               所以新增项必须加在按钮之前，否则会把按钮挤到下一行。 -->
+          <div class="mp-fld">
+            <span class="mp-fld-l">来源</span>
+            <el-select v-model="sourceFilter" placeholder="全部" clearable class="page-filter-input">
+              <el-option
+                v-for="o in sourceOptions"
+                :key="o"
+                :label="o"
+                :value="o"
+              />
+            </el-select>
+          </div>
           <!-- 按钮是栅格最后一项（3 个按钮占 2 列，故 mp-acts--wide） -->
           <div class="mp-acts mp-acts--wide">
             <el-button type="primary" :loading="loading" @click="onQuery()">
@@ -354,6 +368,7 @@ import {
   MAX_PAGE_SIZE,
   PAGE_SIZE,
   batchDeleteVariables,
+  listVariableSources,
   createVariable,
   deleteVariable,
   listVariables,
@@ -389,6 +404,28 @@ const rowIndex = makeRowIndex(
 )
 /** 变量名关键字。只在 onQuery / onResetFilters 时才真正发给后端（见模板注释） */
 const keyword = ref('')
+/**
+ * 来源筛选。2026-10-11 新增 —— 用户要求「把来源加回来」。
+ * ⚠️ 空串表示「全部」，不要发空串给后端（`source = ''` 一条都不返回）。
+ */
+const sourceFilter = ref('')
+/**
+ * 来源下拉的可选项，**从后端动态取**（GET bank-variables/sources）。
+ *
+ * ⚠️ 不能硬编码：source 是「写入来源」不是固定枚举 —— 手工建的是「手动」，
+ * mock 捕获回写的是「回写」或具体操作名（见 mock.py::_upsert_project_writes）。
+ * 硬编码「手动/导入」实测踩坑：库里根本没有「导入」这个值，那一项永远筛出 0 条，
+ * 而用户看不出是选项错了还是真没数据。
+ */
+const sourceOptions = ref<string[]>([])
+async function loadSourceOptions() {
+  try {
+    const { data } = await listVariableSources(projectId.value)
+    sourceOptions.value = data.items
+  } catch {
+    // 取不到就留空下拉（只剩「全部」）—— 不影响其它筛选，不要为它弹 toast
+  }
+}
 /** 已明文展示的行 id；掩码行不在此集合 */
 const revealedIds = ref<Set<number>>(new Set())
 /** 明文缓存（id → 明文值），只在内存里放，不落盘 */
@@ -421,7 +458,7 @@ async function reload(p = 1) {
   // 后端 page 上界 1_000_000，越界是 422 不是空集，所以前端自己钳住
   let target = Math.min(Math.max(1, Math.floor(p)), MAX_PAGE)
   loading.value = true
-  const query = { keyword: keyword.value }
+  const query = { keyword: keyword.value, source: sourceFilter.value }
   const size = pageSize.value
   try {
     let { data } = await listVariables(projectId.value, {
@@ -452,6 +489,7 @@ function onQuery() {
 /** 「重置」：清空关键字 + 回第 1 页 + 查（照资源库页的 onResetFilters） */
 function onResetFilters() {
   keyword.value = ''
+  sourceFilter.value = ''
   void reload(1)
 }
 
@@ -679,7 +717,11 @@ async function onBatchDelete() {
   }
 }
 
-onMounted(() => reload())
+onMounted(() => {
+  reload()
+  // 来源下拉的选项要单独取（与列表并行，不互相阻塞）
+  void loadSourceOptions()
+})
 watch(
   () => route.params.id,
   (id) => {
@@ -688,7 +730,12 @@ watch(
     // 不清就会出现「在新项目里看到上一个项目的变量明文」。
     clearPlaintext()
     keyword.value = ''
+    sourceFilter.value = ''
     page.value = 1
+    // 来源是**项目级**的：换项目后上一项目的来源列表可能完全不适用，
+    // 不清就会出现「下拉里有一项，筛出来永远是 0 条」。
+    sourceOptions.value = []
+    void loadSourceOptions()
     void reload(1)
   },
 )
