@@ -449,7 +449,7 @@ except Exception as e:
 """
 
 
-def test_manual_documented_context_vars_are_renders():
+def test_manual_documented_context_vars_render():
     """手册 §7.2 表格里出现的每个上下文变量都要能真实渲染。"""
     import re
 
@@ -578,7 +578,7 @@ def test_context_and_directive_categories_registered():
 
 
 def test_context_entries_are_non_empty():
-    assert len(list_functions("context")) >= 13
+    assert len(list_functions("context")) >= 14
 
 
 def test_context_entries_have_example_without_dollar_wrapper():
@@ -700,14 +700,14 @@ _FUNCTIONS.extend(_CONTEXT_ENTRIES)
 cd backend && .venv/bin/pytest tests/test_template_library.py -q
 ```
 
-预期：全 PASS（`directive` 相关的用例此时会失败，属任务 5 的范围；
-用 `-k "context"` 只跑 context 部分确认全绿）。
+预期：`directive` 相关的 5 个用例 FAIL（分类还没注册，属任务 5 的范围）；
+`-k "context"` 的用例全 PASS —— 这才是本任务要达到的状态。
 
 - [ ] **步骤 5：Commit**
 
 ```bash
 git add backend/app/template/manual.py backend/tests/test_template_library.py
-git commit -m "feat(functions): 函数库新增「上下文变量」分类（13 条）"
+git commit -m "feat(functions): 函数库新增「上下文变量」分类（14 条）"
 ```
 
 ---
