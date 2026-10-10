@@ -7,6 +7,7 @@
  * - 变量：项目级手动变量，模板用 ${vars.project.xxx} 引用；
  *   操作捕获的变量在请求期进入 ${vars.bank.xxx}
  */
+import type { BodyFormRowWire } from '@/utils/httpBodyFormat'
 import api from './client'
 
 export type DbType = 'mysql' | 'postgres' | 'sqlite' | 'redis'
@@ -73,6 +74,16 @@ export interface BankOperation {
   http_url?: string | null
   http_headers?: Record<string, string> | null
   http_body?: string | null
+  /** 正文格式（0047）。NULL = raw（改造前的唯一形态，存量行都是这个） */
+  http_body_format?: 'none' | 'urlencoded' | 'raw' | 'form_data' | 'binary' | null
+  /** raw 的子类型；NULL = json */
+  http_raw_type?: 'json' | 'text' | 'xml' | null
+  /** x-www-form-urlencoded 的有序行 */
+  http_urlencoded?: BodyFormRowWire[] | null
+  /** form-data 的有序行（type=file 的行按 asset_id 从资产库取字节） */
+  http_form_data?: BodyFormRowWire[] | null
+  /** binary 正文取自哪个资产 */
+  http_body_asset_id?: number | null
   capture_rules?: CaptureRule[] | null
   timeout_ms: number
   max_rows: number
@@ -194,6 +205,12 @@ export interface OperationPreviewPayload {
   http_url?: string | null
   http_headers?: Record<string, string> | null
   http_body?: string | null
+  /** 正文格式五列（0047）：草稿试运行必须带上，否则配好的 form-data 会按 raw 发 */
+  http_body_format?: 'none' | 'urlencoded' | 'raw' | 'form_data' | 'binary' | null
+  http_raw_type?: 'json' | 'text' | 'xml' | null
+  http_urlencoded?: BodyFormRowWire[] | null
+  http_form_data?: BodyFormRowWire[] | null
+  http_body_asset_id?: number | null
   capture_rules?: CaptureRule[] | null
   timeout_ms: number
   max_rows: number

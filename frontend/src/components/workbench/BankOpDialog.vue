@@ -256,13 +256,12 @@
           <el-select v-model="opForm.http_method" style="width: 110px" :disabled="readonly">
             <el-option v-for="m in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']" :key="m" :value="m" :label="m" />
           </el-select>
-          <!-- http 三编辑器各带自己的头（CodeTemplateCard 只有一个 editor slot），
-               ▶ 与 ✦ 没法塞进三张卡里的任何一张而不重复三次，故单列一条共享行。 -->
+          <!-- http 三个页签的 ▶ 与 ✦ 放在这一行：页签卡只有一个 editor slot，
+               ▶/✦ 塞进任何一个页签都会只对那一个页签可见（试运行与格式无关，
+               任何页签下都得能点）。同 SQL 卡的做法，理由见该卡注释。 -->
           <div class="op-action-row">
             <el-tooltip :content="runTip" placement="top">
               <span>
-                <!-- 与 SQL 卡的 ▶ 完全同款（同一 type/size，不加任何 class），
-                     两处颜色因此由同一套 Element Plus 变量决定，不可能漂移。 -->
                 <el-button
                   size="small" type="primary"
                   :loading="runLoading" :disabled="readonly || runDisabled" @click="onRun"
@@ -282,16 +281,17 @@
           </div>
         </el-form-item>
 
+        <!-- URL 收成单行输入：它是必填项，不该被折进行还得滚动；查询串的键值编辑
+             在下面的 Params 页签里做（双向同步）。原来是 2 行 textarea + 一整张卡。 -->
         <el-form-item label="URL" required>
-          <code-template-card class="op-code-card">
-            <template #format>
-              <span class="cc-type">URL</span>
-              <span class="cc-sep">·</span>
-              <span class="cc-lines">{{ opForm.http_url ? 1 : 0 }} 行</span>
-            </template>
-            <template #actions>
+          <div class="op-url-field">
+            <el-input
+              v-model="opForm.http_url" class="op-url-input" size="small"
+              placeholder="https://example.com/api/xxx" :disabled="readonly" spellcheck="false"
+            />
+            <span class="op-url-acts">
               <el-tooltip content="复制 URL" placement="top">
-                <el-button size="small" link class="cc-btn" @click="onCopy(opForm.http_url, 'URL')">
+                <el-button size="small" link class="cc-btn" @click="onCopy(opForm.http_url || '', 'URL')">
                   <el-icon><document-copy /></el-icon>
                 </el-button>
               </el-tooltip>
@@ -300,89 +300,165 @@
                   <el-icon><full-screen /></el-icon>
                 </el-button>
               </el-tooltip>
-            </template>
-            <template #editor>
-              <textarea
-                v-model="opForm.http_url" class="op-code-input" rows="2" spellcheck="false"
-                :readonly="readonly" placeholder="https://example.com/api/xxx"
-              />
-            </template>
-          </code-template-card>
+            </span>
+          </div>
         </el-form-item>
 
-        <el-form-item label="Headers">
-          <code-template-card class="op-code-card">
+        <!-- 一张卡 + 三个页签。原来 URL/Headers/Body 是三张各自带卡壳的卡：
+             ① 不是每个请求都有 Body，三张卡却永远全占一屏；
+             ② 实时预览挂在 Body 卡上，切去改 Headers 就看不见刚跑出来的结果；
+             ③ ✎/⧉/⛶ 三个动作在三张卡上各出现一遍。
+             现在页签条占卡壳头部左侧，✎/⧉/⛶ 只剩一份（跟当前页签走），
+             实时预览摘出页签、常驻卡内。 -->
+        <el-form-item>
+          <code-template-card
+            class="op-code-card"
+            :preview-collapsed="previewCollapsed"
+            @toggle-preview="togglePreviewCollapsed"
+          >
             <template #format>
-              <span class="cc-type">Headers</span>
-              <span class="cc-sep">·</span>
-              <span class="cc-lines">{{ lineCount(opForm.httpHeadersText) }} 行</span>
+              <!-- 手写页签条而不用 el-tabs：EP 的 nav 结构（自带 nav-wrap、下边框、
+                   pane 包装）与「页签必须落在卡片自己的分隔线上、卡壳/actions/预览
+                   都由 CodeTemplateCard 提供」不匹配，:deep() 改造成本高于页签条本身。
+                   ARIA 按变量表同一套工艺补（roving tabindex + 方向键）。 -->
+              <div class="op-tabs" role="tablist" aria-label="请求组成">
+                <button
+                  v-for="t in httpTabs" :key="t.key" type="button" class="op-tab"
+                  :class="{ 'is-on': activeTab === t.key }" role="tab"
+                  :id="`op-tab-${t.key}`" :aria-controls="`op-pane-${t.key}`"
+                  :aria-selected="activeTab === t.key ? 'true' : 'false'"
+                  :tabindex="activeTab === t.key ? 0 : -1"
+                  @click="activeTab = t.key" @keydown="onTabKeydown($event, t.key)"
+                >
+                  {{ t.label }}
+                  <span v-if="t.count" class="op-tab-n">{{ t.count }}</span>
+                  <span v-if="t.key === 'body' && bodyHasBody" class="op-tab-dot" aria-label="已设置正文" />
+                </button>
+              </div>
             </template>
+
             <template #actions>
-              <!-- span 包一层：disabled 的按钮不派发 mouseenter，tooltip 会失灵。
-                   Headers 的 ✎ 在非法 JSON 时同样置灰（canFormatHeaders），
-                   没有这层包裹就是一个「灰着但没有解释」的按钮。 -->
-              <el-tooltip content="格式化" placement="top">
+              <el-tooltip :content="fmtTip" placement="top">
                 <span>
-                  <el-button size="small" link class="cc-btn" :loading="formatting === 'headers'" :disabled="readonly || !canFormatHeaders" @click="onFormat('headers')">
+                  <el-button
+                    size="small" link class="cc-btn" :loading="formatting === fmtField"
+                    :disabled="readonly || !canFormat" @click="onFormat(fmtField)"
+                  >
                     <el-icon><brush /></el-icon>
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-tooltip content="复制 Headers" placement="top">
-                <el-button size="small" link class="cc-btn" @click="onCopy(opForm.httpHeadersText, 'Headers')">
-                  <el-icon><document-copy /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'headers'">
-                  <el-icon><full-screen /></el-icon>
-                </el-button>
-              </el-tooltip>
-            </template>
-            <template #editor>
-              <textarea
-                v-model="opForm.httpHeadersText" class="op-code-input" rows="4" spellcheck="false"
-                :readonly="readonly" placeholder='{"Authorization": "Bearer xxx"}'
-              />
-              <p v-if="formatErr?.field === 'headers'" class="cc-err">{{ formatErr.msg }}</p>
-            </template>
-          </code-template-card>
-        </el-form-item>
-
-        <el-form-item label="Body">
-          <code-template-card class="op-code-card" :preview-collapsed="previewCollapsed" @toggle-preview="togglePreviewCollapsed">
-            <template #format>
-              <span class="cc-type">Body</span>
-              <span class="cc-sep">·</span>
-              <span class="cc-lines">{{ lineCount(opForm.http_body) }} 行</span>
-            </template>
-            <template #actions>
-              <el-tooltip :content="bodyFormatTip" placement="top">
+              <el-tooltip content="复制当前页签的内容" placement="top">
                 <span>
-                  <el-button size="small" link class="cc-btn" :loading="formatting === 'body'" :disabled="readonly || !canFormatBody" @click="onFormat('body')">
-                    <el-icon><brush /></el-icon>
+                  <el-button size="small" link class="cc-btn" :disabled="readonly || !canCopyTab" @click="onCopyTab()">
+                    <el-icon><document-copy /></el-icon>
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-tooltip content="复制 Body" placement="top">
-                <el-button size="small" link class="cc-btn" @click="onCopy(opForm.http_body, 'Body')">
-                  <el-icon><document-copy /></el-icon>
-                </el-button>
-              </el-tooltip>
               <el-tooltip content="放大编辑" placement="top">
-                <el-button size="small" link class="cc-btn" :disabled="readonly" @click="expandField = 'body'">
-                  <el-icon><full-screen /></el-icon>
-                </el-button>
+                <span>
+                  <el-button size="small" link class="cc-btn" :disabled="readonly || !canExpandTab" @click="onExpandTab()">
+                    <el-icon><full-screen /></el-icon>
+                  </el-button>
+                </span>
               </el-tooltip>
             </template>
+
             <template #editor>
-              <textarea
-                v-model="opForm.http_body" class="op-code-input" rows="6" spellcheck="false" :readonly="readonly"
-              />
-              <p v-if="formatErr?.field === 'body'" class="cc-err">{{ formatErr.msg }}</p>
+              <!-- v-show 而不是 hidden 属性：.pane 的 display:flex 会赢过 hidden
+                   （原型里实测踩过——三个面板同时显示）。v-show 还顺带保住每个
+                   文本框的光标/滚动/撤销栈。 -->
+              <div v-show="activeTab === 'params'" id="op-pane-params" role="tabpanel" aria-labelledby="op-tab-params">
+                <body-kv-rows
+                  v-model="paramRows" mode="params" :project-id="projectId" :readonly="readonly"
+                />
+                <p class="op-pane-note">
+                  改动会即时写回上面的 URL 查询串；关掉的参数不出现在 URL 里，但留在表里。
+                </p>
+              </div>
+
+              <div v-show="activeTab === 'headers'" id="op-pane-headers" role="tabpanel" aria-labelledby="op-tab-headers">
+                <textarea
+                  v-model="opForm.httpHeadersText" class="op-code-input" rows="4" spellcheck="false"
+                  :readonly="readonly" placeholder='{"Authorization": "Bearer xxx"}'
+                />
+                <p v-if="formatErr?.field === 'headers'" class="cc-err">{{ formatErr.msg }}</p>
+              </div>
+
+              <div v-show="activeTab === 'body'" id="op-pane-body" role="tabpanel" aria-labelledby="op-tab-body">
+                <div class="op-fmt-row">
+                  <el-radio-group v-model="bodyFormat" size="small" :disabled="readonly">
+                    <el-radio-button v-for="f in BODY_FORMATS" :key="f.value" :value="f.value">
+                      {{ f.label }}
+                    </el-radio-button>
+                  </el-radio-group>
+                  <el-select
+                    v-if="bodyFormat === 'raw'" v-model="bodyRawType" size="small"
+                    class="op-fmt-raw" :disabled="readonly" aria-label="raw 子类型"
+                  >
+                    <el-option v-for="r in RAW_TYPES" :key="r.value" :value="r.value" :label="r.label" />
+                  </el-select>
+                  <span class="op-ct-chip" :class="{ warn: !ctSynced }">{{ ctChipText }}</span>
+                </div>
+
+                <p v-if="bodyFormat === 'none'" class="op-pane-note">
+                  该请求不带 Body。正文文本先保留着，切回 raw / urlencoded 还在。
+                </p>
+                <template v-else-if="bodyFormat === 'raw'">
+                  <textarea
+                    v-model="opForm.http_body" class="op-code-input" rows="6" spellcheck="false"
+                    :readonly="readonly" :placeholder="rawPlaceholder"
+                  />
+                  <p v-if="formatErr?.field === 'body'" class="cc-err">{{ formatErr.msg }}</p>
+                </template>
+                <template v-else-if="bodyFormat === 'urlencoded'">
+                  <body-kv-rows
+                    v-model="urlencRows" mode="urlencoded" :project-id="projectId" :readonly="readonly"
+                  />
+                  <p class="op-pane-note ok">
+                    将存入 http_body：<code>{{ urlencPreview || '（空）' }}</code>
+                  </p>
+                </template>
+                <template v-else-if="bodyFormat === 'form_data'">
+                  <body-kv-rows
+                    v-model="formDataRows" mode="form_data" :project-id="projectId" :readonly="readonly"
+                  />
+                  <p class="op-pane-note">
+                    多部分由执行端用 httpx 的 <code>files=</code> / <code>data=</code> 编码，
+                    boundary 自动生成 —— 所以这里没有、也不该有 Content-Type 输入框。
+                    文件字段只能选资产库的<b>上传型</b>（URL 型不存字节）。
+                  </p>
+                </template>
+                <template v-else>
+                  <div class="op-asset-box">
+                    <div v-if="binaryAsset" class="op-asset-chip">
+                      <el-icon><document /></el-icon>
+                      <span class="op-asset-name">{{ binaryAsset.name }}</span>
+                      <span class="op-asset-meta">
+                        {{ binaryAsset.mime }} · {{ binaryAsset.size }} · asset:{{ binaryAsset.id }}
+                      </span>
+                      <el-button size="small" link type="primary" :disabled="readonly" @click="binaryPicker = true">更换</el-button>
+                      <el-button size="small" link :disabled="readonly" @click="binaryAsset = null">移除</el-button>
+                    </div>
+                    <el-button v-else size="small" :disabled="readonly" @click="binaryPicker = true">
+                      <el-icon><document /></el-icon>从资产库选择文件
+                    </el-button>
+                  </div>
+                  <p class="op-pane-note">
+                    二进制整块发：字节取自资产库（<code>content_b64</code> 存 MEDIUMTEXT，单文件 ≤11MB），
+                    执行端解出来直接发，<code>http_body</code> 不参与。
+                  </p>
+                </template>
+
+                <p v-if="isBodylessMethod" class="op-pane-note warn">
+                  {{ opForm.http_method }} 一般不带 Body。页签先保留（随时能加），执行端对 GET/HEAD 一律不发 body。
+                </p>
+              </div>
             </template>
-            <!-- http 的预览挂在 Body 卡上：响应正文就是 body（§4.7 裁决 A 案），
-                 点值回填的路径也是相对 body 的（见文件头承重前提 3） -->
+
+            <!-- 实时预览：从 Body 卡上摘下来常驻，切到任何页签都看得见。
+                 响应正文就是 body（§4.7 裁决 A 案），点值回填的路径也是相对 body 的
+                 （见文件头承重前提 3） -->
             <template v-if="hasPreview" #preview>
               <p class="cc-preview-status">
                 <el-tag v-if="runError" size="small" type="danger">失败</el-tag>
@@ -411,6 +487,8 @@
               </template>
             </template>
           </code-template-card>
+
+          <asset-picker v-model="binaryPicker" :project-id="projectId" @pick="onPickBinaryAsset" />
         </el-form-item>
       </template>
 
@@ -763,8 +841,15 @@ import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import AiPanelShell, { type ShellMessage } from '@/components/common/AiPanelShell.vue'
 import PickableBodyBox from '@/components/common/PickableBodyBox.vue'
+import BodyKvRows from './BodyKvRows.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
+import {
+  applyQueryRows, contentTypeOfFormat, deriveBodyFormat, formatHasBody, mergeQueryRows,
+  queryPairsFromUrl, rowToWire, serializeUrlencoded, setContentTypeHeader, splitUrl,
+  wireToRow, BODY_FORMATS, RAW_TYPES,
+  type BodyFormat, type BodyFormRow, type RawType,
+} from '@/utils/httpBodyFormat'
 import { opSnapshotLabel, type SnapshotLabel } from '@/utils/captureSnapshot'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatSql } from '@/utils/sqlFormat'
@@ -827,7 +912,12 @@ interface RuleRow extends FormCaptureRule {
   uid: number
 }
 
-/** 表单模型：Partial<BankOperation> + 四个纯前端的展示态字段 */
+/** 表单模型：Partial<BankOperation> + 展示态字段。
+ *
+ * http_body_format 等五个（0047）直接走 BankOperation 的字段名，保存时原样带回，
+ * 不在表单里另存一份 —— 另存一份就会出现「两份真相对不上」。
+ * paramRows / urlencRows / formDataRows 是纯 UI 态，由 watcher 同步回上面那五个。
+ */
 type OpForm = Partial<BankOperation> & {
   is_write: boolean
   captureRules: RuleRow[]
@@ -859,6 +949,13 @@ function blankForm(): OpForm {
     is_write: false,
     captureRules: [],
     httpHeadersText: '',
+    // 新建操作默认 raw · json（最常见形态）。**不写 null**：null 是「存量行」的
+    // 口径，新操作写 null 会让下次打开时走一遍推导，平白多一条歧义。
+    http_body_format: 'raw',
+    http_raw_type: 'json',
+    http_urlencoded: [],
+    http_form_data: [],
+    http_body_asset_id: null,
   } as OpForm
 }
 
@@ -873,6 +970,212 @@ function fillForm(row: BankOperation): OpForm {
     httpHeadersText: row.http_headers ? JSON.stringify(row.http_headers) : '',
   }
 }
+
+/** 打开时把表单里的格式字段搬到 UI 态（页签选中项、键值行、选中的资产）。 */
+function syncFormatStateFromForm() {
+  const f = opForm.value
+  const derived = deriveBodyFormat({
+    http_body_format: f.http_body_format,
+    http_raw_type: f.http_raw_type,
+    http_body: f.http_body,
+    http_headers: f.http_headers ?? undefined,
+  })
+  bodyFormat.value = derived.format
+  bodyRawType.value = derived.rawType
+  urlencRows.value = (f.http_urlencoded ?? []).map(wireToRow)
+  formDataRows.value = (f.http_form_data ?? []).map(wireToRow)
+  // Params 从 URL 反解析：查询串的唯一真相在 URL 里（后端也只存 http_url）
+  paramRows.value = mergeQueryRows(paramRows.value, queryPairsFromUrl(f.http_url || ''))
+  binaryAsset.value = f.http_body_asset_id
+    ? { id: f.http_body_asset_id, name: `asset:${f.http_body_asset_id}`, mime: '—', size: '—' }
+    : null
+  syncContentType()
+}
+
+/* ==================== 接口请求：页签 + 正文格式（0047） ==================== */
+
+type HttpTabKey = 'params' | 'headers' | 'body'
+
+const activeTab = ref<HttpTabKey>('headers')
+const paramRows = ref<BodyFormRow[]>([])
+const urlencRows = ref<BodyFormRow[]>([])
+const formDataRows = ref<BodyFormRow[]>([])
+const bodyFormat = ref<BodyFormat>('raw')
+const bodyRawType = ref<RawType>('json')
+/** binary 选中的资产。后端只要 id，名字/mime/大小只用于回显。 */
+const binaryAsset = ref<{ id: number; name: string; mime: string; size: string } | null>(null)
+const binaryPicker = ref(false)
+/** Content-Type 自动同步是否成功（false = 用户那段 Headers 不是合法 JSON） */
+const ctSynced = ref(true)
+
+const isBodylessMethod = computed(() =>
+  ['GET', 'HEAD', 'DELETE'].includes((opForm.value.http_method || '').toUpperCase()))
+
+const rawPlaceholder = computed(() =>
+  bodyRawType.value === 'json' ? '{"key": "value"}'
+    : bodyRawType.value === 'xml' ? '<root>\n  <item/>\n</root>' : '纯文本 body')
+
+/** Params ↔ URL 双向同步的相等性判据：内容一致就不再赋值，否则两个 watcher 会互相触发。 */
+const sameRows = (a: BodyFormRow[], b: BodyFormRow[]) => JSON.stringify(a) === JSON.stringify(b)
+
+watch(paramRows, (rows) => {
+  const next = applyQueryRows(opForm.value.http_url || '', rows)
+  if (next !== opForm.value.http_url) opForm.value.http_url = next
+}, { deep: true })
+
+watch(() => opForm.value.http_url, (url) => {
+  const next = mergeQueryRows(paramRows.value, queryPairsFromUrl(url || ''))
+  if (!sameRows(next, paramRows.value)) paramRows.value = next
+})
+
+/** urlencoded：序列化后的字符串就是 http_body（执行端零改动的那一半）。 */
+watch(urlencRows, (rows) => {
+  opForm.value.http_body = serializeUrlencoded(rows)
+}, { deep: true })
+
+/** form-data 的行原样带回（后端按行编码 multipart）。 */
+watch(formDataRows, (rows) => {
+  opForm.value.http_form_data = rows.map((r) => ({
+    key: r.key, value: r.value, enabled: r.enabled,
+    type: r.type === 'file' ? 'file' : 'text', asset_id: r.assetId ?? null,
+  }))
+}, { deep: true })
+
+watch(binaryAsset, (a) => { opForm.value.http_body_asset_id = a ? a.id : null })
+
+watch([bodyFormat, bodyRawType], () => {
+  opForm.value.http_body_format = bodyFormat.value
+  opForm.value.http_raw_type = bodyRawType.value
+  syncContentType()
+})
+
+/**
+ * 把格式对应的 Content-Type 写进 Headers JSON 文本。
+ *
+ * **只在我们有确定值可写时动手**（raw / urlencoded）：form-data 的 boundary 由
+ * 执行端生成、binary 取 asset.mime，前端写任何值都是抢执行端的活。用户那段不是
+ * 合法 JSON 时原样不动，只把 chips 变成警示色 —— 覆盖他半截的 JSON 比不同步糟得多。
+ */
+function syncContentType() {
+  const ct = contentTypeOfFormat(
+    bodyFormat.value, bodyFormat.value === 'raw' ? bodyRawType.value : null)
+  const text = opForm.value.httpHeadersText || ''
+  if (!ct) { ctSynced.value = true; return }
+  const res = setContentTypeHeader(text, ct)
+  ctSynced.value = res.ok
+  if (res.ok && res.text !== text) opForm.value.httpHeadersText = res.text
+}
+
+const ctChipText = computed(() => {
+  if (bodyFormat.value === 'form_data') return 'Content-Type 由 multipart boundary 决定（执行端）'
+  if (bodyFormat.value === 'binary') return 'Content-Type 取 asset.mime（执行端）'
+  if (bodyFormat.value === 'none') return '没有正文，不发 Content-Type'
+  const ct = contentTypeOfFormat(bodyFormat.value, bodyRawType.value)
+  if (!ctSynced.value) return 'Headers 不是合法 JSON，未自动写入 Content-Type'
+  return `Content-Type: ${ct} · 已同步到 Headers`
+})
+
+const urlencPreview = computed(() => serializeUrlencoded(urlencRows.value))
+
+const bodyHasBody = computed(() => formatHasBody(
+  bodyFormat.value,
+  bodyFormat.value === 'form_data' ? formDataRows.value : urlencRows.value,
+  opForm.value.http_body || '',
+  binaryAsset.value?.id ?? opForm.value.http_body_asset_id ?? null,
+))
+
+/** 页签徽标数：Headers 用文本行数（沿用原来「N 行」的口径），其余用行数。 */
+const httpTabs = computed(() => {
+  const f = opForm.value
+  const rows = bodyFormat.value === 'form_data' ? formDataRows.value : urlencRows.value
+  return [
+    { key: 'params' as HttpTabKey, label: 'Params', count: paramRows.value.length },
+    { key: 'headers' as HttpTabKey, label: 'Headers', count: lineCount(f.httpHeadersText) },
+    {
+      key: 'body' as HttpTabKey, label: 'Body',
+      count: bodyFormat.value === 'raw' ? lineCount(f.http_body)
+        : bodyFormat.value === 'none' ? 0
+          : bodyFormat.value === 'binary' ? (binaryAsset.value ? 1 : 0)
+            : rows.length,
+    },
+  ]
+})
+
+/** 页签条键盘路径：←/→/Home/End。焦点落在按钮上，不在输入框里，所以不用像变量表
+    那样判 event.target —— 那条判据是给行内输入框用的。 */
+function onTabKeydown(e: KeyboardEvent, key: HttpTabKey) {
+  const keys = httpTabs.value.map((t) => t.key)
+  const i = keys.indexOf(key)
+  let next: HttpTabKey | null = null
+  if (e.key === 'ArrowRight') next = keys[(i + 1) % keys.length]
+  else if (e.key === 'ArrowLeft') next = keys[(i - 1 + keys.length) % keys.length]
+  else if (e.key === 'Home') next = keys[0]
+  else if (e.key === 'End') next = keys[keys.length - 1]
+  if (!next) return
+  e.preventDefault()
+  activeTab.value = next
+  nextTick(() => document.getElementById(`op-tab-${next}`)?.focus())
+}
+
+/* ---- 卡壳右上角三个动作：跟着当前页签走 ---- */
+const fmtField = computed<'headers' | 'body'>(() =>
+  activeTab.value === 'body' ? 'body' : 'headers')
+
+const canFormat = computed(() => {
+  if (activeTab.value === 'headers') return canFormatHeaders.value
+  if (activeTab.value === 'body') return bodyFormat.value === 'raw' && bodyRawType.value === 'json'
+  return false
+})
+
+const fmtTip = computed(() => {
+  if (activeTab.value === 'params') return 'Params 是键值对，没有可格式化的文本'
+  if (activeTab.value === 'body' && !(bodyFormat.value === 'raw' && bodyRawType.value === 'json')) {
+    return '只有 raw · JSON 能格式化'
+  }
+  return '格式化'
+})
+
+const canCopyTab = computed(() =>
+  !(activeTab.value === 'body' && ['none', 'form_data', 'binary'].includes(bodyFormat.value)))
+
+const canExpandTab = computed(() => {
+  if (activeTab.value === 'params') return false
+  if (activeTab.value === 'body') return ['raw', 'urlencoded'].includes(bodyFormat.value)
+  return true
+})
+
+function currentTabText(): string {
+  if (activeTab.value === 'headers') return opForm.value.httpHeadersText || ''
+  if (activeTab.value === 'body') {
+    if (bodyFormat.value === 'urlencoded') return urlencPreview.value
+    return opForm.value.http_body || ''
+  }
+  // Params：复制查询串本身
+  const { query } = splitUrl(opForm.value.http_url || '')
+  return query
+}
+
+function onCopyTab() {
+  const label = activeTab.value === 'headers' ? 'Headers'
+    : activeTab.value === 'body' ? 'Body' : '查询串'
+  onCopy(currentTabText(), label)
+}
+
+function onExpandTab() {
+  if (activeTab.value === 'headers') { expandField.value = 'headers'; return }
+  if (activeTab.value === 'body') { expandField.value = 'body'; return }
+}
+
+function onPickBinaryAsset(a: { id: number; name: string; mime: string; size: string; kind?: string }) {
+  // URL 型不存字节，选了对请求体没有任何贡献，而执行端到那时才 400 —— 这里当场拒。
+  if (a.kind && a.kind !== 'upload') {
+    ElMessage.warning(`${a.name} 是外部链接，不保存文件内容，不能作为请求体`)
+    return
+  }
+  binaryAsset.value = { id: a.id, name: a.name, mime: a.mime, size: a.size }
+}
+
+
 
 async function onSaveOp() {
   if (props.readonly) return
@@ -914,7 +1217,17 @@ async function onSaveOp() {
       payload.http_method = f.http_method
       payload.http_url = f.http_url
       payload.http_headers = headers
+      // http_body 此时已被 watcher 同步成「当前格式下真正要发的那份」：
+      // urlencoded 是序列化串，其余格式是原样文本。
       payload.http_body = f.http_body
+      // 正文格式五列（0047）。四处都必须显式给值（含 null/空数组）：
+      // 保存走的是 PUT，而后端用 exclude_unset 判定「改没改」—— 少给一个字段
+      // 等于「这项不改」，用户切了格式却存不下去。
+      payload.http_body_format = bodyFormat.value
+      payload.http_raw_type = bodyRawType.value
+      payload.http_urlencoded = urlencRows.value.map(rowToWire)
+      payload.http_form_data = formDataRows.value.map(rowToWire)
+      payload.http_body_asset_id = binaryAsset.value ? binaryAsset.value.id : null
     }
     const saved = f.id
       ? await updateOperation(props.projectId, f.id, payload as Partial<BankOperation>)
@@ -1096,6 +1409,13 @@ function buildPayload(requestCtx?: Record<string, unknown> | null): OperationPre
     base.http_url = f.http_url ?? null
     base.http_headers = headers
     base.http_body = f.http_body ?? null
+    // 与保存路径同一份格式态：草稿试运行也要按当前格式发，否则「配好了 form-data
+    // 点试一试」发出去的是 raw —— 界面与真实行为不一致，最难查的那类。
+    base.http_body_format = bodyFormat.value
+    base.http_raw_type = bodyRawType.value
+    base.http_urlencoded = urlencRows.value.map(rowToWire)
+    base.http_form_data = formDataRows.value.map(rowToWire)
+    base.http_body_asset_id = binaryAsset.value ? binaryAsset.value.id : null
   }
   // 有绑定占位时一定要给 ctx：不给就是后端 400「缺占位」，用户没处填
   if (requestCtx && Object.keys(requestCtx).length > 0) base.request_ctx = requestCtx
@@ -2916,6 +3236,76 @@ watch(() => opForm.value.op_type, (type, old) => {
   gap: 6px;
   margin-top: 6px;
 }
+/* ---- 接口请求：URL 单行输入（0047）---- */
+/* 深色与 .op-code-input 同源（#262626/#3e3e3e/8px 圆角/等宽），但**不复用那个全局类**：
+   page-style.test.mts 钉死全仓恰有 2 个文件用 class="op-code-input"，多一个使用点就红。 */
+.op-url-field { position: relative; width: 100%; }
+.op-url-field :deep(.op-url-input .el-input__wrapper) {
+  background: #262626; border: 1px solid #3e3e3e; border-radius: 8px;
+  box-shadow: none; padding: 1px 66px 1px 10px;
+}
+.op-url-field :deep(.op-url-input .el-input__inner) {
+  color: #d4d4d4; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; height: 30px;
+}
+.op-url-field :deep(.op-url-input .el-input__inner::placeholder) { color: #7a7a7a; }
+.op-url-acts { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: flex; gap: 2px; }
+
+/* ---- 接口请求：页签条（0047）---- */
+/* 落在卡片自己的分隔线上：页签底边贴住 code-card__header 的 border-bottom，
+   所以用 align-items:flex-end + 负 bottom 把蓝色指示条压到那条线上。 */
+.op-tabs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
+.op-tab {
+  position: relative; border: 0; background: none; cursor: pointer; font: inherit;
+  font-size: 12.5px; font-weight: 600; color: #9ca3af; padding: 6px 10px 8px;
+  border-radius: 6px 6px 0 0; display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap;
+}
+.op-tab:hover { color: #ececec; background: rgba(255, 255, 255, 0.06); }
+.op-tab.is-on { color: #9cdcfe; }
+.op-tab.is-on::after {
+  content: ''; position: absolute; left: 10px; right: 10px; bottom: -11px;
+  height: 2px; border-radius: 2px; background: #9cdcfe;
+}
+.op-tab-n {
+  font-size: 11px; font-weight: 600; color: #9ca3af; background: #2a2a2a;
+  border: 1px solid #3a3a3a; border-radius: 999px; padding: 0 6px; line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.op-tab.is-on .op-tab-n { color: #9cdcfe; border-color: #3f5a6b; background: #22323d; }
+/* 「已设置正文」的蓝点：扫一眼就知道哪个请求带 body */
+.op-tab-dot { width: 5px; height: 5px; border-radius: 50%; background: #9cdcfe; display: inline-block; }
+
+/* ---- 接口请求：Body 格式行（0047）---- */
+.op-fmt-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.op-fmt-raw { width: 96px; }
+.op-ct-chip {
+  font-size: 11.5px; color: #9cdcfe; background: rgba(156, 220, 254, 0.08);
+  border: 1px solid rgba(156, 220, 254, 0.22); border-radius: 999px; padding: 1px 9px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.op-ct-chip.warn { color: #e6c07b; background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.3); }
+.op-pane-note {
+  font-size: 12px; color: #9ca3af; background: rgba(255, 255, 255, 0.04);
+  border: 1px solid #3e3e3e; border-radius: 6px; padding: 6px 9px; margin-top: 8px;
+}
+.op-pane-note.ok { color: #a7d7b5; border-color: rgba(22, 163, 74, 0.3); background: rgba(22, 163, 74, 0.08); }
+.op-pane-note.warn { color: #e0c48c; border-color: rgba(245, 158, 11, 0.3); background: rgba(245, 158, 11, 0.08); }
+.op-pane-note code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+.op-pane-note b { color: #d4d4d4; }
+/* binary 的资产 chip */
+.op-asset-box { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.op-asset-chip {
+  display: inline-flex; align-items: center; gap: 8px; background: #262626;
+  border: 1px solid #3e3e3e; border-radius: 8px; padding: 5px 8px 5px 9px; max-width: 100%;
+}
+.op-asset-chip .el-icon { color: #9ca3af; }
+.op-asset-name { font-size: 12.5px; color: #d4d4d4; font-weight: 600; }
+.op-asset-meta {
+  font-size: 11.5px; color: #9ca3af;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .op-action-row {
   display: flex;
   align-items: center;
