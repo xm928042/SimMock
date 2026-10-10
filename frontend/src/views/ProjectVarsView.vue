@@ -80,16 +80,49 @@
       </form>
     </div>
 
-    <!-- 列表操作栏：只放计数。本页没有批量操作（无多选），右侧留空。 -->
+    <!--
+      列表操作栏：计数 + 批量删除。
+      ⚠️ 只读用户整组不渲染（连 :disabled 都不给）—— 与行内删除同一个 canEdit
+         门禁，只是这里更严：批量删除对只读用户是没有意义的功能，摆个灰按钮
+         只会让人以为「权限差一点」。
+      ⚠️ 删除后必须同时清选中态与明文缓存：选中不清就会显示「已选 3 个」而
+         那三条已经没了；明文缓存按 id 存，不清等于把已删变量的明文留在内存里。
+    -->
     <div class="mp-sec mp-bar">
-      <div class="mp-bar-l"><span class="mp-sel">共 <b>{{ total }}</b> 条</span></div>
+      <div class="mp-bar-l">
+        <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
+        <template v-if="canEdit">
+          <span class="mp-sel">已选 <b>{{ selectedIds.length }}</b> 条</span>
+          <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">清空</el-button>
+          <el-button
+            type="danger"
+            plain
+            :disabled="selectedIds.length === 0"
+            :loading="batchDeleting"
+            @click="onBatchDelete"
+          >
+            <el-icon><delete /></el-icon><span>删除选中({{ selectedIds.length }})</span>
+          </el-button>
+        </template>
+      </div>
       <div class="mp-bar-r" />
     </div>
 
     <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏在容器内横向滚。
          此前 .app-main 是 overflow-x:hidden，宽表格是被裁掉而不是滚动。 -->
     <div class="mp-sec mp-tbl-scroll">
-      <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
+      <el-table
+        ref="tableRef"
+        :data="rows"
+        v-loading="loading"
+        size="small"
+        border
+        row-key="id"
+        @selection-change="onSelectionChange"
+      >
+        <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
+             el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
+        <el-table-column type="selection" width="44" :selectable="() => canEdit" />
       <el-table-column prop="name" label="变量名" min-width="140" />
       <el-table-column label="值" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">
@@ -253,7 +286,7 @@
 </template>
 
 <script setup lang="ts">
-import { inject, onMounted, ref, watch, type Ref } from 'vue'
+import { inject, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Delete, Edit, FullScreen, Hide, Plus, RefreshLeft, Search, View } from '@element-plus/icons-vue'
@@ -261,6 +294,7 @@ import {
   MAX_PAGE,
   MAX_PAGE_SIZE,
   PAGE_SIZE,
+  batchDeleteVariables,
   createVariable,
   deleteVariable,
   listVariables,
@@ -490,6 +524,61 @@ async function onDelete(row: BankVariable) {
   revealedIds.value.delete(row.id)
   delete plainCache.value[row.id]
   await reload(page.value)
+}
+
+// ---- 批量删除（2026-10-10 新增，与调用日志页同一套交互）----
+const tableRef = useTemplateRef<{ clearSelection?: () => void }>('tableRef')
+/** 当前勾选的变量 id。el-table 的 selection-change 给的是行对象，这里只留 id */
+const selectedIds = ref<number[]>([])
+/** 批量删除进行中：与 saving 分开，避免和单条编辑弹窗的 loading 互相抢占 */
+const batchDeleting = ref(false)
+
+function onSelectionChange(sel: BankVariable[]) {
+  selectedIds.value = sel.map((r) => r.id)
+}
+
+function clearSelection() {
+  selectedIds.value = []
+  tableRef.value?.clearSelection?.()
+}
+
+/**
+ * 批量删除。
+ *
+ * ⚠️ **不假设整批成功**：后端逐条删、逐条记账（变量没有引用判定，唯一的失败
+ *    原因是「不存在 / 已被别人删掉」）。所以这里必须分三种情况提示：
+ *      全成 → 成功几条；部分成 → 警告并点名失败的 id；全败 → 错误。
+ *    只显示「已删除 N 条」的话，用户以为自己选中的都删了。
+ * ⚠️ 删完必须清选中态与明文缓存，理由见 clearSelection 与 onDelete。
+ */
+async function onBatchDelete() {
+  if (!canEdit.value || selectedIds.value.length === 0) return
+  const n = selectedIds.value.length
+  if (!(await confirmAction(`删除选中的 ${n} 个变量？模板里引用它们的位置将取不到值。`, '批量删除确认'))) return
+  batchDeleting.value = true
+  try {
+    // ⚠️ api.post 返回的是 AxiosResponse，正文在 .data（本仓的信封约定，
+    //   见 scripts/project-vars.test.mts 里「读 .data.items 而不是整个 .data」那条）
+    const res = (await batchDeleteVariables(projectId.value, selectedIds.value)).data
+    for (const id of res.deleted) {
+      revealedIds.value.delete(id)
+      delete plainCache.value[id]
+    }
+    if (res.failed.length === 0) {
+      ElMessage.success(`已删除 ${res.deleted.length} 个变量`)
+    } else if (res.deleted.length === 0) {
+      ElMessage.error(`一个都没删掉：${res.failed.map((f) => `#${f.id} ${f.reason}`).join('；')}`)
+    } else {
+      ElMessage.warning(
+        `已删除 ${res.deleted.length} 个，${res.failed.length} 个失败：` +
+          res.failed.map((f) => `#${f.id} ${f.reason}`).join('；'),
+      )
+    }
+    clearSelection()
+    await reload(page.value)
+  } finally {
+    batchDeleting.value = false
+  }
 }
 
 onMounted(() => reload())

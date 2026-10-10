@@ -166,6 +166,27 @@ export function deleteAsset(projectId: number, id: number) {
   return api.delete(`/api/v1/projects/${projectId}/assets/${id}`)
 }
 
+/** 批量删除的逐条结果：删成功的 id + 失败的原因（后端逐条判定，不整批原子）。 */
+export interface AssetBatchDeleteResult {
+  deleted: number[]
+  failed: { id: number; reason: string }[]
+}
+
+/**
+ * 批量删除资源。
+ *
+ * ⚠️ **不保证整批成功**：后端逐条跑与单删完全相同的引用判定，被引用的那几条
+ *    会进 `failed` 并点名「正被哪些响应引用」，其余照常删除。所以前端拿到
+ *    结果后必须把 `failed` 逐条提示出来 —— 只显示「已删除 N 条」的话，
+ *    用户以为自己选中的都删了，回头发现被引用的还在。
+ */
+export function batchDeleteAssets(projectId: number, ids: number[]) {
+  return api.post<AssetBatchDeleteResult>(
+    `/api/v1/projects/${projectId}/assets/batch-delete`,
+    { ids },
+  )
+}
+
 /**
  * 预览端点的相对地址。**不要直接喂给 `<img :src>`** —— 该端点要成员权限
  * （`require_member`），而 `<img>` 发不了 Authorization 头，必 401。

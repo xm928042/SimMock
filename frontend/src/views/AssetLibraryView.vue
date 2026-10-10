@@ -134,16 +134,47 @@
       <p class="al-err" data-testid="al-id-error">{{ idError }}</p>
     </div>
 
-    <!-- 列表操作栏：计数 + 右侧工具。本页无多选，故没有批量操作。 -->
+    <!--
+      列表操作栏：计数 + 批量删除。
+      ⚠️ 与全局变量页同一套交互（选中计数 / 清空 / 删除选中）。
+      ⚠️ 只读用户整组不渲染 —— 本页的删除还带缩略图 objectURL 回收，只读用户
+         点不了删除，给个灰按钮只会误导。
+    -->
     <div class="mp-sec mp-bar">
-      <div class="mp-bar-l"><span class="mp-sel">共 <b>{{ total }}</b> 条</span></div>
+      <div class="mp-bar-l">
+        <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
+        <template v-if="canEdit">
+          <span class="mp-sel">已选 <b>{{ selectedIds.length }}</b> 条</span>
+          <el-button link type="primary" :disabled="selectedIds.length === 0" @click="clearSelection">清空</el-button>
+          <el-button
+            type="danger"
+            plain
+            :disabled="selectedIds.length === 0"
+            :loading="batchDeleting"
+            @click="onBatchDelete"
+          >
+            <el-icon><delete /></el-icon><span>删除选中({{ selectedIds.length }})</span>
+          </el-button>
+        </template>
+      </div>
       <div class="mp-bar-r" />
     </div>
 
     <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏在容器内横向滚。
          .app-main 是 overflow-x:hidden，不包这一层宽表格会被裁掉而不是滚动。 -->
     <div class="mp-sec mp-tbl-scroll">
-      <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
+      <el-table
+        ref="tableRef"
+        :data="rows"
+        v-loading="loading"
+        size="small"
+        border
+        row-key="id"
+        @selection-change="onSelectionChange"
+      >
+        <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
+             el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
+        <el-table-column type="selection" width="44" :selectable="() => canEdit" />
       <el-table-column label="预览" width="72" align="center">
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
@@ -411,13 +442,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Document, InfoFilled, Link, RefreshLeft, Search, Upload } from '@element-plus/icons-vue'
 import {
   MAX_PAGE,
   PAGE_SIZE,
+  batchDeleteAssets,
   createUrlAsset,
   deleteAsset,
   fetchAssetBlob,
@@ -873,6 +905,68 @@ async function onDeliveryChange(row: Asset, next: Delivery) {
   //   放在 catch 里重取会漏掉成功路径（开关停在没存下来的错档位上），
   //   try 与 catch 各写一次则两次请求都是多余的。
   await reload(page.value)
+}
+
+// ---- 批量删除（2026-10-10 新增，与调用日志/全局变量同一套交互）----
+const tableRef = useTemplateRef<{ clearSelection?: () => void }>('tableRef')
+/** 当前勾选的资源 id */
+const selectedIds = ref<number[]>([])
+/** 批量删除进行中（与 uploading 分开，那是上传的 loading） */
+const batchDeleting = ref(false)
+
+function onSelectionChange(sel: Asset[]) {
+  selectedIds.value = sel.map((r) => r.id)
+}
+
+function clearSelection() {
+  selectedIds.value = []
+  tableRef.value?.clearSelection?.()
+}
+
+/**
+ * 批量删除。
+ *
+ * ⚠️ **不假设整批成功，且失败原因比全局变量页重要得多**：资源有引用判定，
+ *    被响应模板引用的那几条删不掉，后端会在 `failed` 里点名「正被哪些响应
+ *    引用」。所以三种情况必须分开提示（全成 / 部分成并点名 / 全败）——
+ *    只显示「已删除 N 条」的话，用户会以为自己选中的都删了，回头发现被引用的
+ *    还在，而那条引用点名才是他要的信息。
+ * ⚠️ 删成功的那几条要顺手回收缩略图 objectURL，否则浏览器里那个 blob  URL
+ *    一直不释放（onDelete 单条删除时也是这么做的）。
+ */
+async function onBatchDelete() {
+  if (selectedIds.value.length === 0) return
+  const n = selectedIds.value.length
+  if (!(await confirmAction(`删除选中的 ${n} 个资源？被响应模板引用的删不掉。`, '批量删除确认'))) return
+  batchDeleting.value = true
+  try {
+    // ⚠️ api.post 返回的是 AxiosResponse，正文在 .data（本仓的信封约定，
+    //   见 scripts/project-vars.test.mts 里「读 .data.items 而不是整个 .data」那条）
+    const res = (await batchDeleteAssets(projectId.value, selectedIds.value)).data
+    for (const id of res.deleted) {
+      const url = thumbUrlFor(cache, id)
+      if (url !== undefined) releaseThumbUrl(url)
+      if (thumbBroken.value[id] !== undefined) {
+        const nextBroken = { ...thumbBroken.value }
+        delete nextBroken[id]
+        thumbBroken.value = nextBroken
+      }
+    }
+    if (res.failed.length === 0) {
+      ElMessage.success(`已删除 ${res.deleted.length} 个资源`)
+    } else if (res.deleted.length === 0) {
+      ElMessage.error(`一个都没删掉：${res.failed.map((f) => `#${f.id} ${f.reason}`).join('；')}`)
+    } else {
+      ElMessage.warning(
+        `已删除 ${res.deleted.length} 个，${res.failed.length} 个删不掉：` +
+          res.failed.map((f) => `#${f.id} ${f.reason}`).join('；'),
+      )
+    }
+    clearSelection()
+    await reload(page.value)
+  } finally {
+    batchDeleting.value = false
+  }
 }
 
 async function onDelete(row: Asset) {

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from pydantic import BaseModel, Field
 from fastapi import Response as FastAPIResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -872,6 +873,73 @@ async def delete_asset(
         )
     await session.delete(row)
     await session.commit()
+
+
+class AssetBatchDeleteIn(BaseModel):
+    """批量删除资源。逐条判定、逐条回报，不做整批原子。"""
+
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+
+
+class BatchDeleteFailure(BaseModel):
+    id: int
+    reason: str
+
+
+class BatchDeleteOut(BaseModel):
+    deleted: list[int]
+    failed: list[BatchDeleteFailure]
+
+
+@router.post("/projects/{project_id}/assets/batch-delete", response_model=BatchDeleteOut)
+async def batch_delete_assets(
+    project: ProjectWriteDep,
+    payload: AssetBatchDeleteIn,
+    session: SessionDep,
+):
+    """批量删除资源：逐条跑与单删**完全相同**的引用判定，逐条回报。
+
+    **为什么不做成整批原子**：删除的拦截条件是逐条的（某个资源被引用就删不掉，
+    别的资源照样能删）。做成原子只有两种下场 —— ① 一个被引用就整批回滚，
+    用户选中 20 条只为一个删不掉而全部失败；② 忽略判定硬删，那正是单删
+    拚命要拦的事（模板运行时直接坏掉，且从「删了资源」到「接口返回坏图」
+    之间没有任何线索）。所以这里逐条提交、逐条记账，`failed` 里点名失败原因。
+
+    上限 200：与前端一页最大 page_size 对齐，够用又不至于把请求体撑大。
+    """
+    deleted: list[int] = []
+    failed: list[BatchDeleteFailure] = []
+
+    for asset_id in payload.ids:
+        # ⚠️ `_get_or_404` 是**抛 AppError** 而不是返回 None（跨项目与不存在
+        #    返回同一句，不区分 —— 区分开就是存在性探测接口）。所以这里必须
+        #    try 住；写成 `if row is None` 是死代码，永远进不去。
+        try:
+            row = await _get_or_404(session, project.id, asset_id)
+        except AppError:
+            failed.append(BatchDeleteFailure(id=asset_id, reason="资源不存在"))
+            continue
+        hits = await referencing_examples(session, project.id, asset_id)
+        if hits:
+            listed = "、".join(
+                f"{_truncate_label(h['api_path'])} · {_truncate_label(h['name'])}"
+                for h in hits[:_NAME_LIMIT]
+            )
+            if len(hits) > _NAME_LIMIT:
+                listed += f" 等 {len(hits)} 处"
+            failed.append(
+                BatchDeleteFailure(
+                    id=asset_id,
+                    reason=f"正被响应引用：{listed}。请先改掉这些响应里的 "
+                    f"asset:{asset_id}，或改成别的文本。",
+                )
+            )
+            continue
+        await session.delete(row)
+        await session.commit()
+        deleted.append(asset_id)
+
+    return BatchDeleteOut(deleted=deleted, failed=failed)
 
 
 # ---------------------------------------------------------------------------

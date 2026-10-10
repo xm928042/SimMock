@@ -344,6 +344,20 @@ export function deleteVariable(projectId: number, id: number) {
   return api.delete(`/api/v1/projects/${projectId}/bank-variables/${id}`)
 }
 
+/** 批量删除的逐条结果。变量的失败原因只可能是「不存在 / 已被删」。 */
+export interface BankVariableBatchDeleteResult {
+  deleted: number[]
+  failed: { id: number; reason: string }[]
+}
+
+/** 批量删除变量（后端逐条删、逐条记账，不整批原子）。 */
+export function batchDeleteVariables(projectId: number, ids: number[]) {
+  return api.post<BankVariableBatchDeleteResult>(
+    `/api/v1/projects/${projectId}/bank-variables/batch-delete`,
+    { ids },
+  )
+}
+
 // ---- AI 助手 ----
 export interface AiAssistContext {
   method?: string
