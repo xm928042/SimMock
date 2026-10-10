@@ -332,14 +332,39 @@ def test_locale_table_stars_match_by_short():
     def code_of(line: str) -> str:
         return line.split("`")[1]
 
+    # ★ 必须落在**自己那一列**。扫整行 `"★" in line` 有洞：把 ★ 从「★ 默认」
+    # 挪进「备注」，星数与每行的有/无星判定全都一样，测试照样绿 —— 而生成的
+    # 手册会整列错位。所以按列取值，且列号从表头推导，不写死。
+    #
+    # `"| a | b |".split("|")` → `["", " a ", " b ", ""]`，首尾是行首/行尾的
+    # `|` 留下的空串，所以第 N 列对应下标 N+1。
+    header = next(ln for ln in lines if ln.startswith("| 代码"))
+    assert "| ★ 默认 |" in header, f"表头缺「★ 默认」列: {header}"
+    star_col = next(
+        i for i, cell in enumerate(header.split("|")) if cell.strip() == "★ 默认"
+    )
+
+    # 7 列这件事不能裸奔：所有正文行列数必须与表头一致，少列/多列都要红。
+    assert all(len(ln.split("|")) == len(header.split("|")) for ln in body), (
+        f"正文行列数与表头不一致: 表头 {len(header.split('|'))} 列"
+    )
+
     def starred(line: str) -> bool:
-        return "★" in line
+        return line.split("|")[star_col].strip() == "★"
 
     marks = {loc.short for loc in faker_locales.ALL_LOCALES}
     assert len(body) == len(faker_locales.ALL_LOCALES)
     assert sum(1 for ln in body if starred(ln)) == len(marks), (
         f"★ 数量 {sum(1 for ln in body if starred(ln))} != 唯一标记数 {len(marks)}"
     )
+
+    # ★ 只能出现在「★ 默认」这一列，别处出现同样算错位。
+    for ln in body:
+        stray = [
+            i for i, cell in enumerate(ln.split("|"))
+            if i != star_col and "★" in cell
+        ]
+        assert not stray, f"★ 出现在非「★ 默认」列 {stray}: {ln}"
 
     for ln in body:
         code = code_of(ln)
