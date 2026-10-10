@@ -305,6 +305,29 @@ class OperationRead(OperationBase):
         return {k: "***" for k in v}
 
 
+class OperationEditRead(OperationBase):
+    """**编辑用**的操作读取：不掩码。
+
+    为什么单独一个出口：``OperationRead`` 把 ``http_headers`` 的每个值掩码成
+    ``"***"``（P1-1，任何项目成员可读全量头），而列表是唯一读出口、编辑器直接
+    拿列表行回填 —— 结果是「打开一个带 Authorization 的接口请求操作，保存后
+    所有 Header 值被静默写成 ***」。掩码的方向没错（公开项目的确任何登录用户
+    都能读列表），错在**编辑器与列表共用一个出口**。
+
+    所以：列表仍掩码（``OperationRead``），编辑走本类，且挂在
+    ``require_member_strict`` 上 —— 只有有写权限的人才拿得到原文。
+    ``http_urlencoded`` / ``http_form_data`` 的文本值同口径（0047）：这里出
+    原文，列表侧掩码。
+
+    ⚠️ 前端**必须**在打开编辑时调这个端点，不能拿列表行回填。回填的那一版
+    会把掩码值原样存回去 —— 这正是本类存在的原因。
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+
+
 class VariableBase(BaseModel):
     name: str = Field(..., pattern=_VAR_NAME_PATTERN, max_length=100)
     value: str | None = None

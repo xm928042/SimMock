@@ -2617,3 +2617,101 @@ async def test_run_binary_without_asset_is_400_and_sends_nothing(session, monkey
                          headers=_bearer("alice"))
     assert r.status_code == 400, r.text
     assert rec.calls == [], "400 之前就把请求发出去了"
+
+
+# ---------------------------------------------------------------------------
+# 编辑用读接口（0047 顺带修）：Header 回读不再被掩码值覆盖
+#
+# 背景（这个 bug 从 2026-08-29 躺到现在，无任何测试覆盖）：
+# OperationRead 把 http_headers 的每个值掩码成 "***"（P1-1：公开项目里任何
+# 登录用户都能读列表），而列表是唯一读出口、编辑器直接拿列表行回填 ——
+# 结果是「打开一个带 Authorization 的接口请求操作，保存后所有 Header 值被
+# 静默写成 ***」，操作从此 401，而用户以为自己只是改了个名字。
+#
+# 修法：读列表仍掩码，编辑另开 GET .../bank-operations/{id}，返回不脱敏的
+# OperationEditRead，并提到写权限（require_member_strict）。
+# ---------------------------------------------------------------------------
+
+async def test_list_masks_header_values_but_edit_endpoint_returns_them(session):
+    """列表掩码、编辑接口出原文 —— 两个出口口径分开。"""
+    u, p = await _seed(session, "bankmask")
+    op_id = await _mk_http_op(session, p, http_method="POST",
+                              http_headers={"Authorization": "Bearer s3cret",
+                                            "X-Trace": "abc"})
+    async with _client() as c:
+        listed = (await c.get(f"/api/v1/projects/{p.id}/bank-operations",
+                              headers=_bearer("alice"))).json()
+        one = await c.get(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=_bearer("alice"))
+    item = next(i for i in listed if i["id"] == op_id)
+    assert item["http_headers"] == {"Authorization": "***", "X-Trace": "***"}, \
+        f"列表必须仍掩码：{item['http_headers']}"
+    assert one.status_code == 200, one.text
+    assert one.json()["http_headers"] == {"Authorization": "Bearer s3cret",
+                                          "X-Trace": "abc"}, \
+        f"编辑接口必须出原文：{one.json()['http_headers']}"
+
+
+async def test_edit_then_save_preserves_secret_header(session):
+    """**本次修的那个 bug**：读编辑接口 → 原样存回 → 密钥不能变成 ***。
+
+    只断「读出来是原文」不够 —— 真正坏掉的是「读出来什么就存回什么」这条链。
+    所以这里走完整往返：GET 编辑接口拿到的 headers 原样 PUT 回去，再读一次。
+    """
+    u, p = await _seed(session, "bankrt")
+    op_id = await _mk_http_op(session, p, http_method="POST",
+                              http_headers={"Authorization": "Bearer s3cret"})
+    async with _client() as c:
+        got = (await c.get(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=_bearer("alice"))).json()
+        # 用户在编辑器里只改了名字，Headers 一行没动
+        r = await c.put(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=_bearer("alice"),
+            json={"name": "改了个名", "http_headers": got["http_headers"]})
+        assert r.status_code == 200, r.text
+        again = (await c.get(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=_bearer("alice"))).json()
+    assert again["http_headers"] == {"Authorization": "Bearer s3cret"}, \
+        f"密钥被写坏了：{again['http_headers']}"
+
+
+async def test_edit_endpoint_requires_write_permission(session):
+    """公开项目：陌生人读得了列表，读不到编辑接口（403）。"""
+    u, p = await _seed(session, "bankperm")
+    p.is_public = True
+    await session.commit()
+    session.add(User(username="stranger", password_hash=hash_password("p")))
+    await session.commit()
+    op_id = await _mk_http_op(session, p, http_method="POST",
+                              http_headers={"Authorization": "Bearer s3cret"})
+    async with _client() as c:
+        listed = await c.get(f"/api/v1/projects/{p.id}/bank-operations",
+                             headers=_bearer("stranger"))
+        one = await c.get(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
+            headers=_bearer("stranger"))
+    assert listed.status_code == 200, listed.text
+    assert one.status_code == 403, one.text
+    assert "s3cret" not in one.text
+
+
+async def test_edit_endpoint_cross_project_is_404(session):
+    """跨项目与不存在同返 404，不区分 —— 区分开就是存在性探测口。"""
+    # 只调一次 _seed：它每次都建同一个 alice，第二次会撞 username 唯一约束
+    u, p1 = await _seed(session, "bankx1")
+    p2 = Project(code="bankx2", name="bankx2", owner_id=u.id)
+    session.add(p2)
+    await session.commit()
+    await session.refresh(p2)
+    op_id = await _mk_http_op(session, p1, http_method="POST",
+                              http_headers={"Authorization": "Bearer s3cret"})
+    async with _client() as c:
+        r = await c.get(
+            f"/api/v1/projects/{p2.id}/bank-operations/{op_id}",
+            headers=_bearer("alice"))
+    assert r.status_code == 404, r.text
+    assert "s3cret" not in r.text

@@ -126,6 +126,17 @@ export function createOperation(projectId: number, payload: Partial<BankOperatio
 export function updateOperation(projectId: number, id: number, payload: Partial<BankOperation>) {
   return api.put<BankOperation>(`/api/v1/projects/${projectId}/bank-operations/${id}`, payload)
 }
+/**
+ * 单个操作的**未脱敏**读取，**只供编辑器回填**。
+ *
+ * 列表（listOperations）把 http_headers 的每个值掩码成 "***"（公开项目里任何
+ * 登录用户都能读），拿列表行回填编辑器再保存 = 把用户所有密钥头静默写成
+ * "***"。所以编辑必须走这个口（后端挂在写权限上，没有写权限 403）。
+ * 失败时调用方应回退到列表行，别把弹窗卡住。
+ */
+export function getOperation(projectId: number, id: number) {
+  return api.get<BankOperation>(`/api/v1/projects/${projectId}/bank-operations/${id}`)
+}
 export function deleteOperation(projectId: number, id: number) {
   return api.delete(`/api/v1/projects/${projectId}/bank-operations/${id}`)
 }

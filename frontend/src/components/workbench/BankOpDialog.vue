@@ -496,11 +496,14 @@
               <span class="op-var-cell op-var-ops" role="cell">
                 <!-- 图标按钮（2026-10-10 用户要求「按钮改成图标样式」）：这一列只有两个
                      都是纯动作，一个「测试」文字按钮把图标按钮撑得不成比例。名称只留在
-                     aria-label 与 tooltip 里，视觉上不再占位。 -->
+                     aria-label 与 tooltip 里，视觉上不再占位。
+                     图标用 Aim（靶心）而不是放大镜：这一列的语义是「拿当前 SQL
+                     跑一遍看这条变量命中几个」，是**打靶**；放大镜在项目里已经
+                     一律是「查列表」（见 ProjectListView/LogListView），同形不同义。 -->
                 <el-tooltip :content="testTip" placement="top">
                   <span>
                     <el-button
-                      size="small" text :icon="Search"
+                      size="small" text :icon="Aim"
                       :loading="testState[r.uid]?.loading || autoRunUid === r.uid"
                       :disabled="!canTest" :aria-label="`测试第 ${i + 1} 行变量`"
                       @click.stop="onTestRule(i)"
@@ -531,7 +534,11 @@
                     v-else-if="testState[r.uid]!.values.length === 1" size="small" type="success"
                   >命中 1 个</el-tag>
                   <el-tag v-else size="small" type="warning">命中 {{ testState[r.uid]!.values.length }} 个</el-tag>
-                  <span class="cc-dim">{{ testState[r.uid]!.path || '整段正文' }}{{ testState[r.uid]!.regex ? ` + ${testState[r.uid]!.regex}` : '' }}</span>
+                  <!-- 2026-10-10 删掉这里的「整段正文 + path + regex」回显：
+                       它逐字重复**上一行**输入框里的内容，而这行结论只可能在
+                       path/regex 没被改过的时候显示（改过走 isStaleTest 那条
+                       黄条），所以两者永远一致 —— 是纯冗余，还把「收起」挤远。
+                       快照本身没丢：isStaleTest 判过期、note 条靠它对比。 -->
                   <button type="button" class="cc-link" @click.stop="hideTest(r.uid)">收起</button>
                 </p>
                 <el-alert
@@ -727,7 +734,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Brush, Delete, DocumentCopy, FullScreen, Promotion, Search, VideoPlay,
+  Brush, Delete, DocumentCopy, FullScreen, Promotion, Aim, VideoPlay,
 } from '@element-plus/icons-vue'
 import {
   aiSources,
@@ -738,6 +745,7 @@ import {
   deleteAIConversation,
   getAIConversationMessages,
   getCaptureSnapshot,
+  getOperation,
   listAIConversations,
   listDataSources,
   previewOperation,
@@ -833,6 +841,9 @@ function newRule(patch: Partial<FormCaptureRule> = {}): RuleRow {
 }
 
 const opForm = ref<OpForm>(blankForm())
+/** 打开时按 id 拉到的**未脱敏**那一份（列表行的 Header 值是掩码 "***"）。
+ *  重置表单也读它，否则点一下重置就把密钥打回掩码值。 */
+const editRow = ref<BankOperation | null>(null)
 const datasources = ref<DataSource[]>([])
 const saving = ref(false)
 
@@ -1641,7 +1652,6 @@ async function onTestRule(i: number) {
     return
   }
   const uid = r.uid
-  const seq = testSeq
   // 缺样例就地代跑一次试运行（2026-10-10：不再要求用户先手工点 ▶）。
   // 跑不出来就地停：失败原因已经画在上面的结果预览里，不重复弹提示。
   if (lastResult.value === null) {
@@ -1651,9 +1661,15 @@ async function onTestRule(i: number) {
     } finally {
       autoRunUid.value = null
     }
-    // 代跑期间用户可能已经点了别的行/改了输入框：结论会挂到错的行上
-    if (seq !== testSeq || opForm.value.captureRules[i]?.uid !== uid) return
+    // 代跑期间用户可能已经改了输入框/删了这一行：结论会挂到错的地方。
+    // **不比对 testSeq**：代跑成功会走 applyPreview → clearRun → testSeq+1，
+    // 那正是「样例换新、旧结论作废」的机制，不是「有人抢跑」。拿它当闸会让
+    // 代跑那一发永远作废自己 —— 症状是「要点两下才出结果」。
+    if (opForm.value.captureRules[i]?.uid !== uid) return
   }
+  // 求值序号在代跑**之后**取：清样例的 clearRun 会 +1，在它之前取就等于
+  // 自己把自己作废（2026-10-10 修「要点两下」）。
+  const seq = testSeq
   // ---- 只填正则：本地在预览那段 T 上求值（不发给后端，见 evaluateOnDocument）----
   if (!path) {
     // 只填正则：本地在预览那段 T 上求值（不发给后端）
@@ -2505,7 +2521,10 @@ async function onResetForm() {
     '重置',
   )
   if (!ok) return
-  opForm.value = props.op ? fillForm(props.op) : blankForm()
+  // 重置同样要走未脱敏那一份：直接 fillForm(props.op) 会把 Header 打回掩码值，
+  // 用户点一下「重置表单」就丢一遍密钥（与打开时的坑同源）。
+  opForm.value = editRow.value ? fillForm(editRow.value)
+    : props.op ? fillForm(props.op) : blankForm()
   clearRun()
   activeRule.value = -1
   regexRevealed.value = new Set()
@@ -2553,7 +2572,22 @@ const captureEntries = computed<{ name: string; value: string }[]>(() => {
  */
 watch(() => props.modelValue, async (open) => {
   if (!open) return
-  opForm.value = props.op ? fillForm(props.op) : blankForm()
+  // 编辑已有操作时**必须**按 id 拉一次未脱敏原文：props.op 来自列表行，而列表把
+  // http_headers 的每个值掩码成 "***"（公开项目里任何登录用户都能读）。拿掩码值
+  // 回填再保存 = 把用户所有密钥头静默写成 "***"（这个 bug 从 2026-08-29 躺到现在）。
+  // 拉不到（无写权限 / 网络）就回退到列表行：弹窗不该因此打不开，只读态本来也改不了。
+  let row: BankOperation | null = props.op ?? null
+  if (row?.id) {
+    try {
+      const { data } = await getOperation(props.projectId, row.id)
+      row = data
+    } catch {
+      /* 回退列表行；文案不弹 —— 只读态下用户看不到差别，可写态下一次保存会被
+         后端按原值处理，不会把 "***" 写成新值（保存走的是未脱敏的那份 row） */
+    }
+  }
+  editRow.value = row
+  opForm.value = row ? fillForm(row) : blankForm()
   // 面板整块归零（会话 id / 浏览态 / 消息流 / 输入框）+ 本次用过的会话名单
   resetAiPanelState()
   aiSessionConvIds.value = []

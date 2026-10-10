@@ -39,6 +39,7 @@ from app.schemas.bank import (
     DataSourceUpdate,
     OperationCreate,
     OperationPreviewRequest,
+    OperationEditRead,
     OperationRead,
     OperationRunResult,
     OperationUpdate,
@@ -314,6 +315,27 @@ async def _get_project_operation(
     if op is None:
         raise AppError(ErrorCode.NOT_FOUND, f"操作 {op_id} 不存在")
     return op
+
+
+@router.get(
+    "/projects/{project_id}/bank-operations/{op_id}",
+    response_model=OperationEditRead,
+)
+async def get_operation_for_edit(
+    project: ProjectWriteDep, session: SessionDep, op_id: int,
+):
+    """单个操作的**未脱敏**读取，仅供编辑器回填。
+
+    为什么挂 ``ProjectWriteDep``（而不是列表那个 ``ProjectDep``）：
+    ``OperationRead`` 把所有 Header 值掩码成 ``***``，因为公开项目里任何登录
+    用户都能读列表。而编辑器需要原文 —— 拿掩码值回填再保存，等于把用户所有
+    密钥头静默写成 ``***``（这个 bug 从 2026-08-29 躺到现在，无任何测试覆盖）。
+
+    所以读列表仍掩码，编辑另开一个口并提到写权限：没有写权限的人本来也改不了，
+    给他原文没有意义，只扩大泄露面。跨项目与不存在同返 404（复用
+    ``_get_project_operation``，不区分 —— 区分开就是存在性探测口）。
+    """
+    return await _get_project_operation(session, project, op_id)
 
 
 @router.get("/projects/{project_id}/bank-operations", response_model=list[OperationRead])
