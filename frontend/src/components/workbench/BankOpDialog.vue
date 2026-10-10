@@ -3195,7 +3195,16 @@ watch(() => opForm.value.op_type, (type, old) => {
 /* ---- 接口请求：第一行（方法 + URL + 试运行）（0047）---- */
 /* 一行里塞四样，靠 flex + min-width:0 让 URL 输入框吃掉剩余宽度；
    窄屏时整行换行（flex-wrap），不会把 URL 压成一条缝。 */
-.op-req-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.op-req-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  /* 与 .op-fmt-row 同一条理由：喂 EP 的变量而不是压它的规则。
+     input/select 的底色走 var(--el-input-bg-color, var(--el-fill-color-blank)。 */
+  --el-fill-color-blank: #262626;
+  --el-input-bg-color: #262626;
+  --el-input-border-color: #3e3e3e;
+  --el-input-text-color: #d4d4d4;
+  --el-input-placeholder-color: #7a7a7a;
+}
 .op-req-row .op-method { flex: 0 0 auto; width: 104px; }
 .op-req-row .op-run { flex: 0 0 auto; }
 
@@ -3240,7 +3249,31 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-tab-dot { width: 5px; height: 5px; border-radius: 50%; background: #9cdcfe; display: inline-block; }
 
 /* ---- 接口请求：Body 格式行（0047）---- */
-.op-fmt-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.op-fmt-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;
+  /* ★喂 EP 自己的变量，而不是去压它的规则。
+     EP 的radio 规则是 `background:var(--el-button-bg-color,var(--el-fill-color-blank))`
+     （白底）。把变量在本容器上设成深色，**EP 那条规则生效出来也是深的** —— 不依赖
+    特异性谁赢、不依赖 !important、也不依赖规则在样式表里的先后。之前只写
+     :deep() 覆盖，用户在真实浏览器里看到的一直是白块，这条路才是不依赖运气的那条。 */
+  --el-button-bg-color: #262626;
+  --el-button-text-color: #9ca3af;
+  --el-button-border-color: #3e3e3e;
+  /* 边框同理：EP 那条 border 用的是 var(--el-border-color)（浅灰 #e2e8f0）。
+     只在本容器内改，不影响别处。 */
+  --el-border-color: #3e3e3e;
+  /* 本行的 JSON 子类型下拉同样吃这几个 */
+  --el-fill-color-blank: #262626;
+  --el-input-border-color: #3e3e3e;
+}
+/* 选中态那三个变量必须声明在 **.el-radio-button 元素自己身上**：EP 就是在那一层
+   声明它们的（`.el-radio-button{--el-radio-button-checked-bg-color:var(--el-color-primary)}`），
+   写在容器行上会被它盖掉 —— 实测选中态仍是主题蓝 #2563eb。 */
+.op-fmt-row :deep(.el-radio-button) {
+  --el-radio-button-checked-bg-color: #22323d;
+  --el-radio-button-checked-text-color: #9cdcfe;
+  --el-radio-button-checked-border-color: #3f5a6b;
+}
 .op-fmt-raw { width: 96px; }
 
 /* ===== 深色面上的 Element Plus 控件 =====

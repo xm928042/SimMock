@@ -152,7 +152,17 @@ function onPicked(asset: Asset) {
 </script>
 
 <style scoped>
-.bkr { display: flex; flex-direction: column; gap: 6px; }
+.bkr {
+  display: flex; flex-direction: column; gap: 6px;
+  /* 与 BankOpDialog 的 .op-fmt-row 同一条理由：喂 EP 的变量而不是压它的规则。
+     input 的底色走 var(--el-input-bg-color, var(--el-fill-color-blank)（白），
+     把变量在本容器内设成深色，EP 自己的规则生效出来也是深的。 */
+  --el-fill-color-blank: #262626;
+  --el-input-bg-color: #262626;
+  --el-input-border-color: #3e3e3e;
+  --el-input-text-color: #d4d4d4;
+  --el-input-placeholder-color: #7a7a7a;
+}
 .bkr-row { display: flex; align-items: center; gap: 6px; }
 /* 栅格活在本组件里，不进 BankOpDialog（capture-targets.test.mts 取那里的第一条） */
 .bkr-row > :nth-child(1) { flex: 0 0 18px; display: flex; justify-content: center; }
