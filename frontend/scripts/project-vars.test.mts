@@ -337,8 +337,16 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
   // ── 2.5 按钮高度走容器查询，不逐页写死 ──────────────────────────────────
   // 旧判据「不用 size="small"」升级成「高度由 theme.css 的分档给」：
   // L 32 / M 30 / XS 28，rail 收起导致内容宽度变化时也跟着换档。
-  const tierM = /@container mp-page \(max-width: 1199px\)\s*\{([\s\S]*?)\n\}/.exec(theme)?.[1] ?? ''
-  const tierXS = /@container mp-page \(max-width: 559px\)\s*\{([\s\S]*?)\n\}/.exec(theme)?.[1] ?? ''
+  // ⚠️ 用 matchAll 收集**所有** ≤1199 / ≤559 档再拼接，不能只取第一块：
+  //    theme.css 里同一个断点可以有多个 @container 块（.lg-grid 的列数档、
+  //    按钮高度档是分开写的），只取第一块会漏 —— 实测踩到（第一块是
+  //    .lg-grid 的列数，里面没有 height:30px，三条断言一起假红）。
+  const blocksOf = (bp: string): string =>
+    [...theme.matchAll(new RegExp(`@container mp-page \\(max-width: ${bp}\\)\\s*\\{([\\s\\S]*?)\\n\\}`, 'g'))]
+      .map((m) => m[1] ?? '')
+      .join('\n')
+  const tierM = blocksOf('1199px')
+  const tierXS = blocksOf('559px')
   yes(tierM !== '', '（前提）theme.css 有 M 档容器查询（≤1199px）')
   yes(/height:\s*30px/.test(tierM), '★M 档按钮降到 30px（跟着内容宽度走，不写死）')
   yes(/min-height:\s*30px/.test(tierM), '★M 档输入框同步降到 30px（与按钮同基线）')

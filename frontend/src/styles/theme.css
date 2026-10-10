@@ -844,12 +844,47 @@ body,
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+/* 调用日志查询栏：主筛选区与展开区**共用同一套列基准**。
+   不这样做的话，auto-fit 会按各自项数算列数 —— 实测主区 3 项 → 3 列各 377px，
+   展开区 4 项 → 4 列各 279px，两行输入框左右都对不齐（用户反馈）。
+   固定列数后两行始终同列同宽。列数随容器宽度降档（容器查询，不是视口）。 */
+/* ⚠️ 选择器必须写 `.mp-grid.lg-grid`（特异度 0,2,0）而不是裸 `.lg-grid`：
+   文件末尾的响应式分档块里也有 `.mp-grid { grid-template-columns: … }`，
+   裸 `.lg-grid` 与它同特异度且写在它前面 → 被覆盖（实测 1200px 档两行框宽
+   277 vs 204，就是主栅格掉回了 auto-fit）。 */
+.mp-grid.lg-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@container mp-page (max-width: 1199px) {
+  .mp-grid.lg-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container mp-page (max-width: 859px) {
+  .mp-grid.lg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container mp-page (max-width: 559px) {
+  .mp-grid.lg-grid { grid-template-columns: 1fr; }
+}
+
+/* 展开筛选时按钮独占一行右对齐（调用日志用，见该页模板注释） */
+.mp-acts--own-row {
+  flex-basis: 100%;
+  justify-content: flex-end;
+}
 /* 筛选项字段：label 定宽 + 控件吃余量。复用 .page-filter-input（已钉过
    内框几何），不另写一份输入框样式 —— 重抄的那份迟早会漂。 */
 .mp-fld {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* ⚠️ min-width:0 是承重的一条：grid/flex 项的自动最小尺寸是 min-width:auto，
+     子控件（尤其 datetimerange 日期选择器，EP 默认约 300px+）会把它顶宽，
+     顶宽后该列挤走邻列 —— 审计日志查询栏「变形」就是这么来的
+     （5 项排在 3 列里，时间列实际被撑到 300+，其余列被压）。 */
+  min-width: 0;
+}
+/* 日期选择器吃满列宽，不按自身最小宽度溢出 */
+.mp-fld .el-date-editor {
+  width: 100% !important;
   min-width: 0;
 }
 .mp-fld-l {

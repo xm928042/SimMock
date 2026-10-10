@@ -35,7 +35,7 @@
     -->
     <div class="mp-sec mp-query">
       <form class="mp-query-body" @submit.prevent="onSearch">
-        <div class="mp-grid">
+        <div class="mp-grid lg-grid">
           <div class="mp-fld">
             <span class="mp-fld-l">命中状态</span>
             <el-select v-model="hitStatus" placeholder="全部" clearable class="page-filter-input">
@@ -52,18 +52,15 @@
             <el-input v-model="filter.path" placeholder="如 /orders" class="page-filter-input" />
           </div>
         </div>
-        <div class="mp-acts">
-          <el-button type="primary" :loading="loading" @click="onSearch">
-            <el-icon><search /></el-icon><span>查询</span>
-          </el-button>
-          <el-button @click="onReset">
-            <el-icon><refresh-left /></el-icon><span>重置</span>
-          </el-button>
-        </div>
-      </form>
+        <!-- ⚠️ 展开筛选时按钮换到整行右对齐（filterExpanded 控制）。
+             两个原因，都是实测出来的：
+             ① 不换的话主栅格宽 974（右侧被按钮区占走 173），而展开区是整行
+                1163 —— 两行输入框宽差 189px，左右对不齐（用户反馈）；
+                按钮换行后主栅格也吃满 1163，两行自然对齐。
+             ② 展开后人是在下面几行填条件，按钮孤零零留在第一行右侧，要往上看。 -->
       <!-- 展开区：只有展开时才渲染（v-show 会留下空行，这里要的是真的收起来） -->
       <div v-show="filterExpanded" class="lg-filter-more">
-        <div class="mp-grid">
+        <div class="mp-grid lg-grid">
           <div class="mp-fld">
             <span class="mp-fld-l">状态</span>
             <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="page-filter-input" placeholder="如 404" />
@@ -84,6 +81,16 @@
           </div>
         </div>
       </div>
+
+        <div class="mp-acts" :class="{ 'mp-acts--own-row': filterExpanded }">
+          <el-button type="primary" :loading="loading" @click="onSearch">
+            <el-icon><search /></el-icon><span>查询</span>
+          </el-button>
+          <el-button @click="onReset">
+            <el-icon><refresh-left /></el-icon><span>重置</span>
+          </el-button>
+        </div>
+      </form>
     </div>
 
     <!--
