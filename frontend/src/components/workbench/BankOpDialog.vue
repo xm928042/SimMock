@@ -330,6 +330,8 @@
                   @click="activeTab = t.key" @keydown="onTabKeydown($event, t.key)"
                 >
                   {{ t.label }}
+                  <!-- 徽标 = 「会发出去多少条」。0 与 null（解析不出/没有条目）
+                       都不显示，不显示一个错的数。 -->
                   <span v-if="t.count" class="op-tab-n">{{ t.count }}</span>
                   <span v-if="t.key === 'body' && bodyHasBody" class="op-tab-dot" aria-label="已设置正文" />
                 </button>
@@ -824,7 +826,8 @@ import BodyKvRows from './BodyKvRows.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import {
-  applyQueryRows, contentTypeOfFormat, deriveBodyFormat, formatHasBody, mergeQueryRows,
+  applyQueryRows, contentTypeOfFormat, countHeaderKeys, deriveBodyFormat, formatHasBody,
+  mergeQueryRows,
   queryPairsFromUrl, rowToWire, serializeUrlencoded, setContentTypeHeader, splitUrl,
   wireToRow, BODY_FORMATS, RAW_TYPES,
   type BodyFormat, type BodyFormRow, type RawType,
@@ -1068,13 +1071,16 @@ const httpTabs = computed(() => {
   const f = opForm.value
   const rows = bodyFormat.value === 'form_data' ? formDataRows.value : urlencRows.value
   return [
-    { key: 'params' as HttpTabKey, label: 'Params', count: paramRows.value.length },
-    { key: 'headers' as HttpTabKey, label: 'Headers', count: lineCount(f.httpHeadersText) },
-    {
-      key: 'body' as HttpTabKey, label: 'Body',
-      count: bodyFormat.value === 'raw' ? lineCount(f.http_body)
-        : bodyFormat.value === 'none' ? 0 : rows.length,
-    },
+    // 徽标一律是「会发出去多少条」，不是「编辑器里多少行」：
+    //   Params → 启用中的行；Headers → JSON 里的键个数；Body → 表单格式的行数，
+    //   raw 没有条目可数（有没有正文看旁边的蓝点）。
+    { key: 'params' as HttpTabKey, label: 'Params',
+      count: paramRows.value.filter((r) => r.enabled).length },
+    { key: 'headers' as HttpTabKey, label: 'Headers',
+      count: countHeaderKeys(f.httpHeadersText || '') },
+    { key: 'body' as HttpTabKey, label: 'Body',
+      count: bodyFormat.value === 'urlencoded' || bodyFormat.value === 'form_data'
+        ? rows.filter((r) => r.enabled).length : null },
   ]
 })
 
@@ -3277,7 +3283,12 @@ watch(() => opForm.value.op_type, (type, old) => {
 /* ---- 接口请求：URL 单行输入（0047）---- */
 /* 深色与 .op-code-input 同源（#262626/#3e3e3e/8px 圆角/等宽），但**不复用那个全局类**：
    page-style.test.mts 钉死全仓恰有 2 个文件用 class="op-code-input"，多一个使用点就红。 */
+/* URL 输入框要铺满剩余宽度。原生 input 默认按 size 属性撑宽（约 20 字符），
+   **不会**自动撑满容器 —— EP 的 el-input 是靠内部那条 width:100% 做到的，
+   换成原生控件后这条得自己写，否则就是「输入框只占一半、右边空一大块」。
+   select 不铺满（方法/子类型按内容宽即可），所以只给 input。 */
 .op-url-field { position: relative; flex: 1 1 auto; min-width: 140px; }
+.op-url-field > .op-native-input { width: 100%; }
 .op-url-field :deep(.op-url-input .el-input__wrapper) {
   background: #262626; border: 1px solid #3e3e3e; border-radius: 8px;
   box-shadow: none; padding: 1px 66px 1px 10px;

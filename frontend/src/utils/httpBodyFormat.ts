@@ -67,6 +67,29 @@ export function rowToWire(r: BodyFormRow): BodyFormRowWire {
   }
 }
 
+/**
+ * Headers 页签徽标用的**条目数**：解析 JSON 后数键的个数。
+ *
+ * 为什么不能数行数：Headers 是手写 JSON，美化之后**一个**头也占 4 行
+ * （`{` / `"K": "V"` / `}`）。实测徽标显示 3 而用户只配了 1 个头 —— 徽标要么
+ * 让人以为漏配了，要么以为多配了，两种都不如不给。Postman 的 `Headers (8)`
+ * 数的也是条目，不是行。
+ *
+ * 解析不了（半截 JSON、用户正在输入）返回 null：调用方据此**不显示徽标**，
+ * 而不是显示一个错的数。
+ */
+export function countHeaderKeys(headersText: string): number | null {
+  const src = (headersText || '').trim()
+  if (!src) return 0
+  try {
+    const obj = JSON.parse(src)
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null
+    return Object.keys(obj).length
+  } catch {
+    return null
+  }
+}
+
 /** Params 页签的一行（就是没有 type/assetId 的 BodyFormRow）。 */
 export type ParamRow = BodyFormRow
 

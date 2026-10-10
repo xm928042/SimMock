@@ -11,7 +11,7 @@
  * 跑法：cd frontend && node --experimental-strip-types scripts/http-body-format.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（6 组 / 61 条）============================
+ * ============================= 断言清单（6 组 / 68 条）============================
  *   1) splitUrl / queryPairsFromUrl 拆解（12）
  *   2) applyQueryRows 行 → URL（10）
  *   3) mergeQueryRows 双向合并不丢行（12）
@@ -23,7 +23,7 @@
  * ===========================================================================
  */
 import {
-  BODY_FORMATS, CONTENT_TYPE_BY_RAW, applyQueryRows, contentTypeOfFormat,
+  BODY_FORMATS, CONTENT_TYPE_BY_RAW, applyQueryRows, contentTypeOfFormat, countHeaderKeys,
   deriveBodyFormat, formatHasBody, mergeQueryRows, queryPairsFromUrl,
   readContentType, serializeUrlencoded, setContentTypeHeader, splitUrl,
   type BodyFormRow,
@@ -171,6 +171,20 @@ console.log('\n== 6) 存量推导 / 有没有正文（8 条）==')
     { format: 'form_data', rawType: 'text' }, '6.7 已存格式原样返回')
   eq(deriveBodyFormat({ http_body_format: 'binary' }), { format: 'binary', rawType: 'json' },
     '6.8 binary 不带 rawType → json（不影响发送，只影响界面）')
+}
+
+console.log('\n== 附) countHeaderKeys（Headers 页签徽标）（7 条）==')
+{
+  // 徽标必须是条目数，不是行数：美化后的 JSON 里**一个**头也占 4 行。
+  // 实测徽标显示 3 而用户只配了 1 个头，用户原话「这个计数也存在问题」。
+  eq(countHeaderKeys('{\n  "Content-Type": "application/json"\n}'), 1,
+    '附.1 ★美化过的单头 JSON 数是 1，不是 4 行')
+  eq(countHeaderKeys('{"A":"1","B":"2"}'), 2, '附.2 两个头')
+  eq(countHeaderKeys('{}'), 0, '附.3 空对象 → 0（不显示徽标）')
+  eq(countHeaderKeys(''), 0, '附.4 空文本 → 0')
+  eq(countHeaderKeys('   '), 0, '附.5 只有空白 → 0')
+  eq(countHeaderKeys('{"A":"1"'), null, '附.6 ★半截 JSON → null（不显示错的数）')
+  eq(countHeaderKeys('["a"]'), null, '附.7 数组不是头对象 → null')
 }
 
 console.log('\n== 附) formatHasBody（Body 页签的蓝点）（6 条）==')
