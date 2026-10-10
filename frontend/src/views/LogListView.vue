@@ -51,6 +51,10 @@
             <span class="mp-fld-l">路径</span>
             <el-input v-model="filter.path" placeholder="如 /orders" class="page-filter-input" />
           </div>
+          <div class="mp-fld">
+            <span class="mp-fld-l">状态</span>
+            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="page-filter-input" placeholder="如 404" />
+          </div>
         </div>
         <!-- ⚠️ 展开筛选时按钮换到整行右对齐（filterExpanded 控制）。
              两个原因，都是实测出来的：
@@ -61,10 +65,6 @@
       <!-- 展开区：只有展开时才渲染（v-show 会留下空行，这里要的是真的收起来） -->
       <div v-show="filterExpanded" class="lg-filter-more">
         <div class="mp-grid lg-grid">
-          <div class="mp-fld">
-            <span class="mp-fld-l">状态</span>
-            <el-input-number v-model="filter.status" :min="100" :max="599" :controls="false" class="page-filter-input" placeholder="如 404" />
-          </div>
           <div class="mp-fld">
             <span class="mp-fld-l">方法</span>
             <el-select v-model="filter.method" placeholder="全部" clearable class="page-filter-input">

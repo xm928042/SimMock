@@ -23,7 +23,11 @@
       -->
       <div class="mp-sec mp-query">
         <form class="mp-query-body" @submit.prevent="onQuery">
-          <div class="mp-grid">
+          <!-- ⚠️ 固定 4 列（au-grid）：5 个筛选项用 auto-fit 会变成 3+2，
+               第二行两个框被拉宽、和第一行 3 个框对不齐；关键字更会被 1fr
+               拉满整行（用户截图指出的「变形」）。固定列数后每行框宽一致，
+               最后一行不满时空在右侧，不会被拉变形。 -->
+          <div class="mp-grid au-grid">
             <div class="mp-fld">
               <span class="mp-fld-l">项目</span>
               <el-select
@@ -94,7 +98,9 @@
               />
             </div>
           </div>
-          <div class="mp-acts">
+          <!-- ⚠️ 按钮独占一行右对齐：本页 5 个筛选项 + 4 个按钮，混在同一行会全挤在
+               一起（实测第一行 8 个控件）。筛选归筛选、动作归动作，分两行。 -->
+          <div class="mp-acts mp-acts--own-row">
             <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
             <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
             <el-button :loading="exporting" @click="onExport"><el-icon><download /></el-icon><span>导出</span></el-button>

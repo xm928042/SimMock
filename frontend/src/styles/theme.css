@@ -852,16 +852,22 @@ body,
    文件末尾的响应式分档块里也有 `.mp-grid { grid-template-columns: … }`，
    裸 `.lg-grid` 与它同特异度且写在它前面 → 被覆盖（实测 1200px 档两行框宽
    277 vs 204，就是主栅格掉回了 auto-fit）。 */
+.mp-grid.au-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .mp-grid.lg-grid {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 @container mp-page (max-width: 1199px) {
+  .mp-grid.au-grid,
   .mp-grid.lg-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @container mp-page (max-width: 859px) {
+  .mp-grid.au-grid,
   .mp-grid.lg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container mp-page (max-width: 559px) {
+  .mp-grid.au-grid,
   .mp-grid.lg-grid { grid-template-columns: 1fr; }
 }
 
