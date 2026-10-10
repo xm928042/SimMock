@@ -31,7 +31,6 @@
            @keyup.enter，角色/状态下拉里回车不会查）。
       -->
       <div class="mp-sec mp-query">
-        <span class="mp-query-label">查询栏</span>
         <form class="mp-query-body" @submit.prevent="onQuery">
           <div class="mp-grid">
             <div class="mp-fld">

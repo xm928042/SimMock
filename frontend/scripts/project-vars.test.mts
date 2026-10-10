@@ -263,8 +263,12 @@ console.log('\n== 2) 查询栏：变量名 + 查询/重置 ==')
   yes(queryBlock !== '', '（前提）能定位到查询栏 `div.mp-sec.mp-query` 整段')
   yes(/class="mp-sec mp-query"/.test(queryBlock), '★查询栏用统一骨架 .mp-sec.mp-query')
   // 前置「查询栏」label：这是图 3 明确要的（查询栏需要有前置标题）
-  yes(/<span class="mp-query-label">查询栏<\/span>/.test(queryBlock),
-     '★查询栏有前置标题 label（图 3 要求）')
+  // ⚠️ 2026-10-10：前置的「查询栏」label 已移除（用户看原型后决定去掉，
+  //   尽管图 3 当初写的是「查询栏需要有前置标题」）。这条从「必须有」翻成
+  //   「必须没有」—— 否则下一个人照着旧规格又加回来，而没人会注意到。
+  yes(!/mp-query-label/.test(queryBlock), '★查询栏无前置标题 label（已按需求移除）')
+  yes(!/class="mp-query"/.test(queryBlock) || !/查询栏/.test(queryBlock),
+     '（对照）查询栏区块里也不再有「查询栏」这三个字')
   // 按钮组容器
   yes(/class="mp-acts"/.test(queryBlock), '★按钮组在 .mp-acts 里（窄屏可整组换行）')
   // 栅格来自全局 .mp-grid，本页不自定义

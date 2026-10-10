@@ -22,7 +22,6 @@
         ⚠️ 原 .toolbar 的定宽 style 全部去掉，宽度交给 .mp-grid 的 auto-fit 栅格。
       -->
       <div class="mp-sec mp-query">
-        <span class="mp-query-label">查询栏</span>
         <form class="mp-query-body" @submit.prevent="onQuery">
           <div class="mp-grid">
             <div class="mp-fld">

@@ -557,8 +557,8 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   //   的 label 位补位的，没有 label 位就不需要补）。
   const queryTpl = /<div class="mp-sec mp-query">[\s\S]*?<\/form>/.exec(tpl)?.[0] ?? ''
   yes(queryTpl !== '', '（前提）能定位到查询栏 div.mp-sec.mp-query 整段')
-  yes(/<span class="mp-query-label">查询栏<\/span>/.test(queryTpl),
-     '★查询栏有前置标题 label（图 3 要求）')
+  // ⚠️ 2026-10-10：前置的「查询栏」label 已移除（用户看原型后决定去掉）。
+  yes(!/mp-query-label/.test(queryTpl), '★查询栏无前置标题 label（已按需求移除）')
   // ⚡ 补强（对抗审计 G2）：`@submit.prevent` 没有断言。去掉后 162/162 全绿。
   //   渲染成真 <form>：一旦被加上 submit 按钮，Enter 会同时「查」和「提交表单」
   //   → 页面刷新/跳转，用户看到的是「列表被冲掉」。

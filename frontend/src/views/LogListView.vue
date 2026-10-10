@@ -34,7 +34,6 @@
          el-form 的 submit 行为）—— 与其余四页同一种写法。
     -->
     <div class="mp-sec mp-query">
-      <span class="mp-query-label">查询栏</span>
       <form class="mp-query-body" @submit.prevent="onSearch">
         <div class="mp-grid">
           <div class="mp-fld">

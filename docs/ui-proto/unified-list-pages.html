@@ -85,9 +85,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
 .mp-head-r{flex:none;display:flex;align-items:center;gap:8px}
 
 /* -- 查询栏 -- */
-.mp-query{display:flex;align-items:flex-start;gap:12px;padding:13px 20px;background:#fcfdfe}
-.mp-query-label{flex:none;font-size:12px;color:var(--mp-color-text-secondary);font-weight:500;
-  line-height:32px;white-space:nowrap}
+.mp-query{padding:13px 20px;background:#fcfdfe}
 .mp-query-body{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center}
 .mp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));
   column-gap:16px;row-gap:10px;align-items:center;flex:1;min-width:0}
@@ -184,7 +182,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
 @container page (max-width:1199px){
   .btn{height:30px;padding:0 12px;font-size:13px}
   .mp-grid{grid-template-columns:repeat(auto-fit,minmax(min(176px,100%),1fr))}
-  .mp-query-label{line-height:30px}
   .ipt,.sel{height:30px}
   .ell{max-width:200px}
 }
@@ -192,7 +189,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
   .mp-head{flex-direction:column;align-items:flex-start;gap:10px}
   .mp-head-r{width:100%;justify-content:flex-end}
   .mp-query{flex-direction:column;gap:8px}
-  .mp-query-label{line-height:1.4}
   .mp-query-body{flex-direction:column;align-items:stretch}
   .mp-acts{justify-content:flex-start}
   .mp-bar-r{margin-left:0;width:100%;justify-content:flex-end}
@@ -202,7 +198,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
   .btn{height:28px;padding:0 10px;font-size:12.5px}
   .btn svg{width:13px;height:13px}
   .mp-grid{grid-template-columns:1fr;row-gap:8px}
-  .mp-query-label{line-height:1.4}
   .ipt,.sel{height:28px;font-size:12.5px}
   .mp-head,.mp-query,.mp-bar,.mp-pager{padding-left:14px;padding-right:14px}
   .mp-total{display:none}
@@ -274,12 +269,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
       <h4>已定 + 待定（响应式分档：容器查询，量的是页面卡片自身宽度，不是视口）</h4>
       <ol>
         <li><b>已定 · 页面描述</b>：五页全部删除（用户：「没什么用」）。原来资源库/全局变量/审计日志有副标题，现在只有标题。</li>
+        <li><b>已定 · 查询栏前置标题</b>：也删掉了。图 3 当初写的是「查询栏需要有前置标题」，看了原型后决定去掉 —— 五个筛选项各自都带 label，前面再挂一个「查询栏」是重复信息。</li>
         <li><b>已定 · 按钮归位</b>：查询/重置/新建/上传 全在查询栏；列表操作栏只放批量操作与选中计数。用户管理的「新建用户」因此从页头搬到查询栏。</li>
         <li><b>已定 · 改造范围</b>：就这 5 页（资源库/全局变量/调用日志/审计日志/用户管理），不含项目列表/系统设置/项目设置。</li>
         <li><b>已定 · 按钮尺寸</b>：不写死，走容器查询三档 —— L 32px / M 30px / XS 28px。28px 是触摸可点下限，窄屏靠<b>换行</b>而不是继续缩小来腾地方。</li>
         <li><b>为什么用容器查询</b>：左侧栏收起时 232px→64px，内容宽度变了但视口没变。视口断点会判错，容器查询量卡片自己，rail 收不收起都准。</li>
         <li><b>表格不变形的做法</b>：表格外包一层 <span class="mono">overflow-x:auto</span>，列宽保持自然宽度横向滚。现状是 <span class="mono">.app-main{overflow-x:hidden}</span> 直接裁掉——这就是"375px 图标点不到"的成因。</li>
-        <li><b>四档</b>：L ≥1200 原样 ｜ M 860–1199 按钮 30px、actions 可换行 ｜ S 560–859 页头纵排、查询栏 label 独占行 ｜ XS &lt;560 单列、按钮 28px、分页隐藏"共 N 条"。</li>
+        <li><b>四档</b>：L ≥1200 原样 ｜ M 860–1199 按钮 30px、actions 可换行 ｜ S 560–859 页头纵排、按钮组独占一行 ｜ XS &lt;560 单列、按钮 28px、分页隐藏"共 N 条"。</li>
         <li><b>窄屏表格还有一个选择</b>：横向滚（本原型默认）还是换成卡片列表？卡片列表在 375px 体验更好，但五页都要多写一套模板。</li>
         <li><b>批量删除已按需求加上</b>（资源库 / 全局变量，交互照调用日志）：选中计数 + 清空 + 删除选中(N)。结果分三种提示 —— 全成 / 部分成并点名失败 id / 全败；只显示「已删除 N 条」会让人以为选中的都删了。后端<b>刻意不做成整批原子</b>：一个被引用就整批回滚，用户选中 20 条只为一个删不掉而全部失败。</li>
       </ol>
@@ -296,7 +292,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
 
         <div class="mp-sec mp-query mk">
           <div class="pin" style="left:4px;top:-8px" data-t="查询/重置/上传/添加链接 全在查询栏。窄屏时按钮组换行到栅格下方左对齐，不挤压输入框。">2</div>
-          <div class="mp-query-label">查询栏</div>
           <div class="mp-query-body">
             <div class="mp-grid">
               <div class="fld"><span class="fld-l">资源名</span><input class="ipt" placeholder="搜索资源名"></div>
@@ -364,7 +359,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
       <div class="mp-page">
         <div class="mp-sec mp-head"><h1 class="mp-title">全局变量</h1><div class="mp-head-r"></div></div>
         <div class="mp-sec mp-query">
-          <div class="mp-query-label">查询栏</div>
           <div class="mp-query-body">
             <div class="mp-grid">
               <div class="fld"><span class="fld-l">变量名</span><input class="ipt" placeholder="搜索变量名"></div>
@@ -413,7 +407,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
 
         <div class="mp-sec mp-query mk">
           <div class="pin" style="left:4px;top:-8px" data-t="查询/重置/导出 在查询栏；删除选中、清理 在列表操作栏。导出的归属按你的决定归查询栏。">4</div>
-          <div class="mp-query-label">查询栏</div>
           <div class="mp-query-body">
             <div class="mp-grid">
               <div class="fld"><span class="fld-l">命中状态</span><select class="sel"><option>全部</option><option>命中</option><option>未命中</option></select></div>
@@ -492,7 +485,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
           <div class="mp-head-r"><button class="btn ghost"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M6 12h12M10 18h4"/></svg>展开筛选</button></div>
         </div>
         <div class="mp-sec mp-query">
-          <div class="mp-query-label">查询栏</div>
           <div class="mp-query-body">
             <div class="mp-grid">
               <div class="fld"><span class="fld-l">项目</span><select class="sel"><option>全部</option><option>grant-demo</option></select></div>
@@ -542,7 +534,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
         <div class="mp-sec mp-head"><h1 class="mp-title">用户管理</h1><div class="mp-head-r"></div></div>
         <div class="mp-sec mp-query mk">
           <div class="pin" style="left:4px;top:-8px" data-t="「新建用户」从标题右侧挪到查询栏右侧，与其余四页一致。搜索框原来在标题行，现在收进查询栏。">6</div>
-          <div class="mp-query-label">查询栏</div>
           <div class="mp-query-body">
             <div class="mp-grid">
               <div class="fld"><span class="fld-l">用户名</span><input class="ipt" placeholder="用户名 / 姓名"></div>

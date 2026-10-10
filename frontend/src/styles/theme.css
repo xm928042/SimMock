@@ -780,20 +780,13 @@ body,
 }
 
 /* ---------- 查询栏 ---------- */
+/* ⚠️ 2026-10-10：前置的「查询栏」label 已移除（用户看原型后决定去掉，
+   尽管图 3 当初写的是「查询栏需要有前置标题」）。连带删掉 .mp-query-label
+   规则与三档容器查询里对它的 line-height 覆盖 —— 留着就是死类。
+   .mp-query 也不再需要 flex/gap：它现在只有一个子元素 .mp-query-body。 */
 .mp-query {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
   padding: 13px 20px;
   background: #fcfdfe;
-}
-.mp-query-label {
-  flex: none;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--mp-color-text-secondary);
-  line-height: 32px;
-  white-space: nowrap;
 }
 /* body 是 flex 而不是直接放栅格：按钮组要在窄屏时**整组换行**到栅格下方，
    而不是被栅格挤成任意宽度。栅格 flex:1 吃余量，.mp-acts flex:none 保按钮。 */
@@ -897,7 +890,6 @@ body,
   .mp-query .el-button,
   .mp-bar .el-button,
   .mp-head-r .el-button { height: 30px; padding: 0 12px; font-size: 13px; }
-  .mp-query-label { line-height: 30px; }
   .mp-grid { grid-template-columns: repeat(auto-fit, minmax(min(176px, 100%), 1fr)); }
   .mp-query .page-filter-input .el-input__wrapper,
   .mp-query .page-filter-input .el-select__wrapper { min-height: 30px; }
@@ -909,7 +901,6 @@ body,
   .mp-head-r { width: 100%; justify-content: flex-end; }
   /* 查询栏 label 独占一行，按钮组独占一行左对齐 —— 都不和输入框抢宽 */
   .mp-query { flex-direction: column; gap: 8px; }
-  .mp-query-label { line-height: 1.4; }
   .mp-query-body { flex-direction: column; align-items: stretch; }
   .mp-acts { justify-content: flex-start; }
   /* 操作栏左右两组各占一行 */
@@ -920,7 +911,6 @@ body,
   .mp-query .el-button,
   .mp-bar .el-button,
   .mp-head-r .el-button { height: 28px; padding: 0 10px; font-size: 12.5px; }
-  .mp-query-label { line-height: 1.4; }
   .mp-query .page-filter-input .el-input__wrapper,
   .mp-query .page-filter-input .el-select__wrapper { min-height: 28px; }
   .mp-grid { grid-template-columns: 1fr; row-gap: 8px; }

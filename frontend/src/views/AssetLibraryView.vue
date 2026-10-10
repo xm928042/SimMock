@@ -78,7 +78,6 @@
          （L 32 / M 30 / XS 28），不逐页写死。
     -->
     <div class="mp-sec mp-query">
-      <span class="mp-query-label">查询栏</span>
       <form class="mp-query-body" @submit.prevent="applyFilters()">
         <div class="mp-grid">
           <div class="mp-fld">
