@@ -49,7 +49,9 @@ from app.schemas.asset import (
     AssetConvertToUrl, AssetList, AssetListItem, AssetRead, AssetUpdate,
     AssetUrlCreate,
 )
-from app.services.asset_refs import ref_counts, referencing_examples
+from app.services.asset_refs import (
+    ref_counts, referencing_examples, referencing_operations,
+)
 from app.services.asset_response import parse_redirect_body
 from app.services.asset_store import (
     DEFAULT_BATCH_FILES,
@@ -808,6 +810,18 @@ async def convert_asset_to_url(
     # 截断必须发生在入库前：url 列宽 2048、filename 列宽 255，
     # 不截会撞 DataError → 500（MySQL 严格模式）。与 create_url_asset 同理。
     row.filename = url[:255]
+    # 0047：转成外链会清空 content_b64，而接口请求操作的 binary / form-data
+    # 文件字段要的就是这些字节。不拦的后果是那个操作在运行期静默发一个空 body。
+    op_hits = await referencing_operations(session, project.id, asset_id)
+    if op_hits:
+        listed = "、".join(_truncate_label(h["name"]) for h in op_hits[:_NAME_LIMIT])
+        if len(op_hits) > _NAME_LIMIT:
+            listed += f" 等 {len(op_hits)} 处"
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"该资源正被接口请求操作用作请求体：{listed}。"
+            f"转成外部链接后会清空文件内容、请求体跟着变空，请先改掉这些操作。",
+        )
     row.content_b64 = None
     row.size_bytes = 0
     row.width = None
@@ -858,6 +872,23 @@ async def delete_asset(
     开了跨项目存在性探测口。
     """
     row = await _get_or_404(session, project.id, asset_id)
+    # 操作引用判定**排在响应引用之前**，两个理由：
+    # ① 它更便宜（一次按 project_id 的查询 + Python 判嵌套），且不依赖 MySQL 专有的
+    #    json_contains —— sqlite 上 referencing_examples 直接 OperationalError
+    #    （既有 15 个 assets 测试因此整组 skip）。排在前面至少让「被操作引用」这一种
+    #    在两种方言下都能真的被拦下、也被测到。
+    # ② 它的文案更能指路：「去数据银行改这几个操作」比「改响应里的 asset:」具体。
+    # 代价：一个资源同时被两类引用时，用户先看到操作那条，改完才会看到响应那条。
+    op_hits = await referencing_operations(session, project.id, asset_id)
+    if op_hits:
+        listed = "、".join(_truncate_label(h["name"]) for h in op_hits[:_NAME_LIMIT])
+        if len(op_hits) > _NAME_LIMIT:
+            listed += f" 等 {len(op_hits)} 处"
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"该资源正被接口请求操作用作请求体：{listed}。"
+            f"请先到数据银行把这些操作的正文改成别的格式或别的资源，再删本资源。",
+        )
     hits = await referencing_examples(session, project.id, asset_id)
     if hits:
         listed = "、".join(
@@ -918,6 +949,21 @@ async def batch_delete_assets(
             row = await _get_or_404(session, project.id, asset_id)
         except AppError:
             failed.append(BatchDeleteFailure(id=asset_id, reason="资源不存在"))
+            continue
+        # 同单删：操作引用判定在前（便宜、不依赖 json_contains，sqlite 下也真跑）
+        op_hits = await referencing_operations(session, project.id, asset_id)
+        if op_hits:
+            listed = "、".join(
+                _truncate_label(h["name"]) for h in op_hits[:_NAME_LIMIT])
+            if len(op_hits) > _NAME_LIMIT:
+                listed += f" 等 {len(op_hits)} 处"
+            failed.append(
+                BatchDeleteFailure(
+                    id=asset_id,
+                    reason=f"正被接口请求操作用作请求体：{listed}。请先到数据银行"
+                    f"把这些操作的正文改成别的格式或别的资源。",
+                )
+            )
             continue
         hits = await referencing_examples(session, project.id, asset_id)
         if hits:

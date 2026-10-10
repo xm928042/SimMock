@@ -92,6 +92,7 @@ from __future__ import annotations
 
 import json
 import re
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import func, select
@@ -296,6 +297,82 @@ async def referencing_examples(
         {"id": r[0], "name": (r[1] or "默认响应"), "api_path": r[2]}
         for r in rows
     ]
+
+
+async def referencing_operations(
+    session: AsyncSession, project_id: int, asset_id: int
+) -> list[dict]:
+    """哪些**接口请求操作**把这个资源当作请求体（0047）。
+
+    两种用法：``binary`` 的 ``http_body_asset_id``，以及 ``form-data`` 里
+    ``type='file'`` 行的 ``asset_id``。
+
+    ## 为什么在 Python 里逐行扫，而不用 ``JSON_CONTAINS``
+
+    ``referencing_examples`` 打的是 ``api_examples.asset_refs`` 这个**派生小
+    JSON 列**（有 JSON_CONTAINS 可用）。操作表没有这样的派生列，而
+    ``http_form_data`` 是**行内嵌套**（要匹配 ``rows[].asset_id``），
+    ``JSON_CONTAINS`` 只能判「顶层数组里有没有这个值」，判不了嵌套字段。
+
+    更要紧的是：``JSON_CONTAINS`` 是 **MySQL 专有函数**，sqlite 3.45 直接
+    ``no such function``（实测）。默认 ``pytest -q`` 跑的就是 sqlite ——
+    用 SQL 写的守卫在默认测试里要么整组 skip（零覆盖），要么红。所以这里在
+    Python 里扫：一个项目的操作数是几百量级（不是模板表那个量级），代价可忽略，
+    换来的是**两个方言下都真跑**。
+
+    ## 为什么删/转外链必须拦
+
+    ``convert-to-url`` 会清空 ``content_b64``。放行的后果不是「多一个孤儿
+    资源」，而是那个操作在运行期**静默发一个空 body** —— 用户从「转了个外链」
+    到「某个接口的请求体空了」之间没有任何线索。与响应引用同一条理由：
+    宁可多拦一条 400，不可漏报。
+
+    作用域只限 ``project_id``（资源是项目级的），返回的操作名只可能是本项目的。
+
+    排序固定为 ``BankOperation.id``：同一条 400 文案每次刷新都要一样，否则用户
+    截图反馈对不上、也没法写稳定的回归测试（与 ``referencing_examples`` 同理由）。
+    """
+    from app.models.bank_operation import BankOperation
+
+    rows = (
+        await session.execute(
+            select(
+                BankOperation.id, BankOperation.name,
+                BankOperation.http_body_asset_id, BankOperation.http_form_data,
+            ).where(
+                BankOperation.project_id == project_id
+            ).order_by(BankOperation.id)
+        )
+    ).all()
+    wanted = int(asset_id)
+    hits: list[dict] = []
+    for op_id, name, body_asset_id, form_data in rows:
+        # 用 SimpleNamespace 而不是把四个值再传一遍：判定逻辑只关心「这个操作
+        # 有没有用这个资产」，与它是 ORM 行还是替身无关
+        op = SimpleNamespace(
+            http_body_asset_id=body_asset_id, http_form_data=form_data)
+        if _operation_uses_asset(op, wanted):
+            hits.append({"id": op_id, "name": name or f"操作 {op_id}"})
+    return hits
+
+
+def _operation_uses_asset(op: Any, asset_id: int) -> bool:
+    """这个操作有没有把 asset_id 当请求体。
+
+    只认两种写法：``http_body_asset_id``（binary）与 ``http_form_data`` 里
+    ``type='file'`` 行的 ``asset_id``。刻意**不做**模糊匹配 —— 在 JSON 文本里
+    搜 ``"asset_id": 12`` 之类的串会把 ``value`` 里恰好写着这个数字的文本行也算
+    成引用（误拦），而误拦的代价是用户删不掉自己的资源。
+
+    读列用 ``getattr`` 兜底：调用方可能传 op-like 替身（测试替身没有这些属性）。
+    """
+    if getattr(op, "http_body_asset_id", None) == asset_id:
+        return True
+    for row in getattr(op, "http_form_data", None) or []:
+        if isinstance(row, dict) and row.get("type") == "file" \
+                and row.get("asset_id") == asset_id:
+            return True
+    return False
 
 
 async def ref_counts(
