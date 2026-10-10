@@ -162,22 +162,30 @@ console.log('\n== 1) 「MIME」列改名为「文件格式」（需求①） =='
     // ⚠️ 必须先取 min-width：`width="([^"]*)"` 也会在 `min-width="160"` 里命中
     const minWidth = pick('min-width')
     return {
+      type: pick('type'),
       label: pick('label'),
       width: minWidth ? '' : pick('width'),
       minWidth,
       fixed: pick('fixed'),
     }
   })
-  eq(columns.map((c) => c.label),
+  // ⚠️ 2026-10-10 四轮：加了批量删除，表格多出**一列多选**（type="selection"），
+  //    九列变十列。把多选列单列出来断，其余九列的 label / 顺序 / 宽度**逐一不变**
+  //    —— 那九条才是这组原本要守的东西（删「展示」列的成果不能被这波顺手改掉）。
+  const bodyCols = columns.filter((c) => c.type !== 'selection')
+  const selCols = columns.filter((c) => c.type === 'selection')
+  eq(selCols.length, 1, '★恰有一列多选（批量删除用，不能多也不能少）')
+  eq(selCols[0]?.width, '44', '多选列宽 44（勾选框 14 + 单元格内距，再窄就点不准）')
+  eq(bodyCols.map((c) => c.label),
      ['预览', '名称', '资源 ID', '类型', '文件格式', '大小', '尺寸', '引用', '操作'],
-     '★九列的 label 与顺序不变（2026-10-10 删掉了「展示」列，其余一列没动）')
-  eq(columns.map((c) => c.width || (c.minWidth ? `min ${c.minWidth}` : '')),
+     '★其余九列的 label 与顺序不变（2026-10-10 删掉了「展示」列，其余一列没动）')
+  eq(bodyCols.map((c) => c.width || (c.minWidth ? `min ${c.minWidth}` : '')),
      // 「操作」列 130 → 148（2026-10-10 对抗审计 D/E 项）：130 是「.al-ops 没有 gap」
     //   时代的值 —— 编辑/滑块/删除三个控件零间距贴死，在 130px 格里读起来像一坡。
     //   现在 .al-ops 补了 gap:10px，窄度需要 132px 才不挤，故放到 148。
-    ['72', 'min 160', '136', '110', '120', '96', '96', '76', '148'],
-     '★九列的宽度逐一不变（「操作」200 → 148，其余八列一个都没动）')
-  eq(columns.filter((c) => c.fixed === 'right').map((c) => c.label), ['操作'],
+     ['72', 'min 160', '136', '110', '120', '96', '96', '76', '148'],
+     '★其余九列的宽度逐一不变（「操作」200 → 148，那八列一个都没动）')
+  eq(bodyCols.filter((c) => c.fixed === 'right').map((c) => c.label), ['操作'],
      '只有「操作」列是固定右侧（其余八列都没被加上 fixed）')
   // 「名称」必须还是 min-width：它要吃掉改动让出来的余量
   yes(/label="名称"[^>]*min-width="160"/.test(tpl), '「名称」仍是 min-width=160（继续吃余量）')
