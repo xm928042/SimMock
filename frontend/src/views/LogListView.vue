@@ -94,6 +94,9 @@
     -->
     <div class="mp-sec mp-bar">
       <div class="mp-bar-l">
+        <!-- ⚠️ 「共 N 条」必须在最前：其余四页都是这个顺序，调用日志原来把它放在
+             操作栏末尾，五页扫过去起点不齐（用户反馈）。 -->
+        <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
         <span class="mp-sel">已选
           <el-button
             link
@@ -144,7 +147,6 @@
            重复一遍只会挤占按钮行。故分页器 layout 去掉 total。
            ⚠️ 位置与其余四页一致放在 .mp-bar-l 左侧（用 .mp-sel 而不是 .mp-total：
            后者在 XS 档会被 display:none 藏掉，而窄屏才更需要知道总数）。 -->
-      <span class="mp-sel">共 <b>{{ total }}</b> 条</span>
     </div>
 
     <!-- 表格外包 .mp-tbl-scroll：11 列在窄屏下横向滚，不被 .app-main 裁掉 -->

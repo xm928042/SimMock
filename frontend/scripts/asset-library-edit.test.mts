@@ -592,9 +592,32 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
     yes(new RegExp(`<span class="mp-fld-l">${lab}<\/span>`).test(queryTpl),
        `★筛选项「${lab}」带 label（不只是 placeholder）`)
   }
-  // 上传/添加链接两个按钮在查询栏里（不在页头）
-  yes(/<span>上传文件<\/span>/.test(queryTpl) && /<span>添加外部链接<\/span>/.test(queryTpl),
-     '★上传 / 添加外部链接在查询栏里（与查询/重置同组）')
+  // ⚠️ 2026-10-10 起这两个动作合成一枚 el-dropdown 混合按钮「新增」（用户要求：
+  //   顺序 查询→重置→新增，且新增样式与全局变量的「+ 新建变量」一致）。
+  //   所以判据从「两个 <span> 并列」改成「一个下拉里两项」。
+  yes(/<span>新增<\/span>/.test(queryTpl), '★查询栏有「新增」按钮')
+  yes(/@command="onAddCommand"/.test(queryTpl), '★「新增」是 el-dropdown 且绑 onAddCommand')
+  // 两项必须都在下拉菜单里（不是只留了一个）
+  yes(/command="upload"[\s\S]{0,200}上传文件/.test(queryTpl), '★下拉第一项是上传文件')
+  yes(/command="url"[\s\S]{0,200}添加外部链接/.test(queryTpl), '★下拉第二项是添加外部链接')
+  // 顺序：查询 → 重置 → 新增（原来两个新增动作排在查询/重置之前）
+  const at = (t: string) => queryTpl.indexOf(`<span>${t}</span>`)
+  const q = at('查询'), r = at('重置'), a = at('新增')
+  yes(q > -1 && r > q && a > r, '★按钮顺序是 查询 → 重置 → 新增')
+  // 新增必须是 primary plain（浅色底）而不是实心 —— 实心 primary 是「查询」的
+  const addBtn = (() => {
+    const at2 = queryTpl.indexOf('<span>新增</span>')
+    return at2 < 0 ? '' : queryTpl.slice(queryTpl.lastIndexOf('<el-button', at2), at2)
+  })()
+  yes(/type="primary"\s+plain/.test(addBtn), '★「新增」是 primary plain（不与「查询」抢主按钮）')
+  // 上传改成命令式：不能再让 el-upload 包着按钮（按钮被 dropdown 接管）
+  yes(!/<el-upload[^>]*>[\s\S]{0,400}?<el-button/.test(queryTpl),
+     '★el-upload 不再包着按钮（混合按钮的点击被 dropdown 接管，只能命令式 submit）')
+  yes(/ref="uploadRef"/.test(view), '★有隐藏的 el-upload 载体（持住 before-upload/http-request 配置）')
+  yes(/function onAddCommand/.test(code), '★onAddCommand 已实现（不是空壳下拉）')
+  const addFn = fnBody('onAddCommand')
+  yes(/openUrlDialog\(\)/.test(addFn), '★url 分支调 openUrlDialog')
+  yes(/submit/.test(addFn), '★upload 分支走 uploadRef.submit()（命令式打开文件框）')
   // 表格滚动容器：宽表格在容器内横向滚，而不是被 .app-main 裁掉
   yes(/class="mp-sec mp-tbl-scroll"/.test(tpl), '★表格外包 .mp-tbl-scroll（窄屏横向滚，不被裁）')
   // ⚠️ 取「开标签」再判 @change：只断全文没有 `@change` 的话，

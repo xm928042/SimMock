@@ -866,6 +866,23 @@ body,
 }
 .mp-sel { font-size: 12.5px; color: var(--mp-color-text-secondary); }
 .mp-sel b { color: var(--mp-color-primary); font-weight: 600; }
+/* ⚠️ 用 inline-flex + align-items:center 把「共 N 条」和「已选 N 条」拉成同一个行盒：
+   前者里面是 <b>（15px 行盒），后者里面是一枚 link 按钮（16px，EP 的 is-disabled
+   还会再带一点状态盒）—— 两个 block span 各自按内容算高，实测 17px vs 18px，
+   文字基线差 1px，五页扫过去就这一个词歪着（用户反馈「没有和共X条对齐」）。
+   inline-flex 让两者都按「行内 flex 容器」算高并垂直居中，与 <b> 那支同高。
+   计数按钮压到 16px 而不是 17px：EP 的 link 按钮带 1px 边框，height:17px 会被
+   边框顶到 18px（box-sizing:border-box 下仍差 1px，实测），16+1=17 才齐平。 */
+.mp-sel:has(.el-button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.mp-sel .el-button.is-link {
+  height: 16px;
+  line-height: 16px;
+  padding: 0 2px;
+}
 .mp-total { font-size: 12.5px; color: var(--mp-color-text-secondary); }
 
 /* ---------- 表格滚动容器 ---------- */

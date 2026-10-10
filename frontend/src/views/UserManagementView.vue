@@ -93,7 +93,9 @@
               @click="selectedVisible = true"
             >{{ selectedCount }}</el-button>
             个</span>
-          <el-button link type="primary" :disabled="selectedCount === 0" @click="clearSelection">清空</el-button>
+          <el-button link type="primary" :disabled="selectedCount === 0" @click="clearSelection">
+            <el-icon><close /></el-icon><span>清空</span>
+          </el-button>
           <el-button :disabled="selectedCount === 0" @click="openBatchResetDialog">
             <el-icon><key /></el-icon><span>批量重置密码</span>
           </el-button>
@@ -434,7 +436,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Delete, Edit, Key, Lock, Plus, RefreshLeft, Search, Unlock } from '@element-plus/icons-vue'
+import {
+  Close,
+  Delete,
+  Edit,
+  Key,
+  Lock,
+  Plus,
+  RefreshLeft,
+  Search,
+  Unlock,
+} from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import PasswordStrength from '@/components/PasswordStrength.vue'

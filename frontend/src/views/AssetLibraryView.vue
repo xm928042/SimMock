@@ -47,6 +47,23 @@
       </div>
     </div>
 
+    <!-- 命令式上传：上传动作现在由「新增」下拉触发，不能再让 el-upload 包着按钮
+         （那样它自己就是触发区）。这里放一个 ref 载体，onAddCommand 里调
+         $refs.uploadRef.submit() 打开文件选择框。
+         ⚠️ 必须保留 multiple / :before-upload / :http-request="noop" 三件套：
+         noop 是「不要 el-upload 自己发请求」——实际上传走 onPick 里的逻辑。 -->
+    <el-upload
+      v-if="canEdit"
+      ref="uploadRef"
+      multiple
+      :show-file-list="false"
+      :before-upload="onPick"
+      :http-request="noop"
+      class="al-upload-hidden"
+    >
+      <el-button size="small">选择文件</el-button>
+    </el-upload>
+
     <!-- 配额超限告警：只在超限时出现，管理员调小配额后不自动删已有资源，只提示 -->
     <div v-if="overQuota" class="mp-sec al-quota-sec">
       <el-alert
@@ -105,27 +122,35 @@
             />
           </div>
         </div>
+        <!-- ⚠️ 顺序固定为 查询 → 重置 → 新增，与其余四页一致（资源库原来把两个
+             「新增」动作排在查询/重置之前，扫过去按钮顺序不齐）。
+             「新增」是 el-dropdown 混合按钮：上传文件 + 添加外部链接原本是两枚
+             并列按钮，占掉一行里两个位置；合成一枚下拉后与全局变量的「+ 新建变量」
+             等宽同位。样式用 type="primary" plain（浅绿/浅蓝底）而不是实心 ——
+             实心 primary 是「查询」的，两个实心主按钮会抢焦点。 -->
         <div class="mp-acts">
-          <el-upload
-            v-if="canEdit"
-            multiple
-            :show-file-list="false"
-            :before-upload="onPick"
-            :http-request="noop"
-          >
-            <el-button type="primary" :loading="uploading">
-              <el-icon><upload /></el-icon><span>上传文件</span>
-            </el-button>
-          </el-upload>
-          <el-button v-if="canEdit" @click="openUrlDialog">
-            <el-icon><Link /></el-icon><span>添加外部链接</span>
-          </el-button>
           <el-button type="primary" :loading="loading" @click="applyFilters()">
             <el-icon><search /></el-icon><span>查询</span>
           </el-button>
           <el-button @click="onResetFilters">
             <el-icon><refresh-left /></el-icon><span>重置</span>
           </el-button>
+          <el-dropdown v-if="canEdit" trigger="click" @command="onAddCommand">
+            <el-button type="primary" plain>
+              <el-icon><plus /></el-icon><span>新增</span>
+              <el-icon class="mp-act-arrow"><arrow-down /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="upload">
+                  <el-icon><upload /></el-icon>上传文件
+                </el-dropdown-item>
+                <el-dropdown-item command="url">
+                  <el-icon><Link /></el-icon>添加外部链接
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </form>
     </div>
@@ -388,10 +413,19 @@
       <el-table :data="selectedRows" empty-text="暂无已选" max-height="360">
         <el-table-column type="index" label="#" width="72" />
         <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
-        <el-table-column prop="id" label="资源 ID" width="110" />
+        <!-- ⚠️ 资源 ID / 类型两列必须与主表**同一套渲染**：主表用 AssetRefCell
+             渲染成 `asset:14`（可点复制），类型用 el-tag 上色。早前这里写的是
+             裸 `prop="id"`（显示 14）和纯文字标签，用户截图对比出不一致。
+             弹窗里少一层 tag 颜色还能忍，但 ID 的表示法必须一致 —— 同一个东西
+             在同一个页面两种写法会让人以为是两个字段。 -->
+        <el-table-column label="资源 ID" width="136">
+          <template #default="{ row }"><AssetRefCell :id="row.id" /></template>
+        </el-table-column>
         <el-table-column label="类型" width="110">
           <template #default="{ row }">
-            {{ ASSET_KIND_OPTIONS.find((o) => o.value === row.kind)?.label ?? row.kind }}
+            <el-tag :type="row.kind === 'url' ? 'warning' : 'success'" size="small" effect="light">
+              {{ ASSET_KIND_OPTIONS.find((o) => o.value === row.kind)?.label ?? row.kind }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="updated_at" label="更新时间" width="170">
@@ -489,11 +523,13 @@ import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watc
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
+  ArrowDown,
   Close,
   Delete,
   Document,
   InfoFilled,
   Link,
+  Plus,
   RefreshLeft,
   Search,
   Upload,
@@ -597,6 +633,25 @@ function applyFilters() {
  *   `reload()` 读的是 `assetIdFilter` 而不是 `assetIdRaw`，只清输入框的话，
  *   「重置」之后三个框看着都是空的、列表却仍按旧 id 过滤 —— 用户没地方查错。
  */
+/**
+ * 「新增」下拉的命令分发：upload 打开文件选择框，url 打开外链弹窗。
+ *
+ * ⚠️ 上传为什么走 `uploadRef.submit()` 而不是让 el-upload 包着按钮：
+ *    混合按钮（el-dropdown + el-button）的点击被 dropdown 接管，el-upload 的
+ *    触发区套不上去。所以这里用一个**隐藏的 el-upload 载体**持住
+ *    before-upload / http-request 配置，用命令式 submit() 打开文件框 ——
+ *    配置与逻辑都还在原处，只是触发方式换了。
+ */
+async function onAddCommand(command: 'upload' | 'url') {
+  if (command === 'url') {
+    openUrlDialog()
+    return
+  }
+  // EP 的 el-upload 实例方法在模板 ref 上；类型上它是组件实例，这里按需取
+  const inst = uploadRef.value as { submit?: () => void } | null
+  inst?.submit?.()
+}
+
 function onResetFilters() {
   keyword.value = ''
   kindFilter.value = ''
@@ -974,6 +1029,8 @@ async function onDeliveryChange(row: Asset, next: Delivery) {
 }
 
 // ---- 批量删除（2026-10-10 新增，与调用日志/全局变量同一套交互）----
+/** 隐藏的 el-upload 载体（见 onAddCommand） */
+const uploadRef = useTemplateRef<{ submit?: () => void }>('uploadRef')
 const tableRef = useTemplateRef<{
   clearSelection?: () => void
   toggleRowSelection?: (row: unknown, selected?: boolean) => void
@@ -1085,6 +1142,23 @@ watch(projectId, () => {
 </script>
 
 <style scoped>
+/* 命令式上传的载体：不能 display:none（EP 的 submit() 依赖触发区可聚焦），
+   用一个不占布局但仍在渲染树里的方式藏起来。 */
+.al-upload-hidden {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+/* 「新增」混合按钮里下拉箭头与文字的间距（与调用日志的「清理」「导出」一致） */
+.mp-act-arrow {
+  margin-left: 2px;
+  width: 11px;
+  height: 11px;
+}
+
 /*
   页头的三段标题类已抽到 `styles/theme.css`（2026-10-10）—— 本文件原先那份
   `.al-head` / `.al-title-row` / `.al-title` / `.al-hint` 副本**已删**，别再写

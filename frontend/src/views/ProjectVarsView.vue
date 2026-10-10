@@ -243,19 +243,24 @@
          ⚠️ 放在 .mp-page **外面**：.mp-page 有 overflow:hidden，留在里面会被裁。
          ⚠️ 值列显示掩码还是明文，跟主表同一套逻辑（displayValue）—— 弹窗里
             突然露出明文会造成「这里不用权限」的错觉。 -->
-    <el-dialog v-model="selectedVisible" title="已选变量" width="720px">
+    <!-- ⚠️ 列宽合计必须 < 弹窗内容宽（720 - 左右 padding 40 = 680），否则弹窗里
+         出横向滚动条（用户反馈「尽量不要有横向滚动条一屏展示」）。
+         EP 的 min-width 会**叠加单元格 padding**（small 档约 12px×2），所以
+         名义 72+140+180+90+70=552，实际约 552+5×24=672 < 680，刚好放得下。
+         原来写的是 72+150+200+110+80=612 名义，实际 752 > 680 → 必出滚动条。 -->
+    <el-dialog v-model="selectedVisible" title="已选变量" width="820px">
       <el-table :data="selectedRows" empty-text="暂无已选" max-height="360">
-        <el-table-column type="index" label="#" width="72" />
-        <el-table-column prop="name" label="变量名" min-width="150" />
-        <el-table-column label="值" min-width="200" show-overflow-tooltip>
+        <el-table-column type="index" label="#" width="56" />
+        <el-table-column prop="name" label="变量名" min-width="140" show-overflow-tooltip />
+        <el-table-column label="值" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="vars-value">{{ displayValue(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="来源" width="110">
+        <el-table-column label="来源" width="90">
           <template #default="{ row }">{{ row.source || '手动' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="80" align="right">
+        <el-table-column label="操作" width="70" align="right">
           <template #default="{ row }">
             <el-button link type="danger" size="small" @click="unselectVariable(row.id)">移除</el-button>
           </template>
