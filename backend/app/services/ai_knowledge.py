@@ -43,7 +43,7 @@ _BUILTIN_ENTRIES: list[dict] = [
             "- request.method / request.path / request.headers['X-Xxx']（大小写不敏感）\n"
             "- request.query.foo：Query 参数；request.body：原始字符串\n"
             "- request.json：请求体解析为 JSON（解析失败为 null）；request.body_json 是别名\n"
-            "- request.form.foo：表单；path_params.id：路径参数 /orders/{id}；client_ip\n"
+            "- request.form.foo：表单；path_params.id：路径参数 /orders/{id}；request.client_ip：调用方 IP\n"
             "- 字段缺失时返回 Undefined，配 default(request.json.x, 兜底值) 使用"
         ),
     },

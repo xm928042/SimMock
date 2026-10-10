@@ -328,18 +328,52 @@ def test_manual_contains_correct_switch_and_repeat():
 
 
 # ---------------------------------------------------------------------------
-# 3) 上下文变量守卫：手册 §7.2 教的写法必须真的能跑
+# 4) 上下文变量守卫：手册 §7.2 与 AI 知识卡片 7.2 教的写法必须真的能跑
 # ---------------------------------------------------------------------------
+
+# §7.2「上下文变量清单」有两个副本：docs/user-manual.md 的表格，和
+# app/services/ai_knowledge.py 的内置知识卡片（anchor 7.2）。二者任一漂移，
+# 用户照抄都会报「变量未定义」，所以两个来源都要校验。
+#
+# 取值说明：读的是 **内置条目 _BUILTIN_ENTRIES** 的正文，不是写死一份字符串。
+# 因为 ai_knowledge._entries() 在手册文件存在时会用手册原文覆盖内置正文
+# （开发环境恒成立），直接取 _entries() 等于又测了一遍手册、内置那份永远测不到；
+# 而内置那份正是**部署环境没有手册文件时的兜底**，也是唯一会静默漂移的副本。
+_CARD_ANCHOR = "7.2"
+
+# 命名空间限定的表达式：request.x.y / path_params.id / vars.project.x
+_NS_EXPR_RE = re.compile(r"\b(?:request|path_params|vars|path)(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?:\['[^']*'\])?")
+# default(...) 调用：卡片用它演示缺字段兜底，渲染时要整体求值而不是拆内层表达式
+_DEFAULT_CALL_RE = re.compile(r"\bdefault\(([^()]*)\)")
+# 表/卡片里的占位符 → 上下文里真实存在的键。不替换的话测到的是「字段缺失」
+# 而不是「写法对不对」，那种红是噪音，会让人养成绕过测试的习惯。
+_PLACEHOLDER_SUBS = [
+    (re.compile(r"'X-Xxx'"), "'X-Vip'"),  # 头名占位符
+    (re.compile(r"\bquery\.foo\b"), "query.plan"),  # 查询参数占位符 → 上下文里的 plan
+    (re.compile(r"\bform\.foo\b"), "form.foo"),  # 表单占位符（表单上下文里真有 foo 键）
+]
+# 手册 §7.2 必须覆盖的上下文变量（前缀匹配：request.headers 命中 request.headers['X-Vip']）
+_REQUIRED_CONTEXT_VARS = [
+    "request.method",
+    "request.path",
+    "request.headers",
+    "request.query",
+    "request.body",
+    "request.json",
+    "request.body_json",
+    "request.form",
+    "path_params",
+    "request.client_ip",
+]
 
 
 def _probe_contexts() -> list[tuple[str, dict]]:
-    """§7.2 表格里可能出现的两类请求场景，各给一份上下文。
+    """§7.2 可能出现的两类请求场景，各给一份上下文。
 
-    守卫的职责是「手册教的上下文变量写法必须真的能跑」，不是「把表里每一格
-    都当断言」：`request.form.*` 只在表单请求里有值（引擎的 form 是拿
-    parse_qs 解析 body 得到的，JSON body 下必然取不到），这是正常的请求语义、
-    不是手册写错。所以这里给一份 JSON 请求 + 一份表单请求，任一能跑通即算
-    该写法有效；两种都不通，才是真的教错了（比如裸 `client_ip`）。
+    守卫的职责是「教的上下文变量写法必须真的能跑」，不是「把每一格都当断言」：
+    `request.form.*` 只在表单请求里有值（引擎的 form 是拿 parse_qs 解析 body
+    得到的，JSON body 下取不到），这是正常的请求语义、不是文档写错。所以给一份
+    JSON 请求 + 一份表单请求，任一能跑通即算该写法有效；两种都不通才是真的教错了。
     """
     return [
         ("json", _ctx()),
@@ -353,41 +387,117 @@ def _probe_contexts() -> list[tuple[str, dict]]:
     ]
 
 
-# 表里的占位符 → 上下文里真实存在的键。`X-Xxx` 是头名占位符，`foo` 是
-# 「用户自己的字段名」占位符；不替换的话测到的是「字段缺失」而不是「写法对不对」。
-_PLACEHOLDER_SUBS = [
-    (re.compile(r"'X-Xxx'"), "'X-Vip'"),  # headers 头名占位符
-    (re.compile(r"\bquery\.foo\b"), "query.plan"),  # 查询参数占位符 → 上下文里的 plan
-]
-
-
-def test_manual_documented_context_vars_render():
-    """手册 §7.2 表格里出现的每个上下文变量都要能真实渲染。
-
-    2026-10-10 实测事故：手册把调用方 IP 写成裸 `client_ip`，而 `context.py`
-    一直只把它挂在 `request.client_ip` 下面 —— 用户照抄直接报「变量未定义」。
-    这类错误没有任何现有测试能抓到：markdown 里的表格从来没人解析。
-    """
+def _manual_section_7_2() -> str:
+    """手册 §7.2 正文。split 的两个锚点都要先断言存在，否则改名后边界失效会
+    静默吞进后续 6 章，报错完全误导（实测会解析出 438 条「表达式」）。"""
     manual = MANUAL.read_text(encoding="utf-8")
     assert "### 7.2 请求上下文" in manual, "手册缺少 §7.2 请求上下文 章节"
-    # 只取 §7.2 请求上下文那张表的「表达式」列（每行首列反引号里的内容）
-    section = manual.split("### 7.2 请求上下文")[1].split("### 7.3")[0]
-    exprs = re.findall(r"^\| `([^`]+)` \|", section, re.M)
-    assert exprs, "§7.2 的上下文变量表没解析出任何表达式（表格结构变了？）"
+    assert "### 7.3" in manual, "手册缺少 ### 7.3 锚点（§7.2 边界会失效）"
+    return manual.split("### 7.2 请求上下文")[1].split("### 7.3")[0]
 
+
+def _knowledge_card_body() -> str:
+    """ai_knowledge 里 anchor=7.2 的内置知识卡片正文（部署无手册时的兜底文案）。"""
+    from app.services.ai_knowledge import _BUILTIN_ENTRIES
+
+    bodies = [e["body"] for e in _BUILTIN_ENTRIES if e["anchor"] == _CARD_ANCHOR]
+    assert len(bodies) == 1, f"内置知识卡片 anchor={_CARD_ANCHOR} 应恰好 1 条，实得 {len(bodies)}"
+    return bodies[0]
+
+
+def _card_expressions(body: str) -> list[str]:
+    """从知识卡片正文里抽出它教的表达式。
+
+    卡片不是 markdown 表格，是要点式散文（`- request.query.foo：Query 参数`），
+    所以用「命名空间限定」来识别；default(...) 整体取出单独渲染，其内层表达式
+    不再重复抽（`default(request.json.x, 兜底值)` 的 x 本来就不存在，
+    拆开渲染必然假红）。
+    """
+    covered = [m.span() for m in _DEFAULT_CALL_RE.finditer(body)]
+    renderables = []
+    for m in _DEFAULT_CALL_RE.finditer(body):
+        first_arg = m.group(1).split(",")[0].strip()
+        # 兜底值在卡片里是中文说明文字（"兜底值"），渲染时换成合法字面量
+        renderables.append(f"default({first_arg}, '')")
+    for m in _NS_EXPR_RE.finditer(body):
+        if any(start <= m.start() < end for start, end in covered):
+            continue
+        renderables.append(m.group(0))
+    return renderables
+
+
+def _bare_context_var_hits(body: str, leaves: set[str]) -> list[tuple[str, str]]:
+    """找出正文里**裸写**（没挂命名空间）的上下文变量名，返回 (名字, 上下文)。
+
+    这是裸 `client_ip` 那类错的直接探针：靠 needles 只能发现「少写」，
+    发现不了「写了个跑不通的名字」。已排除 `{id}` / 引号 / 括号包裹的用法——
+    `/orders/{id}` 里的 id 是路径模板占位符，不是变量引用。
+    """
+    hits = []
+    for leaf in sorted(leaves):
+        pat = re.compile(r"(?<![\w.\-{(<\"'])" + re.escape(leaf) + r"\b")
+        for m in pat.finditer(body):
+            hits.append((leaf, body[max(0, m.start() - 16) : m.end() + 8]))
+    return hits
+
+
+def _assert_exprs_render(label: str, exprs: list[str]) -> None:
+    """每个表达式都要在至少一份候选上下文里渲染通过。"""
+    assert exprs, f"{label} 没解析出任何表达式（结构变了？）"
+    contexts = _probe_contexts()
     for expr in exprs:
         probe = expr
         for pattern, repl in _PLACEHOLDER_SUBS:
             probe = pattern.sub(repl, probe)
         errors = []
-        for scenario, ctx in _probe_contexts():
+        for scenario, ctx in contexts:
             try:
                 render_text("${" + probe + "}", ctx)
                 break
-            except Exception as e:  # noqa: BLE001 — 任何失败都算该写法不可用
+            except (TemplateRenderError, KeyError, TypeError, AttributeError) as e:
                 errors.append(f"[{scenario}] {type(e).__name__}: {e}")
         else:
             pytest.fail(
-                f"手册 §7.2 教的 `{probe}`（原文 `{expr}`）渲染失败：\n  "
-                + "\n  ".join(errors)
+                f"{label} 教的 `{probe}`（原文 `{expr}`）渲染失败：\n  " + "\n  ".join(errors)
             )
+
+
+def test_manual_documented_context_vars_render():
+    """手册 §7.2 表格 + AI 知识卡片 7.2，两者教的上下文变量都必须能真实渲染。
+
+    2026-10-10 实测事故（两处）：
+    - 手册 §7.2 把调用方 IP 写成裸 `client_ip`，而 context.py 只把它挂在
+      `request.client_ip` 下 —— 用户照抄直接报「变量未定义」；
+    - 同一份清单的第二个副本 ai_knowledge 内置卡片 7.2 犯了同样的错，
+      且它是**部署环境无手册时的兜底文案**，手册改了它不会跟着改。
+
+    这类错误没有任何现有测试能抓到：markdown 里的表格从来没人解析，
+    知识卡片更是只存在于源码字符串里。
+    """
+    manual_exprs = re.findall(r"^\| `([^`]+)` \|", _manual_section_7_2(), re.M)
+    card_body = _knowledge_card_body()
+    _assert_exprs_render("手册 §7.2", manual_exprs)
+    _assert_exprs_render(f"ai_knowledge 知识卡片 {_CARD_ANCHOR}", _card_expressions(card_body))
+
+    # 缺行缺口：只渲染挡不住「整行被删」（守卫不报 = 静默绿），所以钉住必须有的行。
+    # needles 同时覆盖两个来源，否则第二个副本还是会漏。
+    card_exprs = _card_expressions(card_body)
+    for label, exprs in (
+        ("手册 §7.2", manual_exprs),
+        (f"ai_knowledge 知识卡片 {_CARD_ANCHOR}", card_exprs),
+    ):
+        for needle in _REQUIRED_CONTEXT_VARS:
+            assert any(e.startswith(needle) for e in exprs), (
+                f"{label} 缺少必须记录的上下文变量 `{needle}`（现有：{exprs}）"
+            )
+
+    # 裸写探针：needles 只能发现「少写」，发现不了「写了个跑不通的名字」
+    leaves = {
+        e.split(".")[-1]
+        for e in manual_exprs
+        if e.count(".") >= 1
+        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", e.split(".")[-1])
+        and e.split(".")[-1] != "foo"  # foo 是占位符，不是真变量
+    }
+    bare = _bare_context_var_hits(card_body, leaves)
+    assert not bare, "ai_knowledge 知识卡片里出现了裸写的上下文变量（必须挂 request. 命名空间）：" + str(bare)
