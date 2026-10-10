@@ -308,13 +308,6 @@
                     </el-button>
                   </span>
                 </el-tooltip>
-                <el-tooltip :content="aiTip" placement="top">
-                  <span>
-                    <el-button size="small" link class="cc-btn" :disabled="readonly || aiDisabled" @click="openAiSql">
-                      <el-icon><promotion /></el-icon>AI
-                    </el-button>
-                  </span>
-                </el-tooltip>
               </div>
             </template>
 
@@ -417,9 +410,6 @@
                   <body-kv-rows
                     v-model="urlencRows" mode="urlencoded" :project-id="projectId" :readonly="readonly"
                   />
-                  <p class="op-pane-note ok">
-                    将存入 http_body：<code>{{ urlencPreview || '（空）' }}</code>
-                  </p>
                 </template>
                 <template v-else-if="bodyFormat === 'form_data'">
                   <body-kv-rows
@@ -431,10 +421,6 @@
                     文件字段只能选资产库的<b>上传型</b>（URL 型不存字节）。
                   </p>
                 </template>
-
-                <p v-if="isBodylessMethod" class="op-pane-note warn">
-                  {{ opForm.http_method }} 一般不带 Body。页签先保留（随时能加）；执行端对 GET/HEAD 一律不发 body，DELETE 会照发。
-                </p>
               </div>
             </template>
 
@@ -982,14 +968,6 @@ const bodyRawType = ref<RawType>('json')
 /** Content-Type 自动同步是否成功（false = 用户那段 Headers 不是合法 JSON） */
 const ctSynced = ref(true)
 
-/**
- * 「这个方法基本不带 body」的提示口径。**只含 GET/HEAD**：后端 `apply_body_kwargs`
- * 只抑制这两个，DELETE 是照发的（DELETE 带 body 合法，只是罕见）。提示把 DELETE
- * 也算进去会让人以为配了也不发 —— 口径不一致比没有提示更糟。
- */
-const isBodylessMethod = computed(() =>
-  ['GET', 'HEAD'].includes((opForm.value.http_method || '').toUpperCase()))
-
 const rawPlaceholder = computed(() =>
   bodyRawType.value === 'json' ? '{"key": "value"}'
     : bodyRawType.value === 'xml' ? '<root>\n  <item/>\n</root>' : '纯文本 body')
@@ -1077,7 +1055,6 @@ const ctChipText = computed(() => {
   return `Content-Type: ${ct} · 已同步到 Headers`
 })
 
-const urlencPreview = computed(() => serializeUrlencoded(urlencRows.value))
 
 const bodyHasBody = computed(() => formatHasBody(
   bodyFormat.value,
@@ -1146,7 +1123,6 @@ const canExpandTab = computed(() => {
 function currentTabText(): string {
   if (activeTab.value === 'headers') return opForm.value.httpHeadersText || ''
   if (activeTab.value === 'body') {
-    if (bodyFormat.value === 'urlencoded') return urlencPreview.value
     return opForm.value.http_body || ''
   }
   // Params：复制查询串本身

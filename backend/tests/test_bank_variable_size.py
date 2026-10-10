@@ -498,7 +498,7 @@ async def test_writeback_skipped_is_visible_in_call_log(session, monkeypatch):
 
     big = "x" * (VALUE_MAX_BYTES + 1)
 
-    async def _fake_exec(op, ds, binds=None, *, timeout_ms=None):
+    async def _fake_exec(op, ds, binds=None, *, timeout_ms=None, session=None):
         return {"rows": [{"v": big}]}
 
     monkeypatch.setattr(sr, "execute_operation", _fake_exec)
