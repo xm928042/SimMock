@@ -271,12 +271,17 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
     </div>
 
     <div class="legend">
-      <h4>响应式分档规则（容器查询，量的是页面卡片自身宽度，不是视口）</h4>
+      <h4>已定 + 待定（响应式分档：容器查询，量的是页面卡片自身宽度，不是视口）</h4>
       <ol>
+        <li><b>已定 · 页面描述</b>：五页全部删除（用户：「没什么用」）。原来资源库/全局变量/审计日志有副标题，现在只有标题。</li>
+        <li><b>已定 · 按钮归位</b>：查询/重置/新建/上传 全在查询栏；列表操作栏只放批量操作与选中计数。用户管理的「新建用户」因此从页头搬到查询栏。</li>
+        <li><b>已定 · 改造范围</b>：就这 5 页（资源库/全局变量/调用日志/审计日志/用户管理），不含项目列表/系统设置/项目设置。</li>
+        <li><b>已定 · 按钮尺寸</b>：不写死，走容器查询三档 —— L 32px / M 30px / XS 28px。28px 是触摸可点下限，窄屏靠<b>换行</b>而不是继续缩小来腾地方。</li>
         <li><b>为什么用容器查询</b>：左侧栏收起时 232px→64px，内容宽度变了但视口没变。视口断点会判错，容器查询量卡片自己，rail 收不收起都准。</li>
         <li><b>表格不变形的做法</b>：表格外包一层 <span class="mono">overflow-x:auto</span>，列宽保持自然宽度横向滚。现状是 <span class="mono">.app-main{overflow-x:hidden}</span> 直接裁掉——这就是"375px 图标点不到"的成因。</li>
         <li><b>四档</b>：L ≥1200 原样 ｜ M 860–1199 按钮 30px、actions 可换行 ｜ S 560–859 页头纵排、查询栏 label 独占行 ｜ XS &lt;560 单列、按钮 28px、分页隐藏"共 N 条"。</li>
         <li><b>窄屏表格还有一个选择</b>：横向滚（本原型默认）还是换成卡片列表？卡片列表在 375px 体验更好，但五页都要多写一套模板。</li>
+        <li><b>批量删除已按需求加上</b>（资源库 / 全局变量，交互照调用日志）：选中计数 + 清空 + 删除选中(N)。结果分三种提示 —— 全成 / 部分成并点名失败 id / 全败；只显示「已删除 N 条」会让人以为选中的都删了。后端<b>刻意不做成整批原子</b>：一个被引用就整批回滚，用户选中 20 条只为一个删不掉而全部失败。</li>
       </ol>
     </div>
 
@@ -308,7 +313,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
         </div>
 
         <div class="mp-sec mp-bar">
-          <div class="mp-bar-l"><span class="mp-sel">共 <b>6</b> 条</span></div>
+          <div class="mp-bar-l">
+            <span class="mp-sel">共 <b>6</b> 条</span>
+            <span class="mp-sel">已选 <b>0</b> 条</span>
+            <button class="btn ghost" disabled>清空</button>
+            <button class="btn danger" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>删除选中(0)</button>
+          </div>
           <div class="mp-bar-r"><button class="btn ghost">列设置</button><button class="btn ghost">刷新</button></div>
         </div>
 
@@ -368,7 +378,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro SC","Hel
           </div>
         </div>
         <div class="mp-sec mp-bar">
-          <div class="mp-bar-l"><span class="mp-sel">共 <b>4</b> 条</span></div>
+          <div class="mp-bar-l">
+            <span class="mp-sel">共 <b>4</b> 条</span>
+            <span class="mp-sel">已选 <b>0</b> 条</span>
+            <button class="btn ghost" disabled>清空</button>
+            <button class="btn danger" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>删除选中(0)</button>
+          </div>
           <div class="mp-bar-r"><button class="btn ghost">刷新</button></div>
         </div>
         <div class="mp-sec">
