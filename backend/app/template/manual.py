@@ -7,15 +7,16 @@
 2. 想给每个函数附中文描述、示例、所属分类；
 3. 反射会泄露内部参数名（min_value 这种），而对外文档用 min。
 
-**faker 分类例外**：faker 的暴露面是 Faker 全集（290 余个方法），手抄签名
-必然漂移、手抄中文名必然漏，所以它的条目由 `faker_doc.py` 生成 ——
-中文名手写（机器推不出来的那一半），签名与示例从真实 Faker 实例反射
-（不会与实现脱节的那一半）。`test_faker_doc.py` 守着两侧一致。
+**faker 分类例外**：faker 的暴露面是 Faker 上游的全部方法（具体个数见手册
+§8.5 那张脚本生成的「faker 方法全表」，此处不写死字面量），手抄签名必然漂移、
+手抄中文名必然漏，所以它的条目由 `faker_doc.py` 生成 —— 中文名手写（机器推不
+出来的那一半），签名与示例从真实 Faker 实例反射（不会与实现脱节的那一半）。
+`test_faker_doc.py` 守着两侧一致。
 """
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from app.template.faker_doc import faker_locale_entries, faker_method_entries
 
@@ -29,6 +30,32 @@ class FunctionMeta(TypedDict, total=False):
     description: str
     example: str
     returns: str
+    # 条目形态，缺省是 `expr`（合法 `${...}` 表达式），`snippet` 是 JSON 结构片段
+    # （`$if` / `$repeat` 等控制指令）。消费方是前端函数库面板：snippet 类不给
+    # 「试运行」「插入」按钮。为什么、以及为什么判据只能是 `kind === 'snippet'`，
+    # 写在 `frontend/src/components/workbench/FunctionLibrary.vue` 的 `isSnippet`
+    # 注释里，并由 `frontend/scripts/function-library-snippet.test.mts` 守住 ——
+    # 本文件**不复述**那段理由：同一份声明散布在多处正是本文件上一次「改 2 处
+    # 漏第 3 处」返工的成因，且前端那份才是描述真实行为的那份。
+    #
+    # ⚠️ 覆盖范围**只有 context / directive 两个分类**，不是「每个分类都显式写」。
+    # 实测 407 条里只有 22 条带 `kind`；另外 **385 条没有这个键**，分两类来源：
+    #   - 346 条由 `faker_method_entries()`（288）/ `faker_locale_entries()`（58）
+    #     批量生成；
+    #   - 39 条**手写**在本文件里：random 7 / time 6 / encode 11 / http 3 /
+    #     id 4 / utils 8（`_FUNCTIONS` 的开头几段）。
+    # ⚠️ 别把它简化成「只有 faker 分类缺 kind」—— 手写那 39 条同样没有，
+    #    写成那样下一个人会去给 faker 补 key，却漏掉真正需要一起看的两类。
+    # 所以读侧**必须**按缺省（expr）处理，不能假设键一定存在。
+    # context 那 14 条仍逐条显式写 `kind="expr"`（`test_context_entries_are_expr`
+    # 守的就是这个），因为它们是手写的、漏写就会静默变成另一种形态。
+    #
+    # ⚠️ 值域用 `Literal` 而不是 `str`：后端返回的 JSON 不过前端 TS 检查，
+    # 将来打错成 `'snipet'`，前端 `isSnippet` 的 `=== 'snippet'` 判 false →
+    # **静默按 expr 渲染、两个按钮照给**，正是本文件要防的那件事。
+    # `list_functions()` 出口另有一条值域断言兜住运行期（`faker_*_entries()`
+    # 那 346 条来自 faker_doc.py，不经过这里的 Literal）。
+    kind: Literal["expr", "snippet"]
 
 
 # 顺序按"日常使用频度"排，而非字母序。
@@ -66,7 +93,7 @@ _FUNCTIONS: list[FunctionMeta] = [
     {"name": "jwt_encode", "category": "encode", "signature": "jwt_encode(payload, secret, algorithm='HS256')", "description": "生成 JWT。", "example": "${jwt_encode({'sub':1}, 'k')}", "returns": "string"},
     {"name": "jwt_decode", "category": "encode", "signature": "jwt_decode(token, secret, algorithm='HS256')", "description": "解析 JWT，失败抛错。", "example": "${jwt_decode(token, 'k')}", "returns": "dict"},
     # ---------------- faker ----------------
-    # ⚠️ faker 的条目**不在这里手写**：290+ 方法手抄签名必然漂移。
+    # ⚠️ faker 的条目**不在这里手写**：上游全量方法手抄签名必然漂移。
     # 由 faker_fns 反射真实方法集 + faker_doc 的中文说明生成，见下方拼装。
     # ---------------- http ----------------
     {"name": "http_get", "category": "http", "signature": "http_get(url, headers=None, params=None, timeout=3)", "description": "GET 请求，返回 {status, headers, text, json}。SSRF 黑名单已生效，内网回调需系统设置白名单放行。", "example": "${http_get('https://example.com')}", "returns": "dict"},
@@ -84,8 +111,169 @@ _FUNCTIONS: list[FunctionMeta] = [
 ]
 
 
-# 拼装 faker 条目：手写的内置函数在前，faker 的 290+ 方法与方法语言写法在后。
+# ---------------------------------------------------------------------------
+# 上下文变量
+# ---------------------------------------------------------------------------
+#
+# 手册 §7.2 一直在教这些写法，但函数库里原来一条都没有 —— 用户看得见语法，
+# 却得自己手敲。这些**都是 `${...}` 里的合法表达式**（`kind="expr"`），
+# 面板的「试运行」「插入」照常给。
+#
+# **示例统一用 `default()` 兜底「依赖入参请求」的字段**（headers / query /
+# body 解析结果 / path 参数 / vars.*），只有「字段恒存在」的才写裸表达式。
+# 判据不是好不好看，而是**面板「试运行」默认上下文下必须能跑**：
+# 抽屉底部的「模拟请求上下文」默认 `headers:{}, query:{}, path_params:{}, body:''`
+# （`frontend/.../workbench/ExampleEditor.vue:1335-1343`），
+# 而 `/template/try` 的 `_RequestCtx` 连 `vars` 字段都没有。此时裸写
+# `${request.query.plan}` 会报「变量未定义：请确认变量名拼写正确」——
+# **拼写是对的，是上下文没填**，文案主动误导用户。卡片点一下就报错，
+# 正是本条目要消灭的「教了个调不通的写法」。
+#
+# 两条守门（都真跑引擎，不是查表）：
+# - `test_every_context_entry_renders_in_panel_default_context`：面板默认上下文
+#   （与 ExampleEditor 的默认值逐项对齐）下 14 条全部渲染成功；
+# - `test_every_context_entry_renders`：手工填满的上下文下同样全部渲染成功。
+#
+# ⚠️ `default()` 只兜「对象存在、字段缺失」。**命名空间整体不存在时兜不住**
+# （`sandbox.py` 用 StrictUndefined，取属性那一步就抛，default 拿不到值），
+# 所以自定义命名空间那条要先给命名空间本身兜底。
+#
+# 兜底值的类型要与语义对得上：数值字段兜 `0`、字符串字段兜 `'N/A'` 或 `''`。
+
+_CONTEXT_ENTRIES: list[FunctionMeta] = [
+    {"name": "request.method", "category": "context", "kind": "expr", "signature": "request.method", "description": "请求方法（GET / POST / …）。字段恒存在，无需 `default()`。", "example": "${request.method}", "returns": "string"},
+    {"name": "request.path", "category": "context", "kind": "expr", "signature": "request.path", "description": "命中的路径，不含 `/mock/{项目码}` 前缀。字段恒存在，无需 `default()`。", "example": "${request.path}", "returns": "string"},
+    {"name": "request.client_ip", "category": "context", "kind": "expr", "signature": "request.client_ip", "description": "调用方 IP。**必须带 `request.` 前缀**，裸写 `client_ip` 会报「变量未定义」。取不到 IP 时是空串或 `null`（`context.py` 原样保留调用方传入的值，面板默认给空串），不会报错，无需 `default()` 兜底。", "example": "${request.client_ip}", "returns": "string"},
+    {"name": "request.headers", "category": "context", "kind": "expr", "signature": "request.headers['X-Xxx']", "description": "请求头，key 大小写不敏感。key 含 `-`、空格或与 dict 方法同名（`items` / `keys` / `values` / `get`）时必须用下标。请求没带这个头时用 `default()` 兜底（示例已兜）。", "example": "${default(request.headers['X-Vip'], 'N/A')}", "returns": "string"},
+    {"name": "request.query", "category": "context", "kind": "expr", "signature": "request.query.foo", "description": "查询参数 `?foo=1` 里的 `foo`。请求没带该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(request.query.plan, 'N/A')}", "returns": "string"},
+    {"name": "request.body", "category": "context", "kind": "expr", "signature": "request.body", "description": "请求体**原始字符串**。字段恒存在（没有 body 时是空串），无需 `default()`。", "example": "${request.body}", "returns": "string"},
+    {"name": "request.json", "category": "context", "kind": "expr", "signature": "request.json", "description": "请求体解析成的 JSON 对象；解析失败（含 body 为空串）为 `null`。key 与 dict 方法同名时用下标 `request.json['items']`。字段缺失用 `default()` 兜底（示例已兜），数值字段兜 `0`。", "example": "${default(request.json.amount, 0)}", "returns": "any"},
+    {"name": "request.body_json", "category": "context", "kind": "expr", "signature": "request.body_json", "description": "`request.json` 的别名，二者等价。", "example": "${default(request.body_json.amount, 0)}", "returns": "any"},
+    {"name": "request.form", "category": "context", "kind": "expr", "signature": "request.form.foo", "description": "表单字段（`application/x-www-form-urlencoded`）。非表单请求或字段缺失时用 `default()` 兜底（示例已兜）。", "example": "${default(request.form.username, 'N/A')}", "returns": "string"},
+    {"name": "path.x", "category": "context", "kind": "expr", "signature": "path.<name>", "description": "路径参数。接口 path 写成 `/orders/{id}` 时可读 `${path.id}`；没有该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(path.id, '')}", "returns": "string"},
+    {"name": "path_params.x", "category": "context", "kind": "expr", "signature": "path_params.<name>", "description": "`path.<name>` 的别名，两种写法等价。", "example": "${default(path_params.id, '')}", "returns": "string"},
+    {"name": "vars.bank.x", "category": "context", "kind": "expr", "signature": "vars.bank.<name>", "description": "数据银行里捕获的变量。还没捕获到时用 `default()` 兜底（示例已兜）—— 面板「试运行」不执行前置步骤，这里的值永远是兜底值。", "example": "${default(vars.bank.token, 'N/A')}", "returns": "string"},
+    # 示例用 `default()` 兜底而不是裸 `${vars.project.base_url}`：面板「试运行」
+    # 走 `/template/try`，那里的 `_RequestCtx` **没有 vars 字段**，项目变量
+    # 永远是空 dict —— 裸写法点一下就报「变量未定义」，正是本条目要避免的。
+    {"name": "vars.project.x", "category": "context", "kind": "expr", "signature": "vars.project.<name>", "description": "项目设置里手动定义的变量。面板「试运行」不注入项目变量（模拟上下文里没有这一项），所以示例用 `default()` 兜底，真实接口里取值正常。", "example": "${default(vars.project.base_url, 'N/A')}", "returns": "string"},
+    # ⚠️ 引擎只保证 `vars.bank` / `vars.project` 两个命名空间存在（见
+    # `context.build_default_context`），自定义命名空间整个缺失时
+    # `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
+    # 在取属性那一步就抛了，default() 根本拿不到值。必须先给命名空间兜底。
+    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与前两者同级。命名空间本身可能不存在（引擎只保证 `bank` / `project` 存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
+]
+
+
+# ---------------------------------------------------------------------------
+# 控制指令
+# ---------------------------------------------------------------------------
+#
+# 这些**不是函数**，是 JSON 结构级的指令。统一标 `kind="snippet"`。
+#
+# 每条示例都是**可直接粘贴的完整 JSON 片段**，且每条都过了三道守卫：
+# `json.loads` 验语法、`render_json` 验指令名与结构真的对（后者能挡住
+# 「JSON 合法但指令拼错」——光验语法等于没验）、测试文件里的
+# `_DIRECTIVE_EXPECTED` 钉死渲染结果（能挡住「渲染得出东西但语义是错的」）。
+#
+# 面板因此不给这 8 条「试运行」「插入」按钮。为什么、以及那个容易踩的坑
+# （`POST /template/try` 走 `eval_expression` 而非 `render_json`，`{"$if": ...}`
+# 是合法 dict 字面量，**会假成功**并回显 `$then` / `$else` 这种真实渲染里
+# 不存在的键），写在 `frontend/src/components/workbench/FunctionLibrary.vue`
+# 的 `isSnippet` 注释里，由 `frontend/scripts/function-library-snippet.test.mts`
+# 守住 —— 不在这里复述，前端那份才是描述真实行为的那份。
+
+_LOOP_VARS = (
+    "循环体可用变量：`index`（0 起）、`index1`（1 起）、`total`、"
+    "`first`、`last`"
+)
+
+_DIRECTIVE_ENTRIES: list[FunctionMeta] = [
+    {
+        "name": "$set", "category": "directive", "kind": "snippet",
+        "signature": '"$set": {"变量名": "表达式"}',
+        "description": (
+            "声明局部变量，必须是对象的**第一个 key**；后续用 `${变量名}` 引用。"
+        ),
+        "example": '{"$set": {"n": "${random_int(1, 5)}"}, "count": "${n}"}',
+        "returns": "object",
+    },
+    {
+        "name": "$if", "category": "directive", "kind": "snippet",
+        "signature": '"$if": "条件表达式"',
+        "description": (
+            "条件分支，值是**表达式本身**、不要再包 `${...}`。true 走 "
+            "`$then`，false 走 `$else`；两者都没写时整个对象被移除。"
+            "`$then` / `$else` **不能单独使用** —— `{\"$else\": {...}}` "
+            "会被静默丢成 `{}`，不报错。"
+        ),
+        "example": '{"$if": "request.headers[\'X-Vip\'] == \'true\'", "$then": {"tier": "vip"}, "$else": {"tier": "normal"}}',
+        "returns": "object",
+    },
+    {
+        "name": "$switch", "category": "directive", "kind": "snippet",
+        "signature": '"$switch": [{"$if": ..., "$then": ...}, ..., {"$else": ...}]',
+        "description": (
+            "多分支，从上到下取第一个命中的。值**必须是数组**；对象写法会被"
+            "校验器拒（`switch_must_be_list`）。全不命中且无 `$else` 时整个"
+            "对象被移除。"
+        ),
+        "example": '{"$switch": [{"$if": "default(request.query.plan, \'\') == \'pro\'", "$then": {"limit": 100}}, {"$else": {"limit": 0}}]}',
+        "returns": "object",
+    },
+    {
+        "name": "$raw", "category": "directive", "kind": "snippet",
+        "signature": '"$raw": <任意 JSON>',
+        "description": "原样输出、绕过模板渲染。优先级最高，写在对象任意位置都生效。",
+        "example": '{"literal": {"$raw": "${not_rendered}"}}',
+        "returns": "any",
+    },
+    {
+        "name": "${repeat(n)}", "category": "directive", "kind": "snippet",
+        "signature": '"${repeat(次数表达式)}"',
+        "description": (
+            "数组首元素是字符串 `\"${repeat(n)}\"` 标记，后面的元素是循环体"
+            f"模板，按次数展开。上限 10000。{_LOOP_VARS}。"
+        ),
+        "example": '{"items": ["${repeat(3)}", {"i": "${index}"}]}',
+        "returns": "list",
+    },
+    {
+        "name": "${repeat(arr, as='x')}", "category": "directive", "kind": "snippet",
+        "signature": "\"${repeat(数组表达式, as='变量名')}\"",
+        "description": (
+            f"遍历数组展开循环体，`as` 指定当前元素的变量名。{_LOOP_VARS}。"
+            "数组字段名与 dict 方法同名（`items` / `keys` / `values` / "
+            "`get`）时**必须用下标** `request.json['rows']` —— 点号写法取到的"
+            "是绑定方法不是值，会报「repeat 参数必须是整数或数组」。"
+        ),
+        "example": '{"rows": ["${repeat(request.json[\'rows\'], as=\'it\')}", "${it.name}"]}',
+        "returns": "list",
+    },
+    {
+        "name": "${repeat(arr)}", "category": "directive", "kind": "snippet",
+        "signature": '"${repeat(数组表达式)}"',
+        "description": (
+            f"遍历数组展开，但不给当前元素起名字，循环体里只能用 index "
+            f"系列变量。需要元素本身请用 `as='x'`。{_LOOP_VARS}。"
+        ),
+        "example": '{"rows": ["${repeat(request.json.rows)}", "${index1}"]}',
+        "returns": "list",
+    },
+    {
+        "name": "$${ 转义", "category": "directive", "kind": "snippet",
+        "signature": '"$${原样文字}"',
+        "description": "输出字面量 `${`，不触发渲染。",
+        "example": '{"literal": "$${not_a_placeholder}"}',
+        "returns": "string",
+    },
+]
+
+
+# 拼装 faker 条目：手写的内置函数在前，faker 的上游全量方法与方法语言写法在后。
 # 生成放在模块加载时做一次（纯内存、无 IO），`list_functions` 每次调用只做浅拷贝。
+_FUNCTIONS.extend(_CONTEXT_ENTRIES)
+_FUNCTIONS.extend(_DIRECTIVE_ENTRIES)
 _FUNCTIONS.extend(faker_method_entries())
 _FUNCTIONS.extend(faker_locale_entries())
 
@@ -98,16 +286,35 @@ _CATEGORY_LABELS: dict[str, str] = {
     "encode": "编解码",
     "faker": "Faker 假数据",
     "faker_lang": "假数据语言",
+    "context": "上下文变量",
+    "directive": "控制指令",
     "http": "HTTP 回调",
     "utils": "工具",
 }
 
 
+_KIND_VALUES = ("expr", "snippet")
+
+
 def list_functions(category: str | None = None) -> list[FunctionMeta]:
-    """返回函数元数据列表。category 不为 None 时只返回该分类。"""
-    if category is None:
-        return list(_FUNCTIONS)
-    return [f for f in _FUNCTIONS if f.get("category") == category]
+    """返回函数元数据列表。category 不为 None 时只返回该分类。
+
+    出口断言 `kind` 值域：这是**唯一**能盖住 faker_doc 那 346 条的检查点
+    （它们不走 `FunctionMeta` 的 Literal）。打错成 'snipet' 之类时，
+    前端会静默按 expr 渲染并照给两个按钮 —— 宁可在后端这里炸。
+
+    ⚠️ 只有**键存在时**才校验：385 条存量条目根本没有 `kind` 这个键，
+    缺省按 expr 处理正是既定语义（385 条一视同仁地断言会当场炸掉）。
+    """
+    out = list(_FUNCTIONS) if category is None else [
+        f for f in _FUNCTIONS if f.get("category") == category
+    ]
+    for f in out:
+        if "kind" not in f:
+            continue
+        kind = f["kind"]
+        assert kind in _KIND_VALUES, f"{f['name']} 的 kind={kind!r} 不在 {_KIND_VALUES} 内"
+    return out
 
 
 def list_categories() -> list[dict[str, str]]:

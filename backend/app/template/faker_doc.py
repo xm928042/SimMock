@@ -634,10 +634,7 @@ def faker_method_entries() -> list[dict[str, str]]:
     排序：自研中文方法在前（模板里最常用），其余按方法名字母序。
     """
     methods = _public_methods()
-    own = {
-        name for name, member in vars(type(faker_fns.faker_namespace())).items()
-        if not name.startswith("_") and callable(member) or name == "locale"
-    }
+    own = _own_method_names()
     entries: list[dict[str, str]] = []
     for name in sorted(methods):
         if name in _HIDDEN:
@@ -747,41 +744,84 @@ def locale_markdown_table() -> str:
     """「可用假数据语言」全表，供 `docs/user-manual.md` 内联。
 
     由 `ALL_LOCALES` 生成，与函数库面板、下拉框同源 —— 改一处三处同步。
+
+    ## ★ 列
+
+    93 个 locale 只有 56 个唯一语言标记，同一标记下常有多个 locale
+    （`en` 下面挂着 13 个）。`${faker_xx}` 只能解析到**其中一个**，就是
+    `by_short()` 判定的那一个。表格每行都写「模板写法」（同一标记的 13 行
+    写的是同一个写法，方便复制），★ 额外标出**哪个 locale 才是真的**。
+
+    没有 ★ 的话，`en_US` 那行写着 `${faker_en.name()}` 会让用户以为
+    `${faker_en}` 就是美国英语 —— 它其实是中性英语 `en`。
     """
     lines = [
-        "| 代码 | 中文名 | 自称 | 语言标记 | 模板写法 | 备注 |",
-        "|------|--------|------|----------|----------|------|",
+        "| 代码 | 中文名 | 自称 | 语言标记 | 模板写法 | ★ 默认 | 备注 |",
+        "|------|--------|------|----------|----------|--------|------|",
     ]
     for loc in faker_locales.ALL_LOCALES:
         note = loc.deprecated or ""
+        picked = faker_locales.by_short(loc.short)
+        star = "★" if picked.code == loc.code else ""
         lines.append(
             f"| `{loc.code}` | {loc.label} | {loc.native} | `{loc.short}` | "
-            f"`${{faker_{loc.short}.name()}}` | {note} |"
+            f"`${{faker_{loc.short}.name()}}` | {star} | {note} |"
         )
     return "\n".join(lines)
 
 
-def marked_writing_markdown_table() -> list[str]:
-    """每个 `${faker_xx}` 标记的说明表（按标记聚合，不按 locale 展开 93 行）。
+def _own_method_names() -> set[str]:
+    """自研方法名集合（`faker_namespace` 上定义的，不来自 Faker 上游）。
 
-    同一标记可能有多个 locale（如 `en` / `en_US` / `en_GB`），此时要写清
-    「实际取哪一个」——这是 `${faker_en}` 最容易误解的地方。
+    `faker_method_entries()` 的排序也用它，两处必须同一份 —— 否则手册里
+    「常用」那一段和函数库面板置顶的那一批会对不上。
     """
-    by_short: dict[str, list[faker_locales.FakerLocale]] = {}
-    for loc in faker_locales.ALL_LOCALES:
-        by_short.setdefault(loc.short, []).append(loc)
+    ns_cls = type(faker_fns.faker_namespace())
+    return {
+        name for name, member in vars(ns_cls).items()
+        if not name.startswith("_") and (callable(member) or name == "locale")
+    }
 
-    lines = [
-        "| 模板写法 | 实际语言 | 中文名 | 同标记下的其他 locale |",
-        "|----------|----------|--------|----------------------|",
-    ]
-    for short in sorted(by_short):
-        group = by_short[short]
-        picked = faker_locales.by_short(short)
-        others = "、".join(
-            f"`{g.code}`" for g in group if g.code != picked.code
-        ) or "—"
+
+def _method_markdown_table(entries: list[dict[str, str]]) -> list[str]:
+    """把函数条目渲染成 markdown 表格行（不含表头）。
+
+    三列：函数（带真实签名）/ 说明 / 示例调用。
+
+    **没有「输出示例」列**：这些方法的输出是随机值，288 条手写必然与实现
+    漂移 —— 这正是 `gen_manual_locales.py` 存在的理由，不能在注入区块里
+    偷偷手抄。
+    """
+    lines = []
+    for e in entries:
         lines.append(
-            f"| `${{faker_{short}}}` | `{picked.code}` | {picked.label} | {others} |"
+            f"| `{e['signature']}` | {e['description']} | `{e['example']}` |"
         )
     return lines
+
+
+def faker_method_markdown_tables() -> tuple[list[str], list[str]]:
+    """faker 方法全表，供手册 §8.5 内联。返回 `(常用段, 折叠段)`。
+
+    两段都是完整的 markdown 表格（含各自的表头与分隔线），调用方负责
+    把折叠段包进 `<details>`。
+
+    分段依据是 `_own_method_names()` —— 自研中文方法（身份证、手机号、
+    统一社会信用代码这些模板里最常用的）在前，其余 254 条 Faker 官方方法
+    按字母序折在 `<details>` 里。不这么排的话手册会多出 250 多行首屏看不到
+    的东西，把「常用方法」这一节的存在意义全毁了。
+
+    数据源复用 `faker_method_entries()`，不重复反射。
+    """
+    entries = faker_method_entries()
+    own = _own_method_names()
+    common = [e for e in entries if e["name"][len("faker."):] in own]
+    rest = [e for e in entries if e["name"][len("faker."):] not in own]
+    header = [
+        "| 函数 | 说明 | 示例调用 |",
+        "|------|------|---------|",
+    ]
+    return (
+        header + _method_markdown_table(common),
+        header + _method_markdown_table(rest),
+    )

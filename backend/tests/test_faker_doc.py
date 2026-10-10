@@ -17,7 +17,7 @@
 - `test_no_label_is_missing`：没有「暂缺中文说明」的降级文案残留。
 - `test_locale_entries_unique_per_mark`：语言条目按标记而非 locale 展开，
   不产出同名条目（否则前端 `v-for :key` 撞键）。
-- `test_locale_tables_match_source`：手册两张表与 `ALL_LOCALES` 同源。
+- `test_locale_tables_match_source`：手册语言表与 `ALL_LOCALES` 同源。
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ from app.template.faker_doc import (
     _public_methods,
     faker_locale_entries,
     faker_method_entries,
+    faker_method_markdown_tables,
     locale_markdown_table,
-    marked_writing_markdown_table,
 )
 from app.template.manual import list_categories, list_functions
 from app.template.functions import faker_fns
@@ -246,9 +246,17 @@ def test_signature_does_not_leak_internals():
 def test_method_entries_are_sorted_own_first():
     """排序：自研中文方法在前，其余按名字 —— 面板首屏是用户最常用的。"""
     entries = faker_method_entries()
-    own = {n for n in vars(type(faker_fns.faker_namespace()))
-           if not n.startswith("_") and callable(n)}
+    # 必须按 `.items()` 拿 (name, member)：写成 `for n in vars(...)` 时 n 是
+    # 字符串键，`callable(n)` 恒 False → own 恒空集 → flags 全 1 → 断言恒真，
+    # 这个守卫曾经零有效覆盖（把生产侧排序的 0/1 对调也不会红）。
+    # 口径与生产侧 `faker_doc._own_method_names()` 对齐（那里多算一个 `locale`，
+    # 但 locale 走 faker_locale_entries()，不进本表，故此处不算）。
+    own = {
+        name for name, member in vars(type(faker_fns.faker_namespace())).items()
+        if not name.startswith("_") and callable(member)
+    }
     flags = [0 if e["name"][len("faker."):] in own else 1 for e in entries]
+    assert own, "自研方法集合推导为空，守卫会空转（own 推导写错了？）"
     assert flags == sorted(flags), "自研方法没有排在前面"
 
 
@@ -311,7 +319,7 @@ def test_list_functions_by_category_filters():
 
 
 def test_locale_tables_match_source():
-    """手册两张表由 `ALL_LOCALES` 生成，必须每个 locale 都出现且不多不少。"""
+    """手册语言表由 `ALL_LOCALES` 生成，必须每个 locale 都出现且不多不少。"""
     table = locale_markdown_table()
     for loc in faker_locales.ALL_LOCALES:
         assert f"`{loc.code}`" in table, f"语言全表缺 {loc.code}"
@@ -320,18 +328,63 @@ def test_locale_tables_match_source():
     assert len(body) == len(faker_locales.ALL_LOCALES)
 
 
-def test_marked_writing_table_returns_list():
-    """`marked_writing_markdown_table()` 必须返回 **list**，不是 str。
+def test_locale_table_stars_match_by_short():
+    """★ 必须且只能打在 `by_short()` 判定的那一行。
 
-    这条是被真实事故逼出来的：`gen_manual_locales.py` 里两个生成函数的返回
-    类型不一样（这个返回 list、locale 表返回已 join 好的 str），脚本对两个都
-    调了 `"\n".join(...)` —— 对 str 再 join 等于**每个字符拆一行**，手册从
-    2100 行变成 8397 行、6 万字被逐字符打散。
-    守卫钉住返回类型，下次再写错 join 会在 CI 里立刻红，而不是等手册被毁。
+    这是合并两张表后唯一的新语义：93 行里每行都写 `${faker_en.name()}`，
+    只有带 ★ 的那一行才是「`${faker_en}` 真的解析到这儿」。少打会让用户
+    找不到默认 locale，多打会让规则失效。
     """
-    lines = marked_writing_markdown_table()
-    assert isinstance(lines, list), type(lines)
-    assert all(isinstance(x, str) for x in lines)
+    lines = locale_markdown_table().splitlines()
+    body = [ln for ln in lines if ln.startswith("| `")]
+
+    def code_of(line: str) -> str:
+        return line.split("`")[1]
+
+    # ★ 必须落在**自己那一列**。扫整行 `"★" in line` 有洞：把 ★ 从「★ 默认」
+    # 挪进「备注」，星数与每行的有/无星判定全都一样，测试照样绿 —— 而生成的
+    # 手册会整列错位。所以按列取值，且列号从表头推导，不写死。
+    #
+    # `"| a | b |".split("|")` → `["", " a ", " b ", ""]`，首尾是行首/行尾的
+    # `|` 留下的空串，所以第 N 列对应下标 N+1。
+    header = next(ln for ln in lines if ln.startswith("| 代码"))
+    assert "| ★ 默认 |" in header, f"表头缺「★ 默认」列: {header}"
+    star_col = next(
+        i for i, cell in enumerate(header.split("|")) if cell.strip() == "★ 默认"
+    )
+
+    # 7 列这件事不能裸奔：所有正文行列数必须与表头一致，少列/多列都要红。
+    # 分隔行也纳入比较 —— 它同样决定渲染出的表格宽度，只查正文会漏掉
+    # 「表头 7 列、分隔线 6 列」这种 markdown 静默渲染歪的情况。
+    assert len(lines[1].split("|")) == len(header.split("|")), (
+        f"分隔行列数与表头不一致: {lines[1]!r}"
+    )
+    assert all(len(ln.split("|")) == len(header.split("|")) for ln in body), (
+        f"正文行列数与表头不一致: 表头 {len(header.split('|'))} 列"
+    )
+
+    def starred(line: str) -> bool:
+        return line.split("|")[star_col].strip() == "★"
+
+    marks = {loc.short for loc in faker_locales.ALL_LOCALES}
+    assert len(body) == len(faker_locales.ALL_LOCALES)
+    assert sum(1 for ln in body if starred(ln)) == len(marks), (
+        f"★ 数量 {sum(1 for ln in body if starred(ln))} != 唯一标记数 {len(marks)}"
+    )
+
+    # ★ 只能出现在「★ 默认」这一列，别处出现同样算错位。
+    for ln in body:
+        stray = [
+            i for i, cell in enumerate(ln.split("|"))
+            if i != star_col and "★" in cell
+        ]
+        assert not stray, f"★ 出现在非「★ 默认」列 {stray}: {ln}"
+
+    for ln in body:
+        code = code_of(ln)
+        loc = next(l for l in faker_locales.ALL_LOCALES if l.code == code)
+        should = faker_locales.by_short(loc.short).code == code
+        assert starred(ln) is should, f"{code} 的 ★ 应为 {should}: {ln}"
 
 
 def test_generated_tables_have_no_character_split_lines():
@@ -341,9 +394,10 @@ def test_generated_tables_have_no_character_split_lines():
     正文行，出现就是被 join 坏了。
     """
     allowed = {"", "|", "-", "#", ">", "*", ":", "："}
+    common, rest = faker_method_markdown_tables()
     for name, table in (
         ("locale_markdown_table", locale_markdown_table().splitlines()),
-        ("marked_writing_markdown_table", marked_writing_markdown_table()),
+        ("faker_method_markdown_tables", common + rest),
     ):
         bad = [
             ln for ln in table
@@ -352,20 +406,80 @@ def test_generated_tables_have_no_character_split_lines():
         assert not bad, f"{name} 出现逐字符拆行: {bad[:5]}"
 
 
-def test_marked_writing_table_matches_by_short():
-    """标记表每行都指向 `by_short` 真正解析到的 locale。"""
-    lines = marked_writing_markdown_table()
-    # 过滤要按**渲染后**的行首匹配：`marked_writing_markdown_table` 返回的
-    # 已经是插好值的字符串（`| `${faker_ar}` | ...`），不是 f-string 模板。
-    body = [ln for ln in lines if ln.startswith("| `${faker_")]
-    marks = {loc.short for loc in faker_locales.ALL_LOCALES}
-    assert len(body) == len(marks), (
-        f"标记表 {len(body)} 行，唯一标记 {len(marks)} 个"
+def test_faker_method_markdown_tables_cover_every_entry():
+    """方法全表必须一条不漏地覆盖函数库面板的 faker 分类。"""
+    common, rest = faker_method_markdown_tables()
+    headers = 2  # 每段各一行表头 + 一行分隔线
+    body = common[headers:] + rest[headers:]
+    names = {ln.split("`")[1] for ln in body}
+    expected = {e["signature"] for e in faker_method_entries()}
+    assert names == expected, (
+        f"缺: {sorted(expected - names)[:5]} 多: {sorted(names - expected)[:5]}"
     )
-    for line in body:
-        short = line.split("`${faker_")[1].split("}`")[0]
-        picked = faker_locales.by_short(short)
-        assert f"`{picked.code}`" in line, line
+
+
+def test_faker_method_markdown_tables_split_own_first():
+    """自研方法必须在常用段，其余在折叠段。"""
+    common, rest = faker_method_markdown_tables()
+    # 表格里写的是**真实签名**（`faker.bank_card_cn(length=None)`），自研集合是
+    # 裸方法名（`bank_card_cn`），两边都要归一到 `faker.<方法名>` 再比。
+    common_names = {
+        ln.split("`")[1].split("(")[0] for ln in common[2:]
+    }
+    # `locale` 是「当前语言」属性，由 faker_locale_entries() 单独出条目（避免
+    # 两处同名撞 Vue 的 :key），因此**不在**方法全表里，比较时要排除。
+    own = {
+        f"faker.{name}"
+        for name, member in vars(type(faker_fns.faker_namespace())).items()
+        if not name.startswith("_") and (callable(member) or name == "locale")
+    } - {f"faker.{n}" for n in _HIDDEN}
+    assert common_names == own, (
+        f"常用段与自研方法不符，多: {sorted(common_names - own)[:5]} "
+        f"缺: {sorted(own - common_names)[:5]}"
+    )
+    assert not any(
+        ln.split("`")[1].split("(")[0] in common_names for ln in rest[2:]
+    ), "折叠段重复包含了常用段的方法"
+
+
+def test_generated_table_functions_return_expected_types():
+    """生成函数的返回类型必须是调用方假定的那个。
+
+    真实事故：`gen_manual_locales.py` 对两个生成函数都 `"\n".join(...)`，但
+    `locale_markdown_table()` 返回的是**已 join 好的 str**，再 join 等于每个
+    字符拆一行，手册从 2100 行变成 8397 行。所以这里把返回类型钉死。
+    """
+    assert isinstance(locale_markdown_table(), str), (
+        "locale_markdown_table 必须返回 str（内部已 join），"
+        "返回 list 会让调用方二次 join 导致逐字符拆行"
+    )
+    common, rest = faker_method_markdown_tables()
+    assert isinstance(common, list) and isinstance(rest, list), (
+        "faker_method_markdown_tables 必须返回 (list[str], list[str])，"
+        "两段都是待 join 的行"
+    )
+    assert all(isinstance(ln, str) for ln in common + rest), (
+        "方法全表的每一行都必须是 str"
+    )
+
+
+def test_faker_method_tables_header_and_separator_columns_match():
+    """两段表的所有行，列数必须与表头一致。
+
+    markdown 表格少一列/多一列不会报错，只会静默渲染歪，所以列数要逐行钉死。
+    说明列里出现一个裸 `|`（比如往 `_NOTES` 写「A|B」这种文案）就会多出一列，
+    而这种行可能出现在任何位置 —— 只抽查首尾会漏掉。
+    """
+    common, rest = faker_method_markdown_tables()
+    for name, table in (("常用段", common), ("折叠段", rest)):
+        assert len(table) > 2, f"{name} 只有表头没有正文"
+        want = len(table[0].split("|"))
+        wrong = [
+            (i, ln) for i, ln in enumerate(table) if len(ln.split("|")) != want
+        ]
+        assert not wrong, (
+            f"{name} 有 {len(wrong)} 行列数与表头({want} 列)不一致: {wrong[:3]}"
+        )
 
 
 def test_labels_table_has_no_stale_entries():

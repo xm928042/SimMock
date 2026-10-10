@@ -338,6 +338,53 @@ async def test_functions_list(session):
 
 
 @pytest.mark.asyncio
+async def test_functions_passes_kind_through_to_the_wire(session):
+    """`kind` 必须真的出现在 HTTP 响应体里 —— 这是本契约唯一没人守的一环。
+
+    ⚠️ 为什么要这条：这条契约是跨三层的，前两层的测试都碰不到中间那层。
+
+      - `test_template_library.py` 断的是 `list_functions()`（Python 函数返回）；
+      - `frontend/scripts/function-library-snippet.test.mts` 断的是**手写语料**，
+        不经过 HTTP；
+      - 中间「序列化后 `kind` 还在不在」两边都够不着。
+
+    今天成立是因为 `routers/template_tools.py` 的 `/functions` 返回
+    `dict[str, Any]`、**没有** `response_model`。一旦有人给它补上一个 Pydantic
+    `FunctionsResp`，而那个模型漏了 `kind` 字段，FastAPI 会**静默丢掉**它：
+    控制指令立刻恢复两个按钮 + 假成功试运行，而**两侧守卫全绿** ——
+    前端那份用的是自己的语料，跑不到真接口；后端那份看的是函数返回的 dict，
+    不是响应体。这条断言就是给那个静默退化准备的。
+
+    两条都要断，且第二条必须断**键不存在**而不是「值等于 expr」：
+    385 条存量条目（346 条由 `faker_doc.py` 批量生成 + 39 条手写）**确实没有**
+    这个键，前端读侧正是靠「缺省当 expr」兜住它们。写成 `kind == "expr"`
+    反而会把「顺手给所有条目补上 kind」这种行为判成错。
+    """
+    headers = await _auth_headers(session)
+    async with await _client() as c:
+        r = await c.get("/api/v1/template/functions", headers=headers)
+    assert r.status_code == 200
+    by_name = {f["name"]: f for f in r.json()["functions"]}
+
+    # 防静默空转：响应体非空、directive 分类确实在
+    assert by_name, "响应体里一条函数都没有，用例正在空转"
+    directives = [f for f in by_name.values() if f.get("category") == "directive"]
+    assert directives, "directive 分类没出现在响应里，用例正在空转"
+    # ★ 正面：snippet 的 kind 必须原样透传到线上
+    # ⚠️ 失败消息必须自己带上「哪几条丢了」：直接写 `f["kind"]` 在键被丢掉时抛的是
+    #   KeyError，只显示一条键名，看不出是 8 条里的哪几条、是全丢还是丢一部分。
+    lost = [f"{f['name']}(kind={f.get('kind', '<键不存在>')})" for f in directives
+            if f.get("kind") != "snippet"]
+    assert not lost, f"directive 条目的 kind 没原样透传到线上：{lost}"
+
+    # ★ 反面：存量条目必须**没有**这个键（前端按缺省当 expr）
+    randoms = [f for f in by_name.values() if f.get("category") == "random"]
+    assert randoms, "random 分类没出现在响应里，用例正在空转"
+    added = [f"{f['name']}(kind={f['kind']})" for f in randoms if "kind" in f]
+    assert not added, f"存量条目不应带 kind 键（前端靠缺省当 expr）：{added}"
+
+
+@pytest.mark.asyncio
 async def test_functions_filtered_by_category(session):
     headers = await _auth_headers(session)
     async with await _client() as c:

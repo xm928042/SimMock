@@ -127,7 +127,7 @@ const SNIPPETS: Snippet[] = [
       `{\n` +
       `  "code": 0,\n` +
       `  "received": "\${request.body}",\n` +
-      `  "from_ip": "\${client_ip}"\n` +
+      `  "from_ip": "\${request.client_ip}"\n` +
       `}`,
   },
   {

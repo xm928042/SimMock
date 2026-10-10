@@ -42,14 +42,32 @@
           >
             <div class="fn-head">
               <span class="fn-name">{{ fn.name }}</span>
-              <div class="fn-head-actions">
+              <!--
+                刻意写得很短：完整理由只保留脚本里 `isSnippet` 上方那**一份**。
+                同一段声明散落在模板、脚本、后端注释多处，正是本系列上一次
+                「改 2 处漏第 3 处」返工的成因 —— 模板这份只留指针。
+              -->
+              <div
+                v-if="isSnippet(fn)"
+                class="fn-badge"
+              >
+                片段
+              </div>
+              <div
+                v-else
+                class="fn-head-actions"
+              >
                 <el-button size="small" plain @click="onTry(fn.example)">试运行</el-button>
                 <el-button size="small" type="primary" plain @click="onInsert(fn.example)">插入</el-button>
               </div>
             </div>
             <div class="fn-sig">{{ fn.signature }}</div>
             <div class="fn-desc">{{ fn.description }}</div>
-            <code class="fn-eg">{{ fn.example }}</code>
+            <component
+              :is="isSnippet(fn) ? 'pre' : 'code'"
+              class="fn-eg"
+              :class="{ 'fn-eg-multi': isSnippet(fn) }"
+            >{{ fn.example }}</component>
           </div>
         </div>
       </el-tab-pane>
@@ -150,6 +168,40 @@ onMounted(async () => {
     loading.value = false
   }
 })
+
+/**
+ * 该条目是不是「JSON 片段」而不是表达式 —— 决定卡片给不给两个按钮。
+ *
+ * 控制指令（`$if` / `$set` / `${repeat(...)}` 等）是**JSON 结构级**的，
+ * 不是表达式。给按钮会在两类场景下产出坏结果，两条各自独立成立：
+ *
+ * 1. 「插入」把片段塞进编辑器**光标处**，而光标可能落在任何语法不合法的
+ *    位置（数组中间、字符串里），插进去就是一份坏 JSON，且**没有任何提示**。
+ * 2. 「试运行」**不会报错，而是假成功**：它走 `unwrapTemplateExpr` →
+ *    `POST /template/try` → `eval_expression`（**不是** `render_json`），而
+ *    `{"$if": ...}` 是合法 Python dict 字面量，会直接求值通过并把未渲染的
+ *    模板原样回显 —— 实测 8/8 `ok=true`。`$if` 那条甚至会显示 `$then` /
+ *    `$else` 这种真实渲染结果里根本不存在的键，用户会以为自己看到了引擎的
+ *    真实行为。所以「跑得出结果」在这里毫无证明力。
+ *
+ * 所以这类卡片两个按钮都不给，示例改用 `<pre>` 展示完整多行片段，
+ * 右上角用一个灰标占位（否则卡片头右侧空一大块，像这一类坏了）。
+ *
+ * ⚠️ **判据只能写 `kind === 'snippet'`**，不能写 `kind !== 'expr'`：
+ * 后端 407 条里只有 22 条带 `kind`；另外 **385 条根本没有这个键** ——
+ * 346 条由 `faker_doc.py` 批量生成，39 条手写在 `manual.py` 里
+ * （random / time / encode / http / id / utils，**不只是 faker 分类**）。
+ * 按「不等于 expr」判会把它们全部误伤成片段 —— 等于给整个函数库去掉两个按钮，
+ * 而**没有任何后端测试会红**（后端不渲染模板）。
+ *
+ * 守卫：`frontend/scripts/function-library-snippet.test.mts`（真渲染 + 真点击）。
+ * 这段理由原先以散文形式在 `backend/app/template/manual.py` 里复述了四处，
+ * 已随前端落地一并退休 —— 散文承载可执行契约，正是本系列「改 2 处漏第 3 处」
+ * 那次返工的成因。
+ */
+function isSnippet(fn: FunctionMeta): boolean {
+  return fn.kind === 'snippet'
+}
 
 /**
  * 当前分类下的函数，按搜索词过滤。
@@ -278,6 +330,23 @@ function formatResult(v: unknown): string {
   padding: 4px 6px;
   border-radius: 3px;
   font-size: 12px;
+}
+/* 片段类条目的「不给按钮」占位标记 */
+.fn-badge {
+  flex: none;
+  font-size: 11.5px;
+  color: #909399;
+  border: 1px dashed #dcdfe6;
+  border-radius: 3px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+/* 多行 JSON 片段：现有 .fn-eg 是单行样式，直接塞多行 JSON 会挤成一坨 */
+.fn-eg-multi {
+  white-space: pre;
+  overflow-x: auto;
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 /* 抽屉底部表达式区：和上面列表留出明显间隔，视觉上独立成块 */

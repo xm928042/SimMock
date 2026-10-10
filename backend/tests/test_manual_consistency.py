@@ -325,3 +325,348 @@ def test_manual_contains_correct_switch_and_repeat():
     ]
     for label, needle in required:
         assert needle in text, f"手册缺少正确语法说明：{label}"
+
+
+# ---------------------------------------------------------------------------
+# 4) 上下文变量守卫：手册 §7.2 与 AI 知识卡片 7.2 教的写法必须真的能跑
+# ---------------------------------------------------------------------------
+
+# §7.2「上下文变量清单」有两个副本：docs/user-manual.md 的表格，和
+# app/services/ai_knowledge.py 的内置知识卡片（anchor 7.2）。二者任一漂移，
+# 用户照抄都会报「变量未定义」，所以两个来源都要校验。
+#
+# 取值说明：读的是 **内置条目 _BUILTIN_ENTRIES** 的正文，不是写死一份字符串。
+# 因为 ai_knowledge._entries() 在手册文件存在时会用手册原文覆盖内置正文
+# （开发环境恒成立），直接取 _entries() 等于又测了一遍手册、内置那份永远测不到；
+# 而内置那份正是**部署环境没有手册文件时的兜底**，也是唯一会静默漂移的副本。
+_CARD_ANCHOR = "7.2"
+
+# 命名空间限定的表达式：request.x.y / path_params.id / vars.project.x
+_NS_EXPR_RE = re.compile(r"\b(?:request|path_params|vars|path)(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?:\['[^']*'\])?")
+# default(...) 调用：卡片用它演示缺字段兜底，渲染时要整体求值而不是拆内层表达式
+_DEFAULT_CALL_RE = re.compile(r"\bdefault\(([^()]*)\)")
+# 表/卡片里的占位符 → 上下文里真实存在的键。不替换的话测到的是「字段缺失」
+# 而不是「写法对不对」，那种红是噪音，会让人养成绕过测试的习惯。
+_PLACEHOLDER_SUBS = [
+    (re.compile(r"'X-Xxx'"), "'X-Vip'"),  # 头名占位符
+    (re.compile(r"\bquery\.foo\b"), "query.plan"),  # 查询参数占位符 → 上下文里的 plan
+    (re.compile(r"\bform\.foo\b"), "form.foo"),  # 表单占位符（表单上下文里真有 foo 键）
+]
+# 手册 §7.2 必须覆盖的上下文变量（前缀匹配：request.headers 命中 request.headers['X-Vip']）
+_REQUIRED_CONTEXT_VARS = [
+    "request.method",
+    "request.path",
+    "request.headers",
+    "request.query",
+    "request.body",
+    "request.json",
+    "request.body_json",
+    "request.form",
+    "path_params",
+    "request.client_ip",
+]
+
+
+def _probe_contexts() -> list[tuple[str, dict]]:
+    """§7.2 可能出现的两类请求场景，各给一份上下文。
+
+    守卫的职责是「教的上下文变量写法必须真的能跑」，不是「把每一格都当断言」：
+    `request.form.*` 只在表单请求里有值（引擎的 form 是拿 parse_qs 解析 body
+    得到的，JSON body 下取不到），这是正常的请求语义、不是文档写错。所以给一份
+    JSON 请求 + 一份表单请求，任一能跑通即算该写法有效；两种都不通才是真的教错了。
+    """
+    return [
+        ("json", _ctx()),
+        (
+            "form",
+            _ctx(
+                body="foo=1&amount=99",
+                headers={"X-Vip": "true", "Content-Type": "application/x-www-form-urlencoded"},
+            ),
+        ),
+    ]
+
+
+def _manual_section_7_2() -> str:
+    """手册 §7.2 正文。split 的两个锚点都要先断言存在，否则改名后边界失效会
+    静默吞进后续 6 章，报错完全误导（实测会解析出 438 条「表达式」）。"""
+    manual = MANUAL.read_text(encoding="utf-8")
+    assert "### 7.2 请求上下文" in manual, "手册缺少 §7.2 请求上下文 章节"
+    assert "### 7.3" in manual, "手册缺少 ### 7.3 锚点（§7.2 边界会失效）"
+    return manual.split("### 7.2 请求上下文")[1].split("### 7.3")[0]
+
+
+def _manual_section_8() -> str:
+    """手册第 8 章正文（到第 9 章为止）。锚点缺失先断言，否则边界静默失效。"""
+    manual = MANUAL.read_text(encoding="utf-8")
+    assert "## 8. 内置函数库" in manual, "手册缺少 ## 8. 内置函数库 章节"
+    assert "## 9. 试一试抽屉" in manual, "手册缺少 ## 9 锚点（§8 边界会失效）"
+    return manual.split("## 8. 内置函数库")[1].split("## 9. 试一试抽屉")[0]
+
+
+def _knowledge_card_body() -> str:
+    """ai_knowledge 里 anchor=7.2 的内置知识卡片正文（部署无手册时的兜底文案）。"""
+    from app.services.ai_knowledge import _BUILTIN_ENTRIES
+
+    bodies = [e["body"] for e in _BUILTIN_ENTRIES if e["anchor"] == _CARD_ANCHOR]
+    assert len(bodies) == 1, f"内置知识卡片 anchor={_CARD_ANCHOR} 应恰好 1 条，实得 {len(bodies)}"
+    return bodies[0]
+
+
+def _card_expressions(body: str) -> list[str]:
+    """从知识卡片正文里抽出它教的表达式。
+
+    卡片不是 markdown 表格，是要点式散文（`- request.query.foo：Query 参数`），
+    所以用「命名空间限定」来识别；default(...) 整体取出单独渲染，其内层表达式
+    不再重复抽（`default(request.json.x, 兜底值)` 的 x 本来就不存在，
+    拆开渲染必然假红）。
+    """
+    covered = [m.span() for m in _DEFAULT_CALL_RE.finditer(body)]
+    renderables = []
+    for m in _DEFAULT_CALL_RE.finditer(body):
+        first_arg = m.group(1).split(",")[0].strip()
+        # 兜底值在卡片里是中文说明文字（"兜底值"），渲染时换成合法字面量
+        renderables.append(f"default({first_arg}, '')")
+    for m in _NS_EXPR_RE.finditer(body):
+        if any(start <= m.start() < end for start, end in covered):
+            continue
+        renderables.append(m.group(0))
+    return renderables
+
+
+def _bare_context_var_hits(body: str, leaves: set[str]) -> list[tuple[str, str]]:
+    """找出正文里**裸写**（没挂命名空间）的上下文变量名，返回 (名字, 上下文)。
+
+    这是裸 `client_ip` 那类错的直接探针：靠 needles 只能发现「少写」，
+    发现不了「写了个跑不通的名字」。已排除 `{id}` / 引号 / 括号包裹的用法——
+    `/orders/{id}` 里的 id 是路径模板占位符，不是变量引用。
+    """
+    hits = []
+    for leaf in sorted(leaves):
+        pat = re.compile(r"(?<![\w.\-{(<\"'])" + re.escape(leaf) + r"\b")
+        for m in pat.finditer(body):
+            hits.append((leaf, body[max(0, m.start() - 16) : m.end() + 8]))
+    return hits
+
+
+def _assert_exprs_render(label: str, exprs: list[str]) -> None:
+    """每个表达式都要在至少一份候选上下文里渲染通过。"""
+    assert exprs, f"{label} 没解析出任何表达式（结构变了？）"
+    contexts = _probe_contexts()
+    for expr in exprs:
+        probe = expr
+        for pattern, repl in _PLACEHOLDER_SUBS:
+            probe = pattern.sub(repl, probe)
+        errors = []
+        for scenario, ctx in contexts:
+            try:
+                render_text("${" + probe + "}", ctx)
+                break
+            except (TemplateRenderError, KeyError, TypeError, AttributeError) as e:
+                errors.append(f"[{scenario}] {type(e).__name__}: {e}")
+        else:
+            pytest.fail(
+                f"{label} 教的 `{probe}`（原文 `{expr}`）渲染失败：\n  " + "\n  ".join(errors)
+            )
+
+
+def test_manual_documented_context_vars_render():
+    """手册 §7.2 表格 + AI 知识卡片 7.2，两者教的上下文变量都必须能真实渲染。
+
+    2026-10-10 实测事故（两处）：
+    - 手册 §7.2 把调用方 IP 写成裸 `client_ip`，而 context.py 只把它挂在
+      `request.client_ip` 下 —— 用户照抄直接报「变量未定义」；
+    - 同一份清单的第二个副本 ai_knowledge 内置卡片 7.2 犯了同样的错，
+      且它是**部署环境无手册时的兜底文案**，手册改了它不会跟着改。
+
+    这类错误没有任何现有测试能抓到：markdown 里的表格从来没人解析，
+    知识卡片更是只存在于源码字符串里。
+    """
+    manual_exprs = re.findall(r"^\| `([^`]+)` \|", _manual_section_7_2(), re.M)
+    card_body = _knowledge_card_body()
+    _assert_exprs_render("手册 §7.2", manual_exprs)
+    _assert_exprs_render(f"ai_knowledge 知识卡片 {_CARD_ANCHOR}", _card_expressions(card_body))
+
+    # 缺行缺口：只渲染挡不住「整行被删」（守卫不报 = 静默绿），所以钉住必须有的行。
+    # needles 同时覆盖两个来源，否则第二个副本还是会漏。
+    card_exprs = _card_expressions(card_body)
+    for label, exprs in (
+        ("手册 §7.2", manual_exprs),
+        (f"ai_knowledge 知识卡片 {_CARD_ANCHOR}", card_exprs),
+    ):
+        for needle in _REQUIRED_CONTEXT_VARS:
+            assert any(e.startswith(needle) for e in exprs), (
+                f"{label} 缺少必须记录的上下文变量 `{needle}`（现有：{exprs}）"
+            )
+
+    # 裸写探针：needles 只能发现「少写」，发现不了「写了个跑不通的名字」
+    leaves = {
+        e.split(".")[-1]
+        for e in manual_exprs
+        if e.count(".") >= 1
+        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", e.split(".")[-1])
+        and e.split(".")[-1] != "foo"  # foo 是占位符，不是真变量
+    }
+    bare = _bare_context_var_hits(card_body, leaves)
+    assert not bare, "ai_knowledge 知识卡片里出现了裸写的上下文变量（必须挂 request. 命名空间）：" + str(bare)
+
+
+# ---------------------------------------------------------------------------
+# 3) 面板分类 vs 手册第 8 章：面板有的分类，手册必须写到（K-1 回归守卫）
+# ---------------------------------------------------------------------------
+# 背景：函数库面板加了 context / directive 两个分类，手册第 8 章没跟上，
+# 且导语还写着「所有函数都可以试运行」「卡片右上角有两个按钮」—— 对 8 个
+# directive 条目是**假的**（两个按钮都没有）。手册在教用户点不存在的按钮。
+# 这条守卫钉两件事：分类不许漏、按钮话术不许回退。
+
+_PANEL_LABEL_TO_MANUAL_ANCHOR = {
+    "随机": "### 8.1 随机",
+    "标识": "### 8.2 标识",
+    "时间": "### 8.3 时间",
+    "编解码": "### 8.4 编解码",
+    "Faker 假数据": "### 8.5 Faker",
+    "假数据语言": "#### 语言：",
+    "上下文变量": "### 8.8 上下文变量",
+    "控制指令": "### 8.9 控制指令",
+    "HTTP 回调": "### 8.6 HTTP 回调",
+    "工具": "### 8.7 工具",
+}
+
+
+def test_manual_chapter8_covers_every_panel_category():
+    """面板每个页签，手册第 8 章都要有一处写它。漏一个 = 用户翻遍手册找不到。"""
+    from app.template.manual import list_categories
+
+    sec8 = _manual_section_8()
+    labels = [c["label"] for c in list_categories()]
+    # 映射表与真实页签数量对得上：新增分类却忘了在这里登记，也会红。
+    assert set(labels) == set(_PANEL_LABEL_TO_MANUAL_ANCHOR), (
+        "函数库页签与本测试的映射表不一致："
+        f"面板有 {sorted(labels)}，映射表有 {sorted(_PANEL_LABEL_TO_MANUAL_ANCHOR)}"
+    )
+    missing = [
+        (lbl, _PANEL_LABEL_TO_MANUAL_ANCHOR[lbl])
+        for lbl in labels
+        if _PANEL_LABEL_TO_MANUAL_ANCHOR[lbl] not in sec8
+    ]
+    assert not missing, "面板页签在手册第 8 章里没有对应小节：" + str(missing)
+
+
+def test_manual_chapter8_button_claim_is_accurate_for_snippets():
+    """导语不许把「两个按钮」说成对所有条目成立 —— snippet 类两个都不给。"""
+    from app.template.manual import list_functions
+
+    directives = [f for f in list_functions("directive") if f.get("kind") == "snippet"]
+    assert len(directives) >= 1, "没有 snippet 条目，本用例的前提失效了？"
+
+    sec8 = _manual_section_8()
+    # 「所有函数/所有条目都可以试运行」这类一刀切的话术，回退即红。
+    for bad in ("所有函数都可以在", "所有条目都可以在", "每个函数卡片右上角有两个按钮"):
+        assert bad not in sec8, (
+            f"§8 导语出现一刀切话术 {bad!r}：snippet 条目两个按钮都没有，"
+            "这么写等于教用户去点一个不存在的按钮"
+        )
+    # 反向自证：这几句若恒真，上面两条断言全是摆设。
+    assert "片段类（控制指令" in sec8 or "片段类" in sec8, (
+        "§8 导语必须说明片段类条目两个按钮都没有（现在完全没提）"
+    )
+
+
+def test_directive_entries_are_snippet_and_context_entries_are_expr():
+    """两个新分类的 kind 值域：写错会让前端静默按 expr 渲染并照给按钮。"""
+    from app.template.manual import list_functions
+
+    for f in list_functions("directive"):
+        assert f.get("kind") == "snippet", f"{f['name']} 应为 snippet，实际 {f.get('kind')!r}"
+    for f in list_functions("context"):
+        assert f.get("kind") == "expr", f"{f['name']} 应为 expr，实际 {f.get('kind')!r}"
+
+
+def test_list_functions_asserts_kind_domain():
+    """出口值域断言必须真的生效（对 faker 那 346 条尤其关键，它们绕过 Literal）。"""
+    from app.template import manual
+
+    out = manual.list_functions()
+    assert len(out) > 400
+    for f in out:
+        if "kind" in f:
+            assert f["kind"] in ("expr", "snippet"), f"{f['name']}: kind={f['kind']!r}"
+
+    # 变异验证：塞一个打错的 kind，断言必须当场炸（证明它不是恒真的摆设）。
+    saved = manual._FUNCTIONS[0]
+    manual._FUNCTIONS[0] = {**saved, "kind": "snipet"}
+    try:
+        with pytest.raises(AssertionError, match="snipet"):
+            manual.list_functions()
+    finally:
+        manual._FUNCTIONS[0] = saved
+
+
+def test_manual_documents_default_namespace_boundary():
+    """手册必须写明 default() 兜不住「命名空间整体缺失」（面板教了、手册没教）。"""
+    sec72 = _manual_section_7_2()
+    assert "default(vars.my_ns, {})" in sec72, (
+        "手册 §7.2 必须给出 default(vars.my_ns, {}).get(...) 这个正确写法"
+    )
+    # 边界说明本身
+    assert "兜不住" in sec72 or "兜不住「命名空间整体不存在」" in sec72, (
+        "手册 §7.2 必须说明 default() 兜不住命名空间整体缺失这个边界"
+    )
+
+
+def test_default_cannot_catch_missing_namespace_but_can_catch_missing_field():
+    """上面那条手册说法的行为依据，钉死以免引擎改动后手册说谎。"""
+    ctx = _ctx()
+    ctx["vars"] = {"bank": {"ok": 1}}  # 没有 my_ns 这个命名空间
+    with pytest.raises(TemplateRenderError, match="my_ns"):
+        render_json('{"v": "${default(vars.my_ns.k, \'N/A\')}"}', ctx)
+    out = render_json('{"v": "${default(vars.my_ns, {}).get(\'k\', \'N/A\')}"}', ctx)
+    assert json.loads(out) == {"v": "N/A"}
+    # 对照：命名空间存在、只是字段缺失时，default() 正常生效（§7.2 原话没说错）
+    ctx2 = _ctx()
+    ctx2["vars"] = {"my_ns": {}}
+    assert json.loads(render_json('{"v": "${default(vars.my_ns.k, \'N/A\')}"}', ctx2)) == {"v": "N/A"}
+
+
+def test_manual_has_no_hardcoded_faker_method_count_outside_generated_block():
+    """§8.5 导语不许手写方法总数（生成块里的标题才是唯一真源，会随上游漂移）。"""
+    manual = MANUAL.read_text(encoding="utf-8")
+    lead = manual.split("### 8.5 Faker")[1].split("<!-- faker-locales:begin -->")[0]
+    assert not re.search(r"\d+\s*\+?\s*个方法", lead), (
+        "§8.5 导语里出现了手写的方法数量，应指向生成表格标题里的数字"
+    )
+
+
+def test_frontend_snippet_menu_has_no_bare_context_vars():
+    """前端「片段」模板里不许裸写上下文变量（I-1 回归守卫）。
+
+    `SnippetMenu.vue` 的片段是**平台一键插入**的：用户点一下就进模板编辑器，
+    保存后 mock 调用直接 500（`变量未定义：client_ip`）。比手册里的裸写更严重
+    —— 手册是「照抄」，这里是「替你插」。裸写曾有三个副本（手册 / ai_knowledge /
+    这个 .vue），前两轮只抓到前两个，因为它在前端常量里、旧的守卫扫不到。
+    """
+    vue = Path(__file__).resolve().parents[2] / "frontend" / "src" / "components" / "workbench" / "SnippetMenu.vue"
+    src = vue.read_text(encoding="utf-8")
+    # 只看 `${...}` 插值点本身：整份 .vue 扫会误伤中文说明文字、CSS 的 `body{`、
+    # HTML 的 `</body>`，真正要守的只是插进模板的表达式。
+    leaves = {"client_ip", "method", "path", "headers", "query", "body", "json", "body_json", "form"}
+    bare = []
+    found = re.findall(r"\$\{([^{}]+)\}", src)
+    # ⚠️ 这条 `assert` 不许删：正则写错时 findall 返回 []、下面的循环一次都不执行，
+    # `assert not bare` 变成恒真 —— 守卫曾因此在裸写真实存在时依然全绿（实测
+    # `${method}` mutant 穿过去了）。抽取不到插值点 = 探针坏了，不是文件干净。
+    assert found, "没从 SnippetMenu.vue 抽取到任何 ${...} 插值点：正则坏了或结构变了"
+    bare = []
+    for expr in found:
+        bare += [
+            (leaf, expr)
+            for leaf in leaves
+            if re.search(r"(?<![\w.])" + re.escape(leaf) + r"\b", expr)
+        ]
+    assert not bare, (
+        "SnippetMenu.vue 的 `${...}` 插值里出现了裸写的上下文变量"
+        "（一键插入后会直接 500，必须挂 request. 命名空间）：" + str(bare)
+    )
+
+    # 正向自证：修好之后这里确实是带命名空间的写法（否则上面恒真）。
+    assert "${request.client_ip}" in src, "SnippetMenu.vue 应使用 ${request.client_ip}"
