@@ -1557,8 +1557,9 @@ html / svg / xhtml / xml / xslt 一律拒收——这些在浏览器里会执行
 
 ### 8.5 Faker 假数据（faker）
 
-`faker` 分类下有 290+ 个方法，覆盖 Faker 官方全集。本节列常用方法；完整清单在
-工作台右侧「函数库」抽屉的「Faker 假数据」页签，每条都能点「试运行」看到实际输出。
+`faker` 分类下有 290+ 个方法，覆盖 Faker 官方全集。本节列出**全量方法表**（自研中文
+方法直接展开，Faker 官方方法折叠）；同一份清单在工作台右侧「函数库」抽屉的
+「Faker 假数据」页签里可以逐条点「试运行」看到实际输出。
 
 #### 语言：项目级，3 种写法
 
@@ -1572,202 +1573,419 @@ html / svg / xhtml / xml / xslt 一律拒收——这些在浏览器里会执行
 
 查看当前生效的语言：`${faker.locale}`。
 
-> ⚠️ **`${faker_en}` 是中性英语 `en`，不是 `en_US`。** 有 13 个 locale 用 `en` 标记
-> （en / en_US / en_GB / en_AU / en_CA / en_PH / en_IN / en_IE / en_NZ / en_ZA /
-> en_MS / en_PK / en_TH），`${faker_en}` 固定取排序最前的那一个，即 `en`。要美国
-> 格式请写 `${faker("en_US").phone_number()}`。
->
-> 同一个标记下有多个 locale 时（如 `ar` 有 7 个），`${faker_ar}` 取下表「实际语言」
-> 列标的那个，其余用显式写法指定。
-
 <!-- faker-locales:begin -->
-
-#### 语言标记写法（`${faker_xx}`）
-
-标记取 locale 代码的语言段（`en_US` → `en`）。93 个 locale 共有 56 个
-唯一标记，`${faker_xx}` 指向**其中固定一个** —— 下表的「实际语言」列就是
-它真正用的 locale。要精确到某个国家，用 `${faker("xx_XX")}` 显式指定。
-
-| 模板写法 | 实际语言 | 中文名 | 同标记下的其他 locale |
-|----------|----------|--------|----------------------|
-| `${faker_ar}` | `ar_AA` | 阿拉伯语 | `ar_AE`、`ar_BH`、`ar_EG`、`ar_JO`、`ar_PS`、`ar_SA` |
-| `${faker_az}` | `az_AZ` | 阿塞拜疆语 | — |
-| `${faker_bg}` | `bg_BG` | 保加利亚语 | — |
-| `${faker_bn}` | `bn_BD` | 孟加拉语（孟加拉国） | — |
-| `${faker_bs}` | `bs_BA` | 波斯尼亚语（波黑） | — |
-| `${faker_cs}` | `cs_CZ` | 捷克语 | — |
-| `${faker_da}` | `da_DK` | 丹麦语 | — |
-| `${faker_de}` | `de` | 德语 | `de_AT`、`de_CH`、`de_DE` |
-| `${faker_dk}` | `dk_DK` | 丹麦语（旧代码） | — |
-| `${faker_el}` | `el_CY` | 希腊语（塞浦路斯） | `el_GR` |
-| `${faker_en}` | `en` | 英语 | `en_AU`、`en_BD`、`en_CA`、`en_GB`、`en_IE`、`en_IN`、`en_MS`、`en_NZ`、`en_PH`、`en_PK`、`en_TH`、`en_US` |
-| `${faker_es}` | `es` | 西班牙语 | `es_AR`、`es_CA`、`es_CL`、`es_CO`、`es_ES`、`es_MX` |
-| `${faker_et}` | `et_EE` | 爱沙尼亚语 | — |
-| `${faker_fa}` | `fa_IR` | 波斯语（伊朗） | — |
-| `${faker_fi}` | `fi_FI` | 芬兰语 | — |
-| `${faker_fil}` | `fil_PH` | 菲律宾语 | — |
-| `${faker_fr}` | `fr_BE` | 法语（比利时） | `fr_CA`、`fr_CH`、`fr_FR`、`fr_QC` |
-| `${faker_ga}` | `ga_IE` | 爱尔兰语 | — |
-| `${faker_he}` | `he_IL` | 希伯来语（以色列） | — |
-| `${faker_hi}` | `hi_IN` | 印地语（印度） | — |
-| `${faker_hr}` | `hr_HR` | 克罗地亚语 | — |
-| `${faker_hu}` | `hu_HU` | 匈牙利语 | — |
-| `${faker_hy}` | `hy_AM` | 亚美尼亚语 | — |
-| `${faker_id}` | `id_ID` | 印度尼西亚语 | — |
-| `${faker_it}` | `it_CH` | 意大利语（瑞士） | `it_IT` |
-| `${faker_ja}` | `ja_JP` | 日语 | — |
-| `${faker_ka}` | `ka_GE` | 格鲁吉亚语 | — |
-| `${faker_ko}` | `ko_KR` | 韩语 | — |
-| `${faker_la}` | `la` | 拉丁语 | — |
-| `${faker_lb}` | `lb_LU` | 卢森堡语 | — |
-| `${faker_lt}` | `lt_LT` | 立陶宛语 | — |
-| `${faker_lv}` | `lv_LV` | 拉脱维亚语 | — |
-| `${faker_mt}` | `mt_MT` | 马耳他语 | — |
-| `${faker_ne}` | `ne_NP` | 尼泊尔语 | — |
-| `${faker_nl}` | `nl_BE` | 荷兰语（比利时） | `nl_NL` |
-| `${faker_no}` | `no_NO` | 挪威语 | — |
-| `${faker_or}` | `or_IN` | 奥里亚语（印度） | — |
-| `${faker_pl}` | `pl_PL` | 波兰语 | — |
-| `${faker_pt}` | `pt_BR` | 葡萄牙语（巴西） | `pt_PT` |
-| `${faker_ro}` | `ro_RO` | 罗马尼亚语 | — |
-| `${faker_ru}` | `ru_RU` | 俄语（俄罗斯） | — |
-| `${faker_sk}` | `sk_SK` | 斯洛伐克语 | — |
-| `${faker_sl}` | `sl_SI` | 斯洛文尼亚语 | — |
-| `${faker_sq}` | `sq_AL` | 阿尔巴尼亚语 | — |
-| `${faker_sv}` | `sv_SE` | 瑞典语 | — |
-| `${faker_sw}` | `sw` | 斯瓦希里语 | — |
-| `${faker_ta}` | `ta_IN` | 泰米尔语（印度） | — |
-| `${faker_th}` | `th` | 泰语 | `th_TH` |
-| `${faker_tl}` | `tl_PH` | 塔加洛语（菲律宾） | — |
-| `${faker_tr}` | `tr_TR` | 土耳其语 | — |
-| `${faker_tw}` | `tw_GH` | 汤加语 | — |
-| `${faker_uk}` | `uk_UA` | 乌克兰语 | — |
-| `${faker_vi}` | `vi_VN` | 越南语 | — |
-| `${faker_yo}` | `yo_NG` | 约鲁巴语（尼日利亚） | — |
-| `${faker_zh}` | `zh_CN` | 简体中文 | `zh_TW` |
-| `${faker_zu}` | `zu_ZA` | 祖鲁语（南非） | — |
 
 #### 可用假数据语言全表（93 个）
 
 项目设置里的「假数据语言」下拉就是这张表，可按代码、中文名或自称搜索。
 
-| 代码 | 中文名 | 自称 | 语言标记 | 模板写法 | 备注 |
-|------|--------|------|----------|----------|------|
-| `zh_CN` | 简体中文 | 简体中文 | `zh` | `${faker_zh.name()}` |  |
-| `zh_TW` | 繁体中文 | 繁體中文 | `zh` | `${faker_zh.name()}` |  |
-| `ar_AA` | 阿拉伯语 | العربية | `ar` | `${faker_ar.name()}` |  |
-| `ar_AE` | 阿拉伯语（阿联酋） | العربية | `ar` | `${faker_ar.name()}` |  |
-| `ar_BH` | 阿拉伯语（巴林） | العربية | `ar` | `${faker_ar.name()}` |  |
-| `ar_EG` | 阿拉伯语（埃及） | العربية | `ar` | `${faker_ar.name()}` |  |
-| `ar_JO` | 阿拉伯语（约旦） | العربية | `ar` | `${faker_ar.name()}` |  |
-| `ar_PS` | 阿拉伯语（巴勒斯坦） | العربية | `ar` | `${faker_ar.name()}` |  |
-| `ar_SA` | 阿拉伯语（沙特阿拉伯） | العربية | `ar` | `${faker_ar.name()}` |  |
-| `az_AZ` | 阿塞拜疆语 | Azərbaycan dili | `az` | `${faker_az.name()}` |  |
-| `bg_BG` | 保加利亚语 | български език | `bg` | `${faker_bg.name()}` |  |
-| `bn_BD` | 孟加拉语（孟加拉国） | বাংলা | `bn` | `${faker_bn.name()}` |  |
-| `bs_BA` | 波斯尼亚语（波黑） | bosanski jezik | `bs` | `${faker_bs.name()}` |  |
-| `cs_CZ` | 捷克语 | čeština | `cs` | `${faker_cs.name()}` |  |
-| `da_DK` | 丹麦语 | Dansk | `da` | `${faker_da.name()}` |  |
-| `de` | 德语 | Deutsch | `de` | `${faker_de.name()}` |  |
-| `de_AT` | 德语（奥地利） | Deutsch | `de` | `${faker_de.name()}` |  |
-| `de_CH` | 德语（瑞士） | Deutsch | `de` | `${faker_de.name()}` |  |
-| `de_DE` | 德语（德国） | Deutsch | `de` | `${faker_de.name()}` |  |
-| `dk_DK` | 丹麦语（旧代码） | Dansk | `dk` | `${faker_dk.name()}` |  |
-| `el_CY` | 希腊语（塞浦路斯） | Ελληνικά | `el` | `${faker_el.name()}` |  |
-| `el_GR` | 希腊语 | Ελληνικά | `el` | `${faker_el.name()}` |  |
-| `en` | 英语 | English | `en` | `${faker_en.name()}` |  |
-| `en_AU` | 英语（澳大利亚） | English | `en` | `${faker_en.name()}` |  |
-| `en_BD` | 英语（孟加拉国） | English | `en` | `${faker_en.name()}` |  |
-| `en_CA` | 英语（加拿大） | English | `en` | `${faker_en.name()}` |  |
-| `en_GB` | 英语（英国） | English | `en` | `${faker_en.name()}` |  |
-| `en_IE` | 英语（爱尔兰） | English | `en` | `${faker_en.name()}` |  |
-| `en_IN` | 英语（印度） | English | `en` | `${faker_en.name()}` |  |
-| `en_MS` | 英语（马来西亚） | English | `en` | `${faker_en.name()}` |  |
-| `en_NZ` | 英语（新西兰） | English | `en` | `${faker_en.name()}` |  |
-| `en_PH` | 英语（菲律宾） | English | `en` | `${faker_en.name()}` |  |
-| `en_PK` | 英语（巴基斯坦） | English | `en` | `${faker_en.name()}` |  |
-| `en_TH` | 英语（泰国） | English | `en` | `${faker_en.name()}` |  |
-| `en_US` | 英语（美国） | English | `en` | `${faker_en.name()}` |  |
-| `es` | 西班牙语 | Español | `es` | `${faker_es.name()}` |  |
-| `es_AR` | 西班牙语（阿根廷） | Español | `es` | `${faker_es.name()}` |  |
-| `es_CA` | 西班牙语（加拿大） | Español | `es` | `${faker_es.name()}` |  |
-| `es_CL` | 西班牙语（智利） | Español | `es` | `${faker_es.name()}` |  |
-| `es_CO` | 西班牙语（哥伦比亚） | Español | `es` | `${faker_es.name()}` |  |
-| `es_ES` | 西班牙语（西班牙） | Español | `es` | `${faker_es.name()}` |  |
-| `es_MX` | 西班牙语（墨西哥） | Español | `es` | `${faker_es.name()}` |  |
-| `et_EE` | 爱沙尼亚语 | eesti | `et` | `${faker_et.name()}` |  |
-| `fa_IR` | 波斯语（伊朗） | فارسی | `fa` | `${faker_fa.name()}` |  |
-| `fi_FI` | 芬兰语 | suomi | `fi` | `${faker_fi.name()}` |  |
-| `fil_PH` | 菲律宾语 | Filipino | `fil` | `${faker_fil.name()}` |  |
-| `fr_BE` | 法语（比利时） | Français | `fr` | `${faker_fr.name()}` |  |
-| `fr_CA` | 法语（加拿大） | Français | `fr` | `${faker_fr.name()}` |  |
-| `fr_CH` | 法语（瑞士） | Français | `fr` | `${faker_fr.name()}` |  |
-| `fr_FR` | 法语（法国） | Français | `fr` | `${faker_fr.name()}` |  |
-| `fr_QC` | 法语（魁北克） | Français | `fr` | `${faker_fr.name()}` | 已废弃，建议改用 fr_CA |
-| `ga_IE` | 爱尔兰语 | Gaeilge | `ga` | `${faker_ga.name()}` |  |
-| `he_IL` | 希伯来语（以色列） | עברית | `he` | `${faker_he.name()}` |  |
-| `hi_IN` | 印地语（印度） | हिन्दी | `hi` | `${faker_hi.name()}` |  |
-| `hr_HR` | 克罗地亚语 | hrvatski | `hr` | `${faker_hr.name()}` |  |
-| `hu_HU` | 匈牙利语 | magyar | `hu` | `${faker_hu.name()}` |  |
-| `hy_AM` | 亚美尼亚语 | Հայերէն | `hy` | `${faker_hy.name()}` |  |
-| `id_ID` | 印度尼西亚语 | Bahasa Indonesia | `id` | `${faker_id.name()}` |  |
-| `it_CH` | 意大利语（瑞士） | Italiano | `it` | `${faker_it.name()}` |  |
-| `it_IT` | 意大利语 | Italiano | `it` | `${faker_it.name()}` |  |
-| `ja_JP` | 日语 | 日本語 | `ja` | `${faker_ja.name()}` |  |
-| `ka_GE` | 格鲁吉亚语 | ქართული | `ka` | `${faker_ka.name()}` |  |
-| `ko_KR` | 韩语 | 한국어 | `ko` | `${faker_ko.name()}` |  |
-| `la` | 拉丁语 | Latina | `la` | `${faker_la.name()}` |  |
-| `lb_LU` | 卢森堡语 | Lëtzebuergesch | `lb` | `${faker_lb.name()}` |  |
-| `lt_LT` | 立陶宛语 | lietuvių kalba | `lt` | `${faker_lt.name()}` |  |
-| `lv_LV` | 拉脱维亚语 | latviešu valoda | `lv` | `${faker_lv.name()}` |  |
-| `mt_MT` | 马耳他语 | Malti | `mt` | `${faker_mt.name()}` |  |
-| `ne_NP` | 尼泊尔语 | नेपाली | `ne` | `${faker_ne.name()}` |  |
-| `nl_BE` | 荷兰语（比利时） | Nederlands | `nl` | `${faker_nl.name()}` |  |
-| `nl_NL` | 荷兰语 | Nederlands | `nl` | `${faker_nl.name()}` |  |
-| `no_NO` | 挪威语 | Norsk | `no` | `${faker_no.name()}` |  |
-| `or_IN` | 奥里亚语（印度） | ଓଡ଼ିଆ | `or` | `${faker_or.name()}` |  |
-| `pl_PL` | 波兰语 | Polski | `pl` | `${faker_pl.name()}` |  |
-| `pt_BR` | 葡萄牙语（巴西） | Português | `pt` | `${faker_pt.name()}` |  |
-| `pt_PT` | 葡萄牙语 | Português | `pt` | `${faker_pt.name()}` |  |
-| `ro_RO` | 罗马尼亚语 | Română | `ro` | `${faker_ro.name()}` |  |
-| `ru_RU` | 俄语（俄罗斯） | Русский | `ru` | `${faker_ru.name()}` |  |
-| `sk_SK` | 斯洛伐克语 | Slovenčina | `sk` | `${faker_sk.name()}` |  |
-| `sl_SI` | 斯洛文尼亚语 | Slovenski | `sl` | `${faker_sl.name()}` |  |
-| `sq_AL` | 阿尔巴尼亚语 | Shqip | `sq` | `${faker_sq.name()}` |  |
-| `sv_SE` | 瑞典语 | Svenska | `sv` | `${faker_sv.name()}` |  |
-| `sw` | 斯瓦希里语 | Kiswahili | `sw` | `${faker_sw.name()}` |  |
-| `ta_IN` | 泰米尔语（印度） | தமிழ் | `ta` | `${faker_ta.name()}` |  |
-| `th` | 泰语 | ไทย | `th` | `${faker_th.name()}` |  |
-| `th_TH` | 泰语（泰国） | ไทย | `th` | `${faker_th.name()}` |  |
-| `tl_PH` | 塔加洛语（菲律宾） | Tagalog | `tl` | `${faker_tl.name()}` |  |
-| `tr_TR` | 土耳其语 | Türkçe | `tr` | `${faker_tr.name()}` |  |
-| `tw_GH` | 汤加语 | Lea faka-Tonga | `tw` | `${faker_tw.name()}` |  |
-| `uk_UA` | 乌克兰语 | Українська | `uk` | `${faker_uk.name()}` |  |
-| `vi_VN` | 越南语 | Tiếng Việt | `vi` | `${faker_vi.name()}` |  |
-| `yo_NG` | 约鲁巴语（尼日利亚） | Yorùbá | `yo` | `${faker_yo.name()}` |  |
-| `zu_ZA` | 祖鲁语（南非） | isiZulu | `zu` | `${faker_zu.name()}` |  |
+标记取 locale 代码的语言段（`en_US` → `en`）。93 个 locale 共 56 个
+唯一标记，同一标记下有多个 locale 时，`${faker_xx}` 固定解析到**带 ★ 的
+那一行**；要精确到某个国家，用 `${faker("xx_XX")}` 显式指定。
+
+| 代码 | 中文名 | 自称 | 语言标记 | 模板写法 | ★ 默认 | 备注 |
+|------|--------|------|----------|----------|--------|------|
+| `zh_CN` | 简体中文 | 简体中文 | `zh` | `${faker_zh.name()}` | ★ |  |
+| `zh_TW` | 繁体中文 | 繁體中文 | `zh` | `${faker_zh.name()}` |  |  |
+| `ar_AA` | 阿拉伯语 | العربية | `ar` | `${faker_ar.name()}` | ★ |  |
+| `ar_AE` | 阿拉伯语（阿联酋） | العربية | `ar` | `${faker_ar.name()}` |  |  |
+| `ar_BH` | 阿拉伯语（巴林） | العربية | `ar` | `${faker_ar.name()}` |  |  |
+| `ar_EG` | 阿拉伯语（埃及） | العربية | `ar` | `${faker_ar.name()}` |  |  |
+| `ar_JO` | 阿拉伯语（约旦） | العربية | `ar` | `${faker_ar.name()}` |  |  |
+| `ar_PS` | 阿拉伯语（巴勒斯坦） | العربية | `ar` | `${faker_ar.name()}` |  |  |
+| `ar_SA` | 阿拉伯语（沙特阿拉伯） | العربية | `ar` | `${faker_ar.name()}` |  |  |
+| `az_AZ` | 阿塞拜疆语 | Azərbaycan dili | `az` | `${faker_az.name()}` | ★ |  |
+| `bg_BG` | 保加利亚语 | български език | `bg` | `${faker_bg.name()}` | ★ |  |
+| `bn_BD` | 孟加拉语（孟加拉国） | বাংলা | `bn` | `${faker_bn.name()}` | ★ |  |
+| `bs_BA` | 波斯尼亚语（波黑） | bosanski jezik | `bs` | `${faker_bs.name()}` | ★ |  |
+| `cs_CZ` | 捷克语 | čeština | `cs` | `${faker_cs.name()}` | ★ |  |
+| `da_DK` | 丹麦语 | Dansk | `da` | `${faker_da.name()}` | ★ |  |
+| `de` | 德语 | Deutsch | `de` | `${faker_de.name()}` | ★ |  |
+| `de_AT` | 德语（奥地利） | Deutsch | `de` | `${faker_de.name()}` |  |  |
+| `de_CH` | 德语（瑞士） | Deutsch | `de` | `${faker_de.name()}` |  |  |
+| `de_DE` | 德语（德国） | Deutsch | `de` | `${faker_de.name()}` |  |  |
+| `dk_DK` | 丹麦语（旧代码） | Dansk | `dk` | `${faker_dk.name()}` | ★ |  |
+| `el_CY` | 希腊语（塞浦路斯） | Ελληνικά | `el` | `${faker_el.name()}` | ★ |  |
+| `el_GR` | 希腊语 | Ελληνικά | `el` | `${faker_el.name()}` |  |  |
+| `en` | 英语 | English | `en` | `${faker_en.name()}` | ★ |  |
+| `en_AU` | 英语（澳大利亚） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_BD` | 英语（孟加拉国） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_CA` | 英语（加拿大） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_GB` | 英语（英国） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_IE` | 英语（爱尔兰） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_IN` | 英语（印度） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_MS` | 英语（马来西亚） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_NZ` | 英语（新西兰） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_PH` | 英语（菲律宾） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_PK` | 英语（巴基斯坦） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_TH` | 英语（泰国） | English | `en` | `${faker_en.name()}` |  |  |
+| `en_US` | 英语（美国） | English | `en` | `${faker_en.name()}` |  |  |
+| `es` | 西班牙语 | Español | `es` | `${faker_es.name()}` | ★ |  |
+| `es_AR` | 西班牙语（阿根廷） | Español | `es` | `${faker_es.name()}` |  |  |
+| `es_CA` | 西班牙语（加拿大） | Español | `es` | `${faker_es.name()}` |  |  |
+| `es_CL` | 西班牙语（智利） | Español | `es` | `${faker_es.name()}` |  |  |
+| `es_CO` | 西班牙语（哥伦比亚） | Español | `es` | `${faker_es.name()}` |  |  |
+| `es_ES` | 西班牙语（西班牙） | Español | `es` | `${faker_es.name()}` |  |  |
+| `es_MX` | 西班牙语（墨西哥） | Español | `es` | `${faker_es.name()}` |  |  |
+| `et_EE` | 爱沙尼亚语 | eesti | `et` | `${faker_et.name()}` | ★ |  |
+| `fa_IR` | 波斯语（伊朗） | فارسی | `fa` | `${faker_fa.name()}` | ★ |  |
+| `fi_FI` | 芬兰语 | suomi | `fi` | `${faker_fi.name()}` | ★ |  |
+| `fil_PH` | 菲律宾语 | Filipino | `fil` | `${faker_fil.name()}` | ★ |  |
+| `fr_BE` | 法语（比利时） | Français | `fr` | `${faker_fr.name()}` | ★ |  |
+| `fr_CA` | 法语（加拿大） | Français | `fr` | `${faker_fr.name()}` |  |  |
+| `fr_CH` | 法语（瑞士） | Français | `fr` | `${faker_fr.name()}` |  |  |
+| `fr_FR` | 法语（法国） | Français | `fr` | `${faker_fr.name()}` |  |  |
+| `fr_QC` | 法语（魁北克） | Français | `fr` | `${faker_fr.name()}` |  | 已废弃，建议改用 fr_CA |
+| `ga_IE` | 爱尔兰语 | Gaeilge | `ga` | `${faker_ga.name()}` | ★ |  |
+| `he_IL` | 希伯来语（以色列） | עברית | `he` | `${faker_he.name()}` | ★ |  |
+| `hi_IN` | 印地语（印度） | हिन्दी | `hi` | `${faker_hi.name()}` | ★ |  |
+| `hr_HR` | 克罗地亚语 | hrvatski | `hr` | `${faker_hr.name()}` | ★ |  |
+| `hu_HU` | 匈牙利语 | magyar | `hu` | `${faker_hu.name()}` | ★ |  |
+| `hy_AM` | 亚美尼亚语 | Հայերէն | `hy` | `${faker_hy.name()}` | ★ |  |
+| `id_ID` | 印度尼西亚语 | Bahasa Indonesia | `id` | `${faker_id.name()}` | ★ |  |
+| `it_CH` | 意大利语（瑞士） | Italiano | `it` | `${faker_it.name()}` | ★ |  |
+| `it_IT` | 意大利语 | Italiano | `it` | `${faker_it.name()}` |  |  |
+| `ja_JP` | 日语 | 日本語 | `ja` | `${faker_ja.name()}` | ★ |  |
+| `ka_GE` | 格鲁吉亚语 | ქართული | `ka` | `${faker_ka.name()}` | ★ |  |
+| `ko_KR` | 韩语 | 한국어 | `ko` | `${faker_ko.name()}` | ★ |  |
+| `la` | 拉丁语 | Latina | `la` | `${faker_la.name()}` | ★ |  |
+| `lb_LU` | 卢森堡语 | Lëtzebuergesch | `lb` | `${faker_lb.name()}` | ★ |  |
+| `lt_LT` | 立陶宛语 | lietuvių kalba | `lt` | `${faker_lt.name()}` | ★ |  |
+| `lv_LV` | 拉脱维亚语 | latviešu valoda | `lv` | `${faker_lv.name()}` | ★ |  |
+| `mt_MT` | 马耳他语 | Malti | `mt` | `${faker_mt.name()}` | ★ |  |
+| `ne_NP` | 尼泊尔语 | नेपाली | `ne` | `${faker_ne.name()}` | ★ |  |
+| `nl_BE` | 荷兰语（比利时） | Nederlands | `nl` | `${faker_nl.name()}` | ★ |  |
+| `nl_NL` | 荷兰语 | Nederlands | `nl` | `${faker_nl.name()}` |  |  |
+| `no_NO` | 挪威语 | Norsk | `no` | `${faker_no.name()}` | ★ |  |
+| `or_IN` | 奥里亚语（印度） | ଓଡ଼ିଆ | `or` | `${faker_or.name()}` | ★ |  |
+| `pl_PL` | 波兰语 | Polski | `pl` | `${faker_pl.name()}` | ★ |  |
+| `pt_BR` | 葡萄牙语（巴西） | Português | `pt` | `${faker_pt.name()}` | ★ |  |
+| `pt_PT` | 葡萄牙语 | Português | `pt` | `${faker_pt.name()}` |  |  |
+| `ro_RO` | 罗马尼亚语 | Română | `ro` | `${faker_ro.name()}` | ★ |  |
+| `ru_RU` | 俄语（俄罗斯） | Русский | `ru` | `${faker_ru.name()}` | ★ |  |
+| `sk_SK` | 斯洛伐克语 | Slovenčina | `sk` | `${faker_sk.name()}` | ★ |  |
+| `sl_SI` | 斯洛文尼亚语 | Slovenski | `sl` | `${faker_sl.name()}` | ★ |  |
+| `sq_AL` | 阿尔巴尼亚语 | Shqip | `sq` | `${faker_sq.name()}` | ★ |  |
+| `sv_SE` | 瑞典语 | Svenska | `sv` | `${faker_sv.name()}` | ★ |  |
+| `sw` | 斯瓦希里语 | Kiswahili | `sw` | `${faker_sw.name()}` | ★ |  |
+| `ta_IN` | 泰米尔语（印度） | தமிழ் | `ta` | `${faker_ta.name()}` | ★ |  |
+| `th` | 泰语 | ไทย | `th` | `${faker_th.name()}` | ★ |  |
+| `th_TH` | 泰语（泰国） | ไทย | `th` | `${faker_th.name()}` |  |  |
+| `tl_PH` | 塔加洛语（菲律宾） | Tagalog | `tl` | `${faker_tl.name()}` | ★ |  |
+| `tr_TR` | 土耳其语 | Türkçe | `tr` | `${faker_tr.name()}` | ★ |  |
+| `tw_GH` | 汤加语 | Lea faka-Tonga | `tw` | `${faker_tw.name()}` | ★ |  |
+| `uk_UA` | 乌克兰语 | Українська | `uk` | `${faker_uk.name()}` | ★ |  |
+| `vi_VN` | 越南语 | Tiếng Việt | `vi` | `${faker_vi.name()}` | ★ |  |
+| `yo_NG` | 约鲁巴语（尼日利亚） | Yorùbá | `yo` | `${faker_yo.name()}` | ★ |  |
+| `zu_ZA` | 祖鲁语（南非） | isiZulu | `zu` | `${faker_zu.name()}` | ★ |  |
+
+#### faker 方法全表（288 个）
+
+下面列的是「Faker 假数据」分类的全集，与工作台右侧「函数库」抽屉
+逐条对应，每条都能点「试运行」看到真实输出。
+
+自研中文方法（模板里最常用，34 个）：
+
+| 函数 | 说明 | 示例调用 |
+|------|------|---------|
+| `faker.address()` | 随机中文详细地址。 | `${faker.address()}` |
+| `faker.bank_card()` | 随机银行卡号。 | `${faker.bank_card()}` |
+| `faker.bank_card_cn(length=None)` | 随机中国大陆银行卡号（带 Luhn 校验位）。校验位按 Luhn 真实计算。 | `${faker.bank_card_cn()}` |
+| `faker.binary(length=None)` | 随机 0/1 串。 | `${faker.binary(8)}` |
+| `faker.city()` | 随机中文城市名。 | `${faker.city()}` |
+| `faker.color_hex()` | 随机颜色十六进制值。 | `${faker.color_hex()}` |
+| `faker.color_name()` | 随机颜色名。 | `${faker.color_name()}` |
+| `faker.company()` | 随机中文公司名。 | `${faker.company()}` |
+| `faker.currency_code()` | 随机 ISO 4217 货币代码。 | `${faker.currency_code()}` |
+| `faker.email()` | 随机邮箱。自研版；Faker 原生另有 ascii_email/free_email 等变体。 | `${faker.email()}` |
+| `faker.file_ext()` | 随机文件扩展名（不含点）。 | `${faker.file_ext()}` |
+| `faker.first_name()` | 随机名（不含姓）。 | `${faker.first_name()}` |
+| `faker.id_card()` | 随机中国大陆身份证号。等价于 id_card_cn()，保留是为了兼容旧模板。 | `${faker.id_card()}` |
+| `faker.id_card_cn()` | 随机中国大陆身份证号（带 GB11643 校验位）。校验位按 GB11643 真实计算，不是随机 18 位数字。 | `${faker.id_card_cn()}` |
+| `faker.ipv4()` | 随机 IPv4 地址。自研版保证不与 ipv4_private() 冲突。 | `${faker.ipv4()}` |
+| `faker.ipv6()` | 随机 IPv6 地址。 | `${faker.ipv6()}` |
+| `faker.language_tag()` | 随机 BCP 47 语言标签。 | `${faker.language_tag()}` |
+| `faker.last_name()` | 随机姓。 | `${faker.last_name()}` |
+| `faker.latitude()` | 随机纬度。 | `${faker.latitude()}` |
+| `faker.longitude()` | 随机经度。 | `${faker.longitude()}` |
+| `faker.mobile(operator=None)` | 随机中国大陆手机号，可指定运营商。operator 可传 'mobile'/'unicom'/'telecom'；不传则随机。 | `${faker.mobile()}` |
+| `faker.name()` | 随机姓名。 | `${faker.name()}` |
+| `faker.paragraph()` | 随机一段话。自研版走 Faker 基础 provider。 | `${faker.paragraph()}` |
+| `faker.phone()` | 随机电话（phone_number 的别名）。 | `${faker.phone()}` |
+| `faker.phone_number()` | 随机电话号码。自研版默认给出符合 locale 的号码；Faker 原生的 phone_number 已由它接管。 | `${faker.phone_number()}` |
+| `faker.plate_cn()` | 随机中国大陆车牌号。 | `${faker.plate_cn()}` |
+| `faker.province()` | 随机中文省份名。 | `${faker.province()}` |
+| `faker.semver()` | 随机语义化版本号。 | `${faker.semver()}` |
+| `faker.sentence()` | 随机一句话。自研版走 Faker 基础 provider，短句更贴近中文语感。 | `${faker.sentence()}` |
+| `faker.text(max_length=100)` | 随机文本段落，可指定最大字符数。字符数下限 5（Faker 原生限制），上限自动钳到 10000 防止单个模板撑爆内存。 | `${faker.text(50)}` |
+| `faker.unix_timestamp()` | 当前 Unix 秒级时间戳。 | `${faker.unix_timestamp()}` |
+| `faker.uscc()` | 随机统一社会信用代码（18 位，带校验位）。校验位按 GB32100 真实计算。 | `${faker.uscc()}` |
+| `faker.user_agent()` | 随机浏览器 User-Agent。 | `${faker.user_agent()}` |
+| `faker.uuid4()` | 随机 UUID v4。与内置 uuid_v4() 等价，独立名只是模板里读起来更顺。 | `${faker.uuid4()}` |
+
+<details>
+<summary>其余 254 个 Faker 官方方法（点击展开）</summary>
+
+| 函数 | 说明 | 示例调用 |
+|------|------|---------|
+| `faker.aba()` | 随机美国银行账号。 | `${faker.aba()}` |
+| `faker.administrative_unit()` | 随机一级行政区。 | `${faker.administrative_unit()}` |
+| `faker.am_pm()` | 随机 AM/PM。 | `${faker.am_pm()}` |
+| `faker.android_platform_token()` | 随机 Android 平台令牌。 | `${faker.android_platform_token()}` |
+| `faker.ascii_company_email()` | 随机 ASCII 公司邮箱。 | `${faker.ascii_company_email()}` |
+| `faker.ascii_email()` | 随机 ASCII 邮箱。 | `${faker.ascii_email()}` |
+| `faker.ascii_free_email()` | 随机 ASCII 免费邮箱。 | `${faker.ascii_free_email()}` |
+| `faker.ascii_safe_email()` | 随机 ASCII 保守邮箱（不插中间名）。 | `${faker.ascii_safe_email()}` |
+| `faker.bank_country()` | 随机银行所在国家代码。 | `${faker.bank_country()}` |
+| `faker.basic_phone_number()` | 随机基础电话号码（不带格式修饰）。 | `${faker.basic_phone_number()}` |
+| `faker.bban()` | 随机 BBAN（基本银行账号）。 | `${faker.bban()}` |
+| `faker.boolean(chance_of_getting_true=50)` | 随机布尔值。 | `${faker.boolean()}` |
+| `faker.bothify(text='## ??', letters=...)` | 按模板生成随机串（# 换数字，? 换字母）。 | `${faker.bothify()}` |
+| `faker.bs()` | 随机 Base64 串。 | `${faker.bs()}` |
+| `faker.building_number()` | 随机门牌号。 | `${faker.building_number()}` |
+| `faker.catch_phrase()` | 随机企业口号。 | `${faker.catch_phrase()}` |
+| `faker.century()` | 随机世纪。 | `${faker.century()}` |
+| `faker.chrome(version_from=13, version_to=63, build_from=800, build_to=899)` | 随机 Chrome 版本。 | `${faker.chrome()}` |
+| `faker.city_prefix()` | 随机城市前缀（North/South 等）。 | `${faker.city_prefix()}` |
+| `faker.city_suffix()` | 随机城市后缀（town/ville 等）。 | `${faker.city_suffix()}` |
+| `faker.color(hue=None, luminosity=None, color_format='hex')` | 随机颜色名。 | `${faker.color()}` |
+| `faker.color_hsl(hue=None, luminosity=None)` | 随机 HSL 颜色。 | `${faker.color_hsl()}` |
+| `faker.color_hsv(hue=None, luminosity=None)` | 随机 HSV 颜色。 | `${faker.color_hsv()}` |
+| `faker.color_rgb(hue=None, luminosity=None)` | 随机 RGB 颜色。返回 RGBColor 对象，模板里会渲染成字符串。 | `${faker.color_rgb()}` |
+| `faker.color_rgb_float(hue=None, luminosity=None)` | 随机 RGB 浮点颜色。 | `${faker.color_rgb_float()}` |
+| `faker.company_email()` | 随机公司邮箱。 | `${faker.company_email()}` |
+| `faker.company_suffix()` | 随机公司后缀（Inc./Ltd. 等）。 | `${faker.company_suffix()}` |
+| `faker.coordinate(center=None, radius=0.001)` | 随机坐标元组。 | `${faker.coordinate()}` |
+| `faker.country()` | 随机国家名。 | `${faker.country()}` |
+| `faker.country_calling_code()` | 随机国际电话区号。 | `${faker.country_calling_code()}` |
+| `faker.country_code(representation='alpha-2')` | 随机国家二字码。 | `${faker.country_code()}` |
+| `faker.credit_card_expire(start='now', end='+10y', date_format='%m/%y')` | 随机信用卡到期时间。 | `${faker.credit_card_expire()}` |
+| `faker.credit_card_full(card_type=None)` | 随机完整卡号（含有效期与 CVV）。 | `${faker.credit_card_full()}` |
+| `faker.credit_card_number(card_type=None)` | 随机信用卡号。 | `${faker.credit_card_number()}` |
+| `faker.credit_card_provider(card_type=None)` | 随机信用卡品牌。 | `${faker.credit_card_provider()}` |
+| `faker.credit_card_security_code(card_type=None)` | 随机 CVV。 | `${faker.credit_card_security_code()}` |
+| `faker.cryptocurrency()` | 随机加密货币。 | `${faker.cryptocurrency()}` |
+| `faker.cryptocurrency_code()` | 随机加密货币代码。 | `${faker.cryptocurrency_code()}` |
+| `faker.cryptocurrency_name()` | 随机加密货币名。 | `${faker.cryptocurrency_name()}` |
+| `faker.csv(header=None, data_columns=..., num_rows=10, include_row_ids=False)` | 随机 CSV 文本。 | `${faker.csv()}` |
+| `faker.currency()` | 随机货币代码。 | `${faker.currency()}` |
+| `faker.currency_name()` | 随机货币名。 | `${faker.currency_name()}` |
+| `faker.currency_symbol(code=None)` | 随机货币符号。 | `${faker.currency_symbol()}` |
+| `faker.current_country()` | 当前语言所属的国家名。 | `${faker.current_country()}` |
+| `faker.current_country_code()` | 当前语言所属的国家二字码。 | `${faker.current_country_code()}` |
+| `faker.date(pattern='%Y-%m-%d', end_datetime=None)` | 随机日期。 | `${faker.date()}` |
+| `faker.date_between(start_date='-30y', end_date='today', pattern=None)` | 指定起止日期之间的随机日期。 | `${faker.date_between()}` |
+| `faker.date_between_dates(date_start=None, date_end=None, pattern=None)` | 两个日期之间的随机日期。 | `${faker.date_between_dates()}` |
+| `faker.date_object(end_datetime=None)` | 随机 date 对象。 | `${faker.date_object()}` |
+| `faker.date_of_birth(tzinfo=None, minimum_age=0, maximum_age=115, pattern=None)` | 随机出生日期（默认 18–80 岁）。 | `${faker.date_of_birth()}` |
+| `faker.date_this_century(before_today=True, after_today=False, pattern=None)` | 本世纪内的随机日期。 | `${faker.date_this_century()}` |
+| `faker.date_this_decade(before_today=True, after_today=False, pattern=None)` | 本十年内的随机日期。 | `${faker.date_this_decade()}` |
+| `faker.date_this_month(before_today=True, after_today=False, pattern=None)` | 本月内的随机日期。 | `${faker.date_this_month()}` |
+| `faker.date_this_year(before_today=True, after_today=False, pattern=None)` | 本年内的随机日期。 | `${faker.date_this_year()}` |
+| `faker.date_time(tzinfo=None, end_datetime=None)` | 随机 datetime。 | `${faker.date_time()}` |
+| `faker.date_time_ad(tzinfo=None, end_datetime=None, start_datetime=None)` | 公元后的随机 datetime。 | `${faker.date_time_ad()}` |
+| `faker.date_time_between(start_date='-30y', end_date='now', tzinfo=None)` | 指定起止之间的随机 datetime。 | `${faker.date_time_between()}` |
+| `faker.date_time_between_dates(datetime_start=None, datetime_end=None, tzinfo=None)` | 两个时刻之间的随机 datetime。 | `${faker.date_time_between_dates()}` |
+| `faker.date_time_this_century(before_now=True, after_now=False, tzinfo=None)` | 本世纪内的随机 datetime。 | `${faker.date_time_this_century()}` |
+| `faker.date_time_this_decade(before_now=True, after_now=False, tzinfo=None)` | 本十年内的随机 datetime。 | `${faker.date_time_this_decade()}` |
+| `faker.date_time_this_month(before_now=True, after_now=False, tzinfo=None)` | 本月内的随机 datetime。 | `${faker.date_time_this_month()}` |
+| `faker.date_time_this_year(before_now=True, after_now=False, tzinfo=None)` | 本年内的随机 datetime。 | `${faker.date_time_this_year()}` |
+| `faker.day_of_month()` | 随机几号。 | `${faker.day_of_month()}` |
+| `faker.day_of_week()` | 随机星期几。 | `${faker.day_of_week()}` |
+| `faker.dga(year=None, month=None, day=None, tld=None, length=None)` | 随机恶意软件域名（用于验证你的拦截逻辑）。生成的是恶意软件域名样本，用于验证你的拦截逻辑。 | `${faker.dga()}` |
+| `faker.domain_name(levels=1)` | 随机域名。 | `${faker.domain_name()}` |
+| `faker.domain_word()` | 随机域名主体词。 | `${faker.domain_word()}` |
+| `faker.dsv(dialect='faker-csv', header=None, data_columns=..., num_rows=10, include_row_ids=False)` | 随机自定义分隔符文本。 | `${faker.dsv()}` |
+| `faker.ean(length=13, prefixes=...)` | 随机 EAN 条码。 | `${faker.ean()}` |
+| `faker.ean13(prefixes=..., leading_zero=None)` | 随机 13 位 EAN 条码。 | `${faker.ean13()}` |
+| `faker.ean8(prefixes=...)` | 随机 8 位 EAN 条码。 | `${faker.ean8()}` |
+| `faker.ein()` | 随机美国雇主识别号（EIN）。美国税号，仅美国可用。 | `${faker("en_US").ein()}` |
+| `faker.emoji()` | 随机 emoji。 | `${faker.emoji()}` |
+| `faker.file_extension(category=None)` | 随机文件扩展名（含点）。 | `${faker.file_extension()}` |
+| `faker.file_name(category=None, extension=None)` | 随机文件名。 | `${faker.file_name()}` |
+| `faker.file_path(depth=1, category=None, extension=None, absolute=True, file_system_rule='linux')` | 随机文件路径。 | `${faker.file_path()}` |
+| `faker.firefox()` | 随机 Firefox 版本。 | `${faker.firefox()}` |
+| `faker.first_name_female()` | 随机女性名。 | `${faker.first_name_female()}` |
+| `faker.first_name_male()` | 随机男性名。 | `${faker.first_name_male()}` |
+| `faker.first_name_nonbinary()` | 随机中性名。 | `${faker.first_name_nonbinary()}` |
+| `faker.fixed_width(data_columns=None, num_rows=10, align='left')` | 随机定宽文本。 | `${faker.fixed_width()}` |
+| `faker.free_email()` | 随机免费邮箱。 | `${faker.free_email()}` |
+| `faker.free_email_domain()` | 随机免费邮箱域名。 | `${faker.free_email_domain()}` |
+| `faker.future_date(end_date='+30d', tzinfo=None, pattern=None)` | 未来某天。 | `${faker.future_date()}` |
+| `faker.future_datetime(end_date='+30d', tzinfo=None)` | 未来某时刻。 | `${faker.future_datetime()}` |
+| `faker.get_words_list(part_of_speech=None, ext_word_list=None)` | 按词性返回词表。 | `${faker.get_words_list()}` |
+| `faker.hex_color()` | 随机十六进制颜色。 | `${faker.hex_color()}` |
+| `faker.hexify(text='^^^^', upper=False)` | 按模板生成随机十六进制串。 | `${faker.hexify()}` |
+| `faker.hostname(levels=1)` | 随机主机名。 | `${faker.hostname()}` |
+| `faker.http_method()` | 随机 HTTP 方法。 | `${faker.http_method()}` |
+| `faker.http_status_code(include_unassigned=True)` | 随机 HTTP 状态码。 | `${faker.http_status_code()}` |
+| `faker.iana_id()` | 随机 IANA 编号。 | `${faker.iana_id()}` |
+| `faker.iban()` | 随机 IBAN。 | `${faker.iban()}` |
+| `faker.image(size=..., image_format='png', hue=None, luminosity=None)` | 随机占位图片（base64 data URI）。**需要安装 Pillow**才能运行，未安装时调用会直接报错；不需要图片/ XML 的话用相邻方法代替。 | `${faker.image()}` |
+| `faker.image_url(width=None, height=None, placeholder_url=None)` | 随机图片 URL。 | `${faker.image_url()}` |
+| `faker.internet_explorer()` | 随机 IE 版本。 | `${faker.internet_explorer()}` |
+| `faker.invalid_ssn()` | 随机无效美国社会安全号（用于测校验逻辑）。故意造出的无效 SSN，仅美国可用。 | `${faker("en_US").invalid_ssn()}` |
+| `faker.ios_platform_token()` | 随机 iOS 平台令牌。 | `${faker.ios_platform_token()}` |
+| `faker.ipv4_network_class()` | 随机 IPv4 网络类别。 | `${faker.ipv4_network_class()}` |
+| `faker.ipv4_private(network=False, address_class=None)` | 随机私有网段 IPv4（10./192.168. 等）。 | `${faker.ipv4_private()}` |
+| `faker.ipv4_public(network=False, address_class=None)` | 随机公网 IPv4。 | `${faker.ipv4_public()}` |
+| `faker.isbn10(separator='-')` | 随机 ISBN-10。 | `${faker.isbn10()}` |
+| `faker.isbn13(separator='-')` | 随机 ISBN-13。 | `${faker.isbn13()}` |
+| `faker.iso8601(tzinfo=None, end_datetime=None, sep='T', timespec='auto')` | 随机 ISO-8601 时间串。 | `${faker.iso8601()}` |
+| `faker.itin()` | 随机美国纳税人识别号（ITIN）。美国纳税人识别号，仅美国可用。 | `${faker("en_US").itin()}` |
+| `faker.job()` | 随机职业。 | `${faker.job()}` |
+| `faker.json(data_columns=None, num_rows=10, indent=None)` | 随机 JSON 文本。 | `${faker.json()}` |
+| `faker.json_bytes(data_columns=None, num_rows=10, indent=None)` | 随机 JSON 字节串。 | `${faker.json_bytes()}` |
+| `faker.language_code()` | 随机 ISO 639-1 语言代码。 | `${faker.language_code()}` |
+| `faker.language_name()` | 随机语言名。 | `${faker.language_name()}` |
+| `faker.last_name_female()` | 随机女性姓。 | `${faker.last_name_female()}` |
+| `faker.last_name_male()` | 随机男性姓。 | `${faker.last_name_male()}` |
+| `faker.last_name_nonbinary()` | 随机中性姓。 | `${faker.last_name_nonbinary()}` |
+| `faker.latlng()` | 随机经纬度元组。 | `${faker.latlng()}` |
+| `faker.lexify(text='????', letters=...)` | 按模板生成随机字母串。 | `${faker.lexify()}` |
+| `faker.license_plate()` | 随机车牌号（按语言本地化）。 | `${faker.license_plate()}` |
+| `faker.linux_platform_token()` | 随机 Linux 平台令牌。 | `${faker.linux_platform_token()}` |
+| `faker.linux_processor()` | 随机 Linux 处理器名。 | `${faker.linux_processor()}` |
+| `faker.local_latlng(country_code='US', coords_only=False)` | 本地随机经纬度元组。 | `${faker.local_latlng()}` |
+| `faker.localized_ean(length=13)` | 按语言本地化的 EAN 条码。 | `${faker.localized_ean()}` |
+| `faker.localized_ean13()` | 按语言本地化的 13 位 EAN 条码。 | `${faker.localized_ean13()}` |
+| `faker.localized_ean8()` | 按语言本地化的 8 位 EAN 条码。 | `${faker.localized_ean8()}` |
+| `faker.location_on_land(coords_only=False)` | 随机陆地点坐标。 | `${faker.location_on_land()}` |
+| `faker.mac_address(multicast=False)` | 随机 MAC 地址。 | `${faker.mac_address()}` |
+| `faker.mac_platform_token()` | 随机 macOS 平台令牌。 | `${faker.mac_platform_token()}` |
+| `faker.mac_processor()` | 随机 Mac 处理器名。 | `${faker.mac_processor()}` |
+| `faker.md5(raw_output=False)` | 随机内容的 MD5 十六进制摘要。与内置 md5() 等价；模板里直接写 ${md5(...)} 更短。 | `${faker.md5()}` |
+| `faker.military_apo()` | 随机美军 APO 地址。美军 APO/FPO 地址格式，仅美国可用。 | `${faker("en_US").military_apo()}` |
+| `faker.military_dpo()` | 随机美军 DPO 地址。美军 DPO 地址格式，仅美国可用。 | `${faker("en_US").military_dpo()}` |
+| `faker.military_ship()` | 随机军舰地址。军舰地址格式，仅美国可用。 | `${faker("en_US").military_ship()}` |
+| `faker.military_state()` | 随机美军州代码。美军州代码，仅美国可用。 | `${faker("en_US").military_state()}` |
+| `faker.mime_type(category=None)` | 随机 MIME 类型。 | `${faker.mime_type()}` |
+| `faker.month()` | 随机月份数字。 | `${faker.month()}` |
+| `faker.month_name()` | 随机月份名。 | `${faker.month_name()}` |
+| `faker.msisdn()` | 随机 MSISDN（移动台国际号码）。 | `${faker.msisdn()}` |
+| `faker.name_female()` | 随机女性姓名。 | `${faker.name_female()}` |
+| `faker.name_male()` | 随机男性姓名。 | `${faker.name_male()}` |
+| `faker.name_nonbinary()` | 随机中性姓名。 | `${faker.name_nonbinary()}` |
+| `faker.nic_handle(suffix='FAKE')` | 随机 NIC 句柄。 | `${faker.nic_handle()}` |
+| `faker.nic_handles(count=1, suffix='????')` | 随机 NIC 句柄列表。 | `${faker.nic_handles()}` |
+| `faker.null_boolean()` | 随机 True/False/None。 | `${faker.null_boolean()}` |
+| `faker.numerify(text='###')` | 按模板生成随机数字串。 | `${faker.numerify()}` |
+| `faker.opera()` | 随机 Opera 版本。 | `${faker.opera()}` |
+| `faker.paragraphs(nb=3, ext_word_list=None)` | 随机若干段话。参数为 paragraph_count。 | `${faker.paragraphs()}` |
+| `faker.passport_dates(birthday=...)` | 随机护照签发/到期日期区间。 | `${faker.passport_dates()}` |
+| `faker.passport_dob()` | 随机护照上的出生日期。 | `${faker.passport_dob()}` |
+| `faker.passport_full()` | 随机完整护照记录（dict）。返回 dict。 | `${faker.passport_full()}` |
+| `faker.passport_gender(seed=0)` | 随机护照性别标记。 | `${faker.passport_gender()}` |
+| `faker.passport_number()` | 随机护照号。 | `${faker.passport_number()}` |
+| `faker.passport_owner(gender='X')` | 随机护照持有人姓名。 | `${faker.passport_owner()}` |
+| `faker.password(length=10, special_chars=True, digits=True, upper_case=True, lower_case=True)` | 随机密码。 | `${faker.password()}` |
+| `faker.past_date(start_date='-30d', tzinfo=None, pattern=None)` | 过去某天。 | `${faker.past_date()}` |
+| `faker.past_datetime(start_date='-30d', tzinfo=None)` | 过去某时刻。 | `${faker.past_datetime()}` |
+| `faker.port_number(is_system=False, is_user=False, is_dynamic=False)` | 随机端口号。 | `${faker.port_number()}` |
+| `faker.postalcode()` | 随机邮政编码（美式拼写）。有本地实现时按本地格式给；中文下回退到美国邮编。 | `${faker.postalcode()}` |
+| `faker.postalcode_in_state(state_abbr=None)` | 按州返回的随机邮编（仅美国）。 | `${faker.postalcode_in_state()}` |
+| `faker.postalcode_plus4()` | 随机 ZIP+4 邮编（仅美国）。 | `${faker.postalcode_plus4()}` |
+| `faker.postcode()` | 随机邮政编码。通用邮编，中文下有本地实现。 | `${faker.postcode()}` |
+| `faker.postcode_in_state(state_abbr=None)` | 按州返回的随机邮编（仅美国）。 | `${faker.postcode_in_state()}` |
+| `faker.prefix()` | 随机称谓前缀（Mr./Dr. 等）。 | `${faker("en_US").prefix()}` |
+| `faker.prefix_female()` | 随机女性称谓前缀。 | `${faker("en_US").prefix_female()}` |
+| `faker.prefix_male()` | 随机男性称谓前缀。 | `${faker("en_US").prefix_male()}` |
+| `faker.prefix_nonbinary()` | 随机中性称谓前缀。 | `${faker("en_US").prefix_nonbinary()}` |
+| `faker.pricetag()` | 随机价格标签。 | `${faker.pricetag()}` |
+| `faker.profile(fields=None, sex=None)` | 随机完整档案（dict）。返回 dict，JSON 响应模板里可直接引用其中的键。 | `${faker.profile()}` |
+| `faker.psv(header=None, data_columns=..., num_rows=10, include_row_ids=False)` | 随机冰岛个人身份号码。 | `${faker.psv()}` |
+| `faker.pybool(truth_probability=50)` | 随机 Python 布尔值。 | `${faker.pybool()}` |
+| `faker.pydecimal(left_digits=None, right_digits=None, positive=None, min_value=None, max_value=None)` | 随机 Decimal。 | `${faker.pydecimal()}` |
+| `faker.pydict(nb_elements=10, variable_nb_elements=True, value_types=None, allowed_types=None)` | 随机 dict。 | `${faker.pydict()}` |
+| `faker.pyfloat(left_digits=None, right_digits=None, positive=None, min_value=None, max_value=None)` | 随机 float。 | `${faker.pyfloat()}` |
+| `faker.pyint(min_value=0, max_value=9999, step=1)` | 随机 int。 | `${faker.pyint()}` |
+| `faker.pyiterable(nb_elements=10, variable_nb_elements=True, value_types=None, allowed_types=None)` | 随机可迭代对象。 | `${faker.pyiterable()}` |
+| `faker.pylist(nb_elements=10, variable_nb_elements=True, value_types=None, allowed_types=None)` | 随机 list。 | `${faker.pylist()}` |
+| `faker.pyobject(object_type=None)` | 随机对象（可能为 None）。 | `${faker.pyobject()}` |
+| `faker.pyset(nb_elements=10, variable_nb_elements=True, value_types=None, allowed_types=None)` | 随机 set。 | `${faker.pyset()}` |
+| `faker.pystr(min_chars=None, max_chars=20, prefix='', suffix='')` | 随机 str。 | `${faker.pystr()}` |
+| `faker.pystr_format(string_format=..., letters=...)` | 格式化随机字符串。 | `${faker.pystr_format()}` |
+| `faker.pystruct(count=10, value_types=None, allowed_types=None)` | 随机命名元组。 | `${faker.pystruct()}` |
+| `faker.pytimezone()` | 随机时区对象。 | `${faker.pytimezone()}` |
+| `faker.pytuple(nb_elements=10, variable_nb_elements=True, value_types=None, allowed_types=None)` | 随机 tuple。 | `${faker.pytuple()}` |
+| `faker.random_choices(elements=..., length=None)` | 按权重随机取若干个元素。Faker 自带的按权重抽取，与内置 random_weighted() 等价。 | `${faker.random_choices()}` |
+| `faker.random_digit()` | 随机单个数字（0–9）。 | `${faker.random_digit()}` |
+| `faker.random_digit_above_two()` | 随机 2–9 的数字。 | `${faker.random_digit_above_two()}` |
+| `faker.random_digit_not_null()` | 随机 1–9 的数字。 | `${faker.random_digit_not_null()}` |
+| `faker.random_digit_not_null_or_empty()` | 随机空串或 1–9 的数字。 | `${faker.random_digit_not_null_or_empty()}` |
+| `faker.random_digit_or_empty()` | 随机空串或 0–9 的数字。 | `${faker.random_digit_or_empty()}` |
+| `faker.random_element(elements=...)` | 从给定序列随机取一个元素。Faker 自带的随机抽取，与内置 random_choice() 等价。 | `${faker.random_element()}` |
+| `faker.random_elements(elements=..., length=None, unique=False, use_weighting=None)` | 从给定序列取若干个元素（list）。 | `${faker.random_elements()}` |
+| `faker.random_int(min=0, max=9999, step=1)` | 随机整数。Faker 自带的随机整数，与内置 random_int() 等价。 | `${faker.random_int()}` |
+| `faker.random_letter()` | 随机单个字母。 | `${faker.random_letter()}` |
+| `faker.random_letters(length=16)` | 随机若干个字母。参数 letter_count 为字母个数。 | `${faker.random_letters()}` |
+| `faker.random_lowercase_letter()` | 随机小写字母。 | `${faker.random_lowercase_letter()}` |
+| `faker.random_number(digits=None, fix_len=False)` | 随机数字（含小数）。Faker 自带的随机数字（含小数）。 | `${faker.random_number()}` |
+| `faker.random_sample(elements=..., length=None)` | 不重复随机取样。Faker 自带的不重复抽取，与内置 random_sample() 等价。 | `${faker.random_sample()}` |
+| `faker.random_uppercase_letter()` | 随机大写字母。 | `${faker.random_uppercase_letter()}` |
+| `faker.randomize_nb_elements(number=10, le=False, ge=False, min=None, max=None)` | 随机打乱并截断元素。 | `${faker.randomize_nb_elements()}` |
+| `faker.rgb_color()` | 随机 RGB 颜色字符串。 | `${faker.rgb_color()}` |
+| `faker.rgb_css_color()` | 随机 CSS 颜色。 | `${faker.rgb_css_color()}` |
+| `faker.ripe_id()` | 随机 RIPE 网络编号。 | `${faker.ripe_id()}` |
+| `faker.safari()` | 随机 Safari 版本。 | `${faker.safari()}` |
+| `faker.safe_color_name()` | 随机保守颜色名。 | `${faker.safe_color_name()}` |
+| `faker.safe_domain_name()` | 随机保守域名。 | `${faker.safe_domain_name()}` |
+| `faker.safe_email()` | 随机保守邮箱（不插中间名）。 | `${faker.safe_email()}` |
+| `faker.safe_hex_color()` | 随机保守十六进制颜色。 | `${faker.safe_hex_color()}` |
+| `faker.sbn9(separator='-')` | 随机 SBN-9 图书号。 | `${faker.sbn9()}` |
+| `faker.secondary_address()` | 随机公寓/套房号。 | `${faker.secondary_address()}` |
+| `faker.sentences(nb=3, ext_word_list=None)` | 随机若干句话。参数为 sentence_count。 | `${faker.sentences()}` |
+| `faker.sha1(raw_output=False)` | 随机内容的 SHA1 十六进制摘要。与内置 sha1() 等价。 | `${faker.sha1()}` |
+| `faker.sha256(raw_output=False)` | 随机内容的 SHA256 十六进制摘要。与内置 sha256() 等价。 | `${faker.sha256()}` |
+| `faker.simple_profile(sex=None)` | 随机精简档案（dict）。 | `${faker.simple_profile()}` |
+| `faker.slug(value=None)` | 随机 slug（URL 友好串）。 | `${faker.slug()}` |
+| `faker.ssn(taxpayer_identification_number_type='SSN')` | 随机美国社会安全号。美国社会安全号；中文场景要身份证请用 id_card_cn()。 | `${faker.ssn()}` |
+| `faker.state()` | 随机州/省名。只有带本地行政区划实现的语言可用（如 de_DE/it_IT/pt_BR），中文与日文下会直接报错而不是给你一个美国州名。 | `${faker("de_DE").state()}` |
+| `faker.state_abbr(include_territories=True, include_freely_associated_states=True)` | 随机州/省缩写。同上，仅部分语言有本地实现。 | `${faker("it_IT").state_abbr()}` |
+| `faker.street_address()` | 随机街道地址。 | `${faker.street_address()}` |
+| `faker.street_name()` | 随机街道名。 | `${faker.street_name()}` |
+| `faker.street_suffix()` | 随机街道后缀。 | `${faker.street_suffix()}` |
+| `faker.suffix()` | 随机称谓后缀（Jr./III 等）。 | `${faker("en_US").suffix()}` |
+| `faker.suffix_female()` | 随机女性称谓后缀。 | `${faker("en_US").suffix_female()}` |
+| `faker.suffix_male()` | 随机男性称谓后缀。 | `${faker("en_US").suffix_male()}` |
+| `faker.suffix_nonbinary()` | 随机中性称谓后缀。 | `${faker("en_US").suffix_nonbinary()}` |
+| `faker.swift(length=None, primary=False, use_dataset=False)` | 随机 SWIFT/BIC 代码。 | `${faker.swift()}` |
+| `faker.swift11(primary=False, use_dataset=False)` | 随机 11 位 SWIFT 代码。 | `${faker.swift11()}` |
+| `faker.swift8(use_dataset=False)` | 随机 8 位 SWIFT 代码。 | `${faker.swift8()}` |
+| `faker.tar(uncompressed_size=65536, num_files=1, min_file_size=4096, compression=None)` | 随机 tar 压缩包（bytes）。 | `${faker.tar(65536)}` |
+| `faker.texts(nb_texts=3, max_nb_chars=200, ext_word_list=None)` | 随机若干段文本。参数为 text_count。 | `${faker.texts()}` |
+| `faker.time(pattern='%H:%M:%S', end_datetime=None)` | 随机时间（字符串）。 | `${faker.time()}` |
+| `faker.time_delta(end_datetime=None)` | 随机时间间隔（timedelta）。 | `${faker.time_delta()}` |
+| `faker.time_object(end_datetime=None)` | 随机 time 对象。 | `${faker.time_object()}` |
+| `faker.time_series(start_date='-30d', end_date='now', precision=None, distrib=None, tzinfo=None)` | 随机时间序列。 | `${faker.time_series()}` |
+| `faker.timezone()` | 随机时区。 | `${faker.timezone()}` |
+| `faker.tld()` | 随机顶级域名。 | `${faker.tld()}` |
+| `faker.tsv(header=None, data_columns=..., num_rows=10, include_row_ids=False)` | 随机 TSV 文本。 | `${faker.tsv()}` |
+| `faker.unix_device(prefix=None)` | 随机 Unix 设备名。 | `${faker.unix_device()}` |
+| `faker.unix_partition(prefix=None)` | 随机 Unix 分区名。 | `${faker.unix_partition()}` |
+| `faker.unix_time(end_datetime=None, start_datetime=None)` | 随机 Unix 时间（datetime）。 | `${faker.unix_time()}` |
+| `faker.upc_a(upc_ae_mode=False, base=None, number_system_digit=None)` | 随机 UPC-A 条码。 | `${faker.upc_a()}` |
+| `faker.upc_e(base=None, number_system_digit=None, safe_mode=True)` | 随机 UPC-E 条码。 | `${faker.upc_e()}` |
+| `faker.uri(schemes=None, deep=None)` | 随机 URI。 | `${faker.uri()}` |
+| `faker.uri_extension()` | 随机 URI 扩展名。 | `${faker.uri_extension()}` |
+| `faker.uri_page()` | 随机 URI 页码片段。 | `${faker.uri_page()}` |
+| `faker.uri_path(deep=None)` | 随机 URI 路径。 | `${faker.uri_path()}` |
+| `faker.url(schemes=None)` | 随机 URL。 | `${faker.url()}` |
+| `faker.user_name()` | 随机用户名。 | `${faker.user_name()}` |
+| `faker.vin()` | 随机车辆识别代号。 | `${faker.vin()}` |
+| `faker.windows_platform_token()` | 随机 Windows 平台令牌。 | `${faker.windows_platform_token()}` |
+| `faker.word(part_of_speech=None, ext_word_list=None)` | 随机一个单词。单词表来自 locale 自带的 provider。 | `${faker.word()}` |
+| `faker.words(nb=3, ext_word_list=None, part_of_speech=None, unique=False)` | 随机若干个单词。参数 nb 为词数。 | `${faker.words()}` |
+| `faker.xml(nb_elements=10, variable_nb_elements=True, value_types=None, allowed_types=None)` | 随机 XML 文本。**需要安装 xmltodict**才能运行，未安装时调用会直接报错；不需要图片/ XML 的话用相邻方法代替。 | `${faker.xml()}` |
+| `faker.year()` | 随机年份。 | `${faker.year()}` |
+| `faker.zip(uncompressed_size=65536, num_files=1, min_file_size=4096, compression=None)` | 随机 zip 压缩包（bytes）。 | `${faker.zip(65536)}` |
+| `faker.zipcode()` | 随机邮编（美式 ZIP 写法）。35 个语言有本地邮编格式（ja_JP 给 655-1009 这类）；中文下会回退到美国邮编，需要本地邮编请用 postcode()。 | `${faker.zipcode()}` |
+| `faker.zipcode_in_state(state_abbr=None)` | 按州返回的随机 ZIP（仅美国）。 | `${faker.zipcode_in_state()}` |
+| `faker.zipcode_plus4()` | 随机 ZIP+4 邮编（仅美国）。 | `${faker.zipcode_plus4()}` |
+
+</details>
 
 <!-- faker-locales:end -->
-
-#### 常用方法
-
-| 函数 | 说明 | 示例调用 | 输出示例 |
-|------|------|---------|---------|
-| `faker.name()` | 随机姓名（按项目语言） | `${faker.name()}` | `"张伟"` / `"中村 陽子"` |
-| `faker.phone_number()` | 随机电话号码 | `${faker.phone_number()}` | `"13812345678"` |
-| `faker.mobile()` | 随机中国大陆手机号 | `${faker.mobile()}` | `"13812345678"` |
-| `faker.email()` | 随机邮箱 | `${faker.email()}` | `"zhang.wei@example.com"` |
-| `faker.address()` | 随机详细地址 | `${faker.address()}` | `"北京市海淀区..."` |
-| `faker.city()` | 随机城市名 | `${faker.city()}` | `"杭州"` |
-| `faker.id_card_cn()` | 随机身份证号（**校验位真实计算**） | `${faker.id_card_cn()}` | `"110101199003078888"` |
-| `faker.bank_card_cn()` | 随机银行卡号（**Luhn 校验位真实计算**） | `${faker.bank_card_cn()}` | `"6222021234567890"` |
-| `faker.plate_cn()` | 随机车牌号 | `${faker.plate_cn()}` | `"京A12345"` |
-| `faker.uscc()` | 随机统一社会信用代码 | `${faker.uscc()}` | `"91110000MA01ABCD1X"` |
-| `faker.company()` | 随机公司名 | `${faker.company()}` | `"某某科技有限公司"` |
-| `faker.text(max_length=100)` | 随机文本（字符数下限 5，上限自动钳到 10000） | `${faker.text(50)}` | 一段假文本 |
-| `faker.iban()` | 随机 IBAN | `${faker.iban()}` | `"GB82 WEST 1234 5698 7654 32"` |
-| `faker.credit_card_full()` | 随机完整信用卡号 | `${faker.credit_card_full()}` | `"4405 1234 ..."` |
-| `faker.profile()` | 随机完整档案（返回 dict） | `${faker.profile().name}` | `"李丽娟"` |
 
 #### 三个必须知道的坑
 

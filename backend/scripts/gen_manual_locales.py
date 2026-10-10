@@ -2,10 +2,10 @@
 
 ## 为什么要有这个脚本
 
-手册里的「可用假数据语言」是 93 行 + 56 行的两张表，数据源是
-`faker_locales.ALL_LOCALES`。手抄进 markdown 必然与代码脱节 —— 上游 Faker
-加/删一个 locale，手册就悄悄错了，而**没有任何测试会红**（markdown 里的表格
-没人解析）。
+手册 §8.5 里的「可用假数据语言」全表与「faker 方法全表」原先都是手写的，
+数据源是 `faker_locales.ALL_LOCALES` 与 `faker_doc._public_methods()` 的反射。
+手抄进 markdown 必然与代码脱节 —— 上游 Faker 加/删一个 locale 或方法，
+手册就悄悄错了，而**没有任何测试会红**（markdown 里的表格没人解析）。
 
 所以改成：markdown 里放两个占位标记，脚本按数据源渲染进去。CI 跑
 `--check` 就能发现「代码改了但手册没重新生成」。
@@ -30,8 +30,8 @@ MANUAL = REPO / "docs" / "user-manual.md"
 sys.path.insert(0, str(BACKEND))
 
 from app.template.faker_doc import (  # noqa: E402
+    faker_method_markdown_tables,
     locale_markdown_table,
-    marked_writing_markdown_table,
 )
 
 BEGIN = "<!-- faker-locales:begin -->"
@@ -39,28 +39,40 @@ END = "<!-- faker-locales:end -->"
 
 
 def build_block() -> str:
-    # ⚠️ 两个生成函数的返回类型**不一样**，别想当然地都 join：
-    # - marked_writing_markdown_table() -> list[str]，要 join
-    # - locale_markdown_table()        -> str（内部已 join 过），**再 join 会把
+    # ⚠️ 注意两个生成函数的返回类型**不一样**，别想当然地都 join：
+    # - faker_method_markdown_tables() -> (list[str], list[str])，要 join
+    # - locale_markdown_table()       -> str（内部已 join 过），**再 join 会把
     #   每一个字符拆成一行**，手册直接变成 6000+ 行乱码（踩过一次）。
-    marks = "\n".join(marked_writing_markdown_table())
+    common, rest = faker_method_markdown_tables()
     locales = locale_markdown_table()
     return "\n".join([
         BEGIN,
-        "",
-        "#### 语言标记写法（`${faker_xx}`）",
-        "",
-        "标记取 locale 代码的语言段（`en_US` → `en`）。93 个 locale 共有 56 个",
-        "唯一标记，`${faker_xx}` 指向**其中固定一个** —— 下表的「实际语言」列就是",
-        "它真正用的 locale。要精确到某个国家，用 `${faker(\"xx_XX\")}` 显式指定。",
-        "",
-        marks,
         "",
         "#### 可用假数据语言全表（93 个）",
         "",
         "项目设置里的「假数据语言」下拉就是这张表，可按代码、中文名或自称搜索。",
         "",
+        "标记取 locale 代码的语言段（`en_US` → `en`）。93 个 locale 共 56 个",
+        "唯一标记，同一标记下有多个 locale 时，`${faker_xx}` 固定解析到**带 ★ 的",
+        "那一行**；要精确到某个国家，用 `${faker(\"xx_XX\")}` 显式指定。",
+        "",
         locales,
+        "",
+        "#### faker 方法全表（288 个）",
+        "",
+        "下面列的是「Faker 假数据」分类的全集，与工作台右侧「函数库」抽屉",
+        "逐条对应，每条都能点「试运行」看到真实输出。",
+        "",
+        f"自研中文方法（模板里最常用，{len(common) - 2} 个）：",
+        "",
+        "\n".join(common),
+        "",
+        "<details>",
+        f"<summary>其余 {len(rest) - 2} 个 Faker 官方方法（点击展开）</summary>",
+        "",
+        "\n".join(rest),
+        "",
+        "</details>",
         "",
         END,
     ])

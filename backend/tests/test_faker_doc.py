@@ -17,7 +17,7 @@
 - `test_no_label_is_missing`：没有「暂缺中文说明」的降级文案残留。
 - `test_locale_entries_unique_per_mark`：语言条目按标记而非 locale 展开，
   不产出同名条目（否则前端 `v-for :key` 撞键）。
-- `test_locale_tables_match_source`：手册两张表与 `ALL_LOCALES` 同源。
+- `test_locale_tables_match_source`：手册语言表与 `ALL_LOCALES` 同源。
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ from app.template.faker_doc import (
     _public_methods,
     faker_locale_entries,
     faker_method_entries,
+    faker_method_markdown_tables,
     locale_markdown_table,
 )
 from app.template.manual import list_categories, list_functions
@@ -310,7 +311,7 @@ def test_list_functions_by_category_filters():
 
 
 def test_locale_tables_match_source():
-    """手册两张表由 `ALL_LOCALES` 生成，必须每个 locale 都出现且不多不少。"""
+    """手册语言表由 `ALL_LOCALES` 生成，必须每个 locale 都出现且不多不少。"""
     table = locale_markdown_table()
     for loc in faker_locales.ALL_LOCALES:
         assert f"`{loc.code}`" in table, f"语言全表缺 {loc.code}"
@@ -345,6 +346,11 @@ def test_locale_table_stars_match_by_short():
     )
 
     # 7 列这件事不能裸奔：所有正文行列数必须与表头一致，少列/多列都要红。
+    # 分隔行也纳入比较 —— 它同样决定渲染出的表格宽度，只查正文会漏掉
+    # 「表头 7 列、分隔线 6 列」这种 markdown 静默渲染歪的情况。
+    assert len(lines[1].split("|")) == len(header.split("|")), (
+        f"分隔行列数与表头不一致: {lines[1]!r}"
+    )
     assert all(len(ln.split("|")) == len(header.split("|")) for ln in body), (
         f"正文行列数与表头不一致: 表头 {len(header.split('|'))} 列"
     )
@@ -380,14 +386,88 @@ def test_generated_tables_have_no_character_split_lines():
     正文行，出现就是被 join 坏了。
     """
     allowed = {"", "|", "-", "#", ">", "*", ":", "："}
+    common, rest = faker_method_markdown_tables()
     for name, table in (
         ("locale_markdown_table", locale_markdown_table().splitlines()),
+        ("faker_method_markdown_tables", common + rest),
     ):
         bad = [
             ln for ln in table
             if len(ln.strip()) == 1 and ln.strip() not in allowed
         ]
         assert not bad, f"{name} 出现逐字符拆行: {bad[:5]}"
+
+
+def test_faker_method_markdown_tables_cover_every_entry():
+    """方法全表必须一条不漏地覆盖函数库面板的 faker 分类。"""
+    common, rest = faker_method_markdown_tables()
+    headers = 2  # 每段各一行表头 + 一行分隔线
+    body = common[headers:] + rest[headers:]
+    names = {ln.split("`")[1] for ln in body}
+    expected = {e["signature"] for e in faker_method_entries()}
+    assert names == expected, (
+        f"缺: {sorted(expected - names)[:5]} 多: {sorted(names - expected)[:5]}"
+    )
+
+
+def test_faker_method_markdown_tables_split_own_first():
+    """自研方法必须在常用段，其余在折叠段。"""
+    common, rest = faker_method_markdown_tables()
+    # 表格里写的是**真实签名**（`faker.bank_card_cn(length=None)`），自研集合是
+    # 裸方法名（`bank_card_cn`），两边都要归一到 `faker.<方法名>` 再比。
+    common_names = {
+        ln.split("`")[1].split("(")[0] for ln in common[2:]
+    }
+    # `locale` 是「当前语言」属性，由 faker_locale_entries() 单独出条目（避免
+    # 两处同名撞 Vue 的 :key），因此**不在**方法全表里，比较时要排除。
+    own = {
+        f"faker.{name}"
+        for name, member in vars(type(faker_fns.faker_namespace())).items()
+        if not name.startswith("_") and (callable(member) or name == "locale")
+    } - {f"faker.{n}" for n in _HIDDEN}
+    assert common_names == own, (
+        f"常用段与自研方法不符，多: {sorted(common_names - own)[:5]} "
+        f"缺: {sorted(own - common_names)[:5]}"
+    )
+    assert not any(
+        ln.split("`")[1].split("(")[0] in common_names for ln in rest[2:]
+    ), "折叠段重复包含了常用段的方法"
+
+
+def test_generated_table_functions_return_expected_types():
+    """生成函数的返回类型必须是调用方假定的那个。
+
+    真实事故：`gen_manual_locales.py` 对两个生成函数都 `"\n".join(...)`，但
+    `locale_markdown_table()` 返回的是**已 join 好的 str**，再 join 等于每个
+    字符拆一行，手册从 2100 行变成 8397 行。所以这里把返回类型钉死。
+    """
+    assert isinstance(locale_markdown_table(), str), (
+        "locale_markdown_table 必须返回 str（内部已 join），"
+        "返回 list 会让调用方二次 join 导致逐字符拆行"
+    )
+    common, rest = faker_method_markdown_tables()
+    assert isinstance(common, list) and isinstance(rest, list), (
+        "faker_method_markdown_tables 必须返回 (list[str], list[str])，"
+        "两段都是待 join 的行"
+    )
+    assert all(isinstance(ln, str) for ln in common + rest), (
+        "方法全表的每一行都必须是 str"
+    )
+
+
+def test_faker_method_tables_header_and_separator_columns_match():
+    """两段表各自的表头、分隔线、正文列数必须一致。
+
+    markdown 表格少一列不会报错，只会静默渲染歪，所以列数要钉死。
+    """
+    common, rest = faker_method_markdown_tables()
+    for name, table in (("常用段", common), ("折叠段", rest)):
+        assert len(table) > 2, f"{name} 只有表头没有正文"
+        for idx in (0, 1, 2, len(table) - 1):
+            cols = len(table[idx].split("|"))
+            assert cols == len(table[0].split("|")), (
+                f"{name} 第 {idx} 行列数与表头不一致: {table[idx]!r}"
+            )
 
 
 def test_labels_table_has_no_stale_entries():

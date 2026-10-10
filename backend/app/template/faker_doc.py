@@ -771,3 +771,60 @@ def locale_markdown_table() -> str:
             f"`${{faker_{loc.short}.name()}}` | {star} | {note} |"
         )
     return "\n".join(lines)
+
+
+def _own_method_names() -> set[str]:
+    """自研方法名集合（`faker_namespace` 上定义的，不来自 Faker 上游）。
+
+    `faker_method_entries()` 的排序也用它，两处必须同一份 —— 否则手册里
+    「常用」那一段和函数库面板置顶的那一批会对不上。
+    """
+    ns_cls = type(faker_fns.faker_namespace())
+    return {
+        name for name, member in vars(ns_cls).items()
+        if not name.startswith("_") and (callable(member) or name == "locale")
+    }
+
+
+def _method_markdown_table(entries: list[dict[str, str]]) -> list[str]:
+    """把函数条目渲染成 markdown 表格行（不含表头）。
+
+    三列：函数（带真实签名）/ 说明 / 示例调用。
+
+    **没有「输出示例」列**：这些方法的输出是随机值，288 条手写必然与实现
+    漂移 —— 这正是 `gen_manual_locales.py` 存在的理由，不能在注入区块里
+    偷偷手抄。
+    """
+    lines = []
+    for e in entries:
+        lines.append(
+            f"| `{e['signature']}` | {e['description']} | `{e['example']}` |"
+        )
+    return lines
+
+
+def faker_method_markdown_tables() -> tuple[list[str], list[str]]:
+    """faker 方法全表，供手册 §8.5 内联。返回 `(常用段, 折叠段)`。
+
+    两段都是完整的 markdown 表格（含各自的表头与分隔线），调用方负责
+    把折叠段包进 `<details>`。
+
+    分段依据是 `_own_method_names()` —— 自研中文方法（身份证、手机号、
+    统一社会信用代码这些模板里最常用的）在前，其余 254 条 Faker 官方方法
+    按字母序折在 `<details>` 里。不这么排的话手册会多出 250 多行首屏看不到
+    的东西，把「常用方法」这一节的存在意义全毁了。
+
+    数据源复用 `faker_method_entries()`，不重复反射。
+    """
+    entries = faker_method_entries()
+    own = _own_method_names()
+    common = [e for e in entries if e["name"][len("faker."):] in own]
+    rest = [e for e in entries if e["name"][len("faker."):] not in own]
+    header = [
+        "| 函数 | 说明 | 示例调用 |",
+        "|------|------|---------|",
+    ]
+    return (
+        header + _method_markdown_table(common),
+        header + _method_markdown_table(rest),
+    )
