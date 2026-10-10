@@ -264,7 +264,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, provide, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { ArrowDown, Coin, Cpu, Document, Expand, Fold, Grid, Lock, Operation, Picture, Reading, Setting, SwitchButton, User } from '@element-plus/icons-vue'
@@ -304,6 +304,36 @@ function readCollapsedPref(): boolean {
   }
 }
 const collapsed = ref(readCollapsedPref())
+
+/**
+ * 侧栏收起态跟随视口宽度（2026-10-11 修 P1）。
+ *
+ * 缺陷：`readCollapsedPref()` 里的 `innerWidth < 960` **只在 mount 求值一次**，
+ * 本组件此前没有任何 resize / matchMedia 监听。于是「宽屏加载 → 拖窄窗口」
+ * 这条路径上侧栏赖在 232px 不收，内容区被压到 78px：资源库查询栏的输入框
+ * 只剩 9.5~36.5px、字段 label 被裁成半个字、「删除选中」被裁一半，且文档
+ * 没有横向滚动条 → 被裁部分点不到（实测 10 个控件出界）。
+ * 同宽度**冷加载**是正常的，所以只有缩放窗口 / 分屏 / 停靠 DevTools / 旋转
+ * 平板会中招 —— 也正因为冷加载正常，这个问题在按宽度冷加载的测试里看不见。
+ *
+ * ⚠️ 只在用户**没有手动偏好**时同步：COLLAPSED_KEY 一旦有值，说明用户亲手
+ *    点过展开/收起（toggleRailHoverPeek 也会写它）。此时窗口缩放就强行改侧栏，
+ *    等于把自动行为盖到用户的选择上 —— 那种"我明明展开了又一缩就没了"更糟。
+ *    悬停模式开着时同样已有 COLLAPSED_KEY，天然走不到这里。
+ *
+ * 与 WorkbenchView 的 onWindowResize（REQ-063，1100px 断点）同一模式：
+ * 原生 resize 监听 + 卸载时 removeEventListener。
+ */
+const RAIL_AUTO_BREAKPOINT = 960
+function onWindowResize() {
+  let saved = null
+  try { saved = localStorage.getItem(COLLAPSED_KEY) } catch { /* ignore */ }
+  if (saved !== null) return
+  const shouldCollapse = window.innerWidth < RAIL_AUTO_BREAKPOINT
+  if (shouldCollapse !== collapsed.value) collapsed.value = shouldCollapse
+}
+onMounted(() => { window.addEventListener('resize', onWindowResize) })
+onUnmounted(() => { window.removeEventListener('resize', onWindowResize) })
 /**
  * 悬停开关翻转 + 配套默认态（无条件执行）：
  * OFF→ON：先收起进悬停模式（否则展开态下悬停感应区不存在，机制永远触发不了）；
@@ -745,7 +775,7 @@ async function onChangePassword() {
   width: 100%;
   padding: 8px 10px;
   border-radius: var(--mp-radius-md);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--mp-color-text-regular);
   text-decoration: none;

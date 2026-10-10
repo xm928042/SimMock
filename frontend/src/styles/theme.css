@@ -843,6 +843,23 @@ body,
    active 下划线沿用 EP 默认主色，不另设。 */
 .set-page .el-tabs__header { padding: 0 24px; border-bottom: 1px solid var(--mp-color-border-light); margin-bottom: 0; }
 .set-page .el-tabs__content { padding: 20px 24px; }
+/* 设置页底部操作条（系统设置 / 项目设置 共用）：上一条横线 + 左「改动提示」+ 右「重置 / 保存」。
+   2026-10-11 从两页 scoped 副本提炼到此一份，避免各写一份而漂移。
+   按钮大小/字重、提示字号都在此统一定；按钮本身由两页 template 的 <el-button size="small"> 保证同规格。 */
+.ss-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mp-color-border-light);
+}
+.ss-actions-tip {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
 
 /* ---------- 设置页页头 + 配置项名/描述（系统设置 / 项目设置 共用）---------- */
 /* 2026-10-10。这两页原先各写各的：系统设置有 h2+副标题、项目设置干脆没有页头；
@@ -979,10 +996,22 @@ body,
   justify-self: end;
   min-width: 0;
 }
-/* 3 个按钮（查询/重置/新建）放不进 1 列，跨 2 列并拉伸填满 */
-.mp-grid.mp-grid-fixed > .mp-acts--wide {
-  grid-column: span 2;
-  justify-self: stretch;
+/* ★ 按钮组用**负索引**钉在末尾列，不用自动流（2026-10-11 修 P2）。
+   自动流下按钮落在「最后一个筛选项之后」那一列，于是：
+     资源库 3 筛选项 + 按钮 span2 → 第 4-5 列 → 贴右 ✓
+     全局变量 1 筛选项 + 按钮 span2 → 第 2-3 列 → 右边空 2 列 ✗
+     审计日志 3 筛选项 + 按钮 span1 → 第 4 列   → 右边空 1 列 ✗
+   实测 5 页 × 8 宽度共 40 组合只有 15 个贴右。负索引与前面有几个筛选项无关，
+   永远占末尾 N 列。
+   ⚠️ span 数必须**跟着列数档位走**：5 列档按钮 span2（-3/-1）刚好 3+2=5 满行；
+   4 列档若仍 span2 就是 3+2=5 > 4 → 整组掉到第二行（实测 1440/1280 两档
+   资源库/用户管理/调用日志全中），所以 4 列档改 span1（-2/-1）= 3+1=4 满行。 */
+.mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -3 / -1; justify-self: stretch; }
+.mp-grid.mp-grid-fixed > .mp-acts:not(.mp-acts--wide) { grid-column: -2 / -1; justify-self: end; }
+@container mp-page (max-width: 1199px) {
+  /* 4 列档：按钮改占 1 列（3 筛选项 + 1 = 4 满行）。
+     gap 收到 6px：3 个按钮约 291px，4 列档每列约 288px，8px gap 会差 3px 折行。 */
+  .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -2 / -1; gap: 6px; }
 }
 /* 列数随容器宽度降档（容器查询，基准是卡片自身宽度，不是视口） */
 @container mp-page (max-width: 1199px) {
@@ -1041,6 +1070,12 @@ body,
   font-size: 12.5px;
   color: var(--mp-color-text-regular);
   white-space: nowrap;
+  /* ⚠️ 定宽 + 右对齐（2026-10-11 修 P3）：原先是 inline 元素，宽度随 label 字数
+     涨缩（资源名 3 字 / 命中状态 4 字 / 类型 2 字）→ 五页输入框的 left 差 12px、
+     width 差 12px，切页面时输入框左右边界跳变。56px = 最长 label 4 字(52px)+余量。
+     右对齐让 label 贴向输入框，视觉上成一列。 */
+  width: 56px;
+  text-align: right;
 }
 
 /* ---------- 列表操作栏 ---------- */
