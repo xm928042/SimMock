@@ -879,6 +879,73 @@ body,
      分页栏之间是一片「哪都不属于」的空白，看着像页面没加载完。 */
   flex: 1 0 auto;
   min-height: 0;
+  /* ⚠️ 表格区与分页栏之间**不画分隔线**（2026-10-10 用户判定后移除）。
+     原来靠 .mp-sec 的 border-bottom 画了一条，但它与表格自己的行边框重复
+     （有数据时最后一行底下紧贴着就是这条），而且卡片铺满一屏后它把空态区域
+     框成了一个「页中之页」—— 用户正是看到这个才问这条线有什么用。
+     另外三条分隔线（页头|查询栏|操作栏|表格）留着：那三处切的是不同功能的
+     区块，这条切的是「数据」与「数据的管理控件」，而分页栏本身已靠右对齐和
+     「共 N 条」与表格区分，不需要再压一条线。 */
+  border-bottom: 0;
+}
+
+/* -------------------------------------------------------------------------
+ * 空态「暂无数据」在表格区里垂直居中（2026-10-10）
+ *
+ * 问题：EP 的 .el-table__empty-block 只有 `min-height:60px`，且**没有
+ *   height:100%**（它靠 `position:sticky; left:0` 处理横向滚动时的可见性）。
+ *   所以空态永远只有 60px，贴在表格区顶部 —— 卡片铺满一屏后，上面是表头、
+ *   下面几百像素空白，空态孤零零吊在最上面。
+ *
+ * 为什么是整条 flex 链而不是一条规则：空态块的父级是 EP 的 el-scrollbar
+ *   内部结构（body-wrapper > el-scrollbar > el-scrollbar__wrap >
+ *   el-scrollbar__view > empty-block），中间每一层都是 auto 高，
+ *   `height:100%` 一层都解析不出来。实测砍掉 el-scrollbar__wrap /
+ *   el-scrollbar__view 任一条都不生效，所以五层都要给。
+ *   也试过 `position:absolute; inset:0` 铺满 —— 不行，空态块最近的定位祖先
+ *   是 EP 的 .el-scrollbar（position:relative），不是 .mp-tbl-scroll。
+ *
+ * 实测（localhost:5173 真实页面，非原型）：空态 60px → 铺满（1600px 视口下
+ *   690px），中心偏移 -295 → +20（表格区含 40px 表头，+20 正是表头的一半，
+ *   即空态在「表头以下的剩余区域」里垂直居中）。有数据的宽表格（项目 6，
+ *   11 列 50 行）在 1600/900/520/375px 四个宽度下**逐项不变**、页溢 0。
+ * ------------------------------------------------------------------------- */
+.mp-tbl-scroll {
+  display: flex;
+  flex-direction: column;
+}
+.mp-tbl-scroll > .el-table {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.mp-tbl-scroll > .el-table > .el-table__inner-wrapper {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-table__body-wrapper {
+  flex: 1 0 auto;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-scrollbar {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-scrollbar__wrap {
+  flex: 1 0 auto;
+  min-height: 0;
+}
+.mp-tbl-scroll .el-scrollbar__view {
+  display: block;
+  height: 100%;
+}
+.mp-tbl-scroll .el-table__empty-block {
+  height: 100%;
 }
 
 /* 工作台里 .wb-main 已经是一张白卡（白底 + 1px border + 8px 圆角，且**没有
