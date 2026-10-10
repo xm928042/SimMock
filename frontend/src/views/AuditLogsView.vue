@@ -119,14 +119,6 @@
         empty-text="暂无变更记录"
         class="audit-table"
       >
-
-      <el-table
-        v-loading="loading"
-        :data="logs"
-        stripe
-        empty-text="暂无变更记录"
-        class="audit-table"
-      >
         <el-table-column type="expand" width="44">
           <template #default="{ row }">
             <div class="audit-expand">

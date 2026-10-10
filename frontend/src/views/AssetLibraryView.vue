@@ -328,8 +328,10 @@
       />
     </div>
   </div>
-</template>
-    <!--
+
+  <!-- ⚠️ 弹窗放在 .mp-page **外面**：.mp-page 有 overflow:hidden（圆角裁切用），
+       弹窗留在里面会被它裁掉一角。 -->
+  <!--
       编辑弹窗（2026-10-09，原先只有「重命名」一个 prompt）：
 
       为什么不是 prompt：URL 型资源的地址此前**根本改不了** —— 填错了只能删掉重建，
@@ -406,7 +408,6 @@
         <el-button size="small" type="primary" :loading="urlSaving" @click="onCreateUrl">创建</el-button>
       </template>
     </el-dialog>
-  </div>
 </template>
 
 <script setup lang="ts">

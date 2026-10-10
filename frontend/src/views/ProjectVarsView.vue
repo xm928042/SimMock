@@ -90,7 +90,6 @@
          此前 .app-main 是 overflow-x:hidden，宽表格是被裁掉而不是滚动。 -->
     <div class="mp-sec mp-tbl-scroll">
       <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
-    <el-table :data="rows" v-loading="loading" size="small" border row-key="id">
       <el-table-column prop="name" label="变量名" min-width="140" />
       <el-table-column label="值" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">
@@ -191,8 +190,10 @@
       />
     </div>
   </div>
-</template>
-    <!-- 新建/编辑对话框：三字段 + 来源只读行（照抄 DataBankDrawer 变量弹窗） -->
+
+  <!-- ⚠️ 弹窗放在 .mp-page **外面**：.mp-page 有 overflow:hidden（圆角裁切用），
+       弹窗留在里面会被它裁掉一角。el-dialog 本就该是页面的兄弟节点而不是子节点。 -->
+  <!-- 新建/编辑对话框：三字段 + 来源只读行（照抄 DataBankDrawer 变量弹窗） -->
     <el-dialog
       v-model="dialogVisible"
       :title="form.id ? '编辑变量' : '新建变量'"
@@ -249,7 +250,6 @@
         <el-button size="small" @click="expandVisible = false">关闭</el-button>
       </template>
     </el-dialog>
-  </div>
 </template>
 
 <script setup lang="ts">

@@ -252,7 +252,9 @@
     </div>
   </div>
 
-    <log-detail-drawer v-model:visible="detailOpen" :detail="detail" :project-id="projectId" />
+  <!-- ⚠️ 抽屉与弹窗放在 .mp-page **外面**：.mp-page 有 overflow:hidden（圆角裁切用），
+       留在里面会被它裁掉一角。 -->
+  <log-detail-drawer v-model:visible="detailOpen" :detail="detail" :project-id="projectId" />
 
     <!-- 已选清单：点“已选 N 条”查看，可逐个取消勾选 -->
     <el-dialog v-model="selectedVisible" title="已选日志" width="920px">
@@ -289,7 +291,6 @@
         <el-button type="primary" @click="selectedVisible = false">关闭</el-button>
       </template>
     </el-dialog>
-  </div>
 </template>
 
 <script setup lang="ts">
@@ -711,7 +712,7 @@ async function onClearCommand(cmd: 'filtered' | 'all' | 'expired') {
 /* ⚠️ .lg-back-row / .lg-title 已随 .mp-* 骨架删除（2026-10-10 三轮）：
    标题改用全局 .mp-title，标题行那层 flex 容器由 .mp-head 承担。
    .lg-title 曾是「与全局 .page-title 对齐」的那个参照物（14px/600/token 色），
-   现在五页共用同一个 .mp-title，不存在「两个地方要对齐」这件事了。
+   现在五页共用同一个 .mp-title，不存在「两个地方要对齐」这件事了。 */
 .lg-cd-arrow {
   margin-left: 4px;
   font-size: 12px;
