@@ -248,6 +248,82 @@ body,
   background: transparent;
 }
 
+/* -------------------------------------------------------------------------
+ * 暗色面上的滚动条（2026-10-10 修「代码输入框右下角白块」）
+ *
+ * 缺陷本体：`.op-code-input`（深色 #262626 + `overflow-x/y: auto`）复用了上面
+ * 那套**为白底设计**的滚动条规则，只有 thumb/track 两条：
+ *   - thumb #cbd5e1 是浅色 —— 落在深色面上是"一条白杠"；
+ *   - **`::-webkit-scrollbar-corner` 与 `::-webkit-scrollbar-button` 根本没有
+ *     规则**，它们由 UA 在 `color-scheme: light`（全项目未设 color-scheme，
+ *     默认就是 light）下出**白底**。
+ * 而这个 textarea 同时开了 `overflow-x: auto` 与 `overflow-y: auto`
+ * （`white-space: pre` 让长 SQL 横向滚），两条滚动条的交点就是 corner ——
+ * 正是右下角那一块白。复现条件因此精确到"输入框装不下内容"：内容装得下时
+ * 没有滚动条，也就没有 corner，白块不出现。
+ *
+ * 为什么不能靠"给 .op-code-input 单独写一套滚动条"解决：corner/button 是
+ * **滚动条自己的伪元素**，必须写在滚动条宿主（或其后代）的规则里才生效，而
+ * 暗色代码框不止一处（.op-code-input / .op-expand-input / .vars-expand-input
+ * 都用它，另有 BodyPreviewBox 等深色滚动面）。故统一按"暗色祖先"选。
+ *
+ * `color-scheme: dark` 是承重的一条：它让 UA 自绘的 corner/button/边框走暗色
+ * 配色，而不是靠我们把每个角落都手写一遍（写漏一个就又白一块，且无声）。
+ * ---------------------------------------------------------------------- */
+/* 元素自身的 color-scheme 声明归正式规则管（见下面 .op-code-input），
+   这里只留后代与其它暗色面 —— 裸 .op-code-input 选择器不能出现在这条之前，
+   否则 page-style.test.mts 的 ruleOf 会取到本块而不是正式规则。 */
+.op-code-input *,
+.mp-body-box,
+.jtree,
+.jtree-body,
+.jtree-fallback {
+  color-scheme: dark;
+}
+/* corner / button 在白底页面里看不见，但**必须显式置 0**：
+   `::-webkit-scrollbar-button { display: none }` 是 Chromium 里隐藏
+   上下/左右箭头按钮的唯一可靠写法（设成 transparent 仍会占位并出边框）。
+   不写这一条，深色面上就会留下按钮位 —— 与 corner 同一类白块。 */
+.op-code-input::-webkit-scrollbar,
+.mp-body-box::-webkit-scrollbar,
+.jtree::-webkit-scrollbar,
+.jtree-body::-webkit-scrollbar,
+.jtree-fallback::-webkit-scrollbar {
+  background: transparent;
+}
+.op-code-input::-webkit-scrollbar-button,
+.mp-body-box::-webkit-scrollbar-button,
+.jtree::-webkit-scrollbar-button,
+.jtree-body::-webkit-scrollbar-button,
+.jtree-fallback::-webkit-scrollbar-button {
+  display: none;
+}
+.op-code-input::-webkit-scrollbar-corner,
+.mp-body-box::-webkit-scrollbar-corner,
+.jtree::-webkit-scrollbar-corner,
+.jtree-body::-webkit-scrollbar-corner,
+.jtree-fallback::-webkit-scrollbar-corner {
+  background: transparent;
+}
+/* 深色面上的 thumb 必须是暗色：#cbd5e1 那条是为白底选的，落在 #262626 上
+   读起来就是"输入框里有一道白杠"。 */
+.op-code-input::-webkit-scrollbar-thumb,
+.mp-body-box::-webkit-scrollbar-thumb,
+.jtree::-webkit-scrollbar-thumb,
+.jtree-body::-webkit-scrollbar-thumb,
+.jtree-fallback::-webkit-scrollbar-thumb {
+  background: #4a4a4a;
+  background-clip: padding-box;
+}
+.op-code-input::-webkit-scrollbar-thumb:hover,
+.mp-body-box::-webkit-scrollbar-thumb:hover,
+.jtree::-webkit-scrollbar-thumb:hover,
+.jtree-body::-webkit-scrollbar-thumb:hover,
+.jtree-fallback::-webkit-scrollbar-thumb:hover {
+  background: #6b6b6b;
+  background-clip: padding-box;
+}
+
 /* =========================================================================
  * Dialog / Modal motion（来源：ui-skills · jakubantalik/transitions-dev · 06-modal）
  *
@@ -622,6 +698,8 @@ body,
 .op-code-input {
   width: 100%;
   box-sizing: border-box;
+  /* 承重：UA 自绘的滚动条 corner/button/边框走暗色配色（见上方滚动条段注释） */
+  color-scheme: dark;
   background: #262626;
   border: 1px solid #3e3e3e;
   border-radius: 8px;
