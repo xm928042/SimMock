@@ -890,13 +890,18 @@ watch(projectId, () => {
   min-height: 0;
 }
 
-<!--
+/*
   页头的 `.page-header` / `.page-title` / `.page-subtitle` 已抽到
   `styles/theme.css`（2026-10-10）—— 本文件原先那份 `.al-head` /
   `.al-title-row` / `.al-title` / `.al-hint` 副本**已删**，别再写回来：
   那正是「全项目三套标题规格并存」的成因。
   只留 `.al-actions`（上传 / 添加外部链接那一组）。
--->
+
+  ⚠️ 这里原本写的是 HTML 注释 `<!-- … -->`，而它**在 `<style>` 段里**：
+  Vue 的 SFC 编译器把 style 段交给 postcss，postcss 认 HTML 注释但认不完整，
+  `npm run build` 直接挂在 `Unexpected '!'`（`npm test` / `vue-tsc` 都不碰 CSS，
+  所以那两道闸门全绿，只有打包才炸）。CSS 段里一律写 C 风格块注释。
+*/
 .al-actions {
   display: flex;
   align-items: center;

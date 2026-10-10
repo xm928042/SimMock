@@ -544,6 +544,17 @@ body,
  * 原本在 ProjectListView / AuditLogsView 各存一份逐字相同的副本；本轮起
  * 全局一份，资源库 / 全局变量页也走这套。
  * 「标题与副标题同一行并排」是 16px/700 那套旧写法，与本文件其余部分不一致。
+ *
+ * ⚠️ 标题 22px → 14px（2026-10-10，对齐调用日志页 .lg-title 的 14px/600）。
+ *   四页（项目 / 审计日志 / 资源库 / 全局变量）都是「工具列表页」，它们的标题
+ *   在同一层导航里，22px 的大标题把整条侧栏的分级拉得太开，与 LogListView 的
+ *   14px 标题并排时一眼就能看出不是一套东西。
+ *   **层级不靠字号撑着** —— 14px 标题 vs 13px 副标题只差 1px，所以下面把
+ *   标题的重量与颜色一并钉住：600 字重 + text-primary，对副标题的常规字重 +
+ *   text-secondary，再加 4px 的下边距。反过来两种改法都会把层级弄糊：
+ *   ① 有人为了「拉开层级」把标题字号加回去（那正是本轮要根治的规格）；
+ *   ② 有人顺手给副标题也加 600 字重（14/13 这 1px 差距就彻底没有线索可辨）。
+ *   两条都在 page-style.test.mts 第 3b 组有钉。
  * ========================================================================= */
 .page-header {
   display: flex;
@@ -553,7 +564,7 @@ body,
 }
 .page-title {
   margin: 0 0 4px;
-  font-size: 22px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--mp-color-text-primary);
   line-height: 1.2;
@@ -589,4 +600,46 @@ body,
   padding: 1px 11px;
   min-height: 32px;
   box-sizing: border-box;
+}
+
+/* =========================================================================
+ * 深色代码 / 长文本框（BankOpDialog 的 SQL/URL/Headers/Body 编辑器 +
+ * 「放大编辑」弹窗，2026-10-10 由 BankOpDialog scoped 抽到全局）
+ *
+ * 抽全局的两个理由（与本文件 .page-title 同一条思路）：
+ *  1. **要被第二个页面复用** —— 全局变量页的值可能很长（几百行 JSON / 私钥），
+ *     单元格看不完，所以也要一个放大弹窗（照 BankOpDialog 的「放大编辑」）。
+ *     它在 scoped 里，第二个组件拿不到，只能重抄一份 —— 而重抄的那份迟早会漂。
+ *  2. scoped 的 data-v 边界是**静默**的：BankOpDialog 的 textarea 带 data-v，
+ *     别的组件的 textarea 不带，重抄的副本在本组件里看着正常，搬到全局变量页却
+ *     因为 data-v 对不上而整条失效（掉回浏览器默认白底黑字，没有任何报错）。
+ *
+ * ⚠️ 保持与 BankOpDialog 原副本**逐字一致**（只改了作用域）：
+ *   深色卡 #1e1e1e 上正文 #d4d4d4（对比度 11.25:1），[readonly] 再压一档。
+ *   `white-space: pre` + `overflow-x: auto`：长行（SQL、base64）横向滚而不折行，
+ *   折行会把缩进读乱。
+ * ========================================================================= */
+.op-code-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: #262626;
+  border: 1px solid #3e3e3e;
+  border-radius: 8px;
+  color: #d4d4d4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  resize: vertical;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+}
+.op-code-input:focus {
+  outline: none;
+  border-color: var(--mp-color-primary, #2563eb);
+}
+.op-code-input[readonly] {
+  background: #232323;
+  color: #b5b5b5;
 }

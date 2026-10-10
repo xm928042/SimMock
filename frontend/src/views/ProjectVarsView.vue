@@ -1,6 +1,9 @@
 <!--
   全局变量页：项目级手动变量的独立管理页，复用 bank-variables 接口。
   2026-10-10 改版：加变量名查询 + 分页，页头/筛选行改用全局样式类。
+  2026-10-10 二轮：标题字号对齐调用日志（全局 .page-title 22px → 14px）、
+  筛选框加 label、「新建变量」挪进筛选行、查看/隐藏改图标式、
+  值列加「放大」弹窗（照 BankOpDialog 的放大编辑）。
 
   约定：
   - 值列默认调 masked=true，显示掩码；“查看”拉明文（成员权限，403 则 toast）。
@@ -14,26 +17,25 @@
     用户翻页是为了看别的变量，不是为了丢明文。只有三种情况会清：换项目
     （id 会撞车，见 watch）、编辑保存、删除。
   - 页头没有「刷新」按钮：查询/重置已经覆盖重取的需求（与资源库页同一处置）。
+    同理页头也没有「新建变量」——它与筛选是同一组动作，已挪到筛选行末尾。
 -->
 <template>
   <div class="vars-page">
     <!-- 标题与副标题上下堆叠（`.page-header` / `.page-title` / `.page-subtitle`
          是 styles/theme.css 的全局类，本页不自带副本——各页各抄一份正是
-         「标题规格分叉」的成因，见 page-style.test.mts 的负向守卫。 -->
+         「标题规格分叉」的成因，见 page-style.test.mts 的负向守卫。
+         ⚠️ 标题 14px 与副标题 13px 只差 1px，层级靠**字重 + 颜色**撑住
+         （600/primary vs 常规/secondary），不靠字号——见 theme.css 那段注释。 -->
     <header class="page-header">
       <div>
         <h1 class="page-title">全局变量</h1>
         <p class="page-subtitle">模板用 ${vars.project.名} 引用，值掩码显示</p>
       </div>
-      <div class="vars-actions">
-        <el-button v-if="canEdit" size="small" type="primary" @click="openDialog()">
-          <el-icon><plus /></el-icon><span>新建变量</span>
-        </el-button>
-      </div>
     </header>
 
     <!--
-      筛选行（照资源库页）：一个变量名框 + 「查询」「重置」。
+      筛选行（照调用日志页 LogListView）：一个带 label 的变量名框 + 「查询」
+      「重置」，末尾再跟一枚「新建变量」（见下）。
 
       触发规则（与资源库页一致，「点了才查」）：
         · Enter      → 查（保留快捷键）
@@ -41,10 +43,21 @@
                        当前列表对应哪组条件）
         · 点「查询」  → 查（回第 1 页）
         · 点「重置」  → 清空关键词 + 回第 1 页 + 查
-      不用 label：只有一个筛选项，placeholder 已经说明。
+
+      label-width="72px" 与 LogListView:23 一致（同样的 72px 标签位，
+      两页筛选项的标签左边缘才对得上）。栅格因此要给标签让出 72px：轨道
+      最小宽从全局的 200px 抬到 **272px = 200 + 72**，否则输入框只剩 128px。
+      `.page-filters` 是全局唯一定义不能改，用页面私有的 `.vars-filters`
+      覆盖 —— 同一手法见 AssetLibraryView 的 `.al-filters`。
+
+      ⚠️「新建变量」放这里而不是页头（2026-10-10 用户原话「新增变量丢在
+        查询后面」）：它是**列表数据**的入口，和筛选/query/reset 是同一组
+        动作；放页头右侧会被读成「页面级操作」。用 plain 而不是默认实心，
+        与同一格里同为次要的「重置」区分开（primary 是「查询」的）。
+        canEdit 门禁照旧保留 —— 只读用户这一格不渲染，不是禁用。
     -->
-    <el-form :inline="true" class="page-filters" @submit.prevent>
-      <el-form-item>
+    <el-form :inline="true" class="page-filters vars-filters" label-width="72px" @submit.prevent>
+      <el-form-item label="变量名">
         <el-input
           v-model="keyword"
           placeholder="搜索变量名"
@@ -60,6 +73,9 @@
         <el-button size="small" @click="onResetFilters">
           <el-icon><refresh-left /></el-icon><span>重置</span>
         </el-button>
+        <el-button v-if="canEdit" type="primary" plain size="small" @click="openDialog()">
+          <el-icon><plus /></el-icon><span>新建变量</span>
+        </el-button>
       </el-form-item>
     </el-form>
 
@@ -68,15 +84,51 @@
       <el-table-column label="值" min-width="220" show-overflow-tooltip>
         <template #default="{ row }">
           <span class="vars-value">{{ displayValue(row) }}</span>
-          <el-button
-            link
-            type="primary"
-            size="small"
-            :loading="revealingId === row.id"
-            @click="toggleReveal(row)"
-          >
-            {{ revealedIds.has(row.id) ? '隐藏' : '查看' }}
-          </el-button>
+          <!--
+            查看/隐藏改图标式（2026-10-10）：原来是文字按钮「查看」/「隐藏」，
+            一行里两枚 60px 宽的文字按钮把值本身挤成几十像素（一行变量值根本
+            看不全）。改图标 + tooltip 后常驻宽度只剩两枚 30×30。
+
+            ⚠️ **两枚按钮都用 `<span>` 包一层**：disabled 的按钮不派发
+              mouseenter，tooltip 会失灵 —— 用户看到的是一个「灰着、没有
+              解释、也点不动」的按钮。BankOpDialog:168 有同样先例。
+              拉明文是一次成员权限请求 + 翻页扫描，可能几百毫秒，这段时间
+              既要看得见在动（:loading 转圈）又要能问出为什么（tooltip 仍在）。
+          -->
+          <span class="vars-value-ops">
+            <el-tooltip :content="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'" placement="top">
+              <span class="vars-op-wrap">
+                <el-button
+                  link
+                  class="vars-op-btn"
+                  :icon="revealedIds.has(row.id) ? Hide : View"
+                  :loading="revealingId === row.id"
+                  :aria-label="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'"
+                  @click="toggleReveal(row)"
+                />
+              </span>
+            </el-tooltip>
+            <!-- 放大：值可能极长（一整份 JSON / 私钥），单元格看不完、列的
+                 overflow-tooltip 也会被窗口裁掉。⚠️ 没点过「查看」时**先拉
+                 明文** —— 掩码串放大没意义，弹窗里就是一串 abc***。
+                 取不到明文（403）就不弹窗，ensurePlaintext 里已给过 toast。
+                 ⚠️ 文案是「放大查看」而不是照抄 BankOpDialog 的「放大编辑」：
+                 那边的弹窗能改能存，这边是**只读**查看器（textarea readonly、
+                 页脚只有关闭）。写「编辑」会让人以为进去能改，改完还能保存，
+                     而实际上改动静默丢失 —— 文案比图标更早被当成承诺。 -->
+            <el-tooltip content="放大查看" placement="top">
+              <span class="vars-op-wrap">
+                <el-button
+                  link
+                  class="vars-op-btn"
+                  :icon="FullScreen"
+                  :loading="expandingId === row.id"
+                  aria-label="放大查看"
+                  @click="openExpand(row)"
+                />
+              </span>
+            </el-tooltip>
+          </span>
         </template>
       </el-table-column>
       <el-table-column label="来源" width="110">
@@ -146,6 +198,37 @@
         <el-button size="small" type="primary" :loading="saving" @click="onSave">保存</el-button>
       </template>
     </el-dialog>
+
+    <!--
+      放大查看（2026-10-10，照 BankOpDialog 的「放大编辑」）：
+      变量的值可能是一整份 JSON / 私钥，单元格与列 tooltip 都放不下，
+      用户需要一处能**完整看 + 全选复制**的地方。
+
+      与 BankOpDialog 的两处不同（都只读，不改数据）：
+        · **只读**，不绑 v-model —— 它是查看器不是编辑器，写不进去的东西
+          就不该长得像能编辑（真要改走上面那个「编辑」弹窗，那里有校验）。
+        · 页脚只有「关闭」，没有保存 —— 同上。
+      暗色代码框 `.op-code-input` 走 theme.css 的全局定义（BankOpDialog 的
+      本地 scoped 副本本轮已删），`min-height: 60vh` 是本页自己的一条高度。
+    -->
+    <el-dialog
+      v-model="expandVisible"
+      :title="expandTitle"
+      width="80%"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <textarea
+        class="op-code-input vars-expand-input"
+        rows="24"
+        readonly
+        spellcheck="false"
+        :value="expandText"
+      />
+      <template #footer>
+        <el-button size="small" @click="expandVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -153,7 +236,7 @@
 import { inject, onMounted, ref, watch, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { Delete, Edit, Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
+import { Delete, Edit, FullScreen, Hide, Plus, RefreshLeft, Search, View } from '@element-plus/icons-vue'
 import {
   MAX_PAGE,
   MAX_PAGE_SIZE,
@@ -291,6 +374,34 @@ function toggleReveal(row: BankVariable) {
   else void revealValue(row)
 }
 
+// ---- 放大查看（2026-10-10）----
+const expandVisible = ref(false)
+const expandTitle = ref('')
+const expandText = ref('')
+/** 正在为哪一行取明文（⛶ 图标的 loading 态）。与 revealingId 分开：两枚按钮
+ *  都可能同时在飞（用户连点「查看」和「放大」），共用一个 id 会互相抢 loading。 */
+const expandingId = ref<number | null>(null)
+
+/**
+ * 放大弹窗。**先拉明文再开** —— 直接显示 row.value 的话，未揭示的行弹出来
+ * 是一串掩码（abc***），用户会以为变量本身就是这个值。
+ *
+ * ⚠️ 走的是 ensurePlaintext 那条通道（成员权限 + 403 提示），不走编辑弹窗的
+ * 表单：取不到明文时直接 return 不开弹窗，toast 已在 ensurePlaintext 里给过，
+ * 再弹一个空的弹窗只会让人以为「这个变量没有值」。
+ */
+async function openExpand(row: BankVariable) {
+  expandingId.value = row.id
+  try {
+    if (!(await ensurePlaintext(row))) return
+    expandTitle.value = `变量值：${row.name}`
+    expandText.value = plainCache.value[row.id] ?? ''
+    expandVisible.value = true
+  } finally {
+    expandingId.value = null
+  }
+}
+
 // ---- 新建/编辑 ----
 const dialogVisible = ref(false)
 const formRef = ref<FormInstance>()
@@ -386,18 +497,78 @@ watch(
   gap: 12px;
   min-height: 0;
 }
-.vars-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
+/* 本页唯一对全局栅格的覆盖：轨宽 200 → 272，给 72px 的 label 让位。
+   ⚠️ **不要**在这里写 `.page-filters { … }`（全局唯一定义，另页再抄一份
+   就是「第三份副本」，page-style.test.mts 第 5 组的负向守卫会红）。
+   覆盖挂在页面私有的 .vars-filters 上 —— 与 AssetLibraryView 的
+   `.al-filters` 同一个手法（那里是补回 margin-bottom，这里是抬轨宽）。 */
+.vars-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(272px, 100%), 1fr));
 }
 /* 按钮组栅格项：min-width:auto 会让它被内部按钮撑开、挤窄上一列 */
 .filter-actions {
   min-width: 0;
 }
+/* 动作区自己没有 label，却和带 label 的筛选项排在同一片栅格里。补上这 72px
+   空标签位，按钮的左边缘才与各列输入框的左边缘落在同一条竖线上（照
+   LogListView `.filter-actions` 的同一写法与同一理由：不补的话按钮会比
+   那一列上方的输入框往左突出一截，一列列扫过去全是锯齿）。
+   wrap 是配套的：最窄轨 272 - 72 = 200px 装不下三枚按钮合计约 280px，
+   真装不下时按钮在**动作区内部**折行，不会顶破栅格或把按钮甩到别处。 */
+.filter-actions :deep(.el-form-item__content) {
+  padding-left: 72px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+}
+/* 相邻按钮的 12px 外边距由 gap 统一给了，两处叠加会让间距看着不匀 */
+.filter-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 .vars-value {
   margin-right: 8px;
   word-break: break-all;
+}
+/* 值列右侧那两枚图标按钮：inline-flex + 4px 间距，跟着值一起排在一行末尾。
+   原来是两枚文字按钮（各约 60px 宽），值本身被挤到只剩几十像素 —— 这一列
+   的主内容恰恰是值。 */
+.vars-value-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+}
+/* tooltip 的触发包裹层（见模板注释）：那层 `<span>` 是为了兜住 disabled 时
+   不派发 mouseenter 的坑。这条规则只负责把它摆正成行内块 —— tooltip 的
+   定位基准取自触发元素的盒子，span 若是裸 inline，它的盒子会被里面的
+   el-button 撑成一条窄缝，tooltip 会贴着缝的中心弹出而不是按钮中心。 */
+.vars-op-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+/* 复用操作列 .vars-op 的 30×30 规格与 hover 变色，但本体换 el-button：
+   值列要 :loading 转圈与 aria-label，原生 <button> 给不了。
+   EP 的 link 按钮自带 padding:2px/height:auto，这里拉回 30×30 方块；
+   相邻按钮的 margin-left:12px 归零，间距统一交给父容器的 gap。 */
+.vars-op-btn.el-button.is-link {
+  width: 30px;
+  height: 30px;
+  margin-left: 0;
+  padding: 0;
+  border-radius: var(--mp-radius-md);
+  color: var(--mp-color-text-secondary);
+}
+.vars-op-btn.el-button.is-link:hover:not(.is-disabled) {
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-primary);
+}
+/* 放大弹窗里的暗色代码框：底色/边框/字号走全局 .op-code-input
+   （theme.css，BankOpDialog 的 scoped 副本本轮已删），这里只补高度。
+   60vh 与 BankOpDialog 的 .op-expand-input 同值 —— 屏幕的六成，
+   再多滚动条要滚两屏才看完。 */
+.vars-expand-input {
+  min-height: 60vh;
 }
 .vars-empty {
   color: var(--mp-color-text-placeholder);

@@ -47,6 +47,15 @@
     lastRun，理由见 props 的注释）。
   - AI 未启用的提示指向「项目设置 → AI 配置」：AI 配置早已平移出抽屉，
     原文案指的 Tab 已经不存在。
+
+  ============================ 2026-10-10 样式清理 ============================
+   - `.op-code-input` 抽到 styles/theme.css 的**全局**定义（本地副本已删）。
+     全局变量页的「放大查看」弹窗要复用同一套暗色代码框；留在本组件 scoped 里
+     那边拿不到，只能重抄一份，而重抄的那份迟早会漂。声明逐字未改，变的只是
+     作用域（详见 theme.css 里那段注释）。
+   - 放大弹窗上那个 `class="op-expand-dark"` 是**死类**：全仓零条 CSS 定义它，
+     挂在那儿纯属误导（看着像弹窗壳有暗色样式，其实暗色来自内部 textarea）。
+     已删。删之前 grep 过全仓 src/ + scripts/ + docs/，只有这一处使用。
 -->
 <template>
   <el-dialog
@@ -564,10 +573,13 @@
   </el-dialog>
 
   <!-- 放大编辑：三个多行编辑器共用一个弹窗（字段少，写三份弹窗不值）。
-       v-model 走 expandModel 的 getter/setter，编辑内容与卡内实时同步。 -->
+       v-model 走 expandModel 的 getter/setter，编辑内容与卡内实时同步。
+       ⚠️ 原先这里挂过一个 `class="op-expand-dark"` —— 全仓零条 CSS 定义它，
+       是纯死类（2026-10-10 清理）。弹窗的暗色来自内部 textarea 的 .op-code-input，
+       壳本身仍是 EP 默认浅色弹窗，别再以为外面那层壳有暗色样式。 -->
   <el-dialog
     v-model="expandVisible" :title="expandTitle" width="80%" append-to-body
-    :close-on-click-modal="false" class="op-expand-dark"
+    :close-on-click-modal="false"
   >
     <textarea v-model="expandModel" class="op-code-input op-expand-input" rows="24" spellcheck="false" :readonly="readonly" />
     <template #footer>
@@ -2851,31 +2863,10 @@ watch(() => opForm.value.op_type, (type, old) => {
   gap: 8px;
   margin-left: 12px;
 }
-/* 深色壳里的编辑器：与 CodeTemplateCard 的 #1e1e1e 同底，靠 1px 边框分隔 */
-.op-code-input {
-  width: 100%;
-  box-sizing: border-box;
-  background: #262626;
-  border: 1px solid #3e3e3e;
-  border-radius: 8px;
-  color: #d4d4d4;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-  line-height: 1.55;
-  padding: 8px 10px;
-  resize: vertical;
-  white-space: pre;
-  overflow-wrap: normal;
-  overflow-x: auto;
-}
-.op-code-input:focus {
-  outline: none;
-  border-color: var(--mp-color-primary, #2563eb);
-}
-.op-code-input[readonly] {
-  background: #232323;
-  color: #b5b5b5;
-}
+/* 深色壳里的编辑器（`.op-code-input`：深色卡 #1e1e1e 同底 + 1px 边框）已抽到
+   styles/theme.css 的全局定义（2026-10-10）—— 全局变量页的「放大查看」弹窗要复用
+   同一套暗色代码框，放在本组件 scoped 里的话那边拿不到，只能重抄，而重抄的那份
+   迟早会漂。本地副本已删，这里只留它自己那份高度。 */
 .op-expand-input {
   min-height: 60vh;
 }

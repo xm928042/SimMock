@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/page-style.test.mts
  * 预期末行「全部通过」，退出码 0。
  *
- * ================================ 断言清单（5 组）================================
+ * ================================ 断言清单（7 组）================================
  *   1) theme.css 里有 `.page-header` / `.page-title` / `.page-subtitle` /
  *      `.page-filters` / `.page-filter-input`，且是**全局**样式（无 `:deep()`）、
  *      且 `main.ts` 真的 import 了它
@@ -13,8 +13,15 @@
  *      `class="page-header"` 等**用法仍在**；同文件 `.surface` / `.toolbar`
  *      等其它样式一个都没被误删
  *   3) `.page-filters` 的栅格规格逐字钉死（含那串 min(200px, 100%)）
- *   4) ★ 抽到全局的值与 **git HEAD 里两个旧页面的副本逐字一致**
+ *  3b) ★ 2026-10-10 二轮：`.page-title` 22px → 14px（对齐 LogListView 的
+ *      `.lg-title`），且**层级靠字重/颜色而不是字号**撑住
+ *   4) ★ 抽到全局的值与 **git 历史里两个旧页面的副本逐字一致**
+ *      —— ⚠️ `.page-title` 自 2026-10-10 起**例外**：那次是有意改渲染，
+ *        所以这一条改成「除 font-size 外逐字一致 + font-size 22→14 逐字钉死」，
+ *        比原来的「整条相等」更严（见 group 4 的注释）
  *   5) 负向守卫：全仓其它 `.vue` 也没人自带这套定义（防止第三份副本重新长出来）
+ *   6) ★ `.op-code-input` 也抽到全局（BankOpDialog scoped → theme.css），
+ *      本地副本已删、死类 `op-expand-dark` 已清
  *
  * ⚠️ 本文件与 `asset-library-edit.test.mts` 同一性质：**源码形状断言，只管字符串
  *   不管运行时**。仓库没有 vitest / jsdom 也没有 SFC 编译链，`.vue` 在 node 里
@@ -27,6 +34,11 @@
  *   自己。代价是本文件依赖 git（本仓测试都在仓库内跑，成立）；为防止本轮改动
  *   提交后基线消失，`baseline()` 会退到 `git log -S` 找到的「删掉它们的那次提交」
  *   的父提交，并把实际用的是哪个 ref 打印出来 —— 换基线时不会是无声无息的。
+ *   ⚠️ 基线是**2026-10-10 之前**的历史快照，所以它记的是 22px 的标题。第二轮
+ *     把标题改成 14px 之后，「与基线逐字一致」这条断言按定义就该红了 —— 那不是
+ *     回归，是我们**主动**改的渲染。所以 group 4 把 `.page-title` 单列出来：
+ *     剥掉 font-size 后要求其余声明仍逐字一致，再把 font-size 的 22 → 14 钉死。
+ *     这样既不会因为「改了一处就整组放行」而放松，又不会把有意的改动误判成回归。
  * ===========================================================================
  */
 import { readFileSync, readdirSync } from 'node:fs'
@@ -105,6 +117,17 @@ function propOf(rule: string | null, prop: string): string {
 /** 定义式（`.page-title {`）判据。`class="page-title"` 这种用法式不匹配。 */
 const defines = (css: string, cls: string): boolean =>
   new RegExp(`\\.${cls}\\s*[,{]`).test(stripComments(css))
+/**
+ * 从一条「选择器 { 声明 }」里**摘掉 font-size 这条声明**，其余原样返回。
+ *
+ * 用途（2026-10-10 二轮）：标题 22px → 14px 是有意改的渲染，group 4 的
+ * 「与 git 基线逐字一致」对它按定义就该红。直接把它移出比对范围就是**放松**
+ * —— 那样改任何一个别的属性（字重、颜色、行高、外边距）也照样绿。
+ * 正确的做法是「除 font-size 外必须逐字一致」+「font-size 的旧值新值都钉死」，
+ * 这样既放过那**唯一**有意的改动，又把其余声明继续按字节锁住。
+ */
+const withoutFontSize = (rule: string | null): string =>
+  (rule ?? '').replace(/(?:^|[;{\s])font-size\s*:[^;}]*/g, ' ').replace(/\s+/g, ' ').trim()
 
 /** 取一个 `.vue` 里全部 `<style>` 段的内容（可能有多段，拼在一起）。
  *  ⚠️ 解析 CSS 规则**只能喂这一段**：整份 SFC 拿去跑 `ruleOf`，`<style scoped>`
@@ -248,6 +271,45 @@ console.log('\n== 3) 筛选行栅格规格 ==')
 }
 
 /* ===========================================================================
+ * 3b) ★ 标题 22px → 14px（2026-10-10 二轮），层级靠字重/颜色撑住
+ * ========================================================================= */
+console.log('\n== 3b) 标题字号与副标题的层级 ==')
+{
+  const title = ruleOf(theme, '.page-title')
+  const sub = ruleOf(theme, '.page-subtitle')
+  yes(title !== null && sub !== null, '（前提）.page-title / .page-subtitle 规则可解析')
+
+  // 缺陷本体：四个页面（项目 / 审计日志 / 资源库 / 全局变量）都是工具列表页，
+  //   它们的标题在同一层导航里。22px 的标题与调用日志页的 14px 标题并排时，
+  //   一眼就能看出不是一套东西（LogListView:800 `.lg-title` 就是 14px/600）。
+  eq(propOf(title, 'font-size'), '14px', '★标题是 14px（对齐调用日志页的 .lg-title）')
+  // 反面对照：真的对齐了参照物，而不是碰巧同号。改的是 LogListView 的
+  // .lg-title 的话两页会一起漂，所以它的字号也得**读出来比**，不能只钉自己。
+  const logStyle = styleOf(read('src/views/LogListView.vue'))
+  const logTitle = ruleOf(logStyle, '.lg-title')
+  yes(logTitle !== null, '（前提）读得到 LogListView 的 .lg-title（参照物）')
+  eq(propOf(logTitle, 'font-size'), propOf(title, 'font-size'),
+     '（对照）LogListView .lg-title 与全局 .page-title 同字号（真对齐，不是碰巧）')
+
+  // ★ 层级（这一组才是改动的重点）：14 vs 13 只差 1px，字号已经撑不住层级了。
+  //   剩下能撑的只有字重与颜色 —— 两条一起钉，少一条层级就糊。
+  eq(propOf(title, 'font-weight'), '600', '★标题字重 600（14px 下字重是层级的主要来源）')
+  eq(propOf(title, 'color'), 'var(--mp-color-text-primary)',
+     '★标题用 text-primary（与副标题的 secondary 拉开一档）')
+  eq(propOf(title, 'margin'), '0 0 4px', '★标题下边距仍是 4px（块间距也要留住）')
+  eq(propOf(sub, 'font-size'), '13px', '副标题仍是 13px（没跟着标题一起缩）')
+  eq(propOf(sub, 'color'), 'var(--mp-color-text-secondary)',
+     '★副标题用 text-secondary（与标题的 primary 构成对比）')
+  // 字体粗细默认值就是 400，不必声明 —— 但如果有人给副标题也加了 600，
+  // 那 14/13 这 1px 的差距就彻底没有任何线索可辨了，所以显式断「不加」。
+  yes(!/font-weight/.test(sub ?? ''), '（对照）副标题不额外加粗（否则两行同样重，层级全糊）')
+  // ⚠️ 字号不能再大回去：22px 的标题是这个改动的**缺陷本体**，22 会是复发。
+  //   这条是有意的收紧 —— 「与基线逐字一致」那条已经因本次改动失效（见 group 4），
+  //   如果这里也不钉，「标题字号」这件事就彻底没有任何断言管了。
+  yes(propOf(title, 'font-size') !== '22px', '★标题不会退回 22px（那正是本轮要根治的规格）')
+}
+
+/* ===========================================================================
  * 4) ★ 与 git HEAD 里旧副本逐字一致
  * ========================================================================= */
 console.log('\n== 4) 与旧页面的副本逐字一致 ==')
@@ -295,6 +357,16 @@ console.log('\n== 4) 与旧页面的副本逐字一致 ==')
   // 因为类型检查不碰 CSS，页面截图也不会有人去逐像素比。
   // 比对口径 = 「选择器列表 + 全部声明」的归一化文本（剥注释 + 折叠空白）：
   // 注释与缩进不影响渲染，不算差异；**声明只要差一个字符就红**。
+  //
+  // ⚠️ `.page-title` 自 2026-10-10 二轮起**走另一条口径**，不是放行：
+  //   基线记的是 22px 的标题，而本轮**有意**把它改成 14px（缺陷本体就是
+  //   「四个工具列表页的标题比调用日志大一倍」）。所以对这个类：
+  //     ① 剥掉 font-size 后，其余声明仍必须与基线**逐字一致**（字重/颜色/
+  //        行高/外边距一个都不许动）；
+  //     ② font-size 的旧值（22px）与新值（14px）各自钉死。
+  //   若只做 ①不做 ②，等于「字号这条属性从此没人管」；只做 ②不做 ①则是
+  //   把整条规则放行 —— 两种都是放松，这里两条都要。
+  const RESIZED = new Set(['page-title'])
   for (const o of olds) {
     if (o.src === null) continue
     for (const cls of HEADER_CLASSES) {
@@ -306,7 +378,14 @@ console.log('\n== 4) 与旧页面的副本逐字一致 ==')
       //   所以「双方都取不到」必须在这里先红掉，比对才有意义。
       yes(now !== null, `theme.css 里 .${cls} 规则可解析（取不到就没法比）`)
       yes(before !== null, `${o.f} 的旧副本里 .${cls} 规则可解析`)
-      eq(now, before, `★.${cls} 与 ${o.f} 的旧副本逐字一致（渲染不变）`)
+      if (RESIZED.has(cls)) {
+        eq(withoutFontSize(now), withoutFontSize(before),
+           `★.${cls} 除 font-size 外与 ${o.f} 的旧副本逐字一致（其余渲染不变）`)
+        eq(propOf(before, 'font-size'), '22px', `${o.f} 的旧副本标题确实是 22px（基线没跑偏）`)
+        eq(propOf(now, 'font-size'), '14px', `★.${cls} 的 font-size 是 14px（22px → 14px 这次有意改动）`)
+      } else {
+        eq(now, before, `★.${cls} 与 ${o.f} 的旧副本逐字一致（渲染不变）`)
+      }
     }
   }
 
@@ -344,12 +423,69 @@ console.log('\n== 5) 全仓无本地副本 ==')
   yes(users.length >= 2, `（对照）仍有 ${users.length} 个页面在用 class="page-header" 等`)
 }
 
+/* ===========================================================================
+ * 6) ★ `.op-code-input` 抽全局 + 死类 `op-expand-dark` 已清（2026-10-10 二轮）
+ * ========================================================================= */
+console.log('\n== 6) 暗色代码框 .op-code-input 抽全局 ==')
+{
+  // 抽全局的动因与 .page-title 同源，但要复用它的是**第二个组件**
+  // （ProjectVarsView 的「放大查看」弹窗）。留在 BankOpDialog 的 scoped 里，
+  // 那边只能重抄；而 scoped 的 data-v 对不上是**静默失效**（掉回浏览器默认
+  // 白底黑字 textarea），类型检查与任何字符串断言都发现不了。
+  const code = ruleOf(theme, '.op-code-input')
+  yes(code !== null, '（前提）theme.css 里能取到 .op-code-input 规则')
+  // 唯一性：追一条同名规则在后面，ruleOf 只认第一条 → 下面全部绿而浏览器
+  //   取的是后面那条。与 group 1 的唯一性守卫同一条理由。
+  eq(ruleCount(theme, '.op-code-input'), 1, '（唯一性）.op-code-input 在 theme.css 只定义一次')
+  eq(ruleCount(theme, '.op-code-input:focus'), 1, '（唯一性）:focus 变体只定义一次')
+  eq(ruleCount(theme, '.op-code-input[readonly]'), 1, '（唯一性）[readonly] 变体只定义一次')
+  // ⚠️ 只断「有定义」不够：删一个声明（少一条 border-radius）渲染就变了，
+  //   而纯 CSS 没有任何运行时兜底。所以把承重的几何逐条钉死。
+  eq(propOf(code, 'background'), '#262626', '★代码框底色 #262626（深色卡的正文底）')
+  eq(propOf(code, 'color'), '#d4d4d4', '★正文色 #d4d4d4（#1e1e1e 上对比度 11.25:1）')
+  eq(propOf(code, 'border'), '1px solid #3e3e3e', '★边框 1px solid #3e3e3e（与卡壳分隔）')
+  eq(propOf(code, 'white-space'), 'pre', '★长行不折行（折行会把缩进读乱）')
+  eq(propOf(code, 'overflow-x'), 'auto', '长行横向滚动而不是撑破容器')
+  yes(/monospace/.test(code ?? ''), '代码框用等宽字体（这是一段代码，不是一段话）')
+  // [readonly] 变体不能丢：放大查看弹窗是**只读**的，丢了就退回可编辑态的
+  // 亮底，用户会以为能改（实际改了也没地方保存）。
+  eq(propOf(ruleOf(theme, '.op-code-input[readonly]'), 'background'), '#232323',
+     '★[readonly] 变体还在（只读展示时压暗一档）')
+
+  // 反面对照：本地副本必须真的删干净了。两处消费者（BankOpDialog 的四个
+  // textarea + ProjectVarsView 的放大弹窗）都还在用它，只删定义不删用法
+  // 会让那些框**整条掉样式**，而没有任何报错。
+  const vues: string[] = (readdirSync(new URL('../src/', import.meta.url), { recursive: true }) as string[])
+    .filter((p) => p.endsWith('.vue'))
+  const locals: string[] = vues.filter((rel) => defines(stripComments(read(`src/${rel}`)), 'op-code-input'))
+  eq(locals, [], '★全仓没有任何 .vue 再自带 .op-code-input 的定义（本地副本已删干净）')
+  const users = vues.filter((rel) => read(`src/${rel}`).includes('class="op-code-input'))
+  eq(users.length, 2, '（对照）恰有 2 个组件在用 .op-code-input（BankOpDialog + ProjectVarsView）')
+
+  // 死类：`op-expand-dark` 挂在放大弹窗上却**零条 CSS 定义**（2026-10-10 清理）。
+  // 它留着不是「无害」—— 看着像弹窗壳有暗色样式，真有人照着它加规则就会
+  // 以为浅色弹窗是既定设计。所以连用法带定义一起断言消失。
+  // ⚠️ 判据扫**剥掉注释后**的源码：文件头与弹窗处都留了「这个死类已删」的说明，
+  //   那些注释里必然出现这个类名，全文匹配会把说明当成残留（判成恒红的假缺陷）。
+  const srcFiles: string[] = (readdirSync(new URL('../src/', import.meta.url), { recursive: true }) as string[])
+    .filter((p) => /\.(vue|css|ts)$/.test(p))
+  const darkUsers = srcFiles.filter((rel) => stripComments(read(`src/${rel}`)).includes('op-expand-dark'))
+  eq(darkUsers, [], `★死类 op-expand-dark 已无任何定义/用法（扫了 ${srcFiles.length} 个源码文件）`)
+  // 反面对照：BankOpDialog 的文件头必须**留下**这条说明 —— 删类不删说明，
+  // 下一个人会以为这里从来没挂过东西，又把它加回去。
+  yes(/op-expand-dark/.test(read('src/components/workbench/BankOpDialog.vue')),
+     '（对照）BankOpDialog 仍留有「死类已删」的说明注释（防复发）')
+}
+
 /* ---------------------------------------------------------------------------
  * ⚠️ 本组守不住什么（写明是为了让下一个人别把它当行为验证）：
  *   - CSS 优先级：全局 theme.css 与页面 scoped 样式同时命中同一个类时谁赢，
  *     断不出来（只能靠浏览器实测）；
  *   - theme.css 的 import 顺序、以及它在打包产物里是否被 tree-shake 掉；
- *   - `:global()` / teleport 之类的作用域问题（本轮这三段不涉及）。
+ *   - `:global()` / teleport 之类的作用域问题（本轮这三段不涉及）；
+ *   - `.page-title` 的字号是「与 LogListView 对齐」这个**意图**：本组只能证明
+ *     两处字号相等（+ 本轮钉的 14px），证不了「14px 就是对的」——那是设计决定，
+ *     要改只能连参照物一起改，然后这两条会一起红（那正是我们要的行为）。
  *   运行时兜底仍是 `npm run vue-tsc` + 浏览器实测。
  * ------------------------------------------------------------------------- */
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)
