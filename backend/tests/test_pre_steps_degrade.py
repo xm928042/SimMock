@@ -17,15 +17,15 @@ def _op(name="op"):
 
 @pytest.mark.asyncio
 async def test_optional_step_failure_uses_fallback(monkeypatch):
-    async def boom(op, ds, binds=None, *, timeout_ms=None):
+    async def boom(op, ds, binds=None, *, timeout_ms=None, session=None):
         raise AppError(ErrorCode.BAD_REQUEST, "down")
 
-    async def ok(op, ds, binds=None, *, timeout_ms=None):
+    async def ok(op, ds, binds=None, *, timeout_ms=None, session=None):
         return {"v": 1}
 
     calls = {"n": 0}
 
-    async def route(op, ds, binds=None, *, timeout_ms=None):
+    async def route(op, ds, binds=None, *, timeout_ms=None, session=None):
         calls["n"] += 1
         if op.name == "bad":
             return await boom(op, ds)
@@ -42,7 +42,7 @@ async def test_optional_step_failure_uses_fallback(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_required_step_still_raises(monkeypatch):
-    async def boom(op, ds, binds=None, *, timeout_ms=None):
+    async def boom(op, ds, binds=None, *, timeout_ms=None, session=None):
         raise AppError(ErrorCode.BAD_REQUEST, "down")
 
     monkeypatch.setattr(step_runner, "execute_operation", boom)

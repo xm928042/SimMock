@@ -952,7 +952,7 @@ class TestOrdering:
 
         seen: dict = {}
 
-        async def _fake_exec(op, ds, binds=None, *, timeout_ms=None):
+        async def _fake_exec(op, ds, binds=None, *, timeout_ms=None, session=None):
             seen["response"] = json.loads(json.dumps(
                 (binds or {}).get("response"), default=str))
             return {"ok": True}

@@ -27,6 +27,7 @@ from urllib.parse import quote, urlsplit
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.errors import AppError, ErrorCode
 from app.models.asset import Asset
 from app.services.asset_sniff import (
     IMAGE_MIME_WHITELIST, SCRIPT_MIME_DENYLIST, image_size, sniff_mime,
@@ -311,6 +312,54 @@ def decode_asset(content_b64: str) -> bytes:
         return base64.b64decode(content_b64, validate=True)
     except Exception as e:  # noqa: BLE001 —— 任何解码异常都归一为 ValueError
         raise ValueError("资源内容不是合法的 base64") from e
+
+
+async def load_asset_payload(
+    session: AsyncSession, project_id: int, asset_id: int | None,
+) -> tuple[bytes, str, str]:
+    """按 id 取资产的 (字节, mime, filename)，供「把资产当请求体发出去」用。
+
+    为什么单独一个出口：调用方是接口请求操作的 binary / form-data 文件字段
+    （0047）。那条路径要把字节交给 httpx，而**四种取不到字节的情况都必须在发请求
+    之前就变成 400** —— 发一个空 body 出去，服务端收到的是一次「看起来成功的
+    残缺请求」，比明确失败难查得多。
+
+    四道闸，缺一不可（全部 fail-closed）：
+
+    1. ``asset_id`` 为空 → 400。None 是「没配」，不是「配了 0」。
+    2. 不存在或**不属于本项目** → 同一条 400。跨项目 id 与不存在**不可区分**：
+       区分开就等于给了一个跨项目存在性探测口（与 ``referencing_examples``
+       的作用域注释同一条理由）。
+    3. ``kind != 'upload'`` → 400。URL 型只存地址不存字节，服务端不代抓
+       （``models/asset.py`` 的 docstring），拿它当请求体没有内容可发。
+    4. ``content_b64`` 为空或解不出来 → 400。``decode_asset`` 只抛 ValueError，
+       这里接住转成 AppError（ValueError 逃出去没人接，见本模块 docstring）。
+
+    mime 取库里那一列：它由 magic number 嗅探得出，不采信扩展名与客户端
+    Content-Type（``models/asset.py``）。filename 同样取库里的净化值。
+    """
+    if asset_id is None:
+        raise AppError(ErrorCode.BAD_REQUEST, "该请求的文件字段还没有选择资源")
+    row = (await session.execute(
+        select(Asset).where(Asset.id == asset_id, Asset.project_id == project_id)
+    )).scalar_one_or_none()
+    if row is None:
+        # 不提「跨项目」：那会泄露别的项目有没有这个 id
+        raise AppError(ErrorCode.BAD_REQUEST, "请求体引用的资源不存在或不属于本项目")
+    if row.kind != "upload":
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"资源 {row.name} 是外部链接，不保存文件内容，不能作为请求体",
+        )
+    if not row.content_b64:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"资源 {row.name} 没有可发送的文件内容")
+    try:
+        raw = decode_asset(row.content_b64)
+    except ValueError as e:
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"资源 {row.name} 的内容无法解码：{e}") from e
+    return raw, row.mime, row.filename
 
 
 async def project_quota_bytes(session: AsyncSession, project_id: int) -> int:

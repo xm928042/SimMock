@@ -2462,3 +2462,158 @@ async def test_list_variables_max_page_still_returns_200(session):
         f"上界收得太紧，把正常翻页也堵了")
     body = r.json()
     assert body["items"] == [] and body["total"] == 1, body
+
+
+# ---------------------------------------------------------------------------
+# 0047：正文格式端到端（create → run，假 httpx 抓真实入参）
+#
+# 为什么要端到端：格式分支散在 schema → 路由 → build_http_body_plan →
+# apply_body_kwargs → httpx.request 四层，任何一层漏传都会静默退化成 raw。
+# 单测每一层都绿、拼起来仍错，是本仓反复吃过的那类亏（见 run_operation_fields
+# 的 docstring）。所以这里假掉最外面那层（httpx.Client），其余全真。
+# ---------------------------------------------------------------------------
+
+class _Recorder:
+    """假 httpx.Client：记录 request 的入参，回一个可解析的响应。"""
+
+    def __init__(self, *a, **kw):
+        self.calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def request(self, **kw):
+        self.calls.append(kw)
+        import httpx as _httpx
+        return _httpx.Response(
+            200, json={"code": 0, "data": {"token": "t"}},
+            request=_httpx.Request(kw.get("method", "POST"), kw["url"]))
+
+
+async def _mk_http_op(session, p, **kw):
+    """建一条接口请求操作，返回 op_id。kw 直接进请求体。"""
+    # 公网 IP 字面量：example.com 在沙箱里解析到 127.0.0.1，会被 SSRF 闸挡下，
+    # 那样测到的就不是格式分支了（与 test_post_steps 的 http 用例同一手法）
+    body = {"name": "接口操作", "op_type": "http_request",
+            "http_method": "POST", "http_url": "https://93.184.216.34/api"}
+    body.update(kw)
+    async with _client() as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/bank-operations",
+                         headers=_bearer("alice"), json=body)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+async def _run_op(p, op_id, monkeypatch):
+    """跑一次操作，返回假 httpx 收到的那一次调用入参。"""
+    import app.services.step_runner as _sr
+    rec = _Recorder()
+    monkeypatch.setattr(_sr.httpx, "Client", lambda *a, **kw: rec)
+    async with _client() as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run",
+                         headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    assert len(rec.calls) == 1, f"应只发一次，实际 {len(rec.calls)}"
+    return rec.calls[0]
+
+
+@pytest.mark.parametrize("fmt,extra,expect", [
+    # 存量形态：整串 raw，且 Content-Type 由执行端补（改造前什么都不补）
+    (None, {"http_body": '{"a":1}'}, {"content": '{"a":1}'}),
+    ("raw", {"http_body": '{"a":1}', "http_raw_type": "json"},
+     {"content": '{"a":1}', "Content-Type": "application/json"}),
+    ("urlencoded", {"http_urlencoded": [{"key": "a", "value": "1"}]},
+     {"data": [("a", "1")]}),
+    ("none", {"http_body": '{"a":1}'}, {}),
+])
+async def test_run_sends_each_format(session, monkeypatch, fmt, extra, expect):
+    """四种「不需要资产」的格式，run 之后 httpx 收到的入参。
+
+    data 是 list of tuple：同名字段不能丢（dict 会静默只剩最后一个）。
+    """
+    u, p = await _seed(session, "bankfmt")
+    op_id = await _mk_http_op(session, p, http_body_format=fmt, **extra)
+    call = await _run_op(p, op_id, monkeypatch)
+    for k, v in expect.items():
+        if k == "Content-Type":
+            assert call["headers"].get("Content-Type") == v, call["headers"]
+        else:
+            assert call.get(k) == v, f"{k}: {call.get(k)!r} != {v!r}"
+    # 三种形态互斥：发了 content 就不该有 data/files
+    present = [k for k in ("content", "data", "files") if k in call]
+    if "content" in expect:
+        assert present == ["content"], present
+    elif "data" in expect:
+        assert present == ["data"], present
+    else:
+        assert present == [], present
+
+
+async def test_run_raw_fills_content_type_but_respects_user_header(session, monkeypatch):
+    """raw 缺 CT 时补，用户显式写了就照他的。"""
+    u, p = await _seed(session, "bankct")
+    op_id = await _mk_http_op(session, p, http_body_format="raw",
+                              http_body='{"a":1}',
+                              http_headers={"Content-Type": "application/vnd.x+json"})
+    call = await _run_op(p, op_id, monkeypatch)
+    assert call["headers"]["Content-Type"] == "application/vnd.x+json"
+
+
+async def test_run_form_data_strips_leftover_content_type(session, monkeypatch):
+    """用户头里残留的 application/json 必须被剥掉。
+
+    不剥就会盖掉 httpx 自己带的 multipart boundary，服务端收到不可解析的请求。
+    """
+    u, p = await _seed(session, "bankfd")
+    op_id = await _mk_http_op(
+        session, p, http_body_format="form_data",
+        http_headers={"Content-Type": "application/json"},
+        http_form_data=[{"key": "a", "value": "b"}])
+    call = await _run_op(p, op_id, monkeypatch)
+    assert not any(k.lower() == "content-type" for k in call["headers"]), call["headers"]
+    assert call["data"] == [("a", "b")]
+
+
+async def test_run_get_with_form_data_sends_no_body(session, monkeypatch):
+    """GET + form-data：body 被抑制，不发空 multipart。"""
+    u, p = await _seed(session, "bankget")
+    op_id = await _mk_http_op(session, p, http_method="GET",
+                              http_body_format="form_data",
+                              http_form_data=[{"key": "a", "value": "b"}])
+    call = await _run_op(p, op_id, monkeypatch)
+    assert not any(k in call for k in ("content", "data", "files")), call
+
+
+async def test_run_binary_uploads_asset_bytes(session, monkeypatch):
+    """binary：字节取自资产库，Content-Type 用嗅探出的 mime。"""
+    from app.models.asset import Asset
+
+    u, p = await _seed(session, "bankbin")
+    a = Asset(project_id=p.id, kind="upload", name="n.png", mime="image/png",
+              filename="n.png", size_bytes=2, content_b64="aGk=")
+    session.add(a)
+    await session.commit()
+    await session.refresh(a)
+    op_id = await _mk_http_op(session, p, http_body_format="binary",
+                              http_body_asset_id=a.id)
+    call = await _run_op(p, op_id, monkeypatch)
+    assert call["content"] == b"hi"
+    assert call["headers"]["Content-Type"] == "image/png"
+
+
+async def test_run_binary_without_asset_is_400_and_sends_nothing(session, monkeypatch):
+    """没选文件就发 = 发空 body，必须 400 且不发出请求。"""
+    import app.services.step_runner as _sr
+
+    u, p = await _seed(session, "bankbin2")
+    op_id = await _mk_http_op(session, p, http_body_format="binary")
+    rec = _Recorder()
+    monkeypatch.setattr(_sr.httpx, "Client", lambda *a, **kw: rec)
+    async with _client() as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run",
+                         headers=_bearer("alice"))
+    assert r.status_code == 400, r.text
+    assert rec.calls == [], "400 之前就把请求发出去了"

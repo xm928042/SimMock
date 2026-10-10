@@ -294,7 +294,7 @@ async def test_post_step_timeout_fails(session, monkeypatch):
 
     import app.services.step_runner as _sr
 
-    async def _slow(op, ds, binds=None, *, timeout_ms=None):
+    async def _slow(op, ds, binds=None, *, timeout_ms=None, session=None):
         await _asyncio.sleep(0.3)
         raise _sr.AppError(_sr.ErrorCode.BAD_REQUEST, "查询超时（0.05s）")
 
@@ -320,7 +320,7 @@ async def test_pre_step_timeout_fails(session, monkeypatch):
 
     import app.services.step_runner as _sr
 
-    async def _slow(op, ds, binds=None, *, timeout_ms=None):
+    async def _slow(op, ds, binds=None, *, timeout_ms=None, session=None):
         await _asyncio.sleep(0.3)
         raise _sr.AppError(_sr.ErrorCode.BAD_REQUEST, "查询超时（0.05s）")
 
@@ -352,7 +352,7 @@ async def test_steps_have_no_shared_phase_budget(session, monkeypatch):
 
     seen: list[int | None] = []
 
-    async def _slow(op, ds, binds=None, *, timeout_ms=None):
+    async def _slow(op, ds, binds=None, *, timeout_ms=None, session=None):
         seen.append(timeout_ms)
         await _asyncio.sleep(0.2)
         return {"v": 1}
@@ -383,7 +383,7 @@ async def test_step_timeout_default_10s(session, monkeypatch):
 
     seen: list[int | None] = []
 
-    async def _ok(op, ds, binds=None, *, timeout_ms=None):
+    async def _ok(op, ds, binds=None, *, timeout_ms=None, session=None):
         seen.append(timeout_ms)
         return {"v": 1}
 
@@ -828,7 +828,7 @@ async def test_executor_unexpected_exception_paths(monkeypatch):
     from app.services import step_runner
     from app.services.step_runner import execute_steps_detailed
 
-    async def boom(op, ds, binds=None, *, timeout_ms=None):
+    async def boom(op, ds, binds=None, *, timeout_ms=None, session=None):
         raise RuntimeError("crashed")
 
     monkeypatch.setattr(step_runner, "execute_operation", boom)
@@ -914,7 +914,7 @@ async def test_http_step_url_credentials_not_persisted(session, monkeypatch):
     """
     import app.services.step_runner as _sr
 
-    async def _fake_exec(op, ds, binds=None, *, timeout_ms=None):
+    async def _fake_exec(op, ds, binds=None, *, timeout_ms=None, session=None):
         return {"ok": True}
 
     # 只桩执行器不打真网：entry["url"] 在 execute_operation 之前就已写入，
@@ -968,7 +968,7 @@ async def test_non_str_http_url_does_not_escape_execution(monkeypatch):
     from app.services import step_runner
     from app.services.step_runner import execute_steps_detailed
 
-    async def _ok(op, ds, binds=None, *, timeout_ms=None):
+    async def _ok(op, ds, binds=None, *, timeout_ms=None, session=None):
         return {"v": 1}
 
     monkeypatch.setattr(step_runner, "execute_operation", _ok)
@@ -1016,7 +1016,10 @@ async def test_http_failure_logs_carry_no_credentials(monkeypatch, caplog, exc_c
                        http_url="https://cbuser:cbpass@93.184.216.34/x?api_key=AKIA_LEAK")
     with caplog.at_level(logging.WARNING, logger="app.services.step_runner"):
         with pytest.raises(_sr.AppError):
-            _sr._http_request_sync(op, timeout_s=1)
+            # plan 由调用方备好（0047 起 _http_request_sync 不再自己读格式列）：
+            # 本例是 GET，body 本来就会被抑制，给个 raw 计划即可
+            _sr._http_request_sync(op, timeout_s=1,
+                                   plan=_sr.HttpBodyPlan(content="{}"))
     assert caplog.text, "本例要求日志确实被记录，否则 not in 恒真"
     assert "cbuser" not in caplog.text and "cbpass" not in caplog.text
     assert "AKIA_LEAK" not in caplog.text

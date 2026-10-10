@@ -77,7 +77,7 @@ async def test_execute_steps_passes_step_timeout(monkeypatch):
 
     seen: list[int | None] = []
 
-    async def _capture(op, ds, binds=None, *, timeout_ms=None):
+    async def _capture(op, ds, binds=None, *, timeout_ms=None, session=None):
         seen.append(timeout_ms)
         return {"v": 1}
 
@@ -97,7 +97,7 @@ async def test_step_timeout_overrides_op_timeout(monkeypatch):
 
     seen: list[int | None] = []
 
-    async def _capture(op, ds, binds=None, *, timeout_ms=None):
+    async def _capture(op, ds, binds=None, *, timeout_ms=None, session=None):
         seen.append(timeout_ms)
         return {"v": 1}
 
@@ -113,7 +113,7 @@ async def test_details_record_effective_timeout(monkeypatch):
     """调用日志明细带上该步实际生效的超时（排障要看的就是这个数）。"""
     from types import SimpleNamespace
 
-    async def _capture(op, ds, binds=None, *, timeout_ms=None):
+    async def _capture(op, ds, binds=None, *, timeout_ms=None, session=None):
         return {"v": 1}
 
     monkeypatch.setattr(step_runner, "execute_operation", _capture)
@@ -129,7 +129,7 @@ async def test_details_record_timeout_on_failure(monkeypatch):
     """失败步的明细同样带 timeout_ms（超时排障全靠这行）。"""
     from types import SimpleNamespace
 
-    async def _boom(op, ds, binds=None, *, timeout_ms=None):
+    async def _boom(op, ds, binds=None, *, timeout_ms=None, session=None):
         raise AppError(ErrorCode.BAD_REQUEST, "查询超时（1.2s）")
 
     monkeypatch.setattr(step_runner, "execute_operation", _boom)
@@ -148,7 +148,7 @@ async def test_optional_step_timeout_uses_fallback(monkeypatch):
     """勾了失败继续的步骤超时 → 跳过 + 用兜底变量，不抛错。"""
     from types import SimpleNamespace
 
-    async def _boom(op, ds, binds=None, *, timeout_ms=None):
+    async def _boom(op, ds, binds=None, *, timeout_ms=None, session=None):
         raise AppError(ErrorCode.BAD_REQUEST, "查询超时")
 
     monkeypatch.setattr(step_runner, "execute_operation", _boom)
@@ -183,7 +183,7 @@ async def test_required_only_false_is_optional(monkeypatch, required_val):
     """
     from types import SimpleNamespace
 
-    async def _boom(op, ds, binds=None, *, timeout_ms=None):
+    async def _boom(op, ds, binds=None, *, timeout_ms=None, session=None):
         raise AppError(ErrorCode.BAD_REQUEST, "down")
 
     monkeypatch.setattr(step_runner, "execute_operation", _boom)
@@ -250,7 +250,8 @@ async def test_run_http_request_timeout_override(monkeypatch):
 
     seen: list[float] = []
 
-    def _fake_sync(op, timeout_s):
+    def _fake_sync(op, timeout_s, plan):
+        # plan 是 0047 起新增的第三个参数（同步执行体不再自己读格式列）
         seen.append(timeout_s)
         return {"status": 200, "headers": {}, "body": ""}
 

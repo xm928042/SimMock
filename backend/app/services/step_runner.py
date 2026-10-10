@@ -35,11 +35,13 @@ from typing import Any, Literal, NamedTuple
 import httpx
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.data_source import DataSource
 from app.services.capture_cache import record_capture
+from app.services.http_body import HttpBodyPlan, apply_body_kwargs, build_http_body_plan
 from app.services.regex_guard import (
     MAX_PATTERN_LEN,
     MAX_VALUE_LEN,
@@ -2149,8 +2151,16 @@ def _normalize_headers(raw: Any) -> dict[str, str] | None:
     return out or None
 
 
-def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
-    """同步 HTTP 执行体（跑在 to_thread 里）。"""
+def _http_request_sync(
+    op: BankOperation, timeout_s: float, plan: HttpBodyPlan,
+) -> dict[str, Any]:
+    """同步 HTTP 执行体（跑在 to_thread 里）。
+
+    ``plan`` 由调用方（异步侧）按 ``http_body_format`` 备好：本函数**不碰
+    session、不读格式列**，只负责把计划变成 httpx 的入参。拆开是为了让「按格式
+    准备」可单测（见 ``http_body.build_http_body_plan``），也为了守住「同步执行体
+    无 DB 依赖」这条契约。
+    """
     import socket as _socket
     from urllib.parse import urlparse as _urlparse, urlunparse as _urlunparse
 
@@ -2191,12 +2201,15 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
         )
         headers.setdefault("Host", parsed.netloc)
     try:
+        # Content-Type 也由这里裁定：multipart/urlencoded 要删掉用户残留的 CT
+        # （否则会盖掉 httpx 自己带的 boundary），raw/binary 缺失时才补。
+        body_kwargs, headers = apply_body_kwargs(plan, method, headers)
         with httpx.Client(timeout=timeout_s, follow_redirects=False) as client:
             resp = client.request(
                 method=method,
                 url=eff_url,
                 headers=headers,
-                content=op.http_body if method not in ("GET", "HEAD") else None,
+                **body_kwargs,
             )
     except AppError:
         raise
@@ -2238,15 +2251,22 @@ def _http_request_sync(op: BankOperation, timeout_s: float) -> dict[str, Any]:
 
 async def run_http_request(
     op: BankOperation, timeout_ms: int | None = None,
+    *, session: AsyncSession | None = None,
 ) -> dict[str, Any]:
     """执行数据银行的接口请求操作，返回 {status, headers, body}。
 
     timeout_ms：步骤级覆盖（前后置步骤，缺省 10s）；None 时用操作自身的
     timeout_ms（试运行/连通测试）。
+
+    session：**只有** binary / form-data 的文件字段才需要它（要读资产字节）。
+    不给也能跑 raw/urlencoded —— 但不给却又配了文件，会在 ``build_http_body_plan``
+    里 400，不会静默发空 body。
     """
     raw = (op.timeout_ms or 5000) if timeout_ms is None else resolve_step_timeout_ms(timeout_ms)
     timeout_s = max(0.1, min(raw, STEP_TIMEOUT_MAX_MS) / 1000)
-    return await asyncio.to_thread(_http_request_sync, op, timeout_s)
+    # 计划在**异步侧**备：取资产字节要 await，而 _http_request_sync 是同步的
+    plan = await build_http_body_plan(op, session)
+    return await asyncio.to_thread(_http_request_sync, op, timeout_s, plan)
 
 
 # 连通测试的探测语句：按 db_type 分派（不是一张配置表——只有这一个分叉，写死即可）。
@@ -2514,9 +2534,12 @@ def run_operation_fields(
 async def execute_operation(
     op: BankOperation, datasource: DataSource | None,
     binds: dict[str, Any] | None = None,
-    *, timeout_ms: int | None = None,
+    *, timeout_ms: int | None = None, session: AsyncSession | None = None,
 ) -> dict[str, Any]:
     """执行单个银行操作，返回可供 JSONPath 捕获的结果 JSON。
+
+    session：**只有** http_request 且正文是 binary / form-data 文件字段时才用得上
+    （读资产字节）。db_query 分支完全不碰它。
 
     写守卫（任务 5）：is_write 操作仅允许自建源（preset 非空即 400，
     快照行同样拒绝）；is_write 为真走写执行（写闸门），否则走只读执行。
@@ -2544,7 +2567,8 @@ async def execute_operation(
             datasource, op.sql_text or "", eff_timeout_ms, op.max_rows, binds
         )
     if op.op_type == "http_request":
-        return await run_http_request(op, timeout_ms=timeout_ms)
+        return await run_http_request(
+            op, timeout_ms=timeout_ms, session=session)
     raise AppError(ErrorCode.BAD_REQUEST, f"未知操作类型 {op.op_type!r}")
 
 
@@ -2626,7 +2650,10 @@ async def execute_steps_detailed(
             entry["url"] = redact_url(str(getattr(op, "http_url", None) or ""))
         t0 = time.perf_counter()
         try:
-            result = await execute_operation(op, ds, binds, timeout_ms=step_timeout_ms)
+            # session 一路带到 http 分支：binary / form-data 的文件字段要读资产
+            # 字节（0047）。db_query 分支不收它，传了也不用。
+            result = await execute_operation(
+                op, ds, binds, timeout_ms=step_timeout_ms, session=session)
         except AppError as e:
             entry["ms"] = int((time.perf_counter() - t0) * 1000)
             if _step_required(cfg):
@@ -2692,6 +2719,8 @@ async def execute_pre_steps(
     ops: list[tuple[BankOperation, DataSource | None]],
     steps: list[dict] | None = None,
     binds: dict[str, Any] | None = None,
+    *,
+    session: Any = None,
 ) -> dict[str, Any]:
     """按序执行 example.pre_steps 引用的银行操作，返回银行变量 dict。
 
@@ -2704,5 +2733,6 @@ async def execute_pre_steps(
     （0037：本体委托 execute_steps_detailed；scope=project 的捕获不再进
     bank，改由调用方经 project_writes 落库后重载 vars.project 可见。）
     """
-    bank, _, _ = await execute_steps_detailed(ops, steps, binds, phase="前置")
+    bank, _, _ = await execute_steps_detailed(
+        ops, steps, binds, phase="前置", session=session)
     return bank

@@ -61,7 +61,6 @@ from app.services.step_runner import (
     resolve_datasource,
     run_db_query,
     run_db_write,
-    run_http_request,
     sql_bind_placeholders,
     test_connection,
     validate_readonly_sql,
@@ -656,7 +655,10 @@ async def run_operation(
         _require_binds(op.sql_text or "", binds)
         result: Any = await execute_operation(op, datasource, binds)
     else:
-        result = await run_http_request(op)
+        # 必须走 execute_operation，不能直接 run_http_request：后者收不到 session，
+        # binary / form-data 的文件字段就取不到资产字节（0047）。直接调的那一版
+        # 会把「配了文件」静默发成空 body —— 那是本次改造最容易漏的一处。
+        result = await execute_operation(op, None, None, session=session)
     capture = capture_values(result, op.capture_rules)
     # 「试一试」→ **总是**更新快照（force=True）。与真实 mock 调用的差别是
     # 有意为之：这一发由用户在编辑器里点出来，频率以「人」计，且用户此刻
