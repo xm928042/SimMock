@@ -116,6 +116,7 @@
         :data="logs"
         stripe
         empty-text="暂无变更记录"
+        size="small"
         class="audit-table"
       >
         <el-table-column type="expand" width="44">

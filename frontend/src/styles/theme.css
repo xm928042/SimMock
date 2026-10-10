@@ -948,6 +948,15 @@ body,
   height: 100%;
 }
 
+/* 空态文字跟表格单元格同号（12px）。
+   EP 默认给 14px（--el-font-size-base 那一档），而五页表格统一走 small 档后
+   单元格是 12px —— 空态是「表格没内容时的那一格」，字号比有内容时大 2px
+   看着像另一套东西。只作用于 .mp-tbl-scroll 内，项目列表等页不在本轮统一范围。 */
+.mp-tbl-scroll .el-table__empty-block {
+  font-size: 12px;
+  color: var(--mp-color-text-secondary);
+}
+
 /* 工作台里 .wb-main 已经是一张白卡（白底 + 1px border + 8px 圆角，且**没有
    内边距**）。.mp-page 再画一张就是卡片套卡片：两张边框只差 1px，8px 与 12px
    的圆角还错开，看着像一条糊掉的线。所以在 .wb-main 里 .mp-page 退化成

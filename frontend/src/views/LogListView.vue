@@ -153,6 +153,7 @@
       :data="rows"
       stripe
       row-key="id"
+      size="small"
       @row-click="onRowClick"
       @selection-change="onSelectionChange"
     >

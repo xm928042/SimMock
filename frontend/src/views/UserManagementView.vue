@@ -124,6 +124,7 @@
         :data="rows"
         stripe
         empty-text="暂无用户"
+        size="small"
         class="um-table"
         row-key="id"
         @selection-change="onSelectionChange"
@@ -915,10 +916,16 @@ async function onEdit() {
    标题层级与其余四页不同（屏幕阅读器与大纲导航会读成下级标题）。
    ⚠️ 原 .um-batchcount-num 保留（计数那枚 link 按钮的紧凑内距还要用）。 */
 
-/* 已选计数可点：空选时禁用态，没有 hover affordance 误导 */
+/* 已选计数可点：空选时禁用态，没有 hover affordance 误导。
+   ⚠️ 高度要跟其余四页的计数对齐（20px，即 .mp-sel 那一行的高度）。
+   原来只有 font-size 12.5px + padding 0 2px，EP 的 link 按钮按内容撑出 15px，
+   比调用日志/资源库那几页矮 5px —— 操作栏一行里数字和「已选 N 个」基线对不上。
+   line-height 20px 是承重的一条：只给 height 不给 line-height 的话文字会贴顶。 */
 .um-batchcount-num {
   font-size: 12.5px;
   padding: 0 2px;
+  height: 20px;
+  line-height: 20px;
 }
 .um-batchreset-tip {
   margin: 0 0 12px;
