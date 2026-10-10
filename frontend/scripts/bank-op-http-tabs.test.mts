@@ -17,7 +17,7 @@
  * 跑法：cd frontend && node --experimental-strip-types scripts/bank-op-http-tabs.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（6 组 / 30 条）============================
+ * ============================= 断言清单（7 组 / 35 条）============================
  *   1) 三张卡没了，一张卡 + 页签条（5）
  *   2) 页签条的 ARIA 与键盘路径（5）
  *   3) 面板用 v-show 而非 hidden 属性（3）
@@ -105,9 +105,9 @@ console.log('== 4) 两条钉子（6 条）==')
     '4.4 URL 输入框没有复用 op-code-input')
   // 新类一律 .op- 前缀（ai-panel-shell 要求 .db-* 必须有 CSS）
   const newClasses = ['op-req-row', 'op-method', 'op-run', 'op-url-field', 'op-url-input',
-    'op-tabs', 'op-tab', 'op-fmt-row', 'op-ct-chip', 'op-pane-note']
+    'op-tabs', 'op-tab', 'op-fmt-row', 'op-pane-note']
   yes(newClasses.every((c) => DIALOG.includes(`.${c}`)),
-    '4.5 十个新类在 BankOpDialog 里都有 CSS 定义')
+    '4.5 九个新类在 BankOpDialog 里都有 CSS 定义')
   const dbClasses = [...httpBranch.matchAll(/\.(db-[a-z-]+)\s*\{/g)].map((m) => m[1])
   yes(dbClasses.length === 0,
     `4.6 http 分支没有新增 .db-* 类（那套类受 ai-panel-shell 白名单管），实际 ${dbClasses.join(',') || '无'}`)
@@ -140,6 +140,24 @@ console.log('== 6) 五格式与资产选择接进去了（5 条）==')
   yes(!/asset-picker/.test(httpBranch), '5.3 binary 已移除，不再引 AssetPicker')
   yes(!/binaryAsset/.test(dlg), '5.4 binary 的选中态已移除')
   yes(/URL 型不存字节/.test(dlg), '5.5 form-data 文件字段仍拒 URL 型资源')
+}
+
+console.log('== 7) 深色控件规则必须在文件里（防 CSS 静默丢失）（5 条）==')
+{
+  // 本轮被「补丁脚本 assert 失败没落盘」坑过两次：规则没了、界面退回白块、而任何
+  // 现有断言都是绿的（源码形状断言查的是模板，查不到 <style>）。所以把承重规则
+  // 的存在性钉在这里。
+  yes(/op-fmt-row :deep\(\.el-radio-button__inner\)/.test(dlg),
+    '7.1 格式单选的深色规则在（漏了就是一块白）')
+  yes(/op-fmt-row :deep\(\.el-select__wrapper/.test(dlg),
+    '7.2 select 的深色规则在（且用的是 el-select__wrapper，EP 2.9 的类名）')
+  yes(/box-shadow: none !important/.test(dlg),
+    '7.3 input/select 的 box-shadow 用 !important（EP 自己那条会赢普通特异性）')
+  const kv = readFileSync(
+    new URL('../src/components/workbench/BodyKvRows.vue', import.meta.url), 'utf8')
+  yes(/\.bkr :deep\(\.el-input__wrapper/.test(kv),
+    '7.4 BodyKvRows 的输入框也改了深色（这处漏过，是用户还能看到白块的原因）')
+  yes(!/op-ct-chip/.test(dlg), '7.5 Content-Type 提示 chip 已删（用户要求去掉）')
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)
