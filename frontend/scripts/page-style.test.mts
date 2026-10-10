@@ -562,6 +562,56 @@ console.log('\n== 6) 暗色代码框 .op-code-input 抽全局 ==')
 }
 
 /* ---------------------------------------------------------------------------
+ * == 7) 设置页共享类 + 开关/勾选文字降权（2026-10-10）==
+ *
+ * 这组是被一次**真实事故**逼出来的：theme.css 被另一轮并行改动整体覆盖时，
+ * 下面这几个类被连带删掉了，而两个 .vue 还在引用它们 —— 页面照常渲染、
+ * 没有任何报错，只是样式悄悄失效（「字体样式怎么没改好」）。
+ * 纯 CSS 文件没有运行时兜底，唯一的护栏就是这里的存在性断言。
+ */
+console.log('\n== 7) 设置页共享类 / 开关勾选文字 ==')
+{
+  // 存在性 + 关键声明逐条钉住
+  // ⚠️ 声明字符串要跟 ruleOf 的输出同形：norm() 只折叠空白、不吃掉冒号后的空格，
+  //   所以是 "font-size: 18px" 而不是 "font-size:18px"（踩过一次，全红）。
+  const need = [
+    ['.mp-page-head', ['display: flex', 'margin-bottom: 12px']],
+    ['.mp-page-head h2', ['font-size: 18px']],
+    ['.mp-page-head p', ['font-size: 13px', 'var(--mp-color-text-secondary)']],
+    ['.mp-item-name', ['font-size: 14px', 'font-weight: 400', 'var(--mp-color-text-regular)']],
+    ['.mp-item-desc', ['font-size: 12px', 'var(--mp-color-text-secondary)']],
+    ['.el-checkbox', ['--el-checkbox-font-weight: 400']],
+    ['.el-checkbox__label', ['font-weight: 400', 'var(--mp-color-text-secondary)']],
+    ['.el-switch__label', ['font-weight: 400', 'var(--mp-color-text-secondary)']],
+    ['.el-switch__label.is-active', ['var(--mp-color-text-secondary)']],
+    ['.el-checkbox__input.is-checked + .el-checkbox__label', ['var(--mp-color-text-secondary)']],
+  ] as const
+  for (const [sel, decls] of need) {
+    const rule = ruleOf(theme, sel)
+    yes(rule !== null, `7.x ${sel} 在 theme.css 里存在`)
+    for (const d of decls) {
+      yes(rule !== null && rule.includes(d), `7.x ${sel} 含 ${d}`)
+    }
+  }
+
+  // ★.mp-item-name 必须是 text-regular（跟 el-form-item__label 同色），
+  //   写成 text-primary 会让「字号字重都一样、唯独深浅差一档」——
+  //   这正是统一后仍被报「字体不一样」的残余部分。
+  const name = ruleOf(theme, '.mp-item-name')
+  yes(name !== null && !name.includes('--mp-color-text-primary'),
+    '7.y .mp-item-name 不用 text-primary（否则与表单 label 深浅不一档）')
+
+  // 引用侧：类不能只在 theme.css 有、页面却没用；也不能页面用了、主题里没有
+  const sysv = read('src/views/SystemSettingsView.vue')
+  const prjv = read('src/views/ProjectSettingsView.vue')
+  yes(/class="mp-page-head/.test(sysv) && /class="mp-page-head/.test(prjv),
+    '7.y 两个设置页都在用 .mp-page-head')
+  yes(/mp-item-name/.test(sysv), '7.y 系统设置在用 .mp-item-name')
+  yes(!/\.mp-page-head\s*\{/.test(stripComments(read('src/views/SystemSettingsView.vue') + read('src/views/ProjectSettingsView.vue'))),
+    '7.y 两个设置页都没有本地重定义 .mp-page-head（避免 scoped 副本漂移）')
+}
+
+/* ---------------------------------------------------------------------------
  * ⚠️ 本组守不住什么（写明是为了让下一个人别把它当行为验证）：
  *   - CSS 优先级：全局 theme.css 与页面 scoped 样式同时命中同一个类时谁赢，
  *     断不出来（只能靠浏览器实测）；

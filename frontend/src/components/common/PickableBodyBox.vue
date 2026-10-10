@@ -75,8 +75,9 @@
     />
     <!-- note 条：hover 提示 / 推导结果 / 不可用说明。样式照 JsonTreeView 的 .jtree-note。
          pickable=false 时整条不渲染：此时既没挂监听也不可拾取，留一句
-         「点值回填路径」是骗人的。 -->
-    <p v-if="pickable" class="pbb-note">
+         「点值回填路径」是骗人的。常态（没 hover、没推导、无不可用原因）同样
+         整条不渲染 —— 判据在 noteVisible。 -->
+    <p v-if="noteVisible" class="pbb-note">
       <template v-if="pending">
         <!-- 只填正则模式：作用对象是整段规范正文，没有「路径」也没有「前缀」两栏 -->
         <span v-if="isDocumentPending" class="pbb-txt">作用对象：整段规范正文</span>
@@ -979,10 +980,28 @@ const hintText = computed<string>(() => {
     return `点击回填：${h.path}${effectiveTruncated.value ? '（正文已截断，拖选已禁用）' : ''}`
   }
   if (deriveFail.value) return deriveFail.value
-  return effectiveTruncated.value
-    ? '点值回填路径；正文已截断，拖选推导已禁用'
-    : '点值回填路径；在字符串值上拖选一段可推导正则'
+  if (effectiveTruncated.value) return '正文已截断，拖选推导已禁用'
+  // 2026-10-10 用户原话「这一段提示我觉得也没有必要，用户点击已测试就行了」：
+  // 常态那句「点值回填路径；在字符串值上拖选一段可推导正则」删掉。它是**操作
+  // 教学**而不是状态说明 —— 而拾取是唯一会改变界面的动作（结果预览立刻多出
+  // 一行变量），用户点一次就懂了；长期挂着一句教学只是噪声，还把下面真正
+  // 要说的话（hover 路径、推导结论、闸门状态）挤到第二行。
+  // 上面那几条**不能**跟着删：它们各自解释一个「为什么现在做不到」（正文空 /
+  // 不是 JSON / XML 不参与拾取 / 被截断），没它们就是静默失败。
+  return ''
 })
+
+/**
+ * note 条渲不渲染。
+ *
+ * 常态那句教学提示删掉后（见 hintText 末尾），常态下 hintText 是空串。
+ * 此时**整条不渲染**，而不是留一条 18px 的空壳 —— 空壳会在预览盒下面留一道
+ * 空白，看起来像渲染坏了（`.pbb-note` 自带 `min-height: 18px`）。
+ * pending 分支仍要渲染：那里是闸门、按钮与推导结论，不是提示。
+ */
+const noteVisible = computed<boolean>(
+  () => props.pickable && (!!pending.value || hintText.value !== ''),
+)
 </script>
 
 <style scoped>

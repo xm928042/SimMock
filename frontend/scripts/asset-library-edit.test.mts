@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library-edit.test.mts
  * 预期末行「全部通过」，退出码 0。
  *
- * ============================== 断言清单（6 组 / 162 条）==============================
+ * ============================== 断言清单（6 组 / 200 条）==============================
  *   1) 需求①「MIME → 文件格式」：列改名 + url 型走 `—` 分支 + 其余列没被改坏
  *   2) 需求③「URL 悬浮看全地址」：原生 title 换成 el-tooltip，链接功能仍在
  *   3) 需求②「重命名 → 编辑弹窗」：dialog/form、两条正则逐字共用一份、引用数警告、
@@ -633,12 +633,38 @@ console.log('\n== 6) 资源库页改版：页头 + 筛选行 + 配额 + 操作�
   yes(/type="primary"\s+plain/.test(addBtn), '★「新增」是 primary plain（不与「查询」抢主按钮）')
   // 上传改成命令式：不能再让 el-upload 包着按钮（按钮被 dropdown 接管）
   yes(!/<el-upload[^>]*>[\s\S]{0,400}?<el-button/.test(queryTpl),
-     '★el-upload 不再包着按钮（混合按钮的点击被 dropdown 接管，只能命令式 submit）')
-  yes(/ref="uploadRef"/.test(view), '★有隐藏的 el-upload 载体（持住 before-upload/http-request 配置）')
+     '★el-upload 不再包着按钮（混合按钮的点击被 dropdown 接管，只能命令式触发）')
+  // ⚡ 2026-10-11 回归修复：载体从 el-upload 换成**原生隐藏 input**。
+  //   缺陷（根因已对 element-plus 2.14.2 源码实证，不是猜的）：
+  //   · `use-handlers.mjs:87` 的 submit() 是
+  //     `uploadFiles.value.filter(({status}) => status === 'ready').forEach(...)`
+  //     —— 它**不打开文件框**，只把已在 EP 内部列表里的文件重传一遍；
+  //   · 而 `:before-upload` 返回 false 时，EP 在
+  //     `upload-content.vue_vue_type_script_setup_true_lang.mjs:63` 走
+  //     `props.onRemove(rawFile); return`，文件被踢出列表；
+  //   · 于是 submit() 过滤结果是空数组 = 空操作，用户点「上传文件」没反应。
+  //   （载体还被藏成 0×0 + pointer-events:none，用户也没法直接点它选文件。）
+  //   原生 input 没有这层内部状态机，脚本 click() 直接开文件框。
+  yes(!/<el-upload/.test(naked), '★el-upload 整块删掉（不依赖 EP 的 submit() 内部实现）')
+  yes(!/al-upload-hidden/.test(naked),
+     '★.al-upload-hidden 的样式定义与模板用法都已删（死样式会骗过"删干净"）')
+  // 原生载体必须真的在那儿：type=file + multiple + change 绑定 + ref
+  yes(/<input[^>]*type="file"[^>]*multiple[^>]*@change="onFilesPicked"/.test(tpl),
+     '★有原生隐藏 file input 载体（type=file + multiple + @change 绑定）')
+  yes(/ref="fileInput"/.test(tpl), '★原生 input 带 ref="fileInput"（供 onAddCommand 命令式点击）')
   yes(/function onAddCommand/.test(code), '★onAddCommand 已实现（不是空壳下拉）')
   const addFn = fnBody('onAddCommand')
+  yes(addFn !== '', '（前提）能定位 onAddCommand 的函数体')
   yes(/openUrlDialog\(\)/.test(addFn), '★url 分支调 openUrlDialog')
-  yes(/submit/.test(addFn), '★upload 分支走 uploadRef.submit()（命令式打开文件框）')
+  yes(/fileInput\.value\?\.click\(\)/.test(addFn),
+     '★upload 分支走 fileInput.value?.click()（命令式打开文件框）')
+  // ⚠️ 队列逻辑不许跟着载体一起丢：选完文件仍要入队 + drainQueue 逐个串行传
+  //   （一次传一整批的话，超限/超大小的错误文案说不清是哪个文件）。
+  yes(/queue\.push\(/.test(code) && /function drainQueue\(/.test(code) &&
+     /while \(queue\.length\)/.test(code),
+     '（防误伤）入队 + drainQueue 逐个传的队列逻辑还在（不是直接上传了事）')
+  yes(/input\.value = ''/.test(code),
+     '★选完清空 input.value（不清则同一个文件第二次选不触发 change）')
   // 表格滚动容器：宽表格在容器内横向滚，而不是被 .app-main 裁掉
   yes(/class="mp-sec mp-tbl-scroll"/.test(tpl), '★表格外包 .mp-tbl-scroll（窄屏横向滚，不被裁）')
   // ⚠️ 取「开标签」再判 @change：只断全文没有 `@change` 的话，

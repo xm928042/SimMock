@@ -212,3 +212,50 @@ export function detailToUserText(detail: unknown): string {
   const more = detail.length - parts.length
   return parts.join('；') + (more > 0 ? `（共 ${detail.length} 项）` : '')
 }
+
+/* ---------------------------------------------------------------------------
+ * 传输层错误 → 中文人话
+ *
+ * 事故原文（2026-10-10，全局 timeout 当时还是 30s）：后端卡住，弹窗里是
+ * `timeout of 30000ms exceeded`。全局超时后来上调到 60s，但这句英文照样会
+ * 以新的毫秒数出现 —— 映射只看 axios 的 code，不看 message 里那个数字。
+ *
+ * 为什么单开一节而不是塞进上面的 detail 映射：
+ * - detail 映射处理的是**有响应**的情况（后端说了什么 → 怎么翻译）；
+ *   这一节处理的是**压根没响应**的情况。此时 `error.response` 是 undefined，
+ *   `data` 全空，拦截器一路兜到 `error.message` —— 而 axios 的 message 就是
+ *   引擎原文（英文、带内部毫秒数）。AGENTS.md 明令 vendor-neutral。
+ * - 两者的判据不同（有 response vs 无 response），混在一起会把「后端返回了
+ *   但结构认不出」也误判成网络问题。
+ *
+ * 与本文件既有规矩一致：**查不到就返回 ''，让调用方走自己的兜底**，
+ * 绝不把 `error.message` 原样放出来（它可能是任意英文原文）。
+ * ------------------------------------------------------------------------ */
+
+/** axios 传输层错误里会出现的 code（axios 1.x，见 AxiosError 常量）。 */
+const TIMEOUT_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT'])
+const NETWORK_CODES = new Set(['ERR_NETWORK'])
+
+/**
+ * 把「没拿到响应」的 axios 错误翻成人话。返回 '' 表示"这不是传输层问题"，
+ * 调用方应继续用后端文案或自己的兜底。
+ *
+ * 只认 `code`（axios 1.x 的稳定契约），不靠正则去猜 message —— 后者换个
+ * axios 版本或换运行环境（Node / 代理）措辞就变了，匹配不到就又漏英文出去。
+ */
+export function transportErrorText(error: unknown): string {
+  if (!error || typeof error !== 'object') return ''
+  // 有响应就不是传输层问题：那是后端说了什么的问题，交给 detailToUserText。
+  if ((error as { response?: unknown }).response != null) return ''
+  const code = (error as { code?: unknown }).code
+  if (typeof code !== 'string') return ''
+  if (TIMEOUT_CODES.has(code)) {
+    // 说清「超时」+「可以怎么办」：光说超时，用户只会反复点重试。
+    return '请求超时，服务长时间没有响应，请稍后重试'
+  }
+  if (NETWORK_CODES.has(code)) {
+    // 这条最常见于后端没起来 —— 直接告诉用户去查后端，而不是让用户对着前端排查。
+    return '无法连接服务器，请检查后端服务是否已启动'
+  }
+  return ''
+}

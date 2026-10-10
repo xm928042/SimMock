@@ -45,6 +45,11 @@
           <el-table-column label="捕获" width="70">
             <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
           </el-table-column>
+          <!-- 备注（2026-10-10 用户要求补列）：编辑弹窗里一直有这一栏，列表上看不到
+               ＝「写了备注却以为没存」。列位与变量表一致（倒数第二列、操作列之前），
+               两张表同一个位置放同一语义，扫读时不用重新找。show-overflow-tooltip：
+               备注最长 500 字，截断但悬浮能看全，不把表撑宽。 -->
+          <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
           <el-table-column label="操作" width="150" fixed="right" align="center">
             <template #default="{ row }">
               <div class="ai-ops">

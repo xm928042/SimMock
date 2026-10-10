@@ -41,6 +41,40 @@ async def test_create_project_success(session):
         assert body["is_public"] is False
         assert body["base_path"] == "/"
         assert "id" in body
+        # 新建项目默认保留 90 天（不是永久保留）
+        assert body["log_retention_days"] == 90
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload,expect_status,expect_days",
+    [
+        # 不传 → 默认 90
+        ({}, 201, 90),
+        # 显式任意天数（非旧下拉档位）→ 原样落库
+        ({"log_retention_days": 45}, 201, 45),
+        ({"log_retention_days": 1000}, 201, 1000),
+        # 显式 null → 永久保留（存量项目的老语义仍然可达）
+        ({"log_retention_days": None}, 201, None),
+        # 越界 → 422，不静默夹到边界
+        ({"log_retention_days": 0}, 422, None),
+        ({"log_retention_days": 3651}, 422, None),
+    ],
+)
+async def test_create_project_log_retention(session, payload, expect_status, expect_days):
+    """日志保留期：新建默认 90 天，且可任意配置（1–3650）/ 显式永久保留。"""
+    await _seed_user(session, "alice")
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/v1/projects",
+            headers=_bearer("alice"),
+            json={"code": "ret-x", "name": "Retention", **payload},
+        )
+        assert r.status_code == expect_status, r.text
+        if expect_status == 201:
+            assert r.json()["log_retention_days"] == expect_days
 
 
 @pytest.mark.asyncio

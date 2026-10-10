@@ -1,23 +1,24 @@
 /**
- * 后端 422 → 中文人话映射的断言（utils/errorText.ts）。
+ * 后端 422 与传输层错误 → 中文人话映射的断言（utils/errorText.ts）。
  *
  * 跑法（scripts/ 下无测试运行器，见 scripts/README.md）：
  *   cd frontend && node --experimental-strip-types scripts/error-text.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（6 组 / 89 条）============================
- *   1) 区间类 type（12，★含本次事故 less_than_equal 与 ge 越界）
+ * ============================= 断言清单（7 组 / 103 条）============================
+ *   1) 区间类 type（12，★含 422 事故 less_than_equal 与 ge 越界）
  *   2) 缺失 / 类型 / 长度（24）
  *   3) 取值域与多余参数（9，★含多条拼接与超 3 条截断）
  *   4) 我们自己抛的 value_error（17，★不许把英文当成自己人话）
  *   5) 未知 type 走兜底（9，★★本文件的核心：不得出现任何英文引擎原文）
  *   6) 脏数据与容器形态（18）
+ *   7) 传输层错误（14，★★超时事故：`timeout of 30000ms exceeded` 曾整句弹出）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * 编号在组内连续递增。
  * ===========================================================================
  */
-import { detailToUserText, fieldNameOf } from '../src/utils/errorText.ts'
+import { detailToUserText, fieldNameOf, transportErrorText } from '../src/utils/errorText.ts'
 
 let fails = 0
 let pass = 0
@@ -264,6 +265,49 @@ const item = (type: string, loc: unknown, msg: string, ctx?: Record<string, unkn
   eq(fieldNameOf('page_size'), '', '6.12 loc 不是数组 → 空')
   eq(fieldNameOf(undefined), '', '6.13 loc 缺失 → 空')
   eq(fieldNameOf(['body', '', 'code']), 'code', '6.14 空串段跳过')
+}
+
+// ---- 7) 传输层错误（无响应）→ 中文人话（13）----
+{
+  // ★事故原文：`timeout of 30000ms exceeded` 曾整句弹给用户。
+  // axios 1.18 的超时错误：code=ECONNABORTED、message 是英文、**无 response**。
+  const timeout = { code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded', config: {} }
+  const t1 = transportErrorText(timeout)
+  eq(t1, '请求超时，服务长时间没有响应，请稍后重试', '7.1 ★ECONNABORTED → 超时人话')
+  yes(!/timeout|ms|exceeded/i.test(t1), '7.2 ★超时文案零英文引擎原文（不漏 30000ms）')
+
+  // 开了 clarifyTimeoutError 时 axios 给的是 ETIMEDOUT，同一句人话
+  eq(transportErrorText({ code: 'ETIMEDOUT', message: 'timeout of 30000ms exceeded' }),
+    t1, '7.3 ETIMEDOUT 与 ECONNABORTED 同义（axios clarifyTimeoutError 开关）')
+
+  const net = transportErrorText({ code: 'ERR_NETWORK', message: 'Network Error' })
+  eq(net, '无法连接服务器，请检查后端服务是否已启动', '7.4 ERR_NETWORK → 指向后端未启动')
+  yes(!net.includes('Network Error'), '7.5 网络文案零英文引擎原文')
+
+  // ★有 response 的一律不归它管：那是后端说了什么的问题，交给 detailToUserText。
+  // 误判成「网络问题」会把用户引到完全错误的方向（去重启后端，而后端好好的）。
+  eq(transportErrorText({
+    code: 'ECONNABORTED', message: 'timeout of 0ms exceeded',
+    response: { status: 500, data: { detail: '后端崩了' } },
+  }), '', '7.6 ★有 response → 返回空（不抢后端文案的活）')
+  eq(transportErrorText({
+    code: 'ERR_NETWORK', message: 'Network Error',
+    response: { status: 404, data: {} },
+  }), '', '7.7 有 response 时网络错也不误判')
+
+  // 认不出的 code → 空串，让调用方走自己的兜底；**绝不放 error.message**
+  eq(transportErrorText({ code: 'ERR_SOMETHING_NEW', message: 'some raw english' }),
+    '', '7.8 ★未知 code → 空（不把 message 当文案放出来）')
+  eq(transportErrorText({ message: 'timeout of 30000ms exceeded' }),
+    '', '7.9 code 缺失 → 空（不靠正则猜 message，跨版本/跨环境会失效）')
+  eq(transportErrorText({ code: 'ECONNABORTED', message: 'Request aborted' }),
+    t1, '7.10 只看 code 不看 message 文案')
+
+  // 脏数据不得把纯函数炸掉
+  eq(transportErrorText(null), '', '7.11 null → 空')
+  eq(transportErrorText(undefined), '', '7.12 undefined → 空')
+  eq(transportErrorText('ECONNABORTED'), '', '7.13 字符串入参 → 空')
+  eq(transportErrorText(42), '', '7.14 数字入参 → 空')
 }
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)

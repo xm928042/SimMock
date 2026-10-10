@@ -158,7 +158,7 @@ async def test_project_delete_then_admin_restore(session):
     from app.models.project import ProjectMember
 
     p = Project(code="delme", name="删我", owner_id=admin.id, base_path="/b",
-                global_headers={"X-G": "1"})
+                global_headers={"X-G": "1"}, log_retention_days=45)
     session.add(p)
     await session.commit()
     await session.refresh(p)
@@ -203,6 +203,8 @@ async def test_project_delete_then_admin_restore(session):
             back = (await s3.execute(select(Project).where(Project.code == "delme"))).scalars().all()
             assert len(back) == 1 and back[0].base_path == "/b"
             assert back[0].global_headers == {"X-G": "1"}
+            # 日志保留期必须跟着还原回来（否则「删了再还原」顺手清了保留策略）
+            assert back[0].log_retention_days == 45
             apis = (await s3.execute(select(Api).where(Api.project_id == back[0].id))).scalars().all()
             assert [x.path for x in apis] == ["/x"]
             exs = (await s3.execute(select(ApiExample).where(ApiExample.api_id == apis[0].id))).scalars().all()

@@ -5,6 +5,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# 日志保留天数默认值（REQ-023）：新建项目默认 90 天；显式传 null = 永久保留。
+# 抽成模块级常量是给 recycle 还原路径用的 —— 创建与还原两处默认值必须同源，
+# 否则「删了再还原」会把 90 天的项目还原成永久保留（或反过来）。
+DEFAULT_LOG_RETENTION_DAYS = 90
+
 
 class ProjectCreate(BaseModel):
     """POST /api/v1/projects 请求体。"""
@@ -21,6 +26,11 @@ class ProjectCreate(BaseModel):
     base_path: str = Field(default="/", pattern=r"^/.*$", description="项目统一路径前缀")
     global_headers: dict[str, str] | None = None
     is_public: bool = Field(default=False, description="是否公开给所有登录用户")
+    # 调用日志保留天数。**新建项目默认 90 天**；显式传 null 才是「永久保留」。
+    # 存量项目不受影响（NULL 仍是 NULL，仍表示永久保留，需手动改）。
+    log_retention_days: int | None = Field(
+        default=DEFAULT_LOG_RETENTION_DAYS, ge=1, le=3650
+    )
 
 
 class ProjectRead(BaseModel):
