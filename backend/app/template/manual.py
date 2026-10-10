@@ -31,10 +31,14 @@ class FunctionMeta(TypedDict, total=False):
     returns: str
     # 条目形态：`expr` = `${...}` 表达式（可「试运行」「插入」），
     # `snippet` = JSON 结构片段（只给「插入」，整段塞进模板才有意义）。
-    # **每个分类的条目都显式写**，不靠「缺省即 expr」：
-    # 任务 5 起 directive 条目是 `snippet`，前端按这个键决定给不给
-    # 「试运行」按钮；缺省值藏在 `.get("kind", "expr")` 里的话，
-    # 少写一个键就静默变成另一种形态（面板给错按钮），测试也照样绿。
+    # **每个分类的条目都显式写**，不靠「缺省即 expr」：少写一个键就静默变成
+    # 另一种形态，而读侧的 `.get("kind", "expr")` 会把漏写继续放过。
+    #
+    # TODO(任务 5 / 前端)：目前**前端还没有消费这个键** ——
+    # `FunctionLibrary.vue:46` 对每条都无条件渲染「试运行」「插入」两个按钮。
+    # 任务 5 引入 `snippet` 条目时，要一并让面板按 `kind` 决定给不给
+    # 「试运行」（整段 JSON 片段当表达式跑没有意义）。开关生效前，
+    # 这里的 `kind` 只是给测试与后来者看的声明，不是行为契约。
     kind: str
 
 
@@ -123,7 +127,7 @@ _FUNCTIONS: list[FunctionMeta] = [
 _CONTEXT_ENTRIES: list[FunctionMeta] = [
     {"name": "request.method", "category": "context", "kind": "expr", "signature": "request.method", "description": "请求方法（GET / POST / …）。字段恒存在，无需 `default()`。", "example": "${request.method}", "returns": "string"},
     {"name": "request.path", "category": "context", "kind": "expr", "signature": "request.path", "description": "命中的路径，不含 `/mock/{项目码}` 前缀。字段恒存在，无需 `default()`。", "example": "${request.path}", "returns": "string"},
-    {"name": "request.client_ip", "category": "context", "kind": "expr", "signature": "request.client_ip", "description": "调用方 IP。**必须带 `request.` 前缀**，裸写 `client_ip` 会报「变量未定义」。取不到 IP 时是空串，无需 `default()`。", "example": "${request.client_ip}", "returns": "string"},
+    {"name": "request.client_ip", "category": "context", "kind": "expr", "signature": "request.client_ip", "description": "调用方 IP。**必须带 `request.` 前缀**，裸写 `client_ip` 会报「变量未定义」。取不到 IP 时是空串或 `null`（`context.py` 原样保留调用方传入的值，面板默认给空串），不会报错，无需 `default()` 兜底。", "example": "${request.client_ip}", "returns": "string"},
     {"name": "request.headers", "category": "context", "kind": "expr", "signature": "request.headers['X-Xxx']", "description": "请求头，key 大小写不敏感。key 含 `-`、空格或与 dict 方法同名（`items` / `keys` / `values` / `get`）时必须用下标。请求没带这个头时用 `default()` 兜底（示例已兜）。", "example": "${default(request.headers['X-Vip'], 'N/A')}", "returns": "string"},
     {"name": "request.query", "category": "context", "kind": "expr", "signature": "request.query.foo", "description": "查询参数 `?foo=1` 里的 `foo`。请求没带该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(request.query.plan, 'N/A')}", "returns": "string"},
     {"name": "request.body", "category": "context", "kind": "expr", "signature": "request.body", "description": "请求体**原始字符串**。字段恒存在（没有 body 时是空串），无需 `default()`。", "example": "${request.body}", "returns": "string"},

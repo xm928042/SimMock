@@ -53,6 +53,10 @@ def _panel_default_ctx():
 
     这份上下文守的是「点一下卡片上的『试运行』会不会报错」—— 报的那句
     「请确认变量名拼写正确」是误导：拼写是对的，是上下文没填。
+
+    ⚠️ **手抄警告**：前端改了 `ExampleEditor.vue` 的 `requestCtx` 初始值，
+    这里**不会自动跟着变**，守门会静默退化成「看着有守卫、其实没盖住」。
+    改那边就回来同步改这 7 个值。
     """
     return build_default_context(
         method="GET", path="/demo",
@@ -78,11 +82,56 @@ def test_context_entries_have_example_without_dollar_wrapper():
         assert e["example"].endswith("}"), e["name"]
 
 
+# `_EXPECTED` 里的值**全部是实跑 `_ctx()` 打印出来的**，不是照着示例推的。
+# 收录标准：这条示例在填满的 `_ctx()` 下**必须取到真实值**，而不是 `default()`
+# 的兜底值。
+#
+# 为什么必须钉死取值，而不只是「渲染不抛异常」：示例统一加了 `default()` 兜底
+# （为了面板默认空上下文下点「试运行」不报错），代价是**字段名拼错会被静默兜底** ——
+# `default(request.query.plna, 'N/A')` 返回 'N/A'，渲染成功、测试全绿，
+# 而卡片上的「试运行」也只显示兜底值，用户看不出字段名拼错了。
+# 只有把「取到的是真实值」钉成断言，拼写错误才重新变得可检出。
+_EXPECTED = {
+    "request.method": "POST",
+    "request.path": "/orders/42",
+    "request.client_ip": "1.2.3.4",
+    "request.headers": "true",      # headers={"X-Vip": "true"}
+    "request.query": "pro",         # query={"plan": "pro"}
+    "request.body": '{"amount": 99, "rows": [{"name": "a"}, {"name": "b"}]}',
+    "request.json": "99",           # body 里 amount=99（渲染成字符串，见下）
+    "request.body_json": "99",      # 同上，body_json 是 json 的别名
+    "path.x": "42",                 # path_params={"id": "42"}
+    "path_params.x": "42",
+    "vars.project.x": "https://x",  # vars={"project": {"base_url": "https://x"}}
+}
+# 刻意**不在** `_EXPECTED` 里的 3 条（都是「填满上下文里也拿不到真实值」，
+# 不是漏登记）：
+# - `request.form`         —— `_ctx()` 的 body 是 JSON 不是表单，且没有 username 字段，
+#                            取到的必然是兜底值 'N/A'；
+# - `vars.bank.x`          —— `_ctx()` 没造数据银行捕获值，恒为兜底值 'N/A'；
+# - `vars.<自定义>.x`      —— `_ctx()` 里没有 `my_ns` 命名空间，恒为兜底值 'N/A'。
+# 这 3 条的拼写正确性由「面板默认上下文」那条用例 + 人工过一遍 description 保证；
+# 要让它们也进表，得往 `_ctx()` 里补造对应的数据。
+#
+# `request.json` / `request.body_json` 在这里是字符串 '99' 而不是数字 99：
+# `render_text` 走文本插值，值一律字符串化（JSON 模式才保留原始类型）。
+# 断言按实跑的字符串写，别想当然写成 99。
+
+
 def test_every_context_entry_renders():
-    """填满的上下文下逐条真渲染（示例取值正确）。"""
+    """填满的上下文下逐条真渲染，且**关键条目必须取到真实值**。
+
+    后半段（`_EXPECTED`）才是「示例取值正确」的真正守门；前半段只保证不抛异常。
+    """
     ctx = _ctx()
     for e in list_functions("context"):
-        render_text(e["example"], ctx)  # 渲染失败直接抛，测试即红
+        got = render_text(e["example"], ctx)  # 渲染失败直接抛，测试即红
+        if e["name"] in _EXPECTED:
+            assert got == _EXPECTED[e["name"]], (
+                f"{e['name']} 取到的是 {got!r} 而不是 {_EXPECTED[e['name']]!r}"
+                f" —— 多半是 default() 把「字段名拼错」静默兜底了"
+                f"（示例：{e['example']}）"
+            )
 
 
 def test_every_context_entry_renders_in_panel_default_context():
@@ -109,13 +158,25 @@ def test_every_directive_example_is_valid_json():
             pytest.fail(f"{e['name']} 的示例不是合法 JSON：{ex}\n{e['example']}")
 
 
-def test_directive_entries_are_snippets_and_context_are_expr():
+def test_directive_entries_are_snippets():
     """`kind` 决定前端给不给「试运行 / 插入」按钮，标错了就是给错按钮。"""
     assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):
         assert e["kind"] == "snippet", e["name"]
+
+
+def test_context_entries_are_expr():
+    """context 条目必须逐条显式写 `kind="expr"`。
+
+    用 `e["kind"]` 而不是 `e.get("kind", "expr")`：缺键就该红，`.get` 的默认值
+    会把「漏写 kind」悄悄判成 expr，正是 manual.py 注释里警告的那种退化。
+
+    从 `test_directive_entries_are_snippets` 里拆出来单独跑：那个用例开头有
+    「directive 没注册就红」的防静默断言，任务 5 落地前它总是先在那里红掉，
+    context 这段根本执行不到 —— 合在一起等于这段守卫今天是死的。
+    """
     for e in list_functions("context"):
-        assert e.get("kind", "expr") == "expr", e["name"]
+        assert e["kind"] == "expr", e["name"]
 
 
 def test_then_and_else_have_no_standalone_entries():
