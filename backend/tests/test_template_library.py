@@ -21,7 +21,13 @@ from app.template.manual import list_categories, list_functions
 
 
 def _ctx():
-    """面板「试运行」用的请求上下文。
+    """一份**手工填满**的请求上下文：字段齐全，用来证明示例在「有数据」时也对。
+
+    ⚠️ 别把它当成面板「试运行」的真实上下文 —— 面板抽屉底部的「模拟请求
+    上下文」默认是空的（`headers:{}, query:{}, path_params:{}, body:''`，
+    见 `frontend/src/components/workbench/ExampleEditor.vue:1335-1343`），
+    真实默认值由 `_panel_default_ctx()` 守。两者都要过：填满的过说明示例
+    取值正确，空的过说明卡片点「试运行」不会报错。
 
     body 里放 `rows` 而不是 `items`：字段名叫 `items` 会撞上 `dict.items`
     绑定方法，点号访问取到的是方法不是值（实测 `repeat` 直接报
@@ -33,6 +39,25 @@ def _ctx():
         body='{"amount": 99, "rows": [{"name": "a"}, {"name": "b"}]}',
         client_ip="1.2.3.4", path_params={"id": "42"},
         vars={"project": {"base_url": "https://x"}},
+    )
+
+
+def _panel_default_ctx():
+    """面板「试运行」在**用户什么都没填**时真正发出的上下文。
+
+    取自 `frontend/.../workbench/ExampleEditor.vue:1335-1343` 的 `requestCtx`
+    初始值：method/path 跟随所属接口（无接口时 GET /demo），其余全空 ——
+    `headers:{}`、`query:{}`、`path_params:{}`、`body:''`、`client_ip:''`。
+    `/template/try` 的 `_RequestCtx` **连 `vars` 字段都没有**，所以项目变量 /
+    数据银行变量在这份上下文里恒为空。
+
+    这份上下文守的是「点一下卡片上的『试运行』会不会报错」—— 报的那句
+    「请确认变量名拼写正确」是误导：拼写是对的，是上下文没填。
+    """
+    return build_default_context(
+        method="GET", path="/demo",
+        headers={}, query={}, body="",
+        path_params={}, client_ip="",
     )
 
 
@@ -54,12 +79,29 @@ def test_context_entries_have_example_without_dollar_wrapper():
 
 
 def test_every_context_entry_renders():
+    """填满的上下文下逐条真渲染（示例取值正确）。"""
     ctx = _ctx()
     for e in list_functions("context"):
         render_text(e["example"], ctx)  # 渲染失败直接抛，测试即红
 
 
+def test_every_context_entry_renders_in_panel_default_context():
+    """面板「试运行」的**默认（空）上下文**下逐条真渲染。
+
+    这是「卡片点一下不报错」的守门。缺了它，示例只要在填满的上下文里能跑
+    就会被判合格 —— 可用户看到的第一屏就是空上下文，点「试运行」得到的却是
+    「变量未定义：请确认变量名拼写正确」，而拼写并没有错。
+    """
+    ctx = _panel_default_ctx()
+    for e in list_functions("context"):
+        render_text(e["example"], ctx)  # 渲染失败直接抛，测试即红
+
+
 def test_every_directive_example_is_valid_json():
+    # ⚠️ 断言放在**循环之前**：分类没注册时 list_functions("directive") 是空列表，
+    # 循环体一次都不执行 —— 写进循环体里的断言同样不会执行，等于没写，
+    # 用例会静默通过。分类名拼错正是要在这里被拦下的情况。
+    assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):
         try:
             json.loads(e["example"])
@@ -69,6 +111,7 @@ def test_every_directive_example_is_valid_json():
 
 def test_directive_entries_are_snippets_and_context_are_expr():
     """`kind` 决定前端给不给「试运行 / 插入」按钮，标错了就是给错按钮。"""
+    assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):
         assert e["kind"] == "snippet", e["name"]
     for e in list_functions("context"):
@@ -89,6 +132,7 @@ def test_then_and_else_have_no_standalone_entries():
 
 def test_switch_example_is_an_array():
     """`$switch` 的值必须是数组，对象写法会被 `switch_must_be_list` 拒。"""
+    assert list_functions("directive"), "directive 分类还没注册，用例正在空转"
     for e in list_functions("directive"):
         if "$switch" in e["name"]:
             assert isinstance(json.loads(e["example"])["$switch"], list), e["example"]

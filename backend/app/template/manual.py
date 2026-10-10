@@ -29,6 +29,13 @@ class FunctionMeta(TypedDict, total=False):
     description: str
     example: str
     returns: str
+    # 条目形态：`expr` = `${...}` 表达式（可「试运行」「插入」），
+    # `snippet` = JSON 结构片段（只给「插入」，整段塞进模板才有意义）。
+    # **每个分类的条目都显式写**，不靠「缺省即 expr」：
+    # 任务 5 起 directive 条目是 `snippet`，前端按这个键决定给不给
+    # 「试运行」按钮；缺省值藏在 `.get("kind", "expr")` 里的话，
+    # 少写一个键就静默变成另一种形态（面板给错按钮），测试也照样绿。
+    kind: str
 
 
 # 顺序按"日常使用频度"排，而非字母序。
@@ -92,32 +99,49 @@ _FUNCTIONS: list[FunctionMeta] = [
 # 却得自己手敲。这些**都是 `${...}` 里的合法表达式**（`kind="expr"`），
 # 面板的「试运行」「插入」照常给。
 #
-# 每条的示例都经过 `test_every_context_entry_renders` 真实渲染验证，
-# 上下文缺字段的一律用 `default()` 兜底 —— 面板「试运行」直接跑示例，
-# 报「变量未定义」就是教了个调不通的写法。
+# **示例统一用 `default()` 兜底「依赖入参请求」的字段**（headers / query /
+# body 解析结果 / path 参数 / vars.*），只有「字段恒存在」的才写裸表达式。
+# 判据不是好不好看，而是**面板「试运行」默认上下文下必须能跑**：
+# 抽屉底部的「模拟请求上下文」默认 `headers:{}, query:{}, path_params:{}, body:''`
+# （`frontend/.../workbench/ExampleEditor.vue:1335-1343`），
+# 而 `/template/try` 的 `_RequestCtx` 连 `vars` 字段都没有。此时裸写
+# `${request.query.plan}` 会报「变量未定义：请确认变量名拼写正确」——
+# **拼写是对的，是上下文没填**，文案主动误导用户。卡片点一下就报错，
+# 正是本条目要消灭的「教了个调不通的写法」。
+#
+# 两条守门（都真跑引擎，不是查表）：
+# - `test_every_context_entry_renders_in_panel_default_context`：面板默认上下文
+#   （与 ExampleEditor 的默认值逐项对齐）下 14 条全部渲染成功；
+# - `test_every_context_entry_renders`：手工填满的上下文下同样全部渲染成功。
+#
+# ⚠️ `default()` 只兜「对象存在、字段缺失」。**命名空间整体不存在时兜不住**
+# （`sandbox.py` 用 StrictUndefined，取属性那一步就抛，default 拿不到值），
+# 所以自定义命名空间那条要先给命名空间本身兜底。
+#
+# 兜底值的类型要与语义对得上：数值字段兜 `0`、字符串字段兜 `'N/A'` 或 `''`。
 
 _CONTEXT_ENTRIES: list[FunctionMeta] = [
-    {"name": "request.method", "category": "context", "signature": "request.method", "description": "请求方法（GET / POST / …）。", "example": "${request.method}", "returns": "string"},
-    {"name": "request.path", "category": "context", "signature": "request.path", "description": "命中的路径，不含 `/mock/{项目码}` 前缀。", "example": "${request.path}", "returns": "string"},
-    {"name": "request.client_ip", "category": "context", "signature": "request.client_ip", "description": "调用方 IP。**必须带 `request.` 前缀**，裸写 `client_ip` 会报「变量未定义」。", "example": "${request.client_ip}", "returns": "string"},
-    {"name": "request.headers", "category": "context", "signature": "request.headers['X-Xxx']", "description": "请求头，key 大小写不敏感。key 含 `-`、空格或与 dict 方法同名（`items` / `keys` / `values` / `get`）时必须用下标。", "example": "${request.headers['X-Vip']}", "returns": "string"},
-    {"name": "request.query", "category": "context", "signature": "request.query.foo", "description": "查询参数 `?foo=1` 里的 `foo`。字段缺失用 `default()` 兜底。", "example": "${request.query.plan}", "returns": "string"},
-    {"name": "request.body", "category": "context", "signature": "request.body", "description": "请求体**原始字符串**。", "example": "${request.body}", "returns": "string"},
-    {"name": "request.json", "category": "context", "signature": "request.json", "description": "请求体解析成的 JSON 对象；解析失败为 `null`。key 与 dict 方法同名时用下标 `request.json['items']`。", "example": "${request.json.amount}", "returns": "any"},
-    {"name": "request.body_json", "category": "context", "signature": "request.body_json", "description": "`request.json` 的别名，二者等价。", "example": "${request.body_json.amount}", "returns": "any"},
-    {"name": "request.form", "category": "context", "signature": "request.form.foo", "description": "表单字段（`application/x-www-form-urlencoded`）。", "example": "${default(request.form.username, 'N/A')}", "returns": "string"},
-    {"name": "path.x", "category": "context", "signature": "path.<name>", "description": "路径参数。接口 path 写成 `/orders/{id}` 时可读 `${path.id}`。", "example": "${path.id}", "returns": "string"},
-    {"name": "path_params.x", "category": "context", "signature": "path_params.<name>", "description": "`path.<name>` 的别名，两种写法等价。", "example": "${path_params.id}", "returns": "string"},
-    {"name": "vars.bank.x", "category": "context", "signature": "vars.bank.<name>", "description": "数据银行里捕获的变量。", "example": "${default(vars.bank.token, 'N/A')}", "returns": "string"},
+    {"name": "request.method", "category": "context", "kind": "expr", "signature": "request.method", "description": "请求方法（GET / POST / …）。字段恒存在，无需 `default()`。", "example": "${request.method}", "returns": "string"},
+    {"name": "request.path", "category": "context", "kind": "expr", "signature": "request.path", "description": "命中的路径，不含 `/mock/{项目码}` 前缀。字段恒存在，无需 `default()`。", "example": "${request.path}", "returns": "string"},
+    {"name": "request.client_ip", "category": "context", "kind": "expr", "signature": "request.client_ip", "description": "调用方 IP。**必须带 `request.` 前缀**，裸写 `client_ip` 会报「变量未定义」。取不到 IP 时是空串，无需 `default()`。", "example": "${request.client_ip}", "returns": "string"},
+    {"name": "request.headers", "category": "context", "kind": "expr", "signature": "request.headers['X-Xxx']", "description": "请求头，key 大小写不敏感。key 含 `-`、空格或与 dict 方法同名（`items` / `keys` / `values` / `get`）时必须用下标。请求没带这个头时用 `default()` 兜底（示例已兜）。", "example": "${default(request.headers['X-Vip'], 'N/A')}", "returns": "string"},
+    {"name": "request.query", "category": "context", "kind": "expr", "signature": "request.query.foo", "description": "查询参数 `?foo=1` 里的 `foo`。请求没带该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(request.query.plan, 'N/A')}", "returns": "string"},
+    {"name": "request.body", "category": "context", "kind": "expr", "signature": "request.body", "description": "请求体**原始字符串**。字段恒存在（没有 body 时是空串），无需 `default()`。", "example": "${request.body}", "returns": "string"},
+    {"name": "request.json", "category": "context", "kind": "expr", "signature": "request.json", "description": "请求体解析成的 JSON 对象；解析失败（含 body 为空串）为 `null`。key 与 dict 方法同名时用下标 `request.json['items']`。字段缺失用 `default()` 兜底（示例已兜），数值字段兜 `0`。", "example": "${default(request.json.amount, 0)}", "returns": "any"},
+    {"name": "request.body_json", "category": "context", "kind": "expr", "signature": "request.body_json", "description": "`request.json` 的别名，二者等价。", "example": "${default(request.body_json.amount, 0)}", "returns": "any"},
+    {"name": "request.form", "category": "context", "kind": "expr", "signature": "request.form.foo", "description": "表单字段（`application/x-www-form-urlencoded`）。非表单请求或字段缺失时用 `default()` 兜底（示例已兜）。", "example": "${default(request.form.username, 'N/A')}", "returns": "string"},
+    {"name": "path.x", "category": "context", "kind": "expr", "signature": "path.<name>", "description": "路径参数。接口 path 写成 `/orders/{id}` 时可读 `${path.id}`；没有该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(path.id, '')}", "returns": "string"},
+    {"name": "path_params.x", "category": "context", "kind": "expr", "signature": "path_params.<name>", "description": "`path.<name>` 的别名，两种写法等价。", "example": "${default(path_params.id, '')}", "returns": "string"},
+    {"name": "vars.bank.x", "category": "context", "kind": "expr", "signature": "vars.bank.<name>", "description": "数据银行里捕获的变量。还没捕获到时用 `default()` 兜底（示例已兜）—— 面板「试运行」不执行前置步骤，这里的值永远是兜底值。", "example": "${default(vars.bank.token, 'N/A')}", "returns": "string"},
     # 示例用 `default()` 兜底而不是裸 `${vars.project.base_url}`：面板「试运行」
     # 走 `/template/try`，那里的 `_RequestCtx` **没有 vars 字段**，项目变量
     # 永远是空 dict —— 裸写法点一下就报「变量未定义」，正是本条目要避免的。
-    {"name": "vars.project.x", "category": "context", "signature": "vars.project.<name>", "description": "项目设置里手动定义的变量。面板「试运行」不注入项目变量（模拟上下文里没有这一项），所以示例用 `default()` 兜底，真实接口里取值正常。", "example": "${default(vars.project.base_url, 'N/A')}", "returns": "string"},
+    {"name": "vars.project.x", "category": "context", "kind": "expr", "signature": "vars.project.<name>", "description": "项目设置里手动定义的变量。面板「试运行」不注入项目变量（模拟上下文里没有这一项），所以示例用 `default()` 兜底，真实接口里取值正常。", "example": "${default(vars.project.base_url, 'N/A')}", "returns": "string"},
     # ⚠️ 引擎只保证 `vars.bank` / `vars.project` 两个命名空间存在（见
     # `context.build_default_context`），自定义命名空间整个缺失时
     # `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
     # 在取属性那一步就抛了，default() 根本拿不到值。必须先给命名空间兜底。
-    {"name": "vars.<自定义>.x", "category": "context", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与前两者同级。命名空间本身可能不存在（引擎只保证 `bank` / `project` 存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
+    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与前两者同级。命名空间本身可能不存在（引擎只保证 `bank` / `project` 存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
 ]
 
 
