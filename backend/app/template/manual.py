@@ -7,15 +7,16 @@
 2. 想给每个函数附中文描述、示例、所属分类；
 3. 反射会泄露内部参数名（min_value 这种），而对外文档用 min。
 
-**faker 分类例外**：faker 的暴露面是 Faker 全集（290 余个方法），手抄签名
-必然漂移、手抄中文名必然漏，所以它的条目由 `faker_doc.py` 生成 ——
-中文名手写（机器推不出来的那一半），签名与示例从真实 Faker 实例反射
-（不会与实现脱节的那一半）。`test_faker_doc.py` 守着两侧一致。
+**faker 分类例外**：faker 的暴露面是 Faker 上游的全部方法（具体个数见手册
+§8.5 那张脚本生成的「faker 方法全表」，此处不写死字面量），手抄签名必然漂移、
+手抄中文名必然漏，所以它的条目由 `faker_doc.py` 生成 —— 中文名手写（机器推不
+出来的那一半），签名与示例从真实 Faker 实例反射（不会与实现脱节的那一半）。
+`test_faker_doc.py` 守着两侧一致。
 """
 
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from app.template.faker_doc import faker_locale_entries, faker_method_entries
 
@@ -48,7 +49,13 @@ class FunctionMeta(TypedDict, total=False):
     # 所以读侧**必须**按缺省（expr）处理，不能假设键一定存在。
     # context 那 14 条仍逐条显式写 `kind="expr"`（`test_context_entries_are_expr`
     # 守的就是这个），因为它们是手写的、漏写就会静默变成另一种形态。
-    kind: str
+    #
+    # ⚠️ 值域用 `Literal` 而不是 `str`：后端返回的 JSON 不过前端 TS 检查，
+    # 将来打错成 `'snipet'`，前端 `isSnippet` 的 `=== 'snippet'` 判 false →
+    # **静默按 expr 渲染、两个按钮照给**，正是本文件要防的那件事。
+    # `list_functions()` 出口另有一条值域断言兜住运行期（`faker_*_entries()`
+    # 那 346 条来自 faker_doc.py，不经过这里的 Literal）。
+    kind: Literal["expr", "snippet"]
 
 
 # 顺序按"日常使用频度"排，而非字母序。
@@ -86,7 +93,7 @@ _FUNCTIONS: list[FunctionMeta] = [
     {"name": "jwt_encode", "category": "encode", "signature": "jwt_encode(payload, secret, algorithm='HS256')", "description": "生成 JWT。", "example": "${jwt_encode({'sub':1}, 'k')}", "returns": "string"},
     {"name": "jwt_decode", "category": "encode", "signature": "jwt_decode(token, secret, algorithm='HS256')", "description": "解析 JWT，失败抛错。", "example": "${jwt_decode(token, 'k')}", "returns": "dict"},
     # ---------------- faker ----------------
-    # ⚠️ faker 的条目**不在这里手写**：290+ 方法手抄签名必然漂移。
+    # ⚠️ faker 的条目**不在这里手写**：上游全量方法手抄签名必然漂移。
     # 由 faker_fns 反射真实方法集 + faker_doc 的中文说明生成，见下方拼装。
     # ---------------- http ----------------
     {"name": "http_get", "category": "http", "signature": "http_get(url, headers=None, params=None, timeout=3)", "description": "GET 请求，返回 {status, headers, text, json}。SSRF 黑名单已生效，内网回调需系统设置白名单放行。", "example": "${http_get('https://example.com')}", "returns": "dict"},
@@ -263,7 +270,7 @@ _DIRECTIVE_ENTRIES: list[FunctionMeta] = [
 ]
 
 
-# 拼装 faker 条目：手写的内置函数在前，faker 的 290+ 方法与方法语言写法在后。
+# 拼装 faker 条目：手写的内置函数在前，faker 的上游全量方法与方法语言写法在后。
 # 生成放在模块加载时做一次（纯内存、无 IO），`list_functions` 每次调用只做浅拷贝。
 _FUNCTIONS.extend(_CONTEXT_ENTRIES)
 _FUNCTIONS.extend(_DIRECTIVE_ENTRIES)
@@ -286,11 +293,28 @@ _CATEGORY_LABELS: dict[str, str] = {
 }
 
 
+_KIND_VALUES = ("expr", "snippet")
+
+
 def list_functions(category: str | None = None) -> list[FunctionMeta]:
-    """返回函数元数据列表。category 不为 None 时只返回该分类。"""
-    if category is None:
-        return list(_FUNCTIONS)
-    return [f for f in _FUNCTIONS if f.get("category") == category]
+    """返回函数元数据列表。category 不为 None 时只返回该分类。
+
+    出口断言 `kind` 值域：这是**唯一**能盖住 faker_doc 那 346 条的检查点
+    （它们不走 `FunctionMeta` 的 Literal）。打错成 'snipet' 之类时，
+    前端会静默按 expr 渲染并照给两个按钮 —— 宁可在后端这里炸。
+
+    ⚠️ 只有**键存在时**才校验：385 条存量条目根本没有 `kind` 这个键，
+    缺省按 expr 处理正是既定语义（385 条一视同仁地断言会当场炸掉）。
+    """
+    out = list(_FUNCTIONS) if category is None else [
+        f for f in _FUNCTIONS if f.get("category") == category
+    ]
+    for f in out:
+        if "kind" not in f:
+            continue
+        kind = f["kind"]
+        assert kind in _KIND_VALUES, f"{f['name']} 的 kind={kind!r} 不在 {_KIND_VALUES} 内"
+    return out
 
 
 def list_categories() -> list[dict[str, str]]:
