@@ -1,0 +1,150 @@
+"""scope=project 捕获 → `bank_variables` 写回（2026-10-12 从 `routers/mock.py` 提取）。
+
+**为什么提取**：原先这两个函数是 mock.py 的私有实现，只有 mock 真实请求链路
+（前置/后置步骤）用得到。`routers/bank.py::run_operation` 的「试运行并写入全局变量」
+也要写回同一张表 —— 同一套字节判定、同一套 upsert、同一套"跳过要让人看见"，
+各写一份必然漂。挪到 service 层是两个调用方的唯一真相。
+
+**纯搬移**：`serialize_write_value` / `upsert_project_writes` 与 mock.py 里的原版
+逐字一致（含注释），`mock.py` 保留旧名别名指向这里，所以既有测试一字未改仍绿。
+改行为请另开 commit，别混在搬移里。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+
+from sqlalchemy import select
+
+from app.models.bank_variable import (
+    VALUE_MAX_BYTES,
+    BankVariable,
+    value_fits_column,
+    value_size_facts,
+    value_size_message,
+)
+
+logger = logging.getLogger(__name__)
+
+# 单个写回值的落库上限：与手动建/改变量**共用** bank_variable.VALUE_MAX_BYTES
+# （MySQL TEXT 列 65535 **字节**）。按字节判，不按字符：表是 utf8mb4，汉字 3 字节、
+# emoji 4 字节，按字符判对中文是假闸门（实测 21846 个汉字 = 21846 字符能过
+# 60000 字符的线，却有 65538 字节 > 65535，insert 时抛 DataError(1406) 500 逃逸）。
+# 超限跳过该变量并记一条可见的明细行（见 upsert_project_writes），不截断入库
+# ——半截 JSON 比缺失更误导。
+MAX_WRITE_VALUE_BYTES = VALUE_MAX_BYTES  # 写回路径的同义名（读代码时更清楚）
+
+
+def serialize_write_value(value):
+    """写回值序列化：bank_variables.value 是 Text，标量转 str，结构转 JSON。"""
+    if value is None or isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+async def upsert_project_writes(
+    session, project_id: int, project_writes: dict, details: list | None = None,
+) -> list[tuple[str, str]]:
+    """把 scope=project 的捕获逐项 upsert bank_variables。
+
+    返回**被跳过的** `(name, value)` 列表（空 list = 全部写入成功）。
+    mock 链路不接收返回值（它的可见性走 `details`，见下）；试运行链路
+    （`bank.py::run_operation` 的「写入全局变量」按钮）没有调用日志可挂，
+    靠这个返回值在响应体里告诉用户"哪个变量没写进去、为什么"。
+
+    同项目同名 update 值并置 source=操作名（超 20 字符截断，防 MySQL
+    严格模式 500）；不存在则 insert。单值超 MAX_WRITE_VALUE_BYTES（按**字节**，
+    见常量处注释）跳过该变量，不截断入库。并发同名撞唯一约束/死锁等
+    DB 异常时回滚重试一次，仍失败则 best-effort 放弃（记 warning），
+    写回是增值语义，**绝不打断 mock 响应**。
+
+    **跳过必须让用户看得见**（2026-09-30）：原先只有服务端 logger.warning，
+    用户看到的是「变量就是没出来，也没人告诉他为什么」——会误以为自己规则写错。
+    可见性落在**调用日志的 steps_detail**（details 列表，调用方传进来），
+    而不是 mock 响应体/状态/头（那会破坏"写回不打断响应"的语义）。
+
+    为什么选 steps_detail 这一个面（最小侵入）：
+    - 零 DDL、零新表、零前端改动：明细本来就是 JSON 列，LogDetailDrawer 的
+      「步骤」页签原样渲染它，status=skipped + error 是**已有**契约
+      （可选步骤降级一直在用），所以不需要新增字段的渲染代码。
+    - 与请求一一对应：谁触发的这次写回、哪个操作捕获的，同一条日志里能对上。
+    - 另外两个候选都更差：变量列表页（GET /bank-variables）只能反映已落库的行，
+      被跳过的变量压根没有行，没地方挂提示；项目审计日志记的是人的写操作，
+      放服务端的写回降级事件属于串错味道。
+    """
+    # 跳过项**先攒着**、跑完再一次性记进 details：_apply 在失败时会重跑一次，
+    # 直接在 _apply 里 append 会把同一条提示记两遍。
+    skipped: list[tuple[str, str]] = []
+
+    async def _apply() -> None:
+        skipped.clear()
+        for name, item in (project_writes or {}).items():
+            value = serialize_write_value((item or {}).get("value"))
+            # 判据走 value_fits_column（内部 try 住 UnicodeEncodeError）：
+            # 捕获值里带孤立代理时 .encode("utf-8") 会抛，在判据里抛就是
+            # 一个新的 500 逃逸口，而不是"跳过一个装不下的值"。
+            if isinstance(value, str) and not value_fits_column(value):
+                skipped.append((name, value))
+                logger.warning(
+                    "项目变量写回跳过（值%s，单值上限 %s 字节）：project=%s name=%s",
+                    value_size_facts(value), MAX_WRITE_VALUE_BYTES, project_id, name,
+                )
+                continue
+            source = str((item or {}).get("source") or "")[:20]
+            row = (
+                await session.execute(
+                    select(BankVariable).where(
+                        BankVariable.project_id == project_id,
+                        BankVariable.name == name,
+                    )
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                session.add(BankVariable(
+                    project_id=project_id,
+                    name=name,
+                    value=value,
+                    scope="project",
+                    source=source or "回写",
+                ))
+            else:
+                row.value = value
+                if source:
+                    row.source = source
+
+    try:
+        await _apply()
+        await session.commit()
+    except Exception as e:  # noqa: BLE001 —— 唯一冲突/死锁/连接抖动都重试一次
+        logger.warning("项目变量写回失败，回滚重试：project=%s err=%s",
+                       project_id, e)
+        await session.rollback()
+        try:
+            await _apply()
+            await session.commit()
+        except Exception as e2:  # noqa: BLE001 —— 写回失败不打断响应
+            logger.warning("项目变量写回重试仍失败，已放弃：project=%s err=%s",
+                           project_id, e2)
+            await session.rollback()
+
+    # 记明细放在重试之外：无论写回最终成功还是被放弃，降级这件事本身都要可见
+    if details is not None:
+        for name, value in skipped:
+            # kind 标记这行**不是**一个步骤（是写回降级事件），免得用户把
+            # status=skipped 读成"这一步被跳过了"；error 那句话是给人看的原文。
+            details.append({
+                "op_name": f"写回变量「{name}」",
+                "ms": 0,
+                "status": "skipped",
+                "kind": "write_skipped",
+                "error": value_size_message(name, value, action="因值过大未写回"),
+                "captured_vars": [],
+                "captured": {},
+            })
+    # 已知局限：best-effort 放弃（重试后仍失败）时这里也是空 list，调用方据此
+    # 报"已写入"会不准确。那条路径只有 DB 异常能触发，且服务端有 warning；
+    # 要区分得让本函数改返回三态，本次不做（见 plan 的诚实记录）。
+    return skipped
