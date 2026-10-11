@@ -89,6 +89,19 @@
             <!-- ⚠️ 查询栏只留「查询/重置」：导出与清理过期已移到列表操作栏（与调用日志
                  一致 —— 那两个是对一批数据的操作，不是查询条件）。这样按钮只占 1 列，
                  主区能放满 4 个筛选项。 -->
+            <!-- ★ 2026-10-11 从展开区移到主区（用户：「一行可以放更多条件」）。
+                 实测容器 1204px / 5 列 = 每列 220px，4 筛选项 + 按钮 1 列刚好 5 列，
+                 右边不再空一大片。关键字比「时间」优先留下 —— date-picker 自身
+                 约 300px，放主区会一个人占掉一列半。 -->
+            <div class="mp-fld">
+                <span class="mp-fld-l">关键字</span>
+                <el-input
+                  v-model="filters.keyword"
+                  placeholder="资源名 / 快照"
+                  clearable
+                  class="page-filter-input"
+                />
+              </div>
             <div class="mp-acts" v-if="!filterExpanded">
               <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
               <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
@@ -112,15 +125,6 @@
                 class="page-filter-input"
               />
             </div>
-              <div class="mp-fld">
-                <span class="mp-fld-l">关键字</span>
-                <el-input
-                  v-model="filters.keyword"
-                  placeholder="资源名 / 快照"
-                  clearable
-                  class="page-filter-input"
-                />
-              </div>
               <!-- 展开时按钮跟着到这一行 -->
               <div class="mp-acts" v-if="filterExpanded">
                 <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>

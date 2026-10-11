@@ -325,6 +325,15 @@ const collapsed = ref(readCollapsedPref())
  * 原生 resize 监听 + 卸载时 removeEventListener。
  */
 const RAIL_AUTO_BREAKPOINT = 960
+/** 窄屏强制收侧栏的开关（见 railNarrow 的注释）。跟着视口宽度实时更新。 */
+const isRailForcedNarrow = ref(
+  typeof window === 'undefined' ? false : window.innerWidth < RAIL_AUTO_BREAKPOINT,
+)
+/** 与 onWindowResize 分开：那个管「无手动偏好时自动收」，这个管「窄屏一律收」，
+ *  两件事触发条件不同，合成一个会互相干扰。 */
+function onRailForcedNarrowResize() {
+  isRailForcedNarrow.value = window.innerWidth < RAIL_AUTO_BREAKPOINT
+}
 function onWindowResize() {
   let saved = null
   try { saved = localStorage.getItem(COLLAPSED_KEY) } catch { /* ignore */ }
@@ -333,7 +342,9 @@ function onWindowResize() {
   if (shouldCollapse !== collapsed.value) collapsed.value = shouldCollapse
 }
 onMounted(() => { window.addEventListener('resize', onWindowResize) })
+onMounted(() => { window.addEventListener('resize', onRailForcedNarrowResize) })
 onUnmounted(() => { window.removeEventListener('resize', onWindowResize) })
+onUnmounted(() => { window.removeEventListener('resize', onRailForcedNarrowResize) })
 /**
  * 悬停开关翻转 + 配套默认态（无条件执行）：
  * OFF→ON：先收起进悬停模式（否则展开态下悬停感应区不存在，机制永远触发不了）；
@@ -363,7 +374,8 @@ let railPeekTimer: ReturnType<typeof setTimeout> | null = null
 const RAIL_PEEK_OPEN_DELAY = 150
 const RAIL_PEEK_CLOSE_DELAY = 300
 /** 收起态 = 窄栏（文字隐藏、tooltip 生效），无中间预览态 */
-const railNarrow = computed(() => collapsed.value)
+/** 窄屏（<960）强制收起，覆盖手动展开偏好。理由见 isRailForcedNarrow 注释。 */
+const railNarrow = computed(() => collapsed.value || isRailForcedNarrow.value)
 function clearRailPeekTimer() {
   if (railPeekTimer !== null) {
     clearTimeout(railPeekTimer)
