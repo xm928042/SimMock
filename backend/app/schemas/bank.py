@@ -391,3 +391,16 @@ class OperationRunResult(BaseModel):
     op_type: str
     result: dict[str, Any] | Any
     capture: dict[str, Any]
+    # 以下两项**只对 `/run` 且 `write_project_vars=true` 有意义**（2026-10-12）。
+    # 草稿 `/preview` 与不带该开关的 `/run` 一律是空值 —— 那两条路径按设计
+    # 不写全局变量（草稿契约"不落库"；另两个 /run 消费方只想看结果）。
+    # 试运行不产生调用日志，所以"哪个变量没写进去"没法像 mock 链路那样挂
+    # steps_detail，只能在响应体里说，否则用户又遇到"变量就是没出来"。
+    written_vars: dict[str, Any] = Field(
+        default_factory=dict,
+        description="本次写入 bank_variables 的变量名 → 序列化后的值",
+    )
+    skipped_vars: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="因值超限等原因**未**写入的变量：[{name, reason}]",
+    )

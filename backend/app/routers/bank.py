@@ -50,6 +50,10 @@ from app.schemas.bank import (
 )
 from app.services.capture_cache import record_capture
 from app.services.secret_box import encrypt_secret
+from app.services.project_var_writeback import (
+    serialize_write_value,
+    upsert_project_writes,
+)
 from app.services.step_runner import (
     apply_capture_regex,
     capture_values,
@@ -62,6 +66,7 @@ from app.services.step_runner import (
     resolve_datasource,
     run_db_query,
     run_db_write,
+    split_captures,
     sql_bind_placeholders,
     test_connection,
     validate_readonly_sql,
@@ -609,6 +614,15 @@ class OpRunRequest(BaseModel):
         default=None,
         description="可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位",
     )
+    # 是否把 scope=project 的捕获写回 bank_variables（2026-10-12）。
+    # **默认 false 且必须保持默认 false**：/run 另有 DataBankDrawer 的「运行」
+    # 与 ExampleEditor 的「测试这一步」两个消费方，它们都只想看结果，不该
+    # 顺手改掉项目级共享变量。只有 BankOpDialog 的「试运行并写入全局变量」
+    # 显式传 true —— 那一发是用户在已保存操作上主动点的，意图明确。
+    write_project_vars: bool = Field(
+        default=False,
+        description="是否把 scope=project 的捕获写回全局变量（bank_variables）",
+    )
 
 
 def _require_binds(sql: str, binds: dict[str, Any] | None) -> None:
@@ -689,7 +703,55 @@ async def run_operation(
     await record_capture(
         session, project.id, op.id, op, capture, force=True,
     )
-    return OperationRunResult(op_type=op.op_type, result=result, capture=capture)
+    # 写回全局变量：**仅当调用方显式要**（见 OpRunRequest.write_project_vars）。
+    # 放在 record_capture 之后：快照是既有行为，不该被后面的新增步骤波及。
+    written: dict[str, Any] = {}
+    skipped_vars: list[dict[str, str]] = []
+    if bool(getattr(body, "write_project_vars", False)):
+        written, skipped_vars = await _write_project_vars(
+            session, project.id, op, result,
+        )
+    return OperationRunResult(
+        op_type=op.op_type, result=result, capture=capture,
+        written_vars=written, skipped_vars=skipped_vars,
+    )
+
+
+async def _write_project_vars(
+    session, project_id: int, op, result: Any,
+) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """把 scope=project 的捕获写回 bank_variables，并回报成败（试运行专用）。
+
+    与 mock 链路的差别**只在可见性**：那条路把降级记进调用日志 steps_detail，
+    这条路（试运行）不产生调用日志，所以把清单放进 /run 响应体的
+    `written_vars` / `skipped_vars`。写回本身是同一套判据与 upsert
+    （`app/services/project_var_writeback`），不另写一份。
+
+    返回 `(写入成功的名→值, 未写入的 [{name, reason}])`。未写入目前只有一种
+    原因：值超 `MAX_WRITE_VALUE_BYTES` 字节。理由文案与 mock 链路的
+    steps_detail 逐字相同（同一个 `value_size_message`），两处不会说两种话。
+    """
+    # split_captures 会顺带算一遍 bank 作用域，这一遍的结果这里用不上 —— 故意
+    # 不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
+    _, proj_values = split_captures(op.capture_rules, result)
+    if not proj_values:
+        return {}, []
+    writes = {
+        name: {"value": value, "source": op.name or ""}
+        for name, value in proj_values.items()
+    }
+    skipped = await upsert_project_writes(session, project_id, writes)
+    skipped_names = {name for name, _ in skipped}
+    written = {
+        name: serialize_write_value(value)
+        for name, value in proj_values.items()
+        if name not in skipped_names
+    }
+    skipped_vars = [
+        {"name": name, "reason": value_size_message(name, value, action="因值过大未写回")}
+        for name, value in skipped
+    ]
+    return written, skipped_vars
 
 
 class PreviewResult(OperationRunResult):
