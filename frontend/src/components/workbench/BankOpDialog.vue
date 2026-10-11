@@ -528,7 +528,7 @@
                后端接口，为一行说明付这个代价不成比例。 -->
           <p class="op-var-global-hint">
             <span class="hint-lead">勾「全局」= 写回全局变量</span>
-            （模板里用 <code>${vars.project.变量名}</code> 引用）。它由
+            （模板里用 <code>${vars.global.变量名}</code> 引用）。它由
             <b>接口被真实调用</b>时写入：需先把本操作挂到某个接口的前置/后置步骤。
             本弹窗的「试运行」只做预览，不写全局变量；要立刻写一次，用旁边的
             「试运行并写入全局变量」。
@@ -563,8 +563,8 @@
                 />
               </span>
               <!-- 「全局」复选框（2026-10-12），取代手输 `global.` 前缀。前缀那套
-                   读不出来：用户从模板 ${vars.project.x} 顺手下抄成
-                   vars.project.latest_user_id，被 VAR_NAME_RE 打回，而报错只说
+                   读不出来：用户从模板 ${vars.global.x} 顺手下抄成
+                   vars.global.latest_user_id，被 VAR_NAME_RE 打回，而报错只说
                    "字母开头，仅字母数字下划线"——既不指路也不说明那串是引用形态。
                    复选框把"设为全局变量"变成一步可见的动作。
                    @click.stop：勾选不该冒泡到行的 @click 去改 activeRule ——
@@ -889,6 +889,7 @@ import { loadSqlKeywordSource } from '@/utils/sqlTokens'
 import { buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 import type { PickDetail, PickRangeDetail } from '@/utils/pickRule'
 import {
+  GLOBAL_PREFIX,
   buildCaptureRules, capturePathForPick, pickTargetRow, suggestVarName, toFormCaptureRules,
   type FormCaptureRule,
 } from '@/utils/opCaptureRules'
@@ -931,6 +932,12 @@ const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void
   /** 保存成功后通知父级刷新（操作名/捕获规则可能已变，步骤下拉要跟着更新） */
   (e: 'saved'): void
+  /**
+   * 「试运行并写入全局变量」成功写入后触发（2026-10-12）。
+   * 变量列表在父级（DataBankDrawer 的「变量」Tab）手里，不通知的话它用的还是
+   * 打开抽屉时那一份 —— 用户切过去看不到刚写入的变量，会再次以为没写进去。
+   */
+  (e: 'vars-written'): void
 }>()
 
 const dialogVisible = computed({
@@ -998,12 +1005,53 @@ function fillForm(row: BankOperation): OpForm {
     ...row,
     is_write: !!row.is_write,
     // 映射在 utils/opCaptureRules（展开式 + 有断言）：`scope==='project'` 的行
-    // 拼回 `global.` 前缀显示；**`regex` 原样带过来**。这里再手抄一遍字段表就是
+    // 置 `global: true`、`var` 保持**裸名**（2026-10-12 起作用域由布尔承载，
+    // 不再拼 `global.` 前缀）；**`regex` 原样带过来**。这里再手抄一遍字段表就是
     // 「编辑任一已有操作再保存，所有正则静默消失」的复刻。
     captureRules: toFormCaptureRules(row.capture_rules).map((r) => ({ ...r, uid: ++uidSeq })),
     httpHeadersText: row.http_headers ? JSON.stringify(row.http_headers) : '',
   }
 }
+
+/**
+ * 「已保存的捕获规则」指纹：`onRunAndWrite` 靠它判断表单有没有未保存的改动。
+ * 见该函数里那段注释 —— 没有它，用户改了复选框没保存就点写入，会看到一句
+ * 与屏幕上的勾选状态**相反**的结论。
+ */
+const savedRulesFingerprint = ref('')
+
+/** 当前表单的捕获规则指纹（与 savedRulesFingerprint 同一种算法才能比）。 */
+function rulesFingerprint(rules: RuleRow[] | undefined): string {
+  const built = buildCaptureRules(rules || [])
+  return built.ok ? JSON.stringify(built.rules) : ''
+}
+
+/**
+ * 手输 `global.` 前缀 → 立即归一成复选框（2026-10-12）。
+ *
+ * 为什么需要这个 watcher：`buildCaptureRules` 对前缀有**自愈**（剥掉并按
+ * project 发），但那是保存时才跑的。只靠它的话，用户在新行按老习惯打
+ * `global.token` 而复选框没勾，他看到的是「未勾」（= bank 作用域），
+ * 落库却是 `scope:'project'` —— **界面与落库相反**，而且想改回 bank 只有把
+ * 前缀从输入框里删掉这一条路。复选框是界面上唯一的开关显示，必须随时反映
+ * 真实语义，不能只在保存那刻才算数。
+ *
+ * 只在 bare **非空**时剥：用户正打到 `global.` 那一刻不能动他的输入框，
+ * 否则那个点永远打不进去。
+ */
+watch(
+  () => opForm.value.captureRules,
+  (rows) => {
+    for (const r of rows || []) {
+      const raw = (r.var || '').trim()
+      if (raw.length > GLOBAL_PREFIX.length && raw.startsWith(GLOBAL_PREFIX)) {
+        r.var = raw.slice(GLOBAL_PREFIX.length).trim()
+        r.global = true
+      }
+    }
+  },
+  { deep: true },
+)
 
 /** 打开时把表单里的格式字段搬到 UI 态（页签选中项、键值行、选中的资产）。 */
 function syncFormatStateFromForm() {
@@ -1281,6 +1329,8 @@ async function onSaveOp() {
     rememberAiSavedOp(saveEpoch, saved.data.id)
     const bindFail = await bindAiSessionsToOp(saved.data.id)
     opForm.value.id = saved.data.id
+    // 保存成功 ⇒ 库里那份就是眼前这份，指纹对齐。之后 onRunAndWrite 才敢放行。
+    savedRulesFingerprint.value = rulesFingerprint(opForm.value.captureRules)
     ElMessage.success('操作已保存')
     if (bindFail) ElMessage.warning(AI_BIND_FAIL_TEXT)
     dialogVisible.value = false
@@ -1429,6 +1479,15 @@ async function onRunAndWrite() {
   if (props.readonly) return
   const opId = opForm.value.id
   if (!opId) return
+  // **未保存的改动不生效**（审计纠错，2026-10-12）：这个按钮跑的是**库里那份**
+  // capture_rules（后端按 op_id 读），不是表单里这份。少了这道关，用户勾了
+  // 「全局」却没点保存就按下去，后端按旧规则一条都不写，于是弹出
+  // 「没有勾选『全局』的变量」——而屏幕上那行复选框明明勾着，结论与界面相反。
+  // 拦下来比放行后说反话要好：反话会让人怀疑自己眼睛。
+  if (rulesFingerprint(opForm.value.captureRules) !== savedRulesFingerprint.value) {
+    ElMessage.warning('捕获规则有改动还没保存。请先点「保存」，再写入全局变量（写入用的是已保存的配置）')
+    return
+  }
   writeRunLoading.value = true
   try {
     const { data } = await runOperation(props.projectId, opId, null, true)
@@ -1445,8 +1504,19 @@ async function onRunAndWrite() {
       // 一条都没写：多半是没有任何规则勾了「全局」。这也是个结论，该说。
       ElMessage.info('没有勾选「全局」的变量，本次未写入任何全局变量')
     }
+    // 通知抽屉刷变量列表：写入成功了，但变量 Tab 用的还是打开抽屉时那一份，
+    // 不刷的话用户切过去看不到新变量，会再次以为"没写进去"——正是这次改造
+    // 要消灭的那种结局。（DataBankDrawer 监听这个事件并 reload。）
+    if (written.length || skipped.length) emit('vars-written')
   } catch (e) {
-    ElMessage.error(errText(e, '写入全局变量失败'))
+    // 参数化操作（SQL 含 :request.*）这条路**没有** ▶ 试运行那套参数采集，
+    // 后端会 400「需在 request_ctx…」。前端刻意不前置判定占位（判据的唯一真相
+    // 是后端 sql_bind_placeholders，见 utils/bankWriteGuard.ts:108 的同一立场），
+    // 所以只在这句后面补一条可操作的指引，不让用户对着一句 request_ctx 发呆。
+    const msg = errText(e, '写入全局变量失败')
+    ElMessage.error(/request_ctx/.test(msg)
+      ? `${msg}。该操作的 SQL 依赖请求上下文，请改用 ▶ 试运行（它会先采集参数）`
+      : msg)
   } finally {
     writeRunLoading.value = false
   }
@@ -2995,6 +3065,9 @@ watch(() => props.modelValue, async (open) => {
   }
   editRow.value = row
   opForm.value = row ? fillForm(row) : blankForm()
+  // 打开时把「已保存的规则」指纹对齐到刚加载的那一份，否则 onRunAndWrite 的
+  // 脏检测会把「刚打开、什么都没改」误判成有未保存改动，用户一步没走就被拦下。
+  savedRulesFingerprint.value = rulesFingerprint(opForm.value.captureRules)
   // 格式态（页签选中项/键值行/选中资产）必须从表单搬一遍。少了这一步，打开一条
   // form-data 操作会看到 raw·JSON 的空编辑器，而一保存就把五列写回成 raw/[]/[]/null
   // —— 配置被静默清空。Params 那一半侥幸不会丢（URL watcher 会补），格式五列没人补。
@@ -3617,7 +3690,13 @@ watch(() => opForm.value.op_type, (type, old) => {
    justify-content 用 center 而不是 flex-start —— 贴左会与变量名的 caret 视觉
    连成一片，分不出"这格是另一列"。 */
 .op-var-global {
+  /* 两条各管一面，别合并：
+     - 行内 cell 是 `.op-var-cell { display:flex }`（flex 容器）→ justify-content
+     - 表头那个 span 是 **grid item**，justify-content 对它无效 → justify-self
+   只写前一条的症状是表头「全局」两字贴 52px 轨道左沿、下方复选框居中，
+   肉眼可见错位（审计实测）。 */
   justify-content: center;
+  justify-self: center;
 }
 .op-var-caret {
   color: var(--mp-color-primary, #2563eb);
