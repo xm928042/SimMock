@@ -7,16 +7,15 @@
 -->
 <template>
   <app-shell>
-    <section v-if="auth.user?.is_admin" class="sys-settings">
-      <header class="ss-head">
+    <section v-if="auth.user?.is_admin" class="sys-settings set-page">
+      <header class="mp-page-head mp-sec ss-head">
         <div class="ss-title">
           <h2>系统设置</h2>
-          <p>仅管理员可见，保存后即时生效</p>
         </div>
       </header>
 
       <!-- 每个后端分组一个 Tab + AI 配置 Tab：模块多了一页放不下时按 Tab 切，不再整页堆叠 -->
-      <el-tabs v-model="activeTab" class="ss-tabs">
+      <el-tabs v-model="activeTab" class="ss-tabs" @tab-change="onTabChange">
         <el-tab-pane
           v-for="g in groups"
           :key="g.name"
@@ -27,9 +26,10 @@
             <template v-for="it in g.items" :key="it.key">
             <div v-if="it.key !== 'http_allowlist'" class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-label">
+                <div class="ss-row-label mp-item-name">
                   {{ it.label }}
                   <el-tag size="small" :type="sourceTag(it)">{{ sourceText(it) }}</el-tag>
+                  <el-tag v-if="isDirty(it)" size="small" type="warning" effect="plain">未保存</el-tag>
                   <el-tooltip
                     v-if="it.key === 'ai_allow_private_urls' && it.effective === true"
                     content="已放行私网，含内网和元数据地址。公网环境请关闭。"
@@ -39,7 +39,7 @@
                     <span class="ss-warn-dot" aria-label="已放行私网警告"><el-icon><WarningFilled /></el-icon></span>
                   </el-tooltip>
                 </div>
-                <div class="ss-row-desc">{{ it.description }}</div>
+                <div class="ss-row-desc mp-item-desc">{{ it.description }}</div>
               </div>
               <div class="ss-ctrl">
                 <el-tooltip
@@ -49,9 +49,9 @@
                   placement="top"
                 >
                   <el-switch
-                    :model-value="it.effective === true"
-                    :disabled="switching || (it.source === 'env' && it.effective === true)"
-                    @change="(v: boolean) => onSave(it, v)"
+                    :model-value="boolDraft(it)"
+                    :disabled="switching || isEnvLocked(it)"
+                    @update:modelValue="(v: boolean) => setDraft(it.key, v ? 'true' : 'false')"
                   />
                 </el-tooltip>
                 <el-input
@@ -61,19 +61,18 @@
                   style="width: 220px"
                   class="ss-unit"
                   @update:modelValue="(v: string) => setDraft(it.key, v)"
-                  @change="(v: string) => onSave(it, v)"
                 >
                   <template #append>{{ unitOf(it.key) }}</template>
                 </el-input>
                 <el-input-number
                   v-else-if="it.type === 'int'"
-                  :model-value="Number(it.value)"
+                  :model-value="intDraft(it)"
                   :min="it.min ?? undefined"
                   :max="it.max ?? undefined"
                   :disabled="switching"
                   controls-position="right"
                   style="width: 220px"
-                  @change="(v: number | undefined) => onSave(it, v)"
+                  @update:modelValue="(v: number | undefined) => setDraft(it.key, v == null ? '' : String(v))"
                 />
                 <el-input
                   v-else-if="it.key !== 'login_rate_limit'"
@@ -82,26 +81,26 @@
                   :disabled="switching"
                   style="width: 220px"
                   @update:modelValue="(v: string) => setDraft(it.key, v)"
-                  @change="(v: string) => onSave(it, v)"
                 />
-                <!-- 限流：双根拼框（次数后缀 + 独立下拉，接缝压边），后端仍存 N/second|minute|hour -->
+                <!-- 限流：双根拼框（次数后缀 + 独立下拉，接缝压边），后端仍存 N/second|minute|hour。
+                     次数与单位写的是**同一个**草稿键 `N/unit`，保存时合成一个 PUT ——
+                     不会拆成「改了单位次数没跟上」的两段式。 -->
                 <div v-else class="ss-rate">
                   <el-input
-                    :model-value="draftOf(it)"
+                    :model-value="rateCount(it)"
                     :disabled="switching"
                     style="width: 149px"
                     class="ss-rate-count"
-                    @update:modelValue="(v: string) => setDraft(it.key, v)"
-                    @change="(v: string) => onSaveRate(it, toCount(v), parseRate(it.value).unit)"
+                    @update:modelValue="(v: string) => setRateCount(it, v)"
                   >
                     <template #suffix><span class="ss-rate-ci">次</span></template>
                   </el-input>
                   <el-select
-                    :model-value="parseRate(it.value).unit"
+                    :model-value="rateUnit(it)"
                     :disabled="switching"
                     style="width: 72px; margin-left: -1px"
                     class="ss-rate-unit"
-                    @change="(u: string) => onSaveRate(it, toCount(draftOf(it)), u)"
+                    @update:modelValue="(u: string) => setRateUnit(it, u)"
                   >
                     <el-option label="秒" value="second" />
                     <el-option label="分钟" value="minute" />
@@ -113,12 +112,28 @@
             </template>
             <div v-if="g.name === '出站安全'" class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-label">HTTP 回调白名单</div>
-                <div class="ss-row-desc">已放行 {{ allowlistCount }} 条；总开关关闭时不可管理</div>
+                <div class="ss-row-label mp-item-name">HTTP 回调白名单</div>
+                <div class="ss-row-desc mp-item-desc">已放行 {{ allowlistCount }} 条；总开关关闭时不可管理</div>
               </div>
               <div class="ss-ctrl">
                 <el-button size="small" :disabled="!httpPrivateAllowed" @click="allowVisible = true">管理</el-button>
               </div>
+            </div>
+            <!-- 每 Tab 一条操作条（2026-10-10：由「改一下存一下」改为显式提交）。
+                 只提交**本 Tab** 改过的项 —— 跨 Tab 攒着一起存会让用户不知道
+                 刚才那下保存到底存了哪些。 -->
+            <div class="ss-actions">
+              <span class="ss-actions-tip">
+                {{ dirtyOf(g).length ? `${dirtyOf(g).length} 项未保存` : '暂无改动' }}
+              </span>
+              <el-button size="small" :disabled="dirtyOf(g).length === 0" @click="resetTab(g)">重置</el-button>
+              <el-button
+                size="small"
+                type="primary"
+                :loading="switching"
+                :disabled="dirtyOf(g).length === 0"
+                @click="onSaveTab(g)"
+              >保存</el-button>
             </div>
           </el-card>
         </el-tab-pane>
@@ -434,7 +449,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { WarningFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppShell from '@/components/AppShell.vue'
@@ -470,6 +486,21 @@ import {
   type DSPresetPayload,
 } from '@/api/aiProviders'
 import { confirmAction } from '@/utils/confirm'
+import {
+  boolDraft as draftBool,
+  describeSkip,
+  dirtyOf as draftDirtyOf,
+  draftOf as rawDraftOf,
+  intDraft as draftInt,
+  isDirty as draftIsDirty,
+  isEnvLocked,
+  parseRate,
+  planTabSave,
+  rateCount as draftRateCount,
+  rateUnit as draftRateUnit,
+  setRateCount as applyRateCount,
+  setRateUnit as applyRateUnit,
+} from '@/utils/systemSettingsDraft'
 import { listProjects } from '@/api/projects'
 import { listMembers, type ProjectMember } from '@/api/members'
 
@@ -500,16 +531,22 @@ function sourceText(it: SystemSettingItem) {
   return it.source === 'db' ? '页面配置生效中' : it.source === 'env' ? '环境变量强制' : '默认值'
 }
 
-/** 文本框本地草稿：el-input 是受控组件，只绑 model-value 不接 input 会冻住打字 */
+/** 草稿：key → 用户本次输入的字符串。控件唯一真值来源，只在 setDraft 被写。 */
 const drafts = ref<Record<string, string>>({})
-function draftOf(it: SystemSettingItem): string {
-  const d = drafts.value[it.key]
-  if (d !== undefined) return d
-  if (it.key === 'login_rate_limit') return String(parseRate(it.value).count)
-  return String(it.value ?? '')
-}
+/** 模板用的薄壳：把 ref 摊平传给纯函数（逻辑与断言都在 util 里） */
+const draftOf = (it: SystemSettingItem) => rawDraftOf(it, drafts.value)
+const boolDraft = (it: SystemSettingItem) => draftBool(it, drafts.value)
+const intDraft = (it: SystemSettingItem) => draftInt(it, drafts.value)
+const rateCount = (it: SystemSettingItem) => draftRateCount(it, drafts.value)
+const rateUnit = (it: SystemSettingItem) => draftRateUnit(it, drafts.value)
 function setDraft(key: string, v: string) {
   drafts.value[key] = v
+}
+function setRateCount(it: SystemSettingItem, v: string) {
+  drafts.value = applyRateCount(it, drafts.value, v)
+}
+function setRateUnit(it: SystemSettingItem, u: string) {
+  drafts.value = applyRateUnit(it, drafts.value, u)
 }
 
 async function load() {
@@ -521,6 +558,9 @@ async function load() {
     if (!groups.value.some((g) => g.name === activeTab.value)) {
       activeTab.value = groups.value[0]?.name ?? 'providers'
     }
+    // prevTab 与 activeTab 对齐：load() 可能把 Tab 拨到第一个分组，
+    // 不同步的话 onTabChange 的回滚会指向一个已经不存在的 Tab。
+    prevTab.value = activeTab.value
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.message || '加载系统设置失败')
   } finally {
@@ -659,12 +699,6 @@ async function onDoTestProv() {
   }
 }
 
-function parseRate(value: string): { count: number; unit: string } {
-  const m = /^(\d+)\/(second|minute|hour)$/.exec((value || '').trim().toLowerCase())
-  if (!m) return { count: 10, unit: 'minute' }
-  return { count: Number(m[1]), unit: m[2] }
-}
-
 /** int 型配置的框内单位（秒/分钟）；无单位走数字步进器 */
 function unitOf(key: string): string {
   if (key === 'ai_timeout_s') return '秒'
@@ -672,41 +706,141 @@ function unitOf(key: string): string {
   return ''
 }
 
-/** 次数输入转整数：非法/越界回 undefined（onSaveRate 会静默回滚显示，上限沿用原步进器 100000） */
+/** 次数输入转整数：非法/越界回 undefined（上限沿用原步进器 100000） */
 function toCount(v: string): number | undefined {
   const n = Math.floor(Number(v))
   if (!Number.isFinite(n) || n > 100000) return undefined
   return n
 }
 
-async function onSaveRate(it: SystemSettingItem, count: number | undefined, unit: string) {
-  if (count === undefined || count < 1) {
-    await load()
-    return
-  }
-  await onSave(it, `${Math.floor(count)}/${unit}`)
+/* ---------------------------------------------------------------------------
+ * 草稿模型（2026-10-10：改一下存一下 → 点保存才提交）
+ *
+ * 原实现每个控件的 @change 直接 PUT 单个 key，存完 load() 全量回读。三个毛病：
+ *   1. 改错立即生效，没有反悔的机会；
+ *   2. 一屏改多项就是 N 次 PUT + N 次全量 GET，浪费且慢；
+ *   3. 半路失败时 load() 把用户**正在输入的其它项**一起冲掉。
+ *
+ * 现在 drafts 是所有类型的唯一真值来源，控件只写草稿、不发请求；
+ * 「脏」= 有草稿且与库里值不同；保存按 Tab 分组串行提交。
+ *
+ * 纯逻辑（脏判定 / 限流双控件合成 / 提交前校验）都在
+ * `utils/systemSettingsDraft.ts`，那里有 node 断言钉住。
+ * 下面这些只是把 drafts 的 ref 传进去的薄壳。
+ * ------------------------------------------------------------------------ */
+
+/** 某项是否有未保存改动（env 锁定项永不算脏）。 */
+function isDirty(it: SystemSettingItem): boolean {
+  return draftIsDirty(it, drafts.value)
 }
 
-async function onSave(it: SystemSettingItem, v: boolean | number | string | undefined) {
-  // 空值（清空输入框）不提交，后端 400 失败时也要 reload，把显示滚回库里真实值
-  if (v === undefined || v === '') {
-    await load()
-    return
-  }
+/** 某 Tab 内所有脏项。 */
+function dirtyOf(g: { items: SystemSettingItem[] }): SystemSettingItem[] {
+  return draftDirtyOf(g.items, drafts.value)
+}
+
+function anyDirty(): boolean {
+  return settings.value.some(isDirty)
+}
+
+/** 丢弃某 Tab 的草稿（不碰库里值）。 */
+function resetTab(g: { items: SystemSettingItem[] }) {
+  for (const it of dirtyOf(g)) delete drafts.value[it.key]
+}
+
+/**
+ * 保存某 Tab 的脏项。**串行**而不是 Promise.all：
+ * 每项独立 PUT，任意一项失败都不该让已成功的项被回滚（它们已经落库了）。
+ * 失败项保留草稿，让用户看得见「哪几项没存上」，而不是整页弹回原值。
+ */
+async function onSaveTab(g: { items: SystemSettingItem[] }) {
+  const plan = planTabSave(g.items, drafts.value)
+  if (!plan.length || switching.value) return
   switching.value = true
+  const failed: string[] = []
+  let ok = 0
   try {
-    await updateSystemSetting(it.key, v)
-    await load()
-    ElMessage.success(`已保存「${it.label}」`)
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.message || '保存失败')
-    await load()
+    for (const step of plan) {
+      if (step.kind === 'skip') {
+        // 前端就能判定的非法值：根本不发请求（发出去注定 4xx，
+        // 提示还会从「这里填错了」退化成「后端说不行」）
+        failed.push(describeSkip(step.item, drafts.value[step.item.key] ?? ''))
+        continue
+      }
+      try {
+        await updateSystemSetting(step.item.key, step.value)
+        delete drafts.value[step.item.key]
+        ok++
+      } catch (e: any) {
+        failed.push(`${step.item.label}（${e?.response?.data?.message || '保存失败'}）`)
+      }
+    }
   } finally {
     switching.value = false
   }
+  // 回读库里的真实值（成功项的值变了，env 生效值也可能被环境刷新）
+  await load()
+  if (!failed.length) {
+    ElMessage.success(`已保存 ${ok} 项`)
+  } else {
+    ElMessage.error(`${ok} 项已保存，${failed.length} 项未保存：${failed.join('；')}`)
+  }
 }
 
-onMounted(load)
+/**
+ * 切 Tab 前拦一道。
+ *
+ * ⚠️ 这里**不能**用 `activeTab.value` 去反查「切走前是哪个 Tab」：
+ * el-tabs 的 `setCurrentName` 是先 emit `tab-change`、父组件的 activeTab
+ * **已经**是新值了，于是 `groups.find(g => g.name === activeTab.value)`
+ * 拿到的是新 Tab（没有脏项），弹窗里会出现「「」有未保存的修改」——
+ * 实测踩过。所以 prevTab 只在本函数里、且**仅在确认切换后**才更新，
+ * 它的值天然等于「用户当前所处的 Tab」，不依赖 emit 顺序。
+ */
+const prevTab = ref('')
+
+async function onTabChange(next: string) {
+  if (!anyDirty()) {
+    prevTab.value = next
+    return
+  }
+  const names = settings.value.filter(isDirty).map((it) => it.label)
+  const ok = await confirmAction(
+    `「${names.join('、')}」有未保存的修改，切走后会被丢弃。确定继续？`,
+    '有未保存的修改',
+  )
+  if (ok) {
+    // 用户确认放弃：清掉全部脏项，免得离开拦截反复弹
+    for (const it of settings.value.filter(isDirty)) delete drafts.value[it.key]
+    prevTab.value = next
+  } else {
+    // 回滚 Tab。el-tabs 此刻已经把高亮移到新 Tab 了，改回 prevTab 即可；
+    // 下一个 tick 再兜一次，覆盖「父组件 v-model 尚未提交」的时序。
+    activeTab.value = prevTab.value
+    nextTick(() => { activeTab.value = prevTab.value })
+  }
+}
+
+onMounted(() => {
+  load()
+})
+
+/** 离开页面前拦一道（路由离开 / 关闭标签页都走这里）。 */
+function installLeaveGuards() {
+  onBeforeRouteLeave(async () => {
+    if (!anyDirty()) return true
+    return await confirmAction('有未保存的修改，离开后会被丢弃。确定离开？', '有未保存的修改')
+  })
+  const onBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (!anyDirty()) return
+    e.preventDefault()
+    e.returnValue = ''
+  }
+  window.addEventListener('beforeunload', onBeforeUnload)
+  onBeforeUnmount(() => window.removeEventListener('beforeunload', onBeforeUnload))
+}
+
+installLeaveGuards()
 
 // ---- 数据源 ----
 const dsPresets = ref<DSPreset[]>([])
@@ -1041,25 +1175,29 @@ async function onSaveAllow() {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 16px 20px;
+  /* ⚠️ 原来这里是 padding: 16px 20px，叠在 .app-main 的 28px 32px 之上
+   * → 实际 52px，比项目设置宽出一圈。「两页长得不一样」的一半原因。
+   * 现在两页都吃 .app-main 的 32px。 */
+  /* 容器查询基准：量**本页自己的宽度**，不是视口。左侧栏收起/展开时
+     内容宽度变了而视口没变，用视口断点会判错（同 WorkbenchView 的 .mp-page）。 */
+  container-type: inline-size;
+  container-name: ss-page;
 }
+/* 页头规格搬去 theme.css 的 .mp-page-head（与项目设置共用），此处只留布局。 */
 .ss-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
+  flex: none;
 }
-.ss-title h2 {
-  margin: 0;
-  font-size: 18px;
-}
-.ss-title p {
-  margin: 4px 0 0;
-  color: var(--mp-color-text-secondary);
-  font-size: 13px;
-}
+/* 卡片化后 ss-card 只是内容容器：外观全部透明（卡片外壳已是 .set-page），
+   内边距也清零（左右内距由 theme.css 的 .set-page .el-tabs__content 提供）。 */
 .ss-card {
-  margin-bottom: 12px;
+  margin-bottom: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+.ss-card :deep(.el-card__body) {
+  padding: 0;
 }
 .ss-row {
   display: flex;
@@ -1068,20 +1206,36 @@ async function onSaveAllow() {
   gap: 16px;
   padding: 8px 0;
 }
+/* ⚠️ 这条是 2026-10-10 补的，之前根本没有 —— 于是 .ss-row-main 作为 flex 子项
+ *   带着默认的 `min-width: auto`，在左侧栏展开（内容变窄）时被 .ss-ctrl 的
+ *   固定 300px 挤到接近 0 宽，中文逐字换行成一根竖线。
+ *   `flex: 1` 抢剩余空间，`min-width: 0` 允许它被压到 0 而不是撑破 flex。 */
+.ss-row-main {
+  flex: 1;
+  min-width: 0;
+}
 .ss-row + .ss-row {
   border-top: 1px solid var(--mp-color-border-light);
 }
+/* 窄到放不下「说明 + 控件」并排时改为上下堆叠，而不是把中文压成竖条 */
+@container ss-page (max-width: 760px) {
+  .ss-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ss-ctrl {
+    width: 100%;
+  }
+}
+/* 字号/字重/颜色走 theme.css 的 .mp-item-name / .mp-item-desc，
+   这里只保留「标签与 tag、警告图标同一行」的布局。 */
 .ss-row-label {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
-  font-size: 14px;
 }
 .ss-row-desc {
-  margin-top: 4px;
-  color: var(--mp-color-text-regular);
-  font-size: 13px;
+  display: block;
 }
 .ss-warn-dot {
   display: inline-flex;
@@ -1111,6 +1265,8 @@ async function onSaveAllow() {
   align-items: center;
   justify-content: flex-end;
 }
+
+/* 每 Tab 底部操作条 .ss-actions / .ss-actions-tip 已提炼到 theme.css 作全局共用类（2026-10-11，两页统一）。 */
 .ss-rate-ci {
   color: var(--el-text-color-regular);
   font-size: 14px;

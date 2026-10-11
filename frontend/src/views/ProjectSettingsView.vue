@@ -3,10 +3,17 @@
 -->
 <template>
   <app-shell>
+    <section class="set-page">
+    <!-- 页头：与系统设置同一套 .mp-page-head（见 theme.css）。
+         2026-10-10 补上 —— 此前本页直接从 Tab 条开始，与系统设置并排看时
+         「一个有大标题一个小标题、一个什么都没有」，像两个产品。 -->
+    <header class="mp-page-head mp-sec ps-head">
+      <div>
+        <h2>项目设置</h2>
+      </div>
+    </header>
     <el-tabs v-model="activeTab" v-loading="loading">
       <el-tab-pane label="基本信息" name="basic" class="basic-pane">
-        <div class="basic-layout">
-          <div class="basic-main">
         <el-alert
           v-if="!canManage"
           type="info"
@@ -33,99 +40,8 @@
           <el-form-item label="Base Path">
             <el-input v-model="form.base_path" :disabled="!canManage" />
           </el-form-item>
-          <el-form-item label="假数据语言">
-            <el-select
-              v-model="form.faker_locale"
-              :disabled="!canManage || localesLoading"
-              filterable
-              :filter-method="onLocaleFilter"
-              :loading="localesLoading"
-              placeholder="简体中文"
-              style="width: 320px"
-              @visible-change="onLocaleDropdownToggle"
-              @change="localeQuery = ''"
-              @clear="localeQuery = ''"
-            >
-              <template #prefix><el-icon><search /></el-icon></template>
-              <!--
-                收起态**必须带代码**：da_DK 与 dk_DK 的中文名都是「丹麦语」，
-                只显示 label 时两行长得一模一样，用户不知道自己选的是哪个。
-              -->
-              <template #label="{ label, value }">
-                <span class="lo-selected">{{ label }}</span>
-                <span v-if="value" class="lo-selected-code">{{ value }}</span>
-              </template>
-              <el-option
-                v-for="it in filteredLocales"
-                :key="it.code"
-                :label="it.label"
-                :value="it.code"
-              >
-                <!--
-                  一行两栏：左中文名、右 locale 代码。
-
-                  代码**必须常显**：da_DK 与 dk_DK 的中文名都是「丹麦语」
-                  （后者标注「旧代码」），只有代码能区分；用户也可能从别处
-                  看到 `ja_JP` 这个串。代码右对齐成一列，扫读时可快速比对。
-                -->
-                <div class="lo-row">
-                  <span class="lo-label">
-                    <span v-if="it.deprecated" class="lo-dep" :title="it.deprecated">⚠</span>
-                    <span v-html="highlightMatch(it.label, localeQuery)" />
-                  </span>
-                  <span class="lo-code">{{ it.code }}</span>
-                </div>
-                <!-- 命中哪个字段就把哪个字段亮出来 -->
-                <div v-if="localeQuery && matchField(it) === 'native'" class="lo-native">
-                  自称：{{ it.native }}
-                </div>
-                <div v-if="it.deprecated" class="lo-dep-tip">{{ it.deprecated }}</div>
-              </el-option>
-              <template #empty>
-                <!--
-                  空态要给**出路**而不是干巴巴一句「无匹配」：用户很可能
-                  输了代码（de）或语言自称（Deutsch），只告诉他「没找到」
-                  会让人以为功能坏了。
-                -->
-                <div class="lo-empty">
-                  没有匹配「{{ localeQuery }}」的语言
-                  <div class="lo-empty-tip">
-                    可试试：中文名（如「德语」）、代码（如 <code>de</code>）
-                    或语言自称（如 <code>Deutsch</code>）
-                  </div>
-                </div>
-              </template>
-            </el-select>
-            <div class="form-tip">
-              决定模板里 <code>faker</code> 生成的姓名、地址等用什么语言。默认简体中文。
-              单个模板可用 <code>faker("ja_JP").name()</code> 显式指定其它语言。
-            </div>
-          </el-form-item>
           <el-form-item label="可见性">
             <el-switch v-model="form.is_public" active-text="公开" inactive-text="私有" :disabled="!canManage" />
-          </el-form-item>
-          <el-form-item label="日志保留">
-            <el-select v-model="form.log_retention_days" placeholder="永久保留" clearable :disabled="!canManage" style="width: 220px">
-              <el-option label="永久保留" :value="null" />
-              <el-option label="7 天" :value="7" />
-              <el-option label="30 天" :value="30" />
-              <el-option label="90 天" :value="90" />
-              <el-option label="180 天" :value="180" />
-            </el-select>
-            <div class="form-tip">超过保留期的调用日志可随时在日志页手动清理。</div>
-          </el-form-item>
-          <el-form-item label="全局响应头">
-            <div style="width: 100%">
-              <kv-editor
-                :model-value="form.global_headers || {}"
-                :readonly="!canManage"
-                @update:model-value="(v) => { form.global_headers = v }"
-              />
-              <div class="form-tip">附加到本项目所有 mock 响应；模板里同名响应头会覆盖它。</div>
-            </div>
-          </el-form-item>
-          <el-form-item>
-            <el-button v-if="canManage" type="primary" :loading="saving" @click="onSave">保存</el-button>
           </el-form-item>
         </el-form>
 
@@ -143,22 +59,121 @@
             <el-button link type="primary" size="small" @click="copyProjectLink">复制项目链接发给负责人</el-button>
           </template>
         </el-alert>
-          </div>
+        <!-- 底部操作条（保存身份字段）：与系统设置 .ss-actions 同规格 -->
+        <div class="ss-actions" v-if="canManage">
+          <span class="ss-actions-tip">
+            {{ basicDirtyBasic.length ? `${basicDirtyBasic.length} 项未保存` : '暂无改动' }}
+          </span>
+          <el-button size="small" :disabled="basicDirtyBasic.length === 0" @click="onResetBasic">重置</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="basicDirtyBasic.length === 0" @click="onSaveBasic">保存</el-button>
+        </div>
+      </el-tab-pane>
 
-        <!-- 禁用和删除统一收口在此（项目列表已去掉删除按钮） -->
-        <div v-if="canManage" class="mp-danger-zone">
-          <div class="dz-header">
-            <span class="dz-header-icon" aria-hidden="true"><el-icon><WarningFilled /></el-icon></span>
-            <div class="dz-header-text">
-              <div class="dz-title">
-                危险区
-                <el-tag size="small" :type="form.is_disabled ? 'warning' : 'success'" effect="light">
-                  {{ form.is_disabled ? '已禁用' : '运行中' }}
-                </el-tag>
-              </div>
-              <div class="dz-sub">以下操作会影响线上服务或不可逆，请谨慎操作</div>
+      <el-tab-pane label="高级设置" name="advanced" class="advanced-pane">
+        <el-form
+          :model="form"
+          label-width="100px"
+          style="max-width: 640px; margin-top: 16px"
+          :disabled="!canManage"
+        >
+          <el-form-item label="假数据语言">
+            <el-select
+              v-model="form.faker_locale"
+              :disabled="!canManage || localesLoading"
+              filterable
+              :filter-method="onLocaleFilter"
+              :loading="localesLoading"
+              placeholder="简体中文"
+              style="width: 320px"
+              @visible-change="onLocaleDropdownToggle"
+              @change="localeQuery = ''"
+              @clear="localeQuery = ''"
+            >
+              <template #prefix><el-icon><search /></el-icon></template>
+              <template #label="{ label, value }">
+                <span class="lo-selected">{{ label }}</span>
+                <span v-if="value" class="lo-selected-code">{{ value }}</span>
+              </template>
+              <el-option
+                v-for="it in filteredLocales"
+                :key="it.code"
+                :label="it.label"
+                :value="it.code"
+              >
+                <div class="lo-row">
+                  <span class="lo-label">
+                    <span v-if="it.deprecated" class="lo-dep" :title="it.deprecated">⚠</span>
+                    <span v-html="highlightMatch(it.label, localeQuery)" />
+                  </span>
+                  <span class="lo-code">{{ it.code }}</span>
+                </div>
+                <div v-if="localeQuery && matchField(it) === 'native'" class="lo-native">
+                  自称：{{ it.native }}
+                </div>
+                <div v-if="it.deprecated" class="lo-dep-tip">{{ it.deprecated }}</div>
+              </el-option>
+              <template #empty>
+                <div class="lo-empty">
+                  没有匹配「{{ localeQuery }}」的语言
+                  <div class="lo-empty-tip">
+                    可试试：中文名（如「德语」）、代码（如 <code>de</code>）
+                    或语言自称（如 <code>Deutsch</code>）
+                  </div>
+                </div>
+              </template>
+            </el-select>
+            <div class="form-tip">
+              决定模板里 <code>faker</code> 生成的姓名、地址等用什么语言。默认简体中文。
+              单个模板可用 <code>faker("ja_JP").name()</code> 显式指定其它语言。
             </div>
-          </div>
+          </el-form-item>
+          <el-form-item label="日志保留">
+            <div class="retention-row">
+              <el-input-number
+                v-model="retentionDays"
+                :min="1"
+                :max="3650"
+                :step="1"
+                step-strictly
+                :precision="0"
+                :disabled="!canManage || retentionForever"
+                controls-position="right"
+                placeholder="天数"
+                style="width: 150px"
+              />
+              <span class="retention-unit">天</span>
+              <el-checkbox
+                v-model="retentionForever"
+                class="retention-forever"
+                :disabled="!canManage"
+              >永久保留</el-checkbox>
+            </div>
+            <div class="form-tip">
+              超过保留期的调用日志可随时在日志页手动清理。新建项目默认 90 天；勾选「永久保留」可不清除过期日志。
+            </div>
+          </el-form-item>
+          <el-form-item label="全局响应头">
+            <div style="width: 100%">
+              <kv-editor
+                :model-value="form.global_headers || {}"
+                :readonly="!canManage"
+                @update:model-value="(v) => { form.global_headers = v }"
+              />
+              <div class="form-tip">附加到本项目所有 mock 响应；模板里同名响应头会覆盖它。</div>
+            </div>
+          </el-form-item>
+        </el-form>
+        <!-- 底部操作条（保存配置字段） -->
+        <div class="ss-actions" v-if="canManage">
+          <span class="ss-actions-tip">
+            {{ basicDirtyAdvanced.length ? `${basicDirtyAdvanced.length} 项未保存` : '暂无改动' }}
+          </span>
+          <el-button size="small" :disabled="basicDirtyAdvanced.length === 0" @click="onResetAdvanced">重置</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="basicDirtyAdvanced.length === 0" @click="onSaveAdvanced">保存</el-button>
+        </div>
+
+        <!-- 危险操作：去掉顶部标题与说明，保留禁用/删除项的名称与描述 -->
+        <div v-if="canManage" class="mp-danger-zone">
           <div class="dz-item">
             <span class="dz-item-icon" :class="{ 'is-off': form.is_disabled }" aria-hidden="true">
               <el-icon><component :is="form.is_disabled ? VideoPlay : VideoPause" /></el-icon>
@@ -182,7 +197,6 @@
             </div>
             <el-button type="danger" plain @click="onDeleteProjectAsk">删除</el-button>
           </div>
-        </div>
         </div>
       </el-tab-pane>
 
@@ -478,6 +492,7 @@
         />
       </el-tab-pane>
     </el-tabs>
+    </section>
 
     <el-dialog v-model="tokenDialogVisible" title="新建 API 令牌" width="440px">
       <el-form :model="tokenForm" label-width="80px">
@@ -602,10 +617,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Search, WarningFilled, VideoPlay, VideoPause, Delete } from '@element-plus/icons-vue'
+import { Search, VideoPlay, VideoPause, Delete } from '@element-plus/icons-vue'
 
 import AppShell from '@/components/AppShell.vue'
 import AuditDiff from '@/components/AuditDiff.vue'
@@ -651,6 +666,19 @@ const activeTab = ref<'basic' | 'members' | 'audit' | 'tokens' | 'ai' | 'datasou
 const loading = ref(false)
 const saving = ref(false)
 
+/* ---------- 日志保留期 ----------
+ *
+ * 数据模型仍是 `log_retention_days: number | null`（NULL=永久保留），但控件从
+ * 「固定档位下拉」换成「任意天数输入框 + 永久保留勾选」，因为合规要求常是
+ * 「N 天」这种非档位值（90 / 180 / 365 常见，45 / 120 / 1000 也会出现）。
+ *
+ * 为什么用两个 computed 而不是直接绑 form：
+ * el-input-number 不能绑 null（会 NaN/告警），而「永久保留」在数据层就是
+ * null。拆成 number 输入 + boolean 勾选两个视图，中间做一次映射，
+ * form 里始终只存后端认识的形态。
+ */
+const DEFAULT_RETENTION_DAYS = 90
+
 const form = reactive<Partial<Project>>({
   code: '',
   name: '',
@@ -659,11 +687,114 @@ const form = reactive<Partial<Project>>({
   is_public: false,
   is_disabled: false,
   global_headers: {},
-  log_retention_days: null as number | null,
+  // 90 天：与后端 ProjectCreate.log_retention_days 的默认值一致
+  // （新建项目 → 后端落库 90；此处只是让「加载前」也不闪空）
+  log_retention_days: DEFAULT_RETENTION_DAYS,
   faker_locale: '',
+})
+
+const retentionForever = computed({
+  get: () => form.log_retention_days == null,
+  set: (v: boolean) => {
+    if (v) form.log_retention_days = null
+    // 从「永久保留」切回来时给个可用值；用 90 而不是最小值 1：
+    // 1 天等于「日志一进来就被判过期」，几乎必然是误操作。
+    else if (form.log_retention_days == null) form.log_retention_days = DEFAULT_RETENTION_DAYS
+  },
+})
+const retentionDays = computed({
+  get: () => form.log_retention_days ?? undefined,
+  set: (v: number | undefined) => { form.log_retention_days = v ?? null },
 })
 /** 加载时的原始值：保存前对比 base_path / 可见性是否变更（REQ-029 高危预警） */
 const orig = reactive({ base_path: '/', is_public: false })
+
+/* ---------- 基本信息「未保存改动」：服务端快照 + 逐字段对比 ----------
+ *
+ * 与系统设置的 drafts 中间层不同，本页 form 直接绑定控件，故用「服务端快照 +
+ * 逐字段对比」判脏（参照 ApiDetailView 的 savedBasicSnapshot）。但**不用它的
+ * JSON.stringify(form) 全量对比**——底部操作条的 tip / 按钮 disabled 需实时
+ * 反映脏状态，全量序列化会在每次击键时重算（ApiDetailView:530-531 踩过此坑），
+ * 故改为逐字段轻量 computed（7 字段 === + global_headers 浅比），与系统设置
+ * dirtyOf(g).length（逐项比、computed、同驱 tip 与 disabled）同思路。
+ *
+ * 归一化陷阱：global_headers 比前须 null→{} 且丢空 key 行（KvEditor 会丢空 key）；
+ * log_retention_days 把 undefined 归一成 null（el-input-number 清空给 undefined）。 */
+type BasicSnap = {
+  name: string
+  description: string
+  base_path: string
+  is_public: boolean
+  faker_locale: string
+  log_retention_days: number | null
+  global_headers: Record<string, string>
+}
+/** global_headers 归一：null→{}、丢空 key 行，保证「空表」与 null 判为相等 */
+function normHeaders(h: Record<string, string> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const k in (h || {})) if (k) out[k] = (h as Record<string, string>)[k]
+  return out
+}
+/** global_headers 浅比（一层 Record<string,string>，比较 key 集合与各值） */
+function headersEqual(
+  a: Record<string, string> | null | undefined,
+  b: Record<string, string> | null | undefined,
+): boolean {
+  const na = normHeaders(a)
+  const nb = normHeaders(b)
+  const ka = Object.keys(na)
+  if (ka.length !== Object.keys(nb).length) return false
+  return ka.every((k) => na[k] === nb[k])
+}
+/** 从当前 form 抓一份归一化快照（加载后 / 保存成功后写入 savedBasic） */
+function snapBasic(): BasicSnap {
+  return {
+    name: form.name || '',
+    description: form.description || '',
+    base_path: form.base_path || '/',
+    is_public: !!form.is_public,
+    faker_locale: form.faker_locale || '',
+    log_retention_days: form.log_retention_days ?? null,
+    global_headers: normHeaders(form.global_headers),
+  }
+}
+/** 基本信息 7 字段的服务端原始态；loadProject / onSave 成功后刷新为基准 */
+const savedBasic = ref<BasicSnap>(snapBasic())
+/** 基本信息 Tab 改动过的身份字段 label，length 即「N 项未保存」 */
+const basicDirtyBasic = computed<string[]>(() => {
+  const s = savedBasic.value
+  const out: string[] = []
+  if ((form.name || '') !== s.name) out.push('名称')
+  if ((form.description || '') !== s.description) out.push('描述')
+  if ((form.base_path || '/') !== s.base_path) out.push('Base Path')
+  if (!!form.is_public !== s.is_public) out.push('可见性')
+  return out
+})
+/** 高级设置 Tab 改动过的配置字段 label */
+const basicDirtyAdvanced = computed<string[]>(() => {
+  const s = savedBasic.value
+  const out: string[] = []
+  if ((form.faker_locale || '') !== s.faker_locale) out.push('假数据语言')
+  if ((form.log_retention_days ?? null) !== s.log_retention_days) out.push('日志保留')
+  if (!headersEqual(form.global_headers, s.global_headers)) out.push('全局响应头')
+  return out
+})
+/** 基本信息 Tab：丢弃改动，还原 4 个身份字段为服务端原始态 */
+function onResetBasic() {
+  const s = savedBasic.value
+  form.name = s.name
+  form.description = s.description
+  form.base_path = s.base_path
+  form.is_public = s.is_public
+}
+/** 高级设置 Tab：丢弃改动，还原 3 个配置字段为服务端原始态 */
+function onResetAdvanced() {
+  const s = savedBasic.value
+  form.faker_locale = s.faker_locale
+  form.log_retention_days = s.log_retention_days
+  // 拷贝而非直接引用：避免 form 与快照共享同一对象，后续编辑相互污染
+  form.global_headers = { ...s.global_headers }
+}
 
 /* ---------- 假数据语言（faker_locale） ----------
  *
@@ -838,6 +969,7 @@ async function loadProject() {
     if (!form.faker_locale) form.faker_locale = 'zh_CN'
     orig.base_path = res.data.base_path || '/'
     orig.is_public = !!res.data.is_public
+    savedBasic.value = snapBasic()
   } catch {
     /* 拦截器已提示 */
   } finally {
@@ -858,10 +990,10 @@ async function loadMembers() {
   }
 }
 
-async function onSave() {
+async function onSaveBasic() {
   if (!canManage.value) return
   // REQ-029：高危变更先确认。base_path 变更 → 旧 Mock URL 全断；
-  // 私有转公开 → 全站登录用户可读可导出。
+  // 私有转公开 → 全站登录用户可读可导出。（这两个字段都归基本信息 Tab。）
   if ((form.base_path || '/') !== orig.base_path) {
     let apiTotal = 0
     try {
@@ -889,19 +1021,36 @@ async function onSave() {
   }
   saving.value = true
   try {
+    // 只提交身份字段；后端部分更新（exclude_unset），配置字段不被触碰。
     await updateProject(projectId.value, {
       name: form.name,
       description: form.description,
       base_path: form.base_path,
       is_public: form.is_public,
-      global_headers: form.global_headers || {},
-      log_retention_days: form.log_retention_days ?? null,
-      // ⚠️ 这个 payload 是**白名单式**的：不加这一行，改了下拉点保存
-      // 也不会落库（且没有报错，看起来像"保存了但没生效"）。
-      faker_locale: form.faker_locale || 'zh_CN',
     })
     orig.base_path = form.base_path || '/'
     orig.is_public = !!form.is_public
+    savedBasic.value = snapBasic()
+    ElMessage.success('保存成功')
+  } catch {
+    /* 拦截器已提示 */
+  } finally {
+    saving.value = false
+  }
+}
+
+async function onSaveAdvanced() {
+  if (!canManage.value) return
+  saving.value = true
+  try {
+    // 只提交配置字段；后端部分更新，身份字段不被触碰。
+    await updateProject(projectId.value, {
+      faker_locale: form.faker_locale || 'zh_CN',
+      log_retention_days: form.log_retention_days ?? null,
+      // ⚠️ global_headers 传 {} = 清空（用户删空即为意图）；「不传」才保留，这里总传当前值。
+      global_headers: form.global_headers || {},
+    })
+    savedBasic.value = snapBasic()
     ElMessage.success('保存成功')
   } catch {
     /* 拦截器已提示 */
@@ -1283,19 +1432,7 @@ async function onRestoreAudit(row: AuditLogEntry) {
   }
 }
 
-/**
- * §4 吸顶开关（终审必须修复-2）：sticky 需 .app-main 与 .el-tabs__content 全链路
- * overflow 可见，但常开会波及其他 Tab 的宽表裁剪。pane 切 Tab 只是 display:none
- * （DOM 常在），故不用 :has，而由 JS 显式管理外壳专用类：仅 activeTab 为基本
- * 信息页时挂上，切 Tab/离页必摘；CSS 侧两条 :global 规则都窄作用域到该类。
- */
-const STICKY_SHELL_CLASS = 'allow-basic-sticky'
-function syncStickyShell(tab: string) {
-  document.querySelector('.app-main')?.classList.toggle(STICKY_SHELL_CLASS, tab === 'basic')
-}
-
 watch(activeTab, (tab) => {
-  syncStickyShell(tab)
   if (tab === 'audit') {
     auditPage.value = 1
     loadAuditLogs()
@@ -1321,16 +1458,11 @@ onMounted(async () => {
   if (qtab === 'ai' || qtab === 'datasources') activeTab.value = qtab
   else if (qtab === 'aidata') activeTab.value = 'ai'
   await Promise.all([loadProject(), loadMembers()])
-  syncStickyShell(activeTab.value)
-})
-
-/* 离页必摘外壳吸顶类，避免残留影响其他页面 */
-onUnmounted(() => {
-  document.querySelector('.app-main')?.classList.remove(STICKY_SHELL_CLASS)
 })
 </script>
 
 <style scoped>
+/* 基本信息底部操作条 .ss-actions / .ss-actions-tip 已提炼到 theme.css 作全局共用类（2026-10-11，两页统一）。 */
 .member-toolbar {
   margin-bottom: 16px;
 }
@@ -1353,6 +1485,24 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--mp-color-text-secondary);
   margin-top: 4px;
+}
+/* 日志保留：输入框 + 「天」+ 永久保留勾选排成一行 */
+.retention-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.retention-unit {
+  color: var(--mp-color-text-secondary);
+  font-size: 13px;
+  /* 与输入框的下沿视觉对齐，而不是跟着行高居中 */
+  margin-left: -4px;
+}
+/* el-checkbox 自带 margin-right: 30px / margin-bottom: 12px，间距交给上面的 flex gap。
+   字重问题已在 theme.css 里全局处理（.el-checkbox / .el-switch__label → 400）。 */
+.retention-forever {
+  margin-right: 0;
+  margin-bottom: 0;
 }
 /* ---------- 假数据语言下拉 ---------- */
 /* 一行两栏：左中文名（可高亮）、右 locale 代码。
@@ -1425,121 +1575,29 @@ onUnmounted(() => {
 .audit-empty {
   color: var(--el-text-color-placeholder);
 }
-/* 基本信息 Tab 双列：左列表单 640px，右列危险区约 320px（§4） */
-.basic-layout {
-  display: flex;
-  align-items: flex-start;
-  gap: 24px;
-  min-width: 0;
-}
-.basic-main {
-  flex: 0 1 640px;
-  min-width: 0;
-}
-/* 单 pane 钩子（终审必须修复-1）：只标识基本信息 pane，不做 overflow 放开
-   （pane 默认即 visible；真正的截停点是共享父盒 .el-tabs__content，见下） */
-:deep(.basic-pane) {
-  overflow: visible;
-}
-/* 吸顶生效前提：sticky 要求 .el-tabs__content 与外壳 .app-main 全链路 overflow 可见
-   （任一为 hidden/auto 即成不滚动的 scrollport，卡片随页滚走，实测 top=-106）。
-   但 .el-tabs__content 为各 Tab 共享父盒，常开会让成员/审计/令牌宽表溢出逃逸，
-   故改为仅 JS 挂类时放开（挂类逻辑见 script 的 syncStickyShell，
-   仅基本信息 Tab 在位，其余 Tab 恢复 Element Plus 默认 hidden 裁剪） */
-:global(.app-main.allow-basic-sticky .el-tabs__content) {
-  overflow: visible;
-}
-/* 同上：外壳 .app-main 的 overflow-x:hidden 会把 overflow-y 计算成 auto，
-   同样截停吸顶。窄作用域到 JS 专用类（终审必须修复-2），切 Tab/离页必摘 */
-:global(.app-main.allow-basic-sticky) {
-  overflow-x: visible;
-  overflow-y: visible;
-}
-/* 危险区：系统风格卡片（中性边框 + 顶部警示条，不再用全红描边） */
+/* 危险区（通栏、淡化视觉）：2026-10-11 从右列白卡片改为基本信息底部通栏分区，
+   去卡中卡 + 去浓烈红/橙警示色，与全站中性风格统一；上方一条分隔线与内容隔开。 */
 .mp-danger-zone {
-  flex: 0 0 320px;
-  width: 320px;
-  margin-top: 16px;
-  align-self: start;
-  position: sticky;
-  top: 16px;
-  background: var(--mp-color-bg-card);
-  border: 1px solid var(--mp-color-border);
-  border-radius: var(--mp-radius-lg);
-  box-shadow: var(--mp-shadow-sm);
-  overflow: hidden;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--mp-color-border-light);
 }
-/* 断点 1100px 以下回落上下堆叠，危险区回到底部 */
-@media (max-width: 1100px) {
-  .basic-layout {
-    flex-direction: column;
-  }
-  .basic-main {
-    flex: none;
-    width: 100%;
-    max-width: 640px;
-  }
-  .mp-danger-zone {
-    flex: none;
-    width: 100%;
-    max-width: 640px;
-    margin-top: 24px;
-    position: static;
-  }
-}
-/* 顶部警示条：危险色 soft 底 + 细分隔线 */
-.dz-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 14px 16px;
-  background: #fef2f2;
-  border-bottom: 1px solid var(--mp-color-border-light);
-}
-.dz-header-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  border-radius: var(--mp-radius-md);
-  background: var(--mp-color-danger);
-  color: #fff;
-  font-size: 15px;
-}
-.dz-header-text {
-  min-width: 0;
-}
-.dz-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--mp-color-text-primary);
-}
-.dz-sub {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--mp-color-text-secondary);
-}
-/* 操作项：图标 + 文案 + 右侧按钮；项之间细分隔线 */
+/* 操作项：图标 + 右侧按钮；项之间细分隔线；左右贴齐表单 */
 .dz-item {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 14px 16px;
+  padding: 14px 0;
 }
 .dz-item + .dz-item {
   border-top: 1px solid var(--mp-color-border-light);
 }
-/* 最后一项悬停给极淡的红色底，暗示破坏性 */
+/* 破坏性项悬停：极淡中性底（去原淡红 #fff7f7） */
 .dz-item--destructive {
   transition: background 150ms ease;
 }
 .dz-item--destructive:hover {
-  background: #fff7f7;
+  background: var(--mp-color-bg-soft);
 }
 .dz-item-icon {
   display: inline-flex;
@@ -1558,9 +1616,10 @@ onUnmounted(() => {
   background: var(--mp-color-success-soft);
   color: var(--mp-color-success);
 }
+/* 删除项图标：中性 soft（去原淡红底 + 红字；破坏性由按钮的 plain danger 传达） */
 .dz-item-icon.is-danger {
-  background: #fee2e2;
-  color: var(--mp-color-danger);
+  background: var(--mp-color-bg-soft);
+  color: var(--mp-color-text-secondary);
 }
 .dz-item-body {
   flex: 1;
