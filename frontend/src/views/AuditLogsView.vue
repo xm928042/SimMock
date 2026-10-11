@@ -174,7 +174,10 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90">
+        <!-- ⚠️ 列名是「操作类型」不是「操作」：行内按钮列（下方）才叫「操作」。
+             2026-10-11 修审计 P2-5 —— 原先两列同名，表头出现两个「操作」，
+             用户分不清哪列是操作类型、哪列是按钮。 -->
+        <el-table-column label="操作类型" width="90">
           <template #default="{ row }">
             <el-tag
               :type="actionTagType(row.action)"

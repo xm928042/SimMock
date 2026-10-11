@@ -214,13 +214,13 @@
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="是否命中" width="84">
+      <el-table-column label="是否命中" width="84" class-name="mp-col-opt" header-class-name="mp-col-opt">
         <template #default="{ row }">
           <el-tag v-if="row.api_id" size="small" type="success" effect="plain">命中</el-tag>
           <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="命中响应模板" min-width="150" show-overflow-tooltip>
+      <el-table-column label="命中响应模板" min-width="150" show-overflow-tooltip class-name="mp-col-opt" header-class-name="mp-col-opt">
         <template #default="{ row }">
           <span v-if="row.example_id && row.api_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
@@ -242,7 +242,7 @@
           <span v-else class="lg-stub-empty">—</span>
         </template>
       </el-table-column>
-        <el-table-column label="耗时(ms)" width="110">
+        <el-table-column label="耗时(ms)" width="110" class-name="mp-col-opt" header-class-name="mp-col-opt">
           <template #default="{ row }">
             <el-tooltip
               :content="`渲染 ${row.latency_ms ?? '-'} + 延迟 ${row.delay_ms ?? 0}`"
@@ -252,7 +252,7 @@
             </el-tooltip>
           </template>
         </el-table-column>
-      <el-table-column prop="client_ip" label="客户端" width="120">
+      <el-table-column prop="client_ip" label="客户端" width="120" class-name="mp-col-opt" header-class-name="mp-col-opt">
         <template #default="{ row }">
           <span>{{ row.client_ip }}</span>
         </template>
