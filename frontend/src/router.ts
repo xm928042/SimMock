@@ -113,13 +113,21 @@ router.beforeEach(async (to) => {
   }
 
   // requiresAdmin：仅管理员可访问，普通用户跳回项目列表
-  // 刷新或首次进入时 user 可能还没填充，这里先 await fetchUser 把它拉回来，
-  // 否则会出现"明明是 admin 也点不进去 /users"的竞态。
+  //
+  // ⚠️ 2026-10-11 改成**不阻塞导航**（原实现 await fetchUser）：
+  //    阻塞的代价是刷新 / 直接进入 /users 时导航挂起，整页白屏 —— 实测连侧栏
+  //    都不渲染，白屏持续到 /users/me 返回（慢时数秒）。而守卫里 await 本来
+  //    是为了防「明明是 admin 也点不进去」的竞态，那个用放行 + 拉回来再判
+  //    同样能防：admin 一定进得去，非 admin 只是多看一眼再被跳走。
+  //    ⚠️ 用户已经点进 /users 才发现的竞态，代价远小于每次刷新都白屏。
   if (to.meta.requiresAdmin) {
     if (!auth.user && auth.token) {
-      await auth.fetchUser()
-    }
-    if (!auth.user?.is_admin) {
+      void auth.fetchUser().then(() => {
+        if (!auth.user?.is_admin) {
+          void router.replace({ name: 'projects' })
+        }
+      })
+    } else if (!auth.user?.is_admin) {
       return { name: 'projects' }
     }
   }

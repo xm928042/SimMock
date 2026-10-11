@@ -135,11 +135,10 @@
 
     <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏在容器内横向滚。
          此前 .app-main 是 overflow-x:hidden，宽表格是被裁掉而不是滚动。 -->
-    <div class="mp-sec mp-tbl-scroll">
+    <div v-loading="loading" class="mp-sec mp-tbl-scroll">
       <el-table
         ref="tableRef"
         :data="rows"
-        v-loading="loading"
         size="small"
         stripe
         row-key="id"

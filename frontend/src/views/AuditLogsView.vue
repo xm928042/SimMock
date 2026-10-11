@@ -143,9 +143,8 @@
       </div>
 
       <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏横向滚而不被裁 -->
-      <div class="mp-sec mp-tbl-scroll">
+      <div v-loading="loading" class="mp-sec mp-tbl-scroll">
       <el-table
-        v-loading="loading"
         :data="logs"
         stripe
         empty-text="暂无变更记录"
@@ -493,6 +492,13 @@ async function onRestore(row: AuditLogEntry) {
 }
 
 onMounted(async () => {
+  // ⚠️ loading 必须置在**任何 await 之前**（2026-10-11 修「假空态」）。
+  //    原先 onMounted 第一行就是 `await loadProjects()`，而 load() 里的
+  //    `loading.value = true` 要等它跑完才执行 —— 于是首屏那段时间界面显示
+  //    「暂无变更记录 / 共 0 条」且没有遮罩，实测慢时达数秒，用户以为项目
+  //    真的没有审计记录。先置 true 让遮罩立即盖上（resources 页一直是这个
+  //    时序，它的 onMounted 是 `() => reload(1)`，没有前置 await）。
+  loading.value = true
   await loadProjects()
   // URL 优先恢复筛选；无 URL 参数才默认首个项目
   const q = route.query as Record<string, string>

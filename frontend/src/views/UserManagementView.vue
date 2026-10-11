@@ -119,11 +119,10 @@
       </div>
 
       <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏横向滚而不被裁 -->
-      <div class="mp-sec mp-tbl-scroll">
+      <div v-loading="loading" class="mp-sec mp-tbl-scroll">
 
       <el-table
         ref="tableRef"
-        v-loading="loading"
         :data="rows"
         stripe
         empty-text="暂无用户"

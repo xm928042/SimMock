@@ -69,9 +69,8 @@
         <div class="mp-bar-r" />
       </div>
 
-      <div class="mp-sec mp-tbl-scroll">
+      <div v-loading="loading" class="mp-sec mp-tbl-scroll">
       <el-table
-        v-loading="loading"
         :data="projects"
         empty-text="暂无项目"
         :show-overflow-tooltip="false"
@@ -364,6 +363,11 @@ function openWorkbench(row: Project) {
 }
 
 onMounted(async () => {
+  // ⚠️ loading 必须置在**任何 await 之前**（2026-10-11 修「假空态」）。
+  //    原先第一行是 `await auth.fetchUser()`，loadProjects() 里的
+  //    `loading.value = true` 要等它跑完才执行 —— 首屏那段时间界面显示
+  //    「暂无项目 / 共 0 个」且没有遮罩。先置 true 让遮罩立即盖上。
+  loading.value = true
   if (!auth.user) {
     await auth.fetchUser()
   }

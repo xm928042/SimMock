@@ -174,10 +174,9 @@
     </div>
 
     <!-- 表格外包 .mp-tbl-scroll：11 列在窄屏下横向滚，不被 .app-main 裁掉 -->
-    <div class="mp-sec mp-tbl-scroll">
+    <div v-loading="loading" class="mp-sec mp-tbl-scroll">
     <el-table
       ref="tableRef"
-      v-loading="loading"
       :data="rows"
       stripe
       row-key="id"
