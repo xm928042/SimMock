@@ -197,6 +197,35 @@
                   </el-button>
                 </span>
               </el-tooltip>
+              <!-- 「试运行并写入全局变量」（2026-10-12）。
+                   为什么单独一个按钮而不是让 ▶ 试运行顺手写：▶ 是草稿预览端点
+                   （preview_operation，契约"不落库"），且它跑的是**表单里未保存的
+                   SQL**；写入全局变量是项目级共享状态的改动，必须走已保存操作
+                   （run_operation）并由用户明确点下。两个按钮服务两件事。
+
+                   **位置承重**：必须放在这个 `#top` 工具栏里（db_query 的 SQL 卡），
+                   不能放到下面 `label="请求"` 那个 el-form-item —— 后者是 http_request
+                   专属区域（方法/URL），db_query 操作下整块不渲染。曾经放错过一次：
+                   弹窗打开、变量表齐全，唯独这个按钮不存在，而静态说明里又有
+                   "试运行"三个字，肉眼检查会误判成"有了"。
+
+                   显示条件是 `opForm.id` 存在 —— 只有已保存的操作才有东西可写。
+                   新建的操作先保存，按钮自然出现（不用"保存后不关弹窗"那套流程：
+                   保存成功路径是直线且必然关弹窗，改它会牵连三处注释）。
+
+                   图标 + 短文字（不学 ▶ 的纯图标）：这个按钮是本次改动的核心动作，
+                   可发现性优先；全称"试运行并写入全局变量"放 tooltip，工具栏塞不下。 -->
+              <el-tooltip v-if="opForm.id" :content="writeRunTip" placement="top">
+                <span>
+                  <el-button
+                    size="small" link class="cc-btn cc-run-write"
+                    :loading="writeRunLoading" :disabled="readonly || runDisabled"
+                    @click="onRunAndWrite"
+                  >
+                    <el-icon><upload /></el-icon>写入全局
+                  </el-button>
+                </span>
+              </el-tooltip>
               <el-tooltip :content="aiTip" placement="top">
                 <span>
                   <el-button size="small" link class="cc-btn" :disabled="readonly || aiDisabled" @click="openAiSql">
@@ -309,25 +338,6 @@
                       :loading="runLoading" :disabled="readonly || runDisabled" @click="onRun"
                     >
                       <el-icon><video-play /></el-icon>试运行
-                    </el-button>
-                  </span>
-                </el-tooltip>
-                <!-- 「试运行并写入全局变量」（2026-10-12）。
-                     为什么单独一个按钮而不是让 ▶ 试运行顺手写：▶ 是草稿预览端点
-                     （preview_operation，契约"不落库"），且它跑的是**表单里未保存的
-                     SQL**；写入全局变量是项目级共享状态的改动，必须走已保存操作
-                     （run_operation）并由用户明确点下。两个按钮服务两件事。
-                     显示条件是 opForm.value.id 存在 —— 只有已保存的操作才有东西
-                     可写。新建的操作先保存，这个按钮自然出现（不用"保存后不关弹窗"
-                     那套流程：保存成功路径是直线且必然关弹窗，改它会牵连三处注释）。 -->
-                <el-tooltip v-if="opForm.id" :content="writeRunTip" placement="top">
-                  <span>
-                    <el-button
-                      size="small" class="op-run-write"
-                      :loading="writeRunLoading" :disabled="readonly || runDisabled"
-                      @click="onRunAndWrite"
-                    >
-                      <el-icon><upload /></el-icon>试运行并写入全局变量
                     </el-button>
                   </span>
                 </el-tooltip>
@@ -3365,6 +3375,28 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-code-card :deep(.cc-run.el-button:focus-visible) {
   outline: 2px solid #8a8a8a;
   outline-offset: 1px;
+}
+/*
+ * 「写入全局」按钮：比 ▶ 试运行低一档、比旁边的辅助按钮高一档。
+ *
+ * 为什么不套 .cc-run 那套（#ffffff + hover 出底）：它会把"写入全局"和"试运行"
+ * 摆成同一级别，而这两个动作的代价差得远 —— ▶ 只是预览，这个会改项目级共享状态。
+ * 也不套 .cc-btn 的纯 link（#d4d4d4）：本次改动的核心动作不该埋在辅助按钮里。
+ *
+ * 取中间一档 #f0f0f0 + hover 出底：读得出是"能点的实义按钮"，又不会抢 ▶ 的地位。
+ */
+.op-code-card :deep(.cc-run-write.el-button) {
+  color: #f0f0f0;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.op-code-card :deep(.cc-run-write.el-button:hover:not(.is-disabled)) {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.1);
+}
+.op-code-card :deep(.cc-run-write.el-button.is-disabled) {
+  color: #6b6b6b;
+  background: transparent;
 }
 .cc-dim {
   font-size: 12px;
