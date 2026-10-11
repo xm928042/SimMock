@@ -1016,9 +1016,13 @@ body,
 .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -3 / -1; justify-self: stretch; }
 .mp-grid.mp-grid-fixed > .mp-acts:not(.mp-acts--wide) { grid-column: -2 / -1; justify-self: end; }
 @container mp-page (max-width: 1199px) {
-  /* 4 列档：按钮改占 1 列（3 筛选项 + 1 = 4 满行）。
-     gap 收到 6px：3 个按钮约 291px，4 列档每列约 288px，8px gap 会差 3px 折行。 */
-  .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -2 / -1; gap: 6px; }
+  /* ★ 4 列档：按钮跨 2 列（-3/-1），不是 1 列。
+     实测教训：改成 1 列时按钮组宽 223px，而 3 个按钮（查询71+重置71+新建97+
+     2×6px gap = 251px）装不下 → 第三个按钮掉到第二行，查询栏从 59px 涨到 93px。
+     跨 2 列后按钮组 446px，富余。
+     ⚠️ 配套：筛选项必须同时收到最多 2 个（见下方 nth-child(n+3)），否则
+        3 筛选项 + 按钮 2 列 = 5 列位 > 4 列 → 筛选项自己折行。 */
+  .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -3 / -1; justify-self: stretch; gap: 8px; }
 }
 
 /* ★ 筛选项按档位递减（2026-10-11 修「展开后变形」回归）
@@ -1033,13 +1037,46 @@ body,
      「不变形」与「全部筛选项可见」的权衡 —— 用户明确要求不变形，故取前者。
      调用日志/审计日志的被藏项仍可通过「展开筛选」看到一部分。 */
 @container mp-page (max-width: 1199px) {
-  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+4) { display: none; }
+  /* 4 列档也只显示前 2 个筛选项：按钮要占 2 列，2+2=4 才满行。
+     （原先是 n+4 即最多 3 个，配按钮 1 列；按钮改 2 列后这里必须同步收，
+     否则 3+2=5>4 折行 —— 两个规则是联动的，改一个必须改另一个。） */
+  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+3) { display: none; }
 }
 @container mp-page (max-width: 859px) {
   .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+3) { display: none; }
+  /* 3 列档每列约 312px > 3 按钮 251px，按钮回 1 列（2 筛选项 + 1 = 3 满行） */
+  .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -2 / -1; gap: 6px; }
 }
 @container mp-page (max-width: 559px) {
   .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+2) { display: none; }
+}
+
+/* ★ 窄屏隐藏表格低优先级列（2026-10-11 修审计 P1-2）。
+   现象：360px 视口下调用日志表格自然宽 1172px，scroll=0 时只完整显示 2 列，
+   「路径」列只露出 15px（显示成一个字符 `/」），需横滚 941px 才看完 —— 手机上
+   基本不可用。列宽不随容器收缩是 el-table 的既定行为（width/min-width 定值），
+   所以窄屏只能**减少列数**而不是压缩列宽。
+   标记方式：el-table-column 的 class-name + header-class-name 同时加
+   `.mp-col-opt`（只加 class-name 的话表头那格不隐藏，会留下一截空白表头）。
+   ⚠️ display:none 对 table 的 td/th 有效（该列整体消失），但需要 !important
+      压过 EP 给单元格设的内联样式。 */
+@container mp-page (max-width: 859px) {
+  /* 中屏也开始收列（不只 XS）：项目列表 7 列 + 调用日志 11 列在 768px 上下
+     就要横滚 700px+。中屏先收最低优先级的两列，XS 再收一档。 */
+  .mp-tbl-scroll .mp-col-opt { display: none !important; }
+}
+@container mp-page (max-width: 559px) {
+  .mp-tbl-scroll .mp-col-opt { display: none !important; }
+  /* ⚠️ 必须同时放开 min-width:max-content：那条规则让表格保持**全部列**的自然
+     宽度，而 max-content 把 display:none 的列也算进去（EP 的列宽由 colgroup 的
+     col 决定，col 不随 td 隐藏而消失）—— 实测只隐藏列时表格仍 1172px、需横滚
+     926px，等于没藏。放开后表格按容器宽度重排，只剩可见列的宽度。
+     ⚠️ 只开 x 不开 y：纵向仍由 flex 分配（见 .mp-tbl-scroll 主规则）。 */
+  .mp-tbl-scroll .el-table { min-width: 0; }
+}
+@container mp-page (max-width: 859px) {
+  /* 中屏同样放开：见上方 ≤859 的收列规则，两个动作必须配套 */
+  .mp-tbl-scroll .el-table { min-width: 0; }
 }
 /* 列数随容器宽度降档（容器查询，基准是卡片自身宽度，不是视口） */
 @container mp-page (max-width: 1199px) {
@@ -1334,8 +1371,13 @@ body,
 }
 
 @container mp-page (max-width: 859px) {
-  /* 页头纵排：标题与右侧配额/开关不再抢同一行 */
-  .mp-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  /* 页头纵排：标题与右侧配额/开关不再抢同一行。
+     ⚠️ min-height 是承重的一条（2026-10-11 修审计 P2-4）：纵排后页头高度由
+     .mp-head-r 的内容决定，而六页的右區内容三种 —— assets 有 17px 配额文字、
+     logs/audit 有 30px「展开筛选」按钮、vars/users/projects 为空。实测页头高
+     74.8 / 87.8 / 57.8 三档，≤1024 时查询栏 top 极差 31px，菜单切换时整页
+     内容上下跳。统一 min-height 后三档拉平。 */
+  .mp-head { flex-direction: column; align-items: flex-start; gap: 10px; min-height: 88px; }
   .mp-head-r { width: 100%; justify-content: flex-end; }
   /* 查询栏 label 独占一行，按钮组独占一行左对齐 —— 都不和输入框抢宽 */
   .mp-query { flex-direction: column; gap: 8px; }

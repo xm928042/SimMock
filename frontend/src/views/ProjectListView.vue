@@ -14,20 +14,31 @@
         <div class="mp-head-r" />
       </div>
 
-      <!-- 查询栏：scope 分段器 + 关键字 + 查询/重置/新建。
-           ⚠️ 按钮是栅格最后一项（与其余五页同一套列基准），3 个按钮占 2 列。 -->
+      <!--
+        ★ 视图范围条（2026-10-11 重构，用户反馈「查询栏突兀变形」）。
+
+        scope 分段器**不是筛选项**，而是「看哪一拨项目」的视图切换 —— 它原先和
+        关键字挤在同一个 mp-grid 里，4 个 radio-button 合计约 320px 占掉近一整行，
+        把查询栏撑到 93~127px（其余五页 57~59px），且 label「范围」+ 分段器的
+        形态和其他页的「label + 输入框」完全不是一种节奏，看着就突兀。
+
+        改成独立一行后：查询栏只剩「关键字 + 查询/重置/新建」，与其余五页完全同构；
+        分段器的快捷切换优势保留，语义也更准（它是视图，不是条件）。
+      -->
+      <div class="mp-sec mp-scope">
+        <el-radio-group v-model="scope" size="default" class="scope-seg" @change="onQuery">
+          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="mine">我创建的</el-radio-button>
+          <el-radio-button value="joined">我加入的</el-radio-button>
+          <el-radio-button value="public">公开</el-radio-button>
+        </el-radio-group>
+      </div>
+
+      <!-- 查询栏：关键字 + 查询/重置/新建（与其余五页同构）。
+           ⚠️ 按钮是栅格最后一项，3 个按钮占 2 列。 -->
       <div class="mp-sec mp-query">
         <form class="mp-query-body" @submit.prevent="onQuery">
           <div class="mp-grid mp-grid-fixed">
-            <div class="mp-fld">
-              <span class="mp-fld-l">范围</span>
-              <el-radio-group v-model="scope" size="default" class="scope-seg" @change="onQuery">
-                <el-radio-button value="all">全部</el-radio-button>
-                <el-radio-button value="mine">我创建的</el-radio-button>
-                <el-radio-button value="joined">我加入的</el-radio-button>
-                <el-radio-button value="public">公开</el-radio-button>
-              </el-radio-group>
-            </div>
             <div class="mp-fld">
               <span class="mp-fld-l">关键字</span>
               <el-input
@@ -66,18 +77,23 @@
         :show-overflow-tooltip="false"
         class="project-table"
       >
-        <el-table-column prop="code" label="编码" width="160">
+        <el-table-column prop="code" label="编码" min-width="110" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="mono">{{ row.code }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="name" label="名称" min-width="180">
+        <!-- ⚠️ 名称列里原先挂了一个「已禁用」tag，状态独立成列后已删除 ——
+             同一信息在一行里显示两遍是本仓反复在治的问题（参照「展示」列的教训）。 -->
+        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="cell-strong">{{ row.name }}</span>
-            <el-tag v-if="row.is_disabled" type="warning" size="small" effect="light" style="margin-left: 6px">已禁用</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="base_path" label="Base Path" width="140">
+        <!-- ⚠️ 窄屏隐藏（mp-col-opt）+ min-width 而非 width：路径前缀与描述是
+             优先级最低的两列，窄屏先收掉它们，表格才不横滚（用户：「不要横向
+             滚动条，做成兼容一屏」）。列名改中文，与其余表头一致（审计 P3-6）。 -->
+        <el-table-column prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip
+          class-name="mp-col-opt" header-class-name="mp-col-opt">
           <template #default="{ row }">
             <span class="mono mono-muted">{{ row.base_path || '/' }}</span>
           </template>
@@ -93,7 +109,21 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="description" label="描述" min-width="200" show-overflow-tooltip />
+        <!-- 状态列（2026-10-11 新增，用户要求）：回显禁用 / 正常。
+             口径与后端 is_disabled 一致 —— 禁用后 Mock 引擎返回 503，管理端照常可用。 -->
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">
+            <el-tag
+              :type="row.is_disabled ? 'danger' : 'success'"
+              size="small"
+              effect="light"
+            >
+              {{ row.is_disabled ? '已禁用' : '正常' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" label="描述" min-width="160" show-overflow-tooltip
+          class-name="mp-col-opt" header-class-name="mp-col-opt" />
         <el-table-column label="操作" width="220" fixed="right" align="right">
           <template #default="{ row }">
             <el-button type="primary" size="small" @click="openWorkbench(row)">工作台</el-button>
@@ -344,17 +374,25 @@ onMounted(async () => {
    .mp-query / .mp-sel 承担（五页共用一份，本页不再自带）。
    .project-table / .project-pagination 的改动见下方保留段。 */
 
+/* ★ 视图范围条（2026-10-11 从查询栏里独立出来，用户反馈「查询栏突兀变形」）。
+   独立一行的理由：4 个 radio-button 合计约 320px，并回查询栏的 mp-grid 会把
+   查询栏撑到 93~127px（其余五页 57~59px），且「label + 分段器」与其余页的
+   「label + 输入框」不是一种节奏。独立后查询栏与其余五页完全同构。 */
+.mp-scope {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--mp-color-border-light);
+}
+
 /* scope 分段：选中态走主色实心，强化"当前视图"感知 */
 /* ⚠️ min-width:0 + nowrap + overflow-x：scope 有 4 个 radio-button（合计约 320px），
-   栅格列窄于它时会撑破列宽、把邻列挤走（.mp-fld 的 min-width:0 只对直接子项
-   生效，radio-group 是孙级，要在这里补）。
+   容器窄于它时会撑破宽度。
    ⚠️ flex-wrap:nowrap 是承重的一条：EP 的 .el-radio-group 默认 flex-wrap:wrap，
    只写 overflow-x:auto 根本不生效（子项直接换行，scrollWidth 恒等于 clientWidth，
    实测 768/360 折成 4 行 120px，而且非单调 —— 560 时 1 行、414 时 2 行、768 时
    4 行）。nowrap 让子项溢出，overflow-x 才有东西可滚。 */
 .scope-seg {
-  flex: 1;
   min-width: 0;
+  max-width: 100%;
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
