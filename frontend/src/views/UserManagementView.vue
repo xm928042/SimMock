@@ -156,7 +156,7 @@
           8 位只剩 1.7px 余量，属于「能显示但别指望」，真到那个量级再调。
           ID 只增不减，宽度一次给够，免得灌数据后又要返工。
         -->
-        <el-table-column prop="id" label="ID" width="96" />
+        <el-table-column v-if="!narrow" prop="id" label="ID" width="96" />
         <!--
           用户名 / 姓名：用户名最长 50 字符（后端 String(50) 约束），实测 13 字符的拼音账号
           就要 114px 列宽，50 字符的账号列宽根本不可能容下，因此一律 ellipsis + 悬浮
@@ -170,13 +170,13 @@
             <el-tag v-if="row.id === authStore.user?.id" size="small" type="info" class="um-me-tag">我</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="display_name" label="姓名" min-width="96" show-overflow-tooltip>
+        <el-table-column v-if="!narrow" prop="display_name" label="姓名" min-width="96" show-overflow-tooltip>
           <template #default="{ row }">
             <span v-if="row.display_name">{{ row.display_name }}</span>
             <span v-else class="um-empty">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="角色" width="90">
+        <el-table-column v-if="!narrower" label="角色" width="90">
           <template #default="{ row }">
             <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
             <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
@@ -196,7 +196,7 @@
           下限 168px，这里给 174px 留 6px 余量。show-overflow-tooltip 兜底，
           极端窄窗口下变省略号 + 悬浮全文，而不是把文字挤进操作列。
         -->
-        <el-table-column prop="created_at" label="创建时间" width="174" show-overflow-tooltip>
+        <el-table-column v-if="!narrower" prop="created_at" label="创建时间" width="174" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="um-nowrap">{{ formatTime(row.created_at) }}</span>
           </template>
@@ -436,6 +436,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { useNarrow } from '@/utils/useNarrow'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
   Close,
@@ -477,6 +478,10 @@ const roleFilter = ref<'' | 'admin' | 'normal'>('')
 const statusFilter = ref<'' | 'normal' | 'disabled'>('')
 const page = ref(1)
 const pageSize = ref(20)
+/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
+const narrow = useNarrow(1500)
+const narrower = useNarrow(1280)
 const total = ref(0)
 
 /** # 列行号：把 el-table 的页内下标换算成跨页连续的全局行号 */

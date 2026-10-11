@@ -77,7 +77,7 @@
         :show-overflow-tooltip="false"
         class="project-table"
       >
-        <el-table-column prop="code" label="编码" min-width="110" show-overflow-tooltip>
+        <el-table-column v-if="!narrower" prop="code" label="编码" min-width="110" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="mono">{{ row.code }}</span>
           </template>
@@ -92,13 +92,12 @@
         <!-- ⚠️ 窄屏隐藏（mp-col-opt）+ min-width 而非 width：路径前缀与描述是
              优先级最低的两列，窄屏先收掉它们，表格才不横滚（用户：「不要横向
              滚动条，做成兼容一屏」）。列名改中文，与其余表头一致（审计 P3-6）。 -->
-        <el-table-column prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip
-          class-name="mp-col-opt" header-class-name="mp-col-opt">
+        <el-table-column v-if="!narrow" prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">
             <span class="mono mono-muted">{{ row.base_path || '/' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="可见性" width="100">
+        <el-table-column v-if="!narrower" label="可见性" width="100">
           <template #default="{ row }">
             <el-tag
               :type="row.is_public ? 'success' : 'info'"
@@ -122,8 +121,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="description" label="描述" min-width="160" show-overflow-tooltip
-          class-name="mp-col-opt" header-class-name="mp-col-opt" />
+        <el-table-column v-if="!narrow" prop="description" label="描述" min-width="160" show-overflow-tooltip />
         <el-table-column label="操作" width="220" fixed="right" align="right">
           <template #default="{ row }">
             <el-button type="primary" size="small" @click="openWorkbench(row)">工作台</el-button>
@@ -182,6 +180,7 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { useNarrow } from '@/utils/useNarrow'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
@@ -203,6 +202,10 @@ const scope = ref<'all' | 'mine' | 'joined' | 'public'>('all')
 const keyword = ref('')
 const page = ref(1)
 const pageSize = ref(20)
+/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
+const narrow = useNarrow(1500)
+const narrower = useNarrow(1280)
 const total = ref(0)
 
 const createDialogVisible = ref(false)

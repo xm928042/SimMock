@@ -189,7 +189,7 @@
       <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
            列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
       <el-table-column type="index" label="#" width="96" :index="rowIndex" />
-      <el-table-column prop="request_method" label="方法" width="76">
+      <el-table-column v-if="!narrower" prop="request_method" label="方法" width="76">
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
             {{ row.request_method }}
@@ -207,20 +207,20 @@
           <span v-else class="lg-stub-empty">-</span>
         </template>
       </el-table-column>
-      <el-table-column prop="response_status" label="状态" width="72">
+      <el-table-column v-if="!narrower" prop="response_status" label="状态" width="72">
         <template #default="{ row }">
           <el-tag :type="row.response_status >= 500 ? 'danger' : row.response_status >= 400 ? 'warning' : 'success'" size="small">
             {{ row.response_status }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="是否命中" width="84" class-name="mp-col-opt" header-class-name="mp-col-opt">
+      <el-table-column v-if="!narrow" label="是否命中" width="84">
         <template #default="{ row }">
           <el-tag v-if="row.api_id" size="small" type="success" effect="plain">命中</el-tag>
           <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="命中响应模板" min-width="150" show-overflow-tooltip class-name="mp-col-opt" header-class-name="mp-col-opt">
+      <el-table-column v-if="!narrow" label="命中响应模板" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.example_id && row.api_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
@@ -242,7 +242,7 @@
           <span v-else class="lg-stub-empty">—</span>
         </template>
       </el-table-column>
-        <el-table-column label="耗时(ms)" width="110" class-name="mp-col-opt" header-class-name="mp-col-opt">
+        <el-table-column v-if="!narrow" label="耗时(ms)" width="110">
           <template #default="{ row }">
             <el-tooltip
               :content="`渲染 ${row.latency_ms ?? '-'} + 延迟 ${row.delay_ms ?? 0}`"
@@ -252,7 +252,7 @@
             </el-tooltip>
           </template>
         </el-table-column>
-      <el-table-column prop="client_ip" label="客户端" width="120" class-name="mp-col-opt" header-class-name="mp-col-opt">
+      <el-table-column v-if="!narrow" prop="client_ip" label="客户端" width="120">
         <template #default="{ row }">
           <span>{{ row.client_ip }}</span>
         </template>
@@ -323,6 +323,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { useNarrow } from '@/utils/useNarrow'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
@@ -374,6 +375,16 @@ const filter = reactive<LogFilter>({
   page_size: 20,
 })
 
+/**
+ * 窄屏收列（两档）。⚠️ 断点必须用 `<1500` 而不是 `<1440`：本表 11 列自然宽
+ * 1172px，1440 视口下容器只有 1144px，差 28px 就横滚 —— 而 1440 恰恰是
+ * 最常见的笔记本分辨率（用户当前就是这一档），写成 `<1440` 会把 1440 漏掉。
+ *
+ * 两档的理由：一档收 4 列后 6 列合计约 690px，768px 视口（容器 599px）仍超；
+ * 所以 <900 再收 2 列，只剩 4 列约 516px，768 及以下都放得下。
+ */
+const narrow = useNarrow(1500)
+const narrower = useNarrow(1280)
 const rows = ref<LogBrief[]>([])
 const total = ref(0)
 const loading = ref(false)

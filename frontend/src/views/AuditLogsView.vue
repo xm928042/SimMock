@@ -167,7 +167,7 @@
             <span class="audit-user">{{ row.username }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="项目" min-width="120">
+        <el-table-column v-if="!narrow" label="项目" min-width="120">
           <template #default="{ row }">
             <span class="audit-project">
               {{ projectNameOf(row.project_id) || '—' }}
@@ -188,7 +188,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="资源" min-width="240">
+        <el-table-column v-if="!narrower" label="资源" min-width="240">
           <template #default="{ row }">
             <div class="audit-resource-cell">
               <span class="audit-resource">
@@ -241,6 +241,7 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { useNarrow } from '@/utils/useNarrow'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -262,6 +263,10 @@ import { makeRowIndex } from '@/utils/rowIndex'
 const logs = ref<AuditLogEntry[]>([])
 const projects = ref<Project[]>([])
 const loading = ref(false)
+/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
+const narrow = useNarrow(1500)
+const narrower = useNarrow(1280)
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)

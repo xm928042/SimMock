@@ -1060,13 +1060,31 @@ body,
    `.mp-col-opt`（只加 class-name 的话表头那格不隐藏，会留下一截空白表头）。
    ⚠️ display:none 对 table 的 td/th 有效（该列整体消失），但需要 !important
       压过 EP 给单元格设的内联样式。 */
-@container mp-page (max-width: 859px) {
-  /* 中屏也开始收列（不只 XS）：项目列表 7 列 + 调用日志 11 列在 768px 上下
-     就要横滚 700px+。中屏先收最低优先级的两列，XS 再收一档。 */
+/* ★ 三级收列（2026-10-11 重构，用户要求「动态伸缩，小于一个分辨率才出滚动条」）。
+   实测：1920/1600/1500 六页全不滚；1440 起资源库滚 11px、调用日志滚 29px、
+   用户管理滚 39px；1366 滚 85~113px。根因是 `.el-table{min-width:max-content}`
+   让表格保持自然宽度，列宽总和稍超容器就横滚。
+   收列断点按**容器宽度**逐档收紧（容器查询，不是视口）：
+     ≤1199  收第一级（mp-col-opt）      最低优先级 2~3 列
+     ≤1000  再收第二级（mp-col-opt2）
+     ≤800   再收第三级（mp-col-opt3）
+   这样宽屏列全展开且不滚，容器变窄时一级级收，直到真的放不下才滚。 */
+@container mp-page (max-width: 1199px) {
   .mp-tbl-scroll .mp-col-opt { display: none !important; }
 }
+@container mp-page (max-width: 1000px) {
+  .mp-tbl-scroll .mp-col-opt,
+  .mp-tbl-scroll .mp-col-opt2 { display: none !important; }
+}
+@container mp-page (max-width: 800px) {
+  .mp-tbl-scroll .mp-col-opt,
+  .mp-tbl-scroll .mp-col-opt2,
+  .mp-tbl-scroll .mp-col-opt3 { display: none !important; }
+}
 @container mp-page (max-width: 559px) {
-  .mp-tbl-scroll .mp-col-opt { display: none !important; }
+  .mp-tbl-scroll .mp-col-opt,
+  .mp-tbl-scroll .mp-col-opt2,
+  .mp-tbl-scroll .mp-col-opt3 { display: none !important; }
   /* ⚠️ 必须同时放开 min-width:max-content：那条规则让表格保持**全部列**的自然
      宽度，而 max-content 把 display:none 的列也算进去（EP 的列宽由 colgroup 的
      col 决定，col 不随 td 隐藏而消失）—— 实测只隐藏列时表格仍 1172px、需横滚
@@ -1074,8 +1092,8 @@ body,
      ⚠️ 只开 x 不开 y：纵向仍由 flex 分配（见 .mp-tbl-scroll 主规则）。 */
   .mp-tbl-scroll .el-table { min-width: 0; }
 }
-@container mp-page (max-width: 859px) {
-  /* 中屏同样放开：见上方 ≤859 的收列规则，两个动作必须配套 */
+@container mp-page (max-width: 1199px) {
+  /* 中屏同样放开：与上方 ≤1199 的收列规则配套，两个动作必须同时存在 */
   .mp-tbl-scroll .el-table { min-width: 0; }
 }
 /* 列数随容器宽度降档（容器查询，基准是卡片自身宽度，不是视口） */

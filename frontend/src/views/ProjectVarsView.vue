@@ -168,12 +168,12 @@
           -->
         </template>
       </el-table-column>
-      <el-table-column label="来源" width="110">
+      <el-table-column v-if="!narrower" label="来源" width="110">
         <template #default="{ row }">
           <span>{{ row.source || '手动' }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" width="170">
+      <el-table-column v-if="!narrower" label="更新时间" width="170">
         <template #default="{ row }">
           <span v-if="row.updated_at" :title="row.updated_at">{{ formatTime(row.updated_at) }}</span>
           <span v-else class="vars-empty">—</span>
@@ -350,6 +350,7 @@
 
 <script setup lang="ts">
 import { inject, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
+import { useNarrow } from '@/utils/useNarrow'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -389,6 +390,10 @@ const loading = ref(false)
 const saving = ref(false)
 /** 服务端分页：page 从 1 起，total 是**筛选后**的总数（不是当页条数） */
 const page = ref(1)
+/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
+const narrow = useNarrow(1500)
+const narrower = useNarrow(1280)
 const total = ref(0)
 /** 每页条数。默认仍是 PAGE_SIZE(20)，但用户可切档（与其余四页统一）。
  *  ⚠️ 2026-10-10 前这里是**刻意不给切档**的：注释写「变量是人工维护的项目级

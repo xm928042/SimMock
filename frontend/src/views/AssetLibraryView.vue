@@ -225,7 +225,7 @@
              列宽 96px 与调用日志/用户管理一致 —— .cell 左右各 12px padding 吃掉
              24px，数字放不下会逐字换行；96px 覆盖到 7 位数。 -->
         <el-table-column type="index" label="#" width="96" :index="rowIndex" />
-      <el-table-column label="预览" width="72" align="center">
+      <el-table-column v-if="!narrower" label="预览" width="72" align="center">
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
                刻意不加 loading="lazy"：字节在 prefetchThumbs 里就已进缓存，
@@ -307,17 +307,17 @@
         把它显示出来等于告诉用户「这是个二进制文件」，而他填的是张 png。
         与「大小」列对 url 型的同一套写法（那里是 size_bytes 恒为 0）。
       -->
-      <el-table-column label="文件格式" width="120">
+      <el-table-column v-if="!narrow" label="文件格式" width="120">
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : row.mime }}
         </template>
       </el-table-column>
-      <el-table-column label="大小" width="96" align="right">
+      <el-table-column v-if="!narrow" label="大小" width="96" align="right">
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : formatBytes(row.size_bytes) }}
         </template>
       </el-table-column>
-      <el-table-column label="尺寸" width="96" align="right">
+      <el-table-column v-if="!narrow" label="尺寸" width="96" align="right">
         <template #default="{ row }">
           {{ row.width && row.height ? `${row.width}×${row.height}` : '—' }}
         </template>
@@ -331,7 +331,7 @@
         注意 0 **不等于一定删得掉**：绕过 ORM 的写库会让派生列失准，
         真正的删除保护口径见手册 §7.13。
       -->
-      <el-table-column label="引用" width="76" align="right">
+      <el-table-column v-if="!narrower" label="引用" width="76" align="right">
         <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
       <!--
@@ -534,6 +534,7 @@
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
+import { useNarrow } from '@/utils/useNarrow'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -593,6 +594,10 @@ const projectId = computed(() => Number(route.params.id) || 0)
 const canEdit = inject<Ref<boolean>>('canEditProject', ref(true))
 
 const rows = ref<Asset[]>([])
+/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
+const narrow = useNarrow(1500)
+const narrower = useNarrow(1280)
 const total = ref(0)
 const usedBytes = ref(0)
 const quotaBytes = ref(0)
@@ -712,7 +717,11 @@ let currentIds = new Set<number>()
 function thumbOf(row: Asset): string {
   if (!row.mime.startsWith('image/')) return ''
   if (thumbBroken.value[row.id]) return ''
-  return thumbUrlFor(cache, row.id) ?? ''
+  // 读响应式的 thumbs（syncThumbsFromCache 从 cache 同步出来专供渲染），**不直接读
+  // 非响应式的 cache** —— 否则 loadThumb 完成后只更新 thumbs.value，而 thumbOf 没依赖
+  // 它，Vue 不重渲染，缩略图 src 停在 ''，要等翻页/刷新才显示（本地上传预览第一次
+  // 不展示的根因）。已缓存的资源因 reload 时 cache 已有值、重渲染即读到，故翻页回看正常。
+  return thumbs.value[row.id] ?? ''
 }
 
 /** 淘汰并把回收的 url 同步出 thumbs（渲染用的映射）。 */
