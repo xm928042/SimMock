@@ -443,19 +443,20 @@ eq(applyGateOpen({ tested: true, ok: true }), true, '测过且命中 → 放行'
   lacks(tpl, '@update:model-value="setActiveRule"',
     '① 模板不再调 setActiveRule（那一列是它原先的调用方）')
 
-  // ---- ② 表头与行的 grid 档数必须都等于 cell 数（4），否则「操作」列错位 ----
+  // ---- ② 表头与行的 grid 档数必须都等于 cell 数（5），否则「操作」列错位 ----
+  // 2026-10-12：第 2 列是「全局」复选框（52px），插在变量名右侧。
   const headCols = (head.match(/role="columnheader"/g) ?? []).length
-  eq(headCols, 4, '② 表头是 4 列（变量名 / 路径 / 正则 / 操作）')
+  eq(headCols, 5, '② 表头是 5 列（变量名 / 全局 / 路径 / 正则 / 操作）')
   const tracks = /grid-template-columns:\s*([^;]+);/.exec(dlg)?.[1]?.trim() ?? ''
   eq(tracks.split(/\s+/).length, headCols,
     `② grid 档数（${tracks}）= 表头列数（${headCols}）；多一档会让「操作」列落进正则列`)
   lacks(tracks, '108px', '② 「填到…」那一档的 108px 宽度已去掉')
-  // 行内源码里 op-var-cell 出现 4 次 = 变量名 + 路径 + 正则(v-if) + 正则(v-else)，
-  // 渲染出来是 3 格（正则二选一）+「操作」= 4，与档数一致。数 4 次是为了
-  // 「多塞回去一格」必红 —— 删列时最容易漏的是把某格忘了从模板里摘干净。
+  // 行内源码里 op-var-cell 出现 5 次 = 变量名 + 全局 + 路径 + 正则(v-if) +
+  // 正则(v-else)，渲染出来是 4 格（正则二选一）+「操作」= 5，与档数一致。
+  // 数 5 次是为了「多塞回去一格」必红 —— 删列时最容易漏的是把某格忘了从模板里摘干净。
   const rowCells = (body(dlg, 'class="op-var-row" role="row"', 'class="op-var-cell op-var-ops"')
     .match(/class="op-var-cell/g) ?? []).length
-  eq(rowCells, 4, '② 每行 3 格渲染值（正则列 v-if/v-else 二选一）+「操作」= 4，与档数一致')
+  eq(rowCells, 5, '② 每行 4 格渲染值（正则列 v-if/v-else 二选一）+「操作」= 5，与档数一致')
 
   // ---- ③ 键盘路径仍在承重：↑↓ 必须真的换活动行，不只是挪焦点 ----
   const kd = body(dlg, 'function onRowKeydown', 'function revealRegex')

@@ -13,10 +13,10 @@
  * 所以第一组钉死：`toFormCaptureRules` → `buildCaptureRules` 之后
  * 每一条规则的 regex 必须与原样**逐字相同**。
  *
- * ============================ 断言清单（8 组 / 88 条）============================
+ * ============================ 断言清单（8 组 / 101 条）============================
  * 逐组条数是**实跑数出来的**（`eq(` / `yes(` 每次调用都计一次），
  * 不是估的 —— 估出来的清单和实跑对不上时，清单就成了骗自己的注释。
- *   1) 往返（11，含 regex 逐字守恒）  2) global. 前缀拆分（8）
+ *   1) 往返（11，含 regex 逐字守恒）  2) 作用域：布尔 + 前缀自愈 + vars.* 指路（21）
  *   3) 校验与丢弃（11）                4) 建议变量名（16）
  *   5) 拾取回填的路径分派（11）        6) 鲁棒性（7）
  *   7) 回填落点：活动行哨兵 -1（12）   8) 只填正则的行（12，2026-09-30 新增）
@@ -107,22 +107,54 @@ function roundTrip(
     '★ buildCaptureRules 不丢 regex（数据丢失防线的第二条腿）')
 }
 
-// ---- 2) global. 前缀拆分（7）----
+// ---- 2) 作用域：global 布尔（正主）+ global. 前缀自愈 + vars.* 指路 ----
 {
-  const b = buildCaptureRules([{ var: 'global.token', path: '$.a', regex: '' }])
-  yes(b.ok, 'global. 前缀接受')
-  if (b.ok) eq(b.rules[0], { var: 'token', path: '$.a', scope: 'project' }, 'global.token → project 作用域裸名')
+  // 复选框是正主（2026-10-12 起）
+  const b = buildCaptureRules([{ var: 'token', path: '$.a', regex: '', global: true }])
+  yes(b.ok, 'global: true 接受')
+  if (b.ok) eq(b.rules[0], { var: 'token', path: '$.a', scope: 'project' }, 'global:true → project 作用域裸名')
+  const b2 = buildCaptureRules([{ var: 'token', path: '$.a', regex: '' }])
+  if (b2.ok) eq(b2.rules[0], { var: 'token', path: '$.a', scope: 'bank' }, '不勾 → bank 作用域')
+
+  // 回显：布尔承载作用域，var 保持裸名
   const f = toFormCaptureRules([{ var: 'token', path: '$.a', scope: 'project' }])
-  eq(f[0].var, 'global.token', 'project 作用域回显拼前缀')
+  eq(f[0].global, true, 'project 作用域回显成勾选')
+  eq(f[0].var, 'token', 'project 作用域回显仍是裸名（不拼前缀）')
   const f2 = toFormCaptureRules([{ var: 'token', path: '$.a', scope: 'bank' }])
-  eq(f2[0].var, 'token', 'bank 作用域不加前缀')
+  eq(f2[0].global, false, 'bank 作用域回显成不勾')
   const f3 = toFormCaptureRules([{ var: 'token', path: '$.a' }])
-  eq(f3[0].var, 'token', '缺 scope（存量脏数据）按 bank 显示，不加前缀')
+  eq(f3[0].global, false, '缺 scope（存量脏数据）按 bank，不勾')
+
+  // 前缀自愈：改造前存下的手输习惯不该让人改一遍才能保存
+  const g = buildCaptureRules([{ var: 'global.token', path: '$.a', regex: '' }])
+  yes(g.ok, '手输 global. 前缀 → 自愈不报错')
+  if (g.ok) eq(g.rules[0], { var: 'token', path: '$.a', scope: 'project' }, '自愈：剥掉前缀并按 project 发')
+  const g2 = buildCaptureRules([{ var: 'global.token', path: '$.a', regex: '', global: false }])
+  if (g2.ok) eq(g2.rules[0].scope, 'project', '未勾选但手输前缀 → 仍按 project（两处不打架）')
+
   const nested = buildCaptureRules([{ var: 'global.a.b', path: '$.a', regex: '' }])
   yes(!nested.ok, 'global. 后含点 → 拒（含点的 var 后端会 422）')
   const digit = buildCaptureRules([{ var: 'global.1x', path: '$.a', regex: '' }])
   yes(!digit.ok, 'global. 后数字开头 → 拒')
-  eq(GLOBAL_PREFIX, 'global.', '前缀常量与后端口径一致（表单展示/拆分共用一份）')
+
+  // ★ vars.* 指路 —— 本次改造的起因：用户从模板 `${vars.project.x}` 顺手下抄
+  {
+    const v = buildCaptureRules([{ var: 'vars.project.latest_user_id', path: '$.a', regex: '' }])
+    yes(!v.ok, 'vars.project.X → 拒')
+    if (!v.ok) {
+      yes(/不是变量名/.test(v.error), '指路：说明 vars.project. 是引用写法而非变量名')
+      yes(/latest_user_id/.test(v.error), '指路：给出该填的裸名')
+      yes(/全局/.test(v.error), '指路：告诉用户勾「全局」列')
+      yes(!/[\[\]{}<>]/.test(v.error), '错误文案不倾倒结构串')
+    }
+    const vb = buildCaptureRules([{ var: 'vars.bank.token', path: '$.a', regex: '' }])
+    yes(!vb.ok, 'vars.bank.X → 同样指路')
+    const vg = buildCaptureRules([{ var: 'vars.project.bcd', path: '$.a', regex: '', global: true }])
+    yes(!vg.ok, '勾了全局 + vars.project.X → 仍拒（裸名仍不合法）')
+    if (!vg.ok) yes(/裸名/.test(vg.error), '勾了全局时也给出裸名指路')
+  }
+
+  eq(GLOBAL_PREFIX, 'global.', '前缀常量保留（兼容手输 + 与后端口径一致）')
 }
 
 // ---- 3) 校验与丢弃（9）----

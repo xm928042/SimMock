@@ -4,7 +4,8 @@
   数据银行 = Postman 变量管理器的增强版（2026-08-29 产品裁决 B12）：
   - 操作：db_query（只读 SELECT）/ http_request，配置 JSONPath 捕获规则，
     试运行可直接调试并预览捕获出的银行变量
-  - 变量：项目级手动变量，模板里 ${vars.project.xxx} 引用
+  - 变量：全局变量（项目内），页面层用 global.变量名 引用（模板渲染层后续统一，
+    当前仍兼容 ${vars.project.xxx}）；「接口变量」子面板本期为骨架占位，底层由另一个 agent 落地
   - 「编辑操作」弹窗是独立组件 BankOpDialog（前后置步骤行的 ✏️ 复用同一份
     表单，且不要连带开抽屉，见该组件头注）
 -->
@@ -29,7 +30,22 @@
             操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板用 ${vars.bank.变量名} 取值。
           </span>
         </div>
-        <el-table :data="operations" size="small" border>
+        <!-- 操作查询栏（2026-10-12）：操作后续会越来越多，加名称/类型筛选。
+             list_operations 无筛选参数、返回全量，故在此前端 computed 过滤。 -->
+        <div class="db-filter">
+          <el-input
+            v-model="opKeyword"
+            placeholder="搜索名称 / SQL / URL"
+            clearable
+            size="small"
+            class="db-filter-kw"
+          />
+          <el-select v-model="opTypeFilter" placeholder="全部类型" clearable size="small" class="db-filter-type">
+            <el-option label="数据库查询" value="db_query" />
+            <el-option label="接口请求" value="http_request" />
+          </el-select>
+        </div>
+        <el-table :data="filteredOperations" size="small" border>
           <el-table-column prop="name" label="名称" min-width="120" />
           <el-table-column label="类型" width="110">
             <template #default="{ row }">
@@ -103,35 +119,72 @@
           <el-button v-if="!readonly" size="small" type="primary" @click="openVarDialog()">
             <el-icon><plus /></el-icon>新建变量
           </el-button>
-          <span class="db-hint">项目级手动变量，模板里用 ${vars.project.变量名} 引用。</span>
+          <span class="db-hint">
+            全局变量用 global.变量名 引用（模板渲染层后续统一，当前仍兼容 ${vars.project.xxx}）。
+          </span>
         </div>
-        <el-table :data="variables" size="small" border>
-          <el-table-column prop="name" label="变量名" min-width="140" />
-          <el-table-column prop="value" label="值" min-width="200" show-overflow-tooltip />
-          <el-table-column label="引用" width="90">
-            <template #default="{ row }">
-              <span v-if="varUseCount(row.name)">{{ varUseCount(row.name) }} 处</span>
-              <span v-else class="db-empty">0</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
-          <el-table-column label="操作" width="110" fixed="right" align="center">
-            <template #default="{ row }">
-              <div class="ai-ops">
-                <el-tooltip v-if="!readonly" content="编辑" placement="top">
-                  <button type="button" class="ai-op" @click="openVarDialog(row)">
-                    <el-icon :size="18"><edit /></el-icon>
-                  </button>
-                </el-tooltip>
-                <el-tooltip v-if="!readonly" content="删除" placement="top">
-                  <button type="button" class="ai-op is-danger" @click="onDeleteVar(row)">
-                    <el-icon :size="18"><delete /></el-icon>
-                  </button>
-                </el-tooltip>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
+        <!-- 变量按作用域分两级（2026-10-12）：全局（项目内，scope=project）/
+             接口（绑定具体接口，scope=interface）。各自带查询栏。 -->
+        <el-tabs v-model="varSubTab" class="db-subtabs">
+          <!-- 全局变量：现有 bank_variables，前端筛（抽屉已全量拉取，与操作 Tab 口径一致） -->
+          <el-tab-pane label="全局变量" name="global">
+            <div class="db-filter">
+              <el-input v-model="varKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw" />
+              <el-select v-model="varSourceFilter" placeholder="全部来源" clearable size="small" class="db-filter-type">
+                <el-option v-for="o in varSourceOptions" :key="o" :label="o" :value="o" />
+              </el-select>
+            </div>
+            <el-table :data="filteredVariables" size="small" border>
+              <el-table-column prop="name" label="变量名" min-width="140" />
+              <el-table-column prop="value" label="值" min-width="200" show-overflow-tooltip />
+              <el-table-column label="引用" width="90">
+                <template #default="{ row }">
+                  <span v-if="varUseCount(row.name)">{{ varUseCount(row.name) }} 处</span>
+                  <span v-else class="db-empty">0</span>
+                </template>
+              </el-table-column>
+              <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
+              <el-table-column label="操作" width="110" fixed="right" align="center">
+                <template #default="{ row }">
+                  <div class="ai-ops">
+                    <el-tooltip v-if="!readonly" content="编辑" placement="top">
+                      <button type="button" class="ai-op" @click="openVarDialog(row)">
+                        <el-icon :size="18"><edit /></el-icon>
+                      </button>
+                    </el-tooltip>
+                    <el-tooltip v-if="!readonly" content="删除" placement="top">
+                      <button type="button" class="ai-op is-danger" @click="onDeleteVar(row)">
+                        <el-icon :size="18"><delete /></el-icon>
+                      </button>
+                    </el-tooltip>
+                  </div>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-tab-pane>
+
+          <!-- 接口变量：本期骨架占位（底层由另一个 agent 落地，见 bank.ts listInterfaceVariables）。
+               查询栏照搭（满足「都带查询」），作用于 stub 返回的空数据；对接后自动生效。 -->
+          <el-tab-pane label="接口变量" name="interface">
+            <div class="db-filter">
+              <el-input v-model="ifaceKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw" />
+              <el-select v-model="ifaceApiFilter" placeholder="全部接口" clearable size="small" class="db-filter-type">
+                <!-- 底层未就绪：接口下拉暂无数据源，对接后填充 -->
+              </el-select>
+            </div>
+            <el-table :data="filteredInterfaceVars" size="small" border>
+              <el-table-column label="接口" min-width="120" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.api_name || `#${row.api_id}` }}</template>
+              </el-table-column>
+              <el-table-column prop="name" label="变量名" min-width="140" />
+              <el-table-column prop="value" label="值" min-width="200" show-overflow-tooltip />
+              <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
+              <template #empty>
+                <div class="db-iface-empty">接口级变量按接口维护，此处汇总查看；底层能力接入中，暂为空。</div>
+              </template>
+            </el-table>
+          </el-tab-pane>
+        </el-tabs>
       </el-tab-pane>
 
           </el-tabs>
@@ -171,7 +224,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { confirmAction } from '@/utils/confirm'
@@ -181,6 +234,7 @@ import {
   createVariable,
   deleteOperation,
   deleteVariable,
+  listInterfaceVariables,
   listOperations,
   listVariables,
   getBankUsage,
@@ -189,6 +243,7 @@ import {
   type BankOperation,
   type BankUsage,
   type BankVariable,
+  type InterfaceVariable,
   type OperationRunResult,
 } from '@/api/bank'
 import BankOpDialog from './BankOpDialog.vue'
@@ -215,6 +270,73 @@ const saving = ref(false)
 const testingId = ref<number | null>(null)
 const runningId = ref<number | null>(null)
 
+// ---- 查询栏筛选（2026-10-12：操作/变量后续会越来越多，加前端筛选）----
+// 操作：list_operations 无筛选参数、返回全量 → 前端 computed 过滤
+const opKeyword = ref('')
+const opTypeFilter = ref<'db_query' | 'http_request' | ''>('')
+const filteredOperations = computed(() => {
+  const kw = opKeyword.value.trim().toLowerCase()
+  const ty = opTypeFilter.value
+  if (!kw && !ty) return operations.value
+  return operations.value.filter((op) => {
+    if (ty && op.op_type !== ty) return false
+    if (kw) {
+      const hay = `${op.name || ''} ${op.sql_text || ''} ${op.http_url || ''}`.toLowerCase()
+      if (!hay.includes(kw)) return false
+    }
+    return true
+  })
+})
+
+// 变量：全局 / 接口 两个子列表
+const varSubTab = ref('global')
+// 全局变量筛选（前端，抽屉已全量拉取）
+const varKeyword = ref('')
+const varSourceFilter = ref('')
+// source 选项从全量变量 distinct 而来（与后端 list_variable_sources 同源，省一次请求）
+const varSourceOptions = computed(() => {
+  const set = new Set<string>()
+  for (const v of variables.value) if (v.source) set.add(v.source)
+  return [...set]
+})
+const filteredVariables = computed(() => {
+  const kw = varKeyword.value.trim().toLowerCase()
+  const src = varSourceFilter.value
+  if (!kw && !src) return variables.value
+  return variables.value.filter((v) => {
+    if (kw && !v.name.toLowerCase().includes(kw)) return false
+    if (src && v.source !== src) return false
+    return true
+  })
+})
+
+// 接口变量：本期 stub 恒空（底层由另一个 agent 落地，见 bank.ts listInterfaceVariables）。
+// 查询栏 UI 照搭，对接后 reloadInterfaceVars 拉到真实数据即自动渲染、页面无需再改。
+const ifaceKeyword = ref('')
+const ifaceApiFilter = ref<number | ''>('')
+const interfaceVars = ref<InterfaceVariable[]>([])
+const filteredInterfaceVars = computed(() => {
+  const kw = ifaceKeyword.value.trim().toLowerCase()
+  const api = ifaceApiFilter.value
+  if (!kw && !api) return interfaceVars.value
+  return interfaceVars.value.filter((v) => {
+    if (api && v.api_id !== api) return false
+    if (kw && !v.name.toLowerCase().includes(kw)) return false
+    return true
+  })
+})
+async function reloadInterfaceVars() {
+  try {
+    const { data } = await listInterfaceVariables(props.projectId, {
+      keyword: ifaceKeyword.value || undefined,
+      apiId: ifaceApiFilter.value || undefined,
+    })
+    interfaceVars.value = data.items
+  } catch {
+    interfaceVars.value = []
+  }
+}
+
 async function reload() {
   const [ops, vars] = await Promise.all([
     listOperations(props.projectId),
@@ -228,6 +350,8 @@ async function reload() {
   try {
     usage.value = (await getBankUsage(props.projectId)).data
   } catch { /* 看板失败不挡主列表 */ }
+  // 接口变量底层未就绪（stub 恒空）；不 await、不阻塞主列表，失败静默
+  reloadInterfaceVars()
 }
 /** REQ-049：引用计数（操作被哪些模板引用 / 变量被引用次数） */
 const usage = ref<BankUsage | null>(null)
@@ -339,6 +463,31 @@ async function onDeleteVar(row: BankVariable) {
   align-items: center;
   gap: 10px;
   margin-bottom: 10px;
+}
+/* 查询栏：抽屉内紧凑一行（不套 .mp-* 全屏骨架，那是五页专用）。
+   关键词输入占主要宽度、类型/来源下拉定宽。 */
+.db-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.db-filter-kw {
+  flex: 1;
+  min-width: 0;
+  max-width: 320px;
+}
+.db-filter-type {
+  width: 140px;
+}
+/* 变量二级 Tab（全局/接口）：压扁头部下边距，让查询栏与表格更贴近 */
+.db-subtabs :deep(.el-tabs__header) {
+  margin-bottom: 10px;
+}
+.db-iface-empty {
+  padding: 24px 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 .db-hint {
   font-size: 12px;

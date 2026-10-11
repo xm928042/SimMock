@@ -11,8 +11,8 @@
 
   两个源码形状钉子（capture-targets.test.mts）：
   - 它取 `BankOpDialog.vue` 里**第一条** `grid-template-columns`，并断言变量表恰好
-    4 个 `role="columnheader"`。本组件的栅格与表头语义放进 BankOpDialog 会直接
-    把那条测试打红。
+    5 个 `role="columnheader"`（2026-10-12 起：变量名 / 全局 / 路径 / 正则 / 操作）。
+    本组件的栅格与表头语义放进 BankOpDialog 会直接把那条测试打红。
   - `ai-panel-shell.test.mts` 要求 BankOpDialog 模板里每个 `.db-*` 类都有 CSS。
     本组件的类都是自己的，不掺和。
 -->

@@ -312,6 +312,25 @@
                     </el-button>
                   </span>
                 </el-tooltip>
+                <!-- 「试运行并写入全局变量」（2026-10-12）。
+                     为什么单独一个按钮而不是让 ▶ 试运行顺手写：▶ 是草稿预览端点
+                     （preview_operation，契约"不落库"），且它跑的是**表单里未保存的
+                     SQL**；写入全局变量是项目级共享状态的改动，必须走已保存操作
+                     （run_operation）并由用户明确点下。两个按钮服务两件事。
+                     显示条件是 opForm.value.id 存在 —— 只有已保存的操作才有东西
+                     可写。新建的操作先保存，这个按钮自然出现（不用"保存后不关弹窗"
+                     那套流程：保存成功路径是直线且必然关弹窗，改它会牵连三处注释）。 -->
+                <el-tooltip v-if="opForm.id" :content="writeRunTip" placement="top">
+                  <span>
+                    <el-button
+                      size="small" class="op-run-write"
+                      :loading="writeRunLoading" :disabled="readonly || runDisabled"
+                      @click="onRunAndWrite"
+                    >
+                      <el-icon><upload /></el-icon>试运行并写入全局变量
+                    </el-button>
+                  </span>
+                </el-tooltip>
               </div>
             </template>
 
@@ -501,9 +520,23 @@
             <span class="snapshot-text">{{ snapshotNote.text }}</span>
             <span v-if="snapshotNote.detail" class="snapshot-detail">{{ snapshotNote.detail }}</span>
           </p>
+          <!-- 「全局」列的静态说明（2026-10-12）。为什么必须写出来：全局变量的写入
+               条件是「本操作被挂到接口的前置/后置步骤 + 该接口被真实调用」，而这套
+               机制在改造前**界面上一处都没有**。用户配好 global.bcd、点了试运行、
+               全局变量页却没有，只会以为自己规则写错了。
+               这里是静态文案、不查当前挂载状态：要知道"有没有接口挂我"得再加一个
+               后端接口，为一行说明付这个代价不成比例。 -->
+          <p class="op-var-global-hint">
+            <span class="hint-lead">勾「全局」= 写回全局变量</span>
+            （模板里用 <code>${vars.project.变量名}</code> 引用）。它由
+            <b>接口被真实调用</b>时写入：需先把本操作挂到某个接口的前置/后置步骤。
+            本弹窗的「试运行」只做预览，不写全局变量；要立刻写一次，用旁边的
+            「试运行并写入全局变量」。
+          </p>
           <div class="op-var-table" role="grid" aria-label="变量表">
             <div class="op-var-head" role="row">
               <span role="columnheader">变量名</span>
+              <span role="columnheader" class="op-var-global" title="勾选后写回全局变量">全局</span>
               <span role="columnheader">路径</span>
               <span role="columnheader">正则</span>
               <span role="columnheader">操作</span>
@@ -526,7 +559,22 @@
                 <span v-if="i === activeRule" class="op-var-caret" aria-hidden="true">▶</span>
                 <el-input
                   v-model="r.var" size="small" :readonly="readonly"
-                  placeholder="裸名进 bank，global. 写回项目"
+                  placeholder="如 latest_user_id"
+                />
+              </span>
+              <!-- 「全局」复选框（2026-10-12），取代手输 `global.` 前缀。前缀那套
+                   读不出来：用户从模板 ${vars.project.x} 顺手下抄成
+                   vars.project.latest_user_id，被 VAR_NAME_RE 打回，而报错只说
+                   "字母开头，仅字母数字下划线"——既不指路也不说明那串是引用形态。
+                   复选框把"设为全局变量"变成一步可见的动作。
+                   @click.stop：勾选不该冒泡到行的 @click 去改 activeRule ——
+                   点一行末尾的复选框就顺带把"活动行"挪走的话，上面的结果预览
+                   回填会跟着换目标行，用户毫无预告地填错地方。 -->
+              <span class="op-var-cell op-var-global" role="cell">
+                <el-checkbox
+                  v-model="r.global" size="small" :disabled="readonly"
+                  :aria-label="`第 ${i + 1} 行变量写回全局变量`"
+                  @click.stop
                 />
               </span>
               <span class="op-var-cell op-var-path" role="cell">
@@ -793,7 +841,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Brush, Delete, DocumentCopy, FullScreen, Promotion, Aim, VideoPlay,
+  Brush, Delete, DocumentCopy, FullScreen, Promotion, Aim, VideoPlay, Upload,
 } from '@element-plus/icons-vue'
 import {
   aiSources,
@@ -808,6 +856,7 @@ import {
   listAIConversations,
   listDataSources,
   previewOperation,
+  runOperation,
   testJsonPath,
   updateOperation,
   type AIConversationBrief,
@@ -909,7 +958,10 @@ type OpForm = Partial<BankOperation> & {
 let uidSeq = 0
 function newRule(patch: Partial<FormCaptureRule> = {}): RuleRow {
   uidSeq += 1
-  return { var: '', path: '', regex: '', uid: uidSeq, ...patch }
+  // global 显式给 false 而不是留 undefined：el-checkbox 的 v-model 拿到
+  // undefined 时"未勾选"是对的，但 RuleRow 这个字段从此半有半无，
+  // 读它的人每次都要多判一次。
+  return { var: '', path: '', regex: '', global: false, uid: uidSeq, ...patch }
 }
 
 const opForm = ref<OpForm>(blankForm())
@@ -1346,7 +1398,7 @@ const hasPreview = computed(() => runView.value.status !== '' || !!runError.valu
 
 const runTip = computed(() => (props.readonly
   ? '只读模式下不能试运行'
-  : '先看结果再保存：不用保存就能跑'))
+  : '先看结果再保存：不用保存就能跑。只在本弹窗内预览，不写全局变量'))
 const runDisabled = computed(() => {
   if (props.readonly) return true
   if (opForm.value.op_type === 'db_query') {
@@ -1354,6 +1406,51 @@ const runDisabled = computed(() => {
   }
   return !opForm.value.http_url?.trim()
 })
+/**
+ * 「试运行并写入全局变量」的提示。按钮本身有 v-if（只对已保存操作出现），
+ * 所以这里不必重复"要先保存"那半句；只讲它比 ▶ 多做了什么、以及**会覆盖**。
+ */
+const writeRunTip = computed(() =>
+  '用已保存的配置跑一次，把勾了「全局」的变量写进全局变量（同名变量会被覆盖）')
+const writeRunLoading = ref(false)
+
+/**
+ * 试运行并写入全局变量。
+ *
+ * 走 `run_operation` + `write_project_vars=true`，**不是** ▶ 试运行那条草稿链路：
+ * 草稿端点（preview_operation）的契约是"不落库"，且它执行的是**表单里未保存的**
+ * SQL。写入全局变量是项目级共享状态的改动，必须跑已保存的操作、由用户明确点下。
+ *
+ * 回报写入结果而不是只报"成功"：值超 65535 字节时后端会跳过该变量，不说的话
+ * 用户看到"成功"却在整个项目里找不到它 —— 正是这次改造要消灭的那种
+ * 「没写进去，也没人告诉我为什么」。
+ */
+async function onRunAndWrite() {
+  if (props.readonly) return
+  const opId = opForm.value.id
+  if (!opId) return
+  writeRunLoading.value = true
+  try {
+    const { data } = await runOperation(props.projectId, opId, null, true)
+    const written = Object.keys(data.written_vars || {})
+    const skipped = data.skipped_vars || []
+    if (skipped.length) {
+      ElMessage.warning(
+        `已写入：${written.length ? written.join('、') : '（无）'}；`
+        + `没写进去：${skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}`,
+      )
+    } else if (written.length) {
+      ElMessage.success(`已写入全局变量：${written.join('、')}`)
+    } else {
+      // 一条都没写：多半是没有任何规则勾了「全局」。这也是个结论，该说。
+      ElMessage.info('没有勾选「全局」的变量，本次未写入任何全局变量')
+    }
+  } catch (e) {
+    ElMessage.error(errText(e, '写入全局变量失败'))
+  } finally {
+    writeRunLoading.value = false
+  }
+}
 const aiTip = computed(() => {
   if (props.readonly) return '只读模式下不能使用 AI'
   if (opForm.value.op_type !== 'db_query') return 'AI 生成目前只支持数据库查询操作'
@@ -3473,10 +3570,12 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-var-head,
 .op-var-row {
   display: grid;
-  /* 4 列 = 变量名 | 路径 | 正则 | 操作。原先有第 4 档 108px 给「填到…」下拉，
-     该列已于 2026-09-30 移除，表头与行的档数必须与模板里的 cell 数一致，
-     否则「操作」列会被挤进正则列（多出来的档在 grid 里自动生成）。 */
-  grid-template-columns: 1.1fr 1.4fr 1.3fr 104px;
+  /* 5 列 = 变量名 | 全局 | 路径 | 正则 | 操作。原先有第 4 档 108px 给「填到…」
+     下拉，该列已于 2026-09-30 移除；2026-10-12 在变量名右侧插入「全局」复选框
+     （52px：一个 checkbox 加左右留白，不抢路径的宽度）。
+     表头与行的档数必须与模板里的 cell 数一致，否则「操作」列会被挤进正则列
+     （多出来的档在 grid 里自动生成）。 */
+  grid-template-columns: 1.1fr 52px 1.4fr 1.3fr 104px;
   align-items: center;
   gap: 6px;
   padding: 5px 8px;
@@ -3514,10 +3613,34 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-var-name {
   position: relative;
 }
+/* 「全局」列（2026-10-12）：复选框本身只有 ~14px，52px 档里居中即可。
+   justify-content 用 center 而不是 flex-start —— 贴左会与变量名的 caret 视觉
+   连成一片，分不出"这格是另一列"。 */
+.op-var-global {
+  justify-content: center;
+}
 .op-var-caret {
   color: var(--mp-color-primary, #2563eb);
   font-size: 10px;
   flex: none;
+}
+/* 「全局」列的静态说明。刻意用 .db-hint-alert 那套警示色而不是普通 hint 灰：
+   这行讲的是"为什么我配了却没生效"，看不见它的代价是用户反复试错。 */
+.op-var-global-hint {
+  margin: 0 0 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
+}
+.op-var-global-hint .hint-lead {
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+}
+.op-var-global-hint code {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--el-fill-color-light);
+  font-family: var(--el-font-family-mono, monospace);
 }
 .op-var-regex.is-empty {
   justify-content: center;

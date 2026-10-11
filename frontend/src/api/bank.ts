@@ -96,6 +96,13 @@ export interface OperationRunResult {
   op_type: string
   result: unknown
   capture: Record<string, unknown>
+  /**
+   * 本次写入 bank_variables 的变量名 → 值。**仅当调用 runOperation 时传了
+   * `writeProjectVars: true` 才可能有值**；否则恒为空对象。
+   */
+  written_vars?: Record<string, unknown>
+  /** 因值超限等原因**未**写入的变量：[{name, reason}]，同上受该开关约束。 */
+  skipped_vars?: { name: string; reason: string }[]
 }
 
 export interface BankVariable {
@@ -155,14 +162,24 @@ export function deleteOperation(projectId: number, id: number) {
  * 试运行：真实执行并返回结果 + JSONPath 捕获。
  * requestCtx 可选，缺省时**不发 body**（与 2026-09-27 之前逐字一致）。
  * 形态见后端 OpRunRequest：query / headers / body / path / method，可选 response。
+ *
+ * `writeProjectVars`（2026-10-12）：把 scope=project 的捕获写回全局变量。
+ * **默认不发，必须显式传 true** —— /run 另有 DataBankDrawer 的「运行」与
+ * ExampleEditor 的「测试这一步」两个调用方，它们都只想看结果，不该顺手改掉
+ * 项目级共享变量。只有 BankOpDialog 的「试运行并写入全局变量」传 true。
+ * 传 true 时一定会发 body（哪怕没有 requestCtx），否则后端读不到这个开关。
  */
 export function runOperation(
   projectId: number, id: number,
   requestCtx?: Record<string, unknown> | null,
+  writeProjectVars?: boolean,
 ) {
+  const body: Record<string, unknown> = {}
+  if (requestCtx) body.request_ctx = requestCtx
+  if (writeProjectVars) body.write_project_vars = true
   return api.post<OperationRunResult>(
     `/api/v1/projects/${projectId}/bank-operations/${id}/run`,
-    requestCtx ? { request_ctx: requestCtx } : undefined,
+    Object.keys(body).length ? body : undefined,
   )
 }
 
@@ -368,17 +385,91 @@ export function listVariables(projectId: number, query: VariableListQuery = {}) 
   })
 }
 /**
- * 取本项目变量**实际出现过**的 source 取值（distinct）。
+ * 取变量来源的**固定枚举**（手动 / 自动写入）。
  *
- * ⚠️ 不能在前端硬编码选项：source 是**写入来源**，不是固定枚举 —— 手工建的是
- * 「手动」，mock 捕获回写的是「回写」或具体操作名（见后端
- * mock.py::_upsert_project_writes）。硬编码会漏真实值，而漏掉时没有任何报错，
- * 只是用户在下拉里找不到要筛的那一项。
+ * 2026-10-12 翻转：这个函数原先取的是「本项目实际出现过的 source」（distinct），
+ * 前端注释还写着「不能硬编码」。那条理由的前提是 source 不是固定枚举 —— 而来源
+ * 已收窄成受控枚举（后端 `app/models/bank_variable.py` 顶部有完整理由），前提
+ * 就没了：动态取在项目没有接口写回的变量时，下拉只剩「手动」一项，筛选等于失效。
+ *
+ * 仍然由后端给而不是前端写死两项：枚举的唯一真相在模型层 `VARIABLE_SOURCES`，
+ * 前端再抄一份就是第二个会漂的副本。空库也返回两项，顺序即下拉顺序。
  */
 export function listVariableSources(projectId: number) {
   return api.get<{ items: string[] }>(
     `/api/v1/projects/${projectId}/bank-variables/sources`,
   )
+}
+
+// ---- 接口级变量（本期仅页面骨架，底层由另一个 agent 落地）----
+/**
+ * 接口级变量：绑定到具体接口（api）的变量，作用域 `scope='interface'`。
+ * 与全局变量（`scope='project'`）并列，是数据银行「变量」Tab 的第二个子列表。
+ * 引用时不带 `global.` / `project.` 前缀（按产品负责人 2026-10-12 口径）。
+ *
+ * ⚠️ **本期 stub，恒返回空信封**：底层存储/执行由另一个 agent 维护（涉及给变量表
+ * 加 api_id 维度 + 调唯一约束 + 引用/执行对接），尚未就绪。本函数先返回空信封占位，
+ * 让数据银行页面结构一步到位；待后端接口就绪后，把函数体换成真实请求即可，
+ * 页面（`DataBankDrawer` 的「接口变量」子面板）不用再改。
+ *
+ * 预期后端契约（二选一，待另一个 agent 定；定了改下方 TODO 的 URL/params）：
+ *   A. `GET /projects/{id}/bank-variables?scope=interface[&keyword=&api_id=&page=]`
+ *      —— 复用 bank-variables 列表、加 scope=interface 过滤（推荐，与全局同源）
+ *   B. `GET /projects/{id}/apis/{apiId}/variables[&keyword=]`
+ *      —— 按接口维度单独端点
+ */
+export interface InterfaceVariable {
+  id: number
+  /** 绑定的接口 id */
+  api_id: number
+  /** 接口名（后端 join 带出，便于列表展示；缺省时前端回退显示 api_id） */
+  api_name?: string | null
+  name: string
+  value?: string | null
+  scope: 'interface'
+  description?: string | null
+  updated_at?: string | null
+}
+
+/** 与 `BankVariableList` 同形的分页信封。 */
+export interface InterfaceVariableList {
+  items: InterfaceVariable[]
+  total: number
+}
+
+export interface InterfaceVariableListQuery {
+  page?: number
+  pageSize?: number
+  /** 按变量名模糊搜索 */
+  keyword?: string
+  /** 按接口过滤（契约 B 时为路径参数；契约 A 时为 api_id 查询参数） */
+  apiId?: number
+}
+
+/**
+ * 接口级变量列表。**当前 stub：恒返回空信封**（底层未就绪，见 `InterfaceVariable` 注释）。
+ *
+ * 返回类型刻意与 `api.get(...)` 一致（`Promise<{ data }>`）——这样对接时调用点
+ * （`DataBankDrawer`）的 `const { data } = await listInterfaceVariables(...)` 不用改。
+ */
+export function listInterfaceVariables(
+  projectId: number,
+  query: InterfaceVariableListQuery = {},
+): Promise<{ data: InterfaceVariableList }> {
+  // TODO(另一个 agent 落地底层后对接)：把下面替换为真实请求，二选一——
+  //   契约 A：
+  //   return api.get<InterfaceVariableList>(
+  //     `/api/v1/projects/${projectId}/bank-variables`,
+  //     { params: { scope: 'interface', keyword: query.keyword || undefined,
+  //                 api_id: query.apiId, page: query.page, page_size: query.pageSize } },
+  //   )
+  //   契约 B：
+  //   return api.get<InterfaceVariableList>(
+  //     `/api/v1/projects/${projectId}/apis/${query.apiId}/variables`,
+  //     { params: { keyword: query.keyword || undefined, page: query.page, page_size: query.pageSize } },
+  //   )
+  void query
+  return Promise.resolve({ data: { items: [], total: 0 } })
 }
 
 export function createVariable(projectId: number, payload: Partial<BankVariable>) {

@@ -5,8 +5,9 @@
  * 这次把 URL/Headers/Body 三张卡改成一张卡 + 三个页签，同时动了两个**会被既有
  * 源码形状测试打红**的位置：
  *   - `capture-targets.test.mts` 取 BankOpDialog 里**第一条** `grid-template-columns`，
- *     并断言 `role="columnheader"` 恰好 4 个（变量表的）。新 UI 只要在 BankOpDialog
- *     里用了 CSS grid 或 columnheader，那条立刻红。
+ *     并断言 `role="columnheader"` 恰好 5 个（变量表的；2026-10-12 起 4 → 5，
+ *     加了「全局」复选框列）。新 UI 只要在 BankOpDialog 里用了 CSS grid 或
+ *     columnheader，那条立刻红。
  *   - `page-style.test.mts` 钉死全仓恰有 2 个文件用 `class="op-code-input"`。
  *     URL 改成单行输入时若顺手复用那个全局类，使用点变成 3 个，同样红。
  * 这两条是「改完之后才发现」的类型，所以在改动处就地钉住。
@@ -92,7 +93,8 @@ console.log('== 4) 两条钉子（6 条）==')
   yes(firstGrid > 0 && firstGrid > DIALOG.indexOf('op-var-table'),
     '4.1 ★第一条 grid-template-columns 仍属于变量表（capture-targets 取第一条）')
   const colHeaders = (DIALOG.match(/role="columnheader"/g) ?? []).length
-  yes(colHeaders === 4, `4.2 ★role="columnheader" 仍恰 4 个（变量表），实际 ${colHeaders}`)
+  // 2026-10-12：4 → 5（变量名右侧插入「全局」复选框列）
+  yes(colHeaders === 5, `4.2 ★role="columnheader" 仍恰 5 个（变量表），实际 ${colHeaders}`)
   // 判据与 page-style.test.mts 逐字一致：`class="op-code-input` **不带收尾引号** ——
   // ProjectVarsView 那处是 `class="op-code-input vars-expand-input"`，带了引号就匹配不上
   const users = [

@@ -15,20 +15,31 @@
  * 这个缺陷在 UI 上完全不可见 —— 只有把往返写成纯函数 + 断言才钉得住。
  *
  * ### 两条方向的口径
- * - `toFormCaptureRules`：后端 → 表单行。`scope==='project'` 拼回 `global.` 前缀
- *   （裸名即进 bank，见 `buildCaptureRules`）；**`regex` 原样带过来**。
- * - `buildCaptureRules`：表单行 → 后端。剥掉 `global.` 前缀、校验裸名、丢空行。
+ * - `toFormCaptureRules`：后端 → 表单行。`scope==='project'` 置 `global: true`
+ *   （不勾即进 bank，见 `buildCaptureRules`）；**`regex` 原样带过来**。
+ * - `buildCaptureRules`：表单行 → 后端。按 `global` 布尔定 scope、校验裸名、丢空行。
+ *
+ * ### 2026-10-12：作用域从「`global.` 前缀」改为「复选框」
+ * 老口径靠手输前缀表达"写回全局"，实测读不出来：模板手册里到处是
+ * `${vars.project.x}`，用户顺手下抄成 `vars.project.latest_user_id`，被
+ * `VAR_NAME_RE` 打回，而报错只说"字母开头，仅字母数字下划线"——既不告诉用户
+ * 正确写法，也不说 `vars.project.` 是引用形态。于是换成独立布尔字段 + 复选框。
+ * 前缀那套**仍然认**（见 `buildCaptureRules` 的自愈分支）：改造前存下的规则
+ * 和手输习惯都不该让人改一遍才能保存。
  */
 
 /** 变量名后端约束：与后端 `_VAR_NAME_PATTERN`（`schemas/bank.py`）逐字一致。 */
 const VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
-/** 项目级变量的表单前缀（裸名 = 本次调用；`global.` = 写回项目）。 */
+/**
+ * 表单里的「全局」前缀。**2026-10-12 起只用于兼容**：作用域的正主是
+ * `FormCaptureRule.global` 布尔（复选框），此前缀仅在手输老写法时被识别并自愈。
+ */
 export const GLOBAL_PREFIX = 'global.'
 
 /** 表单里的一行变量（比后端多两个纯前端的展示态字段）。 */
 export interface FormCaptureRule {
-  /** 用户看到的名字：裸名，或带 `global.` 前缀的项目级变量 */
+  /** 用户看到的名字：**裸名**（不含 `global.` 前缀，也不含 `vars.project.`） */
   var: string
   /**
    * JSONPath。**可空**（2026-09-30 起，规格 §2.1）：与 `regex` 至少填一个。
@@ -37,6 +48,8 @@ export interface FormCaptureRule {
   path: string
   /** 可选子串捕获；空串 = 纯 JSONPath（与后端 `regex: null` 等价） */
   regex: string
+  /** true = 写回项目（全局变量）；false/缺省 = 仅本次调用可见 */
+  global?: boolean
   scope?: 'bank' | 'project'
 }
 
@@ -52,7 +65,11 @@ export function toFormCaptureRules(
   return rules.map((r) => ({
     // 展开：后端将来加的字段自动带过来（显式手抄漏字段就是本文件头那个缺陷）
     ...r,
-    var: r.scope === 'project' ? `${GLOBAL_PREFIX}${r.var}` : r.var,
+    // 2026-10-12：作用域落在独立布尔上，`var` 保持**裸名**。老口径在这里拼
+    // `global.` 前缀，于是变量名输入框里出现一个点——那正是 `VAR_NAME_RE`
+    // 会拒、而用户从模板里顺手下抄就会填出来的东西。布尔字段没这个坑。
+    global: r.scope === 'project',
+    var: r.var,
     // null → ''：表单里空串表示「不填」，提交时再还原成不传。
     // 2026-09-30：后端 `path` 已变**可选**（只填正则的规则库里就是 null），
     // 不归一的话 el-input 会拿到 null（显示空白但 v-model 写回 null，
@@ -70,9 +87,11 @@ export function toFormCaptureRules(
  * **必须原样发出去**。沿用旧的「path 空就丢」会把这种行静默吃掉 —— 界面上
  * 明明有一条规则，保存后凭空消失，且没有任何报错。
  *
+ * 作用域（2026-10-12）以 `global` 布尔为准。**仍认手输的 `global.` 前缀**并
+ * 自愈（剥掉前缀、视为勾选）：改造前存量的输入习惯不该让人改一遍才能保存。
+ *
  * 返回 `ok:false` 的两种情形都是**必须提示用户**的（不能静默跳过）：
- * - `global.` 后不是合法裸名（含点、含空格、以数字开头）
- * - 裸名不合法
+ * - 变量名不合法（含点、含空格、以数字开头）
  * 两条都对应后端会 422 的输入，前端拦下来是为了给出能看懂的话。
  */
 export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): BuildCaptureOutcome {
@@ -82,15 +101,15 @@ export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): 
     const path = (r.path || '').trim()
     const regex = (r.regex || '').trim()
     if (!raw || (!path && !regex)) continue
-    const isProject = raw.startsWith(GLOBAL_PREFIX)
-    const bare = (isProject ? raw.slice(GLOBAL_PREFIX.length) : raw).trim()
+    // 复选框是正主；手输 `global.` 前缀时自愈（视为同时勾了选）。
+    let isProject = !!r.global
+    let bare = raw
+    if (raw.startsWith(GLOBAL_PREFIX)) {
+      isProject = true
+      bare = raw.slice(GLOBAL_PREFIX.length).trim()
+    }
     if (!VAR_NAME_RE.test(bare)) {
-      return {
-        ok: false,
-        error: isProject
-          ? `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`
-          : `变量名 ${raw} 不合法：字母开头，仅字母数字下划线`,
-      }
+      return { ok: false, error: varNameError(raw, bare, isProject) }
     }
     // 键序固定成 var → path → scope → regex：断言与 payload 快照都是
     // `JSON.stringify` 逐字比，键序漂移会让它们无缘无故变红。
@@ -104,6 +123,29 @@ export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): 
     out.push(rule)
   }
   return { ok: true, rules: out }
+}
+
+/**
+ * 变量名不合法时的那句话。**指路，别只判刑**。
+ *
+ * 2026-10-12 加 `vars.*` 分支的缘由：用户想"设为全局变量"，从模板手册里
+ * `${vars.project.x}` 顺手下抄出 `vars.project.latest_user_id`，收到的却只有
+ * 「字母开头，仅字母数字下划线」——既没说正确写法，也没说那串是**引用时**的
+ * 命名空间而不是变量名。同一个坑今天还在（截图实证），所以这里直接给出该填的
+ * 裸名和该点的复选框。
+ *
+ * `bare` 是剥掉 `global.` 之后剩下的（可能仍含 `vars.*`），拿它匹配而不是拿
+ * `raw`：`global.vars.project.x` 这种叠着来的也该被指路。
+ */
+function varNameError(raw: string, bare: string, isProject: boolean): string {
+  const m = bare.match(/^vars\.(?:project|bank)\.(.+)$/)
+  if (m) {
+    return `变量名 ${raw} 不合法：\`vars.project.\` / \`vars.bank.\` 是模板里引用变量时的写法，不是变量名本身。请改填裸名 \`${m[1]}\`，要写全局变量再勾上「全局」列`
+  }
+  if (isProject) {
+    return `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`
+  }
+  return `变量名 ${raw} 不合法：字母开头，仅字母数字下划线`
 }
 
 /**
