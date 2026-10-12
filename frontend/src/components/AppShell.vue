@@ -791,6 +791,11 @@ async function onChangePassword() {
   align-items: center;
   gap: 10px;
   width: 100%;
+  /* ⚠️ border-box 是承重的：默认 content-box 下 `width:100%` 只算内容盒，
+     再加上左右各 10px padding，实测项宽 236px、右边界超出 233px 的侧栏 11px
+     （.app-rail 是 overflow:hidden，多出的部分被直接裁掉，选中态的蓝色底框
+     右边被切一刀）。加上这条后项宽 = 侧栏内容宽，两态都不会溢出。 */
+  box-sizing: border-box;
   padding: 8px 10px;
   border-radius: var(--mp-radius-md);
   font-size: 14px;
@@ -908,7 +913,8 @@ button.nav-item {
   margin: 12px 10px 4px;
   width: calc(100% - 20px);
   justify-content: center;
-  padding: 10px 0;
+  /* 9px 与展开态 .proj-card 的上下 padding 一致 —— 垂直节奏不随收起跳变 */
+  padding: 9px 0;
 }
 .app-shell.is-collapsed .proj-meta,
 .app-shell.is-collapsed .proj-vis {
@@ -917,12 +923,26 @@ button.nav-item {
 .app-shell.is-collapsed .rail-nav {
   padding: 8px 10px;
 }
+/* ⚠️ 收起态的分组标签**不退场**，改成一条 1px 细分隔线。
+   原先直接 display:none，11 个导航图标连成一片，「入口 / 当前项目 / 全局」
+   三组的边界彻底消失 —— 展开态有标签分隔、收起态一锅粥，用户看到的
+   「排版变样」主要就是这一处。留着一条等宽线，分组节奏在两态之间才对得上。
+   左右内缩 14px（比 44px 图标盒再收 8px），让线比图标窄一圈，不像表格线。 */
 .app-shell.is-collapsed .nav-group {
-  display: none;
+  display: flex;
+  height: 1px;
+  margin: 8px 14px;
+  padding: 0;
+  background: var(--mp-color-border-light);
+  font-size: 0;
+  line-height: 0;
+  color: transparent;
+  overflow: hidden;
 }
 .app-shell.is-collapsed .nav-item {
   justify-content: center;
-  padding: 9px 0;
+  /* 8px 与展开态 .nav-item 的上下 padding 一致 */
+  padding: 8px 0;
 }
 .app-shell.is-collapsed .nav-item span {
   display: none;
