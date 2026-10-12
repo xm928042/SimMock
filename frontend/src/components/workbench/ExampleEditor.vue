@@ -444,7 +444,7 @@
             <p v-if="binaryShapeWarning" class="tpl-b64-warn" data-testid="tpl-b64-warn">
               <el-icon><warning /></el-icon>{{ binaryShapeWarning }}
             </p>
-            <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+            <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :project-id="props.projectId || 0" :readonly="readonly" @update:model-value="onResponseBodyChange" />
           </template>
 
           <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
@@ -505,7 +505,7 @@
              命中弹层 chrome（teleport 到 body 后 scoped 后代选择器无锚点）；定位仍是
              fixed 全屏遮罩，视觉与交互不变。 -->
         <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" destroy-on-close class="ee-expand-dark" @opened="applyWrap">
-          <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+          <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :project-id="props.projectId || 0" :readonly="readonly" @update:model-value="onResponseBodyChange" />
         </el-dialog>
             </div>
           </el-tab-pane>
@@ -655,7 +655,7 @@
       v-model:visible="bankVisible"
       :readonly="readonly"
       :project-id="props.projectId || 0"
-      @changed="loadBankOps"
+      @changed="onBankChanged"
     />
     <!-- 步骤行 ✏️ 专用：只开操作编辑弹窗，不连带开抽屉（2026-09-29 用户要求）。
          常驻挂载，不用 v-if —— 弹窗内部要按打开动作拉数据源/重置表单，v-if 会让
@@ -951,6 +951,20 @@ async function loadBankOps() {
   } catch {
     /* 拦截器已提示 */
   }
+}
+
+/**
+ * 数据银行里「操作/变量」增删改成功。
+ *
+ * 除了原有的步骤下拉刷新（loadBankOps），还要让两个模板编辑器的补全名册失效
+ * 重拉：否则刚在抽屉里新建的全局变量，回到编辑器打 `${vars.global.` 时列表里
+ * 没有它——名册的缓存只在 projectId 变化或整页刷新时才换，用户看不到因果。
+ */
+function onBankChanged() {
+  loadBankOps()
+  // 省略实参 = force：绕过缓存重拉，不能复用刚才那份旧的
+  editorRef.value?.refreshBankVars?.()
+  expandEditorRef.value?.refreshBankVars?.()
 }
 /** 步骤试运行结果：按步号存，重跑同一步覆盖旧结果；父级持有，两个页签各自一份 */
 const stepTestResults = ref<Record<'pre' | 'post', StepTestResult[]>>({ pre: [], post: [] })
@@ -1307,6 +1321,8 @@ interface TplEditorHandle {
   setMarkers: (m: any[]) => void
   clearMarkers: () => void
   updateOptions: (opts: { wordWrap: 'on' | 'off' }) => void
+  /** 数据银行变量增删改后重拉补全名册（force 默认 true） */
+  refreshBankVars: (force?: boolean) => void
 }
 const editorRef = ref<TplEditorHandle | null>(null)
 /** 放大抽屉内第二个编辑器：同 update 链双向同步，换行态经 @opened 同步下发 */

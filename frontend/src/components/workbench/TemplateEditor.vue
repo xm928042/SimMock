@@ -41,11 +41,22 @@ import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 let monaco: typeof MonacoType
 
 import { listFunctions, type FunctionMeta } from '@/api/template'
+import {
+  matchVarsPrefix,
+  buildVarsNamespaceSeeds,
+  buildGlobalVarSeeds,
+  typedReplaceRange,
+  type BankVarMeta,
+  type SeedKind,
+} from '@/utils/tplCompletion'
+import { loadBankVars, invalidateBankVars } from '@/utils/bankVarNames'
 
 const props = defineProps<{
   modelValue: string
   language?: string
   readonly?: boolean
+  /** 项目 id：补全据此拉「当前项目」的全局变量名（0 = 未选中项目，不拉） */
+  projectId?: number
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 
@@ -241,6 +252,32 @@ const REQUEST_PROPS = [
 let _completionRegistered = false
 let _hoverRegistered = false
 
+/** 当前项目的全局变量元数据。由 refreshBankVars 写入；provider 闭包是模块级的，
+ *  拿不到实例 prop，所以数据经这条通道进来。 */
+let bankVars: BankVarMeta[] = []
+
+/**
+ * 拉取（或复用缓存）当前项目的全局变量名。
+ * 调用时机：编辑器挂载、projectId 变化、父组件在变量增删改后显式调用。
+ */
+async function refreshBankVars(force = false) {
+  const pid = props.projectId || 0
+  if (!pid) {
+    bankVars = []
+    return
+  }
+  bankVars = await loadBankVars(pid, { force })
+}
+
+/**
+ * CompletionSeed.kind 是字符串字面量（纯逻辑层刻意不 import monaco 的枚举），
+ * 这里映射回 monaco 的 CompletionItemKind。
+ * 只能在 provider 内调用：monaco 是挂载时动态 import 的，模块顶层还没有值。
+ */
+function seedKindToMonaco(kind: SeedKind): MonacoType.languages.CompletionItemKind {
+  return monaco.languages.CompletionItemKind[kind]
+}
+
 // Mock API Platform 指令 key 的描述（hover 时展示）；与 monarch tokenizer 同步维护
 const DIRECTIVE_DOCS: Record<string, { signature: string; description: string }> = {
   $if: {
@@ -282,6 +319,15 @@ function registerCompletion() {
   monaco.languages.registerCompletionItemProvider(LANG_ID, {
     // ., $ 都触发；其它字母靠 quickSuggestions
     triggerCharacters: ['.', '$', '{'],
+    // ⚠️ incomplete:true 是**承重**的，不是可选的礼貌标记。
+    // monaco 的 suggestModel._onNewContext 只在两种情况下重新调用 provider：
+    //   1) 打了触发字符（. $ {）
+    //   2) 上一次的结果标了 incomplete
+    // 否则它只拿「缓存下来的条目」按模糊子序列重新过滤。2026-10-12 实测：
+    // 输入 ${vars.global.beta 时列表仍显示 t5_beta_id —— 纯逻辑层按 startsWith
+    // 早返回空了，provider 根本没被再调用；输入 ${vars 时列表停在通用分支的
+    // vars.* 文档条目上，vars 分支的 global 从未露面。
+    // 标了 incomplete 后每敲一键都重新问 provider，本层自己做的前缀收窄才生效。
     async provideCompletionItems(model, position) {
       // 仅在 ${ ... } 内部触发：往前扫到本行起点，看最近一个 ${ 是否
       // 早于最近一个 }；否则不补
@@ -307,12 +353,41 @@ function registerCompletion() {
       // request.xxx 场景：直接给 REQUEST_PROPS
       if (word.startsWith('request.')) {
         return {
+          incomplete: true,
           suggestions: REQUEST_PROPS.map((p) => ({
             label: p.label,
             kind: monaco.languages.CompletionItemKind.Field,
             insertText: p.label,
             detail: p.detail,
             range,
+          })),
+        }
+      }
+
+      // vars. 家族：命名空间级提示 global，members 级提示变量名。
+      // 必须单独分支：若只并进下面的通用列表，用户输入 vars.global. 时 word
+      // 就是 'vars.global.'，monaco 按它前缀过滤函数/变量列表得空集，弹窗不出现。
+      const varsMatch = matchVarsPrefix(inner)
+      if (varsMatch) {
+        const seeds =
+          varsMatch.level === 'members'
+            ? buildGlobalVarSeeds(bankVars, varsMatch.typed)
+            : buildVarsNamespaceSeeds(word)
+        if (!seeds.length) return { suggestions: [] }
+        // 区间只覆盖用户已打的那几个字符：monaco 默认的取词口径按点断词，
+        // 会把 vars.global.au 切成 au，插下去就剩半个名字。
+        const r = typedReplaceRange(position.lineNumber, position.column, varsMatch.typed)
+        return {
+          incomplete: true,
+          suggestions: seeds.map((s) => ({
+            ...s,
+            kind: seedKindToMonaco(s.kind),
+            range: new monaco.Range(
+              r.startLineNumber,
+              r.startColumn,
+              r.endLineNumber,
+              r.endColumn,
+            ),
           })),
         }
       }
@@ -339,7 +414,7 @@ function registerCompletion() {
         detail: v.detail,
         range,
       }))
-      return { suggestions: [...fnItems, ...varItems] }
+      return { incomplete: true, suggestions: [...fnItems, ...varItems] }
     },
   })
 }
@@ -544,6 +619,8 @@ onMounted(async () => {
   registerHover()
   // 触发一次预拉，让首次输入时已经能用
   ensureFunctions()
+  // 全局变量名册同样预热：首次输入 ${vars.global. 时名单已在手
+  refreshBankVars()
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '',
     language: props.language || LANG_ID,
@@ -613,6 +690,17 @@ watch(
 watch(
   () => props.readonly,
   (v) => editor?.updateOptions({ readOnly: v === true }),
+)
+
+// 项目切换：旧项目的变量名必须立刻失效，不能留着被联想出来。
+// invalidateBankVars() 省略参数 = 全清；传 0 是静默 no-op（0 被当作「无项目」），
+// 所以这里宁可全清也不拿 props.projectId 去调。
+watch(
+  () => props.projectId,
+  () => {
+    invalidateBankVars()
+    refreshBankVars(true)
+  },
 )
 
 // ---------------------------------------------------------------------------
@@ -724,7 +812,17 @@ function clearMarkers() {
   monaco.editor.setModelMarkers(model, 'mockapi', [])
 }
 
-defineExpose({ focus, getValue, setValue, insert, setMarkers, clearMarkers, updateOptions })
+defineExpose({
+  focus,
+  getValue,
+  setValue,
+  insert,
+  setMarkers,
+  clearMarkers,
+  updateOptions,
+  /** 供父组件在「数据银行变量增删改」成功后调用，让补全立刻拿到新名单 */
+  refreshBankVars: (force = true) => refreshBankVars(force),
+})
 </script>
 
 <style scoped>
