@@ -98,8 +98,10 @@ def build_default_context(
         ctx = build_default_context(method='GET', path='/x', ...)
         render_text(template, ctx)
 
-    vars：数据银行变量命名空间 {"bank": {...捕获...}, "project": {...手动...}}，
-    模板里用 ${vars.bank.token} / ${vars.project.base_url} 引用。
+    vars：数据银行变量命名空间 {"bank": {...捕获...}, "project": {...手动...},
+    "global": 与 project 同一份（2026-10-12 迁移后的规范名）}，
+    模板里用 ${vars.bank.token} / ${vars.global.base_url} 引用；
+    ${vars.project.*} 是 deprecated 别名，与 global 等价，继续可用。
 
     faker_locale：项目的假数据语言（`projects.faker_locale`），决定
     `${faker.*}` 用哪种语言生成姓名/地址等。**留空则用默认 zh_CN** ——
@@ -120,21 +122,35 @@ def build_default_context(
     # （2026-08-31 基准评测在 DS 上照出：multidim-03 脚本实话实说写了脚本教的
     # path_params.x，引擎却没有这个变量）
     ns["path_params"] = dict(path_params or {})
-    # 命名空间**必须**带 bank / project 两个子字典：模板里 ${vars.bank.x} 要能
-    # 在「一个变量都没有」时也解析成 Undefined（而不是在空 dict 上取属性炸出
-    # CPython 原文 "'dict object' has no attribute 'bank'"）。三个调用方里只有
-    # mock 那条显式初始化了 bank/project，其余两条（template_tools 的实时预览、
-    # ai_assist 的模板校验）都不保证。
+    # 命名空间**必须**带 bank / project / global 三个子字典：模板里
+    # ${vars.bank.x} / ${vars.global.x} 要能在「一个变量都没有」时也解析成
+    # Undefined（而不是在空 dict 上取属性炸出 CPython 原文 "'dict object' has
+    # no attribute 'bank'"）。三个调用方里只有 mock 那条显式初始化了
+    # bank/project/global，其余两条（template_tools 的实时预览、ai_assist 的
+    # 模板校验）都不保证。
     #
-    # 第三层键（bank/project 之外）**保留**：mock 之外的调用方（AI 模板校验
+    # global 与 project 同源（2026-10-12 迁移：global 是规范名，project 是
+    # deprecated 别名）。调用方通常只按老名字传 project，所以任一侧非空、另一侧
+    # 缺失时补一份拷贝——否则实时预览 / AI 校验里 ${vars.global.x} 取不到值，
+    # 那正是本次迁移要修的 bug。只补空侧，绝不覆盖任一侧已有的非空值。
+    # ⚠️ 这条镜像**不替代** mock 链路逐点同步：它只补空侧，而 mock 写回后重载时
+    # global 持的是旧的非空 dict，镜像不触发。所以 routers/mock.py 的每处装载/
+    # 重载都必须走 _set_global_vars（已实测：只更 project 不更 global 时，
+    # ${vars.global.新写回变量} 报 undefined_variable，而 project 名正常）。
+    #
+    # 第三层键（bank/project/global 之外）**保留**：mock 之外的调用方（AI 模板校验
     # 传 sample_vars）可能已经塞了自定义命名空间，静默丢掉等于让它们的既有
     # 能力消失；保留也不会与 ${vars.别的} 冲突——那条写法今天就能用，行为不变。
     # vars 本身也可能是脏值（手改库 / 调用方传了非 dict）：dict(...) 会抛
     # ValueError，必须先挡一层，否则实时预览直接 500
     _vars = dict(vars) if isinstance(vars, dict) else {}
-    for _ns in ("bank", "project"):
+    for _ns in ("bank", "project", "global"):
         _sub = _vars.get(_ns)
         # 非 dict 的脏值降级成 {}，免得在 .bank 上取属性时炸出 500
         _vars[_ns] = dict(_sub) if isinstance(_sub, dict) else {}
+    if _vars["project"] and not _vars["global"]:
+        _vars["global"] = dict(_vars["project"])
+    elif _vars["global"] and not _vars["project"]:
+        _vars["project"] = dict(_vars["global"])
     ns["vars"] = _vars
     return ns

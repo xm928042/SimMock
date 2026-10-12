@@ -34,7 +34,11 @@ from typing import Any
 # 走到那里会抛 SecurityError 而不会落到 undefined_variable 分支，故跳过
 # 整条链、退回通用文案，避免把"安全拦截"误报成"变量没定义"。
 
-_VARS_ROOTS = ("bank", "project")
+# 变量未定义文案里"点名命名空间"用的根名。global 是 2026-10-12 迁移后的规范名，
+# project 是 deprecated 别名，两者在 context.build_default_context 里同源同值，
+# 所以诊断也必须同口径——漏了 global，${vars.global.x} 取不到值时文案会退化成
+# "vars 里没有名为「x」的变量"，连命名空间都不点名（实测比 project 更误导）。
+_VARS_ROOTS = ("bank", "project", "global")
 
 # 变量名在文案里的最大展示长度：够看清拼写错误，又不至于整页倾倒
 _MAX_HINT_CHARS = 80
@@ -146,7 +150,7 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
             "且在当前请求里确实存在。"
         )
 
-    # 缺的就是命名空间本身（vars / vars.bank / vars.project）
+    # 缺的就是命名空间本身（vars / vars.bank / vars.global / vars.project）
     if bad <= 1:
         ns = chain[1] if bad == 1 and len(chain) > 1 else ""
         where = f"vars.{ns}" if ns else "vars"

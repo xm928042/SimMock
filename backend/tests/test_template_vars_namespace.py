@@ -314,3 +314,89 @@ def test_render_text_uses_friendly_message():
     assert ei.value.code == "undefined_variable"
     _assert_clean(ei.value.message)
     assert "vars.bank.latest_user_id" in ei.value.message
+
+
+# ---------------------------------------------------------------------------
+# vars.global 迁移（2026-10-12）：规范名落地，vars.project 退为别名
+#
+# 背景：前端 BankOpDialog.vue 早就教用户写 ${vars.global.变量名}（含「全局」
+# 复选框），后端却只认 vars.project —— UI 教的写法引擎不求值。本组用例钉住
+# 「global 与 project 同源同值」，且旧名不许因迁移消失。
+# ---------------------------------------------------------------------------
+
+async def test_vars_namespace_always_has_global_when_vars_none():
+    """vars=None 时 global 也必须存在（与 bank/project 同理）。
+
+    否则 ${vars.global.x} 会在空 dict 上取属性那一步炸出 CPython 原文
+    "'dict object' has no attribute 'global'"，与 bank/project 曾有的缺陷同源。
+    """
+    ns = build_default_context(vars=None)
+    assert "global" in ns["vars"], f"global 子字典缺失：{sorted(ns['vars'])}"
+    assert ns["vars"]["global"] == {}
+
+
+async def test_global_and_project_resolve_to_the_same_value():
+    """规范名与 deprecated 别名必须同值——迁移不能让旧模板静默改变行为。"""
+    ns = build_default_context(vars={"project": {"env_name": "staging"}})
+    assert ns["vars"]["global"]["env_name"] == "staging"
+    assert ns["vars"]["project"]["env_name"] == "staging"
+
+
+def test_global_and_project_render_identically_through_engine():
+    """同值不能只停在 dict 层面：真实求值路径上两个名字的输出必须逐字相同。"""
+    ctx = build_default_context(vars={"project": {"env_name": "staging"}})
+    assert render_text('{"env": "${vars.global.env_name}"}', ctx) == '{"env": "staging"}'
+    assert render_text('{"env": "${vars.project.env_name}"}', ctx) == '{"env": "staging"}'
+    assert eval_expression("vars.global.env_name", ctx) == "staging"
+
+
+def test_global_sees_writeback_after_reload():
+    """写回后重载：global 不能停留在旧 dict。
+
+    这是「别名逐点同步赋」的回归守卫。若实现图省事只赋一次同一对象，
+    重载后 vars.global 会看不到新写回的变量，而 vars.project 看得到——
+    用户按 UI 教的 ${vars.global.x} 写法取不到值。
+    """
+    from app.routers.mock import _set_global_vars
+
+    # 直接模拟 mock 链路：构造 ctx → 重载 → 再取
+    vars_ctx: dict = {"bank": {}, "project": {}, "global": {}}
+    _set_global_vars(vars_ctx, {"a": "1"})
+    assert vars_ctx["global"]["a"] == "1"
+    # 重载（对应 mock.py 写回后的两处重载）
+    _set_global_vars(vars_ctx, {"a": "1", "b": "2"})
+    assert vars_ctx["global"] == {"a": "1", "b": "2"}, (
+        f"重载后 global 未同步：{vars_ctx['global']}"
+    )
+
+
+def test_mock_load_points_all_go_through_set_global_vars():
+    """mock.py 每一处 _load_project_vars 都必须经 _set_global_vars 落到两个键上。
+
+    结构性守卫（数调用点，不跑请求）：将来有人加第 4 处装载/重载却直接写
+    ``vars_ctx["project"] = await _load_project_vars(...)``，global 就会停留在
+    旧 dict —— 正是上面那条用例要防的漂移。
+    """
+    import inspect
+    import re
+
+    from app.routers import mock
+
+    # 折叠空白再数：三处调用有的换行写（重载点实参长），按原文子串数会漏。
+    flat = re.sub(r"\s+", " ", inspect.getsource(mock))
+    loads = flat.count("await _load_project_vars(")
+    # `_set_global_vars(` 的出现次数 = def 1 处 + 调用 N 处
+    calls = flat.count("_set_global_vars(") - 1
+    assert loads >= 3, f"装载点只剩 {loads} 处，迁移被回退了？"
+    assert loads == calls, (
+        f"{loads} 处 _load_project_vars 装载却只有 {calls} 处 _set_global_vars 调用，"
+        "global 与 project 会漂移"
+    )
+
+
+def test_header_known_ns_includes_vars_global():
+    """响应头自动识别白名单必须认 vars.global（与前端 varTokens 对账）。"""
+    from app.routers.mock import _HEADER_KNOWN_NS
+
+    assert "vars.global." in _HEADER_KNOWN_NS, _HEADER_KNOWN_NS
+    assert "vars.project." in _HEADER_KNOWN_NS, "旧名不能因迁移被删"

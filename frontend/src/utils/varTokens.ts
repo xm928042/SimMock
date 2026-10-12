@@ -33,13 +33,15 @@ export function scanVarSpans(text: string): VarSpan[] {
 export interface ClassifyCtx { functions: Set<string>; bankVars: Set<string> }
 
 /** 自动识别守卫（与后端 _header_expr_known / 手册 §6.2 三方对账，R2 契约审计）：
- * 已知函数 / vars.bank.(存在) / vars.project. / request. / faker. / path. 判可渲染；
- * vars.bank.缺失名判 bank-missing，其余 unknown（当纯文本）。 */
+ * 已知函数 / vars.bank.(存在) / vars.global.（规范名）/ vars.project.（deprecated 别名）/
+ * request. / faker. / path. 判可渲染；vars.bank.缺失名判 bank-missing，其余 unknown（当纯文本）。 */
 export function classifyInner(inner: string, ctx: ClassifyCtx): VarKind {
   const s = inner.trim();
   if (!s) return 'unknown';
   if (s.startsWith('vars.bank.')) return ctx.bankVars.has(s.slice('vars.bank.'.length)) ? 'bank' : 'bank-missing';
-  if (s.startsWith('vars.project.')) return 'project';
+  // vars.global 是 2026-10-12 迁移后的规范名，与 vars.project 同值；
+  // 复用 'project' 这个 kind（同色同渲染），不新增 kind。
+  if (s.startsWith('vars.project.') || s.startsWith('vars.global.')) return 'project';
   const m = /^(request|faker|path)\./.exec(s);
   if (m) return m[1] as VarKind;
   // R2-D1（第二轮手册审计）：裸函数名（无括号调用）后端判未知→字面透出，

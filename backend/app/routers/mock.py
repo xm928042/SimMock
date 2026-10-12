@@ -287,7 +287,7 @@ async def _resolve_and_run_steps(
 
 
 async def _load_project_vars(session, project_id: int) -> dict:
-    """重载项目手动变量（含写回行），供模板 vars.project 上下文使用。"""
+    """重载项目手动变量（含写回行），供模板 vars.global / vars.project 上下文使用。"""
     rows = (
         await session.execute(
             select(BankVariable).where(BankVariable.project_id == project_id)
@@ -296,13 +296,35 @@ async def _load_project_vars(session, project_id: int) -> dict:
     return {v.name: v.value for v in rows}
 
 
+def _set_global_vars(vars_ctx: dict, values: dict) -> None:
+    """把项目级变量同时挂到 `global`（规范名）与 `project`（deprecated 别名）。
+
+    为什么要一个函数而不是在调用处写两行赋值：mock 链路在前后置步骤写回后会
+    **重载**（见下面两处 `_set_global_vars` 调用）。若只在初始化时
+    `vars_ctx["global"] = vars_ctx["project"]` 赋一次同一对象，重载把 `project`
+    换成新 dict 后，`global` 仍持旧对象 —— 写回产生的新变量在 `${vars.global.x}`
+    里取不到，而 `${vars.project.x}` 取得到。用户按 UI 教的写法反而失效。
+    收进函数后，「两个键必须一起动」是结构性的，后来人漏改一处也编译不过。
+    """
+    vars_ctx["project"] = values
+    vars_ctx["global"] = values
+
+
 # 响应头自动识别守卫的“已知”集合（与前端 varTokens.shouldRender、手册 §6.2
 # 三方对账，R2 契约审计）：
 # - 函数库函数名（注册表实证：random_str/random_int/uuid_v4/uuid_short/now/…，
 #   无 upper/lower/裸 uuid；动态取注册表，不硬编码）
-# - request. / faker. / path. / vars.bank. / vars.project. 前缀
+# - request. / faker. / path. / vars.bank. / vars.global.（规范名）/
+#   vars.project.（deprecated 别名，继续可用）
 # 其余（裸表达式/字符串字面量/dict 字面量/未知函数）一律按字面量透出，永不求值。
-_HEADER_KNOWN_NS = ("request.", "faker.", "path.", "vars.bank.", "vars.project.")
+_HEADER_KNOWN_NS = (
+    "request.",
+    "faker.",
+    "path.",
+    "vars.bank.",
+    "vars.project.",
+    "vars.global.",
+)
 _HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
 
@@ -534,11 +556,12 @@ async def mock_entry(
             final_headers[str(k)] = str(v)
 
     # ---- 数据银行：项目变量 + 前后置步骤（0037 起 Api 级，模板级回落）--
-    # 手动变量 → ${vars.project.*}；步骤捕获 → ${vars.bank.*}；
-    # scope=project 的捕获写回 bank_variables（source=操作名），落库后重载
-    # vars.project，保证同请求后续模板可见。
-    vars_ctx: dict = {"bank": {}, "project": {}}
-    vars_ctx["project"] = await _load_project_vars(session, project.id)
+    # 手动变量 → ${vars.global.*}（规范名，${vars.project.*} 是 deprecated
+    # 别名，同值）；步骤捕获 → ${vars.bank.*}；scope=project 的捕获写回
+    # bank_variables（source=操作名），落库后经 _set_global_vars 重载两个键，
+    # 保证同请求后续模板可见。
+    vars_ctx: dict = {"bank": {}, "project": {}, "global": {}}
+    _set_global_vars(vars_ctx, await _load_project_vars(session, project.id))
 
     # 请求体 JSON 解析提前：前后置 binds 共用（:request.body.*）。
     body_json = None
@@ -588,7 +611,8 @@ async def mock_entry(
                 await _upsert_project_writes(
                     session, project.id, pre_writes, details=pre_details,
                 )
-                vars_ctx["project"] = await _load_project_vars(session, project.id)
+                _set_global_vars(
+                    vars_ctx, await _load_project_vars(session, project.id))
         except AppError as e:
             # 生产排障主入口：对外 500 已脱敏，细节只在这里与调用日志
             logger.warning(
@@ -762,11 +786,12 @@ async def mock_entry(
             )
             if post_writes:
                 # 后置写回持久化（同请求已无模板可消费，重载仅保上下文一致）；
-                # 下一次请求的 ${vars.project.*} 可见。
+                # 下一次请求的 ${vars.global.*} / ${vars.project.*} 可见。
                 await _upsert_project_writes(
                     session, project.id, post_writes, details=post_details,
                 )
-                vars_ctx["project"] = await _load_project_vars(session, project.id)
+                _set_global_vars(
+                    vars_ctx, await _load_project_vars(session, project.id))
         except AppError as e:
             logger.warning(
                 "后置步骤执行失败：project=%s api=%s example=%s code=%s detail=%.500s",

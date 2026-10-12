@@ -153,15 +153,19 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
     {"name": "path.x", "category": "context", "kind": "expr", "signature": "path.<name>", "description": "路径参数。接口 path 写成 `/orders/{id}` 时可读 `${path.id}`；没有该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(path.id, '')}", "returns": "string"},
     {"name": "path_params.x", "category": "context", "kind": "expr", "signature": "path_params.<name>", "description": "`path.<name>` 的别名，两种写法等价。", "example": "${default(path_params.id, '')}", "returns": "string"},
     {"name": "vars.bank.x", "category": "context", "kind": "expr", "signature": "vars.bank.<name>", "description": "数据银行里捕获的变量。还没捕获到时用 `default()` 兜底（示例已兜）—— 面板「试运行」不执行前置步骤，这里的值永远是兜底值。", "example": "${default(vars.bank.token, 'N/A')}", "returns": "string"},
-    # 示例用 `default()` 兜底而不是裸 `${vars.project.base_url}`：面板「试运行」
+    # 示例用 `default()` 兜底而不是裸 `${vars.global.base_url}`：面板「试运行」
     # 走 `/template/try`，那里的 `_RequestCtx` **没有 vars 字段**，项目变量
     # 永远是空 dict —— 裸写法点一下就报「变量未定义」，正是本条目要避免的。
-    {"name": "vars.project.x", "category": "context", "kind": "expr", "signature": "vars.project.<name>", "description": "项目设置里手动定义的变量。面板「试运行」不注入项目变量（模拟上下文里没有这一项），所以示例用 `default()` 兜底，真实接口里取值正常。", "example": "${default(vars.project.base_url, 'N/A')}", "returns": "string"},
-    # ⚠️ 引擎只保证 `vars.bank` / `vars.project` 两个命名空间存在（见
-    # `context.build_default_context`），自定义命名空间整个缺失时
-    # `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
+    # 条目名仍写 `vars.project.x`（deprecated 别名）：它与规范名 `vars.global.x`
+    # 同源同值（2026-10-12 迁移），这里不新增条目，避免函数库面板出现两条
+    # 讲同一件事的卡片。
+    {"name": "vars.project.x", "category": "context", "kind": "expr", "signature": "vars.global.<name>（旧写法 vars.project.<name> 等价）", "description": "项目设置里手动定义的变量。面板「试运行」不注入项目变量（模拟上下文里没有这一项），所以示例用 `default()` 兜底，真实接口里取值正常。", "example": "${default(vars.project.base_url, 'N/A')}", "returns": "string"},
+    # ⚠️ 引擎只保证 `vars.bank` / `vars.global` / `vars.project` 三个命名空间存在
+    # （见 `context.build_default_context`；其中 `global` 是 2026-10-12 迁移后的
+    # 规范名，`project` 是它的 deprecated 别名，两者同源同值），自定义命名空间整个
+    # 缺失时 `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
     # 在取属性那一步就抛了，default() 根本拿不到值。必须先给命名空间兜底。
-    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与前两者同级。命名空间本身可能不存在（引擎只保证 `bank` / `project` 存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
+    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与前三者同级。命名空间本身可能不存在（引擎只保证 `bank` / `global` / `project` 存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
 ]
 
 

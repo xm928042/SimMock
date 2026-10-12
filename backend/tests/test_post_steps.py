@@ -165,6 +165,40 @@ async def test_pre_project_write_visible_same_request(session):
 
 
 @pytest.mark.asyncio
+async def test_pre_writeback_visible_under_global_name(session):
+    """同一个写回，用规范名 ${vars.global.*} 也必须看得到。
+
+    2026-10-12 vars.global 迁移的端到端回归（UI 教用户写的就是这个名字）。
+    关键在于项目里**先有一个变量**：这样 global 在初始化时就是非空 dict，
+    写回后若哪一处重载忘了同步 global，它就停在旧的非空 dict 上——
+    context.py 的「只补空侧」镜像救不了它，${vars.global.tk} 会当场
+    报 undefined_variable（已实测复现：500 template_render_failed）。
+    只新建变量、不留存量的测法会把这条缺陷放过去。
+    """
+    _, p = await _seed(session, "prewriteglobal")
+    session.add(BankVariable(project_id=p.id, name="env_name", value="staging"))
+    await session.commit()
+    _, op = await _seed_sqlite_op(
+        session, p, name="预写员",
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    ex = await _seed_example(
+        session, api,
+        body='{"tk": "${vars.global.tk}", "env": "${vars.global.env_name}"}')
+    async with _client() as c:
+        r = await c.get(f"/mock/{p.code}/v")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"tk": "v1", "env": "staging"}
+    # 旧名别名的输出必须逐字相同
+    ex.response_body = '{"tk": "${vars.project.tk}", "env": "${vars.project.env_name}"}'
+    await session.commit()
+    async with _client() as c:
+        r2 = await c.get(f"/mock/{p.code}/v")
+    assert r2.status_code == 200, r2.text
+    assert r2.json() == r.json()
+
+
+@pytest.mark.asyncio
 async def test_post_project_write_visible_next_request(session):
     """post 写回持久化：下一次请求经 ${vars.project.*} 可见。"""
     _, p = await _seed(session, "postnext")

@@ -37,7 +37,8 @@ export interface CompletionSeed {
   sortText?: string
 }
 
-/** `vars.global.` 字面前缀。后端口径见 routers/mock.py::_load_global_vars（按 project_id 全量）。 */
+/** `vars.global.` 字面前缀。后端口径见 `routers/mock.py::_load_project_vars`（按 project_id 全量读 bank_variables）：
+ * `vars.global` 是它装载结果的迁移后规范名，`vars.project` 是 deprecated 别名，两者同值（2026-10-12 落地）。 */
 export const GLOBAL_VAR_PREFIX = 'vars.global.'
 
 export type VarsMatch =
