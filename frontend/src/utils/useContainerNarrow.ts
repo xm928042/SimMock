@@ -112,16 +112,17 @@ function applyColumnMinWidth(table: TableLike) {
     if (Number.isFinite(w) && w > 0) sum += w
   }
   if (sum <= 0) return
-  /* ⚠️ 表格若在 `.el-tabs__content` 里（数据银行抽屉就是），min-width 必须提到
-     那一层上，不能写在表格自己身上：EP 给 `.el-tabs__content` 设了
-     `overflow: hidden`，表格变宽后多出来的部分被它整段吞掉，外层
-     `.el-drawer__body` 的 `overflow-x: auto` 看到的 scrollWidth 仍等于 clientWidth
-     —— 实测抽屉 body 614px、表格 810px，`db.scrollLeft = 9999` 后仍是 0，
-     操作列（编辑/删除/试运行）整列不可达，且没有任何滚动提示。
-     提到 `.el-tabs__content` 上后溢出能越过这层 hidden 传给外层滚动容器。 */
-  const clipper = root.closest('.el-tabs__content')
-  const target = clipper instanceof HTMLElement ? clipper : root
-  target.style.minWidth = `${sum}px`
+  /* ⚠️ min-width 必须写在**表格自己**身上，由最近的那个 overflow 容器去滚它。
+     曾经改成「表格在 .el-tabs__content 里就写到那一层上」，理由是 EP 给
+     `.el-tabs__content` 设了 overflow:hidden、会吞掉溢出。那个修法是错的：把
+     `.el-tabs__content` 撑到 810px 后，整条链（content → tab-pane → 滚动容器）
+     都被撑宽，滚动容器自身变成 810 宽、内容和它一样宽反而不滚，最外层
+     `.el-drawer__body` 又是 overflow:hidden —— 实测操作列在 960/640/375 三个宽度
+     下整列不可达，滚轮/键盘/程序化 scrollLeft 全部无效。
+     数据银行抽屉里表格外包着 `.db-table-scroll{overflow:auto}`（见 DataBankDrawer
+     的 scoped 样式），它就是那个滚动容器：写在表格上，它保持抽屉内容宽、
+     内部滚 810px 的表格即可。 */
+  root.style.minWidth = `${sum}px`
 }
 
 function flushRelayout() {
@@ -195,6 +196,13 @@ function bindHandleDrag(handle: HTMLElement, col: ColumnLike, table: TableLike) 
     e.stopPropagation()
     const startX = e.clientX
     const startW = Number(col.realWidth ?? col.width ?? col.minWidth ?? 80)
+    /* 拖拽下限取该列**声明**的 minWidth，不取写死的 40px。
+       实测写死 40px 的后果：users 的 ID 列（min-width 96、装 5 位数字如 56071）
+       被拖到 40px 后数字换行，行高 34→55px、同表行高极差 21px；assets 累积拖
+       5 列到 40px 后行高极差 18→37px；表头 cell 也会被撑高（logs/assets/vars
+       55→101px）。声明的最小宽本来就是「这一列内容放得下的下限」，拿它当地板
+       既保住内容不换行，也仍然允许用户自由拖窄。 */
+    const floor = Number(col.minWidth ?? 40) || 40
     document.body.classList.add('mp-col-resizing')
     let raf = 0
     let nextW = startW
@@ -208,8 +216,7 @@ function bindHandleDrag(handle: HTMLElement, col: ColumnLike, table: TableLike) 
       table.doLayout?.()
     }
     const onMove = (ev: MouseEvent) => {
-      // 下限 40px：再窄连表头文字都放不下
-      nextW = Math.max(40, Math.round(startW + (ev.clientX - startX)))
+      nextW = Math.max(floor, Math.round(startW + (ev.clientX - startX)))
       if (!raf) raf = requestAnimationFrame(apply)
     }
     const onUp = () => {
@@ -315,7 +322,18 @@ export function useTableColumnResize(
     const root = asElement(table.$el)
     const header = root?.querySelector('.el-table__header')
     if (header && !mo) {
-      mo = new MutationObserver(() => syncResizeHandles(table))
+      /* 列集合一变（v-if 收列/放列）就要同时补把手**和重算 min-width**。
+         只挂在容器 ResizeObserver 上不够：收列由多个 useContainerNarrow 断点各自
+         驱动、侧栏还有 CSS width 过渡，一回收列会跨好几个重排帧才定型，而容器宽度
+         早在第一帧就变完了 —— 于是 min-width 只在某个**中间列集**上算一次，之后
+         再也没有容器变化去触发重算。实测（只改视口不刷新）：audit 停在 870px
+         （7 列集的和）而实际只剩 5 列，溢出恒 209px；users 停在 724px（中间列集），
+         溢出恒 63px；projects/vars/assets 同样残留 11/29/13px。刷新后全部为 0。 */
+      mo = new MutationObserver(() => {
+        syncResizeHandles(table)
+        applyColumnMinWidth(table)
+        table.doLayout?.()
+      })
       mo.observe(header, { childList: true, subtree: true })
     }
   }
