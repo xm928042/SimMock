@@ -39,11 +39,48 @@ eq(
 )
 
 // 2) 且必须是「失败不阻断」的降级写法（与 folding 同范式）：
-//    包一层 try/catch，加载失败只告警、不让编辑器整体挂掉
-const suggestImportIdx = src.search(/contrib\/suggest\/browser\/suggestController/)
-const around = src.slice(Math.max(0, suggestImportIdx - 400), suggestImportIdx + 200)
-eq(/try\s*\{/.test(around), true, 'suggestController 的 import 外层有 try（降级不阻断）')
-eq(/catch/.test(around), true, '且有对应 catch（与 folding 同范式）')
+//    包一层 try/catch，加载失败只告警、不让编辑器整体挂掉。
+//    ⚠️ 断言必须锚在 suggest import 语句本身，**不能**用「前后 N 字符窗口」：
+//    folding 块的 try 只在 683 个 UTF-16 单位之外，中间只隔那段注释；一旦有人
+//    精简注释，窗口就会落到 folding 的 try/catch 上，于是「删注释 + unwrap
+//    try/catch」会让本守卫恒绿，而它要防的回归（chunk 加载失败就破坏编辑器
+//    创建）带着绿灯上线。2026-10-12 review 用变异实证过这条退化路径。
+eq(
+  /try\s*\{\s*await import\('monaco-editor\/esm\/vs\/editor\/contrib\/suggest\/browser\/suggestController/.test(src),
+  true,
+  'suggestController 的 import 外层有 try（降级不阻断）',
+)
+
+// 2b) catch 体本身：必须是「告警」，不能 rethrow、不能 return。
+//     「不阻断编辑器创建」正是靠这一条——throw e 会让 onMounted 变 reject，
+//     return 会跳过后面的 registerCompletion()/editor.create()，两种写法都把
+//     「补全加载失败」升级成「编辑器整体挂掉」，降级承诺作废。
+//     同样不猜窗口：从 try{ await import(suggestController…) } catch (e) {
+//     这一整条语句出发，按花括号配对把它的 catch 体完整取出来再查。
+const SUGGEST_TRY_CATCH_HEAD =
+  /try\s*\{\s*await import\(\s*'monaco-editor\/esm\/vs\/editor\/contrib\/suggest\/browser\/suggestController(?:\.js)?'\s*\)\s*\}\s*catch\s*\(\s*[A-Za-z_$][\w$]*\s*\)\s*\{/
+/** 从 text 的 openBrace（须为 '{'）起按花括号配对取出整个块（含两侧花括号）；配不平返回 ''。 */
+function braceBlock(text: string, openBrace: number): string {
+  let depth = 0
+  for (let i = openBrace; i < text.length; i++) {
+    if (text[i] === '{') depth++
+    else if (text[i] === '}' && --depth === 0) return text.slice(openBrace, i + 1)
+  }
+  return ''
+}
+const tryCatchHead = SUGGEST_TRY_CATCH_HEAD.exec(src)
+const catchBlock = tryCatchHead
+  ? braceBlock(src, tryCatchHead.index + tryCatchHead[0].length - 1)
+  : ''
+eq(tryCatchHead !== null, true, 'suggestController 的 try 有配对的 catch（与 folding 同范式）')
+const catchBody = catchBlock.slice(1, -1)
+eq(/\bthrow\b/.test(catchBody), false, 'catch 体不得 rethrow（否则 onMounted reject，编辑器创建被阻断）')
+eq(/\breturn\b/.test(catchBody), false, 'catch 体不得 return（否则跳过 registerCompletion/editor.create）')
+eq(
+  /console\s*\.\s*(?:warn|error|info|debug|log)\s*\(/.test(catchBody),
+  true,
+  'catch 体是告警（降级为无补全，与 folding 同范式）',
+)
 
 // 3) 不得退回静态 import：那会把 suggest 打进首屏 chunk，
 //    而本文件的策略是「编辑器相关一律动态 import」
