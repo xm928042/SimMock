@@ -83,8 +83,13 @@ function eq(actual: unknown, expected: unknown, label: string) {
   // '当前用户'，这条与 auth_token 那条（有 description → 用作 detail）就互相矛盾：
   // 任何「description 优先」的实现都不可能同时满足两者。（实现侧的口径见
   // buildGlobalVarSeeds 的注释：detail 回退链 description → source。）
-  const VARS: BankVarMeta[] = [
-    { name: 'auth_token', description: '登录态 token', source: '手动' },
+  //
+  // (b) 类型必须是 `BankVarMeta & { value?: string }` 且 auth_token 真带 value：
+  //     「种子里不出现 value」那条（下面 :117）要承重，夹具里就得**有** value
+  //     可漏。纯 BankVarMeta 时任何回归写出的 `value: v.value` 都是 undefined，
+  //     而 JSON.stringify 会丢掉 undefined 属性 —— 那条断言会恒绿，等于没守。
+  const VARS: (BankVarMeta & { value?: string })[] = [
+    { name: 'auth_token', description: '登录态 token', source: '手动', value: 'sk-live-abc' },
     { name: 'auth_expired', description: null, source: '手动' },
     { name: 'user_id', description: null, source: '自动写入' },
   ]
@@ -113,7 +118,10 @@ function eq(actual: unknown, expected: unknown, label: string) {
   eq(byName['auth_token'].insertText, 'auth_token', "insertText 是全名（区间只替换 typed 那段）")
   eq(byName['auth_token'].kind, 'Variable', "kind=Variable")
 
-  // 安全：value 永不进种子（本结构里根本没有 value 字段）
+  // 安全：value 永不进种子。夹具刻意带 value: 'sk-live-abc'（见上文 (b)），
+  // 这样将来真有人写出 `value: v.value` 这条会红 —— 而不是被 JSON.stringify
+  // 丢掉 undefined 后恒绿。（BankVarMeta 本身仍无 value 字段，这是结构性保证；
+  // 本断言守的是「有人把 value 接进种子对象」那条路。）
   eq(JSON.stringify(buildGlobalVarSeeds(VARS, '')).includes('sk-'), false, "种子里不出现 value")
 
   // 常量
