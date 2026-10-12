@@ -447,6 +447,48 @@ async def test_bank_usage_counts(session):
 
 
 @pytest.mark.asyncio
+async def test_bank_usage_counts_vars_global_references(session):
+    """bank-usage 的变量计数必须认规范名 ${vars.global.X}（2026-10-12 迁移）。
+
+    used_by_count 是**公开 API 字段**。迁移前 bank.py 的计数正则只认旧名
+    ``r"\\$\\{vars\\.project\\.(...)"``，于是按规范名写的模板在此接口返回
+    0 次引用——一个会撒谎的契约（手册 §7.4 与 BankOpDialog 都教用户写 global）。
+    同时第二处正则的排除元组 ("project", "bank") 漏了 "global"，模板里出现
+    ${vars.global.x} 会被当成「名为 global 的变量的引用」计数。
+
+    两个 example 分开写：同一模板里两个名字指向同一变量时 set() 会去重，
+    合成一条只能证明「至少有一个名字被认」，分两条才能分别钉住 global 与 project。
+    """
+    _, p = await _seed(session, "usageglobal")
+    from app.models.bank_variable import BankVariable
+
+    session.add(BankVariable(project_id=p.id, name="env_name", value="staging"))
+    # 陷阱变量：名字恰为命名空间本身，专抓排除元组漏项
+    for nm in ("global", "project", "bank"):
+        session.add(BankVariable(project_id=p.id, name=nm, value="trap"))
+    await session.commit()
+    api = Api(project_id=p.id, method="GET", path="/g", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="规范名", is_default=True,
+                           response_body='{"env": "${vars.global.env_name}"}'))
+    session.add(ApiExample(api_id=api.id, name="旧名", is_default=False,
+                           response_body='{"env": "${vars.project.env_name}"}'))
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-usage", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    counts = {v["name"]: v["used_by_count"] for v in r.json()["variables"]}
+    # 规范名与旧名各记一次（漏 global 时这里是 1）
+    assert counts["env_name"] == 2, counts
+    # 命名空间本身不是变量名：不能被第二处正则误计（漏加 global 时这里是 1）
+    assert counts["global"] == 0, counts
+    assert counts["project"] == 0, counts
+    assert counts["bank"] == 0, counts
+
+
+@pytest.mark.asyncio
 async def test_jsonpath_test_endpoint(session):
     """REQ-050：JSONPath 即时求值（合法/非法样例/非法式）。"""
     u, p = await _seed(session)

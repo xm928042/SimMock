@@ -467,12 +467,17 @@ async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
                     "name": f"{api_name.get(ex.api_id, '')} / {ex.name}",
                 })
         body = ex.response_body or ""
-        # 手动变量引用形态：${vars.project.X} 与裸 ${vars.X}；
-        # ${vars.bank.X} 指前置捕获，不计入手动变量（命名空间不同）
-        for m in set(re.findall(r"\$\{vars\.project\.([A-Za-z_][A-Za-z0-9_]*)", body)):
+        # 手动变量引用形态：${vars.global.X}（2026-10-12 迁移后的规范名）/
+        # ${vars.project.X}（deprecated 别名，同值）与裸 ${vars.X}；
+        # ${vars.bank.X} 指前置捕获，不计入手动变量（命名空间不同）。
+        # 两个名字都要认：本字段是公开 API（BankUsage.variables[].used_by_count），
+        # 只认旧名会让按规范名写的模板返回 0 次引用——会撒谎的契约。
+        for m in set(re.findall(r"\$\{vars\.(?:project|global)\.([A-Za-z_][A-Za-z0-9_]*)", body)):
             var_use[m] = var_use.get(m, 0) + 1
+        # 排除元组必须含 global/project：它们是被上一行处理过的**命名空间**，
+        # 漏了就会被这里当成「名为 global 的变量的引用」计数。
         for m in set(re.findall(r"\$\{vars\.([A-Za-z_][A-Za-z0-9_]*)(?:[.\[]|$)", body)):
-            if m not in ("project", "bank"):
+            if m not in ("project", "global", "bank"):
                 var_use[m] = var_use.get(m, 0) + 1
     ops = (
         (await session.execute(
