@@ -200,7 +200,16 @@
             <span class="um-nowrap">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="390" align="right" class-name="um-ops-cell" resizable>
+        <!-- ⚠️ width="390" 改成 min-width="390"：EP 的 scheduleLayout 把 `isNumber(column.width)`
+         的列当**非弹性列**（flexColumns = filter(c => !isNumber(c.width))），定宽列
+         永远保持 390px 不随容器缩。改成 min-width 后它变成弹性列，容器窄时可以收，
+         配合 theme.css 里 ≤1200px 放开的 white-space，4 个按钮折行、列宽跟着降。
+         地板也从 390 降到 200：minWidth 是 EP 的硬地板（realWidth = minWidth +
+         flexWidth，flexWidth ≥ 0），地板 390 时列永远 ≥390px。降到 200 后，
+         宽容器下它仍会弹性长到 ~500px（按钮一行），窄容器下收到 200px 让位、
+         按钮折行 —— 实测容器 1141（视口 1440）时 9 列之和从 1180 降到 990，
+         不再溢出、删除按钮不再被裁。 -->
+        <el-table-column label="操作" min-width="200" align="right" class-name="um-ops-cell" resizable>
           <template #default="{ row }">
             <el-button size="small" :icon="Edit" @click="openEditDialog(row)">编辑</el-button>
             <el-button size="small" :icon="Key" @click="openResetDialog(row)">重置密码</el-button>
@@ -965,10 +974,11 @@ async function onEdit() {
   white-space: nowrap;
 }
 
-/* 操作列 4 个按钮强制不换行（之前 330px 差十几像素导致删除掉到第二行） */
-.um-table :deep(.um-ops-cell .cell) {
-  white-space: nowrap;
-}
+/* 操作列 4 个按钮默认一行排开。
+   ⚠️ 窄容器下放开换行的规则在 theme.css（全局）：scoped 样式里
+      `@container` 与 `:deep()` 的组合编译不出来，实测该规则完全没生效
+      （容器 1141 时白Space 仍是 nowrap、删除按钮仍被裁 31px）。 */
+.um-table :deep(.um-ops-cell .cell) { white-space: nowrap; }
 
 .um-switch-tip {
   margin-left: 10px;

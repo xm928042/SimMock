@@ -1284,6 +1284,24 @@ body,
   border-bottom: 0;
 }
 
+/* 用户管理操作列：窄容器下放开按钮换行。
+   该列 4 个按钮（编辑/重置密码/禁用/删除）默认 nowrap，列宽被钉死 390px，
+   表格最小宽之和 1180px。实测容器 1141（视口 1440）起表格溢出，「删除」按钮
+   被裁 31px；1067 裁 105px、981 裁 191px，必须横向滚才看得到。
+   阈值取 1200（= 之和 1180 + 余量）：一「即将溢出」就放开，操作列可收到约
+   200px，之和降到 990px，1440/1366/1280 都不再溢出。
+   ⚠️ 放全局而不是 UserManagementView 的 scoped：scoped 里 `@container` 与
+      `:deep()` 的组合编译不出来，实测规则完全没生效（容器 1141 时 whiteSpace
+      仍是 nowrap、删除按钮仍被裁 31px，踩过）。 */
+@container mp-page (max-width: 1200px) {
+  /* ⚠️ !important 是承重的：UserManagementView 的 scoped 规则
+     `.um-table[data-v-x] .um-ops-cell .cell{white-space:nowrap}` 特异度 (0,3,0)，
+     与这里的 `.mp-tbl-scroll .um-ops-cell .cell` 打平；而 scoped 样式是运行时按组件
+     注入的、排在 theme.css 之后，同特异度下后者赢 —— 实测不加 !important 时
+     容器 1141 下 whiteSpace 仍是 nowrap、删除按钮仍被裁 31px。 */
+  .mp-tbl-scroll .um-ops-cell .cell { white-space: normal !important; }
+}
+
 /* ---------- 列宽拖拽把手（2026-10-12，用户要求「列表支持拖拽伸缩字段大小」）----------
    为什么不用 EP 自带的列宽拖拽：它有两个硬伤，实测过的。
      ① 门槛是 table 的 `border` prop（table-header/event-helper.mjs 的

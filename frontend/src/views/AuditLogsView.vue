@@ -17,7 +17,11 @@
              本页一共 5 个条件（项目/资源类型/操作/关键字/时间），此前把「时间」
              收进展开区、靠这个按钮切换；现在 5 个条件全部平铺在主栅格里，
              放不下时栅格自然换行，不再需要「藏起来再展开」这一层。 -->
-        <div class="mp-head-r" />
+        <div class="mp-head-r">
+          <el-button class="au-filter-toggle" @click="filterExpanded = !filterExpanded">
+            <el-icon><Menu /></el-icon><span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
+          </el-button>
+        </div>
       </div>
 
       <!--
@@ -33,7 +37,7 @@
                第二行两个框被拉宽、和第一行 3 个框对不齐；关键字更会被 1fr
                拉满整行（用户截图指出的「变形」）。固定列数后每行框宽一致，
                最后一行不满时空在右侧，不会被拉变形。 -->
-          <div class="mp-grid mp-grid-fixed mp-grid--6">
+          <div class="mp-grid mp-grid-fixed">
             <div class="mp-fld">
               <span class="mp-fld-l">项目</span>
               <el-select
@@ -101,21 +105,7 @@
                   class="page-filter-input"
                 />
               </div>
-            <div class="mp-fld">
-              <span class="mp-fld-l">时间</span>
-              <el-date-picker
-                v-model="timeRange"
-                type="datetimerange"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                format="YYYY-MM-DD HH:mm"
-                value-format="YYYY-MM-DDTHH:mm:ss"
-                clearable
-                class="page-filter-input"
-              />
-            </div>
-            <div class="mp-acts">
+            <div class="mp-acts" v-if="!filterExpanded">
               <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
               <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
             </div>
@@ -123,6 +113,30 @@
           <!-- ⚠️ 2026-10-12：「时间」原在展开区、靠页头的展开收起开关切换，现已并入
                主栅格常驻。5 个条件 + 按钮在 5 列栅格里放不下就自然换行 —— 栅格是
                minmax(0,1fr)，列宽随容器收缩，不会撑破容器，也比「藏起来再展开」好找。 -->
+          <!-- 展开区：只放「时间」。收起时主栅格 4 个条件 + 按钮 = 5 项，正好铺满
+               5 列一行；展开后按钮移到这一行，5 个条件全显。与调用日志同一套规则。 -->
+          <div v-show="filterExpanded" class="au-filter-more">
+            <div class="mp-grid mp-grid-fixed">
+              <div class="mp-fld">
+                <span class="mp-fld-l">时间</span>
+                <el-date-picker
+                  v-model="timeRange"
+                  type="datetimerange"
+                  range-separator="至"
+                  start-placeholder="开始"
+                  end-placeholder="结束"
+                  format="YYYY-MM-DD HH:mm"
+                  value-format="YYYY-MM-DDTHH:mm:ss"
+                  clearable
+                  class="page-filter-input"
+                />
+              </div>
+              <div class="mp-acts" v-if="filterExpanded">
+                <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
+                <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
+              </div>
+            </div>
+          </div>
         </form>
       </div>
 
@@ -277,6 +291,10 @@ const rowIndex = makeRowIndex(
   () => page.value,
   () => pageSize.value,
 )
+/** 筛选项展开态：收起时主区 4 个条件（项目/资源类型/操作/关键字）铺满一行，
+    展开后「时间」进来，共 5 个 —— 与调用日志同一套规则。 */
+const filterExpanded = ref(false)
+
 const filters = reactive<{
   resource_type: string | undefined
   action: string | undefined
@@ -315,7 +333,9 @@ async function loadProjects() {
 async function load() {
   loading.value = true
   try {
-    if (timeRange.value?.length === 2) {
+    // every(Boolean)：URL 回填可能给出半截区间（?since= 有、until 缺），
+    // 那种残缺值不当筛选条件发出去，否则等于拿一个空 until 去查全程。
+    if (timeRange.value?.length === 2 && timeRange.value.every(Boolean)) {
       // picker 给的是本地时间但无时区标记，后端按 UTC 与 created_at 比 ——
       // 直发会让整段筛选平移 8 小时（选 13:00–14:00 实际查 UTC 13–14 点）。
       filters.since = localNaiveToUtcIso(timeRange.value[0])
