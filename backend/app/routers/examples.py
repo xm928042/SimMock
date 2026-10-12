@@ -655,13 +655,13 @@ async def match_test(
     if method_mismatch:
         reason = (
             f"不匹配：模拟请求用了 {method}，但本 API 注册的请求方法是 "
-            f"{api.method}；只有 method 一致才会进入本 API 的 example 选择。"
+            f"{api.method}；只有 method 一致才会进入本 API 的响应模板选择。"
         )
     elif would_be_selected:
-        reason = "命中：当前模拟请求会被路由到该 example。"
+        reason = "命中：当前模拟请求会被路由到该响应模板。"
     elif matches_self and target.is_default and selected is not None and not selected.is_default:
         reason = (
-            f"未命中：当前请求同时命中本 default 与非默认 example "
+            f"未命中：当前请求同时命中本 default 与非默认响应模板 "
             f"「{selected.name}」，但对方胜出（条件更精确，或精确度并列时非默认优先）；"
             f"如需本 default 胜出，请给它补更精确的条件。"
         )
@@ -671,15 +671,15 @@ async def match_test(
         reason = f"未命中：{diag}"
     elif selected is not None and selected.id != target.id:
         reason = (
-            f"未命中：本 example 的条件满足，但同 API 下另一个 example "
-            f"「{selected.name}」条件更精确（或排序更靠前）而胜出。可以给本 example "
-            f"加更精确的条件，或调整 example 顺序。"
+            f"未命中：本响应模板的条件满足，但同 API 下另一个响应模板 "
+            f"「{selected.name}」条件更精确（或排序更靠前）而胜出。可以给本响应模板 "
+            f"加更精确的条件，或调整响应模板顺序。"
         )
     elif selected is None:
-        reason = "未命中：同 API 下没有任何 example 能匹配该请求，也没有 default。"
+        reason = "未命中：同 API 下没有任何响应模板能匹配该请求，也没有 default。"
     else:
         # 兜底分支，正常路径不应到达；保留以防未来 select_example 调整
-        reason = "未命中：未知原因，请检查 example 配置。"
+        reason = "未命中：未知原因，请检查响应模板配置。"
 
     return MatchTestResponse(
         matches=matches_self,
