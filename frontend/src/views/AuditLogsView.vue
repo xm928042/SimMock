@@ -171,7 +171,7 @@
             <span class="audit-user">{{ row.username }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrow" label="项目" min-width="120" resizable>
+        <el-table-column v-if="!hideProject" label="项目" min-width="120" resizable>
           <template #default="{ row }">
             <span class="audit-project">
               {{ projectNameOf(row.project_id) || '—' }}
@@ -192,7 +192,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrower" label="资源" min-width="240" resizable>
+        <el-table-column v-if="!hideResource" label="资源" min-width="240" resizable>
           <template #default="{ row }">
             <div class="audit-resource-cell">
               <span class="audit-resource">
@@ -267,15 +267,15 @@ import { makeRowIndex } from '@/utils/rowIndex'
 const logs = ref<AuditLogEntry[]>([])
 const projects = ref<Project[]>([])
 const loading = ref(false)
+/** 容器窄于 995 时藏「项目」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
 /** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
 const pageRef = ref<HTMLElement>()
-/** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
-    而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
+/** 主表 ref：容器宽度变化后让 EP 重算列宽（它的 observer 挂在表格自己身上，
+    而表格被 min-width 钉住，容器单独变宽时不触发） */
 const tableRef = ref<any>(null)
-/** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
-    必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
-const narrow = useContainerNarrow(pageRef, 1200, tableRef)
-const narrower = useContainerNarrow(pageRef, 980, tableRef)
+const hideProject = useContainerNarrow(pageRef, 995, tableRef)
+/** 容器窄于 875 时藏「资源」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
+const hideResource = useContainerNarrow(pageRef, 875, tableRef)
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)

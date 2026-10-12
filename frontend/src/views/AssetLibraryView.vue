@@ -224,7 +224,7 @@
              列宽 96px 与调用日志/用户管理一致 —— .cell 左右各 12px padding 吃掉
              24px，数字放不下会逐字换行；96px 覆盖到 7 位数。 -->
         <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
-      <el-table-column v-if="!narrower" label="预览" width="72" align="center" resizable>
+      <el-table-column v-if="!hidePreview" label="预览" width="72" align="center" resizable>
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
                刻意不加 loading="lazy"：字节在 prefetchThumbs 里就已进缓存，
@@ -306,17 +306,17 @@
         把它显示出来等于告诉用户「这是个二进制文件」，而他填的是张 png。
         与「大小」列对 url 型的同一套写法（那里是 size_bytes 恒为 0）。
       -->
-      <el-table-column v-if="!narrow" label="文件格式" width="120" resizable>
+      <el-table-column v-if="!hideFormat" label="文件格式" width="120" resizable>
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : row.mime }}
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrow" label="大小" width="96" align="right" resizable>
+      <el-table-column v-if="!hideSize" label="大小" width="96" align="right" resizable>
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : formatBytes(row.size_bytes) }}
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrow" label="尺寸" width="96" align="right" resizable>
+      <el-table-column v-if="!hideDim" label="尺寸" width="96" align="right" resizable>
         <template #default="{ row }">
           {{ row.width && row.height ? `${row.width}×${row.height}` : '—' }}
         </template>
@@ -330,7 +330,7 @@
         注意 0 **不等于一定删得掉**：绕过 ORM 的写库会让派生列失准，
         真正的删除保护口径见手册 §7.13。
       -->
-      <el-table-column v-if="!narrower" label="引用" width="76" align="right" resizable>
+      <el-table-column v-if="!hideRef" label="引用" width="76" align="right" resizable>
         <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
       <!--
@@ -607,8 +607,16 @@ const tableRef = useTemplateRef<{
 }>('tableRef')
 /** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
     必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
-const narrow = useContainerNarrow(pageRef, 1200, tableRef)
-const narrower = useContainerNarrow(pageRef, 980, tableRef)
+/** 容器窄于 1159 时藏「尺寸」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
+const hideDim = useContainerNarrow(pageRef, 1159, tableRef)
+/** 容器窄于 1063 时藏「大小」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
+const hideSize = useContainerNarrow(pageRef, 1063, tableRef)
+/** 容器窄于 967 时藏「文件格式」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
+const hideFormat = useContainerNarrow(pageRef, 967, tableRef)
+/** 容器窄于 847 时藏「引用」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
+const hideRef = useContainerNarrow(pageRef, 847, tableRef)
+/** 容器窄于 771 时藏「预览」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
+const hidePreview = useContainerNarrow(pageRef, 771, tableRef)
 const total = ref(0)
 const usedBytes = ref(0)
 const quotaBytes = ref(0)

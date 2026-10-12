@@ -405,8 +405,10 @@ const tableRef = useTemplateRef<{
 }>('tableRef')
 /** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
     必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
-const narrow = useContainerNarrow(pageRef, 1200, tableRef)
-const narrower = useContainerNarrow(pageRef, 980, tableRef)
+/** 容器窄于 975 时藏「更新时间」列 —— 断点 = 该列还可见时全部可见列最小宽之和 + 5px */
+const hideUpdatedAt = useContainerNarrow(pageRef, 975, tableRef)
+/** 容器窄于 805 时藏「来源」列 */
+const hideSource = useContainerNarrow(pageRef, 805, tableRef)
 const total = ref(0)
 /** 每页条数。默认仍是 PAGE_SIZE(20)，但用户可切档（与其余四页统一）。
  *  ⚠️ 2026-10-10 前这里是**刻意不给切档**的：注释写「变量是人工维护的项目级

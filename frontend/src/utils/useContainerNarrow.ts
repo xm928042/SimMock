@@ -111,7 +111,17 @@ function applyColumnMinWidth(table: TableLike) {
     const w = Number(c.width ?? c.minWidth ?? 0)
     if (Number.isFinite(w) && w > 0) sum += w
   }
-  root.style.minWidth = sum > 0 ? `${sum}px` : ''
+  if (sum <= 0) return
+  /* ⚠️ 表格若在 `.el-tabs__content` 里（数据银行抽屉就是），min-width 必须提到
+     那一层上，不能写在表格自己身上：EP 给 `.el-tabs__content` 设了
+     `overflow: hidden`，表格变宽后多出来的部分被它整段吞掉，外层
+     `.el-drawer__body` 的 `overflow-x: auto` 看到的 scrollWidth 仍等于 clientWidth
+     —— 实测抽屉 body 614px、表格 810px，`db.scrollLeft = 9999` 后仍是 0，
+     操作列（编辑/删除/试运行）整列不可达，且没有任何滚动提示。
+     提到 `.el-tabs__content` 上后溢出能越过这层 hidden 传给外层滚动容器。 */
+  const clipper = root.closest('.el-tabs__content')
+  const target = clipper instanceof HTMLElement ? clipper : root
+  target.style.minWidth = `${sum}px`
 }
 
 function flushRelayout() {
