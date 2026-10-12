@@ -29,9 +29,12 @@
           />
         </div>
         <div class="ad-save-zone">
+          <!-- 2026-10-12：按钮文案从「保存接口+模板」收成「保存」—— 用户要求「改成保存，
+               不要其余描述」。那句补充说明（保存接口基本信息 + 当前模板、其他模板不受影响）
+               搬到 tooltip 里，需要的人才悬停看，按钮上只留动作本身。 -->
           <el-tooltip content="保存接口基本信息 + 当前模板（其他模板不受影响）；无修改时点击会提示" placement="top">
             <span>
-              <el-button v-if="canEdit" type="primary" size="small" :disabled="saving" :loading="saving" @click="onSaveAll">保存接口+模板</el-button>
+              <el-button v-if="canEdit" type="primary" size="small" :disabled="saving" :loading="saving" @click="onSaveAll">保存</el-button>
             </span>
           </el-tooltip>
         </div>
@@ -274,6 +277,7 @@
           :mock-base-url="mockBaseUrl"
           :api-path="form.path || '/'"
           :api-method="form.method || 'GET'"
+          :api-match-type="form.match_type || 'exact'"
           :readonly="!canEdit"
           :api-pre-steps="form.pre_steps"
           :api-post-steps="form.post_steps"

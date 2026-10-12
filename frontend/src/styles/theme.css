@@ -761,6 +761,41 @@ body,
 }
 
 /* =========================================================================
+ * 代码卡头部图标按钮 `.ee-code-action`（2026-10-12 抽全局）
+ *
+ * 来源：原先定义在 `ExampleEditor.vue` 的 scoped 样式里（F1 那条）。抽全局的动因是
+ * **第二个消费者出现了** —— `CodeExpandDialog`（三处放大窗口共用）也要同一排图标，
+ * 而它在自己的 scoped 里借了 `class="ee-code-action"` 却拿不到那份定义（scoped 的
+ * data-v 到不了别的组件），于是两处图标一个灰一个小、点击区也不一样。
+ * 留在 ExampleEditor 里就意味着每个新消费者都要重抄一遍 —— 而重抄的副本必然漂。
+ *
+ * 设计口径（F1 原文，逐条保留）：
+ *   · 深底浅灰 #858585（vs #1e1e1e 对比度约 4.5:1，≥3:1），hover/focus 变白
+ *   · 只覆写 element-plus link 按钮的 **CSS 变量**，不写 color 明文 ——
+ *     写明文会以更高特异性压住人家的 :hover 规则，导致 hover 不变色
+ *   · 点击区（含 padding）≥24×24
+ * ========================================================================= */
+.ee-code-action.el-button.is-link {
+  --el-button-text-color: #858585;
+  --el-button-hover-link-text-color: #fff;
+  --el-button-active-color: #fff;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 4px;
+}
+/* 换行开关 glyph：⏎ 文字符号，等宽、与图标视觉对齐；开启态用主题蓝高亮，
+   同样走 CSS 变量覆写（不写 color 明文，hover 仍变白） */
+.wrap-glyph {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  line-height: 1;
+  font-style: normal;
+}
+.ee-code-action.is-wrap-on.el-button.is-link {
+  --el-button-text-color: #409eff;
+}
+
+/* =========================================================================
  * 统一列表页骨架 `.mp-*`（2026-10-10，资源库 / 全局变量 / 调用日志 /
  * 审计日志 / 用户管理 五页共用）
  *
@@ -842,11 +877,16 @@ body,
   min-height: 0;
 }
 /* 卡片内页头：贴分隔线，上下 15px（对齐列表页 .mp-head 上下间距）、左右 24px（对齐 Tab 内容） */
-.set-page .mp-page-head { margin-bottom: 0; padding: 15px 24px; }
+/* ⚠️ 左右内缩 20px，与六个列表页的 .mp-head / .mp-query / .mp-bar / .mp-pager
+   逐字一致（2026-10-12）。此前这里是 24px（为对齐 Tab 内容），但列表页全线用
+   20px —— 切页面时设置页的标题比列表页往右跳 4px，Tab 条与内容也整体差 4px，
+   用户看到的就是「位置对不上」。现在三处（页头 / Tab 条 / Tab 内容）统一 20px，
+   与列表页同一条基准线。 */
+.set-page .mp-page-head { margin-bottom: 0; padding: 15px 20px; }
 /* 卡片内 Tab 栏：__header 左右内距 24px + 底部分隔线（即「Tab|内容」线）；内容区上下 20px 左右 24px。
    active 下划线沿用 EP 默认主色，不另设。 */
-.set-page .el-tabs__header { padding: 0 24px; border-bottom: 1px solid var(--mp-color-border-light); margin-bottom: 0; }
-.set-page .el-tabs__content { padding: 20px 24px; }
+.set-page .el-tabs__header { padding: 0 20px; border-bottom: 1px solid var(--mp-color-border-light); margin-bottom: 0; }
+.set-page .el-tabs__content { padding: 20px 20px; }
 /* 设置页底部操作条（系统设置 / 项目设置 共用）：上一条横线 + 左「改动提示」+ 右「重置 / 保存」。
    2026-10-11 从两页 scoped 副本提炼到此一份，避免各写一份而漂移。
    按钮大小/字重、提示字号都在此统一定；按钮本身由两页 template 的 <el-button size="small"> 保证同规格。 */
@@ -874,11 +914,19 @@ body,
  * 2026-10-11：页头标题统一下沉到与列表页 .mp-title 同规格（14px/600）、去掉描述行，
  * 让设置页与调用日志等列表页页头保持一致（用户要求）。
  */
+/* ⚠️ min-height 63px + 上下 15px 内距，与列表页 .mp-head **逐字一致**：
+   2026-10-12 用户要求八个页面（项目列表/全局变量/资源库/调用日志/项目设置/
+   审计日志/用户管理/系统设置）的标题与内容起始位置统一。设置页此前只靠
+   `padding:15px` 撑，标题落在 y=16，而列表页的 .mp-head 钉高 63px 后标题
+   垂直居中在 y=23 —— 两个设置页和六个列表页切来切去，标题差 7px、内容起始
+   差一大截。同一套数值后，八页标题都在 y≈23、内容都从 y≈63 起。 */
 .mp-page-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+  min-height: 63px;
+  box-sizing: border-box;
   margin-bottom: 12px;
 }
 .mp-page-head h2 {
@@ -906,11 +954,21 @@ body,
 }
 
 /* ---------- 页头 ---------- */
+/* ⚠️ min-height 63px 是承重的一条（2026-10-12，用户反馈「切换页面标题及列表
+   内容的起始点来回跳」）：六页 .mp-head-r 的内容三种 —— assets 是 17px 配额文字、
+   logs/audit 是约 33px 的「展开筛选」按钮、vars/users/projects 为空。不钉高的话
+   页头在 48~63px 之间跳，查询栏起始 y 跟着差 15px，操作栏再差 15px，表格起始 y
+   实测 160~201px 差 41px —— 切菜单时下面整块内容上下蹿。
+   63px = 15px 上内距 + 33px 最高内容（展开筛选按钮）+ 15px 下内距。
+   ⚠️ 用 min-height 不用 height：内容万一更高（换行、加按钮）时仍能长出去，
+      不会被裁。≤859px 档纵排后有 88px 那条覆盖，不受影响。 */
 .mp-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+  min-height: 63px;
+  box-sizing: border-box;
   padding: 15px 20px;
 }
 /* 标题与 .page-title 同规格（14px / 600 / text-primary）：五页标题必须同号，
@@ -997,6 +1055,13 @@ body,
 .mp-grid.mp-grid-fixed {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
+/* 6 列变体：审计日志有 5 个筛选项 + 1 个按钮组 = 6 项，5 列栅格会有一个字段被挤到
+   第二行。用这个变体让 6 项各占一列、排满一行。
+   ⚠️ 选择器写到三类（特异度 0,3,0）：末尾响应式块里的 `.mp-grid.mp-grid-fixed`
+   是 0,2,0，双类才压得过。 */
+.mp-grid.mp-grid-fixed.mp-grid--6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
 /* 按钮在栅格内：不拉伸到整列（grid 项默认 stretch），靠右对齐。
    ⚠️ 没有这条按钮会被拉成和一列输入框等宽，看着像个空输入框。 */
 .mp-grid.mp-grid-fixed > .mp-acts {
@@ -1025,31 +1090,14 @@ body,
   .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -3 / -1; justify-self: stretch; gap: 8px; }
 }
 
-/* ★ 筛选项按档位递减（2026-10-11 修「展开后变形」回归）
-   按钮用 grid-column 负索引钉末尾列后，筛选项可用的列数 = 总列数 - 按钮列数。
-   若不限制筛选项数，字段会折行 —— 实测调用日志 4 字段 + 按钮 span1 在 4 列档
-   （视口 1280，容器 984px）折成 3 行、3 列档折成 4 行，查询栏整体塌掉。
-   规则：每档最多显示「列数-1」个筛选项，超出的用 nth-child 隐藏
-   （5 列档最多 4 / 4 列档最多 3 / 3 列档最多 2 / 2 列档最多 1）。
-   ⚠️ 选择器写 `.mp-fld:nth-child(n+K)` 而不是裸 `:nth-child`：按钮也是栅格子项，
-     但它的类是 .mp-acts 不是 .mp-fld，所以按钮永不被误藏。
-   ⚠️ 代价：窄屏下部分筛选项不可见（调用日志 4 列档收起只剩 3 个）。这是
-     「不变形」与「全部筛选项可见」的权衡 —— 用户明确要求不变形，故取前者。
-     调用日志/审计日志的被藏项仍可通过「展开筛选」看到一部分。 */
-@container mp-page (max-width: 1199px) {
-  /* 4 列档也只显示前 2 个筛选项：按钮要占 2 列，2+2=4 才满行。
-     （原先是 n+4 即最多 3 个，配按钮 1 列；按钮改 2 列后这里必须同步收，
-     否则 3+2=5>4 折行 —— 两个规则是联动的，改一个必须改另一个。） */
-  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+3) { display: none; }
-}
-@container mp-page (max-width: 859px) {
-  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+3) { display: none; }
-  /* 3 列档每列约 312px > 3 按钮 251px，按钮回 1 列（2 筛选项 + 1 = 3 满行） */
-  .mp-grid.mp-grid-fixed > .mp-acts--wide { grid-column: -2 / -1; gap: 6px; }
-}
-@container mp-page (max-width: 559px) {
-  .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+2) { display: none; }
-}
+/* ★ 2026-10-12：原先这里有一套按容器宽度**隐藏筛选项**的规则
+   （≤1199 / ≤859 档 `nth-child(n+3)`、≤559 档 `nth-child(n+2)`），已整段删除。
+   删因：它把查询条件直接变没了 —— 实测审计日志在容器 ≤1199 时第 3 个之后的
+   筛选项全部 display:none，用户截图里只剩「项目 / 资源类型 / 时间」，
+   「操作」「关键字」两个条件无影无踪，且没有任何提示。
+   这与本轮「窄窗口不丢字段、全部显示 + 横向滚」是同一条原则：条件可以挤、
+   可以换行，不能消失。栅格本身是 `minmax(0, 1fr)`，列宽会随容器收缩，
+   放不下时自然换行，不会撑破容器。 */
 
 /* ★ 2026-10-12：这里原先有一套 `.mp-col-opt` / `-opt2` / `-opt3` 的三级收列
    规则（≤1199 / ≤1000 / ≤800 容器宽下 display:none），连同两条配套的
@@ -1129,10 +1177,15 @@ body,
 }
 
 /* ---------- 列表操作栏 ---------- */
+/* ⚠️ min-height 53px：与 .mp-head 同一条理由。六页操作栏内容从「一行文字」
+   （projects，37px）到「一排 32px 按钮」（其余五页，52px）不等，不钉高的话表格
+   起始 y 再差 15px。53px = 10px 上内距 + 32px 按钮 + 11px 下内距（取实测值）。 */
 .mp-bar {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-height: 53px;
+  box-sizing: border-box;
   padding: 10px 20px;
   flex-wrap: wrap;
 }
@@ -1234,6 +1287,24 @@ body,
      区块，这条切的是「数据」与「数据的管理控件」，而分页栏本身已靠右对齐和
      「共 N 条」与表格区分，不需要再压一条线。 */
   border-bottom: 0;
+}
+
+/* 用户管理操作列：窄容器下放开按钮换行。
+   该列 4 个按钮（编辑/重置密码/禁用/删除）默认 nowrap，列宽被钉死 390px，
+   表格最小宽之和 1180px。实测容器 1141（视口 1440）起表格溢出，「删除」按钮
+   被裁 31px；1067 裁 105px、981 裁 191px，必须横向滚才看得到。
+   阈值取 1200（= 之和 1180 + 余量）：一「即将溢出」就放开，操作列可收到约
+   200px，之和降到 990px，1440/1366/1280 都不再溢出。
+   ⚠️ 放全局而不是 UserManagementView 的 scoped：scoped 里 `@container` 与
+      `:deep()` 的组合编译不出来，实测规则完全没生效（容器 1141 时 whiteSpace
+      仍是 nowrap、删除按钮仍被裁 31px，踩过）。 */
+@container mp-page (max-width: 1200px) {
+  /* ⚠️ !important 是承重的：UserManagementView 的 scoped 规则
+     `.um-table[data-v-x] .um-ops-cell .cell{white-space:nowrap}` 特异度 (0,3,0)，
+     与这里的 `.mp-tbl-scroll .um-ops-cell .cell` 打平；而 scoped 样式是运行时按组件
+     注入的、排在 theme.css 之后，同特异度下后者赢 —— 实测不加 !important 时
+     容器 1141 下 whiteSpace 仍是 nowrap、删除按钮仍被裁 31px。 */
+  .mp-tbl-scroll .um-ops-cell .cell { white-space: normal !important; }
 }
 
 /* ---------- 列宽拖拽把手（2026-10-12，用户要求「列表支持拖拽伸缩字段大小」）----------
