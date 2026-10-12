@@ -183,43 +183,44 @@
       size="small"
       @row-click="onRowClick"
       @selection-change="onSelectionChange"
-    >
+        border
+      >
       <el-table-column type="selection" width="44" :selectable="() => true" :reserve-selection="true" />
       <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
            列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
       <el-table-column type="index" label="#" width="96" :index="rowIndex" />
-      <el-table-column v-if="!narrower" prop="request_method" label="方法" width="76">
+      <el-table-column v-if="!narrower" prop="request_method" label="方法" width="76" resizable>
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
             {{ row.request_method }}
           </span>
         </template>
       </el-table-column>
-      <el-table-column prop="request_path" label="路径" min-width="150" show-overflow-tooltip>
+      <el-table-column prop="request_path" label="路径" min-width="150" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span>{{ row.request_path }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip>
+      <el-table-column prop="api_name" label="接口名称" min-width="110" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span v-if="row.api_name" class="lg-api-name">{{ row.api_name }}</span>
           <span v-else class="lg-stub-empty">-</span>
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrower" prop="response_status" label="状态" width="72">
+      <el-table-column v-if="!narrower" prop="response_status" label="状态" width="72" resizable>
         <template #default="{ row }">
           <el-tag :type="row.response_status >= 500 ? 'danger' : row.response_status >= 400 ? 'warning' : 'success'" size="small">
             {{ row.response_status }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrow" label="是否命中" width="84">
+      <el-table-column v-if="!narrow" label="是否命中" width="84" resizable>
         <template #default="{ row }">
           <el-tag v-if="row.api_id" size="small" type="success" effect="plain">命中</el-tag>
           <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrow" label="命中响应模板" min-width="150" show-overflow-tooltip>
+      <el-table-column v-if="!narrow" label="命中响应模板" min-width="150" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span v-if="row.example_id && row.api_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
@@ -241,7 +242,7 @@
           <span v-else class="lg-stub-empty">—</span>
         </template>
       </el-table-column>
-        <el-table-column v-if="!narrow" label="耗时(ms)" width="110">
+        <el-table-column v-if="!narrow" label="耗时(ms)" width="110" resizable>
           <template #default="{ row }">
             <el-tooltip
               :content="`渲染 ${row.latency_ms ?? '-'} + 延迟 ${row.delay_ms ?? 0}`"
@@ -251,12 +252,12 @@
             </el-tooltip>
           </template>
         </el-table-column>
-      <el-table-column v-if="!narrow" prop="client_ip" label="客户端" width="120">
+      <el-table-column v-if="!narrow" prop="client_ip" label="客户端" width="120" resizable>
         <template #default="{ row }">
           <span>{{ row.client_ip }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="created_at" label="时间" width="160">
+      <el-table-column prop="created_at" label="时间" width="160" resizable>
         <template #default="{ row }">
           <span class="lg-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
         </template>

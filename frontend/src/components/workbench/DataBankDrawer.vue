@@ -18,7 +18,7 @@
     @update:model-value="$emit('update:visible', $event)"
     @open="onOpen"
   >
-    <el-tabs v-model="activeTab">
+    <el-tabs ref="tabsRef" v-model="activeTab">
       
       <!-- ============ 操作 ============ -->
       <el-tab-pane :label="`操作（${operations.length}）`" name="operations">
@@ -45,9 +45,9 @@
             <el-option label="接口请求" value="http_request" />
           </el-select>
         </div>
-        <el-table :data="filteredOperations" size="small" border>
-          <el-table-column prop="name" label="名称" min-width="120" />
-          <el-table-column label="类型" width="110">
+        <el-table ref="tableRef" :data="filteredOperations" size="small" border>
+          <el-table-column prop="name" label="名称" min-width="120" resizable />
+          <el-table-column label="类型" width="110" resizable>
             <template #default="{ row }">
               <el-tag size="small" :type="row.op_type === 'db_query' ? 'success' : 'warning'">
                 {{ row.op_type === 'db_query' ? '数据库查询' : '接口请求' }}
@@ -55,18 +55,18 @@
               <el-tag v-if="row.is_write" size="small" type="danger">写</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="目标" min-width="200" show-overflow-tooltip>
+          <el-table-column label="目标" min-width="200" show-overflow-tooltip resizable>
             <template #default="{ row }">{{ row.op_type === 'db_query' ? row.sql_text : row.http_url }}</template>
           </el-table-column>
-          <el-table-column label="捕获" width="70">
+          <el-table-column label="捕获" width="70" resizable>
             <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
           </el-table-column>
           <!-- 备注（2026-10-10 用户要求补列）：编辑弹窗里一直有这一栏，列表上看不到
                ＝「写了备注却以为没存」。列位与变量表一致（倒数第二列、操作列之前），
                两张表同一个位置放同一语义，扫读时不用重新找。show-overflow-tooltip：
                备注最长 500 字，截断但悬浮能看全，不把表撑宽。 -->
-          <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
-          <el-table-column label="操作" width="150" fixed="right" align="center">
+          <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip resizable />
+          <el-table-column label="操作" width="150" fixed="right" align="center" resizable>
             <template #default="{ row }">
               <div class="ai-ops">
                 <el-tooltip content="试运行" placement="top">
@@ -264,6 +264,10 @@ const emit = defineEmits<{
 }>()
 
 const activeTab = ref('operations')
+/** 抽屉内容容器：宽度随抽屉（size=64%）变，列宽拖拽后要能重新收缩 */
+const tabsRef = ref<HTMLElement>()
+const tableRef = ref<any>(null)
+useTableColumnResize(tabsRef, tableRef)
 const operations = ref<BankOperation[]>([])
 const variables = ref<BankVariable[]>([])
 const saving = ref(false)

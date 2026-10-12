@@ -155,6 +155,7 @@
         empty-text="暂无变更记录"
         size="small"
         class="audit-table"
+        border
       >
         <el-table-column type="expand" width="44">
           <template #default="{ row }">
@@ -166,12 +167,12 @@
         <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
              列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
         <el-table-column type="index" label="#" width="96" :index="rowIndex" />
-        <el-table-column label="操作人" width="110">
+        <el-table-column label="操作人" width="110" resizable>
           <template #default="{ row }">
             <span class="audit-user">{{ row.username }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrow" label="项目" min-width="120">
+        <el-table-column v-if="!narrow" label="项目" min-width="120" resizable>
           <template #default="{ row }">
             <span class="audit-project">
               {{ projectNameOf(row.project_id) || '—' }}
@@ -181,7 +182,7 @@
         <!-- ⚠️ 列名是「操作类型」不是「操作」：行内按钮列（下方）才叫「操作」。
              2026-10-11 修审计 P2-5 —— 原先两列同名，表头出现两个「操作」，
              用户分不清哪列是操作类型、哪列是按钮。 -->
-        <el-table-column label="操作类型" width="90">
+        <el-table-column label="操作类型" width="90" resizable>
           <template #default="{ row }">
             <el-tag
               :type="actionTagType(row.action)"
@@ -192,7 +193,7 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrower" label="资源" min-width="240">
+        <el-table-column v-if="!narrower" label="资源" min-width="240" resizable>
           <template #default="{ row }">
             <div class="audit-resource-cell">
               <span class="audit-resource">
@@ -205,12 +206,12 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="时间" width="190">
+        <el-table-column label="时间" width="190" resizable>
           <template #default="{ row }">
             <span class="audit-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
-          <el-table-column label="操作" width="100" align="right">
+          <el-table-column label="操作" width="100" align="right" resizable>
             <template #default="{ row }">
               <el-button
                 v-if="canRestore(row)"

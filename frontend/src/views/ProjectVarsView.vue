@@ -143,6 +143,7 @@
         stripe
         row-key="id"
         @selection-change="onSelectionChange"
+        border
       >
         <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
              el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
@@ -150,8 +151,8 @@
         <!-- 行号列：跨页连续（服务端分页，否则每页都从 1 重来）。
              列宽 96px 与调用日志/用户管理一致。 -->
         <el-table-column type="index" label="#" width="96" :index="rowIndex" />
-      <el-table-column prop="name" label="变量名" min-width="140" />
-      <el-table-column label="值" min-width="220" show-overflow-tooltip>
+      <el-table-column prop="name" label="变量名" min-width="140" resizable />
+      <el-table-column label="值" min-width="220" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span class="vars-value">{{ displayValue(row) }}</span>
           <!--
@@ -167,12 +168,12 @@
           -->
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrower" label="来源" width="110">
+      <el-table-column v-if="!narrower" label="来源" width="110" resizable>
         <template #default="{ row }">
           <span>{{ row.source || '手动' }}</span>
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrower" label="更新时间" width="170">
+      <el-table-column v-if="!narrower" label="更新时间" width="170" resizable>
         <template #default="{ row }">
           <span v-if="row.updated_at" :title="row.updated_at">{{ formatTime(row.updated_at) }}</span>
           <span v-else class="vars-empty">—</span>
@@ -180,7 +181,7 @@
       </el-table-column>
       <!-- 190：查看(30) + 放大(30) + gap + 编辑(30) + gap + 删除(30)，加格内边距。
            操作列是 **sticky** 的一位（固定在右），所以横向滚动时不会被挤出可视区。 -->
-      <el-table-column label="操作" width="190" fixed="right" align="center">
+      <el-table-column label="操作" width="190" fixed="right" align="center" resizable>
         <template #default="{ row }">
           <div class="vars-ops">
             <!-- 从值列搬来的两枚。操作列可见性优先于值列：

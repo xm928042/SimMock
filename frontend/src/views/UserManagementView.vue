@@ -130,6 +130,7 @@
         class="um-table"
         row-key="id"
         @selection-change="onSelectionChange"
+        border
       >
         <el-table-column type="selection" width="44" :selectable="selectable" :reserve-selection="true" />
         <!--
@@ -155,7 +156,7 @@
           8 位只剩 1.7px 余量，属于「能显示但别指望」，真到那个量级再调。
           ID 只增不减，宽度一次给够，免得灌数据后又要返工。
         -->
-        <el-table-column v-if="!narrow" prop="id" label="ID" width="96" />
+        <el-table-column v-if="!narrow" prop="id" label="ID" width="96" resizable />
         <!--
           用户名 / 姓名：用户名最长 50 字符（后端 String(50) 约束），实测 13 字符的拼音账号
           就要 114px 列宽，50 字符的账号列宽根本不可能容下，因此一律 ellipsis + 悬浮
@@ -163,25 +164,25 @@
           姓名实测 5 字中文名需 96px，原 min-width=70 的内容区只剩 46px，连 4 字名
           （48px）都放不下，故提到 96。两列都是 min-width，窗口宽时自动吸收余量。
         -->
-        <el-table-column prop="username" label="用户名" min-width="118" show-overflow-tooltip>
+        <el-table-column prop="username" label="用户名" min-width="118" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="um-name">{{ row.username }}</span>
             <el-tag v-if="row.id === authStore.user?.id" size="small" type="info" class="um-me-tag">我</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrow" prop="display_name" label="姓名" min-width="96" show-overflow-tooltip>
+        <el-table-column v-if="!narrow" prop="display_name" label="姓名" min-width="96" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span v-if="row.display_name">{{ row.display_name }}</span>
             <span v-else class="um-empty">—</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrower" label="角色" width="90">
+        <el-table-column v-if="!narrower" label="角色" width="90" resizable>
           <template #default="{ row }">
             <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
             <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="76">
+        <el-table-column label="状态" width="76" resizable>
           <template #default="{ row }">
             <el-tag v-if="row.is_disabled" type="danger" size="small">已禁用</el-tag>
             <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
@@ -195,12 +196,12 @@
           下限 168px，这里给 174px 留 6px 余量。show-overflow-tooltip 兜底，
           极端窄窗口下变省略号 + 悬浮全文，而不是把文字挤进操作列。
         -->
-        <el-table-column v-if="!narrower" prop="created_at" label="创建时间" width="174" show-overflow-tooltip>
+        <el-table-column v-if="!narrower" prop="created_at" label="创建时间" width="174" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="um-nowrap">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="390" align="right" class-name="um-ops-cell">
+        <el-table-column label="操作" width="390" align="right" class-name="um-ops-cell" resizable>
           <template #default="{ row }">
             <el-button size="small" :icon="Edit" @click="openEditDialog(row)">编辑</el-button>
             <el-button size="small" :icon="Key" @click="openResetDialog(row)">重置密码</el-button>

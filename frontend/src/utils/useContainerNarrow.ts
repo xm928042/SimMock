@@ -1,10 +1,35 @@
 import { nextTick, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 
-/** `.el-table` 实例上本实现要用到的方法（EP 的公开 API，见其 table 类型定义）。
+/** `.el-table` 实例上本实现要用到的东西。
     用结构类型而不是 InstanceType<typeof ElTable>：调用方只须保证 ref 挂在
-    `<el-table>` 上，不必 import EP 的类型。 */
+    `<el-table>` 上，不必 import EP 的类型。
+    ⚠️ `store` 不是 EP 的公开 API，但列宽重置只能从这里拿列配置（见 resetDraggedWidths）。
+     取值全部走可选链 + 运行期形状检查，EP 改了内部结构就静默不重置，不会崩。 */
+interface ColumnLike {
+  id?: string
+  /** 模板声明的宽（width="220"）或 undefined（只写了 min-width） */
+  width?: number | string
+  minWidth?: number | string
+  realWidth?: number | null
+}
 interface TableLike {
   doLayout?: () => void
+  store?: { states?: { columns?: { value?: ColumnLike[] } } }
+}
+
+/** 每列**模板声明**的 width，按 column.id 记。用来区分「写死的定宽」与「用户拖出来的定宽」：
+    拖拽会把 `column.width` 改成一个 px 数，与声明值不同的就是拖出来的，容器变化时清掉。 */
+const declaredWidths = new Map<string, number | string | undefined>()
+
+/** ref 可能挂在组件上（如 `<el-tabs ref>`），那时拿到的是组件实例而不是 DOM 元素，
+    ResizeObserver 只能 observe Element。统一在这里解一次。 */
+function asElement(v: unknown): Element | null {
+  if (v instanceof Element) return v
+  if (v && typeof v === 'object') {
+    const el = (v as { $el?: unknown }).$el
+    if (el instanceof Element) return el
+  }
+  return null
 }
 
 /** 同一帧内多个 useContainerNarrow（narrow / narrower 两档）只会让表格重排一次。
@@ -14,9 +39,52 @@ interface TableLike {
 const pendingTables = new Set<TableLike>()
 let relayoutFlushScheduled = false
 
+function columnsOf(table: TableLike): ColumnLike[] {
+  const cols = table.store?.states?.columns?.value
+  return Array.isArray(cols) ? cols : []
+}
+
+/** 首次见到某列时记下它声明出来的 width。必须在任何拖拽之前跑（挂在 onMounted 上）。 */
+function snapshotDeclaredWidths(table: TableLike) {
+  for (const c of columnsOf(table)) {
+    if (c && typeof c.id === 'string' && !declaredWidths.has(c.id)) {
+      declaredWidths.set(c.id, c.width)
+    }
+  }
+}
+
+/**
+ * 清掉用户拖出来的定宽，让列重新按声明的 min-width 弹性分配。
+ *
+ * 为什么必须清：EP 的 `scheduleLayout` 把 `isNumber(column.width)` 的列当**非弹性列**
+ * （`flexColumns = flattenColumns.filter((column) => !isNumber(column.width))`），
+ * 而列宽拖拽的收尾动作正是 `column.width = column.realWidth = <px>`
+ * （`table-header/event-helper.mjs` 的 handleMouseUp）。于是一旦拖过，那一列就永远是
+ * 那个 px 数，容器再窄也不缩，其余列被挤到没。
+ * 实测（用户管理页）：用户名拖到 305px 后，容器 1303→903→703，它始终 305，
+ * 姓名/角色/创建时间被逐个挤没，最后只剩 44+96+305+76+390=911 塞进 703 的容器。
+ *
+ * ⚠️ 只清与声明值不同的列：模板里写死 `width="220"` 的列（操作列等）本来就该是定宽，
+ *    清了反而错。
+ */
+function resetDraggedWidths(table: TableLike) {
+  for (const c of columnsOf(table)) {
+    if (!c || typeof c.id !== 'string') continue
+    if (!declaredWidths.has(c.id)) continue
+    const declared = declaredWidths.get(c.id)
+    if (c.width === declared) continue
+    c.width = declared
+    // realWidth 是 EP 上次算出来的缓存，不清掉它不会重算
+    c.realWidth = null
+  }
+}
+
 function flushRelayout() {
   relayoutFlushScheduled = false
-  for (const table of pendingTables) table.doLayout?.()
+  for (const table of pendingTables) {
+    resetDraggedWidths(table)
+    table.doLayout?.()
+  }
   pendingTables.clear()
 }
 
@@ -65,6 +133,84 @@ function flushRelayout() {
  * @param tableRef   `<el-table>` 的模板 ref，用于容器变化后补一次 doLayout()。
  *                   不传则只收列、不重排（列宽可能停在旧值）。
  */
+/**
+ * 容器宽度一变，就让 `.el-table` 重新算列宽。
+ *
+ * 两件事必须一起做，少一件都不对：
+ *   ① 清掉用户拖出来的定宽（`resetDraggedWidths`）—— 否则那一列被 EP 当非弹性列，
+ *      容器再窄也不缩；
+ *   ② `table.doLayout()` —— EP 只在「表格自身宽度变化」时重算，容器单独变宽/窄时
+ *      不触发（`table/style-helper.mjs` 的 `useResizeObserver(table.vnode.el, …)`）。
+ *
+ * ⚠️ 必须等 Vue 把新的列集合渲染完再重排：`v-if` 收列时列要先进 DOM，EP 的
+ *    onUpdated→onColumnsChange 也要先把旧 realWidth 写到 `<col>` 上，早一步调
+ *    doLayout 拿到的还是旧列集。
+ *
+ * ⚠️ 观察的是**容器**而不是表格自身：表格自身宽度在拖拽后也会变，拿它当触发器会把
+ *    刚拖好的宽度立刻清掉。
+ *
+ * @param el       容器元素的模板 ref（列表页传 `.mp-page`，抽屉传 `.el-tabs` 之类）
+ * @param tableRef `<el-table>` 的模板 ref
+ */
+export function useTableColumnResize(
+  el: Ref<Element | null | undefined>,
+  tableRef?: Ref<TableLike | null | undefined>,
+) {
+  let ro: ResizeObserver | null = null
+
+  function scheduleRelayout() {
+    const table = tableRef?.value
+    if (!table || typeof table.doLayout !== 'function') return
+    // 用 table 当去重键：同一张表可能被多个调用方（narrow/narrower 两档）登记，
+    // 按它去重才能把多次调用合并成一帧一次
+    pendingTables.add(table)
+    if (relayoutFlushScheduled) return
+    relayoutFlushScheduled = true
+    nextTick(flushRelayout)
+  }
+
+  function measure() {
+    const node = asElement(el.value)
+    if (!node) return
+    // 首次量到时记下各列声明出来的 width（此时还没人拖过，记到的就是声明值）
+    snapshotDeclaredWidths(tableRef?.value ?? ({} as TableLike))
+    scheduleRelayout()
+  }
+
+  onMounted(() => {
+    // 先同步量一次：ResizeObserver 的首个回调是异步的，不预量会闪一帧错列
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      // 兜底（老浏览器 / 测试环境）：退回视口，至少不比改动前差
+      window.addEventListener('resize', measure)
+      return
+    }
+    ro = new ResizeObserver(measure)
+    const node = asElement(el.value)
+    if (node) ro.observe(node)
+  })
+
+  onUnmounted(() => {
+    ro?.disconnect()
+    window.removeEventListener('resize', measure)
+  })
+
+  // ref 可能晚于 onMounted 才就绪（异步组件 / 抽屉没打开 / v-if 包裹的容器），补挂一次
+  watch(
+    el,
+    (v) => {
+      const node = asElement(v)
+      // ⚠️ measure 必须在 observe 之前：observe 对非 Element 会抛 TypeError，
+      //    抛在后面就把 measure 跳过了（实测踩过：抽屉的 ref 挂在 el-tabs 上，
+      //    拿到的是组件实例，于是快照始终没记上，拖过的列一直不缩）。
+      measure()
+      ro?.disconnect()
+      if (node && ro) ro.observe(node)
+    },
+    { immediate: true },
+  )
+}
+
 export function useContainerNarrow(
   el: Ref<Element | null | undefined>,
   breakpoint: number,
@@ -72,29 +218,15 @@ export function useContainerNarrow(
 ) {
   const width = ref(0)
   const narrow = ref(false)
-
-  function scheduleRelayout() {
-    const table = tableRef?.value
-    if (!table || typeof table.doLayout !== 'function') return
-    // 用 table 当去重键：narrow / narrower 两档传的是同一个 table，
-    // 按它去重才能把两次调用合并成一帧一次
-    pendingTables.add(table)
-    if (relayoutFlushScheduled) return
-    relayoutFlushScheduled = true
-    // 必须等 Vue 把新的列集合渲染完再重排：narrow 一改，v-if 的列要先进 DOM，
-    // EP 的 onUpdated→onColumnsChange 也要先把旧 realWidth 写到 <col> 上，
-    // 早一步调 doLayout 拿到的还是旧列集。
-    nextTick(flushRelayout)
-  }
+  // 容器宽度变化这件事由 useTableColumnResize 统一听着，这里只补断点判定，
+  // 避免同一个元素上挂两个 ResizeObserver
+  useTableColumnResize(el, tableRef)
 
   function measure() {
     const node = el.value
     if (!node) return
     width.value = (node as HTMLElement).clientWidth
     narrow.value = width.value <= breakpoint
-    // 不论窄/宽这一档有没有翻，容器宽度变了就要让 EP 重算列宽 —— 列数没变时
-    // （比如侧栏收起但两档都没跨）表格同样停在旧列宽上
-    scheduleRelayout()
   }
 
   let ro: ResizeObserver | null = null

@@ -76,15 +76,16 @@
         empty-text="暂无项目"
         :show-overflow-tooltip="false"
         class="project-table"
+        border
       >
-        <el-table-column v-if="!narrower" prop="code" label="编码" min-width="110" show-overflow-tooltip>
+        <el-table-column v-if="!narrower" prop="code" label="编码" min-width="110" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="mono">{{ row.code }}</span>
           </template>
         </el-table-column>
         <!-- ⚠️ 名称列里原先挂了一个「已禁用」tag，状态独立成列后已删除 ——
              同一信息在一行里显示两遍是本仓反复在治的问题（参照「展示」列的教训）。 -->
-        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip>
+        <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="cell-strong">{{ row.name }}</span>
           </template>
@@ -92,12 +93,12 @@
         <!-- ⚠️ 窄屏隐藏（mp-col-opt）+ min-width 而非 width：路径前缀与描述是
              优先级最低的两列，窄屏先收掉它们，表格才不横滚（用户：「不要横向
              滚动条，做成兼容一屏」）。列名改中文，与其余表头一致（审计 P3-6）。 -->
-        <el-table-column v-if="!narrow" prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip>
+        <el-table-column v-if="!narrow" prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="mono mono-muted">{{ row.base_path || '/' }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrower" label="可见性" width="100">
+        <el-table-column v-if="!narrower" label="可见性" width="100" resizable>
           <template #default="{ row }">
             <el-tag
               :type="row.is_public ? 'success' : 'info'"
@@ -110,7 +111,7 @@
         </el-table-column>
         <!-- 状态列（2026-10-11 新增，用户要求）：回显禁用 / 正常。
              口径与后端 is_disabled 一致 —— 禁用后 Mock 引擎返回 503，管理端照常可用。 -->
-        <el-table-column label="状态" width="100">
+        <el-table-column label="状态" width="100" resizable>
           <template #default="{ row }">
             <el-tag
               :type="row.is_disabled ? 'danger' : 'success'"
@@ -121,8 +122,8 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="!narrow" prop="description" label="描述" min-width="160" show-overflow-tooltip />
-        <el-table-column label="操作" width="220" fixed="right" align="right">
+        <el-table-column v-if="!narrow" prop="description" label="描述" min-width="160" show-overflow-tooltip resizable />
+        <el-table-column label="操作" width="220" fixed="right" align="right" resizable>
           <template #default="{ row }">
             <el-button type="primary" size="small" @click="openWorkbench(row)">工作台</el-button>
             <el-button v-if="canManage(row)" link type="primary" @click="openSettings(row)">设置</el-button>

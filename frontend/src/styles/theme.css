@@ -1235,6 +1235,29 @@ body,
   border-bottom: 0;
 }
 
+/* ---------- 列拖拽伸缩（2026-10-12，用户要求「列表支持拖拽伸缩字段大小」）----------
+   EP 的列宽拖拽以 table 的 `border` prop 为**硬门槛**：
+   `table-header/event-helper.mjs` 的 handleMouseDown 与 handleMouseMove 都有
+   `if (!props.border) return`，而 border 默认 false。所以想能拖，表格必须带 border。
+
+   但 border 模式会多画三样东西，本项目六页表格的观感是「只有横向行线」，
+   不能平白多出竖线和外框：
+     ① `.el-table--border .el-table__cell { border-right }`     单元格竖线
+     ② `.el-table--border::before / ::after`                    表格左右 1px 外框
+     ③ `.el-table--border .el-table__inner-wrapper::after`      内层顶部 1px 线
+   所以这里把这三样精确抵掉，只保留 border 换来的拖拽能力。
+   ⚠️ 只抵 border **多出来**的：`th/td.el-table__cell` 的 border-bottom（行线）
+      在 border 与非 border 两种模式下都有，不碰它。
+   ⚠️ 选择器写到 `.mp-tbl-scroll .el-table.el-table--border`（特异度 0,3,0）：
+      与 EP 那条 `.el-table--border .el-table__cell`（0,2,0）同写在不同文件里，
+      加载顺序不保证，抬一档特异度比赌顺序可靠。 */
+.mp-tbl-scroll .el-table.el-table--border .el-table__cell { border-right: none; }
+.mp-tbl-scroll .el-table.el-table--border::before,
+.mp-tbl-scroll .el-table.el-table--border::after,
+.mp-tbl-scroll .el-table.el-table--border .el-table__inner-wrapper::after { display: none; }
+/* 拖拽的可见提示全靠 EP 自己：鼠标移到可拖列右边界 8px 内时它会设
+   `document.body.style.cursor = 'col-resize'`，松手后列宽即固定。 */
+
 /* -------------------------------------------------------------------------
  * 弹窗：一屏放得下 + 表格过宽时横向滚（2026-10-10）
  *

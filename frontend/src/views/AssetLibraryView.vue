@@ -216,6 +216,7 @@
         stripe
         row-key="id"
         @selection-change="onSelectionChange"
+        border
       >
         <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
              el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
@@ -224,7 +225,7 @@
              列宽 96px 与调用日志/用户管理一致 —— .cell 左右各 12px padding 吃掉
              24px，数字放不下会逐字换行；96px 覆盖到 7 位数。 -->
         <el-table-column type="index" label="#" width="96" :index="rowIndex" />
-      <el-table-column v-if="!narrower" label="预览" width="72" align="center">
+      <el-table-column v-if="!narrower" label="预览" width="72" align="center" resizable>
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。
                刻意不加 loading="lazy"：字节在 prefetchThumbs 里就已进缓存，
@@ -266,7 +267,7 @@
           <el-icon v-else class="al-icon"><document /></el-icon>
         </template>
       </el-table-column>
-      <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="name" label="名称" min-width="160" show-overflow-tooltip resizable />
       <!--
         资源 ID：**显示的就是引用串 `asset:<id>`，不是裸数字**。
         用户往响应模板「资源」格式正文里要粘的就是这一串（后端严格口径见
@@ -285,10 +286,10 @@
         136 能把 `asset:9999999999` 整串放下不截断。给固定 width 而不是 min-width，
         是为了让「名称」继续吃掉剩余余量（窄屏布局见 8a01a3f）。
       -->
-      <el-table-column label="资源 ID" width="136">
+      <el-table-column label="资源 ID" width="136" resizable>
         <template #default="{ row }"><AssetRefCell :id="row.id" /></template>
       </el-table-column>
-      <el-table-column label="类型" width="110">
+      <el-table-column label="类型" width="110" resizable>
         <template #default="{ row }">
           <el-tag size="small" :type="row.kind === 'upload' ? 'success' : 'warning'">
             {{ row.kind === 'upload' ? '本地上传' : '外部链接' }}
@@ -306,17 +307,17 @@
         把它显示出来等于告诉用户「这是个二进制文件」，而他填的是张 png。
         与「大小」列对 url 型的同一套写法（那里是 size_bytes 恒为 0）。
       -->
-      <el-table-column v-if="!narrow" label="文件格式" width="120">
+      <el-table-column v-if="!narrow" label="文件格式" width="120" resizable>
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : row.mime }}
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrow" label="大小" width="96" align="right">
+      <el-table-column v-if="!narrow" label="大小" width="96" align="right" resizable>
         <template #default="{ row }">
           {{ row.kind === 'url' ? '—' : formatBytes(row.size_bytes) }}
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrow" label="尺寸" width="96" align="right">
+      <el-table-column v-if="!narrow" label="尺寸" width="96" align="right" resizable>
         <template #default="{ row }">
           {{ row.width && row.height ? `${row.width}×${row.height}` : '—' }}
         </template>
@@ -330,7 +331,7 @@
         注意 0 **不等于一定删得掉**：绕过 ORM 的写库会让派生列失准，
         真正的删除保护口径见手册 §7.13。
       -->
-      <el-table-column v-if="!narrower" label="引用" width="76" align="right">
+      <el-table-column v-if="!narrower" label="引用" width="76" align="right" resizable>
         <template #default="{ row }">{{ row.ref_count ?? 0 }}</template>
       </el-table-column>
       <!--
@@ -372,7 +373,7 @@
       <!-- 148：编辑(≈28) + gap10 + 滑块(≈40) + gap10 + 删除(≈28) = 116，
                加格内左右各 8px 边距 = 132。原 130 是**三个控件零间距**
                时代的值（.al-ops 当时没有 gap），挤在一起看着像一坨
-               （对抗审计 D/E 项截图实测）。 --><el-table-column label="操作" width="148" fixed="right" align="center">
+               （对抗审计 D/E 项截图实测）。 --><el-table-column label="操作" width="148" fixed="right" align="center" resizable>
         <template #default="{ row }">
           <div v-if="canEdit" class="al-ops">
             <el-button link size="small" type="primary" @click="openEdit(row)">编辑</el-button>
