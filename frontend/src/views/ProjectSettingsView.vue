@@ -507,7 +507,10 @@
         </el-form-item>
         <el-form-item label="有效期">
           <el-select v-model="tokenForm.expires_days" placeholder="永不过期" clearable style="width: 100%">
-            <el-option label="永不过期" :value="null" />
+            <!-- value 用 '' 而不是 null：EP 的 el-option value 类型声明不含 null，
+                 传 null 会在控制台报 type check 警告。'' 同时是 el-select clearable
+                 清除时 emit 的默认值（EP valueOnClear 默认 ''），哨兵天然对齐。 -->
+            <el-option label="永不过期" value="" />
             <el-option label="30 天" :value="30" />
             <el-option label="90 天" :value="90" />
             <el-option label="365 天" :value="365" />
@@ -1306,10 +1309,12 @@ interface ProjectToken {
 const tokens = ref<ProjectToken[]>([])
 const tokenDialogVisible = ref(false)
 const tokenCreating = ref(false)
-const tokenForm = reactive<{ name: string; scopes: 'read' | 'write'; expires_days: number | null }>({
+// expires_days 用 '' 表示「永不过期」（对应 el-option 的 value=""），
+// 提交时才 || null 转成后端要的 null；直接用 null 会让 EP 报 value 类型警告。
+const tokenForm = reactive<{ name: string; scopes: 'read' | 'write'; expires_days: number | '' }>({
   name: '',
   scopes: 'read',
-  expires_days: null,
+  expires_days: '',
 })
 const newTokenRaw = ref('')
 async function loadTokens() {
@@ -1328,7 +1333,8 @@ async function onCreateToken() {
     const { data } = await createProjectToken(projectId.value, {
       name: tokenForm.name.trim(),
       scopes: tokenForm.scopes,
-      expires_days: tokenForm.expires_days,
+      // '' / undefined（clearable 清除）都归一成 null；选项里没有 0，|| 不会误伤
+      expires_days: tokenForm.expires_days || null,
     })
     newTokenRaw.value = data.raw
     tokenForm.name = ''
