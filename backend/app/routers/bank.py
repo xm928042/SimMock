@@ -8,13 +8,13 @@ require_member_strict（公开项目访客不可写）；所有资源都限定�
 from __future__ import annotations
 
 import re
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,8 +23,11 @@ from app.deps import get_current_user, require_member, require_member_strict
 from app.errors import AppError, ErrorCode
 from app.models.bank_operation import BankOperation
 from app.models.bank_variable import (
+    SOURCE_MANUAL,
     VALUE_MAX_BYTES,
+    VARIABLE_SOURCES,
     BankVariable,
+    normalize_source,
     value_fits_column,
     value_size_facts,
     value_size_message,
@@ -38,8 +41,9 @@ from app.schemas.bank import (
     DataSourceRead,
     DataSourceUpdate,
     OperationCreate,
-    OperationPreviewRequest,
     OperationEditRead,
+    OperationPage,
+    OperationPreviewRequest,
     OperationRead,
     OperationRunResult,
     OperationUpdate,
@@ -90,6 +94,11 @@ ProjectWriteDep = Annotated[Project, Depends(require_member_strict)]
 # page_size 的上界 200 由本端点自己的 `Query(le=200)` 负责 ——
 # 那是接口契约的一部分（前端 page-sizes 的最大档），不由 pagination 模块替它决定。
 _VAR_PAGE_SIZE = 20
+
+# 操作列表的默认页长（2026-10-12 服务端分页）。与 `_VAR_PAGE_SIZE` 同值但
+# **刻意不合并成一个常量**：两个端点各自是独立的接口契约，合并之后改一个
+# 会静默改掉另一个（它们的前端分页器档位可以不同）。
+_OP_PAGE_SIZE = 20
 
 
 # ---------------------------------------------------------------------------
@@ -345,16 +354,78 @@ async def get_operation_for_edit(
     return await _get_project_operation(session, project, op_id)
 
 
-@router.get("/projects/{project_id}/bank-operations", response_model=list[OperationRead])
-async def list_operations(project: ProjectDep, session: SessionDep):
+@router.get("/projects/{project_id}/bank-operations", response_model=OperationPage)
+async def list_operations(
+    project: ProjectDep,
+    session: SessionDep,
+    page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
+    page_size: int = Query(_OP_PAGE_SIZE, ge=1, le=200, description="每页条数"),
+    keyword: str | None = Query(None, description="按名称/SQL/URL/备注模糊搜索"),
+    # ⚠️ 用 Literal 而不是 str：非法值自动 422，且 OpenAPI 自文档化
+    # （全仓既有约定，见 `routers/assets.py::list_assets` 的 kind）。
+    op_type: Literal["db_query", "http_request"] | None = Query(
+        None, description="按类型筛选；不传=全部"
+    ),
+):
+    """操作列表：默认 20 条/页，支持关键字与类型筛选。
+
+    实现与 `routers/assets.py::list_assets`、`list_variables` 同构 —— 那个
+    docstring 是本仓分页端点的唯一真源，改一处就要看另一处。这里只记
+    **本端点特有的**两条。
+
+    ## 筛选为什么必须落在这一层（而不是前端过滤 rows）
+
+    本端点 2026-10-12 之前返回**全量数组**、筛选由前端 computed 做。改成服务端
+    分页后那条路就走不通了：先 count 再 offset/limit，前端过滤只能筛当前这
+    20 条，`total` 仍是未筛前的数，翻页还会漏项 —— 用户搜一个确实存在的操作
+    却看到空列表，还以为操作没了。所以 keyword / op_type 都进 where。
+
+    ## `keyword` 命中四个字段，是 OR 不是 AND
+
+    「搜一个词」在用户心里是「哪儿出现都算」，所以 name / sql_text / http_url /
+    description 各自转义后 LIKE 再 `or_` 合并。**不能**先把四个字段拼成一串再
+    匹配：那样 name=`user` + sql=`SELECT` 会被 haystack 里的空格变成跨字段
+    通配符（"user select" 命中 name=user、sql=SELECT **另一列** 的行）。
+
+    转义走全仓唯一一份的 `app/utils/like.py`（与 `list_assets`、
+    `list_variables` 同一份，四处各写必然分叉）：用户搜 `%` 若不被转义就是
+    `LIKE '%%%'` = 匹配全部行，而他以为搜的是一个百分号。
+
+    排序保持 `id` 升序（改造前就是这个次序）。`id` 是唯一键，所以分页之间
+    不会重复也不会漏行 —— 非唯一排序字段的分页是会抖的。
+    """
+    where = [BankOperation.project_id == project.id]
+    if keyword and keyword.strip():
+        # 四个字段各匹配一次（理由见 docstring：不能拼成一串再匹配）
+        pat = like_pattern(keyword)
+        where.append(or_(
+            BankOperation.name.like(pat, escape=LIKE_ESCAPE),
+            BankOperation.sql_text.like(pat, escape=LIKE_ESCAPE),
+            BankOperation.http_url.like(pat, escape=LIKE_ESCAPE),
+            BankOperation.description.like(pat, escape=LIKE_ESCAPE),
+        ))
+    if op_type is not None:
+        where.append(BankOperation.op_type == op_type)
+    total = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(BankOperation).where(*where)
+            )
+        ).scalar()
+        or 0
+    )
     rows = (
         await session.execute(
             select(BankOperation)
-            .where(BankOperation.project_id == project.id)
+            .where(*where)
             .order_by(BankOperation.id)
+            .offset(page_offset(page, page_size))
+            .limit(page_size)
         )
     ).scalars().all()
-    return [OperationRead.model_validate(op) for op in rows]
+    return OperationPage(
+        items=[OperationRead.model_validate(op) for op in rows], total=total
+    )
 
 
 class BankUsageEntry(BaseModel):
@@ -467,17 +538,17 @@ async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
                     "name": f"{api_name.get(ex.api_id, '')} / {ex.name}",
                 })
         body = ex.response_body or ""
-        # 手动变量引用形态：${vars.global.X}（2026-10-12 迁移后的规范名）/
-        # ${vars.project.X}（deprecated 别名，同值）与裸 ${vars.X}；
-        # ${vars.bank.X} 指前置捕获，不计入手动变量（命名空间不同）。
-        # 两个名字都要认：本字段是公开 API（BankUsage.variables[].used_by_count），
-        # 只认旧名会让按规范名写的模板返回 0 次引用——会撒谎的契约。
-        for m in set(re.findall(r"\$\{vars\.(?:project|global)\.([A-Za-z_][A-Za-z0-9_]*)", body)):
+        # 变量引用形态：${vars.global.X}（项目级）与 ${vars.bank.X}（接口级捕获）。
+        # 两者都是受支持的命名空间，漏掉任何一个都会让该形态的引用被记 0 次——
+        # 那是会撒谎的统计。2026-10-13：project 已删除，不再计数也不再排除。
+        for m in set(re.findall(
+            r"\$\{vars\.(?:global|bank)\.([A-Za-z_][A-Za-z0-9_]*)", body
+        )):
             var_use[m] = var_use.get(m, 0) + 1
-        # 排除元组必须含 global/project：它们是被上一行处理过的**命名空间**，
+        # 排除元组必须含 global/bank：它们是被上一行处理过的**命名空间**，
         # 漏了就会被这里当成「名为 global 的变量的引用」计数。
         for m in set(re.findall(r"\$\{vars\.([A-Za-z_][A-Za-z0-9_]*)(?:[.\[]|$)", body)):
-            if m not in ("project", "global", "bank"):
+            if m not in ("global", "bank"):
                 var_use[m] = var_use.get(m, 0) + 1
     ops = (
         (await session.execute(
@@ -743,10 +814,10 @@ async def _write_project_vars(
     _, proj_values = split_captures(op.capture_rules, result)
     if not proj_values:
         return {}, []
-    writes = {
-        name: {"value": value, "source": op.name or ""}
-        for name, value in proj_values.items()
-    }
+    # 不传 source：2026-10-12 起 bank_variables.source 是受控枚举（手动/自动写入），
+    # upsert_project_writes 一律写 SOURCE_AUTO，入参的 source 键没有读者。
+    # "哪个操作改了这个变量"查调用日志 steps_detail，不塞在这张表里。
+    writes = {name: {"value": value} for name, value in proj_values.items()}
     skipped = await upsert_project_writes(session, project_id, writes)
     skipped_names = {name for name, _ in skipped}
     written = {
@@ -1081,27 +1152,40 @@ def _store_refused_error(name: str, value: str) -> AppError:
 
 
 @router.get("/projects/{project_id}/bank-variables/sources")
-async def list_variable_sources(project: ProjectDep, session: SessionDep):
-    """返回本项目变量**实际出现过**的 source 取值（distinct，按出现次数降序）。
+async def list_variable_sources(project: ProjectDep):
+    """返回变量来源的**固定枚举**（手动 / 自动写入），与项目里有没有数据无关。
 
-    为什么不能在前端硬编码选项：`source` 不是固定枚举，而是**写入来源**——
-    手工建的是「手动」，mock 捕获回写的是「回写」或具体操作名（见
-    `routers/mock.py::_upsert_project_writes`，`source=操作名`，超 20 字符截断）。
-    硬编码「手动/导入」这类列表会漏掉真实值，用户在下拉里看不到自己要筛的那项，
-    而这没有任何报错。所以选项必须由后端给。
+    2026-10-12 翻转：这个端点原先返回 `SELECT distinct source`（本项目实际出现
+    过的写入来源），2026-10-11 的 UI 审计还把「必须动态取」记成已知取舍 #4。
+    那条取舍的前提是「source 不是固定枚举」—— 而用户随后拍定把来源收窄成
+    **分类**（`app/models/bank_variable.py` 顶部有完整理由），前提就没了：
 
-    上限 50：一个项目的写入来源通常个位数；截断只为防脏数据把下拉撑爆。
+    - 动态取法在项目没有接口写回的变量时，下拉只剩「手动」一项，筛选失效
+      （用户 2026-10-12 实测报的就是这个）；
+    - 有写回时下拉里出现的是**操作名**（「测试」「登录接口」），那不是分类。
+
+    所以选项改成恒定两项，空库也返回两项。仍然由后端给而不是前端硬编码：
+    枚举的唯一真相在模型层（`VARIABLE_SOURCES`），前端多一个消费者就多一处
+    会漂的副本；`list_variables` 也只接受这两个值（别的 400），前端万一拿了
+    过期标签会**当场报错**，而不是安静地筛出 0 条。
     """
-    rows = (
-        await session.execute(
-            select(BankVariable.source, func.count())
-            .where(BankVariable.project_id == project.id)
-            .group_by(BankVariable.source)
-            .order_by(func.count().desc(), BankVariable.source)
-            .limit(50)
-        )
-    ).all()
-    return {"items": [r[0] for r in rows if r[0]]}
+    return {"items": list(VARIABLE_SOURCES)}
+
+
+def _variable_read(var: BankVariable) -> VariableRead:
+    """ORM 行 → 响应体，`source` 归一成枚举值。
+
+    为什么不在 schema 里做：`VariableRead` 是 `from_attributes=True` 的直翻，
+    加归一就得给它挂 validator，而「库里存的可能是 2026-10-12 之前的操作名」
+    这件事只有**变量这一条链路**知道（其它表也有 source 列，语义各不相同）。
+    归一放在这里，读的人一眼能看到哪条出口做了归一。
+
+    三处出口（列表 / 新建 / 编辑）都走它，否则列表页显示「自动写入」、
+    编辑弹窗显示「测试」，同一行数据两个说法。
+    """
+    out = VariableRead.model_validate(var)
+    out.source = normalize_source(var.source)
+    return out
 
 
 @router.get("/projects/{project_id}/bank-variables", response_model=VariablePage)
@@ -1111,7 +1195,13 @@ async def list_variables(
     page: int = Query(1, ge=1, le=MAX_PAGE, description="页码，从 1 开始"),
     page_size: int = Query(_VAR_PAGE_SIZE, ge=1, le=200, description="每页条数"),
     keyword: str | None = Query(None, description="按变量名模糊搜索"),
-    source: str | None = Query(None, description="按来源精确筛选；不传=全部"),
+    # ⚠️ 不用 Literal：那会先出 422，破坏既定的 400 口径（见 docstring 的「未知值
+    # 400」一节与 tests/test_bank_variable_source.py 的钉断）。合法值靠 description
+    # 告知 OpenAPI 消费方，不靠类型系统——这里的枚举真相在模型层 VARIABLE_SOURCES。
+    source: str | None = Query(
+        None,
+        description="按来源精确筛选；不传=全部。仅接受：手动 / 自动写入，其它值 400",
+    ),
     masked: bool = False,
 ):
     """变量列表：默认 20 条/页，支持按变量名模糊搜索、按来源精确筛选。
@@ -1150,15 +1240,36 @@ async def list_variables(
     与 `list_assets` 同一口径：`total` 驱动分页器，所以它必须是「当前条件下
     还剩多少条」而不是「全项目一共多少条」。不带 keyword 时两者相等，
     所以「默认第一页 total = 变量全量数」是特例而非另一套规则。
+
+    ## `source` 只认两个枚举值，别的 400
+
+    2026-10-12 起 source 是**受控枚举**（手动 / 自动写入）。传第三个值一律
+    400，不静默返回空列表 —— 与上面 `page` 用 `ge=1` 是同一条立场：答非所问
+    比报错更坏。用户点了一个筛选项却看到空列表，他分不清是「真没数据」还是
+    「选项坏了」，而这两者的处置完全相反。
+
+    等值口径（不是 LIKE）：分类是精确的一档，没有「模糊匹配来源」的需求。
+    ⚠️ 空串必须 strip() 后判空 —— `source = ''` 一条都不返回，而用户看到的
+    是「筛选条件没生效」。前端已经把空串转成 undefined，这里是第二道。
     """
     where = [BankVariable.project_id == project.id]
     if keyword and keyword.strip():
         where.append(BankVariable.name.like(like_pattern(keyword), escape=LIKE_ESCAPE))
-    # 来源精确匹配（等值，不是 LIKE）：source 是受控枚举（手动/导入），
-    # 前端下拉给值，用户填不出自由文本。⚠️ 必须 strip() 后判空 —— 空串传给
-    # SQL 是 `source = ''`，一条都不返回，而用户看到的是「筛选条件没生效」。
+    # 来源筛选：分类口径，见 docstring。⚠️ 「自动写入」判 `!= '手动'` 而**不是**
+    # 等值 —— 库里还有 2026-10-12 之前写入的存量行，source 是操作名（如「测试」），
+    # 按定义它们就是自动写入的。等值判会把它们漏掉，而读取层（_variable_read）
+    # 又把它们显示成「自动写入」—— 显示说它算、筛选说它不算，是自相矛盾。
     if source and source.strip():
-        where.append(BankVariable.source == source.strip())
+        want = source.strip()
+        if want not in VARIABLE_SOURCES:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"来源筛选只支持 {' / '.join(VARIABLE_SOURCES)}，收到 {want!r}",
+            )
+        if want == SOURCE_MANUAL:
+            where.append(BankVariable.source == SOURCE_MANUAL)
+        else:
+            where.append(BankVariable.source != SOURCE_MANUAL)
     total = int(
         (
             await session.execute(
@@ -1178,7 +1289,7 @@ async def list_variables(
     ).scalars().all()
     out: list[VariableRead] = []
     for v in rows:
-        vr = VariableRead.model_validate(v)
+        vr = _variable_read(v)
         if masked:
             vr.value = mask_step_value(v.value)
         out.append(vr)
@@ -1256,7 +1367,7 @@ async def create_variable(
         await session.rollback()
         raise _store_refused_error(payload.name, payload.value or "")
     await session.refresh(var)
-    return VariableRead.model_validate(var)
+    return _variable_read(var)
 
 
 @router.put("/projects/{project_id}/bank-variables/{var_id}", response_model=VariableRead)
@@ -1293,7 +1404,7 @@ async def update_variable(
         await session.rollback()
         raise _store_refused_error(effective_name, payload.value or "")
     await session.refresh(var)
-    return VariableRead.model_validate(var)
+    return _variable_read(var)
 
 
 class BankVariableBatchDeleteIn(BaseModel):
@@ -1317,7 +1428,7 @@ async def batch_delete_variables(
     """批量删除变量：逐条删、逐条记账，不做整批原子。
 
     变量没有单删那样的引用判定（删除变量不影响任何模板 —— 模板引用的是
-    `${vars.project.名}` 这个**名字**，渲染时找不到就留空，不会坏掉），
+    `${vars.global.名}` 这个**名字**，渲染时找不到就留空，不会坏掉），
     所以这里唯一的失败原因是「不存在 / 已被别人删掉」。仍然逐条记账而不是
     整批原子：并发下有人删掉了其中一条，整批回滚会让用户以为一条都没删。
     """

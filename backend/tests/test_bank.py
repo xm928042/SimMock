@@ -4,7 +4,7 @@
 - 密码永不回显（任何读接口）
 - 只读闸门：UPDATE/多语句/注释夹带全部拒绝
 - SSRF：http_request 指向私网地址直接 400
-- pre_steps 注入 ${vars.bank.*}：真实 MySQL 数据源端到端验证（无 MySQL 时跳过）
+- pre_steps 注入 ${vars.global.*}：真实 MySQL 数据源端到端验证（无 MySQL 时跳过）
 """
 
 from __future__ import annotations
@@ -199,7 +199,7 @@ async def _seed_mock_chain(session, project: Project, op_id: int | None):
     ex = ApiExample(
         api_id=api.id,
         name="默认",
-        response_body='{"v": "${vars.bank.ok}"}',
+        response_body='{"v": "${vars.global.ok}"}',
         response_format="json",
         is_default=True,
         pre_steps=[{"op_id": op_id}] if op_id else None,
@@ -214,7 +214,7 @@ async def _seed_mock_chain(session, project: Project, op_id: int | None):
     reason="端到端真查库需要 MySQL（本地 docker 13306）",
 )
 async def test_pre_steps_real_mysql_injects_bank_vars(session):
-    """数据银行端到端：数据源 → 查询操作 → pre_steps → ${vars.bank.*} 渲染。"""
+    """数据银行端到端：数据源 → 查询操作 → pre_steps → ${vars.global.*} 渲染。"""
     u, p = await _seed(session, "banke2e")
     async with _client() as c:
         # 1. 登记数据源（指向测试库自身）
@@ -267,14 +267,14 @@ async def test_pre_steps_real_mysql_injects_bank_vars(session):
         run_body = r_run.json()
         assert run_body["capture"] == {"ok": 1, "greeting": "hello"}
 
-        # 5. mock 命中：pre_steps 先查库，模板引用 ${vars.bank.*}
+        # 5. mock 命中：pre_steps 先查库，模板引用 ${vars.global.*}
         api, ex = await _seed_mock_chain(session, p, op_id)
         r_mock = await c.get(f"/mock/{p.code}/v")
         assert r_mock.status_code == 200, r_mock.text
         assert r_mock.json() == {"v": 1}
 
         # 6. 模板同时引用捕获变量与问候语
-        ex.response_body = '{"ok": "${vars.bank.ok}", "g": "${vars.bank.greeting}"}'
+        ex.response_body = '{"ok": "${vars.global.ok}", "g": "${vars.global.greeting}"}'
         await session.commit()
         r_mock2 = await c.get(f"/mock/{p.code}/v")
         assert r_mock2.json() == {"ok": 1, "g": "hello"}
@@ -295,7 +295,7 @@ async def test_pre_steps_missing_operation_returns_pre_steps_failed(session):
 
 
 async def test_project_vars_render(session):
-    """数据银行手动变量 ${vars.project.*} 在 mock 模板中可用。"""
+    """数据银行手动变量 ${vars.global.*} 在 mock 模板中可用。"""
     from app.models.bank_variable import BankVariable
 
     u, p = await _seed(session, "bankvars")
@@ -315,7 +315,7 @@ async def test_project_vars_render(session):
             ApiExample(
                 api_id=api.id,
                 name="默认",
-                response_body='{"env": "${vars.project.env_name}"}',
+                response_body='{"env": "${vars.global.env_name}"}',
                 response_format="json",
                 is_default=True,
             )
@@ -349,7 +349,17 @@ async def test_pre_steps_failed_detail_not_in_response_but_in_log(session):
 
 
 async def test_bank_variable_put_rename_and_conflict_409(session):
-    """PUT 改名真实可达；重名 409（对称于 create）。"""
+    """PUT 改名真实可达；重名 409（对称于 create）。
+
+    2026-10-12 加断言：PUT 出口也必须归一 source（`_variable_read` 的第三个出口）。
+    少了它，将来有人把 `update_variable` 「简化」成 `return var`（指望
+    `response_model` 的 from_attributes 自动序列化），一条 source='查用户' 的存量行
+    经 PUT 后会原样泄露操作名，而没有任何测试会红 —— 于是同一行数据在列表里显示
+    「自动写入」、在编辑弹窗里显示「查用户」。
+    """
+    from sqlalchemy import select as _sel
+
+    from app.models.bank_variable import SOURCE_AUTO, BankVariable
     _, p = await _seed(session, "varput")
     async with _client() as c:
         r1 = await c.post(
@@ -359,12 +369,18 @@ async def test_bank_variable_put_rename_and_conflict_409(session):
         )
         assert r1.status_code == 201
         var_id = r1.json()["id"]
+        # 造一条 2026-10-12 之前的存量行：库里 source 存的是操作名
+        row = (await session.execute(
+            _sel(BankVariable).where(BankVariable.id == var_id))).scalar_one()
+        row.source = "查用户"
+        await session.commit()
         r2 = await c.put(
             f"/api/v1/projects/{p.id}/bank-variables/{var_id}",
             headers=_bearer("alice"),
             json={"name": "alpha2", "value": "v2"},
         )
         assert r2.status_code == 200 and r2.json()["name"] == "alpha2"
+        assert r2.json()["source"] == SOURCE_AUTO, r2.text
         r3 = await c.post(
             f"/api/v1/projects/{p.id}/bank-variables",
             headers=_bearer("alice"),
@@ -447,45 +463,71 @@ async def test_bank_usage_counts(session):
 
 
 @pytest.mark.asyncio
-async def test_bank_usage_counts_vars_global_references(session):
-    """bank-usage 的变量计数必须认规范名 ${vars.global.X}（2026-10-12 迁移）。
+async def test_bank_usage_counts_both_live_namespaces(session):
+    """bank-usage 的变量计数必须同时认 ${vars.global.X} 与 ${vars.bank.X}。
 
-    used_by_count 是**公开 API 字段**。迁移前 bank.py 的计数正则只认旧名
-    ``r"\\$\\{vars\\.project\\.(...)"``，于是按规范名写的模板在此接口返回
-    0 次引用——一个会撒谎的契约（手册 §7.4 与 BankOpDialog 都教用户写 global）。
-    同时第二处正则的排除元组 ("project", "bank") 漏了 "global"，模板里出现
-    ${vars.global.x} 会被当成「名为 global 的变量的引用」计数。
+    used_by_count 是**公开 API 字段**。历史上计数正则只认旧名，于是按规范名写的
+    模板在此接口返回 0 次引用——一个会撒谎的契约。2026-10-13 起受支持的命名空间是
+    两个**层级**：global（项目级落库变量）与 bank（接口级请求期捕获），漏掉任何一个
+    都会让该形态的引用被记 0 次。
 
-    两个 example 分开写：同一模板里两个名字指向同一变量时 set() 会去重，
-    合成一条只能证明「至少有一个名字被认」，分两条才能分别钉住 global 与 project。
+    同时第二处正则的排除元组必须含 global/bank：模板里出现 ${vars.global.x} 会被
+    当成「名为 global 的变量的引用」计数。
+
+    两个 example 分开写：同一模板里两个名字指向同一变量时 set() 会去重，合成一条
+    只能证明「至少一个名字被认」，分两条才能分别钉住 global 与 bank。
     """
     _, p = await _seed(session, "usageglobal")
     from app.models.bank_variable import BankVariable
 
     session.add(BankVariable(project_id=p.id, name="env_name", value="staging"))
     # 陷阱变量：名字恰为命名空间本身，专抓排除元组漏项
-    for nm in ("global", "project", "bank"):
+    for nm in ("global", "bank"):
         session.add(BankVariable(project_id=p.id, name=nm, value="trap"))
     await session.commit()
     api = Api(project_id=p.id, method="GET", path="/g", match_type="exact")
     session.add(api)
     await session.commit()
     await session.refresh(api)
-    session.add(ApiExample(api_id=api.id, name="规范名", is_default=True,
+    session.add(ApiExample(api_id=api.id, name="项目级", is_default=True,
                            response_body='{"env": "${vars.global.env_name}"}'))
-    session.add(ApiExample(api_id=api.id, name="旧名", is_default=False,
+    session.add(ApiExample(api_id=api.id, name="接口级", is_default=False,
+                           response_body='{"env": "${vars.bank.env_name}"}'))
+    await session.commit()
+    async with _client() as c:
+        r = await c.get(f"/api/v1/projects/{p.id}/bank-usage", headers=_bearer("alice"))
+    assert r.status_code == 200, r.text
+    counts = {v["name"]: v["used_by_count"] for v in r.json()["variables"]}
+    # 两个层级各记一次（漏 bank 或漏 global 时这里是 1）
+    assert counts["env_name"] == 2, counts
+    # 命名空间本身不是变量名：不能被第二处正则误计（漏加时这里是 1）
+    assert counts["global"] == 0, counts
+    assert counts["bank"] == 0, counts
+
+
+async def test_bank_usage_does_not_count_removed_project_namespace(session):
+    """已删除的 ${vars.project.X} 不再计数（2026-10-13 project 命名空间整体移除）。
+
+    统一到 global、不做别名。计数正则只认 global/bank，所以旧写法既不增加
+    env_name 的引用数——钉的是「旧写法不产生任何计数」这个用户可观察的结果。
+    """
+    _, p = await _seed(session, "usageprojectgone")
+    from app.models.bank_variable import BankVariable
+
+    session.add(BankVariable(project_id=p.id, name="env_name", value="staging"))
+    await session.commit()
+    api = Api(project_id=p.id, method="GET", path="/gp", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add(ApiExample(api_id=api.id, name="旧写法", is_default=True,
                            response_body='{"env": "${vars.project.env_name}"}'))
     await session.commit()
     async with _client() as c:
         r = await c.get(f"/api/v1/projects/{p.id}/bank-usage", headers=_bearer("alice"))
     assert r.status_code == 200, r.text
     counts = {v["name"]: v["used_by_count"] for v in r.json()["variables"]}
-    # 规范名与旧名各记一次（漏 global 时这里是 1）
-    assert counts["env_name"] == 2, counts
-    # 命名空间本身不是变量名：不能被第二处正则误计（漏加 global 时这里是 1）
-    assert counts["global"] == 0, counts
-    assert counts["project"] == 0, counts
-    assert counts["bank"] == 0, counts
+    assert counts.get("env_name", 0) == 0, f"旧写法不该计数：{counts}"
 
 
 @pytest.mark.asyncio
@@ -784,6 +826,7 @@ async def test_write_op_in_mock_pre_steps_executes(session, tmp_path):
         session.add(ApiExample(
             api_id=api.id, name="默认", is_default=True,
             response_format="json",
+            # capture_rules 没写 scope ⇒ 接口级捕获，归 vars.bank
             response_body='{"n": "${vars.bank.n}"}',
         ))
         await session.commit()
@@ -1572,7 +1615,7 @@ async def test_write_switch_null_on_create_rejected_400(session, tmp_path):
 
 async def test_bank_variable_read_exposes_source_and_updated_at(session):
     """VariableRead 暴露 source/updated_at（全局变量页来源/更新时间列的数据源）。"""
-    from app.models.bank_variable import BankVariable
+    from app.models.bank_variable import SOURCE_AUTO, BankVariable
 
     _, p = await _seed(session, "varsrc")
     async with _client() as c:
@@ -1586,7 +1629,8 @@ async def test_bank_variable_read_exposes_source_and_updated_at(session):
         body = r.json()
         assert body["source"] == "手动", body
         assert body["updated_at"], "更新时间不得为空"
-        # 模拟请求期回写（mock.py 口径）：source 置为操作名
+        # 模拟 2026-10-12 之前的存量行：source 存的是操作名（读取层应归一成
+        # 「自动写入」，这正是 normalize_source 存在的理由）
         row = (await session.execute(
             select(BankVariable).where(BankVariable.id == body["id"])
         )).scalar_one()
@@ -1599,14 +1643,14 @@ async def test_bank_variable_read_exposes_source_and_updated_at(session):
             )
             assert rl.status_code == 200, rl.text
             got = {v["name"]: v for v in rl.json()["items"]}
-            assert got["tk"]["source"] == "查用户", rl.text
+            assert got["tk"]["source"] == SOURCE_AUTO, rl.text
             assert got["tk"]["updated_at"], "更新时间不得为空"
         # 掩码只改写 value，不碰来源字段
         rm = await c.get(
             f"/api/v1/projects/{p.id}/bank-variables?masked=true", headers=H)
         gotm = {v["name"]: v for v in rm.json()["items"]}
         assert gotm["tk"]["value"] == "sec***", rm.text
-        assert gotm["tk"]["source"] == "查用户", rm.text
+        assert gotm["tk"]["source"] == SOURCE_AUTO, rm.text
 
 
 # ---------------------------------------------------------------------------
@@ -2651,8 +2695,10 @@ async def test_list_masks_header_values_but_edit_endpoint_returns_them(session):
                               http_headers={"Authorization": "Bearer s3cret",
                                             "X-Trace": "abc"})
     async with _client() as c:
+        # ⚠️ 读 .items：2026-10-12 起 list_operations 返回分页信封 {items,total}，
+        #    不再是裸数组。直接把 .json() 当列表遍历会 TypeError（遍历到的是键名）。
         listed = (await c.get(f"/api/v1/projects/{p.id}/bank-operations",
-                              headers=_bearer("alice"))).json()
+                              headers=_bearer("alice"))).json()["items"]
         one = await c.get(
             f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
             headers=_bearer("alice"))
@@ -2752,8 +2798,9 @@ async def test_list_masks_form_values_but_edit_returns_them(session):
                         {"key": "pwd", "value": "s3cret"}],
     )
     async with _client() as c:
+        # 同上：信封化后要读 .items（见上一个测试的同款注释）
         listed = (await c.get(f"/api/v1/projects/{p.id}/bank-operations",
-                              headers=_bearer("alice"))).json()
+                              headers=_bearer("alice"))).json()["items"]
         one = await c.get(
             f"/api/v1/projects/{p.id}/bank-operations/{op_id}",
             headers=_bearer("alice"))

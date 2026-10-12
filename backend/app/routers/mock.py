@@ -67,6 +67,7 @@ from app.services.step_runner import (
 # 从定义处 import 而不是从 step_runner 转发过来：step_runner 只是它的消费者，
 # 从那里 import 会把「谁在用」错记成「谁定义它」。
 from app.utils.redact import redact_url
+from app.utils.datetimes import localize_datetimes
 from app.models.project import Project
 from sqlalchemy import select
 from app.template import (
@@ -151,9 +152,9 @@ async def _resolve_and_run_steps(
     steps 形如 [{"op_id": 5}, {"op_id": 6}]；操作必须属于同一项目。
     步骤可带可选降级配置 {"op_id": 5, "required": false, "fallback": {"token": "x"}}
     （REQ-048）：可选步骤失败时用 fallback 变量继续，不阻断渲染。
-    返回 (bank, project_writes)：bank 进 ${vars.bank.*}；project_writes
-    形如 {变量名: {"value": 值, "source": 操作名}}，由调用方 upsert
-    bank_variables。details 列表由执行器逐项填充步骤明细。
+    返回 (bank, project_writes)：bank 进 ${vars.global.*}；project_writes
+    形如 {变量名: {"value": 值}}，由调用方 upsert bank_variables（来源一律置
+    「自动写入」，见 app/services/project_var_writeback.py）。details 列表由执行器逐项填充步骤明细。
     phase 仅影响错误文案（"前置"/"后置"）。
     每步超时由步骤配置自带（timeout_ms，缺省 10s），本函数不再设整段上限。
     user：调用方身份；mock 公开渲染传 None（匿名）。门**只查项目级**
@@ -286,8 +287,8 @@ async def _resolve_and_run_steps(
     return bank, project_writes
 
 
-async def _load_project_vars(session, project_id: int) -> dict:
-    """重载项目手动变量（含写回行），供模板 vars.global / vars.project 上下文使用。"""
+async def _load_global_vars(session, project_id: int) -> dict:
+    """重载全局手动变量（含写回行），供模板 vars.global 上下文使用。"""
     rows = (
         await session.execute(
             select(BankVariable).where(BankVariable.project_id == project_id)
@@ -296,35 +297,29 @@ async def _load_project_vars(session, project_id: int) -> dict:
     return {v.name: v.value for v in rows}
 
 
-def _set_global_vars(vars_ctx: dict, values: dict) -> None:
-    """把项目级变量同时挂到 `global`（规范名）与 `project`（deprecated 别名）。
+def _localize_captures(captures: dict) -> dict:
+    """把本次请求期捕获的值里的 datetime 转成本机时区文本。
 
-    为什么要一个函数而不是在调用处写两行赋值：mock 链路在前后置步骤写回后会
-    **重载**（见下面两处 `_set_global_vars` 调用）。若只在初始化时
-    `vars_ctx["global"] = vars_ctx["project"]` 赋一次同一对象，重载把 `project`
-    换成新 dict 后，`global` 仍持旧对象 —— 写回产生的新变量在 `${vars.global.x}`
-    里取不到，而 `${vars.project.x}` 取得到。用户按 UI 教的写法反而失效。
-    收进函数后，「两个键必须一起动」是结构性的，后来人漏改一处也编译不过。
+    SQL 查出的 DATETIME 是 naive UTC，原样进 vars.bank 会让模板渲染出 UTC 字符串
+    （用户在本机看到少 8 小时）。落库那份已经由 serialize_write_value 转过了，这里补的
+    是"还没落库"的实时捕获。
+
+    ⚠️ 只做本地化，**不合并**：vars.bank（本次请求期捕获，接口级）与 vars.global
+    （项目级落库变量）是两个层级，合成一个命名空间会让接口级临时值污染项目级。
     """
-    vars_ctx["project"] = values
-    vars_ctx["global"] = values
+    return localize_datetimes(captures or {})
 
 
 # 响应头自动识别守卫的“已知”集合（与前端 varTokens.shouldRender、手册 §6.2
 # 三方对账，R2 契约审计）：
 # - 函数库函数名（注册表实证：random_str/random_int/uuid_v4/uuid_short/now/…，
 #   无 upper/lower/裸 uuid；动态取注册表，不硬编码）
-# - request. / faker. / path. / vars.bank. / vars.global.（规范名）/
-#   vars.project.（deprecated 别名，继续可用）
+# - request. / faker. / path. / vars.bank.（接口级捕获）/ vars.global.（项目级）前缀
 # 其余（裸表达式/字符串字面量/dict 字面量/未知函数）一律按字面量透出，永不求值。
-_HEADER_KNOWN_NS = (
-    "request.",
-    "faker.",
-    "path.",
-    "vars.bank.",
-    "vars.project.",
-    "vars.global.",
-)
+# ⚠️ 与前端 varTokens.classifyInner、手册 §6.2 三方对账：bank 与 global 是**两个
+#    层级**（接口级捕获 vs 项目级落库变量），删任何一个都会造成「前端不渲染但后端
+#    求值」或反之的不一致。2026-10-13 删除的是 project（统一到 global），不是 bank。
+_HEADER_KNOWN_NS = ("request.", "faker.", "path.", "vars.bank.", "vars.global.")
 _HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
 
@@ -555,13 +550,14 @@ async def mock_entry(
         for k, v in project.global_headers.items():
             final_headers[str(k)] = str(v)
 
-    # ---- 数据银行：项目变量 + 前后置步骤（0037 起 Api 级，模板级回落）--
-    # 手动变量 → ${vars.global.*}（规范名，${vars.project.*} 是 deprecated
-    # 别名，同值）；步骤捕获 → ${vars.bank.*}；scope=project 的捕获写回
-    # bank_variables（source=操作名），落库后经 _set_global_vars 重载两个键，
-    # 保证同请求后续模板可见。
-    vars_ctx: dict = {"bank": {}, "project": {}, "global": {}}
-    _set_global_vars(vars_ctx, await _load_project_vars(session, project.id))
+    # ---- 数据银行：项目级变量 + 前后置步骤（0037 起 Api 级，模板级回落）--
+    # 两个层级，分开挂：
+    #   ${vars.global.*} ← bank_variables 落库的项目级变量（跨接口共享）
+    #   ${vars.bank.*}   ← 本次请求期捕获（当前接口前后置步骤产出，不落库）
+    # scope=project 的捕获写回 bank_variables（source=自动写入），落库后重载
+    # vars.global，保证同请求后续模板可见；重载**不碰** vars.bank。
+    vars_ctx: dict = {"bank": {}, "global": {}}
+    vars_ctx["global"] = await _load_global_vars(session, project.id)
 
     # 请求体 JSON 解析提前：前后置 binds 共用（:request.body.*）。
     body_json = None
@@ -606,13 +602,15 @@ async def mock_entry(
                 session, project.id, pre_cfg,
                 binds=_request_binds(), phase="前置", details=pre_details,
             )
-            vars_ctx["bank"] = pre_bank
+            # 前置 scope=bank 捕获：请求期值，挂**接口级** vars.bank，
+            # 不并进 vars.global（两个层级，合成一个会让临时值污染项目级）
+            vars_ctx["bank"] = _localize_captures(pre_bank)
             if pre_writes:
                 await _upsert_project_writes(
                     session, project.id, pre_writes, details=pre_details,
                 )
-                _set_global_vars(
-                    vars_ctx, await _load_project_vars(session, project.id))
+                # 重载落库的项目级变量（已含刚写回的行）；vars.bank 不受影响
+                vars_ctx["global"] = await _load_global_vars(session, project.id)
         except AppError as e:
             # 生产排障主入口：对外 500 已脱敏，细节只在这里与调用日志
             logger.warning(
@@ -703,7 +701,7 @@ async def mock_entry(
         # asset 格式的 body 是**静态引用**，不是模板（规格 §2-D12）：v1 只认
         # `asset:<数字>`，插值引用一律拒。所以这里**不渲染**。
         #
-        # 为什么不是「渲染完再严格解析」：那样 `asset:${vars.bank.avatar_id}`
+        # 为什么不是「渲染完再严格解析」：那样 `asset:${vars.global.avatar_id}`
         # 会在变量有值时渲染成合法引用并被放行 —— 而那个引用对
         # `asset_refs` 派生列（删除保护用的同一套正则）是**不可见的**，
         # 于是「删掉正在被引用的资源」这条防线被绕开，正是 D12 要关的洞。
@@ -786,12 +784,11 @@ async def mock_entry(
             )
             if post_writes:
                 # 后置写回持久化（同请求已无模板可消费，重载仅保上下文一致）；
-                # 下一次请求的 ${vars.global.*} / ${vars.project.*} 可见。
+                # 下一次请求的 ${vars.global.*} 可见。
                 await _upsert_project_writes(
                     session, project.id, post_writes, details=post_details,
                 )
-                _set_global_vars(
-                    vars_ctx, await _load_project_vars(session, project.id))
+                vars_ctx["global"] = await _load_global_vars(session, project.id)
         except AppError as e:
             logger.warning(
                 "后置步骤执行失败：project=%s api=%s example=%s code=%s detail=%.500s",
@@ -836,7 +833,7 @@ async def mock_entry(
     )
 
     # 500 错误分支统一出口：前置步骤失败优先于渲染失败——步骤没跑成功时，
-    # 模板引用的 ${vars.bank.*} 必然未定义，报 pre_steps_failed 才是根因。
+    # 模板引用的 ${vars.global.*} 必然未定义，报 pre_steps_failed 才是根因。
     error_payload: dict | None = None
     error_rule: str | None = None
     if pre_steps_error is not None:

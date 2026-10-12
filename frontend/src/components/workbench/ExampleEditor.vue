@@ -125,6 +125,7 @@
                   :suggestions="headerNameSuggestions"
                   :bank-vars="captureVarNames"
                   :bank-var-sources="bankVarSources"
+                  :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('headers', idx)"
                 />
@@ -155,6 +156,7 @@
                   key-placeholder="Query 参数名"
                   :bank-vars="captureVarNames"
                   :bank-var-sources="bankVarSources"
+                  :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('query', idx)"
                 />
@@ -186,6 +188,7 @@
                   :suggestions="pathParamSuggestions"
                   :bank-vars="captureVarNames"
                   :bank-var-sources="bankVarSources"
+                  :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('path', idx)"
                 />
@@ -222,6 +225,7 @@
                   :key-title="'Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配'"
                   :bank-vars="captureVarNames"
                   :bank-var-sources="bankVarSources"
+                  :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('body', idx)"
                 />
@@ -265,7 +269,7 @@
                让人白填一个被忽略的值，比不让人填更糟。
                `locked-keys` 的比对大小写不敏感 —— 用户手填的 `content-type`
                同样要锁住（ KvEditor 的 isLocked 就是这个口径）。 -->
-          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
+          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :project-id="props.projectId || 0" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
         </section>
             </div>
             <div v-show="activeResp === 'b'">
@@ -632,11 +636,13 @@
       v-model:request-ctx="requestCtx"
       :mock-base-url="props.mockBaseUrl || ''"
       :api-path="props.apiPath || '/'"
+      :api-match-type="props.apiMatchType"
       :example-id="form.id ?? null"
       :risks="tryRisks"
       :project-id="props.projectId || 0"
       @update:request-ctx="schedulePreview"
       @refill="refillTryCtx"
+      @sent="schedulePreview"
     />
     <!-- 常驻挂载（不用 v-if）：生成中关闭抽屉后组件状态与请求保留，
          重开可继续看到生成占位与任务栏（2026-08-31 用户需求） -->
@@ -685,6 +691,7 @@ import {
   type ExampleVersionDetail,
 } from '@/api/examples'
 import {
+  MAX_PAGE_SIZE,
   aiStatus,
   listOperations,
   runOperation,
@@ -704,6 +711,11 @@ import { smartFillCtx } from '@/utils/smartRequest'
 import { readTasks, readUnread, checkTaskSilent, notifyCountOf } from '@/utils/aiNotify'
 import { confirmAction } from '@/utils/confirm'
 import { formatTime } from '@/utils/datetime'
+// 裸数字判定：与 BankOpDialog、放大窗（CodeExpandDialog）共用一份 ——
+// 三处的 parse→stringify 都曾被 20 位以上整数换成科学计数法（2026-10-12 实测）。
+import { isBareNumber } from '@/utils/codeFormat'
+// 保精度的 JSON 美化（纯文本扫描，数字字面量原样复制）
+import { prettyJsonLossless } from '@/utils/jsonPretty'
 import { snapshotLabel, type SnapshotLabel } from '@/utils/captureSnapshot'
 import {
   formatXml,
@@ -726,7 +738,7 @@ import {
 } from '@/utils/assetLibrary'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { buildStepTestFailure, buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
-import type { ApiStep } from '@/api/apis'
+import type { ApiStep, MatchType } from '@/api/apis'
 import { copyToClipboard } from '@/utils/clipboard'
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
@@ -752,6 +764,8 @@ const props = defineProps<{
   mockBaseUrl?: string
   /** 当前 API 的 path（如 /test），试一试打开时填进模拟上下文的 path 默认值 */
   apiPath?: string
+  /** 当前 API 的匹配方式：试一试的 path_params 回显只在 template 路由才推导 */
+  apiMatchType?: MatchType
   /** 当前 API 的 method（GET/POST/...），试一试打开时对齐模拟请求方式 */
   apiMethod?: string
   /** 只读（公开项目访客）：表单禁用 + 隐藏写操作按钮，试一试/AI 生成等照常用 */
@@ -943,11 +957,35 @@ const bankVarSources = computed<Record<string, string>>(() =>
   ),
 )
 
+/**
+ * 加载全量操作（步骤下拉 + 变量来源映射都按 op 遍历，见 bankVarSources）。
+ *
+ * 带**代际号**：这个函数有 5 个调用方（onMounted / openBank / 抽屉 @changed /
+ * @saved / onEditStepOp 的失败兜底），连点两下就会并发。没有代革号时先发后至会把
+ * bankOps 覆盖成旧全集 —— 后果轻（两份都是全量，只是旧几秒），但会让"刚建的操作
+ * 在下拉里找不到"，而用户会以为自己没保存成功。2026-10-12 审计补上。
+ */
+let bankOpsSeq = 0
 async function loadBankOps() {
   if (!props.projectId) return
+  const seq = ++bankOpsSeq
   try {
-    const { data } = await listOperations(props.projectId)
-    bankOps.value = data
+    // 2026-10-12 起 list_operations 是服务端分页端点，故按 page_size 上界一页页
+    // 翻完，翻到就停 —— 与 `ProjectVarsView.ensurePlaintext` 同一手法。
+    // ⚠️ 不能只拉第一页：下拉会静默缺后半截操作，用户选不到，且没有任何报错。
+    const all: BankOperation[] = []
+    let p = 1
+    while (true) {
+      const { data } = await listOperations(props.projectId, {
+        page: p,
+        pageSize: MAX_PAGE_SIZE,
+      })
+      if (seq !== bankOpsSeq) return // 已有更新的加载在飞，丢弃这次
+      all.push(...data.items)
+      if (p * MAX_PAGE_SIZE >= data.total) break
+      p += 1
+    }
+    if (seq === bankOpsSeq) bankOps.value = all
   } catch {
     /* 拦截器已提示 */
   }
@@ -1921,26 +1959,32 @@ function onFormatBody(opts: { silent?: boolean } = {}) {
   }
   try {
     if (fmt === 'json') {
-      // 先尝试 JSON.parse，如果内容不是合法 JSON 则做一个美化缩进
+      // ⚠️ 裸数字优先短路（2026-10-12 用户报的科学计数法 bug）：23 位整数是合法 JSON
+      //    number，parse→stringify 一趟按 IEEE 754 重排会变成 1.23e+21。
+      //    判定函数与另外两处编辑器共用一份（utils/codeFormat.ts::isBareNumber）。
+      // 不是合法 JSON 时（多半是文本里带 ${} 模板表达式）退化成只去首尾空白，
+      //    并照旧报成功 —— 用户点的是「格式化」这个动作，不是「必须是 JSON」。
+      // ⚠️ 保精度美化：不用 JSON.stringify(JSON.parse(x), null, 2) —— 那一趟会把
+      //    20 位以上的整数换成科学计数法，对象里的长数字也一样（RESULTMSG 实测）。
       let result = body.trim()
-      try {
-        const parsed = JSON.parse(result)
-        result = JSON.stringify(parsed, null, 2)
-      } catch {
-        // 不是标准 JSON，但用户选了 JSON 格式——尝试兜底美化
-        // 可能包含模板表达式 ${}，JSON.parse 会失败，只做简单 trim
-        result = result
+      if (!isBareNumber(result)) {
+        try {
+          JSON.parse(result) // 验合法性
+          result = prettyJsonLossless(result)
+        } catch {
+          result = body.trim()
+        }
       }
       form.response_body = result
-      notify.success('JSON 已格式化')
+      notify.success('已格式化')
     } else if (fmt === 'xml') {
       // 复用 formatXml：叶子节点合并一行，不断开 <code>0</code> 这类行内元素
       form.response_body = formatXml(body)
-      notify.success('XML 已格式化')
+      notify.success('已格式化')
     } else if (fmt === 'html') {
       // 复用 formatXml（含 HTML 空元素处理）：叶子节点合并一行
       form.response_body = formatXml(body)
-      notify.success('HTML 已格式化')
+      notify.success('已格式化')
     } else {
       form.response_body = body.trim()
       notify.success('已格式化')
@@ -1983,7 +2027,7 @@ async function runPreview() {
   if (!tpl.trim()) {
     preview.value = { ok: true, mode: 'text', output: '' }
     issues.value = []
-    // 空模板 = 没有可被快照喂的 ${vars.bank.*}，标注必须一起清。
+    // 空模板 = 没有可被快照喂的 ${vars.global.*}，标注必须一起清。
     // 留着它会让用户对着一个空预览还挂着「上次调用的值」，那是在说谎
     // （没有模板，就没有"上次调用的值"被用上了）
     snapshotNote.value = { text: '', stale: false, detail: '' }
@@ -2006,7 +2050,7 @@ async function runPreview() {
         template: tpl,
         mode: 'auto',
         request: requestCtx.value,
-        // project_id 只用于读「上次快照」，让 ${vars.bank.*} 在编辑器里
+        // project_id 只用于读「上次快照」，让 ${vars.global.*} 在编辑器里
         // 直接渲染得出来（不必每次点「试一试」）。没有项目上下文时不传，
         // 行为与 0042 之前一致。
         project_id: props.projectId || null,
@@ -2420,6 +2464,10 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 }
 
 .preview-error { margin-bottom: 8px; }
+/* 错误提示压到 12px：系统 hint 一律这个尺（.ee-card-hint / .db-hint / .err-path），
+   EP alert 默认 13px 在深色编辑器下方偏大、显得突兀（2026-10-12 用户反馈）。 */
+.preview-error :deep(.el-alert__title) { font-size: 12px; line-height: 1.5; }
+.preview-error :deep(.el-alert__content) { font-size: 12px; }
 .err-path { margin: 4px 0 0; font-size: 12px; color: #606266; }
 
 /* 快照新鲜度标注（2026-10-02）
@@ -2460,31 +2508,10 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .preview-warns .warn-loc { font-weight: 600; }
 .preview-warns .warn-path { color: #a8abb2; }
 
-/* F1：code 卡头部图标——深底浅灰 #858585（vs #1e1e1e 对比度约 4.5:1，≥3:1），
- * hover/focus 变白，删除 hover 保持红系；点击区（含 padding）≥24×24。
- * 只覆写 element-plus link 按钮的 CSS 变量（不写 color 明文），避免 scoped 高
- * 特异性 base 规则压住人家的 :hover 规则导致 hover 不变色。 */
-.ee-code-action.el-button.is-link {
-  --el-button-text-color: #858585;
-  --el-button-hover-link-text-color: #fff;
-  --el-button-active-color: #fff;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 4px;
-}
-/* 删除类图标的配色统一走 theme.css 的 .mp-icon-danger（静止灰、悬停红），
-   原先这里靠覆写 --el-button-hover-link-text-color 单独实现，已随口径统一移除 */
-/* 换行开关 glyph：⏎ 文字符号，等宽、与图标视觉对齐；开启态用主题蓝高亮，
- * 沿用 CSS 变量覆写（同 F1，不写 color 明文，hover 仍变白） */
-.wrap-glyph {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 14px;
-  line-height: 1;
-  font-style: normal;
-}
-.ee-code-action.is-wrap-on.el-button.is-link {
-  --el-button-text-color: #409eff;
-}
+/* F1 的图标按钮样式（.ee-code-action / .wrap-glyph）2026-10-12 已抽到 theme.css
+   全局：第二个消费者 CodeExpandDialog（三处放大窗口共用）也要同一排图标，而 scoped
+   的定义到不了别的组件 —— 它在自己那儿借了 class 却拿不到样式，两处图标一个灰一个
+   小。留在本地就意味着每个新消费者重抄一遍，副本必然漂。 */
 
 /* F5：放大抽屉深色化——与 code 卡同底 #1e1e1e、圆角 12px 一致。
  * 抽屉已去 append-to-body（见模板注释），弹层留在本组件 DOM 内；

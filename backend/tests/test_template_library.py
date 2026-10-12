@@ -39,7 +39,7 @@ def _ctx():
         query={"plan": "pro"},
         body='{"amount": 99, "rows": [{"name": "a"}, {"name": "b"}]}',
         client_ip="1.2.3.4", path_params={"id": "42"},
-        vars={"project": {"base_url": "https://x"}},
+        vars={"global": {"base_url": "https://x"}},
     )
 
 
@@ -49,7 +49,7 @@ def _panel_default_ctx():
     取自 `frontend/.../workbench/ExampleEditor.vue:1335-1343` 的 `requestCtx`
     初始值：method/path 跟随所属接口（无接口时 GET /demo），其余全空 ——
     `headers:{}`、`query:{}`、`path_params:{}`、`body:''`、`client_ip:''`。
-    `/template/try` 的 `_RequestCtx` **连 `vars` 字段都没有**，所以项目变量 /
+    `/template/try` 的 `_RequestCtx` **连 `vars` 字段都没有**，所以全局变量 /
     数据银行变量在这份上下文里恒为空。
 
     这份上下文守的是「点一下卡片上的『试运行』会不会报错」—— 报的那句
@@ -73,7 +73,7 @@ def test_context_and_directive_categories_registered():
 
 
 def test_context_entries_are_non_empty():
-    assert len(list_functions("context")) >= 14
+    assert len(list_functions("context")) >= 13
 
 
 def test_context_entries_have_example_without_dollar_wrapper():
@@ -103,15 +103,16 @@ _EXPECTED = {
     "request.body_json": "99",      # 同上，body_json 是 json 的别名
     "path.x": "42",                 # path_params={"id": "42"}
     "path_params.x": "42",
-    "vars.global.x": "https://x",   # vars={"project": ...} 会被 context 镜像成 global，两者同值
+    "vars.global.x": "https://x",  # vars={"global": {"base_url": "https://x"}}
 }
-# 刻意**不在** `_EXPECTED` 里的 3 条（都是「填满上下文里也拿不到真实值」，
+# 刻意**不在** `_EXPECTED` 里的几条（都是「填满上下文里也拿不到真实值」，
 # 不是漏登记）：
 # - `request.form`         —— `_ctx()` 的 body 是 JSON 不是表单，且没有 username 字段，
 #                            取到的必然是兜底值 'N/A'；
-# - `vars.bank.x`          —— `_ctx()` 没造数据银行捕获值，恒为兜底值 'N/A'；
+# - `vars.bank.x`          —— `_ctx()` 没造请求期捕获值，恒为兜底值 'N/A'
+#                            （bank 是接口级命名空间，与 global 分层，见 manual.py）；
 # - `vars.<自定义>.x`      —— `_ctx()` 里没有 `my_ns` 命名空间，恒为兜底值 'N/A'。
-# 这 3 条的拼写正确性由「面板默认上下文」那条用例 + 人工过一遍 description 保证；
+# 这几条的拼写正确性由「面板默认上下文」那条用例 + 人工过一遍 description 保证；
 # 要让它们也进表，得往 `_ctx()` 里补造对应的数据。
 #
 # `request.json` / `request.body_json` 在这里是字符串 '99' 而不是数字 99：

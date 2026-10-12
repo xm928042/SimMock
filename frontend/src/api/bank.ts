@@ -4,8 +4,8 @@
  * 数据银行 = Postman 变量管理器的增强版：
  * - 数据源：数据库连接配置（密码只写不读）
  * - 操作：db_query（只读 SELECT）/ http_request，可配 JSONPath 捕获规则
- * - 变量：项目级手动变量，模板用 ${vars.project.xxx} 引用；
- *   操作捕获的变量在请求期进入 ${vars.bank.xxx}
+ * - 变量：全局手动变量，模板用 ${vars.global.xxx} 引用；
+ *   操作捕获写回的变量同样进入 ${vars.global.xxx}
  */
 import type { BodyFormRowWire } from '@/utils/httpBodyFormat'
 import api from './client'
@@ -54,7 +54,7 @@ export interface CaptureRule {
    * 存量规则全都带 path，**不需要数据迁移**。
    */
   path?: string | null
-  /** bank=本次调用；project=写回项目（前端回显拼 `global.` 前缀） */
+  /** bank=本次调用；project=写回全局（前端回显拼 `global.` 前缀） */
   scope?: 'bank' | 'project'
   /**
    * 2026-09-29 可选子串捕获：只填 path 时对 path 取到的**字符串**再跑一次正则，
@@ -136,7 +136,57 @@ export function testDataSource(projectId: number, id: number) {
 }
 
 // ---- 操作资产 ----
-export function listOperations(projectId: number) {  return api.get<BankOperation[]>(`/api/v1/projects/${projectId}/bank-operations`)
+/**
+ * 操作列表的**分页信封**（2026-10-12）。与后端 `schemas/bank.py::OperationPage`
+ * 同形，与 `BankVariableList` / `assets.ts::AssetList` 口径一致。
+ *
+ * ⚠️ **响应从 `BankOperation[]` 变成 `{items,total}`**（破坏性变更）。
+ * 两个消费者（`DataBankDrawer.vue` / `ExampleEditor.vue`）都必须读 `.data.items`，
+ * 直接把 `.data` 当数组用的话，运行时是一个对象，`rows.value = data` 之后表格
+ * 整个空掉 —— 而且**不报错**，是最难查的那种坏。
+ *
+ * `total` 是**筛选后的总数**（服务端分页），不是当页条数；拿它驱动分页器，
+ * 别用 `items.length`。
+ */
+export interface OperationList {
+  items: BankOperation[]
+  total: number
+}
+
+/**
+ * 操作列表查询条件。与 `VariableListQuery` 同款对象形：位置参数再加两个就会变成
+ * `listOperations(pid, 2, false, 3, 'x')` 这种「两个布尔挨着两个数字」的调用，
+ * 传错顺序编译不报错、运行时安静地查错页。
+ */
+export interface OperationListQuery {
+  /** 从 1 起。越界（0 / 负数 / 超 MAX_PAGE）是 422，不是「静默回第一页」。 */
+  page?: number
+  /** 每页条数，后端上限 200。不传用后端默认 20。 */
+  pageSize?: number
+  /** 按名称/SQL/URL/备注模糊搜索（后端四字段 OR，`%` / `_` 按字面匹配）。 */
+  keyword?: string
+  /** 按类型精确筛选；不传 = 全部。 */
+  opType?: 'db_query' | 'http_request'
+}
+
+/**
+ * 操作列表。`keyword` 空串一律不发（`|| undefined`）：后端 `if keyword:` 判的是
+ * 「有值」，发空串与不发等价，但排障时请求 URL 里那个 `keyword=` 会让人以为筛了
+ * 个空串。`opType` 同理。
+ *
+ * ⚠️ **筛选在服务端**，不要在前端对 `items` 再过滤一遍：前端只有当前这一页，
+ * 过滤它等于「只在第 1 页里搜」，而分页器上的 total 还是未筛前的数。
+ */
+export function listOperations(projectId: number, query: OperationListQuery = {}) {
+  const { page = 1, pageSize = PAGE_SIZE, keyword, opType } = query
+  return api.get<OperationList>(`/api/v1/projects/${projectId}/bank-operations`, {
+    params: {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      op_type: opType || undefined,
+    },
+  })
 }
 export function createOperation(projectId: number, payload: Partial<BankOperation>) {
   return api.post<BankOperation>(`/api/v1/projects/${projectId}/bank-operations`, payload)

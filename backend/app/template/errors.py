@@ -17,10 +17,10 @@ from typing import Any
 # ---------------------------------------------------------------------------
 # "变量未定义" 的中文文案
 # ---------------------------------------------------------------------------
-# 背景（2026-09-30 用户报）：响应模板写 ${vars.bank.latest_user_id}，
-# 实时预览直接甩出 CPython 原文 "'dict object' has no attribute 'bank'"。
+# 背景（2026-09-30 用户报）：响应模板写 ${vars.global.latest_user_id}，
+# 实时预览直接甩出 CPython 原文 "'dict object' has no attribute 'global'"。
 # 根因有两层：
-#   1) 命名空间没保证 bank/project 存在（见 context.build_default_context）
+#   1) 命名空间没保证 global 存在（见 context.build_default_context）
 #   2) 文案直接插值 jinja2 的 e.message —— 那是引擎从 AttributeError
 #      抄来的英文原文，违反"文案 vendor-neutral"的规矩。
 #
@@ -34,11 +34,18 @@ from typing import Any
 # 走到那里会抛 SecurityError 而不会落到 undefined_variable 分支，故跳过
 # 整条链、退回通用文案，避免把"安全拦截"误报成"变量没定义"。
 
-# 变量未定义文案里"点名命名空间"用的根名。global 是 2026-10-12 迁移后的规范名，
-# project 是 deprecated 别名，两者在 context.build_default_context 里同源同值，
-# 所以诊断也必须同口径——漏了 global，${vars.global.x} 取不到值时文案会退化成
-# "vars 里没有名为「x」的变量"，连命名空间都不点名（实测比 project 更误导）。
-_VARS_ROOTS = ("bank", "project", "global")
+# 受支持的 vars 子命名空间。**bank 与 global 是两个层级，不是新旧关系**：
+#   bank   —— 本次请求期捕获（当前接口的前后置步骤产出，不落库）
+#   global —— 项目级变量（数据银行落库，跨接口共享）
+# ⚠️ 这里列的是「保证存在」的集合，不是「只允许这些」：context.build_default_context
+#    会原样保留调用方塞进来的其它子字典（自定义命名空间），所以将来加第三种层级
+#    （如接口级落库变量）只需在此加一项 + context 的保证集合加一项，别处不用动。
+_VARS_ROOTS = ("bank", "global")
+# 已删除的旧命名空间：不再是受支持的 root（取不到值），但**仍然要认出它们**，
+# 好把"请改写法"的提示给出来。只说"没有名为 x 的变量"会让人去查捕获规则，
+# 而真正的问题是命名空间写错了 —— 那是拿一个错方向去排查。
+# 2026-10-13：project 已删除、统一到 global；bank **不在**此列（它是活的分层）。
+_LEGACY_ROOTS = ("project",)
 
 # 变量名在文案里的最大展示长度：够看清拼写错误，又不至于整页倾倒
 _MAX_HINT_CHARS = 80
@@ -150,25 +157,46 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
             "且在当前请求里确实存在。"
         )
 
-    # 缺的就是命名空间本身（vars / vars.bank / vars.global / vars.project）
+    # 缺的就是命名空间本身（vars / vars.bank / vars.global）
     if bad <= 1:
         ns = chain[1] if bad == 1 and len(chain) > 1 else ""
         where = f"vars.{ns}" if ns else "vars"
+        # 已删除的旧命名空间（project）整体不存在，点「试一试」也修不好，
+        # 药方是改写命名空间而非去跑前置步骤。
+        # ⚠️ 只对 _LEGACY_ROOTS 给这句：自定义命名空间缺失不是「被合并」，
+        #    给合并药方会把人指向错误的方向（它该做的是先定义这个命名空间）。
+        if ns and ns in _LEGACY_ROOTS:
+            return (
+                f"变量未定义：{where} 已删除，统一为 vars.global（2026-10-13 起旧写法停止支持）。"
+                f"请把 ${{{where}.x}} 改成 ${{vars.global.x}} 再试。"
+            )
+        if ns and ns not in _VARS_ROOTS:
+            return (
+                f"变量未定义：{where} 命名空间不存在。"
+                "受支持的是 vars.bank（本次请求期捕获）与 vars.global（项目级变量）；"
+                "自定义命名空间需要调用方显式塞进上下文才能用。"
+            )
         return (
             f"变量未定义：{where} 命名空间里没有任何变量。"
-            "实时预览不会真的执行前置步骤，"
-            "捕获到的变量要到「试一试 → 测试发送」时才会写入。"
+            "实时预览不跑前置步骤，要「试一试 → 测试发送」后才有值。"
         )
 
     # 命名空间里有东西，只是没这个键
     ns = chain[1] if chain[1] in _VARS_ROOTS else ""
+    # 旧命名空间在链中断开时（bad > 1），上面的 bad<=1 分支没接住它。
+    # 这里补一刀：仍然给"请改写法"，别让人顺着"捕获规则没命中"白查。
+    if not ns and chain[1] in _LEGACY_ROOTS:
+        return (
+            f"变量未定义：vars.{chain[1]} 已删除，统一为 vars.global"
+            f"（2026-10-12 起旧写法停止支持）。"
+            f"请把 ${{vars.{chain[1]}.x}} 改成 ${{vars.global.x}} 再试。"
+        )
     if ns and _namespace_state(ctx, ns) == "empty":
         # 空 dict 与"键缺失"在用户看来都是取不到值，但归因完全不同：
         # 空 = 前置步骤还没跑（或没捕获到任何东西），不是拼错。
         return (
             f"变量未定义：{path}。"
-            f"实时预览不会真的执行前置步骤，"
-            f"捕获到的变量要到「试一试 → 测试发送」时才会写入。"
+            "实时预览不跑前置步骤，要「试一试 → 测试发送」后才有值。"
         )
     where = f"vars.{ns}" if ns else "vars"
     leaf = _expr_hint(chain[-1])

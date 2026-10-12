@@ -1,5 +1,5 @@
 <!--
-  全局变量页：项目级手动变量的独立管理页，复用 bank-variables 接口。
+  全局变量页：全局手动变量的独立管理页，复用 bank-variables 接口。
   2026-10-10 改版：加变量名查询 + 分页，页头/筛选行改用全局样式类。
   2026-10-10 二轮：标题字号对齐调用日志（全局 .page-title 22px → 14px）、
   筛选框加 label、「新建变量」挪进筛选行、查看/隐藏改图标式、
@@ -143,7 +143,6 @@
         stripe
         row-key="id"
         @selection-change="onSelectionChange"
-        border
       >
         <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
              el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
@@ -168,6 +167,9 @@
           -->
         </template>
       </el-table-column>
+      <!-- 来源列：值由后端归一成受控枚举（手动 / 自动写入），见 sourceOptions 注释。
+           `|| '手动'` 是 2026-10-12 之前的兜底习惯，归一后已不可达（后端永不返回
+           空串），保留只为防空值渲染出空白单元格。 -->
       <el-table-column label="来源" width="110" resizable>
         <template #default="{ row }">
           <span>{{ row.source || '手动' }}</span>
@@ -175,7 +177,7 @@
       </el-table-column>
       <el-table-column label="更新时间" width="170" resizable>
         <template #default="{ row }">
-          <span v-if="row.updated_at" :title="row.updated_at">{{ formatTime(row.updated_at) }}</span>
+          <span v-if="row.updated_at" :title="utcTitle(row.updated_at)">{{ formatTime(row.updated_at) }}</span>
           <span v-else class="vars-empty">—</span>
         </template>
       </el-table-column>
@@ -328,24 +330,18 @@
       暗色代码框 `.op-code-input` 走 theme.css 的全局定义（BankOpDialog 的
       本地 scoped 副本本轮已删），`min-height: 60vh` 是本页自己的一条高度。
     -->
-    <el-dialog
+    <!-- 值放大查看：2026-10-12 换成共享的 CodeExpandDialog（与 BankOpDialog /
+         DataBankDrawer 同一份实现）。原来这里只有一个裸 textarea + 关闭按钮，
+         没有格式化/自动换行/复制 —— 用户要「格式化」时另外两处有了、这里没有，
+         而它们在他眼里是同一个功能。readonly 仍是查看器，不是编辑器。 -->
+    <code-expand-dialog
       v-model="expandVisible"
+      v-model:text="expandText"
       :title="expandTitle"
-      width="80%"
-      append-to-body
-      :close-on-click-modal="false"
-    >
-      <textarea
-        class="op-code-input vars-expand-input"
-        rows="24"
-        readonly
-        spellcheck="false"
-        :value="expandText"
-      />
-      <template #footer>
-        <el-button size="small" @click="expandVisible = false">关闭</el-button>
-      </template>
-    </el-dialog>
+      format="json"
+      storage-key="simmock:pv-var-value-wrap"
+      readonly
+    />
 </template>
 
 <script setup lang="ts">
@@ -382,8 +378,9 @@ import {
 } from '@/api/bank'
 import { confirmAction } from '@/utils/confirm'
 import { invalidateBankVars } from '@/utils/bankVarNames'
-import { formatTime } from '@/utils/datetime'
+import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
+import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 
 const route = useRoute()
 const projectId = ref(Number(route.params.id))
@@ -404,7 +401,7 @@ const tableRef = useTemplateRef<{
   toggleRowSelection?: (row: unknown, selected?: boolean) => void
   doLayout?: () => void
 }>('tableRef')
-/* 列集合不再随宽度藏起来（用户要求「全部显示 + 横向滚」）。这里只保留容器观察：
+/* 列集合不再随宽度藏起来了（用户要求「全部显示 + 横向滚」）。这里只保留容器观察：
    宽度一变就补挂新列把手、重算 min-width、让 EP 重新算列宽。 */
 useTableColumnResize(pageRef, tableRef)
 const total = ref(0)
@@ -428,12 +425,21 @@ const keyword = ref('')
  */
 const sourceFilter = ref('')
 /**
- * 来源下拉的可选项，**从后端动态取**（GET bank-variables/sources）。
+ * 来源下拉的可选项，从后端取（GET bank-variables/sources），**恒为两项**：
+ * 「手动」与「自动写入」，空库也返回两项。
  *
- * ⚠️ 不能硬编码：source 是「写入来源」不是固定枚举 —— 手工建的是「手动」，
- * mock 捕获回写的是「回写」或具体操作名（见 mock.py::_upsert_project_writes）。
- * 硬编码「手动/导入」实测踩坑：库里根本没有「导入」这个值，那一项永远筛出 0 条，
- * 而用户看不出是选项错了还是真没数据。
+ * 2026-10-12 翻转：原先这里是 `SELECT distinct source` 动态取，注释还写着
+ * 「不能硬编码」。那条理由的前提是 source 不是固定枚举 —— 而来源已收窄成
+ * 受控枚举（后端 `app/models/bank_variable.py` 顶部有完整理由），前提没了：
+ * 动态取在项目没有接口写回的变量时，下拉只剩「手动」一项，筛选等于失效
+ * （用户 2026-10-12 实测报的就是这个）。
+ *
+ * 仍然不前端硬编码：枚举的唯一真相在后端 `VARIABLE_SOURCES`，前端再抄一份就是
+ * 第二个会漂的副本；后端 `list_variables` 也只接受这两个值（别的 400），
+ * 前端万一拿到过期标签会当场报错，而不是安静地筛出 0 条。
+ *
+ * ⚠️ 历史上「硬编码手动/导入」踩过的坑（库里根本没有「导入」，那一项永远筛出
+ * 0 条）正是这次翻转要避免复发的东西：选项必须与库里**能出现**的值同源。
  */
 const sourceOptions = ref<string[]>([])
 async function loadSourceOptions() {

@@ -19,7 +19,7 @@ _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
 
 
 class CaptureRule(BaseModel):
-    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名（裸名，点号走scope）")
+    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名（裸名；是否写回由 scope 决定）")
     # 2026-09-30：path 变**可选**。此前是必填，现在有三种填法（规格 §2）：
     #   只填 path（存量）→ 取到的值直接当变量
     #   只填 regex（新增）→ 正则跑在**整段零缩进规范文本 T** 上，命中多个 → 列表
@@ -30,7 +30,7 @@ class CaptureRule(BaseModel):
     path: str | None = Field(
         None, description="JSONPath，如 $.data.token；与 regex 至少要填一个"
     )
-    scope: Literal["bank", "project"] = Field("bank", description="bank=本次调用；project=写回项目")
+    scope: Literal["bank", "project"] = Field("bank", description="bank=本次调用；project=写回全局变量")
     # 2026-09-29：可选子串捕获。对 path 取到的**字符串**再跑一次正则，取第 1 个
     # 捕获组（无捕获组取整个匹配）。不填 = 纯 JSONPath，存量行为逐字不变。
     # 用途：字段值里抠出一段（"Bearer eyJ..." 只要 JWT 本体）。
@@ -321,6 +321,26 @@ class OperationRead(OperationBase):
         ]
 
 
+class OperationPage(BaseModel):
+    """操作列表的分页信封（2026-10-12）。与 `VariablePage` / `schemas/asset.py::AssetList` 同形。
+
+    ⚠️ **响应从 `list[OperationRead]` 变成 `{items,total}`**（破坏性变更）。
+    两个前端消费者（`DataBankDrawer.vue` / `ExampleEditor.vue`）都必须读
+    `.data.items` —— 把 `.data` 当数组用时运行时是个对象，`rows.value = data`
+    之后表格整个空掉，而且**不报错**，是最难查的那种坏。
+
+    `total` 是**当前筛选条件下**的命中总数（不是当页条数），供分页器驱动。
+    「不带筛选时 total = 操作全量」是它的特例，不是另一套口径。
+
+    单条返回（建/改/删/试运行后）用的仍是 `OperationRead` / `OperationEditRead`，
+    **没有** total —— 那条路径不查总数，给了就是假信息（与 `VariablePage` 同一条
+    哲学）。
+    """
+
+    items: list[OperationRead]
+    total: int
+
+
 class OperationEditRead(OperationBase):
     """**编辑用**的操作读取：不掩码。
 
@@ -365,7 +385,10 @@ class VariableRead(VariableBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    # 来源只读暴露（0037）：手动创建默认"手动"，请求期回写为操作名；写接口不接受该字段
+    # 来源只读暴露：受控枚举，只有「手动 / 自动写入」两个值（2026-10-12 从
+    # 「写入来源（操作名）」收窄，见 app/models/bank_variable.py 顶部常量处）。
+    # 写接口不接受该字段；读取时由 routers/bank.py::_variable_read 归一，
+    # 所以 2026-10-12 之前写入的存量操作名行，在这里也是「自动写入」。
     source: str = "手动"
     updated_at: datetime | None = None
 
@@ -396,7 +419,7 @@ class VariablePage(BaseModel):
     """变量列表的分页信封（2026-10-10）。与 `schemas/asset.py::AssetList` 同形。
 
     `total` 是**当前筛选条件下**的命中总数（不是当页条数），供分页器驱动。
-    「不带筛选时 total = 项目变量全量」是它的特例，不是另一套口径。
+    「不带筛选时 total = 全局变量全量」是它的特例，不是另一套口径。
 
     单条返回（建/改/删后）用的仍是 `VariableRead`，**没有** total ——
     那条路径不查总数，给了就是假信息（与 `AssetListItem` 不给默认值的

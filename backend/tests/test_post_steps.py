@@ -16,7 +16,7 @@ from sqlalchemy import select
 from app.main import app
 from app.models.api import Api
 from app.models.bank_operation import BankOperation
-from app.models.bank_variable import BankVariable
+from app.models.bank_variable import SOURCE_AUTO, BankVariable
 from app.models.data_source import DataSource
 from app.models.example import ApiExample
 from app.models.project import Project
@@ -124,7 +124,7 @@ async def test_post_failure_code(session):
 
 @pytest.mark.asyncio
 async def test_post_success_project_write_and_body_invariant(session):
-    """post 成功：scope=project 写回落库（source=操作名），响应体不受影响（禁改 body）。"""
+    """post 成功：scope=project 写回落库（source=自动写入），响应体不受影响（禁改 body）。"""
     _, p = await _seed(session, "postok")
     _, op = await _seed_sqlite_op(
         session, p, name="回写员",
@@ -136,11 +136,11 @@ async def test_post_success_project_write_and_body_invariant(session):
     # 禁改 body：post 再怎么写回，响应仍是渲染结果原样
     assert r.status_code == 200, r.text
     assert r.json() == {"ok": True}
-    # 写回落库：同项目同名 insert，source=操作名
+    # 写回落库：同项目同名 insert，source=自动写入
     row = (await session.execute(
         select(BankVariable).where(BankVariable.project_id == p.id,
                                    BankVariable.name == "tk"))).scalar_one_or_none()
-    assert row is not None and row.value == "v1" and row.source == "回写员"
+    assert row is not None and row.value == "v1" and row.source == SOURCE_AUTO
     # 合记：post 单步 ok + 捕获变量名 + 掩码值（无明文口令）
     log = await _last_log(session)
     post = (log.steps_detail or {}).get("post") or []
@@ -151,13 +151,13 @@ async def test_post_success_project_write_and_body_invariant(session):
 
 @pytest.mark.asyncio
 async def test_pre_project_write_visible_same_request(session):
-    """pre 的 scope=project 写回：落库后重载，同请求模板经 ${vars.project.*} 可见。"""
+    """pre 的 scope=project 写回：落库后重载，同请求模板经 ${vars.global.*} 可见。"""
     _, p = await _seed(session, "prewrite")
     _, op = await _seed_sqlite_op(
         session, p, name="预写员",
         rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
-    await _seed_example(session, api, body='{"tk": "${vars.project.tk}"}')
+    await _seed_example(session, api, body='{"tk": "${vars.global.tk}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 200, r.text
@@ -174,6 +174,8 @@ async def test_pre_writeback_visible_under_global_name(session):
     context.py 的「只补空侧」镜像救不了它，${vars.global.tk} 会当场
     报 undefined_variable（已实测复现：500 template_render_failed）。
     只新建变量、不留存量的测法会把这条缺陷放过去。
+
+    2026-10-13 起后半段反过来：vars.project 已删除，旧写法应当失败（见下）。
     """
     _, p = await _seed(session, "prewriteglobal")
     session.add(BankVariable(project_id=p.id, name="env_name", value="staging"))
@@ -189,18 +191,20 @@ async def test_pre_writeback_visible_under_global_name(session):
         r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 200, r.text
     assert r.json() == {"tk": "v1", "env": "staging"}
-    # 旧名别名的输出必须逐字相同
+    # 2026-10-13：vars.project 已删除（统一到 global，**不做别名**）。
+    # 旧写法现在必须**失败**——若哪天它又能求出值，说明别名被悄悄加回来了，
+    # 那是本用例要防的回归（用户会以为两种写法都对，改起来没有抓手）。
     ex.response_body = '{"tk": "${vars.project.tk}", "env": "${vars.project.env_name}"}'
     await session.commit()
     async with _client() as c:
         r2 = await c.get(f"/mock/{p.code}/v")
-    assert r2.status_code == 200, r2.text
-    assert r2.json() == r.json()
+    assert r2.status_code == 500, r2.text
+    assert r2.json().get("code") == "undefined_variable", r2.text
 
 
 @pytest.mark.asyncio
 async def test_post_project_write_visible_next_request(session):
-    """post 写回持久化：下一次请求经 ${vars.project.*} 可见。"""
+    """post 写回持久化：下一次请求经 ${vars.global.*} 可见。"""
     _, p = await _seed(session, "postnext")
     _, op = await _seed_sqlite_op(
         session, p, name="后写员",
@@ -210,7 +214,7 @@ async def test_post_project_write_visible_next_request(session):
     async with _client() as c:
         r1 = await c.get(f"/mock/{p.code}/v")
         assert r1.status_code == 200, r1.text
-        ex.response_body = '{"tk": "${vars.project.tk}"}'
+        ex.response_body = '{"tk": "${vars.global.tk}"}'
         await session.commit()
         r2 = await c.get(f"/mock/{p.code}/v")
     assert r2.status_code == 200, r2.text
@@ -281,6 +285,7 @@ async def test_steps_detail_masks_and_truncates(session):
         session, p, name="掩码员", sql=long_sql,
         rules=[{"var": "tk", "path": "$.rows[0].tk"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    # 无 scope ⇒ 仅本次请求的接口级捕获，归 vars.bank（不是项目级 vars.global）
     await _seed_example(session, api, body='{"tk": "${vars.bank.tk}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
@@ -297,7 +302,7 @@ async def test_steps_detail_masks_and_truncates(session):
 
 @pytest.mark.asyncio
 async def test_upsert_updates_existing_var(session):
-    """同项目同名变量已存在 → update 值并置 source=操作名（非新建）。"""
+    """同项目同名变量已存在 → update 值并置 source=自动写入（非新建）。"""
     _, p = await _seed(session, "upsert")
     session.add(BankVariable(project_id=p.id, name="tk", value="old",
                              scope="project", source="手动"))
@@ -314,7 +319,7 @@ async def test_upsert_updates_existing_var(session):
         select(BankVariable).where(BankVariable.project_id == p.id,
                                    BankVariable.name == "tk"))).scalars().all()
     assert len(rows) == 1
-    assert rows[0].value == "v1" and rows[0].source == "覆盖员"
+    assert rows[0].value == "v1" and rows[0].source == SOURCE_AUTO
 
 
 @pytest.mark.asyncio
@@ -620,6 +625,7 @@ async def test_pre_optional_step_denied_grant_records_timeout(
     if raw_timeout is not None:
         step["timeout_ms"] = raw_timeout
     api = await _seed_api(session, p, pre_steps=[step])
+    # 无 scope ⇒ 接口级捕获，归 vars.bank；fallback 也是在 bank 缺名时兜底
     await _seed_example(session, api, body='{"tk": "${vars.bank.tk}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
@@ -680,6 +686,7 @@ async def test_capture_scalar_struct_none_serialization(session):
                {"var": "nope", "path": "$.rows[9].x", "scope": "project"},
                {"var": "n2", "path": "$.rows[0].n"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    # n2 无 scope ⇒ 接口级捕获，归 vars.bank（保持原生 int，不进落库序列化）
     await _seed_example(session, api, body='{"n": "${vars.bank.n2}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
@@ -723,7 +730,7 @@ async def test_upsert_integrity_retry_then_best_effort(session):
     row = (await session.execute(
         select(BankVariable).where(BankVariable.project_id == p.id,
                                    BankVariable.name == "tk"))).scalar_one_or_none()
-    assert row is not None and row.value == "v1" and row.source == "重试员"
+    assert row is not None and row.value == "v1" and row.source == SOURCE_AUTO
 
     async with SessionLocal() as s3:
         async def always_fail():
