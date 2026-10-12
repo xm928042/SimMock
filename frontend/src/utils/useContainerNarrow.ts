@@ -203,6 +203,14 @@ function bindHandleDrag(handle: HTMLElement, col: ColumnLike, table: TableLike) 
        55→101px）。声明的最小宽本来就是「这一列内容放得下的下限」，拿它当地板
        既保住内容不换行，也仍然允许用户自由拖窄。 */
     const floor = Number(col.minWidth ?? 40) || 40
+    /* 最近的横向滚动容器：列表页是 .mp-tbl-scroll，抽屉是 .db-table-scroll。
+       拖拽时要把它找出来，否则列一被拖宽、把手被推出裁剪区，用户就再也没法
+       把它拖回来（实测：末列拖宽后表格溢出，把手超出容器右边界，鼠标点不到）。 */
+    const scroller = handle.closest<HTMLElement>('.mp-tbl-scroll, .db-table-scroll')
+    /* 只有末列需要「拖宽后把滚动区推到最右」：它的把手在表格右边界，表格一溢出
+       把手就出裁剪区。中间列没有这个问题（它们右侧还有列挡着，不会出界）。 */
+    const th = handle.closest('th')
+    const isLast = !!th && !th.nextElementSibling
     document.body.classList.add('mp-col-resizing')
     let raf = 0
     let nextW = startW
@@ -214,10 +222,19 @@ function bindHandleDrag(handle: HTMLElement, col: ColumnLike, table: TableLike) 
       // 表格不会变宽、外层滚动条也不出来
       applyColumnMinWidth(table)
       table.doLayout?.()
+      // 末列被拖宽后表格会横向溢出，此时把滚动区推到最右，让该列的把手留在
+      // 可视区里 —— 否则这一次拖完，把手就在裁剪区外，用户无法反向拖回
+      if (scroller && isLast) scroller.scrollLeft = scroller.scrollWidth
     }
     const onMove = (ev: MouseEvent) => {
       nextW = Math.max(floor, Math.round(startW + (ev.clientX - startX)))
       if (!raf) raf = requestAnimationFrame(apply)
+      // 边缘自动滚动：鼠标贴着容器左右沿时继续滚，这样「把手在可视区外」也能拖
+      if (scroller) {
+        const r = scroller.getBoundingClientRect()
+        if (ev.clientX > r.right - 6) scroller.scrollLeft += 14
+        else if (ev.clientX < r.left + 6) scroller.scrollLeft -= 14
+      }
     }
     const onUp = () => {
       if (raf) cancelAnimationFrame(raf)
