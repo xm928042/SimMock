@@ -12,13 +12,12 @@
     <div class="mp-page" ref="pageRef">
       <div class="mp-sec mp-head">
         <h1 class="mp-title">审计日志</h1>
-        <!-- 展开/收起筛选项：☰ 图标 + 文字，与调用日志同一套。
-             本页 5 个筛选项，主区放最常用的 4 个，「关键字」收进展开区。 -->
-        <div class="mp-head-r">
-          <el-button class="au-filter-toggle" @click="filterExpanded = !filterExpanded">
-            <el-icon><Menu /></el-icon><span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
-          </el-button>
-        </div>
+        <!-- ⚠️ 2026-10-12：原页头右侧有个「展开筛选 / 收起筛选」开关，已删。
+             用户要求「3 个查询条件足以放在同一行，不需要展开收起筛选按钮」。
+             本页一共 5 个条件（项目/资源类型/操作/关键字/时间），此前把「时间」
+             收进展开区、靠这个按钮切换；现在 5 个条件全部平铺在主栅格里，
+             放不下时栅格自然换行，不再需要「藏起来再展开」这一层。 -->
+        <div class="mp-head-r" />
       </div>
 
       <!--
@@ -34,7 +33,7 @@
                第二行两个框被拉宽、和第一行 3 个框对不齐；关键字更会被 1fr
                拉满整行（用户截图指出的「变形」）。固定列数后每行框宽一致，
                最后一行不满时空在右侧，不会被拉变形。 -->
-          <div class="mp-grid mp-grid-fixed">
+          <div class="mp-grid mp-grid-fixed mp-grid--6">
             <div class="mp-fld">
               <span class="mp-fld-l">项目</span>
               <el-select
@@ -102,15 +101,6 @@
                   class="page-filter-input"
                 />
               </div>
-            <div class="mp-acts" v-if="!filterExpanded">
-              <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
-              <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
-            </div>
-          </div>
-          <!-- 展开区：只放「关键字」。默认收起，与调用日志同一套逻辑。 -->
-          <div v-show="filterExpanded" class="au-filter-more">
-            <div class="mp-grid mp-grid-fixed">
-
             <div class="mp-fld">
               <span class="mp-fld-l">时间</span>
               <el-date-picker
@@ -125,13 +115,14 @@
                 class="page-filter-input"
               />
             </div>
-              <!-- 展开时按钮跟着到这一行 -->
-              <div class="mp-acts" v-if="filterExpanded">
-                <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
-                <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
-              </div>
+            <div class="mp-acts">
+              <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
+              <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
             </div>
           </div>
+          <!-- ⚠️ 2026-10-12：「时间」原在展开区、靠页头的展开收起开关切换，现已并入
+               主栅格常驻。5 个条件 + 按钮在 5 列栅格里放不下就自然换行 —— 栅格是
+               minmax(0,1fr)，列宽随容器收缩，不会撑破容器，也比「藏起来再展开」好找。 -->
         </form>
       </div>
 
@@ -286,9 +277,6 @@ const rowIndex = makeRowIndex(
   () => page.value,
   () => pageSize.value,
 )
-/** 筛选项展开态：默认只显示前 4 个，「关键字」收起来（与调用日志同一套逻辑） */
-const filterExpanded = ref(false)
-
 const filters = reactive<{
   resource_type: string | undefined
   action: string | undefined
