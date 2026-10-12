@@ -17,11 +17,7 @@
              本页一共 5 个条件（项目/资源类型/操作/关键字/时间），此前把「时间」
              收进展开区、靠这个按钮切换；现在 5 个条件全部平铺在主栅格里，
              放不下时栅格自然换行，不再需要「藏起来再展开」这一层。 -->
-        <div class="mp-head-r">
-          <el-button class="au-filter-toggle" @click="filterExpanded = !filterExpanded">
-            <el-icon><Menu /></el-icon><span>{{ filterExpanded ? '收起筛选' : '展开筛选' }}</span>
-          </el-button>
-        </div>
+        <div class="mp-head-r" />
       </div>
 
       <!--
@@ -105,7 +101,7 @@
                   class="page-filter-input"
                 />
               </div>
-            <div class="mp-acts" v-if="!filterExpanded">
+            <div class="mp-acts">
               <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
               <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
             </div>
@@ -115,28 +111,6 @@
                minmax(0,1fr)，列宽随容器收缩，不会撑破容器，也比「藏起来再展开」好找。 -->
           <!-- 展开区：只放「时间」。收起时主栅格 4 个条件 + 按钮 = 5 项，正好铺满
                5 列一行；展开后按钮移到这一行，5 个条件全显。与调用日志同一套规则。 -->
-          <div v-show="filterExpanded" class="au-filter-more">
-            <div class="mp-grid mp-grid-fixed">
-              <div class="mp-fld">
-                <span class="mp-fld-l">时间</span>
-                <el-date-picker
-                  v-model="timeRange"
-                  type="datetimerange"
-                  range-separator="至"
-                  start-placeholder="开始"
-                  end-placeholder="结束"
-                  format="YYYY-MM-DD HH:mm"
-                  value-format="YYYY-MM-DDTHH:mm:ss"
-                  clearable
-                  class="page-filter-input"
-                />
-              </div>
-              <div class="mp-acts" v-if="filterExpanded">
-                <el-button type="primary" :loading="loading" @click="onQuery"><el-icon><search /></el-icon><span>查询</span></el-button>
-                <el-button @click="onReset"><el-icon><refresh-left /></el-icon><span>重置</span></el-button>
-              </div>
-            </div>
-          </div>
         </form>
       </div>
 
@@ -291,10 +265,6 @@ const rowIndex = makeRowIndex(
   () => page.value,
   () => pageSize.value,
 )
-/** 筛选项展开态：收起时主区 4 个条件（项目/资源类型/操作/关键字）铺满一行，
-    展开后「时间」进来，共 5 个 —— 与调用日志同一套规则。 */
-const filterExpanded = ref(false)
-
 const filters = reactive<{
   resource_type: string | undefined
   action: string | undefined

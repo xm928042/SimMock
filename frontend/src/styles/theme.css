@@ -877,11 +877,16 @@ body,
   min-height: 0;
 }
 /* 卡片内页头：贴分隔线，上下 15px（对齐列表页 .mp-head 上下间距）、左右 24px（对齐 Tab 内容） */
-.set-page .mp-page-head { margin-bottom: 0; padding: 15px 24px; }
+/* ⚠️ 左右内缩 20px，与六个列表页的 .mp-head / .mp-query / .mp-bar / .mp-pager
+   逐字一致（2026-10-12）。此前这里是 24px（为对齐 Tab 内容），但列表页全线用
+   20px —— 切页面时设置页的标题比列表页往右跳 4px，Tab 条与内容也整体差 4px，
+   用户看到的就是「位置对不上」。现在三处（页头 / Tab 条 / Tab 内容）统一 20px，
+   与列表页同一条基准线。 */
+.set-page .mp-page-head { margin-bottom: 0; padding: 15px 20px; }
 /* 卡片内 Tab 栏：__header 左右内距 24px + 底部分隔线（即「Tab|内容」线）；内容区上下 20px 左右 24px。
    active 下划线沿用 EP 默认主色，不另设。 */
-.set-page .el-tabs__header { padding: 0 24px; border-bottom: 1px solid var(--mp-color-border-light); margin-bottom: 0; }
-.set-page .el-tabs__content { padding: 20px 24px; }
+.set-page .el-tabs__header { padding: 0 20px; border-bottom: 1px solid var(--mp-color-border-light); margin-bottom: 0; }
+.set-page .el-tabs__content { padding: 20px 20px; }
 /* 设置页底部操作条（系统设置 / 项目设置 共用）：上一条横线 + 左「改动提示」+ 右「重置 / 保存」。
    2026-10-11 从两页 scoped 副本提炼到此一份，避免各写一份而漂移。
    按钮大小/字重、提示字号都在此统一定；按钮本身由两页 template 的 <el-button size="small"> 保证同规格。 */
