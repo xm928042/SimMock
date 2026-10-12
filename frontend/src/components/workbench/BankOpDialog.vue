@@ -851,7 +851,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  Brush, Delete, DocumentCopy, FullScreen, Promotion, Aim, VideoPlay, Upload,
+  Brush, Delete, DocumentCopy, FullScreen, Promotion, Aim, VideoPlay, Upload, Plus,
 } from '@element-plus/icons-vue'
 import {
   aiSources,
