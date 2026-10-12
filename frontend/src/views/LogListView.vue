@@ -183,12 +183,11 @@
       size="small"
       @row-click="onRowClick"
       @selection-change="onSelectionChange"
-        border
       >
-      <el-table-column type="selection" width="44" :selectable="() => true" :reserve-selection="true" />
+      <el-table-column type="selection" width="44" :selectable="() => true" :reserve-selection="true" :resizable="false" />
       <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
            列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
-      <el-table-column type="index" label="#" width="96" :index="rowIndex" />
+      <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
       <el-table-column v-if="!narrower" prop="request_method" label="方法" width="76" resizable>
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">

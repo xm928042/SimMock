@@ -76,7 +76,6 @@
         empty-text="暂无项目"
         :show-overflow-tooltip="false"
         class="project-table"
-        border
       >
         <el-table-column v-if="!narrower" prop="code" label="编码" min-width="110" show-overflow-tooltip resizable>
           <template #default="{ row }">

@@ -155,9 +155,8 @@
         empty-text="暂无变更记录"
         size="small"
         class="audit-table"
-        border
       >
-        <el-table-column type="expand" width="44">
+        <el-table-column type="expand" width="44" :resizable="false">
           <template #default="{ row }">
             <div class="audit-expand">
               <audit-diff :before="row.snapshot_before" :after="row.snapshot_after" />
@@ -166,7 +165,7 @@
         </el-table-column>
         <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
              列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
-        <el-table-column type="index" label="#" width="96" :index="rowIndex" />
+        <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
         <el-table-column label="操作人" width="110" resizable>
           <template #default="{ row }">
             <span class="audit-user">{{ row.username }}</span>

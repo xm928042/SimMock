@@ -11,9 +11,13 @@ interface ColumnLike {
   width?: number | string
   minWidth?: number | string
   realWidth?: number | null
+  /** el-table-column 的 resizable prop：本实现拿它当「这一列可拖」的声明式标记 */
+  resizable?: boolean
 }
 interface TableLike {
   doLayout?: () => void
+  /** 组件根 DOM 元素（EP 实例上有 $el） */
+  $el?: unknown
   store?: { states?: { columns?: { value?: ColumnLike[] } } }
 }
 
@@ -79,13 +83,135 @@ function resetDraggedWidths(table: TableLike) {
   }
 }
 
+/**
+ * 让表格的最小宽度等于「各列声明最小宽之和」。
+ *
+ * 为什么需要：EP 的 `.el-table` 是 `width:100%`，列宽总和放不下时它不会变宽，
+ * 而是把行内容撑到 bodyWidth 后**裁掉**——横向滚动落在 EP 自己的
+ * `.el-scrollbar__wrap` 上，而那个滚动条默认只在悬停时显形（thumb 用 vShow +
+ * visible ref 控制）。实测容器 511 时删除按钮在 right=814、容器右边界 607，
+ * 用户看不到任何滚动提示，操作列像被吞掉一样。
+ * 把 `.el-table` 的 min-width 抬到列宽之和后，放不下时表格整体变宽，横向滚动
+ * 回到 `.mp-tbl-scroll`（它 overflow:auto），滚动条是浏览器原生的、始终可见。
+ *
+ * ⚠️ 用「声明的最小宽之和」而不是 CSS 的 `min-width:max-content`：后者取的是
+ *    自然内容宽度，会被 EP 写在 `<col>` 上的陈旧 realWidth 灌水 —— 而 EP 的列宽
+ *    预算正是 `table.clientWidth`（table-layout.mjs: updateColumnsWidth），
+ *    一灌水它就按比容器大的数分列，列宽总和反而超容器。实测容器 1271 时表格被
+ *    顶到 1378、溢出 109px，而 9 列最小宽之和只有 1180，本来放得下。
+ *    声明值之和是确定数，不依赖任何陈旧状态：放得下时 ≤ 容器、min-width 不起作用；
+ *    放不下时 > 容器、表格变宽交给外层滚。两种情态都对。
+ */
+function applyColumnMinWidth(table: TableLike) {
+  const root = asElement(table.$el)
+  // min-width 要写到 DOM 上，必须是 HTMLElement（Element 没有 style）
+  if (!(root instanceof HTMLElement)) return
+  let sum = 0
+  for (const c of columnsOf(table)) {
+    const w = Number(c.width ?? c.minWidth ?? 0)
+    if (Number.isFinite(w) && w > 0) sum += w
+  }
+  root.style.minWidth = sum > 0 ? `${sum}px` : ''
+}
+
 function flushRelayout() {
   relayoutFlushScheduled = false
   for (const table of pendingTables) {
     resetDraggedWidths(table)
+    applyColumnMinWidth(table)
     table.doLayout?.()
   }
   pendingTables.clear()
+}
+
+/* =========================================================================
+ * 列宽拖拽：可见把手
+ * =========================================================================
+ * 为什么不用 EP 自带的列宽拖拽：它以 table 的 `border` prop 为硬门槛
+ * （table-header/event-helper.mjs 的 handleMouseMove/MouseDown 都有
+ *  `if (!props.border) return`），而 border 模式会多画竖线和外框，本项目六页的
+ * 观感是「只有横向行线」，为了一个拖拽去改观感不值。更致命的是它的热区：
+ *   `const isResizeHandleActive = rect.width > 12 && rect.right - event.clientX < 8`
+ * 只有表头单元格**右边界 8px**、且表头里没有任何可见把手元素。实测一个 177px
+ * 宽的列，只有右端 6px 能触发（3.4%），鼠标放在表头中间光标毫无变化 —— 用户
+ * 视角就是「根本没有拖拽功能」。
+ * 所以这里自己渲染一个 10px 宽、可见的把手，自己完成拖拽。
+ * ------------------------------------------------------------------------- */
+
+const HANDLE_CLASS = 'mp-col-resizer'
+
+/** 从 th 的 class 里取列 id。
+    EP 给 th 加的 class 是 `el-table_{tableId}_column_{seed}`（util.mjs:
+    createTableColumnId），而 column.id 正是**同一串**。所以直接在 classList 里
+    找形如 `el-table_*_column_*` 的那个 token 即可。
+    这是 Order 无关的映射，比「第几个 th 对应第几列」稳 —— v-if 收列后两者的
+    下标会对不上，而 id 不会。
+    ⚠️ 分隔符是**下划线**不是连字符：实测 th.className = "el-table_1_column_1
+    is-leaf el-table__cell"，column.id = "el-table_1_column_1"。写成
+    `el-table-(...)` 会一个都匹配不上（踩过，把手全没渲染出来）。 */
+function columnIdOfTh(th: Element): string | null {
+  for (const c of th.classList) {
+    if (/^el-table_.+_column_\d+$/.test(c)) return c
+  }
+  return null
+}
+
+/** 给可拖列的表头补一个把手（已补过的跳过）。列集合因 v-if 变化后要再调一次。 */
+function syncResizeHandles(table: TableLike) {
+  const root = asElement(table.$el)
+  if (!root) return
+  // 只认主表头：EP 还会为 fixed 列渲染另一张表，那些列的把手由 EP 自己管
+  const header = root.querySelector('.el-table__header')
+  if (!header) return
+  const cols = columnsOf(table)
+  for (const th of header.querySelectorAll('th')) {
+    if (th.querySelector(`:scope > .${HANDLE_CLASS}`)) continue
+    const id = columnIdOfTh(th)
+    if (!id) continue
+    const col = cols.find((c) => c.id === id)
+    if (!col?.resizable) continue
+    const handle = document.createElement('span')
+    handle.className = HANDLE_CLASS
+    handle.title = '拖拽调整列宽'
+    th.appendChild(handle)
+    bindHandleDrag(handle, col, table)
+  }
+}
+
+function bindHandleDrag(handle: HTMLElement, col: ColumnLike, table: TableLike) {
+  handle.addEventListener('mousedown', (e: MouseEvent) => {
+    // 拦住冒泡：否则 EP 的 handleHeaderClick / 排序 / 全选会跟着触发
+    e.preventDefault()
+    e.stopPropagation()
+    const startX = e.clientX
+    const startW = Number(col.realWidth ?? col.width ?? col.minWidth ?? 80)
+    document.body.classList.add('mp-col-resizing')
+    let raf = 0
+    let nextW = startW
+    const apply = () => {
+      raf = 0
+      col.width = nextW
+      col.realWidth = nextW
+      // 列宽变了，「声明最小宽之和」也要跟着涨，否则拖宽后 min-width 还是旧的，
+      // 表格不会变宽、外层滚动条也不出来
+      applyColumnMinWidth(table)
+      table.doLayout?.()
+    }
+    const onMove = (ev: MouseEvent) => {
+      // 下限 40px：再窄连表头文字都放不下
+      nextW = Math.max(40, Math.round(startW + (ev.clientX - startX)))
+      if (!raf) raf = requestAnimationFrame(apply)
+    }
+    const onUp = () => {
+      if (raf) cancelAnimationFrame(raf)
+      apply()
+      document.removeEventListener('mousemove', onMove)
+      document.removeEventListener('mouseup', onUp)
+      document.body.classList.remove('mp-col-resizing')
+    }
+    document.addEventListener('mousemove', onMove)
+    document.addEventListener('mouseup', onUp)
+  })
 }
 
 /**
@@ -157,6 +283,7 @@ export function useTableColumnResize(
   tableRef?: Ref<TableLike | null | undefined>,
 ) {
   let ro: ResizeObserver | null = null
+  let mo: MutationObserver | null = null
 
   function scheduleRelayout() {
     const table = tableRef?.value
@@ -169,12 +296,27 @@ export function useTableColumnResize(
     nextTick(flushRelayout)
   }
 
+  /** 补/撤拖拽把手。列集合因 v-if 收列而变化后也要再跑一次，所以挂在
+      MutationObserver 上，而不是只在 onMounted 跑一次。 */
+  function syncHandles() {
+    const table = tableRef?.value
+    if (!table) return
+    syncResizeHandles(table)
+    const root = asElement(table.$el)
+    const header = root?.querySelector('.el-table__header')
+    if (header && !mo) {
+      mo = new MutationObserver(() => syncResizeHandles(table))
+      mo.observe(header, { childList: true, subtree: true })
+    }
+  }
+
   function measure() {
     const node = asElement(el.value)
     if (!node) return
     // 首次量到时记下各列声明出来的 width（此时还没人拖过，记到的就是声明值）
     snapshotDeclaredWidths(tableRef?.value ?? ({} as TableLike))
     scheduleRelayout()
+    syncHandles()
   }
 
   onMounted(() => {
@@ -192,6 +334,7 @@ export function useTableColumnResize(
 
   onUnmounted(() => {
     ro?.disconnect()
+    mo?.disconnect()
     window.removeEventListener('resize', measure)
   })
 

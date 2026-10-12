@@ -147,10 +147,10 @@
       >
         <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
              el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
-        <el-table-column type="selection" width="44" :selectable="() => canEdit" />
+        <el-table-column type="selection" width="44" :selectable="() => canEdit" :resizable="false" />
         <!-- 行号列：跨页连续（服务端分页，否则每页都从 1 重来）。
              列宽 96px 与调用日志/用户管理一致。 -->
-        <el-table-column type="index" label="#" width="96" :index="rowIndex" />
+        <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
       <el-table-column prop="name" label="变量名" min-width="140" resizable />
       <el-table-column label="值" min-width="220" show-overflow-tooltip resizable>
         <template #default="{ row }">

@@ -130,9 +130,8 @@
         class="um-table"
         row-key="id"
         @selection-change="onSelectionChange"
-        border
       >
-        <el-table-column type="selection" width="44" :selectable="selectable" :reserve-selection="true" />
+        <el-table-column type="selection" width="44" :selectable="selectable" :reserve-selection="true" :resizable="false" />
         <!--
           #（行号）列。两处都踩过坑，根因分别是：
           1) 不带 :index 时 el-table 返回「当前页 data 数组内的下标」，服务端分页下
@@ -142,7 +141,7 @@
              page_size(≤200) 变成「总条数」，本表 2004 条 → 4 位数；给到 96px
              （内容区 72px）覆盖到 7 位数，即百万用户量级，与 ID 列同标准。
         -->
-        <el-table-column type="index" label="#" width="96" :index="rowIndex" />
+        <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
         <!--
           ID 列宽度是量出来的，不是拍的：
           Element Plus 的 .cell 左右各 12px padding，占掉 24px。原来 width="50"

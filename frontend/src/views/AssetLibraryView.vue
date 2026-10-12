@@ -216,15 +216,14 @@
         stripe
         row-key="id"
         @selection-change="onSelectionChange"
-        border
       >
         <!-- 多选列（批量删除用）。⚠️ 必须配 row-key="id"（上面已有）——
              el-table 跨页保留选中靠它，没有 row-key 时翻页会静默丢选中。 -->
-        <el-table-column type="selection" width="44" :selectable="() => canEdit" />
+        <el-table-column type="selection" width="44" :selectable="() => canEdit" :resizable="false" />
         <!-- 行号列：跨页连续（服务端分页，否则每页都从 1 重来）。
              列宽 96px 与调用日志/用户管理一致 —— .cell 左右各 12px padding 吃掉
              24px，数字放不下会逐字换行；96px 覆盖到 7 位数。 -->
-        <el-table-column type="index" label="#" width="96" :index="rowIndex" />
+        <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
       <el-table-column v-if="!narrower" label="预览" width="72" align="center" resizable>
         <template #default="{ row }">
           <!-- 图片：原字节 + CSS 缩放，不生成服务端缩略图。

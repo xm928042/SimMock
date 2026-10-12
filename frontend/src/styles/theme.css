@@ -1218,13 +1218,14 @@ body,
      连续重排、溢出恒为 0（改之前列宽不动，正是「改窗口大小字段大小不变」）。
      ⚠️ 代价：列宽总和真的超过容器时（窄屏），横向滚动改由 EP 自己的
      `.el-scrollbar__wrap` 承担，不再由本容器承担 —— 见下方强制常显那两条。 */
-  /* ⚠️ 2026-10-12（二）：EP 的表格体滚动条默认只在悬停时出现（thumb 用 vShow +
-     visible ref 控制）。窄屏下列宽总和超过容器时用户看不到任何滚动提示，
-     「操作」列像被吞掉一样（实测容器 511：删除按钮在 right=814、容器右边界 607）。
-     这里强制常显。两条都要：vShow 藏的是 display，opacity 另由 visible 控制。
-     ⚠️ 只作用于 .mp-tbl-scroll 内的表格，不动 EP 全局默认。 */
-  .el-scrollbar__bar { display: block !important; }
-  .el-scrollbar__bar .el-scrollbar__thumb { opacity: 1 !important; }
+  /* ⚠️ 2026-10-12（二）：这里原先有两条强制 EP 内部滚动条常显的规则
+     （`.el-scrollbar__bar{display:block!important}` + thumb opacity），已删。
+     删因：那是在「横向滚动落在 EP 自己的 .el-scrollbar__wrap 上」的前提下打的补丁，
+     而那个前提本身是错的 —— EP 的滚动条只在悬停时显形（thumb 用 vShow + visible
+     ref 控制），实测容器 511 时删除按钮在 right=814、容器右边界 607，用户看不到
+     任何滚动提示。现在的做法是让表格 min-width 等于各列声明最小宽之和
+     （useContainerNarrow.ts 的 applyColumnMinWidth），放不下时表格整体变宽，
+     横向滚动回到本容器，用浏览器原生滚动条 —— 始终可见，不需要跟 EP 的显隐机制较劲。 */
   /* ⚠️ 表格区与分页栏之间**不画分隔线**（2026-10-10 用户判定后移除）。
      原来靠 .mp-sec 的 border-bottom 画了一条，但它与表格自己的行边框重复
      （有数据时最后一行底下紧贴着就是这条），而且卡片铺满一屏后它把空态区域
@@ -1235,28 +1236,58 @@ body,
   border-bottom: 0;
 }
 
-/* ---------- 列拖拽伸缩（2026-10-12，用户要求「列表支持拖拽伸缩字段大小」）----------
-   EP 的列宽拖拽以 table 的 `border` prop 为**硬门槛**：
-   `table-header/event-helper.mjs` 的 handleMouseDown 与 handleMouseMove 都有
-   `if (!props.border) return`，而 border 默认 false。所以想能拖，表格必须带 border。
+/* ---------- 列宽拖拽把手（2026-10-12，用户要求「列表支持拖拽伸缩字段大小」）----------
+   为什么不用 EP 自带的列宽拖拽：它有两个硬伤，实测过的。
+     ① 门槛是 table 的 `border` prop（table-header/event-helper.mjs 的
+        handleMouseDown/MouseMove 都有 `if (!props.border) return`），而 border
+        模式会多画单元格竖线 + 表格左右外框 + 内层顶部一条线。本项目六页表格的
+        观感是「只有横向行线」，为了一个拖拽去改观感不值。
+     ② 热区只有表头单元格**右边界 8px**，而且表头里没有任何可见把手：
+        `const isResizeHandleActive = rect.width > 12 && rect.right - event.clientX < 8`
+        实测 177px 宽的列只有右端 6px 能触发（3.4%），鼠标放在表头中间光标毫无
+        变化 —— 用户视角就是「根本没有拖拽功能」。
+   所以把手由 useContainerNarrow.ts 的 syncResizeHandles 自己渲染：一个 12px 宽、
+   可见的 `<span class="mp-col-resizer">`，挂在每个 resizable 列的表头右端，
+   自己完成 mousedown→mousemove→mouseup 的宽度计算。
+   ⚠️ 最后一列也能拖：EP 默认 `allowDrag = allowDragLastColumn || !isLastTh`
+      禁止拖最后一列，而用户最想拖宽的往往正是操作列。自己实现就没有这条限制。
+   ⚠️ 全局作用域（不限定 .mp-tbl-scroll）：数据银行抽屉里的表也要用，
+      而它不在 .mp-tbl-scroll 内。只有本实现会创建这个 class，不会误伤别处。 */
+.mp-tbl-scroll .el-table__header th,
+.el-drawer .el-table__header th { position: relative; }
 
-   但 border 模式会多画三样东西，本项目六页表格的观感是「只有横向行线」，
-   不能平白多出竖线和外框：
-     ① `.el-table--border .el-table__cell { border-right }`     单元格竖线
-     ② `.el-table--border::before / ::after`                    表格左右 1px 外框
-     ③ `.el-table--border .el-table__inner-wrapper::after`      内层顶部 1px 线
-   所以这里把这三样精确抵掉，只保留 border 换来的拖拽能力。
-   ⚠️ 只抵 border **多出来**的：`th/td.el-table__cell` 的 border-bottom（行线）
-      在 border 与非 border 两种模式下都有，不碰它。
-   ⚠️ 选择器写到 `.mp-tbl-scroll .el-table.el-table--border`（特异度 0,3,0）：
-      与 EP 那条 `.el-table--border .el-table__cell`（0,2,0）同写在不同文件里，
-      加载顺序不保证，抬一档特异度比赌顺序可靠。 */
-.mp-tbl-scroll .el-table.el-table--border .el-table__cell { border-right: none; }
-.mp-tbl-scroll .el-table.el-table--border::before,
-.mp-tbl-scroll .el-table.el-table--border::after,
-.mp-tbl-scroll .el-table.el-table--border .el-table__inner-wrapper::after { display: none; }
-/* 拖拽的可见提示全靠 EP 自己：鼠标移到可拖列右边界 8px 内时它会设
-   `document.body.style.cursor = 'col-resize'`，松手后列宽即固定。 */
+.mp-col-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+  width: 12px;
+  height: 100%;
+  cursor: col-resize;
+  /* 抓取区比可见指示线宽：线只有 2px，但左右各 5px 都算热区，好命中 */
+  touch-action: none;
+}
+/* 可见指示线：常态 1px 淡线，hover / 拖拽中变主色 2px 通栏 */
+.mp-col-resizer::after {
+  content: '';
+  position: absolute;
+  top: 30%;
+  bottom: 30%;
+  right: 5px;
+  width: 1px;
+  background: var(--mp-color-border);
+  transition: background-color 0.12s ease;
+}
+.mp-col-resizer:hover::after,
+body.mp-col-resizing .mp-col-resizer::after {
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--mp-color-primary);
+}
+/* 拖拽中禁掉文本选中，否则快速拖动会选中一片表头文字 */
+body.mp-col-resizing { user-select: none; }
+body.mp-col-resizing .el-table__header th { cursor: col-resize; }
 
 /* -------------------------------------------------------------------------
  * 弹窗：一屏放得下 + 表格过宽时横向滚（2026-10-10）
