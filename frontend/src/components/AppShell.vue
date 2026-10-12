@@ -165,8 +165,14 @@
       <div class="rail-collapse">
         <!-- 底部只有悬停开关一个语义：展开态是整行形态，收起窄栏态是小图标形态 -->
         <el-tooltip :content="railHoverPeek ? '悬停展开：开（点击关闭）' : '悬停展开：关（点击开启）'" placement="right" :show-after="150">
+        <!-- ⚠️ 判据用 railNarrow 而不是 collapsed：窄栏**外观**由 railNarrow 驱动
+             （.app-shell 的 is-collapsed 类绑的是它，含 isRailForcedNarrow —— 视口
+             <960 时强制窄），而按钮形态原先看 collapsed。用户手动设过「悬停：关」
+             后 collapsed 恒为 false，窄视口下就会出现「外观已是 64px 窄栏、按钮还是
+             整行形态」——「悬停：开/关」几个字塞进 64px 栏里被裁成一团。
+             两边用同一个标志，形态才跟得上一致。 -->
         <button
-          v-if="!collapsed"
+          v-if="!railNarrow"
           class="collapse-btn"
           aria-label="切换悬停"
           :aria-expanded="true"
