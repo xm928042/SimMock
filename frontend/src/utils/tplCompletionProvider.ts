@@ -40,7 +40,7 @@ import {
   type BankVarMeta,
   type SeedKind,
 } from '@/utils/tplCompletion'
-import { loadBankVars, invalidateBankVars } from '@/utils/bankVarNames'
+import { loadBankVars, invalidateBankVars, getCachedBankVars } from '@/utils/bankVarNames'
 
 /** 自定义语言 id。TemplateEditor 的 monarch 注册与这里的 provider 注册共用它，
  *  两边必须是同一个字符串，否则 provider 注册到一个没人用的语言上。 */
@@ -161,7 +161,16 @@ function seedKindToMonaco(kind: SeedKind): MonacoType.languages.CompletionItemKi
  *      联想出来（brief：「旧项目的变量名必须立刻失效，不能留着被联想出来」）；
  *   3) `invalidateBankVars()`（省略参数 = 全清）+ force 重拉。
  *
- * 项目没变时（例如放大抽屉每次打开都调一次）不 force，走缓存，避免无谓请求。
+ * 项目没变时（例如放大抽屉每次打开都调一次）**不是无条件刷新**：
+ *   - 缓存里已有本项目的名单 → 什么都不做。非 force 的 `loadBankVars` 命中缓存时
+ *     是**同步 resolve** 的，而它同样要 `++bankVarsSeq`——无谓的刷新会把在飞的
+ *     force 刷新（数据银行 CRUD 后父组件调 `refreshBankVars()`）顶成过期响应：
+ *     CRUD 的新名单被丢弃，用户看到的一直是旧名单，直到切项目或整页刷新
+ *     （终审探针复现的正是这条：d) force 响应落地后仍是 old_var）。
+ *   - 缓存里没有（首挂加载失败没写缓存 / 变量 CRUD 后 `invalidateBankVars()`
+ *     清过）→ 重试一次。判据用**缓存**而不是「槽是否为空」：槽里留着旧名单时
+ *     缓存恰恰是唯一能告诉你「这份数据是否还有人认」的东西；只看槽会让
+ *     「CRUD 失效缓存 → 同项目重新挂载」拿不到新名单（F2 要修的那件事）。
  */
 export function setCompletionProject(projectId: number): void {
   const pid = projectId || 0
@@ -170,8 +179,10 @@ export function setCompletionProject(projectId: number): void {
   if (changed) {
     bankVars = []
     invalidateBankVars()
+    void refreshCompletionVars(true)
+  } else if (pid && getCachedBankVars(pid) === null) {
+    void refreshCompletionVars(false)
   }
-  void refreshCompletionVars(changed)
 }
 
 /**
@@ -279,7 +290,15 @@ export function registerTplCompletion(
           varsMatch.level === 'members'
             ? buildGlobalVarSeeds(bankVars, varsMatch.typed)
             : buildVarsNamespaceSeeds(word)
-        if (!seeds.length) return { suggestions: [] }
+        // ⚠️ 空种子也必须带 incomplete:true，不能只返回 { suggestions: [] }。
+        // monaco 0.52.2 的 completionModel.getIncompleteProvider() 判的是
+        // `items.length > 0 && items[0].container.incomplete`——**返回 0 条的
+        // provider 永远不算 incomplete**，于是 suggestModel._onNewContext 的
+        // 「打字就重新问 provider」分支不成立，落到 else 后 items.length===0 且
+        // 是 auto 触发 → cancel()，控件收起；用户接着打的同一词内字符都不再触发
+        // 重新询问，看到的是一片空白，直到打 . / $ / { 或 Ctrl+Space。
+        // 名册还在飞时用户打 ${vars.global. 正是这条路径（Review Focus #1 的竞态）。
+        if (!seeds.length) return { incomplete: true, suggestions: [] }
         // 区间只覆盖用户已打的那几个字符：monaco 默认的取词口径按点断词，
         // 会把 vars.global.au 切成 au，插下去就剩半个名字。
         const r = typedReplaceRange(

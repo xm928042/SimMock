@@ -18,6 +18,9 @@ const here = dirname(fileURLToPath(import.meta.url))
 const tpl = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'TemplateEditor.vue'), 'utf8')
 const prov = readFileSync(join(here, '..', 'src', 'utils', 'tplCompletionProvider.ts'), 'utf8')
 const ee = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'ExampleEditor.vue'), 'utf8')
+// F2：变量 CRUD 的另外两个入口（终审发现全仓原先只有 ExampleEditor 一处接了失效）
+const pvv = readFileSync(join(here, '..', 'src', 'views', 'ProjectVarsView.vue'), 'utf8')
+const wbv = readFileSync(join(here, '..', 'src', 'views', 'WorkbenchView.vue'), 'utf8')
 
 let fails = 0
 let checks = 0
@@ -136,6 +139,40 @@ for (const [i, tag] of editorTags.entries()) {
 }
 // props 声明
 eq(/projectId\?: number/.test(tpl), true, 'TemplateEditor 声明了 projectId prop')
+
+// ---- 7) F2：变量 CRUD 的每个入口都要失效名册缓存 ----
+// 全仓 invalidateBankVars 的调用方原先只有 ExampleEditor.onBankChanged 一处，
+// 另外两个入口（「全局变量」页的增/删/批量删、工作台级的 data-bank-drawer）
+// 都没接：用户在那儿改完变量回工作台，补全列出的还是旧名单，且没有任何报错。
+eq(
+  /from '@\/utils\/bankVarNames'/.test(pvv),
+  true,
+  'ProjectVarsView 引入 invalidateBankVars',
+)
+eq(
+  count(/invalidateBankVars\(\)/g, pvv) >= 3,
+  true,
+  'ProjectVarsView 的增/删/批量删三处 CRUD 都失效名册缓存',
+)
+eq(
+  /@changed="invalidateBankVars"/.test(wbv),
+  true,
+  'WorkbenchView 的 data-bank-drawer 绑了 @changed → invalidateBankVars',
+)
+
+// ---- 8) F1/F3：刷新判据与空种子口径 ----
+// 判据必须是「缓存有没有」而不是「槽空不空」：只看槽会让「CRUD 失效缓存 →
+// 同项目重新挂载」拿不到新名单（F2），且无谓刷新会顶掉在飞的 force（F1）。
+eq(
+  /getCachedBankVars\(pid\) === null/.test(prov),
+  true,
+  '同项目刷新判据用缓存（getCachedBankVars），不是槽是否为空',
+)
+eq(
+  /if \(!seeds\.length\) return \{ incomplete: true, suggestions: \[\] \}/.test(prov),
+  true,
+  'F3：空种子分支也带 incomplete:true（否则控件收起且同词内不再重新询问）',
+)
 
 if (fails) {
   console.error(`\ntpl-vars-completion-wiring：${checks} 条断言，${fails} 条失败`)

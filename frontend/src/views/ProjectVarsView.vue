@@ -381,6 +381,7 @@ import {
   type BankVariable,
 } from '@/api/bank'
 import { confirmAction } from '@/utils/confirm'
+import { invalidateBankVars } from '@/utils/bankVarNames'
 import { formatTime } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
 
@@ -637,6 +638,10 @@ async function onSave() {
     if (f.id) await updateVariable(projectId.value, f.id, payload)
     else await createVariable(projectId.value, payload)
     ElMessage.success('变量已保存')
+    // 模板补全的变量名册缓存必须同步失效：否则回工作台打 ${vars.global. 时
+    // 列出的还是旧名单（缓存只在切项目/整页刷新时才换），且是「新建了却看不见」
+    // 这种没有报错的静默失效。省略参数 = 全清。
+    invalidateBankVars()
     dialogVisible.value = false
     // 值变了，旧明文就是脏的：按 id 精确作废（别的一律留着，见 reload 的注释）
     if (f.id) {
@@ -659,6 +664,7 @@ async function onDelete(row: BankVariable) {
   if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
   await deleteVariable(projectId.value, row.id)
   ElMessage.success('已删除')
+  invalidateBankVars()
   revealedIds.value.delete(row.id)
   delete plainCache.value[row.id]
   await reload(page.value)
@@ -727,6 +733,7 @@ async function onBatchDelete() {
       )
     }
     clearSelection()
+    invalidateBankVars()
     await reload(page.value)
   } finally {
     batchDeleting.value = false

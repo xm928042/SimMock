@@ -175,6 +175,133 @@ const DEPS = { loadFunctions: async () => [] }
 }
 
 // ===========================================================================
+// F1（终审 ledger #41）：非 force 刷新不得覆盖在飞的 force 刷新
+//
+// 复现路径（终审探针 probe-regress.mts）：数据银行 CRUD → 父组件 refreshBankVars()
+// 发出 force 请求（在飞）→ 用户打开放大抽屉，同项目触发一次**非 force** 刷新，
+// 而 loadBankVars 非 force 命中缓存时是**同步 resolve** 的，且同样 ++bankVarsSeq
+// → force 响应回来被判过期丢弃 → 新变量始终不出现，直到切项目/整页刷新。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  const p = completion[0].provider
+
+  // a) 先有一次成功加载，缓存里是 CRUD 前的旧名单
+  setBankVarFetcher(async () => [{ name: 'old_var', description: null, source: '手动' }])
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], 'a) 初次加载：旧名单')
+
+  // b) 数据银行 CRUD → force 重拉，响应在飞
+  let releaseFresh: (() => void) | null = null
+  setBankVarFetcher(
+    () =>
+      new Promise((res) => {
+        releaseFresh = () => res([{ name: 'new_var', description: null, source: '手动' }])
+      }),
+  )
+  void refreshCompletionVars(true)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], 'b) force 在飞：仍是旧值（正常）')
+
+  // c) 此时用户打开放大抽屉：同项目、非 force 刷新
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], 'c) 抽屉打开（非 force）：没有被旧缓存覆盖')
+
+  // d) CRUD 的 force 响应此刻才落地
+  releaseFresh!()
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['new_var'], 'd) force 落地后：新变量出现（未被判过期丢弃）')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// F2（终审新发现）：变量 CRUD 失效缓存后，同项目重新挂载必须拿到新名单
+//
+// ProjectVarsView 的增/删/批量删与 WorkbenchView 的 data-bank-drawer 都会调
+// invalidateBankVars()（全仓原先只有 ExampleEditor.onBankChanged 一处接了）。
+// 失效之后用户回到工作台、编辑器**同项目**重新挂载，必须能取到新名单——
+// 否则「新建了变量却看不见」，且没有任何报错。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  const p = completion[0].provider
+
+  // 1) 编辑器挂载（项目 93）
+  setBankVarFetcher(async () => [{ name: 'old_var', description: null, source: '手动' }])
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['old_var'], '1) 编辑器挂载：旧名单')
+
+  // 2) 用户在「全局变量」页新建变量：服务端已有 new_var，该页 CRUD 成功后
+  //    invalidateBankVars() 把名册缓存清掉（F2 接上的那几处）
+  setBankVarFetcher(async () => [{ name: 'new_var', description: null, source: '手动' }])
+  invalidateBankVars()
+
+  // 3) 回到工作台，ExampleEditor 重新挂载：setCompletionProject(93)，同项目
+  setCompletionProject(93)
+  await settle()
+  eq(labels(await ask(p, '${vars.global.')), ['new_var'], '2) 同项目重新挂载：拿到新名单')
+
+  // 3b) 缓存已恢复有效后，再重复挂载（抽屉反复开）不该再发请求
+  let calls = 0
+  setBankVarFetcher(async () => {
+    calls++
+    return [{ name: 'new_var', description: null, source: '手动' }]
+  })
+  setCompletionProject(93)
+  setCompletionProject(93)
+  await settle()
+  eq(calls, 0, '3b) 缓存有效时重复挂载不发请求（不为无谓刷新顶掉在飞的 force）')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
+// F3（终审新发现）：空种子分支也必须标 incomplete
+//
+// monaco 0.52.2 的 completionModel.getIncompleteProvider() 判的是
+// `items.length > 0 && items[0].container.incomplete` —— 返回 0 条的 provider
+// 永远不算 incomplete，于是 suggestModel 的「打字就重新问 provider」分支不成立，
+// 落到 else 后 auto 触发 + 空列表 → cancel()，控件收起；同一词内后续字符都不再
+// 触发重新询问，用户看到一片空白，直到打 . / $ / { 或 Ctrl+Space。
+// 名册还在飞时用户打 ${vars.global. 正是这条路径。
+// ===========================================================================
+{
+  disposeTplCompletion()
+  invalidateBankVars()
+  const { monaco, completion } = makeMonaco()
+  registerTplCompletion(monaco, DEPS)
+  const p = completion[0].provider
+
+  // 名册还在飞：此刻 members 级拿不到任何种子
+  setBankVarFetcher(() => new Promise(() => {}))
+  setCompletionProject(93)
+  await settle()
+  const inflight = await ask(p, '${vars.global.')
+  eq(inflight.suggestions, [], 'F3a) 名册在飞：无建议')
+  eq(inflight.incomplete, true, 'F3b) 空种子也标 incomplete（否则控件收起且同词内不再重新询问）')
+
+  // 前缀无匹配同样是空种子，口径必须一致
+  setBankVarFetcher(async () => [{ name: 't5_alpha_token', description: null, source: '手动' }])
+  setCompletionProject(81)
+  await settle()
+  const noMatch = await ask(p, '${vars.global.zzz')
+  eq(noMatch.suggestions, [], 'F3c) 前缀无匹配：无建议')
+  eq(noMatch.incomplete, true, 'F3d) 前缀无匹配也标 incomplete')
+
+  setBankVarFetcher(null)
+}
+
+// ===========================================================================
 // 回归：分支判定 / 区间 / 守卫 / request. 分支不受重构影响
 // ===========================================================================
 {

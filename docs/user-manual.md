@@ -529,7 +529,7 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
 - **字段缺失容错**：`${default(request.json.num, 3)}` 在 num 缺失时返回 3
   （default 对"对象存在但字段缺失"同样生效）
 - ⚠️ **`default()` 的边界：兜得住「字段缺失」，兜不住「命名空间整体不存在」。**
-  引擎只保证 `vars.bank` / `vars.global`（`vars.project` 是其旧名别名）两个命名空间一定存在，
+  引擎只保证 `vars.bank` / `vars.global` 两个命名空间一定存在（`vars.project` 是 `vars.global` 的旧名别名，与它同值），
   自定义命名空间可能整个没有。此时 `${default(vars.my_ns.k, 'N/A')}` **照样抛**
   `变量未定义：vars.my_ns`（取属性那一步就抛了，`default()` 是普通函数、拿不到
   兜底的机会）。要兜就得先兜命名空间本身：
@@ -2109,7 +2109,7 @@ signature、说明和示例调用。运行结果带行号与折叠，见 §7.10�
 
 - `request.*`（method / path / client_ip / headers / query / body / json / body_json / form）
 - `path.x` / `path_params.x`（路径参数）
-- `vars.bank.x` / `vars.global.x` / `vars.project.x`（后两者同值：`global` 是规范名，`project` 是旧名别名）/ `vars.<自定义>.x`（自定义命名空间，边界见 §7.2 的 `default()` 说明）
+- `vars.bank.x` / `vars.global.x`（旧写法 `vars.project.x` 与之同值）/ `vars.<自定义>.x`（自定义命名空间，边界见 §7.2 的 `default()` 说明）
 
 这 14 条都是**表达式类**，`${...}` 写法，卡片右上角有「试运行」和「插入」两个按钮。
 其中 `vars.*` 的示例已用 `default()` 兜底 —— 面板「试运行」不执行前置步骤也不注入

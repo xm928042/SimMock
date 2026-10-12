@@ -103,7 +103,7 @@ _EXPECTED = {
     "request.body_json": "99",      # 同上，body_json 是 json 的别名
     "path.x": "42",                 # path_params={"id": "42"}
     "path_params.x": "42",
-    "vars.project.x": "https://x",  # vars={"project": {"base_url": "https://x"}}
+    "vars.global.x": "https://x",   # vars={"project": ...} 会被 context 镜像成 global，两者同值
 }
 # 刻意**不在** `_EXPECTED` 里的 3 条（都是「填满上下文里也拿不到真实值」，
 # 不是漏登记）：

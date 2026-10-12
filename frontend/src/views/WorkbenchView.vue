@@ -214,11 +214,15 @@
       @click="sideOverlayOpen = false"
     />
 
+    <!-- 变量/操作增删改后失效模板补全的变量名册缓存：否则回接口页打
+         ${vars.global. 时列出的还是旧名单（缓存只在切项目/整页刷新时才换）。
+         与 ExampleEditor.onBankChanged 同一处理，见 utils/bankVarNames。 -->
     <data-bank-drawer
       v-if="bankVisible"
       v-model:visible="bankVisible"
       :project-id="projectId || 0"
       :readonly="!canEditProject"
+      @changed="invalidateBankVars"
     />
 
     <!-- 导入三步向导之预览：新增清单 / 冲突清单 + 策略三选 -->
@@ -319,6 +323,7 @@ import {
   type PortExport,
   type PortImportPreview,
 } from '@/api/port'
+import { invalidateBankVars } from '@/utils/bankVarNames'
 
 const route = useRoute()
 const router = useRouter()
