@@ -12,8 +12,7 @@
 <template>
   <el-drawer v-model="open" title="试一试" direction="rtl" :size="drawerSize">
     <div class="ctx-hint">
-      在此填入模拟请求字段（与「实时预览」共享），点击「测试发送」即可看到
-      该请求经 Mock 路由返回的完整响应。
+      与「实时预览」共享同一份模拟数据；点「测试发送」看该请求经 Mock 路由返回的完整响应。
     </div>
 
     <request-context-form
@@ -72,13 +71,13 @@
             :class="{ 'is-hit': c.selected }"
           >
             <span>{{ c.selected ? '▶' : '·' }} {{ c.example_name }}{{ c.is_default ? '（默认）' : '' }}</span>
-            <span class="dry-score">{{ c.score ? `条件${c.score[0]}·强${c.score[1]}·长${c.score[2]}` : '不命中' }}</span>
+            <span class="dry-score" :title="scoreTip(c.score)">{{ c.score ? `条件 ${c.score[0]} · 强 ${c.score[1]} · 长 ${c.score[2]}` : '不命中' }}</span>
           </div>
         </div>
         <!-- 任务 5：逐条命中色（只读渲染；无条件快照/老接口字段缺失时整块隐藏） -->
         <div v-if="dryCondLoaded" class="dry-rows">
-          <div class="dry-rows-title">逐条预判</div>
-          <div class="dry-rows-note">行级为前端近似预判，权威结论以后端汇总为准</div>
+          <div class="dry-rows-title">逐条判定</div>
+          <div class="dry-rows-note">每条由前端按后端同口径近似计算，最终以后端汇总为准</div>
           <div
             v-for="(r, i) in dryRows"
             :key="i"
@@ -88,7 +87,7 @@
             <el-tooltip v-if="r.group === '路径参数'" content="后端按 path 重提，此处仅回显输入" placement="top">
               <el-tag size="small" type="info">回显</el-tag>
             </el-tooltip>
-            <el-tag v-else-if="r.group === 'Body' && !dryBodyParseOk" size="small" type="info">非 JSON 体以后端为准</el-tag>
+            <el-tag v-else-if="r.group === 'Body' && !dryBodyParseOk" size="small" type="info">非 JSON 正文以后端为准</el-tag>
             <el-tag v-else size="small" :type="r.hit ? 'success' : 'danger'">{{ r.hit ? '命中' : '未命中' }}</el-tag>
             <span class="dry-row-key">{{ r.group }} · {{ r.key }}</span>
             <span class="dry-row-op">{{ dryOpShort(r.operator) }}</span>
@@ -106,7 +105,7 @@
         </span>
         <span class="sr-meta">{{ sendResult.durationMs }} ms</span>
         <span class="sr-meta" v-if="sendResult.contentType">{{ sendResult.contentType }}</span>
-        <span class="sr-meta" v-if="sendResult.hitRule">经{{ sendResult.hitRule }}命中</span>
+        <span class="sr-meta" v-if="sendResult.hitRule">经 {{ sendResult.hitRule }} 命中</span>
         <el-button
           v-if="sendResult.hitApiId && projectId"
           link
@@ -198,10 +197,10 @@
       </template>
     </section>
 
-    <!-- REQ-019：历史试跑（回填 / 复制响应） -->
+    <!-- REQ-019：历史试运行（回填 / 复制响应） -->
     <section v-if="history.length" class="try-history">
       <div class="th-head" @click="histOpen = !histOpen">
-        <span>历史试跑（{{ history.length }}）</span>
+        <span>历史试运行（{{ history.length }}）</span>
         <span class="th-toggle">{{ histOpen ? '收起' : '展开' }}</span>
       </div>
       <div v-if="histOpen" class="th-list">
@@ -817,6 +816,16 @@ function dryOpShort(operator: string): string {
 /** 行 title：完整回显（实际值超长省略时悬浮可见） */
 function dryRowTitle(r: DryRow): string {
   return `${r.group} · ${r.key} ${dryOpLabel(r)}，实际：${r.actual === null ? '（缺失）' : r.actual}`
+}
+/**
+ * 精确度三元的 title 说明。三维度与后端 _example_match_score 同口径
+ * （backend/app/services/mock_router.py）：条件总数（any 模式下为命中数）、
+ * 强约束数（equalTo/matches）、值总长度——都越大越优先。
+ * 不解释就是三个没来源的数字，用户既看不懂也没法据此改条件。
+ */
+function scoreTip(score: number[] | null): string {
+  if (!score) return '不命中'
+  return `精确度：条件 ${score[0]} · 强约束 ${score[1]} · 值长度 ${score[2]}（越大越优先）`
 }
 async function onDryRun() {
   if (!props.exampleId) return

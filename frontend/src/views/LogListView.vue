@@ -11,7 +11,7 @@
        本页是这套骨架的**参照物**（.lg-title 的 14px/600 当年就是被对齐的那一端），
        现在反过来了：它自己接入骨架，标题类从 .lg-title 换成 .mp-title。
        ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
-  <div class="mp-page">
+  <div class="mp-page" ref="pageRef">
     <div class="mp-sec mp-head">
       <h1 class="mp-title">调用日志</h1>
       <!-- 折叠开关放在页头右侧（2026-10-09 从标题行搬来）：它是**整个筛选区**
@@ -322,7 +322,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { useNarrow } from '@/utils/useNarrow'
+import { useContainerNarrow } from '@/utils/useContainerNarrow'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
@@ -375,15 +375,19 @@ const filter = reactive<LogFilter>({
 })
 
 /**
- * 窄屏收列（两档）。⚠️ 断点必须用 `<1500` 而不是 `<1440`：本表 11 列自然宽
- * 1172px，1440 视口下容器只有 1144px，差 28px 就横滚 —— 而 1440 恰恰是
- * 最常见的笔记本分辨率（用户当前就是这一档），写成 `<1440` 会把 1440 漏掉。
+ * 窄屏收列（两档）。断点由**容器宽度**决定（`.mp-page` 卡片自身），不是视口 ——
+ * 左侧栏收起会改变内容宽度 169px 却不触发 window.resize，用视口会判错，
+ * 见 utils/useContainerNarrow.ts。
  *
  * 两档的理由：一档收 4 列后 6 列合计约 690px，768px 视口（容器 599px）仍超；
- * 所以 <900 再收 2 列，只剩 4 列约 516px，768 及以下都放得下。
+ * 所以第二档再收 2 列，只剩 4 列约 516px，768 及以下都放得下。
  */
-const narrow = useNarrow(1500)
-const narrower = useNarrow(1280)
+const pageRef = ref<HTMLElement>()
+/** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
+    而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
+const tableRef = ref<any>(null)
+const narrow = useContainerNarrow(pageRef, 1200, tableRef)
+const narrower = useContainerNarrow(pageRef, 980, tableRef)
 const rows = ref<LogBrief[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -539,7 +543,6 @@ function goExample(row: LogBrief) {
   })
 }
 
-const tableRef = ref<any>(null)
 /** 跨页勾选缓存（翻页/重查不丢），存整行以便已选清单展示 */
 const selectedMap = ref(new Map<number, LogBrief>())
 const selectedCount = computed(() => selectedMap.value.size)

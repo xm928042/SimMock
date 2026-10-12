@@ -27,7 +27,7 @@
        分隔线 —— 页头 → 查询栏 → 操作栏 → 表格 → 分页。
        旧的 .al-page + .page-header 是本次改版前的老骨架，已由 .mp-* 取代。
        ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
-  <div class="mp-page">
+  <div class="mp-page" ref="pageRef">
     <div class="mp-sec mp-head">
       <h1 class="mp-title">资源库</h1>
       <!-- 页头右侧：存储配额。原来是页面上方一整条 el-alert / <p>，
@@ -536,7 +536,7 @@
 // 避免 fragment 根节点下的 extraneous non-emits listener 告警。本页不会 emit 该事件。
 defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
-import { useNarrow } from '@/utils/useNarrow'
+import { useContainerNarrow } from '@/utils/useContainerNarrow'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -596,10 +596,19 @@ const projectId = computed(() => Number(route.params.id) || 0)
 const canEdit = inject<Ref<boolean>>('canEditProject', ref(true))
 
 const rows = ref<Asset[]>([])
-/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
-    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
-const narrow = useNarrow(1500)
-const narrower = useNarrow(1280)
+/** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
+const pageRef = ref<HTMLElement>()
+/** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
+    而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
+const tableRef = useTemplateRef<{
+  clearSelection?: () => void
+  toggleRowSelection?: (row: unknown, selected?: boolean) => void
+  doLayout?: () => void
+}>('tableRef')
+/** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
+const narrow = useContainerNarrow(pageRef, 1200, tableRef)
+const narrower = useContainerNarrow(pageRef, 980, tableRef)
 const total = ref(0)
 const usedBytes = ref(0)
 const quotaBytes = ref(0)
@@ -1064,10 +1073,6 @@ async function onDeliveryChange(row: Asset, next: Delivery) {
 // ---- 批量删除（2026-10-10 新增，与调用日志/全局变量同一套交互）----
 /** 隐藏的文件选择器（见 onAddCommand）：原生 input，display:none 也能被脚本 click() */
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
-const tableRef = useTemplateRef<{
-  clearSelection?: () => void
-  toggleRowSelection?: (row: unknown, selected?: boolean) => void
-}>('tableRef')
 /** 当前勾选的资源 id */
 const selectedIds = ref<number[]>([])
 /** 批量删除进行中（与 uploading 分开，那是上传的 loading） */

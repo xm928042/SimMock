@@ -9,7 +9,7 @@
          且 .toolbar 是 flex 定宽硬凑（项目 200 / 类型 140 / 操作 120 / 时间 340），
          窄屏只能横向溢出。现改为查询栏栅格 + 整页一个外框。
          ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）。 -->
-    <div class="mp-page">
+    <div class="mp-page" ref="pageRef">
       <div class="mp-sec mp-head">
         <h1 class="mp-title">审计日志</h1>
         <!-- 展开/收起筛选项：☰ 图标 + 文字，与调用日志同一套。
@@ -149,6 +149,7 @@
       <!-- 表格外包 .mp-tbl-scroll：列宽保持自然宽度，窄屏横向滚而不被裁 -->
       <div v-loading="loading" class="mp-sec mp-tbl-scroll">
       <el-table
+        ref="tableRef"
         :data="logs"
         stripe
         empty-text="暂无变更记录"
@@ -244,7 +245,7 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { useNarrow } from '@/utils/useNarrow'
+import { useContainerNarrow } from '@/utils/useContainerNarrow'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -266,10 +267,15 @@ import { makeRowIndex } from '@/utils/rowIndex'
 const logs = ref<AuditLogEntry[]>([])
 const projects = ref<Project[]>([])
 const loading = ref(false)
-/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
-    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
-const narrow = useNarrow(1500)
-const narrower = useNarrow(1280)
+/** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
+const pageRef = ref<HTMLElement>()
+/** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
+    而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
+const tableRef = ref<any>(null)
+/** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
+const narrow = useContainerNarrow(pageRef, 1200, tableRef)
+const narrower = useContainerNarrow(pageRef, 980, tableRef)
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)

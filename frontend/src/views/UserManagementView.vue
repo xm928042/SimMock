@@ -17,7 +17,7 @@
          现改为页头 / 查询栏 / 操作栏 / 表格 / 分页五段式，整页一个外框。
          ⚠️ 页面描述已移除（2026-10-10 用户「把页面描述去掉，没什么用」）——
             原来那行「当前已有 N 个账号」由查询栏上方的计数条承担。 -->
-    <div class="mp-page">
+    <div class="mp-page" ref="pageRef">
       <div class="mp-sec mp-head">
         <h1 class="mp-title">用户管理</h1>
         <div class="mp-head-r" />
@@ -435,7 +435,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { useNarrow } from '@/utils/useNarrow'
+import { useContainerNarrow } from '@/utils/useContainerNarrow'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
   Close,
@@ -477,10 +477,15 @@ const roleFilter = ref<'' | 'admin' | 'normal'>('')
 const statusFilter = ref<'' | 'normal' | 'disabled'>('')
 const page = ref(1)
 const pageSize = ref(20)
-/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
-    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
-const narrow = useNarrow(1500)
-const narrower = useNarrow(1280)
+/** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
+const pageRef = ref<HTMLElement>()
+/** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
+    而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
+const tableRef = ref<any>(null)
+/** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
+const narrow = useContainerNarrow(pageRef, 1200, tableRef)
+const narrower = useContainerNarrow(pageRef, 980, tableRef)
 const total = ref(0)
 
 /** # 列行号：把 el-table 的页内下标换算成跨页连续的全局行号 */
@@ -578,8 +583,7 @@ async function onToggleDisable(row: UserBrief) {
   }
 }
 
-/* ---------- 选择（跨页缓存：翻页/重查不丢勾选；自己不可勾选） ---------- */
-const tableRef = ref<any>(null)
+/* ---------- 选择（跨页缓存：翻页/筛选后仍保留勾选；自己不可勾选） ---------- */
 /** 全选集缓存（翻页/筛选后仍保留），key 为用户 id */
 const selectedMap = ref(new Map<number, UserBrief>())
 const selectedCount = computed(() => selectedMap.value.size)

@@ -26,7 +26,7 @@
        已由 .mp-* 取代（本页不再自带副本，见 page-style.test.mts 负向守卫）。
        ⚠️ 页面描述已移除（2026-10-10 用户决定「没什么用」）——
           所以本页只有标题，没有副标题。 -->
-  <div class="mp-page">
+  <div class="mp-page" ref="pageRef">
     <div class="mp-sec mp-head">
       <h1 class="mp-title">全局变量</h1>
       <div class="mp-head-r" />
@@ -353,7 +353,7 @@
 // 否则本页根节点是 fragment，Vue 会报 extraneous non-emits listener 告警。
 defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { inject, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
-import { useNarrow } from '@/utils/useNarrow'
+import { useContainerNarrow } from '@/utils/useContainerNarrow'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -393,10 +393,19 @@ const loading = ref(false)
 const saving = ref(false)
 /** 服务端分页：page 从 1 起，total 是**筛选后**的总数（不是当页条数） */
 const page = ref(1)
-/** 窄屏收列：<1500 / <900 两档（CSS display:none 减不掉 colgroup 宽度，
-    必须用 v-if 让列从 DOM 消失，见 utils/useNarrow.ts）。 */
-const narrow = useNarrow(1500)
-const narrower = useNarrow(1280)
+/** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
+const pageRef = ref<HTMLElement>()
+/** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
+    而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
+const tableRef = useTemplateRef<{
+  clearSelection?: () => void
+  toggleRowSelection?: (row: unknown, selected?: boolean) => void
+  doLayout?: () => void
+}>('tableRef')
+/** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
+    必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
+const narrow = useContainerNarrow(pageRef, 1200, tableRef)
+const narrower = useContainerNarrow(pageRef, 980, tableRef)
 const total = ref(0)
 /** 每页条数。默认仍是 PAGE_SIZE(20)，但用户可切档（与其余四页统一）。
  *  ⚠️ 2026-10-10 前这里是**刻意不给切档**的：注释写「变量是人工维护的项目级
@@ -653,10 +662,6 @@ async function onDelete(row: BankVariable) {
 }
 
 // ---- 批量删除（2026-10-10 新增，与调用日志页同一套交互）----
-const tableRef = useTemplateRef<{
-  clearSelection?: () => void
-  toggleRowSelection?: (row: unknown, selected?: boolean) => void
-}>('tableRef')
 /** 当前勾选的变量 id。el-table 的 selection-change 给的是行对象，这里只留 id */
 const selectedIds = ref<number[]>([])
 /** 批量删除进行中：与 saving 分开，避免和单条编辑弹窗的 loading 互相抢占 */

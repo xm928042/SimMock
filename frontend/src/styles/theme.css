@@ -1051,51 +1051,18 @@ body,
   .mp-grid.mp-grid-fixed > .mp-fld:nth-child(n+2) { display: none; }
 }
 
-/* ★ 窄屏隐藏表格低优先级列（2026-10-11 修审计 P1-2）。
-   现象：360px 视口下调用日志表格自然宽 1172px，scroll=0 时只完整显示 2 列，
-   「路径」列只露出 15px（显示成一个字符 `/」），需横滚 941px 才看完 —— 手机上
-   基本不可用。列宽不随容器收缩是 el-table 的既定行为（width/min-width 定值），
-   所以窄屏只能**减少列数**而不是压缩列宽。
-   标记方式：el-table-column 的 class-name + header-class-name 同时加
-   `.mp-col-opt`（只加 class-name 的话表头那格不隐藏，会留下一截空白表头）。
-   ⚠️ display:none 对 table 的 td/th 有效（该列整体消失），但需要 !important
-      压过 EP 给单元格设的内联样式。 */
-/* ★ 三级收列（2026-10-11 重构，用户要求「动态伸缩，小于一个分辨率才出滚动条」）。
-   实测：1920/1600/1500 六页全不滚；1440 起资源库滚 11px、调用日志滚 29px、
-   用户管理滚 39px；1366 滚 85~113px。根因是 `.el-table{min-width:max-content}`
-   让表格保持自然宽度，列宽总和稍超容器就横滚。
-   收列断点按**容器宽度**逐档收紧（容器查询，不是视口）：
-     ≤1199  收第一级（mp-col-opt）      最低优先级 2~3 列
-     ≤1000  再收第二级（mp-col-opt2）
-     ≤800   再收第三级（mp-col-opt3）
-   这样宽屏列全展开且不滚，容器变窄时一级级收，直到真的放不下才滚。 */
-@container mp-page (max-width: 1199px) {
-  .mp-tbl-scroll .mp-col-opt { display: none !important; }
-}
-@container mp-page (max-width: 1000px) {
-  .mp-tbl-scroll .mp-col-opt,
-  .mp-tbl-scroll .mp-col-opt2 { display: none !important; }
-}
-@container mp-page (max-width: 800px) {
-  .mp-tbl-scroll .mp-col-opt,
-  .mp-tbl-scroll .mp-col-opt2,
-  .mp-tbl-scroll .mp-col-opt3 { display: none !important; }
-}
-@container mp-page (max-width: 559px) {
-  .mp-tbl-scroll .mp-col-opt,
-  .mp-tbl-scroll .mp-col-opt2,
-  .mp-tbl-scroll .mp-col-opt3 { display: none !important; }
-  /* ⚠️ 必须同时放开 min-width:max-content：那条规则让表格保持**全部列**的自然
-     宽度，而 max-content 把 display:none 的列也算进去（EP 的列宽由 colgroup 的
-     col 决定，col 不随 td 隐藏而消失）—— 实测只隐藏列时表格仍 1172px、需横滚
-     926px，等于没藏。放开后表格按容器宽度重排，只剩可见列的宽度。
-     ⚠️ 只开 x 不开 y：纵向仍由 flex 分配（见 .mp-tbl-scroll 主规则）。 */
-  .mp-tbl-scroll .el-table { min-width: 0; }
-}
-@container mp-page (max-width: 1199px) {
-  /* 中屏同样放开：与上方 ≤1199 的收列规则配套，两个动作必须同时存在 */
-  .mp-tbl-scroll .el-table { min-width: 0; }
-}
+/* ★ 2026-10-12：这里原先有一套 `.mp-col-opt` / `-opt2` / `-opt3` 的三级收列
+   规则（≤1199 / ≤1000 / ≤800 容器宽下 display:none），连同两条配套的
+   `.el-table { min-width: 0 }` 覆盖，已整段删除 —— 它们是**死代码**：
+   `grep -c mp-col-opt src/views/*.vue` 六个页面全是 0，唯一命中是
+   ProjectListView 里一句注释。也就是说提交 8e2a059「表格改动态伸缩，小于约
+   800px 才出横向滚动条」描述的那个机制，从来没有任何一列接上过。
+   两条 `min-width: 0` 覆盖也是死的：它们与 `.mp-tbl-scroll .el-table` 主规则的
+   `min-width: max-content` 特异度同为 (0,2,0) 且写在前面，按层叠永远赢不了。
+   收列的真实机制只有一套：**JS `v-if` + 容器断点**（见 utils/useContainerNarrow.ts
+   的注释：EP 的列宽由 colgroup 的 <col> 决定，class-name 只作用于 td/th，
+   CSS display:none 减不掉宽度）。别再在这里加第二套。 */
+
 /* 列数随容器宽度降档（容器查询，基准是卡片自身宽度，不是视口） */
 @container mp-page (max-width: 1199px) {
   .mp-grid.mp-grid-fixed { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -1235,10 +1202,29 @@ body,
      页面把卡片顶出视口；1 + min-height:0 才是「高度由 flex 分配定，超出内部滚」。 */
   flex: 1 1 auto;
   min-height: 0;
-  /* 表格本身至少和内容同宽：EP 的 .el-table 是 width:100% + overflow:hidden，
-     列宽总和超过容器时会被压扁（内容超出但外层 scrollWidth 不变 → 没有滚动条、
-     右侧列点不到）。min-width:max-content 让溢出传给本滚动容器。 */
-  .el-table { min-width: max-content; }
+  /* ⚠️ 2026-10-12：原来这里是 `.el-table { min-width: max-content }`，已删。
+     删的理由是实测出来的：
+       EP 算列宽的预算取自**表格自己的 clientWidth**
+       （`element-plus/table/src/table-layout.mjs` 的 updateColumnsWidth：
+        `const bodyWidth = this.table.vnode.el?.clientWidth`）。max-content 会把这个
+        数灌成表格的自然宽度，EP 于是按一个比容器大的数去分列，列宽总和超过容器。
+     实测（用户管理页，视口 1400、点「悬停：开」收起左侧栏，容器 1103→1271）：
+       · 留着 max-content：表格 1378px、溢出 109px，操作列右边界被裁 109px；
+       · 去掉后：表格 1269px、溢出 0，操作列完整可见。
+     同宽度下 9 列最小宽之和只有 1180，本来放得下 —— 是 max-content 让它放不下。
+     顺带修掉的另一个症状：max-content 会让表格宽度在「容器缩小」时保持不变，
+     EP 挂在表格自己身上的 ResizeObserver 因此不触发，列宽停在旧值。去掉后
+     表格宽度跟着容器走，observer 正常触发 —— 实测不刷新页面只拖窗口，列宽
+     连续重排、溢出恒为 0（改之前列宽不动，正是「改窗口大小字段大小不变」）。
+     ⚠️ 代价：列宽总和真的超过容器时（窄屏），横向滚动改由 EP 自己的
+     `.el-scrollbar__wrap` 承担，不再由本容器承担 —— 见下方强制常显那两条。 */
+  /* ⚠️ 2026-10-12（二）：EP 的表格体滚动条默认只在悬停时出现（thumb 用 vShow +
+     visible ref 控制）。窄屏下列宽总和超过容器时用户看不到任何滚动提示，
+     「操作」列像被吞掉一样（实测容器 511：删除按钮在 right=814、容器右边界 607）。
+     这里强制常显。两条都要：vShow 藏的是 display，opacity 另由 visible 控制。
+     ⚠️ 只作用于 .mp-tbl-scroll 内的表格，不动 EP 全局默认。 */
+  .el-scrollbar__bar { display: block !important; }
+  .el-scrollbar__bar .el-scrollbar__thumb { opacity: 1 !important; }
   /* ⚠️ 表格区与分页栏之间**不画分隔线**（2026-10-10 用户判定后移除）。
      原来靠 .mp-sec 的 border-bottom 画了一条，但它与表格自己的行边框重复
      （有数据时最后一行底下紧贴着就是这条），而且卡片铺满一屏后它把空态区域
