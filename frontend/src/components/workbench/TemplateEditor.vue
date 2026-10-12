@@ -41,15 +41,15 @@ import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 let monaco: typeof MonacoType
 
 import { listFunctions, type FunctionMeta } from '@/api/template'
+// provider 注册与数据槽在**真模块作用域**的 util 里（tplCompletionProvider.ts）。
+// 不能留在本文件的 <script setup>：那儿的顶层绑定是 per-instance 的，注册守卫
+// 会退化成「每个实例各注册一个 provider」，放大抽屉开几次补全项就重复几份。
 import {
-  matchVarsPrefix,
-  buildVarsNamespaceSeeds,
-  buildGlobalVarSeeds,
-  typedReplaceRange,
-  type BankVarMeta,
-  type SeedKind,
-} from '@/utils/tplCompletion'
-import { loadBankVars, invalidateBankVars } from '@/utils/bankVarNames'
+  LANG_ID,
+  registerTplCompletion,
+  setCompletionProject,
+  refreshCompletionVars,
+} from '@/utils/tplCompletionProvider'
 
 const props = defineProps<{
   modelValue: string
@@ -99,7 +99,8 @@ if (typeof window !== 'undefined' && !(window as any).MonacoEnvironment) {
 //    JSON 标点 / 数字 / 关键字基本沿用；额外把 ${ ... } 与
 //    "$if" / "$repeat" / "$set" 等指令 token 化。
 // ---------------------------------------------------------------------------
-const LANG_ID = 'mockapi-template'
+// LANG_ID 从 utils/tplCompletionProvider 引入： monarch 注册与 provider 注册
+// 必须锚在同一个语言 id 上，各写一份就有「provider 注册到没人用的语言」的风险。
 function registerLanguageAndTheme() {
 // register 只做一次（重复注册会抛错），但 tokens provider 和 theme 每次都重设：
 // Monaco 单例在 Vite HMR 时不会重建，旧的守卫会导致改了标色规则后不生效。
@@ -207,292 +208,9 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
 }
 }
 // registerLanguageAndTheme() called inside onMounted after monaco is loaded
-// ---------------------------------------------------------------------------
-// 2.5) 补全：函数 + 上下文变量
-//
-//    - 函数清单从后端 /template/functions 拉一次，缓存在模块级；
-//    - 触发条件：当前 ${ ... } 内部输入字母 / 触发字符 . / $；
-//    - 范围限制：仅在 placeholder.bracket 之间触发，避免普通字符串污染。
-// ---------------------------------------------------------------------------
-let _functionsCache: FunctionMeta[] | null = null
-let _functionsPromise: Promise<FunctionMeta[]> | null = null
-
-async function ensureFunctions(): Promise<FunctionMeta[]> {
-  if (_functionsCache) return _functionsCache
-  if (!_functionsPromise) {
-    _functionsPromise = listFunctions()
-      .then((r) => {
-        _functionsCache = r.data.functions
-        return _functionsCache
-      })
-      .catch(() => [])
-  }
-  return _functionsPromise
-}
-
-// 上下文里能直接访问的变量名（来自 build_default_context）
-const CTX_VARS = [
-  { label: 'request', detail: '请求对象（method/path/headers/query/body/...）' },
-  { label: 'path', detail: '路径参数 dict' },
-  { label: 'faker', detail: 'faker 命名空间（faker.name() 等）' },
-  { label: 'client_ip', detail: '客户端 IP' },
-]
-
-const REQUEST_PROPS = [
-  { label: 'method', detail: 'HTTP 方法' },
-  { label: 'path', detail: '请求路径（不含 query）' },
-  { label: 'headers', detail: '请求头 dict（key 大小写敏感）' },
-  { label: 'query', detail: '查询参数 dict' },
-  { label: 'body', detail: '原始 body 字符串' },
-  { label: 'path_params', detail: '路径参数 dict' },
-  { label: 'client_ip', detail: '客户端 IP 字符串' },
-]
-
-// 是否已经注册过补全 provider，避免组件多次 mount 时重复注入
-let _completionRegistered = false
-let _hoverRegistered = false
-
-/** 当前项目的全局变量元数据。由 refreshBankVars 写入；provider 闭包是模块级的，
- *  拿不到实例 prop，所以数据经这条通道进来。 */
-let bankVars: BankVarMeta[] = []
-
-/**
- * 拉取（或复用缓存）当前项目的全局变量名。
- * 调用时机：编辑器挂载、projectId 变化、父组件在变量增删改后显式调用。
- */
-async function refreshBankVars(force = false) {
-  const pid = props.projectId || 0
-  if (!pid) {
-    bankVars = []
-    return
-  }
-  bankVars = await loadBankVars(pid, { force })
-}
-
-/**
- * CompletionSeed.kind 是字符串字面量（纯逻辑层刻意不 import monaco 的枚举），
- * 这里映射回 monaco 的 CompletionItemKind。
- * 只能在 provider 内调用：monaco 是挂载时动态 import 的，模块顶层还没有值。
- */
-function seedKindToMonaco(kind: SeedKind): MonacoType.languages.CompletionItemKind {
-  return monaco.languages.CompletionItemKind[kind]
-}
-
-// Mock API Platform 指令 key 的描述（hover 时展示）；与 monarch tokenizer 同步维护
-const DIRECTIVE_DOCS: Record<string, { signature: string; description: string }> = {
-  $if: {
-    signature: '"$if": "<expr>", "$then": <node>, "$else": <node>',
-    description:
-      '条件分支：表达式为真取 $then，否则取 $else；缺 $else 时该节点被移除。',
-  },
-  $then: {
-    signature: '"$then": <node>',
-    description: '$if 为真时使用的子节点。',
-  },
-  $else: {
-    signature: '"$else": <node>',
-    description: '$if 为假时使用的子节点。可省略。',
-  },
-  $repeat: {
-    signature: '["${repeat(<count|items>[, as=\'x\'])}", <template>]',
-    description:
-      '循环展开：写在数组首位，可传整数次数或 list；as= 命名循环变量。',
-  },
-  $set: {
-    signature: '"$set": { "name": <value>, ... }',
-    description: '声明局部变量；同对象其它键可直接引用这些名字。',
-  },
-  $switch: {
-    signature: '"$switch": "<expr>", "branches": { "<value>": <node>, ... }',
-    description: '多分支选择：按表达式结果挑分支；可加 "$default" 兜底。',
-  },
-  $raw: {
-    signature: '"$raw": <node>',
-    description: '原样输出，跳过模板渲染。常用于把整段 JSON 直接透出。',
-  },
-}
-
-function registerCompletion() {
-  if (_completionRegistered) return
-  _completionRegistered = true
-
-  monaco.languages.registerCompletionItemProvider(LANG_ID, {
-    // ., $ 都触发；其它字母靠 quickSuggestions
-    triggerCharacters: ['.', '$', '{'],
-    // ⚠️ incomplete:true 是**承重**的，不是可选的礼貌标记。
-    // monaco 的 suggestModel._onNewContext 只在两种情况下重新调用 provider：
-    //   1) 打了触发字符（. $ {）
-    //   2) 上一次的结果标了 incomplete
-    // 否则它只拿「缓存下来的条目」按模糊子序列重新过滤。2026-10-12 实测：
-    // 输入 ${vars.global.beta 时列表仍显示 t5_beta_id —— 纯逻辑层按 startsWith
-    // 早返回空了，provider 根本没被再调用；输入 ${vars 时列表停在通用分支的
-    // vars.* 文档条目上，vars 分支的 global 从未露面。
-    // 标了 incomplete 后每敲一键都重新问 provider，本层自己做的前缀收窄才生效。
-    async provideCompletionItems(model, position) {
-      // 仅在 ${ ... } 内部触发：往前扫到本行起点，看最近一个 ${ 是否
-      // 早于最近一个 }；否则不补
-      const line = model.getLineContent(position.lineNumber)
-      const prefix = line.slice(0, position.column - 1)
-      const lastOpen = prefix.lastIndexOf('${')
-      const lastClose = prefix.lastIndexOf('}')
-      if (lastOpen < 0 || lastOpen < lastClose) return { suggestions: [] }
-
-      // 触发段：${ 之后到光标
-      const inner = prefix.slice(lastOpen + 2)
-      // 末尾单词
-      const wordMatch = /([a-zA-Z_][a-zA-Z0-9_.]*)$/.exec(inner)
-      const word = wordMatch?.[1] ?? ''
-      const wordInfo = model.getWordUntilPosition(position)
-      const range = new monaco.Range(
-        position.lineNumber,
-        wordInfo.startColumn,
-        position.lineNumber,
-        wordInfo.endColumn,
-      )
-
-      // request.xxx 场景：直接给 REQUEST_PROPS
-      if (word.startsWith('request.')) {
-        return {
-          incomplete: true,
-          suggestions: REQUEST_PROPS.map((p) => ({
-            label: p.label,
-            kind: monaco.languages.CompletionItemKind.Field,
-            insertText: p.label,
-            detail: p.detail,
-            range,
-          })),
-        }
-      }
-
-      // vars. 家族：命名空间级提示 global，members 级提示变量名。
-      // 必须单独分支：若只并进下面的通用列表，用户输入 vars.global. 时 word
-      // 就是 'vars.global.'，monaco 按它前缀过滤函数/变量列表得空集，弹窗不出现。
-      const varsMatch = matchVarsPrefix(inner)
-      if (varsMatch) {
-        const seeds =
-          varsMatch.level === 'members'
-            ? buildGlobalVarSeeds(bankVars, varsMatch.typed)
-            : buildVarsNamespaceSeeds(word)
-        if (!seeds.length) return { suggestions: [] }
-        // 区间只覆盖用户已打的那几个字符：monaco 默认的取词口径按点断词，
-        // 会把 vars.global.au 切成 au，插下去就剩半个名字。
-        const r = typedReplaceRange(position.lineNumber, position.column, varsMatch.typed)
-        return {
-          incomplete: true,
-          suggestions: seeds.map((s) => ({
-            ...s,
-            kind: seedKindToMonaco(s.kind),
-            range: new monaco.Range(
-              r.startLineNumber,
-              r.startColumn,
-              r.endLineNumber,
-              r.endColumn,
-            ),
-          })),
-        }
-      }
-
-      // 通用：函数 + 上下文变量
-      const functions = await ensureFunctions()
-      const fnItems = functions.map((f) => ({
-        label: f.name,
-        kind: monaco.languages.CompletionItemKind.Function,
-        // 用 snippet 在补全后把光标放进括号内（$0 是 monaco 的占位符）
-        insertText: f.signature.includes('(')
-          ? `${f.name}($0)`
-          : `${f.name}()`,
-        insertTextRules:
-          monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-        detail: `${f.signature} -> ${f.returns}`,
-        documentation: { value: f.description + '\n\n示例：`' + f.example + '`' },
-        range,
-      }))
-      const varItems = CTX_VARS.map((v) => ({
-        label: v.label,
-        kind: monaco.languages.CompletionItemKind.Variable,
-        insertText: v.label,
-        detail: v.detail,
-        range,
-      }))
-      return { incomplete: true, suggestions: [...fnItems, ...varItems] }
-    },
-  })
-}
-
-/**
- * Hover 提示：
- *   - 把光标放到 ``"$if"`` / ``"$repeat"`` 等指令 key 上，弹出文档片段
- *   - 把光标放到 ``${ ... }`` 内的函数名上，弹出函数签名 + 描述
- * 不在 placeholder 内的标识符不响应，避免普通字符串里的英文单词被误判。
- */
-function registerHover() {
-  if (_hoverRegistered) return
-  _hoverRegistered = true
-
-  monaco.languages.registerHoverProvider(LANG_ID, {
-    async provideHover(model, position) {
-      if ((model as any).__varInput) return null // VarInput 自有 hover 已覆盖同 model，全局 provider 让路（RULING-2 共存延续）
-      const word = model.getWordAtPosition(position)
-      if (!word) return null
-      const line = model.getLineContent(position.lineNumber)
-      const token = word.word
-
-      // 1) 指令 key：当前 token 形如 $if/$repeat/...，且前面紧跟 "
-      //    （即 JSON 对象 key 形式 "$if"）。token 本身被 monaco 切成
-      //    不带 $ 的部分，所以我们额外检查 word.startColumn-2 的字符
-      //    是不是 $。
-      const charBefore =
-        word.startColumn >= 2 ? line.charAt(word.startColumn - 2) : ''
-      const dollarKey = charBefore === '$' ? '$' + token : null
-      if (dollarKey && DIRECTIVE_DOCS[dollarKey]) {
-        const d = DIRECTIVE_DOCS[dollarKey]
-        return {
-          range: new monaco.Range(
-            position.lineNumber,
-            word.startColumn - 1,
-            position.lineNumber,
-            word.endColumn,
-          ),
-          contents: [
-            { value: `**${dollarKey}** — Mock API Platform 指令` },
-            { value: '```\n' + d.signature + '\n```' },
-            { value: d.description },
-          ],
-        }
-      }
-
-      // 2) 占位符内函数 / 变量：仅在 ${...} 内才响应
-      const prefix = line.slice(0, word.startColumn - 1)
-      const lastOpen = prefix.lastIndexOf('${')
-      const lastClose = prefix.lastIndexOf('}')
-      if (lastOpen < 0 || lastOpen < lastClose) return null
-
-      // 2.1 函数（从缓存里找）
-      const functions = await ensureFunctions()
-      const fn = functions.find((f) => f.name === token)
-      if (fn) {
-        return {
-          contents: [
-            { value: `**${fn.name}** — \`${fn.category}\`` },
-            { value: '```\n' + fn.signature + ' -> ' + fn.returns + '\n```' },
-            { value: fn.description },
-            { value: '示例：`' + fn.example + '`' },
-          ],
-        }
-      }
-
-      // 2.2 上下文变量
-      const ctx = CTX_VARS.find((v) => v.label === token)
-      if (ctx) {
-        return {
-          contents: [{ value: `**${ctx.label}** — ${ctx.detail}` }],
-        }
-      }
-
-      return null
-    },
-  })
-}
+// 补全 / hover 的 provider 与它们的数据槽已搬到 utils/tplCompletionProvider.ts
+// （真模块作用域，见那里的文件头说明为什么不能留在 <script setup> 里）。
+// 本文件只负责：语言与主题注册、编辑器生命周期、把项目上下文喂给 provider。
 
 // ---------------------------------------------------------------------------
 // 3) 生命周期
@@ -614,13 +332,17 @@ onMounted(async () => {
     console.warn('[TemplateEditor] suggest contribution 加载失败，补全不可用', e)
   }
   registerLanguageAndTheme()
-  // 编辑器挂载时先打开补全注册（仅首次生效）
-  registerCompletion()
-  registerHover()
-  // 触发一次预拉，让首次输入时已经能用
-  ensureFunctions()
-  // 全局变量名册同样预热：首次输入 ${vars.global. 时名单已在手
-  refreshBankVars()
+  // 补全 / hover provider：全局只注册一次（模块级守卫），多个编辑器实例
+  // （卡内 + 放大抽屉）重复调用是安全的。函数清单经 deps 注入，模块因此
+  // 不静态依赖 @/api/*，才能在 node 里被单测直接 import。
+  registerTplCompletion(monaco, {
+    loadFunctions: () =>
+      listFunctions()
+        .then((r) => r.data.functions)
+        .catch(() => []),
+  })
+  // 设定补全要服务的项目，并预热全局变量名册：首次输入 ${vars.global. 时名单已在手
+  setCompletionProject(props.projectId || 0)
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '',
     language: props.language || LANG_ID,
@@ -693,14 +415,12 @@ watch(
 )
 
 // 项目切换：旧项目的变量名必须立刻失效，不能留着被联想出来。
-// invalidateBankVars() 省略参数 = 全清；传 0 是静默 no-op（0 被当作「无项目」），
-// 所以这里宁可全清也不拿 props.projectId 去调。
+// setCompletionProject 内部会做三件事：换 currentProjectId、把 provider 读的
+// bankVars 槽清空、invalidateBankVars()（省略参数 = 全清，传 0 是静默 no-op）
+// 再 force 重拉。少清槽就会出现「切换后到新请求 resolve 前仍联想旧项目变量名」。
 watch(
   () => props.projectId,
-  () => {
-    invalidateBankVars()
-    refreshBankVars(true)
-  },
+  (pid) => setCompletionProject(pid || 0),
 )
 
 // ---------------------------------------------------------------------------
@@ -821,7 +541,7 @@ defineExpose({
   clearMarkers,
   updateOptions,
   /** 供父组件在「数据银行变量增删改」成功后调用，让补全立刻拿到新名单 */
-  refreshBankVars: (force = true) => refreshBankVars(force),
+  refreshBankVars: (force = true) => refreshCompletionVars(force),
 })
 </script>
 
