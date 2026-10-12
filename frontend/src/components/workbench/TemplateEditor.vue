@@ -525,6 +525,19 @@ onMounted(async () => {
   } catch (e) {
     console.warn('[TemplateEditor] folding contribution 加载失败，折叠不可用', e)
   }
+  // suggest contribution：**补全弹窗的渲染部件**。
+  // editor.api 精简入口只带 format/folding 这类，不含 suggest 控制器。
+  // 2026-10-12 实证（/tmp vite + Playwright 三变体对照）：只引 editor.api 时
+  //   getContribution('editor.contrib.suggestController') === false，
+  //   registerCompletionItemProvider 注册的 provider 是**死代码**（provider 在，
+  // 但调用它并渲染列表的部件不存在，弹窗不可能出现）；补引 suggestController
+  // 后为 true，键入 'he' 后 .suggest-widget 实际弹出。
+  // 动态引入（与 editor.api 同模块图），失败不阻断编辑器（降级为无补全）。
+  try {
+    await import('monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js')
+  } catch (e) {
+    console.warn('[TemplateEditor] suggest contribution 加载失败，补全不可用', e)
+  }
   registerLanguageAndTheme()
   // 编辑器挂载时先打开补全注册（仅首次生效）
   registerCompletion()
