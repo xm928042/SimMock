@@ -188,7 +188,7 @@
       <!-- 行号列：用 makeRowIndex 让服务端分页下的行号跨页连续（否则每页从 1 重来）。
            列宽 96px 理由见 UserManagementView 主表 # 列注释。 -->
       <el-table-column type="index" label="#" width="96" :index="rowIndex" :resizable="false" />
-      <el-table-column v-if="!hideMethod" prop="request_method" label="方法" width="76" resizable>
+      <el-table-column prop="request_method" label="方法" width="76" resizable>
         <template #default="{ row }">
           <span :class="['m-tag', `m-${row.request_method.toLowerCase()}`]">
             {{ row.request_method }}
@@ -206,20 +206,20 @@
           <span v-else class="lg-stub-empty">-</span>
         </template>
       </el-table-column>
-      <el-table-column v-if="!hideStatus" prop="response_status" label="状态" width="72" resizable>
+      <el-table-column prop="response_status" label="状态" width="72" resizable>
         <template #default="{ row }">
           <el-tag :type="row.response_status >= 500 ? 'danger' : row.response_status >= 400 ? 'warning' : 'success'" size="small">
             {{ row.response_status }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="!hideHit" label="是否命中" width="84" resizable>
+      <el-table-column label="是否命中" width="84" resizable>
         <template #default="{ row }">
           <el-tag v-if="row.api_id" size="small" type="success" effect="plain">命中</el-tag>
           <el-tag v-else size="small" type="warning" effect="plain">未命中</el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="!hideStub" label="命中响应模板" min-width="150" show-overflow-tooltip resizable>
+      <el-table-column label="命中响应模板" min-width="150" show-overflow-tooltip resizable>
         <template #default="{ row }">
           <span v-if="row.example_id && row.api_id" class="lg-stub">
             <span class="lg-stub-id">#{{ row.example_id }}</span>
@@ -241,7 +241,7 @@
           <span v-else class="lg-stub-empty">—</span>
         </template>
       </el-table-column>
-        <el-table-column v-if="!hideLatency" label="耗时(ms)" width="110" resizable>
+        <el-table-column label="耗时(ms)" width="110" resizable>
           <template #default="{ row }">
             <el-tooltip
               :content="`渲染 ${row.latency_ms ?? '-'} + 延迟 ${row.delay_ms ?? 0}`"
@@ -251,7 +251,7 @@
             </el-tooltip>
           </template>
         </el-table-column>
-      <el-table-column v-if="!hideClient" prop="client_ip" label="客户端" width="120" resizable>
+      <el-table-column prop="client_ip" label="客户端" width="120" resizable>
         <template #default="{ row }">
           <span>{{ row.client_ip }}</span>
         </template>
@@ -322,7 +322,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { useContainerNarrow } from '@/utils/useContainerNarrow'
+import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
@@ -386,18 +386,9 @@ const pageRef = ref<HTMLElement>()
 /** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
     而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
 const tableRef = ref<any>(null)
-/** 容器窄于 1177 时藏「耗时(ms)」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideLatency = useContainerNarrow(pageRef, 1177, tableRef)
-/** 容器窄于 1067 时藏「客户端」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideClient = useContainerNarrow(pageRef, 1067, tableRef)
-/** 容器窄于 947 时藏「是否命中」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideHit = useContainerNarrow(pageRef, 947, tableRef)
-/** 容器窄于 863 时藏「命中响应模板」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideStub = useContainerNarrow(pageRef, 863, tableRef)
-/** 容器窄于 713 时藏「状态」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideStatus = useContainerNarrow(pageRef, 713, tableRef)
-/** 容器窄于 641 时藏「方法」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideMethod = useContainerNarrow(pageRef, 641, tableRef)
+/* 列集合不再随宽度藏起来了（用户要求「全部显示 + 横向滚」）。这里只保留容器观察：
+   宽度一变就补挂新列把手、重算 min-width、让 EP 重新算列宽。 */
+useTableColumnResize(pageRef, tableRef)
 const rows = ref<LogBrief[]>([])
 const total = ref(0)
 const loading = ref(false)

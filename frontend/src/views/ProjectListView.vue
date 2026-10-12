@@ -77,7 +77,7 @@
         :show-overflow-tooltip="false"
         class="project-table"
       >
-        <el-table-column v-if="!hideCode" prop="code" label="编码" min-width="110" show-overflow-tooltip resizable>
+        <el-table-column prop="code" label="编码" min-width="110" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="mono">{{ row.code }}</span>
           </template>
@@ -92,12 +92,12 @@
         <!-- ⚠️ 窄屏隐藏（mp-col-opt）+ min-width 而非 width：路径前缀与描述是
              优先级最低的两列，窄屏先收掉它们，表格才不横滚（用户：「不要横向
              滚动条，做成兼容一屏」）。列名改中文，与其余表头一致（审计 P3-6）。 -->
-        <el-table-column v-if="!hideBasePath" prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip resizable>
+        <el-table-column prop="base_path" label="路径前缀" min-width="120" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="mono mono-muted">{{ row.base_path || '/' }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="!hideVisibility" label="可见性" width="100" resizable>
+        <el-table-column label="可见性" width="100" resizable>
           <template #default="{ row }">
             <el-tag
               :type="row.is_public ? 'success' : 'info'"
@@ -121,8 +121,8 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="!hideDesc" prop="description" label="描述" min-width="160" show-overflow-tooltip resizable />
-        <el-table-column label="操作" width="220" fixed="right" align="right" resizable>
+        <el-table-column prop="description" label="描述" min-width="160" show-overflow-tooltip resizable />
+        <el-table-column label="操作" width="220" align="right" resizable>
           <template #default="{ row }">
             <el-button type="primary" size="small" @click="openWorkbench(row)">工作台</el-button>
             <el-button v-if="canManage(row)" link type="primary" @click="openSettings(row)">设置</el-button>
@@ -180,7 +180,7 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
-import { useContainerNarrow } from '@/utils/useContainerNarrow'
+import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Plus, RefreshLeft, Search } from '@element-plus/icons-vue'
@@ -203,18 +203,14 @@ const keyword = ref('')
 const page = ref(1)
 const pageSize = ref(20)
 /** 容器窄于 975 时藏「描述」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-/** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
+/** `.mp-page` 卡片自身的 ref —— 容器宽度变化的观察目标（见 useContainerNarrow.ts） */
 const pageRef = ref<HTMLElement>()
 /** 主表 ref：容器宽度变化后让 EP 重算列宽（它的 observer 挂在表格自己身上，
     而表格被 min-width 钉住，容器单独变宽时不触发） */
 const tableRef = ref<any>(null)
-const hideDesc = useContainerNarrow(pageRef, 975, tableRef)
-/** 容器窄于 815 时藏「路径前缀」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideBasePath = useContainerNarrow(pageRef, 815, tableRef)
-/** 容器窄于 695 时藏「编码」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideCode = useContainerNarrow(pageRef, 695, tableRef)
-/** 容器窄于 585 时藏「可见性」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideVisibility = useContainerNarrow(pageRef, 585, tableRef)
+/* 列集合不再随宽度藏起来了（用户要求「全部显示 + 横向滚」）。这里只保留容器观察：
+   宽度一变就补挂新列把手、重算 min-width、让 EP 重新算列宽。 */
+useTableColumnResize(pageRef, tableRef)
 const total = ref(0)
 
 const createDialogVisible = ref(false)

@@ -155,7 +155,7 @@
           8 位只剩 1.7px 余量，属于「能显示但别指望」，真到那个量级再调。
           ID 只增不减，宽度一次给够，免得灌数据后又要返工。
         -->
-        <el-table-column v-if="!hideId" prop="id" label="ID" width="96" resizable />
+        <el-table-column prop="id" label="ID" width="96" resizable />
         <!--
           用户名 / 姓名：用户名最长 50 字符（后端 String(50) 约束），实测 13 字符的拼音账号
           就要 114px 列宽，50 字符的账号列宽根本不可能容下，因此一律 ellipsis + 悬浮
@@ -169,19 +169,19 @@
             <el-tag v-if="row.id === authStore.user?.id" size="small" type="info" class="um-me-tag">我</el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="!hideName" prop="display_name" label="姓名" min-width="96" show-overflow-tooltip resizable>
+        <el-table-column prop="display_name" label="姓名" min-width="96" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span v-if="row.display_name">{{ row.display_name }}</span>
             <span v-else class="um-empty">—</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="!hideRole" label="角色" width="90" resizable>
+        <el-table-column label="角色" width="90" resizable>
           <template #default="{ row }">
             <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
             <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="76" resizable v-if="!hideStatus">
+        <el-table-column label="状态" width="76" resizable>
           <template #default="{ row }">
             <el-tag v-if="row.is_disabled" type="danger" size="small">已禁用</el-tag>
             <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
@@ -195,7 +195,7 @@
           下限 168px，这里给 174px 留 6px 余量。show-overflow-tooltip 兜底，
           极端窄窗口下变省略号 + 悬浮全文，而不是把文字挤进操作列。
         -->
-        <el-table-column v-if="!hideCreatedAt" prop="created_at" label="创建时间" width="174" show-overflow-tooltip resizable>
+        <el-table-column prop="created_at" label="创建时间" width="174" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="um-nowrap">{{ formatTime(row.created_at) }}</span>
           </template>
@@ -435,7 +435,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
-import { useContainerNarrow } from '@/utils/useContainerNarrow'
+import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
   Close,
@@ -478,20 +478,14 @@ const statusFilter = ref<'' | 'normal' | 'disabled'>('')
 const page = ref(1)
 const pageSize = ref(20)
 /** 容器窄于 1185 时藏「创建时间」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-/** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
+/** `.mp-page` 卡片自身的 ref —— 容器宽度变化的观察目标（见 useContainerNarrow.ts） */
 const pageRef = ref<HTMLElement>()
 /** 主表 ref：容器宽度变化后让 EP 重算列宽（它的 observer 挂在表格自己身上，
     而表格被 min-width 钉住，容器单独变宽时不触发） */
 const tableRef = ref<any>(null)
-const hideCreatedAt = useContainerNarrow(pageRef, 1185, tableRef)
-/** 容器窄于 1011 时藏「姓名」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideName = useContainerNarrow(pageRef, 1011, tableRef)
-/** 容器窄于 915 时藏「ID」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideId = useContainerNarrow(pageRef, 915, tableRef)
-/** 容器窄于 819 时藏「角色」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideRole = useContainerNarrow(pageRef, 819, tableRef)
-/** 容器窄于 729 时藏「状态」列 —— 断点 = 藏掉它之后剩余列最小宽之和 + 5px 余量 */
-const hideStatus = useContainerNarrow(pageRef, 729, tableRef)
+/* 列集合不再随宽度藏起来了（用户要求「全部显示 + 横向滚」）。这里只保留容器观察：
+   宽度一变就补挂新列把手、重算 min-width、让 EP 重新算列宽。 */
+useTableColumnResize(pageRef, tableRef)
 const total = ref(0)
 
 /** # 列行号：把 el-table 的页内下标换算成跨页连续的全局行号 */

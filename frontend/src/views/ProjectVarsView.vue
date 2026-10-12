@@ -168,12 +168,12 @@
           -->
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrower" label="来源" width="110" resizable>
+      <el-table-column label="来源" width="110" resizable>
         <template #default="{ row }">
           <span>{{ row.source || '手动' }}</span>
         </template>
       </el-table-column>
-      <el-table-column v-if="!narrower" label="更新时间" width="170" resizable>
+      <el-table-column label="更新时间" width="170" resizable>
         <template #default="{ row }">
           <span v-if="row.updated_at" :title="row.updated_at">{{ formatTime(row.updated_at) }}</span>
           <span v-else class="vars-empty">—</span>
@@ -181,7 +181,7 @@
       </el-table-column>
       <!-- 190：查看(30) + 放大(30) + gap + 编辑(30) + gap + 删除(30)，加格内边距。
            操作列是 **sticky** 的一位（固定在右），所以横向滚动时不会被挤出可视区。 -->
-      <el-table-column label="操作" width="190" fixed="right" align="center" resizable>
+      <el-table-column label="操作" width="190" align="center" resizable>
         <template #default="{ row }">
           <div class="vars-ops">
             <!-- 从值列搬来的两枚。操作列可见性优先于值列：
@@ -354,7 +354,7 @@
 // 否则本页根节点是 fragment，Vue 会报 extraneous non-emits listener 告警。
 defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { inject, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
-import { useContainerNarrow } from '@/utils/useContainerNarrow'
+import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { useRoute } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import {
@@ -394,7 +394,7 @@ const loading = ref(false)
 const saving = ref(false)
 /** 服务端分页：page 从 1 起，total 是**筛选后**的总数（不是当页条数） */
 const page = ref(1)
-/** `.mp-page` 卡片自身的 ref —— 收列标尺量的是它，不是视口（见 useContainerNarrow.ts） */
+/** `.mp-page` 卡片自身的 ref —— 容器宽度变化的观察目标（见 useContainerNarrow.ts） */
 const pageRef = ref<HTMLElement>()
 /** 主表 ref：容器宽度变化时让 EP 重算列宽（它的 observer 挂在表格自己身上，
     而表格被 min-width:max-content 钉住，容器单独变宽时不触发） */
@@ -403,12 +403,9 @@ const tableRef = useTemplateRef<{
   toggleRowSelection?: (row: unknown, selected?: boolean) => void
   doLayout?: () => void
 }>('tableRef')
-/** 窄屏收列：容器 <=1200 / <=980 两档（CSS display:none 减不掉 colgroup 宽度，
-    必须用 v-if 让列从 DOM 消失，见 utils/useContainerNarrow.ts）。 */
-/** 容器窄于 975 时藏「更新时间」列 —— 断点 = 该列还可见时全部可见列最小宽之和 + 5px */
-const hideUpdatedAt = useContainerNarrow(pageRef, 975, tableRef)
-/** 容器窄于 805 时藏「来源」列 */
-const hideSource = useContainerNarrow(pageRef, 805, tableRef)
+/* 列集合不再随宽度藏起来（用户要求「全部显示 + 横向滚」）。这里只保留容器观察：
+   宽度一变就补挂新列把手、重算 min-width、让 EP 重新算列宽。 */
+useTableColumnResize(pageRef, tableRef)
 const total = ref(0)
 /** 每页条数。默认仍是 PAGE_SIZE(20)，但用户可切档（与其余四页统一）。
  *  ⚠️ 2026-10-10 前这里是**刻意不给切档**的：注释写「变量是人工维护的项目级

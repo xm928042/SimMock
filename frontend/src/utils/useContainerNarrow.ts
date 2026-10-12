@@ -298,7 +298,7 @@ function bindHandleDrag(handle: HTMLElement, col: ColumnLike, table: TableLike) 
 export function useTableColumnResize(
   el: Ref<Element | null | undefined>,
   tableRef?: Ref<TableLike | null | undefined>,
-) {
+): void {
   let ro: ResizeObserver | null = null
   let mo: MutationObserver | null = null
 
@@ -380,55 +380,4 @@ export function useTableColumnResize(
     },
     { immediate: true },
   )
-}
-
-export function useContainerNarrow(
-  el: Ref<Element | null | undefined>,
-  breakpoint: number,
-  tableRef?: Ref<TableLike | null | undefined>,
-) {
-  const width = ref(0)
-  const narrow = ref(false)
-  // 容器宽度变化这件事由 useTableColumnResize 统一听着，这里只补断点判定，
-  // 避免同一个元素上挂两个 ResizeObserver
-  useTableColumnResize(el, tableRef)
-
-  function measure() {
-    const node = el.value
-    if (!node) return
-    width.value = (node as HTMLElement).clientWidth
-    narrow.value = width.value <= breakpoint
-  }
-
-  let ro: ResizeObserver | null = null
-
-  onMounted(() => {
-    // 先同步量一次：ResizeObserver 的首个回调是异步的，不预量会闪一帧错列
-    measure()
-    if (typeof ResizeObserver === 'undefined') {
-      // 兜底（老浏览器 / 测试环境）：退回视口，至少不比改动前差
-      window.addEventListener('resize', measure)
-      return
-    }
-    ro = new ResizeObserver(measure)
-    if (el.value) ro.observe(el.value)
-  })
-
-  onUnmounted(() => {
-    ro?.disconnect()
-    window.removeEventListener('resize', measure)
-  })
-
-  // ref 可能晚于 onMounted 才就绪（异步组件 / v-if 包裹的容器），补挂一次
-  watch(
-    el,
-    (node) => {
-      ro?.disconnect()
-      if (node && ro) ro.observe(node)
-      measure()
-    },
-    { immediate: true },
-  )
-
-  return narrow
 }
