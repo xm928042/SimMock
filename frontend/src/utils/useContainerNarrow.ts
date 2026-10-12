@@ -255,11 +255,11 @@ function bindHandleDrag(handle: HTMLElement, col: ColumnLike, table: TableLike) 
  *
  * ⚠️ 容器一变宽/窄还要**手动让 el-table 重算列宽**（见下方 `tableRef`），否则列宽
  *    会停在旧值上。EP 只在「`.el-table` 自身宽度变化」时重算
- *    （`table/style-helper.mjs` 里 `useResizeObserver(table.vnode.el, resizeListener)`），
- *    而 theme.css 给 `.mp-tbl-scroll .el-table` 钉了 `min-width: max-content` ——
- *    容器变宽时表格宽度仍等于旧的自然宽、不变化，那个 observer 就不触发。
- *    实测：视口 1400 收起左侧栏，容器 1103→1271，列从 6 列变回 9 列，但表格仍按
- *    1103 布局，横滚 111px。所以这里补一次 `doLayout()`（EP 公开方法）。
+ *    （`table/style-helper.mjs` 里 `useResizeObserver(table.vnode.el, resizeListener)`）。
+ *    而本文件会给表格写 `min-width = 各列声明最小宽之和`（applyColumnMinWidth）——
+ *    列宽放不下时表格整体变宽，容器再变窄/宽它都不一定变，那个 observer 就不触发。
+ *    实测（改动前）：视口 1400 收起左侧栏，容器 1103→1271，列从 6 列变回 9 列，
+ *    但表格仍按 1103 布局，横滚 111px。所以这里补一次 `doLayout()`（EP 公开方法）。
  *
  * @param el         `.mp-page` 元素的模板 ref。6 个视图的根结构不统一（3 个的根是
  *                   `<app-shell>`、`.mp-page` 是后代；另 3 个的根是 `.mp-page`
