@@ -44,6 +44,8 @@ from app.schemas.bank import (
     OperationRunResult,
     OperationUpdate,
     VariableCreate,
+    VariableNameItem,
+    VariableNamePage,
     VariablePage,
     VariableRead,
     VariableUpdate,
@@ -1176,6 +1178,45 @@ async def list_variables(
             vr.value = mask_step_value(v.value)
         out.append(vr)
     return VariablePage(items=out, total=total)
+
+
+@router.get(
+    "/projects/{project_id}/bank-variables/names", response_model=VariableNamePage
+)
+async def list_variable_names(project: ProjectDep, session: SessionDep):
+    """本项目全局变量名册（**只含名字与说明，不含 value**）。
+
+    服务对象是模板编辑器的自动补全：用户输入 ``${vars.global.`` 时联想变量名。
+    与 ``list_variables`` 的差别只有两点，都是为这个用途服务的：
+
+    - **不返回 value**（见 ``VariableNameItem`` 的 docstring）
+    - **不分页**：``list_variables`` 的 ``page_size`` 上限 200，变量多的项目
+      会被墙；补全要的是全集，墙掉的那批恰好是用户想引用的。
+
+    权限与 ``list_variables`` 一致：项目成员（require_member，非成员 403）。
+
+    ⚠️ 路由顺序：本端点必须注册在 ``/bank-variables/{var_id}``（PUT/DELETE）
+    **之前**。FastAPI 按注册顺序匹配，`names` 会被 `{var_id}` 吃掉，
+    而那条上只挂了 PUT/DELETE → 返回 405 Method Not Allowed 而不是本端点。
+    """
+    rows = (
+        await session.execute(
+            select(BankVariable)
+            .where(BankVariable.project_id == project.id)
+            .order_by(BankVariable.name)
+        )
+    ).scalars().all()
+    return VariableNamePage(
+        items=[
+            VariableNameItem(
+                name=r.name,
+                description=r.description,
+                source=r.source,
+                updated_at=r.updated_at,
+            )
+            for r in rows
+        ]
+    )
 
 
 @router.post("/projects/{project_id}/bank-variables", response_model=VariableRead, status_code=201)

@@ -370,6 +370,28 @@ class VariableRead(VariableBase):
     updated_at: datetime | None = None
 
 
+class VariableNameItem(BaseModel):
+    """补全用的变量元数据。**刻意没有 value**：变量常存 token/口令，
+    列表页默认就是掩码口径（见 ProjectVarsView 头部约定），
+    补全浮层更不该把它显示出来。
+    """
+
+    name: str
+    description: str | None = None
+    source: str = "手动"
+    updated_at: datetime | None = None
+
+
+class VariableNamePage(BaseModel):
+    """变量名册信封：**只有 items，没有 total，也不分页**。
+
+    与 `VariablePage` 的差别是刻意的：补全要的是全集，分页器那一套
+    （total + page/page_size）在这里没有意义 —— 前端一次性拉走做本地联想。
+    """
+
+    items: list[VariableNameItem]
+
+
 class VariablePage(BaseModel):
     """变量列表的分页信封（2026-10-10）。与 `schemas/asset.py::AssetList` 同形。
 
