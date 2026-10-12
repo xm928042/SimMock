@@ -92,8 +92,8 @@
           <div class="ee-card-title">
             路由匹配条件
             <el-radio-group v-model="matchMode" size="small" :disabled="readonly" class="ee-mode-toggle">
-              <el-radio-button label="all">全部满足</el-radio-button>
-              <el-radio-button label="any">任一满足</el-radio-button>
+              <el-radio-button value="all">全部满足</el-radio-button>
+              <el-radio-button value="any">任一满足</el-radio-button>
             </el-radio-group>
             <span class="ee-card-hint">按左侧模式路由，空条件兜底；
               字面比对，变量仅着色预览，去试一试验证</span>

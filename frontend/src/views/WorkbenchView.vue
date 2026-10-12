@@ -236,9 +236,9 @@
         <div class="ip-strategy">
           <span class="ip-label">冲突策略：</span>
           <el-radio-group v-model="importStrategy" size="small" :disabled="importPreview.conflicts.length === 0">
-            <el-radio-button label="rename">改名导入</el-radio-button>
-            <el-radio-button label="skip">跳过冲突</el-radio-button>
-            <el-radio-button label="overwrite">覆盖旧接口</el-radio-button>
+            <el-radio-button value="rename">改名导入</el-radio-button>
+            <el-radio-button value="skip">跳过冲突</el-radio-button>
+            <el-radio-button value="overwrite">覆盖旧接口</el-radio-button>
           </el-radio-group>
         </div>
         <el-alert

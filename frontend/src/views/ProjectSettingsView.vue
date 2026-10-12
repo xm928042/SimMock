@@ -501,8 +501,8 @@
         </el-form-item>
         <el-form-item label="权限">
           <el-radio-group v-model="tokenForm.scopes">
-            <el-radio-button label="read">只读（导出）</el-radio-button>
-            <el-radio-button label="write">读写（导入）</el-radio-button>
+            <el-radio-button value="read">只读（导出）</el-radio-button>
+            <el-radio-button value="write">读写（导入）</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <el-form-item label="有效期">
