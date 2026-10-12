@@ -348,6 +348,10 @@
 </template>
 
 <script setup lang="ts">
+// WorkbenchView 在 router-view 上统一挂了 @api-basic-saved（保存接口基本信息后刷新目录树）。
+// 只有 ApiDetailView 会真的 emit 它；这里声明只为吃掉透传的监听，
+// 否则本页根节点是 fragment，Vue 会报 extraneous non-emits listener 告警。
+defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { inject, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
 import { useNarrow } from '@/utils/useNarrow'
 import { useRoute } from 'vue-router'

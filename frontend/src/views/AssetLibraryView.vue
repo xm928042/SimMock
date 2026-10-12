@@ -532,6 +532,9 @@
 </template>
 
 <script setup lang="ts">
+// 同 ProjectVarsView：声明只为吃掉 WorkbenchView 经 router-view 透传的 @api-basic-saved，
+// 避免 fragment 根节点下的 extraneous non-emits listener 告警。本页不会 emit 该事件。
+defineEmits<{ (e: 'api-basic-saved'): void }>()
 import { computed, inject, onBeforeUnmount, onMounted, ref, useTemplateRef, watch, type Ref } from 'vue'
 import { useNarrow } from '@/utils/useNarrow'
 import { useRoute } from 'vue-router'
