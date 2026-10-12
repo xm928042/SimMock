@@ -384,6 +384,19 @@ export function listVariables(projectId: number, query: VariableListQuery = {}) 
     silent,
   })
 }
+
+/** 补全用的变量名册：只要名字与说明，**不带 value**。
+ *
+ *  与 listVariables 的两点差别都是为补全服务的：不返回 value（掩码口径，
+ *  变量常存 token），且不分页（list_variables 的 page_size 上限 200，会被墙）。
+ *  后端见 routers/bank.py::list_variable_names。
+ */
+export function listBankVarNames(projectId: number) {
+  return api.get<{ items: { name: string; description: string | null; source: string; updated_at: string | null }[] }>(
+    `/api/v1/projects/${projectId}/bank-variables/names`,
+  )
+}
+
 /**
  * 取变量来源的**固定枚举**（手动 / 自动写入）。
  *
