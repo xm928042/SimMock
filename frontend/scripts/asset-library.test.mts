@@ -5,7 +5,7 @@
  *   cd frontend && node --experimental-strip-types scripts/asset-library.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================ 断言清单（12 组 / 459 条）===========================
+ * ============================ 断言清单（12 组 / 460 条）===========================
  *   组号即下面 `console.log('\n== N)` 的编号：1 / 2 / 3 / 4 / 4b / 4c / 5 / 6 / 7 / 9 / 10 / 11
  *   （第 8 段是 B4 预览判读，它下面没有自己的 == 标题行，编号从 8i 起）
  *
@@ -932,7 +932,8 @@ console.log('\n== 7) 上传汇总文案（22，★含「后端已点名时不重
                    'Content-Type-Extra', 'my-content-type']) {
     yes(isHeaderKeyLocked(k, CONTENT_TYPE_LOCK) === false, `不该锁：${k}`)
   }
-  // 空列表 ⇒ 什么都不锁（KvEditor 4 个未传该 prop 的调用点依赖这条）
+  // 空列表 ⇒ 什么都不锁（KvEditor 未传该 prop 的调用点依赖这条；2026-10-12 前是 4 个，
+  // 删掉 RequestContextForm.vue 后剩 1 个 —— 这个数不用钉死，行为才是判据）
   yes(isHeaderKeyLocked('Content-Type', []) === false, '空 lockedKeys 什么都不锁')
 }
 
@@ -1742,8 +1743,21 @@ console.log('\n== 11) 资源库列表的资源 ID 列（★「不知道用什么
   // 缺陷：新列抢「名称」的余量 → 窄屏下名称被挤扁（窄屏布局由 8a01a3f 钉过）
   yes(/\swidth="\d+"/.test(refCol) && !/min-width/.test(refCol),
      '「资源 ID」列用固定 width 而非 min-width（不抢「名称」的余量）')
-  // 缺陷：新列把「操作」列挤出可视区（操作列必须仍固定在右侧）
-  yes(/label="操作"[^>]*fixed="right"/.test(view), '操作列仍是 fixed="right"（没被新列挤走）')
+  // 设计反转（2026-10-13 订正）：操作列**不再** fixed="right"。
+  //   f7f1ede 有意去掉 projects / vars / assets 三页操作列的 fixed：EP 给固定列
+  //   渲染一个独立克隆表、绝对定位到容器右边，与主表列位置错开；在「全部显示 +
+  //   横向滚」下只会添乱（用户明确选了该方案，commit message 记了根因：sticky
+  //   不为列预留空间，拽过去必然遮挡）。原断言「必须仍固定在右侧」是更早一轮的
+  //   意图，设计已反转 —— 断言留着会让主干 npm test 常红一条。
+  //   「操作列可达」改由下面两条承担：排在末列（见下一行）+ 窄屏不藏列可横向滚
+  //   （f7f1ede 那一轮，别处已钉）。
+  yes(!/label="操作"[^>]*fixed=/.test(view), '操作列不再 fixed（EP 克隆表会与主表错位）')
+  // 可达性本体：操作列必须是主表最后一列，横向滚到底才轮到它 —— 这正是撤掉
+  // fixed 后替代「钉在右边」的机制。若有人把新列插到操作列之后，这条红。
+  const opsColTag = columnOf('操作')
+  const afterOps = view.indexOf('<el-table-column', opsColAt + 1)
+  yes(afterOps < 0 || afterOps > view.indexOf('</el-table>', opsColAt),
+     '操作列是主表最后一列（撤掉 fixed 后靠横向滚可达）')
 
   // ── 2. 显示的是引用串，不是裸数字 ────────────────────────────────────────
   // ⚠️ 这一串现在住在 `AssetRefCell.vue`（两页共用一份），不在 view 里。
