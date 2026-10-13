@@ -51,8 +51,9 @@ depends_on = None
 # 门禁谓词：JSON 列的「无数据」字面量形态。跨方言要点（都实测过，别简化）：
 # - MySQL 下 `col NOT IN ('null','[]','{}')` **不成立**——字符串字面量按 JSON
 #   字符串参与比较，与 JSON 值比恒不等，故三种空形态全被误算成有数据；
-#   必须先把 JSON 转成文本再比（TRIM 在 MySQL/SQLite 都是标准函数）。
-# - 不用 JSON_TYPE（SQLite 无此函数，JSON1 非必备编译项）；
+#   必须先把 JSON 转成文本再比（TRIM 是标准函数，不挑版本）。
+# - 不用 JSON_TYPE（当年为兼容 SQLite 而避开——SQLite 已从应用自身存储退场，
+#   但改写会动到已跑过迁移的产物，故保持原样）；
 #   不用 JSON_LENGTH（MySQL 下 JSON null 的 JSON_LENGTH = 1，判不出来）。
 _EMPTY_JSON_FORMS_SQL = "'null', '[]', '{}'"
 

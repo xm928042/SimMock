@@ -28,7 +28,7 @@ def upgrade() -> None:
         # 票据原文 <sql摘要>.<上下文摘要>.<过期秒>.<nonce>.<sig> 约 140 字符
         sa.Column("token", sa.String(length=200), nullable=False),
         # epoch 秒（整数）而非 DATETIME：GC 只做按时间窗批量删，
-        # 整数比较在 MySQL / SQLite 上逐字一致，避开双库 datetime 方言差异
+        # 整数比较不涉及 datetime 的时区/方言语义
         sa.Column("consumed_at", sa.BigInteger(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
     )

@@ -21,8 +21,8 @@ def upgrade() -> None:
         "op_id", sa.Integer(), nullable=True))
     op.create_index("ix_mockplat_ai_conversations_op_id",
                     "mockplat_ai_conversations", ["op_id"])
-    # FK 约束（以模型 ForeignKey(ondelete=CASCADE) 为准；SQLite 不强制，
-    # 失败不挡迁移；惯例见 0031）。
+    # FK 约束（以模型 ForeignKey(ondelete=CASCADE) 为准；失败不挡迁移；
+    # 惯例见 0031）。
     try:
         op.create_foreign_key(
             _FK_NAME,
@@ -34,7 +34,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # MySQL 要求先删 FK 约束再删列；约束不存在（如 SQLite 路径）则跳过。
+    # MySQL 要求先删 FK 约束再删列；约束不存在则跳过。
     try:
         op.drop_constraint(_FK_NAME, "mockplat_ai_conversations",
                            type_="foreignkey")

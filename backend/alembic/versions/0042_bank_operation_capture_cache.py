@@ -32,7 +32,7 @@ def upgrade() -> None:
         sa.Column("captures", sa.JSON(), nullable=False),
         # epoch 秒（BIGINT 而非 DATETIME）：节流窗口要做整数比较，
         # 与 mockplat_confirm_token_uses.consumed_at 同一口径，
-        # 避开 datetime 在 MySQL / SQLite 下的 tz 与方言差异。
+        # 不涉及 datetime 的 tz 语义。
         sa.Column("captured_at", sa.BigInteger(), nullable=False),
         # 配置指纹（sql_text / http_url / capture_rules 的 sha256）
         sa.Column("config_fp", sa.String(length=64), nullable=False),

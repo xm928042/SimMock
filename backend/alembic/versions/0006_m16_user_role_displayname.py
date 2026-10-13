@@ -10,9 +10,8 @@ Create Date: 2026-06-25
 - is_admin(BOOLEAN, NOT NULL, server_default=0)
     管理员标志位；只有 is_admin=True 的用户能调用 /api/v1/users 类接口
 
-SQLite 在 alembic 里通过 batch_alter_table 才能稳妥地 ADD COLUMN，
-这里直接用 op.add_column 是因为现行 alembic 版本支持 SQLite alter add，
-和老迁移保持一致风格。
+这里直接用裸 op.add_column（不套 batch_alter_table）：ADD COLUMN 是 MySQL
+原生 ALTER，和老迁移保持一致风格。
 """
 from alembic import op
 import sqlalchemy as sa

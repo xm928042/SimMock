@@ -32,7 +32,7 @@ def upgrade() -> None:
             "mockplat_data_sources",
             sa.Column("preset_id", sa.Integer(), nullable=True),
         )
-        # FK 约束（SQLite 不强制，MySQL 生效；失败不挡迁移；惯例见 0026）
+        # FK 约束（失败不挡迁移：无 REFERENCES 权限的库会抛，走应用层级联；惯例见 0026）
         try:
             op.create_foreign_key(
                 "fk_data_sources_preset_id",

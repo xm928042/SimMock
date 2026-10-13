@@ -22,7 +22,7 @@ def upgrade() -> None:
         sa.Column("key", sa.String(100), primary_key=True),
         # 不能给 sa.Text() 加 server_default：MySQL 报 1101
         # 「BLOB, TEXT, GEOMETRY or JSON column 'value' can't have a default value」，
-        # 整条迁移链在 MySQL 上从 0023 就断了（sqlite 不校验这条，所以全绿）。
+        # 整条迁移链在 MySQL 上从 0023 就断了（当年 SQLite 基线不校验这条，故长期没被发现）。
         # 与 ORM（models/system_setting.py:26 的 default=""，Python 侧默认值）和
         # mockapi_schema.sql（`value` text NOT NULL，无 DEFAULT）对齐。
         sa.Column("value", sa.Text(), nullable=False),

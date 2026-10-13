@@ -46,7 +46,7 @@ def upgrade() -> None:
             "mockplat_ai_configs",
             sa.Column("provider_id", sa.Integer(), nullable=True),
         )
-        # FK 约束（SQLite 不强制，MySQL 生效；失败不挡迁移）
+        # FK 约束（失败不挡迁移：无 REFERENCES 权限的库会抛，走应用层级联）
         try:
             op.create_foreign_key(
                 "fk_ai_configs_provider_id",
