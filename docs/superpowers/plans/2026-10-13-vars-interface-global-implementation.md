@@ -1038,7 +1038,7 @@ git commit -m "refactor(vars): capture_cache 快照层整体退役（表/模块/
 ### Task 12: legacy 删除 + 手册全量口径
 
 **Files:**
-- Modify: `backend/app/template/errors.py`（_LEGACY_ROOTS 清空 + 映射表文案删除 + :176/:179-182/:194-200 全部用户可见文案更新）
+- Modify: `backend/app/template/errors.py`（`_VARS_ROOTS=("interface","global")`；**`_LEGACY_ROOTS=("bank","project")` 保留**，legacy 文案改为从 `_LEGACY_ROOTS → 新名` **映射表生成**（bank→interface、project→global）——见 spec §3.3/§7，**不是清空**；本 task 只做 hard cut 后的"一版指路"，一版后另立 task 删除 + :176/:179-182/:194-200 文案更新）
 - Modify: `backend/app/template/manual.py:156-166`（_CONTEXT_ENTRIES interface/global 新文案）
 - Modify: `backend/app/services/ai_knowledge.py:94-96`（知识条语义重写）
 - Modify: `docs/user-manual.md`（15 处：442-450/530-542/715-725/780-800+1125-1160 快照 FAQ 重写/789/1038/1093-1106/1139/1149/1202/1203/1279-1281/2123/1168-1169）
@@ -1047,7 +1047,7 @@ git commit -m "refactor(vars): capture_cache 快照层整体退役（表/模块/
 - Test: `test_manual_consistency.py` 全绿 + `test_template_vars_namespace.py` 全绿
 
 **Interfaces:**
-- Produces: `_VARS_ROOTS = ("interface","global")`；`_LEGACY_ROOTS = ()`；手册无 `vars.bank`/`vars.project`/`scope=bank`/`scope=project` 正文（forbidden 守卫）。
+- Produces: `_VARS_ROOTS = ("interface","global")`；**`_LEGACY_ROOTS = ("bank","project")` 带映射**（spec §3.3 裁决：不改用户的旧写法，但**指路**到新名，一版后删）；手册无 `vars.bank`/`vars.project`/`scope=bank`/`scope=project` 正文（forbidden 守卫）。
 
 - [ ] **Step 1: 写失败测试**
 
