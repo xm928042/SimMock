@@ -416,8 +416,23 @@ const props = defineProps<{
   projectId: number
   mode: 'json' | 'text'
   currentTemplate: string
-  /** 前置步骤会捕获的银行变量名（用于生成时的引用提示与本地试运行） */
+  /** **项目级（global）**变量名：用于「全局变量示例值」区块的渲染与本地试运行。
+   *
+   *  ⚠️ 是与 payload 一致的**全局**语义，不是"所有捕获名"：区块标题写着「喂
+   *  `${vars.global.变量名}`」，发送时也的确走 `sample_vars: { global: ... }`
+   *  （见 provideStream 的请求体）。所以父组件必须喂 `scope === 'global'` 的规则名
+   *  —— 喂接口级的名单会让 ① 名字全部错位 ② 只捕获 global 变量的操作（典型：登录 op
+   *  把 token 写回全局）名单为空、整个区块 `v-if` 不渲染。
+   *  2026-10-14 复审 Critical：ExampleEditor 曾把按 scope 收窄后的接口级名单喂到这里。 */
   captureVars?: string[]
+  /** **接口级（interface）**变量名：**Task 7 的契约，今日尚未消费**。
+   *
+   *  Task 7 会把 `sample_vars` 改成双键（`{ interface, global }`、与
+   *  `${vars.interface.*}` 对齐），届时这里就是接口级那一半的数据源
+   *  —— 父组件已经在透传（`ExampleEditor.vue` 的 `:interface-capture-vars`），
+   *  删掉这个 prop 或那条绑定，Task 7 就得重新接线一遍。
+   *  当前 UI 只有 global 一份输入区（接口级的示例值输入区由 Task 7 加）。 */
+  interfaceCaptureVars?: string[]
   /** 只读（公开项目访客）：隐藏“保存并试一试/填入并保存”，仅保留“仅填入” */
   readonly?: boolean
 }>()

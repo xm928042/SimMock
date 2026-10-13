@@ -15,6 +15,8 @@
 //      （interface 与 global 是两个层级，混一套名单会让用户引错层）
 //   9) 接口级名单**只收 scope !== 'global' 的规则**（用户报的 bug：global 规则
 //      混进来后，用户照补全写下的 `${vars.interface.x}` 后端渲染成未定义）
+//  10) AI 抽屉收的是**全局级**名单（第 8 个消费点，语义与另 7 处相反）
+
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -26,6 +28,11 @@ const ee = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'Exam
 // F2：变量 CRUD 的另外两个入口（终审发现全仓原先只有 ExampleEditor 一处接了失效）
 const pvv = readFileSync(join(here, '..', 'src', 'views', 'ProjectVarsView.vue'), 'utf8')
 const wbv = readFileSync(join(here, '..', 'src', 'views', 'WorkbenchView.vue'), 'utf8')
+// 中间组件（把 VarInput 的 prop 再转发一层：漏一个 = 那一处的 hover 来源静默失效）
+const kved = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'KvEditor.vue'), 'utf8')
+const mcr = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'MatchCondRow.vue'), 'utf8')
+// AI 助手抽屉（第 8 个消费点名单位：它的名单是**全局**语义，与另 7 处相反）
+const drawer = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'AiAssistDrawer.vue'), 'utf8')
 
 let fails = 0
 let checks = 0
@@ -250,7 +257,7 @@ eq(
 // 文本，下面的正向断言就成了对它永真的断言（Task 5 review 的 Minor 4 就是这么烂掉的）。
 {
   const capStart = ee.indexOf('const captureVarNames')
-  const capEnd = ee.indexOf('const interfaceVarSources')
+  const capEnd = ee.indexOf('const globalCaptureVarNames')
   eq(capStart >= 0 && capEnd > capStart, true, '锚点在：captureVarNames 段可切出')
   const capBlock = ee.slice(capStart, capEnd)
   eq(/const captureVarNames = computed\(\(\) => \{/.test(capBlock), true, '切出来的正是 captureVarNames 本体')
@@ -263,6 +270,25 @@ eq(
   // 守着一个漏一个，测试照样绿）
   eq(count(/names\.push\(/g, capBlock), 1, 'captureVarNames 只有一处收集点')
 
+  // 与它**平行**的那一份：抽屉「全局变量示例值」要的正是这一份（scope === global）。
+  // 少了它不是"少一个功能"，而是**只**捕获 global 变量的操作在抽屉里整块不渲染
+  // （2026-10-14 复审 Critical）。
+  const gcapStart = ee.indexOf('const globalCaptureVarNames')
+  const gcapEnd = ee.indexOf('const interfaceVarSources')
+  eq(gcapStart >= 0 && gcapEnd > gcapStart, true, '锚点在：globalCaptureVarNames 段可切出')
+  const gcapBlock = ee.slice(gcapStart, gcapEnd)
+  eq(
+    /const globalCaptureVarNames = computed\(\(\) => \{/.test(gcapBlock),
+    true,
+    '切出来的正是 globalCaptureVarNames 本体',
+  )
+  eq(
+    /scope === 'global'/.test(gcapBlock),
+    true,
+    '★ globalCaptureVarNames 只收 scope === global（与接口级那份互补，不是同一份）',
+  )
+  eq(count(/names\.push\(/g, gcapBlock), 1, 'globalCaptureVarNames 只有一处收集点')
+
   const srcStart = ee.indexOf('const interfaceVarSources')
   const srcEnd = ee.indexOf('const globalVarSources')
   eq(srcStart >= 0 && srcEnd > srcStart, true, '锚点在：interfaceVarSources 段可切出')
@@ -272,10 +298,14 @@ eq(
     true,
     '★ interfaceVarSources 只收 interface scope（同名跨 scope 不互相覆盖来源）',
   )
-  // global 分支的 hover 来源不能一起被砍掉（那是既有行为，砍了就是静默回归）
+  // global 分支的 hover 来源不能一起被砍掉（那是既有行为，砍了就是静默回归）。
+  // 末锚点用**下一个代码锚**（`let bankOpsSeq`）而不是 `gStart + 900` 这种字符数魔数：
+  // 魔数窗上方补几行注释就会"越窗"，表现是守卫莫名变红（2026-10-14 复审 Minor-3）。
   const gStart = ee.indexOf('const globalVarSources')
-  const gBlock = ee.slice(gStart, gStart + 900)
-  eq(/const globalVarSources/.test(gBlock), true, '锚点在：globalVarSources 段可切出')
+  const gEnd = ee.indexOf('let bankOpsSeq')
+  eq(gStart >= 0 && gEnd > gStart, true, '锚点在：globalVarSources 段可切出')
+  const gBlock = ee.slice(gStart, gEnd)
+  eq(count(/const globalVarSources/g, gBlock), 1, '切出来的正是 globalVarSources 本体')
   eq(
     /\.filter\(\(r\) => r\.scope === 'global'\)/.test(gBlock),
     true,
@@ -295,6 +325,69 @@ eq(
   eq(/globalVarSources\?: Record<string, string>/.test(vinput), true, 'VarInput 声明了 globalVarSources prop')
   // hover 的接口级分支：缺了它接口级变量会掉进 unknown 支（着色认、hover 说不认）
   eq(/k === 'interface'/.test(vinput), true, 'VarInput hover 有 interface 分支')
+
+  // 中间组件也必须把两张来源表转发给 VarInput。漏一个 = 那一处的 hover 来源显示
+  // 静默失效 —— 着色照常、只是「来源：<op 名>」没了，肉眼很难注意到
+  // （2026-10-14 复审 M11/M12 用变异证明这里原先没人守）。
+  eq(count(/:interface-var-sources="interfaceVarSources"/g, kved), 2, '★ KvEditor 两张 VarInput 都透传 interface-var-sources')
+  eq(count(/:global-var-sources="globalVarSources"/g, kved), 2, '★ KvEditor 两张 VarInput 都透传 global-var-sources')
+  eq(count(/:interface-var-sources="interfaceVarSources"/g, mcr), 1, '★ MatchCondRow 透传 interface-var-sources')
+  eq(count(/:global-var-sources="globalVarSources"/g, mcr), 1, '★ MatchCondRow 透传 global-var-sources')
+
+  // ★ 两个 hover 分支**各查各表**：拆两张表的唯一理由就是防同名跨 scope 互相指错
+  //   （复审 M10：把 global 分支改成读 interfaceVarSources 时，当时 59 条守卫全绿；
+  //    M13：interface 分支的查表被置空，同样全绿）。
+  const gbStart = vinput.indexOf("k === 'global'")
+  const ibStart = vinput.indexOf("k === 'interface'")
+  const ibEnd = vinput.indexOf("} else if (k === 'request'")
+  eq(gbStart >= 0 && ibStart > gbStart && ibEnd > ibStart, true, '锚点在：VarInput 的 global / interface 分支可切出')
+  const gb = vinput.slice(gbStart, ibStart)
+  const ib = vinput.slice(ibStart, ibEnd)
+  eq(
+    /const src = \(props\.globalVarSources \|\| \{\}\)\[varName\]/.test(gb),
+    true,
+    '★ global 分支的来源查表是 props.globalVarSources（换表/置空都会红）',
+  )
+  eq(/props\.interfaceVarSources/.test(gb), false, '★ global 分支不查 interfaceVarSources（M10）')
+  eq(
+    /const src = \(props\.interfaceVarSources \|\| \{\}\)\[varName\]/.test(ib),
+    true,
+    '★ interface 分支的来源查表是 props.interfaceVarSources（M13：置空/换表都会红）',
+  )
+  eq(/props\.globalVarSources/.test(ib), false, '★ interface 分支不查 globalVarSources（同名跨 scope 不互相指错）')
+}
+
+// ---- 10) AI 抽屉的两份名单（第 8 个消费点，语义与另 7 处**相反**）------------
+// 抽屉的「全局变量示例值」区块是**全局**语义：标题写着「喂 `${vars.global.变量名}`」，
+// 发送时走 `sample_vars: { global: ... }`。所以 `capture-vars` 必须收
+// `scope === 'global'` 的那份名单；接口级名单另走 `interface-capture-vars`
+// （Task 7 把 sample_vars 改双键时消费，现在已在透传）。
+//
+// 2026-10-14 复审 Critical：ExampleEditor 曾把**接口级**名单喂进 `capture-vars` ——
+// 只捕获 global 变量的操作（典型：登录 op 把 token 写回全局）于是 `captureVars.length === 0`，
+// 整个区块 `v-if` 不渲染，用户根本没法提供样例值。
+{
+  // 判据锚在**抽屉自己的开标签**上（`:capture-vars="captureVarNames"` 在
+  // template-editor 上也合法 —— 那两处要的正是接口级名单，全文件计数会误伤）
+  const dStart = ee.indexOf('<ai-assist-drawer')
+  const dEnd = ee.indexOf('>', dStart)
+  eq(dStart >= 0 && dEnd > dStart, true, '锚点在：ExampleEditor 的 <ai-assist-drawer> 开标签可切出')
+  const dTag = dEnd > dStart ? ee.slice(dStart, dEnd) : ''
+  eq(/:capture-vars="globalCaptureVarNames"/.test(dTag), true, '★ 抽屉的 capture-vars 收的是 globalCaptureVarNames（全局级）')
+  eq(/:capture-vars="captureVarNames"/.test(dTag), false, '★ 抽屉不再收接口级名单（那会让 global 名单为空/错位）')
+  eq(/:interface-capture-vars="captureVarNames"/.test(dTag), true, '★ 抽屉同时收接口级名单（Task 7 的 sample_vars.interface 用）')
+
+  // 锚在**行首缩进**上，不能只测 `interfaceCaptureVars?: string[]` 这个子串：
+  // 把整行注释掉（`// interfaceCaptureVars?: string[]`）时子串仍在，断言会恒真
+  // —— 这正是"形状守卫跟着实现烂掉"的经典形态，2026-10-14 变异 M18 实测抓到过。
+  eq(
+    /^  interfaceCaptureVars\?: string\[\]$/m.test(drawer),
+    true,
+    '★ AiAssistDrawer 声明了 interfaceCaptureVars prop（Task 7 契约，注释掉/删掉都会红）',
+  )
+  // 名单语义必须与 payload / 文案同口径：任一处漂了，用户填的值就发到另一个命名空间
+  eq(/sample_vars: \{ global: bank \}/.test(drawer), true, '★ 抽屉仍发 sample_vars.global')
+  eq(/喂 \$\{vars\.global\.变量名\}/.test(drawer), true, '★ 区块标题写着 vars.global.，与 payload 同口径')
 }
 
 if (fails) {
