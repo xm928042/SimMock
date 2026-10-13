@@ -17,14 +17,23 @@
 from __future__ import annotations
 
 import json
-
-import os
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
+
+# MySQL 临时库脚手架（host/port/root 口令/mockuser 口令）与另两个文件共用一份
+# —— 那里有 C-1 的幂等自建用户逻辑（CI service 不带 MYSQL_USER 时裸 GRANT 会
+# 撞 1410）。本文件自身不再直接用这三个常量（函数体都委托 _mysql_probe），
+# 但 test_migration_0051.py / test_bank_variable_cascade.py 历史上是从这里
+# import 它们的，故同名再导出、保持既有 import 路径可用。
+from tests._mysql_probe import (  # noqa: F401
+    MYSQL_HOST,
+    MYSQL_PORT,
+    MYSQL_ROOT_PASSWORD,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -166,11 +175,6 @@ def _sqlite_batch_nullable(sync_url: str, table: str, column: str):
 
 # ---- 0035 拍平：MySQL 临时库（禁 sqlite，方言差异 sqlite 会漏检） ----
 
-MYSQL_HOST = os.environ.get("MOCKAPI_MYSQL_HOST", "127.0.0.1")
-MYSQL_PORT = int(os.environ.get("MOCKAPI_MYSQL_PORT", "13306"))
-MYSQL_ROOT_PASSWORD = os.environ.get("MOCKAPI_MYSQL_ROOT_PASSWORD", "root")
-
-
 def _run(coro):
     """同步测试内跑异步脚手架（无运行中 loop，与 alembic env.py 同模式）。"""
     import asyncio as _asyncio
@@ -179,31 +183,22 @@ def _run(coro):
 
 
 async def _recreate_mysql_db(db: str) -> None:
-    """root 重建临时库并授权 mockuser（测试脚手架，dev 环境专用）。"""
-    import aiomysql
+    """root 重建临时库并授权 mockuser（测试脚手架）。
 
-    conn = await aiomysql.connect(host=MYSQL_HOST, port=MYSQL_PORT,
-                                  user="root",
-                                  password=MYSQL_ROOT_PASSWORD,
-                                  autocommit=True)
-    try:
-        async with conn.cursor() as cur:
-            await cur.execute(f"DROP DATABASE IF EXISTS `{db}`")
-            await cur.execute(
-                f"CREATE DATABASE `{db}` CHARACTER SET utf8mb4 "
-                "COLLATE utf8mb4_unicode_ci")
-            await cur.execute(
-                f"GRANT ALL PRIVILEGES ON `{db}`.* TO 'mockuser'@'%'")
-    finally:
-        conn.close()
+    实现已抽到 ``tests/_mysql_probe.py``（三处脚手架共用一份；那里记录了
+    C-1：裸 GRANT 在没有 ``MYSQL_USER`` 的 CI 环境里撞 1410）。此处保留
+    同名再导出，是为了让本文件与另外两个文件的既有 import 写法不变。
+    """
+    from tests._mysql_probe import _recreate_mysql_db as _impl
+
+    await _impl(db)
 
 
 def _mysql_urls(db: str) -> tuple[str, str]:
-    async_url = (f"mysql+aiomysql://mockuser:mockpass@"
-                 f"{MYSQL_HOST}:{MYSQL_PORT}/{db}")
-    sync_url = (f"mysql+pymysql://mockuser:mockpass@"
-                f"{MYSQL_HOST}:{MYSQL_PORT}/{db}")
-    return async_url, sync_url
+    """临时库的 (async, sync) 连接串（实现见 tests/_mysql_probe.py）。"""
+    from tests._mysql_probe import _mysql_urls as _impl
+
+    return _impl(db)
 
 
 def _precreate_system_settings_mysql(sync_url: str) -> None:
@@ -560,17 +555,10 @@ def test_0035_flatten_missing_grant_aborts():
 
 
 async def _drop_mysql_db(db: str) -> None:
-    import aiomysql
+    """root 删临时库（实现见 tests/_mysql_probe.py，此处同名再导出）。"""
+    from tests._mysql_probe import _drop_mysql_db as _impl
 
-    conn = await aiomysql.connect(host=MYSQL_HOST, port=MYSQL_PORT,
-                                  user="root",
-                                  password=MYSQL_ROOT_PASSWORD,
-                                  autocommit=True)
-    try:
-        async with conn.cursor() as cur:
-            await cur.execute(f"DROP DATABASE IF EXISTS `{db}`")
-    finally:
-        conn.close()
+    await _impl(db)
 
 
 def _load_0037_module():
@@ -1268,17 +1256,10 @@ def test_0035_flatten_missing_grant_aborts():
 
 
 async def _drop_mysql_db(db: str) -> None:
-    import aiomysql
+    """root 删临时库（实现见 tests/_mysql_probe.py，此处同名再导出）。"""
+    from tests._mysql_probe import _drop_mysql_db as _impl
 
-    conn = await aiomysql.connect(host=MYSQL_HOST, port=MYSQL_PORT,
-                                  user="root",
-                                  password=MYSQL_ROOT_PASSWORD,
-                                  autocommit=True)
-    try:
-        async with conn.cursor() as cur:
-            await cur.execute(f"DROP DATABASE IF EXISTS `{db}`")
-    finally:
-        conn.close()
+    await _impl(db)
 
 
 def _load_0037_module():

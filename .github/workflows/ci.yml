@@ -16,6 +16,15 @@ jobs:
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_DATABASE: mockapi_test
+          # 脚手架连库用的是 mockuser/mockpass（与 dev-start.sh 的 MYSQL_USER/
+          # MYSQL_PASSWORD 约定一致）。不设它，tests/test_migrations.py 等三处
+          # 的 _recreate_mysql_db 授权时会撞 1410「You are not allowed to
+          # create a user with GRANT」—— 迁移/级联脚手架在 CI 上全红，而本地
+          # 因 dev-start.sh 带 MYSQL_USER 永远看不出（2026-10-13 实测复现）。
+          # 治本的一侧在 tests/_mysql_probe.py：幂等自建该账号，不再依赖
+          # 「容器启动时带了它」。两处都留，是双保险而非冗余。
+          MYSQL_USER: mockuser
+          MYSQL_PASSWORD: mockpass
         ports:
           - 13306:3306
         options: >-

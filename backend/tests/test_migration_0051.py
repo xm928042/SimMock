@@ -6,8 +6,10 @@
 
 - SQLite 上跑到 0051 会**明确 RuntimeError**（`test_sqlite_is_refused_loudly`
   守着，防「静默跳过 → 版本号推进了但结构没改」的 schema 漂移）；
-- 任何「SQLite 全链 0→head」的用例一律钉在 0050（最后一个支持 SQLite 的版本），
-  见 tests/test_migrations.py 的 test_alembic_upgrade_head_creates_...。
+- 任何「SQLite 全链 0→head」的用例一律钉在 0050（最后一个支持 SQLite 的版本）：
+  本文件末尾的 ``test_sqlite_is_refused_loudly`` 就是钉在 0050 再往上撞 0051。
+  （tests/test_migrations.py 里原有那条 SQLite 全链用例已随测试基线退役改造为
+  MySQL 版，见其 ``test_migration_head_keeps_request_logs_id_bigint_autoincrement``。）
 
 **为什么必须造存量行**：0051 不只改结构，还回填 scope 与重写 capture_rules
 JSON —— 空库跑通证明不了任何一条回填逻辑（「迁移能跑完」不算通过）。所以
@@ -48,22 +50,17 @@ def _skip_if_no_mysql() -> None:
     ``OperationalError(2003)``：失败会让「迁移写错了」和「本机没起 MySQL」
     共用同一个红色信号，而后者不是代码回归。
 
-    探活用 socket 直连（host/port 与 test_migrations 的 _recreate_mysql_db
-    同源，读同一组环境变量），不走 ORM、也不建连接：这里只问「服务在不在」。
-    端口通不等于能跑（还可能缺 mockuser 授权），但那时的失败是真的代码问题。
+    探活用 socket 直连（``_mysql_probe.mysql_reachable``，host/port 读同一组
+    环境变量），不走 ORM、也不建连接：这里只问「服务在不在」。端口通不等于
+    能跑（还可能缺账号/授权），但那时的失败是真的代码问题。
     """
-    import socket
+    from tests import _mysql_probe
 
-    from tests.test_migrations import MYSQL_HOST, MYSQL_PORT
-
-    try:
-        with socket.create_connection((MYSQL_HOST, MYSQL_PORT), timeout=3):
-            pass
-    except OSError as exc:
+    if not _mysql_probe.mysql_reachable():
         pytest.skip(
-            f"本机 MySQL 不可达（{MYSQL_HOST}:{MYSQL_PORT}，{exc.__class__.__name__}）"
-            f"——MySQL 侧迁移行为未实跑，需本地起 MySQL 8 后重跑，"
-            f"见 docstring 里的实跑命令")
+            f"本机 MySQL 不可达（{_mysql_probe.MYSQL_HOST}:"
+            f"{_mysql_probe.MYSQL_PORT}）——MySQL 侧迁移行为未实跑，"
+            "需本地起 MySQL 8 后重跑，见 docstring 里的实跑命令")
 
 
 @pytest.fixture
@@ -125,12 +122,11 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
     临时库 mockapi_0051tmp，不碰开发/生产库。
     """
     _skip_if_no_mysql()
+    from tests._mysql_probe import _drop_mysql_db, _recreate_mysql_db
     from tests.test_migrations import (
-        _drop_mysql_db,
         _make_alembic_cfg,
         _mysql_urls,
         _precreate_system_settings_mysql,
-        _recreate_mysql_db,
         _restore_db_url,
         _set_async_db_url,
     )

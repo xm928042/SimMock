@@ -201,9 +201,9 @@ async def test_batch_delete_reports_operation_reference(session):
     """批量删除：被操作引用的那条进 failed 并点名，不能整批回滚。
 
     只放被引用的那一条 —— 「没被引用的照样删」那一半要走
-    ``referencing_examples``（MySQL 专有 json_contains，sqlite 上直接
+    ``referencing_examples``（MySQL 专有 json_contains，非 MySQL 方言上直接
     OperationalError），归到下面 ``test_unreferenced_asset_still_deletable``
-    里在 MySQL 下验。这里只保证守卫本身在两种方言下都真的拦得住。
+    里验。这里只保证守卫本身真的拦得住。
     """
     _, p = await _seed(session, "opref8")
     used = await _asset(session, p, 9008)

@@ -75,10 +75,14 @@ def pytest_configure(config) -> None:
     MySQL 是唯一方言，连不上就是**全量红**。裸的 OperationalError 或者
     pydantic 的 ``db_url is required`` 都读不出「该做什么」，这里换成人话：
     说清是连不上服务、还是库不存在，并给出可直接粘的命令。
+
+    唯一放行的是 ``--collect-only``（见下方注释的理由）：收集不碰库。
     """
     # 注：sqlite URL 会更早被 app/config.py 的 db_url 校验拒掉（那时的报错是
     # pydantic 的 ValidationError 包在 conftest import 回溯里）。这条检查覆盖的是
     # "config.py 放行、但本套件不支持"的其它方言（例如 postgres URL）。
+    # 它纯读环境变量、不碰网络，所以收集期（--collect-only）也照常执行：
+    # sqlite URL 连"只想看看有哪些用例"都进不来。
     url = os.environ["MOCKAPI_DB_URL"]
     if not url.startswith("mysql"):
         raise pytest.UsageError(
@@ -87,6 +91,15 @@ def pytest_configure(config) -> None:
             "改回 mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test 后重跑；"
             "直接 unset MOCKAPI_DB_URL 即用该默认值。"
         )
+
+    # 收集期到此为止：--collect-only 只 import 测试模块、不建任何连接（实测
+    # AST 扫过 tests/*.py 顶层：没有 create_engine / get_settings /
+    # asyncio.run 一类动作），所以那种模式下放行下面的连通性/库存在探针 ——
+    # 否则"我想看看有哪些用例"这件与 DB 无关的事也被绑上 MySQL 可达性。
+    # 这不破坏"无 SQLite 回退"的语义：放过的只是"不碰库的操作"，真跑用例时
+    # 探针照常生效（上面那条方言检查同样照常）。
+    if config.getoption("collectonly", False):
+        return
 
     from sqlalchemy.engine import make_url
 

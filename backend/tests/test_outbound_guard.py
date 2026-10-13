@@ -5,7 +5,8 @@
    是"两套门口径必须一致"的防回归锚点；
 2. step_runner 接入（_assert_datasource_outbound）——证明守门真的在建连前拦住，
    且只在私网/越界时拦，不误伤公网与 :memory:；
-3. 策略读取端到端（is_db_private_allowed 等）——只在 MySQL 下跑，见 needs_mysql。
+3. 策略读取端到端（is_db_private_allowed 等）——读的是 system_settings，
+   跑在 MySQL 测试库上（本套件 2026-10-13 起唯一方言，无 SQLite 回退）。
 """
 
 

@@ -54,17 +54,13 @@ _DROP_FKS = (
 
 def _skip_if_no_mysql() -> None:
     """本机没有可达的 MySQL 就 skip，别让环境缺失长成测试失败。"""
-    import socket
+    from tests import _mysql_probe
 
-    from tests.test_migrations import MYSQL_HOST, MYSQL_PORT
-
-    try:
-        with socket.create_connection((MYSQL_HOST, MYSQL_PORT), timeout=3):
-            pass
-    except OSError as exc:
+    if not _mysql_probe.mysql_reachable():
         pytest.skip(
-            f"本机 MySQL 不可达（{MYSQL_HOST}:{MYSQL_PORT}，{exc.__class__.__name__}）"
-            f"——级联清理未实跑。需本地起 MySQL 8（127.0.0.1:13306）后重跑。"
+            f"本机 MySQL 不可达（{_mysql_probe.MYSQL_HOST}:"
+            f"{_mysql_probe.MYSQL_PORT}）——级联清理未实跑。"
+            "需本地起 MySQL 8（127.0.0.1:13306）后重跑。"
         )
 
 
@@ -79,11 +75,8 @@ def nofk_async_url():
     被伪装成级联测试失败。create_all 建的库与 conftest 默认测试库同形。
     """
     _skip_if_no_mysql()
-    from tests.test_migrations import (
-        _drop_mysql_db,
-        _mysql_urls,
-        _recreate_mysql_db,
-    )
+    from tests._mysql_probe import _drop_mysql_db, _recreate_mysql_db
+    from tests.test_migrations import _mysql_urls
 
     asyncio.run(_recreate_mysql_db(_DB))
     async_url, sync_url = _mysql_urls(_DB)
@@ -212,12 +205,11 @@ def alembic_head_urls():
     url），否则串味是必然的。
     """
     _skip_if_no_mysql()
+    from tests._mysql_probe import _drop_mysql_db, _recreate_mysql_db
     from tests.test_migrations import (
-        _drop_mysql_db,
         _make_alembic_cfg,
         _mysql_urls,
         _precreate_system_settings_mysql,
-        _recreate_mysql_db,
         _restore_db_url,
         _set_async_db_url,
     )

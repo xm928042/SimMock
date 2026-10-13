@@ -8,11 +8,11 @@ Revises: 0050
 不是 mysql 时**显式抛 RuntimeError**，不静默跳过 —— 静默跳过会留下 schema
 漂移（版本号推进到 0051、结构却没改），那比直接失败难查得多。
 
-⚠️ 连带影响：任何「SQLite 全链 0→head」的用例都会在这里炸。`tests/
-test_migrations.py` 里跑 SQLite 全链的那几条已**钉在 0050**（最后一个支持
-SQLite 的版本）：test_alembic_upgrade_head_creates_autoincrement_pk_... 与
-test_0037_downgrade_gate_json_forms_sqlite。以后再写全链 SQLite 用例，
-同样钉 0050。
+⚠️ 连带影响：任何「SQLite 全链 0→head」的用例都会在这里炸 —— 想验 SQLite
+侧只有「被明确拒绝」这一条语义，见 `tests/test_migration_0051.py` 的
+``test_sqlite_is_refused_loudly``（钉在 0050 再往上撞本迁移）。跑真迁移的
+用例已全部切到 MySQL 临时库（`tests/test_migrations.py`），SQLite 全链的
+旧用例随测试基线退役，不要再新增。
 
 MySQL 路径（本迁移的全部实现）：
 add_column(api_id) → add_column(api_key 生成列，必须排在 api_id 之后)
