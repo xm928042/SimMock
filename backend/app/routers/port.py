@@ -30,6 +30,7 @@ from app.models.project import Project
 from app.models.user import User
 from app.schemas.example import ExampleBase
 from app.services.audit_writer import write_audit
+from app.services.cascade import purge_interface_variables_for_apis
 from app.services.mock_router import validate_match_regexes
 
 
@@ -608,6 +609,11 @@ async def _execute_import(
                 await session.execute(
                     delete(ApiExample).where(ApiExample.api_id == old.id)
                 )
+                # 导入覆盖会**新建**一个 Api 行（新 id，不复用 old.id，见下方
+                # session.add(api)），所以 old 的 interface 变量若不在这里带走
+                # 就成了孤儿 —— 与「覆盖即原位重建」的既有语义一致（examples
+                # 同样是丢弃重建）。
+                await purge_interface_variables_for_apis(session, [old.id])
                 await session.execute(delete(Api).where(Api.id == old.id))
                 await session.flush()
                 del existing_by_key[(method, path)]

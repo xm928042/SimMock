@@ -16,7 +16,9 @@
 
 - **硬切无兼容**：`vars.bank`/`vars.project`/`scope:'bank'|'project'` 一律改新值，不做别名、不留迁移窗口（用户裁决：未上线）。
 - **词汇表只有两个词**：`interface`（api_id 非空，scope='interface'）/ `global`（api_id NULL，scope='global'），全链路一词一义。
-- **generated column**：`api_key = Column(Integer, Computed("COALESCE(api_id, 0)", persisted=True), nullable=True)`，`persisted=True` 必须显式；**任何代码禁止显式写/order_by api_key**。
+- **generated column**：`api_key = Column(Integer, Computed("COALESCE(api_id, 0)", persisted=True), nullable=True)`——**STORED，persisted=True 必须显式**；**任何代码禁止显式写/order_by api_key**。
+- **`api_id` 无外键**（2026-10-13 执行期裁决）：MySQL 拒绝「STORED 生成列基列 + CASCADE FK」(实测 1215)，而 create_all 是 SQLite/MySQL 两种测试模式的建表路径。去 FK 保 STORED——模型/迁移/`mockapi_schema.sql` 三面一致。**api/项目删除的变量清理唯一依赖 `cascade.py` 应用层，必须有实现+测试**（见 Task 11）。
+- **SQLite 整表重建必须保留反射到的既有外键**（`project_id → mockplat_projects.id ON DELETE CASCADE`）——逐列重建会静默丢它，导致 alembic 库与 create_all 库分叉 + 删项目留孤儿行。
 - **ORM 模型是 create_all 唯一真源**：`models/bank_variable.py:158-160` 的 `__table_args__` 必须同步换成 `UniqueConstraint("project_id","api_key","name", name="uq_bank_variables_project_api_name")`——不改则 SQLite 测试库（conftest.py:119 create_all）永远带旧约束，同名跨 scope 撞 IntegrityError 被 upsert best-effort 吞成「已写入但没进去」。
 - **SQLite 迁移 = 整表重建**（实证：`ADD COLUMN STORED` 只空表可行；batch_alter_table 拷贝 generated 列被拒；fresh 库从无任何唯一约束）。MySQL 走 ALTER + is_mysql guard。
 - **落库桶 writes 只收真实捕获**（`{name: {"value": v, "scope": s}}`）；fallback 只进 bank 内存桶，结构性不落库；`execute_steps_detailed` 返回三元组签名**不变**。
@@ -26,7 +28,10 @@
 - **每阶段一次 commit**（前置/后置各一次 upsert，非单事务）。
 - **读端全部加 scope/api_id 过滤**：mock 装载、list_variables、list_variable_names、create_variable 查重、bank-usage 清单（bank.py:561）、预览回退查询（template_tools.py:264-282）共六处；`list_variables` 不传 scope 默认 `global`；`list_variables` 收 `scope=interface` 不带 `api_id` → 400。
 - **变量名裸名正则** `[a-zA-Z_][a-zA-Z0-9_]*` 不变；值上限 65535 字节按字节判不变。
-- **测试基线**：SQLite pytest 既有失败约 50 条（动手前先记录）；`npx vue-tsc --noEmit` 当前 3 条 error 全在 varTokens.ts（本次必修）；`.vue` 改动必须跑 build。
+- **测试库 = MySQL（用户 2026-10-13 裁决）**：生产即 MySQL（DEPLOY.md 的唯一 DB 要求；`dev-start.sh` 起的就是 MySQL 容器），**不再跑 SQLite 双份**。本计划所有 `pytest` 一律加前缀
+  `MOCKAPI_DB_URL="mysql+aiomysql://root:root@127.0.0.1:13306/<库名>"`（库不存在先 `CREATE DATABASE`；容器 `mockapi-mysql` 由 `dev-start.sh`/`docker start` 拉起）。
+  ⚠️ 随之而来的三条，实施者必须知道：① 迁移的 SQLite 分支（`_sqlite_rebuild`）**退出验收路径但代码保留**（与其它迁移的双路径惯例一致 + 本地 SQLite 开发库可能仍用），其正确性只由 `tests/test_migration_0051.py` 的 SQLite 用例维持——**该用例保留不删**；② **MySQL 失败基线需重新测量**，SQLite 的约 50 条基线不适用；③ MySQL 全量套件明显慢于内存 SQLite，单次验收门预算按实测给。
+  `npx vue-tsc --noEmit` 当前 3 条 error 全在 varTokens.ts（本次必修）；`.vue` 改动必须跑 build。
 - **并行会话归属**：工作区有 7 个 M 状态 .mts + 未提交迁移 0049/0050 + 若干未跟踪文件；每个 task 实施前 `git status` 确认归属，`git add` 只加本 task 文件。
 
 ## Review Focus
@@ -103,7 +108,7 @@ Expected: FAIL（`api_id`/`api_key` 属性不存在 / UniqueConstraint 未换）
 
 ```python
 # models/bank_variable.py —— __init__ 后补列（api_id 必须先于 api_key 声明）
-    api_id = Column(Integer, ForeignKey("mockplat_apis.id", ondelete="CASCADE"), nullable=True)
+    api_id = Column(Integer, nullable=True)   # 无 FK —— 见 Global Constraints 的执行期裁决
     api_key = Column(Integer, Computed("COALESCE(api_id, 0)", persisted=True), nullable=True)
     scope = Column(String(20), nullable=False, default="global")   # 原 "project"
 ```
@@ -138,13 +143,38 @@ git commit -m "refactor(vars): bank_variables 加 api_id/api_key 生成列，sco
 
 **Files:**
 - Create: `backend/alembic/versions/0051_vars_interface_scope.py`
-- Modify: `backend/tests/test_migrations.py:1135`（`upgrade("head")`→`upgrade("0042")`）
-- Modify: `backend/app/models/__init__.py:18/:43`（删 BankOperationCaptureCache 导出——防 create_all 复活）
-- Test: `backend/tests/test_migration_0051.py`（新建：有存量行数据的 SQLite upgrade/downgrade 往返）
+- Modify: `backend/tests/test_migrations.py`（两条跑 **SQLite 全链**的用例钉到 `0050`：
+  `test_alembic_upgrade_head_creates_autoincrement_pk_...` 与 `test_0037_downgrade_gate_json_forms_sqlite`）
+- ~~Modify: `backend/app/models/__init__.py:18/:43`（删 BankOperationCaptureCache 导出）~~
+  —— **已撤销**（2026-10-13 执行期）：0051 不再 DROP 快照表，删导出的唯一理由
+  （防 create_all 复活已 DROP 的表）随之消失，该文件保持不变
+- Modify: `backend/app/models/bank_variable.py:145-160`（**去 api_id 的 ForeignKey**——见 Global Constraints 执行期裁决；project_id FK 保留）
+- Modify: `backend/app/services/cascade.py`（**补 BankVariable 清理**：删 api → 该 api 的 interface 行；删项目 → 该项目全部行。FK 已去后这是唯一防线）
+- Modify: `mockapi_schema.sql:325-340`（同步新形状：api_id + STORED 生成列 + 新唯一约束 + scope default 'global'，不建 FK）
+- Test: `backend/tests/test_migration_0051.py`（新建：**MySQL 端到端**，有存量行的
+  upgrade/downgrade 往返 + §9.6 撞车的两条分支 + SQLite 明确拒绝的守卫）
+- Test: `backend/tests/test_bank_variable_cascade.py`（新建：删 api / 删项目 → 变量行被清）
 
 **Interfaces:**
 - Consumes: Task 1 的模型声明（迁移与模型必须同构）
-- Produces: 迁移后 `mockplat_bank_variables` 有 api_id + api_key(generated) + 新唯一约束；`mockplat_bank_operation_capture_cache` 已 DROP。
+- Produces: 迁移后 `mockplat_bank_variables` 有 api_id + api_key(generated) + 新唯一约束；
+  `api_id` 无 FK，删接口 / 删项目的变量清理由 `cascade.py` 负责
+  （`purge_interface_variables_for_apis` 已接线进 5 条删接口路径）；
+  **快照表不 DROP**（该动作移入 Task 11 的 0052）。
+
+**执行期裁决记录（2026-10-13）**：MySQL 拒绝「STORED 生成列基列 + CASCADE FK」（实测 1215），
+create_all 是 SQLite/MySQL 两种测试模式的建表路径 → 去 FK 保 STORED。教训：spec 阶段的
+"已验证"若建立在空库/单库上，必须在**两库 + 有存量行**条件下重验（本条已进 §12 DoD）。
+
+**执行期改判 2（同日，用户裁决）：0051 转 MySQL-only**。生产即 MySQL（DEPLOY.md 唯一 DB
+要求）→ 删掉整条 SQLite 路径（`_sqlite_rebuild`），dialect 非 mysql 时显式 RuntimeError。
+**下方 Step 1/Step 3 里所有 SQLite 处方（整表重建、`_sqlite_rebuild`、
+`PRAGMA` 断言）一律作废**，以实际交付的 `0051_vars_interface_scope.py` 为准。
+
+**执行期改判 3（同日）：0051 不 DROP 快照表**。DDL 与"引用它的代码"必须同批进退——0051
+DROP 而 `cascade.py` / `capture_cache.py` / capture-snapshot 端点仍在引用，会在 alembic
+建的 MySQL 库上造成破损窗口（删项目 1146→500）。**下方 Step 3 骨架里的
+`op.drop_table(...)` 与 downgrade 的重建空表均作废**，该动作移入 Task 11（0052）。
 
 - [ ] **Step 1: 写失败测试**（有行数据的 SQLite 库往返——空库通过不算）
 
@@ -684,7 +714,7 @@ git add frontend/src/api/bank.ts frontend/src/components/workbench/AiAssistDrawe
 git commit -m "feat(vars): AI 自校验 sample_vars 双键（interface+global），prompt 补 interface 条"
 ```
 
-**一期验收门（Task 1-7 完成后）**：`cd backend && python -m pytest tests/ -q`（失败集与基线归因一致）；`cd frontend && npm test && npx vue-tsc --noEmit && npm run build`（36 段守卫绿、vue-tsc 零 error）；MySQL 迁移本地实跑记录在案。**用户可见修复确认**：响应模板 `${vars.interface.` 补全/着色/hover 只含接口级捕获名；`${vars.global.` 行为不变；AI 校验不再把正确 interface 模板判死。
+**一期验收门（Task 1-7 完成后）**：`cd backend && MOCKAPI_DB_URL="mysql+aiomysql://root:root@127.0.0.1:13306/<库>" python -m pytest tests/ -q`（**MySQL 基线**归因一致；库每次重建）；`cd frontend && npm test && npx vue-tsc --noEmit && npm run build`（36 段守卫绿、vue-tsc 零 error）；MySQL 迁移本地实跑记录在案。**用户可见修复确认**：响应模板 `${vars.interface.` 补全/着色/hover 只含接口级捕获名；`${vars.global.` 行为不变；AI 校验不再把正确 interface 模板判死。
 
 
 ## 第二期「管理面」：接口变量 Tab + 试运行矩阵 + 预览读表
@@ -929,13 +959,18 @@ git add backend/app/routers/template_tools.py frontend/src/api/template.ts front
 git commit -m "feat(vars): 预览与 hover 改读变量表真值（referenced 按 ns 分组，api_id 顶层透传）"
 ```
 
-**二期验收门**：数据银行「接口变量」Tab 可按接口筛选/分页/改值/删除；BankOpDialog 三个入口的写入口径与矩阵一致；预览 `${vars.interface.x}` 出真值。`cd backend && python -m pytest tests/ -q` 基线归因；`cd frontend && npm test && npm run build`。
+**二期验收门**：数据银行「接口变量」Tab 可按接口筛选/分页/改值/删除；BankOpDialog 三个入口的写入口径与矩阵一致；预览 `${vars.interface.x}` 出真值。`cd backend && MOCKAPI_DB_URL="mysql+aiomysql://root:root@127.0.0.1:13306/<库>" python -m pytest tests/ -q` 基线归因；`cd frontend && npm test && npm run build`。
 
 ## 第三期「收尾」：快照层退役 + legacy 删除 + 手册全量
 
 ### Task 11: capture_cache 整体退役（§4.2 全爆炸半径）
 
 **Files:**
+- ⚠️ **本 task 的两件事必须同批落地**（2026-10-13 执行期裁决）：新增 0052 DROP 表 **+ 同批**删
+  `capture_cache.py` / capture-snapshot 端点 / `cascade.py` 的清理行 / 两个 capture-snapshot 测试文件
+  （`models/__init__.py` 的导出随模型一起删）。**落单任何一半就重现"删项目 1146→500"的破损窗口**
+  （Task 2 修复轮实测过）。
+- Create: `backend/alembic/versions/0052_drop_capture_cache.py`（**快照表的 DROP 在这一批**，与代码层同步进退——0051 不再 DROP，见 spec §9.4 执行期裁决；含 downgrade 重建空表）
 - Delete: `backend/app/services/capture_cache.py`、`backend/tests/test_capture_snapshot.py`、`backend/tests/test_capture_snapshot_api.py`、`frontend/src/utils/captureSnapshot.ts`、`frontend/scripts/capture-snapshot.test.mts`
 - Modify: `backend/app/routers/bank.py:844-883`（删 capture-snapshot 端点 + CaptureSnapshotRead）
 - Modify: `backend/app/routers/template_tools.py`（删 PreviewSnapshotOp/PreviewSnapshot/PreviewResponse.snapshot 字段族 + fallback 名单构建 + _may_read_snapshots 残留）
@@ -947,7 +982,8 @@ git commit -m "feat(vars): 预览与 hover 改读变量表真值（referenced �
 - Test: 删除即测试（无新增）；`npm test` 段数 36→35 核对
 
 **Interfaces:**
-- Consumes: Task 2（表已 DROP）、Task 10（预览已读表）
+- Consumes: Task 2（变量表结构/无 FK 已就位；**表尚未 DROP**——DROP 在本 task 的 0052）、
+  Task 10（预览已读表）
 - Produces: 代码库无 capture_cache/snapshot 残留；`grep -rn "capture_cache\|snapshotLabel\|getCaptureSnapshot" backend/app frontend/src` 零命中（预验收证命令除外）。
 
 - [ ] **Step 1: 确认无残留消费者**
@@ -955,7 +991,8 @@ git commit -m "feat(vars): 预览与 hover 改读变量表真值（referenced �
 Run: `grep -rn "record_capture\|load_snapshots\|bank_vars_from_snapshots\|referenced_bank_vars\|snapshotLabel\|getCaptureSnapshot\|PreviewSnapshot" backend/app frontend/src | grep -v "referenced_bank_vars" | wc -l`
 Expected: 0（referenced_bank_vars 是 Task 10 的新私有函数，除外）
 
-- [ ] **Step 2: 执行删除**（按上面 Files 清单逐项；`models/__init__.py` 已在 Task 2 删导出）
+- [ ] **Step 2: 执行删除**（按上面 Files 清单逐项；`models/__init__.py` 对该模型的导出
+  **仍需一并删**——Task 2 曾删过、后因 DROP 移出而回退，现由本 task 随模型一起处理）
 
 - [ ] **Step 3: 全量验证**
 
@@ -1007,7 +1044,7 @@ git add backend/app/template backend/app/services/ai_knowledge.py docs/user-manu
 git commit -m "docs(vars): legacy 命名空间删除 + 手册 15 处口径全量更新（interface/global）"
 ```
 
-**三期验收门（全部完成）**：`grep -rn "capture_cache\|vars\.bank\|vars\.project\|scope=bank\|scope=project" backend/app frontend/src docs/user-manual.md` 零业务命中；pytest/npm test/vue-tsc/build 四绿；MySQL 双库迁移实跑记录归档。
+**三期验收门（全部完成）**：`grep -rn "capture_cache\|vars\.bank\|vars\.project\|scope=bank\|scope=project" backend/app frontend/src docs/user-manual.md` 零业务命中；pytest(MySQL)/npm test/vue-tsc/build 四绿；MySQL 迁移端到端实跑记录归档。
 
 ---
 
@@ -1015,7 +1052,7 @@ git commit -m "docs(vars): legacy 命名空间删除 + 手册 15 处口径全量
 
 - **实施**：subagent 逐个 task 执行（superpowers:subagent-driven-development）——每个 task 一个 fresh subagent，按本计划 Steps 顺序执行，TDD 红→绿，独立 commit。
 - **审计**：每期完成后派审计 subagent 对照 spec 章节验收（一期验 §3/§5.1/§6.1/§5.3-AI 部分；二期验 §6.2/§5.2/§5.3；三期验 §4.2/§7）。
-- **测试**：各 task 自带测试外，每期验收门跑全量（pytest 基线归因 + npm test + vue-tsc + build + MySQL 本地实跑）。
+- **测试**：各 task 自带测试外，每期验收门跑全量——**pytest 一律在 MySQL 上跑**（用户裁决，不再跑 SQLite 双份；MySQL 基线需先测量）+ npm test + vue-tsc + build + MySQL 迁移端到端实跑。
 - **对抗性实战论证**：每期验收门加一轮对抗 subagent——以“真实用户/调用方”身份攻击当期交付（例：一期攻击联想/着色/hover 与兜底渲染的各种边界；二期攻击接口 Tab 的筛选分页与试运行四路径；三期攻击“有没有一处教了却 undefined”），输出攻击报告，P0 修复后才进下一期。
 
 ## Self-Review 记录

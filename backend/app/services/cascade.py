@@ -3,6 +3,12 @@
 部署到无 REFERENCES 权限的共享 MySQL 时，DDL 不创建外键约束，
 数据库不会自动 ON DELETE CASCADE。本模块在应用层补齐级联删除，
 保证删项目 / 删用户时子表数据被正确清理，行为与有外键时一致。
+
+本模块有两档：
+- :func:`cascade_delete_projects` / :func:`cascade_delete_apis` —— 整套级联；
+- :func:`purge_interface_variables_for_apis` —— **聚焦**清理，给那些
+  「自己已有删除流程、只是需要带走变量行」的路由用（删接口的 5 条路径见该函数
+  docstring 与 tests/test_bank_variable_cascade.py 的接线用例）。
 """
 
 from __future__ import annotations
@@ -18,6 +24,35 @@ from app.models.bank_variable import BankVariable
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project, ProjectMember
+
+
+async def purge_interface_variables_for_apis(
+    session: AsyncSession, api_ids: list[int]
+) -> int:
+    """删除一组接口名下的 **interface 级变量行**，返回删除行数。
+
+    这是「删接口」路径的**聚焦清理**：只动 bank_variables，不碰别的实体 ——
+    调用方各自保留原有的删除语义（有的还要删 ApiExample、写审计、重建目录）。
+
+    为什么每条删接口路径都必须调它：`api_id` **没有外键**（2026-10-13 裁决，
+    见 app/models/bank_variable.py 的 api_id 注释），模型层也没有 relationship
+    兜底，所以删接口**不会**带走它的 interface 变量行。不调 = 孤儿行：
+    `api_key` 生成列里存的还是那个已不存在的 api_id，而唯一约束是
+    (project_id, api_key, name) —— **新接口拿到同一个 id 时，孤儿会出现在
+    别人的接口变量列表里**（与 0042 快照表「孤儿浮现在新项目」同一个失效模式）。
+
+    与 :func:`cascade_delete_apis` 的分工：那个是「接口级联删除」的全套
+    （含 api_examples 与 apis 本身），供 cascade_delete_projects 与需要整段
+    级联的调用方使用；本函数只负责变量这一块，给「已经有自己删除流程」的
+    路由复用。**两边的谓词必须是同一份**，所以 cascade_delete_apis 也调本函数，
+    而不是各写一遍 `BankVariable.api_id.in_(...)`。
+    """
+    if not api_ids:
+        return 0
+    result = await session.execute(
+        delete(BankVariable).where(BankVariable.api_id.in_(api_ids))
+    )
+    return int(result.rowcount or 0)
 
 
 async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None:
@@ -49,9 +84,8 @@ async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None
     await session.execute(
         delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
     )
-    await session.execute(
-        delete(BankVariable).where(BankVariable.api_id.in_(api_ids))
-    )
+    # 谓词只此一处（见 purge_interface_variables_for_apis 的 docstring）
+    await purge_interface_variables_for_apis(session, api_ids)
     await session.execute(delete(Api).where(Api.id.in_(api_ids)))
 
 

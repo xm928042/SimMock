@@ -42,6 +42,7 @@ from app.schemas.api import (
 )
 from app.schemas.common import PaginatedResponse
 from app.services.audit_writer import write_audit
+from app.services.cascade import purge_interface_variables_for_apis
 from app.services.mock_router import (
     _MATCH_TYPE_WEIGHT,
     _match_contains,
@@ -338,6 +339,10 @@ async def delete_api(
         snapshot_after=None,
     )
     await session.execute(delete(ApiExample).where(ApiExample.api_id == api.id))
+    # 0051：api_id 无外键（2026-10-13 裁决，见 models/bank_variable.py），
+    # 删接口不会带走它的 interface 变量行 —— 不显式清就留孤儿，而孤儿的
+    # api_key 槽位会被后续拿到同一 id 的新接口"继承"。
+    await purge_interface_variables_for_apis(session, [api.id])
     await session.execute(delete(Api).where(Api.id == api.id))
     await session.commit()
 

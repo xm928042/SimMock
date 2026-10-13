@@ -113,11 +113,18 @@ hover 名单与运行时真实内容一致；预览即真值；消灭 capture_ca
 
 ### 4.1 `mockplat_bank_variables` 扩展（不新建表）
 
-- 新增 `api_id INTEGER NULL`，FK → `mockplat_apis.id`，`ON DELETE CASCADE`。
-  **口径定死**：迁移（alembic）建 FK、`mockapi_schema.sql` DDL 脚本不建——与
-  mockapi_schema.sql:3-4「本脚本不创建外键约束」的既有惯例一致，同 0014
-  `fk_bank_ops_datasource_setnull` 先例。代价：MySQL 自动为 api_id 多建二级索引
-  （记录在案）。无 FK 部署路径的级联靠 §5.4 应用层清理兜底。
+- 新增 `api_id INTEGER NULL`——**无外键**（2026-10-13 执行期实证修订，原「FK →
+  mockplat_apis.id ON DELETE CASCADE」作废）。理由链：MySQL 8.0 拒绝「STORED 生成列
+  的基列上带 CASCADE 外键」（实测 `(1215, 'Cannot add foreign key constraint')`；
+  裸 FK / RESTRICT 可通过，带 CASCADE 的不行），而 `conftest.py:119` 的
+  `Base.metadata.create_all` 是 **SQLite 与 MySQL 两种测试模式**的建表路径
+  （CI 的 MySQL 门禁 ci.yml:30 现 `if: false`、R1 启用）——声明该 FK 会让 MySQL 模式
+  测试整条 error（实测 93 errors）、CI 门禁一开即红。两条出路（改 VIRTUAL 保 FK /
+  去 FK 保 STORED）中**取后者**：`mockapi_schema.sql:3-4` 本就全项目不建外键，
+  §5.4 的 `cascade.py` 应用层清理无论如何都要写（无 FK 部署路径唯一依赖它），
+  去掉 FK 后模型/迁移/DDL 脚本三面一致、STORED 与 §4.1 既有实证（SQLite 整表重建）
+  不变。**api 删除的变量清理因此从"FK 兜底 + 应用层"改为"唯一依赖 §5.4 应用层"，
+  且必须是本计划的一部分（不得留成空头支票）。**
 - `scope` 列做实：`'interface'`（api_id 非空）/ `'global'`（api_id NULL）。
 - **三处 `"project"` 字面量必改**（漏改则半死）：`models/bank_variable.py:148`
   列 default→`'global'`；`schemas/bank.py:370` `VariableBase.scope` Literal→
@@ -134,10 +141,13 @@ hover 名单与运行时真实内容一致；预览即真值；消灭 capture_ca
   api_key 声明**，MySQL 生成列表达式只能引用前列），唯一约束建
   `(project_id, api_key, name)` 替换 `uq_bank_variables_project_name`。
   模型声明：`Column("api_key", Integer, Computed("COALESCE(api_id, 0)", persisted=True),
-  nullable=True)`——**`persisted=True` 必须显式**（None 退化成 VIRTUAL，双库行为不同）。
+  nullable=True)`——**`persisted=True` 必须显式**（STORED）。
   实证：SQLAlchemy 2.0.36 + SQLite 3.45.3：ALTER ADD STORED OK、唯一性四例全过
-  （global 同名互斥 / global 与 api#5 同名共存 / api#5 与 api#7 同名共存）；
+  （global 同名互斥 / global 与 api#5 同名共存）；
   MySQL DDL as_sql 合法；batch_alter_table 带 Computed 在 SQLite 可行。
+  **执行期补验（2026-10-13，MySQL 8.0.44）**：STORED + 三元唯一约束在 MySQL 上
+  create_all 与 ALTER 序列均通过（唯一性语义与 SQLite 一致）；失效组合只有
+  「STORED + 带 CASCADE 的 FK」，而该 FK 已在上面按裁决去掉。
 - **不变量（双库分叉防线）**：任何代码禁止显式写 `api_key` 或 `order_by(api_key)`——
   迁移路径它是 generated 不可写列，create_all 路径它是 STORED 物化列。
 - **ORM 模型 `__table_args__` 同步换（C1 级，漏改 = 测试库静默失败）**：
@@ -591,10 +601,12 @@ frontend 20 行/4 文件；`vars.project` 3 处全在注释；其余按符号列
   响应（结构复用 global 现有）；「只写变化值」判据含 source 转换。
 - api 删除应用层清理（cascade）；试运行矩阵四条路径各一条；AI sample_vars 双键
   校验用例；`test_header_var_render.py` 补 `vars.interface` 用例（响应头白名单改名）。
-- **双库唯一约束**：SQLite create_all 四例（项目级同名唯一、同 api 同名唯一、跨 api
-  同名允许、并发同名不双插）；迁移 0→head 不崩 + 列存在；**MySQL 本地实跑**
-  （CI 的 MySQL job 是 `if: false` 关闭的——ci.yml:27-32，DoD 只能本地达成，命令与
-  结果记录进实施报告）；`sqlite3.sqlite_version ≥ 3.31` 断言测试钉版本。
+- **唯一约束与迁移（MySQL 为主验收，用户 2026-10-13 裁决：生产即 MySQL，不跑 SQLite 双份）**：
+  MySQL create_all 四例（项目级同名唯一、同 api 同名唯一、跨 api 同名允许、并发同名不双插）；
+  MySQL 迁移 upgrade/downgrade 端到端实跑（**必须带存量行**）；SQLite 侧代码保留但**不作
+  验收依据**（其正确性由 `test_migration_0051.py` 的 SQLite 用例维持）。CI 的 MySQL job
+  当前 `if: false`（ci.yml:27-32、注释写"R1 接入后删除本行"），故 DoD 靠本地实跑达成，
+  命令与结果记录进实施报告。
 - **`test_step_timeout.py`（v3 整文件漏列，本版补）**：:155-164 是「fallback 进
   内存桶」的承重墙（`assert bank == {"tk": "fb"}`）——契约句的守卫，改造后必须仍绿
   （实现者若据「fallback 不落库」误删 bank 里的 fallback，这条红）;
@@ -645,38 +657,60 @@ frontend 20 行/4 文件；`vars.project` 3 处全在注释；其余按符号列
 
 ## 9. 迁移（alembic **0051**，无兼容窗口）
 
-> **编号（实施第一步必办）**：`0050_user_session_version.py`（down_revision=0049）
-> 已是当前 head（与 0049 同为工作区未提交产物，疑似并行会话）。新迁移编号 **0051，
-> down_revision="0050"**；实施前先确认 0049/0050 的归属分支，若被丢弃则顺延为
-> 0049。§8/§12 与 test_migrations.py 的版本引用同步。
+> **编号（已落地）**：`0050_user_session_version.py`（down_revision=0049）是 head
+> 之前的最后一个版本，0051 的 `down_revision="0050"` 已实现并实测。
 
-1. `mockplat_bank_variables` 结构（双库两套写法，§4.1 已定）：
+1. `mockplat_bank_variables` 结构（**仅 MySQL**，§4.1 已定）：
    - **MySQL**：add_column(api_id) → add_column(api_key Computed persisted=True，
-     api_id 先声明) → drop 旧唯一约束 → create 新唯一约束 → create_foreign_key
-     （ondelete CASCADE）→ alter_column(scope server_default='global')。
-   - **SQLite：整表重建**（反射旧表列集 → 建 _new 含 api_id + api_key STORED +
-     新约束 + scope DEFAULT 'global' → INSERT 除 api_key 外全列 → DROP 旧 →
-     RENAME → 重建二级索引）。fresh 库与存量库同一段重建，**新约束无条件建上**。
+     api_id 先声明) → drop 旧唯一约束 → create 新唯一约束 →
+     alter_column(scope server_default='global')。**不建 FK**（§4.1 裁决）。
+     该序列已在 MySQL 8.0.44 上对**有存量行**的表实跑通过，并经
+     `pytest tests/test_migration_0051.py` 端到端验证（upgrade/downgrade 往返，
+     含 §9.6 撞车的两条分支）。
+   - ~~SQLite：整表重建~~ —— **2026-10-13 执行期裁决：整段删除**。生产即 MySQL
+     （DEPLOY.md 的唯一 DB 要求），SQLite 不再是受支持的迁移目标。`_sqlite_rebuild`
+     已从 0051 移除，dialect 不是 mysql 时 `_require_mysql()` **显式抛
+     RuntimeError**（不静默跳过——静默跳过会让版本号推进到 0051 而结构未改，
+     即 schema 漂移）。连带：`tests/test_migrations.py` 里两条跑 SQLite 全链的
+     用例**钉在 0050**（最后一个支持 SQLite 的版本）
+     （历史记录：原处方是「反射旧表列集 → 建 _new → 搬行 → DROP → RENAME」，
+     并需显式重声明反射到的外键；随裁决整段作废，不再适用。）
    - **存量数据无需去重**：api_id 全 NULL → api_key=0 → 新约束与旧约束等价，且旧
      约束已保证同名唯一（省 0014 式去重）。
 2. `scope` 列存量回填 `UPDATE ... SET scope='global' WHERE scope='project'`
-   （downgrade 反向回填 'global'→'project'——**v3.2 漏了反向，留着一个库两种
-   拼写**）。
+   （downgrade 反向回填 `IN ('global','interface')` → 'project'——**v3.2 漏了反向，
+   留着一个库两种拼写**）。
 3. 存量 `capture_rules` JSON：`"scope":"bank"`→`"interface"`、`"project"`→`"global"`
    （逐行 JSON 重写；本地 mockapi.db 是空库无数据可验，记录在案；downgrade 反向）。
-4. DROP `mockplat_bank_operation_capture_cache`（downgrade 重建**空表**——历史快照
-   不恢复，已知损失；`models/__init__.py:18/:43` 的导出同批删——不删则
-   conftest.py:119 的 create_all 把已 DROP 的表建回来，测试库与 alembic 库
-   schema 分叉）。
-5. `mockapi_schema.sql:325-340` 同步（root 权威那份；两个 .worktrees 副本是并行分支
-   各自处理）：api_id + `GENERATED ALWAYS AS (COALESCE(api_id,0)) STORED` + scope
-   default 'global' + 新唯一约束；**不建 FK**（§4.1 口径）。
-6. **downgrade 的 interface 行处置（数据决策，定死）**：整表重建 downgrade 的表不含
-   api_id/api_key → 原 interface 行的归属信息丢失，**行保留为 global 行**
-   （scope 一并回 'project'），记录为已知损失（与快照表重建空表同级）；实施报告
-   必须写明「downgrade 后接口级变量退化为项目级变量」。
-7. downgrade 可逆（上述反向全集：scope 回填、JSON 反向、快照表重建空表、结构回退
-   ——SQLite 同样整表重建，裸 drop_column 实测失败）；前后端同版本发布；alembic
+4. **0051 不 DROP 快照表**（2026-10-13 执行期裁决）：DDL 与「引用它的代码」必须
+   同批进退。0051 若 DROP，而 `cascade.py`（`delete(BankOperationCaptureCache)`）、
+   `capture_cache.py`（`record_capture`）、capture-snapshot 端点仍在引用它，则在
+   **alembic 建出来的 MySQL 库**上出现破损窗口（删项目 1146 → 500、端点 500、
+   record_capture 被吞成静默降级），而 create_all 建的测试库看不出（模型仍在
+   metadata 里，表照样被建回来）—— 最危险的一类：DDL 先行、代码滞后。
+   **该 DROP 与快照层代码删除一起进 Task 11（新增迁移 0052）**：届时
+   `cascade.py:16/63-67` 的清理行、capture-snapshot 端点、
+   `tests/test_capture_snapshot.py`(801 行) / `test_capture_snapshot_api.py`、
+   以及 `models/__init__.py` 对该模型的导出一并处理。
+   （历史快照不恢复，已知损失。）
+5. `mockapi_schema.sql`（root 权威那份；两个 .worktrees 副本是并行分支各自处理）
+   **已同步**：api_id + `GENERATED ALWAYS AS (COALESCE(api_id,0)) STORED` +
+   scope default 'global' + 新唯一约束 `uq_bank_variables_project_api_name`；
+   **不建 FK——与模型/迁移一致**（§4.1 裁决）。归属 **Task 2**，执行期已落地
+   （整份脚本 52/52 条语句实测可执行，生成列/唯一约束/默认值行为均验证过）。
+6. **downgrade 的 interface 行处置（数据决策，定死）**：downgrade 后表不含
+   api_id/api_key → 原 interface 行的归属信息丢失，**行保留**（scope 一并回
+   'project'），记录为已知损失；实施报告必须写明「downgrade 后接口级变量退化为
+   项目级变量」。
+   旧二元唯一约束 `(project_id, name)` 比新三元严，**同名跨 scope 必须二选一**，
+   规则两条分支（`_drop_legacy_name_collisions`，均只删 interface 行、global 行永不删）：
+   - **① 同组有 global 行** → 只留 global 行，该组 interface 行整删；
+   - **② 同组没有 global 行** → 留 **id 最小的 interface 行**（退化为 project 行），
+     其余删。
+   两条分支都有 MySQL 用例覆盖（`tests/test_migration_0051.py`：'a' 走 ①、'c' 走 ②、
+   'b' 只走 global 行不触发任一分支）。
+7. downgrade 可逆（上述反向全集：scope 回填、capture_rules JSON 反向、结构回退
+   ——`drop_column` + 唯一约束换回，MySQL 实测可逆）；前后端同版本发布；alembic
    手动执行纪律不变。
 
 ## 10. 分期实施
@@ -704,7 +738,7 @@ frontend 20 行/4 文件；`vars.project` 3 处全在注释；其余按符号列
   推翻旧处方）；项目无 generated column 先例，实现第一步在**有存量行**的临时库
   实跑双库（空库通过=没验）。
 - **CI 无 MySQL 覆盖**：ci.yml:27-32 的 MySQL job `if: false`（R1 规划才接入），
-  双库 DoD 靠本地实跑。
+  双库 DoD 靠本地实跑（现按用户裁决收敛为 **MySQL 单库**验收）。
 - **best-effort 吞异常放大静默失败**：upsert 的 DB 异常只记 warning——任何约束类
   失误表现为「已写入但没进去」，测试必须覆盖写入后**回读验证**，不能只测不报错。
 - **热路径写压力**：每次 mock 请求多 N 次 select 比对；每阶段一次 commit（前置/
@@ -714,16 +748,19 @@ frontend 20 行/4 文件；`vars.project` 3 处全在注释；其余按符号列
   + api/bank.ts 四签名）必须逐项核对；漏一处 = 一个「教了却 undefined」平台缺陷。
 - **兜底语义的隐蔽性**：请求没捕到却渲染出旧值；fallback 与兜底不可区分（§3.1 已知
   限制）；可见性依赖 interface 未定义文案 + steps_detail。
-- **api 删除清理的双路径**：alembic 库靠 FK CASCADE，无 FK 部署靠 cascade.py 应用层
-  清理（§5.4），两条路径都要测。
+- **api 删除清理：唯一路径 = 应用层**（2026-10-13 裁决后 FK 已去）。`cascade.py`
+  必须补 `delete(BankVariable)`（删 api → 该 api 的 interface 行；删项目 → 该项目
+  全部行），且**必须有测试**——这条从"双路径之一"升级为"唯一防线"，空头支票
+  即数据完整性缺陷（reviewer 实测：现 `cascade.py` 全 79 行无任何 BankVariable
+  删除，而迁移 docstring 曾声称它负责）。
 - **并行会话基线漂移**：工作区 7 个 M 状态 .mts + 未提交迁移 0049/0050 + 若干未跟踪
   文件（§5.4 提醒）——§8 行号以代码锚点为准，合入后重新核对。
 
 ## 12. 验收（DoD）
 
-- 双库迁移 upgrade/downgrade 本地实跑通过（命令与结果记录；**SQLite 侧必须有
-  存量行数据下实跑**——空库通过不算，§4.1 实证教训）；SQLite create_all 唯一约束
-  四例全过；写入后回读验证（非只测不报错）。
+- **MySQL** 迁移 upgrade/downgrade 端到端实跑通过（命令与结果记录；**必须有存量行数据**——
+  空库通过不算，§4.1 实证教训：spec 的旧处方正是死在空库验证上）；MySQL create_all
+  唯一约束四例全过；写入后回读验证（非只测不报错）。
 - 兜底三层优先级（含 None 不击穿）、fallback 不落库、_load_global_vars 过滤、
   upsert 谓词、三读端过滤、CASCADE 均有测试；test_template_vars_namespace 五条
   更新后绿。

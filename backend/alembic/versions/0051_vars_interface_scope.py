@@ -52,8 +52,13 @@ CI 的 MySQL 门禁（ci.yml:30，现 ``if: false``、R1 启用）一开即红�
 模型 / 迁移 / DDL 脚本三面一致，且保住了 spec §4.1 围绕 STORED 的既有实证
 （VIRTUAL 会推翻它）。**代价说清**：删接口时的 interface 行清理从
 「FK 兜底 + 应用层」变成「唯一依赖应用层」—— 由
-``app/services/cascade.py`` 的 ``cascade_delete_apis`` / ``cascade_delete_projects``
-负责（``tests/test_bank_variable_cascade.py`` 守着，空头支票即数据完整性缺陷）。
+``app/services/cascade.py`` 负责，且**接线已落地、可核对**：
+- 删接口（5 条路径，`purge_interface_variables_for_apis`）：`routers/apis.py` 的
+  单删、`routers/tree.py` 的批量删（api 段与目录段各一处）、
+  `routers/directories.py` 的删目录、`routers/port.py` 的导入覆盖；
+- 删项目（`cascade_delete_projects`，含两个 scope）。
+`tests/test_bank_variable_cascade.py` 里既有函数级用例、也有**走路由**的接线用例
+（后者专门钉「函数写好了但没人调」这种缺口，并经变异验证）。
 """
 
 from __future__ import annotations
@@ -227,8 +232,10 @@ def upgrade() -> None:
     # 不是"绕法"——是 MySQL 拒绝「STORED 生成列基列 + CASCADE 外键」(1215)，
     # 而 conftest 的 create_all 在 MySQL 上用同一份模型建表，声明 FK 就等于让
     # MySQL 测试路径整条 error。删接口时的 interface 行清理因此**唯一依赖
-    # 应用层**：app/services/cascade.py 的 cascade_delete_apis（删项目走
-    # cascade_delete_projects），测试见 tests/test_bank_variable_cascade.py。
+    # 应用层**：app/services/cascade.py —— 删接口走 purge_interface_variables_for_apis
+    # （已接线进 apis.py / tree.py×2 / directories.py / port.py 五处），
+    # 删项目走 cascade_delete_projects。测试见 tests/test_bank_variable_cascade.py
+    # （含走路由的接线用例 + 变异验证），空头支票即数据完整性缺陷。
     op.alter_column(_TBL, "scope", existing_type=sa.String(20),
                     server_default="global")
     # 存量 scope 回填。默认值（上面的 server_default）只管**新行**，已有行的

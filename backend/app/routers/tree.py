@@ -36,6 +36,7 @@ from app.models.directory import Directory
 from app.models.project import Project
 from app.models.user import User
 from app.services.audit_writer import write_audit
+from app.services.cascade import purge_interface_variables_for_apis
 from app.services.recycle import dump_api_full, dump_directory_tree
 
 router = APIRouter()
@@ -180,6 +181,8 @@ async def batch_delete(
             await session.execute(
                 delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
             )
+            # 见 apis.py 同名注释：api_id 无外键，删接口要显式带走 interface 变量
+            await purge_interface_variables_for_apis(session, api_ids)
             await session.execute(delete(Api).where(Api.id.in_(api_ids)))
 
     # 删除目录：递归收集子目录及其接口，先逐个顶层目录快照写审计再删
@@ -249,6 +252,8 @@ async def batch_delete(
             await session.execute(
                 delete(ApiExample).where(ApiExample.api_id.in_(child_api_ids))
             )
+            # 见 apis.py 同名注释：api_id 无外键，删接口要显式带走 interface 变量
+            await purge_interface_variables_for_apis(session, child_api_ids)
             await session.execute(delete(Api).where(Api.id.in_(child_api_ids)))
         await session.execute(
             delete(Directory).where(Directory.id.in_(all_dir_ids))

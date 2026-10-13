@@ -326,8 +326,10 @@ CREATE TABLE mockplat_assets (
 -- 有多行 —— 靠 api_key 生成列把槽位分开，global 行 api_key=0、interface 行
 -- api_key=所属 api 的 id，唯一约束是三元 (project_id, api_key, name)。
 -- **api_id 不建外键**（与模型 app/models/bank_variable.py、迁移 0051 三面一致，
--- 2026-10-13 裁决）：MySQL 拒绝给 STORED 生成列的基列加带 CASCADE 的外键。删接口
--- /删项目时的变量清理**唯一依赖应用层** app/services/cascade.py。
+-- 2026-10-13 裁决）：MySQL 拒绝给 STORED 生成列的基列加带 CASCADE 的外键。因此
+-- 删接口 / 删项目时的变量清理**唯一依赖应用层** app/services/cascade.py：
+-- 删接口用 purge_interface_variables_for_apis（已接线进 apis.py / tree.py×2 /
+-- directories.py / port.py 五处），删项目用 cascade_delete_projects。
 CREATE TABLE mockplat_bank_variables (
   id INT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,

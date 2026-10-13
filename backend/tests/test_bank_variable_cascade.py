@@ -28,11 +28,13 @@ import asyncio
 
 import pytest
 import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401  (把全部模型注册进 Base.metadata)
 from app.db import Base
+from app.main import app
 from app.models.api import Api
 from app.models.bank_variable import BankVariable
 from app.models.example import ApiExample
@@ -180,6 +182,21 @@ def alembic_head_urls():
     0051 曾 DROP `mockplat_bank_operation_capture_cache`，而 `cascade.py` /
     `capture_cache.py` 仍在引用它：alembic 建的库上删项目直接 1146，create_all
     建的测试库却全绿（模型还在 metadata 里，表被建回来）。
+
+    ⚠️ **env 切换窗口必须窄到只包住那次 `command.upgrade`**（reviewer 要求写明，
+    且这里真踩过）：alembic 的 env.py **无条件**用 `get_settings().db_url` 覆盖
+    Config 里的 url，所以要让迁移跑在临时库上，只能临时改写全局 `MOCKAPI_DB_URL`
+    并清 `get_settings` 的 lru_cache。而 conftest 的 `session` fixture 在 MySQL 下
+    会 `create_async_engine(get_settings().db_url)` —— **在 fixture 调用时读当时的
+    settings**。切换窗口一旦拖到模块结束才还原，同模块后面所有用 `session` 的用例
+    都会连到这张临时库，实测症状是
+    `Duplicate entry 'u-cv1' for key 'mockplat_users.username'`。
+
+    作用域仍是 **module 级**（不是函数级）：函数级会让 `asyncio.run(...)` 与
+    pytest-asyncio 的 loop 管理打架（实测 `RuntimeError: There is no current event
+    loop in thread 'MainThread'`），而本 fixture 的建库/删库只能在 setup 里同步跑。
+    要再拓宽用途，得改成不碰全局环境变量的做法（例如让 env.py 允许 Config 覆盖
+    url），否则串味是必然的。
     """
     _skip_if_no_mysql()
     from tests.test_migrations import (
@@ -201,9 +218,12 @@ def alembic_head_urls():
     old_url = _set_async_db_url(async_url)
     try:
         command.upgrade(_make_alembic_cfg(async_url), "head")
+    finally:
+        # 立刻还原，别拖到模块结束 —— 见 docstring 里那个实测症状
+        _restore_db_url(old_url)
+    try:
         yield async_url, sync_url
     finally:
-        _restore_db_url(old_url)
         asyncio.run(_drop_mysql_db(db))
 
 
@@ -361,3 +381,80 @@ async def test_cascade_delete_projects_removes_both_scopes_only_for_that_project
         ("i", "p2-i", "interface", a2.id),
     ], ("删项目后行集不对：项目 1 的 global 行滞留（missing 那一趟 project_id "
         "删除）或项目 2 的行被误删")
+
+
+# ---------------------------------------------------------------------------
+# 接线：删接口的 5 条路由必须真的调 purge（否则函数写好没人调 = 数据正确性缺口）
+# ---------------------------------------------------------------------------
+
+
+def _bearer(username: str) -> dict:
+    from app.security import create_access_token
+
+    return {"Authorization": f"Bearer {create_access_token(username)}"}
+
+
+async def _seed_named_vars(session, p, a1, a2):
+    """a1 / a2 各一行**同名** interface 变量 + 一行 global。
+
+    同名是刻意的：三元唯一约束允许「两个接口各自同名」（不同 api_key 槽位），
+    所以「删 a1 只该带走 a1 那行」这条断言才咬得住 —— 按 name 删的实现会连
+    a2 的行一起带走，立刻变红。
+    """
+    await _variable(session, project_id=p.id, name="tok", value="iface1",
+                    scope="interface", api_id=a1.id)
+    await _variable(session, project_id=p.id, name="tok", value="iface2",
+                    scope="interface", api_id=a2.id)
+    await _variable(session, project_id=p.id, name="g", value="gv",
+                    scope="global")
+
+
+def _assert_a1_purged(rows, a2_id):
+    assert [(r[0], r[1], r[2], r[3]) for r in rows] == [
+        ("tok", "iface2", "interface", a2_id),
+        ("g", "gv", "global", None),
+    ], ("删接口没带走它的 interface 变量行（孤儿行的 api_key 槽位会被后续拿到"
+        "同一个 id 的新接口继承），或误删了别的接口/global 的行")
+
+
+@pytest.mark.asyncio
+async def test_delete_api_route_purges_interface_variables(session):
+    """`DELETE /api/v1/apis/{id}`（routers/apis.py）必须带走该接口的 interface 行。
+
+    为什么走**路由**而不是直调 purge 函数：函数写好了但没人调，就是一个谁都
+    不会发现的数据正确性缺口（复审实测过「函数存在、调用方为零」）。这条钉的是
+    **接线** —— 把 apis.py 里那行调用删掉，它立刻红。
+    """
+    u, (p,) = await _user_and_projects(session, codes=("cv1",))
+    a1 = await _api(session, p.id, "/a1")
+    a2 = await _api(session, p.id, "/a2")
+    await _seed_named_vars(session, p, a1, a2)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(f"/api/v1/apis/{a1.id}", headers=_bearer(u.username))
+    assert r.status_code == 204, r.text
+
+    _assert_a1_purged(await _all_variables(session), a2.id)
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_route_purges_interface_variables(session):
+    """`POST /projects/{id}/batch-delete`（routers/tree.py）同样要接线。
+
+    这条路由按**批量** api_ids 删，走的是 `.in_(...)` 那条谓词 —— 与单删是两处
+    独立代码，各自都可能漏调。
+    """
+    u, (p,) = await _user_and_projects(session, codes=("cv1",))
+    a1 = await _api(session, p.id, "/a1")
+    a2 = await _api(session, p.id, "/a2")
+    await _seed_named_vars(session, p, a1, a2)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(f"/api/v1/projects/{p.id}/batch-delete",
+                         headers=_bearer(u.username),
+                         json={"api_ids": [a1.id], "directory_ids": []})
+    assert r.status_code == 204, r.text
+
+    _assert_a1_purged(await _all_variables(session), a2.id)

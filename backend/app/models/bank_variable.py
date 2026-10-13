@@ -163,8 +163,11 @@ class BankVariable(Base):
     #    —— 留 FK 会让 MySQL 模式整条 error（实测 93 errors）。
     #    去掉 FK 后模型/迁移/mockapi_schema.sql 三面一致（该脚本第 3-4 行本就全项目
     #    不建外键），api 删除时的 interface 行清理改由**应用层唯一负责**：
-    #    `services/cascade.py` 的 cascade_delete_apis / cascade_delete_projects。
-    #    回归这条约束时请连同 tests/test_bank_variable_cascade.py 一起看。
+    #    `services/cascade.py`：删接口走 purge_interface_variables_for_apis
+    #    （已接线进 apis.py / tree.py×2 / directories.py / port.py 五处）、
+    #    删项目走 cascade_delete_projects。
+    #    回归这条约束时请连同 tests/test_bank_variable_cascade.py 一起看
+    #    （含走路由的接线用例——函数写好没人调是个测不出来的缺口）。
     api_id = Column(Integer, nullable=True)
     # 生成列（禁写）：把 api_id 的 NULL 归一成 0，好让唯一约束把
     # 「global 同名」和「interface 同名」分到不同槽位上。

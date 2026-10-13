@@ -89,7 +89,7 @@ def _seed_mysql(sync_url: str) -> None:
             "INSERT INTO mockplat_projects(code, name, owner_id) VALUES ('p1','p1',1)"))
         conn.execute(text(
             "INSERT INTO mockplat_apis(project_id, directory_id, method, path) "
-            "VALUES (1, 0, 'GET', '/a')"))
+            "VALUES (1, 0, 'GET', '/a'), (1, 0, 'POST', '/b')"))
         conn.execute(text(
             "INSERT INTO mockplat_bank_variables (project_id,name,value,scope,source) "
             "VALUES (1,'a','1','project','手动'),(1,'b','2','project','手动')"))
@@ -115,6 +115,8 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
     - **api_id 无外键**、project_id 的外键原样保留（0011 建表时带的，本迁移的
       add_column/drop_column 不重建表，故它原地不动）；
     - 新约束**行为**：global 槽位同名必拒、interface 槽位同名可共存；
+    - downgrade 撞车的**两条分支**都有覆盖（有 global 行 → 留 global；
+      只有 interface 行 → 留 id 最小的那个），见 §9.6；
     - scope 回填成 global + DB 默认值换成 global；
     - capture_rules 的 scope 逐行重写成 interface/global；
     - **快照表仍在**（0051 不 DROP 它，该动作已移到 Task 11 的 0052）；
@@ -205,8 +207,15 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
                 "INSERT INTO mockplat_bank_variables "
                 "(project_id,name,value,scope,source,api_id) "
                 "VALUES (1,'a','y','interface','手动',1)"))
+            # 同名 'c'、同项目、**只有 interface 行且跨两个 api**：downgrade 撞车
+            # 的第二条分支（同组无 global 行 → 留 id 最小的 interface 行）。
+            # 不造这条，`_drop_legacy_name_collisions` 的 else 分支就没有任何覆盖。
+            conn.execute(text(
+                "INSERT INTO mockplat_bank_variables "
+                "(project_id,name,value,scope,source,api_id) VALUES "
+                "(1,'c','c1','interface','手动',1),(1,'c','c2','interface','手动',2)"))
             assert conn.execute(text(
-                "SELECT COUNT(*) FROM mockplat_bank_variables")).scalar() == 3
+                "SELECT COUNT(*) FROM mockplat_bank_variables")).scalar() == 5
             # scope 回填 + DB 默认值换 global
             assert conn.execute(text(
                 "SELECT COUNT(*) FROM mockplat_bank_variables WHERE scope='global'"
@@ -243,17 +252,22 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
             assert "api_id" not in cols and "api_key" not in cols, cols
             # ⚠️ **同名撞车的删行语义（spec §9.6，用户已签字接受）**：旧唯一约束
             # 是二元的 (project_id, name)，比新的三元严；新约束下「global 与
-            # interface 同名」合法，回到旧约束必须二选一 —— 规则定死为「同组有
-            # global 行就只留 global 行」（接口级归属信息丢失 = 已知损失），
-            # 没有 global 的组留 id 最小的 interface 行（退化为 project 行）。
-            # 这里 'a' 有 global 行 + 上面插入的那行 interface(api_id=1)，
-            # downgrade 后只剩 global 那行（value='1'，interface 的 'y' 被删）；
-            # 'b' 只有 global 行，原样留下。
+            # interface 同名」合法，回到旧约束必须二选一。规则定死为**两条分支**：
+            #   ① 同组**有 global 行** → 只留 global 行，interface 行整组删
+            #      （接口级归属信息丢失 = 已知损失）；
+            #   ② 同组**没有 global 行** → 留 **id 最小的 interface 行**（退化为
+            #      project 行），其余删。
+            # 三种形态各覆盖一条：'a' = global 行 + interface 行（走分支 ①，
+            # interface 的 'y' 被删，留 value='1'）；'b' = 只有 global 行（两条
+            # 分支都不触发，原样留下）；'c' = 只有 interface 行且跨两个 api
+            # （走分支 ②，c1 的 id 更小 → 留 'c1'，'c2' 被删）。
             assert conn.execute(text(
                 "SELECT name, value, scope FROM mockplat_bank_variables ORDER BY id"
-            )).fetchall() == [("a", "1", "project"), ("b", "2", "project")], (
-                "downgrade 的撞车删行不对：'a' 应只剩 global 行（value='1'），"
-                "若看到两条 'a' 或 interface 行胜出，说明 §9.6 的规则被改了")
+            )).fetchall() == [
+                ("a", "1", "project"), ("b", "2", "project"), ("c", "c1", "project"),
+            ], ("downgrade 的撞车删行不对：'a' 应只剩 global 行（value='1'）、"
+                "'c' 应只剩 id 最小的 interface 行（value='c1'）。"
+                "若看到重复 name 或 interface 行胜出，说明 §9.6 的两条分支被改了")
             assert conn.execute(text(
                 "SELECT COLUMN_DEFAULT FROM information_schema.COLUMNS "
                 "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='mockplat_bank_variables' "
