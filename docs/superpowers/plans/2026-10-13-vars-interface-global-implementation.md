@@ -18,7 +18,7 @@
 - **词汇表只有两个词**：`interface`（api_id 非空，scope='interface'）/ `global`（api_id NULL，scope='global'），全链路一词一义。
 - **generated column**：`api_key = Column(Integer, Computed("COALESCE(api_id, 0)", persisted=True), nullable=True)`——**STORED，persisted=True 必须显式**；**任何代码禁止显式写/order_by api_key**。
 - **`api_id` 无外键**（2026-10-13 执行期裁决）：MySQL 拒绝「STORED 生成列基列 + CASCADE FK」(实测 1215)，而 create_all 是 SQLite/MySQL 两种测试模式的建表路径。去 FK 保 STORED——模型/迁移/`mockapi_schema.sql` 三面一致。**api/项目删除的变量清理唯一依赖 `cascade.py` 应用层，必须有实现+测试**（见 Task 11）。
-- **SQLite 整表重建必须保留反射到的既有外键**（`project_id → mockplat_projects.id ON DELETE CASCADE`）——逐列重建会静默丢它，导致 alembic 库与 create_all 库分叉 + 删项目留孤儿行。
+- **（已作废 2026-10-13 执行期改判）** ~~SQLite 整表重建必须保留反射到的既有外键~~——该路径（`_sqlite_rebuild`）已于 `2d9776f` 整段删除、0051 转 MySQL-only，本条不再适用。保留此行仅为记录「该风险曾被发现、随路径删除而消解」。
 - **ORM 模型是 create_all 唯一真源**：`models/bank_variable.py:158-160` 的 `__table_args__` 必须同步换成 `UniqueConstraint("project_id","api_key","name", name="uq_bank_variables_project_api_name")`——不改则 SQLite 测试库（conftest.py:119 create_all）永远带旧约束，同名跨 scope 撞 IntegrityError 被 upsert best-effort 吞成「已写入但没进去」。
 - **SQLite 迁移 = 整表重建**（实证：`ADD COLUMN STORED` 只空表可行；batch_alter_table 拷贝 generated 列被拒；fresh 库从无任何唯一约束）。MySQL 走 ALTER + is_mysql guard。
 - **落库桶 writes 只收真实捕获**（`{name: {"value": v, "scope": s}}`）；fallback 只进 bank 内存桶，结构性不落库；`execute_steps_detailed` 返回三元组签名**不变**。
@@ -30,7 +30,7 @@
 - **变量名裸名正则** `[a-zA-Z_][a-zA-Z0-9_]*` 不变；值上限 65535 字节按字节判不变。
 - **测试库 = MySQL（用户 2026-10-13 裁决）**：生产即 MySQL（DEPLOY.md 的唯一 DB 要求；`dev-start.sh` 起的就是 MySQL 容器），**不再跑 SQLite 双份**。本计划所有 `pytest` 一律加前缀
   `MOCKAPI_DB_URL="mysql+aiomysql://root:root@127.0.0.1:13306/<库名>"`（库不存在先 `CREATE DATABASE`；容器 `mockapi-mysql` 由 `dev-start.sh`/`docker start` 拉起）。
-  ⚠️ 随之而来的三条，实施者必须知道：① 迁移的 SQLite 分支（`_sqlite_rebuild`）**退出验收路径但代码保留**（与其它迁移的双路径惯例一致 + 本地 SQLite 开发库可能仍用），其正确性只由 `tests/test_migration_0051.py` 的 SQLite 用例维持——**该用例保留不删**；② **MySQL 失败基线需重新测量**，SQLite 的约 50 条基线不适用；③ MySQL 全量套件明显慢于内存 SQLite，单次验收门预算按实测给。
+  ⚠️ 随之而来的三条，实施者必须知道：① **应用自身存储的 SQLite 全面移除**（用户 2026-10-13 裁决 A 全清，见 Task 2b/2c）——0051 已是 MySQL-only（`_sqlite_rebuild` 已删、非 MySQL 抛 `RuntimeError`），其余迁移的 SQLite 分支与 `with_variant(SQLITE_INTEGER)` 由 Task 2c 清；**B 类（用户数据源功能的 SQLite）保留不动**；② **MySQL 失败基线需重新测量**（已测得 15 failed / 3145 passed），SQLite 的约 50 条基线不适用；③ MySQL 全量套件明显慢于内存 SQLite（实测 7–27 分钟），单次验收门预算按实测给。
   `npx vue-tsc --noEmit` 当前 3 条 error 全在 varTokens.ts（本次必修）；`.vue` 改动必须跑 build。
 - **并行会话归属**：工作区有 7 个 M 状态 .mts + 未提交迁移 0049/0050 + 若干未跟踪文件；每个 task 实施前 `git status` 确认归属，`git add` 只加本 task 文件。
 
@@ -40,7 +40,7 @@ spec 沉默或易被实现者臆测的输入/失败模式，最可能咬到用�
 
 1. **同名跨 scope 的读写**：global.token 与 api#5 的 interface.token 必须两行两值互不覆盖，建/改/查重/预览/补全名册五条路径都不混 → Task 4/5/8/10 各有守卫。
 2. **捕到但为空（None）**：零命中写 None 不得击穿「上次持久值」兜底（渲染出字符串 "None" 比报错更坏），且不得持久化 NULL → Task 5。
-3. **SQLite 有存量行数据的迁移**：空库通过不算验（spec 的旧处方就死在空库验证上）；存量行 + 旧约束库 upgrade/downgrade 往返 → Task 2。
+3. **MySQL 有存量行数据的迁移**：空库通过不算验（spec 的旧处方就死在空库验证上）；存量行 + 旧约束库 upgrade/downgrade 往返 → Task 2（已达成，见 `test_migration_0051.py` 与 alembic-head 守卫）；SQLite 侧已随 A 全清退出验收。
 4. **接口级变量泄漏进 global**：mock 渲染、upsert 谓词、列表/名册/usage、预览四条路径，漏一处就是 §1.1 那种「名单与真实运行不一致」bug 换形式复现 → Task 4/5/8/10。
 5. **upsert best-effort 吞异常**：DB 异常只记 warning，「已写入但没进去、界面零提示」——所有写入测试必须**回读验证**，不能只测不报错 → Task 4。
 

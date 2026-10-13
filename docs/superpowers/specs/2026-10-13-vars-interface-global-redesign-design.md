@@ -122,7 +122,7 @@ hover 名单与运行时真实内容一致；预览即真值；消灭 capture_ca
   测试整条 error（实测 93 errors）、CI 门禁一开即红。两条出路（改 VIRTUAL 保 FK /
   去 FK 保 STORED）中**取后者**：`mockapi_schema.sql:3-4` 本就全项目不建外键，
   §5.4 的 `cascade.py` 应用层清理无论如何都要写（无 FK 部署路径唯一依赖它），
-  去掉 FK 后模型/迁移/DDL 脚本三面一致、STORED 与 §4.1 既有实证（SQLite 整表重建）
+  去掉 FK 后模型/迁移/DDL 脚本三面一致、STORED 与 §4.1 既有实证（STORED 生成列在 SQLite 上的行为——该迁移路径已于执行期删除，实证仅存于历史）
   不变。**api 删除的变量清理因此从"FK 兜底 + 应用层"改为"唯一依赖 §5.4 应用层"，
   且必须是本计划的一部分（不得留成空头支票）。**
 - `scope` 列做实：`'interface'`（api_id 非空）/ `'global'`（api_id NULL）。
