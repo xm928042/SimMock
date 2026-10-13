@@ -30,7 +30,7 @@ class CaptureRule(BaseModel):
     path: str | None = Field(
         None, description="JSONPath，如 $.data.token；与 regex 至少要填一个"
     )
-    scope: Literal["bank", "project"] = Field("bank", description="bank=本次调用；project=写回全局变量")
+    scope: Literal["interface", "global"] = Field("interface", description="interface=接口级落库 / global=项目级落库")
     # 2026-09-29：可选子串捕获。对 path 取到的**字符串**再跑一次正则，取第 1 个
     # 捕获组（无捕获组取整个匹配）。不填 = 纯 JSONPath，存量行为逐字不变。
     # 用途：字段值里抠出一段（"Bearer eyJ..." 只要 JWT 本体）。
@@ -367,7 +367,11 @@ class OperationEditRead(OperationBase):
 class VariableBase(BaseModel):
     name: str = Field(..., pattern=_VAR_NAME_PATTERN, max_length=100)
     value: str | None = None
-    scope: Literal["project"] = "project"
+    # 手工建变量缺省 global（项目级）；接口级变量由接口链路创建，不走本 schema。
+    # ⚠️ 与 CaptureRule 的缺省（interface）**故意不同**，别"顺手统一"：
+    #    那是两条不同链路的默认值，见 tests/test_bank_variable_model.py。
+    scope: Literal["global", "interface"] = "global"
+    api_id: int | None = None
     description: str | None = Field(None, max_length=500)
 
 
@@ -378,6 +382,7 @@ class VariableCreate(VariableBase):
 class VariableUpdate(BaseModel):
     name: str | None = Field(None, pattern=_VAR_NAME_PATTERN, max_length=100)
     value: str | None = None
+    api_id: int | None = None
     description: str | None = Field(None, max_length=500)
 
 
@@ -385,6 +390,10 @@ class VariableRead(VariableBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    # 接口级变量的接口名（列表页要显示"挂在哪个接口下"）；global 行为 None。
+    # ORM 侧没有同名列，由 routers/bank.py::_variable_read 补齐 —— 缺属性时
+    # pydantic 用默认值 None，不会炸。
+    api_name: str | None = None
     # 来源只读暴露：受控枚举，只有「手动 / 自动写入」两个值（2026-10-12 从
     # 「写入来源（操作名）」收窄，见 app/models/bank_variable.py 顶部常量处）。
     # 写接口不接受该字段；读取时由 routers/bank.py::_variable_read 归一，

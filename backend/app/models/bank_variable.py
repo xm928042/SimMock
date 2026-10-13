@@ -1,9 +1,14 @@
 """BankVariable ORM - 对应 mockplat_bank_variables 表。
 
-数据银行的「全局变量」资产（对标 Postman 变量管理器，2026-08-29 产品澄清）：
+数据银行的「变量」资产（对标 Postman 变量管理器，2026-08-29 产品澄清）：
 - 手动定义 + 操作捕获写回的变量，模板里统一用 ${vars.global.<name>} 引用
-- scope 仅表示是否写回持久化（bank=请求期临时 / project=落库），并非命名空间
-- 环境分组（dev/test/staging）留待 R2+，MVP scope 固定为 "project"
+- scope 只表示作用域（global=项目级 / interface=接口级），**不是**命名空间
+- 环境分组（dev/test/staging）留待 R2+，MVP scope 只有 global / interface 两个值
+
+同一项目下**同名变量可以有多行**：靠 `api_key` 生成列把槽位分开 ——
+global 行 api_key=0，interface 行 api_key=所属 api 的 id，唯一约束是
+(project_id, api_key, name) 三元。因此「global 与 interface 同名共存」是允许的，
+「两个接口各自同名」也是允许的，只有**同槽同名**才互斥。
 
 `source` 是**受控枚举**（手动 / 自动写入），不是自由文本 —— 见下方常量处的
 2026-10-12 收窄理由。
@@ -13,6 +18,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column,
+    Computed,
     ForeignKey,
     Integer,
     String,
@@ -144,8 +150,23 @@ class BankVariable(Base):
     )
     name = Column(String(100), nullable=False)
     value = Column(Text, nullable=True)
-    # MVP 固定 "project"；预留环境分组
-    scope = Column(String(20), nullable=False, default="project")
+    # 作用域：global=项目级（手工建的变量默认这个）/ interface=接口级。
+    # 环境分组（dev/test/staging）留待 R2+。
+    scope = Column(String(20), nullable=False, default="global")
+    # interface 作用域时指向所属接口；global 行为 NULL。
+    # ⚠️ 声明顺序：api_id 必须先于 api_key（生成列按名字引用它）。
+    api_id = Column(
+        Integer,
+        ForeignKey("mockplat_apis.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    # 生成列（禁写）：把 api_id 的 NULL 归一成 0，好让唯一约束把
+    # 「global 同名」和「interface 同名」分到不同槽位上。
+    # 直接往 INSERT 里塞这一列会被数据库拒（实测 SQLite: cannot INSERT into
+    # generated column），所以 ORM 侧永远不要传它。
+    api_key = Column(
+        Integer, Computed("COALESCE(api_id, 0)", persisted=True), nullable=True
+    )
     # 变量来源：**受控枚举**，只有 SOURCE_MANUAL / SOURCE_AUTO 两个值。
     # 2026-10-12 从「写入来源（操作名）」收窄为「分类」，理由见模块顶部常量处。
     source = Column(String(20), nullable=False, default=SOURCE_MANUAL)
@@ -156,7 +177,12 @@ class BankVariable(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("project_id", "name", name="uq_bank_variables_project_name"),
+        # 三元而不是 (project_id, name)：要靠 api_key 把 global(0) 与各接口
+        # (api.id) 分成不同槽位，同名才能跨作用域共存。
+        UniqueConstraint(
+            "project_id", "api_key", "name",
+            name="uq_bank_variables_project_api_name",
+        ),
     )
 
     def __repr__(self) -> str:  # pragma: no cover
