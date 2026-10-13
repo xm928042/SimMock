@@ -299,9 +299,32 @@ async def _load_bank_vars(
     - global：`api_id IS NULL` 的项目级行（跨接口共享）
     - interface：`api_id == api_id` 的本接口行（本次没捕到时的兜底值）
 
-    两半谓词**都不能少**：少了 `api_id IS NULL`，接口级行会泄进 `vars.global`
-    （跨接口泄漏，P0）；少了 `api_id == api_id`，别的接口的行会被当成本接口的
-    兜底值（值错、却不报错，最难查的那种）。
+    ## 谓词与 Python 分桶**各承担一半，缺一不可**（2026-10-14 实测订正）
+
+    WHERE 的 `api_id IS NULL OR api_id == api_id` 与下面两个字典推导里的 `if`
+    是**互补**的两半，不是冗余，删任一半都有一个明确后果：
+
+    - 删/改 WHERE 里的 **`api_id IS NULL`** 那一半（例如只留 `api_id == api_id`）
+      → 项目级行（api_id 为 NULL）根本进不了行集 → `vars.global` **整体为空**，
+      生产表现为所有 `${vars.global.x}` 变 undefined（比泄漏更常见、更致命）；
+    - 删/改 WHERE 里的 **`api_id == api_id`** 那一半 → 别的接口的行进不了行集 →
+      本接口的兜底值凭空消失（值错但不报错）；
+    - 删掉 Python 侧 global 桶的 **`if v.api_id is None`** → 接口级行泄进
+      `vars.global`（跨接口泄漏，P0）：WHERE 的 `OR` 恰好把本接口的接口行也放进了
+      行集，只有这一半能挡住它们。
+
+    一句话记法：**WHERE 负责"把该读的行读进来"，Python 分桶负责"把不该进桶的行
+    挡在外面"**。改这个函数时请连同 `tests/test_vars_fallback_chain.py` 的三条隔离
+    用例（`..._not_in_global_namespace` / `..._after_global_write_reload` /
+    `test_other_api_interface_var_not_visible`）一起看。
+
+    ## 分桶只认 `api_id`，不认 `scope` 列（已知局限，本轮不改）
+
+    `scope` 与 `api_id` 是**同一件事的两种写法**（scope='global' ⇔ api_id IS NULL），
+    而这里以 **`api_id` 为槽位唯一真相**：`scope='global'` 但 api_id=5 的脏行会被
+    当接口级读出来（`BANK_VARIABLE` 的写入端今天还没拦住这个组合，Task 8 才加校验）。
+    不改成"同时看 scope"的理由：读端跟着脏写入端漂，会把一个写入端校验问题变成
+    两处判据不一致的新静默类；正确解法是写入端拒绝该组合（归 Task 8）。
 
     为什么一次查询读两层：同一次渲染两桶都要用，分两次查等于对同一张表扫两遍，
     且两次之间别人的写会让两桶来自不同时点。**全量读、无 limit**（与 global

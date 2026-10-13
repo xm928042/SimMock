@@ -1263,7 +1263,10 @@ async def test_r1_mock_render_project_gate_then_snapshot_serves(session):
         await session.commit()
         session.add(ApiExample(api_id=api.id, name="默认", is_default=True,
                                response_format="json",
-                               response_body='{"tk": "${vars.global.tk}"}'))
+                               # 规则不带 scope ⇒ 缺省**接口级**捕获，模板读
+                               # ${vars.interface.tk}（读 vars.global 只会拿到
+                               # undefined：那条路要走显式 scope=global 落库）
+                               response_body='{"tk": "${vars.interface.tk}"}'))
         await session.commit()
         # 项目授权有效：匿名公开渲染照常 200 出数（调用对所有人开放）
         r = await c.get(f"/mock/{p1.code}/v")
@@ -1371,7 +1374,10 @@ async def test_r1_mock_denied_optional_step_uses_fallback(session):
                               Api.path == "/w"))).scalar_one()
         session.add(ApiExample(api_id=api.id, name="默认", is_default=True,
                                response_format="json",
-                               response_body='{"tk": "${vars.global.tk}"}'))
+                               # 同上：缺省接口级。这条**只能**读 interface ——
+                               # fallback 结构性不落库（§3.1），resume 成 global
+                               # 也只是把值写进项目级行，本次请求读不到它。
+                               response_body='{"tk": "${vars.interface.tk}"}'))
         await session.commit()
         r = await c.get(f"/mock/{p1.code}/w")
         assert r.status_code == 200, r.text

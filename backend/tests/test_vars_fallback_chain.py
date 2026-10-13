@@ -258,6 +258,89 @@ async def test_other_api_interface_var_not_visible(session):
 
 
 # ---------------------------------------------------------------------------
+# 端到端核心往返：**管线自己写的**接口级行 → 下一次请求兜底
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pipeline_written_interface_value_falls_back_next_request(session):
+    """捕获 → 落库（scope=interface + api_id）→ 关掉捕获后由持久值兜底。
+
+    这条钉的是**本计划的核心价值**，也是唯一不靠夹具手工造行的用例：其它用例的
+    持久行都是 `_seed_iface_var` 造的，于是「落库那一段被整段去掉」也能全绿
+    （复审实测：去掉 `for _name, _value in iface_part.items():` 整段后，15 个走
+    `/mock/` 的文件 636 passed、零红）。所以它必须走**真实两次请求**。
+    """
+    _, p = await _seed(session, "e2eroundtrip")
+    op = await _seed_sqlite_op(
+        session, p, "SELECT 'v1' AS tk",
+        rules=[{"var": "tk", "path": "$.rows[0].tk"}])   # 缺 scope ⇒ interface
+    api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
+    await _seed_example(session, api, '{"t": "${vars.interface.tk}"}')
+
+    r1 = await _mock(session, p)
+    assert r1.status_code == 200, r1.text
+    assert r1.json() == {"t": "v1"}
+
+    # ① 管线确实把这一行写进去了，且 scope/api_id 都对
+    rows = (await session.execute(select(BankVariable).where(
+        BankVariable.project_id == p.id))).scalars().all()
+    assert [(x.name, x.value, x.scope, x.api_id) for x in rows] == [
+        ("tk", "v1", "interface", api.id)], rows
+
+    # ② 关掉前置步骤（本次不捕任何值）→ 渲染出的必须是**管线写的那一行**
+    api.pre_steps = None
+    await session.commit()
+    r2 = await _mock(session, p)
+    assert r2.status_code == 200, r2.text
+    assert r2.json() == {"t": "v1"}, "管线自己写出的持久值必须能兜住下一次请求"
+
+    # ③ 再捕到新值：本次覆盖上次，且落库跟着更新（真实往返，不是内存里的假值）
+    op.sql_text = "SELECT 'v2' AS tk"
+    api.pre_steps = [{"op_id": op.id}]
+    await session.commit()
+    r3 = await _mock(session, p)
+    assert r3.status_code == 200, r3.text
+    assert r3.json() == {"t": "v2"}
+    await session.refresh(rows[0])
+    assert (rows[0].value, rows[0].scope, rows[0].api_id) == (
+        "v2", "interface", api.id), "本次捕获要覆盖上次持久值（同槽位更新）"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_written_interface_value_isolated_per_api(session):
+    """同项目两个接口各自捕获同名变量：各写各的行，互不覆盖（api_id 分槽）。"""
+    _, p = await _seed(session, "e2etwopis")
+    op_a = await _seed_sqlite_op(
+        session, p, "SELECT 'a_v' AS tk",
+        rules=[{"var": "tk", "path": "$.rows[0].tk"}], name="捕A")
+    op_b = await _seed_sqlite_op(
+        session, p, "SELECT 'b_v' AS tk",
+        rules=[{"var": "tk", "path": "$.rows[0].tk"}], name="捕B")
+    api_a = await _seed_api(session, p, path="/a", pre_steps=[{"op_id": op_a.id}])
+    api_b = await _seed_api(session, p, path="/b", pre_steps=[{"op_id": op_b.id}])
+    await _seed_example(session, api_a, '{"t": "${vars.interface.tk}"}')
+    await _seed_example(session, api_b, '{"t": "${vars.interface.tk}"}')
+
+    for path, want in (("/a", "a_v"), ("/b", "b_v")):
+        r = await _mock(session, p, path=path)
+        assert r.status_code == 200, r.text
+        assert r.json() == {"t": want}
+
+    rows = {x.api_id: x.value for x in (await session.execute(
+        select(BankVariable).where(BankVariable.project_id == p.id))).scalars().all()}
+    assert rows == {api_a.id: "a_v", api_b.id: "b_v"}, rows
+
+    # 关掉两边捕获 → 各自兜住自己的那一行（同名不同槽，不串值）
+    api_a.pre_steps = None
+    api_b.pre_steps = None
+    await session.commit()
+    for path, want in (("/a", "a_v"), ("/b", "b_v")):
+        r = await _mock(session, p, path=path)
+        assert r.json() == {"t": want}, f"{path} 兜错了槽位"
+
+
+# ---------------------------------------------------------------------------
 # fallback：只进内存，结构性不落库
 # ---------------------------------------------------------------------------
 

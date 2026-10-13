@@ -4,13 +4,15 @@
 ``${vars.global.latest_user_id}`` 直接报错，报文是 CPython 原文
 ``变量未定义：'dict object' has no attribute 'global'``。
 
-2026-10-12 命名空间统一：原 ``vars.bank``（请求期捕获）与 ``vars.project``
+2026-10-12 命名空间统一、2026-10-14 二次改名：原 ``vars.bank``（请求期捕获）
 （落库手动变量）两个命名空间**合并为 ``vars.global``**（硬切换，旧写法停止支持）。
 原两处缺陷（命名空间不保证存在 + 英文原文回流）的修复仍有效，只是保证的键从
 bank/project 收敂为 global 一个；本文件对两处都做反向断言。
 
-硬切换后果：``${vars.bank.x}`` / ``${vars.project.x}`` 不再是合法命名空间，
-报「变量未定义：vars.bank 命名空间里没有任何变量」（引导改用 vars.global）。
+硬切换后果：``${vars.bank.x}`` / ``${vars.project.x}`` 不再是合法命名空间。
+2026-10-14：``bank`` 改名 ``interface``（接口级），活的分层现在是
+``vars.interface`` / ``vars.global``；``${vars.bank.x}`` 报「命名空间不存在」
+并在文案里指向 ``vars.interface``（legacy 映射指路见 errors._LEGACY_ROOTS）。
 """
 
 from __future__ import annotations
@@ -188,7 +190,9 @@ def test_message_names_missing_variable_no_english():
 def test_message_for_legacy_namespace_rejected():
     """硬切换：旧 ${vars.project.x} 不再是合法命名空间，报「已删除，统一为 global」。
 
-    ⚠️ vars.bank **不在**此列：它是活的分层（本次请求期捕获），与 global 平级。
+    ⚠️ vars.bank **也不在此列**（2026-10-14 它已改名 interface）：它走下面
+    「命名空间不存在」那支，文案里指向 vars.interface。legacy 的 bank→interface
+    映射指路归 Task 12（见 errors._LEGACY_ROOTS 旁注释）。
     曾有「bank/project 都合并进 global」的改法，按 2026-10-13 的口径已否决。
     """
     msg = _err_message("vars.project.base_url")
@@ -198,14 +202,34 @@ def test_message_for_legacy_namespace_rejected():
     assert "试一试" not in msg  # 旧命名空间不是"还没捕获"，药方是改写而非去试一试
 
 
-def test_bank_is_a_live_namespace_not_legacy():
-    """vars.bank 是受支持的分层：取不到值时说「命名空间里没有任何变量」，
-    而不是「已删除/已合并」——药方是去跑前置步骤，不是改写法。"""
+def test_bank_namespace_is_gone_and_points_to_interface():
+    """2026-10-14 改名：${vars.bank.x} 不再是受支持的命名空间。
+
+    承重的是**指路**：只说「没有名为 x 的变量」会把人送去查拼写/捕获规则（错方向），
+    而真正的问题是命名空间改名了 —— 文案必须点到 vars.interface。
+    （本 task 只做 _VARS_ROOTS 与硬编码文案；legacy 的"已改名"专用措辞归 Task 12。）
+    """
     msg = _err_message("vars.bank.latest_user_id")
     _assert_clean(msg)
-    assert "已删除" not in msg and "已合并" not in msg, "bank 不是旧命名空间"
     assert "vars.bank" in msg
-    assert "试一试" in msg  # 实时预览不跑前置步骤，药方是试一试
+    assert "vars.interface" in msg, "必须指路到新命名空间（否则用户无从改写）"
+    assert "试一试" not in msg, "旧写法点「试一试」也修不好，药方是改写"
+
+
+def test_empty_interface_namespace_uses_preview_hint_not_typo():
+    """空 interface 桶的归因必须落在「还没值」上：${vars.interface.typo} 说
+    「命名空间里没有任何变量 / 去试一试」，**不是**「变量名拼错了」。
+
+    这是 _VARS_ROOTS 漏改时最容易丢的那条归因：interface 不在集合里时，链会掉进
+    最后一支的通用文案（"vars 里没有名为 x 的变量——可能拼错了"），把一个
+    「还没有值」的问题伪装成「你写错了」。变异验证：_VARS_ROOTS 改回
+    ("bank","global") → 本用例必红。
+    """
+    msg = _err_message("vars.interface.typo")
+    _assert_clean(msg)
+    assert "vars.interface.typo" in msg
+    assert "试一试" in msg
+    assert "拼错" not in msg
 
 
 def test_message_for_filled_namespace_missing_key_suggests_typo():

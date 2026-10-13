@@ -34,17 +34,26 @@ from typing import Any
 # 走到那里会抛 SecurityError 而不会落到 undefined_variable 分支，故跳过
 # 整条链、退回通用文案，避免把"安全拦截"误报成"变量没定义"。
 
-# 受支持的 vars 子命名空间。**bank 与 global 是两个层级，不是新旧关系**：
-#   bank   —— 本次请求期捕获（当前接口的前后置步骤产出，不落库）
-#   global —— 项目级变量（数据银行落库，跨接口共享）
+# 受支持的 vars 子命名空间。**interface 与 global 是两个层级，不是新旧关系**：
+#   interface —— 当前接口的变量（该接口的持久值 + 本次请求期捕获，本次优先）
+#   global    —— 项目级变量（数据银行落库，跨接口共享）
 # ⚠️ 这里列的是「保证存在」的集合，不是「只允许这些」：context.build_default_context
 #    会原样保留调用方塞进来的其它子字典（自定义命名空间），所以将来加第三种层级
-#    （如接口级落库变量）只需在此加一项 + context 的保证集合加一项，别处不用动。
-_VARS_ROOTS = ("bank", "global")
+#    只需在此加一项 + context 的保证集合加一项，别处不用动。
+# 2026-10-14：原 bank 改名 interface——三处必须同步（`context.build_default_context`
+#    的保证集合、`routers/mock.py` 的 vars_ctx 键、本集合），漏一处的后果不对称：
+#    本集合漏改 → `${vars.interface.x}` 未定义时被当"拼写错误"归因（丢掉"空桶 =
+#    还没值、要去试一试"这条正解，把人指向错方向）。
+_VARS_ROOTS = ("interface", "global")
 # 已删除的旧命名空间：不再是受支持的 root（取不到值），但**仍然要认出它们**，
 # 好把"请改写法"的提示给出来。只说"没有名为 x 的变量"会让人去查捕获规则，
 # 而真正的问题是命名空间写错了 —— 那是拿一个错方向去排查。
-# 2026-10-13：project 已删除、统一到 global；bank **不在**此列（它是活的分层）。
+# 2026-10-13：project 已删除、统一到 global。
+# 2026-10-14：bank 已改名 interface —— 它**暂时也不在此列**，所以 `${vars.bank.x}`
+#    走的是下面「命名空间不存在」那支（文案里已指向 vars.interface）。要给它
+#    "已改名、请改用 interface"的专用指路，需把 "bank" 加进来 + 一张
+#    `_LEGACY_ROOTS → 新名` 映射表（今天 :170 的文案是写死 project→global 的，
+#    直接加 "bank" 会把它指错成 global）。本 task 不做，归 Task 12。
 _LEGACY_ROOTS = ("project",)
 
 # 变量名在文案里的最大展示长度：够看清拼写错误，又不至于整页倾倒
@@ -157,7 +166,7 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
             "且在当前请求里确实存在。"
         )
 
-    # 缺的就是命名空间本身（vars / vars.bank / vars.global）
+    # 缺的就是命名空间本身（vars / vars.interface / vars.global）
     if bad <= 1:
         ns = chain[1] if bad == 1 and len(chain) > 1 else ""
         where = f"vars.{ns}" if ns else "vars"
@@ -171,9 +180,12 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
                 f"请把 ${{{where}.x}} 改成 ${{vars.global.x}} 再试。"
             )
         if ns and ns not in _VARS_ROOTS:
+            # ⚠️ 这段是**硬编码**的（不从 _VARS_ROOTS 派生）：命名空间改名时
+            #    必须同步改这里，否则用户被告知一个已经不存在的写法。
             return (
                 f"变量未定义：{where} 命名空间不存在。"
-                "受支持的是 vars.bank（本次请求期捕获）与 vars.global（项目级变量）；"
+                "受支持的是 vars.interface（当前接口的变量：本接口的持久值 + "
+                "本次请求期捕获）与 vars.global（项目级变量）；"
                 "自定义命名空间需要调用方显式塞进上下文才能用。"
             )
         return (
