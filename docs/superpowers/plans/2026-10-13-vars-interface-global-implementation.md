@@ -737,7 +737,18 @@ git add frontend/src/api/bank.ts frontend/src/components/workbench/AiAssistDrawe
 git commit -m "feat(vars): AI 自校验 sample_vars 双键（interface+global），prompt 补 interface 条"
 ```
 
-**一期验收门（Task 1-7 完成后）**：`cd backend && MOCKAPI_DB_URL="mysql+aiomysql://root:root@127.0.0.1:13306/<库>" python -m pytest tests/ -q`（**MySQL 基线**归因一致；库每次重建）；`cd frontend && npm test && npx vue-tsc --noEmit && npm run build`（36 段守卫绿、vue-tsc 零 error）；MySQL 迁移本地实跑记录在案。**用户可见修复确认**：响应模板 `${vars.interface.` 补全/着色/hover 只含接口级捕获名；`${vars.global.` 行为不变；AI 校验不再把正确 interface 模板判死。
+**一期验收门（Task 1-7 完成后）**
+
+> ⚠️ **判据前提订正（2026-10-14 对抗验收实测）**：原文写「`${vars.interface.` 补全/**着色**/**hover** 只含接口级捕获名」——
+> 但**着色与 hover 在前端没有活载体**：`VarInput.vue:3` 的 Monaco 分支条件是 `monacoOk && !plain`，而全仓**每一处**
+> `<VarInput>` 都传了 `plain`（自 `39595e1`「key/value 输入框改浅色」，**早于本次改造**）→ `varTokens`/`classifyInner`/
+> `shouldRender` 与 VarInput 的 hover markdown **全站不可达**。故：
+> - **「补全」是活载体**（`tplCompletionProvider`），一期判据对它成立且已验（`${vars.interface.` 只列接口级名）；
+> - **「着色/hover」判据无法在用户可达界面上达成**——Task 6 对它们的改动**对用户零效果**（但其修掉的 `varTokens`
+>   类型红是真实 CI 红，仍有效）。**这不是本期引入的缺陷**，是**计划前提错误**（原 §6.1 写"生产消费者只有 VarInput"）。
+> - 真实验收改用：**实时预览面板的错误文案/渲染结果** + **补全列表内容** + **AI 抽屉区块**（这三者在浏览器里可达）。
+> - 若产品希望恢复变量着色/hover，那是**独立立项**（需要先把某个 `<VarInput>` 切到 Monaco 模式）。
+**一期验收门执行判据**：`cd backend && MOCKAPI_DB_URL="mysql+aiomysql://root:root@127.0.0.1:13306/<库>" python -m pytest tests/ -q`（**MySQL 基线**归因一致；库每次重建）；`cd frontend && npm test && npx vue-tsc --noEmit && npm run build`（36 段守卫绿、vue-tsc 零 error）；MySQL 迁移本地实跑记录在案。**用户可见修复确认**：响应模板 `${vars.interface.` 补全/着色/hover 只含接口级捕获名；`${vars.global.` 行为不变；AI 校验不再把正确 interface 模板判死。
 
 
 ## 第二期「管理面」：接口变量 Tab + 试运行矩阵 + 预览读表
