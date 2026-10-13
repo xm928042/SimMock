@@ -881,9 +881,8 @@ async def delete_asset(
     row = await _get_or_404(session, project.id, asset_id)
     # 操作引用判定**排在响应引用之前**，两个理由：
     # ① 它更便宜（一次按 project_id 的查询 + Python 判嵌套），且不依赖 MySQL 专有的
-    #    json_contains —— sqlite 上 referencing_examples 直接 OperationalError
-    #    （既有 15 个 assets 测试因此整组 skip）。排在前面至少让「被操作引用」这一种
-    #    在两种方言下都能真的被拦下、也被测到。
+    #    json_contains —— 两条判定路径彼此独立，谁也不该被谁拖住。排在前面至少让
+    #    「被操作引用」这一种在 json_contains 出任何岔子时仍能被拦下、也被测到。
     # ② 它的文案更能指路：「去数据银行改这几个操作」比「改响应里的 asset:」具体。
     # 代价：一个资源同时被两类引用时，用户先看到操作那条，改完才会看到响应那条。
     op_hits = await referencing_operations(session, project.id, asset_id)
@@ -957,7 +956,7 @@ async def batch_delete_assets(
         except AppError:
             failed.append(BatchDeleteFailure(id=asset_id, reason="资源不存在"))
             continue
-        # 同单删：操作引用判定在前（便宜、不依赖 json_contains，sqlite 下也真跑）
+        # 同单删：操作引用判定在前（便宜、不依赖 MySQL 专有的 json_contains）
         op_hits = await referencing_operations(session, project.id, asset_id)
         if op_hits:
             listed = "、".join(

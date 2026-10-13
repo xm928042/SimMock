@@ -95,7 +95,8 @@ def _get_sync_engine():
 
     asyncio.run 在事件循环线程（mock.py 直接同步渲染）会抛 RuntimeError，
     跨线程复用 async 引擎又有连接-loop 绑定问题；故从同名配置派生同步引擎：
-    mysql+aiomysql→mysql+pymysql，其余透传。进程内单例、线程安全。
+    mysql+aiomysql→mysql+pymysql。应用自身存储只支持 MySQL（见 config.py 的
+    db_url 校验），故这里没有别的方言分支。进程内单例、线程安全。
     """
     global _sync_engine
     if _sync_engine is None:
@@ -108,12 +109,9 @@ def _get_sync_engine():
                 url = get_settings().db_url
                 if url.startswith("mysql+aiomysql://"):
                     url = "mysql+pymysql://" + url[len("mysql+aiomysql://"):]
-                elif url.startswith("sqlite+aiosqlite://"):
-                    url = "sqlite://" + url[len("sqlite+aiosqlite://"):]
-                kwargs: dict = {"pool_recycle": 300, "pool_size": 2, "max_overflow": 2}
-                if url.startswith("sqlite"):
-                    kwargs = {}
-                _sync_engine = create_engine(url, **kwargs)
+                _sync_engine = create_engine(
+                    url, pool_recycle=300, pool_size=2, max_overflow=2
+                )
     return _sync_engine
 
 

@@ -6,7 +6,7 @@
 
 本模块有两档：
 - :func:`cascade_delete_projects` / :func:`cascade_delete_apis` —— 整套级联；
-- :func:`purge_interface_variables_for_apis` —— **聚焦**清理，给那些
+- :func:`purge_interface_variables_for_apis` —— **聚焦**清理（无返回值），给那些
   「自己已有删除流程、只是需要带走变量行」的路由用（删接口的 5 条路径见该函数
   docstring 与 tests/test_bank_variable_cascade.py 的接线用例）。
 """
@@ -28,8 +28,13 @@ from app.models.project import Project, ProjectMember
 
 async def purge_interface_variables_for_apis(
     session: AsyncSession, api_ids: list[int]
-) -> int:
-    """删除一组接口名下的 **interface 级变量行**，返回删除行数。
+) -> None:
+    """删除一组接口名下的 **interface 级变量行**（无返回值，纯副作用）。
+
+    契约说明（2026-10-13）：本函数曾返回删除行数，但四个调用方无一读取它
+    （复审 Minor-2：宣称返回却没人用，是"看着像有反馈、其实没人看"的死接口）。
+    删掉返回值而不是补一条测试去钉它 —— 真要观测删了多少行，调用方自己
+    ``select count`` 更直观，也不必让每个调用点背一个没人看的 int。
 
     这是「删接口」路径的**聚焦清理**：只动 bank_variables，不碰别的实体 ——
     调用方各自保留原有的删除语义（有的还要删 ApiExample、写审计、重建目录）。
@@ -48,11 +53,10 @@ async def purge_interface_variables_for_apis(
     而不是各写一遍 `BankVariable.api_id.in_(...)`。
     """
     if not api_ids:
-        return 0
-    result = await session.execute(
+        return
+    await session.execute(
         delete(BankVariable).where(BankVariable.api_id.in_(api_ids))
     )
-    return int(result.rowcount or 0)
 
 
 async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None:

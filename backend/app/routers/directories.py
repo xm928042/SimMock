@@ -285,8 +285,9 @@ async def delete_directory(
     )
 
     ids = await _collect_descendant_ids(session, directory.id)
-    # 先删 Example（依赖 API），再删 API（依赖 directory），最后删目录
-    # 注：ON DELETE CASCADE 外键在 SQLite 测试环境不一定开启，统一在业务层删
+    # 先删 Example（依赖 API），再删 API（依赖 directory），最后删目录。
+    # 注：统一在业务层删，不押 ON DELETE CASCADE —— 部署到无 REFERENCES 权限的
+    #     共享 MySQL 时 DDL 不建外键（见 services/cascade.py 模块说明）。
     api_ids = (
         await session.execute(
             select(Api.id).where(Api.directory_id.in_(ids))

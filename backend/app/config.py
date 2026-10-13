@@ -4,7 +4,7 @@
 所有需要读配置的地方都应该调用 get_settings()，它带 lru_cache，全进程只构造一次。
 
 环境变量清单（前缀 MOCKAPI_；生产部署详见 DEPLOY.md「配置说明」）：
-    DB_URL / DB_URL_FILE    数据库连接串（文件方式更安全，优先级更高）
+    DB_URL / DB_URL_FILE    数据库连接串（仅 MySQL；文件方式更安全，优先级更高）
     JWT_SECRET              JWT 签名密钥，>=32 字符；生产可留空由 docker-entrypoint 生成
     JWT_EXPIRES_MIN         登录有效期（分钟，默认 720）
     BCRYPT_ROUNDS           bcrypt 成本因子（默认 12）
@@ -127,7 +127,7 @@ class Settings(BaseSettings):
     @field_validator("db_url")
     @classmethod
     def _resolve_db_url(cls, v: str, info) -> str:
-        """若 db_url_file 指定了文件，优先从文件读取，覆盖 db_url 环境变量。"""
+        """解析 db_url：db_url_file 优先；随后做方言与必填校验。"""
         file_path = info.data.get("db_url_file", "")
         if file_path:
             from pathlib import Path
@@ -137,10 +137,22 @@ class Settings(BaseSettings):
             content = p.read_text().strip()
             if not content:
                 raise ValueError(f"db_url_file is empty: {file_path}")
-            return content
+            v = content
         if not v:
             raise ValueError(
                 "db_url is required: set MOCKAPI_DB_URL or MOCKAPI_DB_URL_FILE"
+            )
+        # 应用自身存储只支持 MySQL（2026-10-13 裁决）：迁移链自 0051 起非 MySQL
+        # dialect 直接 RuntimeError，模型层的 SQLite 变体也在同批移除。放行
+        # sqlite 只会让应用带着"半支持"的存储形态启动，等跑迁移/写库才炸。
+        # 注意范围：被拒的是**应用自身存储**；SQLite 仍是合法的"被查询数据源"
+        # （数据银行 datasource，见 models/data_source.py），与 db_url 无关。
+        if v.startswith("sqlite"):
+            raise ValueError(
+                "sqlite is not supported for the application's own storage: "
+                "MOCKAPI_DB_URL / MOCKAPI_DB_URL_FILE must be a MySQL URL "
+                "(e.g. mysql+aiomysql://user:pwd@host:3306/db). SQLite remains "
+                "supported only as a queried datasource, not as app storage."
             )
         return v
 

@@ -314,11 +314,10 @@ async def referencing_operations(
     ``http_form_data`` 是**行内嵌套**（要匹配 ``rows[].asset_id``），
     ``JSON_CONTAINS`` 只能判「顶层数组里有没有这个值」，判不了嵌套字段。
 
-    更要紧的是：``JSON_CONTAINS`` 是 **MySQL 专有函数**，sqlite 3.45 直接
-    ``no such function``（实测）。默认 ``pytest -q`` 跑的就是 sqlite ——
-    用 SQL 写的守卫在默认测试里要么整组 skip（零覆盖），要么红。所以这里在
-    Python 里扫：一个项目的操作数是几百量级（不是模板表那个量级），代价可忽略，
-    换来的是**两个方言下都真跑**。
+    另一条：``JSON_CONTAINS`` 是 **MySQL 专有函数**（sqlite 3.45 直接
+    ``no such function``，实测）。这条守卫刻意不押在 SQL 函数上：一个项目的
+    操作数是几百量级（不是模板表那个量级），Python 里扫的代价可忽略，换来的是
+    SQL 层怎么变都不影响这条防线。
 
     ## 为什么删/转外链必须拦
 
