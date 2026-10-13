@@ -243,9 +243,17 @@
             ? '试运行入参，也发给 AI 参考。'
             : '仅作格式参考，不试运行；需求写上方。' }}</div>
         </el-form-item>
+        <el-form-item v-if="interfaceCaptureVars.length" label="接口级变量示例值（试运行用，喂 ${vars.interface.变量名}）">
+          <div class="aa-vars">
+            <el-input v-for="v in interfaceCaptureVars" :key="v" v-model="ifaceSampleVars[v]"
+              size="small" class="aa-var-input">
+              <template #prepend>{{ v }}</template>
+            </el-input>
+          </div>
+        </el-form-item>
         <el-form-item v-if="captureVars.length" label="全局变量示例值（试运行用，喂 ${vars.global.变量名}）">
           <div class="aa-vars">
-            <el-input v-for="v in captureVars" :key="v" v-model="sampleVars[v]"
+            <el-input v-for="v in captureVars" :key="v" v-model="globalSampleVars[v]"
               size="small" class="aa-var-input">
               <template #prepend>{{ v }}</template>
             </el-input>
@@ -419,20 +427,30 @@ const props = defineProps<{
   /** **项目级（global）**变量名：用于「全局变量示例值」区块的渲染与本地试运行。
    *
    *  ⚠️ 是与 payload 一致的**全局**语义，不是"所有捕获名"：区块标题写着「喂
-   *  `${vars.global.变量名}`」，发送时也的确走 `sample_vars: { global: ... }`
+   *  `${vars.global.变量名}`」，发送时进的是 `sample_vars.global` 那一键
    *  （见 provideStream 的请求体）。所以父组件必须喂 `scope === 'global'` 的规则名
    *  —— 喂接口级的名单会让 ① 名字全部错位 ② 只捕获 global 变量的操作（典型：登录 op
    *  把 token 写回全局）名单为空、整个区块 `v-if` 不渲染。
    *  2026-10-14 复审 Critical：ExampleEditor 曾把按 scope 收窄后的接口级名单喂到这里。 */
   captureVars?: string[]
-  /** **接口级（interface）**变量名：**Task 7 的契约，今日尚未消费**。
+  /** **接口级（interface）**变量名：`sample_vars.interface` 那一半的数据源。
    *
-   *  Task 7 会把 `sample_vars` 改成双键（`{ interface, global }`、与
-   *  `${vars.interface.*}` 对齐），届时这里就是接口级那一半的数据源
-   *  —— 父组件已经在透传（`ExampleEditor.vue` 的 `:interface-capture-vars`），
-   *  删掉这个 prop 或那条绑定，Task 7 就得重新接线一遍。
-   *  当前 UI 只有 global 一份输入区（接口级的示例值输入区由 Task 7 加）。 */
+   *  Task 7（2026-10-14）起已消费：与 `captureVars` 各撑一个输入区，一起进
+   *  `sample_vars` 双键（`{ interface, global }`、与 `${vars.interface.*}` 对齐）。
+   *  父组件在 `ExampleEditor.vue` 用 `:interface-capture-vars` 透传（收
+   *  `scope !== 'global'` 的规则名）。删掉这个 prop 或那条绑定，接口级输入区会
+   *  静默消失 —— 用户填不了值，AI 试运行就把**正确的** `${vars.interface.*}`
+   *  判成未定义（本 task 要修的那个 P0）。 */
   interfaceCaptureVars?: string[]
+  /** 当前**接口** id：接口级样例值的取数维度（未来的 `scope=interface&api_id=...`）。
+   *
+   *  与 Task 6 留下的 `interfaceCaptureVars` 同一手法：契约先立、消费后补。
+   *  `api/bank.ts::listVariables` 今天还不支持 `scope` / `api_id`（Task 8 的签名
+   *  改造领土，本 task 不动它），所以这个 prop 现在只是"接口级样例值该按哪个接口取"
+   *  的契约位；父组件已透传（`ExampleEditor.vue` 的 `:api-id`）。
+   *  缺省 null / undefined = 拿不到接口身份 —— 接口组**宁可留空手填**也不按名字
+   *  去全表硬猜（猜错等于把别的接口的值喂给 AI，比留空更坏，见 prefill 注释）。 */
+  apiId?: number | null
   /** 只读（公开项目访客）：隐藏“保存并试一试/填入并保存”，仅保留“仅填入” */
   readonly?: boolean
 }>()
@@ -811,7 +829,8 @@ watch(
 )
 
 /**
- * 用全局变量的**当前值**预填「示例值」输入框。
+ * 用变量表里的**当前值**预填「示例值」输入框（双键化后本函数管**全局组**那一半；
+ * 接口组的取数见函数末尾的 TODO）。
  *
  * 这些值本来就持久化在库里（bank_variables.value，就是项目变量页维护的那批，
  * 实测 63 条里 59 条有值），而 AI 生成模板时的本地试运行
@@ -822,6 +841,10 @@ watch(
  * 只补空缺的键：用户可能已经为这次场景改过值，重新打开抽屉不该把用户的修改
  * 冲掉。库里没有的变量名（capture_rules 写了但变量页没建）保持空 ——
  * 那种情况手填仍是唯一出路。
+ *
+ * Task 7 双键化后本函数只负责**全局组**（写进 globalSampleVars）：接口组的
+ * 值要按「当前接口」取，而 listVariables 还没有 scope / api_id 参数 —— 见函数
+ * 末尾的 TODO，在那之前接口组由用户手填。
  */
 /**
  * 在途请求序号：只认最新一次打开的预填结果。
@@ -835,7 +858,7 @@ let prefillSeq = 0
 
 async function prefillSampleVars() {
   if (!props.projectId) return
-  const missing = captureVars.value.filter((k) => !sampleVars.value[k])
+  const missing = captureVars.value.filter((k) => !globalSampleVars.value[k])
   if (!missing.length) return
   const seq = ++prefillSeq
   try {
@@ -846,17 +869,32 @@ async function prefillSampleVars() {
     while (true) {
       const { data } = await listVariables(props.projectId, { page, pageSize: MAX_PAGE_SIZE })
       for (const item of data.items) {
+        // ⚠️ 只收**非接口级**的行：scope 缺省值就是 global，存量行进过 0051 迁移后
+        // 也是 global，两者都落在非 interface 一侧。不加这道过滤时，与全局变量
+        // **同名**的接口级行会被当成全局值发出去 —— 两个命名空间互相串味正是本次
+        // 双键化要消灭的东西（与 ExampleEditor 的 captureVarNames 同一套口径）。
+        if (item.scope === 'interface') continue
         // 写回前再判一次空：用户可能在请求在飞时填过了
-        if (missing.includes(item.name) && !sampleVars.value[item.name]) {
-          sampleVars.value[item.name] = item.value ?? ''
+        if (missing.includes(item.name) && !globalSampleVars.value[item.name]) {
+          globalSampleVars.value[item.name] = item.value ?? ''
         }
       }
       const loaded = page * MAX_PAGE_SIZE
-      const allMissingFound = missing.every((k) => sampleVars.value[k] !== undefined)
+      const allMissingFound = missing.every((k) => globalSampleVars.value[k] !== undefined)
       if (allMissingFound || loaded >= data.total || !data.items.length) break
       page += 1
     }
   } catch { /* 预填失败不打断用户：留空照常可以手填 */ }
+  // 接口组（`${vars.interface.*}`）**今天不自动预填**。TODO(Task 8)：
+  //   接口级值必须按「当前接口」取（`listVariables(projectId, { scope: 'interface',
+  //   api_id: props.apiId })`），而 `api/bank.ts::listVariables` 今天没有
+  //   scope / api_id 参数 —— 那是 Task 8 的签名改造领土，本 task 只做双键结构与
+  //   prompt（改签名会和 Task 8 打架）。
+  //   为什么不退一步"按名字从全表里硬匹配"：接口级行没有任何**前端可读**字段能
+  //   说明它属于哪个接口（`BankVariable` 未声明 api_id），硬匹配会把别的接口的同名
+  //   值填进来 —— AI 拿错值试运行通过、真实运行却不同，比留空更坏。
+  //   在那之前接口组由用户手填；留空时 AI 判 undefined 是**正确**的（库里确实没有
+  //   该接口的持久值），prompt 里已明确"不要因为未定义就改写引用层级"。
 }
 
 /** REQ-054：日志"问 AI"槽（一次性）：打开抽屉时填入诊断提问 */
@@ -877,7 +915,15 @@ function consumeAskSlot() {
 }
 checkTasksOnOpen()
 onUnmounted(stopPolling)
-const sampleVars = ref<Record<string, string>>({})
+/** 「示例值」的两份状态：**按命名空间分开**，与 `sample_vars` 双键一一对应。
+ *
+ * 为什么不能沿用扁平的单份 `Record<string,string>`（Task 7 前的写法）：两个命名
+ * 空间**允许同名**（模型层唯一约束是 (project_id, api_key, name) 三元，global 行
+ * api_key=0、interface 行 = 所属 api），扁平结构下同名的两个输入框共用一个键 ——
+ * 用户改接口级的值，全局级的那个框跟着变，发出去的"两份"其实是一份。
+ * 分开存之后「这个值属于哪个命名空间」由结构本身保证，不靠名字猜。 */
+const ifaceSampleVars = ref<Record<string, string>>({})
+const globalSampleVars = ref<Record<string, string>>({})
 const conversations = ref<AIConversationBrief[]>([])
 const convsLoading = ref(false)
 const conversationId = ref(0)
@@ -960,6 +1006,9 @@ function aaResumeConv() {
 }
 
 const captureVars = computed(() => props.captureVars || [])
+/** 接口级（`${vars.interface.*}`）名单。两个输入区各吃一份，**不互相代填**：
+ *  名单错了不是"少一个框"，是把值发到另一个命名空间（见 captureVars 的注释）。 */
+const interfaceCaptureVars = computed(() => props.interfaceCaptureVars || [])
 
 const sourceLabel = computed(() => {
   const map: Record<string, string> = {
@@ -1227,8 +1276,9 @@ async function onGenerate() {
   messages.value.push({ id: pendingUserId, role: 'user', content: intent.value })
   scrollThread()
   try {
-    const bank: Record<string, string> = {}
-    for (const [k, v] of Object.entries(sampleVars.value)) bank[k] = v
+    // 双键：两个命名空间**各发一份**（后端 _build_validation_context 原样透传成
+    // `vars`）。只发 global 一键时，${vars.interface.x} 在本地试运行里恒为
+    // 「变量未定义」，AI 会把**正确**的接口级模板"修"成 global —— 这正是本 task 的 P0。
     const { data } = await aiTemplateAssist(
       props.projectId,
       {
@@ -1242,7 +1292,7 @@ async function onGenerate() {
           body: smart.body,
         },
         current_template: props.currentTemplate || undefined,
-        sample_vars: { global: bank },
+        sample_vars: { interface: ifaceSampleVars.value, global: globalSampleVars.value },
         conversation_id: conversationId.value || undefined,
         ui_lang: navigator.language?.startsWith('zh') ? 'zh' : 'en',
         // 源切换器（default 不传，后端走正常链路；温度/上限走服务端缺省）

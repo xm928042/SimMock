@@ -488,7 +488,11 @@ has(b, 'mockapi:ai-unread', '⑤ 能力⑩ 未读表 localStorage 键 mockapi:ai
 has(b, 'aa-btn-alert', '⑤ 能力⑩ 未读呼吸提醒的脉冲动画 aa-btn-alert 仍在')
 has(b, 'has-notify', '⑤ 能力⑩ 未读时历史图标挂 has-notify（脉冲 + 红边）')
 has(b, 'extraKind', '⑤ 能力⑪ 补充信息双模 extraKind（示例请求 / 期望示例）')
-has(b, 'sampleVars', '⑤ 能力⑪ 银行变量样例 sampleVars（试运行入参）')
+// Task 7：样例值状态按命名空间拆成两份（与 sample_vars 双键一一对应）。
+// 判据是两个名字都在 —— 退回扁平的单份 `sampleVars` 时这条会红（同名跨 scope
+// 会共用一个键，两个输入框互相改值）。
+has(b, 'ifaceSampleVars', '⑤ 能力⑪ 接口级样例 ifaceSampleVars（试运行入参 interface 那一半）')
+has(b, 'globalSampleVars', '⑤ 能力⑪ 全局样例 globalSampleVars（试运行入参 global 那一半）')
 has(b, 'aa-var-input', '⑤ 能力⑪ 银行变量输入行 .aa-var-input（按变量名逐条）')
 has(b, 'foldAllButLast', '⑤ 能力⑫ 历史轮次默认收起 foldAllButLast（只展开最新一轮）')
 has(b, 'checkTasksOnOpen()', '⑤ 能力⑫ 打开面板即查任务 checkTasksOnOpen（顶层裸调，刷新后仍提醒）')

@@ -654,6 +654,7 @@
       :current-template="form.response_body || ''"
       :capture-vars="globalCaptureVarNames"
       :interface-capture-vars="captureVarNames"
+      :api-id="props.modelValue?.api_id"
       @apply="onAiApply"
       @goto-bank="onGotoProjectAiSettings"
     />
@@ -961,8 +962,9 @@ const captureVarNames = computed(() => {
 /** 抽屉「全局变量示例值」用的**项目级**名单：只收 `scope === 'global'` 的规则。
  *
  * ⚠️ 为什么不复用 captureVarNames（2026-10-14 复审 Critical）：抽屉对 `capture-vars`
- * 的语义是**全局级** —— `AiAssistDrawer.vue` 的区块标题写着「喂 `${vars.global.变量名}`」，
- * 发出去的 payload 是 `sample_vars: { global: ... }`。把只含接口级的名单喂进去有两个后果：
+ * 的语义是**全局级** —— `AiAssistDrawer.vue` 的全局区块标题写着「喂 `${vars.global.变量名}`」，
+ * 它写进 `sample_vars.global` 那一键（Task 7 起 payload 是双键，接口级那份另走
+ * `interface-capture-vars` → `sample_vars.interface`）。把只含接口级的名单喂进去有两个后果：
  *   ① 名字 100% 错位（接口级变量名被当成项目级变量发出去）；
  *   ② 若某操作**只**捕获 global 变量（典型：登录 op 把 token 写回全局），
  *      `captureVars.length === 0` → 整个区块 `v-if` 不渲染，用户无从提供样例值。

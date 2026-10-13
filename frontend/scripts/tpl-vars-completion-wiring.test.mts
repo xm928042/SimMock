@@ -358,10 +358,11 @@ eq(
 }
 
 // ---- 10) AI 抽屉的两份名单（第 8 个消费点，语义与另 7 处**相反**）------------
-// 抽屉的「全局变量示例值」区块是**全局**语义：标题写着「喂 `${vars.global.变量名}`」，
-// 发送时走 `sample_vars: { global: ... }`。所以 `capture-vars` 必须收
-// `scope === 'global'` 的那份名单；接口级名单另走 `interface-capture-vars`
-// （Task 7 把 sample_vars 改双键时消费，现在已在透传）。
+// 抽屉有**两个**变量输入区，各自绑一个命名空间：全局区（`capture-vars` ←
+// `scope === 'global'` 的规则名）与接口区（`interface-capture-vars` ← 其余规则名）。
+// Task 7（2026-10-14）起 payload 是**双键** `sample_vars: { interface, global }`——
+// 只发 global 一键时，正确的 `${vars.interface.x}` 在 AI 的本地试运行里恒为
+// 「变量未定义」，AI 于是把模板"修"成 global（本 task 要修的那个 P0）。
 //
 // 2026-10-14 复审 Critical：ExampleEditor 曾把**接口级**名单喂进 `capture-vars` ——
 // 只捕获 global 变量的操作（典型：登录 op 把 token 写回全局）于是 `captureVars.length === 0`，
@@ -385,9 +386,29 @@ eq(
     true,
     '★ AiAssistDrawer 声明了 interfaceCaptureVars prop（Task 7 契约，注释掉/删掉都会红）',
   )
-  // 名单语义必须与 payload / 文案同口径：任一处漂了，用户填的值就发到另一个命名空间
-  eq(/sample_vars: \{ global: bank \}/.test(drawer), true, '★ 抽屉仍发 sample_vars.global')
-  eq(/喂 \$\{vars\.global\.变量名\}/.test(drawer), true, '★ 区块标题写着 vars.global.，与 payload 同口径')
+  // 名单语义必须与 payload / 文案同口径：任一处漂了，用户填的值就发到另一个命名空间。
+  // 下面几条要一起看：双键发出去了、两份状态是分开的、两个输入区各吃自己的名单。
+  eq(
+    /sample_vars: \{ interface: ifaceSampleVars\.value, global: globalSampleVars\.value \}/.test(drawer),
+    true,
+    '★ 抽屉发 sample_vars 双键（interface + global 各一份）',
+  )
+  eq(/const sampleVars = ref</.test(drawer), false, '★ 不再有扁平单份 sampleVars（同名跨 scope 会共用一个键）')
+  eq(
+    /v-for="v in interfaceCaptureVars" :key="v" v-model="ifaceSampleVars\[v\]"/.test(drawer),
+    true,
+    '★ 接口区输入框吃 interfaceCaptureVars 名单、写 ifaceSampleVars',
+  )
+  eq(
+    /if \(item\.scope === 'interface'\) continue/.test(drawer),
+    true,
+    '★ 全局组预填跳过接口级行（同名跨 scope 不许互相串味）',
+  )
+  eq(/喂 \$\{vars\.global\.变量名\}/.test(drawer), true, '★ 全局区块标题写着 vars.global.，与 payload 同口径')
+  eq(/喂 \$\{vars\.interface\.变量名\}/.test(drawer), true, '★ 接口区块标题写着 vars.interface.，与 payload 同口径')
+  // apiId：接口级样例值要按「当前接口」取 —— 契约位与父组件绑定都得在
+  eq(/^  apiId\?: number \| null$/m.test(drawer), true, '★ AiAssistDrawer 声明了 apiId prop（接口级样例值的取数维度）')
+  eq(/:api-id="props\.modelValue\?\.api_id"/.test(dTag), true, '★ ExampleEditor 把当前接口 id 透传给抽屉')
 }
 
 if (fails) {

@@ -763,7 +763,13 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
 2. 上下文：request.method/path/headers['X-Xxx']/query.foo/body/json(别名 body_json)/form.foo、path_params.id、client_ip
 3. JSON 指令：$set 必须是对象第一个 key；$if 的值是表达式本身**不要包 ${{}}**；$switch：值必须是**数组**（分支 {{"$if":..,"$then":..}}，末尾可加 {{"$else":..}}）；$repeat 只在**数组首元素** ["${{repeat(...)}}", 元素...]（循环变量 index/index1/total/first/last，上限 10000）；$raw 原样输出
 4. 转义：字面量 "${{" 写作 "$${{"
-5. 变量：${{vars.global.xxx}} 数据银行全局变量（手动定义 + 操作捕获写回，统一命名空间）；字段缺失建议 default(表达式, 兜底值)
+5. 变量（${{vars.global.xxx}} 与 ${{vars.interface.xxx}} 是**两个层级**，不要互相改写）：
+   ${{vars.global.xxx}} 数据银行全局变量（项目级：手动定义 + 操作捕获写回，跨接口共享）
+   ${{vars.interface.xxx}} 接口级变量（当前接口的持久值 + 本次请求期捕获，本次捕获优先）
+   ⚠️ 报「变量未定义」**不等于**引用层级写错了：本次试运行不执行前置/后置步骤，接口级
+   变量在这里没有样例值是正常的。${{vars.interface.x}} 被判未定义时，不要把它改写成
+   ${{vars.global.x}}（那会把正确的接口级引用改成跨接口共享），也不要用 default 消掉报错。
+   字段缺失的兜底写法：default(表达式, 兜底值)
 6. 可用函数（签名一览，用法见下方命中的函数详情）：
 {function_names_line()}
 
