@@ -198,7 +198,7 @@ async def _seed_mock_chain(session, project: Project, op_id: int | None):
     ex = ApiExample(
         api_id=api.id,
         name="默认",
-        response_body='{"v": "${vars.global.ok}"}',
+        response_body='{"v": "${vars.interface.ok}"}',
         response_format="json",
         is_default=True,
         pre_steps=[{"op_id": op_id}] if op_id else None,
@@ -209,7 +209,7 @@ async def _seed_mock_chain(session, project: Project, op_id: int | None):
 
 
 async def test_pre_steps_real_mysql_injects_bank_vars(session):
-    """数据银行端到端：数据源 → 查询操作 → pre_steps → ${vars.global.*} 渲染。"""
+    """数据银行端到端：数据源 → 查询操作 → pre_steps → ${vars.interface.*} 渲染。"""
     u, p = await _seed(session, "banke2e")
     async with _client() as c:
         # 1. 登记数据源（指向测试库自身）
@@ -244,6 +244,10 @@ async def test_pre_steps_real_mysql_injects_bank_vars(session):
                 "op_type": "db_query",
                 "datasource_id": ds_id,
                 "sql_text": "SELECT 1 AS ok, 'hello' AS greeting",
+                # 不写 scope ⇒ 按缺省落**接口级**（CaptureRule.scope 缺省
+                # interface），所以下面的模板读 ${vars.interface.*}。读
+                # ${vars.global.*} 则必须显式 scope=global —— 那条路的值经
+                # TEXT 落库往返会把 int 变成字符串（§4.1 的 coercion 不猜标量）。
                 "capture_rules": [
                     {"var": "ok", "path": "$.rows[0].ok"},
                     {"var": "greeting", "path": "$.rows[0].greeting"},
@@ -262,14 +266,14 @@ async def test_pre_steps_real_mysql_injects_bank_vars(session):
         run_body = r_run.json()
         assert run_body["capture"] == {"ok": 1, "greeting": "hello"}
 
-        # 5. mock 命中：pre_steps 先查库，模板引用 ${vars.global.*}
+        # 5. mock 命中：pre_steps 先查库，模板引用 ${vars.interface.*}
         api, ex = await _seed_mock_chain(session, p, op_id)
         r_mock = await c.get(f"/mock/{p.code}/v")
         assert r_mock.status_code == 200, r_mock.text
         assert r_mock.json() == {"v": 1}
 
         # 6. 模板同时引用捕获变量与问候语
-        ex.response_body = '{"ok": "${vars.global.ok}", "g": "${vars.global.greeting}"}'
+        ex.response_body = '{"ok": "${vars.interface.ok}", "g": "${vars.interface.greeting}"}'
         await session.commit()
         r_mock2 = await c.get(f"/mock/{p.code}/v")
         assert r_mock2.json() == {"ok": 1, "g": "hello"}
@@ -445,25 +449,25 @@ async def test_bank_usage_counts(session):
 
 @pytest.mark.asyncio
 async def test_bank_usage_counts_both_live_namespaces(session):
-    """bank-usage 的变量计数必须同时认 ${vars.global.X} 与 ${vars.bank.X}。
+    """bank-usage 的变量计数必须同时认 ${vars.global.X} 与 ${vars.interface.X}。
 
     used_by_count 是**公开 API 字段**。历史上计数正则只认旧名，于是按规范名写的
-    模板在此接口返回 0 次引用——一个会撒谎的契约。2026-10-13 起受支持的命名空间是
-    两个**层级**：global（项目级落库变量）与 bank（接口级请求期捕获），漏掉任何一个
-    都会让该形态的引用被记 0 次。
+    模板在此接口返回 0 次引用——一个会撒谎的契约。受支持的命名空间是两个**层级**：
+    global（项目级落库变量）与 interface（接口级变量，2026-10-14 从 bank 改名），
+    漏掉任何一个都会让该形态的引用被记 0 次。
 
-    同时第二处正则的排除元组必须含 global/bank：模板里出现 ${vars.global.x} 会被
-    当成「名为 global 的变量的引用」计数。
+    同时第二处正则的排除元组必须含 global/interface：模板里出现 ${vars.global.x}
+    会被当成「名为 global 的变量的引用」计数。
 
     两个 example 分开写：同一模板里两个名字指向同一变量时 set() 会去重，合成一条
-    只能证明「至少一个名字被认」，分两条才能分别钉住 global 与 bank。
+    只能证明「至少一个名字被认」，分两条才能分别钉住 global 与 interface。
     """
     _, p = await _seed(session, "usageglobal")
     from app.models.bank_variable import BankVariable
 
     session.add(BankVariable(project_id=p.id, name="env_name", value="staging"))
     # 陷阱变量：名字恰为命名空间本身，专抓排除元组漏项
-    for nm in ("global", "bank"):
+    for nm in ("global", "interface"):
         session.add(BankVariable(project_id=p.id, name=nm, value="trap"))
     await session.commit()
     api = Api(project_id=p.id, method="GET", path="/g", match_type="exact")
@@ -473,24 +477,26 @@ async def test_bank_usage_counts_both_live_namespaces(session):
     session.add(ApiExample(api_id=api.id, name="项目级", is_default=True,
                            response_body='{"env": "${vars.global.env_name}"}'))
     session.add(ApiExample(api_id=api.id, name="接口级", is_default=False,
-                           response_body='{"env": "${vars.bank.env_name}"}'))
+                           response_body='{"env": "${vars.interface.env_name}"}'))
     await session.commit()
     async with _client() as c:
         r = await c.get(f"/api/v1/projects/{p.id}/bank-usage", headers=_bearer("alice"))
     assert r.status_code == 200, r.text
     counts = {v["name"]: v["used_by_count"] for v in r.json()["variables"]}
-    # 两个层级各记一次（漏 bank 或漏 global 时这里是 1）
+    # 两个层级各记一次（漏 interface 或漏 global 时这里是 1）
     assert counts["env_name"] == 2, counts
     # 命名空间本身不是变量名：不能被第二处正则误计（漏加时这里是 1）
     assert counts["global"] == 0, counts
-    assert counts["bank"] == 0, counts
+    assert counts["interface"] == 0, counts
 
 
-async def test_bank_usage_does_not_count_removed_project_namespace(session):
-    """已删除的 ${vars.project.X} 不再计数（2026-10-13 project 命名空间整体移除）。
+async def test_bank_usage_does_not_count_legacy_namespaces(session):
+    """已删除的旧命名空间不再计数：${vars.project.X}（2026-10-13）、
+    ${vars.bank.X}（2026-10-14 改名 interface）。
 
-    统一到 global、不做别名。计数正则只认 global/bank，所以旧写法既不增加
-    env_name 的引用数——钉的是「旧写法不产生任何计数」这个用户可观察的结果。
+    都是硬切、不做别名。计数正则只认 global/interface，所以旧写法既不增加
+    env_name 的引用数——钉的是「旧写法不产生任何计数」这个用户可观察的结果
+    （used_by_count 会撒谎正是这条用例家族存在的原因）。
     """
     _, p = await _seed(session, "usageprojectgone")
     from app.models.bank_variable import BankVariable
@@ -503,6 +509,8 @@ async def test_bank_usage_does_not_count_removed_project_namespace(session):
     await session.refresh(api)
     session.add(ApiExample(api_id=api.id, name="旧写法", is_default=True,
                            response_body='{"env": "${vars.project.env_name}"}'))
+    session.add(ApiExample(api_id=api.id, name="旧写法2", is_default=False,
+                           response_body='{"env": "${vars.bank.env_name}"}'))
     await session.commit()
     async with _client() as c:
         r = await c.get(f"/api/v1/projects/{p.id}/bank-usage", headers=_bearer("alice"))
@@ -807,8 +815,8 @@ async def test_write_op_in_mock_pre_steps_executes(session, tmp_path):
         session.add(ApiExample(
             api_id=api.id, name="默认", is_default=True,
             response_format="json",
-            # capture_rules 没写 scope ⇒ 接口级捕获，归 vars.bank
-            response_body='{"n": "${vars.bank.n}"}',
+            # capture_rules 没写 scope ⇒ 本次请求的接口级捕获，归 vars.interface
+            response_body='{"n": "${vars.interface.n}"}',
         ))
         await session.commit()
         r_mock = await c.get(f"/mock/{p.code}/w")

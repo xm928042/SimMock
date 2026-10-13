@@ -538,17 +538,19 @@ async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
                     "name": f"{api_name.get(ex.api_id, '')} / {ex.name}",
                 })
         body = ex.response_body or ""
-        # 变量引用形态：${vars.global.X}（项目级）与 ${vars.bank.X}（接口级捕获）。
+        # 变量引用形态：${vars.global.X}（项目级）与 ${vars.interface.X}（接口级）。
         # 两者都是受支持的命名空间，漏掉任何一个都会让该形态的引用被记 0 次——
-        # 那是会撒谎的统计。2026-10-13：project 已删除，不再计数也不再排除。
+        # 那是会撒谎的统计。2026-10-13：project 已删除；2026-10-14：bank 改名
+        # interface（硬切，不再计数也不再排除）——旧写法 `${vars.bank.X}` 现在
+        # 既不增加变量计数、也不被当成命名空间排除（它只是一个不存在的名字）。
         for m in set(re.findall(
-            r"\$\{vars\.(?:global|bank)\.([A-Za-z_][A-Za-z0-9_]*)", body
+            r"\$\{vars\.(?:global|interface)\.([A-Za-z_][A-Za-z0-9_]*)", body
         )):
             var_use[m] = var_use.get(m, 0) + 1
-        # 排除元组必须含 global/bank：它们是被上一行处理过的**命名空间**，
+        # 排除元组必须含 global/interface：它们是被上一行处理过的**命名空间**，
         # 漏了就会被这里当成「名为 global 的变量的引用」计数。
         for m in set(re.findall(r"\$\{vars\.([A-Za-z_][A-Za-z0-9_]*)(?:[.\[]|$)", body)):
-            if m not in ("global", "bank"):
+            if m not in ("global", "interface"):
                 var_use[m] = var_use.get(m, 0) + 1
     ops = (
         (await session.execute(
@@ -692,14 +694,14 @@ class OpRunRequest(BaseModel):
         default=None,
         description="可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位",
     )
-    # 是否把 scope=project 的捕获写回 bank_variables（2026-10-12）。
+    # 是否把 scope=global 的捕获写回 bank_variables（2026-10-12）。
     # **默认 false 且必须保持默认 false**：/run 另有 DataBankDrawer 的「运行」
     # 与 ExampleEditor 的「测试这一步」两个消费方，它们都只想看结果，不该
     # 顺手改掉项目级共享变量。只有 BankOpDialog 的「试运行并写入全局变量」
     # 显式传 true —— 那一发是用户在已保存操作上主动点的，意图明确。
     write_project_vars: bool = Field(
         default=False,
-        description="是否把 scope=project 的捕获写回全局变量（bank_variables）",
+        description="是否把 scope=global 的捕获写回全局变量（bank_variables）",
     )
 
 

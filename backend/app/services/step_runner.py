@@ -2623,9 +2623,17 @@ async def execute_steps_detailed(
 ) -> tuple[dict[str, Any], dict[str, dict], list[dict]]:
     """按序执行银行操作，返回 (bank, project_writes, details)。
 
-    - bank：scope=bank 的捕获，进 ${vars.global.*}（同名后写覆盖先写）。
-    - project_writes：{变量名: {"value": 值}}，
+    - bank：**本次捕获**的内存桶（缺 scope 的规则与 scope=interface 的规则，
+      外加 optional 步失败时的 fallback），含原生类型与 None；调用方把它合进
+      ${vars.interface.*}（同名后写覆盖先写，None 在合入时滤掉）。
+    - project_writes：{变量名: {"value": 值, "scope": "interface"|"global"}}，
       调用方（mock 引擎）逐项 upsert bank_variables（同名后写覆盖先写）。
+      **值为 None 的捕获不进这个桶**：零命中不是值，落库会让下次请求的兜底读到
+      NULL（宁可不写，保留上一次的持久值）。fallback 结构上也进不来
+      （它只 update bank），所以「fallback 不落库」是结构保证而非过滤结果。
+      ⚠️ 键是**变量名**：同一步里同名跨 scope（两条同名规则分属 interface/global）
+      时后写覆盖先写——顺序固定为 interface 后 global，即 global 胜出。
+      （spec §3.3 裁决：DB 层两行两值只对**不同写入路径**成立。）
     - details：每步一行合记明细 {op_name, ms, status, error?, captured_vars,
       captured（掩码值）, timeout_ms, sql_trunc?, url?}；口令/Key/headers 永不进，
       SQL 超 500 字符截断。details 参数传入时原地填充（含失败步），
@@ -2715,22 +2723,32 @@ async def execute_steps_detailed(
                 bank.update(fb)
             continue
         entry["ms"] = int((time.perf_counter() - t0) * 1000)
-        # 三桶：bank（= interface 规则）进内存供本次渲染，global 桶交给写回。
-        # interface 桶的**落库**要带 api_id（跨接口隔离），尚未接线 —— 现在落库
-        # 会把它写成项目级 global 行，等于跨接口泄漏，所以这里刻意只消费 global。
-        bank_part, _iface_part, proj_part = split_captures(op.capture_rules, result)
+        # 三桶：bank（= interface 规则，本次捕获）进内存供本次渲染；interface 与
+        # global 两桶都要**落库**（2026-10-14 起 interface 落库带 api_id，跨接口
+        # 隔离由 upsert 的谓词保证），由调用方按 scope 分派写回目标。
+        bank_part, iface_part, global_part = split_captures(op.capture_rules, result)
         bank.update(bank_part)
-        for _name, _value in proj_part.items():
-            # 只给 value，**不给 source**：2026-10-12 起 bank_variables.source 是
-            # 受控枚举（手动/自动写入），写回一律置「自动写入」，操作名不再入库 ——
+        # 顺序固定 interface → global：同名跨 scope 时后写覆盖先写（见函数 docstring）。
+        for _name, _value in iface_part.items():
+            # 只给 value + scope，**不给 source**：2026-10-12 起 bank_variables.source
+            # 是受控枚举（手动/自动写入），写回一律置「自动写入」，操作名不再入库 ——
             # 「哪个操作改了这个变量」查调用日志 steps_detail（上面 entry 里就有
             # op_name），比塞进 VARCHAR(20)（还会被截断）更可查。
-            project_writes[_name] = {"value": _value}
+            if _value is None:
+                # 零命中（capture_values 给 None）不落库：写 NULL 会让下一次请求的
+                # 「上次持久值」兜底读到 NULL —— 捕到但为空**不击穿**兜底（§3.1）。
+                continue
+            project_writes[_name] = {"value": _value, "scope": "interface"}
+        for _name, _value in global_part.items():
+            if _value is None:
+                continue
+            project_writes[_name] = {"value": _value, "scope": "global"}
         entry["captured_vars"] = list(bank_part) + [
-            n for n in proj_part if n not in bank_part
+            n for n in (*iface_part, *global_part) if n not in bank_part
         ]
         entry["captured"] = {
-            n: mask_step_value(bank_part.get(n, proj_part.get(n)))
+            n: mask_step_value(
+                bank_part.get(n, iface_part.get(n, global_part.get(n))))
             for n in entry["captured_vars"]
         }
         out.append(entry)

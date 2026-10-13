@@ -65,6 +65,29 @@ def serialize_write_value(value):
     return str(value)
 
 
+def coerce_var_value(value):
+    """`serialize_write_value` 的逆运算：把读回来的库值还原成真结构。
+
+    2026-10-14 从 `routers/template_tools.py` 搬到 service 层：mock 渲染链路
+    （`routers/mock.py` 的两层持久值装载）与预览链路都要用它，留在 router 里
+    会让「谁定义 / 谁消费」两向都错，而各写一份**必然漂**（coercion 的判据很细：
+    只还原 dict/list、标量不猜类型）。
+
+    库里的 dict/list 是 JSON 文本，喂模板前不还原结构，``${x.y}`` 就是对着一段
+    JSON 字符串取字段、静默给出空值——比报错更难查。
+
+    标量**保持字符串、不猜类型**：写回时 ``str()`` 过，读回来无法知道它原来是
+    number 还是 str，猜错的代价（``${x + 1}`` 静默变字符串拼接）比不猜大。
+    """
+    if not isinstance(value, str):
+        return value
+    try:
+        parsed = json.loads(value)
+    except (ValueError, TypeError):
+        return value
+    return parsed if isinstance(parsed, (dict, list)) else value
+
+
 async def upsert_project_writes(
     session, project_id: int, project_writes: dict, details: list | None = None,
     *, api_id: int | None = None,

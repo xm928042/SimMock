@@ -99,10 +99,13 @@ def build_default_context(
         render_text(template, ctx)
 
     vars：数据银行变量命名空间，**两个层级，不是一回事**：
-      - "bank"：本次请求期捕获（当前接口的前置/后置步骤产出，不落库）
+      - "interface"：当前接口的变量（该接口的持久值 + 本次请求期捕获；mock 链路里
+        按「本次覆盖上次」合并后传进来，不落库的那半是 fallback 与实时捕获）
       - "global"：项目级变量（数据银行落库，跨接口共享）
-    模板里用 ${vars.bank.token} / ${vars.global.base_url} 引用。
+    模板里用 ${vars.interface.token} / ${vars.global.base_url} 引用。
     2026-10-13：原 "project" 命名空间已删除，不做别名，统一用 "global"。
+    2026-10-14：原 "bank" 改名 "interface"——它现在同时承载「本次捕获」与
+    「该接口的上次持久值」，名字与数据银行的 scope 字段一字不差（一词一义）。
 
     faker_locale：项目的假数据语言（`projects.faker_locale`），决定
     `${faker.*}` 用哪种语言生成姓名/地址等。**留空则用默认 zh_CN** ——
@@ -123,24 +126,24 @@ def build_default_context(
     # （2026-08-31 基准评测在 DS 上照出：multidim-03 脚本实话实说写了脚本教的
     # path_params.x，引擎却没有这个变量）
     ns["path_params"] = dict(path_params or {})
-    # 命名空间**必须**带 bank / global 两个子字典：模板里 ${vars.bank.x} /
-    # ${vars.global.x} 要能在「一个变量都没有」时也解析成 Undefined（而不是在
-    # 空 dict 上取属性炸出 CPython 原文 "'dict object' has no attribute 'bank'"）。
-    # 三个调用方里只有 mock 那条显式初始化了 bank/global，其余两条
+    # 命名空间**必须**带 interface / global 两个子字典：模板里 ${vars.interface.x} /
+    # ${vars.global.x} 要能在「一个变量都没有」时也解析成 Undefined（而不是在空
+    # dict 上取属性炸出 CPython 原文 "'dict object' has no attribute 'interface'"）。
+    # 三个调用方里只有 mock 那条显式初始化了 interface/global，其余两条
     # （template_tools 的实时预览、ai_assist 的模板校验）都不保证。
     #
-    # ⚠️ bank 与 global 是**两个层级，不能合并**：bank 是本次请求期捕获（当前
-    # 接口的前后置步骤产出、不落库），global 是项目级落库变量（跨接口共享）。
-    # 2026-10-13 曾有「把捕获 merge 进 global」的改法，那会让接口级临时值污染
-    # 项目级命名空间，已否决。
+    # ⚠️ interface 与 global 是**两个层级，不能合并**：interface 是当前接口的变量
+    # （该接口的持久值 + 本次请求期捕获，合并只在接口级桶内做），global 是项目级
+    # 落库变量（api_id IS NULL，跨接口共享）。2026-10-13 曾有「把捕获 merge 进
+    # global」的改法，那会让接口级值污染项目级命名空间，已否决。
     #
-    # 第三层键（bank/global 之外）**保留**：mock 之外的调用方（AI 模板校验
+    # 第三层键（interface/global 之外）**保留**：mock 之外的调用方（AI 模板校验
     # 传 sample_vars）可能已经塞了自定义命名空间，静默丢掉等于让它们的既有
     # 能力消失；保留也不会与 ${vars.别的} 冲突——那条写法今天就能用，行为不变。
     # vars 本身也可能是脏值（手改库 / 调用方传了非 dict）：dict(...) 会抛
     # ValueError，必须先挡一层，否则实时预览直接 500
     _vars = dict(vars) if isinstance(vars, dict) else {}
-    for _ns in ("bank", "global"):
+    for _ns in ("interface", "global"):
         _sub = _vars.get(_ns)
         # 非 dict 的脏值降级成 {}，免得在 .global 上取属性时炸出 500
         _vars[_ns] = dict(_sub) if isinstance(_sub, dict) else {}

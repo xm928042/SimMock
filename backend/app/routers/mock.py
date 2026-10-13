@@ -88,11 +88,13 @@ logger = logging.getLogger(__name__)
 STEPS_TOTAL_WARN_MS = 8000
 # 后置输入的响应 body 上限：文本超 4KB 截断后再进 binds（防大响应灌进执行上下文）。
 POST_RESPONSE_TRUNCATE = 4096
-# MAX_WRITE_VALUE_BYTES（写回值落库上限，字节判据）与 _upsert_project_writes 已
-# 挪到 app/services/project_var_writeback.py —— bank.py 的「试运行并写入全局变量」
-# 要复用同一套判据，各写一份必然漂。下面的别名让本模块与既有测试的原引用不变。
+# MAX_WRITE_VALUE_BYTES（写回值落库上限，字节判据）、coerce_var_value（读回来还原
+# 结构）与 _upsert_project_writes 都在 app/services/project_var_writeback.py ——
+# bank.py 的「试运行并写入全局变量」要复用同一套判据/还原，各写一份必然漂。
+# 下面的别名让本模块与既有测试的原引用不变。
 from app.services.project_var_writeback import (  # noqa: E402
     MAX_WRITE_VALUE_BYTES,
+    coerce_var_value,
     serialize_write_value as _serialize_write_value,
     upsert_project_writes as _upsert_project_writes,
 )
@@ -152,9 +154,11 @@ async def _resolve_and_run_steps(
     steps 形如 [{"op_id": 5}, {"op_id": 6}]；操作必须属于同一项目。
     步骤可带可选降级配置 {"op_id": 5, "required": false, "fallback": {"token": "x"}}
     （REQ-048）：可选步骤失败时用 fallback 变量继续，不阻断渲染。
-    返回 (bank, project_writes)：bank 进 ${vars.global.*}；project_writes
-    形如 {变量名: {"value": 值}}，由调用方 upsert bank_variables（来源一律置
-    「自动写入」，见 app/services/project_var_writeback.py）。details 列表由执行器逐项填充步骤明细。
+    返回 (bank, project_writes)：bank 是**本次请求期捕获**的内存桶（含 fallback、
+    保留原生类型），由调用方合进接口级命名空间 ${vars.interface.*}；
+    project_writes 形如 {变量名: {"value": 值, "scope": "interface"|"global"}}，
+    由调用方 upsert bank_variables（来源一律置「自动写入」，scope 随项走，
+    见 app/services/project_var_writeback.py）。details 列表由执行器逐项填充步骤明细。
     phase 仅影响错误文案（"前置"/"后置"）。
     每步超时由步骤配置自带（timeout_ms，缺省 10s），本函数不再设整段上限。
     user：调用方身份；mock 公开渲染传 None（匿名）。门**只查项目级**
@@ -287,25 +291,62 @@ async def _resolve_and_run_steps(
     return bank, project_writes
 
 
-async def _load_global_vars(session, project_id: int) -> dict:
-    """重载全局手动变量（含写回行），供模板 vars.global 上下文使用。"""
-    rows = (
-        await session.execute(
-            select(BankVariable).where(BankVariable.project_id == project_id)
+async def _load_bank_vars(
+    session, project_id: int, api_id: int | None,
+) -> tuple[dict, dict]:
+    """一次查询读入两层持久值，返回 (global 桶, interface 桶)。
+
+    - global：`api_id IS NULL` 的项目级行（跨接口共享）
+    - interface：`api_id == api_id` 的本接口行（本次没捕到时的兜底值）
+
+    两半谓词**都不能少**：少了 `api_id IS NULL`，接口级行会泄进 `vars.global`
+    （跨接口泄漏，P0）；少了 `api_id == api_id`，别的接口的行会被当成本接口的
+    兜底值（值错、却不报错，最难查的那种）。
+
+    为什么一次查询读两层：同一次渲染两桶都要用，分两次查等于对同一张表扫两遍，
+    且两次之间别人的写会让两桶来自不同时点。**全量读、无 limit**（与 global
+    原有口径对称，spec §5.1 显式决策）：加 limit 会让兜底不全，而且是按主键顺序
+    截断，表现为「某些变量偶尔没有值」，比报错更难查。
+
+    两层都过 `coerce_var_value`：库里存的是 `serialize_write_value` 的产物
+    （标量→文本、结构→JSON 文本），不还原结构则 `${x.y}` 对着 JSON 字符串取字段、
+    静默取空。
+    """
+    rows = (await session.execute(
+        select(BankVariable).where(
+            BankVariable.project_id == project_id,
+            BankVariable.api_id.is_(None) | (BankVariable.api_id == api_id),
         )
-    ).scalars().all()
-    return {v.name: v.value for v in rows}
+    )).scalars().all()
+    return (
+        {v.name: coerce_var_value(v.value) for v in rows if v.api_id is None},
+        {v.name: coerce_var_value(v.value) for v in rows if v.api_id == api_id},
+    )
+
+
+async def _load_global_vars(session, project_id: int) -> dict:
+    """重载**项目级**变量（含刚写回的行），供模板 vars.global 上下文使用。
+
+    走 `_load_bank_vars(..., api_id=None)` 而不是自己再写一遍 WHERE：谓词与
+    coercion 只有一份实现，重载路径就不可能漏掉 `api_id IS NULL` 而把接口级行
+    捞进 `vars.global`（同名时会覆盖项目级值，用户看到的是「项目级变量被看不见
+    的来源改了」）。api_id=None 时下面前半个谓词即 `api_id IS NULL`，后半个
+    （`api_id == None`）在 SQL 里同样退化成 `IS NULL`，等价。
+    """
+    global_bucket, _ = await _load_bank_vars(session, project_id, None)
+    return global_bucket
 
 
 def _localize_captures(captures: dict) -> dict:
     """把本次请求期捕获的值里的 datetime 转成本机时区文本。
 
-    SQL 查出的 DATETIME 是 naive UTC，原样进 vars.bank 会让模板渲染出 UTC 字符串
+    SQL 查出的 DATETIME 是 naive UTC，原样进 vars.interface 会让模板渲染出 UTC 字符串
     （用户在本机看到少 8 小时）。落库那份已经由 serialize_write_value 转过了，这里补的
     是"还没落库"的实时捕获。
 
-    ⚠️ 只做本地化，**不合并**：vars.bank（本次请求期捕获，接口级）与 vars.global
-    （项目级落库变量）是两个层级，合成一个命名空间会让接口级临时值污染项目级。
+    ⚠️ 只做本地化，**不合并**（函数名即契约）：本次捕获与「该接口的上次持久值」
+    的合并由调用点在**接口级桶内**做（本次覆盖上次），绝不合并进 vars.global ——
+    接口级值进项目级命名空间就是跨接口泄漏，两个层级必须分开。
     """
     return localize_datetimes(captures or {})
 
@@ -314,12 +355,14 @@ def _localize_captures(captures: dict) -> dict:
 # 三方对账，R2 契约审计）：
 # - 函数库函数名（注册表实证：random_str/random_int/uuid_v4/uuid_short/now/…，
 #   无 upper/lower/裸 uuid；动态取注册表，不硬编码）
-# - request. / faker. / path. / vars.bank.（接口级捕获）/ vars.global.（项目级）前缀
+# - request. / faker. / path. / vars.interface.（接口级）/ vars.global.（项目级）前缀
 # 其余（裸表达式/字符串字面量/dict 字面量/未知函数）一律按字面量透出，永不求值。
-# ⚠️ 与前端 varTokens.classifyInner、手册 §6.2 三方对账：bank 与 global 是**两个
-#    层级**（接口级捕获 vs 项目级落库变量），删任何一个都会造成「前端不渲染但后端
-#    求值」或反之的不一致。2026-10-13 删除的是 project（统一到 global），不是 bank。
-_HEADER_KNOWN_NS = ("request.", "faker.", "path.", "vars.bank.", "vars.global.")
+# ⚠️ 与前端 varTokens.classifyInner、手册 §6.2 三方对账：interface 与 global 是**两个
+#    层级**（接口级持久变量 + 本次捕获 vs 项目级落库变量），删任何一个都会造成
+#    「前端不渲染但后端求值」或反之的不一致。2026-10-13 删除的是 project（统一到
+#    global）；2026-10-14 原 bank 改名 interface（它现在同时承载本次捕获与该接口的
+#    上次持久值，名字与数据银行的 scope 一字不差）。
+_HEADER_KNOWN_NS = ("request.", "faker.", "path.", "vars.interface.", "vars.global.")
 _HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
 
@@ -550,14 +593,16 @@ async def mock_entry(
         for k, v in project.global_headers.items():
             final_headers[str(k)] = str(v)
 
-    # ---- 数据银行：项目级变量 + 前后置步骤（0037 起 Api 级，模板级回落）--
-    # 两个层级，分开挂：
-    #   ${vars.global.*} ← bank_variables 落库的项目级变量（跨接口共享）
-    #   ${vars.bank.*}   ← 本次请求期捕获（当前接口前后置步骤产出，不落库）
-    # scope=project 的捕获写回 bank_variables（source=自动写入），落库后重载
-    # vars.global，保证同请求后续模板可见；重载**不碰** vars.bank。
-    vars_ctx: dict = {"bank": {}, "global": {}}
-    vars_ctx["global"] = await _load_global_vars(session, project.id)
+    # ---- 数据银行：两层持久变量 + 前后置步骤（0037 起 Api 级，模板级回落）--
+    # 两个层级，一次查询读齐（谁也别想只读一半）：
+    #   ${vars.global.*}    ← bank_variables 里 api_id IS NULL 的项目级行（跨接口共享）
+    #   ${vars.interface.*} ← 本接口的行（上次持久值）＋ **本次捕获**（内存合入，见下）
+    # scope=global 的捕获写回项目级行、scope=interface 的写回本接口行（缺省
+    # interface），写回后重载项目级变量，保证同请求后续模板可见；重载**不碰**
+    # 接口级桶——接口级走内存合并（本次覆盖上次），重载会把本次捕获冲掉。
+    vars_ctx: dict = {"interface": {}, "global": {}}
+    vars_ctx["global"], vars_ctx["interface"] = await _load_bank_vars(
+        session, project.id, result.api.id)
 
     # 请求体 JSON 解析提前：前后置 binds 共用（:request.body.*）。
     body_json = None
@@ -602,14 +647,25 @@ async def mock_entry(
                 session, project.id, pre_cfg,
                 binds=_request_binds(), phase="前置", details=pre_details,
             )
-            # 前置 scope=bank 捕获：请求期值，挂**接口级** vars.bank，
-            # 不并进 vars.global（两个层级，合成一个会让临时值污染项目级）
-            vars_ctx["bank"] = _localize_captures(pre_bank)
+            # 本次捕获合进**接口级**桶：本次覆盖上次持久值（渲染优先级
+            # 本次 > 上次 > Undefined）。`if v is not None` 不是防御性冗余——
+            # capture_values 零命中会给 None，那是「没捕到」而不是「捕到了空」，
+            # 让它覆盖等于把上次持久值冲掉、兜底凭空失效（§3.1）。
+            vars_ctx["interface"] = {
+                **vars_ctx["interface"],
+                **{k: v for k, v in _localize_captures(pre_bank).items()
+                   if v is not None},
+            }
             if pre_writes:
+                # api_id 是 keyword-only 的**作用域目标**：writes 里 scope=interface
+                # 的项按它落本接口的行（缺了会撞 loud 守卫，见
+                # project_var_writeback.upsert_project_writes）；scope=global 的项
+                # 忽略它，谓词固定 api_id IS NULL。
                 await _upsert_project_writes(
                     session, project.id, pre_writes, details=pre_details,
+                    api_id=result.api.id,
                 )
-                # 重载落库的项目级变量（已含刚写回的行）；vars.bank 不受影响
+                # 重载落库的项目级变量（已含刚写回的行）；接口级桶不受影响
                 vars_ctx["global"] = await _load_global_vars(session, project.id)
         except AppError as e:
             # 生产排障主入口：对外 500 已脱敏，细节只在这里与调用日志
@@ -783,12 +839,14 @@ async def mock_entry(
                 binds=post_binds, phase="后置", details=post_details,
             )
             if post_writes:
-                # 后置写回持久化（同请求已无模板可消费，重载仅保上下文一致）；
-                # 下一次请求的 ${vars.global.*} 可见。
+                # 后置写回持久化：同请求已无模板可消费，写回只为**下一次请求**的
+                # 兜底（interface 读本接口的行、global 读项目级行）。
+                # 这里**不再重载** vars_ctx：渲染已经结束，没有任何读者
+                # （2026-10-14 删除，别再照抄一份 interface 版）。
                 await _upsert_project_writes(
                     session, project.id, post_writes, details=post_details,
+                    api_id=result.api.id,
                 )
-                vars_ctx["global"] = await _load_global_vars(session, project.id)
         except AppError as e:
             logger.warning(
                 "后置步骤执行失败：project=%s api=%s example=%s code=%s detail=%.500s",

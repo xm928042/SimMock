@@ -128,12 +128,17 @@ async def _seed_mock_with_prestep(session, project, op_id):
 
 
 async def _set_capture(session, op_id, sql, var="tk", path="$.rows[0].tk"):
-    """给操作补捕获规则，让前置步骤真产出一个变量。"""
+    """给操作补捕获规则，让前置步骤真产出一个变量。
+
+    scope 显式给 global：本文件的模板读的是 ${vars.global.tk}，而规则缺 scope
+    按新缺省落**接口级**（CaptureRule.scope 缺省 interface）→ 模板 undefined、
+    500 pre_steps_failed（2026-10-14 修，非产品 bug）。
+    """
     from app.models.bank_operation import BankOperation
 
     op = await session.get(BankOperation, op_id)
     op.sql_text = sql
-    op.capture_rules = [{"var": var, "path": path}]
+    op.capture_rules = [{"var": var, "path": path, "scope": "global"}]
     await session.commit()
 
 

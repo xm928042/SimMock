@@ -50,6 +50,7 @@ from app.template.manual import (
     list_functions,
 )
 from app.template.sandbox import eval_expression
+from app.services.project_var_writeback import coerce_var_value
 from app.template.errors import friendly_json_error
 
 
@@ -185,23 +186,6 @@ def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
     )
 
 
-def _coerce_var_value(value: Any) -> Any:
-    """变量表里存的是序列化文本（``serialize_write_value``：dict/list → JSON，
-    标量 → 裸串）。喂模板前把**结构**还原成真结构，否则 ``${x.y}`` 会对着一段
-    JSON 字符串取字段，静默给出空值——比报错更难查。
-
-    标量保持字符串不猜类型：写回时 ``str()`` 过，读回来无法知道它原来是
-    number 还是 str，猜错的代价（``${x + 1}`` 静默变字符串拼接）比不猜大。
-    """
-    if not isinstance(value, str):
-        return value
-    try:
-        parsed = json.loads(value)
-    except (ValueError, TypeError):
-        return value
-    return parsed if isinstance(parsed, (dict, list)) else value
-
-
 async def _build_ctx_with_snapshot(
     req: _RequestCtx, session: AsyncSession, user: Any,
     project_id: int | None, template: str,
@@ -280,7 +264,7 @@ async def _build_ctx_with_snapshot(
             )
             if name in bank and not persisted_newer:
                 continue
-            bank[name] = _coerce_var_value(value)
+            bank[name] = coerce_var_value(value)
             fallback.append(name)
     except Exception as e:  # noqa: BLE001 —— 回退失败只损失兜底，不拖垮预览
         logger.warning("读取变量表当前值失败（预览无回退）：%s: %s",

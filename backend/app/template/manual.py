@@ -152,18 +152,20 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
     {"name": "request.form", "category": "context", "kind": "expr", "signature": "request.form.foo", "description": "表单字段（`application/x-www-form-urlencoded`）。非表单请求或字段缺失时用 `default()` 兜底（示例已兜）。", "example": "${default(request.form.username, 'N/A')}", "returns": "string"},
     {"name": "path.x", "category": "context", "kind": "expr", "signature": "path.<name>", "description": "路径参数。接口 path 写成 `/orders/{id}` 时可读 `${path.id}`；没有该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(path.id, '')}", "returns": "string"},
     {"name": "path_params.x", "category": "context", "kind": "expr", "signature": "path_params.<name>", "description": "`path.<name>` 的别名，两种写法等价。", "example": "${default(path_params.id, '')}", "returns": "string"},
-    # 接口级：本次请求期捕获（当前接口的前后置步骤产出，**不落库**，响应结束即消失）。
+    # 接口级：当前接口的变量（本次请求期捕获 + 该接口的上次持久值）。
     # 与下面的 vars.global 是**两个层级**，不是新旧关系——曾有人把两者合并进一个
-    # global，按 2026-10-13 口径已否决：那会让接口级临时值污染项目级命名空间。
-    {"name": "vars.bank.x", "category": "context", "kind": "expr", "signature": "vars.bank.<name>", "description": "当前接口的前置/后置步骤在**本次请求期**捕获出的变量。接口级、不落库，换一个接口就看不到。还没捕获到时用 `default()` 兜底（示例已兜）—— 面板「试运行」不执行前置步骤，这里的值永远是兜底值。", "example": "${default(vars.bank.token, 'N/A')}", "returns": "string"},
+    # global，按 2026-10-13 口径已否决：那会让接口级值污染项目级命名空间。
+    # 2026-10-14：原 `vars.bank` 改名 `vars.interface`（名字与数据银行的
+    # scope 一字不差）。条目文案的完整重写由 Task 12 做，这里只保证示例可渲染。
+    {"name": "vars.interface.x", "category": "context", "kind": "expr", "signature": "vars.interface.<name>", "description": "当前接口的变量：前置/后置步骤在本次请求期捕获出的值 + 该接口上次落库的值（本次优先）。换一个接口就看不到。还没值时用 `default()` 兜底（示例已兜）—— 面板「试运行」不执行前置步骤，这里的值永远是兜底值。", "example": "${default(vars.interface.token, 'N/A')}", "returns": "string"},
     # 项目级：数据银行落库变量（跨接口共享）。2026-10-13 起这是唯一规范名，
     # 原 `vars.project` 已删除、不做别名。
     {"name": "vars.global.x", "category": "context", "kind": "expr", "signature": "vars.global.<name>", "description": "数据银行里的项目级变量（手动定义 + 操作捕获写回），跨接口共享。还没定义时用 `default()` 兜底（示例已兜）—— 面板「试运行」不注入全局变量，这里的值永远是兜底值。", "example": "${default(vars.global.base_url, 'N/A')}", "returns": "string"},
-    # ⚠️ 引擎只保证 `vars.bank` / `vars.global` 两个命名空间存在（见
+    # ⚠️ 引擎只保证 `vars.interface` / `vars.global` 两个命名空间存在（见
     # `context.build_default_context`），自定义命名空间整个缺失时
     # `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
     # 在取属性那一步就抛了，default() 根本拿不到值。必须先给命名空间兜底。
-    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与 vars.bank / vars.global 同级。命名空间本身可能不存在（引擎只保证这两个存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
+    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与 vars.interface / vars.global 同级。命名空间本身可能不存在（引擎只保证这两个存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
 ]
 
 

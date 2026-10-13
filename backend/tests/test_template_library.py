@@ -109,8 +109,8 @@ _EXPECTED = {
 # 不是漏登记）：
 # - `request.form`         —— `_ctx()` 的 body 是 JSON 不是表单，且没有 username 字段，
 #                            取到的必然是兜底值 'N/A'；
-# - `vars.bank.x`          —— `_ctx()` 没造请求期捕获值，恒为兜底值 'N/A'
-#                            （bank 是接口级命名空间，与 global 分层，见 manual.py）；
+# - `vars.interface.x`     —— `_ctx()` 没造接口级变量，恒为兜底值 'N/A'
+#                            （interface 是接口级命名空间，与 global 分层，见 manual.py）；
 # - `vars.<自定义>.x`      —— `_ctx()` 里没有 `my_ns` 命名空间，恒为兜底值 'N/A'。
 # 这几条的拼写正确性由「面板默认上下文」那条用例 + 人工过一遍 description 保证；
 # 要让它们也进表，得往 `_ctx()` 里补造对应的数据。

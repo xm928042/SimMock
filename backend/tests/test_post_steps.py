@@ -285,8 +285,8 @@ async def test_steps_detail_masks_and_truncates(session):
         session, p, name="掩码员", sql=long_sql,
         rules=[{"var": "tk", "path": "$.rows[0].tk"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
-    # 无 scope ⇒ 仅本次请求的接口级捕获，归 vars.bank（不是项目级 vars.global）
-    await _seed_example(session, api, body='{"tk": "${vars.bank.tk}"}')
+    # 无 scope ⇒ 仅本次请求的接口级捕获，归 vars.interface（不是项目级 vars.global）
+    await _seed_example(session, api, body='{"tk": "${vars.interface.tk}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 200, r.text
@@ -407,7 +407,7 @@ async def test_steps_have_no_shared_phase_budget(session, monkeypatch):
         {"op_id": op1.id, "timeout_ms": 5000},
         {"op_id": op2.id, "timeout_ms": 5000},
     ])
-    await _seed_example(session, api, body='{"a": "${vars.bank.v' + str(op1.id) + '}"}')
+    await _seed_example(session, api, body='{"a": "${vars.interface.v' + str(op1.id) + '}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 200, r.text
@@ -625,8 +625,8 @@ async def test_pre_optional_step_denied_grant_records_timeout(
     if raw_timeout is not None:
         step["timeout_ms"] = raw_timeout
     api = await _seed_api(session, p, pre_steps=[step])
-    # 无 scope ⇒ 接口级捕获，归 vars.bank；fallback 也是在 bank 缺名时兜底
-    await _seed_example(session, api, body='{"tk": "${vars.bank.tk}"}')
+    # 无 scope ⇒ 接口级捕获，归 vars.interface；fallback 也是在接口级桶缺名时兜底
+    await _seed_example(session, api, body='{"tk": "${vars.interface.tk}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
     # 门失败的是「可选」步 → 跳过并用 fallback 继续，渲染仍是 200
@@ -677,7 +677,7 @@ async def test_pre_required_step_denied_grant_detail_has_no_timeout(session):
 
 @pytest.mark.asyncio
 async def test_capture_scalar_struct_none_serialization(session):
-    """写回值序列化：int→str、list→JSON、缺失→None（bank 侧同值渲染）。"""
+    """写回值序列化：int→str、list→JSON；零命中（None）**不落库**（§3.1）。"""
     _, p = await _seed(session, "serdes")
     _, op = await _seed_sqlite_op(
         session, p, name="序列化员", sql="SELECT 1 AS n, 's' AS s",
@@ -686,18 +686,20 @@ async def test_capture_scalar_struct_none_serialization(session):
                {"var": "nope", "path": "$.rows[9].x", "scope": "global"},
                {"var": "n2", "path": "$.rows[0].n"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
-    # n2 无 scope ⇒ 接口级捕获，归 vars.bank（保持原生 int，不进落库序列化）
-    await _seed_example(session, api, body='{"n": "${vars.bank.n2}"}')
+    # n2 无 scope ⇒ 接口级捕获，归 vars.interface（保持原生 int，不进落库序列化）
+    await _seed_example(session, api, body='{"n": "${vars.interface.n2}"}')
     async with _client() as c:
         r = await c.get(f"/mock/{p.code}/v")
     assert r.status_code == 200, r.text
-    # bank 上下文保持原生类型；写回落库才序列化（int→str、list→JSON、缺失→None）
+    # 接口级上下文保持原生类型；写回落库才序列化（int→str、list→JSON）。
+    # 零命中的 nope **没有行**：捕到但为空不是值，落 NULL 会让下一次请求的
+    # 「上次持久值」兜底读到 NULL（2026-10-14 与 bank.py 侧同口径）。
     assert r.json() == {"n": 1}
     rows = {v.name: v.value for v in (await session.execute(
         select(BankVariable).where(BankVariable.project_id == p.id))).scalars().all()}
     assert rows["n"] == "1"
     assert json.loads(rows["rows"]) == [{"n": 1, "s": "s"}]
-    assert rows["nope"] is None
+    assert "nope" not in rows, "零命中不落库（写 NULL 会击穿下一次请求的兜底）"
 
 
 @pytest.mark.asyncio

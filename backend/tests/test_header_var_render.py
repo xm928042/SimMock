@@ -1,7 +1,7 @@
 """响应头 value 模板渲染：自动识别守卫 + 失败保底 + CR/LF 拦截。
 
 契约（与前端 varTokens.shouldRender / 手册 §6.2 三方对账，R2 契约审计）：
-仅“已知”（函数库函数名 / request. / faker. / path. / vars.global. / vars.global.）
+仅“已知”（函数库函数名 / request. / faker. / path. / vars.interface. / vars.global.）
 才求值，其余一律按字面量透出——未知表达式永不求值（防存量字面误伤）。
 """
 import json
@@ -52,6 +52,20 @@ def test_global_var_renders():
     assert _header_expr_known("vars.global.token") is True
     ctx = _ctx(vars={"global": {"token": "p123"}})
     assert _render_header_value("T-${vars.global.token}", ctx, 1, "X-T") == "T-p123"
+
+
+def test_interface_var_renders():
+    # 2026-10-14：接口级命名空间 bank→interface，白名单同步改名
+    assert _header_expr_known("vars.interface.token") is True
+    ctx = _ctx(vars={"interface": {"tok": "i123"}})
+    assert _render_header_value("T-${vars.interface.tok}", ctx, 1, "X-T") == "T-i123"
+
+
+def test_legacy_bank_namespace_not_known():
+    # 硬切、不留别名：${vars.bank.x} 已被删除，响应头按字面量透出、永不求值
+    # （若哪天又能渲染，说明 bank 被悄悄加回来当别名了）
+    assert _header_expr_known("vars.bank.token") is False
+    assert _render_header_value("T-${vars.bank.tok}", _ctx(), 1, "X-T") == "T-${vars.bank.tok}"
 
 
 def test_dict_braces_expression_renders():
