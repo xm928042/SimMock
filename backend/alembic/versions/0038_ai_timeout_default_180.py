@@ -21,13 +21,7 @@ branch_labels = None
 depends_on = None
 
 
-def _is_mysql() -> bool:
-    return op.get_bind().dialect.name == "mysql"
-
-
 def upgrade() -> None:
-    if not _is_mysql():
-        return
     op.alter_column(
         "mockplat_ai_configs",
         "timeout_s",
@@ -38,8 +32,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if not _is_mysql():
-        return
     op.alter_column(
         "mockplat_ai_configs",
         "timeout_s",

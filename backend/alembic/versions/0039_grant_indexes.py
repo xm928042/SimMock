@@ -51,10 +51,6 @@ _TBL = "mockplat_datasource_user_grants"
 _TRIPLE = "uk_datasource_user_grants_triple"
 
 
-def _is_mysql() -> bool:
-    return op.get_bind().dialect.name == "mysql"
-
-
 def _triple_unique_name(conn) -> str | None:
     """查当前 (preset_id, project_id, user_id) 三元唯一索引的真实名字。
 
@@ -91,8 +87,6 @@ def _rename(conn, frm: str, to: str) -> None:
 
 
 def upgrade() -> None:
-    if not _is_mysql():
-        return
     current = _triple_unique_name(op.get_bind())
     if current is None or current == _TRIPLE:
         return  # 已是目标名（或表不存在），幂等退出
@@ -100,8 +94,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if not _is_mysql():
-        return
     current = _triple_unique_name(op.get_bind())
     if current is None or current != _TRIPLE:
         return
