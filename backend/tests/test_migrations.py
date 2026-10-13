@@ -153,26 +153,6 @@ def _restore_db_url(old_url: str | None):
     _gs.cache_clear()  # type: ignore[attr-defined]
 
 
-def _sqlite_batch_nullable(sync_url: str, table: str, column: str):
-    """测试脚手架：SQLite 下等效置列可空（batch 重建表）。
-
-    只用于模拟"真实 SQLite 库经 create_all 已是新模型"的状态，
-    让冻结的历史迁移守卫跳过不支持的语法；不替代任何迁移逻辑。
-    """
-    import sqlalchemy as _sa
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-
-    engine = create_engine(sync_url)
-    with engine.begin() as conn:
-        ctx = MigrationContext.configure(conn)
-        ops = Operations(ctx)
-        with ops.batch_alter_table(table) as batch:
-            batch.alter_column(column, existing_type=_sa.Integer(),
-                               nullable=True)
-    engine.dispose()
-
-
 # ---- 0035 拍平：MySQL 临时库（禁 sqlite，方言差异 sqlite 会漏检） ----
 
 def _run(coro):

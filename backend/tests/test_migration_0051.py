@@ -6,8 +6,12 @@
 
 - SQLite 上跑到 0051 会**明确 RuntimeError**（`test_sqlite_is_refused_loudly`
   守着，防「静默跳过 → 版本号推进了但结构没改」的 schema 漂移）；
-- 任何「SQLite 全链 0→head」的用例一律钉在 0050（最后一个支持 SQLite 的版本）：
-  本文件末尾的 ``test_sqlite_is_refused_loudly`` 就是钉在 0050 再往上撞 0051。
+- SQLite 上**连历史迁移都跑不完整**了（Task 2c，2026-10-13）：0007a 的建 FK、
+  0010/0014 的改列与约束原本都带「仅 MySQL」分支，那些 SQLite 分支已随应用自身
+  存储退场整段删除，SQLite 链走到 0007a 就撞 ``NotImplementedError: No support
+  for ALTER of constraints in SQLite dialect``。所以本文件末尾的
+  ``test_sqlite_is_refused_loudly`` 不再跑 SQLite 全链，改为把版本号 **stamp**
+  到 0050 再往上撞 0051（0051 的守卫在任何 DDL 之前抛，空库足以验证「拒绝」）。
   （tests/test_migrations.py 里原有那条 SQLite 全链用例已随测试基线退役改造为
   MySQL 版，见其 ``test_migration_head_keeps_request_logs_id_bigint_autoincrement``。）
 
@@ -298,6 +302,16 @@ def test_sqlite_is_refused_loudly(alembic_cfg, tmp_path, monkeypatch):
     这是本文件**唯一**碰 SQLite 的用例，而且它验的是「拒绝」而不是「结果」：
     0051 之后的 SQLite 迁移结果不再被验证（2026-10-13 裁决）。
 
+    ⚠️ **为什么不跑 SQLite 全链，改用 ``stamp``**（Task 2c，2026-10-13）：原版
+    是「SQLite 跑到 0032 → 打补丁 → 跑到 0050 → 撞 0051」，靠的是历史迁移里
+    还留着的 SQLite 分支。Task 2c 把 0007a/0010/0014/0035/0036 的 SQLite 分支
+    按裁决删净后，SQLite 连 0007a 都过不去（建 FK 在 SQLite 上必须整表重建，
+    裸 ``op.create_foreign_key`` 直接 ``NotImplementedError``）——「钉在 0050」
+    这条路本身没了。而本用例要守的两条（**拒绝要 loud** / **版本号不许推进**）
+    都不依赖 0050 的真实结构：``_require_mysql()`` 是 ``upgrade()`` 的第一行，
+    任何 DDL 之前就抛。所以改成 ``stamp`` 出「版本号=0050 的空库」再往上撞，
+    守的东西一字未变（守卫被挪到 DDL 之后、或改成静默 return，本用例照样红）。
+
     ⚠️ **URL 为什么是"注入"而不是设环境变量**（2026-10-13 改）：应用自身存储
     已只支持 MySQL，`MOCKAPI_DB_URL=sqlite+...` 在 `app/config.py` 的 db_url
     校验处就被拒了（那层有它自己的用例：test_config.py 的
@@ -312,8 +326,6 @@ def test_sqlite_is_refused_loudly(alembic_cfg, tmp_path, monkeypatch):
     """
     from app.config import get_settings as _real_get_settings
 
-    from tests.test_migrations import _sqlite_batch_nullable
-
     db = tmp_path / "refuse_0051.db"
     # 注入到 alembic 那一层（见 docstring）：绕开 config 的 sqlite 校验
     monkeypatch.setattr(
@@ -321,12 +333,8 @@ def test_sqlite_is_refused_loudly(alembic_cfg, tmp_path, monkeypatch):
         lambda: _real_get_settings().model_copy(
             update={"db_url": f"sqlite+aiosqlite:///{db}"}),
     )
-    command.upgrade(alembic_cfg, "0032")
-    # 0033 原版在 SQLite 下是裸 ALTER COLUMN，历史文件已冻结不改 —— 先补丁
-    # 才能继续往上走到 0050（test_migrations.py 的同款做法）。
-    _sqlite_batch_nullable(f"sqlite:///{db}", "mockplat_audit_logs",
-                           "project_id")
-    command.upgrade(alembic_cfg, "0050")   # 最后一个支持 SQLite 的版本
+    # 只推版本号，不跑 DDL（见 docstring：SQLite 上全链已跑不通）。
+    command.stamp(alembic_cfg, "0050")
     with pytest.raises(RuntimeError, match="仅支持 MySQL"):
         command.upgrade(alembic_cfg, "0051")
     # 版本号**必须停在 0050**：抛错却把 version_num 推进了，就是"看起来

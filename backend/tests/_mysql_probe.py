@@ -10,8 +10,8 @@
 记在一个与另两个文件平级的测试文件里。抽到这里之后，三处消费方有共同的家。
 
 这里只放「建/删临时库 + 连接串」这种与具体迁移无关的机械件；迁移断言
-helper（``_precreate_system_settings_mysql``、``_sqlite_batch_nullable`` 等）
-仍留在 ``test_migrations.py``，因为它们是按迁移语义定制的。
+helper（``_precreate_system_settings_mysql`` 等）仍留在
+``test_migrations.py``，因为它们是按迁移语义定制的。
 
 账号口径：连服务用 **root**（建库需要 CREATE DATABASE，mockuser 没有），
 连库用 **mockuser/mockpass**（与 ``dev-start.sh`` 的 ``MYSQL_USER``/
