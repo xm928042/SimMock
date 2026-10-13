@@ -148,9 +148,10 @@ for _n in _INTERNAL:
 #
 # 值 = 「允许使用该方法的 locale」。不在集合内 → 报错并列出可用值。
 CONCEPT_SCOPED: dict[str, frozenset[str]] = {
-    # 美国州名。实测真本地的有 30 个 locale（含 de_DE/it_IT/pt_BR/hi_IN…），
-    # 剩下 28 个是 en 兜底漏出来的（bg_BG→Delaware、lt_LT→Oregon）。
-    # 这份允许集只列**确认为英语系或确认本地实现**的，其余一律拦。
+    # 美国州名。实测真本地的只有 6 个 locale（pt_BR/it_IT/id_ID/ro_RO/vi_VN 及
+    # 无碰撞的 es_MX、hy_AM…）+ 全部英语系；其余 29 个（bg_BG→Delaware、
+    # lt_LT→Oregon…）都是 en 兜底漏出来的，一律拦。
+    # 这份允许集只列**确认为英语系或确认本地实现**的（判据见 _probe_state_locales）。
     "state": frozenset(),          # ← 运行时填，见 _probe_state_locales()
     "state_abbr": frozenset(),     # ← 同上
     # 美军现役/退役单位专用地址（APO/AE/FPO）。33 个 locale 都返回同一套，
@@ -170,21 +171,85 @@ CONCEPT_SCOPED: dict[str, frozenset[str]] = {
 # 邮编/地址前缀类**不在**上表：通用概念，拦掉会误伤 ja_JP/de_DE 的正确数据。
 # 它们的回退值格式合法（只是不代表当地），代价由手册提醒承担。
 
-#: 50 个美国州名（+ DC）。用来判断「这个 state 值是不是英语兜底漏出来的」。
-_US_STATES = frozenset("""
-Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware Florida
-Georgia Hawaii Idaho Illinois Indiana Iowa Kansas Kentucky Louisiana Maine Maryland
-Massachusetts Michigan Minnesota Mississippi Missouri Montana Nebraska Nevada Ohio
-Oklahoma Oregon Pennsylvania Tennessee Texas Utah Vermont Virginia Washington
-Wisconsin Wyoming District of Columbia
-""".split())
+# ---------------------------------------------------------------------------
+# 「是不是 en 兜底漏出来的」判据用的两个值域集合
+# ---------------------------------------------------------------------------
+# 判据是「采到的值落在 **en provider 的完整值域** 里 → 可疑（可能就是 en 兜底）」。
+# ⚠️ 所以这两个集合必须是 en provider 实际能产出的**全部**值 —— 少一个，真兜底的
+# locale 就有概率被误判成「本地实现」。2026-10-14 复审实测出两处都不全（faker 37.x）：
+#
+# 1. `_US_STATE_ABBR` 原先只有 50 州 + DC（51 个），**漏了 en 同样会产出的 8 个属地**
+#    缩写（AS 美属萨摩亚 / FM 密克罗尼西亚 / GU 关岛 / MH 马绍尔群岛 / MP 北马里亚纳 /
+#    PR 波多黎各 / PW 帕劳 / VI 美属维尔京）。en 的 state_abbr 值域实为 **59** 个，
+#    于是 29 个真兜底 locale（bg_BG 等）每次采样有约 15% 概率落到属地值上而被判「本地」。
+#    单次采样下这已经让允许集多出约 28 个假项；**多采样会把它放大成 0.85^K 的必现错误**
+#    （实测 K=8 时允许集从 24 涨到 35~46 且每次不同）。
+# 2. `_US_STATES` 原先写成 `"""...""".split()`，多词州名**被切成了词元**
+#    （"New"/"Hampshire"/"District"/"of" 各自成项），于是 "New Hampshire"、"West Virginia"
+#    这类**根本匹配不上** → 兜底 locale 每次采样有约 20% 概率被判「本地」。这里改成逐项列出。
+#
+# 取值口径：对 `_faker_for("en")` 各实测 3 万次采样取全集（state_abbr 59 / state 50）。
 
-#: 50 州 + DC 的缩写
+#: en provider 的 `state()` 值域（50 个州名；注意它**不含** DC / 属地）。
+#: 用来判断「这个 state 值是不是英语兜底漏出来的」。
+_US_STATES = frozenset((
+    "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado",
+    "Connecticut", "Delaware", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois",
+    "Indiana", "Iowa", "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland",
+    "Massachusetts", "Michigan", "Minnesota", "Mississippi", "Missouri", "Montana",
+    "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico", "New York",
+    "North Carolina", "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania",
+    "Rhode Island", "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah",
+    "Vermont", "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming",
+))
+
+#: en provider 的 `state_abbr()` 值域：50 州 + DC + 8 个属地 = **59** 个。
 _US_STATE_ABBR = frozenset(
-    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS "
-    "MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV "
-    "WI WY DC".split()
+    "AK AL AR AS AZ CA CO CT DC DE FL FM GA GU HI IA ID IL IN KS KY LA MA MD ME MH "
+    "MI MN MO MP MS MT NC ND NE NH NJ NM NV NY OH OK OR PA PR PW RI SC SD TN TX UT "
+    "VA VI VT WA WI WV WY".split()
 )
+
+#: 判定「本地实现」时每个 locale 的**最大**采样次数（早退，本地实现通常 1 次就退出）。
+#:
+#: ## 为什么不能只采样一次（2026-10-14 复审定性的用户可见缺陷）
+#:
+#: `it_IT.state_abbr()` 是**真本地实现**（110 个意大利省代码），其中 17 个
+#: —— AL AR CA CO CT ME MI MN MO MS MT OR PA RI TN VA VT —— **与 en 的缩写同名**。
+#: 单次采样下 it_IT 有 17/110 = **15.5%** 概率恰好吃到同名值 → 被判成「en 兜底」
+#: 而踢出允许集。而手册面板里 state_abbr 的示例正是写死的
+#: `${faker("it_IT").state_abbr()}`（`faker_doc._EXAMPLES`）→ **每个进程**有
+#: 12~15% 概率这一条渲染报「it_IT 没有这个概念」。任何 it_IT 项目里这个写法
+#: 都会随机报错，不只是测试噪声。
+#:
+#: ## 为什么是 12
+#:
+#: 采样 K 次、「只要出现过一次值域外的值就判本地」，误判率降到 p^K（p = 该 locale
+#: 本地值的同名碰撞率）。在上面两个集合**补全之后**，各 locale 的实测 p 分两类：
+#:   - 29 个真兜底 locale：p = 1.0 —— 每次采样都落在 en 值域里，K 次如实否掉，
+#:     对 K 不敏感（**这正是补全集合换来的确定性**）；
+#:   - 6 个真本地 locale：p 最高的是 pt_BR 0.255，其次 it_IT 0.184 / id_ID 0.151 /
+#:     ro_RO 0.119 / vi_VN 0.043 / es_MX 与 hy_AM 0。
+#: K=12 时最坏一个（pt_BR）的误判率 0.255^12 = **7.6e-8**，it_IT 只有 1.5e-9。
+#: 早退把本地实现的成本压回约 1 次采样，所以整轮探测仍是一次性的几十毫秒
+#: （实测 K=12 约 60ms，惰性求值 + 进程内缓存，不在 import 期跑）。
+_PROBE_SAMPLES = 12
+
+
+def _has_local_sample(sample, foreign: frozenset[str], k: int = _PROBE_SAMPLES) -> bool:
+    """采样 ``sample`` 至多 k 次：出现过任一非 ``foreign`` 值 → 判「本地」（早退）。
+
+    k 次全是 ``foreign`` 里的值 → 判「是 en 兜底漏出来的」，返回 False。
+
+    ⚠️ **不要试图用 `seed_instance()` 把它变成确定性**：`_faker_for()` 返回的是
+    **全进程共享**的渲染实例，seed 会把整个进程后续所有 `${faker.*}` 的输出钉死
+    ——正是模块 docstring 黑名单里点名要拦的进程级破坏。这里只多采几次、
+    不碰任何 RNG 状态。
+    """
+    for _ in range(k):
+        if sample() not in foreign:
+            return True
+    return False
 
 
 def _probe_state_locales() -> tuple[frozenset[str], frozenset[str]]:
@@ -204,10 +269,20 @@ def _probe_state_locales() -> tuple[frozenset[str], frozenset[str]]:
 
     ## 判据与代价
 
-    单次采样 + 「值落在美国州名/缩写集合里 → 判为兜底」。
-    只采样一次是为了把 93×2 次调用压到可接受（几十毫秒级）。
-    理论上会漏判：某个 locale 的本地值恰好叫 "Georgia"（高加索地名同形）
-    会被误判为兜底 —— 相比「手工维护 93 项名单必然过期」，这个代价可接受，
+    每个 locale 采样至多 `_PROBE_SAMPLES` 次，**只要出现过一次落在 en 值域之外的值
+    就判为本地**（早退）；K 次全落在值域内 → 判为 en 兜底。只采样一次不够：
+    it_IT 有 15.5% 概率被同名值误伤（见 `_PROBE_SAMPLES`）。
+
+    ⚠️ **判据成立的前提是两个值域集合必须完整**（en 实际能产出的每一个值都在里面）。
+    漏一个，真兜底的 locale 就有概率采到"域外值"而被判成本地 —— 多采样会把这种
+    漏判放大到必现。集合的补全记录见 `_US_STATES` / `_US_STATE_ABBR` 处的注释。
+
+    早退是为了压成本：本地实现的 locale 通常第 1 次采样就退出，只有真兜底的
+    locale 才会走满 K 次（它们 p=1.0，无论如何都要走满）。
+
+    仍然会漏判的一种：某个 locale 的本地值**恒定**是同一个值、且恰好落在 en 值域里
+    （比如某个 locale 只有一个省份缩写 "CA"）—— 多采样救不了「只有一个取值」的
+    provider，会被误判为兜底。相比「手工维护 93 项名单必然过期」，这个代价可接受，
     且真出现时表现为「该 locale 下 state 报错」，不是给出错数据。
     """
     ok_state: set[str] = set()
@@ -222,9 +297,9 @@ def _probe_state_locales() -> tuple[frozenset[str], frozenset[str]]:
             continue
         try:
             inst = _faker_for(loc)
-            if inst.state() not in _US_STATES:
+            if _has_local_sample(inst.state, _US_STATES):
                 ok_state.add(loc)
-            if inst.state_abbr() not in _US_STATE_ABBR:
+            if _has_local_sample(inst.state_abbr, _US_STATE_ABBR):
                 ok_abbr.add(loc)
         except Exception:  # noqa: BLE001 — 探测失败视为「不真实本地」
             continue

@@ -487,3 +487,63 @@ def test_labels_table_has_no_stale_entries():
     real = set(_public_methods())
     stale = set(_LABELS) - real
     assert not stale, f"_LABELS 里有实现已不存在的方法: {sorted(stale)}"
+
+# ---------------------------------------------------------------------------
+# 5) state / state_abbr 的「本地实现」探针必须**跨进程稳定**
+# ---------------------------------------------------------------------------
+# 背景（2026-10-14 复审定性）：探针原先对每个 locale 只采样一次，判据是
+# 「这次采到的值不在美国州名/缩写集合里 → 判为本地实现」。而 it_IT 的
+# state_abbr 是**真本地实现**（110 个意大利省代码），其中 17 个（AL/AR/CA/CO/
+# CT/ME/MI/MN/MO/MS/MT/OR/PA/RI/TN/VA/VT）**与美国州缩写同名** —— 单次采样有
+# 17/110 = 15.5% 概率把 it_IT 误判成「en 兜底」而踢出允许集。手册面板里
+# state_abbr 的示例恰好写死 it_IT（`${faker("it_IT").state_abbr()}`），
+# 于是**每个进程**有 12~15% 概率这一条渲染报错。这不是测试噪声，是用户可见的
+# 产品缺陷：任何 it_IT 项目里这个写法都会随机报错。
+
+
+def _fresh_probes(n: int) -> list[tuple[frozenset[str], frozenset[str]]]:
+    """**绕过缓存**直连探针跑 n 次（缓存只保证同进程内稳定，掩盖不了跨进程掷骰子）。"""
+    from app.template.functions.faker_fns import _probe_state_locales
+
+    return [_probe_state_locales() for _ in range(n)]
+
+
+def test_state_probe_is_repeatable_within_a_process():
+    """同一进程内重复探测必须给出**逐字相同**的允许集（防跨进程 flake 回归）。
+
+    为什么这条能防「跨进程不确定」：`_state_scopes()` 的缓存只让同一进程内**重复调用**
+    稳定，而线上 flake 恰恰是「每个进程各自掷一次骰子」——进程 A 把 it_IT 判成本地、
+    进程 B 判成兜底。所以这里**绕过缓存**直连 `_probe_state_locales()` 连跑 12 次：
+    单次采样的实现在 12 次里几乎必然出现两种不同结果（单次采样下允许集大小在
+    20~27 之间随机漂移，实测 40 次里 7 种不同结果），多采样实现则次次相同。
+    """
+    results = _fresh_probes(12)
+    # **两个**允许集都要稳定：state_abbr 的抖动来自 it_IT 类同名碰撞，state 的抖动
+    # 来自两个值域集合没补全时真兜底 locale 的漏判（见 _US_STATES 处注释）。
+    distinct = {(tuple(sorted(r[0])), tuple(sorted(r[1]))) for r in results}
+    assert len(distinct) == 1, (
+        f"探针跨次不确定：12 次里出现 {len(distinct)} 种允许集（state / state_abbr）"
+        " —— 采样次数退回了单次，或两个值域集合又漏了值"
+    )
+
+
+def test_it_it_is_stably_in_the_state_abbr_allow_set():
+    """`state_abbr` 的**文档示例所用 locale** 必须在允许集里，且**每次都成立**。
+
+    定点理由（不是随手挑的 locale）：`faker_doc._EXAMPLES["state_abbr"]` 写死
+    `${faker("it_IT").state_abbr()}`，它一旦掉出允许集，`_concept_error` 就会抛
+    「it_IT 没有这个概念」→ 手册面板这一条必红（用户可见）。
+    缓存值也要看一眼：用户走的是缓存路径，缓存里没有就是当场坏。
+    """
+    from app.template.faker_doc import _EXAMPLES
+    from app.template.functions.faker_fns import _state_scopes
+
+    assert 'faker("it_IT")' in _EXAMPLES["state_abbr"], (
+        "示例已不再用 it_IT —— 这条定点用例的前提变了，请同步改判据"
+    )
+    assert "it_IT" in _state_scopes()[1], "缓存里的允许集没有 it_IT（用户路径当场坏）"
+    missing = [i for i, (_, abbr) in enumerate(_fresh_probes(12)) if "it_IT" not in abbr]
+    assert not missing, (
+        f"it_IT 在 12 次新鲜探测里掉出允许集 {len(missing)} 次"
+        "（单次采样实现下每次约 15.5%）"
+    )
