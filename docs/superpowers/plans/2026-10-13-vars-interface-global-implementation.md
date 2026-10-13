@@ -453,6 +453,13 @@ git commit -m "feat(vars): upsert 泛化——scope 随 item + api_id 谓词隔�
 
 ### Task 5: mock 渲染管线兜底链路（§5.1 核心）
 
+> **附带认领（2026-10-14 裁决）**：两条既有红在本计划各 task 的文件清单里**无归属**，本 task 收口——
+> `tests/test_bank.py::test_pre_steps_real_mysql_injects_bank_vars` 与
+> `tests/test_datasource_authz_split.py::test_mock_call_preset_follow_row_allowed_without_user_grant`。
+> 根因（Task 3 复审定性）：夹具的捕获规则**不带 scope** → 按新缺省落 interface 内存桶，而用例模板写
+> `${vars.global.*}` → undefined。**修法是给这两处夹具的规则显式加 `"scope": "global"`**
+> （`_set_capture` 与 `test_bank.py:247` 一带，约 2 行），不是改产品代码。
+
 **Files:**
 - Modify: `backend/app/routers/mock.py:290-297`（_load_bank_vars 合并查询）、:559-613/:781-791（vars_ctx 装载/upsert/死代码删除）、:322（_HEADER_KNOWN_NS）、:541-551（bank-usage 正则）
 - Modify: `backend/app/template/context.py:143`（保证集合）
@@ -580,6 +587,16 @@ git commit -m "feat(vars): mock 管线两层持久值一次查询装载 + interf
 > 而前端 `utils/opCaptureRules.ts:119` 仍发 `'project'|'bank'` → **保存捕获规则必 422**（Task 3 实测确认）。
 > 这是功能性断裂，且与本 task 同类（前端 scope 口径），故前移；不修则整个一期的交付物都处于
 > "前端无法保存捕获规则"的状态。Task 9 因此只剩试运行 api_id 透传那部分。
+>
+> ⚠️ **必须同时改"读方向"，否则引入静默降级**（Task 3 复审指出，这是它的独立发现）：
+> `utils/opCaptureRules.ts:71` 的 `global: r.scope === 'project'` —— 后端现在存 `'global'`，
+> 不改这行则**已有规则回显成"未勾选全局"**，用户一旦"打开再保存"就会把 global 规则**静默降级成 interface**
+> （正是本计划要消灭的静默 undefined 类）。**Task 6 的验收必须包含"打开一个已存 global 规则的操作 →
+> 复选框仍是勾选态 → 保存后 scope 不变"这条往返用例。**
+> 另两处计划文件清单未列的陈旧字面量，一并纳入本 task：`frontend/src/api/bank.ts:46-58`（`CaptureRule.scope` 类型联合）、
+> `frontend/src/utils/tplCompletion.ts:55`（`VARS_NAMESPACES = ['bank','global']`）。
+> 守卫：`frontend/scripts/op-capture-rules.test.mts` 现把旧字面量钉死（:63-64/:75/:115-124/:131-133/:330），
+> 实测"守卫全绿而契约已断"——改代码时必须同步改守卫并做变异验证。
 
 
 **Files:**
