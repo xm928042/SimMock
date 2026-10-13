@@ -25,7 +25,10 @@ frontend/dist/
 # 这些 .js 是 .ts/.vue 的本机产物，不应入库
 frontend/src/**/*.vue.js
 
-# 联调用 SQLite 文件 + 环境变量；不入库
+# 本地环境文件 + 任何本地库文件；不入库
+# （2026-10-13 起应用自身存储只支持 MySQL，backend/ 下不再生成 SQLite 测试库；
+#   这条 *.db 忽略保留作防误提交——数据银行的 SQLite 数据源可以是任意路径，
+#   包括有人图省事把库文件放在这里。）
 backend/*.db
 backend/.env
 frontend/src/api/*.js

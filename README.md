@@ -88,7 +88,7 @@
 | 层 | 技术 |
 |----|------|
 | 后端 | FastAPI (Python 3.13) · SQLAlchemy 2.x(异步) · Alembic |
-| 数据库 | MySQL 8.0（生产）/ SQLite（测试）|
+| 数据库 | MySQL 8.0（生产 + 测试，唯一方言）|
 | 前端 | Vue 3 + TypeScript + Vite + Element Plus |
 | 模板引擎 | Jinja2 沙箱 + 自定义 JSON 指令扩展 |
 | 容器 | Docker（单容器：前端 dist + 后端 + Mock 引擎 + uvicorn）|
@@ -265,8 +265,8 @@ cd frontend && npm run build   # vue-tsc 类型检查 + vite build
 
 > 每条都来自真实踩坑，先看这里。
 
-- **`pytest` 报无法连接 MySQL**：测试默认用内存 SQLite（`conftest.py` 自动注入 `MOCKAPI_DB_URL=sqlite+aiosqlite:///:memory:`）。若仍报错，检查是否有残留环境变量：`unset MOCKAPI_DB_URL`
-- **`NOT NULL constraint failed: request_logs.id`**：旧 alembic 迁移把 SQLite `id` 写成 BIGINT 无法成 rowid 别名；已修。若在 SQLite 拉到旧库，删 `mockapi_dev.db` 重跑 `alembic upgrade head`
+- **`pytest` 报无法连接 MySQL / 库不存在**：测试基线只有一个方言 MySQL 8（应用自身存储 2026-10-13 起不再支持 SQLite），默认库 `mockapi_test@127.0.0.1:13306`。启动期会给一句能照做的报错，照做即可：`docker start mockapi-mysql`；库没建时 `docker exec mockapi-mysql mysql -uroot -proot -e "CREATE DATABASE IF NOT EXISTS mockapi_test;"`。要换库就设 `MOCKAPI_DB_URL`（并行会话各自一个库，别共用）
+- **`MOCKAPI_DB_URL` 设成 sqlite 启动就报错**：这是刻意为之 —— 迁移链自 0051 起只支持 MySQL，放行 sqlite 只会等跑迁移才炸。SQLite 仍可作为**被查询的数据源**（数据银行数据源配置），那是另一条路径
 - **后端起不来 / 连不上 MySQL**：多半是 `backend/.env` 缺失或端口与 `dev-start.sh` 不一致（应为 `13306`/`mockuser`/`mockpass`）。见上方环境变量表
 - **`pip install -e .` 报 `setuptools>=40.8.0`**：先 `pip install --upgrade pip setuptools wheel`
 - **改主密钥后旧数据解密失败**：主密钥轮换需保留旧密钥在 `MOCKAPI_ENC_LEGACY_KEYS`

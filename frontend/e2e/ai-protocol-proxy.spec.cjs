@@ -1,7 +1,7 @@
 /**
  * AI 多协议 + 出口代理 UI 自动化（2026-09-13 spec 落地验证）。
  *
- * 环境：真实后端（127.0.0.1:18001，临时 sqlite 库）+ 真实前端 dev（:15173）。
+ * 环境：真实后端（127.0.0.1:18001，MySQL 测试库）+ 真实前端 dev（:15173）。
  * 用 playwright 核心库（chromium headless shell）直驱，无需 @playwright/test。
  * 登录走真实 /api/v1/auth/login，token 注入 localStorage。
  * 联通测试不断言上游连通性（无真实 Key），只断言协议/探测文案行存在。

@@ -128,8 +128,11 @@ docker exec mockapi-mysql mysql -umockuser -pmockpass mockapi -e \
 cd backend && .venv/bin/pytest -q
 ```
 
-Tests use in-memory SQLite by default (configured in `tests/conftest.py`),
-so they do NOT need MySQL or Docker.
+Tests run against a real MySQL 8 (`tests/conftest.py` defaults to
+`mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test`), so Docker with the
+`mockapi-mysql` container must be up. SQLite is not supported as the app's own
+storage (only as a queried datasource); `MOCKAPI_DB_URL` pointing at sqlite is
+rejected at startup.
 
 ## Docker Deployment (production-style)
 
@@ -176,7 +179,7 @@ curl -s http://localhost:8080/api/v1/health
 | `mockapi_schema.sql` | DDL for all 8 tables + admin user |
 | `Dockerfile` | Multi-stage build: frontend + backend -> single image |
 | `DEPLOY.md` | Production deployment guide |
-| `backend/tests/conftest.py` | Test config (auto SQLite in-memory) |
+| `backend/tests/conftest.py` | Test config (MySQL test DB, defaults to mockapi_test) |
 | `backend/app/config.py` | Settings module (reads MOCKAPI_ env vars) |
 
 ## Troubleshooting

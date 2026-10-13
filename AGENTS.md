@@ -66,12 +66,18 @@ In Docker containers, use `host.docker.internal:13306` instead of `127.0.0.1:133
    后端 `cd backend && .venv/bin/pytest <相关测试文件> -q` 全过；
    前端改动必跑 `cd frontend && ./node_modules/.bin/vue-tsc --noEmit` 干净；
    迁移脚本必须在临时库试跑 upgrade/downgrade（绝不碰开发/生产库）。
-   **测试库唯一性（2026-09-14 起强制执行）**：验证测试统一使用 MySQL，拒绝使用 sqlite。
-   命令：`MOCKAPI_DB_URL=mysql+aiomysql://mockuser:mockpass@127.0.0.1:13306/mockapi_test pytest <文件> -q`
-   （先建库 `mockapi_test`）。原因：sqlite 与 MySQL 方言差异会导致漏检——实测沉淀
-   `NULLS LAST`（MySQL 1064）、保留字裸写 `key`（MySQL 1064）、`is_(True)` 布尔语义等三类问题在 sqlite 下全绿。
-   双库兼容写法：排序用 `Model.col.is_(None), Model.col.asc()` 代替 `nulls_last()`；
-   裸 SQL 中保留字（key/value）用反引号包裹。
+   **测试库唯一性（2026-09-14 起强制执行；2026-10-13 起升级为"唯一方言"）**：应用自身存储
+   只支持 MySQL —— SQLite 已从存储、迁移链与测试基线中移除，不再是一个"可以放行的次选"：
+   `app/config.py` 的 db_url 校验会直接拒绝 sqlite 连接串，`tests/conftest.py` 默认注入
+   `mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test` 并在启动期检查可达性/库是否存在
+   （报错会给出照做即可的命令）。**SQLite 仅作为"被查询的数据源"保留**（数据银行数据源配置），
+   与本条无关，不要连它一起清。
+   所以通常不再需要设 `MOCKAPI_DB_URL`：`cd backend && .venv/bin/pytest <文件> -q` 就跑在
+   `mockapi_test`（先 `docker start mockapi-mysql`，库不存在时用 root 建）。
+   写 SQL 仍按 MySQL 口径：排序用 `Model.col.is_(None), Model.col.asc()` 代替 `nulls_last()`
+   （MySQL 1064）；裸 SQL 中保留字（key/value）用反引号包裹。
+   历史原因：方言差异曾导致漏检 —— 实测沉淀 `NULLS LAST`（MySQL 1064）、保留字裸写 `key`
+   （MySQL 1064）、`is_(True)` 布尔语义等问题在 sqlite 下全绿。
 3. **测试工程师测试**：用等价类/边界值方法覆盖 spec 测试计划矩阵之外至少 5 个边界用例
    （脏数据、空值、截断、SSRF 拦截、跨协议字段串扰等），临时脚本一律放 /tmp，不污染工作区；
    输出含命令、退出码、PASS/FAIL 证据的测试报告，缺陷按阻塞/严重/一般分级。
