@@ -13,8 +13,9 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
-# 迁移要在 MySQL 与 SQLite 双方言跑：MEDIUMTEXT 是 MySQL 专用类型，
-# 统一用 Text + with_variant 声明（SQLite 编译为 TEXT）。
+# MEDIUMTEXT 是 MySQL 专用类型：声明处统一写 Text + with_variant(MEDIUMTEXT(),
+# "mysql")（与 app/models 的写法逐字同形），MySQL 上编译为 MEDIUMTEXT。
+# 2026-10-13 起应用自身存储只跑 MySQL，早先"双方言跑"的动因已消失。
 _MT = sa.Text().with_variant(MEDIUMTEXT(), "mysql")
 
 revision = "0011"
