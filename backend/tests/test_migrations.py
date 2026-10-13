@@ -1116,10 +1116,6 @@ def test_0042_capture_cache_table_reversible_mysql():
     - captured_at 用 BIGINT epoch 秒而非 DATETIME：节流窗口要做整数比较，
       与 mockplat_confirm_token_uses.consumed_at 同一口径。
     临时库 mockapi_0042snap，不碰开发/生产库。
-
-    ⚠️ **三轮全部钉在 0042 而不是 head**：0051 把这张表 DROP 掉了
-    （快照表退役），升到 head 就什么都没得验。0042 的可逆性本来只与
-    0041/0042 有关，钉住反而让这条用例不再随 head 漂移。
     """
     db = "mockapi_0042snap"
     _run(_recreate_mysql_db(db))
@@ -1143,8 +1139,8 @@ def test_0042_capture_cache_table_reversible_mysql():
 
     try:
         cfg = _make_alembic_cfg(async_url)
-        # ---- 轮 1：upgrade 到 0042（不升 head，0051 会 DROP 这张表）----
-        command.upgrade(cfg, "0042")
+        # ---- 轮 1：upgrade 到 head ----
+        command.upgrade(cfg, "head")
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             cols, pk, n_fk = _struct(conn)
@@ -1195,13 +1191,13 @@ def test_0042_capture_cache_table_reversible_mysql():
             ), {"t": _0042_TBL}).scalar() == 0, "downgrade 后表还在 = 迁移不可逆"
         engine.dispose()
 
-        # ---- 轮 3：再 upgrade 0042，结构必须与首轮逐字一致 ----
-        command.upgrade(cfg, "0042")
+        # ---- 轮 3：再 upgrade head，结构必须与首轮逐字一致 ----
+        command.upgrade(cfg, "head")
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             assert conn.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar() == "0042"
+            ).scalar() == _current_head_revision()
             cols, pk, n_fk = _struct(conn)
             assert cols == _0042_COLS, "重升后列与首轮不一致"
             assert pk == ["project_id", "operation_id"], pk

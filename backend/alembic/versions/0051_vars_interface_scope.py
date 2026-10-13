@@ -1,4 +1,4 @@
-"""0051: bank_variables 双 scope 化（interface/global）+ 捕获快照表退役。
+"""0051: bank_variables 双 scope 化（interface/global）。
 
 Revision ID: 0051
 Revises: 0050
@@ -24,12 +24,18 @@ server_default='global'。**不建 api_id 外键**（见下）。
 差一个字符，ORM 侧就按另一个名字找约束 —— 这类漂移没有任何运行时会喊。
 tests/test_migration_0051.py 直接从 information_schema 读列序比对。
 
-downgrade 的两处已知损失（spec §9.4/§9.6，与快照表重建空表同级）：
-1. 快照表建成**空表**，历史快照不恢复；
-2. 接口级变量退化为项目级变量：旧唯一约束是二元的 (project_id, name)，
-   比新的三元严，同名跨 scope 必须二选一（删行规则见
-   ``_drop_legacy_name_collisions``；同名撞车时**删 interface 行、留 global
-   行**，spec §9.6 已补记该分支语义）。
+**本迁移不动捕获快照表**（2026-10-13 裁决，spec §9.4 改判）：DDL 必须与
+「碰这张表的代码」同一批进退。`mockplat_bank_operation_capture_cache` 的 DROP
+与其代码层删除（`services/capture_cache.py` 的 record_capture、capture-snapshot
+端点、`services/cascade.py` 的清理行）一起移到 **Task 11 的新迁移 0052**。
+背景见 upgrade() 末尾那段教训记录（0051 曾 DROP 过它，alembic 建的 MySQL 库上
+因此出现破损窗口，而 create_all 建的测试库全绿 —— DDL 先行、代码滞后）。
+
+downgrade 的一处已知损失（spec §9.6）：
+接口级变量退化为项目级变量：旧唯一约束是二元的 (project_id, name)，
+比新的三元严，同名跨 scope 必须二选一（删行规则见
+``_drop_legacy_name_collisions``；同名撞车时**删 interface 行、留 global
+行**，spec §9.6 已补记该分支语义）。
 
 **api_id 无外键 —— 已裁决：去 FK 保 STORED**（2026-10-13 spec §4.1）：
 MySQL 8.0 的实测规则是「**STORED 生成列的基列上不能加带 CASCADE / SET NULL /
@@ -65,7 +71,6 @@ branch_labels = None
 depends_on = None
 
 _TBL = "mockplat_bank_variables"
-_SNAP_TBL = "mockplat_bank_operation_capture_cache"
 _OPS_TBL = "mockplat_bank_operations"
 
 # 与 models/bank_variable.py 的 __table_args__ 逐字同构（Task 1 reviewer 的
@@ -203,26 +208,6 @@ def _drop_legacy_name_collisions() -> int:
     return len(drop)
 
 
-def _recreate_snapshot_table() -> None:
-    """downgrade 时把快照表建成**空表**（0042 的建表逐字照抄）。
-
-    历史快照不恢复 —— 已知损失，与「接口级变量退化为项目级」同级
-    （spec §9.4）。照抄 0042 而不是反射：此刻表已被 DROP，没有可反射的对象；
-    两张表长得不一样就等于 downgrade 后少了一张表的形状。
-    """
-    op.create_table(
-        _SNAP_TBL,
-        sa.Column("project_id", sa.Integer(), nullable=False),
-        sa.Column("operation_id", sa.Integer(), nullable=False),
-        sa.Column("captures", sa.JSON(), nullable=False),
-        sa.Column("captured_at", sa.BigInteger(), nullable=False),
-        sa.Column("config_fp", sa.String(length=64), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=True),
-        sa.PrimaryKeyConstraint("project_id", "operation_id",
-                                name="pk_capture_cache"),
-    )
-
-
 # ---------------------------------------------------------------------------
 # upgrade / downgrade
 # ---------------------------------------------------------------------------
@@ -250,9 +235,16 @@ def upgrade() -> None:
     # 'project' 得靠这条 UPDATE 换 —— 只换一半就是「一个库两种拼写并存」。
     op.execute(sa.text(f"UPDATE {_TBL} SET scope='global' WHERE scope='project'"))
     _rewrite_capture_rules_json({"bank": "interface", "project": "global"})
-    # models/__init__.py 的导出已同批删掉（不删则 conftest 的 create_all 会把
-    # 这里 DROP 掉的表建回来，测试库与 alembic 库 schema 分叉）
-    op.drop_table(_SNAP_TBL)
+    # ⚠️ **本迁移不 DROP `mockplat_bank_operation_capture_cache`**
+    # （2026-10-13 裁决，spec §9.4 改判）：DDL 必须与「碰这张表的代码」同一批进退。
+    # 快照表的 DROP 与 capture_cache 代码层删除（services/capture_cache.py 的
+    # record_capture、capture-snapshot 端点、services/cascade.py 的清理行）一起
+    # 移到 **Task 11 的新迁移 0052**。
+    # 教训记录：0051 曾 DROP 过这张表，而 cascade.py / capture_cache.py 仍在引用它，
+    # 于是 **alembic 建出来的 MySQL 库**上出现破损窗口（删项目 → 1146；
+    # capture-snapshot 端点 → 500；mock 请求的 record_capture → 被吞成静默降级）。
+    # 而 create_all 建的测试库因为模型还在 metadata 里、表照样被建回来，**全绿** ——
+    # 正是最危险的那类：DDL 先行、代码滞后。所以在这里拆开，等代码层一起动。
 
 
 def downgrade() -> None:
@@ -274,4 +266,4 @@ def downgrade() -> None:
     op.execute(sa.text(
         f"UPDATE {_TBL} SET scope='project' WHERE scope IN ('global','interface')"))
     _rewrite_capture_rules_json({"interface": "bank", "global": "project"})
-    _recreate_snapshot_table()
+    # 快照表不重建（本迁移没 DROP 过它，见 upgrade 末尾的说明）

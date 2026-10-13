@@ -167,6 +167,79 @@ async def _all_variables(session) -> list[tuple]:
 
 
 # ---------------------------------------------------------------------------
+# alembic 建到 head 的库：cascade 不得撞上"表不存在"（DDL 与代码同步进退的守卫）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def alembic_head_urls():
+    """alembic 一路升到 **head** 的 MySQL 临时库。
+
+    与上面 `nofk_async_url` 的 `create_all` 库刻意不同：`create_all` 只看模型，
+    **跑不出 alembic 独有的 DDL 差异**。2026-10-13 的真实回归正是这样漏掉的 ——
+    0051 曾 DROP `mockplat_bank_operation_capture_cache`，而 `cascade.py` /
+    `capture_cache.py` 仍在引用它：alembic 建的库上删项目直接 1146，create_all
+    建的测试库却全绿（模型还在 metadata 里，表被建回来）。
+    """
+    _skip_if_no_mysql()
+    from tests.test_migrations import (
+        _drop_mysql_db,
+        _make_alembic_cfg,
+        _mysql_urls,
+        _precreate_system_settings_mysql,
+        _recreate_mysql_db,
+        _restore_db_url,
+        _set_async_db_url,
+    )
+
+    from alembic import command
+
+    db = "mockapi_cascade_mighead"
+    asyncio.run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        command.upgrade(_make_alembic_cfg(async_url), "head")
+        yield async_url, sync_url
+    finally:
+        _restore_db_url(old_url)
+        asyncio.run(_drop_mysql_db(db))
+
+
+@pytest.mark.asyncio
+async def test_cascade_delete_projects_on_alembic_head_db(alembic_head_urls):
+    """在 **alembic 建到 head** 的库上删项目：不得因为"某张表不存在"而炸。
+
+    守住的具体断层：`cascade.py` 会 `delete(BankOperationCaptureCache)`，而快照表
+    的 DROP 已裁决移出 0051（与 capture_cache 代码层删除同批，Task 11 的 0052）。
+    只要 DDL 与"碰这张表的代码"再错位一次，这条就会以 1146 变红 —— 这正是
+    create_all 路径**看不见**的那类回归（表在模型里，照样被建出来）。
+
+    顺带断言变量行确实被清掉（本文件的主线不变量）。
+    """
+    async_url, _ = alembic_head_urls
+    engine = create_async_engine(async_url)
+    try:
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as s:
+            u, (p,) = await _user_and_projects(s, codes=("cv1",))
+            a = await _api(s, p.id, "/a1")
+            await _variable(s, project_id=p.id, name="g", value="gv",
+                            scope="global")
+            await _variable(s, project_id=p.id, name="i", value="iv",
+                            scope="interface", api_id=a.id)
+            # 不包 pytest.raises：这里要的就是"**不**炸"。1146 会让本条直接失败，
+            # 错误信息里带着表名，指向很清楚。
+            await cascade_delete_projects(s, [p.id])
+            await s.commit()
+            assert await _all_variables(s) == [], (
+                "alembic head 库上删项目后变量行还在")
+    finally:
+        await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
 # 删接口：只动该接口的 interface 行
 # ---------------------------------------------------------------------------
 

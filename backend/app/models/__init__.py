@@ -15,20 +15,7 @@ from app.models.audit_log import AuditLog
 from app.models.data_source import DataSource
 from app.models.datasource_preset import DataSourcePreset
 from app.models.bank_operation import BankOperation
-# ⚠️ bank_operation_capture 故意**不**在这里导出：0051 已把
-# mockplat_bank_operation_capture_cache DROP 掉（快照表退役），删掉这里的导出能
-# 让 Base.metadata 不含它，conftest 的 Base.metadata.create_all 就不会把已 DROP
-# 的表建回来（表在则测试库与 alembic 库 schema 分叉，而分叉在 SQLite 内存库上
-# 毫无征兆）。
-# ⚠️ **但这层防护有前提**：只在进程**未** import 过
-# app.services.capture_cache / app.routers.* / app.services.cascade 任一者时有效
-# —— 实测只要 import 过三者之一，`import app.models.bank_operation_capture` 就会
-# 顺着链子被拉起，BankOperationCaptureCache 重新注册进 Base.metadata，快照表
-# 照样被 create_all 建回来（实测：import app.routers.bank 后
-# `'mockplat_bank_operation_capture_cache' in Base.metadata.tables` 为 True）。
-# 本 task 只删导出、留模块；彻底解法是 Task 11 把代码层（capture_cache.py +
-# 该模型文件）一并删掉，届时前提才真正消失。
-# 模块本身留着，测试可直接 from app.models.bank_operation_capture import。
+from app.models.bank_operation_capture import BankOperationCaptureCache
 from app.models.bank_variable import BankVariable
 from app.models.ai_config import AIConfig
 from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
@@ -53,6 +40,7 @@ __all__ = [
     "DataSource",
     "DataSourcePreset",
     "BankOperation",
+    "BankOperationCaptureCache",
     "BankVariable",
     "AIConfig",
     "AIConfigGrant",

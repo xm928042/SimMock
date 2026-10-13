@@ -117,7 +117,8 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
     - 新约束**行为**：global 槽位同名必拒、interface 槽位同名可共存；
     - scope 回填成 global + DB 默认值换成 global；
     - capture_rules 的 scope 逐行重写成 interface/global；
-    - 快照表已 DROP；downgrade 全部反向（含快照表重建**空表**）。
+    - **快照表仍在**（0051 不 DROP 它，该动作已移到 Task 11 的 0052）；
+      downgrade 全部反向（结构、scope、capture_rules JSON）。
 
     临时库 mockapi_0051tmp，不碰开发/生产库。
     """
@@ -219,10 +220,18 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
                 "SELECT capture_rules FROM mockplat_bank_operations WHERE name='op1'"
             )).scalar())
             assert [r["scope"] for r in rules] == ["interface", "global"]
+            # ⚠️ **快照表必须还在**：0051 **不** DROP 它（2026-10-13 裁决，spec
+            # §9.4 改判）。DDL 与「碰这张表的代码」（capture_cache.py 的
+            # record_capture、capture-snapshot 端点、cascade.py 的清理行）必须
+            # 同一批进退 —— DROP 已随那些代码一起移到 **Task 11 的新迁移 0052**。
+            # 这条断言守着那个边界：谁要是把 DROP 挪回 0051，这里立刻红。
             assert conn.execute(text(
                 "SELECT COUNT(*) FROM information_schema.TABLES "
                 "WHERE TABLE_SCHEMA=DATABASE() "
-                "AND TABLE_NAME=:t"), {"t": _SNAP_TBL}).scalar() == 0
+                "AND TABLE_NAME=:t"), {"t": _SNAP_TBL}).scalar() == 1, (
+                "0051 把快照表 DROP 了：该 DROP 已裁决移到 Task 11 的 0052，"
+                "与 capture_cache 代码层删除同批。挪回来会让 alembic 建的 MySQL 库"
+                "出现破损窗口（删项目 1146 / capture-snapshot 端点 500）")
         engine.dispose()
 
         # ---- downgrade 全反向 ----
@@ -259,6 +268,7 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
                 "SELECT capture_rules FROM mockplat_bank_operations WHERE name='op1'"
             )).scalar())
             assert [r["scope"] for r in rules] == ["bank", "project"]
+            # downgrade 也不动快照表（本迁移从没 DROP 过它）
             assert conn.execute(text(
                 "SELECT COUNT(*) FROM information_schema.TABLES "
                 "WHERE TABLE_SCHEMA=DATABASE() "
