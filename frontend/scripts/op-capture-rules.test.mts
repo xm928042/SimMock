@@ -13,10 +13,13 @@
  * 所以第一组钉死：`toFormCaptureRules` → `buildCaptureRules` 之后
  * 每一条规则的 regex 必须与原样**逐字相同**。
  *
- * ============================ 断言清单（8 组 / 101 条）============================
+ * ============================ 断言清单（8 组 / 125 条）============================
  * 逐组条数是**实跑数出来的**（`eq(` / `yes(` 每次调用都计一次），
  * 不是估的 —— 估出来的清单和实跑对不上时，清单就成了骗自己的注释。
- *   1) 往返（11，含 regex 逐字守恒）  2) 作用域：布尔 + 前缀自愈 + vars.* 指路（21）
+ * （2026-10-14 复点了这份清单：改 scope 字面量前它写着 101，实跑是 111 —— 已经
+ *  漂了很久。本次按同一口径重新点过，与实际条数一致。）
+ *   1) 往返（11，含 regex 逐字守恒）  2) 作用域：布尔 + 前缀自愈 + vars.* 指路 +
+ *                                      ★已存 global 规则的「打开-保存」往返（45）
  *   3) 校验与丢弃（11）                4) 建议变量名（16）
  *   5) 拾取回填的路径分派（11）        6) 鲁棒性（7）
  *   7) 回填落点：活动行哨兵 -1（12）   8) 只填正则的行（12，2026-09-30 新增）
@@ -51,7 +54,7 @@ function yes(cond: boolean, label: string) {
 }
 /** 往返一次（后端形态 → 表单 → 后端） */
 function roundTrip(
-  rules: { var: string; path: string; scope?: 'bank' | 'project'; regex?: string | null }[],
+  rules: { var: string; path: string; scope?: 'interface' | 'global'; regex?: string | null }[],
 ) {
   return buildCaptureRules(toFormCaptureRules(rules))
 }
@@ -60,8 +63,8 @@ function roundTrip(
 {
   const src = [
     { var: 'token', path: '$.data.token' },
-    { var: 'jwt', path: '$.data.auth', scope: 'bank' as const, regex: 'Bearer\\s+([\\w\\-\\.=]+)' },
-    { var: 'sid', path: '$.body', scope: 'project' as const, regex: 'sid=(\\w+)' },
+    { var: 'jwt', path: '$.data.auth', scope: 'interface' as const, regex: 'Bearer\\s+([\\w\\-\\.=]+)' },
+    { var: 'sid', path: '$.body', scope: 'global' as const, regex: 'sid=(\\w+)' },
     { var: 'plain', path: '$.rows[0].id', regex: null },
     { var: 'empty_regex', path: '$.x', regex: '' },
   ]
@@ -72,17 +75,17 @@ function roundTrip(
     eq(out.rules.map((r) => r.regex),
       [undefined, 'Bearer\\s+([\\w\\-\\.=]+)', 'sid=(\\w+)', undefined, undefined],
       'regex 逐条守恒（空/null 一律不传 key）')
-    eq(out.rules.map((r) => r.scope), ['bank', 'bank', 'project', 'bank', 'bank'],
+    eq(out.rules.map((r) => r.scope), ['interface', 'interface', 'global', 'interface', 'interface'],
       'scope 守恒')
     eq(out.rules.map((r) => r.path), src.map((r) => r.path), 'path 守恒')
     // 逐字（不是"有就算过"）：把 JSON 整体比一次
     eq(JSON.parse(JSON.stringify(out.rules)),
       [
-        { var: 'token', path: '$.data.token', scope: 'bank' },
-        { var: 'jwt', path: '$.data.auth', scope: 'bank', regex: 'Bearer\\s+([\\w\\-\\.=]+)' },
-        { var: 'sid', path: '$.body', scope: 'project', regex: 'sid=(\\w+)' },
-        { var: 'plain', path: '$.rows[0].id', scope: 'bank' },
-        { var: 'empty_regex', path: '$.x', scope: 'bank' },
+        { var: 'token', path: '$.data.token', scope: 'interface' },
+        { var: 'jwt', path: '$.data.auth', scope: 'interface', regex: 'Bearer\\s+([\\w\\-\\.=]+)' },
+        { var: 'sid', path: '$.body', scope: 'global', regex: 'sid=(\\w+)' },
+        { var: 'plain', path: '$.rows[0].id', scope: 'interface' },
+        { var: 'empty_regex', path: '$.x', scope: 'interface' },
       ],
       '往返结果与期望逐字相同（深层整体比对）')
   }
@@ -112,25 +115,51 @@ function roundTrip(
   // 复选框是正主（2026-10-12 起）
   const b = buildCaptureRules([{ var: 'token', path: '$.a', regex: '', global: true }])
   yes(b.ok, 'global: true 接受')
-  if (b.ok) eq(b.rules[0], { var: 'token', path: '$.a', scope: 'project' }, 'global:true → project 作用域裸名')
+  if (b.ok) eq(b.rules[0], { var: 'token', path: '$.a', scope: 'global' }, 'global:true → global 作用域裸名')
   const b2 = buildCaptureRules([{ var: 'token', path: '$.a', regex: '' }])
-  if (b2.ok) eq(b2.rules[0], { var: 'token', path: '$.a', scope: 'bank' }, '不勾 → bank 作用域')
+  if (b2.ok) eq(b2.rules[0], { var: 'token', path: '$.a', scope: 'interface' }, '不勾 → interface 作用域')
 
   // 回显：布尔承载作用域，var 保持裸名
-  const f = toFormCaptureRules([{ var: 'token', path: '$.a', scope: 'project' }])
-  eq(f[0].global, true, 'project 作用域回显成勾选')
-  eq(f[0].var, 'token', 'project 作用域回显仍是裸名（不拼前缀）')
-  const f2 = toFormCaptureRules([{ var: 'token', path: '$.a', scope: 'bank' }])
-  eq(f2[0].global, false, 'bank 作用域回显成不勾')
+  const f = toFormCaptureRules([{ var: 'token', path: '$.a', scope: 'global' }])
+  eq(f[0].global, true, 'global 作用域回显成勾选')
+  eq(f[0].var, 'token', 'global 作用域回显仍是裸名（不拼前缀）')
+  const f2 = toFormCaptureRules([{ var: 'token', path: '$.a', scope: 'interface' }])
+  eq(f2[0].global, false, 'interface 作用域回显成不勾')
   const f3 = toFormCaptureRules([{ var: 'token', path: '$.a' }])
-  eq(f3[0].global, false, '缺 scope（存量脏数据）按 bank，不勾')
+  eq(f3[0].global, false, '缺 scope（存量脏数据）按 interface，不勾')
+
+  // ★★ 验收往返（2026-10-14，controller 指定）：**打开一个已存 global 规则的操作
+  // → 复选框仍是勾选态 → 保存后 scope 不变**。
+  //
+  // 这条直接钉住 toFormCaptureRules 的**读方向**（`global: r.scope === 'global'`）。
+  // 只改写方向（`isProject ? 'global' : 'interface'`）而不改读方向时，界面上一切正常：
+  // 规则照常显示、保存照常成功、没有任何报错 —— 只是复选框是**空**的，用户随手一存
+  // 这条 global 规则就被静默降级成 interface（变量从此不再跨接口共享）。
+  // 变异验证：把读方向改回 `r.scope === 'project'` → 下面第一条立刻红。
+  {
+    const stored = [{ var: 'gtoken', path: '$.a', scope: 'global' as const }]
+    const form = toFormCaptureRules(stored)
+    eq(form[0].global, true, '★ 已存 global 规则打开后复选框仍是勾选态')
+    const saved = buildCaptureRules(form)
+    yes(saved.ok, '★ 打开后直接保存成功')
+    if (saved.ok) {
+      eq(saved.rules[0].scope, 'global', '★ 保存后 scope 不变（未被静默降级成 interface）')
+      eq(JSON.stringify(saved.rules[0]), JSON.stringify(stored[0]),
+        '★ 逐字往返：{var, path, scope} 一字不差')
+    }
+    // 反向：interface 规则不能被"顺手升格"成 global
+    const storedI = [{ var: 'itoken', path: '$.a', scope: 'interface' as const }]
+    eq(toFormCaptureRules(storedI)[0].global, false, '★ 已存 interface 规则打开后是未勾选态')
+    const savedI = buildCaptureRules(toFormCaptureRules(storedI))
+    if (savedI.ok) eq(savedI.rules[0].scope, 'interface', '★ interface 规则保存后仍留在接口级')
+  }
 
   // 前缀自愈：改造前存下的手输习惯不该让人改一遍才能保存
   const g = buildCaptureRules([{ var: 'global.token', path: '$.a', regex: '' }])
   yes(g.ok, '手输 global. 前缀 → 自愈不报错')
-  if (g.ok) eq(g.rules[0], { var: 'token', path: '$.a', scope: 'project' }, '自愈：剥掉前缀并按 project 发')
+  if (g.ok) eq(g.rules[0], { var: 'token', path: '$.a', scope: 'global' }, '自愈：剥掉前缀并按 global 发')
   const g2 = buildCaptureRules([{ var: 'global.token', path: '$.a', regex: '', global: false }])
-  if (g2.ok) eq(g2.rules[0].scope, 'project', '未勾选但手输前缀 → 仍按 project（两处不打架）')
+  if (g2.ok) eq(g2.rules[0].scope, 'global', '未勾选但手输前缀 → 仍按 global（两处不打架）')
 
   const nested = buildCaptureRules([{ var: 'global.a.b', path: '$.a', regex: '' }])
   yes(!nested.ok, 'global. 后含点 → 拒（含点的 var 后端会 422）')
@@ -147,13 +176,15 @@ function roundTrip(
       yes(/再勾上「全局」列/.test(v.error), '指路：告诉用户勾「全局」列')
       yes(!/[\[\]{}<>]/.test(v.error), '错误文案不倾倒结构串')
     }
+    // 旧名 `vars.bank.` 现在只是「历史写法」：后端 `_LEGACY_ROOTS` 仍认它并指路到
+    // `vars.interface.`，前端的错误文案不该对它换一副面孔（用户手里还有旧截图/旧笔记）。
     const vb = buildCaptureRules([{ var: 'vars.bank.token', path: '$.a', regex: '' }])
-    yes(!vb.ok, 'vars.bank.X → 同样指路')
+    yes(!vb.ok, 'vars.bank.X（旧名）→ 同样指路')
     if (!vb.ok) {
       yes(/token/.test(vb.error), 'vars.bank.X：给出该填的裸名')
       // ★ bank 是请求期捕获变量（scope=bank，不落库）：绝不能劝勾「全局」——
       //   否则用户照做会把该变量写进 bank_variables 覆盖同名（2026-10-12 对抗审计 P1）
-      yes(/不要勾/.test(vb.error), 'vars.bank.X：明确劝阻勾「全局」（请求期捕获，不写回）')
+      yes(/不要勾/.test(vb.error), 'vars.bank.X（旧名）：明确劝阻勾「全局」（接口级变量，不写回项目级）')
       yes(!/再勾上「全局」列/.test(vb.error), 'vars.bank.X：不含劝诱写回全局的措辞')
     }
     const vg = buildCaptureRules([{ var: 'vars.project.bcd', path: '$.a', regex: '', global: true }])
@@ -166,6 +197,23 @@ function roundTrip(
       yes(/不是变量名/.test(vgl.error), '指路：说明 vars.global. 是引用写法而非变量名')
       yes(/token/.test(vgl.error), '指路：给出该填的裸名')
       yes(/再勾上「全局」列/.test(vgl.error), 'vars.global.X：劝写回则勾「全局」列')
+    }
+    // 2026-10-14：命名空间改名后 `vars.interface.*` 成了用户最可能顺手抄下来的写法
+    // —— 它必须和新旧名字一样被「拦 + 指路」，否则这句判词正好落回改造要消灭的那句。
+    const vi = buildCaptureRules([{ var: 'vars.interface.token', path: '$.a', regex: '' }])
+    yes(!vi.ok, 'vars.interface.X → 拒')
+    if (!vi.ok) {
+      yes(/不是变量名/.test(vi.error), '指路：说明 vars.interface. 是引用写法而非变量名')
+      yes(/token/.test(vi.error), '指路：给出该填的裸名')
+      yes(/不要勾/.test(vi.error), 'vars.interface.X：明确劝阻勾「全局」（接口级变量不写回项目级）')
+      yes(!/再勾上「全局」列/.test(vi.error), 'vars.interface.X：不含劝诱写回全局的措辞')
+    }
+    // 裸 `interface.` 前缀（不带 `vars.`）：走单独一支指路，不能只剩「字母开头…」判词
+    const viBare = buildCaptureRules([{ var: 'interface.token', path: '$.a', regex: '' }])
+    yes(!viBare.ok, '裸 interface.X → 拒')
+    if (!viBare.ok) {
+      yes(/前缀是多余的/.test(viBare.error), '裸 interface.X：指路说明前缀多余（不勾全局就是接口级）')
+      yes(!viBare.error.includes('不合法：字母开头'), '裸 interface.X：不再是那句只剩判词的话术')
     }
     // ★ 建议裸名本身不合法（含点/中文/数字开头）时，不能把它直接递出去让用户二次挨打
     const vbad = buildCaptureRules([{ var: 'vars.global.a.b', path: '$.a', regex: '' }])
@@ -327,7 +375,7 @@ eq(suggestVarName(null as unknown as string), '', 'suggestVarName(null) 不抛')
   const legacy = buildCaptureRules([{ var: 'a', path: '$.a', regex: '' }])
   yes(legacy.ok, '存量（只填 path）行仍能构造')
   if (legacy.ok) {
-    eq(JSON.parse(JSON.stringify(legacy.rules[0])), { var: 'a', path: '$.a', scope: 'bank' },
+    eq(JSON.parse(JSON.stringify(legacy.rules[0])), { var: 'a', path: '$.a', scope: 'interface' },
       '存量行逐字不变：var/path/scope，一个键都不多（键序也固定）')
   }
   // 混合：三种填法并存（规格 §2 的三种模式）

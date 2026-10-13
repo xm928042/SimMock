@@ -1,6 +1,6 @@
 // frontend/src/utils/varTokens.ts
 export interface VarSpan { open: number; end: number; inner: string; closed: boolean }
-export type VarKind = 'function' | 'global' | 'request' | 'faker' | 'path' | 'plain' | 'unknown' | 'unclosed';
+export type VarKind = 'function' | 'global' | 'interface' | 'interface-missing' | 'request' | 'faker' | 'path' | 'plain' | 'unknown' | 'unclosed';
 
 /** 与后端 _scan_placeholders 同语义：括号配对扫描（`{` 进栈/`}` 出栈），跳过引号内括号，`$${` 为转义字面量。
  * 唯一有意分歧：未闭合时后端按字面量跳过并继续向后扫描（可能渲染后方合法占位符），
@@ -30,22 +30,24 @@ export function scanVarSpans(text: string): VarSpan[] {
   return out;
 }
 
-export interface ClassifyCtx { functions: Set<string>; bankVars: Set<string> }
+export interface ClassifyCtx { functions: Set<string>; interfaceVars: Set<string> }
 
 /** 自动识别守卫（与后端 _header_expr_known / 手册 §6.2 三方对账，R2 契约审计）：
- * 已知函数 / vars.bank.（请求期捕获，按名单判存在）/ vars.global.（项目级变量，唯一规范名）/
- * request. / faker. / path. 判可渲染；vars.bank. 缺失名判 bank-missing，其余 unknown（当纯文本）。
+ * 已知函数 / vars.interface.（接口级变量，按名单判存在）/ vars.global.（项目级变量，唯一规范名）/
+ * request. / faker. / path. 判可渲染；vars.interface. 缺失名判 interface-missing，其余 unknown（当纯文本）。
  *
- * 2026-10-13 合并两侧改动时的口径（用户裁定「不保留 project 别名，统一 global」）：
+ * 2026-10-14 口径（后端 Task 1-5 全面改成 interface/global 双层后的前端对齐）：
  * - `vars.global` 是项目级变量的**唯一**名字，`vars.project` 不再识别 —— 硬切，
  *   不是别名。旧模板里的 `${vars.project.x}` 在前端会着成纯文本（求值归后端管）。
- * - `vars.bank` **保留**：后端 `_HEADER_KNOWN_NS` 仍然认它（请求期捕获是独立命名空间，
- *   与项目级变量不是一回事），前端删掉就会「不着色但后端求值」——正是本条注释要防的
- *   三方不一致。 */
+ * - `vars.interface` 是接口级变量的**唯一**名字（本接口的持久值 + 本次请求期捕获）。
+ *   旧名 `vars.bank` 同样**硬切、不再识别**：后端 `_HEADER_KNOWN_NS` 现在只有
+ *   `vars.interface.`，旧写法走后端「命名空间不存在」那支。前端若还认它，就会
+ *   反过来制造三方不一致——「前端着色成可渲染、后端报命名空间不存在」。
+ */
 export function classifyInner(inner: string, ctx: ClassifyCtx): VarKind {
   const s = inner.trim();
   if (!s) return 'unknown';
-  if (s.startsWith('vars.bank.')) return ctx.bankVars.has(s.slice('vars.bank.'.length)) ? 'bank' : 'bank-missing';
+  if (s.startsWith('vars.interface.')) return ctx.interfaceVars.has(s.slice('vars.interface.'.length)) ? 'interface' : 'interface-missing';
   if (s.startsWith('vars.global.')) return 'global';
   const m = /^(request|faker|path)\./.exec(s);
   if (m) return m[1] as VarKind;
@@ -57,15 +59,15 @@ export function classifyInner(inner: string, ctx: ClassifyCtx): VarKind {
 }
 
 /**
- * 后端/前端共用的渲染资格判断：function / bank / global / request / faker / path 可渲染，
+ * 后端/前端共用的渲染资格判断：function / interface / global / request / faker / path 可渲染，
  * unknown / unclosed / plain 不可（含未闭合直接不可）。
  *
- * ⚠️ `bank` 必须在列：`vars.bank` 是请求期捕获命名空间，后端 `_HEADER_KNOWN_NS` 仍认它。
+ * ⚠️ `interface` 必须在列：`vars.interface` 是接口级命名空间，后端 `_HEADER_KNOWN_NS` 认它。
  * 少了它就会「前端不着不渲染、后端照样求值」——用户看到字面量却以为平台坏了。
- * `bank-missing` 不在列是故意的：名字不在名单里，后端按未定义处理，前端也不该渲染。
+ * `interface-missing` 不在列是故意的：名字不在名单里，后端按未定义处理，前端也不该渲染。
  */
 export function shouldRender(span: VarSpan, ctx: ClassifyCtx): boolean {
   if (!span.closed) return false;
   const k = classifyInner(span.inner, ctx);
-  return k === 'function' || k === 'bank' || k === 'global' || k === 'request' || k === 'faker' || k === 'path';
+  return k === 'function' || k === 'interface' || k === 'global' || k === 'request' || k === 'faker' || k === 'path';
 }

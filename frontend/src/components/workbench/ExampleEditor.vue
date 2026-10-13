@@ -123,8 +123,8 @@
                   key-mode="autocomplete"
                   key-placeholder="Header 名（联想）"
                   :suggestions="headerNameSuggestions"
-                  :bank-vars="captureVarNames"
-                  :bank-var-sources="bankVarSources"
+                  :interface-vars="captureVarNames"
+                  :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
                   :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('headers', idx)"
@@ -154,8 +154,8 @@
                   :readonly="readonly"
                   key-mode="input"
                   key-placeholder="Query 参数名"
-                  :bank-vars="captureVarNames"
-                  :bank-var-sources="bankVarSources"
+                  :interface-vars="captureVarNames"
+                  :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
                   :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('query', idx)"
@@ -186,8 +186,8 @@
                   key-mode="autocomplete"
                   key-placeholder="路径参数名"
                   :suggestions="pathParamSuggestions"
-                  :bank-vars="captureVarNames"
-                  :bank-var-sources="bankVarSources"
+                  :interface-vars="captureVarNames"
+                  :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
                   :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('path', idx)"
@@ -223,8 +223,8 @@
                   key-mode="input"
                   key-placeholder="字段路径：JSON 点号 / 表单 key / XML 标签 / $raw 整文"
                   :key-title="'Body 字段路径：JSON 点号访问嵌套（user.address.city），数组下标（items[0]），也支持 JSONPath（$.data.id）；表单 body 直接写 key 名；XML 写标签路径（order.id，属性用 @id）；纯文本用 $raw 对整个原文做包含/正则匹配'"
-                  :bank-vars="captureVarNames"
-                  :bank-var-sources="bankVarSources"
+                  :interface-vars="captureVarNames"
+                  :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources"
                   :project-id="props.projectId || 0"
                   :request-ctx="requestCtx"
                   @remove="removeMatchCondition('body', idx)"
@@ -269,7 +269,7 @@
                让人白填一个被忽略的值，比不让人填更糟。
                `locked-keys` 的比对大小写不敏感 —— 用户手填的 `content-type`
                同样要锁住（ KvEditor 的 isLocked 就是这个口径）。 -->
-          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :bank-vars="captureVarNames" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :project-id="props.projectId || 0" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
+          <kv-editor label="" :model-value="(form.response_headers as any) || {}" :readonly="readonly" :vars-enabled="true" :interface-vars="captureVarNames" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="props.projectId || 0" :locked-keys="isBinaryFormat ? CONTENT_TYPE_LOCK : []" :locked-hint="CONTENT_TYPE_LOCK_HINT" @update:model-value="form.response_headers = $event" />
         </section>
             </div>
             <div v-show="activeResp === 'b'">
@@ -939,26 +939,50 @@ const tryRisks = computed<string[]>(() => {
 })
 
 /** 单步超时已下沉到 ApiStepsPane 的行内输入（每步独立），此处不重复计算 */
-/** 前置步骤会捕获的银行变量名（供 AI 助手本地试运行用样例值）：模板级遗留 + 接口级 */
+/** 当前接口引用到的操作会捕获的**接口级**变量名（供模板补全 + AI 助手本地试运行用样例值）。
+ *
+ * ⚠️ 按 scope 拆（2026-10-14）：只收 `scope !== 'global'` 的规则（缺省即 interface）。
+ * 混进 global 规则会让 `${vars.interface.` 联想出/回显成本该用 `vars.global.` 引用的
+ * 名字 —— 用户照着补全写下的模板，后端渲染时是「接口级未定义」，而界面上一点提示都没有。
+ */
 const captureVarNames = computed(() => {
   const ids = [...(form.pre_steps || []), ...(props.apiPreSteps || []), ...(props.apiPostSteps || [])].map((s) => s.op_id)
   const names: string[] = []
   for (const op of bankOps.value) {
     if (ids.includes(op.id)) {
-      for (const r of op.capture_rules || []) names.push(r.var)
+      for (const r of op.capture_rules || []) {
+        if (r.scope !== 'global') names.push(r.var)
+      }
     }
   }
   return names
 })
-/** 银行变量名→来源 op 名（供 VarInput hover 显示“来源：<op 名>”，o.name 无则用 `#${o.id}`） */
-const bankVarSources = computed<Record<string, string>>(() =>
+/** 两个作用域**各一张**来源映射（供 VarInput hover 显示“来源：<op 名>”，o.name 无则用 `#${o.id}`）。
+ *
+ * ⚠️ 必须分开（2026-10-14）：同一张表里放两种 scope 时，同名变量（一个接口级规则
+ * 叫 `token`、一个 global 规则也叫 `token`）会互相覆盖，hover 于是指出**另一个作用域**
+ * 的来源（`Object.fromEntries` 后写覆盖先写，连"谁赢"都不确定）。
+ */
+const interfaceVarSources = computed<Record<string, string>>(() =>
   Object.fromEntries(
-    (bankOps.value || []).flatMap((o) => ((o.capture_rules || []) as { var: string }[]).map((r) => [r.var, o.name || `#${o.id}`])),
+    (bankOps.value || []).flatMap((o) =>
+      ((o.capture_rules || []) as { var: string; scope?: string }[])
+        .filter((r) => r.scope !== 'global')
+        .map((r) => [r.var, o.name || `#${o.id}`])),
+  ),
+)
+/** `scope === 'global'` 的规则 → 来源映射（`${vars.global.*}` 的 hover 用它）。 */
+const globalVarSources = computed<Record<string, string>>(() =>
+  Object.fromEntries(
+    (bankOps.value || []).flatMap((o) =>
+      ((o.capture_rules || []) as { var: string; scope?: string }[])
+        .filter((r) => r.scope === 'global')
+        .map((r) => [r.var, o.name || `#${o.id}`])),
   ),
 )
 
 /**
- * 加载全量操作（步骤下拉 + 变量来源映射都按 op 遍历，见 bankVarSources）。
+ * 加载全量操作（步骤下拉 + 变量来源映射都按 op 遍历，见 interfaceVarSources / globalVarSources）。
  *
  * 带**代际号**：这个函数有 5 个调用方（onMounted / openBank / 抽屉 @changed /
  * @saved / onEditStepOp 的失败兜底），连点两下就会并发。没有代革号时先发后至会把

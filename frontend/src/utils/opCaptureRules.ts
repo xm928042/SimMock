@@ -15,9 +15,16 @@
  * 这个缺陷在 UI 上完全不可见 —— 只有把往返写成纯函数 + 断言才钉得住。
  *
  * ### 两条方向的口径
- * - `toFormCaptureRules`：后端 → 表单行。`scope==='project'` 置 `global: true`
- *   （不勾即进 bank，见 `buildCaptureRules`）；**`regex` 原样带过来**。
+ * - `toFormCaptureRules`：后端 → 表单行。`scope==='global'` 置 `global: true`
+ *   （不勾即 interface，见 `buildCaptureRules`）；**`regex` 原样带过来**。
  * - `buildCaptureRules`：表单行 → 后端。按 `global` 布尔定 scope、校验裸名、丢空行。
+ *
+ * ⚠️ 2026-10-14（与后端 `schemas/bank.py::CaptureRule.scope` 同步）：scope 的两个
+ * 值从 `'bank' | 'project'` 硬切成 `'interface' | 'global'`，**无别名**。两处都要改：
+ * 写方向（`scope: isProject ? 'global' : 'interface'`）与**读方向**
+ * （`global: r.scope === 'global'`）。只改写方向的话，已存 global 规则打开时复选框
+ * 会变成**未勾选**，用户「打开再保存」就把 global **静默降级成 interface** ——
+ * 界面上零报错，变量却从此不再跨接口共享。
  *
  * ### 2026-10-12：作用域从「`global.` 前缀」改为「复选框」
  * 老口径靠手输前缀表达"写回全局"，实测读不出来：模板手册里到处是
@@ -48,18 +55,18 @@ export interface FormCaptureRule {
   path: string
   /** 可选子串捕获；空串 = 纯 JSONPath（与后端 `regex: null` 等价） */
   regex: string
-  /** true = 写回全局（scope=project）；false/缺省 = 仅本次调用可见 */
+  /** true = 写回全局（scope=global）；false/缺省 = 接口级（scope=interface，本接口可见） */
   global?: boolean
-  scope?: 'bank' | 'project'
+  scope?: 'interface' | 'global'
 }
 
 export type BuildCaptureOutcome =
-  | { ok: true; rules: { var: string; path?: string; regex?: string; scope: 'bank' | 'project' }[] }
+  | { ok: true; rules: { var: string; path?: string; regex?: string; scope: 'interface' | 'global' }[] }
   | { ok: false; error: string }
 
 /** 后端 → 表单行。`capture_rules` 缺失/非数组时按空表处理（脏数据不炸）。 */
 export function toFormCaptureRules(
-  rules: { var: string; path?: string | null; scope?: 'bank' | 'project'; regex?: string | null }[] | null | undefined,
+  rules: { var: string; path?: string | null; scope?: 'interface' | 'global'; regex?: string | null }[] | null | undefined,
 ): FormCaptureRule[] {
   if (!Array.isArray(rules)) return []
   return rules.map((r) => ({
@@ -68,7 +75,9 @@ export function toFormCaptureRules(
     // 2026-10-12：作用域落在独立布尔上，`var` 保持**裸名**。老口径在这里拼
     // `global.` 前缀，于是变量名输入框里出现一个点——那正是 `VAR_NAME_RE`
     // 会拒、而用户从模板里顺手下抄就会填出来的东西。布尔字段没这个坑。
-    global: r.scope === 'project',
+    // ⚠️ 读方向**承重**：判 'global'（不是旧字面量 'project'）。写错这一处不会报任何错，
+    // 只会让已存 global 规则回显成「未勾选」→ 用户打开再保存就静默降级成 interface。
+    global: r.scope === 'global',
     var: r.var,
     // null → ''：表单里空串表示「不填」，提交时再还原成不传。
     // 2026-09-30：后端 `path` 已变**可选**（只填正则的规则库里就是 null），
@@ -95,7 +104,7 @@ export function toFormCaptureRules(
  * 两条都对应后端会 422 的输入，前端拦下来是为了给出能看懂的话。
  */
 export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): BuildCaptureOutcome {
-  const out: { var: string; path?: string; regex?: string; scope: 'bank' | 'project' }[] = []
+  const out: { var: string; path?: string; regex?: string; scope: 'interface' | 'global' }[] = []
   for (const r of rules || []) {
     const raw = (r.var || '').trim()
     const path = (r.path || '').trim()
@@ -113,10 +122,10 @@ export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): 
     }
     // 键序固定成 var → path → scope → regex：断言与 payload 快照都是
     // `JSON.stringify` 逐字比，键序漂移会让它们无缘无故变红。
-    const rule: { var: string; path?: string; regex?: string; scope: 'bank' | 'project' } = {
+    const rule: { var: string; path?: string; regex?: string; scope: 'interface' | 'global' } = {
       var: bare,
       ...(path ? { path } : {}),
-      scope: isProject ? 'project' : 'bank',
+      scope: isProject ? 'global' : 'interface',
     }
     // 空串 = 不传（不传才走「纯 JSONPath」的存量行为；传空串等价但多一个字段）
     if (regex) rule.regex = regex
@@ -136,18 +145,23 @@ export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): 
  *
  * `bare` 是剥掉 `global.` 之后剩下的（可能仍含 `vars.*`），拿它匹配而不是拿
  * `raw`：`vars.global.x` 这种带着命名空间前缀的也该被指路。
+ *
+ * 2026-10-14：命名空间改 `interface`/`global` 后，正则**同时认旧名** `bank`/`project`
+ * ——对新旧名字都给指路，但按「接口级 / 项目级」分开劝：接口级（`interface`，及旧名
+ * `bank`）**绝不能**劝勾「全局」，那会把变量写进项目级桶覆盖同名，与本意相反。
  */
 function varNameError(raw: string, bare: string, isProject: boolean): string {
-  const m = bare.match(/^vars\.(global|project|bank)\.(.+)$/)
+  const m = bare.match(/^vars\.(global|interface|project|bank)\.(.+)$/)
   if (m) {
     const [, ns, tail] = m
     // 建议裸名先过 VAR_NAME_RE：含点/中文/数字开头/空格的尾巴直接递出去，
     // 用户照填会二次挨打（那时只剩「字母开头…」，正是这次要消灭的体验）。
     if (VAR_NAME_RE.test(tail)) {
-      // 按命名空间分开指路：bank 是请求期捕获变量（scope=bank，不落库），
+      // 接口级（interface，含旧名 bank）是**本接口**的变量，不写回项目级桶；
       // 劝它勾「全局」会写进 bank_variables 覆盖同名，与本意相反 —— 别劝。
-      const guide = ns === 'bank'
-        ? `请改填裸名 \`${tail}\`（不要勾「全局」——它是请求期捕获变量，不写回）`
+      const iface = ns === 'interface' || ns === 'bank'
+      const guide = iface
+        ? `请改填裸名 \`${tail}\`（不要勾「全局」——它是接口级变量，只挂在本接口上，不写回项目级）`
         : `请改填裸名 \`${tail}\`，要写回全局变量再勾上「全局」列`
       return `变量名 ${raw} 不合法：\`vars.${ns}.\` 是模板里引用变量时的写法，不是变量名本身。${guide}`
     }
@@ -155,6 +169,12 @@ function varNameError(raw: string, bare: string, isProject: boolean): string {
   }
   if (isProject) {
     return `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`
+  }
+  // 2026-10-14：`interface.` 成了新命名空间后，用户同样可能顺手下抄成
+  // `interface.token`（不带 `vars.`）——那时上面两支都不命中，只剩「字母开头…」
+  // 这句判词，正是本函数存在要消灭的体验。单独指路：前缀是多余的，缺省就是接口级。
+  if (bare.startsWith('interface.')) {
+    return `变量名 ${raw} 不合法：\`interface.\` 是引用接口级变量时的写法，不是变量名本身。请改填裸名（字母开头，仅字母数字下划线）——不勾「全局」就是接口级，前缀是多余的`
   }
   return `变量名 ${raw} 不合法：字母开头，仅字母数字下划线`
 }
@@ -167,7 +187,7 @@ function varNameError(raw: string, bare: string, isProject: boolean): string {
  *   http 侧规格 §4.7 裁决「预览只显示 body」，所以树里的 path 是**相对 body** 的
  *   （`$.data.token`），而 capture 是对整个 result（`{status, headers, body}`）
  *   求值的 —— 真路径必须补 `$.body` 前缀。漏了这一步 = **静默零命中**
- *   （`capture_values` 把零命中变成 `bank[var] = None`，界面上一点错都没有）。
+ *   （`capture_values` 把零命中变成 `interface[var] = None`，界面上一点错都没有）。
  * - `kind:'text'` 是纯文本正文的虚拟叶子，path 恒为 `$.body`。对 http 合法
  *   （result 真的有 body 字段）；对 db **不合法**（db 的 result 是 `{rows,row_count}`），
  *   写进去是一条永远零命中的规则，用户会以为自己的 SQL 有问题 → 拒并给理由。

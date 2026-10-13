@@ -38,21 +38,22 @@ export interface CompletionSeed {
 }
 
 /** `vars.global.` 字面前缀。项目级变量：数据银行落库，跨接口共享。
- *  后端见 `routers/mock.py::_load_global_vars`（按 project_id 全量读 bank_variables）。 */
+ *  后端见 `routers/mock.py::_load_bank_vars`（按 project_id 读 bank_variables）。 */
 export const GLOBAL_VAR_PREFIX = 'vars.global.'
-/** `vars.bank.` 字面前缀。接口级变量：本次请求期捕获（当前接口前后置步骤产出，不落库）。 */
-export const BANK_VAR_PREFIX = 'vars.bank.'
+/** `vars.interface.` 字面前缀。接口级变量：本接口上次落库的值 + 本次请求期捕获。
+ *  （2026-10-14 由 `vars.bank.` 改名，与后端 `_HEADER_KNOWN_NS` 硬切同步。） */
+export const INTERFACE_VAR_PREFIX = 'vars.interface.'
 
 /** 受支持的 vars 子命名空间，与后端 `_HEADER_KNOWN_NS`、手册 §6.2 三方对账。
  *
- *  **bank 与 global 是两个层级，不是新旧关系**：
- *  - `bank`   接口级——本次请求期捕获，换一个接口就看不到
- *  - `global` 项目级——数据银行落库，跨接口共享
+ *  **interface 与 global 是两个层级，不是新旧关系**：
+ *  - `interface` 接口级——本接口上次落库的值 + 本次请求期捕获，换一个接口就看不到
+ *  - `global`    项目级——数据银行落库，跨接口共享
  *
  *  ⚠️ 这是「保证存在、前端拿得到名单」的集合，不是「只允许这些」：调用方塞的
  *  自定义命名空间仍然可用，只是前端没有名单、补全不提示它。将来加第三种层级，
  *  在此加一项 + 后端白名单加一项即可，判据不用改。 */
-export const VARS_NAMESPACES = ['bank', 'global'] as const
+export const VARS_NAMESPACES = ['interface', 'global'] as const
 export type VarsNamespace = (typeof VARS_NAMESPACES)[number]
 
 export type VarsMatch =
@@ -78,13 +79,13 @@ function isIdentFragment(s: string): boolean {
 /**
  * `vars.` 家族的分支判定。
  *
- * - `vars` / `vars.` / `vars.b` / `vars.bank` / `vars.g` → **namespace** 级：提示 bank 与 global
- * - `vars.bank.<名>` → **members** 级（ns='bank'）：提示接口级捕获变量名
+ * - `vars` / `vars.` / `vars.i` / `vars.interface` / `vars.g` → **namespace** 级：提示 interface 与 global
+ * - `vars.interface.<名>` → **members** 级（ns='interface'）：提示接口级变量名
  * - `vars.global.<名>` → **members** 级（ns='global'）：提示项目级变量名
  * - 其它（`myvars.` / `varsx` / 含空格运算符）→ null，交回通用分支
  *
- * 为什么 `vars.bank`（无点）算 namespace 而不是 members：此刻用户还没打点，
- * 若直接给变量名，选中后会插入成 `vars.bankauth_token`。
+ * 为什么 `vars.interface`（无点）算 namespace 而不是 members：此刻用户还没打点，
+ * 若直接给变量名，选中后会插入成 `vars.interfacetoken`。
  */
 export function matchVarsPrefix(inner: string): VarsMatch | null {
   const { token, start } = trailingTokenAt(inner)
@@ -95,27 +96,27 @@ export function matchVarsPrefix(inner: string): VarsMatch | null {
 
   const rest = token.slice(4) // 去掉 'vars'
 
-  // 已深入到某个受支持的命名空间之后（bank / global 走同一条解析，避免两套口径漂移）
+  // 已深入到某个受支持的命名空间之后（interface / global 走同一条解析，避免两套口径漂移）
   for (const ns of VARS_NAMESPACES) {
     const marker = `.${ns}`
     if (!rest.startsWith(marker)) continue
     const tail = rest.slice(marker.length)
     if (tail === '') {
-      // 'vars.bank' / 'vars.global' —— 还没打点，仍是命名空间级
+      // 'vars.interface' / 'vars.global' —— 还没打点，仍是命名空间级
       return { level: 'namespace', typed: ns }
     }
     if (tail[0] !== '.') {
-      // 'vars.bankX' / 'vars.globalX' —— 还在打命名空间。typed 必须是 `vars.` 之后的
-      // **整个**片段（即 rest.slice(1)），不能只给 tail：那会把 'bankX' 截成 'X'，
+      // 'vars.interfaceX' / 'vars.globalX' —— 还在打命名空间。typed 必须是 `vars.` 之后的
+      // **整个**片段（即 rest.slice(1)），不能只给 tail：那会把 'interfaceX' 截成 'X'，
       // 与下面命名空间那一支的口径不一致（那边给的就是整个片段）。
       return { level: 'namespace', typed: rest.slice(1) }
     }
-    const typed = tail.slice(1) // 'vars.bank.latest_user_id' → 'latest_user_id'
+    const typed = tail.slice(1) // 'vars.interface.latest_user_id' → 'latest_user_id'
     if (!isIdentFragment(typed)) return null
     return { level: 'members', ns, typed }
   }
 
-  // 命名空间级：'vars' / 'vars.' / 'vars.b' / 'vars.ba' / 'vars.g'
+  // 命名空间级：'vars' / 'vars.' / 'vars.i' / 'vars.in' / 'vars.g'
   const typed = rest.startsWith('.') ? rest.slice(1) : rest
   if (!isIdentFragment(typed)) return null
   return { level: 'namespace', typed }
@@ -123,10 +124,10 @@ export function matchVarsPrefix(inner: string): VarsMatch | null {
 
 /** 每个命名空间给用户的说明。两个层级必须说清差别，否则用户不知道挑哪个。 */
 const NS_DOC: Record<VarsNamespace, { detail: string; documentation: string }> = {
-  bank: {
-    detail: '接口级捕获变量（本次请求期）',
+  interface: {
+    detail: '接口级变量（本接口）',
     documentation:
-      '当前接口的前置/后置步骤在**本次请求期**捕获出的变量，不落库、响应结束即消失，换一个接口就看不到。',
+      '挂在**当前接口**下的变量：上次落库的持久值 + 本次请求期前置/后置步骤捕获出的值（本次优先）。换一个接口就看不到。还没值时用 `default()` 兜底。',
   },
   global: {
     detail: '项目级变量（数据银行落库）',
@@ -136,12 +137,12 @@ const NS_DOC: Record<VarsNamespace, { detail: string; documentation: string }> =
 }
 
 /**
- * namespace 级的种子：提示 `bank` 与 `global` 两个层级。
+ * namespace 级的种子：提示 `interface` 与 `global` 两个层级。
  *
  * `token === 'vars'` 时 insertText 必须自带点：此时光标紧跟在 `vars` 之后，
  * 区间是零宽的，插 `global` 会得到 `varsglobal`。
  *
- * `sortText` 让 bank 排在 global 前：用户刚配完前后置步骤就来写模板，接口级
+ * `sortText` 让 interface 排在 global 前：用户刚配完前后置步骤就来写模板，接口级
  * 是他此刻最可能想要的；项目级是常驻的，晚一位不妨。
  */
 export function buildVarsNamespaceSeeds(token: string): CompletionSeed[] {
@@ -152,21 +153,21 @@ export function buildVarsNamespaceSeeds(token: string): CompletionSeed[] {
     detail: NS_DOC[ns].detail,
     documentation: NS_DOC[ns].documentation,
     filterText: ns,
-    sortText: ns === 'bank' ? '0_bank' : '1_global',
+    sortText: ns === 'interface' ? '0_interface' : '1_global',
   }))
 }
 
 /**
- * members 级（`vars.bank.`）的种子：由接口级捕获变量名造补全项。
+ * members 级（`vars.interface.`）的种子：由接口级变量名造补全项。
  *
- * 数据源与 global **不同**：global 读 `bank_variables` 表（项目级、跨接口），
- * bank 来自当前接口前后置步骤的 `capture_rules`（接口级、本次请求期）。
- * 所以它是一个独立的入参，不跟 bankVars 混。
+ * 数据源与 global **不同**：global 读 `bank_variables` 表的项目级行（跨接口），
+ * interface 来自**当前接口**——该接口的持久值 + 本次请求期前后置步骤的
+ * `capture_rules`。所以它是一个独立的入参，不跟全局变量的槽混。
  *
  * `filterText` 用全名而非 typed：monaco 的默认过滤是对「光标处单词」做前缀
  * 匹配，而我们算的区间只覆盖 typed 那一段，两者口径不一致时会「列表空了」。
  */
-export function buildBankVarSeeds(caps: string[], typed: string): CompletionSeed[] {
+export function buildInterfaceVarSeeds(caps: string[], typed: string): CompletionSeed[] {
   const out: CompletionSeed[] = []
   for (const name of caps) {
     if (typed && !name.startsWith(typed)) continue
@@ -174,7 +175,7 @@ export function buildBankVarSeeds(caps: string[], typed: string): CompletionSeed
       label: name,
       kind: 'Variable' as const,
       insertText: name,
-      detail: '接口级捕获变量（本次请求期，来自前后置步骤）',
+      detail: '接口级变量（本接口：持久值 + 本次捕获）',
       filterText: name,
       sortText: `0_${name}`,
     })

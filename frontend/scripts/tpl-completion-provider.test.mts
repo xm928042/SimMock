@@ -320,11 +320,12 @@ const DEPS = { loadFunctions: async () => [] }
   setCompletionProject(93)
   await settle()
 
-  // namespace 级：两个层级都提示，bank 在前（2026-10-13 起；旧实现只给 global）
-  eq(labels(await ask(p, '${vars')), ['bank', 'global'], '${vars → bank + global')
-  eq(labels(await ask(p, '${vars.')), ['bank', 'global'], '${vars. → bank + global')
-  eq(labels(await ask(p, '${vars.g')), ['bank', 'global'], '${vars.g → bank + global')
-  eq(labels(await ask(p, '${vars.global')), ['bank', 'global'], '${vars.global → bank + global')
+  // namespace 级：两个层级都提示，interface 在前（2026-10-13 起；旧实现只给 global。
+  // 2026-10-14：接口级由 `bank` 改名 `interface`，与后端 _HEADER_KNOWN_NS 硬切同步）
+  eq(labels(await ask(p, '${vars')), ['interface', 'global'], '${vars → interface + global')
+  eq(labels(await ask(p, '${vars.')), ['interface', 'global'], '${vars. → interface + global')
+  eq(labels(await ask(p, '${vars.g')), ['interface', 'global'], '${vars.g → interface + global')
+  eq(labels(await ask(p, '${vars.global')), ['interface', 'global'], '${vars.global → interface + global')
 
   // members 级：全量 + 排序（手动的排前面）
   const all = await ask(p, '${vars.global.')
@@ -338,42 +339,50 @@ const DEPS = { loadFunctions: async () => [] }
     '种子里不出现 value（夹具带 sk-live-abc，这条真承重）',
   )
 
-  // ---- vars.bank：接口级捕获变量（2026-10-13 新增）-------------------------
-  // bank 与 global 是两个层级、两套名单：global 读 bank_variables 表，bank 来自
-  // 当前接口前后置步骤的 capture_rules。这里钉住「互不串台」。
+  // ---- vars.interface：接口级变量（2026-10-13 新增，2026-10-14 改名）-------
+  // interface 与 global 是两个层级、两套名单：global 读 bank_variables 表的项目级行，
+  // interface 来自当前接口（持久值 + 前后置步骤 capture_rules，只含 scope!=='global'）。
+  // 这里钉住「互不串台」。
   setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
-  const bankAll = await ask(p, '${vars.bank.')
-  eq(labels(bankAll), ['latest_user_id', 'order_count', 'user_id'], '${vars.bank. → 捕获变量名')
+  const ifaceAll = await ask(p, '${vars.interface.')
+  eq(labels(ifaceAll), ['latest_user_id', 'order_count', 'user_id'], '${vars.interface. → 接口级变量名')
   eq(
-    bankAll.suggestions[0].detail,
-    '接口级捕获变量（本次请求期，来自前后置步骤）',
+    ifaceAll.suggestions[0].detail,
+    '接口级变量（本接口：持久值 + 本次捕获）',
     'detail 点明这是接口级（别和项目级 global 混）',
   )
-  // 关键：bank 的名册里**不能**出现 global 的变量，反之亦然
+  // ★ controller 指定验收（2026-10-14）：`vars.interface` 的补全**只含**接口级捕获名，
+  //   项目级名单里的名字一个都不能漏进来。名单来源在 ExampleEditor 已按 scope 拆过
+  //   （captureVarNames 只收 scope !== 'global'），这里是端到端的第二道钉子：
+  //   拆错了（或 provider 又把两套并回一套）时，用户照补全写下的 `${vars.interface.x}`
+  //   在后端渲染成**接口级未定义**，而界面上一点提示都没有。
+  setCompletionCaptureVars(['tok_i'])
+  eq(labels(await ask(p, '${vars.interface.')), ['tok_i'], '★ vars.interface 补全只含 interface scope 的捕获名')
   eq(
-    labels(bankAll).includes('t5_alpha_token'),
+    labels(await ask(p, '${vars.interface.')).includes('t5_alpha_token'),
     false,
-    'bank 名单里不混入项目级变量',
+    '★ global 名不进 interface 成员级',
   )
   eq(
-    labels(await ask(p, '${vars.global.')).includes('latest_user_id'),
+    labels(await ask(p, '${vars.global.')).includes('tok_i'),
     false,
-    'global 名单里不混入接口级捕获变量',
+    '★ interface 名也不进 global 成员级（两套名单没被并回一套）',
   )
+  setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
   // 前缀收窄与空态
-  eq(labels(await ask(p, '${vars.bank.la')), ['latest_user_id'], 'bank 前缀收窄')
-  eq(labels(await ask(p, '${vars.bank.nope')), [], 'bank 无匹配 → 空')
-  // 区间同样只覆盖 typed：`${vars.bank.la` 共 14 字符、光标第 15 列，
-  // typed='la'（2 字符）占 13..15 列
-  const bankNarrow = await ask(p, '${vars.bank.la')
+  eq(labels(await ask(p, '${vars.interface.la')), ['latest_user_id'], 'interface 前缀收窄')
+  eq(labels(await ask(p, '${vars.interface.nope')), [], 'interface 无匹配 → 空')
+  // 区间同样只覆盖 typed：`${vars.interface.la` 共 19 字符、光标第 20 列，
+  // typed='la'（2 字符）占 18..20 列
+  const ifaceNarrow = await ask(p, '${vars.interface.la')
   eq(
-    bankNarrow.suggestions[0].range,
-    { startLineNumber: 1, startColumn: 13, endLineNumber: 1, endColumn: 15 },
-    "typed='la' → 区间覆盖 13..15（${vars.bank. 之后那 2 个字符）",
+    ifaceNarrow.suggestions[0].range,
+    { startLineNumber: 1, startColumn: 18, endLineNumber: 1, endColumn: 20 },
+    "typed='la' → 区间覆盖 18..20（${vars.interface. 之后那 2 个字符）",
   )
   // 空名单不炸（接口没配捕获规则时就是空）
   setCompletionCaptureVars([])
-  eq(labels(await ask(p, '${vars.bank.')), [], '空捕获名单 → 空种子（不炸）')
+  eq(labels(await ask(p, '${vars.interface.')), [], '空捕获名单 → 空种子（不炸）')
   setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
 
   // 前缀收窄
@@ -395,8 +404,8 @@ const DEPS = { loadFunctions: async () => [] }
     "typed='' → 零宽区间（纯插入）",
   )
   const rootInsert = (await ask(p, '${vars')).suggestions[0]
-  // suggestions[0] 现在是 bank（sortText 0_ 在前）；两个层级都必须自带点
-  eq(rootInsert.insertText, '.bank', "token='vars' → bank 必须自带点（否则插成 varsbank）")
+  // suggestions[0] 现在是 interface（sortText 0_ 在前）；两个层级都必须自带点
+  eq(rootInsert.insertText, '.interface', "token='vars' → interface 必须自带点（否则插成 varsinterface）")
   const rootGlobal = (await ask(p, '${vars')).suggestions[1]
   eq(rootGlobal.insertText, '.global', "token='vars' → global 也必须自带点（否则插成 varsglobal）")
 

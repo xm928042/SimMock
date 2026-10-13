@@ -40,9 +40,15 @@ const props = defineProps<{
    * 标注、hover 文档与自动补全（深色代码区仍由 TemplateEditor 提供）。
    */
   plain?: boolean
-  bankVars?: string[]
-  /** 银行变量名→来源 op 名（hover 显示“来源：<op 名>”，缺席沿用“前置步骤未产出该变量”） */
-  bankVarSources?: Record<string, string>
+  /** 接口级变量名名单（`vars.interface.*` 的着色判定：在名单里才判可渲染）。
+   *  ⚠️ 只含 `scope !== 'global'` 的捕获规则（global 规则写的是项目级变量）。 */
+  interfaceVars?: string[]
+  /** 接口级变量名→来源 op 名（hover 显示“来源：<op 名>”） */
+  interfaceVarSources?: Record<string, string>
+  /** 项目级变量名→来源 op 名（`vars.global.*` 的 hover 用）。
+   *  ⚠️ 与 interfaceVarSources 分两张表：同一张表装两种 scope 时，同名变量会互相
+   *  覆盖，hover 于是指出另一个作用域的来源。 */
+  globalVarSources?: Record<string, string>
   requestCtx?: RequestCtx | Record<string, any>
   /** 项目 id：hover 回显 `${vars.global.*}` 的值要读快照/变量表，没它就只能报未定义 */
   projectId?: number | null
@@ -109,7 +115,7 @@ const fnMetas = ref<FunctionMeta[]>([])
 listFunctions().then((r) => { if (cancelled) return; fnMetas.value = r.data.functions || []; fnNames.value = new Set(fnMetas.value.map((f) => f.name)); refreshDeco() }).catch(() => {})
 
 // 任务 5：悬浮预览（POST /template/try，300ms 防抖 + 成功 30s / 失败 10s 缓存，防连击）。
-// 失败只浮层显示，不阻断编辑。缓存键 = 表达式 + bankVars 拼串 + ctx 紧凑哈希（djb2，
+// 失败只浮层显示，不阻断编辑。缓存键 = 表达式 + interfaceVars 拼串 + ctx 紧凑哈希（djb2，
 // 只存哈希不存全量）；Map 上限 200，超限删最旧（LRU，命中即刷新位）。
 const HOVER_OK_TTL = 30000
 const HOVER_FAIL_TTL = 10000
@@ -128,11 +134,11 @@ function djb2(s: string): string {
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0
   return h.toString(36)
 }
-function hoverCacheKey(inner: string, requestCtx: unknown, bankVars: string[] | undefined, projectId?: number | null): string {
+function hoverCacheKey(inner: string, requestCtx: unknown, interfaceVars: string[] | undefined, projectId?: number | null): string {
   let ctxHash = '0'
   try { ctxHash = djb2(stableStringify(requestCtx || {})) } catch { ctxHash = '0' }
   // projectId 进 key：换项目后 vars.global 是另一批变量，不区分会命中旧项目的缓存
-  return inner + '|' + (bankVars || []).join(',') + '|' + (projectId ?? '-') + '|' + ctxHash
+  return inner + '|' + (interfaceVars || []).join(',') + '|' + (projectId ?? '-') + '|' + ctxHash
 }
 function hoverCacheSet(key: string, entry: HoverCacheEntry) {
   if (hoverCache.has(key)) {
@@ -146,10 +152,10 @@ function hoverCacheSet(key: string, entry: HoverCacheEntry) {
 function previewEntry(
   inner: string,
   requestCtx: Record<string, any> | RequestCtx | undefined,
-  bankVars: string[] | undefined,
+  interfaceVars: string[] | undefined,
   projectId?: number | null,
 ): Promise<{ text: string; copyText: string }> {
-  const key = hoverCacheKey(inner, requestCtx, bankVars, projectId)
+  const key = hoverCacheKey(inner, requestCtx, interfaceVars, projectId)
   const hit = hoverCache.get(key)
   if (hit && Date.now() - hit.t < hit.ttl) {
     hoverCache.delete(key)
@@ -214,7 +220,7 @@ async function ensureHoverCopyCommand() {
 }
 
 // 任务 5：hover provider（每实例注册、只响应自家 model、unmount 时 dispose）。
-// 不用模块级一次守卫的原因：requestCtx / bankVars 是实例级 prop，首挂载者闭包会给后挂实例喂过期上下文；
+// 不用模块级一次守卫的原因：requestCtx / interfaceVars 是实例级 prop，首挂载者闭包会给后挂实例喂过期上下文；
 // 按 model 过滤 + dispose 达到同样的“不叠加、不冲突”目标（TemplateEditor 的富 provider 仍可共存，monaco 会合并展示）。
 let hoverDisposable: MonacoType.IDisposable | null = null
 function registerVarHover() {
@@ -233,9 +239,9 @@ function registerVarHover() {
         return { range, contents: [{ value: '**变量未闭合** — 缺少 `}`，补全后方可渲染' }] }
       }
       const inner = span.inner.trim()
-      const bank = new Set(props.bankVars || [])
-      const k = classifyInner(span.inner, { functions: fnNames.value, bankVars: bank })
-      // T1 三态 hover 文案：可渲染（函数签名/变量说明）/ unknown；T3 银行变量说明
+      const iface = new Set(props.interfaceVars || [])
+      const k = classifyInner(span.inner, { functions: fnNames.value, interfaceVars: iface })
+      // T1 三态 hover 文案：可渲染（函数签名/变量说明）/ unknown；T3 变量说明
       const head: MonacoType.IMarkdownString[] = []
       if (k === 'function') {
         const fnName = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(inner)?.[0] ?? ''
@@ -250,10 +256,19 @@ function registerVarHover() {
         }
       } else if (k === 'global') {
         const varName = inner.slice('vars.global.'.length)
-        const src = (props.bankVarSources || {})[varName]
+        const src = (props.globalVarSources || {})[varName]
         head.push({ value: src
           ? `**\${${span.inner.trim()}}** — 全局变量（来源：${src}）`
           : `**\${${span.inner.trim()}}** — 全局变量（手动定义或尚未捕获，取不到按 undefined 处理）` })
+      } else if (k === 'interface') {
+        // 2026-10-14 补的分支：此前只特判 global，接口级变量掉进最后的 unknown 支 ——
+        // 着色（refreshDeco）认它是已知变量、hover 却说「未知变量，不参与渲染」，
+        // 同一串字两处口径打架。
+        const varName = inner.slice('vars.interface.'.length)
+        const src = (props.interfaceVarSources || {})[varName]
+        head.push({ value: src
+          ? `**\${${span.inner.trim()}}** — 接口级变量（来源：${src}）`
+          : `**\${${span.inner.trim()}}** — 接口级变量（本接口未捕获到该名，取不到按 undefined 处理）` })
       } else if (k === 'request' || k === 'faker' || k === 'path') {
         const ns = inner.split('.')[0]
         head.push({ value: `**${ns}** — 上下文变量（${k}）` })
@@ -261,7 +276,7 @@ function registerVarHover() {
         head.push({ value: `**\${${span.inner.trim()}}** — 未知变量（unknown），不参与渲染，将按原文输出` })
       }
       // T4：requestCtx 转正为 hover 的请求上下文来源（任务 2 留的死参，在此消费；未传则调接口时缺省）
-      const pv = await previewEntry(span.inner, props.requestCtx, props.bankVars, props.projectId)
+      const pv = await previewEntry(span.inner, props.requestCtx, props.interfaceVars, props.projectId)
       const copyKey = stashHoverCopy(pv.copyText)
       return {
         range,
@@ -279,7 +294,7 @@ function refreshDeco() {
   if (!editor || !monaco) return
   const model = editor.getModel(); if (!model) return
   const text = model.getValue()
-  const bank = new Set(props.bankVars || [])
+  const iface = new Set(props.interfaceVars || [])
   const decos: MonacoType.editor.IModelDeltaDecoration[] = []
   // T2：未闭合 error marker（与着色同循环收集，无未闭合时清空）
   const markers: MonacoType.editor.IMarkerData[] = []
@@ -297,7 +312,7 @@ function refreshDeco() {
       })
       continue
     }
-    const k = classifyInner(s.inner, { functions: fnNames.value, bankVars: bank })
+    const k = classifyInner(s.inner, { functions: fnNames.value, interfaceVars: iface })
     if (k === 'unknown') {
       decos.push({ range: r, options: { inlineClassName: 'mpt-var-pill mpt-var-unknown' } })
     } else {
@@ -374,7 +389,7 @@ watch(() => props.modelValue, (v) => {
   }
 })
 watch(() => props.readonly, (v) => editor?.updateOptions({ readOnly: v === true }))
-watch(() => props.bankVars, refreshDeco)
+watch(() => props.interfaceVars, refreshDeco)
 defineExpose({ focus: () => { if (editor) editor.focus(); else inputRef.value?.focus() } })
 </script>
 <style scoped>

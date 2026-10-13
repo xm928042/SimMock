@@ -34,11 +34,11 @@
                  且 readonly 仍会把值显示出来（disabled 的空框会让人以为值丢了）。 -->
             <el-tooltip v-if="isLocked(row.k)" :content="lockedHint" placement="top">
               <span class="kv-locked-cell">
-                <VarInput v-if="varsEnabled" :model-value="row.v" plain :readonly="true" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
+                <VarInput v-if="varsEnabled" :model-value="row.v" plain :readonly="true" :interface-vars="interfaceVars" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
                 <el-input v-else v-model="row.v" size="small" readonly />
               </span>
             </el-tooltip>
-            <VarInput v-else-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.global.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
+            <VarInput v-else-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.global.*}）" :interface-vars="interfaceVars" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
             <el-input v-else v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
           <td class="kv-cell-action" v-if="!readonly && !isLocked(row.k)">
@@ -68,10 +68,12 @@ const props = defineProps<{
   modelValue: Record<string, string>
   /** 只读：禁用输入 + 隐藏增删行 */
   readonly?: boolean
-  /** 数据银行变量名（透传给 VarInput 做 bank 缺失染色） */
-  bankVars?: string[]
-  /** 银行变量名→来源 op 名（透传给 VarInput hover 显示来源） */
-  bankVarSources?: Record<string, string>
+  /** 接口级变量名名单（透传给 VarInput 做 `vars.interface.*` 缺失染色） */
+  interfaceVars?: string[]
+  /** 接口级变量名→来源 op 名（透传给 VarInput hover 显示来源） */
+  interfaceVarSources?: Record<string, string>
+  /** 项目级变量名→来源 op 名（透传给 VarInput 的 `vars.global.*` hover） */
+  globalVarSources?: Record<string, string>
   /** 模拟请求上下文（透传给 VarInput 悬浮预览） */
   requestCtx?: RequestCtx | Record<string, any>
   /** 项目 id：hover 回显 ${vars.global.*} 的值要读快照/变量表 */

@@ -52,8 +52,9 @@
         plain
         :readonly="readonly"
         :placeholder="matchValuePlaceholder(item.operator)"
-        :bank-vars="bankVars"
-        :bank-var-sources="bankVarSources"
+        :interface-vars="interfaceVars"
+        :interface-var-sources="interfaceVarSources"
+        :global-var-sources="globalVarSources"
         :request-ctx="requestCtx"
         :project-id="projectId"
       />
@@ -115,8 +116,12 @@ const props = withDefaults(defineProps<{
   keyPlaceholder?: string
   keyTitle?: string
   suggestions?: (q: string, cb: (r: { value: string }[]) => void) => void
-  bankVars?: string[]
-  bankVarSources?: Record<string, string>
+  /** 接口级变量名名单（透传给 VarInput 做 `vars.interface.*` 缺失染色） */
+  interfaceVars?: string[]
+  /** 接口级变量名→来源 op 名（透传给 VarInput hover 显示来源） */
+  interfaceVarSources?: Record<string, string>
+  /** 项目级变量名→来源 op 名（透传给 VarInput 的 `vars.global.*` hover） */
+  globalVarSources?: Record<string, string>
   // 必须与 VarInput 的同名 prop 保持同一个 union：TypeScript 里 interface 没有
   // 隐式索引签名，RequestCtx 不能赋值给 Record<string, any>，只标后者会报类型错。
   requestCtx?: RequestCtx | Record<string, any>

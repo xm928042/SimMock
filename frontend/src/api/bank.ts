@@ -54,8 +54,9 @@ export interface CaptureRule {
    * 存量规则全都带 path，**不需要数据迁移**。
    */
   path?: string | null
-  /** bank=本次调用；project=写回全局（前端回显拼 `global.` 前缀） */
-  scope?: 'bank' | 'project'
+  /** interface=接口级（本接口持久值 + 本次请求期捕获）；global=项目级（写回数据银行，
+   *  `${vars.global.*}` 引用）。前端表单里由「全局」复选框承载，回显见 opCaptureRules。 */
+  scope?: 'interface' | 'global'
   /**
    * 2026-09-29 可选子串捕获：只填 path 时对 path 取到的**字符串**再跑一次正则，
    * 取第 1 个捕获组（无捕获组取整个匹配，**只出一个结果**）；不填 path 时则是
@@ -109,7 +110,7 @@ export interface BankVariable {
   id: number
   name: string
   value?: string | null
-  scope: 'project'
+  scope: 'global' | 'interface'
   description?: string | null
   /** 来源（只读；后端暂未返回时按“手动”展示） */
   source?: string | null

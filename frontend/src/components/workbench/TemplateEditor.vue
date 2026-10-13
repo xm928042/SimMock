@@ -58,10 +58,11 @@ const props = defineProps<{
   readonly?: boolean
   /** 项目 id：补全据此拉「当前项目」的全局变量名（0 = 未选中项目，不拉） */
   projectId?: number
-  /** 当前接口的捕获变量名（`vars.bank.` 的联想名单）。
+  /** 当前接口的接口级变量名（`vars.interface.` 的联想名单）。
    *  与 projectId 是**两个层级**：projectId 决定项目级 `vars.global.*` 的名单
-   *  （读 bank_variables 表），本 prop 决定接口级 `vars.bank.*` 的名单（来自
-   *  当前接口前后置步骤的 capture_rules，仅本次请求期）。父组件算好传进来。 */
+   *  （读 bank_variables 表的项目级行），本 prop 决定接口级 `vars.interface.*` 的
+   *  名单（来自当前接口前后置步骤的 capture_rules，且只收 `scope !== 'global'` 的
+   *  那些）。父组件算好传进来。 */
   captureVars?: string[]
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
@@ -349,7 +350,7 @@ onMounted(async () => {
   })
   // 设定补全要服务的项目，并预热全局变量名册：首次输入 ${vars.global. 时名单已在手
   setCompletionProject(props.projectId || 0)
-  // 接口级捕获变量名（${vars.bank.} 的名单）：与项目级分开喂，两个层级
+  // 接口级变量名（${vars.interface.} 的名单）：与项目级分开喂，两个层级
   setCompletionCaptureVars(props.captureVars || [])
   editor = monaco.editor.create(hostRef.value, {
     value: props.modelValue || '',
@@ -431,7 +432,7 @@ watch(
   (pid) => setCompletionProject(pid || 0),
 )
 
-// 接口的前后置步骤变更 → 捕获变量名换一批。直接覆盖即可：名单本来就是
+// 接口的前后置步骤变更 → 接口级变量名换一批。直接覆盖即可：名单本来就是
 // 「当前接口」的全量快照，没有需要合并的旧状态。
 watch(
   () => props.captureVars,

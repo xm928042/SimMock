@@ -10,9 +10,11 @@
 //      请求序号保护（否则旧项目变量名在切换后仍被联想，连切时槽会停在错误项目）
 //   6) ExampleEditor 两处 template-editor 都透传了 projectId（漏一处 =
 //      放大编辑器里补全不到变量）
-//   7) `vars.bank.` 的接口级名单有独立通道：provider 按 ns 分派两套种子，
-//      TemplateEditor 收 captureVars prop，ExampleEditor 两处都透传
-//      （bank 与 global 是两个层级，混一套名单会让用户引错层）
+//   7) `vars.interface.` 的接口级名单有独立通道：provider 按 ns 分派两套种子，
+//      TemplateEditor 收 captureVars prop，ExampleEditor 各处都透传
+//      （interface 与 global 是两个层级，混一套名单会让用户引错层）
+//   9) 接口级名单**只收 scope !== 'global' 的规则**（用户报的 bug：global 规则
+//      混进来后，用户照补全写下的 `${vars.interface.x}` 后端渲染成未定义）
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -177,40 +179,40 @@ eq(
   'F3：空种子分支也带 incomplete:true（否则控件收起且同词内不再重新询问）',
 )
 
-// ---- 7) vars.bank：接口级捕获变量的联想有独立通道 ---------------------------
-// bank 与 global 是两个层级（接口级请求期捕获 vs 项目级落库变量），数据源不同：
-// global 读 bank_variables 表，bank 来自当前接口前后置步骤的 capture_rules。
-// 混一套名单会让用户把捕获名当项目变量引用，或反之。
+// ---- 7) vars.interface：接口级变量的联想有独立通道 ---------------------------
+// interface 与 global 是两个层级（接口级：本接口持久值 + 本次捕获 vs 项目级落库
+// 变量），数据源不同：global 读 bank_variables 表的项目级行，interface 来自当前
+// 接口前后置步骤的 capture_rules。混一套名单会让用户把接口级名当项目变量引用，或反之。
 eq(
-  /buildBankVarSeeds\(/.test(prov),
+  /buildInterfaceVarSeeds\(/.test(prov),
   true,
-  'provider 里调用 buildBankVarSeeds（bank 的种子不是 global 那套）',
+  'provider 里调用 buildInterfaceVarSeeds（接口级的种子不是 global 那套）',
 )
 eq(
-  /varsMatch\.ns === 'bank'[\s\S]{0,120}buildBankVarSeeds\(bankCaps/.test(prov),
+  /varsMatch\.ns === 'interface'[\s\S]{0,120}buildInterfaceVarSeeds\(interfaceCaps/.test(prov),
   true,
-  '按 matchVarsPrefix 给出的 ns 分派：bank 走 bankCaps',
+  '按 matchVarsPrefix 给出的 ns 分派：interface 走 interfaceCaps',
 )
 eq(
-  /varsMatch\.ns === 'bank'[\s\S]{0,220}buildGlobalVarSeeds\(bankVars/.test(prov),
+  /varsMatch\.ns === 'interface'[\s\S]{0,220}buildGlobalVarSeeds\(bankVars/.test(prov),
   true,
   '另一支 global 走 bankVars（两套名单没被并成一套）',
 )
 eq(
-  /let bankCaps: string\[\] = \[\]/.test(prov),
+  /let interfaceCaps: string\[\] = \[\]/.test(prov),
   true,
-  'bankCaps 是模块级槽（provider 闭包是模块级的，抓的槽也必须是）',
+  'interfaceCaps 是模块级槽（provider 闭包是模块级的，抓的槽也必须是）',
 )
 eq(
   /export function setCompletionCaptureVars\(caps: string\[\]\): void/.test(prov),
   true,
   '有 setCompletionCaptureVars setter（父组件经它喂名单）',
 )
-// 切项目必须清 caps：捕获名是接口级的，换项目就是换一套接口
+// 切项目必须清 caps：接口级变量挂在接口上，换项目就是换一套接口
 eq(
-  /if \(changed\) \{[\s\S]{0,200}bankCaps = \[\]/.test(prov),
+  /if \(changed\) \{[\s\S]{0,200}interfaceCaps = \[\]/.test(prov),
   true,
-  '项目切换时清 bankCaps（否则残留上一个项目某接口的捕获名）',
+  '项目切换时清 interfaceCaps（否则残留上一个项目某接口的接口级变量名）',
 )
 // TemplateEditor 侧
 eq(
@@ -221,7 +223,7 @@ eq(
 eq(
   /setCompletionCaptureVars\(props\.captureVars \|\| \[\]\)/.test(tpl),
   true,
-  '挂载时喂一次 captureVars（否则首次输入 ${vars.bank. 名单是空的）',
+  '挂载时喂一次 captureVars（否则首次输入 ${vars.interface. 名单是空的）',
 )
 eq(
   /\(\) => props\.captureVars,\n\s+\(caps\) => setCompletionCaptureVars\(caps \|\| \[\]\)/.test(tpl),
@@ -235,6 +237,64 @@ eq(
   for (const [i, tag] of tags.entries()) {
     eq(/:capture-vars=/.test(tag), true, `第 ${i + 1} 个 template-editor 透传了 capture-vars`)
   }
+}
+
+// ---- 9) 接口级名单按 scope 拆（2026-10-14，用户报的 bug + controller 指定验收）----
+// 现象：`${vars.interface.` 的补全/着色/hover 名字里混进了 `scope === 'global'` 的
+// 捕获规则。后果不是"多几个候选"，而是用户照补全写下的模板在后端渲染成**接口级
+// 未定义** —— 因为那条名字的正主是 `${vars.global.x}`。
+//
+// 名字怎么算只活在 ExampleEditor 的 computed 里，不加组件测试就只能在浏览器手测
+// （本仓没有 jsdom / @vue/test-utils），所以这里是**接线守卫**：先钉锚点再把切出来的
+// 那一段当断言对象。锚点断言不是装饰 —— 名字改了/函数挪走了，切片会变成一段无关
+// 文本，下面的正向断言就成了对它永真的断言（Task 5 review 的 Minor 4 就是这么烂掉的）。
+{
+  const capStart = ee.indexOf('const captureVarNames')
+  const capEnd = ee.indexOf('const interfaceVarSources')
+  eq(capStart >= 0 && capEnd > capStart, true, '锚点在：captureVarNames 段可切出')
+  const capBlock = ee.slice(capStart, capEnd)
+  eq(/const captureVarNames = computed\(\(\) => \{/.test(capBlock), true, '切出来的正是 captureVarNames 本体')
+  eq(
+    /scope !== 'global'/.test(capBlock),
+    true,
+    '★ captureVarNames 只收 scope !== global 的规则（缺省即 interface）',
+  )
+  // 收集点只有一处：上面那条正向断言的"过滤器在不在"才有意义（两处收集时
+  // 守着一个漏一个，测试照样绿）
+  eq(count(/names\.push\(/g, capBlock), 1, 'captureVarNames 只有一处收集点')
+
+  const srcStart = ee.indexOf('const interfaceVarSources')
+  const srcEnd = ee.indexOf('const globalVarSources')
+  eq(srcStart >= 0 && srcEnd > srcStart, true, '锚点在：interfaceVarSources 段可切出')
+  const srcBlock = ee.slice(srcStart, srcEnd)
+  eq(
+    /\.filter\(\(r\) => r\.scope !== 'global'\)/.test(srcBlock),
+    true,
+    '★ interfaceVarSources 只收 interface scope（同名跨 scope 不互相覆盖来源）',
+  )
+  // global 分支的 hover 来源不能一起被砍掉（那是既有行为，砍了就是静默回归）
+  const gStart = ee.indexOf('const globalVarSources')
+  const gBlock = ee.slice(gStart, gStart + 900)
+  eq(/const globalVarSources/.test(gBlock), true, '锚点在：globalVarSources 段可切出')
+  eq(
+    /\.filter\(\(r\) => r\.scope === 'global'\)/.test(gBlock),
+    true,
+    '★ globalVarSources 只收 global scope（`${vars.global.*}` 的 hover 来源不丢）',
+  )
+
+  // 透传：ExampleEditor 五处（四张 VarInput + 一张 KvEditor）一处都不能漏
+  eq(count(/:interface-vars="captureVarNames"/g, ee), 5, 'ExampleEditor 五处都透传 interface-vars')
+  eq(count(/:interface-var-sources="interfaceVarSources"/g, ee), 5, '五处都透传 interface-var-sources')
+  eq(count(/:global-var-sources="globalVarSources"/g, ee), 5, '五处都透传 global-var-sources')
+
+  // 旧 prop 名不得留一半（半改名 = 变量着色的名单永远拿不到，且没有任何报错）
+  eq(count(/bank-var-sources|:bank-vars/g, ee), 0, 'ExampleEditor 无旧 prop 名残留')
+  eq(count(/bankVarSources/g, ee), 0, 'ExampleEditor 无旧变量名残留')
+  const vinput = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'VarInput.vue'), 'utf8')
+  eq(count(/bankVars|bankVarSources/g, vinput), 0, 'VarInput 无旧 prop 名残留')
+  eq(/globalVarSources\?: Record<string, string>/.test(vinput), true, 'VarInput 声明了 globalVarSources prop')
+  // hover 的接口级分支：缺了它接口级变量会掉进 unknown 支（着色认、hover 说不认）
+  eq(/k === 'interface'/.test(vinput), true, 'VarInput hover 有 interface 分支')
 }
 
 if (fails) {
