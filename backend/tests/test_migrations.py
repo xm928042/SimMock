@@ -53,12 +53,19 @@ def _make_alembic_cfg(db_url: str) -> Config:
 
 
 def test_alembic_upgrade_head_creates_autoincrement_pk_for_mockplat_request_logs():
-    """alembic upgrade head 后，mockplat_request_logs.id 必须是可自增主键。
+    """alembic upgrade 到 **0050** 后，mockplat_request_logs.id 必须是可自增主键。
 
     这条测试同时验证两件事：
-      1. 全套迁移可以从 0 一路跑到 head
+      1. SQLite 上全套迁移可以从 0 一路跑到 0050
       2. SQLite 下 ``mockplat_request_logs.id`` 是 rowid 别名（INTEGER PRIMARY KEY）
          所以 INSERT 不带 id 也不会触发 NOT NULL 约束。
+
+    ⚠️ **钉在 0050 而不是 head**：0051 起迁移不再支持 SQLite（2026-10-13 裁决，
+    生产即 MySQL；0051 的 SQLite 分支已删除，非 MySQL dialect 会明确
+    RuntimeError）。0050 是最后一个支持 SQLite 的版本。本用例验的是
+    ``mockplat_request_logs`` 的主键形态，那张表远早于 0051 就建好了 ——
+    钉住它反而让这条断言不再随 head 漂移，也不会被「迁移只支持某个方言」波及。
+    以后再写 SQLite 全链用例，同样钉 0050。
     """
     # 用独立临时文件 SQLite，避免影响开发库
     with tempfile.TemporaryDirectory() as tmp:
@@ -84,10 +91,11 @@ def test_alembic_upgrade_head_creates_autoincrement_pk_for_mockplat_request_logs
             # 历史文件已冻结（终审阻塞-1，不改），真实 SQLite 库来自
             # create_all（模型侧 project_id 已可空），从不需要 0033 改写。
             # 此处等效置可空，0033 守卫见可空即跳过改列（FK 环在 SQLite
-            # 下本就无操作），再继续升到 head。
+            # 下本就无操作），再继续升到 0050（见 docstring：0051 起不再支持
+            # SQLite）。
             _sqlite_batch_nullable(sync_url, "mockplat_audit_logs",
                                    "project_id")
-            command.upgrade(cfg, "head")
+            command.upgrade(cfg, "0050")
 
             # 用同步连接验证 schema 与 INSERT 行为
             engine = create_engine(sync_url)
@@ -1667,6 +1675,10 @@ def test_0037_downgrade_gate_json_forms_sqlite():
     'null'/'[]'/'{}' 判为无数据，故这里在 SQLite 上真跑一次 alembic
     downgrade：空形态放行、真内容形态拦下。SQLite 无 JSON_TYPE/JSON_LENGTH
     （JSON1 非必备编译项），迁移体因此只能用两边都有的写法。
+
+    ⚠️ 升到 **0050** 而非 head：0051 起迁移不再支持 SQLite（2026-10-13
+    裁决，0051 的 SQLite 分支已删除）。本用例验的是 0037 门禁的跨方言
+    行为，0036/0037 远早于 0051，钉在 0050 与结论无关。
     """
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "m37_gate.db"
@@ -1680,7 +1692,7 @@ def test_0037_downgrade_gate_json_forms_sqlite():
             # 语法，等效置可空让冻结迁移的守卫跳过
             _sqlite_batch_nullable(sync_url, "mockplat_audit_logs",
                                    "project_id")
-            command.upgrade(cfg, "head")
+            command.upgrade(cfg, "0050")
 
             engine = create_engine(sync_url)
             with engine.begin() as conn:
@@ -1698,7 +1710,7 @@ def test_0037_downgrade_gate_json_forms_sqlite():
                 assert "pre_steps" not in {r[1] for r in info}
 
             # 阶段二：真内容形态 → 拦下
-            command.upgrade(cfg, "head")
+            command.upgrade(cfg, "0050")
             with engine.begin() as conn:
                 _seed_0037_json_forms(conn, content=True)
             try:

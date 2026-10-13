@@ -14,9 +14,45 @@ from app.models.api import Api
 from app.models.asset import Asset
 from app.models.audit_log import AuditLog  # noqa: F401  (0010 起审计不随项目删除；保留 import 供类型参考)
 from app.models.bank_operation_capture import BankOperationCaptureCache
+from app.models.bank_variable import BankVariable
 from app.models.directory import Directory
 from app.models.example import ApiExample
 from app.models.project import Project, ProjectMember
+
+
+async def cascade_delete_apis(session: AsyncSession, api_ids: list[int]) -> None:
+    """级联删除一组接口及其 interface 级变量行。
+
+    删除顺序（子表在前）：api_examples → bank_variables → apis。
+
+    两张子表分两种情况，但结论一样——**本函数是它们唯一的清理路径**：
+
+    - ``bank_variables``：**模型层就没有 api_id 外键**（2026-10-13 裁决：MySQL
+      拒绝「STORED 生成列基列 + CASCADE 外键」，而 conftest 的
+      ``create_all`` 在 MySQL 测试模式下也用它建表，声明 FK 会让整条 MySQL
+      路径 error）。没有 FK 兜底，漏了这一趟就只剩孤儿行。
+    - ``api_examples``：模型层**有** ``api_id → apis`` 的 ON DELETE CASCADE，
+      但本模块的存在前提是「部署到无 REFERENCES 权限的共享 MySQL 时 DDL 不建
+      外键」（见模块 docstring），那条部署路径上同样没有兜底。
+
+    不调本函数 = 接口没了、它的 interface 变量行还在，而 ``api_key`` 生成列里
+    存的正是那个已不存在的 api_id —— 新接口复用同一个 id 时，这些孤儿会出现在
+    **别人**的接口变量列表里（与 0042 快照表「孤儿浮现在新项目」同一个失效模式）。
+
+    只删 interface 行（``api_id`` 非空）：global 行属于项目不属于接口，
+    删接口不该动它们；确实要连 global 一起清的场景是删项目，走
+    :func:`cascade_delete_projects`。
+    """
+    if not api_ids:
+        return
+
+    await session.execute(
+        delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
+    )
+    await session.execute(
+        delete(BankVariable).where(BankVariable.api_id.in_(api_ids))
+    )
+    await session.execute(delete(Api).where(Api.id.in_(api_ids)))
 
 
 async def cascade_delete_projects(
@@ -25,7 +61,8 @@ async def cascade_delete_projects(
     """级联删除一组项目及其全部子表记录。
 
     删除顺序（子表在前，避免残留引用）：
-    assets → api_examples → apis → directories → project_members → audit_logs → projects
+    assets → api_examples → bank_variables(interface) → apis → directories
+    → bank_variables(global) → project_members → audit_logs → projects
     其中 assets 与 api_examples 两段彼此独立：无外键互引、谓词互不引用，
     最终行集与先后无关，此处顺序只是阅读一致性（父表排在被引用子表之后），
     不承载功能约束。若将来引入跨表校验（如删除前检查是否仍被引用），
@@ -47,13 +84,18 @@ async def cascade_delete_projects(
     await session.execute(
         delete(Asset).where(Asset.project_id.in_(project_ids))
     )
-    if api_ids:
-        await session.execute(
-            delete(ApiExample).where(ApiExample.api_id.in_(api_ids))
-        )
-    await session.execute(delete(Api).where(Api.project_id.in_(project_ids)))
+    # api_examples + interface 变量 + apis 三趟（api 级级联，见该函数 docstring）
+    await cascade_delete_apis(session, api_ids)
     await session.execute(
         delete(Directory).where(Directory.project_id.in_(project_ids))
+    )
+    # 0051：bank_variables 零外键（mockapi_schema.sql 全项目不建外键），删项目
+    # 必须显式清一趟，且**两个 scope 都要清**——上面 cascade_delete_apis 只带走
+    # 了 interface 行（api_id 非空），global 行（api_id 为 NULL）不在它的谓词里。
+    # 按 project_id 一把删比"补一遍 global"更稳：项目没了，它的变量行没有
+    # 存在理由，无论 scope 叫什么。
+    await session.execute(
+        delete(BankVariable).where(BankVariable.project_id.in_(project_ids))
     )
     # 0042：捕获快照表**无外键**（mockapi_schema.sql 第 4 行），所以删项目必须
     # 显式清一趟。不清的话这些行会永久留在库里——它们不含真值（B 方案只存

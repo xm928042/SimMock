@@ -3,46 +3,51 @@
 Revision ID: 0051
 Revises: 0050
 
-**双库两套写法**（spec §9.1，v3.3 实证后的最终处方）：
-- **MySQL**：add_column(api_id) → add_column(api_key 生成列，必须排在 api_id
-  之后) → drop 旧二元唯一约束 → create 三元唯一约束 → create FK
-  （ondelete CASCADE）→ alter_column scope server_default='global'。
-- **SQLite：整表重建**。两条捷径都实测封死——``ALTER TABLE ADD`` 一个 STORED
-  生成列只在**空表**上可行（有行直接报错），``batch_alter_table`` 拷贝
-  generated 列被 SQLite 拒。所以反射旧列集 → 建 ``_new`` → 搬行 → DROP →
-  RENAME → 重建二级索引。
+**本迁移仅支持 MySQL**（2026-10-13 裁决）：生产即 MySQL（DEPLOY.md 的唯一 DB
+要求），SQLite 已不是受支持的迁移目标，所以这里**没有** SQLite 分支。dialect
+不是 mysql 时**显式抛 RuntimeError**，不静默跳过 —— 静默跳过会留下 schema
+漂移（版本号推进到 0051、结构却没改），那比直接失败难查得多。
+
+⚠️ 连带影响：任何「SQLite 全链 0→head」的用例都会在这里炸。`tests/
+test_migrations.py` 里跑 SQLite 全链的那几条已**钉在 0050**（最后一个支持
+SQLite 的版本）：test_alembic_upgrade_head_creates_autoincrement_pk_... 与
+test_0037_downgrade_gate_json_forms_sqlite。以后再写全链 SQLite 用例，
+同样钉 0050。
+
+MySQL 路径（本迁移的全部实现）：
+add_column(api_id) → add_column(api_key 生成列，必须排在 api_id 之后)
+→ drop 旧二元唯一约束 → create 三元唯一约束 → alter_column scope
+server_default='global'。**不建 api_id 外键**（见下）。
 
 **约束名与列序必须与 app/models/bank_variable.py 的 __table_args__ 逐字同构**：
 ``uq_bank_variables_project_api_name`` / ``(project_id, api_key, name)``。
-差一个字符，SQLite 侧会静默建出另一套约束，而 ORM 侧仍按模型名报错 ——
-这类漂移没有任何运行时会喊。
-
-列集一律**反射**得来，不手抄：0011 建表、0037 加 source，谁哪天再加一列
-都不该让本迁移静默丢数据。
+差一个字符，ORM 侧就按另一个名字找约束 —— 这类漂移没有任何运行时会喊。
+tests/test_migration_0051.py 直接从 information_schema 读列序比对。
 
 downgrade 的两处已知损失（spec §9.4/§9.6，与快照表重建空表同级）：
 1. 快照表建成**空表**，历史快照不恢复；
 2. 接口级变量退化为项目级变量：旧唯一约束是二元的 (project_id, name)，
    比新的三元严，同名跨 scope 必须二选一（删行规则见
-   ``_drop_legacy_name_collisions``）。
-**MySQL 侧不建 api_id 外键（本迁移对 brief 骨架的唯一实质偏离，已实证）**：
-MySQL 8.0 有一条硬限制——**不能给 STORED 生成列的基列加外键**，
-``ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY(api_id)`` 直接报
-``ERROR 3192: Cannot add foreign key on the base column of stored column``
-（同一条语句在 SQLite 上没问题，双库分歧就在这）。实测三种绕法全部无效：
-``SET foreign_key_checks=0``、先建 api_id 索引、把 FK 挪到生成列之前加
-（那时 ADD 生成列会反过来报同一个错）。``Base.metadata.create_all`` 在
-MySQL 上同样建不出这张表（`test_migration_0051.py` 的同款复现见实施报告），
-所以这不是迁移写法问题，是**模型声明本身在 MySQL 上不可建**。
+   ``_drop_legacy_name_collisions``；同名撞车时**删 interface 行、留 global
+   行**，spec §9.6 已补记该分支语义）。
 
-两条出路（需 Task 1 跟进，本迁移不代决）：
-1. 模型去掉 api_id 的 ForeignKey，删除清理走应用层 `cascade.py`
-   —— 与 mockapi_schema.sql 第 4 行「本脚本不创建外键约束」的既有口径一致；
-2. `api_key` 改 VIRTUAL（`persisted=False`）：实测 VIRTUAL 下 FK 与三元
-   唯一约束都能建（VIRTUAL 不受 3192 限制）。
+**api_id 无外键 —— 已裁决：去 FK 保 STORED**（2026-10-13 spec §4.1）：
+MySQL 8.0 的实测规则是「**STORED 生成列的基列上不能加带 CASCADE / SET NULL /
+SET DEFAULT 的外键**」——裸 FK 与 RESTRICT 可以通过，带级联动作的不行。
+``ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY(api_id) ... ON DELETE CASCADE``
+报 ``(1215, 'Cannot add foreign key constraint')``（实测；早期记录的
+``ERROR 3192`` 未能复现，标记为未验证）。这不是迁移写法问题：只要模型声明里
+``api_id`` 带 CASCADE 外键，``Base.metadata.create_all``（``conftest.py`` 的
+autouse ``_init_db`` 用它建表）在 MySQL 上就会整条 error —— 实测 93 errors，
+CI 的 MySQL 门禁（ci.yml:30，现 ``if: false``、R1 启用）一开即红。
 
-在模型改定之前，MySQL 侧的删除清理只能靠 cascade.py，alembic 库与
-create_all 库在 MySQL 上**本来就不一致**（后者直接建不出来）。
+两条出路（改 VIRTUAL 保 FK / 去 FK 保 STORED）里**取后者**：
+``mockapi_schema.sql`` 第 3-4 行本就全项目不建外键，去掉 FK 后
+模型 / 迁移 / DDL 脚本三面一致，且保住了 spec §4.1 围绕 STORED 的既有实证
+（VIRTUAL 会推翻它）。**代价说清**：删接口时的 interface 行清理从
+「FK 兜底 + 应用层」变成「唯一依赖应用层」—— 由
+``app/services/cascade.py`` 的 ``cascade_delete_apis`` / ``cascade_delete_projects``
+负责（``tests/test_bank_variable_cascade.py`` 守着，空头支票即数据完整性缺陷）。
 """
 
 from __future__ import annotations
@@ -60,7 +65,6 @@ branch_labels = None
 depends_on = None
 
 _TBL = "mockplat_bank_variables"
-_NEW = "mockplat_bank_variables_new"
 _SNAP_TBL = "mockplat_bank_operation_capture_cache"
 _OPS_TBL = "mockplat_bank_operations"
 
@@ -70,100 +74,29 @@ _UQ_NEW_NAME = "uq_bank_variables_project_api_name"
 _UQ_NEW_COLS = ("project_id", "api_key", "name")
 _UQ_OLD_NAME = "uq_bank_variables_project_name"
 _UQ_OLD_COLS = ("project_id", "name")
-# 没有 _FK_NAME 常量：MySQL 侧建不了这个外键（模块 docstring 的 3192），
-# SQLite 侧的外键在 _sqlite_rebuild 里随建表 DDL 一起出，且与模型一样**不命名**
-# （命名会让 create_all 与迁移建的库在 SQLite 上长得不一样）。
+# 没有 _FK_NAME 常量：**api_id 三面一致地不建外键**（模型 / 迁移 /
+# mockapi_schema.sql，2026-10-13 裁决，见模块 docstring）。
+# project_id → mockplat_projects 的外键不在本迁移职责内：它是 0011 建表时带的，
+# MySQL 的 add_column / drop_column / 改唯一约束都**不重建表**，所以它原地不动。
 
 log = logging.getLogger("alembic")
 
 
-def _is_mysql() -> bool:
-    return op.get_bind().dialect.name == "mysql"
+def _require_mysql() -> None:
+    """不是 MySQL 就明确报错。
 
-
-# ---------------------------------------------------------------------------
-# SQLite 整表重建
-# ---------------------------------------------------------------------------
-
-
-def _sqlite_rebuild(*, with_api: bool, scope_default: str) -> None:
-    """SQLite 唯一可行的改表写法，见模块 docstring 的实证记录。
-
-    ``with_api`` = 目标形状带不带 api_id / api_key：upgrade 传 True，
-    downgrade 传 False。``scope_default`` 是目标形状里 scope 列的 DB 层
-    默认值（upgrade='global' / downgrade='project'）——反射下来的旧默认值
-    必须显式换掉，否则 SQLite 会留着 'project'，而 ORM 侧的 Python default
-    是 'global'，两边对不上。
+    为什么要抛而不是 return：本迁移只在 MySQL 上实现（2026-10-13 裁决）。
+    静默 return 会让 alembic 把版本号推进到 0051 却什么都不改 —— 库看起来
+    升完了，实际 api_id/api_key/新唯一约束一个都没有，等到请求期才发现。
+    报错至少指向明确（"0051 不支持 SQLite"），而不是一堆奇怪的列缺失。
     """
-    bind = op.get_bind()
-    md = sa.MetaData()
-    old = sa.Table(_TBL, md, autoload_with=bind)
-    old_names = [c.name for c in old.columns]
-
-    cols: list = []
-    for c in old.columns:
-        if c.name in ("api_id", "api_key"):
-            # 生成列 / 归属列由本函数按 with_api 决定加不加，不走反射
-            continue
-        if c.name == "scope":
-            cols.append(
-                sa.Column("scope", c.type, nullable=False,
-                          server_default=scope_default)
-            )
-        elif c.primary_key:
-            cols.append(
-                sa.Column(c.name, c.type, primary_key=True, autoincrement=True,
-                          nullable=c.nullable, server_default=c.server_default)
-            )
-        else:
-            cols.append(
-                sa.Column(c.name, c.type, nullable=c.nullable,
-                          server_default=c.server_default)
-            )
-        if c.name == "scope" and with_api:
-            # 被引用表必须也反射进同一个 MetaData，否则 SQLAlchemy 编译
-            # CREATE TABLE 时抛 NoReferencedTableError（实测）。
-            sa.Table("mockplat_apis", md, autoload_with=bind)
-            # 声明顺序与 models/bank_variable.py 一致：api_id 必须先于 api_key
-            # （生成列按名字引用它）。
-            cols.append(
-                sa.Column("api_id", sa.Integer(),
-                          sa.ForeignKey("mockplat_apis.id", ondelete="CASCADE"),
-                          nullable=True)
-            )
-            cols.append(
-                sa.Column("api_key", sa.Integer(),
-                          sa.Computed("COALESCE(api_id, 0)", persisted=True),
-                          nullable=True)
-            )
-    if with_api:
-        cols.append(sa.UniqueConstraint(*_UQ_NEW_COLS, name=_UQ_NEW_NAME))
-    else:
-        cols.append(sa.UniqueConstraint(*_UQ_OLD_COLS, name=_UQ_OLD_NAME))
-
-    new = sa.Table(_NEW, md, *cols)
-    new.create(bind=bind)
-
-    new_names = [c.name for c in new.columns]
-    generated = {c.name for c in new.columns if c.computed is not None}
-    # 搬行跳过两类列：
-    # - 生成列：禁写（SQLite 实测 "cannot INSERT into generated column"）；
-    # - 新表有、旧表没有的列（downgrade 方向的 api_id/api_key）：旧表选不出来。
-    insert_cols = [n for n in new_names if n not in generated and n in old_names]
-    collist = ", ".join(insert_cols)
-    log.info("0051 SQLite 重建 %s → %s，搬列 %s", _TBL, _NEW, collist)
-    bind.execute(sa.text(
-        f"INSERT INTO {_NEW} ({collist}) SELECT {collist} FROM {_TBL}"))
-    bind.execute(sa.text(f"DROP TABLE {_TBL}"))
-    bind.execute(sa.text(f"ALTER TABLE {_NEW} RENAME TO {_TBL}"))
-
-    # 二级索引随旧表一起被 DROP 掉了，按原名重建。用 _NEW 名字建会在 RENAME
-    # 后留下一个 "_new" 后缀的索引，与 create_all 建的不一致。
-    # 不硬编码索引名：旧表上有几个就重建几个（现在只有 project_id 一个）。
-    for idx in old.indexes:
-        if not idx.name:
-            continue
-        op.create_index(idx.name, _TBL, [c.name for c in idx.columns])
+    name = op.get_bind().dialect.name
+    if name != "mysql":
+        raise RuntimeError(
+            f"迁移 0051 仅支持 MySQL（当前 dialect={name!r}）：SQLite 已不是受"
+            "支持的迁移目标（2026-10-13 裁决，生产即 MySQL / DEPLOY.md）。"
+            "在 SQLite 上跑全链迁移请钉在 0050；0051 的 SQLite 分支已删除。"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -296,24 +229,25 @@ def _recreate_snapshot_table() -> None:
 
 
 def upgrade() -> None:
-    if _is_mysql():
-        op.add_column(_TBL, sa.Column("api_id", sa.Integer(), nullable=True))
-        # api_key 必须排在 api_id 之后（生成列按名字引用它）
-        op.add_column(_TBL, sa.Column(
-            "api_key", sa.Integer(),
-            sa.Computed("COALESCE(api_id, 0)", persisted=True), nullable=True))
-        op.drop_constraint(_UQ_OLD_NAME, _TBL, type_="unique")
-        op.create_unique_constraint(_UQ_NEW_NAME, _TBL, list(_UQ_NEW_COLS))
-        # ⚠️ 这里**没有** create_foreign_key(fk_bank_variables_api)：MySQL 8.0
-        # 禁止给 STORED 生成列的基列加外键（ERROR 3192），实测无绕法，
-        # 详见模块 docstring。SQLite 侧 FK 在整表重建里建上了（SQLite 无此限制）。
-        # 删接口时的变量清理在 MySQL 上靠 app/services/cascade.py 应用层完成。
-        op.alter_column(_TBL, "scope", existing_type=sa.String(20),
-                        server_default="global")
-    else:
-        _sqlite_rebuild(with_api=True, scope_default="global")
-    # 存量 scope 回填（0033 老坑：SQLite 无 ALTER COLUMN，默认值靠整表重建换，
-    # 数据靠这条 UPDATE 换 —— 两边都得换，只换一半就是「两种拼写并存」）
+    _require_mysql()
+    op.add_column(_TBL, sa.Column("api_id", sa.Integer(), nullable=True))
+    # api_key 必须排在 api_id 之后（生成列按名字引用它）
+    op.add_column(_TBL, sa.Column(
+        "api_key", sa.Integer(),
+        sa.Computed("COALESCE(api_id, 0)", persisted=True), nullable=True))
+    op.drop_constraint(_UQ_OLD_NAME, _TBL, type_="unique")
+    op.create_unique_constraint(_UQ_NEW_NAME, _TBL, list(_UQ_NEW_COLS))
+    # ⚠️ 这里**没有** create_foreign_key(fk_bank_variables_api)：**api_id 三面
+    # 一致地无外键**（模型 / 迁移 / mockapi_schema.sql，2026-10-13 裁决）。
+    # 不是"绕法"——是 MySQL 拒绝「STORED 生成列基列 + CASCADE 外键」(1215)，
+    # 而 conftest 的 create_all 在 MySQL 上用同一份模型建表，声明 FK 就等于让
+    # MySQL 测试路径整条 error。删接口时的 interface 行清理因此**唯一依赖
+    # 应用层**：app/services/cascade.py 的 cascade_delete_apis（删项目走
+    # cascade_delete_projects），测试见 tests/test_bank_variable_cascade.py。
+    op.alter_column(_TBL, "scope", existing_type=sa.String(20),
+                    server_default="global")
+    # 存量 scope 回填。默认值（上面的 server_default）只管**新行**，已有行的
+    # 'project' 得靠这条 UPDATE 换 —— 只换一半就是「一个库两种拼写并存」。
     op.execute(sa.text(f"UPDATE {_TBL} SET scope='global' WHERE scope='project'"))
     _rewrite_capture_rules_json({"bank": "interface", "project": "global"})
     # models/__init__.py 的导出已同批删掉（不删则 conftest 的 create_all 会把
@@ -322,19 +256,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 先按旧二元约束删同名撞车行，再动结构 —— 否则 MySQL 侧
-    # create_unique_constraint 会直接撞在撞车行上，SQLite 侧搬行也会被拒。
+    _require_mysql()
+    # 先按旧二元约束删同名撞车行，再动结构 —— 否则 create_unique_constraint
+    # 会直接撞在撞车行上。
     _drop_legacy_name_collisions()
-    if _is_mysql():
-        # 没有 fk_bank_variables_api 可 drop（upgrade 时就没建，见那边的说明）
-        op.drop_constraint(_UQ_NEW_NAME, _TBL, type_="unique")
-        op.create_unique_constraint(_UQ_OLD_NAME, _TBL, list(_UQ_OLD_COLS))
-        op.drop_column(_TBL, "api_key")
-        op.drop_column(_TBL, "api_id")
-        op.alter_column(_TBL, "scope", existing_type=sa.String(20),
-                        server_default="project")
-    else:
-        _sqlite_rebuild(with_api=False, scope_default="project")
+    # 没有 fk_bank_variables_api 可 drop：api_id 无外键是裁决后的稳态，
+    # upgrade 那边就没建（见那边的说明），不是漏写。
+    op.drop_constraint(_UQ_NEW_NAME, _TBL, type_="unique")
+    op.create_unique_constraint(_UQ_OLD_NAME, _TBL, list(_UQ_OLD_COLS))
+    op.drop_column(_TBL, "api_key")
+    op.drop_column(_TBL, "api_id")
+    op.alter_column(_TBL, "scope", existing_type=sa.String(20),
+                    server_default="project")
     # 反向回填。**两个新值都要回**：'global' 是回填来的、'interface' 是原生
     # 的，只回 'global' 会把接口级行留成旧模型里不存在的 'interface'
     # （spec §9.2 记的 v3.2 漏反向，这里连 interface 一起回）。

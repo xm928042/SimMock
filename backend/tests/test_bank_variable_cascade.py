@@ -1,0 +1,290 @@
+"""BankVariable 的应用层级联清理（app/services/cascade.py）。
+
+为什么本文件值得存在：0051 之后 `api_id` **不带外键**（2026-10-13 裁决——MySQL
+拒绝「STORED 生成列基列 + CASCADE 外键」）。接口删除的清理因此从「FK 兜底 +
+应用层」降级为**唯一依赖应用层**：`cascade.py` 少删一趟不会有任何报错，接口没了、
+它的 interface 变量行还在，而 `api_key` 生成列里存的正是那个已不存在的 api_id ——
+新接口复用同一个 id 时，这些孤儿会出现在**别人**的接口变量列表里
+（与 0042 快照表「孤儿浮现在新项目」同一个失效模式，见 cascade.py 里那段注释）。
+
+**为什么必须跑在「没有子表外键」的 MySQL 上**（`mockapi_cascade_nofk` 临时库）：
+`cascade.py` 的 docstring 写明它存在的理由是「共享 MySQL 无 REFERENCES 权限、
+DDL 不建外键」——那时级联**只剩应用层**。而在默认测试库里 `project_id` 与
+`api_examples.api_id` 都带 `ON DELETE CASCADE`，DB 会把删除做掉，应用层写没写
+都绿。**实测（变异验证）**：删掉 `cascade_delete_projects` 里那趟按 project_id
+的删除、以及 `cascade_delete_apis` 里那趟 ApiExample 删除，在带 FK 的库上测试
+**仍全绿** —— 那是假绿，守不住这条「唯一防线」。所以本文件建库后显式
+`ALTER TABLE ... DROP FOREIGN KEY`，把 DB 兜底拿掉再断言。
+
+（不用 SQLite 模拟无 FK 形态：应用自身存储的 SQLite 正在移除，本文件测的是
+应用自身存储域，不该依赖 SQLite 建表能力。）
+
+本文件不重复 cascade.py docstring 的顺序契约，只断言最终行集。
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+import app.models  # noqa: F401  (把全部模型注册进 Base.metadata)
+from app.db import Base
+from app.models.api import Api
+from app.models.bank_variable import BankVariable
+from app.models.example import ApiExample
+from app.models.project import Project
+from app.models.user import User
+from app.services.cascade import cascade_delete_apis, cascade_delete_projects
+
+_DB = "mockapi_cascade_nofk"
+# 要拿掉的两条 DB 级兜底（(表, 列)）：删项目 → 变量行、删接口 → 响应行。
+# api_id 本身已无外键（本次裁决），不在列表里。
+_DROP_FKS = (
+    ("mockplat_bank_variables", "project_id"),
+    ("mockplat_api_examples", "api_id"),
+)
+
+
+def _skip_if_no_mysql() -> None:
+    """本机没有可达的 MySQL 就 skip，别让环境缺失长成测试失败。"""
+    import socket
+
+    from tests.test_migrations import MYSQL_HOST, MYSQL_PORT
+
+    try:
+        with socket.create_connection((MYSQL_HOST, MYSQL_PORT), timeout=3):
+            pass
+    except OSError as exc:
+        pytest.skip(
+            f"本机 MySQL 不可达（{MYSQL_HOST}:{MYSQL_PORT}，{exc.__class__.__name__}）"
+            f"——级联清理未实跑。需本地起 MySQL 8（127.0.0.1:13306）后重跑。"
+        )
+
+
+@pytest.fixture(scope="module")
+def nofk_async_url():
+    """专用 MySQL 临时库：`create_all` 建表 → **DROP 掉两处子表外键**。
+
+    用 `create_all` 而不是 alembic：本文件测的是 cascade.py 的行为，不测迁移；
+    且 `mockplat_bank_operation_capture_cache` 在 0051 后已被 alembic DROP，而
+    cascade.py 仍会删它一趟（代码层退役归 Task 11）——走 alembic 建库会让
+    `cascade_delete_projects` 直接 1146 报错，那是另一个 task 的事，不该在这里
+    被伪装成级联测试失败。create_all 建的库与 conftest 默认测试库同形。
+    """
+    _skip_if_no_mysql()
+    from tests.test_migrations import (
+        _drop_mysql_db,
+        _mysql_urls,
+        _recreate_mysql_db,
+    )
+
+    asyncio.run(_recreate_mysql_db(_DB))
+    async_url, sync_url = _mysql_urls(_DB)
+    engine = create_engine(sync_url)
+    try:
+        Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            for table, column in _DROP_FKS:
+                name = conn.execute(text(
+                    "SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE "
+                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=:t "
+                    "  AND COLUMN_NAME=:c AND REFERENCED_TABLE_NAME IS NOT NULL"),
+                    {"t": table, "c": column}).scalar()
+                assert name, (
+                    f"{table}.{column} 上没有外键可 drop —— 本文件的前提是"
+                    f"「建表时确实有这条 DB 兜底，再显式拿掉」，前提不成立时"
+                    f"下面的断言就成了没意义的空转")
+                conn.execute(text(
+                    f"ALTER TABLE `{table}` DROP FOREIGN KEY `{name}`"))
+    finally:
+        engine.dispose()
+    yield async_url
+    asyncio.run(_drop_mysql_db(_DB))
+
+
+@pytest_asyncio.fixture
+async def nofk_session(nofk_async_url):
+    """模块级库上的**每测试干净** session（模块库复用，省掉 4 次建库开销）。"""
+    engine = create_async_engine(nofk_async_url)
+    try:
+        # 子表在前，避免撞上仍保留的其它外键
+        async with engine.begin() as conn:
+            for table in ("mockplat_bank_variables", "mockplat_api_examples",
+                          "mockplat_apis", "mockplat_projects", "mockplat_users"):
+                await conn.execute(text(f"DELETE FROM `{table}`"))
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as s:
+            yield s
+    finally:
+        await engine.dispose()
+
+
+async def _user_and_projects(session, codes=("cv1", "cv2")):
+    """一个用户 + 若干项目（同一个 owner，免得再铺一层 fixture）。"""
+    u = User(username=f"u-{codes[0]}", password_hash="p")
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    projects = []
+    for code in codes:
+        p = Project(code=code, name=code, owner_id=u.id)
+        session.add(p)
+        await session.commit()
+        await session.refresh(p)
+        projects.append(p)
+    return u, projects
+
+
+async def _api(session, project_id: int, path: str) -> Api:
+    a = Api(project_id=project_id, method="GET", path=path, match_type="exact")
+    session.add(a)
+    await session.commit()
+    await session.refresh(a)
+    return a
+
+
+async def _variable(session, **kw) -> BankVariable:
+    kw.setdefault("source", "手动")
+    v = BankVariable(**kw)
+    session.add(v)
+    await session.commit()
+    await session.refresh(v)
+    return v
+
+
+async def _all_variables(session) -> list[tuple]:
+    """(name, value, scope, api_id)，按 id 排序 —— 行集断言用。"""
+    res = await session.execute(
+        select(BankVariable.name, BankVariable.value,
+               BankVariable.scope, BankVariable.api_id)
+        .order_by(BankVariable.id)
+    )
+    return [(r[0], r[1], r[2], r[3]) for r in res.all()]
+
+
+# ---------------------------------------------------------------------------
+# 删接口：只动该接口的 interface 行
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cascade_delete_apis_removes_only_that_apis_interface_rows(nofk_session):
+    """删 api1 必须带走 api1 的 interface 行，且**只**带走它自己的。
+
+    守的不变量：bank_variables 零外键（级联全靠 cascade.py）。漏删 = 接口没了、
+    变量行还在，孤儿静默出现在新接口的列表里；删多了 = 顺手把别的接口的变量
+    或项目的 global 变量一起清了，同样是静默的数据丢失。
+
+    用例里 a1/a2 各有一行 **同名** 'tok'（不同 api_key 槽位，三元唯一约束允许
+    共存）—— 这条顺带把「同名跨接口共存」的事实钉在级联测试里：如果谁把删行
+    谓词从 api_id 改成 name，这一行就会以"删掉了 a2 的同名行"的形式变红。
+    """
+    s = nofk_session
+    _, (p,) = await _user_and_projects(s, codes=("cv1",))
+    a1 = await _api(s, p.id, "/a1")
+    a2 = await _api(s, p.id, "/a2")
+    await _variable(s, project_id=p.id, name="tok", value="iface1",
+                    scope="interface", api_id=a1.id)
+    await _variable(s, project_id=p.id, name="only1", value="v1",
+                    scope="interface", api_id=a1.id)
+    await _variable(s, project_id=p.id, name="tok", value="iface2",
+                    scope="interface", api_id=a2.id)
+    await _variable(s, project_id=p.id, name="g", value="gv",
+                    scope="global")
+
+    await cascade_delete_apis(s, [a1.id])
+    await s.commit()
+
+    assert await _all_variables(s) == [
+        ("tok", "iface2", "interface", a2.id),   # 别的接口的同名行还在
+        ("g", "gv", "global", None),             # global 行不受接口删除影响
+    ], "删接口的清理范围不对（多删/少删，零外键下都不会报错，只会静默脏数据）"
+
+
+@pytest.mark.asyncio
+async def test_cascade_delete_apis_also_removes_that_apis_examples(nofk_session):
+    """删接口要连它的响应一起带走（api_examples 同样是零 FK 的应用层级联）。
+
+    这条原先由 cascade_delete_projects 里内联的一段负责，本轮的清理改动把它
+    抽成了 cascade_delete_apis —— 抽错了（比如忘了这趟）不会有任何报错，只会
+    留下指向已删接口的响应行。
+    """
+    s = nofk_session
+    _, (p,) = await _user_and_projects(s, codes=("cv1",))
+    a1 = await _api(s, p.id, "/a1")
+    a2 = await _api(s, p.id, "/a2")
+    s.add_all([
+        ApiExample(api_id=a1.id, name="e1"),
+        ApiExample(api_id=a2.id, name="e2"),
+    ])
+    await s.commit()
+
+    await cascade_delete_apis(s, [a1.id])
+    await s.commit()
+
+    left = (await s.execute(
+        select(ApiExample.name).order_by(ApiExample.id))).scalars().all()
+    assert list(left) == ["e2"], "删接口没带走它的 api_examples"
+
+
+@pytest.mark.asyncio
+async def test_cascade_delete_apis_empty_list_is_noop(nofk_session):
+    """空 api_ids 不得误删任何变量。
+
+    意图记录，非变异守卫（与 test_cascade.py 的空列表用例同款）：SQLAlchemy 2.0
+    把 IN () 展开为恒假表达式，删掉早退守卫本用例仍绿。留着是把「空入参是
+    no-op」写进代码，免得后来者去推 `IN ()` 的方言展开。
+    """
+    s = nofk_session
+    _, (p,) = await _user_and_projects(s, codes=("cv1",))
+    a1 = await _api(s, p.id, "/a1")
+    await _variable(s, project_id=p.id, name="tok", value="v",
+                    scope="interface", api_id=a1.id)
+
+    await cascade_delete_apis(s, [])
+    await s.commit()
+
+    assert len(await _all_variables(s)) == 1
+
+
+# ---------------------------------------------------------------------------
+# 删项目：两个 scope 的行都要走
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cascade_delete_projects_removes_both_scopes_only_for_that_project(
+    nofk_session,
+):
+    """删项目必须带走该项目的 global 行 **和** interface 行，不动别的项目。
+
+    两个 scope 都要断：``cascade_delete_apis`` 的谓词是 ``api_id``，只覆盖
+    interface 行；global 行（api_id 为 NULL）落在它的谓词之外，靠
+    ``cascade_delete_projects`` 里那条按 project_id 的删除兜住。少写那一趟，
+    global 变量会整批滞留 —— 而 global 行恰恰是手工建的那批，最容易攒。
+    """
+    s = nofk_session
+    _, (p1, p2) = await _user_and_projects(s)
+    a1 = await _api(s, p1.id, "/p1a")
+    a2 = await _api(s, p2.id, "/p2a")
+    await _variable(s, project_id=p1.id, name="g", value="p1-g",
+                    scope="global")
+    await _variable(s, project_id=p1.id, name="i", value="p1-i",
+                    scope="interface", api_id=a1.id)
+    await _variable(s, project_id=p2.id, name="g", value="p2-g",
+                    scope="global")
+    await _variable(s, project_id=p2.id, name="i", value="p2-i",
+                    scope="interface", api_id=a2.id)
+
+    await cascade_delete_projects(s, [p1.id])
+    await s.commit()
+
+    assert await _all_variables(s) == [
+        ("g", "p2-g", "global", None),
+        ("i", "p2-i", "interface", a2.id),
+    ], ("删项目后行集不对：项目 1 的 global 行滞留（missing 那一趟 project_id "
+        "删除）或项目 2 的行被误删")

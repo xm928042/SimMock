@@ -155,11 +155,17 @@ class BankVariable(Base):
     scope = Column(String(20), nullable=False, default="global")
     # interface 作用域时指向所属接口；global 行为 NULL。
     # ⚠️ 声明顺序：api_id 必须先于 api_key（生成列按名字引用它）。
-    api_id = Column(
-        Integer,
-        ForeignKey("mockplat_apis.id", ondelete="CASCADE"),
-        nullable=True,
-    )
+    # ⚠️ **故意不声明 ForeignKey**（2026-10-13 裁决，原 `ForeignKey("mockplat_apis.id",
+    #    ondelete="CASCADE")` 作废）：MySQL 8.0 拒绝给 STORED 生成列的基列加**带
+    #    CASCADE 的外键**（实测 `(1215, 'Cannot add foreign key constraint')`；裸 FK /
+    #    RESTRICT 可通过），而 `conftest.py` 的 `Base.metadata.create_all` 也是
+    #    MySQL 测试模式的建表路径（ci.yml:30 的 MySQL 门禁，现 if:false、R1 启用）
+    #    —— 留 FK 会让 MySQL 模式整条 error（实测 93 errors）。
+    #    去掉 FK 后模型/迁移/mockapi_schema.sql 三面一致（该脚本第 3-4 行本就全项目
+    #    不建外键），api 删除时的 interface 行清理改由**应用层唯一负责**：
+    #    `services/cascade.py` 的 cascade_delete_apis / cascade_delete_projects。
+    #    回归这条约束时请连同 tests/test_bank_variable_cascade.py 一起看。
+    api_id = Column(Integer, nullable=True)
     # 生成列（禁写）：把 api_id 的 NULL 归一成 0，好让唯一约束把
     # 「global 同名」和「interface 同名」分到不同槽位上。
     # 直接往 INSERT 里塞这一列会被数据库拒（实测 SQLite: cannot INSERT into

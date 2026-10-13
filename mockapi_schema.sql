@@ -322,19 +322,32 @@ CREATE TABLE mockplat_assets (
   KEY ix_mockplat_assets_project_id (project_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 0051：双 scope 化（global=项目级 / interface=接口级）。同一项目下同名变量可以
+-- 有多行 —— 靠 api_key 生成列把槽位分开，global 行 api_key=0、interface 行
+-- api_key=所属 api 的 id，唯一约束是三元 (project_id, api_key, name)。
+-- **api_id 不建外键**（与模型 app/models/bank_variable.py、迁移 0051 三面一致，
+-- 2026-10-13 裁决）：MySQL 拒绝给 STORED 生成列的基列加带 CASCADE 的外键。删接口
+-- /删项目时的变量清理**唯一依赖应用层** app/services/cascade.py。
 CREATE TABLE mockplat_bank_variables (
   id INT NOT NULL AUTO_INCREMENT,
   project_id INT NOT NULL,
   name VARCHAR(100) NOT NULL,
   value TEXT NULL,
-  scope VARCHAR(20) NOT NULL DEFAULT 'project',
+  scope VARCHAR(20) NOT NULL DEFAULT 'global',
+  -- interface 作用域时指向所属接口；global 行为 NULL。
+  -- ⚠️ 声明顺序：api_id 必须先于 api_key（生成列按名字引用它）。
+  -- 生成列把 api_id 的 NULL 归一成 0，让「global 同名」与「interface 同名」
+  -- 落在不同槽位；本列由 DB 计算，**禁写**（INSERT 里出现会被拒）。
+  api_id INT NULL,
+  api_key INT GENERATED ALWAYS AS (COALESCE(api_id, 0)) STORED,
   -- 变量来源：受控枚举，仅 '手动' / '自动写入' 两值（2026-10-12 从「写回的操作名」收窄）
   source VARCHAR(20) NOT NULL DEFAULT '手动',
   description VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  UNIQUE KEY uq_bank_variables_project_name (project_id, name),
+  -- 三元而不是 (project_id, name)：与模型 __table_args__ 的约束名和列序逐字一致
+  UNIQUE KEY uq_bank_variables_project_api_name (project_id, api_key, name),
   KEY ix_mockplat_bank_variables_project_id (project_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
