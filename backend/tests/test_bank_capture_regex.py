@@ -677,17 +677,57 @@ def test_scope_split_still_works_with_regex_only():
     """``split_captures`` 复用 capture_values，新模式不得破坏 scope 拆分。"""
     from app.services.step_runner import split_captures
 
-    bank, proj = split_captures(
+    bank, iface, glob = split_captures(
         [
-            # 只填正则 → 字符串（从 T 里抠出来的）
+            # 只填正则 → 字符串（从 T 里抠出来的）；缺 scope ⇒ interface（落 bank 桶）
             {"var": "bank_only", "regex": r'"row_count":\s*(\d+)'},
             # 填了 path → 保持原生类型（数字 3，不是 "3"）
-            {"var": "proj_only", "path": "$.row_count", "scope": "project"},
+            {"var": "glob_only", "path": "$.row_count", "scope": "global"},
         ],
         SAMPLE_RESULT,
     )
     assert bank == {"bank_only": "3"}
-    assert proj == {"proj_only": 3}
+    assert iface == bank                      # bank 桶与 interface 桶同内容（内存 vs 落库）
+    assert glob == {"glob_only": 3}
+
+
+# ---- 三桶 + 缺 scope 缺省 interface（2026-10-14 双层变量体系） ----
+
+
+def test_split_captures_three_buckets_and_default():
+    """三桶各自独立；缺 scope 一律当 interface（与 ``CaptureRule`` 模型缺省同源）。"""
+    from app.services.step_runner import split_captures
+
+    rules = [
+        {"var": "a", "path": "$.a"},                                    # 缺 scope
+        {"var": "b", "path": "$.b", "scope": "interface"},
+        {"var": "c", "path": "$.c", "scope": "global"},
+    ]
+    bank, iface, glob = split_captures(rules, {"a": 1, "b": 2, "c": 3})
+    assert bank == {"a": 1, "b": 2} and iface == bank and glob == {"c": 3}
+
+
+def test_missing_scope_never_falls_out_of_all_buckets():
+    """缺省值守卫：缺 scope 的规则必须与显式 scope=interface 逐字同桶。
+
+    承重面是**掉出所有桶**，不是桶名：掉出去不报错，模板照出 200、那处变量悄悄
+    变 undefined —— 比报错难查得多。两种真实故障都被这条钉住（变异实测见
+    task-3-report.md）：
+    1. 缺省漂移成旧值（``r.get("scope", "bank")`` 配 ``== "interface"``）→ 缺
+       scope 的规则掉出所有桶；
+    2. 整体回退到改前的 ``== "bank"`` → 显式 ``scope="interface"`` 的规则掉出所
+       有桶，而 **API 存下来的每一条规则都带这个值**（``CaptureRule`` 的缺省）。
+    """
+    from app.services.step_runner import split_captures
+
+    no_scope = split_captures([{"var": "x", "path": "$.x"}], {"x": 9})
+    explicit = split_captures([{"var": "x", "path": "$.x", "scope": "interface"}], {"x": 9})
+    assert no_scope == explicit, (
+        f"缺 scope 必须与 scope=interface 同桶（掉出所有桶 = 静默 undefined）："
+        f"{no_scope} vs {explicit}"
+    )
+    bank, iface, glob = no_scope
+    assert bank == {"x": 9} and iface == bank and glob == {}
 
 
 # ---- max_rows 默认 1000（规格 §6.1：连带点易漏） ----

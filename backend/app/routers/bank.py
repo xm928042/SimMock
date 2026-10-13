@@ -798,7 +798,7 @@ async def run_operation(
 async def _write_project_vars(
     session, project_id: int, op, result: Any,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """把 scope=project 的捕获写回 bank_variables，并回报成败（试运行专用）。
+    """把 scope=global 的捕获写回 bank_variables，并回报成败（试运行专用）。
 
     与 mock 链路的差别**只在可见性**：那条路把降级记进调用日志 steps_detail，
     这条路（试运行）不产生调用日志，所以把清单放进 /run 响应体的
@@ -809,9 +809,11 @@ async def _write_project_vars(
     原因：值超 `MAX_WRITE_VALUE_BYTES` 字节。理由文案与 mock 链路的
     steps_detail 逐字相同（同一个 `value_size_message`），两处不会说两种话。
     """
-    # split_captures 会顺带算一遍 bank 作用域，这一遍的结果这里用不上 —— 故意
-    # 不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
-    _, proj_values = split_captures(op.capture_rules, result)
+    # split_captures 会顺带算一遍 interface 桶（= 内存 bank 桶），这一遍的结果这里
+    # 用不上 —— 故意不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
+    # 消费 global 桶：迁移 0051 已把存量 scope=project 逐行改名成 global；接口级变量
+    # 的落库要带 api_id 维度（尚未接线），照旧不写。
+    _, _iface_values, proj_values = split_captures(op.capture_rules, result)
     if not proj_values:
         return {}, []
     # 不传 source：2026-10-12 起 bank_variables.source 是受控枚举（手动/自动写入），

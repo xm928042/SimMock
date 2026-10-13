@@ -62,12 +62,10 @@ async def test_write_log_is_best_effort(session):
 
     # 删掉 request_logs 表，制造必败写库
     async with engine.begin() as conn:
-        if engine.dialect.name == "mysql":
-            await conn.execute(sa_text("SET FOREIGN_KEY_CHECKS=0"))
-            await conn.execute(sa_text("DROP TABLE IF EXISTS mockplat_request_logs"))
-            await conn.execute(sa_text("SET FOREIGN_KEY_CHECKS=1"))
-        else:
-            await conn.execute(sa_text("DROP TABLE IF EXISTS mockplat_request_logs"))
+        # 只支持 MySQL（2026-10-13 裁决）：原先的 else 分支是 SQLite 拷贝，已成死代码
+        await conn.execute(sa_text("SET FOREIGN_KEY_CHECKS=0"))
+        await conn.execute(sa_text("DROP TABLE IF EXISTS mockplat_request_logs"))
+        await conn.execute(sa_text("SET FOREIGN_KEY_CHECKS=1"))
 
     log = await write_log(
         session,

@@ -1381,11 +1381,20 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
     return bank
 
 
-def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, dict]:
-    """按 scope 拆成 (bank, project_writes)；提取逻辑复用 capture_values."""
-    bank_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope", "bank") == "bank"]
-    proj_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope") == "project"]
-    return capture_values(result_json, bank_rules), capture_values(result_json, proj_rules)
+def split_captures(rules: list[dict] | None, result_json: Any) -> tuple[dict, dict, dict]:
+    """按 scope 拆成 (bank, interface_writes, global_writes)；三者都是裸值 dict。
+    bank 与 interface_writes 同内容（内存桶 vs 落库桶），global 单列。
+
+    缺 scope 一律当 ``interface``（2026-10-13 裁决）：**必须**与 ``CaptureRule``
+    的缺省值一致（``app/schemas/bank.py``）。不一致的后果不是报错，而是这条规则
+    掉出所有桶 —— 模板照出 200，那处变量悄悄变 undefined（比报错更难查）。
+    存量 JSON 的 bank/project 由迁移 0051 逐行改名为 interface/global，这里
+    不再认旧值（守卫见 tests/test_bank_capture_regex.py 的两条缺省用例）。
+    """
+    iface_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope", "interface") == "interface"]
+    global_rules = [r for r in (rules or []) if isinstance(r, dict) and r.get("scope") == "global"]
+    bank = capture_values(result_json, iface_rules)
+    return bank, dict(bank), capture_values(result_json, global_rules)
 
 
 def _db_outbound_policy() -> tuple[bool, list[str], str]:
@@ -2706,7 +2715,10 @@ async def execute_steps_detailed(
                 bank.update(fb)
             continue
         entry["ms"] = int((time.perf_counter() - t0) * 1000)
-        bank_part, proj_part = split_captures(op.capture_rules, result)
+        # 三桶：bank（= interface 规则）进内存供本次渲染，global 桶交给写回。
+        # interface 桶的**落库**要带 api_id（跨接口隔离），尚未接线 —— 现在落库
+        # 会把它写成项目级 global 行，等于跨接口泄漏，所以这里刻意只消费 global。
+        bank_part, _iface_part, proj_part = split_captures(op.capture_rules, result)
         bank.update(bank_part)
         for _name, _value in proj_part.items():
             # 只给 value，**不给 source**：2026-10-12 起 bank_variables.source 是

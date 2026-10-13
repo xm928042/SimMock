@@ -1,7 +1,7 @@
 """`/run` 的「写入全局变量」开关（2026-10-12）。
 
 四件事必须钉住：
-1. `write_project_vars=true` + scope=project 规则 → 真落 bank_variables，
+1. `write_project_vars=true` + scope=global 规则 → 真落 bank_variables，
    且响应体 `written_vars` 报得出写了什么
 2. 同上但规则是 bank 作用域 → **不落库**（bank 是本次调用内可见，不是全局）
 3. **不传开关 → 不落库**：这条是承重墙。/run 另有 DataBankDrawer 的「运行」
@@ -100,11 +100,11 @@ async def _vars(session, pid: int) -> dict:
 
 
 async def test_project_scope_written_when_opted_in(session, monkeypatch):
-    """显式要写 + scope=project → 落库，且响应体报得出写了什么。"""
+    """显式要写 + scope=global → 落库，且响应体报得出写了什么。"""
     headers, pid, ds_id = await _seed(session)
     op_id = await _seed_op(
         session, pid,
-        [{"var": "bcd", "path": "$.rows[0].created_at", "scope": "project"}],
+        [{"var": "bcd", "path": "$.rows[0].created_at", "scope": "global"}],
         ds_id,
     )
     _patch_exec(monkeypatch, {"rows": [{"created_at": "2026-10-12 10:00:00"}]})
@@ -148,7 +148,7 @@ async def test_default_does_not_write(session, monkeypatch):
     headers, pid, ds_id = await _seed(session)
     op_id = await _seed_op(
         session, pid,
-        [{"var": "bcd", "path": "$.rows[0].created_at", "scope": "project"}],
+        [{"var": "bcd", "path": "$.rows[0].created_at", "scope": "global"}],
         ds_id,
     )
     _patch_exec(monkeypatch, {"rows": [{"created_at": "2026-10-12 10:00:00"}]})
@@ -174,7 +174,7 @@ async def test_default_does_not_write_even_with_empty_body(session, monkeypatch)
     headers, pid, ds_id = await _seed(session)
     op_id = await _seed_op(
         session, pid,
-        [{"var": "bcd", "path": "$.rows[0].created_at", "scope": "project"}],
+        [{"var": "bcd", "path": "$.rows[0].created_at", "scope": "global"}],
         ds_id,
     )
     _patch_exec(monkeypatch, {"rows": [{"created_at": "2026-10-12 10:00:00"}]})
@@ -195,7 +195,7 @@ async def test_oversized_value_skipped_and_reported(session, monkeypatch):
     headers, pid, ds_id = await _seed(session)
     op_id = await _seed_op(
         session, pid,
-        [{"var": "big", "path": "$.rows[0].blob", "scope": "project"}],
+        [{"var": "big", "path": "$.rows[0].blob", "scope": "global"}],
         ds_id,
     )
     _patch_exec(monkeypatch, {"rows": [{"blob": "x" * (MAX_WRITE_VALUE_BYTES + 1)}]})

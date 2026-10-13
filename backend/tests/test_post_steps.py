@@ -124,11 +124,11 @@ async def test_post_failure_code(session):
 
 @pytest.mark.asyncio
 async def test_post_success_project_write_and_body_invariant(session):
-    """post 成功：scope=project 写回落库（source=自动写入），响应体不受影响（禁改 body）。"""
+    """post 成功：scope=global 写回落库（source=自动写入），响应体不受影响（禁改 body）。"""
     _, p = await _seed(session, "postok")
     _, op = await _seed_sqlite_op(
         session, p, name="回写员",
-        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "global"}])
     api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
     await _seed_example(session, api, body='{"ok": true}')
     async with _client() as c:
@@ -151,11 +151,11 @@ async def test_post_success_project_write_and_body_invariant(session):
 
 @pytest.mark.asyncio
 async def test_pre_project_write_visible_same_request(session):
-    """pre 的 scope=project 写回：落库后重载，同请求模板经 ${vars.global.*} 可见。"""
+    """pre 的 scope=global 写回：落库后重载，同请求模板经 ${vars.global.*} 可见。"""
     _, p = await _seed(session, "prewrite")
     _, op = await _seed_sqlite_op(
         session, p, name="预写员",
-        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "global"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
     await _seed_example(session, api, body='{"tk": "${vars.global.tk}"}')
     async with _client() as c:
@@ -182,7 +182,7 @@ async def test_pre_writeback_visible_under_global_name(session):
     await session.commit()
     _, op = await _seed_sqlite_op(
         session, p, name="预写员",
-        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "global"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
     ex = await _seed_example(
         session, api,
@@ -208,7 +208,7 @@ async def test_post_project_write_visible_next_request(session):
     _, p = await _seed(session, "postnext")
     _, op = await _seed_sqlite_op(
         session, p, name="后写员",
-        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "global"}])
     api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
     ex = await _seed_example(session, api, body='{"ok": true}')
     async with _client() as c:
@@ -309,7 +309,7 @@ async def test_upsert_updates_existing_var(session):
     await session.commit()
     _, op = await _seed_sqlite_op(
         session, p, name="覆盖员",
-        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "project"}])
+        rules=[{"var": "tk", "path": "$.rows[0].tk", "scope": "global"}])
     api = await _seed_api(session, p, post_steps=[{"op_id": op.id}])
     await _seed_example(session, api)
     async with _client() as c:
@@ -681,9 +681,9 @@ async def test_capture_scalar_struct_none_serialization(session):
     _, p = await _seed(session, "serdes")
     _, op = await _seed_sqlite_op(
         session, p, name="序列化员", sql="SELECT 1 AS n, 's' AS s",
-        rules=[{"var": "n", "path": "$.rows[0].n", "scope": "project"},
-               {"var": "rows", "path": "$.rows", "scope": "project"},
-               {"var": "nope", "path": "$.rows[9].x", "scope": "project"},
+        rules=[{"var": "n", "path": "$.rows[0].n", "scope": "global"},
+               {"var": "rows", "path": "$.rows", "scope": "global"},
+               {"var": "nope", "path": "$.rows[9].x", "scope": "global"},
                {"var": "n2", "path": "$.rows[0].n"}])
     api = await _seed_api(session, p, pre_steps=[{"op_id": op.id}])
     # n2 无 scope ⇒ 接口级捕获，归 vars.bank（保持原生 int，不进落库序列化）

@@ -539,10 +539,10 @@ async def test_jsonpath_test_endpoint(session):
         assert r3.status_code == 400
 
 
-async def test_capture_scope_project(session):
+async def test_capture_scope_interface_and_global(session):
     from app.services.step_runner import split_captures
-    bank, proj = split_captures([{"var": "uid", "path": "$.a", "scope": "bank"}, {"var": "token", "path": "$.a", "scope": "project"}], {"a": 1})
-    assert bank == {"uid": 1} and proj == {"token": 1}
+    bank, iface, glob = split_captures([{"var": "uid", "path": "$.a", "scope": "interface"}, {"var": "token", "path": "$.a", "scope": "global"}], {"a": 1})
+    assert bank == {"uid": 1} and iface == bank and glob == {"token": 1}
 
 
 # ---------------------------------------------------------------------------

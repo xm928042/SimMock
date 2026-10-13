@@ -107,7 +107,7 @@ async def _seed_writeback_api(session, project, op_id_of=None):
 
 
 async def _make_capture_op(session, project, name="回写员"):
-    """建一个 scope=project 捕获的 sqlite 操作（不真连，测试会桩掉执行器）。"""
+    """建一个 scope=global 捕获的 sqlite 操作（不真连，测试会桩掉执行器）。"""
     ds = DataSource(project_id=project.id, name="ds", db_type="sqlite",
                     host="localhost", port=None, database_name=":memory:",
                     username="", password_enc=encrypt_secret("pwd"))
@@ -117,7 +117,7 @@ async def _make_capture_op(session, project, name="回写员"):
     op = BankOperation(
         project_id=project.id, name=name, op_type="db_query", datasource_id=ds.id,
         sql_text="SELECT 1",
-        capture_rules=[{"var": "tok", "path": "$.rows[0].v", "scope": "project"}],
+        capture_rules=[{"var": "tok", "path": "$.rows[0].v", "scope": "global"}],
     )
     session.add(op)
     await session.commit()
