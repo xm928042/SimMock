@@ -7,9 +7,10 @@
 一个空 body**，用户从「删了个资源」到「某个请求体空了」之间没有任何线索。
 
 所以这里钉三件事：**拦得住**（三种改动路径都拦）、**拦得准**（只认真的引用，
-文本里写着数字不算）、**sqlite 下也真跑**（不用 JSON_CONTAINS，见
-``referencing_operations`` 的 docstring —— 那个函数是 MySQL 专有的，默认
-``pytest -q`` 跑 sqlite，用了它这组用例就会整组 skip 变成零覆盖）。
+文本里写着数字不算）、**每条用例都真跑**（见 ``referencing_operations`` 的
+docstring：那条判定刻意不用 MySQL 专有的 JSON_CONTAINS，所以「被操作引用」这一
+组不依赖任何方言特性——2026-10-13 测试基线切成 MySQL 唯一方言后，原先挂着
+"非 MySQL 就 skip" 的用例也一并转正了）。
 
 跑法：cd backend && .venv/bin/pytest tests/test_asset_refs_operations.py -q
 """
@@ -18,10 +19,8 @@ from __future__ import annotations
 
 import base64
 
-import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.db import engine
 from app.main import app
 from app.models.asset import Asset
 from app.models.bank_operation import BankOperation
@@ -238,11 +237,6 @@ async def test_convert_to_url_blocked_by_operation_reference(session):
     assert row.content_b64, "被拦下的转换不得清空 content_b64"
 
 
-@pytest.mark.skipif(
-    engine.dialect.name != "mysql",
-    reason="这条要走到 referencing_examples（MySQL 专有 json_contains）；SQLite 上"
-           "跳过，与既有 15 个 assets 删除测试同因。操作引用那几条不 skip——守卫排在它前面",
-)
 async def test_unreferenced_asset_still_deletable(session):
     """没被引用的资源照常删 —— 守卫不能变成「什么都删不掉」。"""
     _, p = await _seed(session, "opref10")

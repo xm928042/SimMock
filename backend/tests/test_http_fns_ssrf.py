@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 
 import pytest
 
@@ -287,14 +286,11 @@ def test_http_request_allows_rebound_within_allowlisted_cidr(monkeypatch):
     assert result is not None and result["status"] == 200
 
 
-# 同步短会话直读需真实共享库：sqlite :memory: 跨连接不共享，只在 MySQL 下跑
-needs_mysql = pytest.mark.skipif(
-    os.environ.get("MOCKAPI_DB_URL", "").startswith("mysql") is False,
-    reason="同步短会话直读需 MySQL（sqlite :memory: 跨连接不共享）",
-)
+# 2026-10-13：此处原有 `needs_mysql` 守卫（同步短会话直读需要真实共享库，
+# sqlite :memory: 跨连接不共享）。测试基线已是 MySQL 唯一方言，守卫恒真，
+# 删掉让下面这条端到端用例真跑。
 
 
-@needs_mysql
 async def test_sync_readers_end_to_end(session, monkeypatch):
     """同步短会话直读库：开关与名单落库后，未打补丁的原函数读到真实值。"""
     from app.config import get_settings as _gs

@@ -8,7 +8,6 @@
 3. 策略读取端到端（is_db_private_allowed 等）——只在 MySQL 下跑，见 needs_mysql。
 """
 
-import os
 
 import pytest
 
@@ -455,12 +454,10 @@ async def test_step_uses_to_thread_for_policy_read(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 策略读取端到端（同步短会话需 MySQL：sqlite :memory: 跨连接不共享）
+# 策略读取端到端（同步短会话直读真实共享库）
 # ---------------------------------------------------------------------------
-needs_mysql = pytest.mark.skipif(
-    os.environ.get("MOCKAPI_DB_URL", "").startswith("mysql") is False,
-    reason="同步短会话直读需 MySQL（sqlite :memory: 跨连接不共享）",
-)
+# 2026-10-13：此处原有 `needs_mysql` 守卫（sqlite :memory: 跨连接不共享，同步
+# 短会话读不到）。测试基线已是 MySQL 唯一方言，守卫恒真，删掉让用例真跑。
 
 
 def _clear_sync_engine():
@@ -472,7 +469,6 @@ def _clear_sync_engine():
         eng.dispose()
 
 
-@needs_mysql
 async def test_db_policy_readers_end_to_end(session, monkeypatch):
     """库里已保存优先于环境变量；未保存走环境变量。"""
     from app.config import get_settings as _gs
@@ -541,7 +537,6 @@ def _unpatch_stub(monkeypatch):
     )
 
 
-@needs_mysql
 async def test_real_policy_default_blocks_loopback_source(session, monkeypatch):
     """安全默认真的生效：库里没存、环境变量没配 → 环回数据源 400 且提示私网。"""
     from app.config import get_settings as _gs
@@ -566,7 +561,6 @@ async def test_real_policy_default_blocks_loopback_source(session, monkeypatch):
         _clear_sync_engine()
 
 
-@needs_mysql
 async def test_real_policy_allowlist_lands_in_right_tuple_slot(session, monkeypatch):
     """元组接线：真读到 allow_private=True + 名单后，环回源必须**过门**。
 
@@ -592,7 +586,6 @@ async def test_real_policy_allowlist_lands_in_right_tuple_slot(session, monkeypa
         _clear_sync_engine()
 
 
-@needs_mysql
 async def test_real_policy_data_dir_lands_in_right_tuple_slot(session, monkeypatch, tmp_path):
     """data_dir 位置接线：真配了目录后，目录内的 sqlite 放行、目录外拦。"""
     from unittest import mock

@@ -23,7 +23,6 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.db import engine
 from app.main import app
 from app.models.project import Project
 from app.models.system_setting import SystemSetting
@@ -3121,22 +3120,15 @@ async def test_example_asset_delivery_update_audit_records_both_sides(session):
 # 批量删除（2026-10-10 新增）
 # ---------------------------------------------------------------------------
 
-# ⚠️ 本仓测试库默认是 SQLite（tests/conftest.py 的 MOCKAPI_DB_URL），而
-#    `referencing_examples` 用 MySQL 的 `json_contains` 查派生列 asset_refs ——
-#    SQLite 没这个函数，一调就 OperationalError。这不是本次改动引入的：
-#    既有的 15 个 assets 测试（含单删 test_delete_asset_204_then_gone）在
-#    SQLite 上同样是这个失败，CI 跑 MySQL 时才全绿。
-#    所以这里显式 skip 而不是让它们红着——红着会让人以为批量删除本身坏了。
-_needs_json_contains = pytest.mark.skipif(
-    engine.dialect.name != "mysql",
-    reason="referencing_examples 依赖 MySQL 的 json_contains；SQLite 上跳过（与既有 15 个 assets 测试同因）",
-)
+# 2026-10-13：此处原有 `_needs_json_contains` 守卫（测试库默认是内存 SQLite
+# 时，`referencing_examples` 的 MySQL `json_contains` 查派生列 asset_refs 会
+# OperationalError，只能整组 skip）。测试基线已切成 MySQL 唯一方言，守卫恒真、
+# 等于零覆盖，删掉让下面三条用例真跑。
 
 
 _ASSETS_BATCH_URL = "/api/v1/projects/{pid}/assets/batch-delete"
 
 
-@_needs_json_contains
 async def test_batch_delete_removes_all_when_unreferenced(session):
     """全部无引用 → 全删，且逐条点名返回。"""
     _, p = await _seed(session)
@@ -3158,7 +3150,6 @@ async def test_batch_delete_removes_all_when_unreferenced(session):
             assert r2.status_code == 404
 
 
-@_needs_json_contains
 async def test_batch_delete_is_not_atomic_and_reports_each_failure(session):
     """★ 本组最承重的一条：**不整批原子**。
 
@@ -3195,7 +3186,6 @@ async def test_batch_delete_is_not_atomic_and_reports_each_failure(session):
                             headers=_bearer("alice"))).status_code == 200
 
 
-@_needs_json_contains
 async def test_batch_delete_missing_id_goes_to_failed_not_500(session):
     """不存在的 id 进 failed，不能 500 —— 批量接口最怕一条脏数据带崩整批。"""
     _, p = await _seed(session)

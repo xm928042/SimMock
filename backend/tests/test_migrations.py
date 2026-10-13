@@ -2,13 +2,16 @@
 
 目的：防止"模型与迁移脚本字段定义漂移"。conftest 默认用
 ``Base.metadata.create_all`` 建表，会跳过 alembic 脚本里的真实 DDL，因此
-曾经发生过：模型里 ``id`` 用 ``BigInteger().with_variant(SQLITE_INTEGER, "sqlite")``
-能在 SQLite 上拿到 rowid 自增，迁移脚本里却写的是裸 ``sa.BigInteger``，
-导致生产/联调环境跑迁移建出的 ``mockplat_request_logs.id`` 不是 rowid 别名，
-第一次 INSERT 就触发 ``NOT NULL constraint failed: mockplat_request_logs.id``。
+曾经发生过：模型里 ``id`` 声明了类型变体、迁移脚本里却写的是裸类型，
+第一次 INSERT 就撞 NOT NULL（当年那起是 SQLite rowid 别名那条）。
 
-本测试用临时文件 SQLite 执行真实 alembic 升级，然后插一条日志，断言
-主键能自增。任何破坏该不变性的迁移修改都会让本测试立即变红。
+方言基线：**MySQL 8**。应用自身存储 2026-10-13 起不再支持 SQLite（迁移链自
+0051 起遇到非 MySQL dialect 直接 RuntimeError），所以"跑真迁移"的用例一律
+在 MySQL 临时库上跑（``_recreate_mysql_db`` / ``_mysql_urls`` 系列，库名以
+``mockapi_*`` 开头，用完即删，不碰开发/生产库）。
+
+仍碰 SQLite 的用例只剩 tests/test_migration_0051.py 的
+``test_sqlite_is_refused_loudly`` —— 它验的是"拒绝"，不是迁移结果。
 """
 
 from __future__ import annotations
@@ -16,7 +19,6 @@ from __future__ import annotations
 import json
 
 import os
-import tempfile
 from pathlib import Path
 
 from alembic import command
@@ -52,82 +54,71 @@ def _make_alembic_cfg(db_url: str) -> Config:
     return cfg
 
 
-def test_alembic_upgrade_head_creates_autoincrement_pk_for_mockplat_request_logs():
-    """alembic upgrade 到 **0050** 后，mockplat_request_logs.id 必须是可自增主键。
+def test_migration_head_keeps_request_logs_id_bigint_autoincrement():
+    """alembic upgrade 到 **head** 后，mockplat_request_logs.id 必须是 BIGINT AUTO_INCREMENT 主键。
 
-    这条测试同时验证两件事：
-      1. SQLite 上全套迁移可以从 0 一路跑到 0050
-      2. SQLite 下 ``mockplat_request_logs.id`` 是 rowid 别名（INTEGER PRIMARY KEY）
-         所以 INSERT 不带 id 也不会触发 NOT NULL 约束。
+    守的是本文件 docstring 里那个原始不变量：**模型声明与迁移产出不许漂移**。
+    原版在临时 SQLite 文件库上跑全链、断言 id 是 rowid 别名（INTEGER PRIMARY
+    KEY）；SQLite 从应用自身存储退役后（2026-10-13，0051 起非 MySQL dialect
+    直接 RuntimeError，全链 SQLite 已跑不通），这条改为在 MySQL 临时库上验
+    同一件事的 MySQL 形态，并把**模型侧**的类型一并断进来 —— 只断迁移不断
+    模型，就只剩半句"不漂移"（迁移改坏、模型没改时照样绿）：
 
-    ⚠️ **钉在 0050 而不是 head**：0051 起迁移不再支持 SQLite（2026-10-13 裁决，
-    生产即 MySQL；0051 的 SQLite 分支已删除，非 MySQL dialect 会明确
-    RuntimeError）。0050 是最后一个支持 SQLite 的版本。本用例验的是
-    ``mockplat_request_logs`` 的主键形态，那张表远早于 0051 就建好了 ——
-    钉住它反而让这条断言不再随 head 漂移，也不会被「迁移只支持某个方言」波及。
-    以后再写 SQLite 全链用例，同样钉 0050。
+      - 迁移产出：DATA_TYPE=bigint、EXTRA 带 auto_increment、COLUMN_KEY=PRI
+      - 模型声明：``RequestLog.__table__.c.id`` 编译到 MySQL 也是 BIGINT
+      - 真插一条不带 id 的日志能拿回自增值（自增可用才是最后的实证）
+
+    ⚠️ 钉 head 而不是某个版本号：本用例顺带覆盖"全链能升到 head"（原版钉
+    0050 只是因为 0051 之后 SQLite 不可用；MySQL 上没有这个限制）。
+
+    临时库 mockapi_reqlogtmp，不碰开发/生产库。
     """
-    # 用独立临时文件 SQLite，避免影响开发库
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "mig_test.db"
-        # alembic env.py 需要 aiosqlite，但同时我们读取 MOCKAPI_DB_URL
-        # 被 conftest 设成了 ``sqlite+aiosqlite:///:memory:``；alembic 内部
-        # 走 async_engine_from_config 时取的是 alembic.ini 的 sqlalchemy.url，
-        # 这里我们直接覆盖。
-        async_url = f"sqlite+aiosqlite:///{db_path}"
-        # alembic env.py 显式 ``config.set_main_option(... get_settings().db_url)``
-        # 覆盖了我们传入的 url，所以这里同时通过环境变量改 settings。
-        # 但 get_settings 是 lru_cache，已经被 conftest 缓存过；这里只能
-        # monkey-patch 后清缓存：
-        from app.config import get_settings
-        old_url = os.environ.get("MOCKAPI_DB_URL")
-        os.environ["MOCKAPI_DB_URL"] = async_url
-        get_settings.cache_clear()  # type: ignore[attr-defined]
-        try:
-            cfg = _make_alembic_cfg(async_url)
-            sync_url = f"sqlite:///{db_path}"
-            command.upgrade(cfg, "0032")
-            # 0033 原版在 SQLite 下无 ALTER COLUMN 语法（near "ALTER"）——
-            # 历史文件已冻结（终审阻塞-1，不改），真实 SQLite 库来自
-            # create_all（模型侧 project_id 已可空），从不需要 0033 改写。
-            # 此处等效置可空，0033 守卫见可空即跳过改列（FK 环在 SQLite
-            # 下本就无操作），再继续升到 0050（见 docstring：0051 起不再支持
-            # SQLite）。
-            _sqlite_batch_nullable(sync_url, "mockplat_audit_logs",
-                                   "project_id")
-            command.upgrade(cfg, "0050")
+    from sqlalchemy.dialects import mysql as _mysql_dialect
 
-            # 用同步连接验证 schema 与 INSERT 行为
-            engine = create_engine(sync_url)
-            with engine.begin() as conn:
-                # PRAGMA 校验 id 列类型 == INTEGER（rowid 别名条件）
-                info = conn.execute(text("PRAGMA table_info(mockplat_request_logs)")).fetchall()
-                id_col = next(row for row in info if row[1] == "id")
-                # row: (cid, name, type, notnull, dflt_value, pk)
-                assert id_col[2].upper() == "INTEGER", (
-                    "mockplat_request_logs.id 在 SQLite 上必须是 INTEGER（rowid 别名），"
-                    f"当前是 {id_col[2]}；BIGINT 会导致 NOT NULL 自增失败。"
-                )
-                assert id_col[5] == 1, "id 列必须是主键"
+    from app.db import Base  # noqa: F401  (确保 ORM 模型已注册)
+    from app.models.request_log import RequestLog
 
-                # 真正插一条，无显式 id，验证自增可用
-                conn.execute(text(
-                    "INSERT INTO mockplat_request_logs(project_id, request_method, "
-                    "request_path, response_status, matched_rule) "
-                    "VALUES (1, 'GET', '/x', 200, 'exact')"
-                ))
-                last = conn.execute(
-                    text("SELECT id FROM mockplat_request_logs LIMIT 1")
-                ).scalar()
-                assert isinstance(last, int) and last > 0
-        finally:
-            # 恢复环境，避免污染后续测试
-            if old_url is None:
-                os.environ.pop("MOCKAPI_DB_URL", None)
-            else:
-                os.environ["MOCKAPI_DB_URL"] = old_url
-            get_settings.cache_clear()  # type: ignore[attr-defined]
+    db = "mockapi_reqlogtmp"
+    _run(_recreate_mysql_db(db))
+    async_url, sync_url = _mysql_urls(db)
+    _precreate_system_settings_mysql(sync_url)
+    old_url = _set_async_db_url(async_url)
+    try:
+        command.upgrade(_make_alembic_cfg(async_url), "head")
 
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            row = conn.execute(text(
+                "SELECT DATA_TYPE, EXTRA, COLUMN_KEY "
+                "FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME='mockplat_request_logs' AND COLUMN_NAME='id'"
+            )).mappings().one()
+            assert row["DATA_TYPE"] == "bigint", dict(row)
+            assert "auto_increment" in row["EXTRA"], dict(row)
+            assert row["COLUMN_KEY"] == "PRI", dict(row)
+
+            # 真正插一条，无显式 id，验证自增可用
+            conn.execute(text(
+                "INSERT INTO mockplat_request_logs(project_id, request_method, "
+                "request_path, response_status, matched_rule) "
+                "VALUES (1, 'GET', '/x', 200, 'exact')"
+            ))
+            last = conn.execute(
+                text("SELECT id FROM mockplat_request_logs LIMIT 1")
+            ).scalar()
+            assert isinstance(last, int) and last > 0
+        engine.dispose()
+
+        # 模型侧：与迁移产出同一条断言里的另一半（见 docstring）
+        compiled = RequestLog.__table__.c.id.type.compile(
+            dialect=_mysql_dialect.dialect())
+        assert compiled.upper() == "BIGINT", (
+            f"模型侧 mockplat_request_logs.id 编译到 MySQL 是 {compiled}，"
+            "迁移侧是 BIGINT —— 模型与迁移漂移了")
+    finally:
+        _restore_db_url(old_url)
+        _run(_drop_mysql_db(db))
 
 def _set_async_db_url(async_url: str):
     """把 MOCKAPI_DB_URL 切到给定库（调用方负责恢复）。"""
@@ -899,63 +890,6 @@ def test_0037_downgrade_gate_ignores_empty_json_forms_mysql():
         _run(_drop_mysql_db(db))
 
 
-def test_0037_downgrade_gate_json_forms_sqlite():
-    """0037 downgrade 门禁的跨方言保证（SQLite 临时文件库）。
-
-    门禁谓词要同时在 MySQL（JSON 语义）与 SQLite（TEXT 比较）下把
-    'null'/'[]'/'{}' 判为无数据，故这里在 SQLite 上真跑一次 alembic
-    downgrade：空形态放行、真内容形态拦下。SQLite 无 JSON_TYPE/JSON_LENGTH
-    （JSON1 非必备编译项），迁移体因此只能用两边都有的写法。
-    """
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "m37_gate.db"
-        async_url = f"sqlite+aiosqlite:///{db_path}"
-        sync_url = f"sqlite:///{db_path}"
-        old_url = _set_async_db_url(async_url)
-        try:
-            cfg = _make_alembic_cfg(async_url)
-            command.upgrade(cfg, "0032")
-            # 与 autoincrement_pk 用例同款：0033 在 SQLite 下无 ALTER COLUMN
-            # 语法，等效置可空让冻结迁移的守卫跳过
-            _sqlite_batch_nullable(sync_url, "mockplat_audit_logs",
-                                   "project_id")
-            command.upgrade(cfg, "head")
-
-            engine = create_engine(sync_url)
-            with engine.begin() as conn:
-                _seed_0034_base(conn)  # admin=1, bob=2, p1=1, p2=2
-            # 阶段一：空形态 → 放行（SQLite 语义下同样不能拦）
-            with engine.begin() as conn:
-                _seed_0037_json_forms(conn, content=False)
-            command.downgrade(cfg, "0036")
-            with engine.begin() as conn:
-                assert conn.execute(
-                    text("SELECT version_num FROM alembic_version")
-                ).scalar() == "0036"
-                info = conn.execute(text(
-                    "PRAGMA table_info(mockplat_apis)")).fetchall()
-                assert "pre_steps" not in {r[1] for r in info}
-
-            # 阶段二：真内容形态 → 拦下
-            command.upgrade(cfg, "head")
-            with engine.begin() as conn:
-                _seed_0037_json_forms(conn, content=True)
-            try:
-                command.downgrade(cfg, "0036")
-            except RuntimeError as e:
-                msg = str(e)
-                assert "备份" in msg, msg
-                assert "2 行接口级前后置步骤配置" in msg, msg
-                assert "2 行请求日志 steps_detail 明细" in msg, msg
-                assert "3 行" not in msg and "5 行" not in msg, msg
-            else:
-                raise AssertionError(
-                    "SQLite 上 0037 downgrade 门禁未拦截（有真内容 JSON 形态行）")
-            engine.dispose()
-        finally:
-            _restore_db_url(old_url)
-
-
 def test_0040_op_id_column_fk_and_cascade_mysql():
     """0040 列+约束检查（MySQL）：op_id 列存在且可空；FK
     fk_ai_conversations_op_id 真实存在并指向 bank_operations(id)
@@ -1662,67 +1596,6 @@ def test_0037_downgrade_gate_ignores_empty_json_forms_mysql():
     finally:
         _restore_db_url(old_url)
         _run(_drop_mysql_db(db))
-
-
-def test_0037_downgrade_gate_json_forms_sqlite():
-    """0037 downgrade 门禁的跨方言保证（SQLite 临时文件库）。
-
-    门禁谓词要同时在 MySQL（JSON 语义）与 SQLite（TEXT 比较）下把
-    'null'/'[]'/'{}' 判为无数据，故这里在 SQLite 上真跑一次 alembic
-    downgrade：空形态放行、真内容形态拦下。SQLite 无 JSON_TYPE/JSON_LENGTH
-    （JSON1 非必备编译项），迁移体因此只能用两边都有的写法。
-
-    ⚠️ 升到 **0050** 而非 head：0051 起迁移不再支持 SQLite（2026-10-13
-    裁决，0051 的 SQLite 分支已删除）。本用例验的是 0037 门禁的跨方言
-    行为，0036/0037 远早于 0051，钉在 0050 与结论无关。
-    """
-    with tempfile.TemporaryDirectory() as tmp:
-        db_path = Path(tmp) / "m37_gate.db"
-        async_url = f"sqlite+aiosqlite:///{db_path}"
-        sync_url = f"sqlite:///{db_path}"
-        old_url = _set_async_db_url(async_url)
-        try:
-            cfg = _make_alembic_cfg(async_url)
-            command.upgrade(cfg, "0032")
-            # 与 autoincrement_pk 用例同款：0033 在 SQLite 下无 ALTER COLUMN
-            # 语法，等效置可空让冻结迁移的守卫跳过
-            _sqlite_batch_nullable(sync_url, "mockplat_audit_logs",
-                                   "project_id")
-            command.upgrade(cfg, "0050")
-
-            engine = create_engine(sync_url)
-            with engine.begin() as conn:
-                _seed_0034_base(conn)  # admin=1, bob=2, p1=1, p2=2
-            # 阶段一：空形态 → 放行（SQLite 语义下同样不能拦）
-            with engine.begin() as conn:
-                _seed_0037_json_forms(conn, content=False)
-            command.downgrade(cfg, "0036")
-            with engine.begin() as conn:
-                assert conn.execute(
-                    text("SELECT version_num FROM alembic_version")
-                ).scalar() == "0036"
-                info = conn.execute(text(
-                    "PRAGMA table_info(mockplat_apis)")).fetchall()
-                assert "pre_steps" not in {r[1] for r in info}
-
-            # 阶段二：真内容形态 → 拦下
-            command.upgrade(cfg, "0050")
-            with engine.begin() as conn:
-                _seed_0037_json_forms(conn, content=True)
-            try:
-                command.downgrade(cfg, "0036")
-            except RuntimeError as e:
-                msg = str(e)
-                assert "备份" in msg, msg
-                assert "2 行接口级前后置步骤配置" in msg, msg
-                assert "2 行请求日志 steps_detail 明细" in msg, msg
-                assert "3 行" not in msg and "5 行" not in msg, msg
-            else:
-                raise AssertionError(
-                    "SQLite 上 0037 downgrade 门禁未拦截（有真内容 JSON 形态行）")
-            engine.dispose()
-        finally:
-            _restore_db_url(old_url)
 
 
 def test_0040_op_id_column_fk_and_cascade_mysql():

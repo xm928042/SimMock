@@ -1,4 +1,4 @@
-"""ORM 层唯一约束与 scope 语义（create_all 路径 = SQLite 测试库唯一真源）。
+"""ORM 层唯一约束与 scope 语义（create_all 路径 = 测试库建表的唯一真源，MySQL）。
 
 为什么在 ORM 层测而不是走 HTTP：唯一约束是**表结构**的语义（api_key 生成列 +
 三元 UniqueConstraint），只有 create_all 出来的库能验证它；走 HTTP 会被路由层

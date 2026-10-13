@@ -13,7 +13,6 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
-from app.db import engine
 from app.main import app
 from app.models.api import Api
 from app.models.example import ApiExample
@@ -209,10 +208,6 @@ async def _seed_mock_chain(session, project: Project, op_id: int | None):
     return api, ex
 
 
-@pytest.mark.skipif(
-    engine.dialect.name != "mysql",
-    reason="端到端真查库需要 MySQL（本地 docker 13306）",
-)
 async def test_pre_steps_real_mysql_injects_bank_vars(session):
     """数据银行端到端：数据源 → 查询操作 → pre_steps → ${vars.global.*} 渲染。"""
     u, p = await _seed(session, "banke2e")
@@ -415,20 +410,6 @@ async def test_create_example_persists_pre_steps(session):
         )
     assert r.status_code == 201, r.text
     assert r.json()["pre_steps"] == steps
-
-
-async def test_sqlite_pragma_foreign_keys_on():
-    """生产 SQLite engine 新连接必须开启外键（SET NULL/级联语义依赖）。"""
-    from sqlalchemy import text as _text
-
-    from app.db import engine
-
-    if engine.dialect.name != "sqlite":
-        return  # MySQL 环境跳过（InnoDB 外键本就生效）
-    # db.py 的 connect 事件监听应对每个新连接执行 PRAGMA foreign_keys=ON
-    async with engine.connect() as conn:
-        state = (await conn.execute(_text("PRAGMA foreign_keys"))).scalar()
-    assert state == 1, f"生产 SQLite 连接 foreign_keys={state}，应为 1"
 
 
 @pytest.mark.asyncio
@@ -946,13 +927,10 @@ def test_write_gate_scanner_edges():
 
 async def test_write_mysql_real_table(session):
     """MySQL 真实写路径：自建源 UPDATE 影响行数正确，数据真实落库。"""
-    import pytest as _pytest
     from sqlalchemy import text as _text
 
     from app.db import engine as _engine
 
-    if _engine.dialect.name != "mysql":
-        _pytest.skip("需要 MySQL 真实写路径")
     tbl = "w5_t5_write"
     async with _engine.begin() as conn:
         await conn.execute(_text(f"DROP TABLE IF EXISTS `{tbl}`"))

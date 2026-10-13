@@ -18,7 +18,6 @@ from sqlalchemy import select
 
 import app.services.ai_assist as ai_mod
 from app.config import get_settings
-from app.db import engine
 from app.main import app
 from app.models.project import Project
 from app.models.user import User
@@ -379,10 +378,6 @@ async def test_sql_assist_requires_datasource_membership(session):
     assert r.status_code == 404
 
 
-@pytest.mark.skipif(
-    engine.dialect.name != "mysql",
-    reason="SQL 真实试运行需要 MySQL 数据源",
-)
 async def test_sql_assist_repairs_write_sql_with_real_run(session, ai_env, monkeypatch):
     """闭环：第一轮生成写 SQL（只读闸门拒绝）→ 回喂 → 第二轮 SELECT 真跑通过。"""
     _, p = await _seed(session, "aisqle2e")

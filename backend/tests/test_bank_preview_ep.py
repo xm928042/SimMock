@@ -8,7 +8,6 @@
 """
 from __future__ import annotations
 
-import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text as _text
 
@@ -99,15 +98,14 @@ async def _names(tbl: str = TBL) -> list[str]:
         return [r[0] for r in res.fetchall()]
 
 
-needs_mysql = pytest.mark.skipif(
-    engine.dialect.name != "mysql", reason="需要 MySQL 真实执行路径")
+# 2026-10-13：此处原有 `needs_mysql` 守卫（判据 = engine 不是 MySQL）。测试基线
+# 已是 MySQL 唯一方言，守卫恒真、等于整组不跑，故删掉让下面这些预览用例真跑。
 
 
 # ---------------------------------------------------------------------------
 # 只读预览
 # ---------------------------------------------------------------------------
 
-@needs_mysql
 async def test_preview_readonly_returns_result(session):
     """草稿只读：能跑出结果，且**不落库**。"""
     await _mk_table()
@@ -130,7 +128,6 @@ async def test_preview_readonly_returns_result(session):
     assert len(ops) == 0, "preview 竟然落库了操作记录"
 
 
-@needs_mysql
 async def test_preview_never_persists_even_repeatedly(session):
     """连续预览 10 次后操作表仍为空。"""
     await _mk_table()
@@ -150,7 +147,6 @@ async def test_preview_never_persists_even_repeatedly(session):
     assert len(ops) == 0
 
 
-@needs_mysql
 async def test_preview_applies_capture_rules_with_regex(session):
     """试运行要用当前草稿的捕获规则（含 regex），否则验不出正则对不对。"""
     await _mk_table(("Bearer eyJabc.def",))
@@ -178,7 +174,6 @@ async def test_preview_applies_capture_rules_with_regex(session):
 # 守卫次序（信息泄露回归）
 # ---------------------------------------------------------------------------
 
-@needs_mysql
 async def test_preview_unauthorized_gets_403_not_placeholder_400(session):
     """未授权调用方拿到的必须是 403，不能是点名占位的 400。
 
@@ -208,7 +203,6 @@ async def test_preview_unauthorized_gets_403_not_placeholder_400(session):
     assert "绑定占位" not in r.text, "占位检查排到了归属/授权前面 —— 信息泄露"
 
 
-@needs_mysql
 async def test_preview_bind_check_fires_for_authorized(session):
     """授权通过后占位检查必须照常触发（否则守卫被挪到前面了）。"""
     await _mk_table()
@@ -272,7 +266,6 @@ async def test_preview_write_guard_precedes_placeholder_check(session):
     assert "绑定占位" not in r.text, "占位检查排到了写守卫前面 —— 信息泄露"
 
 
-@needs_mysql
 async def test_preview_write_with_bad_regex_422_and_zero_write(session):
     """**第一次请求**就 422，数据库零写入（不是「写入之后才报错」）。
 
@@ -306,7 +299,6 @@ async def test_preview_write_with_bad_regex_422_and_zero_write(session):
     assert "语法有误" in r1.text, r1.text
 
 
-@needs_mysql
 async def test_preview_readonly_with_bad_regex_also_422(session):
     """只读路径同样在 schema 层就 422（capture_rules 是同一个 CaptureRule）。"""
     await _mk_table(("u1",))
@@ -363,7 +355,6 @@ async def test_preview_requires_member_strict(session):
 # 写操作：凭票执行，不是先问后做
 # ---------------------------------------------------------------------------
 
-@needs_mysql
 async def test_write_needs_confirm_then_executes(session):
     """第一次只计数不执行，第二次带 token 才真写。"""
     await _mk_table()
@@ -395,7 +386,6 @@ async def test_write_needs_confirm_then_executes(session):
     assert await _count("x") == 3
 
 
-@needs_mysql
 async def test_confirm_token_single_use_prevents_double_write(session):
     """同一个 token 重复提交 → 409，不产生第二次写入。"""
     await _mk_table(("u1",))
@@ -423,7 +413,6 @@ async def test_confirm_token_single_use_prevents_double_write(session):
     assert await _count("dup") == 1
 
 
-@needs_mysql
 async def test_confirm_token_rejects_changed_sql(session):
     """红框之后改了 SQL → 409。红框不能是假的。"""
     await _mk_table(("u1",))
@@ -449,7 +438,6 @@ async def test_confirm_token_rejects_changed_sql(session):
     assert await _count("b") == 0, "改了 SQL 还执行了 —— 红框形同虚设"
 
 
-@needs_mysql
 async def test_insert_reports_count_unavailable(session):
     """INSERT 的 derive_count_sql 会 400 —— 不能因此让整个 preview 失败。"""
     await _mk_table()
@@ -471,7 +459,6 @@ async def test_insert_reports_count_unavailable(session):
     assert d["affected_rows"] is None
 
 
-@needs_mysql
 async def test_confirm_token_rejects_swapped_datasource(session):
     """重要 1：红框在 dsA 计数 → 换 dsB 确认 → 409，且 dsB **零写入**。
 
@@ -512,7 +499,6 @@ async def test_confirm_token_rejects_swapped_datasource(session):
     assert await _count("x", TBL) == 0
 
 
-@needs_mysql
 async def test_confirm_token_rejects_swapped_request_ctx(session):
     """重要 1 的另一半：换一批绑定值 = 换一条实际执行的 SQL，同样必须拦。"""
     await _mk_table(("u1", "u2", "u3"))
@@ -540,7 +526,6 @@ async def test_confirm_token_rejects_swapped_request_ctx(session):
     assert await _count("b") == 0, "换绑定值还执行了写入"
 
 
-@needs_mysql
 async def test_confirm_token_still_works_end_to_end_after_binding(session):
     """绑定变严之后，正常路径必须**一次就通**（不是把红框功能打死）。"""
     await _mk_table(("u1",))
@@ -569,7 +554,6 @@ async def test_confirm_token_still_works_end_to_end_after_binding(session):
 # 重要 3：计数阶段的真实错误不许被吞成「行数未知」
 # ---------------------------------------------------------------------------
 
-@needs_mysql
 async def test_unreachable_datasource_write_draft_is_400_not_count_unavailable(session):
     """连接失败必须 400 且文案是连接类，不能是「行数未知」。
 
@@ -595,7 +579,6 @@ async def test_unreachable_datasource_write_draft_is_400_not_count_unavailable(s
     assert "Traceback" not in r.text and len(r.text) < 2000
 
 
-@needs_mysql
 async def test_unreachable_datasource_readonly_is_also_400(session):
     """只读分支的同类错误本来就是干净的 400 —— 写分支现在与它口径一致。"""
     _, p = await _seed(session)
@@ -612,7 +595,6 @@ async def test_unreachable_datasource_readonly_is_also_400(session):
     assert "连接" in r.text
 
 
-@needs_mysql
 async def test_insert_still_reports_count_unavailable(session):
     """回归：收窄 try 之后，INSERT 的「计不了行数」必须照旧工作。
 
@@ -638,7 +620,6 @@ async def test_insert_still_reports_count_unavailable(session):
     assert d["confirm_token"], "count_unavailable 分支也必须发票，否则 INSERT 永远确认不了"
 
 
-@needs_mysql
 async def test_multi_table_update_still_reports_count_unavailable(session):
     """多表 UPDATE 同样计不了行数（derive_count_sql 400）→ 同一分支。"""
     await _mk_table()
@@ -662,7 +643,6 @@ async def test_multi_table_update_still_reports_count_unavailable(session):
 # 错误路径不许 500 逃逸
 # ---------------------------------------------------------------------------
 
-@needs_mysql
 async def test_preview_bad_sql_reports_400_not_500(session):
     """SQL 语法错 → 400 留在框内，不许整页倾倒堆栈。"""
     await _mk_table()
@@ -697,7 +677,6 @@ async def test_preview_http_missing_url_is_400(session):
     assert "http_url" not in r.text
 
 
-@needs_mysql
 async def test_preview_sql_gate_rejects_write_without_switch(session):
     """is_write=false 时 UPDATE 必须被只读闸门拒绝（草稿也不能绕过）。"""
     await _mk_table()

@@ -301,31 +301,44 @@ def test_sqlite_is_refused_loudly(alembic_cfg, tmp_path, monkeypatch):
 
     这是本文件**唯一**碰 SQLite 的用例，而且它验的是「拒绝」而不是「结果」：
     0051 之后的 SQLite 迁移结果不再被验证（2026-10-13 裁决）。
+
+    ⚠️ **URL 为什么是"注入"而不是设环境变量**（2026-10-13 改）：应用自身存储
+    已只支持 MySQL，`MOCKAPI_DB_URL=sqlite+...` 在 `app/config.py` 的 db_url
+    校验处就被拒了（那层有它自己的用例：test_config.py 的
+    test_settings_rejects_sqlite_url）。而本用例验的是**0051 迁移自己**的守卫
+    （dialect 非 MySQL 必须明确 RuntimeError，不许静默跳过一行 DDL），它不是从
+    应用配置进来的 —— `alembic/env.py:24` 无条件用 `get_settings().db_url`
+    覆盖 Config 里的 url，所以这里就在**那一层**换成 sqlite：patch
+    `app.config.get_settings`（env.py 每次 `command` 重跑都重新
+    `from app.config import get_settings` 取属性，patch 模块属性有效），返回
+    真实 Settings 的副本、只把 db_url 换掉。用 `model_copy` 绕开校验是**刻意**
+    的：本用例要的就是"绕过 config 那道门，直接看迁移那道门"。
     """
-    from app.config import get_settings
+    from app.config import get_settings as _real_get_settings
 
     from tests.test_migrations import _sqlite_batch_nullable
 
     db = tmp_path / "refuse_0051.db"
-    monkeypatch.setenv("MOCKAPI_DB_URL", f"sqlite+aiosqlite:///{db}")
-    get_settings.cache_clear()
+    # 注入到 alembic 那一层（见 docstring）：绕开 config 的 sqlite 校验
+    monkeypatch.setattr(
+        "app.config.get_settings",
+        lambda: _real_get_settings().model_copy(
+            update={"db_url": f"sqlite+aiosqlite:///{db}"}),
+    )
+    command.upgrade(alembic_cfg, "0032")
+    # 0033 原版在 SQLite 下是裸 ALTER COLUMN，历史文件已冻结不改 —— 先补丁
+    # 才能继续往上走到 0050（test_migrations.py 的同款做法）。
+    _sqlite_batch_nullable(f"sqlite:///{db}", "mockplat_audit_logs",
+                           "project_id")
+    command.upgrade(alembic_cfg, "0050")   # 最后一个支持 SQLite 的版本
+    with pytest.raises(RuntimeError, match="仅支持 MySQL"):
+        command.upgrade(alembic_cfg, "0051")
+    # 版本号**必须停在 0050**：抛错却把 version_num 推进了，就是"看起来
+    # 升完了、结构没改"的 schema 漂移——只断言抛错会漏掉这一半。
+    engine = create_engine(f"sqlite:///{db}")
     try:
-        command.upgrade(alembic_cfg, "0032")
-        # 0033 原版在 SQLite 下是裸 ALTER COLUMN，历史文件已冻结不改 —— 先补丁
-        # 才能继续往上走到 0050（test_migrations.py 的同款做法）。
-        _sqlite_batch_nullable(f"sqlite:///{db}", "mockplat_audit_logs",
-                               "project_id")
-        command.upgrade(alembic_cfg, "0050")   # 最后一个支持 SQLite 的版本
-        with pytest.raises(RuntimeError, match="仅支持 MySQL"):
-            command.upgrade(alembic_cfg, "0051")
-        # 版本号**必须停在 0050**：抛错却把 version_num 推进了，就是"看起来
-        # 升完了、结构没改"的 schema 漂移——只断言抛错会漏掉这一半。
-        engine = create_engine(f"sqlite:///{db}")
-        try:
-            with engine.begin() as conn:
-                assert conn.execute(text(
-                    "SELECT version_num FROM alembic_version")).scalar() == "0050"
-        finally:
-            engine.dispose()
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0050"
     finally:
-        get_settings.cache_clear()
+        engine.dispose()

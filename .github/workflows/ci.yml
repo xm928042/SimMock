@@ -8,6 +8,21 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    # 测试基线只有一个方言：MySQL 8（应用自身存储已不支持 SQLite）。
+    # service 容器必须在跑测试之前 healthy —— 下面唯一的测试 step 就打在它上面。
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: mockapi_test
+        ports:
+          - 13306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,18 +33,34 @@ jobs:
         run: |
           pip install --upgrade pip setuptools wheel
           pip install -e ".[dev]"
+      - name: 准备测试库（幂等）
+        # MYSQL_DATABASE 已让容器自建 mockapi_test；这一步是显式护栏（换库名/换
+        # 账号时先在这里失败，而不是让 2000+ 用例集体报 Unknown database）。
+        # 不能用 scripts/prepare_test_dbs.sh —— 它硬编码 docker exec，CI 里没有。
+        run: |
+          python - <<'PY'
+          import pymysql
+          conn = pymysql.connect(host="127.0.0.1", port=13306,
+                                 user="root", password="root")
+          try:
+              with conn.cursor() as cur:
+                  cur.execute("CREATE DATABASE IF NOT EXISTS `mockapi_test` "
+                              "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+              conn.commit()
+          finally:
+              conn.close()
+          print("mockapi_test 就绪")
+          PY
       - name: Ruff（仅 app/ 门禁）
         working-directory: backend
         run: .venv/bin/ruff check app/ 2>/dev/null || ruff check app/
-      - name: Pytest（SQLite，全量）
-        working-directory: backend
-        run: pytest -q
-      - name: Pytest（MySQL 8，双库差异门禁）
+      - name: Pytest（MySQL 8，全量）
+        # 单进程：xdist 需要每 worker 一个独立库（conftest 按 PYTEST_XDIST_WORKER
+        # 改名），service 容器里没有那些库，先跑通单进程。
         working-directory: backend
         env:
           MOCKAPI_DB_URL: mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test
         run: pytest -q
-        if: false  # MySQL service 容器按规划 R1 接入；接入后删除本行
 
   frontend:
     runs-on: ubuntu-latest

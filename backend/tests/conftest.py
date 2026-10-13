@@ -1,7 +1,10 @@
 """pytest 全局 fixtures。
 
 设计要点：
-- 全部测试默认用内存 SQLite，启动飞快，互不干扰
+- 测试基线只有一个方言：**MySQL 8**。应用自身存储 2026-10-13 起不再支持
+  SQLite（`app/config.py` 的 db_url 校验会直接拒绝 sqlite 连接串），默认库
+  ``mockapi_test@127.0.0.1:13306``。MySQL 不可达时在**启动期**给一句能照做
+  的报错（见 pytest_configure），而不是让两千个用例集体报驱动栈。
 - 必须在 import app.* 之前先把 MOCKAPI_* 环境变量设好
 - 每个测试函数自动跑 _init_db fixture，保证干净状态
 
@@ -18,7 +21,6 @@ _init_db 的两种模式（2026-10-09 起）：
 out["id"] == 1），不重置会红。
 
 xdist 并行（2026-10-09 起）：
-- SQLite 无需处理——``:memory:`` 天然按worker 进程隔离，各跑各的。
 - MySQL 必须每worker 一个独立库，否则多进程同时 DROP/CREATE 同一批表会撞
   1684「concurrent DDL」。检测到 PYTEST_XDIST_WORKER 就把库名改成
   ``<原库名>_<worker>``（mockapi_test -> mockapi_test_gw0）。
@@ -27,17 +29,21 @@ xdist 并行（2026-10-09 起）：
 """
 
 import os
+import socket
 
-# 关键：必须在 import app.config 之前设环境变量，否则 Settings() 会因缺字段直接报错
-os.environ.setdefault("MOCKAPI_DB_URL", "sqlite+aiosqlite:///:memory:")
+# 关键：必须在 import app.config 之前设环境变量，否则 Settings() 会因缺字段直接报错。
+# 默认指向本机 docker 的 mockapi-mysql（127.0.0.1:13306）。并行会话要各自的库时
+# 覆盖 MOCKAPI_DB_URL 即可 —— 两个进程跑同一个库会大面积假失败（见下方说明）。
+os.environ.setdefault(
+    "MOCKAPI_DB_URL", "mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test"
+)
 os.environ.setdefault("MOCKAPI_JWT_SECRET", "x" * 32)
 os.environ.setdefault("MOCKAPI_JWT_EXPIRES_MIN", "60")
 os.environ.setdefault("MOCKAPI_LOGIN_RATE_LIMIT", "10000/minute")
 
 # xdist worker 隔离：必须早于 app.config 被 import（Settings 读环境变量）。
-# 只改 MySQL；:memory: 改出来是废串且本就按进程隔离，跳过。
 _worker = os.environ.get("PYTEST_XDIST_WORKER")
-if _worker and os.environ["MOCKAPI_DB_URL"].startswith("mysql"):
+if _worker:
     from sqlalchemy.engine import make_url as _make_url
 
     _u = _make_url(os.environ["MOCKAPI_DB_URL"])
@@ -45,10 +51,11 @@ if _worker and os.environ["MOCKAPI_DB_URL"].startswith("mysql"):
         database=f"{_u.database}_{_worker}"
     ).render_as_string(hide_password=False)
 
+import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 
 # 触发 ORM 模型注册到 Base.metadata
-from app.db import Base, engine, SessionLocal  # noqa: E402
+from app.db import Base, engine  # noqa: E402  (SessionLocal 已无调用方：测试 session 走独立 AUTOCOMMIT 引擎)
 import app.models  # noqa: F401, E402
 from sqlalchemy import text  # noqa: E402
 
@@ -59,6 +66,78 @@ from sqlalchemy import text  # noqa: E402
 # - 并发多个进程跑同一库会大面积假失败（连接抖动 → 跨 loop RuntimeError
 #   → 外键 drop 级联缺表），非代码回归
 # - 推荐命令：MOCKAPI_DB_URL=mysql+aiomysql://root:<pwd>@127.0.0.1:13306/<新库> pytest
+
+
+def pytest_configure(config) -> None:
+    """启动期把「MySQL 不可达」讲清楚，别让整个套件报驱动栈。
+
+    从前默认库是内存 SQLite，MySQL 没起时只有几条 MySQL 专有用例会红；现在
+    MySQL 是唯一方言，连不上就是**全量红**。裸的 OperationalError 或者
+    pydantic 的 ``db_url is required`` 都读不出「该做什么」，这里换成人话：
+    说清是连不上服务、还是库不存在，并给出可直接粘的命令。
+    """
+    # 注：sqlite URL 会更早被 app/config.py 的 db_url 校验拒掉（那时的报错是
+    # pydantic 的 ValidationError 包在 conftest import 回溯里）。这条检查覆盖的是
+    # "config.py 放行、但本套件不支持"的其它方言（例如 postgres URL）。
+    url = os.environ["MOCKAPI_DB_URL"]
+    if not url.startswith("mysql"):
+        raise pytest.UsageError(
+            f"测试基线只支持 MySQL，当前 MOCKAPI_DB_URL={url!r}。"
+            "应用自身存储已不支持 SQLite（SQLite 仅作为数据银行的数据源保留）。"
+            "改回 mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test 后重跑；"
+            "直接 unset MOCKAPI_DB_URL 即用该默认值。"
+        )
+
+    from sqlalchemy.engine import make_url
+
+    u = make_url(url)
+    host, port = u.host or "127.0.0.1", int(u.port or 3306)
+    try:
+        with socket.create_connection((host, port), timeout=3):
+            pass
+    except OSError as exc:
+        raise pytest.UsageError(
+            f"连不上 MySQL 测试基线 {host}:{port}（{exc.__class__.__name__}）——"
+            "整个测试套件都跑在真库上，没有 SQLite 回退。\n"
+            "  启动：docker start mockapi-mysql\n"
+            f"  当前 MOCKAPI_DB_URL={url}"
+        ) from None
+
+    # 服务在，库却可能还没建（新机器上第二种常见失败）：用驱动真连一次，
+    # 把「登录失败」和「Unknown database」分别翻译成能照做的命令。
+    try:
+        import pymysql
+    except ImportError:  # pragma: no cover - aiomysql 依赖 PyMySQL，正常都在
+        return
+    try:
+        conn = pymysql.connect(
+            host=host, port=port,
+            user=u.username or "root", password=u.password or "",
+            connect_timeout=3,
+        )
+    except Exception as exc:
+        raise pytest.UsageError(
+            f"MySQL {host}:{port} 能连通，但登录失败"
+            f"（{exc.__class__.__name__}: {exc}）——检查 MOCKAPI_DB_URL 里的账号/密码。\n"
+            f"  当前 MOCKAPI_DB_URL={url}"
+        ) from None
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
+                "WHERE SCHEMA_NAME=%s", (u.database or "",))
+            exists = cur.fetchone() is not None
+    finally:
+        conn.close()
+    if not exists:
+        raise pytest.UsageError(
+            f"测试库 `{u.database}` 不存在（MySQL {host}:{port} 已连通）——"
+            "测试库要预先建好，用 root（mockuser 没有 CREATE DATABASE 权限）：\n"
+            f"  docker exec mockapi-mysql mysql -uroot -proot "
+            f"-e \"CREATE DATABASE IF NOT EXISTS \\`{u.database}\\`;\"\n"
+            "  或换一个已存在的库："
+            f"MOCKAPI_DB_URL=mysql+aiomysql://{u.username}:<pwd>@{host}:{port}/<库名>"
+        )
 
 
 # MySQL 结构指纹：表/列/约束/外键引用四项计数。
@@ -79,25 +158,6 @@ _MYSQL_FINGERPRINT_SQL = text(
 _baseline_fingerprint: tuple | None = None
 
 
-async def _sqlite_tables_present(conn, tables: list[str]) -> bool:
-    """SQLite：表是否都在。
-
-    不能像 MySQL 那样用会话级标志位判断「建过表没有」——内存库走 StaticPool，
-    每个测试结束的 engine.dispose() 会把整个内存库销毁掉（实测：
-    dispose 后 DELETE 直接报 no such table）。所以每次都问一次库本身，
-    这条查询是sqlite_master 上的count，亚毫秒级。
-    """
-    found = {
-        row[0]
-        for row in (
-            await conn.execute(
-                text("SELECT name FROM sqlite_master WHERE type='table'")
-            )
-        ).all()
-    }
-    return all(name in found for name in tables)
-
-
 async def _mysql_fingerprint(conn) -> tuple:
     """读当前库结构指纹（MySQL 专用）。
 
@@ -108,26 +168,20 @@ async def _mysql_fingerprint(conn) -> tuple:
     return tuple((await conn.execute(_MYSQL_FINGERPRINT_SQL)).one())
 
 
-async def _rebuild_all(conn, dialect: str) -> None:
+async def _rebuild_all(conn) -> None:
     """drop + create 全部表（首次建表 / schema漂移 / MOCKAPI_TEST_RESET=drop）。"""
-    if dialect == "sqlite":
-        await conn.execute(text("PRAGMA foreign_keys = ON"))
-    if dialect == "mysql":
-        # 外键存在时 drop_all 可能被引用关系挡住（级联缺表），会话级关闭
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+    # 外键存在时 drop_all 可能被引用关系挡住（级联缺表），会话级关闭
+    await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
     await conn.run_sync(Base.metadata.drop_all)
     await conn.run_sync(Base.metadata.create_all)
-    if dialect == "mysql":
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+    await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
 
 
-async def _truncate_all_data(conn, dialect: str) -> None:
+async def _truncate_all_data(conn) -> None:
     """清空全部表数据，并把自增计数器归位。
 
-    MySQL：先查哪些表 auto_increment>1（本轮被写过），只 ALTER 那几张——
+    先查哪些表 auto_increment>1（本轮被写过），只 ALTER 那几张——
     典型测试只碰 2~5 张表，全量 ALTER 要 669ms，按需只要 49ms。
-    SQLite：INTEGER PRIMARY KEY 是 rowid 别名（无 AUTOINCREMENT 关键字），
-    空表插入自动从 1 开始，无需额外处理（已实测 last_insert_rowid() 归 1）。
 
     删除顺序按「先子后父」（reversed(sorted_tables)）。当前不是必需的——
     实测 31 条外键里26 条 ON DELETE CASCADE、5 条 SET NULL，两种都能优雅处理
@@ -135,26 +189,24 @@ async def _truncate_all_data(conn, dialect: str) -> None:
     顺序是防御性的：以后若有人加一条 RESTRICT/NO ACTION 外键，子表优先才不会
     半夜炸 FOREIGN KEY constraint failed。
     """
-    if dialect == "mysql":
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+    await conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
     for table in reversed(Base.metadata.sorted_tables):
         await conn.execute(text(f"DELETE FROM `{table.name}`"))
-    if dialect == "mysql":
-        await conn.execute(text("SET SESSION information_schema_stats_expiry = 0"))
-        dirty = [
-            row[0]
-            for row in (
-                await conn.execute(
-                    text(
-                        "SELECT table_name FROM information_schema.tables "
-                        "WHERE table_schema=DATABASE() AND auto_increment > 1"
-                    )
+    await conn.execute(text("SET SESSION information_schema_stats_expiry = 0"))
+    dirty = [
+        row[0]
+        for row in (
+            await conn.execute(
+                text(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema=DATABASE() AND auto_increment > 1"
                 )
-            ).all()
-        ]
-        for name in dirty:
-            await conn.execute(text(f"ALTER TABLE `{name}` AUTO_INCREMENT = 1"))
-        await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+            )
+        ).all()
+    ]
+    for name in dirty:
+        await conn.execute(text(f"ALTER TABLE `{name}` AUTO_INCREMENT = 1"))
+    await conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -165,35 +217,24 @@ async def _init_db():
     """
     global _baseline_fingerprint
 
-    dialect = engine.dialect.name
     force_rebuild = os.environ.get("MOCKAPI_TEST_RESET", "").lower() == "drop"
-    tables = list(Base.metadata.tables)
 
     async with engine.begin() as conn:
-        if dialect == "mysql":
-            fingerprint = await _mysql_fingerprint(conn)
-            # 首次（指纹还没记）或有测试改过表结构 → 重建
-            need_rebuild = _baseline_fingerprint is None or fingerprint != _baseline_fingerprint
-        else:
-            need_rebuild = not await _sqlite_tables_present(conn, tables)
+        fingerprint = await _mysql_fingerprint(conn)
+        # 首次（指纹还没记）或有测试改过表结构 → 重建
+        need_rebuild = _baseline_fingerprint is None or fingerprint != _baseline_fingerprint
 
         if force_rebuild or need_rebuild:
-            await _rebuild_all(conn, dialect)
-            if dialect == "mysql":
-                _baseline_fingerprint = await _mysql_fingerprint(conn)
+            await _rebuild_all(conn)
+            _baseline_fingerprint = await _mysql_fingerprint(conn)
         else:
-            await _truncate_all_data(conn, dialect)
+            await _truncate_all_data(conn)
 
     yield
     # 关键：每个测试结束后清空连接池。pytest-asyncio 每个测试用独立事件循环，
     # aiomysql 连接绑定创建时的 loop，不清理会让下一个测试拿到跨 loop 的坏连接
-    # （SQLite 无此问题，MySQL 下表现为大面积 RuntimeError）
-    #
-    # SQLite 例外（2026-10-09）：内存库走 StaticPool，dispose 会把整个内存库销毁，
-    # 下一个测试就变成「表都没了」，清空模式完全失效。aiosqlite 的连接跑在自己的
-    # 线程里、不绑定事件循环，跨 loop 复用是安全的，故SQLite 不 dispose。
-    if dialect == "mysql":
-        await engine.dispose()
+    # （表现为大面积 RuntimeError）。
+    await engine.dispose()
 
 
 @pytest_asyncio.fixture
@@ -205,35 +246,29 @@ async def session():
             session.add(User(...))
             await session.commit()
 
-    MySQL 说明：REPEATABLE READ 下，测试 session 在 seed 后的 refresh/select
-    会开启一个快照事务，导致后续读不到 HTTP 请求中 app 提交的数据（SQLite
-    无此语义）。因此 MySQL 下测试 session 使用独立的 AUTOCOMMIT 引擎——
-    每条语句立即可见最新已提交数据；app 自身（被测事务）仍用默认引擎，
-    事务原子性不受影响。
+    REPEATABLE READ 下，测试 session 在 seed 后的 refresh/select 会开启一个
+    快照事务，导致后续读不到 HTTP 请求中 app 提交的数据。因此测试 session 使用
+    独立的 AUTOCOMMIT 引擎——每条语句立即可见最新已提交数据；app 自身（被测
+    事务）仍用默认引擎，事务原子性不受影响。
     """
-    if engine.dialect.name == "mysql":
-        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-        from app.config import get_settings
+    from app.config import get_settings
 
-        test_engine = create_async_engine(
-            get_settings().db_url, isolation_level="AUTOCOMMIT"
-        )
-        try:
-            async with async_sessionmaker(test_engine, expire_on_commit=False)() as s:
-                yield s
-        finally:
-            await test_engine.dispose()
-    else:
-        async with SessionLocal() as s:
+    test_engine = create_async_engine(
+        get_settings().db_url, isolation_level="AUTOCOMMIT"
+    )
+    try:
+        async with async_sessionmaker(test_engine, expire_on_commit=False)() as s:
             yield s
+    finally:
+        await test_engine.dispose()
 
 
-import pytest as _pytest  # noqa: E402
 from app.config import get_settings as _get_settings  # noqa: E402
 
 
-@_pytest.fixture(autouse=True)
+@pytest.fixture(autouse=True)
 def _db_outbound_open_for_tests(monkeypatch):
     """把数据源出站守门的策略读取打桩成"全放行"。
 
@@ -252,7 +287,7 @@ def _db_outbound_open_for_tests(monkeypatch):
     )
 
 
-@_pytest.fixture
+@pytest.fixture
 def ai_env(monkeypatch):
     """AI 环境变量兜底（与 test_ai_assist.py 的同名 fixture 同义，提升到 conftest 供全套 AI 测试复用）。"""
     monkeypatch.setenv("MOCKAPI_AI_BASE_URL", "http://fake-ai.local/v1")

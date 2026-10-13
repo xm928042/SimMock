@@ -38,14 +38,10 @@ from app.services.capture_cache import _memo_get, _memo_put
 
 #: 回滚语义类用例必须真库跑。
 #:
-#: sqlite 内存库的连接池是 StaticPool —— **所有 session 共用同一条连接**，
-#: 于是"独立事务"根本不存在：请求 session 回滚会把独立 session 写的东西一起带走，
-#: 而反过来也一样。这条用例在 sqlite 下会给出与生产相反的结论（假绿或假红），
-#: 比不跑更糟，所以显式跳过并写明原因。
-requires_real_tx = pytest.mark.skipif(
-    app_engine.dialect.name != "mysql",
-    reason="sqlite 内存库 StaticPool：所有 session 共用一条连接，回滚语义测不出来",
-)
+#: 2026-10-13：此处原有 `requires_real_tx` 守卫（判据是 app engine 不是 MySQL）。
+#: 当初的理由是 sqlite 内存库走 StaticPool —— **所有 session 共用同一条连接**，
+#: "独立事务"根本不存在，回滚用例会给出与生产相反的结论。测试基线已是 MySQL
+#: 唯一方言，守卫恒真（等于整组不跑），故删掉让用例真跑。
 
 
 # ---------------------------------------------------------------------------
@@ -332,7 +328,6 @@ async def test_mutation_skip_the_readback_would_break_miss_test(db):
 # 独立事务：请求回滚之后快照仍在（本次改动的核心证据）
 # ---------------------------------------------------------------------------
 
-@requires_real_tx
 async def test_snapshot_survives_request_transaction_rollback(db):
     """请求事务回滚之后，快照**仍在**库里。
 
@@ -370,7 +365,6 @@ async def test_snapshot_survives_request_transaction_rollback(db):
     assert await db.get(BankOperationCaptureCache, (1, 1)) is not None
 
 
-@requires_real_tx
 async def test_mutation_reuse_request_session_would_break_rollback_test(db):
     """**判别力自证**：把独立事务改回复用请求 session → 上一条必变红。
 

@@ -29,13 +29,14 @@ import asyncio
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import app.models  # noqa: F401  (把全部模型注册进 Base.metadata)
 from app.db import Base
 from app.main import app
 from app.models.api import Api
+from app.models.directory import Directory
 from app.models.bank_variable import BankVariable
 from app.models.example import ApiExample
 from app.models.project import Project
@@ -156,6 +157,18 @@ async def _variable(session, **kw) -> BankVariable:
     await session.commit()
     await session.refresh(v)
     return v
+
+
+async def _api_row_count(session, api_id: int) -> int:
+    """Api 行是否还在（走真 SQL 计数，不信 session 身份映射）。
+
+    为什么不用 ``session.get``：测试 session 是 expire_on_commit=False，且
+    ``_api()`` 已经把对象放进身份映射，``session.get`` 会**直接返回缓存对象**
+    而不查库 —— 接口被删了它照样"在"。计数查询没有这层缓存。
+    """
+    return (await session.execute(
+        select(func.count()).select_from(Api).where(Api.id == api_id)
+    )).scalar_one()
 
 
 async def _all_variables(session) -> list[tuple]:
@@ -458,3 +471,83 @@ async def test_batch_delete_route_purges_interface_variables(session):
     assert r.status_code == 204, r.text
 
     _assert_a1_purged(await _all_variables(session), a2.id)
+
+
+@pytest.mark.asyncio
+async def test_delete_directory_route_purges_interface_variables(session):
+    """`DELETE /api/v1/directories/{id}`（routers/directories.py）也必须接线。
+
+    为什么这条单独钉：这是第四条删接口的路径，而且它的 api_ids 不是入参给的，
+    是**递归收集目录子树下所有 API** 算出来的（`_collect_descendant_ids` +
+    `Api.directory_id.in_(ids)`）。接线漏了不会有任何报错 —— 目录连同接口一起
+    消失了，可它的 interface 变量行还在，而 api_key 生成列里存的正是那个已不
+    存在的 api_id：新接口拿到同一个 id 时，孤儿会出现在**别人**的接口变量列表里
+    （与 cascade.py docstring 记的失效模式同一个）。
+
+    复审用隔离变异矩阵实测过这个缺口：把 directories.py 里那行 purge 置空，
+    当时的 7 条用例**全绿**。本用例把子目录也算进去（API 挂在根目录下的子目录里），
+    顺带覆盖"递归收集出来的 api_ids 真的喂给了 purge"。
+    """
+    u, (p,) = await _user_and_projects(session, codes=("cv1",))
+    root = Directory(project_id=p.id, parent_id=0, name="group")
+    session.add(root)
+    await session.commit()
+    await session.refresh(root)
+    child = Directory(project_id=p.id, parent_id=root.id, name="inner")
+    session.add(child)
+    await session.commit()
+    await session.refresh(child)
+
+    a_in = await _api(session, p.id, "/in")      # 挂在**子目录**里（走递归收集）
+    a_out = await _api(session, p.id, "/out")    # 子树之外，变量必须留着
+    a_in.directory_id = child.id
+    await session.commit()
+    await _seed_named_vars(session, p, a_in, a_out)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.delete(f"/api/v1/directories/{root.id}",
+                           headers=_bearer(u.username))
+    assert r.status_code == 204, r.text
+
+    _assert_a1_purged(await _all_variables(session), a_out.id)
+    assert await _api_row_count(session, a_in.id) == 0, "目录子树里的接口该被删掉"
+    assert await _api_row_count(session, a_out.id) == 1, "子树之外的接口不该被动"
+
+
+@pytest.mark.asyncio
+async def test_import_overwrite_route_purges_old_api_interface_variables(session):
+    """`POST /projects/{id}/import` 的 overwrite 策略（routers/port.py）同样要接线。
+
+    这条的语义与其余几条**不同**，值得单独钉：overwrite 不是"改旧行"，而是
+    删掉旧 Api 再 `session.add(api)` 建一个**新 id** 的行。所以 old 的 interface
+    变量若不在这里带走就成了孤儿 —— 而且是最隐蔽的一种：接口还在、path 也没变，
+    接口列表看上去一切正常，只有变量列表里多出一份归属已不存在 api_id 的行。
+
+    断言口径与其它接线用例一致（同名 tok 只许带走被覆盖那条、global 与别的接口
+    的行原样留着）。
+    """
+    u, (p,) = await _user_and_projects(session, codes=("cv1",))
+    a_old = await _api(session, p.id, "/imp")
+    a_keep = await _api(session, p.id, "/keep")
+    await _seed_named_vars(session, p, a_old, a_keep)
+
+    payload = {
+        "schema_version": 1,
+        "directories": [],
+        "apis": [{"directory_path": "", "method": "GET", "path": "/imp",
+                  "name": "新", "examples": []}],
+    }
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/import",
+            headers=_bearer(u.username),
+            json={"data": payload, "conflict_strategy": "overwrite"},
+        )
+    assert r.status_code == 200, r.text
+    # 前提校验：走的确实是"删旧立新"，不是原地改名（否则本用例测的就不是覆盖语义）
+    assert r.json()["apis_overwritten"] == 1, r.text
+
+    _assert_a1_purged(await _all_variables(session), a_keep.id)
+    assert await _api_row_count(session, a_old.id) == 0, "覆盖后旧 Api 行不该还在"
