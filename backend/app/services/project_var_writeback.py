@@ -42,6 +42,11 @@ logger = logging.getLogger(__name__)
 # ——半截 JSON 比缺失更误导。
 MAX_WRITE_VALUE_BYTES = VALUE_MAX_BYTES  # 写回路径的同义名（读代码时更清楚）
 
+# 合法 scope 白名单（**唯一真相**，守卫与缺省值都从它读）。
+# 与 `app/models/bank_variable.py` 的 scope 列、Task 1 的 `VariableRead.scope`
+# Literal 必须一致；不一致的后果见 `upsert_project_writes` 的守卫注释。
+_WRITE_SCOPES: tuple[str, ...] = ("global", "interface")
+
 
 def serialize_write_value(value):
     """写回值序列化：bank_variables.value 是 Text，标量转 str，结构转 JSON。
@@ -78,6 +83,18 @@ async def upsert_project_writes(
     仍落 global 行。`api_id` 是 keyword-only 且默认 None：它是**接口作用域的目标
     api**，只有 item 的 scope == "interface" 时才读它（写进新行的 api_id、并进入
     WHERE 谓词）；scope == "global" 时它被忽略（谓词固定 `api_id IS NULL`）。
+
+    ## ⚠️ writes 以 **name 为键**：同名跨 scope 必须**分两次调用**
+
+    入参是个 dict，键就是变量名 —— 所以**同一次调用里同一个名字只能有一个 scope**。
+    想同时写 `(name="tok", interface, api=5)` 与 `(name="tok", global)`，
+    **不能**写成一整份 `project_writes`（后一项会静默覆盖前一项，最终只落一个 scope），
+    必须**分两次调用**：一次带 `api_id=5` + interface 项，一次不带 `api_id` + global 项。
+
+    为什么把这条写进契约：Task 5 的计划写法是「同一个 `project_writes[_name]` 先写
+    interface 再写 global」，那样接口行**永不落库**（后写的 global 项把键覆盖掉了），
+    而渲染侧的内存桶（`split_captures` 的 bank/interface 桶）仍显示接口值 ——
+    于是"界面一个值、库里另一个"，正是本计划要消灭的那类不一致。
 
     ## WHERE 谓词按 scope 分（本项目最隐蔽的数据错误在这里）
 
@@ -138,28 +155,39 @@ async def upsert_project_writes(
     # 直接在 _apply 里 append 会把同一条提示记两遍。
     skipped: list[tuple[str, str]] = []
 
-    # ---- 调用方契约校验：scope="interface" 必须带 api_id（**故意放在重试 try 之外**）----
-    # 缺 api_id 时谓词里的 `api_id == None` 在 SQL 里退化成 `IS NULL`，接口级写入会
-    # 静默命中并改写同名 global 行（值被换、source 被改成「自动写入」）—— 本项目
-    # 反复咬人的静默降级类，必须 loud。
+    # ---- 调用方契约校验（**故意放在重试 try 之外**）：scope 白名单 + interface 必须带 api_id ----
     #
-    # 为什么抛 ValueError 而不是「跳过 + warning 进 details」：这不是运行期数据
-    # 问题（不是"值装不下"那类），而是**调用方编程错误** —— api_id 是本次调用的
-    # 入参，对错在调用点就定了。跳过只会把一个编程错误伪装成"这条变量恰好没写
-    # 进去"，正是我们要消灭的静默。19 个存量调用点全不传 scope（缺省 global），
+    # ① scope 必须在白名单里。放过去的话它既不报错、又走 global 谓词（else 分支）、
+    #    还 insert 一行 `scope="bank"` —— 该行随后会让 list 端点因 `VariableRead.scope`
+    #    的 Literal 校验 500（Task 1 起只收 global/interface），而写入方毫不知情。
+    #    最容易踩的是上游残留旧词（迁移 0051 之前叫 bank/project）。
+    # ② scope="interface" 必须带 api_id。缺了它谓词里的 `api_id == None` 在 SQL 里
+    #    退化成 `IS NULL`，接口级写入会静默命中并改写同名 global 行（值被换、
+    #    source 被改成「自动写入」）—— 本项目反复咬人的静默降级类。
+    #
+    # 为什么抛 ValueError 而不是「跳过 + warning 进 details」：这两条都不是运行期
+    # 数据问题（不是"值装不下"那类），而是**调用方编程错误** —— scope / api_id 都是
+    # 本次调用的入参，对错在调用点就定了。跳过只会把编程错误伪装成"这条变量恰好没
+    # 写进去"，正是我们要消灭的静默。19 个存量调用点全不传 scope（缺省 global），
     # 此路现在不可达；真被触发只可能是 Task 5/9 接线 bug，那时 loud 失败正是想要的。
     #
     # 为什么放在 try 之外：下面的重试块用 `except Exception` 兜底（写回语义是
     # "绝不打断响应"），ValueError 若落在里面会被吞掉、重试、再吞掉 → 退化成静默，
     # 守卫就白设了。放外面才真的抛到调用方。
-    if api_id is None:
-        for name, item in (project_writes or {}).items():
-            if isinstance(item, dict) and item.get("scope", "global") == "interface":
-                raise ValueError(
-                    f"upsert_project_writes：变量「{name}」声明 scope=interface 但未传 "
-                    "api_id —— 接口级写入必须指定目标 api，否则谓词会退化成 "
-                    "api_id IS NULL 而静默改写 global 槽。"
-                )
+    for name, item in (project_writes or {}).items():
+        scope = (item or {}).get("scope", "global") if isinstance(item, dict) else "global"
+        if scope not in _WRITE_SCOPES:
+            raise ValueError(
+                f"upsert_project_writes：变量「{name}」的 scope={scope!r} 不是合法值"
+                f"（只能是 {_WRITE_SCOPES}）—— 放过去会走 global 谓词并落一行 "
+                "scope 非法的数据，list 端点随后会因 Literal 校验 500。"
+            )
+        if scope == "interface" and api_id is None:
+            raise ValueError(
+                f"upsert_project_writes：变量「{name}」声明 scope=interface 但未传 "
+                "api_id —— 接口级写入必须指定目标 api，否则谓词会退化成 "
+                "api_id IS NULL 而静默改写 global 槽。"
+            )
 
     async def _apply() -> None:
         skipped.clear()

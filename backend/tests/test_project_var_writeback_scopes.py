@@ -90,6 +90,46 @@ async def test_two_apis_same_name_do_not_collide(session):
 
 
 @pytest.mark.asyncio
+async def test_global_item_in_an_interface_call_lands_in_the_global_slot(session):
+    """同一次调用混装 interface + global 项、且 api_id 非 None：global 项必须落 (NULL, global) 槽。
+
+    这是 Task 5/9 的真实调用形态（一次 upsert 里既有接口桶也有全局桶）。
+    若 insert 的 api_id 不按 scope 分（写成 `api_id=api_id`），global 行会占
+    `api_key=api_id` 的槽位 —— 与已存在的同名 interface 行**撞唯一约束** →
+    整批回滚 → best-effort 放弃 → skipped 仍为空（已知局限）→ 调用方报"已写入"。
+    复审的 M6 变异证明这行原先**无测试保护**（8 条用例在变异下全绿）。
+    """
+    _, p = await _seed(session, "scope-mixed")
+    session.add(BankVariable(project_id=p.id, name="tok", value="iv",
+                             scope="interface", api_id=5, source=SOURCE_AUTO))
+    await session.commit()
+
+    skipped = await upsert_project_writes(
+        session, p.id, {"tok": {"value": "gv"}}, api_id=5)
+    assert skipped == []
+    rows = await _rows(session, p.id)
+    assert {(r.name, r.api_id, r.value, r.source, r.scope) for r in rows} == {
+        ("tok", 5, "iv", SOURCE_AUTO, "interface"),
+        ("tok", None, "gv", SOURCE_AUTO, "global"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_unknown_scope_is_rejected_loudly(session):
+    """未知 scope（桶名写错 / 拼写错 / 上游传了旧词 "bank"/"project"）→ 抛 ValueError。
+
+    不拦的话它既不报错、又走 global 谓词（else 分支）、还会 insert 一行
+    `scope="bank"` —— 该行随后会让 list 端点因 `VariableRead.scope` 的 Literal
+    校验 500，而写入方毫不知情。
+    """
+    _, p = await _seed(session, "scope-bogus")
+    with pytest.raises(ValueError):
+        await upsert_project_writes(
+            session, p.id, {"tok": {"value": "v", "scope": "bank"}})
+    assert await _rows(session, p.id) == []
+
+
+@pytest.mark.asyncio
 async def test_interface_without_api_id_is_loud(session):
     """scope=interface 但不传 api_id → 抛 ValueError，**绝不**静默改写 global 槽。
 
