@@ -124,6 +124,18 @@ async def upsert_project_writes(
     并发同名撞唯一约束/死锁等 DB 异常时回滚重试一次，仍失败则 best-effort
     放弃（记 warning），写回是增值语义，**绝不打断 mock 响应**。
 
+    ## 已知局限：非 dict 项会被**静默丢弃**（本轮只记录，未改）
+
+    `project_writes` 的值若**不是 dict**（例如 `{"tok": "裸值"}`），守卫放行它 ——
+    守卫用 `isinstance(item, dict)` 判断，不是 dict 就按 `scope="global"` 放过去；
+    而 `_apply` 里的 `(item or {}).get("value")` 会抛 `AttributeError`（'str' object
+    has no attribute 'get'），被下面重试块的 `except Exception` 吞掉 → 该项**无声消失**
+    （实测：函数返回 `[]`，只留两条服务端 warning，调用方会以为写成功了）。
+
+    这是**既有行为**（改动前逐字相同），本批刻意不动。要点是别把它误当成"已被守卫覆盖"：
+    守卫与 `_apply` 目前对"项是什么类型"用的是**两套判据**，真正的修法是统一判据，
+    属行为变更，需要单独立项 + 变异验证。
+
     ## source 为什么不再存操作名（2026-10-12）
 
     0037～2026-10-11 存的是**操作名**（截断 20 字符），来源列于是出现「测试」

@@ -107,6 +107,13 @@ async def test_global_item_in_an_interface_call_lands_in_the_global_slot(session
     skipped = await upsert_project_writes(
         session, p.id, {"tok": {"value": "gv"}}, api_id=5)
     assert skipped == []
+    # ⚠️ 排障提示：变异（把 insert 的 api_id 改成不分 scope）后，本用例的失败**信号**
+    # 不是上面这行断言，而是下面的读取/属性访问抛 `sqlalchemy.exc.MissingGreenlet`。
+    # 原因：撞唯一约束后 best-effort 放弃路径执行了 `session.rollback()`，会把调用方
+    # 已加载的 ORM 对象置为过期（expired）；随后那句 `assert skipped == []` 仍是
+    # `[]`（**这个静默正是本用例要钉的缺陷**），真正炸的是再取 `r.name` 时的惰性
+    # 刷新 —— 它发生在 greenlet 上下文之外。看到 MissingGreenlet 别以为是环境问题，
+    # 它=「global 行被写进了 interface 槽」这个根因。
     rows = await _rows(session, p.id)
     assert {(r.name, r.api_id, r.value, r.source, r.scope) for r in rows} == {
         ("tok", 5, "iv", SOURCE_AUTO, "interface"),
