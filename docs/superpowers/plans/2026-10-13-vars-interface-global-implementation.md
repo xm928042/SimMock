@@ -6,7 +6,7 @@
 
 **Architecture:** bank_variables 单表双 scope（api_id 可空 + generated column api_key 解 MySQL NULL 唯一坑）；落库桶 writes 只收真实捕获（fallback 结构性不落库，执行器签名不变）；mock 渲染管线一次查询读两层持久值、内存合入本次捕获；capture_cache 快照层整体退役，预览/回显改读变量表真值；用户面硬切（未上线，无兼容窗口）。
 
-**Tech Stack:** FastAPI + SQLAlchemy 2.0.36 + alembic 1.13.3（MySQL 生产 / SQLite 测试，双库）、Jinja2 模板引擎、Vue 3 + Monaco 编辑器、pytest + node:test（.mts 守卫）。
+**Tech Stack:** FastAPI + SQLAlchemy 2.0.36 + alembic 1.13.3（**MySQL 唯一方言**——生产/开发/测试同一引擎，2026-10-13 用户裁决）、Jinja2 模板引擎、Vue 3 + Monaco 编辑器、pytest + node:test（.mts 守卫）。
 
 **Spec:** `docs/superpowers/specs/2026-10-13-vars-interface-global-redesign-design.md`（v3.3 五轮审计定稿，783 行——执行每个 task 前必读对应章节）
 
@@ -17,10 +17,10 @@
 - **硬切无兼容**：`vars.bank`/`vars.project`/`scope:'bank'|'project'` 一律改新值，不做别名、不留迁移窗口（用户裁决：未上线）。
 - **词汇表只有两个词**：`interface`（api_id 非空，scope='interface'）/ `global`（api_id NULL，scope='global'），全链路一词一义。
 - **generated column**：`api_key = Column(Integer, Computed("COALESCE(api_id, 0)", persisted=True), nullable=True)`——**STORED，persisted=True 必须显式**；**任何代码禁止显式写/order_by api_key**。
-- **`api_id` 无外键**（2026-10-13 执行期裁决）：MySQL 拒绝「STORED 生成列基列 + CASCADE FK」(实测 1215)，而 create_all 是 SQLite/MySQL 两种测试模式的建表路径。去 FK 保 STORED——模型/迁移/`mockapi_schema.sql` 三面一致。**api/项目删除的变量清理唯一依赖 `cascade.py` 应用层，必须有实现+测试**（见 Task 11）。
+- **`api_id` 无外键**（2026-10-13 执行期裁决）：MySQL 拒绝「STORED 生成列基列 + CASCADE FK」(实测 1215)，而 `create_all` 是测试库的建表路径（该路径当时双引擎、现仅 MySQL）。去 FK 保 STORED——模型/迁移/`mockapi_schema.sql` 三面一致。**api/项目删除的变量清理唯一依赖 `cascade.py` 应用层**——已实现并接线到 5 条删接口路径（`da35494`），有路由级用例 + 变异验证。
 - **（已作废 2026-10-13 执行期改判）** ~~SQLite 整表重建必须保留反射到的既有外键~~——该路径（`_sqlite_rebuild`）已于 `2d9776f` 整段删除、0051 转 MySQL-only，本条不再适用。保留此行仅为记录「该风险曾被发现、随路径删除而消解」。
-- **ORM 模型是 create_all 唯一真源**：`models/bank_variable.py:158-160` 的 `__table_args__` 必须同步换成 `UniqueConstraint("project_id","api_key","name", name="uq_bank_variables_project_api_name")`——不改则 SQLite 测试库（conftest.py:119 create_all）永远带旧约束，同名跨 scope 撞 IntegrityError 被 upsert best-effort 吞成「已写入但没进去」。
-- **SQLite 迁移 = 整表重建**（实证：`ADD COLUMN STORED` 只空表可行；batch_alter_table 拷贝 generated 列被拒；fresh 库从无任何唯一约束）。MySQL 走 ALTER + is_mysql guard。
+- **ORM 模型是 create_all 唯一真源**：`models/bank_variable.py` 的 `__table_args__` 必须与迁移同构（`UniqueConstraint("project_id","api_key","name", name="uq_bank_variables_project_api_name")`）——不改则**测试库**（`conftest.py` 的 `create_all`）永远带旧约束，同名跨 scope 撞 IntegrityError 被 upsert best-effort 吞成「已写入但没进去」。
+- **（已作废 2026-10-13 执行期改判）** ~~SQLite 迁移 = 整表重建~~（`_sqlite_rebuild` 已随 0051 转 MySQL-only 整段删除）。迁移统一走 **MySQL ALTER 路径**；应用自身存储的 SQLite 由 Task 2b/2c 清理，B 类（用户数据源）保留。
 - **落库桶 writes 只收真实捕获**（`{name: {"value": v, "scope": s}}`）；fallback 只进 bank 内存桶，结构性不落库；`execute_steps_detailed` 返回三元组签名**不变**。
 - **None 滤除三处**：`execute_steps_detailed` 组 writes 时、mock.py 内存合并处（`if v is not None`）、`bank.py::_write_project_vars` 组 writes 时。
 - **同名跨 scope 在内存 writes 桶内后写覆盖先写**（dict 以 name 为键）；DB 层两行两值只对不同写入路径成立。
@@ -66,7 +66,7 @@ spec 沉默或易被实现者臆测的输入/失败模式，最可能咬到用�
 
 ```python
 # backend/tests/test_bank_variable_model.py
-"""ORM 层唯一约束与 scope 语义（create_all 路径 = SQLite 测试库唯一真源）。"""
+"""ORM 层唯一约束与 scope 语义（create_all 路径 = 测试库唯一真源）。"""
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
