@@ -1,4 +1,4 @@
-"""scope=project 捕获 → `bank_variables` 写回（2026-10-12 从 `routers/mock.py` 提取）。
+"""捕获 → `bank_variables` 写回（2026-10-12 从 `routers/mock.py` 提取）。
 
 **为什么提取**：原先这两个函数是 mock.py 的私有实现，只有 mock 真实请求链路
 （前置/后置步骤）用得到。`routers/bank.py::run_operation` 的「试运行并写入全局变量」
@@ -8,6 +8,10 @@
 **纯搬移**：`serialize_write_value` / `upsert_project_writes` 与 mock.py 里的原版
 逐字一致（含注释），`mock.py` 保留旧名别名指向这里，所以既有测试一字未改仍绿。
 改行为请另开 commit，别混在搬移里。
+
+（2026-10-13 泛化：`upsert_project_writes` 的 scope 改为随 item 走、api_id 作
+keyword-only 目标 —— global 与 interface 两层共用这一套 upsert 而不互相污染，
+逐条契约见该函数 docstring。）
 """
 
 from __future__ import annotations
@@ -58,19 +62,48 @@ def serialize_write_value(value):
 
 async def upsert_project_writes(
     session, project_id: int, project_writes: dict, details: list | None = None,
+    *, api_id: int | None = None,
 ) -> list[tuple[str, str]]:
-    """把 scope=project 的捕获逐项 upsert bank_variables。
+    """把捕获写回逐项 upsert bank_variables（scope 随 item 走）。
 
     返回**被跳过的** `(name, value)` 列表（空 list = 全部写入成功）。
     mock 链路不接收返回值（它的可见性走 `details`，见下）；试运行链路
     （`bank.py::run_operation` 的「写入全局变量」按钮）没有调用日志可挂，
     靠这个返回值在响应体里告诉用户"哪个变量没写进去、为什么"。
 
-    同项目同名 update 值并置 source=SOURCE_AUTO（2026-10-12 起不再存操作名，
-    见下）；不存在则 insert。单值超 MAX_WRITE_VALUE_BYTES（按**字节**，
-    见常量处注释）跳过该变量，不截断入库。并发同名撞唯一约束/死锁等
-    DB 异常时回滚重试一次，仍失败则 best-effort 放弃（记 warning），
-    写回是增值语义，**绝不打断 mock 响应**。
+    ## scope 随 item 走 + api_id 是 keyword-only（2026-10-13 泛化）
+
+    `project_writes` 的每一项是 `{name: {"value": v, "scope": "interface"|"global"}}`，
+    `scope` **缺省 `"global"`** —— 所以 19 个老调用点（不传 scope）行为逐字不变，
+    仍落 global 行。`api_id` 是 keyword-only 且默认 None：它是**接口作用域的目标
+    api**，只有 item 的 scope == "interface" 时才读它（写进新行的 api_id、并进入
+    WHERE 谓词）；scope == "global" 时它被忽略（谓词固定 `api_id IS NULL`）。
+
+    ## WHERE 谓词按 scope 分（本项目最隐蔽的数据错误在这里）
+
+    interface → `project_id AND api_id == api_id AND name`
+    global    → `project_id AND api_id IS NULL AND name`
+
+    谓词**必须**带 api_id 维度：接口级捕获若只按 (project_id, name) 找行，会命中
+    同名 global 行、把用户手写的值覆盖掉并把 source 改成「自动写入」——值与来源
+    两条都无声被改，正是本计划要消灭的静默污染。反向同理：global 捕获不得命中
+    接口行。
+
+    ⚠️ 调用方契约：item 声明 `scope="interface"` 时**必须**传非 None 的 `api_id`。
+    否则 `api_id == None` 在 SQL 里退化成 `IS NULL`，会去匹配 global 行 —— 该
+    维度就白设了。Task 5 组装 interface 桶时保证带上 api_id。
+
+    ## 只写变化值
+
+    命中已有行时，判据是「值不同 **或** source 还不是 SOURCE_AUTO」（2026-10-12
+    起不再存操作名，见下）。只看值会漏掉「手动行被同名捕获命中、值恰好没变但
+    source 要翻成自动写入」这一种；反过来，值没变绝不进 skipped —— skipped
+    **只有"值超限"一种原因**，否则界面把"没变所以没写"误报成"因值过大未写回"。
+
+    不存在则 insert（scope 按 item，api_id 仅 interface 落值）。单值超
+    MAX_WRITE_VALUE_BYTES（按**字节**，见常量处注释）跳过该变量，不截断入库。
+    并发同名撞唯一约束/死锁等 DB 异常时回滚重试一次，仍失败则 best-effort
+    放弃（记 warning），写回是增值语义，**绝不打断 mock 响应**。
 
     ## source 为什么不再存操作名（2026-10-12）
 
@@ -107,6 +140,8 @@ async def upsert_project_writes(
         skipped.clear()
         for name, item in (project_writes or {}).items():
             value = serialize_write_value((item or {}).get("value"))
+            # scope 随 item 走，缺省 global：老调用方（不传 scope）逐字等价。
+            scope = (item or {}).get("scope", "global")
             # 判据走 value_fits_column（内部 try 住 UnicodeEncodeError）：
             # 捕获值里带孤立代理时 .encode("utf-8") 会抛，在判据里抛就是
             # 一个新的 500 逃逸口，而不是"跳过一个装不下的值"。
@@ -117,27 +152,34 @@ async def upsert_project_writes(
                     value_size_facts(value), MAX_WRITE_VALUE_BYTES, project_id, name,
                 )
                 continue
+            # 谓词按 scope 分：接口级必须带 api_id 维度（否则覆盖同名 global 行），
+            # 项目级固定 api_id IS NULL（否则覆盖同名接口行）。见函数 docstring。
+            cond = (BankVariable.project_id == project_id) & (BankVariable.name == name)
+            cond &= (
+                BankVariable.api_id == api_id
+                if scope == "interface"
+                else BankVariable.api_id.is_(None)
+            )
             row = (
-                await session.execute(
-                    select(BankVariable).where(
-                        BankVariable.project_id == project_id,
-                        BankVariable.name == name,
-                    )
-                )
+                await session.execute(select(BankVariable).where(cond))
             ).scalar_one_or_none()
             if row is None:
                 session.add(BankVariable(
                     project_id=project_id,
                     name=name,
                     value=value,
-                    scope="project",
+                    scope=scope,
                     source=SOURCE_AUTO,
+                    # api_id 仅 interface 落值；global 行必须 NULL（生成列 api_key
+                    # 靠 COALESCE(api_id,0) 把两个槽位分开，写成非 NULL 会串槽）。
+                    api_id=api_id if scope == "interface" else None,
                 ))
-            else:
+            elif row.value != value or row.source != SOURCE_AUTO:
+                # 判据含 source：手动建的变量被接口写回覆盖 → 来源跟着变成
+                # 「自动写入」：此刻这个值确实是接口写进去的，不是人写的。与
+                # 0037～2026-10-11「覆盖时改写成操作名」同一条语义，只是值从
+                # 操作名变成分类。值没变但 source 不是自动时也要走这里。
                 row.value = value
-                # 手动建的变量被接口写回覆盖 → 来源跟着变成「自动写入」：此刻
-                # 这个值确实是接口写进去的，不是人写的。与 0037～2026-10-11
-                # 「覆盖时改写成操作名」是同一条语义，只是值从操作名变成分类。
                 row.source = SOURCE_AUTO
 
     try:
