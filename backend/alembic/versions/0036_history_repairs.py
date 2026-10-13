@@ -10,7 +10,6 @@ Revises: 0035
 
 1. 0023 等效：system_settings.value 去掉 TEXT 列 DEFAULT（MySQL 1101 禁止
    TEXT 设默认值；写路径一律显式传值，读不到视为缺省）。
-   仅 MySQL 执行（SQLite 容忍 TEXT DEFAULT，无行为差异，跳过）。
 2. 0033 等效：audit_logs.project_id 置可空；指向 projects 且删除规则不是
    SET NULL 的 FK 重建为 SET NULL（与 0033 原版同口径，幂等）。
 3. AIConfigGrant.granted_by 收紧非空：存量 NULL 先用项目 owner_id 回填
@@ -41,18 +40,11 @@ def _columns_of(table: str) -> dict[str, dict]:
     return {c["name"]: c for c in sa.inspect(op.get_bind()).get_columns(table)}
 
 
-def _is_mysql() -> bool:
-    return op.get_bind().dialect.name == "mysql"
-
-
 # ---- 1. 0023 等效：去 TEXT 默认值 ----
 
 
 def _normalize_system_settings_value() -> None:
     if "mockplat_system_settings" not in _tables():
-        return
-    if not _is_mysql():
-        # SQLite 容忍 TEXT DEFAULT ''，改不改无行为差异；跳过。
         return
     cols = _columns_of("mockplat_system_settings")
     if "value" not in cols:
@@ -90,15 +82,10 @@ def _audit_project_fks() -> list[dict]:
 
 def _normalize_audit_project_nullable() -> None:
     if _audit_project_id_nullable() is False:
-        if _is_mysql():
-            op.alter_column(
-                "mockplat_audit_logs", "project_id",
-                existing_type=sa.Integer(), nullable=True,
-            )
-        else:
-            with op.batch_alter_table("mockplat_audit_logs") as batch:
-                batch.alter_column(
-                    "project_id", existing_type=sa.Integer(), nullable=True)
+        op.alter_column(
+            "mockplat_audit_logs", "project_id",
+            existing_type=sa.Integer(), nullable=True,
+        )
     for fk in _audit_project_fks():
         options = fk.get("options") or {}
         if str(options.get("ondelete", "")).upper() == "SET NULL":
@@ -170,15 +157,10 @@ def _tighten_grant_granted_by() -> None:
     cols = _columns_of("mockplat_ai_config_grants")
     if "granted_by" not in cols or not cols["granted_by"].get("nullable", True):
         return
-    if _is_mysql():
-        op.alter_column(
-            "mockplat_ai_config_grants", "granted_by",
-            existing_type=sa.Integer(), nullable=False,
-        )
-    else:
-        with op.batch_alter_table("mockplat_ai_config_grants") as batch:
-            batch.alter_column(
-                "granted_by", existing_type=sa.Integer(), nullable=False)
+    op.alter_column(
+        "mockplat_ai_config_grants", "granted_by",
+        existing_type=sa.Integer(), nullable=False,
+    )
 
 
 def upgrade() -> None:
@@ -193,15 +175,10 @@ def downgrade() -> None:
     if "mockplat_ai_config_grants" in _tables():
         cols = _columns_of("mockplat_ai_config_grants")
         if "granted_by" in cols and not cols["granted_by"].get("nullable", True):
-            if _is_mysql():
-                op.alter_column(
-                    "mockplat_ai_config_grants", "granted_by",
-                    existing_type=sa.Integer(), nullable=True,
-                )
-            else:
-                with op.batch_alter_table("mockplat_ai_config_grants") as batch:
-                    batch.alter_column(
-                        "granted_by", existing_type=sa.Integer(), nullable=True)
+            op.alter_column(
+                "mockplat_ai_config_grants", "granted_by",
+                existing_type=sa.Integer(), nullable=True,
+            )
     # 以下两项单向，不逆转（见模块 docstring）：
     # - audit_logs.project_id 保持可空；
     # - system_settings.value 不重加 TEXT DEFAULT（MySQL 1101）。

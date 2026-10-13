@@ -5,7 +5,7 @@ Revises: 0034
 
 设计：docs/superpowers/specs/2026-09-22-ai-config-flatten-design.md（§5）
 
-upgrade 数据搬运（幂等守卫，MySQL/SQLite 双兼容）：
+upgrade 数据搬运（幂等守卫）：
 1. 历史 scope='public' 行转为 scope='system'（系统级配置，授权后可用）。
 2. 预设行（mockplat_ai_providers）整体搬进 ai_configs scope=system，
    字段映射：name/api_format/base_url/model/timeout←default_timeout_s/
@@ -122,14 +122,8 @@ def _create_ai_user_grant_table() -> None:
 
 
 def _set_nullable(table: str, column: str, coltype, nullable: bool) -> None:
-    """改列可空性：MySQL 直接 ALTER；SQLite 走 batch 重建表。"""
-    if op.get_bind().dialect.name == "sqlite":
-        with op.batch_alter_table(table) as batch:
-            batch.alter_column(
-                column, existing_type=coltype, nullable=nullable)
-    else:
-        op.alter_column(
-            table, column, existing_type=coltype, nullable=nullable)
+    """改列可空性（裸 ALTER；应用自身存储只支持 MySQL，2026-10-13）。"""
+    op.alter_column(table, column, existing_type=coltype, nullable=nullable)
 
 
 def upgrade() -> None:

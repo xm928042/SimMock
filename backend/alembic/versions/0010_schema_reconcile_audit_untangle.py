@@ -35,9 +35,6 @@ def _fks_of(table: str) -> list[dict]:
 
 
 def upgrade() -> None:
-    bind = op.get_bind()
-    is_mysql = bind.dialect.name == "mysql"
-
     # ---- 1) 补齐历史只在"影子迁移"里存在的列（幂等：先查再加） ----
     if "match_body" not in _columns_of("mockplat_api_examples"):
         op.add_column(
@@ -65,80 +62,74 @@ def upgrade() -> None:
             sa.Column("api_name", sa.String(200), nullable=True),
         )
 
-    # ---- 2) 大字段升级 MEDIUMTEXT（仅 MySQL；SQLite 的 TEXT 无长度限制） ----
-    if is_mysql:
-        op.alter_column(
-            "mockplat_api_examples",
-            "response_body",
-            existing_type=sa.Text(),
-            type_=MEDIUMTEXT(),
-        )
-        op.alter_column(
-            "mockplat_apis",
-            "description",
-            existing_type=sa.Text(),
-            type_=MEDIUMTEXT(),
-        )
-        op.alter_column(
-            "mockplat_request_logs",
-            "request_body",
-            existing_type=sa.Text(),
-            type_=MEDIUMTEXT(),
-        )
-        op.alter_column(
-            "mockplat_request_logs",
-            "response_body",
-            existing_type=sa.Text(),
-            type_=MEDIUMTEXT(),
-        )
+    # ---- 2) 大字段升级 MEDIUMTEXT（TEXT 上限 64KB，大响应体会写入失败） ----
+    op.alter_column(
+        "mockplat_api_examples",
+        "response_body",
+        existing_type=sa.Text(),
+        type_=MEDIUMTEXT(),
+    )
+    op.alter_column(
+        "mockplat_apis",
+        "description",
+        existing_type=sa.Text(),
+        type_=MEDIUMTEXT(),
+    )
+    op.alter_column(
+        "mockplat_request_logs",
+        "request_body",
+        existing_type=sa.Text(),
+        type_=MEDIUMTEXT(),
+    )
+    op.alter_column(
+        "mockplat_request_logs",
+        "response_body",
+        existing_type=sa.Text(),
+        type_=MEDIUMTEXT(),
+    )
 
-    # ---- 3) audit_logs.project_id: CASCADE -> SET NULL（仅 MySQL 支持
-    #         在线改 FK；SQLite 走 create_all 的新模型， alembic 路径仅测试用） ----
-    if is_mysql:
-        fks = [
-            fk
-            for fk in _fks_of("mockplat_audit_logs")
-            if fk.get("referred_table") == "mockplat_projects"
-            and "project_id" in (fk.get("constrained_columns") or [])
-        ]
-        for fk in fks:
-            op.drop_constraint(fk["name"], "mockplat_audit_logs", type_="foreignkey")
-        op.alter_column(
-            "mockplat_audit_logs",
-            "project_id",
-            existing_type=sa.Integer(),
-            nullable=True,
-        )
-        op.create_foreign_key(
-            "fk_audit_logs_project_setnull",
-            "mockplat_audit_logs",
-            "mockplat_projects",
-            ["project_id"],
-            ["id"],
-            ondelete="SET NULL",
-        )
+    # ---- 3) audit_logs.project_id: CASCADE -> SET NULL（在线改 FK） ----
+    fks = [
+        fk
+        for fk in _fks_of("mockplat_audit_logs")
+        if fk.get("referred_table") == "mockplat_projects"
+        and "project_id" in (fk.get("constrained_columns") or [])
+    ]
+    for fk in fks:
+        op.drop_constraint(fk["name"], "mockplat_audit_logs", type_="foreignkey")
+    op.alter_column(
+        "mockplat_audit_logs",
+        "project_id",
+        existing_type=sa.Integer(),
+        nullable=True,
+    )
+    op.create_foreign_key(
+        "fk_audit_logs_project_setnull",
+        "mockplat_audit_logs",
+        "mockplat_projects",
+        ["project_id"],
+        ["id"],
+        ondelete="SET NULL",
+    )
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
-    is_mysql = bind.dialect.name == "mysql"
-    # 审计 FK 退回 CASCADE + NOT NULL（仅 MySQL）
-    if is_mysql:
-        op.drop_constraint(
-            "fk_audit_logs_project_setnull", "mockplat_audit_logs", type_="foreignkey"
-        )
-        op.alter_column(
-            "mockplat_audit_logs",
-            "project_id",
-            existing_type=sa.Integer(),
-            nullable=False,
-        )
-        op.create_foreign_key(
-            "fk_audit_logs_project_del",
-            "mockplat_audit_logs",
-            "mockplat_projects",
-            ["project_id"],
-            ["id"],
-            ondelete="CASCADE",
-        )
+    # 审计 FK 退回 CASCADE + NOT NULL
+    op.drop_constraint(
+        "fk_audit_logs_project_setnull", "mockplat_audit_logs", type_="foreignkey"
+    )
+    op.alter_column(
+        "mockplat_audit_logs",
+        "project_id",
+        existing_type=sa.Integer(),
+        nullable=False,
+    )
+    op.create_foreign_key(
+        "fk_audit_logs_project_del",
+        "mockplat_audit_logs",
+        "mockplat_projects",
+        ["project_id"],
+        ["id"],
+        ondelete="CASCADE",
+    )
     # 退回 TEXT 不做：MEDIUMTEXT 数据可能已超过 64KB，回缩会截断生产数据

@@ -6,7 +6,6 @@ Create Date: 2026-06-23
 """
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
 
 revision = "0005"
 down_revision = "0004"
@@ -17,13 +16,12 @@ depends_on = None
 def upgrade() -> None:
     op.create_table(
         "mockplat_request_logs",
-        # 关键：在 SQLite 上必须用 INTEGER PRIMARY KEY 才能成为 rowid 别名、
-        # 自动获得自增；BIGINT PRIMARY KEY 在 SQLite 里只是普通列，
-        # INSERT 时 id 为 NULL 会触发 NOT NULL 约束。
-        # MySQL / Postgres 仍走 BIGINT。
+        # 日志量可能很大：BIGINT AUTO_INCREMENT。（原先带
+        # with_variant(SQLITE_INTEGER) 的 SQLite 变体已删——应用自身存储只
+        # 支持 MySQL，2026-10-13 裁决。）
         sa.Column(
             "id",
-            sa.BigInteger().with_variant(SQLITE_INTEGER(), "sqlite"),
+            sa.BigInteger(),
             primary_key=True,
             autoincrement=True,
         ),

@@ -25,7 +25,6 @@ def _fk_names(table: str) -> list[dict]:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    is_mysql = bind.dialect.name == "mysql"
 
     # 1) 银行变量唯一约束（查重后建索引）
     dup = bind.execute(
@@ -42,34 +41,29 @@ def upgrade() -> None:
                 "SELECT MIN(id) FROM mockplat_bank_variables GROUP BY project_id, name)"
             )
         )
-    # SQLite 的 ALTER 不支持加约束（模型侧 create_all 已含该约束），
-    # 唯一约束迁移仅 MySQL 执行
-    if is_mysql:
-        op.create_unique_constraint(
-            "uq_bank_variables_project_name",
-            "mockplat_bank_variables",
-            ["project_id", "name"],
-        )
+    op.create_unique_constraint(
+        "uq_bank_variables_project_name",
+        "mockplat_bank_variables",
+        ["project_id", "name"],
+    )
 
-    # 2) bank_operations.datasource_id FK: CASCADE → SET NULL（仅 MySQL 改 FK；
-    #    SQLite 走 create_all 新模型）
-    if is_mysql:
-        fks = [
-            fk
-            for fk in _fk_names("mockplat_bank_operations")
-            if fk.get("referred_table") == "mockplat_data_sources"
-            and "datasource_id" in (fk.get("constrained_columns") or [])
-        ]
-        for fk in fks:
-            op.drop_constraint(fk["name"], "mockplat_bank_operations", type_="foreignkey")
-        op.create_foreign_key(
-            "fk_bank_ops_datasource_setnull",
-            "mockplat_bank_operations",
-            "mockplat_data_sources",
-            ["datasource_id"],
-            ["id"],
-            ondelete="SET NULL",
-        )
+    # 2) bank_operations.datasource_id FK: CASCADE → SET NULL
+    fks = [
+        fk
+        for fk in _fk_names("mockplat_bank_operations")
+        if fk.get("referred_table") == "mockplat_data_sources"
+        and "datasource_id" in (fk.get("constrained_columns") or [])
+    ]
+    for fk in fks:
+        op.drop_constraint(fk["name"], "mockplat_bank_operations", type_="foreignkey")
+    op.create_foreign_key(
+        "fk_bank_ops_datasource_setnull",
+        "mockplat_bank_operations",
+        "mockplat_data_sources",
+        ["datasource_id"],
+        ["id"],
+        ondelete="SET NULL",
+    )
 
     # 3) AI 配置存量双 active 自愈（每个 scope 维度只保留最小 id 的 active）
     bind.execute(
@@ -82,24 +76,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    bind = op.get_bind()
-    if bind.dialect.name == "mysql":
-        op.drop_constraint(
-            "uq_bank_variables_project_name", "mockplat_bank_variables", type_="unique"
-        )
-    if bind.dialect.name == "mysql":
-        fks = [
-            fk
-            for fk in _fk_names("mockplat_bank_operations")
-            if fk.get("referred_table") == "mockplat_data_sources"
-        ]
-        for fk in fks:
-            op.drop_constraint(fk["name"], "mockplat_bank_operations", type_="foreignkey")
-        op.create_foreign_key(
-            "fk_bank_ops_datasource_del",
-            "mockplat_bank_operations",
-            "mockplat_data_sources",
-            ["datasource_id"],
-            ["id"],
-            ondelete="CASCADE",
-        )
+    op.drop_constraint(
+        "uq_bank_variables_project_name", "mockplat_bank_variables", type_="unique"
+    )
+    fks = [
+        fk
+        for fk in _fk_names("mockplat_bank_operations")
+        if fk.get("referred_table") == "mockplat_data_sources"
+    ]
+    for fk in fks:
+        op.drop_constraint(fk["name"], "mockplat_bank_operations", type_="foreignkey")
+    op.create_foreign_key(
+        "fk_bank_ops_datasource_del",
+        "mockplat_bank_operations",
+        "mockplat_data_sources",
+        ["datasource_id"],
+        ["id"],
+        ondelete="CASCADE",
+    )
