@@ -10,10 +10,10 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     Column,
-    DateTime,
     Integer,
     String,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -39,10 +39,10 @@ class DataSourcePreset(Base):
     remark = Column(String(500), nullable=True)
     # 预设联通测试标记（0037）：grant 时要求 last_test_ok=True
     last_test_ok = Column(Boolean, nullable=False, default=False)
-    last_test_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    last_test_at = Column(UTCDateTime, nullable=True)
+    created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+        UTCDateTime, default=_utcnow, onupdate=_utcnow
     )
 
     def __repr__(self) -> str:  # pragma: no cover

@@ -235,6 +235,17 @@
         <el-form-item label="超时(秒)">
           <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
         </el-form-item>
+        <!-- token 预算（2026-10-13）：AI 生成回复的 max_tokens 基准。
+             留空 = 后端默认 4000。截断时会按"在此基准上翻倍"逐级升档
+             （4000 → 8000 → 16000），所以这里不必一次设到很大。
+             ⚠️ 上界 200000 与后端 le 一致；思考模型的思考 token 也计入这个预算。 -->
+        <el-form-item label="Token预算">
+          <el-input-number v-model="aiForm.max_tokens" :min="256" :max="200000" :step="1000"
+            controls-position="right" placeholder="留空=默认4000" />
+          <span class="db-hint" style="margin-left:8px">
+            生成回复的 token 上限；留空用默认 4000。截断时自动逐级升档，不必一次设满
+          </span>
+        </el-form-item>
         <el-form-item label="优先级">
           <el-input-number v-model="aiForm.priority" :min="0" :max="999" />
           <span class="db-hint" style="margin-left:8px">越小越优先，故障自动顺延</span>
@@ -396,7 +407,7 @@ const systemAiConfigs = computed(() => aiConfigs.value.filter(isSystemRow))
 // ---- AI 队列（拍平：本项目配置全功能，系统授权行只读） ----
 const aiDialogVisible = ref(false)
 const aiForm = ref<Partial<AIBindingPayload> & {
-  id?: number; isClone?: boolean; api_format?: AIProtocol; probe_mode?: AIProbeMode; timeout_s?: number; remark?: string | null
+  id?: number; isClone?: boolean; api_format?: AIProtocol; probe_mode?: AIProbeMode; timeout_s?: number; max_tokens?: number | null; remark?: string | null
 }>({})
 
 function openAiDialog(row?: AIConfigItem) {
@@ -411,6 +422,9 @@ function openAiDialog(row?: AIConfigItem) {
       base_url: row.base_url,
       model: row.model,
       timeout_s: row.timeout_s,
+      // 后端回显的是**生效值**（没配 → 4000），所以这里要能表达"留空"：
+      // 4000 视为未配置（避免把默认值写进库，让人以为设过）。
+      max_tokens: (row.max_tokens && row.max_tokens !== 4000) ? row.max_tokens : undefined,
       api_format: row.api_format || 'openai_chat',
       probe_mode: row.probe_mode || 'auto',
       proxy_url: row.proxy_url || '',
@@ -419,7 +433,7 @@ function openAiDialog(row?: AIConfigItem) {
       remark: row.remark,
     }
   } else {
-    aiForm.value = { timeout_s: 180, api_format: 'openai_chat', probe_mode: 'auto', proxy_url: '', api_key: '', priority: 0, is_enabled: true }
+    aiForm.value = { timeout_s: 180, api_format: 'openai_chat', probe_mode: 'auto', proxy_url: '', api_key: '', priority: 0, is_enabled: true, max_tokens: undefined }
   }
   aiDialogVisible.value = true
 }
@@ -437,6 +451,7 @@ function onCloneAi(row: AIConfigItem) {
     api_key: '',
     model: row.model,
     timeout_s: row.timeout_s,
+    max_tokens: (row.max_tokens && row.max_tokens !== 4000) ? row.max_tokens : undefined,
     api_format: row.api_format || 'openai_chat',
     probe_mode: row.probe_mode || 'auto',
     proxy_url: row.proxy_url || '',

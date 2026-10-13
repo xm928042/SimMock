@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -62,11 +62,30 @@ async def login(
         raise AppError(ErrorCode.FORBIDDEN, "账号已被禁用，请联系管理员")
 
     # 登录有效期：管理员在「系统设置」页保存后优先于环境变量（下次登录起生效）
-    from app.services.system_settings import get_int_setting
+    from app.services.system_settings import get_bool_setting, get_int_setting
 
     expires_min = await get_int_setting(session, "jwt_expires_min", settings.jwt_expires_min)
     expires_delta = timedelta(minutes=expires_min)
-    access_token = create_access_token(subject=user.username, expires_delta=expires_delta)
+
+    # 单点登录：开启时每次登录 +1 会话版本，之前签发的 token 在鉴权时版本
+    # 不符即失效（挤下线）。关闭则不动，多处登录互不影响。
+    # 用原子 UPDATE 而不是 Python 侧读-改-写：两次并发登录都读到旧值再各自 +1
+    # 会写成同一个版本号，谁都没被踢——特性恰在竞态下静默失效。
+    single_session = await get_bool_setting(session, "single_session", False)
+    if single_session:
+        await session.execute(
+            update(User)
+            .where(User.id == user.id)
+            .values(session_version=User.session_version + 1)
+        )
+        await session.commit()
+        await session.refresh(user)
+
+    access_token = create_access_token(
+        subject=user.username,
+        expires_delta=expires_delta,
+        session_version=user.session_version or 0,
+    )
 
     return LoginResponse(
         access_token=access_token,

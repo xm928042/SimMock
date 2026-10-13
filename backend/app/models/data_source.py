@@ -11,12 +11,12 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     String,
     Text,
 )
+from app.models.types import UTCDateTime
 
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
@@ -61,9 +61,9 @@ class DataSource(Base):
     follow_preset = Column(Boolean, nullable=False, default=False)
     is_enabled = Column(Boolean, nullable=False, default=True)
     description = Column(String(500), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+        UTCDateTime, default=_utcnow, onupdate=_utcnow
     )
 
     def __repr__(self) -> str:  # pragma: no cover

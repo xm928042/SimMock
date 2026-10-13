@@ -96,10 +96,12 @@ console.log('== 4) 两条钉子（6 条）==')
   // 2026-10-12：4 → 5（变量名右侧插入「全局」复选框列）
   yes(colHeaders === 5, `4.2 ★role="columnheader" 仍恰 5 个（变量表），实际 ${colHeaders}`)
   // 判据与 page-style.test.mts 逐字一致：`class="op-code-input` **不带收尾引号** ——
-  // ProjectVarsView 那处是 `class="op-code-input vars-expand-input"`，带了引号就匹配不上
+  // CodeExpandDialog 那处是 `class="op-code-input cex-input"`，带了引号就匹配不上
+  // 2026-10-12 二轮：ProjectVarsView 的放大弹窗搬进共享 CodeExpandDialog 了，
+  //   所以名单里换成它。这条断的仍是「卡内编辑器还在用全局那一份」。
   const users = [
     '../src/components/workbench/BankOpDialog.vue',
-    '../src/views/ProjectVarsView.vue',
+    '../src/components/common/CodeExpandDialog.vue',
   ].filter((rel) => readFileSync(new URL(rel, import.meta.url), 'utf8')
     .includes('class="op-code-input'))
   yes(users.length === 2, `4.3 ★仍恰 2 个文件用 class="op-code-input"，实际 ${users.length}`)

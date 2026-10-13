@@ -202,7 +202,9 @@ def _setup_spa_fallback(app: FastAPI, static_dir: Path) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # schema 演进统一走 alembic（docker-entrypoint 已自动 upgrade head）。
+    # schema 演进统一走 alembic（**手动**执行：`backend/README.md` 的部署第 4 步
+    # `alembic upgrade head`；Docker 镜像的 entrypoint 与本地 dev-start.sh 都不跑它，
+    # 见 docker-entrypoint.sh「启动时不再自动迁移」）。
     # 2026-08-29 起移除启动影子迁移：它与 alembic 双轨并存且异常被静默吞掉，
     # 历史上它补过的列全部收敛进 0010 迁移。
 

@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 
 from sqlalchemy import select
 
 from app.models.bank_variable import (
+    SOURCE_AUTO,
     VALUE_MAX_BYTES,
     BankVariable,
     value_fits_column,
     value_size_facts,
     value_size_message,
 )
+from app.utils.datetimes import localize_datetimes, to_local_text
 
 logger = logging.getLogger(__name__)
 
@@ -37,11 +40,19 @@ MAX_WRITE_VALUE_BYTES = VALUE_MAX_BYTES  # 写回路径的同义名（读代码�
 
 
 def serialize_write_value(value):
-    """写回值序列化：bank_variables.value 是 Text，标量转 str，结构转 JSON。"""
+    """写回值序列化：bank_variables.value 是 Text，标量转 str，结构转 JSON。
+
+    **datetime 转本机时区文本**（2026-10-12 用户定：所有对外输出的时间都用
+    本机时区）。SQL 查出来的 DATETIME 列是 naive UTC（全站存储口径），
+    直接 str() 会把 UTC 字符串写进变量值，模板原样渲染进 mock 响应体，
+    本机（UTC+8）用户看到的时间少 8 小时。
+    """
     if value is None or isinstance(value, str):
         return value
+    if isinstance(value, datetime):
+        return to_local_text(value)
     if isinstance(value, (dict, list)):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(localize_datetimes(value), ensure_ascii=False)
     return str(value)
 
 
@@ -55,11 +66,24 @@ async def upsert_project_writes(
     （`bank.py::run_operation` 的「写入全局变量」按钮）没有调用日志可挂，
     靠这个返回值在响应体里告诉用户"哪个变量没写进去、为什么"。
 
-    同项目同名 update 值并置 source=操作名（超 20 字符截断，防 MySQL
-    严格模式 500）；不存在则 insert。单值超 MAX_WRITE_VALUE_BYTES（按**字节**，
+    同项目同名 update 值并置 source=SOURCE_AUTO（2026-10-12 起不再存操作名，
+    见下）；不存在则 insert。单值超 MAX_WRITE_VALUE_BYTES（按**字节**，
     见常量处注释）跳过该变量，不截断入库。并发同名撞唯一约束/死锁等
     DB 异常时回滚重试一次，仍失败则 best-effort 放弃（记 warning），
     写回是增值语义，**绝不打断 mock 响应**。
+
+    ## source 为什么不再存操作名（2026-10-12）
+
+    0037～2026-10-11 存的是**操作名**（截断 20 字符），来源列于是出现「测试」
+    「登录接口」这类值。用户拍定把来源收窄成固定两类（手动 / 自动写入，
+    见 `app/models/bank_variable.py` 顶部常量处的完整理由），所以这里一律写
+    `SOURCE_AUTO`，入参里的 `source` 键随之没有任何读者，已从两个生产者
+    （`step_runner` 的 project_writes、`bank.py::_write_project_vars`）删掉。
+
+    ⚠️ 「哪个操作改了这个变量」没有因此丢失：mock 链路的调用日志
+    `steps_detail` 每一行都记着 `op_name` 与 `captured_vars`，比塞在一行
+    VARCHAR(20) 里（还会被截断）更可查。试运行链路没有日志，但它是一次性
+    动作、用户当时就在屏幕上，不需要事后追溯。
 
     **跳过必须让用户看得见**（2026-09-30）：原先只有服务端 logger.warning，
     用户看到的是「变量就是没出来，也没人告诉他为什么」——会误以为自己规则写错。
@@ -89,11 +113,10 @@ async def upsert_project_writes(
             if isinstance(value, str) and not value_fits_column(value):
                 skipped.append((name, value))
                 logger.warning(
-                    "项目变量写回跳过（值%s，单值上限 %s 字节）：project=%s name=%s",
+                    "全局变量写回跳过（值%s，单值上限 %s 字节）：project=%s name=%s",
                     value_size_facts(value), MAX_WRITE_VALUE_BYTES, project_id, name,
                 )
                 continue
-            source = str((item or {}).get("source") or "")[:20]
             row = (
                 await session.execute(
                     select(BankVariable).where(
@@ -108,25 +131,27 @@ async def upsert_project_writes(
                     name=name,
                     value=value,
                     scope="project",
-                    source=source or "回写",
+                    source=SOURCE_AUTO,
                 ))
             else:
                 row.value = value
-                if source:
-                    row.source = source
+                # 手动建的变量被接口写回覆盖 → 来源跟着变成「自动写入」：此刻
+                # 这个值确实是接口写进去的，不是人写的。与 0037～2026-10-11
+                # 「覆盖时改写成操作名」是同一条语义，只是值从操作名变成分类。
+                row.source = SOURCE_AUTO
 
     try:
         await _apply()
         await session.commit()
     except Exception as e:  # noqa: BLE001 —— 唯一冲突/死锁/连接抖动都重试一次
-        logger.warning("项目变量写回失败，回滚重试：project=%s err=%s",
+        logger.warning("全局变量写回失败，回滚重试：project=%s err=%s",
                        project_id, e)
         await session.rollback()
         try:
             await _apply()
             await session.commit()
         except Exception as e2:  # noqa: BLE001 —— 写回失败不打断响应
-            logger.warning("项目变量写回重试仍失败，已放弃：project=%s err=%s",
+            logger.warning("全局变量写回重试仍失败，已放弃：project=%s err=%s",
                            project_id, e2)
             await session.rollback()
 

@@ -186,7 +186,7 @@
         </el-table-column>
         <el-table-column label="时间" width="190" resizable>
           <template #default="{ row }">
-            <span class="audit-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+            <span class="audit-time" :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
           <el-table-column label="操作" width="100" align="right" resizable>
@@ -241,7 +241,7 @@ import { confirmAction } from '@/utils/confirm'
 import { fetchAllAuditLogs, exportAuditLogs, cleanExpiredAudits, restoreAuditLog, type AuditLogEntry } from '@/api/audit'
 import { listProjects, type Project } from '@/api/projects'
 import { summarizeAuditDiff } from '@/utils/auditDiff'
-import { formatTime } from '@/utils/datetime'
+import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
 
 const logs = ref<AuditLogEntry[]>([])

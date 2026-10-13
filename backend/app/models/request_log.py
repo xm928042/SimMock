@@ -11,12 +11,12 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     BigInteger,
     Column,
-    DateTime,
     Integer,
     JSON,
     String,
     Text,
 )
+from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
 
@@ -75,7 +75,7 @@ class RequestLog(Base):
     # 步骤执行明细一行合记（0037）：口令/Key/headers 永不进
     steps_detail = Column(JSON, nullable=True)
 
-    created_at = Column(DateTime(timezone=True), default=_utcnow, index=True)
+    created_at = Column(UTCDateTime, default=_utcnow, index=True)
 
     def __repr__(self) -> str:  # pragma: no cover
         return (

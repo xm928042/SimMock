@@ -5,8 +5,8 @@
     试一试，后续若再试一试或者调用只用更新这个值就行了」
 
 之前响应模板的**实时预览**不执行前置步骤（每敲一个键就打一次库不可行），
-于是预览上下文里的 ``vars.bank`` 恒空：一个「已经被别人调用过」的前置步骤操作，
-在编辑器里写 ``${vars.bank.latest_user_id}`` 仍然报「变量未定义」。
+于是预览上下文里的 ``vars.global`` 恒空：一个「已经被别人调用过」的前置步骤操作，
+在编辑器里写 ``${vars.global.latest_user_id}`` 仍然报「变量未定义」。
 本表把「最近一次捕获到的形状」落一行，让预览能渲染出来。
 
 **B 方案：只存结构，不存真实值。**
@@ -16,7 +16,7 @@
     - ``sample`` **截断 + 掩码后的**片段，不是真值
 
     之所以不落真值：这张表是给编辑器当"样例"用的，而样例只需要形状；
-    真值已经在 ``mockplat_request_logs`` 与 ``vars.bank`` 的正常链路里，
+    真值已经在 ``mockplat_request_logs`` 与 ``vars.global`` 的正常链路里，
     再落一份等于把生产数据复制到一个**任何人打开编辑器都会看到**的地方。
     变量名像敏感信息的（token/secret/password/…），``sample`` 连片段都不给，
     直接存掩码。
@@ -41,12 +41,12 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     BigInteger,
     Column,
-    DateTime,
     Integer,
     JSON,
     PrimaryKeyConstraint,
     String,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -78,7 +78,7 @@ class BankOperationCaptureCache(Base):
     # 操作配置指纹（sql_text / http_url / capture_rules 的哈希）；
     # 预览侧拿当前配置重算一次，对不上就显示「配置已改」
     config_fp = Column(String(64), nullable=False)
-    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at = Column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
 
     __table_args__ = (
         # 显式声明：复合主键在模型侧写出来，迁移/建表脚本才有一份可对齐的名字

@@ -1187,15 +1187,22 @@ body,
   min-height: 53px;
   box-sizing: border-box;
   padding: 10px 20px;
-  flex-wrap: wrap;
+  /* 单行 + 横向滚动（2026-10-13 用户要求，六页统一）：窄屏不再把按钮组换行成
+     多排——换行后第二行按钮会被容器裁断（实测「批量禁用/批量删除」只剩半个），
+     操作栏永远是"一行看完、滚到达"的一整条。超宽时这里出横向滚动条。 */
+  flex-wrap: nowrap;
+  overflow-x: auto;
 }
 .mp-bar-l {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
+/* ⚠️ 子项一律 flex:none：flex 子项默认 flex-shrink:1，容器不够宽时按钮会被压扁
+   （文字折行、图标变形）而不是撑出滚动条。给了 none 才走"内容自然宽 + 父级滚动」。 */
+.mp-bar-l > * { flex: none; }
 .mp-bar-r {
   margin-left: auto;
   flex: none;
@@ -1289,23 +1296,13 @@ body,
   border-bottom: 0;
 }
 
-/* 用户管理操作列：窄容器下放开按钮换行。
-   该列 4 个按钮（编辑/重置密码/禁用/删除）默认 nowrap，列宽被钉死 390px，
-   表格最小宽之和 1180px。实测容器 1141（视口 1440）起表格溢出，「删除」按钮
-   被裁 31px；1067 裁 105px、981 裁 191px，必须横向滚才看得到。
-   阈值取 1200（= 之和 1180 + 余量）：一「即将溢出」就放开，操作列可收到约
-   200px，之和降到 990px，1440/1366/1280 都不再溢出。
-   ⚠️ 放全局而不是 UserManagementView 的 scoped：scoped 里 `@container` 与
-      `:deep()` 的组合编译不出来，实测规则完全没生效（容器 1141 时 whiteSpace
-      仍是 nowrap、删除按钮仍被裁 31px，踩过）。 */
-@container mp-page (max-width: 1200px) {
-  /* ⚠️ !important 是承重的：UserManagementView 的 scoped 规则
-     `.um-table[data-v-x] .um-ops-cell .cell{white-space:nowrap}` 特异度 (0,3,0)，
-     与这里的 `.mp-tbl-scroll .um-ops-cell .cell` 打平；而 scoped 样式是运行时按组件
-     注入的、排在 theme.css 之后，同特异度下后者赢 —— 实测不加 !important 时
-     容器 1141 下 whiteSpace 仍是 nowrap、删除按钮仍被裁 31px。 */
-  .mp-tbl-scroll .um-ops-cell .cell { white-space: normal !important; }
-}
+/* 用户管理操作列：窄容器下**不**折行，按钮保持一行，表格横向滚到操作列。
+   2026-10-13 用户明确要求（推翻 2026 年"窄屏放开换行"的旧设计）：折行会让
+   每行的 编辑/重置密码/启用/删除 堆成 2~4 行，行高参差、扫读困难；用户要的是
+   「一行看完 + 滚动到达」。列宽固定 390px（4 个 small 按钮一行的实测宽度），
+   九列之和 1180px，容器更窄时由 .mp-tbl-scroll 横向滚，不再裁按钮也不再折行。
+   ⚠️ 这里**不再**需要 ≤1200px 的 white-space:normal 覆盖：折行是旧设计，
+     覆盖删掉后 UserManagementView scoped 的 nowrap 在全宽度生效。 */
 
 /* ---------- 列宽拖拽把手（2026-10-12，用户要求「列表支持拖拽伸缩字段大小」）----------
    为什么不用 EP 自带的列宽拖拽：它有两个硬伤，实测过的。
@@ -1483,7 +1480,8 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
  *                     分页隐藏「共 N 条」、区块左右内距收紧
  *
  * 为什么按钮只降到 28px 不再降 —— 28px 是触摸可点的下限（再小就点不准），
- * 窄屏靠**换行**而不是**继续缩小**来腾地方。
+ * 查询栏窄屏靠**换行**腾地方；操作栏（.mp-bar）例外——它单行 + 横向滚动
+ * （2026-10-13 起，见 .mp-bar 本体注释），不换行也不缩。
  * ========================================================================= */
 @container mp-page (max-width: 1199px) {
   .mp-query .el-button,
@@ -1512,8 +1510,8 @@ body.mp-col-resizing .el-table__header th { cursor: col-resize; }
   .mp-query { flex-direction: column; gap: 8px; }
   .mp-query-body { flex-direction: column; align-items: stretch; }
   .mp-acts { justify-content: flex-start; }
-  /* 操作栏左右两组各占一行 */
-  .mp-bar-r { margin-left: 0; width: 100%; justify-content: flex-end; }
+  /* ⚠️ 操作栏（.mp-bar）在这一档**不**再纵排：单行 + 横向滚动是全局行为
+     （见 .mp-bar 本体），右组跟着左组排在滚动行里，不再独占一行。 */
 }
 
 @container mp-page (max-width: 559px) {

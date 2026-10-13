@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.project import Project
+from app.utils.datetimes import utc_epoch
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +176,11 @@ def _rank_key(api: Api, path_params: dict[str, str]) -> tuple:
         _MATCH_TYPE_WEIGHT.get(api.match_type, 0),
         api.priority,
         specificity,
-        -(api.created_at.timestamp() if api.created_at else 0),
+        # 负数：早创建的优先（本文件 docstring 的口径）。sort(reverse=True)
+        # 是"大者优先"，早的 timestamp 小、取负后反而大。
+        # ⚠️ 别把这个负号去掉 —— 2026-10-12 换 utc_epoch 时掉过一次，
+        # 同权重的两条路由静默从"先建优先"翻成"后建优先"。
+        -utc_epoch(api.created_at),
     )
 
 
@@ -600,7 +605,7 @@ def select_example(
         examples,
         key=lambda e: (
             e.sort_order or 0,
-            e.created_at.timestamp() if e.created_at else 0.0,
+            utc_epoch(e.created_at),
         ),
     )
     scored: list[tuple[tuple[int, int, int], int, ApiExample]] = []

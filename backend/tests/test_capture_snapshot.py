@@ -588,13 +588,13 @@ async def test_removing_config_fp_makes_snapshot_stale(db):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("template,expected", [
-    ('{"a": "${vars.bank.uid}"}', {"uid"}),
-    ('${vars.bank.uid} ${vars.bank.name}', {"uid", "name"}),
-    ("${vars.bank['uid']}", {"uid"}),
-    ('${vars.bank["access_token"]}', {"access_token"}),
-    ("${vars.project.uid}", set()),
+    ('{"a": "${vars.global.uid}"}', {"uid"}),
+    ('${vars.global.uid} ${vars.global.name}', {"uid", "name"}),
+    ("${vars.global['uid']}", {"uid"}),
+    ('${vars.global["access_token"]}', {"access_token"}),
+    ("${vars.custom.uid}", set()),
     ("${request.query.uid}", set()),
-    ("${vars.bank.uid | upper}", {"uid"}),
+    ("${vars.global.uid | upper}", {"uid"}),
     ("", set()),
     (None, set()),
 ])

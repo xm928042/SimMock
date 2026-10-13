@@ -10,6 +10,7 @@
 - sqlite_data_dir: str，sqlite 数据目录；留空=不限制（仅告警）。
 - login_rate_limit: str，登录限流（N/minute|second|hour）。
 - jwt_expires_min: int，登录有效期（分钟），下次登录起生效。
+- single_session: bool，单点登录（开启后同一账号只能在一处登录，新登录挤掉旧登录态）。
 - asset_quota_mb: int，项目资源配额（MB，默认 200），资源库上传闸门。
 - asset_max_file_mb: int，单文件大小上限（MB，默认 10，**硬顶 11** 不含 12）。
 - asset_batch_files: int，单次上传文件数上限（默认 10）。
@@ -157,6 +158,16 @@ SETTING_DEFS: dict[str, dict] = {
         "description": (
             "下次登录起生效，已签发 Token 不变。"
             "默认 720 分钟。"
+        ),
+        "group": "登录安全",
+    },
+    "single_session": {
+        "type": "bool",
+        "default": "false",
+        "label": "单点登录",
+        "description": (
+            "开启后同一账号只能在一处登录：新登录会把原登录挤下线。"
+            "关闭后多处登录互不影响。改动不影响已登录会话，下次登录起生效。"
         ),
         "group": "登录安全",
     },
@@ -450,6 +461,18 @@ async def get_int_setting(session: AsyncSession, key: str, fallback: int) -> int
         if stored is None:
             return fallback
         return parse_int(stored, key)
+    except Exception:
+        logger.warning("读取系统设置 %s 失败，回退 %r", key, fallback, exc_info=True)
+        return fallback
+
+
+async def get_bool_setting(session: AsyncSession, key: str, fallback: bool) -> bool:
+    """读 bool 项：库里合法则用库值，否则回退 fallback（任何异常都 fail-safe）。"""
+    try:
+        stored = await get_stored_value(session, key)
+        if stored is None:
+            return fallback
+        return parse_bool(stored, fallback)
     except Exception:
         logger.warning("读取系统设置 %s 失败，回退 %r", key, fallback, exc_info=True)
         return fallback

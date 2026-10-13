@@ -12,11 +12,11 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     UniqueConstraint,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -60,7 +60,7 @@ class AIConfigUserGrant(Base):
         ForeignKey("mockplat_users.id", ondelete="CASCADE"),
         nullable=False,
     )
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
 
     def __repr__(self):  # pragma: no cover
         return (

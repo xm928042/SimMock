@@ -60,6 +60,9 @@ class AIConfigRead(BaseModel):
     probe_mode: str = "auto"
     api_format: str = "openai_chat"
     proxy_url: str | None = None
+    # token 预算：None=未配置（走后端默认 4000）。回显**生效值**而不是原始 NULL，
+    # 否则前端无法区分"没配"与"配了 4000"，用户改不动自己以为设过的字段。
+    max_tokens: int = 4000
     remark: str | None
     is_active: bool
     # 托管标记（有效 Key 计算，见 _effective_has_key）：
@@ -218,6 +221,9 @@ def _read(cfg: AIConfig, has_key: bool = True,
         base_url=cfg.base_url,
         model=cfg.model,
         timeout_s=cfg.timeout_s,
+        # 回显**生效值**：NULL（没配）→ 4000（后端默认）。前端据此显示实际数字，
+        # 也才能把"我没配"和"我配了 4000"区分开（改这个字段时才知道当前基准是什么）。
+        max_tokens=getattr(cfg, "max_tokens", None) or 4000,
         probe_mode=cfg.probe_mode or "auto",
         api_format=getattr(cfg, "api_format", None) or "openai_chat",
         proxy_url=getattr(cfg, "proxy_url", None),
@@ -270,6 +276,8 @@ class AIBindingPayload(ApiKeyCipherFields, BaseModel):
     api_key: str | None = Field(None, description="仅写入；新建必填，任何接口不回显")
     model: str = Field(..., min_length=1, max_length=100)
     timeout_s: int = Field(180, ge=5, le=300)
+    # token 预算上限：不传/NULL=后端默认 4000。上界 200000 覆盖带思考的长输出。
+    max_tokens: int | None = Field(None, ge=256, le=200_000)
     proxy_url: str | None = Field(None, max_length=500)
     priority: int = 0
     is_enabled: bool = True
@@ -293,6 +301,9 @@ class AIBindingUpdate(ApiKeyCipherFields, BaseModel):
     base_url: str | None = Field(None, min_length=1, max_length=500)
     model: str | None = Field(None, min_length=1, max_length=100)
     timeout_s: int | None = Field(None, ge=5, le=300)
+    # token 预算：不传=不动；显式 null=清空（回落到后端默认 4000）。
+    # 与其它可空字段口径一致（"缺省不动、显式 null 清空"）。
+    max_tokens: int | None = Field(None, ge=256, le=200_000)
     proxy_url: str | None = Field(None, max_length=500)
     priority: int | None = None
     is_enabled: bool | None = None
@@ -400,6 +411,7 @@ async def create_ai_binding(session: SessionDep, project: ProjectDep,
         api_key_enc=encrypt_secret(api_key),
         model=payload.model.strip(),
         timeout_s=payload.timeout_s,
+        max_tokens=payload.max_tokens,
         api_format=payload.api_format,
         probe_mode=payload.probe_mode,
         proxy_url=proxy,

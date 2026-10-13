@@ -243,7 +243,7 @@
             ? '试运行入参，也发给 AI 参考。'
             : '仅作格式参考，不试运行；需求写上方。' }}</div>
         </el-form-item>
-        <el-form-item v-if="captureVars.length" label="前置步骤捕获的银行变量（试运行用这些示例值）">
+        <el-form-item v-if="captureVars.length" label="全局变量示例值（试运行用，喂 ${vars.global.变量名}）">
           <div class="aa-vars">
             <el-input v-for="v in captureVars" :key="v" v-model="sampleVars[v]"
               size="small" class="aa-var-input">
@@ -346,6 +346,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElNotification } from 'element-plus'
 import { confirmAction } from '@/utils/confirm'
+import { parseUtc } from '@/utils/datetime'
 import { prettyTemplate } from '@/utils/templateFormat'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
 import { formatTime } from '@/utils/datetime'
@@ -358,6 +359,8 @@ import {
   aiTemplateAssist,
   listAIHistory,
   getGenerationProgress,
+  listVariables,
+  MAX_PAGE_SIZE,
   type AiHistoryItem,
   deleteAIConversation,
   getAIConversationMessages,
@@ -664,7 +667,7 @@ async function pollOnce(t: AiTask, jump = true): Promise<number | null> {
       // 消息数没变：查会话列表的 updated_at——任务发起后没更新过 = 后端已放弃
       const { data: convs } = await listAIConversations(t.projectId, 'template')
       const cv = convs.find((c) => c.id === t.conversationId)
-      if (t.startedAt && (!cv?.updated_at || parseUtc(cv.updated_at) < t.startedAt)) {
+      if (t.startedAt && (!cv?.updated_at || parseUtcMs(cv.updated_at) < t.startedAt)) {
         removeTask(t.key)
         ElMessage.info(`会话 #${t.conversationId} 的任务已结束（无新结果）`)
       }
@@ -679,9 +682,14 @@ async function pollOnce(t: AiTask, jump = true): Promise<number | null> {
     }
     return t.conversationId
   }
-  // 新会话：按会话列表 updated_at 定位结果会话
+  // 新会话：按会话列表 updated_at 定位结果会话。
+  // ⚠️ 必须走 parseUtcMs：updated_at 是无时区 UTC，裸 Date.parse 会按本地时区
+  // 解析而慢 8 小时，与 t.startedAt（真实 epoch）比较时这个 5 秒窗口整体错位，
+  // 任务完成了却判定"还没落库"（同文件 :670 一直用 parseUtcMs，这里曾漏）。
   const { data } = await listAIConversations(t.projectId, 'template')
-  const hit = data.find((cv) => cv.updated_at && Date.parse(cv.updated_at) >= t.startedAt - 5000)
+  const hit = data.find(
+    (cv) => cv.updated_at && parseUtcMs(cv.updated_at) >= t.startedAt - 5000,
+  )
   if (!hit) return null
   removeTask(t.key)
   if (jump) {
@@ -714,12 +722,17 @@ const filteredHistoryItems = computed(() => {
   })
 })
 
-/** 后端时间字符串是无时区标记的 UTC（naive）——必须补 Z 按 UTC 解析，
- *  否则 Date.parse 按本地时区解析会差 8 小时（僵尸判定/活跃判定全部失真） */
-function parseUtc(s?: string | null): number {
+/**
+ * 后端时间字符串是无时区标记的 UTC（naive）——必须补 Z 按 UTC 解析，
+ * 否则 Date.parse 按本地时区解析会差 8 小时（僵尸判定/活跃判定全部失真）。
+ *
+ * 判据收口到 `utils/datetime.ts` 的 `parseUtc`（2026-10-12 排查时区 bug 时发现
+ * 这里、aiSqlPanel.convTime 各抄一份，而覆盖面最广的 formatTime 反而没补 Z）。
+ * 这里返回 epoch 毫秒以维持原有调用点的比较语义。
+ */
+function parseUtcMs(s?: string | null): number {
   if (!s) return NaN
-  if (s.includes('+') || s.endsWith('Z')) return Date.parse(s)
-  return Date.parse(s.replace(' ', 'T') + 'Z')
+  return parseUtc(s).getTime()
 }
 
 /** 记录行状态：生成中（尚无回复）/ 通过 / 未通过 */
@@ -777,9 +790,59 @@ watch(
     if (v) {
       checkTasksOnOpen()
       consumeAskSlot()
+      void prefillSampleVars()
     } else stopPolling() // 关抽屉保留任务（后台可能还在跑），只停轮询
   },
 )
+
+/**
+ * 用全局变量的**当前值**预填「示例值」输入框。
+ *
+ * 这些值本来就持久化在库里（bank_variables.value，就是项目变量页维护的那批，
+ * 实测 63 条里 59 条有值），而 AI 生成模板时的本地试运行
+ * （backend validate_template：真实 render_json/render_text 一遍）需要它们才有
+ * 意义 —— 空着会让 AI 凭变量名猜，试运行也可能直接报变量不存在。
+ * 此前这里只自动带出变量名、值要人肉重填，两道工序断在山谷里。
+ *
+ * 只补空缺的键：用户可能已经为这次场景改过值，重新打开抽屉不该把用户的修改
+ * 冲掉。库里没有的变量名（capture_rules 写了但变量页没建）保持空 ——
+ * 那种情况手填仍是唯一出路。
+ */
+/**
+ * 在途请求序号：只认最新一次打开的预填结果。
+ *
+ * 快速开关抽屉会并发多次请求，各自拿着"发起时算出的 missing"回来写回。两个窗口：
+ * ① 请求在飞时用户手工填了某字段，返回后仍会被 item.value 覆盖（冲掉手填）；
+ * ② 两次响应乱序时旧值盖新值。窗口只有一次 HTTP round-trip，且覆盖值本身就是
+ * 变量表真值 —— 但"冲掉用户刚敲的东西"是明确的坏体验，加一道序号不花钱。
+ */
+let prefillSeq = 0
+
+async function prefillSampleVars() {
+  if (!props.projectId) return
+  const missing = captureVars.value.filter((k) => !sampleVars.value[k])
+  if (!missing.length) return
+  const seq = ++prefillSeq
+  try {
+    // 分页拉全：MAX_PAGE_SIZE=200 只是单页上限，项目变量更多时只拉第一页
+    // 会让多出的 captureVars 静默预填不到（失败也静默，用户完全无感）。
+    // captureVars 通常只有几个，命中即止，多拉几页的成本接近零。
+    let page = 1
+    while (true) {
+      const { data } = await listVariables(props.projectId, { page, pageSize: MAX_PAGE_SIZE })
+      for (const item of data.items) {
+        // 写回前再判一次空：用户可能在请求在飞时填过了
+        if (missing.includes(item.name) && !sampleVars.value[item.name]) {
+          sampleVars.value[item.name] = item.value ?? ''
+        }
+      }
+      const loaded = page * MAX_PAGE_SIZE
+      const allMissingFound = missing.every((k) => sampleVars.value[k] !== undefined)
+      if (allMissingFound || loaded >= data.total || !data.items.length) break
+      page += 1
+    }
+  } catch { /* 预填失败不打断用户：留空照常可以手填 */ }
+}
 
 /** REQ-054：日志"问 AI"槽（一次性）：打开抽屉时填入诊断提问 */
 const AI_ASK_KEY = 'simmock:ai-ask'
@@ -1131,7 +1194,7 @@ async function onGenerate() {
       if (!prefix) return
       const hit = [...conversations.value]
         .filter((cv) => cv.kind === 'template' && (cv.title || '').startsWith(prefix))
-        .sort((a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''))[0]
+        .sort((a, b) => parseUtcMs(b.updated_at) - parseUtcMs(a.updated_at))[0]
       if (!hit) return
       const t = tasks.value.find((x) => x.conversationId === 0)
       if (t) {
@@ -1164,7 +1227,7 @@ async function onGenerate() {
           body: smart.body,
         },
         current_template: props.currentTemplate || undefined,
-        sample_vars: { bank, project: {} },
+        sample_vars: { global: bank },
         conversation_id: conversationId.value || undefined,
         ui_lang: navigator.language?.startsWith('zh') ? 'zh' : 'en',
         // 源切换器（default 不传，后端走正常链路；温度/上限走服务端缺省）

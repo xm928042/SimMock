@@ -520,3 +520,43 @@ def test_build_candidates_order_matches_select():
     cands = _build_candidates([d, s], {}, {}, body, {}, chosen.id)
     assert [c.example_name for c in cands] == ["s", "d"]
     assert [c.selected for c in cands] == [True, False]
+
+
+async def test_created_at_tiebreak_prefers_older_api(session):
+    """同 match_type / priority / 特异度时，**早创建的 API 胜出**。
+
+    2026-10-12 回归防护：把 `_rank_key` 的 created_at 项从 `-timestamp` 换成
+    `utc_epoch(...)` 时丢了负号，而消费点是 `sort(reverse=True)`（大者优先）
+    —— tiebreak 方向静默翻转成"后建优先"，用户依赖"先建优先"的模糊路由
+    规则被无声反转。docstring（"负数 created_at 时间戳（早的优先）"）和
+    同文件的 examples.py 排序键都还带着负号，唯独这里漏了，且**无任何测试
+    覆盖**，所以静默溜过。这条用例钉住方向。
+    """
+    p = await _seed_project(session)
+    # 两条 contains 路由**路径等长** → match_type 权重、priority、特异度全相同。
+    # 必须让两条都真的匹配上，否则 matched 里只有一条、排序根本不参与，
+    # 断言会恒真（第一版用 /ab.* 和 /cd.* 就是这么错的：/abcd 只命中前者）。
+    older = Api(project_id=p.id, method="GET", path="ab", match_type="contains")
+    newer = Api(project_id=p.id, method="GET", path="cd", match_type="contains")
+    session.add_all([older, newer])
+    await session.commit()
+    await session.refresh(older)
+    await session.refresh(newer)
+    # 显式把 created_at 拉开（同一次 commit 下两者可能同秒）
+    older.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    newer.created_at = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    await session.commit()
+    await session.refresh(older)
+    await session.refresh(newer)
+    session.add_all(
+        [
+            ApiExample(api_id=older.id, name="d", is_default=True),
+            ApiExample(api_id=newer.id, name="d", is_default=True),
+        ]
+    )
+    await session.commit()
+
+    # 这条路径同时含 ab 与 cd → 两条 contains 都命中，才走到 tiebreak
+    r = await match_request(session, "demo", "GET", "/xabcdy", {}, {})
+    assert r is not None
+    assert r.api.id == older.id, "同权重时应早创建的 API 胜出（_rank_key 的负号不能丢）"

@@ -12,13 +12,13 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     JSON,
     String,
     UniqueConstraint,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -50,7 +50,7 @@ class ExampleVersion(Base):
         ForeignKey("mockplat_users.id", ondelete="SET NULL"),
         nullable=True,
     )
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
 
     __table_args__ = (
         UniqueConstraint("example_id", "version_no", name="uq_example_version_no"),

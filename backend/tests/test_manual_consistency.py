@@ -47,10 +47,10 @@ def _ctx(**kw) -> dict:
         client_ip="10.0.0.1",
     )
     base.update(kw)
-    # vars 默认样本：覆盖手册 7.9 的 ${vars.project.*} / ${vars.bank.*} 示例
+    # vars 默认样本：覆盖手册 7.9 的 ${vars.global.*} 示例
     base.setdefault(
         "vars",
-        {"bank": {"ok": 1, "token": "tk"}, "project": {"env_name": "staging"}},
+        {"global": {"ok": 1, "token": "tk", "env_name": "staging"}},
     )
     return build_default_context(**base)
 
@@ -167,14 +167,14 @@ RENDER_CASES = [
         {"query": {"plan": "enterprise"}},
     ),
     (
-        "7.9 vars.project 引用",
-        json.dumps({"env": "${vars.project.env_name}"}),
+        "7.9 vars.global 引用",
+        json.dumps({"env": "${vars.global.env_name}"}),
         {"env": "staging"},
         {},
     ),
     (
-        "7.9 vars.bank 引用（前置步骤捕获）",
-        json.dumps({"ok": "${vars.bank.ok}"}),
+        "7.9 vars.global 引用（前置步骤捕获）",
+        json.dumps({"ok": "${vars.global.ok}"}),
         {"ok": 1},
         {},
     ),
@@ -341,7 +341,7 @@ def test_manual_contains_correct_switch_and_repeat():
 # 而内置那份正是**部署环境没有手册文件时的兜底**，也是唯一会静默漂移的副本。
 _CARD_ANCHOR = "7.2"
 
-# 命名空间限定的表达式：request.x.y / path_params.id / vars.project.x
+# 命名空间限定的表达式：request.x.y / path_params.id / vars.global.x
 _NS_EXPR_RE = re.compile(r"\b(?:request|path_params|vars|path)(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?:\['[^']*'\])?")
 # default(...) 调用：卡片用它演示缺字段兜底，渲染时要整体求值而不是拆内层表达式
 _DEFAULT_CALL_RE = re.compile(r"\bdefault\(([^()]*)\)")
@@ -617,7 +617,7 @@ def test_manual_documents_default_namespace_boundary():
 def test_default_cannot_catch_missing_namespace_but_can_catch_missing_field():
     """上面那条手册说法的行为依据，钉死以免引擎改动后手册说谎。"""
     ctx = _ctx()
-    ctx["vars"] = {"bank": {"ok": 1}}  # 没有 my_ns 这个命名空间
+    ctx["vars"] = {"global": {"ok": 1}}  # 没有 my_ns 这个命名空间
     with pytest.raises(TemplateRenderError, match="my_ns"):
         render_json('{"v": "${default(vars.my_ns.k, \'N/A\')}"}', ctx)
     out = render_json('{"v": "${default(vars.my_ns, {}).get(\'k\', \'N/A\')}"}', ctx)

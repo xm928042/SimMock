@@ -104,7 +104,7 @@ async def test_preview_renders_bank_var_from_snapshot(session):
         r = await c.post(
             "/api/v1/template/preview", headers=headers,
             json={
-                "template": '{"id": "${vars.bank.uid}", "n": "${vars.bank.user_name}"}',
+                "template": '{"id": "${vars.global.uid}", "n": "${vars.global.user_name}"}',
                 "mode": "auto", "project_id": pid,
             },
         )
@@ -136,12 +136,17 @@ async def test_preview_without_project_id_behaves_exactly_as_before(session):
     async with _client() as c:
         r = await c.post(
             "/api/v1/template/preview", headers=headers,
-            json={"template": '{"id": "${vars.bank.uid}"}', "mode": "auto"},
+            json={"template": '{"id": "${vars.global.uid}"}', "mode": "auto"},
         )
     body = r.json()
     assert body["ok"] is False
     assert "变量未定义" in body["error"]["message"]
-    assert body.get("snapshot") in (None, {"used": False, "stale": False, "ops": []})
+    # 语义断言而非精确相等：这里要验的是"没有任何快照被用上"，
+    # 不是响应 JSON 的字段集合（PreviewSnapshot 加字段不该把这个测试打碎）。
+    snap = body.get("snapshot")
+    assert snap is None or (
+        snap.get("used") is False and snap.get("ops") == [] and snap.get("fallback") == []
+    )
 
 
 async def test_preview_without_snapshot_keeps_the_existing_hint(session):
@@ -150,7 +155,7 @@ async def test_preview_without_snapshot_keeps_the_existing_hint(session):
     async with _client() as c:
         r = await c.post(
             "/api/v1/template/preview", headers=headers,
-            json={"template": "${vars.bank.uid}", "mode": "text",
+            json={"template": "${vars.global.uid}", "mode": "text",
                   "project_id": pid},
         )
     body = r.json()
@@ -176,7 +181,7 @@ async def test_preview_snapshot_missing_var_still_names_the_variable(session):
     async with _client() as c:
         r = await c.post(
             "/api/v1/template/preview", headers=headers,
-            json={"template": "${vars.bank.nope}", "mode": "text",
+            json={"template": "${vars.global.nope}", "mode": "text",
                   "project_id": pid},
         )
     body = r.json()
@@ -226,7 +231,7 @@ async def test_snapshot_marked_stale_after_sql_changed(session):
     await record_capture(session, pid, op_id, op_like, {"uid": 1}, force=True)
     await session.commit()
 
-    payload = {"template": "${vars.bank.uid}", "mode": "text", "project_id": pid}
+    payload = {"template": "${vars.global.uid}", "mode": "text", "project_id": pid}
     async with _client() as c:
         fresh = (await c.post("/api/v1/template/preview", headers=headers,
                               json=payload)).json()
@@ -367,7 +372,7 @@ async def test_run_snapshot_refreshes_after_config_change(session, monkeypatch):
 
     async with _client() as c:
         body = (await c.post("/api/v1/template/preview", headers=headers, json={
-            "template": "${vars.bank.one}", "mode": "text",
+            "template": "${vars.global.one}", "mode": "text",
             "project_id": pid,
         })).json()
     assert body["snapshot"]["stale"] is False
@@ -421,7 +426,7 @@ async def test_preview_only_reads_own_project_snapshots(session):
 
     async with _client() as c:
         body = (await c.post("/api/v1/template/preview", headers=headers, json={
-            "template": "${vars.bank.uid}", "mode": "text",
+            "template": "${vars.global.uid}", "mode": "text",
             "project_id": pid + 999,
         })).json()
     assert body["ok"] is False, "别的项目的快照不得被喂进来"
@@ -459,7 +464,7 @@ async def test_preview_denies_non_member_project_snapshot(session):
     # owner 自己看得到（admin 也是 owner，且 is_admin 也放行）
     async with _client() as c:
         ok = (await c.post("/api/v1/template/preview", headers=headers_admin, json={
-            "template": "${vars.bank.uid}", "mode": "text",
+            "template": "${vars.global.uid}", "mode": "text",
             "project_id": pid_admin,
         })).json()
     assert ok["ok"] is True, ok
@@ -470,7 +475,7 @@ async def test_preview_denies_non_member_project_snapshot(session):
     async with _client() as c:
         denied = (await c.post("/api/v1/template/preview",
                                headers=headers_intruder, json={
-            "template": "${vars.bank.uid}", "mode": "text",
+            "template": "${vars.global.uid}", "mode": "text",
             "project_id": pid_admin,
         })).json()
     assert denied["ok"] is False, "非成员不得读到别人的项目快照"

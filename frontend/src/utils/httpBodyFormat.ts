@@ -210,6 +210,43 @@ export function mergeQueryRows(prev: ParamRow[], next: { key: string; value: str
   return out
 }
 
+/**
+ * 「试一试」的 RequestCtx → 查询参数行。
+ *
+ * 字典是真相（后端 preview / match-test 消费的都是它），路径里手写的查询串只作
+ * 兜底：正常路径下粘贴导入已经把查询摘进 query（utils/importRequest.ts:118），
+ * 两者不会同时有值；真同时有时以字典为准，不重复出行。
+ */
+export function queryRowsFromCtx(ctx: {
+  query?: Record<string, any> | null
+  path?: string | null
+}): BodyFormRow[] {
+  const rows: BodyFormRow[] = []
+  const seen = new Set<string>()
+  for (const [k, v] of Object.entries(ctx.query || {})) {
+    if (!k) continue
+    seen.add(k)
+    rows.push({ key: k, value: v == null ? '' : String(v), enabled: true })
+  }
+  for (const p of queryPairsFromUrl(ctx.path || '')) {
+    // 只按**字典里已有的键**去重，路径对之间不去重：`?a=1&a=2` 在 URL 里就是两个
+    // 值，表里也必须是两行（字典不可能有重复键，所以只有字典需要这个 seen）。
+    if (!p.key || seen.has(p.key)) continue
+    rows.push({ key: p.key, value: p.value, enabled: true })
+  }
+  return rows
+}
+
+/** 行 → 字典。停用的行与空 key 都不进（「关掉的参数不发，但留在表里」）。 */
+export function queryDictFromRows(rows: BodyFormRow[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const r of rows) {
+    if (!r.enabled || r.key === '') continue
+    out[r.key] = r.value
+  }
+  return out
+}
+
 /* ------------------------------------------------------------------ *
  * urlencoded 预览
  * ------------------------------------------------------------------ */

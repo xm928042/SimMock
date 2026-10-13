@@ -16,13 +16,13 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     JSON,
     String,
     Text,
 )
+from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.db import Base
@@ -59,8 +59,8 @@ class Api(Base):
     # 前后置上移 Api（0037）：[{op_id, ...}]，上限 10 由执行层保证；NULL=未配置
     pre_steps = Column(JSON, nullable=True)
     post_steps = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
-    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
+    updated_at = Column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<Api({self.id}, {self.method} {self.path})>"

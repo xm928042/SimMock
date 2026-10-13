@@ -3,9 +3,9 @@
 解决什么
 --------
 响应模板的实时预览**不执行前置步骤**（每敲一个键就真打一次库，延迟不可接受，
-更要命的是会有副作用）。于是预览上下文里的 ``vars.bank`` 恒空：
+更要命的是会有副作用）。于是预览上下文里的 ``vars.global`` 恒空：
 一个「早就被别人调用过」的前置步骤操作，在编辑器里写
-``${vars.bank.latest_user_id}`` 依然报「变量未定义」。
+``${vars.global.latest_user_id}`` 依然报「变量未定义」。
 
 本模块把「最近一次捕获到的**形状**」落一行（一个操作一行），
 让 :mod:`app.routers.template_tools` 的预览能把它喂进
@@ -66,6 +66,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -74,6 +75,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import SessionLocal
 from app.models.bank_operation import BankOperation
 from app.models.bank_operation_capture import BankOperationCaptureCache
+from app.utils.datetimes import to_local_text
 
 
 logger = logging.getLogger(__name__)
@@ -195,6 +197,10 @@ def _scalar_text(value: Any, limit: int = 4096) -> str:
 
     上限 4096 是防一手「一条捕获值是 5MB 的大字段」：截断要在**序列化之前**做，
     否则 json.dumps 会先把整个 5MB 物化成字符串再被丢掉。
+
+    datetime 先转**本机时区**再文本化：SQL 查出的 DATETIME 是 naive UTC，
+    直接 json.dumps(default=str) 会产出 UTC 字符串，快照/预览里看到的时间
+    比本机少 8 小时（2026-10-12 用户实测）。
     """
     if value is None:
         return "null"
@@ -202,6 +208,8 @@ def _scalar_text(value: Any, limit: int = 4096) -> str:
         return "true" if value else "false"
     if isinstance(value, str):
         return value
+    if isinstance(value, datetime):
+        return to_local_text(value)
     try:
         text = json.dumps(value, ensure_ascii=False, default=str)
     except Exception:  # noqa: BLE001 —— 渲染是尽力而为，失败也要给个形状
@@ -596,6 +604,10 @@ def sample_to_preview_value(item: dict[str, Any]) -> Any:
     - number → 能转 int 就 int，否则 float
     - bool → True/False
     - null → None
+    - datetime → 去引号还原（2026-10-12 起 ``_scalar_text`` 对 datetime 直接
+      吐**本机时区裸串**，走这支是 no-op；带引号的老格式快照才真去引号。
+      两种格式都要容忍：老快照的指纹与新算法不同，会自然失效重生，但重生前
+      预览仍可能读到它）
     - list / dict / str → 保持原样（list/dict 是**结构占位**，不是真数据）
     """
     typ = str(item.get("type") or "str")
@@ -604,6 +616,17 @@ def sample_to_preview_value(item: dict[str, Any]) -> Any:
         return None
     if typ == "bool":
         return sample == "true"
+    if typ == "datetime":
+        # datetime 的 sample 是 json.dumps 过的（库里是 '"2026-10-12 04:26:15"'
+        # 这样带字面引号的串）。原样喂模板会渲染出 "\"...\"" —— 用户在预览里
+        # 看到一层转义引号，还以为是模板写错了。这里还原成裸字符串。
+        if isinstance(sample, str):
+            try:
+                inner = json.loads(sample)
+            except (ValueError, TypeError):
+                return sample
+            return inner if isinstance(inner, str) else sample
+        return sample
     if typ == "number":
         text = str(sample)
         try:
@@ -742,17 +765,17 @@ async def load_snapshot(
 
 
 # ---------------------------------------------------------------------------
-# 预览侧：把快照喂进 vars.bank
+# 预览侧：把快照喂进 vars.global
 # ---------------------------------------------------------------------------
 
 _VARS_BANK_RE = re.compile(
-    r"""vars\s*\.\s*bank\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])""",
+    r"""vars\s*\.\s*global\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])""",
 )
 _PLACEHOLDER_RE = re.compile(r"\$\{(.*?)\}", re.S)
 
 
 def referenced_bank_vars(template: str | None) -> set[str]:
-    """模板里引用到的 ``${vars.bank.X}`` 的变量名集合。
+    """模板里引用到的 ``${vars.global.X}`` 的变量名集合。
 
     只取这些名字去喂快照有两个好处：
     1. 界面上「这条预览的值来自哪个操作」说得准 —— 没被引用的操作不会
@@ -774,7 +797,7 @@ def referenced_bank_vars(template: str | None) -> set[str]:
 def bank_vars_from_snapshots(
     views: dict[int, SnapshotView], wanted: set[str],
 ) -> tuple[dict[str, Any], list[SnapshotView], dict[str, int]]:
-    """把快照拼成 ``vars.bank`` 样例值。
+    """把快照拼成 ``vars.global`` 样例值。
 
     返回 ``(bank, 命中的快照列表, 变量 → 操作 id)``。
 

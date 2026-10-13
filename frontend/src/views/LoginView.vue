@@ -155,6 +155,12 @@ onMounted(() => {
   setTimeout(typeNext, 400)
   // 启动背景星尘粒子
   startNetBg()
+  // 被跳回登录页且带了 reason=expired（token 过期 / 被挤下线）：
+  // 终端回填一条中性提示。延一拍出手，免得和开场动画抢首屏；
+  // 文案不透露"别处登录"——后端同样只给中性 401。
+  if (route.query.reason === 'expired') {
+    setTimeout(() => appendIntercept(401, '登录已失效，请重新登录', null), 600)
+  }
 })
 
 onUnmounted(() => stopNetBg())

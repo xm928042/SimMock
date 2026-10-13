@@ -60,6 +60,18 @@ export function formatTime(raw: string | null | undefined): string {
 }
 
 /**
+ * hover 提示用的时间文本：标明这是 **UTC 原值**。
+ *
+ * 单元格里显示的是本地时间（`formatTime`），而 `:title` 早年直接绑原始串。
+ * 后端加 `UTCDateTime` 后原始串变成 `2026-10-12T05:36:09+00:00`，于是 hover
+ * 看到 05:36、格内看到 13:36 —— 同一个时间两个数，用户第一反应是"数据错了"。
+ * 这里显式加 `UTC ` 前缀：两个口径都给，且说清各自是什么。
+ */
+export function utcTitle(raw: string | null | undefined): string {
+  return raw ? `UTC ${raw}` : ''
+}
+
+/**
  * 把「本地时间的无时区串」转成带 Z 的 UTC ISO 串（parseUtc 的逆向）。
  *
  * 用途：el-date-picker 之类选的是**本地**时间，`value-format` 却产出无时区

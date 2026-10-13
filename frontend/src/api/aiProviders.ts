@@ -11,6 +11,8 @@ export interface AIProvider {
   base_url: string
   model: string
   default_timeout_s: number
+  /** token 预算**生效值**（没配 → 4000） */
+  default_max_tokens?: number
   default_proxy_url?: string | null
   is_enabled: boolean
   sort_order: number
@@ -27,6 +29,8 @@ export interface AIProviderPayload {
   /** 写-only：新建即托管；编辑传空表示不轮换，后端永不回显 */
   api_key?: string
   default_timeout_s?: number
+  /** token 预算基准；null/不传 = 后端默认 4000 */
+  default_max_tokens?: number | null
   default_proxy_url?: string | null
   is_enabled?: boolean
   sort_order?: number
@@ -63,6 +67,11 @@ export interface AIBindingPayload {
   api_format?: AIProtocol
   probe_mode?: AIProbeMode
   timeout_s?: number | null
+  /**
+   * AI 生成的 token 预算（max_tokens 基准）。不传/null = 后端默认 4000。
+   * 截断时后端按"在此基准上翻倍"逐级升档，所以不必一次设满。
+   */
+  max_tokens?: number | null
   proxy_url?: string | null
   priority?: number
   is_enabled?: boolean

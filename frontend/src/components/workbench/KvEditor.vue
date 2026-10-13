@@ -34,11 +34,11 @@
                  且 readonly 仍会把值显示出来（disabled 的空框会让人以为值丢了）。 -->
             <el-tooltip v-if="isLocked(row.k)" :content="lockedHint" placement="top">
               <span class="kv-locked-cell">
-                <VarInput v-if="varsEnabled" :model-value="row.v" plain :readonly="true" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
+                <VarInput v-if="varsEnabled" :model-value="row.v" plain :readonly="true" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
                 <el-input v-else v-model="row.v" size="small" readonly />
               </span>
             </el-tooltip>
-            <VarInput v-else-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.bank.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" @update:model-value="row.v = $event; emitUp()" />
+            <VarInput v-else-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.global.*}）" :bank-vars="bankVars" :bank-var-sources="bankVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
             <el-input v-else v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
           <td class="kv-cell-action" v-if="!readonly && !isLocked(row.k)">
@@ -74,6 +74,8 @@ const props = defineProps<{
   bankVarSources?: Record<string, string>
   /** 模拟请求上下文（透传给 VarInput 悬浮预览） */
   requestCtx?: RequestCtx | Record<string, any>
+  /** 项目 id：hover 回显 ${vars.global.*} 的值要读快照/变量表 */
+  projectId?: number | null
   /** 变量模式开关：默认 false 保持原 el-input；仅需变量着色的场景显式开启 */
   varsEnabled?: boolean
   /**
@@ -95,8 +97,9 @@ const props = defineProps<{
    * `readonly string[]` 与 `string[]` 在 TS 里不兼容（这正是 vue-tsc 报
    * TS4104 的原因），所以这里也一并用 `readonly`，两边对齐。
    *
-   * 默认空数组 ⇒ 行为与加这个 prop 之前**逐字相同**（本组件 5 个调用点，
-   * 分布在 3 个文件：ExampleEditor / RequestContextForm(×3) / ProjectSettingsView）。
+   * 默认空数组 ⇒ 行为与加这个 prop 之前**逐字相同**（本组件 2 个调用点，分布在
+   * 2 个文件：ExampleEditor / ProjectSettingsView。2026-10-12 试一试改版删掉了
+   * RequestContextForm.vue，那里的 3 个调用点随它一起没了）。
    */
   lockedKeys?: readonly string[]
   /** 锁定行的 tooltip 文案。默认给一句中性的，调用方可覆盖成具体原因。 */

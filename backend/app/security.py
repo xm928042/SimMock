@@ -36,32 +36,38 @@ def verify_password(plain: str, hashed: str) -> bool:
     return pwd_context.verify(plain, hashed)
 
 
-def create_access_token(subject: str, expires_delta: timedelta | None = None) -> str:
+def create_access_token(
+    subject: str,
+    expires_delta: timedelta | None = None,
+    session_version: int = 0,
+) -> str:
     """签发 JWT Access Token。
 
     Args:
         subject: JWT 的 sub 声明，一般是 User.username（因为 username 唯一）
         expires_delta: 可选，覆盖全局 jwt_expires_min 配置
+        session_version: 签发时用户的会话版本（单点登录用，见 models.User.session_version）。
+            调用方不传即 0，与存量 token（无 sv 声明）语义一致。
 
     JWT 标准字段：
         sub: subject，用户名
         exp: Unix timestamp，过期时间（UTC）
+        sv:  session_version，会话版本号；缺失按 0 处理（存量 token 兼容）
     """
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=settings.jwt_expires_min)
     )
-    payload = {"sub": subject, "exp": expire}
+    payload = {"sub": subject, "exp": expire, "sv": session_version}
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
-def decode_access_token(token: str) -> str | None:
-    """解码并验证 JWT，返回 subject（用户名）。
+def decode_token_claims(token: str) -> dict | None:
+    """解码并验证 JWT，返回完整 payload（claims）；失败返回 None。
 
-    失败场景（签名错误、过期、格式非法）全部返回 None。
-    注意：这里不做用户存在性校验（那是业务层的事情），只校验 JWT 本身有效。
+    调用方按需取 sub / sv（会话版本）等声明；sv 缺失按 0 处理，
+    与存量 token（本特性上线前签发）语义一致。
     """
     try:
-        payload = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
-        return payload.get("sub")
+        return jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
     except JWTError:
         return None

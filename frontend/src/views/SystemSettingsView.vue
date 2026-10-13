@@ -139,13 +139,16 @@
         </el-tab-pane>
         <el-tab-pane label="AI 配置" name="providers">
           <el-card class="ss-card" shadow="never">
+            <!-- 2026-10-13 用户要求：**只删第一行标题**（"系统配置（Key 由系统托管）"，
+                 那行字号较大），下面那行描述保留。
+                 ⚠️ .ss-row-main 必须留着：.ss-row 是 justify-content:space-between，
+                    只剩 .ss-ctrl 一个子项时按钮会落到**左侧起点**而不是右侧。 -->
             <div class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-label">系统配置（Key 由系统托管）</div>
                 <div class="ss-row-desc">地址、模型、协议在此维护。Key 写后不回显，可轮换。授权后项目可用。</div>
               </div>
               <div class="ss-ctrl">
-                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180 }">新建系统配置</el-button>
+                <el-button size="small" type="primary" @click="provDialogVisible = true; provForm = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180, default_max_tokens: undefined }">新建系统配置</el-button>
               </div>
             </div>
         <el-table :data="providers" size="small" border style="margin-top: 12px">
@@ -180,9 +183,10 @@
         </el-tab-pane>
         <el-tab-pane label="数据源" name="dspresets">
           <el-card class="ss-card" shadow="never">
+            <!-- 同上：只删标题行「系统级数据源模板（不存密码）」，描述保留；
+                 .ss-row-main 留着把按钮顶回右侧。 -->
             <div class="ss-row">
               <div class="ss-row-main">
-                <div class="ss-row-label">系统级数据源模板（不存密码）</div>
                 <div class="ss-row-desc">只填连接、不存密码，改后不影响已建源。</div>
               </div>
               <div class="ss-ctrl">
@@ -212,7 +216,7 @@
           </el-card>
         </el-tab-pane>
       </el-tabs>
-      <el-dialog v-model="provDialogVisible" :title="provForm.id ? '编辑系统配置' : '新建系统配置'" width="520px" append-to-body>
+      <el-dialog v-model="provDialogVisible" :title="provForm.id ? '编辑系统配置' : '新建系统配置'" width="520px" append-to-body class="ss-form-dialog">
         <el-form :model="provForm" label-width="90px" size="small">
           <el-form-item label="名称" required>
             <el-input v-model="provForm.name" maxlength="100" />
@@ -238,6 +242,13 @@
           </el-form-item>
           <el-form-item label="默认超时">
             <el-input-number v-model="provForm.default_timeout_s" :min="5" :max="300" />
+          </el-form-item>
+          <!-- Token预算（2026-10-13）：与项目域 AI 配置同义同源（同一张 AIConfig 表）。
+               留空 = 后端默认 4000；截断时按"在此基准上翻倍"逐级升档，不必一次设满。 -->
+          <el-form-item label="Token预算">
+            <el-input-number v-model="provForm.default_max_tokens" :min="256" :max="200000"
+              :step="1000" controls-position="right" placeholder="留空=默认4000" />
+            <span class="ss-hint ss-hint-inline">留空=默认4000，截断时自动升档</span>
           </el-form-item>
           <el-form-item label="默认代理">
             <el-input v-model="provForm.default_proxy_url" placeholder="http://127.0.0.1:7890（选填）" />
@@ -277,7 +288,7 @@
           <el-button size="small" type="primary" :loading="provSaving" :disabled="provTestMode === 'stored' && !provTestHasKey" @click="onDoTestProv">测试</el-button>
         </template>
       </el-dialog>
-      <el-dialog v-model="dsProvDialogVisible" :title="dsProvForm.id ? '编辑预设' : '新建预设'" width="520px" append-to-body>
+      <el-dialog v-model="dsProvDialogVisible" :title="dsProvForm.id ? '编辑预设' : '新建预设'" width="520px" append-to-body class="ss-form-dialog">
         <el-form :model="dsProvForm" label-width="90px" size="small">
           <el-form-item label="名称" required>
             <el-input v-model="dsProvForm.name" maxlength="100" />
@@ -605,7 +616,7 @@ function openProvDialog(row?: AIProvider) {
     provForm.value = { ...rest, api_key: '' }
     provEditingHasKey.value = !!row.has_hosted_key
   } else {
-    provForm.value = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180 }
+    provForm.value = { api_format: 'openai_chat', is_enabled: true, default_timeout_s: 180, default_max_tokens: undefined }
     provEditingHasKey.value = false
   }
   provDialogVisible.value = true
@@ -622,6 +633,9 @@ async function onSaveProv() {
       base_url: f.base_url,
       model: f.model,
       default_timeout_s: f.default_timeout_s,
+      // token 预算：空串/未填 → null（后端按"清空=回落后端默认"处理）。
+      // ⚠️ 不能省：这个页面是显式白名单组装，漏一个字段就等于界面上能填但保存无效。
+      default_max_tokens: f.default_max_tokens ?? null,
       default_proxy_url: (f.default_proxy_url || '').trim() || null,
       is_enabled: f.is_enabled ?? true,
       remark: f.remark,
@@ -1199,6 +1213,10 @@ async function onSaveAllow() {
 .ss-card :deep(.el-card__body) {
   padding: 0;
 }
+/* hint 与输入框同排（原先独占一行，把那一项撑高一倍）。
+   ⚠️ 这条留 scoped 没问题：hint 是弹窗**内部**的元素，dialog 虽 Teleport 出去，
+      但 EP 会把 dialog 的内容渲染在 .el-dialog 里、且继承不到 data-v —— 实测
+      .ss-hint-inline 在 scoped 下**不生效**，所以也挪到下面的非 scoped 块了。 */
 .ss-row {
   display: flex;
   align-items: flex-start;
@@ -1236,6 +1254,12 @@ async function onSaveAllow() {
 }
 .ss-row-desc {
   display: block;
+  /* ⚠️ 必须显式给字号：不写就继承 Element Plus 的 14px，而同一张卡里的表头与
+     表格都是 12px（size="small"）—— 说明文字比正文还大，读起来像另一套组件。
+     2026-10-13 用户实测截图指出（AI 配置 / 数据源两个 Tab 都有）。 */
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.6;
 }
 .ss-warn-dot {
   display: inline-flex;
@@ -1336,3 +1360,38 @@ async function onSaveAllow() {
 }
 </style>
 
+<!--
+  表单弹窗限高（2026-10-13）。
+
+  ⚠️⚠️ 这个块**刻意不加 scoped**，是全文唯一一个非 scoped 样式块。原因：
+  这两个 el-dialog 都带 `append-to-body`，内容经 Teleport 挂到 <body> 下，不在本组件
+  的 DOM 树里 —— scoped 会把每条规则编译成 `[data-v-x] .ss-form-dialog`，而 Teleport
+  出去的节点不带这个 data-v 属性，于是**一条都匹配不上**。
+  实测症状（第一版就是写在 scoped 里）：加了 max-height 后弹窗仍是 668px、矮窗口下
+  底部被切掉，像"CSS 没写对"，其实整条链从未生效。
+
+  要解决的事：系统配置/数据源预设字段多（10 项），EP 的 dialog **没有默认高度约束**，
+  窗口一矮整块就超出视口 → 出现**页面级**滚动条，要把页面滚到底才看得完一个弹窗。
+
+  为什么限在 .el-dialog 而不是 .el-dialog__body：EP 把高度放在外层 .el-dialog 上，
+  且它有 margin-top:15vh。只限 body 时外层照样按内容长高，必须**外层限高**，
+  让 15vh 顶距与限高后的高度一起收进视口。
+-->
+<style>
+.ss-form-dialog.el-dialog {
+  max-height: min(calc(100vh - 15vh - 40px), 560px);
+  display: flex;
+  flex-direction: column;
+  /* 弹窗成为 flex 容器后，body 才能吃到"剩余高度"并内部滚 */
+}
+.ss-form-dialog .el-dialog__body {
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 6px; /* 内部滚动时留点气，别让滚动条贴着内容 */
+}
+/* Token预算 的 hint 与输入框同排：原先独占一行，把那一项撑高近一倍 */
+.ss-hint-inline {
+  margin-left: 8px;
+  white-space: nowrap;
+}
+</style>

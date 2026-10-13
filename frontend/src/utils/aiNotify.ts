@@ -6,6 +6,8 @@
  * 也能感知任务完成/未读，实现呼吸提醒。
  */
 import { getAIConversationMessages, listAIConversations } from '@/api/bank'
+// 相对路径 + 显式 .ts：保持被 node 测试直接 import 时可解析（值导入必须有扩展名）
+import { parseUtc } from './datetime.ts'
 
 const TASK_KEY = 'mockapi:ai-tasks'
 const UNREAD_KEY = 'mockapi:ai-unread'
@@ -98,10 +100,12 @@ export async function checkTaskSilent(projectId: number, t: AiTask): Promise<num
     markUnread(projectId, t.conversationId)
     return t.conversationId
   }
-  // 新会话：按会话列表 updated_at 定位结果会话
+  // 新会话：按会话列表 updated_at 定位结果会话。
+  // ⚠️ parseUtc：updated_at 是无时区 UTC，裸 Date.parse 按本地时区解析会慢
+  // 8 小时，与 t.startedAt（真实 epoch）比较时 5 秒窗口整体错位，会漏判完成。
   const { data } = await listAIConversations(projectId, 'template')
   const hit = data.find(
-    (cv) => cv.updated_at && Date.parse(cv.updated_at) >= t.startedAt - 5000,
+    (cv) => cv.updated_at && parseUtc(cv.updated_at).getTime() >= t.startedAt - 5000,
   )
   if (!hit) return null
   removeTask(projectId, t.key)

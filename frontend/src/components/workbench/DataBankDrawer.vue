@@ -4,13 +4,13 @@
   数据银行 = Postman 变量管理器的增强版（2026-08-29 产品裁决 B12）：
   - 操作：db_query（只读 SELECT）/ http_request，配置 JSONPath 捕获规则，
     试运行可直接调试并预览捕获出的银行变量
-  - 变量：全局变量（项目内），页面层用 global.变量名 引用（模板渲染层后续统一，
-    当前仍兼容 ${vars.project.xxx}）；「接口变量」子面板本期为骨架占位，底层由另一个 agent 落地
+  - 变量：全局变量，模板里统一用 ${vars.global.变量名} 引用；「接口变量」子面板本期为骨架占位，底层由另一个 agent 落地
   - 「编辑操作」弹窗是独立组件 BankOpDialog（前后置步骤行的 ✏️ 复用同一份
     表单，且不要连带开抽屉，见该组件头注）
 -->
 <template>
   <el-drawer
+    class="db-drawer"
     :model-value="visible"
     title="数据银行"
     size="64%"
@@ -21,31 +21,42 @@
     <el-tabs ref="tabsRef" v-model="activeTab">
       
       <!-- ============ 操作 ============ -->
-      <el-tab-pane :label="`操作（${operations.length}）`" name="operations">
+      <el-tab-pane :label="`操作（${opTotal}）`" name="operations">
         <div class="db-toolbar">
-          <el-button v-if="!readonly" size="small" type="primary" @click="openOpDialog()">
-            <el-icon><plus /></el-icon>新建操作
-          </el-button>
           <span class="db-hint">
-            操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板用 ${vars.bank.变量名} 取值。
+            操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板用 ${vars.global.变量名} 取值。
           </span>
         </div>
-        <!-- 操作查询栏（2026-10-12）：操作后续会越来越多，加名称/类型筛选。
-             list_operations 无筛选参数、返回全量，故在此前端 computed 过滤。 -->
-        <div class="db-filter">
+        <!-- 操作查询栏（2026-10-12 二轮）：list_operations 改成**服务端分页 + 服务端
+             筛选**后，查询变成显式动作 —— 改输入框不发请求，点「查询」才发并回第 1 页。
+             两条理由：① 与五页 .mp-query 口径一致（ProjectVarsView 的注释逐条写了
+             「改字不查」：自动查会让用户搞不清当前列表对应哪组条件）；② 服务端分页下
+             每敲一个字母打一次接口，而 total 还是上一轮的。
+             「新建操作」从上方 toolbar 挪到此处：它与查询同属**列表数据**的动作
+             （照 ProjectVarsView「新建变量放查询栏右侧」的同一条裁决），plain 与
+             primary 的「查询」区分开。readonly 门禁照旧（不渲染，不是禁用）。 -->
+        <div class="db-filter db-filter-ops">
           <el-input
             v-model="opKeyword"
-            placeholder="搜索名称 / SQL / URL"
+            placeholder="搜索名称 / SQL / URL / 备注"
             clearable
             size="small"
             class="db-filter-kw"
+            @keyup.enter="onQueryOps"
           />
           <el-select v-model="opTypeFilter" placeholder="全部类型" clearable size="small" class="db-filter-type">
             <el-option label="数据库查询" value="db_query" />
             <el-option label="接口请求" value="http_request" />
           </el-select>
+          <div class="db-filter-acts">
+            <el-button size="small" type="primary" :icon="Search" @click="onQueryOps">查询</el-button>
+            <el-button v-if="!readonly" size="small" type="primary" plain :icon="Plus" @click="openOpDialog()">
+              新建操作
+            </el-button>
+          </div>
         </div>
-        <el-table ref="tableRef" :data="filteredOperations" size="small" border>
+        <div class="db-table-scroll db-scroll-ops">
+          <el-table ref="tableRef" class="db-ops-table" :data="operations" size="small" border>
           <el-table-column prop="name" label="名称" min-width="120" resizable />
           <el-table-column label="类型" width="110" resizable>
             <template #default="{ row }">
@@ -55,8 +66,18 @@
               <el-tag v-if="row.is_write" size="small" type="danger">写</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="目标" min-width="200" show-overflow-tooltip resizable>
-            <template #default="{ row }">{{ row.op_type === 'db_query' ? row.sql_text : row.http_url }}</template>
+          <!-- 目标（2026-10-12 二轮）：与变量表的「值」列同一条理由弃用 show-overflow-tooltip
+               （EP 默认浮层把换行压成空格、长 SQL 被裁）。这里额外给一枚「放大查看」——
+               一条 SQL/URL 可能几百字符，单元格与浮层都看不全，而操作表原来**只有**
+               备注列有 tooltip、目标列连放大都没有，用户要看全一条 SQL 只能去编辑弹窗。 -->
+          <el-table-column label="目标" min-width="200" resizable>
+            <template #default="{ row }">
+              <span v-if="row.op_type === 'db_query' ? row.sql_text : row.http_url"
+                class="db-cell-link" @click="openExpandCell(row, '目标', row.op_type === 'db_query' ? row.sql_text : row.http_url)">
+                {{ row.op_type === 'db_query' ? row.sql_text : row.http_url }}
+              </span>
+              <span v-else class="db-empty">—</span>
+            </template>
           </el-table-column>
           <el-table-column label="捕获" width="70" resizable>
             <template #default="{ row }">{{ (row.capture_rules || []).length }} 项</template>
@@ -65,10 +86,29 @@
                ＝「写了备注却以为没存」。列位与变量表一致（倒数第二列、操作列之前），
                两张表同一个位置放同一语义，扫读时不用重新找。show-overflow-tooltip：
                备注最长 500 字，截断但悬浮能看全，不把表撑宽。 -->
-          <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip resizable />
-          <el-table-column label="操作" width="150" fixed="right" align="center" resizable>
+          <!-- 备注（2026-10-12 二轮）：同一条理由，且备注最长 500 字 —— 截断后想看全
+               只能去编辑弹窗，而它本来就是只读信息，不该为"看一眼"开一个编辑表单。 -->
+          <el-table-column prop="description" label="备注" min-width="160" resizable>
+            <template #default="{ row }">
+              <span v-if="row.description" class="db-cell-link"
+                @click="openExpandCell(row, '备注', row.description)">{{ row.description }}</span>
+              <span v-else class="db-empty">—</span>
+            </template>
+          </el-table-column>
+          <!-- 操作列（2026-10-12 二轮）：加一枚「放大查看」—— 放最前，与变量表操作列
+               的按钮次序一致（放大在最左）。放大的是**目标**（SQL/URL）：它是这条操作
+               最长最需要看全的字段，而备注仍可点单元格放大（见备注列）。
+               ⚠️ 宽度 150 → 190：四枚 30px 按钮 + 三处 6px 间距 = 138，加单元格左右
+                  padding 后 150 会把第四枚挤成两行（实测），190 才放得下一行。 -->
+          <el-table-column label="操作" width="190" fixed="right" align="center" resizable>
             <template #default="{ row }">
               <div class="ai-ops">
+                <el-tooltip content="放大查看" placement="top">
+                  <button type="button" class="ai-op"
+                    @click="openExpandCell(row, '目标', row.op_type === 'db_query' ? row.sql_text : row.http_url)">
+                    <el-icon :size="18"><full-screen /></el-icon>
+                  </button>
+                </el-tooltip>
                 <el-tooltip content="试运行" placement="top">
                   <button type="button" class="ai-op" :class="{ loading: runningId === row.id }"
                     :disabled="runningId === row.id" @click="onRunOp(row)">
@@ -88,7 +128,22 @@
               </div>
             </template>
           </el-table-column>
-        </el-table>
+          </el-table>
+        </div>
+
+        <!-- 操作分页器：total 是**筛选后**的总数（服务端 count），故直接驱动分页器；
+             别用 items.length —— 那是当页条数，翻页时会自己变小。 -->
+        <div class="db-pager">
+          <el-pagination
+            layout="prev, pager, next, sizes"
+            :total="opTotal"
+            :page-size="opPageSize"
+            :page-sizes="[20, 50, 100, 200]"
+            :current-page="opPage"
+            @current-change="onOpPageChange"
+            @size-change="onOpSizeChange"
+          />
+        </div>
 
         <!-- 试运行结果 -->
         <el-dialog v-model="runResultVisible" title="试运行结果" width="640px" append-to-body :close-on-click-modal="false">
@@ -116,27 +171,57 @@
       <!-- ============ 变量 ============ -->
       <el-tab-pane label="变量" name="variables">
         <div class="db-toolbar">
-          <el-button v-if="!readonly" size="small" type="primary" @click="openVarDialog()">
-            <el-icon><plus /></el-icon>新建变量
-          </el-button>
           <span class="db-hint">
-            全局变量用 global.变量名 引用（模板渲染层后续统一，当前仍兼容 ${vars.project.xxx}）。
+            全局变量在模板里用 ${vars.global.变量名} 引用。
           </span>
         </div>
         <!-- 变量按作用域分两级（2026-10-12）：全局（项目内，scope=project）/
              接口（绑定具体接口，scope=interface）。各自带查询栏。 -->
         <el-tabs v-model="varSubTab" class="db-subtabs">
-          <!-- 全局变量：现有 bank_variables，前端筛（抽屉已全量拉取，与操作 Tab 口径一致） -->
+          <!-- 全局变量：现有 bank_variables。筛选走**服务端**（keyword/source 进 where，
+               防 >200 条时前端筛漏），见 script 的 loadVariables；**不是**前端筛。 -->
           <el-tab-pane label="全局变量" name="global">
-            <div class="db-filter">
-              <el-input v-model="varKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw" />
+            <!-- 全局变量：服务端分页 + 显式查询（与操作列表同口径，见那边的注释）。
+                 ⚠️ 筛选仍在服务端：keyword/source 进 where。不能前端筛 —— 服务端分页
+                 后前端只拿到当前这一页，筛它等于「只在第 1 页里搜」，用户搜一个确实
+                 存在却排在第 20 条之后的变量会看到空列表（后端 docstring 明文禁止）。 -->
+            <div class="db-filter db-filter-vars">
+              <el-input v-model="varKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw"
+                @keyup.enter="onQueryVars" />
               <el-select v-model="varSourceFilter" placeholder="全部来源" clearable size="small" class="db-filter-type">
                 <el-option v-for="o in varSourceOptions" :key="o" :label="o" :value="o" />
               </el-select>
+              <div class="db-filter-acts">
+                <el-button size="small" type="primary" :icon="Search" @click="onQueryVars">查询</el-button>
+                <!-- 「新建变量」从外层 toolbar 挪到此处：与查询同属列表数据的动作。 -->
+                <el-button v-if="!readonly" size="small" type="primary" plain :icon="Plus" @click="openVarDialog()">
+                  新建变量
+                </el-button>
+              </div>
             </div>
-            <el-table :data="filteredVariables" size="small" border>
+            <!-- 有分页器之后不再需要「显示前 N 条」截断提示：翻页就能看到剩下的。 -->
+            <div class="db-hint db-var-count">
+              {{ (varKeyword || varSourceFilter) ? '匹配' : '共' }} {{ varTotal }} 条
+            </div>
+            <div class="db-table-scroll db-scroll-vars">
+              <el-table class="db-vars-table" :data="variables" size="small" border>
               <el-table-column prop="name" label="变量名" min-width="140" />
-              <el-table-column prop="value" label="值" min-width="200" show-overflow-tooltip />
+              <el-table-column label="来源" width="90">
+                <template #default="{ row }">{{ row.source || '手动' }}</template>
+              </el-table-column>
+              <!-- 值列（2026-10-13 三轮）：**点击值本身**打开放大窗口，弃用悬浮层。
+                   悬浮层（el-tooltip）的三个问题：多行值与 850 字符长值仍要靠着
+                   窗口边缘才看得全、被 popper 的 max-width 截断、以及"看一眼而已"
+                   也要等 150ms。放大窗口本来就有（openExpandValue + CodeExpandDialog，
+                   与操作表的「目标」列同一个弹窗），只是值列一直挂在 tooltip 上没接入口。
+                   ⚠️ 空值不挂点击：弹个空框是噪音。 -->
+              <el-table-column prop="value" label="值" min-width="200">
+                <template #default="{ row }">
+                  <span v-if="row.value" class="db-cell-text db-cell-clickable"
+                    title="点击放大查看" @click="openExpandValue(row)">{{ row.value }}</span>
+                  <span v-else class="db-empty">—</span>
+                </template>
+              </el-table-column>
               <el-table-column label="引用" width="90">
                 <template #default="{ row }">
                   <span v-if="varUseCount(row.name)">{{ varUseCount(row.name) }} 处</span>
@@ -144,9 +229,25 @@
                 </template>
               </el-table-column>
               <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
-              <el-table-column label="操作" width="110" fixed="right" align="center">
+              <!-- 操作列加第三枚「放大查看」（2026-10-12 用户要求）：超长值在单元格里
+                   被 show-overflow-tooltip 截断，而 tooltip 是纯文本、会被窗口边缘裁掉，
+                   850 字符那种既看不全也复制不了。放**操作列**而不是值列里，与
+                   ProjectVarsView 同一条裁决：值列 min-width 200 是最宽的一列，窄屏下
+                   第一个被挤出去，按钮跟着消失；操作列 fixed="right" 永远在。
+                   宽度 110 → 150 是三枚 30px 按钮 + 间距的量（不是拍脑袋）。 -->
+              <el-table-column label="操作" width="150" fixed="right" align="center">
                 <template #default="{ row }">
                   <div class="ai-ops">
+                    <!-- 2026-10-12 二轮：**不按值长度决定要不要这枚按钮**。
+                         原先只对 >60 字符的值渲染，于是短值行只有两枚按钮 —— 用户要看全
+                         一个短值（或想复制它）时按钮时有时无，反而要猜"多长才有"。
+                         一致的入口比"只在需要时出现"更重要：按钮一直在，点开可能是
+                         一行也可能是 850 字符，行为可预期。 -->
+                    <el-tooltip content="放大查看" placement="top">
+                      <button type="button" class="ai-op" @click="openExpandValue(row)">
+                        <el-icon :size="18"><full-screen /></el-icon>
+                      </button>
+                    </el-tooltip>
                     <el-tooltip v-if="!readonly" content="编辑" placement="top">
                       <button type="button" class="ai-op" @click="openVarDialog(row)">
                         <el-icon :size="18"><edit /></el-icon>
@@ -160,34 +261,62 @@
                   </div>
                 </template>
               </el-table-column>
-            </el-table>
-          </el-tab-pane>
+              </el-table>
+            </div>
+          <!-- 变量分页器：与操作列表同款，varTotal 是筛选后总数。 -->
+          <div class="db-pager">
+            <el-pagination
+              layout="prev, pager, next, sizes"
+              :total="varTotal"
+              :page-size="varPageSize"
+              :page-sizes="[20, 50, 100, 200]"
+              :current-page="varPage"
+              @current-change="onVarPageChange"
+              @size-change="onVarSizeChange"
+            />
+          </div>
+        </el-tab-pane>
 
           <!-- 接口变量：本期骨架占位（底层由另一个 agent 落地，见 bank.ts listInterfaceVariables）。
                查询栏照搭（满足「都带查询」），作用于 stub 返回的空数据；对接后自动生效。 -->
           <el-tab-pane label="接口变量" name="interface">
-            <div class="db-filter">
+            <div class="db-filter db-filter-iface">
               <el-input v-model="ifaceKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw" />
-              <el-select v-model="ifaceApiFilter" placeholder="全部接口" clearable size="small" class="db-filter-type">
-                <!-- 底层未就绪：接口下拉暂无数据源，对接后填充 -->
-              </el-select>
+              <!-- 底层未就绪：接口下拉暂无数据源。用静态说明占位（而非 disabled 死下拉——
+                   后者看起来像"坏了"；对接时换成真 el-select 即可）。 -->
+              <span class="db-hint db-filter-type">接口筛选待底层接入</span>
             </div>
-            <el-table :data="filteredInterfaceVars" size="small" border>
+            <div class="db-table-scroll db-scroll-iface">
+              <el-table class="db-iface-table" :data="filteredInterfaceVars" size="small" border>
               <el-table-column label="接口" min-width="120" show-overflow-tooltip>
-                <template #default="{ row }">{{ row.api_name || `#${row.api_id}` }}</template>
+                <template #default="{ row }">{{ row.api_name || (row.api_id != null ? `#${row.api_id}` : '—') }}</template>
               </el-table-column>
               <el-table-column prop="name" label="变量名" min-width="140" />
-              <el-table-column prop="value" label="值" min-width="200" show-overflow-tooltip />
+              <!-- 值列（2026-10-13 三轮）：**点击值本身**打开放大窗口，弃用悬浮层。
+                   悬浮层（el-tooltip）的三个问题：多行值与 850 字符长值仍要靠着
+                   窗口边缘才看得全、被 popper 的 max-width 截断、以及"看一眼而已"
+                   也要等 150ms。放大窗口本来就有（openExpandValue + CodeExpandDialog，
+                   与操作表的「目标」列同一个弹窗），只是值列一直挂在 tooltip 上没接入口。
+                   ⚠️ 空值不挂点击：弹个空框是噪音。 -->
+              <el-table-column prop="value" label="值" min-width="200">
+                <template #default="{ row }">
+                  <span v-if="row.value" class="db-cell-text db-cell-clickable"
+                    title="点击放大查看" @click="openExpandValue(row)">{{ row.value }}</span>
+                  <span v-else class="db-empty">—</span>
+                </template>
+              </el-table-column>
               <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
               <template #empty>
-                <div class="db-iface-empty">接口级变量按接口维护，此处汇总查看；底层能力接入中，暂为空。</div>
+                <div class="db-iface-empty">
+                  {{ (ifaceKeyword || ifaceApiFilter) ? '无匹配的接口变量。' : '接口级变量按接口维护，此处汇总查看；底层能力接入中，暂为空。' }}
+                </div>
               </template>
-            </el-table>
+              </el-table>
+            </div>
           </el-tab-pane>
         </el-tabs>
       </el-tab-pane>
-
-          </el-tabs>
+    </el-tabs>
 
     
     <!-- 操作编辑弹窗：独立组件，抽屉与前后置步骤行共用（见 BankOpDialog 头注）。
@@ -200,6 +329,19 @@
       :readonly="readonly"
       :op="opDialogTarget"
       @saved="onOpSaved"
+      @vars-written="onVarsWritten"
+    />
+
+    <!-- 值放大查看：复用 CodeExpandDialog（与 BankOpDialog / ProjectVarsView 同一份实现，
+         格式化/自动换行都在里面；复制/全选已按用户要求删掉）。readonly —— 它是查看器不是编辑器，
+         真要改走上面那个「编辑」弹窗（那里有校验）。 -->
+    <code-expand-dialog
+      v-model="expandValueVisible"
+      v-model:text="expandValueText"
+      :title="expandValueTitle"
+      :format="expandValueFormat"
+      storage-key="simmock:db-var-value-wrap"
+      readonly
     />
 
     <!-- 变量编辑对话框 -->
@@ -225,18 +367,20 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useTableColumnResize } from '@/utils/useContainerNarrow'
 import { ElMessage } from 'element-plus'
 import { approveOperationRun } from '@/utils/bankWriteGuard'
 import { confirmAction } from '@/utils/confirm'
-import { Delete, Edit, Plus, VideoPlay } from '@element-plus/icons-vue'
+import { Delete, Edit, FullScreen, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
 import {
-  MAX_PAGE_SIZE,
+  PAGE_SIZE,
   createVariable,
   deleteOperation,
   deleteVariable,
   listInterfaceVariables,
   listOperations,
   listVariables,
+  listVariableSources,
   getBankUsage,
   runOperation,
   updateVariable,
@@ -247,6 +391,7 @@ import {
   type OperationRunResult,
 } from '@/api/bank'
 import BankOpDialog from './BankOpDialog.vue'
+import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { buildStepTestResult, type StepTestResult } from '@/utils/stepTestFormat'
 
@@ -273,49 +418,141 @@ const variables = ref<BankVariable[]>([])
 const saving = ref(false)
 const testingId = ref<number | null>(null)
 const runningId = ref<number | null>(null)
+/** REQ-049：引用计数（操作被哪些模板引用 / 变量被引用次数）。**必须在 reload 之前声明**——
+ *  reload 读 usage.value，const 晚声明会 TDZ（目前无同步路径才没炸，属潜在雷）。 */
+const usage = ref<BankUsage | null>(null)
+function varUseCount(name: string): number {
+  return usage.value?.variables.find((v) => v.name === name)?.used_by_count || 0
+}
 
-// ---- 查询栏筛选（2026-10-12：操作/变量后续会越来越多，加前端筛选）----
-// 操作：list_operations 无筛选参数、返回全量 → 前端 computed 过滤
+// ---- 查询栏 + 服务端分页（2026-10-12 二轮）----
+// 操作：筛选与分页都在**服务端**（list_operations 的 page/page_size/keyword/op_type）。
+// ⚠️ 不要改回前端筛：服务端分页后前端手里只有当前这一页，筛它等于「只在第 1 页里
+//    搜」，而分页器上的 total 还是未筛前的数 —— 用户搜一个确实存在的操作却看到空
+//    列表，正是后端 docstring 明文禁止的形态。四字段 OR 的转义也在服务端（like.py）。
+// 查询是**显式**的：改输入框不自动发请求，点「查询」才发并回第 1 页（与五页
+// .mp-query 口径一致）。回车等同于「查询」（输入框里敲完按回车是肌肉记忆）。
 const opKeyword = ref('')
 const opTypeFilter = ref<'db_query' | 'http_request' | ''>('')
-const filteredOperations = computed(() => {
-  const kw = opKeyword.value.trim().toLowerCase()
-  const ty = opTypeFilter.value
-  if (!kw && !ty) return operations.value
-  return operations.value.filter((op) => {
-    if (ty && op.op_type !== ty) return false
-    if (kw) {
-      const hay = `${op.name || ''} ${op.sql_text || ''} ${op.http_url || ''}`.toLowerCase()
-      if (!hay.includes(kw)) return false
+/** 服务端分页：page 从 1 起；opTotal 是**筛选后**总数，驱动分页器（不是 items.length） */
+const opPage = ref(1)
+const opPageSize = ref(PAGE_SIZE)
+const opTotal = ref(0)
+function onQueryOps() {
+  opPage.value = 1
+  void reload()
+}
+/**
+ * 只拉操作列表（翻页 / 切页长走这条）。
+ *
+ * ⚠️ 刻意**不发** `getBankUsage`：那个端点要扫全项目 Api + ApiExample + 逐条正则扫
+ * response_body + 全量 BankOperation/BankVariable（见后端 bank_usage），耗时随模板数
+ * 线性增长。翻页是纯"看下一页"的动作，为它跑一遍全项目扫描是浪费 —— 2026-10-12 审计
+ * 实测：连续点 2、3、4 页，每页都多背一个最重的请求。
+ * bank-usage 的语义是"引用看板"，该在**数据可能变了**的时候刷新（开抽屉 / 建 / 删 /
+ * 写入变量），那几条路仍走 reload()。
+ */
+async function reloadOpsOnly() {
+  // ⚠️ 这里**不自己取代际号**。早先它 ++opSeq，结果 reload() 也持有一个 seq：
+  //    reload 一进来取到 5，reloadOpsOnly 立刻把它顶成 6，于是 reload 后面那几处
+  //    `if (seq === opSeq)` 永远不成立 —— **来源下拉（listVariableSources）与引用
+  //    看板（bank-usage）会静默不刷新**，而且没有任何报错。
+  //    代际号统一由最外层入口取：reload() 自己取，翻页/切页长走 onOpPageChange 那条
+  //    路时没有并发写者（同一时刻只有一个分页交互），不需要额外取号。
+  try {
+    let target = opPage.value
+    let r = await listOperations(props.projectId, {
+      page: target,
+      pageSize: opPageSize.value,
+      keyword: opKeyword.value.trim() || undefined,
+      opType: opTypeFilter.value || undefined,
+    })
+    if (r.data.items.length === 0 && target > 1) {
+      target -= 1
+      r = await listOperations(props.projectId, {
+        page: target,
+        pageSize: opPageSize.value,
+        keyword: opKeyword.value.trim() || undefined,
+        opType: opTypeFilter.value || undefined,
+      })
     }
-    return true
-  })
-})
+    operations.value = r.data.items
+    opTotal.value = r.data.total
+    opPage.value = Math.min(target, Math.max(1, Math.ceil(r.data.total / opPageSize.value)))
+  } catch { /* 主列表失败已由 axios 拦截器提示 */ }
+}
+function onOpPageChange(p: number) {
+  opPage.value = p
+  void reloadOpsOnly()
+}
+function onOpSizeChange(size: number) {
+  opPageSize.value = size
+  opPage.value = 1
+  void reloadOpsOnly()
+}
 
 // 变量：全局 / 接口 两个子列表
 const varSubTab = ref('global')
-// 全局变量筛选（前端，抽屉已全量拉取）
+// 全局变量筛选：走后端（keyword/source 进 where）。⚠️ 不能前端筛 —— 服务端分页下
+// 前端只拿到**当前这一页**，前端 includes 会让「搜一个确实存在、却排在第 20 条之后
+// 的变量」显示空列表，正是后端 docstring 明文禁止的形态。
 const varKeyword = ref('')
 const varSourceFilter = ref('')
-// source 选项从全量变量 distinct 而来（与后端 list_variable_sources 同源，省一次请求）
-const varSourceOptions = computed(() => {
-  const set = new Set<string>()
-  for (const v of variables.value) if (v.source) set.add(v.source)
-  return [...set]
-})
-const filteredVariables = computed(() => {
-  const kw = varKeyword.value.trim().toLowerCase()
-  const src = varSourceFilter.value
-  if (!kw && !src) return variables.value
-  return variables.value.filter((v) => {
-    if (kw && !v.name.toLowerCase().includes(kw)) return false
-    if (src && v.source !== src) return false
-    return true
-  })
-})
+/** 服务端分页：与操作列表同口径（显式查询，见 onQueryVars） */
+const varPage = ref(1)
+const varPageSize = ref(PAGE_SIZE)
+/** 筛选后总数，驱动分页器 */
+const varTotal = ref(0)
+function onQueryVars() {
+  varPage.value = 1
+  void loadVariables()
+}
+function onVarPageChange(p: number) {
+  varPage.value = p
+  void loadVariables()
+}
+function onVarSizeChange(size: number) {
+  varPageSize.value = size
+  varPage.value = 1
+  void loadVariables()
+}
+// source 选项走后端固定枚举端点（2026-10-12）：listVariableSources 恒定返回
+// 「手动 / 自动写入」两项、空库也有。前端 distinct 在项目没有回写变量时下拉只剩
+// 「手动」，筛选失效——与 backend list_variable_sources、ProjectVarsView 同源。
+const varSourceOptions = ref<string[]>([])
+// 变量列表加载（自带代际号防竞态：reload 与翻页/切页长会并发触发，先发后至丢弃旧响应）。
+let varSeq = 0
+async function loadVariables() {
+  const seq = ++varSeq
+  try {
+    const vars = await listVariables(props.projectId, {
+      page: varPage.value,
+      pageSize: varPageSize.value,
+      keyword: varKeyword.value.trim() || undefined,
+      source: varSourceFilter.value || undefined,
+    })
+    if (seq === varSeq) {
+      variables.value = vars.data.items
+      varTotal.value = vars.data.total
+      // 末页夹逼：删完最后一条后 total 变 0 → 页码回 1。
+      // ⚠️ 这里**不**做"空页退一页再拉"：loadVariables 的调用方（翻页/查询）传的就是
+      //    用户刚点的页码，那时数据不会凭空变少；真会变少的是 reload() 那条路，而它
+      //    由调用方先退一页再进来（见 onDeleteVar）。
+      varPage.value = Math.min(varPage.value, Math.max(1, Math.ceil(vars.data.total / varPageSize.value)))
+    }
+  } catch { /* 拦截器已提示 */ }
+}
+// 2026-10-12 二轮：原来这里是 watch([varKeyword, varSourceFilter]) + 300ms 防抖
+// 自动查询。改成显式查询后整段删除 —— 「改字不发请求」正是现在的预期（点「查询」
+// 或回车才发），留着 watch 会把显式查询变回自动查询，用户又搞不清列表对应哪组条件。
 
 // 接口变量：本期 stub 恒空（底层由另一个 agent 落地，见 bank.ts listInterfaceVariables）。
-// 查询栏 UI 照搭，对接后 reloadInterfaceVars 拉到真实数据即自动渲染、页面无需再改。
+// 查询栏照搭、靠下方 filteredInterfaceVars **前端筛**（数据全量在内存里，改字立即生效）。
+// 所以这个子面板**没有**「查询」按钮 —— 与全局/操作两个列表的显式查询是不同口径，
+// 别照着「都带查询栏」就给它也加一个（加了就是点一次发两次请求）。
+// ⚠️ 对接时注意：当前是「拉全量 + 前端筛」。若后端改为**服务端筛选**，这个面板要补
+//    「查询」按钮 + 显式触发（照全局变量的 onQueryVars），否则改关键字不发新请求
+//    ——正是本项目反复定义的「筛选条件没生效」误导形态。
 const ifaceKeyword = ref('')
 const ifaceApiFilter = ref<number | ''>('')
 const interfaceVars = ref<InterfaceVariable[]>([])
@@ -325,44 +562,43 @@ const filteredInterfaceVars = computed(() => {
   if (!kw && !api) return interfaceVars.value
   return interfaceVars.value.filter((v) => {
     if (api && v.api_id !== api) return false
-    if (kw && !v.name.toLowerCase().includes(kw)) return false
+    if (kw && !(v.name || '').toLowerCase().includes(kw)) return false
     return true
   })
 })
 async function reloadInterfaceVars() {
   try {
-    const { data } = await listInterfaceVariables(props.projectId, {
-      keyword: ifaceKeyword.value || undefined,
-      apiId: ifaceApiFilter.value || undefined,
-    })
-    interfaceVars.value = data.items
+    // 拉全量（不传 keyword/apiId）：筛选交给前端 filteredInterfaceVars。
+    const { data } = await listInterfaceVariables(props.projectId)
+    interfaceVars.value = data.items ?? []
   } catch {
     interfaceVars.value = []
   }
 }
 
+// 操作列表 + 引用看板的代际号（reload 可被 onOpen/onOpSaved/onSaveVar/onDeleteVar/
+// onVarsWritten 多处触发，先发后至会让旧响应覆盖新响应——删完立刻新建，删除的 reload
+// 回来会把已删的行复活）。每次取号、赋值前比对，只认最新一次。变量列表的竞态由
+// loadVariables 内的 varSeq 各自负责。
+let opSeq = 0
 async function reload() {
-  const [ops, vars] = await Promise.all([
-    listOperations(props.projectId),
-    // 列表端点已分页（2026-10-10），取响应信封里的 items；page_size 顶到后端上界
-    // 200 —— 抽屉这个 Tab 不分页，它要的是「本项目全部变量」，而变量是人工维护的
-    // 项目级数据（几十上百条到头），200 条足够；再多的走「全局变量」页翻页。
-    listVariables(props.projectId, { pageSize: MAX_PAGE_SIZE }),
-  ])
-  operations.value = ops.data
-  variables.value = vars.data.items
-  try {
-    usage.value = (await getBankUsage(props.projectId)).data
-  } catch { /* 看板失败不挡主列表 */ }
-  // 接口变量底层未就绪（stub 恒空）；不 await、不阻塞主列表，失败静默
+  const seq = ++opSeq
+  // 次要数据先各自独立发、失败静默，不被主列表的成败连坐（主列表 403/500 时它们仍要出）
+  listVariableSources(props.projectId)
+    .then((r) => { if (seq === opSeq) varSourceOptions.value = r.data.items ?? [] })
+    .catch(() => { /* 下拉留空，不弹错打扰 */ })
   reloadInterfaceVars()
+  // 操作与变量两个列表并行拉；reloadOpsOnly 内部自带空页退页逻辑（见那边的注释），
+  // 且**不自己取代际号** —— 否则会把本函数持有的 seq 顶过期，后面 listVariableSources
+  // 与 bank-usage 的 `seq === opSeq` 就永远不成立，那两处会静默不刷新。
+  const opsP = reloadOpsOnly()
+  const varsP = loadVariables()
+  await Promise.all([opsP, varsP])
+  try {
+    const u = await getBankUsage(props.projectId)
+    if (seq === opSeq) usage.value = u.data
+  } catch { /* 看板失败不挡主列表 */ }
 }
-/** REQ-049：引用计数（操作被哪些模板引用 / 变量被引用次数） */
-const usage = ref<BankUsage | null>(null)
-function varUseCount(name: string): number {
-  return usage.value?.variables.find((v) => v.name === name)?.used_by_count || 0
-}
-
 function onOpen() {
   reload().catch(() => {/* axios 拦截器已提示 */})
 }
@@ -389,11 +625,26 @@ function onOpSaved() {
   emit('changed')
 }
 
+/** BankOpDialog「试运行并写入全局变量」成功后触发（仅在实际有写入时）：刷新列表，
+ *  让用户切到「变量」Tab 立刻看到新写入的变量 + 更新引用计数/来源选项，不必关抽屉重开。
+ *  ⚠️ 先清筛选再 reload：刚写入的变量来源是「自动写入」、名字也未必匹配当前关键字，
+ *     带着旧筛选 reload 会把它筛掉，用户切过去什么也看不到→以为没写进去（与本函数意图矛盾）。 */
+function onVarsWritten() {
+  varKeyword.value = ''
+  varSourceFilter.value = ''
+  // 清筛选后回第 1 页：新写入的变量按 id 排在最后，留在第 3 页照样看不到它。
+  varPage.value = 1
+  reload().catch(() => {/* 拦截器已提示 */})
+}
+
 async function onDeleteOp(row: BankOperation) {
   if (props.readonly) return
   if (!(await confirmAction(`删除操作「${row.name}」？已引用它的前置步骤会失效。`, '删除确认'))) return
   await deleteOperation(props.projectId, row.id)
   ElMessage.success('已删除')
+  // 删的是当前页最后一条 → 先退一页再 reload，否则这一页已经不存在了
+  // 另有一道在 reload 里：拿到空页就退一页再拉一次（见 reload 的注释）。
+  if (operations.value.length <= 1 && opPage.value > 1) opPage.value -= 1
   await reload()
   emit('changed')
 }
@@ -443,6 +694,11 @@ async function onSaveVar() {
     else await createVariable(props.projectId, f as Partial<BankVariable>)
     ElMessage.success('变量已保存')
     varDialogVisible.value = false
+    // 保存后清筛选再 reload：否则带着旧条件会把刚保存的变量筛掉，用户看不到→以为没存。
+    varKeyword.value = ''
+    varSourceFilter.value = ''
+    // 回第 1 页：新变量按 id 排在最后，留在后面的页照样看不到它。
+    varPage.value = 1
     await reload()
     emit('changed')
   } finally {
@@ -450,11 +706,46 @@ async function onSaveVar() {
   }
 }
 
+const expandValueVisible = ref(false)
+const expandValueTitle = ref('')
+const expandValueText = ref('')
+/** 放大弹窗按哪种规则格式化。变量值可能是 JSON；操作的目标列是 SQL/URL、备注是纯文本。 */
+const expandValueFormat = ref<'json' | 'xml' | 'html' | 'text' | 'sql'>('json')
+/**
+ * 打开值放大弹窗。**直接显示 row.value，不另拉接口** —— 本抽屉的 listVariables
+ * 走的是明文（不传 masked），手里就是真值；ProjectVarsView 那边要先 ensurePlaintext
+ * 是因为它的列表默认掩码，两条路径的前提不同，别照抄那段。
+ */
+function openExpandValue(row: BankVariable) {
+  expandValueTitle.value = `变量值：${row.name}`
+  expandValueText.value = row.value ?? ''
+  expandValueFormat.value = 'json'
+  expandValueVisible.value = true
+}
+
+/**
+ * 打开任意单元格的放大查看（2026-10-12 二轮：操作表的「目标」与「备注」列）。
+ *
+ * ⚠️ 与变量值的放大**共用同一个弹窗**（CodeExpandDialog 是单例挂载的），靠
+ *    expandValueFormat 区分格式化规则：SQL 走 sqlFormat、URL/备注是纯文本
+ *    （format='text' 时格式化按钮不渲染 —— 去首尾空白没意义）。
+ * ⚠️ 只读：这里改了 text 不写回操作，要改走「编辑」弹窗。
+ */
+function openExpandCell(row: BankOperation, column: string, text: string | null | undefined) {
+  const isSql = row.op_type === 'db_query' && column === '目标'
+  expandValueTitle.value = `${column}：${row.name}`
+  expandValueText.value = text ?? ''
+  expandValueFormat.value = isSql ? 'sql' : 'text'
+  expandValueVisible.value = true
+}
+
 async function onDeleteVar(row: BankVariable) {
   if (props.readonly) return
   if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
   await deleteVariable(props.projectId, row.id)
   ElMessage.success('已删除')
+  // 删的是当前页最后一条 → 先退一页（理由同 onDeleteOp）
+  if (variables.value.length <= 1 && varPage.value > 1) varPage.value -= 1
   await reload()
   emit('changed')
 }
@@ -484,6 +775,51 @@ async function onDeleteVar(row: BankVariable) {
 .db-filter-type {
   width: 140px;
 }
+/* 值列单元格：单行截断（不放纵表格行高），完整内容交给悬浮浮层与放大弹窗 */
+.db-cell-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 可点击的值单元格（2026-10-13）：cursor + hover 底色给出"这里能点"的 affordance。
+   原来靠 tooltip 看完整值，现在点开是放大窗口（openExpandValue → CodeExpandDialog）。 */
+.db-cell-clickable { cursor: pointer; border-radius: 3px; }
+.db-cell-clickable:hover { background: rgba(64, 158, 255, 0.12); text-decoration: underline; text-decoration-style: dotted; }
+/* 可点击放大的单元格（2026-10-12 二轮：操作表的目标/备注列）。
+   下虚线 + pointer 明示"这里能点开看全"—— 只改颜色不够，用户不知道截断的文本可点。 */
+.db-cell-link {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  border-bottom: 1px dashed transparent;
+}
+.db-cell-link:hover {
+  border-bottom-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+/* 值放大弹窗的代码框高度：抽屉里弹窗默认偏矮，长值一屏看不完就要滚，
+   固定成 60vh（照 ProjectVarsView 的 .vars-expand-input）。 */
+.db-expand-input {
+  min-height: 60vh;
+}
+/* 查询栏右侧动作区：查询（primary）+ 新建（plain）推到行尾，
+   与输入框/下拉同一行、同一高度（都是 size="small"）。 */
+.db-filter-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+/* 分页器：抽屉内右对齐（不套 .mp-pager 全屏骨架，那是五页专用）。
+   sizes 档位与五页一致（[20, 50, 100, 200]），后端 page_size 上界也是 200。 */
+.db-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
 /* 变量二级 Tab（全局/接口）：压扁头部下边距，让查询栏与表格更贴近 */
 .db-subtabs :deep(.el-tabs__header) {
   margin-bottom: 10px;
@@ -492,6 +828,9 @@ async function onDeleteVar(row: BankVariable) {
   padding: 24px 0;
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+.db-var-count {
+  margin-bottom: 8px;
 }
 .db-hint {
   font-size: 12px;
@@ -561,5 +900,62 @@ async function onDeleteVar(row: BankVariable) {
 .ai-op:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+</style>
+
+<!--
+  一屏布局（2026-10-12 用户要求：列表固定一屏、页码在屏幕下方、超出用滚动条）。
+
+  ⚠️⚠️ 这个块**刻意不加 scoped**，是全文件唯一一个非 scoped 样式块。原因：
+  el-drawer 的默认插槽经 Teleport 挂到 <body> 下，不在本组件的 DOM 树里，
+  scoped 会给每条规则编译成 `[data-v-x] .el-drawer__body`，而 Teleport 出去的
+  节点不带这个 data-v 属性 → **一条都匹配不上**。实测症状：抽屉内容被
+  overflow:hidden 裁掉，但分页器仍在 y≈1157px（屏幕外），因为 flex 链从未生效，
+  元素只是被裁、没被压回来。theme.css 里 `.el-drawer .el-table__header th`
+  走的是同一条路（全局 + 裸后代选择器）。
+
+  链条：.el-drawer__body（flex column）→ .el-tabs → .el-tabs__content →
+        .el-tab-pane → [查询栏固定 / .db-table-scroll 吃掉剩余高度 / 分页器沉底]
+  思路与五页 .mp-page 一致（theme.css 的 max-height 注释里有实测数据），但抽屉
+  **不套 .mp-page** —— page-style.test.mts 钉死「恰有 6 个页面接入 .mp-page」。
+
+  ⚠️ 一律用 `.db-drawer` 开头限定：非 scoped 会泄到全站每个 el-drawer
+     （变量编辑弹窗、试运行结果等也是 el-dialog 但不受影响，drawer 只有这一个）。
+-->
+<style>
+.db-drawer .el-drawer__body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* EP 的 tabs 默认不是 flex 容器，不改这条 flex:1 传不到 content 里 */
+.db-drawer .el-tabs {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.db-drawer .el-tabs__header {
+  flex: 0 0 auto;
+}
+.db-drawer .el-tabs__content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.db-drawer .el-tab-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+/* 表格滚动区：吃掉剩余高度，把分页器推到抽屉底部。
+   ⚠️ min-height:0 不能省 —— flex 子项默认 min-height:auto，「内容更高也不收缩」，
+      表格会把抽屉顶高、分页器被推出屏幕外，正是要修的那个形态。 */
+.db-drawer .db-table-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior-x: contain;
 }
 </style>

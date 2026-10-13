@@ -1,22 +1,25 @@
 """BankVariable ORM - 对应 mockplat_bank_variables 表。
 
-数据银行的「变量」资产（对标 Postman 变量管理器，2026-08-29 产品澄清）：
-- 手动定义的项目级变量，模板里用 ${vars.project.<name>} 引用
-- 操作捕获的变量不落库，是请求期上下文 ${vars.bank.<name>}
+数据银行的「全局变量」资产（对标 Postman 变量管理器，2026-08-29 产品澄清）：
+- 手动定义 + 操作捕获写回的变量，模板里统一用 ${vars.global.<name>} 引用
+- scope 仅表示是否写回持久化（bank=请求期临时 / project=落库），并非命名空间
 - 环境分组（dev/test/staging）留待 R2+，MVP scope 固定为 "project"
+
+`source` 是**受控枚举**（手动 / 自动写入），不是自由文本 —— 见下方常量处的
+2026-10-12 收窄理由。
 """
 
 from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     String,
     Text,
     UniqueConstraint,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -34,6 +37,47 @@ def _utcnow():
 # 判据必须按字节 —— 手动建/改变量（routers/bank.py）与请求期写回
 # （routers/mock.py）**共用本常量**，两处各写一个魔数必然漂移。
 VALUE_MAX_BYTES = 65_535
+
+
+# ---------------------------------------------------------------------------
+# source 列：受控枚举（2026-10-12 从「写入来源」收窄为「分类」）
+# ---------------------------------------------------------------------------
+# 0037 引入这一列时的语义是**写入来源**：手动建的是「手动」，mock 捕获写回的是
+# 「回写」或**具体操作名**（见 services/project_var_writeback.py）。那个语义有两个
+# 用户可见的后果：
+#   1. 来源列会出现「测试」「登录接口」这类值——它回答的是「哪个操作写的」，
+#      而用户问的是「这东西哪来的」；
+#   2. 前端「来源」筛选用的是 SELECT distinct source 动态取选项，项目里没有接口
+#      写回的变量时下拉只剩「手动」一项，筛选等于失效。
+# 2026-10-12 用户拍定收窄成固定两类，选项恒定、不随数据变化。
+#
+# ⚠️ 命名代价要说清：「自动写入」不说出是谁写的。排障时「哪个操作改了这个变量」
+#    要去**调用日志的步骤明细**（steps_detail 里本来就有 op_name 与捕获变量），
+#    不在这张表里。这是用户知情下的取舍（当时备选「接口写入」更准确但更长）。
+SOURCE_MANUAL = "手动"
+SOURCE_AUTO = "自动写入"
+VARIABLE_SOURCES: tuple[str, ...] = (SOURCE_MANUAL, SOURCE_AUTO)
+
+
+def normalize_source(raw: str | None) -> str:
+    """把库里存的 source 归一成枚举值；**永不抛**（读路径要用）。
+
+    为什么需要它而不只是靠数据迁移：迁移前/没跑的库里，`source` 还是操作名
+    （0037～2026-10-11 写入的存量行）。放在读取层归一，界面立刻正确，也不依赖
+    谁记得执行 alembic —— 两条部署路径其实都不跑它（`docker-entrypoint.sh`
+    明写「启动时不再自动迁移」，`dev-start.sh` 直接起 uvicorn），写数据迁移
+    等于写一段没人执行的代码。
+
+    判据是「等不等于手动」而不是「等不等于自动写入」：任何非「手动」的存量值
+    （操作名、「回写」）都归到自动写入，与 `list_variables` 的筛选口径
+    （`source != '手动'`）逐字同解。
+
+    ⚠️ **故意不特例空串**（`''`）：应用层写不出空串（insert 走列默认、update
+    走常量），但手改库能。若这里把 `''` 归成手动、筛选却用 `!= '手动'`（空串
+    会被判成自动写入），就会出现「列表显示手动、按手动筛不到、按自动写入反而
+    筛得到」的自相矛盾。两层共用一个判据比各自补丁更牢。
+    """
+    return SOURCE_MANUAL if raw == SOURCE_MANUAL else SOURCE_AUTO
 
 
 def utf8_size(value: str) -> int | None:
@@ -102,12 +146,13 @@ class BankVariable(Base):
     value = Column(Text, nullable=True)
     # MVP 固定 "project"；预留环境分组
     scope = Column(String(20), nullable=False, default="project")
-    # 变量来源（0037）："手动"或写回的操作名
-    source = Column(String(20), nullable=False, default="手动")
+    # 变量来源：**受控枚举**，只有 SOURCE_MANUAL / SOURCE_AUTO 两个值。
+    # 2026-10-12 从「写入来源（操作名）」收窄为「分类」，理由见模块顶部常量处。
+    source = Column(String(20), nullable=False, default=SOURCE_MANUAL)
     description = Column(String(500), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+        UTCDateTime, default=_utcnow, onupdate=_utcnow
     )
 
     __table_args__ = (

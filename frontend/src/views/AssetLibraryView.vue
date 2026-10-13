@@ -443,7 +443,7 @@
         </el-table-column>
         <el-table-column prop="updated_at" label="更新时间" width="170">
           <template #default="{ row }">
-            <span v-if="row.updated_at" :title="row.updated_at">{{ formatTime(row.updated_at) }}</span>
+            <span v-if="row.updated_at" :title="utcTitle(row.updated_at)">{{ formatTime(row.updated_at) }}</span>
             <span v-else>—</span>
           </template>
         </el-table-column>
@@ -566,7 +566,7 @@ import {
   type Delivery,
 } from '@/api/assets'
 import { confirmAction } from '@/utils/confirm'
-import { formatTime } from '@/utils/datetime'
+import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
 import { detailToUserText } from '@/utils/errorText'
 import AssetRefCell from '@/components/workbench/AssetRefCell.vue'

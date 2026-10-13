@@ -31,6 +31,7 @@ from app.deps import (
     require_owner,
 )
 from app.errors import AppError, ErrorCode
+from app.utils.datetimes import to_local_text
 from app.models.project import Project
 from app.models.request_log import RequestLog
 from app.models.user import User
@@ -174,7 +175,10 @@ async def export_logs(
             "example_name", "response_status", "latency_ms", "matched_rule", "client_ip"]
 
     def _row(r: RequestLog) -> list:
-        return [r.id, r.created_at.isoformat() if r.created_at else "",
+        # created_at 转本机时区文本：库里是 UTC，直接 isoformat() 导出的是
+        # UTC 墙钟，用户在本机（UTC+8）打开 Excel 看到的时间比界面少 8 小时
+        # —— 与 mock 响应体/变量值同一口径（2026-10-12「全出口本地」）。
+        return [r.id, to_local_text(r.created_at) if r.created_at else "",
                 r.request_method, r.request_path, r.api_name or "",
                 r.example_name or "", r.response_status, r.latency_ms,
                 r.matched_rule or "", r.client_ip or ""]

@@ -23,13 +23,13 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     JSON,
     String,
     Text,
 )
+from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.db import Base
@@ -64,7 +64,7 @@ class ApiExample(Base):
     match_path_params = Column(JSON, nullable=True)
     # 数据银行前置步骤（2026-08-29）：[{"op_id": 5}, ...] —— 渲染前按序执行
     # 数据银行操作（db_query/http_request），产出按 capture_rules 注入
-    # ${vars.bank.*}；失败返回 pre_steps_failed 错误。内联步骤后续扩展。
+    # ${vars.global.*}；失败返回 pre_steps_failed 错误。内联步骤后续扩展。
     pre_steps = Column(JSON, nullable=True)
 
     status_code = Column(Integer, nullable=False, default=200)
@@ -96,7 +96,7 @@ class ApiExample(Base):
     is_default = Column(Boolean, nullable=False, default=False)
     sort_order = Column(Integer, nullable=False, default=0, index=True)
 
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
 
     # 模板级资源展示方式（2026-10-09）：让**同一个响应模板**覆盖资源库里的
     # delivery 设置 —— 资源库里「直接显示」，某个只想拿它当下载附件的接口，

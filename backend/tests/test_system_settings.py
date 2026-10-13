@@ -128,6 +128,8 @@ async def test_new_items_groups_and_validation(session):
             "sqlite_data_dir",
             "login_rate_limit",
             "jwt_expires_min",
+            # 单点登录开关（2026-10-13）
+            "single_session",
             # 资源限制三项（2026-09-30，资源库上传闸门）
             "asset_quota_mb",
             "asset_max_file_mb",
@@ -148,6 +150,8 @@ async def test_new_items_groups_and_validation(session):
         assert items["sqlite_data_dir"]["group"] == "出站安全"
         assert items["sqlite_data_dir"]["effective"] == ""
         assert items["jwt_expires_min"]["group"] == "登录安全"
+        assert items["single_session"]["group"] == "登录安全"
+        assert items["single_session"]["effective"] is False
         assert items["ai_timeout_s"]["effective"] == 180
         assert items["login_rate_limit"]["effective"] == "10/minute"
         assert items["jwt_expires_min"]["effective"] == 720

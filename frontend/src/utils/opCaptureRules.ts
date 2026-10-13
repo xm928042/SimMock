@@ -21,9 +21,9 @@
  *
  * ### 2026-10-12：作用域从「`global.` 前缀」改为「复选框」
  * 老口径靠手输前缀表达"写回全局"，实测读不出来：模板手册里到处是
- * `${vars.project.x}`，用户顺手下抄成 `vars.project.latest_user_id`，被
+ * `${vars.global.x}`，用户顺手下抄成 `vars.global.latest_user_id`，被
  * `VAR_NAME_RE` 打回，而报错只说"字母开头，仅字母数字下划线"——既不告诉用户
- * 正确写法，也不说 `vars.project.` 是引用形态。于是换成独立布尔字段 + 复选框。
+ * 正确写法，也不说 `vars.global.` 是引用形态。于是换成独立布尔字段 + 复选框。
  * 前缀那套**仍然认**（见 `buildCaptureRules` 的自愈分支）：改造前存下的规则
  * 和手输习惯都不该让人改一遍才能保存。
  */
@@ -39,7 +39,7 @@ export const GLOBAL_PREFIX = 'global.'
 
 /** 表单里的一行变量（比后端多两个纯前端的展示态字段）。 */
 export interface FormCaptureRule {
-  /** 用户看到的名字：**裸名**（不含 `global.` 前缀，也不含 `vars.project.`） */
+  /** 用户看到的名字：**裸名**（不含 `global.` 前缀，也不含 `vars.global.`） */
   var: string
   /**
    * JSONPath。**可空**（2026-09-30 起，规格 §2.1）：与 `regex` 至少填一个。
@@ -48,7 +48,7 @@ export interface FormCaptureRule {
   path: string
   /** 可选子串捕获；空串 = 纯 JSONPath（与后端 `regex: null` 等价） */
   regex: string
-  /** true = 写回项目（全局变量）；false/缺省 = 仅本次调用可见 */
+  /** true = 写回全局（scope=project）；false/缺省 = 仅本次调用可见 */
   global?: boolean
   scope?: 'bank' | 'project'
 }
@@ -129,18 +129,29 @@ export function buildCaptureRules(rules: FormCaptureRule[] | null | undefined): 
  * 变量名不合法时的那句话。**指路，别只判刑**。
  *
  * 2026-10-12 加 `vars.*` 分支的缘由：用户想"设为全局变量"，从模板手册里
- * `${vars.project.x}` 顺手下抄出 `vars.project.latest_user_id`，收到的却只有
+ * `${vars.global.x}` 顺手下抄出 `vars.global.latest_user_id`，收到的却只有
  * 「字母开头，仅字母数字下划线」——既没说正确写法，也没说那串是**引用时**的
  * 命名空间而不是变量名。同一个坑今天还在（截图实证），所以这里直接给出该填的
  * 裸名和该点的复选框。
  *
  * `bare` 是剥掉 `global.` 之后剩下的（可能仍含 `vars.*`），拿它匹配而不是拿
- * `raw`：`global.vars.project.x` 这种叠着来的也该被指路。
+ * `raw`：`vars.global.x` 这种带着命名空间前缀的也该被指路。
  */
 function varNameError(raw: string, bare: string, isProject: boolean): string {
-  const m = bare.match(/^vars\.(?:project|bank)\.(.+)$/)
+  const m = bare.match(/^vars\.(global|project|bank)\.(.+)$/)
   if (m) {
-    return `变量名 ${raw} 不合法：\`vars.project.\` / \`vars.bank.\` 是模板里引用变量时的写法，不是变量名本身。请改填裸名 \`${m[1]}\`，要写全局变量再勾上「全局」列`
+    const [, ns, tail] = m
+    // 建议裸名先过 VAR_NAME_RE：含点/中文/数字开头/空格的尾巴直接递出去，
+    // 用户照填会二次挨打（那时只剩「字母开头…」，正是这次要消灭的体验）。
+    if (VAR_NAME_RE.test(tail)) {
+      // 按命名空间分开指路：bank 是请求期捕获变量（scope=bank，不落库），
+      // 劝它勾「全局」会写进 bank_variables 覆盖同名，与本意相反 —— 别劝。
+      const guide = ns === 'bank'
+        ? `请改填裸名 \`${tail}\`（不要勾「全局」——它是请求期捕获变量，不写回）`
+        : `请改填裸名 \`${tail}\`，要写回全局变量再勾上「全局」列`
+      return `变量名 ${raw} 不合法：\`vars.${ns}.\` 是模板里引用变量时的写法，不是变量名本身。${guide}`
+    }
+    return `变量名 ${raw} 不合法：\`vars.${ns}.\` 是模板里引用变量时的写法，不是变量名本身。请改填合法裸名（字母开头，仅字母数字下划线）`
   }
   if (isProject) {
     return `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`

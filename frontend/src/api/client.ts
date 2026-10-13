@@ -122,7 +122,9 @@ api.interceptors.response.use(
         localStorage.removeItem('mockapi:token')
         sessionStorage.removeItem('mockapi:token')
       } catch { /* ignore */ }
-      window.location.href = '/login'
+      // reason=expired：登录页据此回填一条「登录已失效」提示（含被单点登录
+      // 挤下线的情形——后端文案刻意中性，不透露别处登录）
+      window.location.href = '/login?reason=expired'
       return Promise.reject(error)
     }
 

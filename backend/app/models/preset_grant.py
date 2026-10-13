@@ -11,11 +11,11 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     UniqueConstraint,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -53,7 +53,7 @@ class AIConfigGrant(Base):
     # 审计人非空：谁授的必须可查。0036 把存量 NULL 用项目 owner_id 回填后
     # 收紧；新授权由 grant_provider 写入 admin.id。
     granted_by = Column(Integer, nullable=False)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
 
     def __repr__(self):  # pragma: no cover
         return f"<AIConfigGrant({self.system_config_id}->{self.project_id})>"
@@ -85,7 +85,7 @@ class DataSourcePresetGrant(Base):
     )
     is_enabled = Column(Boolean, nullable=False, default=True)
     granted_by = Column(Integer, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
 
     def __repr__(self):  # pragma: no cover
         return f"<DataSourcePresetGrant({self.preset_id}->{self.project_id})>"

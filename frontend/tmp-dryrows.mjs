@@ -1,0 +1,23 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+await ctx.addInitScript((t) => localStorage.setItem('mockapi:token', t), process.env.TOKEN);
+const page = await ctx.newPage();
+// 直接用带 4 类条件的模板 id=13
+await page.goto('http://127.0.0.1:5173/projects/6/workbench/apis/8?exampleId=13');
+await page.waitForSelector('.example-editor', { timeout: 20000 });
+await page.waitForTimeout(2500);
+await page.locator('button', { hasText: '试一试' }).first().click();
+await page.waitForTimeout(2500);
+await page.locator('.el-drawer:visible button', { hasText: '仅匹配' }).first().click();
+await page.waitForTimeout(4000);
+const alert = page.locator('.dry-result');
+console.log('标题 =', JSON.stringify((await alert.locator('.el-alert__title').innerText()).trim()));
+console.log('reason 段 =', JSON.stringify(((await alert.locator('> div').first().innerText()).trim()).slice(0, 90)));
+console.log('dry-rows 标题 =', JSON.stringify((await page.locator('.dry-rows-title').innerText().catch(() => '（未渲染）')).trim()));
+console.log('dry-rows note =', JSON.stringify((await page.locator('.dry-rows-note').innerText().catch(() => '（未渲染）')).trim()));
+console.log('逐条行数 =', await page.locator('.dry-row').count());
+const first = page.locator('.dry-row').first();
+if (await first.count()) console.log('首行 =', JSON.stringify((await first.innerText()).replace(/\n/g, ' ').trim().slice(0, 90)));
+await page.locator('.el-drawer:visible').first().screenshot({ path: '/tmp/mp-shots/l-dryrows.png' });
+await browser.close();

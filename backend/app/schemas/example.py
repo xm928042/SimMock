@@ -66,7 +66,7 @@ class ExampleBase(BaseModel):
     match_mode: Literal["all", "any"] = "all"
     # 路径参数匹配条件：{"id": {"operator": "equalTo", "value": "123"}}
     match_path_params: dict[str, Any] | None = None
-    # 数据银行前置步骤：[{"op_id": 5}, ...]，渲染前按序执行并注入 ${vars.bank.*}
+    # 数据银行前置步骤：[{"op_id": 5}, ...]，渲染前按序执行并注入 ${vars.global.*}
     # 上限 10 步：公开 mock 端点上防止超长步骤列表串行放大外部调用时长
     pre_steps: list[dict[str, Any]] | None = Field(None, max_length=10)
     status_code: int = Field(200, ge=100, le=599)

@@ -328,7 +328,7 @@ CREATE TABLE mockplat_bank_variables (
   name VARCHAR(100) NOT NULL,
   value TEXT NULL,
   scope VARCHAR(20) NOT NULL DEFAULT 'project',
-  -- 变量来源（0037）：手动创建或写回的操作名
+  -- 变量来源：受控枚举，仅 '手动' / '自动写入' 两值（2026-10-12 从「写回的操作名」收窄）
   source VARCHAR(20) NOT NULL DEFAULT '手动',
   description VARCHAR(500) NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     JSON,
@@ -19,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -79,8 +79,8 @@ class Project(Base):
     # DDL 脚本惯例同样不建外键；alembic 0032 保留 MySQL FK（失败不挡迁移）。
     default_ai_binding_id = Column(Integer, nullable=True)
     default_datasource_id = Column(Integer, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
-    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
+    updated_at = Column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
 
 
 class ProjectMember(Base):
@@ -104,4 +104,4 @@ class ProjectMember(Base):
         Integer, ForeignKey("mockplat_users.id", ondelete="CASCADE"), nullable=False
     )
     role = Column(String(20), default="member", nullable=False)
-    joined_at = Column(DateTime(timezone=True), default=_utcnow)
+    joined_at = Column(UTCDateTime, default=_utcnow)

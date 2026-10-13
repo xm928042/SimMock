@@ -227,7 +227,7 @@ class TestExtractAssetRefs:
         `${` 守卫再声称"因此插值被排除"就是假保证（简报里那条守卫的切片
         长度是 1 字符，`"${"` 永远不可能落在里面，它是个恒假判断）。
         """
-        assert extract_asset_refs("asset:${vars.bank.avatar_id}") == []
+        assert extract_asset_refs("asset:${vars.global.avatar_id}") == []
         assert extract_asset_refs("asset:${vars.a}") == []
         assert extract_asset_refs("asset:${") == []
 

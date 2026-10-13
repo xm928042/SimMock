@@ -18,7 +18,7 @@
 
 - 用户承诺不变：UI 手写 `global.x`，裸名进 bank。实现方式：`CaptureRule` 加 `scope: Literal["bank","project"] = "bank"` 字段（`var` 保持裸名正则）；前端提交时拆分 `global.` 前缀→`scope=project`，后端再见 dotted var 直接 422（附文案“用 scope 字段，不要写点”）。
 - 执行器写库路径：`execute_pre_steps`/`post` 返回 `(bank, project_writes)`；`project_writes` 由调用方（mock.py 及试运行链路）统一落库 `bank_variables`（`source`=操作名），并发后写覆盖先写（与 bank 合并语义一致，不做锁）。
-- 模板命名空间：`global.` 仅 UI/文档/占位概念；模板与 usage 正则仍用 `vars.bank.*` / `vars.project.*`；`bank_usage` 把 `global.x` 计为 project 引用。附唯一对照表进手册，drawer 占位文案同步改。
+- 模板命名空间：~~`global.` 仅 UI/文档/占位概念；模板与 usage 正则仍用 `vars.bank.*` / `vars.project.*`~~；**【已废止 2026-10-12】`vars.bank`/`vars.project` 已合并为单一 `vars.global`（硬切换，见用户手册 §7.2）**；`bank_usage` 把 `global.x` 计为 project 引用。附唯一对照表进手册，drawer 占位文案同步改。
 - 全局变量页：路由 `projects/:id/workbench/vars`（name `workbench-vars`，新文件 `ProjectVarsView.vue`），导航插在当前项目分组工作台下方、调用日志上方；复用 `bank-variables` CRUD；列表值字段走掩码（新增 `?masked=true` 或 `value_masked` 字段，实现计划二选一；点看调详情明文，需成员权限）。
 - 前置区补 fallback 键值编辑器（前后置共用组件，一并补上现缺口）。
 

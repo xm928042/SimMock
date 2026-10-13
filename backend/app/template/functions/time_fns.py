@@ -14,23 +14,31 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Union
 
+from app.utils.datetimes import local_tz
+
 # 时间参数的可接受类型：datetime / int(秒) / int(毫秒) / str(isoformat)
 TimeLike = Union[datetime, int, float, str]
 
 
 def now() -> datetime:
-    """当前 UTC 时间。"""
-    return datetime.now(timezone.utc)
+    """当前**本机时区**时间。
+
+    2026-10-12 产品口径变更：模板函数的时间输出一律用本机时区（原来是 UTC）。
+    理由：用户在本机配模板、在本机看 mock 响应，UTC 会让 `${now()}` 比本机
+    时钟少 8 小时，而模板作者要的就是"现在几点"。存储仍保持 UTC，这里只影响
+    "函数吐出什么"。
+    """
+    return datetime.now(local_tz())
 
 
 def now_ms() -> int:
-    """当前毫秒时间戳。"""
+    """当前毫秒时间戳（epoch ms 无时区属性，不受口径变更影响）。"""
     return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
 def now_iso() -> str:
-    """当前 ISO8601 字符串（含时区）。"""
-    return datetime.now(timezone.utc).isoformat()
+    """当前 ISO8601 字符串（带本机时区偏移，如 2026-10-12T14:55:30+08:00）。"""
+    return datetime.now(local_tz()).isoformat()
 
 
 def _to_datetime(value: TimeLike) -> datetime:
@@ -46,7 +54,11 @@ def _to_datetime(value: TimeLike) -> datetime:
     if isinstance(value, str):
         # 容忍 'Z' 结尾
         normalized = value.replace("Z", "+00:00")
-        return datetime.fromisoformat(normalized)
+        dt = datetime.fromisoformat(normalized)
+        # naive 串按**本机时区**解释：手写的字符串、捕获进来的变量值，用户
+        # 心里的时间都是本机时间。贴 UTC 会让 date_format 之类少 8 小时
+        # （与 date_parse 同一口径，2026-10-12 统一）。
+        return dt if dt.tzinfo else dt.replace(tzinfo=local_tz())
     raise TypeError(f"无法把 {type(value).__name__} 转成 datetime")
 
 
@@ -56,10 +68,10 @@ def date_format(value: TimeLike, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
 
 
 def date_parse(value: str, fmt: str = "%Y-%m-%d %H:%M:%S") -> datetime:
-    """按指定格式解析时间字符串，返回 UTC aware datetime。"""
+    """按指定格式解析时间字符串，返回**本机时区** aware datetime。"""
     dt = datetime.strptime(value, fmt)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=local_tz())
     return dt
 
 

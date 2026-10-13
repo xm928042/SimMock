@@ -121,7 +121,7 @@ async def _seed_mock_with_prestep(session, project, op_id):
     await session.refresh(api)
     ex = ApiExample(api_id=api.id, name="默认", is_default=True,
                     response_format="json",
-                    response_body='{"tk": "${vars.bank.tk}"}')
+                    response_body='{"tk": "${vars.global.tk}"}')
     session.add(ex)
     await session.commit()
     return api

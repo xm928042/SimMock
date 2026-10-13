@@ -16,13 +16,13 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     String,
     Text,
     JSON,
 )
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -52,6 +52,11 @@ class AIConfig(Base):
     api_key_enc = Column(Text, nullable=True)
     model = Column(String(100), nullable=False)
     timeout_s = Column(Integer, nullable=False, default=180)
+    # AI 生成的 token 预算上限（2026-10-13 新增，0049 迁移）。
+    # NULL = 用后端默认 4000（保持存量行为不变）；非空 = 用户自设基准，
+    # 截断时仍会按 8000 → 16000 逐级升档（见 services/ai_assist.py）。
+    # 上界 200000：足够覆盖带思考的长输出，又不至于把明显写错的数字发上游。
+    max_tokens = Column(Integer, nullable=True)
     # 连通测试的探测方式开关（AI 配置页"连通测试"下拉框）：
     # auto=先免费 /models 再最小对话探测；models=只 /models（零 token）；chat=只对话探测
     probe_mode = Column(String(10), nullable=False, default="auto", server_default="auto")
@@ -72,9 +77,9 @@ class AIConfig(Base):
     # {"supported": bool, "format": "zhipu"|"qwen"|..., "preferred": "off"|"on"|null}
     # 由首次使用时的自动探测写入；探测失败不影响生成
     thinking_meta = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+        UTCDateTime, default=_utcnow, onupdate=_utcnow
     )
 
     def __repr__(self) -> str:  # pragma: no cover

@@ -12,13 +12,19 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 21 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
+`npm test` 依次跑下面 31 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
+
+⚠️ **这个数字已经漂过三次**（21 → 29 → 31）。加新守卫时**必须同步改这里**，
+否则下一个读者会以为落选的那些是"故意不纳入"的。真正的判据是
+`node -e "console.log((require('./package.json').scripts.test.match(/node --experimental-strip-types/g)||[]).length)"`。
 
 **`canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，
 `npm test` 必须保持纯 node 不联网）—— 跑法与理由见文末那一节。
 **`pick-rule-dom-roundtrip.test.mts` 同样不在 `npm test` 里**（它要起真浏览器，
 理由见文末最后一节）。
+**`verify-databank-pagination.mjs` / `verify-bignum-3ways.mjs` 是 Playwright 真机验证**，
+要起前后端双服务，同样不进 `npm test`（跑法见各自文件头）。
 
 > 脚本数这一行**已经漂过**（曾写「10 个」而 `npm test` 里实际有 12 个）。
 > 改 `package.json` 的 `test` 脚本时**数一遍**再改这里。

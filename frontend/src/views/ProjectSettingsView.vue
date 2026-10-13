@@ -269,7 +269,7 @@
           </el-table-column>
           <el-table-column label="加入时间" prop="joined_at" width="180">
             <template #default="{ row }">
-              <span class="member-time" :title="row.joined_at">{{ formatTime(row.joined_at) }}</span>
+              <span class="member-time" :title="utcTitle(row.joined_at)">{{ formatTime(row.joined_at) }}</span>
             </template>
           </el-table-column>
           <el-table-column label="操作" width="250" class-name="member-actions" v-if="canManage">
@@ -400,7 +400,7 @@
           </el-table-column>
           <el-table-column label="时间" width="180">
             <template #default="{ row }">
-              <span :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+              <span :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
             </template>
           </el-table-column>
           <el-table-column label="操作" width="100" align="right">
@@ -656,7 +656,7 @@ import {
 import { summarizeAuditDiff } from '@/utils/auditDiff'
 import { listFakerLocales, type FakerLocale } from '@/api/template'
 import { copyToClipboard } from '@/utils/clipboard'
-import { formatTime } from '@/utils/datetime'
+import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
 import { useAuthStore } from '@/stores/auth'
 

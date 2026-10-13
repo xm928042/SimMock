@@ -11,21 +11,25 @@
  * 跑法：cd frontend && node --experimental-strip-types scripts/http-body-format.test.mts
  * 预期末行「N 条断言全部通过」，退出码 0。整组跑：cd frontend && npm test
  *
- * ============================= 断言清单（6 组 / 68 条）============================
+ * ============================= 断言清单（7 组 + 附 / 88 条）==========================
+ *   前 6 组 + 附组合计 79 条，组 7（queryRowsFromCtx / queryDictFromRows）9 条，共 88。
+ *   ⚠️ 头部这个总数 2026-10-12 才校准过：此前写「6 组 / 68 条」，而实际跑出来是 79
+ *   条（附组没被数进去）。计数与事实不符会让人以为核对过，比不写更坏。
  *   1) splitUrl / queryPairsFromUrl 拆解（12）
  *   2) applyQueryRows 行 → URL（10）
  *   3) mergeQueryRows 双向合并不丢行（12）
  *   4) serializeUrlencoded 与 contentTypeOfFormat（8）
  *   5) setContentTypeHeader / readContentType（12）
  *   6) deriveBodyFormat 存量推导 + formatHasBody（7）
+ *   7) queryRowsFromCtx / queryDictFromRows —— 试一试 Params 页签（9）
  *
  * 各组条数与下面的 `// ---- N) …（条数）----` 一律对得上，改断言时同步改这两处。
  * ===========================================================================
  */
 import {
   BODY_FORMATS, CONTENT_TYPE_BY_RAW, applyQueryRows, contentTypeOfFormat, countHeaderKeys,
-  deriveBodyFormat, formatHasBody, mergeQueryRows, queryPairsFromUrl,
-  readContentType, serializeUrlencoded, setContentTypeHeader, splitUrl,
+  deriveBodyFormat, formatHasBody, mergeQueryRows, queryDictFromRows, queryPairsFromUrl,
+  queryRowsFromCtx, readContentType, serializeUrlencoded, setContentTypeHeader, splitUrl,
   type BodyFormRow,
 } from '../src/utils/httpBodyFormat.ts'
 
@@ -201,6 +205,27 @@ console.log('\n== 附) formatHasBody（Body 页签的蓝点）（6 条）==')
 eq(BODY_FORMATS.map((f) => f.value).join(','),
   'none,form_data,urlencoded,raw', '附.7 四个格式的顺序与后端取值域一致')
 eq(Object.keys(CONTENT_TYPE_BY_RAW).join(','), 'json,text,xml', '附.9 raw 三个子类型')
+
+console.log('\n== 7) queryRowsFromCtx / queryDictFromRows（试一试 Params 页签）（8 条）==')
+{
+  eq(queryRowsFromCtx({ query: { a: '1', b: '2' } }), [row('a', '1'), row('b', '2')], '7.1 字典 → 行')
+  eq(queryRowsFromCtx({}), [], '7.2 空上下文 → 空表')
+  eq(queryRowsFromCtx({ query: { a: 1, b: null } }), [row('a', '1'), row('b', '')],
+     '7.3 非字符串值转字符串，null 变空串')
+  eq(queryRowsFromCtx({ query: { a: '1' }, path: '/p?a=9&b=2' }),
+     [row('a', '1'), row('b', '2')], '7.4 同键以字典为准，路径里只补新键')
+  eq(queryRowsFromCtx({ path: '/p?a=1&a=2' }), [row('a', '1'), row('a', '2')],
+     '7.5 ★同键多值是两行（URL 里就是两个，只在字典键上去重）')
+  // RFC3986：fragment 在 query 之后，所以 /p?a=1#f 的查询串是 a=1；
+  // 反过来 /p#f?a=1 的那个 ? 属于 fragment，取不到才对（splitUrl 的既有口径）
+  eq(queryRowsFromCtx({ query: {}, path: '/p?a=1#f' }), [row('a', '1')],
+     '7.6 query 在 fragment 之前时取得到')
+  eq(queryRowsFromCtx({ query: {}, path: '/p#f?a=1' }), [], '7.7 fragment 里的 ? 不算查询串')
+  eq(queryDictFromRows([row('a', '1'), row('b', '2', false)]), { a: '1' },
+     '7.8 ★停用的行不进字典（关掉的参数不发）')
+  eq(queryDictFromRows(queryRowsFromCtx({ query: { a: '1', b: '2' } })), { a: '1', b: '2' },
+     '7.9 往返无损')
+}
 
 console.log(fails ? `\n${pass} 条断言：${pass} 通过, ${fails} 失败` : `\n${pass} 条断言全部通过`)
 process.exit(fails ? 1 : 0)

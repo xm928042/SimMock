@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import assert_member_strict, get_current_user, load_project_or_404, require_admin, require_member
 from app.errors import AppError, ErrorCode
+from app.utils.datetimes import to_local_text
 from app.models.api import Api
 from app.models.audit_log import AuditLog
 from app.models.directory import Directory
@@ -281,7 +282,8 @@ async def export_audit_logs(
     for r in rows:
         w.writerow([r.id, r.project_id or "", r.username, r.action, r.resource_type,
                     r.resource_name or "",
-                    r.created_at.isoformat() if r.created_at else ""])
+                    # 本机时区文本：与界面显示同口径（库里存 UTC，见 logs.py 同处）
+                    to_local_text(r.created_at) if r.created_at else ""])
     data = buf.getvalue().encode("utf-8-sig")
     return StreamingResponse(
         iter([data]),

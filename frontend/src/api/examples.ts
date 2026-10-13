@@ -19,7 +19,7 @@ export interface ApiExample {
   match_mode?: 'all' | 'any' | null
   /** 路径参数匹配条件：{"id": {"operator": "equalTo", "value": "123"}} */
   match_path_params?: Record<string, string | { operator: string; value: string; caseInsensitive?: boolean }> | null
-  // 数据银行前置步骤：渲染前按序执行的操作引用，产出注入 ${vars.bank.*}
+  // 数据银行前置步骤：渲染前按序执行的操作引用，产出注入 ${vars.global.*}
   // required=false 表示失败继续（REQ-048），fallback 为兜底变量
   pre_steps?: { op_id: number; required?: boolean; fallback?: Record<string, unknown> }[] | null
   status_code: number

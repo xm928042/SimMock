@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -29,6 +30,7 @@ from sqlalchemy import select
 from app.db import get_session
 from app.deps import get_current_user
 from app.models.project import Project, ProjectMember
+from app.models.bank_variable import BankVariable
 from app.services.capture_cache import (
     bank_vars_from_snapshots,
     load_snapshots,
@@ -80,7 +82,7 @@ class PreviewRequest(BaseModel):
     mode: str = "auto"  # auto / json / text
     request: _RequestCtx = Field(default_factory=_RequestCtx)
     # 项目 id：只用来读「上次快照」（前置步骤捕获值的结构），
-    # 让预览能渲染出 ${vars.bank.*} 而不必每次点「试一试」。
+    # 让预览能渲染出 ${vars.global.*} 而不必每次点「试一试」。
     # 缺省/传 null = 不读快照，行为与 2026-10-02 之前逐字一致。
     project_id: int | None = None
 
@@ -102,6 +104,9 @@ class PreviewSnapshot(BaseModel):
     # 任一命中的操作配置已改 → 整体标「配置已改」
     stale: bool = False
     ops: list[PreviewSnapshotOp] = Field(default_factory=list)
+    # B 方案回退：这些变量的值来自变量表当前值而非上次捕获快照（可能都没快照）。
+    # 前端据此加一句简短提示 —— 预览值不等于真实请求会拿到的值。
+    fallback: list[str] = Field(default_factory=list)
 
 
 class PreviewResponse(BaseModel):
@@ -140,6 +145,11 @@ class ValidateResponse(BaseModel):
 class TryRequest(BaseModel):
     expression: str
     request: _RequestCtx = Field(default_factory=_RequestCtx)
+    # 项目 id：让 `${vars.global.*}` 在 hover 预览里能取到值（快照 + 变量表
+    # 当前值，口径与实时预览一致）。缺省 = 不读变量，hover 里凡引用全局变量
+    # 一律报未定义 —— 2026-10-13 用户实测反馈"悬浮变量回显不了值"，根因就是
+    # 这条路一直走 _build_ctx，从来没人喂过 vars.global。
+    project_id: int | None = None
 
 
 class TryResponse(BaseModel):
@@ -175,11 +185,28 @@ def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
     )
 
 
+def _coerce_var_value(value: Any) -> Any:
+    """变量表里存的是序列化文本（``serialize_write_value``：dict/list → JSON，
+    标量 → 裸串）。喂模板前把**结构**还原成真结构，否则 ``${x.y}`` 会对着一段
+    JSON 字符串取字段，静默给出空值——比报错更难查。
+
+    标量保持字符串不猜类型：写回时 ``str()`` 过，读回来无法知道它原来是
+    number 还是 str，猜错的代价（``${x + 1}`` 静默变字符串拼接）比不猜大。
+    """
+    if not isinstance(value, str):
+        return value
+    try:
+        parsed = json.loads(value)
+    except (ValueError, TypeError):
+        return value
+    return parsed if isinstance(parsed, (dict, list)) else value
+
+
 async def _build_ctx_with_snapshot(
     req: _RequestCtx, session: AsyncSession, user: Any,
     project_id: int | None, template: str,
 ) -> tuple[dict[str, Any], PreviewSnapshot]:
-    """构造预览上下文，把「上次快照」喂进 ``vars.bank``。
+    """构造预览上下文，把「上次快照」喂进 ``vars.global``。
 
     **预览仍然不执行前置步骤** —— 每敲一个键就真打一次库既慢又有副作用。
     它只是**喂**上次那条操作捕获到的**结构**（B 方案：名字/类型/截断掩码样例，
@@ -208,29 +235,66 @@ async def _build_ctx_with_snapshot(
     if not await _may_read_snapshots(session, user, project_id):
         logger.warning("无权读取项目 %s 的捕获快照，预览降级为无快照", project_id)
         return ctx, empty
+    wanted = referenced_bank_vars(template)
+    if not wanted:
+        # 模板没引用任何 ${vars.global.*}：读了快照也用不上，不做无用功
+        return ctx, empty
     try:
         views = await load_snapshots(session, project_id)
     except Exception as e:  # noqa: BLE001 —— 预览绝不被增值功能拖垮
         logger.warning("读取捕获快照失败（预览降级为无快照）：%s: %s",
                        type(e).__name__, e)
-        return ctx, empty
-    if not views:
-        return ctx, empty
-
-    wanted = referenced_bank_vars(template)
-    if not wanted:
-        # 模板没引用任何 ${vars.bank.*}：读了快照也用不上，不做无用功
-        return ctx, empty
-    bank, used, _owner = bank_vars_from_snapshots(views, wanted)
+        views = {}
+    bank, used = ({}, [])
+    if views:
+        bank, used, _owner = bank_vars_from_snapshots(views, wanted)
+    # ---- B 方案：快照缺失或已过期的变量，用变量表当前值 ----
+    # 用户实测反馈两个现象，根因是同一条：
+    #   ①「变量页明明有值，实时预览却说未定义」——快照根本没有（没跑过试运行）；
+    #   ②「试一试之后变量更新了，预览里没有实时更新」——快照有但旧了。
+    # ②的成因：写回变量表没有节流，而快照在 mock 链路上 force=False，值变了
+    # 还要受 60s 节流（capture_cache.THROTTLE_SECONDS）压制，于是变量页已是
+    # 新值、预览还拿旧快照。两条链路的新鲜度就此分叉。
+    # 这里按新鲜度合并：快照缺的、或变量表 updated_at 比快照 captured_at 新的，
+    # 一律以变量表为准。口径风险不藏着：fallback 名单回传前端加一句简短提示。
+    fallback: list[str] = []
+    oldest_snapshot = min((int(v.captured_at or 0) for v in used), default=0)
+    try:
+        rows = await session.execute(
+            select(BankVariable.name, BankVariable.value, BankVariable.updated_at).where(
+                BankVariable.project_id == project_id,
+                BankVariable.name.in_(sorted(wanted)),
+            )
+        )
+        for name, value, updated_at in rows.all():
+            if value is None:
+                continue
+            # ⚠️ updated_at 是 UTC naive datetime（模型 default=_utcnow，MySQL
+            # 服务器时区也是 UTC），而 captured_at 是 int(time.time()) 的 UTC
+            # epoch。直接 .timestamp() 会按**本地时区**解释这个 naive 值，
+            # 在 UTC+8 上凭空少 8 小时 —— 实测后果是"持久值永远显得比快照旧"，
+            # 回退永不触发。必须先显式贴上 UTC 再转 epoch，两条链路才同尺。
+            persisted_newer = (
+                updated_at is not None
+                and int(updated_at.replace(tzinfo=timezone.utc).timestamp()) > oldest_snapshot
+            )
+            if name in bank and not persisted_newer:
+                continue
+            bank[name] = _coerce_var_value(value)
+            fallback.append(name)
+    except Exception as e:  # noqa: BLE001 —— 回退失败只损失兜底，不拖垮预览
+        logger.warning("读取变量表当前值失败（预览无回退）：%s: %s",
+                       type(e).__name__, e)
     if not bank:
-        # 有快照但没一个变量对得上：仍然返回空命名空间，让
+        # 快照没有、变量表也没有：仍然返回空命名空间，让
         # friendly_undefined_error 走「还没记录到调用值，去点试一试」那句
         return ctx, empty
-    ctx["vars"] = {**ctx["vars"], "bank": bank}
+    ctx["vars"] = {**ctx["vars"], "global": bank}
     return ctx, PreviewSnapshot(
         used=True,
         stale=any(v.stale for v in used),
         ops=[PreviewSnapshotOp(**v.as_dict()) for v in used],
+        fallback=fallback,
     )
 
 
@@ -488,7 +552,7 @@ async def preview(
 ) -> PreviewResponse:
     """渲染一段模板。前端编辑器实时预览用。
 
-    传 ``project_id`` 时会把「上次快照」喂进 ``${vars.bank.*}``（仍**不执行**
+    传 ``project_id`` 时会把「上次快照」喂进 ``${vars.global.*}``（仍**不执行**
     前置步骤），并在 ``snapshot`` 里回传新鲜度标注所需的全部信息。
     ``project_id`` 是客户端传的：快照里含非敏感变量的真实片段，所以
     读之前必须过成员闸（见 ``_may_read_snapshots``），否则换个数字就能读
@@ -674,10 +738,21 @@ async def validate(
 @router.post("/try", response_model=TryResponse)
 async def try_expression(
     payload: TryRequest,
-    _user=Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+    user=Depends(get_current_user),
 ) -> TryResponse:
-    """单表达式试用。前端"试一试"按钮调这里。"""
-    ctx = _build_ctx(payload.request)
+    """单表达式试用。前端 VarInput 的 hover 回显调这里。"""
+    # 与实时预览同一条取数链路：有 project_id 就读快照 + 变量表当前值喂
+    # vars.global。⚠️ expression 是**裸表达式**（`vars.global.bcd`，没有 ${}），
+    # 而 referenced_bank_vars 只认占位符形式 —— 直接传会提取到空集、早早退成
+    # "没有快照"，hover 照样取不到值。这里包一层 ${} 再传。
+    if payload.project_id is not None:
+        ctx, _snap = await _build_ctx_with_snapshot(
+            payload.request, session, user, payload.project_id,
+            '${' + payload.expression + '}',
+        )
+    else:
+        ctx = _build_ctx(payload.request)
     # R2 红队 D2：裸 eval 无预算，range(1e8) 可卡死事件循环；压入 5s 渲染预算
     #（协作式 deadline，超时抛 render_timeout，经 _err_dict 脱敏返回）。
     begin_render()

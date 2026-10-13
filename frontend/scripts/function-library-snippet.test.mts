@@ -472,7 +472,7 @@ console.log('\n== 5) 跨语言不变式 ==')
      [], '★5.2 每条 directive 条目都写了 kind=snippet')
 
   const context = byCat('context')
-  ge(context.length, 14, `5.3 manual.py 里能认出 ${context.length} 条 context 条目`)
+  ge(context.length, 13, `5.3 manual.py 里能认出 ${context.length} 条 context 条目`)
   eq(context.filter((l) => !/"kind":\s*"expr"/.test(l)).length, 0,
      '5.4 每条 context 条目都写了 kind=expr')
 

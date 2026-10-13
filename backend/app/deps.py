@@ -16,7 +16,7 @@ from app.db import get_session
 from app.errors import AppError, ErrorCode
 from app.models.project import Project, ProjectMember
 from app.models.user import User
-from app.security import decode_access_token
+from app.security import decode_token_claims
 from app.services.audit_writer import write_audit
 
 
@@ -63,7 +63,8 @@ async def get_current_user(
     Header 格式：`Authorization: Bearer <jwt_token>`
 
     Raises:
-        AppError(UNAUTHORIZED): Header 缺失/格式错误/token 无效/用户已被删除或禁用
+        AppError(UNAUTHORIZED): Header 缺失/格式错误/token 无效/用户已被删除或禁用/
+            会话版本不符（单点登录下被新登录挤下线）
     """
     if not authorization:
         raise AppError(ErrorCode.UNAUTHORIZED, "缺少 Authorization 请求头")
@@ -73,7 +74,10 @@ async def get_current_user(
         raise AppError(ErrorCode.UNAUTHORIZED, "Authorization 格式应为 'Bearer <token>'")
     token = parts[1].strip()
 
-    username = decode_access_token(token)
+    claims = decode_token_claims(token)
+    if not claims:
+        raise AppError(ErrorCode.UNAUTHORIZED, "token 无效或已过期")
+    username = claims.get("sub")
     if not username:
         raise AppError(ErrorCode.UNAUTHORIZED, "token 无效或已过期")
 
@@ -85,6 +89,13 @@ async def get_current_user(
     # 禁用即时生效：禁用后已签发的 token 在下次鉴权时失效
     if getattr(user, "is_disabled", False):
         raise AppError(ErrorCode.UNAUTHORIZED, "账号已被禁用")
+
+    # 单点登录：token 的 sv（缺失按 0）与用户当前 session_version 不符即失效。
+    # 开关关闭时登录不自增版本，多头登录天然都相等；打开后每次新登录 +1，
+    # 旧 token 在此处被拒。文案刻意中性——不透露"别处登录"，只让前端跳登录页。
+    token_sv = claims.get("sv") or 0
+    if token_sv != (getattr(user, "session_version", 0) or 0):
+        raise AppError(ErrorCode.UNAUTHORIZED, "登录态已失效，请重新登录")
 
     return user
 

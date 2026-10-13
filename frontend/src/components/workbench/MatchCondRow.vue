@@ -55,6 +55,7 @@
         :bank-vars="bankVars"
         :bank-var-sources="bankVarSources"
         :request-ctx="requestCtx"
+        :project-id="projectId"
       />
     </td>
 
@@ -119,6 +120,8 @@ const props = withDefaults(defineProps<{
   // 必须与 VarInput 的同名 prop 保持同一个 union：TypeScript 里 interface 没有
   // 隐式索引签名，RequestCtx 不能赋值给 Record<string, any>，只标后者会报类型错。
   requestCtx?: RequestCtx | Record<string, any>
+  /** 项目 id：hover 回显 ${vars.global.*} 的值要读快照/变量表 */
+  projectId?: number | null
 }>(), {
   readonly: false,
   // 复制一份，避免调用方就地 mutate 共享的选项集常量

@@ -1,7 +1,7 @@
 """响应头 value 模板渲染：自动识别守卫 + 失败保底 + CR/LF 拦截。
 
 契约（与前端 varTokens.shouldRender / 手册 §6.2 三方对账，R2 契约审计）：
-仅“已知”（函数库函数名 / request. / faker. / path. / vars.bank. / vars.project.）
+仅“已知”（函数库函数名 / request. / faker. / path. / vars.global. / vars.global.）
 才求值，其余一律按字面量透出——未知表达式永不求值（防存量字面误伤）。
 """
 import json
@@ -47,11 +47,11 @@ def test_bare_expression_never_evaluated():    # R2-D1：裸表达式前端判 u
     assert _render_header_value("${'hi'}", _ctx(), 1, "X-H") == "${'hi'}"
 
 
-def test_project_var_renders():
-    # R2-D2/D6：vars.project.* 与 bank 对等可渲染（手册明示，后端须求值）
-    assert _header_expr_known("vars.project.token") is True
-    ctx = _ctx(vars={"bank": {}, "project": {"token": "p123"}})
-    assert _render_header_value("T-${vars.project.token}", ctx, 1, "X-T") == "T-p123"
+def test_global_var_renders():
+    # R2-D2/D6：vars.global.* 可渲染（手册明示，后端须求值）
+    assert _header_expr_known("vars.global.token") is True
+    ctx = _ctx(vars={"global": {"token": "p123"}})
+    assert _render_header_value("T-${vars.global.token}", ctx, 1, "X-T") == "T-p123"
 
 
 def test_dict_braces_expression_renders():

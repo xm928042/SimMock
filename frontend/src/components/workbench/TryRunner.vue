@@ -15,9 +15,14 @@
       与「实时预览」共享同一份模拟数据；点「测试发送」看该请求经 Mock 路由返回的完整响应。
     </div>
 
-    <request-context-form
+    <try-request-card
       v-model="localCtx"
-      v-model:open="ctxOpen"
+      :api-path="apiPath"
+      :api-match-type="apiMatchType"
+      :mock-base-url="mockBaseUrl"
+      :project-id="projectId || 0"
+      :sending="sending"
+      @send="onSend"
     />
 
     <div class="action-bar">
@@ -32,15 +37,6 @@
       </el-alert>
       <el-tooltip content="粘贴 curl / wget / PowerShell / fetch / HTTP 报文 / URL / JSON，自动解析并填入上方字段" placement="top">
         <el-button plain @click="openImport">粘贴导入</el-button>
-      </el-tooltip>
-      <el-tooltip content="用当前模拟请求真打一次 Mock 端点，查看完整响应" placement="top">
-        <el-button
-          type="primary"
-          plain
-          :loading="sending"
-          :disabled="!mockBaseUrl"
-          @click="onSend"
-        >测试发送</el-button>
       </el-tooltip>
       <el-tooltip v-if="exampleId" content="只做匹配判定，不写日志、不渲染、不触发外呼" placement="top">
         <el-button plain :loading="dryRunning" @click="onDryRun">仅匹配</el-button>
@@ -60,9 +56,18 @@
       show-icon
       class="dry-result"
     >
-      <template #title>{{ dryResult.would_be_selected ? '会命中当前模板' : dryResult.matches ? '条件满足但会被其他模板抢先' : '不命中当前模板' }}</template>
+      <!-- 逐条判定已渲染时一律不渲染标题：命中/未命中都由每行自己的标签表白，
+           标题再写一句「会命中当前模板」「不命中当前模板」就是重复（用户反馈
+           "改头不改尾"）。两种例外保留标题：
+           ① 条件快照拿不到、逐条判定没渲染 —— 没标题整块只剩图标；
+           ② 条件满足但被其他模板抢先 —— 逐条判定只会显示"命中"，
+              说不出被谁抢先，这句标题是唯一的信息来源。 -->
+      <template v-if="!dryCondLoaded || (dryResult.matches && !dryResult.would_be_selected)" #title>{{ dryResult.would_be_selected ? '会命中当前模板' : dryResult.matches ? '条件满足但会被其他模板抢先' : '不命中当前模板' }}</template>
       <template #default>
-        <div>{{ dryResult.reason }}</div>
+        <!-- 逐条判定会把每个条件的实况逐行列出；matches=false 时 reason 那句诊断
+             只是把其中一条换个说法再说一遍（用户实测反馈"同一件事说三遍"）。
+             条件快照拿不到、逐条判定没渲染时，才让 reason 兜底。 -->
+        <div v-if="dryResult.reason && (dryResult.matches || !dryCondLoaded)">{{ dryResult.reason }}</div>
         <div v-if="dryResult.candidates.length > 1" class="dry-chain">
           <div
             v-for="c in dryResult.candidates.slice(0, 4)"
@@ -71,13 +76,12 @@
             :class="{ 'is-hit': c.selected }"
           >
             <span>{{ c.selected ? '▶' : '·' }} {{ c.example_name }}{{ c.is_default ? '（默认）' : '' }}</span>
-            <span class="dry-score" :title="scoreTip(c.score)">{{ c.score ? `条件 ${c.score[0]} · 强 ${c.score[1]} · 长 ${c.score[2]}` : '不命中' }}</span>
+            <span class="dry-score" :title="scoreTip(c.score)">{{ c.score && c.score.length ? `条件 ${c.score[0]} · 强 ${c.score[1]} · 长 ${c.score[2]}` : '不命中' }}</span>
           </div>
         </div>
         <!-- 任务 5：逐条命中色（只读渲染；无条件快照/老接口字段缺失时整块隐藏） -->
         <div v-if="dryCondLoaded" class="dry-rows">
           <div class="dry-rows-title">逐条判定</div>
-          <div class="dry-rows-note">每条由前端按后端同口径近似计算，最终以后端汇总为准</div>
           <div
             v-for="(r, i) in dryRows"
             :key="i"
@@ -273,12 +277,14 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { RequestCtx } from '@/api/template'
+import type { MatchType } from '@/api/apis'
 import { getExample, matchTestExample } from '@/api/examples'
 import type { ApiExample } from '@/api/examples'
-import RequestContextForm from './RequestContextForm.vue'
+import TryRequestCard from './TryRequestCard.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
 import { copyToClipboard } from '@/utils/clipboard'
 import { IMPORT_FORMAT_LABEL, parseImport } from '@/utils/importRequest'
+import { pathForParamExtraction } from '@/utils/tryRequestCard'
 import { ctxEquals } from '@/utils/requestCtxSync'
 import {
   createBlobSlot,
@@ -295,8 +301,9 @@ const props = defineProps<{
   requestCtx?: RequestCtx
   mockBaseUrl?: string
   /** 当前 API 的 path（如 /test），打开试一试时填进模拟请求的 path 默认值 */
-  /** 当前 API 的 path（如 /test），打开试一试时填进模拟请求的 path 默认值 */
   apiPath?: string
+  /** 当前 API 的匹配方式。只有 template 才在卡片里推导 path_params 回显 */
+  apiMatchType?: MatchType
   /** 当前编辑的模板 id（dry-run 命中测试用；无 id 时隐藏该按钮） */
   exampleId?: number | null
   /** 外呼风险提示（前置步骤/http_函数），非空则发送前二次确认 */
@@ -308,6 +315,10 @@ const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
   (e: 'update:requestCtx', v: RequestCtx): void
   (e: 'refill', mode: 'merge' | 'overwrite'): void
+  /** 试运行发送完成（成功或失败都发）：前置步骤可能刚写回了新的全局变量值，
+      宿主该重跑预览，否则编辑器里那份预览还是旧值（用户 2026-10-12 反馈：
+      "试一试之后变量更新了，预览里没有实时更新"）。 */
+  (e: 'sent'): void
 }>()
 
 const open = computed({
@@ -315,14 +326,20 @@ const open = computed({
   set: (v) => emit('update:visible', v),
 })
 
-/** REQ-063：窄屏抽屉全屏化 */
-const drawerSize = computed(() => {
-  if (typeof window === 'undefined') return '40%'
-  return window.innerWidth < 900 ? '95%' : '40%'
-})
+/**
+ * REQ-063：窄屏抽屉全屏化。
+ *
+ * 用响应式宽度而不是在 computed 里裸读 window.innerWidth：那个值不是响应式依赖，
+ * computed 只在对它求值那一刻读一次，之后用户拖窄窗口**不会变**（UI 测试实测：
+ * 820px 视口下抽屉仍是 40% = 328px，请求卡被压成一条）。挂 resize 监听把新宽度
+ * 推进响应式源，computed 才会重算。
+ */
+const winWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1440)
+function onWinResize() { winWidth.value = window.innerWidth }
+if (typeof window !== 'undefined') window.addEventListener('resize', onWinResize)
+const drawerSize = computed(() => (winWidth.value < 900 ? '95%' : '40%'))
 
 const localCtx = ref<RequestCtx>(cloneCtx(props.requestCtx))
-const ctxOpen = ref(true)
 
 watch(
   () => props.visible,
@@ -538,7 +555,10 @@ const sendResult = ref<SendResp | null>(null)
 
 function buildSendUrl(): string {
   const base = (props.mockBaseUrl || '').replace(/\/$/, '')
-  const rawPath = localCtx.value.path || '/'
+  // 路径里可能还留着用户刚打、还没失焦摘走的查询串与 fragment（卡片 @change 才摘）。
+  // 查询的唯一真相是 ctx.query，下面会逐项 append —— 不裁掉这里，同一个键就发两遍；
+  // fragment 浏览器发送时本就会丢掉，留着只会让 URL 显示与实际请求不一致。
+  const rawPath = pathForParamExtraction(localCtx.value.path) || '/'
   const path = rawPath.startsWith('/') ? rawPath : '/' + rawPath
   const url = new URL(base + path, typeof window !== 'undefined' ? window.location.origin : 'http://localhost')
   const q = localCtx.value.query || {}
@@ -686,6 +706,9 @@ async function onSend() {
     }
   } finally {
     sending.value = false
+    // 无论成功失败都通知：失败时前置步骤可能也跑了（部分写回），
+    // 宿主重跑预览不亏；且失败信息已经在 sendResult 里展示，不需要再发一次。
+    emit('sent')
   }
 }
 
@@ -824,7 +847,10 @@ function dryRowTitle(r: DryRow): string {
  * 不解释就是三个没来源的数字，用户既看不懂也没法据此改条件。
  */
 function scoreTip(score: number[] | null): string {
-  if (!score) return '不命中'
+  // null 与空数组都要判：空数组是 truthy，只判 !score 会拼出
+  // "条件 undefined · 强 undefined · 值长度 undefined"（后端目前只发 null
+  // 或非空数组，但契约不该靠"目前"兜底）。
+  if (!score || !score.length) return '不命中'
   return `精确度：条件 ${score[0]} · 强约束 ${score[1]} · 值长度 ${score[2]}（越大越优先）`
 }
 async function onDryRun() {
@@ -918,6 +944,7 @@ function statusColor(code: number): string {  if (code >= 200 && code < 300) ret
  */
 onBeforeUnmount(() => {
   blobSlot.dispose()
+  if (typeof window !== 'undefined') window.removeEventListener('resize', onWinResize)
 })
 </script>
 
@@ -940,6 +967,12 @@ onBeforeUnmount(() => {
 .match-alert { margin-top: 8px; }
 /* REQ-017：外呼风险提示与 dry-run 结果 */
 .try-risk, .dry-result { margin-bottom: 8px; }
+/* EP 默认 warning 是 #e6a23c 字配 #fdf6ec 底，对比度只有 2.04:1 —— 这条是「真实
+   发送会写日志、可能外呼」的安全警告，不能让人费力读。局部覆盖成 #8a5a00（同底
+   约 5.4:1，过 AA）。全站 EP warning 一起改属于主题级决策，不在本次范围。 */
+.try-risk :deep(.el-alert__title),
+.try-risk :deep(.el-alert__description) { color: #8a5a00; }
+.try-risk :deep(.el-alert__icon) { color: #b45309; }
 /* 粘贴导入弹窗 */
 .imp-desc { font-size: 12px; color: #909399; margin-bottom: 8px; line-height: 1.5; }
 .imp-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
@@ -962,13 +995,18 @@ onBeforeUnmount(() => {
 /* 任务 5：dry-run 逐条命中色 */
 .dry-rows { margin-top: 6px; border-top: 1px dashed #ebeef5; padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
 .dry-rows-title { font-size: 12px; font-weight: 600; color: #606266; }
-.dry-rows-note { font-size: 11px; color: #909399; }
+/* .dry-rows-note 已随元素一起删除（2026-10-12：那句"仅供参考"是纯免责、
+   零信息量，用户反馈"废话一堆"）。样式不留，否则下一个人会以为还有地方在用。 */
 .dry-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .dry-row-key { color: #606266; font-weight: 500; flex-shrink: 0; }
 .dry-row-op { color: #909399; flex-shrink: 0; }
 .dry-row-expected { color: #606266; flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dry-row-actual { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #303133; background: #f5f7fa; border-radius: 3px; padding: 1px 6px; }
-.action-bar { display: flex; gap: 8px; align-items: center; flex-wrap: nowrap; overflow-x: auto; }
+/* ⚠️ flex-wrap 必须是 wrap：下面 .try-risk 的 flex-basis 是 100%（要独占一行），
+   nowrap 下它换不了行，只能被同排 4 个 flex-shrink:0 的按钮挤成一条缝 —— 实测
+   1024–1440px（含常见笔记本 1366/1440）下警告内容盒只有 35–114px 宽、逐字竖排，
+   安全警告在最该被读到的时刻读不到。按钮改为换行而不是横向滚动。 */
+.action-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; overflow-x: auto; }
 .action-bar .el-button { white-space: nowrap; flex-shrink: 0; }
 .action-bar .try-risk { flex: 1 1 100%; }
 /* REQ-019：历史试跑 */

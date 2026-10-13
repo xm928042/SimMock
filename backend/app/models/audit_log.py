@@ -9,12 +9,12 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     BigInteger,
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     JSON,
     String,
 )
+from app.models.types import UTCDateTime
 from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
 
 from app.db import Base
@@ -58,7 +58,7 @@ class AuditLog(Base):
     resource_name = Column(String(200), nullable=True)
     snapshot_before = Column(JSON, nullable=True)
     snapshot_after = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow, index=True)
+    created_at = Column(UTCDateTime, default=_utcnow, index=True)
 
     def __repr__(self) -> str:
         return (

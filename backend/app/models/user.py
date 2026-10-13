@@ -7,7 +7,8 @@ Mock API Platform V1 用户体系：
 """
 
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, Integer, String
+from sqlalchemy import Boolean, Column, Integer, String
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -47,12 +48,18 @@ class User(Base):
     # 下次登录强制改密（改密成功后清 False）。REQ-035。
     must_change_password = Column(Boolean, nullable=False, default=False, server_default="0")
 
+    # 单点登录会话版本。JWT 带 sv 声明携带签发时的版本号，每次"单点登录"
+    # 开关生效下的新登录 +1；鉴权时 token 的 sv 与当前值不等即失效（挤下线）。
+    # 开关关闭时登录不自增，多处登录互不影响；存量 token 无 sv 声明按 0 处理，
+    # 与本列默认值 0 相等，向前兼容。
+    session_version = Column(Integer, nullable=False, default=0, server_default="0")
+
     # 用 lambda 确保 default 在每次插入时取当前时间，而不是模块加载时
     created_at = Column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+        UTCDateTime, default=lambda: datetime.now(timezone.utc)
     )
     updated_at = Column(
-        DateTime(timezone=True),
+        UTCDateTime,
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
     )

@@ -10,10 +10,10 @@
   - 新建/编辑/删除走既有 bank-variables 接口；来源列只读展示，不可编辑。
   - 编辑时若值尚未明文，先拉明文再开弹窗，避免把掩码串当真值存回去。
     ⚠️ 列表端点已分页（2026-10-10），所以「拉明文」要**翻页找**那一行，
-    只取第 1 页会把第 3 页的变量误判成「取不到明文」——见 ensurePlaintext。
+
   - 列表是服务端分页（PAGE_SIZE=20）：筛选在**后端**做，前端只筛当前这页
     是错的（total 还是未筛前的数，翻页会漏项）。见 api/bank.ts 的 listVariables。
-  - 切页/查询/重置**不清空**明文缓存（revealedIds / plainCache 按 id 存）：
+
     用户翻页是为了看别的变量，不是为了丢明文。只有三种情况会清：换项目
     （id 会撞车，见 watch）、编辑保存、删除。
   - 页头没有「刷新」按钮：查询/重置已经覆盖重取的需求（与资源库页同一处置）。
@@ -153,7 +153,11 @@
       <el-table-column prop="name" label="变量名" min-width="140" resizable />
       <el-table-column label="值" min-width="220" show-overflow-tooltip resizable>
         <template #default="{ row }">
-          <span class="vars-value">{{ displayValue(row) }}</span>
+          <!-- 2026-10-13：点击值本身打开放大窗口（原来放大入口只在操作列的图标里，
+               要瞄着一行末尾点；数据银行抽屉那边同步改成点值）。 -->
+          <span v-if="row.value" class="vars-value vars-value-clickable"
+            title="点击放大查看" @click="openExpand(row)">{{ row.value }}</span>
+          <span v-else class="vars-empty">—</span>
           <!--
             查看/隐藏改图标式（2026-10-10）：原来是文字按钮「查看」/「隐藏」，
             一行里两枚 60px 宽的文字按钮把值本身挤成几十像素（一行变量值根本
@@ -190,22 +194,10 @@
                  值列 min-width 220 是最宽的一列，窄屏下它是第一个被挤出去的。
                  且两者都是「看这一行」的操作，放在一起不拆。 -->
             <span class="vars-value-ops">
-              <el-tooltip :content="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'" placement="top">
-                <span class="vars-op-wrap">
-                  <el-button
-                    link
-                    class="vars-op-btn"
-                    :icon="revealedIds.has(row.id) ? Hide : View"
-                    :loading="revealingId === row.id"
-                    :aria-label="revealedIds.has(row.id) ? '隐藏明文' : '查看明文'"
-                    @click="toggleReveal(row)"
-                  />
-                </span>
-              </el-tooltip>
               <!-- 放大：值可能极长（一整份 JSON / 私钥），单元格看不完、列的
                    overflow-tooltip 也会被窗口裁掉。⚠️ 没点过「查看」时**先拉
                    明文** —— 掩码串放大没意义，弹窗里就是一串 abc***。
-                   取不到明文（403）就不弹窗，ensurePlaintext 里已给过 toast。
+
                    ⚠️ 文案是「放大查看」而不是照抄 BankOpDialog 的「放大编辑」：
                    那边的弹窗能改能存，这边是**只读**查看器（textarea readonly、
                    页脚只有关闭）。写「编辑」会让人以为进去能改，改完还能保存，
@@ -216,7 +208,7 @@
                     link
                     class="vars-op-btn"
                     :icon="FullScreen"
-                    :loading="expandingId === row.id"
+                    :loading="false"
                     aria-label="放大查看"
                     @click="openExpand(row)"
                   />
@@ -261,7 +253,7 @@
   <!-- 新建/编辑对话框：三字段 + 来源只读行（照抄 DataBankDrawer 变量弹窗） -->
     <!-- 已选变量：与调用日志/资源库同一处置（可核对、可单条移除）。
          ⚠️ 放在 .mp-page **外面**：.mp-page 有 overflow:hidden，留在里面会被裁。
-         ⚠️ 值列显示掩码还是明文，跟主表同一套逻辑（displayValue）—— 弹窗里
+         2026-10-13：掩码机制已整体移除，弹窗与主表都直接用 row.value。
             突然露出明文会造成「这里不用权限」的错觉。 -->
     <!-- ⚠️ 列宽合计必须 < 弹窗内容宽（720 - 左右 padding 40 = 680），否则弹窗里
          出横向滚动条（用户反馈「尽量不要有横向滚动条一屏展示」）。
@@ -274,7 +266,7 @@
         <el-table-column prop="name" label="变量名" min-width="140" show-overflow-tooltip />
         <el-table-column label="值" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">
-            <span class="vars-value">{{ displayValue(row) }}</span>
+            <span class="vars-value">{{ row.value }}</span>
           </template>
         </el-table-column>
         <el-table-column label="来源" width="90">
@@ -358,11 +350,9 @@ import {
   Delete,
   Edit,
   FullScreen,
-  Hide,
   Plus,
   RefreshLeft,
   Search,
-  View,
 } from '@element-plus/icons-vue'
 import {
   MAX_PAGE,
@@ -451,21 +441,8 @@ async function loadSourceOptions() {
   }
 }
 /** 已明文展示的行 id；掩码行不在此集合 */
-const revealedIds = ref<Set<number>>(new Set())
-/** 明文缓存（id → 明文值），只在内存里放，不落盘 */
-const plainCache = ref<Record<number, string>>({})
-const revealingId = ref<number | null>(null)
-
-function displayValue(row: BankVariable): string {
-  if (revealedIds.value.has(row.id)) return plainCache.value[row.id] ?? row.value ?? ''
-  return row.value ?? ''
-}
-
-/** 丢掉所有已揭示的明文。只在**值可能来自别的项目**时才能调（见下方两处）。 */
-function clearPlaintext() {
-  revealedIds.value = new Set()
-  plainCache.value = {}
-}
+// 2026-10-13：去掉「值掩码 + 查看明文」整套机制（用户要求全局变量直接显示明文）。
+// 列表统一 masked=false（2026-10-13 起去掉掩码/查看明文整套机制），值列与弹窗直接用 row.value。
 
 /**
  * 拉当页数据（掩码口径）。
@@ -486,12 +463,12 @@ async function reload(p = 1) {
   const size = pageSize.value
   try {
     let { data } = await listVariables(projectId.value, {
-      page: target, pageSize: size, masked: true, ...query,
+      page: target, pageSize: size, masked: false, ...query,
     })
     if (data.items.length === 0 && target > 1) {
       target -= 1
       ;({ data } = await listVariables(projectId.value, {
-        page: target, pageSize: size, masked: true, ...query,
+        page: target, pageSize: size, masked: false, ...query,
       }))
     }
     rows.value = data.items
@@ -537,65 +514,20 @@ function onSizeChange(size: number) {
  * 按 `page_size=200`（后端上界）一页页翻，翻到就停；翻过的行顺手进明文缓存，
  * 同一个项目里再点别的行就不用重新拉了。`silent: true` 是为了 403 只弹一次。
  */
-async function ensurePlaintext(row: BankVariable): Promise<boolean> {
-  if (plainCache.value[row.id] !== undefined) return true
-  revealingId.value = row.id
-  try {
-    for (let p = 1; ; p++) {
-      const { data } = await listVariables(projectId.value, {
-        page: p, pageSize: MAX_PAGE_SIZE, masked: false, silent: true,
-      })
-      for (const v of data.items) plainCache.value[v.id] = v.value ?? ''
-      if (plainCache.value[row.id] !== undefined) return true
-      // 翻完了还没有 → 真没有，不是「还没翻到」（total 是筛选后总数，这里不过滤）
-      if (p * MAX_PAGE_SIZE >= data.total) break
-    }
-    ElMessage.error('未取到该变量的明文，请刷新后重试')
-    return false
-  } catch (e: unknown) {
-    const status = (e as { response?: { status?: number } })?.response?.status
-    ElMessage.error(status === 403 ? '无权查看变量明文' : '加载明文失败，请稍后再试')
-    return false
-  } finally {
-    revealingId.value = null
-  }
-}
-
-async function revealValue(row: BankVariable) {
-  if (await ensurePlaintext(row)) revealedIds.value.add(row.id)
-}
-
-function toggleReveal(row: BankVariable) {
-  if (revealedIds.value.has(row.id)) revealedIds.value.delete(row.id)
-  else void revealValue(row)
-}
 
 // ---- 放大查看（2026-10-10）----
 const expandVisible = ref(false)
 const expandTitle = ref('')
 const expandText = ref('')
-/** 正在为哪一行取明文（⛶ 图标的 loading 态）。与 revealingId 分开：两枚按钮
- *  都可能同时在飞（用户连点「查看」和「放大」），共用一个 id 会互相抢 loading。 */
-const expandingId = ref<number | null>(null)
 
 /**
- * 放大弹窗。**先拉明文再开** —— 直接显示 row.value 的话，未揭示的行弹出来
- * 是一串掩码（abc***），用户会以为变量本身就是这个值。
- *
- * ⚠️ 走的是 ensurePlaintext 那条通道（成员权限 + 403 提示），不走编辑弹窗的
- * 表单：取不到明文时直接 return 不开弹窗，toast 已在 ensurePlaintext 里给过，
- * 再弹一个空的弹窗只会让人以为「这个变量没有值」。
+ * 放大弹窗。2026-10-13 掩码机制整体移除后不再需要"先拉明文"—— 列表本身就是
+ * masked=false，row.value 即明文，直接开弹窗。
  */
-async function openExpand(row: BankVariable) {
-  expandingId.value = row.id
-  try {
-    if (!(await ensurePlaintext(row))) return
-    expandTitle.value = `变量值：${row.name}`
-    expandText.value = plainCache.value[row.id] ?? ''
-    expandVisible.value = true
-  } finally {
-    expandingId.value = null
-  }
+function openExpand(row: BankVariable) {
+  expandTitle.value = `变量值：${row.name}`
+  expandText.value = row.value ?? ''
+  expandVisible.value = true
 }
 
 // ---- 新建/编辑 ----
@@ -614,12 +546,10 @@ const rules: FormRules = {
 async function openDialog(row?: BankVariable) {
   if (!canEdit.value) return
   if (row) {
-    // 先拿明文再开弹窗：否则值框里是掩码串，保存会把掩码当真值写回去
-    if (!(await ensurePlaintext(row))) return
     form.value = {
       id: row.id,
       name: row.name,
-      value: plainCache.value[row.id] ?? '',
+      value: row.value ?? '',
       description: row.description ?? '',
     }
     editingSource.value = row.source || ''
@@ -646,10 +576,7 @@ async function onSave() {
     // 这种没有报错的静默失效。省略参数 = 全清。
     invalidateBankVars()
     dialogVisible.value = false
-    // 值变了，旧明文就是脏的：按 id 精确作废（别的一律留着，见 reload 的注释）
     if (f.id) {
-      revealedIds.value.delete(f.id)
-      delete plainCache.value[f.id]
       await reload(page.value)
     } else {
       // 新建后必须翻到**最后一页**：列表按 id 升序、每页 20 条，新变量必然排在
@@ -668,8 +595,6 @@ async function onDelete(row: BankVariable) {
   await deleteVariable(projectId.value, row.id)
   ElMessage.success('已删除')
   invalidateBankVars()
-  revealedIds.value.delete(row.id)
-  delete plainCache.value[row.id]
   await reload(page.value)
 }
 
@@ -721,10 +646,6 @@ async function onBatchDelete() {
     // ⚠️ api.post 返回的是 AxiosResponse，正文在 .data（本仓的信封约定，
     //   见 scripts/project-vars.test.mts 里「读 .data.items 而不是整个 .data」那条）
     const res = (await batchDeleteVariables(projectId.value, selectedIds.value)).data
-    for (const id of res.deleted) {
-      revealedIds.value.delete(id)
-      delete plainCache.value[id]
-    }
     if (res.failed.length === 0) {
       ElMessage.success(`已删除 ${res.deleted.length} 个变量`)
     } else if (res.deleted.length === 0) {
@@ -754,7 +675,6 @@ watch(
     projectId.value = Number(id)
     // ⚠️ 换项目必须清：明文缓存是**按 id 存**的，两个项目的变量 id 会撞车，
     // 不清就会出现「在新项目里看到上一个项目的变量明文」。
-    clearPlaintext()
     keyword.value = ''
     sourceFilter.value = ''
     page.value = 1
@@ -778,6 +698,10 @@ watch(
   margin-right: 8px;
   word-break: break-all;
 }
+/* 可点击的值单元格（2026-10-13）：点值本身开放大窗口，不再只靠操作列那枚图标。
+   与数据银行抽屉的 .db-cell-clickable 同一套 affordance。 */
+.vars-value-clickable { cursor: pointer; border-radius: 3px; }
+.vars-value-clickable:hover { background: rgba(64, 158, 255, 0.12); text-decoration: underline; text-decoration-style: dotted; }
 /* 值列右侧那两枚图标按钮：inline-flex + 4px 间距，跟着值一起排在一行末尾。
    原来是两枚文字按钮（各约 60px 宽），值本身被挤到只剩几十像素 —— 这一列
    的主内容恰恰是值。 */

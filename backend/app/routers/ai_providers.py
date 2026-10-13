@@ -52,6 +52,9 @@ class AIProviderPayload(BaseModel):
     base_url: str = Field(..., min_length=1, max_length=500)
     model: str = Field(..., min_length=1, max_length=100)
     default_timeout_s: int = Field(180, ge=5, le=300)
+    # token 预算（max_tokens 基准）：不传=后端默认 4000。取值域与项目域一致。
+    # 走 AIConfig.max_tokens（0049，两域同一张表，无需再迁移）。
+    default_max_tokens: int | None = Field(None, ge=256, le=200_000)
     default_proxy_url: str | None = Field(None, max_length=500)
     # 托管 Key（write-only）：缺省=纯模板；非空=托管可用（加密落库，永不回显）
     api_key: str | None = Field(None, max_length=500,
@@ -67,6 +70,8 @@ class AIProviderUpdate(BaseModel):
     base_url: str | None = Field(None, min_length=1, max_length=500)
     model: str | None = Field(None, min_length=1, max_length=100)
     default_timeout_s: int | None = Field(None, ge=5, le=300)
+    # token 预算：不传=不动；显式 null=清空（回落后端默认 4000）
+    default_max_tokens: int | None = Field(None, ge=256, le=200_000)
     default_proxy_url: str | None = Field(None, max_length=500)
     # 托管 Key（write-only）：缺省不动；非空=重设；空串=清除（转纯模板）
     api_key: str | None = Field(None, max_length=500,
@@ -83,6 +88,8 @@ class AIProviderRead(BaseModel):
     base_url: str
     model: str
     default_timeout_s: int
+    # token 预算**生效值**（NULL → 4000）。与项目域 AIConfigRead 同口径。
+    default_max_tokens: int = 4000
     default_proxy_url: str | None = None
     # 托管标记（布尔，非回显）：True=托管可用，False=纯模板
     has_hosted_key: bool = False
@@ -102,6 +109,7 @@ def _read(p: AIConfig) -> AIProviderRead:
     return AIProviderRead(
         id=p.id, name=p.name, api_format=p.api_format, base_url=p.base_url,
         model=p.model, default_timeout_s=p.timeout_s,
+        default_max_tokens=getattr(p, "max_tokens", None) or 4000,
         default_proxy_url=p.proxy_url,
         # G2：按有效 Key 计算（解密出非空明文才算托管；空标记/坏密文视为纯模板）
         has_hosted_key=_row_hosted(p),
@@ -158,6 +166,7 @@ async def create_provider(session: SessionDep, _: AdminDep, payload: AIProviderP
         name=payload.name, api_format=payload.api_format,
         base_url=_check_url(payload.base_url), model=payload.model,
         timeout_s=payload.default_timeout_s,
+        max_tokens=payload.default_max_tokens,
         proxy_url=_check_proxy(payload.default_proxy_url),
         api_key_enc=encrypt_secret(api_key) if api_key else None,
         is_enabled=payload.is_enabled, priority=payload.sort_order,
@@ -182,6 +191,9 @@ async def update_provider(session: SessionDep, _: AdminDep,
         p.proxy_url = _check_proxy(data.pop("default_proxy_url"))
     if "default_timeout_s" in data:
         p.timeout_s = data.pop("default_timeout_s")
+    if "default_max_tokens" in data:
+        # 显式 null = 清空（回落后端默认 4000），与"缺省不动"区分
+        p.max_tokens = data.pop("default_max_tokens")
     if "sort_order" in data:
         p.priority = data.pop("sort_order")
     if "api_key" in data:

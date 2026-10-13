@@ -3,7 +3,7 @@
  *
  * 后端把「前置步骤上次捕获到的结构」落一行（见
  * `backend/app/services/capture_cache.py`），响应模板的实时预览拿它喂
- * `${vars.bank.*}` —— 这样不必每次点「试一试」编辑器里也能看到变量。
+ * `${vars.global.*}` —— 这样不必每次点「试一试」编辑器里也能看到变量。
  *
  * **标注是硬要求，不是装饰。** 本项目已经吃过两次「绿灯 + 静默死」的亏
  * （见 BankOpDialog.vue 里 applyPreview 的注释：「让人相信一条**测过但没测
@@ -30,6 +30,9 @@ export interface SnapshotLabel {
   stale: boolean
   /** 展示用提示（说明这个值来自哪条操作 / 什么都不是） */
   detail: string
+  /** B 方案回退的变量名（值来自变量表当前值，不是上次捕获）。可选举善：
+   *  只有模板预览的回退路径会产生它，数据银行那边的快照标注用不到 */
+  fallback?: string[]
 }
 
 /**
@@ -47,13 +50,29 @@ export function snapshotLabel(
   snapshot: PreviewSnapshot | null | undefined,
   now: number = Date.now(),
 ): SnapshotLabel {
-  if (!snapshot || !snapshot.used || !snapshot.ops.length) {
-    return { text: '', stale: false, detail: '' }
+  const fallback = snapshot?.fallback ?? []
+  const empty: SnapshotLabel = { text: '', stale: false, detail: '', fallback: [] }
+  if (!snapshot || !snapshot.used) {
+    return empty
+  }
+  // 没有 ops 但有回退值：整份预览全靠变量表当前值撑着（可能从未跑过试运行）。
+  // 必须说清来源，否则用户会把"变量页的值"当成"这次请求会拿到的值"。
+  // ops 空且 fallback 也空 = 脏响应（used=true 却什么都没给），保持不出声。
+  if (!snapshot.ops.length) {
+    return fallback.length
+      ? {
+          text: '变量页当前值',
+          stale: false,
+          detail: '非上次捕获，跑一次「试一试 → 测试发送」后更准确',
+          fallback,
+        }
+      : empty
   }
   const newest = snapshot.ops.reduce(
     (acc, op) => Math.max(acc, op.captured_at || 0), 0,
   )
   const names = snapshot.ops.map(op => op.op_name).filter(Boolean)
+  const fbDetail = fallback.length ? ` · ${fallback.join('、')} 取变量页当前值` : ''
   const detail = names.length ? `来自操作「${names.join('」「')}」` : ''
   if (snapshot.stale) {
     return {
@@ -61,13 +80,15 @@ export function snapshotLabel(
       stale: true,
       // stale 时把时间也说出来：用户需要知道这份"旧值"到底旧到什么程度，
       // 只说"改之前的值"不足以判断还值不值得参考
-      detail: `${detail} · 那次调用是${snapshotAge(newest, now)}`,
+      detail: `${detail} · 那次调用是${snapshotAge(newest, now)}${fbDetail}`,
+      fallback,
     }
   }
   return {
     text: `上次调用的值 · ${snapshotAge(newest, now)}`,
     stale: false,
-    detail,
+    detail: `${detail}${fbDetail}`,
+    fallback,
   }
 }
 
@@ -111,6 +132,6 @@ export function opSnapshotLabel(
   return {
     text: `上次调用的值 · ${age}`,
     stale: false,
-    detail: '接口预览区里的 ${vars.bank.*} 用的就是这次的值',
+    detail: '接口预览区里的 ${vars.global.*} 用的就是这次的值',
   }
 }

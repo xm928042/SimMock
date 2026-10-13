@@ -4,7 +4,7 @@
 - op_type = db_query      数据库查询（引用 datasource_id；MVP 只读 SELECT）
 - op_type = http_request  接口请求（复用 mock 引擎的 SSRF 防护）
 操作产出 JSON 后按 capture_rules 用 JSONPath 提取值存入银行变量
-（请求期上下文 ${vars.bank.*}；试运行接口可直接调试）。
+（请求期上下文 ${vars.global.*}；试运行接口可直接调试）。
 """
 
 from datetime import datetime, timezone
@@ -12,13 +12,13 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     JSON,
     String,
     Text,
 )
+from app.models.types import UTCDateTime
 
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
@@ -90,9 +90,9 @@ class BankOperation(Base):
     # 写入标志（0037）：False=只读 SELECT；True=允许写入但仅自建源
     is_write = Column(Boolean, nullable=False, default=False)
     description = Column(String(500), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+        UTCDateTime, default=_utcnow, onupdate=_utcnow
     )
 
     def __repr__(self) -> str:  # pragma: no cover

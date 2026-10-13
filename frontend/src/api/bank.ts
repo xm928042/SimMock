@@ -650,6 +650,8 @@ export interface AIConfig {
   api_format: AIProtocol
   proxy_url?: string | null
   timeout_s: number
+  /** token 预算**生效值**（后端回显：没配 → 4000）。非 null 即当前基准。 */
+  max_tokens?: number
   remark?: string | null
   is_active: boolean
   has_key: boolean

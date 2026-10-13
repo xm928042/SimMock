@@ -1263,7 +1263,7 @@ async def test_r1_mock_render_project_gate_then_snapshot_serves(session):
         await session.commit()
         session.add(ApiExample(api_id=api.id, name="默认", is_default=True,
                                response_format="json",
-                               response_body='{"tk": "${vars.bank.tk}"}'))
+                               response_body='{"tk": "${vars.global.tk}"}'))
         await session.commit()
         # 项目授权有效：匿名公开渲染照常 200 出数（调用对所有人开放）
         r = await c.get(f"/mock/{p1.code}/v")
@@ -1371,7 +1371,7 @@ async def test_r1_mock_denied_optional_step_uses_fallback(session):
                               Api.path == "/w"))).scalar_one()
         session.add(ApiExample(api_id=api.id, name="默认", is_default=True,
                                response_format="json",
-                               response_body='{"tk": "${vars.bank.tk}"}'))
+                               response_body='{"tk": "${vars.global.tk}"}'))
         await session.commit()
         r = await c.get(f"/mock/{p1.code}/w")
         assert r.status_code == 200, r.text

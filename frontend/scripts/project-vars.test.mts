@@ -400,124 +400,52 @@ console.log('\n== 2b) 「新建变量」挪进筛选行 ==')
   yes(/openDialog/.test(code) && /<el-icon><plus \/><\/el-icon>/.test(createBtn),
      '（防误伤）openDialog 实现还在，且 plus 图标没丢')
 }
-
 /* ===========================================================================
- * 2c) 2026-10-10 二轮：值列「查看/隐藏」改图标式
+ * 2d) 2026-10-13 三轮：值列「放大查看」—— 点值本身 + 共享 CodeExpandDialog
+ *
+ * 这一轮的三个变化（每一条都从缺陷来）：
+ *   ① 值列的 el-tooltip 悬浮层废弃 → **点值本身**开放大窗口。悬浮层的毛病：
+ *      多行值与 850 字符长值仍被 popper 的 max-width 截断、要看一眼先等 150ms。
+ *   ② 弹窗从本地 el-dialog 换成共享 `<code-expand-dialog>`（与 BankOpDialog /
+ *      DataBankDrawer 同一份实现）。width / append-to-body / textarea 只读 /
+ *      页脚只有关闭 这些属性随之搬到 CodeExpandDialog 自己的测试里去守，
+ *      这里只验「本页接对了」—— 否则同一条规格要在三处各抄一份。
+ *   ③ 掩码 + 查看明文整套机制移除（用户要求全局变量直接显示明文），
+ *      openExpand 不再先拉明文。
  * ========================================================================= */
-console.log('\n== 2c) 值列查看/隐藏改图标 ==')
+console.log('\n== 2d) 值列「放大查看」（点值本身 + 共享弹窗）==')
 {
-  // 缺陷：原来两枚 60px 宽的**文字**按钮（「查看」/「隐藏」）挤在值后面，
-  //   值本身只剩几十像素，一行的变量值根本看不完 —— 而这页的主内容就是值。
-  yes(!/\{\{ revealedIds\.has\(row\.id\) \? '隐藏' : '查看' \}\}/.test(stripAll(view)),
-     '★值列不再是「查看/隐藏」文字按钮')
-  // 三枚图标存在性（运行时 vue-tsc 会因未定义变量报错，但那是另一道闸；
-  //   这里断的是「图标真的从 @element-plus/icons-vue 导入了」，
-  //   防的是有人写了个同名本地组件、形状对了来源错了）
-  const icons = /import \{([^}]*)\} from '@element-plus\/icons-vue'/.exec(code)?.[1] ?? ''
-  for (const name of ['View', 'Hide', 'FullScreen']) {
-    yes(new RegExp(`\\b${name}\\b`).test(icons), `（前提）${name} 图标从 @element-plus/icons-vue 导入`)
-  }
-  // ⚠️ 两态必须都真的用上：只绑 `:icon="View"` 的话，点了永远看不到变化
-  //   （用户不知道现在是明文还是掩码）。断的是**完整三元表达式**，
-  //   `Hide` 出现在 import 里就够了 —— 那只是「导入了没用」。
-  yes(/:icon="revealedIds\.has\(row\.id\) \? Hide : View"/.test(tpl),
-     '★查看/隐藏两态由 revealedIds 驱动（三元绑定，不是死的 View）')
-  // tooltip 文案要跟着变（按钮已没有文字，文案是唯一的解释）
-  yes(/:content="revealedIds\.has\(row\.id\) \? '隐藏明文' : '查看明文'"/.test(tpl),
-     '★tooltip 文案跟着两态变（图标按钮的唯一文字说明）')
-  // ⛶ 的 tooltip 文案**故意**是「放大查看」而不是照抄 BankOpDialog 的「放大编辑」：
-  //   那边能改能存，这边是只读查看器（textarea readonly + 页脚只有关闭）。
-  //   写「编辑」会让人以为进去能改且改完能存，而改动静默丢失。
-  //   断死它是为了让「为什么与参照物不一样」有据可查，而不是被当成抄漏了。
-  yes(/<el-tooltip content="放大查看"/.test(tpl), '★⛶ 的 tooltip 文案是「放大查看」（只读，不是「放大编辑」）')
-  yes(!/content="放大编辑"/.test(tpl), '（对照）本页没有「放大编辑」文案（会误导成可改可存）')
-  // ⚠️★★ 本组最承重的一条：**disabled 的按钮不派发 mouseenter，tooltip 会
-  //   失灵**。拉明文是一次成员权限请求 + 翻页扫描，可能几百毫秒，这段时间里
-  //   没有 tooltip 就是一个「灰着、没有解释、也点不动」的按钮。先例：
-  //   BankOpDialog:168 有同样的 <span> 包裹 + 注释。
-  //   断的是「tooltip 与按钮之间隔着一层 <span>」这个**结构**，
-  //   只断「模板里有 <span>」的话，把 span 挪到 tooltip 外面照样绿。
-  const revealTip = /<el-tooltip[^>]*:content="revealedIds[\s\S]*?<\/el-tooltip>/.exec(tpl)?.[0] ?? ''
-  yes(revealTip !== '', '（前提）能定位到查看/隐藏那个 tooltip')
-  yes(/<el-tooltip[^>]*>\s*<span[^>]*>\s*<el-button/.test(revealTip),
-     '★★tooltip 与按钮之间隔着 <span>（disabled 时 tooltip 才不会失灵）')
-  // ⚠️ 这枚按钮是**自闭合**写法（`:icon` 走 prop，里面没有插槽内容），
-  //   所以要断 `/>` 而不是 `</el-button>` —— 断成后者会恒红，而且会让人
-  //   误以为是「span 包错了层级」。
-  yes(/<el-button[\s\S]*?class="vars-op-btn"[\s\S]*?\/>/.test(revealTip),
-     '（前提）span 里是那枚自闭合的 .vars-op-btn')
-  // 反面对照：样式不能丢。图标按钮靠 .vars-op-btn 拉回 30×30 方块
-  //   （EP 的 link 按钮自带 padding:2px/height:auto），删了就变成一小坨。
-  const opBtn = /\.vars-op-btn\.el-button\.is-link\s*\{([^}]*)\}/.exec(style)?.[1] ?? ''
-  yes(opBtn !== '', '（前提）定位得到 .vars-op-btn.el-button.is-link 的样式')
-  yes(/width:\s*30px/.test(opBtn) && /height:\s*30px/.test(opBtn),
-     '★图标按钮是 30×30 方块（与操作列 .vars-op 同规格）')
-  yes(/margin-left:\s*0/.test(opBtn), '★归零 EP 相邻按钮的 margin-left（间距交给父容器 gap）')
-  // 操作列的原生图标按钮不能被这次改动静默打掉
-  for (const cls of ['vars-ops', 'vars-op', 'vars-value', 'vars-empty', 'vars-op-wrap']) {
-    yes(new RegExp(`\\.${cls}\\b`).test(stripAll(style)), `（回归）页面专属的 .${cls} 样式还在`)
-  }
-}
+  const cexp = tpl.indexOf('<code-expand-dialog')
+  yes(cexp > -1, '★放大弹窗用共享的 code-expand-dialog（不是本地 el-dialog）')
+  const seg = cexp < 0 ? '' : tpl.slice(cexp, tpl.indexOf('/>', cexp))
+  yes(/v-model="expandVisible"/.test(seg), '（前提）可见性绑在 expandVisible 上')
+  yes(/v-model:text="expandText"/.test(seg), '内容绑在 expandText 上')
+  yes(/:title="expandTitle"/.test(seg), '标题绑在 expandTitle 上')
+  yes(/\breadonly\b/.test(seg), '★只读（查看器不是编辑器）')
+  yes(/format="json"/.test(seg), '★JSON 格式化（长值/多行值看得清）')
+  yes(/storage-key=/.test(seg), '★记住自动换行偏好（跨会话一致）')
 
-/* ===========================================================================
- * 2d) 2026-10-10 二轮：超长值 → 放大弹窗
- * ========================================================================= */
-console.log('\n== 2d) 值列「放大查看」弹窗 ==')
-{
-  // ⚠️ 取弹窗整段时**不能**写 `/<el-dialog[\s\S]*?v-model="expandVisible"…/`：
-  //   模板里有两个 el-dialog，那条正则会从**编辑弹窗**的 <el-dialog 起匹配、
-  //   一路吞到放大弹窗的 </el-dialog> —— 于是编辑弹窗页脚里的「保存」被算进
-  //   放大弹窗，「页脚只有关闭」这条就永远红。改成「先定位 model，再往回找
-  //   最近的那个 <el-dialog>」。
-  const expandAt = tpl.indexOf('v-model="expandVisible"')
-  const expandOpen = expandAt < 0 ? -1 : tpl.lastIndexOf('<el-dialog', expandAt)
-  const expandClose = expandOpen < 0 ? -1 : tpl.indexOf('</el-dialog>', expandAt)
-  const dialog = expandOpen < 0 || expandClose < 0
-    ? ''
-    : tpl.slice(expandOpen, expandClose + '</el-dialog>'.length)
-  yes(dialog !== '', '（前提）能定位到放大弹窗整段（不是从上一个 el-dialog 起吞）')
-  // 规格照抄 BankOpDialog 的放大编辑（那是个 80% 宽、append-to-body、
-  // 点遮罩不关的弹窗）—— 这三条断掉任意一条都不是「照着做」而是「看着像」
-  yes(/width="80%"/.test(dialog), '★放大弹窗 width="80%"（与 BankOpDialog 的放大编辑同宽）')
-  yes(/append-to-body/.test(dialog), '★append-to-body（不嵌在页面的 overflow 里被裁）')
-  yes(/:close-on-click-modal="false"/.test(dialog), '★点遮罩不关闭（长内容容易误触）')
-  // 只读：它是查看器不是编辑器。写不进去的东西就不该长得像能编辑 ——
-  //   绑了 v-model 而没有校验，用户改完点「关闭」，改动静默丢失。
-  const ta = /<textarea[\s\S]*?\/>/.exec(dialog)?.[0] ?? ''
-  yes(ta !== '', '（前提）能定位到弹窗里的 textarea')
-  yes(/\breadonly\b/.test(ta), '★textarea 是只读的（没有 v-model 可写）')
-  yes(!/v-model/.test(ta), '★textarea 不绑 v-model（只读查看器不该接受写入）')
-  // 暗色代码框走**全局** `.op-code-input`（BankOpDialog 的 scoped 副本已删）
-  yes(/class="op-code-input/.test(ta), '★用全局 .op-code-input（本地副本已删，复用全局定义）')
-  // 页脚只放「关闭」：没有「保存」是因为没有可保存的东西（只读）
-  const footer = /<template #footer>[\s\S]*?<\/template>/.exec(dialog)?.[0] ?? ''
-  yes(/关闭/.test(footer) && !/保存/.test(footer), '★页脚只有「关闭」，没有保存（只读）')
+  // 点值本身即触发：那个 span 直接绑 openExpand，不再只靠操作列末尾那枚图标
+  yes(/<span v-if="row\.value" class="vars-value vars-value-clickable"[\s\S]{0,120}@click="openExpand\(row\)"/.test(tpl),
+     '★点值本身打开放大（vars-value-clickable + openExpand）')
+  yes(/title="点击放大查看"/.test(tpl), '（前提）值单元格有「点击放大查看」提示')
 
-  // ⚠️★ 语义核心：**没点过「查看」时点放大要先拉明文**。掩码串（abc***）
-  //   放大是没意义的 —— 弹窗里就是一串星号，用户会以为变量本身就是这个值。
-  //   顺序即语义：先 ensurePlaintext 再开弹窗；反了就等于给用户看掩码。
+  // 掩码机制已整体移除：openExpand 直接用 row.value，不再拉明文
   const openExpand = fnBody('openExpand')
-  yes(openExpand !== '', '（前提）能定位 openExpand 函数体')
-  const ensureAt = openExpand.indexOf('ensurePlaintext(row)')
-  const openAt = openExpand.indexOf('expandVisible.value = true')
-  yes(ensureAt > -1, '★openExpand 会调 ensurePlaintext（没查看过就先拉明文）')
-  yes(openAt > -1, '（前提）openExpand 真的会开弹窗')
-  yes(ensureAt > -1 && ensureAt < openAt, '★★先 ensurePlaintext 再开弹窗（反了就是给用户看掩码）')
-  // 取不到明文（403）时不弹窗：弹一个空的框只会让人以为「这个变量没有值」
-  yes(/if \(!\(await ensurePlaintext\(row\)\)\) return/.test(openExpand),
-     '★取不到明文就不弹窗（错误提示由 ensurePlaintext 给，不重复弹空窗）')
-  // 弹窗内容必须来自明文缓存，不是 row.value（那是掩码）
-  yes(/plainCache\.value\[row\.id\]/.test(openExpand), '★弹窗内容取自明文缓存（不是掩码 row.value）')
-  yes(/expandTitle\.value = /.test(openExpand), '弹窗标题带上变量名（多行值没有标题就不知道是谁）')
-  // 状态量必须真的存在（模板引用了它们）
-  yes(/const expandVisible = ref\(false\)/.test(code), '存在 expandVisible 状态')
-  yes(/const expandText = ref\(''\)/.test(code), '存在 expandText 状态')
-  yes(/const expandingId = ref<number \| null>\(null\)/.test(code), '存在 expandingId（⛶ 的 loading 态）')
-  // ⚠️ 反面对照：loading 态不能与「查看」共用一个 id —— 两枚按钮可能同时在飞
-  //   （用户连点），共用会让 ⛶ 的转圈提前消失，看起来像「没反应就开了」。
-  yes(/const revealingId = ref<number \| null>\(null\)/.test(code) &&
-      /const expandingId = ref<number \| null>\(null\)/.test(code),
-     '（对照）revealingId 与 expandingId 是两个独立状态（不共用一个 loading）')
+  yes(openExpand !== '', '（前提）定位 openExpand 函数体')
+  yes(/expandText\.value = row\.value/.test(openExpand), '★弹窗内容直接取 row.value（列表本就是明文）')
+  yes(!/ensurePlaintext/.test(openExpand), '★不再调 ensurePlaintext（掩码机制已移除）')
+  yes(!/plainCache/.test(openExpand), '★不再依赖明文缓存')
+  yes(/expandTitle\.value = `变量值：/.test(openExpand), '弹窗标题带上变量名（多行值没有标题就不知道是谁）')
+  yes(/expandVisible\.value = true/.test(openExpand), '（前提）openExpand 真的会开弹窗')
+
+  // 掩码从源头就不产生：列表请求一律 masked=false
+  yes(!/masked:\s*true/.test(code), '★没有任何 masked=true（掩码机制已移除）')
+  yes(/masked:\s*false/.test(code), '★列表请求带 masked=false')
+  // 反面对照：整套明文机制不该以任何形式复活
+  yes(!/revealedIds/.test(code), '★没有 revealedIds（揭示态状态量已删）')
+  yes(!/plainCache/.test(code), '★没有 plainCache（明文缓存已删）')
+  yes(!/revealingId/.test(code), '★没有 revealingId（查看按钮的 loading 已删）')
 }
 
 /* ===========================================================================
@@ -588,86 +516,6 @@ console.log('\n== 3) 分页器 ==')
 }
 
 /* ===========================================================================
- * 4) 明文 / 掩码的跨页取舍（规格 §4.4）
- * ========================================================================= */
-console.log('\n== 4) 明文缓存的跨页取舍 ==')
-{
-  const reload = fnBody('reload')
-  // ⚠️ 这两条是本组最承重的：切页/查询/重置若顺手把缓存清了，用户在第 1 页点
-  //   「查看」，去第 2 页再回来就被迫重新拉一次明文（一次成员权限请求 + 一次
-  //   loading 闪烁），而 `reload` 是切页/查询/重置/保存后**共用**的那一条路径。
-  yes(!/revealedIds\.value = new Set\(\)/.test(reload),
-     '★reload 不再整体重建 revealedIds（切页不该丢明文）')
-  yes(!/plainCache\.value = \{\}/.test(reload),
-     '★reload 不再整体清空 plainCache（切页不该丢明文）')
-  yes(!/clearPlaintext\(/.test(reload), '★reload 不调 clearPlaintext（否则又是一网打尽）')
-  const onPage = fnBody('onPageChange')
-  yes(!/clearPlaintext\(/.test(onPage) && !/revealedIds/.test(onPage) &&
-      !/plainCache/.test(onPage), '★onPageChange 不碰明文缓存')
-
-  // 反面对照：**换项目必须清**。明文缓存按 id 存，两个项目的变量 id 会撞车，
-  // 不清就会出现「在新项目里看到上一个项目的变量明文」——那是泄漏。
-  yes(/function clearPlaintext\(/.test(code), '（前提）有 clearPlaintext 这个显式清理口')
-  // 取整段 watch(...) 调用：正则里写死 `\n})` 会因为闭包结尾是 `  },\n)` 而落空，
-  // 而落空时 watchBody === ''，后面两条判据就成了假绿。
-  const watchAt = code.indexOf('watch(')
-  const watchEnd = code.indexOf('\n)\n', watchAt)
-  const watchBody = watchAt > -1 && watchEnd > -1 ? code.slice(watchAt, watchEnd) : ''
-  yes(watchBody !== '', '（前提）能定位切项目的 watch 回调')
-  yes(/route\.params\.id/.test(watchBody), 'watch 监听的是 route.params.id（切项目）')
-  yes(/clearPlaintext\(\)/.test(watchBody), '★换项目时清空明文缓存（id 会撞车，不清就是泄漏）')
-
-  // 值变了 → 旧明文是脏的，按 id 精确作废
-  const onSave = fnBody('onSave')
-  yes(/revealedIds\.value\.delete\(f\.id\)/.test(onSave), '编辑保存后作废该行的明文展示态')
-  yes(/delete plainCache\.value\[f\.id\]/.test(onSave), '编辑保存后删掉该行的明文缓存')
-  const onDelete = fnBody('onDelete')
-  yes(/revealedIds\.value\.delete\(row\.id\)/.test(onDelete), '删除后作废该行的明文展示态')
-  yes(/delete plainCache\.value\[row\.id\]/.test(onDelete), '删除后删掉该行的明文缓存')
-
-  // ── 值列默认 masked=true；「查看」与「编辑」走明文 ────────────────────────
-  // ⚠️ 断「每一次调用都带 masked: true」而不是「含 masked: true」：
-  //   reload 里有多处 listVariables 调用（主请求 + 删完最后一页的回退请求），
-  //   只断「含」的话，主请求被去掉而回退请求还留着就照样绿 —— 而用户看到的
-  //   恰恰就是主请求那一屏明文（复审实测该变异 ESCAPED，已收紧）。
-  const reloadCalls = (reload.match(/listVariables\(/g) ?? []).length
-  const maskedCalls = (reload.match(/masked: true/g) ?? []).length
-  yes(reloadCalls >= 1, '（前提）reload 里至少有一次列表请求')
-  eq(maskedCalls, reloadCalls, '★reload 里每一次列表请求都带 masked: true（值列显示掩码）')
-  const ensure = fnBody('ensurePlaintext')
-  yes(ensure !== '', '（前提）能定位 ensurePlaintext 函数体')
-  yes(/masked: false/.test(ensure), '拉明文时显式 masked=false')
-  yes(/silent: true/.test(ensure), '拉明文 silent（403 只由页面提示一次，不与全局拦截器重复）')
-  // ⚠️ 列表端点已分页：只取第 1 页的话，第 3 页的变量会被判成「取不到明文」，
-  //   用户点「编辑」直接打不开弹窗（而且提示是"请刷新后重试"，极具误导性）。
-  yes(/(for|while)/.test(ensure), '★ensurePlaintext 会翻页找目标行（分页之后不能只取第一页）')
-  // ⚠️ 光断「有循环」太松：`for (…) { if (p > 1) break; … }` 也是循环，
-  //   却只取第 1 页（复审实测该变异 ESCAPED）。所以再钉两件事：
-  //   请求里用的是**循环变量** p；整个循环**只有 total 判据这一个出口**
-  //   （提前 break 就等于把翻页砍掉了）。
-  yes(/page: p,/.test(ensure), '★请求用的是循环变量 p（写死 page: 1 等于没翻页）')
-  eq((ensure.match(/\bbreak\b/g) ?? []).length, 1,
-     '★ensurePlaintext 只有一个出口（total 判据那个 break），没有提前 break')
-  yes(/pageSize: MAX_PAGE_SIZE/.test(ensure), '★翻页时按 page_size 上界一次拉满（少发请求）')
-  yes(/data\.total/.test(ensure), '★ensurePlaintext 拿 total 判断「翻完了还没有」而不是死循环')
-  // ⚡ 补强（对抗审计 S2）：上面三条子判据在「只跑一次、p 恒为 1」的
-  //   退化循环（`for (let p = 1; p < 2; p++)`）里**全部成立** —— 实测 118 条断言全绿。
-  //   真实后果：变量超过 page_size(200) 时，第 2 页及之后的变量点「查看」/「编辑」
-  //   必然失败。因此直接钉循环头整串 + 禁止出现任何上界。
-  yes(/for \(let p = 1; ; p\+\+\)/.test(ensure),
-     '★循环头是无上界的 `for (let p = 1; ; p++)`（p < 2 这类退化循环只取第 1 页）')
-  yes(!/\bp\s*[<>]=?\s*\d/.test(ensure),
-     '★循环变量 p 不得与任何数字比较（只能用 total 判断）')
-  const openDialog = fnBody('openDialog')
-  yes(openDialog !== '', '（前提）能定位 openDialog 函数体')
-  const ensureAt = openDialog.indexOf('ensurePlaintext(row)')
-  const formAt = openDialog.indexOf('form.value = {')
-  // ⚠️ 顺序即语义：先拿明文再填表。反了就等于把掩码串当真值写回后端。
-  yes(ensureAt > -1 && formAt > -1 && ensureAt < formAt,
-     '★编辑时先 ensurePlaintext 再填表单（否则把掩码当真值存回去）')
-}
-
-/* ===========================================================================
  * 5) api 层契约 + 第二个消费者（规格 §4 / §3.2）
  * ========================================================================= */
 console.log('\n== 5) listVariables 的分页信封契约 ==')
@@ -701,8 +549,13 @@ console.log('\n== 5) listVariables 的分页信封契约 ==')
   //   （变量 Tab）也调这个端点。它不改就会把信封当数组用 → 抽屉变量表整片空。
   yes(/listVariables\(/.test(drawer), '（前提）DataBankDrawer 也消费 listVariables')
   yes(/vars\.data\.items/.test(drawer), '★DataBankDrawer 读 .data.items（信封）而不是整个 .data')
-  yes(/listVariables\(props\.projectId, \{ pageSize: MAX_PAGE_SIZE \}\)/.test(drawer),
-     '★抽屉按 page_size 上界取（它不分页，要的是本项目全部变量）')
+  // 2026-10-13：抽屉从"一次拉满"改成**服务端分页 + 服务端筛选**（与全局变量页
+  // 同一套口径）—— 变量数上千时一次拉满会把抽屉打开拖到几秒。断言跟着改：
+  // 分页与筛选参数必须真的出现在调用里，退化成前端筛选就等于把全表拉回来。
+  yes(/listVariables\(props\.projectId, \{[\s\S]{0,240}page: varPage\.value[\s\S]{0,240}pageSize: varPageSize\.value/.test(drawer),
+     '★抽屉按服务端分页取（page/pageSize 走后端，不是一次拉满）')
+  yes(/keyword: varKeyword\.value\.trim\(\)/.test(drawer) && /source: varSourceFilter\.value/.test(drawer),
+     '★抽屉的关键字/来源筛选也走后端（勿前端筛分页）')
 }
 
 console.log(`\n${pass + fails} 条断言：${pass} 通过 / ${fails} 失败`)

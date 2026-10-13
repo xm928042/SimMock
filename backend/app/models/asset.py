@@ -13,12 +13,12 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     BigInteger,
     Column,
-    DateTime,
     Integer,
     String,
     Text,
     UniqueConstraint,
 )
+from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.db import Base
@@ -52,9 +52,9 @@ class Asset(Base):
     width = Column(Integer, nullable=True)
     height = Column(Integer, nullable=True)
     created_by = Column(Integer, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+        UTCDateTime, default=_utcnow, onupdate=_utcnow
     )
 
     # 项目内名字唯一：撞名给 409 而不是静默覆盖。

@@ -9,13 +9,13 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Column,
-    DateTime,
     ForeignKey,
     Integer,
     JSON,
     String,
     Text,
 )
+from app.models.types import UTCDateTime
 
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
@@ -51,9 +51,9 @@ class AIConversation(Base):
         nullable=True,
         index=True,
     )
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
     updated_at = Column(
-        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+        UTCDateTime, default=_utcnow, onupdate=_utcnow
     )
 
     def __repr__(self) -> str:  # pragma: no cover
@@ -78,7 +78,7 @@ class AIMessage(Base):
     content = Column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     # assistant 消息附带的校验结果：render_ok / error / sample_output / attempts
     meta = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    created_at = Column(UTCDateTime, default=_utcnow)
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"<AIMessage({self.id}, {self.role})>"

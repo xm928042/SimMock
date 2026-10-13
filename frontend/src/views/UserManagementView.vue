@@ -175,13 +175,25 @@
             <span v-else class="um-empty">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="角色" width="90" resizable>
+        <!--
+          角色 / 状态 / 创建时间：2026-10-13 由定宽（width=）改为弹性列（min-width=），
+          用户要求「列宽跟着窗口伸缩，像审计日志/调用日志那样」。EP 的 flexColumns
+          （min-width 列）在容器宽于各列地板之和时按份吸收余量——宽屏下这三列
+          跟着用户名/姓名一起伸展填满，不再只有两列文本被拉宽、其余钉死；
+          窄屏时各自回到地板宽度（90/76/174 都是实测内容下限，标签与日期
+          不会被挤坏），表格由 .mp-tbl-scroll 横滚。
+          地板值的实测依据（改 min-width 时原样保留，它们是「内容放得下的最窄值」）：
+          角色 4 字「普通用户」tag ≈ 64px + cell padding 24 = 88 → 90；
+          状态 3 字「已禁用」tag ≈ 52px + 24 = 76 → 76（贴着下限，别再压）；
+          创建时间见下方注释（174）。
+        -->
+        <el-table-column label="角色" min-width="90" resizable>
           <template #default="{ row }">
             <el-tag v-if="row.is_admin" type="warning" size="small">管理员</el-tag>
             <el-tag v-else type="info" size="small" effect="plain">普通用户</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="76" resizable>
+        <el-table-column label="状态" min-width="76" resizable>
           <template #default="{ row }">
             <el-tag v-if="row.is_disabled" type="danger" size="small">已禁用</el-tag>
             <el-tag v-else type="success" size="small" effect="plain">正常</el-tag>
@@ -194,22 +206,24 @@
           宽度按实测下限给：最长的 "2026-04-06 23:50:24" 文本约 144px，加 24px padding
           下限 168px，这里给 174px 留 6px 余量。show-overflow-tooltip 兜底，
           极端窄窗口下变省略号 + 悬浮全文，而不是把文字挤进操作列。
+          2026-10-13：width=174 改 min-width=174（弹性列，随窗口伸缩，见上方
+          角色/状态注释）；174 仍是地板，窄屏不会被压窄到截断日期。
         -->
-        <el-table-column prop="created_at" label="创建时间" width="174" show-overflow-tooltip resizable>
+        <el-table-column prop="created_at" label="创建时间" min-width="174" show-overflow-tooltip resizable>
           <template #default="{ row }">
             <span class="um-nowrap">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
-        <!-- ⚠️ width="390" 改成 min-width="390"：EP 的 scheduleLayout 把 `isNumber(column.width)`
-         的列当**非弹性列**（flexColumns = filter(c => !isNumber(c.width))），定宽列
-         永远保持 390px 不随容器缩。改成 min-width 后它变成弹性列，容器窄时可以收，
-         配合 theme.css 里 ≤1200px 放开的 white-space，4 个按钮折行、列宽跟着降。
-         地板也从 390 降到 200：minWidth 是 EP 的硬地板（realWidth = minWidth +
-         flexWidth，flexWidth ≥ 0），地板 390 时列永远 ≥390px。降到 200 后，
-         宽容器下它仍会弹性长到 ~500px（按钮一行），窄容器下收到 200px 让位、
-         按钮折行 —— 实测容器 1141（视口 1440）时 9 列之和从 1180 降到 990，
-         不再溢出、删除按钮不再被裁。 -->
-        <el-table-column label="操作" min-width="200" align="right" class-name="um-ops-cell" resizable>
+        <!--
+          操作列 width="390"（2026-10-13 改回定宽，推翻 2026 年的 min-width=200 折行方案）：
+          用户明确要求「按钮保持一行 + 横向滚动到达」，不接受窄屏把 4 个按钮折成
+          2~4 行（行高参差、扫读困难）。390px 是 4 个 small 按钮（编辑/重置密码/
+          启用/删除）一行的实测宽度；九列之和 1180px，容器更窄时表格由
+          .mp-tbl-scroll 横向滚，滚到即见操作列，不裁不折。
+          历史：曾改 min-width="200" 让 EP 当弹性列收缩、配合 theme.css ≤1200px
+          放开 white-space 折行——那正是用户否掉的方案，已删除。
+        -->
+        <el-table-column label="操作" width="390" align="right" class-name="um-ops-cell" resizable>
           <template #default="{ row }">
             <el-button size="small" :icon="Edit" @click="openEditDialog(row)">编辑</el-button>
             <el-button size="small" :icon="Key" @click="openResetDialog(row)">重置密码</el-button>

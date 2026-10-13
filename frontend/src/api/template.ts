@@ -38,6 +38,12 @@ export interface PreviewSnapshot {
   /** 任一命中的操作配置已改 → 整体标「配置已改」 */
   stale: boolean
   ops: PreviewSnapshotOp[]
+  /**
+   * B 方案回退：这些变量的值来自变量表当前值，不是上次捕获快照
+   * （甚至可能根本没有快照）。前端要加一句提示，别让人把预览值
+   * 当成真实请求会拿到的值。
+   */
+  fallback?: string[]
 }
 
 export interface PreviewResult {
@@ -108,7 +114,7 @@ export function previewTemplate(
     request?: RequestCtx
     /**
      * 项目 id。**只用来读「上次快照」**（前置步骤捕获值的结构），
-     * 让预览能渲染出 `${vars.bank.*}` 而不必每次点「试一试」。
+     * 让预览能渲染出 `${vars.global.*}` 而不必每次点「试一试」。
      * 缺省 = 不读快照，行为与 2026-10-02 之前逐字一致。
      */
     project_id?: number | null
@@ -128,8 +134,17 @@ export function validateTemplate(
 export function tryExpression(payload: {
   expression: string
   request?: RequestCtx
+  /**
+   * 项目 id：传了才会读快照 + 变量表当前值喂 vars.global，
+   * hover 回显 `${vars.global.X}` 才有值可言（2026-10-13 修：
+   * 这条路以前不读变量，凡引用全局变量一律报未定义）。
+   */
+  projectId?: number | null
 }) {
-  return api.post<TryResult>('/api/v1/template/try', payload)
+  return api.post<TryResult>('/api/v1/template/try', {
+    ...payload,
+    project_id: payload.projectId ?? undefined,
+  })
 }
 
 /**

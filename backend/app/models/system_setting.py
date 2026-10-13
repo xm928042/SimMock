@@ -8,7 +8,8 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Integer, String, Text
+from sqlalchemy import Column, Integer, String, Text
+from app.models.types import UTCDateTime
 
 from app.db import Base
 
@@ -25,7 +26,7 @@ class SystemSetting(Base):
     key = Column(String(100), primary_key=True)
     value = Column(Text, nullable=False, default="")
     updated_by = Column(Integer, nullable=True)
-    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+    updated_at = Column(UTCDateTime, default=_utcnow, onupdate=_utcnow)
 
     def __repr__(self):  # pragma: no cover
         return f"<SystemSetting({self.key!r}={self.value!r})>"

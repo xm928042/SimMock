@@ -1,0 +1,628 @@
+<!--
+  「试一试」的请求卡：一张深色卡装下整个模拟请求（2026-10-12 改版）。
+
+  ## 为什么从「折叠 details + 行内表单 + 三张键值表 + textarea」改成深色卡 + 页签
+
+  旧形态四个问题：① 三张白表竖叠占掉一整屏，而 GET 请求常见只有 query 有值；
+  ② 「测试发送」在抽屉最底部，改完 body 要滚回去才能点；③ 响应结果更在按钮下面，
+  改任何一个字段都看不见刚发出去的那条；④ 整套长得和「新建操作」毫无关系，而两者
+  做的其实是同一件事（描述一次 HTTP 请求）。
+
+  改完之后与 BankOpDialog「新建操作」的请求卡同形：方法 + 路径 + 测试发送在第一行，
+  页签条第二行，编辑器在下。样式值逐字取自那边的 .op-* / CodeTemplateCard，但**类名
+  全部换成 trc-** —— 那些是 BankOpDialog 的 scoped 样式，跨组件不生效，抄名字只会
+  静默掉回浏览器默认（白底黑字），而这正是当年用户连着五轮反馈白块的成因。
+
+  ## 两笔记在账上的损失（复审时别当漏改）
+
+  ① Headers 用 JSON 文本框，丢了旧 KvEditor 的**字段名联想**（Content-Type /
+     Authorization 那套建议）和免手写转义。换来的是与「新建操作」的 Headers 页签
+     完全同形。要找回联想，得在文本框上做字段名补全，那是另一个改动。
+  ② path_params 不再有可编辑表格（见下），对模板实时预览的影响：`${path_params.*}`
+     现在取的是**从路径推导**的值（commit 时写回 ctx），不再是手填值。手册教的
+     `${path_params.id}` 照样能渲染，且渲染出来的就是真实请求会用的那个值。
+
+  ## path_params 为什么没有表格
+
+  它曾是一张键值表，但那是**死控件**：仅匹配时后端 MatchTestRequest 根本没有
+  path_params 字段（backend/app/routers/examples.py:558），只用 path 重新提取
+  （同文件 629 行 _try_match）；前端「逐条预判」也是拿自己那份 dict 近似算的
+  （TryRunner.vue:799-801）。表里改值什么都不变，比没有更糟。
+
+  所以它降级成路径框下的**只读回显**，由上方路径按路由模板实时推导
+  （utils/tryRequestCard.ts 的 pathParamsEcho，口径与后端 _template_to_regex 一致）。
+  路径框本身就是 path_params 的编辑器：改路径，回显跟着变。
+
+  ## 查询参数的真相是字典，不是路径
+
+  ctx.query 字典是后端 preview / match-test 消费的东西；路径里不放查询串
+  （粘贴导入历来就把查询摘进 query，utils/importRequest.ts:118）。用户在路径框里
+  手打了 ?a=1 时，@change 会把它摘进 Params 表并从路径里去掉 —— 否则那份查询串会
+  被 buildSendUrl 的 searchParams 再拼一遍，发出去两个 a。
+-->
+<template>
+  <code-template-card class="trc-card">
+    <!-- 第一行：方法 + 路径 + 测试发送。测试发送与当前在哪个页签无关，任何页签下
+         都得能点；塞进页签就会只对一个可见。 -->
+    <template #top>
+      <div class="trc-req-row">
+        <!-- 原生 select 而不是 el-select：EP 那套 wrapper 的底色/描边走自己的变量
+             与规则，在 #1e1e1e 上要一路覆盖，而覆盖一旦不生效就是一块白。 -->
+        <!-- ⚠️ @change 不能省：v-model 只改本地草稿，不上报父组件；父级的 localCtx
+             不更新，「测试发送」发出去的就是旧方法（只改方法时必然复现，实测
+             GET→POST 服务端仍收 GET）。path/ip/body 各有 @input、headers 走
+             onHeadersInput、query 走 onQueryRows，唯独 select 没有原生 input 事件。 -->
+        <select
+          v-model="local.method" class="trc-native-sel trc-method" aria-label="请求方法"
+          @change="commit"
+        >
+          <option v-for="m in METHODS" :key="m" :value="m">{{ m }}</option>
+        </select>
+        <div class="trc-path-field">
+          <input
+            v-model="local.path" class="trc-native-input trc-path-input" type="text"
+            placeholder="/api/xxx" spellcheck="false" aria-label="请求路径"
+            @input="commit" @change="onPathChange"
+          >
+          <span class="trc-path-acts">
+            <el-tooltip content="复制路径" placement="top">
+              <button type="button" class="trc-icon-btn" aria-label="复制路径" @click="copyPath">
+                <el-icon><document-copy /></el-icon>
+              </button>
+            </el-tooltip>
+            <el-tooltip content="放大编辑" placement="top">
+              <button type="button" class="trc-icon-btn" aria-label="放大编辑路径" @click="expandField = 'path'">
+                <el-icon><full-screen /></el-icon>
+              </button>
+            </el-tooltip>
+          </span>
+        </div>
+        <!-- Headers 非法时禁用发送：否则发出去的是上一次的合法头，而用户以为自己
+             改的那版生效了（改 token 场景下就是 401 且原因不明）。禁用态要包一层
+             span，EP 对 disabled 的 el-button 不派发鼠标事件，不包看不到原因。 -->
+        <el-tooltip :content="sendTip" placement="top">
+          <span>
+            <el-button
+              size="small" class="trc-run" :loading="sending"
+              :disabled="!mockBaseUrl || !!headersErr" @click="emit('send')"
+            >
+              <el-icon><video-play /></el-icon>测试发送
+            </el-button>
+          </span>
+        </el-tooltip>
+      </div>
+
+      <!-- path_params 只读回显：紧跟路径框，因为它就是路径的一种看法 -->
+      <p class="trc-echo" :class="{ 'is-warn': echo.kind === 'miss' }" :title="echoTip">
+        <span>{{ echoText }}</span>
+        <span v-if="echo.kind === 'ok'" class="trc-echo-tag">由路径提取 · 只读</span>
+        <span v-else-if="echo.kind === 'miss'" class="trc-echo-tag">路由模板 {{ apiPath || '未配置' }}</span>
+      </p>
+
+      <div class="trc-meta-row">
+        <span class="trc-meta-label">客户端 IP</span>
+        <input
+          v-model="local.client_ip" class="trc-native-input trc-ip" type="text"
+          placeholder="可选" aria-label="客户端 IP" @input="commit"
+        >
+      </div>
+      <!-- Mock 端点独立成行：与客户端 IP 同行时只剩几百 px，URL 一长就折成两三行
+           碎字（2026-10-12 用户反馈的「变形」）。 -->
+      <p class="trc-meta-hint">Mock 端点：{{ mockBaseUrl || '未配置' }} —— 路径即命中路由</p>
+    </template>
+
+    <!-- 页签条：落在卡片自己的分隔线上（CodeTemplateCard 的 header 底边） -->
+    <template #format>
+      <div class="trc-tabs" role="tablist" aria-label="请求组成">
+        <button
+          v-for="t in tabs" :key="t.key" type="button" class="trc-tab"
+          :class="{ 'is-on': activeTab === t.key }" role="tab"
+          :id="`trc-tab-${t.key}`" :aria-controls="`trc-pane-${t.key}`"
+          :aria-selected="activeTab === t.key ? 'true' : 'false'"
+          :tabindex="activeTab === t.key ? 0 : -1"
+          @click="activeTab = t.key" @keydown="onTabKeydown"
+        >
+          {{ t.label }}
+          <span v-if="t.err" class="trc-tab-err" aria-label="Headers 不是合法 JSON">!</span>
+          <span v-else-if="t.count" class="trc-tab-n">{{ t.count }}</span>
+        </button>
+        <span v-if="bodySet" class="trc-body-dot" aria-label="已设置正文" />
+      </div>
+    </template>
+
+    <template #actions>
+      <el-tooltip :content="fmtTip" placement="top">
+        <span>
+          <button type="button" class="trc-icon-btn" :disabled="!canFormat" aria-label="格式化 JSON" @click="onFormat">
+            <el-icon><brush /></el-icon>
+          </button>
+        </span>
+      </el-tooltip>
+      <el-tooltip content="复制当前页签的内容" placement="top">
+        <button type="button" class="trc-icon-btn" aria-label="复制当前页签内容" @click="onCopyTab">
+          <el-icon><document-copy /></el-icon>
+        </button>
+      </el-tooltip>
+      <el-tooltip :content="activeTab === 'params' ? '参数页签是表格，没有可放大的文本' : '放大编辑'" placement="top">
+        <span>
+          <button type="button" class="trc-icon-btn" :disabled="activeTab === 'params'" aria-label="放大编辑" @click="expandField = activeTab">
+            <el-icon><full-screen /></el-icon>
+          </button>
+        </span>
+      </el-tooltip>
+    </template>
+
+    <!-- v-show 而不是 hidden：保住每个文本框的光标/滚动/撤销栈（BankOpDialog 同） -->
+    <template #editor>
+      <div v-show="activeTab === 'params'" id="trc-pane-params" role="tabpanel" aria-labelledby="trc-tab-params">
+        <!-- 复用 BodyKvRows：有序 + 可停用，与「新建操作」的 Params 页签同一个组件、
+             同一套深色样式。停用的行不进 ctx.query，但留在表里。 -->
+        <body-kv-rows
+          :model-value="queryRows" mode="params" :project-id="projectId || 0"
+          @update:model-value="onQueryRows"
+        />
+        <p v-if="dupKeys.length" class="trc-dup">
+          参数名重复：{{ dupKeys.join('、') }} —— 后端按单值字典接收，只发送最后一行的值
+        </p>
+        <p class="trc-pane-note">
+          这些参数会拼到 Mock URL 的查询串里；取消勾选的行不发送，但留在表里。
+        </p>
+      </div>
+
+      <div v-show="activeTab === 'headers'" id="trc-pane-headers" role="tabpanel" aria-labelledby="trc-tab-headers">
+        <textarea
+          v-model="headersText" class="op-code-input" rows="4" spellcheck="false"
+          placeholder='{"Content-Type": "application/json"}'
+          aria-label="请求 headers（JSON）" @input="onHeadersInput"
+        />
+        <p v-if="headersErr" class="trc-err">{{ headersErr }}</p>
+        <p v-else class="trc-pane-note">
+          JSON 对象；解析失败时保留上一次的合法值，不会把半截 JSON 静默吞掉。
+        </p>
+      </div>
+
+      <div v-show="activeTab === 'body'" id="trc-pane-body" role="tabpanel" aria-labelledby="trc-tab-body">
+        <textarea
+          v-model="local.body" class="op-code-input" rows="6" spellcheck="false"
+          placeholder="例如 JSON 字符串；模板里用 ${json_parse(request.body).x} 取字段"
+          aria-label="请求 body（原始字符串）" @input="commit"
+        />
+        <p class="trc-pane-note">
+          按原始字符串发送：发出去的就是这一段字节，模板里用
+          <code>${json_parse(request.body).x}</code> 取字段。
+        </p>
+      </div>
+    </template>
+  </code-template-card>
+
+  <!-- 放大编辑：长 JSON / 长 body 用。保存时写回当前页签对应的字段。 -->
+  <el-dialog
+    v-model="expandOpen" :title="`放大编辑 · ${expandTitle}`" width="760px" append-to-body
+    :close-on-click-modal="false"
+  >
+    <textarea v-model="expandText" class="op-code-input trc-expand" rows="20" spellcheck="false" />
+    <template #footer>
+      <el-button @click="expandOpen = false">取消</el-button>
+      <el-button type="primary" @click="applyExpand">保存</el-button>
+    </template>
+  </el-dialog>
+</template>
+
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { Brush, DocumentCopy, FullScreen, VideoPlay } from '@element-plus/icons-vue'
+
+import type { RequestCtx } from '@/api/template'
+import type { MatchType } from '@/api/apis'
+import CodeTemplateCard from './CodeTemplateCard.vue'
+import BodyKvRows from './BodyKvRows.vue'
+import { copyToClipboard } from '@/utils/clipboard'
+import {
+  countHeaderKeys, queryDictFromRows, queryPairsFromUrl, queryRowsFromCtx,
+  type BodyFormRow,
+} from '@/utils/httpBodyFormat'
+import {
+  parseHeadersText, pathForParamExtraction, pathParamsEcho, serializeHeaders,
+} from '@/utils/tryRequestCard'
+import { applyCtx, ctxSnapshot, normalizeCtx } from '@/utils/requestCtxSync'
+
+const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
+
+const props = defineProps<{
+  modelValue: RequestCtx
+  /** 所属 API 的路由模板（如 /orders/{id}）—— path_params 回显的推导依据 */
+  apiPath?: string
+  /** 所属 API 的匹配方式。只有 template 才在前端推导 path_params */
+  apiMatchType?: MatchType
+  mockBaseUrl?: string
+  projectId?: number
+  sending?: boolean
+}>()
+const emit = defineEmits<{
+  (e: 'update:modelValue', v: RequestCtx): void
+  (e: 'send'): void
+}>()
+
+/**
+ * 本地草稿 + 与父组件双向同步的护栏。
+ *
+ * 父级会整对象替换 ctx（打开抽屉的 cloneCtx、智能预填、补缺/覆盖重填、粘贴导入、
+ * 历史回填）。不比对就把新值灌回来，会和自己的 emit 互触发成环 —— requestCtxSync
+ * 里那段「请求体丢失」的事故就是这么来的。这里用快照判等：自己刚发出去的内容
+ * （lastEmitted）原样回灌时直接忽略。
+ */
+const local = reactive<RequestCtx>(normalizeCtx(props.modelValue))
+let lastEmitted = ctxSnapshot(local)
+
+/** 查询参数行。真相是 ctx.query 字典，这里只是它的编辑形态（有序 + 可停用）。 */
+const queryRows = ref<BodyFormRow[]>(queryRowsFromCtx(props.modelValue))
+/** Headers 页签的 JSON 文本。与 BankOpDialog 的 httpHeadersText 同一种存法。 */
+const headersText = ref(serializeHeaders(props.modelValue.headers))
+const headersErr = ref('')
+
+const activeTab = ref<'params' | 'headers' | 'body'>('params')
+
+watch(
+  () => props.modelValue,
+  (v) => {
+    if (ctxSnapshot(v) === lastEmitted) return
+    seedFrom(v)
+  },
+  { deep: true },
+)
+
+function seedFrom(v: RequestCtx) {
+  applyCtx(local, v)
+  queryRows.value = queryRowsFromCtx(v)
+  headersText.value = serializeHeaders(v.headers)
+  headersErr.value = ''
+}
+
+/**
+ * 上报草稿。除了发出去，还把推导出的 path_params 一并写进 ctx。
+ *
+ * 为什么必须写回：dry-run 的「逐条预判」（TryRunner.vue buildDryRows）和模板
+ * `${path_params.*}` 的实时预览消费的都是 ctx.path_params。删掉可编辑表格之后，
+ * 这个字典再没有 UI 能校正它（smartFill 只会把占位符填成 '1'），于是同一功能流里
+ * 会出现两个值：卡片回显 id=123，逐条预判却写「回显 1」。写回之后三者同源。
+ *
+ * 只在 template 路由写：exact/contains 后端明确不提参数，regex 后端提得到但前端
+ * 推不出（Python 正则不敢搬到 JS），这两种情况保持原状，不用一个错的值覆盖。
+ */
+function commit() {
+  if (echo.value.kind === 'ok') local.path_params = { ...echo.value.params }
+  else if (echo.value.kind === 'miss') local.path_params = {}
+  lastEmitted = ctxSnapshot(local)
+  emit('update:modelValue', normalizeCtx(local))
+}
+
+/* ---------------- path_params 只读回显 ---------------- */
+const echo = computed(() => pathParamsEcho(props.apiPath, props.apiMatchType, local.path))
+const echoText = computed(() => {
+  if (echo.value.kind === 'ok') {
+    const items = Object.entries(echo.value.params).map(([k, v]) => `${k}=${v}`)
+    return `路径参数 ${items.join(' · ')}`
+  }
+  // ⚠️ 空路径的判断必须排在 miss 之前：路径被兜底成 '/' 时 echo 也是 miss，
+  // 先返回 miss 文案就永远走不到这里，用户看到的是"对不上模板"而不是"路径为空"。
+  // 空路径 ≠ 匹配方式不提参数：模板路由本来是提参数的，说成"不提"会让人改接口类型。
+  const curPath = (local.path || '').trim()
+  if (props.apiMatchType === 'template' && props.apiPath && (curPath === '' || curPath === '/')) {
+    return '路径为空，无法提取路径参数'
+  }
+  if (echo.value.kind === 'miss') return '提不出路径参数：当前路径与路由模板对不上'
+  return '该接口的匹配方式不提取路径参数'
+})
+const echoTip = '由上方路径按路由模板提取，只读；仅匹配与真实请求都由后端从路径重提'
+
+/* ---------------- 页签与徽标 ---------------- */
+const tabs = computed(() => [
+  {
+    key: 'params' as const,
+    label: 'Params',
+    count: queryRows.value.filter((r) => r.enabled && r.key !== '').length,
+    err: false,
+  },
+  {
+    key: 'headers' as const,
+    label: 'Headers',
+    // 解析不出条数时不显示徽标：显示一个错的数比不显示更糟
+    count: headersErr.value ? 0 : (countHeaderKeys(headersText.value) ?? 0),
+    err: !!headersErr.value,
+  },
+  { key: 'body' as const, label: 'Body', count: 0, err: false },
+])
+const bodySet = computed(() => !!local.body && local.body.trim() !== '')
+
+/**
+ * 同键重复的参数名。
+ *
+ * 后端 query 是 dict[str,str]（单值），表里两行同键只会发送最后一行的值。不提示
+ * 就是「表里 N 行、实际发 1 行」的静默不一致；提示比静默折叠好，也不删用户输入。
+ */
+const dupKeys = computed(() => {
+  const seen = new Set<string>()
+  const dups = new Set<string>()
+  for (const r of queryRows.value) {
+    // 只数会发出去的行：停用行不进 ctx.query（queryDictFromRows 跳过它），
+    // 两行同键但一行停用时字典里只有一个值，没有歧义 —— 把它算进去就是误报，
+    // 而且「只发送最后一行的值」这句文案也会说错（最后一行可能正是停用那行）。
+    if (!r.enabled || !r.key) continue
+    if (seen.has(r.key)) dups.add(r.key)
+    seen.add(r.key)
+  }
+  return [...dups]
+})
+
+function onTabKeydown(e: KeyboardEvent) {
+  const order = ['params', 'headers', 'body']
+  const at = order.indexOf(activeTab.value)
+  let next = at
+  if (e.key === 'ArrowRight') next = (at + 1) % order.length
+  else if (e.key === 'ArrowLeft') next = (at - 1 + order.length) % order.length
+  else if (e.key === 'Home') next = 0
+  else if (e.key === 'End') next = order.length - 1
+  else return
+  e.preventDefault()
+  activeTab.value = order[next] as typeof activeTab.value
+  document.getElementById(`trc-tab-${order[next]}`)?.focus()
+}
+
+/* ---------------- 查询参数行 ---------------- */
+function onQueryRows(next: BodyFormRow[]) {
+  queryRows.value = next
+  local.query = queryDictFromRows(next)
+  commit()
+}
+
+/**
+ * 路径里手打了查询串 → 摘进 Params 表，并从路径中去掉。
+ *
+ 为什么必须摘：ctx.query 字典才是后端消费的东西，而 buildSendUrl 会把字典里的项
+ * 逐一 append 到 URL 上。两份都在，同一个参数就发出去两次。
+ * 只在 @change（失焦/回车）做，不在 @input 做 —— 边打字边抢输入框会让人打不完。
+ */
+function onPathChange() {
+  const raw = local.path || ''
+  const routePath = pathForParamExtraction(raw)
+  const pairs = queryPairsFromUrl(raw)
+  local.path = routePath || '/'
+  if (pairs.length) {
+    // 只做 upsert：路径里出现的键更新进行、没出现的键**原样保留**。
+    // ⚠️ 不能用 mergeQueryRows —— 那个函数的语义是「URL 即真相，丢弃不在新查询串
+    // 里的启用行」（为 BankOpDialog 设计）。在试一试里 Params 表才是真相，用它会把
+    // 用户已配好的参数整行删掉（实测：配了 foo=bar，路径框打 ?x=1 失焦后 foo 消失）。
+    const rows = queryRows.value.slice()
+    for (const p of pairs) {
+      if (!p.key) continue
+      const at = rows.findIndex((r) => r.key === p.key)
+      if (at >= 0) rows[at] = { ...rows[at], value: p.value, enabled: true }
+      else rows.push({ key: p.key, value: p.value, enabled: true })
+    }
+    queryRows.value = rows
+    local.query = queryDictFromRows(rows)
+  }
+  commit()
+}
+
+/* ---------------- Headers JSON ---------------- */
+function onHeadersInput() {
+  const res = parseHeadersText(headersText.value)
+  if (res.ok) {
+    headersErr.value = ''
+    local.headers = res.headers
+  } else {
+    // 保留上一次的合法值：用户的半截 JSON 是**文本**，不能静默吞成空
+    headersErr.value = res.error
+  }
+  commit()
+}
+
+/* ---------------- 卡片操作：格式化 / 复制 / 放大 ---------------- */
+const currentText = computed(() => {
+  if (activeTab.value === 'headers') return headersText.value
+  if (activeTab.value === 'body') return local.body || ''
+  return ''
+})
+const canFormat = computed(() => {
+  const s = currentText.value.trim()
+  if (!s) return false
+  try { JSON.parse(s); return true } catch { return false }
+})
+const sendTip = computed(() => {
+  if (headersErr.value) return `Headers 还是非法的 JSON，先修好再发：${headersErr.value}`
+  if (!props.mockBaseUrl) return '未配置 Mock 端点，无法发送'
+  return '用当前模拟请求真打一次 Mock 端点，查看完整响应'
+})
+const fmtTip = computed(() => {
+  if (activeTab.value === 'params') return 'Params 页签没有可格式化的文本'
+  if (!currentText.value.trim()) return '当前页签是空的'
+  return canFormat.value ? '格式化成两行缩进的 JSON' : '当前内容不是合法 JSON，不能格式化'
+})
+
+function onFormat() {
+  if (!canFormat.value) return
+  const pretty = JSON.stringify(JSON.parse(currentText.value), null, 2)
+  if (activeTab.value === 'headers') {
+    headersText.value = pretty
+    onHeadersInput()
+  } else if (activeTab.value === 'body') {
+    local.body = pretty
+    commit()
+  }
+}
+
+async function onCopyTab() {
+  const text = activeTab.value === 'params'
+    ? queryRows.value.filter((r) => r.enabled && r.key !== '')
+        .map((r) => `${r.key}=${r.value}`).join('&')
+    : currentText.value
+  try {
+    await copyToClipboard(text)
+    ElMessage.success('已复制当前页签内容')
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
+}
+
+async function copyPath() {
+  try {
+    await copyToClipboard(local.path || '')
+    ElMessage.success('路径已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动复制')
+  }
+}
+
+/* ---------------- 放大编辑 ---------------- */
+const expandField = ref<'path' | 'params' | 'headers' | 'body' | ''>('')
+const expandOpen = computed({
+  get: () => expandField.value !== '',
+  set: (v) => { if (!v) expandField.value = '' },
+})
+const EXPAND_TITLES: Record<string, string> =
+  { path: '路径', params: 'Params', headers: 'Headers', body: 'Body' }
+const expandTitle = computed(() => EXPAND_TITLES[expandField.value] || '')
+const expandText = ref('')
+watch(expandField, (f) => {
+  if (!f) return
+  expandText.value = f === 'path' ? (local.path || '')
+    : f === 'body' ? (local.body || '')
+    : f === 'headers' ? headersText.value
+    : ''
+})
+
+function applyExpand() {
+  const f = expandField.value
+  if (f === 'path') {
+    local.path = expandText.value
+    onPathChange()
+  } else if (f === 'body') {
+    local.body = expandText.value
+    commit()
+  } else if (f === 'headers') {
+    headersText.value = expandText.value
+    onHeadersInput()
+  }
+  expandField.value = ''
+}
+</script>
+
+<style scoped>
+/* 卡片外壳（#1e1e1e / #3e3e3e / 12px 圆角）由 CodeTemplateCard 提供，这里只写卡内
+   自己的件。值与 BankOpDialog 的 .op-* 逐字相同，但那是它的 scoped 样式，跨组件
+   不生效 —— 抄名字只会静默掉回浏览器默认样式。第三处再用时抽 theme.css。 */
+.trc-native-sel, .trc-native-input {
+  background: #262626;
+  border: 1px solid #3e3e3e;
+  border-radius: 6px;
+  color: #d4d4d4;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 8px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.trc-native-sel {
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  /* 原生 select 的箭头在深色下几乎看不见，自己画一个 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239ca3af' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  padding-right: 24px;
+}
+.trc-native-input::placeholder { color: #9ca3af; }   /* 占位符也要 4.5:1（实测 #7a7a7a 只有 3.53） */
+.trc-native-sel:hover:not(:disabled), .trc-native-input:hover:not(:disabled) { border-color: #4a4a4a; }
+.trc-native-sel:focus-visible, .trc-native-input:focus-visible {
+  outline: none;
+  border-color: var(--mp-color-primary, #2563eb);
+}
+/* 深色底上只变边框色不够看（1px 蓝边在 #262626 上很弱），补 2px 轮廓 */
+.trc-native-sel:focus-visible, .trc-native-input:focus-visible,
+.trc-icon-btn:focus-visible, .trc-tab:focus-visible {
+  outline: 2px solid #8a8a8a;
+  outline-offset: 1px;
+}
+
+/* 第一行：方法 + 路径 + 测试发送。flex + min-width:0 让路径吃掉剩余宽度，窄屏换行。 */
+.trc-req-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trc-req-row .trc-method { flex: 0 0 auto; width: 104px; }
+.trc-path-field { position: relative; flex: 1 1 auto; min-width: 160px; }
+.trc-path-field > .trc-native-input { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding-right: 64px; }
+.trc-path-acts { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: flex; gap: 2px; }
+
+/* 深色卡上的中性主操作：刻意不用 EP 的蓝（那一块蓝在 #1e1e1e 上格外跳），
+   也不用 plain（浅蓝底浅天蓝字，实测对比度 1.37:1）。按「更亮 + hover 才出底色」
+   表达主次：常态 #ffffff vs #1e1e1e = 16.67:1，旁边的图标按钮是 #d4d4d4（11.25:1）。 */
+.trc-card :deep(.trc-run.el-button) {
+  color: #ffffff;
+  background: transparent;
+  border: 1px solid transparent;
+  flex: 0 0 auto;
+}
+.trc-card :deep(.trc-run.el-button:hover:not(.is-disabled)) { background: rgba(255, 255, 255, 0.12); }
+.trc-card :deep(.trc-run.el-button:active:not(.is-disabled)) { background: rgba(255, 255, 255, 0.2); }
+.trc-card :deep(.trc-run.el-button.is-disabled) { color: #6b6b6b; background: transparent; }
+.trc-card :deep(.trc-run.el-button:focus-visible) { outline: 2px solid #8a8a8a; outline-offset: 1px; }
+
+/* path_params 只读回显 */
+.trc-echo { margin: 7px 0 0; font-size: 11.5px; line-height: 1.6; color: #9ca3af; }
+.trc-echo.is-warn { color: #d9a44a; }
+.trc-dup { font-size: 11.5px; color: #f0a0a0; margin: 8px 0 0; line-height: 1.6; }
+.trc-echo-tag {
+  border: 1px solid #3e3e3e; border-radius: 4px; padding: 0 5px; margin-left: 6px;
+  font-size: 10.5px; color: #8a8a8a;
+}
+
+/* 第二行：客户端 IP 等请求元信息 */
+.trc-meta-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.trc-meta-label { font-size: 12px; color: #9ca3af; }
+.trc-meta-row .trc-ip { width: 180px; }
+.trc-meta-hint { font-size: 11.5px; color: #8a8a8a; margin: 6px 0 0; line-height: 1.6; }
+
+/* 图标按钮（深色卡上的辅助操作） */
+.trc-icon-btn {
+  border: 0; background: none; color: #d4d4d4; cursor: pointer; padding: 5px;
+  border-radius: 5px; display: grid; place-items: center; line-height: 0;
+}
+.trc-icon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.trc-icon-btn:disabled { color: #6b6b6b; cursor: default; }
+.trc-icon-btn:focus-visible { outline: 2px solid #8a8a8a; outline-offset: 1px; }
+
+/* 页签条：底边贴住卡片 header 的分隔线（align-items:flex-end + 负 bottom） */
+.trc-tabs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; }
+.trc-tab {
+  position: relative; border: 0; background: none; cursor: pointer; font: inherit;
+  font-size: 12.5px; font-weight: 600; color: #9ca3af; padding: 6px 10px 8px;
+  border-radius: 6px 6px 0 0; display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap;
+}
+.trc-tab:hover { color: #ececec; background: rgba(255, 255, 255, 0.06); }
+.trc-tab.is-on { color: #9cdcfe; }
+.trc-tab.is-on::after {
+  content: ''; position: absolute; left: 10px; right: 10px; bottom: -11px;
+  height: 2px; border-radius: 2px; background: #9cdcfe;
+}
+.trc-tab-n {
+  font-size: 11px; font-weight: 600; color: #9ca3af; background: #2a2a2a;
+  border: 1px solid #3a3a3a; border-radius: 999px; padding: 0 6px; line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.trc-tab.is-on .trc-tab-n { color: #9cdcfe; border-color: #3f5a6b; background: #22323d; }
+/* Headers 不是合法 JSON：页签上直接标错，不靠用户记得自己停在哪个页签 */
+.trc-tab-err {
+  font-size: 11px; font-weight: 700; color: #1e1e1e; background: #f0a0a0;
+  border-radius: 999px; width: 15px; height: 15px; display: inline-grid; place-items: center;
+  line-height: 1;
+}
+/* 「已设置正文」的蓝点：扫一眼就知道这个请求带 body */
+.trc-body-dot { width: 5px; height: 5px; border-radius: 50%; background: #9cdcfe; display: inline-block; align-self: center; }
+
+.trc-pane-note { font-size: 11.5px; color: #8a8a8a; margin: 8px 0 0; line-height: 1.6; }
+.trc-pane-note code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.trc-err { margin: 6px 0 0; font-size: 12px; color: #f0a0a0; }
+.trc-expand { margin-top: 4px; }
+</style>

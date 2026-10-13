@@ -247,9 +247,9 @@ function toggleFold(stepIdx: number) {
 
 const isPre = computed(() => props.kind === 'pre')
 const title = computed(() => (isPre.value ? '前置步骤' : '后置步骤'))
-const hint = computed(() => (isPre.value ? '按序执行，空则回落模板级' : '响应后执行，只写回项目变量'))
+const hint = computed(() => (isPre.value ? '按序执行，空则回落模板级' : '响应后执行，只写回全局变量'))
 const desc = computed(() => (isPre.value
-  ? '按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.bank.变量名} 引用。'
+  ? '按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.global.变量名} 引用。'
   : '响应渲染成功后按序执行，执行失败返回后置失败错误，详情见调用日志。'))
 const helpTip = computed(() => (isPre.value ? '查看手册：前置步骤与数据银行' : '查看手册：后置步骤与数据银行'))
 const emptyText = computed(() => (isPre.value ? '暂无前置步骤' : '暂无后置步骤'))

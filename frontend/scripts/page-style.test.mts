@@ -558,7 +558,18 @@ console.log('\n== 6) 暗色代码框 .op-code-input 抽全局 ==')
   const locals: string[] = vues.filter((rel) => defines(stripComments(read(`src/${rel}`)), 'op-code-input'))
   eq(locals, [], '★全仓没有任何 .vue 再自带 .op-code-input 的定义（本地副本已删干净）')
   const users = vues.filter((rel) => read(`src/${rel}`).includes('class="op-code-input'))
-  eq(users.length, 2, '（对照）恰有 2 个组件在用 .op-code-input（BankOpDialog + ProjectVarsView）')
+  // 2026-10-12 二轮：4 → 3，但**不是少了一个消费者，是三处合成了一处**。
+  //   BankOpDialog / ProjectVarsView / DataBankDrawer 的放大弹窗原本各写一份
+  //   「el-dialog + textarea.op-code-input + 关闭按钮」，本轮抽成共享组件
+  //   CodeExpandDialog（顺带让三处都拿到格式化/自动换行/复制/全选 —— 各写一份的
+  //   后果是功能漂移：用户要格式化时只有一处有）。于是 .op-code-input 的用法从
+  //   3 个文件收敛到 1 个（外加 BankOpDialog 卡内编辑器与 TryRequestCard 各一处）。
+  // 这条判据的用意是「全局那一份没被谁本地重定义、且已知的消费者都还在用它」，
+  // **不是**「永远只许 N 个消费者」—— 真有正当复用时改这里，比在新组件里重抄一份
+  //   #262626 底色（那正是下面 group 5 要防的第三份副本，且 scoped data-v 对不上时
+  //   是静默失效）要好。
+  eq(users.length, 3,
+     '（对照）恰有 3 个组件在用 .op-code-input（CodeExpandDialog + BankOpDialog + TryRequestCard）')
 
   // 死类：`op-expand-dark` 挂在放大弹窗上却**零条 CSS 定义**（2026-10-10 清理）。
   // 它留着不是「无害」—— 看着像弹窗壳有暗色样式，真有人照着它加规则就会

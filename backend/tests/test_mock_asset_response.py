@@ -810,11 +810,11 @@ class TestAssetRefEdgeCases:
         """D12：`asset:${…}` 是**禁止的插值引用**，必须报资源格式文案。
 
         这条同时钉住「asset 格式的 body 不参与模板渲染」：若参与渲染，
-        `${vars.bank.avatar_id}` 未定义会先炸成 template_render_failed，
+        `${vars.global.avatar_id}` 未定义会先炸成 template_render_failed，
         消息就不是这条了。所以它是一条**能区分两种实现**的用例。
         """
         ex = await mock_example_factory(
-            response_format="asset", response_body="asset:${vars.bank.avatar_id}")
+            response_format="asset", response_body="asset:${vars.global.avatar_id}")
         r = await client.get(ex["mock_url"])
         await _assert_handled_asset_500(r, log_reader, ex["project_id"],
                                         message=SPEC_ASSET_REF_MSG)

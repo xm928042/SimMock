@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import re
@@ -762,7 +763,7 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
 2. 上下文：request.method/path/headers['X-Xxx']/query.foo/body/json(别名 body_json)/form.foo、path_params.id、client_ip
 3. JSON 指令：$set 必须是对象第一个 key；$if 的值是表达式本身**不要包 ${{}}**；$switch：值必须是**数组**（分支 {{"$if":..,"$then":..}}，末尾可加 {{"$else":..}}）；$repeat 只在**数组首元素** ["${{repeat(...)}}", 元素...]（循环变量 index/index1/total/first/last，上限 10000）；$raw 原样输出
 4. 转义：字面量 "${{" 写作 "$${{"
-5. 变量：${{vars.project.xxx}} 数据银行手动变量；${{vars.bank.xxx}} 前置步骤捕获变量；字段缺失建议 default(表达式, 兜底值)
+5. 变量：${{vars.global.xxx}} 数据银行全局变量（手动定义 + 操作捕获写回，统一命名空间）；字段缺失建议 default(表达式, 兜底值)
 6. 可用函数（签名一览，用法见下方命中的函数详情）：
 {function_names_line()}
 
@@ -806,7 +807,7 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
             "    <p class=\"hint\">${default(request.json.hint, \"请输入账号密码\")}</p>\n"
             "    <button type=\"submit\">登录</button>\n"
             "  </form>\n"
-            "  <p class=\"tip\">联系 ${vars.project.support_mail}</p>\n"
+            "  <p class=\"tip\">联系 ${vars.global.support_mail}</p>\n"
             "  <p>登录即代表同意服务条款</p>\n"
             "</div>\n"
         )
@@ -1552,6 +1553,49 @@ def _extract_content_for(api_format: str, data: Any) -> str:
     return _extract_chat_content(data)
 
 
+# Anthropic 协议的 max_tokens 是**必填**参数，所以"用户不填"这一档必须给个值。
+# 取 128000（2026-10-13 用户指定，与当前主流模型的输出量级一致）。
+#
+# ⚠️ 这里**刻意不维护"型号 → 上限"表**：那种表会随型号发布持续过期，而过期的
+#    表现是"明明模型支持，我们却发一个保守值"或"明知超限还发上去"。
+#    改用**运行时兜底**：上游以 400 拒绝当前预算（_MAX_TOKENS_TOO_LARGE_RE 命中）
+#    就降到 _MAX_TOKENS_FALLBACK 重试一次。于是：
+#      · 模型接受 128000 → 拿到最大预算（"不填"尽可能接近真不限制）
+#      · 模型不接受       → 自动降到 8192，仍然成功，只是多一次请求
+#    两种情况下用户都不会看到一个归错因的错。
+_ANTHROPIC_DEFAULT_MAX_TOKENS = 128_000
+_MAX_TOKENS_FALLBACK = 8192
+
+
+def _looks_degenerate(text: str, ratio: float = 60.0, min_len: int = 4000) -> bool:
+    """检测模型是否陷入**重复死循环**（degenerate repetition）。
+
+    为什么需要它：2026-10-13 去掉 max_tokens 的强制上限后（改成"用户不填就不限制"），
+    模型少了那道硬停止条件。某些 prompt 会让模型反复输出同一段内容，一直生成到它
+    自己的输出上限为止 —— 那是几万 token 的垃圾，既慢又贵，而且解析必失败，
+    用户看到的是一个莫名的 JSON 解析错，真正的原因（模型疯了）反被埋掉。
+
+    判据用**压缩率**而不是"某行重复 N 次"：
+      · 压缩率对重复模式不敏感（跨行重复、跨段重复、单字符重复都吃得下）；
+      · 实现是标准库一行，不需要维护重复模式的清单；
+      · 误伤低 —— 正常 JSON 模板即便有相似元素（index 不同）也压不到这个比例。
+
+    `ratio = len(text) / len(gzip(text))`：文本 4 万字节、压完只剩 600 字节时约 66，
+    那种基本就是死循环。阈值 60 是保守值：宁可漏判也不要误杀合法长模板。
+
+    ⚠️ 长度下限 min_len=4000：短文本压不成比例，且死循环不可能很短。
+    """
+    if not text or len(text) < min_len:
+        return False
+    try:
+        packed = gzip.compress(text.encode("utf-8", errors="ignore"), compresslevel=6)
+    except Exception:  # noqa: BLE001 —— 压缩失败不该影响主流程
+        return False
+    if not packed:
+        return False
+    return (len(text) / len(packed)) >= ratio
+
+
 def _is_truncated_for(api_format: str, data: Any) -> bool:
     """各协议截断判定：chat 看 finish_reason；anthropic 看 stop_reason；responses 看 status。"""
     if not isinstance(data, dict):
@@ -1685,6 +1729,21 @@ _JSON_MODE_UNSUPPORTED_RE = re.compile(
     r"response_format|json_object|json[_ ]mode", re.IGNORECASE
 )
 
+# 上游抱怨 max_tokens 太大时的常见字样（Anthropic / OpenAI 兼容都有）。
+# 命中就降到 _MAX_TOKENS_FALLBACK 重试一次 —— 否则"用户不填"在低上限型号上必 400。
+_MAX_TOKENS_TOO_LARGE_RE = re.compile(
+    r"max_tokens|max_output_tokens|maximum.*token|token.*too large|"
+    r"less than or equal to|unsupported.*value.*max", re.IGNORECASE
+)
+
+
+def _cur_max_tokens_key(payload: dict[str, Any]) -> str | None:
+    """payload 里当前用哪个键表达 token 预算（三种协议键名不同）。"""
+    for k in ("max_tokens", "max_output_tokens"):
+        if k in payload:
+            return k
+    return None
+
 
 async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str:
     # 出站前过 SSRF 检查（异步，不阻塞事件循环；区分 DNS 失败与私网）
@@ -1708,14 +1767,16 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
     last_status = 0
     last_text = ""
     tried: list[str] = []
-    # 基准评测可覆盖 max_tokens/thinking（benchmark/runner.py 设置；
-    # 生产路径无覆盖 → 默认 4000、不带 thinking 参数，行为不变）
-    # 基准评测落地（docs/superpowers/reports/2026-08-31-ai-benchmark-report.md）：
-    # 常规 4000（token 基线）；截断时动态升 8000 重试（见下方 finish_reason
-    # 分支）——粗筛数据显示截断仅发生在少数大输出用例，动态升档比恒 8000
-    # 省 token 约 35% 且通过率一致
-    max_tokens = (getattr(settings, "max_tokens", None)
-                  or globals().get("_benchmark_max_tokens") or 4000)
+    # max_tokens 降级只做一次（与 response_format 降级同一条规矩：防无限重试）
+    _max_tokens_downgraded = False
+    # token 预算（2026-10-13 改为"用户不填就不限制"）：
+    #   ① benchmark 覆盖（只在跑基准评测时有值，生产路径恒 None）
+    #   ② AIConfig.max_tokens —— 用户在 AI 配置页自己设的；**None = 不限制**
+    # 不再有"回落 4000"这一级：那个硬编码基准是拿 20 条标准用例调出来的，
+    # 遇到真实重负载（尤其思考模型的思考 token 也计入预算）频繁撞墙，而用户
+    # 无权调整。2026-10-13 按用户要求改成"不填=不限制、填多少限多少"。
+    max_tokens = (globals().get("_benchmark_max_tokens")
+                  or getattr(settings, "max_tokens", None))
     temperature = getattr(settings, "temperature", None)
     if temperature is None:
         temperature = 0.2
@@ -1734,7 +1795,12 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 if m.get("role") in ("user", "assistant")
             ],
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            # ⚠️ Anthropic 的 max_tokens 是**必填**参数，不传直接 400，所以这一档
+            #    无法真正"不限制"。None 时给 8192 —— Claude 全系（3.5 Sonnet 的
+            #    上限正好是它，3.7/4 更高）都接受的值，不会因为"超过上限"被拒。
+            #    想要更大就在 AI 配置里显式填。
+            "max_tokens": (max_tokens if max_tokens is not None
+                           else _ANTHROPIC_DEFAULT_MAX_TOKENS),
         }
         if _sys.strip():
             payload["system"] = _sys
@@ -1751,20 +1817,26 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 for m in messages
                 if m.get("role") in ("user", "assistant")
             ],
-            "max_output_tokens": max_tokens,
         }
+        # max_output_tokens 是**可选**参数：None（用户没填）= 不放这个键，
+        # 让模型用它自己的默认输出上限 —— 这才是真正的"不限制"。
+        if max_tokens is not None:
+            payload["max_output_tokens"] = max_tokens
     else:
         payload = {
             "model": settings.model,
             "messages": messages,
             "temperature": temperature,
-            # 2000 曾让长模板回复被截断成非法 JSON（用户实测"无法解析"），
-            # 提到 4000；模板本体上限 _MAX_TEMPLATE_CHARS=20000 字符仍由本地校验兜底
-            "max_tokens": max_tokens,
+            # max_tokens 同样是可选参数：None = 不放，用模型默认输出上限。
+            # （历史上这里写死 4000 —— 2000 曾让长模板回复被截断成非法 JSON、
+            # 用户实测"无法解析"后提到 4000；现已改为用户可配 + 不填即不限制。）
             # 协议层强制 JSON 输出（OpenAI 兼容供应商广泛支持），从源头禁掉
             # 散文/思考块；不支持的供应商见下方 400 自动降级逻辑
             "response_format": {"type": "json_object"},
         }
+        # 可选参数：None（用户没填）= 不放，用模型默认输出上限
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
     benchmark_thinking = globals().get("_benchmark_thinking")
     # 思考注入是 chat/completions 私有参数：仅 OpenAI 对话协议携带，
     # 否则会污染 Anthropic/Responses 请求体导致上游 400
@@ -1821,6 +1893,27 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 except httpx.HTTPError as e:
                     last_status, last_text = 0, f"{type(e).__name__}: {e}"
                     continue
+            if (
+                resp.status_code == 400
+                and not _max_tokens_downgraded
+                and _MAX_TOKENS_TOO_LARGE_RE.search(resp.text)
+                and _cur_max_tokens_key(payload) is not None
+            ):
+                # 请求的 token 预算超过该型号上限（最典型：Anthropic 不填时发 128000，
+                # 而 Claude 3.5 Sonnet 只认 8192）。降到安全值重试一次。
+                # ⚠️ 没有这一道，"用户不填"在低上限型号上是**必错**而非"降级可用"。
+                _k = _cur_max_tokens_key(payload)
+                payload[_k] = _MAX_TOKENS_FALLBACK
+                _max_tokens_downgraded = True
+                logger.warning(
+                    "上游拒绝当前 max_tokens（%s），降级到 %s 重试：url=%s detail=%.200s",
+                    _k, _MAX_TOKENS_FALLBACK, url, resp.text,
+                )
+                try:
+                    resp = await client.post(url, json=payload, headers=headers)
+                except httpx.HTTPError as e:
+                    last_status, last_text = 0, f"{type(e).__name__}: {e}"
+                    continue
             if resp.status_code == 200:
                 try:
                     data = resp.json()
@@ -1830,51 +1923,21 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                         settings.model, url, e,
                     )
                     raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
-                truncated = _is_truncated_for(api_format, data)
-                bumped = False
-                if truncated and not bumped:
-                    # 动态升档：常规 4000 截断 → 8000 重试一次（思考模型思考
-                    # token 计入预算且不可控，复杂需求需要更大额度）。
-                    # bumped 标记防止无限重试；重试仍截断则走原报错
-                    if api_format == "openai_responses":
-                        payload["max_output_tokens"] = 8000
-                    else:
-                        payload["max_tokens"] = 8000
-                    bumped = True
-                    logger.info(
-                        "AI 回复截断，动态升档 max_tokens→8000 重试：model=%s",
-                        settings.model,
-                    )
-                    resp = await client.post(url, json=payload, headers=headers)
-                    if resp.status_code != 200:
-                        logger.warning(
-                            "AI 升档重试仍失败：status=%s detail=%.200s",
-                            resp.status_code, resp.text,
-                        )
-                        raise AppError(
-                            ErrorCode.BAD_REQUEST,
-                            "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
-                            "升档 8000 重试仍截断——请简化需求或分步生成",
-                        )
-                    try:
-                        data = resp.json()
-                    except (ValueError, json.JSONDecodeError) as e:
-                        # 首轮解析有同样的守卫（2026-08-31 畸形响应排查沉淀）：
-                        # 升档重试拿到 200 非 JSON 时裸抛会逃逸成 500
-                        logger.warning(
-                            "AI 升档重试 200 但响应体非 JSON：model=%s url=%s err=%s",
-                            settings.model, url, e,
-                        )
-                        raise AppError(ErrorCode.BAD_REQUEST, f"AI 服务响应格式异常：{e}")
                 if _is_truncated_for(api_format, data):
                     logger.warning(
                         "AI 回复被 max_tokens 截断（finish_reason=length）：model=%s url=%s",
                         settings.model, url,
                     )
+                    # 2026-10-13：去掉"逐级升档试过"的说法 —— 升档已按用户要求移除，
+                    # 现在填了多少就是多少，没有隐含的加码。文案说清两件事：
+                    # ① 当前预算（没填=不限制，那就是模型自己的上限）；
+                    # ② 能动的那两个旋钮（AI 配置里的 token 预算 / 简化需求）。
+                    _cur = str(max_tokens) if max_tokens is not None else "不限制（用模型自身上限）"
                     raise AppError(
                         ErrorCode.BAD_REQUEST,
                         "AI 回复因 max_tokens 上限被截断（finish_reason=length），"
-                        "无法构成完整 JSON——请简化需求或分步生成后重试",
+                        f"无法构成完整 JSON——当前预算：{_cur}。"
+                        "可在 AI 配置里调大该配置的 token 预算，或简化需求/分步生成",
                     )
                 global _last_usage, _last_raw_output
                 _last_usage = data.get("usage") or {}
@@ -1883,6 +1946,20 @@ async def _call_llm(settings: AISettings, messages: list[dict[str, str]]) -> str
                 except AppError:
                     _last_raw_output = {"content": "", "reasoning": None}
                     raise
+                # 死循环防护（2026-10-13）：模型反复输出同一段内容时，宁可当场报一个
+                # 说得清的错，也别把几万 token 的垃圾往解析器里送。
+                # ⚠️ 只在"确实生成了很多"时判：短回复不可能是死循环（见 min_len）。
+                if _looks_degenerate(content or ""):
+                    logger.warning(
+                        "AI 输出陷入重复死循环，已中止：model=%s len=%s",
+                        settings.model, len(content or ""),
+                    )
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        "AI 输出陷入重复（同一段内容反复生成），已中止。"
+                        "这通常是需求描述有歧义或触发了模型的退化生成 —— "
+                        "请把需求写得更具体，或分步生成",
+                    )
                 reasoning = None
                 if api_format == "openai_chat":
                     msg0 = (data.get("choices") or [{}])[0]

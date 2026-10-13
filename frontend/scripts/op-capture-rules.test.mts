@@ -144,14 +144,36 @@ function roundTrip(
     if (!v.ok) {
       yes(/不是变量名/.test(v.error), '指路：说明 vars.project. 是引用写法而非变量名')
       yes(/latest_user_id/.test(v.error), '指路：给出该填的裸名')
-      yes(/全局/.test(v.error), '指路：告诉用户勾「全局」列')
+      yes(/再勾上「全局」列/.test(v.error), '指路：告诉用户勾「全局」列')
       yes(!/[\[\]{}<>]/.test(v.error), '错误文案不倾倒结构串')
     }
     const vb = buildCaptureRules([{ var: 'vars.bank.token', path: '$.a', regex: '' }])
     yes(!vb.ok, 'vars.bank.X → 同样指路')
+    if (!vb.ok) {
+      yes(/token/.test(vb.error), 'vars.bank.X：给出该填的裸名')
+      // ★ bank 是请求期捕获变量（scope=bank，不落库）：绝不能劝勾「全局」——
+      //   否则用户照做会把该变量写进 bank_variables 覆盖同名（2026-10-12 对抗审计 P1）
+      yes(/不要勾/.test(vb.error), 'vars.bank.X：明确劝阻勾「全局」（请求期捕获，不写回）')
+      yes(!/再勾上「全局」列/.test(vb.error), 'vars.bank.X：不含劝诱写回全局的措辞')
+    }
     const vg = buildCaptureRules([{ var: 'vars.project.bcd', path: '$.a', regex: '', global: true }])
     yes(!vg.ok, '勾了全局 + vars.project.X → 仍拒（裸名仍不合法）')
     if (!vg.ok) yes(/裸名/.test(vg.error), '勾了全局时也给出裸名指路')
+    // 合并后 vars.global 是主推命名空间，用户最可能抄它 —— 同样拦 + 指路
+    const vgl = buildCaptureRules([{ var: 'vars.global.token', path: '$.a', regex: '' }])
+    yes(!vgl.ok, 'vars.global.X → 拒（合并后主推命名空间，同样指路）')
+    if (!vgl.ok) {
+      yes(/不是变量名/.test(vgl.error), '指路：说明 vars.global. 是引用写法而非变量名')
+      yes(/token/.test(vgl.error), '指路：给出该填的裸名')
+      yes(/再勾上「全局」列/.test(vgl.error), 'vars.global.X：劝写回则勾「全局」列')
+    }
+    // ★ 建议裸名本身不合法（含点/中文/数字开头）时，不能把它直接递出去让用户二次挨打
+    const vbad = buildCaptureRules([{ var: 'vars.global.a.b', path: '$.a', regex: '' }])
+    yes(!vbad.ok, 'vars.global.a.b → 拒')
+    if (!vbad.ok) {
+      yes(!/`a\.b`/.test(vbad.error), '建议值 a.b（含点）不被直接递出去')
+      yes(/合法裸名/.test(vbad.error), '改为指路：请改填合法裸名')
+    }
   }
 
   eq(GLOBAL_PREFIX, 'global.', '前缀常量保留（兼容手输 + 与后端口径一致）')

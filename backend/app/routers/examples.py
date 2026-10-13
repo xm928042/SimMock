@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_session
 from app.deps import assert_member, assert_member_strict, get_current_user, load_project_or_404
 from app.errors import AppError, ErrorCode
+from app.utils.datetimes import utc_epoch
 from app.models.api import Api
 from app.models.example import ApiExample
 from app.models.example_version import ExampleVersion
@@ -610,7 +611,9 @@ async def match_test(
        是否最终就会路由到本 example —— 这一步揭示「条件满足但被别的
        example 以更高精确度抢先」这种迷惑场景
 
-    任何一项为否时，``reason`` 字段会给出中文原因，提示用户该改哪个条件。
+    ``reason`` 字段给出**补充解释**（该改哪个条件），命中时为空串 ——
+    结论由 would_be_selected / matches 两个布尔表达，UI 侧另有标题，
+    reason 再重复一遍结论就是同一句话说三遍。
     """
     target = await _get_example_or_404(session, example_id)
     api = await _get_api_or_404(session, target.api_id)
@@ -651,35 +654,35 @@ async def match_test(
 
     would_be_selected = selected is not None and selected.id == target.id
 
-    # 组装一个友好的中文 reason，让测试工程师看一眼就知道下一步该改哪
+    # 组装补充解释（结论由布尔字段与 UI 标题表达，这里只说"该改什么"）
     if method_mismatch:
         reason = (
-            f"不匹配：模拟请求用了 {method}，但本 API 注册的请求方法是 "
+            f"模拟请求用了 {method}，但本 API 注册的请求方法是 "
             f"{api.method}；只有 method 一致才会进入本 API 的响应模板选择。"
         )
     elif would_be_selected:
-        reason = "命中：当前模拟请求会被路由到该响应模板。"
+        reason = ""
     elif matches_self and target.is_default and selected is not None and not selected.is_default:
         reason = (
-            f"未命中：当前请求同时命中本 default 与非默认响应模板 "
+            f"当前请求同时命中本 default 与非默认响应模板"
             f"「{selected.name}」，但对方胜出（条件更精确，或精确度并列时非默认优先）；"
             f"如需本 default 胜出，请给它补更精确的条件。"
         )
     elif not matches_self:
         # 主要排查方向放最前，再加一行明确指引
         diag = _diagnose_mismatch(target, headers, query, body.body, path_params)
-        reason = f"未命中：{diag}"
+        reason = diag
     elif selected is not None and selected.id != target.id:
         reason = (
-            f"未命中：本响应模板的条件满足，但同 API 下另一个响应模板 "
-            f"「{selected.name}」条件更精确（或排序更靠前）而胜出。可以给本响应模板 "
+            f"本响应模板的条件满足，但同 API 下另一个响应模板"
+            f"「{selected.name}」条件更精确（或排序更靠前）而胜出。可以给本响应模板"
             f"加更精确的条件，或调整响应模板顺序。"
         )
     elif selected is None:
-        reason = "未命中：同 API 下没有任何响应模板能匹配该请求，也没有 default。"
+        reason = "同 API 下没有任何响应模板能匹配该请求，也没有 default。"
     else:
         # 兜底分支，正常路径不应到达；保留以防未来 select_example 调整
-        reason = "未命中：未知原因，请检查响应模板配置。"
+        reason = "未知原因，请检查响应模板配置。"
 
     return MatchTestResponse(
         matches=matches_self,
@@ -719,7 +722,7 @@ def _build_candidates(
             score,
             0 if ex.is_default else 1,
             -(ex.sort_order or 0),
-            -(ex.created_at.timestamp() if ex.created_at else 0.0),
+            -(utc_epoch(ex.created_at)),
             cand,
         ))
     # 精确度高的优先；精确度并列则非 default 优先；仍并列 sort_order 小者优先，
@@ -758,11 +761,11 @@ def _diagnose_mismatch(
                 if actual is None:
                     if operator == "exists":
                         return f"缺少请求头 {k!s}（条件要求该请求头存在）。"
-                    return f"缺少请求头 {k!s}（期望 {expected!r}）。"
+                    return f"缺少请求头 {k!s}（期望 {expected}）。"
                 if operator == "absent":
-                    return f"请求头 {k!s} 不应出现，实际为 {actual!r}。"
+                    return f"请求头 {k!s} 不应出现，实际为 {actual}。"
                 return (
-                    f"请求头 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
+                    f"请求头 {k!s} 实际为 {actual}，期望 {expected}。"
                 )
     if example.match_query:
         for k, cond in example.match_query.items():
@@ -772,12 +775,12 @@ def _diagnose_mismatch(
             if not _check_condition(actual, operator, expected, ci):
                 if actual is None:
                     if operator == "exists":
-                        return f"缺少 query 参数 {k!s}（条件要求该参数存在）。"
-                    return f"缺少 query 参数 {k!s}（期望 {expected!r}）。"
+                        return f"缺少查询参数 {k!s}（条件要求该参数存在）。"
+                    return f"缺少查询参数 {k!s}（期望 {expected}）。"
                 if operator == "absent":
-                    return f"query 参数 {k!s} 不应出现，实际为 {actual!r}。"
+                    return f"查询参数 {k!s} 不应出现，实际为 {actual}。"
                 return (
-                    f"query 参数 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
+                    f"查询参数 {k!s} 实际为 {actual}，期望 {expected}。"
                 )
     if example.match_body:
         body_json, fmt = _parse_body(body)
@@ -792,9 +795,9 @@ def _diagnose_mismatch(
                         f"字段 {field_path!s} 无值可比；纯文本请用 $raw 整文匹配。"
                     )
                 if actual is None:
-                    return f"body 字段 {field_path!s} 缺失（期望 {expected!r}）。"
+                    return f"正文字段 {field_path!s} 缺失（期望 {expected}）。"
                 return (
-                    f"body 字段 {field_path!s} 实际为 {actual!r}，期望 {expected!r}。"
+                    f"正文字段 {field_path!s} 实际为 {actual}，期望 {expected}。"
                 )
     if example.match_path_params:
         req_p = path_params or {}
@@ -805,15 +808,15 @@ def _diagnose_mismatch(
             if not _check_condition(actual, operator, expected, ci):
                 if not req_p:
                     return (
-                        f"本 example 配了路径参数条件 {k!s}，但命中测试没传 path，"
+                        f"本响应模板配了路径参数条件 {k!s}，但命中测试没传 path，"
                         f"提不出路径参数；请在 path 里填如 /orders/123 的真实路径。"
                     )
                 if actual is None:
-                    return f"路径参数 {k!s} 缺失（期望 {expected!r}）。"
+                    return f"路径参数 {k!s} 缺失（期望 {expected}）。"
                 return (
-                    f"路径参数 {k!s} 实际为 {actual!r}，期望 {expected!r}。"
+                    f"路径参数 {k!s} 实际为 {actual}，期望 {expected}。"
                 )
-    return "match_headers / match_query / match_body / match_path_params 全部匹配，但本 example 仍未被选中。"
+    return "各匹配条件全部满足，但本响应模板仍未被选中。"
 
 
 # ---------------------------------------------------------------------------

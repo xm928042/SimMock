@@ -92,8 +92,8 @@ _BUILTIN_ENTRIES: list[dict] = [
     {
         "anchor": "7.9",
         "title": "变量与数据银行",
-        "keywords": ["vars.project", "vars.bank", "数据银行", "前置步骤", "捕获", "银行变量", "步骤超时"],
-        "body": "- ${vars.project.xxx}：数据银行手动变量\n- ${vars.bank.xxx}：前置步骤（pre_steps）捕获的变量\n- 后置仅 project 写回有效，bank 捕获仅记明细；变量缺失返回 Undefined，建议 default() 兜底\n- 前后置每步独立超时（默认 10s，1~30s 可调），步骤之间不共享时间预算\n- 变量单值上限 65535 字节（按 UTF-8 字节数算，汉字 3 字节、emoji 4 字节）：超限保存被拒；写回超限时跳过该变量、不打断响应，原因记在调用日志的步骤明细里",
+        "keywords": ["vars.global", "数据银行", "前置步骤", "捕获", "银行变量", "步骤超时"],
+        "body": "- ${vars.global.xxx}：数据银行全局变量（手动定义 + 操作捕获写回，统一命名空间）\n- 是否写回由捕获规则 scope 决定：scope=project 落库（所有请求可见），scope=bank 仅本次请求；变量缺失返回 Undefined，建议 default() 兜底\n- 前后置每步独立超时（默认 10s，1~30s 可调），步骤之间不共享时间预算\n- 变量单值上限 65535 字节（按 UTF-8 字节数算，汉字 3 字节、emoji 4 字节）：超限保存被拒；写回超限时跳过该变量、不打断响应，原因记在调用日志的步骤明细里",
     },
 ]
 

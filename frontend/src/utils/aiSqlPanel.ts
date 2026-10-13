@@ -23,6 +23,11 @@
  * 断言清单（128 条，八组）抄在 `scripts/ai-sql-panel.test.mts` 的头部。
  */
 
+// 相对路径 + 显式 .ts：本文件被 scripts/ai-sql-panel.test.mts 直接 import，
+// node --experimental-strip-types 既不认 @/ 别名，值导入也必须有扩展名
+// （import type 会被擦除所以看不出问题，值导入会直接 ERR_MODULE_NOT_FOUND）。
+import { parseUtc } from './datetime.ts'
+
 /** 与后端 `_VAR_NAME_PATTERN` / `opCaptureRules.VAR_NAME_RE` 同一套判据（字母开头）。 */
 const VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
@@ -89,15 +94,14 @@ export function sortConvsByRecency<T extends ConvBriefLike>(convs: T[]): T[] {
  * 后端时间是**无时区标记的 UTC**（`str(datetime)` 形如 `2026-09-29 02:41:13`）。
  * 直接 `Date.parse` 会按本地时区解析，差 8 小时 —— 「3 分钟前」会变成「11 小时前」，
  * 而面板的时间正是用来判断「哪条是上次记录」的辅助线索。必须补 Z。
- * 与 `AiAssistDrawer.parseUtc` 同一道判据。
+ *
+ * 口径统一收口到 `utils/datetime.ts` 的 `parseUtc`：这里（以及
+ * `AiAssistDrawer.parseUtc`）曾各抄一份判据，2026-10-12 排查时区 bug 时发现
+ * 覆盖面最广的 `formatTime` 反而没补 Z —— 复制第三份的代价。现在只此一处。
  */
 export function convTime(s?: string | null): number {
   if (!s) return 0
-  if (s.includes('+') || s.endsWith('Z')) {
-    const t = Date.parse(s)
-    return Number.isNaN(t) ? 0 : t
-  }
-  const t = Date.parse(s.replace(' ', 'T') + 'Z')
+  const t = parseUtc(s).getTime()
   return Number.isNaN(t) ? 0 : t
 }
 

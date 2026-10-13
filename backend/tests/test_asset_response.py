@@ -48,7 +48,7 @@ class TestParseRedirectBody:
     def test_interpolation_rejected(self):
         """v1 不支持插值引用，明确拒绝而不是静默。"""
         with pytest.raises(ValueError):
-            parse_redirect_body("asset:${vars.bank.avatar_id}")
+            parse_redirect_body("asset:${vars.global.avatar_id}")
 
     def test_trailing_text_rejected(self):
         """`asset:12 后面还有字` 拒：asset 格式的 body 只能是**整串**一个引用。

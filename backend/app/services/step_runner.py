@@ -4,8 +4,8 @@
 - db_query      外部 MySQL 只读查询（SELECT 闸门 + 超时 + 行数上限）
 - http_request  接口请求（复用 mock 引擎 http_fns 的 SSRF 私网防护）
 
-捕获结果统一注入模板上下文 ${vars.bank.<var>}；项目级手动变量在
-${vars.project.<name>}（见 build_default_context 的 vars 参数）。
+捕获结果统一注入模板上下文 ${vars.global.<var>}；全局手动变量同属
+${vars.global.<name>}（见 build_default_context 的 vars 参数）。
 
 数据库多类型支持（任务 B）：
 - mysql     经 aiomysql 即建即用（现状不动；R2 再升级连接池）
@@ -23,6 +23,8 @@ http_allow_private/http_allowlist），刻意不合并——语义不同，混�
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 import asyncio
 import json
@@ -59,6 +61,7 @@ from app.services.outbound_guard import (
     is_db_private_allowed,
 )
 from app.template.functions.http_fns import _normalize, _safe_url
+from app.utils.datetimes import to_local_text
 from app.utils.redact import redact_url
 
 # 数据源类型白名单（任务 B：mysql 现状不动；postgres→asyncpg；sqlite→aiosqlite；
@@ -2589,6 +2592,12 @@ def mask_step_value(value: Any) -> str | None:
     """
     if value is None:
         return None
+    # datetime 先转本机时区再序列化：SQL 捕获的 created_at 经 UTCDateTime 读回
+    # 是 aware UTC，json.dumps(default=str) 会吐出 "+00:00" 的串 —— 同一次 mock
+    # 调用里响应体已是本地时间（vars.global 转过了），调用日志明细却还是 UTC，
+    # 同一值两个口径（2026-10-12 审计发现）。
+    if isinstance(value, datetime):
+        value = to_local_text(value)
     s = value if isinstance(value, str) else json.dumps(
         value, ensure_ascii=False, default=str)
     return (s[:3] + "***") if len(s) > 3 else "***"
@@ -2605,8 +2614,8 @@ async def execute_steps_detailed(
 ) -> tuple[dict[str, Any], dict[str, dict], list[dict]]:
     """按序执行银行操作，返回 (bank, project_writes, details)。
 
-    - bank：scope=bank 的捕获，进 ${vars.bank.*}（同名后写覆盖先写）。
-    - project_writes：{变量名: {"value": 值, "source": 操作名}}，
+    - bank：scope=bank 的捕获，进 ${vars.global.*}（同名后写覆盖先写）。
+    - project_writes：{变量名: {"value": 值}}，
       调用方（mock 引擎）逐项 upsert bank_variables（同名后写覆盖先写）。
     - details：每步一行合记明细 {op_name, ms, status, error?, captured_vars,
       captured（掩码值）, timeout_ms, sql_trunc?, url?}；口令/Key/headers 永不进，
@@ -2700,7 +2709,11 @@ async def execute_steps_detailed(
         bank_part, proj_part = split_captures(op.capture_rules, result)
         bank.update(bank_part)
         for _name, _value in proj_part.items():
-            project_writes[_name] = {"value": _value, "source": op.name}
+            # 只给 value，**不给 source**：2026-10-12 起 bank_variables.source 是
+            # 受控枚举（手动/自动写入），写回一律置「自动写入」，操作名不再入库 ——
+            # 「哪个操作改了这个变量」查调用日志 steps_detail（上面 entry 里就有
+            # op_name），比塞进 VARCHAR(20)（还会被截断）更可查。
+            project_writes[_name] = {"value": _value}
         entry["captured_vars"] = list(bank_part) + [
             n for n in proj_part if n not in bank_part
         ]
@@ -2734,13 +2747,13 @@ async def execute_pre_steps(
     """按序执行 example.pre_steps 引用的银行操作，返回银行变量 dict。
 
     ops 的顺序即执行顺序；每个操作的结果按其 capture_rules 提取并合并进
-    同一个 ${vars.bank.*} 命名空间（同名变量后执行的覆盖先执行的）。
+    同一个 ${vars.global.*} 命名空间（同名变量后执行的覆盖先执行的）。
 
     REQ-048 降级：steps[i] 可带 {"required": false, "fallback": {var: 值}}；
     可选步骤失败时记日志、用 fallback 变量继续；默认 required=true 保持旧语义。
 
     （0037：本体委托 execute_steps_detailed；scope=project 的捕获不再进
-    bank，改由调用方经 project_writes 落库后重载 vars.project 可见。）
+    bank，改由调用方经 project_writes 落库后重载 vars.global 可见。）
     """
     bank, _, _ = await execute_steps_detailed(
         ops, steps, binds, phase="前置", session=session)

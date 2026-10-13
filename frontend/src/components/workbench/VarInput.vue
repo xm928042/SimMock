@@ -44,6 +44,8 @@ const props = defineProps<{
   /** 银行变量名→来源 op 名（hover 显示“来源：<op 名>”，缺席沿用“前置步骤未产出该变量”） */
   bankVarSources?: Record<string, string>
   requestCtx?: RequestCtx | Record<string, any>
+  /** 项目 id：hover 回显 `${vars.global.*}` 的值要读快照/变量表，没它就只能报未定义 */
+  projectId?: number | null
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()
 const hostRef = ref<HTMLDivElement | null>(null)
@@ -126,10 +128,11 @@ function djb2(s: string): string {
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0
   return h.toString(36)
 }
-function hoverCacheKey(inner: string, requestCtx: unknown, bankVars: string[] | undefined): string {
+function hoverCacheKey(inner: string, requestCtx: unknown, bankVars: string[] | undefined, projectId?: number | null): string {
   let ctxHash = '0'
   try { ctxHash = djb2(stableStringify(requestCtx || {})) } catch { ctxHash = '0' }
-  return inner + '|' + (bankVars || []).join(',') + '|' + ctxHash
+  // projectId 进 key：换项目后 vars.global 是另一批变量，不区分会命中旧项目的缓存
+  return inner + '|' + (bankVars || []).join(',') + '|' + (projectId ?? '-') + '|' + ctxHash
 }
 function hoverCacheSet(key: string, entry: HoverCacheEntry) {
   if (hoverCache.has(key)) {
@@ -144,8 +147,9 @@ function previewEntry(
   inner: string,
   requestCtx: Record<string, any> | RequestCtx | undefined,
   bankVars: string[] | undefined,
+  projectId?: number | null,
 ): Promise<{ text: string; copyText: string }> {
-  const key = hoverCacheKey(inner, requestCtx, bankVars)
+  const key = hoverCacheKey(inner, requestCtx, bankVars, projectId)
   const hit = hoverCache.get(key)
   if (hit && Date.now() - hit.t < hit.ttl) {
     hoverCache.delete(key)
@@ -158,7 +162,7 @@ function previewEntry(
     setTimeout(async () => {
       hoverPending.delete(key)
       try {
-        const { data } = await tryExpression({ expression: inner.trim(), request: (requestCtx || undefined) as RequestCtx | undefined })
+        const { data } = await tryExpression({ expression: inner.trim(), request: (requestCtx || undefined) as RequestCtx | undefined, projectId })
         let text: string
         let copyText: string
         if (data.ok) {
@@ -231,7 +235,7 @@ function registerVarHover() {
       const inner = span.inner.trim()
       const bank = new Set(props.bankVars || [])
       const k = classifyInner(span.inner, { functions: fnNames.value, bankVars: bank })
-      // T1 三态 hover 文案：可渲染（函数签名/变量说明）/ unknown / bank-missing；T3 银行变量说明
+      // T1 三态 hover 文案：可渲染（函数签名/变量说明）/ unknown；T3 银行变量说明
       const head: MonacoType.IMarkdownString[] = []
       if (k === 'function') {
         const fnName = /^[a-zA-Z_][a-zA-Z0-9_]*/.exec(inner)?.[0] ?? ''
@@ -244,22 +248,20 @@ function registerVarHover() {
         } else {
           head.push({ value: `**${fnName}** — 函数` })
         }
-      } else if (k === 'bank') {
-        const varName = inner.slice('vars.bank.'.length)
+      } else if (k === 'global') {
+        const varName = inner.slice('vars.global.'.length)
         const src = (props.bankVarSources || {})[varName]
         head.push({ value: src
-          ? `**\${${span.inner.trim()}}** — 数据银行变量（前置步骤已产出，来源：${src}）`
-          : `**\${${span.inner.trim()}}** — 前置步骤未产出该变量（bank-missing），渲染时按原文保留` })
-      } else if (k === 'bank-missing') {
-        head.push({ value: `**\${${span.inner.trim()}}** — 前置步骤未产出（bank-missing），渲染时按原文保留` })
-      } else if (k === 'request' || k === 'faker' || k === 'path' || k === 'project') {
-        const ns = k === 'project' ? 'vars.project' : inner.split('.')[0]
+          ? `**\${${span.inner.trim()}}** — 全局变量（来源：${src}）`
+          : `**\${${span.inner.trim()}}** — 全局变量（手动定义或尚未捕获，取不到按 undefined 处理）` })
+      } else if (k === 'request' || k === 'faker' || k === 'path') {
+        const ns = inner.split('.')[0]
         head.push({ value: `**${ns}** — 上下文变量（${k}）` })
       } else {
         head.push({ value: `**\${${span.inner.trim()}}** — 未知变量（unknown），不参与渲染，将按原文输出` })
       }
       // T4：requestCtx 转正为 hover 的请求上下文来源（任务 2 留的死参，在此消费；未传则调接口时缺省）
-      const pv = await previewEntry(span.inner, props.requestCtx, props.bankVars)
+      const pv = await previewEntry(span.inner, props.requestCtx, props.bankVars, props.projectId)
       const copyKey = stashHoverCopy(pv.copyText)
       return {
         range,
@@ -298,8 +300,6 @@ function refreshDeco() {
     const k = classifyInner(s.inner, { functions: fnNames.value, bankVars: bank })
     if (k === 'unknown') {
       decos.push({ range: r, options: { inlineClassName: 'mpt-var-pill mpt-var-unknown' } })
-    } else if (k === 'bank-missing') {
-      decos.push({ range: r, options: { inlineClassName: 'mpt-var-pill mpt-var-bank-missing' } })
     } else {
       decos.push({ range: r, options: { inlineClassName: 'mpt-var-pill' } })
     }
@@ -383,5 +383,5 @@ defineExpose({ focus: () => { if (editor) editor.focus(); else inputRef.value?.f
 :deep(.mpt-var-pill) { background: rgba(249, 115, 22, 0.16); border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 :deep(.mpt-var-unclosed) { background: rgba(244, 63, 94, 0.13); border-bottom: 1px dashed #f43f5e; }
 :deep(.mpt-var-unknown) { background: rgba(244,63,94,.13); border-bottom: 1px dashed #f43f5e; }
-:deep(.mpt-var-bank-missing) { background: rgba(245, 158, 11, 0.14); border-bottom: 1px dashed #d97706; }
+
 </style>

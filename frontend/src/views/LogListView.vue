@@ -258,7 +258,7 @@
       </el-table-column>
       <el-table-column prop="created_at" label="时间" width="160" resizable>
         <template #default="{ row }">
-          <span class="lg-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+          <span class="lg-time" :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
         </template>
       </el-table-column>
     </el-table>
@@ -304,7 +304,7 @@
         <el-table-column prop="response_status" label="状态" width="72" />
         <el-table-column prop="created_at" label="时间" width="160">
           <template #default="{ row }">
-            <span class="lg-time" :title="row.created_at">{{ formatTime(row.created_at) }}</span>
+            <span class="lg-time" :title="utcTitle(row.created_at)">{{ formatTime(row.created_at) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="80" align="right">
@@ -347,7 +347,7 @@ import {
   type LogFilter,
 } from '@/api/logs'
 import LogDetailDrawer from '@/components/workbench/LogDetailDrawer.vue'
-import { formatTime } from '@/utils/datetime'
+import { formatTime, utcTitle } from '@/utils/datetime'
 import { makeRowIndex } from '@/utils/rowIndex'
 
 const METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']

@@ -490,7 +490,7 @@ class TestAssetFormat:
 
     @pytest.mark.parametrize("body", [
         "asset:abc", "asset:0", "asset:007", "asset:12 后面还有字",
-        "asset:${vars.bank.avatar_id}", "asset:12\nasset:13", "asset:",
+        "asset:${vars.global.avatar_id}", "asset:12\nasset:13", "asset:",
         "xasset:12", "ASSET:12",
     ])
     async def test_malformed_ref_400(self, client, factory, project, auth, body):

@@ -107,6 +107,19 @@ ok('null / undefined → 空文案（不能抛异常打断预览）', () => {
 ok('used=true 但 ops 为空（脏响应）→ 空文案', () => {
   assert.equal(snapshotLabel({ used: true, stale: true, ops: [] }, NOW).text, '')
 })
+// B 方案（2026-10-12）：ops 空但**有回退值** → 必须说明值来自变量表当前值。
+// 用户实测「变量页明明有值，实时预览却说未定义」，回退后这份值与"上次捕获"
+// 不是一回事，不说清就等于把变量页的旧值伪装成这次请求的值。
+ok('ops 空但有 fallback（变量表回退）→ 标明来源', () => {
+  const label = snapshotLabel(
+    { used: true, stale: false, ops: [], fallback: ['bcd'] }, NOW)
+  assert.equal(label.text, '变量页当前值')
+  assert.equal(label.fallback?.length, 1)
+})
+ok('ops 空、fallback 也空（真脏响应）→ 仍然不出声', () => {
+  assert.equal(
+    snapshotLabel({ used: true, stale: false, ops: [], fallback: [] }, NOW).text, '')
+})
 
 // ---------- opSnapshotLabel：弹窗那一侧 ----------
 ok('★ 弹窗正常态文案逐字一致', () => {

@@ -706,15 +706,21 @@
        ⚠️ 原先这里挂过一个 `class="op-expand-dark"` —— 全仓零条 CSS 定义它，
        是纯死类（2026-10-10 清理）。弹窗的暗色来自内部 textarea 的 .op-code-input，
        壳本身仍是 EP 默认浅色弹窗，别再以为外面那层壳有暗色样式。 -->
-  <el-dialog
-    v-model="expandVisible" :title="expandTitle" width="80%" append-to-body
-    :close-on-click-modal="false"
-  >
-    <textarea v-model="expandModel" class="op-code-input op-expand-input" rows="24" spellcheck="false" :readonly="readonly" />
-    <template #footer>
-      <el-button size="small" @click="expandVisible = false">关闭</el-button>
-    </template>
-  </el-dialog>
+  <!-- 放大编辑：2026-10-12 换成共享的 CodeExpandDialog（与 ProjectVarsView /
+       DataBankDrawer 同一份实现），于是这里也一并有了格式化/自动换行
+       （复制/全选两个按钮 2026-10-12 二轮已按用户要求删掉，别照早期注释加回来）。
+       v-model:text 走 expandModel 的 getter/setter，编辑内容与卡内 textarea 实时同步；
+       readonly 时 setter 自己会挡（见 expandModel 定义处的兜底闸）。
+       format 按字段给：sql 走 SQL 那套（utils/sqlFormat），headers/body 是 JSON，
+       url 是纯文本（格式化按钮不渲染）。 -->
+  <code-expand-dialog
+    v-model="expandVisible"
+    v-model:text="expandModel"
+    :title="expandTitle"
+    :format="expandFormat"
+    :readonly="readonly"
+    storage-key="simmock:bank-op-expand-wrap"
+  />
 
   <!-- ==================== AI 生成 SQL：四态面板（规格 §4.6） ====================
        壳（AiPanelShell）只管「长什么样」：dialog 容器、左历史列、消息流骨架、页脚位。
@@ -879,11 +885,17 @@ import {
 } from '@/api/bank'
 import AiSourceSelect, { type SourceValue } from './AiSourceSelect.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 import AiPanelShell, { type ShellMessage } from '@/components/common/AiPanelShell.vue'
 import PickableBodyBox from '@/components/common/PickableBodyBox.vue'
 import BodyKvRows from './BodyKvRows.vue'
 import CodeTemplateCard from './CodeTemplateCard.vue'
 import { INTENT_HINT, meaninglessIntent } from '@/utils/intentGuard'
+// 裸数字判定：与放大窗（CodeExpandDialog）、响应模板编辑器共用一份 ——
+// 三处的 parse→stringify 都曾被 20 位以上整数换成科学计数法（2026-10-12 实测）。
+import { isBareNumber } from '@/utils/codeFormat'
+// 保精度的 JSON 美化（纯文本扫描，数字字面量原样复制）
+import { prettyJsonLossless } from '@/utils/jsonPretty'
 import {
   applyQueryRows, contentTypeOfFormat, countHeaderKeys, deriveBodyFormat, formatHasBody,
   mergeQueryRows,
@@ -1739,6 +1751,14 @@ const expandTitle = computed(() => ({
   sql: 'SQL（放大编辑）', headers: 'Headers（放大编辑）',
   body: 'Body（放大编辑）', url: 'URL（放大编辑）',
 }[expandField.value || 'sql']))
+/** 放大弹窗里的格式化规则：sql 走 SQL 那套、headers/body 是 JSON、url 是纯文本。
+ *  与卡内那排 ✎ 的规则逐字段一致（onFormat 里 field==='sql' 走 formatSql）——
+ *  同一个字段在卡内和弹窗里按不同规则美化，用户会以为其中一个是坏的。
+ *  ⚠️ url 不给 'json'：URL 里带 `?`/`&` 但不是 JSON，按 JSON 美化只会得到一句
+ *     「不是合法 JSON」的警告，而那对用户没有任何信息量。 */
+const expandFormat = computed<'json' | 'xml' | 'html' | 'text' | 'sql'>(() => ({
+  sql: 'sql', headers: 'json', body: 'json', url: 'text',
+}[expandField.value || 'sql']) as 'json' | 'xml' | 'html' | 'text' | 'sql')
 const expandModel = computed<string>({
   get: () => {
     const f = opForm.value
@@ -1805,6 +1825,15 @@ async function onFormat(field: FormatField) {
       f.sql_text = r.text
       return
     }
+    // ⚠️ 裸数字优先短路（2026-10-12 用户报的科学计数法 bug）：`1231123123123123123123`
+    //    是合法 JSON number，parse→stringify 一趟会按 IEEE 754 重排，20 位以上的整数
+    //    变成 `1.231123123123123e+21` —— 数字被悄悄改坏。判定函数与放大窗共用一份
+    //    （utils/codeFormat.ts::isBareNumber），不在这里另抄正则。
+    if (isBareNumber(src)) {
+      if (field === 'headers') f.httpHeadersText = src.trim()
+      else f.http_body = src.trim()
+      return
+    }
     let parsed: unknown
     try {
       parsed = JSON.parse(src)
@@ -1812,7 +1841,9 @@ async function onFormat(field: FormatField) {
       formatErr.value = { field, msg: `不是合法 JSON，已保留原文不动：${e?.message || e}` }
       return
     }
-    const pretty = JSON.stringify(parsed, null, 2)
+    // ⚠️ 保精度美化：不用 JSON.stringify(parsed, null, 2) —— 那一趟会把 20 位以上的
+    //    整数换成科学计数法，对象里的长数字也一样（RESULTMSG 实测）。
+    const pretty = prettyJsonLossless(src.trim())
     if (field === 'headers') f.httpHeadersText = pretty
     else f.http_body = pretty
   } finally {
