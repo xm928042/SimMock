@@ -574,7 +574,13 @@ git add backend/app/routers/mock.py backend/app/template/context.py backend/app/
 git commit -m "feat(vars): mock 管线两层持久值一次查询装载 + interface upsert + 兜底三层优先级"
 ```
 
-### Task 6: 前端名单修复 + varTokens CI 红修复
+### Task 6: 前端名单修复 + varTokens CI 红修复 + **opCaptureRules scope 改名（自 Task 9 前移）**
+
+> **前移理由（2026-10-14 执行期裁决）**：Task 1 已把后端 `CaptureRule.scope` 收成 `Literal["interface","global"]`，
+> 而前端 `utils/opCaptureRules.ts:119` 仍发 `'project'|'bank'` → **保存捕获规则必 422**（Task 3 实测确认）。
+> 这是功能性断裂，且与本 task 同类（前端 scope 口径），故前移；不修则整个一期的交付物都处于
+> "前端无法保存捕获规则"的状态。Task 9 因此只剩试运行 api_id 透传那部分。
+
 
 **Files:**
 - Modify: `frontend/src/utils/varTokens.ts:3/33/40-44/48/70`（VarKind 加 interface/interface-missing 成员、ClassifyCtx.bankVars→interfaceVars、shouldRender）
@@ -815,7 +821,7 @@ git commit -m "feat(vars): 接口变量 Tab 落地——六读端 scope 隔离 +
 - Modify: `frontend/src/components/workbench/BankOpDialog.vue`（:932-951 props+apiId、:1500-1520 onRunAndWrite、变量行说明两版）
 - Modify: `frontend/src/components/workbench/DataBankDrawer.vue:326-333/659-680`（apiId prop + onRunOp 透传）
 - Modify: `frontend/src/components/workbench/ExampleEditor.vue:659/669-675/1017-1035`（两挂载点 :api-id + onTestStep）
-- Modify: `frontend/src/utils/opCaptureRules.ts`（§6.3 九处全量）
+- ~~`frontend/src/utils/opCaptureRules.ts`~~（**已前移到 Task 6**，见该 task 说明）
 - Test: `backend/tests/test_bank_run_write_interface_vars.py`（新建：4 路径各一条）
 
 **Interfaces:**
