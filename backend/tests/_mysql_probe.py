@@ -1,11 +1,13 @@
 """MySQL 测试脚手架（tests/ 内部共用，不进产品代码）。
 
-为什么单独一个文件：这些 helper 原本各写在 ``test_migrations.py`` /
-``test_migration_0051.py`` / ``test_bank_variable_cascade.py`` 里，三份
-``_recreate_mysql_db`` 逐字重复。重复的代价不只是难看 —— 2026-10-13 修
-C-1（CI 的 mysql service 不带 ``MYSQL_USER``，裸 ``GRANT`` 撞
-`1410 You are not allowed to create a user with GRANT`）时得同时改三处，
-漏一处就留下一颗只在 CI 炸的雷。
+为什么单独一个文件：建库/授权这段逻辑原先**只**住在
+``test_migrations.py``（``_recreate_mysql_db``），另两个文件
+（``test_migration_0051.py`` / ``test_bank_variable_cascade.py``）靠
+``from tests.test_migrations import ...`` 取得同一份实现 —— 所以"共用一份"
+本来就成立，缺的是它自己的落点：让一个**测试模块**当隐式公共库，这类脚手架的
+语义（含 2026-10-13 的 C-1：CI 的 mysql service 不带 ``MYSQL_USER``，裸
+``GRANT`` 撞 `1410 You are not allowed to create a user with GRANT`）就只能
+记在一个与另两个文件平级的测试文件里。抽到这里之后，三处消费方有共同的家。
 
 这里只放「建/删临时库 + 连接串」这种与具体迁移无关的机械件；迁移断言
 helper（``_precreate_system_settings_mysql``、``_sqlite_batch_nullable`` 等）
@@ -67,8 +69,14 @@ def _root_connect_kwargs() -> dict:
 
 
 def _describe(exc: BaseException) -> str:
-    """把驱动异常压成一行可读文本（含错误号，便于对上 MySQL 文档）。"""
-    code = getattr(exc, "args", (None,))[0]
+    """把驱动异常压成一行可读文本（含错误号，便于对上 MySQL 文档）。
+
+    ``args`` 为空元组时（``TimeoutError()`` / ``Exception()`` 这类无参构造）
+    不能直接下标 —— helper 的承诺就是"失败给可读错误"，这里抛 IndexError
+    会让调用方的 ``raise RuntimeError(...) from exc`` 永远到不了，
+    用户看到的恰好是本 helper 想消灭的那种读不出「该做什么」的报错。
+    """
+    code = (getattr(exc, "args", ()) or (None,))[0]
     if isinstance(code, int):
         return f"MySQL 错误 {code}: {exc}"
     return f"{exc.__class__.__name__}: {exc}"

@@ -5,6 +5,12 @@
 # 建库必须用 root。并行时 conftest 会把 MOCKAPI_DB_URL 的库名改成
 # <原库名>_<worker>，所以这里要把 gw0..gwN-1 都建出来并授权。
 #
+# 授权前先 CREATE USER IF NOT EXISTS 自建账号：裸 GRANT 靠 root 隐式建号在
+# MySQL 上会撞 1410「You are not allowed to create a user with GRANT」——
+# 本容器（dev-start.sh 起的 mockapi-mysql 带 MYSQL_USER）碰不到，但同一段
+# 语义在 tests/_mysql_probe.py 的脚手架上是实打实的 CI 故障（C-1）。两处
+# 保持同一模式：先建号、再授权。
+#
 # 用法：
 #   scripts/prepare_test_dbs.sh                  # 默认 mockapi_test + 8 worker
 #   scripts/prepare_test_dbs.sh mydb 16          # 自定义库名 + 16 worker
@@ -26,6 +32,7 @@ for i in $(seq 0 $((WORKERS - 1))); do
   db="${BASE_DB}_gw${i}"
   docker exec mockapi-mysql mysql -uroot -p"${MYSQL_ROOT_PASSWORD}" \
     -e "CREATE DATABASE IF NOT EXISTS \`${db}\`;
+        CREATE USER IF NOT EXISTS '${TEST_USER}'@'%' IDENTIFIED BY '${TEST_PASSWORD}';
         GRANT ALL PRIVILEGES ON \`${db}\`.* TO '${TEST_USER}'@'%';
         FLUSH PRIVILEGES;" 2>/dev/null
   echo "  就绪 ${db}"

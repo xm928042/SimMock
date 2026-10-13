@@ -185,9 +185,10 @@ def _run(coro):
 async def _recreate_mysql_db(db: str) -> None:
     """root 重建临时库并授权 mockuser（测试脚手架）。
 
-    实现已抽到 ``tests/_mysql_probe.py``（三处脚手架共用一份；那里记录了
-    C-1：裸 GRANT 在没有 ``MYSQL_USER`` 的 CI 环境里撞 1410）。此处保留
-    同名再导出，是为了让本文件与另外两个文件的既有 import 写法不变。
+    实现已抽到 ``tests/_mysql_probe.py``（建库/授权逻辑的唯一落点，另两个
+    需要的文件也从那里取；C-1 —— 裸 GRANT 在没有 ``MYSQL_USER`` 的 CI 环境
+    里撞 1410 —— 的记录也在那边）。此处保留同名再导出，是为了让本文件与
+    另外两个文件的既有 import 写法不变。
     """
     from tests._mysql_probe import _recreate_mysql_db as _impl
 
