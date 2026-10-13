@@ -416,9 +416,13 @@ _EXAMPLES: dict[str, str] = {
     "military_ship": '${faker("en_US").military_ship()}',
     "military_state": '${faker("en_US").military_state()}',
     "state": '${faker("de_DE").state()}',
-    # state_abbr 的允许集与 state **不同**：实测只有 24 个 locale 有非美国
-    # 的本地缩写（de_DE 不在其中 —— 德国州缩写恰好是两字母且与美国部分重合，
-    # 单次采样判不出来）。it_IT / pt_BR 都在允许集里。
+    # state_abbr 的允许集与 state **不同**：补全 en 值域后（Faker 30.6.0）实测
+    # **共 20 个** locale 可用 —— 13 个英语系 + 7 个真本地
+    # （es_MX / hy_AM / id_ID / it_IT / pt_BR / ro_RO / vi_VN）。
+    # ⚠️ de_DE **不在其中**，但原因**不是**「德国州缩写恰好两字母且与美国重合，
+    # 单次采样判不出来」—— de_DE 压根**没有 state_abbr 这个方法**
+    # （`hasattr` 为 False，调用抛 AttributeError，探测走异常分支直接跳过）。
+    # 它只有本地化的 `state()`（实测返回 "Bremen"）。
     "state_abbr": '${faker("it_IT").state_abbr()}',
     "text": "${faker.text(50)}",
     "binary": "${faker.binary(8)}",

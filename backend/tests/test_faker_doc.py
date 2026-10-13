@@ -492,13 +492,14 @@ def test_labels_table_has_no_stale_entries():
 # 5) state / state_abbr 的「本地实现」探针必须**跨进程稳定**
 # ---------------------------------------------------------------------------
 # 背景（2026-10-14 复审定性）：探针原先对每个 locale 只采样一次，判据是
-# 「这次采到的值不在美国州名/缩写集合里 → 判为本地实现」。而 it_IT 的
-# state_abbr 是**真本地实现**（110 个意大利省代码），其中 17 个（AL/AR/CA/CO/
-# CT/ME/MI/MN/MO/MS/MT/OR/PA/RI/TN/VA/VT）**与美国州缩写同名** —— 单次采样有
-# 17/110 = 15.5% 概率把 it_IT 误判成「en 兜底」而踢出允许集。手册面板里
+# 「这次采到的值不在 en 的州名/缩写值域里 → 判为本地实现」。而 it_IT 的
+# state_abbr 是**真本地实现**（110 个意大利省代码），其中 20 个**与 en 的缩写同名**
+# （AL/AR/CA/CO/CT/FM/ME/MI/MN/MO/MS/MT/OR/PA/PR/RI/TN/VA/VI/VT）—— 单次采样有
+# 20/110 = 18.2% 概率把 it_IT 误判成「en 兜底」而踢出允许集。手册面板里
 # state_abbr 的示例恰好写死 it_IT（`${faker("it_IT").state_abbr()}`），
-# 于是**每个进程**有 12~15% 概率这一条渲染报错。这不是测试噪声，是用户可见的
-# 产品缺陷：任何 it_IT 项目里这个写法都会随机报错。
+# 于是**每个进程**有 12~15% 概率这一条渲染报错（实测 40 次新鲜探测里 it_IT
+# 掉出 5 次）。这不是测试噪声，是用户可见的产品缺陷：任何 it_IT 项目里这个写法
+# 都会随机报错。
 
 
 def _fresh_probes(n: int) -> list[tuple[frozenset[str], frozenset[str]]]:
@@ -508,14 +509,116 @@ def _fresh_probes(n: int) -> list[tuple[frozenset[str], frozenset[str]]]:
     return [_probe_state_locales() for _ in range(n)]
 
 
-def test_state_probe_is_repeatable_within_a_process():
-    """同一进程内重复探测必须给出**逐字相同**的允许集（防跨进程 flake 回归）。
+def _cached_scopes():
+    """走**用户路径**取缓存后的允许集（`_concept_error` 就是这个入口）。
 
-    为什么这条能防「跨进程不确定」：`_state_scopes()` 的缓存只让同一进程内**重复调用**
-    稳定，而线上 flake 恰恰是「每个进程各自掷一次骰子」——进程 A 把 it_IT 判成本地、
-    进程 B 判成兜底。所以这里**绕过缓存**直连 `_probe_state_locales()` 连跑 12 次：
-    单次采样的实现在 12 次里几乎必然出现两种不同结果（单次采样下允许集大小在
-    20~27 之间随机漂移，实测 40 次里 7 种不同结果），多采样实现则次次相同。
+    名字刻意与 `faker_fns._state_scopes` 区分：后者在
+    `test_it_it_is_stably_in_the_state_abbr_allow_set` 里是**函数内 import** 的，
+    同名会读起来像同一个东西。
+    """
+    from app.template.functions.faker_fns import _state_scopes
+
+    return _state_scopes()
+
+
+#: 金标准允许集 —— 对应 **Faker 30.6.0**（`backend/pyproject.toml` 钉的版本）。
+#: 这是"任何形态的掷骰子"的照妖镜：探针结果与它不一致就红。
+#: ⚠️ **升级 Faker 必须复核这两个集合**（属地/省码可能增删），并同步改这里的字面量。
+_GOLDEN_STATE = frozenset((
+    "cs_CZ", "da_DK", "de", "de_AT", "de_DE", "en", "en_AU", "en_BD", "en_CA",
+    "en_GB", "en_IE", "en_IN", "en_MS", "en_NZ", "en_PH", "en_PK", "en_TH",
+    "en_US", "es", "es_ES", "es_MX", "fa_IR", "fi_FI", "hi_IN", "hr_HR", "hy_AM",
+    "id_ID", "it_IT", "pt_BR", "ro_RO", "sk_SK", "sl_SI", "sv_SE", "ta_IN", "vi_VN",
+))
+_GOLDEN_STATE_ABBR = frozenset((
+    "en", "en_AU", "en_BD", "en_CA", "en_GB", "en_IE", "en_IN", "en_MS", "en_NZ",
+    "en_PH", "en_PK", "en_TH", "en_US",
+    "es_MX", "hy_AM", "id_ID", "it_IT", "pt_BR", "ro_RO", "vi_VN",
+))
+
+
+def test_state_probe_matches_the_golden_allow_sets():
+    """探针结果必须**逐字等于金标准**（state 35 个 / state_abbr 20 个，Faker 30.6.0）。
+
+    为什么必须钉字面量：`_state_scopes()` 的进程内缓存 + 任何函数内记忆化，都会让
+    "同进程多次调用一致"变得**平凡为真**，于是"每进程掷一次、进程间不同"这种形态
+    能骗过重复性断言（复审的复现反例）。钉死一个绝对目标后，摇出来的不是这一个
+    集合就红 —— 无论它是在哪一层、掷了几次。
+    """
+    got_state, got_abbr = _cached_scopes()
+    assert got_state == _GOLDEN_STATE, (
+        f"state 允许集与金标准不符（差集：多 {sorted(got_state - _GOLDEN_STATE)} / "
+        f"少 {sorted(_GOLDEN_STATE - got_state)}）—— 探针在掷骰子，或 en 值域集合漏了值。"
+        "若确实是 Faker 升级导致，需复核后同步 _GOLDEN_STATE。"
+    )
+    assert got_abbr == _GOLDEN_STATE_ABBR, (
+        f"state_abbr 允许集与金标准不符（差集：多 {sorted(got_abbr - _GOLDEN_STATE_ABBR)} / "
+        f"少 {sorted(_GOLDEN_STATE_ABBR - got_abbr)}）—— 同一原因；"
+        "it_IT 掉了就是它被同名值误伤（18.2% 概率）而 K 又退回了单次采样。"
+    )
+    for i, (s, a) in enumerate(_fresh_probes(6)):
+        assert (s, a) == (_GOLDEN_STATE, _GOLDEN_STATE_ABBR), (
+            f"第 {i + 1} 次新鲜探测偏离金标准（state 差集 "
+            f"{sorted(s ^ _GOLDEN_STATE)} / abbr 差集 {sorted(a ^ _GOLDEN_STATE_ABBR)}）"
+        )
+
+
+def test_has_local_sample_requires_repeated_evidence():
+    """判据必须「多采几次再下结论」，且拿到域外值就**早退** —— 纯机制的确定性断言。
+
+    这条不掷骰子，所以它**必然**能抓住"把 K 改回 1"这类回归（概率性用例只有约 91%
+    会红）。桩序列照抄 it_IT 的真实形态：前两次采到与 en 同名的值，第三次露出
+    本地值（意大利省名）。
+    """
+    from app.template.functions.faker_fns import _US_STATE_ABBR, _has_local_sample
+
+    calls: list[int] = []
+
+    def bumpy_sample():
+        calls.append(1)
+        return {1: "CA", 2: "CO"}.get(len(calls), "Benevento")
+
+    assert _has_local_sample(bumpy_sample, _US_STATE_ABBR) is True
+    assert len(calls) == 3, (
+        "拿到域外值就该早退；且 K=1 时这里会是 1 次调用 + 返回 False（判据退化成单次采样）"
+    )
+
+
+def test_has_local_sample_gives_up_only_after_k_samples():
+    """K 次全在域内 → 判兜底，且**恰好**采样 K 次；K 本身是承重参数，不许被悄悄调小。"""
+    from app.template.functions.faker_fns import (
+        _PROBE_SAMPLES,
+        _US_STATE_ABBR,
+        _has_local_sample,
+    )
+
+    calls: list[int] = []
+
+    def always_us():
+        calls.append(1)
+        return "CA"
+
+    assert _has_local_sample(always_us, _US_STATE_ABBR) is False
+    assert len(calls) == _PROBE_SAMPLES, (
+        f"兜底判定应恰好采样 K={_PROBE_SAMPLES} 次，实际 {len(calls)} 次"
+    )
+    assert _PROBE_SAMPLES >= 12, (
+        f"K 被调小到 {_PROBE_SAMPLES}：最坏本地 locale（pt_BR，p=0.255）的误判率 "
+        f"0.255^K 会抬头，it_IT 亦然"
+    )
+
+
+def test_state_probe_is_repeatable_within_a_process():
+    """同一进程内重复探测必须给出**逐字相同**的允许集。
+
+    ⚠️ **覆盖范围（别高估它）**：这条只能抓「**每次调用重新掷骰子**」这一类。
+    它**抓不到**「每进程掷一次、进程间不同」—— 复审给过可复现反例：给探针加函数内
+    记忆化 + K=1，本用例 8/8 全绿，而同批 8 个进程的允许集出现 4 种不同结果。
+    跨进程这一半由 `test_state_probe_matches_the_golden_allow_sets` 的**金标准字面量**
+    兜住（摇出的不是那一个集合就红），机制那一半由
+    `test_has_local_sample_requires_repeated_evidence` 的**纯桩断言**兜住。
+    这里**绕过缓存**直连 `_probe_state_locales()` 连跑 12 次：单次采样实现在 12 次里
+    几乎必然出现两种不同结果（允许集大小在 19~28 间漂移），多采样实现则次次相同。
     """
     results = _fresh_probes(12)
     # **两个**允许集都要稳定：state_abbr 的抖动来自 it_IT 类同名碰撞，state 的抖动
@@ -545,5 +648,5 @@ def test_it_it_is_stably_in_the_state_abbr_allow_set():
     missing = [i for i, (_, abbr) in enumerate(_fresh_probes(12)) if "it_IT" not in abbr]
     assert not missing, (
         f"it_IT 在 12 次新鲜探测里掉出允许集 {len(missing)} 次"
-        "（单次采样实现下每次约 15.5%）"
+        "（单次采样实现下每次约 18.2%）"
     )
