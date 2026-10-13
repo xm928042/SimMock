@@ -832,6 +832,12 @@ git commit -m "feat(vars): 接口变量 Tab 落地——六读端 scope 隔离 +
 
 ### Task 9: 试运行 api_id 透传（4 路径矩阵）
 
+> ⚠️ **硬约束（2026-10-14 Task 4 复审提出，不遵守则接线即炸）**：`_write_project_vars` **在
+> `api_id is None` 时必须滤掉 interface 项**。原因：Task 4 给 `upsert_project_writes` 加了 loud 守卫
+> ——`scope='interface'` 且 `api_id=None` 直接 `ValueError`（防静默写 global 槽）。而 interface 捕获规则
+> 现在是**缺省**，所以"不勾写入当前接口 + 操作有 interface 规则"这一常见组合会让 `/run` 500。
+> 计划里那条 `test_write_project_vars_still_global_only` 正是这个组合，接线时必须同时改。
+
 **Files:**
 - Modify: `backend/app/routers/bank.py:685`（OpRunRequest 加 api_id）、`:731-795`（run_operation 分支+归属校验）、`:798-832`（_write_project_vars write_global+4 元组）
 - Modify: `frontend/src/api/bank.ts:95-106/222-231`（OperationRunResult 两字段 + runOperation options 签名）
