@@ -37,13 +37,27 @@ export interface CompletionSeed {
   sortText?: string
 }
 
-/** `vars.global.` 字面前缀。后端口径见 `routers/mock.py::_load_project_vars`（按 project_id 全量读 bank_variables）：
- * `vars.global` 是它装载结果的迁移后规范名，`vars.project` 是 deprecated 别名，两者同值（2026-10-12 落地）。 */
+/** `vars.global.` 字面前缀。项目级变量：数据银行落库，跨接口共享。
+ *  后端见 `routers/mock.py::_load_global_vars`（按 project_id 全量读 bank_variables）。 */
 export const GLOBAL_VAR_PREFIX = 'vars.global.'
+/** `vars.bank.` 字面前缀。接口级变量：本次请求期捕获（当前接口前后置步骤产出，不落库）。 */
+export const BANK_VAR_PREFIX = 'vars.bank.'
+
+/** 受支持的 vars 子命名空间，与后端 `_HEADER_KNOWN_NS`、手册 §6.2 三方对账。
+ *
+ *  **bank 与 global 是两个层级，不是新旧关系**：
+ *  - `bank`   接口级——本次请求期捕获，换一个接口就看不到
+ *  - `global` 项目级——数据银行落库，跨接口共享
+ *
+ *  ⚠️ 这是「保证存在、前端拿得到名单」的集合，不是「只允许这些」：调用方塞的
+ *  自定义命名空间仍然可用，只是前端没有名单、补全不提示它。将来加第三种层级，
+ *  在此加一项 + 后端白名单加一项即可，判据不用改。 */
+export const VARS_NAMESPACES = ['bank', 'global'] as const
+export type VarsNamespace = (typeof VARS_NAMESPACES)[number]
 
 export type VarsMatch =
   | { level: 'namespace'; typed: string }
-  | { level: 'members'; typed: string }
+  | { level: 'members'; ns: VarsNamespace; typed: string }
 
 /**
  * 取 `${` 之后到光标这段文本的**末尾 token**（可能带点）及其起始下标。
@@ -64,12 +78,13 @@ function isIdentFragment(s: string): boolean {
 /**
  * `vars.` 家族的分支判定。
  *
- * - `vars` / `vars.` / `vars.g` / `vars.global` → **namespace** 级：提示 `global`
- * - `vars.global.` / `vars.global.au` → **members** 级：提示变量名
+ * - `vars` / `vars.` / `vars.b` / `vars.bank` / `vars.g` → **namespace** 级：提示 bank 与 global
+ * - `vars.bank.<名>` → **members** 级（ns='bank'）：提示接口级捕获变量名
+ * - `vars.global.<名>` → **members** 级（ns='global'）：提示项目级变量名
  * - 其它（`myvars.` / `varsx` / 含空格运算符）→ null，交回通用分支
  *
- * 为什么 `vars.global`（无点）算 namespace 而不是 members：此刻用户还没打点，
- * 若直接给变量名，选中后会插入成 `vars.globalauth_token`。
+ * 为什么 `vars.bank`（无点）算 namespace 而不是 members：此刻用户还没打点，
+ * 若直接给变量名，选中后会插入成 `vars.bankauth_token`。
  */
 export function matchVarsPrefix(inner: string): VarsMatch | null {
   const { token, start } = trailingTokenAt(inner)
@@ -80,47 +95,91 @@ export function matchVarsPrefix(inner: string): VarsMatch | null {
 
   const rest = token.slice(4) // 去掉 'vars'
 
-  // 已深入到 global 之后
-  if (rest.startsWith('.global')) {
-    const tail = rest.slice(7) // 去掉 '.global'
+  // 已深入到某个受支持的命名空间之后（bank / global 走同一条解析，避免两套口径漂移）
+  for (const ns of VARS_NAMESPACES) {
+    const marker = `.${ns}`
+    if (!rest.startsWith(marker)) continue
+    const tail = rest.slice(marker.length)
     if (tail === '') {
-      // 'vars.global' —— 还没打点，仍是命名空间级
-      return { level: 'namespace', typed: 'global' }
+      // 'vars.bank' / 'vars.global' —— 还没打点，仍是命名空间级
+      return { level: 'namespace', typed: ns }
     }
     if (tail[0] !== '.') {
-      // 'vars.globalX' —— 还在打命名空间。typed 必须是 `vars.` 之后的**整个**片段
-      // （即 rest.slice(1)），不能只给 tail：那会把 'globalX' 截成 'X'，
+      // 'vars.bankX' / 'vars.globalX' —— 还在打命名空间。typed 必须是 `vars.` 之后的
+      // **整个**片段（即 rest.slice(1)），不能只给 tail：那会把 'bankX' 截成 'X'，
       // 与下面命名空间那一支的口径不一致（那边给的就是整个片段）。
       return { level: 'namespace', typed: rest.slice(1) }
     }
-    const typed = tail.slice(1) // 'vars.global.au' → 'au'
+    const typed = tail.slice(1) // 'vars.bank.latest_user_id' → 'latest_user_id'
     if (!isIdentFragment(typed)) return null
-    return { level: 'members', typed }
+    return { level: 'members', ns, typed }
   }
 
-  // 命名空间级：'vars' / 'vars.' / 'vars.g' / 'vars.gl'
+  // 命名空间级：'vars' / 'vars.' / 'vars.b' / 'vars.ba' / 'vars.g'
   const typed = rest.startsWith('.') ? rest.slice(1) : rest
   if (!isIdentFragment(typed)) return null
   return { level: 'namespace', typed }
 }
 
+/** 每个命名空间给用户的说明。两个层级必须说清差别，否则用户不知道挑哪个。 */
+const NS_DOC: Record<VarsNamespace, { detail: string; documentation: string }> = {
+  bank: {
+    detail: '接口级捕获变量（本次请求期）',
+    documentation:
+      '当前接口的前置/后置步骤在**本次请求期**捕获出的变量，不落库、响应结束即消失，换一个接口就看不到。',
+  },
+  global: {
+    detail: '项目级变量（数据银行落库）',
+    documentation:
+      '数据银行里的项目级变量，跨接口共享。变量名由 `^[a-zA-Z_][a-zA-Z0-9_]*$` 约束。',
+  },
+}
+
 /**
- * namespace 级的种子：提示 `global`。
+ * namespace 级的种子：提示 `bank` 与 `global` 两个层级。
  *
  * `token === 'vars'` 时 insertText 必须自带点：此时光标紧跟在 `vars` 之后，
  * 区间是零宽的，插 `global` 会得到 `varsglobal`。
+ *
+ * `sortText` 让 bank 排在 global 前：用户刚配完前后置步骤就来写模板，接口级
+ * 是他此刻最可能想要的；项目级是常驻的，晚一位不妨。
  */
 export function buildVarsNamespaceSeeds(token: string): CompletionSeed[] {
-  return [
-    {
-      label: 'global',
-      kind: 'Field',
-      insertText: token === 'vars' ? '.global' : 'global',
-      detail: '全局变量 dict（数据银行 → 全局变量）',
-      documentation: '本项目的数据银行全局变量。变量名由 `^[a-zA-Z_][a-zA-Z0-9_]*$` 约束。',
-      filterText: 'global',
-    },
-  ]
+  return VARS_NAMESPACES.map((ns) => ({
+    label: ns,
+    kind: 'Field' as const,
+    insertText: token === 'vars' ? `.${ns}` : ns,
+    detail: NS_DOC[ns].detail,
+    documentation: NS_DOC[ns].documentation,
+    filterText: ns,
+    sortText: ns === 'bank' ? '0_bank' : '1_global',
+  }))
+}
+
+/**
+ * members 级（`vars.bank.`）的种子：由接口级捕获变量名造补全项。
+ *
+ * 数据源与 global **不同**：global 读 `bank_variables` 表（项目级、跨接口），
+ * bank 来自当前接口前后置步骤的 `capture_rules`（接口级、本次请求期）。
+ * 所以它是一个独立的入参，不跟 bankVars 混。
+ *
+ * `filterText` 用全名而非 typed：monaco 的默认过滤是对「光标处单词」做前缀
+ * 匹配，而我们算的区间只覆盖 typed 那一段，两者口径不一致时会「列表空了」。
+ */
+export function buildBankVarSeeds(caps: string[], typed: string): CompletionSeed[] {
+  const out: CompletionSeed[] = []
+  for (const name of caps) {
+    if (typed && !name.startsWith(typed)) continue
+    out.push({
+      label: name,
+      kind: 'Variable' as const,
+      insertText: name,
+      detail: '接口级捕获变量（本次请求期，来自前后置步骤）',
+      filterText: name,
+      sortText: `0_${name}`,
+    })
+  }
+  return out
 }
 
 /**

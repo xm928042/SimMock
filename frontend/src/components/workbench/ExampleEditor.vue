@@ -448,7 +448,7 @@
             <p v-if="binaryShapeWarning" class="tpl-b64-warn" data-testid="tpl-b64-warn">
               <el-icon><warning /></el-icon>{{ binaryShapeWarning }}
             </p>
-            <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :project-id="props.projectId || 0" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+            <template-editor ref="editorRef" :model-value="form.response_body || ''" class="tpl-monaco" :project-id="props.projectId || 0" :capture-vars="captureVarNames" :readonly="readonly" @update:model-value="onResponseBodyChange" />
           </template>
 
           <!-- 内嵌预览：各分支整体搬入 preview slot；空模板不传 slot（RULING-1），
@@ -509,7 +509,7 @@
              命中弹层 chrome（teleport 到 body 后 scoped 后代选择器无锚点）；定位仍是
              fixed 全屏遮罩，视觉与交互不变。 -->
         <el-dialog v-model="expandVisible" title="响应模板（放大编辑）" width="90%" destroy-on-close class="ee-expand-dark" @opened="applyWrap">
-          <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :project-id="props.projectId || 0" :readonly="readonly" @update:model-value="onResponseBodyChange" />
+          <template-editor ref="expandEditorRef" :model-value="form.response_body || ''" :project-id="props.projectId || 0" :capture-vars="captureVarNames" :readonly="readonly" @update:model-value="onResponseBodyChange" />
         </el-dialog>
             </div>
           </el-tab-pane>

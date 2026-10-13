@@ -10,6 +10,9 @@
 //      请求序号保护（否则旧项目变量名在切换后仍被联想，连切时槽会停在错误项目）
 //   6) ExampleEditor 两处 template-editor 都透传了 projectId（漏一处 =
 //      放大编辑器里补全不到变量）
+//   7) `vars.bank.` 的接口级名单有独立通道：provider 按 ns 分派两套种子，
+//      TemplateEditor 收 captureVars prop，ExampleEditor 两处都透传
+//      （bank 与 global 是两个层级，混一套名单会让用户引错层）
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -173,6 +176,66 @@ eq(
   true,
   'F3：空种子分支也带 incomplete:true（否则控件收起且同词内不再重新询问）',
 )
+
+// ---- 7) vars.bank：接口级捕获变量的联想有独立通道 ---------------------------
+// bank 与 global 是两个层级（接口级请求期捕获 vs 项目级落库变量），数据源不同：
+// global 读 bank_variables 表，bank 来自当前接口前后置步骤的 capture_rules。
+// 混一套名单会让用户把捕获名当项目变量引用，或反之。
+eq(
+  /buildBankVarSeeds\(/.test(prov),
+  true,
+  'provider 里调用 buildBankVarSeeds（bank 的种子不是 global 那套）',
+)
+eq(
+  /varsMatch\.ns === 'bank'[\s\S]{0,120}buildBankVarSeeds\(bankCaps/.test(prov),
+  true,
+  '按 matchVarsPrefix 给出的 ns 分派：bank 走 bankCaps',
+)
+eq(
+  /varsMatch\.ns === 'bank'[\s\S]{0,220}buildGlobalVarSeeds\(bankVars/.test(prov),
+  true,
+  '另一支 global 走 bankVars（两套名单没被并成一套）',
+)
+eq(
+  /let bankCaps: string\[\] = \[\]/.test(prov),
+  true,
+  'bankCaps 是模块级槽（provider 闭包是模块级的，抓的槽也必须是）',
+)
+eq(
+  /export function setCompletionCaptureVars\(caps: string\[\]\): void/.test(prov),
+  true,
+  '有 setCompletionCaptureVars setter（父组件经它喂名单）',
+)
+// 切项目必须清 caps：捕获名是接口级的，换项目就是换一套接口
+eq(
+  /if \(changed\) \{[\s\S]{0,200}bankCaps = \[\]/.test(prov),
+  true,
+  '项目切换时清 bankCaps（否则残留上一个项目某接口的捕获名）',
+)
+// TemplateEditor 侧
+eq(
+  /captureVars\?: string\[\]/.test(tpl),
+  true,
+  'TemplateEditor 声明了 captureVars prop',
+)
+eq(
+  /setCompletionCaptureVars\(props\.captureVars \|\| \[\]\)/.test(tpl),
+  true,
+  '挂载时喂一次 captureVars（否则首次输入 ${vars.bank. 名单是空的）',
+)
+eq(
+  /\(\) => props\.captureVars,\n\s+\(caps\) => setCompletionCaptureVars\(caps \|\| \[\]\)/.test(tpl),
+  true,
+  'watch captureVars：前后置步骤变更后名单跟着换',
+)
+// ExampleEditor 两处都要透传（漏一处 = 放大编辑器里联想不到捕获名）
+{
+  const tags = ee.match(/<template-editor\b[^>]*>/g) ?? []
+  eq(tags.length, 2, 'ExampleEditor 里有两个 template-editor')
+  for (const [i, tag] of tags.entries()) {
+    eq(/:capture-vars=/.test(tag), true, `第 ${i + 1} 个 template-editor 透传了 capture-vars`)
+  }
+}
 
 if (fails) {
   console.error(`\ntpl-vars-completion-wiring：${checks} 条断言，${fails} 条失败`)

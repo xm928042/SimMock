@@ -6,18 +6,21 @@
 //
 // ============================ 断言清单 ============================
 //   matchVarsPrefix         18 条（root / namespace / members / 让路）
-//   buildVarsNamespaceSeeds 10 条（5 次 one()，每次含一条「只提示一项」；
-//                              含 token==='vars' 必须补点的陷阱）
+//   buildVarsNamespaceSeeds 11 条（两个层级都提示 + token==='vars' 必须补点的陷阱）
 //   buildGlobalVarSeeds     16 条（过滤 / 说明回退 / sortText 分组 / value 不出现）
 //   typedReplaceRange        5 条（区间算术，含 1-based 列边界）
-//   合计 49 条（brief 里写的 48 是修订前的旧数，以末行实测为准）
+//   vars.bank 家族          13 条（members(bank)/namespace 分流、global 不退化、让路）
+//   buildBankVarSeeds      11 条（过滤 / detail 点明接口级 / 空名单）
+//   合计 76 条（49 + 本节 27；以末行实测为准）
 // =================================================================
 import {
   matchVarsPrefix,
   buildVarsNamespaceSeeds,
   buildGlobalVarSeeds,
+  buildBankVarSeeds,
   typedReplaceRange,
   GLOBAL_VAR_PREFIX,
+  BANK_VAR_PREFIX,
   type BankVarMeta,
 } from '../src/utils/tplCompletion.ts'
 
@@ -44,9 +47,9 @@ function eq(actual: unknown, expected: unknown, label: string) {
   eq(m('vars.global'), { level: 'namespace', typed: 'global' }, "'vars.global'（无点）→ 仍是 namespace")
   eq(m('vars.globalX'), { level: 'namespace', typed: 'globalX' }, "'vars.globalX' → namespace")
   // members 级：该列变量名了
-  eq(m('vars.global.'), { level: 'members', typed: '' }, "'vars.global.' → members 空 typed")
-  eq(m('vars.global.a'), { level: 'members', typed: 'a' }, "'vars.global.a' → members typed=a")
-  eq(m('vars.global.auth_to'), { level: 'members', typed: 'auth_to' }, "部分变量名 → members")
+  eq(m('vars.global.'), { level: 'members', ns: 'global', typed: '' }, "'vars.global.' → members(global) 空 typed")
+  eq(m('vars.global.a'), { level: 'members', ns: 'global', typed: 'a' }, "'vars.global.a' → members(global) typed=a")
+  eq(m('vars.global.auth_to'), { level: 'members', ns: 'global', typed: 'auth_to' }, "部分变量名 → members(global)")
   // 让路：不是 vars 家族 / 标识符已断
   eq(m('myvars.global.'), null, "'myvars.' 不是 vars 家族")
   eq(m('varsx.global.'), null, "'varsx' 不是 vars 家族")
@@ -56,24 +59,31 @@ function eq(actual: unknown, expected: unknown, label: string) {
   eq(m('vars.global.au"'), null, "含引号 → 让路")
   eq(m(''), null, "空串 → null")
   // 末尾 token 语义：与既有 request. 分支一致（TemplateEditor.vue:297 取末尾词）
-  eq(m('x + vars.global.au'), { level: 'members', typed: 'au' }, "表达式末尾的 vars.global.au 仍命中")
+  eq(m('x + vars.global.au'), { level: 'members', ns: 'global', typed: 'au' }, "表达式末尾的 vars.global.au 仍命中")
   eq(m('json_parse(b).vars'), null, "函数调用链尾部的 vars 不是命名空间")
 }
 
-// ---- buildVarsNamespaceSeeds：含「token==='vars' 必须补点」的陷阱 ----
+// ---- buildVarsNamespaceSeeds：两个层级 + 「token==='vars' 必须补点」的陷阱 ----
 {
-  const one = (token: string) => {
-    const s = buildVarsNamespaceSeeds(token)
-    eq(s.length, 1, `token=${token} 只提示一项`)
-    return s[0]
-  }
+  // 2026-10-13：namespace 级提示 **bank 与 global 两项**（两个层级，不是一项）。
+  // 旧实现只提示 global，那时这里断的是 length===1。
+  const labelsOf = (token: string) => buildVarsNamespaceSeeds(token).map((x) => x.label)
+  eq(labelsOf('vars.'), ['bank', 'global'], "两个层级都提示，bank 在前")
+  eq(labelsOf('vars.g'), ['bank', 'global'], "还在打 'g' 时也两项都提示")
   // 陷阱：token 正好是 'vars'（还没打点）时，插进去必须自带点，
-  // 否则会得到 'varsglobal' 这种坏串
-  eq(one('vars').insertText, '.global', "token='vars' → insertText 必须补点")
-  eq(one('vars.').insertText, 'global', "token='vars.' → 不补点")
-  eq(one('vars.g').insertText, 'global', "token='vars.g' → 不补点（g 会被区间替换掉）")
-  eq(one('vars.').label, 'global', "label 是 global")
-  eq(one('vars.g').filterText, 'global', "filterText 锚在全名上")
+  // 否则会得到 'varsglobal' / 'varsbank' 这种坏串
+  const at = (token: string, label: string) =>
+    buildVarsNamespaceSeeds(token).find((x) => x.label === label)!
+  eq(at('vars', 'bank').insertText, '.bank', "token='vars' → bank 必须补点")
+  eq(at('vars', 'global').insertText, '.global', "token='vars' → global 必须补点")
+  eq(at('vars.', 'global').insertText, 'global', "token='vars.' → 不补点")
+  eq(at('vars.g', 'global').insertText, 'global', "token='vars.g' → 不补点（g 会被区间替换掉）")
+  eq(at('vars.', 'bank').filterText, 'bank', "filterText 锚在全名上")
+  // sortText 让 bank 排前：用户刚配完前后置步骤就来写模板，接口级更可能是他想要的
+  eq(at('vars.', 'bank').sortText! < at('vars.', 'global').sortText!, true, "bank 排在 global 前")
+  // detail 必须说清两个层级的差别，否则用户不知道挑哪个
+  eq(/接口级/.test(at('vars.', 'bank').detail || ''), true, "bank 的 detail 点明接口级")
+  eq(/项目级/.test(at('vars.', 'global').detail || ''), true, "global 的 detail 点明项目级")
 }
 
 // ---- buildGlobalVarSeeds ----
@@ -137,6 +147,53 @@ function eq(actual: unknown, expected: unknown, label: string) {
   eq(typedReplaceRange(1, 2, 'a'), { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 2 }, "单字符 → 起点不低于 1")
   // 防御：typed 比列还长（理论上不该发生）时不允许算出 0 或负列
   eq(typedReplaceRange(1, 1, 'abc').startColumn, 1, "越界时起点钳到 1")
+}
+
+// ---- vars.bank：接口级捕获变量的联想（2026-10-13 新增）----------------------
+// bank 与 global 是两个层级：bank 是本次请求期捕获（当前接口前后置步骤产出，
+// 不落库），global 是项目级落库变量。判据必须分别认出，不能只认一个。
+{
+  const m = (t: string) => matchVarsPrefix(t)
+  // members 级：该列捕获变量名了
+  eq(m('vars.bank.'), { level: 'members', ns: 'bank', typed: '' }, "'vars.bank.' → members(bank)")
+  eq(m('vars.bank.latest_user_id'), { level: 'members', ns: 'bank', typed: 'latest_user_id' },
+     "'vars.bank.latest_user_id' → members(bank) 全名")
+  eq(m('vars.bank.la'), { level: 'members', ns: 'bank', typed: 'la' }, "部分名 → members(bank)")
+  // namespace 级：还在打 bank 这个词本身
+  eq(m('vars.bank'), { level: 'namespace', typed: 'bank' }, "'vars.bank'（无点）→ namespace")
+  eq(m('vars.b'), { level: 'namespace', typed: 'b' }, "'vars.b' → namespace")
+  eq(m('vars.ba'), { level: 'namespace', typed: 'ba' }, "'vars.ba' → namespace")
+  // global 仍须照旧判成 members(global)——不能因为加了 bank 就退化
+  eq(m('vars.global.'), { level: 'members', ns: 'global', typed: '' }, "global 不受影响")
+  eq(m('vars.global.au'), { level: 'members', ns: 'global', typed: 'au' }, "global 部分名不受影响")
+  // 让路：属性访问 / 非 vars 家族 / 含空格
+  eq(m('json_parse(b).vars.bank.'), null, "属性访问仍让路")
+  eq(m('myvars.bank.'), null, "非 vars 家族让路")
+  eq(m('vars.bank.a '), null, "typed 含空格让路")
+}
+
+// ---- buildBankVarSeeds：捕获变量名种子 --------------------------------------
+{
+  const CAPS = ['latest_user_id', 'order_count', 'user_id']
+  const labels = (typed: string) => buildBankVarSeeds(CAPS, typed).map((s) => s.label)
+  eq(labels(''), ['latest_user_id', 'order_count', 'user_id'], "空 typed → 全量")
+  eq(labels('user'), ['user_id'], "前缀过滤")
+  eq(labels('latest'), ['latest_user_id'], "更短前缀")
+  eq(labels('nope'), [], "无匹配 → 空列表")
+
+  const one = buildBankVarSeeds(CAPS, '')[0]
+  eq(one.kind, 'Variable', "kind=Variable（与 global 同）")
+  eq(one.insertText, 'latest_user_id', "insertText 是完整变量名")
+  eq(one.filterText, 'latest_user_id', "filterText 锚全名（规避前缀过滤空集）")
+  // detail 必须点明这是**接口级**，别和项目级 global 混
+  eq(/接口级/.test(one.detail || ''), true, "detail 说明是接口级捕获")
+  eq(one.detail, '接口级捕获变量（本次请求期，来自前后置步骤）', "detail 文案")
+
+  // 空名单不炸（接口没配捕获规则时就是空）
+  eq(buildBankVarSeeds([], ''), [], "空名单 → 空种子")
+  eq(buildBankVarSeeds([], 'x'), [], "空名单 + 前缀 → 空种子")
+
+  eq(BANK_VAR_PREFIX, 'vars.bank.', "bank 前缀常量")
 }
 
 if (fails) {

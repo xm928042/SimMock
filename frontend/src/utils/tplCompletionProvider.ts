@@ -32,10 +32,12 @@
  */
 import type * as MonacoType from 'monaco-editor/esm/vs/editor/editor.api'
 import type { FunctionMeta } from '@/api/template'
+import { tryExpression } from '@/api/template'
 import {
   matchVarsPrefix,
   buildVarsNamespaceSeeds,
   buildGlobalVarSeeds,
+  buildBankVarSeeds,
   typedReplaceRange,
   type BankVarMeta,
   type SeedKind,
@@ -62,8 +64,14 @@ let _deps: TplCompletionDeps | null = null
 let _functionsCache: FunctionMeta[] | null = null
 let _functionsPromise: Promise<FunctionMeta[]> | null = null
 
-/** 当前项目的全局变量元数据。provider 只读这个槽；由 refreshCompletionVars 写入。 */
+/** 当前项目的全局变量元数据（项目级，`vars.global.` 用）。provider 只读这个槽；
+ *  由 refreshCompletionVars 写入。 */
 let bankVars: BankVarMeta[] = []
+/** 当前接口的捕获变量名（接口级，`vars.bank.` 用）。与 bankVars 是**两个层级**：
+ *  bankVars 来自 bank_variables 表（跨接口共享），本槽来自当前接口前后置步骤的
+ *  capture_rules（仅本次请求期）。数据源不同，所以是独立入参见
+ *  setCompletionCaptureVars，不跟 bankVars 混。 */
+let bankCaps: string[] = []
 /** 补全要服务的项目 id。模块级：provider 拿不到实例 prop，项目上下文经这里进来。 */
 let currentProjectId = 0
 /** 请求序号：快速连切项目时，晚发先至的旧响应必须被丢弃（见 refreshCompletionVars）。 */
@@ -178,11 +186,24 @@ export function setCompletionProject(projectId: number): void {
   currentProjectId = pid
   if (changed) {
     bankVars = []
+    // 捕获变量名是**接口级**的：换项目意味着换一套接口，旧名单必须立刻失效，
+    // 否则会把上一个项目某个接口的捕获名联想出来（与 bankVars 同理）。
+    bankCaps = []
     invalidateBankVars()
     void refreshCompletionVars(true)
   } else if (pid && getCachedBankVars(pid) === null) {
     void refreshCompletionVars(false)
   }
+}
+
+/**
+ * 设定当前接口的捕获变量名（`vars.bank.` 的联想名单）。
+ *
+ * 调用时机：编辑器挂载、接口的前后置步骤变更后。由父组件从
+ * `capture_rules[].var` 算好传进来——provider 闭包是模块级的，拿不到实例 prop。
+ */
+export function setCompletionCaptureVars(caps: string[]): void {
+  bankCaps = caps
 }
 
 /**
@@ -212,6 +233,7 @@ export function disposeTplCompletion(): void {
   _completionRegistered = false
   _hoverRegistered = false
   _functionsCache = null
+  bankCaps = []
   _functionsPromise = null
   bankVars = []
   currentProjectId = 0
@@ -286,9 +308,14 @@ export function registerTplCompletion(
       // 就是 'vars.global.'，monaco 按它前缀过滤函数/变量列表得空集，弹窗不出现。
       const varsMatch = matchVarsPrefix(inner)
       if (varsMatch) {
+        // 两个层级各拉各的名单：bank 是接口级捕获（setCompletionCaptureVars 喂），
+        // global 是项目级落库变量（bankVars 槽）。混在一起会让用户把捕获名当成
+        // 项目变量引用，或反之。
         const seeds =
           varsMatch.level === 'members'
-            ? buildGlobalVarSeeds(bankVars, varsMatch.typed)
+            ? varsMatch.ns === 'bank'
+              ? buildBankVarSeeds(bankCaps, varsMatch.typed)
+              : buildGlobalVarSeeds(bankVars, varsMatch.typed)
             : buildVarsNamespaceSeeds(word)
         // ⚠️ 空种子也必须带 incomplete:true，不能只返回 { suggestions: [] }。
         // monaco 0.52.2 的 completionModel.getIncompleteProvider() 判的是

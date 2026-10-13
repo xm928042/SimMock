@@ -20,6 +20,7 @@
 import {
   registerTplCompletion,
   setCompletionProject,
+  setCompletionCaptureVars,
   refreshCompletionVars,
   disposeTplCompletion,
 } from '../src/utils/tplCompletionProvider.ts'
@@ -319,11 +320,11 @@ const DEPS = { loadFunctions: async () => [] }
   setCompletionProject(93)
   await settle()
 
-  // namespace 级
-  eq(labels(await ask(p, '${vars')), ['global'], '${vars → global')
-  eq(labels(await ask(p, '${vars.')), ['global'], '${vars. → global')
-  eq(labels(await ask(p, '${vars.g')), ['global'], '${vars.g → global')
-  eq(labels(await ask(p, '${vars.global')), ['global'], '${vars.global → global')
+  // namespace 级：两个层级都提示，bank 在前（2026-10-13 起；旧实现只给 global）
+  eq(labels(await ask(p, '${vars')), ['bank', 'global'], '${vars → bank + global')
+  eq(labels(await ask(p, '${vars.')), ['bank', 'global'], '${vars. → bank + global')
+  eq(labels(await ask(p, '${vars.g')), ['bank', 'global'], '${vars.g → bank + global')
+  eq(labels(await ask(p, '${vars.global')), ['bank', 'global'], '${vars.global → bank + global')
 
   // members 级：全量 + 排序（手动的排前面）
   const all = await ask(p, '${vars.global.')
@@ -336,6 +337,44 @@ const DEPS = { loadFunctions: async () => [] }
     false,
     '种子里不出现 value（夹具带 sk-live-abc，这条真承重）',
   )
+
+  // ---- vars.bank：接口级捕获变量（2026-10-13 新增）-------------------------
+  // bank 与 global 是两个层级、两套名单：global 读 bank_variables 表，bank 来自
+  // 当前接口前后置步骤的 capture_rules。这里钉住「互不串台」。
+  setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
+  const bankAll = await ask(p, '${vars.bank.')
+  eq(labels(bankAll), ['latest_user_id', 'order_count', 'user_id'], '${vars.bank. → 捕获变量名')
+  eq(
+    bankAll.suggestions[0].detail,
+    '接口级捕获变量（本次请求期，来自前后置步骤）',
+    'detail 点明这是接口级（别和项目级 global 混）',
+  )
+  // 关键：bank 的名册里**不能**出现 global 的变量，反之亦然
+  eq(
+    labels(bankAll).includes('t5_alpha_token'),
+    false,
+    'bank 名单里不混入项目级变量',
+  )
+  eq(
+    labels(await ask(p, '${vars.global.')).includes('latest_user_id'),
+    false,
+    'global 名单里不混入接口级捕获变量',
+  )
+  // 前缀收窄与空态
+  eq(labels(await ask(p, '${vars.bank.la')), ['latest_user_id'], 'bank 前缀收窄')
+  eq(labels(await ask(p, '${vars.bank.nope')), [], 'bank 无匹配 → 空')
+  // 区间同样只覆盖 typed：`${vars.bank.la` 共 14 字符、光标第 15 列，
+  // typed='la'（2 字符）占 13..15 列
+  const bankNarrow = await ask(p, '${vars.bank.la')
+  eq(
+    bankNarrow.suggestions[0].range,
+    { startLineNumber: 1, startColumn: 13, endLineNumber: 1, endColumn: 15 },
+    "typed='la' → 区间覆盖 13..15（${vars.bank. 之后那 2 个字符）",
+  )
+  // 空名单不炸（接口没配捕获规则时就是空）
+  setCompletionCaptureVars([])
+  eq(labels(await ask(p, '${vars.bank.')), [], '空捕获名单 → 空种子（不炸）')
+  setCompletionCaptureVars(['latest_user_id', 'order_count', 'user_id'])
 
   // 前缀收窄
   eq(labels(await ask(p, '${vars.global.t5_a')), ['t5_alpha_token'], '前缀收窄')
@@ -356,7 +395,10 @@ const DEPS = { loadFunctions: async () => [] }
     "typed='' → 零宽区间（纯插入）",
   )
   const rootInsert = (await ask(p, '${vars')).suggestions[0]
-  eq(rootInsert.insertText, '.global', "token='vars' → insertText 必须自带点（否则插成 varsglobal）")
+  // suggestions[0] 现在是 bank（sortText 0_ 在前）；两个层级都必须自带点
+  eq(rootInsert.insertText, '.bank', "token='vars' → bank 必须自带点（否则插成 varsbank）")
+  const rootGlobal = (await ask(p, '${vars')).suggestions[1]
+  eq(rootGlobal.insertText, '.global', "token='vars' → global 也必须自带点（否则插成 varsglobal）")
 
   // ${...} 守卫：不在占位符内不补
   eq((await ask(p, 'plain text')).suggestions, [], '非占位符 → 空')
