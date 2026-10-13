@@ -15,7 +15,6 @@ from sqlalchemy import (
     String,
 )
 from app.models.types import UTCDateTime
-from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
 
 from app.db import Base
 
@@ -35,11 +34,9 @@ class AuditLog(Base):
 
     __tablename__ = "mockplat_audit_logs"
 
-    id = Column(
-        BigInteger().with_variant(SQLITE_INTEGER(), "sqlite"),
-        primary_key=True,
-        autoincrement=True,
-    )
+    # BIGINT AUTO_INCREMENT：应用自身存储只支持 MySQL（2026-10-13），
+    # 原先给 SQLite 退回 INTEGER 的类型变体已删。
+    id = Column(BigInteger(), primary_key=True, autoincrement=True)
     project_id = Column(
         Integer,
         ForeignKey("mockplat_projects.id", ondelete="SET NULL"),

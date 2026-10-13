@@ -18,7 +18,6 @@ from sqlalchemy import (
 )
 from app.models.types import UTCDateTime
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
-from sqlalchemy.dialects.sqlite import INTEGER as SQLITE_INTEGER
 
 from app.db import Base
 
@@ -37,13 +36,9 @@ class RequestLog(Base):
 
     __tablename__ = "mockplat_request_logs"
 
-    # 日志量可能很大，生产用 BIGINT；SQLite 不支持 BIGINT AUTOINCREMENT，
-    # 用 with_variant 给 SQLite 退回到 INTEGER（rowid 自增）。
-    id = Column(
-        BigInteger().with_variant(SQLITE_INTEGER(), "sqlite"),
-        primary_key=True,
-        autoincrement=True,
-    )
+    # 日志量可能很大，用 BIGINT AUTO_INCREMENT。应用自身存储只支持 MySQL
+    # （2026-10-13），原先给 SQLite 退回 INTEGER（rowid 自增）的类型变体已删。
+    id = Column(BigInteger(), primary_key=True, autoincrement=True)
 
     project_id = Column(Integer, nullable=True, index=True)
     api_id = Column(Integer, nullable=True, index=True)
