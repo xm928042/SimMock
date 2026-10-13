@@ -67,7 +67,7 @@ async def _seed(session, code: str):
 
 async def _make_var(session, project, name: str, value: str = "v",
                     source: str | None = None) -> BankVariable:
-    v = BankVariable(project_id=project.id, name=name, value=value, scope="project")
+    v = BankVariable(project_id=project.id, name=name, value=value, scope="global")
     if source is not None:
         v.source = source
     session.add(v)
