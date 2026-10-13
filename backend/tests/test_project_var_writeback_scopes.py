@@ -90,6 +90,30 @@ async def test_two_apis_same_name_do_not_collide(session):
 
 
 @pytest.mark.asyncio
+async def test_interface_without_api_id_is_loud(session):
+    """scope=interface 但不传 api_id → 抛 ValueError，**绝不**静默改写 global 槽。
+
+    不加守卫时谓词里的 `api_id == None` 退化成 `IS NULL`：接口级写入会命中同名
+    global 行、把它改成 iv/AUTO —— 用户手写的值与来源双双无声被改。这是本项目
+    反复咬人的静默降级类，必须 loud（且不是"跳过+warning"那种半静默）。
+    """
+    _, p = await _seed(session, "scope-noapi")
+    session.add(BankVariable(project_id=p.id, name="tok", value="gv",
+                             scope="global", source=SOURCE_MANUAL))
+    await session.commit()
+
+    with pytest.raises(ValueError):
+        await upsert_project_writes(
+            session, p.id, {"tok": {"value": "iv", "scope": "interface"}},
+        )
+    # 回读：global 行逐字未动，也没有插出 interface 行（守卫在建连写之前就拦下）
+    rows = await _rows(session, p.id)
+    assert {(r.name, r.api_id, r.value, r.source, r.scope) for r in rows} == {
+        ("tok", None, "gv", SOURCE_MANUAL, "global"),
+    }
+
+
+@pytest.mark.asyncio
 async def test_unchanged_value_not_in_skipped_and_source_flips(session):
     """值没变绝不进 skipped（否则被报成"值过大未写回"）；手动行被同名捕获命中 → source 转自动。"""
     _, p = await _seed(session, "scope-src")

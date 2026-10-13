@@ -89,9 +89,11 @@ async def upsert_project_writes(
     两条都无声被改，正是本计划要消灭的静默污染。反向同理：global 捕获不得命中
     接口行。
 
-    ⚠️ 调用方契约：item 声明 `scope="interface"` 时**必须**传非 None 的 `api_id`。
-    否则 `api_id == None` 在 SQL 里退化成 `IS NULL`，会去匹配 global 行 —— 该
-    维度就白设了。Task 5 组装 interface 桶时保证带上 api_id。
+    ⚠️ 调用方契约（**已加运行期守卫**）：item 声明 `scope="interface"` 时**必须**传
+    非 None 的 `api_id`，否则抛 `ValueError`。缺了它，`api_id == None` 在 SQL 里
+    退化成 `IS NULL`，接口级写入会**静默命中并改写同名 global 行** —— 值与来源
+    两条都无声被改，正是本计划要消灭的静默降级类。Task 5 组装 interface 桶时
+    保证带上 api_id。
 
     ## 只写变化值
 
@@ -135,6 +137,29 @@ async def upsert_project_writes(
     # 跳过项**先攒着**、跑完再一次性记进 details：_apply 在失败时会重跑一次，
     # 直接在 _apply 里 append 会把同一条提示记两遍。
     skipped: list[tuple[str, str]] = []
+
+    # ---- 调用方契约校验：scope="interface" 必须带 api_id（**故意放在重试 try 之外**）----
+    # 缺 api_id 时谓词里的 `api_id == None` 在 SQL 里退化成 `IS NULL`，接口级写入会
+    # 静默命中并改写同名 global 行（值被换、source 被改成「自动写入」）—— 本项目
+    # 反复咬人的静默降级类，必须 loud。
+    #
+    # 为什么抛 ValueError 而不是「跳过 + warning 进 details」：这不是运行期数据
+    # 问题（不是"值装不下"那类），而是**调用方编程错误** —— api_id 是本次调用的
+    # 入参，对错在调用点就定了。跳过只会把一个编程错误伪装成"这条变量恰好没写
+    # 进去"，正是我们要消灭的静默。19 个存量调用点全不传 scope（缺省 global），
+    # 此路现在不可达；真被触发只可能是 Task 5/9 接线 bug，那时 loud 失败正是想要的。
+    #
+    # 为什么放在 try 之外：下面的重试块用 `except Exception` 兜底（写回语义是
+    # "绝不打断响应"），ValueError 若落在里面会被吞掉、重试、再吞掉 → 退化成静默，
+    # 守卫就白设了。放外面才真的抛到调用方。
+    if api_id is None:
+        for name, item in (project_writes or {}).items():
+            if isinstance(item, dict) and item.get("scope", "global") == "interface":
+                raise ValueError(
+                    f"upsert_project_writes：变量「{name}」声明 scope=interface 但未传 "
+                    "api_id —— 接口级写入必须指定目标 api，否则谓词会退化成 "
+                    "api_id IS NULL 而静默改写 global 槽。"
+                )
 
     async def _apply() -> None:
         skipped.clear()
