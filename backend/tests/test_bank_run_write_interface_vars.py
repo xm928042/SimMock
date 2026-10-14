@@ -87,11 +87,19 @@ def _client():
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
-def _patch_exec(monkeypatch, result: dict):
-    """双处 monkeypatch execute_operation（路由内是函数内 import，见既有同款测试）。"""
+def _patch_exec(monkeypatch, result: dict, calls: list | None = None):
+    """双处 monkeypatch execute_operation（路由内是函数内 import，见既有同款测试）。
+
+    `calls`：传一个 list 就记录每次调用。用于钉住「归属校验发生在**执行之前**」
+    —— 只断言"没有变量落库"证不了这件事（404 抛在任何写回之前都会让它成立），
+    必须证明执行器**根本没被碰到**（2026-10-14 二期门 P2-2，变异 M8 实测：
+    把 `_require_project_api` 挪到 `execute_operation` 之后，原断言 6 条全绿）。
+    """
     from app.routers import bank as bank_router
 
     async def _fake_execute(op, ds, binds=None, **kw):
+        if calls is not None:
+            calls.append(op)
         return result
 
     monkeypatch.setattr(bank_router, "execute_operation", _fake_execute, raising=False)
@@ -213,7 +221,8 @@ async def test_run_api_id_foreign_project_404(session, monkeypatch):
     # 另一个项目（同一个用户）的接口
     _h2, p2, _ds2, foreign_api_id = await _seed(session, "run_api_foreign")
     op_id = await _seed_op(session, p.id, BOTH_SCOPES, ds_id)
-    _patch_exec(monkeypatch, RESULT)
+    calls: list = []
+    _patch_exec(monkeypatch, RESULT, calls=calls)
 
     async with _client() as c:
         r = await c.post(
@@ -221,7 +230,12 @@ async def test_run_api_id_foreign_project_404(session, monkeypatch):
             headers=headers, json={"api_id": foreign_api_id},
         )
     assert r.status_code == 404, r.text
-    # 归属校验发生在执行之前：一行都不该落
+    # 归属校验发生在执行之前：**执行器一次都没被碰过**。
+    # 只断言"一行都没落"是证不了这件事的（404 抛在任何写回之前都会让它成立）。
+    assert calls == [], (
+        "api_id 非法时这一发根本不该跑 SQL —— 归属校验必须早于 execute_operation"
+        "（跑完再 404 等于替一个非法引用白做了一次查询，写操作更糟）"
+    )
     assert await _rows(session, p.id) == {}
 
 
@@ -229,7 +243,8 @@ async def test_run_api_id_nonexistent_404(session, monkeypatch):
     """api_id 指向一个不存在的接口 → 404（同一条判据，不另写分支）。"""
     headers, p, ds_id, _api_id = await _seed(session, "run_api_missing")
     op_id = await _seed_op(session, p.id, BOTH_SCOPES, ds_id)
-    _patch_exec(monkeypatch, RESULT)
+    calls: list = []
+    _patch_exec(monkeypatch, RESULT, calls=calls)
 
     async with _client() as c:
         r = await c.post(
@@ -237,4 +252,47 @@ async def test_run_api_id_nonexistent_404(session, monkeypatch):
             headers=headers, json={"api_id": 999999},
         )
     assert r.status_code == 404, r.text
+    assert calls == [], "不存在的 api_id 同样不该让执行器跑起来（同一条判据）"
     assert await _rows(session, p.id) == {}
+
+
+# 同名跨 scope：同一个名字既有 interface 规则又有 global 规则。`writes` 以**名字**
+# 为键（spec §5.1 裁决 1：后写覆盖先写），所以实际只落 global 槽位；回报必须跟着
+# **实际槽位**走（`scope_of`），不能按"规则挂在哪个桶"判 —— 后者会把 tok 同时报进
+# interface_written_vars，而 interface 槽位根本没有这一行，等于报了一个没落的桶。
+SAME_NAME_BOTH_SCOPES = [
+    {"var": "tok", "path": "$.rows[0].tok"},
+    {"var": "tok", "path": "$.rows[0].tok", "scope": "global"},
+]
+SAME_NAME_RESULT = {"rows": [{"tok": "T1"}]}
+
+
+async def test_run_same_name_across_scopes_reports_actual_slot(session, monkeypatch):
+    """★ 承重墙：`scope_of` 拆桶（spec §5.2 执行期订正，2026-10-15）。
+
+    **变异验证**：把 `_write_project_vars` 里 `_written`/`_skipped_of` 的
+    `scope_of.get(name) == scope` 判据去掉（改成"按原桶成员判定"），本条必须转红
+    —— 这正是二期门 P2-1 实测的漏洞：改判据后 4 个文件 23 条用例全绿。
+    """
+    headers, p, ds_id, api_id = await _seed(session, "run_same_name")
+    op_id = await _seed_op(session, p.id, SAME_NAME_BOTH_SCOPES, ds_id)
+    _patch_exec(monkeypatch, SAME_NAME_RESULT)
+
+    async with _client() as c:
+        r = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations/{op_id}/run",
+            headers=headers, json={"api_id": api_id, "write_project_vars": True},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    # 落库槽位：只有 global 一行。interface 槽位出现 tok 说明"后写覆盖先写"被改坏了。
+    assert await _rows(session, p.id) == {("tok", None): "T1"}, (
+        "同名跨 scope 应只落 global 槽位（后写覆盖先写）"
+    )
+    # 回报必须与实际槽位一致：tok 落在 global，就不许出现在 interface 桶里。
+    assert body["written_vars"] == {"tok": "T1"}, body
+    assert body["interface_written_vars"] == {}, (
+        f"tok 实际落在 global 槽位，报进 interface 桶是谎报（scope_of 拆桶失效）：{body}"
+    )
+    assert body["interface_skipped_vars"] == [], body

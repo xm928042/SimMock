@@ -320,6 +320,10 @@ async def _build_ctx_with_snapshot(
 
     # ---- ① 项目级：只能读 api_id IS NULL 的行 ----
     # ⚠️ 这道谓词是承重的：漏了它，接口级行会被当项目级值渲染（见 docstring）。
+    # 口径与变量页**故意不同**（变量页用并集 `scope=='global' OR api_id IS NULL`，
+    # 见 `bank.py::_project_scope_clause`）：差异只在脏行上显现，两族都不是脏数据的
+    # 解法（解法在写入端，已落地）。改任何一侧前先读
+    # `mock.py::_load_bank_vars` 里「分桶只认 api_id」那节。
     if wanted:
         try:
             rows = await session.execute(

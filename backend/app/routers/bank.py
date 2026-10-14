@@ -1338,6 +1338,14 @@ def _project_scope_clause():
     是因为漏掉一行**真**项目级变量的代价（变量页看不见、模板引用了却渲染未定义）
     远大于多列一行脏数据；脏数据那条则由 `create_variable` 的 scope↔api_id
     一致性校验挡在写入侧。
+
+    ## 与**渲染期**读端口径不同 —— 故意的，别去"统一"（2026-10-14 二期门 P2-3）
+
+    渲染期（`mock.py::_load_bank_vars`）与预览（`template_tools.py` 的两处读表）
+    **只认 `api_id` 槽位**，不用这个并集。差异只在**脏行**（`scope='global'` 却带
+    api_id，或反之）上显现：同一行会被这里判成项目级、被渲染期判成某接口的接口级。
+    两族**都不是**脏数据的解法（解法在写入端，已落地），理由与失败代价的不对称
+    写在 `mock.py::_load_bank_vars` 的同名小节里 —— 改任何一侧前先读那一节。
     """
     return or_(BankVariable.scope == "global", BankVariable.api_id.is_(None))
 

@@ -318,13 +318,29 @@ async def _load_bank_vars(
     用例（`..._not_in_global_namespace` / `..._after_global_write_reload` /
     `test_other_api_interface_var_not_visible`）一起看。
 
-    ## 分桶只认 `api_id`，不认 `scope` 列（已知局限，本轮不改）
+    ## 分桶只认 `api_id`，不认 `scope` 列 —— 与变量页的并集口径**故意不同**
 
     `scope` 与 `api_id` 是**同一件事的两种写法**（scope='global' ⇔ api_id IS NULL），
-    而这里以 **`api_id` 为槽位唯一真相**：`scope='global'` 但 api_id=5 的脏行会被
-    当接口级读出来（`BANK_VARIABLE` 的写入端今天还没拦住这个组合，Task 8 才加校验）。
-    不改成"同时看 scope"的理由：读端跟着脏写入端漂，会把一个写入端校验问题变成
-    两处判据不一致的新静默类；正确解法是写入端拒绝该组合（归 Task 8）。
+    但两族读端**刻意**取了不同判据：
+
+    | 读端 | 判据 | 位置 |
+    |---|---|---|
+    | 变量页 / 补全名册（4 处） | **并集** `scope=='global' OR api_id IS NULL` | `bank.py::_project_scope_clause` |
+    | 渲染期（本函数）/ 预览 | **只认 `api_id` 槽位** | 这里、`template_tools.py` |
+
+    差异只在**脏行**（`scope='global'` 却带 api_id，或反之）上显现：同一行会被变量页
+    判成项目级、被渲染期判成某接口的接口级。**这是刻意的，不是疏漏** —— 失败代价
+    不对称：变量页漏掉一行**真**项目级变量的代价（页面看不见、模板引用了却渲染
+    未定义）远大于多列一行脏数据；而渲染期认**槽位**是因为槽位是物理真相
+    （唯一约束 = `COALESCE(api_id, 0)`），跟着 `scope` 列走等于让读端跟着脏写入端漂。
+
+    **两族都不是脏数据的解法 —— 解法在写入端，且已落地**（2026-10-14 二期 Task 8）：
+    `bank.py::create_variable` / `update_variable` 的 scope↔api_id 一致性校验，加上
+    `project_var_writeback.py::upsert_project_writes` 的 `_WRITE_SCOPES` 白名单与
+    「`scope=interface` 必带 api_id」的 loud 守卫。全仓写 `BankVariable` 只有这两条
+    路径，所以**新脏行进不来**；存量脏行若存在，上述口径差异才会显形
+    （dev 库 2026-10-14 只读巡检：815 行，`global+api_id`、`interface 无 api_id`、
+    跨项目、悬空各 0 行）。
 
     为什么一次查询读两层：同一次渲染两桶都要用，分两次查等于对同一张表扫两遍，
     且两次之间别人的写会让两桶来自不同时点。**全量读、无 limit**（与 global
