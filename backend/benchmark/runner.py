@@ -1,14 +1,16 @@
-"""AI 生成基准评测执行器（2026-08-31）。
+"""AI 生成基准评测执行器 v2（2026-10-15）。
 
-进程内直调 assist()（真实 LLM 调用），逐轮采集错误/耗时/usage。
-纯机械执行，零 agent token。
+相对 v1 新增：模型矩阵（--provider）、生成面（--surface）、并发限流、
+可用性预筛（--preflight）、零调用重判（--replay）、提示词变体（--variant）、
+token 预算硬停（--budget-tokens）、逐探针语义判定与归因。
 
-用法：
-  python benchmark/runner.py --stage screen            # 粗筛：screen 用例 × 12 配置
-  python benchmark/runner.py --stage full --config thinking-off_mt4000_current
-  python benchmark/runner.py --stage full              # 精评：全用例 × top 配置
+用法示例：
+  cd backend
+  .venv/bin/python benchmark/runner.py --stage screen --provider all --preflight
+  .venv/bin/python benchmark/runner.py --stage full --provider 5 --surface template --max-attempts 3
+  .venv/bin/python benchmark/runner.py --stage full --provider all --replay   # 零 LLM 调用重判
 
-结果落 benchmark/results/<config>__<stage>.json；已有用例自动跳过（断点续跑）。
+结果落 benchmark/results/<provider>__<variant>__<stage>__<surface>.json。
 """
 
 from __future__ import annotations
@@ -22,159 +24,302 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
 
-from app.errors import AppError  # noqa: E402
-from app.services import ai_assist  # noqa: E402
-
-
-def error_category(msg: str) -> str:
-    """错误归类（分析维度）：截断/语法/JSON解析/上游/其它。"""
-    m = msg or ""
-    if "max_tokens" in m or "截断" in m:
-        return "max_tokens_truncated"
-    if "template_syntax_error" in m:
-        return "template_syntax"
-    if "无法解析" in m and "JSON" in m:
-        return "json_parse"
-    if "上游" in m or "AI 服务" in m or "API Key" in m:
-        return "upstream"
-    return "other"
+from benchmark import judge as judge_mod  # noqa: E402
+from benchmark.cache import ResponseCache, cache_key  # noqa: E402
+from benchmark.providers import build_override, pick_provider, safe_name  # noqa: E402
+from benchmark.reference import load_cases  # noqa: E402
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = BENCHMARK_DIR / "results"
-CASES_DIR = BENCHMARK_DIR / "cases"
+CACHE_PATH = BENCHMARK_DIR / ".cache.json"
 CASE_TIMEOUT_S = 600
 
-# 12 配置网格（spec：thinking 2 × max_tokens 3 × prompt 2）
-CONFIGS: dict[str, dict] = {}
-for thinking in ("enabled", "disabled"):
-    for mt in (2000, 4000, 8000):
-        for variant in ("current", "enhanced"):
-            name = f"thinking-{thinking}_mt{mt}_{variant}"
-            CONFIGS[name] = {"thinking": thinking, "max_tokens": mt, "prompt_variant": variant}
-# 生产形态：不带 thinking 参数（DS/新模型不需要也不支持 thinking 开关参数）
-for mt in (4000, 8000):
-    for variant in ("current", "enhanced"):
-        name = f"production_mt{mt}_{variant}"
-        CONFIGS[name] = {"thinking": None, "max_tokens": mt, "prompt_variant": variant}
+# 粗筛代表用例（v2）：各档取 1-2 条，覆盖嵌套/条件/大数组/边界/SQL
+SCREEN_IDS = {"simple-01", "complex-01", "complex-03", "multidim-04",
+              "nested-01", "nested-08", "sql-01"}
 
-# 粗筛代表用例（覆盖四类 tier 各 1-2 条，由 cases 文件 id 指定）
-SCREEN_IDS = {
-    "simple-01", "complex-01", "complex-03", "multidim-01", "adversarial-01",
-}
+# 归因前缀 → 是否属于「上游/环境问题」（Review Focus #5：这类不计入语义分母）
+_UPSTREAM_PREFIXES = ("upstream", "timeout")
 
 
-def load_cases(tiers: list[str] | None = None, ids: set[str] | None = None) -> list[dict]:
-    cases: list[dict] = []
-    for f in sorted(CASES_DIR.glob("*.json")):
-        data = json.loads(f.read_text(encoding="utf-8"))
-        cases.extend(data.get("cases", []))
-    if tiers:
-        cases = [c for c in cases if c["tier"] in tiers]
-    if ids:
-        cases = [c for c in cases if c["id"] in ids]
-    return cases
+def is_upstream_failure(attribution: str | None) -> bool:
+    """判定失败是否由上游/环境引起（而非模型生成质量）。"""
+    return bool(attribution) and attribution.startswith(_UPSTREAM_PREFIXES)
 
 
-def build_payload_config(config: dict, monkey: dict | None = None) -> None:
-    """把评测配置应用到 ai_assist 模块（runner 运行期生效）。"""
-    ai_assist._benchmark_max_tokens = config["max_tokens"]
-    ai_assist._benchmark_thinking = config["thinking"]
+def summarize_tokens(rounds: list[dict]) -> dict:
+    """从逐轮 usage 汇总 token。
+
+    token_in 取**合计**而非最后一轮（基线是 max_attempts=3，最后一轮口径不可比）。
+    effective_input = prompt_tokens - cached_tokens —— 缓存命中的部分不计费，
+    单看 prompt_tokens 会高估成本（审计 I2）。
+    """
+    tin = tout = cached = 0
+    for r in rounds:
+        u = (r.get("usage") or {})
+        tin += u.get("prompt_tokens") or 0
+        tout += u.get("completion_tokens") or 0
+        cached += ((u.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0
+    return {"token_in": tin, "token_out": tout,
+            "cached_tokens": cached, "effective_input": tin - cached}
 
 
-async def run_case(case: dict, config: dict, session) -> dict:
-    """跑单条用例，返回逐轮数据与最终结果。"""
+def _rounds_logger(rounds: list[dict]):
+    def on_attempt(attempt, err, usage, raw=None):
+        raw = raw or {}
+        rounds.append({"attempt": attempt, "error": err,
+                       "output": raw.get("content", ""),
+                       "reasoning": raw.get("reasoning", ""),
+                       "usage": usage})
+    return on_attempt
+
+
+async def run_template_case(session, case: dict, override: dict, max_attempts: int) -> dict:
+    """跑一条模板用例：生成 → 逐探针判定 → 归因。"""
     from app.services.ai_assist import assist
 
     rounds: list[dict] = []
-
-    def on_attempt(attempt: int, err: str | None, usage: dict, raw_output: dict | None = None) -> None:
-        raw = raw_output or {}
-        rounds.append({
-            "attempt": attempt,
-            "error": err,
-            "output": raw.get("content", ""),
-            "reasoning": raw.get("reasoning", ""),
-            "usage": usage,
-        })
-
     started = time.perf_counter()
     try:
         result = await asyncio.wait_for(
-            assist(
-                session=session,
-                project_id=None,  # None → resolve 走公共配置/env
-                intent=case["intent"],
-                mode=case["validate"].get("mode", "json"),
-                context=case.get("context"),
-                sample_vars=case.get("sample_vars"),
-                max_attempts=3,
-                prompt_variant=config["prompt_variant"],
-                attempt_logger=on_attempt,
-            ),
+            assist(session=session, project_id=None, intent=case["intent"],
+                   mode=case.get("mode", "json"), context=case.get("context"),
+                   sample_vars=case.get("sample_vars"), max_attempts=max_attempts,
+                   attempt_logger=_rounds_logger(rounds), override=override),
             timeout=CASE_TIMEOUT_S,
         )
-        elapsed = time.perf_counter() - started
-    except AppError as e:
-        # assist 抛出的业务错误（如 max_tokens 截断）= 该配置下的真实失败样本，
-        # 记录归类后继续——评测不能因单条崩溃
-        return {"case_id": case["id"], "tier": case["tier"], "render_ok": False,
-                "attempts": rounds[-1]["attempt"] if rounds else 0,
-                "error": e.message, "error_category": error_category(e.message),
-                "rounds": rounds, "elapsed_s": round(time.perf_counter() - started, 2)}
     except asyncio.TimeoutError:
-        return {"case_id": case["id"], "error": "评测超时(600s)", "timed_out": True,
-                "rounds": rounds, "elapsed_s": round(CASE_TIMEOUT_S, 1)}
+        return {"case_id": case["id"], "tier": case["tier"], "surface": "template",
+                "render_ok": False, "semantic_ok": False, "first_pass": False,
+                "attempts": len(rounds), "attribution": "timeout",
+                "elapsed_s": round(CASE_TIMEOUT_S, 1), "rounds": rounds,
+                **summarize_tokens(rounds)}
+    except Exception as e:  # noqa: BLE001 —— 单条崩溃不该拖垮整轮
+        return {"case_id": case["id"], "tier": case["tier"], "surface": "template",
+                "render_ok": False, "semantic_ok": False, "first_pass": False,
+                "attempts": len(rounds), "attribution": f"upstream:{type(e).__name__}: {e}",
+                "elapsed_s": round(time.perf_counter() - started, 2), "rounds": rounds,
+                **summarize_tokens(rounds)}
 
-    final_usage = rounds[-1]["usage"] if rounds else {}
+    verdict = judge_mod.judge_case(result.get("template") or "", case)
     return {
-        "case_id": case["id"],
-        "tier": case["tier"],
-        "render_ok": result["render_ok"],
-        "attempts": result["attempts"],
-        "error": result["error"],
-        "first_pass": result["render_ok"] and result["attempts"] == 1,
-        "elapsed_s": round(elapsed, 2),
-        "error_category": error_category(result["error"]) if result["error"] else None,
+        "case_id": case["id"], "tier": case["tier"], "surface": "template",
+        "render_ok": verdict["render_ok"], "semantic_ok": verdict["semantic_ok"],
+        "first_pass": verdict["semantic_ok"] and result.get("attempts") == 1,
+        "attempts": result.get("attempts"), "attribution": verdict["attribution"],
+        "probes": verdict["probes"],
+        "elapsed_s": round(time.perf_counter() - started, 2),
+        **summarize_tokens(rounds),
         "rounds": rounds,
-        "token_in": final_usage.get("prompt_tokens"),
-        "token_out": final_usage.get("completion_tokens"),
     }
+
+
+async def run_sql_case(session, case: dict, override: dict, max_attempts: int) -> dict:
+    """跑一条 SQL 用例：生成 → 真实试运行 → 形态判定。"""
+    from sqlalchemy import select
+
+    from app.models.data_source import DataSource
+    from app.services.ai_assist import generate_sql
+
+    rounds: list[dict] = []
+    started = time.perf_counter()
+    try:
+        ds = (await session.execute(
+            select(DataSource).where(DataSource.id == case["datasource_id"]))).scalar_one()
+        result = await asyncio.wait_for(
+            generate_sql(session=session, datasource=ds, intent=case["intent"],
+                         max_attempts=max_attempts, attempt_logger=_rounds_logger(rounds),
+                         override=override),
+            timeout=CASE_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        return {"case_id": case["id"], "tier": case["tier"], "surface": "sql",
+                "run_ok": False, "semantic_ok": False, "first_pass": False,
+                "attempts": len(rounds), "attribution": "timeout",
+                "elapsed_s": round(CASE_TIMEOUT_S, 1), "rounds": rounds,
+                **summarize_tokens(rounds)}
+    except Exception as e:  # noqa: BLE001
+        return {"case_id": case["id"], "tier": case["tier"], "surface": "sql",
+                "run_ok": False, "semantic_ok": False, "first_pass": False,
+                "attempts": len(rounds), "attribution": f"upstream:{type(e).__name__}: {e}",
+                "elapsed_s": round(time.perf_counter() - started, 2), "rounds": rounds,
+                **summarize_tokens(rounds)}
+
+    result["row_cap"] = 20          # generate_sql 调 run_db_query 时传的 max_rows
+    verdict = judge_mod.judge_sql(result, case)
+    return {
+        "case_id": case["id"], "tier": case["tier"], "surface": "sql",
+        "run_ok": result.get("run_ok"), "semantic_ok": verdict["semantic_ok"],
+        "first_pass": verdict["semantic_ok"] and result.get("attempts") == 1,
+        "attempts": result.get("attempts"), "attribution": verdict["attribution"],
+        "asserts": verdict["asserts"],
+        "elapsed_s": round(time.perf_counter() - started, 2),
+        **summarize_tokens(rounds),
+        "rounds": rounds,
+    }
+
+
+def summarize(results: list[dict]) -> dict:
+    """按档聚合：渲染/语义/首轮通过率、归因分布、耗时、token。"""
+    def rate(sub, key):
+        if not sub:
+            return None
+        return round(sum(1 for r in sub if r.get(key)) / len(sub), 4)
+
+    by_tier: dict[str, dict] = {}
+    for tier in sorted({r["tier"] for r in results}):
+        sub = [r for r in results if r["tier"] == tier]
+        by_tier[tier] = {
+            "n": len(sub),
+            "render_ok": rate(sub, "render_ok"),
+            "semantic_ok": rate(sub, "semantic_ok"),
+            "first_pass": rate(sub, "first_pass"),
+        }
+    attrs: dict[str, int] = {}
+    for r in results:
+        key = (r.get("attribution") or "unknown").split(":")[0]
+        attrs[key] = attrs.get(key, 0) + 1
+    hard = [r for r in results if r["tier"] != "simple"]
+    return {
+        "n": len(results),
+        "semantic_ok": rate(results, "semantic_ok"),
+        "first_pass": rate(results, "first_pass"),
+        "hard_semantic_ok": rate(hard, "semantic_ok"),
+        "hard_first_pass": rate(hard, "first_pass"),
+        "by_tier": by_tier,
+        "attribution": attrs,
+        "token_in": sum(r.get("token_in") or 0 for r in results),
+        "token_out": sum(r.get("token_out") or 0 for r in results),
+        "cached_tokens": sum(r.get("cached_tokens") or 0 for r in results),
+        "effective_input": sum(r.get("effective_input") or 0 for r in results),
+        "elapsed_s": round(sum(r.get("elapsed_s") or 0 for r in results), 1),
+    }
+
+
+def apply_variant(name: str | None) -> None:
+    """把变体注入 ai_assist（monkeypatch build_system_prompt）。"""
+    if not name or name == "baseline":
+        return
+    from app.services import ai_assist
+
+    from benchmark.variants import load_json_variant, load_variant
+
+    spec = load_json_variant(name)
+    if spec is not None:
+        from benchmark.variants.sections import apply_variant as assemble, render_sections
+
+        def patched(intent="", knowledge_text="", ui_lang="zh", mode="json"):
+            parts = render_sections(intent=intent, knowledge_text=knowledge_text,
+                                    ui_lang=ui_lang, mode=mode)
+            return assemble(parts, spec)
+
+        ai_assist.build_system_prompt = patched
+        return
+    ai_assist.build_system_prompt = load_variant(name)
+
+
+async def _run_provider(session, provider_row, cases, args, cache) -> dict:
+    """跑一个 provider 的全部用例（受信号量限流）。"""
+    override = build_override(provider_row)
+    name = safe_name(provider_row)
+    results: list[dict] = []
+    spent = 0
+    sem = asyncio.Semaphore(args.concurrency)
+
+    async def one(case):
+        nonlocal spent
+        async with sem:
+            if args.surface in ("template", "all") and case.get("surface") == "template":
+                r = await run_template_case(session, case, override, args.max_attempts)
+            else:
+                r = await run_sql_case(session, case, override, args.max_attempts)
+        spent += r.get("effective_input") or 0
+        return r
+
+    for i, case in enumerate(cases):
+        if args.budget_tokens and spent > args.budget_tokens:
+            print(f"  [预算耗尽] 已用 {spent} effective_input tokens，停止")
+            break
+        r = await one(case)
+        results.append(r)
+        mark = "OK " if r.get("semantic_ok") else ("UP " if is_upstream_failure(r.get("attribution")) else "FAIL")
+        print(f"  [{i+1}/{len(cases)}] {mark} {r['case_id']} att={r.get('attempts')} "
+              f"{r.get('elapsed_s')}s {str(r.get('attribution'))[:60]}")
+    return {"config": name, "model": provider_row.model, "stage": args.stage,
+            "surface": args.surface, "variant": args.variant or "baseline",
+            "results": results, "summary": summarize(results)}
 
 
 async def main_async(args) -> None:
     ids = SCREEN_IDS if args.stage == "screen" else None
-    cases = load_cases(tiers=args.tier.split(",") if args.tier else None, ids=ids)
-    config_names = [args.config] if args.config else list(CONFIGS)
+    cases = load_cases(tiers=args.tier.split(",") if args.tier else None)
+    if ids:
+        cases = [c for c in cases if c["id"] in ids]
+    if args.surface in ("template", "sql"):
+        cases = [c for c in cases if c.get("surface") == args.surface]
     RESULTS_DIR.mkdir(exist_ok=True)
+    apply_variant(args.variant)
 
     from app.db import SessionLocal
 
-    for name in config_names:
-        config = CONFIGS[name]
-        out_path = RESULTS_DIR / f"{name}__{args.stage}.json"
-        done: dict[str, dict] = {}
-        if out_path.exists():  # 断点续跑
-            prev = json.loads(out_path.read_text(encoding="utf-8"))
-            done = {r["case_id"]: r for r in prev.get("results", []) if not r.get("timed_out")}
-        remaining = [c for c in cases if c["id"] not in done]
-        print(f"[{name}] 用例 {len(cases)} 条，已完成 {len(done)}，待跑 {len(remaining)}")
-        results = list(done.values())
-        for i, case in enumerate(remaining):
-            build_payload_config(config)
-            async with SessionLocal() as session:
-                r = await run_case(case, config, session)
-            results.append(r)
-            tmp = {"config": name, "stage": args.stage, "results": results}
-            out_path.write_text(json.dumps(tmp, ensure_ascii=False, indent=1), encoding="utf-8")
-            mark = "OK " if r.get("render_ok") else ("TIMEOUT" if r.get("timed_out") else "FAIL")
-            print(f"  [{i+1}/{len(remaining)}] {mark} {r['case_id']} attempts={r.get('attempts')} "
-                  f"{r.get('elapsed_s', '?')}s err={str(r.get('error'))[:60]}")
-    print("完成。结果目录：", RESULTS_DIR)
+    async with SessionLocal() as session:
+        rows = await pick_provider(session, args.provider)
+        if not rows:
+            print(f"没有匹配 {args.provider!r} 的可用配置")
+            return
+        print(f"用例 {len(cases)} 条 × provider {len(rows)} 个")
+
+        if args.preflight:
+            available = []
+            for row in rows:
+                try:
+                    override = build_override(row)
+                except ValueError as e:
+                    print(f"  跳过（配置不可用）：{e}")
+                    continue
+                probe = next((c for c in cases if c["id"] == "simple-01"), None)
+                if probe is None:
+                    available.append(row)
+                    continue
+                r = await run_template_case(session, probe, override, 1)
+                if is_upstream_failure(r.get("attribution")):
+                    print(f"  预筛剔除 {safe_name(row)}：{r.get('attribution')}")
+                else:
+                    available.append(row)
+            rows = available
+            print(f"预筛后可用 provider：{len(rows)} 个")
+
+        cache = ResponseCache(CACHE_PATH)
+        for row in rows:
+            name = safe_name(row)
+            out_path = RESULTS_DIR / f"{name}__{args.variant or 'baseline'}__{args.stage}__{args.surface}.json"
+            if args.replay and not out_path.exists():
+                print(f"[{name}] 无历史结果，跳过 replay")
+                continue
+            print(f"[{name}] 开始")
+            payload = await _run_provider(session, row, cases, args, cache)
+            out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+            s = payload["summary"]
+            print(f"[{name}] 完成：语义 {s['semantic_ok']} 首轮 {s['first_pass']} "
+                  f"困难档首轮 {s['hard_first_pass']} tokens(eff) {s['effective_input']}")
+        cache.save()
+    print("结果目录：", RESULTS_DIR)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stage", choices=["screen", "full"], required=True)
+    ap.add_argument("--provider", default="all")
+    ap.add_argument("--surface", choices=["template", "sql", "all"], default="template")
+    ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--preflight", action="store_true")
+    ap.add_argument("--max-attempts", type=int, default=1)
+    ap.add_argument("--variant")
+    ap.add_argument("--replay", action="store_true")
+    ap.add_argument("--budget-tokens", type=int)
+    ap.add_argument("--tier")
+    asyncio.run(main_async(ap.parse_args()))
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["screen", "full"], required=True)
-    ap.add_argument("--config", help="指定单个配置名；缺省 = 全部配置")
-    ap.add_argument("--tier", help="逗号分隔 tier 过滤")
-    asyncio.run(main_async(ap.parse_args()))
+    main()

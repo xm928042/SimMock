@@ -1,0 +1,79 @@
+"""runner 管线自测：缓存/归因分类/token 汇总（零 token、不调 LLM）。"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # backend/
+
+from benchmark.cache import ResponseCache
+
+
+def test_cache_roundtrip(tmp_path):
+    c = ResponseCache(tmp_path / "c.json")
+    assert c.get("k1") is None
+    c.put("k1", "hello")
+    assert c.get("k1") == "hello"
+    c.save()
+    c2 = ResponseCache(tmp_path / "c.json")
+    assert c2.get("k1") == "hello"
+
+
+def test_cache_tolerates_corrupt_file(tmp_path):
+    p = tmp_path / "c.json"
+    p.write_text("{not json", encoding="utf-8")
+    c = ResponseCache(p)          # 不该抛
+    assert c.get("k") is None
+    c.put("k", "v")
+    c.save()
+    assert ResponseCache(p).get("k") == "v"
+
+
+def test_cache_key_is_stable():
+    from benchmark.cache import cache_key
+    a = cache_key("prov-1", "sys prompt", "user prompt", 4000)
+    b = cache_key("prov-1", "sys prompt", "user prompt", 4000)
+    assert a == b
+    assert cache_key("prov-2", "sys prompt", "user prompt", 4000) != a
+    # 改了 max_tokens 必须换键，否则取到陈旧回复
+    assert cache_key("prov-1", "sys prompt", "user prompt", 8000) != a
+
+
+def test_summarize_tokens_sums_rounds_and_subtracts_cache():
+    # 审计 I3/I2：token_in 必须是合计（不是最后一轮），且要能算出 effective_input
+    from benchmark.runner import summarize_tokens
+    rounds = [
+        {"usage": {"prompt_tokens": 1000, "completion_tokens": 100,
+                   "prompt_tokens_details": {"cached_tokens": 600}}},
+        {"usage": {"prompt_tokens": 1200, "completion_tokens": 150,
+                   "prompt_tokens_details": {"cached_tokens": 800}}},
+    ]
+    got = summarize_tokens(rounds)
+    assert got["token_in"] == 2200 and got["token_out"] == 250
+    assert got["cached_tokens"] == 1400
+    assert got["effective_input"] == 800
+
+
+def test_summarize_tokens_tolerates_missing_usage():
+    from benchmark.runner import summarize_tokens
+    assert summarize_tokens([]) == {"token_in": 0, "token_out": 0,
+                                    "cached_tokens": 0, "effective_input": 0}
+    assert summarize_tokens([{}])["token_in"] == 0
+
+
+def test_is_upstream_failure_classification():
+    # Review Focus #5：上游/超时类失败必须能与「模型生成质量差」区分开
+    from benchmark.runner import is_upstream_failure
+    assert is_upstream_failure("upstream:429 rate limited") is True
+    assert is_upstream_failure("timeout") is True
+    assert is_upstream_failure("assert_fail:nested-01#0:eq") is False
+    assert is_upstream_failure("render_fail:lint_switch_not_array") is False
+    assert is_upstream_failure("ok") is False
+    assert is_upstream_failure(None) is False
+
+
+def test_screen_ids_are_defined_for_v2():
+    """粗筛用例必须真实存在于 v2 用例集里，否则 screen 阶段空跑。"""
+    from benchmark.reference import load_cases
+    from benchmark.runner import SCREEN_IDS
+    known = {c["id"] for c in load_cases()}
+    missing = SCREEN_IDS - known
+    assert not missing, f"SCREEN_IDS 里有不存在的用例：{missing}"

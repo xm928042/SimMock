@@ -37,7 +37,7 @@ dev = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests"]
+testpaths = ["tests", "benchmark/tests"]
 
 [tool.ruff]
 line-length = 100
