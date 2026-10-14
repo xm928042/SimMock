@@ -728,24 +728,13 @@ async def _resolve_forced_layer(
     return None
 
 
-def build_system_prompt(intent: str = "", knowledge_text: str = "",
-                        ui_lang: str = "zh", mode: str = "json") -> str:
-    """系统提示词（2026-08-31 知识检索版）。
+def _protocol_section(scan: str, ui_lang: str) -> str:
+    """提示词主体：角色 + 语言 + 回复协议 + 语法速查 + 函数目录 + 可运行示例。
 
-    结构：回复协议（不变）→ 语法速查（细则下沉到知识条目）→
-    紧凑函数目录（纯签名一行）→ 按需求检索的知识条目/函数详情。
-    相比全量注入：prompt 更小、注意力集中在当前需求相关的细则上。
-    mode 仅追加输出形态说明，不动知识检索与函数目录。
+    段落化的目的：让「变异」可以零 LLM 机械枚举（开关/压缩/尾部增删），
+    而不必让模型重写整篇提示词（见 docs/superpowers/specs/2026-10-15-ai-assist-quality-loop-design.md §7.1）。
     """
-    scan = intent + " " + knowledge_text
-    knowledge = select_knowledge(scan)
-    fn_details = select_functions(scan)
-    # 模式归一：仅 json/text，其它脏值回落 json（缺省保兼容）
-    mode = (mode or "json").strip().lower()
-    if mode not in ("json", "text"):
-        mode = "json"
-    parts = [
-        f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
+    return f"""你是 Mock API 平台的响应模板专家。用户会用自然语言描述想要的 Mock 响应，你生成平台的模板。
 
 ## 语言要求（跟随用户界面语言）
 {("4. 全程使用简体中文：explain、syntax_notes、思考过程均用简体中文" if ui_lang == "zh" else "4. Respond entirely in English: explain, syntax_notes and your thinking process")}
@@ -785,19 +774,33 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
 {{"msg": {{"$switch": [{{"$if": "request.json.vip == true", "$then": "欢迎贵宾"}}, {{"$else": "欢迎新客"}}]}}}}
 **绝对禁止**（任一写法都会渲染失败）：`request..xxx`（双点号漏容器名）、`request.'xxx'`（点号后跟引号）、把字面文本写进 ${{}} 内部
 """
-    ]
-    if fn_details:
-        parts.append("## 你提到的函数（用法详情）\n" + fn_details + "\n")
-    if knowledge:
-        parts.append(knowledge + "\n")
-    parts.append(
+
+
+def _fn_details_section(scan: str) -> str:
+    """按需求命中的函数用法详情；无命中返回空串。"""
+    fn_details = select_functions(scan)
+    return ("## 你提到的函数（用法详情）\n" + fn_details + "\n") if fn_details else ""
+
+
+def _knowledge_section(scan: str) -> str:
+    """按需求命中的知识条目；无命中返回空串。"""
+    knowledge = select_knowledge(scan)
+    return (knowledge + "\n") if knowledge else ""
+
+
+def _tail_section() -> str:
+    """收尾补充说明。"""
+    return (
         "## 补充说明\n"
         "template 的值是完整模板字符串（JSON 模板要序列化成字符串放进 JSON）。\n"
         "若需求依赖请求体字段，优先用 request.json.xxx 引用。\n"
     )
-    # 模式分支：text 追加纯文本形态说明 + 登录页 HTML 最小示例；json 追加一行重申
+
+
+def _mode_note_section(mode: str) -> str:
+    """响应格式模式说明（text 带登录页最小示例；json 一行重申）。"""
     if mode == "text":
-        parts.append(
+        return (
             "## 响应格式模式：text\n"
             "template为纯文本/HTML、整段即页面、可含${}插值；整段直接作为响应体返回，不要包 JSON。\n"
             "登录页最小示例（15 行，整段即 template，可含插值）：\n"
@@ -817,12 +820,37 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
             "  <p>登录即代表同意服务条款</p>\n"
             "</div>\n"
         )
-    else:
-        parts.append(
-            "## 响应格式模式：json\n"
-            "template必须是合法 JSON 模板字符串，整段可被 JSON 解析，对象/数组结构照常使用 $switch/$repeat 指令。\n"
-        )
-    return "".join(parts)
+    return (
+        "## 响应格式模式：json\n"
+        "template必须是合法 JSON 模板字符串，整段可被 JSON 解析，对象/数组结构照常使用 $switch/$repeat 指令。\n"
+    )
+
+
+def build_system_prompt(intent: str = "", knowledge_text: str = "",
+                        ui_lang: str = "zh", mode: str = "json") -> str:
+    """系统提示词（2026-08-31 知识检索版；2026-10-15 段落化）。
+
+    结构：回复协议（不变）→ 语法速查（细则下沉到知识条目）→
+    紧凑函数目录（纯签名一行）→ 按需求检索的知识条目/函数详情。
+    相比全量注入：prompt 更小、注意力集中在当前需求相关的细则上。
+    mode 仅追加输出形态说明，不动知识检索与函数目录。
+
+    段落化（2026-10-15）：拆成命名段落，供基准的机械搜索做零 LLM 变异
+    （开关段 / 压缩函数目录 / 尾部增删）。**输出必须与重构前逐字节一致**，
+    由 `backend/benchmark/tests/golden_prompts.json` 守卫。
+    """
+    scan = intent + " " + knowledge_text
+    # 模式归一：仅 json/text，其它脏值回落 json（缺省保兼容）
+    mode = (mode or "json").strip().lower()
+    if mode not in ("json", "text"):
+        mode = "json"
+    return (
+        _protocol_section(scan, ui_lang)
+        + _fn_details_section(scan)
+        + _knowledge_section(scan)
+        + _tail_section()
+        + _mode_note_section(mode)
+    )
 
 
 def build_user_prompt(
