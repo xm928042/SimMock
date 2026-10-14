@@ -1,0 +1,104 @@
+"""机械搜索单测（零 token：不调 LLM，用假结果）。"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # backend/
+
+from benchmark.search import generate_variants, pareto_compare
+from benchmark.variants.sections import DEFAULT_ORDER
+
+
+def test_generate_variants_is_deterministic_and_covers_disable():
+    base = {"order": list(DEFAULT_ORDER)}
+    vs = generate_variants(base, level=1)
+    assert len(vs) >= 4
+    assert vs == generate_variants(base, level=1)
+    # 至少有一个变体关掉了函数详情
+    assert any("fn_details" in (v.get("disable") or []) for v in vs)
+    # 至少有一个变体压缩函数目录
+    assert any(v.get("compact_fn_catalog") for v in vs)
+    # 基线自身也在候选里（便于帕累托对齐）
+    assert any(not v.get("disable") and not v.get("compact_fn_catalog") for v in vs)
+
+
+def test_generate_variants_never_reorders_stable_prefix():
+    """spec §8.4：重排会击穿前缀缓存，变异算子不得产出重排。"""
+    base = {"order": list(DEFAULT_ORDER)}
+    for v in generate_variants(base, level=2):
+        order = v.get("order")
+        if order is None:
+            continue
+        it = iter(base["order"])
+        assert all(k in it for k in order), f"变体重排了段落：{order}"
+
+
+def test_generate_variants_never_disables_protocol():
+    base = {"order": list(DEFAULT_ORDER)}
+    for v in generate_variants(base, level=2):
+        assert "protocol" not in (v.get("disable") or []), "protocol 是提示词主体，不可关"
+
+
+def test_pareto_compare_counts_per_case_wins():
+    a = {"results": [{"case_id": "c1", "semantic_ok": True}, {"case_id": "c2", "semantic_ok": False}]}
+    b = {"results": [{"case_id": "c1", "semantic_ok": False}, {"case_id": "c2", "semantic_ok": False}]}
+    assert pareto_compare(a, b) > 0          # a 赢 1 输 0
+    assert pareto_compare(b, a) < 0
+    assert pareto_compare(a, a) == 0
+
+
+def test_pareto_compare_ignores_upstream_failures():
+    """上游失败不算任何一方输——否则环境抖动会污染选择。"""
+    a = {"results": [{"case_id": "c1", "semantic_ok": True}]}
+    b = {"results": [{"case_id": "c1", "semantic_ok": False, "attribution": "upstream:429"}]}
+    assert pareto_compare(a, b) == 0
+
+
+def test_pareto_compare_handles_disjoint_case_sets():
+    a = {"results": [{"case_id": "c1", "semantic_ok": True}]}
+    b = {"results": [{"case_id": "c2", "semantic_ok": True}]}
+    assert pareto_compare(a, b) == 0
+
+
+def test_select_discriminating_cases_prefers_mixed():
+    """判别性 = 部分模型过、部分模型挂；全挂或全过判别力低。"""
+    from benchmark.search import select_discriminating_cases
+    results = [
+        {"case_id": "mixed", "semantic_ok": True, "attribution": "ok"},
+        {"case_id": "mixed", "semantic_ok": False, "attribution": "assert_fail:a#0:eq"},
+        {"case_id": "allpass", "semantic_ok": True, "attribution": "ok"},
+        {"case_id": "allpass", "semantic_ok": True, "attribution": "ok"},
+        {"case_id": "allfail", "semantic_ok": False, "attribution": "assert_fail:b#0:eq"},
+        {"case_id": "allfail", "semantic_ok": False, "attribution": "assert_fail:b#0:eq"},
+    ]
+    got = select_discriminating_cases(results, limit=3)
+    assert got[0] == "mixed"
+    assert "allfail" in got and "allpass" in got   # 兜底也要有
+
+
+def test_select_discriminating_cases_skips_upstream():
+    from benchmark.search import select_discriminating_cases
+    results = [
+        {"case_id": "flaky", "semantic_ok": False, "attribution": "upstream:429"},
+        {"case_id": "flaky", "semantic_ok": True, "attribution": "ok"},
+        {"case_id": "real", "semantic_ok": True, "attribution": "ok"},
+        {"case_id": "real", "semantic_ok": False, "attribution": "assert_fail:a#0:eq"},
+    ]
+    got = select_discriminating_cases(results, limit=2)
+    assert got[0] == "real", "上游失败不该算作判别性信号"
+
+
+def test_build_reflect_prompt_includes_histogram_and_samples():
+    from benchmark.reflect import build_reflect_prompt
+    p = build_reflect_prompt(
+        [{"case_id": "nested-01", "attribution": "assert_fail:a#0:eq"},
+         {"case_id": "nested-04", "attribution": "assert_fail:b#1:absent"}],
+        "段落原文")
+    assert "assert_fail" in p and "nested-01" in p and "段落原文" in p
+
+
+def test_reflect_strips_code_fence():
+    """模型常把段落包在 ``` 里——必须剥掉，否则会把围栏写进提示词。"""
+    from benchmark.reflect import strip_fence
+    assert strip_fence("```\nhello\n```") == "hello"
+    assert strip_fence("```markdown\nhello\n```") == "hello"
+    assert strip_fence("hello") == "hello"
