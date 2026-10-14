@@ -603,8 +603,15 @@ frontend 20 行/4 文件；`vars.project` 3 处全在注释；其余按符号列
   校验用例；`test_header_var_render.py` 补 `vars.interface` 用例（响应头白名单改名）。
 - **唯一约束与迁移（MySQL 为主验收，用户 2026-10-13 裁决：生产即 MySQL，不跑 SQLite 双份）**：
   MySQL create_all 四例（项目级同名唯一、同 api 同名唯一、跨 api 同名允许、并发同名不双插）；
-  MySQL 迁移 upgrade/downgrade 端到端实跑（**必须带存量行**）；SQLite 侧代码保留但**不作
-  验收依据**（其正确性由 `test_migration_0051.py` 的 SQLite 用例维持）。CI 的 MySQL job
+  MySQL 迁移 upgrade/downgrade 端到端实跑（**必须带存量行**）；
+  ~~SQLite 侧代码保留但**不作验收依据**（其正确性由 `test_migration_0051.py` 的 SQLite
+  用例维持）~~ —— **2026-10-14 订正（执行期实测）**：该口径已随「A 全清」失效，且原文
+  自身即自相矛盾（既说「不作验收依据」又说「由那些用例维持正确性」）。实际是：SQLite
+  迁移路径（`_sqlite_rebuild`）已从 0051 整段删除，0051/0052 在非 MySQL 方言由
+  `_require_mysql()` **显式抛 `RuntimeError`**；`test_migration_0051.py` 现在**不验证**
+  SQLite 侧的迁移结果（该文件开头的 docstring 已明说），它唯一碰 SQLite 的用例
+  `test_sqlite_is_refused_loudly` 验的是**拒绝**而非结果，且因历史迁移的 SQLite 分支
+  同批删净（Task 2c），已改用 `stamp` 而非跑全链。CI 的 MySQL job
   当前 `if: false`（ci.yml:27-32、注释写"R1 接入后删除本行"），故 DoD 靠本地实跑达成，
   命令与结果记录进实施报告。
 - **`test_step_timeout.py`（v3 整文件漏列，本版补）**：:155-164 是「fallback 进
