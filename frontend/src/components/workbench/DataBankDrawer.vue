@@ -4,7 +4,10 @@
   数据银行 = Postman 变量管理器的增强版（2026-08-29 产品裁决 B12）：
   - 操作：db_query（只读 SELECT）/ http_request，配置 JSONPath 捕获规则，
     试运行可直接调试并预览捕获出的银行变量
-  - 变量：全局变量，模板里统一用 ${vars.global.变量名} 引用；「接口变量」子面板本期为骨架占位，底层由另一个 agent 落地
+  - 变量：两个子面板 —— 「全局变量」是项目级（`${vars.global.变量名}`）、
+    「接口变量」是按接口查的接口级（`${vars.interface.变量名}`）。
+    （2026-10-14 订正：原写「接口变量子面板本期为骨架占位，底层由另一个 agent 落地」——
+      二期 Task 8 已落地，不再是占位。）
   - 「编辑操作」弹窗是独立组件 BankOpDialog（前后置步骤行的 ✏️ 复用同一份
     表单，且不要连带开抽屉，见该组件头注）
 -->
@@ -24,7 +27,10 @@
       <el-tab-pane :label="`操作（${opTotal}）`" name="operations">
         <div class="db-toolbar">
           <span class="db-hint">
-            操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板用 ${vars.global.变量名} 取值。
+            操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板按捕获规则的
+            「全局」复选框分层取值：不勾进接口级 ${vars.interface.变量名}，勾了进项目级
+            ${vars.global.变量名}。（2026-10-14 订正：原只写 ${vars.global.变量名}，
+            而**不勾「全局」是多数**——照原话写会拿到 undefined。）
           </span>
         </div>
         <!-- 操作查询栏（2026-10-12 二轮）：list_operations 改成**服务端分页 + 服务端

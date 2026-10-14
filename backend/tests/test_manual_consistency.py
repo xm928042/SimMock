@@ -582,6 +582,37 @@ def test_ai_knowledge_card_7_9_teaches_current_namespace_scopes():
     assert "默认" in body, f"ai_knowledge 内置卡片 {_CARD_ANCHOR_NS} 没说 scope 的默认值：{body}"
 
 
+def test_ai_knowledge_card_7_9_llm_facing_copy_still_teaches_namespaces():
+    """★ 喂给 LLM 的**那一份**（`_entries()` 的截断产物）也必须带着命名空间教学。
+
+    上面那条钉的是 `_BUILTIN_ENTRIES`（**无手册**部署生效的那份）。但有手册的部署
+    （开发 + 生产恒成立）走的是另一条路：`_entries()` 用手册 §7.9 原文覆盖内置正文，
+    并**截断到 700 字符**（`ai_knowledge.py:151` 的 `body[:700]`）。
+
+    → 于是「手册整体没有旧命名空间」**不等于**「LLM 看到的那 700 字符里有新命名空间」。
+    2026-10-14 三期对抗验证指出：上面那条守卫守的是**另一份**，给人一种"已经覆盖了
+    LLM 实际输入"的错觉（与本次 bug 同型：守了却守错对象）。
+
+    本用例钉的是**截断之后**的内容：关键教学必须落在前 700 字符里，
+    否则手册怎么写都不影响 LLM 实际看到的东西。
+
+    判别力自证：把 §7.9 的命名空间教学挪到 700 字符之后（或把截断值调小）→ 本条红。
+    """
+    from app.services.ai_knowledge import _entries
+
+    bodies = [e["body"] for e in _entries() if e["anchor"] == _CARD_ANCHOR_NS]
+    assert len(bodies) == 1, f"`_entries()` 里 anchor={_CARD_ANCHOR_NS} 应恰好 1 条，实得 {len(bodies)}"
+    body = bodies[0]
+
+    for needle in ("vars.interface", "vars.global"):
+        assert needle in body, (
+            f"LLM 实际看到的那份卡片（截断到 700 字符）里没有 {needle} —— "
+            f"手册整体写了也没用，教学被截断挡在后面了：{body!r}"
+        )
+    for bad in ("scope=bank", "scope=project"):
+        assert bad not in body, f"LLM 实际看到的那份卡片里还有不存在的 {bad}：{body!r}"
+
+
 # ---------------------------------------------------------------------------
 # 3) 面板分类 vs 手册第 8 章：面板有的分类，手册必须写到（K-1 回归守卫）
 # ---------------------------------------------------------------------------
