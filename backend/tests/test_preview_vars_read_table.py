@@ -292,7 +292,20 @@ async def test_preview_reads_variable_table_true_value(session):
     session.add(BankVariable(project_id=p.id, name="gtok", value="REAL-VALUE",
                              scope="global"))
     # 反向对照：同一张表里另有一行**值为 NULL** 的变量。它必须**不出现**在预览里
-    # ——「零命中不是值」这条语义在表这一侧同样成立（写入端不落 NULL，读端也不喂）。
+    # ——「零命中不是值」这条语义在表这一侧同样成立（捕获写回路径不落 NULL，
+    #    读端也不喂）。
+    #
+    # 🚨 但「写入端不落 NULL」**只对捕获写回那条路成立**（`project_writes` 滤 None）。
+    #    **手动 CRUD 路径可以造出 NULL 行**：`schemas/bank.py` 的
+    #    `VariableBase.value: str | None = None` 是**非必填**，前端新建弹窗的
+    #    「变量值」也没标 required —— `POST /bank-variables {"name":"x"}` 直接落
+    #    `value IS NULL`（2026-10-14 三期门审计实测 `isnull=1`）。
+    #    于是这一行在**预览里报 undefined、在真跑里渲染 `null`** —— 正是本期要守的
+    #    那条不变量（预览 == 真跑）的一处**仍未闭合**的缺口。
+    #    ⚠️ 修法有语义分叉（NULL 行算「已定义但为空」还是「不是值」），
+    #       **两条路各有代价**（改预览 / 改真跑），已列为待用户裁决项，
+    #       见 progress.md「三期门审计」的 P1-2。**动手前先读那条。**
+    #    dev 库当前 0 行（可达但未产生数据）。
     session.add(BankVariable(project_id=p.id, name="gnull", value=None,
                              scope="global"))
     # 接口级真值：确认"真值"这条判据两个命名空间都成立
