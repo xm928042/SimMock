@@ -43,6 +43,13 @@ CREATE TABLE mockplat_users (
   is_admin TINYINT(1) NOT NULL DEFAULT 0,
   is_disabled TINYINT(1) NOT NULL DEFAULT 0,
   must_change_password TINYINT(1) NOT NULL DEFAULT 0,
+  -- 单点登录会话版本（迁移 0050）。JWT 带 sv 声明，鉴权时与本列比对，不等即失效。
+  -- ⚠️ 本列曾漏在本脚本里（2026-10-14 实测）：照 DEPLOY.md 全新部署会得到没有本列的
+  --    users 表，而 `select(User)` 会带上所有映射列 → `1054 Unknown column
+  --    'mockplat_users.session_version'` → **登录必崩**。DEPLOY.md 的部署路径**只跑本
+  --    脚本、不跑 alembic**，所以缺列不会被补上。改本脚本时请与 `app/models/*.py`
+  --    逐列对齐（AGENTS.md 的硬要求）。
+  session_version INT NOT NULL DEFAULT 0,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
@@ -369,6 +376,9 @@ CREATE TABLE mockplat_ai_configs (
   api_key_enc TEXT NULL,
   model VARCHAR(100) NOT NULL,
   timeout_s INT NOT NULL DEFAULT 180,
+  -- AI 生成的 token 预算上限（迁移 0049）。NULL = 用后端默认 4000（保持存量行为）。
+  -- 与 session_version 同批补上（2026-10-14）：两者都是「迁移加了列、本脚本没跟」。
+  max_tokens INT NULL,
   probe_mode VARCHAR(10) NOT NULL DEFAULT 'auto',
   api_format VARCHAR(20) NOT NULL DEFAULT 'openai_chat',
   proxy_url VARCHAR(500) NULL,
