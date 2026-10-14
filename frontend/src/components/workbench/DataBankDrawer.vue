@@ -586,11 +586,6 @@ const varKeyword = ref('')
 const varSourceFilter = ref('')
 /** 服务端分页：与操作列表同口径（显式查询，见 onQueryVars） */
 const varPage = ref(1)
-/** 页码哨兵：顶上它再交给各 load* 里的末页夹逼，就落在真实的最后一页。
- *  为什么用哨兵而不是先算 ceil(total/pageSize)：新建后 total 要等 reload 回来
- *  才知道，先算只能拿到旧值。 */
-const LAST_PAGE = Number.MAX_SAFE_INTEGER
-
 const varPageSize = ref(PAGE_SIZE)
 /** 筛选后总数，驱动分页器 */
 const varTotal = ref(0)
@@ -876,29 +871,43 @@ async function onSaveVar() {
     varKeyword.value = ''
     varSourceFilter.value = ''
     ifaceKeyword.value = ''
-    // 页码策略（2026-10-14 二期门 P2-2 订正）：
+    // 页码策略（2026-10-14 二期门 P2-2，**二轮真机实测后重写**）：
     //
-    // **新建 → 跳最后一页。** 列表按 id **升序**，新建的变量排在最末；回第 1 页
-    // 恰恰是**看不到它**的那一页（超过一页时）。这里把页码顶成一个哨兵值，
-    // 下面 reload 里的**末页夹逼**会把它落回真实的最后一页 —— 复用既有机制，
-    // 不另算一遍 ceil。
+    // 原注释写的是"回第 1 页：新变量按 id 排在最后，留在后面的页照样看不到它"
+    // —— **理由与动作正好相反**：那句话本身就在说"回第 1 页没用"。列表按 id
+    // **升序**，新建的变量排在最末，回第 1 页恰恰是**看不到它**的那一页。
+    // 用户最初的反馈"接口变量展示不出来"，有一半就是这个：建完看不见，以为没存上。
     //
-    // ⚠️ 旧注释写的是"回第 1 页：新变量按 id 排在最后，留在后面的页照样看不到它"
-    //    —— **理由与动作正好相反**：那句话本身就在说"回第 1 页没用"。用户最初的
-    //    反馈"接口变量展示不出来"，有一半就是这个：建完看不见，以为没存上。
+    // **新建 → reload 回来后按新 total 算末页，显式再拉一次。**
     //
-    // **编辑 → 不动页码**：行还在原处，跳页只会让人丢失位置；越界由 reload 的
-    // 夹逼兜住。
-    if (isCreate) {
-      if (f.scope === 'interface') ifacePage.value = LAST_PAGE
-      else varPage.value = LAST_PAGE
-    }
+    // ⚠️ 我第一版把页码顶成哨兵值、指望下面的"末页夹逼"落回末页 —— **被三轮复审
+    //    真机打回**，两个原因：
+    //    ① 哨兵取 `Number.MAX_SAFE_INTEGER`，而后端 `page` 是 `le=MAX_PAGE`
+    //       （1e6）→ **422**；这里的 catch 是静默的，于是每次保存变量都弹一条
+    //       "参数不能大于：page（1000000）"的错误 toast。
+    //    ② 更根本：**夹逼发生在取完数据之后，不会重拉**。页码被改成 2，表格还是
+    //       第 1 页的内容 —— 页码与内容对不上，新变量照样看不见。
+    //       既有夹逼是给"删除后回退"设计的（调用方先自己退一页再进来），
+    //       当"自动跳末页"用是错的。
+    //    所以这里必须**自己算、自己拉**，不能借道夹逼。
+    //
+    // **编辑 → 不动页码**：行还在原处，跳页只会让人丢失位置。
     await reload()
-    // 未选接口时 loadInterfaceVars 直接 return、不做夹逼，哨兵会原样留着 —— 收个口。
-    ifacePage.value = Math.min(
-      ifacePage.value,
-      Math.max(1, Math.ceil(ifaceTotal.value / ifacePageSize.value)),
-    )
+    if (isCreate) {
+      if (f.scope === 'interface') {
+        const last = Math.max(1, Math.ceil(ifaceTotal.value / ifacePageSize.value))
+        if (ifacePage.value !== last) {
+          ifacePage.value = last
+          await loadInterfaceVars()
+        }
+      } else {
+        const last = Math.max(1, Math.ceil(varTotal.value / varPageSize.value))
+        if (varPage.value !== last) {
+          varPage.value = last
+          await loadVariables()
+        }
+      }
+    }
     emit('changed')
   } finally {
     saving.value = false
