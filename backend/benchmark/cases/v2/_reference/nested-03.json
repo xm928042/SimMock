@@ -1,0 +1,3 @@
+{
+ "template": "{\"goods\": [\"${repeat(request.json['items'], as='it')}\", {\"$if\": \"it.stock > 0\", \"$then\": {\"name\": \"${it.name}\", \"status\": \"in_stock\"}, \"$else\": {\"name\": \"${it.name}\", \"status\": \"sold_out\"}}]}"
+}
