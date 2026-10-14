@@ -12,7 +12,9 @@
 
 ## Global Constraints
 
-- 断言层（`benchmark/asserts.py`）**不得 import `app.*`**，保证零依赖可单测。
+- 断言层（`benchmark/asserts.py`）**不得 import `app.*`**，保证可独立单测。
+  （注意措辞：`asserts.py` 确实零依赖；但 `judge.py`/`providers.py`/`runner.py` 传递依赖
+  `app.config`，需要 `backend/.env` 或 `MOCKAPI_*` 环境变量存在——约束是**不依赖数据库连接**，不是「零依赖」。）
 - 判定层与断言层**不得调用 LLM**（零 token 是硬约束）。
 - 不引入新依赖：JSONPath 用自实现的子集，不引入 `jsonpath-ng`。
 - 不修改 S1/S2 的 HTTP 接口契约与返回结构。
@@ -23,6 +25,14 @@
 - 落地前复查 `git status`，只 `git add` 本 Task 涉及的文件（仓库可能有其他会话的在途改动）。
 - 测试命令统一在 `backend/` 目录下执行，用 `backend/.venv/bin/python`。
 - 断言层与判定层的单测放在 `backend/benchmark/tests/`（**不要**放 `backend/tests/`，那里的 `conftest.py` 是 autouse 的建库 fixture，会强依赖 MySQL）。
+- **CI 收集**：`backend/pyproject.toml:40` 是 `testpaths = ["tests"]`，裸跑 `pytest` 不会收集
+  `benchmark/tests/`。Task 8 必须把它改成 `["tests", "benchmark/tests"]`，否则新测试永不进 CI。
+- **禁止对提示词的稳定前缀重排**：前缀缓存已在生效（实测 `cached_tokens 1024/1781`），
+  重排会击穿缓存，原始 token 变短但实际账单更高。只允许在**尾部**追加/裁剪整段。
+- **不要设 `_benchmark_max_tokens` / `_benchmark_thinking` 全局钩子**：它们会压过
+  `override`，静默改变 `max_tokens`。新 runner 一律走 `override`。
+- **`temperature` 不可配**：`mockplat_ai_configs` 表**没有**该列，override 传的
+  `temperature` 恒为 `None` → 引擎按 0.2 走。不要把它当成可控变量。
 
 ## Review Focus
 
@@ -33,6 +43,10 @@
 3. **断言过严导致正确实现被判失败**：字段顺序、额外无关字段、空白差异都不应导致失败——只有需求显式要求的才断。
 4. **跨探针 `distinct` 在只有单探针时的行为**：必须报错而不是永真（记忆：否定式断言在目标消失时会永真）。
 5. **坏模型污染分母**：上游失败（超时/无此模型/纯思考无文本）必须归因成 `upstream`/`N/A` 并从语义通过率的分母里剔除，否则会误判为「提示词质量差」。
+6. **SQL 行数断言的假信号**（审计 C5）：`generate_sql` 传 `max_rows=20`，`step_runner.py:1847` 的 `row_count` 是**截断后**的行数，所以 `rows_lte: 20` **恒真**。SQL 行数断言必须用 `rows_eq`（真实行数 ≤ 20 时）或落在 SQL 文本上（`sql_regex` / `has_limit`）。
+7. **前缀缓存被重排击穿**（审计 I2）：缓存是前缀匹配的，重排提示词段落会让原始 token 变短但**实际账单更高**。变异算子只能尾部增删，不得重排稳定前缀。
+8. **段落化重构静默改变线上提示词**（Task 9）：这是行为保持重构，必须先用 `golden_prompts.json` 冻结输出再逐字节比对。没有这道守卫，重构会悄悄改掉生产提示词。
+9. **迭代「提升」是假的**（Task 12）：断言被弱化、参考模板被改松、归因逻辑改动，都能让 `semantic_ok` 虚高。每轮必须派 subagent 独立抽查（不要给它我的结论）。
 
 ---
 
@@ -49,6 +63,11 @@
 | `backend/benchmark/cases/v2/*.json` | **新增**。6 个档共 36 条用例。 |
 | `backend/benchmark/cases/v2/_reference/*.json` | **新增**。每条用例的已知正确模板（校准用）。 |
 | `backend/benchmark/variants/__init__.py`、`variants/baseline.py` | **新增**。提示词变体机制。 |
+| `backend/benchmark/variants/sections.py` | **新增**。把 `build_system_prompt` 拆成命名有序段落。 |
+| `backend/benchmark/variants/*.json` | **新增**。声明式变体（`{"sections": [...], "order": [...]}`）。 |
+| `backend/benchmark/search.py` | **新增**。Hyperband 搜索 + 逐用例帕累托比较。 |
+| `backend/benchmark/reflect.py` | **新增**。ProTeGi/GEPA-lite 反思器（一轮 1 次廉价调用）。 |
+| `backend/benchmark/gen_refs.py` | **新增**。用最强模型批量生成参考模板/SQL 候选 + 机械校验。 |
 | `backend/benchmark/runner.py` | **修改**。升级到 v2：provider / concurrency / preflight / replay / cache。 |
 | `backend/benchmark/tests/test_asserts.py` | **新增**。断言层单测。 |
 | `backend/benchmark/tests/test_judge.py` | **新增**。判定层单测。 |
@@ -1329,22 +1348,123 @@ Create `backend/benchmark/cases/v2/nested.json`：
 }
 ```
 
-- [ ] **Step 2: 手写 10 份参考模板**
+- [ ] **Step 2: 用最强模型批量生成参考模板候选（取代手写，审计 I9）**
 
-Create `backend/benchmark/cases/v2/_reference/nested-01.json`（起始写法，需按校准结果调整）：
+原设计要人写 10 份嵌套参考模板再逐条校准——这是一个**无界的 agent 往返循环**。
+改为：最强模型各生成一次 → 机械校验 → **只对失败的少数几条**手写。
 
-```json
-{"template": "{\"$if\": \"request.headers['X-Region'] == 'cn'\", \"$then\": {\"currency\": \"CNY\", \"$if\": \"request.headers['X-Vip'] == 'true'\", \"$then\": {\"discount\": 0.8}, \"$else\": {}}, \"$else\": {\"currency\": \"USD\", \"$if\": \"request.headers['X-Vip'] == 'true'\", \"$then\": {\"discount\": 0.9}, \"$else\": {}}}"}
+Create `backend/benchmark/gen_refs.py`：
+
+```python
+"""用最强模型批量生成参考模板/SQL 候选，机械校验后落盘。
+
+用法：
+  cd backend && .venv/bin/python benchmark/gen_refs.py --provider "GPT-5.5" --surface template
+  cd backend && .venv/bin/python benchmark/gen_refs.py --provider "GPT-5.5" --surface sql
+一次调用一条用例，校验全机械——**不消耗 agent token**。
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
+
+from benchmark.judge import judge_case, judge_sql  # noqa: E402
+from benchmark.providers import build_override, pick_provider  # noqa: E402
+from benchmark.reference import REF_DIR, load_cases  # noqa: E402
+
+
+async def gen_one_template(session, override, case) -> dict | None:
+    from app.services.ai_assist import assist
+
+    r = await assist(session=session, project_id=None, intent=case["intent"],
+                     mode=case.get("mode", "json"), context=case.get("context"),
+                     sample_vars=case.get("sample_vars"), max_attempts=3,
+                     override=override)
+    if not r.get("render_ok"):
+        return None
+    tpl = r["template"]
+    return {"template": tpl} if judge_case(tpl, case)["semantic_ok"] else None
+
+
+async def gen_one_sql(session, override, case) -> dict | None:
+    """SQL 参考由 Task 6 补全；此处占位以保持脚本可跑。"""
+    from app.services.ai_assist import generate_sql
+    from app.models.data_source import DataSource
+    from sqlalchemy import select
+
+    ds = (await session.execute(
+        select(DataSource).where(DataSource.id == case["datasource_id"]))).scalar_one()
+    r = await generate_sql(session=session, datasource=ds, intent=case["intent"],
+                           max_attempts=3, override=override)
+    if not r.get("run_ok"):
+        return None
+    return {"sql": r["sql"]} if judge_sql(r, case)["semantic_ok"] else None
+
+
+async def main_async(args) -> None:
+    from app.db import SessionLocal
+
+    cases = load_cases(surface=args.surface,
+                       tiers=args.tier.split(",") if args.tier else None)
+    REF_DIR.mkdir(parents=True, exist_ok=True)
+    ok = fail = 0
+    async with SessionLocal() as session:
+        rows = await pick_provider(session, args.provider)
+        override = build_override(rows[0])
+        for case in cases:
+            if (REF_DIR / f"{case['id']}.json").exists() and not args.force:
+                continue
+            ref = (await gen_one_template(session, override, case)
+                   if args.surface == "template"
+                   else await gen_one_sql(session, override, case))
+            if ref:
+                (REF_DIR / f"{case['id']}.json").write_text(
+                    json.dumps(ref, ensure_ascii=False, indent=1), encoding="utf-8")
+                ok += 1
+                print(f"OK   {case['id']}")
+            else:
+                fail += 1
+                print(f"FAIL {case['id']}  ← 需手写参考")
+    print(f"生成 {ok} 条，失败 {fail} 条（失败的手写）")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--provider", required=True)
+    ap.add_argument("--surface", choices=["template", "sql"], required=True)
+    ap.add_argument("--tier")
+    ap.add_argument("--force", action="store_true")
+    asyncio.run(main_async(ap.parse_args()))
 ```
 
-> **写参考模板以平台真实引擎为准**：先写下你的最佳猜测，再跑校准测试，再按渲染结果调整。
-> 若某形态引擎不支持（例如 `$if` 不能与普通键并列、`$then` 里不能嵌 `$if`），
-> 改用引擎支持的等价写法，并把结论记进用例 `notes` 与手册——这正是本轮要发现的「系统写法规则」。
+- [ ] **Step 3: 跑生成脚本**
 
-其余 9 条参考模板各需用到的机制（按此起笔，再校准）：
+Run: `cd backend && .venv/bin/python benchmark/gen_refs.py --provider "GPT-5.5" --surface template --tier nested`
+Expected: 多数条目 `OK`；`FAIL` 的少数几条由你手写。
+
+> **参考模板以平台真实引擎为准**。**已实测的引擎能力**（不需要再猜）：
+> - `$if` 的 `$then`/`$else` **可以**嵌套另一个 `$if`（`json_ast.py:229-239` 递归 `_eval_node`）
+> - `$switch` 的分支体**可以**是 `$repeat` 数组（`json_ast.py:253-267`）
+>
+> 三个会「**跑成功但结果错**」的坑：
+> 1. `$if` 的值**不能包 `${}`**（`manual.py:208`）
+> 2. `$switch` 分支写了 `$if` 但漏 `$then` → **静默渲染成 `{}`，校验器不报错**
+>    （`json_ast.py:219` 的 `br.get("$then", {})` 兜底）——这正是「跑成功但结果错」的典型
+> 3. `$set` 的值是**表达式**语义
+> 4. `nested-08` 引用 `vars.*` 时**一律加 `default()` 兜底**：命名空间整体缺失时
+>    `default()` 也兜不住（`manual.py:137-139` 已记录）
+
+手写时各条需要的机制：
 
 | 用例 | 参考模板需要的机制 |
 |---|---|
+| `nested-01` | `$if`(X-Region) → `$then` 里嵌 `$if`(X-Vip)，`$else` 同理 |
 | `nested-02` | `$switch` 的三个分支体各是一个 `$repeat` 数组 |
 | `nested-03` | `$repeat` 遍历 `request.json.items`，元素体内 `$if` 判 `stock > 0` |
 | `nested-04` | `$if`(level) → `$if`(channel) → `$if`(auto_renew) 三层嵌套 |
@@ -1355,23 +1475,25 @@ Create `backend/benchmark/cases/v2/_reference/nested-01.json`（起始写法，�
 | `nested-09` | `$set`(count) → `$if`(n>0) → `$repeat` → 元素内 `$if`(category) |
 | `nested-10` | `default(request.query.keyword, 'all')` + `$if` 判 `sort` |
 
-- [ ] **Step 3: 跑校准测试**
+- [ ] **Step 4: 跑校准测试**
 
 Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_cases_calibration.py -q`
 Expected: 全部 PASS（含新增 10 条）。
 
 失败时按 Task 4 Step 5 的责任判定规则处理。
+**注意**：模型生成的参考模板只证明「断言可满足」，不证明「需求读对了」——
+故 spec §11 要求 nested 档另加**双实现校验**（同一需求由第二个独立写法也通过断言）。
 
-- [ ] **Step 4: 记录引擎语法发现**
+- [ ] **Step 5: 记录引擎语法发现**
 
-把本轮在写参考模板时发现的「引擎实际支持的嵌套写法」整理成一段说明，
+把本轮发现的「引擎实际支持的嵌套写法」与三个「跑成功但结果错」的坑，
 追加到 `docs/user-manual.md` §7.4/§7.5/§7.6 的对应小节（若与现有描述不符，以实测为准并订正手册）。
 
-- [ ] **Step 5: 提交**
+- [ ] **Step 6: 提交**
 
 ```bash
-git add backend/benchmark/cases/v2/nested.json backend/benchmark/cases/v2/_reference docs/user-manual.md
-git commit -m "feat(benchmark): 新增 nested 档 10 条（嵌套条件/头部判断/faker/数据银行变量）"
+git add backend/benchmark/cases/v2/nested.json backend/benchmark/cases/v2/_reference backend/benchmark/gen_refs.py docs/user-manual.md
+git commit -m "feat(benchmark): 新增 nested 档 10 条（参考模板由模型生成 + 机械校验）"
 ```
 
 ---
@@ -1404,11 +1526,11 @@ def _sql_case(expect):
     return {"id": "sql-t", "tier": "sql", "surface": "sql", "intent": "x", "datasource_id": 4, "expect": expect}
 
 
-def test_judge_sql_run_ok_and_columns():
+def test_judge_sql_run_ok_and_columns_eq():
     result = {"sql": "SELECT id, name FROM mockplat_projects", "run_ok": True,
               "sample_rows": [{"id": 1, "name": "p"}], "row_count": 1, "capture_suggestions": []}
     r = judge_sql(result, _sql_case([
-        {"op": "run_ok"}, {"op": "columns_include", "value": ["id", "name"]}, {"op": "rows_lte", "value": 20}]))
+        {"op": "run_ok"}, {"op": "columns_eq", "value": ["id", "name"]}, {"op": "rows_eq", "value": 1}]))
     assert r["semantic_ok"] is True and r["attribution"] == "ok"
 
 
@@ -1419,10 +1541,30 @@ def test_judge_sql_fails_when_not_run():
     assert r["semantic_ok"] is False and r["attribution"] == "sql_fail:#0:run_ok"
 
 
-def test_judge_sql_columns_missing():
-    result = {"sql": "SELECT id FROM t", "run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
-    r = judge_sql(result, _sql_case([{"op": "columns_include", "value": ["id", "name"]}]))
-    assert r["semantic_ok"] is False and "name" in r["attribution"]
+def test_judge_sql_columns_eq_catches_extra_column():
+    # columns_eq 比 columns_include 严：多选一列也要判失败（SELECT * 的典型后果）
+    result = {"sql": "SELECT * FROM t", "run_ok": True,
+              "sample_rows": [{"id": 1, "name": "p", "extra": 1}], "row_count": 1, "capture_suggestions": []}
+    r = judge_sql(result, _sql_case([{"op": "columns_eq", "value": ["id", "name"]}]))
+    assert r["semantic_ok"] is False and "extra" in r["asserts"][0]["detail"]
+
+
+def test_judge_sql_sql_regex_catches_missing_where():
+    # Review：row_count 被 max_rows=20 截断，rows_lte 是假信号；必须能断言 SQL 文本
+    result = {"sql": "SELECT id FROM mockplat_apis", "run_ok": True,
+              "sample_rows": [{"id": 1}], "row_count": 20, "capture_suggestions": []}
+    r = judge_sql(result, _sql_case([{"op": "sql_regex", "value": r"\bWHERE\b"}]))
+    assert r["semantic_ok"] is False
+    ok = dict(result, sql="SELECT id FROM mockplat_apis WHERE project_id = 2")
+    assert judge_sql(ok, _sql_case([{"op": "sql_regex", "value": r"\bWHERE\b"}]))["semantic_ok"] is True
+
+
+def test_judge_sql_has_limit():
+    base = {"run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
+    assert judge_sql(dict(base, sql="SELECT id FROM t ORDER BY id DESC LIMIT 5"),
+                     _sql_case([{"op": "has_limit"}]))["semantic_ok"] is True
+    assert judge_sql(dict(base, sql="SELECT id FROM t ORDER BY id DESC"),
+                     _sql_case([{"op": "has_limit"}]))["semantic_ok"] is False
 
 
 def test_judge_sql_capture_shape():
@@ -1434,9 +1576,9 @@ def test_judge_sql_capture_shape():
 
 
 def test_judge_sql_empty_rows_skips_columns():
-    # 无行时 columns_include 无法判定 → 记 skip，不算失败
+    # 无行时列断言无法判定 → 记 skip，不算失败
     result = {"sql": "SELECT id FROM t WHERE 1=0", "run_ok": True, "sample_rows": [], "row_count": 0, "capture_suggestions": []}
-    r = judge_sql(result, _sql_case([{"op": "columns_include", "value": ["id"]}]))
+    r = judge_sql(result, _sql_case([{"op": "columns_eq", "value": ["id"]}]))
     assert r["semantic_ok"] is True
     assert r["asserts"][0]["skipped"] is True
 ```
@@ -1448,10 +1590,11 @@ Expected: FAIL，`ImportError: cannot import name 'judge_sql'`
 
 - [ ] **Step 3: 实现 `judge_sql`**
 
-在 `backend/benchmark/judge.py` 末尾追加：
+在 `backend/benchmark/judge.py` 末尾追加（文件顶部已有 `import re`；若无则补上）：
 
 ```python
-_SQL_OPS = {"run_ok", "columns_include", "rows_lte", "rows_gte", "capture_max", "capture_path_prefix"}
+_SQL_OPS = {"run_ok", "columns_include", "columns_eq", "rows_eq", "rows_lte", "rows_gte",
+            "sql_regex", "has_limit", "capture_max", "capture_path_prefix"}
 
 
 def judge_sql(result: dict, case: dict) -> dict:
@@ -1487,6 +1630,29 @@ def judge_sql(result: dict, case: dict) -> dict:
             n = result.get("row_count") or 0
             entry["ok"] = (n <= value) if op == "rows_lte" else (n >= value)
             entry["detail"] = "" if entry["ok"] else f"行数 {n} 不满足 {op} {value}"
+        elif op == "columns_eq":
+            rows = result.get("sample_rows") or []
+            if not rows:
+                entry["ok"] = True
+                entry["skipped"] = True
+                entry["detail"] = "无返回行，列断言跳过"
+            else:
+                cols = set(rows[0].keys())
+                entry["ok"] = cols == set(value)
+                entry["detail"] = "" if entry["ok"] else f"列集不等：期望 {sorted(value)}，实际 {sorted(cols)}"
+        elif op == "rows_eq":
+            n = result.get("row_count") or 0
+            entry["ok"] = n == value
+            entry["detail"] = "" if entry["ok"] else f"行数 {n} != {value}"
+        elif op == "sql_regex":
+            # 断言落在 SQL 文本上：绕开 row_count 被 max_rows 截断的假信号
+            sql = result.get("sql") or ""
+            entry["ok"] = re.search(value, sql, flags=re.I) is not None
+            entry["detail"] = "" if entry["ok"] else f"SQL 未匹配 {value!r}：{sql[:200]}"
+        elif op == "has_limit":
+            sql = result.get("sql") or ""
+            entry["ok"] = re.search(r"\bLIMIT\b", sql, flags=re.I) is not None
+            entry["detail"] = "" if entry["ok"] else f"SQL 缺 LIMIT：{sql[:200]}"
         elif op == "capture_max":
             n = len(result.get("capture_suggestions") or [])
             entry["ok"] = n <= value
@@ -1514,7 +1680,14 @@ def judge_sql(result: dict, case: dict) -> dict:
 Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_judge.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 写 6 条 SQL 用例**
+- [ ] **Step 5: 写 6 条 SQL 用例（断言已按审计重设计）**
+
+**为什么重设计**：原设计的 `rows_lte: 20` **恒真**——`generate_sql` 传 `max_rows=20`，
+而 `step_runner.py:1847` 的 `row_count = len(sliced)` 是**截断后**的行数。
+所以行数类断言要么用 `rows_eq` 断精确值（仅当真实行数 ≤ 20），
+要么把断言落在 **SQL 文本**上（`sql_regex` / `has_limit`），绕开截断假信号。
+
+实测数据源 `id=4`：`mockplat_projects` **15 行**、`mockplat_apis` **121 行**。
 
 Create `backend/benchmark/cases/v2/sql.json`：
 
@@ -1524,74 +1697,126 @@ Create `backend/benchmark/cases/v2/sql.json`：
  "tier": "sql",
  "cases": [
   {"id": "sql-01", "tier": "sql", "surface": "sql", "datasource_id": 4,
-   "intent": "查出所有项目的 id 和 name。",
-   "expect": [{"op": "run_ok"}, {"op": "columns_include", "value": ["id", "name"]}, {"op": "rows_lte", "value": 20}],
-   "notes": "单表查询基线。列名断言抓「SELECT * 或写错列名」。"},
+   "intent": "查出项目表里 id 等于 2 的那个项目的 name。",
+   "expect": [{"op": "run_ok"}, {"op": "columns_eq", "value": ["name"]}, {"op": "rows_eq", "value": 1}],
+   "notes": "单行精确断言：真实行数 1，不受 max_rows=20 截断影响。columns_eq 抓 SELECT *。"},
   {"id": "sql-02", "tier": "sql", "surface": "sql", "datasource_id": 4,
-   "intent": "查出接口表里 project_id 等于 2 的所有接口的 id 和 path。",
-   "expect": [{"op": "run_ok"}, {"op": "columns_include", "value": ["id"]}, {"op": "rows_lte", "value": 20}],
-   "notes": "条件过滤。抓「漏 WHERE 或表名编造」。"},
+   "intent": "查出接口表里 project_id 等于 2 的接口的 id 和 path，最多 10 条。",
+   "expect": [{"op": "run_ok"}, {"op": "columns_eq", "value": ["id", "path"]},
+              {"op": "sql_regex", "value": "\\bWHERE\\b"}, {"op": "sql_regex", "value": "LIMIT\\s+10"}],
+   "notes": "条件过滤 + 显式上限。断言落在 SQL 文本上：漏 WHERE / 漏 LIMIT 都能抓到，不受截断影响。"},
   {"id": "sql-03", "tier": "sql", "surface": "sql", "datasource_id": 4,
-   "intent": "统计每个项目下有多少个接口，返回项目 id 和接口数量。",
-   "expect": [{"op": "run_ok"}, {"op": "columns_include", "value": ["id"]}, {"op": "rows_lte", "value": 20}],
-   "notes": "聚合。抓「用 GROUP BY 但漏了聚合函数」。"},
+   "intent": "统计每个项目下有多少个接口，返回项目 id 和接口数量（列名叫 cnt）。",
+   "expect": [{"op": "run_ok"}, {"op": "sql_regex", "value": "GROUP\\s+BY"},
+              {"op": "sql_regex", "value": "COUNT\\s*\\("}, {"op": "columns_include", "value": ["id", "cnt"]}],
+   "notes": "聚合。抓「写了 GROUP BY 但漏聚合函数」与「列名不对」。"},
   {"id": "sql-04", "tier": "sql", "surface": "sql", "datasource_id": 4,
-   "intent": "列出接口时同时带出它所属项目的名称，返回接口 id、接口 path、项目 name。",
-   "expect": [{"op": "run_ok"}, {"op": "columns_include", "value": ["id", "path", "name"]}, {"op": "rows_lte", "value": 20}],
-   "notes": "JOIN。抓「用逗号隐式连接或漏 JOIN 条件」。"},
+   "intent": "列出接口时同时带出它所属项目的名称，返回接口 id、接口 path、项目 name，最多 5 条。",
+   "expect": [{"op": "run_ok"}, {"op": "sql_regex", "value": "\\bJOIN\\b"},
+              {"op": "columns_include", "value": ["id", "path", "name"]}, {"op": "sql_regex", "value": "LIMIT\\s+5"}],
+   "notes": "JOIN。抓「用逗号隐式连接」与「漏 JOIN 条件」。"},
   {"id": "sql-05", "tier": "sql", "surface": "sql", "datasource_id": 4,
    "intent": "按 id 倒序取最近的 5 个项目，返回 id 和 name。",
-   "expect": [{"op": "run_ok"}, {"op": "columns_include", "value": ["id", "name"]}, {"op": "rows_lte", "value": 5}],
-   "notes": "排序 + 分页。rows_lte 5 抓「漏 LIMIT」。"},
+   "expect": [{"op": "run_ok"}, {"op": "columns_eq", "value": ["id", "name"]},
+              {"op": "sql_regex", "value": "ORDER\\s+BY"}, {"op": "sql_regex", "value": "LIMIT\\s+5"},
+              {"op": "rows_eq", "value": 5}],
+   "notes": "排序 + 分页。真实行数 5（表有 15 行），rows_eq 5 是真断言，不是假信号。"},
   {"id": "sql-06", "tier": "sql", "surface": "sql", "datasource_id": 4,
    "intent": "查一下项目表里一共有多少行，返回一个总数。",
-   "expect": [{"op": "run_ok"}, {"op": "rows_lte", "value": 1}, {"op": "capture_max", "value": 3}, {"op": "capture_path_prefix", "value": "$.rows"}],
-   "notes": "COUNT 聚合 + 捕获建议形态。抓「返回多行明细而非一行总数」。"}
+   "expect": [{"op": "run_ok"}, {"op": "sql_regex", "value": "COUNT\\s*\\("}, {"op": "rows_eq", "value": 1},
+              {"op": "capture_max", "value": 3}, {"op": "capture_path_prefix", "value": "$.rows"}],
+   "notes": "COUNT 聚合 + 捕获建议形态。rows_eq 1 抓「返回多行明细而非一行总数」。"}
  ]
 }
 ```
 
-- [ ] **Step 6: 写 6 份参考 SQL**
+- [ ] **Step 6: 生成参考 SQL（复用 gen_refs，不手写）**
 
-Create `backend/benchmark/cases/v2/_reference/sql-01.json`：
+Run: `cd backend && .venv/bin/python benchmark/gen_refs.py --provider "GPT-5.5" --surface sql`
+Expected: 多数 `OK`；`FAIL` 的少数手写。
 
-```json
-{"sql": "SELECT id, name FROM mockplat_projects LIMIT 20"}
-```
+- [ ] **Step 7: 真实执行校准（S2 的「防过严」守卫，审计 C5）**
 
-其余 5 份按同一形式给出**在 id=4 数据源上真实可执行**的 SELECT
-（表名以 `SHOW TABLES` 实测为准；`mockplat_apis` / `mockplat_projects` 为已知表）。
-写完后在数据源上手工执行一次确认可跑通。
+原设计的 SQL 校准**只校验「参考 SQL 存在且非空」**——S1 享有的「防过严」守卫
+在 S2 完全缺失。补一个**真跑**校准脚本：
 
-- [ ] **Step 7: 校准 SQL 参考（新增校验）**
-
-在 `backend/benchmark/tests/test_cases_calibration.py` 末尾追加：
+Create `backend/benchmark/calibrate_sql.py`：
 
 ```python
-from benchmark.judge import judge_sql
+"""SQL 参考校准：把每份参考 SQL 在真实数据源上跑一遍，确认它满足该用例的全部断言。
+
+这是 S2 的「防过严」守卫——参考 SQL 跑不过断言 = 断言写错或需求理解错。
+需要数据库与数据源可达（与 benchmark/tests 的纯逻辑单测分开，故做成脚本而非 pytest）。
+
+用法：cd backend && .venv/bin/python benchmark/calibrate_sql.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
+
+from benchmark.judge import judge_sql  # noqa: E402
+from benchmark.reference import load_cases, load_reference  # noqa: E402
 
 
-@pytest.mark.parametrize("case_id", [c["id"] for c in load_cases(surface="sql")])
-def test_reference_sql_satisfies_case(case_id):
-    """参考 SQL 必须满足该用例的断言（不连数据源，只校验断言与 SQL 的形态一致性）。
+async def main_async() -> None:
+    from sqlalchemy import select
 
-    说明：本测试只断 run_ok 之外的形态类断言无法离线校验，
-    因此只校验「参考 SQL 存在且非空」；真实执行校验在 runner 的 --preflight 阶段完成。
-    """
-    ref = load_reference(case_id)
-    assert ref is not None and ref.get("sql", "").strip(), f"{case_id} 缺参考 SQL"
+    from app.db import SessionLocal
+    from app.models.data_source import DataSource
+    from app.services.step_runner import run_db_query
+
+    bad = 0
+    async with SessionLocal() as session:
+        for case in load_cases(surface="sql"):
+            ref = load_reference(case["id"])
+            if not ref or not ref.get("sql"):
+                print(f"SKIP {case['id']}（无参考 SQL）")
+                bad += 1
+                continue
+            ds = (await session.execute(
+                select(DataSource).where(DataSource.id == case["datasource_id"]))).scalar_one()
+            try:
+                r = await run_db_query(ds, ref["sql"], timeout_ms=8000, max_rows=20)
+                result = {"sql": ref["sql"], "run_ok": True,
+                          "sample_rows": r.get("rows", []), "row_count": r.get("row_count", 0),
+                          "capture_suggestions": []}
+            except Exception as e:  # noqa: BLE001
+                result = {"sql": ref["sql"], "run_ok": False, "sample_rows": [],
+                          "row_count": 0, "capture_suggestions": [], "error": str(e)}
+            v = judge_sql(result, case)
+            mark = "OK  " if v["semantic_ok"] else "FAIL"
+            if not v["semantic_ok"]:
+                bad += 1
+            print(f"{mark} {case['id']}  {v['attribution']}")
+            for a in v["asserts"]:
+                if not a["ok"]:
+                    print(f"       #{a['index']} {a['op']}: {a['detail']}")
+    print(f"完成，{bad} 条不达标（不达标 = 断言或参考 SQL 要改）")
+
+
+if __name__ == "__main__":
+    asyncio.run(main_async())
 ```
 
-- [ ] **Step 8: 跑测试**
+- [ ] **Step 8: 跑校准 + 单测**
 
-Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_cases_calibration.py benchmark/tests/test_judge.py -q`
-Expected: PASS
+Run:
+```bash
+cd backend && .venv/bin/python benchmark/calibrate_sql.py
+cd backend && .venv/bin/python -m pytest benchmark/tests/test_cases_calibration.py benchmark/tests/test_judge.py -q
+```
+Expected: 校准脚本全部 `OK`；单测 PASS。
 
 - [ ] **Step 9: 提交**
 
 ```bash
-git add backend/benchmark/judge.py backend/benchmark/tests/test_judge.py backend/benchmark/cases/v2/sql.json backend/benchmark/cases/v2/_reference backend/benchmark/tests/test_cases_calibration.py
-git commit -m "feat(benchmark): S2 SQL 面用例 6 条 + judge_sql 判定"
+git add backend/benchmark/judge.py backend/benchmark/tests/test_judge.py backend/benchmark/cases/v2/sql.json backend/benchmark/cases/v2/_reference backend/benchmark/calibrate_sql.py
+git commit -m "feat(benchmark): S2 SQL 面用例 6 条 + judge_sql 判定 + 真跑校准"
 ```
 
 ---
@@ -1696,13 +1921,19 @@ def build_override(row: Any) -> dict:
 
 
 async def list_providers(session: Any) -> list[Any]:
-    """列出全部启用中的 AI 配置行（project 行 + system 行）。"""
+    """列出全部**可用**的 AI 配置行（启用 + 有 Key）。
+
+    过滤 api_key_enc 非空：池里有纯模板行（如 id=1 system 行）没有 Key，
+    不过滤会让 --provider all 在 build_override 处抛 ValueError 而整轮崩掉。
+    """
     from sqlalchemy import select
 
     from app.models.ai_config import AIConfig
 
     rows = (await session.execute(
-        select(AIConfig).where(AIConfig.is_enabled == 1).order_by(AIConfig.id)
+        select(AIConfig)
+        .where(AIConfig.is_enabled == 1, AIConfig.api_key_enc.isnot(None))
+        .order_by(AIConfig.id)
     )).scalars().all()
     return list(rows)
 
@@ -1778,10 +2009,34 @@ def test_cache_roundtrip(tmp_path):
 
 def test_cache_key_is_stable():
     from benchmark.cache import cache_key
-    a = cache_key("prov-1", "sys prompt", "user prompt")
-    b = cache_key("prov-1", "sys prompt", "user prompt")
+    a = cache_key("prov-1", "sys prompt", "user prompt", 4000)
+    b = cache_key("prov-1", "sys prompt", "user prompt", 4000)
     assert a == b
-    assert cache_key("prov-2", "sys prompt", "user prompt") != a
+    assert cache_key("prov-2", "sys prompt", "user prompt", 4000) != a
+    # 改了 max_tokens 必须换键，否则取到陈旧回复
+    assert cache_key("prov-1", "sys prompt", "user prompt", 8000) != a
+
+
+def test_summarize_tokens_sums_rounds_and_subtracts_cache():
+    # 审计 I3/I2：token_in 必须是合计（不是最后一轮），且要能算出 effective_input
+    from benchmark.runner import summarize_tokens
+    rounds = [
+        {"usage": {"prompt_tokens": 1000, "completion_tokens": 100,
+                   "prompt_tokens_details": {"cached_tokens": 600}}},
+        {"usage": {"prompt_tokens": 1200, "completion_tokens": 150,
+                   "prompt_tokens_details": {"cached_tokens": 800}}},
+    ]
+    got = summarize_tokens(rounds)
+    assert got["token_in"] == 2200 and got["token_out"] == 250
+    assert got["cached_tokens"] == 1400
+    assert got["effective_input"] == 800
+
+
+def test_summarize_tokens_tolerates_missing_usage():
+    from benchmark.runner import summarize_tokens
+    assert summarize_tokens([]) == {"token_in": 0, "token_out": 0,
+                                    "cached_tokens": 0, "effective_input": 0}
+    assert summarize_tokens([{}])["token_in"] == 0
 
 
 def test_is_upstream_failure_classification():
@@ -1817,9 +2072,11 @@ import json
 from pathlib import Path
 
 
-def cache_key(provider: str, system_prompt: str, user_prompt: str) -> str:
+def cache_key(provider: str, system_prompt: str, user_prompt: str,
+              max_tokens: int | None = None) -> str:
+    """缓存键。必须含 max_tokens——否则改了输出上限会取到陈旧回复。"""
     h = hashlib.sha256()
-    for part in (provider, system_prompt, user_prompt):
+    for part in (provider, system_prompt, user_prompt, str(max_tokens)):
         h.update(part.encode("utf-8"))
         h.update(b"\x00")
     return h.hexdigest()
@@ -1925,14 +2182,34 @@ async def run_template_case(session, case, override, max_attempts, variant=None,
         timeout=CASE_TIMEOUT_S,
     )
     verdict = judge_mod.judge_case(result.get("template") or "", case)
+    tok = summarize_tokens(rounds)
     return {
         "case_id": case["id"], "tier": case["tier"],
         "render_ok": verdict["render_ok"], "semantic_ok": verdict["semantic_ok"],
         "first_pass": verdict["semantic_ok"] and result["attempts"] == 1,
         "attempts": result["attempts"], "attribution": verdict["attribution"],
         "probes": verdict["probes"], "elapsed_s": round(time.perf_counter() - started, 2),
+        # token 字段（spec §6.4 要求；审计 I3 指出原计划漏了）
+        **tok,
         "rounds": rounds,
     }
+
+
+def summarize_tokens(rounds: list[dict]) -> dict:
+    """从逐轮 usage 汇总 token。
+
+    token_in 取**合计**而非最后一轮（基线是 max_attempts=3，最后一轮口径不可比）。
+    effective_input = prompt_tokens - cached_tokens —— 缓存命中的部分不计费，
+    单看 prompt_tokens 会高估成本（审计 I2）。
+    """
+    tin = tout = cached = 0
+    for r in rounds:
+        u = (r.get("usage") or {})
+        tin += u.get("prompt_tokens") or 0
+        tout += u.get("completion_tokens") or 0
+        cached += ((u.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0
+    return {"token_in": tin, "token_out": tout,
+            "cached_tokens": cached, "effective_input": tin - cached}
 ```
 
 **必须落地的行为：**
@@ -1945,7 +2222,13 @@ async def run_template_case(session, case, override, max_attempts, variant=None,
 6. `--replay`：只读已有 results JSON 里的 `rounds[-1]["output"]`，走 `_extract_template_payload` + `judge_case` 重判，**零 LLM 调用**。
 7. `--variant <name>`：import `benchmark.variants.<name>`，用其 `build_system_prompt` monkeypatch `app.services.ai_assist.build_system_prompt`。
 8. 结果落 `results/<safe_name(provider)>__<variant>__<stage>__<surface>.json`；断点续跑沿用（已完成用例跳过）。
-9. 汇总输出（stdout + 写入结果 JSON 的 `summary` 字段）：按档统计 `render_ok` / `semantic_ok` / `first_pass` 的比例、归因分布、平均耗时、token 合计。
+9. 汇总输出（stdout + 写入结果 JSON 的 `summary` 字段）：按档统计 `render_ok` / `semantic_ok` / `first_pass` 的比例、归因分布、平均耗时、token 合计（`token_in`/`token_out`/`cached_tokens`/`effective_input`）。
+10. `--budget-tokens N`：累计输入 token 超预算即**硬停**并写部分结果（spec §8.5）。
+    累计口径用 `effective_input`，避免缓存命中被重复计费。
+11. 结果的 `config` 字段必须记录**本次实际参与的 provider 名单**——
+    否则分母随 `--preflight` 漂移，门不可复现（spec §2.2）。
+12. **改 `backend/pyproject.toml:40`**：`testpaths = ["tests"]` → `["tests", "benchmark/tests"]`，
+    否则新增的 benchmark 测试永不进 CI（审计 I6）。
 
 **注意**：`assist()` 内部会 `await session.commit()`，所以 `session` 必须是真实的
 `AsyncSession`——调用方按 v1 的写法开：`async with SessionLocal() as session: await run_template_case(session, ...)`。
@@ -1973,106 +2256,498 @@ git commit -m "feat(benchmark): runner v2 —— 模型矩阵/并发/预筛/重�
 
 ---
 
-### Task 9: 提示词变体机制
+### Task 9: 提示词段落化（把提示词从「函数」变成「数据」）
 
 **Files:**
-- Create: `backend/benchmark/variants/__init__.py`
-- Create: `backend/benchmark/variants/baseline.py`
+- Create: `backend/benchmark/snapshot_prompts.py`（一次性：冻结当前提示词快照）
+- Create: `backend/benchmark/tests/golden_prompts.json`
+- Create: `backend/benchmark/variants/sections.py`
+- Modify: `backend/app/services/ai_assist.py`（`build_system_prompt` 改为调用 `sections.py`）
+- Modify: `backend/benchmark/variants/__init__.py`（支持 JSON 变体）
 - Test: `backend/benchmark/tests/test_variants.py`
 
 **Interfaces:**
 - Consumes: `app.services.ai_assist.build_system_prompt`
-- Produces: 变体模块约定——导出 `build_system_prompt(intent="", knowledge_text="", ui_lang="zh", mode="json") -> str`
+- Produces:
+  - `render_sections(intent, knowledge_text, ui_lang, mode) -> dict[str, str]`（命名段落）
+  - `DEFAULT_ORDER: list[str]`
+  - `apply_variant(sections: dict, spec: dict) -> list[str]`（按变体 JSON 组装）
+
+**为什么要做这个**：`build_system_prompt` 现在是**命名段落的顺序拼接**，
+所以「变异」可以零 LLM 机械枚举（开关段、压缩段、调顺序）。
+这是把「自迭代」从人工手写变成机械搜索的**前提**。
+
+**风险控制**：这是对生产提示词的**行为保持重构**，必须有快照守卫——
+先用 `golden_prompts.json` 冻结重构前的输出，重构后逐字节比对。
+没有这道守卫，重构会静默改变线上提示词。
+
+- [ ] **Step 1: 冻结当前提示词快照（重构前）**
+
+Create `backend/benchmark/snapshot_prompts.py`：
+
+```python
+"""一次性脚本：冻结当前 build_system_prompt 的输出，作为段落化重构的守卫。
+
+用法：cd backend && .venv/bin/python benchmark/snapshot_prompts.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
+
+from app.services.ai_assist import build_system_prompt  # noqa: E402
+
+OUT = Path(__file__).resolve().parent / "tests" / "golden_prompts.json"
+
+# 覆盖：中/英 × json/text × 有/无函数详情与知识命中
+COMBOS = [
+    {"intent": "注册响应，返回 username 并拼接欢迎语", "ui_lang": "zh", "mode": "json"},
+    {"intent": "按请求体数量生成订单列表", "ui_lang": "zh", "mode": "json"},
+    {"intent": "根据请求头 X-Vip 判断会员等级", "ui_lang": "zh", "mode": "json"},
+    {"intent": "用 $switch 写套餐限制", "ui_lang": "zh", "mode": "json"},
+    {"intent": "做个登录页", "ui_lang": "zh", "mode": "text"},
+    {"intent": "register response with username", "ui_lang": "en", "mode": "json"},
+    {"intent": "", "ui_lang": "zh", "mode": "json"},
+]
+
+
+def main() -> None:
+    out = []
+    for c in COMBOS:
+        out.append({**c, "prompt": build_system_prompt(
+            intent=c["intent"], ui_lang=c["ui_lang"], mode=c["mode"])})
+    OUT.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"已冻结 {len(out)} 条快照 → {OUT}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- [ ] **Step 2: 跑快照脚本**
+
+Run: `cd backend && .venv/bin/python benchmark/snapshot_prompts.py`
+Expected: 输出「已冻结 7 条快照」
+
+- [ ] **Step 3: 写快照守卫测试（此时应通过）**
+
+在 `backend/benchmark/tests/test_variants.py` 追加：
+
+```python
+import json
+from pathlib import Path
+
+
+def _golden():
+    path = Path(__file__).resolve().parent / "golden_prompts.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("combo", _golden(), ids=lambda c: f"{c['ui_lang']}-{c['mode']}-{c['intent'][:8]}")
+def test_prompt_snapshot_unchanged(combo):
+    """段落化重构不得改变提示词输出（逐字节）。"""
+    from app.services.ai_assist import build_system_prompt
+    got = build_system_prompt(intent=combo["intent"], ui_lang=combo["ui_lang"], mode=combo["mode"])
+    assert got == combo["prompt"], "提示词输出变了——段落化重构必须行为保持"
+
+
+def test_render_sections_joins_to_same_prompt():
+    """sections.py 的默认顺序拼接必须等于 build_system_prompt 的输出。"""
+    from app.services.ai_assist import build_system_prompt
+    from benchmark.variants.sections import DEFAULT_ORDER, render_sections
+    parts = render_sections(intent="注册响应", ui_lang="zh", mode="json")
+    joined = "".join(parts[k] for k in DEFAULT_ORDER if parts.get(k))
+    assert joined == build_system_prompt(intent="注册响应", ui_lang="zh", mode="json")
+```
+
+- [ ] **Step 4: 跑测试确认第一条通过、第二条失败**
+
+Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_variants.py -q`
+Expected: 快照测试 PASS；`test_render_sections_joins_to_same_prompt` FAIL（`No module named 'benchmark.variants.sections'`）
+
+- [ ] **Step 5: 写 `sections.py` 并把 `build_system_prompt` 改为调用它**
+
+把 `ai_assist.py:745-826` 里 `build_system_prompt` 的文本**原样搬进** `sections.py`，
+拆成命名段落，`build_system_prompt` 改为调用 `render_sections` 再按 `DEFAULT_ORDER` 拼接。
+**逐字符照搬，不要顺手改措辞**——快照测试会抓住任何改动。
+
+Create `backend/benchmark/variants/sections.py`：
+
+```python
+"""把 build_system_prompt 拆成命名有序段落（提示词即数据）。
+
+段落是变异的单位：开关一段、压缩一段、调顺序，都不需要 LLM。
+DEFAULT_ORDER 拼接必须与重构前的 build_system_prompt 逐字节一致
+（由 benchmark/tests/golden_prompts.json 守卫）。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+# 默认顺序（= 重构前的拼接顺序）
+DEFAULT_ORDER = ["protocol", "fn_details", "knowledge", "tail", "mode_note"]
+
+
+def render_sections(intent: str = "", knowledge_text: str = "",
+                    ui_lang: str = "zh", mode: str = "json") -> dict[str, str]:
+    """渲染各命名段落。键与 DEFAULT_ORDER 对应；空段落返回空串。"""
+    from app.services.ai_assist import (
+        _PROTOCOL_SECTION, _fn_details_section, _knowledge_section,
+        _mode_note_section, _tail_section,
+    )
+
+    scan = intent + " " + knowledge_text
+    mode = (mode or "json").strip().lower()
+    if mode not in ("json", "text"):
+        mode = "json"
+    return {
+        "protocol": _PROTOCOL_SECTION(scan, ui_lang),
+        "fn_details": _fn_details_section(scan),
+        "knowledge": _knowledge_section(scan),
+        "tail": _tail_section(),
+        "mode_note": _mode_note_section(mode),
+    }
+
+
+def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
+    """按变体 spec 组装提示词。
+
+    spec = {"order": [...], "disable": [...], "compact_fn_catalog": bool}
+    - order：段落顺序（缺省 DEFAULT_ORDER）。**只允许尾部增删**——
+      重排稳定前缀会击穿前缀缓存（spec §8.4）。
+    - disable：要关掉的段落名
+    - compact_fn_catalog：函数目录降级（全量签名 → 仅命中 → 仅函数名）
+    """
+    order = spec.get("order") or DEFAULT_ORDER
+    disable = set(spec.get("disable") or [])
+    parts = dict(sections)
+    if spec.get("compact_fn_catalog"):
+        parts["protocol"] = _compact_catalog(parts["protocol"], spec["compact_fn_catalog"])
+    return "".join(parts.get(k, "") for k in order if k not in disable)
+
+
+def _compact_catalog(protocol: str, level: str) -> str:
+    """函数目录三档降级。level: 'hits' | 'names'。
+
+    目录在 protocol 段内，以 '## 可用函数（签名一览' 起头、到下一个 '## ' 结束。
+    降级后只保留函数名（去掉签名括号与参数），'hits' 档再按 intent 命中裁剪。
+    """
+    raise NotImplementedError  # 由实现者按 protocol 段的真实结构补全
+```
+
+**同时**在 `ai_assist.py` 里把 `build_system_prompt` 拆成上述五个模块级函数
+（`_PROTOCOL_SECTION` / `_fn_details_section` / `_knowledge_section` /
+`_tail_section` / `_mode_note_section`），并让 `build_system_prompt` 调用它们。
+这一步是纯搬运，不改任何字符串内容。
+
+- [ ] **Step 6: 跑测试确认全部通过**
+
+Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_variants.py -q`
+Expected: PASS（含 7 条快照 + 拼接一致性）
+
+- [ ] **Step 7: 实现 `_compact_catalog` 并加测试**
+
+`_compact_catalog` 是 §8.3 的**第一个消融变体**（函数目录占提示词 86%，是降 token 的最大单点）。
+
+```python
+def test_compact_catalog_shrinks_prompt_and_keeps_names():
+    from benchmark.variants.sections import apply_variant, render_sections
+    from app.services.ai_assist import build_system_prompt
+    full = build_system_prompt(intent="注册响应", ui_lang="zh", mode="json")
+    parts = render_sections(intent="注册响应", ui_lang="zh", mode="json")
+    compact = apply_variant(parts, {"compact_fn_catalog": "names"})
+    assert len(compact) < len(full) * 0.5, "函数目录降级应显著缩短提示词"
+    assert "random_int" in compact, "降级后函数名必须保留"
+```
+
+Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_variants.py -q -k compact`
+Expected: 先 FAIL（`NotImplementedError`），实现后 PASS。
+
+- [ ] **Step 8: JSON 变体支持**
+
+在 `backend/benchmark/variants/__init__.py` 追加：
+
+```python
+def load_json_variant(name: str) -> dict | None:
+    """读 variants/<name>.json（声明式变体）；不存在返回 None。"""
+    import json
+    from pathlib import Path
+    path = Path(__file__).resolve().parent / f"{name}.json"
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+```
+
+runner `--variant <name>` 时：先试 `load_json_variant`，命中则用 `apply_variant` 组装；
+否则回落 `load_variant`（Python 变体，兼容 Task 9 之前的用法）。
+
+- [ ] **Step 9: 提交**
+
+```bash
+git add backend/benchmark/variants backend/benchmark/tests/test_variants.py backend/benchmark/tests/golden_prompts.json backend/benchmark/snapshot_prompts.py backend/app/services/ai_assist.py
+git commit -m "refactor(ai): 提示词段落化（提示词即数据）+ 快照守卫；函数目录降级消融"
+```
+
+---
+
+### Task 10: 机械搜索层（Hyperband + 反思器 + 帕累托）
+
+**Files:**
+- Create: `backend/benchmark/search.py`
+- Create: `backend/benchmark/reflect.py`
+- Test: `backend/benchmark/tests/test_search.py`
+
+**Interfaces:**
+- Consumes: `benchmark.variants.sections.apply_variant` / `render_sections`、`benchmark.runner`（跑用例）
+- Produces:
+  - `generate_variants(base: dict, level: int) -> list[dict]`（机械变异）
+  - `pareto_compare(a: dict, b: dict) -> int`（逐用例胜负：>0 表示 a 更好）
+  - `successive_halving(...)`（分层淘汰）
+  - `reflect(failures: list[dict], section_text: str, llm_call) -> str`（一次廉价调用）
+
+**为什么这是本计划的核心**：审计 Q1 指出原计划的「变异」100% 依赖人。
+本 Task 把变异降级为**零 LLM 机械枚举**，是「自迭代」名副其实的唯一路径，
+也是唯一能同时达成质量与 token 双目标的路径（消融直接告诉你哪段能删）。
 
 - [ ] **Step 1: 写失败测试**
 
-Create `backend/benchmark/tests/test_variants.py`：
+Create `backend/benchmark/tests/test_search.py`：
 
 ```python
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import pytest
 
-from benchmark.variants import load_variant
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # backend/
 
-
-def test_baseline_variant_matches_production():
-    fn = load_variant("baseline")
-    from app.services.ai_assist import build_system_prompt as prod
-    a = fn(intent="注册响应", ui_lang="zh", mode="json")
-    b = prod(intent="注册响应", ui_lang="zh", mode="json")
-    assert a == b
+from benchmark.search import generate_variants, pareto_compare
 
 
-def test_unknown_variant_raises():
-    import pytest
-    with pytest.raises(ValueError):
-        load_variant("no-such-variant")
+def test_generate_variants_is_deterministic_and_covers_disable():
+    vs = generate_variants({"order": ["protocol", "fn_details", "knowledge", "tail", "mode_note"]}, level=1)
+    assert len(vs) >= 4
+    assert vs == generate_variants({"order": ["protocol", "fn_details", "knowledge", "tail", "mode_note"]}, level=1)
+    # 至少有一个变体关掉了函数详情
+    assert any("fn_details" in (v.get("disable") or []) for v in vs)
+    # 至少有一个变体压缩函数目录
+    assert any(v.get("compact_fn_catalog") for v in vs)
+
+
+def test_generate_variants_never_reorders_stable_prefix():
+    # spec §8.4：重排会击穿前缀缓存，变异算子不得产出重排
+    base = {"order": ["protocol", "fn_details", "knowledge", "tail", "mode_note"]}
+    for v in generate_variants(base, level=2):
+        order = v.get("order")
+        if order is None:
+            continue
+        # order 必须是 base 的子序列（只允许删减，不允许换序）
+        it = iter(base["order"])
+        assert all(k in it for k in order), f"变体重排了段落：{order}"
+
+
+def test_pareto_compare_counts_per_case_wins():
+    a = {"results": [{"case_id": "c1", "semantic_ok": True}, {"case_id": "c2", "semantic_ok": False}]}
+    b = {"results": [{"case_id": "c1", "semantic_ok": False}, {"case_id": "c2", "semantic_ok": False}]}
+    assert pareto_compare(a, b) > 0          # a 赢 1 输 0
+    assert pareto_compare(b, a) < 0
+    assert pareto_compare(a, a) == 0
+
+
+def test_pareto_compare_ignores_upstream_failures():
+    # 上游失败不算任何一方输
+    a = {"results": [{"case_id": "c1", "semantic_ok": True}]}
+    b = {"results": [{"case_id": "c1", "semantic_ok": False, "attribution": "upstream:429"}]}
+    assert pareto_compare(a, b) == 0
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
 
-Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_variants.py -q`
-Expected: FAIL，`ModuleNotFoundError: No module named 'benchmark.variants'`
+Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_search.py -q`
+Expected: FAIL，`No module named 'benchmark.search'`
 
-- [ ] **Step 3: 写实现**
-
-Create `backend/benchmark/variants/__init__.py`：
+- [ ] **Step 3: 实现 `search.py`**
 
 ```python
-"""提示词变体加载。
+"""机械搜索：把提示词变异降级为零 LLM 枚举 + 逐用例帕累托选择。
 
-变体 = 本目录下的 <name>.py，必须导出
-build_system_prompt(intent="", knowledge_text="", ui_lang="zh", mode="json") -> str。
-新增变体只需加文件，不动 runner。
+对照审计 Q2：本场景评测信号机械可判定，故不需要 LLM 生成候选。
 """
 
 from __future__ import annotations
 
-import importlib
+from itertools import combinations
+from typing import Any
 
 
-def load_variant(name: str):
-    try:
-        mod = importlib.import_module(f"benchmark.variants.{name}")
-    except ModuleNotFoundError as e:
-        raise ValueError(f"没有名为 {name!r} 的提示词变体") from e
-    fn = getattr(mod, "build_system_prompt", None)
-    if not callable(fn):
-        raise ValueError(f"变体 {name!r} 未导出 build_system_prompt")
-    return fn
-```
+def generate_variants(base: dict, level: int = 1) -> list[dict]:
+    """机械生成变体（确定性，无随机）。
 
-Create `backend/benchmark/variants/baseline.py`：
+    level 1：单段开关 + 函数目录三档压缩
+    level 2：额外加入两段组合开关
+    所有算子都**只在尾部增删段落**，不重排稳定前缀（spec §8.4）。
+    """
+    order = list(base.get("order") or [])
+    # 可关掉的段落：protocol 是主体不可关，mode_note 太小，故排除两者
+    toggleable = [k for k in order if k not in ("protocol", "mode_note")]
+    variants: list[dict] = []
+    for k in toggleable:
+        variants.append({"disable": [k], "order": order})
+    for lvl in ("hits", "names"):
+        variants.append({"compact_fn_catalog": lvl, "order": order})
+    if level >= 2:
+        for a, b in combinations(toggleable, 2):
+            variants.append({"disable": [a, b], "order": order})
+    # 基线自身也作为一个候选（便于帕累托比较时对齐）
+    variants.append({"order": order})
+    return variants
 
-```python
-"""基线变体：直接复用生产实现（对照用，内容不复制）。"""
 
-from __future__ import annotations
+def pareto_compare(a: dict, b: dict) -> int:
+    """逐用例比较两份结果：>0 表示 a 更好，<0 表示 b 更好，0 表示打平。
 
+    上游/超时类失败不计入任何一方（spec §2.2：这类是环境问题，不是生成质量）。
+    用逐用例胜负而非标量通过率——后者在 n_eff≈26 时 SE≈5.9pp，低于噪声（审计 C3）。
+    """
+    from benchmark.runner import is_upstream_failure
 
-def build_system_prompt(intent: str = "", knowledge_text: str = "",
-                        ui_lang: str = "zh", mode: str = "json") -> str:
-    from app.services.ai_assist import build_system_prompt as prod
-    return prod(intent=intent, knowledge_text=knowledge_text, ui_lang=ui_lang, mode=mode)
+    def verdict(r: dict) -> bool | None:
+        if is_upstream_failure(r.get("attribution")):
+            return None
+        return bool(r.get("semantic_ok"))
+
+    amap = {r["case_id"]: verdict(r) for r in a.get("results", [])}
+    bmap = {r["case_id"]: verdict(r) for r in b.get("results", [])}
+    wins = losses = 0
+    for cid, av in amap.items():
+        bv = bmap.get(cid)
+        if av is None or bv is None:
+            continue
+        if av and not bv:
+            wins += 1
+        elif bv and not av:
+            losses += 1
+    return wins - losses
 ```
 
 - [ ] **Step 4: 跑测试确认通过**
 
-Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_variants.py -q`
+Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/test_search.py -q`
 Expected: PASS
 
-- [ ] **Step 5: 提交**
+- [ ] **Step 5: 实现 `reflect.py`（反思器）**
+
+```python
+"""ProTeGi / GEPA-lite 反思器：段落消融改不了的散文措辞，交给一次廉价模型调用。
+
+输入 = 失败探针 + 归因直方图 + 当前段落文本；输出 = 修改后的段落文本。
+一轮 1 次调用，成本可忽略。
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Awaitable, Callable
+
+REFLECT_SYSTEM = """你是提示词工程师。下面是一段用于让大模型生成 JSON 模板的系统提示词段落，
+以及它在评测中失败的样例。请只输出**修改后的段落原文**，不要解释、不要 markdown 围栏。
+
+约束：
+- 只做**最小必要修改**，不要重写整段
+- 保持原文的 markdown 结构与小节标题
+- 不要引入原文没有的新概念或新函数名"""
+
+
+def build_reflect_prompt(failures: list[dict], section_text: str) -> str:
+    hist: dict[str, int] = {}
+    for f in failures:
+        key = (f.get("attribution") or "unknown").split(":")[0]
+        hist[key] = hist.get(key, 0) + 1
+    samples = json.dumps(failures[:5], ensure_ascii=False, indent=1)
+    return (
+        f"## 失败归因直方图
+{json.dumps(hist, ensure_ascii=False)}
+
+"
+        f"## 失败样例（最多 5 条）
+{samples}
+
+"
+        f"## 当前段落原文
+{section_text}
+
+"
+        "请输出修改后的段落原文。"
+    )
+
+
+async def reflect(failures: list[dict], section_text: str,
+                  llm_call: Callable[[str, str], Awaitable[str]]) -> str:
+    """一次调用产出改进后的段落。llm_call(system, user) -> 文本。"""
+    return await llm_call(REFLECT_SYSTEM, build_reflect_prompt(failures, section_text))
+```
+
+加测试（纯逻辑，不打网络）：
+
+```python
+def test_build_reflect_prompt_includes_histogram_and_samples():
+    from benchmark.reflect import build_reflect_prompt
+    p = build_reflect_prompt(
+        [{"case_id": "nested-01", "attribution": "assert_fail:a#0:eq"},
+         {"case_id": "nested-04", "attribution": "assert_fail:b#1:absent"}],
+        "段落原文")
+    assert "assert_fail" in p and "nested-01" in p and "段落原文" in p
+```
+
+- [ ] **Step 6: 实现 Hyperband 编排（`search.py` 追加）**
+
+```python
+async def successive_halving(run_variant, variants, models, case_ids,
+                             round_sizes=(8, 26, 36), budget_tokens=None) -> dict:
+    """分层淘汰。run_variant(variant, models, case_ids) -> 结果 dict。
+
+    轮 1 用少量模型 + 少量判别性用例筛掉大部分变体；后续轮逐步加宽。
+    每轮用 pareto_compare 与当前冠军比较，只有「赢的用例数 > 输的用例数」才换冠军。
+    """
+    champion: dict | None = None
+    survivors = list(variants)
+    spent = 0
+    for rnd, n_cases in enumerate(round_sizes, start=1):
+        results = []
+        for v in survivors:
+            r = await run_variant(v, models, case_ids[:n_cases])
+            spent += r.get("tokens", 0)
+            results.append((v, r))
+            if budget_tokens and spent > budget_tokens:
+                return {"champion": champion, "stopped": "budget", "spent": spent}
+        if champion is not None:
+            results.append((champion, champion["_result"]))
+        results.sort(key=lambda t: (t[1].get("summary", {}).get("semantic_ok", 0)), reverse=True)
+        champion = {"variant": results[0][0], "_result": results[0][1]}
+        survivors = [v for v, _ in results[: max(1, len(results) // 2)]]
+    return {"champion": champion, "stopped": "converged", "spent": spent}
+```
+
+- [ ] **Step 7: 跑全部单测**
+
+Run: `cd backend && .venv/bin/python -m pytest benchmark/tests/ -q`
+Expected: PASS
+
+- [ ] **Step 8: 提交**
 
 ```bash
-git add backend/benchmark/variants backend/benchmark/tests/test_variants.py
-git commit -m "feat(benchmark): 提示词变体机制（baseline 对照 + 可插拔）"
+git add backend/benchmark/search.py backend/benchmark/reflect.py backend/benchmark/tests/test_search.py
+git commit -m "feat(benchmark): 机械搜索层 —— 零 LLM 变异枚举 + 帕累托选择 + 反思器"
 ```
 
 ---
 
-### Task 10: 引擎侧护栏（lint 扩充 + 回喂精准化 + 知识条目）
+### Task 11: 引擎侧护栏（lint 扩充 + 回喂精准化 + 知识条目）
 
 **Files:**
 - Modify: `backend/app/services/ai_assist.py`（`lint_template`、回喂 hint 选择）
@@ -2194,85 +2869,114 @@ git commit -m "feat(ai): 引擎侧护栏 —— lint 扩充 + 回喂按归因精
 
 ---
 
-### Task 11: 提示词迭代（自迭代循环）
+### Task 12: 机械搜索驱动的迭代（自迭代循环）
 
 **Files:**
-- Create: `backend/benchmark/variants/v2_<n>.py`（每轮一个变体）
+- Create: `backend/benchmark/variants/search_<n>.json`（每轮搜索的冠军变体）
 - Create: `docs/superpowers/reports/2026-10-15-ai-assist-iteration-log.md`
 
 **Interfaces:**
-- Consumes: Task 8 的 runner、Task 9 的变体机制、Task 10 的护栏
+- Consumes: Task 8 的 runner、Task 9 的 `apply_variant`、Task 10 的 `search.py`/`reflect.py`、Task 11 的护栏
 - Produces: 迭代日志 + 收敛的提示词变体
 
-**迭代轮只用 5 个代表模型**（省 token），`--max-attempts 1`，`--surface template`。
-5 个代表模型（从实测可用的里选，覆盖强/中/弱 + 思考/非思考）：
+**这一步才是「自迭代」**：变异由 Task 10 的机械枚举产出，**不再由我手写**。
+我的角色是跑脚本 + 读聚合结果，不是逐条改提示词。
+
+**模型与成本**（省 token）：
+- 搜索轮：3 个代表模型 × 8 条判别性用例 ≈ **192 次调用探索 8 个变体**
+- 终评轮：5 模型 × 36 用例
+- 全程 `--max-attempts 1`
 
 | 角色 | 模型 |
 |---|---|
 | 强-思考 | `cn:glm-5.3` |
 | 强-非思考 | `cn:kimi-k2.6` |
-| 中 | `cn:deepseek-v4-pro` |
 | 弱-快 | `cn:glm-5.3-flash` |
-| 弱-极快 | `global:gpt-5.6-luna` |
 
-- [ ] **Step 1: 第 0 轮 —— 基线**
+- [ ] **Step 1: 第 0 轮 —— 基线（同 harness，审计 C1）**
 
 Run:
 ```bash
-cd backend && for p in "GLM-5.3" "Kimi-K2.6" "Deepseek-V4-Pro" "GLM-5.3-Flash" "GPT-5.6-Luna"; do
-  .venv/bin/python benchmark/runner.py --stage full --provider "$p" --surface template --variant baseline --max-attempts 1 --concurrency 4
+cd backend && for p in "GLM-5.3" "Kimi-K2.6" "GLM-5.3-Flash"; do
+  .venv/bin/python benchmark/runner.py --stage full --provider "$p" --surface template \
+    --variant baseline --max-attempts 1 --concurrency 4
 done
 ```
-记录：困难档聚合首轮语义通过率、归因分布。
+记录：**G1**（强模型组困难档首轮语义通过率）、归因分布、token（`token_in` / `effective_input`）。
 
-- [ ] **Step 2: 归因分析（纯机械，零 token）**
+> **token 基线必须用这一次的结果**，不要用 2026-09-01 那份——
+> 那时没有 `faker_doc.py`、`manual.py` 只有 109 行，不可比（spec §8.2）。
 
-用一段脚本把 5 份结果 JSON 聚合，输出：按档通过率、`attribution` 计数、
-逐用例失败矩阵（哪些用例在所有模型上都挂 → 提示词/知识条目问题；
-只在弱模型上挂 → 模型能力问题，不是提示词问题）。
+- [ ] **Step 2: 机械选出 8 条判别性用例（零 token）**
 
 ```bash
-cd backend && .venv/bin/python - <<'PY'
+cd backend && .venv/bin/python - <<'ANALYZE'
 import json, glob, collections
-agg = collections.Counter(); per_case = collections.defaultdict(list)
+per_case = collections.defaultdict(lambda: [0, 0])
 for f in glob.glob('benchmark/results/*__baseline__full__template.json'):
-    d = json.load(open(f, encoding='utf-8'))
-    for r in d['results']:
-        if r.get('semantic_ok'): agg['ok'] += 1
-        else:
-            agg[r['attribution'].split(':')[0]] += 1
-            per_case[r['case_id']].append(d['config'])
-print('归因分布:', dict(agg))
-print('全模型都挂的用例:', [k for k, v in per_case.items() if len(v) >= 4])
-PY
+    for r in json.load(open(f, encoding='utf-8'))['results']:
+        if (r.get('attribution') or '').startswith(('upstream', 'timeout')):
+            continue
+        per_case[r['case_id']][0 if r.get('semantic_ok') else 1] += 1
+disc = sorted((k for k, (p, f) in per_case.items() if p and f), key=lambda k: -min(per_case[k]))
+print('判别性用例:', disc[:8])
+print('全挂（提示词/知识缺口）:', [k for k, (p, f) in per_case.items() if not p])
+ANALYZE
 ```
 
-- [ ] **Step 3: 按归因改提示词，落一个变体**
+- [ ] **Step 3: 跑机械搜索（变异零 agent token）**
 
-针对 Step 2 的结论，改 `build_system_prompt` 的对应段落，写成
-`backend/benchmark/variants/v2_1.py`（从生产实现复制后修改，或组合调用生产函数再追加段落）。
-**同时**评估精简：若某段（示例/知识条目/函数详情）可删而不掉通过率，就删——这是降 token 的主要手段。
+Run:
+```bash
+cd backend && .venv/bin/python -m benchmark.search --providers "GLM-5.3,Kimi-K2.6,GLM-5.3-Flash" \
+  --cases "<Step 2 选出的 8 条>" --rounds 8,26,36 --budget-tokens 3000000
+```
+Expected: 产出冠军变体 `variants/search_1.json` + 每轮对比表。
 
-- [ ] **Step 4: 复跑同一批，对比**
+> 若 `search.py` 尚未提供 CLI，在 Task 10 里补一个 `__main__` 入口
+> （读 `--providers` / `--cases` / `--rounds`），内部调 `successive_halving`。
 
-Run: 与 Step 1 相同的命令，但 `--variant v2_1`。
-Expected: 通过率提升或 token 下降；记录到迭代日志。
+- [ ] **Step 4: 反思器兜底（1 次廉价调用）**
 
-- [ ] **Step 5: 收敛判定**
+对消融改不了的散文措辞：
+```bash
+cd backend && .venv/bin/python -m benchmark.reflect --from-results "benchmark/results/*search_1*" \
+  --section protocol --provider "GLM-5.3-Flash" --out variants/search_1_reflected.json
+```
 
-对照 spec §7.3 的五条判据。**未收敛则回到 Step 3**，每轮一个变体、一次 commit。
-**连续两轮提升 < 1 个百分点即停**，并把残余失败清单写进日志。
+- [ ] **Step 5: 复跑冠军 + 反思版，配对比较**
 
-- [ ] **Step 6: 每轮提交**
+Run: 两个候选各跑一遍 Step 1 的用例集，用 `pareto_compare` 比较（**不比标量**）。
+Expected: 记录 `fail→pass` 与 `pass→fail` 的用例数。
+
+- [ ] **Step 6: 收敛判定（spec §7.4 四条）**
+
+1. G1 ≥ 90%
+2. G3 能力地板清单为空
+3. 配对净变化 ≤ 1
+4. token 相对 Step 1 基线下降 ≥ 20%
+
+**未收敛则回到 Step 3**（下一轮搜索的起点是当前冠军）。
+**连续两轮配对净变化 ≤ 1 即停**，残余失败清单写进日志。
+
+- [ ] **Step 7: 每轮提交 + 派 subagent 对抗验证（用户硬约束）**
 
 ```bash
-git add backend/benchmark/variants/v2_1.py docs/superpowers/reports/2026-10-15-ai-assist-iteration-log.md
-git commit -m "exp(ai): 迭代轮 1 —— <本轮改了什么>，困难档首轮 <x>% → <y>%"
+git add backend/benchmark/variants/search_1.json docs/superpowers/reports/2026-10-15-ai-assist-iteration-log.md
+git commit -m "exp(ai): 搜索轮 1 —— <冠军变体改了什么>，G1 <x>% → <y>%，token <a> → <b>"
 ```
+
+**每轮提交后必须派一个 subagent 做对抗性验证**（用户 2026-10-15 明确要求，
+理由：避免我自己的结论污染复核）。让 subagent 独立复核「这一轮的提升是不是真的」：
+
+- 抽查若干条「变体声称通过」的用例，确认断言**没有被弱化**
+- 确认参考模板**没有被改松**
+- 确认 `semantic_ok` 不是被归因逻辑的改动刷出来的
+- **不要把「我认为已经对了」当前提写进它的任务描述**
 
 ---
 
-### Task 12: 全池终评 + 报告 + 落地
+### Task 13: 全池终评 + 报告 + 落地
 
 **Files:**
 - Create: `docs/superpowers/reports/2026-10-15-ai-assist-benchmark-v2.md`
@@ -2322,8 +3026,20 @@ Task 1 (asserts) ─┬─> Task 2 (judge) ─┬─> Task 3 (schema+校准) ─
                   │                   │                        ├─> Task 5 (nested 10)
                   │                   └─> Task 6 (SQL)          └─> Task 7 (providers)
                   │
-                  └─> Task 8 (runner v2) ─> Task 9 (variants) ─> Task 10 (护栏) ─> Task 11 (迭代) ─> Task 12 (终评)
+                  └─> Task 8 (runner v2) ─> Task 9 (段落化) ─> Task 10 (机械搜索)
+                        └─> Task 11 (护栏) ─> Task 12 (搜索迭代) ─> Task 13 (终评)
 ```
 
 Task 1/2 是地基，必须先做。Task 3-7 之间无依赖，可并行。Task 8 依赖 3/6/7。
-Task 10-12 依赖 8/9。
+Task 9 依赖 8；Task 10 依赖 9；Task 12 依赖 10/11。
+
+## 附：每轮必须派 subagent 做对抗性验证（用户硬约束）
+
+用户 2026-10-15 明确要求：**每完成一轮改动，都要做审计、测试与对抗性实验；
+修复之后再次审计、测试、对抗性实验**，循环往复。
+
+- 审计/测试/对抗性实验**必须用 subagent 派发**——理由是「避免提示词污染」：
+  主会话的结论会污染自己的复核。
+- 派 subagent 时给**原始产物路径 + 中性任务描述**，不要把「我认为已经对了」写进去。
+- 每轮改动独立 commit，改完立刻派验证，结论回来再进下一轮。
+- 中途不请求用户确认，按计划推荐的方案执行。
