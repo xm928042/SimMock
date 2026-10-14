@@ -261,6 +261,46 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
     return payload()
 
 
+def replay_template_case(case: dict, raw_output: str, prev: dict) -> dict:
+    """用已保存的模型原始回复**重判**（零 LLM 调用）。
+
+    用途：改断言、改归因逻辑、重出报告时不必重跑模型。
+    """
+    from app.services.ai_assist import _extract_template_payload
+
+    try:
+        parsed = _extract_template_payload(raw_output or "", mode=case.get("mode", "json"))
+    except Exception as e:  # noqa: BLE001
+        return {**prev, "case_id": case["id"], "tier": case["tier"], "surface": "template",
+                "render_ok": False, "semantic_ok": False, "first_pass": False,
+                "attribution": f"parse_fail:{type(e).__name__}"}
+    verdict = judge_mod.judge_case(parsed["template"], case)
+    return {**prev, "case_id": case["id"], "tier": case["tier"], "surface": "template",
+            "render_ok": verdict["render_ok"], "semantic_ok": verdict["semantic_ok"],
+            "first_pass": verdict["semantic_ok"] and prev.get("attempts") == 1,
+            "attribution": verdict["attribution"], "probes": verdict["probes"]}
+
+
+def replay_provider(out_path: Path, cases: list[dict]) -> dict:
+    """读历史结果 → 逐条重判 → 写回（全程零 LLM 调用）。"""
+    payload = json.loads(out_path.read_text(encoding="utf-8"))
+    by_id = {c["id"]: c for c in cases}
+    replayed: list[dict] = []
+    for prev in payload.get("results", []):
+        case = by_id.get(prev["case_id"])
+        if case is None:
+            replayed.append(prev)          # 本轮不跑的用例原样保留
+            continue
+        rounds = prev.get("rounds") or []
+        raw = rounds[-1].get("output", "") if rounds else ""
+        replayed.append(replay_template_case(case, raw, prev))
+    payload["results"] = replayed
+    payload["summary"] = summarize(replayed)
+    payload["replayed"] = True
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+    return payload
+
+
 async def main_async(args) -> None:
     ids = SCREEN_IDS if args.stage == "screen" else None
     cases = load_cases(tiers=args.tier.split(",") if args.tier else None)
@@ -272,6 +312,21 @@ async def main_async(args) -> None:
     apply_variant(args.variant)
 
     from app.db import SessionLocal
+
+    # --replay：只重判历史结果，零 LLM 调用（改断言/改归因/重出报告时用）
+    if args.replay:
+        pattern = args.replay_glob or "*__baseline__*"
+        targets = sorted(RESULTS_DIR.glob(pattern))
+        if not targets:
+            print(f"没有匹配 {pattern!r} 的历史结果")
+            return
+        for path in targets:
+            payload = replay_provider(path, cases)
+            s = payload["summary"]
+            print(f"[{path.name}] 重判完成：语义 {s['semantic_ok']} 首轮 {s['first_pass']} "
+                  f"困难档首轮 {s['hard_first_pass']}")
+        print("（全程零 LLM 调用）")
+        return
 
     async with SessionLocal() as session:
         rows = await pick_provider(session, args.provider)
@@ -304,9 +359,6 @@ async def main_async(args) -> None:
         for row in rows:
             name = safe_name(row)
             out_path = RESULTS_DIR / f"{name}__{args.variant or 'baseline'}__{args.stage}__{args.surface}.json"
-            if args.replay and not out_path.exists():
-                print(f"[{name}] 无历史结果，跳过 replay")
-                continue
             print(f"[{name}] 开始")
             try:
                 payload = await _run_provider(session, row, cases, args, cache, out_path)
@@ -323,17 +375,23 @@ async def main_async(args) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["screen", "full"], required=True)
+    ap.add_argument("--stage", choices=["screen", "full"],
+                    help="replay 模式下可不填")
     ap.add_argument("--provider", default="all")
     ap.add_argument("--surface", choices=["template", "sql", "all"], default="template")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--preflight", action="store_true")
     ap.add_argument("--max-attempts", type=int, default=1)
     ap.add_argument("--variant")
-    ap.add_argument("--replay", action="store_true")
+    ap.add_argument("--replay", action="store_true",
+                    help="只重判历史结果，零 LLM 调用")
+    ap.add_argument("--replay-glob", help="replay 时的结果文件通配（缺省 *__baseline__*）")
     ap.add_argument("--budget-tokens", type=int)
     ap.add_argument("--tier")
-    asyncio.run(main_async(ap.parse_args()))
+    args = ap.parse_args()
+    if not args.replay and not args.stage:
+        ap.error("非 replay 模式下 --stage 必填")
+    asyncio.run(main_async(args))
 
 
 if __name__ == "__main__":

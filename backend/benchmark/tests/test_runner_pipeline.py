@@ -77,3 +77,39 @@ def test_screen_ids_are_defined_for_v2():
     known = {c["id"] for c in load_cases()}
     missing = SCREEN_IDS - known
     assert not missing, f"SCREEN_IDS 里有不存在的用例：{missing}"
+
+
+def test_replay_provider_rejudges_without_llm(tmp_path):
+    """--replay 必须真重判历史回复（零 LLM），而不是照常调模型。"""
+    import json
+
+    from benchmark.runner import replay_provider
+
+    case = {"id": "c1", "tier": "simple", "surface": "template", "mode": "json",
+            "probes": [{"name": "a", "context": {"method": "GET", "path": "/"},
+                        "expect": [{"path": "$.v", "op": "eq", "value": 1}]}]}
+    payload = {"config": "x", "results": [{
+        "case_id": "c1", "tier": "simple", "attempts": 1, "semantic_ok": False,
+        "attribution": "assert_fail:a#0:eq", "elapsed_s": 1.0, "token_in": 10,
+        "rounds": [{"output": '{"template": "{\\"v\\": 1}"}'}]}]}
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    out = replay_provider(path, [case])
+    assert out["replayed"] is True
+    r = out["results"][0]
+    # 原结果是 False（旧断言），重判后应变成 True —— 证明真的重判了
+    assert r["semantic_ok"] is True and r["attribution"] == "ok"
+    assert out["summary"]["semantic_ok"] == 1.0
+
+
+def test_replay_provider_keeps_unknown_cases(tmp_path):
+    import json
+
+    from benchmark.runner import replay_provider
+    payload = {"config": "x", "results": [{"case_id": "gone", "tier": "simple",
+                                           "semantic_ok": True, "rounds": []}]}
+    path = tmp_path / "r.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    out = replay_provider(path, [])
+    assert out["results"][0]["case_id"] == "gone"
