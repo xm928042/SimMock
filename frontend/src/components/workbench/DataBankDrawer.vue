@@ -277,18 +277,36 @@
           </div>
         </el-tab-pane>
 
-          <!-- 接口变量：本期骨架占位（底层由另一个 agent 落地，见 bank.ts listInterfaceVariables）。
-               查询栏照搭（满足「都带查询」），作用于 stub 返回的空数据；对接后自动生效。 -->
+          <!-- 接口变量：**服务端分页 + 显式查询**（2026-10-14 二期 Task 8 落地）。
+               与全局变量是同一个端点（`scope=interface` + `api_id`），见 api/bank.ts
+               顶部说明。三个筛选（接口/变量名/页码）全部进后端 where ——
+               ⚠️ 不能前端筛：服务端分页下前端只拿到当前这一页，前端 includes 等于
+               「只在第 1 页里搜」，用户搜一个确实存在却排在第 20 条之后的变量会看到
+               空列表（后端 list_variables docstring 明文禁止的形态）。 -->
           <el-tab-pane label="接口变量" name="interface">
             <div class="db-filter db-filter-iface">
-              <el-input v-model="ifaceKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw" />
-              <!-- 底层未就绪：接口下拉暂无数据源。用静态说明占位（而非 disabled 死下拉——
-                   后者看起来像"坏了"；对接时换成真 el-select 即可）。 -->
-              <span class="db-hint db-filter-type">接口筛选待底层接入</span>
+              <!-- 接口下拉是**必选**的：接口级变量的身份是 (api, name) 两元组，
+                   没有 api 就无从查起（后端 scope=interface 不带 api_id 直接 400）。
+                   所以这里不发"全部接口"那种请求，未选时列表空着并给出提示。 -->
+              <el-select v-model="ifaceApiFilter" placeholder="选择接口" clearable filterable
+                size="small" class="db-filter-api" @change="onQueryIfaceVars">
+                <el-option v-for="a in apiOptions" :key="a.id" :label="a.label" :value="a.id" />
+              </el-select>
+              <el-input v-model="ifaceKeyword" placeholder="搜索变量名" clearable size="small" class="db-filter-kw"
+                @keyup.enter="onQueryIfaceVars" />
+              <div class="db-filter-acts">
+                <el-button size="small" type="primary" :icon="Search" @click="onQueryIfaceVars">查询</el-button>
+                <el-button v-if="!readonly" size="small" type="primary" plain :icon="Plus" @click="openIfaceVarDialog()">
+                  新建变量
+                </el-button>
+              </div>
+            </div>
+            <div class="db-hint db-var-count">
+              {{ !ifaceApiFilter ? '选择接口后查看该接口下的变量' : `${ifaceKeyword ? '匹配' : '共'} ${ifaceTotal} 条` }}
             </div>
             <div class="db-table-scroll db-scroll-iface">
-              <el-table class="db-iface-table" :data="filteredInterfaceVars" size="small" border>
-              <el-table-column label="接口" min-width="120" show-overflow-tooltip>
+              <el-table class="db-iface-table" :data="interfaceVars" size="small" border>
+              <el-table-column label="接口" min-width="140" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.api_name || (row.api_id != null ? `#${row.api_id}` : '—') }}</template>
               </el-table-column>
               <el-table-column prop="name" label="变量名" min-width="140" />
@@ -305,13 +323,52 @@
                   <span v-else class="db-empty">—</span>
                 </template>
               </el-table-column>
-              <el-table-column prop="description" label="备注" min-width="160" show-overflow-tooltip />
+              <el-table-column label="来源" width="90">
+                <template #default="{ row }">{{ row.source || '手动' }}</template>
+              </el-table-column>
+              <!-- 新鲜度：接口变量的值多半由 mock 请求写回，用户看的是"这值什么时候
+                   变的"，所以与项目变量页同款给「更新时间」（formatTime + utcTitle）。 -->
+              <el-table-column label="更新时间" width="170">
+                <template #default="{ row }">
+                  <span v-if="row.updated_at" :title="utcTitle(row.updated_at)">{{ formatTime(row.updated_at) }}</span>
+                  <span v-else class="db-empty">—</span>
+                </template>
+              </el-table-column>
+              <el-table-column prop="description" label="备注" min-width="140" show-overflow-tooltip />
+              <el-table-column label="操作" width="110" fixed="right" align="center">
+                <template #default="{ row }">
+                  <div class="ai-ops">
+                    <el-tooltip v-if="!readonly" content="编辑" placement="top">
+                      <button type="button" class="ai-op" @click="openVarDialog(row)">
+                        <el-icon :size="18"><edit /></el-icon>
+                      </button>
+                    </el-tooltip>
+                    <el-tooltip v-if="!readonly" content="删除" placement="top">
+                      <button type="button" class="ai-op is-danger" @click="onDeleteVar(row)">
+                        <el-icon :size="18"><delete /></el-icon>
+                      </button>
+                    </el-tooltip>
+                  </div>
+                </template>
+              </el-table-column>
               <template #empty>
                 <div class="db-iface-empty">
-                  {{ (ifaceKeyword || ifaceApiFilter) ? '无匹配的接口变量。' : '接口级变量按接口维护，此处汇总查看；底层能力接入中，暂为空。' }}
+                  {{ !ifaceApiFilter ? '先在上方选择一个接口。' : (ifaceKeyword ? '无匹配的接口变量。' : '该接口下还没有变量。') }}
                 </div>
               </template>
               </el-table>
+            </div>
+            <!-- 接口变量分页器：与全局/操作列表同款，ifaceTotal 是筛选后总数。 -->
+            <div class="db-pager">
+              <el-pagination
+                layout="prev, pager, next, sizes"
+                :total="ifaceTotal"
+                :page-size="ifacePageSize"
+                :page-sizes="[20, 50, 100, 200]"
+                :current-page="ifacePage"
+                @current-change="onIfacePageChange"
+                @size-change="onIfaceSizeChange"
+              />
             </div>
           </el-tab-pane>
         </el-tabs>
@@ -353,6 +410,14 @@
         <el-form-item label="值">
           <el-input v-model="varForm.value" type="textarea" :rows="3" />
         </el-form-item>
+        <!-- 接口级变量必须选接口（后端硬校验：scope='interface' 不带 api_id → 400）。
+             只在 scope='interface' 时出现 —— 全局变量弹窗里摆一个用不上的接口下拉，
+             用户会以为"选了就是接口变量"。 -->
+        <el-form-item v-if="varForm.scope === 'interface'" label="所属接口" required>
+          <el-select v-model="varForm.api_id" placeholder="选择接口" filterable size="small" style="width: 100%">
+            <el-option v-for="a in apiOptions" :key="a.id" :label="a.label" :value="a.id" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="varForm.description" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
@@ -377,7 +442,6 @@ import {
   createVariable,
   deleteOperation,
   deleteVariable,
-  listInterfaceVariables,
   listOperations,
   listVariables,
   listVariableSources,
@@ -387,9 +451,10 @@ import {
   type BankOperation,
   type BankUsage,
   type BankVariable,
-  type InterfaceVariable,
   type OperationRunResult,
 } from '@/api/bank'
+import { listApis } from '@/api/apis'
+import { formatTime, utcTitle } from '@/utils/datetime'
 import BankOpDialog from './BankOpDialog.vue'
 import CodeExpandDialog from '@/components/common/CodeExpandDialog.vue'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
@@ -546,36 +611,71 @@ async function loadVariables() {
 // 自动查询。改成显式查询后整段删除 —— 「改字不发请求」正是现在的预期（点「查询」
 // 或回车才发），留着 watch 会把显式查询变回自动查询，用户又搞不清列表对应哪组条件。
 
-// 接口变量：本期 stub 恒空（底层由另一个 agent 落地，见 bank.ts listInterfaceVariables）。
-// 查询栏照搭、靠下方 filteredInterfaceVars **前端筛**（数据全量在内存里，改字立即生效）。
-// 所以这个子面板**没有**「查询」按钮 —— 与全局/操作两个列表的显式查询是不同口径，
-// 别照着「都带查询栏」就给它也加一个（加了就是点一次发两次请求）。
-// ⚠️ 对接时注意：当前是「拉全量 + 前端筛」。若后端改为**服务端筛选**，这个面板要补
-//    「查询」按钮 + 显式触发（照全局变量的 onQueryVars），否则改关键字不发新请求
-//    ——正是本项目反复定义的「筛选条件没生效」误导形态。
+// ---- 接口变量（2026-10-14 二期 Task 8 落地）----
+// 与全局变量**同一个端点**：listVariables({ scope: 'interface', apiId })。
+// 三条筛选全进后端（见模板注释），所以这里照全局变量的口径：显式查询 + 服务端分页。
 const ifaceKeyword = ref('')
-const ifaceApiFilter = ref<number | ''>('')
-const interfaceVars = ref<InterfaceVariable[]>([])
-const filteredInterfaceVars = computed(() => {
-  const kw = ifaceKeyword.value.trim().toLowerCase()
-  const api = ifaceApiFilter.value
-  if (!kw && !api) return interfaceVars.value
-  return interfaceVars.value.filter((v) => {
-    if (api && v.api_id !== api) return false
-    if (kw && !(v.name || '').toLowerCase().includes(kw)) return false
-    return true
-  })
-})
-async function reloadInterfaceVars() {
-  try {
-    // 拉全量（不传 keyword/apiId）：筛选交给前端 filteredInterfaceVars。
-    const { data } = await listInterfaceVariables(props.projectId)
-    interfaceVars.value = data.items ?? []
-  } catch {
-    interfaceVars.value = []
-  }
+// ⚠️ 类型里必须有 undefined：el-select 的 clearable 清空时 emit 的是 **undefined**
+//    （EP 的 DEFAULT_VALUE_ON_CLEAR，不是空串），只按 '' 判会让"清空接口"走进
+//    「带 scope=interface 但不带 api_id」的请求 → 后端 400。
+const ifaceApiFilter = ref<number | '' | undefined>('')
+const ifacePage = ref(1)
+const ifacePageSize = ref(PAGE_SIZE)
+/** 筛选后总数，驱动分页器（与 varTotal/opTotal 同口径） */
+const ifaceTotal = ref(0)
+/** 当前页的接口变量（行的形状就是 BankVariable，它本就有 api_id/api_name）。 */
+const interfaceVars = ref<BankVariable[]>([])
+/** 接口下拉数据源：项目下的接口列表（既有端点 listApis，不新开接口）。 */
+const apiOptions = ref<{ id: number; label: string }[]>([])
+function apiLabel(a: { name?: string | null; method: string; path: string }) {
+  // 与后端 `_api_label_of` / bank_usage 同口径（name or path），再带上方法
+  // 消歧义（同名不同方法的两个接口在下拉里必须分得出来）。
+  return a.name ? `${a.name}（${a.method} ${a.path}）` : `${a.method} ${a.path}`
 }
-
+function onQueryIfaceVars() {
+  // 查询/切接口都回第 1 页：带着第 3 页的页码换条件，用户看到的是「筛完还是这些东西」
+  ifacePage.value = 1
+  void loadInterfaceVars()
+}
+function onIfacePageChange(p: number) {
+  ifacePage.value = p
+  void loadInterfaceVars()
+}
+function onIfaceSizeChange(size: number) {
+  ifacePageSize.value = size
+  ifacePage.value = 1
+  void loadInterfaceVars()
+}
+// 代际号：切接口/翻页/查询会并发触发，先发后至会把新接口的列表覆盖成旧接口的
+// （与 loadVariables 的 varSeq、reload 的 opSeq 同款）。
+let ifaceSeq = 0
+async function loadInterfaceVars() {
+  const apiId = ifaceApiFilter.value
+  if (!apiId) {
+    // 未选接口：不发请求（后端对 scope=interface 不带 api_id 是 400，
+    // 发出去只会在界面上弹一个用户看不懂的错），直接清空列表。
+    ifaceSeq++
+    interfaceVars.value = []
+    ifaceTotal.value = 0
+    return
+  }
+  const seq = ++ifaceSeq
+  try {
+    const r = await listVariables(props.projectId, {
+      page: ifacePage.value,
+      pageSize: ifacePageSize.value,
+      keyword: ifaceKeyword.value.trim() || undefined,
+      scope: 'interface',
+      apiId,
+    })
+    if (seq === ifaceSeq) {
+      interfaceVars.value = r.data.items ?? []
+      ifaceTotal.value = r.data.total
+      // 末页夹逼：删完最后一条后 total 变 0 → 页码回 1（与 loadVariables 同款）
+      ifacePage.value = Math.min(ifacePage.value, Math.max(1, Math.ceil(r.data.total / ifacePageSize.value)))
+    }
+  } catch { /* 拦截器已提示 */ }
+}
 // 操作列表 + 引用看板的代际号（reload 可被 onOpen/onOpSaved/onSaveVar/onDeleteVar/
 // onVarsWritten 多处触发，先发后至会让旧响应覆盖新响应——删完立刻新建，删除的 reload
 // 回来会把已删的行复活）。每次取号、赋值前比对，只认最新一次。变量列表的竞态由
@@ -587,7 +687,17 @@ async function reload() {
   listVariableSources(props.projectId)
     .then((r) => { if (seq === opSeq) varSourceOptions.value = r.data.items ?? [] })
     .catch(() => { /* 下拉留空，不弹错打扰 */ })
-  reloadInterfaceVars()
+  // 接口下拉的数据源同样是"次要数据"：拉失败只是下拉空着，不挡列表。
+  // 一次拉全量：后端默认 20/页，接口多的项目会被截断，而下拉里少一个接口就意味着
+  // 那个接口下的变量**在界面上永远看不见**（本 Tab 的入口就是先选接口）。
+  // 传 page_size 上界 200（与分页器档位、后端 le=200 一致）。
+  listApis(props.projectId, 200)
+    .then((r) => {
+      if (seq !== opSeq) return
+      apiOptions.value = (r.data.items ?? []).map((a) => ({ id: a.id, label: apiLabel(a) }))
+    })
+    .catch(() => { /* 下拉留空，不弹错打扰 */ })
+  loadInterfaceVars()
   // 操作与变量两个列表并行拉；reloadOpsOnly 内部自带空页退页逻辑（见那边的注释），
   // 且**不自己取代际号** —— 否则会把本函数持有的 seq 顶过期，后面 listVariableSources
   // 与 bank-usage 的 `seq === opSeq` 就永远不成立，那两处会静默不刷新。
@@ -681,24 +791,54 @@ const varDialogVisible = ref(false)
 const varForm = ref<Partial<BankVariable> & { id?: number }>({})
 
 function openVarDialog(row?: BankVariable) {
-  varForm.value = row ? { id: row.id, name: row.name, value: row.value, description: row.description } : {}
+  // scope/api_id 一并带上：编辑接口变量时后端要按 (scope, api_id) 复核一致性，
+  // 漏掉它们会被判成"把接口级变量降级成项目级"（api_id 缺省 = 不清空 → 400）。
+  varForm.value = row
+    ? {
+        id: row.id, name: row.name, value: row.value, description: row.description,
+        scope: row.scope, api_id: row.api_id,
+      }
+    : {}
+  varDialogVisible.value = true
+}
+
+/** 接口变量 Tab 的「新建变量」：预置 scope='interface' + 当前筛选的接口。
+ *
+ *  为什么预置当前筛选而不是留空：用户是在**某个接口的列表**上点的新建，意图就是
+ *  「给这个接口加一个变量」；留空还要他在弹窗里再选一次同一个接口。
+ *  未选接口时 api_id 留空 —— 弹窗里那个下拉是必填项，用户当场选。 */
+function openIfaceVarDialog() {
+  if (props.readonly) return
+  varForm.value = {
+    scope: 'interface',
+    api_id: ifaceApiFilter.value || undefined,
+  }
   varDialogVisible.value = true
 }
 
 async function onSaveVar() {
   if (props.readonly) return
+  const f = varForm.value
+  // 接口级变量没选接口 → 后端 400。这里先拦，报错文案是用户能懂的那句。
+  if (f.scope === 'interface' && !f.api_id) {
+    ElMessage.warning('接口级变量必须选择所属接口')
+    return
+  }
   saving.value = true
   try {
-    const f = varForm.value
     if (f.id) await updateVariable(props.projectId, f.id, f as Partial<BankVariable>)
     else await createVariable(props.projectId, f as Partial<BankVariable>)
     ElMessage.success('变量已保存')
     varDialogVisible.value = false
     // 保存后清筛选再 reload：否则带着旧条件会把刚保存的变量筛掉，用户看不到→以为没存。
+    // 接口 Tab 只清关键词、**不动接口筛选** —— 接口是这一屏的上下文（用户在"某接口
+    // 的列表"上操作），把它清掉会让刚保存的变量连同整个列表一起消失。
     varKeyword.value = ''
     varSourceFilter.value = ''
+    ifaceKeyword.value = ''
     // 回第 1 页：新变量按 id 排在最后，留在后面的页照样看不到它。
     varPage.value = 1
+    ifacePage.value = 1
     await reload()
     emit('changed')
   } finally {
@@ -744,8 +884,14 @@ async function onDeleteVar(row: BankVariable) {
   if (!(await confirmAction(`删除变量「${row.name}」？模板里引用它的位置将取不到值。`, '删除确认'))) return
   await deleteVariable(props.projectId, row.id)
   ElMessage.success('已删除')
-  // 删的是当前页最后一条 → 先退一页（理由同 onDeleteOp）
-  if (variables.value.length <= 1 && varPage.value > 1) varPage.value -= 1
+  // 删的是当前页最后一条 → 先退一页（理由同 onDeleteOp）。
+  // 两个子 Tab 各有自己的分页状态：接口级行只动 ifacePage，项目级行只动 varPage
+  // （判据用行的 scope，不看当前在哪个 Tab —— 同一个弹窗/删除入口两处共用）。
+  if (row.scope === 'interface') {
+    if (interfaceVars.value.length <= 1 && ifacePage.value > 1) ifacePage.value -= 1
+  } else if (variables.value.length <= 1 && varPage.value > 1) {
+    varPage.value -= 1
+  }
   await reload()
   emit('changed')
 }
@@ -774,6 +920,11 @@ async function onDeleteVar(row: BankVariable) {
 }
 .db-filter-type {
   width: 140px;
+}
+/* 接口下拉：比来源/类型宽（接口名 + 方法 + 路径拼出来的标签长），
+   与关键词输入框同排时仍给它固定宽度，避免挤压输入框。 */
+.db-filter-api {
+  width: 240px;
 }
 /* 值列单元格：单行截断（不放纵表格行高），完整内容交给悬浮浮层与放大弹窗 */
 .db-cell-text {

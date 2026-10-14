@@ -25,7 +25,7 @@ import logging
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import DataError
 
 from app.db import SessionLocal
@@ -79,8 +79,19 @@ async def _make_var(session, project, name: str, value: str = "v") -> BankVariab
 
 
 async def _var_map(session, project) -> dict:
+    """本项目**项目级**变量的 名→值 映射（接口级行不算）。
+
+    ⚠️ scope 谓词是 2026-10-14 二期 Task 8 补的：本文件断的是「被拒的写入
+    不得留下半行」这类落库事实，而接口级行与项目级行同名共存是合法的
+    （唯一约束三元）。不加谓词时，任何顺手造的接口级行都会让
+    `assert await _var_map(...) == {}` 变成「多出来一个键」的假红。
+    判据与读端 `_project_scope_clause` 同源。
+    """
     rows = (await session.execute(
-        select(BankVariable).where(BankVariable.project_id == project.id)
+        select(BankVariable).where(
+            BankVariable.project_id == project.id,
+            or_(BankVariable.scope == "global", BankVariable.api_id.is_(None)),
+        )
     )).scalars().all()
     return {v.name: v.value for v in rows}
 

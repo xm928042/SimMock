@@ -380,8 +380,24 @@ class VariableCreate(VariableBase):
 
 
 class VariableUpdate(BaseModel):
+    """变量编辑。**所有字段可选，缺省 = 不改**（exclude_unset 口径）。
+
+    ## scope 为什么在这里（2026-10-14 二期 Task 8）
+
+    接口变量 Tab 落地后，「把变量从项目级挂到某个接口下」/「从接口下摘回项目级」
+    是列表页上真会发生的一次编辑，而在此之前 scope 只能由创建时决定（改不了），
+    用户只能删了重建 —— 重建会丢掉 value 之外的一切（备注、来源语义上的连续性）。
+
+    允许集合与一致性判据**全在后端**（`routers/bank.py::update_variable` 的
+    docstring 逐条列了）：这里只负责「表达得出来」，不负责「组合合法」。
+
+    ⚠️ `scope` 显式传 null 当**没改**（不是"降级"）：前端提交全量表单时可能带一个
+    null 进来，把它解读成用户没表达过的决定，是替用户拍板。
+    """
+
     name: str | None = Field(None, pattern=_VAR_NAME_PATTERN, max_length=100)
     value: str | None = None
+    scope: Literal["global", "interface"] | None = None
     api_id: int | None = None
     description: str | None = Field(None, max_length=500)
 

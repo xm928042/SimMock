@@ -70,15 +70,21 @@ yes(!/varFilterTimer/.test(code), '★防抖 timer 已删除（没有自动查�
 yes(!/window\.setTimeout/.test(code), '★抽屉里不再有 setTimeout 轮询类残留')
 
 // ---- 3) 分页器（★ 本轮新增）：两个列表各一个，total 驱动 ----
-yes((code.match(/<el-pagination/g) ?? []).length === 2, '★恰好两个分页器（操作 + 全局变量）')
+// 2026-10-14 二期 Task 8：接口变量 Tab 也改成服务端分页 → 第三个分页器。
+// ⚠️ 计数而不是「至少」：漏掉任意一个，那个列表就退回「只显示第一页、没有翻页入口」。
+yes((code.match(/<el-pagination/g) ?? []).length === 3,
+  `★恰好三个分页器（操作 + 全局变量 + 接口变量），实际 ${(code.match(/<el-pagination/g) ?? []).length} 个`)
 yes(/:total="opTotal"/.test(code), '★操作分页器绑 opTotal（筛选后总数）')
 yes(/:total="varTotal"/.test(code), '★变量分页器绑 varTotal')
-yes((code.match(/:page-sizes="\[20, 50, 100, 200\]"/g) ?? []).length === 2,
-  '★两个分页器档位都是 [20,50,100,200]（与五页及后端 page_size 上界一致）')
+yes((code.match(/:page-sizes="\[20, 50, 100, 200\]"/g) ?? []).length === 3,
+  '★三个分页器档位都是 [20,50,100,200]（与五页及后端 page_size 上界一致）')
 yes(/@current-change="onOpPageChange"/.test(code), '★操作翻页有处理器')
 yes(/@size-change="onOpSizeChange"/.test(code), '★操作切页长有处理器')
 yes(/@current-change="onVarPageChange"/.test(code), '★变量翻页有处理器')
 yes(/@size-change="onVarSizeChange"/.test(code), '★变量切页长有处理器')
+yes(/:total="ifaceTotal"/.test(code), '★接口变量分页器绑 ifaceTotal（筛选后总数，不是 items.length）')
+yes(/@current-change="onIfacePageChange"/.test(code), '★接口变量翻页有处理器')
+yes(/@size-change="onIfaceSizeChange"/.test(code), '★接口变量切页长有处理器')
 // total 必须来自服务端 count，不能用 items.length（当页条数翻页时会变小）
 yes(!/:total="operations\.length"/.test(code), '★操作分页器不用 items.length 当 total')
 yes(!/:total="variables\.length"/.test(code), '★变量分页器不用 items.length 当 total')
@@ -97,8 +103,12 @@ yes(/Math\.min\(varPage\.value, Math\.max\(1, Math\.ceil\(vars\.data\.total \/ v
   '★变量页码仍夹在末页内')
 yes((code.match(/if \(operations\.value\.length <= 1 && opPage\.value > 1\) opPage\.value -= 1/g) ?? []).length === 1,
   '★删操作时删的是当前页最后一条就先退一页')
-yes((code.match(/if \(variables\.value\.length <= 1 && varPage\.value > 1\) varPage\.value -= 1/g) ?? []).length === 1,
-  '★删变量时删的是当前页最后一条就先退一页')
+// 2026-10-14 二期 Task 8：两个子 Tab 各有分页状态，退页要按**被删行的 scope** 分流
+// —— 删接口变量去退 varPage、删项目变量去退 ifacePage 都是错的（退的是另一张表的页）。
+yes(/if \(row\.scope === 'interface'\) \{[\s\S]{0,120}interfaceVars\.value\.length <= 1 && ifacePage\.value > 1\) ifacePage\.value -= 1/.test(code),
+  '★删接口变量：删的是当前页最后一条就先退 ifacePage')
+yes(/\} else if \(variables\.value\.length <= 1 && varPage\.value > 1\) \{\s*varPage\.value -= 1/.test(code),
+  '★删项目变量：删的是当前页最后一条就先退 varPage（另一支）')
 // 查询必须回第 1 页：带着第 3 页的页码换筛选条件，用户看到的是「筛完还是这些东西」
 yes(/function onQueryOps\(\) \{\s*opPage\.value = 1/.test(code), '★点查询回第 1 页（操作）')
 yes(/function onQueryVars\(\) \{\s*varPage\.value = 1/.test(code), '★点查询回第 1 页（变量）')
@@ -130,9 +140,37 @@ yes(/if \(seq === varSeq\)/.test(code), '★varSeq 赋值前比对')
 yes((code.match(/\?\? \[\]/g) ?? []).length >= 2,
   '★至少两处 ?? [] 兜底（interfaceVars + varSourceOptions）')
 
-// ---- 8) 接口变量：仍是 stub + 前端筛（底层未就绪，口径不变）----
-yes(/:data="filteredInterfaceVars"/.test(code), '★接口变量仍前端筛（stub 全量在内存里）')
-yes(/\(v\.name \|\| ''\)\.toLowerCase\(\)/.test(code), '★filteredInterfaceVars 的 v.name 有空值保护')
+// ---- 8) 接口变量：**服务端分页 + 显式查询**（2026-10-14 二期 Task 8 落地）----
+// 本轮的反向：上一轮钉的是「stub + 前端筛」（底层未就绪时的临时口径）。底层就绪后
+// 这段整体反向 —— 接口 Tab 与全局变量同款：筛选进后端 where、显式查询、服务端分页。
+// 承重断言是下面第一与第四条：只要有人把筛选搬回前端（filteredInterfaceVars）或
+// 让请求不带 api_id/scope，服务端分页下用户就会「搜一个确实存在的变量却看到空列表」。
+yes(!/filteredInterfaceVars/.test(code),
+  '★接口变量不再前端筛（服务端分页下前端筛 = 只在当前页里搜）')
+yes(/:data="interfaceVars"/.test(code), '★接口表绑 :data="interfaceVars"（服务端当前页）')
+// ⚠️ 必须断**请求参数对象里的相邻两行**：`scope: 'interface'` 这个字面量在
+//    源码里有两处（新建弹窗的预置 + 这里的请求参数），只断「含」的话把请求里那处
+//    改成 global、靠弹窗那处照样绿（2026-10-14 实测：这一条当时没红）。
+yes(/scope: 'interface',\s*\n\s*apiId,/.test(code),
+  '★接口列表请求带 scope=interface + apiId 相邻两行（不传 api_id 后端直接 400）')
+yes(/keyword: ifaceKeyword\.value\.trim\(\) \|\| undefined/.test(code),
+  '★接口关键词进后端 keyword（服务端筛选）')
+yes(/page: ifacePage\.value/.test(code), '★接口列表带 page（服务端分页）')
+yes(/pageSize: ifacePageSize\.value/.test(code), '★接口列表带 page_size')
+yes(/const ifaceKeyword = ref\(''\)/.test(code), '★接口变量查询栏仍在')
+yes((code.match(/@click="onQueryIfaceVars"/g) ?? []).length === 1,
+  '★接口变量有且仅有一个「查询」按钮（显式查询，不 watch 自动查）')
+yes(/@keyup\.enter="onQueryIfaceVars"/.test(code), '★接口输入框回车 = 查询')
+yes(!/watch\(\[ifaceKeyword/.test(code), '★接口筛选不 watch 自动查询（改字不发请求）')
+// 接口下拉的**必选**：未选接口不发请求（发了必 400），列表清空并给出提示。
+// ⚠️ 判据必须是**假值**而不是 `=== ''`：el-select 的 clearable 清空时 emit 的是
+//    undefined（EP DEFAULT_VALUE_ON_CLEAR），只按空串判的话「清空接口」会走进
+//    「带 scope=interface 但不带 api_id」的请求 → 后端 400（2026-10-14 实测 EP 源码）。
+yes(/if \(!apiId\)/.test(code),
+  '★未选接口时不发请求（后端 scope=interface 不带 api_id 是 400）')
+yes(/apiOptions/.test(code) && /listApis\(props\.projectId, 200\)/.test(code),
+  '★接口下拉数据源是项目接口列表，且拉全量（默认 20/页会截断）')
+yes(/api_name/.test(code), '★接口列显示 api_name（后端 join 带出）')
 yes(/const ifaceKeyword = ref\(''\)/.test(code), '★接口变量查询栏仍在（对接后自动生效）')
 
 // ---- 9) 按钮位置（照 ProjectVarsView 裁决）：新建属于列表数据的动作，与查询同排 ----

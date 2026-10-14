@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.db import SessionLocal
 from app.main import app
@@ -77,8 +77,18 @@ async def _make_var(session, project, name: str, value: str = "v",
 
 
 def _select_var(project_id: int, name: str):
+    """按名字取**项目级**那一行。
+
+    ⚠️ 必须带 scope 谓词（2026-10-14 二期 Task 8 补）：接口级行与项目级行可以
+    同名共存（唯一约束是 (project_id, api_key, name) 三元），只按名字取会在
+    将来某条用例顺手建了同名接口级变量时拿到**两行**，`scalar_one()` 直接抛
+    MultipleResultsFound —— 报错出现在用例里，看起来像被测代码坏了。
+    判据与读端 `_project_scope_clause` 同源（并集：声明 global 或物理槽位 0 号）。
+    """
     return select(BankVariable).where(
-        BankVariable.project_id == project_id, BankVariable.name == name
+        BankVariable.project_id == project_id,
+        BankVariable.name == name,
+        or_(BankVariable.scope == "global", BankVariable.api_id.is_(None)),
     )
 
 

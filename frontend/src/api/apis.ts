@@ -55,8 +55,16 @@ export interface ApiListResponse {
   page: number
   page_size: number
 }
-export function listApis(projectId: number) {
-  return api.get<ApiListResponse>(`/api/v1/projects/${projectId}/apis`)
+/**
+ * 列出某项目下的接口。`pageSize` 默认走后端默认（20/页）。
+ *
+ * 需要**全量**时（例：数据银行「接口变量」Tab 的接口下拉，少一个接口就意味着
+ * 那个接口下的变量在界面上永远看不见）显式传 `page_size` 上界 200。
+ */
+export function listApis(projectId: number, pageSize?: number) {
+  return api.get<ApiListResponse>(`/api/v1/projects/${projectId}/apis`, {
+    params: { page_size: pageSize },
+  })
 }
 
 /** REQ-009：切到 contains/regex 前的覆盖预览（只返回真实相交的接口）。 */

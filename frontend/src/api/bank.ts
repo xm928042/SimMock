@@ -494,76 +494,26 @@ export function listVariableSources(projectId: number) {
   )
 }
 
-// ---- 接口级变量（本期仅页面骨架，底层由另一个 agent 落地）----
+// ---- 接口级变量 ----
 /**
  * 接口级变量：绑定到具体接口（api）的变量，作用域 `scope='interface'`。
- * 与全局变量（`scope='project'`）并列，是数据银行「变量」Tab 的第二个子列表。
- * 引用时不带 `global.` / `project.` 前缀（按产品负责人 2026-10-12 口径）。
+ * 与全局变量并列，是数据银行「变量」Tab 的第二个子列表。引用时不带
+ * `global.` / `project.` 前缀（按产品负责人 2026-10-12 口径）。
  *
- * ⚠️ **本期 stub，恒返回空信封**：底层存储/执行由另一个 agent 维护（涉及给变量表
- * 加 api_id 维度 + 调唯一约束 + 引用/执行对接），尚未就绪。本函数先返回空信封占位，
- * 让数据银行页面结构一步到位；待后端接口就绪后，把函数体换成真实请求即可，
- * 页面（`DataBankDrawer` 的「接口变量」子面板）不用再改。
+ * ## 没有独立的请求函数（2026-10-14 二期 Task 8）
  *
- * 预期后端契约（二选一，待另一个 agent 定；定了改下方 TODO 的 URL/params）：
- *   A. `GET /projects/{id}/bank-variables?scope=interface[&keyword=&api_id=&page=]`
- *      —— 复用 bank-variables 列表、加 scope=interface 过滤（推荐，与全局同源）
- *   B. `GET /projects/{id}/apis/{apiId}/variables[&keyword=]`
- *      —— 按接口维度单独端点
+ * 这里原先有一个 `listInterfaceVariables` **stub（恒返回空信封）**，等"另一个
+ * agent 落地底层"。底层已就绪，且落地的正是当时推荐的**契约 A**：接口级列表
+ * 与全局列表是**同一个端点**（`GET /bank-variables`），只差 `scope='interface'`
+ * + `api_id` 两个参数。
+ *
+ * 所以 stub 删掉、不再另写一个包装函数：接口 Tab 直接
+ * `listVariables(projectId, { scope: 'interface', apiId })`。多一层包装的代价是
+ * **两处参数表会漂**——`apiId` 的「只在 interface 时发」这条规则已经在
+ * `listVariables` 里写死（后端对 global+api_id 直接 400），包装函数再拼一遍
+ * 参数就是第二个真相源。行的形状也用 `BankVariable`（它本就有 `api_id`/
+ * `api_name` 两个字段），不再维护一套同形不同名的 `InterfaceVariable`。
  */
-export interface InterfaceVariable {
-  id: number
-  /** 绑定的接口 id */
-  api_id: number
-  /** 接口名（后端 join 带出，便于列表展示；缺省时前端回退显示 api_id） */
-  api_name?: string | null
-  name: string
-  value?: string | null
-  scope: 'interface'
-  description?: string | null
-  updated_at?: string | null
-}
-
-/** 与 `BankVariableList` 同形的分页信封。 */
-export interface InterfaceVariableList {
-  items: InterfaceVariable[]
-  total: number
-}
-
-export interface InterfaceVariableListQuery {
-  page?: number
-  pageSize?: number
-  /** 按变量名模糊搜索 */
-  keyword?: string
-  /** 按接口过滤（契约 B 时为路径参数；契约 A 时为 api_id 查询参数） */
-  apiId?: number
-}
-
-/**
- * 接口级变量列表。**当前 stub：恒返回空信封**（底层未就绪，见 `InterfaceVariable` 注释）。
- *
- * 返回类型刻意与 `api.get(...)` 一致（`Promise<{ data }>`）——这样对接时调用点
- * （`DataBankDrawer`）的 `const { data } = await listInterfaceVariables(...)` 不用改。
- */
-export function listInterfaceVariables(
-  projectId: number,
-  query: InterfaceVariableListQuery = {},
-): Promise<{ data: InterfaceVariableList }> {
-  // TODO(另一个 agent 落地底层后对接)：把下面替换为真实请求，二选一——
-  //   契约 A：
-  //   return api.get<InterfaceVariableList>(
-  //     `/api/v1/projects/${projectId}/bank-variables`,
-  //     { params: { scope: 'interface', keyword: query.keyword || undefined,
-  //                 api_id: query.apiId, page: query.page, page_size: query.pageSize } },
-  //   )
-  //   契约 B：
-  //   return api.get<InterfaceVariableList>(
-  //     `/api/v1/projects/${projectId}/apis/${query.apiId}/variables`,
-  //     { params: { keyword: query.keyword || undefined, page: query.page, page_size: query.pageSize } },
-  //   )
-  void query
-  return Promise.resolve({ data: { items: [], total: 0 } })
-}
 
 export function createVariable(projectId: number, payload: Partial<BankVariable>) {
   return api.post<BankVariable>(`/api/v1/projects/${projectId}/bank-variables`, payload)

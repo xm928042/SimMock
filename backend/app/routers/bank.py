@@ -1202,8 +1202,13 @@ async def list_variable_sources(project: ProjectDep):
     return {"items": list(VARIABLE_SOURCES)}
 
 
-def _variable_read(var: BankVariable) -> VariableRead:
-    """ORM 行 → 响应体，`source` 归一成枚举值。
+def _variable_read(var: BankVariable, api_name: str | None = None) -> VariableRead:
+    """ORM 行 → 响应体，`source` 归一成枚举值、`api_name` 由调用方注入。
+
+    `api_name` 为什么是**参数**而不是在这里查库：ORM 侧没有同名列（见
+    `schemas/bank.py::VariableRead.api_name` 的注释），而本函数在**列表**路径上
+    被逐行调用 —— 在里面各查一次 Api 就是 N+1。列表由 `list_variables` 的
+    outerjoin 一次带出，单行出口（建/改）由 `_api_label_of` 补一次。
 
     为什么不在 schema 里做：`VariableRead` 是 `from_attributes=True` 的直翻，
     加归一就得给它挂 validator，而「库里存的可能是 2026-10-12 之前的操作名」
@@ -1215,7 +1220,25 @@ def _variable_read(var: BankVariable) -> VariableRead:
     """
     out = VariableRead.model_validate(var)
     out.source = normalize_source(var.source)
+    if api_name is not None:
+        out.api_name = api_name
     return out
+
+
+async def _api_label_of(session, var: BankVariable) -> str | None:
+    """接口级行 → 它所属接口的展示名（`name or path`，与 bank_usage 同口径）。
+
+    单行出口（create/update）用：列表那条路走 outerjoin，不逐行查。
+    global 行（api_id 为 NULL）直接 None，不发多余的查询。
+    """
+    if var.api_id is None:
+        return None
+    from app.models.api import Api
+
+    api = await session.get(Api, var.api_id)
+    if api is None:
+        return None
+    return api.name or api.path
 
 
 def _project_scope_clause():
@@ -1384,18 +1407,40 @@ async def list_variables(
         ).scalar()
         or 0
     )
-    rows = (
-        await session.execute(
-            select(BankVariable)
-            .where(*where)
-            .order_by(BankVariable.id)
-            .offset(page_offset(page, page_size))
-            .limit(page_size)
-        )
-    ).scalars().all()
+    # interface 查询**一次 outerjoin 带出接口名**（`name or path`，与 bank_usage
+    # 同口径）：列表逐行调 _variable_read，在它里面各查一次 Api 就是 N+1。
+    # 为什么 outer 而不是 inner：api 被删时 interface 行由应用层级联清（见
+    # models/bank_variable.py 顶部「故意不声明 ForeignKey」那段），真出现残留行
+    # 也要照常列出来（名显示为空），而不是整行消失、用户以为变量丢了。
+    api_label = None
+    if want_scope == "interface":
+        from app.models.api import Api
+
+        pairs = (
+            await session.execute(
+                select(BankVariable, Api.name, Api.path)
+                .outerjoin(Api, Api.id == BankVariable.api_id)
+                .where(*where)
+                .order_by(BankVariable.id)
+                .offset(page_offset(page, page_size))
+                .limit(page_size)
+            )
+        ).all()
+        api_label = {v.id: (nm or pth) for v, nm, pth in pairs}
+        rows = [v for v, _, _ in pairs]
+    else:
+        rows = (
+            await session.execute(
+                select(BankVariable)
+                .where(*where)
+                .order_by(BankVariable.id)
+                .offset(page_offset(page, page_size))
+                .limit(page_size)
+            )
+        ).scalars().all()
     out: list[VariableRead] = []
     for v in rows:
-        vr = _variable_read(v)
+        vr = _variable_read(v, api_name=(api_label or {}).get(v.id))
         if masked:
             vr.value = mask_step_value(v.value)
         out.append(vr)
@@ -1451,6 +1496,27 @@ async def list_variable_names(project: ProjectDep, session: SessionDep):
     )
 
 
+async def _require_project_api(session, project, api_id: int) -> None:
+    """接口级变量的 api_id 必须指向**本项目**的接口，否则 404。
+
+    「不存在」与「不属于本项目」**回同一句 404**，是刻意的：区分开等于把
+    "这个 api_id 在别的项目里存在" 这条信息透给调用方，而它对调用方毫无用处
+    （无论哪种，他都不能建这个变量）。与 ProjectDep 对非成员项目的 404 同款。
+
+    为什么是 404 而不是 400：请求语法没毛病，是**被引用的资源**不在这个作用域里，
+    与 ``update_variable`` 里「变量不存在」同码，前端一句「接口不存在或不属于
+    本项目」就能同时覆盖两种情形。
+    """
+    from app.models.api import Api
+
+    api = await session.get(Api, api_id)
+    if api is None or api.project_id != project.id:
+        raise AppError(
+            ErrorCode.NOT_FOUND,
+            f"接口 {api_id} 不存在或不属于本项目，无法挂接口级变量",
+        )
+
+
 @router.post("/projects/{project_id}/bank-variables", response_model=VariableRead, status_code=201)
 async def create_variable(
     project: ProjectWriteDep, session: SessionDep, payload: VariableCreate
@@ -1474,10 +1540,18 @@ async def create_variable(
     刚才那种看不懂的假 409），又会被项目级读端（``_project_scope_clause`` 的
     并集判据）当成项目变量端出去。拦截点只在写入侧，读端不替脏数据擦屁股。
 
-    ⚠️ **尚未做**（Task 8，与 spec §6.2 的完整清单差这一条）：``scope='interface'``
-    时校验 ``api_id`` 指向的接口**属于本项目**。今天不校验的后果有限（跨项目的
-    接口级行在 ``list_variables(scope=interface, api_id=...)`` 里同时被 project_id
-    与 api_id 谓词过滤，永远查不出来，也不构成越权读），故本条留待 Task 8 一并做。
+    ## 归属校验（2026-10-14 二期 Task 8）
+
+    ``scope='interface'`` 时 api_id 指向的接口**必须属于本项目**（不存在或跨项目
+    → 404）。一期审计实测过「跨项目 api_id 不构成越权**读**」（list_variables 的
+    project_id 谓词先把它筛掉了），所以这条守的不是读、是**数据卫生**：跨项目的
+    接口级行是一颗哑弹 —— 它的 api_key 落在**别的项目的** api 槽位上，本项目的
+    唯一约束与查重都看不见它，而 ``cascade.purge_interface_variables_for_apis``
+    删接口时又只按 api_id 清，行会留在库里，任何一次按 api_id 的查询都可能把它
+    当成"本项目的某个接口"端出去。写入侧拦掉，脏数据就没有来源。
+
+    读端 ``_project_scope_clause`` 用并集判据这件事与本条是**配套**的：并集让
+    脏数据不会被误当项目级，本条让脏数据压根生不出来（见该函数 docstring 尾段）。
     """
     if payload.scope == "interface":
         if payload.api_id is None:
@@ -1486,6 +1560,7 @@ async def create_variable(
                 "接口级变量必须指定 api_id（缺了它会落进项目级的唯一槽位，"
                 "既撞已有的同名项目级变量、又会被项目变量页当成项目级变量列出来）",
             )
+        await _require_project_api(session, project, payload.api_id)
     elif payload.api_id is not None:
         raise AppError(
             ErrorCode.BAD_REQUEST,
@@ -1528,13 +1603,37 @@ async def create_variable(
         await session.rollback()
         raise _store_refused_error(payload.name, payload.value or "")
     await session.refresh(var)
-    return _variable_read(var)
+    return _variable_read(var, api_name=await _api_label_of(session, var))
 
 
 @router.put("/projects/{project_id}/bank-variables/{var_id}", response_model=VariableRead)
 async def update_variable(
     project: ProjectWriteDep, session: SessionDep, var_id: int, payload: VariableUpdate
 ):
+    """编辑变量。**scope ↔ api_id 的允许集合与 create 逐条同源**（spec §6.2）。
+
+    ## 为什么不能再盲 setattr（2026-10-14 二期 Task 8）
+
+    改之前这里是 `for k, v in payload.model_dump(exclude_unset=True): setattr(...)`：
+    它信任 payload 里的 scope/api_id 组合一定自洽，于是三条路都能造出脏行 ——
+    给项目级变量挂 api_id、把接口级变量降级成 global 却留着 api_id（= global 行
+    占着某个 api 的槽位）、改绑到**别的项目**的 api。这三条与 create 侧刚堵上的
+    是同一批洞，从后门进来同样要拦。
+
+    ## 允许集合（与 create 对称）
+
+    - interface → interface：改绑同项目另一接口（``api_id``）合法；改绑别的项目 → 404
+    - interface → global：``scope='global'``，api_id **自动置空**（不置空就落回上面第二条脏行）
+    - global → interface：``scope='interface'`` + ``api_id``，归属校验同 create
+    - global → global：带 api_id → 400（与 create、与 list 的 400 同一口径）
+
+    ## 显式同槽查重
+
+    改之前靠 ``IntegrityError`` 兜底，那条路的文案是「变量名已存在，请换一个名称」
+    —— 用户在接口变量页看到它，无从判断撞的是哪个接口下的同名。这里先查一次
+    (project_id, 槽位, 名字)，报错带上 scope 与名字；IntegrityError 那段留着当
+    并发兜底（两个请求同时改名到同一个新名字，查重都看不见对方）。
+    """
     var = (
         await session.execute(
             select(BankVariable).where(
@@ -1544,16 +1643,71 @@ async def update_variable(
     ).scalar_one_or_none()
     if var is None:
         raise AppError(ErrorCode.NOT_FOUND, f"变量 {var_id} 不存在")
+    changes = payload.model_dump(exclude_unset=True)
     # 名字可能要改，报错用**生效后**的名字，用户才知道是哪个变量超了。
     # 先取出来（不要留到 except 里再读 var.name：rollback 会让对象过期，
     # 那时读属性会触发一次额外的刷新查询，而这次请求马上就要失败了）。
     effective_name = payload.name or var.name
+    if "name" in changes and changes["name"] is None:
+        # 显式 name=null 会被 NOT NULL 列拒绝并误报 409——转为 422
+        raise AppError(ErrorCode.BAD_REQUEST, "变量名不能为空")
     _reject_oversize_value(effective_name, payload.value)
-    for key, value in payload.model_dump(exclude_unset=True).items():
-        if value is None and key == "name":
-            # 显式 name=null 会被 NOT NULL 列拒绝并误报 409——转为 422
-            raise AppError(ErrorCode.BAD_REQUEST, "变量名不能为空")
+
+    # ---- scope ↔ api_id 一致性（与 create 同一套判据，见函数 docstring）----
+    # 显式传 null 的 scope 当「没改」：schema 里它是 Optional，前端传全量表单时
+    # 可能带一个 null 进来，把它当成「降级」是替用户做他没表达的决定。
+    new_scope = changes.get("scope") or var.scope
+    # 槽位解析：显式传了 api_id 就听它的；没传时**降级成 global 要自动清空**——
+    # 否则「scope='global'」这一个字段的编辑会被 var 上残留的 api_id 判成 400
+    # （用户表达的是"摘回项目级"，不是"项目级还挂着接口"），而放行则会留下
+    # 一行占着接口槽位的 global 脏数据。两难的正解是这里把槽位一起搬回去。
+    if "api_id" in changes:
+        new_api_id = changes["api_id"]
+    elif new_scope == "global":
+        new_api_id = None
+    else:
+        new_api_id = var.api_id
+    if new_scope == "interface":
+        if new_api_id is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "接口级变量必须指定 api_id（缺了它会落进项目级的唯一槽位，"
+                "既撞已有的同名项目级变量、又会被项目变量页当成项目级变量列出来）",
+            )
+        await _require_project_api(session, project, new_api_id)
+    else:
+        if new_api_id is not None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"项目级变量不接受 api_id（收到 {new_api_id}）；"
+                "要挂到接口下请传 scope='interface'",
+            )
+        # 降级成项目级必须**把槽位也搬回 0 号**：只改 scope 不改 api_id 会留下
+        # 一行「global 却占着某接口槽位」的脏数据（api_key 仍按 api_id 算）。
+        new_api_id = None
+    dup = (
+        await session.execute(
+            select(BankVariable.id).where(
+                BankVariable.project_id == project.id,
+                BankVariable.api_key == (new_api_id or 0),
+                BankVariable.name == effective_name,
+                BankVariable.id != var.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if dup is not None:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"变量 {effective_name!r} 已存在"
+            f"（{'接口级' if new_scope == 'interface' else '项目级'}），请直接编辑",
+        )
+
+    for key, value in changes.items():
+        if key in ("scope", "api_id"):
+            continue
         setattr(var, key, value)
+    var.scope = new_scope
+    var.api_id = new_api_id
     try:
         await session.commit()
     except IntegrityError:
@@ -1565,7 +1719,7 @@ async def update_variable(
         await session.rollback()
         raise _store_refused_error(effective_name, payload.value or "")
     await session.refresh(var)
-    return _variable_read(var)
+    return _variable_read(var, api_name=await _api_label_of(session, var))
 
 
 class BankVariableBatchDeleteIn(BaseModel):
