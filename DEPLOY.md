@@ -22,170 +22,36 @@ FLUSH PRIVILEGES;
 
 ## 第二步：建表与初始化管理员（执行 DDL）
 
-> 镜像启动时**不再自动建表**，需要你手动执行下面这段 DDL。它会创建全部 8 张表（表名统一带 `mockplat_` 前缀），并插入一个初始管理员账号：用户名 `admin` / 密码 `admin123`（**登录后请立即修改密码**）。
+> 镜像启动时**不再自动建表**，需要你手动执行建表脚本。脚本会创建全部表（表名统一带 `mockplat_` 前缀），并插入一个初始管理员账号：用户名 `admin` / 密码 `admin123`（**登录后请立即修改密码**）。
 >
-> 为兼容无 REFERENCES 权限的共享库账号，DDL **不创建外键约束**；删除项目 / 删除用户的级联清理由应用层保证（`app/services/cascade.py`），行为与有外键时一致。
+> 为兼容无 REFERENCES 权限的共享库账号，脚本 **不创建外键约束**；删除项目 / 删除用户的级联清理由应用层保证（`app/services/cascade.py`），行为与有外键时一致。
 
-用对该库有权限的账号连接后整段执行；也可直接用仓库根目录的 `mockapi_schema.sql`：
+**建表脚本的唯一来源是仓库根目录的 `mockapi_schema.sql`** —— 本文件**不再内嵌** DDL 副本：
 
 ```bash
 mysql -h MySQL-IP -P 3306 -u your-user -p 你的库 < mockapi_schema.sql
 ```
 
-```sql
--- ============ 易摹 SimMock 建表脚本（MySQL 5.7.8+ / 8.0）============
--- 表名统一 mockplat_ 前缀；不建外键（兼容无 REFERENCES 权限的账号）；
--- 级联删除由应用层保证。可重复执行（先 DROP IF EXISTS 再 CREATE）。
+> ⚠️ **为什么这里不再贴一份 DDL**（2026-10-14 移除）：
+> 本文件曾内嵌一份 DDL 副本，它与 `mockapi_schema.sql` **各自漂移**，实测后果（全部已修，但足以说明这个模式有多危险）：
+>
+> - 内嵌副本只有 **8 张表**，而 `mockapi_schema.sql` 有 **24 张** → 照内嵌副本执行会得到一个
+>   **缺 16 张表**的库，应用**根本起不来**（不是"少个功能"，是整站不可用）。
+> - 两份都曾**缺** `mockplat_users.session_version` 与 `mockplat_ai_configs.max_tokens` 两列
+>   （迁移 0049/0050 加的）→ 照它们建库后**登录必崩**（实测 `OperationalError 1054
+>   Unknown column 'mockplat_users.session_version' in 'field list'`）。
+> - 两份都曾把 `mockplat_request_logs.request_body` / `response_body` 建成 `TEXT`（64KB 上限），
+>   而模型与迁移 0010 要求 `MEDIUMTEXT` → 大响应体写入失败，**一次成功的 mock 会变成 500**。
+> - 两份都曾缺 `SET NAMES utf8mb4` → 初始管理员的 `display_name`（`管理员`）与全部中文列注释
+>   被**静默**双重编码成乱码（不报错，只是存进去是乱码）。
+>
+> **重复的 DDL 是漂移磁铁**：每加一条迁移都要记得同步两处，漏一次就是上面这类静默故障。
+> 故只保留单一真相源。若确实需要离线副本，请**用 `mockapi_schema.sql` 重新生成**，不要手改。
 
-SET FOREIGN_KEY_CHECKS = 0;
-DROP TABLE IF EXISTS mockplat_audit_logs;
-DROP TABLE IF EXISTS mockplat_request_logs;
-DROP TABLE IF EXISTS mockplat_api_examples;
-DROP TABLE IF EXISTS mockplat_apis;
-DROP TABLE IF EXISTS mockplat_directories;
-DROP TABLE IF EXISTS mockplat_project_members;
-DROP TABLE IF EXISTS mockplat_projects;
-DROP TABLE IF EXISTS mockplat_users;
-SET FOREIGN_KEY_CHECKS = 1;
+> `mockapi_schema.sql` 首行是 `SET NAMES utf8mb4` —— **别删**。表尾的 `DEFAULT CHARSET=utf8mb4`
+> 只管**表**的字符集、管不了**连接**的，救不了这个问题。
 
-CREATE TABLE mockplat_users (
-  id INT NOT NULL AUTO_INCREMENT,
-  username VARCHAR(50) NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  display_name VARCHAR(100) NULL,
-  is_admin TINYINT(1) NOT NULL DEFAULT 0,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_mockplat_users_username (username)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_projects (
-  id INT NOT NULL AUTO_INCREMENT,
-  code VARCHAR(50) NOT NULL,
-  name VARCHAR(100) NOT NULL,
-  description TEXT NULL,
-  base_path VARCHAR(100) NOT NULL DEFAULT '/',
-  global_headers JSON NULL,
-  owner_id INT NOT NULL,
-  is_public TINYINT(1) NOT NULL DEFAULT 0,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_mockplat_projects_code (code)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_project_members (
-  id INT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
-  user_id INT NOT NULL,
-  role VARCHAR(20) NOT NULL DEFAULT 'member',
-  joined_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  UNIQUE KEY uk_mockplat_project_user (project_id, user_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_directories (
-  id INT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
-  parent_id INT NOT NULL DEFAULT 0,
-  sort_order INT NOT NULL DEFAULT 0,
-  name VARCHAR(100) NOT NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  KEY ix_mockplat_directories_project_id (project_id),
-  KEY ix_mockplat_directories_parent_id (parent_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_apis (
-  id INT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
-  directory_id INT NOT NULL DEFAULT 0,
-  method VARCHAR(10) NOT NULL,
-  path VARCHAR(255) NOT NULL,
-  match_type VARCHAR(20) NOT NULL DEFAULT 'exact',
-  priority INT NOT NULL DEFAULT 0,
-  sort_order INT NOT NULL DEFAULT 0,
-  name VARCHAR(100) NULL,
-  description MEDIUMTEXT NULL,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  KEY ix_mockplat_apis_project_id (project_id),
-  KEY ix_mockplat_apis_directory_id (directory_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_api_examples (
-  id INT NOT NULL AUTO_INCREMENT,
-  api_id INT NOT NULL,
-  name VARCHAR(100) NOT NULL DEFAULT '默认响应',
-  match_headers JSON NULL,
-  match_query JSON NULL,
-  match_body JSON NULL,
-  status_code INT NOT NULL DEFAULT 200,
-  response_headers JSON NULL,
-  response_body MEDIUMTEXT NULL,
-  response_format VARCHAR(16) NULL,
-  response_delay INT NOT NULL DEFAULT 0,
-  delay_strategy VARCHAR(20) NOT NULL DEFAULT 'none',
-  delay_min INT NULL,
-  delay_max INT NULL,
-  is_default TINYINT(1) NOT NULL DEFAULT 0,
-  sort_order INT NOT NULL DEFAULT 0,
-  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  KEY ix_mockplat_api_examples_api_id (api_id),
-  KEY ix_mockplat_api_examples_sort_order (sort_order)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_request_logs (
-  id BIGINT NOT NULL AUTO_INCREMENT,
-  project_id INT NULL,
-  api_id INT NULL,
- example_id INT NULL,
- example_name VARCHAR(100) NULL,
- api_name VARCHAR(200) NULL,
- request_method VARCHAR(10) NULL,
-  request_path VARCHAR(255) NULL,
-  request_headers JSON NULL,
-  request_query JSON NULL,
-  request_body TEXT NULL,
-  response_status INT NULL,
-  response_headers JSON NULL,
-  response_body TEXT NULL,
-  latency_ms INT NULL,
-  client_ip VARCHAR(50) NULL,
-  matched_rule VARCHAR(100) NULL,
-  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  KEY ix_mockplat_request_logs_project_id (project_id),
-  KEY ix_mockplat_request_logs_api_id (api_id),
-  KEY ix_mockplat_request_logs_created_at (created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE mockplat_audit_logs (
-  id BIGINT NOT NULL AUTO_INCREMENT,
-  project_id INT NOT NULL,
-  user_id INT NULL,
-  username VARCHAR(50) NOT NULL,
-  action VARCHAR(20) NOT NULL,
-  resource_type VARCHAR(20) NOT NULL,
-  resource_id INT NULL,
-  resource_name VARCHAR(200) NULL,
-  snapshot_before JSON NULL,
-  snapshot_after JSON NULL,
-  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (id),
-  KEY ix_mockplat_audit_logs_project_id (project_id),
-  KEY ix_mockplat_audit_logs_created_at (created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 初始管理员：admin / admin123（登录后请立即修改密码）
-INSERT INTO mockplat_users (username, password_hash, display_name, is_admin)
-VALUES ('admin', '$2b$12$aDkyrLgDt9MzFTQDdu2OSecl/I9Fs/4Qt4QEmSmClBP/bMtvbwXYi', '管理员', 1);
-```
-
-> 想换默认账号/密码：可修改上面 INSERT 的用户名，或用 bcrypt 重新生成 `password_hash` 替换；也可建表后在容器内另建管理员：`docker exec mockapi-app python -m app.cli init-admin <用户名> <密码>`。
+> 想换默认账号/密码：可修改 `mockapi_schema.sql` 末尾那条 INSERT 的用户名，或用 bcrypt 重新生成 `password_hash` 替换；也可建表后在容器内另建管理员：`docker exec mockapi-app python -m app.cli init-admin <用户名> <密码>`。
 
 ---
 
