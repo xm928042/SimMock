@@ -96,3 +96,160 @@ def test_judge_probe_context_actually_used():
     r2 = judge_case('{"tier": "vip"}', case)
     assert r2["semantic_ok"] is False
     assert r2["attribution"] == "assert_fail:plain#0:eq"
+
+
+# ---------- 对抗验证发现（2026-10-15 subagent 审计）新增的缺陷回归测试 ----------
+
+def test_judge_empty_probes_is_not_semantic_ok():
+    """P2-3：probes 为空/缺失时原先返回全绿——写坏用例会「真空通过」。"""
+    for case in ({"id": "x", "probes": []}, {"id": "x"}, {"id": "x", "probes": [{"name": "a"}]}):
+        r = judge_case('{"v": 1}', case)
+        assert r["semantic_ok"] is False, f"{case} 不该判通过"
+        assert r["attribution"] == "no_probes"
+
+
+def test_judge_malformed_assert_becomes_attribution_not_exception():
+    """P1-3：断言配置写错（between 缺 max）必须是归因码，不能抛异常。"""
+    case = _case([{"name": "a", "context": {"method": "GET", "path": "/"},
+                   "expect": [{"path": "$.v", "op": "between", "min": 0}]}])
+    r = judge_case('{"v": 5}', case)
+    assert r["semantic_ok"] is False
+    assert r["attribution"] == "assert_fail:a#0:between"
+
+
+def test_judge_text_mode_works():
+    """P2-9：text 模式此前零测试。"""
+    case = {"id": "t", "mode": "text",
+            "probes": [{"name": "a", "context": {"method": "GET", "path": "/"},
+                        "expect": [{"path": "$", "op": "contains", "value": "hello"}]}]}
+    assert judge_case("say hello world", case)["semantic_ok"] is True
+    assert judge_case("nothing here", case)["semantic_ok"] is False
+
+
+def test_judge_sample_vars_are_used():
+    """P2-9：sample_vars 此前零测试——探针变量必须真的注入渲染上下文。"""
+    case = {"id": "t", "mode": "json",
+            "probes": [{"name": "on", "context": {"method": "GET", "path": "/"},
+                        "sample_vars": {"global": {"mode": "on"}},
+                        "expect": [{"path": "$.v", "op": "eq", "value": "on"}]},
+                       {"name": "off", "context": {"method": "GET", "path": "/"},
+                        "sample_vars": {"global": {"mode": "off"}},
+                        "expect": [{"path": "$.v", "op": "eq", "value": "off"}]}]}
+    assert judge_case('{"v": "${vars.global.mode}"}', case)["semantic_ok"] is True
+
+
+# ---------- judge_sql（P0-1：此前零测试覆盖） ----------
+
+from benchmark.judge import judge_sql  # noqa: E402
+
+
+def _sql_case(expect):
+    return {"id": "sql-t", "tier": "sql", "surface": "sql", "intent": "x",
+            "datasource_id": 4, "expect": expect}
+
+
+def test_judge_sql_run_ok_and_columns_eq():
+    result = {"sql": "SELECT id, name FROM mockplat_projects", "run_ok": True,
+              "sample_rows": [{"id": 1, "name": "p"}], "row_count": 1, "capture_suggestions": []}
+    r = judge_sql(result, _sql_case([
+        {"op": "run_ok"}, {"op": "columns_eq", "value": ["id", "name"]}, {"op": "rows_eq", "value": 1}]))
+    assert r["semantic_ok"] is True and r["attribution"] == "ok"
+
+
+def test_judge_sql_fails_when_not_run():
+    result = {"sql": "SELECT 1", "run_ok": False, "sample_rows": [], "row_count": 0,
+              "capture_suggestions": [], "error": "boom"}
+    r = judge_sql(result, _sql_case([{"op": "run_ok"}]))
+    assert r["semantic_ok"] is False and r["attribution"] == "sql_fail:#0:run_ok"
+
+
+def test_judge_sql_columns_eq_catches_extra_column():
+    result = {"sql": "SELECT * FROM t", "run_ok": True,
+              "sample_rows": [{"id": 1, "name": "p", "extra": 1}], "row_count": 1, "capture_suggestions": []}
+    r = judge_sql(result, _sql_case([{"op": "columns_eq", "value": ["id", "name"]}]))
+    assert r["semantic_ok"] is False and "extra" in r["asserts"][0]["detail"]
+
+
+def test_judge_sql_columns_eq_requires_list_value():
+    """P2-7：value 传字符串会被拆成字符集，必须报配置错。"""
+    result = {"sql": "SELECT id FROM t", "run_ok": True,
+              "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
+    import pytest as _pytest
+    with _pytest.raises(ValueError):
+        judge_sql(result, _sql_case([{"op": "columns_eq", "value": "id"}]))
+
+
+def test_judge_sql_sql_regex_catches_missing_where():
+    base = {"run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
+    no_where = dict(base, sql="SELECT id FROM mockplat_apis")
+    assert judge_sql(no_where, _sql_case([{"op": "sql_regex", "value": r"\bWHERE\b"}]))["semantic_ok"] is False
+    with_where = dict(base, sql="SELECT id FROM mockplat_apis WHERE project_id = 2")
+    assert judge_sql(with_where, _sql_case([{"op": "sql_regex", "value": r"\bWHERE\b"}]))["semantic_ok"] is True
+
+
+def test_judge_sql_has_limit_ignores_string_literal():
+    """P0-2：LIMIT 出现在字符串字面量里不算有 LIMIT。"""
+    base = {"run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
+    fake = dict(base, sql="SELECT id FROM t WHERE note = 'no limit'")
+    assert judge_sql(fake, _sql_case([{"op": "has_limit"}]))["semantic_ok"] is False
+    fake2 = dict(base, sql="SELECT id FROM t WHERE note = 'LIMIT 10'")
+    assert judge_sql(fake2, _sql_case([{"op": "has_limit"}]))["semantic_ok"] is False
+
+
+def test_judge_sql_has_limit_ignores_comment():
+    base = {"run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
+    c1 = dict(base, sql="SELECT id FROM t -- 需要加 LIMIT")
+    assert judge_sql(c1, _sql_case([{"op": "has_limit"}]))["semantic_ok"] is False
+    c2 = dict(base, sql="SELECT id FROM t /* LIMIT 10 */")
+    assert judge_sql(c2, _sql_case([{"op": "has_limit"}]))["semantic_ok"] is False
+    real = dict(base, sql="SELECT id FROM t LIMIT 10")
+    assert judge_sql(real, _sql_case([{"op": "has_limit"}]))["semantic_ok"] is True
+
+
+def test_judge_sql_sql_regex_literal_option():
+    """P0-2：literal=true 时 value 按字面匹配，元字符不被当通配。"""
+    base = {"run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
+    # "1.0" 当正则能匹配 "150"（点号是通配），当字面量则不能——这条才具区分力
+    a = dict(base, sql="SELECT 150")
+    assert judge_sql(a, _sql_case([{"op": "sql_regex", "value": "1.0", "literal": True}]))["semantic_ok"] is False
+    assert judge_sql(a, _sql_case([{"op": "sql_regex", "value": "1.0"}]))["semantic_ok"] is True
+    b = dict(base, sql="SELECT 1.0")
+    assert judge_sql(b, _sql_case([{"op": "sql_regex", "value": "1.0", "literal": True}]))["semantic_ok"] is True
+
+
+def test_judge_sql_rows_assertion_inconclusive_at_cap():
+    """P0-3：row_count 达到 max_rows 上限时行数断言无法判定，必须 fail-closed。"""
+    base = {"run_ok": True, "sample_rows": [{"id": 1}], "capture_suggestions": [],
+            "sql": "SELECT id FROM t", "row_cap": 20}
+    capped = dict(base, row_count=20)
+    r = judge_sql(capped, _sql_case([{"op": "rows_eq", "value": 20}]))
+    assert r["semantic_ok"] is False and r["asserts"][0].get("inconclusive") is True
+    r2 = judge_sql(dict(base, row_count=20), _sql_case([{"op": "rows_lte", "value": 20}]))
+    assert r2["semantic_ok"] is False
+    # 未到上限时正常判定
+    assert judge_sql(dict(base, row_count=5), _sql_case([{"op": "rows_eq", "value": 5}]))["semantic_ok"] is True
+
+
+def test_judge_sql_capture_shape():
+    result = {"sql": "SELECT id FROM t", "run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1,
+              "capture_suggestions": [{"var": "v1", "path": "$.rows[0].id"}]}
+    assert judge_sql(result, _sql_case([{"op": "capture_max", "value": 3},
+                                        {"op": "capture_path_prefix", "value": "$.rows"}]))["semantic_ok"] is True
+    bad = dict(result, capture_suggestions=[{"var": "v", "path": "rows[0].id"}])
+    assert judge_sql(bad, _sql_case([{"op": "capture_path_prefix", "value": "$.rows"}]))["semantic_ok"] is False
+
+
+def test_judge_sql_empty_rows_skips_columns():
+    result = {"sql": "SELECT id FROM t WHERE 1=0", "run_ok": True, "sample_rows": [],
+              "row_count": 0, "capture_suggestions": []}
+    r = judge_sql(result, _sql_case([{"op": "columns_eq", "value": ["id"]}]))
+    assert r["semantic_ok"] is True
+    assert r["asserts"][0]["skipped"] is True
+
+
+def test_judge_sql_unknown_op_raises():
+    import pytest as _pytest
+    result = {"sql": "SELECT 1", "run_ok": True, "sample_rows": [], "row_count": 0,
+              "capture_suggestions": []}
+    with _pytest.raises(ValueError):
+        judge_sql(result, _sql_case([{"op": "nope"}]))

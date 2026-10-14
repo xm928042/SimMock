@@ -140,3 +140,87 @@ def test_distinct_requires_two_probes():
     with pytest.raises(ValueError):
         check_cross_probe({"p1": {"tier": "vip"}},
                           {"op": "distinct", "probes": ["p1"], "path": "$.tier"})
+
+
+# ---------- 对抗验证发现（2026-10-15 subagent 审计）新增的缺陷回归测试 ----------
+
+def test_eq_recursive_bool_guard_on_nested_container():
+    """P1-1：护栏原先只看顶层，{"a": True} == {"a": 1} 会绕过。"""
+    assert check_assert({"a": {"b": True}}, {"path": "$.a", "op": "eq", "value": {"b": 1}})[0] is False
+    assert check_assert({"a": [True]}, {"path": "$.a", "op": "eq", "value": [1]})[0] is False
+    assert check_assert({"a": {"b": False}}, {"path": "$.a", "op": "eq", "value": {"b": 0}})[0] is False
+    # 深嵌套也要拦
+    assert check_assert({"l": [1, {"b": True}]},
+                        {"path": "$.l", "op": "eq", "value": [1, {"b": 1}]})[0] is False
+    # 同型仍应通过
+    assert check_assert({"a": {"b": True}}, {"path": "$.a", "op": "eq", "value": {"b": True}})[0] is True
+
+
+def test_eq_recursive_guard_keeps_int_float_equal():
+    """1 与 1.0 都是 number，不算类型不符。"""
+    assert check_assert({"a": 1}, {"path": "$.a", "op": "eq", "value": 1.0})[0] is True
+
+
+def test_distinct_key_order_is_not_a_difference():
+    """P1-2：repr() 保留键序，键序不同会被误判为「不同」→ distinct 假通过。"""
+    outputs = {"p1": {"tier": {"a": 1, "b": 2}}, "p2": {"tier": {"b": 2, "a": 1}}}
+    ok, _ = check_cross_probe(outputs, {"op": "distinct", "probes": ["p1", "p2"], "path": "$.tier"})
+    assert ok is False, "键序不同但语义相同的值必须判为相同"
+
+
+def test_distinct_bool_vs_int_is_a_difference():
+    outputs = {"p1": {"tier": True}, "p2": {"tier": 1}}
+    ok, _ = check_cross_probe(outputs, {"op": "distinct", "probes": ["p1", "p2"], "path": "$.tier"})
+    assert ok is True, "布尔 true 与数字 1 语义不同，distinct 应判为不同"
+
+
+def test_absent_with_malformed_path_is_a_failure():
+    """P1-4：路径语法非法时 absent 不得静默永真。"""
+    for bad in ("$.a..b", "$.a[", "$.a[1.5]", "a.b"):
+        ok, detail = check_assert({"a": 1}, {"path": bad, "op": "absent"})
+        assert ok is False, f"{bad!r} 语法非法，absent 必须判失败（detail={detail}）"
+
+
+def test_absent_on_valid_path_still_works():
+    assert check_assert({"a": 1}, {"path": "$.b", "op": "absent"})[0] is True
+
+
+def test_between_missing_bounds_returns_clean_failure():
+    """P1-3：缺 min/max 不得抛 TypeError，要返回干净的断言失败。"""
+    ok, detail = check_assert({"b": 5}, {"path": "$.b", "op": "between", "min": 0})
+    assert ok is False and isinstance(detail, str)
+    ok2, _ = check_assert({"b": 5}, {"path": "$.b", "op": "between", "max": 10})
+    assert ok2 is False
+
+
+def test_num_offset_missing_offset_returns_clean_failure():
+    ok, detail = check_assert({"a": 1, "b": 2}, {"path": "$.b", "op": "num_offset", "value_path": "$.a"})
+    assert ok is False and isinstance(detail, str)
+
+
+def test_len_op_with_non_numeric_value_returns_clean_failure():
+    ok, detail = check_assert({"a": [1]}, {"path": "$.a", "op": "len_gte", "value": "x"})
+    assert ok is False and isinstance(detail, str)
+
+
+def test_one_of_requires_list_value():
+    """P2-1：value 不是列表时必须报配置错，而不是静默降级成子串匹配。"""
+    with pytest.raises(ValueError):
+        check_assert({"a": "v"}, {"path": "$.a", "op": "one_of", "value": "vip"})
+
+
+def test_one_of_bool_guard():
+    assert check_assert({"a": True}, {"path": "$.a", "op": "one_of", "value": [1, 2]})[0] is False
+    assert check_assert({"a": 1}, {"path": "$.a", "op": "one_of", "value": [True]})[0] is False
+
+
+def test_resolve_key_containing_closing_bracket():
+    """P1-5：键名含 ] 时方括号解析必须找匹配的引号，不能截断。"""
+    assert resolve_path({"x[0]": 8}, "$['x[0]']") == 8
+    assert resolve_path({"a]b": 1}, "$['a]b']") == 1
+    assert resolve_path({"a[b": 2}, "$['a[b']") == 2
+
+
+def test_regex_invalid_pattern_returns_clean_failure():
+    ok, detail = check_assert({"a": "x"}, {"path": "$.a", "op": "regex", "value": "("})
+    assert ok is False and isinstance(detail, str)

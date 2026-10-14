@@ -1,24 +1,40 @@
 """探针断言引擎（基准 v2）。
 
 纯 Python、零 LLM token、**不 import app.***——可独立单测。
-JSONPath 子集：$.a.b[0].c、$['user-id']、$.姓名、$.a[-1]。
+JSONPath 子集：$.a.b[0].c、$['user-id']、$['x[0]']、$.姓名、$.a[-1]。
 不支持通配 / 递归 / 过滤表达式（不引入 jsonpath-ng 依赖）。
+
+2026-10-15 对抗验证修复（subagent 审计发现，逐条有回归测试）：
+- P1-1 eq/eq_path/one_of 的布尔护栏改为**递归**（{"a":True} vs {"a":1} 原先绕过）
+- P1-2 distinct 用**规范化键**而非 repr（键序不同原先被误判为「不同」）
+- P1-3 断言配置错误返回干净失败，不抛异常（原先 between 缺 max 会 TypeError）
+- P1-4 absent 遇到**路径语法非法**判失败（原先静默永真）
+- P1-5 方括号按**匹配引号**解析，键名含 `]` 可用
 """
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 
 class PathError(Exception):
-    """路径不存在或写法非法。"""
+    """路径不存在或写法非法。
+
+    syntax=True 表示**写法非法**（与「合法路径但键不存在」区分开）——
+    absent 断言必须据此判失败，否则写错路径会静默永真。
+    """
+
+    def __init__(self, message: str, syntax: bool = False):
+        super().__init__(message)
+        self.syntax = syntax
 
 
 def resolve_path(doc: Any, path: str) -> Any:
     """按 JSONPath 子集取值；不存在或非法抛 PathError。"""
     if not path or not path.startswith("$"):
-        raise PathError(f"path 必须以 $ 开头：{path!r}")
+        raise PathError(f"path 必须以 $ 开头：{path!r}", syntax=True)
     cur = doc
     i = 1
     n = len(path)
@@ -30,32 +46,40 @@ def resolve_path(doc: Any, path: str) -> Any:
                 j += 1
             key = path[i + 1 : j]
             if not key:
-                raise PathError(f"空属性名：{path!r}")
+                raise PathError(f"空属性名：{path!r}", syntax=True)
             if not isinstance(cur, dict) or key not in cur:
                 raise PathError(f"路径不存在：{path!r}（在 {key!r} 处）")
             cur = cur[key]
             i = j
         elif ch == "[":
-            end = path.find("]", i)
-            if end < 0:
-                raise PathError(f"方括号未闭合：{path!r}")
-            token = path[i + 1 : end]
-            if token[:1] in ("'", '"') and token[-1:] == token[:1]:
-                key = token[1:-1]
+            # P1-5：引号键按**匹配的引号**找结尾，键名里含 ] 也能取到
+            if i + 1 < n and path[i + 1] in ("'", '"'):
+                q = path[i + 1]
+                endq = path.find(q, i + 2)
+                if endq < 0:
+                    raise PathError(f"引号未闭合：{path!r}", syntax=True)
+                key = path[i + 2 : endq]
+                if endq + 1 >= n or path[endq + 1] != "]":
+                    raise PathError(f"方括号未闭合：{path!r}", syntax=True)
                 if not isinstance(cur, dict) or key not in cur:
                     raise PathError(f"路径不存在：{path!r}（在 {key!r} 处）")
                 cur = cur[key]
+                i = endq + 2
             else:
+                end = path.find("]", i)
+                if end < 0:
+                    raise PathError(f"方括号未闭合：{path!r}", syntax=True)
+                token = path[i + 1 : end]
                 try:
                     idx = int(token)
                 except ValueError as e:
-                    raise PathError(f"非法索引：{token!r}（{path!r}）") from e
+                    raise PathError(f"非法索引：{token!r}（{path!r}）", syntax=True) from e
                 if not isinstance(cur, list) or not (-len(cur) <= idx < len(cur)):
                     raise PathError(f"索引越界：{path!r}")
                 cur = cur[idx]
-            i = end + 1
+                i = end + 1
         else:
-            raise PathError(f"非法字符 {ch!r}：{path!r}")
+            raise PathError(f"非法字符 {ch!r}：{path!r}", syntax=True)
     return cur
 
 
@@ -75,43 +99,93 @@ def _json_type(v: Any) -> str:
     return "unknown"
 
 
+def strict_equal(a: Any, b: Any) -> bool:
+    """递归严格相等：布尔与数字**不**相等（True != 1），其余按 Python 语义。
+
+    P1-1：顶层类型护栏挡不住容器——{"a": True} == {"a": 1} 在 Python 里成立，
+    所以必须递归比较。
+    """
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict) and isinstance(b, dict):
+        if set(a) != set(b):
+            return False
+        return all(strict_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(strict_equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def canon_key(v: Any) -> Any:
+    """值的规范化键（用于 distinct）。
+
+    P1-2：用 repr 会把「键序不同」误判为不同，且 1 与 1.0 会被判成不同。
+    规范化后：字典按键序无关比较，数字按数值比较，布尔与数字分开。
+    """
+    if isinstance(v, bool):
+        return ("bool", v)
+    if isinstance(v, (int, float)):
+        return ("num", float(v))
+    if isinstance(v, str):
+        return ("str", v)
+    if v is None:
+        return ("null",)
+    if isinstance(v, list):
+        return ("list", tuple(canon_key(x) for x in v))
+    if isinstance(v, dict):
+        return ("dict", tuple(sorted((str(k), canon_key(x)) for k, x in v.items())))
+    return ("other", repr(v))
+
+
 _LEN_OPS = {"len_eq": lambda n, v: n == v, "len_gte": lambda n, v: n >= v,
             "len_lte": lambda n, v: n <= v}
 
 
 def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
-    """执行单条断言，返回 (ok, detail)。detail 在失败时说明原因。"""
+    """执行单条断言，返回 (ok, detail)。detail 在失败时说明原因。
+
+    断言配置本身写错（缺 min/max/offset、value 类型不对）返回**干净的失败**，
+    不抛异常——异常会让校准测试变成 ERROR、让 gen_refs 无法区分「模型没生成好」
+    与「断言配置崩了」（P1-3）。
+    """
     op = spec.get("op")
     if op == "distinct":
         raise ValueError("distinct 是跨探针断言，请用 check_cross_probe")
     path = spec.get("path")
     try:
         actual = resolve_path(doc, path)
-        present, perr = True, ""
+        present, perr, psyntax = True, "", False
     except PathError as e:
-        actual, present, perr = None, False, str(e)
+        actual, present, perr, psyntax = None, False, str(e), e.syntax
 
     if op == "absent":
+        # P1-4：路径**语法非法**是配置错误，不能算「确实不存在」
+        if psyntax:
+            return False, f"absent 的路径写法非法（配置错误）：{perr}"
         return (True, "路径确实不存在") if not present else (False, f"期望不存在，实际 {actual!r}")
     if op == "exists":
+        if psyntax:
+            return False, f"exists 的路径写法非法（配置错误）：{perr}"
         return (True, "") if present else (False, perr)
     if not present:
         return False, perr
 
     value = spec.get("value")
     if op == "eq":
-        # Review Focus #2：True == 1 在 Python 成立，先比布尔性再比值
-        if isinstance(actual, bool) != isinstance(value, bool):
-            return False, f"类型不符：期望 {_json_type(value)}，实际 {_json_type(actual)}（{actual!r}）"
-        return (True, "") if actual == value else (False, f"期望 {value!r}，实际 {actual!r}")
+        return (True, "") if strict_equal(actual, value) else (
+            False, f"期望 {value!r}，实际 {actual!r}"
+                   + ("" if _json_type(actual) == _json_type(value)
+                      else f"（类型 {_json_type(actual)} vs {_json_type(value)}）"))
     if op == "ne":
-        return (True, "") if actual != value else (False, f"不应等于 {value!r}")
+        return (True, "") if not strict_equal(actual, value) else (False, f"不应等于 {value!r}")
     if op == "type":
         t = _json_type(actual)
         return (True, "") if t == value else (False, f"期望类型 {value}，实际 {t}（{actual!r}）")
     if op in _LEN_OPS:
         if not hasattr(actual, "__len__"):
             return False, f"值无长度：{actual!r}"
+        if isinstance(value, bool) or not isinstance(value, int):
+            return False, f"{op} 的 value 必须是整数（配置错误）：{value!r}"
         n = len(actual)
         return (True, "") if _LEN_OPS[op](n, value) else (False, f"长度 {n} 不满足 {op} {value}")
     if op == "contains":
@@ -125,13 +199,24 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
     if op == "regex":
         if not isinstance(actual, str):
             return False, f"regex 只用于字符串：实际 {_json_type(actual)}"
-        return (True, "") if re.search(value, actual) else (False, f"正则 {value!r} 未命中 {actual!r}")
+        try:
+            hit = re.search(value, actual) is not None
+        except re.error as e:
+            return False, f"regex 的 value 不是合法正则（配置错误）：{value!r}（{e}）"
+        return (True, "") if hit else (False, f"正则 {value!r} 未命中 {actual!r}")
     if op == "one_of":
-        return (True, "") if actual in value else (False, f"{actual!r} 不在候选 {value!r} 中")
+        # P2-1：value 必须是列表，否则会静默降级成子串/键成员匹配
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(f"one_of 的 value 必须是列表（配置错误）：{value!r}")
+        return (True, "") if any(strict_equal(actual, c) for c in value) else (
+            False, f"{actual!r} 不在候选 {value!r} 中")
     if op == "between":
         lo, hi = spec.get("min"), spec.get("max")
         if isinstance(actual, bool) or not isinstance(actual, (int, float)):
             return False, f"between 只用于数字：实际 {_json_type(actual)}"
+        if isinstance(lo, bool) or not isinstance(lo, (int, float)) or \
+                isinstance(hi, bool) or not isinstance(hi, (int, float)):
+            return False, f"between 需要数值 min/max（配置错误）：min={lo!r} max={hi!r}"
         return (True, "") if lo <= actual <= hi else (False, f"{actual!r} 不在 [{lo}, {hi}] 内")
     if op == "eq_path":
         other = spec.get("value_path")
@@ -139,9 +224,7 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
             rhs = resolve_path(doc, other)
         except PathError as e:
             return False, f"对照路径取值失败：{e}"
-        if isinstance(actual, bool) != isinstance(rhs, bool):
-            return False, f"类型不符：{_json_type(actual)} vs {_json_type(rhs)}"
-        return (True, "") if actual == rhs else (
+        return (True, "") if strict_equal(actual, rhs) else (
             False, f"{path} 的值 {actual!r} 不等于 {other} 的值 {rhs!r}")
     if op == "num_offset":
         other = spec.get("value_path")
@@ -154,6 +237,8 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
             return False, f"num_offset 只用于数字：实际 {_json_type(actual)}"
         if isinstance(rhs, bool) or not isinstance(rhs, (int, float)):
             return False, f"num_offset 的对照值必须是数字：实际 {_json_type(rhs)}"
+        if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+            return False, f"num_offset 需要数值 offset（配置错误）：{offset!r}"
         return (True, "") if actual == rhs + offset else (False, f"{actual!r} != {rhs!r} + {offset}")
     raise ValueError(f"未知断言 op：{op!r}")
 
@@ -167,7 +252,7 @@ def check_cross_probe(outputs: dict[str, Any], spec: dict) -> tuple[bool, str]:
         # Review Focus #4：单探针时永真，必须显式报错
         raise ValueError(f"distinct 至少需要 2 个探针，实际 {len(names)}")
     path = spec["path"]
-    seen: dict[str, list[str]] = {}
+    seen: dict[Any, list[str]] = {}
     for name in names:
         if name not in outputs:
             return False, f"探针 {name!r} 无输出"
@@ -175,7 +260,7 @@ def check_cross_probe(outputs: dict[str, Any], spec: dict) -> tuple[bool, str]:
             v = resolve_path(outputs[name], path)
         except PathError as e:
             return False, f"探针 {name!r} 的 {path} 取值失败：{e}"
-        seen.setdefault(repr(v), []).append(name)
+        seen.setdefault(canon_key(v), []).append(name)
     dup = {k: v for k, v in seen.items() if len(v) > 1}
     if dup:
         return False, f"以下探针的 {path} 取值相同：{dup}"
