@@ -8,6 +8,15 @@
 -- 用法：连接到目标库（如 pwms_dev）后整段执行；可重复执行（先 DROP IF EXISTS）。
 -- 初始管理员：admin / admin123（登录后请立即修改密码）
 -- ============================================================
+-- ⚠️ 必须留在文件最前面：本文件含中文注释与中文数据（初始管理员的 display_name
+--    '管理员'）。若不先 SET NAMES utf8mb4，连接字符集用的是客户端默认值，
+--    这些中文会被**静默**按该字符集解释并双重编码 —— 不报错，只是存进去是乱码。
+--    实测（2026-10-14）：默认字符集加载 → display_name 存成 C3A7C2AEC2A1…；
+--    加了本行后同一个命令（`mysql -u… 库 < mockapi_schema.sql`）→ E7AEA1E79086E59198
+--    （正确的「管理员」），列注释同步修正。
+--    注意：表尾的 DEFAULT CHARSET=utf8mb4 只管**表**的字符集，管不了**连接**的，
+--    所以它救不了这个问题。
+SET NAMES utf8mb4;
 
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS mockplat_confirm_token_uses;
@@ -185,10 +194,16 @@ CREATE TABLE mockplat_request_logs (
   request_path VARCHAR(255) NULL,
   request_headers JSON NULL,
   request_query JSON NULL,
-  request_body TEXT NULL,
+  -- ⚠️ 必须是 MEDIUMTEXT，不是 TEXT：TEXT 上限 64KB，大响应体会写入失败，
+  --    而且旧代码会把一次**成功**的 mock 变成 500。迁移 0010 已把这两列从
+  --    TEXT 升到 MEDIUMTEXT，但本文件当时没跟上 —— 而 DEPLOY.md 教的正是用
+  --    本文件建库（且没有 alembic 步骤），于是照文档部署就复现了这个 bug。
+  --    2026-10-14 实测：本文件建库 → COLUMN_TYPE=text(65535)；
+  --    alembic head 建库 → mediumtext(16777215)。
+  request_body MEDIUMTEXT NULL,
   response_status INT NULL,
   response_headers JSON NULL,
-  response_body TEXT NULL,
+  response_body MEDIUMTEXT NULL,
   latency_ms INT NULL,
   delay_ms INT NULL,
   total_ms INT NULL,
