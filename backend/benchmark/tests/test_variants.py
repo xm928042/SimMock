@@ -63,3 +63,47 @@ def test_apply_variant_disable_drops_section():
     out = apply_variant(parts, {"disable": ["fn_details", "knowledge"]})
     assert parts["fn_details"] not in out or parts["fn_details"] == ""
     assert "你是 Mock API 平台的响应模板专家" in out, "protocol 段必须保留"
+
+
+# 压缩变体**不得丢掉关键语法规则**——否则搜索会拿残缺提示词去比，结论无意义。
+# 实测：hits 档把提示词压到 21%，下列规则全部保留。
+_MUST_KEEP = {
+    "回复协议": "## 回复协议",
+    "语法速查": "## 模板语法速查",
+    "$if 值不包 ${}": "$if 的值是表达式本身",
+    "$switch 是数组": "$switch：值必须是**数组**",
+    "$repeat 放首元素": "$repeat 只在**数组首元素**",
+    "变量两个层级": "vars.global",
+    "可运行示例": "## 可运行示例",
+    "绝对禁止写法": "**绝对禁止**",
+    "mode 说明": "## 响应格式模式",
+}
+
+
+def test_compaction_keeps_all_critical_rules():
+    from benchmark.variants.sections import DEFAULT_ORDER, apply_variant, render_sections
+
+    parts = render_sections(intent="根据请求头 X-Vip 判断会员等级", ui_lang="zh", mode="json")
+    for name, spec in (
+        ("hits", {"compact_fn_catalog": "hits", "order": list(DEFAULT_ORDER)}),
+        ("disable_fn_details", {"disable": ["fn_details"], "order": list(DEFAULT_ORDER)}),
+        ("disable_knowledge", {"disable": ["knowledge"], "order": list(DEFAULT_ORDER)}),
+    ):
+        out = apply_variant(parts, spec)
+        lost = [k for k, v in _MUST_KEEP.items() if v not in out]
+        assert not lost, f"{name} 变体丢了关键规则：{lost}"
+
+
+def test_hits_variant_keeps_protocol_intact_but_shrinks_catalog():
+    """hits 档只动函数目录那一段，协议主体逐字不改。"""
+    from benchmark.variants.sections import (
+        _CATALOG_END, _CATALOG_START, _compact_catalog, DEFAULT_ORDER, render_sections,
+    )
+
+    parts = render_sections(intent="注册响应", ui_lang="zh", mode="json")
+    proto = parts["protocol"]
+    compact = _compact_catalog(proto, "hits", parts["__scan__"])
+    # 目录锚点之前 / 之后的两段必须逐字相同（只有目录段被压缩）
+    assert compact[:compact.index(_CATALOG_START)] == proto[:proto.index(_CATALOG_START)]
+    assert compact[compact.index(_CATALOG_END):] == proto[proto.index(_CATALOG_END):]
+    assert len(compact) < len(proto) * 0.5, "只有目录段被压缩"
