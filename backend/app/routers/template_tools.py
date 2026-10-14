@@ -76,9 +76,11 @@ class PreviewRequest(BaseModel):
     template: str
     mode: str = "auto"  # auto / json / text
     request: _RequestCtx = Field(default_factory=_RequestCtx)
-    # 项目 id：只用来读「上次快照」（前置步骤捕获值的结构），
+    # 项目 id：用来读**变量表**里的项目级持久值（`api_id IS NULL`），
     # 让预览能渲染出 ${vars.global.*} 而不必每次点「试一试」。
-    # 缺省/传 null = 不读快照，行为与 2026-10-02 之前逐字一致。
+    # 缺省/传 null = 不读变量，凡引用 ${vars.global.*} 一律报未定义。
+    # （2026-10-14 三期 Task 11 订正：原写「只用来读上次快照（前置捕获值的结构）」，
+    #   快照层已整体删除 —— 预览与真跑现在读**同一张表、同一谓词、同一 coercion**。）
     project_id: int | None = None
     # 接口 id（2026-10-14 一期返工，spec §5.3）：用于读**该接口**的接口级持久值，
     # 喂进 ${vars.interface.*}。与 project_id **并列在顶层**，刻意不放进
@@ -124,10 +126,11 @@ class ValidateResponse(BaseModel):
 class TryRequest(BaseModel):
     expression: str
     request: _RequestCtx = Field(default_factory=_RequestCtx)
-    # 项目 id：让 `${vars.global.*}` 在 hover 预览里能取到值（快照 + 变量表
-    # 当前值，口径与实时预览一致）。缺省 = 不读变量，hover 里凡引用全局变量
-    # 一律报未定义 —— 2026-10-13 用户实测反馈"悬浮变量回显不了值"，根因就是
-    # 这条路一直走 _build_ctx，从来没人喂过 vars.global。
+    # 项目 id：让 `${vars.global.*}` 在 hover 预览里能取到值（变量表当前值，
+    # 口径与实时预览一致 —— 2026-10-14 三期起两者读同一张表、同一谓词）。
+    # 缺省 = 不读变量，hover 里凡引用全局变量一律报未定义 —— 2026-10-13 用户实测
+    # 反馈"悬浮变量回显不了值"，根因就是这条路一直走 _build_ctx，从来没人喂过
+    # vars.global。
     project_id: int | None = None
     # 接口 id，同 `PreviewRequest.api_id`（hover 回显 `${vars.interface.X}` 用）。
     # 与 project_id 同一条取数链路、同一个顶层位置。

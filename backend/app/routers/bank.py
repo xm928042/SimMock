@@ -976,7 +976,9 @@ async def preview_operation(
         http_headers=body.http_headers,
         http_body=body.http_body,
         # 正文格式五列（0047）：草稿试运行必须带上，否则编辑器里配好的
-        # form-data / binary 会按 raw 发出去，快照指纹也会与已存操作对不上
+        # form-data / binary 会按 raw 发出去（**静默发错 body**）。
+        # （2026-10-14 三期 Task 11 订正：原还写「快照指纹也会与已存操作对不上」——
+        #   配置指纹已随快照层（迁移 0052）整体删除。）
         http_body_format=body.http_body_format,
         http_raw_type=body.http_raw_type,
         http_urlencoded=body.http_urlencoded,

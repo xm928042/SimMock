@@ -280,8 +280,10 @@ async def _resolve_and_run_steps(
         ops.append((op, ds))
     bank, project_writes, _ = await execute_steps_detailed(
         ops, cfgs, binds, phase=phase, details=details,
-        # 传 session → 顺手把本次捕获记进「上次快照」表（供实时预览当样例）。
-        # 不传就不记，两者互不影响：快照写失败也不会影响本次响应。
+        # 传 session → 给 http 分支读 binary / form-data 的**文件字段**（要读资产
+        # 字节，见 `step_runner.run_http_request` 的 session 参数）。给 None = 不传。
+        # （2026-10-14 三期 Task 11 订正：这里原写「顺手把本次捕获记进『上次快照』表」，
+        #   快照层已随迁移 0052 整体删除 —— 本调用现在**没有任何写库副作用**。）
         session=session,
     )
     if skipped_fb:

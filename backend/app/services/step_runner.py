@@ -2498,10 +2498,12 @@ def run_operation_fields(
     http_url: str | None,
     http_headers: Any,
     http_body: str | None,
-    # 正文格式四列（0047；0048 去掉了 binary 那一列）。必须一路带到
-    # SimpleNamespace：一是执行端要按格式分支发送，二是 ``fingerprint_of`` 要拿
-    # 它们算配置指纹 —— 草稿路径缺一项，草稿与已存操作的指纹就永远对不上，
-    # 快照会一直显示「配置已改」。
+    # 正文格式四列（0047；0048 去掉了 binary 那一列）。必须一路带到 SimpleNamespace：
+    # 执行端要按格式分支发送，缺一项就会把编辑器里配好的 form-data / binary
+    # **静默按 raw 发出去**。
+    # （2026-10-14 三期 Task 11 订正：原还写「二是 ``fingerprint_of`` 要拿它们算配置
+    #   指纹 —— 缺一项草稿与已存操作的指纹就永远对不上，快照会一直显示『配置已改』」。
+    #   配置指纹与那份新鲜度标注都已随快照层（迁移 0052）整体删除，这个理由不再成立。）
     http_body_format: Any = None,
     http_raw_type: Any = None,
     http_urlencoded: Any = None,
