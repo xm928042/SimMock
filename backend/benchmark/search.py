@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from itertools import combinations
 from typing import Any
 
@@ -145,7 +146,7 @@ def apply_spec(spec: dict) -> None:
 
 # ---------------- CLI（Task 12 用） ----------------
 
-async def _run_variant_factory(session, providers, temperature=None):
+async def _run_variant_factory(session, providers, temperature=None, concurrency=4):
     from benchmark.providers import build_override
     from benchmark.reference import load_cases
     from benchmark.runner import run_template_case, summarize
@@ -158,14 +159,19 @@ async def _run_variant_factory(session, providers, temperature=None):
         overrides.append((p, ov))
     all_cases = {c["id"]: c for c in load_cases(surface="template")}
 
+    sem = asyncio.Semaphore(concurrency)
+
     async def run(variant_spec: dict, case_ids: list[str]) -> dict:
         apply_spec(variant_spec)          # 关键：先换提示词，再跑
         cases = [all_cases[cid] for cid in case_ids if cid in all_cases]
-        results = []
-        for _p, ov in overrides:
-            for case in cases:
-                results.append(await run_template_case(session, case, ov, 1))
-        return {"results": results, "summary": summarize(results),
+
+        async def one(case, ov):
+            async with sem:
+                return await run_template_case(session, case, ov, 1)
+
+        # 并发跑：顺序执行时一轮 128 次调用要 30+ 分钟，搜索根本跑不到收敛
+        results = await asyncio.gather(*[one(c, ov) for _p, ov in overrides for c in cases])
+        return {"results": list(results), "summary": summarize(results),
                 "tokens": sum(r.get("effective_input") or 0 for r in results)}
     return run
 
@@ -191,7 +197,8 @@ async def _main_async(args) -> None:
         variants = generate_variants({"order": list(DEFAULT_ORDER)}, level=args.level)
         print(f"候选变体 {len(variants)} 个 × provider {len(providers)} 个 × 用例 {len(cases)} 条")
 
-        run = await _run_variant_factory(session, providers, getattr(args, "temperature", None))
+        run = await _run_variant_factory(session, providers, getattr(args, "temperature", None),
+                                         getattr(args, "concurrency", 4))
         rounds = tuple(int(x) for x in args.rounds.split(",")) if args.rounds else (8, 26, 36)
         out = await successive_halving(run, variants, [c["id"] for c in cases],
                                        round_sizes=rounds,
@@ -210,7 +217,6 @@ async def _main_async(args) -> None:
 
 def main() -> None:
     import argparse
-    import asyncio
     ap = argparse.ArgumentParser()
     ap.add_argument("--providers", required=True, help="逗号分隔的 provider 名/ID")
     ap.add_argument("--cases", help="逗号分隔的用例 ID；缺省=全部模板用例")
@@ -218,6 +224,7 @@ def main() -> None:
     ap.add_argument("--level", type=int, default=1)
     ap.add_argument("--budget-tokens", type=int)
     ap.add_argument("--temperature", type=float, help="搜索结果必须可复现，建议 0")
+    ap.add_argument("--concurrency", type=int, default=4)
     asyncio.run(_main_async(ap.parse_args()))
 
 

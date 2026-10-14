@@ -175,3 +175,23 @@ def test_successive_halving_records_history():
                                          budget_tokens=None))
     assert [h["round"] for h in out["history"]] == [1, 2]
     assert out["history"][0]["champion_variant"] == v
+
+
+def test_search_module_imports_are_complete():
+    """CLI 路径必须有完整导入——`asyncio` 曾只在 main() 里局部导入，
+    导致 _run_variant_factory 里的 asyncio.gather 在运行时 NameError（实跑发现）。"""
+    import ast
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1] / "search.py"
+    tree = ast.parse(src.read_text(encoding="utf-8"))
+    top_imports = {n.name.split(".")[0] for node in tree.body
+                   if isinstance(node, ast.Import) for n in node.names}
+    top_imports |= {node.module.split(".")[0] for node in tree.body
+                    if isinstance(node, ast.ImportFrom) and node.module}
+    # 模块级函数里用到的标准库必须已导入
+    for fn in tree.body:
+        if isinstance(fn, ast.AsyncFunctionDef):
+            used = {n.value.id for n in ast.walk(fn)
+                    if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
+            missing = used & {"asyncio"} - top_imports
+            assert not missing, f"{fn.name} 用了未在模块级导入的 {missing}"
