@@ -59,7 +59,7 @@ from app.services.outbound_guard import (
     get_sqlite_data_dir,
     is_db_private_allowed,
 )
-from app.template.functions.http_fns import _normalize, _safe_url
+from app.template.functions.http_fns import _normalize, _safe_url, private_pin_allowed
 from app.utils.datetimes import to_local_text
 from app.utils.redact import redact_url
 
@@ -2197,6 +2197,9 @@ def _http_request_sync(
     headers = _normalize_headers(op.http_headers) or {}
     # P1-4：复用 http_fns 的明文 http 钉 IP 逻辑，消除 DNS 重绑（TOCTOU）窗口；
     # https 保持 httpx 默认（重绑窗口由 TLS 证书校验兜底）。
+    # 白名单复验与 `http_fns.http_request` 共用 private_pin_allowed：原先这里只判
+    # `_is_private(ip)` 就拒，导致运维显式开的私网白名单**对明文 http 静默失效**
+    # （`_safe_url` 已放行的白名单 host，到这里又被拒）。
     eff_url = url
     parsed = _urlparse(url)
     if parsed.scheme == "http" and parsed.hostname:
@@ -2204,7 +2207,7 @@ def _http_request_sync(
             ip = _socket.gethostbyname(parsed.hostname)
         except OSError:
             raise AppError(ErrorCode.BAD_REQUEST, f"域名无法解析：{parsed.hostname}")
-        if _is_private(ip):
+        if _is_private(ip) and not private_pin_allowed(ip, parsed.hostname):
             raise AppError(ErrorCode.BAD_REQUEST, f"http_url 指向私网地址 {ip}（SSRF 防护）")
         netloc = ip if parsed.port is None else f"{ip}:{parsed.port}"
         eff_url = _urlunparse(
@@ -2278,8 +2281,9 @@ async def run_http_request(
     # SSRF 闸先过一遍，再备 body。备 body 可能读资产字节（最大 11MB），
     # 而一个指向私网的 URL 根本不会发出请求 —— 顺序倒过来的代价是「先读 11MB
     # 再报 URL 不合法」。同步体里还有同一道闸（纵深防御），这里只是提前拒。
-    from app.template.functions.http_fns import _safe_url
-
+    # 注：用模块级导入的那个 `_safe_url`。本函数原自带一行局部 import 把模块级
+    # 名字遮住，导致「打桩 step_runner._safe_url 对这道闸无效」——测试会假绿
+    # （本仓已栽过一次），故删掉那行。
     if not _safe_url(op.http_url or ""):
         raise AppError(
             ErrorCode.BAD_REQUEST,

@@ -80,9 +80,7 @@ def _safe_url(url: str) -> bool:
     if not parsed.hostname:
         return False
     if _is_private(parsed.hostname):
-        if not is_http_private_allowed():
-            return False
-        return _is_allowlisted(parsed.hostname, get_http_allowlist())
+        return private_host_allowed(parsed.hostname)
     return True
 
 
@@ -261,6 +259,43 @@ def _is_allowlisted(host: str, allowlist: list[str]) -> bool:
     return False
 
 
+def _allowed_hosts() -> list[str] | None:
+    """私网回调总开关关 → None；开 → 当前白名单（可能为空列表）。
+
+    返回 None 与返回 [] 语义不同（关 vs 开了但名单为空），调用方必须区分，
+    故不用「空列表即关闭」的写法。
+    """
+    if not is_http_private_allowed():
+        return None
+    return get_http_allowlist()
+
+
+def private_host_allowed(host: str) -> bool:
+    """请求**前**的私网 host 是否被显式放行：总开关开 **且** host 命中白名单。
+
+    这是 `_safe_url` 用的那道判据。
+    """
+    allow = _allowed_hosts()
+    return allow is not None and _is_allowlisted(host, allow)
+
+
+def private_pin_allowed(ip: str, host: str) -> bool:
+    """明文 http 钉住 IP 后**复验**：钉住的 IP 或原 host 命中白名单即放行。
+
+    与 `private_host_allowed` 的区别是判据对象：`_safe_url` 判的是请求前的
+    host，这里判的是**实际要连的 IP** —— 两次 DNS 之间可能重绑（TOCTOU），
+    所以必须用同一个总开关 + 同一份白名单再验一次；两者取或是因名单里可能
+    写的是域名（条目域名与 host 各自解析后比对，见 `_is_allowlisted`）。
+
+    三条明文 http 路径（`http_request`、`_safe_url`、`step_runner`）共用本
+    函数，避免「一处查白名单、另一处不查」再次分叉。
+    """
+    allow = _allowed_hosts()
+    if allow is None:
+        return False
+    return _is_allowlisted(ip, allow) or _is_allowlisted(host, allow)
+
+
 def _normalize(response: httpx.Response) -> dict[str, Any]:
     body_text = response.text
     body_json: Any = None
@@ -301,14 +336,10 @@ def http_request(
             ip = socket.gethostbyname(parsed.hostname)
         except socket.gaierror:
             return None
-        if _is_private(ip):
+        if _is_private(ip) and not private_pin_allowed(ip, parsed.hostname):
             # _safe_url 已放行的私网命中（白名单）在此复验：钉住的 IP 仍需命中名单，
             # 否则视为 DNS 重绑到表外私网而拒绝
-            allowlist = get_http_allowlist()
-            if not _is_allowlisted(ip, allowlist) and not _is_allowlisted(
-                parsed.hostname, allowlist
-            ):
-                return None
+            return None
         netloc = ip if parsed.port is None else f"{ip}:{parsed.port}"
         eff_url = urlunparse(
             (

@@ -277,6 +277,7 @@ class _Wire:
         def handler(request: _httpx.Request) -> _httpx.Response:
             self.seen = {
                 "method": request.method,
+                "url": str(request.url),
                 "headers": dict(request.headers),
                 "body": request.content,
             }
@@ -403,3 +404,65 @@ async def test_wire_ssrf_rejected_before_reading_assets(monkeypatch):
                     monkeypatch, session=_S())
     assert "私网" in str(e.value) or "SSRF" in str(e.value)
     assert reads["n"] == 0, "URL 都没过闸，不该去读资产"
+
+
+# ---------------------------------------------------------------------------
+# SSRF：明文 http 钉 IP 处的**白名单复验**
+#
+# 改前这里只判 `_is_private(ip)` 就拒 —— 而 `_safe_url` 是「总开关 + 白名单」，
+# 于是运维显式开的白名单 host 过了第一道闸、又被这道闸拒掉（白名单对明文 http
+# 静默失效）。现在两处共用 `http_fns.private_pin_allowed`。
+# ---------------------------------------------------------------------------
+
+def _allow(monkeypatch, entries, switch=True):
+    """白名单门打桩：名单 + 总开关（与 test_http_fns_ssrf.py 同款）。"""
+    monkeypatch.setattr("app.template.functions.http_fns.get_http_allowlist",
+                        lambda: list(entries))
+    monkeypatch.setattr("app.template.functions.http_fns.is_http_private_allowed",
+                        lambda: switch)
+
+
+async def test_wire_allowlisted_private_http_passes(monkeypatch):
+    """回归：白名单命中的私网明文 http 必须放行，且仍钉住 IP、带原 Host 头。"""
+    _allow(monkeypatch, ["192.168.1.50"])
+    seen = await _wire(_op(http_url="http://192.168.1.50:8080/hook"), monkeypatch)
+    assert seen["url"] == "http://192.168.1.50:8080/hook"
+    assert seen["headers"]["host"] == "192.168.1.50:8080"
+
+
+async def test_wire_unlisted_private_http_still_rejected(monkeypatch):
+    """未开白名单：私网明文 http 仍被拒（放宽的是白名单，不是这道闸）。"""
+    _allow(monkeypatch, [], switch=False)
+    with pytest.raises(AppError) as e:
+        await _wire(_op(http_url="http://192.168.1.50:8080/hook"), monkeypatch)
+    assert "私网" in str(e.value) or "SSRF" in str(e.value)
+
+
+async def test_wire_switch_on_but_host_unlisted_still_rejected(monkeypatch):
+    """总开关开着但名单里没有这个 host：仍拒（开关不是万能钥匙）。"""
+    _allow(monkeypatch, ["10.9.9.9"])
+    with pytest.raises(AppError) as e:
+        await _wire(_op(http_url="http://192.168.1.50:8080/hook"), monkeypatch)
+    assert "私网" in str(e.value) or "SSRF" in str(e.value)
+
+
+async def test_wire_gate_passed_but_rebound_to_unlisted_private_rejected(monkeypatch):
+    """门已过、钉住时却重绑到表外私网：复验拦截，不建连（TOCTOU 不因放宽而开口）。
+
+    与 `test_http_fns_ssrf.py::test_http_request_rejects_rebound_to_unlisted` 同型：
+    绕过第一道闸（打桩 `http_fns._safe_url`），只验这道复验本身。
+
+    打桩打在 `step_runner._safe_url` 上：两处闸读的都是**模块级导入**的那个名字
+    （`from ... import _safe_url` 绑的是函数对象，改 `http_fns._safe_url` 不影响它）。
+    本测试踩过两次坑，故把结论写在这里：① 打在 `http_fns` 上无效；② `run_http_request`
+    原先自带一行局部 import 遮住模块级名字，打在 `step_runner` 上也无效 —— 那行已删。
+    两次的后果相同：拦下它的是**第一道闸**，钉 IP 那道复验压根没被走到（变异全开也不红）。
+    """
+    import app.services.step_runner as _sr
+
+    _allow(monkeypatch, ["192.168.1.50"])
+    monkeypatch.setattr(_sr, "_safe_url", lambda url: True)
+    monkeypatch.setattr("socket.gethostbyname", lambda h: "10.9.9.9")
+    with pytest.raises(AppError) as e:
+        await _wire(_op(http_url="http://hook.internal:8080/x"), monkeypatch)
+    assert "私网" in str(e.value)

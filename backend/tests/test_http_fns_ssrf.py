@@ -315,3 +315,68 @@ async def test_sync_readers_end_to_end(session, monkeypatch):
         eng, _hf._sync_engine = _hf._sync_engine, None
         if eng is not None:
             eng.dispose()
+
+# ---------------------------------------------------------------------------
+# 白名单判据本身：private_host_allowed（请求前）与 private_pin_allowed（钉 IP 复验）
+#
+# 抽这两个函数是因为「一处查白名单、另一处不查」已经真实发生过一次（明文 http
+# 的钉 IP 路径），故语义要在这里钉死，任何一条路径改回自己写判据都会被这组抓住。
+# ---------------------------------------------------------------------------
+
+def _allow2(monkeypatch, entries, switch=True):
+    monkeypatch.setattr("app.template.functions.http_fns.get_http_allowlist",
+                        lambda: list(entries))
+    monkeypatch.setattr("app.template.functions.http_fns.is_http_private_allowed",
+                        lambda: switch)
+
+
+def test_private_pin_allowed_switch_off_is_false_even_if_listed(monkeypatch):
+    """总开关关：名单里写了也一律不放（开关是前置条件，不是并列条件）。"""
+    from app.template.functions.http_fns import private_pin_allowed
+
+    _allow2(monkeypatch, ["192.168.1.50"], switch=False)
+    assert private_pin_allowed("192.168.1.50", "192.168.1.50") is False
+
+
+def test_private_pin_allowed_switch_on_but_empty_list_is_false(monkeypatch):
+    """开了开关但名单为空：不放（None 与 [] 必须区分开）。"""
+    from app.template.functions.http_fns import private_pin_allowed
+
+    _allow2(monkeypatch, [], switch=True)
+    assert private_pin_allowed("192.168.1.50", "192.168.1.50") is False
+
+
+def test_private_pin_allowed_matches_pinned_ip_or_host(monkeypatch):
+    """钉住的 IP 命中 / 原 host 命中，两者取或；都不命中则拒。
+
+    三例刻意让「哪一侧命中」可分辨：例 1 只 ip 侧命中、例 2 只 host 侧命中
+    （钉住的是另一个 IP）、例 3 两侧都不命中。
+    """
+    from app.template.functions.http_fns import private_pin_allowed
+
+    # 逐 host 的 DNS 桩：否则「解析失败/解析到表外」这类例子里 host 侧会
+    # 因为桩把一切都解析成同一个 IP 而意外命中（本测试第一版就栽在这）。
+    _dns = {"hook.internal": "10.0.0.5"}
+    monkeypatch.setattr("socket.gethostbyname",
+                        lambda h: _dns.get(h, "10.9.9.9"))
+    # 例 1：名单写 IP，钉住的正是它 → ip 侧命中
+    _allow2(monkeypatch, ["10.0.0.5"])
+    assert private_pin_allowed("10.0.0.5", "hook.internal") is True
+    # 例 2：名单写域名，钉住的是别的 IP → ip 侧不中，host 侧中
+    _allow2(monkeypatch, ["hook.internal"])
+    assert private_pin_allowed("10.0.0.99", "hook.internal") is True
+    # 例 3：两侧都不在名单里 → 拒
+    _allow2(monkeypatch, ["10.0.0.5"])
+    assert private_pin_allowed("10.0.0.99", "evil.internal") is False
+
+
+def test_private_host_allowed_needs_switch_and_list(monkeypatch):
+    """请求前那道判据：开关开 + host 命中，缺一不可。"""
+    from app.template.functions.http_fns import private_host_allowed
+
+    _allow2(monkeypatch, ["192.168.1.50"], switch=True)
+    assert private_host_allowed("192.168.1.50") is True
+    _allow2(monkeypatch, ["192.168.1.50"], switch=False)
+    assert private_host_allowed("192.168.1.50") is False
+    _allow2(monkeypatch, ["10.9.9.9"], switch=True)
+    assert private_host_allowed("192.168.1.50") is False
