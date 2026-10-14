@@ -226,6 +226,10 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
     前两个模型的进度虽然保住了，但那一轮的部分结果全丢）。
     """
     override = build_override(provider_row)
+    if args.temperature is not None:
+        # 覆盖 DB 行（表里根本没有 temperature 列，不覆盖就是服务端默认 0.2）。
+        # 基准比较必须固定温度，否则单次采样下「修好/修坏」可能全是噪声。
+        override["temperature"] = args.temperature
     name = safe_name(provider_row)
     results: list[dict] = []
     spent = 0
@@ -234,6 +238,7 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
     def payload() -> dict:
         return {"config": name, "model": provider_row.model, "stage": args.stage,
                 "surface": args.surface, "variant": args.variant or "baseline",
+                "temperature": args.temperature, "max_attempts": args.max_attempts,
                 "results": results, "summary": summarize(results)}
 
     async def one(case):
@@ -380,6 +385,8 @@ def main() -> None:
     ap.add_argument("--provider", default="all")
     ap.add_argument("--surface", choices=["template", "sql", "all"], default="template")
     ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--temperature", type=float,
+                    help="覆盖采样温度。基准比较建议 0（默认不传=服务端 0.2）")
     ap.add_argument("--preflight", action="store_true")
     ap.add_argument("--max-attempts", type=int, default=1)
     ap.add_argument("--variant")
