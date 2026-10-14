@@ -308,9 +308,17 @@ async def _build_ctx_with_vars(
                     BankVariable.name.in_(sorted(wanted)),
                 )
             )
+            # ⚠️ **故意不滤 NULL**（2026-10-14 裁决）。NULL 行在真跑里**是一个值**
+            # （`mock.py::_load_bank_vars` 的推导式不过滤，JSON 模板渲染出 `null`），
+            # 而预览是它的**预测器** —— 滤掉就制造「预览报 undefined、真跑给 null」
+            # 的分叉，正是本期（快照层退役）要消灭的那一类。原先这里是
+            # `if value is None: continue`，理由是「零命中不是值」；那条语义**只对
+            # 写入端成立**（捕获写回滤 None），而手动 CRUD 允许
+            # `POST /bank-variables {"name":"x"}` 落 NULL 行 —— 读端跟着一条写入端
+            # 自己都不遵守的规则走，才是真正的不一致。
+            # 端到端对照（同一模板、两侧同值）见
+            # `tests/test_preview_vars_read_table.py::test_preview_null_value_matches_real_run`。
             for name, value in rows.all():
-                if value is None:
-                    continue
                 bank[name] = coerce_var_value(value)
         except Exception as e:  # noqa: BLE001 —— 读表失败只损失变量，不拖垮预览
             logger.warning("读取项目级变量当前值失败（预览无变量）：%s: %s",
@@ -329,9 +337,8 @@ async def _build_ctx_with_vars(
                     BankVariable.name.in_(sorted(iface_wanted)),
                 )
             )
+            # 同上：不滤 NULL（接口级与项目级必须同判据，只改一侧等于把分叉挪个地方）
             for name, value in rows.all():
-                if value is None:
-                    continue
                 iface_bank[name] = coerce_var_value(value)
         except Exception as e:  # noqa: BLE001 —— 同上，只损失变量
             logger.warning("读取接口级变量当前值失败（预览无变量）：%s: %s",

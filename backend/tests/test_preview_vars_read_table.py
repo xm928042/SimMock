@@ -283,29 +283,23 @@ async def test_preview_reads_variable_table_true_value(session):
 
     - `_build_ctx_with_vars` 不把读到的 `bank` 并进 `ctx["vars"]["global"]` → 红；
     - 项目级查询漏掉 `api_id IS NULL` 谓词 → 接口行被当项目级值渲染，红；
-    - 去掉 `if value is None: continue`（把 NULL 行也喂进上下文）→ 红
-      （下半段的反向对照正是为它设的）。
+    - 给预览读表加回 `if value is None: continue`（把 NULL 行滤掉）→ 红
+      （2026-10-14 裁决后判据翻面：从「NULL 不许渲染」改成「预览 == 真跑」，
+        由下半段的对照一与 `test_preview_null_value_matches_real_run` 钉住）。
     """
     u, p = await _seed(session, "prevtrue")
     api = await _seed_api(session, p)
     # 变量表里的真值（项目级）。名 "gtok" 与二期那条 P0-1 用例同名，便于对照历史。
     session.add(BankVariable(project_id=p.id, name="gtok", value="REAL-VALUE",
                              scope="global"))
-    # 反向对照：同一张表里另有一行**值为 NULL** 的变量。它必须**不出现**在预览里
-    # ——「零命中不是值」这条语义在表这一侧同样成立（捕获写回路径不落 NULL，
-    #    读端也不喂）。
+    # 同一张表里另有一行**值为 NULL** 的变量。**它要出现在预览里** —— 见下方对照一。
+    # 可达性：`schemas/bank.py` 的 `VariableBase.value: str | None = None` 是**非必填**，
+    # `POST /bank-variables {"name":"x"}` 直接落 `value IS NULL`（dev 库当前 0 行）。
     #
-    # 🚨 但「写入端不落 NULL」**只对捕获写回那条路成立**（`project_writes` 滤 None）。
-    #    **手动 CRUD 路径可以造出 NULL 行**：`schemas/bank.py` 的
-    #    `VariableBase.value: str | None = None` 是**非必填**，前端新建弹窗的
-    #    「变量值」也没标 required —— `POST /bank-variables {"name":"x"}` 直接落
-    #    `value IS NULL`（2026-10-14 三期门审计实测 `isnull=1`）。
-    #    于是这一行在**预览里报 undefined、在真跑里渲染 `null`** —— 正是本期要守的
-    #    那条不变量（预览 == 真跑）的一处**仍未闭合**的缺口。
-    #    ⚠️ 修法有语义分叉（NULL 行算「已定义但为空」还是「不是值」），
-    #       **两条路各有代价**（改预览 / 改真跑），已列为待用户裁决项，
-    #       见 progress.md「三期门审计」的 P1-2。**动手前先读那条。**
-    #    dev 库当前 0 行（可达但未产生数据）。
+    # ⚠️ 2026-10-14 裁决（原为待裁决项 P1-2，见 progress.md「三期门审计」）：
+    #    这里原先是 `if value is None: continue` 把 NULL 行滤掉 —— 预览报 undefined、
+    #    真跑渲染 `null`，两处**分叉**。理由与端到端对照见
+    #    `template_tools.py::_build_ctx_with_vars` 那段注释。
     session.add(BankVariable(project_id=p.id, name="gnull", value=None,
                              scope="global"))
     # 接口级真值：确认"真值"这条判据两个命名空间都成立
@@ -327,7 +321,9 @@ async def test_preview_reads_variable_table_true_value(session):
         f"预览给出 {body['output']!r}，期望 'REAL-VALUE'"
     )
 
-    # 反向对照一：值为 NULL 的行不许被渲染成 "null" 之类的假值
+    # 对照一（2026-10-14 翻面）：值为 NULL 的行**要**被渲染出来，与真跑同判据。
+    # 翻面理由：真跑 `mock.py::_load_bank_vars` 不过滤 NULL（JSON 模板渲染出 `null`），
+    # 预览滤掉就是分叉 —— 判据从「NULL 不许渲染」改成「预览 == 真跑」。
     async with _client() as c:
         r = await c.post(
             "/api/v1/template/preview",
@@ -337,10 +333,12 @@ async def test_preview_reads_variable_table_true_value(session):
         )
     assert r.status_code == 200, r.text
     null_body = r.json()
-    assert null_body["ok"] is False, (
-        f"值为 NULL 的变量被渲染出来了（NULL 不是值）：{null_body}"
+    assert null_body["ok"] is True, (
+        f"值为 NULL 的变量在预览里报未定义，而真跑会渲染出 null（分叉）：{null_body}"
     )
-    assert null_body["error"]["code"] == "undefined_variable", null_body
+    assert null_body["output"] == "null", (
+        f"NULL 值在文本模式下应渲染成 null（与真跑同一个引擎）：{null_body}"
+    )
 
     # 反向对照二：接口级同样读真值（两个命名空间各读各的表）
     async with _client() as c:
@@ -449,4 +447,40 @@ async def test_preview_other_api_rows_do_not_make_my_namespace_nonempty(session)
     msg = r["error"]["message"]
     assert "试一试" in msg and "拼错" not in msg, (
         f"别的接口的行不该让本接口的命名空间变成「非空」：{msg}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# ⑤ 本期核心不变量：**同一模板，预览输出 == 真跑输出**（NULL 值这一处）
+# ---------------------------------------------------------------------------
+# 2026-10-14 裁决（原待裁决项 P1-2）：两侧统一到「NULL 行是一个值」。
+# 这条用例**不钉某个字面量**（钉死 `"null"` 会在引擎换写法时假红），而是把两侧的
+# 输出直接对比 —— 判据就是那条不变量本身，也正是本期（快照层退役）的目的。
+
+
+@pytest.mark.asyncio
+async def test_preview_null_value_matches_real_run(session):
+    """值为 NULL 的变量：同一模板下预览与真跑必须给同一份输出。"""
+    from app.models.example import ApiExample
+
+    u, p = await _seed(session, "prevnull")
+    api = await _seed_api(session, p)
+    body = '{"v": "${vars.global.gnull}"}'
+    session.add(ApiExample(api_id=api.id, name="默认", is_default=True,
+                           response_format="json", response_body=body))
+    session.add(BankVariable(project_id=p.id, name="gnull", value=None, scope="global"))
+    await session.commit()
+
+    async with _client() as c:
+        real = await c.get(f"/mock/{p.code}{api.path}")
+    assert real.status_code == 200, real.text
+    # 自证：真跑确实渲染出了这个变量（不是「两侧都报错所以相等」那种恒真）
+    assert "gnull" not in real.text and "undefined" not in real.text, real.text
+    assert "v" in real.text, real.text
+
+    prev = await _preview(p, api, body, u)
+    assert prev["ok"] is True, prev
+    assert prev["output"] == real.text, (
+        "预览与真跑分叉 —— 同一模板两侧必须给同一份输出：\n"
+        f"  预览 {prev['output']!r}\n  真跑 {real.text!r}"
     )
