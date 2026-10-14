@@ -129,3 +129,49 @@ def test_apply_spec_actually_changes_the_prompt():
         assert disabled != compacted, "换一个 spec 必须换一份提示词"
     finally:
         ai_assist.build_system_prompt = original
+
+
+def _fake_run_factory(scores: dict):
+    """假 run_variant：按 variant 的指纹查表返回预设结果。"""
+    async def run(variant, case_ids):
+        key = str(sorted(variant.items()))
+        ok = scores.get(key, False)
+        results = [{"case_id": cid, "semantic_ok": ok, "attribution": "ok" if ok else "assert_fail:x#0:eq"}
+                   for cid in case_ids]
+        return {"results": results, "tokens": len(case_ids),
+                "summary": {"semantic_ok": 1.0 if ok else 0.0}}
+    return run
+
+
+def test_successive_halving_picks_the_better_variant():
+    import asyncio
+    from benchmark.search import successive_halving
+    good = {"order": ["protocol"], "disable": []}
+    bad = {"order": ["protocol"], "disable": ["knowledge"]}
+    scores = {str(sorted(good.items())): True, str(sorted(bad.items())): False}
+    out = asyncio.run(successive_halving(_fake_run_factory(scores), [bad, good],
+                                         ["c1", "c2"], round_sizes=(2,), budget_tokens=None))
+    assert out["champion"]["variant"] == good
+    assert out["stopped"] == "converged"
+    assert out["spent"] == 4
+
+
+def test_successive_halving_stops_on_budget():
+    import asyncio
+    from benchmark.search import successive_halving
+    v = {"order": ["protocol"]}
+    out = asyncio.run(successive_halving(_fake_run_factory({str(sorted(v.items())): True}),
+                                         [v, dict(v)], ["c1"], round_sizes=(1, 1),
+                                         budget_tokens=1))
+    assert out["stopped"] == "budget"
+
+
+def test_successive_halving_records_history():
+    import asyncio
+    from benchmark.search import successive_halving
+    v = {"order": ["protocol"]}
+    out = asyncio.run(successive_halving(_fake_run_factory({str(sorted(v.items())): True}),
+                                         [v], ["c1", "c2"], round_sizes=(1, 2),
+                                         budget_tokens=None))
+    assert [h["round"] for h in out["history"]] == [1, 2]
+    assert out["history"][0]["champion_variant"] == v
