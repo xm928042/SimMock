@@ -114,3 +114,43 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def paired_compare(a_payloads: list[dict], b_payloads: list[dict],
+                   only_config: str | None = None) -> dict:
+    """配对比较两轮结果：逐 (模型, 用例) 看 fail→pass / pass→fail。
+
+    比标量通过率灵敏得多——标量在 n_eff≈26 时 SE≈5.9pp，低于噪声底（审计 C3）。
+    """
+    def index(payloads):
+        out = {}
+        for d in payloads:
+            for r in d.get("results", []):
+                out[(d.get("config"), r["case_id"])] = r
+        return out
+
+    A, B = index(a_payloads), index(b_payloads)
+    if only_config:                      # 只比同一个模型，避免混入不同模型
+        A = {k: v for k, v in A.items() if k[0] == only_config}
+        B = {k: v for k, v in B.items() if k[0] == only_config}
+    fixed, broke, same = [], [], 0
+    for k in sorted(set(A) & set(B)):
+        ra, rb = A[k], B[k]
+        if ra.get("attribution", "").startswith(UPSTREAM) or rb.get("attribution", "").startswith(UPSTREAM):
+            continue
+        pa, pb = bool(ra.get("semantic_ok")), bool(rb.get("semantic_ok"))
+        if not pa and pb:
+            fixed.append(k)
+        elif pa and not pb:
+            broke.append(k)
+        else:
+            same += 1
+    return {"fixed": fixed, "broke": broke, "same": same,
+            "net": len(fixed) - len(broke),
+            "a_semantic": _rate(A), "b_semantic": _rate(B)}
+
+
+def _rate(idx: dict) -> float | None:
+    vals = [bool(r.get("semantic_ok")) for r in idx.values()
+            if not (r.get("attribution") or "").startswith(UPSTREAM)]
+    return round(sum(vals) / len(vals), 4) if vals else None
