@@ -275,3 +275,19 @@ def judge_sql(result: dict, case: dict) -> dict:
         "attribution": attribution,
         "asserts": asserts,
     }
+
+
+def judge_template(template: str, case: dict) -> dict:
+    """**与生产链路一致**的模板判定：先 lint，再逐探针判定。
+
+    为什么要这一层：`assist()` 里 lint 先于渲染，而 `judge_case` 直接渲染、绕过 lint。
+    只调 `judge_case` 会把「lint 拦下的错误」显示成「渲染错误」，归因分析因此误导。
+    `judge_case` 保持纯函数（不 import app.*），lint 感知放在这一层。
+    """
+    from app.services.ai_assist import lint_template
+
+    err = lint_template(template or "")
+    if err:
+        return {"case_id": case.get("id"), "render_ok": False, "semantic_ok": False,
+                "attribution": f"render_fail:{err}", "probes": [], "lint_hit": True}
+    return judge_case(template, case)

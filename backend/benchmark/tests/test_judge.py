@@ -334,3 +334,19 @@ def test_generate_sql_returns_row_cap_matching_max_rows():
     # 关键不变量：传给 run_db_query 的 max_rows 与回传的 row_cap 必须**同源**
     assert "max_rows=_max_rows" in src and '"row_cap": _max_rows' in src, (
         "row_cap 必须与传给 run_db_query 的 max_rows 同源，不能各写一个魔数")
+
+
+def test_judge_template_runs_lint_first():
+    """judge_template 必须与生产链路一致：lint 先于渲染。
+
+    否则「lint 拦下的错误」会被显示成「渲染错误」，归因分析误导。
+    """
+    from benchmark.judge import judge_template
+    case = _case([{"name": "a", "context": {"method": "GET", "path": "/"},
+                   "expect": [{"path": "$.v", "op": "eq", "value": 1}]}])
+    # 这个模板能渲染（渲染层不报错），但 lint 会拦下（$if 与普通键并列）
+    r = judge_template('{"status": 1, "$if": "1==1", "$then": {"v": 1}}', case)
+    assert r["render_ok"] is False and r["lint_hit"] is True
+    assert "lint_if_sibling_keys" in r["attribution"]
+    # 干净模板照常判定
+    assert judge_template('{"v": 1}', case)["semantic_ok"] is True
