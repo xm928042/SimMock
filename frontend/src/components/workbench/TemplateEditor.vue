@@ -357,6 +357,15 @@ onMounted(async () => {
     language: props.language || LANG_ID,
     theme: 'mockapi-dark',
     automaticLayout: true,
+    // 浮层（hover 提示 / 补全列表）的渲染层。monaco 默认把「在本编辑器内装不下」的
+    // 浮层挂进 .monaco-editor 下的 .overflowingContentWidgets 并用 position:absolute
+    // （contentWidgets.js：setPosition(_fixedOverflowWidgets && allowEditorOverflow ?
+    // 'fixed' : 'absolute')），而本组件外层 .tpl-editor 是 overflow:hidden（圆角裁切）
+    // ——浮层一越界就被裁掉。2026-10-15 实测：光标贴编辑器底部触发补全时，浮层右边缘
+    // 越出容器 23px、下边缘越出 4px，越界区域 elementFromPoint 命中的是外层卡片而非
+    // 浮层，即那 23px 真的不可见。开这个选项后浮层改走 _layoutBoxInPage（页面坐标 +
+    // 按窗口夹逼），不再受容器裁切。VarInput 单行框早先踩过同一个坑（见其 create 注释）。
+    fixedOverflowWidgets: true,
     fontFamily:
       'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
     fontSize: 12.5,
