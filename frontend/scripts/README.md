@@ -15,7 +15,7 @@ CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
 `npm test` 依次跑下面 39 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
-⚠️ **这个数字已经漂过五次**（21 → 29 → 31 → 39 → 38）。**2026-10-14 三期 Task 11
+⚠️ **这个数字已经漂过五次**（21 → 29 → 31 → 39 → 38 → 39）。**2026-10-14 三期 Task 11
 删掉 `capture-snapshot.test.mts`（快照层整体退役）后重数为 38**；同日再加
 `user-manual-markdown.test.mts`（手册渲染形状，见下）→ **39**。两次都按下面那条
 命令实跑核对，不是手写。加新守卫时**必须同步改这里**，否则下一个读者会以为
@@ -49,7 +49,7 @@ CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
 它先证明「上一版（`clearPreview` 不复位 `imgLoading`）会卡死」——**这条是前提**，
 没有它就只是一份「现在不卡」的断言，说明不了修的是什么。
 
-### 逐个跑法（以下十条都已实跑验证，退出码 0）
+### 逐个跑法（以下命令都已实跑验证，退出码 0）
 
 ```bash
 cd frontend
@@ -85,21 +85,47 @@ node --experimental-strip-types scripts/log-asset-state-machine.test.mts
 node --experimental-strip-types scripts/json-tree-pickable.test.mts
 ```
 
-预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`全部通过（matchOps：…）`
-与 `全部通过（<脚本名>：N 条断言）`，退出码都 0。当前基线（node v24，
-**2026-10-10 全量重数**）**31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 +
-pick-rule 210 + capture-targets 156 + json-tree-pickable 34 + sql-format 74 +
-op-capture-rules 88 + ai-sql-panel 128 + error-text 89 + page-style 120 +
-project-vars 175 + function-library-snippet 116 = **1355 条**。
+预期末行分别是 `N passed, 0 failed`（三个 guard 脚本）、`断言 N 条：N 通过 / 0 失败`
+（matchOps）、`状态机推理：N 条全部通过`（log-asset-state-machine）与
+`全部通过（<脚本名>：N 条断言）`，退出码都 0。
 
-> 2026-10-14：`function-library-snippet` 加了组 6（description 的 markdown 渲染，
-> 12 条）→ **104 → 116**，合计随之 **1343 → 1355**。**其余各行的数没有重跑**，
-> 仍是 2026-10-10 那次全量重数的结果 —— 别把这张表当成现行基线。
+**现行基线（node v24，2026-10-14 全量逐段实跑重数，39 段全绿）**：
+
+| # | 脚本 | 断言 | # | 脚本 | 断言 |
+|---|---|---|---|---|---|
+| 1 | bank-write-guard.placeholder | 31 | 21 | system-settings-draft | 58 |
+| 2 | bank-write-guard.parse | 30 | 22 | bank-op-edit-read | 14 |
+| 3 | bank-write-guard.table-name | 51 | 23 | bank-op-http-tabs | 36 |
+| 4 | match-ops | 53 | 24 | page-style | 128 |
+| 5 | pick-rule | 210 | 25 | project-vars | 142 |
+| 6 | capture-targets | 156 | 26 | function-library-snippet | 116 |
+| 7 | ai-panel-shell | 252 | 27 | datetime-timezone | 21 |
+| 8 | json-tree-pickable | 34 | 28 | code-format | 119 |
+| 9 | sql-format | 74 | 29 | json-pretty | 98 |
+| 10 | op-capture-rules | 131 | 30 | data-bank-drawer-filters | 120 |
+| 11 | http-body-format | 88 | 31 | suggest-contrib-loaded | 7 |
+| 12 | try-request-card-shape | 42 | 32 | tpl-completion | 72 |
+| 13 | try-request-card | 45 | 33 | var-tokens | 18 |
+| 14 | ai-sql-panel | 128 | 34 | bank-var-names | 14 |
+| 15 | asset-library | 460 | 35 | tpl-vars-completion-wiring | 94 |
+| 16 | asset-library-edit | 200 | 36 | bank-op-run-api-id | 46 |
+| 17 | asset-picker-cols | 48 | 37 | preview-vars-api-id-wiring | 26 |
+| 18 | asset-delivery-toggle | 59 | 38 | tpl-completion-provider | 51 |
+| 19 | log-asset-state-machine | 8 | 39 | user-manual-markdown | 13 |
+| 20 | error-text | 103 | | **合计** | **3396** |
+
+> 2026-10-14 这次重数是**逐段真跑取数**（`npm test` 的 39 段一条条跑、解析各自末行），
+> 不是照着上一版填。**它同时收掉了 Deferred #2** —— 上一版表里有 3 项陈旧
+> （`op-capture-rules 88 → 131`、`error-text 89 → 103`、`project-vars 175 → 142`），
+> 且只列了 13 个脚本 + 3 个 guard，**另外 23 段根本没进表**（含 `asset-library` 460、
+> `ai-panel-shell` 252 这两个大块）。「对不上/漏掉的计数比没有计数更坏」——
+> 它让人以为覆盖范围就是表里那些。
 
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
-（各自记着逐条断言清单，改代码时一定会看到的地方）。
+（各自记着**逐条断言清单**，改代码时一定会看到的地方；本次重数后它们的数未变：
+31/30/51 与 53）。
 
-> ⚠️ **2026-10-10 这次重数发现这张表漂得比预想远**：上一版写的 826 条里，
+> ⚠️ **2026-10-10 那次重数发现表漂得比预想远**：上一版写的 826 条里，
 > pick-rule（170→**210**）、capture-targets（94→**156**）、sql-format（58→**74**）
 > 三个都是旧数，而 page-style（120）、project-vars（175）**根本没在表里**。
 > 也就是说「对过两轮」的那句自我评价并不成立。逐个实跑重数后整张重写，
@@ -107,7 +133,7 @@ project-vars 175 + function-library-snippet 116 = **1355 条**。
 
 > **改任何一个脚本的断言数就回来重跑这张表，别照着记忆填** ——
 > 对不上的计数比没有计数更坏（它让人以为覆盖范围没变）。
-> （2026-10-10 已因「照着记忆填」付出代价，见上面那条⚠️。）
+> （2026-10-10 与 2026-10-14 各因「照着记忆填 / 只填一部分」付出过一次代价，见上面两条⚠️。）
 
 ## `canonical-fixed-point.test.mts`：唯一一条**要打后端**的门禁
 
