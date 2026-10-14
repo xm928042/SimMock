@@ -38,7 +38,7 @@ _BUILTIN_ENTRIES: list[dict] = [
     {
         "anchor": "7.1b",
         "title": "表达式是 Python 语法（不是 JS）",
-        "keywords": ["&&", "||", "三目", "三元", "?", "逻辑运算", "and", "or", "语法错误",
+        "keywords": ["&&", "||", "三目", "三元", "? :", "逻辑运算", "and", "or", "语法错误",
                      "unexpected char", "条件表达式"],
         "body": (
             "- 表达式里用 `and` / `or` / `not`，**不要写 `&&` / `||` / `!`**（会报 unexpected char '&'）\n"
@@ -58,7 +58,10 @@ _BUILTIN_ENTRIES: list[dict] = [
             "  「变量未定义」——**不会**自动走 `$else`，也不会当成空串。\n"
             "- 必须先兜底：`default(request.query.sort, '') == 'price'`、"
             "`default(request.json.size, 10)`、`default(request.headers['X-Vip'], '') == 'true'`\n"
-            "- 只要需求里出现「没传就默认 X」「可选」「缺失时」这类字眼，对应的每个引用都要 `default()` 包住"
+            "- 只要需求里出现「没传就默认 X」「可选」「缺失时」这类字眼，对应的每个引用都要 `default()` 包住\n"
+            "- ⚠️ **但先自查两件事再包 default()**：① 字段名/函数名有没有拼错；\n"
+            "  ② 命名空间有没有写错（`vars.global` 与 `vars.interface` 是两个层级）。\n"
+            "  拼写错或层级错时包 `default()` 只是把问题盖住，并没有修好"
         ),
     },
     {
@@ -89,7 +92,7 @@ _BUILTIN_ENTRIES: list[dict] = [
         "anchor": "7.4b",
         "title": "$if 嵌套与条件组合（含请求头判断）",
         "keywords": ["嵌套", "if 嵌套", "条件组合", "headers", "请求头判断", "多层条件",
-                     "分支", "region", "token", "x-vip"],
+                     "分支", "x-vip", "x-token", "x-region"],
         "body": (
             "- `$if` 的 `$then` / `$else` 里可以再放一个完整的 `$if` 对象，**层数不限**\n"
             "- 判请求头：`request.headers['X-Vip'] == 'true'`（键名大小写不敏感，必须走方括号）\n"
@@ -194,6 +197,20 @@ def _entries() -> list[dict]:
     return entries
 
 
+def _kw_hit(kw: str, low: str) -> bool:
+    """关键词命中判定。
+
+    短英文词（≤3 字符、纯 ASCII）**必须按词边界匹配**：子串匹配会让 `or` 命中
+    `world`/`color`/`format`、`and` 命中 `brand`——实测 25 条无关意图里有 6 条
+    被这样误注入（2026-10-15 三轮对抗验证）。
+    """
+    k = kw.lower()
+    if k.isascii() and k.isalpha():
+        # 纯字母 ASCII 词一律按词边界：否则 form 命中 format、or 命中 world
+        return re.search(rf"\b{re.escape(k)}\b", low) is not None
+    return k in low
+
+
 def select_knowledge(text: str, max_items: int = 2) -> str:
     """按 intent/对话文本关键词检索知识条目，返回注入块（无命中返回空串）。"""
     if not text:
@@ -201,7 +218,7 @@ def select_knowledge(text: str, max_items: int = 2) -> str:
     low = text.lower()
     scored = []
     for e in _entries():
-        score = sum(1 for kw in e["keywords"] if kw.lower() in low)
+        score = sum(1 for kw in e["keywords"] if _kw_hit(kw, low))
         if score > 0:
             scored.append((score, e))
     scored.sort(key=lambda x: -x[0])
@@ -230,6 +247,11 @@ def knowledge_for_error(err: str | None) -> str | None:
     if not err:
         return None
     entries = {e["anchor"]: e for e in _entries()}
+    # 注意顺序：lint_js_operator / unexpected char 必须在 template_syntax 之前，
+    # 否则永远走不到（模板语法错误码就是 [template_syntax_error]，实测确认）
+    if "lint_js_operator" in err or "unexpected char" in err:
+        e = entries.get("7.1b")
+        return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
     if "expected name or number" in err or "template_syntax" in err:
         e = entries.get("7.1")
         base = f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else ""
@@ -267,9 +289,6 @@ def knowledge_for_error(err: str | None) -> str | None:
             "- `random_str(10, '0-9')` 会把 `-` 当成一个普通字符，产出 `199-00090--` 这类值\n"
             "- 要数字写 `random_str(10, '0123456789')`；随机手机号直接用 `faker.mobile()`"
         )
-    if "lint_js_operator" in err or "unexpected char" in err:
-        e = entries.get("7.1b")
-        return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
     if "变量未定义" in err or "undefined" in err.lower():
         e = entries.get("7.2b")
         return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None

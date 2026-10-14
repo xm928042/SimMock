@@ -1384,3 +1384,58 @@ def test_lint_python_operators_ok():
     assert lint_template('{"a": "${x and y}"}') is None
     assert lint_template('{"a": "${x or y}"}') is None
     assert lint_template('{"a": "${1 if x else 2}"}') is None
+
+
+# ---------- 第三轮对抗验证发现（subagent 复验护栏）----------
+
+def test_lint_js_operator_scans_if_conditions():
+    """High-1：$if / $switch 的条件值也要扫 —— 那正是模型最常写 && 的地方。"""
+    from app.services.ai_assist import lint_template
+    assert "lint_js_operator" in (lint_template('{"$if": "a && b", "$then": 1}') or "")
+    assert "lint_js_operator" in (lint_template(
+        '{"$switch": [{"$if": "a && b", "$then": 1}]}') or "")
+    assert "lint_js_operator" in (lint_template(
+        '{"$if": "x ? 1 : 2", "$then": 1}') or "")
+    # 合法条件不误伤
+    assert lint_template('{"$if": "a and b", "$then": 1}') is None
+
+
+def test_lint_rules_skip_raw_and_escape():
+    """Medium-1：$raw 的值引擎不求值；$${ 是转义——两处都不该被文本规则误伤。"""
+    from app.services.ai_assist import lint_template
+    assert lint_template('{"$raw": "request.json.items 会取到方法"}') is None
+    assert lint_template('{"a": "$${request.json.items}"}') is None
+    assert lint_template('{"$raw": "random_str(10, \'0-9\') 是错的"}') is None
+    assert lint_template('{"a": "$${x && y}"}') is None
+    # 真的写在表达式里仍要拦
+    assert "lint_request_json_method" in (lint_template('{"a": "${request.json.items}"}') or "")
+
+
+def test_lint_request_json_method_covers_other_containers():
+    """Medium-1 漏报：同一个坑在 query/headers/form 上一模一样。"""
+    from app.services.ai_assist import lint_template
+    for c in ("json", "query", "headers", "form"):
+        err = lint_template('{"a": "${request.%s.items}"}' % c)
+        assert err is not None and "lint_request_json_method" in err, c
+    # 尾部的 \b 仍要挡住相似名
+    assert lint_template('{"a": "${request.json.items_list}"}') is None
+
+
+def test_lint_if_without_then_is_not_sibling_violation():
+    """M7 存活变异：$if 无 $then 时引擎**保留**兄弟键，不是违规。"""
+    from app.services.ai_assist import lint_template
+    assert lint_template('{"status": 1, "$if": "x"}') is None
+
+
+def test_lint_js_operator_ignores_operators_inside_string_literals():
+    """M8 存活变异：字符串字面量里的 && / ? 不算违规。"""
+    from app.services.ai_assist import lint_template
+    assert lint_template('{"a": "${default(x, \'a && b\')}"}') is None
+    assert lint_template('{"a": "${default(x, \'what?\')}"}') is None
+
+
+def test_lint_random_str_charset_accepts_literal_dash_charset():
+    """M9 存活变异：两侧不是字母数字的字符集（如 'abc-def'）不算范围。"""
+    from app.services.ai_assist import lint_template
+    assert lint_template('{"m": "${random_str(8, \'abc-def\')}"}') is None
+    assert lint_template('{"m": "${random_str(8, \'0123456789\')}"}') is None

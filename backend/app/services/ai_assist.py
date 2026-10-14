@@ -1400,6 +1400,31 @@ async def generate_sql(
     }
 
 
+def _iter_raw_values(node: Any):
+    """遍历 `$raw` 的值（引擎原样输出、不求值）。"""
+    if isinstance(node, dict):
+        if "$raw" in node:
+            yield node["$raw"]
+        for v in node.values():
+            yield from _iter_raw_values(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _iter_raw_values(v)
+
+
+def _iter_if_conditions(node: Any):
+    """遍历 `$if` 的条件字符串（它们也是表达式，必须与 `${}` 同样校验）。"""
+    if isinstance(node, dict):
+        cond = node.get("$if")
+        if isinstance(cond, str):
+            yield cond
+        for v in node.values():
+            yield from _iter_if_conditions(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _iter_if_conditions(v)
+
+
 def _find_if_sibling_keys(node: Any) -> list[str]:
     """找出「`$if` 与普通键并列」的对象里那些会被静默丢掉的键。
 
@@ -1466,9 +1491,21 @@ def lint_template(template: str) -> str | None:
             )
     # 2) request.json.<dict方法> 撞上 Python dict 的同名方法，取到的是方法对象而非字段。
     #    实测报错：[repeat_invalid_args] ... 收到 builtin_function_or_method
+    # 纯文本规则扫描用文本：屏蔽「引擎不求值」的区域，避免误伤（2026-10-15 三轮对抗验证）
+    #   - `$${` 是转义，渲染出字面量 `${`，里面的内容不是表达式
+    #   - `$raw` 的值原样输出，引擎不求值
+    _scan_text = re.sub(r"\$\$\{[^}]*\}", "\x00ESC\x00", template)
+    if _parsed is not None:
+        for _raw in _iter_raw_values(_parsed):
+            if isinstance(_raw, str) and _raw:
+                _scan_text = _scan_text.replace(_raw, " ")
+
+    # 2) request.<容器>.<dict方法> 撞上 Python dict 的同名方法，取到方法对象而非字段。
+    #    实测：request.query.items（query 参数名叫 items）是现实可遇的，不能只看 json。
     _collide = re.search(
-        r"request\.json\.(items|keys|values|get|pop|popitem|update|copy|clear|setdefault|fromkeys)\b",
-        template,
+        r"request\.(?:json|query|headers|form)\."
+        r"(items|keys|values|get|pop|popitem|update|copy|clear|setdefault|fromkeys)\b",
+        _scan_text,
     )
     if _collide:
         _k = _collide.group(1)
@@ -1478,11 +1515,9 @@ def lint_template(template: str) -> str | None:
         )
     # 3) random_str 的第二个参数是**字符集**不是范围：'0-9' 里的 `-` 会被当成普通字符，
     #    产出的字符串混进 `-`（实测 199-00090-- 这类垃圾值），而渲染不报错。
-    _charset = re.search(
-        r"random_str\(\s*[^,)]+,\s*['\"]([^'\"]*[0-9A-Za-z]-[0-9A-Za-z][^'\"]*)['\"]\s*\)",
-        template,
-    )
-    if _charset:
+    #    只在「整串由 X-Y 形状的片段组成」时才判违规（'abc-def' 是合法字符集，不拦）。
+    _charset = re.search(r"random_str\(\s*[^,)]+,\s*['\"]([^'\"]+)['\"]\s*\)", _scan_text)
+    if _charset and re.fullmatch(r"(?:[0-9A-Za-z]-[0-9A-Za-z])+", _charset.group(1)):
         _cs = _charset.group(1)
         return (
             f"[lint_random_str_charset] `random_str` 的第二个参数是**字符集**不是范围："
@@ -1492,7 +1527,12 @@ def lint_template(template: str) -> str | None:
         )
     # 4) 表达式是 **Python 语法**：`&&` / `||` / `? :` 都是确定性语法错误。
     #    实测：`&&` → unexpected char '&'；`cond ? x : y` → unexpected char '?'。
-    for _expr in re.findall(r"\$\{(.*?)\}", template, flags=re.S):
+    #    **`$if` / `$switch` 的条件值也要扫**——那正是模型最常写 `&&` 的地方
+    #    （2026-10-15 三轮对抗验证：原先只扫 `${}`，条件里的运算符全部漏报）。
+    _exprs = list(re.findall(r"\$\{(.*?)\}", _scan_text, flags=re.S))
+    if _parsed is not None:
+        _exprs.extend(_iter_if_conditions(_parsed))
+    for _expr in _exprs:
         # 先剥掉字符串字面量，避免把 'what?' 这类内容误判成三目
         _stripped = re.sub(r"'[^']*'|\"[^\"]*\"", "", _expr)
         for _bad, _fix in (("&&", "and"), ("||", "or")):
@@ -1507,10 +1547,7 @@ def lint_template(template: str) -> str | None:
                 "平台表达式是 **Python 语法**，请改用 `x if 条件 else y`，"
                 "或用 `$switch` / `$if` 指令做分支。"
             )
-    # 函数名白名单：${ident(...)} 的 ident 必须是注册函数（DS 实测会幻觉出
-    # faker_fns._FakerNamespace 这类内部对象路径，3 轮回喂无法自纠——
-    # 基准 adversarial-05）。只拦"调用"顶层标识符，faker.* / request.* 等
-    # 属性访问不误伤。
+
     from app.template.manual import list_functions as _lf
 
     known = {fn["name"] for fn in _lf()}
