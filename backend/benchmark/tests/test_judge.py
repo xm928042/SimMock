@@ -171,12 +171,11 @@ def test_judge_sql_columns_eq_catches_extra_column():
 
 
 def test_judge_sql_columns_eq_requires_list_value():
-    """P2-7：value 传字符串会被拆成字符集，必须报配置错。"""
+    """P2-7：value 传字符串会被拆成字符集，必须判配置错误（干净失败，不抛）。"""
     result = {"sql": "SELECT id FROM t", "run_ok": True,
               "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
-    import pytest as _pytest
-    with _pytest.raises(ValueError):
-        judge_sql(result, _sql_case([{"op": "columns_eq", "value": "id"}]))
+    r = judge_sql(result, _sql_case([{"op": "columns_eq", "value": "id"}]))
+    assert r["semantic_ok"] is False and "配置错误" in r["asserts"][0]["detail"]
 
 
 def test_judge_sql_sql_regex_catches_missing_where():
@@ -247,9 +246,91 @@ def test_judge_sql_empty_rows_skips_columns():
     assert r["asserts"][0]["skipped"] is True
 
 
-def test_judge_sql_unknown_op_raises():
-    import pytest as _pytest
+def test_judge_sql_unknown_op_is_clean_failure():
+    """未知 op 属配置错误：干净失败（M1），不冒泡中断校准。"""
     result = {"sql": "SELECT 1", "run_ok": True, "sample_rows": [], "row_count": 0,
               "capture_suggestions": []}
-    with _pytest.raises(ValueError):
-        judge_sql(result, _sql_case([{"op": "nope"}]))
+    r = judge_sql(result, _sql_case([{"op": "nope"}]))
+    assert r["semantic_ok"] is False and "配置错误" in r["asserts"][0]["detail"]
+
+
+# ---------- 第二轮对抗验证发现（2026-10-15 subagent 复验） ----------
+
+def test_judge_sql_empty_expect_is_not_semantic_ok():
+    """H1：judge_sql 缺 no_expect 守卫，expect 写错键名会真空通过。"""
+    result = {"sql": "SELECT 1", "run_ok": True, "sample_rows": [{"a": 1}],
+              "row_count": 1, "capture_suggestions": []}
+    for case in ({"id": "x", "expect": []}, {"id": "x"}, {"id": "x", "expects": [{"op": "run_ok"}]}):
+        r = judge_sql(result, case)
+        assert r["semantic_ok"] is False, f"{case} 不该判通过"
+        assert r["attribution"] == "no_expect"
+
+
+def test_judge_non_dict_probe_or_assert_is_attribution_not_exception():
+    """H2：probes/expect 元素不是 dict 时必须是归因码，不能抛异常。"""
+    # expect 元素是字符串 / None
+    case = _case([{"name": "a", "context": {"method": "GET", "path": "/"}, "expect": ["eq"]}])
+    r = judge_case('{"v": 1}', case)
+    assert r["semantic_ok"] is False and r["attribution"].startswith("assert_fail:a#0")
+    # probes 元素是字符串
+    r2 = judge_case('{"v": 1}', {"id": "x", "probes": ["p"]})
+    assert r2["semantic_ok"] is False
+
+
+def test_judge_sql_non_dict_expect_is_attribution_not_exception():
+    result = {"sql": "SELECT 1", "run_ok": True, "sample_rows": [], "row_count": 0,
+              "capture_suggestions": []}
+    r = judge_sql(result, {"id": "x", "expect": ["run_ok"]})
+    assert r["semantic_ok"] is False and r["attribution"].startswith("sql_fail:#0")
+
+
+def test_judge_sql_config_error_returns_clean_failure():
+    """M1：judge_sql 的配置错误必须干净失败，不能抛异常（否则校准整轮中断）。"""
+    base = {"sql": "SELECT id FROM t", "run_ok": True, "sample_rows": [{"id": 1}],
+            "row_count": 1, "capture_suggestions": []}
+    for spec in ({"op": "rows_eq", "value": "5"},
+                 {"op": "rows_lte", "value": None},
+                 {"op": "capture_max"},
+                 {"op": "capture_path_prefix"},
+                 {"op": "sql_regex"}):
+        r = judge_sql(base, _sql_case([spec]))
+        assert r["semantic_ok"] is False, f"{spec} 应干净失败"
+        assert "配置错误" in r["asserts"][0]["detail"], spec
+
+
+def test_judge_sql_regex_matches_raw_sql_by_default():
+    """M2：sql_regex 默认匹配原始 SQL，否则反引号标识符会被系统性判失败。"""
+    base = {"run_ok": True, "sample_rows": [{"id": 1}], "row_count": 1, "capture_suggestions": []}
+    bt = dict(base, sql="SELECT `id` FROM `mockplat_apis`")
+    assert judge_sql(bt, _sql_case([{"op": "sql_regex", "value": r"\bFROM\b"}]))["semantic_ok"] is True
+    assert judge_sql(bt, _sql_case([{"op": "sql_regex", "value": "mockplat_apis"}]))["semantic_ok"] is True
+    # 字面量里的内容默认也能匹配（raw）
+    lit = dict(base, sql="SELECT id FROM t WHERE status='active'")
+    assert judge_sql(lit, _sql_case([{"op": "sql_regex", "value": "status='active'", "literal": True}]))["semantic_ok"] is True
+    # 显式要骨架时，落在字符串字面量里的内容匹配不到
+    assert judge_sql(lit, _sql_case([{"op": "sql_regex", "value": "active", "on": "skeleton"}]))["semantic_ok"] is False
+    assert judge_sql(lit, _sql_case([{"op": "sql_regex", "value": "active"}]))["semantic_ok"] is True
+
+
+def test_judge_sql_row_cap_comes_from_result():
+    """M3：row_cap 必须能被 result 覆盖（否则与 ai_assist 的 max_rows 两处魔数会错位）。"""
+    base = {"sql": "SELECT id FROM t", "run_ok": True, "sample_rows": [{"id": 1}],
+            "capture_suggestions": []}
+    # cap=50 时 row_count=20 属正常判定，不该 inconclusive
+    r = judge_sql(dict(base, row_count=20, row_cap=50), _sql_case([{"op": "rows_eq", "value": 20}]))
+    assert r["semantic_ok"] is True
+    # cap=20 时同样输入应 inconclusive
+    r2 = judge_sql(dict(base, row_count=20, row_cap=20), _sql_case([{"op": "rows_eq", "value": 20}]))
+    assert r2["semantic_ok"] is False
+
+
+def test_generate_sql_returns_row_cap_matching_max_rows():
+    """M3：generate_sql 返回的 row_cap 必须与实际传给 run_db_query 的 max_rows 同源。"""
+    import inspect
+
+    from app.services import ai_assist
+    src = inspect.getsource(ai_assist.generate_sql)
+    assert "row_cap" in src, "generate_sql 必须返回 row_cap"
+    # 关键不变量：传给 run_db_query 的 max_rows 与回传的 row_cap 必须**同源**
+    assert "max_rows=_max_rows" in src and '"row_cap": _max_rows' in src, (
+        "row_cap 必须与传给 run_db_query 的 max_rows 同源，不能各写一个魔数")

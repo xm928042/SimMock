@@ -70,10 +70,10 @@ def resolve_path(doc: Any, path: str) -> Any:
                 if end < 0:
                     raise PathError(f"方括号未闭合：{path!r}", syntax=True)
                 token = path[i + 1 : end]
-                try:
-                    idx = int(token)
-                except ValueError as e:
-                    raise PathError(f"非法索引：{token!r}（{path!r}）", syntax=True) from e
+                # L3：int() 太宽松（'1_0'→10、'+1'→1、' 1'→1），只接受严格十进制
+                if not re.fullmatch(r"-?\d+", token):
+                    raise PathError(f"非法索引：{token!r}（{path!r}）", syntax=True)
+                idx = int(token)
                 if not isinstance(cur, list) or not (-len(cur) <= idx < len(cur)):
                     raise PathError(f"索引越界：{path!r}")
                 cur = cur[idx]
@@ -157,6 +157,13 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
         present, perr, psyntax = True, "", False
     except PathError as e:
         actual, present, perr, psyntax = None, False, str(e), e.syntax
+
+    # L2/L1（2026-10-15 第二轮对抗验证）：以下两类是**配置错误**，
+    # 不是「断言不满足」。它们会静默永真/恒假，让整条用例形同虚设。
+    if not present and not isinstance(doc, (dict, list)) and path != "$":
+        return False, f"路径 {path!r} 在标量/文本文档上无意义（配置错误）"
+    if op in ("contains", "not_contains", "regex") and spec.get("value") == "":
+        return False, f"{op} 的 value 不能为空串（配置错误）"
 
     if op == "absent":
         # P1-4：路径**语法非法**是配置错误，不能算「确实不存在」

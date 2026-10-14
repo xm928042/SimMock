@@ -78,7 +78,7 @@ def judge_case(template: str, case: dict) -> dict:
     probes = case.get("probes") or []
     cross = case.get("cross_probes") or []
     # P2-3：没有可执行断言的用例必须 fail-closed，否则键名写错会静默全绿
-    if not probes or not any(p.get("expect") for p in probes) and not cross:
+    if not probes or not any(isinstance(p, dict) and p.get("expect") for p in probes) and not cross:
         return {
             "case_id": case.get("id"),
             "render_ok": False,
@@ -94,6 +94,12 @@ def judge_case(template: str, case: dict) -> dict:
     attribution = "ok"
 
     for probe in probes:
+        if not isinstance(probe, dict):
+            # H2：probe 不是对象（用例写坏）——fail-closed，不抛异常
+            semantic_ok = False
+            if attribution == "ok":
+                attribution = "no_probes"
+            continue
         name = probe.get("name")
         if name is None:
             semantic_ok = False
@@ -114,17 +120,20 @@ def judge_case(template: str, case: dict) -> dict:
             continue
         outputs[name] = out
         for idx, spec in enumerate(probe.get("expect") or []):
+            op_name = spec.get("op") if isinstance(spec, dict) else None
             try:
+                if not isinstance(spec, dict):
+                    raise ValueError(f"断言项必须是对象，实际 {type(spec).__name__}")
                 a_ok, detail = check_assert(out, spec)
-            except Exception as e:  # noqa: BLE001 —— P1-3：配置错误转归因，不抛
+            except Exception as e:  # noqa: BLE001 —— P1-3/H2：配置错误转归因，不抛
                 a_ok, detail = False, f"断言配置错误：{type(e).__name__}: {e}"
             entry["asserts"].append(
-                {"index": idx, "op": spec.get("op"), "ok": a_ok, "detail": detail}
+                {"index": idx, "op": op_name, "ok": a_ok, "detail": detail}
             )
             if not a_ok:
                 semantic_ok = False
                 if attribution == "ok":
-                    attribution = f"assert_fail:{name}#{idx}:{spec.get('op')}"
+                    attribution = f"assert_fail:{name}#{idx}:{op_name}"
         probes_out.append(entry)
 
     if semantic_ok:
@@ -151,93 +160,110 @@ _SQL_OPS = {"run_ok", "columns_include", "columns_eq", "rows_eq", "rows_lte", "r
             "sql_regex", "has_limit", "capture_max", "capture_path_prefix"}
 
 # generate_sql 调 run_db_query 时传的 max_rows（app/services/ai_assist.py）
+# 该值由 generate_sql 通过 result["row_cap"] 回传，这里是兜底默认。
 _DEFAULT_ROW_CAP = 20
+
+
+def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
+                     cap: int) -> tuple[bool, str, dict]:
+    """执行单条 SQL 断言，返回 (ok, detail, extra)。
+
+    配置错误（value 类型不对/缺失）**抛 ValueError**，由 judge_sql 兜底成干净的失败——
+    不能让它冒泡出去，否则校准脚本整轮中断（M1）。
+    """
+    extra: dict = {}
+    if op == "run_ok":
+        ok = bool(result.get("run_ok"))
+        return ok, ("" if ok else f"未跑通：{result.get('error')}"), extra
+    if op in ("columns_include", "columns_eq"):
+        if not isinstance(value, (list, tuple)):
+            raise ValueError(f"{op} 的 value 必须是列表，实际 {type(value).__name__}")
+        rows = result.get("sample_rows") or []
+        if not rows:
+            extra["skipped"] = True
+            return True, "无返回行，列断言跳过", extra
+        cols = set(rows[0].keys())
+        if op == "columns_include":
+            missing = [c for c in value if c not in cols]
+            return (not missing), ("" if not missing else f"缺列：{missing}（实际 {sorted(cols)}）"), extra
+        ok = cols == set(value)
+        return ok, ("" if ok else f"列集不等：期望 {sorted(value)}，实际 {sorted(cols)}"), extra
+    if op in ("rows_eq", "rows_lte", "rows_gte"):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"{op} 的 value 必须是整数，实际 {value!r}")
+        n = result.get("row_count")
+        if isinstance(n, bool) or not isinstance(n, int):
+            return False, f"row_count 不是整数（{n!r}）", extra
+        if n >= cap:
+            # P0-3：触顶说明真实行数未知。只有 rows_gte 且阈值已被满足时可确认。
+            if op == "rows_gte" and value <= n:
+                return True, "", extra
+            extra["inconclusive"] = True
+            return False, f"行数达到 max_rows 上限 {cap}，真实行数未知，无法判定 {op} {value}", extra
+        ok = {"rows_eq": n == value, "rows_lte": n <= value, "rows_gte": n >= value}[op]
+        return ok, ("" if ok else f"行数 {n} 不满足 {op} {value}"), extra
+    if op == "sql_regex":
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"sql_regex 的 value 必须是非空字符串，实际 {value!r}")
+        # M2：默认匹配**原始** SQL——骨架会把反引号标识符与字符串字面量替换成空格，
+        # 使「FROM `t`」「status='active'」这类断言永远不可能命中。
+        sql = result.get("sql") or ""
+        target = _strip_sql_noise(sql) if spec.get("on") == "skeleton" else sql
+        pattern = re.escape(value) if spec.get("literal") else value
+        try:
+            ok = re.search(pattern, target, flags=re.I) is not None
+        except re.error as e:
+            raise ValueError(f"sql_regex 的 value 不是合法正则：{value!r}（{e}）") from e
+        return ok, ("" if ok else f"SQL 未匹配 {value!r}：{target[:200]}"), extra
+    if op == "has_limit":
+        # 骨架匹配（LIMIT 出现在字面量/注释里不算）
+        sql = _strip_sql_noise(result.get("sql") or "")
+        ok = re.search(r"\bLIMIT\b", sql, flags=re.I) is not None
+        return ok, ("" if ok else f"SQL 缺 LIMIT：{sql[:200]}"), extra
+    if op == "capture_max":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"capture_max 的 value 必须是整数，实际 {value!r}")
+        n = len(result.get("capture_suggestions") or [])
+        return (n <= value), ("" if n <= value else f"捕获建议 {n} 条超过上限 {value}"), extra
+    if op == "capture_path_prefix":
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"capture_path_prefix 的 value 必须是非空字符串，实际 {value!r}")
+        bad = [s for s in (result.get("capture_suggestions") or [])
+               if not str(s.get("path", "")).startswith(value)]
+        return (not bad), ("" if not bad else f"path 前缀不是 {value}：{bad}"), extra
+    raise ValueError(f"未知 SQL 断言 op：{op!r}")
 
 
 def judge_sql(result: dict, case: dict) -> dict:
     """判定 SQL 生成结果（S2）。断言对象是 generate_sql 的执行结果形态。
 
-    attribution: ok | sql_fail:#<idx>:<op>
+    attribution: no_expect | ok | sql_fail:#<idx>:<op>
     无返回行时列断言记 skipped（不算失败）——空结果集无法判定列。
-    行数断言在 row_count 触顶（== max_rows）时 fail-closed（P0-3）。
+    行数断言在 row_count 触顶（>= max_rows）时 fail-closed（P0-3）。
     """
+    expect = case.get("expect")
+    # H1：与 judge_case 同款 fail-closed 守卫——expect 写错键名或清空不能真空通过
+    if not isinstance(expect, list) or not expect:
+        return {"case_id": case.get("id"), "run_ok": bool(result.get("run_ok")),
+                "semantic_ok": False, "attribution": "no_expect", "asserts": []}
+
     asserts: list[dict] = []
     semantic_ok = True
     attribution = "ok"
     cap = result.get("row_cap") or _DEFAULT_ROW_CAP
-    for idx, spec in enumerate(case.get("expect") or []):
-        op = spec.get("op")
-        if op not in _SQL_OPS:
-            raise ValueError(f"未知 SQL 断言 op：{op!r}")
-        value = spec.get("value")
+    for idx, spec in enumerate(expect):
+        op = spec.get("op") if isinstance(spec, dict) else None
+        value = spec.get("value") if isinstance(spec, dict) else None
         entry: dict[str, Any] = {"index": idx, "op": op, "ok": True, "detail": ""}
-        if op == "run_ok":
-            entry["ok"] = bool(result.get("run_ok"))
-            entry["detail"] = "" if entry["ok"] else f"未跑通：{result.get('error')}"
-        elif op in ("columns_include", "columns_eq"):
-            if not isinstance(value, (list, tuple)):
-                raise ValueError(f"{op} 的 value 必须是列表（配置错误）：{value!r}")
-            rows = result.get("sample_rows") or []
-            if not rows:
-                entry["ok"] = True
-                entry["skipped"] = True
-                entry["detail"] = "无返回行，列断言跳过"
-            else:
-                cols = set(rows[0].keys())
-                if op == "columns_include":
-                    missing = [c for c in value if c not in cols]
-                    entry["ok"] = not missing
-                    entry["detail"] = "" if entry["ok"] else f"缺列：{missing}（实际 {sorted(cols)}）"
-                else:
-                    entry["ok"] = cols == set(value)
-                    entry["detail"] = "" if entry["ok"] else (
-                        f"列集不等：期望 {sorted(value)}，实际 {sorted(cols)}")
-        elif op in ("rows_eq", "rows_lte", "rows_gte"):
-            n = result.get("row_count")
-            if not isinstance(n, int) or isinstance(n, bool):
-                entry["ok"] = False
-                entry["detail"] = f"row_count 不是整数（{n!r}）"
-            elif n >= cap:
-                # P0-3：触顶说明真实行数未知。只有 rows_gte 且阈值已被满足时可确认。
-                if op == "rows_gte" and isinstance(value, int) and value <= n:
-                    entry["ok"] = True
-                    entry["detail"] = ""
-                else:
-                    entry["ok"] = False
-                    entry["inconclusive"] = True
-                    entry["detail"] = (
-                        f"行数达到 max_rows 上限 {cap}，真实行数未知，无法判定 {op} {value}")
-            else:
-                entry["ok"] = {"rows_eq": n == value, "rows_lte": n <= value,
-                               "rows_gte": n >= value}[op]
-                entry["detail"] = "" if entry["ok"] else f"行数 {n} 不满足 {op} {value}"
-        elif op == "sql_regex":
-            # 断言落在 SQL 文本上：绕开 row_count 被 max_rows 截断的假信号
-            sql = _strip_sql_noise(result.get("sql") or "")
-            pattern = re.escape(value) if spec.get("literal") else value
-            try:
-                hit = re.search(pattern, sql, flags=re.I) is not None
-            except re.error as e:
-                entry["ok"] = False
-                entry["detail"] = f"sql_regex 的 value 不是合法正则（配置错误）：{value!r}（{e}）"
-                hit = None
-            if hit is not None:
-                entry["ok"] = hit
-                entry["detail"] = "" if hit else f"SQL 未匹配 {value!r}：{sql[:200]}"
-        elif op == "has_limit":
-            # P0-2：先剥字符串字面量与注释，避免 'no limit' / -- LIMIT 误判
-            sql = _strip_sql_noise(result.get("sql") or "")
-            entry["ok"] = re.search(r"\bLIMIT\b", sql, flags=re.I) is not None
-            entry["detail"] = "" if entry["ok"] else f"SQL 缺 LIMIT：{sql[:200]}"
-        elif op == "capture_max":
-            n = len(result.get("capture_suggestions") or [])
-            entry["ok"] = n <= value
-            entry["detail"] = "" if entry["ok"] else f"捕获建议 {n} 条超过上限 {value}"
-        elif op == "capture_path_prefix":
-            bad = [s for s in (result.get("capture_suggestions") or [])
-                   if not str(s.get("path", "")).startswith(value)]
-            entry["ok"] = not bad
-            entry["detail"] = "" if entry["ok"] else f"path 前缀不是 {value}：{bad}"
+        try:
+            if not isinstance(spec, dict):
+                raise ValueError(f"断言项必须是对象，实际 {type(spec).__name__}")
+            ok, detail, extra = _eval_sql_assert(op, value, spec, result, cap)
+            entry.update(extra)
+            entry["ok"], entry["detail"] = ok, detail
+        except Exception as e:  # noqa: BLE001 —— M1：配置错误干净失败，不冒泡
+            entry["ok"] = False
+            entry["detail"] = f"断言配置错误：{type(e).__name__}: {e}"
         asserts.append(entry)
         if not entry["ok"] and semantic_ok:
             semantic_ok = False

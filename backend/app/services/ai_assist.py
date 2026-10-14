@@ -1345,11 +1345,15 @@ async def generate_sql(
         try:
             # 只读闸门 + 在选定数据源上真实执行（行数上限兜底）
             validate_readonly_sql(last_sql)
-            result = await run_db_query(datasource, last_sql, timeout_ms=8000, max_rows=20)
+            _max_rows = 20
+            result = await run_db_query(datasource, last_sql, timeout_ms=8000, max_rows=_max_rows)
             return {
                 "sql": last_sql,
                 "explain": explain,
                 "capture_suggestions": suggestions,
+                # 回传实际行数上限：判定层的「触顶即 inconclusive」必须与它同源，
+                # 否则两处魔数错位会造成行数断言假通过（2026-10-15 复验 M3）
+                "row_cap": _max_rows,
                 "run_ok": True,
                 "sample_rows": result.get("rows", []),
                 "row_count": result.get("row_count", 0),
@@ -1387,6 +1391,7 @@ async def generate_sql(
         "sql": last_sql,
         "explain": explain,
         "capture_suggestions": suggestions,
+        "row_cap": 20,
         "run_ok": False,
         "sample_rows": [],
         "row_count": 0,

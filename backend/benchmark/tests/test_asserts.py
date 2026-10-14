@@ -224,3 +224,30 @@ def test_resolve_key_containing_closing_bracket():
 def test_regex_invalid_pattern_returns_clean_failure():
     ok, detail = check_assert({"a": "x"}, {"path": "$.a", "op": "regex", "value": "("})
     assert ok is False and isinstance(detail, str)
+
+
+# ---------- 第二轮对抗验证发现（2026-10-15 subagent 复验） ----------
+
+def test_empty_string_value_is_config_error():
+    """L1：空串 value 造就恒真断言（contains/regex 恒真、not_contains 恒假）。"""
+    for op in ("contains", "not_contains", "regex"):
+        ok, detail = check_assert({"a": "anything"}, {"path": "$.a", "op": op, "value": ""})
+        assert ok is False, f"{op} 的空串 value 必须报配置错误"
+        assert "配置错误" in detail
+
+
+def test_index_requires_strict_integer_syntax():
+    """L3：int() 太宽松——`1_0` 会被当成 10，静默取到错误元素。"""
+    doc = {"a": list(range(11))}
+    for bad in ("$.a[1_0]", "$.a[+1]", "$.a[ 1]"):
+        try:
+            v = resolve_path(doc, bad)
+        except PathError:
+            continue
+        raise AssertionError(f"{bad} 应判语法非法，实际取到 {v!r}")
+
+
+def test_absent_in_text_mode_with_path_is_config_error():
+    """L2：text 模式下 $ 路径永远取不到，absent 会恒真。"""
+    ok, detail = check_assert("hello", {"path": "$.anything", "op": "absent"})
+    assert ok is False and "配置错误" in detail
