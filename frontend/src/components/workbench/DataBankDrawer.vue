@@ -385,6 +385,7 @@
       :project-id="props.projectId"
       :readonly="readonly"
       :op="opDialogTarget"
+      :api-id="props.apiId"
       @saved="onOpSaved"
       @vars-written="onVarsWritten"
     />
@@ -465,6 +466,19 @@ const props = defineProps<{
   projectId: number
   /** 只读（公开项目访客）：隐藏新建/编辑/删除/激活，测试连接与试运行照常用 */
   readonly?: boolean
+  /**
+   * 当前接口 id（2026-10-14 二期，可空）。
+   *
+   * **同一个 prop 服务抽屉里所有需要 api 上下文的地方**，不按挂载点写 if 分支
+   * （Task 6 复审的硬约束）：抽屉今天有两个挂载点 —— ExampleEditor（接口页，
+   * 传 `props.modelValue?.api_id`）与 WorkbenchView（全局入口，不传 → 降级）。
+   * 「按挂载点分支」的做法会让同一份组件在两条路径上有两套行为，而其中一套
+   * 永远没有测试盯着。
+   *
+   * 消费点：①「运行」按钮（试运行时把 api_id 透传给后端 → 写接口级变量）；
+   * ② 下面挂的 BankOpDialog（写入按钮的落库层级与文案）。
+   */
+  apiId?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -776,7 +790,13 @@ async function onRunOp(row: BankOperation) {
   runningId.value = row.id
   const t0 = performance.now()
   try {
-    const { data } = await runOperation(props.projectId, row.id, approval.requestCtx)
+    const { data } = await runOperation(props.projectId, row.id, {
+      request_ctx: approval.requestCtx,
+      // api_id 透传（4 路径矩阵第 3 行）：抽屉由接口页打开时这里带值 → 后端写
+      // 接口级变量；由 WorkbenchView 打开时不带 → 降级预览。**不勾
+      // write_project_vars**：这条路径只想看结果，不该动项目级共享变量。
+      api_id: props.apiId ?? undefined,
+    })
     const ms = Math.round(performance.now() - t0)
     runResult.value = data
     runResultView.value = buildStepTestResult(row, -1, ms, data)

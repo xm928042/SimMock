@@ -663,6 +663,7 @@
       v-model:visible="bankVisible"
       :readonly="readonly"
       :project-id="props.projectId || 0"
+      :api-id="props.modelValue?.api_id"
       @changed="onBankChanged"
     />
     <!-- 步骤行 ✏️ 专用：只开操作编辑弹窗，不连带开抽屉（2026-09-29 用户要求）。
@@ -673,6 +674,7 @@
       :project-id="props.projectId || 0"
       :readonly="readonly"
       :op="bankOpEditing"
+      :api-id="props.modelValue?.api_id"
       @saved="loadBankOps"
     />
   </div>
@@ -1077,7 +1079,13 @@ async function onTestStep(phase: 'pre' | 'post', opId: number, stepIdx: number) 
   testingStepIdx.value = { ...testingStepIdx.value, [phase]: stepIdx }
   const t0 = performance.now()
   try {
-    const { data } = await runOperation(pid, opId, approval.requestCtx)
+    const { data } = await runOperation(pid, opId, {
+      request_ctx: approval.requestCtx,
+      // api_id（4 路径矩阵第 2 行）：本组件永远在某个接口的上下文里（props.modelValue
+      // 就是那个接口的模板），所以这里带值 —— 接口级变量照写，而**不勾**
+      // write_project_vars（只想看结果，不动项目级共享变量）。
+      api_id: props.modelValue?.api_id ?? undefined,
+    })
     const ms = Math.round(performance.now() - t0)
     upsertResult(phase, buildStepTestResult(op, stepIdx, ms, data))
   } catch (e: any) {

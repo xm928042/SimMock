@@ -214,7 +214,11 @@
                    保存成功路径是直线且必然关弹窗，改它会牵连三处注释）。
 
                    图标 + 短文字（不学 ▶ 的纯图标）：这个按钮是本次改动的核心动作，
-                   可发现性优先；全称"试运行并写入全局变量"放 tooltip，工具栏塞不下。 -->
+                   可发现性优先；全称"试运行并写入全局变量"放 tooltip，工具栏塞不下。
+
+                   2026-10-14 二期：标签与 tooltip 都是**两版**（有 apiId 时这个
+                   按钮还会写当前接口的接口级变量，仍叫「写入全局」就是名不副实）。 -->
+
               <el-tooltip v-if="opForm.id" :content="writeRunTip" placement="top">
                 <span>
                   <el-button
@@ -222,7 +226,7 @@
                     :loading="writeRunLoading" :disabled="readonly || runDisabled"
                     @click="onRunAndWrite"
                   >
-                    <el-icon><upload /></el-icon>写入全局
+                    <el-icon><upload /></el-icon>{{ hasApiId ? '写入变量' : '写入全局' }}
                   </el-button>
                 </span>
               </el-tooltip>
@@ -537,11 +541,27 @@
                这里是静态文案、不查当前挂载状态：要知道"有没有接口挂我"得再加一个
                后端接口，为一行说明付这个代价不成比例。 -->
           <p class="op-var-global-hint">
-            <span class="hint-lead">勾「全局」= 写回全局变量</span>
-            （模板里用 <code>${vars.global.变量名}</code> 引用）。它由
-            <b>接口被真实调用</b>时写入：需先把本操作挂到某个接口的前置/后置步骤。
-            本弹窗的「试运行」只做预览，不写全局变量；要立刻写一次，用旁边的
-            「试运行并写入全局变量」。
+            <!-- 两版文案（2026-10-14 二期，spec §5.2）：有没有 api 上下文决定
+                 「不勾」是什么语义 —— 有接口上下文时不勾 = 写**当前接口**的接口级
+                 变量（立即落库）；没有时「不勾」= 不落库（降级预览）。
+                 无 apiId 时**只渲染 global 半句**，绝不渲染一个空的 interface
+                 区块 —— 渲染了用户会以为接口变量也写进去了。
+                 措辞里不出现"不落库"以外的第三种说法：旧模型「不勾 = 请求期不落库」
+                 在新模型已不成立（fallback 只进内存是唯一例外）。 -->
+            <template v-if="hasApiId">
+              <span class="hint-lead">不勾 = 写入当前接口的接口级变量（立即落库）｜勾 = 写项目级</span>
+              （模板里分别用 <code>${vars.interface.变量名}</code> /
+              <code>${vars.global.变量名}</code> 引用）。两者都由
+              <b>接口被真实调用</b>时写入：需先把本操作挂到某个接口的前置/后置步骤。
+              本弹窗的「试运行」只做预览、不落库；要立刻写一次，用旁边的「写入变量」。
+            </template>
+            <template v-else>
+              <span class="hint-lead">勾「全局」= 写回全局变量</span>
+              （模板里用 <code>${vars.global.变量名}</code> 引用）。它由
+              <b>接口被真实调用</b>时写入：需先把本操作挂到某个接口的前置/后置步骤。
+              本弹窗的「试运行」只做预览，不写全局变量；要立刻写一次，用旁边的
+              「试运行并写入全局变量」。
+            </template>
           </p>
           <div class="op-var-table" role="grid" aria-label="变量表">
             <div class="op-var-head" role="row">
@@ -948,6 +968,18 @@ const props = defineProps<{
    * `:readonly="readonly"` 的清单里各落一次。
    */
   readonly?: boolean
+  /**
+   * 当前接口 id（2026-10-14 二期，可空）。
+   *
+   * **有值** = 这个操作是在某个接口的上下文里被打开的（ExampleEditor 的前后置
+   * 步骤面板、由接口页打开的数据银行抽屉），于是写入按钮会把不勾「全局」的捕获
+   * **自动**写进该接口的接口级变量；**无值** = 全局入口（WorkbenchView 的数据银行
+   * 抽屉），降级为只写全局变量。
+   *
+   * 为什么是 prop 而不是从别处推：同一份「有没有接口上下文」既决定发不发 api_id、
+   * 又决定这里渲染哪一版文案，两处各推一次必然漂。
+   */
+  apiId?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -1479,25 +1511,36 @@ const runDisabled = computed(() => {
   return !opForm.value.http_url?.trim()
 })
 /**
- * 「试运行并写入全局变量」的提示。按钮本身有 v-if（只对已保存操作出现），
- * 所以这里不必重复"要先保存"那半句；只讲它比 ▶ 多做了什么、以及**会覆盖**。
+ * 写入按钮的提示（两版，2026-10-14 二期）。按钮本身有 v-if（只对已保存操作
+ * 出现），所以这里不必重复"要先保存"那半句；只讲它比 ▶ 多做了什么、以及**会覆盖**。
+ *
+ * 有 api 上下文时不勾的那半句必须点明"立即落库"：新模型**没有「不落库」选项**
+ * （旧模型「不勾 = 请求期不落库」已不成立），不说破的话用户会以为不勾就是"不写"。
  */
-const writeRunTip = computed(() =>
-  '用已保存的配置跑一次，把勾了「全局」的变量写进全局变量（同名变量会被覆盖）')
+const hasApiId = computed(() => props.apiId != null)
+const writeRunTip = computed(() => (hasApiId.value
+  ? '用已保存的配置跑一次：不勾「全局」的变量写入当前接口的接口级变量（立即落库），'
+    + '勾了的写进全局变量（同名变量会被覆盖）'
+  : '用已保存的配置跑一次，把勾了「全局」的变量写进全局变量（同名变量会被覆盖）'))
 const writeRunLoading = ref(false)
 
 /**
- * 试运行并写入全局变量。
+ * 写入按钮：试运行 + 落库（2026-10-14 二期起写**两层**）。
  *
  * 走 `run_operation` + `write_project_vars=true`，**不是** ▶ 试运行那条草稿链路：
  * 草稿端点（preview_operation）的契约是"不落库"，且它执行的是**表单里未保存的**
- * SQL。写入全局变量是项目级共享状态的改动，必须跑已保存的操作、由用户明确点下。
+ * SQL。写入是项目级/接口级共享状态的改动，必须跑已保存的操作、由用户明确点下。
+ *
+ * 落哪一层由 props.apiId 决定（spec §5.2 矩阵第 1 行）：有 api 上下文时接口级
+ * 变量自动写（无需勾选），全局变量仍要勾；没有 api 上下文时只写全局变量。
  *
  * 回报写入结果而不是只报"成功"：值超 65535 字节时后端会跳过该变量，不说的话
  * 用户看到"成功"却在整个项目里找不到它 —— 正是这次改造要消灭的那种
  * 「没写进去，也没人告诉我为什么」。
  */
 async function onRunAndWrite() {
+  // 带 api 上下文（有值）时接口级变量**自动**写入，无需用户勾任何东西 ——
+  // 这正是 4 路径矩阵第 1 行的语义（spec §5.2）。
   if (props.readonly) return
   const opId = opForm.value.id
   if (!opId) return
@@ -1507,21 +1550,39 @@ async function onRunAndWrite() {
   // 「没有勾选『全局』的变量」——而屏幕上那行复选框明明勾着，结论与界面相反。
   // 拦下来比放行后说反话要好：反话会让人怀疑自己眼睛。
   if (rulesFingerprint(opForm.value.captureRules) !== savedRulesFingerprint.value) {
-    ElMessage.warning('捕获规则有改动还没保存。请先点「保存」，再写入全局变量（写入用的是已保存的配置）')
+    ElMessage.warning('捕获规则有改动还没保存。请先点「保存」，再点写入（写入用的是已保存的配置）')
     return
   }
   writeRunLoading.value = true
   try {
-    const { data } = await runOperation(props.projectId, opId, null, true)
-    const written = Object.keys(data.written_vars || {})
-    const skipped = data.skipped_vars || []
+    const { data } = await runOperation(props.projectId, opId, {
+      write_project_vars: true,
+      // api_id 为 null/undefined 时 runOperation 不发这个键（后端按"没带 api
+      // 上下文"处理）——降级路径与一期逐字一致。
+      api_id: props.apiId ?? undefined,
+    })
+    // 两个命名空间分开报（2026-10-14 二期）：有 api 上下文时这一发会**同时**
+    // 写接口级与全局，合成一句会让用户分不清哪个变量落在哪一层 —— 而"落在哪
+    // 一层"决定了他要去哪个 Tab 找它。
+    const iWritten = Object.keys(data.interface_written_vars || {})
+    const gWritten = Object.keys(data.written_vars || {})
+    const writtenText = [
+      iWritten.length ? `接口级：${iWritten.join('、')}` : '',
+      gWritten.length ? `全局：${gWritten.join('、')}` : '',
+    ].filter(Boolean).join('；')
+    const skipped = [
+      ...(data.interface_skipped_vars || []), ...(data.skipped_vars || []),
+    ]
     if (skipped.length) {
       ElMessage.warning(
-        `已写入：${written.length ? written.join('、') : '（无）'}；`
+        `已写入：${writtenText || '（无）'}；`
         + `没写进去：${skipped.map((s) => `${s.name}（${s.reason}）`).join('；')}`,
       )
-    } else if (written.length) {
-      ElMessage.success(`已写入全局变量：${written.join('、')}`)
+    } else if (writtenText) {
+      ElMessage.success(`已写入：${writtenText}`)
+    } else if (hasApiId.value) {
+      // 带接口上下文却一条都没写：捕获规则全零命中，或这个操作压根没有规则。
+      ElMessage.info('这次没捕获到可写入的变量，本次未写入')
     } else {
       // 一条都没写：多半是没有任何规则勾了「全局」。这也是个结论，该说。
       ElMessage.info('没有勾选「全局」的变量，本次未写入任何全局变量')
@@ -1529,13 +1590,13 @@ async function onRunAndWrite() {
     // 通知抽屉刷变量列表：写入成功了，但变量 Tab 用的还是打开抽屉时那一份，
     // 不刷的话用户切过去看不到新变量，会再次以为"没写进去"——正是这次改造
     // 要消灭的那种结局。（DataBankDrawer 监听这个事件并 reload。）
-    if (written.length || skipped.length) emit('vars-written')
+    if (writtenText || skipped.length) emit('vars-written')
   } catch (e) {
     // 参数化操作（SQL 含 :request.*）这条路**没有** ▶ 试运行那套参数采集，
     // 后端会 400「需在 request_ctx…」。前端刻意不前置判定占位（判据的唯一真相
     // 是后端 sql_bind_placeholders，见 utils/bankWriteGuard.ts:108 的同一立场），
     // 所以只在这句后面补一条可操作的指引，不让用户对着一句 request_ctx 发呆。
-    const msg = errText(e, '写入全局变量失败')
+    const msg = errText(e, '写入变量失败')
     ElMessage.error(/request_ctx/.test(msg)
       ? `${msg}。该操作的 SQL 依赖请求上下文，请改用 ▶ 试运行（它会先采集参数）`
       : msg)

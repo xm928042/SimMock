@@ -82,9 +82,15 @@ async def test_tryrun_zero_hit_does_not_null_existing_global(session):
         rules=[{"var": "gtok", "path": "$.rows[9].gtok", "scope": "global"}])
 
     from app.routers.bank import _write_project_vars
-    written, skipped = await _write_project_vars(
-        session, p.id, op, {"rows": [{"gtok": "x"}]})
+    # 4 元组（2026-10-14 二期）：interface 两桶在前、global 两桶在后。
+    # `write_global=True` 必传：本文件钉的是**全局**写回路径，而新的缺省是
+    # False（接口级写入与它解耦，见 _write_project_vars 的签名说明）。
+    iface_w, iface_s, written, skipped = await _write_project_vars(
+        session, p.id, op, {"rows": [{"gtok": "x"}]}, write_global=True)
 
+    assert iface_w == {} and iface_s == [], (
+        "这条操作只有 global 规则，interface 两桶不该有东西：" + repr((iface_w, iface_s))
+    )
     assert await _value_of(session, p, "gtok") == "GOOD", (
         "零命中把既有全局值覆写成 NULL 了（数据丢失）"
     )
@@ -116,9 +122,10 @@ async def test_tryrun_mixed_hit_and_miss_only_writes_the_hit(session):
         ])
 
     from app.routers.bank import _write_project_vars
-    written, skipped = await _write_project_vars(
-        session, p.id, op, {"rows": [{"good": "v"}]})
+    iface_w, iface_s, written, skipped = await _write_project_vars(
+        session, p.id, op, {"rows": [{"good": "v"}]}, write_global=True)
 
+    assert iface_w == {} and iface_s == [], repr((iface_w, iface_s))
     assert written == {"good": "v"}, written
     assert skipped == [], skipped
     assert await _value_of(session, p, "good") == "v"

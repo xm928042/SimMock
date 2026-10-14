@@ -701,6 +701,15 @@ class OpRunRequest(BaseModel):
         default=None,
         description="可选请求上下文，用于绑定 SQL 里的 :request.* / :response.* 占位",
     )
+    # 调用方带来的 **api 上下文**（2026-10-14 二期）：带了它才写接口级变量。
+    # 顶层、与 request_ctx 并列 —— 它描述的是"这次试运行代表哪个接口"，不是请求
+    # 上下文的一部分（RequestCtx 里没有、也不该有 api/project 维度）。
+    # 缺省 None = 降级预览（WorkbenchView 那条全局入口路径）：只写 global，
+    # 绝不写 interface（滤除在 _write_project_vars，那里是硬约束的落点）。
+    api_id: int | None = Field(
+        default=None,
+        description="当前接口 id；带了才写接口级变量，且必须属于本项目（否则 404）",
+    )
     # 是否把 scope=global 的捕获写回 bank_variables（2026-10-12）。
     # **默认 false 且必须保持默认 false**：/run 另有 DataBankDrawer 的「运行」
     # 与 ExampleEditor 的「测试这一步」两个消费方，它们都只想看结果，不该
@@ -759,6 +768,14 @@ async def run_operation(
     from app.services.step_runner import execute_operation
 
     op = await _get_project_operation(session, project, op_id)
+    # 调用方带来的 api 上下文（可选）：带了就写接口级变量，且必须属于本项目。
+    # 归属校验放在这里 —— **数据源检查、写守卫、占位检查、真正执行之前**：api_id
+    # 非法时这一发根本不该跑 SQL（跑完再 404 等于替一个非法引用白做了一次查询，
+    # 写操作更糟）。判据复用 `_require_project_api`（与建/改变量同一句 404 文案，
+    # 不存在与不属于本项目回同一句，不泄露"这个 id 在别处存在"）。
+    api_id = getattr(body, "api_id", None)
+    if api_id is not None:
+        await _require_project_api(session, project, api_id)
     # 空 dict 与缺省同义：都不绑（与 bank_op_count 同一口径）
     binds = (body.request_ctx or None) if body is not None else None
     datasource = None
@@ -790,76 +807,138 @@ async def run_operation(
     await record_capture(
         session, project.id, op.id, op, capture, force=True,
     )
-    # 写回全局变量：**仅当调用方显式要**（见 OpRunRequest.write_project_vars）。
+    # 写回变量：两件事各由调用方决定（spec §5.2 的 4 路径矩阵）——
+    #   ① api_id 非 None 才写接口级变量（带了 api 上下文 = 这个捕获有所属接口）；
+    #   ② write_project_vars 才写全局变量（缺省 false，见 OpRunRequest 的说明）。
+    # 两个开关**解耦**：DataBankDrawer「运行」与 ExampleEditor「测试这一步」只带
+    # api_id，接口级变量照写而项目级共享变量一个都不动。
     # 放在 record_capture 之后：快照是既有行为，不该被后面的新增步骤波及。
+    write_global = bool(getattr(body, "write_project_vars", False))
+    iface_written: dict[str, Any] = {}
+    iface_skipped: list[dict[str, str]] = []
     written: dict[str, Any] = {}
     skipped_vars: list[dict[str, str]] = []
-    if bool(getattr(body, "write_project_vars", False)):
-        written, skipped_vars = await _write_project_vars(
+    if api_id is not None or write_global:
+        iface_written, iface_skipped, written, skipped_vars = await _write_project_vars(
             session, project.id, op, result,
+            api_id=api_id, write_global=write_global,
         )
     return OperationRunResult(
         op_type=op.op_type, result=result, capture=capture,
         written_vars=written, skipped_vars=skipped_vars,
+        interface_written_vars=iface_written,
+        interface_skipped_vars=iface_skipped,
     )
 
 
 async def _write_project_vars(
     session, project_id: int, op, result: Any,
-) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """把 scope=global 的捕获写回 bank_variables，并回报成败（试运行专用）。
+    *, api_id: int | None = None, write_global: bool = False,
+) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, Any], list[dict[str, str]]]:
+    """把捕获**按 scope** 写回 bank_variables，并回报成败（试运行专用）。
 
-    与 mock 链路的差别**只在可见性**：那条路把降级记进调用日志 steps_detail，
-    这条路（试运行）不产生调用日志，所以把清单放进 /run 响应体的
-    `written_vars` / `skipped_vars`。写回本身是同一套判据与 upsert
-    （`app/services/project_var_writeback`），不另写一份。
+    返回 **4 元组** `(interface_written, interface_skipped, global_written,
+    global_skipped)`。为什么是元组而不是 dict：键名会与响应字段名耦合（改一个要
+    改两处），而且拆桶靠调用方手里的两桶成员判定就够 —— `upsert_project_writes`
+    的 skipped 只回 `(name, value)`，**不带 scope**。
 
-    返回 `(写入成功的名→值, 未写入的 [{name, reason}])`。未写入目前只有一种
-    原因：值超 `MAX_WRITE_VALUE_BYTES` 字节。理由文案与 mock 链路的
-    steps_detail 逐字相同（同一个 `value_size_message`），两处不会说两种话。
+    ## 两个开关（spec §5.2 的 4 路径矩阵）
 
-    **零命中的规则（值 = None）既不在 `written` 也不在 `skipped`**：前者是谎报
+    - `api_id is not None` → 写接口级变量。**带了 api 上下文等价于"这个捕获有所属
+      接口"**，所以不需要第二个开关。接口级写入与 `write_project_vars` **解耦**：
+      「测试这一步」/ DataBankDrawer「运行」这两条路径只想看结果、不该动项目级
+      共享变量，但接口级变量照写。
+    - `write_global=True` → 写全局变量。缺省 False 且**必须保持缺省 False**：
+      /run 的三个消费方里只有 BankOpDialog 的写入按钮显式要它。
+
+    ## 🚨 `api_id is None` 时必须滤掉 interface 项（硬约束）
+
+    2026-10-14 Task 4 复审提出、不遵守则接线即炸。interface 现在是**缺省 scope**
+    （规则不写 scope 就是它），所以"操作里有 interface 规则 + 调用方没带 api
+    上下文"是常见组合；不滤的话这些项会带着 `api_id=None` 走进
+    `upsert_project_writes`，撞上它 Task 4 加的 loud 守卫（`scope='interface'`
+    且 `api_id is None` → `ValueError`）→ `/run` 500。
+
+    守卫本身**不许**放松：放松了接口级写入会静默命中并改写同名 global 行（值被
+    换、source 被翻成"自动写入"）。要滤的是**调用侧** —— 只有这一侧知道"这次
+    试运行有没有 api 上下文"。
+
+    ## 与 mock 链路的差别**只在可见性**
+
+    那条路把降级记进调用日志 steps_detail，这条路（试运行）不产生调用日志，所以
+    把清单放进 /run 响应体的 `written_vars` / `interface_written_vars` 等字段。
+    写回本身是同一套判据与 upsert（`app/services/project_var_writeback`），不另写
+    一份。
+
+    未写入目前只有一种原因：值超 `MAX_WRITE_VALUE_BYTES` 字节。理由文案与 mock
+    链路的 steps_detail 逐字相同（同一个 `value_size_message`），两处不会说两种话。
+
+    **零命中的规则（值 = None）既不在 written 也不在 skipped**：前者是谎报
     （它没写进去），后者会把原因说成"因值过大未写回"（spec §5.1 裁决 2：
     skipped 只有"值超限"一种原因）。看不见"没写"的那一项正是 spec 要的语义。
     """
-    # split_captures 会顺带算一遍 interface 桶（= 内存 bank 桶），这一遍的结果这里
-    # 用不上 —— 故意不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
-    # 消费 global 桶：迁移 0051 已把存量 scope=project 逐行改名成 global；接口级变量
-    # 的落库要带 api_id 维度（尚未接线），照旧不写。
-    _, _iface_values, proj_values = split_captures(op.capture_rules, result)
+    # split_captures 的第二个返回值与第一个同内容（内存桶 vs 落库桶），这里用
+    # 不上 —— 故意不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
+    # 迁移 0051 已把存量 scope=project 逐行改名成 global。
+    _, iface_values, global_values = split_captures(op.capture_rules, result)
     # 🚨 None **必须在这里滤掉**（spec §5.1 裁决 3 的第三处滤除点，2026-10-14 一期
     # 返工）：`split_captures`/`capture_values` 对**零命中**的规则给的是
     # `{name: None}`（不是"没有这一项"），下面组 writes 时不过滤就等于：一条语法
-    # 写错、命中不了的 global 规则，在用户点「试运行并写入全局变量」时把**同名
-    # 既有全局值覆写成 NULL**，而且返回体把它报成 `written={'gtok': None}` ——
-    # 「已写入」+ 值没了。真跑链路（mock 的 `execute_steps_detailed`）已滤，
-    # 这条试运行链路是直调 split_captures 的第二条写入路径，漏了它前两处白滤。
-    writes = {
-        name: {"value": value}
-        for name, value in proj_values.items()
-        if value is not None
-    }
-    # 一个真捕获都没有（整条规则全零命中）→ 无事可做，也不该报"写入了 0 个"。
-    # 放在滤除**之后**判：`if not proj_values` 会让 {name: None} 混进来走一遍 upsert。
+    # 写错、命中不了的规则，在用户点写入时把**同名既有值覆写成 NULL**，而且返回体
+    # 把它报成 `written={'gtok': None}` ——「已写入」+ 值没了。
+    # `writes` 的键就是变量名，所以同一次调用里同一个名字只能有一个 scope
+    # （spec §5.1 裁决 1：后写覆盖先写）—— global 在后，同名跨 scope 时落 global。
+    writes: dict[str, dict[str, Any]] = {}
+    # 滤除点就在这两个 if 上：`api_id is None` 时 interface 桶整个不进 writes。
+    if api_id is not None:
+        writes.update({
+            name: {"value": value, "scope": "interface"}
+            for name, value in iface_values.items() if value is not None
+        })
+    if write_global:
+        writes.update({
+            name: {"value": value, "scope": "global"}
+            for name, value in global_values.items() if value is not None
+        })
+    # 一个真捕获都没有（整条规则全零命中，或两个开关都没开）→ 无事可做，也不该
+    # 报"写入了 0 个"。放在滤除**之后**判：`if not global_values` 那种写法会让
+    # {name: None} 混进来白走一遍 upsert。
     if not writes:
-        return {}, []
+        return {}, [], {}, []
+    # 每条写入项的**实际** scope，拆 written/skipped 两桶都靠它：
+    #  - skipped 不带 scope（upsert 只回 (name, value)）；
+    #  - 同名跨 scope 时以**最后写入**的那个 scope 为准（上面后写覆盖先写），
+    #    照原桶成员直接判会把一个名字同时报进两个桶，其中一个是谎报。
+    scope_of = {name: item["scope"] for name, item in writes.items()}
     # 不传 source：2026-10-12 起 bank_variables.source 是受控枚举（手动/自动写入），
     # upsert_project_writes 一律写 SOURCE_AUTO，入参的 source 键没有读者。
     # "哪个操作改了这个变量"查调用日志 steps_detail，不塞在这张表里。
-    skipped = await upsert_project_writes(session, project_id, writes)
+    skipped = await upsert_project_writes(session, project_id, writes, api_id=api_id)
     skipped_names = {name for name, _ in skipped}
-    # `written` 也必须过同一道 None 滤除：它原先直接遍历 proj_values，被滤掉的
-    # 零命中项会以 `None` 的值原样出现在"写入成功"清单里（上面那条覆写的同案犯）。
-    written = {
-        name: serialize_write_value(value)
-        for name, value in proj_values.items()
-        if value is not None and name not in skipped_names
-    }
-    skipped_vars = [
-        {"name": name, "reason": value_size_message(name, value, action="因值过大未写回")}
-        for name, value in skipped
-    ]
-    return written, skipped_vars
+
+    def _written(values: dict[str, Any], scope: str) -> dict[str, Any]:
+        # `written` 也必须过同一道 None 滤除：它原先直接遍历原桶，被滤掉的零命中
+        # 项会以 `None` 的值原样出现在"写入成功"清单里（上面那条覆写的同案犯）。
+        return {
+            name: serialize_write_value(value)
+            for name, value in values.items()
+            if value is not None and scope_of.get(name) == scope
+            and name not in skipped_names
+        }
+
+    def _skipped_of(scope: str) -> list[dict[str, str]]:
+        return [
+            {"name": name, "reason": value_size_message(name, value, action="因值过大未写回")}
+            for name, value in skipped
+            if scope_of.get(name) == scope
+        ]
+
+    return (
+        _written(iface_values, "interface"),
+        _skipped_of("interface"),
+        _written(global_values, "global"),
+        _skipped_of("global"),
+    )
 
 
 class PreviewResult(OperationRunResult):

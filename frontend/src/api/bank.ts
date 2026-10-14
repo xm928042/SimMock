@@ -98,12 +98,20 @@ export interface OperationRunResult {
   result: unknown
   capture: Record<string, unknown>
   /**
-   * 本次写入 bank_variables 的变量名 → 值。**仅当调用 runOperation 时传了
-   * `writeProjectVars: true` 才可能有值**；否则恒为空对象。
+   * 本次写入的**全局**变量名 → 值。**仅当调用 runOperation 时传了
+   * `write_project_vars: true` 才可能有值**；否则恒为空对象。
    */
   written_vars?: Record<string, unknown>
-  /** 因值超限等原因**未**写入的变量：[{name, reason}]，同上受该开关约束。 */
+  /** 因值超限等原因**未**写入的**全局**变量：[{name, reason}]，同上受该开关约束。 */
   skipped_vars?: { name: string; reason: string }[]
+  /**
+   * 本次写入的**接口级**变量名 → 值（2026-10-14 二期）。
+   * **只要传了 `api_id` 就可能有值**，不需要 write_project_vars ——
+   * 「带 api 上下文」等价于「这些捕获有所属接口」，接口级落库与全局写入解耦。
+   */
+  interface_written_vars?: Record<string, unknown>
+  /** 因值超限等原因**未**写入的**接口级**变量：[{name, reason}]。 */
+  interface_skipped_vars?: { name: string; reason: string }[]
 }
 
 export interface BankVariable {
@@ -219,23 +227,36 @@ export function deleteOperation(projectId: number, id: number) {
 }
 /**
  * 试运行：真实执行并返回结果 + JSONPath 捕获。
- * requestCtx 可选，缺省时**不发 body**（与 2026-09-27 之前逐字一致）。
+ * `request_ctx` 可选，缺省时**不发 body**（与 2026-09-27 之前逐字一致）。
  * 形态见后端 OpRunRequest：query / headers / body / path / method，可选 response。
  *
- * `writeProjectVars`（2026-10-12）：把 scope=project 的捕获写回全局变量。
- * **默认不发，必须显式传 true** —— /run 另有 DataBankDrawer 的「运行」与
- * ExampleEditor 的「测试这一步」两个调用方，它们都只想看结果，不该顺手改掉
- * 项目级共享变量。只有 BankOpDialog 的「试运行并写入全局变量」传 true。
- * 传 true 时一定会发 body（哪怕没有 requestCtx），否则后端读不到这个开关。
+ * ## options（2026-10-14 二期：从位置参数改成对象，一次定死）
+ *
+ * 三个开关各由调用方决定，签名收成一个 options 对象而不是继续加位置参数 ——
+ * 三个调用点（BankOpDialog / DataBankDrawer / ExampleEditor）各写各的位置参数
+ * 迟早会串位（`(pid, id, ctx, true)` 里那个 true 是什么，读代码时看不出来）。
+ *
+ * - `write_project_vars`：把 **scope=global** 的捕获写回全局变量。
+ *   **默认不发，必须显式传 true** —— /run 另有 DataBankDrawer 的「运行」与
+ *   ExampleEditor 的「测试这一步」两个调用方，它们都只想看结果，不该顺手改掉
+ *   项目级共享变量。只有 BankOpDialog 的写入按钮传 true。
+ * - `api_id`：调用方的 **api 上下文**。带了它，后端就写**接口级**变量（无需
+ *   write_project_vars，两者解耦）；不带则降级为纯预览（WorkbenchView 那条
+ *   全局入口路径）。**null / undefined 都不发这个键**：后端判据是
+ *   `body.api_id is not None`，两者等价，不发让排障时 body 干净。
  */
 export function runOperation(
   projectId: number, id: number,
-  requestCtx?: Record<string, unknown> | null,
-  writeProjectVars?: boolean,
+  options?: {
+    request_ctx?: Record<string, unknown> | null
+    write_project_vars?: boolean
+    api_id?: number | null
+  },
 ) {
   const body: Record<string, unknown> = {}
-  if (requestCtx) body.request_ctx = requestCtx
-  if (writeProjectVars) body.write_project_vars = true
+  if (options?.request_ctx) body.request_ctx = options.request_ctx
+  if (options?.write_project_vars) body.write_project_vars = true
+  if (options?.api_id != null) body.api_id = options.api_id
   return api.post<OperationRunResult>(
     `/api/v1/projects/${projectId}/bank-operations/${id}/run`,
     Object.keys(body).length ? body : undefined,
