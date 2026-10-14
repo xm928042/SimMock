@@ -180,6 +180,8 @@ def summarize(results: list[dict]) -> dict:
         key = (r.get("attribution") or "unknown").split(":")[0]
         attrs[key] = attrs.get(key, 0) + 1
     hard = [r for r in results if r["tier"] != "simple"]
+    repeated = [r for r in results if r.get("repeat", 1) > 1]
+    unstable = [r["case_id"] for r in repeated if not r.get("repeat_stable")]
     return {
         "n": len(results),
         "semantic_ok": rate(results, "semantic_ok"),
@@ -193,6 +195,10 @@ def summarize(results: list[dict]) -> dict:
         "cached_tokens": sum(r.get("cached_tokens") or 0 for r in results),
         "effective_input": sum(r.get("effective_input") or 0 for r in results),
         "elapsed_s": round(sum(r.get("elapsed_s") or 0 for r in results), 1),
+        # 噪声底：重复采样下结论翻转的用例数（0 = 该配置下测量稳定）
+        "repeat_n": (repeated[0].get("repeat") if repeated else 1),
+        "unstable_cases": unstable,
+        "unstable_ratio": (round(len(unstable) / len(repeated), 4) if repeated else None),
     }
 
 
@@ -241,15 +247,26 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
                 "temperature": args.temperature, "max_attempts": args.max_attempts,
                 "results": results, "summary": summarize(results)}
 
+    repeat = max(1, getattr(args, "repeat", 1) or 1)
+
     async def one(case):
         nonlocal spent
-        async with sem:
-            if args.surface in ("template", "all") and case.get("surface") == "template":
-                r = await run_template_case(session, case, override, args.max_attempts)
-            else:
-                r = await run_sql_case(session, case, override, args.max_attempts)
-        spent += r.get("effective_input") or 0
-        return r
+        runs = []
+        for _ in range(repeat):
+            async with sem:
+                if args.surface in ("template", "all") and case.get("surface") == "template":
+                    r = await run_template_case(session, case, override, args.max_attempts)
+                else:
+                    r = await run_sql_case(session, case, override, args.max_attempts)
+            spent += r.get("effective_input") or 0
+            runs.append(r)
+        if repeat == 1:
+            return runs[0]
+        # 重复采样：**取多数**判定，并记录每次的原始结论（噪声底可从 flips 直接读出）
+        passes = [bool(x.get("semantic_ok")) for x in runs]
+        best = runs[passes.index(max(set(passes), key=passes.count))]
+        return {**best, "repeat": repeat, "repeat_semantic": passes,
+                "repeat_stable": len(set(passes)) == 1}
 
     for i, case in enumerate(cases):
         if args.budget_tokens and spent > args.budget_tokens:
@@ -385,6 +402,8 @@ def main() -> None:
     ap.add_argument("--provider", default="all")
     ap.add_argument("--surface", choices=["template", "sql", "all"], default="template")
     ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--repeat", type=int, default=1,
+                    help="每条用例重复采样 N 次取多数（压噪声底；N=1 时不重复）")
     ap.add_argument("--temperature", type=float,
                     help="覆盖采样温度。基准比较建议 0（默认不传=服务端 0.2）")
     ap.add_argument("--preflight", action="store_true")

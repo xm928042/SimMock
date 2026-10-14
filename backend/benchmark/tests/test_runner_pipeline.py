@@ -113,3 +113,25 @@ def test_replay_provider_keeps_unknown_cases(tmp_path):
     path.write_text(json.dumps(payload), encoding="utf-8")
     out = replay_provider(path, [])
     assert out["results"][0]["case_id"] == "gone"
+
+
+def test_summarize_reports_noise_floor():
+    """--repeat 的噪声统计：翻转用例数必须能从 summary 直接读出。"""
+    from benchmark.runner import summarize
+    results = [
+        {"case_id": "stable", "tier": "nested", "semantic_ok": True,
+         "repeat": 3, "repeat_semantic": [True, True, True], "repeat_stable": True},
+        {"case_id": "flaky", "tier": "nested", "semantic_ok": True,
+         "repeat": 3, "repeat_semantic": [True, False, True], "repeat_stable": False},
+        {"case_id": "single", "tier": "simple", "semantic_ok": True},
+    ]
+    s = summarize(results)
+    assert s["repeat_n"] == 3
+    assert s["unstable_cases"] == ["flaky"]
+    assert s["unstable_ratio"] == 0.5
+
+
+def test_summarize_without_repeat_has_no_noise_fields():
+    from benchmark.runner import summarize
+    s = summarize([{"case_id": "a", "tier": "simple", "semantic_ok": True}])
+    assert s["repeat_n"] == 1 and s["unstable_cases"] == [] and s["unstable_ratio"] is None
