@@ -14,7 +14,8 @@
     MOCKAPI_JWT_SECRET=$(python3 -c 'import secrets;print(secrets.token_hex(16))') \\
     backend/.venv/bin/python backend/scripts/seed_dev_dataset.py
 
-    --projects 20     项目数（默认 14）
+    --into-project grant-demo   把全部子数据灌进这个既有项目（不新建 demo-* 项目）
+    --projects 20     项目数（默认 14，仅在不带 --into-project 时生效）
     --scale 1.0       数据量倍数（日志/变量条数按此缩放）
     --clean           只清不建
 """
@@ -118,20 +119,39 @@ PNG_1PX = base64.b64encode(
 ).decode()
 
 
-async def _purge(session, project_ids: list[int]) -> None:
-    for model in (ApiExample, Api, Directory, BankOperation, BankVariable, Asset, RequestLog, AuditLog):
+async def _purge(session, project_ids: list[int], *, include_project: bool = False) -> None:
+    """清掉这些项目的子数据；include_project=True 时连项目行一起删。
+
+    注意 ApiExample 挂在 api_id 上（无 project_id），要按 api_ids 删。
+    """
+    api_ids = (await session.execute(select(Api.id).where(Api.project_id.in_(project_ids)))).scalars().all()
+    if api_ids:
+        await session.execute(delete(ApiExample).where(ApiExample.api_id.in_(list(api_ids))))
+    for model in (Api, Directory, BankOperation, BankVariable, Asset, RequestLog, AuditLog):
         await session.execute(delete(model).where(model.project_id.in_(project_ids)))
-    await session.execute(delete(Project).where(Project.id.in_(project_ids)))
+    if include_project:
+        await session.execute(delete(Project).where(Project.id.in_(project_ids)))
 
 
-async def run(n_projects: int, scale: float, clean_only: bool) -> int:
+async def run(n_projects: int, scale: float, clean_only: bool, into_code: str | None = None) -> int:
     engine = create_async_engine(os.environ["MOCKAPI_DB_URL"], echo=False)
     Session = async_sessionmaker(engine, expire_on_commit=False)
     async with Session() as session:
-        # ---- 幂等清理：只清 demo- 前缀的项目 ----
-        old = (await session.execute(select(Project.id).where(Project.code.like(f"{PREFIX}%")))).scalars().all()
+        # ---- 幂等清理 ----
+        if into_code:
+            # 灌进既有项目：只清**这个项目**的子数据（不动项目本身、不动别的项目）
+            target = (await session.execute(select(Project).where(Project.code == into_code))).scalar_one_or_none()
+            if target is None:
+                print(f"找不到 code={into_code} 的项目", file=sys.stderr)
+                await engine.dispose()
+                return 1
+            await _purge(session, [target.id])
+            await session.commit()
+            print(f"已清空项目 {into_code}(id={target.id}) 的子数据，准备重灌")
+        old = [] if into_code else (await session.execute(
+            select(Project.id).where(Project.code.like(f"{PREFIX}%")))).scalars().all()
         if old:
-            await _purge(session, list(old))
+            await _purge(session, list(old), include_project=True)
             await session.commit()
             print(f"清理旧演示项目 {len(old)} 个")
         if clean_only:
@@ -161,16 +181,24 @@ async def run(n_projects: int, scale: float, clean_only: bool) -> int:
 
         total = {"project": 0, "api": 0, "example": 0, "gvar": 0, "ivar": 0,
                  "op": 0, "asset": 0, "log": 0, "audit": 0, "dir": 0}
-        for i in range(n_projects):
-            name, desc = PROJECT_NAMES[i % len(PROJECT_NAMES)]
-            code = f"{PREFIX}{i + 1:02d}"
-            proj = Project(code=code, name=f"{name}", description=desc,
-                           base_path=f"/{code}", global_headers={"X-Demo": code},
-                           owner_id=owner_id, is_public=(i % 4 == 0), is_disabled=False,
-                           faker_locale=RNG.choice(["zh_CN", "en_US", "ja_JP"]), created_at=NOW)
-            session.add(proj)
-            await session.flush()
-            total["project"] += 1
+        if into_code:
+            plan = [(target, 0)]
+        else:
+            plan = []
+            for i in range(n_projects):
+                name, desc = PROJECT_NAMES[i % len(PROJECT_NAMES)]
+                code = f"{PREFIX}{i + 1:02d}"
+                proj = Project(code=code, name=f"{name}", description=desc,
+                               base_path=f"/{code}", global_headers={"X-Demo": code},
+                               owner_id=owner_id, is_public=(i % 4 == 0), is_disabled=False,
+                               faker_locale=RNG.choice(["zh_CN", "en_US", "ja_JP"]), created_at=NOW)
+                session.add(proj)
+                await session.flush()
+                total["project"] += 1
+                plan.append((proj, i))
+
+        for proj, i in plan:
+            code = proj.code
 
             # 目录（两级）
             dirs = []
@@ -189,7 +217,7 @@ async def run(n_projects: int, scale: float, clean_only: bool) -> int:
 
             # 数据银行操作（含两种 scope 的捕获规则）
             ops = []
-            for j in range(1 + i % 3):
+            for j in range(3 + i % 3):
                 op = BankOperation(
                     project_id=proj.id, name=f"{code}-操作{j + 1}",
                     op_type="http_request", http_method="GET",
@@ -208,7 +236,7 @@ async def run(n_projects: int, scale: float, clean_only: bool) -> int:
                 total["op"] += 1
 
             # 接口 + 模板
-            n_api = 5 + i % 6
+            n_api = 6 + i % 6
             for k in range(n_api):
                 method, path, aname = API_SEEDS[(i * 3 + k) % len(API_SEEDS)]
                 api = Api(project_id=proj.id, directory_id=RNG.choice(dirs).id, method=method,
@@ -328,8 +356,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--projects", type=int, default=14, help="项目数（默认 14）")
     p.add_argument("--scale", type=float, default=1.0, help="数据量倍数（日志/变量条数）")
     p.add_argument("--clean", action="store_true", help="只清不建")
+    p.add_argument("--into-project", default=None, metavar="CODE",
+                   help="把子数据灌进这个既有项目 code（如 grant-demo），不新建 demo-* 项目")
     a = p.parse_args(argv)
-    return asyncio.run(run(a.projects, a.scale, a.clean))
+    return asyncio.run(run(a.projects, a.scale, a.clean, a.into_project))
 
 
 if __name__ == "__main__":
