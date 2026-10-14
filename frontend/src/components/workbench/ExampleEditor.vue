@@ -536,6 +536,8 @@
     <function-library
       v-model:visible="functionVisible"
       :request-ctx="requestCtx"
+      :project-id="props.projectId"
+      :api-id="props.modelValue?.api_id"
       @insert="onInsertSnippet"
       @closed="focusTplEditor"
     />

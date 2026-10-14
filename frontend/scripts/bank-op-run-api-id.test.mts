@@ -32,6 +32,8 @@ const drawer = read('src', 'components', 'workbench', 'DataBankDrawer.vue')
 const example = read('src', 'components', 'workbench', 'ExampleEditor.vue')
 const workbench = read('src', 'views', 'WorkbenchView.vue')
 const guard = read('src', 'utils', 'bankWriteGuard.ts')
+const stepFmt = read('src', 'utils', 'stepTestFormat.ts')
+const stepsPane = read('src', 'components', 'workbench', 'ApiStepsPane.vue')
 
 let fails = 0
 let checks = 0
@@ -51,6 +53,23 @@ function slice(s: string, from: string, to: string): string {
   if (i < 0) return ''
   const j = s.indexOf(to, i + from.length)
   return j < 0 ? s.slice(i) : s.slice(i, j)
+}
+/**
+ * 取一段源码，**先断言这段真的取到了**，再交给调用方。
+ *
+ * 为什么必须有这个助手（2026-10-14 二期 Task 10 复审并入项）：本文件第 6/7 组是
+ * **否定式**断言（"签名里没有 api_id"、"挂载点没有 :api-id"），而 slice 找不到锚点时
+ * 返回空串 —— 空串上做否定断言**恒真**。实测把 WorkbenchView 的 `<data-bank-drawer`
+ * 改名（矩阵第 4 行的钉子整体消失）后，34 条断言仍全绿。
+ *
+ * 这是本仓记录过的同一个烂法（"形状守卫断言会跟着实现烂掉"）：否定式断言在目标消失时
+ * 会永真。判据是**锚点**而非被测目标本身 —— 锚点（函数名、组件标签）比"有没有多一个
+ * 属性"稳定得多，所以锚点丢失必须单独报红，不能悄悄降级成"通过"。
+ */
+function sliceOrFail(s: string, from: string, to: string, label: string): string {
+  const got = slice(s, from, to)
+  eq(got.length > 0, true, `前置：取到了「${label}」这段源码（否则后续否定式断言永真）`)
+  return got
 }
 
 // ---- 1) runOperation options 契约 ----
@@ -183,7 +202,8 @@ eq(
 )
 
 // ---- 6) 闸门不透传 api_id ----
-const guardSig = slice(guard, 'export async function approveOperationRun(', '): Promise<')
+const guardSig = sliceOrFail(guard, 'export async function approveOperationRun(', '): Promise<',
+                            'approveOperationRun 的签名')
 eq(
   /api_id/.test(guardSig), false,
   '★ approveOperationRun 的签名里没有 api_id（闸门不用它——最小改动）',
@@ -191,7 +211,7 @@ eq(
 
 // ---- 7) WorkbenchView 全局入口不传（降级） ----
 eq(
-  /:api-id/.test(slice(workbench, '<data-bank-drawer', '/>')), false,
+  /:api-id/.test(sliceOrFail(workbench, '<data-bank-drawer', '/>', 'WorkbenchView 的抽屉挂载点')), false,
   '★ WorkbenchView 的全局入口**不传** api-id（矩阵第 4 行：降级为只写全局）',
 )
 
@@ -222,6 +242,45 @@ eq(
 eq(
   /data\.interface_written_vars/.test(dialogRun) && /data\.written_vars/.test(dialogRun), true,
   '★ BankOpDialog 分别消费 interface_written_vars 与 written_vars',
+)
+
+// ---- 9) 矩阵第 2/3 行的**静默落库**必须当场说出来 ----
+// Task 9 复审 Important：步骤 ▷「测试这一步」与抽屉「运行」带 api 上下文时会把
+// 接口级变量**立即落库**（spec 显式语义，不是 bug），但 tooltip 只写「试运行」、
+// 结果面只列「捕获的银行变量」（不区分是否落库）—— 而操作编辑弹窗的 ▶ 又明说
+// 「只在本弹窗内预览，**不写**全局变量」。**同一个词「试运行」在两处语义相反**，
+// 用户会被骗：他以为只是看了一眼结果，实际上库已经改了。
+// 修法：响应里 interface_written_vars 非空时，结果面必须当场点明落了哪些、落到哪层。
+const buildFn = sliceOrFail(stepFmt, 'export function buildStepTestResult(', 'export function buildStepTestFailure',
+                            'buildStepTestResult 实现')
+eq(/interface_written_vars/.test(buildFn), true,
+  '★ buildStepTestResult 读了 interface_written_vars（静默落库的唯一线索）')
+eq(/writeNote/.test(buildFn), true,
+  '★ buildStepTestResult 产出 writeNote（否则结果面没有可渲染的东西）')
+eq(/已写入本接口的接口级变量/.test(stepFmt), true,
+  '★ 文案点明「本接口的接口级变量」——只说「已写入变量」用户不知道该去哪个 Tab 找')
+// 单点实现：两个调用点（步骤 ▷ / 抽屉「运行」）共用 buildStepTestResult，
+// 所以守卫钉的是**唯一那个 chokepoint**，而不是两处模板各钉一遍。
+const failFn = sliceOrFail(stepFmt, 'export function buildStepTestFailure(', '\n}\n',
+                           'buildStepTestFailure 实现')
+eq(/writeNote/.test(failFn), true, '★ 失败路径也回 writeNote（字段恒在，别让模板拿到 undefined）')
+eq(
+  /interface\.interface_written_vars|interface_written_vars/.test(stepFmt), true,
+  '前置：落库线索来自 interface_written_vars（不是 written_vars——那两条路径不勾写入）',
+)
+// 结果面渲染：两个消费点各一处
+eq(
+  /v-if="r\.writeNote"/.test(stepsPane), true,
+  '★ ApiStepsPane（步骤 ▷「测试这一步」）渲染 writeNote',
+)
+eq(
+  /v-if="runResultView\.writeNote"/.test(drawer), true,
+  '★ DataBankDrawer（抽屉「运行」）渲染 writeNote',
+)
+// 反面：不许把它塞进 tooltip 了事（tooltip 只在 hover 时可见，而落库是已经发生的事实）
+eq(
+  /content="试运行"/.test(drawer), true,
+  '前置：抽屉的按钮 tooltip 仍是「试运行」（本 task 不改它，改的是结果面）',
 )
 
 if (fails) {

@@ -271,8 +271,8 @@ async def _build_ctx_with_snapshot(
     # 口径与变量列表读端一致：owner / member / 管理员 / 公开项目读权限全放行，
     # 其余一律降级成"没有快照"（**不报错**：预览是辅助功能，不该因为没权限
     # 就让用户连普通模板都预览不了；他也没有合法理由看到这份快照）。
-    if not await _may_read_snapshots(session, user, project_id):
-        logger.warning("无权读取项目 %s 的捕获快照，预览降级为无快照", project_id)
+    if not await _may_read_project_vars(session, user, project_id):
+        logger.warning("无权读取项目 %s 的持久值，预览降级为无变量", project_id)
         return ctx, empty
     wanted_by_ns = _referenced_vars_by_ns(template)
     wanted = wanted_by_ns["global"]
@@ -379,8 +379,17 @@ async def _build_ctx_with_snapshot(
     )
 
 
-async def _may_read_snapshots(session: AsyncSession, user: Any, project_id: int) -> bool:
-    """调用方有资格读这个项目的快照吗（与 require_member 同一口径）。
+async def _may_read_project_vars(session: AsyncSession, user: Any, project_id: int) -> bool:
+    """调用方有资格读这个项目的**持久值**吗（与 require_member 同一口径）。
+
+    名字是 ``_may_read_project_vars`` 而不是 ``_may_read_snapshots``
+    （2026-10-14 二期 Task 10 改名）：这道闸在 ``_build_ctx_with_snapshot`` 里
+    位于**两条**读路径之前 —— ① 捕获快照（B 方案的结构样例）与 ② 变量表的
+    项目级/接口级持久值。一期返工给预览加了第 ② 条读路径（spec §5.3 的拆读），
+    旧名字只提快照，会让人以为变量表那条**另有闸门或不需要闸门**，
+    而它的泄露面一样实：换一个数字就能读到别的项目变量表里的真值。
+    （覆盖第 ② 条的用例：``tests/test_preview_vars_read_table.py`` 的两条
+    ``..._denies_non_member_...``。）
 
     自己实现而不复用 ``require_member``：那个是 FastAPI 依赖，要从 path 取
     project_id，而这里的 project_id 来自 **请求体**。判定规则逐条对齐 deps.py：
@@ -636,7 +645,7 @@ async def preview(
     传 ``project_id`` 时会把「上次快照」喂进 ``${vars.global.*}``（仍**不执行**
     前置步骤），并在 ``snapshot`` 里回传新鲜度标注所需的全部信息。
     ``project_id`` 是客户端传的：快照里含非敏感变量的真实片段，所以
-    读之前必须过成员闸（见 ``_may_read_snapshots``），否则换个数字就能读
+    读之前必须过成员闸（见 ``_may_read_project_vars``），否则换个数字就能读
     到别的项目捕获到的样例。
     传 ``api_id`` 时另把**该接口**的接口级持久值喂进 ``${vars.interface.*}``
     （两个命名空间各读各的表，见 ``_build_ctx_with_snapshot``）。

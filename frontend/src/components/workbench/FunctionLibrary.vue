@@ -128,6 +128,20 @@ const props = defineProps<{
   visible: boolean
   /** 父组件 ExampleEditor 的模拟请求上下文：用作表达式里 ${request.*} 的取值来源 */
   requestCtx?: RequestCtx
+  /**
+   * 项目 id：试运行要读变量表的持久值才能回显 `${vars.global.X}`。
+   * 不传 = 后端不读变量（`tryExpression` 的 `projectId` 缺省），
+   * 凡引用全局变量的表达式一律报未定义 —— 与 2026-10-13 之前那条"悬浮回显
+   * 不了值"的老 bug 是同一个形状（brief 原文：本组件连 projectId 都没传）。
+   */
+  projectId?: number | null
+  /**
+   * 接口 id：读**当前接口**的接口级持久值，喂 `${vars.interface.X}`。
+   * 与 projectId 并列且同一条取数链路 —— 只传 projectId 时接口级变量
+   * 恒判未定义，而真跑渲染得出（预览与真跑结论相反，用户会去"修"一个
+   * 本来正确的模板）。
+   */
+  apiId?: number | null
 }>()
 const emit = defineEmits<{
   (e: 'update:visible', v: boolean): void
@@ -274,6 +288,12 @@ async function onRun() {
     const { data } = await tryExpression({
       expression: unwrapTemplateExpr(expr.value),
       request: ctx,
+      // 与 ExampleEditor 的实时预览同一条取数链路：两个命名空间各读各的表
+      // （见 backend template_tools._build_ctx_with_snapshot）。不带这两个值
+      // 不是报错、是**静默**判未定义 —— 所以是接线守卫
+      // （scripts/preview-vars-api-id-wiring.test.mts）钉的对象。
+      projectId: props.projectId,
+      apiId: props.apiId,
     })
     result.value = data
   } finally {

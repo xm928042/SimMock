@@ -1494,6 +1494,9 @@ function emptyView(): StepTestResult {
   return {
     stepIdx: 0, opName: '', ok: true, ms: 0, status: '',
     kind: 'text', body: '', truncated: false,
+    // 本弹窗的 ▶ 试运行走 /preview，**不写任何变量**（写走 onRunAndWrite 的 /run），
+    // 所以这里恒为空 —— 与 hasPreview 的判据一致，不参与渲染。
+    writeNote: '',
   }
 }
 

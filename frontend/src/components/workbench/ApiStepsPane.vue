@@ -185,6 +185,10 @@
                Content-Type 兜底分出 json/xml/html/text -->
           <body-preview-box :text="r.body" :format="r.kind" />
           <p v-if="r.truncated" class="ad-steps-preview-truncated">响应体过长，预览只显示前 200KB</p>
+          <!-- 静默落库的反馈（2026-10-14 二期 Task 10 并入项）：这一步带 api 上下文时
+               会把接口级变量**立即写库**，而这块面板原先只说「试运行」+ 结果 ——
+               用户以为只是看了一眼，实际库已经改了。有落库就当场说清落了哪些。 -->
+          <p v-if="r.writeNote" class="ad-steps-preview-write">{{ r.writeNote }}</p>
         </div>
       </div>
     </section>
@@ -570,6 +574,13 @@ function addStep() {
   margin: 4px 0 0;
   font-size: 11px;
   color: #d29922;
+}
+/* 落库反馈：用「信息」色（不是警告色）——它是既定语义的告知，不是异常。
+   但必须与截断提示同级的显眼度：一行可读的正文，不能缩成浅灰小字。 */
+.ad-steps-preview-write {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--el-color-primary);
 }
 .ad-steps-fallback :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

@@ -164,6 +164,13 @@
             </div>
             <body-preview-box :text="runResultView.body" :format="runResultView.kind" />
             <p v-if="runResultView.truncated" class="db-run-truncated">响应体过长，预览只显示前 200KB</p>
+            <!-- 静默落库的反馈（2026-10-14 二期 Task 10 并入项，Task 9 复审 Important）：
+                 本抽屉的 ▶「运行」在接口页打开时会把接口级变量**立即写库**，而按钮
+                 tooltip 只写「试运行」、上面的「捕获的银行变量」也不区分是否落库 ——
+                 与操作编辑弹窗那句「只在本弹窗内预览，不写全局变量」语义相反。
+                 用**结果面的一行**而不是 ElMessage：这个结果是常驻弹窗，toast 会
+                 先消失、用户回头再看这块就又没有线索了。 -->
+            <p v-if="runResultView.writeNote" class="db-run-write">{{ runResultView.writeNote }}</p>
           </template>
         </el-dialog>
       </el-tab-pane>
@@ -1025,6 +1032,10 @@ async function onDeleteVar(row: BankVariable) {
 .db-run-detail, .db-run-ms { color: #909399; }
 .db-run-ms { margin-left: auto; }
 .db-run-truncated { margin: 4px 0 0; font-size: 11px; color: #e6a23c; }
+/* 落库反馈（与 ApiStepsPane 的 .ad-steps-preview-write 同一套口径：信息色、
+   与截断提示同级显眼度）——两处措辞由 stepTestFormat.writeNoteOf 单点产出，
+   所以这里只负责"看得见"。 */
+.db-run-write { margin: 6px 0 0; font-size: 12px; color: var(--el-color-primary); }
 .db-run-capture {
   margin-bottom: 8px;
 }

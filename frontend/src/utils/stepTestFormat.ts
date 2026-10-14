@@ -29,6 +29,31 @@ export interface StepTestResult {
   body: string
   /** body 因超长被截断（前端预览上限，非后端 1MB 截断） */
   truncated: boolean
+  /**
+   * 本次试运行**顺手落库**的接口级变量名单（非空 = 已写入）。
+   *
+   * 为什么必须有这个字段（2026-10-14 二期 Task 10 并入项，Task 9 复审 Important）：
+   * 带 api 上下文的两条路径（步骤 ▷「测试这一步」/ 抽屉「运行」）会把接口级变量
+   * **立即落库** —— 这是 spec 显式要的语义，但界面上原来只写「试运行」、结果面
+   * 只列「捕获的银行变量」（不区分是否落库），而操作编辑弹窗的 ▶ 又明说
+   * 「只在本弹窗内预览，**不写**全局变量」。**同一个词「试运行」在两处语义相反**，
+   * 用户以为只是看了一眼结果，实际库已经改了。所以有落库就当场说清落了哪些、
+   * 落到哪一层（哪一层决定他要去哪个 Tab 找它）。
+   *
+   * 恒为字符串（空串 = 没落库）：字段恒在，模板不必判 undefined。
+   */
+  writeNote: string
+}
+
+/**
+ * 「本次顺手落库了哪些接口级变量」那句话（空串 = 没落库）。
+ *
+ * 只提**接口级**：这两条路径都不勾 `write_project_vars`，全局桶恒空 ——
+ * 为它写一个永不渲染的分支比没有更坏（本项目对「永不渲染的分支」有明确判据）。
+ */
+function writeNoteOf(data: { interface_written_vars?: Record<string, unknown> | null } | null): string {
+  const names = Object.keys(data?.interface_written_vars || {})
+  return names.length ? `已写入本接口的接口级变量：${names.join('、')}` : ''
 }
 
 function headerOf(headers: unknown, name: string): string {
@@ -93,7 +118,8 @@ function dbSummary(result: Record<string, unknown>): string {
  */
 export function buildStepTestResult(
   op: BankOperation, stepIdx: number, ms: number,
-  data: { op_type?: string; result?: unknown } | null,
+  data: { op_type?: string; result?: unknown;
+          interface_written_vars?: Record<string, unknown> | null } | null,
 ): StepTestResult {
   const opName = op.name || `#${op.id}`
   const result = (data?.result ?? {}) as Record<string, unknown>
@@ -120,6 +146,7 @@ export function buildStepTestResult(
     kind,
     body: truncated ? rawBody.slice(0, PREVIEW_HIGHLIGHT_MAX) : rawBody,
     truncated,
+    writeNote: writeNoteOf(data),
   }
 }
 
@@ -136,5 +163,8 @@ export function buildStepTestFailure(
     kind: 'text',
     body: message,
     truncated: false,
+    // 失败时后端也可能已经落了库（写回在渲染之后）——但这条路径拿不到响应体
+    // （抛异常了），所以只能报空。宁可漏报也不猜：猜一个名单等于编造落库事实。
+    writeNote: '',
   }
 }
