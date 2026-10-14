@@ -102,3 +102,30 @@ def test_reflect_strips_code_fence():
     assert strip_fence("```\nhello\n```") == "hello"
     assert strip_fence("```markdown\nhello\n```") == "hello"
     assert strip_fence("hello") == "hello"
+
+
+def test_apply_spec_actually_changes_the_prompt():
+    """自查发现的 bug：run_variant 原先没应用变体 → 所有变体用同一份提示词。
+
+    这条测试钉住「apply_spec 真的会改变 ai_assist.build_system_prompt 的输出」。
+    """
+    from app.services import ai_assist
+
+    from benchmark.search import apply_spec
+    from benchmark.variants.sections import DEFAULT_ORDER
+
+    original = ai_assist.build_system_prompt
+    try:
+        baseline = original(intent="注册响应，返回 username", ui_lang="zh", mode="json")
+        apply_spec({"compact_fn_catalog": "hits", "order": list(DEFAULT_ORDER)})
+        compacted = ai_assist.build_system_prompt(intent="注册响应，返回 username",
+                                                  ui_lang="zh", mode="json")
+        assert compacted != baseline, "apply_spec 必须改变提示词"
+        assert len(compacted) < len(baseline) * 0.5, "hits 档应显著缩短"
+
+        apply_spec({"disable": ["fn_details", "knowledge"], "order": list(DEFAULT_ORDER)})
+        disabled = ai_assist.build_system_prompt(intent="注册响应，返回 username",
+                                                 ui_lang="zh", mode="json")
+        assert disabled != compacted, "换一个 spec 必须换一份提示词"
+    finally:
+        ai_assist.build_system_prompt = original

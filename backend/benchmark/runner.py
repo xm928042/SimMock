@@ -218,13 +218,23 @@ def apply_variant(name: str | None) -> None:
     ai_assist.build_system_prompt = load_variant(name)
 
 
-async def _run_provider(session, provider_row, cases, args, cache) -> dict:
-    """跑一个 provider 的全部用例（受信号量限流）。"""
+async def _run_provider(session, provider_row, cases, args, cache, out_path=None) -> dict:
+    """跑一个 provider 的全部用例（受信号量限流）。
+
+    out_path 不为空时**每跑完一条就落盘**——长跑中途挂掉不会丢已有结果
+    （2026-10-15 实测：一次 5 模型基线在第 3 个模型上静默死掉，因只在整轮结束才写盘，
+    前两个模型的进度虽然保住了，但那一轮的部分结果全丢）。
+    """
     override = build_override(provider_row)
     name = safe_name(provider_row)
     results: list[dict] = []
     spent = 0
     sem = asyncio.Semaphore(args.concurrency)
+
+    def payload() -> dict:
+        return {"config": name, "model": provider_row.model, "stage": args.stage,
+                "surface": args.surface, "variant": args.variant or "baseline",
+                "results": results, "summary": summarize(results)}
 
     async def one(case):
         nonlocal spent
@@ -242,12 +252,13 @@ async def _run_provider(session, provider_row, cases, args, cache) -> dict:
             break
         r = await one(case)
         results.append(r)
+        if out_path is not None:
+            out_path.write_text(json.dumps(payload(), ensure_ascii=False, indent=1),
+                                encoding="utf-8")
         mark = "OK " if r.get("semantic_ok") else ("UP " if is_upstream_failure(r.get("attribution")) else "FAIL")
         print(f"  [{i+1}/{len(cases)}] {mark} {r['case_id']} att={r.get('attempts')} "
               f"{r.get('elapsed_s')}s {str(r.get('attribution'))[:60]}")
-    return {"config": name, "model": provider_row.model, "stage": args.stage,
-            "surface": args.surface, "variant": args.variant or "baseline",
-            "results": results, "summary": summarize(results)}
+    return payload()
 
 
 async def main_async(args) -> None:
@@ -297,7 +308,11 @@ async def main_async(args) -> None:
                 print(f"[{name}] 无历史结果，跳过 replay")
                 continue
             print(f"[{name}] 开始")
-            payload = await _run_provider(session, row, cases, args, cache)
+            try:
+                payload = await _run_provider(session, row, cases, args, cache, out_path)
+            except Exception as e:  # noqa: BLE001 —— 单个 provider 崩掉不拖垮整轮
+                print(f"[{name}] 崩了：{type(e).__name__}: {e}")
+                continue
             out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
             s = payload["summary"]
             print(f"[{name}] 完成：语义 {s['semantic_ok']} 首轮 {s['first_pass']} "

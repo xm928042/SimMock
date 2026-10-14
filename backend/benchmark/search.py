@@ -124,21 +124,40 @@ async def successive_halving(run_variant, variants: list[dict], case_ids: list[s
     return {"champion": champion, "stopped": "converged", "spent": spent, "history": history}
 
 
+def apply_spec(spec: dict) -> None:
+    """把变体 spec 应用到 ai_assist（monkeypatch build_system_prompt）。
+
+    ⚠️ 必须在每次 `run_variant` **之前**调用——否则所有变体都会用同一份提示词，
+    搜索结果全是噪声（2026-10-15 自查发现的 bug）。
+    """
+    from app.services import ai_assist
+
+    from benchmark.variants.sections import apply_variant, render_sections
+
+    def patched(intent: str = "", knowledge_text: str = "",
+                ui_lang: str = "zh", mode: str = "json") -> str:
+        parts = render_sections(intent=intent, knowledge_text=knowledge_text,
+                                ui_lang=ui_lang, mode=mode)
+        return apply_variant(parts, spec)
+
+    ai_assist.build_system_prompt = patched
+
+
 # ---------------- CLI（Task 12 用） ----------------
 
-async def _run_variant_factory(session, providers, variant):
-    from benchmark.runner import run_template_case, summarize
+async def _run_variant_factory(session, providers):
     from benchmark.providers import build_override
+    from benchmark.reference import load_cases
+    from benchmark.runner import run_template_case, summarize
 
     overrides = [(p, build_override(p)) for p in providers]
+    all_cases = {c["id"]: c for c in load_cases(surface="template")}
 
     async def run(variant_spec: dict, case_ids: list[str]) -> dict:
-        from benchmark.reference import load_cases
-        from benchmark.variants.sections import apply_variant, render_sections
-
-        cases = [c for c in load_cases(surface="template") if c["id"] in set(case_ids)]
+        apply_spec(variant_spec)          # 关键：先换提示词，再跑
+        cases = [all_cases[cid] for cid in case_ids if cid in all_cases]
         results = []
-        for p, ov in overrides:
+        for _p, ov in overrides:
             for case in cases:
                 results.append(await run_template_case(session, case, ov, 1))
         return {"results": results, "summary": summarize(results),
@@ -167,7 +186,7 @@ async def _main_async(args) -> None:
         variants = generate_variants({"order": list(DEFAULT_ORDER)}, level=args.level)
         print(f"候选变体 {len(variants)} 个 × provider {len(providers)} 个 × 用例 {len(cases)} 条")
 
-        run = await _run_variant_factory(session, providers, None)
+        run = await _run_variant_factory(session, providers)
         rounds = tuple(int(x) for x in args.rounds.split(",")) if args.rounds else (8, 26, 36)
         out = await successive_halving(run, variants, [c["id"] for c in cases],
                                        round_sizes=rounds,
