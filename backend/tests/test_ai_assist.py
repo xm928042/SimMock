@@ -1363,3 +1363,24 @@ def test_lint_random_str_explicit_charset_ok():
     from app.services.ai_assist import lint_template
     assert lint_template('{"m": "${random_str(10, \'0123456789\')}"}') is None
     assert lint_template('{"m": "${random_str(10)}"}') is None
+
+
+def test_lint_js_operators_rejected():
+    """表达式是 **Python 语法**：`&&`/`||`/`? :` 都是确定性语法错误（实测）。
+
+    实测：`&&` → unexpected char '&'；`cond ? x : y` → unexpected char '?'。
+    正确写法：`and` / `or` / `x if cond else y`（Python 三目是支持的）。
+    """
+    from app.services.ai_assist import lint_template
+    for bad, code in (('{"a": "${x && y}"}', "lint_js_operator"),
+                      ('{"a": "${x || y}"}', "lint_js_operator"),
+                      ('{"a": "${x ? 1 : 2}"}', "lint_js_operator")):
+        err = lint_template(bad)
+        assert err is not None and code in err, bad
+
+
+def test_lint_python_operators_ok():
+    from app.services.ai_assist import lint_template
+    assert lint_template('{"a": "${x and y}"}') is None
+    assert lint_template('{"a": "${x or y}"}') is None
+    assert lint_template('{"a": "${1 if x else 2}"}') is None

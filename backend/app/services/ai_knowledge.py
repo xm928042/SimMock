@@ -36,6 +36,32 @@ _BUILTIN_ENTRIES: list[dict] = [
         ),
     },
     {
+        "anchor": "7.1b",
+        "title": "表达式是 Python 语法（不是 JS）",
+        "keywords": ["&&", "||", "三目", "三元", "?", "逻辑运算", "and", "or", "语法错误",
+                     "unexpected char", "条件表达式"],
+        "body": (
+            "- 表达式里用 `and` / `or` / `not`，**不要写 `&&` / `||` / `!`**（会报 unexpected char '&'）\n"
+            "- 三目运算符用 Python 写法 `x if 条件 else y`；**不要写 `条件 ? x : y`**"
+            "（会报 unexpected char '?'）\n"
+            "- 更复杂的分支优先用 `$if` / `$switch` 指令，而不是把长条件塞进表达式\n"
+            "- 比较：`==` `!=` `>` `<` `>=` `<=`；包含用 `in`；判空用 `== None` 或 `default()`"
+        ),
+    },
+    {
+        "anchor": "7.2b",
+        "title": "可能缺失的字段必须先 default() 兜底",
+        "keywords": ["未定义", "undefined", "变量未定义", "default", "缺失", "兜底",
+                     "query", "可选参数", "没传"],
+        "body": (
+            "- 请求里**可能没传**的字段（query 参数、可选请求体字段、可选请求头）在表达式里直接引用会报\n"
+            "  「变量未定义」——**不会**自动走 `$else`，也不会当成空串。\n"
+            "- 必须先兜底：`default(request.query.sort, '') == 'price'`、"
+            "`default(request.json.size, 10)`、`default(request.headers['X-Vip'], '') == 'true'`\n"
+            "- 只要需求里出现「没传就默认 X」「可选」「缺失时」这类字眼，对应的每个引用都要 `default()` 包住"
+        ),
+    },
+    {
         "anchor": "7.2",
         "title": "请求上下文 request.*",
         "keywords": ["request.json", "request.query", "request.headers", "request.body", "body_json", "path_params", "form", "client_ip", "请求头", "请求体", "路径参数"],
@@ -241,6 +267,12 @@ def knowledge_for_error(err: str | None) -> str | None:
             "- `random_str(10, '0-9')` 会把 `-` 当成一个普通字符，产出 `199-00090--` 这类值\n"
             "- 要数字写 `random_str(10, '0123456789')`；随机手机号直接用 `faker.mobile()`"
         )
+    if "lint_js_operator" in err or "unexpected char" in err:
+        e = entries.get("7.1b")
+        return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
+    if "变量未定义" in err or "undefined" in err.lower():
+        e = entries.get("7.2b")
+        return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
     return None
 
 

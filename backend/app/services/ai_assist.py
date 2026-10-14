@@ -1490,6 +1490,23 @@ def lint_template(template: str) -> str | None:
             "要数字请写 `'0123456789'`，要十六进制写 `'0123456789abcdef'`；"
             "随机手机号直接用 `faker.mobile()`。"
         )
+    # 4) 表达式是 **Python 语法**：`&&` / `||` / `? :` 都是确定性语法错误。
+    #    实测：`&&` → unexpected char '&'；`cond ? x : y` → unexpected char '?'。
+    for _expr in re.findall(r"\$\{(.*?)\}", template, flags=re.S):
+        # 先剥掉字符串字面量，避免把 'what?' 这类内容误判成三目
+        _stripped = re.sub(r"'[^']*'|\"[^\"]*\"", "", _expr)
+        for _bad, _fix in (("&&", "and"), ("||", "or")):
+            if _bad in _stripped:
+                return (
+                    f"[lint_js_operator] 表达式里的 `{_bad}` 不是平台语法："
+                    f"平台表达式是 **Python 语法**，请改用 `{_fix}`。"
+                )
+        if re.search(r"\S\s*\?\s*\S", _stripped) and ":" in _stripped:
+            return (
+                "[lint_js_operator] 表达式里的 `? :`（JS 三目）不是平台语法："
+                "平台表达式是 **Python 语法**，请改用 `x if 条件 else y`，"
+                "或用 `$switch` / `$if` 指令做分支。"
+            )
     # 函数名白名单：${ident(...)} 的 ident 必须是注册函数（DS 实测会幻觉出
     # faker_fns._FakerNamespace 这类内部对象路径，3 轮回喂无法自纠——
     # 基准 adversarial-05）。只拦"调用"顶层标识符，faker.* / request.* 等

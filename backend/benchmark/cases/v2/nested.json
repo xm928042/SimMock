@@ -503,7 +503,7 @@
    "tier": "nested",
    "surface": "template",
    "mode": "json",
-   "intent": "用户档案：请求体 role 是 admin 时，响应 profile 里 name 用随机中文姓名、email 用随机邮箱，并且额外给 badge 为 admin；role 不是 admin 时 name 和 email 同样随机生成，但不给 badge。",
+   "intent": "用户档案：请求体 role 是 admin 时，响应里 profile 对象的 name 用随机中文姓名、email 用随机邮箱，并在**响应顶层**额外给 badge 为 admin；role 不是 admin 时 name 和 email 同样随机生成，但不给 badge。",
    "probes": [
     {
      "name": "admin",
@@ -559,7 +559,7 @@
      ]
     }
    ],
-   "notes": "faker 函数 + 嵌套条件（用户 2026-10-15 补充场景）。随机值只断形态；badge 用 exists/absent 断分支。"
+   "notes": "faker 函数 + 嵌套条件（用户 2026-10-15 补充场景）。随机值只断形态；badge 用 exists/absent 断分支。 **实跑发现**：原需求「额外给 badge」没说层级，模型合理地放进了 profile 内 —— 已补「响应顶层」（2026-10-15）。"
   },
   {
    "id": "nested-08",
