@@ -53,6 +53,23 @@ from app.models.user import User  # noqa: E402
 from app.security import hash_password  # noqa: E402
 
 PREFIX = "demo-"
+
+# 演示操作的捕获规则（模块级常量：**可被测试直接断言**，2026-10-14 二期门 P1-1）。
+#
+# ⚠️ 路径必须带 `$.body.` 前缀：http_request 的结果形状是
+# `{status, headers, body, truncated}`（`step_runner.run_http_request` 的返回），
+# 而 `$.args.p` 这类路径是**响应正文**里的字段 —— 少了 `body.` 就永远零命中，
+# 演示操作跑成功却一个变量都捕不到（这正是 P1-1：种子数据自己就是坏的，
+# 于是"用演示库验收二期"这个前提根本不成立）。
+# 手册 :973 明写这个约定："正文里的 `$.data.token` 写进变量行是 `$.body.data.token`"。
+#
+# `tests/test_seed_capture_paths.py` 拿真实的 httpbin 响应形状跑一遍，
+# 断言三条路径**都命中**——那是这条注释的机器化版本。
+HTTP_DEMO_CAPTURE_RULES = [
+    {"var": "user_id", "path": "$.body.args.p", "scope": "interface"},
+    {"var": "api_token", "path": "$.body.headers.Host", "scope": "global"},
+    {"var": "trace_id", "path": "$.body.url", "scope": "interface"},
+]
 RNG = random.Random(20261015)
 NOW = datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -223,11 +240,7 @@ async def run(n_projects: int, scale: float, clean_only: bool, into_code: str | 
                     op_type="http_request", http_method="GET",
                     http_url=f"https://httpbin.org/get?p={code}", timeout_ms=5000, max_rows=100,
                     is_write=False, description="演示操作（外呼）",
-                    capture_rules=[
-                        {"var": "user_id", "path": "$.args.p", "scope": "interface"},
-                        {"var": "api_token", "path": "$.headers.Host", "scope": "global"},
-                        {"var": "trace_id", "path": "$.url", "scope": "interface"},
-                    ],
+                    capture_rules=[dict(r) for r in HTTP_DEMO_CAPTURE_RULES],
                     created_at=NOW,
                 )
                 session.add(op)

@@ -827,6 +827,22 @@ def bank_vars_from_snapshots(
         item = next(
             c for c in view.captures if str(c.get("var")) == var
         )
+        # 🚨 `type == "null"` 的条目**不进 bank**（2026-10-14 二期门对抗验证 P0-1）。
+        #
+        # 它是**零命中**的捕获规则留下的：`capture_values` 对没匹配上的规则给的是
+        # `{name: None}`，序列化后就是 `{"type": "null", "sample": "null"}`。
+        # 它表达的是"这条规则上次没匹配上"，**不是**"这个变量的值是 null"。
+        # 放进 bank 就等于宣称"快照有值"，于是 `_merge_global` 的
+        # `if name in bank and not persisted_newer: return` 会把变量表的持久值
+        # 挡在外面 —— 预览渲染 `null`，而真跑（`mock.py::_load_bank_vars` 只读表）
+        # 渲染真值，**同一个模板预览与真跑分叉**。
+        # 触发条件是"某条捕获规则上次零命中"，真实使用里很常见（可选字段、
+        # 只在部分响应里出现的 token），不是构造出来的边角。
+        #
+        # 只跳 `null`：**掩码项不受影响** —— 掩码（`sample == "***"`）的 `type`
+        # 是**真实类型**（str/number/…），不是 `"null"`。
+        if str(item.get("type") or "") == "null":
+            continue
         bank[var] = sample_to_preview_value(item)
         var_owner[var] = view.operation_id
 

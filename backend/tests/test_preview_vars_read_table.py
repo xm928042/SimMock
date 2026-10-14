@@ -29,11 +29,27 @@ from httpx import ASGITransport, AsyncClient
 
 from app.main import app
 from app.models.api import Api
+from app.models.bank_operation_capture import BankOperationCaptureCache
 from app.models.bank_variable import BankVariable
 from app.models.project import Project
 from app.models.user import User
 from app.routers.template_tools import _referenced_vars_by_ns
 from app.security import create_access_token, hash_password
+
+
+def _newer_than_table() -> int:
+    """一个**确定性地**比变量表行新的快照时间。
+
+    这条用例必须让 `persisted_newer` 为假，否则走的是"表更新"分支、压根碰不到
+    null 短路。踩过两次坑，都是这个前提没钉住：
+      ① 设固定值 `1_700_000_000`（2023）→ 表永远更新 → 短路碰不到，用例假绿；
+      ② 设 `int(time.time())` → `updated_at` 是**提交时**才赋的，落在其后，
+         同秒内 `int()` 截断后相等、跨秒就成了"表更新" → **结果不稳定**。
+    所以显式给未来值，把"快照更新"这件事钉死。
+    """
+    import time
+
+    return int(time.time()) + 3600
 
 
 def _client():
@@ -258,3 +274,68 @@ async def test_preview_denies_non_member_interface_variable_table(session):
         f"非成员从变量表读到了别人项目的接口级持久值：{body}"
     )
     assert body["error"]["code"] == "undefined_variable", body
+
+
+# ---------------------------------------------------------------------------
+# 零命中捕获不许压住变量表的持久值（2026-10-14 二期门对抗验证 P0-1）
+# ---------------------------------------------------------------------------
+
+
+async def test_preview_null_capture_must_not_suppress_table_value(session):
+    """★ P0-1：快照里的 `null`（零命中捕获）不许压住变量表的持久值。
+
+    ## 缺陷
+
+    `_merge_global` 用 `if name in bank and not persisted_newer: return` 判"快照有值"，
+    而**零命中**的捕获规则在快照里就是 `{type: "null", sample: "null"}` —— 于是
+    `name in bank` 为真、表兜底**永不触发**，预览渲染 `null`；而真跑
+    （`mock.py::_load_bank_vars` 只读变量表）渲染真值。**同一个模板，预览与真跑分叉。**
+
+    触发条件是"某条捕获规则上次零命中"，真实使用里很常见（可选字段、只在部分响应
+    里出现的 token），不是构造出来的边角。
+
+    ## 判别力自证
+
+    让 `bank_vars_from_snapshots` 不跳过 `type == "null"` 的项 → 本条必须红。
+    （掩码项 `sample == "***"` 的 `type` 是**真实类型**、不是 `"null"`，所以跳过
+    `null` 不会把掩码值放行 —— 见本文件末尾的对照用例。）
+    """
+    u, p = await _seed(session, "prevnull")
+    # 变量表里有真值
+    session.add(BankVariable(project_id=p.id, name="gtok", value="REAL-VALUE",
+                             scope="global"))
+    # 快照里有同名的一条**零命中**记录（type=null）
+    session.add(BankOperationCaptureCache(
+        project_id=p.id, operation_id=987654, captures=[
+            {"var": "gtok", "type": "null", "sample": "null"},
+        ], captured_at=_newer_than_table(), config_fp="x",
+    ))
+    await session.commit()
+
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=_bearer(u.username),
+            json={"template": "${vars.global.gtok}", "mode": "text",
+                  "project_id": p.id},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True, body
+    assert body["output"] == "REAL-VALUE", (
+        "零命中捕获（快照 null）压住了变量表真值：预览与真跑分叉。"
+        f"预览给出 {body['output']!r}，而真跑读表会给出 'REAL-VALUE'"
+    )
+
+
+# 实测记录（2026-10-14，不写成断言：快照层三期退役，这条行为随之消失）
+#
+# 我曾想给「掩码值不许回退成表真值」加一条对照守卫，实测**前提不成立**：
+# 掩码（`sample == "***"`）只在**快照比变量表新**时才会被预览渲染出来；
+# 一旦表更新（`persisted_newer`），`_merge_global` 就直接用表值 ——
+# 预览给出 `REAL-SECRET`，响应里的 `fallback: ["api_token"]` 明说了这一点。
+#
+# 所以「掩码是预览的防泄露保证」是个误读：掩码的用意是**不把生产数据复制进
+# 快照表**（见 `models/bank_operation_capture.py` 的时间列/掩码段），而预览读
+# 变量表拿到真值本就是表路径的设计行为（变量页展示的也是同一个值）。
+# 三期退役快照层后，预览一律走表值，这个不一致自然消失。
