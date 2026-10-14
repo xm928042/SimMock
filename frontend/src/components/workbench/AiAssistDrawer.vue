@@ -442,12 +442,12 @@ const props = defineProps<{
    *  静默消失 —— 用户填不了值，AI 试运行就把**正确的** `${vars.interface.*}`
    *  判成未定义（本 task 要修的那个 P0）。 */
   interfaceCaptureVars?: string[]
-  /** 当前**接口** id：接口级样例值的取数维度（未来的 `scope=interface&api_id=...`）。
+  /** 当前**接口** id：接口级样例值的取数维度（`scope=interface&api_id=...`）。
    *
-   *  与 Task 6 留下的 `interfaceCaptureVars` 同一手法：契约先立、消费后补。
-   *  `api/bank.ts::listVariables` 今天还不支持 `scope` / `api_id`（Task 8 的签名
-   *  改造领土，本 task 不动它），所以这个 prop 现在只是"接口级样例值该按哪个接口取"
-   *  的契约位；父组件已透传（`ExampleEditor.vue` 的 `:api-id`）。
+   *  2026-10-14 一期返工起**已消费**：`prefillSampleVars` 拿它去拉
+   *  `listVariables(projectId, { scope: 'interface', apiId })`，把该接口的持久值
+   *  预填进接口区（`api/bank.ts` 的 `VariableListQuery` 已加 scope / apiId 透传）。
+   *  父组件在 `ExampleEditor.vue` 用 `:api-id` 透传。
    *  缺省 null / undefined = 拿不到接口身份 —— 接口组**宁可留空手填**也不按名字
    *  去全表硬猜（猜错等于把别的接口的值喂给 AI，比留空更坏，见 prefill 注释）。 */
   apiId?: number | null
@@ -829,8 +829,7 @@ watch(
 )
 
 /**
- * 用变量表里的**当前值**预填「示例值」输入框（双键化后本函数管**全局组**那一半；
- * 接口组的取数见函数末尾的 TODO）。
+ * 用变量表里的**当前值**预填「示例值」输入框（两个命名空间**各拉各的**）。
  *
  * 这些值本来就持久化在库里（bank_variables.value，就是项目变量页维护的那批，
  * 实测 63 条里 59 条有值），而 AI 生成模板时的本地试运行
@@ -842,9 +841,13 @@ watch(
  * 冲掉。库里没有的变量名（capture_rules 写了但变量页没建）保持空 ——
  * 那种情况手填仍是唯一出路。
  *
- * Task 7 双键化后本函数只负责**全局组**（写进 globalSampleVars）：接口组的
- * 值要按「当前接口」取，而 listVariables 还没有 scope / api_id 参数 —— 见函数
- * 末尾的 TODO，在那之前接口组由用户手填。
+ * 2026-10-14 一期返工（spec §5.3 / §10）：接口组**不再留空**。
+ * `listVariables` 已支持 scope / api_id，于是两组各拉各的命名空间：
+ * global 组拉 `scope=global`，interface 组拉 `scope=interface&api_id=当前接口`。
+ * 为什么不能退一步"按名字从全表里硬匹配"：接口级行属于**哪个**接口只能由
+ * api_id 说，硬匹配会把别的接口的同名值填进来 —— AI 拿错值试运行通过、
+ * 真实运行却不同，比留空更坏。库里确实没有该接口的持久值时两个 dict 仍为空，
+ * 那时 AI 判 undefined 是**正确**的（prompt 里已明确"不要因为未定义就改写引用层级"）。
  */
 /**
  * 在途请求序号：只认最新一次打开的预填结果。
@@ -856,45 +859,76 @@ watch(
  */
 let prefillSeq = 0
 
+/**
+ * 拉一组命名空间的变量值，补进 `sink` 的空缺键。**分页拉全**。
+ *
+ * MAX_PAGE_SIZE=200 只是单页上限，项目变量更多时只拉第一页会让多出的
+ * captureVars 静默预填不到（失败也静默，用户完全无感）。captureVars 通常只有
+ * 几个，命中即止，多拉几页的成本接近零。
+ *
+ * `wanted` 是该命名空间的名单（global → captureVars，interface →
+ * interfaceCaptureVars）。**名单必须按命名空间分开喂**：两个命名空间允许同名，
+ * 混一套名单会让用户改接口级的值、全局级的框跟着变（`sample_vars` 双键化要
+ * 消灭的正是这个）。
+ */
+async function fillSampleVars(
+  projectId: number,
+  wanted: string[],
+  sink: Record<string, string>,
+  query: { scope: 'global' | 'interface'; apiId?: number | null },
+  seq: number,
+) {
+  let page = 1
+  while (true) {
+    const { data } = await listVariables(projectId, {
+      page, pageSize: MAX_PAGE_SIZE,
+      scope: query.scope,
+      apiId: query.apiId ?? undefined,
+    })
+    // 序号变了 = 抽屉又被开关过一轮，这批结果已经过时，别再写回（否则旧响应
+    // 会盖掉新一轮的）。原实现只 `++` 了序号却从不检查，这里是补上那一半。
+    if (seq !== prefillSeq) return
+    for (const item of data.items) {
+      // ⚠️ 只收**本命名空间**的行（服务端已按 scope 过滤，这是第二道）。
+      // 不加这道过滤时，与全局变量**同名**的接口级行会被当成全局值发出去 ——
+      // 两个命名空间互相串味正是本次双键化要消灭的东西。
+      if (item.scope !== query.scope) continue
+      // 写回前再判一次空：用户可能在请求在飞时填过了
+      if (wanted.includes(item.name) && !sink[item.name]) {
+        sink[item.name] = item.value ?? ''
+      }
+    }
+    const loaded = page * MAX_PAGE_SIZE
+    const allWantedFound = wanted.every((k) => sink[k] !== undefined)
+    // `!data.items.length` 也是终止条件：total 与实际行数不一致时（并发删除）
+    // 只看 loaded >= total 会空转翻页。
+    if (allWantedFound || loaded >= data.total || !data.items.length) return
+    page += 1
+  }
+}
+
 async function prefillSampleVars() {
   if (!props.projectId) return
-  const missing = captureVars.value.filter((k) => !globalSampleVars.value[k])
-  if (!missing.length) return
   const seq = ++prefillSeq
-  try {
-    // 分页拉全：MAX_PAGE_SIZE=200 只是单页上限，项目变量更多时只拉第一页
-    // 会让多出的 captureVars 静默预填不到（失败也静默，用户完全无感）。
-    // captureVars 通常只有几个，命中即止，多拉几页的成本接近零。
-    let page = 1
-    while (true) {
-      const { data } = await listVariables(props.projectId, { page, pageSize: MAX_PAGE_SIZE })
-      for (const item of data.items) {
-        // ⚠️ 只收**非接口级**的行：scope 缺省值就是 global，存量行进过 0051 迁移后
-        // 也是 global，两者都落在非 interface 一侧。不加这道过滤时，与全局变量
-        // **同名**的接口级行会被当成全局值发出去 —— 两个命名空间互相串味正是本次
-        // 双键化要消灭的东西（与 ExampleEditor 的 captureVarNames 同一套口径）。
-        if (item.scope === 'interface') continue
-        // 写回前再判一次空：用户可能在请求在飞时填过了
-        if (missing.includes(item.name) && !globalSampleVars.value[item.name]) {
-          globalSampleVars.value[item.name] = item.value ?? ''
-        }
-      }
-      const loaded = page * MAX_PAGE_SIZE
-      const allMissingFound = missing.every((k) => globalSampleVars.value[k] !== undefined)
-      if (allMissingFound || loaded >= data.total || !data.items.length) break
-      page += 1
-    }
-  } catch { /* 预填失败不打断用户：留空照常可以手填 */ }
-  // 接口组（`${vars.interface.*}`）**今天不自动预填**。TODO(Task 8)：
-  //   接口级值必须按「当前接口」取（`listVariables(projectId, { scope: 'interface',
-  //   api_id: props.apiId })`），而 `api/bank.ts::listVariables` 今天没有
-  //   scope / api_id 参数 —— 那是 Task 8 的签名改造领土，本 task 只做双键结构与
-  //   prompt（改签名会和 Task 8 打架）。
-  //   为什么不退一步"按名字从全表里硬匹配"：接口级行没有任何**前端可读**字段能
-  //   说明它属于哪个接口（`BankVariable` 未声明 api_id），硬匹配会把别的接口的同名
-  //   值填进来 —— AI 拿错值试运行通过、真实运行却不同，比留空更坏。
-  //   在那之前接口组由用户手填；留空时 AI 判 undefined 是**正确**的（库里确实没有
-  //   该接口的持久值），prompt 里已明确"不要因为未定义就改写引用层级"。
+  const projectId = props.projectId
+  // 两组各自只处理"名单里有、值还空着"的键；两组都空就一次请求都不发。
+  const missingGlobal = captureVars.value.filter((k) => !globalSampleVars.value[k])
+  const missingIface = interfaceCaptureVars.value.filter((k) => !ifaceSampleVars.value[k])
+  if (missingGlobal.length) {
+    try {
+      await fillSampleVars(projectId, missingGlobal, globalSampleVars.value,
+        { scope: 'global' }, seq)
+    } catch { /* 预填失败不打断用户：留空照常可以手填 */ }
+  }
+  // 接口组：**必须**带当前接口 id（spec §5.3 C7 裁决）。没有 apiId 就没有
+  // "该接口的持久值"可言，宁可留空让 AI 判 undefined（那是**正确**的结论），
+  // 也不去全表硬匹配 —— 拿别的接口的值试运行通过、真实运行却不同，更坏。
+  if (missingIface.length && props.apiId != null) {
+    try {
+      await fillSampleVars(projectId, missingIface, ifaceSampleVars.value,
+        { scope: 'interface', apiId: props.apiId }, seq)
+    } catch { /* 同上 */ }
+  }
 }
 
 /** REQ-054：日志"问 AI"槽（一次性）：打开抽屉时填入诊断提问 */

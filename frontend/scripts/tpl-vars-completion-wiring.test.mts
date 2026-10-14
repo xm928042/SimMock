@@ -15,7 +15,9 @@
 //      （interface 与 global 是两个层级，混一套名单会让用户引错层）
 //   9) 接口级名单**只收 scope !== 'global' 的规则**（用户报的 bug：global 规则
 //      混进来后，用户照补全写下的 `${vars.interface.x}` 后端渲染成未定义）
-//  10) AI 抽屉收的是**全局级**名单（第 8 个消费点，语义与另 7 处相反）
+//  10) AI 抽屉收的是**全局级**名单（第 8 个消费点，语义与另 7 处相反）——
+//      且两个输入区的 `v-if` **各吃各的名单**（2026-10-14 一期返工 P2：原先只钉了
+//      `v-for`，把接口区的 `v-if` 变异成 false / captureVars.length 都不红）
 
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +35,8 @@ const kved = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'Kv
 const mcr = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'MatchCondRow.vue'), 'utf8')
 // AI 助手抽屉（第 8 个消费点名单位：它的名单是**全局**语义，与另 7 处相反）
 const drawer = readFileSync(join(here, '..', 'src', 'components', 'workbench', 'AiAssistDrawer.vue'), 'utf8')
+// 变量列表的传输层：抽屉那两条按 scope 的查询要真的到得了后端，靠的是这里的透传。
+const bankApi = readFileSync(join(here, '..', 'src', 'api', 'bank.ts'), 'utf8')
 
 let fails = 0
 let checks = 0
@@ -400,15 +404,72 @@ eq(
     '★ 接口区输入框吃 interfaceCaptureVars 名单、写 ifaceSampleVars',
   )
   eq(
-    /if \(item\.scope === 'interface'\) continue/.test(drawer),
+    /if \(item\.scope !== query\.scope\) continue/.test(drawer),
     true,
-    '★ 全局组预填跳过接口级行（同名跨 scope 不许互相串味）',
+    '★ 预填只收本命名空间的行（同名跨 scope 不许互相串味——服务端已按 scope 过滤，这是第二道）',
   )
   eq(/喂 \$\{vars\.global\.变量名\}/.test(drawer), true, '★ 全局区块标题写着 vars.global.，与 payload 同口径')
   eq(/喂 \$\{vars\.interface\.变量名\}/.test(drawer), true, '★ 接口区块标题写着 vars.interface.，与 payload 同口径')
   // apiId：接口级样例值要按「当前接口」取 —— 契约位与父组件绑定都得在
   eq(/^  apiId\?: number \| null$/m.test(drawer), true, '★ AiAssistDrawer 声明了 apiId prop（接口级样例值的取数维度）')
   eq(/:api-id="props\.modelValue\?\.api_id"/.test(dTag), true, '★ ExampleEditor 把当前接口 id 透传给抽屉')
+
+  // ---- 接口区的 v-if 门控（2026-10-14 复审 P2：原先无人守）------------------
+  // 原先只钉了 `v-for` 那一行。把 `v-if` 变异成 `false`（整块永不渲染）或
+  // `captureVars.length`（吃**全局**名单当门控：一个只捕获接口级变量的操作
+  // captureVars 为空 → 接口区整块不渲染，用户根本没法填接口级样例值）都不红。
+  // 判据必须**同时**锚住 `v-if` 的取值与它所在的 el-form-item（锚在 `v-for`
+  // 那一行上会恒真——那一行的名单本来就是 interfaceCaptureVars）。
+  eq(
+    /v-if="interfaceCaptureVars\.length"[^>]*label="接口级变量示例值/.test(drawer),
+    true,
+    '★ 接口区 el-form-item 的 v-if 吃 interfaceCaptureVars.length（变 false / 换 captureVars 都红）',
+  )
+  eq(
+    /v-if="captureVars\.length"[^>]*label="全局变量示例值/.test(drawer),
+    true,
+    '★ 全局区 el-form-item 的 v-if 吃 captureVars.length（同理，按命名空间各吃各的名单）',
+  )
+
+  // ---- 预填的两条取数（2026-10-14 一期返工：接口组不再留空）-----------------
+  // 只发一次 global 请求时，正确的 `${vars.interface.x}` 在 AI 的本地试运行里
+  // 恒为「变量未定义」，AI 于是把它"修"成 global —— 这是本 task 修的 P0 的前端半边。
+  eq(
+    /\{ scope: 'global' \}, seq\)/.test(drawer),
+    true,
+    '★ 预填的全局组带 scope=global（缺了它后端按 global 处理，但守卫要钉住它显式声明）',
+  )
+  eq(
+    /\{ scope: 'interface', apiId: props\.apiId \}/.test(drawer),
+    true,
+    '★ 预填的接口组带 scope=interface + 当前 apiId（按当前接口取数，不当全局硬匹配）',
+  )
+
+  // ---- 传输层：`api/bank.ts::listVariables` 真的把 scope / api_id 发出去了吗 ----
+  // 抽屉那两条查询只是**声明**；不落到 params 上就是一次普通的全量拉取，用户
+  // 会看到"接口级样例值怎么填都不对"，而请求里一个 400/空列表都不出现。
+  // 三条一起看：类型收得下、scope 透传、api_id **只在 interface 时**发
+  //（后端对「非 interface 却带 api_id」是 400，发了就是把筛选栏用坏）。
+  eq(
+    /scope\?: 'global' \| 'interface'/.test(bankApi),
+    true,
+    '★ VariableListQuery 声明了 scope（只有 global/interface 两个值）',
+  )
+  eq(
+    /apiId\?: number/.test(bankApi),
+    true,
+    '★ VariableListQuery 声明了 apiId',
+  )
+  eq(
+    /scope: scope \|\| undefined,/.test(bankApi),
+    true,
+    '★ listVariables 把 scope 透传进 params（漏了 = 后端按 global 返回，接口组永远预填不到）',
+  )
+  eq(
+    /api_id: scope === 'interface' \? \(apiId \?\? undefined\) : undefined,/.test(bankApi),
+    true,
+    '★ listVariables 只在 scope=interface 时发 api_id（无条件发会被后端 400）',
+  )
 }
 
 if (fails) {

@@ -215,6 +215,27 @@ function roundTrip(
       yes(/前缀是多余的/.test(viBare.error), '裸 interface.X：指路说明前缀多余（不勾全局就是接口级）')
       yes(!viBare.error.includes('不合法：字母开头'), '裸 interface.X：不再是那句只剩判词的话术')
     }
+    // ★ 2026-10-14 一期返工 P2：**勾着「全局」**再手抄 `interface.token`。
+    //   旧实现里 `if (isProject)` 那支排在 `bare.startsWith('interface.')` 之前，
+    //   于是用户拿到的是「`global.` 后须接裸名」——指的是**另一个**命名空间。
+    //   他照着这句改，真实错因（点错了「全局」）永远暴露不出来，token 会被写进
+    //   项目级桶、下次请求不再是"只挂在本接口上"的值。
+    //   前缀与勾选是两个独立维度，指路必须同时说清。
+    const viBareGlobal = buildCaptureRules([{ var: 'interface.token', path: '$.a', regex: '', global: true }])
+    yes(!viBareGlobal.ok, '裸 interface.X + 勾了全局 → 拒')
+    if (!viBareGlobal.ok) {
+      yes(/前缀是多余的/.test(viBareGlobal.error), '★ 勾着全局时仍走 interface 那一支指路（分支顺序守卫）')
+      yes(!/`global\.` 后须接裸名/.test(viBareGlobal.error),
+        '★ 不再答成「global. 后须接裸名」——那句话指的是另一个命名空间（变异：调回旧顺序即红）')
+      yes(/不勾「全局」/.test(viBareGlobal.error) && /项目级才勾/.test(viBareGlobal.error),
+        '★ 两句都给出：不勾=接口级、勾=项目级（用户才知道要动的是勾选框而不是前缀）')
+    }
+    // 两个前缀同写（`global.` 已被剥掉）：额外点一句，别让用户以为只有一个前缀问题
+    const viBoth = buildCaptureRules([{ var: 'global.interface.token', path: '$.a', regex: '' }])
+    yes(!viBoth.ok, 'global.interface.X → 拒')
+    if (!viBoth.ok) {
+      yes(/不能同时写/.test(viBoth.error), '★ 两个前缀同写时额外说明（否则用户改掉一个还会二次挨打）')
+    }
     // ★ 建议裸名本身不合法（含点/中文/数字开头）时，不能把它直接递出去让用户二次挨打
     const vbad = buildCaptureRules([{ var: 'vars.global.a.b', path: '$.a', regex: '' }])
     yes(!vbad.ok, 'vars.global.a.b → 拒')

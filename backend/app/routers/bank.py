@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from jsonpath_ng import parse as jsonpath_parse
 from jsonpath_ng.exceptions import JsonPathLexerError, JsonPathParserError
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -560,7 +560,14 @@ async def bank_usage(project: ProjectDep, session: SessionDep) -> BankUsage:
     )
     variables = (
         (await session.execute(
-            select(BankVariable).where(BankVariable.project_id == project.id)))
+            select(BankVariable).where(
+                BankVariable.project_id == project.id,
+                # 只出项目级（第四个读端，2026-10-14 一期返工）。上面 `var_use` 数的是
+                # `${vars.global.X}` 的引用，接口级行进这张清单只会得到**恒为 0** 的
+                # 「使用次数」——清单本身在说"这个变量没人用"，而它根本不在这个命名
+                # 空间里，是句会误导人的统计。
+                _project_scope_clause(),
+            )))
         .scalars()
         .all()
     )
@@ -810,24 +817,43 @@ async def _write_project_vars(
     返回 `(写入成功的名→值, 未写入的 [{name, reason}])`。未写入目前只有一种
     原因：值超 `MAX_WRITE_VALUE_BYTES` 字节。理由文案与 mock 链路的
     steps_detail 逐字相同（同一个 `value_size_message`），两处不会说两种话。
+
+    **零命中的规则（值 = None）既不在 `written` 也不在 `skipped`**：前者是谎报
+    （它没写进去），后者会把原因说成"因值过大未写回"（spec §5.1 裁决 2：
+    skipped 只有"值超限"一种原因）。看不见"没写"的那一项正是 spec 要的语义。
     """
     # split_captures 会顺带算一遍 interface 桶（= 内存 bank 桶），这一遍的结果这里
     # 用不上 —— 故意不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
     # 消费 global 桶：迁移 0051 已把存量 scope=project 逐行改名成 global；接口级变量
     # 的落库要带 api_id 维度（尚未接线），照旧不写。
     _, _iface_values, proj_values = split_captures(op.capture_rules, result)
-    if not proj_values:
+    # 🚨 None **必须在这里滤掉**（spec §5.1 裁决 3 的第三处滤除点，2026-10-14 一期
+    # 返工）：`split_captures`/`capture_values` 对**零命中**的规则给的是
+    # `{name: None}`（不是"没有这一项"），下面组 writes 时不过滤就等于：一条语法
+    # 写错、命中不了的 global 规则，在用户点「试运行并写入全局变量」时把**同名
+    # 既有全局值覆写成 NULL**，而且返回体把它报成 `written={'gtok': None}` ——
+    # 「已写入」+ 值没了。真跑链路（mock 的 `execute_steps_detailed`）已滤，
+    # 这条试运行链路是直调 split_captures 的第二条写入路径，漏了它前两处白滤。
+    writes = {
+        name: {"value": value}
+        for name, value in proj_values.items()
+        if value is not None
+    }
+    # 一个真捕获都没有（整条规则全零命中）→ 无事可做，也不该报"写入了 0 个"。
+    # 放在滤除**之后**判：`if not proj_values` 会让 {name: None} 混进来走一遍 upsert。
+    if not writes:
         return {}, []
     # 不传 source：2026-10-12 起 bank_variables.source 是受控枚举（手动/自动写入），
     # upsert_project_writes 一律写 SOURCE_AUTO，入参的 source 键没有读者。
     # "哪个操作改了这个变量"查调用日志 steps_detail，不塞在这张表里。
-    writes = {name: {"value": value} for name, value in proj_values.items()}
     skipped = await upsert_project_writes(session, project_id, writes)
     skipped_names = {name for name, _ in skipped}
+    # `written` 也必须过同一道 None 滤除：它原先直接遍历 proj_values，被滤掉的
+    # 零命中项会以 `None` 的值原样出现在"写入成功"清单里（上面那条覆写的同案犯）。
     written = {
         name: serialize_write_value(value)
         for name, value in proj_values.items()
-        if name not in skipped_names
+        if value is not None and name not in skipped_names
     }
     skipped_vars = [
         {"name": name, "reason": value_size_message(name, value, action="因值过大未写回")}
@@ -1192,6 +1218,33 @@ def _variable_read(var: BankVariable) -> VariableRead:
     return out
 
 
+def _project_scope_clause():
+    """「这一行是**项目级**变量」的 WHERE 片段（读端共用，别再各写一份）。
+
+    🚨 2026-10-14 一期返工：接口级行（`scope='interface'` + `api_id`）进表后，
+    四个读端原先只按 `project_id` 查，于是**接口级行被当成项目级**端出去 ——
+    一次 mock 请求写入 `('itok','interface',api=1)` 之后：
+
+    - `${vars.global.` 的补全名册里出现 `itok`，用户照补全写下的
+      `${vars.global.itok}` 在真实渲染里必 500/报未定义；
+    - 项目变量页把它列出来并允许编辑（改的是**别的接口**的接口级值）；
+    - 新建同名项目级变量被假 409 挡住（冲突来自那个接口级行）。
+
+    判据取「声明的 scope 是 global」**或**「物理槽位是 api_key=0（api_id IS NULL）」
+    的**并集**：两者分别由 `upsert_project_writes`（写 scope）与模型层唯一约束
+    （槽位 = `COALESCE(api_id, 0)`）保证，正常数据下等价。用并集而不是交集，
+    是因为漏掉一行**真**项目级变量的代价（变量页看不见、模板引用了却渲染未定义）
+    远大于多列一行脏数据；脏数据那条则由 `create_variable` 的 scope↔api_id
+    一致性校验挡在写入侧。
+    """
+    return or_(BankVariable.scope == "global", BankVariable.api_id.is_(None))
+
+
+def _interface_scope_clause(api_id: int):
+    """「这一行是**该接口**的接口级变量」的 WHERE 片段（与上面成对）。"""
+    return and_(BankVariable.scope == "interface", BankVariable.api_id == api_id)
+
+
 @router.get("/projects/{project_id}/bank-variables", response_model=VariablePage)
 async def list_variables(
     project: ProjectDep,
@@ -1206,6 +1259,20 @@ async def list_variables(
         None,
         description="按来源精确筛选；不传=全部。仅接受：手动 / 自动写入，其它值 400",
     ),
+    # ⚠️ 与 source 同款：不用 Literal（那会先出 422，破坏本文件统一的 400 口径）。
+    # 缺省解析成 global 是 spec §6.2 写死的**硬契约**：ProjectVarsView、
+    # AiAssistDrawer 预填、DataBankDrawer 全局 Tab 与 e2e global-vars-source
+    # 都不传 scope，而它们要的全是项目级。
+    scope: str | None = Query(
+        None,
+        description="按作用域筛选；不传=global（项目级）。仅接受 global / interface，"
+                    "其它值 400；scope=interface 必须同时传 api_id",
+    ),
+    api_id: int | None = Query(
+        None,
+        description="接口 id；只在 scope=interface 时可用（缺了它接口级查询是 400，"
+                    "而不是「返回全部接口的行」）",
+    ),
     masked: bool = False,
 ):
     """变量列表：默认 20 条/页，支持按变量名模糊搜索、按来源精确筛选。
@@ -1215,6 +1282,20 @@ async def list_variables(
 
     实现与 `routers/assets.py::list_assets` 同构，理由逐条抄在下面 ——
     那个 docstring 是这两处分页端点的唯一真源，改一处就要看另一处。
+
+    ## 作用域：缺省 global，interface 必须点名 api_id（2026-10-14 一期返工）
+
+    缺省**只出项目级**（判据见 `_project_scope_clause`）：这个端点的三个既有
+    调用方（ProjectVarsView 两张表、AiAssistDrawer 预填、DataBankDrawer 全局
+    Tab）要的都是项目级，接口级行混进来会让它们把**别的接口**的值当成项目变量
+    展示、甚至当样例值发给 AI。
+
+    `scope=interface` 时必须显式给 `api_id`，否则 **400**：接口级变量的身份是
+    (api, name) 两元组，没给 api 就谈不上"这批是不是该接口的" —— 「返回空列表」
+    与「返回全部接口的行」都是**答非所问**（前者在说"该接口没有"，后者把别人的
+    值端出去），让实现者各自发明一种的坏处远大于一句明确的 400。
+    同理，`api_id` 配到非 interface 的 scope 上也是 400：静默忽略一个筛选条件，
+    用户会以为筛过了。
 
     ## 筛选为什么必须落在这一层（而不是前端过滤 rows）
 
@@ -1274,6 +1355,27 @@ async def list_variables(
             where.append(BankVariable.source == SOURCE_MANUAL)
         else:
             where.append(BankVariable.source != SOURCE_MANUAL)
+    # 作用域筛选（见 docstring 的「作用域」一节）。不传 scope = global，这是硬契约。
+    want_scope = (scope or "global").strip() or "global"
+    if want_scope not in ("global", "interface"):
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"作用域筛选只支持 global / interface，收到 {want_scope!r}",
+        )
+    if want_scope == "interface":
+        if api_id is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "查询接口级变量必须显式传 api_id（scope=interface 不带 api_id 无处可查）",
+            )
+        where.append(_interface_scope_clause(api_id))
+    else:
+        if api_id is not None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                f"api_id={api_id} 只在 scope=interface 时可用；查项目级变量不要传 api_id",
+            )
+        where.append(_project_scope_clause())
     total = int(
         (
             await session.execute(
@@ -1315,6 +1417,13 @@ async def list_variable_names(project: ProjectDep, session: SessionDep):
 
     权限与 ``list_variables`` 一致：项目成员（require_member，非成员 403）。
 
+    ## 只出**项目级**（2026-10-14 一期返工，spec §6.2）
+
+    这个名册的唯一消费者是 ``${vars.global.`` 的联想。接口级行混进来是**会撒谎**
+    的补全：用户照它写下的 ``${vars.global.itok}`` 在真实渲染里取不到值（那个
+    ``itok`` 挂在某个接口下），于是"补全教了、引擎不认"。接口级的联想走另一份
+    名单（TemplateEditor 的 ``captureVars``），两条通道各管各的命名空间。
+
     ⚠️ 路由顺序：本端点必须注册在 ``/bank-variables/{var_id}``（PUT/DELETE）
     **之前**。FastAPI 按注册顺序匹配，`names` 会被 `{var_id}` 吃掉，
     而那条上只挂了 PUT/DELETE → 返回 405 Method Not Allowed 而不是本端点。
@@ -1322,7 +1431,10 @@ async def list_variable_names(project: ProjectDep, session: SessionDep):
     rows = (
         await session.execute(
             select(BankVariable)
-            .where(BankVariable.project_id == project.id)
+            .where(
+                BankVariable.project_id == project.id,
+                _project_scope_clause(),
+            )
             .order_by(BankVariable.name)
         )
     ).scalars().all()
@@ -1343,17 +1455,58 @@ async def list_variable_names(project: ProjectDep, session: SessionDep):
 async def create_variable(
     project: ProjectWriteDep, session: SessionDep, payload: VariableCreate
 ):
+    """新建变量。**查重按 (project_id, 槽位, name) 三元**，跨作用域同名合法。
+
+    ## 为什么不能只按 (project_id, name) 查（2026-10-14 一期返工）
+
+    那个写法在接口级行进表之后就**撒谎**了：某接口的接口级 ``itok`` 会让用户在
+    项目变量页新建**同名项目级**变量时收到一句「已存在，请直接编辑」——而变量页
+    上半条 ``itok`` 都看不见（列表只出项目级），用户拿着这句话无从下手。
+    判据用 ``api_key``（= 模型层生成列 ``COALESCE(api_id, 0)``），与唯一约束
+    ``uq_bank_variables_project_api_name`` 逐字同源：global 落 0 号槽、每个
+    interface 落各自 api 的槽，同名才有得共存。
+
+    ## scope ↔ api_id 一致性
+
+    ``scope='interface'`` 必须带 ``api_id``、``scope='global'`` 必须不带，矛盾
+    一律 400（spec §6.2）。这不是洁癖：``interface`` + ``api_id=NULL`` 会掉进
+    ``api_key=0`` 的槽位 —— 既和同名项目级变量撞唯一约束（报出来的 409 还是
+    刚才那种看不懂的假 409），又会被项目级读端（``_project_scope_clause`` 的
+    并集判据）当成项目变量端出去。拦截点只在写入侧，读端不替脏数据擦屁股。
+
+    ⚠️ **尚未做**（Task 8，与 spec §6.2 的完整清单差这一条）：``scope='interface'``
+    时校验 ``api_id`` 指向的接口**属于本项目**。今天不校验的后果有限（跨项目的
+    接口级行在 ``list_variables(scope=interface, api_id=...)`` 里同时被 project_id
+    与 api_id 谓词过滤，永远查不出来，也不构成越权读），故本条留待 Task 8 一并做。
+    """
+    if payload.scope == "interface":
+        if payload.api_id is None:
+            raise AppError(
+                ErrorCode.BAD_REQUEST,
+                "接口级变量必须指定 api_id（缺了它会落进项目级的唯一槽位，"
+                "既撞已有的同名项目级变量、又会被项目变量页当成项目级变量列出来）",
+            )
+    elif payload.api_id is not None:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"项目级变量不接受 api_id（收到 {payload.api_id}）；"
+            "要建接口级变量请传 scope='interface'",
+        )
     exists = (
         await session.execute(
             select(BankVariable).where(
                 BankVariable.project_id == project.id,
+                # 槽位：global → 0，interface → 所属 api 的 id。见函数 docstring。
+                BankVariable.api_key == (payload.api_id or 0),
                 BankVariable.name == payload.name,
             )
         )
     ).scalar_one_or_none()
     if exists is not None:
         raise AppError(
-            ErrorCode.CONFLICT, f"变量 {payload.name!r} 已存在，请直接编辑"
+            ErrorCode.CONFLICT,
+            f"变量 {payload.name!r} 已存在"
+            f"（{'接口级' if payload.scope == 'interface' else '项目级'}），请直接编辑",
         )
     _reject_oversize_value(payload.name, payload.value)
     var = BankVariable(project_id=project.id, **payload.model_dump())
@@ -1363,7 +1516,11 @@ async def create_variable(
     except IntegrityError:
         # 并发同名创建的兜底（0014 唯一约束）
         await session.rollback()
-        raise AppError(ErrorCode.CONFLICT, f"变量 {payload.name!r} 已存在，请直接编辑")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"变量 {payload.name!r} 已存在"
+            f"（{'接口级' if payload.scope == 'interface' else '项目级'}），请直接编辑",
+        )
     except DataError:
         # 列装不下（实测驱动抛的是 DataError(1406)，不是 IntegrityError ——
         # 不接就是 500 逃逸）。上面的 _reject_oversize_value 已拦掉常规路径，

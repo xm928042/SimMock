@@ -107,17 +107,25 @@ async def upsert_project_writes(
     api**，只有 item 的 scope == "interface" 时才读它（写进新行的 api_id、并进入
     WHERE 谓词）；scope == "global" 时它被忽略（谓词固定 `api_id IS NULL`）。
 
-    ## ⚠️ writes 以 **name 为键**：同名跨 scope 必须**分两次调用**
+    ## writes 以 **name 为键**：同名跨 scope **后写覆盖先写**（不是"必须分两次"）
 
-    入参是个 dict，键就是变量名 —— 所以**同一次调用里同一个名字只能有一个 scope**。
-    想同时写 `(name="tok", interface, api=5)` 与 `(name="tok", global)`，
-    **不能**写成一整份 `project_writes`（后一项会静默覆盖前一项，最终只落一个 scope），
-    必须**分两次调用**：一次带 `api_id=5` + interface 项，一次不带 `api_id` + global 项。
+    入参是个 dict，键就是变量名 —— 所以**同一次调用里同一个名字只能有一个 scope**：
+    同名跨 scope 的项在**同一个 writes 桶内**后写覆盖先写，最终只落一个 scope。
 
-    为什么把这条写进契约：Task 5 的计划写法是「同一个 `project_writes[_name]` 先写
-    interface 再写 global」，那样接口行**永不落库**（后写的 global 项把键覆盖掉了），
-    而渲染侧的内存桶（`split_captures` 的 bank/interface 桶）仍显示接口值 ——
-    于是"界面一个值、库里另一个"，正是本计划要消灭的那类不一致。
+    **这是已经被接受的语义**（spec §5.1 裁决 #1）：内存里就是按 name 合并的，
+    落库比内存"多留一行"反而是界面一个值、库里另一个值。Task 5 实际采用的单 dict
+    写法据此成立，**不需要**拆调用。
+
+    **若调用方确实需要两行共存**（例如将来手动 CRUD 的 global 行与请求写回的
+    interface 行要在同一次操作里都落到库里），**调用方分两次调用**：一次带
+    `api_id=5` + interface 项，一次不带 `api_id` + global 项。分不分两次是**调用方
+    按需求决定的**，不是本函数的硬性契约 —— 早先这里写"必须分两次"是把一个可选的
+    用法写成了规则，还顺带把 Task 5 采用的写法描述成"正是本计划要消灭的那类不一致"，
+    与本函数自己的第二个特性（后写覆盖先写）自相矛盾，2026-10-14 一期返工改成条件式。
+
+    为什么要留这段说明：`split_captures` 的内存桶（interface/global 两桶）与
+    `writes` 桶的合并语义必须一致。哪一侧改成"保留两行"，另一侧就会漂成
+    「界面一个值、库里另一个」。
 
     ## WHERE 谓词按 scope 分（本项目最隐蔽的数据错误在这里）
 

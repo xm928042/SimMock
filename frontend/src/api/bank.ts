@@ -111,6 +111,14 @@ export interface BankVariable {
   name: string
   value?: string | null
   scope: 'global' | 'interface'
+  /**
+   * 接口级变量挂在哪个接口；global 行为 null（2026-10-14 一期返工补上，spec §6.2）。
+   * `scope`/`api_id` 是接口级变量的**身份**（两元组，两个命名空间允许同名），
+   * 少任何一个都分不出"这个值属于哪个命名空间"。
+   */
+  api_id?: number | null
+  /** 接口名（后端 join 带出，列表展示用）；global 行为 null。 */
+  api_name?: string | null
   description?: string | null
   /** 来源（只读；后端暂未返回时按“手动”展示） */
   source?: string | null
@@ -406,6 +414,19 @@ export interface VariableListQuery {
   /** 按**来源**精确筛选（后端等值匹配）。不传 = 全部。 */
   source?: string
   /**
+   * 按**作用域**筛选（2026-10-14 一期返工，spec §6.2）。不传 = `'global'`
+   * —— 这是后端写死的硬契约，三个既有调用方（ProjectVarsView 两张表、
+   * AiAssistDrawer 预填、DataBankDrawer 全局 Tab）要的都是项目级。
+   * `'interface'` 必须同时给 `apiId`，否则后端 **400**（接口级变量的身份是
+   * (api, name) 两元组，没给 api 就没有"这批是不是该接口的"可言）。
+   */
+  scope?: 'global' | 'interface'
+  /**
+   * 接口 id。**只在 `scope === 'interface'` 时发送**（见下方 `listVariables`）：
+   * 后端对「非 interface 却带 api_id」也是 400，宁可直接不发。
+   */
+  apiId?: number
+  /**
    * true 时后端把 `value` **原位改写**为掩码（前3+***，短值全掩码），不另加字段。
    * false / 不传 = 拉明文（要成员权限，403）。
    */
@@ -421,7 +442,10 @@ export interface VariableListQuery {
  * 发空串与不发等价，但排障时请求 URL 里那个 `keyword=` 会让人以为筛了个空串。
  */
 export function listVariables(projectId: number, query: VariableListQuery = {}) {
-  const { page = 1, pageSize = PAGE_SIZE, keyword, source, masked = false, silent = false } = query
+  const {
+    page = 1, pageSize = PAGE_SIZE, keyword, source,
+    scope, apiId, masked = false, silent = false,
+  } = query
   return api.get<BankVariableList>(`/api/v1/projects/${projectId}/bank-variables`, {
     params: {
       page,
@@ -430,6 +454,11 @@ export function listVariables(projectId: number, query: VariableListQuery = {}) 
       // ⚠️ 空串不能发：后端对空串是 `source = ''`，一条都不返回，
       //   而用户看到的是「筛选条件没生效」。undefined 才表示「不限」。
       source: source || undefined,
+      // scope 缺省不发 = 后端按 global 处理（等价，但少一个会被人误读的键）。
+      scope: scope || undefined,
+      // ⚠️ api_id **只在 interface 时发**：后端对「global + api_id」直接 400
+      //   （静默忽略一个筛选条件会让用户以为筛过了）。发它就要带上 scope。
+      api_id: scope === 'interface' ? (apiId ?? undefined) : undefined,
       masked: masked ? true : undefined,
     },
     silent,

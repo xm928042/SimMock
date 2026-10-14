@@ -44,6 +44,12 @@ const VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
  */
 export const GLOBAL_PREFIX = 'global.'
 
+/**
+ * 表单里的「接口级」前缀。与 `GLOBAL_PREFIX` 对称，同样**只用于兼容**并给出指路：
+ * 用户从模板手册顺手抄下 `${vars.interface.token}` 时会带着它。
+ */
+export const INTERFACE_PREFIX = 'interface.'
+
 /** 表单里的一行变量（比后端多两个纯前端的展示态字段）。 */
 export interface FormCaptureRule {
   /** 用户看到的名字：**裸名**（不含 `global.` 前缀，也不含 `vars.global.`） */
@@ -167,14 +173,30 @@ function varNameError(raw: string, bare: string, isProject: boolean): string {
     }
     return `变量名 ${raw} 不合法：\`vars.${ns}.\` 是模板里引用变量时的写法，不是变量名本身。请改填合法裸名（字母开头，仅字母数字下划线）`
   }
-  if (isProject) {
-    return `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`
-  }
   // 2026-10-14：`interface.` 成了新命名空间后，用户同样可能顺手下抄成
   // `interface.token`（不带 `vars.`）——那时上面两支都不命中，只剩「字母开头…」
-  // 这句判词，正是本函数存在要消灭的体验。单独指路：前缀是多余的，缺省就是接口级。
-  if (bare.startsWith('interface.')) {
-    return `变量名 ${raw} 不合法：\`interface.\` 是引用接口级变量时的写法，不是变量名本身。请改填裸名（字母开头，仅字母数字下划线）——不勾「全局」就是接口级，前缀是多余的`
+  // 这句判词，正是本函数存在要消灭的体验。单独指路：前缀是多余的。
+  //
+  // ⚠️ 这一支**必须排在 `if (isProject)` 之前**（2026-10-14 一期返工 P2）：
+  // 排在后面时，勾着「全局」再手抄 `interface.token` 会命中 isProject 那支，
+  // 拿到的是「`global.` 后须接裸名」——指的却是**另一个命名空间**。用户照着
+  // 这句改，会以为"前缀写错了"，而真实错因是他点了「全局」：不改勾选的话，
+  // 这个 token 会被写进项目级桶，下次请求它就不再是"只挂在本接口上"的值。
+  // 前缀与勾选是两个**独立**的维度，指路必须同时说清，不能拿一个去解释另一个。
+  if (bare.startsWith(INTERFACE_PREFIX)) {
+    const tail = bare.slice(INTERFACE_PREFIX.length).trim()
+    const guide = VAR_NAME_RE.test(tail)
+      ? `请改填裸名 \`${tail}\`——前缀是多余的：接口级变量不勾「全局」（只挂在本接口上，不写回项目级），项目级才勾`
+      : '请改填裸名（字母开头，仅字母数字下划线）——前缀是多余的：接口级变量不勾「全局」，项目级才勾'
+    // 两个前缀同写（`global.interface.x`）：GLOBAL_PREFIX 已被上面剥掉，
+    // 所以这里的 `raw` 与 `bare` 不等 —— 额外点一句，别让用户以为只剩一个前缀问题。
+    const both = isProject && raw !== bare
+    return `变量名 ${raw} 不合法：\`${INTERFACE_PREFIX}\` 是引用接口级变量时的写法，不是变量名本身。`
+      + guide
+      + (both ? '（另外 `global.` 与 `interface.` 不能同时写）' : '')
+  }
+  if (isProject) {
+    return `变量名 ${raw} 不合法：${GLOBAL_PREFIX} 后须接裸名（字母开头，仅字母数字下划线）`
   }
   return `变量名 ${raw} 不合法：字母开头，仅字母数字下划线`
 }

@@ -2103,6 +2103,11 @@ async function runPreview() {
         // 直接渲染得出来（不必每次点「试一试」）。没有项目上下文时不传，
         // 行为与 0042 之前一致。
         project_id: props.projectId || null,
+        // api_id 用于读**本接口**的接口级持久值喂 ${vars.interface.*}。
+        // 不给它，预览会把接口级值当项目级渲染、同时把正确的
+        // ${vars.interface.X} 判成未定义 —— 两个结论都与真跑相反，用户会照
+        // 预览去"修"一个本来正确的模板（2026-10-14 一期返工）。
+        api_id: props.modelValue?.api_id ?? null,
       }, { silent: true }),
       validateTemplate({ template: tpl, mode: 'auto' }, { silent: true }),
     ])

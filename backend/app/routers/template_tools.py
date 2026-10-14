@@ -34,7 +34,6 @@ from app.models.bank_variable import BankVariable
 from app.services.capture_cache import (
     bank_vars_from_snapshots,
     load_snapshots,
-    referenced_bank_vars,
 )
 from app.template import (
     TemplateRenderError,
@@ -86,6 +85,13 @@ class PreviewRequest(BaseModel):
     # 让预览能渲染出 ${vars.global.*} 而不必每次点「试一试」。
     # 缺省/传 null = 不读快照，行为与 2026-10-02 之前逐字一致。
     project_id: int | None = None
+    # 接口 id（2026-10-14 一期返工，spec §5.3）：用于读**该接口**的接口级持久值，
+    # 喂进 ${vars.interface.*}。与 project_id **并列在顶层**，刻意不放进
+    # `_RequestCtx` —— `_RequestCtx` 是「模板里能引用的请求上下文」
+    # （request.method / request.path …），而 api_id 是「读哪一批持久值」的维度，
+    # 前端 RequestCtx 类型（api/template.ts）也随之不用改。
+    # 缺省/传 null = 不读接口级（行为与改动前一致，但那时连 global 也读错表）。
+    api_id: int | None = None
 
 
 class PreviewSnapshotOp(BaseModel):
@@ -151,6 +157,9 @@ class TryRequest(BaseModel):
     # 一律报未定义 —— 2026-10-13 用户实测反馈"悬浮变量回显不了值"，根因就是
     # 这条路一直走 _build_ctx，从来没人喂过 vars.global。
     project_id: int | None = None
+    # 接口 id，同 `PreviewRequest.api_id`（hover 回显 `${vars.interface.X}` 用）。
+    # 与 project_id 同一条取数链路、同一个顶层位置。
+    api_id: int | None = None
 
 
 class TryResponse(BaseModel):
@@ -186,15 +195,61 @@ def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
     )
 
 
+# 模板里引用到的**两个**命名空间：`${vars.global.X}` 与 `${vars.interface.X}`。
+# 与 `capture_cache._VARS_BANK_RE`（只认 global）刻意分开：那个函数还有快照侧的
+# 调用方（`bank_vars_from_snapshots` 只喂 global），改它的返回形状会连带改动一条
+# 本 task 不碰的链路。spec §5.3 的落点裁决也正是「写在 template_tools.py 内部的
+# 私有函数里」。
+_VARS_NS_RE = re.compile(
+    r"""vars\s*\.\s*(global|interface)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])""",
+)
+_PLACEHOLDER_RE = re.compile(r"\$\{(.*?)\}", re.S)
+
+
+def _referenced_vars_by_ns(template: str | None) -> dict[str, set[str]]:
+    """模板引用到的变量名，**按命名空间分组**：``{"global": {...}, "interface": {...}}``。
+
+    为什么必须分组（2026-10-14 一期返工）：两个命名空间**允许同名**（唯一约束是
+    `(project_id, api_key, name)` 三元，global 落 0 号槽、每个接口落自己的槽）。
+    只回一个扁平的 set，读表时就分不清「模板要的 `itok` 该查 global 行还是
+    本接口的 interface 行」——查错表的两种后果都不报错：global 查表命中接口行 =
+    把别的接口的值当项目级渲染；反之 = `${vars.interface.x}` 永远判未定义，
+    **而真跑却能渲染**（预览与真跑结论相反，用户按预览去"修"正确的模板）。
+    """
+    out: dict[str, set[str]] = {"global": set(), "interface": set()}
+    if not template:
+        return out
+    for block in _PLACEHOLDER_RE.findall(template):
+        for m in _VARS_NS_RE.finditer(block):
+            name = m.group(2) or m.group(3)
+            if name:
+                out[m.group(1)].add(name)
+    return out
+
+
 async def _build_ctx_with_snapshot(
     req: _RequestCtx, session: AsyncSession, user: Any,
     project_id: int | None, template: str,
+    api_id: int | None = None,
 ) -> tuple[dict[str, Any], PreviewSnapshot]:
-    """构造预览上下文，把「上次快照」喂进 ``vars.global``。
+    """构造预览上下文，把「上次快照」喂进 ``vars.global``、把变量表的接口级值喂进 ``vars.interface``。
 
     **预览仍然不执行前置步骤** —— 每敲一个键就真打一次库既慢又有副作用。
     它只是**喂**上次那条操作捕获到的**结构**（B 方案：名字/类型/截断掩码样例，
     没有真值，见 :mod:`app.services.capture_cache`）。
+
+    ``api_id``（2026-10-14 一期返工，spec §5.3）：**两个命名空间各读各的表**。
+    ``vars.global`` 只吃 ``api_id IS NULL`` 的行，``vars.interface`` 只吃
+    ``api_id == api_id`` 的行。改动前这里只填 ``vars.global`` 且查询**没有任何
+    scope 谓词**，后果是一对**结论相反**的谎：
+
+    - 接口级值被当成全局值渲染（`${vars.global.itok}` 显示得出来，真跑取不到）；
+    - `${vars.interface.itok}` 在预览里恒判未定义（用户于是去"修"一个本来
+      正确的模板），而真跑渲染得出。
+
+    前端管道：``api_id`` 与 ``project_id`` **并列在请求体顶层**（spec §5.3 的
+    裁决 —— 它俩都是「读哪一批持久值」的维度，不是模板可引用的请求上下文，
+    所以不塞进 ``_RequestCtx``）。不传 = 不读接口级（行为与改动前一致）。
 
     标注是**硬要求**，不是装饰：BankOpDialog.applyPreview 的注释记着本项目
     已经吃过两次「绿灯 + 静默死」的亏（让人相信一条**测过但没测当前这一条**的
@@ -219,9 +274,11 @@ async def _build_ctx_with_snapshot(
     if not await _may_read_snapshots(session, user, project_id):
         logger.warning("无权读取项目 %s 的捕获快照，预览降级为无快照", project_id)
         return ctx, empty
-    wanted = referenced_bank_vars(template)
-    if not wanted:
-        # 模板没引用任何 ${vars.global.*}：读了快照也用不上，不做无用功
+    wanted_by_ns = _referenced_vars_by_ns(template)
+    wanted = wanted_by_ns["global"]
+    iface_wanted = wanted_by_ns["interface"]
+    if not wanted and not iface_wanted:
+        # 模板没引用任何 ${vars.*}：读了快照与变量表也用不上，不做无用功
         return ctx, empty
     try:
         views = await load_snapshots(session, project_id)
@@ -243,37 +300,77 @@ async def _build_ctx_with_snapshot(
     # 一律以变量表为准。口径风险不藏着：fallback 名单回传前端加一句简短提示。
     fallback: list[str] = []
     oldest_snapshot = min((int(v.captured_at or 0) for v in used), default=0)
-    try:
-        rows = await session.execute(
-            select(BankVariable.name, BankVariable.value, BankVariable.updated_at).where(
-                BankVariable.project_id == project_id,
-                BankVariable.name.in_(sorted(wanted)),
-            )
+
+    def _merge_global(name: str, value: Any, updated_at: Any) -> None:
+        """变量表的一行并入 ``bank``（快照与表按新鲜度取舍，判据见上）。"""
+        nonlocal bank
+        # ⚠️ updated_at 是 UTC naive datetime（模型 default=_utcnow，MySQL
+        # 服务器时区也是 UTC），而 captured_at 是 int(time.time()) 的 UTC
+        # epoch。直接 .timestamp() 会按**本地时区**解释这个 naive 值，
+        # 在 UTC+8 上凭空少 8 小时 —— 实测后果是"持久值永远显得比快照旧"，
+        # 回退永不触发。必须先显式贴上 UTC 再转 epoch，两条链路才同尺。
+        persisted_newer = (
+            updated_at is not None
+            and int(updated_at.replace(tzinfo=timezone.utc).timestamp()) > oldest_snapshot
         )
-        for name, value, updated_at in rows.all():
-            if value is None:
-                continue
-            # ⚠️ updated_at 是 UTC naive datetime（模型 default=_utcnow，MySQL
-            # 服务器时区也是 UTC），而 captured_at 是 int(time.time()) 的 UTC
-            # epoch。直接 .timestamp() 会按**本地时区**解释这个 naive 值，
-            # 在 UTC+8 上凭空少 8 小时 —— 实测后果是"持久值永远显得比快照旧"，
-            # 回退永不触发。必须先显式贴上 UTC 再转 epoch，两条链路才同尺。
-            persisted_newer = (
-                updated_at is not None
-                and int(updated_at.replace(tzinfo=timezone.utc).timestamp()) > oldest_snapshot
+        if name in bank and not persisted_newer:
+            return
+        bank[name] = coerce_var_value(value)
+        fallback.append(name)
+
+    # ---- ① 项目级：只能读 api_id IS NULL 的行 ----
+    # ⚠️ 这道谓词是承重的：漏了它，接口级行会被当项目级值渲染（见 docstring）。
+    if wanted:
+        try:
+            rows = await session.execute(
+                select(BankVariable.name, BankVariable.value, BankVariable.updated_at).where(
+                    BankVariable.project_id == project_id,
+                    BankVariable.api_id.is_(None),
+                    BankVariable.name.in_(sorted(wanted)),
+                )
             )
-            if name in bank and not persisted_newer:
-                continue
-            bank[name] = coerce_var_value(value)
-            fallback.append(name)
-    except Exception as e:  # noqa: BLE001 —— 回退失败只损失兜底，不拖垮预览
-        logger.warning("读取变量表当前值失败（预览无回退）：%s: %s",
-                       type(e).__name__, e)
-    if not bank:
+            for name, value, updated_at in rows.all():
+                if value is None:
+                    continue
+                _merge_global(name, value, updated_at)
+        except Exception as e:  # noqa: BLE001 —— 回退失败只损失兜底，不拖垮预览
+            logger.warning("读取项目级变量当前值失败（预览无回退）：%s: %s",
+                           type(e).__name__, e)
+    # ---- ② 接口级：只读 api_id == 本接口 的行 ----
+    # 没传 api_id（老前端 / hover 那条路）时**不读**：接口级变量的身份是
+    # (api, name) 两元组，没有 api 就没有"该不该喂给它"可言；读全部接口的行会把
+    # 别的接口的值渲染出来，比留空更坏（留空时 AI 判 undefined 是**正确**的）。
+    iface_bank: dict[str, Any] = {}
+    if api_id is not None and iface_wanted:
+        try:
+            rows = await session.execute(
+                select(BankVariable.name, BankVariable.value).where(
+                    BankVariable.project_id == project_id,
+                    BankVariable.api_id == api_id,
+                    BankVariable.name.in_(sorted(iface_wanted)),
+                )
+            )
+            for name, value in rows.all():
+                if value is None:
+                    continue
+                # 接口级的**本次请求期捕获**不在这里：预览不执行前置步骤
+                # （见本函数开头）。这里喂的是该接口的**持久值**，也就是真跑时
+                # 被本次捕获覆盖前的兜底值 —— 与真跑同源，不是近似。
+                iface_bank[name] = coerce_var_value(value)
+                fallback.append(name)
+        except Exception as e:  # noqa: BLE001 —— 同上，只损失兜底
+            logger.warning("读取接口级变量当前值失败（预览无兜底）：%s: %s",
+                           type(e).__name__, e)
+    if not bank and not iface_bank:
         # 快照没有、变量表也没有：仍然返回空命名空间，让
         # friendly_undefined_error 走「还没记录到调用值，去点试一试」那句
         return ctx, empty
-    ctx["vars"] = {**ctx["vars"], "global": bank}
+    vars_ctx = dict(ctx["vars"])
+    if bank:
+        vars_ctx["global"] = bank
+    if iface_bank:
+        vars_ctx["interface"] = iface_bank
+    ctx["vars"] = vars_ctx
     return ctx, PreviewSnapshot(
         used=True,
         stale=any(v.stale for v in used),
@@ -541,10 +638,13 @@ async def preview(
     ``project_id`` 是客户端传的：快照里含非敏感变量的真实片段，所以
     读之前必须过成员闸（见 ``_may_read_snapshots``），否则换个数字就能读
     到别的项目捕获到的样例。
+    传 ``api_id`` 时另把**该接口**的接口级持久值喂进 ``${vars.interface.*}``
+    （两个命名空间各读各的表，见 ``_build_ctx_with_snapshot``）。
     """
     mode = _detect_mode(payload.template, payload.mode)
     ctx, snapshot = await _build_ctx_with_snapshot(
         payload.request, session, user, payload.project_id, payload.template,
+        payload.api_id,
     )
     try:
         if mode == "json":
@@ -727,13 +827,14 @@ async def try_expression(
 ) -> TryResponse:
     """单表达式试用。前端 VarInput 的 hover 回显调这里。"""
     # 与实时预览同一条取数链路：有 project_id 就读快照 + 变量表当前值喂
-    # vars.global。⚠️ expression 是**裸表达式**（`vars.global.bcd`，没有 ${}），
-    # 而 referenced_bank_vars 只认占位符形式 —— 直接传会提取到空集、早早退成
-    # "没有快照"，hover 照样取不到值。这里包一层 ${} 再传。
+    # vars.global（有 api_id 时另喂 vars.interface）。⚠️ expression 是**裸表达式**
+    # （`vars.global.bcd`，没有 ${}），而占位符扫描只认 `${...}` 形式 —— 直接传会
+    # 提取到空集、早早退成 "没有快照"，hover 照样取不到值。这里包一层 ${} 再传。
     if payload.project_id is not None:
         ctx, _snap = await _build_ctx_with_snapshot(
             payload.request, session, user, payload.project_id,
             '${' + payload.expression + '}',
+            payload.api_id,
         )
     else:
         ctx = _build_ctx(payload.request)

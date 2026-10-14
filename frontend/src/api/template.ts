@@ -118,6 +118,14 @@ export function previewTemplate(
      * 缺省 = 不读快照，行为与 2026-10-02 之前逐字一致。
      */
     project_id?: number | null
+    /**
+     * 接口 id（2026-10-14 一期返工，spec §5.3）。**只用来读该接口的接口级持久值**，
+     * 喂进 `${vars.interface.*}` —— 与 `project_id` 并列在顶层，故意**不放进
+     * `RequestCtx`**：`RequestCtx` 是「模板里能引用的请求上下文」，而 api_id 是
+     * 「读哪一批持久值」的维度（后端 `PreviewRequest.api_id` 有完整理由）。
+     * 缺省 = 不读接口级，`${vars.interface.X}` 在预览里判未定义。
+     */
+    api_id?: number | null
   },
   config?: AxiosRequestConfig,
 ) {
@@ -140,10 +148,16 @@ export function tryExpression(payload: {
    * 这条路以前不读变量，凡引用全局变量一律报未定义）。
    */
   projectId?: number | null
+  /**
+   * 接口 id：同 `previewTemplate` 的 `api_id`，取该接口的接口级持久值喂
+   * `${vars.interface.X}`（hover 回显那条路）。
+   */
+  apiId?: number | null
 }) {
   return api.post<TryResult>('/api/v1/template/try', {
     ...payload,
     project_id: payload.projectId ?? undefined,
+    api_id: payload.apiId ?? undefined,
   })
 }
 

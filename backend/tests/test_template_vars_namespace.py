@@ -332,21 +332,6 @@ def test_render_text_uses_friendly_message():
     assert "vars.global.latest_user_id" in ei.value.message
 
 
-def test_reload_global_does_not_touch_bank():
-    """承重回归：写回后重载 vars.global 时，vars.bank 必须原样不动。
-
-    历史上 bank/project 是两个独立 key，重载 project 不碰 bank；一度有人把两者
-    合并进同一个 global，才需要 _merge_global_vars 把捕获 merge 回去。分层恢复后
-    这个函数已删除——本条钉住「不再需要它」：重载只换 global，bank 里的请求期
-    捕获不会静默消失（那会表现为 200 + 错值，最难查的那种）。
-    """
-    vars_ctx = {"bank": {"latest_user_id": 42}, "global": {"env": "old"}}
-    # 模拟 mock 链路写回后的重载：只重取落库的项目级变量
-    vars_ctx["global"] = {"env": "new", "written": "1"}
-    assert vars_ctx["bank"] == {"latest_user_id": 42}, "重载 global 不许碰 bank"
-    assert vars_ctx["global"] == {"env": "new", "written": "1"}
-
-
 def test_captures_are_localized_not_merged():
     """请求期捕获只做 datetime 本地化，不并进 vars.global（两个层级）。
 
