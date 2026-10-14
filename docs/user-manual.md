@@ -615,6 +615,63 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
 - `$if` 的 `$then` / `$else` 里可以再放一个完整的 `$if`，**嵌套层数不限**（判请求头再判请求头、
   按等级再按渠道等组合都支持）
 
+### 7.4b `$if` 嵌套与条件组合（if-nesting）
+
+**`$if` 的 `$then` / `$else` 里可以再放一个完整的 `$if`，嵌套层数不限**——
+判请求头再判请求头、按等级再按渠道这类组合都支持：
+
+```json
+{
+  "$if": "request.headers['X-Region'] == 'cn'",
+  "$then": {"currency": "CNY",
+            "$if": "request.headers['X-Vip'] == 'true'",
+            "$then": {"discount": 0.8}, "$else": {}},
+  "$else": {"currency": "USD"}
+}
+```
+
+**要点**：
+
+- 判请求头：`request.headers['X-Vip'] == 'true'`（键名大小写不敏感，必须走方括号）
+- ⚠️ **`$if` 不能与普通键并列**（详见 §7.4 的对照示例）：并列时引擎只返回 `$then` 的内容，
+  兄弟键被**静默丢掉且不报错**
+- 条件不成立且不想要任何字段时，分支给空对象 `{}`
+- 条件里引用可能缺失的字段必须先 `default()` 兜底（见 §7.2b）
+
+### 7.2b 可能缺失的字段必须先 default() 兜底（default-fallback）
+
+请求里**可能没传**的字段（query 参数、可选请求体字段、可选请求头）在表达式里直接引用会报
+「变量未定义」——**不会**自动走 `$else`，也不会当成空串。
+
+```json
+{"keyword": "${default(request.query.keyword, 'all')}",
+ "sorted_by": "${default(request.query.sort, '') == 'price' and 'price' or ''}"}
+```
+
+**要点**：
+
+- 只要需求里出现「没传就默认 X」「可选」「缺失时」这类字眼，对应的每个引用都要 `default()` 包住
+- ⚠️ **先自查两件事再包 `default()`**：① 字段名/函数名有没有拼错；
+  ② 命名空间有没有写错（`vars.global` 与 `vars.interface` 是两个层级）。
+  拼写错或层级错时包 `default()` 只是把问题盖住，并没有修好
+
+### 7.1b 表达式是 Python 语法（python-expressions）
+
+`${...}` 里以及 `$if` 的条件值里，写的都是 **Python 表达式**，不是 JavaScript：
+
+| 想写 | 不要写 | 要写 |
+|---|---|---|
+| 逻辑与 | `a && b` | `a and b` |
+| 逻辑或 | `a \|\| b` | `a or b` |
+| 逻辑非 | `!a` | `not a` |
+| 三目 | `cond ? x : y` | `x if cond else y` |
+
+**要点**：
+
+- 写 `&&` 会报 `unexpected char '&'`；写 `? :` 会报 `unexpected char '?'`
+- 复杂分支优先用 `$if` / `$switch` 指令，而不是把长条件塞进表达式
+- 比较用 `==` `!=` `>` `<` `>=` `<=`；包含用 `in`；判空用 `== None` 或 `default()`
+
 ### 7.5 `$repeat`（repeat）
 
 `$repeat` 只能出现在**数组的首元素**，格式：`["${repeat(次数或数组)}", 模板元素, ...]`。

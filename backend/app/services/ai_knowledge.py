@@ -154,7 +154,8 @@ _BUILTIN_ENTRIES: list[dict] = [
 ]
 
 # 手册 §7 锚点 → 标题映射（用于手册解析与校验）
-_MANUAL_SECTION_RE = re.compile(r"^### (7\.\d+) (.+?)（([a-z-]+)）\s*$", re.M)
+# 允许 7.1b 这类子节锚点（新增知识条目用了 a/b 后缀，原正则只认 7\.\d+，导致手册覆盖机制对它们永久失效 —— 2026-10-15 三轮验证）
+_MANUAL_SECTION_RE = re.compile(r"^### (7\.\d+[a-z]?) (.+?)（([a-z-]+)）\s*$", re.M)
 
 
 def _find_manual() -> Path | None:
