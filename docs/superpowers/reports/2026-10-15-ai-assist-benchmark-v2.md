@@ -303,11 +303,7 @@ FAILED test_ai_multiprotocol.py::test_call_llm_bump_retry_non_json_no_500
 
 ---
 
-## 八、对抗验证记录（用户硬约束：每轮改动都要派 subagent）
-
----
-
-## 七、我自己犯的错（诚实记录）
+## 八、我自己犯的错（诚实记录）
 
 | 错误 | 发现方式 | 修正 |
 |---|---|---|
@@ -320,7 +316,7 @@ FAILED test_ai_multiprotocol.py::test_call_llm_bump_retry_non_json_no_500
 
 ---
 
-## 八、对抗验证记录（用户硬约束：每轮改动都要派 subagent）
+## 九、对抗验证记录（用户硬约束：每轮改动都要派 subagent）
 
 | 轮次 | 验证对象 | 发现 | 处理 |
 |---|---|---|---|
