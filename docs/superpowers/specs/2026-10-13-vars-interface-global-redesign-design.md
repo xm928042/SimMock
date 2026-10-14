@@ -336,7 +336,7 @@ BankOpDialog:1515）：
   **同一次** `upsert_project_writes(session, project_id, writes, api_id=api_id)`
   调用（scope 随 item 分派）；组 writes 时滤 None（§5.1 裁决 3）；
   返回值 **4 元组** `(interface_written, interface_skipped, written, skipped_vars)`
-  （不用 dict——键名与响应字段耦合；拆桶靠调用方手里的两桶成员判定，不靠
+  （不用 dict——键名与响应字段耦合；**拆桶靠从 `writes` 派生的 `scope_of` 映射**，不靠桶成员判定——2026-10-15 执行期修正：`writes` 以 name 为键、同名跨 scope 时后写覆盖先写，按桶成员判会**把值报进它实际没落的那个桶**（谎报）；且「桶里没写就不许报」，`scope_of` 同时满足这两点。不靠
   skipped 的 scope，因 skipped 不带 scope）。BankOpDialog.vue:1516-1517 与
   `api/bank.ts:95-106` 的 `OperationRunResult`（加两个可选字段，TS 下不加以
   `data.interface_written_vars` 编译错）各加 interface 半句展示分支。
