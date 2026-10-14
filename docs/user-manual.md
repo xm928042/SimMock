@@ -527,6 +527,9 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
   必须用下标。
 - `request.json` 解析失败时为 `null`。对 `null` 取子字段会报“变量未定义”。缺字段时用 `default()` 兜底。
 - **字段缺失容错**：`${default(request.json.num, 3)}` 在 num 缺失时返回 3
+- ⚠️ **`request.json.items` / `.keys` / `.values` / `.get` 等取不到字段**：这些名字与 Python
+  字典的同名方法冲突，点号写法会拿到方法对象而不是你的字段（表现为「参数类型不对」这类
+  莫名其妙的报错）。改用方括号：`request.json['items']`
   （default 对"对象存在但字段缺失"同样生效）
 - ⚠️ **`default()` 的边界：兜得住「字段缺失」，兜不住「命名空间整体不存在」。**
   引擎只保证 `vars.interface` / `vars.global` 两个命名空间一定存在，自定义命名空间
@@ -593,6 +596,24 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
 - 条件引用的字段缺失（如请求没带 `X-Vip`）时报“变量未定义”，不会走 `$else`。用 `default()` 给缺省，
   如 `$if` 写 `default(request.headers['X-Vip'], '') == 'true'`。
 - 条件为假且没有 `$else` 时，整个对象被移除（不出现在输出里）
+- ⚠️ **`$if` 不能与普通键并列**。下面这种写法**不报错但结果是错的**——`status` 与 `pay_time`
+  会被静默丢掉，只剩 `$then` 的内容：
+
+  ```json
+  {"status": "paid", "pay_time": "${now_iso()}",
+   "$if": "request.json.invoice == true", "$then": {"invoice": {"url": "u"}}}
+  ```
+
+  要保留字段就把它分别写进两个分支（`$if` 必须是整个对象）：
+
+  ```json
+  {"$if": "request.json.invoice == true",
+   "$then": {"status": "paid", "pay_time": "${now_iso()}", "invoice": {"url": "u"}},
+   "$else": {"status": "paid", "pay_time": "${now_iso()}"}}
+  ```
+
+- `$if` 的 `$then` / `$else` 里可以再放一个完整的 `$if`，**嵌套层数不限**（判请求头再判请求头、
+  按等级再按渠道等组合都支持）
 
 ### 7.5 `$repeat`（repeat）
 
@@ -1594,6 +1615,11 @@ signature、说明和示例调用。运行结果带行号与折叠，见 §7.10�
 | `random_int(min, max)` | 返回 [min, max] 闭区间的随机整数 | `${random_int(1, 100)}` | `42` |
 | `random_float(min, max, precision=2)` | [min, max] 区间随机浮点，保留 precision 位小数 | `${random_float(0, 1, 4)}` | `0.4823` |
 | `random_str(length, charset='A-Za-z0-9')` | 随机字符串，可自定义字符集 | `${random_str(8)}` | `Kd8fJ2xQ` |
+
+> ⚠️ **第二个参数是「字符集」不是「范围」**：`random_str(10, '0-9')` 不会生成 10 位数字，
+> 而是从 `0`、`-`、`9` 三个字符里随机取——`-` 被当成一个普通字符，会产出 `199-00090--` 这类值。
+> 要纯数字写 `'0123456789'`，要十六进制写 `'0123456789abcdef'`；随机手机号直接用 `faker.mobile()`。
+> （默认字符集 `'A-Za-z0-9'` 同样含 `-`，所以不传 charset 时输出里也可能出现 `-`。）
 | `random_choice(items)` | 从列表中随机取一个 | `${random_choice(['A','B','C'])}` | `"B"` |
 | `random_sample(items, n)` | 无重复随机抽取 n 个 | `${random_sample([1,2,3,4,5], 3)}` | `[2, 5, 1]` |
 | `random_bool(true_prob=0.5)` | 按概率返回 true/false | `${random_bool(0.8)}` | `true` |
