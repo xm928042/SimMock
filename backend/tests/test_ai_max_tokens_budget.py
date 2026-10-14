@@ -3,11 +3,12 @@
 背景：用户在 AI 配置里自设 max_tokens 基准（0049 迁移），后端读它；截断时按
 "在基准上翻倍"逐级升档，而不是旧的"固定升到 8000 一次"。
 
-本文件钉四件事：
-  1. `_budget_ladder` 的序列（跟着 base 翻倍、去重、夹 ceiling、空列表）
-  2. `_read` 回显**生效值**（NULL → 4000），否则前端分不清"没配"和"配了 4000"
+本文件钉五件事：
+  1. 升档已移除（防回归：_budget_ladder 不该再存在）
+  2. `_read` 回显（不填=NULL，表示"不限制"）
   3. AIBindingPayload / Update 的取值域（ge=256 / le=200000）
   4. 迁移 0049 存在且指向 0048（编号重号会让 alembic 静默跳过一份 DDL）
+  5. 死循环防护：抓得到真复读、不误杀合法 JSON（第一版用压缩率判据时误杀过）
 """
 from __future__ import annotations
 
@@ -16,64 +17,16 @@ from pathlib import Path
 import pytest
 
 from app.routers.ai_assist import AIBindingPayload, AIBindingUpdate
-from app.services.ai_assist import _budget_ladder
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 # ---------------------------------------------------------------------------
-# 1) 升档序列
+# 1) 升档已移除（2026-10-13 用户明确"不需要升档了"）
 # ---------------------------------------------------------------------------
-
-def test_ladder_doubles_from_base():
-    """序列必须**跟着 base 翻倍**，不是固定的 4000/8000/16000。
-
-    为什么：用户把基准设成 16000 时，若序列固定，他会先被降到 8000 再升 ——
-    白费一次请求，而且比他设的值还低。
-    """
-    assert _budget_ladder(4000) == [8000, 16000]
-    assert _budget_ladder(16000) == [32000, 64000]
-    assert _budget_ladder(1000) == [2000, 4000]
-
-
-def test_ladder_none_falls_back_to_4000_base():
-    """基准为 None（存量行该列为 NULL）时按 4000 起翻，行为与改造前一致。"""
-    assert _budget_ladder(None) == [8000, 16000]
-
-
-def test_ladder_empty_when_base_at_ceiling():
-    """base 已到/超 ceiling 时返回空列表 —— 调用方据此直接走原报错，不再重试。
-
-    ⚠️ 阈值是 ceiling（1_000_000），**不是配置上界**（200_000）：两者刻意解耦，
-    否则会出现"设得越大越不能自动加码"的反直觉（设 150000 一级都不升）。
-    2026-10-13 用户实测指出这个问题，随后把 ceiling 从 200000 提到 1000000。
-    """
-    # 配置上界处必须**还有档可升** —— 这条是那个解耦的守卫
-    assert _budget_ladder(200_000) == [400_000, 800_000], "配置上界处必须还能升档"
-    assert _budget_ladder(500_000) == [1_000_000], "未到 ceiling 时至少还有一级"
-    # 到/超 ceiling 才真的空
-    assert _budget_ladder(1_000_000) == []
-    assert _budget_ladder(10_000_000) == []
-
-
-def test_ladder_clamps_tiny_base():
-    """base 异常小（0/负/NULL）时夹到 256 起翻，不产出 0 或负数档位。"""
-    assert _budget_ladder(0) == [512, 1024]
-    assert _budget_ladder(-5) == [512, 1024]
-
-
-def test_ladder_respects_steps():
-    """步数可调（默认 2 级）；0 级 = 不升档。"""
-    assert _budget_ladder(4000, steps=1) == [8000]
-    assert _budget_ladder(4000, steps=0) == []
-    assert _budget_ladder(4000, steps=3) == [8000, 16000, 32000]
-
-
-def test_ladder_no_duplicates():
-    """去重：steps 拉长时不该出现同一档位两次（会白打一次请求）。"""
-    got = _budget_ladder(4000, steps=6)
-    assert len(got) == len(set(got)), got
-
+# 原先这里有 6 个 _budget_ladder 的用例（翻倍序列/None 兜底/ceiling 夹逼/去重/步数）。
+# 该函数已随"去掉动态升档"一起删除，用例一并移除 —— 留着会 ImportError。
+# 防回归的断言见下面第 5) 节的 test_no_budget_ladder_left。
 
 # ---------------------------------------------------------------------------
 # 2) schema 取值域
@@ -134,16 +87,92 @@ def test_model_has_max_tokens_column():
 
 
 # ---------------------------------------------------------------------------
+# 5) 死循环防护（2026-10-13）
+# ---------------------------------------------------------------------------
+
+def test_degenerate_guard_catches_real_loops():
+    """三种真实死循环形态都必须抓到。"""
+    from app.services.ai_assist import _looks_degenerate as g
+
+    # 同一行复读（最常见：模型卡在一行上反复输出）
+    assert g("same line over and over\n" * 1500)
+    # 复读一段合法的 JSON 行
+    assert g('  "key": "value",\n' * 900)
+    # 单字符 / 双字符爆炸（无换行）
+    assert g("z" * 40000)
+    assert g("ab" * 20000)
+
+
+def test_degenerate_guard_does_not_kill_valid_json():
+    """★ 合法内容一条都不能误杀（这一条是第一版用压缩率判据时的回归）。
+
+    第一版用 `len(text)/len(gzip(text))` 做判据，实测把
+    `'{"a0":1},' * 800` 这种内容判成死循环 —— 因为 JSON 本身高度可压缩，
+    压缩率与死循环无法区分。现在改成"逐字相同的行连续重复 + 字符多样性"。
+    """
+    from app.services.ai_assist import _looks_degenerate as g
+
+    # 相似元素的数组（合法、常见）
+    assert not g('{"seq": 1, "amount": 100},' * 700)
+    # key 相同但值带下标（合法模板的典型形态）
+    assert not g("".join('{"id": %d, "v": "x"},' % i for i in range(400)))
+    # 无换行的紧凑 JSON
+    assert not g(('{"id":%d,"name":"item%d","ok":true},' % (1, 1)) * 300)
+    # 病态但合法边界的样本：同一 key 逐字重复（第一版就是误杀它）
+    assert not g('{"a0":1},' * 800)
+
+
+def test_degenerate_guard_ignores_short_text():
+    """短文本不判（死循环不可能很短），给合法短内容零误伤。"""
+    from app.services.ai_assist import _looks_degenerate as g
+
+    assert not g("")
+    assert not g("x" * 100)
+    assert not g('{"a":1}')
+
+
+def test_anthropic_default_and_fallback_constants():
+    """Anthropic 必填档的默认值与降级兜底值。
+
+    默认 128000 是 2026-10-13 用户指定的（"主流至少都 128K"）；降级值 8192 是给
+    仍在上限更低的老型号上的兜底 —— 没有它，"不填"在那些型号上必 400 而非降级可用。
+    """
+    from app.services import ai_assist as m
+
+    assert m._ANTHROPIC_DEFAULT_MAX_TOKENS == 128_000
+    assert m._MAX_TOKENS_FALLBACK == 8192
+    assert m._MAX_TOKENS_FALLBACK < m._ANTHROPIC_DEFAULT_MAX_TOKENS
+    # 三种协议的预算键名都能认（降级分支靠它定位）
+    assert m._cur_max_tokens_key({"max_tokens": 1}) == "max_tokens"
+    assert m._cur_max_tokens_key({"max_output_tokens": 1}) == "max_output_tokens"
+    assert m._cur_max_tokens_key({}) is None
+
+
+def test_no_budget_ladder_left():
+    """升档已按用户要求移除 —— _budget_ladder 不该再存在。
+
+    这条是防回归：有人把"动态升档"加回来，而用户 2026-10-13 明确说不需要。
+    """
+    from app.services import ai_assist as m
+
+    assert not hasattr(m, "_budget_ladder"), "升档已移除，不该有 _budget_ladder"
+
+
+# ---------------------------------------------------------------------------
 # 4) 读取优先级
 # ---------------------------------------------------------------------------
 
 def test_budget_priority_benchmark_over_config():
-    """基准评测覆盖 > 用户配置 > 4000 兜底。
+    """基准评测覆盖 > 用户配置，且**不再有 4000 兜底**（不填=不限制）。
 
-    直接读源码形态来钉优先级顺序（这三行在一个表达式里，拆开测要到跑真实上游）。
+    2026-10-13 用户要求："不设置上限，用户选填，为空则不做限制"。
+    所以那一级 `or 4000` 被删掉了 —— 这条断言同时是"兜底没被加回来"的守卫。
+
+    直接读源码形态钉顺序（拆开测要到跑真实上游）。
     """
     src = (ROOT / "app" / "services" / "ai_assist.py").read_text(encoding="utf-8")
     i = src.index("_benchmark_max_tokens")
     j = src.index('getattr(settings, "max_tokens", None)', i)
-    k = src.index("or 4000", j)
-    assert i < j < k, "优先级必须是 benchmark → settings.max_tokens → 4000"
+    assert i < j, "优先级必须是 benchmark → settings.max_tokens"
+    # 该表达式后面不允许再出现 `or 4000`（兜底已按用户要求移除）
+    assert "or 4000" not in src[j:j + 200], "不填就是不限制，不该有 4000 兜底"

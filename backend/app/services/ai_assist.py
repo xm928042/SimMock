@@ -1573,7 +1573,7 @@ _ANTHROPIC_DEFAULT_MAX_TOKENS = 128_000
 _MAX_TOKENS_FALLBACK = 8192
 
 
-def _looks_degenerate(text: str, ratio: float = 60.0, min_len: int = 4000) -> bool:
+def _looks_degenerate(text: str) -> bool:
     """检测模型是否陷入**重复死循环**（degenerate repetition）。
 
     为什么需要它：2026-10-13 去掉 max_tokens 的强制上限后（改成"用户不填就不限制"），
@@ -1581,25 +1581,48 @@ def _looks_degenerate(text: str, ratio: float = 60.0, min_len: int = 4000) -> bo
     自己的输出上限为止 —— 那是几万 token 的垃圾，既慢又贵，而且解析必失败，
     用户看到的是一个莫名的 JSON 解析错，真正的原因（模型疯了）反被埋掉。
 
-    判据用**压缩率**而不是"某行重复 N 次"：
-      · 压缩率对重复模式不敏感（跨行重复、跨段重复、单字符重复都吃得下）；
-      · 实现是标准库一行，不需要维护重复模式的清单；
-      · 误伤低 —— 正常 JSON 模板即便有相似元素（index 不同）也压不到这个比例。
+    ⚠️ 判据**不能**用压缩率（第一版就是这么写的，实测误杀）：JSON 本身就高度可压缩
+       （重复的 key、相似的元素结构），一段 8000 字节的合法 JSON 压完能到 60:1 以上，
+      与死循环的压缩率无法区分。实测 `'{"a0":1},' * 800` 这种合法内容被判成死循环。
 
-    `ratio = len(text) / len(gzip(text))`：文本 4 万字节、压完只剩 600 字节时约 66，
-    那种基本就是死循环。阈值 60 是保守值：宁可漏判也不要误杀合法长模板。
+    现在的判据是**逐字相同的行连续重复**：
+      ① 有换行时：最长一段"连续且完全相同的行"超过阈值。死循环的典型形态就是同一行
+         复读几百遍；而合法 JSON 数组的元素之间有 `,`、key 往往带下标，不会逐字相同。
+      ② 无换行时（模型复读一整行不带换行，或单字符爆炸）：看**去重后的字符种类数**。
+         正常文本再重复也用得上几十个字符；`'z' * 40000` 只有 1 种。
 
-    ⚠️ 长度下限 min_len=4000：短文本压不成比例，且死循环不可能很短。
+    两个判据都要求"内容已经很长"——短回复不可能是死循环，也给合法短内容零误伤。
     """
-    if not text or len(text) < min_len:
+    if not text:
         return False
-    try:
-        packed = gzip.compress(text.encode("utf-8", errors="ignore"), compresslevel=6)
-    except Exception:  # noqa: BLE001 —— 压缩失败不该影响主流程
+    n = len(text)
+    if n < 4000:
         return False
-    if not packed:
-        return False
-    return (len(text) / len(packed)) >= ratio
+
+    lines = text.split("\n")
+    if len(lines) > 1:
+        # ① 最长连续相同行（忽略纯空白行：缩进/空行重复是排版不是死循环）
+        best = cur = 1
+        for i in range(1, len(lines)):
+            prev, now = lines[i - 1].strip(), lines[i].strip()
+            if now and now == prev:
+                cur += 1
+                if cur > best:
+                    best = cur
+            else:
+                cur = 1
+        if best >= 20:
+            return True
+
+    # ② 无换行（或换行很少）时的字符多样性。
+    #    ⚠️ 阈值刻意压到 4（第一版是 8，实测贴边误杀）：一段紧凑 JSON 哪怕 key 很
+    #    少，也必然用到引号/括号/数字/字母 —— 8 种是可能的。而真正的单字符爆炸
+    #    （'z'*40000）只有 1 种、双字符循环 2 种。**宁可漏判，不可误杀**：
+    #    漏判的代价是多等一会儿拿到垃圾再报解析错，误杀的代价是合法模板被拒。
+    if len(lines) <= 3:
+        if len(set(text)) <= 4:
+            return True
+    return False
 
 
 def _is_truncated_for(api_format: str, data: Any) -> bool:

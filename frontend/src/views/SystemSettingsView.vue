@@ -244,11 +244,11 @@
             <el-input-number v-model="provForm.default_timeout_s" :min="5" :max="300" />
           </el-form-item>
           <!-- Token预算（2026-10-13）：与项目域 AI 配置同义同源（同一张 AIConfig 表）。
-               留空 = 后端默认 4000；截断时按"在此基准上翻倍"逐级升档，不必一次设满。 -->
+               留空 = **不限制**（用模型自己的输出上限）。填了就把生成压到那个数。 -->
           <el-form-item label="Token预算">
             <el-input-number v-model="provForm.default_max_tokens" :min="256" :max="200000"
-              :step="1000" controls-position="right" placeholder="留空=默认4000" />
-            <span class="ss-hint ss-hint-inline">留空=默认4000，截断时自动升档</span>
+              :step="1000" controls-position="right" placeholder="留空=不限制" />
+            <span class="ss-hint ss-hint-inline">留空=不限制</span>
           </el-form-item>
           <el-form-item label="默认代理">
             <el-input v-model="provForm.default_proxy_url" placeholder="http://127.0.0.1:7890（选填）" />

@@ -236,14 +236,13 @@
           <el-input-number v-model="aiForm.timeout_s" :min="5" :max="300" :step="5" />
         </el-form-item>
         <!-- token 预算（2026-10-13）：AI 生成回复的 max_tokens 基准。
-             留空 = 后端默认 4000。截断时会按"在此基准上翻倍"逐级升档
-             （4000 → 8000 → 16000），所以这里不必一次设到很大。
-             ⚠️ 上界 200000 与后端 le 一致；思考模型的思考 token 也计入这个预算。 -->
+             留空 = **不限制**（用模型自己的输出上限）。填了就把生成压到那个数。
+             ⚠️ 上界 200000；思考模型的思考 token 也计入这个预算。 -->
         <el-form-item label="Token预算">
           <el-input-number v-model="aiForm.max_tokens" :min="256" :max="200000" :step="1000"
-            controls-position="right" placeholder="留空=默认4000" />
+            controls-position="right" placeholder="留空=不限制" />
           <span class="db-hint" style="margin-left:8px">
-            生成回复的 token 上限；留空用默认 4000。截断时自动逐级升档，不必一次设满
+            生成回复的 token 上限；留空=不限制（模型用自己的上限）
           </span>
         </el-form-item>
         <el-form-item label="优先级">
@@ -424,7 +423,8 @@ function openAiDialog(row?: AIConfigItem) {
       timeout_s: row.timeout_s,
       // 后端回显的是**生效值**（没配 → 4000），所以这里要能表达"留空"：
       // 4000 视为未配置（避免把默认值写进库，让人以为设过）。
-      max_tokens: (row.max_tokens && row.max_tokens !== 4000) ? row.max_tokens : undefined,
+      // 后端现在回显 null=不限制，直接透传即可（不再需要把 4000 当"未配置"滤掉）
+      max_tokens: row.max_tokens ?? undefined,
       api_format: row.api_format || 'openai_chat',
       probe_mode: row.probe_mode || 'auto',
       proxy_url: row.proxy_url || '',
@@ -451,7 +451,7 @@ function onCloneAi(row: AIConfigItem) {
     api_key: '',
     model: row.model,
     timeout_s: row.timeout_s,
-    max_tokens: (row.max_tokens && row.max_tokens !== 4000) ? row.max_tokens : undefined,
+    max_tokens: row.max_tokens ?? undefined,
     api_format: row.api_format || 'openai_chat',
     probe_mode: row.probe_mode || 'auto',
     proxy_url: row.proxy_url || '',

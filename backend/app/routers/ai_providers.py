@@ -88,8 +88,8 @@ class AIProviderRead(BaseModel):
     base_url: str
     model: str
     default_timeout_s: int
-    # token 预算**生效值**（NULL → 4000）。与项目域 AIConfigRead 同口径。
-    default_max_tokens: int = 4000
+    # token 预算：None = 不限制（与项目域 AIConfigRead 同口径）
+    default_max_tokens: int | None = None
     default_proxy_url: str | None = None
     # 托管标记（布尔，非回显）：True=托管可用，False=纯模板
     has_hosted_key: bool = False
@@ -109,7 +109,7 @@ def _read(p: AIConfig) -> AIProviderRead:
     return AIProviderRead(
         id=p.id, name=p.name, api_format=p.api_format, base_url=p.base_url,
         model=p.model, default_timeout_s=p.timeout_s,
-        default_max_tokens=getattr(p, "max_tokens", None) or 4000,
+        default_max_tokens=getattr(p, "max_tokens", None),
         default_proxy_url=p.proxy_url,
         # G2：按有效 Key 计算（解密出非空明文才算托管；空标记/坏密文视为纯模板）
         has_hosted_key=_row_hosted(p),

@@ -60,9 +60,10 @@ class AIConfigRead(BaseModel):
     probe_mode: str = "auto"
     api_format: str = "openai_chat"
     proxy_url: str | None = None
-    # token 预算：None=未配置（走后端默认 4000）。回显**生效值**而不是原始 NULL，
-    # 否则前端无法区分"没配"与"配了 4000"，用户改不动自己以为设过的字段。
-    max_tokens: int = 4000
+    # token 预算：None = 不限制（用户没填）。
+    # ⚠️ 2026-10-13 起不再回显"生效值 4000"：不填就是不限制，没有隐含基准。
+    #    回显成 4000 会让前端以为"配了 4000"，用户改这字段时看不到真实状态。
+    max_tokens: int | None = None
     remark: str | None
     is_active: bool
     # 托管标记（有效 Key 计算，见 _effective_has_key）：
@@ -223,7 +224,9 @@ def _read(cfg: AIConfig, has_key: bool = True,
         timeout_s=cfg.timeout_s,
         # 回显**生效值**：NULL（没配）→ 4000（后端默认）。前端据此显示实际数字，
         # 也才能把"我没配"和"我配了 4000"区分开（改这个字段时才知道当前基准是什么）。
-        max_tokens=getattr(cfg, "max_tokens", None) or 4000,
+        # 不填 = None（表示"不限制"）。⚠️ 不能再 `or 4000` 回显成 4000 ——
+        # 那会让前端以为"配了 4000"，用户改这个字段时看不到真实状态。
+        max_tokens=getattr(cfg, "max_tokens", None),
         probe_mode=cfg.probe_mode or "auto",
         api_format=getattr(cfg, "api_format", None) or "openai_chat",
         proxy_url=getattr(cfg, "proxy_url", None),
