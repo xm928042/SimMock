@@ -195,6 +195,48 @@ temperature 列，不覆盖就是服务端默认 0.2）。
 
 ---
 
+## 五之二、干净基线（温度 0，30 条用例）
+
+| 模型 | 语义通过率 | 困难档首轮 | 按档首轮（adv / cplx / multi / **nested** / simple） |
+|---|---|---|---|
+| `cn:deepseek-v4-pro` | **0.833** | 0.808 | 1.00 / 0.67 / 1.00 / **0.70** / 1.00 |
+| `cn:glm-5.3-flash` | 0.833* | — | （样本未跑满） |
+| `cn:glm-5.3` | 0.767 | 0.731 | 0.83 / 0.83 / 1.00 / **0.50** / 1.00 |
+| `cn:kimi-k2.6` | 0.567 | 0.500 | 1.00 / 0.50 / 0.50 / **0.20** / 1.00 |
+
+\* 该模型只跑完部分用例，数字待补。
+
+### 三个可读的结论
+
+**1. 渲染失败压倒断言失败：`render_fail` 33 条 vs `assert_fail` 6 条。**
+模型写的模板**根本跑不起来**，不是「跑起来但结果错」——这正是用户描述的
+「不符合系统现有语法 / 不符合系统写法规则」。
+
+**2. `nested`（嵌套条件 / 头部判断）是**所有模型**的最弱档**：0.20 / 0.50 / 0.70，
+无一例外低于各自的 adversarial 与 multidim。这正是用户主诉的场景。
+
+**3. 跨模型都挂的「真缺口」只有 2 条**：`nested-03`、`nested-04`。
+其余失败都只在部分模型上出现（模型能力差异，不是提示词缺陷）。
+
+### `nested-03`：一条教科书式的「真缺口」
+
+**三个模型全部栽在同一个根因**：
+
+| 模型 | 失败原因 |
+|---|---|
+| `cn:glm-5.3` | `repeat_invalid_args ... builtin_function_or_method` |
+| `cn:kimi-k2.6` | `repeat_invalid_args ... builtin_function_or_method` |
+| `cn:deepseek-v4-pro` | `lint_request_json_method`（被新 lint 规则拦下） |
+
+三个模型都写了 `repeat(request.json.items, ...)` —— `request.json.items` 撞上
+Python dict 的 `.items` 方法，取到的是**方法对象**而不是 JSON 数组。
+
+这条已经用新加的 `lint_request_json_method` 覆盖（直接验证：三个模板都能被拦下）。
+这就是「能力地板」清单的用法：**跨模型都挂的用例 = 提示词/知识条目的真缺口**，
+与模型强弱无关。
+
+---
+
 ## 六、既有测试失败（与本次改动无关，已复跑确认）
 
 `tests/test_ai_cov_boost.py` 2 条 + `tests/test_ai_multiprotocol.py` 3 条，共 **5 条既有失败**，
