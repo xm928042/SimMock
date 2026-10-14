@@ -47,3 +47,35 @@ def test_reference_sql_exists(case_id):
     """
     ref = load_reference(case_id)
     assert ref is not None and str(ref.get("sql", "")).strip(), f"{case_id} 缺参考 SQL"
+
+
+def test_all_references_pass_lint_and_all_probes():
+    """集成守卫：每条参考模板都要过 lint、且**每个探针**都渲染成功并满足断言。
+
+    比逐用例的 judge_case 更严——它把 lint 也纳进来，并逐探针校验。
+    参考模板过不了 = 断言/需求/lint 三者之一有错。
+    """
+    from benchmark.asserts import check_assert
+    from benchmark.judge import render_probe
+    from app.services.ai_assist import lint_template
+
+    failures = []
+    for case in load_cases(surface="template"):
+        ref = load_reference(case["id"])
+        assert ref is not None, f"{case['id']} 缺参考模板"
+        err = lint_template(ref["template"])
+        if err:
+            failures.append((case["id"], "lint", err[:80]))
+            continue
+        for probe in case.get("probes") or []:
+            ok, out, perr = render_probe(ref["template"], case.get("mode", "json"),
+                                         probe.get("context"), probe.get("sample_vars"))
+            if not ok:
+                failures.append((case["id"], probe["name"], str(perr)[:80]))
+                break
+            for i, spec in enumerate(probe.get("expect") or []):
+                a_ok, detail = check_assert(out, spec)
+                if not a_ok:
+                    failures.append((case["id"], f"{probe['name']}#{i}", detail[:80]))
+                    break
+    assert not failures, f"参考模板未通过 lint/渲染/断言：{failures}"
