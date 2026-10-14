@@ -88,23 +88,36 @@ def _client():
 
 
 def _patch_exec(monkeypatch, result: dict, calls: list | None = None):
-    """双处 monkeypatch execute_operation（路由内是函数内 import，见既有同款测试）。
+    """打点 `execute_operation`（**只有一处有效打点**，见下）。
 
     `calls`：传一个 list 就记录每次调用。用于钉住「归属校验发生在**执行之前**」
     —— 只断言"没有变量落库"证不了这件事（404 抛在任何写回之前都会让它成立），
     必须证明执行器**根本没被碰到**（2026-10-14 二期门 P2-2，变异 M8 实测：
     把 `_require_project_api` 挪到 `execute_operation` 之后，原断言 6 条全绿）。
+
+    ⚠️ **只 patch `step_runner` 的模块属性，这是唯一有效的打点**（2026-10-14 二轮
+    验证 N1 实测订正）：`/run` 的两条执行分支都是**函数内 import**
+    （`from app.services.step_runner import execute_operation`），所以调用点每次都在
+    `app.services.step_runner` 上取属性。原先还 patch 了 `bank_router.execute_operation`
+    —— `bank.py` 的模块级导入清单**不含**它，`raising=False` 只是凭空造了个没人读的
+    属性，纯死代码。
+
+    ⚠️⚠️ 紧跟着的 `assert` 是**必需的**，不是装饰：`calls == []` 是**否定式断言**，
+    假执行器一旦没装上它就**永真**（实测：去掉下面那行 `setattr`，两条 404 用例
+    仍然全绿 —— 因为归属校验先抛，真执行器根本没机会被调用，`calls` 自然是空的）。
     """
-    from app.routers import bank as bank_router
+    from app.services import step_runner as step_runner_mod
 
     async def _fake_execute(op, ds, binds=None, **kw):
         if calls is not None:
             calls.append(op)
         return result
 
-    monkeypatch.setattr(bank_router, "execute_operation", _fake_execute, raising=False)
-    monkeypatch.setattr(
-        "app.services.step_runner.execute_operation", _fake_execute, raising=False)
+    monkeypatch.setattr(step_runner_mod, "execute_operation", _fake_execute)
+    # 自证打点真的装上了 —— 没有这一句，「执行器没被碰过」可能只是因为压根没装假执行器。
+    assert step_runner_mod.execute_operation is _fake_execute, (
+        "假执行器没装上：`calls == []` 这类否定式断言会静默永真"
+    )
 
 
 async def _rows(session, pid: int) -> dict[tuple[str, int | None], str | None]:

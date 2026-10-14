@@ -325,7 +325,7 @@ async def _load_bank_vars(
 
     | 读端 | 判据 | 位置 |
     |---|---|---|
-    | 变量页 / 补全名册（4 处） | **并集** `scope=='global' OR api_id IS NULL` | `bank.py::_project_scope_clause` |
+    | 变量页 / 补全名册（`_project_scope_clause()` 的 3 处调用点） | **并集** `scope=='global' OR api_id IS NULL` | `bank.py::_project_scope_clause` |
     | 渲染期（本函数）/ 预览 | **只认 `api_id` 槽位** | 这里、`template_tools.py` |
 
     差异只在**脏行**（`scope='global'` 却带 api_id，或反之）上显现：同一行会被变量页

@@ -1324,7 +1324,8 @@ def _project_scope_clause():
     """「这一行是**项目级**变量」的 WHERE 片段（读端共用，别再各写一份）。
 
     🚨 2026-10-14 一期返工：接口级行（`scope='interface'` + `api_id`）进表后，
-    四个读端原先只按 `project_id` 查，于是**接口级行被当成项目级**端出去 ——
+    三个读端（`bank_usage` / `list_variables` / `list_variable_names`）原先只按
+    `project_id` 查，于是**接口级行被当成项目级**端出去 ——
     一次 mock 请求写入 `('itok','interface',api=1)` 之后：
 
     - `${vars.global.` 的补全名册里出现 `itok`，用户照补全写下的

@@ -17,7 +17,8 @@
 而这一整条链的前提正是后者。
 
 判别力自证（反向改动会让哪条红）：
-- 五个读端任一去掉 `_project_scope_clause()` → 对应的「不在清单里」断言先红
+- `_project_scope_clause()` 的三处调用点（`bank_usage` / `list_variables` /
+  `list_variable_names`）任一去掉 → 对应的「不在清单里」断言先红
 - `list_variable_names` 去掉谓词 → 第 ① 条红（名义端点）
 - 预览去掉 `api_id IS NULL` / `api_id == api_id` 拆分 → preview 组红
 - `create_variable` 的查重退回 (project_id, name) → 假 409 那条红

@@ -10,9 +10,10 @@
 3. global 与 interface 同名共存 / 两个 api 同名共存 —— api_key 把槽分开；
 4. ORM 不写 api_key           —— 生成列的值只能来自 COALESCE(api_id, 0)。
 
-⚠️ 用例 2 现在只能在模型层"撞槽"这一层被拒：scope='interface' 而 api_id NULL
-的应用层校验在 Task 8 才加。这里断言的是"在此之前数据库已经不会放它过去"，
-不是"这条路径已经有了友好报错"。
+⚠️ 用例 2 只在**模型层**"撞槽"这一层被拒：scope='interface' 而 api_id NULL 的
+**应用层**校验已落地（2026-10-14 二期 Task 8：`create_variable` 的 scope↔api_id
+一致性校验），所以生产路径上它已经有友好报错。本用例断言的是**更靠下的兜底** ——
+应用层若被绕过，数据库自己也不放它过去。两层都要在，缺一层就是一个静默的脏数据入口。
 """
 
 from __future__ import annotations
@@ -77,7 +78,7 @@ async def test_unique_constraints_across_scopes(session, project, api, other_api
     await session.rollback()
     with pytest.raises(IntegrityError):
         await mk("tok", api_id=None, scope="interface")    # interface 但 api_id NULL → 也撞 api_key=0
-    # ↑ 这行必须失败：scope='interface' 而 api_id NULL 是非法组合（Task 8 加校验），
+    # ↑ 这行必须失败：scope='interface' 而 api_id NULL 是非法组合（Task 8 已加应用层校验；这里是模型层兜底），
     #   在模型层表现为撞 api_key=0 唯一槽
     await session.rollback()
     await mk("tok", api_id=aid, scope="interface")     # global + interface 同名共存
