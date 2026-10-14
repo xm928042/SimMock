@@ -1,0 +1,12 @@
+{
+ "disable": [
+  "knowledge"
+ ],
+ "order": [
+  "protocol",
+  "fn_details",
+  "knowledge",
+  "tail",
+  "mode_note"
+ ]
+}
