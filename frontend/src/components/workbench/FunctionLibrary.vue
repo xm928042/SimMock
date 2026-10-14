@@ -289,7 +289,7 @@ async function onRun() {
       expression: unwrapTemplateExpr(expr.value),
       request: ctx,
       // 与 ExampleEditor 的实时预览同一条取数链路：两个命名空间各读各的表
-      // （见 backend template_tools._build_ctx_with_snapshot）。不带这两个值
+      // （见 backend template_tools._build_ctx_with_vars）。不带这两个值
       // 不是报错、是**静默**判未定义 —— 所以是接线守卫
       // （scripts/preview-vars-api-id-wiring.test.mts）钉的对象。
       projectId: props.projectId,

@@ -36,7 +36,9 @@ async def _seed(session):
 
     数据源必需：db_query 操作没绑源时 run_operation 会真 400
     「db_query 操作必须选择数据源」。execute_operation 被 monkeypatch 掉，
-    所以这个源不会真被连（照 test_capture_snapshot_api.py 的同款写法）。
+    所以这个源不会真被连（同一个 sqlite 内存源替身的写法全仓通用；
+    早期那版示范在 test_capture_snapshot_api.py，该文件已随三期 Task 11 的
+    快照层退役删除）。
     """
     from app.models.data_source import DataSource
 
@@ -79,8 +81,7 @@ def _patch_exec(monkeypatch, result: dict):
     """双处 monkeypatch execute_operation。
 
     路由函数内是**函数内 import**（`from app.services.step_runner import
-    execute_operation`），只打一处另一处仍拿真身 —— 照
-    test_capture_snapshot_api.py 的同款写法，两处都打。
+    execute_operation`），只打一处另一处仍拿真身，两处都得打。
     """
     from app.routers import bank as bank_router
 

@@ -69,10 +69,11 @@ def nofk_async_url():
     """专用 MySQL 临时库：`create_all` 建表 → **DROP 掉两处子表外键**。
 
     用 `create_all` 而不是 alembic：本文件测的是 cascade.py 的行为，不测迁移；
-    且 `mockplat_bank_operation_capture_cache` 在 0051 后已被 alembic DROP，而
-    cascade.py 仍会删它一趟（代码层退役归 Task 11）——走 alembic 建库会让
-    `cascade_delete_projects` 直接 1146 报错，那是另一个 task 的事，不该在这里
-    被伪装成级联测试失败。create_all 建的库与 conftest 默认测试库同形。
+    且 create_all 建的库与 conftest 默认测试库同形。
+    （历史：这里一度**还必须**绕开 alembic —— 0051 曾 DROP 过捕获快照表而
+    cascade.py 仍会删它一趟，走 alembic 建库会让 `cascade_delete_projects`
+    直接 1146 报错。那张表与它的清理行已在三期 Task 11 / 迁移 0052 同批退役，
+    「绕行」这条理由随之消失；但「不测迁移」这条仍成立，故建库方式不变。）
     """
     _skip_if_no_mysql()
     from tests._mysql_probe import _drop_mysql_db, _recreate_mysql_db
@@ -236,10 +237,13 @@ def alembic_head_urls():
 async def test_cascade_delete_projects_on_alembic_head_db(alembic_head_urls):
     """在 **alembic 建到 head** 的库上删项目：不得因为"某张表不存在"而炸。
 
-    守住的具体断层：`cascade.py` 会 `delete(BankOperationCaptureCache)`，而快照表
-    的 DROP 已裁决移出 0051（与 capture_cache 代码层删除同批，Task 11 的 0052）。
-    只要 DDL 与"碰这张表的代码"再错位一次，这条就会以 1146 变红 —— 这正是
-    create_all 路径**看不见**的那类回归（表在模型里，照样被建出来）。
+    守住的具体断层（历史）：`cascade.py` 曾 `delete(BankOperationCaptureCache)`，
+    而那张表的 DROP 一度被裁决移出 0051（与 capture_cache 代码层删除同批，
+    三期 Task 11 的 0052）—— DDL 与"碰这张表的代码"错位时，这条会以 1146 变红，
+    而 create_all 路径**看不见**那类回归（表在模型里，照样被建出来）。
+    该表与其清理行已在 Task 11 / 0052 同批退役，那条断层不复存在。本用例仍然
+    保留：判据本身是「在 alembic 建到 head 的库上删项目，不得因为某张表不存在
+    而炸」，而迁移链每加一版都是一次新的错位机会。
 
     顺带断言变量行确实被清掉（本文件的主线不变量）。
     """

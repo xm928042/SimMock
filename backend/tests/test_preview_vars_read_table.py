@@ -29,27 +29,11 @@ from httpx import ASGITransport, AsyncClient
 
 from app.main import app
 from app.models.api import Api
-from app.models.bank_operation_capture import BankOperationCaptureCache
 from app.models.bank_variable import BankVariable
 from app.models.project import Project
 from app.models.user import User
 from app.routers.template_tools import _referenced_vars_by_ns
 from app.security import create_access_token, hash_password
-
-
-def _newer_than_table() -> int:
-    """一个**确定性地**比变量表行新的快照时间。
-
-    这条用例必须让 `persisted_newer` 为假，否则走的是"表更新"分支、压根碰不到
-    null 短路。踩过两次坑，都是这个前提没钉住：
-      ① 设固定值 `1_700_000_000`（2023）→ 表永远更新 → 短路碰不到，用例假绿；
-      ② 设 `int(time.time())` → `updated_at` 是**提交时**才赋的，落在其后，
-         同秒内 `int()` 截断后相等、跨秒就成了"表更新" → **结果不稳定**。
-    所以显式给未来值，把"快照更新"这件事钉死。
-    """
-    import time
-
-    return int(time.time()) + 3600
 
 
 def _client():
@@ -202,7 +186,7 @@ async def test_preview_interface_bracket_notation_reads_same_table(session):
 
 
 # ---------------------------------------------------------------------------
-# ③ 成员闸要**同时**守住两条读路径（这就是它改名的理由）
+# ③ 成员闸要守住读变量表真值这条路（名字就叫 _may_read_project_vars）
 # ---------------------------------------------------------------------------
 
 async def _seed_intruder(session, username: str) -> dict:
@@ -214,16 +198,14 @@ async def _seed_intruder(session, username: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_preview_denies_non_member_project_variable_table(session):
-    """★ 闸门必须**同时**挡住变量表那条读路径，不只是快照那条。
+    """★ 闸门必须挡住读变量表真值这条路 —— 跨项目泄露的**唯一**守卫。
 
-    这就是 `_may_read_snapshots` → `_may_read_project_vars` 改名的理由：一期返工
-    给预览加了第二条读路径（变量表持久值），而闸门只有一道、在两条之前。
+    `_may_read_project_vars` 这个名字是一期返工给的（原 `_may_read_snapshots`）：
+    预览加上了读变量表（spec §5.3 的拆读），而变量表里是**真值**、project_id
+    又来自请求体。三期 Task 11 把快照层整个删掉之后，这条路成了**唯一**的读
+    路径，这条用例的分量只增不减。
 
-    本用例刻意**一条快照都不造**（`record_capture` 不调用）：这样唯一可能泄露
-    的载体就是变量表。既有用例 `test_capture_snapshot_api.py::
-    test_preview_denies_non_member_project_snapshot` 只覆盖快照那条——若哪天有人
-    把变量表读提到闸门**之前**（或给变量表那条单开一个不带闸的分支），那条用例
-    仍然全绿，而这里会红。
+    若哪天有人把读表提到闸门**之前**（或单开一个不带闸的分支），这里会红。
 
     阳性对照在同一个用例里：owner 自己必须读得到，否则「读不到」也可能只是
     整条链路坏了。
@@ -253,7 +235,6 @@ async def test_preview_denies_non_member_project_variable_table(session):
         f"非成员从变量表读到了别人项目的持久值（跨项目泄露）：{body}"
     )
     assert body["error"]["code"] == "undefined_variable", body
-    assert body["snapshot"]["used"] is False and body["snapshot"]["ops"] == []
 
 
 @pytest.mark.asyncio
@@ -276,40 +257,46 @@ async def test_preview_denies_non_member_interface_variable_table(session):
     assert body["error"]["code"] == "undefined_variable", body
 
 
+
 # ---------------------------------------------------------------------------
-# 零命中捕获不许压住变量表的持久值（2026-10-14 二期门对抗验证 P0-1）
+# 预览读变量表真值（二期门 P0-1 不变量的内核；三期 Task 11 去掉快照依赖后的形态）
 # ---------------------------------------------------------------------------
 
 
-async def test_preview_null_capture_must_not_suppress_table_value(session):
-    """★ P0-1：快照里的 `null`（零命中捕获）不许压住变量表的持久值。
+@pytest.mark.asyncio
+async def test_preview_reads_variable_table_true_value(session):
+    """★ 预览渲染的必须是变量表里的**真值** —— P0-1 那条不变量的内核。
 
-    ## 缺陷
+    ## 背景（2026-10-14 二期门 P0-1 → 三期 Task 11 改写）
 
-    `_merge_global` 用 `if name in bank and not persisted_newer: return` 判"快照有值"，
-    而**零命中**的捕获规则在快照里就是 `{type: "null", sample: "null"}` —— 于是
-    `name in bank` 为真、表兜底**永不触发**，预览渲染 `null`；而真跑
-    （`mock.py::_load_bank_vars` 只读变量表）渲染真值。**同一个模板，预览与真跑分叉。**
+    二期对抗验证报出 P0：**同一个模板，预览的输出与「试一试」真跑的输出分叉**。
+    成因是预览先读「上次捕获快照」、再拿变量表兜底，而「某条捕获规则上次零命中」
+    在快照里是 `{type: "null"}` —— 于是「快照有值」判真、表兜底永不触发：预览
+    渲染 `null`，真跑（只读变量表）渲染真值。触发条件是"某条捕获规则上次零命中"，
+    真实使用里很常见（可选字段、只在部分响应里出现的 token）。
 
-    触发条件是"某条捕获规则上次零命中"，真实使用里很常见（可选字段、只在部分响应
-    里出现的 token），不是构造出来的边角。
+    三期 Task 11 把快照层整个退役（迁移 0052 同批 DROP 表），预览只剩「读变量表」
+    一条路，**分叉的成因随之消失**。本用例是那条不变量的内核，去掉快照依赖后
+    仍然成立，且是删完之后唯一还成立的判据：**预览渲染出来的就是变量表里的真值**。
 
-    ## 判别力自证
+    ## 判别力自证（否定式断言在目标消失时会永真，所以逐条点名反向改动）
 
-    让 `bank_vars_from_snapshots` 不跳过 `type == "null"` 的项 → 本条必须红。
-    （掩码项 `sample == "***"` 的 `type` 是**真实类型**、不是 `"null"`，所以跳过
-    `null` 不会把掩码值放行 —— 见本文件末尾的对照用例。）
+    - `_build_ctx_with_vars` 不把读到的 `bank` 并进 `ctx["vars"]["global"]` → 红；
+    - 项目级查询漏掉 `api_id IS NULL` 谓词 → 接口行被当项目级值渲染，红；
+    - 去掉 `if value is None: continue`（把 NULL 行也喂进上下文）→ 红
+      （下半段的反向对照正是为它设的）。
     """
-    u, p = await _seed(session, "prevnull")
-    # 变量表里有真值
+    u, p = await _seed(session, "prevtrue")
+    api = await _seed_api(session, p)
+    # 变量表里的真值（项目级）。名 "gtok" 与二期那条 P0-1 用例同名，便于对照历史。
     session.add(BankVariable(project_id=p.id, name="gtok", value="REAL-VALUE",
                              scope="global"))
-    # 快照里有同名的一条**零命中**记录（type=null）
-    session.add(BankOperationCaptureCache(
-        project_id=p.id, operation_id=987654, captures=[
-            {"var": "gtok", "type": "null", "sample": "null"},
-        ], captured_at=_newer_than_table(), config_fp="x",
-    ))
+    # 反向对照：同一张表里另有一行**值为 NULL** 的变量。它必须**不出现**在预览里
+    # ——「零命中不是值」这条语义在表这一侧同样成立（写入端不落 NULL，读端也不喂）。
+    session.add(BankVariable(project_id=p.id, name="gnull", value=None,
+                             scope="global"))
+    # 接口级真值：确认"真值"这条判据两个命名空间都成立
+    await _api_bank_var(session, p, api, "itok", "IFACE-VALUE")
     await session.commit()
 
     async with _client() as c:
@@ -323,19 +310,35 @@ async def test_preview_null_capture_must_not_suppress_table_value(session):
     body = r.json()
     assert body["ok"] is True, body
     assert body["output"] == "REAL-VALUE", (
-        "零命中捕获（快照 null）压住了变量表真值：预览与真跑分叉。"
-        f"预览给出 {body['output']!r}，而真跑读表会给出 'REAL-VALUE'"
+        "预览没有渲染出变量表里的真值 —— 真跑读的就是这张表，两者会分叉。"
+        f"预览给出 {body['output']!r}，期望 'REAL-VALUE'"
     )
 
+    # 反向对照一：值为 NULL 的行不许被渲染成 "null" 之类的假值
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=_bearer(u.username),
+            json={"template": "${vars.global.gnull}", "mode": "text",
+                  "project_id": p.id},
+        )
+    assert r.status_code == 200, r.text
+    null_body = r.json()
+    assert null_body["ok"] is False, (
+        f"值为 NULL 的变量被渲染出来了（NULL 不是值）：{null_body}"
+    )
+    assert null_body["error"]["code"] == "undefined_variable", null_body
 
-# 实测记录（2026-10-14，不写成断言：快照层三期退役，这条行为随之消失）
-#
-# 我曾想给「掩码值不许回退成表真值」加一条对照守卫，实测**前提不成立**：
-# 掩码（`sample == "***"`）只在**快照比变量表新**时才会被预览渲染出来；
-# 一旦表更新（`persisted_newer`），`_merge_global` 就直接用表值 ——
-# 预览给出 `REAL-SECRET`，响应里的 `fallback: ["api_token"]` 明说了这一点。
-#
-# 所以「掩码是预览的防泄露保证」是个误读：掩码的用意是**不把生产数据复制进
-# 快照表**（见 `models/bank_operation_capture.py` 的时间列/掩码段），而预览读
-# 变量表拿到真值本就是表路径的设计行为（变量页展示的也是同一个值）。
-# 三期退役快照层后，预览一律走表值，这个不一致自然消失。
+    # 反向对照二：接口级同样读真值（两个命名空间各读各的表）
+    async with _client() as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            headers=_bearer(u.username),
+            json={"template": "${vars.interface.itok}", "mode": "text",
+                  "project_id": p.id, "api_id": api.id},
+        )
+    assert r.status_code == 200, r.text
+    iface_body = r.json()
+    assert iface_body["ok"] is True and iface_body["output"] == "IFACE-VALUE", (
+        f"接口级持久值没被读出来：{iface_body}"
+    )

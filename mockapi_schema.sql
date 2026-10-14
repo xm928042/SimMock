@@ -10,7 +10,6 @@
 -- ============================================================
 
 SET FOREIGN_KEY_CHECKS = 0;
-DROP TABLE IF EXISTS mockplat_bank_operation_capture_cache;
 DROP TABLE IF EXISTS mockplat_confirm_token_uses;
 DROP TABLE IF EXISTS mockplat_ai_messages;
 DROP TABLE IF EXISTS mockplat_ai_conversations;
@@ -351,26 +350,6 @@ CREATE TABLE mockplat_bank_variables (
   -- 三元而不是 (project_id, name)：与模型 __table_args__ 的约束名和列序逐字一致
   UNIQUE KEY uq_bank_variables_project_api_name (project_id, api_key, name),
   KEY ix_mockplat_bank_variables_project_id (project_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
--- 0042：前置步骤捕获值的「上次快照」，一个操作一行（复合主键，稳态只 UPDATE）
--- 无外键（与上方口径一致）；删项目 / 删操作的清理由 app/services/cascade.py 负责。
--- captures 是 B 方案的 [{var, type, sample}]：**只有结构与截断/掩码样例，没有真值**。
--- captured_at 是 epoch 秒（BIGINT）而非 DATETIME：节流窗口做整数比较，
--- 与 mockplat_confirm_token_uses.consumed_at 同一口径。
--- updated_at 刻意**不**跟上方 11 张表那样 NOT NULL DEFAULT CURRENT_TIMESTAMP
--- ON UPDATE：本表的时刻一律由 ORM 的 Python 侧 default/onupdate 供值，迁移
--- 0042 建出来的列也没有服务端默认值（只有 NOT NULL，无 DEFAULT）。这里跟着
--- 迁移走，两条建库路径才产出同一个列定义 —— schema.sql 是唯一真源的投影，
--- 不能自己发明第三个口径。
-CREATE TABLE mockplat_bank_operation_capture_cache (
-  project_id INT NOT NULL,
-  operation_id INT NOT NULL,
-  captures JSON NOT NULL,
-  captured_at BIGINT NOT NULL,
-  config_fp VARCHAR(64) NOT NULL,
-  updated_at DATETIME NULL,
-  CONSTRAINT pk_capture_cache PRIMARY KEY (project_id, operation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================

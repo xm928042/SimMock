@@ -54,7 +54,6 @@ from app.schemas.bank import (
     VariableRead,
     VariableUpdate,
 )
-from app.services.capture_cache import record_capture
 from app.services.secret_box import encrypt_secret
 from app.services.project_var_writeback import (
     serialize_write_value,
@@ -800,19 +799,11 @@ async def run_operation(
         # 会把「配了文件」静默发成空 body —— 那是本次改造最容易漏的一处。
         result = await execute_operation(op, None, None, session=session)
     capture = capture_values(result, op.capture_rules)
-    # 「试一试」→ **总是**更新快照（force=True）。与真实 mock 调用的差别是
-    # 有意为之：这一发由用户在编辑器里点出来，频率以「人」计，且用户此刻
-    # 明确想知道「跑出来是什么样」——把它当成隐式采样去节流反而会骗人
-    # （界面上刚跑完，预览却说"还没记录到调用值"）。
-    await record_capture(
-        session, project.id, op.id, op, capture, force=True,
-    )
     # 写回变量：两件事各由调用方决定（spec §5.2 的 4 路径矩阵）——
     #   ① api_id 非 None 才写接口级变量（带了 api 上下文 = 这个捕获有所属接口）；
     #   ② write_project_vars 才写全局变量（缺省 false，见 OpRunRequest 的说明）。
     # 两个开关**解耦**：DataBankDrawer「运行」与 ExampleEditor「测试这一步」只带
     # api_id，接口级变量照写而项目级共享变量一个都不动。
-    # 放在 record_capture 之后：快照是既有行为，不该被后面的新增步骤波及。
     write_global = bool(getattr(body, "write_project_vars", False))
     iface_written: dict[str, Any] = {}
     iface_skipped: list[dict[str, str]] = []
@@ -950,48 +941,6 @@ class PreviewResult(OperationRunResult):
     confirm_token: str | None = None
 
 
-class CaptureSnapshotRead(BaseModel):
-    """某条操作的上次捕获快照 + 相对**当前**配置的新鲜度。
-
-    给操作编辑弹窗显示标注用。stale=true = 配置指纹对不上，
-    也就是说响应模板的实时预览里那些变量来自**改之前**的那条配置。
-    """
-
-    found: bool = False
-    captured_at: int | None = None      # epoch 秒
-    stale: bool = False
-    vars: list[dict[str, Any]] = Field(default_factory=list)
-
-
-@router.get(
-    "/projects/{project_id}/bank-operations/{op_id}/capture-snapshot",
-    response_model=CaptureSnapshotRead,
-)
-async def get_capture_snapshot(
-    project: ProjectDep, session: SessionDep, op_id: int,
-    user: UserDep,   # 只用于登录校验，不参与授权判定
-) -> CaptureSnapshotRead:
-    """读这条操作的上次捕获快照（只读，不执行任何东西）。
-
-    权限用 ProjectDep（与 run_operation 同级）：预览本来就对项目成员开放，
-    而这里读的东西连真值都没有（B 方案只有名字/类型/掩码样例），
-    比变量列表的明文还轻。归属检查照旧走 _get_project_operation，
-    跨项目按 NOT_FOUND 处理（不泄露存在性）。
-    """
-    from app.services.capture_cache import load_snapshot
-
-    op = await _get_project_operation(session, project, op_id)
-    view = await load_snapshot(session, project.id, op_id)
-    if view is None:
-        return CaptureSnapshotRead(found=False)
-    return CaptureSnapshotRead(
-        found=True,
-        captured_at=view.captured_at,
-        stale=view.stale,
-        vars=view.captures,
-    )
-
-
 @router.post(
     "/projects/{project_id}/bank-operations/preview",
     response_model=PreviewResult,
@@ -1075,11 +1024,6 @@ async def preview_operation(
             # 同时查 ReDoS 与可编译性）就 422，压根走不到这里。
             # 运行期的「正则非法」400 仍保留：存量脏数据还会走到。
             capture = capture_values(result, rules)
-            # 带票真执行 = 一次真实运行，快照同样「总是写」（理由同只读分支）
-            if body.op_id is not None:
-                await record_capture(
-                    session, project.id, body.op_id, op_fields, capture, force=True,
-                )
             return PreviewResult(
                 op_type=body.op_type, result=result,
                 capture=capture, need_confirm=False)
@@ -1141,16 +1085,6 @@ async def preview_operation(
     result = await execute_operation(
         op_fields, datasource, body.request_ctx or None, session=session)
     capture = capture_values(result, rules)
-    # 草稿「试一试」→ **总是**更新快照（force=True，与 run_operation 同款理由：
-    # 用户此刻明确在编辑器里发起，节流只会让界面上"刚跑完却说没记录"）。
-    # 指纹用**草稿自己的字段**算（op_fields 就是草稿装配出来的 op-like），
-    # 这样"改完 SQL 还没保存"的那一次也会把快照标成"配置已改"——
-    # 恰恰是最容易骗到人的那种情形。
-    # op_id 缺省（新建草稿）时不记，见 OperationPreviewRequest.op_id 的注释。
-    if body.op_id is not None:
-        await record_capture(
-            session, project.id, body.op_id, op_fields, capture, force=True,
-        )
     return PreviewResult(
         op_type=body.op_type, result=result, capture=capture)
 

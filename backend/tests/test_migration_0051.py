@@ -119,8 +119,9 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
     - downgrade 撞车的**两条分支**都有覆盖（有 global 行 → 留 global；
       只有 interface 行 → 留 id 最小的那个），见 §9.6；
     - scope 回填成 global + DB 默认值换成 global；
-    - capture_rules 的 scope 逐行重写成 interface/global；
-    - **快照表仍在**（0051 不 DROP 它，该动作已移到 Task 11 的 0052）；
+    - **快照表仍在**（0051 不 DROP 它，该动作已移到三期 Task 11 的 0052）；
+    - **升到 head（0052）后快照表没了** —— 那张 DROP 与 capture_cache 代码层
+      删除同批进退，这条边界两侧都要钉住；
       downgrade 全部反向（结构、scope、capture_rules JSON）。
 
     临时库 mockapi_0051tmp，不碰开发/生产库。
@@ -142,10 +143,10 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
     old_url = _set_async_db_url(async_url)
     cfg = _make_alembic_cfg(async_url)
     try:
-        # 先搬到 0051 之前的形状再造存量行，再升到 head
+        # 先搬到 0051 之前的形状再造存量行，再升到 0051（本用例验的那一版）
         command.upgrade(cfg, "0042")
         _seed_mysql(sync_url)
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0051")
 
         engine = create_engine(sync_url)
         with engine.begin() as conn:
@@ -229,10 +230,11 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
                 "SELECT capture_rules FROM mockplat_bank_operations WHERE name='op1'"
             )).scalar())
             assert [r["scope"] for r in rules] == ["interface", "global"]
-            # ⚠️ **快照表必须还在**：0051 **不** DROP 它（2026-10-13 裁决，spec
-            # §9.4 改判）。DDL 与「碰这张表的代码」（capture_cache.py 的
+            # ⚠️ **快照表在 0051 必须还在**：0051 **不** DROP 它（2026-10-13 裁决，
+            # spec §9.4 改判）。DDL 与「碰这张表的代码」（capture_cache.py 的
             # record_capture、capture-snapshot 端点、cascade.py 的清理行）必须
-            # 同一批进退 —— DROP 已随那些代码一起移到 **Task 11 的新迁移 0052**。
+            # 同一批进退 —— DROP 已随那些代码一起移到 **三期 Task 11 的 0052**
+            # （本用例升到 0051 为止，故这里应当**在**）。
             # 这条断言守着那个边界：谁要是把 DROP 挪回 0051，这里立刻红。
             assert conn.execute(text(
                 "SELECT COUNT(*) FROM information_schema.TABLES "
@@ -241,6 +243,24 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
                 "0051 把快照表 DROP 了：该 DROP 已裁决移到 Task 11 的 0052，"
                 "与 capture_cache 代码层删除同批。挪回来会让 alembic 建的 MySQL 库"
                 "出现破损窗口（删项目 1146 / capture-snapshot 端点 500）")
+        engine.dispose()
+
+        # ---- 升到 head：0052 已 DROP 快照表，它必须真的没了 ----
+        # 边界的另一侧。判据是「代码不再引用它 + 表不存在」两侧同时成立 ——
+        # 只删代码不 DROP 表，全新部署仍会建一张没有任何代码读写的死表；
+        # 只 DROP 表不删代码，就是 0051 那次事故（alembic 库上删项目 1146）。
+        command.upgrade(cfg, "head")
+        engine = create_engine(sync_url)
+        with engine.begin() as conn:
+            assert conn.execute(text(
+                "SELECT version_num FROM alembic_version")).scalar() == "0052"
+            assert conn.execute(text(
+                "SELECT COUNT(*) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() "
+                "AND TABLE_NAME=:t"), {"t": _SNAP_TBL}).scalar() == 0, (
+                "0052 没把快照表 DROP 掉：那张 DROP 与 capture_cache 代码层删除"
+                "同批（Task 11），代码删了表还在 = 全新部署仍会建一张死表，"
+                "且 schema 与模型不再逐字段对齐（AGENTS.md 的建表脚本口径）")
         engine.dispose()
 
         # ---- downgrade 全反向 ----
@@ -282,7 +302,9 @@ def test_mysql_upgrade_downgrade_with_existing_rows():
                 "SELECT capture_rules FROM mockplat_bank_operations WHERE name='op1'"
             )).scalar())
             assert [r["scope"] for r in rules] == ["bank", "project"]
-            # downgrade 也不动快照表（本迁移从没 DROP 过它）
+            # 退到 0042 之后快照表**在**：0052 的 downgrade 会把它重建回来
+            # （空表，历史数据不恢复 —— 见 0052 模块 docstring 的裁决），
+            # 而 0042 这一版本来就该有它。
             assert conn.execute(text(
                 "SELECT COUNT(*) FROM information_schema.TABLES "
                 "WHERE TABLE_SCHEMA=DATABASE() "

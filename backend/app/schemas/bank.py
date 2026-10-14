@@ -277,13 +277,6 @@ class OperationPreviewRequest(BaseModel):
     # ② 用户重名时给日志一点可辨识度。**不在红框文案里** —— 红框模板
     # （bankWriteGuard.draftWriteConfirmText）只讲影响行数与表名，没有操作名。
     op_name: str | None = Field(None, max_length=100)
-    # 正在编辑的已存操作 id（可选）。草稿试运行本身**不落库**（这是既有契约），
-    # 但当这份草稿是在改一条**已保存**的操作时，「试一试」的捕获值值得记进
-    # 「上次快照」表，好让响应模板的实时预览立刻能用上，不必另跑一次真实调用。
-    # 新建（还没有 id）时不传 —— 快照表按 (project_id, operation_id) 定位，
-    # 一个还不存在的操作没有行可写，凭空造一行只会让"上次调用值"指向一条
-    # 用户自己都不承认的操作。
-    op_id: int | None = Field(None, ge=1)
 
 
 class OperationRead(OperationBase):

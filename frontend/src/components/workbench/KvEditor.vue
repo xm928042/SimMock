@@ -76,7 +76,7 @@ const props = defineProps<{
   globalVarSources?: Record<string, string>
   /** 模拟请求上下文（透传给 VarInput 悬浮预览） */
   requestCtx?: RequestCtx | Record<string, any>
-  /** 项目 id：hover 回显 ${vars.global.*} 的值要读快照/变量表 */
+  /** 项目 id：hover 回显 ${vars.global.*} 的值要读变量表 */
   projectId?: number | null
   /** 变量模式开关：默认 false 保持原 el-input；仅需变量着色的场景显式开启 */
   varsEnabled?: boolean

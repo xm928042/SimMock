@@ -525,15 +525,6 @@
               <el-icon><plus /></el-icon>新增变量
             </el-button>
           </div>
-          <!-- 快照新鲜度标注（2026-10-02）。放变量表**上方**而不是结果预览里：
-               结果预览要跑一次才出现，而"编辑器预览里那些变量长什么样、多旧"
-               恰恰是**还没跑**时最该先看到的信息。stale（配置已改）时尤其关键：
-               SQL 刚改过，编辑器预览照样能渲染出变量，但那是**改之前**的配置
-               跑出来的值 —— 不说破就等于让人相信一条没测过当前配置的规则。 -->
-          <p v-if="snapshotNote.text" class="op-snapshot" :class="{ stale: snapshotNote.stale }">
-            <span class="snapshot-text">{{ snapshotNote.text }}</span>
-            <span v-if="snapshotNote.detail" class="snapshot-detail">{{ snapshotNote.detail }}</span>
-          </p>
           <!-- 「全局」列的静态说明（2026-10-12）。为什么必须写出来：全局变量的写入
                条件是「本操作被挂到接口的前置/后置步骤 + 该接口被真实调用」，而这套
                机制在改造前**界面上一处都没有**。用户配好 global.bcd、点了试运行、
@@ -887,7 +878,6 @@ import {
   currentAIConfig,
   deleteAIConversation,
   getAIConversationMessages,
-  getCaptureSnapshot,
   getOperation,
   listAIConversations,
   listDataSources,
@@ -923,7 +913,6 @@ import {
   wireToRow, BODY_FORMATS, RAW_TYPES,
   type BodyFormat, type BodyFormRow, type RawType,
 } from '@/utils/httpBodyFormat'
-import { opSnapshotLabel, type SnapshotLabel } from '@/utils/captureSnapshot'
 import { copyToClipboard } from '@/utils/clipboard'
 import { formatSql } from '@/utils/sqlFormat'
 import { loadSqlKeywordSource } from '@/utils/sqlTokens'
@@ -1470,15 +1459,6 @@ const runLoading = ref(false)
 /** 捕获结果（预览区下方展示）。取不到就空着，不编。 */
 const runCapture = ref<Record<string, unknown> | null>(null)
 /**
- * 快照新鲜度标注（0042）。空串 = 没有快照 / 不是编辑既有操作，什么都不显示。
- *
- * 与结果预览里的 `runView` **刻意分开**：那条是"我刚跑出来的"，这条是
- * "上次留下的"。两者混成一条会出现一种最坏的界面状态：用户改完 SQL、
- * 预览区还挂着上一轮的绿勾与变量值，而那些值来自**改之前**的 SQL ——
- * 正是 applyPreview 注释里说的"让人相信一条测过但没测当前这一条的规则"。
- */
-const snapshotNote = ref<SnapshotLabel>({ text: '', stale: false, detail: '' })
-/**
  * 请求序号。每次 ▶ 自增；响应回来时序号对不上就整份丢弃。
  *
  * 为什么需要它：写操作是**两跳**（计数 → 带票执行），两跳之间隔着红框
@@ -1630,11 +1610,6 @@ function buildPayload(requestCtx?: Record<string, unknown> | null): OperationPre
     is_write: !!(f.is_write && f.op_type === 'db_query'),
     capture_rules: built.rules,
     op_name: f.name || null,
-    // 正在编辑的已存操作才带 id：草稿试运行「不落库」这条既有契约不变，
-    // 但它捕获到的结构要记进「上次快照」，好让响应模板的实时预览立刻能用上。
-    // 新建（props.op 为空）时不带 —— 快照按 (project_id, operation_id) 定位，
-    // 一个还不存在的操作没有行可写。
-    op_id: props.op?.id ?? null,
   }
   if (f.op_type === 'db_query') {
     base.datasource_id = f.datasource_id ?? null
@@ -1742,10 +1717,6 @@ function applyPreview(data: OperationPreviewResult, t0: number) {
   runElapsed.value = view.ms
   lastResult.value = data.result
   runCapture.value = data.capture && Object.keys(data.capture).length ? data.capture : null
-  // 这次「试一试」把快照写进去了（后端 force=True 总是写），所以**此刻**
-  // 这一条已经是新鲜的：标注必须当场翻过来，不能让用户看着「⚠ 配置已改」
-  // 却又刚跑完一次。（新建操作没有 id，loadSnapshotNote 会直接清空。）
-  void loadSnapshotNote()
 }
 
 /**
@@ -3208,37 +3179,7 @@ watch(() => props.modelValue, async (open) => {
       /* 拦截器已提示；下拉空着，用户自会知道 */
     }
   }
-  await loadSnapshotNote()
 })
-
-/**
- * 打开弹窗时读一次快照的新鲜度（0042）。
- *
- * 只在**打开时**读一次，不跟着表单改来改去地刷：标注要回答的是
- * 「我打开时编辑器预览区里那些变量是哪来的」，不是「此刻最新到第几毫秒」。
- * 每次按键都发一次请求既没意义（SQL 改一个字不产生新快照），
- * 又会把这条低频只读接口变成热路径。
- *
- * SQL 改动引起的 stale 翻转由**用户自己再点一次「试运行」**消除 —— 那时
- * 后端会重算 config_fp 并覆盖快照（force=True 总是写）。这与标注里
- * 写的「点试运行或真实调用一次即可刷新」是同一件事。
- *
- * 新建操作没有 id，也就没有快照行 → 直接清空，不发请求。
- */
-async function loadSnapshotNote() {
-  const opId = props.op?.id
-  if (!props.projectId || !opId) {
-    snapshotNote.value = { text: '', stale: false, detail: '' }
-    return
-  }
-  try {
-    const { data } = await getCaptureSnapshot(props.projectId, opId)
-    snapshotNote.value = opSnapshotLabel(data)
-  } catch {
-    // 读不到就当没有：标注是辅助信息，缺了不该阻断编辑
-    snapshotNote.value = { text: '', stale: false, detail: '' }
-  }
-}
 
 /**
  * 切类型时把**只属于上一类**的东西清掉。
@@ -3744,24 +3685,6 @@ watch(() => opForm.value.op_type, (type, old) => {
 .op-add-var {
   margin-left: auto;
 }
-/* 快照新鲜度标注（0042）。放在变量表上方，是「还没跑就想先知道预览区
-   会显示什么」的那条信息。stale 用琥珀 + ⚠，与示例编辑器的口径一致：
-   那时预览照样能渲染出变量，唯一能让用户意识到"这不是当前这条配置的
-   产物"的线索就是这一行。 */
-.op-snapshot {
-  margin: 0 0 8px;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--el-text-color-secondary);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-}
-.op-snapshot .snapshot-text { font-weight: 600; }
-.op-snapshot .snapshot-detail { color: var(--el-text-color-placeholder); }
-.op-snapshot.stale { color: var(--el-color-warning); }
-.op-snapshot.stale .snapshot-detail { color: var(--el-color-warning); opacity: .85; }
 .op-var-table {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;

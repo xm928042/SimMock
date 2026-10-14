@@ -50,7 +50,7 @@ const props = defineProps<{
    *  覆盖，hover 于是指出另一个作用域的来源。 */
   globalVarSources?: Record<string, string>
   requestCtx?: RequestCtx | Record<string, any>
-  /** 项目 id：hover 回显 `${vars.global.*}` 的值要读快照/变量表，没它就只能报未定义 */
+  /** 项目 id：hover 回显 `${vars.global.*}` 的值要读变量表，没它就只能报未定义 */
   projectId?: number | null
 }>()
 const emit = defineEmits<{ (e: 'update:modelValue', v: string): void }>()

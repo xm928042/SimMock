@@ -12,11 +12,13 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 31 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
+`npm test` 依次跑下面 38 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
-⚠️ **这个数字已经漂过三次**（21 → 29 → 31）。加新守卫时**必须同步改这里**，
-否则下一个读者会以为落选的那些是"故意不纳入"的。真正的判据是
+⚠️ **这个数字已经漂过四次**（21 → 29 → 31 → 39）。**2026-10-14 三期 Task 11
+删掉 `capture-snapshot.test.mts`（快照层整体退役）后重数为 38**，已按下面那条
+命令实跑核对，不是手写。加新守卫时**必须同步改这里**，否则下一个读者会以为
+落选的那些是"故意不纳入"的。真正的判据是
 `node -e "console.log((require('./package.json').scripts.test.match(/node --experimental-strip-types/g)||[]).length)"`。
 
 **`canonical-fixed-point.test.mts` 不在 `npm test` 里**（它要打真实后端，

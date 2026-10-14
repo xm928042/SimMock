@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -31,10 +30,6 @@ from app.db import get_session
 from app.deps import get_current_user
 from app.models.project import Project, ProjectMember
 from app.models.bank_variable import BankVariable
-from app.services.capture_cache import (
-    bank_vars_from_snapshots,
-    load_snapshots,
-)
 from app.template import (
     TemplateRenderError,
     render_json,
@@ -94,34 +89,11 @@ class PreviewRequest(BaseModel):
     api_id: int | None = None
 
 
-class PreviewSnapshotOp(BaseModel):
-    """一条快照在预览里的身份与新鲜度（前端据此显示标注）。"""
-
-    operation_id: int
-    op_name: str
-    # epoch 秒；前端按本地时区算「3 分钟前」
-    captured_at: int
-    vars: list[str] = Field(default_factory=list)
-    # true = 配置指纹对不上，这份值是**改之前**的配置跑出来的
-    stale: bool = False
-
-
-class PreviewSnapshot(BaseModel):
-    used: bool = False
-    # 任一命中的操作配置已改 → 整体标「配置已改」
-    stale: bool = False
-    ops: list[PreviewSnapshotOp] = Field(default_factory=list)
-    # B 方案回退：这些变量的值来自变量表当前值而非上次捕获快照（可能都没快照）。
-    # 前端据此加一句简短提示 —— 预览值不等于真实请求会拿到的值。
-    fallback: list[str] = Field(default_factory=list)
-
-
 class PreviewResponse(BaseModel):
     ok: bool
     mode: str
     output: str | None = None
     error: dict[str, Any] | None = None
-    snapshot: PreviewSnapshot | None = None
 
 
 class ValidateRequest(BaseModel):
@@ -196,10 +168,9 @@ def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
 
 
 # 模板里引用到的**两个**命名空间：`${vars.global.X}` 与 `${vars.interface.X}`。
-# 与 `capture_cache._VARS_BANK_RE`（只认 global）刻意分开：那个函数还有快照侧的
-# 调用方（`bank_vars_from_snapshots` 只喂 global），改它的返回形状会连带改动一条
-# 本 task 不碰的链路。spec §5.3 的落点裁决也正是「写在 template_tools.py 内部的
-# 私有函数里」。
+# 与 `mock.py::_load_bank_vars` 的分桶正则刻意分开：那个只认 global（它服务的
+# 是 mock 渲染链路），改它的返回形状会连带改动一条与预览无关的链路。
+# spec §5.3 的落点裁决也正是「写在 template_tools.py 内部的私有函数里」。
 _VARS_NS_RE = re.compile(
     r"""vars\s*\.\s*(global|interface)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])""",
 )
@@ -227,16 +198,17 @@ def _referenced_vars_by_ns(template: str | None) -> dict[str, set[str]]:
     return out
 
 
-async def _build_ctx_with_snapshot(
+async def _build_ctx_with_vars(
     req: _RequestCtx, session: AsyncSession, user: Any,
     project_id: int | None, template: str,
     api_id: int | None = None,
-) -> tuple[dict[str, Any], PreviewSnapshot]:
-    """构造预览上下文，把「上次快照」喂进 ``vars.global``、把变量表的接口级值喂进 ``vars.interface``。
+) -> dict[str, Any]:
+    """构造预览上下文，把变量表里的**持久值**喂进 ``vars.global`` / ``vars.interface``。
 
     **预览仍然不执行前置步骤** —— 每敲一个键就真打一次库既慢又有副作用。
-    它只是**喂**上次那条操作捕获到的**结构**（B 方案：名字/类型/截断掩码样例，
-    没有真值，见 :mod:`app.services.capture_cache`）。
+    它喂的是变量表里的持久值，也就是真跑时被**本次请求期捕获**覆盖前的那个
+    兜底值：与真跑**同源**，不是近似。（2026-10-14 三期 Task 11：捕获快照层
+    整体退役，这里原先还有一条"读上次快照"的路径，已随 0052 一并删除。）
 
     ``api_id``（2026-10-14 一期返工，spec §5.3）：**两个命名空间各读各的表**。
     ``vars.global`` 只吃 ``api_id IS NULL`` 的行，``vars.interface`` 只吃
@@ -251,94 +223,49 @@ async def _build_ctx_with_snapshot(
     裁决 —— 它俩都是「读哪一批持久值」的维度，不是模板可引用的请求上下文，
     所以不塞进 ``_RequestCtx``）。不传 = 不读接口级（行为与改动前一致）。
 
-    标注是**硬要求**，不是装饰：BankOpDialog.applyPreview 的注释记着本项目
-    已经吃过两次「绿灯 + 静默死」的亏（让人相信一条**测过但没测当前这一条**的
-    规则）。一个不标新鲜度的快照就是同一个陷阱的新形态：用户看不出预览里那个
-    ``{...}`` 是什么时候、哪条配置跑出来的。配置指纹对不上时更要明说
-    「下面是改之前的值」—— 那份值可能根本不是现在这条规则会产出的。
-
-    读快照失败（表不存在 / 脏数据 / DB 抖动）一律降级成"没有快照"：
-    预览是编辑器的辅助功能，不该因为一个增值功能挂了就整块报错。
+    读表失败（脏数据 / DB 抖动）一律降级成"这个命名空间没有值"：
+    预览是编辑器的辅助功能，不该因为一次读库失败就整块报错。
     """
     ctx = _build_ctx(req)
-    empty = PreviewSnapshot()
     if project_id is None:
-        return ctx, empty
-    # ---- 授权闸：快照里**有非敏感变量的真实片段**（B 方案只把"像凭据的"
-    # 那些变量名掩掉，不是全部掩掉）。project_id 是客户端传的，不设闸就等于
-    # 任何登录用户换一个数字就能读到**别的项目**捕获到的样例 —— 那是实打实的
+        return ctx
+    # ---- 授权闸：变量表里是**真值**。project_id 是客户端传的，不设闸就等于
+    # 任何登录用户换一个数字就能读到**别的项目**的变量表 —— 那是实打实的
     # 跨项目信息泄露，与「变量表要成员才能看」（bank 路由 require_member）不一致。
     # 口径与变量列表读端一致：owner / member / 管理员 / 公开项目读权限全放行，
-    # 其余一律降级成"没有快照"（**不报错**：预览是辅助功能，不该因为没权限
-    # 就让用户连普通模板都预览不了；他也没有合法理由看到这份快照）。
+    # 其余一律降级成"没有变量"（**不报错**：预览是辅助功能，不该因为没权限
+    # 就让用户连普通模板都预览不了；他也没有合法理由看到这份值）。
     if not await _may_read_project_vars(session, user, project_id):
         logger.warning("无权读取项目 %s 的持久值，预览降级为无变量", project_id)
-        return ctx, empty
+        return ctx
     wanted_by_ns = _referenced_vars_by_ns(template)
     wanted = wanted_by_ns["global"]
     iface_wanted = wanted_by_ns["interface"]
     if not wanted and not iface_wanted:
-        # 模板没引用任何 ${vars.*}：读了快照与变量表也用不上，不做无用功
-        return ctx, empty
-    try:
-        views = await load_snapshots(session, project_id)
-    except Exception as e:  # noqa: BLE001 —— 预览绝不被增值功能拖垮
-        logger.warning("读取捕获快照失败（预览降级为无快照）：%s: %s",
-                       type(e).__name__, e)
-        views = {}
-    bank, used = ({}, [])
-    if views:
-        bank, used, _owner = bank_vars_from_snapshots(views, wanted)
-    # ---- B 方案：快照缺失或已过期的变量，用变量表当前值 ----
-    # 用户实测反馈两个现象，根因是同一条：
-    #   ①「变量页明明有值，实时预览却说未定义」——快照根本没有（没跑过试运行）；
-    #   ②「试一试之后变量更新了，预览里没有实时更新」——快照有但旧了。
-    # ②的成因：写回变量表没有节流，而快照在 mock 链路上 force=False，值变了
-    # 还要受 60s 节流（capture_cache.THROTTLE_SECONDS）压制，于是变量页已是
-    # 新值、预览还拿旧快照。两条链路的新鲜度就此分叉。
-    # 这里按新鲜度合并：快照缺的、或变量表 updated_at 比快照 captured_at 新的，
-    # 一律以变量表为准。口径风险不藏着：fallback 名单回传前端加一句简短提示。
-    fallback: list[str] = []
-    oldest_snapshot = min((int(v.captured_at or 0) for v in used), default=0)
-
-    def _merge_global(name: str, value: Any, updated_at: Any) -> None:
-        """变量表的一行并入 ``bank``（快照与表按新鲜度取舍，判据见上）。"""
-        nonlocal bank
-        # ⚠️ updated_at 是 UTC naive datetime（模型 default=_utcnow，MySQL
-        # 服务器时区也是 UTC），而 captured_at 是 int(time.time()) 的 UTC
-        # epoch。直接 .timestamp() 会按**本地时区**解释这个 naive 值，
-        # 在 UTC+8 上凭空少 8 小时 —— 实测后果是"持久值永远显得比快照旧"，
-        # 回退永不触发。必须先显式贴上 UTC 再转 epoch，两条链路才同尺。
-        persisted_newer = (
-            updated_at is not None
-            and int(updated_at.replace(tzinfo=timezone.utc).timestamp()) > oldest_snapshot
-        )
-        if name in bank and not persisted_newer:
-            return
-        bank[name] = coerce_var_value(value)
-        fallback.append(name)
-
+        # 模板没引用任何 ${vars.*}：读了变量表也用不上，不做无用功
+        return ctx
     # ---- ① 项目级：只能读 api_id IS NULL 的行 ----
     # ⚠️ 这道谓词是承重的：漏了它，接口级行会被当项目级值渲染（见 docstring）。
     # 口径与变量页**故意不同**（变量页用并集 `scope=='global' OR api_id IS NULL`，
     # 见 `bank.py::_project_scope_clause`）：差异只在脏行上显现，两族都不是脏数据的
     # 解法（解法在写入端，已落地）。改任何一侧前先读
     # `mock.py::_load_bank_vars` 里「分桶只认 api_id」那节。
+    bank: dict[str, Any] = {}
     if wanted:
         try:
             rows = await session.execute(
-                select(BankVariable.name, BankVariable.value, BankVariable.updated_at).where(
+                select(BankVariable.name, BankVariable.value).where(
                     BankVariable.project_id == project_id,
                     BankVariable.api_id.is_(None),
                     BankVariable.name.in_(sorted(wanted)),
                 )
             )
-            for name, value, updated_at in rows.all():
+            for name, value in rows.all():
                 if value is None:
                     continue
-                _merge_global(name, value, updated_at)
-        except Exception as e:  # noqa: BLE001 —— 回退失败只损失兜底，不拖垮预览
-            logger.warning("读取项目级变量当前值失败（预览无回退）：%s: %s",
+                bank[name] = coerce_var_value(value)
+        except Exception as e:  # noqa: BLE001 —— 读表失败只损失变量，不拖垮预览
+            logger.warning("读取项目级变量当前值失败（预览无变量）：%s: %s",
                            type(e).__name__, e)
     # ---- ② 接口级：只读 api_id == 本接口 的行 ----
     # 没传 api_id（老前端 / hover 那条路）时**不读**：接口级变量的身份是
@@ -357,43 +284,33 @@ async def _build_ctx_with_snapshot(
             for name, value in rows.all():
                 if value is None:
                     continue
-                # 接口级的**本次请求期捕获**不在这里：预览不执行前置步骤
-                # （见本函数开头）。这里喂的是该接口的**持久值**，也就是真跑时
-                # 被本次捕获覆盖前的兜底值 —— 与真跑同源，不是近似。
                 iface_bank[name] = coerce_var_value(value)
-                fallback.append(name)
-        except Exception as e:  # noqa: BLE001 —— 同上，只损失兜底
-            logger.warning("读取接口级变量当前值失败（预览无兜底）：%s: %s",
+        except Exception as e:  # noqa: BLE001 —— 同上，只损失变量
+            logger.warning("读取接口级变量当前值失败（预览无变量）：%s: %s",
                            type(e).__name__, e)
     if not bank and not iface_bank:
-        # 快照没有、变量表也没有：仍然返回空命名空间，让
+        # 变量表里一个都没有：仍然返回空命名空间，让
         # friendly_undefined_error 走「还没记录到调用值，去点试一试」那句
-        return ctx, empty
+        return ctx
     vars_ctx = dict(ctx["vars"])
     if bank:
         vars_ctx["global"] = bank
     if iface_bank:
         vars_ctx["interface"] = iface_bank
     ctx["vars"] = vars_ctx
-    return ctx, PreviewSnapshot(
-        used=True,
-        stale=any(v.stale for v in used),
-        ops=[PreviewSnapshotOp(**v.as_dict()) for v in used],
-        fallback=fallback,
-    )
+    return ctx
 
 
 async def _may_read_project_vars(session: AsyncSession, user: Any, project_id: int) -> bool:
     """调用方有资格读这个项目的**持久值**吗（与 require_member 同一口径）。
 
-    名字是 ``_may_read_project_vars`` 而不是 ``_may_read_snapshots``
-    （2026-10-14 二期 Task 10 改名）：这道闸在 ``_build_ctx_with_snapshot`` 里
-    位于**两条**读路径之前 —— ① 捕获快照（B 方案的结构样例）与 ② 变量表的
-    项目级/接口级持久值。一期返工给预览加了第 ② 条读路径（spec §5.3 的拆读），
-    旧名字只提快照，会让人以为变量表那条**另有闸门或不需要闸门**，
-    而它的泄露面一样实：换一个数字就能读到别的项目变量表里的真值。
-    （覆盖第 ② 条的用例：``tests/test_preview_vars_read_table.py`` 的两条
-    ``..._denies_non_member_...``。）
+    名字保留 ``_may_read_project_vars``（2026-10-14 二期 Task 10 由
+    ``_may_read_snapshots`` 改名；三期 Task 11 快照层退役后**名字更准确了**，
+    故不改回）：它守的是 ``_build_ctx_with_vars`` 里读变量表**真值**的那条路径。
+    一期返工给预览加了读变量表（spec §5.3 的拆读），而 project_id 来自**请求体**、
+    没有 FastAPI 依赖能替它把关 —— 少了这道闸，换一个数字就能读到别的项目
+    变量表里的真值。（覆盖它的用例：``tests/test_preview_vars_read_table.py``
+    的两条 ``..._denies_non_member_...``。）
 
     自己实现而不复用 ``require_member``：那个是 FastAPI 依赖，要从 path 取
     project_id，而这里的 project_id 来自 **请求体**。判定规则逐条对齐 deps.py：
@@ -646,16 +563,15 @@ async def preview(
 ) -> PreviewResponse:
     """渲染一段模板。前端编辑器实时预览用。
 
-    传 ``project_id`` 时会把「上次快照」喂进 ``${vars.global.*}``（仍**不执行**
-    前置步骤），并在 ``snapshot`` 里回传新鲜度标注所需的全部信息。
-    ``project_id`` 是客户端传的：快照里含非敏感变量的真实片段，所以
-    读之前必须过成员闸（见 ``_may_read_project_vars``），否则换个数字就能读
-    到别的项目捕获到的样例。
+    传 ``project_id`` 时会把变量表里的项目级持久值喂进 ``${vars.global.*}``
+    （仍**不执行**前置步骤）。``project_id`` 是客户端传的：变量表里是**真值**，
+    所以读之前必须过成员闸（见 ``_may_read_project_vars``），否则换个数字就能读
+    到别的项目的变量。
     传 ``api_id`` 时另把**该接口**的接口级持久值喂进 ``${vars.interface.*}``
-    （两个命名空间各读各的表，见 ``_build_ctx_with_snapshot``）。
+    （两个命名空间各读各的表，见 ``_build_ctx_with_vars``）。
     """
     mode = _detect_mode(payload.template, payload.mode)
-    ctx, snapshot = await _build_ctx_with_snapshot(
+    ctx = await _build_ctx_with_vars(
         payload.request, session, user, payload.project_id, payload.template,
         payload.api_id,
     )
@@ -673,12 +589,8 @@ async def preview(
         else:
             output = render_text(payload.template, ctx)
     except Exception as e:  # noqa: BLE001 - 预览要把所有错误返回给前端
-        # 快照标注**连同错误一起**回传：渲染失败时用户同样需要知道
-        # "上一次的值是什么时候的、配置改过没有"
-        return PreviewResponse(
-            ok=False, mode=mode, error=_err_dict(e), snapshot=snapshot,
-        )
-    return PreviewResponse(ok=True, mode=mode, output=output, snapshot=snapshot)
+        return PreviewResponse(ok=False, mode=mode, error=_err_dict(e))
+    return PreviewResponse(ok=True, mode=mode, output=output)
 
 
 def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
@@ -839,12 +751,12 @@ async def try_expression(
     user=Depends(get_current_user),
 ) -> TryResponse:
     """单表达式试用。前端 VarInput 的 hover 回显调这里。"""
-    # 与实时预览同一条取数链路：有 project_id 就读快照 + 变量表当前值喂
-    # vars.global（有 api_id 时另喂 vars.interface）。⚠️ expression 是**裸表达式**
+    # 与实时预览同一条取数链路：有 project_id 就读变量表喂 vars.global
+    # （有 api_id 时另喂 vars.interface）。⚠️ expression 是**裸表达式**
     # （`vars.global.bcd`，没有 ${}），而占位符扫描只认 `${...}` 形式 —— 直接传会
-    # 提取到空集、早早退成 "没有快照"，hover 照样取不到值。这里包一层 ${} 再传。
+    # 提取到空集、早早退成 "没有变量"，hover 照样取不到值。这里包一层 ${} 再传。
     if payload.project_id is not None:
-        ctx, _snap = await _build_ctx_with_snapshot(
+        ctx = await _build_ctx_with_vars(
             payload.request, session, user, payload.project_id,
             '${' + payload.expression + '}',
             payload.api_id,

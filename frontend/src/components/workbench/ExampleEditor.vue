@@ -483,15 +483,6 @@
                 </el-alert>
               </div>
               <div v-else class="preview-empty">预览加载中…</div>
-              <!-- 快照新鲜度标注（2026-10-02）。放**分支之外**：预览成功、
-                   预览失败、加载中三种状态都必须看得见这个标注 —— 用户拿到
-                   一个"能渲染的变量"时最需要知道它有多旧，放进 ok 分支里
-                   等于失败时又把它藏了（那正是本项目吃过亏的形状）。
-                   没有快照时 v-if 为 false，界面与 0042 之前逐字一致。 -->
-              <p v-if="snapshotNote.text" class="preview-snapshot" :class="{ stale: snapshotNote.stale }">
-                <span class="snapshot-text">{{ snapshotNote.text }}</span>
-                <span v-if="snapshotNote.detail" class="snapshot-detail">{{ snapshotNote.detail }}</span>
-              </p>
               <!-- F4：warning 级校验文本出口（琥珀色小字；error 行沿用上方 inline 红字，两者可共存）。
                    放分支之外：preview ok 但 validate 有 warning 时同样需要出口。 -->
               <ul v-if="warningIssues.length" class="preview-warns" aria-label="校验提醒">
@@ -722,7 +713,6 @@ import { formatTime } from '@/utils/datetime'
 import { isBareNumber } from '@/utils/codeFormat'
 // 保精度的 JSON 美化（纯文本扫描，数字字面量原样复制）
 import { prettyJsonLossless } from '@/utils/jsonPretty'
-import { snapshotLabel, type SnapshotLabel } from '@/utils/captureSnapshot'
 import {
   formatXml,
 } from '@/utils/highlight'
@@ -815,12 +805,6 @@ const preview = ref<PreviewResult | null>(null)
 const issues = ref<ValidateIssue[]>([])
 /** F4：warning 级校验问题的文本出口数据源（预览条内琥珀色小字列表） */
 const warningIssues = computed(() => (issues.value || []).filter((i) => i.level === 'warning'))
-/**
- * 快照新鲜度标注（2026-10-02）。独立于 preview.value：预览失败时它仍要
- * 留着（见 runPreview 的 catch 分支注释）。空串 = 没有快照，什么都不显示。
- */
-const snapshotNote = ref<SnapshotLabel>({ text: '', stale: false, detail: '' })
-
 /**
  * 空隐藏（RULING-1）：空模板不传 preview slot，卡内 v-if="$slots.preview"
  * 整块不渲染；有内容即回。禁传空 slot 糊弄。
@@ -2086,10 +2070,6 @@ async function runPreview() {
   if (!tpl.trim()) {
     preview.value = { ok: true, mode: 'text', output: '' }
     issues.value = []
-    // 空模板 = 没有可被快照喂的 ${vars.global.*}，标注必须一起清。
-    // 留着它会让用户对着一个空预览还挂着「上次调用的值」，那是在说谎
-    // （没有模板，就没有"上次调用的值"被用上了）
-    snapshotNote.value = { text: '', stale: false, detail: '' }
     editorRef.value?.clearMarkers()
     return
   }
@@ -2109,9 +2089,9 @@ async function runPreview() {
         template: tpl,
         mode: 'auto',
         request: requestCtx.value,
-        // project_id 只用于读「上次快照」，让 ${vars.global.*} 在编辑器里
-        // 直接渲染得出来（不必每次点「试一试」）。没有项目上下文时不传，
-        // 行为与 0042 之前一致。
+        // project_id 只用于读该项目的**项目级持久变量**，让
+        // ${vars.global.*} 在编辑器里直接渲染得出来（不必每次点「试一试」）。
+        // 没有项目上下文时不传。
         project_id: props.projectId || null,
         // api_id 用于读**本接口**的接口级持久值喂 ${vars.interface.*}。
         // 不给它，预览会把接口级值当项目级渲染、同时把正确的
@@ -2127,10 +2107,6 @@ async function runPreview() {
         ? previewRes.value.data
         : ({ ok: false, mode: 'auto', error: previewRejectError(previewRes.reason) } as PreviewResult)
     preview.value = previewData
-    // 新鲜度标注与 preview.value **分开存**：标注要在预览失败时也留着
-    // （用户拿到一个报错的同时仍需要知道那个值有多旧），跟着 preview.value
-    // 走会在失败分支里一起被换掉。
-    snapshotNote.value = snapshotLabel(previewData.snapshot)
 
     const validateIssues =
       validateRes.status === 'fulfilled' ? validateRes.value.data.issues : []
@@ -2144,9 +2120,6 @@ async function runPreview() {
       mode: 'auto',
       error: { code: 'request_failed', message: '预览接口请求失败' },
     }
-    // 标注**不清**：上一次成功拿到的快照仍然在界面上，而这次预览请求
-    // 失败了 —— 清掉它等于让用户以为"这个变量从来没被捕获过"，
-    // 与真相（只是这次请求没成）不符。
   }
 }
 
@@ -2311,9 +2284,6 @@ watch(
     Object.assign(form, next)
     preview.value = null
     issues.value = []
-    // 切到另一条接口 → 快照标注跟着清。留着上一条的标注就是在指着
-    // 别人的值说话（哪怕同一个项目，不同接口的前置步骤也不同）
-    snapshotNote.value = { text: '', stale: false, detail: '' }
     // 反推 responseFormat：让"返回格式"和响应头里的 Content-Type 一致
     syncFormatFromHeaders()
     schedulePreview()
@@ -2533,26 +2503,6 @@ defineExpose({ hasUnsavedChanges, onSave, saving, openTry: onOpenTry })
 .preview-error :deep(.el-alert__title) { font-size: 12px; line-height: 1.5; }
 .preview-error :deep(.el-alert__content) { font-size: 12px; }
 .err-path { margin: 4px 0 0; font-size: 12px; color: #606266; }
-
-/* 快照新鲜度标注（2026-10-02）
-   正常态用中性灰（它是"辅助信息"，不该抢预览本身的注意力）；
-   stale 用琥珀 + ⚠ —— 因为 stale 时预览**照样能渲染**，那份值看起来完全正常，
-   唯一能让用户意识到"它不是当前这条配置的产物"的线索就是这一行。
-   这正是 AGENTS.md 说的「让人相信一条测过但没测当前这一条的规则」的防线。 */
-.preview-snapshot {
-  margin: 6px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: #909399;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-}
-.preview-snapshot .snapshot-text { font-weight: 600; }
-.preview-snapshot .snapshot-detail { color: #a8abb2; }
-.preview-snapshot.stale { color: #e6a23c; }
-.preview-snapshot.stale .snapshot-detail { color: #b8823a; }
 
 /* F4：warning 级校验文本出口——预览条内琥珀色小字，与 error 红字共存 */
 .preview-warns {

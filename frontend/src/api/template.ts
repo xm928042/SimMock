@@ -17,42 +17,11 @@ export interface RequestCtx {
   client_ip?: string | null
 }
 
-/**
- * 一条快照在预览里的身份与新鲜度（后端 capture_cache 产出）。
- *
- * `stale=true` = 配置指纹对不上，这份值是**改之前**的配置跑出来的。
- * 这不是可选装饰：不标就等于让用户相信一条**测过但没测当前这一条**的
- * 规则（本项目在 BankOpDialog.applyPreview 上已经吃过一次这种亏）。
- */
-export interface PreviewSnapshotOp {
-  operation_id: number
-  op_name: string
-  /** epoch 秒（后端存 BIGINT，避��� datetime 双库方言差异） */
-  captured_at: number
-  vars: string[]
-  stale: boolean
-}
-
-export interface PreviewSnapshot {
-  used: boolean
-  /** 任一命中的操作配置已改 → 整体标「配置已改」 */
-  stale: boolean
-  ops: PreviewSnapshotOp[]
-  /**
-   * B 方案回退：这些变量的值来自变量表当前值，不是上次捕获快照
-   * （甚至可能根本没有快照）。前端要加一句提示，别让人把预览值
-   * 当成真实请求会拿到的值。
-   */
-  fallback?: string[]
-}
-
 export interface PreviewResult {
   ok: boolean
   mode: 'json' | 'text' | string
   output?: string | null
   error?: { code: string; message: string; path?: string | null } | null
-  /** 传了 project_id 才有；渲染失败时也会回传（用户同样要知道值有多旧） */
-  snapshot?: PreviewSnapshot | null
 }
 
 export interface ValidateIssue {
@@ -113,9 +82,9 @@ export function previewTemplate(
     mode?: 'auto' | 'json' | 'text'
     request?: RequestCtx
     /**
-     * 项目 id。**只用来读「上次快照」**（前置步骤捕获值的结构），
-     * 让预览能渲染出 `${vars.global.*}` 而不必每次点「试一试」。
-     * 缺省 = 不读快照，行为与 2026-10-02 之前逐字一致。
+     * 项目 id。**只用来读该项目的项目级持久变量**（`api_id IS NULL` 的行），
+     * 让预览能渲染出 `${vars.global.*}`。
+     * 缺省 = 不读，`${vars.global.X}` 在预览里判未定义。
      */
     project_id?: number | null
     /**
@@ -143,7 +112,7 @@ export function tryExpression(payload: {
   expression: string
   request?: RequestCtx
   /**
-   * 项目 id：传了才会读快照 + 变量表当前值喂 vars.global，
+   * 项目 id：传了才会读该项目的项目级持久变量喂 vars.global，
    * hover 回显 `${vars.global.X}` 才有值可言（2026-10-13 修：
    * 这条路以前不读变量，凡引用全局变量一律报未定义）。
    */

@@ -1019,6 +1019,13 @@ def test_0042_capture_cache_table_reversible_mysql():
     - captured_at 用 BIGINT epoch 秒而非 DATETIME：节流窗口要做整数比较，
       与 mockplat_confirm_token_uses.consumed_at 同一口径。
     临时库 mockapi_0042snap，不碰开发/生产库。
+
+    ⚠️ **三轮都钉在 0042，不升到 head**（2026-10-14 三期 Task 11 订正）：本用例
+    验的是 0042 这一版迁移**自身**的可逆性，而 head 已经走到 0052 —— 0052 把这张
+    表 DROP 掉了（快照层整体退役），继续用 ``upgrade("head")`` 会让下面所有
+    ``_0042_TBL`` 的结构断言在 head 上撞「表不存在」。钉版本号与
+    ``test_migration_head_keeps_request_logs_id_bigint_autoincrement`` 的
+    「钉 head」是同一条道理的反面用法：那条要覆盖全链，这条只覆盖 0042。
     """
     db = "mockapi_0042snap"
     _run(_recreate_mysql_db(db))
@@ -1042,8 +1049,8 @@ def test_0042_capture_cache_table_reversible_mysql():
 
     try:
         cfg = _make_alembic_cfg(async_url)
-        # ---- 轮 1：upgrade 到 head ----
-        command.upgrade(cfg, "head")
+        # ---- 轮 1：upgrade 到 0042（本用例验的就是这一版，不往 head 走）----
+        command.upgrade(cfg, "0042")
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             cols, pk, n_fk = _struct(conn)
@@ -1094,13 +1101,13 @@ def test_0042_capture_cache_table_reversible_mysql():
             ), {"t": _0042_TBL}).scalar() == 0, "downgrade 后表还在 = 迁移不可逆"
         engine.dispose()
 
-        # ---- 轮 3：再 upgrade head，结构必须与首轮逐字一致 ----
-        command.upgrade(cfg, "head")
+        # ---- 轮 3：再 upgrade 到 0042，结构必须与首轮逐字一致 ----
+        command.upgrade(cfg, "0042")
         engine = create_engine(sync_url)
         with engine.begin() as conn:
             assert conn.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar() == _current_head_revision()
+            ).scalar() == "0042"
             cols, pk, n_fk = _struct(conn)
             assert cols == _0042_COLS, "重升后列与首轮不一致"
             assert pk == ["project_id", "operation_id"], pk

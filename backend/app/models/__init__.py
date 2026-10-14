@@ -15,7 +15,6 @@ from app.models.audit_log import AuditLog
 from app.models.data_source import DataSource
 from app.models.datasource_preset import DataSourcePreset
 from app.models.bank_operation import BankOperation
-from app.models.bank_operation_capture import BankOperationCaptureCache
 from app.models.bank_variable import BankVariable
 from app.models.ai_config import AIConfig
 from app.models.preset_grant import AIConfigGrant, DataSourcePresetGrant
@@ -40,7 +39,6 @@ __all__ = [
     "DataSource",
     "DataSourcePreset",
     "BankOperation",
-    "BankOperationCaptureCache",
     "BankVariable",
     "AIConfig",
     "AIConfigGrant",

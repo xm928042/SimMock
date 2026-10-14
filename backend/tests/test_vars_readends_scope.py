@@ -269,7 +269,7 @@ async def test_create_rejects_scope_api_id_mismatch(session):
 # ---------------------------------------------------------------------------
 
 async def _preview(project, api, template: str, user) -> dict:
-    """跑一次真实预览端点（端到端，不直调 _build_ctx_with_snapshot）。"""
+    """跑一次真实预览端点（端到端，不直调 _build_ctx_with_vars）。"""
     async with _client() as c:
         r = await c.post(
             "/api/v1/template/preview",
