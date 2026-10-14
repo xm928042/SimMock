@@ -246,7 +246,6 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
     name = safe_name(provider_row)
     results: list[dict] = []
     spent = 0
-    sem = asyncio.Semaphore(args.concurrency)
 
     def payload() -> dict:
         return {"config": name, "model": provider_row.model, "stage": args.stage,
@@ -256,15 +255,15 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
 
     repeat = max(1, getattr(args, "repeat", 1) or 1)
 
-    async def one(case):
+    async def one(sess, case):
+        """跑一条用例（含重复采样）。**必须传自己的 session**——见下方并发说明。"""
         nonlocal spent
         runs = []
         for _ in range(repeat):
-            async with sem:
-                if args.surface in ("template", "all") and case.get("surface") == "template":
-                    r = await run_template_case(session, case, override, args.max_attempts)
-                else:
-                    r = await run_sql_case(session, case, override, args.max_attempts)
+            if args.surface in ("template", "all") and case.get("surface") == "template":
+                r = await run_template_case(sess, case, override, args.max_attempts)
+            else:
+                r = await run_sql_case(sess, case, override, args.max_attempts)
             spent += r.get("effective_input") or 0
             runs.append(r)
         if repeat == 1:
@@ -275,18 +274,33 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
         return {**best, "repeat": repeat, "repeat_semantic": passes,
                 "repeat_stable": len(set(passes)) == 1}
 
-    for i, case in enumerate(cases):
+    # ⚠️ 并发必须**每条用例一个 session**：`assist()` 会 `await session.commit()`，
+    # AsyncSession 不是并发安全的（2026-10-15 实跑踩到：共用 session 会让
+    # resolve_ai_settings 全部失败）。原先这里是 for 循环里 await，
+    # 那个 semaphore 其实没起作用、--concurrency 是摆设。
+    async def one_with_session(case):
+        from app.db import SessionLocal
+
+        async with SessionLocal() as own_session:
+            return await one(own_session, case)
+
+    done = 0
+    for chunk_start in range(0, len(cases), args.concurrency):
         if args.budget_tokens and spent > args.budget_tokens:
             print(f"  [预算耗尽] 已用 {spent} effective_input tokens，停止")
             break
-        r = await one(case)
-        results.append(r)
-        if out_path is not None:
-            out_path.write_text(json.dumps(payload(), ensure_ascii=False, indent=1),
-                                encoding="utf-8")
-        mark = "OK " if r.get("semantic_ok") else ("UP " if is_upstream_failure(r.get("attribution")) else "FAIL")
-        print(f"  [{i+1}/{len(cases)}] {mark} {r['case_id']} att={r.get('attempts')} "
-              f"{r.get('elapsed_s')}s {str(r.get('attribution'))[:60]}")
+        chunk = cases[chunk_start : chunk_start + args.concurrency]
+        batch = await asyncio.gather(*[one_with_session(c) for c in chunk])
+        for r in batch:
+            results.append(r)
+            done += 1
+            if out_path is not None:
+                out_path.write_text(json.dumps(payload(), ensure_ascii=False, indent=1),
+                                    encoding="utf-8")
+            mark = "OK " if r.get("semantic_ok") else (
+                "UP " if is_upstream_failure(r.get("attribution")) else "FAIL")
+            print(f"  [{done}/{len(cases)}] {mark} {r['case_id']} att={r.get('attempts')} "
+                  f"{r.get('elapsed_s')}s {str(r.get('attribution'))[:60]}")
     return payload()
 
 

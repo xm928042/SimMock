@@ -166,8 +166,14 @@ async def _run_variant_factory(session, providers, temperature=None, concurrency
         cases = [all_cases[cid] for cid in case_ids if cid in all_cases]
 
         async def one(case, ov):
-            async with sem:
-                return await run_template_case(session, case, ov, 1)
+            # ⚠️ 每个并发任务必须用自己的 session：`assist()` 会 `await session.commit()`，
+            # 而 AsyncSession **不是并发安全的**——共用一个 session 会报
+            # 「This session is in 'prepared' state; no further SQL can be emitted」
+            # 并让 resolve_ai_settings 全部失败、结果全是垃圾（2026-10-15 实跑踩到）。
+            from app.db import SessionLocal
+
+            async with sem, SessionLocal() as own_session:
+                return await run_template_case(own_session, case, ov, 1)
 
         # 并发跑：顺序执行时一轮 128 次调用要 30+ 分钟，搜索根本跑不到收敛
         results = await asyncio.gather(*[one(c, ov) for _p, ov in overrides for c in cases])
