@@ -25,12 +25,15 @@
       
       <!-- ============ 操作 ============ -->
       <el-tab-pane :label="`操作（${opTotal}）`" name="operations">
+        <!-- 2026-10-14 订正：原只写 ${vars.global.变量名}，而**不勾「全局」是多数**
+             ——照原话写会拿到 undefined。
+             ⚠️ 这种 changelog 括注**只能待在注释里**：写进 `<span>` 就是用户可见的，
+             而且 SFC 的 `<span>` 不渲染 markdown，`**` 会原样显示成字面星号。 -->
         <div class="db-toolbar">
           <span class="db-hint">
             操作产出 JSON 后按捕获规则提取银行变量；在前置步骤里引用后，模板按捕获规则的
             「全局」复选框分层取值：不勾进接口级 ${vars.interface.变量名}，勾了进项目级
-            ${vars.global.变量名}。（2026-10-14 订正：原只写 ${vars.global.变量名}，
-            而**不勾「全局」是多数**——照原话写会拿到 undefined。）
+            ${vars.global.变量名}。
           </span>
         </div>
         <!-- 操作查询栏（2026-10-12 二轮）：list_operations 改成**服务端分页 + 服务端
@@ -185,7 +188,7 @@
       <el-tab-pane label="变量" name="variables">
         <div class="db-toolbar">
           <span class="db-hint">
-            全局变量在模板里用 ${vars.global.变量名} 引用。
+            全局变量在模板里用 ${vars.global.变量名} 引用，接口变量用 ${vars.interface.变量名}。
           </span>
         </div>
         <!-- 变量按作用域分两级（2026-10-12）：全局（项目内，scope=global）/
@@ -766,7 +769,7 @@ function onOpSaved() {
   emit('changed')
 }
 
-/** BankOpDialog「试运行并写入全局变量」成功后触发（仅在实际有写入时）：刷新列表，
+/** BankOpDialog「写入变量」（无接口上下文时渲染成「写入全局」）成功后触发（仅在实际有写入时）：刷新列表，
  *  让用户切到「变量」Tab 立刻看到新写入的变量 + 更新引用计数/来源选项，不必关抽屉重开。
  *  ⚠️ 先清筛选再 reload：刚写入的变量来源是「自动写入」、名字也未必匹配当前关键字，
  *     带着旧筛选 reload 会把它筛掉，用户切过去什么也看不到→以为没写进去（与本函数意图矛盾）。 */

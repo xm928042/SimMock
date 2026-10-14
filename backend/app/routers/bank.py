@@ -712,7 +712,7 @@ class OpRunRequest(BaseModel):
     # 是否把 scope=global 的捕获写回 bank_variables（2026-10-12）。
     # **默认 false 且必须保持默认 false**：/run 另有 DataBankDrawer 的「运行」
     # 与 ExampleEditor 的「测试这一步」两个消费方，它们都只想看结果，不该
-    # 顺手改掉项目级共享变量。只有 BankOpDialog 的「试运行并写入全局变量」
+    # 顺手改掉项目级共享变量。只有 BankOpDialog 的「写入变量」（无接口上下文时渲染成「写入全局」）
     # 显式传 true —— 那一发是用户在已保存操作上主动点的，意图明确。
     write_project_vars: bool = Field(
         default=False,

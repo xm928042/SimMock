@@ -1,7 +1,7 @@
 """捕获 → `bank_variables` 写回（2026-10-12 从 `routers/mock.py` 提取）。
 
 **为什么提取**：原先这两个函数是 mock.py 的私有实现，只有 mock 真实请求链路
-（前置/后置步骤）用得到。`routers/bank.py::run_operation` 的「试运行并写入全局变量」
+（前置/后置步骤）用得到。`routers/bank.py::run_operation` 的「写入变量」（无接口上下文时渲染成「写入全局」）
 也要写回同一张表 —— 同一套字节判定、同一套 upsert、同一套"跳过要让人看见"，
 各写一份必然漂。挪到 service 层是两个调用方的唯一真相。
 

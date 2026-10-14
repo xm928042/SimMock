@@ -4,8 +4,8 @@
  * 数据银行 = Postman 变量管理器的增强版：
  * - 数据源：数据库连接配置（密码只写不读）
  * - 操作：db_query（只读 SELECT）/ http_request，可配 JSONPath 捕获规则
- * - 变量：全局手动变量，模板用 ${vars.global.xxx} 引用；
- *   操作捕获写回的变量同样进入 ${vars.global.xxx}
+ * - 变量：两个命名空间 —— 项目级 ${vars.global.xxx}、接口级 ${vars.interface.xxx}；
+ *   操作捕获写回的变量按捕获规则的 scope 落层（**默认 interface**，勾「全局」才进 global）
  */
 import type { BodyFormRowWire } from '@/utils/httpBodyFormat'
 import api from './client'

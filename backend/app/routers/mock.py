@@ -90,7 +90,7 @@ STEPS_TOTAL_WARN_MS = 8000
 POST_RESPONSE_TRUNCATE = 4096
 # MAX_WRITE_VALUE_BYTES（写回值落库上限，字节判据）、coerce_var_value（读回来还原
 # 结构）与 _upsert_project_writes 都在 app/services/project_var_writeback.py ——
-# bank.py 的「试运行并写入全局变量」要复用同一套判据/还原，各写一份必然漂。
+# bank.py 的「写入变量」（无接口上下文时渲染成「写入全局」）要复用同一套判据/还原，各写一份必然漂。
 # 下面的别名让本模块与既有测试的原引用不变。
 from app.services.project_var_writeback import (  # noqa: E402
     MAX_WRITE_VALUE_BYTES,

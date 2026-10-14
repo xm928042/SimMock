@@ -38,7 +38,7 @@
                 <el-input v-else v-model="row.v" size="small" readonly />
               </span>
             </el-tooltip>
-            <VarInput v-else-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.global.*}）" :interface-vars="interfaceVars" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
+            <VarInput v-else-if="varsEnabled" :model-value="row.v" plain :readonly="readonly" placeholder="值（支持 ${函数} / ${vars.interface.*} / ${vars.global.*}）" :interface-vars="interfaceVars" :interface-var-sources="interfaceVarSources" :global-var-sources="globalVarSources" :request-ctx="requestCtx" :project-id="projectId" @update:model-value="row.v = $event; emitUp()" />
             <el-input v-else v-model="row.v" size="small" placeholder="值" :disabled="readonly" @change="emitUp" @input="emitUp" />
           </td>
           <td class="kv-cell-action" v-if="!readonly && !isLocked(row.k)">
