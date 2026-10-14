@@ -159,7 +159,28 @@ temperature 列，不覆盖就是服务端默认 0.2）。
 
 ---
 
-## 六、残余失败与诚实记录
+## 六、既有测试失败（与本次改动无关，已复跑确认）
+
+`tests/test_ai_cov_boost.py` 2 条 + `tests/test_ai_multiprotocol.py` 3 条，共 **5 条既有失败**，
+全部在 `_call_llm` 的协议适配（max_tokens bump / anthropic / responses）上：
+
+```
+FAILED test_ai_cov_boost.py::test_call_llm_bump_still_fails_and_truncated
+FAILED test_ai_cov_boost.py::test_call_llm_responses_bump
+FAILED test_ai_multiprotocol.py::test_call_llm_anthropic
+FAILED test_ai_multiprotocol.py::test_call_llm_responses
+FAILED test_ai_multiprotocol.py::test_call_llm_bump_retry_non_json_no_500
+```
+
+**确认方式**：把 `backend/app/services/ai_assist.py` 换回本次工作起点（提交 `8459fff`）的版本，
+复跑这 5 条——**结果完全一样（5 failed）**。所以它们是既有问题，不是本次引入的。
+
+其余全部通过：**372 passed, 1 xfailed**（含 `test_ai_assist.py` 70 条、`benchmark/tests/` 148 条、
+手册一致性/审计/去废话 41 条）。
+
+---
+
+## 七、残余失败与诚实记录
 
 （待填）
 
