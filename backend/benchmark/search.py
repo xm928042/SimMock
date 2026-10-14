@@ -145,12 +145,17 @@ def apply_spec(spec: dict) -> None:
 
 # ---------------- CLI（Task 12 用） ----------------
 
-async def _run_variant_factory(session, providers):
+async def _run_variant_factory(session, providers, temperature=None):
     from benchmark.providers import build_override
     from benchmark.reference import load_cases
     from benchmark.runner import run_template_case, summarize
 
-    overrides = [(p, build_override(p)) for p in providers]
+    overrides = []
+    for p in providers:
+        ov = build_override(p)
+        if temperature is not None:
+            ov["temperature"] = temperature      # 搜索结果必须可复现
+        overrides.append((p, ov))
     all_cases = {c["id"]: c for c in load_cases(surface="template")}
 
     async def run(variant_spec: dict, case_ids: list[str]) -> dict:
@@ -186,7 +191,7 @@ async def _main_async(args) -> None:
         variants = generate_variants({"order": list(DEFAULT_ORDER)}, level=args.level)
         print(f"候选变体 {len(variants)} 个 × provider {len(providers)} 个 × 用例 {len(cases)} 条")
 
-        run = await _run_variant_factory(session, providers)
+        run = await _run_variant_factory(session, providers, getattr(args, "temperature", None))
         rounds = tuple(int(x) for x in args.rounds.split(",")) if args.rounds else (8, 26, 36)
         out = await successive_halving(run, variants, [c["id"] for c in cases],
                                        round_sizes=rounds,
@@ -212,6 +217,7 @@ def main() -> None:
     ap.add_argument("--rounds", default="8,26,36")
     ap.add_argument("--level", type=int, default=1)
     ap.add_argument("--budget-tokens", type=int)
+    ap.add_argument("--temperature", type=float, help="搜索结果必须可复现，建议 0")
     asyncio.run(_main_async(ap.parse_args()))
 
 
