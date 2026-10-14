@@ -1,0 +1,3 @@
+{
+ "template": "{\"$set\": {\"total\": \"${random_int(100, 999)}\"}, \"total_amount\": \"${total}\", \"payable_amount\": \"${total}\", \"fee\": \"${total + 10}\"}"
+}

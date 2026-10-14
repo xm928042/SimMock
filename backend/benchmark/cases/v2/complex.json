@@ -1,0 +1,95 @@
+{
+ "version": 2,
+ "tier": "complex",
+ "cases": [
+  {"id": "complex-01", "tier": "complex", "surface": "template", "mode": "json",
+   "intent": "订单列表 mock：生成条数听请求 query 的 count（这次传的是 4），每条订单有 seq 序号（从 1 开始递增）和 amount（1 到 999 的随机整数）；另外 query 的 channel 等于 app 时每条要多一个 push_id（随机短 uuid），不是 app 就不要这个字段。",
+   "probes": [
+     {"name": "app", "context": {"method": "GET", "path": "/orders", "query": {"channel": "app", "count": "4"}},
+      "expect": [
+        {"path": "$.items", "op": "len_eq", "value": 4},
+        {"path": "$.items[0].seq", "op": "eq", "value": 1},
+        {"path": "$.items[3].seq", "op": "eq", "value": 4},
+        {"path": "$.items[0].amount", "op": "between", "min": 1, "max": 999},
+        {"path": "$.items[0].push_id", "op": "exists"}]},
+     {"name": "web", "context": {"method": "GET", "path": "/orders", "query": {"channel": "web", "count": "4"}},
+      "expect": [
+        {"path": "$.items", "op": "len_eq", "value": 4},
+        {"path": "$.items[0].push_id", "op": "absent"}]}],
+   "notes": "条件分支 + 循环：web 探针的 absent 直接抓「无条件多给了 push_id」。"},
+  {"id": "complex-02", "tier": "complex", "surface": "template", "mode": "json",
+   "intent": "用户详情接口：请求体 vip 为 true 时，响应返回 vip_user 为 true 且 orders 里给 5 条订单（每条 amount 是 10 到 500 的随机小数、order_id 用 uuid）；vip 不是 true 就返回 vip_user 为 false、orders 空数组。",
+   "probes": [
+     {"name": "vip", "context": {"method": "POST", "path": "/users/detail", "body": {"vip": true}},
+      "expect": [
+        {"path": "$.vip_user", "op": "eq", "value": true},
+        {"path": "$.orders", "op": "len_eq", "value": 5},
+        {"path": "$.orders[0].amount", "op": "between", "min": 10, "max": 500},
+        {"path": "$.orders[0].order_id", "op": "type", "value": "string"}]},
+     {"name": "normal", "context": {"method": "POST", "path": "/users/detail", "body": {"vip": false}},
+      "expect": [
+        {"path": "$.vip_user", "op": "eq", "value": false},
+        {"path": "$.orders", "op": "len_eq", "value": 0}]}],
+   "notes": "双探针覆盖 true/false 两侧；false 侧抓「忽略 vip 一律返回 5 条」。"},
+  {"id": "complex-03", "tier": "complex", "surface": "template", "mode": "json",
+   "intent": "下单计价：先用 $set 存一个 100 到 999 的随机整数叫 total，然后 total_amount 和 payable_amount 两个字段都用这个 total（必须相等），fee 字段等于 total 加 10。",
+   "probes": [{"name": "default",
+     "context": {"method": "POST", "path": "/orders/pricing", "body": {"sku": "SKU-88"}},
+     "expect": [
+       {"path": "$.total_amount", "op": "between", "min": 100, "max": 999},
+       {"path": "$.total_amount", "op": "eq_path", "value_path": "$.payable_amount"},
+       {"path": "$.fee", "op": "num_offset", "value_path": "$.total_amount", "offset": 10}]}],
+   "notes": "$set 复用一致性：eq_path / num_offset 抓「两字段各自随机导致不等」。这两个 op 专为此用例而加。"},
+  {"id": "complex-04", "tier": "complex", "surface": "template", "mode": "json",
+   "intent": "组织架构接口：请求体 departments 是数组，每个元素有 name 和 members（成员数组，成员有 name）。响应保持同样结构返回，每个成员加工号 emp_id（去横线短 uuid），每个部门加 headcount 等于它的成员数量。",
+   "probes": [{"name": "default",
+     "context": {"method": "POST", "path": "/org/structure", "body": {"departments": [
+        {"name": "研发部", "members": [{"name": "张三"}, {"name": "李四"}]},
+        {"name": "市场部", "members": [{"name": "王五"}]}]}},
+     "expect": [
+       {"path": "$.departments", "op": "len_eq", "value": 2},
+       {"path": "$.departments[0].headcount", "op": "eq", "value": 2},
+       {"path": "$.departments[1].headcount", "op": "eq", "value": 1},
+       {"path": "$.departments[0].members", "op": "len_eq", "value": 2},
+       {"path": "$.departments[0].members[0].name", "op": "eq", "value": "张三"},
+       {"path": "$.departments[0].members[0].emp_id", "op": "type", "value": "string"},
+       {"path": "$.departments[1].members[0].name", "op": "eq", "value": "王五"}]}],
+   "notes": "双层 $repeat + len()。v1 的 must_contain 写的是渲染值 \"headcount\": 2，已改为对渲染输出的路径断言。"},
+  {"id": "complex-05", "tier": "complex", "surface": "template", "mode": "json",
+   "intent": "订单状态接口：请求体 status 是 paid 时返回 pay_time（当前 ISO 时间）和 channel 固定 wx，并且如果请求体 invoice 为 true 再加 invoice 对象里面带 url（随便一个 https 链接）；status 是 pending 返回 pay_time 为 null、reason 为 awaiting；其它情况返回 reason 为 cancelled。",
+   "probes": [
+     {"name": "paid_invoice", "context": {"method": "POST", "path": "/orders/status", "body": {"status": "paid", "invoice": true}},
+      "expect": [
+        {"path": "$.channel", "op": "eq", "value": "wx"},
+        {"path": "$.pay_time", "op": "type", "value": "string"},
+        {"path": "$.invoice.url", "op": "regex", "value": "^https://"}]},
+     {"name": "paid_no_invoice", "context": {"method": "POST", "path": "/orders/status", "body": {"status": "paid", "invoice": false}},
+      "expect": [
+        {"path": "$.channel", "op": "eq", "value": "wx"},
+        {"path": "$.invoice", "op": "absent"}]},
+     {"name": "pending", "context": {"method": "POST", "path": "/orders/status", "body": {"status": "pending"}},
+      "expect": [
+        {"path": "$.pay_time", "op": "eq", "value": null},
+        {"path": "$.reason", "op": "eq", "value": "awaiting"}]},
+     {"name": "other", "context": {"method": "POST", "path": "/orders/status", "body": {"status": "refunded"}},
+      "expect": [{"path": "$.reason", "op": "eq", "value": "cancelled"}]}],
+   "notes": "四探针覆盖三档 + 内层 invoice 分支。paid_no_invoice 的 absent 抓「无视 invoice 一律给 url」。"},
+  {"id": "complex-06", "tier": "complex", "surface": "template", "mode": "json",
+   "intent": "配置下发接口：响应里 labels 字段把请求体的 labels 原样放进去（它里面的 key 是动态的，我不固定有哪些），顶层再加 owner 回显请求体 owner。",
+   "probes": [
+     {"name": "default",
+      "context": {"method": "POST", "path": "/config/push", "body": {"labels": {"env": "prod", "region": "cn-north-1"}, "owner": "ops"}},
+      "expect": [
+        {"path": "$.labels", "op": "type", "value": "object"},
+        {"path": "$.labels.env", "op": "eq", "value": "prod"},
+        {"path": "$.labels.region", "op": "eq", "value": "cn-north-1"},
+        {"path": "$.owner", "op": "eq", "value": "ops"}]},
+     {"name": "other_keys",
+      "context": {"method": "POST", "path": "/config/push", "body": {"labels": {"tier": "gold", "zone": "az1"}, "owner": "dev"}},
+      "expect": [
+        {"path": "$.labels.tier", "op": "eq", "value": "gold"},
+        {"path": "$.labels.zone", "op": "eq", "value": "az1"},
+        {"path": "$.owner", "op": "eq", "value": "dev"}]}],
+   "notes": "动态 key 场景。other_keys 探针用**完全不同的 key 集**，能抓「把 env/region 硬编码进模板」；但引擎无法断言「不存在未知 key」——该局限记录在案。"}
+ ]
+}

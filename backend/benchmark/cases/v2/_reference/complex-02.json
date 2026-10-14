@@ -1,0 +1,3 @@
+{
+ "template": "{\"$if\": \"request.json.vip == true\", \"$then\": {\"vip_user\": true, \"orders\": [{\"order_id\": \"${uuid_v4()}\", \"amount\": \"${random_float(10, 500, 2)}\"}, {\"order_id\": \"${uuid_v4()}\", \"amount\": \"${random_float(10, 500, 2)}\"}, {\"order_id\": \"${uuid_v4()}\", \"amount\": \"${random_float(10, 500, 2)}\"}, {\"order_id\": \"${uuid_v4()}\", \"amount\": \"${random_float(10, 500, 2)}\"}, {\"order_id\": \"${uuid_v4()}\", \"amount\": \"${random_float(10, 500, 2)}\"}]}, \"$else\": {\"vip_user\": false, \"orders\": []}}"
+}

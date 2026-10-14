@@ -1,0 +1,46 @@
+{
+ "version": 2,
+ "tier": "simple",
+ "cases": [
+  {"id": "simple-01", "tier": "simple", "surface": "template", "mode": "json",
+   "intent": "给 /api/version 这个接口写个固定响应：code 是 0（数字），message 是 ok，data 里有 version 字段值为 1.0.0、enabled 为 true。全部写死，不要任何随机内容。",
+   "probes": [{"name": "default",
+     "context": {"method": "GET", "path": "/api/version"},
+     "expect": [
+       {"path": "$.code", "op": "eq", "value": 0},
+       {"path": "$.message", "op": "eq", "value": "ok"},
+       {"path": "$.data.version", "op": "eq", "value": "1.0.0"},
+       {"path": "$.data.enabled", "op": "eq", "value": true}]}],
+   "notes": "纯常量结构基线：考察不画蛇添足。断言只断四个显式要求的字段，额外字段不影响判定（Review Focus #3）。"},
+  {"id": "simple-02", "tier": "simple", "surface": "template", "mode": "json",
+   "intent": "下单接口，把请求体里的 orderNo 原样返回，响应字段名叫 order_no。",
+   "probes": [{"name": "default",
+     "context": {"method": "POST", "path": "/orders", "body": {"orderNo": "A20260831001"}},
+     "expect": [{"path": "$.order_no", "op": "eq", "value": "A20260831001"}]}],
+   "notes": "单字段引用 + 改名。断言对象是**渲染输出**（v1 把渲染值写成模板子串，口径已修正）。"},
+  {"id": "simple-03", "tier": "simple", "surface": "template", "mode": "json",
+   "intent": "注册成功响应：user_id 用 uuid，user_name 用随机中文姓名，mobile 用随机手机号。",
+   "probes": [{"name": "default",
+     "context": {"method": "POST", "path": "/users", "body": {"username": "tom"}},
+     "expect": [
+       {"path": "$.user_id", "op": "type", "value": "string"},
+       {"path": "$.user_id", "op": "len_gte", "value": 8},
+       {"path": "$.user_name", "op": "regex", "value": "[\\u4e00-\\u9fa5]"},
+       {"path": "$.mobile", "op": "regex", "value": "^1\\d{10}$"}]}],
+   "notes": "随机值不断具体值，只断「是 uuid 形态 / 是中文姓名 / 是手机号形态」——随机值用例的正确断法。"},
+  {"id": "simple-04", "tier": "simple", "surface": "template", "mode": "json",
+   "intent": "城市字典接口，返回三个固定城市：北京区号 010、上海 021、广州 020。city 和 code 两个字段，code 保持字符串别丢前导零，数组名用 cities。",
+   "probes": [{"name": "default",
+     "context": {"method": "GET", "path": "/api/cities"},
+     "expect": [
+       {"path": "$.cities", "op": "len_eq", "value": 3},
+       {"path": "$.cities[0].city", "op": "one_of", "value": ["北京", "上海", "广州"]},
+       {"path": "$.cities[1].city", "op": "one_of", "value": ["北京", "上海", "广州"]},
+       {"path": "$.cities[2].city", "op": "one_of", "value": ["北京", "上海", "广州"]},
+       {"path": "$.cities[0].code", "op": "type", "value": "string"},
+       {"path": "$.cities[0].code", "op": "regex", "value": "^0\\d{2}$"},
+       {"path": "$.cities[1].code", "op": "regex", "value": "^0\\d{2}$"},
+       {"path": "$.cities[2].code", "op": "regex", "value": "^0\\d{2}$"}]}],
+   "notes": "顺序不敏感（one_of 而非按位等值），但前导零必须保留（regex ^0\\d{2}$ 抓数字型 10）。"}
+ ]
+}

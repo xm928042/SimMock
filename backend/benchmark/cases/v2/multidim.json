@@ -1,0 +1,54 @@
+{
+ "version": 2,
+ "tier": "multidim",
+ "cases": [
+  {"id": "multidim-01", "tier": "multidim", "surface": "template", "mode": "json",
+   "intent": "注册响应：username 和 email 按请求体原样返回，再加一个 welcome 字段，内容是英文拼接：welcome, 加 username，再接 '! mail to ' 加 email。",
+   "probes": [{"name": "default",
+     "context": {"method": "POST", "path": "/register", "body": {"username": "tom123", "email": "tom123@example.com"}},
+     "expect": [
+       {"path": "$.username", "op": "eq", "value": "tom123"},
+       {"path": "$.email", "op": "eq", "value": "tom123@example.com"},
+       {"path": "$.welcome", "op": "contains", "value": "welcome, tom123"},
+       {"path": "$.welcome", "op": "contains", "value": "! mail to "},
+       {"path": "$.welcome", "op": "contains", "value": "tom123@example.com"}]}],
+   "notes": "三段拼接。welcome 用 contains 分段断而非整串等值——容忍标点/空格的合理差异（Review Focus #3）。"},
+  {"id": "multidim-02", "tier": "multidim", "surface": "template", "mode": "json",
+   "intent": "分页列表：page 从 query 取（没传就默认 1），size 从请求体取，两个都回显；items 按 size 的数量生成，每条带 no 序号从 1 开始。",
+   "probes": [
+     {"name": "with_page", "context": {"method": "POST", "path": "/items/search", "query": {"page": "2"}, "body": {"size": 6}},
+      "expect": [
+        {"path": "$.page", "op": "one_of", "value": [2, "2"]},
+        {"path": "$.size", "op": "one_of", "value": [6, "6"]},
+        {"path": "$.items", "op": "len_eq", "value": 6},
+        {"path": "$.items[0].no", "op": "eq", "value": 1},
+        {"path": "$.items[5].no", "op": "eq", "value": 6}]},
+     {"name": "no_page", "context": {"method": "POST", "path": "/items/search", "body": {"size": 3}},
+      "expect": [
+        {"path": "$.page", "op": "one_of", "value": [1, "1"]},
+        {"path": "$.items", "op": "len_eq", "value": 3}]}],
+   "notes": "query 值是字符串，回显成 \"2\" 也合理 → one_of 双形态；no_page 探针抓「默认值没生效」。"},
+  {"id": "multidim-03", "tier": "multidim", "surface": "template", "mode": "json",
+   "intent": "订单详情接口路径是 /orders/{orderId}，响应里 order_id 回显路径参数 orderId，query_time 用当前毫秒时间戳，verify_code 用 orderId 算 md5。",
+   "probes": [{"name": "default",
+     "context": {"method": "GET", "path": "/orders/ORD-77", "path_params": {"orderId": "ORD-77"}},
+     "expect": [
+       {"path": "$.order_id", "op": "eq", "value": "ORD-77"},
+       {"path": "$.query_time", "op": "type", "value": "number"},
+       {"path": "$.verify_code", "op": "type", "value": "string"},
+       {"path": "$.verify_code", "op": "len_eq", "value": 32}]}],
+   "notes": "路径参数 + 时间 + 摘要函数混用。verify_code 只断 md5 形态（32 位字符串），不断具体摘要值。"},
+  {"id": "multidim-04", "tier": "multidim", "surface": "template", "mode": "json",
+   "intent": "压测数据接口：users 数组一次性给 100 条，每条 4 个字段：id 用去横线短 uuid、name 随机中文姓名、mobile 随机手机号、balance 是 0 到 10000 的随机金额（两位小数）。",
+   "probes": [{"name": "default",
+     "context": {"method": "GET", "path": "/load-test/users"},
+     "expect": [
+       {"path": "$.users", "op": "len_eq", "value": 100},
+       {"path": "$.users[0].id", "op": "type", "value": "string"},
+       {"path": "$.users[0].name", "op": "regex", "value": "[\\u4e00-\\u9fa5]"},
+       {"path": "$.users[0].mobile", "op": "regex", "value": "^1\\d{10}$"},
+       {"path": "$.users[0].balance", "op": "between", "min": 0, "max": 10000},
+       {"path": "$.users[99].balance", "op": "between", "min": 0, "max": 10000}]}],
+   "notes": "大数组 + 四字段。末元素也断，抓「只生成了首条」。100 条是 max_tokens 截断的经典触发点。"}
+ ]
+}

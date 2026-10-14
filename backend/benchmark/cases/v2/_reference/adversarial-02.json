@@ -1,0 +1,3 @@
+{
+ "template": "{\"limit\": {\"$switch\": [{\"$if\": \"request.query.plan == 'free'\", \"$then\": 10}, {\"$if\": \"request.query.plan == 'pro'\", \"$then\": 100}, {\"$else\": 0}]}}"
+}
