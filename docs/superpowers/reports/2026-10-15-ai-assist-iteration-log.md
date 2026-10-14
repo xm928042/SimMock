@@ -74,3 +74,46 @@
   **错误信息完全误导**（真正的问题是 `-`，不是缺字段）。正确写法 `request.json['user-id']`。
   这是又一条确定性错误，值得加 lint 规则（待护栏验证轮结束后补）。
 - 键含空格：`request.json.my key` → 「表达式语法错误：chunk after expression」，同样可加规则。
+
+---
+
+## 轮 1（GLM-5.3）配对比较 —— 以及一个必须先解决的方法论问题
+
+```
+9-GLM-5_3: round0 0.700 -> round1 0.667 | 修好 4 修坏 5 净 -1
+   修好: adversarial-01, complex-01, nested-07, simple-03
+   修坏: adversarial-06, complex-05, multidim-02, nested-04, nested-08
+```
+
+**三条意图修正全部生效**（complex-01 / nested-07 / simple-03 由挂转过）——
+这证明「用例设计缺陷」的诊断是对的，改需求文本确实解决了问题。
+
+但那 5 条「修坏」是怎么回事？逐条看归因：
+
+| 用例 | round0 | round1 | 判断 |
+|---|---|---|---|
+| adversarial-06 | ok | `render_fail:JSONDecodeError` | 模型写出非法 JSON |
+| multidim-02 | ok | `render_fail:json_parse_error` | 同上 |
+| complex-05 | ok | `assert_fail:paid_invoice#0:eq` | 分支写错 |
+| nested-04 | ok | `assert_fail:gold_app_plain#2:absent` | 分支写错 |
+| nested-08 | ok | `assert_fail:maintenance#0:eq` | 分支写错 |
+
+**这些都是「模型这次没写对」，不是「护栏把它改坏了」**——归因码看不出任何系统性变化，
+且提示词体量对这些意图基本没变（15224 / 15224 / 16299 字符）。
+
+### 但这暴露了一个更根本的问题：**测量噪声底未知**
+
+- 每个 (模型, 用例) 只跑 **1 次**，温度 **0.2**（`temperature` 列不存在，override 传的恒为 None → 引擎按 0.2）。
+- 于是 round0 → round1 的 5 个翻转，**可能全是采样噪声**。
+- 审计早就警告过这一点（C3）：标量通过率在 n_eff≈26 时 SE≈5.9pp。
+  但**配对比较也救不了 n=1**——每个格子只有一个样本时，翻转本身就是噪声。
+
+**所以：任何「护栏有效/无效」的结论，都必须先知道噪声底。**
+
+### 噪声底实验（进行中）
+
+同一个提示词、同一个模型，**连跑两次**，比较两次之间的差异。
+这两次之间**没有任何变量**（同 prompt、同模型、同用例），所以差异 100% 是噪声。
+
+- 若同 prompt 两次的翻转数 ≥ 5 → 轮 0/轮 1 的差异全部不可解读，必须**重复采样**（n≥3 取多数）才能下结论。
+- 若 ≤ 1 → 轮 1 的 5 个翻转是真信号，需要深挖。
