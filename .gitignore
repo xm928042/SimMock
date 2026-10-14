@@ -61,3 +61,6 @@ graphify-out/
 
 # 头脑风暴视觉伴侣的原型产物
 .superpowers/
+
+# 基准评测的 LLM 回复缓存（本地产物，不入库）
+backend/benchmark/.cache.json
