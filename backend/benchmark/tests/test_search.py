@@ -195,3 +195,19 @@ def test_search_module_imports_are_complete():
                     if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}
             missing = used & {"asyncio"} - top_imports
             assert not missing, f"{fn.name} 用了未在模块级导入的 {missing}"
+
+
+def test_concurrent_paths_open_their_own_session():
+    """并发路径必须每条用例一个 session。
+
+    实跑踩到：`assist()` 会 `await session.commit()`，AsyncSession **不是并发安全的**——
+    共用 session 会让它进入 'prepared' 态、`resolve_ai_settings` 全部失败、结果全是垃圾。
+    这条用源码级断言钉住（真跑需要 MySQL + 模型）。
+    """
+    import inspect
+
+    from benchmark import runner, search
+    for fn in (search._run_variant_factory, runner._run_provider):
+        src = inspect.getsource(fn)
+        assert "SessionLocal()" in src, f"{fn.__name__} 的并发路径必须开自己的 session"
+        assert "asyncio.gather" in src, f"{fn.__name__} 应当并发执行"
