@@ -484,3 +484,36 @@ async def test_preview_null_value_matches_real_run(session):
         "预览与真跑分叉 —— 同一模板两侧必须给同一份输出：\n"
         f"  预览 {prev['output']!r}\n  真跑 {real.text!r}"
     )
+
+
+@pytest.mark.asyncio
+async def test_preview_census_counts_null_rows_as_present(session):
+    """★P2-1 守卫：命名空间里**只有一行 NULL 值**时，普查必须仍算「有行」。
+
+    变异（给 `_namespace_has_rows` 的查询加 `value IS NOT NULL`）→ 红。
+    承重理由：真跑 `mock.py::_load_bank_vars` 不过滤 NULL（NULL 是一个值），
+    普查滤掉它，这个命名空间在预览眼里就是**空的** → 用户被指去「试一试」，
+    而真跑会说「没这个名字、可能拼错了」—— 两侧归因相反，正是本期要消灭的分叉。
+    （这条原先挂起等 P1-2 定 NULL 的语义，2026-10-14 已裁决，故与之一并落地。）
+    """
+    u, p = await _seed(session, "prevcnul")
+    api = await _seed_api(session, p)
+    session.add(BankVariable(project_id=p.id, name="gnull", value=None, scope="global"))
+    session.add(BankVariable(project_id=p.id, api_id=api.id, scope="interface",
+                             name="inull", value=None))
+    await session.commit()
+
+    r = await _preview(p, api, '{"v": "${vars.global.typo_name}"}', u)
+    assert r["ok"] is False, r
+    msg = r["error"]["message"]
+    assert "拼错" in msg or "捕获规则" in msg, (
+        f"表里有 gnull 一行（值 NULL，真跑算它是值），普查不许说命名空间是空的：{msg}"
+    )
+    assert "命名空间里没有任何变量" not in msg, msg
+
+    # 接口级同判据（两个命名空间各读各的表，只钉一侧等于把分叉挪个地方）
+    r2 = await _preview(p, api, '{"v": "${vars.interface.typo_name}"}', u)
+    assert r2["ok"] is False, r2
+    msg2 = r2["error"]["message"]
+    assert "拼错" in msg2 or "捕获规则" in msg2, msg2
+    assert "命名空间里没有任何变量" not in msg2, msg2

@@ -214,8 +214,11 @@ async def _namespace_has_rows(
     「有」（``mock._load_bank_vars`` 不过滤 NULL），普查要与它同口径 —— 否则
     「这个命名空间只有一行 NULL」时两侧归因又会相反（预览说"命名空间是空的、
     去试一试"，真跑说"没这个名字、可能是拼错了"），正是本次要消灭的那种分叉。
-    （预览**喂值**时跳过 NULL 行是另一回事：NULL 不是值，喂进去会把"零命中"
-    渲染成假值，那条判据在 ``test_preview_reads_variable_table_true_value``。）
+    （预览**喂值**时**同样不滤** NULL —— 2026-10-14 裁决 P1-2：两侧统一到「NULL
+    是一个值」，理由见 ``_build_ctx_with_vars`` 里那段注释。这里原先写的是
+    "喂值跳过 NULL 行是另一回事，NULL 不是值" —— 那条语义已随该裁决作废，
+    留着会让人以为喂值侧还滤着。守卫：``test_preview_null_value_matches_real_run``
+    与 ``test_preview_census_counts_null_rows_as_present``。）
 
     只取一位而不是把名字都取回来：调用方（``errors._namespace_state``）要的是
     "空不空"，而这是**每敲一键都会调**的预览链路 —— ``LIMIT 1`` 与取回全部名字
