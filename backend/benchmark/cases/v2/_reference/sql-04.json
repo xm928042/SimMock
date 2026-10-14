@@ -1,0 +1,3 @@
+{
+ "sql": "SELECT a.id, a.path, p.name FROM mockplat_apis a JOIN mockplat_projects p ON a.project_id = p.id LIMIT 5"
+}
