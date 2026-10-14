@@ -1301,3 +1301,65 @@ async def test_sql_assist_legacy_overrides_ignored(session, ai_env, monkeypatch)
         )
     assert r.status_code == 200, r.text
     assert r.json()["sql"] == "SELECT 1"
+
+
+# ---------- 2026-10-15 基准校准阶段实测到的平台陷阱 → lint 规则 ----------
+
+def test_lint_if_sibling_keys_rejected():
+    """$if 与普通键并列时，引擎只返回 $then 子树、**静默丢掉兄弟键**。
+
+    实测：{"status":"paid", "pay_time":"${now_iso()}", "$if":"...", "$then":{...}}
+    渲染结果只有 $then 的内容，status/pay_time 消失且不报错。
+    v1 基准的 complex-05 就栽在这里，且被判 render_ok=True。
+    """
+    from app.services.ai_assist import lint_template
+    bad = ('{"status": "paid", "pay_time": "${now_iso()}", '
+           '"$if": "request.json.invoice == true", "$then": {"invoice": {"url": "u"}}}')
+    err = lint_template(bad)
+    assert err is not None and "lint_if_sibling_keys" in err
+    assert "status" in err or "pay_time" in err, "错误信息要点出被丢掉的键"
+
+
+def test_lint_if_without_siblings_is_ok():
+    from app.services.ai_assist import lint_template
+    good = ('{"$if": "request.json.invoice == true", '
+            '"$then": {"status": "paid", "invoice": {"url": "u"}}, '
+            '"$else": {"status": "paid"}}')
+    assert lint_template(good) is None
+
+
+def test_lint_nested_if_sibling_also_caught():
+    from app.services.ai_assist import lint_template
+    bad = ('{"a": {"$if": "x", "$then": {"$if": "y", "$then": 1}, "extra": 2}}')
+    err = lint_template(bad)
+    assert err is not None and "lint_if_sibling_keys" in err
+
+
+def test_lint_request_json_dict_method_collision():
+    """request.json.items 撞上 Python dict.items 方法，取到的是方法对象。
+
+    实测报错：[repeat_invalid_args] repeat 参数必须是整数或数组，收到 builtin_function_or_method
+    """
+    from app.services.ai_assist import lint_template
+    for key in ("items", "keys", "values", "get", "pop", "update", "copy", "clear"):
+        err = lint_template('{"a": "${request.json.%s}"}' % key)
+        assert err is not None and "lint_request_json_method" in err, key
+
+
+def test_lint_request_json_normal_key_ok():
+    from app.services.ai_assist import lint_template
+    assert lint_template('{"a": "${request.json.items_list}"}') is None
+    assert lint_template('{"a": "${request.json[\'items\']}"}') is None
+
+
+def test_lint_random_str_range_charset():
+    """random_str 的 charset 是**字符集**不是范围：'0-9' 会产出 199-00090-- 这类垃圾。"""
+    from app.services.ai_assist import lint_template
+    err = lint_template('{"m": "${random_str(10, \'0-9\')}"}')
+    assert err is not None and "lint_random_str_charset" in err
+
+
+def test_lint_random_str_explicit_charset_ok():
+    from app.services.ai_assist import lint_template
+    assert lint_template('{"m": "${random_str(10, \'0123456789\')}"}') is None
+    assert lint_template('{"m": "${random_str(10)}"}') is None

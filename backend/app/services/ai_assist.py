@@ -1400,6 +1400,30 @@ async def generate_sql(
     }
 
 
+def _find_if_sibling_keys(node: Any) -> list[str]:
+    """找出「`$if` 与普通键并列」的对象里那些会被静默丢掉的键。
+
+    引擎语义（`app/template/json_ast.py`）：对象含 `$if` 且有 `$then` 时，
+    条件成立就**直接返回 `$then` 子树**——同一对象里的其它键全部消失，且不报错。
+    这是「跑成功但结果错」的典型，必须靠 lint 拦。
+    """
+    if isinstance(node, dict):
+        if "$if" in node and "$then" in node:
+            extra = [k for k in node if not str(k).startswith("$")]
+            if extra:
+                return extra
+        for v in node.values():
+            found = _find_if_sibling_keys(v)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for v in node:
+            found = _find_if_sibling_keys(v)
+            if found:
+                return found
+    return []
+
+
 def lint_template(template: str) -> str | None:
     """渲染前强校验：规则扫描历史高发语法错误，命中返回精准错误消息。
 
@@ -1423,6 +1447,48 @@ def lint_template(template: str) -> str | None:
         return (
             f"[lint_request_quote] 模板中的表达式 `{frag}` 非法：点号后不能跟引号。"
             f"正确写法：`request.json['{key}']` 或 `request.json.{key}`"
+        )
+    # ---- 以下三条来自 2026-10-15 基准校准阶段的实测陷阱（每条都有回归测试）----
+    # 1) $if 与普通键并列：引擎只返回 $then 子树，**静默丢掉兄弟键**且不报错。
+    #    v1 基准的 complex-05 就栽在这里，却被判 render_ok=True。
+    try:
+        _parsed = json.loads(template)
+    except Exception:  # noqa: BLE001 —— 非 JSON 模板由渲染层报错，这里不抢
+        _parsed = None
+    if _parsed is not None:
+        _sib = _find_if_sibling_keys(_parsed)
+        if _sib:
+            names = "、".join(f"`{k}`" for k in _sib[:3])
+            return (
+                f"[lint_if_sibling_keys] `$if` 与普通键并列（{names}）：引擎只返回 "
+                "`$then` 的内容，会**静默丢掉这些兄弟键**且不报错。正确写法：让整个对象就是 "
+                "`$if`，把要保留的字段分别写进 `$then` 与 `$else`。"
+            )
+    # 2) request.json.<dict方法> 撞上 Python dict 的同名方法，取到的是方法对象而非字段。
+    #    实测报错：[repeat_invalid_args] ... 收到 builtin_function_or_method
+    _collide = re.search(
+        r"request\.json\.(items|keys|values|get|pop|popitem|update|copy|clear|setdefault|fromkeys)\b",
+        template,
+    )
+    if _collide:
+        _k = _collide.group(1)
+        return (
+            f"[lint_request_json_method] `request.json.{_k}` 撞上了 Python dict 的 `.{_k}` 方法，"
+            f"取到的是方法对象而不是你的字段。正确写法：`request.json['{_k}']`"
+        )
+    # 3) random_str 的第二个参数是**字符集**不是范围：'0-9' 里的 `-` 会被当成普通字符，
+    #    产出的字符串混进 `-`（实测 199-00090-- 这类垃圾值），而渲染不报错。
+    _charset = re.search(
+        r"random_str\(\s*[^,)]+,\s*['\"]([^'\"]*[0-9A-Za-z]-[0-9A-Za-z][^'\"]*)['\"]\s*\)",
+        template,
+    )
+    if _charset:
+        _cs = _charset.group(1)
+        return (
+            f"[lint_random_str_charset] `random_str` 的第二个参数是**字符集**不是范围："
+            f"`{_cs}` 里的 `-` 会被当成一个普通字符，产出的字符串会混进 `-`。"
+            "要数字请写 `'0123456789'`，要十六进制写 `'0123456789abcdef'`；"
+            "随机手机号直接用 `faker.mobile()`。"
         )
     # 函数名白名单：${ident(...)} 的 ident 必须是注册函数（DS 实测会幻觉出
     # faker_fns._FakerNamespace 这类内部对象路径，3 轮回喂无法自纠——

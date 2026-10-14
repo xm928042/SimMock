@@ -60,6 +60,22 @@ _BUILTIN_ENTRIES: list[dict] = [
         "body": '- $if 的值是**表达式本身，不要包 ${}**：\n  {"$if": "request.json.user.vip == true", "$then": {...}, "$else": {...}}\n- 条件为真保留 $then，否则 $else；无 $else 时整个对象被移除',
     },
     {
+        "anchor": "7.4b",
+        "title": "$if 嵌套与条件组合（含请求头判断）",
+        "keywords": ["嵌套", "if 嵌套", "条件组合", "headers", "请求头判断", "多层条件",
+                     "分支", "region", "token", "x-vip"],
+        "body": (
+            "- `$if` 的 `$then` / `$else` 里可以再放一个完整的 `$if` 对象，**层数不限**\n"
+            "- 判请求头：`request.headers['X-Vip'] == 'true'`（键名大小写不敏感，必须走方括号）\n"
+            "- ⚠️ **`$if` 不能与普通键并列**：`{\"status\": 1, \"$if\": ..., \"$then\": {...}}` 会只返回\n"
+            "  `$then` 的内容，`status` 被**静默丢掉且不报错**。要保留字段就把它分别写进两个分支：\n"
+            "  `{\"$if\": cond, \"$then\": {\"status\": 1, ...}, \"$else\": {\"status\": 1}}`\n"
+            "- 条件不成立且**不想要任何字段**时，分支给空对象 `{}`\n"
+            "- 条件里引用变量：`vars.global.xxx` 与 `vars.interface.xxx` 是两个层级，不要互相改写\n"
+            "- 取值兜底用 `default(表达式, 兜底值)`；字段缺失时表达式返回 Undefined"
+        ),
+    },
+    {
         "anchor": "7.5",
         "title": "$repeat 循环",
         "keywords": ["$repeat", "repeat", "list", "列表", "数组", "循环", "多条", "index"],
@@ -209,6 +225,22 @@ def knowledge_for_error(err: str | None) -> str | None:
         )
     if "max_tokens" in err or "截断" in err:
         return "### 输出精简指引\n- 减少生成条目数量与字段数；用户需要大量数据时生成 3-5 条样例即可"
+    # 2026-10-15 新增 lint 规则（均来自基准校准阶段的实测陷阱）→ 点对点回喂
+    if "lint_if_sibling_keys" in err:
+        e = entries.get("7.4b")
+        return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
+    if "lint_request_json_method" in err:
+        return (
+            "### request.json 的键名与方法名冲突\n"
+            "- `request.json.items` / `.keys` / `.values` / `.get` 等会取到 Python dict 的同名方法，"
+            "不是你的字段。改用方括号：`request.json['items']`"
+        )
+    if "lint_random_str_charset" in err:
+        return (
+            "### random_str 的第二个参数是字符集不是范围\n"
+            "- `random_str(10, '0-9')` 会把 `-` 当成一个普通字符，产出 `199-00090--` 这类值\n"
+            "- 要数字写 `random_str(10, '0123456789')`；随机手机号直接用 `faker.mobile()`"
+        )
     return None
 
 
