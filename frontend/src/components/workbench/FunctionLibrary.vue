@@ -62,7 +62,9 @@
               </div>
             </div>
             <div class="fn-sig">{{ fn.signature }}</div>
-            <div class="fn-desc">{{ fn.description }}</div>
+            <!-- description 是 markdown（后端 manual.py 里 102 条带 `**`/反引号，
+                 同一份文本也是 LLM 的副本，故只能前端渲染、不能剥后端） -->
+            <div class="fn-desc" v-html="renderInlineMarkdown(fn.description)" />
             <component
               :is="isSnippet(fn) ? 'pre' : 'code'"
               class="fn-eg"
@@ -123,6 +125,7 @@ import {
   type TryResult,
 } from '@/api/template'
 import BodyPreviewBox from '@/components/common/BodyPreviewBox.vue'
+import { renderInlineMarkdown } from '@/utils/markdown'
 
 const props = defineProps<{
   visible: boolean
@@ -344,6 +347,15 @@ function formatResult(v: unknown): string {
   font-size: 12.5px; color: #606266; margin-bottom: 2px;
 }
 .fn-desc { font-size: 12.5px; color: #606266; margin-bottom: 4px; }
+/* v-html 渲染出的行内标记：不铺样式的话 `<code>` 与正文同色，等于白渲染 */
+.fn-desc :deep(code) {
+  background: #f5f7fa;
+  border-radius: 3px;
+  padding: 0 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.fn-desc :deep(strong) { color: #303133; font-weight: 600; }
 .fn-eg {
   display: block;
   background: #f5f7fa;

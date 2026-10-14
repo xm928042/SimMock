@@ -90,7 +90,11 @@ node --experimental-strip-types scripts/json-tree-pickable.test.mts
 **2026-10-10 全量重数**）**31 + 30 + 51 = 112**（三个 guard）+ matchOps 53 +
 pick-rule 210 + capture-targets 156 + json-tree-pickable 34 + sql-format 74 +
 op-capture-rules 88 + ai-sql-panel 128 + error-text 89 + page-style 120 +
-project-vars 175 + function-library-snippet 104 = **1343 条**。
+project-vars 175 + function-library-snippet 116 = **1355 条**。
+
+> 2026-10-14：`function-library-snippet` 加了组 6（description 的 markdown 渲染，
+> 12 条）→ **104 → 116**，合计随之 **1343 → 1355**。**其余各行的数没有重跑**，
+> 仍是 2026-10-10 那次全量重数的结果 —— 别把这张表当成现行基线。
 
 基线清单同时抄在 `src/utils/bankWriteGuard.ts` 与 `src/utils/matchOps.ts` 的头部注释
 （各自记着逐条断言清单，改代码时一定会看到的地方）。
@@ -278,6 +282,10 @@ cp src/components/workbench/FunctionLibrary.vue /tmp/mutant.vue
 FN_LIBRARY_SRC=/tmp/mutant.vue \
   node --experimental-strip-types scripts/function-library-snippet.test.mts   # → 83 passed, 21 failed, exit 1
 ```
+
+> ⚠️ 2026-10-14：下面是**在 104 条基线上**实测的红条数。加组 6 后基线是 116，
+> 本次**没有逐条重跑**这些变异体（组 6 断的是 `.fn-desc`，与它们碰的按钮/snippet
+> 路径不重叠；实测「让灰标无条件渲染」这一型仍是 16 红）。**当基线用请先重跑。**
 
 其余 8 个变异体的红条数（同一份定稿脚本，104 条基线）：M1 删 `v-if` **29**、
 M2 `v-if` 反转 **44**、M3 `!== 'expr'` **16**、M4 恒 false **32**、

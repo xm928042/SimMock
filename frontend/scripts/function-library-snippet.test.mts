@@ -5,20 +5,26 @@
  *   cd frontend && node --experimental-strip-types scripts/function-library-snippet.test.mts
  * 预期末行「全部通过（function-library-snippet：N 条断言）」，退出码 0。整组跑：npm test
  *
- * ⚠️ **本脚本当前在 CI 里不可达**：`npm test` 的 `&&` 链在第 13 段
- * `asset-library-edit.test.mts` 处短路，本脚本排第 21（最后一段），**从未被执行** ——
- * 连带第 14~21 段共 8 个守卫在 CI 里都是死的。**这是既有失败，非本分支引入**；
- * 8 个单跑全部绿。⇒ **验证本守卫请用上面那条单跑命令，不要只看 `npm test` 的结果。**
- * `&&` 链改造另开条目（不能简单改 `;` —— 退出码会取自最后一段的绿，那 2 条真实
- * 失败会被彻底吞掉，从「守卫跑不到」变成「失败被隐藏」，严格更糟）。
+ * ⚠️ 2026-10-14 订正：本节原写「`&&` 链在第 13 段 `asset-library-edit.test.mts`
+ * 处短路、本脚本从未被执行、连带 8 个守卫在 CI 里都是死的」。**实测该说法已不成立**：
+ * 段 13 现在是 `try-request-card.test.mts`；`asset-library-edit.test.mts` 单跑 200/200 绿；
+ * `npm test` 退出码 0 且**最后一段**（`user-manual-markdown.test.mts`）确实执行到了 ——
+ * 链尾跑到了，说明中间没有短路。原说法记的是更早那版 `&&` 链的状态，保留订正痕迹以免
+ * 下一个读者又被它劝退。（`&&` 链「一处红则后面全不跑」这个**结构性**弱点仍在，
+ * 改 `;` 会把退出码变成只看最后一段、真实失败被吞，故仍不动。）
  *
- * ============================ 断言清单（6 组）================================
- *   0) 前提：SFC 能解析、模板能编译、`isSnippet` 能从真源码里求值（5）
- *   1) `isSnippet` 的判据语义（★跑的是**真实现**，10）
- *   2) 逐卡片真渲染：snippet 零按钮 / expr 与缺 kind 各两个（★承重段，33）
+ * ============================ 断言清单（7 组）================================
+ *   0) 前提：SFC 能解析、模板能编译、`isSnippet` 能从真源码里求值（4）
+ *   1) `isSnippet` 的判据语义（★跑的是**真实现**，16）
+ *   2) 逐卡片真渲染：snippet 零按钮 / expr 与缺 kind 各两个（★承重段，51）
  *   3) snippet 卡片的展示形态：灰标 + <pre>（9）
- *   4) 按钮真的能点，且调的是本卡 example 的 onTry / onInsert（10）
+ *   4) 按钮真的能点，且调的是本卡 example 的 onTry / onInsert（14）
  *   5) 跨语言不变式：后端 directive 逐条带 kind=snippet、context 逐条带 kind=expr（10）
+ *   6) description 的 markdown 渲染（★用户看得见的那层；真语料 61 条 + 真模板接线，12）
+ *
+ * 以上条数为 2026-10-14 逐组实测（合计 116）。**0/1/2/4 组原写 5/10/33/10 是早期
+ * 版本的数**，早已漂开 —— 加组 6 时一并订正。改断言时请重数这一块（数法见
+ * `node … | awk '/^== /{…}'`，README「计数表」一节同款教训）。
  *
  * ## 为什么必须有一条这样的守卫
  * 后端三轮下来，「snippet 隐藏按钮」这件事**只有注释约定、没有任何测试守得住**：
@@ -52,6 +58,8 @@ import { fileURLToPath } from 'node:url'
 import { stripTypeScriptTypes } from 'node:module'
 
 import { compileTemplate, parse } from 'vue/compiler-sfc'
+
+import { renderInlineMarkdown } from '../src/utils/markdown.ts'
 import * as Vue from 'vue'
 import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
@@ -283,6 +291,9 @@ const ctx = {
   functionsOf: (cat: string) => ALL_FNS.filter((f) => f.category === cat),
   totalOf: (cat: string) => ALL_FNS.filter((f) => f.category === cat).length,
   isSnippet,
+  // 模板的 `.fn-desc` 是 `v-html="renderInlineMarkdown(fn.description)"`；
+  // 这里喂**真实现**，组 6 断的才是产品行为而不是测试里的副本。
+  renderInlineMarkdown,
   onTry: (s: string) => { seen.try.push(s) },
   onInsert: (s: string) => { seen.insert.push(s) },
   onRun: () => {},
@@ -502,6 +513,133 @@ console.log('\n== 5) 跨语言不变式 ==')
        .filter(([, l]) => /TODO\s*[（(]?\s*前端/.test(l))
        .map(([i]) => i),
      [], '★5.7 manual.py 里不再有「前端还没消费 kind」的 TODO（前端已落地并有守卫）')
+}
+
+/* ===========================================================================
+ * 6) description 的 markdown 渲染（★用户直接看得见的那一层）
+ * ---------------------------------------------------------------------------
+ * 改前模板是 `{{ fn.description }}` 纯文本插值。后端 `manual.py` 的 61 条描述里有
+ * 23 条写了 markdown（`**粗体**`、`` `代码` ``），用户**直接看到星号与反引号**
+ * （例：`返回当前**本机时区**时间`）。
+ *
+ * **后端不能改**：同一份 description 也是 LLM 的副本 ——
+ * `ai_knowledge.select_functions()` 把它原样拼进提示词
+ * （`f"- {signature} {description} 示例：{example}"`），粗体在那里是要留的。
+ * 所以只能前端渲染（`src/utils/markdown.ts`）。
+ *
+ * 本组两道：① 真 `manual.py` 的**全量** description 逐条渲染，可见文本必须一字不差；
+ * ② 真模板渲染出的卡片 HTML 里必须出现 `<strong>`/`<code>` 且没有裸标记。
+ * 只断「没有星号」不够 —— 把 markdown 直接 strip 掉同样能绿（那等于丢信息），
+ * 所以 6.6 反向钉住「带 `**` 的必须渲染出 `<strong>`」。
+ *
+ * ⚠️ 本组覆盖不到：`faker.image` / `faker.xml` 那两条描述由 `faker_doc.py` 的
+ * f-string 拼出（`f"{desc}**需要安装 {dep}**…"`），源码片段单独渲染会**假红**
+ * （`{desc}` 占位符的收尾字符不是汉字，flanking 判定与真值不同）。它们与其余 10 条
+ * 同字段、同 util、同形状，由 6.8~6.10 的真模板接线断言覆盖。
+ * ========================================================================= */
+console.log('\n== 6) description 的 markdown 渲染 ==')
+{
+  /** Python 双引号字面量的转义还原（`\'` 在 Python 合法但 JSON.parse 不认）。 */
+  const pyUnesc = (t: string): string =>
+    t.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (_m, e: string) => {
+      if (e[0] === 'u' || e[0] === 'x') return String.fromCharCode(parseInt(e.slice(1), 16))
+      return ({ n: '\n', t: '\t', r: '\r', '0': '\0', '\\': '\\', '"': '"', "'": "'", '/': '/' } as Record<string, string>)[e] ?? e
+    })
+  /** 读一个双引号字面量，返回 [值, 结束下标]。 */
+  const readPyStr = (src: string, at: number): [string, number] => {
+    let i = at + 1, out = ''
+    while (i < src.length) {
+      if (src[i] === '\\') { out += pyUnesc(src.slice(i, i + 2)); i += 2; continue }
+      if (src[i] === '"') return [out, i + 1]
+      out += src[i]; i++
+    }
+    throw new Error(`未闭合的字符串字面量（下标 ${at}）`)
+  }
+  /**
+   * 读 `"description":` 后面的**整个字符串表达式**。三种写法都要认（实测各占若干条）：
+   *   ① 单行字面量；② 括号包起来的跨行**隐式拼接**（`("…" \n "…")`，6 条）；
+   *   ③ `f"…"` 前缀（2 条，`{_LOOP_VARS}` 这类插值原样留下当普通文本）。
+   * 不认某种写法时返回值是**空串**，6.2 专门断这个 —— 否则漏掉的条目会静默不参与
+   * 检查（第一版就漏了 8 条，其中 2 条正是带 `**` 的）。
+   */
+  const readPyStrExpr = (src: string, at: number): string => {
+    let i = at, depth = 0, out = ''
+    for (;;) {
+      while (i < src.length && /\s/.test(src[i])) i++
+      if ('fFrRbBuU'.includes(src[i]) && src[i + 1] === '"') { i++; continue }
+      if (src[i] === '(') { depth++; i++; continue }
+      if (src[i] === '"') { const [v, n] = readPyStr(src, i); out += v; i = n; continue }
+      if (src[i] === ')') { depth--; i++; if (depth <= 0) break; continue }
+      break
+    }
+    return out
+  }
+  const manual = read(MANUAL)
+  const descs: string[] = []
+  for (const hit of manual.matchAll(/"description":\s*/g)) {
+    descs.push(readPyStrExpr(manual, hit.index! + hit[0].length))
+  }
+
+  const unesc = (t: string): string => t
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+  /** 渲染结果 → 用户实际看到的文本 */
+  const visible = (html: string): string => unesc(html.replace(/<[^>]+>/g, ''))
+  const stripMarkers = (t: string): string => t.replace(/\*\*/g, '').replace(/`/g, '')
+
+  ge(descs.length, 55, `6.1 从 manual.py 解析出 ${descs.length} 条 description`)
+  eq(descs.filter((d) => !d).length, 0,
+     '★6.2 没有解析成空串的条目（有 = 出现了提取器不认识的写法，那些条目会静默逃检）')
+
+  const withMd = descs.filter((d) => /\*\*|`/.test(d))
+  ge(withMd.length, 20, `6.3 语料里带 markdown 的描述 ${withMd.length} 条（改前它们全都裸显）`)
+
+  const stillRaw = withMd.filter((d) => {
+    const h = renderInlineMarkdown(d)
+    return h.includes('**') || h.includes('`')
+  })
+  eq(stillRaw.map((d) => d.slice(0, 24)), [],
+     '★6.4 没有一条描述渲染后还留着裸 `**` 或反引号')
+
+  const textChanged = withMd.filter((d) => visible(renderInlineMarkdown(d)) !== stripMarkers(d))
+  eq(textChanged.map((d) => d.slice(0, 24)), [],
+     '★6.5 渲染只加标签、不改可见文本（谁在描述里写了真 HTML 标签，这里就红）')
+
+  const bold = descs.filter((d) => d.includes('**'))
+  ge(bold.length, 10, `6.6a 语料里带 \`**\` 的描述 ${bold.length} 条`)
+  eq(bold.filter((d) => !renderInlineMarkdown(d).includes('<strong>')).length, 0,
+     '★6.6b 带 `**` 的描述都渲染出了 <strong>（防「把 markdown strip 掉」式假绿）')
+  ge(withMd.filter((d) => d.includes('`') && renderInlineMarkdown(d).includes('<code>')).length, 20,
+     '6.7 带反引号的描述渲染出了 <code>')
+
+  // 变异对照：证明渲染器**真在按 CommonMark 判**，不是无脑 strip。
+  // 这条串的强调对在 flanking 规则下不成立（闭合 `**` 前是 `」`、后是汉字），
+  // 正确行为是**留下裸 `**`** —— 无脑 strip 的实现会让这条红。
+  const raw = renderInlineMarkdown('外加两个按钮——**「应用」**写入变量行')
+  yes(raw.includes('**'), '★6.8 变异对照：flanking 不成立的写法仍留下裸 `**`（渲染器真在判）')
+
+  // 真模板接线：util 接上了没有（6.4~6.7 断的是 util，这里断的是模板用了它）
+  const FN_MD = {
+    name: 'now_md', category: 'time', signature: 'now_md()',
+    description: '返回当前**本机时区**时间，格式化见 `datetime`。',
+    example: '${now_md()}', returns: 'str',
+  }
+  const app2 = createSSRApp({
+    setup: () => ({
+      ...ctx, categories: [{ key: 'time', label: '时间' }], activeCat: 'time',
+      functions: [FN_MD], functionsOf: () => [FN_MD], totalOf: () => 1,
+    }),
+    render: render as never,
+  })
+  for (const [name, c] of Object.entries(STUBS)) app2.component(name, c as never)
+  app2.directive('loading', {})
+  const html2 = await renderToString(app2)
+  const descHtml = /<div class="fn-desc"[^>]*>([\s\S]*?)<\/div>/.exec(html2)?.[1] ?? ''
+  yes(descHtml.includes('<strong>本机时区</strong>'),
+      '★6.9 真模板渲染出 <strong>（描述走的确实是 renderInlineMarkdown，不是纯文本插值）')
+  yes(descHtml.includes('<code>datetime</code>'), '6.10 真模板渲染出 <code>')
+  yes(descHtml !== '' && !descHtml.includes('**') && !descHtml.includes('`'),
+      '★6.11 卡片 HTML 里没有裸 `**` / 反引号（用户看到的就是这一段）')
 }
 
 /* ---------------------------------------------------------------------------
