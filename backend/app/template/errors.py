@@ -45,16 +45,38 @@ from typing import Any
 #    本集合漏改 → `${vars.interface.x}` 未定义时被当"拼写错误"归因（丢掉"空桶 =
 #    还没值、要去试一试"这条正解，把人指向错方向）。
 _VARS_ROOTS = ("interface", "global")
-# 已删除的旧命名空间：不再是受支持的 root（取不到值），但**仍然要认出它们**，
-# 好把"请改写法"的提示给出来。只说"没有名为 x 的变量"会让人去查捕获规则，
-# 而真正的问题是命名空间写错了 —— 那是拿一个错方向去排查。
-# 2026-10-13：project 已删除、统一到 global。
-# 2026-10-14：bank 已改名 interface —— 它**暂时也不在此列**，所以 `${vars.bank.x}`
-#    走的是下面「命名空间不存在」那支（文案里已指向 vars.interface）。要给它
-#    "已改名、请改用 interface"的专用指路，需把 "bank" 加进来 + 一张
-#    `_LEGACY_ROOTS → 新名` 映射表（今天 :170 的文案是写死 project→global 的，
-#    直接加 "bank" 会把它指错成 global）。本 task 不做，归 Task 12。
-_LEGACY_ROOTS = ("project",)
+# 已删除 / 已改名的旧命名空间 → (新写法, 措辞, 起始日期)。
+# 它们不再是受支持的 root（取不到值），但**仍然要认出它们**：只说"没有名为 x 的
+# 变量"会让人去查捕获规则，而真正的问题是命名空间写错了 —— 那是拿一个错方向去排查。
+#
+# ⚠️ 必须是一张**表**，不许在文案里写死：`friendly_undefined_error` 里
+#    「命名空间整体缺失」与「链中断」两支曾**各自**硬编码一份 `project → global`，
+#    只把新名字加进 _LEGACY_ROOTS 而不建表，就会把 bank 指错成 global
+#    （用户被告知一个**错的**改写方向，比不给方向更坏）。两支现在共用
+#    `_legacy_root_hint`，取值只此一处。
+# ⚠️ 措辞也要逐条给：bank 是**改名**（接口级还在，只是换了个名字），
+#    project 是**删除**（那一层没了，合并进 global）。混用会让用户以为层级变了。
+# ⚠️ 2026-10-14 收口后，**新加的旧名只有这一处要改**：两条分类分支都从这里取值。
+_LEGACY_ROOTS_NEW: dict[str, tuple[str, str, str]] = {
+    "bank": ("interface", "已改名为", "2026-10-14"),
+    "project": ("global", "已删除，统一为", "2026-10-13"),
+}
+_LEGACY_ROOTS = tuple(_LEGACY_ROOTS_NEW)
+
+# 「命名空间普查」：某个命名空间在**变量表里是否至少有一行**。
+#
+# 为什么需要它：预览（`routers/template_tools._build_ctx_with_vars`）只按**模板
+# 引用到的名字**读表，于是「名字拼错了」与「这个命名空间真的空」在 ctx 里长得
+# 一模一样 —— 归因给错方向：预览说「命名空间里没有任何变量，去点试一试」，
+# 而变量表里明明有 123 个，**试一试也变不出一个拼错的名字**（死循环指路）。
+# 真跑读的是全量，天然没有这个歧义，所以只有预览侧会填这一位。
+#
+# 名字里那个 `-` 是承重的：jinja 标识符不允许 `-`，所以**模板引用不到这个键**
+# （`${vars-census}` 会被解析成减法，报的是「变量未定义」）。换成下划线名就变成
+# "模板里能读出来的一个 ctx 键"了 —— 内部通道不该有那个口子。
+# 取值形状：{命名空间: bool}，只回答"有没有行"，不回答"有哪些名字"（见
+# `_namespace_has_rows`：判据只需要一位，取回全部名字的代价高一个数量级）。
+_VARS_CENSUS_KEY = "vars-census"
 
 # 变量名在文案里的最大展示长度：够看清拼写错误，又不至于整页倾倒
 _MAX_HINT_CHARS = 80
@@ -120,14 +142,33 @@ def _first_bad_segment(ctx: dict[str, Any], chain: list[str]) -> int | None:
 
 
 def _namespace_state(ctx: dict[str, Any], ns: str) -> str:
-    """vars 下某个命名空间的状态：missing / empty / filled。"""
+    """vars 下某个命名空间的状态：missing / empty / filled。
+
+    「empty / filled」判的是**命名空间里有没有东西**，不是"有没有这个名字"。
+    预览侧只按模板引用到的名字读表，所以一个装着 123 个变量的命名空间会因为
+    "引用的那个名字拼错了"而看起来是空的 —— 那种情况下预览会带一份普查事实
+    （`_VARS_CENSUS_KEY`，见其说明），据此仍判 filled：归因落在"没这个名字"上。
+    """
     root = ctx.get("vars")
     if not isinstance(root, dict) or ns not in root:
         return "missing"
     sub = root[ns]
     if not isinstance(sub, dict) or not sub:
+        census = ctx.get(_VARS_CENSUS_KEY)
+        if isinstance(census, dict) and census.get(ns):
+            # 变量表里这个命名空间有行，只是没喂进 ctx（喂的是模板引用到的名字）
+            return "filled"
         return "empty"
     return "filled"
+
+
+def _legacy_root_hint(old: str) -> str:
+    """旧命名空间的改写指路文案（**两条分类分支共用**，见 _LEGACY_ROOTS_NEW）。"""
+    new, verb, since = _LEGACY_ROOTS_NEW[old]
+    return (
+        f"变量未定义：vars.{old} {verb} vars.{new}（{since} 起旧写法停止支持）。"
+        f"请把 ${{vars.{old}.x}} 改成 ${{vars.{new}.x}} 再试。"
+    )
 
 
 def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
@@ -170,15 +211,13 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
     if bad <= 1:
         ns = chain[1] if bad == 1 and len(chain) > 1 else ""
         where = f"vars.{ns}" if ns else "vars"
-        # 已删除的旧命名空间（project）整体不存在，点「试一试」也修不好，
+        # 已删除/已改名的旧命名空间整体不存在，点「试一试」也修不好，
         # 药方是改写命名空间而非去跑前置步骤。
         # ⚠️ 只对 _LEGACY_ROOTS 给这句：自定义命名空间缺失不是「被合并」，
         #    给合并药方会把人指向错误的方向（它该做的是先定义这个命名空间）。
+        # ⚠️ 新写法**按映射表取**（不是写死 global）：bank 的新名字是 interface。
         if ns and ns in _LEGACY_ROOTS:
-            return (
-                f"变量未定义：{where} 已删除，统一为 vars.global（2026-10-13 起旧写法停止支持）。"
-                f"请把 ${{{where}.x}} 改成 ${{vars.global.x}} 再试。"
-            )
+            return _legacy_root_hint(ns)
         if ns and ns not in _VARS_ROOTS:
             # ⚠️ 这段是**硬编码**的（不从 _VARS_ROOTS 派生）：命名空间改名时
             #    必须同步改这里，否则用户被告知一个已经不存在的写法。
@@ -197,12 +236,10 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
     ns = chain[1] if chain[1] in _VARS_ROOTS else ""
     # 旧命名空间在链中断开时（bad > 1），上面的 bad<=1 分支没接住它。
     # 这里补一刀：仍然给"请改写法"，别让人顺着"捕获规则没命中"白查。
+    # ⚠️ 与上面那支**共用同一张映射表**（曾经两处各写死一份 project→global，
+    #    只改一处就会把 bank 指错成 global）。
     if not ns and chain[1] in _LEGACY_ROOTS:
-        return (
-            f"变量未定义：vars.{chain[1]} 已删除，统一为 vars.global"
-            f"（2026-10-12 起旧写法停止支持）。"
-            f"请把 ${{vars.{chain[1]}.x}} 改成 ${{vars.global.x}} 再试。"
-        )
+        return _legacy_root_hint(chain[1])
     if ns and _namespace_state(ctx, ns) == "empty":
         # 空 dict 与"键缺失"在用户看来都是取不到值，但归因完全不同：
         # 空 = 前置步骤还没跑（或没捕获到任何东西），不是拼错。

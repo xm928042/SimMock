@@ -155,11 +155,11 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
     # 接口级：当前接口的变量（本次请求期捕获 + 该接口的上次持久值）。
     # 与下面的 vars.global 是**两个层级**，不是新旧关系——曾有人把两者合并进一个
     # global，按 2026-10-13 口径已否决：那会让接口级值污染项目级命名空间。
-    # 2026-10-14：原 `vars.bank` 改名 `vars.interface`（名字与数据银行的
-    # scope 一字不差）。条目文案的完整重写由 Task 12 做，这里只保证示例可渲染。
-    {"name": "vars.interface.x", "category": "context", "kind": "expr", "signature": "vars.interface.<name>", "description": "当前接口的变量：前置/后置步骤在本次请求期捕获出的值 + 该接口上次落库的值（本次优先）。换一个接口就看不到。还没值时用 `default()` 兜底（示例已兜）—— 面板「试运行」不执行前置步骤，这里的值永远是兜底值。", "example": "${default(vars.interface.token, 'N/A')}", "returns": "string"},
+    # 2026-10-14：接口级命名空间由「bank」改名为 interface（名字与数据银行的
+    # scope 一字不差）；旧写法报错时由 `errors._LEGACY_ROOTS_NEW` 指路过来。
+    {"name": "vars.interface.x", "category": "context", "kind": "expr", "signature": "vars.interface.<name>", "description": "当前接口的变量：该接口的前置/后置步骤捕获出的值 + 该接口上次落库的值（本次优先）。换个接口就看不到——它与项目级的 `vars.global` 是**两个层级**，不是新旧关系。还没值时用 `default()` 兜底（示例已兜）—— 面板「试运行」不执行前置步骤、也不读变量表，这里的值永远是兜底值。", "example": "${default(vars.interface.token, 'N/A')}", "returns": "string"},
     # 项目级：数据银行落库变量（跨接口共享）。2026-10-13 起这是唯一规范名，
-    # 原 `vars.project` 已删除、不做别名。
+    # 项目级旧名（原 `project`）已删除、不做别名，由 errors 的映射表指路。
     {"name": "vars.global.x", "category": "context", "kind": "expr", "signature": "vars.global.<name>", "description": "数据银行里的项目级变量（手动定义 + 操作捕获写回），跨接口共享。还没定义时用 `default()` 兜底（示例已兜）—— 面板「试运行」不注入全局变量，这里的值永远是兜底值。", "example": "${default(vars.global.base_url, 'N/A')}", "returns": "string"},
     # ⚠️ 引擎只保证 `vars.interface` / `vars.global` 两个命名空间存在（见
     # `context.build_default_context`），自定义命名空间整个缺失时

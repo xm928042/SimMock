@@ -182,7 +182,7 @@
             全局变量在模板里用 ${vars.global.变量名} 引用。
           </span>
         </div>
-        <!-- 变量按作用域分两级（2026-10-12）：全局（项目内，scope=project）/
+        <!-- 变量按作用域分两级（2026-10-12）：全局（项目内，scope=global）/
              接口（绑定具体接口，scope=interface）。各自带查询栏。 -->
         <el-tabs v-model="varSubTab" class="db-subtabs">
           <!-- 全局变量：现有 bank_variables。筛选走**服务端**（keyword/source 进 where，

@@ -4,15 +4,19 @@
 ``${vars.global.latest_user_id}`` 直接报错，报文是 CPython 原文
 ``变量未定义：'dict object' has no attribute 'global'``。
 
-2026-10-12 命名空间统一、2026-10-14 二次改名：原 ``vars.bank``（请求期捕获）
-（落库手动变量）两个命名空间**合并为 ``vars.global``**（硬切换，旧写法停止支持）。
-原两处缺陷（命名空间不保证存在 + 英文原文回流）的修复仍有效，只是保证的键从
-bank/project 收敂为 global 一个；本文件对两处都做反向断言。
+命名空间史（三次硬切，**都不留别名**）：
+  2026-10-12 ``bank`` + ``project`` 合并进 ``global``（引擎只保证 global 一个键）；
+  2026-10-13 ``project`` 删除、统一为 ``global``；
+  2026-10-14 ``bank`` 改名 ``interface`` —— 活的分层是 ``vars.interface`` /
+  ``vars.global``，两者是**两个层级、不是新旧关系**（接口级值不许污染项目级）。
+原两处缺陷（命名空间不保证存在 + 英文原文回流）的修复仍有效，本文件对两处都做
+反向断言。
 
-硬切换后果：``${vars.bank.x}`` / ``${vars.project.x}`` 不再是合法命名空间。
-2026-10-14：``bank`` 改名 ``interface``（接口级），活的分层现在是
-``vars.interface`` / ``vars.global``；``${vars.bank.x}`` 报「命名空间不存在」
-并在文案里指向 ``vars.interface``（legacy 映射指路见 errors._LEGACY_ROOTS）。
+两个旧名都报「变量未定义」并**各自指路到自己的新写法**（bank→interface、
+project→global）：映射表是 ``errors._LEGACY_ROOTS_NEW``，两条分类分支
+（命名空间整体缺失 / 链中断）都按它取值 —— 曾经两处各自硬编码一份
+``project→global``，只把 ``bank`` 加进 ``_LEGACY_ROOTS`` 而不建表，就会把它
+指错成 ``global``（三期 Task 12 收口）。
 """
 
 from __future__ import annotations
@@ -190,10 +194,9 @@ def test_message_names_missing_variable_no_english():
 def test_message_for_legacy_namespace_rejected():
     """硬切换：旧 ${vars.project.x} 不再是合法命名空间，报「已删除，统一为 global」。
 
-    ⚠️ vars.bank **也不在此列**（2026-10-14 它已改名 interface）：它走下面
-    「命名空间不存在」那支，文案里指向 vars.interface。legacy 的 bank→interface
-    映射指路归 Task 12（见 errors._LEGACY_ROOTS 旁注释）。
-    曾有「bank/project 都合并进 global」的改法，按 2026-10-13 的口径已否决。
+    ⚠️ vars.bank **不在此列**（2026-10-14 它已改名 interface）：它走下面那条
+    「已改名」文案，指路到 vars.interface。曾有「bank/project 都合并进 global」
+    的改法，按 2026-10-13 的口径已否决。
     """
     msg = _err_message("vars.project.base_url")
     _assert_clean(msg)
@@ -207,13 +210,34 @@ def test_bank_namespace_is_gone_and_points_to_interface():
 
     承重的是**指路**：只说「没有名为 x 的变量」会把人送去查拼写/捕获规则（错方向），
     而真正的问题是命名空间改名了 —— 文案必须点到 vars.interface。
-    （本 task 只做 _VARS_ROOTS 与硬编码文案；legacy 的"已改名"专用措辞归 Task 12。）
+
+    判别力自证（三期 Task 12 变异验证）：把 `_LEGACY_ROOTS_NEW["bank"]` 改成
+    "global" → 本条红（文案指向一个错的命名空间）。
     """
     msg = _err_message("vars.bank.latest_user_id")
     _assert_clean(msg)
     assert "vars.bank" in msg
     assert "vars.interface" in msg, "必须指路到新命名空间（否则用户无从改写）"
+    assert "vars.global" not in msg, "bank 是**改名**成 interface，不是合并进 global"
     assert "试一试" not in msg, "旧写法点「试一试」也修不好，药方是改写"
+
+
+def test_legacy_hint_covers_chain_break_branch_for_both_names():
+    """链中断（bad>1）那条分支也必须走同一张映射表 —— 它曾**另写死一份** project→global。
+
+    触发条件：ctx 里真的存在一个同名子字典（调用方塞进来的自定义命名空间）。
+    此时 `_first_bad_segment` 走到下标 3 才失败，命中的是 bad>1 那支，而不是
+    「命名空间整体缺失」那支 —— 只改前一支的话，这里会指着 global 说「请改成
+    vars.global.x」，把写 bank 的人送进另一个错命名空间。
+    """
+    for old, new in (("bank", "interface"), ("project", "global")):
+        other = "global" if new == "interface" else "interface"
+        msg = friendly_undefined_error(
+            f"vars.{old}.a.c", {"vars": {old: {"a": {"b": 1}}}}
+        )
+        _assert_clean(msg)
+        assert f"vars.{new}" in msg, f"{old} 的链中断分支没指路到 {new}：{msg}"
+        assert f"vars.{other}" not in msg, f"{old} 的链中断分支指错了命名空间：{msg}"
 
 
 def test_empty_interface_namespace_uses_preview_hint_not_typo():
@@ -224,6 +248,10 @@ def test_empty_interface_namespace_uses_preview_hint_not_typo():
     最后一支的通用文案（"vars 里没有名为 x 的变量——可能拼错了"），把一个
     「还没有值」的问题伪装成「你写错了」。变异验证：_VARS_ROOTS 改回
     ("bank","global") → 本用例必红。
+
+    ⚠️ 与三期 Task 12 的**普查键**互不冲突：本条 ctx 里没有普查（=真跑形态，
+    引擎读的是全量），照旧判「空桶 → 去试一试」；只有预览侧带回"这个命名空间
+    其实有行"时才换成「没这个名字」（见 test_namespace_census_*）。
     """
     msg = _err_message("vars.interface.typo")
     _assert_clean(msg)
@@ -266,6 +294,53 @@ def test_message_for_bare_undefined_identifier_is_clean():
     """整条表达式认不出变量链时走通用兜底，仍须纯中文。"""
     msg = _err_message("some_function_call()")
     _assert_clean(msg)
+
+
+# ---------------------------------------------------------------------------
+# 预览侧的「命名空间普查」：空命名空间 vs 名字不存在，归因必须分开
+# ---------------------------------------------------------------------------
+
+def test_namespace_census_flips_empty_into_typo_for_the_message():
+    """预览只按模板引用到的名字读表 → 拼错的名字让**非空**命名空间看起来是空的。
+
+    真跑读的是全量，所以只有预览会撞上这个歧义。预览侧把「这个命名空间在变量表里
+    到底有没有行」这一位带进 ctx（`errors._VARS_CENSUS_KEY`），归因据此落到
+    「没这个名字」—— 否则预览会说「命名空间里没有任何变量，去点试一试」，
+    而变量表里明明有 123 个，**试一试也变不出一个拼错的名字**（死循环指路）。
+
+    判别力自证：删掉 `_namespace_state` 里读 census 那一支 → 本用例红。
+    """
+    from app.template.errors import _VARS_CENSUS_KEY
+
+    base = {"vars": {"global": {}}}
+    empty = friendly_undefined_error("vars.global.typo", dict(base))
+    _assert_clean(empty)
+    assert "试一试" in empty and "拼错" not in empty
+
+    filled = friendly_undefined_error("vars.global.typo", {**base, _VARS_CENSUS_KEY: {"global": True}})
+    _assert_clean(filled)
+    assert "拼错" in filled or "捕获规则" in filled, filled
+    assert "试一试" not in filled, filled
+
+    # 普查说「这个命名空间一行都没有」时不许被它带偏（它只回答"有没有行"）
+    still_empty = friendly_undefined_error(
+        "vars.global.typo", {**base, _VARS_CENSUS_KEY: {"global": False}}
+    )
+    assert "试一试" in still_empty and "拼错" not in still_empty, still_empty
+
+
+def test_namespace_census_key_is_unreachable_from_templates():
+    """普查键是**内部通道**：名字里那个 `-` 是承重的 —— jinja 标识符不允许 `-`，
+    所以模板引用不到它（`${vars-census}` 会被当成减法，报的是「变量未定义」）。
+    换成下划线名（`_vars_census`）就变成"模板里能读出来的一个 ctx 键"了。
+    """
+    from app.template.errors import _VARS_CENSUS_KEY
+
+    assert "-" in _VARS_CENSUS_KEY, "普查键必须不是合法 jinja 标识符"
+    ctx = build_default_context()
+    ctx[_VARS_CENSUS_KEY] = {"global": True}
+    with pytest.raises(TemplateRenderError):
+        render_text("${" + _VARS_CENSUS_KEY + "}", ctx)
 
 
 def test_message_truncates_absurd_expression():

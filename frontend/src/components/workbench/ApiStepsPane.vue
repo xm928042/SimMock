@@ -251,9 +251,14 @@ function toggleFold(stepIdx: number) {
 
 const isPre = computed(() => props.kind === 'pre')
 const title = computed(() => (isPre.value ? '前置步骤' : '后置步骤'))
-const hint = computed(() => (isPre.value ? '按序执行，空则回落模板级' : '响应后执行，只写回全局变量'))
+// 口径（2026-10-14 三期 Task 12 订正）：捕获**不是**只写回项目级。写进哪一层由每行
+// 的「全局」复选框决定（scope），不勾就是**当前接口的接口级变量**（默认）。
+// 旧文案「只写回全局变量」/「捕获的变量在模板里用 ${vars.global.变量名} 引用」
+// 教的是错命名空间：用户照它写 ${vars.global.token}，而捕获默认落接口级 ——
+// 真跑直接报「变量未定义：vars.global 里没有名为「token」的变量」。
+const hint = computed(() => (isPre.value ? '按序执行，空则回落模板级' : '响应后执行，按作用域写回变量表'))
 const desc = computed(() => (isPre.value
-  ? '按顺序执行选中的数据银行操作，捕获的变量在模板里用 ${vars.global.变量名} 引用。'
+  ? '按顺序执行选中的数据银行操作。捕获的变量按「全局」复选框分层：不勾进接口级 ${vars.interface.变量名}，勾了进项目级 ${vars.global.变量名}。'
   : '响应渲染成功后按序执行，执行失败返回后置失败错误，详情见调用日志。'))
 const helpTip = computed(() => (isPre.value ? '查看手册：前置步骤与数据银行' : '查看手册：后置步骤与数据银行'))
 const emptyText = computed(() => (isPre.value ? '暂无前置步骤' : '暂无后置步骤'))

@@ -342,3 +342,98 @@ async def test_preview_reads_variable_table_true_value(session):
     assert iface_body["ok"] is True and iface_body["output"] == "IFACE-VALUE", (
         f"接口级持久值没被读出来：{iface_body}"
     )
+
+
+# ---------------------------------------------------------------------------
+# ④ 变量不存在时的归因：预览与真跑必须给同一个结论（三期 Task 12 §5c）
+# ---------------------------------------------------------------------------
+# 修前实测（三期对抗验证）：同一个拼错的名字，两侧归因**相反** ——
+#   预览：「vars.global 命名空间里没有任何变量…要「试一试 → 测试发送」后才有值」
+#   真跑：「vars.global 里没有名为「X」的变量——可能是变量名拼错了，或捕获规则没命中」
+# 成因是预览只把**模板引用到的名字**喂进 ctx（`_referenced_vars_by_ns`），拼错的
+# 名字在预览里看起来就是"空命名空间"。而变量表里明明有一堆变量 ——
+# **试一试也变不出一个拼错的名字**，那是死循环指路（手册 §7.9 正是教用户按这句话读的）。
+#
+# 修法：预览读表那步顺带带回「这个命名空间在变量表里有没有行」（`_VARS_CENSUS_KEY`），
+# 归因据此选文案。**「命名空间真的空」那一档必须留着** —— 它是真实且有用的一档，
+# 所以下面两条成对：一条钉"非空命名空间 + 名字对不上"，一条钉"真空命名空间"。
+
+
+@pytest.mark.asyncio
+async def test_preview_missing_name_in_nonempty_namespace_blames_the_name(session):
+    """变量表里**有别的变量**时，预览对「名字不存在」的归因必须与真跑一致。"""
+    u, p = await _seed(session, "prevcensus")
+    api = await _seed_api(session, p)
+    session.add(BankVariable(project_id=p.id, name="gtok", value="V", scope="global"))
+    await session.commit()
+
+    r = await _preview(p, api, '{"v": "${vars.global.typo_name}"}', u)
+    assert r["ok"] is False, r
+    assert r["error"]["code"] == "undefined_variable", r
+    msg = r["error"]["message"]
+    assert "typo_name" in msg, msg
+    assert "拼错" in msg or "捕获规则" in msg, (
+        f"命名空间非空（表里有 gtok），归因必须落在「没这个名字」上：{msg}"
+    )
+    assert "命名空间里没有任何变量" not in msg, (
+        f"预览把一个装着变量的命名空间说成空的 —— 用户会去点「试一试」，"
+        f"而那变不出一个拼错的名字：{msg}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_preview_interface_census_also_blames_the_name(session):
+    """接口级那条读路径同样要普查（两个命名空间各读各的表，别只修一侧）。"""
+    u, p = await _seed(session, "prevcensusi")
+    api = await _seed_api(session, p)
+    await _api_bank_var(session, p, api, "itok", "iv")
+
+    r = await _preview(p, api, '{"v": "${vars.interface.typo_name}"}', u)
+    assert r["ok"] is False, r
+    msg = r["error"]["message"]
+    assert "拼错" in msg or "捕获规则" in msg, msg
+    assert "命名空间里没有任何变量" not in msg, msg
+
+
+@pytest.mark.asyncio
+async def test_preview_empty_namespace_still_says_go_try(session):
+    """反向对照：变量表里这个命名空间**真的一行都没有** → 仍是「去试一试」那一档。
+
+    这一档不能被上一处的修法吃掉：它是**真的**「还没值」，药方就是去跑一次
+    （而不是去查变量名拼写）。
+    """
+    u, p = await _seed(session, "prevempty")
+    api = await _seed_api(session, p)
+
+    r = await _preview(p, api, '{"v": "${vars.global.typo_name}"}', u)
+    assert r["ok"] is False, r
+    msg = r["error"]["message"]
+    assert "试一试" in msg, msg
+    assert "拼错" not in msg, f"空命名空间不是拼写问题（药方不同）：{msg}"
+
+    # 接口级同理：本接口一行都没有 → 「去试一试」，不是「名字拼错了」
+    r2 = await _preview(p, api, '{"v": "${vars.interface.typo_name}"}', u)
+    assert r2["ok"] is False, r2
+    msg2 = r2["error"]["message"]
+    assert "试一试" in msg2 and "拼错" not in msg2, msg2
+
+
+@pytest.mark.asyncio
+async def test_preview_other_api_rows_do_not_make_my_namespace_nonempty(session):
+    """普查的谓词必须与读表**同一个**：别的接口的行不算「我的接口级命名空间非空」。
+
+    漏了这个谓词，`${vars.interface.typo}` 会被告知"命名空间里有东西，可能是你拼错了"
+    —— 而本接口一行都没有，真正的药方是去跑一次把它写进来。跨接口隔离在读表那一侧
+    已经有守卫（test_preview_other_api_interface_var_not_visible），这条守的是**归因**侧。
+    """
+    u, p = await _seed(session, "prevcensusx")
+    mine = await _seed_api(session, p, path="/v")
+    other = await _seed_api(session, p, path="/other")
+    await _api_bank_var(session, p, other, "itok", "other_v")
+
+    r = await _preview(p, mine, '{"v": "${vars.interface.typo_name}"}', u)
+    assert r["ok"] is False, r
+    msg = r["error"]["message"]
+    assert "试一试" in msg and "拼错" not in msg, (
+        f"别的接口的行不该让本接口的命名空间变成「非空」：{msg}"
+    )

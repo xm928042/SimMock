@@ -47,10 +47,15 @@ def _ctx(**kw) -> dict:
         client_ip="10.0.0.1",
     )
     base.update(kw)
-    # vars 默认样本：覆盖手册 7.9 的 ${vars.global.*} 示例
+    # vars 默认样本：覆盖手册 7.9 的 ${vars.global.*} / ${vars.interface.*} 示例。
+    # 两个命名空间**都要给**（2026-10-14 三期 Task 12）：接口级那条示例只给 global
+    # 的话，渲染守卫测到的是「字段缺失」而不是「写法对不对」——那种红是噪音。
     base.setdefault(
         "vars",
-        {"global": {"ok": 1, "token": "tk", "env_name": "staging"}},
+        {
+            "global": {"ok": 1, "token": "tk", "env_name": "staging"},
+            "interface": {"itok": "i-1", "token": "tk"},
+        },
     )
     return build_default_context(**base)
 
@@ -176,6 +181,12 @@ RENDER_CASES = [
         "7.9 vars.global 引用（前置步骤捕获）",
         json.dumps({"ok": "${vars.global.ok}"}),
         {"ok": 1},
+        {},
+    ),
+    (
+        "7.9 vars.interface 引用（接口级捕获）",
+        json.dumps({"tok": "${vars.interface.itok}"}),
+        {"tok": "i-1"},
         {},
     ),
     (
@@ -306,9 +317,36 @@ def test_manual_forbids_legacy_syntax():
         ("$default 对象写法", re.compile(r'"\$default"')),
         ('$repeat 对象写法', re.compile(r'\{"\$repeat"')),
         ("$if 包 ${} 的示例", re.compile(r'"\$if": "\$\{')),
+        # 三期 Task 12：legacy 命名空间与 legacy scope 的**教学口径**零残留。
+        # 这四个字面量今天在手册里是"教用户这么写"（响应头前缀清单、命名对照表、
+        # scope 落库口径），而代码里它们**一个都不存在** —— 照抄必报「变量未定义」。
+        # 真跑/预览的报错文案会指路到新写法，所以手册不必、也不许再复述旧写法
+        # （这正是"教了却 undefined"的成因，见三期对抗验证 13 条）。
+        ("legacy 命名空间 vars.bank", re.compile(r"vars\.bank")),
+        ("legacy 命名空间 vars.project", re.compile(r"vars\.project")),
+        ("legacy scope=bank", re.compile(r"scope=bank")),
+        ("legacy scope=project", re.compile(r"scope=project")),
     ]
     for label, pattern in forbidden:
         assert not pattern.search(scrubbed), f"手册中出现了历史错误语法：{label}"
+
+
+def test_function_panel_entries_have_no_legacy_namespace():
+    """函数库面板的条目文案（manual.py）同样不许再教旧命名空间。
+
+    面板是**用户可见的教学面**，与手册是两份副本 —— 只改手册不改这里，用户从面板
+    抄走的仍是跑不通的写法（历史事故：裸 `client_ip` 曾同时存在于手册、ai_knowledge
+    与前端常量三处，前两轮只抓到两处）。这里扫的是 `list_functions()` 的**条目**
+    （名字/签名/描述/示例），不是源码注释：注释里的迁移史注记是给后人看的，不该拦。
+    """
+    from app.template.manual import list_functions
+
+    blob = json.dumps(list_functions(), ensure_ascii=False)
+    assert "vars.interface" in blob and "vars.global" in blob, (
+        "面板条目里找不到两个命名空间 —— 本用例的前提失效了（扫描面变了？）"
+    )
+    for pat in ("vars.bank", "vars.project", "scope=bank", "scope=project"):
+        assert pat not in blob, f"函数库面板条目里出现了 legacy 写法：{pat}"
 
 
 def test_manual_contains_correct_switch_and_repeat():
@@ -340,6 +378,11 @@ def test_manual_contains_correct_switch_and_repeat():
 # （开发环境恒成立），直接取 _entries() 等于又测了一遍手册、内置那份永远测不到；
 # 而内置那份正是**部署环境没有手册文件时的兜底**，也是唯一会静默漂移的副本。
 _CARD_ANCHOR = "7.2"
+# 变量与数据银行那条卡片（2026-10-14 三期 Task 12 纳入守卫）。
+# 它坏过一次且**没人发现**：卡片正文还在教 `scope=project` 落库 / `scope=bank`
+# 仅本次请求，而代码里两个值都不存在（真值是 interface/global，且**两者都落库**）。
+# 之所以没人发现，见 _knowledge_card_body 的取值说明。
+_CARD_ANCHOR_NS = "7.9"
 
 # 命名空间限定的表达式：request.x.y / path_params.id / vars.global.x
 _NS_EXPR_RE = re.compile(r"\b(?:request|path_params|vars|path)(?:\.[A-Za-z_][A-Za-z0-9_]*)+(?:\['[^']*'\])?")
@@ -404,12 +447,16 @@ def _manual_section_8() -> str:
     return manual.split("## 8. 内置函数库")[1].split("## 9. 试一试抽屉")[0]
 
 
-def _knowledge_card_body() -> str:
-    """ai_knowledge 里 anchor=7.2 的内置知识卡片正文（部署无手册时的兜底文案）。"""
+def _knowledge_card_body(anchor: str = _CARD_ANCHOR) -> str:
+    """ai_knowledge 里 anchor=<anchor> 的内置知识卡片正文（部署无手册时的兜底文案）。
+
+    ⚠️ 取值方式**必须**是 `_BUILTIN_ENTRIES`：`_entries()` 在手册文件存在时用手册
+    原文覆盖内置正文（开发环境恒成立），取它等于又测了一遍手册，内置那份永远测不到。
+    """
     from app.services.ai_knowledge import _BUILTIN_ENTRIES
 
-    bodies = [e["body"] for e in _BUILTIN_ENTRIES if e["anchor"] == _CARD_ANCHOR]
-    assert len(bodies) == 1, f"内置知识卡片 anchor={_CARD_ANCHOR} 应恰好 1 条，实得 {len(bodies)}"
+    bodies = [e["body"] for e in _BUILTIN_ENTRIES if e["anchor"] == anchor]
+    assert len(bodies) == 1, f"内置知识卡片 anchor={anchor} 应恰好 1 条，实得 {len(bodies)}"
     return bodies[0]
 
 
@@ -509,6 +556,30 @@ def test_manual_documented_context_vars_render():
     }
     bare = _bare_context_var_hits(card_body, leaves)
     assert not bare, "ai_knowledge 知识卡片里出现了裸写的上下文变量（必须挂 request. 命名空间）：" + str(bare)
+
+
+def test_ai_knowledge_card_7_9_teaches_current_namespace_scopes():
+    """内置知识卡片 7.9 的命名空间 / scope 口径必须与代码一致。
+
+    漂移史（2026-10-14 三期对抗验证发现）：卡片正文教「scope=project 落库（所有请求
+    可见），scope=bank 仅本次请求」——**两个 scope 值都不存在**（代码是
+    interface/global，见 `schemas/bank.py::CaptureRule.scope`），而且「不落库」
+    也反了（接口级同样落库，只是作用域是单个接口）。照这张卡片生成的模板/AI 解释
+    会把用户带进沟里。
+
+    为什么长期没人发现：`_entries()` 在手册存在时用手册原文覆盖内置正文（开发环境
+    恒成立），所以这份只在**无手册的部署**里生效 —— 而它正是唯一会静默漂移的副本。
+    所以本用例读 `_BUILTIN_ENTRIES`（见 `_knowledge_card_body` 的取值说明）。
+
+    判别力自证：把 body 里的 `scope=global` 改回 `scope=project` → 本条红。
+    """
+    body = _knowledge_card_body(_CARD_ANCHOR_NS)
+    for bad in ("scope=bank", "scope=project"):
+        assert bad not in body, f"ai_knowledge 内置卡片 {_CARD_ANCHOR_NS} 还在教不存在的 {bad}：{body}"
+    for needle in ("vars.interface", "vars.global", "scope=interface", "scope=global"):
+        assert needle in body, f"ai_knowledge 内置卡片 {_CARD_ANCHOR_NS} 缺少 {needle}：{body}"
+    # 默认值也要说清：不写「默认」就等于没教「不勾复选框是什么行为」
+    assert "默认" in body, f"ai_knowledge 内置卡片 {_CARD_ANCHOR_NS} 没说 scope 的默认值：{body}"
 
 
 # ---------------------------------------------------------------------------

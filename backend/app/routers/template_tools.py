@@ -45,7 +45,7 @@ from app.template.manual import (
 )
 from app.template.sandbox import eval_expression
 from app.services.project_var_writeback import coerce_var_value
-from app.template.errors import friendly_json_error
+from app.template.errors import _VARS_CENSUS_KEY, friendly_json_error
 
 
 router = APIRouter(prefix="/template", tags=["template"])
@@ -201,6 +201,47 @@ def _referenced_vars_by_ns(template: str | None) -> dict[str, set[str]]:
     return out
 
 
+async def _namespace_has_rows(
+    session: AsyncSession, project_id: int, api_id: int | None
+) -> bool:
+    """变量表里这个命名空间**有没有行**（只要一位，不要名字也不要值）。
+
+    谓词与上面两条读表**逐字相同**（项目级 ``api_id IS NULL`` / 接口级
+    ``api_id == api_id``）：判据是"这个命名空间是不是空的"，谓词不一致就会拿
+    别的接口的行去证明"我的接口级命名空间非空"，归因又指错方向。
+
+    ⚠️ **不看值是否为 NULL**（只看"有没有行"）：真跑侧的命名空间把 NULL 行也算
+    「有」（``mock._load_bank_vars`` 不过滤 NULL），普查要与它同口径 —— 否则
+    「这个命名空间只有一行 NULL」时两侧归因又会相反（预览说"命名空间是空的、
+    去试一试"，真跑说"没这个名字、可能是拼错了"），正是本次要消灭的那种分叉。
+    （预览**喂值**时跳过 NULL 行是另一回事：NULL 不是值，喂进去会把"零命中"
+    渲染成假值，那条判据在 ``test_preview_reads_variable_table_true_value``。）
+
+    只取一位而不是把名字都取回来：调用方（``errors._namespace_state``）要的是
+    "空不空"，而这是**每敲一键都会调**的预览链路 —— ``LIMIT 1`` 与取回全部名字
+    的代价差着数量级。
+
+    读表失败按"不知道"（False）处理，与这里既有的降级口径一致：预览是辅助功能，
+    不该因为一次读库失败就整块报错。
+    """
+    cond = (
+        BankVariable.api_id.is_(None) if api_id is None
+        else BankVariable.api_id == api_id
+    )
+    try:
+        row = (
+            await session.execute(
+                select(BankVariable.id)
+                .where(BankVariable.project_id == project_id, cond)
+                .limit(1)
+            )
+        ).first()
+    except Exception as e:  # noqa: BLE001 —— 同上，只损失归因精度
+        logger.warning("探测命名空间是否有行失败（归因降级）：%s: %s", type(e).__name__, e)
+        return False
+    return row is not None
+
+
 async def _build_ctx_with_vars(
     req: _RequestCtx, session: AsyncSession, user: Any,
     project_id: int | None, template: str,
@@ -228,6 +269,10 @@ async def _build_ctx_with_vars(
 
     读表失败（脏数据 / DB 抖动）一律降级成"这个命名空间没有值"：
     预览是编辑器的辅助功能，不该因为一次读库失败就整块报错。
+
+    顺带还会带回一份**命名空间普查**（``errors._VARS_CENSUS_KEY``）：读的是
+    "引用到的名字"，所以「名字拼错」与「命名空间真的空」在这里长得一样，
+    归因要靠这一位分开（三期 Task 12 §5c：修前预览与真跑对同一件事给出相反结论）。
     """
     ctx = _build_ctx(req)
     if project_id is None:
@@ -291,9 +336,26 @@ async def _build_ctx_with_vars(
         except Exception as e:  # noqa: BLE001 —— 同上，只损失变量
             logger.warning("读取接口级变量当前值失败（预览无变量）：%s: %s",
                            type(e).__name__, e)
+    # ---- ③ 命名空间普查：只在「有名字没查到」时才多打一次探针 ----
+    # 上面两步读的是**模板引用到的名字**，于是「名字拼错了」与「命名空间真的空」
+    # 在 ctx 里长得一模一样 —— `friendly_undefined_error` 会把前者归因成后者
+    # （「命名空间里没有任何变量，去点试一试」），而变量表里明明有一堆变量，
+    # **试一试也变不出一个拼错的名字**（死循环指路）。普查这一位就是给归因用的，
+    # 键与语义见 `errors._VARS_CENSUS_KEY`。
+    #
+    # 只在"引用的名字一个都没查到"时才探测：全查到了说明命名空间本来就非空，
+    # 没有歧义 —— 而预览是每敲一键都会调的，白打一次库是实打实的成本。
+    census: dict[str, bool] = {}
+    if wanted and not bank:
+        census["global"] = await _namespace_has_rows(session, project_id, None)
+    if api_id is not None and iface_wanted and not iface_bank:
+        census["interface"] = await _namespace_has_rows(session, project_id, api_id)
+    if census:
+        ctx[_VARS_CENSUS_KEY] = census
     if not bank and not iface_bank:
-        # 变量表里一个都没有：仍然返回空命名空间，让
-        # friendly_undefined_error 走「还没记录到调用值，去点试一试」那句
+        # 变量表里一个都没查到：仍然返回空命名空间，让
+        # friendly_undefined_error 走「还没记录到调用值，去点试一试」那句 ——
+        # 除非上面的普查说这个命名空间其实有行（那就是"名字对不上"而不是"空"）。
         return ctx
     vars_ctx = dict(ctx["vars"])
     if bank:
