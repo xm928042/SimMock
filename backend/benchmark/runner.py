@@ -102,11 +102,18 @@ async def run_template_case(session, case: dict, override: dict, max_attempts: i
                 **summarize_tokens(rounds)}
 
     verdict = judge_mod.judge_case(result.get("template") or "", case)
+    # 归因以**生产链路的结论**为准：`assist()` 里 lint 先于渲染，而 `judge_case`
+    # 直接渲染、绕过 lint —— 于是「lint 拦下的错误」会被显示成「渲染错误」，
+    # 归因分析会误导（2026-10-15 实跑发现）。
+    attribution = verdict["attribution"]
+    if not result.get("render_ok") and result.get("error"):
+        attribution = f"render_fail:{result['error']}"
     return {
         "case_id": case["id"], "tier": case["tier"], "surface": "template",
         "render_ok": verdict["render_ok"], "semantic_ok": verdict["semantic_ok"],
         "first_pass": verdict["semantic_ok"] and result.get("attempts") == 1,
-        "attempts": result.get("attempts"), "attribution": verdict["attribution"],
+        "attempts": result.get("attempts"), "attribution": attribution,
+        "assist_error": result.get("error"),
         "probes": verdict["probes"],
         "elapsed_s": round(time.perf_counter() - started, 2),
         **summarize_tokens(rounds),

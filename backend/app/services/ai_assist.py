@@ -1525,6 +1525,21 @@ def lint_template(template: str) -> str | None:
             "要数字请写 `'0123456789'`，要十六进制写 `'0123456789abcdef'`；"
             "随机手机号直接用 `faker.mobile()`。"
         )
+    # 3b) 点号访问带连字符的键：`request.json.user-id` 会被解析成
+    #     `request.json.user` 减 `id`，报出「变量未定义：request.json.user」这种
+    #     **完全误导**的错误（真正的问题是 `-`）。正确写法是方括号。
+    _dash = re.search(
+        r"request\.(?:json|query|headers|form)\.([A-Za-z_][A-Za-z0-9_]*-[A-Za-z0-9_-]*)",
+        _scan_text,
+    )
+    if _dash:
+        _k = _dash.group(1)
+        _head = _k.split("-")[0]
+        return (
+            f"[lint_dot_path_dash] `request.json.{_k}` 里的 `-` 不是合法属性名字符："
+            f"引擎会把它当成减号，报出「变量未定义：request.json.{_head}」这种**误导性**错误。"
+            f"正确写法：`request.json['{_k}']`"
+        )
     # 4) 表达式是 **Python 语法**：`&&` / `||` / `? :` 都是确定性语法错误。
     #    实测：`&&` → unexpected char '&'；`cond ? x : y` → unexpected char '?'。
     #    **`$if` / `$switch` 的条件值也要扫**——那正是模型最常写 `&&` 的地方

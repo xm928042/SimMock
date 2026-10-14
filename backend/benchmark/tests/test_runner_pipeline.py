@@ -135,3 +135,18 @@ def test_summarize_without_repeat_has_no_noise_fields():
     from benchmark.runner import summarize
     s = summarize([{"case_id": "a", "tier": "simple", "semantic_ok": True}])
     assert s["repeat_n"] == 1 and s["unstable_cases"] == [] and s["unstable_ratio"] is None
+
+
+def test_attribution_prefers_assist_error_over_rejudge():
+    """归因必须反映生产链路：assist() 里 lint 先于渲染。
+
+    直接 judge_case 会绕过 lint，把「lint 拦下的错误」显示成渲染错误。
+    这里用源码级断言钉住这个口径（真正跑一次 LLM 成本高）。
+    """
+    import inspect
+
+    from benchmark import runner
+    src = inspect.getsource(runner.run_template_case)
+    assert "assist_error" in src
+    assert 'if not result.get("render_ok") and result.get("error")' in src, (
+        "归因必须优先采用 assist() 的错误（含 lint），而不是 judge_case 的渲染错误")

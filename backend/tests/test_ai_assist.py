@@ -1439,3 +1439,16 @@ def test_lint_random_str_charset_accepts_literal_dash_charset():
     from app.services.ai_assist import lint_template
     assert lint_template('{"m": "${random_str(8, \'abc-def\')}"}') is None
     assert lint_template('{"m": "${random_str(8, \'0123456789\')}"}') is None
+
+
+def test_lint_dot_path_with_dash():
+    """点号访问带连字符的键 → 报「变量未定义：request.json.user」这种**误导性**错误。"""
+    from app.services.ai_assist import lint_template
+    err = lint_template('{"uid": "${request.json.user-id}"}')
+    assert err is not None and "lint_dot_path_dash" in err
+    assert "user-id" in err
+    # 方括号写法不拦
+    assert lint_template('{"uid": "${request.json[\'user-id\']}"}') is None
+    # 正常键名不误伤
+    assert lint_template('{"a": "${request.json.orderNo}"}') is None
+    assert lint_template('{"a": "${request.json.user_name}"}') is None
