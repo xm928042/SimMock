@@ -117,9 +117,18 @@ async def successive_halving(run_variant, variants: list[dict], case_ids: list[s
         if champion is not None and pareto_compare(top_result, champion["result"]) <= 0:
             top_variant, top_result = champion["variant"], champion["result"]
         champion = {"variant": top_variant, "result": top_result}
+        # 记录**逐候选**分数，而不是只有冠军：否则「冠军是不是真的最好」无法判断
+        # （2026-10-15 实跑踩到：两个候选并列 0.75，冠军是按排序选出来的，无从分辨）
+        board = [{"variant": v, "semantic_ok": r.get("summary", {}).get("semantic_ok"),
+                  "token_in": r.get("summary", {}).get("token_in"),
+                  "tokens": r.get("tokens")} for v, r in scored]
+        board.sort(key=lambda x: -(x["semantic_ok"] or 0))
         history.append({"round": rnd, "cases": len(subset), "candidates": len(scored),
+                        "board": board,
                         "champion_variant": top_variant,
-                        "champion_semantic_ok": top_result.get("summary", {}).get("semantic_ok")})
+                        "champion_semantic_ok": top_result.get("summary", {}).get("semantic_ok"),
+                        "tied_at_top": sum(1 for b in board
+                                           if b["semantic_ok"] == board[0]["semantic_ok"])})
         keep = max(1, len(scored) // 2)
         survivors = [v for v, _ in scored[:keep]]
     return {"champion": champion, "stopped": "converged", "spent": spent, "history": history}

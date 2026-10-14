@@ -211,3 +211,27 @@ def test_concurrent_paths_open_their_own_session():
         src = inspect.getsource(fn)
         assert "SessionLocal()" in src, f"{fn.__name__} 的并发路径必须开自己的 session"
         assert "asyncio.gather" in src, f"{fn.__name__} 应当并发执行"
+
+
+def test_successive_halving_records_full_scoreboard():
+    """history 必须记录**逐候选**分数：否则「冠军是否真的最好」无法判断。
+
+    实跑踩到：两个候选并列 0.75，冠军是按排序选出来的，输出里只有冠军分数，无从分辨。
+    """
+    import asyncio
+
+    from benchmark.search import successive_halving
+
+    async def run(variant, case_ids):
+        ok = variant.get("disable") != ["knowledge"]
+        return {"results": [{"case_id": c, "semantic_ok": ok, "attribution": "ok"} for c in case_ids],
+                "tokens": 1,
+                "summary": {"semantic_ok": 1.0 if ok else 0.5, "token_in": 10}}
+
+    good = {"order": ["protocol"], "disable": []}
+    bad = {"order": ["protocol"], "disable": ["knowledge"]}
+    out = asyncio.run(successive_halving(run, [good, bad], ["c1"], round_sizes=(1,)))
+    board = out["history"][0]["board"]
+    assert len(board) == 2, "必须记录全部候选，不只冠军"
+    assert board[0]["semantic_ok"] == 1.0 and board[1]["semantic_ok"] == 0.5
+    assert out["history"][0]["tied_at_top"] == 1
