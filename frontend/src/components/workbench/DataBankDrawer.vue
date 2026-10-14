@@ -586,6 +586,11 @@ const varKeyword = ref('')
 const varSourceFilter = ref('')
 /** 服务端分页：与操作列表同口径（显式查询，见 onQueryVars） */
 const varPage = ref(1)
+/** 页码哨兵：顶上它再交给各 load* 里的末页夹逼，就落在真实的最后一页。
+ *  为什么用哨兵而不是先算 ceil(total/pageSize)：新建后 total 要等 reload 回来
+ *  才知道，先算只能拿到旧值。 */
+const LAST_PAGE = Number.MAX_SAFE_INTEGER
+
 const varPageSize = ref(PAGE_SIZE)
 /** 筛选后总数，驱动分页器 */
 const varTotal = ref(0)
@@ -718,13 +723,17 @@ async function reload() {
       apiOptions.value = (r.data.items ?? []).map((a) => ({ id: a.id, label: apiLabel(a) }))
     })
     .catch(() => { /* 下拉留空，不弹错打扰 */ })
-  loadInterfaceVars()
+  // 接口变量列表也**纳入 await**（2026-10-14 二期门 P2-2）：原先它是 fire-and-forget，
+  // 于是 `await reload()` 返回时 `ifaceTotal` 还是上一次的旧值 —— 调用方（onSaveVar
+  // 要按总数跳末页）读到的是过期数字。loadInterfaceVars 用自己的 ifaceSeq，与这里的
+  // opSeq 无关，纳入 await 不影响代际号语义。
+  const ifaceP = loadInterfaceVars()
   // 操作与变量两个列表并行拉；reloadOpsOnly 内部自带空页退页逻辑（见那边的注释），
   // 且**不自己取代际号** —— 否则会把本函数持有的 seq 顶过期，后面 listVariableSources
   // 与 bank-usage 的 `seq === opSeq` 就永远不成立，那两处会静默不刷新。
   const opsP = reloadOpsOnly()
   const varsP = loadVariables()
-  await Promise.all([opsP, varsP])
+  await Promise.all([opsP, varsP, ifaceP])
   try {
     const u = await getBankUsage(props.projectId)
     if (seq === opSeq) usage.value = u.data
@@ -853,8 +862,12 @@ async function onSaveVar() {
   }
   saving.value = true
   try {
-    if (f.id) await updateVariable(props.projectId, f.id, f as Partial<BankVariable>)
+    // 先取出 id 再判：直接用 `!f.id` 分支会让 TS 丢掉 `f.id` 的非空收窄
+    // （vue-tsc 报 TS2345），而这个 id 要当 number 传给 updateVariable。
+    const existingId = f.id
+    if (existingId) await updateVariable(props.projectId, existingId, f as Partial<BankVariable>)
     else await createVariable(props.projectId, f as Partial<BankVariable>)
+    const isCreate = !existingId
     ElMessage.success('变量已保存')
     varDialogVisible.value = false
     // 保存后清筛选再 reload：否则带着旧条件会把刚保存的变量筛掉，用户看不到→以为没存。
@@ -863,10 +876,29 @@ async function onSaveVar() {
     varKeyword.value = ''
     varSourceFilter.value = ''
     ifaceKeyword.value = ''
-    // 回第 1 页：新变量按 id 排在最后，留在后面的页照样看不到它。
-    varPage.value = 1
-    ifacePage.value = 1
+    // 页码策略（2026-10-14 二期门 P2-2 订正）：
+    //
+    // **新建 → 跳最后一页。** 列表按 id **升序**，新建的变量排在最末；回第 1 页
+    // 恰恰是**看不到它**的那一页（超过一页时）。这里把页码顶成一个哨兵值，
+    // 下面 reload 里的**末页夹逼**会把它落回真实的最后一页 —— 复用既有机制，
+    // 不另算一遍 ceil。
+    //
+    // ⚠️ 旧注释写的是"回第 1 页：新变量按 id 排在最后，留在后面的页照样看不到它"
+    //    —— **理由与动作正好相反**：那句话本身就在说"回第 1 页没用"。用户最初的
+    //    反馈"接口变量展示不出来"，有一半就是这个：建完看不见，以为没存上。
+    //
+    // **编辑 → 不动页码**：行还在原处，跳页只会让人丢失位置；越界由 reload 的
+    // 夹逼兜住。
+    if (isCreate) {
+      if (f.scope === 'interface') ifacePage.value = LAST_PAGE
+      else varPage.value = LAST_PAGE
+    }
     await reload()
+    // 未选接口时 loadInterfaceVars 直接 return、不做夹逼，哨兵会原样留着 —— 收个口。
+    ifacePage.value = Math.min(
+      ifacePage.value,
+      Math.max(1, Math.ceil(ifaceTotal.value / ifacePageSize.value)),
+    )
     emit('changed')
   } finally {
     saving.value = false
@@ -938,11 +970,18 @@ async function onDeleteVar(row: BankVariable) {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* 窄抽屉下**换行**，而不是把关键词输入框挤到 0（2026-10-14 二期门 P2-1 实测：
+     接口 Tab 多出的 240px 接口下拉把输入框压到 800px 视口时只剩 8px、≤750px 直接
+     消失，而「查询/新建」按钮还在 —— 一排按钮配一个看不见的输入框。对照「全局变量」
+     Tab（下拉仅 140px）同档位还有 44px，即接口 Tab 把崩溃点提前了约 150px）。 */
+  flex-wrap: wrap;
   margin-bottom: 10px;
 }
 .db-filter-kw {
   flex: 1;
-  min-width: 0;
+  /* 下限是**换行的触发器**：`min-width: 0` 的语义是"允许被压到 0"，那正是挤压的
+     成因本身。给 140px 下限后，一行塞不下就换行，输入框不再消失。 */
+  min-width: 140px;
   max-width: 320px;
 }
 .db-filter-type {
