@@ -12,11 +12,12 @@ npm test
 ```
 
 CI（`.github/workflows/ci.yml` 的 frontend job）跑的就是这条。
-`npm test` 依次跑下面 38 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
+`npm test` 依次跑下面 39 个脚本（**数法**：`package.json` 的 `test` 里 `&&` 分段数），任一条红则整条退出码非 0。
 想单跑某一个，就用「逐个跑法」里的命令。
 
-⚠️ **这个数字已经漂过四次**（21 → 29 → 31 → 39）。**2026-10-14 三期 Task 11
-删掉 `capture-snapshot.test.mts`（快照层整体退役）后重数为 38**，已按下面那条
+⚠️ **这个数字已经漂过五次**（21 → 29 → 31 → 39 → 38）。**2026-10-14 三期 Task 11
+删掉 `capture-snapshot.test.mts`（快照层整体退役）后重数为 38**；同日再加
+`user-manual-markdown.test.mts`（手册渲染形状，见下）→ **39**。两次都按下面那条
 命令实跑核对，不是手写。加新守卫时**必须同步改这里**，否则下一个读者会以为
 落选的那些是"故意不纳入"的。真正的判据是
 `node -e "console.log((require('./package.json').scripts.test.match(/node --experimental-strip-types/g)||[]).length)"`。
@@ -181,6 +182,33 @@ job 只 `npm ci`，**不跑 `npx playwright install`**，把一条要起浏览�
 
 **起不来就退出码 2，不跳过** —— 静默跳过的门禁等于没有门禁。
 需要 `npx playwright install chromium`。
+
+## `user-manual-markdown.test.mts`：唯一一条**读 `.md`** 的门禁
+
+```bash
+cd frontend && node --experimental-strip-types scripts/user-manual-markdown.test.mts
+```
+
+它把 `docs/user-manual.md` 用**产品同一个渲染器**（`marked`，`ManualDrawer.vue` 用的那个）
+渲出来，断言代码块外**没有字面 `**`**，并且四处修复点的 `<strong>` **落在该落的词上**。
+
+**为什么需要**：手册既不在 `.vue` 模板里、也不在后端代码里。三期验收的静态扫描器
+（编译全部 `.vue` + 源码级补扫）**结构上看不见 `.md`** —— 于是「用户手册里 10 处星号裸显」
+一路全绿到用户面前。同理，运行时来自 API 的文本（函数库抽屉）它也看不见。
+要下「用户看不到星号」的结论，只能拿真渲染结果看。
+
+**机制**：CommonMark 的 flanking 规则。`**「应用」**写入…` 里开定界符前是汉字、后是
+CJK 标点 → 不算 left-flanking；闭定界符前是 `」`、后是汉字 → 不算 right-flanking。
+整对强调不成立，于是星号裸显、**且 `<strong>` 会落到别的词上**（跨对配对）。
+修法是把引号挪到强调外面（`「**应用**」`）。
+
+- 第 3 组是**自证**：手册长度 / 标题数 / `<strong>` 总数下限 —— 防「读错文件」或
+  「把强调全删光」也算过。
+- 第 4 组是**变异对照**：把修复前的原句喂给同一渲染器，**必须复现出字面 `**`**。
+  没有这一组，第 1 组可能只是恒真（本仓栽过两次否定式断言永真的坑）。
+- 它用裸 `marked.parse`，与 `ManualDrawer` 的差异只有 heading 渲染器（加目录 id）。
+  flanking 判定发生在 inline lexer 里、**早于 renderer**，所以两者结果一致 ——
+  这是它敢当守卫的前提。
 
 ## node 版本要求
 

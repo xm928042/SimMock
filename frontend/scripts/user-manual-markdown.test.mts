@@ -1,0 +1,98 @@
+/**
+ * 用户手册 markdown 的**渲染形状**断言（docs/user-manual.md）。
+ *
+ * 跑法（scripts/ 下无测试运行器，见 scripts/README.md）：
+ *   cd frontend && node --experimental-strip-types scripts/user-manual-markdown.test.mts
+ * 预期末行「全部通过」，退出码 0。整组跑：cd frontend && npm test
+ *
+ * 为什么需要它：手册是**用户点开就看的文本**，也是 AI 卡片的副本（后端
+ * ai_knowledge._entries() 读同一份），但它既不在 .vue 模板里、也不在后端代码里 ——
+ * 三期验收的静态扫描器（编译 .vue + 源码补扫）**结构上看不见 .md**，于是
+ * 「字面 `**`」这类缺陷一路全绿到用户面前。要下「用户看不到星号」的结论，只能用
+ * **产品同一个渲染器**（marked，ManualDrawer 用的那个）把 .md 渲出来看。
+ *
+ * 机制（marked 18.0.5 实测）：CommonMark 的 flanking 规则。`**「应用」**写入…`
+ * 这种写法里，开定界符**前是汉字、后是 CJK 标点** → 不算 left-flanking；闭定界符
+ * **前是 `」`、后是汉字** → 不算 right-flanking。整对强调不成立 → 星号裸显，
+ * 而且 `<strong>` 会**落到别的词上**（跨对配对）：
+ *   `外加两个按钮——**「应用」**写入变量行、**「用整值」**放弃…`
+ *   → `外加两个按钮——**「应用」<strong>写入变量行、</strong>「用整值」**放弃…`
+ * 修法是把引号挪到强调外面（`「**应用**」`）：强调内容以汉字起止、两侧贴着标点，
+ * flanking 恒成立，且强调范围与「按钮名」这个原意一致。
+ *
+ * ⚠️ 渲染器配置：这里用裸 `marked.parse`，与 ManualDrawer 的差异只有 heading
+ * 渲染器（加 id 供目录跳转）。**flanking 判定发生在 inline lexer 里，早于
+ * renderer**，故本文件的结果与产品一致 —— 这一点是它敢当守卫的前提。
+ *
+ * ============================ 断言清单（4 组 / 13 条）============================
+ *   1) 整篇渲染后，代码块外零字面 `**`（2）
+ *   2) 四处修复点的强调**落点**（正向对照：防「删掉强调让断言通过」）（6）
+ *   3) 自证：真的读到了手册（长度 / 标题数 / <strong> 数下限）（3）
+ *   4) 变异对照：修复前的写法喂给同一渲染器，必须复现出字面 `**`（2）
+ * 条数改了同步改这一行，以及 scripts/README.md 的计数表。
+ * ===============================================================================
+ */
+import { readFileSync } from 'node:fs'
+
+import { marked } from 'marked'
+
+let fails = 0
+let checks = 0
+function ok(label: string) { checks++; console.log(`✓ ${label}`) }
+function bad(label: string, detail = '') { checks++; fails++; console.error(`✗ ${label}${detail ? `\n    ${detail}` : ''}`) }
+function eq(actual: unknown, expected: unknown, label: string) {
+  const a = JSON.stringify(actual), e = JSON.stringify(expected)
+  if (a !== e) bad(label, `实际 ${a}\n    期望 ${e}`)
+  else ok(label)
+}
+/** 渲染后的正文（代码块内的 `***` 是脱敏示例，不算缺陷，故先摘掉 code span） */
+function renderProse(md: string): string {
+  return marked.parse(md).replace(/<code>[\s\S]*?<\/code>/g, '')
+}
+function literalAsterisks(html: string): number {
+  return (html.match(/\*\*/g) || []).length
+}
+
+const manualPath = new URL('../../docs/user-manual.md', import.meta.url)
+const src = readFileSync(manualPath, 'utf8')
+const prose = renderProse(src)
+
+// ---- 1) 整篇：代码块外零字面 `**` ----
+console.log('\n== 1) 整篇渲染：代码块外零字面 `**`')
+eq(literalAsterisks(prose), 0, '整篇渲染后代码块外没有字面 `**`（有的话用户直接看到星号）')
+// 自证的一半：这个数**不是**因为整篇渲染失败而恒为 0
+eq(prose.includes('<p>'), true, '渲染确实产出了正文（不是空串/错误页）')
+
+// ---- 2) 四处修复点的强调落点（正向对照）----
+// 只断言「没有星号」是不够的：把 `**…**` 整对删掉同样能过。这里钉住**强调落在哪个词上**。
+console.log('\n== 2) 四处修复点：强调落在该落的词上')
+for (const frag of [
+  '外加两个按钮——「<strong>应用</strong>」写入变量行、「<strong>用整值</strong>」放弃正则按整值回填',
+  '推导结果照样标「<strong>猜的</strong>」，因为机器猜不出',
+  '所以「应用」<strong>一开始是关着的，必须先点「测试」</strong>：测试在<strong>同一段</strong>文字上跑一遍，',
+  '界面会提示「<strong>图已变更（这是当前版本）</strong>」——它不会假装你看到的就是历史快照。',
+]) {
+  if (prose.includes(frag)) ok(`强调落点正确：${frag.slice(0, 34)}…`)
+  else bad(`强调落点不对：${frag.slice(0, 34)}…`, '（星号没了但强调没了/落错词，与裸显同样算缺陷）')
+}
+eq(prose.includes('<strong>应用</strong>'), true, '「应用」按钮名是粗体（不是靠删掉强调换来的零星号）')
+eq(prose.includes('<strong>用整值</strong>'), true, '「用整值」按钮名是粗体')
+
+// ---- 3) 自证：真的读到了手册 ----
+console.log('\n== 3) 自证：读到的是真手册')
+eq(src.length > 50000, true, `手册源码非空且够长（实测 ${src.length} 字符）`)
+const strongs = (prose.match(/<strong>/g) || []).length
+eq(strongs >= 500, true, `强调总数不低于 500（实测 ${strongs}）—— 防「整篇强调被删光」也算过`)
+eq((marked.parse(src).match(/<h[23]>/g) || []).length >= 20, true, '至少 20 个 h2/h3 小节（防读到别的文件）')
+
+// ---- 4) 变异对照：这个守卫真的抓得住这类缺陷 ----
+// 把修复**前**的原句喂给同一个渲染器。必须复现出字面 `**` —— 否则说明本文件
+// 用的渲染路径与产品不一致（那样第 1 组就是恒真的），这一组是整组的可信度来源。
+console.log('\n== 4) 变异对照：修复前的写法必须复现出字面 `**`')
+const broken = renderProse('外加两个按钮——**「应用」**写入变量行、**「用整值」**放弃正则按整值回填')
+eq(literalAsterisks(broken), 2, '修复前的写法渲染出 2 个字面 `**`（守卫的敏感度自证）')
+eq(broken.includes('<strong>写入变量行、</strong>'), true,
+   '且 `<strong>` 落在**错的词**上（裸显只是表征，落错词才是真危害）')
+
+if (fails) { console.error(`\nuser-manual-markdown：${checks} 条断言，${fails} 条失败`); process.exit(1) }
+console.log(`\n全部通过（user-manual-markdown：${checks} 条断言）`)
