@@ -32,11 +32,65 @@ import os
 import socket
 
 # 关键：必须在 import app.config 之前设环境变量，否则 Settings() 会因缺字段直接报错。
-# 默认指向本机 docker 的 mockapi-mysql（127.0.0.1:13306）。并行会话要各自的库时
-# 覆盖 MOCKAPI_DB_URL 即可 —— 两个进程跑同一个库会大面积假失败（见下方说明）。
-os.environ.setdefault(
-    "MOCKAPI_DB_URL", "mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test"
-)
+#
+# ⚠️⚠️ 测试库的解析规则（2026-10-15 事故后加固）⚠️⚠️
+# 事故：某次 pytest 的 shell 里已 export 了 backend/.env 的开发库连接串
+# （MOCKAPI_DB_URL=…/mockapi），而 setdefault **不覆盖已存在的环境变量** →
+# 测试的「每用例清库」（首例走 drop_all+create_all）打在了**开发库**上，
+# DROP TABLE 抹掉了开发库全部数据，且 DDL 在 binlog 里没有行前像、无法回放恢复。
+# 因此：
+#   1) 测试库**只认 `MOCKAPI_TEST_DB_URL`**；刻意**忽略** `MOCKAPI_DB_URL`
+#      （它可能来自 .env / shell，指向开发库）——这样"泄漏"从机制上不可能。
+#   2) 解析出的库名若命中**受保护的开发库名**（.env 里的库名 + 常见名字），
+#      直接拒绝运行（见下方 _reject_if_protected）。
+#   3) 并行会话要各自独立的库时，用 `MOCKAPI_TEST_DB_URL=…/mockapi_xxx`。
+_DEFAULT_TEST_DB_URL = "mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test"
+_test_db_url = os.environ.get("MOCKAPI_TEST_DB_URL") or _DEFAULT_TEST_DB_URL
+
+
+def _protected_dev_db_names() -> set[str]:
+    """受保护的开发库名：绝不允测试清库。
+
+    从 backend/.env 的 MOCKAPI_DB_URL 推导（换库名也保护得到），再兜几个常见名字。
+    """
+    from pathlib import Path
+
+    from sqlalchemy.engine import make_url
+
+    names = {"mockapi", "mockapi_dev", "mockapi_prod", "mockapi_production"}
+    env_file = Path(__file__).resolve().parents[1] / ".env"
+    try:
+        if env_file.exists():
+            for raw in env_file.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if line.startswith("MOCKAPI_DB_URL="):
+                    url = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if url.startswith("mysql"):
+                        names.add(make_url(url).database or "")
+    except Exception:  # noqa: BLE001 — 读不到 .env 不该拦住测试
+        pass
+    return {n for n in names if n}
+
+
+def _reject_if_protected(db_url: str) -> None:
+    from sqlalchemy.engine import make_url
+
+    name = make_url(db_url).database or ""
+    if name in _protected_dev_db_names():
+        import pytest as _pytest
+
+        _pytest.exit(
+            f"拒绝在受保护的开发库 `{name}` 上运行测试：\n"
+            f"  测试的每用例清库（首例 drop_all+create_all）会**删掉开发库全部数据**。\n"
+            f"  要跑测试请用测试库：MOCKAPI_TEST_DB_URL=mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test\n"
+            f"  要并行隔离，请换一个**测试专用**库名（如 mockapi_test_gw0）。",
+            returncode=4,
+        )
+
+
+_reject_if_protected(_test_db_url)
+# 只认测试库：显式覆盖 MOCKAPI_DB_URL，杜绝 .env / shell 的开发库串泄漏进来
+os.environ["MOCKAPI_DB_URL"] = _test_db_url
 os.environ.setdefault("MOCKAPI_JWT_SECRET", "x" * 32)
 os.environ.setdefault("MOCKAPI_JWT_EXPIRES_MIN", "60")
 os.environ.setdefault("MOCKAPI_LOGIN_RATE_LIMIT", "10000/minute")
