@@ -142,3 +142,36 @@ def test_a_directive_in_a_literal_dead_branch_does_not_count():
 def test_a_live_directive_still_counts():
     t = '{"$if": "request.query.plan == \'free\'", "$then": {"limit": {"$switch": []}}}'
     assert check_template_assert(t, {"op": "template_contains", "value": "$switch"})[0] is True
+
+
+def test_constant_arithmetic_dead_branches_are_pruned_too():
+    """`_is_literal_falsy` 原先只认**字面原子**（`false`/`0`/`none`…），
+    于是 `$if: "1 == 2"` 这种**纯常量表达式**的恒假分支没被剪掉，
+    里面的死 `$switch`/`$set` 照样满足结构断言（审计实测 4 条结构断言里 3 条可绕）。
+
+    纯常量表达式（不含任何标识符）是**可以静态求值**的——把这类也剪掉。
+    """
+    # ⚠️ 只列**不含字母**的常量表达式：`'a' == 'b'` 里的 a/b 是字母、
+    # 不在白名单内（字母可能是标识符），所以不静态求值——这是**刻意的安全取舍**。
+    # 审计列的 4 个绕过（`1 == 2` / `1 > 2` / `2 == 3` / `len([]) > 0`）里
+    # 前三个不含字母、已堵；`len([]) > 0` 含标识符 `len`，仍不堵（见下一条测试）。
+    for cond in ("1 == 2", "1 > 2", "2 == 3"):
+        t = ('{"$if": "%s", "$then": {"$switch": [{"$else": {"x": 1}}]},'
+             ' "$else": {"limit": 1}}') % cond
+        ok, _ = check_template_assert(t, {"op": "template_contains", "value": "$switch"})
+        assert ok is False, f"{cond!r} 是纯常量恒假，死分支里的 $switch 不该算数"
+
+
+def test_constant_true_branches_still_count():
+    """对照：恒**真**的常量分支里的 `$switch` **是**会执行的，要算数。"""
+    t = '{"$if": "1 == 1", "$then": {"$switch": [{"$else": {"x": 1}}]}, "$else": {"y": 2}}'
+    assert check_template_assert(t, {"op": "template_contains", "value": "$switch"})[0] is True
+
+
+def test_conditions_with_identifiers_are_not_evaluated():
+    """**安全**：含标识符的条件一律不静态求值（不引入任何执行面）。"""
+    from benchmark.asserts import _is_literal_falsy
+
+    for cond in ("request.query.plan == 'free'", "vars.global.x", "len([]) > 0",
+                 "__import__('os').system('x')", "a or b"):
+        assert _is_literal_falsy(cond) is False, f"{cond!r} 不该被静态求值"

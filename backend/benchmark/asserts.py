@@ -633,11 +633,38 @@ def _template_directive_keys(template: str) -> set[str] | None:
 _LITERAL_FALSY = {"false", "0", "none", "''", '""', "[]", "{}", ""}
 
 
+#: 纯常量表达式允许出现的字符（**显式白名单**）。
+#: 不能用「不含字母」来判——`_` 不是字母，`__builtins__` 会漏过。
+_CONST_EXPR_CHARS = set("0123456789+-*/%()[]{}<>=!&|^~,.'\" \t")
+
+
+def _const_falsy(cond: str) -> bool | None:
+    """纯常量表达式求值：恒假返回 True，恒真返回 False，**无法静态判定返回 None**。
+
+    为什么需要（2026-10-16 审计实测）：`_is_literal_falsy` 原先只认字面**原子**，
+    于是 `$if: "1 == 2"` 这种纯常量恒假分支没被剪掉，里面的死 `$switch`/`$set`
+    照样满足结构断言——4 条结构断言里 3 条可这样绕。
+
+    **安全**：只对**字符全在白名单内**的短表达式求值，所以不含标识符、
+    不含属性访问、不含函数调用；`__builtins__` 也置空。含任何标识符
+    （如 `request.query.x`、`len([]) > 0`）一律返回 None，不引入执行面。
+    """
+    text = cond.strip()
+    if not text or len(text) > 120 or not set(text) <= _CONST_EXPR_CHARS:
+        return None
+    try:
+        return not eval(text, {"__builtins__": {}}, {})  # noqa: S307 —— 白名单已排除标识符
+    except Exception:  # noqa: BLE001 —— 求值不了就当作无法判定
+        return None
+
+
 def _is_literal_falsy(cond: Any) -> bool:
     if cond is False or cond is None:
         return True
     if isinstance(cond, str):
-        return cond.strip().lower() in _LITERAL_FALSY
+        if cond.strip().lower() in _LITERAL_FALSY:
+            return True
+        return _const_falsy(cond) is True
     return False
 
 

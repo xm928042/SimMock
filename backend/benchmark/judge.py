@@ -6,6 +6,11 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.8：**死分支剪枝扩到纯常量表达式**（2026-10-16）——原先只认字面原子
+  （`false`/`0`/`none`），于是 `$if: "1 == 2"` 这种纯常量恒假分支没被剪，
+  里面的死 `$switch`/`$set` 照样满足结构断言。现用**字符白名单**对
+  不含标识符的短表达式静态求值。**`len([]) > 0` 这类含标识符的仍不剪**
+  （不引入执行面），是已知限制。
 - v3.7：**用例又变了**（2026-10-16，第七轮对抗审计实测 17/17 被骗后修）——
   SQL 面把「宽松界/成员判定」换成**钉住具体列/顺序/映射**（sql-14 加
   `GROUP BY project_id`、sql-16 加 `WHEN method='GET'`、sql-17 加
@@ -88,7 +93,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.7"
+JUDGE_VERSION = "3.8"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
