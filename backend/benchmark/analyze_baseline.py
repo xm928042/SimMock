@@ -43,6 +43,23 @@ def main() -> None:
         if len(versions) > 1:
             print("  ⚠️ **混口径**：这些结果不能横向比，先清掉重跑")
 
+        # 信号 0：**同一模型下不同用例拿到逐字节相同的产出** → 网关/客户端把响应串了
+        # （2026-10-16 实测：180 次 SQL 请求里 8 对交叉，约 4%；模板面 0 对）
+        print("\n-- 信号 0：不同用例拿到相同产出（疑似响应串台）--")
+        crossed = False
+        for name, d in runs.items():
+            by_out: dict[str, list[str]] = collections.defaultdict(list)
+            for r in d["results"]:
+                rounds = r.get("rounds") or []
+                if rounds:
+                    by_out[str(rounds[0].get("output"))[:200]].append(r["case_id"])
+            for out, cids in by_out.items():
+                if len(cids) > 1:
+                    crossed = True
+                    print(f"  ** {name[:20]}: {cids}")
+        if not crossed:
+            print("  （无）")
+
         # 信号 2：跨模型一致性——同一条断言上所有模型都失败
         fails: dict[str, list[str]] = collections.defaultdict(list)
         unstable: dict[str, list[str]] = collections.defaultdict(list)

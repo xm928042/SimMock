@@ -460,7 +460,7 @@
    "tier": "nested",
    "surface": "template",
    "mode": "json",
-   "intent": "会员权益：请求体 level 是 gold 时给 free_shipping 为 true；且当请求体 channel 是 app 时再给 app_only 为 true；且当请求体 auto_renew 为 true 时再给 auto_discount 为 true。level 不是 gold 时 perks 为空对象。",
+   "intent": "会员权益：请求体 level 是 gold 时 **perks 里**给 free_shipping 为 true；且当请求体 channel 是 app 时再给 app_only 为 true；且当请求体 auto_renew 为 true 时再给 auto_discount 为 true。level 不是 gold 时 perks 为空对象。",
    "probes": [
     {
      "name": "gold_app_renew",
@@ -659,7 +659,7 @@
      ]
     }
    ],
-   "notes": "三层条件嵌套。silver 探针抓「忽略 level 一律给权益」；gold_app_plain 抓「auto_renew 条件被漏掉」。"
+   "notes": "三层条件嵌套。silver 探针抓「忽略 level 一律给权益」；gold_app_plain 抓「auto_renew 条件被漏掉」。  **规范明确化（2026-10-16 基线实测）**：原 intent 只在**否定分支**提到 perks（「level 不是 gold 时 perks 为空对象」），肯定分支没写「perks 里」——Kimi 把三个字段放在了顶层，被 `$.perks.free_shipping` 拒。规范只在一处隐含，写清比放宽断言好。"
   },
   {
    "id": "nested-05",

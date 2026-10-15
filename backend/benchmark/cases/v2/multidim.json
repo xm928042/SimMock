@@ -126,7 +126,7 @@
    "tier": "multidim",
    "surface": "template",
    "mode": "json",
-   "intent": "分页列表：page 从 query 取（没传就默认 1），size 从请求体取，两个都回显；items 按 size 的数量生成，每条带 no 序号从 1 开始。",
+   "intent": "分页列表：page 从 query 取（没传就默认 1），size 从请求体取，两个都回显；items 按 size 的数量生成，每条**只有一个** no 序号（从 1 开始）。",
    "probes": [
     {
      "name": "with_page",
@@ -350,7 +350,7 @@
      ]
     }
    ],
-   "notes": "query 值是字符串，回显成 \"2\" 也合理 → one_of 双形态；no_page 探针抓「默认值没生效」。"
+   "notes": "query 值是字符串，回显成 \"2\" 也合理 → one_of 双形态；no_page 探针抓「默认值没生效」。  **规范明确化（2026-10-16 基线实测）**：原 intent 只说「每条带 no 序号从 1 开始」，没说**只有** no；Kimi 的 items 多带了 id/name → 被 `exact_items fields:[\"no\"]` 拒。该用例四个探针一致要求 items **只含** no（这是刻意的：`exact_items` 就是为堵「多带 junk 字段」而加的），所以把规范写清，而不是放宽断言。"
   },
   {
    "id": "multidim-03",
