@@ -757,8 +757,8 @@ def _protocol_section(scan: str, ui_lang: str) -> str:
    ${{vars.interface.xxx}} 接口级变量（当前接口的持久值 + 本次请求期捕获，本次捕获优先）
    ⚠️ 报「变量未定义」**不等于**引用层级写错了：本次试运行不执行前置/后置步骤，接口级
    变量在这里没有样例值是正常的。${{vars.interface.x}} 被判未定义时，不要把它改写成
-   ${{vars.global.x}}（那会把正确的接口级引用改成跨接口共享），也不要用 default 消掉报错。
-   字段缺失的兜底写法：default(表达式, 兜底值)
+   ${{vars.global.x}}（那会把正确的接口级引用改成跨接口共享）。
+   ⚠️ 请求字段的兜底见文末「请求字段的兜底」一节——**未定义会让整份响应失败**。
 6. 可用函数（签名一览，用法见下方命中的函数详情）：
 {function_names_line()}
 
@@ -826,6 +826,33 @@ def _mode_note_section(mode: str) -> str:
     )
 
 
+#: 请求字段兜底规则（实验 2 验证有效，2026-10-15 落地）。
+#:
+#: 为什么必须有：平台对未定义变量 **fail-closed**——`request.json.invoice` 一缺失就
+#: **整份响应渲染失败**，而不是只丢那个字段。而需求里「如果 X 则…」的写法意味着 X
+#: 是**可选**的。实测（口径 2.4 基线）：`nested-07` 三个模型同时三次全挂，归因都是
+#: `undefined_variable`；`complex-05` / `complex-02` 同样。
+#:
+#: 实验 2（`benchmark/variants/field_defaults.json`）在三个模型上把这类失败
+#: **5 条 → 0 条**，final 分别 +16.7 / +10.0 / +3.3pp（前两个超过各自噪声底）。
+#:
+#: ⚠️ **必须以尾段追加**：它当时就是作为尾段被 A/B 测出来的（前缀缓存不受影响，
+#: 见 `is_stable_prefix_ordered`）。改位置等于换了一个没测过的形态。
+_FIELD_DEFAULTS_SECTION = """## 请求字段的兜底（重要，写错会让整份响应失败）
+
+请求体 / query / headers 里的字段**都可能不存在**。直接取 `request.json.x` 时，
+一旦该字段缺失，平台会报「变量未定义」并让**整份响应渲染失败**——
+不是只丢那一个字段，是整份响应都没有。
+
+- 需求里出现「**如果 X 则…**」时，X 缺失就属于「否则」那一支：
+  必须写成 `default(request.json.x, <兜底值>)`，或用 `request.json.x is defined` 判断。
+- 只要某个字段不是需求保证一定存在，**一律用 `default()` 兜底**。
+- 判断条件里的字段同样要兜底：`default(request.json.vip, false) == true`，
+  而不是 `request.json.vip == true`。
+
+"""
+
+
 def build_system_prompt(intent: str = "", knowledge_text: str = "",
                         ui_lang: str = "zh", mode: str = "json") -> str:
     """系统提示词（2026-08-31 知识检索版；2026-10-15 段落化）。
@@ -850,6 +877,8 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
         + _knowledge_section(scan)
         + _tail_section()
         + _mode_note_section(mode)
+        # 尾段追加：与实验 2 测出来的形态保持一致（位置也换了就是换了个没测过的形态）
+        + _FIELD_DEFAULTS_SECTION
     )
 
 

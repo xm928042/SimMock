@@ -1,8 +1,8 @@
-"""生产提示词待落地的两处改动——**已确认有效，等 Deepseek 结果后应用**。
+"""生产提示词的请求字段兜底规则——**已落地**（2026-10-15）。
 
-标 `xfail(strict=True)`：落地后会变 XPASS 报失败，逼我摘标记。
-为什么现在不落地：实验 2 正在跑，它读的是**生产的段落函数**——
-中途改会让 Kimi/Deepseek 用上不同的基础提示词，把实验污染掉。
+实验 2 三模型验证：`undefined_variable` 类失败 5 条 → 0 条，
+final +16.7 / +10.0 / +3.3pp（前两个超过各自噪声底）。
+原以 `xfail(strict=True)` 钉住（当时实验在跑、不能动生产段落），现已摘标记。
 """
 
 import sys
@@ -18,7 +18,6 @@ _PROMPT = build_system_prompt(intent="如果请求体 invoice 为 true 则多加
                               ui_lang="zh", mode="json")
 
 
-@pytest.mark.xfail(strict=True, reason="实验 2 已确认有效（GLM +16.7pp / Kimi +10.0pp），待落地生产")
 def test_production_prompt_states_the_whole_response_fails_on_undefined_variable():
     """现有提示词**从未说明**「变量未定义会让整份响应失败」——不说后果，
     模型没理由警惕 `request.json.invoice` 这种看起来正常的字段访问。
@@ -30,7 +29,6 @@ def test_production_prompt_states_the_whole_response_fails_on_undefined_variable
     assert "字段缺失的兜底" in _PROMPT or "请求字段的兜底" in _PROMPT
 
 
-@pytest.mark.xfail(strict=True, reason="自相矛盾的旧句，待删")
 def test_production_prompt_does_not_discourage_default():
     """现有提示词里 `default()` 的说明**前一句**是「也不要用 default 消掉报错」——
     禁止的语气强于允许，与紧跟其后的「字段缺失的兜底写法：default(...)」直接矛盾。
@@ -40,3 +38,14 @@ def test_production_prompt_does_not_discourage_default():
     「不要用 default」这个错误结论。
     """
     assert "也不要用 default 消掉报错" not in _PROMPT
+
+
+def test_production_section_matches_the_tested_variant():
+    """**发你测过的那一份**：生产段落与实验 2 的变体文本必须逐字一致。
+
+    位置也一致——变体是**尾段**注入，生产也尾段追加。改位置 = 换了个没测过的形态。
+    """
+    from app.services.ai_assist import _FIELD_DEFAULTS_SECTION as prod
+    from benchmark.variants.sections import _FIELD_DEFAULTS_SECTION as variant
+
+    assert prod == variant, "生产与变体文本漂移了——实验结论就不再适用于生产"

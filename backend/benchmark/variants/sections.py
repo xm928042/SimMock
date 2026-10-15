@@ -59,6 +59,8 @@ def render_sections(intent: str = "", knowledge_text: str = "",
         "few_shot": _few_shot_section(spec=None),
         "tail": _tail_section(),
         "mode_note": _mode_note_section(mode),
+        # 默认就有（2026-10-15 起是生产提示词的一部分）；要 A/B 去掉用 disable
+        "field_defaults": _FIELD_DEFAULTS_SECTION,
         "__scan__": scan,
     }
 
@@ -93,8 +95,14 @@ _FIELD_DEFAULTS_SECTION = """## 请求字段的兜底（重要，写错会让整
 
 
 def _field_defaults_section(spec: dict | None = None) -> str:
-    """兜底规则段。spec 未指定时返回空串（基线逐字节不变）。"""
-    if not spec or not spec.get("field_defaults"):
+    """兜底规则段。**默认就有**（2026-10-15 起它已是生产提示词的一部分，
+    见 `app/services/ai_assist.py::_FIELD_DEFAULTS_SECTION`）。
+
+    实验 2 已验证有效（三模型 `undefined_variable` 失败 5 → 0），所以它从
+    「候选变体」变成了「默认配置」。要 A/B **去掉**它，用
+    `{"disable": ["field_defaults"]}`。
+    """
+    if spec and spec.get("disable") and "field_defaults" in spec["disable"]:
         return ""
     return _FIELD_DEFAULTS_SECTION
 
@@ -157,8 +165,7 @@ def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
     disable = set(spec.get("disable") or []) - set(NEVER_DISABLE)
     if spec.get("few_shot"):
         parts["few_shot"] = _few_shot_section(spec)
-    if spec.get("field_defaults"):
-        parts["field_defaults"] = _field_defaults_section(spec)
+    parts["field_defaults"] = _field_defaults_section(spec)
     if spec.get("compact_fn_catalog"):
         parts["protocol"] = _compact_catalog(
             parts.get("protocol", ""), spec["compact_fn_catalog"], parts.get("__scan__", ""))

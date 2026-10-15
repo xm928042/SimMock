@@ -6,6 +6,10 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v2.5：**生产提示词变了**（2026-10-15）——落地实验 2 验证有效的
+  「请求字段的兜底」规则（尾段追加）+ 删掉自相矛盾的「也不要用 default 消掉报错」。
+  ⚠️ 这个版本号覆盖的是**被测配置**（判定层 + 生产提示词），不只是判定层——
+  提示词变了，2.4 的通过率就不再是生产配置的数字。跨版本不可比。
 - v2.4：三轮独立审计修复**全量**（2026-10-15）——template_contains 改 AST 判 $ 指令
   （含死分支剪枝）、新增 exact_items / eq_request / contains_request / num_kind /
   near_now、asserts.py 27 条实现缺陷、$set 用例补 template_asserts、
@@ -34,7 +38,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "2.4"
+JUDGE_VERSION = "2.5"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
