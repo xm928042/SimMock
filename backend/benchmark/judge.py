@@ -2,6 +2,7 @@
 
 口径版本（策略 v2 硬规则：判定代码改动 → +1 → 重跑基线，跨版本数字不可比）：
 - v2.1：审计补强后（lookup_eq / fail-closed / 换值探针 / 形态强化）
+- v2.2：新增 lint_unquoted_expression（裸表达式）—— 改了 assist() 的行为，故升版本
 
 渲染模板 → 逐探针断言 → 跨探针断言 → 用例级判定与归因码。
 渲染用平台真实引擎（与生产同源）；断言用 asserts.py（纯机械）。
@@ -22,7 +23,7 @@ from typing import Any
 
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "2.1"
+JUDGE_VERSION = "2.2"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
