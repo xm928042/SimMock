@@ -270,3 +270,17 @@ def test_summary_excludes_upstream_from_semantic_denominator():
     assert s["n"] == 4 and s["n_clean"] == 2, "上游故障要排除出分母"
     assert s["semantic_ok_clean"] == 0.5, "剔除上游后：1 过 / 2 有效 = 0.5"
     assert s["semantic_ok"] == 0.25, "含上游的旧口径保留，便于对照"
+
+
+def test_exception_attribution_uses_error_class_not_hardcoded_upstream():
+    """异常归因不能硬编码 upstream——否则任何异常都剔出分母，虚高 clean 通过率。
+
+    2026-10-15 自查发现：`except Exception` 分支原写死 `upstream:`，
+    连「intent 不能为空」这类业务错都会被当成环境故障。
+    """
+    import inspect
+
+    from benchmark import runner
+    src = inspect.getsource(runner.run_template_case)
+    assert '_cls = _error_class(' in src, "异常分支必须走 _error_class"
+    assert 'f"upstream:{type(e).__name__}' not in src, "不能硬编码 upstream 前缀"

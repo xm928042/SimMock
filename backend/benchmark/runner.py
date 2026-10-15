@@ -113,9 +113,12 @@ async def run_template_case(session, case: dict, override: dict, max_attempts: i
                 "elapsed_s": round(CASE_TIMEOUT_S, 1), "rounds": rounds,
                 **summarize_tokens(rounds)}
     except Exception as e:  # noqa: BLE001 —— 单条崩溃不该拖垮整轮
+        # ⚠️ 不能硬编码 `upstream:` —— 任何异常都算环境故障会**虚高 clean 通过率**
+        # （2026-10-15 自查发现）。用 _error_class 按错误内容分类。
+        _cls = _error_class(f"{type(e).__name__}: {e}")
         return {"case_id": case["id"], "tier": case["tier"], "surface": "template",
                 "render_ok": False, "semantic_ok": False, "first_pass": False,
-                "attempts": len(rounds), "attribution": f"upstream:{type(e).__name__}: {e}",
+                "attempts": len(rounds), "attribution": f"{_cls}:{type(e).__name__}: {e}",
                 "elapsed_s": round(time.perf_counter() - started, 2), "rounds": rounds,
                 **summarize_tokens(rounds)}
 
@@ -167,9 +170,10 @@ async def run_sql_case(session, case: dict, override: dict, max_attempts: int) -
                 "elapsed_s": round(CASE_TIMEOUT_S, 1), "rounds": rounds,
                 **summarize_tokens(rounds)}
     except Exception as e:  # noqa: BLE001
+        _cls = _error_class(f"{type(e).__name__}: {e}")   # 同 template：不硬编码 upstream
         return {"case_id": case["id"], "tier": case["tier"], "surface": "sql",
                 "run_ok": False, "semantic_ok": False, "first_pass": False,
-                "attempts": len(rounds), "attribution": f"upstream:{type(e).__name__}: {e}",
+                "attempts": len(rounds), "attribution": f"{_cls}:{type(e).__name__}: {e}",
                 "elapsed_s": round(time.perf_counter() - started, 2), "rounds": rounds,
                 **summarize_tokens(rounds)}
 
