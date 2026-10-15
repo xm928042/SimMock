@@ -78,13 +78,21 @@ async def run_template_case(session, case: dict, override: dict, max_attempts: i
     """跑一条模板用例：生成 → 逐探针判定 → 归因。"""
     from app.services.ai_assist import assist
 
+    # ⚠️ `assist()` 的自我校验必须拿到**探针级的请求上下文**。
+    # v2 用例把上下文放在 probes 里，case 级没有 `context` —— 原先传 None 会让
+    # assist 用空上下文渲染：模板里所有 `request.json.x` 都报「变量未定义」，
+    # 于是回喂环路一直在追一个**幻影错误**（2026-10-15 实跑发现：
+    # 24 条用例出现「判定通过却归因 render_fail」的矛盾，且每条用例耗时 170-190s）。
+    probe = (case.get("probes") or [{}])[0]
     rounds: list[dict] = []
     started = time.perf_counter()
     try:
         result = await asyncio.wait_for(
             assist(session=session, project_id=None, intent=case["intent"],
-                   mode=case.get("mode", "json"), context=case.get("context"),
-                   sample_vars=case.get("sample_vars"), max_attempts=max_attempts,
+                   mode=case.get("mode", "json"),
+                   context=case.get("context") or probe.get("context"),
+                   sample_vars=case.get("sample_vars") or probe.get("sample_vars"),
+                   max_attempts=max_attempts,
                    attempt_logger=_rounds_logger(rounds), override=override),
             timeout=CASE_TIMEOUT_S,
         )

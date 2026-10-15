@@ -150,3 +150,19 @@ def test_attribution_prefers_assist_error_over_rejudge():
     assert "assist_error" in src
     assert 'if not result.get("render_ok") and result.get("error")' in src, (
         "归因必须优先采用 assist() 的错误（含 lint），而不是 judge_case 的渲染错误")
+
+
+def test_template_case_passes_probe_context_to_assist():
+    """`assist()` 的自我校验必须拿到探针级上下文。
+
+    实跑踩到：v2 用例的上下文在 probes 里、case 级没有 `context`，
+    原先传 None → assist 用空上下文渲染 → 所有 `request.json.x` 报「变量未定义」
+    → 回喂环路追幻影错误（24 条「判定通过却归因 render_fail」的矛盾）。
+    """
+    import inspect
+
+    from benchmark import runner
+    src = inspect.getsource(runner.run_template_case)
+    assert 'case.get("context") or probe.get("context")' in src, \
+        "assist 必须回落到探针级 context"
+    assert 'probe.get("sample_vars")' in src, "sample_vars 同样要回落"
