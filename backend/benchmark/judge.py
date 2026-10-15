@@ -6,6 +6,10 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.5：**用例又变了**（2026-10-15）——补 uuid 长短形态正则
+  （complex-01 push_id 要短 uuid、complex-02 order_id 要完整 uuid；
+  原先零形态断言或宽松到两者都放行）+ nested-08 补「维护态 × feature_flag=on」探针
+  （原先 4 个探针没有一个覆盖该组合，分支顺序错可全绿通过）。
 - v3.4：**SQL 面补值级断言**（2026-10-15）——新增 `cell_cmp` / `cell_regex` /
   `cell_all_in`，修掉「骨架对、值写错」这类候选 **100% 漏判**（实测 10/10）。
 - v3.3：**两处生产提示词/lint 修了**（2026-10-15，均来自「审落地产物」的审计）——
@@ -73,7 +77,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.4"
+JUDGE_VERSION = "3.5"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(

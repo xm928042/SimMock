@@ -1171,6 +1171,33 @@
        "path": "$.new_feature"
       }
      ]
+    },
+    {
+     "name": "maintenance_flag_on",
+     "context": {
+      "method": "GET",
+      "path": "/status"
+     },
+     "sample_vars": {
+      "global": {
+       "service_mode": "maintenance",
+       "maintenance_msg": "系统维护中"
+      },
+      "interface": {
+       "feature_flag": "on"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.status",
+       "op": "eq",
+       "value": "down"
+      },
+      {
+       "path": "$.new_feature",
+       "op": "absent"
+      }
+     ]
     }
    ],
    "notes": "数据银行变量（global + interface 两层）+ 嵌套条件。**每个探针都提供完整命名空间**，只让被考察的变量变化——否则模板一旦引用 vars.interface 就会在别的探针上渲染失败，考的是「有没有碰这个命名空间」而不是需求本身（实跑发现，已修）。"

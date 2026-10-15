@@ -82,6 +82,15 @@
        "path": "$.items",
        "op": "distinct_items",
        "sub_path": "amount"
+      },
+      {
+       "path": "$.items",
+       "op": "all_items",
+       "sub_path": "push_id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f]{6,8}$"
+       }
       }
      ]
     },
@@ -299,6 +308,15 @@
       {
        "op": "exists",
        "path": "$.items[0].push_id"
+      },
+      {
+       "path": "$.items",
+       "op": "all_items",
+       "sub_path": "push_id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f]{6,8}$"
+       }
       }
      ]
     }
@@ -381,6 +399,15 @@
        "path": "$.orders[0].amount",
        "op": "max_decimals",
        "value": 2
+      },
+      {
+       "path": "$.orders",
+       "op": "all_items",
+       "sub_path": "order_id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+       }
       }
      ]
     },
@@ -445,6 +472,15 @@
        "path": "$.orders",
        "op": "len_eq",
        "value": 5
+      },
+      {
+       "path": "$.orders",
+       "op": "all_items",
+       "sub_path": "order_id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+       }
       }
      ]
     }
