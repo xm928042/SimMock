@@ -65,3 +65,21 @@ async def pick_provider(session: Any, selector: str) -> list[Any]:
         names = ", ".join(sorted(r.name for r in rows))
         raise ValueError(f"没有名为 {selector!r} 的配置。可用：{names}")
     return matched
+
+
+def route_variants(model: str) -> list[str]:
+    """同一模型的多条链路：`cn:X` ↔ `global:X`（实测前缀互换可切换，2026-10-15）。
+
+    `cn:` 路由会被网关限流（429 queue.full），`global:` 路由正常——
+    双路由 + 自动切换是用户要求的可用性设计。
+    """
+    if model.startswith("cn:"):
+        return [model, "global:" + model[3:]]
+    if model.startswith("global:"):
+        return [model, "cn:" + model[7:]]
+    return [model]
+
+
+def override_for_model(base_override: dict, model: str) -> dict:
+    """基于主 override 换一个模型名（其余连接信息不变）。"""
+    return {**base_override, "model": model}

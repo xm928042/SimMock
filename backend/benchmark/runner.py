@@ -311,6 +311,11 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
 
     repeat = max(1, getattr(args, "repeat", 1) or 1)
 
+    # 双路由：主链路被限流/故障时自动切另一条（用户要求，2026-10-15）
+    from benchmark.providers import override_for_model, route_variants
+    routes = route_variants(provider_row.model)
+    fallback = override_for_model(override, routes[1]) if len(routes) > 1 else None
+
     async def one(sess, case):
         """跑一条用例（含重复采样）。**必须传自己的 session**——见下方并发说明。"""
         nonlocal spent
@@ -318,6 +323,12 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
         for _ in range(repeat):
             if args.surface in ("template", "all") and case.get("surface") == "template":
                 r = await run_template_case(sess, case, override, args.max_attempts)
+                if fallback and is_upstream_failure(r.get("attribution")):
+                    # 主链路异常（429/超时/无文本）→ 切另一条链路重试
+                    r2 = await run_template_case(sess, case, fallback, args.max_attempts)
+                    r2["failover"] = True
+                    r2["primary_attribution"] = r.get("attribution")
+                    r = r2
             else:
                 r = await run_sql_case(sess, case, override, args.max_attempts)
             spent += r.get("effective_input") or 0

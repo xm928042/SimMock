@@ -54,3 +54,23 @@ def test_safe_name_strips_path_unsafe_chars():
     assert safe_name(row) == "4-MiniMax-M3"
     weird = _Row(id=7, name="a/b c:d")
     assert "/" not in safe_name(weird) and " " not in safe_name(weird)
+
+
+def test_route_variants_swaps_prefix():
+    """双路由：cn:X ↔ global:X（实测前缀互换可切链路）。"""
+    from benchmark.providers import override_for_model, route_variants
+    assert route_variants("cn:glm-5.3") == ["cn:glm-5.3", "global:glm-5.3"]
+    assert route_variants("global:gpt-5.5") == ["global:gpt-5.5", "cn:gpt-5.5"]
+    assert route_variants("plain-model") == ["plain-model"]
+    ov = override_for_model({"api_key": "k", "base_url": "u", "model": "cn:x"}, "global:x")
+    assert ov["model"] == "global:x" and ov["api_key"] == "k" and ov["base_url"] == "u"
+
+
+def test_runner_has_failover_on_upstream_failure():
+    """runner 必须在主链路 upstream 失败时自动切另一条链路。"""
+    import inspect
+
+    from benchmark import runner
+    src = inspect.getsource(runner._run_provider)
+    assert "route_variants" in src and "fallback" in src
+    assert 'is_upstream_failure(r.get("attribution"))' in src, "按 upstream 归因触发切换"
