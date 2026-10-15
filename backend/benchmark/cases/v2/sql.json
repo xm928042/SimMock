@@ -190,6 +190,247 @@
     }
    ],
    "notes": "COUNT 聚合 + 捕获建议形态。rows_eq 1 抓「返回多行明细而非一行总数」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
+  },
+  {
+   "id": "sql-07",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "列出所有接口用到的 HTTP 方法，去掉重复，只返回一列叫 method。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "method"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bDISTINCT\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bFROM\\s+`?mockplat_apis`?\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-08",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "统计每个项目下有多少个接口，只保留接口数大于 10 的项目，返回项目 id（列名 id）和接口数（列名 cnt）。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_include",
+     "value": [
+      "id",
+      "cnt"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bGROUP\\s+BY\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bHAVING\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": ">\\s*10\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-09",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "找出接口 path 里包含 user 字样的接口，返回 id 和 path，最多 5 条。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "path"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIKE\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIMIT\\s+5\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bFROM\\s+`?mockplat_apis`?\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-10",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "查出 method 是 GET 或 POST 的接口，返回 id 和 method，按 id 升序取前 8 条。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "method"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bIN\\s*\\(\\s*'GET'"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bORDER\\s+BY\\s+`?id`?\\s+ASC\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIMIT\\s+8\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-11",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "按 project_id 升序、同一个项目里再按 id 降序排列接口，返回 id、project_id、path，最多 6 条。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "project_id",
+      "path"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bORDER\\s+BY\\s+`?project_id`?\\s+ASC\\s*,\\s*`?id`?\\s+DESC\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIMIT\\s+6\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-12",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "分页取接口，每页 5 条，取第 3 页（跳过前 10 条），返回 id 和 path。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "path"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIMIT\\s+5\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bOFFSET\\s+10\\b"
+    },
+    {
+     "op": "rows_eq",
+     "value": 5
+    }
+   ]
+  },
+  {
+   "id": "sql-13",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "查出已经写了描述的项目，返回 id 和 name。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "name"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bIS\\s+NOT\\s+NULL\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bFROM\\s+`?mockplat_projects`?\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-14",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "统计接口表里接口数量的最大值、最小值和平均值，返回三列分别叫 max_cnt、min_cnt、avg_cnt（按项目分组后取）。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_include",
+     "value": [
+      "max_cnt",
+      "min_cnt",
+      "avg_cnt"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bMAX\\s*\\("
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bMIN\\s*\\("
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bAVG\\s*\\("
+    },
+    {
+     "op": "rows_eq",
+     "value": 1
+    }
+   ]
   }
  ]
 }

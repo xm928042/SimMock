@@ -1,0 +1,3 @@
+{
+ "sql": "SELECT id, path FROM mockplat_apis WHERE path LIKE '%user%' LIMIT 5;"
+}

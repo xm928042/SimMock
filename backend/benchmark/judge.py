@@ -6,6 +6,11 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v2.9：**SQL 面用例扩了**（2026-10-15）——6 条 → 14 条（补 DISTINCT / HAVING /
+  LIKE / IN / 多列排序 / LIMIT+OFFSET / IS NOT NULL / 聚合嵌套）。每条都用**手写的
+  正确 SQL** 实测验证过断言可满足。
+  ⚠️ **模板面用例与断言一字未改** → 2.8 的**模板面**数字仍然有效；
+  **SQL 面**的 2.8 数字被取代。
 - v2.8：**生产提示词又变了**（2026-10-15）——落地实验 1 的 4 条 few-shot 示例
   （插在 knowledge 与 tail 之间，与测出来的形态逐字一致）。三模型 one_shot 全升、
   final 无一退化、token 中性偏降；Kimi +23.3pp 超噪声底、7 条翻转全正。
@@ -49,7 +54,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "2.8"
+JUDGE_VERSION = "2.9"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
