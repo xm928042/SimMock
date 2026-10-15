@@ -61,3 +61,34 @@ nested 7/7 · 7/7，simple 4/4 · 4/4。
 | 时间 | bug | 影响 | 修复 |
 |---|---|---|---|
 | 阶段 1 中 | `except Exception` 分支硬编码 `upstream:` | 任何异常都剔出分母，**虚高 clean 通过率**（GPT-5.6-Luna 3 条「响应缺少文本」被误剔） | 改走 `_error_class` 按内容分类；基线用新代码重跑 |
+
+---
+
+## 环境适配：双路由故障转移（用户要求，2026-10-15）
+
+**问题**：`cn:` 路由被网关限流（连续直测 6 次全 `429 queue.full.title`），
+而 `global:` 路由正常。一度误判为「我的并发压满队列」（还把并发从 4 降到 2），
+实测证明是**路由级**限流。
+
+**做法**（用户要求「cn 和 global 都配上，异常时切另一条链路」）：
+
+```python
+route_variants("cn:glm-5.3")    → ["cn:glm-5.3", "global:glm-5.3"]
+route_variants("global:gpt-5.5") → ["global:gpt-5.5", "cn:gpt-5.5"]
+```
+
+主链路出现 **upstream 类失败**（429 / 超时 / 响应无文本）时，自动用另一条链路重跑同一用例；
+结果里记 `failover=True` 与 `primary_attribution`，便于事后区分「本来就能过」与「靠兜底才过」。
+
+**实测可用性**：`global:` 前缀互换对多数模型有效（glm-5.3 / kimi-k2.6 / deepseek-v4.1-flash /
+minimax-m3 均通）；`global:deepseek-v4-pro` 无此路由（切换会失败，属正常）。
+
+**基线配置**（双路由）：
+
+| 模型 | 主链路 | 兜底 |
+|---|---|---|
+| GLM-5.3 | `cn:glm-5.3` | `global:glm-5.3` |
+| Kimi-K2.6 | `cn:kimi-k2.6` | `global:kimi-k2.6` |
+| Deepseek-V4.1-Flash | `cn:deepseek-v4.1-flash` | `global:deepseek-v4.1-flash` |
+| GPT-5.6-Luna | `global:gpt-5.6-luna` | `cn:gpt-5.6-luna` |
+| GPT-5.5 | `global:gpt-5.5` | `cn:gpt-5.5` |
