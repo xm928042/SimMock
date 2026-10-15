@@ -1,0 +1,3 @@
+{
+ "sql": "SELECT COUNT(DISTINCT path) AS path_kinds FROM mockplat_apis;"
+}

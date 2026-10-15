@@ -1,0 +1,3 @@
+{
+ "sql": "SELECT id, CONCAT(name, ' (', code, ')') AS label FROM mockplat_projects LIMIT 5;"
+}

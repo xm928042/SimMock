@@ -1,0 +1,3 @@
+{
+ "sql": "SELECT p.id AS id, p.name AS name, COUNT(a.id) AS cnt FROM mockplat_projects p LEFT JOIN mockplat_apis a ON a.project_id = p.id GROUP BY p.id, p.name;"
+}
