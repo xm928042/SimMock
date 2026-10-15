@@ -29,6 +29,33 @@ from benchmark.reference import load_cases  # noqa: E402
 from benchmark.runner import CASE_TIMEOUT_S, summarize  # noqa: E402
 
 
+def _describe_expect(exp: dict) -> str:
+    """把一条 expect 说成人话。新 op 没有 `value` 字段，直接拼会打印 `None`。"""
+    op, path = exp.get("op"), exp.get("path")
+    if op == "all_items":
+        inner = exp.get("inner") or {}
+        return (f"`{path}` 的**每个元素**都要满足 `{exp.get('sub_path')}` "
+                f"{_describe_expect(inner)}")
+    if op == "distinct_items":
+        return f"`{path}` 里每个元素的 `{exp.get('sub_path')}` 必须**两两不同**"
+    if op == "keys_subset":
+        return f"顶层键**不能超出** {exp.get('value')}（多一个都不行）"
+    if op == "keys_eq":
+        return f"顶层键**必须恰好是** {exp.get('value')}"
+    if op == "lookup_eq":
+        return (f"`{path}` 里 `{exp.get('key_field')}`={exp.get('key_value')!r} 的那条，"
+                f"其 `{exp.get('value_field')}` 应为 {exp.get('value')!r}")
+    if op in ("eq_path", "num_offset"):
+        return f"`{path}` 与 `{exp.get('value_path')}` 的关系应为 {op} {exp.get('offset', '')}"
+    val = exp.get("value", exp.get("value_path", ""))
+    extra = ""
+    if "min" in exp or "max" in exp:
+        extra = f" [{exp.get('min')}, {exp.get('max')}]"
+    # 递归调用时没有 path（相对元素）——不要打印 `None`
+    where = f"`{path}` " if path else ""
+    return f"{where}期望 `{op}` {val!r}{extra}"
+
+
 def build_probe_feedback(case: dict, verdict: dict) -> str:
     """把判定结果翻译成模型能用的**探针级**修复指令。"""
     lines = ["你的模板能渲染，但**在具体请求下的输出不符合需求**。逐条对照：", ""]
@@ -43,13 +70,17 @@ def build_probe_feedback(case: dict, verdict: dict) -> str:
             lines.append(f"- 渲染失败：{probe.get('error')}")
             lines.append("")
             continue
+        expects = spec.get("expect") or []
         for a in probe.get("asserts") or []:
             if a.get("ok"):
                 continue
-            exp = next((e for e in spec.get("expect") or []), {})
-            lines.append(f"- `{exp.get('path')}` 期望 `{exp.get('op')}` "
-                         f"{exp.get('value', exp.get('value_path', ''))}，"
-                         f"**实际不符**：{a.get('detail')}")
+            # ⚠️ 必须用断言记录里的 `index` 取**真正失败**的那条。
+            # 原先写的是 `next((e for e in expects), {})` —— 永远取第一条，
+            # 而绝大多数探针有多条断言，于是回喂给模型的对照表是**错的**
+            # （2026-10-15 发现；这很可能就是「探针回喂只救回 1 条」的真正原因）。
+            i = a.get("index")
+            exp = expects[i] if isinstance(i, int) and 0 <= i < len(expects) else {}
+            lines.append(f"- {_describe_expect(exp)}，**实际不符**：{a.get('detail')}")
         lines.append("")
     if case.get("cross_probes"):
         lines.append("### 跨探针要求")
