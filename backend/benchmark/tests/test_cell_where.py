@@ -113,3 +113,26 @@ def test_sql_absent_is_case_insensitive_and_whitespace_tolerant():
                                 {"run_ok": True, "sql": "SELECT count( * ) AS c FROM t",
                                  "sample_rows": [{"c": 1}]}, 20)
     assert not ok
+
+
+def test_set_ops_fail_closed_when_result_is_truncated():
+    """结果被 `max_rows` 截断时，集合类断言只看得到前 N 行 → **不可判定**，必须失败。
+
+    2026-10-16 第九轮审计：`cell_set_eq` 读 `sample_rows`（上限 20），而 `rows_eq`
+    读 `row_count`。两个口径不一致 → 18 行的结果把 6 个成员全塞进 20 行窗口内，
+    集合相等就成立；反过来也会报出「少了 28/29/30」这种**方向对但理由错**的失败
+    （它们只是落在第 20 行之后）。
+    """
+    from benchmark.judge import _eval_sql_assert
+
+    spec = {"op": "cell_set_eq", "path": "rows[*].id", "value": [1, 2]}
+    # 未被截断：正常判定
+    ok, d, _ = _eval_sql_assert("cell_set_eq", spec["value"], spec,
+                                {"run_ok": True, "sample_rows": [{"id": 1}, {"id": 2}],
+                                 "row_count": 2, "row_cap": 20}, 20)
+    assert ok, d
+    # 被截断（row_count 50 > 采样 2 行）：不可判定 → 失败
+    ok, d, _ = _eval_sql_assert("cell_set_eq", spec["value"], spec,
+                                {"run_ok": True, "sample_rows": [{"id": 1}, {"id": 2}],
+                                 "row_count": 50, "row_cap": 20}, 20)
+    assert not ok and "截断" in d

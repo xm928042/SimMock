@@ -222,7 +222,7 @@ def test_live_else_under_runtime_if_still_counts():
     tpl = json.dumps({
         "$if": "default(request.query.plan, '') == 'pro'",
         "$then": {"limit": 100},
-        "$else": {"$set": {"tier": "basic"}},
+        "$else": {"$set": {"tier": "basic"}, "v": "${tier}"},
     }, ensure_ascii=False)
     ok, _ = check_template_assert(tpl, {"op": "template_contains", "value": "$set"})
     assert ok, "运行期条件（含标识符）下的 $else 是活分支，不该被剪"

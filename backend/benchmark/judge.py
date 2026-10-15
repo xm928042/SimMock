@@ -116,7 +116,20 @@ from benchmark.asserts import PathError, check_assert, check_cross_probe
 #: 不钉拼写（`id = 2` 接受 `id IN (2)`；`CASE` 接受 `IF()`；`ORDER BY id` 接受 `ORDER BY p.id`）；
 #: 值断言在 intent 未定序时一律用 `cell_set_eq`（集合）而不是 `rows[0]`。
 #: 守卫：`benchmark/tests/test_false_negatives.py` + `false_negative_corpus.json`（26 条）。
-JUDGE_VERSION = "4.2"
+#: 4.3（2026-10-16，第九轮独立对抗审计）——**双向收口**：这一轮同时修了漏判与误杀。
+#: 审计实测 15 条真漏网 + 6 条真误杀（其中 4 条 4.2 之后仍在）。
+#: 漏判侧：sql-03/04 补 `rows_eq`（收窄/塞额外行/全硬编码）、sql-04 换回**有判别力**的
+#: 行级锚点（我 4.2 换上的 `cell_all_in` 判别力为零，自反连接全过）、sql-15 补
+#: `rows_eq`（`cell_set_eq` 对重复行天然失明，而 intent 明写「去重」）、
+#: 模板面 `_literal_truth` 支持字面量关键字（`not true`/`0b0` 原先不剪）+
+#: `$set` 增加「声明了但从未被读取」检查（惰性 `$set` 骗过纯存在性检查）。
+#: 误杀侧：sql-06 接受 `COUNT(1)`/结尾分号、sql-13 接受 `NOT(… IS NULL)`、
+#: sql-14 放宽 AVG 窄带、sql-09/12 接受 `INSTR`/`LIMIT 10,5`。
+#: 健全性：集合类断言在结果被截断时 **fail-closed**（原先只看前 20 行采样）。
+#: **删掉** sql-19 的 `sql_absent COUNT(*)`——它被等价拼写绕过，又误杀正确的
+#: 相关子查询与含注释的 SQL；开发库 0 孤儿项目使该语义**原理上不可观测**，
+#: 用例不再假装能测它，改为显式记录盲区。
+JUDGE_VERSION = "4.3"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
@@ -416,6 +429,14 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
                 return False, f"{x!r} 不大于 {y!r}", extra
         return True, "", extra
     if op in ("cell_eq", "cell_set_eq"):
+        # 结果被 `max_rows` 截断时**只看得到前 N 行** → 集合/全列断言不可判定，
+        # 必须失败而不是拿部分行下结论（2026-10-16 第九轮审计：18 行的结果把
+        # 6 个成员全塞进 20 行采样窗口，集合相等就成立了）。
+        _rows_all = result.get("sample_rows") or []
+        _rc = result.get("row_count")
+        if isinstance(_rc, int) and _rc > len(_rows_all):
+            return False, (f"结果被截断（{_rc} 行，只采样到 {len(_rows_all)} 行），"
+                           f"{op} 无法判定（fail-closed）"), extra
         # 精确相等 / 集合相等。`cell_cmp` 只收数字，字符串列（name/path/method/
         # kind/label）此前**没有任何精确相等断言**——这正是审计里「列选错、
         # 列互换」那一族 7 条全过的直接原因。

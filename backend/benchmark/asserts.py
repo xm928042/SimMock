@@ -641,6 +641,11 @@ def _template_directive_keys(template: str) -> set[str] | None:
 _LITERAL_FALSY = {"false", "0", "none", "''", '""', "[]", "{}", ""}
 
 
+#: Jinja / Python 的字面量关键字（**仅这些标识符**才允许出现在常量表达式里）
+_CONST_LITERALS = {"true": "True", "false": "False", "none": "None",
+                   "True": "True", "False": "False", "None": "None"}
+_CONST_KEYWORDS = {"not", "and", "or"}
+
 #: 纯常量表达式允许出现的字符（**显式白名单**）。
 #: 不能用「不含字母」来判——`_` 不是字母，`__builtins__` 会漏过。
 _CONST_EXPR_CHARS = set("0123456789+-*/%()[]{}<>=!&|^~,.'\" \t")
@@ -658,10 +663,29 @@ def _const_falsy(cond: str) -> bool | None:
     （如 `request.query.x`、`len([]) > 0`）一律返回 None，不引入执行面。
     """
     text = cond.strip()
-    if not text or len(text) > 120 or not set(text) <= _CONST_EXPR_CHARS:
+    if not text or len(text) > 120:
         return None
+    if set(text) <= _CONST_EXPR_CHARS:
+        expr = text                                    # 路径 1：纯符号 + 十进制数字
+    else:
+        # 路径 2（2026-10-16 第九轮审计补）：`0b0` / `not true` / `not False` 这类
+        # **字面常量**原白名单不含字母 → 一律判 None → 死分支不剪，攻击者把
+        # `$switch`/`$set` 藏进 `{"$if": "not true", "$else": …}` 就能白拿结构断言
+        # （实测 T2/T3 两条都骗过）。这里放行**只含字面量关键字**的表达式：
+        # 出现任何其它标识符（`request.x`、`len(...)`）立刻返回 None。
+        # 先剥掉数字字面量（含 `0b0` / `0o7` / `0xFF` 前缀）——它们的字母不是标识符
+        rest = re.sub(r"0[bBoOxX][0-9a-fA-F_]+|\d[\d_]*\.?[\d_]*(?:[eE][-+]?\d+)?", "", text)
+        ids = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", rest)
+        if not all(i in _CONST_LITERALS or i in _CONST_KEYWORDS for i in ids):
+            return None
+        if not set(re.sub(r"[A-Za-z_][A-Za-z0-9_]*", "", rest)) <= _CONST_EXPR_CHARS:
+            return None
+        expr = re.sub(r"\b(true|false|none)\b",
+                      lambda m: _CONST_LITERALS[m.group(1)], text)
+        if not re.fullmatch(r"[\s()\[\]{}+\-*/%<>=!&|^~,.'\"\w]*", expr):
+            return None
     try:
-        return not eval(text, {"__builtins__": {}}, {})  # noqa: S307 —— 白名单已排除标识符
+        return not eval(expr, {"__builtins__": {}}, {})  # noqa: S307 —— 白名单已排除标识符
     except Exception:  # noqa: BLE001 —— 求值不了就当作无法判定
         return None
 
@@ -699,6 +723,49 @@ def _is_literal_falsy(cond: Any) -> bool:
     return _literal_truth(cond) is False
 
 
+def _template_set_vars(template: str) -> tuple[list[str], str]:
+    """收集模板里 `$set` 声明的变量名，以及所有**表达式文本**（`$if` 条件 + `${…}`）。
+
+    `$set` 的"有没有"和"用没用"是两件事（2026-10-16 第九轮审计）：
+    `{"$set": {"unused_marker": "0"}, …把逻辑全部内联…}` 能让
+    `template_contains "$set"` 通过，而 intent 要的是「先把 count 存成 n」——
+    `$set` 从未被读过。实测 nested-06 / nested-09 都这样被骗过。
+    """
+    try:
+        doc = json.loads(template)
+    except Exception:  # noqa: BLE001 —— text 模板
+        return [], ""
+    names: list[str] = []
+    exprs: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == "$set" and isinstance(v, dict):
+                    names.extend(str(x) for x in v)
+                    for ev in v.values():
+                        if isinstance(ev, str):
+                            exprs.append(ev)
+                    continue
+                if k == "$if" and isinstance(v, str):
+                    exprs.append(v)
+                walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x)
+        elif isinstance(node, str):
+            exprs.extend(re.findall(r"\$\{(.*?)\}", node))
+
+    walk(doc)
+    return names, "\n".join(exprs)
+
+
+def _unused_set_vars(template: str) -> list[str]:
+    """`$set` 声明了但从未在表达式里被读到的变量名。"""
+    names, exprs = _template_set_vars(template)
+    return [n for n in names if not re.search(rf"\b{re.escape(n)}\b", exprs)]
+
+
 def check_template_assert(template: str, spec: dict) -> tuple[bool, str]:
     """模板级**结构**断言：看模板文本/结构，不看渲染产物。
 
@@ -733,7 +800,15 @@ def check_template_assert(template: str, spec: dict) -> tuple[bool, str]:
         present = (value in hay) if hay is not None else (value in template)
 
     if op == "template_contains":
-        return (True, "") if present else (
-            False, f"模板里没有 {value!r}，但需求要求使用它")
+        if not present:
+            return False, f"模板里没有 {value!r}，但需求要求使用它"
+        if value == "$set":
+            # 「声明了」≠「用了」。惰性 `$set`（存一个从不被读的常量）能骗过
+            # 纯存在性检查，而 intent 要的是「先把 X 存成 n」。
+            unused = _unused_set_vars(template)
+            if unused:
+                return False, (f"`$set` 声明了但从未被读取的变量：{unused}"
+                               f"——需求要求用它，不是摆一个空壳")
+        return True, ""
     return (True, "") if not present else (
         False, f"模板里不该出现 {value!r}")

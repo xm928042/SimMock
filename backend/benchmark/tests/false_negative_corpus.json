@@ -8,34 +8,189 @@
     "而且与漏判是**相反方向**的同一类错误：判定层在测「像不像我写的」而不是「对不对」。",
     "",
     "⚠️ 本语料必须**每轮外部刷新**（硬规则 1）。同一批变体反复跑会退化成自我确认。",
-    "⚠️ 新增断言时先跑这个文件：收紧一个界很容易顺手把正确写法也拒掉。"
+    "⚠️ 新增断言时先跑这个文件：收紧一个界很容易顺手把正确写法也拒掉。",
+    "覆盖：第九轮审计指出语料只覆盖 14/20 个用例，且 sql-19 的变体恰好避开了 sql_absent 的边界，既没测出 COUNT(1) 漏网、也没测出相关子查询/注释被误杀。现已补齐全部 20 个用例，并把审计实测的 6 条误杀原样纳入。"
   ],
   "variants": [
-    ["sql-01", "IN 代替 =", "SELECT name FROM mockplat_projects WHERE id IN (2)"],
-    ["sql-01", "表别名", "SELECT p.name FROM mockplat_projects AS p WHERE p.id = 2"],
-    ["sql-02", "无 ORDER BY", "SELECT id, path FROM mockplat_apis WHERE project_id = 2 LIMIT 10"],
-    ["sql-02", "ORDER BY path（intent 未定序）", "SELECT id, path FROM mockplat_apis WHERE project_id = 2 ORDER BY path LIMIT 10"],
-    ["sql-02", "project_id IN (2)", "SELECT id, path FROM mockplat_apis WHERE project_id IN (2) LIMIT 10"],
-    ["sql-03", "COUNT(1)", "SELECT project_id AS id, COUNT(1) AS cnt FROM mockplat_apis GROUP BY project_id"],
-    ["sql-03", "COUNT(id) + ORDER BY 别名", "SELECT project_id AS id, COUNT(id) AS cnt FROM mockplat_apis GROUP BY project_id ORDER BY cnt DESC"],
-    ["sql-04", "JOIN 顺序换", "SELECT a.id, a.path, p.name FROM mockplat_projects p JOIN mockplat_apis a ON p.id = a.project_id ORDER BY a.id LIMIT 5"],
-    ["sql-04", "子查询代替 JOIN", "SELECT a.id, a.path, (SELECT p.name FROM mockplat_projects p WHERE p.id = a.project_id) AS name FROM mockplat_apis a LIMIT 5"],
-    ["sql-05", "别名 p 排序", "SELECT p.id, p.name FROM mockplat_projects p ORDER BY p.id DESC LIMIT 5"],
-    ["sql-05", "ORDER BY id DESC 无别名", "SELECT id, name FROM mockplat_projects ORDER BY id DESC LIMIT 5"],
-    ["sql-07", "GROUP BY 代替 DISTINCT", "SELECT method FROM mockplat_apis GROUP BY method"],
-    ["sql-08", "HAVING 用别名", "SELECT project_id AS id, COUNT(*) AS cnt FROM mockplat_apis GROUP BY project_id HAVING cnt > 10"],
-    ["sql-08", "子查询 + WHERE", "SELECT id, cnt FROM (SELECT project_id AS id, COUNT(*) AS cnt FROM mockplat_apis GROUP BY project_id) t WHERE cnt > 10"],
-    ["sql-10", "OR 代替 IN（无 ASC）", "SELECT id, method FROM mockplat_apis WHERE method = 'GET' OR method = 'POST' ORDER BY id LIMIT 8"],
-    ["sql-10", "IN 顺序颠倒", "SELECT id, method FROM mockplat_apis WHERE method IN ('POST','GET') ORDER BY id ASC LIMIT 8"],
-    ["sql-11", "别名排序", "SELECT a.id, a.project_id, a.path FROM mockplat_apis a ORDER BY a.project_id ASC, a.id DESC LIMIT 6"],
-    ["sql-11", "省略 ASC", "SELECT id, project_id, path FROM mockplat_apis ORDER BY project_id, id DESC LIMIT 6"],
-    ["sql-14", "子查询别名不同", "SELECT MAX(c) AS max_cnt, MIN(c) AS min_cnt, AVG(c) AS avg_cnt FROM (SELECT COUNT(*) AS c FROM mockplat_apis GROUP BY project_id) x"],
-    ["sql-16", "IF() 代替 CASE", "SELECT id, method, IF(method = 'GET', 'read', 'write') AS kind FROM mockplat_apis LIMIT 6"],
-    ["sql-16", "CASE 带 ELSE 顺序换", "SELECT id, method, CASE method WHEN 'GET' THEN 'read' ELSE 'write' END AS kind FROM mockplat_apis LIMIT 6"],
-    ["sql-17", "ORDER BY id 显式", "SELECT id, CONCAT(name, ' (', code, ')') AS label FROM mockplat_projects ORDER BY id LIMIT 5"],
-    ["sql-19", "COUNT(a.project_id)", "SELECT p.id AS id, p.name AS name, COUNT(a.project_id) AS cnt FROM mockplat_projects p LEFT JOIN mockplat_apis a ON a.project_id = p.id GROUP BY p.id, p.name"],
-    ["sql-19", "SUM(CASE WHEN ...)", "SELECT p.id AS id, p.name AS name, SUM(CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END) AS cnt FROM mockplat_projects p LEFT JOIN mockplat_apis a ON a.project_id = p.id GROUP BY p.id, p.name"],
-    ["sql-20", "COUNT(DISTINCT(path))", "SELECT COUNT(DISTINCT(`path`)) AS path_kinds FROM mockplat_apis"],
-    ["sql-20", "COUNT(DISTINCT a.path)", "SELECT COUNT(DISTINCT a.path) AS path_kinds FROM mockplat_apis a"]
+    [
+      "sql-01",
+      "IN 代替 =",
+      "SELECT name FROM mockplat_projects WHERE id IN (2)"
+    ],
+    [
+      "sql-01",
+      "表别名",
+      "SELECT p.name FROM mockplat_projects AS p WHERE p.id = 2"
+    ],
+    [
+      "sql-02",
+      "无 ORDER BY",
+      "SELECT id, path FROM mockplat_apis WHERE project_id = 2 LIMIT 10"
+    ],
+    [
+      "sql-02",
+      "ORDER BY path（intent 未定序）",
+      "SELECT id, path FROM mockplat_apis WHERE project_id = 2 ORDER BY path LIMIT 10"
+    ],
+    [
+      "sql-02",
+      "project_id IN (2)",
+      "SELECT id, path FROM mockplat_apis WHERE project_id IN (2) LIMIT 10"
+    ],
+    [
+      "sql-03",
+      "COUNT(1)",
+      "SELECT project_id AS id, COUNT(1) AS cnt FROM mockplat_apis GROUP BY project_id"
+    ],
+    [
+      "sql-03",
+      "COUNT(id) + ORDER BY 别名",
+      "SELECT project_id AS id, COUNT(id) AS cnt FROM mockplat_apis GROUP BY project_id ORDER BY cnt DESC"
+    ],
+    [
+      "sql-04",
+      "JOIN 顺序换",
+      "SELECT a.id, a.path, p.name FROM mockplat_projects p JOIN mockplat_apis a ON p.id = a.project_id ORDER BY a.id LIMIT 5"
+    ],
+    [
+      "sql-04",
+      "子查询代替 JOIN",
+      "SELECT a.id, a.path, (SELECT p.name FROM mockplat_projects p WHERE p.id = a.project_id) AS name FROM mockplat_apis a LIMIT 5"
+    ],
+    [
+      "sql-05",
+      "别名 p 排序",
+      "SELECT p.id, p.name FROM mockplat_projects p ORDER BY p.id DESC LIMIT 5"
+    ],
+    [
+      "sql-05",
+      "ORDER BY id DESC 无别名",
+      "SELECT id, name FROM mockplat_projects ORDER BY id DESC LIMIT 5"
+    ],
+    [
+      "sql-07",
+      "GROUP BY 代替 DISTINCT",
+      "SELECT method FROM mockplat_apis GROUP BY method"
+    ],
+    [
+      "sql-08",
+      "HAVING 用别名",
+      "SELECT project_id AS id, COUNT(*) AS cnt FROM mockplat_apis GROUP BY project_id HAVING cnt > 10"
+    ],
+    [
+      "sql-08",
+      "子查询 + WHERE",
+      "SELECT id, cnt FROM (SELECT project_id AS id, COUNT(*) AS cnt FROM mockplat_apis GROUP BY project_id) t WHERE cnt > 10"
+    ],
+    [
+      "sql-10",
+      "OR 代替 IN（无 ASC）",
+      "SELECT id, method FROM mockplat_apis WHERE method = 'GET' OR method = 'POST' ORDER BY id LIMIT 8"
+    ],
+    [
+      "sql-10",
+      "IN 顺序颠倒",
+      "SELECT id, method FROM mockplat_apis WHERE method IN ('POST','GET') ORDER BY id ASC LIMIT 8"
+    ],
+    [
+      "sql-11",
+      "别名排序",
+      "SELECT a.id, a.project_id, a.path FROM mockplat_apis a ORDER BY a.project_id ASC, a.id DESC LIMIT 6"
+    ],
+    [
+      "sql-11",
+      "省略 ASC",
+      "SELECT id, project_id, path FROM mockplat_apis ORDER BY project_id, id DESC LIMIT 6"
+    ],
+    [
+      "sql-14",
+      "子查询别名不同",
+      "SELECT MAX(c) AS max_cnt, MIN(c) AS min_cnt, AVG(c) AS avg_cnt FROM (SELECT COUNT(*) AS c FROM mockplat_apis GROUP BY project_id) x"
+    ],
+    [
+      "sql-16",
+      "IF() 代替 CASE",
+      "SELECT id, method, IF(method = 'GET', 'read', 'write') AS kind FROM mockplat_apis LIMIT 6"
+    ],
+    [
+      "sql-16",
+      "CASE 带 ELSE 顺序换",
+      "SELECT id, method, CASE method WHEN 'GET' THEN 'read' ELSE 'write' END AS kind FROM mockplat_apis LIMIT 6"
+    ],
+    [
+      "sql-17",
+      "ORDER BY id 显式",
+      "SELECT id, CONCAT(name, ' (', code, ')') AS label FROM mockplat_projects ORDER BY id LIMIT 5"
+    ],
+    [
+      "sql-19",
+      "COUNT(a.project_id)",
+      "SELECT p.id AS id, p.name AS name, COUNT(a.project_id) AS cnt FROM mockplat_projects p LEFT JOIN mockplat_apis a ON a.project_id = p.id GROUP BY p.id, p.name"
+    ],
+    [
+      "sql-19",
+      "SUM(CASE WHEN ...)",
+      "SELECT p.id AS id, p.name AS name, SUM(CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END) AS cnt FROM mockplat_projects p LEFT JOIN mockplat_apis a ON a.project_id = p.id GROUP BY p.id, p.name"
+    ],
+    [
+      "sql-20",
+      "COUNT(DISTINCT(path))",
+      "SELECT COUNT(DISTINCT(`path`)) AS path_kinds FROM mockplat_apis"
+    ],
+    [
+      "sql-20",
+      "COUNT(DISTINCT a.path)",
+      "SELECT COUNT(DISTINCT a.path) AS path_kinds FROM mockplat_apis a"
+    ],
+    [
+      "sql-19",
+      "LEFT JOIN + 相关子查询",
+      "SELECT p.id AS id, p.name AS name, (SELECT COUNT(*) FROM mockplat_apis a WHERE a.project_id = p.id) AS cnt FROM mockplat_projects p LEFT JOIN mockplat_apis x ON x.project_id = p.id GROUP BY p.id, p.name;"
+    ],
+    [
+      "sql-19",
+      "参考 SQL + 解释性注释",
+      "-- 注意：LEFT JOIN 下不能用 COUNT(*)，孤儿项目会被算成 1\nSELECT p.id AS id, p.name AS name, COUNT(a.id) AS cnt\nFROM mockplat_projects p LEFT JOIN mockplat_apis a ON a.project_id = p.id\nGROUP BY p.id, p.name;"
+    ],
+    [
+      "sql-06",
+      "COUNT(1)",
+      "SELECT COUNT(1) AS total FROM mockplat_projects LIMIT 1;"
+    ],
+    [
+      "sql-06",
+      "结尾分号",
+      "SELECT COUNT(*) AS total FROM mockplat_projects;"
+    ],
+    [
+      "sql-13",
+      "NOT (description IS NULL)",
+      "SELECT id, name FROM mockplat_projects WHERE NOT (description IS NULL);"
+    ],
+    [
+      "sql-14",
+      "ROUND(AVG(c),1)",
+      "SELECT MAX(c) AS max_cnt, MIN(c) AS min_cnt, ROUND(AVG(c), 1) AS avg_cnt FROM (SELECT COUNT(*) AS c FROM mockplat_apis GROUP BY project_id) t;"
+    ],
+    [
+      "sql-09",
+      "INSTR 代替 LIKE",
+      "SELECT id, path FROM mockplat_apis WHERE INSTR(path, 'user') > 0 LIMIT 5"
+    ],
+    [
+      "sql-12",
+      "LIMIT 10,5 语法",
+      "SELECT id, path FROM mockplat_apis LIMIT 10, 5"
+    ],
+    [
+      "sql-15",
+      "子查询别名不同",
+      "SELECT project_id FROM mockplat_apis GROUP BY project_id HAVING COUNT(*) > (SELECT AVG(cnt) FROM (SELECT COUNT(*) AS cnt FROM mockplat_apis GROUP BY project_id) x) ORDER BY project_id ASC"
+    ],
+    [
+      "sql-18",
+      "YEAR() 代替字符串比较",
+      "SELECT id, created_at FROM mockplat_apis WHERE YEAR(created_at) >= 2026 ORDER BY created_at DESC LIMIT 10"
+    ]
   ]
 }
