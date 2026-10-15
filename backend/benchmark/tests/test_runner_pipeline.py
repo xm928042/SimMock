@@ -248,3 +248,25 @@ def test_pipeline_selftest_with_mock_llm():
     assert r["semantic_ok"] is True and r["attribution"] == "ok"
     s = summarize([r])
     assert s["one_shot"] == 1.0 and s["final"] == 1.0 and s["rescued_n"] == 0
+
+
+def test_summary_excludes_upstream_from_semantic_denominator():
+    """上游故障必须排除出语义分母。
+
+    独立审计实测（2026-10-15）：一次 503 抖动让同一温度 0 配置的通过率掉 11.5pp。
+    不排除的话，「配置间差异」可能全来自代理抖动而非被测对象。
+    """
+    from benchmark.runner import summarize
+    results = [
+        {"case_id": "ok1", "tier": "nested", "semantic_ok": True, "first_pass": True, "attribution": "ok"},
+        {"case_id": "bad", "tier": "nested", "semantic_ok": False, "first_pass": False,
+         "attribution": "assert_fail:a#0:eq"},
+        {"case_id": "up1", "tier": "nested", "semantic_ok": False, "first_pass": False,
+         "attribution": "upstream:上游 AI 服务返回 503"},
+        {"case_id": "up2", "tier": "nested", "semantic_ok": False, "first_pass": False,
+         "attribution": "timeout"},
+    ]
+    s = summarize(results)
+    assert s["n"] == 4 and s["n_clean"] == 2, "上游故障要排除出分母"
+    assert s["semantic_ok_clean"] == 0.5, "剔除上游后：1 过 / 2 有效 = 0.5"
+    assert s["semantic_ok"] == 0.25, "含上游的旧口径保留，便于对照"

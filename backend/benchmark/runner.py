@@ -210,15 +210,22 @@ def summarize(results: list[dict]) -> dict:
     # 一次性通过率是**用户体验的真实指标**：用户不会等模型重试 3 轮。
     # 它必须在任何 max_attempts 下都可读——`--max-attempts 1` 时它等于最终通过率，
     # 那正是「看不出差别」的信号，不是「没有这个指标」（2026-10-15 用户指出设计疏漏）。
-    one_shot = rate(results, "first_pass")
-    final = rate(results, "semantic_ok")
+    # ⚠️ 上游/超时故障**必须排除出语义分母**：独立审计实测（2026-10-15）
+    # 一次 503 抖动就足以让同一配置的通过率掉 11.5pp——不排除的话，
+    # 「配置间差异」可能全部来自代理抖动，而不是被测对象。
+    clean = [r for r in results if not is_upstream_failure(r.get("attribution"))]
+    one_shot = rate(clean, "first_pass")
+    final = rate(clean, "semantic_ok")
     hard = [r for r in results if r["tier"] != "simple"]
     repeated = [r for r in results if r.get("repeat", 1) > 1]
     unstable = [r["case_id"] for r in repeated if not r.get("repeat_stable")]
     return {
         "n": len(results),
-        "semantic_ok": rate(results, "semantic_ok"),
+        "n_clean": len(clean),                      # 剔除上游故障后的分母
+        "semantic_ok": rate(results, "semantic_ok"),      # 含上游（保留原口径，便于对照）
+        "semantic_ok_clean": final,                       # **报告应引用这个**
         "first_pass": rate(results, "first_pass"),
+        "first_pass_clean": one_shot,
         "one_shot": one_shot,                     # 首轮就过（用户体验）
         "final": final,                           # N 轮内最终过（系统能力）
         # 救回用**计数**而不是比率：比率相减有浮点舍入（0.6667-0.3333=0.3334）
