@@ -166,3 +166,38 @@ def test_template_case_passes_probe_context_to_assist():
     assert 'case.get("context") or probe.get("context")' in src, \
         "assist 必须回落到探针级 context"
     assert 'probe.get("sample_vars")' in src, "sample_vars 同样要回落"
+
+
+def test_error_class_separates_upstream_from_model_faults():
+    """上游 503/超时必须归成 upstream，否则会被当成模型失败计入语义分母。
+
+    实跑踩到：Deepseek-V4-Pro 前 8 条里 6 条是上游 503，归因却写成 `render_fail:`，
+    `is_upstream_failure` 认不出 → 被算成模型的问题。
+    """
+    from benchmark.runner import _error_class, is_upstream_failure
+    assert _error_class("上游 AI 服务返回 503：upstream timed out: rotation") == "upstream"
+    assert _error_class("AI 服务请求超时（timeout=60s）") == "upstream"
+    assert _error_class("rate limit exceeded") == "upstream"
+    assert _error_class("[template_syntax_error] 表达式语法错误") == "render_fail"
+    assert _error_class("[lint_js_operator] 用了 &&") == "render_fail"
+    # 归因前缀必须能被 is_upstream_failure 认出
+    assert is_upstream_failure("upstream:上游 AI 服务返回 503") is True
+
+
+def test_summary_exposes_one_shot_and_rescued():
+    """一次性通过率必须是一等指标，且与「最终通过」分开。
+
+    用户 2026-10-15 指出：所有基线跑在 --max-attempts 1 下，
+    首轮通过 ≡ 最终通过，这个关键指标在构造上不可见。
+    """
+    from benchmark.runner import summarize
+    results = [
+        {"case_id": "a", "tier": "nested", "semantic_ok": True, "first_pass": True, "attempts": 1},
+        {"case_id": "b", "tier": "nested", "semantic_ok": True, "first_pass": False, "attempts": 2},
+        {"case_id": "c", "tier": "nested", "semantic_ok": False, "first_pass": False, "attempts": 3},
+    ]
+    s = summarize(results)
+    assert s["one_shot"] == round(1 / 3, 4), "一次性 = 首轮就过"
+    assert s["final"] == round(2 / 3, 4), "最终 = N 轮内过"
+    assert s["rescued_n"] == 1, "救回 = 最终过但非首轮过的条数"
+    assert s["attempts_hist"] == {"1": 1, "2": 1, "3": 1}

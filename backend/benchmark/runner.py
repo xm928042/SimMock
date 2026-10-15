@@ -74,6 +74,16 @@ def _rounds_logger(rounds: list[dict]):
     return on_attempt
 
 
+# 上游/环境类错误的特征（中文与英文都要覆盖——上游返回的是中文提示）
+_UPSTREAM_HINTS = ("上游", "upstream", "超时", "timeout", "503", "502", "429", "rate limit")
+
+
+def _error_class(err: str) -> str:
+    """把 assist 的错误分成 `upstream`（环境问题）或 `render_fail`（模型产出问题）。"""
+    low = str(err).lower()
+    return "upstream" if any(h in low or h in str(err) for h in _UPSTREAM_HINTS) else "render_fail"
+
+
 async def run_template_case(session, case: dict, override: dict, max_attempts: int) -> dict:
     """跑一条模板用例：生成 → 逐探针判定 → 归因。"""
     from app.services.ai_assist import assist
@@ -115,7 +125,10 @@ async def run_template_case(session, case: dict, override: dict, max_attempts: i
     # 归因分析会误导（2026-10-15 实跑发现）。
     attribution = verdict["attribution"]
     if not result.get("render_ok") and result.get("error"):
-        attribution = f"render_fail:{result['error']}"
+        # 上游故障必须归成 `upstream:` —— 否则 `is_upstream_failure` 认不出，
+        # 会被当成**模型失败**计入语义分母（2026-10-15 实跑：Deepseek-V4-Pro 前 8 条
+        # 里 6 条是上游 503，全被算成了模型的问题）。
+        attribution = f"{_error_class(result['error'])}:{result['error']}"
     return {
         "case_id": case["id"], "tier": case["tier"], "surface": "template",
         "render_ok": verdict["render_ok"], "semantic_ok": verdict["semantic_ok"],
@@ -194,6 +207,11 @@ def summarize(results: list[dict]) -> dict:
     for r in results:
         key = (r.get("attribution") or "unknown").split(":")[0]
         attrs[key] = attrs.get(key, 0) + 1
+    # 一次性通过率是**用户体验的真实指标**：用户不会等模型重试 3 轮。
+    # 它必须在任何 max_attempts 下都可读——`--max-attempts 1` 时它等于最终通过率，
+    # 那正是「看不出差别」的信号，不是「没有这个指标」（2026-10-15 用户指出设计疏漏）。
+    one_shot = rate(results, "first_pass")
+    final = rate(results, "semantic_ok")
     hard = [r for r in results if r["tier"] != "simple"]
     repeated = [r for r in results if r.get("repeat", 1) > 1]
     unstable = [r["case_id"] for r in repeated if not r.get("repeat_stable")]
@@ -201,6 +219,14 @@ def summarize(results: list[dict]) -> dict:
         "n": len(results),
         "semantic_ok": rate(results, "semantic_ok"),
         "first_pass": rate(results, "first_pass"),
+        "one_shot": one_shot,                     # 首轮就过（用户体验）
+        "final": final,                           # N 轮内最终过（系统能力）
+        # 救回用**计数**而不是比率：比率相减有浮点舍入（0.6667-0.3333=0.3334）
+        "rescued_n": sum(1 for r in results
+                         if r.get("semantic_ok") and not r.get("first_pass")),
+        "attempts_hist": {str(k): v for k, v in sorted(
+            __import__("collections").Counter(
+                r.get("attempts") for r in results).items())},
         "hard_semantic_ok": rate(hard, "semantic_ok"),
         "hard_first_pass": rate(hard, "first_pass"),
         "by_tier": by_tier,
@@ -436,7 +462,9 @@ def main() -> None:
     ap.add_argument("--temperature", type=float,
                     help="覆盖采样温度。基准比较建议 0（默认不传=服务端 0.2）")
     ap.add_argument("--preflight", action="store_true")
-    ap.add_argument("--max-attempts", type=int, default=1)
+    ap.add_argument("--max-attempts", type=int, default=3,
+                    help="默认 3：这样「一次性通过率」与「N 轮内通过率」两个指标都能读到；"
+                         "设 1 会让两者恒等，看不到回喂的贡献")
     ap.add_argument("--variant")
     ap.add_argument("--replay", action="store_true",
                     help="只重判历史结果，零 LLM 调用")
