@@ -6,6 +6,9 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v2.7：**用例又变了**（2026-10-15）——补「字段省略」探针（A9：探针没变化过的
+  维度判定层看不见，占现实威胁模型漏判的 73%）+ multidim-02 补 $.size 断言。
+  加了一条结构守卫：intent 有条件句的用例，探针集必须至少省略一个输入字段。
 - v2.6：**生产提示词又变了**（2026-10-15）——函数目录裁掉 faker 长尾
   （保留全部核心签名）。实测三模型通过率变化 +3.3/+3.3/−3.3pp（全在噪声底内），
   token 合计降 29~43%，提示词 16370 → 6927 字符（省 57.7%）。
@@ -42,7 +45,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "2.6"
+JUDGE_VERSION = "2.7"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(

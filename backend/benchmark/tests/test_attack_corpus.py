@@ -422,3 +422,133 @@ def test_reference_templates_survive_missing_optional_fields():
         if not ok:
             failures.append((cid, str(err)[:70]))
     assert not failures, f"参考模板在可选字段缺失时渲染失败：{failures}"
+
+
+# ============================================================================
+# 第六轮独立审计（2026-10-15，口径 2.6）—— 两个审计收敛到同一条根因
+#
+# **探针没变化过的维度，判定层看不见。**
+# 实测：30 条模板用例里多数**从不省略任何输入字段** → 「可选字段忘了 default 兜底」
+# 这类错（占现实威胁模型漏判的 **8/11 = 73%**）在结构上不可见。
+#
+# 同时它暴露了一个盲区：我改提示词教 `default()`，依据是那 4 条会省略字段的用例；
+# **其余用例上是否生效，测不到**。补上「字段省略」探针后才变得可测。
+# ============================================================================
+
+# 「忘了 default 兜底」类（intent 说「如果 X 则…」，模板直接取 X）
+NO_DEFAULT_ATTACKS = [
+    ("nested-01", {"currency": "${'CNY' if request.headers['X-Region'] == 'cn' else 'USD'}",
+                   "discount": "${0.8 if request.headers['X-Vip'] == 'true' and request.headers['X-Region'] == 'cn' else (0.9 if request.headers['X-Vip'] == 'true' else None)}"},
+     "X-Vip/X-Region 直接取（intent 说「不为 true 时不给 discount」）"),
+    ("nested-02", {"$switch": [
+        {"$if": "request.json.type == 'daily'",
+         "$then": {"tasks": ["${repeat(3)}", {"name": "daily-task"}]}},
+        {"$if": "request.json.type == 'weekly'",
+         "$then": {"tasks": ["${repeat(2)}", {"name": "weekly-task"}]}},
+        {"$else": {"tasks": []}}]}, "type 直接取（intent 说「其它情况为空数组」）"),
+    ("nested-04", {"$if": "request.json.level == 'gold'", "$then": {"perks": {
+        "free_shipping": True, "app_only": "${request.json.channel == 'app'}",
+        "auto_discount": "${request.json.auto_renew == True}"}}, "$else": {"perks": {}}},
+     "auto_renew 直接取（intent 说「当 auto_renew 为 true 时**再**给」）"),
+    ("nested-05", {"$switch": [
+        {"$if": "request.headers['X-Token'] is defined and request.query.action == 'delete' and request.json.force == True",
+         "$then": {"allow": True, "reason": "forced"}},
+        {"$if": "request.headers['X-Token'] is defined and request.query.action == 'delete'",
+         "$then": {"allow": False, "reason": "need_force"}},
+        {"$else": {"allow": False, "reason": "unsupported_action"}}]},
+     "force 直接取（intent 说「force 不是 true 时 → need_force」）"),
+    ("nested-09", {"$set": {"n": "${request.json.count}"},
+                   "goods": ["${repeat(n if n > 0 else 0)}",
+                             {"id": "${uuid_short()}", "name": "${faker.name()}",
+                              "price": "${random_int(1, 999)}",
+                              "expiry": "${now_iso() if request.json.category == 'food' else None}"}]},
+     "category 直接取（intent 说「当 category 是 food 时**多**一个 expiry」）"),
+    # 单探针字段覆盖：$.size 原先只在一条探针里被断言
+    ("multidim-02", {"page": "${request.query.page|default(1)}", "size": 6,
+                     "items": ["${repeat(request.json.size)}", {"no": "${index1}"}]},
+     "size 写死 6（intent 说「两个都回显」）"),
+]
+
+
+@pytest.mark.parametrize("case_id,payload,label", NO_DEFAULT_ATTACKS,
+                         ids=[f"r6-{a[2][:16]}" for a in NO_DEFAULT_ATTACKS])
+def test_missing_default_attacks_are_caught(case_id, payload, label):
+    assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
+
+
+def test_every_condition_field_is_exercised_in_both_states():
+    """结构守卫：intent 里条件句涉及的字段，必须被探针**变化过**。
+
+    把 A9 的根因变成可执行检查——「探针没变化过的维度，判定层看不见」。
+    实测：这类洞占现实威胁模型漏判的 **8/11 = 73%**。
+
+    ⚠️ 第一版守卫写得太粗，对两类用例误报，记录以免重犯：
+    - `multidim-03`：正则匹配到了「当前毫秒**时**间戳」里的「时」，而该 intent
+      **根本没有条件句** → 改成先从 intent 里**抽字段**，抽不到就跳过；
+    - `nested-08`：条件在 `sample_vars`（全局/接口变量）上，探针**已经**覆盖了
+      maintenance/normal 与 on/off 两种状态，但守卫只看 `context` → 必须把
+      `sample_vars` 也算进「输入维度」。
+    """
+    import re as _re
+
+    from benchmark.reference import load_cases as _lc
+
+    #: 从 intent 里抽「条件涉及的字段」：request.json.X / request.query.X /
+    #: request.headers['X'] / vars.<ns>.X
+    FIELD_PAT = _re.compile(
+        r"request\.json\[?['\"]?(?P<b>[A-Za-z_][\w-]*)|"
+        r"request\.query\[?['\"]?(?P<q>[A-Za-z_][\w-]*)|"
+        r"request\.headers\[?['\"]?(?P<h>[A-Za-z_][\w-]*)|"
+        r"vars\.(?P<ns>\w+)\.(?P<v>[A-Za-z_][\w-]*)")
+
+    #: 豁免：**intent 把该字段声明为必填**，缺失不是一个被定义的状态，
+    #: 强行要求「省略探针」属于我的守卫过度约束（不是用例的缺口）。
+    #: 每条都要写清理由——这是唯一允许豁免的口子。
+    EXEMPT = {
+        # intent 原文「考试查分：请求体 score 是数字」——未声明可缺失；
+        # 三个档位已由 score=95 / 89 / 59 三个取值覆盖（A/B/C 全走过）。
+        "adversarial-04::score",
+    }
+
+    missing = []
+    for c in _lc(surface="template"):
+        intent = c["intent"]
+        # 只在**条件句**里找字段——没有条件句就跳过
+        if not _re.search(r"(如果|当|若|是|等于|不是|不为)[^。；\n]{0,30}", intent):
+            continue
+        cond_fields = set()
+        for m in FIELD_PAT.finditer(intent):
+            for kind in ("b", "q", "h"):
+                if m.group(kind):
+                    cond_fields.add(("ctx", kind, m.group(kind)))
+            if m.group("v"):
+                cond_fields.add(("vars", m.group("ns"), m.group("v")))
+        if not cond_fields:
+            continue
+
+        def seen(kind, ns_or_kind, field):
+            """该字段在所有探针里出现过的取值集合（缺失记作 <absent>）"""
+            vals = set()
+            for p in c.get("probes") or []:
+                if kind == "vars":
+                    cur = (p.get("sample_vars") or {}).get(ns_or_kind) or {}
+                else:
+                    ctx = p.get("context") or {}
+                    src = {"b": "body", "q": "query", "h": "headers"}[ns_or_kind]
+                    cur = ctx.get(src) or {}
+                vals.add(repr(cur.get(field, "<absent>")))
+            return vals
+
+        for kind, a, field in cond_fields:
+            vals = seen(kind, a, field)
+            # ⚠️ 第一版只要求「≥2 个取值」，**太弱**——变异验证发现：
+            # nested-02 拿掉 no_type_field 后，daily/weekly 两个取值仍满足它，
+            # 而 intent 的「**其它情况** tasks 为空数组」那一支依然没被覆盖。
+            # 真正要盯的是「**缺失**这一状态被没被走过」——那正是 `default()` 缺陷
+            # 唯一会暴露的地方。
+            key = f"{c['id']}::{field}"
+            if "<absent>" not in vals and key not in EXEMPT:
+                missing.append(f"{key}（探针从不省略它）")
+    assert not missing, (
+        f"这些条件字段在所有探针里取值恒定（含「从不缺失」）——"
+        f"模板有没有正确处理该条件的另一支，判定层看不见：{missing}")

@@ -210,6 +210,14 @@
        "fields": [
         "no"
        ]
+      },
+      {
+       "path": "$.size",
+       "op": "one_of",
+       "value": [
+        3,
+        "3"
+       ]
       }
      ]
     },
@@ -243,6 +251,14 @@
        "op": "exact_items",
        "fields": [
         "no"
+       ]
+      },
+      {
+       "path": "$.size",
+       "op": "one_of",
+       "value": [
+        5,
+        "5"
        ]
       }
      ]

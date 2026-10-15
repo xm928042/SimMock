@@ -114,6 +114,49 @@
        ]
       }
      ]
+    },
+    {
+     "name": "no_vip_header",
+     "context": {
+      "method": "GET",
+      "path": "/price",
+      "headers": {
+       "X-Region": "cn"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.currency",
+       "op": "eq",
+       "value": "CNY"
+      },
+      {
+       "path": "$.discount",
+       "op": "absent"
+      }
+     ]
+    },
+    {
+     "name": "no_region_header",
+     "context": {
+      "method": "GET",
+      "path": "/price",
+      "headers": {
+       "X-Vip": "true"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.currency",
+       "op": "eq",
+       "value": "USD"
+      },
+      {
+       "path": "$.discount",
+       "op": "eq",
+       "value": 0.9
+      }
+     ]
     }
    ],
    "cross_probes": [
@@ -215,6 +258,21 @@
       "body": {
        "type": "monthly"
       }
+     },
+     "expect": [
+      {
+       "path": "$.tasks",
+       "op": "len_eq",
+       "value": 0
+      }
+     ]
+    },
+    {
+     "name": "no_type_field",
+     "context": {
+      "method": "POST",
+      "path": "/tasks",
+      "body": {}
      },
      "expect": [
       {
@@ -485,6 +543,50 @@
        "value": 0
       }
      ]
+    },
+    {
+     "name": "no_auto_renew",
+     "context": {
+      "method": "POST",
+      "path": "/perks",
+      "body": {
+       "level": "gold",
+       "channel": "app"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.perks.free_shipping",
+       "op": "eq",
+       "value": true
+      },
+      {
+       "path": "$.perks.app_only",
+       "op": "eq",
+       "value": true
+      },
+      {
+       "path": "$.perks.auto_discount",
+       "op": "absent"
+      }
+     ]
+    },
+    {
+     "name": "no_level_field",
+     "context": {
+      "method": "POST",
+      "path": "/perks",
+      "body": {
+       "channel": "app"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.perks",
+       "op": "keys_eq",
+       "value": []
+      }
+     ]
     }
    ],
    "notes": "三层条件嵌套。silver 探针抓「忽略 level 一律给权益」；gold_app_plain 抓「auto_renew 条件被漏掉」。"
@@ -634,6 +736,32 @@
         "allow",
         "reason"
        ]
+      }
+     ]
+    },
+    {
+     "name": "no_force_field",
+     "context": {
+      "method": "POST",
+      "path": "/risk",
+      "headers": {
+       "X-Token": "t1"
+      },
+      "query": {
+       "action": "delete"
+      },
+      "body": {}
+     },
+     "expect": [
+      {
+       "path": "$.allow",
+       "op": "eq",
+       "value": false
+      },
+      {
+       "path": "$.reason",
+       "op": "eq",
+       "value": "need_force"
       }
      ]
     }
@@ -1132,6 +1260,27 @@
        "path": "$.goods",
        "op": "len_eq",
        "value": 0
+      }
+     ]
+    },
+    {
+     "name": "no_category",
+     "context": {
+      "method": "POST",
+      "path": "/goods",
+      "body": {
+       "count": 2
+      }
+     },
+     "expect": [
+      {
+       "path": "$.goods",
+       "op": "len_eq",
+       "value": 2
+      },
+      {
+       "path": "$.goods[0].expiry",
+       "op": "absent"
       }
      ]
     }
