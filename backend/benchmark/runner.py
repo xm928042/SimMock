@@ -221,6 +221,27 @@ async def run_template_case(session, case: dict, override: dict, max_attempts: i
     }
 
 
+def classify_sql_attribution(result: dict, verdict_attr: str) -> str:
+    """SQL 用例的最终归因：**上游/环境故障**必须带 `upstream:` 前缀。
+
+    2026-10-16 实测 bug：`generate_sql` 因上游 503 返回 `run_ok=False` 时，
+    归因走 `judge_sql` → `sql_fail:#0:run_ok`。于是
+      ① `is_upstream_failure` 认不出 → **双链路故障切换从未触发**
+         （日志里 `global:` 出现 0 次，而用户明确要求「出现异常则切换至另一条链路」）；
+      ② 环境失败被算进 clean 分母 → 基线数字系统性偏低。
+    模板面早有 `_error_class` 做这件事，SQL 面漏了。
+
+    ⚠️ **只在 `run_ok=False` 时改判**：模型自己写错 SQL（run_ok=True 但语义不过）
+    绝不能洗成环境故障，否则会虚高 clean 通过率（同 `_error_class` 的注释）。
+    """
+    if result.get("run_ok"):
+        return verdict_attr
+    err = str(result.get("error") or "")
+    if _error_class(err) == "upstream":
+        return f"upstream:sql_run: {err[:200]}"
+    return verdict_attr
+
+
 async def run_sql_case(session, case: dict, override: dict, max_attempts: int) -> dict:
     """跑一条 SQL 用例：生成 → 真实试运行 → 形态判定。"""
     from sqlalchemy import select
@@ -259,7 +280,8 @@ async def run_sql_case(session, case: dict, override: dict, max_attempts: int) -
         "case_id": case["id"], "tier": case["tier"], "surface": "sql",
         "run_ok": result.get("run_ok"), "semantic_ok": verdict["semantic_ok"],
         "first_pass": verdict["semantic_ok"] and result.get("attempts") == 1,
-        "attempts": result.get("attempts"), "attribution": verdict["attribution"],
+        "attempts": result.get("attempts"),
+        "attribution": classify_sql_attribution(result, verdict["attribution"]),
         "asserts": verdict["asserts"],
         "elapsed_s": round(time.perf_counter() - started, 2),
         **summarize_tokens(rounds),

@@ -129,3 +129,73 @@ def test_effective_tokens_without_failover_is_just_the_run():
 
     assert R.effective_tokens({"effective_input": 55}) == 55
     assert R.effective_tokens({}) == 0
+
+
+def test_sql_upstream_503_is_classified_as_upstream_not_model_failure():
+    """SQL 生成因上游 503 失败时，归因必须是 `upstream:` 前缀。
+
+    2026-10-16 实测：基线跑到一半，日志里 9 次 `503 all accounts are temporarily
+    unavailable`（`cn:` 路由挂），但归因全被 `judge_sql` 写成 `sql_fail:#0:run_ok`——
+    既不以 `upstream` 开头，于是：
+      ① `is_upstream_failure` 认不出 → **双链路故障转移从未触发**（日志里 `global:`
+         出现 0 次，用户明确要求「出现异常则切换至另一条链路」）；
+      ② 这些环境失败被算进 clean 分母 → **基线数字系统性偏低**。
+    模板面早就有 `_error_class` 做这件事，SQL 面漏了。
+    """
+    from benchmark.runner import classify_sql_attribution, is_upstream_failure
+
+    err = ("上游 AI 服务返回 503：all accounts are temporarily unavailable, "
+           "please retry later（请求地址：http://127.0.0.1:7863/v1/chat/completions）")
+    attr = classify_sql_attribution({"run_ok": False, "error": err}, "sql_fail:#0:run_ok")
+    assert is_upstream_failure(attr), f"{attr!r} 必须触发链路切换，实际不触发"
+    assert "503" in attr or "上游" in attr, "要留下可归因的原始信息"
+
+    # 反向守卫 1：模型自己的 SQL 写错（run_ok=True、语义不过）**不算**环境故障，
+    # 否则会把真实失败洗成环境问题、虚高 clean 通过率
+    assert classify_sql_attribution({"run_ok": True}, "sql_fail:#3:cell_eq") == "sql_fail:#3:cell_eq"
+    # 反向守卫 2：SQL 语法错导致 run_ok=False，但错误来自数据库而非上游
+    attr2 = classify_sql_attribution(
+        {"run_ok": False, "error": "You have an error in your SQL syntax near 'SELEC'"},
+        "sql_fail:#0:run_ok")
+    assert not is_upstream_failure(attr2), "数据库语法错不能被当成环境故障"
+
+
+def test_failover_branch_fires_on_upstream_and_not_on_model_failure(monkeypatch):
+    """`run_case_with_failover` 的分支行为（确定性，不依赖网关状态）。
+
+    上游故障 → 必须换链路并把结果标成 `failover`；模型自己写错 → **不许**换链路
+    （换了会把真实失败洗成环境问题、虚高 clean 通过率）。
+    """
+    import asyncio
+
+    from benchmark import runner as R
+
+    case = {"id": "x", "tier": "sql", "surface": "sql"}
+
+    calls: list = []
+
+    async def fake_upstream_then_ok(sess, c, override, max_attempts):
+        calls.append(override)
+        if len(calls) == 1:
+            return {"attribution": "upstream:sql_run: 503", "semantic_ok": False,
+                    "effective_input": 10}
+        return {"attribution": "ok", "semantic_ok": True, "effective_input": 20}
+
+    monkeypatch.setattr(R, "run_sql_case", fake_upstream_then_ok)
+    r = asyncio.run(R.run_case_with_failover(None, case, "sql", {"model": "a"}, {"model": "b"}, 1))
+    assert len(calls) == 2, "上游故障必须换链路重跑"
+    assert r["failover"] is True and r["semantic_ok"] is True
+    assert r["primary_attribution"].startswith("upstream")
+    assert r["failover_tokens"] == {"primary": 10, "fallback": 20}
+
+    calls.clear()
+
+    async def fake_model_fail(sess, c, override, max_attempts):
+        calls.append(override)
+        return {"attribution": "sql_fail:#3:cell_eq", "semantic_ok": False,
+                "effective_input": 5}
+
+    monkeypatch.setattr(R, "run_sql_case", fake_model_fail)
+    r = asyncio.run(R.run_case_with_failover(None, case, "sql", {"model": "a"}, {"model": "b"}, 1))
+    assert len(calls) == 1, "模型自己的失败不该换链路"
+    assert not r.get("failover")
