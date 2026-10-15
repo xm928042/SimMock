@@ -299,6 +299,28 @@ intent，差的只有判定层，所以差异恰恰是有意义的）。
 - 上面 GLM 的「−3.3pp 不可判定」结论**不受影响**（那是同尺子前后比较），
   但「加固后 83.3%」不能读成「GLM 有 83.3% 的模板满足需求」。
 
+### 下一轮工作单（口径 2.4）—— 全部已实测复现，按危害排序
+
+**触发条件**：2.3 基线跑完（口径文件不可中途改）。修完**必须**再派**新的**
+独立审计员刷新语料（A4 的教训），不能只重跑现有语料。
+
+| 优先 | 问题 | 修法 | 证据 |
+|---|---|---|---|
+| 1 | `template_contains/absent` 是裸子串匹配（**我新加的 op 自己的洞**） | 改成解析后按 AST 判 `$` 指令键，不匹配字符串字面量；`absent` 还要防 `\u0024` 转义 | `{"note": "$switch"}` 绕过 |
+| 2 | `keys_eq/keys_subset` 只看顶层 | 加递归形态（或 `keys_eq_deep`），让「顶层合规、嵌套塞字段」被抓 | `simple-01` 的 `data.trace` |
+| 3 | `all_items` 只查指定 `sub_path` | 加 `exact_fields`（每个元素**只能**有这些字段），抓「每元素多带 junk」 | `simple-04` 的 `junk` |
+| 4 | 探针上下文太少 → 「按探针值查表」冒充实现 | 每个「回显/拼接/计算」类用例**至少 2 个不同取值**的探针，且加跨探针 `distinct`/`eq_path` | `simple-02`/`adversarial-06`/`multidim-01` |
+| 5 | 随机/当前时间类字段只有正则/类型断言 | 加 `distinct_items` 或数值区间（如时间戳 `gt 1e12`），**依据 intent 是否明说随机/当前** | `multidim-03` 时间戳=0、md5=32 个 0 |
+| 6 | 数量/逐元素要求只被首尾采样 | 每个数组分支（含 `$switch` 的**每个**分支）都加 `all_items` | `nested-02` 只给 daily 加了 |
+| 7 | intent 明说 `$set` 的用例没有 `template_asserts` | 与 `adversarial-02` 统一：intent 出现「$set」就加 `template_contains` | `nested-06`、`complex-03`、`nested-09` |
+| 8 | `asserts.py` 的 12 条实现缺陷（4 条 P0 静默变空） | 见 `test_asserts_hardening_round2.py`，每条都有最小复现 | 单元级审计 |
+| 9 | B2 双点号改写越界 / B4 replay 与 live 判定相反 | 见 `test_known_open_findings.py` | 一致性审计 |
+
+**验收标准（下一轮）**：
+1. 现有语料（17 条）+ 第二轮语料（12 条）**全部**抓住；
+2. **另派新的独立审计员**，它自造的攻击也要能抓住（或明确记录仍未修）；
+3. 30/30 参考模板仍通过（无假阳性）。
+
 ### 本轮其它已修的生产问题
 
 - **预览端点的 faker locale**：真跑传 `project.faker_locale`，预览不传 → 回退
