@@ -44,6 +44,39 @@
       {
        "path": "$.items[0].push_id",
        "op": "exists"
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "seq"
+      },
+      {
+       "path": "$.items",
+       "op": "all_items",
+       "sub_path": "amount",
+       "inner": {
+        "op": "between",
+        "min": 1,
+        "max": 999
+       }
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "amount"
+      },
+      {
+       "path": "$.items",
+       "op": "all_items",
+       "sub_path": "push_id",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "push_id"
       }
      ]
     },
@@ -66,6 +99,14 @@
       {
        "path": "$.items[0].push_id",
        "op": "absent"
+      },
+      {
+       "path": "$.items",
+       "op": "all_items",
+       "sub_path": "push_id",
+       "inner": {
+        "op": "absent"
+       }
       }
      ]
     }
@@ -109,6 +150,35 @@
        "path": "$.orders[0].order_id",
        "op": "regex",
        "value": "^[0-9a-f-]{8,}$"
+      },
+      {
+       "path": "$.orders",
+       "op": "all_items",
+       "sub_path": "amount",
+       "inner": {
+        "op": "between",
+        "min": 10,
+        "max": 500
+       }
+      },
+      {
+       "path": "$.orders",
+       "op": "distinct_items",
+       "sub_path": "amount"
+      },
+      {
+       "path": "$.orders",
+       "op": "all_items",
+       "sub_path": "order_id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f-]{8,}$"
+       }
+      },
+      {
+       "path": "$.orders",
+       "op": "distinct_items",
+       "sub_path": "order_id"
       }
      ]
     },

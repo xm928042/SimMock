@@ -113,6 +113,11 @@
        "path": "$.items[5].no",
        "op": "eq",
        "value": 6
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "no"
       }
      ]
     },
@@ -254,6 +259,58 @@
        "op": "between",
        "min": 0,
        "max": 10000
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "type",
+        "value": "string"
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "id"
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "mobile",
+       "inner": {
+        "op": "regex",
+        "value": "^1\\d{10}$"
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "mobile"
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "balance",
+       "inner": {
+        "op": "between",
+        "min": 0,
+        "max": 10000
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "balance"
       }
      ]
     },
@@ -295,6 +352,58 @@
        "op": "between",
        "min": 0,
        "max": 10000
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "type",
+        "value": "string"
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "id"
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "mobile",
+       "inner": {
+        "op": "regex",
+        "value": "^1\\d{10}$"
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "mobile"
+      },
+      {
+       "path": "$.users",
+       "op": "all_items",
+       "sub_path": "balance",
+       "inner": {
+        "op": "between",
+        "min": 0,
+        "max": 10000
+       }
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "balance"
       }
      ]
     }

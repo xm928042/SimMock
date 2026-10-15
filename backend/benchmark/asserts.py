@@ -304,6 +304,28 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
                 False, f"多出不该有的键：{extra}（实际键 {sorted(got)}）")
         return (True, "") if not extra and not missing else (
             False, f"键集合不符：多出 {extra}，缺少 {missing}")
+    if op == "distinct_items":
+        # 数组元素之间两两不同。补 all_items 的盲区：5 条订单全是同一个**合法**常量
+        # 对象时，all_items 逐条都过（审计 A1 的 complex-02 攻击）。
+        if not isinstance(actual, list):
+            return False, f"distinct_items 的 path 必须指向数组：实际 {_json_type(actual)}"
+        if len(actual) < 2:
+            # 单元素的「两两不同」永真——显式失败，不给假信号
+            return False, f"数组少于 2 个元素，distinct_items 无意义：{path}"
+        sub = spec.get("sub_path")
+        if not isinstance(sub, str):
+            return False, "distinct_items 需要 sub_path（配置错误）"
+        seen: dict[Any, int] = {}
+        for i, elem in enumerate(actual):
+            try:
+                v = resolve_path(elem, "$." + sub)
+            except PathError as e:
+                return False, f"{path}[{i}].{sub} 取值失败：{e}"
+            k = canon_key(v)
+            if k in seen:
+                return False, f"{path}[{seen[k]}].{sub} 与 [{i}].{sub} 取值相同（{v!r}）"
+            seen[k] = i
+        return True, ""
     raise ValueError(f"未知断言 op：{op!r}")
 
 

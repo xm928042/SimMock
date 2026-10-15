@@ -143,6 +143,15 @@
        "path": "$.tasks[2].name",
        "op": "eq",
        "value": "daily-task"
+      },
+      {
+       "path": "$.tasks",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "eq",
+        "value": "daily-task"
+       }
       }
      ]
     },
@@ -743,6 +752,63 @@
        "path": "$.goods[0].expiry",
        "op": "type",
        "value": "string"
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "type",
+        "value": "string"
+       }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "id"
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "name"
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "price",
+       "inner": {
+        "op": "between",
+        "min": 1,
+        "max": 999
+       }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "price"
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "expiry",
+       "inner": {
+        "op": "type",
+        "value": "string"
+       }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "expiry"
       }
      ]
     },
@@ -765,6 +831,14 @@
       {
        "path": "$.goods[0].expiry",
        "op": "absent"
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "expiry",
+       "inner": {
+        "op": "absent"
+       }
       }
      ]
     },

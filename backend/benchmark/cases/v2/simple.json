@@ -248,6 +248,47 @@
        "key_value": "广州",
        "value_field": "code",
        "value": "020"
+      },
+      {
+       "path": "$.cities",
+       "op": "all_items",
+       "sub_path": "city",
+       "inner": {
+        "op": "one_of",
+        "value": [
+         "北京",
+         "上海",
+         "广州"
+        ]
+       }
+      },
+      {
+       "path": "$.cities",
+       "op": "distinct_items",
+       "sub_path": "city"
+      },
+      {
+       "path": "$.cities",
+       "op": "all_items",
+       "sub_path": "code",
+       "inner": {
+        "op": "type",
+        "value": "string"
+       }
+      },
+      {
+       "path": "$.cities",
+       "op": "all_items",
+       "sub_path": "code",
+       "inner": {
+        "op": "regex",
+        "value": "^0\\d{2}$"
+       }
+      },
+      {
+       "path": "$.cities",
+       "op": "distinct_items",
+       "sub_path": "code"
       }
      ]
     }

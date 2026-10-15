@@ -164,6 +164,24 @@
        "path": "$.gifts[5].amount",
        "op": "eq",
        "value": 8
+      },
+      {
+       "path": "$.gifts",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "eq",
+        "value": "redpack"
+       }
+      },
+      {
+       "path": "$.gifts",
+       "op": "all_items",
+       "sub_path": "amount",
+       "inner": {
+        "op": "eq",
+        "value": 8
+       }
       }
      ]
     }
@@ -332,6 +350,149 @@
        "path": "$.records[0].id",
        "op": "regex",
        "value": "^[0-9a-f-]{8,}$"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f-]{8,}$"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "id"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "phone",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "phone",
+       "inner": {
+        "op": "regex",
+        "value": "^1\\d{2}-?\\d{3,4}-?\\d{3,4}$"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "phone"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "email",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "email",
+       "inner": {
+        "op": "regex",
+        "value": "@"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "address",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "address",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "address"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "idcard",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "idcard"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "company",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "company",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "remark",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "remark"
       }
      ]
     },
@@ -412,6 +573,154 @@
        "path": "$.records[0].id",
        "op": "regex",
        "value": "^[0-9a-f-]{8,}$"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f-]{8,}$"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "id"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "phone",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "phone",
+       "inner": {
+        "op": "regex",
+        "value": "^1\\d{2}-?\\d{3,4}-?\\d{3,4}$"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "phone"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "email",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "email",
+       "inner": {
+        "op": "regex",
+        "value": "@"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "email"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "address",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "address",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "address"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "idcard",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "idcard"
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "company",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "company",
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "remark",
+       "inner": {
+        "op": "exists"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_items",
+       "sub_path": "remark"
       }
      ]
     }

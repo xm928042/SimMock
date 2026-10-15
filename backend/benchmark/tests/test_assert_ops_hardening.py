@@ -121,3 +121,35 @@ def test_keys_eq_requires_exactly_these_keys():
     ok, detail = check_assert({"a": 1}, {"path": "$", "op": "keys_eq", "value": ["a", "b"]})
     assert ok is False
     assert "b" in detail
+
+
+# ---------- 根因 2 的数组形态：元素之间必须两两不同 ----------
+
+def test_distinct_items_catches_five_identical_orders():
+    """complex-02 攻击：5 条订单全是同一个常量对象，all_items 抓不到（每条都合法）。"""
+    doc = {"orders": [{"order_id": "abcdef12", "amount": 100} for _ in range(5)]}
+    ok, detail = check_assert(doc, {
+        "path": "$.orders", "op": "distinct_items", "sub_path": "order_id"})
+
+    assert ok is False
+    assert "相同" in detail or "重复" in detail
+
+
+def test_distinct_items_passes_when_elements_differ():
+    doc = {"orders": [{"order_id": "a1"}, {"order_id": "b2"}, {"order_id": "c3"}]}
+    assert check_assert(doc, {
+        "path": "$.orders", "op": "distinct_items", "sub_path": "order_id"})[0] is True
+
+
+def test_distinct_items_needs_at_least_two_elements():
+    """单元素「两两不同」永真——必须显式失败，否则是假信号。"""
+    ok, detail = check_assert({"orders": [{"id": "a"}]}, {
+        "path": "$.orders", "op": "distinct_items", "sub_path": "id"})
+    assert ok is False
+    assert "2" in detail
+
+
+def test_distinct_items_rejects_non_array():
+    ok, _ = check_assert({"orders": {}}, {
+        "path": "$.orders", "op": "distinct_items", "sub_path": "id"})
+    assert ok is False

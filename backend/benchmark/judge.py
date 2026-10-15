@@ -3,6 +3,9 @@
 口径版本（策略 v2 硬规则：判定代码改动 → +1 → 重跑基线，跨版本数字不可比）：
 - v2.1：审计补强后（lookup_eq / fail-closed / 换值探针 / 形态强化）
 - v2.2：新增 lint_unquoted_expression（裸表达式）—— 改了 assist() 的行为，故升版本
+- v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
+  keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
+  用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
 
 渲染模板 → 逐探针断言 → 跨探针断言 → 用例级判定与归因码。
 渲染用平台真实引擎（与生产同源）；断言用 asserts.py（纯机械）。
@@ -24,7 +27,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "2.2"
+JUDGE_VERSION = "2.3"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
