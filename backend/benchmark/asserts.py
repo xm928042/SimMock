@@ -140,6 +140,11 @@ def canon_key(v: Any) -> Any:
 _LEN_OPS = {"len_eq": lambda n, v: n == v, "len_gte": lambda n, v: n >= v,
             "len_lte": lambda n, v: n <= v}
 
+# 数值比较（审计 A1 根因 2/3）：抓写死的占位常量（如时间戳写 0）与差一边界。
+# 布尔被显式挡在外面——Python 里 True == 1，不挡会让 `gt` 在布尔上悄悄通过。
+_CMP_OPS = {"gt": lambda a, v: a > v, "gte": lambda a, v: a >= v,
+            "lt": lambda a, v: a < v, "lte": lambda a, v: a <= v}
+
 
 def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
     """执行单条断言，返回 (ok, detail)。detail 在失败时说明原因。
@@ -262,6 +267,43 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
         if isinstance(offset, bool) or not isinstance(offset, (int, float)):
             return False, f"num_offset 需要数值 offset（配置错误）：{offset!r}"
         return (True, "") if actual == rhs + offset else (False, f"{actual!r} != {rhs!r} + {offset}")
+    if op == "all_items":
+        # 根因 1（审计 A1）：只断 [0] 与 [N-1] 时，中间元素可以整个是空对象。
+        # 这条把「首尾采样」换成「全元素覆盖」，且**不需要知道任何具体值**。
+        if not isinstance(actual, list):
+            return False, f"all_items 的 path 必须指向数组：实际 {_json_type(actual)}"
+        if not actual:
+            # 「每个元素都满足」在空数组上**永真**——那正是最阴的一类假信号
+            return False, f"数组为空，all_items 无意义：{path}"
+        sub, inner = spec.get("sub_path"), spec.get("inner")
+        if not isinstance(sub, str) or not isinstance(inner, dict):
+            return False, "all_items 需要 sub_path 与 inner（配置错误）"
+        for i, elem in enumerate(actual):
+            ok_i, detail_i = check_assert(elem, {**inner, "path": "$." + sub})
+            if not ok_i:
+                return False, f"{path}[{i}].{sub} 不满足：{detail_i}"
+        return True, ""
+    if op in _CMP_OPS:
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+            return False, f"{op} 只用于数字：实际 {_json_type(actual)}"
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False, f"{op} 的 value 必须是数字（配置错误）：{value!r}"
+        return (True, "") if _CMP_OPS[op](actual, value) else (
+            False, f"{actual!r} 不满足 {op} {value!r}")
+    if op in ("keys_subset", "keys_eq"):
+        # 根因 4：intent 里的「不要 X / 不要信封」行为断言看不见，
+        # 只能靠顶层键集合来钉。
+        if not isinstance(actual, dict):
+            return False, f"{op} 只用于对象：实际 {_json_type(actual)}"
+        if not isinstance(value, (list, tuple)) or not all(isinstance(k, str) for k in value):
+            return False, f"{op} 的 value 必须是字符串列表（配置错误）：{value!r}"
+        got, want = set(actual.keys()), set(value)
+        extra, missing = sorted(got - want), sorted(want - got)
+        if op == "keys_subset":
+            return (True, "") if not extra else (
+                False, f"多出不该有的键：{extra}（实际键 {sorted(got)}）")
+        return (True, "") if not extra and not missing else (
+            False, f"键集合不符：多出 {extra}，缺少 {missing}")
     raise ValueError(f"未知断言 op：{op!r}")
 
 

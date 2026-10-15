@@ -1475,12 +1475,18 @@ def _find_if_sibling_keys(node: Any) -> list[str]:
     return []
 
 
-def lint_template(template: str) -> str | None:
+def lint_template(template: str, mode: str = "json") -> str | None:
     """渲染前强校验：规则扫描历史高发语法错误，命中返回精准错误消息。
 
     比 jinja2 的 "expected name or number" 更有指向性——直接指出模板中的
     坏片段与修正版字符串（2026-08-31 基准实测：simple-02 三轮一字不差
     重复 request.. 双点号，泛化错误消息无法让模型自纠）。
+
+    `mode`：**`json` 专属规则不能用在 text 模板上**（2026-10-15 审计实测）。
+    `lint_unquoted_expression` 是个「JSON 引号状态机」，判的是 `${...}` 是否落在
+    双引号之间；text 模板里 `<div>${request.json.x}</div>` 本来就不该有引号，
+    于是 5/5 真实 text 模板被误拒——连 `assist` 自己喂给模型的 text few-shot
+    示例都被拒，而引擎全部渲染正常。text 模式因此 100% 生成失败。
     """
     bad_double = re.findall(r"\brequest\.\.[A-Za-z_][A-Za-z0-9_]*", template)
     if bad_double:
@@ -1499,14 +1505,16 @@ def lint_template(template: str) -> str | None:
             f"[lint_request_quote] 模板中的表达式 `{frag}` 非法：点号后不能跟引号。"
             f"正确写法：`request.json['{key}']` 或 `request.json.{key}`"
         )
-    # 0) 裸表达式：值位置没包引号（确定性 JSON 错误，实测弱模型高频犯）
-    _unq = _find_unquoted_expr(template)
-    if _unq:
-        return (
-            f"[lint_unquoted_expression] 表达式必须写在**引号内**。坏片段：`{_unq}`。"
-            "值位置写 `${...}` 会让 JSON 解析把 `{` 当成对象开头，报「缺少有效的 JSON 值」。"
-            '正确写法：把整个表达式用引号包起来，如 `"${request.json.x}"`'
-        )
+    # 0) 裸表达式：值位置没包引号（确定性 JSON 错误，实测弱模型高频犯）。
+    #    ⚠️ 只对 json 模式成立——text 模式的「值位置」概念根本不存在。
+    if mode != "text":
+        _unq = _find_unquoted_expr(template)
+        if _unq:
+            return (
+                f"[lint_unquoted_expression] 表达式必须写在**引号内**。坏片段：`{_unq}`。"
+                "值位置写 `${...}` 会让 JSON 解析把 `{` 当成对象开头，报「缺少有效的 JSON 值」。"
+                '正确写法：把整个表达式用引号包起来，如 `"${request.json.x}"`'
+            )
     # ---- 以下三条来自 2026-10-15 基准校准阶段的实测陷阱（每条都有回归测试）----
     # 1) $if 与普通键并列：引擎只返回 $then 子树，**静默丢掉兄弟键**且不报错。
     #    v1 基准的 complex-05 就栽在这里，却被判 render_ok=True。
@@ -2594,13 +2602,13 @@ async def assist(
         # 强校验：渲染前 lint 高发语法错误。双点号（request..）为确定性
         # 错误（模板语法中永远非法、27+ 轮实测唯一合理解释是漏写 json），
         # 自动修正后继续渲染——用户批准的 A 方案（2026-09-01）
-        lint_err = lint_template(last_template or "")
+        lint_err = lint_template(last_template or "", mode=mode)
         if lint_err and "lint_request_double_dot" in lint_err:
             last_template = re.sub(
                 r"\brequest\.\.([A-Za-z_][A-Za-z0-9_]*)", r"request.json.\1",
                 last_template,
             )
-            lint_err = lint_template(last_template)  # 复检（引号等其他形态仍拦）
+            lint_err = lint_template(last_template, mode=mode)  # 复检（引号等其他形态仍拦）
         if lint_err:
             ok, sample_output, err = False, None, lint_err
         else:
@@ -2646,15 +2654,24 @@ async def assist(
             if hint:
                 hint_block = f"\n相关语法细则（务必遵守）：\n{hint}\n"
         messages.append({"role": "assistant", "content": content})
+        # 修复提示必须**按 mode 给**：`$if`/`$switch`/`$repeat` 是 JSON 结构指令，
+        # text 模式里不适用——把 JSON 话术喂给 text 模板会误导模型去包引号
+        # （2026-10-15 审计：text 模式 100% 失败，部分原因就是回喂话术是错的）。
+        _fix_zh = (
+            "请根据系统提示里的平台语法修正（text 模板直接写 ${表达式}，"
+            "不要给表达式加引号，也没有 $if/$switch/$repeat 这些结构指令），"
+            if mode == "text" else
+            "请根据系统提示里的平台语法修正（注意 $if 不包 ${}、"
+            "$switch 用数组分支、$repeat 放数组首元素），"
+        )
         messages.append(
             {
                 "role": "user",
                 "content": (
                     f"上面的模板在平台本地试运行报错：{err}\n"
                     + hint_block
-                    + "请根据系统提示里的平台语法修正（注意 $if 不包 ${}、"
-                    "$switch 用数组分支、$repeat 放数组首元素），"
-                    '重新只输出 {"template": ..., "explain": ...}。'
+                    + _fix_zh
+                    + '重新只输出 {"template": ..., "explain": ...}。'
                 ),
             }
         )

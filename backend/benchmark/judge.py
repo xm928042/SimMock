@@ -295,7 +295,8 @@ def judge_template(template: str, case: dict) -> dict:
     """
     from app.services.ai_assist import lint_template
 
-    err = lint_template(template or "")
+    # mode 必须传：JSON 专属规则（lint_unquoted_expression）用在 text 模板上全量误报
+    err = lint_template(template or "", mode=case.get("mode") or "json")
     if err:
         return {"case_id": case.get("id"), "render_ok": False, "semantic_ok": False,
                 "attribution": f"render_fail:{err}", "probes": [], "lint_hit": True}
