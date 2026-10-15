@@ -125,7 +125,11 @@ def canon_key(v: Any) -> Any:
     if isinstance(v, bool):
         return ("bool", v)
     if isinstance(v, (int, float)):
-        return ("num", float(v))
+        # 不能 float(v)：≥2^53 的整数会丢精度，把**不同**的大整数判成同一个键
+        # （雪花 ID / 纳秒时间戳必踩）→ distinct 对正确输出报失败。
+        # 直接用原值即可：Python 里 hash(1)==hash(1.0) 且 1==1.0，
+        # 所以 1 与 1.0 仍然同键；布尔已在上面的分支单独处理。
+        return ("num", v)
     if isinstance(v, str):
         return ("str", v)
     if v is None:
@@ -183,6 +187,11 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
         return False, perr
 
     value = spec.get("value")
+    if op in ("eq", "ne") and "value" not in spec:
+        # 静默变空断言（第二轮单元级审计 P0）：`spec.get("value")` 取到 None，
+        # `ne` 于是对任何非 null 值恒真；`eq` 在 actual 恰为 None 时也通过。
+        # 这类洞由「复制粘贴 / 忘了填」触发，不需要极端输入。
+        return False, f"{op} 缺少 value（配置错误）"
     if op == "eq":
         return (True, "") if strict_equal(actual, value) else (
             False, f"期望 {value!r}，实际 {actual!r}"
@@ -198,6 +207,9 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
             return False, f"值无长度：{actual!r}"
         if isinstance(value, bool) or not isinstance(value, int):
             return False, f"{op} 的 value 必须是整数（配置错误）：{value!r}"
+        if value < 0:
+            # 长度不可能为负：`len_gte: -1` 对任何有长度的值恒真，`len_eq: -1` 恒假
+            return False, f"{op} 的 value 不能为负（配置错误）：{value}"
         n = len(actual)
         return (True, "") if _LEN_OPS[op](n, value) else (False, f"长度 {n} 不满足 {op} {value}")
     if op == "contains":
@@ -211,6 +223,9 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
     if op == "regex":
         if not isinstance(actual, str):
             return False, f"regex 只用于字符串：实际 {_json_type(actual)}"
+        if not isinstance(value, str):
+            # 否则 re.search(None, ...) 抛 TypeError，与本模块「配置错误干净失败」的契约冲突
+            return False, f"regex 的 value 必须是字符串（配置错误）：{value!r}"
         try:
             hit = re.search(value, actual) is not None
         except re.error as e:
@@ -237,6 +252,12 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
         vf = spec.get("value_field")
         if not (isinstance(kf, str) and isinstance(vf, str)):
             return False, "lookup_eq 需要 key_field / value_field（配置错误）"
+        # 缺 key_value → `e.get(kf)` 对**没有该键**的元素也返回 None，命中并放行；
+        # 缺 value → 元素没有 value_field 时 got 也是 None，两个错误正好抵消成永真。
+        if "key_value" not in spec:
+            return False, "lookup_eq 缺少 key_value（配置错误）"
+        if "value" not in spec:
+            return False, "lookup_eq 缺少 value（配置错误）"
         if not isinstance(actual, list):
             return False, f"lookup_eq 的 path 必须指向数组：实际 {_json_type(actual)}"
         hit = [e for e in actual if isinstance(e, dict) and strict_equal(e.get(kf), kx)]
@@ -247,6 +268,9 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
             False, f"{kf}={kx!r} 的 {vf} 期望 {value!r}，实际 {got!r}")
     if op == "eq_path":
         other = spec.get("value_path")
+        if other == path:
+            # 自比恒真（第二轮单元级审计 P0）——复制粘贴时把 value_path 填成同一路径
+            return False, f"eq_path 的 value_path 与 path 相同（配置错误）：{path}"
         try:
             rhs = resolve_path(doc, other)
         except PathError as e:
@@ -358,6 +382,12 @@ def check_cross_probe(outputs: dict[str, Any], spec: dict) -> tuple[bool, str]:
     if len(names) < 2:
         # Review Focus #4：单探针时永真，必须显式报错
         raise ValueError(f"distinct 至少需要 2 个探针，实际 {len(names)}")
+    if len(set(names)) != len(names):
+        # 同名探针绕过上面的护栏：拿同一个探针跟自己比必然相同，
+        # 把**配置错误**报成「断言失败」——归因会指错方向
+        return False, f"distinct 的探针名重复（配置错误）：{names}"
+    if "path" not in spec:
+        return False, "distinct 缺少 path（配置错误）"
     path = spec["path"]
     seen: dict[Any, list[str]] = {}
     for name in names:
