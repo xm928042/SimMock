@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
 from benchmark import judge as judge_mod  # noqa: E402
 from benchmark.cache import ResponseCache, cache_key  # noqa: E402
 from benchmark.providers import build_override, pick_provider, safe_name  # noqa: E402
-from benchmark.reference import load_cases  # noqa: E402
+from benchmark.reference import BENCH_FAKER_LOCALE, load_cases  # noqa: E402
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = BENCHMARK_DIR / "results"
@@ -171,7 +171,8 @@ async def run_template_case(session, case: dict, override: dict, max_attempts: i
                    context=case.get("context") or probe.get("context"),
                    sample_vars=case.get("sample_vars") or probe.get("sample_vars"),
                    max_attempts=max_attempts,
-                   attempt_logger=_rounds_logger(rounds), override=override),
+                   attempt_logger=_rounds_logger(rounds), override=override,
+                   faker_locale=BENCH_FAKER_LOCALE),
             timeout=CASE_TIMEOUT_S,
         )
     except asyncio.TimeoutError:

@@ -1025,8 +1025,15 @@ def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
 
 
 def _build_validation_context(
-    context: dict[str, Any] | None, sample_vars: dict[str, Any] | None
+    context: dict[str, Any] | None, sample_vars: dict[str, Any] | None,
+    faker_locale: str | None = None,
 ) -> dict[str, Any]:
+    """本地试运行的请求上下文。
+
+    `faker_locale` 必须能**显式**传入：不传就用 `DEFAULT_LOCALE`，而生产链路
+    用的是 `project.faker_locale`。两者不一致时，预览通过、线上失败
+    （2026-10-15 审计实测：断言硬依赖中文的用例会因此偏乐观 ~11%）。
+    """
     context = context or {}
     body = context.get("body")
     if isinstance(body, (dict, list)):
@@ -1040,6 +1047,7 @@ def _build_validation_context(
         path_params=context.get("path_params") or {},
         client_ip="127.0.0.1",
         vars=sample_vars or {},
+        faker_locale=faker_locale,
     )
 
 
@@ -1631,9 +1639,14 @@ def lint_template(template: str, mode: str = "json") -> str | None:
 def validate_template(
     template: str, mode: str, context: dict[str, Any] | None,
     sample_vars: dict[str, Any] | None = None,
+    faker_locale: str | None = None,
 ) -> tuple[bool, str | None, str | None]:
-    """本地试运行：真实渲染模板，返回 (render_ok, sample_output, error_message)。"""
-    ctx = _build_validation_context(context, sample_vars)
+    """本地试运行：真实渲染模板，返回 (render_ok, sample_output, error_message)。
+
+    `faker_locale` 透传到上下文：不传用 DEFAULT_LOCALE，与生产
+    （`project.faker_locale`）可能不一致（2026-10-15 审计 B3）。
+    """
+    ctx = _build_validation_context(context, sample_vars, faker_locale=faker_locale)
     try:
         if mode == "json":
             try:
@@ -2465,6 +2478,7 @@ async def assist(
     attempt_logger: Any = None,
     status_key: str | None = None,
     ui_lang: str = "zh",
+    faker_locale: str | None = None,
     override: dict | None = None,
     user: Any | None = None,
 ) -> dict[str, Any]:
@@ -2613,7 +2627,7 @@ async def assist(
             ok, sample_output, err = False, None, lint_err
         else:
             ok, sample_output, err = validate_template(
-                last_template, mode, context, sample_vars
+                last_template, mode, context, sample_vars, faker_locale=faker_locale
             )
         if ok:
             if attempt_logger is not None:

@@ -21,6 +21,7 @@ import json
 import re
 from typing import Any
 
+from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
 JUDGE_VERSION = "2.2"
@@ -47,7 +48,8 @@ def _strip_sql_noise(sql: str) -> str:
 
 
 def render_probe(
-    template: str, mode: str, context: dict | None, sample_vars: dict | None
+    template: str, mode: str, context: dict | None, sample_vars: dict | None,
+    faker_locale: str | None = None,
 ) -> tuple[bool, Any, str | None]:
     """按探针上下文渲染模板，返回 (ok, output, error)。
 
@@ -59,7 +61,7 @@ def render_probe(
     from app.template.errors import TemplateRenderError
     from app.template.json_ast import render_json
 
-    ctx = _build_validation_context(context, sample_vars)
+    ctx = _build_validation_context(context, sample_vars, faker_locale=faker_locale)
     try:
         if mode == "json":
             return True, json.loads(render_json(template, ctx)), None
@@ -113,7 +115,8 @@ def judge_case(template: str, case: dict) -> dict:
                 attribution = "no_probes"
             continue
         ok, out, err = render_probe(
-            template, mode, probe.get("context"), probe.get("sample_vars")
+            template, mode, probe.get("context"), probe.get("sample_vars"),
+            faker_locale=case.get("faker_locale") or BENCH_FAKER_LOCALE,
         )
         entry: dict[str, Any] = {"name": name, "render_ok": ok, "asserts": []}
         if not ok:

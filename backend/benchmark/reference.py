@@ -12,6 +12,12 @@ import json
 from pathlib import Path
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
+#: 基准判定用的 faker locale。**必须显式钉住**，不能靠 DEFAULT_LOCALE 的隐式默认：
+#: 4 条用例的断言硬依赖中文姓名/手机号形态（intent 也写的是「随机中文姓名」），
+#: 而生产用的是 `project.faker_locale`。隐式默认一旦被上游改掉，判定会静默漂移
+#: （2026-10-15 审计 B3：实测 4/30 ≈ 11% 的偏乐观，用例文件里此前零处声明该前提）。
+BENCH_FAKER_LOCALE = "zh_CN"
+
 V2_DIR = BENCHMARK_DIR / "cases" / "v2"
 REF_DIR = V2_DIR / "_reference"
 
