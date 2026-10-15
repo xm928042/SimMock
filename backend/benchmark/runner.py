@@ -75,7 +75,13 @@ def _rounds_logger(rounds: list[dict]):
 
 
 # 上游/环境类错误的特征（中文与英文都要覆盖——上游返回的是中文提示）
-_UPSTREAM_HINTS = ("上游", "upstream", "超时", "timeout", "503", "502", "429", "rate limit")
+_UPSTREAM_HINTS = (
+    "上游", "upstream", "超时", "timeout", "503", "502", "429", "rate limit",
+    # 平台侧「响应里没有可提取的文本」= 上游/模型服务问题（推理模型只回 reasoning
+    # 没有 content，间歇出现）。它**不是模板质量问题**——模型没写错模板，是没产出。
+    # 实测（2026-10-15）：同一用例三次采样 [True, False, False]，纯属服务端抖动。
+    "缺少文本内容",
+)
 
 
 def _error_class(err: str) -> str:

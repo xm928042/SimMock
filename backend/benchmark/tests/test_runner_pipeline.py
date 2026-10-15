@@ -284,3 +284,18 @@ def test_exception_attribution_uses_error_class_not_hardcoded_upstream():
     src = inspect.getsource(runner.run_template_case)
     assert '_cls = _error_class(' in src, "异常分支必须走 _error_class"
     assert 'f"upstream:{type(e).__name__}' not in src, "不能硬编码 upstream 前缀"
+
+
+def test_missing_text_content_counts_as_upstream():
+    """「响应缺少文本内容」是上游/模型服务问题，不是模板质量。
+
+    实测（2026-10-15）：同一用例三次采样 [True, False, False]——纯服务端抖动
+    （推理模型间歇性只回 reasoning、没有 content）。计入模型质量会污染读数。
+    但它**不能**被无差别地算上游：见
+    test_exception_attribution_uses_error_class_not_hardcoded_upstream。
+    """
+    from benchmark.runner import _error_class, is_upstream_failure
+    assert _error_class("AppError: AI 服务响应缺少文本内容（choices[0].message.content 为空）") == "upstream"
+    assert is_upstream_failure("upstream:AppError: AI 服务响应缺少文本内容") is True
+    # 业务错仍算模型侧
+    assert _error_class("AppError: intent 不能为空") == "render_fail"
