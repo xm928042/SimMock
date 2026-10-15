@@ -76,6 +76,16 @@ _FEW_SHOT_POOL: dict[str, str] = {
         '"$then": {"seq": "${index1}", "push_id": "${uuid_short()}"}, '
         '"$else": {"seq": "${index1}"}}]}'
     ),
+    "vars_conditional": (
+        "需求：全局变量 service_mode 是 maintenance 时返回 status=down 与 message；\n"
+        "否则 status=up，且当接口变量 feature_flag 是 on 时多给 new_feature\n"
+        "输出（注意：vars.global 与 vars.interface 是**两个层级**，不要互相改写；\n"
+        "每个分支都要写完整字段，$if 不能与普通键并列）：\n"
+        '{"$if": "vars.global.service_mode == \'maintenance\'", '
+        '"$then": {"status": "down", "message": "${vars.global.maintenance_msg}"}, '
+        '"$else": {"$if": "vars.interface.feature_flag == \'on\'", '
+        '"$then": {"status": "up", "new_feature": true}, "$else": {"status": "up"}}}'
+    ),
     "missing_field_default": (
         "需求：query 的 keyword 缺失时用 all，sort 等于 price 时多给 sorted_by\n"
         "输出（可能缺失的字段一律 default() 兜底）：\n"
