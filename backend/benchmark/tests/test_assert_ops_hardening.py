@@ -282,3 +282,22 @@ def test_num_kind_requires_a_valid_kind():
     ok, detail = check_assert({"a": 1}, {"path": "$.a", "op": "num_kind", "value": "number"})
     assert ok is False
     assert "配置错误" in detail
+
+
+def test_distinct_count_gte_catches_a_hundred_identical_elements():
+    """审计实测：用 `$set` 让 100 条共用同一个「随机」值——`distinct_items` 会 flaky
+    （100 个随机姓名必然有重名），但「不同值只有 1 种」抓得住。"""
+    from benchmark.asserts import check_assert
+
+    doc = {"users": [{"name": "郭桂芝"}] * 100}
+    ok, detail = check_assert(doc, {"path": "$.users", "op": "distinct_count_gte",
+                                    "sub_path": "name", "value": 50})
+    assert ok is False and "1 种" in detail
+
+
+def test_distinct_count_gte_passes_on_genuinely_random_values():
+    from benchmark.asserts import check_assert
+
+    doc = {"users": [{"name": f"n{i}"} for i in range(100)]}
+    assert check_assert(doc, {"path": "$.users", "op": "distinct_count_gte",
+                              "sub_path": "name", "value": 50})[0] is True

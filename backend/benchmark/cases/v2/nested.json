@@ -1007,6 +1007,22 @@
       "user"
      ],
      "path": "$.profile.email"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "user",
+      "no_role_field"
+     ],
+     "path": "$.profile.name"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "user",
+      "no_role_field"
+     ],
+     "path": "$.profile.email"
     }
    ]
   },

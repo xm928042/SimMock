@@ -464,6 +464,25 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
             if extra or missing:
                 return False, f"{path}[{i}] 字段集合不符：多出 {extra}，缺少 {missing}"
         return True, ""
+    if op == "distinct_count_gte":
+        # 「数组里的值要有足够多种」——比 `distinct_items`（要求**两两不同**）宽松，
+        # 但比「只断形态」严得多。用于「100 条里每条随机」这类需求：
+        # 100 个随机中文姓名必然有重名，`distinct_items` 会 flaky；
+        # 而「全部同一个人」这种攻击会让不同值数掉到 1。
+        if not isinstance(actual, list):
+            return False, f"distinct_count_gte 的 path 必须指向数组：实际 {_json_type(actual)}"
+        sub, least = spec.get("sub_path"), spec.get("value")
+        if not isinstance(sub, str) or isinstance(least, bool) or not isinstance(least, int) or least < 2:
+            return False, f"distinct_count_gte 需要 sub_path 与 >=2 的整数 value（配置错误）"
+        seen = set()
+        for i, elem in enumerate(actual):
+            try:
+                seen.add(canon_key(resolve_path(elem, "$." + sub)))
+            except PathError as e:
+                return False, f"{path}[{i}].{sub} 取值失败：{e}"
+        if len(seen) < least:
+            return False, f"{path} 的 {sub} 只有 {len(seen)} 种不同值（要求 >= {least}）——像是写死的"
+        return True, ""
     if op == "distinct_items":
         # 数组元素之间两两不同。补 all_items 的盲区：5 条订单全是同一个**合法**常量
         # 对象时，all_items 逐条都过（审计 A1 的 complex-02 攻击）。

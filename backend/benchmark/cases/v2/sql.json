@@ -89,6 +89,12 @@
       "id",
       "cnt"
      ]
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].cnt",
+     "cmp": "lte",
+     "value": 30
     }
    ],
    "notes": "聚合。抓「写了 GROUP BY 但漏聚合函数」与「列名不对」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -154,6 +160,11 @@
     {
      "op": "rows_eq",
      "value": 5
+    },
+    {
+     "op": "cell_regex",
+     "path": "rows[0].name",
+     "value": "[\\u4e00-\\u9fa5]"
     }
    ],
    "notes": "排序 + 分页。真实行数 5（表有 15 行），rows_eq 5 是真断言，不是假信号。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -187,6 +198,16 @@
     {
      "op": "capture_path_prefix",
      "value": "$.rows"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bFROM\\s+`?mockplat_projects`?\\s*(LIMIT|$)"
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].total",
+     "cmp": "lte",
+     "value": 100
     }
    ],
    "notes": "COUNT 聚合 + 捕获建议形态。rows_eq 1 抓「返回多行明细而非一行总数」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -214,6 +235,10 @@
     {
      "op": "sql_regex",
      "value": "\\bFROM\\s+`?mockplat_apis`?\\b"
+    },
+    {
+     "op": "rows_eq",
+     "value": 4
     }
    ]
   },
@@ -447,6 +472,16 @@
      "path": "rows[0].avg_cnt",
      "cmp": "lte",
      "value": 121
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bGROUP\\s+BY\\s+`?project_id`?"
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].max_cnt",
+     "cmp": "lte",
+     "value": 30
     }
    ]
   },
@@ -477,6 +512,12 @@
     {
      "op": "sql_regex",
      "value": "\\bORDER\\s+BY\\s+`?project_id`?\\s+ASC\\b"
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].project_id",
+     "cmp": "gte",
+     "value": 1
     }
    ]
   },
@@ -521,6 +562,10 @@
       "read",
       "write"
      ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bWHEN\\s+`?method`?\\s*=\\s*'GET'"
     }
    ]
   },
@@ -557,6 +602,10 @@
      "op": "cell_regex",
      "path": "rows[0].label",
      "value": "^\\S+ \\(\\S+\\)$"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bCONCAT\\s*\\(\\s*`?name`?\\s*,"
     }
    ]
   },
@@ -620,6 +669,12 @@
     {
      "op": "rows_eq",
      "value": 15
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].cnt",
+     "cmp": "lte",
+     "value": 30
     }
    ]
   },
@@ -656,6 +711,10 @@
      "path": "rows[0].path_kinds",
      "cmp": "lt",
      "value": 121
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bCOUNT\\s*\\(\\s*DISTINCT\\s+`?path`?\\s*\\)"
     }
    ]
   }

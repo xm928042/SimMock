@@ -441,7 +441,7 @@
       {
        "path": "$.records[0].id",
        "op": "regex",
-       "value": "^[0-9a-f-]{8,}$"
+       "value": "^[0-9a-f]{6,8}$"
       },
       {
        "path": "$.records",
@@ -672,7 +672,7 @@
       {
        "path": "$.records[0].id",
        "op": "regex",
-       "value": "^[0-9a-f-]{8,}$"
+       "value": "^[0-9a-f]{6,8}$"
       },
       {
        "path": "$.records",

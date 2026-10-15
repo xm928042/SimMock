@@ -6,6 +6,12 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.7：**用例又变了**（2026-10-16，第七轮对抗审计实测 17/17 被骗后修）——
+  SQL 面把「宽松界/成员判定」换成**钉住具体列/顺序/映射**（sql-14 加
+  `GROUP BY project_id`、sql-16 加 `WHEN method='GET'`、sql-17 加
+  `CONCAT(name,...)`、sql-20 加 `COUNT(DISTINCT path)`、sql-06 收紧界）；
+  模板面收紧 adversarial-05 的短 uuid 正则、补 nested-07 同分支 distinct、
+  新增 `distinct_count_gte` op（multidim-04 的「100 条同一个随机值」）。
 - v3.6：**用例又变了**（2026-10-15，来自「复测」审计自己找出的 3 条）——
   nested-09 补 `id` 的短 uuid 形态正则（与 complex-01 同口径）+
   `name` 的 `distinct_items` 与跨探针 distinct（原先只有 `[\u4e00-\u9fa5]`，
@@ -82,7 +88,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.6"
+JUDGE_VERSION = "3.7"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(

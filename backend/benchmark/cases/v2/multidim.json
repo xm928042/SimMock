@@ -188,6 +188,21 @@
        "op": "eq",
        "path": "$.items[4].no",
        "value": 5
+      },
+      {
+       "path": "$.items[1].no",
+       "op": "eq",
+       "value": 2
+      },
+      {
+       "path": "$.items[2].no",
+       "op": "eq",
+       "value": 3
+      },
+      {
+       "path": "$.items[3].no",
+       "op": "eq",
+       "value": 4
       }
      ]
     },
@@ -293,6 +308,21 @@
        "op": "eq",
        "path": "$.items[0].no",
        "value": 1
+      },
+      {
+       "path": "$.items[1].no",
+       "op": "eq",
+       "value": 2
+      },
+      {
+       "path": "$.items[2].no",
+       "op": "eq",
+       "value": 3
+      },
+      {
+       "path": "$.items[3].no",
+       "op": "eq",
+       "value": 4
       }
      ]
     }
@@ -527,6 +557,34 @@
         "mobile",
         "balance"
        ]
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "mobile"
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "balance"
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_count_gte",
+       "sub_path": "name",
+       "value": 50
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_count_gte",
+       "sub_path": "mobile",
+       "value": 50
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_count_gte",
+       "sub_path": "balance",
+       "value": 50
       }
      ]
     },
@@ -635,6 +693,34 @@
         "mobile",
         "balance"
        ]
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "mobile"
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_items",
+       "sub_path": "balance"
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_count_gte",
+       "sub_path": "name",
+       "value": 50
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_count_gte",
+       "sub_path": "mobile",
+       "value": 50
+      },
+      {
+       "path": "$.users",
+       "op": "distinct_count_gte",
+       "sub_path": "balance",
+       "value": 50
       }
      ]
     }
