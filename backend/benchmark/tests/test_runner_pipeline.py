@@ -299,3 +299,21 @@ def test_missing_text_content_counts_as_upstream():
     assert is_upstream_failure("upstream:AppError: AI 服务响应缺少文本内容") is True
     # 业务错仍算模型侧
     assert _error_class("AppError: intent 不能为空") == "render_fail"
+
+
+def test_completion_line_reports_clean_rates_and_upstream_count():
+    """2026-10-15 实测教训：Deepseek 跑到一半代理挂了 18/30 条，
+    完成行显示「语义 0.3667」，看着像模型崩了 63pp——差点据此报出虚假结论。
+
+    完成行必须打**剔除上游故障后**的数字，并显式报上游故障条数。
+    """
+    import inspect
+
+    from benchmark import runner
+
+    src = inspect.getsource(runner.main_async)
+    assert "n_clean" in src, "完成行必须报有效样本数"
+    assert "上游故障" in src, "完成行必须显式报上游故障条数"
+    # 两条完成行（主路径 / replay）都要报 clean 数字
+    assert src.count("n_clean") >= 2, "主路径与 replay 的完成行都要报有效样本数"
+    assert src.count("上游故障") >= 2, "两条完成行都要显式报上游故障条数"

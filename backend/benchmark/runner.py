@@ -512,8 +512,10 @@ async def main_async(args) -> None:
         for path in targets:
             payload = replay_provider(path, cases)
             s = payload["summary"]
-            print(f"[{path.name}] 重判完成：语义 {s['semantic_ok']} 首轮 {s['first_pass']} "
-                  f"困难档首轮 {s['hard_first_pass']}")
+            # 同主路径：打 clean 数字 + 上游故障条数（别让代理抖动看起来像模型退化）
+            print(f"[{path.name}] 重判完成：final {s.get('final')} one_shot {s.get('one_shot')} "
+                  f"（有效 {s.get('n_clean')}/{s.get('n')}，"
+                  f"上游故障 {s.get('n', 0) - s.get('n_clean', 0)}）")
         print("（全程零 LLM 调用）")
         return
 
@@ -556,8 +558,15 @@ async def main_async(args) -> None:
                 continue
             out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
             s = payload["summary"]
-            print(f"[{name}] 完成：语义 {s['semantic_ok']} 首轮 {s['first_pass']} "
-                  f"困难档首轮 {s['hard_first_pass']} tokens(eff) {s['effective_input']}")
+            # ⚠️ 必须打**剔除上游故障后**的数字，并显式报上游故障条数。
+            # 原先打的是 `semantic_ok`（把上游故障算成模型失败）：2026-10-15
+            # Deepseek 跑到一半代理挂了 18/30 条，日志显示「语义 0.3667」，
+            # 看着像模型崩了 63pp——**差点据此报出一个完全虚假的结论**。
+            _n, _nc = s.get("n", 0), s.get("n_clean", 0)
+            _up = _n - _nc
+            print(f"[{name}] 完成：final {s.get('final')} one_shot {s.get('one_shot')} "
+                  f"（有效 {_nc}/{_n}，上游故障 {_up}）"
+                  f" tokens(eff) {s['effective_input']}")
         cache.save()
     print("结果目录：", RESULTS_DIR)
 
