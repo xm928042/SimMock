@@ -628,7 +628,13 @@
      ]
     }
    ],
-   "notes": "$set 变量参与内层条件。两探针分别落在 >100 与 <=100 两侧；final 断具体值，抓「$set 没用上导致两次各算一遍」。"
+   "notes": "$set 变量参与内层条件。两探针分别落在 >100 与 <=100 两侧；final 断具体值，抓「$set 没用上导致两次各算一遍」。",
+   "template_asserts": [
+    {
+     "op": "template_contains",
+     "value": "$set"
+    }
+   ]
   },
   {
    "id": "nested-07",
@@ -956,7 +962,13 @@
      ]
     }
    ],
-   "notes": "多机制叠加：faker + $set + $repeat + 嵌套 $if（用户补充的「混个复杂场景」）。zero 探针抓边界。"
+   "notes": "多机制叠加：faker + $set + $repeat + 嵌套 $if（用户补充的「混个复杂场景」）。zero 探针抓边界。",
+   "template_asserts": [
+    {
+     "op": "template_contains",
+     "value": "$set"
+    }
+   ]
   },
   {
    "id": "nested-10",

@@ -102,8 +102,8 @@ def test_negative_len_bound_is_a_config_error():
     assert ok is False
 
 
-@pytest.mark.xfail(strict=True, reason="P2：template_contains 只挡空串，空白串恒真")
 def test_whitespace_only_template_needle_is_a_config_error():
+    """✅ 已修（随 AST 判定一起）：value 改成 `.strip()` 后判空。"""
     from benchmark.asserts import check_template_assert
 
     ok, _ = check_template_assert("any text", {"op": "template_contains", "value": " "})

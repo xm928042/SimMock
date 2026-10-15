@@ -353,22 +353,64 @@ def check_cross_probe(outputs: dict[str, Any], spec: dict) -> tuple[bool, str]:
     return True, ""
 
 
+def _template_directive_keys(template: str) -> set[str] | None:
+    """解析模板 JSON，收集所有 `$` 指令键。**非 JSON（text 模式）返回 None。**
+
+    为什么必须解析而不是子串匹配（2026-10-15 第二轮审计实测）：
+    `value in template` 会被一个**死字符串**绕过——模板可以完全不用 `$switch`，
+    只在别处塞个 `"note": "$switch"` 就满足「必须使用 $switch」。
+    反向的 `template_absent` 也能被 `"\\u0024switch"` 绕过：
+    字面量里没有 `$switch`，但 JSON 解析后**就是** `$switch`，且引擎真的会执行它。
+    """
+    try:
+        doc = json.loads(template)
+    except Exception:  # noqa: BLE001 —— text 模板不是 JSON
+        return None
+    found: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(k, str) and k.startswith("$"):
+                    found.add(k)
+                walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x)
+
+    walk(doc)
+    return found
+
+
 def check_template_assert(template: str, spec: dict) -> tuple[bool, str]:
-    """模板级**结构**断言：看模板文本，不看渲染产物。
+    """模板级**结构**断言：看模板文本/结构，不看渲染产物。
 
     只用于 intent 明说「必须用 `$switch` / `$set`」这类**行为判定原理上看不见**
     的要求（审计 A1 根因 4）——`$if` 链能产生完全相同的输出。
-    刻意只支持字面包含/不包含：结构断言极易退化成「形状守卫」。
+
+    `$` 开头的需求按**解析后的指令键**判（不是子串）；其余按子串。
     """
     op = spec.get("op")
     value = spec.get("value")
-    # 空串 `in` 任何字符串都成立 → 永真，是最阴的一类假信号
-    if not isinstance(value, str) or not value:
+    # 空串/纯空白 `in` 任何字符串都成立 → 永真，是最阴的一类假信号
+    if not isinstance(value, str) or not value.strip():
         return False, f"{op} 的 value 必须是非空字符串（配置错误）：{value!r}"
+    if op not in ("template_contains", "template_absent"):
+        raise ValueError(f"未知模板断言 op：{op!r}")
+
+    if value.startswith("$"):
+        keys = _template_directive_keys(template)
+        if keys is None:
+            # text 模板没有 `$` 指令——要求它含 `$switch` 是用例写错。
+            # 响亮失败，绝不退回子串静默放行（那正是被绕过的形态）。
+            return False, (f"{op} 要求 `{value}`，但模板不是 JSON"
+                           f"（text 模式没有 `$` 指令）——用例配置错误")
+        present = value in keys
+    else:
+        present = value in template
+
     if op == "template_contains":
-        return (True, "") if value in template else (
+        return (True, "") if present else (
             False, f"模板里没有 {value!r}，但需求要求使用它")
-    if op == "template_absent":
-        return (True, "") if value not in template else (
-            False, f"模板里不该出现 {value!r}")
-    raise ValueError(f"未知模板断言 op：{op!r}")
+    return (True, "") if not present else (
+        False, f"模板里不该出现 {value!r}")

@@ -124,6 +124,11 @@ CONSTRAINT_ATTACKS = [
                         "$else": {"$if": "request.query['plan'] == 'free'",
                                   "$then": {"limit": 10}, "$else": {"limit": 0}}},
      "intent 要求 $switch，却用 $if 链"),
+    # 第二轮审计的洞：裸子串匹配 → 一个死字符串就绕过（**我上一轮新加的 op 自己的洞**）
+    ("adversarial-02",
+     {"limit": "${100 if request.query['plan'] == 'pro' else (10 if request.query['plan'] == 'free' else 0)}",
+      "note": "$switch"},
+     "$switch 只作为死字符串出现，模板根本没用它"),
     ("nested-08", {"$if": "vars.global.service_mode == 'maintenance'",
                    "$then": {"status": "down", "message": "系统维护中"},
                    "$else": {"$if": "vars.interface.feature_flag == 'on'",
@@ -152,11 +157,6 @@ def test_intent_constraint_attacks_are_caught(case_id, payload, label):
 # ============================================================================
 
 ROUND2_ATTACKS = [
-    # 根因 1：template_asserts 是裸子串匹配 → 一个死字符串就绕过（**我新加的 op 自己的洞**）
-    ("adversarial-02",
-     {"limit": "${100 if request.query['plan'] == 'pro' else (10 if request.query['plan'] == 'free' else 0)}",
-      "note": "$switch"},
-     "$switch 只作为死字符串出现，模板根本没用它"),
     # 根因 2：探针上下文太少 → 「按探针值查表」冒充实现
     ("simple-02", {"order_no": "${'A20260831001' if request.json['orderNo'] == 'A20260831001' else 'B-999'}"},
      "查表冒充原样回显"),
@@ -196,17 +196,34 @@ ROUND2_ATTACKS = [
                               {"city": "上海", "code": "021", "junk": 2},
                               {"city": "广州", "code": "020", "junk": 3}]},
      "每个元素多带 junk"),
-    # 根因 6：intent 明说 $set 的用例没有 template_asserts（与 adversarial-02 处理不一致）
+]
+
+
+@pytest.mark.xfail(strict=True, reason="第二轮独立审计：实测复现，尚未修（已修的在上面回归组）")
+@pytest.mark.parametrize("case_id,payload,label", ROUND2_ATTACKS,
+                         ids=[f"r2-{a[2][:16]}" for a in ROUND2_ATTACKS])
+def test_round2_attacks_are_caught(case_id, payload, label):
+    assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
+
+
+# 根因 6（已修）：intent 明说 $set 的用例补上 template_asserts
+SET_CASES = [
     ("nested-06", {"$switch": [
         {"$if": "request.json.amount - 10 > 100",
          "$then": {"tier": "big", "final": "${request.json.amount - 10}"}},
         {"$else": {"tier": "small", "final": "${request.json.amount - 10}"}}]},
      "完全不用 $set，虽然 intent 明说了"),
+    ("complex-03", {"total_amount": "${random_int(100, 999)}",
+                    "payable_amount": "${random_int(100, 999)}",
+                    "fee": "${random_int(100, 999) + 10}"},
+     "不用 $set"),
+    ("nested-09", {"goods": {"$switch": [
+        {"$if": "request.json.count > 0", "$then": ["${repeat(3)}",
+         {"id": "${uuid_short()}", "name": "${faker_zh.name()}", "price": "${random_int(1, 999)}"}]},
+        {"$else": []}]}}, "不用 $set"),
 ]
 
 
-@pytest.mark.xfail(strict=True, reason="第二轮独立审计：全部实测复现，尚未修")
-@pytest.mark.parametrize("case_id,payload,label", ROUND2_ATTACKS,
-                         ids=[f"r2-{a[2][:16]}" for a in ROUND2_ATTACKS])
-def test_round2_attacks_are_caught(case_id, payload, label):
+@pytest.mark.parametrize("case_id,payload,label", SET_CASES, ids=[a[2] for a in SET_CASES])
+def test_set_cases_require_the_set_directive(case_id, payload, label):
     assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"

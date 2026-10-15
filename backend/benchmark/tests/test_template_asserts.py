@@ -68,3 +68,53 @@ def test_cases_without_template_asserts_are_unaffected():
     case = {"id": "t2", "tier": "simple", "mode": "json", "intent": "x",
             "probes": [{"name": "p", "context": {}, "expect": [{"path": "$.a", "op": "eq", "value": 1}]}]}
     assert judge_template('{"a": 1}', case)["semantic_ok"] is True
+
+
+# ---------------- 第二轮独立审计：裸子串匹配可被绕过（实测复现） ----------------
+
+def test_a_dead_string_does_not_satisfy_a_directive_requirement():
+    """实测攻击：模板根本没用 `$switch`，只在别处塞了个死字符串 `"$switch"`。
+
+    裸子串匹配（`value in template`）会判通过——**这是我自己上一轮新加的 op
+    自己的洞**。改成解析后按 AST 判「是不是真的有个 `$` 指令键」。
+    """
+    t = ('{"limit": "${100 if request.query[\'plan\'] == \'pro\' else 0}", '
+         '"note": "$switch"}')
+    ok, detail = check_template_assert(t, {"op": "template_contains", "value": "$switch"})
+    assert ok is False, "死字符串不该满足「必须使用 $switch」"
+    assert "$switch" in detail
+
+
+def test_a_real_directive_still_satisfies_it():
+    t = '{"limit": {"$switch": [{"$if": "true", "$then": 1}]}}'
+    assert check_template_assert(t, {"op": "template_contains", "value": "$switch"})[0] is True
+
+
+def test_directive_key_inside_a_nested_string_value_is_not_a_directive():
+    t = '{"a": {"b": "$switch"}}'
+    assert check_template_assert(t, {"op": "template_contains", "value": "$switch"})[0] is False
+
+
+def test_unicode_escaped_directive_key_is_detected():
+    """`template_absent` 的绕过：`"\\u0024switch"` 解析后**就是** `$switch`，且引擎会执行它。
+
+    裸子串看不到字面量 `$switch` 于是判「通过」——实际模板用了它。
+    """
+    t = '{"\\u0024switch": [{"$if": "true", "$then": {"a": 1}}]}'
+    ok, detail = check_template_assert(t, {"op": "template_absent", "value": "$switch"})
+    assert ok is False, "转义写法解析后就是 $switch，absent 必须抓住"
+    assert "$switch" in detail
+
+
+def test_non_directive_needle_still_uses_substring():
+    """非 `$` 开头的需求（如「必须包含字段名 foo」）仍走子串——语义不同。"""
+    assert check_template_assert('{"foo": 1}', {"op": "template_contains", "value": "foo"})[0] is True
+    assert check_template_assert('{"bar": 1}', {"op": "template_contains", "value": "foo"})[0] is False
+
+
+def test_directive_assertion_on_a_non_json_template_fails_loudly():
+    """text 模板没有 `$` 指令——要求它含 `$switch` 是**用例写错**，
+    必须响亮失败而不是静默靠子串放行。"""
+    ok, detail = check_template_assert("<div>hi</div>", {"op": "template_contains", "value": "$switch"})
+    assert ok is False
+    assert "配置错误" in detail or "text" in detail

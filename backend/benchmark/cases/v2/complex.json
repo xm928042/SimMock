@@ -278,6 +278,12 @@
      ],
      "path": "$.total_amount"
     }
+   ],
+   "template_asserts": [
+    {
+     "op": "template_contains",
+     "value": "$set"
+    }
    ]
   },
   {
