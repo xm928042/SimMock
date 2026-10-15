@@ -184,3 +184,38 @@ def test_production_catalog_keeps_core_and_trims_faker_long_tail():
                  "faker.cryptocurrency", "faker.military_apo", "faker.csv"):
         assert gone not in line, f"faker 长尾 {gone!r} 应被裁掉（省 token 的来源）"
     assert "faker.name()" in line and "faker.email()" in line, "常用 faker 必须保留"
+
+
+def test_missing_field_default_example_satisfies_its_own_stated_requirement():
+    """**示例必须满足它自己声称的需求**——这类错我已经犯过两次：
+    A5 的参考模板（4 个不满足自己的 intent）、以及这条示例。
+
+    原示例写的是 `... == 'price' and 'price' or ''`：条件不成立时返回**空字符串**，
+    键**仍然存在**，而它自己声称的是「sort 等于 price 时**多给** sorted_by」。
+    实测后果（2026-10-15，实验 1）：GLM 照抄这个写法，`nested-10` 从三次全过
+    变成**三次全挂**（`assert_fail:no_keyword#1:absent`）——**示例教了一个缺陷**。
+    """
+    import json as _json
+
+    from benchmark.judge import render_probe
+    from benchmark.variants.sections import _FEW_SHOT_POOL
+
+    text = _FEW_SHOT_POOL["missing_field_default"]
+    template = text[text.rindex("输出") :].split("\n", 1)[1].strip()
+    _json.loads(template)  # 必须是合法 JSON
+
+    cases = [
+        # (请求 query, 期望 keyword, sorted_by 是否存在)
+        ({"keyword": "phone", "sort": "price"}, "phone", True),
+        ({"keyword": "phone"}, "phone", False),      # sort 缺失 → 不给
+        ({"keyword": "phone", "sort": "date"}, "phone", False),  # 不是 price → 不给
+        ({}, "all", False),                          # keyword 缺失 → all
+    ]
+    for query, want_kw, want_sorted in cases:
+        ok, out, err = render_probe(template, "json",
+                                    {"method": "GET", "path": "/s", "query": query}, None)
+        assert ok, f"示例渲染失败：{err}"
+        assert out.get("keyword") == want_kw, f"query={query} 期望 keyword={want_kw}，实际 {out}"
+        assert ("sorted_by" in out) is want_sorted, (
+            f"query={query} 期望 sorted_by {'存在' if want_sorted else '**不存在**'}，"
+            f"实际 {out}——示例在「不该给」时给了空字符串，会教坏模型")

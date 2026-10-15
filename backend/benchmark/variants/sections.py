@@ -133,9 +133,11 @@ _FEW_SHOT_POOL: dict[str, str] = {
     ),
     "missing_field_default": (
         "需求：query 的 keyword 缺失时用 all，sort 等于 price 时多给 sorted_by\n"
-        "输出（可能缺失的字段一律 default() 兜底）：\n"
+        "输出（可能缺失的字段一律 default() 兜底；**条件性字段用 $if 对象，"
+        "条件不成立时整个键不出现**）：\n"
         '{"keyword": "${default(request.query.keyword, \'all\')}", '
-        '"sorted_by": "${default(request.query.sort, \'\') == \'price\' and \'price\' or \'\'}"}'
+        '"sorted_by": {"$if": "default(request.query.sort, \'\') == \'price\'", '
+        '"$then": "price"}}'
     ),
 }
 

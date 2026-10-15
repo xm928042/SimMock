@@ -1339,6 +1339,48 @@ SQL 面也无法做提示词变体 A/B。
 2. **GLM 的 `nested-10` 一致翻负**（`[T,T,T]`→`[F,F,F]`）——至少在一个用例上
    有**真实损伤**，不是噪声。
 
+#### ✅ 机制查明了——**是我自己的示例教了一个缺陷**
+
+用 `nested-10` 那条一致翻负当线索（它是唯一一致的负面证据），对比 GLM 两次运行
+为同一用例写出的模板：
+
+| 运行 | GLM 写的 `sorted_by` | 条件不成立时 |
+|---|---|---|
+| 2.7 基线 | `{"$switch": [{"$if": "… == 'price'", "$then": "price"}]}` | **整个键不出现** ✅ |
+| `fewshot` | `${default(request.query.sort,'') == 'price' and 'price' or ''}` | 返回**空字符串**，键**存在** ❌ |
+
+**模型是照抄我的示例。** 看示例原文（`_FEW_SHOT_POOL["missing_field_default"]`）：
+
+```
+需求：query 的 keyword 缺失时用 all，sort 等于 price 时多给 sorted_by
+输出（可能缺失的字段一律 default() 兜底）：
+{"keyword": "${default(request.query.keyword, 'all')}",
+ "sorted_by": "${default(request.query.sort, '') == 'price' and 'price' or ''}"}
+```
+
+**它自己声称「sort 等于 price 时多给 sorted_by」，却在不该给时给了空字符串**
+——键存在，不是「不给」。实测三个上下文：
+
+```
+sort=price   → {"keyword": "phone", "sorted_by": "price"}
+sort 缺失      → {"keyword": "phone", "sorted_by": ""}   ← 应该是「不给」
+sort=date    → {"keyword": "phone", "sorted_by": ""}   ← 应该是「不给」
+```
+
+> **这与 A5（4 个参考模板不满足自己的 intent）是同一类错，只是这次在我的示例池里。**
+> 我第一次在参考答案上栽过，这次在 few-shot 示例上栽——**「我写的标准答案自己就是错的」
+> 这个坑，值得当成固定检查项。**
+
+**已修**：改用「条件字段本身做成 `$if` 对象、无 `$else` 时整个键不出现」的写法
+（实测 `{"$if": "cond", "$then": "price"}` 在条件不成立时**确实省略该键**，且过 lint）。
+
+**已加守卫** `test_missing_field_default_example_satisfies_its_own_stated_requirement`：
+拿四个上下文（含两个「不该给」的）验证示例**满足它自己声称的需求**。
+变异验证：把示例改回「给空字符串」的形态，守卫报。
+
+> ⚠️ **因此实验 1 的结果作废、必须重跑**：那 +16.7pp 是用一个**教了缺陷的示例**
+> 测出来的。修好示例后结果只会不同（大概率更好，因为回归的那条被去掉了）。
+
 **未测的**：`one_shot` 的噪声底**没有测过**（M3 遗留：结果文件里没存逐次采样的
 `first_pass`），所以「三个模型 one_shot 都涨」只能说**方向一致**，
 不能说幅度显著。
