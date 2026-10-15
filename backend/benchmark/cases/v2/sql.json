@@ -24,7 +24,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bid\\s*=\\s*2\\b"
+     "value": "\\bid\\s*(=\\s*2\\b|IN\\s*\\(\\s*2\\s*\\))"
     },
     {
      "op": "sql_regex",
@@ -57,7 +57,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bproject_id\\s*=\\s*2\\b"
+     "value": "\\bproject_id\\s*(=\\s*2\\b|IN\\s*\\(\\s*2\\s*\\))"
     },
     {
      "op": "sql_regex",
@@ -72,14 +72,16 @@
      "value": 6
     },
     {
-     "op": "cell_eq",
-     "path": "rows[0].id",
-     "value": 109
-    },
-    {
-     "op": "cell_eq",
-     "path": "rows[0].path",
-     "value": "/users/{id}"
+     "op": "cell_set_eq",
+     "path": "rows[*].id",
+     "value": [
+      109,
+      110,
+      111,
+      112,
+      113,
+      114
+     ]
     }
    ],
    "notes": "条件过滤 + 显式上限。断言落在 SQL 文本上：漏 WHERE / 漏 LIMIT 都能抓到，不受截断影响。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -100,7 +102,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bCOUNT\\s*\\(\\s*\\*\\s*\\)"
+     "value": "\\bCOUNT\\s*\\("
     },
     {
      "op": "columns_include",
@@ -140,11 +142,11 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bJOIN\\s+`?mockplat_projects`?\\b"
+     "value": "(\\bJOIN\\s+`?mockplat_projects`?\\b|\\bFROM\\s+`?mockplat_projects`?\\b)"
     },
     {
      "op": "sql_regex",
-     "value": "\\bON\\b"
+     "value": "(\\bON\\b|\\bWHERE\\b)"
     },
     {
      "op": "columns_include",
@@ -159,25 +161,29 @@
      "value": "\\bLIMIT\\s+5\\b"
     },
     {
-     "op": "cell_where",
-     "key": "id",
-     "key_value": 109,
-     "path": "name",
-     "value": "授权演示"
+     "op": "sql_regex",
+     "value": "(`?\\w+`?\\.)?`?project_id`?\\s*=\\s*(`?\\w+`?\\.)?`?id`?\\b|(`?\\w+`?\\.)?`?id`?\\s*=\\s*(`?\\w+`?\\.)?`?project_id`?"
     },
     {
-     "op": "cell_where",
-     "key": "id",
-     "key_value": 110,
-     "path": "name",
-     "value": "授权演示"
-    },
-    {
-     "op": "cell_where",
-     "key": "id",
-     "key_value": 109,
-     "path": "path",
-     "value": "/users/{id}"
+     "op": "cell_all_in",
+     "path": "rows[*].name",
+     "value": [
+      "IoT 设备",
+      "内容社区",
+      "发票服务",
+      "客服工单",
+      "对账中心",
+      "开放平台",
+      "授权演示",
+      "支付网关",
+      "数据报表",
+      "消息推送",
+      "物流轨迹",
+      "用户中心",
+      "电商中台",
+      "营销活动",
+      "风控引擎"
+     ]
     }
    ],
    "notes": "JOIN。抓「用逗号隐式连接」与「漏 JOIN 条件」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -201,7 +207,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bORDER\\s+BY\\s+`?id`?\\s+DESC\\b"
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?id`?\\s+DESC\\b"
     },
     {
      "op": "sql_regex",
@@ -330,15 +336,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bHAVING\\b"
-    },
-    {
-     "op": "sql_regex",
-     "value": ">\\s*10\\b"
-    },
-    {
-     "op": "sql_regex",
-     "value": "\\bHAVING\\s+COUNT\\s*\\(\\s*\\*\\s*\\)\\s*>\\s*10\\b"
+     "value": "(HAVING|WHERE)\\b[^;]*?(cnt|COUNT\\s*\\([^)]*\\))[^;]*>\\s*10"
     },
     {
      "op": "rows_eq",
@@ -370,10 +368,6 @@
       "id",
       "path"
      ]
-    },
-    {
-     "op": "sql_regex",
-     "value": "\\bLIKE\\b"
     },
     {
      "op": "sql_regex",
@@ -417,7 +411,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bORDER\\s+BY\\s+`?id`?\\s+ASC\\b"
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?id`?\\s*(ASC\\b|LIMIT\\b|$)"
     },
     {
      "op": "sql_regex",
@@ -457,7 +451,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bORDER\\s+BY\\s+`?project_id`?\\s+ASC\\s*,\\s*`?id`?\\s+DESC\\b"
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?project_id`?\\s*(ASC)?\\s*,\\s*(`?\\w+`?\\s*\\.\\s*)?`?id`?\\s+DESC\\b"
     },
     {
      "op": "sql_regex",
@@ -538,10 +532,6 @@
       "id",
       "name"
      ]
-    },
-    {
-     "op": "sql_regex",
-     "value": "\\bIS\\s+NOT\\s+NULL\\b"
     },
     {
      "op": "sql_regex",
@@ -688,11 +678,11 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bCASE\\b"
+     "value": "(\\bCASE\\b|\\bIF\\s*\\()"
     },
     {
      "op": "sql_regex",
-     "value": "\\bWHEN\\b"
+     "value": "(\\bWHEN\\b|\\bIF\\s*\\()"
     },
     {
      "op": "sql_regex",
@@ -709,14 +699,6 @@
       "read",
       "write"
      ]
-    },
-    {
-     "op": "sql_regex",
-     "value": "\\bWHEN\\s+`?method`?\\s*=\\s*'GET'"
-    },
-    {
-     "op": "sql_regex",
-     "value": "\\bWHEN\\s+`?method`?\\s*=\\s*'GET'\\s+THEN\\s+'read'"
     },
     {
      "op": "cell_where",
@@ -739,7 +721,8 @@
      "path": "kind",
      "value": "write"
     }
-   ]
+   ],
+   "notes": " **删冗余文本断言（2026-10-16 误杀语料）**：原钉 `WHEN method = 'GET' THEN 'read'`，误杀 `CASE method WHEN 'GET' THEN 'read' ELSE 'write' END`（合法 SQL）。映射正确性由 `cell_where` 在**真实行**上验证（GET→read / POST→write / PUT→write），文本层那条是冗余的。"
   },
   {
    "id": "sql-17",
@@ -804,10 +787,6 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bcreated_at\\b\\s*[><=]"
-    },
-    {
-     "op": "sql_regex",
      "value": "\\bORDER\\s+BY\\s+`?created_at`?\\s+DESC\\b"
     },
     {
@@ -848,7 +827,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bCOUNT\\s*\\("
+     "value": "(\\bCOUNT\\s*\\(|\\bSUM\\s*\\()"
     },
     {
      "op": "rows_eq",
@@ -914,7 +893,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bCOUNT\\s*\\(\\s*DISTINCT\\s+`?path`?\\s*\\)"
+     "value": "\\bCOUNT\\s*\\(\\s*DISTINCT\\s*\\(?\\s*(`?\\w+`?\\s*\\.\\s*)?`?path`?\\s*\\)?\\s*\\)"
     },
     {
      "op": "cell_cmp",

@@ -109,7 +109,14 @@ from benchmark.asserts import PathError, check_assert, check_cross_probe
 #: `cell_set_eq`（集合相等，行序无关）、`cell_where`（按另一列定位行再比较）、
 #: `sql_absent`（文本层负断言），并把全部宽松界换成钉死真值。
 #: 同轮修掉 `$else` 单边剪枝（`$if` 恒真时恒假 `$else` 从未被剪）。
-JUDGE_VERSION = "4.1"
+#: 4.2（2026-10-16）——**误杀修复**：4.1 把断言收紧之后，用一批「正确但写法不同」的
+#: SQL 自测，20 条里 **14 条被误杀**——判据实际是「照参考实现抄」而非语义检查。
+#: 这与漏判是**相反方向的同一类错误**，会让基线系统性偏低。
+#: 修法：文本断言只钉**语义要素**（哪张表、哪个聚合、哪个连接谓词），
+#: 不钉拼写（`id = 2` 接受 `id IN (2)`；`CASE` 接受 `IF()`；`ORDER BY id` 接受 `ORDER BY p.id`）；
+#: 值断言在 intent 未定序时一律用 `cell_set_eq`（集合）而不是 `rows[0]`。
+#: 守卫：`benchmark/tests/test_false_negatives.py` + `false_negative_corpus.json`（26 条）。
+JUDGE_VERSION = "4.2"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
