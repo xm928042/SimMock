@@ -230,7 +230,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bDISTINCT\\b"
+     "value": "(\\bDISTINCT\\b|\\bGROUP\\s+BY\\b)"
     },
     {
      "op": "sql_regex",
@@ -323,7 +323,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bIN\\s*\\(\\s*'GET'"
+     "value": "(\\bIN\\s*\\(\\s*'GET'\\s*,\\s*'POST'\\s*\\)|\\bIN\\s*\\(\\s*'POST'\\s*,\\s*'GET'\\s*\\)|'GET'\\s*OR\\s*`?method`?\\s*=\\s*'POST'|'POST'\\s*OR\\s*`?method`?\\s*=\\s*'GET')"
     },
     {
      "op": "sql_regex",
@@ -482,6 +482,11 @@
      "path": "rows[0].max_cnt",
      "cmp": "lte",
      "value": 30
+    },
+    {
+     "op": "cell_gt_cell",
+     "path": "rows[0].max_cnt",
+     "value_path": "rows[0].min_cnt"
     }
    ]
   },
@@ -566,6 +571,10 @@
     {
      "op": "sql_regex",
      "value": "\\bWHEN\\s+`?method`?\\s*=\\s*'GET'"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bWHEN\\s+`?method`?\\s*=\\s*'GET'\\s+THEN\\s+'read'"
     }
    ]
   },

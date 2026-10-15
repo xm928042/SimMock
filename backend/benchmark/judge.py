@@ -6,6 +6,10 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v4.0：**SQL 面补关系断言与成员集合断言 + 放开两处过严**（2026-10-16）——
+  新增 cell_gt_cell（治 sql-14 的 MAX/MIN 写反）；sql-16 钉住 CASE 的 THEN 值；
+  sql-10 的 IN 断言改为**顺序无关**并覆盖 OR 等价写法（原先只钉第一个成员，
+  且把语义正确的 IN 换序 / OR 写法判失败——**过严会虚高真实失败率**）。
 - v3.9：**补「字段省略」探针 + 修 4 个参考实现**（2026-10-16，第八轮现实威胁模型）——
   模板面漏判 9.1%（6/66）**全部集中在「可选字段没兜底」**，根因是 10/30 用例里
   有字段在条件里被读、却**没有任何探针省略过它**。补 10 条省略探针后，
@@ -99,7 +103,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.9"
+JUDGE_VERSION = "4.0"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
@@ -341,6 +345,22 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
             raise ValueError(f"capture_max 的 value 必须是整数，实际 {value!r}")
         n = len(result.get("capture_suggestions") or [])
         return (n <= value), ("" if n <= value else f"捕获建议 {n} 条超过上限 {value}"), extra
+    if op == "cell_gt_cell":
+        # 两个单元格之间的**关系**断言（如 `max_cnt > min_cnt`）。
+        # 审计实测：sql-14 把 MAX/MIN 的别名写反，而两个宽松的界（6 和 11）都满足，
+        # 没有关系断言就抓不到。
+        a, why_a = _resolve_cells(result.get("sample_rows") or [], spec.get("path"))
+        b, why_b = _resolve_cells(result.get("sample_rows") or [], spec.get("value_path"))
+        if why_a: return False, why_a, extra
+        if why_b: return False, why_b, extra
+        if len(a) != len(b): return False, "cell_gt_cell 两侧取值个数不同（配置错误）", extra
+        for x, y in zip(a, b):
+            if isinstance(x, bool) or not isinstance(x, (int, float, Decimal)) or \
+               isinstance(y, bool) or not isinstance(y, (int, float, Decimal)):
+                return False, f"cell_gt_cell 只用于数字：{x!r} vs {y!r}", extra
+            if not x > y:
+                return False, f"{x!r} 不大于 {y!r}", extra
+        return True, "", extra
     if op in ("cell_cmp", "cell_regex", "cell_all_in"):
         # 2026-10-15 终极审计：SQL 面「骨架对、值/语义错」的候选 **100% 漏判**
         # （10/10）——因为断言只匹配文本骨架（`\bMAX\s*\(`、`\bCASE\b`…），
