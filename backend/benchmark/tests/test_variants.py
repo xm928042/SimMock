@@ -107,3 +107,30 @@ def test_hits_variant_keeps_protocol_intact_but_shrinks_catalog():
     assert compact[:compact.index(_CATALOG_START)] == proto[:proto.index(_CATALOG_START)]
     assert compact[compact.index(_CATALOG_END):] == proto[proto.index(_CATALOG_END):]
     assert len(compact) < len(proto) * 0.5, "只有目录段被压缩"
+
+
+def test_few_shot_section_is_empty_by_default():
+    """few_shot 默认必须为空——否则基线会被悄悄改变。"""
+    from app.services.ai_assist import build_system_prompt
+
+    from benchmark.variants.sections import DEFAULT_ORDER, apply_variant, render_sections
+    parts = render_sections(intent="注册响应", ui_lang="zh", mode="json")
+    assert parts["few_shot"] == ""
+    out = apply_variant(parts, {"order": list(DEFAULT_ORDER)})
+    assert out == build_system_prompt(intent="注册响应", ui_lang="zh", mode="json")
+
+
+def test_few_shot_spec_injects_examples():
+    """spec 指定 few_shot 时必须注入示例，且示例是**可运行的正确模板**。"""
+    from benchmark.variants.sections import DEFAULT_ORDER, apply_variant, render_sections
+    parts = render_sections(intent="按请求头判断会员等级", ui_lang="zh", mode="json")
+    out = apply_variant(parts, {"few_shot": ["conditional_header"],
+                                "order": list(DEFAULT_ORDER)})
+    assert "参考示例" in out and "X-Vip" in out
+    # 注入的示例必须真的能渲染（防止示例本身是错的——那会污染模型）
+    import json
+    from benchmark.judge import render_probe
+    tpl = '{"$if": "request.headers[\'X-Vip\'] == \'true\'", "$then": {"tier": "vip"}, "$else": {"tier": "normal"}}'
+    ok, res, err = render_probe(tpl, "json",
+                                {"method": "GET", "path": "/", "headers": {"X-Vip": "true"}}, None)
+    assert ok and res == {"tier": "vip"}, err

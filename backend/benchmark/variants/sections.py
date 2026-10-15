@@ -14,7 +14,8 @@ import re
 from typing import Any
 
 # 默认顺序（= 段落化重构前的拼接顺序）
-DEFAULT_ORDER = ["protocol", "fn_details", "knowledge", "tail", "mode_note"]
+# few_shot 默认返回空串（= 基线不变）；变体通过 spec["few_shot"] 注入示例
+DEFAULT_ORDER = ["protocol", "fn_details", "knowledge", "few_shot", "tail", "mode_note"]
 
 # 不可关闭的段落：protocol 是主体；mode_note 决定输出形态
 NEVER_DISABLE = ("protocol", "mode_note")
@@ -51,11 +52,50 @@ def render_sections(intent: str = "", knowledge_text: str = "",
         "protocol": _protocol_section(scan, ui_lang),
         "fn_details": _fn_details_section(scan),
         "knowledge": _knowledge_section(scan),
+        "few_shot": _few_shot_section(spec=None),
         "tail": _tail_section(),
         "mode_note": _mode_note_section(mode),
         "__scan__": scan,
     }
 
+
+
+# few-shot 示例池：从基线通过的用例里选（策略 v2 杠杆 G）。
+# 关键：示例必须是**可运行的正确模板**，且覆盖模型最常犯的错（条件分支）。
+_FEW_SHOT_POOL: dict[str, str] = {
+    "conditional_header": (
+        "需求：请求头 X-Vip 为 true 时返回 tier=vip，否则 tier=normal\n"
+        '输出：{"$if": "request.headers[\'X-Vip\'] == \'true\'", '
+        '"$then": {"tier": "vip"}, "$else": {"tier": "normal"}}'
+    ),
+    "conditional_field_removed": (
+        "需求：query 的 channel 是 app 时每条多给 push_id，否则不给这个字段\n"
+        "输出（注意：要保留的字段分别写进两个分支，$if 不能与普通键并列）：\n"
+        '{"items": ["${repeat(default(request.query.count, 3))}", '
+        '{"$if": "request.query.channel == \'app\'", '
+        '"$then": {"seq": "${index1}", "push_id": "${uuid_short()}"}, '
+        '"$else": {"seq": "${index1}"}}]}'
+    ),
+    "missing_field_default": (
+        "需求：query 的 keyword 缺失时用 all，sort 等于 price 时多给 sorted_by\n"
+        "输出（可能缺失的字段一律 default() 兜底）：\n"
+        '{"keyword": "${default(request.query.keyword, \'all\')}", '
+        '"sorted_by": "${default(request.query.sort, \'\') == \'price\' and \'price\' or \'\'}"}'
+    ),
+}
+
+
+def _few_shot_section(spec: dict | None = None) -> str:
+    """few-shot 示例段。spec 未指定时返回空串（基线不变）。"""
+    if not spec:
+        return ""
+    keys = spec if isinstance(spec, list) else spec.get("few_shot") or []
+    if not keys:
+        return ""
+    picked = [_FEW_SHOT_POOL[k] for k in keys if k in _FEW_SHOT_POOL]
+    if not picked:
+        return ""
+    return "## 参考示例（同类需求的标准写法）\n" + "\n\n".join(picked) + "\n\n"
 
 def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
     """按变体 spec 组装提示词。
@@ -68,6 +108,8 @@ def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
     """
     parts = dict(sections)
     disable = set(spec.get("disable") or []) - set(NEVER_DISABLE)
+    if spec.get("few_shot"):
+        parts["few_shot"] = _few_shot_section(spec)
     if spec.get("compact_fn_catalog"):
         parts["protocol"] = _compact_catalog(
             parts.get("protocol", ""), spec["compact_fn_catalog"], parts.get("__scan__", ""))
