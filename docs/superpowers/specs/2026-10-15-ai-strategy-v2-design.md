@@ -45,6 +45,16 @@
 | F-g 一次性指标不可见 | **未控制**（att1 默认） | 已修：`--max-attempts 3` 为默认，summary 给 one_shot/final/rescued_n |
 | F-h 提示词体量 | 已测量 | 变体实验里报 token_in，不报 effective_input |
 | F-i 模型池波动 | 部分控制（预筛） | 预筛 + upstream 单列；跨模型比较只用同一时间窗内的跑次 |
+| **F-j 代理队列容量** | **未控制**（实测踩到） | 并发 4 时 Deepseek 路由全报 `429 queue.full.title`——**这不是随机上游故障，是被我的并发压出来的**。控制：并发 ≤2；遇到连续 429 自动降档 |
+
+### F-j 的实测记录（2026-10-15）
+
+```
+Deepseek-V4.1-Flash 8/30：全部 upstream:上游 AI 服务返回 429：{"code":6021,"msg":"queue.full.title"}
+```
+
+与 F-f（上游故障）的区别：F-f 是**随机**抖动，F-j 是**因果**——并发越高越严重。
+基线重启的第四个原因。
 
 ## 未控制因子的数据后果
 
