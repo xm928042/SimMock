@@ -134,7 +134,13 @@
      ]
     }
    ],
-   "notes": "历史错误模式（$switch 写成对象）。三探针覆盖三分支，任何一支写错即暴露。"
+   "notes": "历史错误模式（$switch 写成对象）。三探针覆盖三分支，任何一支写错即暴露。",
+   "template_asserts": [
+    {
+     "op": "template_contains",
+     "value": "$switch"
+    }
+   ]
   },
   {
    "id": "adversarial-03",

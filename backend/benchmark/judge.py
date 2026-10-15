@@ -306,4 +306,13 @@ def judge_template(template: str, case: dict) -> dict:
     if err:
         return {"case_id": case.get("id"), "render_ok": False, "semantic_ok": False,
                 "attribution": f"render_fail:{err}", "probes": [], "lint_hit": True}
+    # case 级模板结构断言（intent 明说「必须用 $switch」这类，行为判定看不见）
+    from benchmark.asserts import check_template_assert
+
+    for spec in case.get("template_asserts") or []:
+        ok_t, detail = check_template_assert(template or "", spec)
+        if not ok_t:
+            return {"case_id": case.get("id"), "render_ok": True, "semantic_ok": False,
+                    "attribution": f"template_assert_fail:{spec.get('op')}: {detail}",
+                    "probes": [], "template_assert_hit": True}
     return judge_case(template, case)

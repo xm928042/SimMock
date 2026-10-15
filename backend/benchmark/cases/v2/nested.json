@@ -440,7 +440,7 @@
    "tier": "nested",
    "surface": "template",
    "mode": "json",
-   "intent": "风控接口：请求头 X-Token 存在、且 query 的 action 是 delete、且请求体 force 为 true 时，返回 allow 为 true、reason 为 forced；X-Token 存在且 action 是 delete 但 force 不是 true 时，返回 allow 为 false、reason 为 need_force；X-Token 不存在时返回 allow 为 false、reason 为 unauthorized。",
+   "intent": "风控接口：请求头 X-Token 存在、且 query 的 action 是 delete、且请求体 force 为 true 时，返回 allow 为 true、reason 为 forced；X-Token 存在且 action 是 delete 但 force 不是 true 时，返回 allow 为 false、reason 为 need_force；X-Token 存在但 action 不是 delete 时，返回 allow 为 false、reason 为 unsupported_action；X-Token 不存在时返回 allow 为 false、reason 为 unauthorized。",
    "probes": [
     {
      "name": "token_del_force",
@@ -520,6 +520,34 @@
        "path": "$.reason",
        "op": "eq",
        "value": "unauthorized"
+      }
+     ]
+    },
+    {
+     "name": "token_other_action",
+     "context": {
+      "method": "POST",
+      "path": "/risk",
+      "headers": {
+       "X-Token": "t1"
+      },
+      "query": {
+       "action": "view"
+      },
+      "body": {
+       "force": true
+      }
+     },
+     "expect": [
+      {
+       "path": "$.allow",
+       "op": "eq",
+       "value": false
+      },
+      {
+       "path": "$.reason",
+       "op": "eq",
+       "value": "unsupported_action"
       }
      ]
     }

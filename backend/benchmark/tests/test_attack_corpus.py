@@ -92,6 +92,15 @@ BOUNDARY_ATTACKS = [
                      "size": "${request.json['size']}",
                      "items": ["${repeat(6 if request.json['size'] > 4 else 3)}",
                                {"no": "${index1}"}]}, "条数写死 6/3"),
+    # 修法不是加断言，而是**把 intent 补全**：原 intent 没定义 action≠delete 的分支，
+    # 所以那个条件按构造不可验证。补全后参考模板本来就实现了（unsupported_action）。
+    ("nested-05", {"$switch": [
+        {"$if": "request.headers['X-Token'] is defined and request.json['force']",
+         "$then": {"allow": True, "reason": "forced"}},
+        {"$if": "request.headers['X-Token'] is defined",
+         "$then": {"allow": False, "reason": "need_force"}},
+        {"$else": {"allow": False, "reason": "unauthorized"}}]},
+     "整条 action=='delete' 条件被删"),
 ]
 
 
@@ -109,6 +118,12 @@ CONSTRAINT_ATTACKS = [
     ("simple-03", {"user_id": "${uuid_v4()}", "user_name": "张三",
                    "mobile": "138-0000-0000", "code": 0, "message": "ok"},
      "intent 说「不要 code/message 信封」"),
+    # 修法是 case 级 template_asserts：`$if` 链能产生完全相同的输出，
+    # 行为判定看不见「用了哪个指令」。
+    ("adversarial-02", {"$if": "request.query['plan'] == 'pro'", "$then": {"limit": 100},
+                        "$else": {"$if": "request.query['plan'] == 'free'",
+                                  "$then": {"limit": 10}, "$else": {"limit": 0}}},
+     "intent 要求 $switch，却用 $if 链"),
     ("nested-08", {"$if": "vars.global.service_mode == 'maintenance'",
                    "$then": {"status": "down", "message": "系统维护中"},
                    "$else": {"$if": "vars.interface.feature_flag == 'on'",
@@ -123,25 +138,3 @@ def test_intent_constraint_attacks_are_caught(case_id, payload, label):
     assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
 
 
-# ---------------- 仍未修的两条（修好时 strict xfail → XPASS 报失败，逼我摘标记） ----------------
-
-STILL_OPEN = [
-    ("nested-05", {"$switch": [
-        {"$if": "request.headers['X-Token'] is defined and request.json['force']",
-         "$then": {"allow": True, "reason": "forced"}},
-        {"$if": "request.headers['X-Token'] is defined",
-         "$then": {"allow": False, "reason": "need_force"}},
-        {"$else": {"allow": False, "reason": "unauthorized"}}]},
-     "整条 action=='delete' 条件被删：intent 未定义 action≠delete 的分支，"
-     "该条件**按构造不可验证**——修法是把 intent 补全 + 同步参考模板"),
-    ("adversarial-02", {"$if": "request.query['plan'] == 'pro'", "$then": {"limit": 100},
-                        "$else": {"$if": "request.query['plan'] == 'free'",
-                                  "$then": {"limit": 10}, "$else": {"limit": 0}}},
-     "intent 要求用 $switch：需要 case 级 template_asserts（模板结构断言）机制"),
-]
-
-
-@pytest.mark.xfail(strict=True, reason="审计 A1 剩余缺口，见每条 id 的说明")
-@pytest.mark.parametrize("case_id,payload,label", STILL_OPEN, ids=[a[2][:18] for a in STILL_OPEN])
-def test_still_open_attacks(case_id, payload, label):
-    assert _caught(case_id, payload), f"{case_id}：{label}"

@@ -351,3 +351,24 @@ def check_cross_probe(outputs: dict[str, Any], spec: dict) -> tuple[bool, str]:
     if dup:
         return False, f"以下探针的 {path} 取值相同：{dup}"
     return True, ""
+
+
+def check_template_assert(template: str, spec: dict) -> tuple[bool, str]:
+    """模板级**结构**断言：看模板文本，不看渲染产物。
+
+    只用于 intent 明说「必须用 `$switch` / `$set`」这类**行为判定原理上看不见**
+    的要求（审计 A1 根因 4）——`$if` 链能产生完全相同的输出。
+    刻意只支持字面包含/不包含：结构断言极易退化成「形状守卫」。
+    """
+    op = spec.get("op")
+    value = spec.get("value")
+    # 空串 `in` 任何字符串都成立 → 永真，是最阴的一类假信号
+    if not isinstance(value, str) or not value:
+        return False, f"{op} 的 value 必须是非空字符串（配置错误）：{value!r}"
+    if op == "template_contains":
+        return (True, "") if value in template else (
+            False, f"模板里没有 {value!r}，但需求要求使用它")
+    if op == "template_absent":
+        return (True, "") if value not in template else (
+            False, f"模板里不该出现 {value!r}")
+    raise ValueError(f"未知模板断言 op：{op!r}")
