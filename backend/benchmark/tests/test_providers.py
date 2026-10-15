@@ -66,11 +66,17 @@ def test_route_variants_swaps_prefix():
     assert ov["model"] == "global:x" and ov["api_key"] == "k" and ov["base_url"] == "u"
 
 
-def test_runner_has_failover_on_upstream_failure():
-    """runner 必须在主链路 upstream 失败时自动切另一条链路。"""
+def test_runner_wires_the_fallback_into_the_per_case_path():
+    """`_run_provider` 必须把 fallback 交给 `run_case_with_failover`。
+
+    ⚠️ 这里**故意只断接线**，不断行为——原先本测试断言源码里出现
+    "route_variants"/"fallback" 字样，实测它在 SQL 面完全没接 failover 时
+    照样通过（形状守卫跟着实现烂掉）。**行为**由 `test_failover.py` 用注入
+    假 runner 的方式断言，这里只保证闭包没把 fallback 弄丢。
+    """
     import inspect
 
     from benchmark import runner
     src = inspect.getsource(runner._run_provider)
-    assert "route_variants" in src and "fallback" in src
-    assert 'is_upstream_failure(r.get("attribution"))' in src, "按 upstream 归因触发切换"
+    assert "run_case_with_failover(" in src, "每用例路径必须走统一的切换包装"
+    assert "fallback" in src, "备用链路必须真的传进去"

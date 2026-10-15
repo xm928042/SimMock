@@ -64,6 +64,18 @@ def summarize_tokens(rounds: list[dict]) -> dict:
             "cached_tokens": cached, "effective_input": tin - cached}
 
 
+def effective_tokens(r: dict) -> int:
+    """一条用例的**计费输入 token**，含故障切换的两条腿。
+
+    切换链路会多烧一次调用。若只读 `r["effective_input"]`，主链路的消耗
+    会被静默丢弃（`r` 已被替换成备用链路的结果）→ 预算/token 对比偏乐观。
+    """
+    ft = r.get("failover_tokens")
+    if ft:
+        return sum(ft.values())
+    return r.get("effective_input") or 0
+
+
 def _rounds_logger(rounds: list[dict]):
     def on_attempt(attempt, err, usage, raw=None):
         raw = raw or {}
@@ -197,6 +209,31 @@ async def run_sql_case(session, case: dict, override: dict, max_attempts: int) -
     }
 
 
+async def run_case_with_failover(sess, case: dict, surface: str, override: dict,
+                                 fallback: dict | None, max_attempts: int) -> dict:
+    """跑一条用例；主链路上游故障时切备用链路重跑（用户要求：cn/global 双路由）。
+
+    `surface` 是 runner 的 `--surface`（template/sql/all）；用例自身的
+    `case["surface"]` 决定用哪个生成器——与 `--surface all` 的语义一致。
+
+    **两个面都要接**：SQL 与响应模板都是用户可见的 AI 生成面，主链路被
+    限流时都该自动换链路，而不是直接记成模型失败（2026-10-15 实测缺口：
+    原先只有模板面接了 fallback，SQL 面走 else 分支裸跑）。
+    """
+    runner = (run_template_case
+              if surface in ("template", "all") and case.get("surface") == "template"
+              else run_sql_case)
+    r = await runner(sess, case, override, max_attempts)
+    if fallback and is_upstream_failure(r.get("attribution")):
+        r2 = await runner(sess, case, fallback, max_attempts)
+        r2["failover"] = True
+        r2["primary_attribution"] = r.get("attribution")
+        r2["failover_tokens"] = {"primary": r.get("effective_input") or 0,
+                                 "fallback": r2.get("effective_input") or 0}
+        return r2
+    return r
+
+
 def summarize(results: list[dict]) -> dict:
     """按档聚合：渲染/语义/首轮通过率、归因分布、耗时、token。"""
     def rate(sub, key):
@@ -321,17 +358,10 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
         nonlocal spent
         runs = []
         for _ in range(repeat):
-            if args.surface in ("template", "all") and case.get("surface") == "template":
-                r = await run_template_case(sess, case, override, args.max_attempts)
-                if fallback and is_upstream_failure(r.get("attribution")):
-                    # 主链路异常（429/超时/无文本）→ 切另一条链路重试
-                    r2 = await run_template_case(sess, case, fallback, args.max_attempts)
-                    r2["failover"] = True
-                    r2["primary_attribution"] = r.get("attribution")
-                    r = r2
-            else:
-                r = await run_sql_case(sess, case, override, args.max_attempts)
-            spent += r.get("effective_input") or 0
+            r = await run_case_with_failover(
+                sess, case, args.surface, override, fallback, args.max_attempts)
+            # 两条腿都计入（切换链路 = 多烧一次调用）
+            spent += effective_tokens(r)
             runs.append(r)
         if repeat == 1:
             return runs[0]
