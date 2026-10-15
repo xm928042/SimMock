@@ -773,6 +773,38 @@
       "r2"
      ],
      "path": "$.records[0].idcard"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.records[0].name"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.records[0].address"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.records[0].company"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.records[0].remark"
     }
    ]
   },

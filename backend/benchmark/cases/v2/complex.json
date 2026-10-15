@@ -129,6 +129,50 @@
        "sub_path": "amount"
       }
      ]
+    },
+    {
+     "name": "no_channel",
+     "context": {
+      "method": "GET",
+      "path": "/orders",
+      "query": {
+       "count": "2"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.items",
+       "op": "len_eq",
+       "value": 2
+      },
+      {
+       "path": "$.items[0].push_id",
+       "op": "absent"
+      }
+     ]
+    },
+    {
+     "name": "count_seven",
+     "context": {
+      "method": "GET",
+      "path": "/orders",
+      "query": {
+       "channel": "app",
+       "count": "7"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.items",
+       "op": "len_eq",
+       "value": 7
+      },
+      {
+       "path": "$.items[6].seq",
+       "op": "eq",
+       "value": 7
+      }
+     ]
     }
    ],
    "notes": "条件分支 + 循环：web 探针的 absent 直接抓「无条件多给了 push_id」。 **实跑发现**：原需求没点名数组叫 items，模型合理地写成 orders —— 断言假定了需求没说的形状，已补进需求文本（2026-10-15）。"
@@ -204,6 +248,11 @@
        "path": "$.orders",
        "op": "distinct_items",
        "sub_path": "amount"
+      },
+      {
+       "path": "$.orders[0].amount",
+       "op": "max_decimals",
+       "value": 2
       }
      ]
     },
@@ -215,6 +264,26 @@
       "body": {
        "vip": false
       }
+     },
+     "expect": [
+      {
+       "path": "$.vip_user",
+       "op": "eq",
+       "value": false
+      },
+      {
+       "path": "$.orders",
+       "op": "len_eq",
+       "value": 0
+      }
+     ]
+    },
+    {
+     "name": "no_vip_field",
+     "context": {
+      "method": "POST",
+      "path": "/user",
+      "body": {}
      },
      "expect": [
       {
@@ -444,7 +513,7 @@
       {
        "path": "$.departments[0].members[0].emp_id",
        "op": "regex",
-       "value": "^[0-9a-f-]{6,}$"
+       "value": "^[0-9a-f]{6,8}$"
       },
       {
        "path": "$.departments",
@@ -613,6 +682,32 @@
        "path": "$.reason",
        "op": "eq",
        "value": "cancelled"
+      }
+     ]
+    },
+    {
+     "name": "no_invoice_field",
+     "context": {
+      "method": "POST",
+      "path": "/pay",
+      "body": {
+       "status": "paid"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.channel",
+       "op": "eq",
+       "value": "wx"
+      },
+      {
+       "path": "$.pay_time",
+       "op": "near_now",
+       "within_s": 3600
+      },
+      {
+       "path": "$.invoice",
+       "op": "absent"
       }
      ]
     }

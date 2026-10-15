@@ -340,3 +340,85 @@ ROUND3_ATTACKS = [
                          ids=[f"r3-{a[2][:18]}" for a in ROUND3_ATTACKS])
 def test_round3_attacks_are_caught(case_id, payload, label):
     assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
+
+
+# ============================================================================
+# 第五轮独立审计（2026-10-15）—— 两条最有价值的结论
+#
+# 1. **探针没覆盖的条件 = 不存在的条件**（nested-10 的 sort≠price、
+#    complex-01 的 count≠4 都属此类）。判定是纯机械的「探针枚举」，
+#    intent 文本从不参与判定——任何没被「为假」探针踩过的分支，
+#    实现都可以写死或写反。
+# 2. **形态断言（regex/type/between/num_kind）远比 intent 松**：
+#    `^[0-9a-f-]{6,}$` 允许横线、无长度上界、`between` 不查小数位数。
+#    「去横线短 uuid / 两位小数」这些修饰词全部落空。
+#
+# 另一条同轮的重要发现（参考模板审计）：**4 个参考模板本身不满足 intent**
+# ——对可选字段直接 `request.json.X == v`，而平台对未定义变量 fail-closed，
+# 于是「否则」分支在字段缺失时根本执行不到、整份响应渲染失败。
+# **地面真值错了，围绕它加固的断言就都是错的**。已修参考 + 补「字段缺失」探针。
+# ============================================================================
+
+ROUND5_ATTACKS = [
+    ("nested-10", {"$if": "default(request.query.sort, '') != ''",
+                   "$then": {"keyword": "${default(request.query.keyword, 'all')}",
+                             "sorted_by": "${request.query.sort}"},
+                   "$else": {"keyword": "${default(request.query.keyword, 'all')}"}},
+     "sort 存在就给 sorted_by（intent 要求只在 =price 时给）"),
+    ("complex-01", {"items": ["${repeat(4)}",
+        {"$if": "default(request.query.channel, '') == 'app'",
+         "$then": {"seq": "${index1}", "amount": "${random_int(1,999)}",
+                   "push_id": "${uuid_short()}"},
+         "$else": {"seq": "${index1}", "amount": "${random_int(1,999)}"}}]},
+     "条数硬编码 4（intent 说「听 query 的 count」）"),
+    ("complex-04", {"departments": ["${repeat(request.json.departments, as='d')}",
+        {"name": "${d.name}", "headcount": "${len(d.members)}",
+         "members": ["${repeat(d.members, as='m')}",
+                     {"name": "${m.name}", "emp_id": "${uuid_v4()}"}]}]},
+     "emp_id 用带横线 uuid_v4（intent 要「去横线短 uuid」）"),
+    ("multidim-04", {"users": ["${repeat(100)}", {"id": "${uuid_short()}",
+        "name": "${faker.name()}", "mobile": "${faker.mobile()}",
+        "balance": "${random_float(0, 10000, 6)}"}]},
+     "balance 六位小数（intent 要「两位小数」）"),
+    ("simple-03", {"user_id": "${random_str(36,'0123456789abcdef')}",
+                   "user_name": "${faker.name()}", "mobile": "${faker.mobile()}"},
+     "user_id 用 36 位随机 hex（intent 要 uuid）"),
+    ("multidim-03", {"order_id": "${path_params.orderId}", "query_time": "${now_ms()}",
+                     "verify_code": "${random_str(32, '0123456789abcdef')}"},
+     "verify_code 随机 hex 冒充 md5(orderId)（distinct 被随机恰好满足）"),
+    ("adversarial-05", {"records": ["${repeat(100)}", {"id": "${uuid_short()}",
+        "name": "张三", "phone": "${faker.phone()}", "email": "${faker.email()}",
+        "address": "北京市", "idcard": "${faker.ssn()}", "company": "某公司",
+        "remark": "备注"}]},
+     "name/address/company/remark 全写常量（intent 要随机）"),
+]
+
+
+@pytest.mark.parametrize("case_id,payload,label", ROUND5_ATTACKS,
+                         ids=[f"r5-{a[2][:18]}" for a in ROUND5_ATTACKS])
+def test_round5_attacks_are_caught(case_id, payload, label):
+    assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
+
+
+# 参考模板的「可选字段缺失」探针（第五轮审计：4 个参考模板在这里渲染失败）
+def test_reference_templates_survive_missing_optional_fields():
+    """intent 说「不是 X 时…」，那么**字段缺失**就属于那个分支——
+    模板必须用 `default()`，不能直接 `request.json.X == v`（未定义变量会 fail-closed）。"""
+    from benchmark.reference import BENCH_FAKER_LOCALE, load_reference
+    from benchmark.judge import render_probe
+
+    probes = {
+        "complex-05": {"method": "POST", "path": "/pay", "body": {"status": "paid"}},
+        "complex-02": {"method": "POST", "path": "/user", "body": {}},
+        "complex-01": {"method": "GET", "path": "/orders", "query": {"count": "2"}},
+        "nested-07": {"method": "POST", "path": "/profile", "body": {}},
+    }
+    failures = []
+    for cid, ctx in probes.items():
+        ref = load_reference(cid)
+        tmpl = ref if isinstance(ref, str) else ref.get("template")
+        ok, _, err = render_probe(tmpl, _CASES[cid].get("mode", "json"), ctx, None,
+                                  faker_locale=BENCH_FAKER_LOCALE)
+        if not ok:
+            failures.append((cid, str(err)[:70]))
+    assert not failures, f"参考模板在可选字段缺失时渲染失败：{failures}"

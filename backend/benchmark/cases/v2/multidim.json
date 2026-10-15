@@ -296,6 +296,12 @@
        "path": "$.query_time",
        "op": "near_now",
        "within_s": 3600
+      },
+      {
+       "path": "$.verify_code",
+       "op": "hash_of_request",
+       "ctx_path": "$.path_params.orderId",
+       "algo": "md5"
       }
      ]
     },
@@ -328,6 +334,12 @@
        "path": "$.query_time",
        "op": "near_now",
        "within_s": 3600
+      },
+      {
+       "path": "$.verify_code",
+       "op": "hash_of_request",
+       "ctx_path": "$.path_params.orderId",
+       "algo": "md5"
       }
      ]
     }
@@ -440,7 +452,12 @@
       {
        "path": "$.users[0].id",
        "op": "regex",
-       "value": "^[0-9a-f]{8,}$"
+       "value": "^[0-9a-f]{8,12}$"
+      },
+      {
+       "path": "$.users[0].balance",
+       "op": "max_decimals",
+       "value": 2
       }
      ]
     },
@@ -533,7 +550,12 @@
       {
        "path": "$.users[0].id",
        "op": "regex",
-       "value": "^[0-9a-f]{8,}$"
+       "value": "^[0-9a-f]{8,12}$"
+      },
+      {
+       "path": "$.users[0].balance",
+       "op": "max_decimals",
+       "value": 2
       }
      ]
     }

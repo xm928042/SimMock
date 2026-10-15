@@ -310,6 +310,40 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
         if isinstance(offset, bool) or not isinstance(offset, (int, float)):
             return False, f"num_offset 需要数值 offset（配置错误）：{offset!r}"
         return (True, "") if actual == rhs + offset else (False, f"{actual!r} != {rhs!r} + {offset}")
+    if op == "max_decimals":
+        # intent 说「两位小数」，而 `between`/`num_kind` 都不查**小数位数**
+        # （第五轮审计：`random_float(0,10000,6)` 照样过）。
+        # 语义是「**至多** N 位」——JSON 数字表达不了尾随零，所以「恰好两位」
+        # 无法与「一位」区分（`4575.6` 与 `4575.60` 是同一个数）。
+        n = spec.get("value")
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            return False, f"max_decimals 的 value 必须是非负整数（配置错误）：{n!r}"
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+            return False, f"max_decimals 只用于数字：实际 {_json_type(actual)}"
+        if round(float(actual), n) != float(actual):
+            return False, f"{actual!r} 的小数位超过 {n} 位"
+        return True, ""
+    if op == "hash_of_request":
+        # 「用 X 算 md5」只能**真去算**：跨探针 `distinct` 会被随机值恰好满足
+        # ——随机 hex 既满足 32 位形态、又满足「换 orderId 后不同」，
+        # 但它与 orderId 无关（第五轮审计）。
+        cp = spec.get("ctx_path")
+        algo = spec.get("algo")
+        if algo not in ("md5", "sha256", "sha1"):
+            return False, f"hash_of_request 的 algo 必须是 md5/sha256/sha1（配置错误）：{algo!r}"
+        if not isinstance(cp, str) or not cp:
+            return False, f"hash_of_request 需要 ctx_path（配置错误）：{cp!r}"
+        if ctx is None:
+            return False, "hash_of_request 需要请求上下文，但调用方没传（配置错误）"
+        try:
+            want = resolve_path(ctx, cp)
+        except PathError as e:
+            return False, f"hash_of_request 的 ctx_path 取值失败（配置错误）：{e}"
+        import hashlib
+
+        expect = hashlib.new(algo, str(want).encode("utf-8")).hexdigest()
+        return (True, "") if strict_equal(actual, expect) else (
+            False, f"{algo}({cp}={want!r}) = {expect}，实际 {actual!r}")
     if op == "num_kind":
         # 「随机整数」vs「随机小数」是**需求**差异，而 `between`/`gt` 只断值域，
         # 分不出两者（第四轮审计：这类漏判占一半）。
