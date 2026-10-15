@@ -1422,6 +1422,13 @@ async def generate_sql(
             validate_readonly_sql(last_sql)
             _max_rows = 20
             result = await run_db_query(datasource, last_sql, timeout_ms=8000, max_rows=_max_rows)
+            # ⚠️ 必须回传 usage：原先**声明了 attempt_logger 却从不调用**，
+            # 于是 SQL 面的 `rounds` 恒为空 → `summarize_tokens` 恒返回 0，
+            # **token 统计永远是 0**（2026-10-15 实跑发现：GLM 的 SQL 基线
+            # token_in=0，任何 token 对比都无法做）。与 `prompt_variant` 那个
+            # 死参数同一类错——**声明了却没用**。
+            if attempt_logger is not None:
+                attempt_logger(attempts, None, _last_usage.copy(), dict(_last_raw_output))
             return {
                 "sql": last_sql,
                 "explain": explain,
@@ -1436,6 +1443,8 @@ async def generate_sql(
                 "attempts": attempts,
             }
         except AppError as e:
+            if attempt_logger is not None:
+                attempt_logger(attempts, e.message, _last_usage.copy(), dict(_last_raw_output))
             logger.warning(
                 "AI SQL 试运行失败（第 %s/%s 轮）：sql=%.200s err=%s",
                 attempts, max_attempts, last_sql, e.message,

@@ -317,3 +317,20 @@ def test_completion_line_reports_clean_rates_and_upstream_count():
     # 两条完成行（主路径 / replay）都要报 clean 数字
     assert src.count("n_clean") >= 2, "主路径与 replay 的完成行都要报有效样本数"
     assert src.count("上游故障") >= 2, "两条完成行都要显式报上游故障条数"
+
+
+def test_generate_sql_reports_usage_so_tokens_are_not_always_zero():
+    """守卫：SQL 面必须回传 usage。
+
+    2026-10-15 实跑发现：`generate_sql` **声明了 `attempt_logger` 却从不调用**，
+    于是 `rounds` 恒空 → `summarize_tokens` 恒返回 0 → **SQL 基线的 token 永远是 0**，
+    任何 token 对比都做不了。与 `prompt_variant` 那个死参数同一类错。
+    """
+    import inspect
+
+    from app.services.ai_assist import generate_sql
+
+    src = inspect.getsource(generate_sql)
+    assert "attempt_logger(" in src, "generate_sql 从不调用 attempt_logger——token 会恒为 0"
+    # 至少要覆盖「成功」与「试运行失败」两条路径
+    assert src.count("attempt_logger(") >= 2, "失败轮次的 token 也要回传"
