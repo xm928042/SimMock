@@ -20,7 +20,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark.runner import repeat_noise_pp  # noqa: E402
 
 RESULTS = Path(__file__).resolve().parent / "results"
-LOOSE = RESULTS / "_v22_loose"
+
+#: 各口径世代的结果目录（当前一代直接放在 RESULTS 下）
+GENERATIONS = [
+    ("2.2 松判", RESULTS / "_v22_loose"),
+    ("2.3 加固", RESULTS / "_v23_hardened"),
+    ("2.4 定稿", RESULTS),
+]
 
 
 def _load(paths):
@@ -31,47 +37,59 @@ def _load(paths):
     return out
 
 
-def main() -> None:
-    loose = _load(glob.glob(str(LOOSE / "*__baseline__full__template.json")))
-    hard = _load(glob.glob(str(RESULTS / "*__baseline__full__template.json")))
-    if not hard:
-        print("还没有加固基线结果")
-        return
-    print(f"{'模型':22} {'松判 final':>10} {'加固 final':>10} {'差':>7} {'噪声底':>7} {'判读':>10}")
+def _compare_pair(name_a, a, name_b, b) -> list[dict]:
+    """两个口径世代的对比（跨 judge_version——`iterate.compare()` 按设计拒绝，
+    但这里两版跑的是同一批模型、同一批 intent，差的只有判定层，所以有意义）。"""
+    print(f"\n=== {name_a} → {name_b} ===")
+    print(f"{'模型':22} {name_a:>10} {name_b:>10} {'差':>8} {'噪声底':>8} {'判读':>10}")
     rows = []
-    for cfg in sorted(set(loose) & set(hard)):
-        b, h = loose[cfg], hard[cfg]
-        fb, fh = b["summary"].get("final"), h["summary"].get("final")
-        if fb is None or fh is None:
+    for cfg in sorted(set(a) & set(b)):
+        da, db = a[cfg], b[cfg]
+        fa, fb = da["summary"].get("final"), db["summary"].get("final")
+        if fa is None or fb is None:
             continue
-        # ⚠️ 结果文件是**增量写**的：跑一半的文件里 summary 只覆盖已跑完的用例，
-        # 直接比会把「Kimi 跑到 12/30 全是 OK」读成「加固后 100%」（实测踩到）。
-        if b["summary"].get("n") != h["summary"].get("n") or h["summary"].get("n", 0) < 30:
-            print(f"{cfg[:22]:22} 跳过：两边用例数不一致或未跑完 "
-                  f"(松判 {b['summary'].get('n')} / 加固 {h['summary'].get('n')})")
+        if da["summary"].get("n") != db["summary"].get("n") or db["summary"].get("n", 0) < 30:
+            print(f"{cfg[:22]:22} 跳过：用例数不一致或未跑完 "
+                  f"({da['summary'].get('n')} / {db['summary'].get('n')})")
             continue
-        n = repeat_noise_pp(b)
+        n = repeat_noise_pp(da)
         floor = max(3.0, n["range_pp"]) if n else 3.0
-        delta = round((fh - fb) * 100, 1)
-        # 恰好在噪声底上也判「不可判定」——边界不站队
-        verdict = "不可判定" if abs(delta) <= floor else ("加固更严" if delta < 0 else "加固更松")
-        print(f"{cfg[:22]:22} {fb*100:>9.1f}% {fh*100:>9.1f}% {delta:>+6.1f}pp "
-              f"{floor:>6.1f}pp {verdict:>10}")
-        # 逐用例：松判过、加固挂 → 判定层原先看不见的缺陷
-        bi = {r["case_id"]: r for r in b["results"]}
-        hi = {r["case_id"]: r for r in h["results"]}
-        newly_fail = [c for c in bi if c in hi
-                      and bi[c].get("semantic_ok") and not hi[c].get("semantic_ok")]
-        newly_pass = [c for c in bi if c in hi
-                      and not bi[c].get("semantic_ok") and hi[c].get("semantic_ok")]
-        rows.append({"config": cfg, "loose_final": fb, "hard_final": fh,
-                     "delta_pp": delta, "noise_floor_pp": floor, "verdict": verdict,
-                     "newly_fail": newly_fail, "newly_pass": newly_pass})
-        if newly_fail:
-            print(f"    松判放过、加固抓住：{newly_fail}")
-        if newly_pass:
-            print(f"    松判抓住、加固放过（反例，需查）：{newly_pass}")
-    out = RESULTS / "_loose_vs_hardened.json"
+        delta = round((fb - fa) * 100, 1)
+        verdict = "不可判定" if abs(delta) <= floor else ("判定更严" if delta < 0 else "判定更松")
+        print(f"{cfg[:22]:22} {fa*100:>9.1f}% {fb*100:>9.1f}% {delta:>+7.1f}pp "
+              f"{floor:>7.1f}pp {verdict:>10}")
+        ia = {r["case_id"]: r for r in da["results"]}
+        ib = {r["case_id"]: r for r in db["results"]}
+        new_fail = [c for c in ia if c in ib
+                    and ia[c].get("semantic_ok") and not ib[c].get("semantic_ok")]
+        new_pass = [c for c in ia if c in ib
+                    and not ia[c].get("semantic_ok") and ib[c].get("semantic_ok")]
+        for cid in new_fail:
+            print(f"      ↓ {cid:14} {ia[cid].get('repeat_semantic')} → "
+                  f"{ib[cid].get('repeat_semantic')}  {ib[cid].get('attribution','')[:52]}")
+        for cid in new_pass:
+            print(f"      ↑ {cid:14} {ia[cid].get('repeat_semantic')} → "
+                  f"{ib[cid].get('repeat_semantic')}")
+        rows.append({"from": name_a, "to": name_b, "config": cfg,
+                     "a_final": fa, "b_final": fb, "delta_pp": delta,
+                     "noise_floor_pp": floor, "verdict": verdict,
+                     "newly_fail": new_fail, "newly_pass": new_pass})
+    return rows
+
+
+def main() -> None:
+    loaded = []
+    for name, d in GENERATIONS:
+        got = _load(glob.glob(str(d / "*__baseline__full__template.json")))
+        if got:
+            loaded.append((name, got))
+    if len(loaded) < 2:
+        print("至少需要两个口径世代的结果才能比较")
+        return
+    rows = []
+    for i in range(len(loaded) - 1):
+        rows += _compare_pair(loaded[i][0], loaded[i][1], loaded[i + 1][0], loaded[i + 1][1])
+    out = RESULTS / "_generation_compare.json"
     out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"\n写入 {out}")
 
