@@ -6,6 +6,8 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.4：**SQL 面补值级断言**（2026-10-15）——新增 `cell_cmp` / `cell_regex` /
+  `cell_all_in`，修掉「骨架对、值写错」这类候选 **100% 漏判**（实测 10/10）。
 - v3.3：**两处生产提示词/lint 修了**（2026-10-15，均来自「审落地产物」的审计）——
   ① SQL 规则 6 删掉事实错误（`p.id` 的列名其实就是 `id`）与危险措辞
   （「GROUP BY 里用 AS」会让 MySQL 静默换分组语义）；
@@ -64,13 +66,14 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 import re
 from typing import Any
 
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.3"
+JUDGE_VERSION = "3.4"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
@@ -220,6 +223,34 @@ _SQL_OPS = {"run_ok", "columns_include", "columns_eq", "rows_eq", "rows_lte", "r
 _DEFAULT_ROW_CAP = 20
 
 
+
+_CELL_CMP = {"gt": lambda a, v: a > v, "gte": lambda a, v: a >= v,
+             "lt": lambda a, v: a < v, "lte": lambda a, v: a <= v,
+             "eq": lambda a, v: a == v, "ne": lambda a, v: a != v}
+
+
+def _resolve_cells(rows: list, path: str) -> tuple[list, str]:
+    """`rows[0].col` → 该格的值；`rows[*].col` → 该列所有行的值。
+
+    返回 (值列表, 错误说明)。**取不到就是失败**——不返回空列表让调用方误判成通过。
+    """
+    m = re.fullmatch(r"rows\[(\d+|\*)\]\.(.+)", str(path or ""))
+    if not m:
+        return [], f"cell 路径必须是 rows[i].列名 或 rows[*].列名，实际 {path!r}"
+    idx, col = m.group(1), m.group(2)
+    if not rows:
+        return [], "无返回行，cell 断言无法判定（fail-closed）"
+    picked = rows if idx == "*" else [rows[int(idx)]] if int(idx) < len(rows) else []
+    if not picked:
+        return [], f"行号 {idx} 越界（实际 {len(rows)} 行）"
+    out = []
+    for r in picked:
+        if not isinstance(r, dict) or col not in r:
+            return [], f"结果里没有列 {col!r}（实际列 {sorted(r.keys()) if isinstance(r, dict) else r}）"
+        out.append(r[col])
+    return out, ""
+
+
 def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
                      cap: int) -> tuple[bool, str, dict]:
     """执行单条 SQL 断言，返回 (ok, detail, extra)。
@@ -284,6 +315,41 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
             raise ValueError(f"capture_max 的 value 必须是整数，实际 {value!r}")
         n = len(result.get("capture_suggestions") or [])
         return (n <= value), ("" if n <= value else f"捕获建议 {n} 条超过上限 {value}"), extra
+    if op in ("cell_cmp", "cell_regex", "cell_all_in"):
+        # 2026-10-15 终极审计：SQL 面「骨架对、值/语义错」的候选 **100% 漏判**
+        # （10/10）——因为断言只匹配文本骨架（`\bMAX\s*\(`、`\bCASE\b`…），
+        # 没有任何值级校验。这三个 op 补上值级。
+        vals, why = _resolve_cells(result.get("sample_rows") or [], spec.get("path"))
+        if why:
+            return False, why, extra
+        if op == "cell_cmp":
+            cmp_name = spec.get("cmp")
+            if cmp_name not in _CELL_CMP:
+                raise ValueError(f"cell_cmp 的 cmp 必须是 {sorted(_CELL_CMP)}，实际 {cmp_name!r}")
+            want = spec.get("value")
+            for v in vals:
+                # ⚠️ 必须接受 `Decimal`：MySQL 的 DECIMAL/AVG 返回它，只认 int|float
+                # 会把**正确的** SQL 判失败（实测 sql-14 的 avg_cnt 是 Decimal('8.0667')）。
+                if isinstance(v, bool) or not isinstance(v, (int, float, Decimal)):
+                    return False, f"cell_cmp 只用于数字：实际 {v!r}", extra
+                if not _CELL_CMP[cmp_name](v, want):
+                    return False, f"{v!r} 不满足 {cmp_name} {want!r}", extra
+            return True, "", extra
+        if op == "cell_regex":
+            pat = spec.get("value")
+            if not isinstance(pat, str) or not pat:
+                raise ValueError(f"cell_regex 的 value 必须是非空字符串，实际 {pat!r}")
+            for v in vals:
+                if not isinstance(v, str) or re.search(pat, v) is None:
+                    return False, f"{v!r} 不匹配 {pat!r}", extra
+            return True, "", extra
+        allow = spec.get("value")
+        if not isinstance(allow, (list, tuple)):
+            raise ValueError(f"cell_all_in 的 value 必须是列表，实际 {type(allow).__name__}")
+        for v in vals:
+            if v not in allow:
+                return False, f"{v!r} 不在 {list(allow)!r} 中", extra
+        return True, "", extra
     if op == "capture_path_prefix":
         if not isinstance(value, str) or not value:
             raise ValueError(f"capture_path_prefix 的 value 必须是非空字符串，实际 {value!r}")

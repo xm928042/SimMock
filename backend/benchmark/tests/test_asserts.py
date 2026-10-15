@@ -278,3 +278,86 @@ def test_lookup_eq_checks_key_value_pairing():
     assert check_assert({"cities": []}, spec)[0] is False
     # path 不是数组 → 失败
     assert check_assert({"cities": {}}, spec)[0] is False
+
+
+# ---------------- SQL 值级断言（2026-10-15 终极审计：值级错误 100% 漏判） ----------------
+
+def _sqlres(rows):
+    return {"sql": "SELECT 1", "run_ok": True, "sample_rows": rows,
+            "row_count": len(rows), "row_cap": 20, "error": None}
+
+
+def test_cell_cmp_catches_a_wrong_aggregate_column():
+    """sql-14 的攻击：`MAX(id)` 而不是接口数——骨架正则看得见 MAX(，看不见列选错。"""
+    from benchmark.judge import _eval_sql_assert
+
+    ok, detail, _ = _eval_sql_assert("cell_cmp",
+                                     None, {"path": "rows[0].max_cnt", "cmp": "lte", "value": 121},
+                                     _sqlres([{"max_cnt": 229, "min_cnt": 1, "avg_cnt": 169}]), 20)
+    assert ok is False and "229" in detail
+
+
+def test_cell_cmp_passes_on_a_sane_value():
+    from benchmark.judge import _eval_sql_assert
+
+    ok, _, _ = _eval_sql_assert("cell_cmp",
+                                None, {"path": "rows[0].max_cnt", "cmp": "lte", "value": 121},
+                                _sqlres([{"max_cnt": 11}]), 20)
+    assert ok is True
+
+
+def test_cell_regex_catches_a_wrong_concatenation_format():
+    """sql-17 的攻击：`CONCAT(name, code)` 漏了括号与空格。"""
+    from benchmark.judge import _eval_sql_assert
+
+    ok, _, _ = _eval_sql_assert("cell_regex", None,
+                                {"path": "rows[0].label", "value": r"^\S+ \(\S+\)$"},
+                                _sqlres([{"label": "授权演示grant-demo"}]), 20)
+    assert ok is False
+
+
+def test_cell_all_in_catches_a_missing_case_else():
+    """sql-16 的攻击：CASE 漏 ELSE，PUT/DELETE 得到 NULL。"""
+    from benchmark.judge import _eval_sql_assert
+
+    ok, detail, _ = _eval_sql_assert("cell_all_in", None,
+                                     {"path": "rows[*].kind", "value": ["read", "write"]},
+                                     _sqlres([{"kind": "read"}, {"kind": None}]), 20)
+    assert ok is False and "None" in detail
+
+
+def test_cell_ops_fail_closed_on_missing_path_or_empty_rows():
+    from benchmark.judge import _eval_sql_assert
+
+    for op, spec in (("cell_cmp", {"path": "rows[0].nope", "cmp": "lte", "value": 1}),
+                     ("cell_regex", {"path": "rows[0].nope", "value": "x"}),
+                     ("cell_all_in", {"path": "rows[*].nope", "value": ["a"]})):
+        ok, _, _ = _eval_sql_assert(op, None, spec, _sqlres([{"a": 1}]), 20)
+        assert ok is False, f"{op} 路径不存在时必须失败"
+        ok2, _, _ = _eval_sql_assert(op, None, spec, _sqlres([]), 20)
+        assert ok2 is False, f"{op} 空结果集时必须失败（fail-closed）"
+
+
+def test_cell_cmp_rejects_an_unknown_cmp():
+    import pytest
+
+    from benchmark.judge import _eval_sql_assert
+
+    with pytest.raises(ValueError):
+        _eval_sql_assert("cell_cmp", None, {"path": "rows[0].a", "cmp": "like", "value": 1},
+                         _sqlres([{"a": 1}]), 20)
+
+
+def test_cell_cmp_accepts_decimal_because_mysql_returns_it():
+    """MySQL 的 DECIMAL / AVG 返回 `Decimal`——只认 int|float 会把**正确**的 SQL 判失败。
+
+    实测（2026-10-15）：sql-14 的 `avg_cnt` 是 `Decimal('8.0667')`，
+    加值级断言时被自己的 op 拒了。"""
+    from decimal import Decimal
+
+    from benchmark.judge import _eval_sql_assert
+
+    ok, _, _ = _eval_sql_assert("cell_cmp", None,
+                                {"path": "rows[0].avg_cnt", "cmp": "lte", "value": 121},
+                                _sqlres([{"avg_cnt": Decimal("8.0667")}]), 20)
+    assert ok is True

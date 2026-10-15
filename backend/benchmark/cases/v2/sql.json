@@ -429,6 +429,24 @@
     {
      "op": "rows_eq",
      "value": 1
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].max_cnt",
+     "cmp": "lte",
+     "value": 121
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].min_cnt",
+     "cmp": "gte",
+     "value": 1
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].avg_cnt",
+     "cmp": "lte",
+     "value": 121
     }
    ]
   },
@@ -495,6 +513,14 @@
     {
      "op": "sql_regex",
      "value": "\\bLIMIT\\s+6\\b"
+    },
+    {
+     "op": "cell_all_in",
+     "path": "rows[*].kind",
+     "value": [
+      "read",
+      "write"
+     ]
     }
    ]
   },
@@ -526,6 +552,11 @@
     {
      "op": "sql_regex",
      "value": "\\bLIMIT\\s+5\\b"
+    },
+    {
+     "op": "cell_regex",
+     "path": "rows[0].label",
+     "value": "^\\S+ \\(\\S+\\)$"
     }
    ]
   },
@@ -619,6 +650,12 @@
     {
      "op": "rows_eq",
      "value": 1
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].path_kinds",
+     "cmp": "lt",
+     "value": 121
     }
    ]
   }
