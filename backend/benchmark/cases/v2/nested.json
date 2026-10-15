@@ -634,6 +634,29 @@
        "value": 0
       }
      ]
+    },
+    {
+     "name": "no_channel",
+     "context": {
+      "method": "POST",
+      "path": "/perks",
+      "body": {
+       "level": "gold",
+       "auto_renew": true
+      }
+     },
+     "expect": [
+      {
+       "path": "$.perks.free_shipping",
+       "op": "eq",
+       "value": true
+      },
+      {
+       "path": "$.perks.auto_discount",
+       "op": "eq",
+       "value": true
+      }
+     ]
     }
    ],
    "notes": "三层条件嵌套。silver 探针抓「忽略 level 一律给权益」；gold_app_plain 抓「auto_renew 条件被漏掉」。"
@@ -819,6 +842,32 @@
        ]
       }
      ]
+    },
+    {
+     "name": "no_action",
+     "context": {
+      "method": "POST",
+      "path": "/risk",
+      "headers": {
+       "X-Token": "t1"
+      },
+      "query": {},
+      "body": {
+       "force": true
+      }
+     },
+     "expect": [
+      {
+       "path": "$.allow",
+       "op": "eq",
+       "value": false
+      },
+      {
+       "path": "$.reason",
+       "op": "eq",
+       "value": "unsupported_action"
+      }
+     ]
     }
    ],
    "notes": "头部 + query + body 三源混合判定。no_token 探针抓「只判了 action/force，漏了头部存在性」。"
@@ -893,6 +942,26 @@
        "path": "$.final",
        "op": "eq",
        "value": 100
+      }
+     ]
+    },
+    {
+     "name": "no_amount",
+     "context": {
+      "method": "POST",
+      "path": "/discount",
+      "body": {}
+     },
+     "expect": [
+      {
+       "path": "$.tier",
+       "op": "eq",
+       "value": "small"
+      },
+      {
+       "path": "$.final",
+       "op": "eq",
+       "value": -10
       }
      ]
     }
@@ -1544,6 +1613,23 @@
        "path": "$.goods",
        "op": "distinct_items",
        "sub_path": "name"
+      }
+     ]
+    },
+    {
+     "name": "no_count",
+     "context": {
+      "method": "POST",
+      "path": "/goods/batch",
+      "body": {
+       "category": "food"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.goods",
+       "op": "len_eq",
+       "value": 0
       }
      ]
     }

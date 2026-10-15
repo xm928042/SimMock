@@ -319,6 +319,23 @@
        }
       }
      ]
+    },
+    {
+     "name": "no_count",
+     "context": {
+      "method": "GET",
+      "path": "/orders",
+      "query": {
+       "channel": "app"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.items",
+       "op": "len_eq",
+       "value": 3
+      }
+     ]
     }
    ],
    "notes": "条件分支 + 循环：web 探针的 absent 直接抓「无条件多给了 push_id」。 **实跑发现**：原需求没点名数组叫 items，模型合理地写成 orders —— 断言假定了需求没说的形状，已补进需求文本（2026-10-15）。"
@@ -974,6 +991,28 @@
        "op": "regex",
        "path": "$.pay_time",
        "value": "^\\d{4}-\\d{2}-\\d{2}T"
+      }
+     ]
+    },
+    {
+     "name": "no_status",
+     "context": {
+      "method": "POST",
+      "path": "/orders/status",
+      "body": {
+       "invoice": true
+      }
+     },
+     "expect": [
+      {
+       "path": "$.status",
+       "op": "eq",
+       "value": "other"
+      },
+      {
+       "path": "$.reason",
+       "op": "eq",
+       "value": "cancelled"
       }
      ]
     }

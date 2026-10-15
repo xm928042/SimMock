@@ -325,6 +325,29 @@
        "value": 4
       }
      ]
+    },
+    {
+     "name": "no_size",
+     "context": {
+      "method": "POST",
+      "path": "/items/search",
+      "query": {
+       "page": "2"
+      },
+      "body": {}
+     },
+     "expect": [
+      {
+       "path": "$.page",
+       "op": "eq",
+       "value": "2"
+      },
+      {
+       "path": "$.items",
+       "op": "len_eq",
+       "value": 10
+      }
+     ]
     }
    ],
    "notes": "query 值是字符串，回显成 \"2\" 也合理 → one_of 双形态；no_page 探针抓「默认值没生效」。"

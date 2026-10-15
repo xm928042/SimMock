@@ -96,6 +96,26 @@
        "value": 1
       }
      ]
+    },
+    {
+     "name": "no_X_Vip",
+     "context": {
+      "method": "GET",
+      "path": "/price",
+      "headers": {}
+     },
+     "expect": [
+      {
+       "path": "$.tier",
+       "op": "eq",
+       "value": "normal"
+      },
+      {
+       "path": "$.discount",
+       "op": "eq",
+       "value": 1
+      }
+     ]
     }
    ],
    "cross_probes": [
@@ -174,6 +194,21 @@
         0,
         "0"
        ]
+      }
+     ]
+    },
+    {
+     "name": "no_plan",
+     "context": {
+      "method": "GET",
+      "path": "/plan/limit",
+      "query": {}
+     },
+     "expect": [
+      {
+       "path": "$.limit",
+       "op": "eq",
+       "value": 0
       }
      ]
     }
@@ -352,6 +387,21 @@
        "path": "$.level",
        "op": "eq",
        "value": "B"
+      }
+     ]
+    },
+    {
+     "name": "no_score",
+     "context": {
+      "method": "POST",
+      "path": "/exam/level",
+      "body": {}
+     },
+     "expect": [
+      {
+       "path": "$.level",
+       "op": "eq",
+       "value": "C"
       }
      ]
     }

@@ -6,6 +6,12 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.9：**补「字段省略」探针 + 修 4 个参考实现**（2026-10-16，第八轮现实威胁模型）——
+  模板面漏判 9.1%（6/66）**全部集中在「可选字段没兜底」**，根因是 10/30 用例里
+  有字段在条件里被读、却**没有任何探针省略过它**。补 10 条省略探针后，
+  6 条精确变体（只去掉 default、其余一字不改）全部被 `render_fail:undefined_variable` 抓住。
+  ⚠️ 其中 **4 条（adversarial-01/02/04、complex-05）的参考实现自己就没兜底**
+  ——**A5 复发（第四次「我写的标准答案自己是错的」）**，已修。
 - v3.8：**死分支剪枝扩到纯常量表达式**（2026-10-16）——原先只认字面原子
   （`false`/`0`/`none`），于是 `$if: "1 == 2"` 这种纯常量恒假分支没被剪，
   里面的死 `$switch`/`$set` 照样满足结构断言。现用**字符白名单**对
@@ -93,7 +99,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.8"
+JUDGE_VERSION = "3.9"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
