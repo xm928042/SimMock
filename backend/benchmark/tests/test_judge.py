@@ -238,12 +238,18 @@ def test_judge_sql_capture_shape():
     assert judge_sql(bad, _sql_case([{"op": "capture_path_prefix", "value": "$.rows"}]))["semantic_ok"] is False
 
 
-def test_judge_sql_empty_rows_skips_columns():
+def test_judge_sql_empty_rows_fails_closed_on_columns():
+    """0 行时列断言必须 fail-closed。
+
+    审计发现（2026-10-15）：原行为是「跳过、算通过」——于是「WHERE 值写错 →
+    查不到任何行」反而能过。改为：0 行意味着结果为空，列断言无法证明正确性。
+    """
     result = {"sql": "SELECT id FROM t WHERE 1=0", "run_ok": True, "sample_rows": [],
               "row_count": 0, "capture_suggestions": []}
     r = judge_sql(result, _sql_case([{"op": "columns_eq", "value": ["id"]}]))
-    assert r["semantic_ok"] is True
+    assert r["semantic_ok"] is False
     assert r["asserts"][0]["skipped"] is True
+    assert "fail-closed" in r["asserts"][0]["detail"]
 
 
 def test_judge_sql_unknown_op_is_clean_failure():

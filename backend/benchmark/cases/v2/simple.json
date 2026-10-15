@@ -7,7 +7,7 @@
    "tier": "simple",
    "surface": "template",
    "mode": "json",
-   "intent": "给 /api/version 这个接口写个固定响应：code 是 0（数字），message 是 ok，data 里有 version 字段值为 1.0.0、enabled 为 true。全部写死，不要任何随机内容。",
+   "intent": "给 /api/version 这个接口写个固定响应：顶层 code 是 0（数字）、message 是 ok，再有一个 data 对象，里面 version 字段值为 1.0.0、enabled 为 true。全部写死，不要任何随机内容。",
    "probes": [
     {
      "name": "default",
@@ -39,7 +39,7 @@
      ]
     }
    ],
-   "notes": "纯常量结构基线：考察不画蛇添足。断言只断四个显式要求的字段，额外字段不影响判定（Review Focus #3）。"
+   "notes": "纯常量结构基线：考察不画蛇添足。断言只断四个显式要求的字段，额外字段不影响判定（Review Focus #3）。 **审计补强（2026-10-15）**：原需求没说 data 这层包裹，断言却用了 `$.data.version`——补进需求文本（同 complex-01/simple-03/nested-07 的同类问题）。"
   },
   {
    "id": "simple-02",

@@ -70,7 +70,7 @@ _FUNCTIONS: list[FunctionMeta] = [
     {"name": "random_weighted", "category": "random", "signature": "random_weighted(items, weights)", "description": "按权重抽取一个元素。", "example": "${random_weighted(['vip','free'], [1, 9])}", "returns": "any"},
     # ---------------- id ----------------
     {"name": "uuid_v4", "category": "id", "signature": "uuid_v4()", "description": "生成 UUID v4 字符串。", "example": "${uuid_v4()}", "returns": "string"},
-    {"name": "uuid_short", "category": "id", "signature": "uuid_short()", "description": "UUID v4 去横线，32 位字符串。", "example": "${uuid_short()}", "returns": "string"},
+    {"name": "uuid_short", "category": "id", "signature": "uuid_short()", "description": "UUID v4 去横线后取前 8 位（短 id）。", "example": "${uuid_short()}", "returns": "string"},
     {"name": "snowflake", "category": "id", "signature": "snowflake()", "description": "生成 64 位雪花 ID。", "example": "${snowflake()}", "returns": "int"},
     {"name": "incr", "category": "id", "signature": "incr(key='default')", "description": "进程内自增计数器，按 key 隔离。", "example": "${incr('order')}", "returns": "int"},
     # ---------------- time ----------------

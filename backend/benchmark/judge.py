@@ -180,8 +180,11 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
             raise ValueError(f"{op} 的 value 必须是列表，实际 {type(value).__name__}")
         rows = result.get("sample_rows") or []
         if not rows:
+            # 审计发现（2026-10-15）：0 行时原行为是「跳过、算通过」——
+            # 于是「WHERE 值写错 → 查不到任何行」反而能过。改为 fail-closed：
+            # 0 行意味着查询结果为空，此时列断言无法证明正确性，不能算通过。
             extra["skipped"] = True
-            return True, "无返回行，列断言跳过", extra
+            return False, "无返回行，列断言无法判定（fail-closed）", extra
         cols = set(rows[0].keys())
         if op == "columns_include":
             missing = [c for c in value if c not in cols]
