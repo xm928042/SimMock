@@ -15,7 +15,11 @@ from typing import Any
 
 # 默认顺序（= 段落化重构前的拼接顺序）
 # few_shot 默认返回空串（= 基线不变）；变体通过 spec["few_shot"] 注入示例
-DEFAULT_ORDER = ["protocol", "fn_details", "knowledge", "few_shot", "tail", "mode_note"]
+DEFAULT_ORDER = ["protocol", "fn_details", "knowledge", "few_shot", "tail", "mode_note",
+                 # ⚠️ 新增段必须**追加在末尾**：`is_stable_prefix_ordered` 要求变体的
+                 # order 是 DEFAULT_ORDER 的子序列（只删不换序），否则击穿前缀缓存。
+                 # 默认渲染成空串，所以基线逐字节不变。
+                 "field_defaults"]
 
 # 不可关闭的段落：protocol 是主体；mode_note 决定输出形态
 NEVER_DISABLE = ("protocol", "mode_note")
@@ -62,6 +66,39 @@ def render_sections(intent: str = "", knowledge_text: str = "",
 
 # few-shot 示例池：从基线通过的用例里选（策略 v2 杠杆 G）。
 # 关键：示例必须是**可运行的正确模板**，且覆盖模型最常犯的错（条件分支）。
+#: 「请求字段可能不存在」的兜底规则（杠杆 A 的一个候选变体）。
+#:
+#: 为什么需要它（2026-10-15 实测）：口径 2.4 在 GLM-5.3 身上抓到 2 条稳定失败
+#: （complex-05 / nested-07），归因都是 `undefined_variable`——模板对**可选字段**
+#: 直接写 `request.json.invoice == true`，字段缺失时**整份响应渲染失败**，
+#: 而不是走「否则」分支。而这 4 条用例的旧探针**总是显式提供该字段**，所以
+#: 这个缺陷从来没暴露过；参考模板自己也有同样的毛病。
+#:
+#: 现有提示词里 `default()` 只出现在第 5 条 `vars` 项目符号内，且**前一句是
+#: 「也不要用 default 消掉报错」**——禁止的语气强于允许，位置也不对
+#: （请求字段的兜底不是 vars 专属问题）。且**从未说明「变量未定义会让整份响应失败」**。
+_FIELD_DEFAULTS_SECTION = """## 请求字段的兜底（重要，写错会让整份响应失败）
+
+请求体 / query / headers 里的字段**都可能不存在**。直接取 `request.json.x` 时，
+一旦该字段缺失，平台会报「变量未定义」并让**整份响应渲染失败**——
+不是只丢那一个字段，是整份响应都没有。
+
+- 需求里出现「**如果 X 则…**」时，X 缺失就属于「否则」那一支：
+  必须写成 `default(request.json.x, <兜底值>)`，或用 `request.json.x is defined` 判断。
+- 只要某个字段不是需求保证一定存在，**一律用 `default()` 兜底**。
+- 判断条件里的字段同样要兜底：`default(request.json.vip, false) == true`，
+  而不是 `request.json.vip == true`。
+
+"""
+
+
+def _field_defaults_section(spec: dict | None = None) -> str:
+    """兜底规则段。spec 未指定时返回空串（基线逐字节不变）。"""
+    if not spec or not spec.get("field_defaults"):
+        return ""
+    return _FIELD_DEFAULTS_SECTION
+
+
 _FEW_SHOT_POOL: dict[str, str] = {
     "conditional_header": (
         "需求：请求头 X-Vip 为 true 时返回 tier=vip，否则 tier=normal\n"
@@ -120,6 +157,8 @@ def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
     disable = set(spec.get("disable") or []) - set(NEVER_DISABLE)
     if spec.get("few_shot"):
         parts["few_shot"] = _few_shot_section(spec)
+    if spec.get("field_defaults"):
+        parts["field_defaults"] = _field_defaults_section(spec)
     if spec.get("compact_fn_catalog"):
         parts["protocol"] = _compact_catalog(
             parts.get("protocol", ""), spec["compact_fn_catalog"], parts.get("__scan__", ""))
