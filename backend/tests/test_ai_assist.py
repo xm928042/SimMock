@@ -1452,3 +1452,30 @@ def test_lint_dot_path_with_dash():
     # 正常键名不误伤
     assert lint_template('{"a": "${request.json.orderNo}"}') is None
     assert lint_template('{"a": "${request.json.user_name}"}') is None
+
+
+def test_lint_unquoted_expression():
+    """裸表达式（没包引号）是确定性 JSON 错误——实测弱模型高频犯。
+
+    模型写 `"vip_user": ${request.json.vip == true}`（值位置没引号），
+    JSON 解析把 `{` 当成对象开头 → 报「缺少有效的 JSON 值」。
+    正确写法：`"vip_user": "${request.json.vip == true}"`。
+    实测来源：Kimi-K2.6 的 complex-02 / complex-06 三轮都栽在这（2026-10-15）。
+    """
+    from app.services.ai_assist import lint_template
+    bad = '{"vip_user": ${request.json.vip == true}}'
+    err = lint_template(bad)
+    assert err is not None and "lint_unquoted_expression" in err
+    assert "${request.json.vip" in err, "要点出坏片段"
+    # 正确写法不误伤
+    assert lint_template('{"vip_user": "${request.json.vip == true}"}') is None
+    # 字符串里多个表达式也不误伤
+    assert lint_template('{"a": "${x}${y}"}') is None
+    # 转义写法不误伤
+    assert lint_template('{"a": "$${x}"}') is None
+
+
+def test_lint_unquoted_expression_in_array():
+    from app.services.ai_assist import lint_template
+    err = lint_template('{"a": [${repeat(3)}, {"b": 1}]}')
+    assert err is not None and "lint_unquoted_expression" in err

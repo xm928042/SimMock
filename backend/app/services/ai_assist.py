@@ -1425,6 +1425,32 @@ def _iter_if_conditions(node: Any):
             yield from _iter_if_conditions(v)
 
 
+def _find_unquoted_expr(template: str) -> str | None:
+    """找出**不在 JSON 字符串里**的 `${`——模型常把表达式写成裸值。
+
+    实测（2026-10-15，Kimi-K2.6 三轮都栽在这）：
+      `"vip_user": ${request.json.vip == true}`  ← 值位置没引号
+    JSON 解析把 `{` 当对象开头 → 报「缺少有效的 JSON 值（可能多了逗号…）」，
+    而错误信息完全没指出真因，模型三轮都改不对。
+    """
+    in_str = False
+    esc = False
+    for i, ch in enumerate(template):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "$" and template[i + 1 : i + 2] == "{" and template[i - 1 : i] != "$":
+            return template[max(0, i - 14) : i + 24]
+    return None
+
+
 def _find_if_sibling_keys(node: Any) -> list[str]:
     """找出「`$if` 与普通键并列」的对象里那些会被静默丢掉的键。
 
@@ -1472,6 +1498,14 @@ def lint_template(template: str) -> str | None:
         return (
             f"[lint_request_quote] 模板中的表达式 `{frag}` 非法：点号后不能跟引号。"
             f"正确写法：`request.json['{key}']` 或 `request.json.{key}`"
+        )
+    # 0) 裸表达式：值位置没包引号（确定性 JSON 错误，实测弱模型高频犯）
+    _unq = _find_unquoted_expr(template)
+    if _unq:
+        return (
+            f"[lint_unquoted_expression] 表达式必须写在**引号内**。坏片段：`{_unq}`。"
+            "值位置写 `${...}` 会让 JSON 解析把 `{` 当成对象开头，报「缺少有效的 JSON 值」。"
+            '正确写法：把整个表达式用引号包起来，如 `"${request.json.x}"`'
         )
     # ---- 以下三条来自 2026-10-15 基准校准阶段的实测陷阱（每条都有回归测试）----
     # 1) $if 与普通键并列：引擎只返回 $then 子树，**静默丢掉兄弟键**且不报错。

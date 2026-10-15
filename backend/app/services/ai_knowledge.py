@@ -250,6 +250,14 @@ def knowledge_for_error(err: str | None) -> str | None:
     entries = {e["anchor"]: e for e in _entries()}
     # 注意顺序：lint_js_operator / unexpected char 必须在 template_syntax 之前，
     # 否则永远走不到（模板语法错误码就是 [template_syntax_error]，实测确认）
+    if "lint_unquoted_expression" in err:
+        return (
+            "### 表达式必须写在引号内\n"
+            '- 值位置写 `${request.json.x}`（没引号）会让 JSON 解析把 `{` 当成对象开头，'
+            "报「缺少有效的 JSON 值」——**这个错误信息不会告诉你真因**。\n"
+            '- 正确写法：`"field": "${request.json.x}"`（整个表达式包在引号里）\n'
+            '- 数字/布尔值也一样：`"count": "${repeat(3)}"` 而不是 `"count": ${repeat(3)}`'
+        )
     if "lint_js_operator" in err or "unexpected char" in err:
         e = entries.get("7.1b")
         return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
