@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -62,6 +63,55 @@ def summarize_tokens(rounds: list[dict]) -> dict:
         cached += ((u.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0
     return {"token_in": tin, "token_out": tout,
             "cached_tokens": cached, "effective_input": tin - cached}
+
+
+def aggregate_repeats(runs: list[dict]) -> dict:
+    """把 N 次重复采样聚成一条结果：**取多数**判定，并保留每次的原始结论。
+
+    `repeat_attributions` 是必需的诊断字段（2026-10-15 实测发现缺失）：
+    只留多数那条的归因，就看不出翻转的那次是**上游抖动**还是**模型不稳定**——
+    而这两种情况对「配置改动到底有没有效」的结论完全相反。
+
+    平票取**失败**（保守）：质量基准不该把掷硬币的结果记成通过。
+    `repeat` 为奇数时不会平票，这条只在偶数时生效。
+    """
+    if len(runs) == 1:
+        return runs[0]
+    passes = [bool(x.get("semantic_ok")) for x in runs]
+    ok = sum(passes) * 2 > len(passes)
+    best = next(x for x, p in zip(runs, passes) if p == ok)
+    return {**best, "repeat": len(runs), "repeat_semantic": passes,
+            "repeat_attributions": [x.get("attribution") for x in runs],
+            "repeat_stable": len(set(passes)) == 1}
+
+
+def repeat_noise_pp(result: dict) -> dict | None:
+    """实测这份结果**自带**的重复采样抖动（pp）。
+
+    同一配置、同一批用例、同一时间窗内跑 N 次采样 → 每次算一个聚合通过率，
+    它们的极差/sd 就是这套配置自己的抖动。没有重复采样时返回 None。
+
+    为什么必须实测：固定噪声底会同时制造**假阳**与**假阴**。实测（2026-10-15，
+    repeat=3）：GLM 极差 3.4pp、Kimi 10.0pp、Deepseek 6.7pp——用 ±3pp 判 Kimi，
+    纯抖动就会被读成「实验有效」。
+    """
+    rs = [r for r in (result.get("results") or []) if r.get("repeat_semantic")]
+    if not rs:
+        return None
+    n = max(len(r["repeat_semantic"]) for r in rs)
+    if n < 2:
+        return None
+    rates = []
+    for i in range(n):
+        vals = [bool(r["repeat_semantic"][i]) for r in rs
+                if len(r["repeat_semantic"]) > i]
+        if vals:
+            rates.append(sum(vals) / len(vals) * 100.0)
+    if len(rates) < 2:
+        return None
+    return {"n_repeats": n, "rates": [round(x, 1) for x in rates],
+            "range_pp": round(max(rates) - min(rates), 1),
+            "sd_pp": round(statistics.pstdev(rates), 1)}
 
 
 def effective_tokens(r: dict) -> int:
@@ -363,13 +413,8 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
             # 两条腿都计入（切换链路 = 多烧一次调用）
             spent += effective_tokens(r)
             runs.append(r)
-        if repeat == 1:
-            return runs[0]
-        # 重复采样：**取多数**判定，并记录每次的原始结论（噪声底可从 flips 直接读出）
-        passes = [bool(x.get("semantic_ok")) for x in runs]
-        best = runs[passes.index(max(set(passes), key=passes.count))]
-        return {**best, "repeat": repeat, "repeat_semantic": passes,
-                "repeat_stable": len(set(passes)) == 1}
+        # 重复采样：取多数判定，并留下每次的语义结论与归因（噪声底/翻转原因可直读）
+        return aggregate_repeats(runs)
 
     # ⚠️ 并发必须**每条用例一个 session**：`assist()` 会 `await session.commit()`，
     # AsyncSession 不是并发安全的（2026-10-15 实跑踩到：共用 session 会让

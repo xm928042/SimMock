@@ -25,7 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
 
 from benchmark.analyze import RESULTS_DIR, load, paired_compare  # noqa: E402
 
-# 噪声底：剔除上游后温度 0 的通过率波动（独立审计实测 sd 0.8pp，极差 1.5pp）
+# 噪声底：固定常数只是**兜底**。真正用哪个，看基线自带的重复采样实测值
+# （`runner.repeat_noise_pp`）——实测（2026-10-15）GLM 3.4pp / Kimi 10.0pp /
+# Deepseek 6.7pp，一个常数同时制造假阳与假阴。
 NOISE_FLOOR_PP = 3.0
 
 
@@ -63,25 +65,34 @@ async def run_variant(args) -> None:
 
 def judge_result(base: dict, var: dict, variant: str) -> dict:
     """按噪声底判读一次变体实验。"""
+    from benchmark.runner import repeat_noise_pp
+
     p = paired_compare([base], [var])
     b, v = base.get("summary", {}), var.get("summary", {})
     d_one = _delta(b.get("one_shot"), v.get("one_shot"))
     d_fin = _delta(b.get("final"), v.get("final"))
     d_tok = _delta(b.get("token_in"), v.get("token_in"), pct=True)
 
+    # 噪声底取「基线实测抖动」与「常数兜底」的较大者——判读标准必须来自
+    # 被测配置自己的抖动，否则模型间的抖动差异会被读成实验效应。
+    noise = repeat_noise_pp(base)
+    floor = max(NOISE_FLOOR_PP, noise["range_pp"]) if noise else NOISE_FLOOR_PP
+
     # 判读：整体通过率差 < 噪声底 → 不可判定（无论逐用例怎么翻）
     verdicts = []
-    if d_one is not None and abs(d_one) < NOISE_FLOOR_PP:
-        verdicts.append(f"一次性通过率 {d_one:+.1f}pp —— **不可判定**（<{NOISE_FLOOR_PP}pp 噪声底）")
+    if d_one is not None and abs(d_one) < floor:
+        verdicts.append(f"一次性通过率 {d_one:+.1f}pp —— **不可判定**"
+                        f"（<{floor:.1f}pp 噪声底）")
     elif d_one is not None:
-        verdicts.append(f"一次性通过率 {d_one:+.1f}pp —— 有信号")
-    if d_fin is not None and abs(d_fin) >= NOISE_FLOOR_PP:
+        verdicts.append(f"一次性通过率 {d_one:+.1f}pp —— 有信号（噪声底 {floor:.1f}pp）")
+    if d_fin is not None and abs(d_fin) >= floor:
         verdicts.append(f"最终通过率 {d_fin:+.1f}pp —— 有信号")
     if p["net"] < 0:
         verdicts.append(f"配对比较净变化 {p['net']:+d} —— **退化**")
     return {"variant": variant, "config": base.get("config"), "model": base.get("model"),
             "one_shot_delta_pp": d_one, "final_delta_pp": d_fin,
             "token_delta_pct": d_tok, "paired": p, "verdicts": verdicts,
+            "noise": noise, "noise_floor_pp": floor,
             "baseline": {"one_shot": b.get("one_shot"), "final": b.get("final"),
                          "token_in": b.get("token_in"), "n_clean": b.get("n_clean")},
             "variant_summary": {"one_shot": v.get("one_shot"), "final": v.get("final"),
