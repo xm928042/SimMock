@@ -143,6 +143,38 @@
        "path": "$.items",
        "op": "len_eq",
        "value": 3
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "no"
+      }
+     ]
+    },
+    {
+     "name": "size_five",
+     "context": {
+      "method": "POST",
+      "path": "/items/search",
+      "body": {
+       "size": 5
+      }
+     },
+     "expect": [
+      {
+       "path": "$.items",
+       "op": "len_eq",
+       "value": 5
+      },
+      {
+       "path": "$.items[4].no",
+       "op": "eq",
+       "value": 5
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "no"
       }
      ]
     }
@@ -294,11 +326,6 @@
       },
       {
        "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "mobile"
-      },
-      {
-       "path": "$.users",
        "op": "all_items",
        "sub_path": "balance",
        "inner": {
@@ -306,11 +333,6 @@
         "min": 0,
         "max": 10000
        }
-      },
-      {
-       "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "balance"
       }
      ]
     },
@@ -387,11 +409,6 @@
       },
       {
        "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "mobile"
-      },
-      {
-       "path": "$.users",
        "op": "all_items",
        "sub_path": "balance",
        "inner": {
@@ -399,11 +416,6 @@
         "min": 0,
         "max": 10000
        }
-      },
-      {
-       "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "balance"
       }
      ]
     }

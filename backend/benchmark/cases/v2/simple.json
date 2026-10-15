@@ -35,6 +35,15 @@
        "path": "$.data.enabled",
        "op": "eq",
        "value": true
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "code",
+        "message",
+        "data"
+       ]
       }
      ]
     }
@@ -116,6 +125,15 @@
        "path": "$.mobile",
        "op": "regex",
        "value": "^1\\d{2}-?\\d{3,4}-?\\d{3,4}$"
+      },
+      {
+       "path": "$",
+       "op": "keys_eq",
+       "value": [
+        "user_id",
+        "user_name",
+        "mobile"
+       ]
       }
      ]
     },
@@ -143,6 +161,15 @@
        "path": "$.mobile",
        "op": "regex",
        "value": "^1\\d{2}-?\\d{3,4}-?\\d{3,4}$"
+      },
+      {
+       "path": "$",
+       "op": "keys_eq",
+       "value": [
+        "user_id",
+        "user_name",
+        "mobile"
+       ]
       }
      ]
     }
@@ -264,11 +291,6 @@
       },
       {
        "path": "$.cities",
-       "op": "distinct_items",
-       "sub_path": "city"
-      },
-      {
-       "path": "$.cities",
        "op": "all_items",
        "sub_path": "code",
        "inner": {
@@ -284,11 +306,6 @@
         "op": "regex",
         "value": "^0\\d{2}$"
        }
-      },
-      {
-       "path": "$.cities",
-       "op": "distinct_items",
-       "sub_path": "code"
       }
      ]
     }

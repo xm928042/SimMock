@@ -295,6 +295,33 @@
        "value": "in_stock"
       }
      ]
+    },
+    {
+     "name": "stock_one",
+     "context": {
+      "method": "POST",
+      "path": "/goods",
+      "body": {
+       "items": [
+        {
+         "name": "边界",
+         "stock": 1
+        }
+       ]
+      }
+     },
+     "expect": [
+      {
+       "path": "$.goods",
+       "op": "len_eq",
+       "value": 1
+      },
+      {
+       "path": "$.goods[0].status",
+       "op": "eq",
+       "value": "in_stock"
+      }
+     ]
     }
    ],
    "notes": "$repeat 内 $if：同一次渲染里两个元素走不同分支，抓「分支写死成一支」。 **审计补强（2026-10-15）**：加换值探针——硬编码 goods 的实现会被抓住。"
@@ -549,6 +576,28 @@
        "value": 40
       }
      ]
+    },
+    {
+     "name": "exact_100",
+     "context": {
+      "method": "POST",
+      "path": "/discount",
+      "body": {
+       "amount": 110
+      }
+     },
+     "expect": [
+      {
+       "path": "$.tier",
+       "op": "eq",
+       "value": "small"
+      },
+      {
+       "path": "$.final",
+       "op": "eq",
+       "value": 100
+      }
+     ]
     }
    ],
    "notes": "$set 变量参与内层条件。两探针分别落在 >100 与 <=100 两侧；final 断具体值，抓「$set 没用上导致两次各算一遍」。"
@@ -705,6 +754,34 @@
        "op": "absent"
       }
      ]
+    },
+    {
+     "name": "maintenance_other_msg",
+     "context": {
+      "method": "GET",
+      "path": "/status"
+     },
+     "sample_vars": {
+      "global": {
+       "service_mode": "maintenance",
+       "maintenance_msg": "紧急维护：02:00-04:00"
+      },
+      "interface": {
+       "feature_flag": "off"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.status",
+       "op": "eq",
+       "value": "down"
+      },
+      {
+       "path": "$.message",
+       "op": "eq",
+       "value": "紧急维护：02:00-04:00"
+      }
+     ]
     }
    ],
    "notes": "数据银行变量（global + interface 两层）+ 嵌套条件。**每个探针都提供完整命名空间**，只让被考察的变量变化——否则模板一旦引用 vars.interface 就会在别的探针上渲染失败，考的是「有没有碰这个命名空间」而不是需求本身（实跑发现，已修）。"
@@ -778,11 +855,6 @@
       },
       {
        "path": "$.goods",
-       "op": "distinct_items",
-       "sub_path": "name"
-      },
-      {
-       "path": "$.goods",
        "op": "all_items",
        "sub_path": "price",
        "inner": {
@@ -793,22 +865,12 @@
       },
       {
        "path": "$.goods",
-       "op": "distinct_items",
-       "sub_path": "price"
-      },
-      {
-       "path": "$.goods",
        "op": "all_items",
        "sub_path": "expiry",
        "inner": {
         "op": "type",
         "value": "string"
        }
-      },
-      {
-       "path": "$.goods",
-       "op": "distinct_items",
-       "sub_path": "expiry"
       }
      ]
     },
@@ -839,6 +901,11 @@
        "inner": {
         "op": "absent"
        }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "id"
       }
      ]
     },

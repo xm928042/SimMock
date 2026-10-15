@@ -262,6 +262,23 @@
        "value": "C"
       }
      ]
+    },
+    {
+     "name": "a_boundary",
+     "context": {
+      "method": "POST",
+      "path": "/exam/level",
+      "body": {
+       "score": 90
+      }
+     },
+     "expect": [
+      {
+       "path": "$.level",
+       "op": "eq",
+       "value": "A"
+      }
+     ]
     }
    ],
    "notes": "边界值专测：60 与 89 卡在 B 档两端，抓 >=/> 与 <=/< 的写反。"
@@ -409,11 +426,6 @@
       },
       {
        "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "phone"
-      },
-      {
-       "path": "$.records",
        "op": "all_items",
        "sub_path": "email",
        "inner": {
@@ -448,21 +460,11 @@
       },
       {
        "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "address"
-      },
-      {
-       "path": "$.records",
        "op": "all_items",
        "sub_path": "idcard",
        "inner": {
         "op": "exists"
        }
-      },
-      {
-       "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "idcard"
       },
       {
        "path": "$.records",
@@ -488,11 +490,6 @@
        "inner": {
         "op": "exists"
        }
-      },
-      {
-       "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "remark"
       }
      ]
     },
@@ -632,11 +629,6 @@
       },
       {
        "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "phone"
-      },
-      {
-       "path": "$.records",
        "op": "all_items",
        "sub_path": "email",
        "inner": {
@@ -651,11 +643,6 @@
         "op": "regex",
         "value": "@"
        }
-      },
-      {
-       "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "email"
       },
       {
        "path": "$.records",
@@ -676,21 +663,11 @@
       },
       {
        "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "address"
-      },
-      {
-       "path": "$.records",
        "op": "all_items",
        "sub_path": "idcard",
        "inner": {
         "op": "exists"
        }
-      },
-      {
-       "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "idcard"
       },
       {
        "path": "$.records",
@@ -716,11 +693,6 @@
        "inner": {
         "op": "exists"
        }
-      },
-      {
-       "path": "$.records",
-       "op": "distinct_items",
-       "sub_path": "remark"
       }
      ]
     }

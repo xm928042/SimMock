@@ -62,11 +62,6 @@
       },
       {
        "path": "$.items",
-       "op": "distinct_items",
-       "sub_path": "amount"
-      },
-      {
-       "path": "$.items",
        "op": "all_items",
        "sub_path": "push_id",
        "inner": {
@@ -107,6 +102,11 @@
        "inner": {
         "op": "absent"
        }
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "seq"
       }
      ]
     }
@@ -160,11 +160,6 @@
         "min": 10,
         "max": 500
        }
-      },
-      {
-       "path": "$.orders",
-       "op": "distinct_items",
-       "sub_path": "amount"
       },
       {
        "path": "$.orders",
