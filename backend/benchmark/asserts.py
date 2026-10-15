@@ -617,8 +617,16 @@ def _template_directive_keys(template: str) -> set[str] | None:
                     found.add(k)
                 # 死分支要排除：`$if "False"` 的 `$then` 永不求值，
                 # 里面的 `$switch` 不该算「使用了 $switch」。
-                # ⚠️ 只识别**字面**恒假；运行期恒假仍需执行期追踪（已知限制）。
-                if k == "$then" and _is_literal_falsy(node.get("$if")):
+                # ⚠️ 只识别**字面**常量条件；运行期条件仍需执行期追踪（已知限制）。
+                #
+                # ⚠️ 2026-10-16 第八轮审计：剪枝原先只做**一边**——`$if` 恒假剪
+                # `$then`，但 `$if` 恒真时那个恒假的 `$else` 从来没被剪过。
+                # 攻击者把真实逻辑写成 `$if` 链、把 `$switch`/`$set` 藏进
+                # `{"$if": "1 == 1", ..., "$else": {...}}` 就能白拿结构断言。
+                # `_const_falsy` 本来就能同时算出恒真与恒假，只是没用在另一侧。
+                if k == "$then" and _literal_truth(node.get("$if")) is False:
+                    continue
+                if k == "$else" and _literal_truth(node.get("$if")) is True:
                     continue
                 walk(v)
         elif isinstance(node, list):
@@ -658,14 +666,37 @@ def _const_falsy(cond: str) -> bool | None:
         return None
 
 
-def _is_literal_falsy(cond: Any) -> bool:
-    if cond is False or cond is None:
+#: 字面恒真的条件表达式
+_LITERAL_TRUTHY = {"true", "1"}
+
+
+def _literal_truth(cond: Any) -> bool | None:
+    """字面常量条件的真假：True/False，**无法静态判定返回 None**（运行期条件）。
+
+    `None` 这一档是**安全边界**：只有字符全在白名单里、不含任何标识符的
+    表达式才敢判；`default(request.query.x, '') == 'pro'` 一律返回 None，
+    它的两个分支都是活的，谁都不能剪。
+    """
+    if cond is True:
         return True
+    if cond is False or cond is None:
+        return False
+    if isinstance(cond, (int, float)) and not isinstance(cond, bool):
+        return cond != 0
     if isinstance(cond, str):
-        if cond.strip().lower() in _LITERAL_FALSY:
+        text = cond.strip().lower()
+        if text in _LITERAL_FALSY:
+            return False
+        if text in _LITERAL_TRUTHY:
             return True
-        return _const_falsy(cond) is True
-    return False
+        # `_const_falsy` 的极性是「True=恒假」，这里要的是「真假」——取反
+        c = _const_falsy(cond)
+        return None if c is None else (not c)
+    return None
+
+
+def _is_literal_falsy(cond: Any) -> bool:
+    return _literal_truth(cond) is False
 
 
 def check_template_assert(template: str, spec: dict) -> tuple[bool, str]:

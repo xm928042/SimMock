@@ -7,6 +7,7 @@ intent 明说「用 $switch 写一下」——这是**行为判定原理上看�
 能不用就不用，只在 intent 明写了指令名时才用。
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -175,3 +176,53 @@ def test_conditions_with_identifiers_are_not_evaluated():
     for cond in ("request.query.plan == 'free'", "vars.global.x", "len([]) > 0",
                  "__import__('os').system('x')", "a or b"):
         assert _is_literal_falsy(cond) is False, f"{cond!r} 不该被静态求值"
+
+
+def test_dead_else_under_literal_true_if_is_pruned():
+    """`$if` 恒真时，`$else` 是死分支，里面的 `$switch` 不算「使用了 $switch」。
+
+    2026-10-16 第八轮审计实测：剪枝原先只做**一边**——`$if` 恒假剪 `$then`，
+    但 `$if` 恒真时恒假的 `$else` 从来没被剪过。攻击者把真实逻辑写成 `$if` 链、
+    把 `$switch` 藏进 `{"$if": "1 == 1", ..., "$else": {"$switch": [...]}}`，
+    结构断言 `template_contains $switch` 照样通过。`_const_falsy` 本来就能
+    同时算出恒真与恒假，只是没被用在这一侧。
+    """
+    from benchmark.asserts import check_template_assert
+
+    tpl = json.dumps({
+        "$if": "1 == 1",
+        "$then": {"limit": 10},
+        "$else": {"$switch": [{"$if": "1 == 1", "$then": {"limit": 999}},
+                              {"$else": {"limit": -1}}]},
+    }, ensure_ascii=False)
+    ok, detail = check_template_assert(tpl, {"op": "template_contains", "value": "$switch"})
+    assert not ok, f"恒真 $if 下的死 $else 没被剪：{detail}"
+    assert "$switch" in detail
+
+
+def test_dead_else_under_literal_true_if_is_pruned_for_set():
+    """同上，`$set` 版本（nested-06 / nested-09 的攻击形态）。"""
+    from benchmark.asserts import check_template_assert
+
+    tpl = json.dumps({
+        "$if": "1 == 1",
+        "$then": {"v": "${default(request.json.n, 0) - 10}"},
+        "$else": {"$set": {"discounted": "1"}},
+    }, ensure_ascii=False)
+    ok, _ = check_template_assert(tpl, {"op": "template_contains", "value": "$set"})
+    assert not ok, "恒真 $if 下的死 $else 里的 $set 被算作「使用了 $set」"
+
+
+def test_live_else_under_runtime_if_still_counts():
+    """反向守卫：`$if` 含标识符（运行期才知真假）时，`$else` 是**活**的，
+    不能误剪——否则真把 `$set` 写在 `$else` 里的正确模板会被误杀。
+    """
+    from benchmark.asserts import check_template_assert
+
+    tpl = json.dumps({
+        "$if": "default(request.query.plan, '') == 'pro'",
+        "$then": {"limit": 100},
+        "$else": {"$set": {"tier": "basic"}},
+    }, ensure_ascii=False)
+    ok, _ = check_template_assert(tpl, {"op": "template_contains", "value": "$set"})
+    assert ok, "运行期条件（含标识符）下的 $else 是活分支，不该被剪"

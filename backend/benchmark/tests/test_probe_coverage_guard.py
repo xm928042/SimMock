@@ -21,6 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # backend/
 
 from benchmark.reference import load_cases  # noqa: E402
 
+#: 「缺失」哨兵。**必须用 repr 比较**——`vals` 里存的是 repr 后的字符串。
+_ABSENT = "<absent>"
+
 PER_ELEMENT_OPS = {"all_items", "exact_items"}
 VARIABILITY_OPS = {"distinct_items", "near_now"}
 
@@ -85,3 +88,60 @@ def test_every_random_intent_has_a_variability_assertion():
     assert not missing, (
         f"这些用例的 intent 要求随机/当前时间，但没有任何能区分「随机」与"
         f"「写死常量」的断言——常量占位模板会拿满分：{missing}")
+
+
+def test_every_field_read_in_a_condition_is_omitted_by_some_probe():
+    """**把 A5 的机械检出固化成守卫。**
+
+    A5（我写的标准答案自己是错的）踩了四次，前三次都是**事后偶然发现**；
+    第四次（2026-10-16）是审计员**机械扫描**找出来的——它扫的是
+    「在条件表达式里被读、但没有任何探针省略过」的字段。那一扫一次就找出 10 个，
+    其中 4 个的**参考实现自己就没兜底**（字段缺失时整份渲染崩溃）。
+
+    这条守卫就是那次扫描：**任何在模板条件里被读的字段，都必须有探针省略过它**，
+    否则「忘了 default 兜底」这类错在结构上不可见（实测占模板面漏判的 100%）。
+    """
+    import re as _re
+
+    from benchmark.reference import load_reference as _ref
+
+    from benchmark.reference import load_cases as _lc
+
+    #: 豁免（每条都要写清理由）——**该字段在 intent 里是必填**，
+    #: 缺失不是一个被定义的状态，强行要求「省略探针」是守卫过度约束。
+    EXEMPT = {
+        # intent 原文「考试查分：请求体 score 是数字」——未声明可缺失
+        "adversarial-04::score",
+        # intent 原文「把请求体里 user-id 字段的值放到响应的 uid 字段里返回」
+        # ——user-id 就是要回显的那个值本身，必填
+        "adversarial-06::user-id",
+        # intent 原文「请求体 items 是数组，每个元素有 name 和 stock」
+        # ——items 是请求体的数组本体，必填
+        "nested-03::items",
+    }
+    READ = _re.compile(r"request\.(json|query|headers|form)\[?['\"]?([A-Za-z_][\w-]*)")
+
+    missing = []
+    for c in _lc(surface="template"):
+        try:
+            r = _ref(c["id"])
+        except Exception:  # noqa: BLE001
+            continue
+        tmpl = r if isinstance(r, str) else r.get("template")
+        if not tmpl:
+            continue
+        src = {"json": "body", "form": "body", "query": "query", "headers": "headers"}
+        for ns, field in {(m.group(1), m.group(2)) for m in READ.finditer(tmpl)}:
+            key = f"{c['id']}::{field}"
+            if key in EXEMPT:
+                continue
+            vals = set()
+            for p in c.get("probes") or []:
+                vals.add(repr(((p.get("context") or {}).get(src[ns]) or {}).get(field, _ABSENT)))
+            # ⚠️ `vals` 存的是 repr 后的字符串——必须比 `repr(_ABSENT)`，
+            # 拿裸串比会**永远不相等**，这条判据就一直在空转通过（2026-10-16 自查发现）
+            if repr(_ABSENT) not in vals:
+                missing.append(key)
+    assert not missing, (
+        f"这些字段在参考模板的条件里被读，但**没有任何探针省略过它**——"
+        f"「忘了 default 兜底」在结构上不可见（实测占模板面漏判 100%）：{sorted(set(missing))}")

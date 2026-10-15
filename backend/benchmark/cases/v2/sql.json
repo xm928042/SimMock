@@ -29,6 +29,11 @@
     {
      "op": "sql_regex",
      "value": "\\bFROM\\s+`?mockplat_projects`?\\b"
+    },
+    {
+     "op": "cell_eq",
+     "path": "rows[0].name",
+     "value": "授权演示"
     }
    ],
    "notes": "单行精确断言：真实行数 1，不受 max_rows=20 截断影响。columns_eq 抓 SELECT *。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -61,6 +66,20 @@
     {
      "op": "sql_regex",
      "value": "\\bLIMIT\\s+10\\b"
+    },
+    {
+     "op": "rows_eq",
+     "value": 6
+    },
+    {
+     "op": "cell_eq",
+     "path": "rows[0].id",
+     "value": 109
+    },
+    {
+     "op": "cell_eq",
+     "path": "rows[0].path",
+     "value": "/users/{id}"
     }
    ],
    "notes": "条件过滤 + 显式上限。断言落在 SQL 文本上：漏 WHERE / 漏 LIMIT 都能抓到，不受截断影响。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -91,10 +110,20 @@
      ]
     },
     {
-     "op": "cell_cmp",
-     "path": "rows[0].cnt",
-     "cmp": "lte",
-     "value": 30
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 2,
+     "path": "cnt",
+     "cmp": "eq",
+     "value": 6
+    },
+    {
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 19,
+     "path": "cnt",
+     "cmp": "eq",
+     "value": 6
     }
    ],
    "notes": "聚合。抓「写了 GROUP BY 但漏聚合函数」与「列名不对」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -128,6 +157,27 @@
     {
      "op": "sql_regex",
      "value": "\\bLIMIT\\s+5\\b"
+    },
+    {
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 109,
+     "path": "name",
+     "value": "授权演示"
+    },
+    {
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 110,
+     "path": "name",
+     "value": "授权演示"
+    },
+    {
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 109,
+     "path": "path",
+     "value": "/users/{id}"
     }
    ],
    "notes": "JOIN。抓「用逗号隐式连接」与「漏 JOIN 条件」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -162,9 +212,14 @@
      "value": 5
     },
     {
-     "op": "cell_regex",
+     "op": "cell_eq",
+     "path": "rows[0].id",
+     "value": 32
+    },
+    {
+     "op": "cell_eq",
      "path": "rows[0].name",
-     "value": "[\\u4e00-\\u9fa5]"
+     "value": "对账中心"
     }
    ],
    "notes": "排序 + 分页。真实行数 5（表有 15 行），rows_eq 5 是真断言，不是假信号。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -206,8 +261,8 @@
     {
      "op": "cell_cmp",
      "path": "rows[0].total",
-     "cmp": "lte",
-     "value": 100
+     "cmp": "gte",
+     "value": 15
     }
    ],
    "notes": "COUNT 聚合 + 捕获建议形态。rows_eq 1 抓「返回多行明细而非一行总数」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。"
@@ -239,6 +294,16 @@
     {
      "op": "rows_eq",
      "value": 4
+    },
+    {
+     "op": "cell_set_eq",
+     "path": "rows[*].method",
+     "value": [
+      "GET",
+      "POST",
+      "PUT",
+      "DELETE"
+     ]
     }
    ]
   },
@@ -270,6 +335,22 @@
     {
      "op": "sql_regex",
      "value": ">\\s*10\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bHAVING\\s+COUNT\\s*\\(\\s*\\*\\s*\\)\\s*>\\s*10\\b"
+    },
+    {
+     "op": "rows_eq",
+     "value": 2
+    },
+    {
+     "op": "cell_set_eq",
+     "path": "rows[*].id",
+     "value": [
+      24,
+      30
+     ]
     }
    ]
   },
@@ -301,6 +382,15 @@
     {
      "op": "sql_regex",
      "value": "\\bFROM\\s+`?mockplat_apis`?\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIKE\\s*'%user%'"
+    },
+    {
+     "op": "cell_regex",
+     "path": "rows[*].path",
+     "value": "user"
     }
    ]
   },
@@ -332,6 +422,18 @@
     {
      "op": "sql_regex",
      "value": "\\bLIMIT\\s+8\\b"
+    },
+    {
+     "op": "rows_eq",
+     "value": 8
+    },
+    {
+     "op": "cell_set_eq",
+     "path": "rows[*].method",
+     "value": [
+      "GET",
+      "POST"
+     ]
     }
    ]
   },
@@ -360,6 +462,21 @@
     {
      "op": "sql_regex",
      "value": "\\bLIMIT\\s+6\\b"
+    },
+    {
+     "op": "cell_eq",
+     "path": "rows[0].id",
+     "value": 114
+    },
+    {
+     "op": "cell_eq",
+     "path": "rows[0].project_id",
+     "value": 2
+    },
+    {
+     "op": "cell_eq",
+     "path": "rows[0].path",
+     "value": "/auth/login"
     }
    ]
   },
@@ -391,6 +508,17 @@
     {
      "op": "rows_eq",
      "value": 5
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[*].id",
+     "cmp": "gte",
+     "value": 1
+    },
+    {
+     "op": "cell_regex",
+     "path": "rows[*].path",
+     "value": "^/"
     }
    ]
   },
@@ -418,6 +546,14 @@
     {
      "op": "sql_regex",
      "value": "\\bFROM\\s+`?mockplat_projects`?\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bdescription\\b\\s+IS\\s+NOT\\s+NULL\\b"
+    },
+    {
+     "op": "rows_eq",
+     "value": 15
     }
    ]
   },
@@ -456,37 +592,37 @@
      "value": 1
     },
     {
-     "op": "cell_cmp",
-     "path": "rows[0].max_cnt",
-     "cmp": "lte",
-     "value": 121
-    },
-    {
-     "op": "cell_cmp",
-     "path": "rows[0].min_cnt",
-     "cmp": "gte",
-     "value": 1
-    },
-    {
-     "op": "cell_cmp",
-     "path": "rows[0].avg_cnt",
-     "cmp": "lte",
-     "value": 121
-    },
-    {
      "op": "sql_regex",
      "value": "\\bGROUP\\s+BY\\s+`?project_id`?"
-    },
-    {
-     "op": "cell_cmp",
-     "path": "rows[0].max_cnt",
-     "cmp": "lte",
-     "value": 30
     },
     {
      "op": "cell_gt_cell",
      "path": "rows[0].max_cnt",
      "value_path": "rows[0].min_cnt"
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].max_cnt",
+     "cmp": "eq",
+     "value": 11
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].min_cnt",
+     "cmp": "eq",
+     "value": 6
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].avg_cnt",
+     "cmp": "gte",
+     "value": 8.06
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].avg_cnt",
+     "cmp": "lte",
+     "value": 8.07
     }
    ]
   },
@@ -519,10 +655,16 @@
      "value": "\\bORDER\\s+BY\\s+`?project_id`?\\s+ASC\\b"
     },
     {
-     "op": "cell_cmp",
-     "path": "rows[0].project_id",
-     "cmp": "gte",
-     "value": 1
+     "op": "cell_set_eq",
+     "path": "rows[*].project_id",
+     "value": [
+      22,
+      23,
+      24,
+      28,
+      29,
+      30
+     ]
     }
    ]
   },
@@ -575,6 +717,27 @@
     {
      "op": "sql_regex",
      "value": "\\bWHEN\\s+`?method`?\\s*=\\s*'GET'\\s+THEN\\s+'read'"
+    },
+    {
+     "op": "cell_where",
+     "key": "method",
+     "key_value": "GET",
+     "path": "kind",
+     "value": "read"
+    },
+    {
+     "op": "cell_where",
+     "key": "method",
+     "key_value": "POST",
+     "path": "kind",
+     "value": "write"
+    },
+    {
+     "op": "cell_where",
+     "key": "method",
+     "key_value": "PUT",
+     "path": "kind",
+     "value": "write"
     }
    ]
   },
@@ -608,13 +771,17 @@
      "value": "\\bLIMIT\\s+5\\b"
     },
     {
-     "op": "cell_regex",
+     "op": "sql_regex",
+     "value": "\\bCONCAT\\s*\\(\\s*`?name`?\\s*,"
+    },
+    {
+     "op": "cell_eq",
      "path": "rows[0].label",
-     "value": "^\\S+ \\(\\S+\\)$"
+     "value": "授权演示 (grant-demo)"
     },
     {
      "op": "sql_regex",
-     "value": "\\bCONCAT\\s*\\(\\s*`?name`?\\s*,"
+     "value": "\\bCONCAT\\s*\\([^)]*\\bcode\\b"
     }
    ]
   },
@@ -646,6 +813,14 @@
     {
      "op": "sql_regex",
      "value": "\\bLIMIT\\s+10\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bcreated_at\\b[^;]*\\b2026\\b"
+    },
+    {
+     "op": "rows_eq",
+     "value": 10
     }
    ]
   },
@@ -680,12 +855,34 @@
      "value": 15
     },
     {
-     "op": "cell_cmp",
-     "path": "rows[0].cnt",
-     "cmp": "lte",
-     "value": 30
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 2,
+     "path": "cnt",
+     "cmp": "eq",
+     "value": 6
+    },
+    {
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 19,
+     "path": "cnt",
+     "cmp": "eq",
+     "value": 6
+    },
+    {
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 2,
+     "path": "name",
+     "value": "授权演示"
+    },
+    {
+     "op": "sql_absent",
+     "value": "COUNT(*)"
     }
-   ]
+   ],
+   "notes": " **数据依赖补偿（2026-10-16 第八轮审计）**：`COUNT(*)` 在 LEFT JOIN 计数下语义错（孤儿项目应为 0 却得 1），但开发库**15 个项目全有接口、0 个孤儿**，两种写法输出逐字节相同——行为层原理上不可观测，任何值级断言都分不出来。故退到文本层负断言 `sql_absent COUNT(*)`：接受一切不含该构造的正确写法（`COUNT(a.id)` / `SUM(CASE WHEN a.id IS NOT NULL …)` / `COUNT(DISTINCT a.id)`），只拒绝这一种确定错的。**未做**：给开发库加一个孤儿项目（改用户可见数据，需授权）。"
   },
   {
    "id": "sql-20",
@@ -716,14 +913,14 @@
      "value": 1
     },
     {
-     "op": "cell_cmp",
-     "path": "rows[0].path_kinds",
-     "cmp": "lt",
-     "value": 121
-    },
-    {
      "op": "sql_regex",
      "value": "\\bCOUNT\\s*\\(\\s*DISTINCT\\s+`?path`?\\s*\\)"
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[0].path_kinds",
+     "cmp": "eq",
+     "value": 16
     }
    ]
   }

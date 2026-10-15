@@ -643,6 +643,12 @@
         "op": "regex",
         "value": "\\S"
        }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_count_gte",
+       "sub_path": "email",
+       "value": 90
       }
      ]
     },
@@ -874,11 +880,17 @@
         "op": "regex",
         "value": "\\S"
        }
+      },
+      {
+       "path": "$.records",
+       "op": "distinct_count_gte",
+       "sub_path": "email",
+       "value": 90
       }
      ]
     }
    ],
-   "notes": "「一条都不能少」逐字段断 + 末条也断。v1 基线在此因 max_tokens 截断失败，是本档最难的一条。 **审计补强（2026-10-15）**：原断言只断字段 exists，8 个字段全是 null 也能通过——补字段形态断言。 **审计补强（2026-10-15）**：加两条同上下文探针 + distinct 断言 `$.records[0].id` 两次取值不同——id 短 uuid（随机）；常量模板会被抓住。",
+   "notes": "「一条都不能少」逐字段断 + 末条也断。v1 基线在此因 max_tokens 截断失败，是本档最难的一条。 **审计补强（2026-10-15）**：原断言只断字段 exists，8 个字段全是 null 也能通过——补字段形态断言。 **审计补强（2026-10-15）**：加两条同上下文探针 + distinct 断言 `$.records[0].id` 两次取值不同——id 短 uuid（随机）；常量模板会被抓住。 **审计补强（2026-10-16 第八轮）**：8 个字段里 7 个有跨渲染变异性断言，`email` 一个都没有——`all_items email` 只查 exists+`@`，于是 100 条共用同一个 `noreply@example.com` 判 ok（实测骗过）。用 `distinct_count_gte 90`（不是 `distinct_items`：100 条 faker 邮箱理论上有极小碰撞概率，全等断言会带来假阴性；90 这个界对常量值仍然是致命的）。",
    "cross_probes": [
     {
      "op": "distinct",

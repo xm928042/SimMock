@@ -80,8 +80,9 @@
       },
       {
        "path": "$.items",
-       "op": "distinct_items",
-       "sub_path": "amount"
+       "op": "distinct_count_gte",
+       "sub_path": "amount",
+       "value": 2
       },
       {
        "path": "$.items",
@@ -134,8 +135,9 @@
       },
       {
        "path": "$.items",
-       "op": "distinct_items",
-       "sub_path": "amount"
+       "op": "distinct_count_gte",
+       "sub_path": "amount",
+       "value": 2
       },
       {
        "inner": {
@@ -185,9 +187,10 @@
        "op": "absent"
       },
       {
-       "op": "distinct_items",
        "path": "$.items",
-       "sub_path": "amount"
+       "op": "distinct_count_gte",
+       "sub_path": "amount",
+       "value": 2
       },
       {
        "op": "distinct_items",
@@ -252,9 +255,10 @@
        "value": 7
       },
       {
-       "op": "distinct_items",
        "path": "$.items",
-       "sub_path": "amount"
+       "op": "distinct_count_gte",
+       "sub_path": "amount",
+       "value": 2
       },
       {
        "op": "distinct_items",
@@ -338,7 +342,7 @@
      ]
     }
    ],
-   "notes": "条件分支 + 循环：web 探针的 absent 直接抓「无条件多给了 push_id」。 **实跑发现**：原需求没点名数组叫 items，模型合理地写成 orders —— 断言假定了需求没说的形状，已补进需求文本（2026-10-15）。"
+   "notes": "条件分支 + 循环：web 探针的 absent 直接抓「无条件多给了 push_id」。 **实跑发现**：原需求没点名数组叫 items，模型合理地写成 orders —— 断言假定了需求没说的形状，已补进需求文本（2026-10-15）。 **假阴性修复（2026-10-16 第八轮审计实测）**：`distinct_items amount` 要求4 条 `random_int(1,999)` 两两不同，生日碰撞使**参考模板自己**有约 5% 的失败率（200 次渲染实测 190 次通过）——基线数字会带 5% 噪声，且这属于**误杀**方向。换成 `distinct_count_gte 2`：仍然抓「整列同一常量」，但不再赌随机数不碰撞。"
   },
   {
    "id": "complex-02",

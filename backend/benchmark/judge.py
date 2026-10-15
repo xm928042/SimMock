@@ -103,7 +103,13 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "4.0"
+#: 4.1（2026-10-16，第八轮独立对抗审计）——**SQL 面判定的值级化**。
+#: 4.0 的 SQL 断言以文本骨架为主，审计实测 20 条里 18 条可被「骨架对、值/语义错」
+#: 的候选攻破（26/32 = 81% 骗过率）。新增 `cell_eq`（精确相等，含字符串）、
+#: `cell_set_eq`（集合相等，行序无关）、`cell_where`（按另一列定位行再比较）、
+#: `sql_absent`（文本层负断言），并把全部宽松界换成钉死真值。
+#: 同轮修掉 `$else` 单边剪枝（`$if` 恒真时恒假 `$else` 从未被剪）。
+JUDGE_VERSION = "4.1"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
@@ -281,6 +287,31 @@ def _resolve_cells(rows: list, path: str) -> tuple[list, str]:
     return out, ""
 
 
+def _cell_same(a: Any, b: Any) -> bool:
+    """精确相等，但**数字类型统一**（MySQL 的 DECIMAL/AVG 返回 `Decimal`，
+    与 int/float 直接 `==` 会因精度/类型判不相等，把**正确的** SQL 判失败）。
+
+    `bool` 与数字**不互认**：`True == 1` 在 Python 里成立，但那通常意味着
+    SQL 写成了布尔表达式而非取数，属于要抓的错。
+    """
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, (int, float, Decimal)) and isinstance(b, (int, float, Decimal)):
+        return a == b
+    return a == b
+
+
+def _cell_key(v: Any) -> str:
+    """集合比较用的规范化键（类型+值），让 `Decimal('6')` 与 `6` 视为同一个成员。"""
+    if isinstance(v, bool):
+        return f"bool:{v}"
+    if isinstance(v, (int, float, Decimal)):
+        return f"num:{Decimal(str(v)).normalize()}"
+    if isinstance(v, str):
+        return f"str:{v}"
+    return f"{type(v).__name__}:{v!r}"
+
+
 def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
                      cap: int) -> tuple[bool, str, dict]:
     """执行单条 SQL 断言，返回 (ok, detail, extra)。
@@ -322,6 +353,22 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
             return False, f"行数达到 max_rows 上限 {cap}，真实行数未知，无法判定 {op} {value}", extra
         ok = {"rows_eq": n == value, "rows_lte": n <= value, "rows_gte": n >= value}[op]
         return ok, ("" if ok else f"行数 {n} 不满足 {op} {value}"), extra
+    if op == "sql_absent":
+        # 文本层**负断言**：SQL 里不得出现某个构造。
+        # 只用在「行为层原理上不可观测」的场合——例如 `COUNT(*)` vs `COUNT(a.id)`
+        # 在 LEFT JOIN 下语义不同（孤儿项目 1 vs 0），但开发库**没有孤儿项目**，
+        # 两种写法输出逐字节相同，任何值级断言都分不出来（2026-10-16 审计）。
+        # 负断言接受一切**不含**该构造的正确写法，不锁死某一种实现。
+        sql = result.get("sql")
+        if not isinstance(sql, str):
+            return False, "结果里没有 sql 文本，sql_absent 无法判定（fail-closed）", extra
+        forbidden = spec.get("value")
+        if not isinstance(forbidden, str) or not forbidden:
+            raise ValueError(f"sql_absent 的 value 必须是非空字符串，实际 {forbidden!r}")
+        norm = re.sub(r"\s+", "", sql).lower()
+        if re.sub(r"\s+", "", forbidden).lower() in norm:
+            return False, f"SQL 里不该出现 {forbidden!r}", extra
+        return True, "", extra
     if op == "sql_regex":
         if not isinstance(value, str) or not value:
             raise ValueError(f"sql_regex 的 value 必须是非空字符串，实际 {value!r}")
@@ -360,6 +407,71 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
                 return False, f"cell_gt_cell 只用于数字：{x!r} vs {y!r}", extra
             if not x > y:
                 return False, f"{x!r} 不大于 {y!r}", extra
+        return True, "", extra
+    if op in ("cell_eq", "cell_set_eq"):
+        # 精确相等 / 集合相等。`cell_cmp` 只收数字，字符串列（name/path/method/
+        # kind/label）此前**没有任何精确相等断言**——这正是审计里「列选错、
+        # 列互换」那一族 7 条全过的直接原因。
+        vals, why = _resolve_cells(result.get("sample_rows") or [], spec.get("path"))
+        if why:
+            return False, why, extra
+        want = spec.get("value")
+        if op == "cell_eq":
+            for v in vals:
+                if not _cell_same(v, want):
+                    return False, f"{v!r} 不等于 {want!r}", extra
+            return True, "", extra
+        if not isinstance(want, (list, tuple)):
+            raise ValueError(f"cell_set_eq 的 value 必须是列表，实际 {type(want).__name__}")
+        got, exp = {_cell_key(v) for v in vals}, {_cell_key(v) for v in want}
+        if got != exp:
+            miss, extra_v = sorted(exp - got, key=repr), sorted(got - exp, key=repr)
+            return False, (f"{spec.get('path')} 集合不等："
+                           f"少了 {miss}，多了 {extra_v}"), extra
+        return True, "", extra
+    if op == "cell_where":
+        # 按另一列定位行，再比较目标列。GROUP BY 类用例的行序**不确定**，
+        # `rows[0].cnt` 钉不住任何东西——审计用 `COUNT(*)-5` 把整列偏移，
+        # `rows[0].cnt lte 30` 照样过（它断的是「某个项目 ≤30」而非「项目 2 = 6」）。
+        rows = result.get("sample_rows") or []
+        key = spec.get("key")
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"cell_where 的 key 必须是非空列名，实际 {key!r}")
+        if "key_value" not in spec:
+            raise ValueError("cell_where 必须给 key_value")
+        want_key = spec["key_value"]
+        path = spec.get("path")
+        if not isinstance(path, str) or not path:
+            raise ValueError(f"cell_where 的 path 必须是非空列名，实际 {path!r}")
+        if not rows:
+            return False, "无返回行，cell_where 无法判定（fail-closed）", extra
+        hit = [r for r in rows if isinstance(r, dict) and r.get(key) == want_key]
+        if not hit:
+            # **fail-closed**：定位行不在结果里就是失败（GROUP BY 写错、过滤条件
+            # 写错都会导致它不在），不能跳过——否则断言静默通过。
+            got = sorted({r.get(key) for r in rows if isinstance(r, dict)}, key=repr)
+            return False, f"结果里没有 {key}={want_key!r} 的行（实际 {got}）", extra
+        if not all(isinstance(r, dict) and path in r for r in hit):
+            return False, f"结果里没有列 {path!r}", extra
+        vals = [r[path] for r in hit]
+        if "cmp" in spec:
+            cmp_name = spec["cmp"]
+            if cmp_name not in _CELL_CMP:
+                raise ValueError(f"cell_where 的 cmp 必须是 {sorted(_CELL_CMP)}，实际 {cmp_name!r}")
+            want = spec.get("value")
+            for v in vals:
+                if isinstance(v, bool) or not isinstance(v, (int, float, Decimal)):
+                    return False, f"cell_where 用 cmp 时该列必须是数字：实际 {v!r}", extra
+                if not _CELL_CMP[cmp_name](v, want):
+                    return False, (f"{key}={want_key!r} 的 {path} 是 {v!r}，"
+                                   f"不满足 {cmp_name} {want!r}"), extra
+            return True, "", extra
+        if "value" not in spec:
+            raise ValueError("cell_where 必须给 cmp 或 value")
+        want = spec["value"]
+        for v in vals:
+            if v != want:
+                return False, f"{key}={want_key!r} 的 {path} 是 {v!r}，期望 {want!r}", extra
         return True, "", extra
     if op in ("cell_cmp", "cell_regex", "cell_all_in"):
         # 2026-10-15 终极审计：SQL 面「骨架对、值/语义错」的候选 **100% 漏判**
