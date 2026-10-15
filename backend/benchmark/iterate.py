@@ -77,14 +77,20 @@ def judge_result(base: dict, var: dict, variant: str) -> dict:
     # 被测配置自己的抖动，否则模型间的抖动差异会被读成实验效应。
     noise = repeat_noise_pp(base)
     floor = max(NOISE_FLOOR_PP, noise["range_pp"]) if noise else NOISE_FLOOR_PP
+    # ⚠️ `one_shot` 要用**它自己的**噪声底：它的容错为零，通常比 final 更抖。
+    # 2026-10-15 之前只存多数那条的 `first_pass`，这个底根本算不出来——
+    # 实验 1 里三个模型的 one_shot 全升，我只能说「方向一致」而不能说幅度显著。
+    noise_fp = repeat_noise_pp(base, key="repeat_first_pass")
+    floor_fp = max(NOISE_FLOOR_PP, noise_fp["range_pp"]) if noise_fp else NOISE_FLOOR_PP
 
     # 判读：整体通过率差 < 噪声底 → 不可判定（无论逐用例怎么翻）
     verdicts = []
-    if d_one is not None and abs(d_one) < floor:
+    if d_one is not None and abs(d_one) < floor_fp:
         verdicts.append(f"一次性通过率 {d_one:+.1f}pp —— **不可判定**"
-                        f"（<{floor:.1f}pp 噪声底）")
+                        f"（<{floor_fp:.1f}pp 噪声底，one_shot 自己的）")
     elif d_one is not None:
-        verdicts.append(f"一次性通过率 {d_one:+.1f}pp —— 有信号（噪声底 {floor:.1f}pp）")
+        verdicts.append(f"一次性通过率 {d_one:+.1f}pp —— 有信号"
+                        f"（one_shot 噪声底 {floor_fp:.1f}pp）")
     if d_fin is not None and abs(d_fin) >= floor:
         verdicts.append(f"最终通过率 {d_fin:+.1f}pp —— 有信号")
     if p["net"] < 0:
@@ -93,6 +99,7 @@ def judge_result(base: dict, var: dict, variant: str) -> dict:
             "one_shot_delta_pp": d_one, "final_delta_pp": d_fin,
             "token_delta_pct": d_tok, "paired": p, "verdicts": verdicts,
             "noise": noise, "noise_floor_pp": floor,
+            "noise_first_pass": noise_fp, "noise_floor_first_pass_pp": floor_fp,
             "baseline": {"one_shot": b.get("one_shot"), "final": b.get("final"),
                          "token_in": b.get("token_in"), "n_clean": b.get("n_clean")},
             "variant_summary": {"one_shot": v.get("one_shot"), "final": v.get("final"),

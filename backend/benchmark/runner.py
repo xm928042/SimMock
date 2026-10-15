@@ -81,11 +81,16 @@ def aggregate_repeats(runs: list[dict]) -> dict:
     ok = sum(passes) * 2 > len(passes)
     best = next(x for x, p in zip(runs, passes) if p == ok)
     return {**best, "repeat": len(runs), "repeat_semantic": passes,
+            # ⚠️ `first_pass` 也要**逐次**留下（2026-10-15 补，M3 遗留）：
+            # 只存多数那条的单布尔，`one_shot` 的噪声底就算不出来——
+            # 实验 1 里三个模型的 one_shot 全升，我却只能说「方向一致」，
+            # 不能说幅度显著，根因就在这里。
+            "repeat_first_pass": [bool(x.get("first_pass")) for x in runs],
             "repeat_attributions": [x.get("attribution") for x in runs],
             "repeat_stable": len(set(passes)) == 1}
 
 
-def repeat_noise_pp(result: dict) -> dict | None:
+def repeat_noise_pp(result: dict, key: str = "repeat_semantic") -> dict | None:
     """实测这份结果**自带**的重复采样抖动（pp）。
 
     同一配置、同一批用例、同一时间窗内跑 N 次采样 → 每次算一个聚合通过率，
@@ -95,16 +100,18 @@ def repeat_noise_pp(result: dict) -> dict | None:
     repeat=3）：GLM 极差 3.4pp、Kimi 10.0pp、Deepseek 6.7pp——用 ±3pp 判 Kimi，
     纯抖动就会被读成「实验有效」。
     """
-    rs = [r for r in (result.get("results") or []) if r.get("repeat_semantic")]
+    # `key` 可指定要测哪个指标的噪声底：`repeat_semantic`（最终通过率）
+    # 或 `repeat_first_pass`（一次性通过率）。**两者抖动不同**——
+    # one_shot 的容错为零，通常比 final 更抖（2026-10-15 补）。
+    rs = [r for r in (result.get("results") or []) if r.get(key)]
     if not rs:
         return None
-    n = max(len(r["repeat_semantic"]) for r in rs)
+    n = max(len(r[key]) for r in rs)
     if n < 2:
         return None
     rates = []
     for i in range(n):
-        vals = [bool(r["repeat_semantic"][i]) for r in rs
-                if len(r["repeat_semantic"]) > i]
+        vals = [bool(r[key][i]) for r in rs if len(r[key]) > i]
         if vals:
             rates.append(sum(vals) / len(vals) * 100.0)
     if len(rates) < 2:
