@@ -89,6 +89,25 @@ repeat 结构实测极差/sd，`iterate.judge_result()` 取 `max(3pp, 实测极�
 所以上面测的是**最终通过率**的抖动，`one_shot` 的真实抖动可能更大（首轮容错为零）。
 已列入下一轮补测项，不假装已测。
 
+### 代码审计发现（读代码 + 基线数据，2026-10-15）
+
+**F1：协议段「教」与 lint「拦」不对称。**
+`app/services/ai_assist.py:753` 教了 `$if` 的值是表达式本身、不要包 `${}`，
+但**没有**教「`$if` 不能与普通键并列」（引擎只返回 `$then`，兄弟键被静默丢掉）。
+后者只在 `lint_if_sibling_keys`（同文件 1511–1524）事后拦。
+证据：Kimi-K2.6 的 `nested-01` 三轮全部写成兄弟键形态（`att=3`，
+`render_fail:[lint_if_sibling_keys] ...（currency）`）——lint 消息两度回喂仍未修正。
+**含义**：这类错误靠「报错回喂」救不回来，必须在**提示词里前置教**（杠杆 A）
+或给示例（杠杆 G）。实验 1 的第 1、3 个示例正含「`$if` 不能与普通键并列」的显式提示。
+
+**F2：`generate_sql` 的 `prompt_variant` 是死参数。**
+`app/services/ai_assist.py:1233` 声明 `prompt_variant: str = "current"`，
+但 `generate_sql` 函数体（行 1226–1402，176 行）内**零次使用**——
+`prompt_variant` 在模板面（`assist`，默认 `"enhanced"`）用来开关知识映射回喂，
+SQL 面则完全没有这个开关。后果：给 `generate_sql` 传 `"enhanced"` 会**静默无效**，
+SQL 面也无法做提示词变体 A/B。
+**含义**：SQL 面的杠杆 A/C 在动手前必须先补这个开关，否则实验无从下手。
+
 ---
 
 ### 实验 1：few-shot 池（杠杆 G）—— **预注册（数据到达前写死）**
