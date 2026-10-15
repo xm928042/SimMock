@@ -154,6 +154,13 @@ def test_intent_constraint_attacks_are_caught(case_id, payload, label):
 #
 # 所以：验收门必须**每轮由外部刷新**，不能只是把老语料重跑一遍。
 # 下面每条都是我自己跑出来的（不是转述审计报告）。
+#
+# ⚠️ 一条重要的认知（修这批时踩到）：**「按探针值查表」这类攻击，
+# 单靠断言抓不到**。查表模板把每个**已采样**的输入映射到正确输出，
+# 在已采样的输入上它与正确实现**不可区分**——`eq_request` 也抓不到
+# （我一开始以为能，实测不能）。
+# 唯一解法是**探针多样性**：加一个取值前所未见的探针，查表只能返回兜底常量。
+# 所以「回显/拼接」类用例必须保证该字段有 ≥3 个互不相同的取值。
 # ============================================================================
 
 ROUND2_ATTACKS = [
@@ -187,7 +194,6 @@ ROUND2_ATTACKS = [
 ]
 
 
-@pytest.mark.xfail(strict=True, reason="第二轮独立审计：实测复现，尚未修（已修的在上面回归组）")
 @pytest.mark.parametrize("case_id,payload,label", ROUND2_ATTACKS,
                          ids=[f"r2-{a[2][:16]}" for a in ROUND2_ATTACKS])
 def test_round2_attacks_are_caught(case_id, payload, label):

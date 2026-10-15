@@ -357,6 +357,18 @@
        "path": "$.departments[1].members[0].name",
        "op": "eq",
        "value": "王五"
+      },
+      {
+       "path": "$.departments",
+       "op": "all_items",
+       "sub_path": "members",
+       "inner": {
+        "op": "all_items",
+        "sub_path": "emp_id",
+        "inner": {
+         "op": "exists"
+        }
+       }
       }
      ]
     },
@@ -403,6 +415,18 @@
        "path": "$.departments[0].members[0].emp_id",
        "op": "regex",
        "value": "^[0-9a-f-]{6,}$"
+      },
+      {
+       "path": "$.departments",
+       "op": "all_items",
+       "sub_path": "members",
+       "inner": {
+        "op": "all_items",
+        "sub_path": "emp_id",
+        "inner": {
+         "op": "exists"
+        }
+       }
       }
      ]
     }
@@ -548,6 +572,11 @@
        "path": "$.owner",
        "op": "eq",
        "value": "ops"
+      },
+      {
+       "path": "$.labels",
+       "op": "eq_request",
+       "ctx_path": "$.body.labels"
       }
      ]
     },
@@ -579,6 +608,11 @@
        "path": "$.owner",
        "op": "eq",
        "value": "dev"
+      },
+      {
+       "path": "$.labels",
+       "op": "eq_request",
+       "ctx_path": "$.body.labels"
       }
      ]
     }

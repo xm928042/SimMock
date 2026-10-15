@@ -74,7 +74,9 @@ def test_all_references_pass_lint_and_all_probes():
                 failures.append((case["id"], probe["name"], str(perr)[:80]))
                 break
             for i, spec in enumerate(probe.get("expect") or []):
-                a_ok, detail = check_assert(out, spec)
+                # 必须传请求上下文：eq_request / contains_request 靠它判「是否真的
+                # 回显了请求里的值」——不传会判配置错误（这条校准测试抓到了）
+                a_ok, detail = check_assert(out, spec, ctx=probe.get("context"))
                 if not a_ok:
                     failures.append((case["id"], f"{probe['name']}#{i}", detail[:80]))
                     break

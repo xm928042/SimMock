@@ -34,6 +34,16 @@
        "path": "$.welcome",
        "op": "regex",
        "value": "^welcome, tom123! mail to tom123@example\\.com$"
+      },
+      {
+       "path": "$.welcome",
+       "op": "contains_request",
+       "ctx_path": "$.body.username"
+      },
+      {
+       "path": "$.welcome",
+       "op": "contains_request",
+       "ctx_path": "$.body.email"
       }
      ]
     },
@@ -57,6 +67,44 @@
        "path": "$.welcome",
        "op": "regex",
        "value": "^welcome, amy! mail to amy@x\\.io$"
+      },
+      {
+       "path": "$.welcome",
+       "op": "contains_request",
+       "ctx_path": "$.body.username"
+      },
+      {
+       "path": "$.welcome",
+       "op": "contains_request",
+       "ctx_path": "$.body.email"
+      }
+     ]
+    },
+    {
+     "name": "novel",
+     "context": {
+      "method": "POST",
+      "path": "/register",
+      "body": {
+       "username": "zoe_q",
+       "email": "zoe_q@novel.example"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.username",
+       "op": "eq",
+       "value": "zoe_q"
+      },
+      {
+       "path": "$.welcome",
+       "op": "contains",
+       "value": "zoe_q"
+      },
+      {
+       "path": "$.welcome",
+       "op": "contains",
+       "value": "zoe_q@novel.example"
       }
      ]
     }
@@ -217,6 +265,11 @@
        "path": "$.verify_code",
        "op": "regex",
        "value": "^[0-9a-f]{32}$"
+      },
+      {
+       "path": "$.query_time",
+       "op": "gt",
+       "value": 1000000000000
       }
      ]
     },
@@ -239,12 +292,26 @@
        "path": "$.verify_code",
        "op": "regex",
        "value": "^[0-9a-f]{32}$"
+      },
+      {
+       "path": "$.query_time",
+       "op": "gt",
+       "value": 1000000000000
       }
      ]
     }
    ],
    "notes": "路径参数 + 时间 + 摘要函数混用。verify_code 只断 md5 形态（32 位字符串），不断具体摘要值。 **审计补强（2026-10-15）**：加换值探针——硬编码 ORD-77 / 固定 32 位串的实现会被抓住。 **审计补强（2026-10-15）**：verify_code 原先只断 32 位字符串，32 个 x 也能通过——改断 md5 十六进制形态。 **审计补强（2026-10-15）**：加两条同上下文探针 + distinct 断言 `$.query_time` 两次取值不同——query_time 是当前毫秒时间戳；常量模板会被抓住。 **更正（2026-10-15）**：distinct 断毫秒时间戳是 flaky 断言（两次渲染可在同一毫秒内，必然相等）——撤掉，改靠 swap 探针（换 orderId 后 md5/order_id 必变）防硬编码。 **修脚本 bug**：add_random_distinct 用 probes[0] 重建列表时冲掉了 swap 探针，已补回。",
-   "cross_probes": []
+   "cross_probes": [
+    {
+     "op": "distinct",
+     "probes": [
+      "default",
+      "swap"
+     ],
+     "path": "$.verify_code"
+    }
+   ]
   },
   {
    "id": "multidim-04",
@@ -429,6 +496,22 @@
       "r2"
      ],
      "path": "$.users[0].id"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.users[0].name"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.users[0].mobile"
     }
    ]
   }

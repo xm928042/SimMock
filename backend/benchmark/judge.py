@@ -6,9 +6,11 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
-- v2.4：第二轮审计修复（template_contains 改 AST 判 $ 指令 / 新增 exact_items /
-  $set 用例补 template_asserts）。**用例文件又改了** → 2.3 的基线数字与当前代码
-  不再一致，跨版本不可比。⚠️ 重跑基线前不得引用 2.3 的通过率。
+- v2.4：第二轮审计修复**全量**（2026-10-15）——template_contains 改 AST 判 $ 指令、
+  新增 exact_items / eq_request / contains_request、asserts.py 11 条实现缺陷、
+  $set 用例补 template_asserts、回显类用例补「前所未见取值」的探针与跨探针 distinct。
+  **用例文件改了** → 2.3 的基线数字与当前代码不再一致，跨版本不可比。
+  ⚠️ 重跑基线前不得引用 2.3 的通过率。
 
 渲染模板 → 逐探针断言 → 跨探针断言 → 用例级判定与归因码。
 渲染用平台真实引擎（与生产同源）；断言用 asserts.py（纯机械）。
@@ -139,7 +141,8 @@ def judge_case(template: str, case: dict) -> dict:
             try:
                 if not isinstance(spec, dict):
                     raise ValueError(f"断言项必须是对象，实际 {type(spec).__name__}")
-                a_ok, detail = check_assert(out, spec)
+                # 传请求上下文：eq_request / contains_request 靠它判「是否真的回显了请求里的值」
+                a_ok, detail = check_assert(out, spec, ctx=probe.get("context"))
             except Exception as e:  # noqa: BLE001 —— P1-3/H2：配置错误转归因，不抛
                 a_ok, detail = False, f"断言配置错误：{type(e).__name__}: {e}"
             entry["asserts"].append(

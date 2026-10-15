@@ -52,6 +52,23 @@
        "value": 1
       }
      ]
+    },
+    {
+     "name": "vip_other",
+     "context": {
+      "method": "GET",
+      "path": "/promo",
+      "headers": {
+       "X-Vip": "yes"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.tier",
+       "op": "eq",
+       "value": "normal"
+      }
+     ]
     }
    ],
    "cross_probes": [
@@ -744,6 +761,11 @@
        "path": "$.uid",
        "op": "eq",
        "value": "U-9527"
+      },
+      {
+       "path": "$.uid",
+       "op": "eq_request",
+       "ctx_path": "$.body.user-id"
       }
      ]
     },
@@ -761,6 +783,28 @@
        "path": "$.uid",
        "op": "eq",
        "value": "U-1234"
+      },
+      {
+       "path": "$.uid",
+       "op": "eq_request",
+       "ctx_path": "$.body.user-id"
+      }
+     ]
+    },
+    {
+     "name": "novel",
+     "context": {
+      "method": "POST",
+      "path": "/user",
+      "body": {
+       "user-id": "U-NOVEL-777"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.uid",
+       "op": "eq",
+       "value": "U-NOVEL-777"
       }
      ]
     }

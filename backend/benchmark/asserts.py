@@ -150,12 +150,16 @@ _CMP_OPS = {"gt": lambda a, v: a > v, "gte": lambda a, v: a >= v,
             "lt": lambda a, v: a < v, "lte": lambda a, v: a <= v}
 
 
-def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
+def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
     """执行单条断言，返回 (ok, detail)。detail 在失败时说明原因。
 
     断言配置本身写错（缺 min/max/offset、value 类型不对）返回**干净的失败**，
     不抛异常——异常会让校准测试变成 ERROR、让 gen_refs 无法区分「模型没生成好」
     与「断言配置崩了」（P1-3）。
+
+    `ctx` 是**请求上下文**（probe 的 `context`）。只有 `eq_request` /
+    `contains_request` 用它——它们把「回显/拼接请求里的值」直接写成断言，
+    从而让「按探针值查表」的模板无法蒙过（第二轮审计根因 2）。
     """
     op = spec.get("op")
     if op == "distinct":
@@ -291,6 +295,24 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
         if isinstance(offset, bool) or not isinstance(offset, (int, float)):
             return False, f"num_offset 需要数值 offset（配置错误）：{offset!r}"
         return (True, "") if actual == rhs + offset else (False, f"{actual!r} != {rhs!r} + {offset}")
+    if op in ("eq_request", "contains_request"):
+        cp = spec.get("ctx_path")
+        if not isinstance(cp, str) or not cp:
+            return False, f"{op} 需要 ctx_path（配置错误）：{cp!r}"
+        if ctx is None:
+            # 静默通过会让断言形同虚设——必须响亮失败
+            return False, f"{op} 需要请求上下文，但调用方没传（配置错误）"
+        try:
+            want = resolve_path(ctx, cp)
+        except PathError as e:
+            return False, f"{op} 的 ctx_path 取值失败（配置错误）：{e}"
+        if op == "eq_request":
+            return (True, "") if strict_equal(actual, want) else (
+                False, f"期望回显请求里的 {cp} = {want!r}，实际 {actual!r}")
+        if not isinstance(actual, str):
+            return False, f"contains_request 只用于字符串：实际 {_json_type(actual)}"
+        return (True, "") if str(want) in actual else (
+            False, f"{actual!r} 里不含请求的 {cp} = {want!r}（像是写死的）")
     if op == "all_items":
         # 根因 1（审计 A1）：只断 [0] 与 [N-1] 时，中间元素可以整个是空对象。
         # 这条把「首尾采样」换成「全元素覆盖」，且**不需要知道任何具体值**。
@@ -303,7 +325,7 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
         if not isinstance(sub, str) or not isinstance(inner, dict):
             return False, "all_items 需要 sub_path 与 inner（配置错误）"
         for i, elem in enumerate(actual):
-            ok_i, detail_i = check_assert(elem, {**inner, "path": "$." + sub})
+            ok_i, detail_i = check_assert(elem, {**inner, "path": "$." + sub}, ctx=ctx)
             if not ok_i:
                 return False, f"{path}[{i}].{sub} 不满足：{detail_i}"
         return True, ""

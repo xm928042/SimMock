@@ -44,6 +44,14 @@
         "message",
         "data"
        ]
+      },
+      {
+       "path": "$.data",
+       "op": "keys_subset",
+       "value": [
+        "version",
+        "enabled"
+       ]
       }
      ]
     }
@@ -71,6 +79,11 @@
        "path": "$.order_no",
        "op": "eq",
        "value": "A20260831001"
+      },
+      {
+       "path": "$.order_no",
+       "op": "eq_request",
+       "ctx_path": "$.body.orderNo"
       }
      ]
     },
@@ -88,6 +101,28 @@
        "path": "$.order_no",
        "op": "eq",
        "value": "B-999"
+      },
+      {
+       "path": "$.order_no",
+       "op": "eq_request",
+       "ctx_path": "$.body.orderNo"
+      }
+     ]
+    },
+    {
+     "name": "novel",
+     "context": {
+      "method": "POST",
+      "path": "/order",
+      "body": {
+       "orderNo": "Z-2026-Q3-0042"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.order_no",
+       "op": "eq",
+       "value": "Z-2026-Q3-0042"
       }
      ]
     }
@@ -183,6 +218,22 @@
       "r2"
      ],
      "path": "$.user_id"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.user_name"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.mobile"
     }
    ]
   },

@@ -1138,6 +1138,11 @@
        "path": "$.sorted_by",
        "op": "eq",
        "value": "price"
+      },
+      {
+       "path": "$.keyword",
+       "op": "eq_request",
+       "ctx_path": "$.query.keyword"
       }
      ]
     },
@@ -1159,6 +1164,11 @@
       {
        "path": "$.sorted_by",
        "op": "absent"
+      },
+      {
+       "path": "$.keyword",
+       "op": "eq_request",
+       "ctx_path": "$.query.keyword"
       }
      ]
     }
