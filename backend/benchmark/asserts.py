@@ -225,6 +225,21 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
                 isinstance(hi, bool) or not isinstance(hi, (int, float)):
             return False, f"between 需要数值 min/max（配置错误）：min={lo!r} max={hi!r}"
         return (True, "") if lo <= actual <= hi else (False, f"{actual!r} 不在 [{lo}, {hi}] 内")
+    if op == "lookup_eq":
+        # 按 key 字段在数组里定位元素，再断另一个字段的值。
+        # 用于「配对关系」类需求（如 城市→区号）：one_of 只能断集合，断不了配对。
+        kf, kx = spec.get("key_field"), spec.get("key_value")
+        vf = spec.get("value_field")
+        if not (isinstance(kf, str) and isinstance(vf, str)):
+            return False, "lookup_eq 需要 key_field / value_field（配置错误）"
+        if not isinstance(actual, list):
+            return False, f"lookup_eq 的 path 必须指向数组：实际 {_json_type(actual)}"
+        hit = [e for e in actual if isinstance(e, dict) and strict_equal(e.get(kf), kx)]
+        if not hit:
+            return False, f"数组里没有 {kf}={kx!r} 的元素"
+        got = hit[0].get(vf)
+        return (True, "") if strict_equal(got, value) else (
+            False, f"{kf}={kx!r} 的 {vf} 期望 {value!r}，实际 {got!r}")
     if op == "eq_path":
         other = spec.get("value_path")
         try:

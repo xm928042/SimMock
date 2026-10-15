@@ -240,9 +240,55 @@
        "value": "sold_out"
       }
      ]
+    },
+    {
+     "name": "swap",
+     "context": {
+      "method": "POST",
+      "path": "/goods",
+      "body": {
+       "items": [
+        {
+         "name": "香蕉",
+         "stock": 0
+        },
+        {
+         "name": "橙子",
+         "stock": 3
+        }
+       ]
+      }
+     },
+     "expect": [
+      {
+       "path": "$.goods",
+       "op": "len_eq",
+       "value": 2
+      },
+      {
+       "path": "$.goods[0].name",
+       "op": "eq",
+       "value": "香蕉"
+      },
+      {
+       "path": "$.goods[0].status",
+       "op": "eq",
+       "value": "sold_out"
+      },
+      {
+       "path": "$.goods[1].name",
+       "op": "eq",
+       "value": "橙子"
+      },
+      {
+       "path": "$.goods[1].status",
+       "op": "eq",
+       "value": "in_stock"
+      }
+     ]
     }
    ],
-   "notes": "$repeat 内 $if：同一次渲染里两个元素走不同分支，抓「分支写死成一支」。"
+   "notes": "$repeat 内 $if：同一次渲染里两个元素走不同分支，抓「分支写死成一支」。 **审计补强（2026-10-15）**：加换值探针——硬编码 goods 的实现会被抓住。"
   },
   {
    "id": "nested-04",
@@ -523,7 +569,7 @@
       {
        "path": "$.profile.email",
        "op": "regex",
-       "value": "@"
+       "value": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
       },
       {
        "path": "$.badge",
@@ -550,7 +596,7 @@
       {
        "path": "$.profile.email",
        "op": "regex",
-       "value": "@"
+       "value": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
       },
       {
        "path": "$.badge",
@@ -559,7 +605,7 @@
      ]
     }
    ],
-   "notes": "faker 函数 + 嵌套条件（用户 2026-10-15 补充场景）。随机值只断形态；badge 用 exists/absent 断分支。 **实跑发现**：原需求「额外给 badge」没说层级，模型合理地放进了 profile 内 —— 已补「响应顶层」（2026-10-15）。"
+   "notes": "faker 函数 + 嵌套条件（用户 2026-10-15 补充场景）。随机值只断形态；badge 用 exists/absent 断分支。 **实跑发现**：原需求「额外给 badge」没说层级，模型合理地放进了 profile 内 —— 已补「响应顶层」（2026-10-15）。 **审计补强（2026-10-15）**：email 原先只断含 '@'，'a@b' 也能通过——改断正常邮箱形态。"
   },
   {
    "id": "nested-08",

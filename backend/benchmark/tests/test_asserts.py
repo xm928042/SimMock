@@ -251,3 +251,28 @@ def test_absent_in_text_mode_with_path_is_config_error():
     """L2：text 模式下 $ 路径永远取不到，absent 会恒真。"""
     ok, detail = check_assert("hello", {"path": "$.anything", "op": "absent"})
     assert ok is False and "配置错误" in detail
+
+
+# ---------- 独立审计发现：断言太弱（10 个错误实现能通过）----------
+
+def test_lookup_eq_checks_key_value_pairing():
+    """审计发现：simple-04 的城市-区号**配对错乱**能通过（one_of 只断集合）。
+
+    lookup_eq 按 key 字段定位元素、再断另一个字段的值。
+    """
+    from benchmark.asserts import check_assert
+    doc = {"cities": [{"city": "北京", "code": "010"},
+                      {"city": "上海", "code": "021"},
+                      {"city": "广州", "code": "020"}]}
+    spec = {"path": "$.cities", "op": "lookup_eq", "key_field": "city",
+            "key_value": "北京", "value_field": "code", "value": "010"}
+    assert check_assert(doc, spec)[0] is True
+    # 配对错乱（北京配 020）必须失败
+    bad = {"cities": [{"city": "北京", "code": "020"},
+                      {"city": "上海", "code": "010"},
+                      {"city": "广州", "code": "021"}]}
+    assert check_assert(bad, spec)[0] is False
+    # key 不存在 → 失败
+    assert check_assert({"cities": []}, spec)[0] is False
+    # path 不是数组 → 失败
+    assert check_assert({"cities": {}}, spec)[0] is False

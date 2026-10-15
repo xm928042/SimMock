@@ -107,8 +107,8 @@
       },
       {
        "path": "$.orders[0].order_id",
-       "op": "type",
-       "value": "string"
+       "op": "regex",
+       "value": "^[0-9a-f-]{8,}$"
       }
      ]
     },
@@ -135,7 +135,7 @@
      ]
     }
    ],
-   "notes": "双探针覆盖 true/false 两侧；false 侧抓「忽略 vip 一律返回 5 条」。"
+   "notes": "双探针覆盖 true/false 两侧；false 侧抓「忽略 vip 一律返回 5 条」。 **审计补强（2026-10-15）**：order_id 原先只断 type=string，写死固定串能通过——改断 uuid 形态。"
   },
   {
    "id": "complex-03",
@@ -145,7 +145,36 @@
    "intent": "下单计价：先用 $set 存一个 100 到 999 的随机整数叫 total，然后 total_amount 和 payable_amount 两个字段都用这个 total（必须相等），fee 字段等于 total 加 10。",
    "probes": [
     {
-     "name": "default",
+     "name": "r1",
+     "context": {
+      "method": "POST",
+      "path": "/orders/pricing",
+      "body": {
+       "sku": "SKU-88"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.total_amount",
+       "op": "between",
+       "min": 100,
+       "max": 999
+      },
+      {
+       "path": "$.total_amount",
+       "op": "eq_path",
+       "value_path": "$.payable_amount"
+      },
+      {
+       "path": "$.fee",
+       "op": "num_offset",
+       "value_path": "$.total_amount",
+       "offset": 10
+      }
+     ]
+    },
+    {
+     "name": "r2",
      "context": {
       "method": "POST",
       "path": "/orders/pricing",
@@ -174,7 +203,17 @@
      ]
     }
    ],
-   "notes": "$set 复用一致性：eq_path / num_offset 抓「两字段各自随机导致不等」。这两个 op 专为此用例而加。"
+   "notes": "$set 复用一致性：eq_path / num_offset 抓「两字段各自随机导致不等」。这两个 op 专为此用例而加。 **审计补强（2026-10-15）**：加两条同上下文探针 + distinct 断言 `$.total_amount` 两次取值不同——total 是 100~999 的随机整数；常量模板会被抓住。",
+   "cross_probes": [
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.total_amount"
+    }
+   ]
   },
   {
    "id": "complex-04",
@@ -249,9 +288,55 @@
        "value": "王五"
       }
      ]
+    },
+    {
+     "name": "swap",
+     "context": {
+      "method": "POST",
+      "path": "/org/structure",
+      "body": {
+       "departments": [
+        {
+         "name": "财务部",
+         "members": [
+          {
+           "name": "赵六"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "expect": [
+      {
+       "path": "$.departments",
+       "op": "len_eq",
+       "value": 1
+      },
+      {
+       "path": "$.departments[0].name",
+       "op": "eq",
+       "value": "财务部"
+      },
+      {
+       "path": "$.departments[0].headcount",
+       "op": "eq",
+       "value": 1
+      },
+      {
+       "path": "$.departments[0].members[0].name",
+       "op": "eq",
+       "value": "赵六"
+      },
+      {
+       "path": "$.departments[0].members[0].emp_id",
+       "op": "regex",
+       "value": "^[0-9a-f-]{6,}$"
+      }
+     ]
     }
    ],
-   "notes": "双层 $repeat + len()。v1 的 must_contain 写的是渲染值 \"headcount\": 2，已改为对渲染输出的路径断言。"
+   "notes": "双层 $repeat + len()。v1 的 must_contain 写的是渲染值 \"headcount\": 2，已改为对渲染输出的路径断言。 **审计补强（2026-10-15）**：加换值探针——硬编码部门/成员/工号的实现会被抓住。"
   },
   {
    "id": "complex-05",
@@ -278,8 +363,8 @@
       },
       {
        "path": "$.pay_time",
-       "op": "type",
-       "value": "string"
+       "op": "regex",
+       "value": "^\\d{4}-\\d{2}-\\d{2}T"
       },
       {
        "path": "$.invoice.url",
@@ -350,7 +435,7 @@
      ]
     }
    ],
-   "notes": "四探针覆盖三档 + 内层 invoice 分支。paid_no_invoice 的 absent 抓「无视 invoice 一律给 url」。"
+   "notes": "四探针覆盖三档 + 内层 invoice 分支。paid_no_invoice 的 absent 抓「无视 invoice 一律给 url」。 **审计补强（2026-10-15）**：pay_time 原先只断 type=string，写成 'now' 也能通过——改断 ISO 形态。"
   },
   {
    "id": "complex-06",
