@@ -452,7 +452,7 @@ def replay_template_case(case: dict, raw_output: str, prev: dict) -> dict:
 
     用途：改断言、改归因逻辑、重出报告时不必重跑模型。
     """
-    from app.services.ai_assist import _extract_template_payload
+    from app.services.ai_assist import _extract_template_payload, normalize_template
 
     try:
         parsed = _extract_template_payload(raw_output or "", mode=case.get("mode", "json"))
@@ -460,7 +460,10 @@ def replay_template_case(case: dict, raw_output: str, prev: dict) -> dict:
         return {**prev, "case_id": case["id"], "tier": case["tier"], "surface": "template",
                 "render_ok": False, "semantic_ok": False, "first_pass": False,
                 "attribution": f"parse_fail:{type(e).__name__}"}
-    verdict = judge_mod.judge_template(parsed["template"], case)
+    # ⚠️ 必须走与 live 同一条归一化：assist() 会把 `${request..x}` 自动修正后渲染，
+    # replay 若直接判原始回复，同一份基线会出现 **live 判 PASS、replay 判 FAIL**
+    # （2026-10-15 实测确认）——`--replay` 是文档化的一等模式，偏悲观就等于重判不可信。
+    verdict = judge_mod.judge_template(normalize_template(parsed["template"]), case)
     return {**prev, "case_id": case["id"], "tier": case["tier"], "surface": "template",
             "render_ok": verdict["render_ok"], "semantic_ok": verdict["semantic_ok"],
             "first_pass": verdict["semantic_ok"] and prev.get("attempts") == 1,

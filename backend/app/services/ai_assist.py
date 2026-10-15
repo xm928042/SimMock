@@ -1483,6 +1483,25 @@ def _find_if_sibling_keys(node: Any) -> list[str]:
     return []
 
 
+#: `${...}` 区间。不处理表达式内部含花括号的写法（罕见）；
+#: 这类写法拿不到归一化，会以「变量未定义」的形式暴露，不会静默出错。
+_EXPR_SPAN = re.compile(r"\$\{[^{}]*\}")
+
+
+def normalize_template(template: str) -> str:
+    """把 `${}` **内部**的 `request..x` 归一成 `request.json.x`。
+
+    作用域必须限制在 `${}` 内：引擎的 `normalize_request_shorthand` 也只作用于
+    `${}` 内部。原先 `re.sub` 打整份模板文本，会把**字面文案**里的
+    `request..foo` 一起改写——服务出去的字节与模型输出不同（静默数据污染，
+    2026-10-15 实测确认）。
+    """
+    def _fix(span: str) -> str:
+        return re.sub(r"\brequest\.\.([A-Za-z_][A-Za-z0-9_]*)", r"request.json.\1", span)
+
+    return _EXPR_SPAN.sub(lambda m: _fix(m.group(0)), template)
+
+
 def lint_template(template: str, mode: str = "json") -> str | None:
     """渲染前强校验：规则扫描历史高发语法错误，命中返回精准错误消息。
 
@@ -1496,7 +1515,9 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     于是 5/5 真实 text 模板被误拒——连 `assist` 自己喂给模型的 text few-shot
     示例都被拒，而引擎全部渲染正常。text 模式因此 100% 生成失败。
     """
-    bad_double = re.findall(r"\brequest\.\.[A-Za-z_][A-Za-z0-9_]*", template)
+    # 只扫 `${}` 内：字面文案里的 `request..` 不是语法错误（引擎也不改它）
+    _expr_text = " ".join(_EXPR_SPAN.findall(template))
+    bad_double = re.findall(r"\brequest\.\.[A-Za-z_][A-Za-z0-9_]*", _expr_text)
     if bad_double:
         frag = bad_double[0]
         fixed = frag.replace("request..", "request.json.")
@@ -2618,10 +2639,7 @@ async def assist(
         # 自动修正后继续渲染——用户批准的 A 方案（2026-09-01）
         lint_err = lint_template(last_template or "", mode=mode)
         if lint_err and "lint_request_double_dot" in lint_err:
-            last_template = re.sub(
-                r"\brequest\.\.([A-Za-z_][A-Za-z0-9_]*)", r"request.json.\1",
-                last_template,
-            )
+            last_template = normalize_template(last_template)
             lint_err = lint_template(last_template, mode=mode)  # 复检（引号等其他形态仍拦）
         if lint_err:
             ok, sample_output, err = False, None, lint_err
