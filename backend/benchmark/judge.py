@@ -6,6 +6,10 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.2：**few-shot 示例改了**（2026-10-15）——三条示例原先直接取字段，
+  字段/vars 缺失时整份渲染失败，与紧随其后的兜底段**自相矛盾**
+  （用信号更强的 few-shot 教了尾段禁止的写法）。全部改用 default() 兜底，
+  并加守卫 `test_few_shot_examples_survive_missing_fields`。
 - v3.1：**SQL 用例 14 → 20 条**（2026-10-15）——补子查询(AVG) / CASE WHEN /
   CONCAT / 日期过滤 / LEFT JOIN / COUNT(DISTINCT)。每条都用**手写的正确 SQL**
   实测验证过断言可满足（6/6）。模板面用例与断言未改 → 模板面数字仍有效。
@@ -61,7 +65,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.1"
+JUDGE_VERSION = "3.2"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(

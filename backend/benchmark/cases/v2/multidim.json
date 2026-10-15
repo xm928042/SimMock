@@ -105,6 +105,16 @@
        "path": "$.welcome",
        "op": "contains",
        "value": "zoe_q@novel.example"
+      },
+      {
+       "ctx_path": "$.body.username",
+       "op": "contains_request",
+       "path": "$.welcome"
+      },
+      {
+       "ctx_path": "$.body.email",
+       "op": "contains_request",
+       "path": "$.welcome"
       }
      ]
     }
@@ -173,6 +183,11 @@
        "fields": [
         "no"
        ]
+      },
+      {
+       "op": "eq",
+       "path": "$.items[4].no",
+       "value": 5
       }
      ]
     },
@@ -218,6 +233,11 @@
         3,
         "3"
        ]
+      },
+      {
+       "op": "eq",
+       "path": "$.items[0].no",
+       "value": 1
       }
      ]
     },
@@ -260,6 +280,19 @@
         5,
         "5"
        ]
+      },
+      {
+       "op": "one_of",
+       "path": "$.page",
+       "value": [
+        1,
+        "1"
+       ]
+      },
+      {
+       "op": "eq",
+       "path": "$.items[0].no",
+       "value": 1
       }
      ]
     }
@@ -356,6 +389,16 @@
        "op": "hash_of_request",
        "ctx_path": "$.path_params.orderId",
        "algo": "md5"
+      },
+      {
+       "op": "type",
+       "path": "$.query_time",
+       "value": "number"
+      },
+      {
+       "op": "type",
+       "path": "$.verify_code",
+       "value": "string"
       }
      ]
     }
@@ -474,6 +517,16 @@
        "path": "$.users[0].balance",
        "op": "max_decimals",
        "value": 2
+      },
+      {
+       "path": "$.users",
+       "op": "exact_items",
+       "fields": [
+        "id",
+        "name",
+        "mobile",
+        "balance"
+       ]
       }
      ]
     },
@@ -572,6 +625,16 @@
        "path": "$.users[0].balance",
        "op": "max_decimals",
        "value": 2
+      },
+      {
+       "path": "$.users",
+       "op": "exact_items",
+       "fields": [
+        "id",
+        "name",
+        "mobile",
+        "balance"
+       ]
       }
      ]
     }

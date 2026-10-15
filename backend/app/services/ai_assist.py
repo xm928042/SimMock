@@ -871,11 +871,12 @@ _FIELD_DEFAULTS_SECTION = """## 请求字段的兜底（重要，写错会让整
 #: 参考模板）**，已有守卫 `test_missing_field_default_example_satisfies_its_own_stated_requirement`。
 _FEW_SHOT_SECTION = """## 参考示例（同类需求的标准写法）
 需求：请求头 X-Vip 为 true 时返回 tier=vip，否则 tier=normal
-输出：{"$if": "request.headers['X-Vip'] == 'true'", "$then": {"tier": "vip"}, "$else": {"tier": "normal"}}
+输出（取字段一律 default() 兜底，否则字段缺失时整份响应失败）：
+{"$if": "default(request.headers['X-Vip'], '') == 'true'", "$then": {"tier": "vip"}, "$else": {"tier": "normal"}}
 
 需求：query 的 channel 是 app 时每条多给 push_id，否则不给这个字段
-输出（注意：要保留的字段分别写进两个分支，$if 不能与普通键并列）：
-{"items": ["${repeat(default(request.query.count, 3))}", {"$if": "request.query.channel == 'app'", "$then": {"seq": "${index1}", "push_id": "${uuid_short()}"}, "$else": {"seq": "${index1}"}}]}
+输出（要保留的字段分别写进两个分支，$if 不能与普通键并列；字段缺失用 default 兜底）：
+{"items": ["${repeat(default(request.query.count, 3))}", {"$if": "default(request.query.channel, '') == 'app'", "$then": {"seq": "${index1}", "push_id": "${uuid_short()}"}, "$else": {"seq": "${index1}"}}]}
 
 需求：query 的 keyword 缺失时用 all，sort 等于 price 时多给 sorted_by
 输出（可能缺失的字段一律 default() 兜底；**条件性字段用 $if 对象，条件不成立时整个键不出现**）：
@@ -883,9 +884,9 @@ _FEW_SHOT_SECTION = """## 参考示例（同类需求的标准写法）
 
 需求：全局变量 service_mode 是 maintenance 时返回 status=down 与 message；
 否则 status=up，且当接口变量 feature_flag 是 on 时多给 new_feature
-输出（注意：vars.global 与 vars.interface 是**两个层级**，不要互相改写；
-每个分支都要写完整字段，$if 不能与普通键并列）：
-{"$if": "vars.global.service_mode == 'maintenance'", "$then": {"status": "down", "message": "${vars.global.maintenance_msg}"}, "$else": {"$if": "vars.interface.feature_flag == 'on'", "$then": {"status": "up", "new_feature": true}, "$else": {"status": "up"}}}
+输出（vars.global 与 vars.interface 是**两个层级**，不要互相改写；
+每个分支都要写完整字段，$if 不能与普通键并列；vars 缺失同样要 default 兜底）：
+{"$if": "default(vars.global.service_mode, '') == 'maintenance'", "$then": {"status": "down", "message": "${default(vars.global.maintenance_msg, '')}"}, "$else": {"$if": "default(vars.interface.feature_flag, '') == 'on'", "$then": {"status": "up", "new_feature": true}, "$else": {"status": "up"}}}
 
 """
 

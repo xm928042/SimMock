@@ -127,6 +127,32 @@
        "path": "$.items",
        "op": "distinct_items",
        "sub_path": "amount"
+      },
+      {
+       "inner": {
+        "max": 999,
+        "min": 1,
+        "op": "between"
+       },
+       "op": "all_items",
+       "path": "$.items",
+       "sub_path": "amount"
+      },
+      {
+       "op": "eq",
+       "path": "$.items[0].seq",
+       "value": 1
+      },
+      {
+       "op": "eq",
+       "path": "$.items[3].seq",
+       "value": 4
+      },
+      {
+       "max": 999,
+       "min": 1,
+       "op": "between",
+       "path": "$.items[0].amount"
       }
      ]
     },
@@ -148,6 +174,50 @@
       {
        "path": "$.items[0].push_id",
        "op": "absent"
+      },
+      {
+       "op": "distinct_items",
+       "path": "$.items",
+       "sub_path": "amount"
+      },
+      {
+       "op": "distinct_items",
+       "path": "$.items",
+       "sub_path": "seq"
+      },
+      {
+       "inner": {
+        "op": "absent"
+       },
+       "op": "all_items",
+       "path": "$.items",
+       "sub_path": "push_id"
+      },
+      {
+       "inner": {
+        "max": 999,
+        "min": 1,
+        "op": "between"
+       },
+       "op": "all_items",
+       "path": "$.items",
+       "sub_path": "amount"
+      },
+      {
+       "op": "eq",
+       "path": "$.items[0].seq",
+       "value": 1
+      },
+      {
+       "op": "num_kind",
+       "path": "$.items[0].amount",
+       "value": "int"
+      },
+      {
+       "max": 999,
+       "min": 1,
+       "op": "between",
+       "path": "$.items[0].amount"
       }
      ]
     },
@@ -171,6 +241,64 @@
        "path": "$.items[6].seq",
        "op": "eq",
        "value": 7
+      },
+      {
+       "op": "distinct_items",
+       "path": "$.items",
+       "sub_path": "amount"
+      },
+      {
+       "op": "distinct_items",
+       "path": "$.items",
+       "sub_path": "seq"
+      },
+      {
+       "inner": {
+        "max": 999,
+        "min": 1,
+        "op": "between"
+       },
+       "op": "all_items",
+       "path": "$.items",
+       "sub_path": "amount"
+      },
+      {
+       "op": "distinct_items",
+       "path": "$.items",
+       "sub_path": "push_id"
+      },
+      {
+       "inner": {
+        "op": "exists"
+       },
+       "op": "all_items",
+       "path": "$.items",
+       "sub_path": "push_id"
+      },
+      {
+       "op": "eq",
+       "path": "$.items[0].seq",
+       "value": 1
+      },
+      {
+       "op": "eq",
+       "path": "$.items[3].seq",
+       "value": 4
+      },
+      {
+       "op": "num_kind",
+       "path": "$.items[0].amount",
+       "value": "int"
+      },
+      {
+       "max": 999,
+       "min": 1,
+       "op": "between",
+       "path": "$.items[0].amount"
+      },
+      {
+       "op": "exists",
+       "path": "$.items[0].push_id"
       }
      ]
     }
@@ -297,6 +425,28 @@
        "value": 0
       }
      ]
+    },
+    {
+     "name": "vip2",
+     "context": {
+      "method": "POST",
+      "path": "/user",
+      "body": {
+       "vip": true
+      }
+     },
+     "expect": [
+      {
+       "path": "$.vip_user",
+       "op": "eq",
+       "value": true
+      },
+      {
+       "path": "$.orders",
+       "op": "len_eq",
+       "value": 5
+      }
+     ]
     }
    ],
    "notes": "双探针覆盖 true/false 两侧；false 侧抓「忽略 vip 一律返回 5 条」。 **审计补强（2026-10-15）**：order_id 原先只断 type=string，写死固定串能通过——改断 uuid 形态。"
@@ -334,6 +484,16 @@
        "op": "num_offset",
        "value_path": "$.total_amount",
        "offset": 10
+      },
+      {
+       "path": "$.total_amount",
+       "op": "num_kind",
+       "value": "int"
+      },
+      {
+       "path": "$.payable_amount",
+       "op": "num_kind",
+       "value": "int"
       }
      ]
     },
@@ -363,6 +523,16 @@
        "op": "num_offset",
        "value_path": "$.total_amount",
        "offset": 10
+      },
+      {
+       "path": "$.total_amount",
+       "op": "num_kind",
+       "value": "int"
+      },
+      {
+       "path": "$.payable_amount",
+       "op": "num_kind",
+       "value": "int"
       }
      ]
     }
@@ -468,6 +638,11 @@
          "op": "exists"
         }
        }
+      },
+      {
+       "op": "regex",
+       "path": "$.departments[0].members[0].emp_id",
+       "value": "^[0-9a-f]{6,8}$"
       }
      ]
     },
@@ -526,6 +701,11 @@
          "op": "exists"
         }
        }
+      },
+      {
+       "op": "type",
+       "path": "$.departments[0].members[0].emp_id",
+       "value": "string"
       }
      ]
     },
@@ -573,6 +753,38 @@
         "op": "distinct_items",
         "sub_path": "emp_id"
        }
+      },
+      {
+       "inner": {
+        "inner": {
+         "op": "exists"
+        },
+        "op": "all_items",
+        "sub_path": "emp_id"
+       },
+       "op": "all_items",
+       "path": "$.departments",
+       "sub_path": "members"
+      },
+      {
+       "op": "len_eq",
+       "path": "$.departments",
+       "value": 2
+      },
+      {
+       "op": "eq",
+       "path": "$.departments[0].members[0].name",
+       "value": "张三"
+      },
+      {
+       "op": "regex",
+       "path": "$.departments[0].members[0].emp_id",
+       "value": "^[0-9a-f]{6,8}$"
+      },
+      {
+       "op": "type",
+       "path": "$.departments[0].members[0].emp_id",
+       "value": "string"
       }
      ]
     }
@@ -643,6 +855,11 @@
        "path": "$.pay_time",
        "op": "near_now",
        "within_s": 3600
+      },
+      {
+       "op": "regex",
+       "path": "$.pay_time",
+       "value": "^\\d{4}-\\d{2}-\\d{2}T"
       }
      ]
     },
@@ -665,6 +882,10 @@
        "path": "$.reason",
        "op": "eq",
        "value": "awaiting"
+      },
+      {
+       "op": "absent",
+       "path": "$.invoice"
       }
      ]
     },
@@ -682,6 +903,10 @@
        "path": "$.reason",
        "op": "eq",
        "value": "cancelled"
+      },
+      {
+       "op": "absent",
+       "path": "$.invoice"
       }
      ]
     },
@@ -708,6 +933,11 @@
       {
        "path": "$.invoice",
        "op": "absent"
+      },
+      {
+       "op": "regex",
+       "path": "$.pay_time",
+       "value": "^\\d{4}-\\d{2}-\\d{2}T"
       }
      ]
     }
@@ -795,6 +1025,11 @@
        "path": "$.labels",
        "op": "eq_request",
        "ctx_path": "$.body.labels"
+      },
+      {
+       "op": "type",
+       "path": "$.labels",
+       "value": "object"
       }
      ]
     }

@@ -67,6 +67,11 @@
        "path": "$.tier",
        "op": "eq",
        "value": "normal"
+      },
+      {
+       "op": "eq",
+       "path": "$.discount",
+       "value": 1
       }
      ]
     }
@@ -310,6 +315,23 @@
        "value": "A"
       }
      ]
+    },
+    {
+     "name": "in_range_b",
+     "context": {
+      "method": "POST",
+      "path": "/exam/level",
+      "body": {
+       "score": 75
+      }
+     },
+     "expect": [
+      {
+       "path": "$.level",
+       "op": "eq",
+       "value": "B"
+      }
+     ]
     }
    ],
    "notes": "边界值专测：60 与 89 卡在 B 档两端，抓 >=/> 与 <=/< 的写反。"
@@ -531,6 +553,24 @@
        "path": "$.records[0].remark",
        "op": "ne",
        "value": null
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "idcard",
+       "inner": {
+        "op": "regex",
+        "value": "^\\d{17}[0-9Xx]$"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "remark",
+       "inner": {
+        "op": "regex",
+        "value": "\\S"
+       }
       }
      ]
     },
@@ -744,6 +784,24 @@
        "path": "$.records[0].remark",
        "op": "ne",
        "value": null
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "idcard",
+       "inner": {
+        "op": "regex",
+        "value": "^\\d{17}[0-9Xx]$"
+       }
+      },
+      {
+       "path": "$.records",
+       "op": "all_items",
+       "sub_path": "remark",
+       "inner": {
+        "op": "regex",
+        "value": "\\S"
+       }
       }
      ]
     }
@@ -873,6 +931,11 @@
        "path": "$.uid",
        "op": "eq",
        "value": "U-NOVEL-777"
+      },
+      {
+       "ctx_path": "$.body.user-id",
+       "op": "eq_request",
+       "path": "$.uid"
       }
      ]
     }

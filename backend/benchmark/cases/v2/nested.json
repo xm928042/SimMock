@@ -133,6 +133,14 @@
       {
        "path": "$.discount",
        "op": "absent"
+      },
+      {
+       "op": "keys_subset",
+       "path": "$",
+       "value": [
+        "currency",
+        "region"
+       ]
       }
      ]
     },
@@ -247,6 +255,15 @@
        "fields": [
         "name"
        ]
+      },
+      {
+       "path": "$.tasks",
+       "op": "all_items",
+       "sub_path": "name",
+       "inner": {
+        "op": "eq",
+        "value": "weekly-task"
+       }
       }
      ]
     },
@@ -522,6 +539,10 @@
       {
        "path": "$.perks.app_only",
        "op": "absent"
+      },
+      {
+       "op": "absent",
+       "path": "$.perks.auto_discount"
       }
      ]
     },
@@ -541,6 +562,19 @@
        "path": "$.perks",
        "op": "len_eq",
        "value": 0
+      },
+      {
+       "op": "absent",
+       "path": "$.perks.app_only"
+      },
+      {
+       "op": "absent",
+       "path": "$.perks.auto_discount"
+      },
+      {
+       "op": "keys_eq",
+       "path": "$.perks",
+       "value": []
       }
      ]
     },
@@ -585,6 +619,19 @@
        "path": "$.perks",
        "op": "keys_eq",
        "value": []
+      },
+      {
+       "op": "absent",
+       "path": "$.perks.app_only"
+      },
+      {
+       "op": "absent",
+       "path": "$.perks.auto_discount"
+      },
+      {
+       "op": "len_eq",
+       "path": "$.perks",
+       "value": 0
       }
      ]
     }
@@ -762,6 +809,14 @@
        "path": "$.reason",
        "op": "eq",
        "value": "need_force"
+      },
+      {
+       "op": "keys_subset",
+       "path": "$",
+       "value": [
+        "allow",
+        "reason"
+       ]
       }
      ]
     }
@@ -926,6 +981,11 @@
        "path": "$.profile.name",
        "op": "regex",
        "value": "[\\u4e00-\\u9fa5]"
+      },
+      {
+       "op": "regex",
+       "path": "$.profile.email",
+       "value": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
       }
      ]
     }
@@ -991,6 +1051,10 @@
         "message",
         "new_feature"
        ]
+      },
+      {
+       "op": "absent",
+       "path": "$.new_feature"
       }
      ]
     },
@@ -1101,6 +1165,10 @@
         "message",
         "new_feature"
        ]
+      },
+      {
+       "op": "absent",
+       "path": "$.new_feature"
       }
      ]
     }
@@ -1242,6 +1310,50 @@
        "path": "$.goods[0].price",
        "op": "num_kind",
        "value": "int"
+      },
+      {
+       "inner": {
+        "op": "type",
+        "value": "string"
+       },
+       "op": "all_items",
+       "path": "$.goods",
+       "sub_path": "id"
+      },
+      {
+       "inner": {
+        "max": 999,
+        "min": 1,
+        "op": "between"
+       },
+       "op": "all_items",
+       "path": "$.goods",
+       "sub_path": "price"
+      },
+      {
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       },
+       "op": "all_items",
+       "path": "$.goods",
+       "sub_path": "name"
+      },
+      {
+       "op": "type",
+       "path": "$.goods[0].id",
+       "value": "string"
+      },
+      {
+       "op": "regex",
+       "path": "$.goods[0].name",
+       "value": "[\\u4e00-\\u9fa5]"
+      },
+      {
+       "max": 999,
+       "min": 1,
+       "op": "between",
+       "path": "$.goods[0].price"
       }
      ]
     },
@@ -1260,6 +1372,10 @@
        "path": "$.goods",
        "op": "len_eq",
        "value": 0
+      },
+      {
+       "op": "absent",
+       "path": "$.goods[0].expiry"
       }
      ]
     },
@@ -1281,6 +1397,68 @@
       {
        "path": "$.goods[0].expiry",
        "op": "absent"
+      },
+      {
+       "op": "distinct_items",
+       "path": "$.goods",
+       "sub_path": "id"
+      },
+      {
+       "inner": {
+        "op": "type",
+        "value": "string"
+       },
+       "op": "all_items",
+       "path": "$.goods",
+       "sub_path": "id"
+      },
+      {
+       "inner": {
+        "op": "absent"
+       },
+       "op": "all_items",
+       "path": "$.goods",
+       "sub_path": "expiry"
+      },
+      {
+       "inner": {
+        "max": 999,
+        "min": 1,
+        "op": "between"
+       },
+       "op": "all_items",
+       "path": "$.goods",
+       "sub_path": "price"
+      },
+      {
+       "inner": {
+        "op": "regex",
+        "value": "[\\u4e00-\\u9fa5]"
+       },
+       "op": "all_items",
+       "path": "$.goods",
+       "sub_path": "name"
+      },
+      {
+       "op": "type",
+       "path": "$.goods[0].id",
+       "value": "string"
+      },
+      {
+       "op": "regex",
+       "path": "$.goods[0].name",
+       "value": "[\\u4e00-\\u9fa5]"
+      },
+      {
+       "max": 999,
+       "min": 1,
+       "op": "between",
+       "path": "$.goods[0].price"
+      },
+      {
+       "op": "num_kind",
+       "path": "$.goods[0].price",
+       "value": "int"
       }
      ]
     }
@@ -1425,6 +1603,11 @@
       {
        "path": "$.sorted_by",
        "op": "absent"
+      },
+      {
+       "ctx_path": "$.query.keyword",
+       "op": "eq_request",
+       "path": "$.keyword"
       }
      ]
     }

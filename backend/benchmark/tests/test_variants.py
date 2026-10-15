@@ -239,3 +239,29 @@ def test_production_few_shot_section_matches_the_tested_variant():
                         / "variants" / "fewshot.json").read_text())["few_shot"]
     pos = [_FEW_SHOT_SECTION.find(k.replace("_", " ")[:6]) for k in keys]
     assert pos == sorted(pos), f"示例顺序与 fewshot.json 不一致：{list(zip(keys, pos))}"
+
+
+def test_few_shot_examples_survive_missing_fields():
+    """**每个示例都必须在「条件字段缺失」时正常渲染。**
+
+    2026-10-15 独立审计发现：示例 1/2/3 原先直接取字段
+    （`request.headers['X-Vip']`、`request.query.channel`、`vars.global.service_mode`），
+    **字段缺失就整份响应失败**——而同一提示词紧跟其后的 `_FIELD_DEFAULTS_SECTION`
+    明文要求「headers/query/body 里的字段都可能不存在，一律 `default()` 兜底」。
+    等于**用信号更强的 few-shot 教了尾段禁止的写法**（自相矛盾）。
+    """
+    import json as _json
+
+    from benchmark.judge import render_probe
+    from benchmark.variants.sections import _FEW_SHOT_POOL
+
+    EMPTY = {"method": "GET", "path": "/", "headers": {}, "query": {}, "body": {}}
+    failures = []
+    for name, text in _FEW_SHOT_POOL.items():
+        tmpl = text[text.index("{", text.index("输出")):]
+        _json.loads(tmpl)
+        ok, _, err = render_probe(tmpl, "json", EMPTY, {})
+        if not ok:
+            failures.append((name, str(err)[:70]))
+    assert not failures, (
+        f"这些示例在字段/vars 全缺失时渲染失败——它们教了兜底段禁止的写法：{failures}")

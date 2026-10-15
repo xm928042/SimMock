@@ -123,6 +123,11 @@
        "path": "$.order_no",
        "op": "eq",
        "value": "Z-2026-Q3-0042"
+      },
+      {
+       "ctx_path": "$.body.orderNo",
+       "op": "eq_request",
+       "path": "$.order_no"
       }
      ]
     }

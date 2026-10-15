@@ -108,27 +108,34 @@ def _field_defaults_section(spec: dict | None = None) -> str:
 
 
 _FEW_SHOT_POOL: dict[str, str] = {
+    # ⚠️ **每个示例都必须能在「条件字段缺失」时正常渲染**——平台的未定义变量是
+    # fail-closed（整份响应失败），而下面 `_FIELD_DEFAULTS_SECTION` 明文要求
+    # 「headers/query/body 里的字段都可能不存在，一律 default() 兜底」。
+    # 2026-10-15 独立审计发现：示例 1/2/3 原先直接取字段，**缺字段就整份崩**，
+    # 等于用信号更强的 few-shot 教了尾段禁止的写法（自相矛盾）。
+    # 已有守卫 `test_few_shot_examples_survive_missing_fields`。
     "conditional_header": (
         "需求：请求头 X-Vip 为 true 时返回 tier=vip，否则 tier=normal\n"
-        '输出：{"$if": "request.headers[\'X-Vip\'] == \'true\'", '
+        "输出（取字段一律 default() 兜底，否则字段缺失时整份响应失败）：\n"
+        '{"$if": "default(request.headers[\'X-Vip\'], \'\') == \'true\'", '
         '"$then": {"tier": "vip"}, "$else": {"tier": "normal"}}'
     ),
     "conditional_field_removed": (
         "需求：query 的 channel 是 app 时每条多给 push_id，否则不给这个字段\n"
-        "输出（注意：要保留的字段分别写进两个分支，$if 不能与普通键并列）：\n"
+        "输出（要保留的字段分别写进两个分支，$if 不能与普通键并列；字段缺失用 default 兜底）：\n"
         '{"items": ["${repeat(default(request.query.count, 3))}", '
-        '{"$if": "request.query.channel == \'app\'", '
+        '{"$if": "default(request.query.channel, \'\') == \'app\'", '
         '"$then": {"seq": "${index1}", "push_id": "${uuid_short()}"}, '
         '"$else": {"seq": "${index1}"}}]}'
     ),
     "vars_conditional": (
         "需求：全局变量 service_mode 是 maintenance 时返回 status=down 与 message；\n"
         "否则 status=up，且当接口变量 feature_flag 是 on 时多给 new_feature\n"
-        "输出（注意：vars.global 与 vars.interface 是**两个层级**，不要互相改写；\n"
-        "每个分支都要写完整字段，$if 不能与普通键并列）：\n"
-        '{"$if": "vars.global.service_mode == \'maintenance\'", '
-        '"$then": {"status": "down", "message": "${vars.global.maintenance_msg}"}, '
-        '"$else": {"$if": "vars.interface.feature_flag == \'on\'", '
+        "输出（vars.global 与 vars.interface 是**两个层级**，不要互相改写；\n"
+        "每个分支都要写完整字段，$if 不能与普通键并列；vars 缺失同样要 default 兜底）：\n"
+        '{"$if": "default(vars.global.service_mode, \'\') == \'maintenance\'", '
+        '"$then": {"status": "down", "message": "${default(vars.global.maintenance_msg, \'\')}"}, '
+        '"$else": {"$if": "default(vars.interface.feature_flag, \'\') == \'on\'", '
         '"$then": {"status": "up", "new_feature": true}, "$else": {"status": "up"}}}'
     ),
     "missing_field_default": (
