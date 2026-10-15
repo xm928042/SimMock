@@ -39,10 +39,11 @@ def test_empty_value_is_a_config_error_not_a_pass():
     assert "配置错误" in detail
 
 
-def test_unknown_op_raises():
-    import pytest
-    with pytest.raises(ValueError):
-        check_template_assert("x", {"op": "template_regex", "value": "x"})
+def test_unknown_op_fails_cleanly():
+    """第四轮审计：改为干净失败，不再抛异常。"""
+    ok, detail = check_template_assert("x", {"op": "template_regex", "value": "x"})
+    assert ok is False
+    assert "配置错误" in detail
 
 
 def test_judge_template_enforces_case_level_template_asserts():
@@ -118,3 +119,26 @@ def test_directive_assertion_on_a_non_json_template_fails_loudly():
     ok, detail = check_template_assert("<div>hi</div>", {"op": "template_contains", "value": "$switch"})
     assert ok is False
     assert "配置错误" in detail or "text" in detail
+
+
+def test_a_directive_in_a_literal_dead_branch_does_not_count():
+    """第二轮审计的第二个形态：`$switch` 放在 `$if "False"` 的死分支里——
+    AST 里有它，但**永不求值**。从「文本里有」升级到「AST 里有」还不够，
+    死分支也要排除。
+
+    ⚠️ 已知残余：用**运行期恒假**的条件（如 `request.query.plan == 'nope'`）
+    仍能绕过——那需要执行期追踪，属**已知限制**。这类「必须用某指令」本质是
+    **写法要求**而非行为要求，靠行为判定原理上无法完全强制。
+    """
+    t = ('{"$if": "request.query.plan == \'free\'", "$then": {"limit": 10},'
+         ' "$else": {"$if": "request.query.plan == \'pro\'", "$then": {"limit": 100},'
+         ' "$else": {"$if": "False",'
+         ' "$then": {"$switch": [{"$if": "True", "$then": {"limit": 1}},'
+         ' {"$else": {"limit": 2}}]}, "$else": {"limit": 0}}}}')
+    ok, _ = check_template_assert(t, {"op": "template_contains", "value": "$switch"})
+    assert ok is False, "死分支里的 $switch 不算「使用了 $switch」"
+
+
+def test_a_live_directive_still_counts():
+    t = '{"$if": "request.query.plan == \'free\'", "$then": {"limit": {"$switch": []}}}'
+    assert check_template_assert(t, {"op": "template_contains", "value": "$switch"})[0] is True

@@ -204,9 +204,11 @@ def test_len_op_with_non_numeric_value_returns_clean_failure():
 
 
 def test_one_of_requires_list_value():
-    """P2-1：value 不是列表时必须报配置错，而不是静默降级成子串匹配。"""
-    with pytest.raises(ValueError):
-        check_assert({"a": "v"}, {"path": "$.a", "op": "one_of", "value": "vip"})
+    """第四轮审计：改为**干净失败**而非抛异常——与模块「配置错误返回 (False, detail)」
+    的契约一致（原先同一函数内 `eq` 缺 value 返回 False、`one_of` 却抛异常）。"""
+    ok, detail = check_assert({"a": 1}, {"op": "one_of", "path": "$.a", "value": "1"})
+    assert ok is False
+    assert "配置错误" in detail
 
 
 def test_one_of_bool_guard():

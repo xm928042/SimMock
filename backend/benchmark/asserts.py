@@ -33,6 +33,9 @@ class PathError(Exception):
 
 def resolve_path(doc: Any, path: str) -> Any:
     """按 JSONPath 子集取值；不存在或非法抛 PathError。"""
+    # JSON 里 `path` 写成数字/布尔是常见手误；不挡会 AttributeError 穿透
+    if not isinstance(path, str):
+        raise PathError(f"路径必须是字符串（配置错误）：{path!r}", syntax=True)
     if not path or not path.startswith("$"):
         raise PathError(f"path 必须以 $ 开头：{path!r}", syntax=True)
     cur = doc
@@ -137,7 +140,10 @@ def canon_key(v: Any) -> Any:
     if isinstance(v, list):
         return ("list", tuple(canon_key(x) for x in v))
     if isinstance(v, dict):
-        return ("dict", tuple(sorted((str(k), canon_key(x)) for k, x in v.items())))
+        # 不能 str(k)：数字键 1 与字符串键 "1" 会归一成同一个键，
+        # 而 strict_equal 在别处是区分类型的——同一模块不该有两套类型哲学
+        pairs = [((type(k).__name__, k), canon_key(x)) for k, x in v.items()]
+        return ("dict", tuple(sorted(pairs, key=lambda kv: repr(kv[0]))))
     return ("other", repr(v))
 
 
@@ -238,7 +244,8 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
     if op == "one_of":
         # P2-1：value 必须是列表，否则会静默降级成子串/键成员匹配
         if not isinstance(value, (list, tuple)):
-            raise ValueError(f"one_of 的 value 必须是列表（配置错误）：{value!r}")
+            # 干净失败而非抛异常：与本模块「配置错误返回 (False, detail)」的契约一致
+            return False, f"one_of 的 value 必须是列表（配置错误）：{value!r}"
         return (True, "") if any(strict_equal(actual, c) for c in value) else (
             False, f"{actual!r} 不在候选 {value!r} 中")
     if op == "between":
@@ -248,6 +255,8 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
         if isinstance(lo, bool) or not isinstance(lo, (int, float)) or \
                 isinstance(hi, bool) or not isinstance(hi, (int, float)):
             return False, f"between 需要数值 min/max（配置错误）：min={lo!r} max={hi!r}"
+        if lo > hi:
+            return False, f"between 的 min > max（配置错误）：min={lo!r} max={hi!r}"
         return (True, "") if lo <= actual <= hi else (False, f"{actual!r} 不在 [{lo}, {hi}] 内")
     if op == "lookup_eq":
         # 按 key 字段在数组里定位元素，再断另一个字段的值。
@@ -264,12 +273,18 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
             return False, "lookup_eq 缺少 value（配置错误）"
         if not isinstance(actual, list):
             return False, f"lookup_eq 的 path 必须指向数组：实际 {_json_type(actual)}"
-        hit = [e for e in actual if isinstance(e, dict) and strict_equal(e.get(kf), kx)]
+        # 必须 `kf in e`：只用 `e.get(kf)` 时，**没有该键**的元素返回 None，
+        # 会命中 `key_value: null` 的查询（显式 null 绕过了「缺 key_value」护栏）
+        hit = [e for e in actual
+               if isinstance(e, dict) and kf in e and strict_equal(e[kf], kx)]
         if not hit:
             return False, f"数组里没有 {kf}={kx!r} 的元素"
         got = hit[0].get(vf)
         return (True, "") if strict_equal(got, value) else (
             False, f"{kf}={kx!r} 的 {vf} 期望 {value!r}，实际 {got!r}")
+    if op in ("eq_path", "num_offset") and _norm_path(spec.get("value_path")) == _norm_path(path):
+        # 自比恒真。`$.a` 与 `$['a']` 是同一路径——字面串比较挡不住换写法。
+        return False, f"{op} 的 value_path 与 path 指向同一路径（配置错误）：{path}"
     if op == "eq_path":
         other = spec.get("value_path")
         if other == path:
@@ -295,6 +310,34 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
         if isinstance(offset, bool) or not isinstance(offset, (int, float)):
             return False, f"num_offset 需要数值 offset（配置错误）：{offset!r}"
         return (True, "") if actual == rhs + offset else (False, f"{actual!r} != {rhs!r} + {offset}")
+    if op == "num_kind":
+        # 「随机整数」vs「随机小数」是**需求**差异，而 `between`/`gt` 只断值域，
+        # 分不出两者（第四轮审计：这类漏判占一半）。
+        kind = spec.get("value")
+        if kind not in ("int", "float"):
+            return False, f"num_kind 的 value 必须是 int/float（配置错误）：{kind!r}"
+        if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+            return False, f"num_kind 只用于数字：实际 {_json_type(actual)}"
+        is_int = isinstance(actual, int)
+        if kind == "int" and not is_int:
+            return False, f"期望整数，实际是小数 {actual!r}"
+        if kind == "float" and is_int:
+            return False, f"期望小数，实际是整数 {actual!r}"
+        return True, ""
+    if op == "near_now":
+        # 「当前时间」类要求（第二轮审计：pay_time 写死 2000-01-01 也过）。
+        # 只断言形态（正则/类型）分不出「当前时间」与「写死的合法时间串」。
+        win = spec.get("within_s")
+        if isinstance(win, bool) or not isinstance(win, (int, float)) or win <= 0:
+            return False, f"near_now 需要正的数值 within_s（配置错误）：{win!r}"
+        ts = _to_epoch(actual)
+        if ts is None:
+            return False, f"near_now 只用于时间值（ISO 串或 epoch）：实际 {actual!r}"
+        import time as _t
+
+        delta = abs(_t.time() - ts)
+        return (True, "") if delta <= win else (
+            False, f"{actual!r} 距现在 {delta:.0f}s，超出 {win}s（不是「当前时间」）")
     if op in ("eq_request", "contains_request"):
         cp = spec.get("ctx_path")
         if not isinstance(cp, str) or not cp:
@@ -309,9 +352,17 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
         if op == "eq_request":
             return (True, "") if strict_equal(actual, want) else (
                 False, f"期望回显请求里的 {cp} = {want!r}，实际 {actual!r}")
+        # `contains_request` 只做**字符串包含**：ctx 值必须是**非空字符串**。
+        # 不挡的话：`"" in s` 恒真（与 contains 的空串护栏同一个洞，只是漏在 ctx 这侧）；
+        # 数字 `1` 会在 `"order-21"` 里被子串巧合命中；容器值 `str({'a':1})` 是
+        # Python repr，与正确回显的 JSON 形态不符，会**判正确实现失败**。
+        # 这三种情况请改用 `eq_request`。
+        if not isinstance(want, str) or not want:
+            return False, (f"contains_request 的 ctx 值必须是非空字符串"
+                           f"（配置错误，容器/数字请用 eq_request）：{want!r}")
         if not isinstance(actual, str):
             return False, f"contains_request 只用于字符串：实际 {_json_type(actual)}"
-        return (True, "") if str(want) in actual else (
+        return (True, "") if want in actual else (
             False, f"{actual!r} 里不含请求的 {cp} = {want!r}（像是写死的）")
     if op == "all_items":
         # 根因 1（审计 A1）：只断 [0] 与 [N-1] 时，中间元素可以整个是空对象。
@@ -325,7 +376,11 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
         if not isinstance(sub, str) or not isinstance(inner, dict):
             return False, "all_items 需要 sub_path 与 inner（配置错误）"
         for i, elem in enumerate(actual):
-            ok_i, detail_i = check_assert(elem, {**inner, "path": "$." + sub}, ctx=ctx)
+            try:
+                ok_i, detail_i = check_assert(elem, {**inner, "path": "$." + sub}, ctx=ctx)
+            except (ValueError, TypeError) as e:
+                # 内层 spec 写错不能让异常炸穿整条断言（外层自己的配置错误都干净失败）
+                return False, f"all_items 的 inner 配置错误：{type(e).__name__}: {e}"
             if not ok_i:
                 return False, f"{path}[{i}].{sub} 不满足：{detail_i}"
         return True, ""
@@ -343,6 +398,8 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
             return False, f"{op} 只用于对象：实际 {_json_type(actual)}"
         if not isinstance(value, (list, tuple)) or not all(isinstance(k, str) for k in value):
             return False, f"{op} 的 value 必须是字符串列表（配置错误）：{value!r}"
+        if len(set(value)) != len(value):
+            return False, f"{op} 的 value 有重复项（配置错误）：{value!r}"
         got, want = set(actual.keys()), set(value)
         extra, missing = sorted(got - want), sorted(want - got)
         if op == "keys_subset":
@@ -362,6 +419,8 @@ def check_assert(doc: Any, spec: dict, ctx: Any = None) -> tuple[bool, str]:
         if not isinstance(fields, (list, tuple)) or not fields or \
                 not all(isinstance(f, str) for f in fields):
             return False, f"exact_items 需要非空字符串列表 fields（配置错误）：{fields!r}"
+        if len(set(fields)) != len(fields):
+            return False, f"exact_items 的 fields 有重复项（配置错误）：{fields!r}"
         want = set(fields)
         for i, elem in enumerate(actual):
             if not isinstance(elem, dict):
@@ -400,7 +459,11 @@ def check_cross_probe(outputs: dict[str, Any], spec: dict) -> tuple[bool, str]:
     """跨探针断言：distinct（指定路径的值两两不同）。"""
     if spec.get("op") != "distinct":
         raise ValueError(f"未知跨探针 op：{spec.get('op')!r}")
-    names = list(spec.get("probes") or [])
+    raw_names = spec.get("probes")
+    if not isinstance(raw_names, (list, tuple)):
+        # `list("ab")` 会按字符拆成 ['a','b'] 并静默工作——配置错误必须响亮
+        return False, f"distinct 的 probes 必须是列表（配置错误）：{raw_names!r}"
+    names = list(raw_names)
     if len(names) < 2:
         # Review Focus #4：单探针时永真，必须显式报错
         raise ValueError(f"distinct 至少需要 2 个探针，实际 {len(names)}")
@@ -426,6 +489,59 @@ def check_cross_probe(outputs: dict[str, Any], spec: dict) -> tuple[bool, str]:
     return True, ""
 
 
+def _template_strings(template: str) -> str | None:
+    """把模板 JSON 里所有**字符串值**拼起来（含键名）；非 JSON 返回 None。
+
+    与 `_template_directive_keys` 同一个理由：原始文本里 `\u4e2d\u6587` 不等于
+    「中文」，但解析后相等——判定面必须一致。
+    """
+    try:
+        doc = json.loads(template)
+    except Exception:  # noqa: BLE001
+        return None
+    out: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(k, str):
+                    out.append(k)
+                walk(v)
+        elif isinstance(node, list):
+            for x in node:
+                walk(x)
+        elif isinstance(node, str):
+            out.append(node)
+
+    walk(doc)
+    return "\n".join(out)
+
+
+def _norm_path(p: Any) -> Any:
+    """归一化路径写法，用于「自比」检测：`$['a']` 与 `$.a` 是同一路径。"""
+    if not isinstance(p, str):
+        return p
+    return re.sub(r"\['([A-Za-z_][A-Za-z0-9_]*)'\]", r".\1", p).strip()
+
+
+def _to_epoch(v: Any) -> float | None:
+    """把 ISO-8601 串 / epoch 秒 / epoch 毫秒 归一成秒。认不出来返回 None。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        # 毫秒量级（>1e11）自动降级成秒
+        return v / 1000.0 if abs(v) > 1e11 else float(v)
+    if not isinstance(v, str):
+        return None
+    txt = v.strip().replace("Z", "+00:00")
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(txt).timestamp()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _template_directive_keys(template: str) -> set[str] | None:
     """解析模板 JSON，收集所有 `$` 指令键。**非 JSON（text 模式）返回 None。**
 
@@ -446,6 +562,11 @@ def _template_directive_keys(template: str) -> set[str] | None:
             for k, v in node.items():
                 if isinstance(k, str) and k.startswith("$"):
                     found.add(k)
+                # 死分支要排除：`$if "False"` 的 `$then` 永不求值，
+                # 里面的 `$switch` 不该算「使用了 $switch」。
+                # ⚠️ 只识别**字面**恒假；运行期恒假仍需执行期追踪（已知限制）。
+                if k == "$then" and _is_literal_falsy(node.get("$if")):
+                    continue
                 walk(v)
         elif isinstance(node, list):
             for x in node:
@@ -453,6 +574,18 @@ def _template_directive_keys(template: str) -> set[str] | None:
 
     walk(doc)
     return found
+
+
+#: 字面恒假的条件表达式（模板里的 `$if` 值是**表达式字符串**）
+_LITERAL_FALSY = {"false", "0", "none", "''", '""', "[]", "{}", ""}
+
+
+def _is_literal_falsy(cond: Any) -> bool:
+    if cond is False or cond is None:
+        return True
+    if isinstance(cond, str):
+        return cond.strip().lower() in _LITERAL_FALSY
+    return False
 
 
 def check_template_assert(template: str, spec: dict) -> tuple[bool, str]:
@@ -469,18 +602,24 @@ def check_template_assert(template: str, spec: dict) -> tuple[bool, str]:
     if not isinstance(value, str) or not value.strip():
         return False, f"{op} 的 value 必须是非空字符串（配置错误）：{value!r}"
     if op not in ("template_contains", "template_absent"):
-        raise ValueError(f"未知模板断言 op：{op!r}")
+        return False, f"未知模板断言 op（配置错误）：{op!r}"
 
     if value.startswith("$"):
         keys = _template_directive_keys(template)
         if keys is None:
-            # text 模板没有 `$` 指令——要求它含 `$switch` 是用例写错。
-            # 响亮失败，绝不退回子串静默放行（那正是被绕过的形态）。
+            # text 模板没有 `$` 指令。
+            # `contains` → 用例写错（要求一个不存在的东西），响亮失败；
+            # `absent`  → 它**满足**「不许用 $switch」，判通过。
+            if op == "template_absent":
+                return True, ""
             return False, (f"{op} 要求 `{value}`，但模板不是 JSON"
                            f"（text 模式没有 `$` 指令）——用例配置错误")
         present = value in keys
     else:
-        present = value in template
+        # 非 `$` 值：模板能解析成 JSON 就在**解析后的字符串**里找，
+        # 否则原始文本里的 `\u4e2d\u6587` 会让「必须包含中文」假失败
+        hay = _template_strings(template)
+        present = (value in hay) if hay is not None else (value in template)
 
     if op == "template_contains":
         return (True, "") if present else (

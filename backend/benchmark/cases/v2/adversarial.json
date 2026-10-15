@@ -521,6 +521,16 @@
        "inner": {
         "op": "exists"
        }
+      },
+      {
+       "path": "$.records[0].idcard",
+       "op": "ne",
+       "value": null
+      },
+      {
+       "path": "$.records[0].remark",
+       "op": "ne",
+       "value": null
       }
      ]
     },
@@ -724,6 +734,16 @@
        "inner": {
         "op": "exists"
        }
+      },
+      {
+       "path": "$.records[0].idcard",
+       "op": "ne",
+       "value": null
+      },
+      {
+       "path": "$.records[0].remark",
+       "op": "ne",
+       "value": null
       }
      ]
     }
@@ -737,6 +757,22 @@
       "r2"
      ],
      "path": "$.records[0].id"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.records[0].phone"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.records[0].idcard"
     }
    ]
   },

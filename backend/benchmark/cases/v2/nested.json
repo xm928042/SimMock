@@ -783,7 +783,25 @@
      ]
     }
    ],
-   "notes": "faker 函数 + 嵌套条件（用户 2026-10-15 补充场景）。随机值只断形态；badge 用 exists/absent 断分支。 **实跑发现**：原需求「额外给 badge」没说层级，模型合理地放进了 profile 内 —— 已补「响应顶层」（2026-10-15）。 **审计补强（2026-10-15）**：email 原先只断含 '@'，'a@b' 也能通过——改断正常邮箱形态。"
+   "notes": "faker 函数 + 嵌套条件（用户 2026-10-15 补充场景）。随机值只断形态；badge 用 exists/absent 断分支。 **实跑发现**：原需求「额外给 badge」没说层级，模型合理地放进了 profile 内 —— 已补「响应顶层」（2026-10-15）。 **审计补强（2026-10-15）**：email 原先只断含 '@'，'a@b' 也能通过——改断正常邮箱形态。",
+   "cross_probes": [
+    {
+     "op": "distinct",
+     "probes": [
+      "admin",
+      "user"
+     ],
+     "path": "$.profile.name"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "admin",
+      "user"
+     ],
+     "path": "$.profile.email"
+    }
+   ]
   },
   {
    "id": "nested-08",
@@ -1027,6 +1045,16 @@
         "op": "type",
         "value": "string"
        }
+      },
+      {
+       "path": "$.goods[0].price",
+       "op": "num_kind",
+       "value": "int"
+      },
+      {
+       "path": "$.goods[0].expiry",
+       "op": "near_now",
+       "within_s": 3600
       }
      ]
     },
@@ -1062,6 +1090,11 @@
        "path": "$.goods",
        "op": "distinct_items",
        "sub_path": "id"
+      },
+      {
+       "path": "$.goods[0].price",
+       "op": "num_kind",
+       "value": "int"
       }
      ]
     },
@@ -1169,6 +1202,29 @@
        "path": "$.keyword",
        "op": "eq_request",
        "ctx_path": "$.query.keyword"
+      }
+     ]
+    },
+    {
+     "name": "keyword_novel",
+     "context": {
+      "method": "GET",
+      "path": "/search",
+      "query": {
+       "keyword": "机械键盘",
+       "sort": "price"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.keyword",
+       "op": "eq_request",
+       "ctx_path": "$.query.keyword"
+      },
+      {
+       "path": "$.sorted_by",
+       "op": "eq",
+       "value": "price"
       }
      ]
     }

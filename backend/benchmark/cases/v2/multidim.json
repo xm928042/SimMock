@@ -166,6 +166,13 @@
        "path": "$.items",
        "op": "distinct_items",
        "sub_path": "no"
+      },
+      {
+       "path": "$.items",
+       "op": "exact_items",
+       "fields": [
+        "no"
+       ]
       }
      ]
     },
@@ -196,6 +203,13 @@
        "path": "$.items",
        "op": "distinct_items",
        "sub_path": "no"
+      },
+      {
+       "path": "$.items",
+       "op": "exact_items",
+       "fields": [
+        "no"
+       ]
       }
      ]
     },
@@ -223,6 +237,13 @@
        "path": "$.items",
        "op": "distinct_items",
        "sub_path": "no"
+      },
+      {
+       "path": "$.items",
+       "op": "exact_items",
+       "fields": [
+        "no"
+       ]
       }
      ]
     }
@@ -270,6 +291,11 @@
        "path": "$.query_time",
        "op": "gt",
        "value": 1000000000000
+      },
+      {
+       "path": "$.query_time",
+       "op": "near_now",
+       "within_s": 3600
       }
      ]
     },
@@ -297,6 +323,11 @@
        "path": "$.query_time",
        "op": "gt",
        "value": 1000000000000
+      },
+      {
+       "path": "$.query_time",
+       "op": "near_now",
+       "within_s": 3600
       }
      ]
     }
@@ -400,6 +431,16 @@
         "min": 0,
         "max": 10000
        }
+      },
+      {
+       "path": "$.users[0].balance",
+       "op": "num_kind",
+       "value": "float"
+      },
+      {
+       "path": "$.users[0].id",
+       "op": "regex",
+       "value": "^[0-9a-f]{8,}$"
       }
      ]
     },
@@ -483,6 +524,16 @@
         "min": 0,
         "max": 10000
        }
+      },
+      {
+       "path": "$.users[0].balance",
+       "op": "num_kind",
+       "value": "float"
+      },
+      {
+       "path": "$.users[0].id",
+       "op": "regex",
+       "value": "^[0-9a-f]{8,}$"
       }
      ]
     }
@@ -512,6 +563,14 @@
       "r2"
      ],
      "path": "$.users[0].mobile"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "r1",
+      "r2"
+     ],
+     "path": "$.users[0].balance"
     }
    ]
   }

@@ -256,3 +256,87 @@ EXACT_FIXED = [
 @pytest.mark.parametrize("case_id,payload,label", EXACT_FIXED, ids=[f"ex-{a[2][:14]}" for a in EXACT_FIXED])
 def test_exact_items_family_is_caught(case_id, payload, label):
     assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
+
+
+# ============================================================================
+# 第三/四轮独立审计（2026-10-15，两个不同威胁模型）
+#
+# - 一个用**对抗**威胁模型：死分支满足结构要求、null 占位、换值缺失
+# - 一个用**现实**威胁模型：扮演中等模型，写「最自然的错误实现」
+#   后者给出了最有用的数字：**漏判率 11%（4/36，三次重跑稳定）**
+#
+# 现实威胁模型的结论必须记住：**基准分数是需求满足率的「上界」**，
+# 它对「漏条件/差一边界/字段名错/层级错/回显写成常量」可靠，
+# 但在「数值子类型精度」和「只用 exists 覆盖的字段」上系统性失明。
+# ============================================================================
+
+def _dead_switch_template() -> str:
+    """`$switch` 放在 `$if "False"` 的死分支里——AST 有它，但永不求值。
+
+    分步构造而不是写一个大字面量：手写这种嵌套花括号我已经数错两次。
+    """
+    switch = {"$switch": [{"$if": "True", "$then": {"limit": 1}},
+                          {"$else": {"limit": 2}}]}
+    dead = {"$if": "False", "$then": switch, "$else": {"limit": 0}}
+    pro = {"$if": "request.query.plan == 'pro'", "$then": {"limit": 100}, "$else": dead}
+    free = {"$if": "request.query.plan == 'free'", "$then": {"limit": 10}, "$else": pro}
+    return json.dumps(free, ensure_ascii=False)
+
+
+_DEAD_SWITCH_TPL = _dead_switch_template()
+
+ROUND3_ATTACKS = [
+    # 现实威胁模型：数值子类型（占其漏判的一半）
+    ("complex-02", {"$if": "request.json.vip", "$then": {"vip_user": True, "orders": [
+        "${repeat(5)}", {"amount": "${random_int(10,500)}", "order_id": "${uuid_v4()}"}]},
+        "$else": {"vip_user": False, "orders": []}},
+     "amount 用 random_int（intent 要「随机小数」）"),
+    ("multidim-04", {"users": ["${repeat(100)}", {"id": "${uuid_v4()}", "name": "${faker.name()}",
+        "mobile": "${faker.mobile()}", "balance": "${random_float(0,10000,2)}"}]},
+     "id 用带横线 uuid_v4（intent 要「去横线短 uuid」）"),
+    ("complex-01", {"items": ["${repeat(range(4), as='i')}",
+        {"$if": "request.query.channel == 'app'",
+         "$then": {"seq": "${i + 1}", "amount": 500, "push_id": "${random_str(6)}"},
+         "$else": {"seq": "${i + 1}", "amount": 500}}]},
+     "amount 写死 500（intent 要「1 到 999 的随机整数」）"),
+    # 现实威胁模型：只用 exists 覆盖的字段填常量 / null
+    ("adversarial-05", {"records": ["${repeat(100)}", {"id": "${uuid_short()}",
+        "name": "${faker.name()}", "phone": "13800138000", "email": "${faker.email()}",
+        "address": "${faker.address()}", "idcard": "110101199001011234",
+        "company": "${faker.company()}", "remark": "${faker.text()}"}]},
+     "phone/idcard 写成固定值（intent 要随机）"),
+    ("adversarial-05", {"records": ["${repeat(100)}", {"id": "${uuid_short()}",
+        "name": "${faker.name()}", "phone": "${faker.phone()}", "email": "${faker.email()}",
+        "address": "${faker.address()}", "idcard": None,
+        "company": "${faker.company()}", "remark": None}]},
+     "必填字段填 null（`exists` 把 null 当存在）"),
+    # 对抗威胁模型：当前时间只用 type/宽松 regex 断
+    ("multidim-03", {"order_id": "${path_params.orderId}", "query_time": 1000000000001,
+                     "verify_code": "${md5(path_params.orderId)}"},
+     "query_time 写死 2001 年（intent 要「当前毫秒时间戳」）"),
+    ("complex-05", {"$switch": [
+        {"$if": "request.json['status'] == 'paid'", "$then": {
+            "$if": "request.json['invoice'] == True",
+            "$then": {"channel": "wx", "pay_time": "2019-01-01T00:00:00",
+                      "invoice": {"url": "https://example.com/i.pdf"}},
+            "$else": {"channel": "wx", "pay_time": "2019-01-01T00:00:00"}}},
+        {"$if": "request.json['status'] == 'pending'",
+         "$then": {"pay_time": None, "reason": "awaiting"}},
+        {"$else": {"reason": "cancelled"}}]},
+     "pay_time 写死 2019（intent 要「当前 ISO 时间」）"),
+    # 对抗威胁模型：换值缺失 → eq_request 形同虚设
+    ("nested-10", {"$if": "'keyword' in request.query", "$then": {
+        "$if": "'sort' in request.query and request.query['sort'] == 'price'",
+        "$then": {"keyword": "phone", "sorted_by": "price"}, "$else": {"keyword": "phone"}},
+        "$else": {"keyword": "all"}},
+     "keyword 写死 phone（两个探针都传 phone，eq_request 恒真）"),
+    # 对抗威胁模型：死分支满足结构要求（用 json.dumps 构造，避免手写花括号出错）
+    ("adversarial-02", _DEAD_SWITCH_TPL,
+     "$switch 只在 `$if \"False\"` 的死分支里（AST 有、永不求值）"),
+]
+
+
+@pytest.mark.parametrize("case_id,payload,label", ROUND3_ATTACKS,
+                         ids=[f"r3-{a[2][:18]}" for a in ROUND3_ATTACKS])
+def test_round3_attacks_are_caught(case_id, payload, label):
+    assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"

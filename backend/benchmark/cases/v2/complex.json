@@ -72,6 +72,16 @@
        "path": "$.items",
        "op": "distinct_items",
        "sub_path": "push_id"
+      },
+      {
+       "path": "$.items[0].amount",
+       "op": "num_kind",
+       "value": "int"
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "amount"
       }
      ]
     },
@@ -107,6 +117,16 @@
        "path": "$.items",
        "op": "distinct_items",
        "sub_path": "seq"
+      },
+      {
+       "path": "$.items[0].amount",
+       "op": "num_kind",
+       "value": "int"
+      },
+      {
+       "path": "$.items",
+       "op": "distinct_items",
+       "sub_path": "amount"
       }
      ]
     }
@@ -174,6 +194,16 @@
        "path": "$.orders",
        "op": "distinct_items",
        "sub_path": "order_id"
+      },
+      {
+       "path": "$.orders[0].amount",
+       "op": "num_kind",
+       "value": "float"
+      },
+      {
+       "path": "$.orders",
+       "op": "distinct_items",
+       "sub_path": "amount"
       }
      ]
     },
@@ -429,6 +459,53 @@
        }
       }
      ]
+    },
+    {
+     "name": "multi_members",
+     "context": {
+      "method": "POST",
+      "path": "/org/structure",
+      "body": {
+       "departments": [
+        {
+         "name": "研发部",
+         "members": [
+          {
+           "name": "张三"
+          },
+          {
+           "name": "李四"
+          },
+          {
+           "name": "王五"
+          }
+         ]
+        },
+        {
+         "name": "市场部",
+         "members": [
+          {
+           "name": "赵六"
+          },
+          {
+           "name": "钱七"
+          }
+         ]
+        }
+       ]
+      }
+     },
+     "expect": [
+      {
+       "path": "$.departments",
+       "op": "all_items",
+       "sub_path": "members",
+       "inner": {
+        "op": "distinct_items",
+        "sub_path": "emp_id"
+       }
+      }
+     ]
     }
    ],
    "notes": "双层 $repeat + len()。v1 的 must_contain 写的是渲染值 \"headcount\": 2，已改为对渲染输出的路径断言。 **审计补强（2026-10-15）**：加换值探针——硬编码部门/成员/工号的实现会被抓住。"
@@ -465,6 +542,11 @@
        "path": "$.invoice.url",
        "op": "regex",
        "value": "^https://"
+      },
+      {
+       "path": "$.pay_time",
+       "op": "near_now",
+       "within_s": 3600
       }
      ]
     },
@@ -487,6 +569,11 @@
       {
        "path": "$.invoice",
        "op": "absent"
+      },
+      {
+       "path": "$.pay_time",
+       "op": "near_now",
+       "within_s": 3600
       }
      ]
     },

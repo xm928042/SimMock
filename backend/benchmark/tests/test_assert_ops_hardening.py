@@ -199,3 +199,86 @@ def test_exact_items_requires_a_non_empty_field_list():
                                                       "fields": []})
     assert ok is False
     assert "配置错误" in detail
+
+
+# ---------- 「当前时间」类要求（第二轮审计：pay_time 写死 2000-01-01 也过） ----------
+
+def test_near_now_catches_a_hardcoded_old_timestamp():
+    """complex-05 的攻击：pay_time 写死 `2000-01-01T00:00:00`，正则/类型都放过。"""
+    ok, detail = check_assert({"pay_time": "2000-01-01T00:00:00"},
+                              {"path": "$.pay_time", "op": "near_now", "within_s": 600})
+    assert ok is False
+    assert "2000" in detail
+
+
+def test_near_now_passes_on_a_current_iso_time():
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat()
+    assert check_assert({"pay_time": now},
+                        {"path": "$.pay_time", "op": "near_now", "within_s": 600})[0] is True
+
+
+def test_near_now_accepts_epoch_seconds_and_millis():
+    import time
+
+    assert check_assert({"t": int(time.time())},
+                        {"path": "$.t", "op": "near_now", "within_s": 600})[0] is True
+    assert check_assert({"t": int(time.time() * 1000)},
+                        {"path": "$.t", "op": "near_now", "within_s": 600})[0] is True
+
+
+def test_near_now_rejects_a_non_time_value():
+    ok, detail = check_assert({"pay_time": "not-a-time"},
+                              {"path": "$.pay_time", "op": "near_now", "within_s": 600})
+    assert ok is False
+    assert "时间" in detail
+
+
+def test_near_now_requires_a_numeric_window():
+    ok, detail = check_assert({"pay_time": "2026-01-01T00:00:00"},
+                              {"path": "$.pay_time", "op": "near_now"})
+    assert ok is False
+    assert "配置错误" in detail
+
+
+def test_near_now_rejects_a_zero_or_negative_window():
+    """窗口为 0 会让断言恒假、为负恒假——都是配置错误。"""
+    ok, _ = check_assert({"pay_time": "2026-01-01T00:00:00"},
+                         {"path": "$.pay_time", "op": "near_now", "within_s": 0})
+    assert ok is False
+
+
+# ---------- 数值子类型（第四轮：between 分不出「该整数」与「该小数」） ----------
+
+def test_num_kind_catches_an_int_where_a_decimal_is_required():
+    """complex-02 攻击：需求要「随机小数」，模型写 `random_int` → `between` 照样过。"""
+    ok, detail = check_assert({"amount": 100}, {"path": "$.amount", "op": "num_kind",
+                                                "value": "float"})
+    assert ok is False
+    assert "float" in detail or "小数" in detail
+
+
+def test_num_kind_catches_a_float_where_an_int_is_required():
+    ok, _ = check_assert({"amount": 100.5}, {"path": "$.amount", "op": "num_kind",
+                                             "value": "int"})
+    assert ok is False
+
+
+def test_num_kind_passes_on_the_right_kind():
+    assert check_assert({"a": 100}, {"path": "$.a", "op": "num_kind", "value": "int"})[0] is True
+    assert check_assert({"a": 100.5}, {"path": "$.a", "op": "num_kind", "value": "float"})[0] is True
+    # 整数值的小数（100.0）在 JSON 里就是 float——判 float 正确
+    assert check_assert({"a": 100.0}, {"path": "$.a", "op": "num_kind", "value": "float"})[0] is True
+
+
+def test_num_kind_rejects_bool_and_string():
+    """Python 里 True 是 int——不挡会让 `num_kind: int` 在布尔上通过。"""
+    assert check_assert({"a": True}, {"path": "$.a", "op": "num_kind", "value": "int"})[0] is False
+    assert check_assert({"a": "100"}, {"path": "$.a", "op": "num_kind", "value": "int"})[0] is False
+
+
+def test_num_kind_requires_a_valid_kind():
+    ok, detail = check_assert({"a": 1}, {"path": "$.a", "op": "num_kind", "value": "number"})
+    assert ok is False
+    assert "配置错误" in detail
