@@ -129,7 +129,21 @@ from benchmark.asserts import PathError, check_assert, check_cross_probe
 #: **删掉** sql-19 的 `sql_absent COUNT(*)`——它被等价拼写绕过，又误杀正确的
 #: 相关子查询与含注释的 SQL；开发库 0 孤儿项目使该语义**原理上不可观测**，
 #: 用例不再假装能测它，改为显式记录盲区。
-JUDGE_VERSION = "4.3"
+#: 4.4（2026-10-16，第十轮终极独立对抗审计）——**静态求值器必须对真引擎 sound**。
+#: 审计实测：`_const_falsy` 用 Python `eval`，而模板 `$if` 由 **Jinja2** 求值——
+#: 两者对 `**` 的**结合性相反**（Jinja 左结合 / Python 右结合）：
+#: `0**0**0` 在 Jinja 是 1(真)、在 Python 是 0(假)，于是静态判「恒假」→ **剪错分支**
+#: → 死 `$else` 里的 `$switch` 被当成「使用了 $switch」。审计穷举 93012 条候选，
+#: **980 条分歧全部含 `**`**。修法：含 `**` 直接不判（保守方向——判不出的代价
+#: 是少剪一个死分支，判错的代价是把活分支当死分支）。
+#: 同时：`_template_set_vars` 对齐剪枝逻辑（假读取藏死分支不再算读取）+ 递归进
+#: `$set` 容器值（真读取落在数组/字典/键名里不再被误判未使用）+ 不再把 `$set`
+#: 自己的键名当读取（否则每个变量自我满足）。
+#: 截断守卫改看 `row_cap`（`row_count` 被 `fetchmany` 封顶，原条件是**死代码**）。
+#: 删掉零覆盖且被证明可绕过的 `sql_absent`。
+#: 用例侧：sql-04/12/16 的 intent 补定序（原「最多 N 条」欠定，把「未定序」当
+#: 「定序」判会误杀合法写法）；sql-09/11/12/16 补值级锚点。
+JUDGE_VERSION = "4.4"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
@@ -373,22 +387,6 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
             return False, f"行数达到 max_rows 上限 {cap}，真实行数未知，无法判定 {op} {value}", extra
         ok = {"rows_eq": n == value, "rows_lte": n <= value, "rows_gte": n >= value}[op]
         return ok, ("" if ok else f"行数 {n} 不满足 {op} {value}"), extra
-    if op == "sql_absent":
-        # 文本层**负断言**：SQL 里不得出现某个构造。
-        # 只用在「行为层原理上不可观测」的场合——例如 `COUNT(*)` vs `COUNT(a.id)`
-        # 在 LEFT JOIN 下语义不同（孤儿项目 1 vs 0），但开发库**没有孤儿项目**，
-        # 两种写法输出逐字节相同，任何值级断言都分不出来（2026-10-16 审计）。
-        # 负断言接受一切**不含**该构造的正确写法，不锁死某一种实现。
-        sql = result.get("sql")
-        if not isinstance(sql, str):
-            return False, "结果里没有 sql 文本，sql_absent 无法判定（fail-closed）", extra
-        forbidden = spec.get("value")
-        if not isinstance(forbidden, str) or not forbidden:
-            raise ValueError(f"sql_absent 的 value 必须是非空字符串，实际 {forbidden!r}")
-        norm = re.sub(r"\s+", "", sql).lower()
-        if re.sub(r"\s+", "", forbidden).lower() in norm:
-            return False, f"SQL 里不该出现 {forbidden!r}", extra
-        return True, "", extra
     if op == "sql_regex":
         if not isinstance(value, str) or not value:
             raise ValueError(f"sql_regex 的 value 必须是非空字符串，实际 {value!r}")
@@ -432,10 +430,14 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
         # 结果被 `max_rows` 截断时**只看得到前 N 行** → 集合/全列断言不可判定，
         # 必须失败而不是拿部分行下结论（2026-10-16 第九轮审计：18 行的结果把
         # 6 个成员全塞进 20 行采样窗口，集合相等就成立了）。
+        # ⚠️ 判据是 `row_count >= row_cap`，不是 `row_count > len(sample_rows)`：
+        # `step_runner` 里 `row_count = len(fetchmany(max_rows))`，被 cap 封顶，
+        # 后者**恒为假**（第十轮审计实测：121 行的查询回传 row_count=20）。
+        # 到达 cap 就说明可能还有更多行没取到 → 集合类断言只看得到前 N 行。
         _rows_all = result.get("sample_rows") or []
-        _rc = result.get("row_count")
-        if isinstance(_rc, int) and _rc > len(_rows_all):
-            return False, (f"结果被截断（{_rc} 行，只采样到 {len(_rows_all)} 行），"
+        _rc, _cap = result.get("row_count"), result.get("row_cap")
+        if isinstance(_rc, int) and isinstance(_cap, int) and _cap > 0 and _rc >= _cap:
+            return False, (f"结果触到采样上限（{_rc} 行 / cap {_cap}），可能被截断，"
                            f"{op} 无法判定（fail-closed）"), extra
         # 精确相等 / 集合相等。`cell_cmp` 只收数字，字符串列（name/path/method/
         # kind/label）此前**没有任何精确相等断言**——这正是审计里「列选错、

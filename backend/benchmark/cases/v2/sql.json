@@ -139,14 +139,10 @@
    "tier": "sql",
    "surface": "sql",
    "datasource_id": 4,
-   "intent": "列出接口时同时带出它所属项目的名称，返回接口 id、接口 path、项目 name，最多 5 条。",
+   "intent": "列出接口时同时带出它所属项目的名称，返回接口 id、接口 path、项目 name，最多 5 条。按接口 id 升序取前 5 条。",
    "expect": [
     {
      "op": "run_ok"
-    },
-    {
-     "op": "sql_regex",
-     "value": "(\\bJOIN\\s+`?mockplat_projects`?\\b|\\bFROM\\s+`?mockplat_projects`?\\b)"
     },
     {
      "op": "sql_regex",
@@ -169,19 +165,51 @@
      "value": "(`?\\w+`?\\.)?`?project_id`?\\s*=\\s*(`?\\w+`?\\.)?`?id`?\\b|(`?\\w+`?\\.)?`?id`?\\s*=\\s*(`?\\w+`?\\.)?`?project_id`?"
     },
     {
-     "op": "cell_where",
-     "key": "name",
-     "key_value": "授权演示",
-     "path": "id",
-     "cmp": "lte",
-     "value": 114
-    },
-    {
      "op": "rows_eq",
      "value": 5
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bmockplat_projects\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bORDER\\s+BY\\b"
+    },
+    {
+     "op": "cell_set_eq",
+     "path": "rows[*].id",
+     "value": [
+      109,
+      110,
+      111,
+      112,
+      113
+     ]
+    },
+    {
+     "op": "cell_all_in",
+     "path": "rows[*].name",
+     "value": [
+      "IoT 设备",
+      "内容社区",
+      "发票服务",
+      "客服工单",
+      "对账中心",
+      "开放平台",
+      "授权演示",
+      "支付网关",
+      "数据报表",
+      "消息推送",
+      "物流轨迹",
+      "用户中心",
+      "电商中台",
+      "营销活动",
+      "风控引擎"
+     ]
     }
    ],
-   "notes": "JOIN。抓「用逗号隐式连接」与「漏 JOIN 条件」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。  **审计补强（2026-10-16 第九轮）**：本轮为修误杀曾把行级锚点换成`cell_all_in rows[*].name`，该断言**判别力为零**——自反连接`ON a.project_id = a.project_id`（= 笛卡尔积）里每行都配一个真实项目名，照样全过。改用 `cell_where name=授权演示 → id ≤ 114`：正确 SQL 里「授权演示」只对应 project 2 的接口，笛卡尔积下它会配上任意 id 而被抓。 另补 `rows_eq 5`：`WHERE a.id IN (109,110)` 这类收窄（只返回 2 行）原本能过。"
+   "notes": "JOIN。抓「用逗号隐式连接」与「漏 JOIN 条件」。 **审计补强（2026-10-15）**：原断言只看文本形态不看真值——独立审计实测 10 个变异体漏抓 6 个（WHERE 值写错、ORDER BY 方向反、查错表都能过）。改为断**具体**条件（表名/WHERE 取值/排序方向/聚合列）。  **审计补强（2026-10-16 第九轮）**：本轮为修误杀曾把行级锚点换成`cell_all_in rows[*].name`，该断言**判别力为零**——自反连接`ON a.project_id = a.project_id`（= 笛卡尔积）里每行都配一个真实项目名，照样全过。改用 `cell_where name=授权演示 → id ≤ 114`：正确 SQL 里「授权演示」只对应 project 2 的接口，笛卡尔积下它会配上任意 id 而被抓。 另补 `rows_eq 5`：`WHERE a.id IN (109,110)` 这类收窄（只返回 2 行）原本能过。  **第十轮审计（2026-10-16）双向修正**：4.3 为堵自反连接换上的`cell_where name=授权演示` **把「未定序」的 intent 当「定序」判**——`ORDER BY a.id DESC` 这类同样合法的写法被误杀（实测）。根因是 intent 本身欠定（「最多 5 条」没有指定顺序），**改 intent 补上「按接口 id 升序取前 5 条」**，让用例可判；断言改成与行序无关的整列集合 + 项目名白名单。同时把 `JOIN|FROM mockplat_projects` 放宽为 `\\bmockplat_projects\\b`（逗号连接 `FROM a, mockplat_projects p WHERE …` 语义等价，原先被误杀）。"
   },
   {
    "id": "sql-05",
@@ -394,9 +422,15 @@
      "op": "cell_regex",
      "path": "rows[*].path",
      "value": "user"
+    },
+    {
+     "op": "cell_cmp",
+     "path": "rows[*].id",
+     "cmp": "gte",
+     "value": 100
     }
    ],
-   "notes": "  **删冗余文本断言（2026-10-16 第九轮）**：原钉 `LIKE '%user%'`，误杀 `INSTR(path,'user')>0` 等写法。判据其实由 `cell_regex rows[*].path \"user\"` 承担（它要求每一行的 path 都含 user，`%auth%` 照样被抓），文本那条是冗余的。"
+   "notes": "  **删冗余文本断言（2026-10-16 第九轮）**：原钉 `LIKE '%user%'`，误杀 `INSTR(path,'user')>0` 等写法。判据其实由 `cell_regex rows[*].path \"user\"` 承担（它要求每一行的 path 都含 user，`%auth%` 照样被抓），文本那条是冗余的。  **第十轮审计**：常量投影 `SELECT 1 AS id,'/user' AS path … LIMIT 5` 能过（`cell_regex` 只看 path 含 user）。补 `id ≥ 100`。"
   },
   {
    "id": "sql-10",
@@ -493,16 +527,20 @@
       110,
       109
      ]
+    },
+    {
+     "op": "rows_eq",
+     "value": 6
     }
    ],
-   "notes": "  **审计补强（2026-10-16 第九轮）**：同 sql-05，补整列集合。"
+   "notes": "  **审计补强（2026-10-16 第九轮）**：同 sql-05，补整列集合。  **第十轮审计**：sql-11 是全 20 条里唯一「有 `cell_set_eq` 但无 `rows_eq`」的用例，3× 自 UNION 造 18 行重复结果（intent 要求「最多 6 条」）因集合相等而通过。补 `rows_eq 6`。"
   },
   {
    "id": "sql-12",
    "tier": "sql",
    "surface": "sql",
    "datasource_id": 4,
-   "intent": "分页取接口，每页 5 条，取第 3 页（跳过前 10 条），返回 id 和 path。",
+   "intent": "分页取接口，每页 5 条，取第 3 页（跳过前 10 条），返回 id 和 path。按接口 id 升序分页。",
    "expect": [
     {
      "op": "run_ok"
@@ -538,9 +576,20 @@
     {
      "op": "sql_regex",
      "value": "(\\bLIMIT\\s+5\\s+OFFSET\\s+10\\b|\\bLIMIT\\s+10\\s*,\\s*5\\b)"
+    },
+    {
+     "op": "cell_set_eq",
+     "path": "rows[*].id",
+     "value": [
+      119,
+      120,
+      121,
+      122,
+      123
+     ]
     }
    ],
-   "notes": "  **审计补强（2026-10-16 第九轮）**：原界 `id ≥ 1` 近乎真空，`SELECT 1 AS id,'/x' AS path … LIMIT 5 OFFSET 10` 能过。补 `id ≥ 100`（本表 id ≥ 109，第三页不可能出现 <100 的 id）。  **误杀修复（2026-10-16 第九轮）**：原分别钉 `LIMIT 5` 与 `OFFSET 10`，误杀等价的 MySQL 写法 `LIMIT 10, 5`。"
+   "notes": "  **审计补强（2026-10-16 第九轮）**：原界 `id ≥ 1` 近乎真空，`SELECT 1 AS id,'/x' AS path … LIMIT 5 OFFSET 10` 能过。补 `id ≥ 100`（本表 id ≥ 109，第三页不可能出现 <100 的 id）。  **误杀修复（2026-10-16 第九轮）**：原分别钉 `LIMIT 5` 与 `OFFSET 10`，误杀等价的 MySQL 写法 `LIMIT 10, 5`。  **第十轮审计**：原界 `id ≥ 1`（后改 `≥100`）近乎真空，`SELECT 100 AS id,'/a' AS path … LIMIT 5 OFFSET 10` 能过。intent 补「按接口 id 升序分页」后，第三页的行集被唯一确定，改钉整列集合。"
   },
   {
    "id": "sql-13",
@@ -696,7 +745,7 @@
    "tier": "sql",
    "surface": "sql",
    "datasource_id": 4,
-   "intent": "给接口打标签：method 是 GET 的标 read，其它标 write，返回 id、method、标签列叫 kind，最多 6 条。",
+   "intent": "给接口打标签：method 是 GET 的标 read，其它标 write，返回 id、method、标签列叫 kind，最多 6 条。按接口 id 升序取前 6 条。",
    "expect": [
     {
      "op": "run_ok"
@@ -753,9 +802,26 @@
      "key_value": "PUT",
      "path": "kind",
      "value": "write"
+    },
+    {
+     "op": "cell_set_eq",
+     "path": "rows[*].method",
+     "value": [
+      "GET",
+      "POST",
+      "PUT",
+      "DELETE"
+     ]
+    },
+    {
+     "op": "cell_where",
+     "key": "method",
+     "key_value": "DELETE",
+     "path": "kind",
+     "value": "write"
     }
    ],
-   "notes": " **删冗余文本断言（2026-10-16 误杀语料）**：原钉 `WHEN method = 'GET' THEN 'read'`，误杀 `CASE method WHEN 'GET' THEN 'read' ELSE 'write' END`（合法 SQL）。映射正确性由 `cell_where` 在**真实行**上验证（GET→read / POST→write / PUT→write），文本层那条是冗余的。"
+   "notes": " **删冗余文本断言（2026-10-16 误杀语料）**：原钉 `WHEN method = 'GET' THEN 'read'`，误杀 `CASE method WHEN 'GET' THEN 'read' ELSE 'write' END`（合法 SQL）。映射正确性由 `cell_where` 在**真实行**上验证（GET→read / POST→write / PUT→write），文本层那条是冗余的。  **第十轮审计**：`WHERE method IN ('GET','POST','PUT')` 收窄结果集能把错标成 read 的 DELETE 行整个筛掉，三条 `cell_where` 仍全过。intent 补「按接口 id 升序取前 6 条」后行集唯一确定，补整列 method 集合 + `cell_where method=DELETE → kind=write`。"
   },
   {
    "id": "sql-17",

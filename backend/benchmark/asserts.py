@@ -665,6 +665,16 @@ def _const_falsy(cond: str) -> bool | None:
     text = cond.strip()
     if not text or len(text) > 120:
         return None
+    # ⚠️ **结合性敏感的算符一律不判**（2026-10-16 第十轮审计）：
+    # 模板的 `$if` 由 **Jinja2** 求值，本函数用 **Python eval**——两者对 `**`
+    # 的结合性相反（Jinja 左结合 / Python 右结合）：
+    #   `0**0**0`      Jinja=1(真)  Python=0(假)   ← 静态判「恒假」→ 剪错分支
+    #   `2**3**2 == 512` Jinja=False Python=True
+    # 审计穷举 93012 条候选，**980 条分歧全部含 `**`**，不含 `**` 的反例 0 条。
+    # 判错方向的代价（把活分支当死分支剪）远大于判不出的代价（少剪一个死分支），
+    # 所以这里直接放弃判定。
+    if "**" in text:
+        return None
     if set(text) <= _CONST_EXPR_CHARS:
         expr = text                                    # 路径 1：纯符号 + 十进制数字
     else:
@@ -738,17 +748,44 @@ def _template_set_vars(template: str) -> tuple[list[str], str]:
     names: list[str] = []
     exprs: list[str] = []
 
+    def collect(o: Any) -> None:
+        if isinstance(o, str):
+            exprs.append(o)
+            exprs.extend(re.findall(r"\$\{(.*?)\}", o))
+        elif isinstance(o, dict):
+            for kk, vv in o.items():
+                collect(kk)
+                collect(vv)
+        elif isinstance(o, list):
+            for x in o:
+                collect(x)
+
     def walk(node: Any) -> None:
         if isinstance(node, dict):
             for k, v in node.items():
                 if k == "$set" and isinstance(v, dict):
                     names.extend(str(x) for x in v)
+                    # ⚠️ 必须**递归进 `$set` 的容器值**：读取点落在 `$set` 自己的
+                    # 数组/字典值或键名里时，原先只扫字符串值会漏掉 → **误杀**
+                    # 真正声明并读取了变量的模板（第十轮审计 FN-3）。
+                    # ⚠️ 只收集 `$set` 的**值**，不能连键名一起收——键名就是变量
+                    # 自己的声明，收了它每个变量都会「自我满足」（第十轮审计复跑发现）。
                     for ev in v.values():
-                        if isinstance(ev, str):
-                            exprs.append(ev)
+                        collect(ev)
+                    continue
+                # ⚠️ 死分支里的「读取」不算读取（第十轮审计 F2）：把变量名塞进
+                # `{"$if": "false", "$then": {"x": "${discounted}"}}` 就能伪装成被读过，
+                # 4.3 的修复在对抗条件下等于没修。剪枝逻辑与 `_template_directive_keys` 对齐。
+                if k == "$then" and _literal_truth(node.get("$if")) is False:
+                    continue
+                if k == "$else" and _literal_truth(node.get("$if")) is True:
                     continue
                 if k == "$if" and isinstance(v, str):
                     exprs.append(v)
+                # 键名里也可能有读取点（第十轮审计 FN-3 的 D 类）；`$` 开头的
+                # 是指令名，不是表达式，跳过。
+                if isinstance(k, str) and not k.startswith("$"):
+                    exprs.append(k)
                 walk(v)
         elif isinstance(node, list):
             for x in node:

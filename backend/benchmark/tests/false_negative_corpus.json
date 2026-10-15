@@ -50,12 +50,12 @@
     [
       "sql-04",
       "JOIN 顺序换",
-      "SELECT a.id, a.path, p.name FROM mockplat_projects p JOIN mockplat_apis a ON p.id = a.project_id ORDER BY a.id LIMIT 5"
+      "SELECT a.id, a.path, p.name FROM mockplat_projects p JOIN mockplat_apis a ON p.id = a.project_id ORDER BY a.id ASC LIMIT 5"
     ],
     [
       "sql-04",
       "子查询代替 JOIN",
-      "SELECT a.id, a.path, (SELECT p.name FROM mockplat_projects p WHERE p.id = a.project_id) AS name FROM mockplat_apis a LIMIT 5"
+      "SELECT a.id, a.path, (SELECT p.name FROM mockplat_projects p WHERE p.id = a.project_id) AS name FROM mockplat_apis a ORDER BY a.id ASC LIMIT 5"
     ],
     [
       "sql-05",
