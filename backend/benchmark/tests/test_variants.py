@@ -134,3 +134,32 @@ def test_few_shot_spec_injects_examples():
     ok, res, err = render_probe(tpl, "json",
                                 {"method": "GET", "path": "/", "headers": {"X-Vip": "true"}}, None)
     assert ok and res == {"tier": "vip"}, err
+
+
+def test_all_few_shot_examples_are_runnable():
+    """few-shot 池里的每个示例都必须是**可运行的正确模板**。
+
+    注入一个坏示例比不注入更糟——模型会照着错的学。这条守卫逐个渲染验证。
+    """
+    import json
+
+    from benchmark.judge import render_probe
+    from benchmark.variants.sections import _FEW_SHOT_POOL
+    from app.services.ai_assist import lint_template
+
+    ctx = {"method": "POST", "path": "/x", "headers": {"X-Vip": "true"},
+           "query": {"channel": "app", "count": "3", "keyword": "phone", "sort": "price"},
+           "body": {"level": "gold", "channel": "app", "auto_renew": True}}
+    vars_ = {"global": {"service_mode": "normal", "maintenance_msg": "维护中"},
+             "interface": {"feature_flag": "on"}}
+    bad = []
+    for name, text in _FEW_SHOT_POOL.items():
+        i = text.rindex("输出")
+        tpl = text[text.index("{", i):].strip()
+        if lint_template(tpl):
+            bad.append((name, "被 lint 拦下"))
+            continue
+        ok, out, err = render_probe(tpl, "json", ctx, vars_)
+        if not ok:
+            bad.append((name, str(err)[:60]))
+    assert not bad, f"few-shot 池里有不可运行的示例：{bad}"
