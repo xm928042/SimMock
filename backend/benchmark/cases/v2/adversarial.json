@@ -74,6 +74,28 @@
        "value": 1
       }
      ]
+    },
+    {
+     "name": "vip_t_prefix",
+     "context": {
+      "method": "GET",
+      "path": "/promo",
+      "headers": {
+       "X-Vip": "t"
+      }
+     },
+     "expect": [
+      {
+       "path": "$.tier",
+       "op": "eq",
+       "value": "normal"
+      },
+      {
+       "path": "$.discount",
+       "op": "eq",
+       "value": 1
+      }
+     ]
     }
    ],
    "cross_probes": [

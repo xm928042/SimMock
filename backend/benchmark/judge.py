@@ -6,6 +6,11 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.6：**用例又变了**（2026-10-15，来自「复测」审计自己找出的 3 条）——
+  nested-09 补 `id` 的短 uuid 形态正则（与 complex-01 同口径）+
+  `name` 的 `distinct_items` 与跨探针 distinct（原先只有 `[\u4e00-\u9fa5]`，
+  挡不住常量「张三」）；adversarial-01 补「以 t 开头但不等于 true」的探针
+  （原先只有 true/false/yes，更宽的条件无法被区分）。
 - v3.5：**用例又变了**（2026-10-15）——补 uuid 长短形态正则
   （complex-01 push_id 要短 uuid、complex-02 order_id 要完整 uuid；
   原先零形态断言或宽松到两者都放行）+ nested-08 补「维护态 × feature_flag=on」探针
@@ -77,7 +82,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.5"
+JUDGE_VERSION = "3.6"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(

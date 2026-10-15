@@ -1297,6 +1297,20 @@
        "path": "$.goods[0].expiry",
        "op": "near_now",
        "within_s": 3600
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f]{6,8}$"
+       }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "name"
       }
      ]
     },
@@ -1381,6 +1395,20 @@
        "min": 1,
        "op": "between",
        "path": "$.goods[0].price"
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f]{6,8}$"
+       }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "name"
       }
      ]
     },
@@ -1486,6 +1514,20 @@
        "op": "num_kind",
        "path": "$.goods[0].price",
        "value": "int"
+      },
+      {
+       "path": "$.goods",
+       "op": "all_items",
+       "sub_path": "id",
+       "inner": {
+        "op": "regex",
+        "value": "^[0-9a-f]{6,8}$"
+       }
+      },
+      {
+       "path": "$.goods",
+       "op": "distinct_items",
+       "sub_path": "name"
       }
      ]
     }
@@ -1505,6 +1547,14 @@
       "other_category"
      ],
      "path": "$.goods[0].price"
+    },
+    {
+     "op": "distinct",
+     "probes": [
+      "food",
+      "other_category"
+     ],
+     "path": "$.goods[0].name"
     }
    ]
   },
