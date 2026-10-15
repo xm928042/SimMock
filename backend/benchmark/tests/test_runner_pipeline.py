@@ -201,3 +201,50 @@ def test_summary_exposes_one_shot_and_rescued():
     assert s["final"] == round(2 / 3, 4), "最终 = N 轮内过"
     assert s["rescued_n"] == 1, "救回 = 最终过但非首轮过的条数"
     assert s["attempts_hist"] == {"1": 1, "2": 1, "3": 1}
+
+
+def test_pipeline_selftest_with_mock_llm():
+    """管线自测（零 token）：用假 LLM 走完整 run_template_case 链路。
+
+    这是因子表 F-b（harness 正确性）的控制手段——**当初有这个测试就能抓住幻影 bug**：
+    它会断言 `assist()` 收到的是探针级 context，而不是 None。
+    """
+    import asyncio
+    import json
+    from pathlib import Path
+
+    from benchmark.reference import load_cases
+    from benchmark.runner import run_template_case, summarize
+
+    case = next(c for c in load_cases() if c["id"] == "nested-01")
+    ref = json.loads((Path(__file__).resolve().parents[1] / "cases" / "v2" / "_reference"
+                      / "nested-01.json").read_text(encoding="utf-8"))["template"]
+
+    import app.services.ai_assist as A
+    seen: dict = {}
+
+    async def fake_assist(**kw):
+        seen.update(kw)
+        return {"template": ref, "explain": "", "syntax_notes": [], "render_ok": True,
+                "sample_output": None, "error": None, "attempts": 1,
+                "thinking_nodes": [], "usage": {}}
+
+    class _S:
+        async def commit(self):
+            pass
+
+    orig = A.assist
+    A.assist = fake_assist
+    try:
+        r = asyncio.run(run_template_case(_S(), case,
+                                          {"api_key": "x", "base_url": "http://x", "model": "m"}, 1))
+    finally:
+        A.assist = orig
+
+    # ① 最关键：必须传探针级 context（幻影 bug 就是这里传了 None）
+    assert seen.get("context") is not None, "assist 必须收到探针级 context"
+    assert seen["context"].get("headers"), "探针的 headers 必须传进去"
+    # ② 判定链路要能跑通并给出三件套
+    assert r["semantic_ok"] is True and r["attribution"] == "ok"
+    s = summarize([r])
+    assert s["one_shot"] == 1.0 and s["final"] == 1.0 and s["rescued_n"] == 0
