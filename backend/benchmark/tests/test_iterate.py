@@ -50,3 +50,12 @@ def test_token_delta_reported():
 
 def test_noise_floor_constant_matches_audit():
     assert NOISE_FLOOR_PP == 3.0, "噪声底来自独立审计实测（±1pp sd → 3pp 安全带）"
+
+
+def test_judge_result_carries_config_name_for_display():
+    """判读结果必须带 config 名——否则报告里「模型」那一列会全是变体名。"""
+    from benchmark.iterate import judge_result
+    base = _payload("9-GLM-5_3", 0.7, 0.8, 100, [("a", True)])
+    var = _payload("9-GLM-5_3", 0.7, 0.8, 100, [("a", True)])
+    r = judge_result(base, var, "fewshot")
+    assert r["config"] == "9-GLM-5_3" and r["variant"] == "fewshot"

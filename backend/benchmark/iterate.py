@@ -79,7 +79,8 @@ def judge_result(base: dict, var: dict, variant: str) -> dict:
         verdicts.append(f"最终通过率 {d_fin:+.1f}pp —— 有信号")
     if p["net"] < 0:
         verdicts.append(f"配对比较净变化 {p['net']:+d} —— **退化**")
-    return {"variant": variant, "one_shot_delta_pp": d_one, "final_delta_pp": d_fin,
+    return {"variant": variant, "config": base.get("config"), "model": base.get("model"),
+            "one_shot_delta_pp": d_one, "final_delta_pp": d_fin,
             "token_delta_pct": d_tok, "paired": p, "verdicts": verdicts,
             "baseline": {"one_shot": b.get("one_shot"), "final": b.get("final"),
                          "token_in": b.get("token_in"), "n_clean": b.get("n_clean")},
@@ -127,7 +128,7 @@ def compare(args) -> None:
     print(f"\n{'模型':24} {'一次性':>8} {'最终':>8} {'token':>8} {'配对净':>7}")
     for r in report:
         bs, vs = r["baseline"], r["variant_summary"]
-        print(f"{_cfg_of(Path(r['variant'])):24} "
+        print(f"{str(r.get('config') or r['variant']):24} "
               f"{_pct(bs['one_shot'])}→{_pct(vs['one_shot']):>5} "
               f"{_pct(bs['final'])}→{_pct(vs['final']):>5} "
               f"{r['token_delta_pct']:>+7.1f}% {r['paired']['net']:>+7d}")
