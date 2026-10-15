@@ -6,6 +6,9 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.1：**SQL 用例 14 → 20 条**（2026-10-15）——补子查询(AVG) / CASE WHEN /
+  CONCAT / 日期过滤 / LEFT JOIN / COUNT(DISTINCT)。每条都用**手写的正确 SQL**
+  实测验证过断言可满足（6/6）。模板面用例与断言未改 → 模板面数字仍有效。
 - v3.0：**SQL 提示词变了**（2026-10-15）——加第 6 条「列名就是需求里点名的那个名字」
   （针对实测三模型全挂的 sql-03 / sql-04：该用 AS 命名时不做、或加前缀）。
   注：反引号在 shell 里会被当命令替换吃掉，这类注释改用普通写法。
@@ -58,7 +61,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.0"
+JUDGE_VERSION = "3.1"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(

@@ -431,6 +431,196 @@
      "value": 1
     }
    ]
+  },
+  {
+   "id": "sql-15",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "查出接口数高于平均值的项目，返回它们的 project_id（去重后一列），按 project_id 升序。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "project_id"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bAVG\\s*\\("
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bGROUP\\s+BY\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bORDER\\s+BY\\s+`?project_id`?\\s+ASC\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-16",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "给接口打标签：method 是 GET 的标 read，其它标 write，返回 id、method、标签列叫 kind，最多 6 条。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "method",
+      "kind"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bCASE\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bWHEN\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bAS\\s+`?kind`?"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIMIT\\s+6\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-17",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "把项目名拼上它的 code，拼成 \"name (code)\" 的形式，返回 id 和拼接结果，列名叫 label，最多 5 条。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "label"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bCONCAT\\s*\\(|\\|\\|"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bAS\\s+`?label`?"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIMIT\\s+5\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-18",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "查出 2026 年之后创建的接口，返回 id 和 created_at，按 created_at 倒序，最多 10 条。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "created_at"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bcreated_at\\b\\s*[><=]"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bORDER\\s+BY\\s+`?created_at`?\\s+DESC\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLIMIT\\s+10\\b"
+    }
+   ]
+  },
+  {
+   "id": "sql-19",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "列出所有项目以及各自的接口数量（没有接口的项目数量为 0），返回项目 id（列名 id）、项目名（列名 name）、接口数（列名 cnt）。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "id",
+      "name",
+      "cnt"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bLEFT\\s+JOIN\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bCOUNT\\s*\\("
+    },
+    {
+     "op": "rows_eq",
+     "value": 15
+    }
+   ]
+  },
+  {
+   "id": "sql-20",
+   "tier": "sql",
+   "surface": "sql",
+   "datasource_id": 4,
+   "intent": "统计接口表里一共有多少种不同的 path，返回一列叫 path_kinds。",
+   "expect": [
+    {
+     "op": "run_ok"
+    },
+    {
+     "op": "columns_eq",
+     "value": [
+      "path_kinds"
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bCOUNT\\s*\\(\\s*DISTINCT\\b"
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bAS\\s+`?path_kinds`?"
+    },
+    {
+     "op": "rows_eq",
+     "value": 1
+    }
+   ]
   }
  ]
 }
