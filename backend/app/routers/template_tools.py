@@ -158,7 +158,14 @@ def _detect_mode(template: str, declared: str) -> str:
     return "text"
 
 
-def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
+def _build_ctx(req: _RequestCtx, faker_locale: str | None = None) -> dict[str, Any]:
+    """构造预览上下文。
+
+    `faker_locale` 必须由调用方传**项目的** locale（`projects.faker_locale`）：
+    真跑链路（`mock.py`）传的是它，而这里原先不传 → 回退到 `DEFAULT_LOCALE`。
+    后果是 **en_US 项目的用户在预览里看到中文假数据、真跑却拿到英文** ——
+    预览会对用户撒谎（2026-10-15 实测确认）。
+    """
     return build_default_context(
         method=req.method,
         path=req.path,
@@ -167,6 +174,7 @@ def _build_ctx(req: _RequestCtx) -> dict[str, Any]:
         body=req.body,
         path_params=req.path_params,
         client_ip=req.client_ip,
+        faker_locale=faker_locale,
     )
 
 
@@ -245,6 +253,25 @@ async def _namespace_has_rows(
     return row is not None
 
 
+async def _project_faker_locale(session: AsyncSession, project_id: int | None) -> str | None:
+    """读项目的 faker locale——**真跑链路用的就是它**（`mock.py` 传 `project.faker_locale`）。
+
+    预览原先不传，回退到 `DEFAULT_LOCALE`，于是 en_US 项目的用户在预览里看到中文假数据、
+    真跑却拿到英文：**预览对用户撒谎**（2026-10-15 实测确认）。
+
+    读库失败一律降级成 None（回退默认）：预览是编辑器的辅助功能，
+    不该因为一次读库失败就整块报错——与本文件其它降级策略一致。
+    """
+    if project_id is None:
+        return None
+    try:
+        project = await session.get(Project, project_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("读项目 %s 的 faker_locale 失败，预览回退默认 locale", project_id)
+        return None
+    return getattr(project, "faker_locale", None) if project is not None else None
+
+
 async def _build_ctx_with_vars(
     req: _RequestCtx, session: AsyncSession, user: Any,
     project_id: int | None, template: str,
@@ -277,7 +304,9 @@ async def _build_ctx_with_vars(
     "引用到的名字"，所以「名字拼错」与「命名空间真的空」在这里长得一样，
     归因要靠这一位分开（三期 Task 12 §5c：修前预览与真跑对同一件事给出相反结论）。
     """
-    ctx = _build_ctx(req)
+    # locale 与真跑（mock.py 传 project.faker_locale）对齐，否则预览与真跑在
+    # faker 函数上给出不同结果。它不敏感（授权闸本身也要读这一行）。
+    ctx = _build_ctx(req, faker_locale=await _project_faker_locale(session, project_id))
     if project_id is None:
         return ctx
     # ---- 授权闸：变量表里是**真值**。project_id 是客户端传的，不设闸就等于
@@ -837,6 +866,7 @@ async def try_expression(
             payload.api_id,
         )
     else:
+        # 无 project_id 就没有项目 locale 可读，用默认（与真跑无项目时一致）
         ctx = _build_ctx(payload.request)
     # R2 红队 D2：裸 eval 无预算，range(1e8) 可卡死事件循环；压入 5s 渲染预算
     #（协作式 deadline，超时抛 render_timeout，经 _err_dict 脱敏返回）。
