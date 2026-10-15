@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # backend/
 
 from benchmark import judge as judge_mod  # noqa: E402
 from benchmark.providers import build_override, pick_provider, safe_name  # noqa: E402
-from benchmark.reference import load_cases  # noqa: E402
+from benchmark.reference import BENCH_FAKER_LOCALE, load_cases  # noqa: E402
 from benchmark.runner import CASE_TIMEOUT_S, summarize  # noqa: E402
 
 
@@ -108,7 +108,9 @@ async def run_case_with_probe_repair(session, case, override, max_attempts: int)
                        mode=case.get("mode", "json"),
                        context=(case.get("probes") or [{}])[0].get("context"),
                        sample_vars=(case.get("probes") or [{}])[0].get("sample_vars"),
-                       max_attempts=1, history=history, override=override),
+                       max_attempts=1, history=history, override=override,
+                       # 与主基准同口径：locale 必须显式钉住（隐式默认会静默漂移）
+                       faker_locale=BENCH_FAKER_LOCALE),
                 timeout=CASE_TIMEOUT_S)
         except Exception as e:  # noqa: BLE001
             return {"case_id": case["id"], "tier": case["tier"], "surface": "template",
