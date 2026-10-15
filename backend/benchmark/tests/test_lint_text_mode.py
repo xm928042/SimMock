@@ -86,7 +86,9 @@ def test_engine_never_evaluates_escapes_and_raw_values():
     # `$${` 是转义：渲染出字面量 `${`，里面不是表达式
     for t in ["<div>$${request..x}</div>", "<div>$${request.'x'}</div>"]:
         assert not lint_template(t, mode="text"), f"{t!r} 引擎不求值，不该被拒"
-        assert "request.." in render_text(t, {"request": {"json": {}, "query": {}, "headers": {}}})
+        # 要点是「渲染出**字面** `${`」——里面那串不是表达式
+        assert "${" in render_text(t, {"request": {"json": {}, "query": {}, "headers": {}}}), \
+            "`$${` 应渲染成字面量 `${`"
 
     # `$raw` 的值原样输出，引擎不求值
     t = '{"$raw": "<div>${request..x}</div>"}'
