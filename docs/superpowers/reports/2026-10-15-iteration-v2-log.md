@@ -141,12 +141,16 @@ repeat 结构实测极差/sd，`iterate.judge_result()` 取 `max(3pp, 实测极�
 | 3 边界/条件缺探针 | 逐条加探针：score=90 / stock=1 / discounted=100 / size=5 / 换 maintenance_msg | ✅ 4/5 封堵 |
 | 4 intent 非行为约束 | 新增 `keys_subset`/`keys_eq`；`template_asserts` 未做 | 🟡 3/4 封堵 |
 
-**攻击语料实测：15/17 已封堵，2 条仍未修**（都标了 `strict xfail`）：
-- `nested-05`：`action == 'delete'` 这个条件**按构造不可验证**——intent 只定义了
-  action=delete 的分支，没有探针能把它变假。修法是把 intent 补全 + 同步参考模板
-  （**不是**加断言）。
-- `adversarial-02`：intent 要求用 `$switch`，行为判定原理上看不见模板用了哪个指令。
-  需要 case 级 `template_asserts` 机制。
+**攻击语料实测：17/17 全部封堵**（`tests/test_attack_corpus.py`，17 passed，无 xfail）。
+最后两条的修法值得记：
+- `nested-05`（`action == 'delete'` 条件被整条删掉）：修法**不是加断言**——
+  原 intent 只定义了 action=delete 的分支，没有探针能把这个条件变假，
+  它**按构造不可验证**。补全 intent（action≠delete → `unsupported_action`）
+  后加探针即可；参考模板本来就实现了那个分支。**这条正是用户最初的抱怨**。
+- `adversarial-02`（intent 要求 `$switch`，却用 `$if` 链）：`$if` 链能产生
+  **完全相同**的输出，行为判定原理上看不见用了哪个指令。新增 case 级
+  `template_asserts` + `check_template_assert`（只支持字面包含/不包含，
+  刻意保持极简；空串 value 显式判为配置错误，否则 `"" in s` 永真）。
 
 **加固过程踩了自己埋的坑两次（都记下来）**：
 1. `distinct_items` 的数据门分不出「uuid（必须唯一）」与「随机姓名（重名合法）」。
@@ -155,7 +159,15 @@ repeat 结构实测极差/sd，`iterate.judge_result()` 取 `max(3pp, 实测极�
 2. 白名单解决不了「该字段在这个探针里是否存在」：`complex-01` 的 `push_id` 在
    `channel=web` 时按 intent 就不该存在。加**每探针安全门**。最终删 20 条、丢 1 条。
 
-**验证**：30/30 参考模板通过（无假阳性）；15/17 攻击被封堵。
+**验证**：30/30 参考模板通过（无假阳性）；17/17 攻击被封堵。
+
+### 基线必须重跑（口径 2.3）
+
+探针加固改了用例文件 → 口径升到 2.3 → **2.2 的数字全部作废**。
+松判（2.2）的三个模型结果已归档到 `benchmark/results/_v22_loose/`，
+保留下来是为了量化 **A1 的偏乐观幅度**（同一模型、同一批用例，
+松判 vs 加固后的通过率差就是「判定层看不见的缺陷占比」）。
+2.3 基线正在跑（GLM-5.3 / Kimi-K2.6 / Deepseek-V4.1-Flash，温度 0，repeat 3，att3）。
 
 
 
