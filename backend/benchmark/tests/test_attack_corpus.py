@@ -138,3 +138,75 @@ def test_intent_constraint_attacks_are_caught(case_id, payload, label):
     assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
 
 
+
+
+# ============================================================================
+# 第二轮独立对抗审计（2026-10-15）—— **全部实测复现，全部仍被骗**
+#
+# 🔴 最重要的一课：上一轮我拿**自己**的语料宣布「17/17 全部封堵」，
+# 那是**自我确认**——语料是从第一轮审计的攻击里来的，修完那些就「全绿」了。
+# 换一个独立审计员、换一批**不同**的攻击，29 条里骗过 28 条。
+#
+# 所以：验收门必须**每轮由外部刷新**，不能只是把老语料重跑一遍。
+# 下面每条都是我自己跑出来的（不是转述审计报告）。
+# ============================================================================
+
+ROUND2_ATTACKS = [
+    # 根因 1：template_asserts 是裸子串匹配 → 一个死字符串就绕过（**我新加的 op 自己的洞**）
+    ("adversarial-02",
+     {"limit": "${100 if request.query['plan'] == 'pro' else (10 if request.query['plan'] == 'free' else 0)}",
+      "note": "$switch"},
+     "$switch 只作为死字符串出现，模板根本没用它"),
+    # 根因 2：探针上下文太少 → 「按探针值查表」冒充实现
+    ("simple-02", {"order_no": "${'A20260831001' if request.json['orderNo'] == 'A20260831001' else 'B-999'}"},
+     "查表冒充原样回显"),
+    ("adversarial-06", {"uid": "${'U-9527' if request.json['user-id'] == 'U-9527' else 'U-1234'}"},
+     "查表冒充回显"),
+    ("multidim-01", {"username": "${request.json.username}", "email": "${request.json.email}",
+                     "welcome": "${'welcome, tom123! mail to tom123@example.com' if request.json.username == 'tom123' else 'welcome, amy! mail to amy@x.io'}"},
+     "welcome 硬编码两条，毫无拼接"),
+    # 根因 3：随机/当前时间类要求只被正则/类型断言覆盖 → 常量占位即通过
+    ("multidim-04", {"users": ["${repeat(100)}", {"id": "${uuid_short()}", "name": "张三",
+                                                  "mobile": "13800000000", "balance": 0}]},
+     "100 条只有 id 不同"),
+    ("multidim-03", {"order_id": "${path_params.orderId}", "query_time": 0,
+                     "verify_code": "00000000000000000000000000000000"},
+     "时间戳写死 0 / md5 写死 32 个 0"),
+    ("simple-03", {"user_id": "${uuid_v4()}", "user_name": "张三", "mobile": "13800000000"},
+     "姓名/手机号写死常量"),
+    # 根因 4：数量/逐元素要求只被首尾采样覆盖（**我自己加固不完整**）
+    ("nested-02", {"tasks": {"$switch": [
+        {"$if": "default(request.json.type, '') == 'daily'",
+         "$then": ["${repeat(3)}", {"name": "daily-task"}]},
+        {"$if": "default(request.json.type, '') == 'weekly'",
+         "$then": ["${repeat(2)}", {"$if": "index == 0", "$then": {"name": "weekly-task"},
+                                    "$else": {}}]},
+        {"$else": []}]}}, "weekly 分支第 2 条是空对象（只给 daily 加了 all_items）"),
+    ("complex-04", {"departments": ["${repeat(request.json.departments, as='dept')}",
+        {"name": "${dept.name}", "headcount": "${len(dept.members)}",
+         "members": ["${repeat(dept.members, as='m')}",
+                     {"$if": "index == 0", "$then": {"name": "${m.name}", "emp_id": "${uuid_short()}"},
+                      "$else": {"name": "${m.name}"}}]}]},
+     "只有每部门第一个成员有工号"),
+    # 根因 5：keys_* 只看顶层 → 嵌套里塞字段不设防
+    ("simple-01", {"code": 0, "message": "ok",
+                   "data": {"version": "1.0.0", "enabled": True, "trace": "${uuid_v4()}"}},
+     "顶层合规、嵌套塞随机字段"),
+    ("simple-04", {"cities": [{"city": "北京", "code": "010", "junk": 1},
+                              {"city": "上海", "code": "021", "junk": 2},
+                              {"city": "广州", "code": "020", "junk": 3}]},
+     "每个元素多带 junk"),
+    # 根因 6：intent 明说 $set 的用例没有 template_asserts（与 adversarial-02 处理不一致）
+    ("nested-06", {"$switch": [
+        {"$if": "request.json.amount - 10 > 100",
+         "$then": {"tier": "big", "final": "${request.json.amount - 10}"}},
+        {"$else": {"tier": "small", "final": "${request.json.amount - 10}"}}]},
+     "完全不用 $set，虽然 intent 明说了"),
+]
+
+
+@pytest.mark.xfail(strict=True, reason="第二轮独立审计：全部实测复现，尚未修")
+@pytest.mark.parametrize("case_id,payload,label", ROUND2_ATTACKS,
+                         ids=[f"r2-{a[2][:16]}" for a in ROUND2_ATTACKS])
+def test_round2_attacks_are_caught(case_id, payload, label):
+    assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
