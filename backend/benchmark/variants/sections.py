@@ -178,11 +178,77 @@ def _catalog_names(signature: str) -> str:
     return signature.split("(", 1)[0].strip()
 
 
+#: `faker_core` 档保留的 faker 方法（覆盖常见 mock 数据面）。
+#: **选留规则**：身份 / 地址 / 联系方式 / 公司 / 文本 / 日期 / 网络 / 颜色 /
+#: 编码 / 金融 / 地理 / 通用随机——即「造一条像样的假数据」真正会用到的那些。
+#: **裁掉的长尾**：平台令牌（android/ios/mac/windows_platform_token）、条码
+#: （ean/isbn/upc）、加密币、护照、军事地址、csv/xml/psv/tsv 等格式生成器、
+#: 以及 faker 自带的 py* 类型工厂（平台自己有 json_dumps 等）。
+#: 依据：实测 faker 列表占 protocol 的 **73.6%**（290 条 / 11081 字符），
+#: 而核心非 faker 签名只占 62 条 / 1547 字符——**token 大头在 faker 长尾**。
+_FAKER_KEEP = {
+    # 身份
+    "faker.name", "faker.first_name", "faker.last_name", "faker.name_male",
+    "faker.name_female", "faker.user_name", "faker.prefix", "faker.suffix",
+    "faker.profile", "faker.id_card_cn", "faker.passport_number", "faker.ssn",
+    # 地址
+    "faker.address", "faker.city", "faker.country", "faker.postcode",
+    "faker.street_address", "faker.street_name", "faker.province", "faker.state",
+    "faker.latitude", "faker.longitude", "faker.coordinate",
+    # 联系方式
+    "faker.email", "faker.safe_email", "faker.free_email", "faker.company_email",
+    "faker.phone", "faker.phone_number", "faker.mobile", "faker.msisdn",
+    # 公司 / 职业
+    "faker.company", "faker.job", "faker.catch_phrase", "faker.bs",
+    # 文本
+    "faker.text", "faker.sentence", "faker.paragraph", "faker.word",
+    "faker.words", "faker.sentences", "faker.paragraphs",
+    # 日期时间
+    "faker.date", "faker.time", "faker.date_time", "faker.iso8601",
+    "faker.unix_time", "faker.year", "faker.month", "faker.month_name",
+    "faker.day_of_week", "faker.date_of_birth", "faker.future_date",
+    "faker.past_date", "faker.timezone",
+    # 网络
+    "faker.url", "faker.domain_name", "faker.ipv4", "faker.ipv6",
+    "faker.mac_address", "faker.user_agent", "faker.tld", "faker.hostname",
+    # 颜色 / 编码 / 摘要
+    "faker.color_name", "faker.hex_color", "faker.uuid4", "faker.md5",
+    "faker.sha1", "faker.sha256", "faker.password",
+    # 金融 / 地理 / 通用
+    "faker.credit_card_number", "faker.bank_card_cn", "faker.currency_code",
+    "faker.language_code", "faker.boolean", "faker.pyint", "faker.pyfloat",
+    "faker.pystr", "faker.pydecimal", "faker.numerify", "faker.lexify",
+    "faker.bothify", "faker.emoji", "faker.file_name", "faker.file_ext",
+    "faker.mime_type", "faker.http_method", "faker.http_status_code",
+    "faker.image_url", "faker.slug", "faker.plate_cn",
+}
+#: `faker_core` 档保留的 locale 命名空间（55 个太长，留常用的）
+_FAKER_LOCALE_KEEP = {"faker_zh", "faker_en"}
+
+
+def _trim_faker(signatures: list[str]) -> list[str]:
+    """保留非 faker 签名原样；faker 只留白名单里的。"""
+    out = []
+    for s in signatures:
+        name = _catalog_names(s)
+        if name.startswith("faker."):
+            if name in _FAKER_KEEP:
+                out.append(s)
+        elif name.startswith("faker_"):
+            if name in _FAKER_LOCALE_KEEP:
+                out.append(s)
+        else:
+            out.append(s)
+    return out
+
 def _compact_catalog(protocol: str, level: str, scan: str = "") -> str:
     """函数目录三档降级。
 
     level="names"：全量签名 → 仅函数名（函数目录占提示词 86%，这是最大的降 token 单点）
     level="hits" ：再按 intent 命中裁剪，未命中但属常用集的保留
+    level="faker_core"：保留**全部**核心签名，只裁 faker 长尾
+    （实测 faker 占 protocol 73.6%，核心签名只占 1547 字符——
+    `names` 档把核心签名也砍了，这大概是它伤质量的原因）
     """
     i = protocol.find(_CATALOG_START)
     if i < 0:
@@ -192,6 +258,10 @@ def _compact_catalog(protocol: str, level: str, scan: str = "") -> str:
         return protocol
     body_start = i + len(_CATALOG_START)
     signatures = [s.strip() for s in protocol[body_start:j].split("|") if s.strip()]
+    if level == "faker_core":
+        # 保留全部核心签名，只裁 faker 长尾（token 大头在 faker，不在核心函数）
+        kept = _trim_faker(signatures)
+        return protocol[:body_start] + " | ".join(kept) + protocol[j:]
     if level == "hits" and scan:
         # 用与「函数用法详情」同一套检索选出命中函数——直接拿意图文本匹配
         # 英文函数名对中文意图几乎不命中，必须复用检索器（2026-10-15 实跑发现）
