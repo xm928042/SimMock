@@ -1010,11 +1010,6 @@
      },
      "expect": [
       {
-       "path": "$.status",
-       "op": "eq",
-       "value": "other"
-      },
-      {
        "path": "$.reason",
        "op": "eq",
        "value": "cancelled"
@@ -1022,7 +1017,7 @@
      ]
     }
    ],
-   "notes": "四探针覆盖三档 + 内层 invoice 分支。paid_no_invoice 的 absent 抓「无视 invoice 一律给 url」。 **审计补强（2026-10-15）**：pay_time 原先只断 type=string，写成 'now' 也能通过——改断 ISO 形态。"
+   "notes": "四探针覆盖三档 + 内层 invoice 分支。paid_no_invoice 的 absent 抓「无视 invoice 一律给 url」。 **审计补强（2026-10-15）**：pay_time 原先只断 type=string，写成 'now' 也能通过——改断 ISO 形态。 **用例设计缺陷修复（2026-10-16 基线实测）**：`no_status` 探针原先断言 `$.status == 'other'`，但 intent 对「其它情况」**只说返回 reason 为 cancelled**，从未要求返回 `status` 字段——参考实现自己加了 `\"status\": \"other\"`，于是**三个模型全挂在这一条**上（Deepseek/GLM/Kimi 归因完全一致）。同一个逻辑分支在 `other` 探针里只断言 `reason`，在 `no_status` 里却多要一个字段，**这个不对称本身就是破绽**。已删。这是「我写的标准答案自己是错的」第 4 次（硬规则 3）。"
   },
   {
    "id": "complex-06",
@@ -1114,7 +1109,8 @@
      ]
     }
    ],
-   "notes": "动态 key 场景。other_keys 探针用**完全不同的 key 集**，能抓「把 env/region 硬编码进模板」；但引擎无法断言「不存在未知 key」——该局限记录在案。"
+   "notes": "动态 key 场景。other_keys 探针用**完全不同的 key 集**，能抓「把 env/region 硬编码进模板」；但引擎无法断言「不存在未知 key」——该局限记录在案。 `intent_dynamic_keys: true` —— intent 明说「labels 里的 key 是动态的，我不固定有哪些」，所以断言具体 key（env/region/tier/zone）**不是越界**，它们来自探针请求体，另有 `eq_request` 验回显。守卫 `test_asserted_fields_are_mentioned_in_intent` 会跳过这类用例。",
+   "intent_dynamic_keys": true
   }
  ]
 }
