@@ -143,7 +143,21 @@ from benchmark.asserts import PathError, check_assert, check_cross_probe
 #: 删掉零覆盖且被证明可绕过的 `sql_absent`。
 #: 用例侧：sql-04/12/16 的 intent 补定序（原「最多 N 条」欠定，把「未定序」当
 #: 「定序」判会误杀合法写法）；sql-09/11/12/16 补值级锚点。
-JUDGE_VERSION = "4.4"
+#: 4.5（2026-10-16，第十一轮验证审计）——**用引擎自己的求值器，别用 Python 猜语义**。
+#: 审计实测 22 条真误杀 + 6 类漏判。最重要的一条修法不是「打补丁」而是「换求值器」：
+#: `_const_falsy` 原用 Python `eval`，与模板引擎（Jinja2）语义不一致（`**` 结合性相反、
+#: `~` 含义不同）。4.4 的权宜之计是「含 `**` 就不判」，把洞留在那里；4.5 直接改用
+#: `app.template.sandbox._SAFE_ENV`（引擎同一个沙箱）求值——语义**按构造**一致，
+#: `**` 盲区与 FP-1/FP-2 一并消失。标识符闸门仍然保留（只允许字面量关键字）。
+#: 另修：`$raw` 不求值（里面的 `${x}` 是假读取）、键名只有含 `${` 才算表达式
+#: （否则 `"n": "0"` 这个普通输出字段会伪装成「读过 n」）、`$switch` 活分支剪枝
+#: （前面有恒真分支 → 后面全死）、`_cell_same` 用归一化键比（Decimal vs float）、
+#: `row_cap` 截断守卫只对 `rows[*]` 生效（位置断言与截断无关）。
+#: 用例侧：补 `ORDER BY` 断言（sql-12/16/17 的 intent 明说升序，原先只靠 InnoDB
+#: 物理扫描序——表重建就会让参考实现自己变红）、`cell_set_eq rows[*].id`（只钉 method
+#: 集合对「哪 6 行」失明，降序版行集完全不相交却全过）；放宽省略 `ASC`/`LIMIT 0,N`/
+#: `ORDER BY 1`/`GROUP BY 1`/`COALESCE`/`CONCAT_WS`/秒粒度阈值/窗口分页。
+JUDGE_VERSION = "4.5"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
@@ -331,7 +345,10 @@ def _cell_same(a: Any, b: Any) -> bool:
     if isinstance(a, bool) != isinstance(b, bool):
         return False
     if isinstance(a, (int, float, Decimal)) and isinstance(b, (int, float, Decimal)):
-        return a == b
+        # ⚠️ 用**归一化键**比，不能用裸 `==`：`Decimal('8.0667') == 8.0667` 是精确
+        # 比较 → False，而 `_cell_key` 认为同一个成员（第十一轮审计 FN-9）。
+        # 注释写着「数字类型统一」但代码没做——注释与代码不一致最容易被下轮审计抓到。
+        return _cell_key(a) == _cell_key(b)
     return a == b
 
 
@@ -434,9 +451,13 @@ def _eval_sql_assert(op: str, value: Any, spec: dict, result: dict,
         # `step_runner` 里 `row_count = len(fetchmany(max_rows))`，被 cap 封顶，
         # 后者**恒为假**（第十轮审计实测：121 行的查询回传 row_count=20）。
         # 到达 cap 就说明可能还有更多行没取到 → 集合类断言只看得到前 N 行。
+        # ⚠️ 只对 `rows[*]`（全列断言）生效：截断与 `rows[0]` **位置**断言无关
+        # （第一行永远是第一行），对位置断言 fail-closed 是**过度收口**（第十一轮审计 Q2）。
         _rows_all = result.get("sample_rows") or []
         _rc, _cap = result.get("row_count"), result.get("row_cap")
-        if isinstance(_rc, int) and isinstance(_cap, int) and _cap > 0 and _rc >= _cap:
+        _all_rows = str(spec.get("path") or "").startswith("rows[*]")
+        if (_all_rows and isinstance(_rc, int) and isinstance(_cap, int)
+                and _cap > 0 and _rc >= _cap):
             return False, (f"结果触到采样上限（{_rc} 行 / cap {_cap}），可能被截断，"
                            f"{op} 无法判定（fail-closed）"), extra
         # 精确相等 / 集合相等。`cell_cmp` 只收数字，字符串列（name/path/method/

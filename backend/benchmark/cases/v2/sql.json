@@ -65,7 +65,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+10\\b"
+     "value": "(\\bLIMIT\\s+10\\b|\\bLIMIT\\s+0\\s*,\\s*10\\b)"
     },
     {
      "op": "rows_eq",
@@ -98,7 +98,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bGROUP\\s+BY\\s+`?project_id`?\\b"
+     "value": "\\bGROUP\\s+BY\\s+(`?project_id`?|1)\\b"
     },
     {
      "op": "sql_regex",
@@ -158,7 +158,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+5\\b"
+     "value": "(\\bLIMIT\\s+5\\b|\\bLIMIT\\s+0\\s*,\\s*5\\b)"
     },
     {
      "op": "sql_regex",
@@ -230,11 +230,11 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?id`?\\s+DESC\\b"
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?(`?id`?|1)\\s+DESC\\b"
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+5\\b"
+     "value": "(\\bLIMIT\\s+5\\b|\\bLIMIT\\s+0\\s*,\\s*5\\b)"
     },
     {
      "op": "rows_eq",
@@ -412,7 +412,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+5\\b"
+     "value": "(\\bLIMIT\\s+5\\b|\\bLIMIT\\s+0\\s*,\\s*5\\b)"
     },
     {
      "op": "sql_regex",
@@ -459,7 +459,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+8\\b"
+     "value": "(\\bLIMIT\\s+8\\b|\\bLIMIT\\s+0\\s*,\\s*8\\b)"
     },
     {
      "op": "rows_eq",
@@ -499,7 +499,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+6\\b"
+     "value": "(\\bLIMIT\\s+6\\b|\\bLIMIT\\s+0\\s*,\\s*6\\b)"
     },
     {
      "op": "cell_eq",
@@ -574,10 +574,6 @@
      "value": 100
     },
     {
-     "op": "sql_regex",
-     "value": "(\\bLIMIT\\s+5\\s+OFFSET\\s+10\\b|\\bLIMIT\\s+10\\s*,\\s*5\\b)"
-    },
-    {
      "op": "cell_set_eq",
      "path": "rows[*].id",
      "value": [
@@ -587,9 +583,13 @@
       122,
       123
      ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?id`?\\s*(ASC)?\\b"
     }
    ],
-   "notes": "  **审计补强（2026-10-16 第九轮）**：原界 `id ≥ 1` 近乎真空，`SELECT 1 AS id,'/x' AS path … LIMIT 5 OFFSET 10` 能过。补 `id ≥ 100`（本表 id ≥ 109，第三页不可能出现 <100 的 id）。  **误杀修复（2026-10-16 第九轮）**：原分别钉 `LIMIT 5` 与 `OFFSET 10`，误杀等价的 MySQL 写法 `LIMIT 10, 5`。  **第十轮审计**：原界 `id ≥ 1`（后改 `≥100`）近乎真空，`SELECT 100 AS id,'/a' AS path … LIMIT 5 OFFSET 10` 能过。intent 补「按接口 id 升序分页」后，第三页的行集被唯一确定，改钉整列集合。"
+   "notes": "  **审计补强（2026-10-16 第九轮）**：原界 `id ≥ 1` 近乎真空，`SELECT 1 AS id,'/x' AS path … LIMIT 5 OFFSET 10` 能过。补 `id ≥ 100`（本表 id ≥ 109，第三页不可能出现 <100 的 id）。  **误杀修复（2026-10-16 第九轮）**：原分别钉 `LIMIT 5` 与 `OFFSET 10`，误杀等价的 MySQL 写法 `LIMIT 10, 5`。  **第十轮审计**：原界 `id ≥ 1`（后改 `≥100`）近乎真空，`SELECT 100 AS id,'/a' AS path … LIMIT 5 OFFSET 10` 能过。intent 补「按接口 id 升序分页」后，第三页的行集被唯一确定，改钉整列集合。  **第十一轮审计**：intent 明说「按接口 id 升序分页」，但 expect 里**没有 ORDER BY 断言**，判定依赖 InnoDB 物理扫描序恰好等于 id 序（换引擎/表重建就会让参考实现自己变红）。补 ORDER BY 断言；同时删掉冗余的 LIMIT 文本断言（`cell_set_eq rows[*].id` 已完整钉死语义，它却误杀了合法的窗口分页写法）。"
   },
   {
    "id": "sql-13",
@@ -618,7 +618,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "(\\bdescription\\b\\s+IS\\s+NOT\\s+NULL\\b|NOT\\s*\\(\\s*`?description`?\\s+IS\\s+NULL\\s*\\))"
+     "value": "(\\bdescription\\b\\s+IS\\s+NOT\\s+NULL\\b|NOT\\s*\\(\\s*`?description`?\\s+IS\\s+NULL\\s*\\)|COALESCE\\s*\\(\\s*`?description`?\\s*,[^)]*\\)\\s+IS\\s+NOT\\s+NULL\\b)"
     }
    ],
    "notes": "  **误杀修复（2026-10-16 第九轮）**：原钉 `description IS NOT NULL` 拼写，误杀等价改写 `NOT (description IS NULL)`。"
@@ -719,7 +719,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bORDER\\s+BY\\s+`?project_id`?\\s+ASC\\b"
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?project_id`?\\s*(ASC)?\\b"
     },
     {
      "op": "cell_set_eq",
@@ -738,7 +738,7 @@
      "value": 6
     }
    ],
-   "notes": "  **审计补强（2026-10-16 第九轮）**：`cell_set_eq` 按**集合**比，对重复行天然失明，而 intent 明写「去重后一列」——18 行的重复结果判 ok。补 `rows_eq 6`。 **仍存的盲区**：`>` 与 `>=` 在本库输出相同（各组计数 6..11，AVG=8.0667 落在8 与 9 之间，无紧邻取值），纯数据依赖。"
+   "notes": "  **审计补强（2026-10-16 第九轮）**：`cell_set_eq` 按**集合**比，对重复行天然失明，而 intent 明写「去重后一列」——18 行的重复结果判 ok。补 `rows_eq 6`。 **仍存的盲区**：`>` 与 `>=` 在本库输出相同（各组计数 6..11，AVG=8.0667 落在8 与 9 之间，无紧邻取值），纯数据依赖。  **误杀修复（2026-10-16 第十一轮）**：原正则强制显式 `ASC`，而 sql-11 的同款正则接受省略——同一写法在两条用例上一拒一收，自相矛盾。省略 `ASC` 是模型最常见的写法之一。"
   },
   {
    "id": "sql-16",
@@ -772,7 +772,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+6\\b"
+     "value": "(\\bLIMIT\\s+6\\b|\\bLIMIT\\s+0\\s*,\\s*6\\b)"
     },
     {
      "op": "cell_all_in",
@@ -819,16 +819,32 @@
      "key_value": "DELETE",
      "path": "kind",
      "value": "write"
+    },
+    {
+     "op": "cell_set_eq",
+     "path": "rows[*].id",
+     "value": [
+      109,
+      110,
+      111,
+      112,
+      113,
+      114
+     ]
+    },
+    {
+     "op": "sql_regex",
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?id`?\\s*(ASC)?\\b"
     }
    ],
-   "notes": " **删冗余文本断言（2026-10-16 误杀语料）**：原钉 `WHEN method = 'GET' THEN 'read'`，误杀 `CASE method WHEN 'GET' THEN 'read' ELSE 'write' END`（合法 SQL）。映射正确性由 `cell_where` 在**真实行**上验证（GET→read / POST→write / PUT→write），文本层那条是冗余的。  **第十轮审计**：`WHERE method IN ('GET','POST','PUT')` 收窄结果集能把错标成 read 的 DELETE 行整个筛掉，三条 `cell_where` 仍全过。intent 补「按接口 id 升序取前 6 条」后行集唯一确定，补整列 method 集合 + `cell_where method=DELETE → kind=write`。"
+   "notes": " **删冗余文本断言（2026-10-16 误杀语料）**：原钉 `WHEN method = 'GET' THEN 'read'`，误杀 `CASE method WHEN 'GET' THEN 'read' ELSE 'write' END`（合法 SQL）。映射正确性由 `cell_where` 在**真实行**上验证（GET→read / POST→write / PUT→write），文本层那条是冗余的。  **第十轮审计**：`WHERE method IN ('GET','POST','PUT')` 收窄结果集能把错标成 read 的 DELETE 行整个筛掉，三条 `cell_where` 仍全过。intent 补「按接口 id 升序取前 6 条」后行集唯一确定，补整列 method 集合 + `cell_where method=DELETE → kind=write`。  **第十一轮审计（2026-10-16）**：只钉 `cell_set_eq rows[*].method` 对「**哪 6 行**」失明——`ORDER BY id DESC LIMIT 6` 取到 224..229 行（与 109..114 完全不相交）却全过。补 `cell_set_eq rows[*].id`。 另补 ORDER BY 断言（同 sql-12：intent 明说升序，不能只靠物理序）。"
   },
   {
    "id": "sql-17",
    "tier": "sql",
    "surface": "sql",
    "datasource_id": 4,
-   "intent": "把项目名拼上它的 code，拼成 \"name (code)\" 的形式，返回 id 和拼接结果，列名叫 label，最多 5 条。",
+   "intent": "把项目名拼上它的 code，拼成 \"name (code)\" 的形式，返回 id 和拼接结果，列名叫 label，最多 5 条。按项目 id 升序取前 5 条。",
    "expect": [
     {
      "op": "run_ok"
@@ -842,7 +858,7 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bCONCAT\\s*\\(|\\|\\|"
+     "value": "(\\bCONCAT(_WS)?\\s*\\(|\\|\\|)"
     },
     {
      "op": "sql_regex",
@@ -850,22 +866,29 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+5\\b"
+     "value": "(\\bLIMIT\\s+5\\b|\\bLIMIT\\s+0\\s*,\\s*5\\b)"
     },
     {
      "op": "sql_regex",
-     "value": "\\bCONCAT\\s*\\(\\s*`?name`?\\s*,"
+     "value": "(\\bCONCAT\\s*\\(\\s*`?name`?\\s*,|\\bCONCAT_WS\\s*\\(\\s*'[^']*'\\s*,\\s*`?name`?\\s*,)"
     },
     {
-     "op": "cell_eq",
-     "path": "rows[0].label",
+     "op": "sql_regex",
+     "value": "\\bCONCAT(_WS)?\\s*\\([^)]*\\bcode\\b"
+    },
+    {
+     "op": "cell_where",
+     "key": "id",
+     "key_value": 2,
+     "path": "label",
      "value": "授权演示 (grant-demo)"
     },
     {
      "op": "sql_regex",
-     "value": "\\bCONCAT\\s*\\([^)]*\\bcode\\b"
+     "value": "\\bORDER\\s+BY\\s+(`?\\w+`?\\s*\\.\\s*)?`?id`?\\s*(ASC)?\\b"
     }
-   ]
+   ],
+   "notes": " **第十一轮审计（2026-10-16）**：参考实现原先不带 ORDER BY 却用 `rows[0]` **位置**断言——行序只由 InnoDB 物理扫描序保证，表重建/换引擎就会让参考实现自己变红。intent 补「按项目 id 升序取前 5 条」，断言改 `cell_where id=2`（与行序无关）。"
   },
   {
    "id": "sql-18",
@@ -890,11 +913,11 @@
     },
     {
      "op": "sql_regex",
-     "value": "\\bLIMIT\\s+10\\b"
+     "value": "(\\bLIMIT\\s+10\\b|\\bLIMIT\\s+0\\s*,\\s*10\\b)"
     },
     {
      "op": "sql_regex",
-     "value": "\\bcreated_at\\b[^;]*\\b2026\\b"
+     "value": "\\bcreated_at\\b[^;]*>\\s*=?\\s*'?(202[5-9]|20[3-9]\\d)"
     },
     {
      "op": "rows_eq",

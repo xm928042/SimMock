@@ -628,6 +628,10 @@ def _template_directive_keys(template: str) -> set[str] | None:
                     continue
                 if k == "$else" and _literal_truth(node.get("$if")) is True:
                     continue
+                if k == "$switch" and isinstance(v, list):
+                    for arm in _live_switch_arms(v):
+                        walk(arm)
+                    continue
                 walk(v)
         elif isinstance(node, list):
             for x in node:
@@ -654,50 +658,61 @@ _CONST_EXPR_CHARS = set("0123456789+-*/%()[]{}<>=!&|^~,.'\" \t")
 def _const_falsy(cond: str) -> bool | None:
     """纯常量表达式求值：恒假返回 True，恒真返回 False，**无法静态判定返回 None**。
 
-    为什么需要（2026-10-16 审计实测）：`_is_literal_falsy` 原先只认字面**原子**，
-    于是 `$if: "1 == 2"` 这种纯常量恒假分支没被剪掉，里面的死 `$switch`/`$set`
-    照样满足结构断言——4 条结构断言里 3 条可这样绕。
+    ⚠️ **必须用引擎自己的求值器，不能用 Python `eval`**（2026-10-16 第十轮审计）：
+    模板的 `$if` 由 **Jinja2** 求值，而 Python 与 Jinja 的语义**不一致**——
+    最典型的是 `**` 的结合性相反（Jinja 左结合 / Python 右结合）：
 
-    **安全**：只对**字符全在白名单内**的短表达式求值，所以不含标识符、
-    不含属性访问、不含函数调用；`__builtins__` 也置空。含任何标识符
-    （如 `request.query.x`、`len([]) > 0`）一律返回 None，不引入执行面。
+        `0**0**0`  Jinja=1(真)  Python=0(假)   ← 用 Python 会判成「恒假」→ **剪错分支**
+        `2**3**2 == 512`  Jinja=False  Python=True
+
+    审计穷举 93012 条候选，980 条分歧**全部**来自 `**`。用 `_SAFE_ENV`（引擎同一个
+    沙箱环境）求值后，语义**按构造**与引擎一致，`**`/`~` 之类的差异全部消失，
+    也不再需要「含 `**` 就不判」这种把洞留在那里的权宜之计。
+
+    **安全**：先过一道**标识符闸门**——只允许字面量关键字（`true`/`false`/`none`/
+    `not`/`and`/`or`），出现任何其它标识符（`request.query.x`、`len(...)`、
+    `__import__`）立即返回 None，不引入数据访问面。沙箱本身另有一层防护。
     """
     text = cond.strip()
     if not text or len(text) > 120:
         return None
-    # ⚠️ **结合性敏感的算符一律不判**（2026-10-16 第十轮审计）：
-    # 模板的 `$if` 由 **Jinja2** 求值，本函数用 **Python eval**——两者对 `**`
-    # 的结合性相反（Jinja 左结合 / Python 右结合）：
-    #   `0**0**0`      Jinja=1(真)  Python=0(假)   ← 静态判「恒假」→ 剪错分支
-    #   `2**3**2 == 512` Jinja=False Python=True
-    # 审计穷举 93012 条候选，**980 条分歧全部含 `**`**，不含 `**` 的反例 0 条。
-    # 判错方向的代价（把活分支当死分支剪）远大于判不出的代价（少剪一个死分支），
-    # 所以这里直接放弃判定。
-    if "**" in text:
+    # 剥掉数字字面量（含 `0b0`/`0o7`/`0xFF` 前缀）——它们的字母不是标识符
+    rest = re.sub(r"0[bBoOxX][0-9a-fA-F_]+|\d[\d_]*\.?[\d_]*(?:[eE][-+]?\d+)?", "", text)
+    ids = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", rest)
+    if not all(i in _CONST_LITERALS or i in _CONST_KEYWORDS for i in ids):
         return None
-    if set(text) <= _CONST_EXPR_CHARS:
-        expr = text                                    # 路径 1：纯符号 + 十进制数字
-    else:
-        # 路径 2（2026-10-16 第九轮审计补）：`0b0` / `not true` / `not False` 这类
-        # **字面常量**原白名单不含字母 → 一律判 None → 死分支不剪，攻击者把
-        # `$switch`/`$set` 藏进 `{"$if": "not true", "$else": …}` 就能白拿结构断言
-        # （实测 T2/T3 两条都骗过）。这里放行**只含字面量关键字**的表达式：
-        # 出现任何其它标识符（`request.x`、`len(...)`）立刻返回 None。
-        # 先剥掉数字字面量（含 `0b0` / `0o7` / `0xFF` 前缀）——它们的字母不是标识符
-        rest = re.sub(r"0[bBoOxX][0-9a-fA-F_]+|\d[\d_]*\.?[\d_]*(?:[eE][-+]?\d+)?", "", text)
-        ids = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", rest)
-        if not all(i in _CONST_LITERALS or i in _CONST_KEYWORDS for i in ids):
-            return None
-        if not set(re.sub(r"[A-Za-z_][A-Za-z0-9_]*", "", rest)) <= _CONST_EXPR_CHARS:
-            return None
-        expr = re.sub(r"\b(true|false|none)\b",
-                      lambda m: _CONST_LITERALS[m.group(1)], text)
-        if not re.fullmatch(r"[\s()\[\]{}+\-*/%<>=!&|^~,.'\"\w]*", expr):
-            return None
+    if not set(re.sub(r"[A-Za-z_][A-Za-z0-9_]*", "", rest)) <= _CONST_EXPR_CHARS:
+        return None
     try:
-        return not eval(expr, {"__builtins__": {}}, {})  # noqa: S307 —— 白名单已排除标识符
+        from app.template.sandbox import _SAFE_ENV
+
+        val = _SAFE_ENV.compile_expression(text, undefined_to_none=False)()
+        return not bool(val)
     except Exception:  # noqa: BLE001 —— 求值不了就当作无法判定
         return None
+
+
+def _live_switch_arms(arms: list) -> list:
+    """`$switch` 的**活分支**：按顺序求值，第一个条件为真者胜出。
+
+    2026-10-16 第十一轮审计：死分支剪枝原先只看 `$if` 自身的字面真假，漏了
+    **「前面已经有恒真分支」** 这一整类——`[{"$if": "true", "$then": …}, {"$else": …}]`
+    里第二个分支**永远走不到**，但里面的 `$switch`/`${var}` 照样被当成活的。
+    """
+    out, matched = [], False
+    for arm in arms:
+        if matched:
+            continue                      # 前面已有恒真分支 → 后面全是死的
+        if not isinstance(arm, dict):
+            out.append(arm)
+            continue
+        t = _literal_truth(arm.get("$if")) if "$if" in arm else None
+        if t is False:
+            continue                      # 恒假分支
+        out.append(arm)
+        if t is True:
+            matched = True
+    return out
 
 
 #: 字面恒真的条件表达式
@@ -707,8 +722,8 @@ _LITERAL_TRUTHY = {"true", "1"}
 def _literal_truth(cond: Any) -> bool | None:
     """字面常量条件的真假：True/False，**无法静态判定返回 None**（运行期条件）。
 
-    `None` 这一档是**安全边界**：只有字符全在白名单里、不含任何标识符的
-    表达式才敢判；`default(request.query.x, '') == 'pro'` 一律返回 None，
+    `None` 这一档是**安全边界**：只有字符全在白名单里、不含任何标识符的表达式
+    才敢判；`default(request.query.x, '') == 'pro'` 一律返回 None，
     它的两个分支都是活的，谁都不能剪。
     """
     if cond is True:
@@ -780,11 +795,21 @@ def _template_set_vars(template: str) -> tuple[list[str], str]:
                     continue
                 if k == "$else" and _literal_truth(node.get("$if")) is True:
                     continue
+                # ⚠️ `$raw` 的值**原样输出、不求值**（`json_ast.py` 直接 deepcopy），
+                # 所以里面的 `${n}` 是**假读取**（第十一轮审计 FP-3）。不进去。
+                if k == "$raw":
+                    continue
+                if k == "$switch" and isinstance(v, list):
+                    for arm in _live_switch_arms(v):
+                        walk(arm)
+                    continue
                 if k == "$if" and isinstance(v, str):
                     exprs.append(v)
-                # 键名里也可能有读取点（第十轮审计 FN-3 的 D 类）；`$` 开头的
-                # 是指令名，不是表达式，跳过。
-                if isinstance(k, str) and not k.startswith("$"):
+                # 键名里也可能有读取点（第十轮审计 FN-3 的 D 类）——但**只有本身是
+                # 表达式模板的键名**才算（`"${n}"`）。第十一轮审计 FP-4：把**任何**
+                # 非 `$` 键名都收进来，会让 `"n": "0"` 这个普通输出字段把
+                # `$set: {n: "0"}` 伪装成「被读过」。
+                if isinstance(k, str) and not k.startswith("$") and "${" in k:
                     exprs.append(k)
                 walk(v)
         elif isinstance(node, list):
