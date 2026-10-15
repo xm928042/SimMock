@@ -289,9 +289,14 @@ async def _run_provider(session, provider_row, cases, args, cache, out_path=None
     spent = 0
 
     def payload() -> dict:
+        from benchmark.judge import JUDGE_VERSION
+
         return {"config": name, "model": provider_row.model, "stage": args.stage,
                 "surface": args.surface, "variant": args.variant or "baseline",
                 "temperature": args.temperature, "max_attempts": args.max_attempts,
+                "repeat": repeat,
+                # 口径版本：跨版本的数字**不可比**（策略 v2 硬规则）
+                "judge_version": JUDGE_VERSION,
                 "results": results, "summary": summarize(results)}
 
     repeat = max(1, getattr(args, "repeat", 1) or 1)
