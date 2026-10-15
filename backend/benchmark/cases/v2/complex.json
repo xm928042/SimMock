@@ -413,8 +413,9 @@
       },
       {
        "path": "$.orders",
-       "op": "distinct_items",
-       "sub_path": "amount"
+       "op": "distinct_count_gte",
+       "sub_path": "amount",
+       "value": 4
       },
       {
        "path": "$.orders[0].amount",
@@ -506,7 +507,7 @@
      ]
     }
    ],
-   "notes": "双探针覆盖 true/false 两侧；false 侧抓「忽略 vip 一律返回 5 条」。 **审计补强（2026-10-15）**：order_id 原先只断 type=string，写死固定串能通过——改断 uuid 形态。"
+   "notes": "双探针覆盖 true/false 两侧；false 侧抓「忽略 vip 一律返回 5 条」。 **审计补强（2026-10-15）**：order_id 原先只断 type=string，写死固定串能通过——改断 uuid 形态。 **假阴性修复（2026-10-16 第十一轮）**：`distinct_items` 要求随机值**两两不同**，对 `random_float`/faker 只是**概率**成立——生日碰撞使参考模板自己有约 **2%** 的失败率（300 次重判实测），会让基线带噪声且属**误杀**方向。改成 `distinct_count_gte`（仍能抓「整列同一常量」，不再赌不碰撞）。**与 complex-01 是同一类修复**——上一轮只改了那一条，没有横向扫描（硬规则 12）。"
   },
   {
    "id": "complex-03",

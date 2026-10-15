@@ -583,13 +583,15 @@
       },
       {
        "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "mobile"
+       "op": "distinct_count_gte",
+       "sub_path": "mobile",
+       "value": 90
       },
       {
        "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "balance"
+       "op": "distinct_count_gte",
+       "sub_path": "balance",
+       "value": 90
       },
       {
        "path": "$.users",
@@ -719,13 +721,15 @@
       },
       {
        "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "mobile"
+       "op": "distinct_count_gte",
+       "sub_path": "mobile",
+       "value": 90
       },
       {
        "path": "$.users",
-       "op": "distinct_items",
-       "sub_path": "balance"
+       "op": "distinct_count_gte",
+       "sub_path": "balance",
+       "value": 90
       },
       {
        "path": "$.users",
@@ -748,7 +752,7 @@
      ]
     }
    ],
-   "notes": "大数组 + 四字段。末元素也断，抓「只生成了首条」。100 条是 max_tokens 截断的经典触发点。 **审计补强（2026-10-15）**：加同上下文双探针 + distinct 断 `$.users[0].id` 两次不同——随机短 uuid 写成常量会被抓住。",
+   "notes": "大数组 + 四字段。末元素也断，抓「只生成了首条」。100 条是 max_tokens 截断的经典触发点。 **审计补强（2026-10-15）**：加同上下文双探针 + distinct 断 `$.users[0].id` 两次不同——随机短 uuid 写成常量会被抓住。 **假阴性修复（2026-10-16 第十一轮）**：`distinct_items` 要求随机值**两两不同**，对 `random_float`/faker 只是**概率**成立——生日碰撞使参考模板自己有约 **2%** 的失败率（300 次重判实测），会让基线带噪声且属**误杀**方向。改成 `distinct_count_gte`（仍能抓「整列同一常量」，不再赌不碰撞）。**与 complex-01 是同一类修复**——上一轮只改了那一条，没有横向扫描（硬规则 12）。",
    "cross_probes": [
     {
      "op": "distinct",
