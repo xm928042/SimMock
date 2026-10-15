@@ -188,6 +188,14 @@
         "op": "eq",
         "value": 8
        }
+      },
+      {
+       "path": "$.gifts",
+       "op": "exact_items",
+       "fields": [
+        "name",
+        "amount"
+       ]
       }
      ]
     }

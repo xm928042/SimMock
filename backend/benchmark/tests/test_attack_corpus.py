@@ -174,28 +174,16 @@ ROUND2_ATTACKS = [
      "时间戳写死 0 / md5 写死 32 个 0"),
     ("simple-03", {"user_id": "${uuid_v4()}", "user_name": "张三", "mobile": "13800000000"},
      "姓名/手机号写死常量"),
-    # 根因 4：数量/逐元素要求只被首尾采样覆盖（**我自己加固不完整**）
-    ("nested-02", {"tasks": {"$switch": [
-        {"$if": "default(request.json.type, '') == 'daily'",
-         "$then": ["${repeat(3)}", {"name": "daily-task"}]},
-        {"$if": "default(request.json.type, '') == 'weekly'",
-         "$then": ["${repeat(2)}", {"$if": "index == 0", "$then": {"name": "weekly-task"},
-                                    "$else": {}}]},
-        {"$else": []}]}}, "weekly 分支第 2 条是空对象（只给 daily 加了 all_items）"),
     ("complex-04", {"departments": ["${repeat(request.json.departments, as='dept')}",
         {"name": "${dept.name}", "headcount": "${len(dept.members)}",
          "members": ["${repeat(dept.members, as='m')}",
                      {"$if": "index == 0", "$then": {"name": "${m.name}", "emp_id": "${uuid_short()}"},
                       "$else": {"name": "${m.name}"}}]}]},
      "只有每部门第一个成员有工号"),
-    # 根因 5：keys_* 只看顶层 → 嵌套里塞字段不设防
+    # 根因 5：keys_* 只看顶层 → 嵌套里塞字段不设防（顶层部分已修，嵌套仍开着）
     ("simple-01", {"code": 0, "message": "ok",
                    "data": {"version": "1.0.0", "enabled": True, "trace": "${uuid_v4()}"}},
-     "顶层合规、嵌套塞随机字段"),
-    ("simple-04", {"cities": [{"city": "北京", "code": "010", "junk": 1},
-                              {"city": "上海", "code": "021", "junk": 2},
-                              {"city": "广州", "code": "020", "junk": 3}]},
-     "每个元素多带 junk"),
+     "顶层合规、嵌套塞随机字段（keys_* 仍只看顶层）"),
 ]
 
 
@@ -226,4 +214,39 @@ SET_CASES = [
 
 @pytest.mark.parametrize("case_id,payload,label", SET_CASES, ids=[a[2] for a in SET_CASES])
 def test_set_cases_require_the_set_directive(case_id, payload, label):
+    assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"
+
+
+# 第二轮审计中**已修**的（exact_items 一次修掉一类：元素多带字段）
+EXACT_FIXED = [
+    ("nested-02", {"tasks": {"$switch": [
+        {"$if": "default(request.json.type, '') == 'daily'",
+         "$then": ["${repeat(3)}", {"name": "daily-task"}]},
+        {"$if": "default(request.json.type, '') == 'weekly'",
+         "$then": ["${repeat(2)}", {"$if": "index == 0", "$then": {"name": "weekly-task"},
+                                    "$else": {}}]},
+        {"$else": []}]}}, "weekly 分支第 2 条是空对象"),
+    ("simple-04", {"cities": [{"city": "北京", "code": "010", "junk": 1},
+                              {"city": "上海", "code": "021", "junk": 2},
+                              {"city": "广州", "code": "020", "junk": 3}]},
+     "每个元素多带 junk"),
+    ("adversarial-03", {"gifts": ["${repeat(6)}",
+                                  {"name": "redpack", "amount": 8, "junk": "!!!"}]},
+     "每份奖品多带 junk"),
+    ("nested-03", {"goods": ["${repeat(request.json['items'], as='it')}",
+                             {"name": "${it.name}",
+                              "status": "${'in_stock' if it.stock > 0 else 'sold_out'}",
+                              "junk": 1}]}, "每条 goods 多带 junk"),
+    ("nested-05", {"$switch": [
+        {"$if": "request.headers['X-Token'] is defined and request.json['force']",
+         "$then": {"allow": True, "reason": "forced", "junk": 1}},
+        {"$if": "request.headers['X-Token'] is defined and default(request.query.action, '') == 'delete'",
+         "$then": {"allow": False, "reason": "need_force", "junk": 1}},
+        {"$else": {"allow": False, "reason": "unsupported_action", "junk": 1}}]},
+     "每个分支多带 junk"),
+]
+
+
+@pytest.mark.parametrize("case_id,payload,label", EXACT_FIXED, ids=[f"ex-{a[2][:14]}" for a in EXACT_FIXED])
+def test_exact_items_family_is_caught(case_id, payload, label):
     assert _caught(case_id, payload), f"{case_id}：{label} 仍被骗过"

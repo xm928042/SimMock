@@ -153,3 +153,49 @@ def test_distinct_items_rejects_non_array():
     ok, _ = check_assert({"orders": {}}, {
         "path": "$.orders", "op": "distinct_items", "sub_path": "id"})
     assert ok is False
+
+
+# ---------- 根因 5：元素多带字段（第二轮审计，7 个用例） ----------
+
+def test_exact_items_catches_an_extra_junk_field():
+    """实测攻击：每个元素多带 `"junk": 1`——`all_items` 只看指定字段，抓不到。"""
+    doc = {"gifts": [{"name": "redpack", "amount": 8, "junk": "!!!"}]}
+    ok, detail = check_assert(doc, {"path": "$.gifts", "op": "exact_items",
+                                    "fields": ["name", "amount"]})
+    assert ok is False
+    assert "junk" in detail
+
+
+def test_exact_items_catches_a_missing_field():
+    doc = {"gifts": [{"name": "redpack"}]}
+    ok, detail = check_assert(doc, {"path": "$.gifts", "op": "exact_items",
+                                    "fields": ["name", "amount"]})
+    assert ok is False
+    assert "amount" in detail
+
+
+def test_exact_items_passes_on_exact_elements():
+    doc = {"gifts": [{"name": "a", "amount": 1}, {"name": "b", "amount": 2}]}
+    assert check_assert(doc, {"path": "$.gifts", "op": "exact_items",
+                              "fields": ["name", "amount"]})[0] is True
+
+
+def test_exact_items_fails_on_empty_array():
+    """空数组上「每个元素都恰好这些字段」永真——显式失败。"""
+    ok, detail = check_assert({"gifts": []}, {"path": "$.gifts", "op": "exact_items",
+                                              "fields": ["name"]})
+    assert ok is False
+    assert "空" in detail
+
+
+def test_exact_items_rejects_a_non_object_element():
+    ok, _ = check_assert({"gifts": [1, 2]}, {"path": "$.gifts", "op": "exact_items",
+                                             "fields": ["name"]})
+    assert ok is False
+
+
+def test_exact_items_requires_a_non_empty_field_list():
+    ok, detail = check_assert({"gifts": [{"a": 1}]}, {"path": "$.gifts", "op": "exact_items",
+                                                      "fields": []})
+    assert ok is False
+    assert "配置错误" in detail

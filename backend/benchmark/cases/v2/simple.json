@@ -306,6 +306,14 @@
         "op": "regex",
         "value": "^0\\d{2}$"
        }
+      },
+      {
+       "path": "$.cities",
+       "op": "exact_items",
+       "fields": [
+        "city",
+        "code"
+       ]
       }
      ]
     }

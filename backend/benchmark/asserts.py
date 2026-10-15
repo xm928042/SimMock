@@ -304,6 +304,27 @@ def check_assert(doc: Any, spec: dict) -> tuple[bool, str]:
                 False, f"多出不该有的键：{extra}（实际键 {sorted(got)}）")
         return (True, "") if not extra and not missing else (
             False, f"键集合不符：多出 {extra}，缺少 {missing}")
+    if op == "exact_items":
+        # 根因 5（第二轮审计，实测复现）：`all_items` 只查指定 `sub_path`，
+        # 于是「每个元素多带一个 junk 字段」在所有用例上都通过。
+        # 这条要求每个元素的键集合**恰好**等于 fields。
+        if not isinstance(actual, list):
+            return False, f"exact_items 的 path 必须指向数组：实际 {_json_type(actual)}"
+        if not actual:
+            return False, f"数组为空，exact_items 无意义：{path}"
+        fields = spec.get("fields")
+        if not isinstance(fields, (list, tuple)) or not fields or \
+                not all(isinstance(f, str) for f in fields):
+            return False, f"exact_items 需要非空字符串列表 fields（配置错误）：{fields!r}"
+        want = set(fields)
+        for i, elem in enumerate(actual):
+            if not isinstance(elem, dict):
+                return False, f"{path}[{i}] 不是对象：{_json_type(elem)}"
+            got = set(elem.keys())
+            extra, missing = sorted(got - want), sorted(want - got)
+            if extra or missing:
+                return False, f"{path}[{i}] 字段集合不符：多出 {extra}，缺少 {missing}"
+        return True, ""
     if op == "distinct_items":
         # 数组元素之间两两不同。补 all_items 的盲区：5 条订单全是同一个**合法**常量
         # 对象时，all_items 逐条都过（审计 A1 的 complex-02 攻击）。

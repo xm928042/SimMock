@@ -51,6 +51,14 @@
       {
        "path": "$.discount",
        "op": "absent"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "currency",
+        "region"
+       ]
       }
      ]
     },
@@ -96,6 +104,14 @@
       {
        "path": "$.discount",
        "op": "absent"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "currency",
+        "region"
+       ]
       }
      ]
     }
@@ -152,6 +168,13 @@
         "op": "eq",
         "value": "daily-task"
        }
+      },
+      {
+       "path": "$.tasks",
+       "op": "exact_items",
+       "fields": [
+        "name"
+       ]
       }
      ]
     },
@@ -174,6 +197,13 @@
        "path": "$.tasks[0].name",
        "op": "eq",
        "value": "weekly-task"
+      },
+      {
+       "path": "$.tasks",
+       "op": "exact_items",
+       "fields": [
+        "name"
+       ]
       }
      ]
     },
@@ -247,6 +277,14 @@
        "path": "$.goods[1].status",
        "op": "eq",
        "value": "sold_out"
+      },
+      {
+       "path": "$.goods",
+       "op": "exact_items",
+       "fields": [
+        "name",
+        "status"
+       ]
       }
      ]
     },
@@ -293,6 +331,14 @@
        "path": "$.goods[1].status",
        "op": "eq",
        "value": "in_stock"
+      },
+      {
+       "path": "$.goods",
+       "op": "exact_items",
+       "fields": [
+        "name",
+        "status"
+       ]
       }
      ]
     },
@@ -320,6 +366,14 @@
        "path": "$.goods[0].status",
        "op": "eq",
        "value": "in_stock"
+      },
+      {
+       "path": "$.goods",
+       "op": "exact_items",
+       "fields": [
+        "name",
+        "status"
+       ]
       }
      ]
     }
@@ -467,6 +521,14 @@
        "path": "$.reason",
        "op": "eq",
        "value": "forced"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "allow",
+        "reason"
+       ]
       }
      ]
     },
@@ -495,6 +557,14 @@
        "path": "$.reason",
        "op": "eq",
        "value": "need_force"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "allow",
+        "reason"
+       ]
       }
      ]
     },
@@ -520,6 +590,14 @@
        "path": "$.reason",
        "op": "eq",
        "value": "unauthorized"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "allow",
+        "reason"
+       ]
       }
      ]
     },
@@ -548,6 +626,14 @@
        "path": "$.reason",
        "op": "eq",
        "value": "unsupported_action"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "allow",
+        "reason"
+       ]
       }
      ]
     }
@@ -731,6 +817,15 @@
        "path": "$.message",
        "op": "eq",
        "value": "系统维护中"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "status",
+        "message",
+        "new_feature"
+       ]
       }
      ]
     },
@@ -759,6 +854,15 @@
        "path": "$.new_feature",
        "op": "eq",
        "value": true
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "status",
+        "message",
+        "new_feature"
+       ]
       }
      ]
     },
@@ -786,6 +890,15 @@
       {
        "path": "$.new_feature",
        "op": "absent"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "status",
+        "message",
+        "new_feature"
+       ]
       }
      ]
     },
@@ -814,6 +927,15 @@
        "path": "$.message",
        "op": "eq",
        "value": "紧急维护：02:00-04:00"
+      },
+      {
+       "path": "$",
+       "op": "keys_subset",
+       "value": [
+        "status",
+        "message",
+        "new_feature"
+       ]
       }
      ]
     }
