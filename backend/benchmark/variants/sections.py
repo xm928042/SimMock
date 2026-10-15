@@ -143,12 +143,19 @@ _FEW_SHOT_POOL: dict[str, str] = {
 
 
 def _few_shot_section(spec: dict | None = None) -> str:
-    """few-shot 示例段。spec 未指定时返回空串（基线不变）。"""
-    if not spec:
+    """few-shot 示例段。**默认就有**（2026-10-15 起是生产提示词的一部分，
+    见 `app/services/ai_assist.py::_FEW_SHOT_SECTION`）。
+
+    实验 1 验证有效（三模型 one_shot 全升、final 无一退化），所以从「候选变体」
+    变成「默认配置」。要 A/B **去掉**它，用 `{"disable": ["few_shot"]}`。
+    """
+    if spec and spec.get("disable") and "few_shot" in spec["disable"]:
         return ""
-    keys = spec if isinstance(spec, list) else spec.get("few_shot") or []
-    if not keys:
-        return ""
+    # ⚠️ 默认顺序必须与**测出来的那个**一致（fewshot.json 的顺序），
+    # 不能用 dict 插入顺序——两者不同，会让生产与变体逐字不一致。
+    keys = (spec or {}).get("few_shot") or [
+        "conditional_header", "conditional_field_removed",
+        "missing_field_default", "vars_conditional"]
     picked = [_FEW_SHOT_POOL[k] for k in keys if k in _FEW_SHOT_POOL]
     if not picked:
         return ""
@@ -165,8 +172,7 @@ def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
     """
     parts = dict(sections)
     disable = set(spec.get("disable") or []) - set(NEVER_DISABLE)
-    if spec.get("few_shot"):
-        parts["few_shot"] = _few_shot_section(spec)
+    parts["few_shot"] = _few_shot_section(spec)
     parts["field_defaults"] = _field_defaults_section(spec)
     if spec.get("compact_fn_catalog"):
         parts["protocol"] = _compact_catalog(

@@ -109,15 +109,17 @@ def test_hits_variant_keeps_protocol_intact_but_shrinks_catalog():
     assert len(compact) < len(proto) * 0.5, "只有目录段被压缩"
 
 
-def test_few_shot_section_is_empty_by_default():
-    """few_shot 默认必须为空——否则基线会被悄悄改变。"""
-    from app.services.ai_assist import build_system_prompt
+def test_few_shot_section_is_present_by_default_and_can_be_disabled():
+    """2026-10-15 起 few-shot 段是**生产提示词的一部分**（实验 1 验证有效后落地），
+    所以默认非空；要 A/B 去掉它用 `{"disable": ["few_shot"]}`。
 
-    from benchmark.variants.sections import DEFAULT_ORDER, apply_variant, render_sections
-    parts = render_sections(intent="注册响应", ui_lang="zh", mode="json")
-    assert parts["few_shot"] == ""
-    out = apply_variant(parts, {"order": list(DEFAULT_ORDER)})
-    assert out == build_system_prompt(intent="注册响应", ui_lang="zh", mode="json")
+    原测试断言「默认为空」——那是落地前的行为，已随落地更新。
+    """
+    from benchmark.variants.sections import _few_shot_section
+
+    assert _few_shot_section(spec=None).strip(), "默认应当带示例（已落地生产）"
+    assert not _few_shot_section(spec={"disable": ["few_shot"]}), "disable 后应为空"
+    assert not _few_shot_section(spec={"few_shot": ["不存在的示例"]}), "未知示例名应退化成空"
 
 
 def test_few_shot_spec_injects_examples():
@@ -219,3 +221,21 @@ def test_missing_field_default_example_satisfies_its_own_stated_requirement():
         assert ("sorted_by" in out) is want_sorted, (
             f"query={query} 期望 sorted_by {'存在' if want_sorted else '**不存在**'}，"
             f"实际 {out}——示例在「不该给」时给了空字符串，会教坏模型")
+
+
+def test_production_few_shot_section_matches_the_tested_variant():
+    """**发你测过的那一份**：生产的 few-shot 段必须与实验 1 的变体逐字一致，
+    **顺序也要一致**（实测时用的是 fewshot.json 的顺序，不是 dict 插入顺序——
+    两者不同，我落地时正好踩到过）。"""
+    from app.services.ai_assist import _FEW_SHOT_SECTION
+    from benchmark.variants.sections import _few_shot_section
+
+    assert _FEW_SHOT_SECTION == _few_shot_section(spec=None), "生产与变体漂移了"
+    # 顺序守卫：示例出现的先后必须与 fewshot.json 一致
+    import json as _json
+    from pathlib import Path as _P
+
+    keys = _json.loads((_P(__file__).resolve().parent.parent
+                        / "variants" / "fewshot.json").read_text())["few_shot"]
+    pos = [_FEW_SHOT_SECTION.find(k.replace("_", " ")[:6]) for k in keys]
+    assert pos == sorted(pos), f"示例顺序与 fewshot.json 不一致：{list(zip(keys, pos))}"

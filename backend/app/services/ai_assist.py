@@ -853,6 +853,43 @@ _FIELD_DEFAULTS_SECTION = """## 请求字段的兜底（重要，写错会让整
 """
 
 
+#: few-shot 示例段（实验 1 验证有效，2026-10-15 落地）。
+#:
+#: 实测（口径 2.7，三模型）：final 无一退化、one_shot 三模型全升
+#: （+6.7 / +3.3 / +20.0pp），token 中性偏降；Kimi +23.3pp 超过其 6.7pp 噪声底、
+#: 7 条翻转全正 0 负。
+#:
+#: ⚠️ **位置与示例文本必须与测出来的形态逐字一致**——插在 `_knowledge_section`
+#: 与 `_tail_section` 之间（`DEFAULT_ORDER` 里 `few_shot` 就在那个位置）。
+#: 改位置等于换成一个没测过的形态。
+#:
+#: ⚠️ **示例自己必须满足它声称的需求**：本段里的 `missing_field_default` 曾写成
+#: `... == 'price' and 'price' or ''`，条件不成立时返回**空字符串**（键仍存在），
+#: 而它声称的是「sort 等于 price 时**多给** sorted_by」——实测 GLM 照抄后
+#: `nested-10` 从三次全过变成三次全挂。改对之后该回归消失，Kimi 还从 +16.7pp
+#: 升到 +23.3pp。**这是「我写的标准答案自己是错的」第二次踩坑（第一次是 A5 的
+#: 参考模板）**，已有守卫 `test_missing_field_default_example_satisfies_its_own_stated_requirement`。
+_FEW_SHOT_SECTION = """## 参考示例（同类需求的标准写法）
+需求：请求头 X-Vip 为 true 时返回 tier=vip，否则 tier=normal
+输出：{"$if": "request.headers['X-Vip'] == 'true'", "$then": {"tier": "vip"}, "$else": {"tier": "normal"}}
+
+需求：query 的 channel 是 app 时每条多给 push_id，否则不给这个字段
+输出（注意：要保留的字段分别写进两个分支，$if 不能与普通键并列）：
+{"items": ["${repeat(default(request.query.count, 3))}", {"$if": "request.query.channel == 'app'", "$then": {"seq": "${index1}", "push_id": "${uuid_short()}"}, "$else": {"seq": "${index1}"}}]}
+
+需求：query 的 keyword 缺失时用 all，sort 等于 price 时多给 sorted_by
+输出（可能缺失的字段一律 default() 兜底；**条件性字段用 $if 对象，条件不成立时整个键不出现**）：
+{"keyword": "${default(request.query.keyword, 'all')}", "sorted_by": {"$if": "default(request.query.sort, '') == 'price'", "$then": "price"}}
+
+需求：全局变量 service_mode 是 maintenance 时返回 status=down 与 message；
+否则 status=up，且当接口变量 feature_flag 是 on 时多给 new_feature
+输出（注意：vars.global 与 vars.interface 是**两个层级**，不要互相改写；
+每个分支都要写完整字段，$if 不能与普通键并列）：
+{"$if": "vars.global.service_mode == 'maintenance'", "$then": {"status": "down", "message": "${vars.global.maintenance_msg}"}, "$else": {"$if": "vars.interface.feature_flag == 'on'", "$then": {"status": "up", "new_feature": true}, "$else": {"status": "up"}}}
+
+"""
+
+
 def build_system_prompt(intent: str = "", knowledge_text: str = "",
                         ui_lang: str = "zh", mode: str = "json") -> str:
     """系统提示词（2026-08-31 知识检索版；2026-10-15 段落化）。
@@ -875,6 +912,7 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
         _protocol_section(scan, ui_lang)
         + _fn_details_section(scan)
         + _knowledge_section(scan)
+        + _FEW_SHOT_SECTION
         + _tail_section()
         + _mode_note_section(mode)
         # 尾段追加：与实验 2 测出来的形态保持一致（位置也换了就是换了个没测过的形态）

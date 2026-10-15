@@ -6,6 +6,10 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v2.8：**生产提示词又变了**（2026-10-15）——落地实验 1 的 4 条 few-shot 示例
+  （插在 knowledge 与 tail 之间，与测出来的形态逐字一致）。三模型 one_shot 全升、
+  final 无一退化、token 中性偏降；Kimi +23.3pp 超噪声底、7 条翻转全正。
+  ⚠️ 与 2.5/2.6 同样：版本号覆盖**被测配置**（判定层 + 生产提示词）。
 - v2.7：**用例又变了**（2026-10-15）——补「字段省略」探针（A9：探针没变化过的
   维度判定层看不见，占现实威胁模型漏判的 73%）+ multidim-02 补 $.size 断言。
   加了一条结构守卫：intent 有条件句的用例，探针集必须至少省略一个输入字段。
@@ -45,7 +49,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "2.7"
+JUDGE_VERSION = "2.8"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(
