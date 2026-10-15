@@ -1142,10 +1142,13 @@ def build_sql_system_prompt() -> str:
 4. 结果确定性优先：加合理 LIMIT（默认不超过 50），列明需要的列而不是 SELECT *
 5. 过滤条件里的参数用具体示例值即可（运行时由使用者按需调整）
 6. **列名就是需求里点名的那个名字**（实测三模型全挂的一条，2026-10-15）：
-   - 需求说「返回项目 id」，输出列名就必须是 `id`——`project_id`、`p.id`、`api_id`
-     都不算；JOIN / GROUP BY 里用 `AS` 显式命名：`project_id AS id`
-   - **不要加表名/前缀**（`api_path`、`project_name` 都不对），也不要多给没点名的列
-   - 需求点了几个列就返回几个，顺序按需求里说的来
+   - 需求说「返回项目 id」，输出列名就必须是 `id`；**只写 `project_id` 或
+     `api_id` 不算**，要写成 `project_id AS id`（`AS` 只写在 SELECT 列表里）
+   - **除需求点名的名字外，不要自己加前缀**（`api_path`、`project_name` 这类不对）；
+     需求本身点名 `project_id` 时就照写，不要改成 `id`
+   - 需求点了几个列就返回几个，**不要多给没点名的列**
+   - ⚠️ **`GROUP BY` 一律写原列名**，不要写 SELECT 里的别名——写了会撞上同名列，
+     MySQL 只给 Warning 却**静默换了分组语义**（实测：15 行变 50 行）
 """
 
 
@@ -1584,6 +1587,27 @@ def normalize_template(template: str) -> str:
     return _EXPR_SPAN.sub(lambda m: _fix(m.group(0)), template)
 
 
+
+def _shielded_text(template: str) -> str:
+    """屏蔽「引擎不求值」的区域，供纯文本规则扫描用。
+
+    - `$${` 是转义，渲染出字面量 `${`，里面不是表达式
+    - `$raw` 的值原样输出，引擎不求值
+
+    2026-10-15 审计发现：`lint_request_double_dot` 与 `lint_request_quote` 原先跑在
+    **未屏蔽**的文本上，于是 `$${request..x}` / `{"$raw": "...request..x..."}` 这类
+    渲染正常的字面文案被误拒——同一位置的另 4 条规则都走了屏蔽，结论相反。
+    """
+    out = re.sub(r"\$\$\{[^}]*\}", "\x00ESC\x00", template)
+    try:
+        doc = json.loads(template)
+    except Exception:  # noqa: BLE001 —— text 模板不是 JSON
+        return out
+    for raw in _iter_raw_values(doc):
+        if isinstance(raw, str) and raw:
+            out = out.replace(raw, " ")
+    return out
+
 def lint_template(template: str, mode: str = "json") -> str | None:
     """渲染前强校验：规则扫描历史高发语法错误，命中返回精准错误消息。
 
@@ -1597,8 +1621,11 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     于是 5/5 真实 text 模板被误拒——连 `assist` 自己喂给模型的 text few-shot
     示例都被拒，而引擎全部渲染正常。text 模式因此 100% 生成失败。
     """
-    # 只扫 `${}` 内：字面文案里的 `request..` 不是语法错误（引擎也不改它）
-    _expr_text = " ".join(_EXPR_SPAN.findall(template))
+    # 只扫 `${}` 内：字面文案里的 `request..` 不是语法错误（引擎也不改它）。
+    # ⚠️ 还要**屏蔽引擎不求值的区域**（`$raw` 的值、`$${` 转义）——实测
+    # `$${request..x}` / `{"$raw": "...request..x..."}` 渲染正常却被误拒，
+    # 而同一位置的另 4 条规则都走了屏蔽，结论相反（2026-10-15 审计发现）。
+    _expr_text = " ".join(_EXPR_SPAN.findall(_shielded_text(template)))
     bad_double = re.findall(r"\brequest\.\.[A-Za-z_][A-Za-z0-9_]*", _expr_text)
     if bad_double:
         frag = bad_double[0]
@@ -1608,7 +1635,7 @@ def lint_template(template: str, mode: str = "json") -> str | None:
             f"漏写一级容器名（json/headers/query/form）。正确写法：`{fixed}`。"
             "请全文搜索 request.. 并全部按此修正"
         )
-    bad_quote = re.findall(r"\brequest\.[\"'][A-Za-z_][A-Za-z0-9_]*", template)
+    bad_quote = re.findall(r"\brequest\.[\"'][A-Za-z_][A-Za-z0-9_]*", _shielded_text(template))
     if bad_quote:
         frag = bad_quote[0]
         key = re.search("[\"']([A-Za-z_][A-Za-z0-9_]*)", frag).group(1)
@@ -1647,11 +1674,7 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     # 纯文本规则扫描用文本：屏蔽「引擎不求值」的区域，避免误伤（2026-10-15 三轮对抗验证）
     #   - `$${` 是转义，渲染出字面量 `${`，里面的内容不是表达式
     #   - `$raw` 的值原样输出，引擎不求值
-    _scan_text = re.sub(r"\$\$\{[^}]*\}", "\x00ESC\x00", template)
-    if _parsed is not None:
-        for _raw in _iter_raw_values(_parsed):
-            if isinstance(_raw, str) and _raw:
-                _scan_text = _scan_text.replace(_raw, " ")
+    _scan_text = _shielded_text(template)
 
     # 2) request.<容器>.<dict方法> 撞上 Python dict 的同名方法，取到方法对象而非字段。
     #    实测：request.query.items（query 参数名叫 items）是现实可遇的，不能只看 json。

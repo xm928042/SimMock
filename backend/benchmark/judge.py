@@ -6,6 +6,11 @@
 - v2.3：探针加固（all_items 全元素覆盖 / distinct_items / gt-gte-lt-lte /
   keys_subset-keys_eq）+ lint 按 mode 生效 + faker_locale 显式钉住。
   用例文件改了 → 跨版本数字不可比（审计 A1：v2.2 对「漏条件/差一边界」结构性失明）
+- v3.3：**两处生产提示词/lint 修了**（2026-10-15，均来自「审落地产物」的审计）——
+  ① SQL 规则 6 删掉事实错误（`p.id` 的列名其实就是 `id`）与危险措辞
+  （「GROUP BY 里用 AS」会让 MySQL 静默换分组语义）；
+  ② `lint_request_double_dot` / `lint_request_quote` 改走屏蔽后的文本
+  （原先对 `$${` 转义与 `$raw` 值误拒，与同位置另 4 条规则结论相反）。
 - v3.2：**few-shot 示例改了**（2026-10-15）——三条示例原先直接取字段，
   字段/vars 缺失时整份渲染失败，与紧随其后的兜底段**自相矛盾**
   （用信号更强的 few-shot 教了尾段禁止的写法）。全部改用 default() 兜底，
@@ -65,7 +70,7 @@ from typing import Any
 from benchmark.reference import BENCH_FAKER_LOCALE
 from benchmark.asserts import PathError, check_assert, check_cross_probe
 
-JUDGE_VERSION = "3.2"
+JUDGE_VERSION = "3.3"
 
 # SQL 里「不是可执行骨架」的部分：字符串字面量、标识符引号、三种注释
 _SQL_NOISE_RE = re.compile(

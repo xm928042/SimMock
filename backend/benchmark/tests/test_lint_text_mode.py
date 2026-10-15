@@ -71,3 +71,27 @@ def test_every_lint_template_call_site_passes_mode():
                 kw = {k.arg for k in n.keywords}
                 assert "mode" in kw, f"{rel}:{n.lineno} 的 lint_template 没传 mode"
     assert found >= 3, f"只找到 {found} 个调用点，预期至少 3（改名了？）"
+
+
+def test_engine_never_evaluates_escapes_and_raw_values():
+    """**引擎不求值的区域不该被任何 lint 规则误拒。**
+
+    2026-10-15 审计发现：`lint_request_double_dot` 与 `lint_request_quote` 原先跑在
+    **未屏蔽**的文本上，于是 `$${request..x}` / `{"$raw": "...request..x..."}`
+    这类渲染正常的字面文案被误拒——而同一位置的另 4 条规则都走了屏蔽，结论相反。
+    """
+    from app.services.ai_assist import lint_template
+    from app.template.engine import render_text
+
+    # `$${` 是转义：渲染出字面量 `${`，里面不是表达式
+    for t in ["<div>$${request..x}</div>", "<div>$${request.'x'}</div>"]:
+        assert not lint_template(t, mode="text"), f"{t!r} 引擎不求值，不该被拒"
+        assert "request.." in render_text(t, {"request": {"json": {}, "query": {}, "headers": {}}})
+
+    # `$raw` 的值原样输出，引擎不求值
+    t = '{"$raw": "<div>${request..x}</div>"}'
+    assert not lint_template(t, mode="json"), "$raw 的值引擎不求值，不该被拒"
+
+    # 对照：**真的**在 `${}` 里的双点号，两条规则都仍要拦
+    assert lint_template('{"a": "${request..x}"}', mode="json")
+    assert lint_template('{"a": "${request.\'x\'}"}', mode="json")
