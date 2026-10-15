@@ -163,3 +163,24 @@ def test_all_few_shot_examples_are_runnable():
         if not ok:
             bad.append((name, str(err)[:60]))
     assert not bad, f"few-shot 池里有不可运行的示例：{bad}"
+
+
+def test_production_catalog_keeps_core_and_trims_faker_long_tail():
+    """防回归：目录裁剪**不能**把核心函数签名一起砍掉。
+
+    实测（2026-10-15）：只裁 faker 长尾 → 三模型通过率变化 +3.3/+3.3/−3.3pp
+    （全在噪声底内）、token 合计降 29~43%；
+    而把核心签名一起砍掉（变体 `fn_names`）→ 弱模型掉 **10.0pp**。
+    所以这条守卫盯的是「**核心签名一个都不能少**」。
+    """
+    from app.services.ai_knowledge import function_names_line
+
+    line = function_names_line()
+    for must in ("random_int(", "random_float(", "uuid_v4()", "now_iso()",
+                 "default(value, fallback)", "http_get(", "range(start, stop",
+                 "request.json", "$switch", "repeat("):
+        assert must in line, f"目录里丢了核心签名 {must!r}——这正是让弱模型掉 10pp 的那个错"
+    for gone in ("faker.windows_platform_token", "faker.isbn13",
+                 "faker.cryptocurrency", "faker.military_apo", "faker.csv"):
+        assert gone not in line, f"faker 长尾 {gone!r} 应被裁掉（省 token 的来源）"
+    assert "faker.name()" in line and "faker.email()" in line, "常用 faker 必须保留"

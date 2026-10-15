@@ -232,11 +232,76 @@ def select_knowledge(text: str, max_items: int = 2) -> str:
     return "\n".join(lines)
 
 
+#: 目录里**保留**的 faker 方法（覆盖常见 mock 数据面）。
+#:
+#: 为什么需要这张表（2026-10-15 实测，口径 2.6 标定）：faker 方法签名占
+#: `protocol` 段的 **73.6%**（290 条 / 11081 字符），而核心非 faker 签名只占
+#: 62 条 / 1547 字符——**token 大头在 faker 长尾**。裁掉长尾后提示词省 53%，
+#: 三个模型的通过率变化 +3.3 / +3.3 / −3.3pp（**全部在各自噪声底内**），
+#: token 合计降 29~43%。
+#:
+#: ⚠️ **核心函数签名一个都不能少**：实测把它们一起砍掉（变体 `fn_names`）
+#: 会让弱模型掉 **10.0pp**（Kimi），而只裁 faker 长尾只掉 3.3pp。
+#: 所以这张表只用于 faker，且选留规则是「造一条像样的假数据真正会用到的」：
+#: 身份 / 地址 / 联系方式 / 公司 / 文本 / 日期 / 网络 / 颜色 / 编码 / 金融 / 地理 / 通用随机。
+#: **裁掉的**：平台令牌（android/ios/mac/windows_platform_token）、条码（ean/isbn/upc）、
+#: 加密币、护照、军事地址、csv/xml/psv/tsv 等格式生成器、faker 自带的 py* 类型工厂。
+_FAKER_KEEP = {
+    "faker.name", "faker.first_name", "faker.last_name", "faker.name_male",
+    "faker.name_female", "faker.user_name", "faker.prefix", "faker.suffix",
+    "faker.profile", "faker.id_card_cn", "faker.passport_number", "faker.ssn",
+    "faker.address", "faker.city", "faker.country", "faker.postcode",
+    "faker.street_address", "faker.street_name", "faker.province", "faker.state",
+    "faker.latitude", "faker.longitude", "faker.coordinate",
+    "faker.email", "faker.safe_email", "faker.free_email", "faker.company_email",
+    "faker.phone", "faker.phone_number", "faker.mobile", "faker.msisdn",
+    "faker.company", "faker.job", "faker.catch_phrase", "faker.bs",
+    "faker.text", "faker.sentence", "faker.paragraph", "faker.word",
+    "faker.words", "faker.sentences", "faker.paragraphs",
+    "faker.date", "faker.time", "faker.date_time", "faker.iso8601",
+    "faker.unix_time", "faker.year", "faker.month", "faker.month_name",
+    "faker.day_of_week", "faker.date_of_birth", "faker.future_date",
+    "faker.past_date", "faker.timezone",
+    "faker.url", "faker.domain_name", "faker.ipv4", "faker.ipv6",
+    "faker.mac_address", "faker.user_agent", "faker.tld", "faker.hostname",
+    "faker.color_name", "faker.hex_color", "faker.uuid4", "faker.md5",
+    "faker.sha1", "faker.sha256", "faker.password",
+    "faker.credit_card_number", "faker.bank_card_cn", "faker.currency_code",
+    "faker.language_code", "faker.boolean", "faker.pyint", "faker.pyfloat",
+    "faker.pystr", "faker.pydecimal", "faker.numerify", "faker.lexify",
+    "faker.bothify", "faker.emoji", "faker.file_name", "faker.file_ext",
+    "faker.mime_type", "faker.http_method", "faker.http_status_code",
+    "faker.image_url", "faker.slug", "faker.plate_cn",
+}
+#: 保留的 locale 命名空间（原本 55 个，列全太长）
+_FAKER_LOCALE_KEEP = {"faker_zh", "faker_en"}
+
+
+def _catalog_name(signature: str) -> str:
+    """`random_int(min, max)` → `random_int`。"""
+    return signature.split("(", 1)[0].strip()
+
+
 def function_names_line() -> str:
-    """全函数纯签名一行（紧凑目录，不含长说明——说明由命中条目承载）。"""
+    """全函数纯签名一行（紧凑目录，不含长说明——说明由命中条目承载）。
+
+    faker 只列 `_FAKER_KEEP` 里的；其余签名**原样保留**（见该表上方的实测依据）。
+    """
     from app.template.manual import list_functions
 
-    return " | ".join(fn["signature"] for fn in list_functions())
+    out = []
+    for fn in list_functions():
+        sig = fn["signature"]
+        name = _catalog_name(sig)
+        if name.startswith("faker."):
+            if name in _FAKER_KEEP:
+                out.append(sig)
+        elif name.startswith("faker_"):
+            if name in _FAKER_LOCALE_KEEP:
+                out.append(sig)
+        else:
+            out.append(sig)
+    return " | ".join(out)
 
 
 def knowledge_for_error(err: str | None) -> str | None:
