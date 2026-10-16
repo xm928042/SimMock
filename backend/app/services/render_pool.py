@@ -20,7 +20,7 @@
 **纯 Python**，GIL 决定它**本质上不能并行**：8 个线程同时跑，每个只拿到 1/8 的 CPU，
 墙钟耗时 ×8 → 照样撞 5 s 预算。**并行在这里没有收益，只有集体超时。**
 
-所以 worker 固定 1：一份一份渲染，每份都能拿到完整 CPU，墙钟 ≈ 单跑值（预算不触发），
+所以 worker 固定 2：几乎串行地渲染，每份都能拿到完整 CPU，墙钟 ≈ 单跑值（预算不触发），
 请求在池里**排队**。实测：
 
     24 并发 × 97 KB 模板：串行 28.8 s，**24/24 成功**，事件循环全程响应
@@ -38,9 +38,14 @@ import functools
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-#: **固定 1**（见模块 docstring）：渲染是纯 Python、受 GIL 限制，并行只会让每份更慢
-#: 从而集体撞墙钟预算。串行化才能保住"个个跑得完"，同时不堵事件循环。
-RENDER_WORKERS = 1
+#: **固定 2**（见模块 docstring）。实测（12 并发 × 97 KB 模板，单跑约 1.2 s）：
+#:   worker=1 → 16.7 s，12/12 成功
+#:   worker=2 → 17.9 s，12/12 成功   ← 选它
+#:   worker=4 → 15.1 s，**8 个 render_timeout**
+#: 为什么不是 1：一份**卡住**的渲染（5 s 预算兜不住的形态，比如病态正则）会让单 worker
+#: 的队列**永久堵死**整个端点；留一份冗余，卡一份还有一份能干活。
+#: 为什么不是 CPU 数：GIL 下并行没有收益，只会让每份更慢从而集体撞 5 s 预算。
+RENDER_WORKERS = 2
 
 _RENDER_EXECUTOR = ThreadPoolExecutor(
     max_workers=RENDER_WORKERS, thread_name_prefix="render"
