@@ -940,3 +940,70 @@ def test_frontend_var_tokens_agrees_with_backend_header_namespaces():
         f"前端与后端的命名空间名单不一致。前端多: {sorted(fe_names - set(_HEADER_KNOWN_NS))}；"
         f"后端多: {sorted(set(_HEADER_KNOWN_NS) - fe_names)}"
     )
+
+
+def test_every_bare_function_name_in_the_library_exists_in_the_namespace():
+    """函数库里**裸标识符**形态的名字，必须真的在函数命名空间里。
+
+    ⚠️ 2026-10-16 全局审计：编辑器补全会把"签名里没有 `(`"的条目补成 `name()`，
+    而那 76 条里有 20 条补出来**必然报错**。根因是"函数库"这个出口混装了三类东西
+    （真函数 / 上下文变量 / JSON 指令），而补全逻辑只按签名里有没有 `(` 二选一。
+
+    这条守卫守的是其中最基础的一半：**裸标识符的名字必须真的可调用**。
+    （`request.method` 这类带点的、`$set` 这类指令，由各自的条目形态负责，不在此列。）
+    """
+    import re
+
+    from app.template.functions import build_function_namespace
+    from app.template.manual import list_functions
+
+    ns = build_function_namespace()
+    bad = []
+    checked = 0
+    for e in list_functions():
+        name = e["name"]
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue          # 带点的（request.x / faker.name）与指令（$set）不在本条范围
+        checked += 1
+        if name not in ns:
+            bad.append(f"{name}（{e['category']}）")
+    assert checked > 30, f"只对账了 {checked} 条，守卫失去判别力"
+    assert not bad, "这些裸名在函数库里、却不在函数命名空间里（补出来必然报错）:\n  " + "\n  ".join(bad)
+
+
+def test_frontend_completion_names_all_resolve_in_the_context():
+    """前端补全列的**上下文名**必须真的在引擎上下文里（跨语言对账）。
+
+    ⚠️ 2026-10-16 全局审计实测两处：
+    - `CTX_VARS` 里有裸 `client_ip` —— 引擎里是 `request.client_ip`
+      （手册 §7.2 明写"必须带 `request.` 前缀，裸写会报变量未定义"）
+    - `REQUEST_PROPS` 里有 `path_params` —— `_RequestNs` 上**没有**这个属性
+      （路径参数是**顶层**的 `path.x` / `path_params.x`）
+
+    两处补出来都必然报变量未定义 —— 编辑器主动教一个必然失败的写法。
+    """
+    import re
+
+    from app.template.context import build_default_context
+
+    ctx = build_default_context()
+    src = _frontend_src("utils/tplCompletionProvider.ts")
+
+    def _labels(block_name: str) -> list[str]:
+        m = re.search(rf"const {block_name} = \[(.*?)\n\]", src, re.S)
+        assert m, f"没找到 {block_name}，守卫失去判别力"
+        return re.findall(r"label:\s*'([^']+)'", m.group(1))
+
+    ctx_vars = _labels("CTX_VARS")
+    assert ctx_vars, "CTX_VARS 解析为空，守卫失去判别力"
+    assert not [n for n in ctx_vars if n not in ctx], (
+        f"CTX_VARS 里有引擎里不存在的顶层名: {[n for n in ctx_vars if n not in ctx]}"
+    )
+
+    props = _labels("REQUEST_PROPS")
+    assert props, "REQUEST_PROPS 解析为空，守卫失去判别力"
+    req = ctx["request"]
+    assert not [n for n in props if not hasattr(req, n)], (
+        f"REQUEST_PROPS 里有 request 对象上不存在的属性: "
+        f"{[n for n in props if not hasattr(req, n)]}"
+    )

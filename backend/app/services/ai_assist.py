@@ -749,7 +749,7 @@ def _protocol_section(scan: str, ui_lang: str) -> str:
 
 ## 模板语法速查（细则见下方"相关知识"）
 1. 表达式：字符串里 ${{...}} 包表达式；整段只有一个 ${{...}} 时保留原生类型，混合拼接转字符串
-2. 上下文：request.method/path/headers['X-Xxx']/query.foo/body/json(别名 body_json)/form.foo、path_params.id、client_ip
+2. 上下文：request.method/path/headers['X-Xxx']/query.foo/body/json(别名 body_json)/form.foo、path_params.id、request.client_ip
 3. JSON 指令：$set 必须是对象第一个 key；$if 的值是表达式本身**不要包 ${{}}**；$switch：值必须是**数组**（分支 {{"$if":..,"$then":..}}，末尾可加 {{"$else":..}}）；$repeat 只在**数组首元素** ["${{repeat(...)}}", 元素...]（循环变量 index/index1/total/first/last，上限 10000）；$raw 原样输出
 4. 转义：字面量 "${{" 写作 "$${{"
 5. 变量（${{vars.global.xxx}} 与 ${{vars.interface.xxx}} 是**两个层级**，不要互相改写）：

@@ -88,7 +88,9 @@ const CTX_VARS = [
   { label: 'request', detail: '请求对象（method/path/headers/query/body/...）' },
   { label: 'path', detail: '路径参数 dict' },
   { label: 'faker', detail: 'faker 命名空间（faker.name() 等）' },
-  { label: 'client_ip', detail: '客户端 IP' },
+  // ⚠️ **没有裸 `client_ip`**：它在引擎里是 `request.client_ip`（手册 §7.2 明写
+  // "必须带 `request.` 前缀，裸写会报变量未定义"）。这里原来列了裸名，补出来必然报错
+  // （2026-10-16 全局审计）。`request.client_ip` 在 REQUEST_PROPS 里 ✓。
 ]
 
 const REQUEST_PROPS = [
@@ -97,7 +99,8 @@ const REQUEST_PROPS = [
   { label: 'headers', detail: '请求头 dict（key 大小写敏感）' },
   { label: 'query', detail: '查询参数 dict' },
   { label: 'body', detail: '原始 body 字符串' },
-  { label: 'path_params', detail: '路径参数 dict' },
+  // ⚠️ **没有 `request.path_params`**：路径参数是**顶层**的 `path.x` / `path_params.x`
+  // （`_RequestNs` 上没有这个属性），补出来必然报变量未定义（2026-10-16 全局审计）。
   { label: 'client_ip', detail: '客户端 IP 字符串' },
 ]
 
@@ -359,9 +362,15 @@ export function registerTplCompletion(
         label: f.name,
         kind: monacoRef!.languages.CompletionItemKind.Function,
         // 用 snippet 在补全后把光标放进括号内（$0 是 monaco 的占位符）
+        // ⚠️ 签名里没有 `(` 的条目**不能补 `()`**：那 76 条里 20 条（context 14 +
+        // directive 5 + faker_lang 1）补成 `name()` 后**必然报错** ——
+        // `${request.method()}` → 'str' object is not callable；
+        // `${path.x()}` / `${vars.global.x()}` → 变量未定义；`${$set()}` → 语法错。
+        // 编辑器主动教一个必然失败的写法（2026-10-16 全局审计）。
+        // 有 `(` 的（真函数、`faker.name()`）照旧把光标放进括号里。
         insertText: f.signature.includes('(')
           ? `${f.name}($0)`
-          : `${f.name}()`,
+          : `${f.name}`,
         insertTextRules:
           monacoRef!.languages.CompletionItemInsertTextRule.InsertAsSnippet,
         detail: `${f.signature} -> ${f.returns}`,
