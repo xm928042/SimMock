@@ -670,7 +670,26 @@ def test_mock_render_goes_through_a_thread() -> None:
 
     from app.routers import mock as mock_mod
 
-    src = inspect.getsource(mock_mod.mock_entry)
+    _assert_render_is_threaded(mock_mod.mock_entry)
+
+
+def test_preview_render_goes_through_a_thread() -> None:
+    """`/template/preview` 的渲染也必须走线程池（同一条理由，只是端点要登录）。
+
+    ⚠️ 预览吃的是**任意用户输入**（编辑器里粘一份大模板），同样会把事件循环占住。
+    """
+    from app.routers import template_tools
+
+    _assert_render_is_threaded(template_tools.preview)
+
+
+def _assert_render_is_threaded(fn) -> None:
+    """这个 async 端点里的渲染必须包在 `asyncio.to_thread` 里（结构性断言，不 flaky）。"""
+    import ast
+    import inspect
+    import textwrap
+
+    src = inspect.getsource(fn)
     tree = ast.parse(textwrap.dedent(src))
     calls = [
         n for n in ast.walk(tree)
@@ -678,13 +697,13 @@ def test_mock_render_goes_through_a_thread() -> None:
         and isinstance(n.func, ast.Attribute) and n.func.attr == "to_thread"
     ]
     assert calls, (
-        "mock_entry 里没有 asyncio.to_thread —— 渲染又回到事件循环里跑 CPU 密集活了"
+        f"{fn.__name__} 里没有 asyncio.to_thread —— 渲染又回到事件循环里跑 CPU 密集活了"
         "（大模板会把所有用户的请求一起卡住）"
     )
-    names = {
+    direct = {
         n.func.id for n in ast.walk(tree)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-    }
-    assert "render_body_with_fallback" not in names, (
-        "mock_entry 直接调了 render_body_with_fallback —— 必须包在 asyncio.to_thread 里"
+    } & {"render_body_with_fallback", "render_json", "render_text"}
+    assert not direct, (
+        f"{fn.__name__} 直接调了 {sorted(direct)} —— 必须包在 asyncio.to_thread 里"
     )

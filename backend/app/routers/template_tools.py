@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -677,6 +678,25 @@ def _attach_pos(
 # 端点实现
 # ---------------------------------------------------------------------------
 
+def _render_preview_sync(
+    template: str, ctx: dict, mode: str, declared_mode: str
+) -> tuple[str, str]:
+    """预览的同步渲染（返回 `(输出, 实际模式)`）—— **要丢线程池**，见调用点。
+
+    ⚠️ 抽成独立函数是为了能 `asyncio.to_thread` 它（2026-10-17 第 9 轮自查）：
+    渲染是同步 CPU 密集的，直接在 async 端点里跑会把**整个事件循环**占住 ——
+    编辑器实时预览吃的是任意用户输入（粘一份大模板进去），同样会卡住所有用户。
+    """
+    if mode == "json":
+        try:
+            return render_json(template, ctx), mode
+        except TemplateRenderError as e:
+            # auto 模式下：声明 json 但实际不是，回退文本，便于排查
+            if e.code == "json_parse_error" and declared_mode == "auto":
+                return render_text(template, ctx), "text"
+            raise
+    return render_text(template, ctx), mode
+
 @router.post("/preview", response_model=PreviewResponse)
 async def preview(
     payload: PreviewRequest,
@@ -698,18 +718,10 @@ async def preview(
         payload.api_id,
     )
     try:
-        if mode == "json":
-            try:
-                output = render_json(payload.template, ctx)
-            except TemplateRenderError as e:
-                # auto 模式下：声明 json 但实际不是，回退文本，便于排查
-                if e.code == "json_parse_error" and payload.mode == "auto":
-                    output = render_text(payload.template, ctx)
-                    mode = "text"
-                else:
-                    raise
-        else:
-            output = render_text(payload.template, ctx)
+        # ⚠️ 丢线程池（见 `_render_preview_sync` 的说明）：别在事件循环里跑 CPU 密集的渲染
+        output, mode = await asyncio.to_thread(
+            _render_preview_sync, payload.template, ctx, mode, payload.mode
+        )
     except Exception as e:  # noqa: BLE001 - 预览要把所有错误返回给前端
         return PreviewResponse(ok=False, mode=mode, error=_err_dict(e))
     return PreviewResponse(ok=True, mode=mode, output=output)
