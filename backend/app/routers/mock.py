@@ -438,6 +438,31 @@ def _header_expr_known(expr: str) -> bool:
     return head in _HEADER_KNOWN_NS or head in _HEADER_FN_NAMES
 
 
+def render_body_with_fallback(
+    raw_body: str, ctx: dict, *, is_json_mode: bool
+) -> str:
+    """按 Content-Type 选渲染模式；JSON 模式下对**非 JSON 的 body** 回退文本模式。
+
+    抽成独立函数是为了**可测**：这段分流原来内联在 `mock_entry` 里，只有起服务
+    发请求才验得到，于是"以 `{` 开头但语法错的 body 被静默当文本发出去"这条
+    一直没人发现（2026-10-16 全局审计）。
+
+    ⚠️ 回退**只对"看起来不是 JSON"的 body 生效**：以 `{` / `[` 开头的 body 显然
+    是想写 JSON —— 对它静默回退等于**一条指令都不执行、原样把模板当响应体发出去**
+    （HTTP 200），用户看到"跑成功但内容不对"却找不到原因。那种就该大声
+    （`json_parse_error` 会走 `render_failed` → 500 + 友好文案 + 写调用日志）。
+    """
+    if not is_json_mode:
+        return render_text(raw_body, ctx)
+    try:
+        return render_json(raw_body, ctx)
+    except TemplateRenderError as e:
+        if e.code == "json_parse_error" and raw_body.lstrip()[:1] not in ("{", "["):
+            # 老用例存了一行纯文本：回退文本模式保证向下兼容
+            return render_text(raw_body, ctx)
+        raise
+
+
 def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | None:
     """渲染单条 Stub 响应头 value；返回 None 表示跳过该头（调用处不写入）。
 
@@ -837,19 +862,10 @@ async def mock_entry(
         body_out = raw_body
     else:
         try:
-            if is_json_mode:
-                # JSON 模式：先尝试当 JSON 模板渲染；若 body 不是合法 JSON
-                # （比如老用例存了一行纯文本），自动回退到文本模式以保证向下兼容。
-                try:
-                    body_out = render_json(raw_body, ctx)
-                except TemplateRenderError as e:
-                    # body 不是合法 JSON：回退到文本模式，兼容裸字符串老用例
-                    if e.code == "json_parse_error":
-                        body_out = render_text(raw_body, ctx)
-                    else:
-                        raise
-            else:
-                body_out = render_text(raw_body, ctx)
+            # 模式分流与"非 JSON 的 body"回退都在 helper 里（可测，见那边的说明）
+            body_out = render_body_with_fallback(
+                raw_body, ctx, is_json_mode=is_json_mode
+            )
         except TemplateRenderError as e:
             render_failed = e
             # 生产排障主入口：对外 500 已脱敏（不回显模板），细节只在这里

@@ -231,3 +231,56 @@ async def test_empty_body_returns_empty(session):
         r = await c.get("/mock/tpl/empty")
     assert r.status_code == 200
     assert r.text == ""
+
+
+# ---------------------------------------------------------------------------
+# JSON 模式：**看起来像 JSON** 的坏 body 不许静默回退（2026-10-16 全局审计）
+# ---------------------------------------------------------------------------
+
+
+def _body_ctx():
+    from app.template.context import build_default_context
+
+    return build_default_context(method="POST", path="/x", headers={}, query={},
+                                 body='{"n": 1}')
+
+
+@pytest.mark.parametrize("body", [
+    '{"$if": "true", "$then": 1,}',      # 多个尾逗号
+    '{"a": ${request.json.n}}',          # 值位置没引号
+    '[1, 2,]',                           # 数组尾逗号
+    '  {"broken": }',                    # 前导空白 + 坏内容
+])
+def test_json_looking_body_that_fails_to_parse_is_loud(body: str) -> None:
+    """以 `{` / `[` 开头但语法错的 body 必须**大声**，不许静默回退成文本模式。
+
+    ⚠️ 静默回退的后果是**一条指令都不执行、原样把模板当响应体发出去**（HTTP 200）：
+    用户看到的是"跑成功但内容不对"，而且找不到原因。回退本来是为"老用例存了一行
+    纯文本"设计的，不该覆盖"显然想写 JSON"的 body。
+    """
+    from app.routers.mock import render_body_with_fallback
+    from app.template.errors import TemplateRenderError
+
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(body, _body_ctx(), is_json_mode=True)
+    assert ei.value.code == "json_parse_error", body
+
+
+@pytest.mark.parametrize("body", ["hello", "line1\nline2", "  plain text", ""])
+def test_plain_text_body_still_falls_back_to_text_mode(body: str) -> None:
+    """反方向：老用例存的**纯文本** body 仍要回退文本模式（向下兼容，不能一刀切拒绝）。"""
+    from app.routers.mock import render_body_with_fallback
+
+    assert render_body_with_fallback(body, _body_ctx(), is_json_mode=True) == body
+
+
+def test_valid_json_template_is_unaffected() -> None:
+    """合法 JSON 模板照常渲染；非 JSON 模式照走文本模式。"""
+    from app.routers.mock import render_body_with_fallback
+
+    assert render_body_with_fallback(
+        '{"v": "${request.json.n}"}', _body_ctx(), is_json_mode=True
+    ) == '{"v": 1}'
+    assert render_body_with_fallback(
+        "${request.json.n}", _body_ctx(), is_json_mode=False
+    ) == "1"
