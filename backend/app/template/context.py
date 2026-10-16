@@ -33,7 +33,9 @@ def _http_text(value: Any) -> str:
     return str(value)
 
 
-def normalize_http_params(params: dict[str, Any] | None) -> dict[str, str]:
+def normalize_http_params(
+    params: dict[str, Any] | None, *, none_as_empty: bool = True
+) -> dict[str, Any]:
     """把 `query` / `path_params` / `headers` 归一化成**真实 HTTP 语义**：值恒为字符串。
 
     ## 为什么必须归一化（2026-10-16 审计实测）
@@ -53,12 +55,21 @@ def normalize_http_params(params: dict[str, Any] | None) -> dict[str, str]:
     ⚠️ 方向是「**预览向真跑对齐**」，不是反过来：真跑的值来自真实 HTTP 请求，
     它就是事实；预览的宽松类型只是前端 JSON 的副产品。
     """
-    out: dict[str, str] = {}
+    # ⚠️ `none_as_empty` 必须按**来源**区分（2026-10-16 对抗验证实测 R4）：
+    # `query` / `headers` 里没有"值为 None"这种形态（HTTP 里它们恒为字符串），
+    # 把 None 归成空串是安全的；但 `path_params` 的取值域是 **`str | None`** ——
+    # `mock_router._match_regex` 用 `m.groupdict()`，**可选组不参与匹配时就是 None**。
+    # 对它归成空串会把真跑的输出从 `null` 改成 `''`（`|length` 从报错变成 `0`），
+    # 等于用"统一类型"改坏了事实。
+    out: dict[str, Any] = {}
     for k, v in (params or {}).items():
         if isinstance(v, (list, tuple)):
             # HTTP 里 `?k=a&k=b` 的语义是同名取**最后一个**
             # （与 `_query_dict` 的 `request.query_params.items()` 一致）
             v = v[-1] if v else ""
+        if v is None and not none_as_empty:
+            out[str(k)] = None
+            continue
         out[str(k)] = _http_text(v)
     return out
 
@@ -116,12 +127,20 @@ class _RequestNs:
         self.query = normalize_http_params(query)
         self.body = body or ""
         # request.json：失败时为 None，不抛异常
+        #
+        # ⚠️ `json` 为 None 有**三种**原因，文案必须能区分（2026-10-16 对抗验证实测 R6）：
+        #   body 为空串 / body 不是合法 JSON / body **就是合法的 JSON 字面量 `null`**
+        # 第三种下请求体完全合法，"请确认请求体形态"是在说谎。原因存进下划线属性
+        # （沙箱拦下划线名，所以它不会变成模板可见的面）。
         self.json = None
+        self._json_state = "empty"
         if body:
             try:
                 self.json = json.loads(body)
+                self._json_state = "ok" if self.json is not None else "null_literal"
             except Exception:
                 self.json = None
+                self._json_state = "parse_error"
         # body_json 是 request.json 的别名，写 ${request.body_json.user.id} 与
         # ${request.json.user.id} 等价——照顾从 Postman 等工具迁移来的直觉。
         self.body_json = self.json
@@ -177,12 +196,13 @@ def build_default_context(
         body=body,
         client_ip=client_ip,
     )
-    ns["path"] = normalize_http_params(path_params)
+    # path_params 的 None 必须保留（见 normalize_http_params 的 none_as_empty 说明）
+    ns["path"] = normalize_http_params(path_params, none_as_empty=False)
     # 兼容别名：手册与 system prompt 教的命名是 path_params.id，
     # 早期实现挂的是 path.{...}——两者并存，消除"教了却 unde fine d"平台缺陷
     # （2026-08-31 基准评测在 DS 上照出：multidim-03 脚本实话实说写了脚本教的
     # path_params.x，引擎却没有这个变量）
-    ns["path_params"] = normalize_http_params(path_params)
+    ns["path_params"] = normalize_http_params(path_params, none_as_empty=False)
     # 命名空间**必须**带 interface / global 两个子字典：模板里 ${vars.interface.x} /
     # ${vars.global.x} 要能在「一个变量都没有」时也解析成 Undefined（而不是在空
     # dict 上取属性炸出 CPython 原文 "'dict object' has no attribute 'interface'"）。

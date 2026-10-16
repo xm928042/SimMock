@@ -132,3 +132,64 @@ def test_string_filter_still_works_on_normal_containers() -> None:
     ctx = build_default_context(method="POST", path="/x", headers={}, query={}, body='{"a":1}')
     assert render_text("${[request.json.a, 2]|string}", ctx) == "[1, 2]"
     assert render_text("${[1, 2]|string}", ctx) == "[1, 2]"
+
+
+def test_subscript_key_keeps_brackets_in_the_message():
+    """文案里含 `-` 的键必须**保留方括号** —— 否则用户照抄会拿到另一个错。
+
+    ⚠️ `_split_chain` 改成按段切之后，`request.headers['X-Missing']` 会切成
+    `['request','headers','X-Missing']`；直接 `".".join(chain)` 得到
+    `request.headers.X-Missing` —— 而点号写法对含 `-` 的键**根本不能用**
+    （请求头名字几乎都含 `-`）。2026-10-16 对抗验证实测 R3。
+    """
+    m = _msg("${request.headers['X-Missing']}")
+    assert "request.headers['X-Missing']" in m, m
+    assert "headers.X-Missing" not in m, m
+    # 合法标识符仍用点号（别把所有段都加方括号）
+    m2 = _msg("${request.json.nope}")
+    assert "request.json.nope" in m2, m2
+
+
+def test_json_literal_null_body_gets_its_own_message():
+    """请求体**就是合法的 JSON `null`** 时，不许说"请确认请求体形态"。
+
+    ⚠️ `json` 为 None 有三种原因：body 空串 / body 非法 JSON / body 就是 `null` 字面量。
+    第三种下请求体完全合法，说"请确认请求体形态"是在说谎（2026-10-16 对抗验证实测 R6）。
+    """
+    m_null = _msg("${request.json.nope}", body="null")
+    assert "字面量 `null`" in m_null, m_null
+    assert "不是合法 JSON" not in m_null, m_null
+    # 另两种原因仍走原文案
+    m_empty = _msg("${request.json.nope}", body="")
+    assert "不是合法 JSON" in m_empty, m_empty
+    m_bad = _msg("${request.json.nope}", body="{a:")
+    assert "不是合法 JSON" in m_bad, m_bad
+
+
+@pytest.mark.parametrize("tpl", ["${request.json.zzz.jinja_foo}",
+                                 "${request.json.zzz.jinja_pass_arg}"])
+def test_missing_key_jinja_prefixed_names_are_loud(tpl: str) -> None:
+    """缺键代理上 `jinja_*` 名字必须**大声**，不能静默 `null`。
+
+    ⚠️ 为了让 Jinja 的 `_PassArg.from_obj`（`hasattr(obj, "jinja_pass_arg")`）探测正常，
+    `_MissingKey.__getattr__` 曾对 `jinja_*` 前缀**返回 None** —— 但那条路**模板可达**：
+    `${request.json.zzz.jinja_foo}` 渲染成 `'null'`，还能写进真实 HTTP 响应头且不记 warning
+    （2026-10-16 对抗验证实测 R2）。改成抛 `AttributeError`：探测照常返回 False，
+    模板侧则回退到 `obj[...]` → 抛 `UndefinedError` → 大声。
+    """
+    m = _msg(tpl)
+    assert "变量未定义" in m, m
+
+
+def test_dict_method_call_path_still_works_after_the_jinja_prefix_fix():
+    """反方向：改 `jinja_*` 的处理**不能**把"调用真方法"这条路弄坏。
+
+    手册 §7.2 教的 `default(vars.my_ns, {}).get('k', 'N/A')` 依赖它 ——
+    它每次调用都会经过 `_PassArg.from_obj` 的探测。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    ctx = build_default_context(body='{"a": 1}')
+    assert render_text("${default(vars.my_ns, {}).get('k', 'N/A')}", ctx) == "N/A"
+    assert render_text("${request.json.get('a')}", ctx) == "1"

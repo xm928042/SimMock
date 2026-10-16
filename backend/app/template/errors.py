@@ -115,6 +115,21 @@ def _split_chain(raw: str) -> list[str]:
     return out
 
 
+def _display_path(chain: list[str]) -> str:
+    """把变量链还原成**用户能照抄的写法**：不是合法标识符的段用下标。
+
+    ⚠️ 不能直接 `".".join(chain)`（2026-10-16 对抗验证实测 R3）：
+    `_split_chain` 改成按段切之后，`request.headers['X-Missing']` 会切成
+    `['request','headers','X-Missing']`，join 出来是 `request.headers.X-Missing`
+    —— 而点号写法对含 `-` 的键**根本不能用**（请求头名字几乎都含 `-`）。
+    用户照文案改会拿到另一个错。方括号形式必须原样保留。
+    """
+    out = chain[0]
+    for seg in chain[1:]:
+        out += f".{seg}" if seg.isidentifier() else f"['{seg}']"
+    return out
+
+
 def _segment_value(obj: Any, key: str) -> Any:
     """取 obj 上 key 的值；取不到返回 _NO_VALUE。
 
@@ -205,7 +220,7 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
             "且在当前请求里确实存在。"
         )
 
-    path = ".".join(chain)
+    path = _display_path(chain)
     if len(path) > _MAX_HINT_CHARS:
         path = path[:_MAX_HINT_CHARS] + "…"
     # `request.json` 是 null 时，"请确认变量名拼写"是**指错方向**：字段名再对也取不到，
@@ -215,6 +230,16 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
     if len(chain) >= 2 and chain[0] == "request" and chain[1] in ("json", "body_json"):
         _req = ctx.get("request") if isinstance(ctx, dict) else None
         if getattr(_req, "json", _NO_VALUE) is None:
+            if getattr(_req, "_json_state", "") == "null_literal":
+                # 请求体**就是合法的 JSON 字面量 `null`**：它没有字段可取，但请求体形态
+                # 没问题。上面那句"请确认请求体形态"在这个输入上是在说谎
+                # （2026-10-16 对抗验证实测 R6）。
+                return (
+                    f"变量未定义：{path}。"
+                    f"request.{chain[1]} 是合法的 JSON 字面量 `null` —— "
+                    "请求体没写成对象，所以没有字段可取。"
+                    "要按对象取值，请求体得是 `{...}` 形状。"
+                )
             return (
                 f"变量未定义：{path}。"
                 f"request.{chain[1]} 是 **null** —— 请求体为空串，或不是合法 JSON"

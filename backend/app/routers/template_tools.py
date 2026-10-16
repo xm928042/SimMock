@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+
+from jinja2.exceptions import UndefinedError
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -880,7 +882,23 @@ async def try_expression(
         try:
             serialized = json.loads(json.dumps(value, default=str, ensure_ascii=False))
         except Exception:
-            serialized = str(value)
+            # ⚠️ 这里的兜底**自己也可能抛**：值里嵌了未定义值时，`str(容器)` 走元素的
+            # `repr`，而 `_LoudUndefined.__repr__` 是**故意**抛的（为了让静默错值变大声）。
+            # 不接住的话裸异常会逃出 endpoint —— `app/errors.py` 只注册了 `AppError`
+            # 的 handler，于是变成 FastAPI 默认 500，连 `_err_dict` 的友好文案都没有。
+            # 2026-10-16 实测（对抗验证 R1）：`${[request.json.zzz]}` 这类表达式
+            # 在预览里从"静默返回 '[Undefined]'"变成"裸 500"。
+            try:
+                serialized = str(value)
+            except UndefinedError as e:
+                return TryResponse(ok=False, error=_err_dict(TemplateRenderError(
+                    "undefined_variable",
+                    "表达式里引用了不存在的变量，而它嵌在数组/对象里 —— 求值那一步不会报错。"
+                    "请检查名字拼写，或用 default() 兜底。",
+                    original=e,
+                )))
+            except Exception as e:  # noqa: BLE001 —— 兜底再失败也要给结构化错误，不许裸逃
+                return TryResponse(ok=False, error=_err_dict(e))
         # R2 红队 D2：try 是成员网关但仍需输出上限（'x'*1e8 可产出百 MB 响应）
         if len(json.dumps(serialized, ensure_ascii=False)) > 1_000_000:
             return TryResponse(ok=False, error={

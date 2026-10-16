@@ -127,6 +127,8 @@ class _MissingKey(_LoudUndefined):
     本类因此继承 `StrictUndefined`（取值/判真/比较一律抛），只把 `__call__`
     重定向到真正的绑定方法。
 
+    ⚠️ 探测名（`jinja_*`）走 `AttributeError` 而不是返回 None —— 见 `__getattr__` 的说明。
+
     ## 为什么必须显式给出 `unsafe_callable` / `alters_data`
 
     沙箱的 `is_safe_callable` 读的是 `getattr(obj, "unsafe_callable", False)`，
@@ -145,16 +147,26 @@ class _MissingKey(_LoudUndefined):
         self._fallback = fallback
 
     def __getattr__(self, name: str) -> Any:
-        """Jinja 内部**探测名**必须"存在但为空"，否则调用这条路走不到 `__call__`。
+        """`jinja_*` 探测名抛 **`AttributeError`**，其余交给 `Undefined`。
+
+        ## 为什么要特殊对待 `jinja_*`
 
         `_PassArg.from_obj()` 用 `hasattr(obj, "jinja_pass_arg")` 判断要不要注入
         context，而 `Undefined.__getattr__` 抛的是 `UndefinedError` —— `hasattr`
         只吞 `AttributeError`，于是探测本身把异常抛了出去（实测报
-        `'dict object' has no attribute 'jinja_pass_arg'`）。
-        `jinja_` 前缀是 Jinja 自己的内部标记命名空间，返回 None 不会放宽任何语义。
+        `'dict object' has no attribute 'jinja_pass_arg'`），调用这条路走不到 `__call__`。
+
+        ## 为什么抛 AttributeError，而不是"返回 None"
+
+        返回 None 能让探测通过，但会把 `jinja_*` 变成**模板可达的静默 `null`**：
+        实测 `${request.json.zzz.jinja_foo}` 渲染成 `'null'`，而且能写进真实 HTTP
+        响应头且不记 warning（2026-10-16 对抗验证 R2）。抛 AttributeError 两个目的都达到：
+        - `hasattr(proxy, "jinja_pass_arg")` → False（探测照常工作）
+        - 模板里写 `${x.jinja_foo}` → Jinja 回退到 `obj['jinja_foo']` → 抛
+          `UndefinedError` → **大声**
         """
         if name.startswith("jinja_"):
-            return None
+            raise AttributeError(name)
         return super().__getattr__(name)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:

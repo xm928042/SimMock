@@ -418,3 +418,32 @@ async def test_manual_is_public():
     async with await _client() as c:
         r = await c.get("/api/v1/template/manual")
     assert r.status_code == 200
+
+
+def test_try_endpoint_returns_structured_error_for_undefined_in_container():
+    """`/template/try` 对"容器里嵌了未定义值"必须返回**结构化错误**，不许裸异常逃出。
+
+    ⚠️ 端点里的 JSON 化兜底是 `except Exception: serialized = str(value)`，
+    而 `str(容器)` 走元素的 `repr` —— `_LoudUndefined.__repr__` 是**故意**抛的。
+    2026-10-16 对抗验证实测 R1：`${[request.json.zzz]}` 从"静默返回 '[Undefined]'"
+    变成"裸异常逃出 endpoint" → `app/errors.py` 只注册了 `AppError` 的 handler
+    → FastAPI 默认 **500**，连 `_err_dict` 的友好文案都没有。
+    """
+    import asyncio
+
+    from app.routers import template_tools as tt
+
+    async def run(expr: str):
+        payload = tt.TryRequest(expression=expr, request=tt._RequestCtx(body='{"a":1}'))
+        return await tt.try_expression(payload, session=None, user=None)
+
+    for expr in ("[request.json.zzz]", '{"k": request.json.zzz}', "[request.json.a, request.json.zzz]"):
+        out = asyncio.run(run(expr))
+        assert out.ok is False, f"{expr} 竟然 ok=True"
+        # ⚠️ 必须钉**具体 code**：只断言"有 code"的话，通用 `except Exception` 兜底
+        # 也能满足它（实测：把 `except UndefinedError` 换成别的类型，守卫照样绿）。
+        # 钉 `undefined_variable` 才同时守住"不裸逃"与"给的是友好文案"。
+        assert out.error and out.error.get("code") == "undefined_variable", out.error
+    # 正常表达式不受影响
+    out = asyncio.run(run("[request.json.a, 2]"))
+    assert out.ok is True and out.value == [1, 2], out

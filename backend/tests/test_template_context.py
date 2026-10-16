@@ -1,3 +1,5 @@
+import pytest
+
 
 
 # ---------------------------------------------------------------------------
@@ -81,3 +83,28 @@ def test_headers_values_are_normalized_too():
     # 大小写不敏感仍然成立（归一化不能把它弄坏）
     assert render_text("${request.headers['x-flag']}",
                        build_default_context(headers={"X-Flag": True})) == "true"
+
+
+def test_path_params_preserves_none_from_non_participating_regex_groups():
+    """`path_params` 的 `None` 必须**原样保留** —— 它表示"这个正则组没参与匹配"。
+
+    ⚠️ `mock_router._match_regex` 用 `m.groupdict()`，可选组不参与匹配时就是 `None`，
+    所以 `path_params` 的取值域是 `str | None`（**不是**恒 str）。
+    把 None 归一化成空串，会把真跑的输出从 `null` 改成 `''`（`|length` 从报错变成 0）——
+    用"统一类型"改坏了事实（2026-10-16 对抗验证实测 R4）。
+
+    对照：`query` / `headers` 里没有"值为 None"这种形态（HTTP 里恒为字符串），
+    它们把 None 归成空串是安全的。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+    from app.template.errors import TemplateRenderError
+
+    ctx = build_default_context(path_params={"id": None})
+    assert render_text("${path.id}", ctx) == "null"
+    with pytest.raises(TemplateRenderError):
+        render_text("${path.id|length}", ctx)
+    # 正常值不受影响
+    assert render_text("${path.id}", build_default_context(path_params={"id": "42"})) == "42"
+    # query 的 None 仍归空串（HTTP 语义）
+    assert render_text("${request.query.k}", build_default_context(query={"k": None})) == ""
