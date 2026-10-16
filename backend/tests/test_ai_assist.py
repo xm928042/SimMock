@@ -2005,7 +2005,7 @@ def test_engine_lint_and_validate_agree_on_normalized_dollar_keys() -> None:
         (" $if", True), ("\ufeff$if", True), ("$\ufeffif", True), ("\u200b$set", True),
         # ⚠️ `{"$if": 1}` / `{"$set": 1}` **不放在这里**（2026-10-17 第 7 轮守卫质量
         # 审计 ④）：它们的值不是字符串/对象，会命中**另一条**存量规则
-        # （`if_must_be_str` / `set_must_be_dict`），只能靠 `continue` 跳过 —— 那等于
+        # （`if_literal_value` / `set_must_be_dict`），只能靠 `continue` 跳过 —— 那等于
         # 留两条"看起来在断言、实际全跳过"的空样本。它们由 `test_template_tools.py`
         # 里各自的规则用例覆盖。
         (" id", False), ("\ufeffid", False),
@@ -2031,7 +2031,7 @@ def test_engine_lint_and_validate_agree_on_normalized_dollar_keys() -> None:
         lint = lint_template(tpl)
         issues: list = []
         _walk_validate(_json.loads(tpl), "$", issues)
-        # `{"$if": 1}` 这类"值不是字符串"另有存量规则（if_must_be_str），与这条无关
+        # `{"$if": 1}` 这类"值不是字符串"另有一条规则（if_literal_value，第 9 轮降成 warning），与这条无关
         assert engine_failed == should_fail, f"{key!r} 引擎行为不符预期"
         assert (lint is None) == (not should_fail), f"{key!r} lint={lint!r}"
         assert bool(issues) == should_fail, f"{key!r} validate={issues}"

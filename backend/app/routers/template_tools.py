@@ -767,7 +767,14 @@ def _walk_validate(
         # `$switch` 各分支的条件由**分支级**递归去查（`path` 是
         # `$.$switch[i].$if`，前端能精确定位）；这里再收一遍会用 `$.$if` 这个
         # **指不到任何位置**的路径重复上报同一条。
-        _conds = [node["$if"]] if isinstance(node.get("$if"), str) else []
+        # ⚠️ `$raw` 在同一个对象里时，引擎**立刻返回 `$raw` 的值**、根本不会看 `$if`
+        # （实测 `{"$raw": 1, "$if": "1 == == 2"}` → `1`，200）—— 扫这个死条件是误报，
+        # 而且 lint 侧的 `_iter_if_conditions` 早就跳过了 `$raw` 节点（两侧口径要一致）。
+        _conds = (
+            [node["$if"]]
+            if isinstance(node.get("$if"), str) and "$raw" not in node
+            else []
+        )
         for _cond in _conds:
             _cm = find_bare_member_use(_cond)
             if _cm:
@@ -800,12 +807,21 @@ def _walk_validate(
                         path=f"{path}.{_k}",
                     )
                 )
-        if "$if" in node and not isinstance(node["$if"], str):
+        if "$if" in node and not isinstance(node["$if"], str) and "$raw" not in node:
+            # ⚠️ 降成 **warning**（2026-10-17 第 9 轮自查）：引擎把非字符串 `$if` 当
+            # **字面量真值**处理 —— 实测 `{"$if": 1, "$then": 2}` → `2`、
+            # `{"$if": 0, "$then": 2, "$else": 3}` → `3`、`null`/`[]`/`{}` 都是假，
+            # **全部 200**。所以它不是错误（报 error 会让能跑的模板被拦）；
+            # 但它也不像用户本意（`$if` 的值本该是表达式字符串），给个提示最合适。
             issues.append(
                 ValidateIssue(
-                    level="error",
-                    code="if_must_be_str",
-                    message="$if 的值必须是字符串表达式",
+                    level="warning",
+                    code="if_literal_value",
+                    message=(
+                        "`$if` 的值是**字面量**（不是表达式字符串）：引擎按真值处理"
+                        "（`1`/`true` 为真，`0`/`null`/`[]` 为假）。要写条件请用字符串，"
+                        '如 `"request.json.vip == true"`'
+                    ),
                     path=f"{path}.$if",
                 )
             )

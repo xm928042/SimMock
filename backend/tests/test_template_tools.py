@@ -179,7 +179,15 @@ async def test_validate_bare_expr_hint(session):
 
 
 @pytest.mark.asyncio
-async def test_validate_if_must_be_str(session):
+async def test_validate_if_literal_value_is_a_warning(session):
+    """`$if` 的值是**字面量**时报 **warning**（不是 error）。
+
+    ⚠️ 2026-10-17 第 9 轮自查改的：引擎把非字符串 `$if` 当**字面量真值**处理 ——
+    实测 `{"$if": 1, "$then": 2}` → `2`、`{"$if": 0, "$then": 2, "$else": 3}` → `3`、
+    `null`/`[]`/`{}` 都是假，**全部 200**。所以报 error 会让能跑的模板被标红
+    （静态判定对引擎不 sound）；但字面量多半不是用户本意（`$if` 的值本该是表达式
+    字符串），给提示最合适。
+    """
     headers = await _auth_headers(session)
     async with await _client() as c:
         r = await c.post(
@@ -188,8 +196,9 @@ async def test_validate_if_must_be_str(session):
             json={"template": '{"v": {"$if": 1, "x": 1}}', "mode": "json"},
         )
     body = r.json()
-    assert body["ok"] is False
-    assert any(i["code"] == "if_must_be_str" for i in body["issues"])
+    assert body["ok"] is True, body           # warning 不影响 ok
+    bad = next(i for i in body["issues"] if i["code"] == "if_literal_value")
+    assert bad["level"] == "warning"
 
 
 @pytest.mark.asyncio
@@ -225,8 +234,7 @@ async def test_validate_if_carries_line_and_column(session):
             json={"template": tpl, "mode": "json"},
         )
     body = r.json()
-    assert body["ok"] is False
-    bad = next(i for i in body["issues"] if i["code"] == "if_must_be_str")
+    bad = next(i for i in body["issues"] if i["code"] == "if_literal_value")
     assert bad["line"] == 2
     assert bad["column"] == 3
 
@@ -283,9 +291,8 @@ async def test_validate_nested_if_inside_set_is_walked(session):
             json={"template": tpl, "mode": "json"},
         )
     body = r.json()
-    assert body["ok"] is False
-    # 至少有一个 if_must_be_str；path 应该提及 $set 子树
-    bad = next(i for i in body["issues"] if i["code"] == "if_must_be_str")
+    # 至少有一个 if_literal_value；path 应该提及 $set 子树
+    bad = next(i for i in body["issues"] if i["code"] == "if_literal_value")
     assert "$set" in (bad["path"] or "")
 
 
@@ -649,4 +656,60 @@ def test_switch_branch_set_reports_exactly_one_issue(tpl: str) -> None:
     _walk_validate(_json.loads(tpl), "$", issues)
     assert [i.code for i in issues] == ["set_in_switch_branch"], (
         f"{tpl} -> {[(i.code, i.path) for i in issues]}"
+    )
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$raw": 1, "$if": "1 == == 2"}',          # $raw 旁的死条件
+    '{"$raw": 1, "$if": 1}',                     # $raw 旁的字面量
+    '{"a": {"$raw": 1, "$if": "1 == == 2"}}',    # 嵌套
+])
+def test_raw_short_circuits_the_if_condition_check(tpl: str) -> None:
+    """`$raw` 在同一个对象里时，`$if` 是**死条件**，validate 不许报（第 9 轮自查）。
+
+    ⚠️ 引擎遇 `$raw` **立刻返回它的值**、根本不会看 `$if`（实测
+    `{"$raw": 1, "$if": "1 == == 2"}` → `1`，200）—— 扫这个死条件是误报。
+    lint 侧的 `_iter_if_conditions` 早就跳过了 `$raw` 节点，两侧口径要一致。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == [], f"{tpl} -> {[(i.code, i.path) for i in issues]}"
+
+
+def test_if_literal_value_is_a_warning_not_an_error() -> None:
+    """`$if` 字面量 → **warning**（不是 error）—— 不依赖 DB 的判据守卫（第 9 轮自查）。
+
+    ⚠️ 端点那条测试要 DB；这条直接钉 `_walk_validate` 的 level 与 code，变异验证才干净。
+    引擎把非字符串 `$if` 当字面量真值处理（`1`/`true` 真，`0`/`null`/`[]` 假，全部 200），
+    所以报 error 会让能跑的模板被标红。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads('{"$if": 1, "$then": 2}'), "$", issues)
+    assert [(i.level, i.code) for i in issues] == [("warning", "if_literal_value")], (
+        f"{[(i.level, i.code) for i in issues]}"
+    )
+    # 反方向：字符串条件不报
+    issues2: list = []
+    _walk_validate(_json.loads('{"$if": "true", "$then": 2}'), "$", issues2)
+    assert issues2 == []
+
+
+def test_live_if_condition_is_still_checked() -> None:
+    """反方向：没有 `$raw` 时，`$if` 的条件照旧要校（别把上面那条放宽成"不校条件"）。"""
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads('{"$if": "1 == == 2", "$then": 1}'), "$", issues)
+    assert [i.code for i in issues] == ["expression_syntax"], (
+        f"{[(i.code, i.path) for i in issues]}"
     )
