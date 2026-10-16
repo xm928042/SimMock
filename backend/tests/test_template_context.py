@@ -108,3 +108,29 @@ def test_path_params_preserves_none_from_non_participating_regex_groups():
     assert render_text("${path.id}", build_default_context(path_params={"id": "42"})) == "42"
     # query 的 None 仍归空串（HTTP 语义）
     assert render_text("${request.query.k}", build_default_context(query={"k": None})) == ""
+
+
+def test_repeated_params_take_the_last_value_in_all_three_places():
+    """同名重复参数在**三处**都必须取最后一个：`request.query` / `request.form` / 路由匹配。
+
+    ⚠️ 2026-10-16 全局审计：`request.form` 原来取**第一个**（`parse_qs` 后取 `v[0]`），
+    而**三处**都声称"取最后一个" —— 手册 §7.4（"重复 key 取最后一个"）、
+    `mock_router._parse_body`（`parse_qsl` 循环赋值）、`_query_dict` 的 docstring
+    （"与表单 body 解析、match_query 保持一致"）。三处声称一致、实际只有它不一致。
+    """
+    from app.services.mock_router import _parse_body
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    raw = "a=1&a=2&a=3"
+    ctx = build_default_context(method="POST", path="/x", query={"a": "3"}, body=raw)
+    assert render_text("${request.query.a}", ctx) == "3"
+    assert render_text("${request.form.a}", ctx) == "3"
+    parsed, kind = _parse_body(raw)
+    assert kind == "form"
+    assert parsed["a"] == "3", f"路由匹配那条取到的是 {parsed['a']!r}，应为最后一个"
+    # 单值与空值不受影响
+    ctx2 = build_default_context(method="POST", path="/x", body="a=1&b=&c=3")
+    assert render_text("${request.form.a}", ctx2) == "1"
+    assert render_text("${request.form.b}", ctx2) == ""
+    assert render_text("${request.form.c}", ctx2) == "3"

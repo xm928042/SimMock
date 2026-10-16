@@ -149,9 +149,15 @@ class _RequestNs:
         self.form: dict[str, str] = {}
         if body and isinstance(body, str):
             try:
-                # parse_qs 返回 {key: [values]}，简化为 {key: value} 取第一个
+                # parse_qs 返回 {key: [values]}，简化为 {key: value}。
+                #
+                # ⚠️ 重复 key 取**最后一个**（2026-10-16 全局审计）：原来取 `v[0]`（第一个），
+                # 而另外两处都取最后一个 —— 手册 §7.4 明写"重复 key 取最后一个"、
+                # `mock_router.py` 的匹配路径也是最后一个、`_query_dict` 的
+                # "与表单 body 解析保持一致"更是直接断言了这条。
+                # 三处声称一致、实际只有 `${request.form.x}` 不一致 —— 是它错了。
                 parsed = parse_qs(body, keep_blank_values=True)
-                self.form = {k: v[0] for k, v in parsed.items()}
+                self.form = {k: v[-1] for k, v in parsed.items()}
             except Exception:
                 self.form = {}
 
