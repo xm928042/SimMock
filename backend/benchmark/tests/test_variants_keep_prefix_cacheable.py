@@ -27,18 +27,33 @@ from benchmark.variants.sections import apply_variant, render_sections  # noqa: 
 
 _VARIANTS_DIR = Path(__file__).resolve().parents[1] / "variants"
 
-#: 一组**差异尽可能大**的意图——前缀长度按它们的最长公共前缀算
-_INTENTS = [
-    "如果请求头 X-Vip 为 true 则返回 tier=vip，否则 tier=normal",
-    "生成 20 条测试数据，每条有随机中文姓名、手机号、身份证号",
-    "query 的 channel 是 app 时每条多给 push_id，否则不给",
-    "统计每个项目下有多少个接口，列名叫 cnt",
-    "把项目名拼上它的 code，拼成 name (code) 的形式",
-]
+#: 两种输出模式都要算——`mode_note` 随模式变化，混流会打穿缓存
+_MODES = ("json", "text")
+
+
+def _sample_prompts(spec: dict) -> list[str]:
+    """用**真实用例的 intent** × 两种 mode 渲染。
+
+    ⚠️ 第一版只用 5 条**手挑**的意图，被第十二轮审计抓出两个实证假阴性：
+      A. 那 5 条的 `fn_details` 长度**全是 0**，而真实 30 条里有 8 条非空（最长 470 字符）
+         → `{"order": ["fn_details", "protocol", ...]}` 守卫给绿，真实 LCP 却是 **0**。
+      B. 完全不看 `mode` → 把 `mode_note` 提到前面守卫给绿，而 json/text 两模式的
+         公共前缀从 7753 塌到 **10** 字符。
+    两个盲区合计覆盖 5040 种排列里的 **2436 种**。教训：**守卫的输入必须是真实分布**，
+    手挑样本等于给自己留后门。
+    """
+    from benchmark.reference import load_cases
+
+    texts = []
+    for case in load_cases(surface="template"):
+        for mode in _MODES:
+            texts.append(apply_variant(
+                render_sections(case["intent"], "", "zh", mode), spec))
+    return texts
 
 
 def _stable_prefix_len(spec: dict) -> int:
-    texts = [apply_variant(render_sections(i, ""), spec) for i in _INTENTS]
+    texts = _sample_prompts(spec)
     n = min(len(t) for t in texts)
     i = 0
     while i < n and all(t[i] == texts[0][i] for t in texts):
