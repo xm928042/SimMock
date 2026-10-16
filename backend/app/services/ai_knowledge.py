@@ -351,12 +351,8 @@ def knowledge_for_error(err: str | None) -> str | None:
     if "lint_if_sibling_keys" in err:
         e = entries.get("7.4b")
         return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
-    if "lint_request_json_method" in err:
-        return (
-            "### request.json 的键名与方法名冲突\n"
-            "- `request.json.items` / `.keys` / `.values` / `.get` 等会取到 Python dict 的同名方法，"
-            "不是你的字段。改用方括号：`request.json['items']`"
-        )
+    # （已移除）lint_request_json_method 的回喂条目——2026-10-16 该陷阱已在平台侧消除
+    # （`context.py::_FieldFirstDict` 让属性访问优先取字段），lint 与回喂一并删除。
     if "lint_random_str_charset" in err:
         return (
             "### random_str 的第二个参数是字符集不是范围\n"

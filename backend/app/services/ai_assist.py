@@ -1676,19 +1676,15 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     #   - `$raw` 的值原样输出，引擎不求值
     _scan_text = _shielded_text(template)
 
-    # 2) request.<容器>.<dict方法> 撞上 Python dict 的同名方法，取到方法对象而非字段。
-    #    实测：request.query.items（query 参数名叫 items）是现实可遇的，不能只看 json。
-    _collide = re.search(
-        r"request\.(?:json|query|headers|form)\."
-        r"(items|keys|values|get|pop|popitem|update|copy|clear|setdefault|fromkeys)\b",
-        _scan_text,
-    )
-    if _collide:
-        _k = _collide.group(1)
-        return (
-            f"[lint_request_json_method] `request.json.{_k}` 撞上了 Python dict 的 `.{_k}` 方法，"
-            f"取到的是方法对象而不是你的字段。正确写法：`request.json['{_k}']`"
-        )
+    # 2) （已移除）`request.<容器>.<dict方法>` 撞名规则。
+    #    2026-10-16：这个**陷阱已在平台侧消除**——`context.py` 的 `_FieldFirstDict`
+    #    让属性访问**优先取字段**，`request.json.items` 现在拿到的是字段值而不是方法对象。
+    #    陷阱没了，这条 lint 就从「抓错」变成了「误报」，必须同步删掉
+    #    （否则模型写对了也会被拦下来重生成）。
+    #    这是模板面**一次未过的头号模式**（Deepseek/GLM 最近两轮 11 次里 4 次），
+    #    加提示词警告无效（lint 段 A/B 证伪：8% vs 9%）——
+    #    **让陷阱不可能发生，比反复提醒别踩更有效。**
+
     # 3) random_str 的第二个参数是**字符集**不是范围：'0-9' 里的 `-` 会被当成普通字符，
     #    产出的字符串混进 `-`（实测 199-00090-- 这类垃圾值），而渲染不报错。
     #    只在「整串由 X-Y 形状的片段组成」时才判违规（'abc-def' 是合法字符集，不拦）。
