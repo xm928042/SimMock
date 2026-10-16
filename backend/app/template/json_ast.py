@@ -110,7 +110,10 @@ def _norm_directive_key(key: str) -> str:
     归一化能兜住同一批笔误而放过它们：`$if ` → `$if`（去空白后**等于**指令名）、
     `$ifｅ` → `$ife` / `$$if` → 长度 4、距离 1（规则 d）、`$İf` → `$i̇f`（同）。
     """
-    return unicodedata.normalize("NFKC", key).strip().casefold()
+    # BOM / 零宽字符**整串去掉**（不只是首尾）：`"\ufeff$if"` / `"$\ufeffif"` 这类
+    # 键在肉眼看来就是 `$if`，引擎却当普通数据原样输出 —— 静默"守卫没生效"。
+    _key = re.sub(r"[\ufeff\u200b\u2060]", "", key)
+    return unicodedata.normalize("NFKC", _key).strip().casefold()
 
 
 def looks_like_directive_typo(key: str) -> bool:
@@ -120,7 +123,15 @@ def looks_like_directive_typo(key: str) -> bool:
     引擎用**同一份判据** —— 否则会出现"lint 说没问题、真跑 500"这种静态判定
     不 sound 的情况（2026-10-17 审计实测：引擎变严后两个静态检查点都没跟上）。
     """
-    if not isinstance(key, str) or not key.startswith("$"):
+    # ⚠️ 用**归一化后**的形态判"是不是 `$` 开头"，不是原文（2026-10-17 第 6 轮审计
+    # F10，回归面与对抗面两个 agent 各自独立报的）：`" $if"`（前导空格）、
+    # `"\ufeff$if"`（BOM）、`"$іf"`（西里尔 і）在原文里不以 `$` 开头 → 早退 →
+    # **引擎当普通数据原样输出**（`{" $if": ...}` 的守卫静默不生效）。
+    # 改判据后引擎（`_reject_unknown_dollar_keys`）与静态（`find_unknown_directives`）
+    # 走的是**同一个函数**，两侧自动同口径。
+    if not isinstance(key, str):
+        return False
+    if not _norm_directive_key(key).startswith("$"):
         return False
     if key in _RESERVED_KEYS:
         return False          # 是合法指令
@@ -137,27 +148,10 @@ def looks_like_directive_typo(key: str) -> bool:
     # (c) 与**长度 ≥4** 的指令名编辑距离 ≤1（`$swtich` 换位 / `$raww` / `$sett`）
     if any(_damerau(low, n) <= 1 for n in _DIRECTIVE_FUZZY_NAMES):
         return True
-    # (d) 「指令名 + 至多 2 个字符」= **前缀型笔误**：`$ifx` / `$if_` / `$ife` /
-    #     `$if..` / `$sett` / `$raww` / `$setter`?（不，`$setter` 多 3 个 → 放行）。
-    #     ⚠️ 为什么是"前缀"而不是"长度 +1 且距离 1"（2026-10-17 第 6 轮审计 F12）：
-    #     后者会把 `$gif` / `$tif` / `$rif` / `$inf` 这类**3 字母英文词**当成笔误
-    #     （真实标识符语料 diff 出来的全部新增误伤就是这 7 个词）。笔误总是"把指令名
-    #     写多了一点"，不会"在指令名前面糊一个字母"。
-    #     ⚠️ 为什么允许**多 2 个**而不是 1 个：`$sett`（`$set` 打重复）实测既不被
-    #     (c) 接住（它与 `$then`/`$else` 的距离是 4）也不被"+1"接住 —— 而它是最常见的
-    #     双重笔误形态。多 3 个以上就放行（`$setter` / `$settings` / `$setOnInsert` /
-    #     `$switch_case` 都是**真实业务键**，实测必须放行）。
-    #     ⚠️ 替换型（`$in` / `$id` / `$or` / `$ne` / `$gt`）是合法的 Mongo 查询运算符，
-    #     不能拦 —— 这是排除短名后必须补回来的一半（2026-10-17 审计：排除短名让最常用的
-    #     `$if` 拿到零模糊覆盖，14 种笔误静默透出）。
-    # ⚠️ 必须是「**指令名 + 恰好一个字符**」（前缀），不能只看"长度 4 且距离 1"
-    # （2026-10-17 第 6 轮审计 F12）：后者会把 `$gif` / `$tif` / `$rif` / `$inf`
-    # 这类"3 字母英文词"一并拦下（真实标识符语料实测新增 7 个误伤）。而"指令名是前缀
-    # + 1 个字符"恰好覆盖所有**现实笔误形态**（`$ifx` / `$ife` / `$if_` / `$if.` /
-    # `$if,` / `$if:` / `$if1` …）—— 笔误总是"把指令名写多了一点"，
-    # 而不是"在指令名前面糊了一个字母"。`$$if` 这类前缀型的由骨架规则 (e) 接住。
-    if any(low.startswith(n) and 0 < len(low) - len(n) <= 2 for n in _RESERVED_KEYS):
-        return True
+    # ⚠️ 这里原来还有一条判据 (d)（"指令名 + 至多 2 个字符"，在**归一化键**上比），
+    # 2026-10-17 第 6 轮守卫质量审计证明它**与下面的骨架判据 (e) 完全冗余**：
+    # 邻域枚举 2755 个候选键，**只有 (d) 能抓的键 = 0**；删掉整条 (d)，1211 条测试全绿。
+    # 而 (e) 是在**骨架**（去掉所有非标识符字符）上比，(d) 的射程是它的子集 —— 死代码。
     # (e) **骨架**规则：把键里所有非标识符字符（含多余的 `$`、`.`、`-`、空白）去掉后
     #     再与指令名比。判据 (a) 被删掉后，`$$iff` / `$if..` / `$iff.` / `$$swtich`
     #     会**静默透出**（引擎 200 原样输出、lint 放行）—— 它们不是"业务键形态"，
@@ -239,7 +233,12 @@ def _reject_unknown_dollar_keys(obj: dict[str, Any], path: str) -> None:
     想原样输出**任何** `$` 键也有明确出路：包进 `$raw`（引擎不遍历它的值）。
     """
     for k in obj:
-        if not isinstance(k, str) or not k.startswith("$") or k in _RESERVED_KEYS:
+        # ⚠️ **不能**在这里再加一层 `k.startswith("$")`（2026-10-17 第 6 轮审计 F10）：
+        # 静态侧（`find_unknown_directives`）直接调 `looks_like_directive_typo`，
+        # 而引擎这一层自己又过滤一次 —— 于是 `" $if"`（前导空格）/`"\ufeff$if"`（BOM）
+        # 被引擎当普通数据放行、静态却报 unknown_directive，**两侧结论相反**。
+        # "像不像笔误"这件事只由那一个函数判，这里不再前置过滤。
+        if not isinstance(k, str) or k in _RESERVED_KEYS:
             continue
         if not looks_like_directive_typo(k):
             continue          # 与任何指令都不像 → 当普通数据（$oid / $schema / $ref / $id …）

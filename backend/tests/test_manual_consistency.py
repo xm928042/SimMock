@@ -1096,6 +1096,21 @@ def test_frontend_snippet_menu_snippets_all_render():
                 stack.extend(cur)
         return False
 
+    # ⚠️ 先给这条断言**一个正样本**（2026-10-17 第 6 轮守卫质量审计 F2）：9 条真实片段
+    # 没有一条会命中 `_has_directive_key` → 把 helper 首行改成 `return False` 也全绿，
+    # 即"该抓的抓到了"从未被验证过。这里直接喂一条**必然半执行**的多行模板，
+    # 走**同一条**断言链（`render_body_with_fallback` + `_has_directive_key`）。
+    # ⚠️ 生产入口现在会**先**把这种模板拦下（`_template_has_directive_key`）→ 走不到
+    # 渲染后的断言，所以正样本要**直接喂给判据本身**（这才是"判据对不对"的验证；
+    # 9 条真实片段永远走到 `else` 分支是设计使然，不是缺陷）。
+    assert _has_directive_key(json.loads('{"a": 1, "$if": 2}')) is True, (
+        "半执行判据抓不到带指令键的输出 —— 这条断言（含下面 9 条片段的同一断言）是空转的"
+    )
+    assert _has_directive_key(json.loads('{"a": 1, "$swtich": 2}')) is True
+    assert _has_directive_key(json.loads('{"a": 1, "b": [{"$then": 2}]}')) is True
+    assert _has_directive_key(json.loads('{"a": 1, "$ease-in": 2}')) is False
+    assert _has_directive_key(json.loads('{"a": {"b": 1}}')) is False
+
     src = _frontend_src("components/workbench/SnippetMenu.vue")
     snippets = _extract_vue_snippets(src)
     # ⚠️ 条数必须与文件里的 `key:` **机械对上**（2026-10-17 审计：阈值 `>= 8` 而实际 9 条

@@ -363,3 +363,19 @@ def ai_env(monkeypatch):
     _get_settings.cache_clear()
     yield
     _get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _clear_expression_syntax_cache():
+    """每个用例前后清掉 `find_syntax_error` 的 lru_cache。
+
+    ⚠️ 2026-10-17 第 6 轮守卫质量审计的潜伏风险：那个缓存**不随 `_SAFE_ENV` 变化失效**
+    （实测把 `_SAFE_ENV` 换成全新 `Environment` 后，同一表达式仍返回旧环境的结论）。
+    当前没有任何测试写 `_SAFE_ENV`（它只在 import 期配置一次），所以没有守卫因此假绿/假红
+    —— 但将来谁用它加过滤器/白名单，就会拿到陈旧结论。这里加一道保险。
+    """
+    from app.template.sandbox import find_syntax_error
+
+    find_syntax_error.cache_clear()
+    yield
+    find_syntax_error.cache_clear()

@@ -831,15 +831,21 @@ def test_bound_method_comparison_matches_a_bare_bound_method():
     for member in ("aba", "name", "email"):
         w = getattr(ns, member)
         assert w == getattr(ns, member), f"{member}: 自己必须等于自己"
-        # ⚠️ 两次取值必须是**两个不同的对象**（2026-10-17 守卫质量审计 p5）：
-        # 原来写成 `hash(w) == hash(getattr(ns, member))` 而 `w` 就是右边那个对象
-        # —— 自己跟自己比，恒真，连"恒为常数 42 的 __hash__"都抓不到。
+        # ⚠️ 两次取值必须是**两个不同的对象**：`getattr` 每次返回新的包装对象，
+        # 所以下面这条比的是两个对象 —— 它能抓住"按 identity 算哈希"的实现，
+        # 但**抓不住"恒为常数"的哈希**（两次都返回 42 也相等）。后者由下面的集合断言钉。
         assert hash(w) == hash(getattr(ns, member)), f"{member}: 哈希必须稳定"
         assert w is not getattr(ns, member), f"{member}: 两次取值应是两个包装对象"
         assert w != "some-literal", f"{member}: 不该等于字面量（恒真 __eq__ 会红）"
-    # 不同成员的哈希必须**互不相同** —— 钉住"恒为常数"的烂 `__hash__`
-    assert len({hash(getattr(ns, m)) for m in ("aba", "name", "email")}) == 3, (
-        "三个不同成员的哈希撞在一起（`__hash__` 可能被写成常数）"
+    # 不同成员的哈希必须**互不相同** —— 钉住"恒为常数"的烂 `__hash__`。
+    # ⚠️ 集合里必须含**两个走同一个包装类**的成员（2026-10-17 第 6 轮守卫质量审计 F4）：
+    # 原来写 `("aba", "name", "email")`，而 `name`/`email` 是手写方法（走
+    # `_MethodNeedsCall`）、只有 `aba` 走 `_BoundMethod` —— 把 `_BoundMethod.__hash__`
+    # 改成恒 42，集合仍是 3 个元素（另外两个来自另一个类）→ 全绿。
+    # `ein` 实测也走 `_BoundMethod`，于是这一类有 2 个代表。
+    _hashes = {hash(getattr(ns, m)) for m in ("aba", "ein", "name")}
+    assert len(_hashes) == 3, (
+        f"三个不同成员的哈希撞在一起（{_hashes}）—— `__hash__` 可能被写成常数"
     )
     assert ns.aba != ns.name, "不同方法必须不等（恒真 __eq__ 会红）"
     assert ns.name != ns.email, "不同方法必须不等（恒真 __eq__ 会红）"

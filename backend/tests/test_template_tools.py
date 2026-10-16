@@ -506,6 +506,14 @@ async def test_validate_skips_very_large_template_with_warning(session):
         r = await c.post("/api/v1/template/validate", headers=headers,
                          json={"template": '{"a": ,}', "mode": "json"})
     assert [i["code"] for i in r.json()["issues"]] == ["json_parse_error"]
+    # ⚠️ **边界样本**（2026-10-17 第 6 轮守卫质量审计 F3）：把判据从 `>` 改成 `>=`
+    # 时，原来那组用例全绿 —— 恰好等长的模板会静默从"正常校验"变成"跳过 + warning"。
+    _edge = '{"a": "' + "x" * (VALIDATE_MAX_CHARS - len('{"a": ""}')) + '"}'
+    assert len(_edge) == VALIDATE_MAX_CHARS
+    async with await _client() as c:
+        r = await c.post("/api/v1/template/validate", headers=headers,
+                         json={"template": _edge, "mode": "json"})
+    assert [i["code"] for i in r.json()["issues"]] == [], r.json()
 
 
 # ---------------------------------------------------------------------------

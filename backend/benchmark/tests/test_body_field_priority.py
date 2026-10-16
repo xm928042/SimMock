@@ -494,6 +494,15 @@ def test_fallback_does_not_mistake_data_keys_for_directives() -> None:
     # ⚠️ 判据必须**与嵌套深度无关**：早先那版扫的是"渲染结果的键集合"，
     # 于是只在顶层枚举了 4 条用例 —— 嵌套/数组里的指令键零覆盖（第 5 轮守卫质量审计
     # 的 m2 变异：改成只查顶层键 → 36 passed 全绿）。扫模板原文天然覆盖任意深度。
+    # ⚠️ 必须有一条**多行**样本（2026-10-17 第 6 轮守卫质量审计 F7）：原样本全是单行，
+    # 把扫描改成"只看第一行"时 274 条测试全绿 —— 而多行模板里指令键落在第 3 行时，
+    # 引擎照旧半执行（实测 200 + `$if` 守卫的分支原样输出）。
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(
+            '{\n  "a": ${request.json.body},\n  "$if": "false", "$then": {"secret": 1}\n}',
+            ctx, is_json_mode=True,
+        )
+    assert ei.value.code == "json_parse_error"
     for tpl in ('{"a": {"b": ${request.json.body}, "$if": "1"}}',
                 '{"a": [${request.json.body}, {"$swtich": 2}]}',
                 '{"a": ${request.json.body}, "$raw": {"b": 1}}'):

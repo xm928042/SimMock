@@ -1608,8 +1608,10 @@ _LINT_RULE_FOR_ENGINE: dict[str | None, set[str | None]] = {
     "set_invalid": {"lint_directive_shape"},
 }
 
-_VALIDATE_CODES_FOR_ENGINE: dict[str | None, set[str]] = {
-    None: set(),
+_VALIDATE_CODES_FOR_ENGINE: dict[str, set[str]] = {
+    # ⚠️ **没有 `None` 项**（2026-10-17 第 6 轮守卫质量审计 F6）：`engine_code is None`
+    # 那一支走的是 `assert not codes`，永不下标取它 —— 留着会让人以为它在守东西。
+    # 表缺键是**响亮**的 KeyError（审计实测），所以这张表不会静默放行。
     # `$repeat` 作为对象键：引擎 `unknown_directive`，validate 走更精准的
     # `repeat_misplaced` —— 同一个缺陷，两条文案（`_walk_validate` 里 `$repeat` 先 continue）
     "unknown_directive": {"unknown_directive", "repeat_misplaced"},
@@ -1814,6 +1816,15 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
               "$setter", "$settings", "$setOnInsert", "$switch_case", "$raw_data",
               "$switchable", "$elsewhere", "$increment", "$nothing"):
         assert not looks_like_directive_typo(k), k
+    # ⚠️ 2026-10-17 第 6 轮审计 F10（回归面与对抗面**各自独立**报的）：
+    # 判据原本在原文上判 `startswith("$")`，于是"归一化后才是 `$` 开头"的笔误静默透出
+    # （引擎当普通数据原样输出）。改判据后，**引擎与静态走同一个函数**，两侧自动同口径。
+    for k in (" $if", "\ufeff$if", "$\ufeffif", "\u200b$set", " $ifx"):
+        assert looks_like_directive_typo(k), k
+    # 反方向：不以 `$` 开头的普通键（含带 BOM / 零宽的）不许误伤
+    for k in (" id", "\ufeffid", "a\ufeffb", "价格", "x y"):
+        assert not looks_like_directive_typo(k), k
+
     # ⚠️ **已知并接受的代价**（2026-10-17 第 6 轮审计 F12）：前缀型判据会连带拦下
     # "以指令名开头、后面多 ≤2 个字母"的英文词 —— 实测有 `$iffy` / `$switched` 一类。
     # 不再为此加"多出来的必须是非字母"那层判据：那会把 `$sett`（多一个 `t`）、
@@ -1831,7 +1842,12 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
               # ⚠️ 前缀型笔误**允许"多 2 个字符"**（2026-10-17 第 6 轮审计 F12）：
               # `$sett`（`$set` 打重复）实测既不被 (c) 接住（与 `$then`/`$else` 距离 4）
               # 也不被"多 1 个"接住，而它是最常见的双重笔误形态。
-              "$sett", "$sett_", "$setx", "$rawx", "$else_", "$then2", "$raw1"):
+              "$sett", "$sett_", "$setx", "$rawx", "$else_", "$then2", "$raw1",
+              # ⚠️ 下面四个是**只有判据 (c)（编辑距离 ≤1）能抓**的样本（2026-10-17 第 6 轮
+              # 守卫质量审计实测：删掉 (c) 时 53 条测试全绿 —— 而 (c) 是 187 个键的
+              # **唯一**防线，例如 `$aw`（`$raw` 少一个 r）、`$.et`（`$set` 换一个字符）。
+              # 骨架判据 (e) 抓不到它们（骨架 `aw` 与 `raw` 既非"相等"、也非"指令名是前缀"）。
+              "$aw", "$baw", "$.et", "$eaw"):
         assert looks_like_directive_typo(k), k
     # ⚠️ `$rep` 拦的是 `$repeat` 的截断 —— 而 `$repeat` **不在 `_RESERVED_KEYS` 里**
     # （它不是引擎指令，是「数组首元素 `"${repeat(N)}"`」那个平台概念；前端编辑器曾
@@ -1900,3 +1916,44 @@ def test_legitimate_branch_and_set_shapes_are_not_flagged(tpl: str) -> None:
     from app.services.ai_assist import lint_template
 
     assert lint_template(tpl) is None, tpl
+
+
+def test_engine_lint_and_validate_agree_on_normalized_dollar_keys() -> None:
+    """"归一化后才是 `$` 开头"的键：引擎 / lint / validate **三处必须同口径**（F10）。
+
+    ⚠️ 2026-10-17 第 6 轮审计：判据在原文上判 `startswith("$")`，而引擎侧
+    （`_reject_unknown_dollar_keys`）**自己又过滤一次** —— 于是 `" $if"`（前导空格）/
+    `"\ufeff$if"`（BOM）被引擎当普通数据放行、静态却报 unknown_directive，
+    **两侧结论相反**（静态判定不 sound）。修法是让"像不像笔误"只由
+    `looks_like_directive_typo` 一个函数判，引擎那层不再前置过滤。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+    from app.services.ai_assist import lint_template
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.json_ast import render_json
+
+    ctx = build_default_context()
+    cases = [
+        (" $if", True), ("\ufeff$if", True), ("$\ufeffif", True), ("\u200b$set", True),
+        ("$if", False), ("$set", False), (" id", False), ("\ufeffid", False),
+        ("$oid", False), ("$schema", False), ("$in", False), ("价格", False),
+    ]
+    for key, should_fail in cases:
+        tpl = _json.dumps({key: 1})
+        try:
+            render_json(tpl, ctx)
+            engine_failed = False
+        except TemplateRenderError:
+            engine_failed = True
+        lint = lint_template(tpl)
+        issues: list = []
+        _walk_validate(_json.loads(tpl), "$", issues)
+        # `{"$if": 1}` 这类"值不是字符串"另有存量规则（if_must_be_str），与这条无关
+        if key in ("$if", "$set"):
+            continue
+        assert engine_failed == should_fail, f"{key!r} 引擎行为不符预期"
+        assert (lint is None) == (not should_fail), f"{key!r} lint={lint!r}"
+        assert bool(issues) == should_fail, f"{key!r} validate={issues}"
