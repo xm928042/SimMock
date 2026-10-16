@@ -413,3 +413,36 @@ def test_undefined_inside_container_is_loud_in_json_mode() -> None:
         assert ei.value.code == "undefined_variable"
     # 正常路径不受影响
     assert json.loads(render_json('{"v":"${[request.json.a, 2]}"}', ctx)) == {"v": [1, 2]}
+
+
+# ---------------------------------------------------------------------------
+# 可变**内建容器**（list / set）也要挡住：白名单只覆盖 Mapping 时漏掉的一半
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["pop", "sort", "reverse", "append", "extend",
+                                    "insert", "remove", "clear"])
+def test_mutating_list_methods_are_not_reachable(method: str) -> None:
+    """请求体是 JSON 数组时，list 的可变方法同样不许从模板调到。
+
+    ⚠️ 只读白名单最初只对 **Mapping** 生效，list 不是 Mapping → 走
+    `SandboxedEnvironment.getattr` 直接拿到真绑定方法，于是
+    `${request.json.pop()}|${request.json}` → `'3|[1, 2]'`：**同一个 ctx**，
+    写在响应头里就能静默清空 body 的数据（2026-10-16 对抗验证实测）。
+    """
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body='[1,2,3]')
+    before = list(ctx["request"].json)
+    with pytest.raises(TemplateRenderError) as ei:
+        render_text("${request.json.%s()}" % method, ctx)
+    assert ei.value.code == "undefined_variable"
+    assert ctx["request"].json == before
+
+
+@pytest.mark.parametrize("tpl,expect", [("${request.json.count(1)}", "1"),
+                                        ("${request.json.index(2)}", "1")])
+def test_readonly_list_methods_still_work(tpl: str, expect: str) -> None:
+    """list 的**只读**方法必须照旧可用（收紧不能把只读的也挡掉）。"""
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body='[1,2,3]')
+    assert render_text(tpl, ctx) == expect

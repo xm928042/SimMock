@@ -26,6 +26,27 @@ from jinja2.sandbox import SandboxedEnvironment
 from app.template.errors import TemplateRenderError, friendly_undefined_error
 
 
+#: 模板里允许在**可变内建容器**（list / set）上访问的属性：只读的那些。
+#:
+#: 为什么需要（2026-10-16 对抗验证实测）：`_MissingKey` 只对 **Mapping** 生效，
+#: list 不是 Mapping → 走 `SandboxedEnvironment.getattr` → 直接拿到**真绑定方法**，
+#: 于是「模板不许改 ctx」这条不变量被绕过，而且跨占位符可观察：
+#:
+#:     ${request.json.pop()}|${request.json}   ->  '3|[1, 2]'   （请求体是 JSON 数组）
+#:     ${request.json.sort()}                 ->  原地排序
+#:     ${request.json.append(9)}              ->  ctx 被改
+#:
+#: mock 链路是同一个 ctx（先渲染响应头、再渲染 body），所以写在响应头里就能
+#: 静默清空 body 的数据 —— 与 dict 那条**同一个后果**，只是入口换成 list。
+#: 用**白名单**而不是黑名单：这一轮修的就是「名单漏一个名字」的毛病。
+_READONLY_CONTAINER_ATTRS = frozenset({"count", "index", "copy"})
+
+
+def _is_mutable_container(obj: Any) -> bool:
+    """list / set（可变内建容器）。同 `_is_mapping`，只碰 `type(obj)`。"""
+    return issubclass(type(obj), (list, set))
+
+
 def _is_mapping(obj: Any) -> bool:
     """`isinstance(obj, Mapping)` 的**安全**版本。
 
@@ -174,13 +195,17 @@ class MockSandboxedEnvironment(SandboxedEnvironment):
     # 这里不能开后门。
     def getattr(self, obj: Any, attribute: str) -> Any:
         """属性访问 `a.b`：Mapping 上先按键取，取不到即未定义。"""
-        if not attribute.startswith("_") and _is_mapping(obj):
-            try:
-                return obj[attribute]
-            except (KeyError, TypeError, LookupError):
-                return _MissingKey(
-                    fallback=getattr(obj, attribute, None), obj=obj, name=attribute
-                )
+        if not attribute.startswith("_"):
+            if _is_mapping(obj):
+                try:
+                    return obj[attribute]
+                except (KeyError, TypeError, LookupError):
+                    return _MissingKey(
+                        fallback=getattr(obj, attribute, None), obj=obj, name=attribute
+                    )
+            if _is_mutable_container(obj) and attribute not in _READONLY_CONTAINER_ATTRS:
+                # 可变容器上只放行只读属性（见 _READONLY_CONTAINER_ATTRS 的说明）
+                return _MissingKey(fallback=None, obj=obj, name=attribute)
         return super().getattr(obj, attribute)
 
     def getitem(self, obj: Any, argument: Any) -> Any:
@@ -236,8 +261,12 @@ def _do_attr(environment: "MockSandboxedEnvironment", obj: Any, name: Any) -> An
     `map(attribute=)` / `selectattr` / `groupby` / `sort(attribute=)` 走的是
     `environment.getattr`，本来就没问题；缺的只有 `do_attr` 这一个函数。
 
-    非 Mapping 对象交回 `environment.getattr`（= 沙箱 `is_safe_attribute` 检查），
-    语义与 Jinja 原实现一致，没有放宽。
+    ⚠️ 与 Jinja 原版的**已知差异**（2026-10-16 对抗验证实测）：`environment.getattr`
+    对 `_` 开头的名字走 `SandboxedEnvironment.getattr`，而它有一条 `obj[attribute]`
+    回退、**不做** `is_safe_attribute` 检查，于是 `request.json|attr('_priv')` 会拿到
+    键值（Jinja 原版 `do_attr` 给的是 undefined）。dunder 仍被拦（`|attr('__class__')`
+    → sandbox_violation）。净效果是 `|attr` 与 `.` / `[]` **一致**（后两者基线就返回键值），
+    不构成新逃逸，但「没有放宽」这个说法不成立，如实记在这里。
     """
     try:
         name = str(name)

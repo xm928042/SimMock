@@ -363,7 +363,7 @@ def http_request(
                 method.upper(),
                 eff_url,
                 headers=hdrs,
-                json=json_body,
+                json=json,
                 data=data,
             )
         return _normalize(response)

@@ -43,7 +43,12 @@ def _len(x: Any) -> int:
     return len(x)
 
 
-def _range(start: int, stop: int | None = None, step: int = 1) -> list[int]:
+#: 「stop 没传」与「stop 传了 None」必须分开：合并的话
+#: `range(1, none)`（JSON null）会静默变成 `range(1)` = [0]，而 Python 内建是 TypeError。
+_NO_STOP = object()
+
+
+def _range(start: int, stop: object = _NO_STOP, step: int = 1) -> list[int]:
     """模板里 range 直接返回列表（避免出现 generator 渲染问题）。
 
     参数名照手册写的 `range(start, stop, step=1)`，不用 `*args`：
@@ -52,7 +57,13 @@ def _range(start: int, stop: int | None = None, step: int = 1) -> list[int]:
     # R2 红队 D2：元素上限（内存 bound；range(1e8) 的 int 列表可达 GB 级，
     # 5s wall-clock 预算内仍可 OOM）。对标 $repeat 上限 10000，range 元素更轻，
     # 取 10 万。上层 sandbox 把 ValueError 包成 expression_error。
-    items = range(start) if stop is None else range(start, stop, step)
+    if stop is _NO_STOP:
+        if step != 1:
+            # 与 Python 内建一致：只给 start 时不能同时给 step（否则 step 被静默忽略）
+            raise ValueError("range 只给 start 时不能再给 step")
+        items = range(start)
+    else:
+        items = range(start, stop, step)  # type: ignore[arg-type]
     if len(items) > 100000:
         raise ValueError(f"range() 元素过多（>{100000}），请缩小范围或改用 $repeat 分段")
     return list(items)
