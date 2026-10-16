@@ -213,6 +213,12 @@ def test_no_function_references_an_unbound_global():
         改名漏改的地方。实测：把 `name()` 里的 `_call_` 改成 `_call_MUTANT`，
         旧判据全绿（2026-10-17 守卫质量审计）。
         """
+        import importlib
+        import pkgutil
+
+        from app.template import functions as _pkg
+
+        # ① 命名空间里可达的函数（含对象成员上的方法）
         for name, fn in ns.items():
             if hasattr(fn, "__code__"):
                 yield name, fn
@@ -220,6 +226,14 @@ def test_no_function_references_an_unbound_global():
             for attr_name, attr in vars(type(fn)).items():
                 if hasattr(attr, "__code__"):
                     yield f"{name}.{attr_name}", attr
+        # ② **模块级函数**（含私有 helper）—— 2026-10-17 审计：`_faker_for` 里把
+        #    `_FAKERS` 改成 `_FAKERS_MUTANT` 时，只扫 ① 会全绿；而这些 helper 是
+        #    改名漏改的高发区（它们不在命名空间里，却天天被调用）。
+        for _mod in pkgutil.iter_modules(_pkg.__path__):
+            _m = importlib.import_module(f"app.template.functions.{_mod.name}")
+            for _n, _v in vars(_m).items():
+                if hasattr(_v, "__code__") and _v.__module__ == _m.__name__:
+                    yield f"{_mod.name}.{_n}", _v
 
     bad = []
     for name, fn in _functions_to_check():

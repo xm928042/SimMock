@@ -1566,6 +1566,25 @@ def _dropping_directive(node: dict) -> str | None:
     return None
 
 
+def _iter_if_conditions(node: Any) -> list[str]:
+    """递归收集所有 `$if` / `$switch[].$if` 的**条件串**（它们是裸表达式）。"""
+    out: list[str] = []
+    if isinstance(node, dict):
+        if isinstance(node.get("$if"), str):
+            out.append(node["$if"])
+        if isinstance(node.get("$switch"), list):
+            out += [
+                b["$if"] for b in node["$switch"]
+                if isinstance(b, dict) and isinstance(b.get("$if"), str)
+            ]
+        for v in node.values():
+            out += _iter_if_conditions(v)
+    elif isinstance(node, list):
+        for v in node:
+            out += _iter_if_conditions(v)
+    return out
+
+
 def _find_bad_directive_shape(node: Any) -> tuple[str, str, str] | None:
     """找出 `$switch` 不是数组 / `$set` 不是对象的节点（引擎会报 `*_invalid`）。"""
     if isinstance(node, dict):
@@ -1705,8 +1724,10 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     # ---- 以下三条来自 2026-10-15 基准校准阶段的实测陷阱（每条都有回归测试）----
     # 1) $if 与普通键并列：引擎只返回 $then 子树，**静默丢掉兄弟键**且不报错。
     #    v1 基准的 complex-05 就栽在这里，却被判 render_ok=True。
+    _parsed_for_cond: Any = None
     try:
         _parsed = json.loads(template)
+        _parsed_for_cond = _parsed
     except Exception:  # noqa: BLE001 —— 非 JSON 模板由渲染层报错，这里不抢
         _parsed = None
     if _parsed is not None:
@@ -1851,6 +1872,21 @@ def lint_template(template: str, mode: str = "json") -> str | None:
             f"[lint_unknown_function] 模板调用了非内置函数：`{names}`。"
             f"只能使用下列内置函数：{allowed}。不要使用函数的内部实现路径"
         )
+
+    # 条件串（`$if` / `$switch[].$if` 的值）是**裸表达式**、没有 `${}`，
+    # 所以基于 `${}` 的规则扫不到它们。放在**所有具体规则之后**：
+    # `lint_js_operator` 那条也扫条件，它的文案更精准，必须优先。
+    if _parsed_for_cond is not None:
+        for _cond in _iter_if_conditions(_parsed_for_cond):
+            _cm = find_bare_member_use(_cond)
+            if _cm:
+                return (
+                    f"[lint_faker_member_not_called] 条件里的 `faker.{_cm}` 少了调用："
+                    f"要写成 `faker.{_cm}()`（条件位置是裸表达式，不写括号会静默判真）。"
+                )
+            _csyn = find_syntax_error(_cond)
+            if _csyn:
+                return f"[lint_expression_syntax] 条件表达式语法错误：`{_cond}` —— {_csyn}。"
 
     # 2c) 表达式语法错：引擎抛 `template_syntax_error`。**静态可判且不会误报** ——
     #     只编译不求值。放在具体规则之后，让 `lint_js_operator` 那类更精准的文案先出。

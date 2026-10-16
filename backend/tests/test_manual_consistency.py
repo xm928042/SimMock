@@ -1026,8 +1026,12 @@ def _extract_vue_snippets(src: str) -> list[tuple[str, str]]:
     import re
 
     out: list[tuple[str, str]] = []
+    # ⚠️ 引号要**两种都认**（2026-10-17 审计：只认单引号时，把某条的 key 改成双引号
+    # 就会让它**完全不受检**，而阈值 `>= 8` 恰好允许静默丢一条）。
     for m in re.finditer(
-        r"key: '([^']+)',.*?snippet:\s*((?:`(?:[^`\\]|\\.)*`\s*\+?\s*)+)", src, re.S
+        r"""key:\s*['"]([^'"]+)['"],.*?snippet:\s*((?:`(?:[^`\\]|\\.)*`\s*\+?\s*)+)""",
+        src,
+        re.S,
     ):
         parts = re.findall(r"`((?:[^`\\]|\\.)*)`", m.group(2))
         body = "".join(parts).replace("\\n", "\n").replace("\\${", "${")
@@ -1050,8 +1054,20 @@ def test_frontend_snippet_menu_snippets_all_render():
     from app.routers.mock import render_body_with_fallback
     from app.template.context import build_default_context
 
+    from app.routers.mock import _contains_reserved_key
+
     src = _frontend_src("components/workbench/SnippetMenu.vue")
     snippets = _extract_vue_snippets(src)
+    # ⚠️ 条数必须与文件里的 `key:` **机械对上**（2026-10-17 审计：阈值 `>= 8` 而实际 9 条
+    # → 恰好允许静默丢一条；引号换一种就完全不受检）
+    # ⚠️ 分母要用 **`label: '`（带引号）** 而不是 `key:`：后者还会命中 TS 类型声明
+    # `key: string` 与函数参数 `onPick(key: string)`（实测 11 处里只有 9 处是片段）。
+    # 带引号的 `label: '` / `label: "` 才是"一个片段一条"。
+    _declared = src.count("label: '") + src.count('label: "')
+    assert len(snippets) == _declared, (
+        f"文件里有 {_declared} 条片段，只解析出 {len(snippets)} 条 —— "
+        "抽取正则漏了某种写法（守卫会静默放过没解析到的片段）"
+    )
     assert len(snippets) >= 8, f"只解析出 {len(snippets)} 个片段，守卫失去判别力"
 
     ctx = build_default_context(
@@ -1060,8 +1076,21 @@ def test_frontend_snippet_menu_snippets_all_render():
     )
     bad = []
     for label, body in snippets:
+        # JSON 结构的片段走 JSON 模式；纯文本的（XML / HTML）走文本模式 ——
+        # 与平台按 Content-Type 分派的意图一致
+        is_json = body.lstrip()[:1] in ("{", "[")
         try:
-            render_body_with_fallback(body, ctx, is_json_mode=True)
+            out = render_body_with_fallback(body, ctx, is_json_mode=is_json)
         except Exception as e:  # noqa: BLE001
             bad.append(f"{label}: {getattr(e, 'code', type(e).__name__)}")
-    assert not bad, "这些片段一键插入后跑不起来：\n  " + "\n  ".join(bad)
+            continue
+        # ⚠️ 还要断言**没把指令当普通键输出**（"半执行"）：一键插入的片段如果
+        # 输出里带着 `$if`/`$then` 这种键，说明指令静默失效（2026-10-17 审计实测：
+        # 只断言"不抛异常"时，一个"值位置没引号 + $if 守着分支"的片段照样通过）
+        if is_json:
+            try:
+                if _contains_reserved_key(json.loads(out)):
+                    bad.append(f"{label}: 输出里带着指令键（指令被当普通键静默输出）")
+            except Exception:  # noqa: BLE001 —— 非 JSON 输出在文本模式下正常
+                pass
+    assert not bad, "这些片段一键插入后有问题：\n  " + "\n  ".join(bad)

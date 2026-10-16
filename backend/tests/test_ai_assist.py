@@ -1570,6 +1570,17 @@ _STATIC_ENGINE_AGREEMENT_CASES = [
     ('{"a": "${1 +}"}', "template_syntax_error"),                       # 表达式语法错
     ('{"$switch": "x"}', "switch_invalid"),                             # 指令形状
     ('{"$set": "x"}', "set_invalid"),                                   # 指令形状
+    # 2026-10-17 审计补：**条件位置**（`$if` / `$switch[].$if` 的值是裸表达式，
+    # 没有 `${}`，所以基于 `${}` 的规则扫不到它们）
+    ('{"$if": "faker.name", "$then": "A"}', "method_not_called"),
+    ('{"$if": "faker.aba", "$then": "A"}', "method_not_called"),
+    ('{"$switch": [{"$if": "faker.aba", "$then": 1}]}', "method_not_called"),
+    ('{"$if": "1 +", "$then": "A"}', "template_syntax_error"),
+    ('{"$if": "faker.locale", "$then": "A"}', None),      # 属性当条件：引擎正常
+    # 2026-10-17 审计：`find_unknown_directives` 的**数组递归分支**原来零覆盖 ——
+    # 删掉它，13 条用例全绿，而引擎对这两种形态都抛 unknown_directive
+    ('{"a": [{"$swtich": 1}]}', "unknown_directive"),
+    ('[{"$swtich": 1}]', "unknown_directive"),
 ]
 
 #: ⚠️ **静态判不到的那一类**（如实记录，不是漏网）：

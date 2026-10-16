@@ -682,7 +682,11 @@ def test_documentation_hidden_names_are_unreachable_in_templates():
     （2026-10-17 守卫质量审计）。
     """
     ctx = _ctx()
-    for name in sorted(_HIDDEN - {"locale"}):
+    _names = sorted(_HIDDEN - {"locale"})
+    # ⚠️ 名单被删空时循环体不执行 → 这条会**永真**（2026-10-17 审计实测：
+    # `_HIDDEN = frozenset()` 下仍 1 passed）。先钉住"名单非空"。
+    assert len(_names) >= 5, f"只枚举到 {len(_names)} 个隐藏名，守卫失去判别力"
+    for name in _names:
         for tpl in ("${faker.%s}" % name, "${faker.%s()}" % name):
             with pytest.raises(TemplateRenderError):
                 render_text(tpl, ctx)
@@ -702,6 +706,9 @@ def test_blocked_names_are_unreachable_in_templates():
     两条都要有，缺一条就有一半是空转的。
     """
     ctx = _ctx()
+    assert len(faker_fns.BLOCKED) >= 20, (
+        f"BLOCKED 只剩 {len(faker_fns.BLOCKED)} 条，守卫失去判别力"
+    )
     for name in sorted(faker_fns.BLOCKED):
         # ⚠️ 同样是 `TemplateRenderError` 而不是 `Exception`（见上一条的说明）
         with pytest.raises(TemplateRenderError):
@@ -807,6 +814,30 @@ def test_bound_method_comparison_matches_a_bare_bound_method():
     assert render_text("${[faker.aba, faker.aba]|unique|list|length}", _ctx()) == "1"
     # `_MethodNeedsCall` 那一半（手写方法）不许回归
     assert render_text("${faker.name == faker.name}", _ctx()) == "true"
+
+    # ⚠️ 必须**真的**与裸 bound method 对照（2026-10-17 审计）：只断言
+    # `faker.aba == faker.aba` → true 的话，把 `__eq__` 写成**恒真**也能过。
+    ns = faker_fns.faker_namespace("zh_CN")
+    inst = faker_fns._faker_for("zh_CN")
+
+    # ⚠️ **两个包装类都要钉**（2026-10-17 审计：只测 `aba`（`_BoundMethod`）的话，
+    # 把 `_MethodNeedsCall.__eq__` 写成**恒真**仍然全绿）：
+    #   `aba` 走 `__getattr__` → `_BoundMethod`
+    #   `name` 是手写方法 → `_MethodNeedsCall`
+    # 判据用"相等性**非恒定**"（自己等于自己、不等于别的、不等于字面量）——
+    # 这样恒真与恒假两种烂实现都会红，而且对两类都成立。
+    # （`_BoundMethod` 额外能对照真 Faker 方法：它的 `_attr` 就是那个方法；
+    #   `_MethodNeedsCall` 的 `_fn` 是**手写**包装方法，没有可对照的裸方法。）
+    for member in ("aba", "name", "email"):
+        w = getattr(ns, member)
+        assert w == getattr(ns, member), f"{member}: 自己必须等于自己"
+        assert hash(w) == hash(getattr(ns, member)), f"{member}: 哈希必须稳定"
+        assert w != "some-literal", f"{member}: 不该等于字面量（恒真 __eq__ 会红）"
+    assert ns.aba != ns.name, "不同方法必须不等（恒真 __eq__ 会红）"
+    assert ns.name != ns.email, "不同方法必须不等（恒真 __eq__ 会红）"
+    # `_BoundMethod` 那一半还能与**真 Faker 方法**对照
+    assert ns.aba == getattr(inst, "aba"), "`_BoundMethod` 应等于底层裸 bound method"
+    assert ns.aba != getattr(inst, "name"), "`_BoundMethod` 不该等于别的方法"
 
 
 def test_bare_faker_method_in_a_condition_is_loud_too():

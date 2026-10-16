@@ -319,6 +319,7 @@ def test_valid_json_template_is_unaffected() -> None:
 @pytest.mark.parametrize("key", [
     "Content-Length", "content-length", "CONTENT-LENGTH",   # 大小写不敏感
     "Transfer-Encoding", "Connection", "Keep-Alive", "Upgrade",
+    "Content-Encoding",   # 2026-10-17 审计：这条是后加的，参数表没跟上（零覆盖）
     "TE", "Trailer", "Proxy-Connection", " TE ",            # 空白容忍
 ])
 def test_platform_controlled_header_names_are_skipped(key: str) -> None:

@@ -741,6 +741,30 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
                 )
         return
     if isinstance(node, dict):
+        # ⚠️ **条件串**（`$if` / `$switch[].$if` 的值）是**裸表达式**、没有 `${}`，
+        # 所以字符串节点那条扫描覆盖不到它们。而它们同样会因裸 `faker.<方法>` 报错
+        # （条件位置走 `bool(包装对象)` —— 引擎侧已补 `__bool__` 让它大声）
+        # 或语法错。2026-10-17 审计：`{"$if": "faker.nosuchmember", ...}` 三处全放行。
+        _conds = [node["$if"]] if isinstance(node.get("$if"), str) else []
+        if isinstance(node.get("$switch"), list):
+            _conds += [
+                b["$if"] for b in node["$switch"]
+                if isinstance(b, dict) and isinstance(b.get("$if"), str)
+            ]
+        for _cond in _conds:
+            _cm = find_bare_member_use(_cond)
+            if _cm:
+                issues.append(ValidateIssue(
+                    level="error", code="faker_member_not_called",
+                    message=f"条件里的 `faker.{_cm}` 少了调用（写成 `faker.{_cm}()`）",
+                    path=f"{path}.$if",
+                ))
+            _csyn = find_syntax_error(_cond)
+            if _csyn:
+                issues.append(ValidateIssue(
+                    level="error", code="expression_syntax",
+                    message=f"条件表达式语法错误：{_csyn}", path=f"{path}.$if",
+                ))
         # 未知指令（像指令笔误的 `$` 键）：引擎会抛 `unknown_directive`。
         # 判据与引擎**共用** `json_ast.looks_like_directive_typo`，避免两处漂移。
         for _k in node:
