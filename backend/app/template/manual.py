@@ -165,7 +165,7 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
     # `context.build_default_context`），自定义命名空间整个缺失时
     # `default(vars.my_ns.k, 'N/A')` **照样报「变量未定义」** —— StrictUndefined
     # 在取属性那一步就抛了，default() 根本拿不到值。必须先给命名空间兜底。
-    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与 vars.interface / vars.global 同级。命名空间本身可能不存在（引擎只保证这两个存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。", "example": "${default(vars.my_ns, {}).get('k', 'N/A')}", "returns": "any"},
+    {"name": "vars.<自定义>.x", "category": "context", "kind": "expr", "signature": "vars.<命名空间>.<name>", "description": "其他自定义命名空间，与 vars.interface / vars.global 同级。命名空间本身可能不存在（引擎只保证这两个存在），`default()` 只能兜**命名空间里的字段**，兜不住缺失的命名空间——那要先给命名空间兜底。**取字段一律用下标 `['k']` 而不是 `.get('k')`**：命名空间里若恰好有个变量叫 `get`/`items`/`keys`，`.get` 会取到那个字段而不是 dict 的方法（字段优先），调用它就报错。", "example": "${default(default(vars.my_ns, {})['k'], 'N/A')}", "returns": "any"},
 ]
 
 

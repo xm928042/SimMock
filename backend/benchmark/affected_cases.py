@@ -21,9 +21,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 CASES_DIR = Path(__file__).resolve().parent / "cases" / "v2"
 
-#: 撞名集合——与 `sandbox.py::_FIELD_FIRST`（若有）必须同源
-COLLIDE = ("items", "keys", "values", "get", "pop", "popitem", "update", "copy",
-           "clear", "setdefault", "fromkeys")
+#: 撞名集合 = `dir(dict)` 的**全部 11 个公开方法名**。
+#: ⚠️ 不要手写子集——漏一个就漏一类（第十三轮审计：`fromkeys`/`popitem` 原先没进这个表）。
+COLLIDE = ("clear", "copy", "fromkeys", "get", "items", "keys", "pop", "popitem",
+           "setdefault", "update", "values")
+
+#: 受「字段优先」影响的**全部 8 个命名空间**（第十三轮审计更正）。
+#: ⚠️ 原先只覆盖 `request.(json|query|headers|form)` 四个——而对象层版本恰恰
+#: **只坏了前四个、漏了后四个**，漏算后四个就漏掉了那类回归。用例集里暂时没有
+#: 模板用后四个撞名键，所以没暴露；换一批用例就会漏算。
+NS_PATTERN = (r"(?:request\.(?:json|query|headers|form)|path|path_params|"
+              r"vars(?:\.\w+)*)")
 
 #: 改这些文件 → **所有**用例都受影响（提示词/判定层是全局的）
 GLOBAL_FILES = ("ai_assist.py", "ai_knowledge.py", "judge.py", "asserts.py",
@@ -59,11 +67,11 @@ def affected_for_eval_layer() -> list[str]:
     """改「求值层 / 请求上下文」时受影响的用例：整包回显、json_dumps、撞名键。"""
     hit = set()
     for cid, t in _template_refs().items():
-        if re.search(r"\$\{(json_dumps\()?request\.(json|query|headers|form)\)?\}", t):
+        if re.search(rf"\$\{{(json_dumps\()?{NS_PATTERN}\)?\}}", t):
             hit.add(cid)
         if "json_dumps(" in t:
             hit.add(cid)
-        if any(re.search(rf"request\.(json|query|headers|form)\[?['\"]?{c}\b", t) for c in COLLIDE):
+        if any(re.search(rf"{NS_PATTERN}\[?['\"]?{c}\b", t) for c in COLLIDE):
             hit.add(cid)
     for cid, ks in _probe_keys().items():
         if ks & set(COLLIDE):
