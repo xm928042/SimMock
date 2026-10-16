@@ -47,8 +47,20 @@ def test_compact_catalog_shrinks_prompt_and_keeps_names():
     parts = render_sections(intent="注册响应", ui_lang="zh", mode="json")
     names = apply_variant(parts, {"compact_fn_catalog": "names"})
     hits = apply_variant(parts, {"compact_fn_catalog": "hits"})
-    # names：去掉参数，只留函数名（407 个名字本身就长，省约 40%）
-    assert len(names) < len(full) * 0.75, f"names 档应显著缩短：{len(names)} vs {len(full)}"
+    # names：去掉参数，只留函数名。
+    # ⚠️ 判据量**目录部分**，不是整份提示词——2026-10-16 加了 lint 自检段（+634 字符静态内容）
+    # 后，整份提示词的比值从 73% 涨到 76.7%，这条断言就假红了。目录才是杠杆真正作用的对象，
+    # 量它才不受提示词其它改动影响。
+    from benchmark.variants.sections import _CATALOG_END, _CATALOG_START
+
+    def _catalog_len(text: str) -> int:
+        i = text.find(_CATALOG_START)
+        j = text.find(_CATALOG_END, i)
+        return j - i
+
+    cat_full, cat_names = _catalog_len(full), _catalog_len(names)
+    assert cat_names < cat_full * 0.75, (
+        f"names 档应显著缩短目录：{cat_names} vs {cat_full}（整份 {len(names)} vs {len(full)}）")
     # hits：再按检索裁剪到命中集，省得更多
     assert len(hits) < len(names), "hits 档应比 names 档更短"
     assert len(hits) < len(full) * 0.5, f"hits 档应省一半以上：{len(hits)} vs {len(full)}"

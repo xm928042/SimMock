@@ -838,6 +838,34 @@ def _mode_note_section(mode: str) -> str:
 #:
 #: ⚠️ **必须以尾段追加**：它当时就是作为尾段被 A/B 测出来的（前缀缓存不受影响，
 #: 见 `is_stable_prefix_ordered`）。改位置等于换了一个没测过的形态。
+#: 生成前自检段（2026-10-16 实测加的）。
+#:
+#: **为什么加**：量了模板面的重试账单——重试（第 2 轮起）占**总有效输入 17.4%**，
+#: 而重试的缓存命中率 72.8%（并不免费）。15 次失败轮次里 **12 次是 lint 能识别的
+#: 模式错**，其中前两条（表达式没加引号 6 次、`request.json.items` 撞 dict 方法 3 次）
+#: 占 9 次——而**提示词里从来没写过这两条规则**（lint 知道、提示词不知道）。
+#:
+#: **为什么放在最后**：这是一段**静态**内容（所有意图同一份），放在末尾会让
+#: 「跨意图+跨模式公共前缀」**变长**，缓存友好（守卫
+#: `test_variants_keep_prefix_cacheable.py` 会拦住缩短前缀的改动）。
+#:
+#: ⚠️ 措辞直接取自 lint 的报错文本——两处必须同步，改了 lint 就要回来改这里。
+_LINT_GUARDS_SECTION = """## 生成前自检（这几条会被直接拦掉重来，代价是整份重生成）
+
+1. **表达式必须写在引号内**。值位置直接写 `${...}` 不加引号，JSON 解析会把 `{` 当成对象开头，
+   报「缺少有效的 JSON 值」：
+   错 `{"labels": ${json_dumps(request.json.labels)}}`　对 `{"labels": "${json_dumps(request.json.labels)}"}`
+2. **`request.json.items` 这种写法取到的是 Python 的方法对象，不是你的字段**。
+   名字撞上 dict 方法时必须用下标：
+   错 `request.json.items`　对 `request.json['items']`
+   （会撞的名字：items / keys / values / get / pop / update / copy / clear / setdefault；query / headers / form 同理）
+3. **`$if` 不能与普通键并列**。`{"currency": "CNY", "$if": ...}` 会**静默丢掉** `currency`。
+   要保留的字段分别写进 `$then` 与 `$else`。
+4. **表达式是 Python 语法，不是 JS**：没有 `? :` 三目，改用 `x if 条件 else y`。
+
+"""
+
+
 _FIELD_DEFAULTS_SECTION = """## 请求字段的兜底（重要，写错会让整份响应失败）
 
 请求体 / query / headers 里的字段**都可能不存在**。直接取 `request.json.x` 时，
@@ -918,6 +946,7 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
         + _mode_note_section(mode)
         # 尾段追加：与实验 2 测出来的形态保持一致（位置也换了就是换了个没测过的形态）
         + _FIELD_DEFAULTS_SECTION
+        + _LINT_GUARDS_SECTION
     )
 
 

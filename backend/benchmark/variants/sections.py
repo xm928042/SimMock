@@ -19,7 +19,8 @@ DEFAULT_ORDER = ["protocol", "fn_details", "knowledge", "few_shot", "tail", "mod
                  # ⚠️ 新增段必须**追加在末尾**：`is_stable_prefix_ordered` 要求变体的
                  # order 是 DEFAULT_ORDER 的子序列（只删不换序），否则击穿前缀缓存。
                  # 默认渲染成空串，所以基线逐字节不变。
-                 "field_defaults"]
+                 "field_defaults",
+                 "lint_guards"]
 
 # 不可关闭的段落：protocol 是主体；mode_note 决定输出形态
 NEVER_DISABLE = ("protocol", "mode_note")
@@ -41,6 +42,7 @@ def render_sections(intent: str = "", knowledge_text: str = "",
     拼接时会被忽略。
     """
     from app.services.ai_assist import (
+        _LINT_GUARDS_SECTION,
         _fn_details_section,
         _knowledge_section,
         _mode_note_section,
@@ -61,6 +63,7 @@ def render_sections(intent: str = "", knowledge_text: str = "",
         "mode_note": _mode_note_section(mode),
         # 默认就有（2026-10-15 起是生产提示词的一部分）；要 A/B 去掉用 disable
         "field_defaults": _FIELD_DEFAULTS_SECTION,
+        "lint_guards": _LINT_GUARDS_SECTION,
         "__scan__": scan,
     }
 
@@ -181,6 +184,10 @@ def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
     disable = set(spec.get("disable") or []) - set(NEVER_DISABLE)
     parts["few_shot"] = _few_shot_section(spec)
     parts["field_defaults"] = _field_defaults_section(spec)
+    # 从 `parts` 取（`render_sections` 已填好）——`_LINT_GUARDS_SECTION` 的 import 在
+    # `render_sections` 函数体内，模块级拿不到
+    if "lint_guards" in (spec.get("disable") or []):
+        parts["lint_guards"] = ""
     if spec.get("compact_fn_catalog"):
         parts["protocol"] = _compact_catalog(
             parts.get("protocol", ""), spec["compact_fn_catalog"], parts.get("__scan__", ""))
