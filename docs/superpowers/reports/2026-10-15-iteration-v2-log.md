@@ -617,6 +617,17 @@ GLM 的 `hits` 读数 48,349 **落在 GLM 基线自己的区间内**；Deepseek 
 硬下限是用户提示的 ~156 token/条。**系统提示词改动的天花板是 ~39% 的 eff ≈ 2.5% 的 token_in。**
 真正的省钱空间在**重试次数、缓存命中率、模型选择**，不在提示词措辞。
 
+### 🔧 A26：Deepseek 主链路改为 `global:`（用户要求，2026-10-16）
+
+provider id=8 的 `model` 从 `cn:deepseek-v4.1-flash` 改为 **`global:deepseek-v4.1-flash`**。
+`route_variants()` 自动把 `cn:deepseek-v4.1-flash` 作为**故障转移备链**（两条都配上了，
+异常时切换——这是用户先前明确要求的可用性设计）。已实测新链路可用。
+
+⚠️ **此前所有 Deepseek 的数字（模板面 + SQL 面）都是 `cn:` 链路的**——
+换链路后**不可与新数字直接比**。A/B/A/B 实验重启后产出的 A1/A2 才是新链路的基线。
+
+（另两个模型 provider 9 = `cn:glm-5.3`、21 = `cn:kimi-k2.6` 未动——用户只要求改 Deepseek。）
+
 ## 记录格式（每轮必须填满，缺项即无效实验）
 
 ```
