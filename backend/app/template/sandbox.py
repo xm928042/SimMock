@@ -12,6 +12,7 @@ import / open / 子进程等危险接口由 SandboxedEnvironment 默认就禁了
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from jinja2 import StrictUndefined
@@ -25,6 +26,75 @@ from jinja2.sandbox import SandboxedEnvironment
 from app.template.errors import TemplateRenderError, friendly_undefined_error
 
 
+def _is_mapping(obj: Any) -> bool:
+    """`isinstance(obj, Mapping)` 的**安全**版本。
+
+    ⚠️ 不能直接写 `isinstance(obj, Mapping)`：`ABCMeta.__instancecheck__` 会读
+    `instance.__class__`（为了支持伪装成别的类的代理对象），而
+    `faker_fns._FakerNamespace.__getattr__` 对未知名字（含 `__class__`）抛
+    AttributeError —— 于是判据本身把 AttributeError 抛了出去，实测打挂
+    344 条 faker 文档测试（`test_faker_doc.py`）。
+
+    走 `type(obj)` 只碰类、不碰实例，对任何自定义 `__getattr__` 都免疫。
+    """
+    return issubclass(type(obj), Mapping)
+
+
+class _MissingKey(StrictUndefined):
+    """Mapping 上「键不存在」的返回值：**当值用就大声，当函数调用就落到真方法**。
+
+    ## 为什么不能简单二选一
+
+    缺键时有两种合理写法，都**有文档、有守卫**，必须同时成立：
+
+    - `${request.json.items}`（字段缺失）→ 必须**大声**，且 `default()` 要能兜住。
+      返回绑定方法（第一版 `_FieldFirstDict` 的行为）会静默渲染成
+      `<built-in method items ...>`，而 `default()` 只认 `Undefined`
+      （`utils_fns.default` 判 `isinstance(value, Undefined)`），兜不住。
+    - `${default(vars.my_ns, {}).get('k', 'N/A')}`（手册 §7.2 教的写法，
+      `test_manual_consistency.py` 有测试钉死）→ 必须能调到 **dict 的 `.get`**。
+      一律返回 Undefined 会把这条文档化的用法打断。
+
+    只有"看调用点"能同时满足：`a.b` 取值 → 未定义；`a.b(...)` → 调真方法。
+    本类因此继承 `StrictUndefined`（取值/判真/比较一律抛），只把 `__call__`
+    重定向到真正的绑定方法。
+
+    ## 为什么必须显式给出 `unsafe_callable` / `alters_data`
+
+    沙箱的 `is_safe_callable` 读的是 `getattr(obj, "unsafe_callable", False)`，
+    而 `Undefined.__getattr__` 对任何未知名字都抛——不定义这两个类属性的话，
+    "调用"这条路在沙箱检查那一步就断了（实测报
+    `'dict object' has no attribute 'unsafe_callable'`）。
+    置 False 是安全的：真正被调用的仍是容器自己的方法，语义没变宽。
+    """
+
+    #: 沙箱 is_safe_callable 会读这两个属性（见 docstring）
+    unsafe_callable = False
+    alters_data = False
+
+    def __init__(self, fallback: Any = None, **kw: Any) -> None:
+        super().__init__(**kw)
+        self._fallback = fallback
+
+    def __getattr__(self, name: str) -> Any:
+        """Jinja 内部**探测名**必须"存在但为空"，否则调用这条路走不到 `__call__`。
+
+        `_PassArg.from_obj()` 用 `hasattr(obj, "jinja_pass_arg")` 判断要不要注入
+        context，而 `Undefined.__getattr__` 抛的是 `UndefinedError` —— `hasattr`
+        只吞 `AttributeError`，于是探测本身把异常抛了出去（实测报
+        `'dict object' has no attribute 'jinja_pass_arg'`）。
+        `jinja_` 前缀是 Jinja 自己的内部标记命名空间，返回 None 不会放宽任何语义。
+        """
+        if name.startswith("jinja_"):
+            return None
+        return super().__getattr__(name)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if callable(self._fallback):
+            return self._fallback(*args, **kwargs)
+        return super().__call__(*args, **kwargs)
+
+
 class MockSandboxedEnvironment(SandboxedEnvironment):
     """覆盖 is_safe_attribute，额外屏蔽下划线属性访问。"""
 
@@ -33,6 +103,75 @@ class MockSandboxedEnvironment(SandboxedEnvironment):
         if isinstance(attr, str) and attr.startswith("_"):
             return False
         return super().is_safe_attribute(obj, attr, value)
+
+    # ------------------------------------------------------------------
+    # 字段优先：`a.b` / `a[b]` 在 Mapping 上一律先当**键**取
+    # ------------------------------------------------------------------
+    #
+    # ## 为什么做在这一层，而不是把 dict 子类化
+    #
+    # 2026-10-16 实测：`${request.json.items}` 在请求体真有 `items` 字段时渲染成
+    # `<built-in method items of dict object>`——**静默给错值、不报错**。这是模板面
+    # 一次未过的头号模式（Deepseek/GLM 两轮 11 次里 4 次）。
+    #
+    # 第一版修法在 `context.py` 里造了 `_FieldFirstDict(dict)`，用 `__getattribute__`
+    # 优先取键。**它违反 dict 契约，必然踩雷**：CPython 的 json C 编码器内部走
+    # `PyMapping_Items` → 调 `d.items()`，`copy`/`pickle` 同理。于是只要对象里有
+    # `items` 键，`${request.json}`（整包回显）、`${json_dumps(request.json)}`、
+    # `copy.deepcopy(ctx)` 全部崩成**裸 TypeError**——而 mock 路由只 catch
+    # `TemplateRenderError`，异常逃出请求处理函数（实测 `isinstance(e, TemplateRenderError)
+    # == False`），响应退化成 internal_error 通用体且**不写调用日志**。
+    # 也就是说：修好了"字段名撞方法"，却把"回显一个含 items 的对象"从正常变成 500。
+    #
+    # **根因是层次错了**："字段优先"是**模板语言的语义**，不是 Python 对象的语义。
+    # 用户写 `${a.items}` 时想表达的是"取 a 的 items 字段"；而 Python 代码里
+    # `d.items` 就该是方法。这两件事本来就该在不同的层解决——放在求值层，
+    # Python 侧一个字节都不用改，json/copy/pickle 的雷自然不存在。
+    #
+    # ## 为什么 getattr 和 getitem 都要覆盖
+    #
+    # Jinja2 的 `SandboxedEnvironment.getitem`（3.1.4）在 `obj[arg]` 抛 LookupError 后，
+    # 回退用的是**内建 `getattr`**，不走本类的 `getattr` 钩子。只覆盖 `getattr` 的话
+    # `${request.json['items']}`（下标写法）在缺键时**照样**拿到方法对象——实测过，
+    # 18 条语料全部漏网。
+    #
+    # ## 缺键时返回 Undefined，而不是回退到方法
+    #
+    # 取不到就返回 Undefined（`StrictUndefined` 会大声报错，`default()` 能兜住）。
+    # 回退到方法会让 `${default(request.json.items, 0)}` 这种**手册推荐的兜底写法**
+    # 拿到方法对象（非 None、非空，`default()` 原样返回）——静默错值。
+    #
+    # 代价（已测量，可接受）：模板里不能再写 `d.keys()` / `d.get('k')` 这种
+    # **dict 方法的属性调用**。全仓库 grep 过：**0 处**模板这么写
+    # （手册教的取值写法一律是 `d['k']` 与 `default(...)`）。
+    #
+    # 下划线开头的名字一律交回 `super()`——沙箱的 `is_safe_attribute` 才是防线，
+    # 这里不能开后门。
+    def getattr(self, obj: Any, attribute: str) -> Any:
+        """属性访问 `a.b`：Mapping 上先按键取，取不到即未定义。"""
+        if not attribute.startswith("_") and _is_mapping(obj):
+            try:
+                return obj[attribute]
+            except (KeyError, TypeError, LookupError):
+                return _MissingKey(
+                    fallback=getattr(obj, attribute, None), obj=obj, name=attribute
+                )
+        return super().getattr(obj, attribute)
+
+    def getitem(self, obj: Any, argument: Any) -> Any:
+        """下标访问 `a[b]`：与 `getattr` 同语义，且**不回退到内建 getattr**。"""
+        if _is_mapping(obj) and not (
+            isinstance(argument, str) and argument.startswith("_")
+        ):
+            try:
+                return obj[argument]
+            except (KeyError, TypeError, LookupError):
+                return _MissingKey(
+                    fallback=getattr(obj, argument, None) if isinstance(argument, str) else None,
+                    obj=obj,
+                    name=argument,
+                )
+        return super().getitem(obj, argument)
 
 
 # 注意：variable_start/end 改成 ${ } 后，Jinja2 的注释 {# #}、块 {% %} 仍然有效

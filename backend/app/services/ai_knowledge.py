@@ -352,7 +352,8 @@ def knowledge_for_error(err: str | None) -> str | None:
         e = entries.get("7.4b")
         return f"### {e['title']}（手册 {e['anchor']} 节）\n{e['body']}" if e else None
     # （已移除）lint_request_json_method 的回喂条目——2026-10-16 该陷阱已在平台侧消除
-    # （`context.py::_FieldFirstDict` 让属性访问优先取字段），lint 与回喂一并删除。
+    # （`sandbox.py::MockSandboxedEnvironment.getattr/getitem` 让 Mapping 上的属性访问
+    #   与下标访问都优先取字段），lint 与回喂一并删除。
     if "lint_random_str_charset" in err:
         return (
             "### random_str 的第二个参数是字符集不是范围\n"

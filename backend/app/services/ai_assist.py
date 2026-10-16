@@ -1669,16 +1669,16 @@ def lint_template(template: str, mode: str = "json") -> str | None:
                 "`$then` 的内容，会**静默丢掉这些兄弟键**且不报错。正确写法：让整个对象就是 "
                 "`$if`，把要保留的字段分别写进 `$then` 与 `$else`。"
             )
-    # 2) request.json.<dict方法> 撞上 Python dict 的同名方法，取到的是方法对象而非字段。
-    #    实测报错：[repeat_invalid_args] ... 收到 builtin_function_or_method
     # 纯文本规则扫描用文本：屏蔽「引擎不求值」的区域，避免误伤（2026-10-15 三轮对抗验证）
     #   - `$${` 是转义，渲染出字面量 `${`，里面的内容不是表达式
     #   - `$raw` 的值原样输出，引擎不求值
     _scan_text = _shielded_text(template)
 
     # 2) （已移除）`request.<容器>.<dict方法>` 撞名规则。
-    #    2026-10-16：这个**陷阱已在平台侧消除**——`context.py` 的 `_FieldFirstDict`
-    #    让属性访问**优先取字段**，`request.json.items` 现在拿到的是字段值而不是方法对象。
+    #    2026-10-16：这个**陷阱已在平台侧消除**——`sandbox.py` 的
+    #    `MockSandboxedEnvironment.getattr` / `getitem` 让 Mapping 上的属性访问与
+    #    下标访问都**优先取字段**，`request.json.items` 现在拿到的是字段值而不是方法对象
+    #    （且缺键时是 Undefined 而非方法对象，`default()` 能兜住）。
     #    陷阱没了，这条 lint 就从「抓错」变成了「误报」，必须同步删掉
     #    （否则模型写对了也会被拦下来重生成）。
     #    这是模板面**一次未过的头号模式**（Deepseek/GLM 最近两轮 11 次里 4 次），
