@@ -40,7 +40,7 @@ from app.template import (
 from app.template import faker_locales
 from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
-from app.template.engine import _scan_placeholders  # 内部 API：复用占位符扫描
+from app.template.engine import _scan_placeholders, strip_leading_invisibles  # 内部 API：复用占位符扫描
 from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import looks_like_directive_typo
 from app.template.sandbox import find_syntax_error
@@ -165,7 +165,12 @@ def _detect_mode(template: str, declared: str) -> str:
     """mode='auto' 时按"看起来像 JSON 就用 JSON 模式"。"""
     if declared in ("json", "text"):
         return declared
-    stripped = (template or "").lstrip()
+    # ⚠️ 用共享判据剥**前导不可见字符**，不是 `lstrip()`（2026-10-17 第 7 轮审计 B5）：
+    # `lstrip()` 不认 BOM/零宽/软连字符 —— 带这些前缀的模板被判成 **text 模式** →
+    # `/template/validate` 跳过 `json.loads` + `_walk_validate` → **编辑器一条红线都不画**，
+    # 而引擎按 Content-Type 走的是 JSON 模式。同一枚硬币的第三处（另两处见
+    # `engine.strip_leading_invisibles` 的说明）。
+    stripped = strip_leading_invisibles(template or "")
     if stripped.startswith("{") or stripped.startswith("["):
         return "json"
     return "text"
@@ -758,12 +763,11 @@ def _walk_validate(
         # 所以字符串节点那条扫描覆盖不到它们。而它们同样会因裸 `faker.<方法>` 报错
         # （条件位置走 `bool(包装对象)` —— 引擎侧已补 `__bool__` 让它大声）
         # 或语法错。2026-10-17 审计：`{"$if": "faker.nosuchmember", ...}` 三处全放行。
+        # ⚠️ **只收这个节点自己的 `$if`**（2026-10-17 第 7 轮审计 ②的第二种形态）：
+        # `$switch` 各分支的条件由**分支级**递归去查（`path` 是
+        # `$.$switch[i].$if`，前端能精确定位）；这里再收一遍会用 `$.$if` 这个
+        # **指不到任何位置**的路径重复上报同一条。
         _conds = [node["$if"]] if isinstance(node.get("$if"), str) else []
-        if isinstance(node.get("$switch"), list):
-            _conds += [
-                b["$if"] for b in node["$switch"]
-                if isinstance(b, dict) and isinstance(b.get("$if"), str)
-            ]
         for _cond in _conds:
             _cm = find_bare_member_use(_cond)
             if _cm:
@@ -885,8 +889,27 @@ def _walk_validate(
                     ),
                     path=f"{path}.$else",
                 ))
+        # ⚠️ 分支里的 `$set` **无论排第几都不生效**（2026-10-17 第 7 轮审计 ④）：
+        # `_eval_object` 只处理对象节点，而 `$switch` 的分支 dict 由 `_eval_switch`
+        # 直接读 `br["$if"]` / `br.get("$then")`，**从不经过** `_eval_object` ——
+        # 所以分支里的 `$set` 一次都不会执行（`{"$switch": [{"$set": {...}, "$if": ...}]}`
+        # 里 `${变量}` 会报未定义；若不引用它则连错都没有，`$set` 里的副作用也白写）。
+        # 而且下面那条 `set_not_first` 给出的修法（"挪到第一个键"）在分支里**照做也没用**。
+        if _in_switch_branch and "$set" in node:
+            issues.append(ValidateIssue(
+                level="error", code="set_in_switch_branch",
+                message=(
+                    "`$switch` 的分支里写 `$set` 不会生效（分支对象不参与局部变量声明，"
+                    "与排在第几个键无关）：要声明变量请写进分支的 `$then` 里"
+                ),
+                path=f"{path}.$set",
+            ))
         _keys = list(node)
-        if "$set" in _keys and _keys[0] != "$set":
+        # 分支里的 `$set` 上面已单独报过（那条更准）—— 别再叠一条 `set_not_first`：
+        # 同一个缺陷报两条，前端画两个重叠 marker。
+        if "$set" in _keys and _keys[0] != "$set" and not (
+            _in_switch_branch and "$set" in node
+        ):
             issues.append(ValidateIssue(
                 level="error", code="set_not_first",
                 message=(
@@ -921,18 +944,18 @@ def _walk_validate(
                 for vk, vv in v.items():
                     _walk_validate(vv, f"{path}.$set.{vk}", issues)
             elif k == "$switch" and isinstance(v, list):
+                # ⚠️ **只能走一条路**（2026-10-17 第 7 轮审计 ②）：原来这里既有"分支本身
+                # 过一遍"、又有"逐键过一遍"，两条路把同一棵子树各走一次 → 同一缺陷报两条
+                # （路径相同、code 相同），前端 Monaco 画两个重叠 marker、面板计数翻倍。
+                # 保留**分支级**调用：它自己会递归到分支的全部子节点，而且 `$then`/`$else`
+                # 的值会按默认的 `_in_switch_branch=False` 递归（分支值里的孤 `$else`
+                # 该报 —— 逐键那条路错误地把 `_in_switch_branch=True` 传下去，会漏报）。
                 for i, branch in enumerate(v):
                     if isinstance(branch, dict):
-                        # 分支本身也要过一遍（`{"$else": ...}` 在这里是合法的）
                         _walk_validate(
                             branch, f"{path}.$switch[{i}]", issues,
                             _in_switch_branch=True,
                         )
-                        for bk, bv in branch.items():
-                            _walk_validate(
-                                bv, f"{path}.$switch[{i}].{bk}", issues,
-                                _in_switch_branch=True,
-                            )
             elif k.startswith("$"):
                 continue
             else:

@@ -1113,8 +1113,16 @@ def test_frontend_snippet_menu_snippets_all_render():
 
     src = _frontend_src("components/workbench/SnippetMenu.vue")
     snippets = _extract_vue_snippets(src)
+    # ⚠️ 条数必须与**显式清单**对上（2026-10-17 第 7 轮守卫质量审计 ⑥）：原来的
+    # `len(snippets) == _declared` 是**自指分母**（两边都由同一个文件数出来）——
+    # 实测**整条删掉一个片段**（label + description + snippet 一起删）两条守卫全绿。
+    # 现在钉一份显式 key 清单：删一条、改名、加一条都会红。
+    assert [k for k, _ in snippets] == [
+        "list", "pagination", "branch", "switch", "set", "echo", "xml_resp",
+        "html_page", "error",
+    ], [k for k, _ in snippets]
     # ⚠️ 条数必须与文件里的 `key:` **机械对上**（2026-10-17 审计：阈值 `>= 8` 而实际 9 条
-    # → 恰好允许静默丢一条；引号换一种就完全不受检）
+    # → 恰好允许静默丢掉一条；引号换一种就完全不受检）
     # ⚠️ 分母要用 **`label: '`（带引号）** 而不是 `key:`：后者还会命中 TS 类型声明
     # `key: string` 与函数参数 `onPick(key: string)`（实测 11 处里只有 9 处是片段）。
     # 带引号的 `label: '` / `label: "` 才是"一个片段一条"。
@@ -1162,6 +1170,11 @@ def test_every_documented_example_passes_lint():
     `ok=False` 并回喂"你语法错了"）→ 用户抄文档示例会被逼着删掉字典字面量。
 
     这条是**机械穷举**（不是抽样）：405 条带 `${}` 的示例全跑。
+
+    ⚠️ 有牙的是**这一整条链**，不是某一个常量（2026-10-17 第 7 轮守卫质量审计 ⑧）：
+    实测把 `_EXPR_SPAN` 单独退回非贪婪正则**全绿**（因为语法检查已经改走
+    `_scan_placeholders`，`_EXPR_SPAN` 只剩别处用途）；只有"非贪婪 + 拿它做语法提取"
+    的**组合**变异才红。所以别把这条守卫的功劳记在 `_EXPR_SPAN` 上。
     """
     import json as _json
 
@@ -1177,7 +1190,9 @@ def test_every_documented_example_passes_lint():
         err = lint_template(_json.dumps({"v": ex}, ensure_ascii=False))
         if err:
             bad.append(f"{e['name']}: {ex} -> {err[:60]}")
-    assert total > 300, f"只枚举到 {total} 条示例，守卫失去判别力"
+    # ⚠️ 阈值不能留大缝（2026-10-17 第 7 轮守卫质量审计 ③）：实测 405 条，原来写
+    # `> 300` —— 允许 **26%** 的示例静默消失仍绿。收紧到 400（删掉 6 条以上就红）。
+    assert total >= 400, f"只枚举到 {total} 条示例（实测 405 条），守卫失去判别力"
     assert not bad, "这些**平台自己的文档示例**被判静态错误：\n  " + "\n  ".join(bad)
 
 
@@ -1193,9 +1208,17 @@ def test_snippet_descriptions_do_not_teach_nonexistent_directives():
     src = _frontend_src("components/workbench/SnippetMenu.vue")
     import re as _re
 
-    bad = [
-        m.group(0)
+    # ⚠️ **必须有分母**（2026-10-17 第 7 轮守卫质量审计 ①）：原来只有 `assert not bad`，
+    # 于是把抽取正则改成"永不匹配"（或前端把 description 改成模板字符串/多行）时，
+    # 匹配数变 0 → `bad` 恒空 → **整条守卫永真**。分母钉在真实片段条数上。
+    matches = [
+        m.group(1)
         for m in _re.finditer(r"description:\s*['\"]([^'\"]*)['\"]", src)
-        if "$repeat" in m.group(1)
     ]
+    snippets = _extract_vue_snippets(src)
+    assert len(matches) == len(snippets), (
+        f"描述文案匹配到 {len(matches)} 条，而片段有 {len(snippets)} 条 —— "
+        "抽取正则漏了某种写法（守卫会静默放过没匹配到的描述）"
+    )
+    bad = [d for d in matches if "$repeat" in d]
     assert not bad, f"片段描述里还在教 `$repeat`：{bad}"

@@ -76,6 +76,7 @@ from app.template import (
     render_text,
     scan_placeholders,
 )
+from app.template.engine import strip_leading_invisibles
 from app.template.context import build_default_context
 from app.template.manual import list_functions
 from app.reserved_paths import ALL_RESERVED_SEGMENTS
@@ -480,9 +481,12 @@ def render_body_with_fallback(
         # `lstrip()` 不认 `\ufeff`（BOM）、`\u200b`（零宽空格）、`\u2060`（word-joiner）
         # —— 于是 `"\ufeff{...}"` 被判成"纯文本 body" → **整条回退守卫都不执行** →
         # 200 且 `$if` 守着的分支原样泄漏（正是这个守卫要消灭的"守卫失效 + 静默错值"）。
-        _looks_like_json = re.match(
-            r"^[\s\ufeff\u200b\u2060\x00-\x1f]*[{\[]", raw_body
-        ) is not None
+        # 判据是 **Unicode 类别**（见 `engine.strip_leading_invisibles`），不是字面量清单：
+        # 原来只枚举 BOM/ZWSP/WJ/控制字符，而 Cf 类别有 170 个 —— `\u200c`（ZWNJ）、
+        # `\xad`（软连字符）、`\u200e`（LRM）、`\u202a`（bidi 嵌入）、`\u3164` 等
+        # 补集字符让 body 被判成"纯文本"→ **整条回退守卫不执行** → 200 且 `$if` 分支
+        # 原样泄漏（2026-10-17 第 7 轮审计 A2）。
+        _looks_like_json = strip_leading_invisibles(raw_body)[:1] in ("{", "[")
         try:
             text_out = render_text(raw_body, ctx)
         except TemplateRenderError as text_err:
@@ -517,6 +521,110 @@ def render_body_with_fallback(
         if _template_has_directive_key(raw_body):
             raise e from None
         return text_out
+
+
+def _at_key_position(raw: str, i: int) -> bool:
+    """`raw[i]` 处在一个**键位置**吗（前一个非空白字符是 `{` 或 `,`）？"""
+    j = i - 1
+    while j >= 0 and raw[j] in " \t\r\n":
+        j -= 1
+    return j >= 0 and raw[j] in "{,"
+
+
+def _skip_json_string(raw: str, i: int) -> int:
+    """`raw[i]` 是一个 JSON 字符串的开引号 → 返回**收尾引号之后**的下标。
+
+    正确处理 `\\` 转义（所以 `"a\\"b"` 不会在中间被截断）；未闭合时返回末尾。
+    """
+    n = len(raw)
+    j = i + 1
+    while j < n:
+        if raw[j] == "\\":
+            j += 2
+            continue
+        if raw[j] == '"':
+            return j + 1
+        j += 1
+    return n
+
+
+def _skip_placeholder(raw: str, i: int) -> int:
+    """从 `raw[i]` 的 `${` 开始，跳到配对的 `}` **之后**（跳过嵌套花括号与字符串）。
+
+    字符串内的 `${...}` 里可以再出现引号（`${""}` / `${"\"$if\""}`），不跳过就会把
+    外层的键字符串**提前截断**（2026-10-17 第 7 轮审计 A3 实测：`"$i${""}f"` 被切成
+    `$i${` 与 `f` 两段，守卫整条失效）。跳不过去（括号不配对）时返回末尾。
+    """
+    n = len(raw)
+    j = i + 2
+    depth = 1
+    while j < n and depth:
+        c = raw[j]
+        if c == '"':
+            j = _skip_json_string(raw, j)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        j += 1
+    return j
+
+
+def _scan_json_keys(raw: str) -> tuple[list[str], bool]:
+    r"""扫出模板原文里**处在键位置**的字符串内容；并报告"静态判不了"的形态。
+
+    返回 `(键文本列表, uncertain)`。`uncertain=True` 表示键名里混了 `${...}` 占位符
+    —— 占位符渲染成什么必须真求值才知道，静态判不了 → 调用方**保守拒绝回退**
+    （宁可 500，也不把 `$if` 守着的分支当普通键发出去）。
+
+    ⚠️ `${...}` 是 2026-10-17 第 7 轮审计 A3 补的：词法器原来完全不认识它，于是
+    占位符拼出来的键**绕过守卫**（引擎 200 + `$if`/`$then` 原样泄漏），三种形态实测：
+
+        {"a": ${1+1}, "$if" ${""}: "false", "$then" ${""}: {...}}   ← 键与冒号之间夹占位符
+        {"a": ${1+1}, "$i${""}f": "false", "$the${""}n": {...}}      ← 键字符串里含占位符
+        {"a": ${1+1}, ${"\"$if\""}: "false", ${"\"$then\""}: ...}  ← 键整个由占位符拼出
+    """
+    keys: list[str] = []
+    i, n = 0, len(raw)
+    while i < n:
+        if raw[i] != '"':
+            # 键位置上的**裸占位符**（`${""$if""}: ...`）：静态判不了
+            if raw.startswith("${", i) and _at_key_position(raw, i):
+                return keys, True
+            i += 1
+            continue
+        j = i + 1
+        buf: list[str] = []
+        has_ph = False
+        while j < n:
+            c = raw[j]
+            if c == "\\":                      # 转义：原样收下，交给解码那一步
+                buf.append(raw[j : j + 2])
+                j += 2
+                continue
+            if c == '"':
+                break
+            if raw.startswith("${", j):
+                # 占位符**整体跳过**（里面可能有引号，不跳会把字符串提前截断），
+                # 但**先不下结论**：要等看清这个字符串是键还是值 —— 值里的
+                # `"${x}"` 是平台教的正常写法，不能因为它含占位符就判"判不了"。
+                has_ph = True
+                j = _skip_placeholder(raw, j)
+                continue
+            buf.append(c)
+            j += 1
+        k = j + 1
+        while k < n and raw[k] in " \t\r\n":
+            k += 1
+        if raw.startswith("${", k):
+            return keys, True               # 键与冒号之间夹着占位符 → 键名判不了
+        if k < n and raw[k] == ":":
+            if has_ph:
+                return keys, True           # 键名里混了占位符 → 判不了
+            keys.append("".join(buf))
+        i = j + 1
+    return keys, False
 
 
 def _iter_json_key_texts(raw: str):
@@ -580,7 +688,12 @@ def _template_has_directive_key(raw_body: str) -> bool:
     """
     from app.template.json_ast import _RESERVED_KEYS, looks_like_directive_typo
 
-    for k in _iter_json_key_texts(raw_body):
+    _keys, _uncertain = _scan_json_keys(raw_body)
+    if _uncertain:
+        # 键名里混了 `${...}` 占位符 → 静态判不了它渲染成什么 → **保守拒绝回退**
+        # （见 `_scan_json_keys` 的说明：这类形态实测能让 `$if` 分支原样泄漏）
+        return True
+    for k in _keys:
         if k in _RESERVED_KEYS or looks_like_directive_typo(k):
             return True
         # ⚠️ **JSON 转义键**也要看穿（2026-10-17 第 5 轮自查）：

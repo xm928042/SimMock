@@ -23,6 +23,7 @@ from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
 from app.template.engine import (
+    strip_invisibles,
     _MAX_OUTPUT_CHARS,
     dumps_safe,
     has_only_single_placeholder,
@@ -100,6 +101,51 @@ _DIRECTIVE_TYPO_KEYS = frozenset({
 
 
 
+def _extra_ok(extra: str) -> bool:
+    """前缀型笔误里"多出来的那几个字符"算不算笔误？
+
+    - 多 1 个字符 → 算（`$ifx` / `$sett` / `$raww` / `$if.` / `$if1` 都中）
+    - 多 2 个字符 → 只有**含非字母数字**时才算（`$if..` / `$sett_` / `$if-1`）；
+      两个字母不算 —— 那正是 `$setup` / `$switcher` / `$thence` / `$setae` 这类
+      **真实英文词**的形态（2026-10-17 第 7 轮审计 ⑤：把 235,976 个词典词逐个加 `$`
+      前缀过判据，新拦下的 9 个里 `$setup` / `$switcher` 是像样的业务键名）
+    - 更多 → 不算（`$setter` / `$settings` / `$setOnInsert` / `$switch_case` 都是真实业务键）
+
+    为什么不用"多出来的必须是非字母"一刀切：那会放走 `$sett`（`$set` 打重复，
+    多一个 `t`）—— 它是最常见的双重笔误形态，而编辑距离那条（长度≥4 的名）接不住它。
+    """
+    if not extra:
+        return False
+    if len(extra) == 1:
+        return True
+    if len(extra) == 2:
+        return not extra.isalpha()
+    return False
+
+
+#: **同形字**折叠表：西里尔 / 希腊字母里与拉丁字母长得一样的那些。
+#:
+#: **为什么需要（白话场景）**：平台按**字母精确匹配**认指令 —— 引擎找的键就是 ASCII 的
+#: `$` `i` `f`。用户从文档复制、或模型生成时若带进了同形字，键在**屏幕上一模一样**，
+#: 引擎却当普通数据原样输出：
+#:
+#:     {"a": 1, "$іf": "false", "$then": {"secret": 1}}     ← "if" 是西里尔 і (U+0456)
+#:     用户以为：条件不成立、secret 不输出
+#:     实际：200，原样吐出 `"$іf": "false"` 与 `"$then": {...}`（守卫失效 + 泄漏）
+#:
+#: 与 `$swtich` 那类笔误是**同一类缺陷**（用户以为写了守卫、引擎静默当数据），
+#: 只是"错"在肉眼看不见的字符编码上。NFKC **不会**把西里尔/希腊字母折成拉丁字母
+#: （它们是不同的字母，不是兼容字符），所以要单独折。表是**有界**的常见集合。
+_HOMOGLYPHS = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "с": "c", "і": "i", "ѕ": "s", "р": "p",
+    "х": "x", "у": "y", "А": "A", "Е": "E", "О": "O", "С": "C", "І": "I",
+    "Ѕ": "S", "Р": "P", "Х": "X", "У": "Y",
+    "ο": "o", "ν": "v", "ρ": "p", "τ": "t", "Α": "A", "Β": "B", "Ε": "E",
+    "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O",
+    "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+})
+
+
 def _norm_directive_key(key: str) -> str:
     """归一化后再比距离：NFKC（全角/兼容字符）+ 去首尾空白 + 大小写折叠。
 
@@ -120,8 +166,14 @@ def _norm_directive_key(key: str) -> str:
     # 而那一条本来就在显式笔误表 `_DIRECTIVE_TYPO_KEYS` 里；把单例泛化成一张表，
     # 收益（未观测到的同形字笔误）小于代价（判据变复杂 + 多一类误伤面）。
     # 真遇到新的同形字案例，按 `$elseе` 的做法**补进显式表**即可。
-    _key = re.sub(r"[\ufeff\u200b\u2060]", "", key)
-    return unicodedata.normalize("NFKC", _key).strip().casefold()
+    # 不可见字符（任意位置）用**共享判据**剥掉，不是枚举字面量 —— 见
+    # `engine.strip_invisibles` 的说明（2026-10-17 第 7 轮审计 B1：只删 3 个字面量时，
+    # `"\u200c$if"`（ZWNJ）/ `"\xad$if"`（软连字符）归一化后不以 `$` 开头 → 早退 →
+    # 引擎当普通数据原样输出，三处一致地静默）。
+    _key = strip_invisibles(key)
+    return (
+        unicodedata.normalize("NFKC", _key).translate(_HOMOGLYPHS).strip().casefold()
+    )
 
 
 def looks_like_directive_typo(key: str) -> bool:
@@ -170,7 +222,11 @@ def looks_like_directive_typo(key: str) -> bool:
     #     ⚠️ **长度相等且距离 1 的短骨架不算**：`$in` / `$id` / `$or` / `$gt` / `$ne`
     #     是合法的 Mongo 查询运算符，`in`/`id` 与 `if` 只差一个字符 —— 这条豁免是
     #     排除短名之后必须留住的一半。
-    skel = re.sub(r"[^a-z0-9_]", "", low)
+    # ⚠️ 先 **NFKD** 再去掉组合记号（2026-10-17 第 7 轮审计 B2）：`$i\u0301f`（分解写法）
+    # 经 NFKC 会合成 `$íf`，而 `í` 是**字母**不是组合记号 —— 骨架规则把它当"非标识符"
+    # 删掉后剩 `f`，什么也匹配不上；而同类的 `$i\u0307f`（NFKC 不合成）却能拦住。
+    # 判据不一致，且 `$íf` 引擎当普通数据原样输出（静默）。NFKD 会把 `í` 拆回 `i`+记号。
+    skel = re.sub(r"[^a-z0-9_]", "", unicodedata.normalize("NFKD", low))
     if skel:
         for n in _DIRECTIVE_SKELETONS:
             if skel == n:
@@ -178,7 +234,7 @@ def looks_like_directive_typo(key: str) -> bool:
             d = _damerau(skel, n)
             # 插入型同样要求「指令名是**前缀**」（同规则 (d) 的理由）：`gif` / `tif` /
             # `inf` 与 `if` 只差一个字符，但它们是"3 字母英文词"，不是笔误。
-            if skel.startswith(n) and 0 < len(skel) - len(n) <= 2:
+            if skel.startswith(n) and _extra_ok(skel[len(n):]):
                 return True
             if len(skel) >= 4 and abs(len(skel) - len(n)) <= 1 and d <= 1:
                 return True

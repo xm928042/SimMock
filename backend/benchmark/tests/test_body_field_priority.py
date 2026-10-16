@@ -587,3 +587,47 @@ def test_fallback_guard_cannot_be_bypassed_by_a_prefix_character(prefix: str) ->
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(raw, ctx, is_json_mode=True)
     assert ei.value.code == "json_parse_error"
+
+
+@pytest.mark.parametrize("tpl", [
+    # 键与冒号之间夹占位符
+    r'{"a": ${request.json.body}, "$if" ${""}: "false", "$then" ${""}: {"secret": 1}}',
+    # 键字符串内部含占位符
+    r'{"a": ${request.json.body}, "$i${""}f": "false", "$the${""}n": {"secret": 1}}',
+    # 键整体由占位符拼出
+    r'{"a": ${request.json.body}, ${"\"$if\""}: "false", ${"\"$then\""}: {"secret": 1}}',
+    # 键里混真表达式
+    r'{"a": ${request.json.body}, "$if${request.json.body}": "false"}',
+])
+def test_fallback_refuses_keys_built_from_placeholders(tpl: str) -> None:
+    """键名里混了 `${...}` 时**保守拒绝回退**（第 7 轮审计 A3）。
+
+    ⚠️ 词法器原来完全不认识 `${...}`，于是占位符拼出来的键绕过守卫 —— 引擎渲染后
+    键名就是 `$if`，而回退路径把守卫当普通键原样发出去（实测 200 + `$if`/`$then`
+    泄漏）。占位符渲染成什么必须真求值才知道，静态判不了 → 宁可 500。
+
+    ⚠️ 反方向：**值位置**的占位符是平台教的正常写法（`{"a": ${request.json.n}}` /
+    `"b": "${x}"`），一个都不能误伤 —— 第一版把"字符串里有占位符"直接当不确定，
+    于是 `"b": "${x}"` 也 500 了（必须等看清这个字符串是键还是值）。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    # 值位置的反方向用例要用**字符串**字段：dict 插值出来是 Python repr（单引号），
+    # 文本回退后本来就非法 JSON —— 那会被"输出必须是合法 JSON"那条判据拦下（另一条
+    # 规则，与本条无关），我第一版用例就踩了这个。
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"s": "x", "n": 1}))
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(tpl, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error", tpl
+    # 反方向：值位置的占位符是平台教的正常写法，一个都不能误伤
+    # 裸值位置要用**数字**字段：`{"a": ${request.json.s}}` 插值成 `{"a": x}` 本来就不是
+    # 合法 JSON（字符串要带引号），那会被"输出必须是合法 JSON"那条判据拦下 —— 又是我
+    # 用例写错一次。
+    for ok, expect in (
+        ('{"a": ${request.json.n}, "b": "${request.json.s}"}', {"a": 1, "b": "x"}),
+        ('{"a": ${request.json.n}, "b": "前${request.json.s}后"}', {"a": 1, "b": "前x后"}),
+        ('{"a": [${request.json.n}, 2]}', {"a": [1, 2]}),
+    ):
+        out = render_body_with_fallback(ok, ctx, is_json_mode=True)
+        assert json.loads(out) == expect, f"{ok} -> {out}"

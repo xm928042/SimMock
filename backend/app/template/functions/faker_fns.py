@@ -668,7 +668,7 @@ def find_bare_member_use(expr: str) -> str | None:
         # （`faker.name in [1]` → 容器在右 → 逐个 `==`）。
         # `[)\]}\s]*` 先跳过闭括号：`[faker.name] == 1` / `(faker.name) == 1`
         # 引擎也正常（列表比较不碰元素）—— 第 6 轮审计 ⑥ 报的存量误伤。
-        if _re.match(r"[)\]}\s]*(?:==|!=|is\b|in\b|not\s+in\b)", tail):
+        if _re.match(r"[)\]},\s]*(?:==|!=|is\b|in\b|not\s+in\b)", tail):
             continue
         # 前侧：成员是**右操作数**。只认 `==` / `!=` / `is`。
         # ⚠️ `in` **不能**在这一侧豁免（2026-10-17 第 6 轮审计 ④）：`in` 是不对称的，
@@ -676,7 +676,10 @@ def find_bare_member_use(expr: str) -> str | None:
         # 引擎报 `argument of type '_MethodNeedsCall' is not iterable`，
         # 而静态曾放行（我上一轮把 `in` 当成和 `==` 同类的"不触发取值"位置）。
         # 同理 `not in` 也不能在这一侧豁免（成员仍是容器）。
-        if _re.search(r"(?:==|!=|\bis\b)\s*$", expr[: m.start()]):
+        # ⚠️ 前侧要补**开括号**镜像（2026-10-17 第 7 轮审计 C2）：尾侧第 6 轮加了
+        # `[)\]}\s]*` 修 `(faker.name) == 1`，前侧没加对应项 → `1 == (faker.name)` /
+        # `1 == [faker.name]` 引擎正常（列表/元组比较不碰元素）却被静态拦下。
+        if _re.search(r"(?:==|!=|\bis\b)\s*[\[(\{]?\s*$", expr[: m.start()]):
             continue
         if is_property_member(member):
             continue                      # `faker.locale` 是文档化属性

@@ -843,9 +843,12 @@ def test_bound_method_comparison_matches_a_bare_bound_method():
     # `_MethodNeedsCall`）、只有 `aba` 走 `_BoundMethod` —— 把 `_BoundMethod.__hash__`
     # 改成恒 42，集合仍是 3 个元素（另外两个来自另一个类）→ 全绿。
     # `ein` 实测也走 `_BoundMethod`，于是这一类有 2 个代表。
-    _hashes = {hash(getattr(ns, m)) for m in ("aba", "ein", "name")}
-    assert len(_hashes) == 3, (
-        f"三个不同成员的哈希撞在一起（{_hashes}）—— `__hash__` 可能被写成常数"
+    # ⚠️ 必须**两个包装类各有两个代表**（2026-10-17 第 7 轮守卫质量审计 ②）：
+    # `aba` / `ein` 走 `_BoundMethod`，`name` / `email` 是手写方法走 `_MethodNeedsCall` ——
+    # 只给一个代表时，那一个类的 `__hash__` 改成恒 42 撞不出"长度≠4"，仍全绿。
+    _hashes = {hash(getattr(ns, m)) for m in ("aba", "ein", "name", "email")}
+    assert len(_hashes) == 4, (
+        f"四个不同成员的哈希撞在一起（{_hashes}）—— `__hash__` 可能被写成常数"
     )
     assert ns.aba != ns.name, "不同方法必须不等（恒真 __eq__ 会红）"
     assert ns.name != ns.email, "不同方法必须不等（恒真 __eq__ 会红）"
@@ -990,3 +993,34 @@ def test_dunder_members_are_flagged_again(member: str) -> None:
     with pytest.raises(TemplateRenderError):
         eval_expression(f"faker.{member}", build_default_context())
     assert find_bare_member_use(f"faker.{member}") is not None, member
+
+
+@pytest.mark.parametrize("expr", [
+    "1 == (faker.name)", "1 != (faker.name)", "1 == [faker.name]",
+    "(faker.name,) == 1", "[faker.name] == 1", "(faker.name) == 1",
+])
+def test_bracketed_comparison_operands_are_not_flagged(expr: str) -> None:
+    """括号/中括号/元组包一层的比较操作数，引擎正常 → 静态不许拦（第 7 轮审计 C2）。
+
+    ⚠️ 尾侧第 6 轮加了 `[)\]}\s]*`（修 `(faker.name) == 1`），**前侧没加镜像** →
+    `1 == (faker.name)` / `1 == [faker.name]` / `(faker.name,) == 1` 仍误报。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+    from app.template.functions.faker_fns import find_bare_member_use
+
+    render_text(f"${{{expr}}}", build_default_context())     # 引擎必须先能跑
+    assert find_bare_member_use(expr) is None, expr
+
+
+@pytest.mark.parametrize("expr", ["$i\u0301f", "$íf", "$i\u0307f"])
+def test_combining_marks_in_directive_typos_are_caught(expr: str) -> None:
+    """带组合音符的指令笔误（`$íf` / `$i\u0301f`）要拦（第 7 轮审计 B2）。
+
+    ⚠️ 骨架规则把 `í` 当"非标识符字符"删掉后剩 `f`，什么也匹配不上 —— 而同类的
+    `$i\u0307f`（NFKC 不合成）却能拦住，判据不一致且引擎静默。骨架前先 NFKD 拆开
+    组合记号即可。
+    """
+    from app.template.json_ast import looks_like_directive_typo
+
+    assert looks_like_directive_typo(expr), expr

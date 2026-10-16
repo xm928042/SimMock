@@ -21,6 +21,7 @@ import decimal
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from typing import Any
 
@@ -161,6 +162,42 @@ def _to_string(value: Any) -> str:
     if isinstance(value, (dict, list)):
         return dumps_safe(value)
     return str(value)
+
+
+#: Unicode 里的**不可见 / 格式字符**类别：Cc（控制）、Cf（格式，共 170 个）、
+#: Zs（空格分隔）、Zl / Zp（行/段分隔）、Mn / Me（组合记号 —— 出现在**首位**时是悬空的
+#: 组合符，肉眼不可见）。
+#: ⚠️ 还有几个**不在这些类别里**的"隐形字符"（类别是 Lo/Lm），单独列出：Hangul 填充符
+#: `\u115f` `\u1160` `\u3164` `\uffa0` —— 它们是网上"隐形字符生成器"的常客，实测
+#: 每一个都能让回退守卫/模式判定/`$` 键判据一起静默（2026-10-17 第 7 轮审计 A2/B1/B5）。
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp", "Mn", "Me"})
+_INVISIBLE_EXTRA = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
+
+
+def _is_invisible(ch: str) -> bool:
+    return ch in _INVISIBLE_EXTRA or unicodedata.category(ch) in _INVISIBLE_CATEGORIES
+
+
+def strip_leading_invisibles(text: str) -> str:
+    r"""剥掉**前导**的不可见 / 格式字符（BOM、零宽、软连字符、bidi 控制符、各类空格…）。
+
+    ⚠️ 判据必须是 **Unicode 类别**，不能枚举字面量（2026-10-17 第 7 轮审计 A2/B1/B5）：
+    这个判断原来在三处各写了一份固定集合 `[\s\ufeff\u200b\u2060]`（`mock.py` 的回退
+    守卫、`template_tools._detect_mode`、`json_ast._norm_directive_key`），而 Cf 类别共有
+    **170** 个字符 —— 补集里任意一个（`\u200c` ZWNJ、`\xad` 软连字符、`\u200e` LRM、
+    `\u202a` bidi 嵌入、`\u3164` Hangul 填充符…）都能让"肉眼是 JSON / 肉眼是 `$if`"
+    的东西被判成别的东西，**三处一起静默**：回退守卫整条不执行（200 + `$if` 分支泄漏）、
+    编辑器把模板当文本模式跳过全部静态校验、`$` 键当普通数据原样输出。
+    """
+    i = 0
+    while i < len(text) and _is_invisible(text[i]):
+        i += 1
+    return text[i:]
+
+
+def strip_invisibles(text: str) -> str:
+    """去掉**任意位置**的不可见 / 格式字符（用于"归一化键"这类比较）。"""
+    return "".join(c for c in text if not _is_invisible(c))
 
 
 def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:

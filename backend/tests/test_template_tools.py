@@ -546,10 +546,51 @@ def test_validate_reports_silently_dropped_directives(tpl: str, codes: list[str]
     assert [i.code for i in issues] == codes, f"{tpl} -> {[(i.code, i.path) for i in issues]}"
 
 
+@pytest.mark.parametrize("tpl,codes", [
+    ('{"$switch": [{"$set": {"a": 1}, "$if": "true", "$then": "${a}"}]}',
+     ["set_in_switch_branch"]),
+    # ⚠️ 分支里 `$set` 非首位时**只能报一条**（第 7 轮审计 ④）：既报
+    # `set_in_switch_branch` 又报 `set_not_first` 会让前端画两个重叠 marker。
+    ('{"$switch": [{"$if": "true", "$set": {"a": 1}, "$then": 1}]}',
+     ["set_in_switch_branch"]),
+])
+def test_validate_reports_set_inside_a_switch_branch(tpl: str, codes: list[str]) -> None:
+    """`$switch` 分支里的 `$set` 不生效 —— validate 侧也要报，且只报一条。"""
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == codes, f"{tpl} -> {[(i.code, i.path) for i in issues]}"
+
+
+def test_validate_never_reports_the_same_issue_twice() -> None:
+    """同一个缺陷**不许报两条**（第 7 轮审计 ②）。
+
+    ⚠️ `$switch` 分支子树曾被 walk **两遍**（新加的"分支本身过一遍" + 既有的"逐键过一遍"）
+    → 路径与 code 都相同，前端 Monaco 画两个重叠 marker、面板计数翻倍。同样地，分支的
+    `$if` 条件曾从父层以 `$.$if` 这个**指不到位置**的路径再报一遍。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    for tpl in ('{"$switch": [{"$if": "x==1", "$then": {"v": "${faker.name}"}}]}',
+                '{"$switch": [{"$if": "faker.name", "$then": 1}]}',
+                '{"$switch": [{"$if": "1", "$then": {"a": "${faker.nosuch}"}}]}'):
+        issues: list = []
+        _walk_validate(_json.loads(tpl), "$", issues)
+        pairs = [(i.code, i.path) for i in issues]
+        assert len(pairs) == len(set(pairs)), f"{tpl} 报了重复项：{pairs}"
+        assert all(p != "$.$if" for _, p in pairs), f"{tpl} -> {pairs}"
+
+
 @pytest.mark.parametrize("tpl", [
     '{"$if": "true", "$then": 1}',
     '{"$set": {"x": 1}, "a": "${x}"}',
     '{"$switch": [{"$if": "1", "$then": 2}, {"$else": 3}]}',
+    '{"$switch": [{"$if": "1", "$then": {"$set": {"a": 1}, "v": "${a}"}}]}',
 ])
 def test_validate_does_not_flag_legitimate_shapes(tpl: str) -> None:
     """反方向：合法的 `$if`/`$then`、首位 `$set`、分支里的 `$else` 不许被误伤。

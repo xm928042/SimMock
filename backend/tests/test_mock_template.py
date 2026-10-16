@@ -524,8 +524,13 @@ def test_both_header_paths_share_the_same_name_judgement(key: str) -> None:
     非 latin-1 的头名 → Starlette `Response.__init__` 抛 `UnicodeEncodeError` →
     逃出 endpoint → **500，合法头与响应体一起丢**。正是 `bc69cb9` 刚堵上的洞。
 
-    这条守卫同时钉两个入口（`_header_ok` 组合判据 / `_header_name_gate` 总入口），
-    任何一条路径漏判都会红。
+    这条守卫同时钉两个入口（`_header_ok` 组合判据 / `_header_name_gate` 总入口）。
+
+    ⚠️ 诚实标注（2026-10-17 第 7 轮守卫质量审计 ⑤）：`_header_name_ok` 里前面那几条
+    （控制字符 / tab·空格·冒号 / latin-1）**被最后那条 RFC token 正则完全包含** ——
+    删掉它们，这条守卫**仍然全绿**（token 正则兜住同样的输入）。留它们是为了**更具体的
+    warning 文案**（"含控制字符" / "无法用 latin-1 编码" 比 "不是合法 token" 更好排查），
+    不是因为判据会漏。真正有牙的是那条 token 正则：删掉它 `Xé` / `X\xa0Y` / 空名全红。
     """
     from app.routers.mock import _header_name_gate, _header_ok, _render_header_value
     from app.template.context import build_default_context
@@ -544,3 +549,59 @@ def test_both_header_paths_still_pass_normal_names(key: str) -> None:
     assert _header_ok(key, "v", 1) is True, key
     assert _header_name_gate(key, 1) is True, key
     assert _render_header_value("v", build_default_context(), 1, key) == "v", key
+
+
+# ---------------------------------------------------------------------------
+# 第 7 轮审计 A2/B1/B5：不可见字符的判据必须是 **Unicode 类别**，不是字面量清单
+# ---------------------------------------------------------------------------
+
+#: 各类不可见 / 格式字符（含"网上隐形字符生成器"的常客）。
+_INVISIBLE_CHARS = [
+    "\ufeff", "\u200b", "\u2060",          # BOM / ZWSP / word-joiner
+    "\u200c", "\u200d",                     # ZWNJ / ZWJ
+    "\xad",                                  # 软连字符（浏览器复制断行文本时会插）
+    "\u200e", "\u200f",                     # LRM / RLM
+    "\u202a", "\u202e",                     # bidi 嵌入 / 覆盖
+    "\u2061", "\u2063",                     # 不可见运算符
+    "\u034f",                                # 组合字素连接符
+    "\ufe0f",                                # 变体选择符
+    "\u115f", "\u1160", "\u3164", "\uffa0",  # Hangul / 半角 Hangul 填充符
+    "\x00", "\x1f",                         # 控制字符
+    "\t", "\n", " ", "\u00a0", "\u3000",   # 各类空白
+]
+
+
+@pytest.mark.parametrize("ch", _INVISIBLE_CHARS)
+def test_fallback_guard_sees_through_every_invisible_prefix(ch: str) -> None:
+    """**任意**不可见字符做前缀，都不能让回退守卫整条失效（第 7 轮审计 A2）。
+
+    ⚠️ 原判据是固定集合 `[\s\ufeff\u200b\u2060\x00-\x1f]`，而 Unicode 的 Cf 类别有
+    **170** 个字符 —— 补集里任意一个（ZWNJ / 软连字符 / LRM / bidi 控制符 / Hangul
+    填充符…）都让 body 被判成"纯文本"→ 守卫不执行 → 200 且 `$if` 分支原样泄漏。
+    判据改成 `unicodedata.category` 后，这类字符一个都跑不掉。
+    """
+    from app.routers.mock import render_body_with_fallback
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    raw = ch + '{"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}'
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(raw, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error", repr(ch)
+
+
+@pytest.mark.parametrize("ch", _INVISIBLE_CHARS)
+def test_detect_mode_sees_through_every_invisible_prefix(ch: str) -> None:
+    """`_detect_mode` 也要用同一判据（第 7 轮审计 B5）。
+
+    ⚠️ 它原来用 `lstrip()` —— 不认 BOM/零宽/软连字符，于是带这些前缀的模板被判成
+    **text 模式** → `/template/validate` 跳过 `json.loads` + `_walk_validate` →
+    **编辑器一条红线都不画**，而引擎按 Content-Type 走的是 JSON 模式。
+    """
+    from app.routers.template_tools import _detect_mode
+
+    assert _detect_mode(ch + '{"a": 1}', "auto") == "json", repr(ch)
+    # 反方向：真正的文本模板仍判 text
+    assert _detect_mode(ch + "hello ${x}", "auto") == "text", repr(ch)

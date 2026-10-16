@@ -1668,6 +1668,12 @@ def _find_orphan_branch_keys(
     ⚠️ `$switch` 分支里的 `{"$else": ...}` 是**合法**的，靠 `in_switch_branch` 放过。
     """
     if isinstance(node, dict):
+        # ⚠️ `$raw` 的**值**引擎整棵原样输出、不求值（`_eval_object` 直接 deepcopy 返回）
+        # —— 里面的 `$then` / `$set` 是**字面数据**，不是指令。
+        # 2026-10-17 第 7 轮审计 ①：这两条新规则忘了跳过它，于是
+        # `{"$raw": {"$then": 1}}` 引擎 200 而 lint 报错（合法模板被 AI 回路的门拦下）。
+        if "$raw" in node:
+            return None
         if not in_switch_branch:
             has_if = "$if" in node
             has_switch = isinstance(node.get("$switch"), list)
@@ -1701,9 +1707,19 @@ def _find_set_not_first(node: Any) -> str | None:
     后面若有人写 `${x}` 就会拿到"变量未定义"这种**指向错误位置**的报错。
     """
     if isinstance(node, dict):
+        if "$raw" in node:      # 同上：`$raw` 子树不求值
+            return None
         keys = list(node)
         if "$set" in keys and keys[0] != "$set":
             return keys[0]
+        # ⚠️ `$switch` 分支里的 `$set` **无论排第几都不生效**（2026-10-17 第 7 轮审计 ④）：
+        # 分支 dict 由 `_eval_switch` 直接读 `$if`/`$then`，**从不经过** `_eval_object`
+        # —— 所以分支里的 `$set` 一次都不执行（引用了它的 `${变量}` 会报未定义；
+        # 不引用则连错都没有，`$set` 里的副作用白写）。用哨兵值把它标出来。
+        if isinstance(node.get("$switch"), list):
+            for br in node["$switch"]:
+                if isinstance(br, dict) and "$set" in br:
+                    return _SET_IN_SWITCH_BRANCH
         for v in node.values():
             found = _find_set_not_first(v)
             if found:
@@ -1714,6 +1730,10 @@ def _find_set_not_first(node: Any) -> str | None:
             if found:
                 return found
     return None
+
+
+#: `_find_set_not_first` 的哨兵返回值：`$switch` 分支里的 `$set`（不生效）。
+_SET_IN_SWITCH_BRANCH = "\x00switch-branch-set\x00"
 
 
 def _find_dropped_sibling_keys(node: Any) -> tuple[str, list[str]] | None:
@@ -1784,14 +1804,76 @@ def _shielded_text(template: str) -> str:
     渲染正常的字面文案被误拒——同一位置的另 4 条规则都走了屏蔽，结论相反。
     """
     out = re.sub(r"\$\$\{[^}]*\}", "\x00ESC\x00", template)
-    try:
-        doc = json.loads(template)
-    except Exception:  # noqa: BLE001 —— text 模板不是 JSON
-        return out
-    for raw in _iter_strings_in_raw(doc):
-        if raw:
-            out = out.replace(raw, " ")
-    return out
+    return _shield_raw_regions(out)
+
+
+#: 模板原文里的 `$raw` **键**（后跟冒号）。
+_RAW_KEY_RE = re.compile(r'"\$raw"\s*:\s*')
+
+
+def _json_value_end(text: str, i: int) -> int:
+    """从 `text[i]` 开始的一个 JSON 值，到哪里结束（返回**不含**的下标）。
+
+    只做词法：字符串按转义规则找收尾引号；容器按括号配对（配对时跳过字符串）；
+    标量读到分隔符。不求值、不要求整段是合法 JSON。
+    """
+    n = len(text)
+    if i >= n:
+        return i
+    ch = text[i]
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            if text[j] == "\\":
+                j += 2
+                continue
+            if text[j] == '"':
+                return j + 1
+            j += 1
+        return n
+    if ch in "{[":
+        depth = 0
+        j = i
+        while j < n:
+            c = text[j]
+            if c == '"':
+                j = _json_value_end(text, j)
+                continue
+            if c in "{[":
+                depth += 1
+            elif c in "}]":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        return n
+    j = i
+    while j < n and text[j] not in ",}] \t\r\n":
+        j += 1
+    return j
+
+
+def _shield_raw_regions(text: str) -> str:
+    """把每个 `$raw` 的**值区间**抹成空格（**位置屏蔽**，不是全文替换）。
+
+    ⚠️ 为什么不能 `str.replace(值, " ")`（2026-10-17 第 7 轮审计 ③）：那是**全文**替换 ——
+    `$raw` 里出现过的串，在模板**别处**的同名串也被一起抹掉，于是真正的错误被静默放行：
+
+        {"ok": {"$raw": {"note": ["my_fn()"]}}, "bad": "${my_fn()}"}
+        基线：报 lint_unknown_function（`${my_fn()}` 确实用了非内置函数）
+        全文替换版：None —— 因为 `my_fn()` 被当成 `$raw` 内容抹掉了
+
+    位置屏蔽只动 `$raw` 值自己那一段，别处不受影响。值区间用词法找（见 `_json_value_end`），
+    所以不依赖 `json.loads` 成功 —— 坏 JSON 模板也能屏蔽。
+    """
+    out = list(text)
+    for m in _RAW_KEY_RE.finditer(text):
+        start = m.end()
+        end = _json_value_end(text, start)
+        for k in range(start, min(end, len(out))):
+            if out[k] != "\n":          # 换行留着，免得把行号搅乱
+                out[k] = " "
+    return "".join(out)
 
 def lint_template(template: str, mode: str = "json") -> str | None:
     """渲染前强校验：规则扫描历史高发语法错误，命中返回精准错误消息。
@@ -1882,6 +1964,13 @@ def lint_template(template: str, mode: str = "json") -> str | None:
             )
 
         _not_first = _find_set_not_first(_parsed)
+        if _not_first == _SET_IN_SWITCH_BRANCH:
+            return (
+                "[lint_set_in_switch_branch] `$switch` 的分支里写 `$set` **不会生效**"
+                "（分支对象不参与局部变量声明，与排在第几个键无关）：要声明变量请写进"
+                "分支的 `$then` 里 —— 否则引用了它的 `${变量}` 会报「变量未定义」，"
+                "不引用则连错都没有。"
+            )
         if _not_first:
             return (
                 f"[lint_set_not_first] `$set` 不是对象的第一个键（第一个是 `{_not_first}`）"

@@ -1767,6 +1767,14 @@ def test_raw_subtree_is_not_scanned_by_static_checks() -> None:
         ('{"$raw": {"$swtich": 1}}', {"$swtich": 1}),
         ('{"a": {"$raw": {"$if": "1 == == 2"}}}', {"a": {"$if": "1 == == 2"}}),
         ('{"a": [{"$raw": {"$switch": 5}}]}', {"a": [{"$switch": 5}]}),
+        # ⚠️ 2026-10-17 第 7 轮审计 ①：**新加的两条规则**（孤分支键 / 非首位 `$set`）
+        # 一开始忘了跳过 `$raw` 子树 —— 而 `$raw` 正是我们自己的错误文案教用户用的
+        # 逃生口，里面写 `$then` 是**字面数据**。引擎 200 而 lint 报错 = 合法模板被
+        # AI 回路的门拦下。
+        ('{"$raw": {"$then": 1}}', {"$then": 1}),
+        ('{"$raw": {"a": 1, "$set": {"x": 1}}}', {"a": 1, "$set": {"x": 1}}),
+        ('{"a": {"$raw": {"$then": {"secret": 1}}}}', {"a": {"$then": {"secret": 1}}}),
+        ('{"$raw": [{"$else": 1}]}', [{"$else": 1}]),
     ]
     for tpl, expect in cases:
         assert lint_template(tpl) is None, tpl
@@ -1814,7 +1822,13 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
               "$gif", "$GIF", "$tif", "$rif", "$inf",
               "$repeats", "$repeal", "$repent", "$reseat", "$reheat", "$rebeat",
               "$setter", "$settings", "$setOnInsert", "$switch_case", "$raw_data",
-              "$switchable", "$elsewhere", "$increment", "$nothing"):
+              "$switchable", "$elsewhere", "$increment", "$nothing",
+              # ⚠️ 2026-10-17 第 7 轮审计 ⑤：把 235,976 个词典词逐个加 `$` 前缀过
+              # 判据，新拦下的 9 个里 `$setup` / `$switcher` 是像样的业务键名 ——
+              # 收紧成"多 2 个字符时至少要有一个非字母数字"后它们放行，而 `$sett`
+              # （多 1 个）、`$if..`（多两个点）仍拦得住。
+              "$iffy", "$switched", "$setae", "$setal", "$seton", "$setup",
+              "$switchel", "$switcher", "$thenal", "$thenar", "$thence"):
         assert not looks_like_directive_typo(k), k
     # ⚠️ 2026-10-17 第 6 轮审计 F10（回归面与对抗面**各自独立**报的）：
     # 判据原本在原文上判 `startswith("$")`，于是"归一化后才是 `$` 开头"的笔误静默透出
@@ -1824,19 +1838,27 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
     # 反方向：不以 `$` 开头的普通键（含带 BOM / 零宽的）不许误伤
     for k in (" id", "\ufeffid", "a\ufeffb", "价格", "x y"):
         assert not looks_like_directive_typo(k), k
-    # ⚠️ **同形字（西里尔/希腊）故意不处理**（2026-10-17 用户裁决）：`"$іf"` 不会被拦。
-    # 唯一的真实案例 `$elseе`（西里尔 е）在显式笔误表里；再遇到新的就补进那张表，
-    # 不为此加一张泛化的折叠表 —— 单例泛化的收益（未观测到的同形字笔误）小于代价
-    # （判据变复杂 + 多一类误伤面）。反方向：非拉丁语真实业务键照旧放行。
-    for k in ("$ім'я", "$цена", "$дата", "$привет", "$ключ", "$ідентифікатор", "$іf"):
+    # ⚠️ **同形字**（西里尔/希腊里与拉丁同形的字母）：`"$іf"`（西里尔 і）肉眼就是 `$if`，
+    # 而引擎按字母精确匹配 → 静默当数据原样输出（守卫失效 + 泄漏）。NFKC 折不掉它们
+    # （不同字母，不是兼容字符），所以有这张**有界**的折叠表。
+    # 反方向：非拉丁语的**真实业务键**不许误伤（`$цена` / `$ім'я` / `$дата` …）。
+    # ⚠️ 只对**指令名**成立：`$оr`（希腊 ο）折成 `$or` 后并不是指令（是 Mongo 运算符），
+    # 所以它**不该**被拦 —— 判据折的是"像不像指令笔误"，不是"像不像某个 `$` 键"。
+    for k in ("$іf", "$еlse", "$rаw", "$sеt", "$swіtch", "$thеn"):
+        assert looks_like_directive_typo(k), k
+    for k in ("$ім'я", "$цена", "$дата", "$привет", "$ключ", "$ідентифікатор",
+              "$сум", "$світ", "$тест", "$сайт", "$село", "$θεν", "$σεν"):
         assert not looks_like_directive_typo(k), k
 
-    # ⚠️ **已知并接受的代价**（2026-10-17 第 6 轮审计 F12）：前缀型判据会连带拦下
-    # "以指令名开头、后面多 ≤2 个字母"的英文词 —— 实测有 `$iffy` / `$switched` 一类。
-    # 不再为此加"多出来的必须是非字母"那层判据：那会把 `$sett`（多一个 `t`）、
-    # `$ifx`、`$ife` 这些**现实笔误形态**一起放走，而 `$iffy` 当业务键的概率近乎为零。
-    # 与 `$ease`（规则 (c) 命中 `$else`，基线就有）同属"文档化的代价"。
-    assert looks_like_directive_typo("$iffy")
+    # ⚠️ **已知并接受的代价**（基线就有，不是本轮的）：编辑距离那条判据（长度≥4 的名）
+    # 会连带拦下与指令名差一个字符的真实英文词 —— `$see` / `$sent` / `$sew` /
+    # `$witch` / `$thin`（分别距 `$set` / `$switch` / `$then` 一格）、以及 `$ease`。
+    # 第 7 轮审计 ⑤ 用 235,976 个词典词穷举确认了这批，并建议**不改**（收紧会放走
+    # `$raww` / `$thne` 这类现实的替换/换位笔误）。
+    # 注：`$iffy` / `$switched` 一类曾也在这一族里，第 7 轮把"多 2 个字符"收紧成
+    # "多 2 个字符时至少一个非字母数字"后已经放行 —— 见上面 must-pass 列表。
+    for k in ("$see", "$sent", "$sew", "$witch", "$thin", "$ease"):
+        assert looks_like_directive_typo(k), k
     for k in ("$if ", "$ifx", "$if_", "$rep", "$swtich", "$İf", "$ifｅ",
               "$$if", "$if.", "$thenn", "$if ",
               # ⚠️ 下面四条是**删掉判据 (a) 之后重开的洞**（2026-10-17 守卫质量审计实测）：
@@ -1849,6 +1871,7 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
               # `$sett`（`$set` 打重复）实测既不被 (c) 接住（与 `$then`/`$else` 距离 4）
               # 也不被"多 1 个"接住，而它是最常见的双重笔误形态。
               "$sett", "$sett_", "$setx", "$rawx", "$else_", "$then2", "$raw1",
+              "$if-1", "$set_1", "$then_x",
               # ⚠️ 下面四个是**只有判据 (c)（编辑距离 ≤1）能抓**的样本（2026-10-17 第 6 轮
               # 守卫质量审计实测：删掉 (c) 时 53 条测试全绿 —— 而 (c) 是 187 个键的
               # **唯一**防线，例如 `$aw`（`$raw` 少一个 r）、`$.et`（`$set` 换一个字符）。
@@ -1882,6 +1905,17 @@ def test_raw_container_values_are_shielded_from_text_rules() -> None:
                 '{"b": {"$raw": {"v": "${faker.name}"}}}',
                 '{"b": {"$raw": [{"v": "${request..x}"}]}}'):
         assert lint_template(tpl) is None, tpl
+    # ⚠️ **反方向**（2026-10-17 第 7 轮审计 ③）：屏蔽必须是**位置级**的。原来的实现是
+    # 全文 `str.replace(值, " ")` —— `$raw` 里出现过的串，在模板**别处**的同名串也被
+    # 一起抹掉，于是真正的错误被静默放行。改成按 `$raw` 值区间屏蔽后，外面那段照旧报。
+    assert lint_template('{"ok": {"$raw": {"note": ["my_fn()"]}}, "bad": "${my_fn()}"}'), (
+        "raw 外面的 ${my_fn()} 被一起屏蔽了 —— 屏蔽退回了全文替换"
+    )
+    assert lint_template('{"ok": {"$raw": "my_fn()"}, "bad": "${my_fn()}"}')
+    assert lint_template('{"ok": {"$raw": "x"}, "bad": "${request..x}"}')
+    # 只有 `$raw` 里出现时仍然不报
+    assert lint_template('{"ok": {"$raw": {"note": ["my_fn()"]}}}') is None
+    assert lint_template('{"ok": {"$raw": "my_fn()"}}') is None
 
 
 @pytest.mark.parametrize("tpl,rule", [
@@ -1916,12 +1950,32 @@ def test_engine_silently_dropped_directives_are_flagged(tpl: str, rule: str) -> 
     '{"$if": "true", "$then": 1}',
     '{"$set": {"x": 1}, "a": "${x}"}',
     '{"$switch": [{"$if": "1", "$then": 2}, {"$else": 3}]}',
+    # 分支的 `$then` 里写 `$set` 是**合法**的（那是普通对象）
+    '{"$switch": [{"$if": "1", "$then": {"$set": {"a": 1}, "v": "${a}"}}]}',
 ])
 def test_legitimate_branch_and_set_shapes_are_not_flagged(tpl: str) -> None:
     """反方向：合法的 `$if`/`$then`、首位 `$set`、`$switch` 分支里的 `$else` 不许被误伤。"""
     from app.services.ai_assist import lint_template
 
     assert lint_template(tpl) is None, tpl
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$switch": [{"$set": {"a": 1}, "$if": "true", "$then": "${a}"}]}',
+    '{"$switch": [{"$if": "true", "$set": {"a": 1}, "$then": 1}]}',
+])
+def test_set_inside_a_switch_branch_is_flagged(tpl: str) -> None:
+    """`$switch` 分支里的 `$set` **无论排第几都不生效**，必须报（第 7 轮审计 ④）。
+
+    ⚠️ 引擎的 `_eval_switch` 直接读 `br["$if"]` / `br.get("$then")`，分支 dict
+    **从不经过** `_eval_object` → 分支里的 `$set` 一次都不执行：引用了它的 `${变量}`
+    报未定义，不引用则连错都没有（`$set` 里的副作用白写）。而 `set_not_first` 给出的
+    修法（"挪到第一个键"）在分支里**照做也没用**，所以单列一条规则。
+    """
+    from app.services.ai_assist import lint_template
+
+    lint = lint_template(tpl)
+    assert lint and lint.startswith("[lint_set_in_switch_branch]"), f"{tpl} -> {lint}"
 
 
 def test_engine_lint_and_validate_agree_on_normalized_dollar_keys() -> None:
@@ -1944,7 +1998,22 @@ def test_engine_lint_and_validate_agree_on_normalized_dollar_keys() -> None:
     ctx = build_default_context()
     cases = [
         (" $if", True), ("\ufeff$if", True), ("$\ufeffif", True), ("\u200b$set", True),
-        ("$if", False), ("$set", False), (" id", False), ("\ufeffid", False),
+        # ⚠️ `{"$if": 1}` / `{"$set": 1}` **不放在这里**（2026-10-17 第 7 轮守卫质量
+        # 审计 ④）：它们的值不是字符串/对象，会命中**另一条**存量规则
+        # （`if_must_be_str` / `set_must_be_dict`），只能靠 `continue` 跳过 —— 那等于
+        # 留两条"看起来在断言、实际全跳过"的空样本。它们由 `test_template_tools.py`
+        # 里各自的规则用例覆盖。
+        (" id", False), ("\ufeffid", False),
+        # ⚠️ 前导**不可见字符**要按 Unicode 类别判，不是枚举字面量（第 7 轮审计 B1）：
+        # `_norm_directive_key` 原来只删 BOM/ZWSP/WJ 三个字面量，而 Cf 类别有 170 个 ——
+        # 补集里任意一个都能让"肉眼是 `$if`"的键静默落进普通数据（三处一致地静默）。
+        # 这里逐个钉住，任何"退回字面量清单"的改动都会红。
+        ("\u200c$if", True), ("\u200d$if", True), ("\xad$if", True),
+        ("\u200e$if", True), ("\u202a$if", True), ("\u2061$if", True),
+        ("\u034f$if", True), ("\ufe0f$if", True), ("\u115f$if", True),
+        ("\u3164$if", True), ("\uffa0$if", True), ("\u200c$set", True),
+        # 反方向：这些字符出现在**普通键**前面不许误伤
+        ("\u200cid", False), ("\xadid", False), ("\u3164id", False),
         ("$oid", False), ("$schema", False), ("$in", False), ("价格", False),
     ]
     for key, should_fail in cases:
@@ -1958,8 +2027,6 @@ def test_engine_lint_and_validate_agree_on_normalized_dollar_keys() -> None:
         issues: list = []
         _walk_validate(_json.loads(tpl), "$", issues)
         # `{"$if": 1}` 这类"值不是字符串"另有存量规则（if_must_be_str），与这条无关
-        if key in ("$if", "$set"):
-            continue
         assert engine_failed == should_fail, f"{key!r} 引擎行为不符预期"
         assert (lint is None) == (not should_fail), f"{key!r} lint={lint!r}"
         assert bool(issues) == should_fail, f"{key!r} validate={issues}"
