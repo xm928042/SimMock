@@ -70,3 +70,28 @@ def test_normal_missing_field_message_is_unchanged():
     """body 正常但字段缺失时，仍是原来那句"拼写/存在性"提示（别把正常场景改坏）。"""
     m = _msg("${request.json.nope}")
     assert "拼写正确" in m and "null" not in m, m
+
+
+def test_blocked_faker_member_says_blocked_not_a_typo():
+    """`faker.<被禁成员>` 的文案必须说"被禁"，不能说"拼写错"。
+
+    说"请确认变量名拼写正确"会把模型引向**反复换名字**，而正确动作是**换写法** ——
+    白烧重试。`faker_fns.BLOCKED` 里每个名字都受影响（实测 25 个）。
+    """
+    from app.template.functions.faker_fns import BLOCKED
+
+    for name in sorted(BLOCKED):
+        m = _msg("${faker.%s}" % name)
+        assert "不能用于模板" in m, f"{name}: {m}"
+        assert "拼写正确" not in m, f"{name}: {m}"
+        assert f"faker.{name}" in m, f"{name}: {m}"
+
+
+def test_unknown_faker_name_is_still_a_normal_undefined():
+    """反方向：**没被禁**的未知名字仍走通用提示（别把所有 faker 名字都说成"被禁"）。
+
+    ⚠️ `${faker.nope}` 本身**不报错**（`_BoundMethod` 会渲染成一个 repr），
+    所以这里用链上更深处取不到的名字来验。
+    """
+    m = _msg("${faker.locale.nope}")
+    assert "不能用于模板" not in m, m

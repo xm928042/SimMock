@@ -38,8 +38,15 @@ def build_function_namespace(locale: str | None = None) -> dict[str, object]:
     ns.update(encode_fns.export())
     ns.update(utils_fns.export())
     ns["faker"] = faker_fns.faker_namespace(locale)
-    # `${faker_en}` 是历史写法，保留；其余语言标记一并注册（手册列了就得能用）。
-    ns["faker_en"] = faker_fns.faker_en_namespace()
+    # 语言标记（含历史写法 `${faker_en}`）由 marked_namespaces() 统一注册。
+    #
+    # ⚠️ 这里曾额外写过一行 `ns["faker_en"] = faker_fns.faker_en_namespace()`，
+    # 紧接着就被下面这行 update **静默覆盖**（marked_namespaces() 里也有 faker_en）：
+    # 今天两者是同一个单例所以没有可见后果，但**改那一行完全无效、不报错** ——
+    # 将来谁想调整 `${faker_en}` 的语义，改动会静默丢弃（2026-10-16 实测）。
+    # 与 faker `_HIDDEN` / `BLOCKED` 那次后门同族：都是"两份名单重叠"。
+    # `tests/test_template_functions.py::test_function_namespace_has_no_silent_key_collisions`
+    # 用机械对账钉住这件事。
     ns.update(faker_fns.marked_namespaces())
     # http_fns 单独注册：依赖 httpx，可能在测试中需要 mock
     from app.template.functions import http_fns

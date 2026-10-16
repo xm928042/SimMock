@@ -223,6 +223,19 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
                 f"也可以写 default(request.{chain[1]}, {{}}) 先给请求体兜底。"
             )
 
+    # `faker.<被禁成员>` 不是"拼写错"：它是**平台主动禁掉的**（会改实例状态 /
+    # 污染全局随机 / 暴露内部对象）。说"请确认变量名拼写正确"会把模型引向
+    # **反复换名字**，而正确动作是**换写法** —— 白烧重试（2026-10-16）。
+    if len(chain) >= 2 and chain[0] == "faker":
+        from app.template.functions.faker_fns import BLOCKED as _FAKER_BLOCKED
+
+        if chain[1] in _FAKER_BLOCKED:
+            return (
+                f"变量未定义：faker.{chain[1]}。"
+                f"这个成员**不能用于模板**：{_FAKER_BLOCKED[chain[1]]}。"
+                "换个写法，不用改名字。"
+            )
+
     if not chain[0] == "vars":
         return (
             f"变量未定义：{path}。"

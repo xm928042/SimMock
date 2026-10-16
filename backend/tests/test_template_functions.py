@@ -245,3 +245,73 @@ def test_range_edges_are_loud_not_silent(tpl: str) -> None:
 
     with pytest.raises(TemplateRenderError):
         render_text(tpl, build_default_context())
+
+
+def test_function_namespace_has_no_silent_key_collisions():
+    """`build_function_namespace()` 里的键不许被**静默覆盖**。
+
+    真实事故（2026-10-16）：`ns["faker_en"] = faker_fns.faker_en_namespace()` 紧接着被
+    `ns.update(faker_fns.marked_namespaces())` 覆盖 —— 今天两者是同一个单例所以没有可见
+    后果，但**改那一行完全无效、不报错**（将来谁想调整 `${faker_en}` 的语义，改动会静默
+    丢弃）。与 faker `_HIDDEN` / `BLOCKED` 那次后门同族：都是"两份名单重叠，重叠处静默丢一边"。
+
+    这条守卫做**两件事**，缺一件就抓不到真实缺陷（第一版只做了前一件，
+    变异验证当场证明它抓不到"显式赋值被后面的 update 覆盖"）：
+      1. 各来源之间逐份对账（能指出是哪两份重叠）
+      2. **扫函数源码**里所有 `ns["..."] =` 显式赋值，看有没有哪个键也出现在
+         某个 `update(...)` 的来源里 —— 覆盖发生在源码层面，只看来源字典看不出来
+    """
+    import inspect
+    import re
+
+    from app.template.functions import (
+        encode_fns,
+        faker_fns,
+        http_fns,
+        id_fns,
+        random_fns,
+        time_fns,
+        utils_fns,
+    )
+
+    sources = {
+        "random_fns": set(random_fns.export()),
+        "id_fns": set(id_fns.export()),
+        "time_fns": set(time_fns.export()),
+        "encode_fns": set(encode_fns.export()),
+        "utils_fns": set(utils_fns.export()),
+        "faker（命名空间）": {"faker"},
+        "marked_namespaces": set(faker_fns.marked_namespaces()),
+        "http_fns": set(http_fns.export()),
+    }
+    seen: dict[str, str] = {}
+    dup: list[str] = []
+    for src, keys in sources.items():
+        for k in sorted(keys):
+            if k in seen:
+                dup.append(f"{k!r}: {seen[k]} 与 {src}")
+            seen[k] = src
+
+    # (2) 源码层面的覆盖：显式赋值 `ns["k"] = ...` 的 k 若也在某个 update 的来源里，
+    #     那次赋值就是**死代码** —— 改它不会有任何效果，而且不报错。
+    # ⚠️ 必须**排除注释行**：`__init__.py` 的注释里就写了 `ns["faker_en"] = ...` 这个
+    # 反例本身，不排除的话正则会把它当成真赋值 —— 守卫会**恒红**（第一版就是这样，
+    # 实测基线就 failed），而恒红的守卫等于没有。
+    _code_lines = [
+        ln for ln in inspect.getsource(build_function_namespace).splitlines()
+        if not ln.lstrip().startswith("#")
+    ]
+    explicit = set(re.findall(r'ns\["([^"]+)"\]\s*=', "\n".join(_code_lines)))
+    # ⚠️ 只取**来自 `ns.update(...)` 的**那些来源：`"faker（命名空间）"` 这一条本身就是
+    # 显式赋值的代表，把它算进来会让 `explicit ∩ updated` 恒含 "faker"（基线就红）。
+    updated = set().union(
+        *(keys for src, keys in sources.items() if src != "faker（命名空间）")
+    )
+    for k in sorted(explicit & updated):
+        dup.append(
+            f"{k!r}: 函数里的显式赋值 `ns[{k!r}] = ...` 被后面的 ns.update(...) 静默覆盖"
+        )
+
+    assert not dup, (
+        "命名空间键被静默覆盖（改被覆盖的那一份不会有任何效果）：\n  " + "\n  ".join(dup)
+    )
