@@ -160,7 +160,14 @@ def main() -> None:
         h = set(affected_for_context_norm())
         hit |= h
         why.append(f"请求上下文归一化 → {len(h)} 条（探针用了 query/headers/path_params）")
-    if any(Path(f).parent.name == "template" or "sandbox" in f for f in files):
+    # ⚠️ **不要再按目录分派**（第十六轮审计：这是同类缺陷的第 5 次）。
+    # 这里原有一行 `if any(Path(f).parent.name == "template" or "sandbox" in f ...)`——
+    # 它把 `faker_fns.py` / `manual.py` / `context.py` 全按「在 template/ 下」当成求值层，
+    # 而三者影响的是**三个完全不同的用例集合**。加了正确分支却没删掉错误分派，
+    # 于是工具每次都同时给出「对的 8 条」和「错的 8 条」（实测 `manual.py` 单独改动时
+    # 仍会多报 3 条求值层的）。
+    # 求值层只在**确实动了 sandbox 的求值语义**时才相关——按**文件语义**判，不按目录。
+    if any(Path(f).name in ("sandbox.py",) for f in files):
         h = set(affected_for_eval_layer())
         hit |= h
         why.append(f"求值层 → {len(h)} 条（整包回显/撞名键）")
