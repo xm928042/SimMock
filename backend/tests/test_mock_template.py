@@ -605,3 +605,47 @@ def test_detect_mode_sees_through_every_invisible_prefix(ch: str) -> None:
     assert _detect_mode(ch + '{"a": 1}', "auto") == "json", repr(ch)
     # 反方向：真正的文本模板仍判 text
     assert _detect_mode(ch + "hello ${x}", "auto") == "text", repr(ch)
+
+
+def test_invisible_judgement_covers_every_nonprintable_category() -> None:
+    """不可见字符的判据必须覆盖**所有**"屏幕上不可见"的 Unicode 类别。
+
+    ⚠️ 2026-10-17 全表扫描（第 7 轮审计的**补集**）：判据只列 Cc/Cf/Zs/Zl/Zp + 几个填充符时，
+    **Cn（未分配码位，82 万个）与 Co（私用区，13 万个）** 整类漏网 —— 每一个都能当隐形前缀
+    把 `{"a": ${x}, "$if": ...}` 判成"纯文本"，让回退守卫**整条不执行**（200 + `$if` 分支
+    原样泄漏）。补上这两类后，全表扫描的结论是：不可打印类别
+    `{Cc, Cf, Cs, Co, Cn, Zl, Zp, Zs}` + 组合记号（Mn/Me）+ 四个 Hangul 填充符 = **完整清单**。
+
+    这条守卫按**类别**断言（全表扫描，约 1 秒）：任何"判据漏了一整类"的改动都会红。
+    """
+    import unicodedata as _ud
+
+    from app.template.engine import _is_invisible
+
+    missing: dict[str, list[str]] = {}
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:          # 代理区：合法字符串里出现不了
+            continue
+        ch = chr(cp)
+        if ch.isprintable() or _is_invisible(ch):
+            continue
+        missing.setdefault(_ud.category(ch), []).append(f"U+{cp:04X}")
+    assert not missing, (
+        "这些类别里有「屏幕上不可见、判据却没覆盖」的字符（可当隐形前缀绕过守卫）："
+        + "；".join(f"{k}（{len(v)} 个，例 {v[:3]}）" for k, v in missing.items())
+    )
+
+
+@pytest.mark.parametrize("cp", [0x0378, 0x0380, 0xE000, 0xF8FF, 0x10FFFD])
+def test_unassigned_and_private_use_prefixes_are_seen_through(cp: int) -> None:
+    """未分配码位 / 私用区字符做前缀，同样不能绕过回退守卫（全表扫描查出的两类缺口）。"""
+    from app.routers.mock import render_body_with_fallback
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    raw = chr(cp) + '{"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}'
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(raw, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error", f"U+{cp:04X}"

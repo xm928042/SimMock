@@ -523,18 +523,11 @@ def render_body_with_fallback(
         return text_out
 
 
-def _at_key_position(raw: str, i: int) -> bool:
-    """`raw[i]` 处在一个**键位置**吗（前一个非空白字符是 `{` 或 `,`）？"""
-    j = i - 1
-    while j >= 0 and raw[j] in " \t\r\n":
-        j -= 1
-    return j >= 0 and raw[j] in "{,"
-
-
 def _skip_json_string(raw: str, i: int) -> int:
     """`raw[i]` 是一个 JSON 字符串的开引号 → 返回**收尾引号之后**的下标。
 
-    正确处理 `\\` 转义（所以 `"a\\"b"` 不会在中间被截断）；未闭合时返回末尾。
+    正确处理 `\\` 转义（所以 `"a\\"b"` 不会在中间被截断）；未闭合时返回 `-1`
+    （**调用方必须当作"判不了"**，不能当成"读到末尾" —— 见 `_skip_placeholder`）。
     """
     n = len(raw)
     j = i + 1
@@ -545,38 +538,55 @@ def _skip_json_string(raw: str, i: int) -> int:
         if raw[j] == '"':
             return j + 1
         j += 1
-    return n
+    return -1
 
 
 def _skip_placeholder(raw: str, i: int) -> int:
-    """从 `raw[i]` 的 `${` 开始，跳到配对的 `}` **之后**（跳过嵌套花括号与字符串）。
+    r"""从 `raw[i]` 的 `${` 开始，跳到配对的 `}` **之后**；跳不过去返回 `-1`。
 
-    字符串内的 `${...}` 里可以再出现引号（`${""}` / `${"\"$if\""}`），不跳过就会把
-    外层的键字符串**提前截断**（2026-10-17 第 7 轮审计 A3 实测：`"$i${""}f"` 被切成
-    `$i${` 与 `f` 两段，守卫整条失效）。跳不过去（括号不配对）时返回末尾。
+    为什么要跳过（2026-10-17 第 7 轮审计 A3）：字符串里的 `${...}` 可以再含引号
+    （`${""}` / `${"\"$if\""}`），不跳过就会把外层字符串**提前截断**，
+    于是 `"$i${""}f"` 被切成两段、守卫整条失效。
+
+    ⚠️ **`-1` 必须被当成"判不了"**（2026-10-17 第 8 轮审计 ①，我上一轮引入的回归）：
+    原来括号不配对时 `return j`（文末）—— 值字符串里有个**未闭合的 `${`**（`"${"` /
+    `"$${x"` / `"a ${ b"`）时，扫描器会把**下一个字符串的开引号**当成自己的收尾引号，
+    从此失同步、一路吞到文末，后面的 `$if` / `$then` 键**一个都扫不到** →
+    `uncertain=False` → 回退放行 → **200 且 `$if` 守着的分支原样泄漏**。
+    实测 4 种形态全部泄漏（基线全拦得住）。
     """
     n = len(raw)
     j = i + 2
     depth = 1
     while j < n and depth:
         c = raw[j]
-        if c == '"':
-            j = _skip_json_string(raw, j)
+        if c in "\"'":
+            # 表达式里的**字符串字面量**：单双引号都要跳（`${'}'}` 里的 `}` 不算括号）
+            quote = c
+            j += 1
+            while j < n:
+                if raw[j] == "\\":
+                    j += 2
+                    continue
+                if raw[j] == quote:
+                    j += 1
+                    break
+                j += 1
             continue
         if c == "{":
             depth += 1
         elif c == "}":
             depth -= 1
         j += 1
-    return j
+    return j if depth == 0 else -1
 
 
 def _scan_json_keys(raw: str) -> tuple[list[str], bool]:
     r"""扫出模板原文里**处在键位置**的字符串内容；并报告"静态判不了"的形态。
 
-    返回 `(键文本列表, uncertain)`。`uncertain=True` 表示键名里混了 `${...}` 占位符
-    —— 占位符渲染成什么必须真求值才知道，静态判不了 → 调用方**保守拒绝回退**
-    （宁可 500，也不把 `$if` 守着的分支当普通键发出去）。
+    返回 `(键文本列表, uncertain)`。`uncertain=True` 表示键名里混了 `${...}` 占位符，
+    或遇到了判不了的形态 —— 调用方**保守拒绝回退**（宁可 500，也不把 `$if` 守着的分支
+    当普通键发出去）。
 
     ⚠️ `${...}` 是 2026-10-17 第 7 轮审计 A3 补的：词法器原来完全不认识它，于是
     占位符拼出来的键**绕过守卫**（引擎 200 + `$if`/`$then` 原样泄漏），三种形态实测：
@@ -584,46 +594,72 @@ def _scan_json_keys(raw: str) -> tuple[list[str], bool]:
         {"a": ${1+1}, "$if" ${""}: "false", "$then" ${""}: {...}}   ← 键与冒号之间夹占位符
         {"a": ${1+1}, "$i${""}f": "false", "$the${""}n": {...}}      ← 键字符串里含占位符
         {"a": ${1+1}, ${"\"$if\""}: "false", ${"\"$then\""}: ...}  ← 键整个由占位符拼出
+
+    ⚠️ **键位置要靠括号栈判**（2026-10-17 第 8 轮审计 ②，我上一轮引入的回归）：
+    原来只判"前一个非空白字符是 `{` 或 `,`" —— 而 JSON **数组**元素也是逗号分隔，
+    于是 `{"ids": [${a}, ${b}]}` 里第二个占位符被判成"键位置上的裸占位符" → 500。
+    而那正是平台**自己的 AI few-shot** 教的形态（`ai_assist.py` 的 `[${repeat(...)}, …]`）。
+    现在只有**处于 `{}` 内**的 `,` 才算键分隔符。
     """
     keys: list[str] = []
+    stack: list[str] = []          # 未闭合的 `{` / `[`
+    prev = ""                      # 上一个有意义的字符（不在字符串里）
     i, n = 0, len(raw)
     while i < n:
-        if raw[i] != '"':
-            # 键位置上的**裸占位符**（`${""$if""}: ...`）：静态判不了
-            if raw.startswith("${", i) and _at_key_position(raw, i):
-                return keys, True
-            i += 1
+        ch = raw[i]
+        if ch == '"':
+            j = i + 1
+            buf: list[str] = []
+            has_ph = False
+            while j < n:
+                c = raw[j]
+                if c == "\\":                  # 转义：原样收下，交给解码那一步
+                    buf.append(raw[j : j + 2])
+                    j += 2
+                    continue
+                if c == '"':
+                    break
+                if raw.startswith("${", j):
+                    # 占位符**整体跳过**（里面可能有引号），但**先不下结论**：要等看清
+                    # 这个字符串是键还是值 —— 值里的 `"${x}"` 是平台教的正常写法。
+                    has_ph = True
+                    _end = _skip_placeholder(raw, j)
+                    if _end < 0:
+                        return keys, True        # 括号不配对 → 判不了（第 8 轮 ①）
+                    j = _end
+                    continue
+                buf.append(c)
+                j += 1
+            k = j + 1
+            while k < n and raw[k] in " \t\r\n":
+                k += 1
+            if raw.startswith("${", k):
+                return keys, True               # 键与冒号之间夹着占位符 → 键名判不了
+            if k < n and raw[k] == ":":
+                if has_ph:
+                    return keys, True           # 键名里混了占位符 → 判不了
+                keys.append("".join(buf))
+            i = j + 1
+            prev = '"'
             continue
-        j = i + 1
-        buf: list[str] = []
-        has_ph = False
-        while j < n:
-            c = raw[j]
-            if c == "\\":                      # 转义：原样收下，交给解码那一步
-                buf.append(raw[j : j + 2])
-                j += 2
-                continue
-            if c == '"':
-                break
-            if raw.startswith("${", j):
-                # 占位符**整体跳过**（里面可能有引号，不跳会把字符串提前截断），
-                # 但**先不下结论**：要等看清这个字符串是键还是值 —— 值里的
-                # `"${x}"` 是平台教的正常写法，不能因为它含占位符就判"判不了"。
-                has_ph = True
-                j = _skip_placeholder(raw, j)
-                continue
-            buf.append(c)
-            j += 1
-        k = j + 1
-        while k < n and raw[k] in " \t\r\n":
-            k += 1
-        if raw.startswith("${", k):
-            return keys, True               # 键与冒号之间夹着占位符 → 键名判不了
-        if k < n and raw[k] == ":":
-            if has_ph:
-                return keys, True           # 键名里混了占位符 → 判不了
-            keys.append("".join(buf))
-        i = j + 1
+        if ch == "{":
+            stack.append("{")
+        elif ch == "[":
+            stack.append("[")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+        elif (
+            raw.startswith("${", i)
+            and stack
+            and stack[-1] == "{"
+            and prev in ("{", ",")
+        ):
+            # **对象里**的键位置上出现裸占位符 → 判不了（数组里的元素不算，见 docstring）
+            return keys, True
+        if ch not in " \t\r\n":
+            prev = ch
+        i += 1
     return keys, False
 
 

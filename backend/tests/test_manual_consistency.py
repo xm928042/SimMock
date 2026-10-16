@@ -1222,3 +1222,38 @@ def test_snippet_descriptions_do_not_teach_nonexistent_directives():
     )
     bad = [d for d in matches if "$repeat" in d]
     assert not bad, f"片段描述里还在教 `$repeat`：{bad}"
+
+
+def test_ai_few_shot_templates_all_render():
+    """AI 提示词里的 few-shot 模板必须**真能渲染**（第 8 轮审计 ⑦）。
+
+    ⚠️ 实测：few-shot 教的 `{"orders": [${repeat(...)}, {...}]}` 是**裸**占位符 ——
+    JSON 解析失败 → 回退文本模式 → 文本模式里 `repeat` 不是函数 → **500**。
+    手册教的是**带引号**的 `"${repeat(n)}"`，那条才对。平台自己教一条跑不通的形态，
+    用户照抄必然失败（而且和"数组里的裸占位符"那条判据叠加）。
+    这条守卫把提示词里所有 `{"..."}` 形态的示例抠出来逐个跑。
+    """
+    import re as _re
+
+    from app.routers.mock import render_body_with_fallback
+    from app.template.context import build_default_context
+
+    src = (Path(__file__).resolve().parents[1] / "app/services/ai_assist.py").read_text(
+        encoding="utf-8"
+    )
+    # ⚠️ ctx 必须覆盖 few-shot 里用到的**所有**字段（`count`/`vip`/`username`/`email`）——
+    # 少一个就变成 `undefined_variable`，看起来像"few-shot 跑不通"，其实是守卫自己漏字段。
+    ctx = build_default_context(
+        method="POST", path="/x", headers={}, query={},
+        body=json.dumps({"count": 2, "vip": True, "username": "u", "email": "a@b.c"}),
+    )
+    checked, bad = 0, []
+    for m in _re.finditer(r'输出：\n(\{\{.*?\}\})\n', src, _re.S):
+        tpl = m.group(1).replace("{{", "{").replace("}}", "}")
+        checked += 1
+        try:
+            render_body_with_fallback(tpl, ctx, is_json_mode=True)
+        except Exception as e:  # noqa: BLE001
+            bad.append(f"{tpl[:60]} -> {getattr(e, 'code', type(e).__name__)}")
+    assert checked >= 2, f"只从提示词里抠到 {checked} 条示例，守卫失去判别力"
+    assert not bad, "AI 提示词的 few-shot 里有跑不通的模板：\n  " + "\n  ".join(bad)

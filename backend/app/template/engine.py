@@ -170,7 +170,13 @@ def _to_string(value: Any) -> str:
 #: ⚠️ 还有几个**不在这些类别里**的"隐形字符"（类别是 Lo/Lm），单独列出：Hangul 填充符
 #: `\u115f` `\u1160` `\u3164` `\uffa0` —— 它们是网上"隐形字符生成器"的常客，实测
 #: 每一个都能让回退守卫/模式判定/`$` 键判据一起静默（2026-10-17 第 7 轮审计 A2/B1/B5）。
-_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp", "Mn", "Me"})
+#:
+#: ⚠️ `Cn`（未分配码位，82 万个）/ `Co`（私用区，13 万个）也要算（2026-10-17 全表扫描
+#: 实测）：它们同样**渲染时不可见**，当 body 前缀时把 `{"a": ${x}, "$if": ...}` 判成"纯文本"
+#: → 守卫整条不执行 → 200 且 `$if` 分支原样泄漏。全表扫描的结论是：**不可打印类别 =
+#: {Cc, Cf, Cs, Co, Cn, Zl, Zp, Zs}，加上 Mn/Me（组合记号）与四个 Hangul 填充符，
+#: 就是完整清单** —— 没有第三类缺口。
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Zs", "Zl", "Zp", "Mn", "Me"})
 _INVISIBLE_EXTRA = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
 
 

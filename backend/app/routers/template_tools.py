@@ -838,7 +838,14 @@ def _walk_validate(
                                 path=f"{path}.$switch[{i}]",
                             )
                         )
-        if "$set" in node and not isinstance(node["$set"], dict):
+        # ⚠️ 分支里的 `$set` 形状**无意义**（它根本不生效）—— 只报下面那条
+        # `set_in_switch_branch`，否则同一 path 两条 → 前端画两个重叠 marker
+        # （2026-10-17 第 8 轮审计 ④）。
+        if (
+            "$set" in node
+            and not isinstance(node["$set"], dict)
+            and not (_in_switch_branch and "$set" in node)
+        ):
             issues.append(
                 ValidateIssue(
                     level="error",
@@ -933,6 +940,13 @@ def _walk_validate(
                     ),
                     path=path,
                 ))
+            if _drop == "$raw":
+                # ⚠️ `$raw` 的**兄弟子树整个不求值**（引擎立刻返回 `$raw` 的值）——
+                # 别再往下走（2026-10-17 第 8 轮审计 ⑤）：lint 侧早就是这么做的
+                # （`_find_orphan_branch_keys` / `_find_set_not_first` 都 `return None`），
+                # 而 validate 还在走，于是同一模板 **lint 说 A、validate 说 B**，
+                # 而引擎 200 —— 编辑器为一份能跑的模板画红线。
+                return
         for k, v in node.items():
             # $set / $if / $switch 的子节点也要继续走，否则嵌套在指令里的
             # 业务键校不到——但要走到「逻辑子树」而不是指令字面值本身：

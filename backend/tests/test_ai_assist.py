@@ -1844,7 +1844,12 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
     # 反方向：非拉丁语的**真实业务键**不许误伤（`$цена` / `$ім'я` / `$дата` …）。
     # ⚠️ 只对**指令名**成立：`$оr`（希腊 ο）折成 `$or` 后并不是指令（是 Mongo 运算符），
     # 所以它**不该**被拦 —— 判据折的是"像不像指令笔误"，不是"像不像某个 `$` 键"。
-    for k in ("$іf", "$еlse", "$rаw", "$sеt", "$swіtch", "$thеn"):
+    # ⚠️ 表是**有界**的：下面这批是 2026-10-17 实测（20 个同形字候选）后补进去的，
+    # 全表扫不出第三类缺口。`palochka ӏ` 故意不折（肉眼像 `l` 不像 `i`）。
+    # ⚠️ `ᶤ` 那条钉的是**顺序**：归一化链是 `strip_invisibles → NFKC → translate(表)`，
+    # NFKC 在前 —— 表里必须写 NFKC **之后**的形态（`ᶤ` U+1DA4 → `ɨ` U+0268）。
+    for k in ("$іf", "$еlse", "$rаw", "$sеt", "$swіtch", "$thеn",
+              "$ιf", "$ıf", "$ɪf", "$ɩf", "$ᶦf", "$ᶤf", "$ɨf"):
         assert looks_like_directive_typo(k), k
     for k in ("$ім'я", "$цена", "$дата", "$привет", "$ключ", "$ідентифікатор",
               "$сум", "$світ", "$тест", "$сайт", "$село", "$θεν", "$σεν"):
@@ -2030,3 +2035,23 @@ def test_engine_lint_and_validate_agree_on_normalized_dollar_keys() -> None:
         assert engine_failed == should_fail, f"{key!r} 引擎行为不符预期"
         assert (lint is None) == (not should_fail), f"{key!r} lint={lint!r}"
         assert bool(issues) == should_fail, f"{key!r} validate={issues}"
+
+
+def test_unpaired_raw_value_does_not_shield_the_rest_of_the_template() -> None:
+    """`$raw` 值括号**不配对**时不许一路屏蔽到文末（第 8 轮审计 ③）。
+
+    ⚠️ 我第 7 轮引入的回归：`_json_value_end` 扫不到配对时返回文末 → 后面**所有**文本规则
+    （`request..` / 非内置函数…）静默失效，而基线在这些形态上全报得出来。
+    修法：拿不准就**不屏蔽**（宁可误报这个 `$raw` 内容，也不让真错被吞掉）。
+    """
+    from app.services.ai_assist import lint_template
+
+    # `$raw` 值里的 `{` 没闭合（整个模板也少一个 `}`）→ 值区间判不了 → **不屏蔽**
+    # → 值外面的 `${my_fn()}` 要报。
+    # ⚠️ 我第一版用例写的是 `{"$raw": {"a": ["${my_fn()}"}, "c": "${my_fn()}"}` —— 那个
+    # 值的 `{` 其实**被末尾的 `}` 闭合了**（配对成功）→ 屏蔽到文末是**正确**的，
+    # 于是断言失败。判"配对"要看**值自己**的括号，不是整个模板。
+    tpl = '{"$raw": {"a": ["${my_fn()}"}, "c": "${my_fn()}"'
+    assert lint_template(tpl), "值区间判不了时把后面整篇都屏蔽了（真错被吞）"
+    # 反方向：值区间**能**判出来时，值里的东西照旧不报
+    assert lint_template('{"$raw": {"a": "${my_fn()}"}}') is None

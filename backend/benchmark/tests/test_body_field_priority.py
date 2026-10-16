@@ -631,3 +631,46 @@ def test_fallback_refuses_keys_built_from_placeholders(tpl: str) -> None:
     ):
         out = render_body_with_fallback(ok, ctx, is_json_mode=True)
         assert json.loads(out) == expect, f"{ok} -> {out}"
+
+
+@pytest.mark.parametrize("value", ['"${"', '"$${x"', '"${unclosed"', '"a ${ b"', '"${{\"a\":1}"'])
+def test_unclosed_placeholder_does_not_desync_the_key_scanner(value: str) -> None:
+    """值字符串里有个**未闭合的 `${`** 时，键扫描不能失同步（第 8 轮审计 ①）。
+
+    ⚠️ 我第 7 轮引入的回归：`_skip_placeholder` 在括号不配对时返回**文末**，于是扫描器
+    把下一个字符串的开引号当成自己的收尾引号、一路吞到文末 —— 后面的 `$if`/`$then` 键
+    **一个都扫不到** → 回退放行 → **200 且 `$if` 守着的分支原样泄漏**（实测 4 种形态全泄漏，
+    基线全拦得住）。修法：括号不配对 → 返回 `-1` → 调用方**保守拒绝回退**。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 7}))
+    body = ('{"a": ${request.json.n}, "b": ' + value
+            + ', "$if": "false", "$then": {"secret": 1}}')
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(body, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error", value
+
+
+@pytest.mark.parametrize("tpl,expect", [
+    ('{"ids": [${request.json.a}, ${request.json.b}]}', {"ids": [1, 2]}),
+    ('{"tags": ["x", ${request.json.a}]}', {"tags": ["x", 1]}),
+    ('{"list": [{"k": 1}, ${request.json.a}]}', {"list": [{"k": 1}, 1]}),
+    ('{"list": ["a", ${request.json.a}, "c"]}', {"list": ["a", 1, "c"]}),
+])
+def test_bare_placeholders_inside_arrays_are_not_keys(tpl: str, expect: dict) -> None:
+    """**数组**里的裸 `${...}` 不是键位置，不许判"判不了"（第 8 轮审计 ②）。
+
+    ⚠️ 我第 7 轮引入的回归：`_at_key_position` 只判"前一个非空白字符是 `{` 或 `,`" ——
+    而 JSON 数组元素也是逗号分隔，于是 `[${a}, ${b}]` 的第二个占位符被判成"键位置上的
+    裸占位符" → 500。**那正是平台自己的 AI few-shot 教的形态**
+    （`ai_assist.py` 的 `[${repeat(...)}, {...}]`）。修法：键位置要靠**括号栈**判，
+    只有处于 `{}` 内的 `,` 才算键分隔符。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"a": 1, "b": 2}))
+    out = render_body_with_fallback(tpl, ctx, is_json_mode=True)
+    assert json.loads(out) == expect, f"{tpl} -> {out}"

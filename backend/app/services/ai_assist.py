@@ -770,7 +770,7 @@ def _protocol_section(scan: str, ui_lang: str) -> str:
 {{"username": "${{request.json.username}}", "welcome": "welcome, ${{request.json.username}}! mail to ${{request.json.email}}"}}
 需求：按请求体数量生成订单列表（每条含序号与金额）
 输出：
-{{"orders": [${{repeat(default(request.json.count, 3))}}, {{"seq": "${{index1}}", "amount": "${{random_int(10, 999)}}"}}]}}
+{{"orders": ["${{repeat(default(request.json.count, 3))}}", {{"seq": "${{index1}}", "amount": "${{random_int(10, 999)}}"}}]}}
 需求：按会员等级返回不同文案（条件分支）
 输出：
 {{"msg": {{"$switch": [{{"$if": "request.json.vip == true", "$then": "欢迎贵宾"}}, {{"$else": "欢迎新客"}}]}}}}
@@ -1821,6 +1821,11 @@ def _json_value_end(text: str, i: int) -> int:
     if i >= n:
         return i
     ch = text[i]
+    # ⚠️ 扫不到收尾/配对时返回 `i`（= **不屏蔽**），不能返回 `n`（文末）
+    # （2026-10-17 第 8 轮审计 ③，我上一轮引入的回归）：`$raw` 值里的括号漏写一个时，
+    # 屏蔽会一路吃到文末 —— 后面**所有**文本规则（`request..` / 非内置函数…）全部静默失效，
+    # 而基线在这些形态上全报得出来。本项目口径是"漏判方向必须大声"：
+    # 拿不准就**不屏蔽**（宁可误报这个 `$raw` 内容，也不让真错被吞掉）。
     if ch == '"':
         j = i + 1
         while j < n:
@@ -1830,7 +1835,7 @@ def _json_value_end(text: str, i: int) -> int:
             if text[j] == '"':
                 return j + 1
             j += 1
-        return n
+        return i
     if ch in "{[":
         depth = 0
         j = i
@@ -1846,7 +1851,7 @@ def _json_value_end(text: str, i: int) -> int:
                 if depth == 0:
                     return j + 1
             j += 1
-        return n
+        return i
     j = i
     while j < n and text[j] not in ",}] \t\r\n":
         j += 1

@@ -606,3 +606,47 @@ def test_validate_does_not_flag_legitimate_shapes(tpl: str) -> None:
     issues: list = []
     _walk_validate(_json.loads(tpl), "$", issues)
     assert [i.code for i in issues] == [], f"{tpl} -> {[(i.code, i.path) for i in issues]}"
+
+
+def test_validate_skips_raw_siblings_like_lint_does() -> None:
+    """`$raw` 节点的**兄弟子树**整个不求值 —— validate 要与 lint 同口径（第 8 轮审计 ⑤）。
+
+    ⚠️ 第 7 轮只给 lint 侧的两个扫描器加了 `$raw` 跳过，validate 侧没加 →
+    `{"x": {"$then": 1}, "$raw": 1}` 上 lint 说 A、validate 说 B，而**引擎 200** ——
+    编辑器为一份能跑通的模板画红线。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+    from app.services.ai_assist import lint_template
+
+    tpl = '{"x": {"$then": 1}, "$raw": 1}'
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == ["sibling_key_dropped"], (
+        f"validate 与 lint 不同口径：{[(i.code, i.path) for i in issues]}"
+    )
+    assert lint_template(tpl) == "[lint_if_sibling_keys] 指令与普通键并列（`x`）：引擎遇到 "\
+        "`$raw` 会**直接返回它的结果**，同一对象里的其它键被**静默丢掉**且不报错。"\
+        "正确写法：把要保留的键移出这个对象（`$raw` 的分支节点里），或让整个对象就只有 `$raw`。"
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$switch": [{"$set": 1, "$if": "true", "$then": 2}]}',
+    '{"$switch": [{"$if": "true", "$set": {"x": 1}, "$then": 2}]}',
+])
+def test_switch_branch_set_reports_exactly_one_issue(tpl: str) -> None:
+    """分支里的 `$set` **只报一条**（第 8 轮审计 ④）。
+
+    ⚠️ 第 7 轮的去重只压掉了 `set_not_first`，没压 `set_must_be_dict` —— 于是
+    `{"$switch":[{"$set": 1, …}]}` 同一 path 报两条，前端画两个重叠 marker。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == ["set_in_switch_branch"], (
+        f"{tpl} -> {[(i.code, i.path) for i in issues]}"
+    )
