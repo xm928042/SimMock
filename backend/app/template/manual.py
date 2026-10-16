@@ -144,10 +144,10 @@ _CONTEXT_ENTRIES: list[FunctionMeta] = [
     {"name": "request.method", "category": "context", "kind": "expr", "signature": "request.method", "description": "请求方法（GET / POST / …）。字段恒存在，无需 `default()`。", "example": "${request.method}", "returns": "string"},
     {"name": "request.path", "category": "context", "kind": "expr", "signature": "request.path", "description": "命中的路径，不含 `/mock/{项目码}` 前缀。字段恒存在，无需 `default()`。", "example": "${request.path}", "returns": "string"},
     {"name": "request.client_ip", "category": "context", "kind": "expr", "signature": "request.client_ip", "description": "调用方 IP。**必须带 `request.` 前缀**，裸写 `client_ip` 会报「变量未定义」。取不到 IP 时是空串或 `null`（`context.py` 原样保留调用方传入的值，面板默认给空串），不会报错，无需 `default()` 兜底。", "example": "${request.client_ip}", "returns": "string"},
-    {"name": "request.headers", "category": "context", "kind": "expr", "signature": "request.headers['X-Xxx']", "description": "请求头，key 大小写不敏感。key 含 `-`、空格或与 dict 方法同名（`items` / `keys` / `values` / `get`）时必须用下标。请求没带这个头时用 `default()` 兜底（示例已兜）。", "example": "${default(request.headers['X-Vip'], 'N/A')}", "returns": "string"},
+    {"name": "request.headers", "category": "context", "kind": "expr", "signature": "request.headers['X-Xxx']", "description": "请求头，key 大小写不敏感。key 含 `-` 或空格时必须用下标 `request.headers['X-Vip']`；与 dict 方法同名（`items` / `keys` / `values` / `get`）时**点号与下标都能取到字段值**（字段优先，2026-10-16 起）。请求没带这个头时用 `default()` 兜底（示例已兜）。", "example": "${default(request.headers['X-Vip'], 'N/A')}", "returns": "string"},
     {"name": "request.query", "category": "context", "kind": "expr", "signature": "request.query.foo", "description": "查询参数 `?foo=1` 里的 `foo`。请求没带该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(request.query.plan, 'N/A')}", "returns": "string"},
     {"name": "request.body", "category": "context", "kind": "expr", "signature": "request.body", "description": "请求体**原始字符串**。字段恒存在（没有 body 时是空串），无需 `default()`。", "example": "${request.body}", "returns": "string"},
-    {"name": "request.json", "category": "context", "kind": "expr", "signature": "request.json", "description": "请求体解析成的 JSON 对象；解析失败（含 body 为空串）为 `null`。key 与 dict 方法同名时用下标 `request.json['items']`。字段缺失用 `default()` 兜底（示例已兜），数值字段兜 `0`。", "example": "${default(request.json.amount, 0)}", "returns": "any"},
+    {"name": "request.json", "category": "context", "kind": "expr", "signature": "request.json", "description": "请求体解析成的 JSON 对象；解析失败（含 body 为空串）为 `null`。字段名与 dict 方法同名（`items` / `keys` / `values` / `get` …）时点号直接取字段值，`request.json['items']` 等价；只有 key 含 `-` 或空格时才**必须**用下标。字段缺失用 `default()` 兜底（示例已兜），数值字段兜 `0`。", "example": "${default(request.json.amount, 0)}", "returns": "any"},
     {"name": "request.body_json", "category": "context", "kind": "expr", "signature": "request.body_json", "description": "`request.json` 的别名，二者等价。", "example": "${default(request.body_json.amount, 0)}", "returns": "any"},
     {"name": "request.form", "category": "context", "kind": "expr", "signature": "request.form.foo", "description": "表单字段（`application/x-www-form-urlencoded`）。非表单请求或字段缺失时用 `default()` 兜底（示例已兜）。", "example": "${default(request.form.username, 'N/A')}", "returns": "string"},
     {"name": "path.x", "category": "context", "kind": "expr", "signature": "path.<name>", "description": "路径参数。接口 path 写成 `/orders/{id}` 时可读 `${path.id}`；没有该参数时用 `default()` 兜底（示例已兜）。", "example": "${default(path.id, '')}", "returns": "string"},
@@ -247,9 +247,10 @@ _DIRECTIVE_ENTRIES: list[FunctionMeta] = [
         "signature": "\"${repeat(数组表达式, as='变量名')}\"",
         "description": (
             f"遍历数组展开循环体，`as` 指定当前元素的变量名。{_LOOP_VARS}。"
-            "数组字段名与 dict 方法同名（`items` / `keys` / `values` / "
-            "`get`）时**必须用下标** `request.json['rows']` —— 点号写法取到的"
-            "是绑定方法不是值，会报「repeat 参数必须是整数或数组」。"
+            "数组字段名与 dict 方法同名（`items` / `keys` / `values` / `get`）时"
+            "点号写法同样可用（字段优先，2026-10-16 起）；key 含 `-` 或空格时"
+            "才**必须**用下标 `request.json['rows']`。"
+            "（本示例仍用下标：它是通用写法，两种都能跑。）"
         ),
         "example": '{"rows": ["${repeat(request.json[\'rows\'], as=\'it\')}", "${it.name}"]}',
         "returns": "list",

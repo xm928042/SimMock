@@ -30,9 +30,10 @@ def _ctx():
     真实默认值由 `_panel_default_ctx()` 守。两者都要过：填满的过说明示例
     取值正确，空的过说明卡片点「试运行」不会报错。
 
-    body 里放 `rows` 而不是 `items`：字段名叫 `items` 会撞上 `dict.items`
-    绑定方法，点号访问取到的是方法不是值（实测 `repeat` 直接报
-    「参数必须是整数或数组，收到 builtin_function_or_method」）。
+    body 里放 `rows` 而不是 `items`：**2026-10-16 之前**字段名叫 `items` 会撞上
+    `dict.items` 绑定方法（点号访问取到的是方法不是值，`repeat` 直接报
+    「参数必须是整数或数组，收到 builtin_function_or_method」）；现在字段优先已
+    上移到求值层，两种名字都能跑，这里保留 `rows` 只是不想无谓地改期望值。
     """
     return build_default_context(
         method="POST", path="/orders/42", headers={"X-Vip": "true"},
@@ -258,9 +259,9 @@ _DIRECTIVE_EXPECTED = {
 # 没有代码层面的关联。**改示例的 `random_int` 参数必须同步改这里**，
 # 否则这条用例会红（方向是安全的：变红而非静默变绿）。
 _SET_PATTERN = re.compile(r'^\{"count": [1-5]\}$')
-# `as='x'` 那条示例必须用**下标**取数组。这不是风格偏好：点号写法在字段名
-# 撞上 dict 方法（items / keys / values / get）时取到的是绑定方法不是值，会报
-# 「repeat 参数必须是整数或数组」。示例要教会用户下标写法，就得自己先下标。
+# `as='x'` 那条示例必须用**下标**取数组 —— 现在这是**文档选择**，不是必需：
+# 撞名时点号也能用了（字段优先，2026-10-16 起）。保留下标是因为它是通用写法
+# （key 含 `-` / 空格时只能下标），示例顺带演示它仍有价值。
 _SUBSCRIPT_EXAMPLE = "${repeat(request.json['rows'], as='it')}"
 
 
@@ -271,10 +272,11 @@ def test_every_directive_example_renders_in_template():
     `$repeat` 的结构处理。`json.loads` 只能验语法，验不了「指令名字写错了
     没有」—— 把 `$raw` 拼成 `$raww` 它照样是合法 JSON，只是不生效。
 
-    上下文沿用 `_ctx()`（与简报里内联的那份逐字段相同）：body 里特意带了
-    `rows` 字段 —— 数组字段名如果叫 `items`，点号写法会撞上 `dict.items`
-    绑定方法（实测报「repeat 参数必须是整数或数组，收到
-    builtin_function_or_method」），示例必须演示下标写法。
+    上下文沿用 `_ctx()`（与简报里内联的那份逐字段相同）：body 里带 `rows`
+    字段，示例演示下标取数组。
+    ⚠️ 这条注释原来写的理由是「`items` 撞 `dict.items` 绑定方法，点号写法会报
+    「repeat 参数必须是整数或数组」」——**2026-10-16 起已不成立**（字段优先搬到
+    求值层后点号也能取到字段值）。保留下标是文档选择，不是必需。
 
     ⚠️ 这里守的是**渲染语义**，不是面板「试运行」。面板「试运行」走的是
     `unwrapTemplateExpr` → `/template/try` → `eval_expression`，那 8 条示例
