@@ -1335,15 +1335,23 @@ def test_lint_nested_if_sibling_also_caught():
     assert err is not None and "lint_if_sibling_keys" in err
 
 
-def test_lint_request_json_dict_method_collision():
-    """request.json.items 撞上 Python dict.items 方法，取到的是方法对象。
+def test_lint_no_longer_flags_dict_method_names():
+    """`request.json.items` 这类写法**不再**被拦——陷阱已在平台侧消除。
 
-    实测报错：[repeat_invalid_args] repeat 参数必须是整数或数组，收到 builtin_function_or_method
+    2026-10-16：这条曾经是"必须拦住"的规则（`lint_request_json_method`）。
+    后来字段优先搬到了求值层（`sandbox.py` 的 `getattr`/`getitem` 钩子），
+    `request.json.items` 现在拿到的是**字段值**而不是方法对象——
+    陷阱没了，那条 lint 就从"抓错"变成了**误报**：模型写对了也会被拦下来重生成，
+    所以规则被删掉。这条测试改成**反向守卫**：不许再误报。
+
+    判据是"lint 返回 None"，不是"lint 不存在"——直接删掉测试会丢掉这层保护。
     """
     from app.services.ai_assist import lint_template
-    for key in ("items", "keys", "values", "get", "pop", "update", "copy", "clear"):
-        err = lint_template('{"a": "${request.json.%s}"}' % key)
-        assert err is not None and "lint_request_json_method" in err, key
+    for key in ("items", "keys", "values", "get", "pop", "update", "copy", "clear",
+                "popitem", "setdefault", "fromkeys"):
+        assert lint_template('{"a": "${request.json.%s}"}' % key) is None, key
+        # 下标写法同样不该被拦
+        assert lint_template('{"a": "${request.json[\'%s\']}"}' % key) is None, key
 
 
 def test_lint_request_json_normal_key_ok():
@@ -1407,17 +1415,22 @@ def test_lint_rules_skip_raw_and_escape():
     assert lint_template('{"a": "$${request.json.items}"}') is None
     assert lint_template('{"$raw": "random_str(10, \'0-9\') 是错的"}') is None
     assert lint_template('{"a": "$${x && y}"}') is None
-    # 真的写在表达式里仍要拦
-    assert "lint_request_json_method" in (lint_template('{"a": "${request.json.items}"}') or "")
+    # 真的写在表达式里、且规则仍在的，仍要拦（用 js 运算符这条当代表）
+    assert "lint_js_operator" in (lint_template('{"a": "${x && y}"}') or "")
+    # 撞名那条规则已随陷阱一起删除，`request.json.items` 不再被拦
+    assert lint_template('{"a": "${request.json.items}"}') is None
 
 
-def test_lint_request_json_method_covers_other_containers():
-    """Medium-1 漏报：同一个坑在 query/headers/form 上一模一样。"""
+def test_lint_no_longer_flags_dict_method_names_in_other_containers():
+    """同一个坑在 query/headers/form 上也一样消除了，同样不许误报。
+
+    原名 `test_lint_request_json_method_covers_other_containers`（Medium-1 漏报）。
+    规则删除后改成反向守卫——四个容器 + 相似名一起钉住。
+    """
     from app.services.ai_assist import lint_template
     for c in ("json", "query", "headers", "form"):
-        err = lint_template('{"a": "${request.%s.items}"}' % c)
-        assert err is not None and "lint_request_json_method" in err, c
-    # 尾部的 \b 仍要挡住相似名
+        assert lint_template('{"a": "${request.%s.items}"}' % c) is None, c
+    # 相似名（本就合法）也不能被误伤
     assert lint_template('{"a": "${request.json.items_list}"}') is None
 
 
