@@ -351,6 +351,24 @@ def _do_attr(environment: "MockSandboxedEnvironment", obj: Any, name: Any) -> An
 _SAFE_ENV.filters["attr"] = _do_attr
 
 
+def find_syntax_error(expr: str) -> str | None:
+    """表达式有没有**语法错**？有则返回 jinja 的消息，否则 None。
+
+    供**静态校验**用：只 `compile_expression`、**不求值** —— 所以它 sound 且零副作用，
+    能让静态侧与引擎的 `template_syntax_error` 同口径（2026-10-17 审计：
+    引擎会报语法错而 lint/validate 一条都不报）。
+    """
+    from jinja2.exceptions import TemplateSyntaxError
+
+    try:
+        _SAFE_ENV.compile_expression(expr)
+    except TemplateSyntaxError as e:
+        return e.message
+    except Exception:  # noqa: BLE001 —— 编译期的其它异常也算"静态判不了"，不误报
+        return None
+    return None
+
+
 def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
     """直接求值一个 Jinja2 表达式（不走模板字符串），返回原生类型。
 

@@ -178,3 +178,25 @@ def test_denied_header_names_are_not_evaluated():
     _reset_counters()
     assert _render_header_value("${incr('probe')}", ctx, 1, "X-Ok") == "1"
     assert render_text("${incr('probe')}", ctx) == "2"
+
+
+@pytest.mark.parametrize("value", ["vt\x0bhere", "a\x00b", "a\x7fb", "ff\x0c", "cr\rlf\n"])
+def test_header_values_with_control_chars_are_rejected(value: str) -> None:
+    """响应头值里的**控制字符**必须被拒 —— h11 会因此**掐断连接**（比 500 更糟）。
+
+    ⚠️ 2026-10-17 审计：`_header_ok` 原来只挡 CR/LF + latin-1，而 h11 的头部值判据是
+    `[^\\x00\\s]+(?:[ \\t]+[^\\x00\\s]+)*` —— `\\x0b` / `\\x0c` / `\\x00` 会被它判非法，
+    于是 uvicorn 直接 `RemoteDisconnected`，**一个字节都没回**，客户端拿不到任何解释。
+    可达路径：数据银行从外部接口/SQL 捕获的值带控制字符 → 写进响应头。
+    """
+    from app.routers.mock import _header_ok
+
+    assert not _header_ok("X-T", value, 1), repr(value)
+
+
+def test_header_values_with_tab_are_still_allowed() -> None:
+    """反方向：**制表符**是 h11 明确允许的（`[ \\t]+`），不许误伤。"""
+    from app.routers.mock import _header_ok
+
+    assert _header_ok("X-T", "ok\ttab", 1)
+    assert _header_ok("X-T", "plain", 1)

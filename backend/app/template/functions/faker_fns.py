@@ -558,6 +558,17 @@ class _BoundMethod:
     def __repr__(self) -> str:
         self._refuse()
 
+    def __bool__(self) -> bool:
+        """真值也要大声（2026-10-17 审计）。
+
+        ⚠️ `$if` 的**条件位置**是裸表达式（没有 `${}`、也不经 `_to_string`），所以
+        `{"$if": "faker.name", ...}` 走的是 `bool(包装对象)` —— 默认恒为 True，于是
+        **条件静默为真**、走 `$then` 分支。实测连拼错的名字
+        （`faker.nosuchmember_zzz`）也静默为真。两个包装类都要补（手写方法 +
+        `__getattr__` 那条路径）。
+        """
+        self._refuse()
+
 
 class _MethodNeedsCall:
     """`${faker.name}`（漏括号）的返回值：**调用照常，取值/字符串化报错**。
@@ -622,6 +633,33 @@ class _MethodNeedsCall:
 
     def __repr__(self) -> str:
         self._refuse()
+
+    def __bool__(self) -> bool:
+        """真值也要大声 —— 同 `_BoundMethod.__bool__` 的说明（`$if` 条件位置是裸表达式）。"""
+        self._refuse()
+
+
+def find_bare_member_use(expr: str) -> str | None:
+    """表达式里若把 `faker.<成员>` **当值用**（后面没跟 `(` 或 `.`），返回那个成员名。
+
+    供**静态校验**用（`lint_template` / `_walk_validate`）：这种写法在引擎里会抛
+    `method_not_called`（漏了调用）或 `unknown_faker_member`（名字不存在）——
+    `faker.locale` 这类**属性**除外（它本来就不该加括号）。
+
+    ⚠️ 必须覆盖**任意值位置**，不能只匹配整串 `${faker.X}`：
+    `${faker.name|default('x')}` / `${[faker.name]}` / `${faker.name or 'x'}` 在引擎里
+    都会报错，而只匹配整串的写法一条都不覆盖（2026-10-17 审计实测）。
+    """
+    import re as _re
+
+    for m in _re.finditer(r"\bfaker\.([A-Za-z_][A-Za-z0-9_]*)", expr):
+        member = m.group(1)
+        if expr[m.end() : m.end() + 1] in ("(", "."):
+            continue                      # 调用 / 继续取属性 —— 交引擎自己判
+        if is_property_member(member):
+            continue                      # `faker.locale` 是文档化属性
+        return member
+    return None
 
 
 def is_property_member(name: str) -> bool:

@@ -41,8 +41,9 @@ from app.template import faker_locales
 from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
 from app.template.engine import _scan_placeholders  # 内部 API：复用占位符扫描
-from app.template.functions.faker_fns import bare_member_name, is_property_member
+from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import looks_like_directive_typo
+from app.template.sandbox import find_syntax_error
 from app.template.manual import (
     list_categories,
     list_functions,
@@ -714,8 +715,8 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
         for _s, _e, _expr in _scan_placeholders(node):
             if _expr is None:
                 continue
-            _member = bare_member_name(_expr)
-            if _member and not is_property_member(_member):
+            _member = find_bare_member_use(_expr)
+            if _member:
                 issues.append(
                     ValidateIssue(
                         level="error",
@@ -724,6 +725,17 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
                             f"`faker.{_member}` 是方法，要写成 `${{faker.{_member}()}}`；"
                             "名字不存在时同样在这里报"
                         ),
+                        path=path,
+                    )
+                )
+            # 表达式语法错（引擎抛 template_syntax_error）：只编译不求值，sound
+            _syn = find_syntax_error(_expr)
+            if _syn:
+                issues.append(
+                    ValidateIssue(
+                        level="error",
+                        code="expression_syntax",
+                        message=f"表达式语法错误：{_syn}",
                         path=path,
                     )
                 )

@@ -442,3 +442,28 @@ def test_fallback_must_not_silently_emit_directive_keys(body: str, why: str) -> 
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(body, _body_ctx(), is_json_mode=True)
     assert ei.value.code == "json_parse_error", why
+
+
+# ---------------------------------------------------------------------------
+# 2026-10-17 审计 R4：纯文本 body 的真实错误不许被换掉
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("body,expect_code", [
+    ("hello ${undefined_var_xyz}", "undefined_variable"),
+    ("hello ${1 / 0}", "expression_error"),
+])
+def test_plain_text_body_keeps_its_own_error_code(body: str, expect_code: str) -> None:
+    """**纯文本** body 的失败要抛它**自己的**错误码，不许换成 `json_parse_error`。
+
+    ⚠️ 2026-10-17 审计 R4：回退路径一律 `raise e`（json_parse_error）—— 对一行纯文本，
+    "第 1 行第 1 列：缺少有效的 JSON 值"毫无意义；而且把 `undefined_variable` 换掉了，
+    连带 `knowledge_for_error()` 的知识块也拿不到（`json_parse_error` 没有回喂条目）
+    → AI 修复回路被引向错误方向。
+    """
+    from app.routers.mock import render_body_with_fallback
+    from app.template.errors import TemplateRenderError
+
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(body, _body_ctx(), is_json_mode=True)
+    assert ei.value.code == expect_code, ei.value.code

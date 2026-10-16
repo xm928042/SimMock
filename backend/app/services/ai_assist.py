@@ -34,10 +34,11 @@ import time as _time
 
 from app.template.functions.http_fns import _PRIVATE_NETS
 from app.template.context import build_default_context
-from app.template.engine import render_text
+from app.template.engine import _scan_placeholders, render_text
 from app.template.errors import TemplateRenderError
-from app.template.functions.faker_fns import is_property_member
+from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import find_unknown_directives, render_json
+from app.template.sandbox import find_syntax_error
 from app.services.ai_knowledge import (
     function_names_line,
     knowledge_for_error,
@@ -1565,6 +1566,25 @@ def _dropping_directive(node: dict) -> str | None:
     return None
 
 
+def _find_bad_directive_shape(node: Any) -> tuple[str, str, str] | None:
+    """找出 `$switch` 不是数组 / `$set` 不是对象的节点（引擎会报 `*_invalid`）。"""
+    if isinstance(node, dict):
+        if "$switch" in node and not isinstance(node["$switch"], list):
+            return ("$switch", "$switch", "数组")
+        if "$set" in node and not isinstance(node["$set"], dict):
+            return ("$set", "$set", "对象")
+        for k, v in node.items():
+            found = _find_bad_directive_shape(v)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for v in node:
+            found = _find_bad_directive_shape(v)
+            if found:
+                return found
+    return None
+
+
 def _find_dropped_sibling_keys(node: Any) -> tuple[str, list[str]] | None:
     """找出「指令与普通键并列」的对象里那些会被静默丢掉的键。
 
@@ -1702,6 +1722,17 @@ def lint_template(template: str, mode: str = "json") -> str | None:
                 "数组循环要写成数组首元素 `\"${repeat(...)}\"`（**没有 `$repeat` 这个对象层指令**）。"
                 "确实要原样输出这个 `$` 键，把它包进 `$raw`（`$raw` 的值不参与渲染）。"
             )
+        # `$switch` / `$set` 的形状：引擎抛 `switch_invalid` / `set_invalid`，
+        # 而 lint 原来一条都不报（`_walk_validate` 有、lint 没有 —— 两个静态检查点不一致）
+        _bad_shape = _find_bad_directive_shape(_parsed)
+        if _bad_shape:
+            _p2, _k2, _want = _bad_shape
+            return (
+                f"[lint_directive_shape] `{_k2}` 的值必须是**{_want}**（位置 `{_p2}`）——"
+                "引擎会直接报错。`$switch` 的分支形如 "
+                '`{"$if": 条件, "$then": 结果}`，末尾可加 `{"$else": 结果}`。'
+            )
+
         _sib = _find_dropped_sibling_keys(_parsed)
         if _sib:
             _drop, _keys = _sib
@@ -1722,15 +1753,18 @@ def lint_template(template: str, mode: str = "json") -> str | None:
 
     # 2b) `${faker.name}`（漏括号）与 `${faker.nosuch}`（拼错）：引擎抛
     #     `method_not_called` / `unknown_faker_member` —— 静态侧同口径。
-    for _m in re.finditer(r"\$\{\s*faker\.([A-Za-z_][A-Za-z0-9_]*)\s*\}", _scan_text):
-        _member = _m.group(1)
-        if is_property_member(_member):
-            continue      # `faker.locale` 是文档化的**属性**，不是漏括号
-        return (
-            f"[lint_faker_member_not_called] `faker.{_member}` 少写了调用："
-            f"方法要写成 `${{faker.{_member}()}}`；如果这个名字不存在，"
-            "到函数库面板查可用方法。"
-        )
+    # ⚠️ 判据要覆盖**任意值位置**，不能只匹配整串 `${faker.X}`：
+    # `${faker.name|default('x')}` / `${[faker.name]}` / `${faker.name or 'x'}` /
+    # `${faker.name|upper}` 在引擎里**都会**抛 `method_not_called`（包装对象被当值用），
+    # 而旧正则一条都不覆盖（2026-10-17 审计实测"引擎报错但静态放行"）。
+    for _m in re.finditer(r"\$\{([^{}]*)\}", _scan_text):
+        _member = find_bare_member_use(_m.group(1))
+        if _member:
+            return (
+                f"[lint_faker_member_not_called] `faker.{_member}` 少了调用或写错了："
+                f"方法要写成 `${{faker.{_member}()}}`；属性（如 `faker.locale`）可以直接用；"
+                "名字不存在时到函数库面板查可用方法。"
+            )
 
     # 2) （已移除）`request.<容器>.<dict方法>` 撞名规则。
     #    2026-10-16：这个**陷阱已在平台侧消除**——`sandbox.py` 的
@@ -1817,6 +1851,19 @@ def lint_template(template: str, mode: str = "json") -> str | None:
             f"[lint_unknown_function] 模板调用了非内置函数：`{names}`。"
             f"只能使用下列内置函数：{allowed}。不要使用函数的内部实现路径"
         )
+
+    # 2c) 表达式语法错：引擎抛 `template_syntax_error`。**静态可判且不会误报** ——
+    #     只编译不求值。放在具体规则之后，让 `lint_js_operator` 那类更精准的文案先出。
+    for _s0, _e0, _expr0 in _scan_placeholders(_scan_text):
+        if _expr0 is None:
+            continue
+        _syn = find_syntax_error(_expr0)
+        if _syn:
+            return (
+                f"[lint_expression_syntax] 表达式语法错误：`{_expr0}` —— {_syn}。"
+                "表达式用 **Python 语法**（不是 JS）：`and` / `or` / `x if c else y`。"
+            )
+
     return None
 
 

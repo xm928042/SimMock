@@ -1563,7 +1563,24 @@ _STATIC_ENGINE_AGREEMENT_CASES = [
     ('{"$id": "y"}', None),
     ('{"name": "${faker.name()}"}', None),
     ('{"a": 1}', None),
+    # 2026-10-17 审计补：引擎会报、而静态侧原来一条都不覆盖的
+    ("{\"a\": \"${faker.name|default('x')}\"}", "method_not_called"),   # 值位置（带过滤器）
+    ('{"a": "${[faker.name]}"}', "method_not_called"),                  # 值位置（容器里）
+    ("{\"a\": \"${faker.name or 'x'}\"}", "expression_error"),           # 值位置（布尔运算）
+    ('{"a": "${1 +}"}', "template_syntax_error"),                       # 表达式语法错
+    ('{"$switch": "x"}', "switch_invalid"),                             # 指令形状
+    ('{"$set": "x"}', "set_invalid"),                                   # 指令形状
 ]
+
+#: ⚠️ **静态判不到的那一类**（如实记录，不是漏网）：
+#: 引擎会报错、但**静态阶段原理上无法判定**的，不在这条不变量的射程内 ——
+#:   `${nope_var}` / `{"$if": "nope_var"}` → `undefined_variable`
+#:     （变量来自数据银行与请求上下文，静态阶段不知道有没有值）
+#:   `${().__class__}` → `sandbox_violation`（要真求值才知道触发了沙箱）
+#:   `["${repeat('abc')}", 1]` → `repeat_invalid_args`（要真求值才知道参数类型）
+#: 这条不变量保证的是「**结构上可判**的错误，静态与引擎同口径」——
+#: 别把它读成"lint 放行就一定能跑"（那从来不是真的，2026-10-17 审计指出我上一轮的
+#: commit message 把它说过头了）。
 
 
 @pytest.mark.parametrize("tpl,engine_code", _STATIC_ENGINE_AGREEMENT_CASES)

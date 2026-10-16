@@ -807,3 +807,28 @@ def test_bound_method_comparison_matches_a_bare_bound_method():
     assert render_text("${[faker.aba, faker.aba]|unique|list|length}", _ctx()) == "1"
     # `_MethodNeedsCall` 那一半（手写方法）不许回归
     assert render_text("${faker.name == faker.name}", _ctx()) == "true"
+
+
+def test_bare_faker_method_in_a_condition_is_loud_too():
+    """`$if` 的**条件位置**里裸写 `faker.<方法>` 也必须大声（不许静默为真）。
+
+    ⚠️ 2026-10-17 审计：条件位置是**裸表达式**（没有 `${}`、也不经 `_to_string`），
+    所以它走的是 `bool(包装对象)` —— 包装类没定义 `__bool__` 时**默认恒为 True**，
+    于是 `{"$if": "faker.name", "$then": "A", "$else": "B"}` **静默走 `$then`**；
+    连拼错的名字（`faker.nosuchmember_zzz`）也静默为真。
+    两个包装类都要补（`_MethodNeedsCall` = 手写方法，`_BoundMethod` = `__getattr__` 那条路）。
+    """
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.json_ast import render_json
+
+    ctx = build_default_context()
+    for cond, code in (("faker.name", "method_not_called"),
+                       ("faker.aba", "method_not_called"),
+                       ("faker.nosuchmember_zzz", "unknown_faker_member")):
+        tpl = '{"$if": "%s", "$then": "A", "$else": "B"}' % cond
+        with pytest.raises(TemplateRenderError) as ei:
+            render_json(tpl, ctx)
+        assert ei.value.code == code, (cond, ei.value.code)
+    # 正常条件不受影响
+    assert render_json('{"$if": "true", "$then": "A", "$else": "B"}', ctx) == '"A"'

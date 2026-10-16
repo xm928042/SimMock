@@ -476,11 +476,17 @@ def render_body_with_fallback(
     except TemplateRenderError as e:
         if e.code != "json_parse_error":
             raise
+        _looks_like_json = raw_body.lstrip()[:1] in ("{", "[")
         try:
             text_out = render_text(raw_body, ctx)
-        except TemplateRenderError:
-            raise e from None
-        if raw_body.lstrip()[:1] not in ("{", "["):
+        except TemplateRenderError as text_err:
+            # ⚠️ **纯文本** body 的失败要抛**它自己的错误**（2026-10-17 审计 R4）：
+            # 原来一律 `raise e`（json_parse_error）—— 对一行纯文本，"第 1 行第 1 列：
+            # 缺少有效的 JSON 值"毫无意义，而且把 `undefined_variable` 换掉了，
+            # 连带 `knowledge_for_error()` 的知识块也拿不到（`json_parse_error` 那条
+            # 没有回喂条目）→ AI 修复回路被引向错误方向。
+            raise (e if _looks_like_json else text_err) from None
+        if not _looks_like_json:
             # 老用例存的是**纯文本**（不以 { / [ 开头）：照旧回退，向下兼容
             return text_out
         # 看起来像 JSON：**只有回退结果确实是合法 JSON** 才算救回来了。
@@ -547,6 +553,10 @@ def _header_ok(name: str, value: str, example_id: Any) -> bool:
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
         return False
+    # ⚠️ 名字侧同样要挡控制字符（h11 对名字的判据与值同源）
+    if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in ks):
+        logger.warning("响应头名含控制字符已跳过：example=%s key=%s", example_id, ks)
+        return False
     # ⚠️ 名字侧也要判 latin-1（2026-10-17 审计）：Starlette 对 `k` 同样做
     # `k.lower().encode("latin-1")` —— 名字写 `X-中文` 一样会 500。
     # 原来只判了值侧，等于"同一个洞只堵了一半"。
@@ -563,6 +573,14 @@ def _header_ok(name: str, value: str, example_id: Any) -> bool:
     vs = str(value)
     if "\r" in vs or "\n" in vs:
         logger.warning("响应头含换行已跳过：example=%s key=%s", example_id, ks)
+        return False
+    # ⚠️ 除 CR/LF 之外的**控制字符**也要挡（2026-10-17 审计实测）：h11 的头部值判据是
+    # `[^\x00\s]+(?:[ \t]+[^\x00\s]+)*` —— `\x0b` / `\x0c` / `\x00` 会被它判非法，
+    # 于是 uvicorn 直接**掐断连接**（`RemoteDisconnected`，一个字节都没回）——
+    # 比 500 更糟，而且客户端拿不到任何解释。`\x7f`（DEL）同样不该出现在头部值里。
+    # 可达路径：数据银行从外部接口/SQL 捕获的值带控制字符 → 写进响应头。
+    if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in vs):
+        logger.warning("响应头值含控制字符已跳过：example=%s key=%s", example_id, ks)
         return False
     try:
         vs.encode("latin-1")
