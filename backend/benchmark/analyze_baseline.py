@@ -17,6 +17,7 @@ from __future__ import annotations
 import collections
 import glob
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -88,6 +89,30 @@ def main() -> None:
                 print(f"  {cid}: {sorted(set(who))}")
         else:
             print("  （无）")
+
+        # 信号 4：**重试率**（计数器，不受缓存/抖动噪声影响）
+        # 2026-10-16 加的：重试占模板面**总有效输入 17.4%**，且重试的缓存命中率 72.8%
+        # （并不免费）。而「通过率」在噪声底（3–10pp）之下根本读不出这类改动，
+        # 重试率是**能直接读出**的信号——A29 就是靠它把 lint 段的假改善证伪的。
+        print("\n-- 信号 4：重试率（计数器，比通过率灵敏）--")
+        causes: dict[str, int] = collections.Counter()
+        for name, d in sorted(runs.items()):
+            rs = [len(r.get("rounds") or []) for r in d["results"]]
+            n, retry = len(rs), sum(1 for x in rs if x > 1)
+            first = retry_tok = 0
+            for r in d["results"]:
+                for i, rd in enumerate(r.get("rounds") or []):
+                    pt = ((rd.get("usage") or {}).get("prompt_tokens")) or 0
+                    if i == 0: first += pt
+                    else: retry_tok += pt
+                    if i > 0:
+                        e = str(rd.get("error") or "")
+                        m = re.search(r"\[(\w+)\]", e)
+                        if e: causes[m.group(1) if m else e[:24]] += 1
+            print(f"  {name[:24]:26} 重试 {retry:>2}/{n:<3} ({100*retry/max(n,1):>3.0f}%) "
+                  f"轮次 {sum(rs):>3} 重试 prompt 占比 {100*retry_tok/max(first+retry_tok,1):>4.1f}%")
+        if causes:
+            print("  重试原因 Top5：" + " | ".join(f"{k}×{v}" for k, v in causes.most_common(5)))
 
         print("\n-- 各模型总览 --")
         for name, d in sorted(runs.items()):
