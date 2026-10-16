@@ -447,3 +447,18 @@ def test_try_endpoint_returns_structured_error_for_undefined_in_container():
     # 正常表达式不受影响
     out = asyncio.run(run("[request.json.a, 2]"))
     assert out.ok is True and out.value == [1, 2], out
+
+
+def test_repeat_object_key_reports_exactly_one_issue():
+    """`{"$repeat": [...]}` 只报 `repeat_misplaced` 一条，别重复报未知指令。
+
+    ⚠️ 2026-10-17 审计 F-8：`$repeat` 在笔误表里、又有专门规则，于是新加的通用规则
+    与旧规则各报一条（纯文案重复，不影响 `ok`，但会让人以为是两个问题）。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues = []
+    _walk_validate(_json.loads('{"$repeat": [1, 2]}'), "$", issues)
+    assert [i.code for i in issues] == ["repeat_misplaced"], [i.code for i in issues]

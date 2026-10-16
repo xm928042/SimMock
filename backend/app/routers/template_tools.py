@@ -41,7 +41,7 @@ from app.template import faker_locales
 from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
 from app.template.engine import _scan_placeholders  # 内部 API：复用占位符扫描
-from app.template.functions.faker_fns import bare_member_name
+from app.template.functions.faker_fns import bare_member_name, is_property_member
 from app.template.json_ast import looks_like_directive_typo
 from app.template.manual import (
     list_categories,
@@ -715,7 +715,7 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
             if _expr is None:
                 continue
             _member = bare_member_name(_expr)
-            if _member:
+            if _member and not is_property_member(_member):
                 issues.append(
                     ValidateIssue(
                         level="error",
@@ -732,6 +732,9 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
         # 未知指令（像指令笔误的 `$` 键）：引擎会抛 `unknown_directive`。
         # 判据与引擎**共用** `json_ast.looks_like_directive_typo`，避免两处漂移。
         for _k in node:
+            # `$repeat` 有专门规则（`repeat_misplaced`），别报两条
+            if _k == "$repeat":
+                continue
             if looks_like_directive_typo(_k):
                 issues.append(
                     ValidateIssue(

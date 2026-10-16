@@ -146,3 +146,35 @@ def test_repeated_params_take_the_last_value_in_all_three_places():
     assert render_text("${request.form.a}", ctx2) == "1"
     assert render_text("${request.form.b}", ctx2) == ""
     assert render_text("${request.form.c}", ctx2) == "3"
+
+
+def test_denied_header_names_are_not_evaluated():
+    """被平台拒掉的响应头名必须**渲染前早退** —— 不许白跑一遍副作用。
+
+    ⚠️ 2026-10-17 审计 F-5：把 deny 检查从"渲染前"挪到渲染后（统一进 `_header_ok`）之后，
+    本该被丢弃的头**先真的求值了一遍**：Stub 写
+    `Content-Length: ${vars.global.probe.touch()}` 或 `${http_request(...)}` 时，
+    副作用在免认证热路径上白跑（实测执行 1 次 vs 父提交 0 次）。这与该函数自己写的
+    "宁可丢这个头，也不能 500"原则相悖。
+    """
+    from app.routers.mock import _render_header_value
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+    from app.template.functions.id_fns import _reset_counters
+
+    ctx = build_default_context()
+    # ⚠️ 观测点必须用**已知的**库函数：`incr` 每次调用推进一个内部计数器，
+    # 所以"被拒的头有没有被求值"可以直接读出来。
+    # 第一版守卫用 `${probe.touch()}` —— 而 `probe` 不是已知命名空间，那个值走的是
+    # **字面量透出**分支、根本不会被求值，于是 `calls == 0` **恒成立**（守卫空转，
+    # 2026-10-17 我自己的变异验证当场抓到）。
+    for key in ("Content-Length", "Connection", "Content-Encoding"):
+        _reset_counters()
+        assert _render_header_value("${incr('probe')}", ctx, 1, key) is None
+        assert render_text("${incr('probe')}", ctx) == "1", (
+            f"{key} 被拒却仍然求值了（计数器被推进）"
+        )
+    # 对照：正常的头名会真的求值
+    _reset_counters()
+    assert _render_header_value("${incr('probe')}", ctx, 1, "X-Ok") == "1"
+    assert render_text("${incr('probe')}", ctx) == "2"

@@ -791,3 +791,19 @@ def test_faker_method_comparison_matches_a_bare_bound_method():
 
     assert render_text("${faker.name == faker.name}", _ctx()) == "true"
     assert render_text("${faker.name != faker.name}", _ctx()) == "false"
+
+
+def test_bound_method_comparison_matches_a_bare_bound_method():
+    """`_BoundMethod`（289 个 Faker 原生方法走的路径）的比较语义也要与裸方法一致。
+
+    ⚠️ 2026-10-17 审计 F-7：只给 `_MethodNeedsCall` 补 `__eq__/__hash__` 是"只关了一半"
+    —— 实测 `${faker.aba == faker.aba}` → `false`、
+    `${[faker.aba, faker.aba]|unique|list|length}` → 2（同一个方法被当成两个）。
+    """
+    from app.template.engine import render_text
+
+    assert render_text("${faker.aba == faker.aba}", _ctx()) == "true"
+    assert render_text("${faker.aba != faker.aba}", _ctx()) == "false"
+    assert render_text("${[faker.aba, faker.aba]|unique|list|length}", _ctx()) == "1"
+    # `_MethodNeedsCall` 那一半（手写方法）不许回归
+    assert render_text("${faker.name == faker.name}", _ctx()) == "true"

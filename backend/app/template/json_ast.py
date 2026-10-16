@@ -102,10 +102,31 @@ def looks_like_directive_typo(key: str) -> bool:
     if key in _RESERVED_KEYS:
         return False          # 是合法指令
     low = key.lower()
-    return (
-        low in _DIRECTIVE_TYPO_KEYS
-        or low in _RESERVED_KEYS
-        or any(_damerau(low, n) <= 1 for n in _DIRECTIVE_FUZZY_NAMES)
+    if low in _DIRECTIVE_TYPO_KEYS or low in _RESERVED_KEYS:
+        return True           # 显式笔误表 / 大小写变体（$IF / $Set）
+    # (a) 名字部分不是**纯 ASCII 标识符** → 只能是笔误
+    #     （`$if ` 尾空格 / `$if.` / `$$if` / `$İf` / `$ifｅ` 全中招；合法业务键如
+    #      `$oid` / `$schema` / `$in` 都是纯标识符）
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key[1:]):
+        return True
+    # (b) 是某个指令名的**真前缀**（`$rep` → `$repeat`）→ 截断笔误
+    #     目标要含 `$repeat`（它在笔误表里、不在 `_RESERVED_KEYS` 里）
+    if any(
+        n.startswith(low) and len(n) > len(low) and len(low) >= 4
+        for n in tuple(_RESERVED_KEYS) + ("$repeat",)
+    ):
+        return True
+    # (c) 与**长度 ≥4** 的指令名编辑距离 ≤1（`$swtich` 换位 / `$raww` / `$sett`）
+    if any(_damerau(low, n) <= 1 for n in _DIRECTIVE_FUZZY_NAMES):
+        return True
+    # (d) 与**短名指令**（`$if`）的距离 ≤1 时，只认**插入型**笔误（长度 4 的那批：
+    #     `$ifx` / `$if_`）。替换型（长度相同的 `$in` / `$id` / `$or` / `$ne` / `$gt`）
+    #     是**合法的 Mongo 查询运算符**，不能拦 —— 这是排除短名后必须补回来的一半
+    #     （2026-10-17 审计：排除短名让最常用的 `$if` 拿到零模糊覆盖，14 种笔误静默透出）。
+    return any(
+        len(low) == len(n) + 1 and _damerau(low, n) <= 1
+        for n in _RESERVED_KEYS
+        if len(n) == 3
     )
 
 
@@ -116,6 +137,13 @@ def find_unknown_directives(node: Any, path: str = "") -> list[tuple[str, str]]:
     """
     found: list[tuple[str, str]] = []
     if isinstance(node, dict):
+        # ⚠️ `$raw` 的**值不参与渲染**（引擎直接原样返回），所以它子树里的 `$` 键是
+        # **数据**不是指令 —— 必须跳过。否则 lint 会对引擎能跑的模板假阳性
+        # （2026-10-17 审计实测：`{"$raw": {"$swtich": [1]}}` 引擎 200 / validate OK /
+        # lint 报 unknown_directive，三处互相矛盾，且 `$raw` 正是我们自己的错误文案
+        # 教用户用的逃生口）。
+        if "$raw" in node:
+            return found
         for k, v in node.items():
             if looks_like_directive_typo(k):
                 found.append((f"{path}.{k}" if path else k, str(k)))

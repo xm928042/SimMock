@@ -279,3 +279,47 @@ def test_legitimate_dollar_prefixed_fields_pass_through(tpl: str) -> None:
 def test_raw_is_the_escape_hatch_for_any_dollar_key() -> None:
     """想原样输出**任何** `$` 键都有明确出路：包进 `$raw`（引擎不遍历它的值）。"""
     assert render_json('{"$raw": {"$weird": 1, "$if": "x"}}', _ctx()) == '{"$weird": 1, "$if": "x"}'
+
+
+@pytest.mark.parametrize("key", [
+    "$if ", "$if\t", "$ifx", "$if_", "$if.", "$İf", "$ifｅ", "$$if", "$if$", "$ if",
+    "$rep", "$iif",
+])
+def test_short_directive_typos_are_still_caught(key: str) -> None:
+    """`$if` 的笔误形态必须仍被拦下（短名不能因为保护 `$id` 而失去模糊覆盖）。
+
+    ⚠️ 2026-10-17 审计 F-2：为了不误杀 `$id`（与 `$if` 距离恰好 1），模糊比对只对
+    **长度 ≥4** 的指令名做 —— 于是**最常用的 `$if` 拿到了零模糊覆盖**，14 种笔误
+    （尾空格 / 制表符 / 多一个字符 / 全角字母 / `$$if` / 前缀截断…）全部**静默当普通键透出**。
+    组合伤害：用户写 `"$if "` → `$then`/`$else` 是保留键被吃掉 → **两个分支都消失**，
+    而 lint 与 validate 都放行。
+
+    补的判据：名字不是纯 ASCII 标识符 / 是指令名的真前缀 / 长度 +1 的插入型笔误。
+    """
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.json_ast import render_json
+
+    # ⚠️ 用 `json.dumps` 构造：`$if\t` 里的真制表符如果直接写进 JSON 文本，
+    # 那**文本本身**就非法（JSON 不许字符串里有裸控制字符）→ 会先报 json_parse_error，
+    # 测不到"笔误判据"。转义后才是真实场景（键里带制表符）。
+    tpl = json.dumps({key: "false", "b": 1})
+    with pytest.raises(TemplateRenderError) as ei:
+        render_json(tpl, build_default_context())
+    assert ei.value.code == "unknown_directive", key
+
+
+@pytest.mark.parametrize("key", [
+    "$in", "$id", "$or", "$ne", "$gt", "$lt", "$eq", "$mod", "$all", "$size", "$type",
+    "$sort", "$skip", "$each", "$and", "$not", "$nor", "$nin", "$regex", "$options",
+])
+def test_short_legit_dollar_keys_are_not_false_positives(key: str) -> None:
+    """**Mongo 查询运算符**这类短 `$` 键必须放行（保护 `$id` 的那条理由对它们同样成立）。
+
+    两个方向都要成立：笔误要拦（上一条），合法短键要放行（这一条）。
+    只测一个方向是这一路反复踩的坑（"一个样本堵不住一类"）。
+    """
+    from app.template.context import build_default_context
+    from app.template.json_ast import render_json
+
+    assert json.loads(render_json('{"%s": 1}' % key, build_default_context())) == {key: 1}

@@ -1612,3 +1612,51 @@ def test_static_validate_agrees_with_the_engine(tpl: str, engine_code: str | Non
         assert not codes, f"引擎正常却被静态校验拦下：{sorted(codes)}"
     else:
         assert codes, "引擎会报错，静态校验却放行"
+
+
+# ---------- 2026-10-17 审计 F-3 / F-4：静态校验的两条假阳性 ----------
+
+_RAW_AND_PROPERTY_CASES = [
+    # F-3：`$raw` 的**值不参与渲染**，所以它子树里的 `$` 键是数据不是指令
+    ('{"$raw": {"$swtich": [1]}}', None),
+    ('{"$raw": {"$repeat": [1, 2]}}', None),
+    ('{"$raw": {"$thenn": [1]}}', None),
+    # F-4：`${faker.locale}` 是**文档化的属性**（不是漏括号），引擎正常返回
+    ('{"v": "${faker.locale}"}', None),
+]
+
+
+@pytest.mark.parametrize("tpl,engine_code", _RAW_AND_PROPERTY_CASES)
+def test_static_checks_have_no_false_positives_on_raw_and_properties(
+    tpl: str, engine_code: str | None
+) -> None:
+    """静态校验不许对**引擎能跑的模板**报错（两条实测假阳性）。
+
+    ⚠️ 2026-10-17 审计：
+    - **F-3**：新加的 `find_unknown_directives` **递归进了 `$raw` 子树**，而引擎与
+      `_walk_validate` 都跳过它（`$raw` 的值原样输出、不参与渲染）。于是
+      `{"$raw": {"$swtich": [1]}}` 出现**三方差分**：引擎 200 / validate OK / lint 报错
+      —— 而 `$raw` 正是我们自己的错误文案教用户用的逃生口。
+    - **F-4**：新加的"`${faker.X}` 少写调用"规则把 `${faker.locale}` 也拦了 ——
+      它是引擎侧**刻意保留的非方法属性**（`faker_doc` 单独出条目、手册 §8.5 教它）。
+      289 个公开成员里**唯一**一条"引擎正常但静态报错"就是它。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+    from app.services.ai_assist import lint_template
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.json_ast import render_json
+
+    try:
+        render_json(tpl, build_default_context())
+        engine_failed = None
+    except TemplateRenderError as e:
+        engine_failed = e.code
+    assert engine_failed == engine_code, f"引擎侧行为变了：{engine_failed}"
+
+    assert lint_template(tpl) is None, f"lint 假阳性：{lint_template(tpl)}"
+    issues = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert not issues, f"validate 假阳性：{[i.code for i in issues]}"

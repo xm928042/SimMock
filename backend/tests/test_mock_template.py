@@ -410,3 +410,35 @@ async def test_project_level_global_headers_go_through_the_same_guard(session):
     assert "x-cjk" not in r.headers
     # Content-Length 必须由平台按**实际 body** 决定，不是用户写的 3
     assert r.headers["content-length"] == str(len(r.content))
+
+
+# ---------------------------------------------------------------------------
+# 回退路径的"半执行"（2026-10-17 审计 F-1：本轮最严重的新开口）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("body,why", [
+    ('{"a": ${request.json.n}, "$if": "false", "$then": {"x": 1}, "$else": {"x": 2}}',
+     "$if 守着的分支会被原样输出"),
+    ('{"a": ${request.json.n}, "$raw": 1}', "$raw 被当普通键输出"),
+    ('{"a": ${request.json.n}, "$set": {"v": 7}, "b": 1}', "$set 被当普通键输出"),
+    ('{"a": ${request.json.n}, "$switch": [{"$else": 1}]}', "$switch 被当普通键输出"),
+])
+def test_fallback_must_not_silently_emit_directive_keys(body: str, why: str) -> None:
+    """回退路径**不许**把对象层指令当普通键输出（"半执行"）。
+
+    ⚠️ 2026-10-17 审计 F-1（本轮最严重的新开口）：判据从"看前缀"改成"验证回退结果是
+    合法 JSON"之后，`{"a": ${request.json.n}, "$if": "false", "$then": {...}}` 这种
+    "坏 JSON + 指令同体"的 body 会**通过**验证 —— 因为文本插值把 `$if`/`$then` 当普通键
+    原样拼出来，结果**恰好是合法 JSON**。于是：**指令一条没执行**，而 `$if` 守着的分支
+    内容被直接输出（守卫失效 + 静默错值 + 200）。
+
+    这比"报错"坏得多 —— 用户以为分支生效了。判据补一条：**回退结果的键集合里不得
+    出现保留指令键**。
+    """
+    from app.routers.mock import render_body_with_fallback
+    from app.template.errors import TemplateRenderError
+
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(body, _body_ctx(), is_json_mode=True)
+    assert ei.value.code == "json_parse_error", why

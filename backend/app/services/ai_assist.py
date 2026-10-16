@@ -36,6 +36,7 @@ from app.template.functions.http_fns import _PRIVATE_NETS
 from app.template.context import build_default_context
 from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
+from app.template.functions.faker_fns import is_property_member
 from app.template.json_ast import find_unknown_directives, render_json
 from app.services.ai_knowledge import (
     function_names_line,
@@ -1723,6 +1724,8 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     #     `method_not_called` / `unknown_faker_member` —— 静态侧同口径。
     for _m in re.finditer(r"\$\{\s*faker\.([A-Za-z_][A-Za-z0-9_]*)\s*\}", _scan_text):
         _member = _m.group(1)
+        if is_property_member(_member):
+            continue      # `faker.locale` 是文档化的**属性**，不是漏括号
         return (
             f"[lint_faker_member_not_called] `faker.{_member}` 少写了调用："
             f"方法要写成 `${{faker.{_member}()}}`；如果这个名字不存在，"

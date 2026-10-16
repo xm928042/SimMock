@@ -493,10 +493,35 @@ def render_body_with_fallback(
         # 第一版按「前缀是不是 { / [」一刀切，把前者也判成 500 —— 过度收紧，
         # 一次打断开发库 16% 的示例。
         try:
-            json.loads(text_out)
+            _parsed_out = json.loads(text_out)
         except Exception:
             raise e from None
+        # ⚠️ 还要保证指令**没有被当普通键输出**（"半执行"）：
+        # 回退走的是**文本插值**，对象层指令在那里就是普通键 —— 于是
+        #   {"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}
+        # 会**把 `$if` 守着的分支原样输出**（守卫失效 + 静默错值），而且返回 200。
+        # 这比"报错"坏得多：用户以为分支生效了。（2026-10-17 审计实测）
+        # 判据：回退结果的**键集合**里不得出现保留指令键。
+        if _contains_reserved_key(_parsed_out):
+            raise e from None
         return text_out
+
+
+def _contains_reserved_key(node: Any) -> bool:
+    """（递归）这个 JSON 结构里有没有**保留指令键**？
+
+    用在 JSON 模式回退路径上：回退走文本插值，指令在那边只是普通键 ——
+    如果回退结果的键里出现指令名，说明**指令被静默丢掉了**（半执行），必须报错。
+    """
+    from app.template.json_ast import _RESERVED_KEYS
+
+    if isinstance(node, dict):
+        if any(k in _RESERVED_KEYS for k in node):
+            return True
+        return any(_contains_reserved_key(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_contains_reserved_key(v) for v in node)
+    return False
 
 
 def _header_ok(name: str, value: str, example_id: Any) -> bool:
@@ -521,6 +546,14 @@ def _header_ok(name: str, value: str, example_id: Any) -> bool:
     ks = str(name)
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        return False
+    # ⚠️ 名字侧也要判 latin-1（2026-10-17 审计）：Starlette 对 `k` 同样做
+    # `k.lower().encode("latin-1")` —— 名字写 `X-中文` 一样会 500。
+    # 原来只判了值侧，等于"同一个洞只堵了一半"。
+    try:
+        ks.encode("latin-1")
+    except UnicodeEncodeError:
+        logger.warning("响应头名无法用 latin-1 编码已跳过：example=%s key=%s", example_id, ks)
         return False
     if ks.strip().lower() in _HEADER_NAME_DENY:
         # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
@@ -551,10 +584,16 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     - 日志只记 example_id/key/code，不记模板原文（脱敏）
     """
     ks = str(key)
-    # 名字的四道判据统一在 `_header_ok` 里（末尾与值一起判）—— 早期只挡最便宜的
-    # 「名字含换行」，省掉无谓的渲染。
+    # ⚠️ 名字侧的判据必须**渲染前早退**（2026-10-17 审计）：把 deny 检查挪到渲染之后，
+    # 会让本该被丢弃的头**先真的求值一遍** —— Stub 写
+    # `Content-Length: ${vars.global.probe.touch()}` 或 `${http_request(...)}` 时，
+    # 副作用会在免认证热路径上白跑（实测执行 1 次 vs 父提交 0 次）。
+    # 这与本函数自己写的"宁可丢这个头"原则相悖。值侧的判据仍在 `_header_ok` 里。
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        return None
+    if ks.strip().lower() in _HEADER_NAME_DENY:
+        logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
         return None
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）

@@ -517,6 +517,20 @@ class _BoundMethod:
         # 走模块级助手绕开 namespace 的下划线拦截（它先于常规查找执行）
         return _call_(self._ns, self._name, *args, **kwargs)
 
+    def __eq__(self, other: Any) -> Any:
+        """比较语义与**裸 bound method** 一致（`${faker.aba == faker.aba}` → true）。
+
+        ⚠️ 只给 `_MethodNeedsCall` 补 `__eq__` 是"只关了一半"：289 个 Faker 原生方法
+        走的是这条 `__getattr__` 路径（2026-10-17 审计实测
+        `${faker.aba == faker.aba}` → `false`，`${[faker.aba, faker.aba]|unique|length}` → 2）。
+        """
+        if isinstance(other, _BoundMethod):
+            return (self._ns, self._name) == (other._ns, other._name)
+        return self._attr == other
+
+    def __hash__(self) -> int:
+        return hash((id(self._ns), self._name))
+
     def _refuse(self) -> "NoReturn":  # type: ignore[name-defined]
         """取值/字符串化时报错 —— 与 `_MethodNeedsCall` 同一口径。
 
@@ -608,6 +622,20 @@ class _MethodNeedsCall:
 
     def __repr__(self) -> str:
         self._refuse()
+
+
+def is_property_member(name: str) -> bool:
+    """这个名字在 faker 命名空间上是**非方法的属性**（如 `locale`）吗？
+
+    ⚠️ 静态校验必须问这一句：`${faker.locale}` 是**文档化的属性**
+    （`faker_doc.faker_locale_entries()` 单独出条目、手册 §8.5 教它），引擎正常返回
+    `'zh_CN'`；而"`${faker.X}` 没跟调用"这条规则会把它当"漏括号"拦下
+    （2026-10-17 审计实测：289 个公开成员里**唯一**一条"引擎正常但静态报错"就是它）。
+
+    判据**从类上派生**（`isinstance(..., property)`），不手写名单 —— 免得下次
+    再加属性时两处漂移。
+    """
+    return isinstance(getattr(_FakerNamespace, name, None), property)
 
 
 def bare_member_name(expr: str) -> str | None:
