@@ -875,3 +875,68 @@ def test_frontend_monarch_highlights_exactly_the_engine_directives():
         f"monarch 着色的指令与引擎不一致。着色多: {sorted(names - set(_RESERVED_KEYS))}；"
         f"引擎多: {sorted(set(_RESERVED_KEYS) - names)}"
     )
+
+
+def test_every_documented_single_placeholder_renders_in_a_response_header():
+    """**每条**单占位符的文档示例，都必须在响应头里被判为"可渲染"。
+
+    ⚠️ 2026-10-16 全局审计实测：74 条文档示例在响应头里**静默透出原文**
+    （56 个 `faker_<lang>` 的 `${faker_ar.name()}` + 17 个 `${faker("en_US").ein()}`
+    + `path_params.` 那族）—— 用户照文档写进响应头，拿到的是字面量而不是值。
+    根因是"已知项"的判据只认「名字后紧跟 `(`」，于是**命名空间 + 方法**这种写法整族落空。
+
+    这条守卫是**机械穷举**（不是抽样）：把手册里所有"整段单个 `${...}`"的示例
+    逐条喂给响应头的判据，一条不通过就红。
+    """
+    import re
+
+    from app.routers.mock import _header_expr_known
+    from app.template.manual import list_functions
+
+    bad = []
+    total = 0
+    for e in list_functions():
+        m = re.fullmatch(r"\$\{([^{}]*)\}", (e.get("example") or "").strip())
+        if not m:
+            continue
+        total += 1
+        if not _header_expr_known(m.group(1)):
+            bad.append(f"{e['name']}: ${{{m.group(1)}}}")
+    assert total > 300, f"只枚举到 {total} 条示例，守卫失去判别力"
+    assert not bad, "这些文档示例在响应头里不会渲染（会原样透出）:\n  " + "\n  ".join(bad)
+
+
+def test_header_known_rule_keeps_bare_names_and_literals_literal():
+    """反方向：**裸名**与字面量必须仍然原样透出（手册 §6.2 原话"须带括号调用，裸名不算"）。
+
+    收紧不能反过来 —— 把 `${now}` 判成可渲染会让存量响应头里的字面量突然被求值。
+    """
+    from app.routers.mock import _header_expr_known
+
+    for expr in ("now", "uuid_v4", "x", "1 + 2", "'literal'", "{'a': 1}", ""):
+        assert not _header_expr_known(expr), f"{expr!r} 被判成可渲染了"
+    # 已知项仍然可渲染
+    for expr in ("now()", "random_str(10)", "request.method", "faker.name()",
+                 "path.id", "path_params.id", "faker_ar.name()",
+                 'faker("en_US").ein()', "vars.global.x", "vars.interface.x"):
+        assert _header_expr_known(expr), f"{expr!r} 被判成不可渲染了"
+
+
+def test_frontend_var_tokens_agrees_with_backend_header_namespaces():
+    """前端着色用的命名空间名单，必须与后端响应头判据**一致**（三方对账的前两方）。
+
+    ⚠️ `path_params` 是这次补上的：手册 §7.2 写 `path.id` 与 `path_params.id` 等价，
+    后端 `_HEADER_KNOWN_NS` 已收录 —— 前端少了它就会"后端渲染、前端不着色"。
+    """
+    import re
+
+    from app.routers.mock import _HEADER_KNOWN_NS
+
+    src = _frontend_src("utils/varTokens.ts")
+    m = re.search(r"/\^\((request\|[^)]*)\)\[\.\(\]/", src)
+    assert m, "没找到 varTokens 的命名空间正则，守卫失去判别力"
+    fe_names = set(m.group(1).split("|"))
+    assert fe_names == set(_HEADER_KNOWN_NS), (
+        f"前端与后端的命名空间名单不一致。前端多: {sorted(fe_names - set(_HEADER_KNOWN_NS))}；"
+        f"后端多: {sorted(set(_HEADER_KNOWN_NS) - fe_names)}"
+    )

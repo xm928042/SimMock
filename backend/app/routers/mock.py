@@ -403,18 +403,39 @@ def _localize_captures(captures: dict) -> dict:
 #    「前端不渲染但后端求值」或反之的不一致。2026-10-13 删除的是 project（统一到
 #    global）；2026-10-14 原 bank 改名 interface（它现在同时承载本次捕获与该接口的
 #    上次持久值，名字与数据银行的 scope 一字不差）。
-_HEADER_KNOWN_NS = ("request.", "faker.", "path.", "vars.interface.", "vars.global.")
-_HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+#: 已知的**命名空间名**（后面必须紧跟 `.` 或 `(`）。
+#:
+#: ⚠️ `path_params` 必须在这里：手册 §7.2 明确写 `path.id` 与 `path_params.id`
+#: **等价**（`context.py` 就是为"手册与 system prompt 教的命名"加的别名），
+#: 但 §6.2 的响应头名单漏了它 —— 于是同一个语义两个名字，一个渲染一个透出原文
+#: （2026-10-16 全局审计实测）。
+_HEADER_KNOWN_NS = ("request", "faker", "path", "path_params")
+_HEADER_KNOWN_PREFIX = ("vars.interface.", "vars.global.")
+#: 名字后面紧跟 `.` 或 `(` —— 两种都算"已知项"。
+#:
+#: ⚠️ 原来只认 `(`（`([A-Za-z_]\w*)\s*\(`），于是 `${faker_ar.name()}` 这种
+#: **命名空间 + 方法** 的写法整族落空：`faker_ar` 是函数库条目（56 个语言标记），
+#: 文档示例就是 `${faker_ar.name()}`，却在响应头里被原样透出（实测 74 条文档示例
+#: 不渲染：56 个 `faker_<lang>` + 17 个 `faker("xx_XX")` 形态）。
+_HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*[.(]")
 _HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
 
 
 def _header_expr_known(expr: str) -> bool:
-    """单个占位符内层表达式是否“已知”（可渲染）。"""
+    """单个占位符内层表达式是否“已知”（可渲染）。
+
+    规则（与手册 §6.2、前端 `varTokens.classifyInner` **三方一致**）：
+    表达式以「已知命名空间名」或「函数库里的名字」开头，且**紧跟 `.` 或 `(`**。
+    裸名（`${now}`）不算 —— 手册 §6.2 明写"须带括号调用，裸名不算"。
+    """
     s = expr.strip()
-    if s.startswith(_HEADER_KNOWN_NS):
+    if s.startswith(_HEADER_KNOWN_PREFIX):
         return True
     m = _HEADER_FN_CALL_RE.match(s)
-    return bool(m) and m.group(1) in _HEADER_FN_NAMES
+    if not m:
+        return False
+    head = m.group(1)
+    return head in _HEADER_KNOWN_NS or head in _HEADER_FN_NAMES
 
 
 def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | None:

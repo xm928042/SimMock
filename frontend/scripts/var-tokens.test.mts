@@ -28,9 +28,9 @@ function eq(actual: unknown, expected: unknown, label: string) {
     console.log(`✓ ${label}`)
   }
 }
-/** 名单里只有 json_parse 一个函数；接口级名单按需给。 */
-const ctx = (interfaceVars: string[] = []): ClassifyCtx => ({
-  functions: new Set(['json_parse']),
+/** 默认名单里只有 json_parse 一个函数；接口级名单按需给，函数名单也可按需替换。 */
+const ctx = (interfaceVars: string[] = [], functions: string[] = ['json_parse']): ClassifyCtx => ({
+  functions: new Set(functions),
   interfaceVars: new Set(interfaceVars),
 })
 const closed = (inner: string): VarSpan => ({ open: 0, end: 0, inner, closed: true })
@@ -56,6 +56,12 @@ eq(shouldRender(closed('vars.global.a'), ctx()), true, 'global → 可渲染（�
 eq(shouldRender(closed('json_parse(b)'), ctx()), true, '已知函数 → 可渲染')
 eq(shouldRender(closed('json_parse'), ctx()), false, '裸函数名（无括号）→ 不可渲染（后端同口径）')
 eq(shouldRender(closed('vars.whatever'), ctx()), false, '未知命名空间 → 不可渲染')
+// 2026-10-16 全局审计：`path_params` 与 `path` 等价（手册 §7.2），后端已收录，
+// 前端必须同口径；`faker_ar.name()` 这类"命名空间 + 方法"也属已知项。
+eq(classifyInner('path_params.id', ctx()), 'path_params', 'path_params → 可渲染（与 path 等价）')
+eq(shouldRender(closed('path_params.id'), ctx()), true, 'path_params → 可渲染')
+eq(shouldRender(closed('faker_ar.name()'), ctx([], ['faker_ar'])), true, '命名空间 + 方法 → 可渲染')
+eq(shouldRender(closed('faker("en_US").ein()'), ctx()), true, 'faker(...) 调用形态 → 可渲染')
 eq(shouldRender(closed(''), ctx()), false, '空 → 不可渲染')
 
 // ---- 3) 硬切：vars.bank / vars.project 一律 unknown ----

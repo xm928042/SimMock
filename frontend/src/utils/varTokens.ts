@@ -1,6 +1,6 @@
 // frontend/src/utils/varTokens.ts
 export interface VarSpan { open: number; end: number; inner: string; closed: boolean }
-export type VarKind = 'function' | 'global' | 'interface' | 'interface-missing' | 'request' | 'faker' | 'path' | 'plain' | 'unknown' | 'unclosed';
+export type VarKind = 'function' | 'global' | 'interface' | 'interface-missing' | 'request' | 'faker' | 'path' | 'path_params' | 'plain' | 'unknown' | 'unclosed';
 
 /** 与后端 _scan_placeholders 同语义：括号配对扫描（`{` 进栈/`}` 出栈），跳过引号内括号，`$${` 为转义字面量。
  * 唯一有意分歧：未闭合时后端按字面量跳过并继续向后扫描（可能渲染后方合法占位符），
@@ -34,7 +34,8 @@ export interface ClassifyCtx { functions: Set<string>; interfaceVars: Set<string
 
 /** 自动识别守卫（与后端 _header_expr_known / 手册 §6.2 三方对账，R2 契约审计）：
  * 已知函数 / vars.interface.（接口级变量，按名单判存在）/ vars.global.（项目级变量，唯一规范名）/
- * request. / faker. / path. 判可渲染；vars.interface. 缺失名判 interface-missing，其余 unknown（当纯文本）。
+ * request / faker / path / path_params（后紧跟 `.` 或 `(`）判可渲染；
+ * vars.interface. 缺失名判 interface-missing，其余 unknown（当纯文本）。
  *
  * 2026-10-14 口径（后端 Task 1-5 全面改成 interface/global 双层后的前端对齐）：
  * - `vars.global` 是项目级变量的**唯一**名字，`vars.project` 不再识别 —— 硬切，
@@ -49,11 +50,15 @@ export function classifyInner(inner: string, ctx: ClassifyCtx): VarKind {
   if (!s) return 'unknown';
   if (s.startsWith('vars.interface.')) return ctx.interfaceVars.has(s.slice('vars.interface.'.length)) ? 'interface' : 'interface-missing';
   if (s.startsWith('vars.global.')) return 'global';
-  const m = /^(request|faker|path)\./.exec(s);
+  // ⚠️ `path_params` 必须在列：手册 §7.2 明确写 `path.id` 与 `path_params.id` **等价**，
+  // 后端 `_HEADER_KNOWN_NS` 也已收录 —— 前端少了它就会"后端渲染、前端不着色"。
+  // ⚠️ 分隔符是 `[.(]` 而不是 `\.`：`${faker("en_US").ein()}` 这种**命名空间调用**形态
+  // 也属已知项（2026-10-16 全局审计：后端原来只认 `(`，整族文档示例在响应头里落空）。
+  const m = /^(request|faker|path|path_params)[.(]/.exec(s);
   if (m) return m[1] as VarKind;
   // R2-D1（第二轮手册审计）：裸函数名（无括号调用）后端判未知→字面透出，
-  // 前端必须同口径（名后紧跟 `(` 才算 function），否则“着色可渲染实际不渲染”。
-  const fn = /^([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/.exec(s)?.[1] ?? '';
+  // 前端必须同口径（名后紧跟 `(` 或 `.` 才算 function），否则“着色可渲染实际不渲染”。
+  const fn = /^([a-zA-Z_][a-zA-Z0-9_]*)\s*[.(]/.exec(s)?.[1] ?? '';
   if (fn && ctx.functions.has(fn)) return 'function';
   return 'unknown';
 }
@@ -69,5 +74,5 @@ export function classifyInner(inner: string, ctx: ClassifyCtx): VarKind {
 export function shouldRender(span: VarSpan, ctx: ClassifyCtx): boolean {
   if (!span.closed) return false;
   const k = classifyInner(span.inner, ctx);
-  return k === 'function' || k === 'interface' || k === 'global' || k === 'request' || k === 'faker' || k === 'path';
+  return k === 'function' || k === 'interface' || k === 'global' || k === 'request' || k === 'faker' || k === 'path' || k === 'path_params';
 }
