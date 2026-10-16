@@ -1283,8 +1283,14 @@ async def mock_entry(
     else:
         try:
             # 模式分流与"非 JSON 的 body"回退都在 helper 里（可测，见那边的说明）
-            body_out = render_body_with_fallback(
-                raw_body, ctx, is_json_mode=is_json_mode
+            #
+            # ⚠️ **丢到线程池**（2026-10-17 第 9 轮自查）：渲染是**同步 CPU 密集**的，
+            # 而这条是**免认证公开**端点 —— 直接 await 的话，一份大模板（`response_body`
+            # 列是 MEDIUMTEXT，上限 16 MB）会把**整个事件循环**占住几秒，所有用户的请求
+            # 一起卡。`asyncio.to_thread` 是本仓库既有模式（`step_runner` / `ai_assist` 都这么用）。
+            # 线程池不提升吞吐（CPU 密集），但**不再阻塞事件循环** —— 这是要点。
+            body_out = await asyncio.to_thread(
+                render_body_with_fallback, raw_body, ctx, is_json_mode=is_json_mode
             )
         except TemplateRenderError as e:
             render_failed = e

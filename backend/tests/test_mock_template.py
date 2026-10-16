@@ -649,3 +649,42 @@ def test_unassigned_and_private_use_prefixes_are_seen_through(cp: int) -> None:
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(raw, ctx, is_json_mode=True)
     assert ei.value.code == "json_parse_error", f"U+{cp:04X}"
+
+
+def test_mock_render_goes_through_a_thread() -> None:
+    """`mock_entry` 的渲染必须走 `asyncio.to_thread`（别在事件循环里跑 CPU 密集活）。
+
+    ⚠️ 2026-10-17 第 9 轮自查：渲染是**同步 CPU 密集**的，而 `/mock/...` 是**免认证公开**
+    端点 —— 直接调用会把整个事件循环占住。实测（58 KB / 3000 个表达式的模板）：
+
+        直接调用：渲染 1730 ms，心跳**只采到 1 次**，最大滞后 **1720 ms**（循环全程被堵）
+        线程池：  渲染 1831 ms，心跳采到 70 次，最大滞后 **112 ms**（GIL 决定还剩约 100ms
+                  的切片，但秒级阻塞没了）
+
+    时序断言会 flaky，所以这里钉**调用形态**（结构性、确定性）：渲染那行必须是
+    `await asyncio.to_thread(...)`。改回直接调用就会红。
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    from app.routers import mock as mock_mod
+
+    src = inspect.getsource(mock_mod.mock_entry)
+    tree = ast.parse(textwrap.dedent(src))
+    calls = [
+        n for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute) and n.func.attr == "to_thread"
+    ]
+    assert calls, (
+        "mock_entry 里没有 asyncio.to_thread —— 渲染又回到事件循环里跑 CPU 密集活了"
+        "（大模板会把所有用户的请求一起卡住）"
+    )
+    names = {
+        n.func.id for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert "render_body_with_fallback" not in names, (
+        "mock_entry 直接调了 render_body_with_fallback —— 必须包在 asyncio.to_thread 里"
+    )
