@@ -517,8 +517,32 @@ class _BoundMethod:
         # 走模块级助手绕开 namespace 的下划线拦截（它先于常规查找执行）
         return _call_(self._ns, self._name, *args, **kwargs)
 
+    def _refuse(self) -> "NoReturn":  # type: ignore[name-defined]
+        """取值/字符串化时报错 —— 与 `_MethodNeedsCall` 同一口径。
+
+        ⚠️ 原来这里返回 `<faker zh_CN.aba>`（安全但没有信息量）。而"漏括号"与"名字拼错"
+        只有两种正确动作：**加括号** 或 **改名**。给一个 repr 让人对着猜，是静默错值。
+        （2026-10-17 审计：`b949f29` 只包了 34 个手写方法，这条 `__getattr__` 路径
+        ——289 个 Faker 原生方法走这里—— 仍是静默的，等于只关了一半。）
+        """
+        from app.template.errors import TemplateRenderError
+
+        if self._attr is not None:
+            raise TemplateRenderError(
+                "method_not_called",
+                f"faker.{self._name} 是**方法**，要加括号调用：${{faker.{self._name}()}}。",
+            )
+        raise TemplateRenderError(
+            "unknown_faker_member",
+            f"faker 没有成员 {self._name}（{_loc(self._ns)} 与回退 locale 均无）。"
+            "请检查拼写，或到函数库面板查可用方法。",
+        )
+
+    def __str__(self) -> str:
+        self._refuse()
+
     def __repr__(self) -> str:
-        return f"<faker {_loc(self._ns)}.{self._name}>"
+        self._refuse()
 
 
 class _MethodNeedsCall:
@@ -556,6 +580,20 @@ class _MethodNeedsCall:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self._fn(*args, **kwargs)
 
+    def __eq__(self, other: Any) -> Any:
+        """比较语义与**裸 bound method** 一致。
+
+        ⚠️ 不实现的话 `${faker.name == faker.name}` 会从 `true` 翻成 `false`
+        （两次取值是两个包装对象，默认按 identity 比）—— 值翻转且不报错
+        （2026-10-17 审计实测）。
+        """
+        if isinstance(other, _MethodNeedsCall):
+            return self._fn == other._fn
+        return self._fn == other
+
+    def __hash__(self) -> int:
+        return hash(self._fn)
+
     def _refuse(self) -> "NoReturn":  # type: ignore[name-defined]
         from app.template.errors import TemplateRenderError
 
@@ -570,6 +608,20 @@ class _MethodNeedsCall:
 
     def __repr__(self) -> str:
         self._refuse()
+
+
+def bare_member_name(expr: str) -> str | None:
+    """`${...}` 内层表达式若形如 `faker.<name>`（**后面没跟调用/下标/属性**），返回 name。
+
+    供**静态校验**用（`lint_template` / `_walk_validate`）：这种写法在引擎里会抛
+    `method_not_called`（是方法漏了括号）或 `unknown_faker_member`（名字不存在）
+    —— 静态侧必须同口径，否则就是「lint 说 OK、真跑 500」那种不 sound 的判定
+    （2026-10-17 审计实测：引擎变严后两个静态检查点都没跟上）。
+    """
+    import re as _re
+
+    m = _re.fullmatch(r"faker\.([A-Za-z_][A-Za-z0-9_]*)", expr.strip())
+    return m.group(1) if m else None
 
 
 def _loc(ns: "_FakerNamespace") -> str:

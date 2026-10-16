@@ -750,3 +750,40 @@ def test_bare_faker_method_names_do_not_leak_a_bound_method_repr():
         # 加括号必须照常（含内部互调，如 phone_number() 调 self.phone()）
         out = render_text("${faker.%s()}" % name, _ctx())
         assert out and not out.startswith("<"), f"{name} 被误伤: {out[:40]!r}"
+
+
+def test_bound_method_path_is_loud_too():
+    """`__getattr__` 那条路径（289 个 Faker 原生方法）**也要大声**。
+
+    ⚠️ 2026-10-17 审计：`b949f29` 只包了类里**手写**的 34 个方法，
+    走 `__getattr__` 的 `_BoundMethod` 仍是 `'<faker zh_CN.aba>'` —— 静默给一个
+    没有信息量的 repr。而"漏括号"与"名字拼错"只有两种正确动作：**加括号** 或 **改名**，
+    给 repr 让人对着猜就是静默错值。这条守卫把两半都钉住。
+    """
+    from app.template.engine import render_text
+    from app.template.errors import TemplateRenderError
+
+    # 存在但漏括号 → 提示加括号
+    with pytest.raises(TemplateRenderError) as ei:
+        render_text("${faker.aba}", _ctx())
+    assert ei.value.code == "method_not_called", ei.value.code
+    assert "加括号" in str(ei.value)
+    # 不存在 → 提示拼写（不是"加括号"）
+    with pytest.raises(TemplateRenderError) as ei2:
+        render_text("${faker.nosuchmember_zzz}", _ctx())
+    assert ei2.value.code == "unknown_faker_member", ei2.value.code
+    # 加括号照常
+    assert render_text("${faker.aba()}", _ctx())
+
+
+def test_faker_method_comparison_matches_a_bare_bound_method():
+    """`${faker.name == faker.name}` 必须是 `true`。
+
+    ⚠️ 包装对象默认按 identity 比 → 两次取值是两个对象 → 值从 `true` 翻成 `false`，
+    **且不报错**（2026-10-17 审计实测）。修法是给包装类补 `__eq__`/`__hash__`，
+    委托给底层绑定方法（与裸 bound method 的语义一致）。
+    """
+    from app.template.engine import render_text
+
+    assert render_text("${faker.name == faker.name}", _ctx()) == "true"
+    assert render_text("${faker.name != faker.name}", _ctx()) == "false"

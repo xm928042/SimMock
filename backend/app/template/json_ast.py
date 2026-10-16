@@ -90,6 +90,42 @@ _DIRECTIVE_TYPO_KEYS = frozenset({
 })
 
 
+def looks_like_directive_typo(key: str) -> bool:
+    """这个键像不像**某个指令的笔误**？（判据的**单一真源**）
+
+    ⚠️ 抽成公开函数是为了让**静态校验**（`lint_template` / `_walk_validate`）与
+    引擎用**同一份判据** —— 否则会出现"lint 说没问题、真跑 500"这种静态判定
+    不 sound 的情况（2026-10-17 审计实测：引擎变严后两个静态检查点都没跟上）。
+    """
+    if not isinstance(key, str) or not key.startswith("$"):
+        return False
+    if key in _RESERVED_KEYS:
+        return False          # 是合法指令
+    low = key.lower()
+    return (
+        low in _DIRECTIVE_TYPO_KEYS
+        or low in _RESERVED_KEYS
+        or any(_damerau(low, n) <= 1 for n in _DIRECTIVE_FUZZY_NAMES)
+    )
+
+
+def find_unknown_directives(node: Any, path: str = "") -> list[tuple[str, str]]:
+    """递归找出**像指令笔误**的 `$` 键，返回 [(path, key)]。
+
+    供静态校验使用（引擎侧走 `_reject_unknown_dollar_keys` 直接抛）。
+    """
+    found: list[tuple[str, str]] = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if looks_like_directive_typo(k):
+                found.append((f"{path}.{k}" if path else k, str(k)))
+            found.extend(find_unknown_directives(v, f"{path}.{k}" if path else str(k)))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            found.extend(find_unknown_directives(v, f"{path}[{i}]"))
+    return found
+
+
 def _reject_unknown_dollar_keys(obj: dict[str, Any], path: str) -> None:
     """对象里**像指令笔误**的 `$` 前缀键，报错；不像的当**普通数据**放行。
 
@@ -124,13 +160,7 @@ def _reject_unknown_dollar_keys(obj: dict[str, Any], path: str) -> None:
     for k in obj:
         if not isinstance(k, str) or not k.startswith("$") or k in _RESERVED_KEYS:
             continue
-        low = k.lower()
-        looks_like_typo = (
-            low in _DIRECTIVE_TYPO_KEYS
-            or low in _RESERVED_KEYS                                  # $IF / $Set 这类大小写变体
-            or any(_damerau(low, n) <= 1 for n in _DIRECTIVE_FUZZY_NAMES)
-        )
-        if not looks_like_typo:
+        if not looks_like_directive_typo(k):
             continue          # 与任何指令都不像 → 当普通数据（$oid / $schema / $ref / $id …）
         hint = _DIRECTIVE_TYPOS.get(k)
         tail = f" {hint}" if hint else ""

@@ -36,7 +36,7 @@ from app.template.functions.http_fns import _PRIVATE_NETS
 from app.template.context import build_default_context
 from app.template.engine import render_text
 from app.template.errors import TemplateRenderError
-from app.template.json_ast import render_json
+from app.template.json_ast import find_unknown_directives, render_json
 from app.services.ai_knowledge import (
     function_names_line,
     knowledge_for_error,
@@ -1689,6 +1689,18 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     except Exception:  # noqa: BLE001 —— 非 JSON 模板由渲染层报错，这里不抢
         _parsed = None
     if _parsed is not None:
+        # 未知指令（像指令笔误的 `$` 键）：引擎抛 `unknown_directive`。
+        # 判据与引擎**共用** `json_ast.looks_like_directive_typo` —— 静态侧不同口径
+        # 就是「lint 说 OK、真跑 500」那种不 sound 的判定（2026-10-17 审计实测）。
+        _unknown = find_unknown_directives(_parsed)
+        if _unknown:
+            _p, _k = _unknown[0]
+            return (
+                f"[lint_unknown_directive] 未知指令 `{_k}`（位置 `{_p}`）：像是指令名的笔误。"
+                "支持的指令：$if / $then / $else / $set / $switch / $raw。"
+                "数组循环要写成数组首元素 `\"${repeat(...)}\"`（**没有 `$repeat` 这个对象层指令**）。"
+                "确实要原样输出这个 `$` 键，把它包进 `$raw`（`$raw` 的值不参与渲染）。"
+            )
         _sib = _find_dropped_sibling_keys(_parsed)
         if _sib:
             _drop, _keys = _sib
@@ -1706,6 +1718,16 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     #   - `$${` 是转义，渲染出字面量 `${`，里面的内容不是表达式
     #   - `$raw` 的值原样输出，引擎不求值
     _scan_text = _shielded_text(template)
+
+    # 2b) `${faker.name}`（漏括号）与 `${faker.nosuch}`（拼错）：引擎抛
+    #     `method_not_called` / `unknown_faker_member` —— 静态侧同口径。
+    for _m in re.finditer(r"\$\{\s*faker\.([A-Za-z_][A-Za-z0-9_]*)\s*\}", _scan_text):
+        _member = _m.group(1)
+        return (
+            f"[lint_faker_member_not_called] `faker.{_member}` 少写了调用："
+            f"方法要写成 `${{faker.{_member}()}}`；如果这个名字不存在，"
+            "到函数库面板查可用方法。"
+        )
 
     # 2) （已移除）`request.<容器>.<dict方法>` 撞名规则。
     #    2026-10-16：这个**陷阱已在平台侧消除**——`sandbox.py` 的

@@ -41,6 +41,8 @@ from app.template import faker_locales
 from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
 from app.template.engine import _scan_placeholders  # 内部 API：复用占位符扫描
+from app.template.functions.faker_fns import bare_member_name
+from app.template.json_ast import looks_like_directive_typo
 from app.template.manual import (
     list_categories,
     list_functions,
@@ -706,7 +708,42 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
     根用 ``$``，对象 key 用 ``.`` 拼接（包含 ``$if`` 这种 ``$`` 前缀指令），
     数组元素用 ``[i]``。这样 ``_attach_pos`` 才能用 path 反查到源码位置。
     """
+    if isinstance(node, str):
+        # 字符串里的 `${faker.<name>}`（没跟调用/下标）在引擎里会报
+        # `method_not_called` / `unknown_faker_member` —— 静态侧同口径
+        for _s, _e, _expr in _scan_placeholders(node):
+            if _expr is None:
+                continue
+            _member = bare_member_name(_expr)
+            if _member:
+                issues.append(
+                    ValidateIssue(
+                        level="error",
+                        code="faker_member_not_called",
+                        message=(
+                            f"`faker.{_member}` 是方法，要写成 `${{faker.{_member}()}}`；"
+                            "名字不存在时同样在这里报"
+                        ),
+                        path=path,
+                    )
+                )
+        return
     if isinstance(node, dict):
+        # 未知指令（像指令笔误的 `$` 键）：引擎会抛 `unknown_directive`。
+        # 判据与引擎**共用** `json_ast.looks_like_directive_typo`，避免两处漂移。
+        for _k in node:
+            if looks_like_directive_typo(_k):
+                issues.append(
+                    ValidateIssue(
+                        level="error",
+                        code="unknown_directive",
+                        message=(
+                            f"未知指令 {_k!r}（像是指令名的笔误）。支持："
+                            "$if / $then / $else / $set / $switch / $raw"
+                        ),
+                        path=f"{path}.{_k}",
+                    )
+                )
         if "$if" in node and not isinstance(node["$if"], str):
             issues.append(
                 ValidateIssue(

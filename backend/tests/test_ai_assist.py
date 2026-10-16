@@ -1543,3 +1543,72 @@ def test_lint_unknown_function_scans_the_shielded_text():
     assert lint_template('{"x": "$${nope_fn(1)}"}') is None
     # 真写在表达式里仍要拦
     assert "lint_unknown_function" in (lint_template('{"x": "${nope_fn(1)}"}') or "")
+
+
+# ---------- 2026-10-17 审计：静态判定必须对真引擎 sound ----------
+
+_STATIC_ENGINE_AGREEMENT_CASES = [
+    # (模板, 引擎侧错误码；None 表示引擎应正常)
+    ('{"$swtich": [{"$if": "true", "$then": 1}], "b": 2}', "unknown_directive"),
+    ('{"$Repeat": 3, "a": 1}', "unknown_directive"),
+    ('{"$iff": "true"}', "unknown_directive"),
+    ('{"$raww": 1}', "unknown_directive"),
+    ('{"$repeat": 3, "a": 1}', "unknown_directive"),
+    ('{"name": "${faker.name}"}', "method_not_called"),
+    ('{"name": "${faker.nosuchmember_zzz}"}', "unknown_faker_member"),
+    # 反方向：合法的 `$` 业务字段与正常调用，两侧都不该报
+    ('{"$oid": "507f1f77bcf86cd799439011"}', None),
+    ('{"$schema": "https://json-schema.org/"}', None),
+    ('{"$ref": "#/x"}', None),
+    ('{"$id": "y"}', None),
+    ('{"name": "${faker.name()}"}', None),
+    ('{"a": 1}', None),
+]
+
+
+@pytest.mark.parametrize("tpl,engine_code", _STATIC_ENGINE_AGREEMENT_CASES)
+def test_static_lint_agrees_with_the_engine(tpl: str, engine_code: str | None) -> None:
+    """**静态 lint 放行的模板，引擎不该因为它报错**（这条不变量必须成立）。
+
+    ⚠️ 2026-10-17 审计实测：引擎变严（`unknown_directive` / `method_not_called` /
+    `unknown_faker_member`）之后，`lint_template` 与 `_walk_validate` **都没跟上** ——
+    于是「lint 说 OK、真跑 500」，静态判定不再 sound：AI 生成的模板会被 lint 放行、
+    再在渲染时 500（白烧一轮）。
+
+    这条守卫钉的是**两侧的一致性**（不是逐条规则）：引擎报错的必须被 lint 拦下，
+    引擎正常的必须被 lint 放行。**反方向也要成立** —— 否则收紧 lint 会把
+    合法的 `$oid` / `$schema` 也拦掉。
+    """
+    from app.services.ai_assist import lint_template
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.json_ast import render_json
+
+    ctx = build_default_context()
+    try:
+        render_json(tpl, ctx)
+        engine_failed = None
+    except TemplateRenderError as e:
+        engine_failed = e.code
+
+    assert engine_failed == engine_code, f"引擎侧行为变了：{engine_failed} != {engine_code}"
+    lint = lint_template(tpl)
+    assert (lint is None) == (engine_code is None), (
+        f"静态 lint 与引擎不同口径：引擎 {engine_failed!r}，lint {lint!r}"
+    )
+
+
+@pytest.mark.parametrize("tpl,engine_code", _STATIC_ENGINE_AGREEMENT_CASES)
+def test_static_validate_agrees_with_the_engine(tpl: str, engine_code: str | None) -> None:
+    """`/template/validate` 的静态 walker 也必须与引擎同口径（同上一条）。"""
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    codes = {i.code for i in issues}
+    if engine_code is None:
+        assert not codes, f"引擎正常却被静态校验拦下：{sorted(codes)}"
+    else:
+        assert codes, "引擎会报错，静态校验却放行"
