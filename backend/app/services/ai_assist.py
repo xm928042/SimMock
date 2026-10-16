@@ -939,6 +939,12 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
         mode = "json"
     return (
         _protocol_section(scan, ui_lang)
+        # ⚠️ 必须在 `fn_details` **之前**、不能放末尾（2026-10-16 实测）：
+        # 这段含完整 JSON 示例（`{"labels": "${json_dumps(...)}"}`），放末尾会诱导模型
+        # **接着它往下写**——「JSON 结束后还有多余内容」的报错从 2 涨到 9，
+        # 而且多出来的正是这段的文本。放前面既避开这个坑，又因为它本身是静态段
+        # 而让可缓存前缀**变长**（6357 → 6991）。
+        + _LINT_GUARDS_SECTION
         + _fn_details_section(scan)
         + _knowledge_section(scan)
         + _FEW_SHOT_SECTION
@@ -946,7 +952,6 @@ def build_system_prompt(intent: str = "", knowledge_text: str = "",
         + _mode_note_section(mode)
         # 尾段追加：与实验 2 测出来的形态保持一致（位置也换了就是换了个没测过的形态）
         + _FIELD_DEFAULTS_SECTION
-        + _LINT_GUARDS_SECTION
     )
 
 

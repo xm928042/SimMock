@@ -15,12 +15,11 @@ from typing import Any
 
 # 默认顺序（= 段落化重构前的拼接顺序）
 # few_shot 默认返回空串（= 基线不变）；变体通过 spec["few_shot"] 注入示例
-DEFAULT_ORDER = ["protocol", "fn_details", "knowledge", "few_shot", "tail", "mode_note",
+DEFAULT_ORDER = ["protocol", "lint_guards", "fn_details", "knowledge", "few_shot", "tail", "mode_note",
                  # ⚠️ 新增段必须**追加在末尾**：`is_stable_prefix_ordered` 要求变体的
                  # order 是 DEFAULT_ORDER 的子序列（只删不换序），否则击穿前缀缓存。
                  # 默认渲染成空串，所以基线逐字节不变。
-                 "field_defaults",
-                 "lint_guards"]
+                 "field_defaults"]
 
 # 不可关闭的段落：protocol 是主体；mode_note 决定输出形态
 NEVER_DISABLE = ("protocol", "mode_note")
