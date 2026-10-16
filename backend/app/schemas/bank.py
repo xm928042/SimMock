@@ -17,9 +17,23 @@ from app.services.regex_guard import (
 # capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
 _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
 
+#: 变量名长度上限 —— 与 **DB 列宽**（`bank_variables.name VARCHAR(100)` /
+#: `BankVariable.name = String(100)`）和 `VariableBase.name` 的 `max_length` **必须一致**。
+#:
+#: ⚠️ 2026-10-16 全局审计：`CaptureRule.var` 原来**只有 pattern、没有 max_length** ——
+#: 于是 101 个字符的名字能过校验，走到写回时被 DB 拒（`DataError 1406`），
+#: 而写回是 best-effort（重试后 `except Exception` 放弃、只留服务端 warning），
+#: **变量静默丢失、调用方按"已写入"汇报**。同一个列、两条写入路径、两套约束。
+_VAR_NAME_MAX = 100
+
 
 class CaptureRule(BaseModel):
-    var: str = Field(..., pattern=_VAR_NAME_PATTERN, description="银行变量名（裸名；是否写回由 scope 决定）")
+    var: str = Field(
+        ...,
+        pattern=_VAR_NAME_PATTERN,
+        max_length=_VAR_NAME_MAX,
+        description="银行变量名（裸名；是否写回由 scope 决定）",
+    )
     # 2026-09-30：path 变**可选**。此前是必填，现在有三种填法（规格 §2）：
     #   只填 path（存量）→ 取到的值直接当变量
     #   只填 regex（新增）→ 正则跑在**整段零缩进规范文本 T** 上，命中多个 → 列表
@@ -358,7 +372,7 @@ class OperationEditRead(OperationBase):
 
 
 class VariableBase(BaseModel):
-    name: str = Field(..., pattern=_VAR_NAME_PATTERN, max_length=100)
+    name: str = Field(..., pattern=_VAR_NAME_PATTERN, max_length=_VAR_NAME_MAX)
     value: str | None = None
     # 手工建变量缺省 global（项目级）；接口级变量由接口链路创建，不走本 schema。
     # ⚠️ 与 CaptureRule 的缺省（interface）**故意不同**，别"顺手统一"：

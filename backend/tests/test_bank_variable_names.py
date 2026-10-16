@@ -153,3 +153,42 @@ async def test_names_endpoint_requires_member(session):
             headers=_bearer(outsider.username),
         )
     assert r.status_code == 403, f"非成员应 403：{r.status_code} {r.text[:200]}"
+
+
+def test_variable_name_length_limit_is_consistent_in_all_three_places():
+    """变量名长度上限必须在**三处一致**：DB 列宽 / schema / 运行期捕获校验。
+
+    ⚠️ 2026-10-16 全局审计：`CaptureRule.var` 原来**只有 pattern、没有 max_length** ——
+    101 个字符的名字能过校验，走到写回时被 DB 拒（`DataError 1406`），而写回是
+    best-effort（重试后 `except Exception` 放弃、只留服务端 warning）→
+    **变量静默丢失、调用方按"已写入"汇报**。同一个列、两条写入路径、两套约束。
+
+    这条守卫**机械对账三处**：ORM 列宽 == schema 常量 == 运行期上限，
+    并且三处对「刚好 100」与「101」的判定必须一致。
+    """
+    import pydantic
+    import pytest
+
+    from app.errors import AppError
+    from app.models.bank_variable import BankVariable
+    from app.schemas.bank import _VAR_NAME_MAX, CaptureRule, VariableBase
+    from app.services.step_runner import capture_values
+
+    col_len = BankVariable.__table__.c.name.type.length
+    assert col_len is not None, "ORM 列宽未声明，守卫失去判别力"
+    assert _VAR_NAME_MAX == col_len, (
+        f"schema 的上限 {_VAR_NAME_MAX} 与 DB 列宽 {col_len} 不一致 —— "
+        "超长名字会在写回时被 DB 拒并静默丢失"
+    )
+
+    ok, too_long = "a" * col_len, "a" * (col_len + 1)
+    # schema 两处都必须拦
+    VariableBase(name=ok)
+    CaptureRule(var=ok)
+    for cls, field in ((VariableBase, "name"), (CaptureRule, "var")):
+        with pytest.raises(pydantic.ValidationError):
+            cls(**{field: too_long})
+    # 运行期（给**存量规则**兜的那道）也必须拦
+    capture_values({"a": 1}, [{"var": ok, "path": "$.a"}])
+    with pytest.raises(AppError):
+        capture_values({"a": 1}, [{"var": too_long, "path": "$.a"}])

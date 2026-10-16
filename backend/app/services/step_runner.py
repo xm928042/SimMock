@@ -1329,10 +1329,21 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
         var = rule.get("var")
         path = rule.get("path")
         pattern = rule.get("regex")
-        if not var or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", str(var)):
+        # ⚠️ 长度上限与 DB 列宽（`bank_variables.name VARCHAR(100)`）、
+        # `schemas/bank.py::_VAR_NAME_MAX` **必须一致**：超长名字过校验后会在写回时
+        # 被 DB 拒（DataError 1406），而写回是 best-effort —— **变量静默丢失**、
+        # 调用方按"已写入"汇报（2026-10-16 全局审计）。
+        # 运行期这道是给**存量规则**兜的：它们可能是本约束加上之前建的。
+        _var_max = 100
+        if (
+            not var
+            or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", str(var))
+            or len(str(var)) > _var_max
+        ):
             raise AppError(
                 ErrorCode.BAD_REQUEST,
-                f"capture_rules 的 var 必须是合法变量名，收到 {var!r}",
+                f"capture_rules 的 var 必须是合法变量名（字母/数字/下划线，"
+                f"且不超过 {_var_max} 个字符），收到 {var!r}",
             )
         # 2026-09-30：判据从「缺 path 就抛」改为「**两者都空**才抛」。
         # 空白串与 None 同义（前端会传空串，不能让它绕过判据）。
