@@ -53,6 +53,11 @@ MUST_BE_UNREACHABLE = [
     # 暴露内部对象（可下钻回上面两类）
     "providers", "factories", "factory_map", "get_providers", "generator_attrs",
     "get_formatter", "parse", "format",
+    # ⚠️ `_HIDDEN` 里**除 `locale` 外**的名字必须全在这里（2026-10-16 守卫质量审计：
+    # 原先漏了这 6 个 —— 把它们从 `_UNREACHABLE` 摘掉时，`_HIDDEN` 是派生的所以一起变，
+    # 漂移守卫照样绿、迭代名单的守卫跟着缩小，后门重开而全套守卫只有**顺带**的两条会红；
+    # 补上 label 与示例后连那两条也绿）。`locale` 是文档化属性，不在此列。
+    "cache_pattern", "enum", "locales", "optional", "unique", "weights",
 ]
 
 
@@ -69,9 +74,13 @@ def test_hardcoded_faker_names_are_unreachable(name: str) -> None:
 
     用**报错**而不是「不等于某个 repr」：后者会随 repr 格式变化而失效。
 
-    四条路径 = 直接取值 / 直接调用 / 经 `items()` 拿 Generator 再下钻 /
-    经 `provider()` 拿 Generator 再下钻。后两条是**两条独立通道**，实测修复前都可达 ——
-    只测前两条会漏掉整类下钻路径。
+    四条路径 = 直接取值 / 直接调用 / 经 `items()` 再下钻 / 经 `provider()` 再下钻。
+
+    ⚠️ 路径 3/4 实际验的是**那两条通道仍然被堵**（`items` / `provider` 只要有一个可达，
+    这两条对**全部** 19 个名字都会红），而不是"每个名字都能从通道下钻到" ——
+    通道被堵时第一跳就报错，sink 名字是什么根本走不到。实测把 sink 换成永不存在的
+    `xxx_DEAD` 仍然全绿，说明 sink 那部分是冗余的（2026-10-16 守卫质量审计）。
+    docstring 按实际断言写，免得下一个人以为它在验"下钻可达性"。
     """
     for tpl in (
         f"${{faker.{name}}}",
@@ -104,10 +113,22 @@ def test_faker_items_backdoor_cannot_pin_the_shared_singleton() -> None:
     attack = "${faker.items()[0][1].seed_instance(42)}"
     with pytest.raises(TemplateRenderError):
         _render(attack)
-    # 修复后，同一个上下文里连续取两次随机姓名应当**不同**（没被钉死）
-    a = _render("${faker.name()}")
-    b = _render("${faker.name()}")
-    assert a != b, "共享单例被钉死了——随机性没了，后门回来了"
+
+    # ⚠️ 判据必须是"**输出不等于 42-seeded 序列**"，**不能**是"连续两次不同"：
+    # 被 seed 的 Faker 仍然逐次给出**不同**的值（它是确定性序列，不是常数），
+    # 所以 `a != b` 永远成立、检测不到钉死 —— 原断言是永真的
+    # （2026-10-16 守卫质量审计实测：后门复活 + seed(42) 之后 `a='王丹' b='刘旭'`，
+    #   `a != b` 仍为 True）。
+    #
+    # 后门生效时共享单例会被 seed 成 42，于是它的输出**逐字等于**一个新建的
+    # 42-seeded Faker 的序列。比 3 个值把偶然碰撞的概率压到可忽略。
+    import faker as _faker
+
+    seeded = _faker.Faker("zh_CN")
+    seeded.seed_instance(42)
+    pinned = [seeded.name() for _ in range(3)]
+    got = [_render("${faker.name()}") for _ in range(3)]
+    assert got != pinned, f"共享单例被钉死了（输出等于 42-seeded 序列）: {got}"
 
 
 def test_normal_faker_calls_still_work() -> None:

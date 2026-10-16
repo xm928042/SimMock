@@ -22,10 +22,20 @@ def _ctx():
 
 
 def test_range_capped():
+    """`range()` 的元素上限必须真的由**它自己**拦住。
+
+    ⚠️ 原来写的是 `${range(200000)}` 直接渲染 —— 那条**空转**：200000 个 int 的输出
+    本身就会撞**输出上限**（1MB），所以把 range 的 cap 整个删掉，这条照样绿
+    （2026-10-16 守卫质量审计实测：`no-cap range(200000)` 仍报 `output_too_large`）。
+    改用 `|length`（输出只有几个字符），输出上限就掩盖不了它。
+    """
     t0 = time.monotonic()
-    with pytest.raises(TemplateRenderError):
-        render_text("${range(200000)}", _ctx())
+    with pytest.raises(TemplateRenderError) as e:
+        render_text("${range(100001)|length}", _ctx())
     assert time.monotonic() - t0 < 8
+    assert "元素过多" in str(e.value), str(e.value)
+    # 边界：刚好到上限要通过
+    assert render_text("${range(100000)|length}", _ctx()) == "100000"
     assert render_text("${range(3)}", _ctx()) == "[0, 1, 2]"
 
 
@@ -39,9 +49,20 @@ def test_output_capped():
 
 
 def test_json_output_capped():
+    """**JSON 模式**的输出上限必须真的走 `render_json`。
+
+    ⚠️ 原来这条与 `test_output_capped` **逐字相同**（只把 `x` 换成 `y`），调的是
+    `render_text` —— 也就是 `json_ast._MAX_OUTPUT_CHARS` 这条路径**零覆盖**：
+    把它设成 1e9，全套守卫照样绿（2026-10-16 守卫质量审计实测）。
+    """
+    from app.template.json_ast import render_json
+
+    big = '{"v": "${' + repr("y" * 2000000) + '}"}'
     with pytest.raises(TemplateRenderError) as e:
-        render_text("${'y' * 2000000}", _ctx())
+        render_json(big, _ctx())
     assert e.value.code == "output_too_large"
+    # 小输出照常
+    assert render_json('{"v": "x"}', _ctx()) == '{"v": "x"}'
 
 
 def test_err_dict_scrubs_paths():

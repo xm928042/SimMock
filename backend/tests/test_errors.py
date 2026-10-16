@@ -80,9 +80,17 @@ def test_blocked_faker_member_says_blocked_not_a_typo():
     说"请确认变量名拼写正确"会把模型引向**反复换名字**，而正确动作是**换写法** ——
     白烧重试。`faker_fns.BLOCKED` 里每个名字都受影响（实测 25 个）。
     """
-    from app.template.functions.faker_fns import BLOCKED
+    # ⚠️ 用**硬编码**的钉子（`tests/test_faker_backdoor_pinned.py` 那份），
+    # 不迭代 `faker_fns.BLOCKED` —— 后者会跟着实现缩小：从 BLOCKED 摘掉一个名字，
+    # 这条测试的循环跟着变短 → 全绿，而那条文案缺陷对那个名字重新出现
+    # （2026-10-16 守卫质量审计实测）。
+    import sys as _sys
+    from pathlib import Path as _Path
 
-    for name in sorted(BLOCKED):
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent))
+    from test_faker_backdoor_pinned import MUST_BE_UNREACHABLE
+
+    for name in sorted(MUST_BE_UNREACHABLE):
         m = _msg("${faker.%s}" % name)
         assert "不能用于模板" in m, f"{name}: {m}"
         assert "拼写正确" not in m, f"{name}: {m}"

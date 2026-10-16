@@ -222,10 +222,21 @@ def test_no_label_is_missing():
 
 
 def test_blocked_methods_are_not_documented():
-    """黑名单里的方法不许出现在文档里（模板里也调不通，教了是坑）。"""
-    documented = {e["name"][len("faker."):] for e in faker_method_entries()}
-    leaked = documented & set(faker_fns.BLOCKED)
-    assert not leaked, f"黑名单方法被写进了文档: {sorted(leaked)}"
+    """黑名单里的名字不许出现在**手写的三张表**里（模板里也调不通，教了是坑）。
+
+    ⚠️ 原来断言的是 `faker_method_entries()` 与 `BLOCKED` 的交集 —— 那条**构造性永真**：
+    `_public_methods()` 自己就写了 `if name in faker_fns.BLOCKED: continue`，
+    所以交集在任何实现下都是空集，这条测试**不可能红**
+    （2026-10-16 守卫质量审计实测：把 `seed_instance` 塞进 `_EXAMPLES` + `_LABELS` 仍然绿）。
+
+    改成查**手写**的表：它们是人维护的，真会残留（`_LABELS` 里的 `locales` / `unique`
+    就是这么被 `test_labels_table_has_no_stale_entries` 抓到的）。
+    """
+    from app.template.faker_doc import _EXAMPLES, _LABELS, _NOTES
+
+    for table_name, table in (("_LABELS", _LABELS), ("_NOTES", _NOTES), ("_EXAMPLES", _EXAMPLES)):
+        leaked = sorted(set(table) & set(faker_fns.BLOCKED))
+        assert not leaked, f"{table_name} 里残留了黑名单名字: {leaked}"
 
 
 def test_signature_does_not_leak_internals():
@@ -684,7 +695,7 @@ def test_blocked_names_are_unreachable_in_templates():
     """`BLOCKED` 里每个名字在模板里都必须取不到（不只是"调不到"）。
 
     ⚠️ 这条**迭代实现自己的名单**，所以它只能防"名单被绕过"，**防不了"名单被删小"** ——
-    后者由 `test_known_dangerous_names_are_still_blocked`（硬编码名单）兜。
+    后者由 `tests/test_faker_backdoor_pinned.py` 的 `test_hardcoded_pin_is_subset_of_blocked`（硬编码名单）兜。
     两条都要有，缺一条就有一半是空转的。
     """
     ctx = _ctx()

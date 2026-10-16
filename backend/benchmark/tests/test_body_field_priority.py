@@ -90,8 +90,16 @@ def test_subscript_form_agrees_with_dot_form(method: str) -> None:
 
     ⚠️ 只覆盖 `getattr` 是不够的：Jinja 的 `getitem` 在 `obj[arg]` 抛 LookupError 后
     回退用的是**内建 getattr**，不走本类的 `getattr` 钩子——实测 18 条下标语料漏网。
+
+    ⚠️⚠️ 但**光测"键存在"是空转的**：键存在时 `obj[arg]` 本来就取到值，
+    把 `getitem` 钩子整个删掉这条照样绿（2026-10-16 守卫质量审计实测 11 passed）。
+    真正依赖钩子的是**缺键**的下标 —— 见下面那条 `missing` 断言。
     """
     assert render("${path['%s']}" % method, **ctx_all_collide()) == f"X:{method}"
+    # 缺键：没有钩子的话 Jinja 会回退到内建 getattr → 拿到方法对象而不是 Undefined
+    with pytest.raises(TemplateRenderError) as ei:
+        render("${path['%s']}" % method, **_absent_ctx("path"))
+    assert ei.value.code == "undefined_variable"
 
 
 def test_nested_and_list_element_collisions() -> None:
