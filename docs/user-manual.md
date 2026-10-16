@@ -527,10 +527,11 @@ Stub 自己的响应头 value 支持 `${...}` 模板表达式，命中后按请�
   必须用下标。
 - `request.json` 解析失败时为 `null`。对 `null` 取子字段会报“变量未定义”。缺字段时用 `default()` 兜底。
 - **字段缺失容错**：`${default(request.json.num, 3)}` 在 num 缺失时返回 3
-- ⚠️ **`request.json.items` / `.keys` / `.values` / `.get` 等取不到字段**：这些名字与 Python
-  字典的同名方法冲突，点号写法会拿到方法对象而不是你的字段（表现为「参数类型不对」这类
-  莫名其妙的报错）。改用方括号：`request.json['items']`
-  （default 对"对象存在但字段缺失"同样生效）
+  （`default()` 对「对象存在但字段缺失」生效）
+- ✅ **字段名与字典方法同名（`items` / `keys` / `values` / `get` …）**：点号与下标**都能取到字段值**
+  （字段优先，2026-10-16 起）：`request.json.items` 与 `request.json['items']` 等价。
+  只有 key 含 `-`、空格等特殊字符时才**必须**用下标。
+  （本行原写「点号写法会拿到方法对象…改用方括号」——那是修好之前的说法，已过时。）
 - ⚠️ **`default()` 的边界：兜得住「字段缺失」，兜不住「命名空间整体不存在」。**
   引擎只保证 `vars.interface` / `vars.global` 两个命名空间一定存在，自定义命名空间
   可能整个没有。此时 `${default(vars.my_ns.k, 'N/A')}` **照样抛**
