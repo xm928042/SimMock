@@ -510,3 +510,16 @@ def test_fallback_does_not_mistake_data_keys_for_directives() -> None:
     assert json.loads(render_body_with_fallback(
         '{"a": {"b": ${request.json.body}}}', ctx, is_json_mode=True
     )) == {"a": {"b": {"$set": {"a": 1}}}}
+    # ⚠️ **JSON 转义键**也要看穿（2026-10-17 第 5 轮自查发现）：`"\u0024if"` 经
+    # `json.loads` 就是 `$if` —— 引擎的 JSON 路径认它是指令，回退路径却把 `\u0024if`
+    # 原样发出去（客户端解码后正是 `$if`）。同一个"指令被当普通键输出"，只因为
+    # 转义就漏掉了（实测 200）。反方向：非指令的转义键与普通键不许误伤。
+    for tpl in (r'{"a": ${request.json.body}, "\u0024if": 1}',
+                r'{"a": ${request.json.body}, "\u0024set": {"v": 1}}',
+                r'{"a": ${request.json.body}, "\u0024swtich": 1}'):
+        with pytest.raises(TemplateRenderError) as ei:
+            render_body_with_fallback(tpl, ctx, is_json_mode=True)
+        assert ei.value.code == "json_parse_error", tpl
+    assert json.loads(render_body_with_fallback(
+        r'{"a": ${request.json.body}, "\u0041bc": 1}', ctx, is_json_mode=True
+    )) == {"a": {"$set": {"a": 1}}, "Abc": 1}

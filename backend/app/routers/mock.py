@@ -542,6 +542,21 @@ def _template_has_directive_key(raw_body: str) -> bool:
         k = m.group(1)
         if k in _RESERVED_KEYS or looks_like_directive_typo(k):
             return True
+        # ⚠️ **JSON 转义键**也要看穿（2026-10-17 第 5 轮自查）：
+        #     {"a": ${request.json.n}, "\u0024if": 1}
+        # 引擎的 JSON 路径先 `json.loads`，于是它看到的是 `$if` → 认作指令；
+        # 而回退路径把 `\u0024if` **原样**发出去，客户端解码后拿到的正是 `$if` ——
+        # 同一个"指令被当普通键输出"，原文扫描却因为转义而放行（实测 200）。
+        # 判据：把键文本按 JSON 字符串解码后再比一次。
+        if "\\" in k:
+            try:
+                _decoded = json.loads(f'"{k}"')
+            except Exception:  # noqa: BLE001 —— 解不开就按原文判（上面已判过）
+                continue
+            if _decoded != k and (
+                _decoded in _RESERVED_KEYS or looks_like_directive_typo(_decoded)
+            ):
+                return True
     return False
 
 
