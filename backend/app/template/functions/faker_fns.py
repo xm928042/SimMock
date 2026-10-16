@@ -38,6 +38,7 @@ ssn 生成的身份证也无真校验保证）。
 from __future__ import annotations
 
 import calendar
+import inspect
 import logging
 import random
 import time
@@ -799,6 +800,37 @@ def _loc(ns: "_FakerNamespace") -> str:
     return object.__getattribute__(ns, "_locale")
 
 
+def _clamp_value(value, cap):
+    """把一个参数值钳到 `cap` 以下（转不成整数就原样返回）。"""
+    try:
+        want = int(value)
+    except (TypeError, ValueError):
+        return value
+    return cap if want > cap else value
+
+
+def _clamp_bulk_args(fn, limits, args, kwargs):
+    """按 `limits` 钳制批量参数，**位置参数与关键字参数都要钳**。
+
+    ⚠️ 位置参数那半是 2026-10-17 第 13 轮自查补的：第一版只处理 `kwargs`，而
+    `faker.pylist(10000000)` 是**位置参数** —— 实测照样 5 s+（钳制形同虚设）。
+    用 `inspect.signature` 把位置参数映射回参数名再钳；拿不到签名就只钳 kwargs。
+    """
+    try:
+        params = list(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        params = []
+    fixed_args = list(args)
+    for i, value in enumerate(fixed_args):
+        name = params[i] if i < len(params) else None
+        if name in limits:
+            fixed_args[i] = _clamp_value(value, limits[name])
+    fixed_kwargs = {
+        k: (_clamp_value(v, limits[k]) if k in limits else v) for k, v in kwargs.items()
+    }
+    return tuple(fixed_args), fixed_kwargs
+
+
 def _call_(ns: "_FakerNamespace", method: str, *args, **kwargs):
     """调 namespace 的 `_call`，同样绕过拦截。"""
     return object.__getattribute__(ns, "_call")(method, *args, **kwargs)
@@ -879,25 +911,18 @@ class _FakerNamespace:
         3. locale 确实没这个方法 → 冒泡 AttributeError，由 __getattr__ 转成
            「方法不存在」。
         """
-        limits = _BULK_ARG_LIMITS.get(method)
-        if limits and kwargs:
-            fixed = dict(kwargs)
-            for key, cap in limits.items():
-                if key not in fixed:
-                    continue
-                try:
-                    want = int(fixed[key])
-                except (TypeError, ValueError):
-                    continue
-                if want > cap:
-                    fixed[key] = cap
-            kwargs = fixed
-
         faker = _faker_for(_loc(self))
         try:
             attr = getattr(faker, method)
         except AttributeError:
             attr = None
+
+        # ⚠️ **批量参数钳制必须按签名映射位置参数**（2026-10-17 第 13 轮自查）：
+        # 第一版只处理 `kwargs`，于是 `faker.pylist(10000000)`（**位置参数**）实测 5 s+、
+        # `faker.pystr(1e8, 1e8)` / `faker.random_elements("abc", 1e8)` 同样绕过。
+        _limits = _BULK_ARG_LIMITS.get(method)
+        if _limits and (args or kwargs) and attr is not None:
+            args, kwargs = _clamp_bulk_args(attr, _limits, args, kwargs)
 
         # ---- 概念校验（必须在方法存在性判断**之前**）----
         #

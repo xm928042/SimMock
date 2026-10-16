@@ -499,6 +499,13 @@ def test_non_string_if_value_matches_the_baseline(tpl: str, expect: str) -> None
 
 
 @pytest.mark.parametrize("tpl", [
+    # ⚠️ **位置参数也要钳**（第 13 轮自查实测）：第一版的钳制只处理 `kwargs`，而
+    # `faker.pylist(10000000)` 是**位置参数** —— 照样 5 s+，钳制形同虚设。
+    '${faker.pylist(10000000)}',
+    '${faker.pystr(100000000, 100000000)}',
+    '${faker.random_elements("abc", 100000000)}',
+    '${faker.paragraphs(10000000)}',
+    '${faker.words(100000000)}',
     '${random_str(100000000)}',
     '${faker.pylist(nb_elements=10000000)}',
     '${faker.paragraphs(nb=10000000)}',
