@@ -418,8 +418,36 @@ def test_pow_bombs_are_rejected_fast(expr: str) -> None:
     assert time.perf_counter() - t0 < 1.0, f"{expr} 没有立刻拒绝（真的去算了）"
 
 
+@pytest.mark.parametrize("expr", [
+    '"a"*1000000000',            # 实测 7.4 s，一次 C 级分配、持 GIL
+    '"a"*100000000',
+    "[0]*100000000",             # 实测 800 MB —— 我的探针真跑过一次，进程被 OOM 杀掉
+    "(0,)*100000000",
+    '"ab"*50000000',
+])
+def test_repeat_bombs_are_rejected_fast(expr: str) -> None:
+    """`"x" * N` / `[0] * N` 是**同一类**"单步就很大"的炸弹，也必须立刻拒绝。
+
+    ⚠️ 与幂炸弹同源：一次 C 级分配，`budget` 的协作式检查一次都不触发，而且持 GIL。
+    ⚠️ 判据必须含**列表/元组字面量** —— 第一版只认 str/bytes，`[0]*10**8` 从闸里漏过去，
+    我自己的探针真跑了一次、800 MB 把进程 OOM 掉（exit 137）。
+    """
+    import time
+
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.sandbox import eval_expression
+
+    t0 = time.perf_counter()
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression(expr, build_default_context())
+    assert ei.value.code == "expression_error", expr
+    assert time.perf_counter() - t0 < 1.0, f"{expr} 没有立刻拒绝"
+
+
 @pytest.mark.parametrize("expr,expect", [
     ("2**10", 1024), ("10**3", 1000), ("(-2)**3", -8),
+    ('"a"*3', "aaa"), ('"-"*5', "-----"),
     ("1**999999999", 1),            # 底数是 1 → 无害
     ("0.5**999999999", 0.0),        # 浮点溢出与指数无关 → 很快
     ("10**-999999999", 0.0),        # 负指数 → 0

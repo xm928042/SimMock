@@ -382,6 +382,30 @@ def find_syntax_error(expr: str) -> str | None:
 #: `**` 闸：常量指数的绝对值上限（见 `_pow_bomb_reason` 的说明）。
 _POW_MAX_LITERAL_EXP = 100_000
 
+#: 重复闸：`"x" * N` / `[0] * N` 里**常量** N 的上限（见 `_pow_bomb_reason` 的说明）。
+#:
+#: ⚠️ 取值必须**高于平台自己的输出上限** `engine._MAX_OUTPUT_CHARS`（1_000_000）——
+#: 否则会把"平台本来就允许算、由输出上限兜住"的模板改成另一个错误码：实测
+#: `'x' * 2000000` 原先报 `output_too_large`，我第一版把闸设成 10 万，它变成
+#: `expression_error`，`tests/test_engine_guard.py::test_output_capped` 当场变红。
+#: 10M 字符的计算只要 ~50 ms，之后的 `output_too_large` 照旧生效；而真正的炸弹
+#: （`10**8` 以上）会被这里立刻拒绝。
+_REPEAT_MAX_LITERAL = 10_000_000
+
+
+def _literal_sequence(node: ast.AST) -> str | bytes | list | None:
+    """AST 节点若是一个**字面序列**（字符串/字节串/**列表/元组字面量**），返回一个代表值。
+
+    ⚠️ 必须含列表/元组（2026-10-17 第 12 轮自查）：第一版只认 str/bytes，于是
+    `[0]*10**8` 从闸里漏过去 —— 我自己的探针真跑了一次，800 MB 内存把进程 OOM 掉了
+    （exit 137）。元素本身是不是常量不重要，只关心"重复一个已知长度的字面序列"。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return [0] * len(node.elts)
+    return None
+
 
 def _literal_number(node: ast.AST) -> int | float | None:
     """AST 节点若是一个**字面数字**，返回它的值（含负号）。
@@ -448,6 +472,19 @@ def _pow_bomb_reason(expr: str) -> str | None:
         # 注意：`2 ** request.json.n`（小整数底数 + 变量指数）**也**会被拦 —— 这是
         # 有意的保守取舍：`2**10**8` 是 3000 万位的大数、同样会冻住服务，而静态阶段
         # 拿不到 n 的值。代价是"算 2 的 n 次方"这种用法被禁（罕见，可用字符串/查表替代）。
+    for node in ast.walk(tree):
+        # 重复：`"x" * N` / `[0] * N` —— 同类的"单步就很大"（一次 C 级分配，持 GIL）。
+        # 实测 `"a"*10**9` 7.4 s、`[0]*10**8` 3.2 s，预算同样一次都不触发。
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult)):
+            continue
+        for seq_node, n_node in ((node.left, node.right), (node.right, node.left)):
+            seq = _literal_sequence(seq_node)
+            n = _literal_number(n_node)
+            if seq is not None and n is not None and n > _REPEAT_MAX_LITERAL:
+                return f"把 {len(seq)} 个字符的元素重复 {n} 次太大（上限 {_REPEAT_MAX_LITERAL}）"
+        # ⚠️ 已知残留：乘数是**变量**时（`"x" * request.json.n`）拦不住 —— 那是常见的
+        # padding 写法，静态阶段拿不到 n 的值，拦它会误伤正常模板。要在运行时兜住只能
+        # 在子进程里跑（能 kill），属更大的改动。
     return None
 
 
