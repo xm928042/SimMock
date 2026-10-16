@@ -41,14 +41,18 @@ from app.template.errors import TemplateRenderError  # noqa: E402
 #: **硬编码**——不许从 `_HIDDEN` / `BLOCKED` / `_UNREACHABLE` 推导（那正是漏洞所在）。
 #: 每一条都是审计实测过、曾经能下钻到底层对象的路径。
 MUST_BE_UNREACHABLE = [
-    "items",       # 直通后门：返回底层 Generator（本次修的）
-    "seed_instance",  # 能把共享单例钉死
-    "add_provider",
-    "providers",
-    "factories",
-    "random",
-    "seed_locale",
-    "set_formatter",
+    # 能返回底层 Generator 的成员：`items` 与 `provider` 是**两条独立通道**
+    # （2026-10-16 实测：修复前 `${faker.provider('faker.providers.person').generator}`
+    #   同样能拿到 Generator，提交最初只注意到 `items`）
+    "items",
+    "provider",
+    # 污染全局随机（seed 类）——能把**全进程共享**的 Faker 单例钉死
+    "seed", "seed_instance", "seed_locale", "random",
+    # 永久改实例状态
+    "add_provider", "set_formatter", "set_arguments", "get_arguments", "del_arguments",
+    # 暴露内部对象（可下钻回上面两类）
+    "providers", "factories", "factory_map", "get_providers", "generator_attrs",
+    "get_formatter", "parse", "format",
 ]
 
 
@@ -64,10 +68,32 @@ def test_hardcoded_faker_names_are_unreachable(name: str) -> None:
     """硬编码的名单必须在模板里**调不到**——当值用、当函数调都要报错。
 
     用**报错**而不是「不等于某个 repr」：后者会随 repr 格式变化而失效。
+
+    四条路径 = 直接取值 / 直接调用 / 经 `items()` 拿 Generator 再下钻 /
+    经 `provider()` 拿 Generator 再下钻。后两条是**两条独立通道**，实测修复前都可达 ——
+    只测前两条会漏掉整类下钻路径。
     """
-    for tpl in (f"${{faker.{name}}}", f"${{faker.{name}()}}"):
+    for tpl in (
+        f"${{faker.{name}}}",
+        f"${{faker.{name}()}}",
+        f"${{faker.items()[0][1].{name}}}",
+        f"${{faker.provider('faker.providers.person').generator.{name}}}",
+    ):
         with pytest.raises(TemplateRenderError):
             _render(tpl)
+
+
+def test_hardcoded_pin_is_subset_of_blocked() -> None:
+    """硬编码名单必须都在 `BLOCKED` 里 —— 防"名单被悄悄删小"。
+
+    这条**不迭代** `BLOCKED`，所以删名字不会让它自动变绿：
+    实测从 `_SEEDING` 摘掉 `seed_instance` 后，所有迭代 `BLOCKED` 的守卫仍然全绿，
+    而 `${faker.seed_instance}` 立刻变回可达、后门真的重开。
+    """
+    from app.template.functions import faker_fns
+
+    missing = set(MUST_BE_UNREACHABLE) - set(faker_fns.BLOCKED)
+    assert not missing, f"这些危险名字不在 BLOCKED 里（后门会重开）: {sorted(missing)}"
 
 
 def test_faker_items_backdoor_cannot_pin_the_shared_singleton() -> None:
