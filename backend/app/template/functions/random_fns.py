@@ -29,10 +29,18 @@ def random_float(min: float, max: float, precision: int = 2) -> float:
 _ALPHABET = string.ascii_letters + string.digits
 
 
+#: `random_str` 的长度上界（2026-10-17 第 13 轮审计 P1-5）：实测
+#: `random_str(100000000)` 14.5 s / 894 MB —— 成本在**一次调用内部**，协作式预算查不到。
+#: 与 `faker.text()` / `faker.binary()` 同口径：**钳上界**（随机串的长度是提示不是契约）。
+_RANDOM_STR_MAX = 10000
+
+
 def random_str(length: int, charset: str = _ALPHABET) -> str:
-    """生成指定长度的随机字符串。"""
+    """生成指定长度的随机字符串（长度**钳到** `_RANDOM_STR_MAX`）。"""
     if length < 0:
         raise ValueError("length 必须 >= 0")
+    if length > _RANDOM_STR_MAX:
+        length = _RANDOM_STR_MAX
     if not charset:
         raise ValueError("charset 不能为空")
     return "".join(random.choice(charset) for _ in range(length))

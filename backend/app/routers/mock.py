@@ -510,7 +510,15 @@ def render_body_with_fallback(
             # 代价：纯文本 body 里字面出现 `$set` 这类键会从 200 变 500 —— 按本仓库
             # "静默错值比报错坏得多"的既定取舍，这是对的（实测真实语料差异 0）。
             if _template_has_directive_key(raw_body):
-                raise e from None
+                # ⚠️ 错误文案必须说清"为什么"（第 13 轮审计 P2-7）：否则用户看到
+                # `json_parse_error` 完全找不到北（body 明明不是 JSON，为什么报 JSON 错）。
+                raise TemplateRenderError(
+                    "json_parse_error",
+                    "这段 body 不以 `{` / `[` 开头，但里面有**像指令的键**（如 `$if` / `$then`）"
+                    "—— 回退成文本插值会把指令当普通键原样发出去（守卫失效 + 静默错值），"
+                    "所以这里直接报错。请把 body 写成合法 JSON，或把那段文字放进 `$raw`。",
+                    path=getattr(e, "path", None),
+                ) from None
             return text_out
         # 看起来像 JSON：**只有回退结果确实是合法 JSON** 才算救回来了。
         # 判据必须是**验证**而不是前缀启发式 —— 2026-10-17 审计实测，同样是

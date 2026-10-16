@@ -445,6 +445,83 @@ def test_repeat_bombs_are_rejected_fast(expr: str) -> None:
     assert time.perf_counter() - t0 < 1.0, f"{expr} 没有立刻拒绝"
 
 
+@pytest.mark.parametrize("expr", [
+    "10**5000000 ~ \"\"",             # Jinja 的 `~` 让 ast.parse 失败 → 不许 fail-open
+    "10 ** request.json.class",        # 关键字属性名同理（`.class` 在 Python 里是语法错）
+    "10**100000000 ~ \"\"",
+])
+def test_gate_does_not_fail_open_on_template_only_syntax(expr: str) -> None:
+    """解析失败**不能等于放行**（第 13 轮审计 P0-1）。
+
+    ⚠️ Jinja 语法不是 Python 子集：`~`（拼接）与关键字属性名（`.class` / `.global`）都让
+    `ast.parse` 直接 SyntaxError。我第 12 轮那版 `except SyntaxError: return None` 于是
+    **整条闸静默失效** —— `10**5000000 ~ ""` 实测 3.5 s、`10 ** request.json.class` >30 s。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    assert _pow_bomb_reason(expr) is not None, expr
+
+
+@pytest.mark.parametrize("expr", [
+    "2 ** 0.5", "2 ** 10.0", "2 ** (1/2)", "2 ** (3-1)", "100 ** 0.5",
+    "2 ** 3 ** 2", "10 ** (2 ** 3)", "2 ** (2 ** 10)", "10**-999999999", "7**200000",
+])
+def test_normal_powers_are_not_false_positives(expr: str) -> None:
+    """正常幂写法不许被误伤（第 13 轮审计的误伤族，8 条）。
+
+    ⚠️ 我第 12 轮那版把"指数是不是 `Constant` 字面量"当成"底数会不会增长"的代理，
+    于是开平方 `2 ** 0.5`、浮点指数、常量表达式 `2 ** (3-1)` 全被拦。
+    修法是**常量折叠** + 按**结果位数上界**判。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    assert _pow_bomb_reason(expr) is None, expr
+
+
+@pytest.mark.parametrize("tpl,expect", [
+    ('{"$if": 1, "$then": 2}', "2"),
+    ('{"$if": true, "$then": 2}', "2"),
+    ('{"$if": null, "$then": 2, "$else": 3}', "3"),
+    ('{"$if": [1], "$then": 2}', "2"),
+])
+def test_non_string_if_value_matches_the_baseline(tpl: str, expect: str) -> None:
+    """非字符串 `$if` 值要**与基线行为一致**（第 13 轮审计 P0-2）。
+
+    ⚠️ 我第 12 轮的闸对非字符串抛**裸 `TypeError`**（`ast.parse(1)`）→ 逃出 `mock_entry`
+    的 `except TemplateRenderError` → 匿名请求触发裸 500 且不写日志（基线是 200）。
+    修法：照 Jinja 自己的口径**强转成字符串**（`str(1)` → `"1"` → 常量 1 → 按字面量真值），
+    行为与基线完全一致，闸也能看见它。
+    """
+    from app.template.context import build_default_context
+    from app.template.json_ast import render_json
+
+    assert render_json(tpl, build_default_context()) == expect
+
+
+@pytest.mark.parametrize("tpl", [
+    '${random_str(100000000)}',
+    '${faker.pylist(nb_elements=10000000)}',
+    '${faker.paragraphs(nb=10000000)}',
+    '${faker.words(nb=100000000)}',
+    '${"x"|center(1000000000)}',
+])
+def test_bulk_allocation_is_clamped(tpl: str) -> None:
+    """按参数批量分配的函数/过滤器必须**钳上界**（第 13 轮审计 P1-5）。
+
+    ⚠️ 这些成本在**一次调用内部**（协作式预算查不到）：`faker.pylist(1e7)` 47 s/801 MB、
+    `faker.paragraphs(1e7)` >90 s、`random_str(1e8)` 14.5 s/894 MB、
+    `"x"|center(1e9)` >1.6 GB。口径与已有的 `faker.text()`/`binary()` 一致：**钳制**。
+    """
+    import time
+
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    t0 = time.perf_counter()
+    render_text(tpl, build_default_context())
+    assert time.perf_counter() - t0 < 2.0, f"{tpl} 没有被钳制（耗时过长）"
+
+
 @pytest.mark.parametrize("expr,expect", [
     ("2**10", 1024), ("10**3", 1000), ("(-2)**3", -8),
     ('"a"*3', "aaa"), ('"-"*5', "-----"),

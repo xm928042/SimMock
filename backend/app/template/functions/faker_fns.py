@@ -101,6 +101,38 @@ _TEXT_MAX_CHARS = 10000
 # binary() 的默认长度与上界。Faker 原生默认 1048576 字节 = **1MB**，
 # 不写参数就撞渲染输出上限（实测），所以这里换成一个合理的默认值并钳上界。
 _BINARY_DEFAULT_CHARS = 16
+#: **批量参数上界**：这些 faker 方法**按参数分配内存**，而成本在**一次调用内部**
+#: （协作式渲染预算查不到）—— 2026-10-17 第 13 轮审计实测：
+#:
+#:     faker.pylist(nb_elements=1e7)     47.1 s / 801 MB
+#:     faker.paragraphs(nb=1e7)          >90 s / 1033 MB
+#:     faker.words(nb=1e8)               5.8 s / >1.5 GB（被杀）
+#:     faker.random_elements(length=1e8)  4.0 s / 1292 MB
+#:     faker.pystr(min_chars=1e8, ...)    2.8 s / 1006 MB
+#:
+#: 口径与已有的 `text()` / `binary()` **一致**：**钳上界**而不是报错 —— 随机内容的
+#: 长度是"提示"不是契约（那几个手写包装就是这么做的，`_TEXT_MAX_CHARS` 沿用了同一意图）。
+#: 上界取"够用但不会烧 worker"的量级。
+_BULK_ARG_LIMITS: dict[str, dict[str, int]] = {
+    "pylist": {"nb_elements": 1000},
+    "pytuple": {"nb_elements": 1000},
+    "pyset": {"nb_elements": 1000},
+    "pyiterable": {"nb_elements": 1000},
+    "pyobject": {"nb_elements": 1000},
+    "pystruct": {"nb_elements": 1000},
+    "pydict": {"nb_elements": 1000},
+    "pystr": {"min_chars": _TEXT_MAX_CHARS, "max_chars": _TEXT_MAX_CHARS},
+    "paragraphs": {"nb": 100},
+    "sentences": {"nb": 100},
+    "words": {"nb": 1000},
+    "random_elements": {"length": 1000},
+    "random_letters": {"length": 1000},
+    "numerify": {"text": 1000},
+    "lexify": {"text": 1000},
+    "bothify": {"text": 1000},
+}
+
+
 _BINARY_MAX_BYTES = 65536
 
 # (d) **文档隐藏的名字**：面板里不列，模板里也**必须调不到**。
@@ -847,6 +879,20 @@ class _FakerNamespace:
         3. locale 确实没这个方法 → 冒泡 AttributeError，由 __getattr__ 转成
            「方法不存在」。
         """
+        limits = _BULK_ARG_LIMITS.get(method)
+        if limits and kwargs:
+            fixed = dict(kwargs)
+            for key, cap in limits.items():
+                if key not in fixed:
+                    continue
+                try:
+                    want = int(fixed[key])
+                except (TypeError, ValueError):
+                    continue
+                if want > cap:
+                    fixed[key] = cap
+            kwargs = fixed
+
         faker = _faker_for(_loc(self))
         try:
             attr = getattr(faker, method)

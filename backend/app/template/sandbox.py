@@ -13,6 +13,7 @@ import / open / 子进程等危险接口由 SandboxedEnvironment 默认就禁了
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
@@ -352,6 +353,51 @@ def _do_attr(environment: "MockSandboxedEnvironment", obj: Any, name: Any) -> An
 #: 覆盖 Jinja 自带的 `attr` 过滤器（`do_attr`）。理由见 `_do_attr` 的 docstring。
 _SAFE_ENV.filters["attr"] = _do_attr
 
+#: **按宽度分配**的 Jinja 内置过滤器 → 宽度上界（第 13 轮审计 P1-5：`"x"|center(10**9)`
+#: 实测 1.4 s / >1.6 GB，而它同样在一次调用内部、协作式预算查不到）。
+_FILTER_WIDTH_LIMITS = {"center": 10_000, "indent": 10_000, "wordwrap": 10_000}
+
+
+def _wrap_width_limited(name: str, fn):
+    """把"按宽度分配"的过滤器包一层宽度上界（钳制，不报错 —— 与 text/binary 同口径）。
+
+    ⚠️ 包装**必须按 `jinja_pass_arg` 分两种**（2026-10-17 第 13 轮自查踩到）：Jinja 这版里
+    `center` / `indent` **不是** env-passing（签名就是 `(value, width)`），而 `wordwrap` 是。
+    第一版一律用 `@pass_environment` 包 → 多塞了一个 env 参数 → `do_center() takes from 1
+    to 2 positional arguments but 3 were given`，把 `|center` 整个弄坏了。
+    """
+    cap = _FILTER_WIDTH_LIMITS[name]
+    pass_arg = getattr(fn, "jinja_pass_arg", None)
+
+    def _clamp(args):
+        if not args:
+            return args
+        try:
+            return (min(int(args[0]), cap), *args[1:])
+        except (TypeError, ValueError):
+            return args
+
+    if pass_arg:
+
+        @pass_environment
+        def _limited(env, value, *args, **kwargs):
+            return fn(env, value, *_clamp(args), **kwargs)
+
+    else:
+
+        def _limited(value, *args, **kwargs):
+            return fn(value, *_clamp(args), **kwargs)
+
+    _limited.__name__ = getattr(fn, "__name__", name)
+    return _limited
+
+
+for _fname in _FILTER_WIDTH_LIMITS:
+    _orig = _SAFE_ENV.filters.get(_fname)
+    if _orig is not None:
+        _SAFE_ENV.filters[_fname] = _wrap_width_limited(_fname, _orig)
+
+
 
 @lru_cache(maxsize=4096)
 def find_syntax_error(expr: str) -> str | None:
@@ -379,112 +425,180 @@ def find_syntax_error(expr: str) -> str | None:
     return None
 
 
-#: `**` 闸：常量指数的绝对值上限（见 `_pow_bomb_reason` 的说明）。
-_POW_MAX_LITERAL_EXP = 100_000
+#: `**` 闸：估算出的**结果规模**上限（位）。
+_POW_MAX_RESULT_BITS = 1_000_000
+#: 重复闸：字符串按**字符数**、列表/元组按**元素数**（Jinja 会把字面量重复**常量折叠**
+#: 进生成源码，成本 ≈1 KB/元素，比字符串贵约三个数量级 —— 见 `_repeat_reason`）。
+_REPEAT_MAX_CHARS = 10_000_000
+_REPEAT_MAX_ELEMS = 10_000
+#: 常量折叠的规模上限（折叠本身不能变成炸弹）。
+_FOLD_MAX_ABS = 10_000
 
-#: 重复闸：`"x" * N` / `[0] * N` 里**常量** N 的上限（见 `_pow_bomb_reason` 的说明）。
-#:
-#: ⚠️ 取值必须**高于平台自己的输出上限** `engine._MAX_OUTPUT_CHARS`（1_000_000）——
-#: 否则会把"平台本来就允许算、由输出上限兜住"的模板改成另一个错误码：实测
-#: `'x' * 2000000` 原先报 `output_too_large`，我第一版把闸设成 10 万，它变成
-#: `expression_error`，`tests/test_engine_guard.py::test_output_capped` 当场变红。
-#: 10M 字符的计算只要 ~50 ms，之后的 `output_too_large` 照旧生效；而真正的炸弹
-#: （`10**8` 以上）会被这里立刻拒绝。
-_REPEAT_MAX_LITERAL = 10_000_000
+#: 解析失败时的**词法兜底**：`**` / `*` 后面直接跟大数字字面量。
+_LEX_POW_RE = re.compile(r"\*\*\s*(\d[\d_]*)")
+_LEX_MUL_RE = re.compile(r"(?<!\*)\*\s*(\d[\d_]*)(?!\d)")
 
 
-def _literal_sequence(node: ast.AST) -> str | bytes | list | None:
-    """AST 节点若是一个**字面序列**（字符串/字节串/**列表/元组字面量**），返回一个代表值。
+def _fold(node: ast.AST) -> int | float | None:
+    """把**常量表达式**折叠成一个数（`2 ** (3-1)` → `2`、`2 ** 0.5` → `0.5`）。
 
-    ⚠️ 必须含列表/元组（2026-10-17 第 12 轮自查）：第一版只认 str/bytes，于是
-    `[0]*10**8` 从闸里漏过去 —— 我自己的探针真跑了一次，800 MB 内存把进程 OOM 掉了
-    （exit 137）。元素本身是不是常量不重要，只关心"重复一个已知长度的字面序列"。
+    ⚠️ 必须有这一步（2026-10-17 第 13 轮审计的误伤族）：第一版只看"指数是不是 `Constant`
+    字面量"，于是 `2 ** 0.5`（开平方）、`2 ** (3-1)`、`2 ** 3 ** 2`、`2 ** (2 ** 10)`
+    全被判成"非常量指数"而拦掉 —— 8 条正常写法被误伤。
+
+    ⚠️ 折叠**本身**必须有界：`10**100000000` 折一下就 302 秒。所以 `**` 只在
+    `abs(base)` 与 `abs(exp)` 都 ≤ `_FOLD_MAX_ABS` 时才折。
     """
-    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
-        return node.value
-    if isinstance(node, (ast.List, ast.Tuple)):
-        return [0] * len(node.elts)
+    if isinstance(node, ast.Constant):
+        v = node.value
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _fold(node.operand)
+        if v is None:
+            return None
+        return -v if isinstance(node.op, ast.USub) else v
+    if isinstance(node, ast.BinOp):
+        a, b = _fold(node.left), _fold(node.right)
+        if a is None or b is None:
+            return None
+        try:
+            if isinstance(node.op, ast.Pow):
+                if abs(a) > _FOLD_MAX_ABS or abs(b) > _FOLD_MAX_ABS:
+                    return None
+                return a**b
+            if isinstance(node.op, ast.Add):
+                return a + b
+            if isinstance(node.op, ast.Sub):
+                return a - b
+            if isinstance(node.op, ast.Mult):
+                if abs(a) > _FOLD_MAX_ABS or abs(b) > _FOLD_MAX_ABS:
+                    return None
+                return a * b
+            if isinstance(node.op, ast.Div):
+                return a / b
+        except Exception:  # noqa: BLE001 —— 折叠失败就当折不了
+            return None
     return None
 
 
-def _literal_number(node: ast.AST) -> int | float | None:
-    """AST 节点若是一个**字面数字**，返回它的值（含负号）。
+def _pow_reason(node: ast.BinOp) -> str | None:
+    """一次 `a ** b` 的规模估算（按**结果位数上界**，不是指数大小）。
 
-    ⚠️ 必须折叠 `-999999999` / `(-1)` 这种 `UnaryOp(USub, Constant)` 形态
-    （2026-10-17 第 12 轮自查：第一版只认 `ast.Constant`，于是 `10**-999999999`
-    和 `(-1)**999999999` 被误判成"非常量指数"而误伤）。
+    ⚠️ 消息里**不能插值大整数**（2026-10-17 第 13 轮自查踩到）：CPython 3.11+ 的
+    int→str 有 4300 位上限，`f"{10**100000000}"` 会**在报错路径里再抛一个 ValueError**
+    （裸异常逃出 endpoint）。所以消息只报"约多少位"。
     """
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-        return node.value
-    if (
-        isinstance(node, ast.UnaryOp)
-        and isinstance(node.op, ast.USub)
-        and isinstance(node.operand, ast.Constant)
-        and isinstance(node.operand.value, (int, float))
-    ):
-        return -node.operand.value
+    exp, base = _fold(node.right), _fold(node.left)
+    if exp is not None and isinstance(exp, float):
+        # 浮点幂会迅速溢出成 inf（`2.0**10**8` 立刻返回 inf），耗时与指数无关 → 无害
+        # （第 13 轮审计实测：第一版把 `2 ** 0.5`（开平方）/ `2 ** 10.0` 都误伤了）
+        return None
+    if exp is not None and isinstance(exp, int):
+        if exp < 0:
+            return None                 # 负指数 → 浮点，很快下溢成 0.0（`10**-10**9` 无害）
+        if base is None:
+            # 底数不是常量 + 指数很大 → 判不了（`request.json.n ** 100000000` 实测 >25 s）
+            if exp > 100_000:
+                return "指数很大且底数不是常量，可能算出天文数字"
+            return None
+        if isinstance(base, int) and abs(base) > 1:
+            bits = exp * base.bit_length()
+            if bits > _POW_MAX_RESULT_BITS:
+                return f"幂运算的结果约 {bits // 3} 位数字，太大"
+        return None                     # 底数不增长（1/-1/0/浮点）或指数很小 → 无害
+    if base is not None and isinstance(base, int) and abs(base) > 1:
+        return "整数底数配非常量指数，可能算出天文数字"
+    return None
+
+
+def _seq_kind_and_len(node: ast.AST) -> tuple[str, int] | None:
+    """字面序列的 `(类型, 长度)`；`a * n` 递归求上界（**不求值**）。
+
+    ⚠️ 必须递归（第 13 轮审计 P1-4）：`[0]*1000000*1000000` 的左操作数是 `BinOp`，
+    只看直接子节点就看不见它 —— 实测 1.9 s / >1.6 GB。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        return "str", len(node.value)
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return "seq", len(node.elts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        for seq_node, n_node in ((node.left, node.right), (node.right, node.left)):
+            inner = _seq_kind_and_len(seq_node)
+            n = _fold(n_node)
+            if inner is not None and n is not None and isinstance(n, int) and n > 0:
+                kind, length = inner
+                if length and n > 10**12 // length:      # 防上界本身溢出
+                    return kind, 10**13
+                return kind, length * n
+    return None
+
+
+def _repeat_reason(node: ast.BinOp) -> str | None:
+    """一次 `seq * n` 的规模估算。
+
+    ⚠️ 字符串与列表/元组的**成本模型不同**（第 13 轮审计 P0-3）：Jinja 在 parse 阶段就把
+    字面量重复**常量折叠**进生成源码，实测 ≈1 KB/元素、`compile()` 随之变慢 ——
+    `[0]*1000000` 是 1.3 s / 929 MB，而 `"x"*9000000` 只要 0.07 s / 83 MB。
+    所以列表/元组按**元素数**卡（`_REPEAT_MAX_ELEMS`），字符串按**字符数**卡。
+    """
+    info = _seq_kind_and_len(node)
+    if info is None:
+        return None
+    kind, total = info
+    if kind == "str" and total > _REPEAT_MAX_CHARS:
+        return f"重复出的字符串约 {total} 个字符，太大（上限 {_REPEAT_MAX_CHARS}）"
+    if kind == "seq" and total > _REPEAT_MAX_ELEMS:
+        return f"重复出的列表约 {total} 个元素，太大（上限 {_REPEAT_MAX_ELEMS}）"
     return None
 
 
 @lru_cache(maxsize=4096)
-def _pow_bomb_reason(expr: str) -> str | None:
-    """表达式里有没有"会算很久**且持有 GIL**"的幂运算？有则返回原因。
+def _pow_bomb_reason(expr: object) -> str | None:
+    r"""表达式里有没有"会算很久**且持有 GIL**"的运算？有则返回原因。
 
     ⚠️ 为什么必须有这道闸（2026-10-17 第 12 轮审计 F1 实测）：`budget.check_budget()`
     是**协作式**的，只在渲染循环里检查 —— **单条表达式内部没有检查点**。
     `{"a": "${10**100000000}"}` 的全部成本在 CPython `long_pow` 这一次 C 调用里：
-    预算一次都不触发，而且**持有 GIL** → 事件循环、所有线程、所有用户一起冻住。实测：
+    预算一次都不触发，而且**持有 GIL** → 事件循环、所有线程、所有用户一起冻住（302.5 s）。
+    而 `/mock/...` 是**免认证公开**端点、模板来自用户可控的 `response_body`。
 
-        10**5000000      3.3 s（4300 位整数转字符串上限）
-        10**20000000    29.6 s
-        10**100000000  302.5 s        ← 预算 5 s，实际 302 s
-
-    而 `/mock/...` 是**免认证公开**端点、模板来自用户可控的 `response_body`
-    → 一个匿名请求就能全站冻结几分钟（位数再加一位进入小时级）。
-
-    判据（保守，只拦"必然爆炸"的形状）：
-    - 常量指数且 `abs > _POW_MAX_LITERAL_EXP` → 拦（`10**100000000`）
-    - 常量底数 `abs > 1` 且指数**不是**小常量 → 拦（`10**request.json.n`）
-    其余放行（`2**10` / `request.json.n ** 2` 这类正常用法不受影响）。
+    ⚠️ 判据的**三个坑**都是第 13 轮审计抓出来的（我第 12 轮那版全踩了）：
+    1. **非字符串入参**：`json_ast` 会把 `$if` 的 JSON 值原样传进来（`{"$if": 1}`），
+       而 `ast.parse(1)` 抛**裸 `TypeError`** → 逃出 `mock_entry` 的
+       `except TemplateRenderError` → 匿名请求可触发裸 500 且不写日志。
+    2. **解析失败不能 fail-open**：Jinja 语法不是 Python 子集 —— `~`（拼接）、
+       关键字属性名（`.class` / `.global`）都让 `ast.parse` 直接 SyntaxError，于是
+       `10**5000000 ~ ""` 整条绕过闸（实测 3.5 s / 30 s+）。这里退回**词法兜底**。
+    3. **成本模型**：要按**结果规模上界**判，不是"指数是不是字面量" —— 第一版把
+       `2 ** 0.5`（开平方）这类正常写法误伤了一片；也要**递归**看链式 `*`/`**`。
     """
+    if not isinstance(expr, str):          # 坑 1：非字符串直接放行（下游照旧按字面量处理）
+        return None
     try:
         tree = ast.parse(expr, mode="eval")
-    except SyntaxError:
-        return None                      # 不是 Python 语法 → 交给 jinja 自己报错
+    except (SyntaxError, ValueError):
+        # 坑 2：**不 fail-open** —— Jinja 语法不是 Python 子集（`~` 拼接、关键字属性名
+        # `.class`/`.global` 都让 ast 直接 SyntaxError），而"判不了"绝不能等于"放行"。
+        # 这里**只要出现 `**` 就拒**（实测 `10**5000000 ~ ""` 3.5 s、
+        # `10 ** request.json.class` >30 s 都是这么绕过去的）；`*` 只看大数字面量。
+        # 代价：`2**10 ~ ""` 这种"Jinja 专属语法 + 幂"的写法会被拒（罕见，可拆成两步写）。
+        if "**" in expr:
+            return "表达式含幂运算且用了模板专属语法，静态判不了规模（已拒绝）"
+        for m in _LEX_MUL_RE.finditer(expr):
+            if int(m.group(1).replace("_", "")) > _REPEAT_MAX_CHARS:
+                return "重复次数太大（词法兜底）"
+        return None
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow)):
+        if not isinstance(node, ast.BinOp):
             continue
-        exp = _literal_number(node.right)
-        base = _literal_number(node.left)
-        if exp is not None and isinstance(exp, int):
-            # 只有**底数确实会增长**时才是炸弹：`1**10**9` 结果是 1、`0.5**10**9` 是 0.0
-            # （浮点溢出与指数无关，很快）、`10**-10**9` 是 0 —— 都无害
-            # （第一版只看指数大小，把这三类全误伤了，被双向用例抓到）。
-            _base_grows = base is None or (isinstance(base, int) and abs(base) > 1)
-            if exp > _POW_MAX_LITERAL_EXP and _base_grows:
-                return f"指数 {exp} 太大（上限 {_POW_MAX_LITERAL_EXP}）"
+        if isinstance(node.op, ast.Pow):
+            reason = _pow_reason(node)
+        elif isinstance(node.op, ast.Mult):
+            reason = _repeat_reason(node)
+        else:
             continue
-        # ⚠️ 只拦**整数**底数：浮点幂会迅速溢出成 `inf`（`2.0**10**8` 立刻返回 inf，
-        # 耗时与指数无关），所以 `2.0 ** request.json.n` 是无害的，不能误伤
-        # （第一版把 float 也拦了，被自己的双向用例当场抓到）。
-        if base is not None and isinstance(base, int) and abs(base) > 1:
-            return f"整数底数 {base} 配非常量指数，可能算出天文数字"
-        # 注意：`2 ** request.json.n`（小整数底数 + 变量指数）**也**会被拦 —— 这是
-        # 有意的保守取舍：`2**10**8` 是 3000 万位的大数、同样会冻住服务，而静态阶段
-        # 拿不到 n 的值。代价是"算 2 的 n 次方"这种用法被禁（罕见，可用字符串/查表替代）。
-    for node in ast.walk(tree):
-        # 重复：`"x" * N` / `[0] * N` —— 同类的"单步就很大"（一次 C 级分配，持 GIL）。
-        # 实测 `"a"*10**9` 7.4 s、`[0]*10**8` 3.2 s，预算同样一次都不触发。
-        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult)):
-            continue
-        for seq_node, n_node in ((node.left, node.right), (node.right, node.left)):
-            seq = _literal_sequence(seq_node)
-            n = _literal_number(n_node)
-            if seq is not None and n is not None and n > _REPEAT_MAX_LITERAL:
-                return f"把 {len(seq)} 个字符的元素重复 {n} 次太大（上限 {_REPEAT_MAX_LITERAL}）"
-        # ⚠️ 已知残留：乘数是**变量**时（`"x" * request.json.n`）拦不住 —— 那是常见的
-        # padding 写法，静态阶段拿不到 n 的值，拦它会误伤正常模板。要在运行时兜住只能
-        # 在子进程里跑（能 kill），属更大的改动。
+        if reason:
+            return reason
     return None
 
 
@@ -493,6 +607,19 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
 
     用法：eval_expression("random_int(1,5) + 1", {"random_int": ...}) -> 4
     """
+    # ⚠️ 非字符串入参要**结构化报错**，不能让它走到 compile（2026-10-17 第 13 轮审计 P0-2）：
+    # `json_ast` 会把 `$if` 的 JSON 值原样传进来（`{"$if": 1}` / `true` / `null` / `[1]`），
+    # 而 `compile_expression(1)` 抛**裸 TypeError** → 逃出 `mock_entry` 的
+    # `except TemplateRenderError` → 匿名请求触发裸 500 且不写调用日志。
+    # （`1`/`true`/`null` 那半是闸引入的新回归；`[1]`/`{}` 那半是存量，一并收口。）
+    if not isinstance(expr, str):
+        # ⚠️ **强转成字符串**，与 Jinja 自己的口径一致（`json_ast` 把 `$if` 的 JSON 值
+        # 原样传进来：`{"$if": 1}` / `true` / `null` / `[1]`；Jinja 的 `compile_expression`
+        # 内部就是 `str(source)`，于是 `str(1)` → `"1"` → 常量 1 → 按字面量真值处理）。
+        # 我第一版在这里抛结构化错误 —— 那会把基线 200 的 `{"$if": 1, "$then": 2}` 变成
+        # 500（第 13 轮自查端到端对比时抓到）。强转既不改变行为，又让下面那道闸能看见它
+        # （闸只吃字符串），也顺手消掉了"非字符串抛裸 TypeError"那半边。
+        expr = str(expr)
     _bomb = _pow_bomb_reason(expr)
     if _bomb:
         raise TemplateRenderError(

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
@@ -81,6 +82,13 @@ async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     except asyncio.TimeoutError:
         from app.template.errors import TemplateRenderError
 
+        # ⚠️ **必须留日志**（2026-10-17 第 13 轮审计 P1-6）：线程杀不掉，超时后那个 worker
+        # **仍然被占**，两份就把端点整体降级 —— 而原先这件事**没有任何可观测信号**
+        # （没指标、没队列深度、没日志，只有抛错文案里一句"可能仍在跑"）。
+        logging.getLogger(__name__).error(
+            "渲染超时 %.0fs，worker 可能仍被占用（池只有 %d 个 worker，占满后端点会排队）",
+            RENDER_CALL_TIMEOUT_S, RENDER_WORKERS,
+        )
         raise TemplateRenderError(
             "render_timeout",
             f"模板渲染超过 {RENDER_CALL_TIMEOUT_S:.0f}s 仍未返回（已放弃等待；"
