@@ -102,39 +102,33 @@ _TEXT_MAX_CHARS = 10000
 # binary() 的默认长度与上界。Faker 原生默认 1048576 字节 = **1MB**，
 # 不写参数就撞渲染输出上限（实测），所以这里换成一个合理的默认值并钳上界。
 _BINARY_DEFAULT_CHARS = 16
+# binary() 的上界（Faker 原生默认 1048576 字节 = 1MB，不写参数就撞渲染输出上限）。
+_BINARY_MAX_BYTES = 65536
+
 #: **批量参数上界**：这些 faker 方法**按参数分配内存**，而成本在**一次调用内部**
-#: （协作式渲染预算查不到）—— 2026-10-17 第 13 轮审计实测：
+#: （协作式渲染预算查不到）—— 2026-10-17 第 13/14 轮审计实测：
 #:
 #:     faker.pylist(nb_elements=1e7)     47.1 s / 801 MB
 #:     faker.paragraphs(nb=1e7)          >90 s / 1033 MB
 #:     faker.words(nb=1e8)               5.8 s / >1.5 GB（被杀）
-#:     faker.random_elements(length=1e8)  4.0 s / 1292 MB
-#:     faker.pystr(min_chars=1e8, ...)    2.8 s / 1006 MB
+#:     faker.csv(num_rows=1e6)           >25 s
+#:     faker.zip(uncompressed_size=1e9)  4.0 s / 1.9 GB / **结果 2.87 GB**
+#:     faker.password(length=1e8)        3.0 s / 910 MB
 #:
 #: 口径与已有的 `text()` / `binary()` **一致**：**钳上界**而不是报错 —— 随机内容的
-#: 长度是"提示"不是契约（那几个手写包装就是这么做的，`_TEXT_MAX_CHARS` 沿用了同一意图）。
-#: 上界取"够用但不会烧 worker"的量级。
-_BULK_ARG_LIMITS: dict[str, dict[str, int]] = {
-    "pylist": {"nb_elements": 1000},
-    "pytuple": {"nb_elements": 1000},
-    "pyset": {"nb_elements": 1000},
-    "pyiterable": {"nb_elements": 1000},
-    "pyobject": {"nb_elements": 1000},
-    "pystruct": {"nb_elements": 1000},
-    "pydict": {"nb_elements": 1000},
-    "pystr": {"min_chars": _TEXT_MAX_CHARS, "max_chars": _TEXT_MAX_CHARS},
-    "paragraphs": {"nb": 100},
-    "sentences": {"nb": 100},
-    "words": {"nb": 1000},
-    "random_elements": {"length": 1000},
-    "random_letters": {"length": 1000},
-    "numerify": {"text": 1000},
-    "lexify": {"text": 1000},
-    "bothify": {"text": 1000},
-}
-
-
-_BINARY_MAX_BYTES = 65536
+#: 长度是"提示"不是契约。
+#:
+#: ⚠️ 判据是**按参数名模式发现**，不是手写名单（第 14 轮审计 P1-2）：手写名单必然漏 ——
+#: 那一轮实测漏了 12 个方法（`csv`/`json`/`json_bytes`/`texts`/`fixed_width`/`zip`/`tar`/
+#: `password`/`nic_handles`/`dga`/`random_choices`/`dsv`…），还有两条**死键**
+#: （`pystruct` 的真参数名是 `count` 不是 `nb_elements`、`pyobject` 是 `object_type`）
+#: → 钳制形同虚设。现在凡参数名命中下面这些词的，位置/关键字都钳。
+#: ⚠️ 判据是**子串**匹配，不是精确相等（第 14 轮自查）：精确匹配时 `nb_texts`（texts 方法）
+#: 与 `uncompressed_size`（zip/tar）都匹配不上 —— 实测那三个方法照样 5 s+ 超时。
+_BULK_SIZE_HINTS = ("length", "size", "chars")
+_BULK_COUNT_HINTS = ("nb", "count", "num_rows", "texts")
+_BULK_COUNT_CAP = 1000
+_BULK_SIZE_CAP = _TEXT_MAX_CHARS
 
 # (d) **文档隐藏的名字**：面板里不列，模板里也**必须调不到**。
 #
@@ -809,24 +803,38 @@ def _clamp_value(value, cap):
     return cap if want > cap else value
 
 
-def _clamp_bulk_args(fn, limits, args, kwargs):
-    """按 `limits` 钳制批量参数，**位置参数与关键字参数都要钳**。
+def _bulk_cap(param_name: str) -> int | None:
+    """这个参数名是不是"批量参数"？是则返回上界（第 14 轮审计 P1-2 的**模式发现**）。
 
-    ⚠️ 位置参数那半是 2026-10-17 第 13 轮自查补的：第一版只处理 `kwargs`，而
-    `faker.pylist(10000000)` 是**位置参数** —— 实测照样 5 s+（钳制形同虚设）。
-    用 `inspect.signature` 把位置参数映射回参数名再钳；拿不到签名就只钳 kwargs。
+    子串匹配（先判"尺寸类"再判"数量类"，因为 `uncompressed_size` 同时含 `size`）。
+    """
+    low = param_name.lower()
+    if any(hint in low for hint in _BULK_SIZE_HINTS):
+        return _BULK_SIZE_CAP
+    if any(hint in low for hint in _BULK_COUNT_HINTS):
+        return _BULK_COUNT_CAP
+    return None
+
+
+def _clamp_bulk_args(fn, args, kwargs):
+    """按**签名**发现并钳制批量参数，**位置参数与关键字参数都要钳**。
+
+    ⚠️ 位置参数那半是 2026-10-17 第 13 轮自查补的（第一版只处理 `kwargs`，
+    `faker.pylist(10000000)` 照样 5 s+）；**模式发现**那半是第 14 轮审计 P1-2 补的
+    （手写名单漏了 12 个方法 + 2 条死键）。拿不到签名就原样返回。
     """
     try:
         params = list(inspect.signature(fn).parameters)
     except (TypeError, ValueError):
-        params = []
+        return args, kwargs
     fixed_args = list(args)
     for i, value in enumerate(fixed_args):
-        name = params[i] if i < len(params) else None
-        if name in limits:
-            fixed_args[i] = _clamp_value(value, limits[name])
+        cap = _bulk_cap(params[i]) if i < len(params) else None
+        if cap is not None:
+            fixed_args[i] = _clamp_value(value, cap)
     fixed_kwargs = {
-        k: (_clamp_value(v, limits[k]) if k in limits else v) for k, v in kwargs.items()
+        k: (_clamp_value(v, cap) if (cap := _bulk_cap(k)) is not None else v)
+        for k, v in kwargs.items()
     }
     return tuple(fixed_args), fixed_kwargs
 
@@ -920,9 +928,8 @@ class _FakerNamespace:
         # ⚠️ **批量参数钳制必须按签名映射位置参数**（2026-10-17 第 13 轮自查）：
         # 第一版只处理 `kwargs`，于是 `faker.pylist(10000000)`（**位置参数**）实测 5 s+、
         # `faker.pystr(1e8, 1e8)` / `faker.random_elements("abc", 1e8)` 同样绕过。
-        _limits = _BULK_ARG_LIMITS.get(method)
-        if _limits and (args or kwargs) and attr is not None:
-            args, kwargs = _clamp_bulk_args(attr, _limits, args, kwargs)
+        if (args or kwargs) and attr is not None:
+            args, kwargs = _clamp_bulk_args(attr, args, kwargs)
 
         # ---- 概念校验（必须在方法存在性判断**之前**）----
         #
