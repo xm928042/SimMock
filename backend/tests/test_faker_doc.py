@@ -674,25 +674,68 @@ def test_documentation_hidden_names_are_unreachable_in_templates():
                 render_text(tpl, ctx)
 
 
+#: **独立于实现**的危险名字钉子（硬编码，**不**迭代 `faker_fns.BLOCKED`）。
+#:
+#: 为什么必须硬编码：迭代 `BLOCKED` 的守卫会**跟着实现烂掉** —— 从 `BLOCKED` 里
+#: 摘掉一个名字，测试集合就跟着缩小，全绿，而后门真的重开。2026-10-16 实测：
+#: 摘掉 `_SEEDING` 里的 `seed_instance` 后，那批守卫 `5 passed`，
+#: 而 `${faker.seed_instance}` 立刻变回可达（`<faker zh_CN.seed_instance>`，
+#: 可调用 → 能把**全进程共享**的 Faker 单例钉死）。
+#:
+#: 这份名单是按 Faker 的**语义**手写的（改实例状态 / 污染全局随机 / 暴露内部对象 /
+#: 能返回底层 Generator），不随实现变。
+_KNOWN_DANGEROUS = frozenset({
+    # 污染全局随机（seed 类）
+    "seed", "seed_instance", "seed_locale", "random",
+    # 永久改实例状态
+    "add_provider", "set_formatter", "set_arguments", "get_arguments", "del_arguments",
+    # 暴露内部对象（可下钻回上面两类）
+    "providers", "factories", "factory_map", "get_providers", "generator_attrs",
+    "get_formatter", "parse", "format",
+    # 能返回底层 Generator 的成员：`items` 与 `provider` 是**两条独立通道**
+    "items", "provider",
+})
+
+
+def test_known_dangerous_names_are_still_blocked():
+    """硬编码的危险名单必须都在 `BLOCKED` 里 —— 防"名单被悄悄删小"。
+
+    这条**不迭代** `BLOCKED`，所以删名字不会让它自动变绿（见 `_KNOWN_DANGEROUS` 的说明）。
+    """
+    missing = _KNOWN_DANGEROUS - set(faker_fns.BLOCKED)
+    assert not missing, f"这些危险名字不在 BLOCKED 里（后门会重开）: {sorted(missing)}"
+
+
+@pytest.mark.parametrize("name", sorted(_KNOWN_DANGEROUS))
+def test_known_dangerous_names_are_unreachable(name: str) -> None:
+    """硬编码的危险名字，四条路径都必须取不到。
+
+    四条路径 = 直接取值 / 直接调用 / 经 `items()` 拿 Generator 再下钻 /
+    经 `provider()` 拿 Generator 再下钻。后两条是**两条独立通道**，
+    2026-10-16 实测都在修复前可达。
+    """
+    ctx = _ctx()
+    for tpl in (
+        "${faker.%s}" % name,
+        "${faker.%s()}" % name,
+        "${faker.items()[0][1].%s}" % name,
+        "${faker.provider('faker.providers.person').generator.%s}" % name,
+    ):
+        with pytest.raises(Exception):
+            render_text(tpl, ctx)
+
+
 def test_blocked_names_are_unreachable_in_templates():
-    """`BLOCKED` 里每个名字在模板里都必须取不到（不只是"调不到"）。"""
+    """`BLOCKED` 里每个名字在模板里都必须取不到（不只是"调不到"）。
+
+    ⚠️ 这条**迭代实现自己的名单**，所以它只能防"名单被绕过"，**防不了"名单被删小"** ——
+    后者由 `test_known_dangerous_names_are_still_blocked`（硬编码名单）兜。
+    两条都要有，缺一条就有一半是空转的。
+    """
     ctx = _ctx()
     for name in sorted(faker_fns.BLOCKED):
         with pytest.raises(Exception):
             render_text("${faker.%s}" % name, ctx)
-
-
-def test_no_hidden_member_routes_to_a_blocked_operation():
-    """文档隐藏的成员不许成为通往 `BLOCKED` 操作的跳板。
-
-    具体形态（实测过的那条）：`faker.items()` → `[["zh_CN", <Generator>]]` → `[0][1]`
-    拿到 Generator，再取任何 `BLOCKED` 名字。这里对每个隐藏名 × 每个被禁名都钉一遍。
-    """
-    ctx = _ctx()
-    for name in sorted(faker_fns._UNREACHABLE):
-        for sink in sorted(faker_fns.BLOCKED):
-            with pytest.raises(Exception):
-                render_text("${faker.%s()[0][1].%s}" % (name, sink), ctx)
 
 
 def test_faker_locale_property_is_still_reachable():

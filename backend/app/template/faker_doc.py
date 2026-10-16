@@ -406,7 +406,9 @@ _NOTES: dict[str, str] = {
 #
 # 默认示例是 `${faker.<方法>()}`，只有下面这些需要单独写：
 # - 美国专有方法：默认语言（中文）下调不通，示例必须显式切语言
-# - 返回代理对象的 unique：得写成 `faker.unique.name()`
+# - `unique` / `optional`：**从来不是模板可达的代理**（2026-10-16 对抗验证实测：
+#   `_BoundMethod` 从不暴露代理对象的属性，`${faker.unique()}` / `${faker.unique.name()}`
+#   在两个版本上都报错）。原来这里写的「得写成 `faker.unique.name()`」是**错的**，已删。
 
 _EXAMPLES: dict[str, str] = {
     "ein": '${faker("en_US").ein()}',

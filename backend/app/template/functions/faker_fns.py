@@ -123,8 +123,22 @@ _BINARY_MAX_BYTES = 65536
 # 后果闭环已实测：`${faker.items()[0][1].seed_instance(42)}` 会把**全进程共享**的
 # Faker 单例钉死，同进程后续所有 `${faker.*}` 输出变成固定序列且不可回滚
 # （独立进程重跑逐字相同）——正是 `_SEEDING` 那段注释说要防的事。
-# 其余 8 个只在"当值"时可取（渲染成一个 repr），不可调用，无下钻路径；
-# 一并拦掉是为了让这个集合与文档承诺**一一对应**，不再留"看起来隐藏、其实可达"的缝。
+# ⚠️ 别以为"只有 items 可调用"——2026-10-16 对抗验证实测，`provider` 是**第二条
+# **独立的 Generator 通道**（修复前的树上逐条复现过）：
+#
+#     ${faker.provider('faker.providers.person')}                -> <Provider object>
+#     ${faker.provider('faker.providers.person').generator}      -> <Generator object>
+#     ${faker.provider('faker.providers.person').generator.seed_instance}  -> <bound method …>
+#     ${faker.provider('faker.providers.person').generator.random}         -> <random.Random …>
+#
+# 本集合里的 `provider` 就是为此加的。其余几个只在"当值"时可取（渲染成一个 repr），
+# 没有下钻路径；一并拦掉是为了让这个集合与文档承诺**一一对应**，
+# 不再留"看起来隐藏、其实可达"的缝。
+#
+# ⚠️ 但**不要**把这份注释当成安全证明：它描述的是 Faker 30.6.0 的现状。
+# 上游若新增一个返回 Generator 的成员，这里的名单不会自动跟上 ——
+# `tests/test_faker_doc.py` 有一条**硬编码的**危险名单钉子（不迭代 BLOCKED），
+# 那是防"名单被删小"的；防"上游新增"仍需人工复核。
 #
 # ⚠️ `locale` **不在**这里：它是文档化的属性（`${faker.locale}` → 'zh_CN'），
 # 由 `faker_locale_entries()` 单独出条目，拦掉会打断真实功能。
