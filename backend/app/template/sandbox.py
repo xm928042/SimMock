@@ -43,7 +43,13 @@ _READONLY_CONTAINER_ATTRS = frozenset({"count", "index", "copy"})
 
 
 def _is_mutable_container(obj: Any) -> bool:
-    """list / set（可变内建容器）。同 `_is_mapping`，只碰 `type(obj)`。"""
+    """list / set（可变内建容器）。同 `_is_mapping`，只碰 `type(obj)`。
+
+    ⚠️ 已知边界：`bytearray` / `deque` / `array.array` 也是可变的，但不在判据里。
+    当前**不可达**（它们进不了 ctx：`vars` 来自 DB JSON、`$set` 造不出、
+    faker 不返回、`request.*` 全来自 JSON 解析），所以没有实际缺口；
+    记在这里是为了下次有人扩展 ctx 来源时知道这里要跟着看（2026-10-16 全局审计）。
+    """
     return issubclass(type(obj), (list, set))
 
 

@@ -420,6 +420,22 @@ _HEADER_KNOWN_PREFIX = ("vars.interface.", "vars.global.")
 _HEADER_FN_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*[.(]")
 _HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
 
+#: **平台自己必须掌控**的响应头名：用户设了会破坏响应完整性。
+#:
+#: 2026-10-16 全局审计：这里原来只挡 CR/LF（防注入），没有名字黑名单 ——
+#: 用户把 Stub 响应头设成 `Content-Length: 3` 时，Starlette 会**照它发**（实测
+#: `Response(content='x'*10, headers={'Content-Length':'3'}).raw_headers` 里就是 3），
+#: 于是响应体被截断或客户端挂起。
+#:
+#: 处理方式与 CR/LF 一致（**跳过该头 + warning**），不 500：这是用户自伤，
+#: 且手册 §6.2 已写明"这类头由平台掌控，用户设了会被忽略"。
+_HEADER_NAME_DENY = frozenset({
+    "content-length",     # 设错 → 响应体被截断/客户端挂起
+    "transfer-encoding",  # 与 uvicorn 的分块编码冲突
+    # hop-by-hop 头（RFC 7230 §6.1）：不该由应用层设置
+    "connection", "keep-alive", "upgrade", "proxy-connection", "te", "trailer",
+})
+
 
 def _header_expr_known(expr: str) -> bool:
     """单个占位符内层表达式是否“已知”（可渲染）。
@@ -475,6 +491,11 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     ks = str(key)
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        return None
+    if ks.strip().lower() in _HEADER_NAME_DENY:
+        # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
+        # 跳过并记 warning。与 CR/LF 同一处置口径（不 500）。
+        logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
         return None
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）

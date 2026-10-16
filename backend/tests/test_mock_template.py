@@ -284,3 +284,38 @@ def test_valid_json_template_is_unaffected() -> None:
     assert render_body_with_fallback(
         "${request.json.n}", _body_ctx(), is_json_mode=False
     ) == "1"
+
+
+# ---------------------------------------------------------------------------
+# 平台掌控的响应头名（2026-10-16 全局审计：原来只挡 CR/LF，没有名字黑名单）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", [
+    "Content-Length", "content-length", "CONTENT-LENGTH",   # 大小写不敏感
+    "Transfer-Encoding", "Connection", "Keep-Alive", "Upgrade",
+    "TE", "Trailer", "Proxy-Connection", " TE ",            # 空白容忍
+])
+def test_platform_controlled_header_names_are_skipped(key: str) -> None:
+    """平台自己掌控的响应头名必须**跳过**（返回 None = 不写入）。
+
+    ⚠️ 原来只挡 CR/LF（防注入）。实测 Starlette 会照用户给的 `Content-Length` 发字节
+    （`Response(content='x'*10, headers={'Content-Length':'3'}).raw_headers` 里就是 3），
+    于是响应体被截断或客户端挂起（2026-10-16 全局审计）。处置口径与 CR/LF 一致：
+    **跳过 + 服务端 warning**，不 500（用户自伤，手册 §6.2 已写明会被忽略）。
+    """
+    from app.routers.mock import _render_header_value
+    from app.template.context import build_default_context
+
+    ctx = build_default_context()
+    assert _render_header_value("v", ctx, 1, key) is None, key
+
+
+@pytest.mark.parametrize("key", ["X-Trace", "Content-Type", "Cache-Control",
+                                 "Set-Cookie", "X-Content-Length", "X-Transfer-Encoding"])
+def test_normal_header_names_still_pass(key: str) -> None:
+    """反方向：正常头名不许被误伤（含**只是包含**被禁子串的名字）。"""
+    from app.routers.mock import _render_header_value
+    from app.template.context import build_default_context
+
+    assert _render_header_value("v", build_default_context(), 1, key) == "v", key
