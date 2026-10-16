@@ -184,14 +184,6 @@ def apply_variant(sections: dict[str, str], spec: dict[str, Any]) -> str:
     if spec.get("compact_fn_catalog"):
         parts["protocol"] = _compact_catalog(
             parts.get("protocol", ""), spec["compact_fn_catalog"], parts.get("__scan__", ""))
-    if spec.get("template_as_object"):
-        # 把协议里「template 是字符串」的描述换成「是对象」——用来 A/B 双重编码那个改动
-        parts["protocol"] = parts.get("protocol", "").replace(
-            '{"template": "<完整模板字符串>"',
-            '{"template": {…完整的模板对象，不要写成转义后的字符串…}'
-        ).replace(
-            "template 是交付物本体",
-            "template 是交付物本体（**直接写对象**，平台会自动序列化）")
     order = spec.get("order") or DEFAULT_ORDER
     return "".join(parts.get(k, "") for k in order if k not in disable)
 

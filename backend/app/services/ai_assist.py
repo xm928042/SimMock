@@ -1041,12 +1041,6 @@ def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
                                 "explain": "", "syntax_notes": []}
         raise
     template = obj.get("template")
-    # 对象形态兼容（2026-10-16）：让模型可以把模板直接写成 **JSON 对象**而不是
-    # 「转义后的 JSON 字符串」——双重编码是模板面 **94% 格式类失败**的结构根源
-    # （见日志 A30）。这里服务端替它 json.dumps，消掉转义层。
-    # **纯增量**：原有字符串路径一字未动。
-    if isinstance(template, (dict, list)):
-        template = json.dumps(template, ensure_ascii=False, separators=(",", ":"))
     if template and isinstance(template, str):
         notes = obj.get("syntax_notes")
         return {
