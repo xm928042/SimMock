@@ -19,6 +19,49 @@ from urllib.parse import parse_qs
 from app.template.functions import build_function_namespace
 
 
+def _http_text(value: Any) -> str:
+    """把一个值渲染成**真实 HTTP 里会出现的那种字符串**。
+
+    ⚠️ bool 必须用小写 `true` / `false`：浏览器（`String(true)`）与查询串里
+    实际传的就是小写，用 Python 的 `True` 会让 `${request.query.flag == 'true'}`
+    因大小写不一致而判错 —— 而"预览能过、真跑错"正是要消灭的那类不一致。
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return ""
+    return str(value)
+
+
+def normalize_http_params(params: dict[str, Any] | None) -> dict[str, str]:
+    """把 `query` / `path_params` 归一化成**真实 HTTP 语义**：值恒为字符串。
+
+    ## 为什么必须归一化（2026-10-16 审计实测）
+
+    三条调用链的类型不一致：真跑走 `routers/mock.py::_query_dict` 与 URL 匹配
+    （值**恒为 str**），而实时预览 / AI 模板校验走 `_RequestCtx`（前端 JSON，
+    值可以是 bool / int / list）。于是**同一个模板**：
+
+        ${request.query.flag == 'true'}   真跑 'true'   预览 'false'
+        ${path.id == '42'}                真跑 'true'   预览 'false'
+
+    这是最坏的一类不一致：用户照着预览把模板写好、上线就错，而预览那一侧
+    给的是**自信的错答案**（不是报错）。在 `build_default_context` 这一个入口
+    归一化，三条链自动一致。
+
+    ⚠️ 方向是「**预览向真跑对齐**」，不是反过来：真跑的值来自真实 HTTP 请求，
+    它就是事实；预览的宽松类型只是前端 JSON 的副产品。
+    """
+    out: dict[str, str] = {}
+    for k, v in (params or {}).items():
+        if isinstance(v, (list, tuple)):
+            # HTTP 里 `?k=a&k=b` 的语义是同名取**最后一个**
+            # （与 `_query_dict` 的 `request.query_params.items()` 一致）
+            v = v[-1] if v else ""
+        out[str(k)] = _http_text(v)
+    return out
+
+
 class _CaseInsensitiveHeaders(dict):
     """大小写不敏感的 headers 容器。
 
@@ -65,7 +108,7 @@ class _RequestNs:
         self.path = path
         self.client_ip = client_ip
         self.headers = _CaseInsensitiveHeaders(headers)
-        self.query = dict(query)
+        self.query = normalize_http_params(query)
         self.body = body or ""
         # request.json：失败时为 None，不抛异常
         self.json = None
@@ -129,12 +172,12 @@ def build_default_context(
         body=body,
         client_ip=client_ip,
     )
-    ns["path"] = dict(path_params or {})
+    ns["path"] = normalize_http_params(path_params)
     # 兼容别名：手册与 system prompt 教的命名是 path_params.id，
     # 早期实现挂的是 path.{...}——两者并存，消除"教了却 unde fine d"平台缺陷
     # （2026-08-31 基准评测在 DS 上照出：multidim-03 脚本实话实说写了脚本教的
     # path_params.x，引擎却没有这个变量）
-    ns["path_params"] = dict(path_params or {})
+    ns["path_params"] = normalize_http_params(path_params)
     # 命名空间**必须**带 interface / global 两个子字典：模板里 ${vars.interface.x} /
     # ${vars.global.x} 要能在「一个变量都没有」时也解析成 Undefined（而不是在空
     # dict 上取属性炸出 CPython 原文 "'dict object' has no attribute 'interface'"）。

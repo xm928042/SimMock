@@ -1,0 +1,60 @@
+
+
+# ---------------------------------------------------------------------------
+# 三条调用链必须给出**同一个答案**（"预览通过但真跑不同"是最坏的一类不一致）
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_http_params_semantics():
+    """`query` / `path_params` 的归一化语义 = 真实 HTTP 的语义。
+
+    真跑那一侧的值来自真实 HTTP：查询串（`?k=a&k=b` 同名取**最后一个**）与 URL 匹配，
+    都是字符串。预览那一侧是前端 JSON，值可以是 bool / int / list ——
+    归一化就是把后者拉齐到前者。
+    """
+    from app.template.context import normalize_http_params
+
+    assert normalize_http_params({"flag": True}) == {"flag": "true"}
+    assert normalize_http_params({"flag": False}) == {"flag": "false"}
+    assert normalize_http_params({"n": 1}) == {"n": "1"}
+    assert normalize_http_params({"k": ["a", "b"]}) == {"k": "b"}   # 同名取最后一个
+    assert normalize_http_params({"k": []}) == {"k": ""}
+    assert normalize_http_params({"k": None}) == {"k": ""}
+    assert normalize_http_params(None) == {}
+
+
+def test_normalize_http_params_is_identity_on_real_http_values():
+    """归一化对**真实 HTTP 的值**必须恒等 —— 它只能把预览拉齐，不能改坏真跑。
+
+    真跑的值来自 `routers/mock.py::_query_dict`（`{k: v for k, v in
+    request.query_params.items()}`，恒 str）与 URL 匹配（恒 str）。
+    这条是反方向守卫：万一有人把归一化写成"把所有值转成 int"之类，真跑会被改坏。
+    """
+    from app.template.context import normalize_http_params
+
+    real = {"n": "1", "flag": "true", "q": "", "x": "a b", "zero": "0"}
+    assert normalize_http_params(real) == real
+
+
+def test_preview_and_real_run_render_identically_for_http_params():
+    """同一个模板在"预览的输入"与"真跑的输入"下必须渲染出同一个值。
+
+    ⚠️ 为什么在 `build_default_context` 这一层守：三条链（真跑
+    `routers/mock.py`、实时预览 `routers/template_tools.py::_build_ctx`、
+    AI 校验 `services/ai_assist.py::_build_validation_context`）**都走它**，
+    所以"单一入口归一化"就是三条链一致的全部理由。哪天有人绕过它自己拼 ctx，
+    这条守卫不会红 —— 但那时三链一致性就已经被破坏了，属于结构变更，得重新审。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    # 真跑：值来自真实 HTTP（恒 str）
+    real = dict(path_params={"id": "42", "flag": "true"}, query={"n": "1", "flag": "true"})
+    # 预览：值来自前端 JSON（原生类型）
+    preview = dict(path_params={"id": 42, "flag": True}, query={"n": 1, "flag": True})
+
+    for tpl in ("${path.id == '42'}", "${request.query.n == '1'}",
+                "${request.query.flag == 'true'}", "${path.id + 'x'}"):
+        a = render_text(tpl, build_default_context(**real))
+        b = render_text(tpl, build_default_context(**preview))
+        assert a == b, f"{tpl}: 真跑 {a!r} vs 预览 {b!r}"
