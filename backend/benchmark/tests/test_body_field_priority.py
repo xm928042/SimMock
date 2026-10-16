@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from app.template.context import build_default_context  # noqa: E402
 from app.template.engine import render_text  # noqa: E402
+from app.template.json_ast import render_json  # noqa: E402
 from app.template.errors import TemplateRenderError  # noqa: E402
 
 #: dict 的全部公开方法名——用户字段名撞上它们的集合
@@ -116,11 +117,38 @@ def test_vars_value_that_is_an_object() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "ns",
-    ["request.json", "request.query", "request.headers", "path", "path_params",
-     "vars.interface", "vars.global"],
-)
+#: 缺键场景的语料：`ns → (兄弟表达式, 兄弟期望值)`。
+#:
+#: ⚠️ **兄弟断言不是装饰**。只写 `pytest.raises(TemplateRenderError)` 的话，
+#: 命名空间**整个不存在**时测试照样绿 —— 2026-10-16 对抗验证实测：把 `path` /
+#: `path_params` / `vars` 从上下文里删掉，那 22 条"必须大声"的守卫**全部仍然通过**。
+#: 先证明命名空间真的在、兄弟键真的取得到，缺键报错才有判别力。
+_ABSENT_CASES: dict[str, tuple[str, str]] = {
+    "request.json": ("${request.json.other}", "1"),
+    "request.body_json": ("${request.body_json.other}", "1"),
+    "request.query": ("${request.query.other}", "1"),
+    "request.headers": ("${request.headers.other}", "1"),
+    "request.form": ("${request.form.other}", "1"),
+    "path": ("${path.other}", "1"),
+    "path_params": ("${path_params.other}", "1"),
+    "vars.interface": ("${vars.interface.other}", "1"),
+    "vars.global": ("${vars.global.other}", "1"),
+}
+
+
+def _absent_ctx(ns: str) -> dict:
+    """除 `other` 外没有任何键的上下文（`request.form` 需要 urlencoded body）。"""
+    kw = dict(
+        method="POST", path="/x", headers={"other": "1"}, query={"other": "1"},
+        body='{"other":"1"}', path_params={"other": "1"},
+        vars={"interface": {"other": "1"}, "global": {"other": "1"}},
+    )
+    if ns == "request.form":
+        kw["body"] = "other=1"
+    return kw
+
+
+@pytest.mark.parametrize("ns", sorted(_ABSENT_CASES))
 @pytest.mark.parametrize("tpl", ["${%s.items}", "${%s['items']}"])
 def test_absent_colliding_key_is_loud(ns: str, tpl: str) -> None:
     """键不存在时不能静默返回方法对象——必须报错（StrictUndefined）。
@@ -129,27 +157,20 @@ def test_absent_colliding_key_is_loud(ns: str, tpl: str) -> None:
     `__getattribute__` 落回 `dict.__getattribute__` 拿到绑定方法（非 Undefined），
     于是 `default()` 也兜不住。
     """
-    kw = dict(
-        method="POST", path="/x", headers={"other": "1"}, query={"other": "1"},
-        body='{"other":1}', path_params={"other": "1"},
-        vars={"interface": {"other": "1"}, "global": {"other": "1"}},
-    )
-    with pytest.raises(TemplateRenderError):
+    kw = _absent_ctx(ns)
+    sibling, expect = _ABSENT_CASES[ns]
+    assert render(sibling, **kw) == expect, "命名空间/兄弟键不存在 —— 这条断言失去判别力"
+    with pytest.raises(TemplateRenderError) as ei:
         render(tpl % ns, **kw)
+    assert ei.value.code == "undefined_variable"
 
 
-@pytest.mark.parametrize(
-    "ns",
-    ["request.json", "request.query", "request.headers", "path", "path_params",
-     "vars.interface", "vars.global"],
-)
+@pytest.mark.parametrize("ns", sorted(_ABSENT_CASES))
 def test_default_catches_absent_colliding_key(ns: str) -> None:
     """手册推荐的兜底写法必须真的兜得住（缺键 → Undefined → default 生效）。"""
-    kw = dict(
-        method="POST", path="/x", headers={"other": "1"}, query={"other": "1"},
-        body='{"other":1}', path_params={"other": "1"},
-        vars={"interface": {"other": "1"}, "global": {"other": "1"}},
-    )
+    kw = _absent_ctx(ns)
+    sibling, expect = _ABSENT_CASES[ns]
+    assert render(sibling, **kw) == expect
     assert render("${default(%s.items, 'FB')}" % ns, **kw) == "FB"
     assert render("${default(%s['items'], 'FB')}" % ns, **kw) == "FB"
 
@@ -245,11 +266,15 @@ def test_dict_method_call_still_works_when_key_absent() -> None:
 def test_missing_key_proxy_is_loud_as_a_value() -> None:
     """同一代理**当值用**时必须大声（不是渲染成方法对象的 repr）。"""
     kw = dict(method="POST", path="/x", headers={}, query={}, body='{"a":1}',
-              path_params={}, vars={"interface": {}, "global": {}})
+              path_params={"a": "1"}, vars={"interface": {}, "global": {}})
+    # 兄弟断言：证明 `path` / `vars.global` 真的存在（否则报错可以来自命名空间缺失）
+    assert render("${path.a}", **kw) == "1"
+    assert render("${vars.global}", **kw) == "{}"
     for tpl in ("${request.json.items}", "${request.json.items|length}",
                 "${vars.global.keys}", "${path.pop}"):
-        with pytest.raises(TemplateRenderError):
+        with pytest.raises(TemplateRenderError) as ei:
             render(tpl, **kw)
+        assert ei.value.code == "undefined_variable"
 
 
 def test_key_present_wins_over_method_even_when_called() -> None:
@@ -263,3 +288,128 @@ def test_key_present_wins_over_method_even_when_called() -> None:
     assert render("${request.json.get}", **kw) == "G"
     with pytest.raises(TemplateRenderError):
         render("${request.json.get('a')}", **kw)
+
+
+# ---------------------------------------------------------------------------
+# 求值入口必须**全部**覆盖：`|attr` 是漏过一整个入口的那次
+# ---------------------------------------------------------------------------
+
+
+def test_attr_filter_is_field_first() -> None:
+    """`|attr('x')` 必须与 `a.x` **同语义**（Mapping 上字段优先）。
+
+    ⚠️ Jinja 自带的 `do_attr` 用的是**内建 `getattr`**，既不走 `environment.getattr`
+    也不走 `getitem`。只覆盖后两者时，`|attr` 会**整个入口漏网**，而且不止撞名键：
+    `${request.json|attr('n')}` 这种普通键也一起坏掉（2026-10-16 对抗验证实测，
+    它是本次改动**唯一**的反向变差）。更糟的是 `routers/mock.py::_header_expr_known`
+    认这段表达式 —— 方法对象 repr（含**堆地址**）会**写进真实 HTTP 响应头**。
+    """
+    kw = dict(method="POST", path="/x", headers={"x-token": "TK"}, query={},
+              body='{"items":"FIELD","n":1}', path_params={"items": "P"})
+    assert render("${request.json|attr('items')}", **kw) == "FIELD"
+    assert render("${request.json|attr('n')}", **kw) == "1"
+    assert render("${path|attr('items')}", **kw) == "P"
+    assert render("${request.headers|attr('x-token')}", **kw) == "TK"
+
+
+def test_attr_filter_missing_key_is_loud() -> None:
+    """`|attr` 取不到也要**大声**，不能回退成方法对象。"""
+    kw = dict(method="POST", path="/x", headers={}, query={}, body='{"a":1}')
+    assert render("${request.json|attr('a')}", **kw) == "1"
+    with pytest.raises(TemplateRenderError) as ei:
+        render("${request.json|attr('nope')}", **kw)
+    assert ei.value.code == "undefined_variable"
+
+
+# ---------------------------------------------------------------------------
+# 模板不许有副作用：缺键代理只能转发**只读**方法
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["clear", "pop", "popitem", "update", "setdefault"])
+def test_mutating_dict_methods_are_not_reachable(method: str) -> None:
+    """可变 dict 方法不许从模板调到，且渲染后 ctx 必须**一个字节都没变**。
+
+    平台本来有 `$set` 专门表达"改 ctx"（`json_ast` 要求它必须是第一个键）。
+    放任 `d.clear()` / `d.pop()` 会让模板静默改 ctx，且**跨占位符可观察** ——
+    mock 链路先渲染响应头、再渲染 body 且用**同一个 ctx**，
+    于是写在响应头里的 `${request.json.clear()}` 会把 body 的数据静默清空。
+    """
+    kw = dict(method="POST", path="/x", headers={}, query={},
+              body='{"items":"F","a":1,"b":2}')
+    ctx = build_default_context(**kw)
+    before = json.dumps(ctx["request"].json, sort_keys=True)
+    with pytest.raises(TemplateRenderError) as ei:
+        render_text("${request.json.%s()}" % method, ctx)
+    assert ei.value.code == "undefined_variable"
+    assert json.dumps(ctx["request"].json, sort_keys=True) == before
+
+
+def test_readonly_dict_method_call_still_works() -> None:
+    """只读方法必须照旧可用 —— 收紧不能把手册 §7.2 那条一起挡掉。"""
+    kw = dict(method="POST", path="/x", headers={}, query={}, body='{"a":1}')
+    assert render("${request.json.get('missing','FB')}", **kw) == "FB"
+    # `|list` 之后走的是 json 序列化，所以是双引号
+    assert render("${request.json.keys()|list}", **kw) == '["a"]'
+    assert render("${request.json.values()|list}", **kw) == "[1]"
+
+
+# ---------------------------------------------------------------------------
+# 判据必须走 `type(obj)`：上下文里有**敌意 `__getattr__`** 的对象
+# ---------------------------------------------------------------------------
+
+
+def test_hostile_getattr_object_does_not_break_the_mapping_judgement() -> None:
+    """`${faker.*}` 的宿主对象对下划线名一律抛 AttributeError，判据不能被它带崩。
+
+    ⚠️ `ABCMeta.__instancecheck__` 会读 `instance.__class__`，所以
+    `isinstance(obj, Mapping)` 会把这个 AttributeError 从判据里抛出去 ——
+    2026-10-16 实测打挂 **344 条** faker 文档测试。判据必须只碰 `type(obj)`。
+    这条守卫是那次事故的钉子：把 `_is_mapping` 换成 `isinstance` 它必须变红。
+    """
+    kw = dict(method="POST", path="/x", headers={}, query={}, body='{"items":"F"}')
+    assert render("${request.json.items}", **kw) == "F"
+    got = render("${faker.name()}", **kw)
+    assert isinstance(got, str) and got, "faker 命名空间应仍能正常代理"
+
+
+# ---------------------------------------------------------------------------
+# `request.form` 也在矩阵里（它同样是用户可控的裸 dict）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", DICT_METHODS)
+def test_form_namespace_is_field_first_too(method: str) -> None:
+    """表单字段名撞 dict 方法时同样要取字段值。
+
+    `request.form` 是用户可控的裸 dict，曾经被漏在守卫矩阵之外
+    （对抗验证 F4）。
+    """
+    body = "&".join("%s=FORM-%s" % (m, m) for m in DICT_METHODS)
+    kw = dict(method="POST", path="/x", headers={}, query={}, body=body)
+    assert render("${request.form.%s}" % method, **kw) == "FORM-%s" % method
+    assert render("${request.form['%s']}" % method, **kw) == "FORM-%s" % method
+
+
+# ---------------------------------------------------------------------------
+# 未定义值**嵌在容器里**时也必须大声（JSON 模式曾经漏兜）
+# ---------------------------------------------------------------------------
+
+
+def test_undefined_inside_container_is_loud_in_json_mode() -> None:
+    """嵌在数组/对象里的未定义值，JSON 模式必须转成 `TemplateRenderError`。
+
+    ⚠️ 顶层未定义由 `eval_expression` 主动触发 `str()` 就报错了；但 `${[nope_var]}`
+    这种嵌在容器里的，`isinstance(result, Undefined)` 为假，要到**序列化**时才炸。
+    文本模式在 `render_text` 里有 `except UndefinedError` 兜底，**JSON 模式没有** ——
+    裸 `UndefinedError` 逃出请求处理函数（`mock.py` 只 catch `TemplateRenderError`），
+    响应退化成 internal_error 通用体**且 write_log 不执行**（那次请求在调用日志里查不到）。
+    """
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={}, body='{"a":1}')
+    for tpl in ('{"v":"${[nope_var]}"}', '{"v":"${[request.json.nope]}"}',
+                '{"v":"${[vars.global.nope]}"}'):
+        with pytest.raises(TemplateRenderError) as ei:
+            render_json(tpl, ctx)
+        assert ei.value.code == "undefined_variable"
+    # 正常路径不受影响
+    assert json.loads(render_json('{"v":"${[request.json.a, 2]}"}', ctx)) == {"v": [1, 2]}

@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from jinja2 import StrictUndefined
+from jinja2 import StrictUndefined, pass_environment
 from jinja2.exceptions import (
     SecurityError,
     TemplateSyntaxError,
@@ -38,6 +38,29 @@ def _is_mapping(obj: Any) -> bool:
     走 `type(obj)` 只碰类、不碰实例，对任何自定义 `__getattr__` 都免疫。
     """
     return issubclass(type(obj), Mapping)
+
+
+#: 缺键时**允许**落到真方法的 dict 方法：**只读**的那些。
+#:
+#: ## 为什么必须收成白名单
+#:
+#: `_MissingKey.__call__` 的转发本意只有一个：保住手册 §7.2 教的
+#: `default(vars.my_ns, {}).get('k', 'N/A')`。但"转发到真方法"会把**可变**方法
+#: 一起放进来，于是模板能改 ctx，而且**跨占位符可观察**（2026-10-16 对抗验证实测）：
+#:
+#:     ${request.json.pop('a')}|${request.json}   ->  '1|{"items": "FIELD", "b": 2}'
+#:     ${request.json.clear()}                   ->  ctx 的 request.json 变空
+#:
+#: 平台本来有 `$set` 专门表达"改 ctx"（`json_ast` 要求它必须是第一个键），
+#: 这条路径**绕过了 `$set`**。实测后果：mock 链路先渲染响应头、再渲染 body 且**同一个 ctx**，
+#: 于是 `${request.json.clear()}` 写在响应头里，会把 body 的数据静默清空。
+#:
+#: ## 为什么收紧的代价是 0
+#:
+#: 全仓扫描所有 `${...}` 表达式里对 dict 方法的属性调用：**只有 `.get(...)`**
+#: （`clear` / `pop` / `popitem` / `update` / `setdefault` 各 0 处，含手册、文档、
+#: 前端与全部测试）。被挡掉的写法一律变成**大声**报错（`undefined_variable`），不是静默。
+_READONLY_FALLBACKS = frozenset({"get", "keys", "values", "items", "copy"})
 
 
 class _MissingKey(StrictUndefined):
@@ -90,8 +113,10 @@ class _MissingKey(StrictUndefined):
         return super().__getattr__(name)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        if callable(self._fallback):
-            return self._fallback(*args, **kwargs)
+        fb = self._fallback
+        # 只转发**只读**方法（见 `_READONLY_FALLBACKS`）：可变方法会让模板静默改 ctx。
+        if callable(fb) and getattr(fb, "__name__", None) in _READONLY_FALLBACKS:
+            return fb(*args, **kwargs)
         return super().__call__(*args, **kwargs)
 
 
@@ -195,6 +220,34 @@ _SAFE_ENV = MockSandboxedEnvironment(
 def get_env() -> MockSandboxedEnvironment:
     """获取全局共享的沙箱环境。"""
     return _SAFE_ENV
+
+
+@pass_environment
+def _do_attr(environment: "MockSandboxedEnvironment", obj: Any, name: Any) -> Any:
+    """`|attr('x')` 与 `a.x` **同语义**（Mapping 上字段优先）。
+
+    ⚠️ Jinja 自带的 `do_attr` 用的是**内建 `getattr`**，不走 `environment.getattr`，
+    于是 `|attr` 成了字段优先的唯一缺口（2026-10-16 对抗验证实测）：
+
+        ${request.json|attr('items')}  ->  '<built-in method items of dict object at 0x...>'
+
+    同一个静默错值，而且 `routers/mock.py::_header_expr_known` 认这段表达式，
+    错值（连**堆地址**一起）会**写进真实 HTTP 响应头**——正是本次修复要消灭的那条路径。
+    `map(attribute=)` / `selectattr` / `groupby` / `sort(attribute=)` 走的是
+    `environment.getattr`，本来就没问题；缺的只有 `do_attr` 这一个函数。
+
+    非 Mapping 对象交回 `environment.getattr`（= 沙箱 `is_safe_attribute` 检查），
+    语义与 Jinja 原实现一致，没有放宽。
+    """
+    try:
+        name = str(name)
+    except UnicodeError:
+        return environment.undefined(obj=obj, name=name)
+    return environment.getattr(obj, name)
+
+
+#: 覆盖 Jinja 自带的 `attr` 过滤器（`do_attr`）。理由见 `_do_attr` 的 docstring。
+_SAFE_ENV.filters["attr"] = _do_attr
 
 
 def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:

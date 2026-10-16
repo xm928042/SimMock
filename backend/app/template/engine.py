@@ -28,6 +28,7 @@ from app.template.budget import begin_render, check_budget, end_render
 from app.template.errors import TemplateRenderError, friendly_undefined_error
 from app.template.sandbox import eval_expression
 from jinja2.exceptions import SecurityError, UndefinedError
+from jinja2.runtime import Undefined
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +113,24 @@ def _json_default(value: Any) -> Any:
         return sorted(value, key=str)
     if isinstance(value, uuid.UUID):
         return str(value)
+    # 嵌套在容器里的未定义变量走到了**序列化边界**。
+    #
+    # 为什么单独拦它（2026-10-16 对抗验证实测）：`${nope_var}` 这种**顶层**未定义
+    # 由 `eval_expression` 主动触发 `str()` 就报错了；但 `${[nope_var]}` /
+    # `{"v":"${[request.json.nope]}"}` 这类**嵌在容器里**的，`eval_expression`
+    # 返回的是一个 list（`isinstance(result, Undefined)` 为假），要到序列化时才炸。
+    # 文本模式在 `render_text` 里有 `except UndefinedError` 兜底，**JSON 模式没有** ——
+    # 于是裸 `UndefinedError` 逃出请求处理函数（`mock.py` 只 catch `TemplateRenderError`），
+    # 响应退化成 internal_error 通用体，**且 write_log 不执行**（那次请求在调用日志里
+    # 查不到）。`dumps_safe` 是两个调用方共用的单一出口，在这里拦住才是一次性修好。
+    if isinstance(value, Undefined):
+        name = getattr(value, "_undefined_name", None)
+        raise TemplateRenderError(
+            "undefined_variable",
+            f"模板里引用了不存在的变量「{name}」。"
+            f"它嵌在数组/对象里，求值那一步不会报错，要到序列化时才发现——"
+            f"请检查名字拼写，或用 default() 兜底。",
+        )
     # 最后一环：未知对象退化成 repr 文本，绝不抛异常
     return str(value)
 
