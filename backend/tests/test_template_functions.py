@@ -599,3 +599,51 @@ def test_bomb_message_does_not_mislabel_a_repeat_as_a_power() -> None:
     msg = str(ei.value)
     assert "幂运算" not in msg, f"文案把重复误标成幂运算：{msg}"
     assert "重复" in msg, f"文案丢掉了真实病因：{msg}"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "'a' * (2 * 50000000)",
+        "[0] * (2 * 5000000)",
+        "'a' * (100000 * 100000)",
+        "request.json.s * (2 * 50000000)",
+        "('a' * 1000) * (2 * 5000000)",
+    ],
+)
+def test_sequence_times_numeric_product_is_still_rejected(expr: str) -> None:
+    """序列 × **数字表达式**仍须被拒：内层纯数字不是外层的免罪符。
+
+    回归（第 15 轮我自己引入，被对抗验证实测推翻）：`_repeat_reason_loose` 里
+    `if _fold(seq_node) is not None: continue` 修掉了"内层纯数字乘法被误杀"，
+    但同时删掉了旧版**偶然**兜住这一族的唯一路径 —— 旧版靠 `ast.walk` 访问内层
+    `2 * 50000000` 并把它误判成"未知序列"拒掉，外层才跟着被拒。
+
+    实测（`render_text`，真实渲染路径）：
+      `${[0] * (2 * 5000000)}` 旧 = 0.000s/48MB 拒绝 → 新 = 23.7s/3531MB 才被
+      输出上限拦下 —— **成本已经付完**（GIL 全程占用，正是这道闸存在的理由）。
+    根因：`_fold` 对 `Mult` 套用了 `_FOLD_MAX_ABS`（因子 ≤ 10000 才折），
+    于是 `2 * 50000000` 折不出来 → `_seq_kind_and_len` 看不见外层规模。
+    """
+    from app.template.sandbox import find_syntax_error
+
+    assert find_syntax_error(expr) is not None, f"{expr} 应当被拒（序列 × 数字表达式仍是炸弹）"
+
+
+@pytest.mark.parametrize(
+    "expr, expect",
+    [
+        ("'a' * (20000 * 2)", "a" * 40000),      # 40000 < 上限 1e7 → 本就该放行
+        ("100000 * 100000 * 100000", 10**15),    # 纯数字链式，结果 O(1)
+        ("True * 100000", 100000),               # bool 也是数字
+    ],
+)
+def test_numeric_product_forms_are_not_rejected(expr: str, expect) -> None:
+    """反方向：把"序列 × 数字表达式"收回来时，不许把这些一并误杀。
+
+    - `'a' * (20000 * 2)` = 40000 字符，远在上限内（对抗验证也确认这条是"修对了"）；
+    - 链式纯数字与 bool 乘法结果是数字，规模 O(1)。
+    """
+    from app.template.sandbox import eval_expression
+
+    assert eval_expression(expr, build_default_context()) == expect

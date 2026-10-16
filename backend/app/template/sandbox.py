@@ -545,6 +545,8 @@ def find_syntax_error(expr: str) -> str | None:
 
 #: `**` 闸：估算出的**结果规模**上限（位）。
 _POW_MAX_RESULT_BITS = 1_000_000
+#: `Mult` 折叠的**结果**上界 —— 与 `_FOLD_MAX_ABS`（因子上界）不同，见 `_fold`。
+_FOLD_MAX_RESULT = 10**12
 #: 重复闸：字符串按**字符数**、列表/元组按**元素数**（Jinja 会把字面量重复**常量折叠**
 #: 进生成源码，成本 ≈1 KB/元素，比字符串贵约三个数量级 —— 见 `_repeat_reason`）。
 _REPEAT_MAX_CHARS = 10_000_000
@@ -613,9 +615,17 @@ def _fold(node: ast.AST) -> int | float | None:
             if isinstance(node.op, ast.Sub):
                 return a - b
             if isinstance(node.op, ast.Mult):
-                if abs(a) > _FOLD_MAX_ABS or abs(b) > _FOLD_MAX_ABS:
-                    return None
-                return a * b
+                # ⚠️ 乘法折叠的**成本是 O(1)**（与 `**` 完全不同：`10**100000000`
+                #    折一下 302 秒），所以这里**不该**套用 `_FOLD_MAX_ABS`（因子上界）。
+                #    第 15 轮实测：`_fold(2 * 50000000)` 因 50000000 > 10000 折不出来
+                #    → `_seq_kind_and_len` 看不见 `'a' * (2 * 50000000)` 的规模
+                #    → `_repeat_reason` 漏判，只剩 loose 里"内层纯数字被误杀"这条
+                #    **偶然**路径兜着；那个误杀一修，整条表达式就放行了
+                #    （`render_text("${[0] * (2 * 5000000)}")`：0.000s/48MB 拒绝
+                #      → 23.7s/3531MB 才被输出上限拦下，成本已付完）。
+                #    判据改成看**结果量级**：折得出就折，量级失控才放弃。
+                r = a * b
+                return r if abs(r) <= _FOLD_MAX_RESULT else None
             if isinstance(node.op, ast.Div):
                 return a / b
         except Exception:  # noqa: BLE001 —— 折叠失败就当折不了
@@ -703,6 +713,11 @@ def _repeat_reason_loose(node: ast.BinOp) -> str | None:
         #    "长度未知的序列"拒了（第 15 轮实测：da2f8f1 放行 20002 / 7341757 拒绝；
         #    `request.json.amount * 100000` 这类**真未知类型**仍拒，见下方说明）。
         if _fold(seq_node) is not None:
+            continue
+        # `_fold` **有意**排除 bool（`True` 当 1 参与规模估算容易出错），但 bool 也是
+        # 数字：`True * 100000` = 100000，不分配序列内存（第 15 轮对抗验证实测
+        # `True * 100000` / Jinja 的 `true * 100000` 都被误判成"未知序列"）。
+        if isinstance(seq_node, ast.Constant) and isinstance(seq_node.value, bool):
             continue
         inner = _seq_kind_and_len(seq_node)
         if inner is None:
