@@ -176,12 +176,31 @@ def _to_string(value: Any) -> str:
 #: → 守卫整条不执行 → 200 且 `$if` 分支原样泄漏。全表扫描的结论是：**不可打印类别 =
 #: {Cc, Cf, Cs, Co, Cn, Zl, Zp, Zs}，加上 Mn/Me（组合记号）与四个 Hangul 填充符，
 #: 就是完整清单** —— 没有第三类缺口。
-_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Zs", "Zl", "Zp", "Mn", "Me"})
-_INVISIBLE_EXTRA = frozenset({"\u115f", "\u1160", "\u3164", "\uffa0"})
+_INVISIBLE_EXTRA = frozenset({
+    "\u115f", "\u1160", "\u3164", "\uffa0",   # Hangul / 半角 Hangul 填充符
+    "\u2800",                                    # BRAILLE PATTERN BLANK（渲染为完全空白）
+})
 
 
 def _is_invisible(ch: str) -> bool:
-    return ch in _INVISIBLE_EXTRA or unicodedata.category(ch) in _INVISIBLE_CATEGORIES
+    """这个字符在屏幕上是"看不见"的吗？
+
+    ⚠️ 三层并集（2026-10-17 第 10 轮审计 P1-4，**第一版只写了 `isprintable()` 是不够的**）：
+
+    1. `not ch.isprintable()` —— Python 自己维护、随 Unicode 版本更新的判据，覆盖
+       `{Cc, Cf, Cs, Co, Cn, Zl, Zp}` 以及除 ASCII 空格外的 `Zs`（清单版曾漏 `U+2800`
+       空白盲文格，而注释里写着含 `Cs` 代码里却没有）。
+    2. `ch.isspace()` —— **ASCII 空格** `' '.isprintable()` 是 **True**，但它显然不可见
+       （第一版漏了它，被自己的守卫当场抓到）。
+    3. `Mn`/`Me`（组合记号）+ `_INVISIBLE_EXTRA`（几个"能打印但渲染空白"的填充符）——
+       `isprintable()` 对它们同样是 True。
+    """
+    return (
+        (not ch.isprintable())
+        or ch.isspace()
+        or unicodedata.category(ch) in ("Mn", "Me")
+        or ch in _INVISIBLE_EXTRA
+    )
 
 
 def strip_leading_invisibles(text: str) -> str:

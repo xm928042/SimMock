@@ -1842,7 +1842,16 @@ def _json_value_end(text: str, i: int) -> int:
         while j < n:
             c = text[j]
             if c == '"':
-                j = _json_value_end(text, j)
+                nj = _json_value_end(text, j)
+                # ⚠️ **必须防"无进展"**（2026-10-17 第 10 轮审计 P0-1，我上一轮引入的**死循环**）：
+                # 未闭合字符串时上面那支现在 `return i`（= 原样返回起点），于是这里
+                # `j = nj` 不动 → `continue` → 又进同一个 `"` → **无限循环**。
+                # `_shield_raw_regions` 只被 `lint_template` 调，而它在 async 端点里
+                # **同步直调** → 一次请求就能把整个事件循环卡死（实测 3 种形态全挂）。
+                # 判不了就不屏蔽（与本项目"漏判方向必须大声"的口径一致）。
+                if nj <= j:
+                    return i
+                j = nj
                 continue
             if c in "{[":
                 depth += 1

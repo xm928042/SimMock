@@ -566,6 +566,7 @@ _INVISIBLE_CHARS = [
     "\u034f",                                # 组合字素连接符
     "\ufe0f",                                # 变体选择符
     "\u115f", "\u1160", "\u3164", "\uffa0",  # Hangul / 半角 Hangul 填充符
+    "\u2800",                                # BRAILLE PATTERN BLANK（渲染完全空白）
     "\x00", "\x1f",                         # 控制字符
     "\t", "\n", " ", "\u00a0", "\u3000",   # 各类空白
 ]

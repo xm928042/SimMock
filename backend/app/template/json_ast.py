@@ -180,8 +180,13 @@ def _norm_directive_key(key: str) -> str:
     # `"\u200c$if"`（ZWNJ）/ `"\xad$if"`（软连字符）归一化后不以 `$` 开头 → 早退 →
     # 引擎当普通数据原样输出，三处一致地静默）。
     _key = strip_invisibles(key)
+    # ⚠️ 顺序：`NFKC → strip → casefold → translate`（2026-10-17 第 10 轮审计 P1-5）。
+    # 原来 translate 在 casefold **之前** —— 于是"自身不在表里、但 casefold 后落进表键"的
+    # 字符永远折不到：`$Ɪf`（U+A7AE，`ɪ` 的**大写**）casefold 后是 `$ɪf`，可表是在
+    # casefold 之前查的 → 漏网 → 引擎静默当数据、`$then` 内容被丢掉（实测 200）。
+    # 表里已经收了的同形字，它自己的大写形态反而漏 —— 一次换序修掉整类。
     return (
-        unicodedata.normalize("NFKC", _key).translate(_HOMOGLYPHS).strip().casefold()
+        unicodedata.normalize("NFKC", _key).strip().casefold().translate(_HOMOGLYPHS)
     )
 
 

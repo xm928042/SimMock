@@ -2055,3 +2055,47 @@ def test_unpaired_raw_value_does_not_shield_the_rest_of_the_template() -> None:
     assert lint_template(tpl), "值区间判不了时把后面整篇都屏蔽了（真错被吞）"
     # 反方向：值区间**能**判出来时，值里的东西照旧不报
     assert lint_template('{"$raw": {"a": "${my_fn()}"}}') is None
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$raw": ["x',                        # $raw 值是数组、里面字符串未闭合
+    '{"$raw": {"a": "unterminated',        # 对象里字符串未闭合
+    '{"$raw": {"a": {"b": "x',             # 嵌套
+    '{"$raw": "x',                         # 顶层字符串未闭合
+])
+def test_raw_shielding_never_hangs(tpl: str) -> None:
+    """`_json_value_end` 遇到未闭合字符串时**必须终止**（第 10 轮审计 P0-1）。
+
+    ⚠️ 我第 8 轮把"未闭合字符串"的返回从 `n` 改成 `i`（不屏蔽），但容器分支里
+    `j = _json_value_end(text, j)` 会**返回同一个 j** → `continue` → 又进同一个 `"` →
+    **无限循环**。`_shield_raw_regions` 只被 `lint_template` 调，而它在 async 端点里
+    **同步直调** → 一次请求就能把整个事件循环永久卡死（实测 3 种形态全挂）。
+    修法：递归调用无进展（`nj <= j`）就返回起点（不屏蔽）。
+
+    ⚠️ 用**线程 + 超时**断言，别让守卫自己把测试套件挂死。
+    """
+    import threading
+
+    from app.services.ai_assist import lint_template
+
+    done: list = []
+    th = threading.Thread(target=lambda: done.append(lint_template(tpl)), daemon=True)
+    th.start()
+    th.join(5.0)
+    assert not th.is_alive(), f"lint_template 在 {tpl!r} 上挂死了（死循环）"
+    assert done == [None] or done, done
+
+
+@pytest.mark.parametrize("key", ["$Ɪf", "$Ɩf", "$Ɨf"])
+def test_uppercase_forms_of_tabled_homoglyphs_are_caught(key: str) -> None:
+    """表里已收同形字的**大写形态**也要拦（第 10 轮审计 P1-5）。
+
+    ⚠️ 归一化链原来是 `NFKC → translate(表) → strip → casefold` —— 表在 casefold
+    **之前**查，于是"自身不在表里、但 casefold 后落进表键"的字符永远折不到：
+    `$Ɪf`（U+A7AE，`ɪ` 的大写）casefold 后是 `$ɪf`，可表已经查过了 → 漏网 →
+    引擎静默当数据、`$then` 内容被丢掉（实测 200）。换序成
+    `NFKC → strip → casefold → translate` 一次修掉整类。
+    """
+    from app.template.json_ast import looks_like_directive_typo
+
+    assert looks_like_directive_typo(key), key

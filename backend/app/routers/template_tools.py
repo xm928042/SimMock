@@ -771,6 +771,35 @@ def _walk_validate(
                 )
         return
     if isinstance(node, dict):
+        from app.services.ai_assist import _dropping_directive
+
+        # ⚠️ 这一段必须放在 dict 分支**最前面**（2026-10-17 第 10 轮自查）：
+        # `$raw` 与别的指令并列时，引擎**一律忽略后者**（实测 `{"$raw": 1, "$switch": 5}`
+        # → `1`、`{"$raw": 1, "$set": 5}` → `1`，全部 200）—— 所以那些形状判据全是**死判据**，
+        # 只有"兄弟键被静默丢掉"这条成立。lint 侧第 7 轮已经这么做了
+        # （三个扫描器都 `if "$raw" in node: return None`），validate 侧一直落后 →
+        # 同一模板两侧口径分歧、而引擎 200。
+        # 指令与兄弟键并列 → 兄弟被静默丢掉（第 6 轮审计 F8 补的规则）
+        _drop = _dropping_directive(node)
+        if _drop is not None:
+            _extra = [k for k in node if not str(k).startswith("$")]
+            if _extra:
+                _names = "、".join(f"`{k}`" for k in _extra[:3])
+                issues.append(ValidateIssue(
+                    level="error", code="sibling_key_dropped",
+                    message=(
+                        f"指令与普通键并列（{_names}）：引擎遇到 `{_drop}` 会**直接返回它的"
+                        "结果**，同一对象里的其它键被静默丢掉且不报错"
+                    ),
+                    path=path,
+                ))
+            if _drop == "$raw":
+                # ⚠️ `$raw` 的**兄弟子树整个不求值**（引擎立刻返回 `$raw` 的值）——
+                # 别再往下走（2026-10-17 第 8 轮审计 ⑤）：lint 侧早就是这么做的
+                # （`_find_orphan_branch_keys` / `_find_set_not_first` 都 `return None`），
+                # 而 validate 还在走，于是同一模板 **lint 说 A、validate 说 B**，
+                # 而引擎 200 —— 编辑器为一份能跑的模板画红线。
+                return
         # ⚠️ **条件串**（`$if` / `$switch[].$if` 的值）是**裸表达式**、没有 `${}`，
         # 所以字符串节点那条扫描覆盖不到它们。而它们同样会因裸 `faker.<方法>` 报错
         # （条件位置走 `bool(包装对象)` —— 引擎侧已补 `__bool__` 让它大声）
@@ -898,8 +927,6 @@ def _walk_validate(
         # 递归版返回的是"整棵树里第一个命中"，没有位置信息 —— 在每个节点上调用它，
         # 会得到**重复上报**且 `path` 全指向根（我自己先写错了一版，实测报出
         # `$.$else` 与 `$.$switch[0].$then.$else` 两条同指一个缺陷）。
-        from app.services.ai_assist import _dropping_directive
-
         if not _in_switch_branch:
             if "$then" in node and "$if" not in node:
                 issues.append(ValidateIssue(
@@ -953,28 +980,6 @@ def _walk_validate(
                 ),
                 path=f"{path}.$set",
             ))
-        # 指令与兄弟键并列 → 兄弟被静默丢掉（lint 侧早就有这条，validate 侧一直没有，
-        # 于是**编辑器里看不到红线**，只有 AI 生成回路才拦 —— 第 6 轮审计 F8）
-        _drop = _dropping_directive(node)
-        if _drop is not None:
-            _extra = [k for k in node if not str(k).startswith("$")]
-            if _extra:
-                _names = "、".join(f"`{k}`" for k in _extra[:3])
-                issues.append(ValidateIssue(
-                    level="error", code="sibling_key_dropped",
-                    message=(
-                        f"指令与普通键并列（{_names}）：引擎遇到 `{_drop}` 会**直接返回它的"
-                        "结果**，同一对象里的其它键被静默丢掉且不报错"
-                    ),
-                    path=path,
-                ))
-            if _drop == "$raw":
-                # ⚠️ `$raw` 的**兄弟子树整个不求值**（引擎立刻返回 `$raw` 的值）——
-                # 别再往下走（2026-10-17 第 8 轮审计 ⑤）：lint 侧早就是这么做的
-                # （`_find_orphan_branch_keys` / `_find_set_not_first` 都 `return None`），
-                # 而 validate 还在走，于是同一模板 **lint 说 A、validate 说 B**，
-                # 而引擎 200 —— 编辑器为一份能跑的模板画红线。
-                return
         for k, v in node.items():
             # $set / $if / $switch 的子节点也要继续走，否则嵌套在指令里的
             # 业务键校不到——但要走到「逻辑子树」而不是指令字面值本身：

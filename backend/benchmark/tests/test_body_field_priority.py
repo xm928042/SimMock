@@ -674,3 +674,53 @@ def test_bare_placeholders_inside_arrays_are_not_keys(tpl: str, expect: dict) ->
                                 body=json.dumps({"a": 1, "b": 2}))
     out = render_body_with_fallback(tpl, ctx, is_json_mode=True)
     assert json.loads(out) == expect, f"{tpl} -> {out}"
+
+
+@pytest.mark.parametrize("value", [
+    '"用 $${ 转义"',          # 平台文档教的字面量转义
+    '"写 ${ 开头"',            # 未配对的 ${
+    '"50% off ${price"',      # 未配对 + 后面还有键
+    '"${1}"',                 # 正常值占位符
+])
+def test_unpaired_placeholder_in_a_value_does_not_break_the_fallback(value: str) -> None:
+    """**值**里的 `$${` / 未配对 `${` 不许把模板判成 500（第 10 轮审计 P0-2）。
+
+    ⚠️ 我第 8 轮把"未配对的 `${`"当成"静态判不了"→ 一刀切拒绝回退，于是
+    `{"a": ${1}, "note": "用 $${ 转义"}` 这种**渲染完全正确**的模板被误杀（基线 200）。
+    引擎的语义是：`$${` 是**转义**、未配对的 `${` **当字面量** —— 占位符识别必须与它同口径
+    （现在直接用引擎的 `scan_placeholders`）。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    body = '{"a": ${request.json.n}, "b": ' + value + ', "z": 2}'
+    out = render_body_with_fallback(body, ctx, is_json_mode=True)
+    assert "secret" not in out
+    assert json.loads(out)["a"] == 1, out
+
+
+@pytest.mark.parametrize("value", [
+    # ⚠️ 这两条是审计报告里的**原始字符串**，已实测：旧版（b6f68d3）返回 200 且响应体里
+    # 带着 `"$then": {"secret": 1}`（泄漏），新版 500 —— 所以这条守卫**可证明**能抓住旧行为。
+    # 我第一版自己编的三条形态在旧版上**也是 500**（不构成泄漏），那样守卫就失去判别力了。
+    '"$${\\"',                                  # $${ 转义 + 转义引号
+    '"say $${ then \\"hi\\""',                 # 自然写法（值里同时有 $${ 与转义引号）
+])
+def test_escape_families_cannot_hide_a_directive_key(value: str) -> None:
+    """`$${` / `\${` 两族不许让扫描器失同步、把 `$if` 漏掉（第 10 轮审计 P1-3）。
+
+    ⚠️ 手写第二份占位符词法器是这一族反复出问题的根因：扫描器在 `$${` 的**第二个** `$`
+    上调 `_skip_placeholder`，进入一段引擎根本不当占位符看的区域，从此失同步 →
+    后面的 `$if`/`$then` 一个都扫不到 → **200 且 `$if` 守着的分支原样泄漏**。
+    改用引擎的 `scan_placeholders` 当单一真源后两族都堵住。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    body = ('{"a": ${request.json.n}, "b": ' + value
+            + ', "$if": "false", "$then": {"secret": 1}}')
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(body, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error"
