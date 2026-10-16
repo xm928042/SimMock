@@ -40,6 +40,48 @@ _REMOVE = object()
 
 _RESERVED_KEYS = {"$set", "$if", "$then", "$else", "$switch", "$raw"}
 
+#: 常见**误写**的指令名 → 正确写法。写在报错里，让用户/模型一步改对。
+#:
+#: `$repeat` 单独列出来的原因：**前端编辑器曾把它高亮成合法指令**、hover 还弹
+#: "Mock API Platform 指令"（`tplCompletionProvider.ts` / `TemplateEditor.vue`），
+#: 于是模型/用户被主动引导去写它，而引擎里根本没有这个指令 ——
+#: 写出来会被**原样当普通键输出**（2026-10-16 全局审计实测）。
+_DIRECTIVE_TYPOS = {
+    "$repeat": '数组循环要写成 ["${repeat(数组, as=\'x\')}", 元素...]（数组首元素是 ${repeat(...)}，不是 $repeat）',
+    "$Repeat": '指令名区分大小写，正确写法见手册 §7',
+    "$swtich": "拼写应为 `$switch`",
+    "$iff": "拼写应为 `$if`",
+    "$raww": "拼写应为 `$raw`",
+}
+
+
+def _reject_unknown_dollar_keys(obj: dict[str, Any], path: str) -> None:
+    """对象里**以 `$` 开头但不是已知指令**的键，一律报错。
+
+    ## 为什么必须报错（2026-10-16 全局审计实测）
+
+    原来这类键会落进"普通字段"分支被**原样输出**，于是：
+
+        {"$repeat": 3, "a": 1}                      ->  '{"$repeat": 3, "a": 1}'   （200，静默）
+        {"$swtich": [{"$if":"true","$then":1}], "b": 2}
+                                                    ->  '{"$swtich": [1], "b": 2}'
+                                                       （内层 $if 被求值了 = **半执行**）
+
+    名字写错不报错、给出错误的值 —— 正是这一路在消灭的那类缺陷。而 `$` 前缀在本平台
+    是**保留前缀**（指令位置），所以"未知 `$` 键"只能是笔误，没有"合法的普通 `$` 字段"
+    这种情形。
+    """
+    for k in obj:
+        if not isinstance(k, str) or not k.startswith("$") or k in _RESERVED_KEYS:
+            continue
+        hint = _DIRECTIVE_TYPOS.get(k)
+        tail = f" {hint}" if hint else ""
+        raise TemplateRenderError(
+            "unknown_directive",
+            f"未知指令 {k!r}。本平台支持的指令：{'、'.join(sorted(_RESERVED_KEYS))}。{tail}",
+            path=f"{path}.{k}" if path else k,
+        )
+
 
 def _render_string(s: str, ctx: dict[str, Any]) -> Any:
     """字符串节点求值。
@@ -180,6 +222,7 @@ def _eval_node(
 def _eval_object(
     obj: dict[str, Any], ctx: dict[str, Any], path: str, depth: int
 ) -> Any:
+    _reject_unknown_dollar_keys(obj, path)
     keys = list(obj.keys())
 
     # $raw 优先级最高：原样返回

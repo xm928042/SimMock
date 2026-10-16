@@ -817,3 +817,61 @@ def test_documented_function_parameter_names_match_implementation():
         if doc != real:
             bad.append(f"{e['name']}: 手册 {sig} vs 实现 {inspect.signature(fn)}")
     assert not bad, "手册签名与实现不符（教了却调不通 / 位置顺序相反）：\n  " + "\n  ".join(bad)
+
+
+# ---------------------------------------------------------------------------
+# 跨语言对账：编辑器认识的指令名必须与引擎一致
+# ---------------------------------------------------------------------------
+
+
+def _frontend_src(rel: str) -> str:
+    from pathlib import Path
+
+    p = Path(__file__).resolve().parents[2] / "frontend" / "src" / rel
+    assert p.exists(), f"找不到前端文件 {p}（守卫失去判别力）"
+    return p.read_text(encoding="utf-8")
+
+
+def test_frontend_directive_docs_match_engine_directives():
+    """前端 `DIRECTIVE_DOCS` 的指令名必须与引擎的 `_RESERVED_KEYS` **完全一致**。
+
+    ⚠️ 2026-10-16 全局审计实测：前端里有一个 `$repeat` 条目，而引擎**没有这个指令** ——
+    编辑器会在用户写 `$repeat` 时弹出"看起来像官方指令"的文档，把人引导到一个
+    引擎里不存在的名字（写出来被静默当普通键输出）。`$switch` 的签名也是**编造的**
+    （`branches` / `$default` 两个名字在任何实现里都不存在）。
+
+    两份名单跨语言、各自维护 —— 必须机械对账，否则必然漂移。
+    """
+    import re
+
+    from app.template.json_ast import _RESERVED_KEYS
+
+    src = _frontend_src("utils/tplCompletionProvider.ts")
+    block = re.search(r"const DIRECTIVE_DOCS[^{]*\{(.*?)\n\}", src, re.S)
+    assert block, "没找到 DIRECTIVE_DOCS，守卫失去判别力"
+    names = set(re.findall(r"^\s{2}(\$[A-Za-z]+):", block.group(1), re.M))
+    assert names == set(_RESERVED_KEYS), (
+        f"前端认识的指令与引擎不一致。前端多: {sorted(names - set(_RESERVED_KEYS))}；"
+        f"引擎多: {sorted(set(_RESERVED_KEYS) - names)}"
+    )
+
+
+def test_frontend_monarch_highlights_exactly_the_engine_directives():
+    """编辑器**着色**成指令的名字，也必须与引擎一致（着色 = 视觉上宣称"这是合法指令"）。
+
+    ⚠️ 同上一件事的另一半：monarch 的正则里曾有 `\\$repeat`，于是它被着色成指令 key
+    （2026-10-16 全局审计）。
+    """
+    import re
+
+    from app.template.json_ast import _RESERVED_KEYS
+
+    src = _frontend_src("components/workbench/TemplateEditor.vue")
+    m = re.search(r'/"[^/]*\(([^)]*\$[^)]*)\)"/', src)
+    assert m, "没找到 monarch 的指令正则，守卫失去判别力"
+    names = set(re.findall(r"\\\$([A-Za-z]+)", m.group(1)))
+    names = {"$" + n for n in names}
+    assert names == set(_RESERVED_KEYS), (
+        f"monarch 着色的指令与引擎不一致。着色多: {sorted(names - set(_RESERVED_KEYS))}；"
+        f"引擎多: {sorted(set(_RESERVED_KEYS) - names)}"
+    )

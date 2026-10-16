@@ -214,3 +214,36 @@ def test_nesting_exceeds_limit_raises():
     with pytest.raises(TemplateRenderError) as ei:
         render_json(tpl, _ctx())
     assert ei.value.code == "nesting_limit_exceeded"
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$repeat": 3, "a": 1}',
+    '{"$swtich": [{"$if": "true", "$then": 1}], "b": 2}',
+    '{"$iff": "true"}',
+    '{"$raww": 1}',
+    '{"$Repeat": 3}',
+    '{"outer": {"$repeat": 1}}',          # 嵌套也要拦
+])
+def test_unknown_directive_is_loud(tpl: str) -> None:
+    """未知的 `$` 前缀键必须**报错**，不许静默原样输出。
+
+    ⚠️ 2026-10-16 全局审计实测：原来这类键落进"普通字段"分支被原样输出 ——
+    `{"$repeat": 3, "a": 1}` → `'{"$repeat": 3, "a": 1}'`（HTTP 200，指令一个没跑）；
+    `{"$swtich": [...]}` 更糟：内层 `$if/$then` **被求值了**，外层错名原样留下（**半执行**）。
+    名字写错不报错、给出错误的值 —— 正是这一路在消灭的那类缺陷。
+
+    `$` 前缀在本平台是**保留前缀**（指令位置），所以"未知 `$` 键"只能是笔误。
+    """
+    with pytest.raises(TemplateRenderError) as ei:
+        render_json(tpl, _ctx())
+    assert ei.value.code == "unknown_directive", tpl
+
+
+def test_known_directives_and_plain_keys_are_unaffected() -> None:
+    """反方向：合法指令与普通键不许被这条检查误伤。"""
+    assert render_json('{"a": 1}', _ctx()) == '{"a": 1}'
+    assert render_json('{"$set": {"x": 1}, "v": "${x}"}', _ctx()) == '{"v": 1}'
+    assert render_json('{"$if": "true", "$then": 1}', _ctx()) == "1"
+    assert render_json('{"$switch": [{"$if": "true", "$then": 1}]}', _ctx()) == "1"
+    # `$raw` 的值原样输出、**不被遍历**，所以里面的 `$` 键是数据不是指令
+    assert render_json('{"$raw": {"$anything": 1}}', _ctx()) == '{"$anything": 1}'

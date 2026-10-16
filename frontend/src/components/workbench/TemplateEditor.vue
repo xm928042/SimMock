@@ -7,7 +7,7 @@
   - 通过 v-model 与父组件交互：父组件给原始字符串，编辑器内部维护
     monaco model 自身的值；onDidChangeModelContent 时反向 emit。
   - 自定义 language=mockapi-template：在 JSON 之上叠加 ``${...}``
-    占位符与 ``$if/$repeat/$set`` 等指令的语法着色。
+    占位符与 ``$if/$set/$switch`` 等指令的语法着色。
   - 不引入 monaco 的官方 worker（vite 下会让产物 +3MB）；
     给 MonacoEnvironment.getWorker 返回一个空 shim，让所有语言服务
     回退到主线程。代价是 JSON 校验在主线程跑，对几 KB 模板可接受。
@@ -104,7 +104,7 @@ if (typeof window !== 'undefined' && !(window as any).MonacoEnvironment) {
 //    monarch 用一个简单状态机：root -> string -> placeholder，
 //    root 另兼容 XML/HTML 标签 + 文本区 ${...}（JSON 字符串外的变量）。
 //    JSON 标点 / 数字 / 关键字基本沿用；额外把 ${ ... } 与
-//    "$if" / "$repeat" / "$set" 等指令 token 化。
+//    "$if" / "$set" / "$switch" 等指令 token 化（**没有 $repeat**，见下方注释）。
 // ---------------------------------------------------------------------------
 // LANG_ID 从 utils/tplCompletionProvider 引入： monarch 注册与 provider 注册
 // 必须锚在同一个语言 id 上，各写一份就有「provider 注册到没人用的语言」的风险。
@@ -139,9 +139,11 @@ if (!monaco.languages.getLanguages().some((l) => l.id === LANG_ID)) {
         [/'([^'\\]|\\.)*'/, 'attribute.value'],
         [/-?\d+(\.\d+)?([eE][-+]?\d+)?/, 'number'],
         [/\b(true|false|null)\b/, 'keyword'],
-        // 把 "$if" / "$repeat" 等指令 key 单独标（放前面优先匹配）
+        // 把 "$if" / "$set" 等指令 key 单独标（放前面优先匹配）
         [
-          /"(\$if|\$then|\$else|\$repeat|\$set|\$switch|\$raw)"/,
+          // ⚠️ 不含 `$repeat`：**没有这个指令**（数组循环写作 ["${repeat(...)}", ...]）。
+          // 把它着色成指令等于教用户一个引擎里不存在的名字（2026-10-16 全局审计）。
+          /"(\$if|\$then|\$else|\$set|\$switch|\$raw)"/,
           'type.identifier',
         ],
         // JSON 属性名 key 单独着色（蓝色），与字符串值（暗红）区分

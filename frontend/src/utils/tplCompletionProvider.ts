@@ -116,18 +116,22 @@ const DIRECTIVE_DOCS: Record<string, { signature: string; description: string }>
     signature: '"$else": <node>',
     description: '$if 为假时使用的子节点。可省略。',
   },
-  $repeat: {
-    signature: '["${repeat(<count|items>[, as=\'x\'])}", <template>]',
-    description:
-      '循环展开：写在数组首位，可传整数次数或 list；as= 命名循环变量。',
-  },
+  // ⚠️ **没有 `$repeat` 这个指令**（2026-10-16 全局审计）：数组循环的写法是
+  // 「数组首元素是 `"${repeat(数组, as='x')}"`」—— 由函数库的 `${repeat(...)}`
+  // 条目负责补全与 hover。这里原来有一个 `$repeat` 键，于是编辑器会在用户写
+  // `$repeat` 时弹出"看起来像官方指令"的文档，把人引导到一个**引擎里不存在**的名字
+  // （引擎现在会对未知 `$` 键报 `unknown_directive`，但编辑器不该先教错）。
   $set: {
     signature: '"$set": { "name": <value>, ... }',
     description: '声明局部变量；同对象其它键可直接引用这些名字。',
   },
   $switch: {
-    signature: '"$switch": "<expr>", "branches": { "<value>": <node> }',
-    description: '多分支选择：按表达式结果挑分支；可加 "$default" 兜底。',
+    // ⚠️ 原来写的是 `"$switch": "<expr>", "branches": {...}` + `$default` ——
+    // **引擎里没有 branches / $default 这两个名字**（2026-10-16 全局审计实测：
+    // 引擎要求 `$switch` 的值必须是**数组**，否则报 `switch_must_be_list`）。
+    signature: '"$switch": [ { "$if": "<expr>", "$then": <node> }, ..., { "$else": <node> } ]',
+    description:
+      '多分支选择：值是**数组**，按顺序取第一个 $if 为真的分支；末尾可加 { "$else": ... } 兜底。',
   },
   $raw: {
     signature: '"$raw": <node>',
@@ -382,7 +386,7 @@ export function registerTplCompletion(
     _hoverDisposable = m.languages.registerHoverProvider(LANG_ID, {
       /**
        * Hover 提示：
-       *   - 把光标放到 ``"$if"`` / ``"$repeat"`` 等指令 key 上，弹出文档片段
+       *   - 把光标放到 ``"$if"`` / ``"$switch"`` 等指令 key 上，弹出文档片段
        *   - 把光标放到 ${ ... } 内的函数名上，弹出函数签名 + 描述
        * 不在 placeholder 内的标识符不响应，避免普通字符串里的英文单词被误判。
        */
@@ -394,7 +398,7 @@ export function registerTplCompletion(
         const line = model.getLineContent(position.lineNumber)
         const token = word.word
 
-        // 1) 指令 key：当前 token 形如 $if/$repeat/...，且前面紧跟 "
+        // 1) 指令 key：当前 token 形如 $if/$switch/...，且前面紧跟 "
         //    （即 JSON 对象 key 形式 "$if"）。token 本身被 monaco 切成
         //    不带 $ 的部分，所以我们额外检查 word.startColumn-2 的字符
         //    是不是 $。
