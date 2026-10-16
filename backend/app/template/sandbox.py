@@ -267,6 +267,27 @@ _SAFE_ENV = MockSandboxedEnvironment(
 )
 
 
+#: Jinja 默认塞进 `env.globals` 的模板全局名（`range` 除外 —— 那是**平台自己**注册的，
+#: 手册里有）。这些一律清掉。
+#:
+#: ## 为什么清（2026-10-16 审计）
+#:
+#: 它们**可达但没有任何文档**：`${dict(a=1)}`、`${lipsum(2)}`、`${cycler}`、
+#: `${joiner}`、`${namespace()}` 全都能渲染，而手册、AI 系统提示词、前端补全、
+#: 全部测试里**一处都没提**（全仓 grep 0 处）。留着就是"能写、查不到、也不知道
+#: 以后还会不会变"的暗面 —— 用户/模型只能靠猜，而猜错不报错。
+#:
+#: 平台对外的模板语言只认手册里教的名字（函数库面板 + `${request.*}` / `${vars.*}`
+#: / `${path*}` 这几套命名空间），这是"手册即契约"的必然要求。
+#:
+#: ⚠️ 清掉是**能力移除**（loud 而非静默）：写 `${dict(a=1)}` 现在会报「变量未定义」。
+#: 替代写法：造对象用 `$set`，造假文本用 `${faker.text()}`。
+_JINJA_DEFAULT_GLOBALS = ("cycler", "dict", "joiner", "lipsum", "namespace")
+
+for _g in _JINJA_DEFAULT_GLOBALS:
+    _SAFE_ENV.globals.pop(_g, None)
+
+
 def get_env() -> MockSandboxedEnvironment:
     """获取全局共享的沙箱环境。"""
     return _SAFE_ENV
