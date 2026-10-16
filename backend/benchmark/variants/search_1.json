@@ -1,5 +1,14 @@
 {
-  "disable": ["knowledge"],
-  "order": ["protocol", "lint_guards", "fn_details", "few_shot", "tail", "mode_note", "field_defaults"],
-  "_why": "只测「不带 knowledge 段」的影响。原 order 是**旧的、写死的**，漏了后来新增的 lint_guards/few_shot/field_defaults——于是它连带把三个**静态**段也丢了，可缓存前缀从 6994 掉到 6360。守卫 test_variants_keep_prefix_cacheable 抓到。改成 DEFAULT_ORDER 减去 knowledge，表达真实意图。"
+  "disable": [
+    "knowledge"
+  ],
+  "order": [
+    "protocol",
+    "fn_details",
+    "few_shot",
+    "tail",
+    "mode_note",
+    "field_defaults"
+  ],
+  "_why": "只测「不带 knowledge 段」的影响。原 order 是旧的写死列表，漏了后来新增的静态段——守卫 test_variants_keep_prefix_cacheable 抓到过。"
 }
