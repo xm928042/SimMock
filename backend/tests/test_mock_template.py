@@ -567,6 +567,8 @@ _INVISIBLE_CHARS = [
     "\ufe0f",                                # 变体选择符
     "\u115f", "\u1160", "\u3164", "\uffa0",  # Hangul / 半角 Hangul 填充符
     "\u2800",                                # BRAILLE PATTERN BLANK（渲染完全空白）
+    "\ufffc",                                # OBJECT REPLACEMENT CHARACTER
+    "\U0001d159",                            # MUSICAL SYMBOL NULL NOTEHEAD
     "\x00", "\x1f",                         # 控制字符
     "\t", "\n", " ", "\u00a0", "\u3000",   # 各类空白
 ]
@@ -692,13 +694,14 @@ def _assert_render_is_threaded(fn) -> None:
 
     src = inspect.getsource(fn)
     tree = ast.parse(textwrap.dedent(src))
-    calls = [
-        n for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute) and n.func.attr == "to_thread"
-    ]
-    assert calls, (
-        f"{fn.__name__} 里没有 asyncio.to_thread —— 渲染又回到事件循环里跑 CPU 密集活了"
+    # 渲染必须经**有界渲染池**（`services.render_pool.run_render`）：它既不在事件循环里
+    # 跑 CPU 密集活，又限了并发（GIL 下并行只会让每份更慢、集体撞 5s 墙钟预算）。
+    calls = {
+        n.func.id for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert "run_render" in calls, (
+        f"{fn.__name__} 里没有 run_render —— 渲染又回到事件循环里跑 CPU 密集活了"
         "（大模板会把所有用户的请求一起卡住）"
     )
     direct = {

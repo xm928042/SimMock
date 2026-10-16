@@ -76,6 +76,7 @@ from app.template import (
     render_text,
     scan_placeholders,
 )
+from app.services.render_pool import run_render
 from app.template.engine import strip_leading_invisibles
 from app.template.context import build_default_context
 from app.template.manual import list_functions
@@ -575,6 +576,13 @@ def _scan_json_keys(raw: str) -> tuple[list[str], bool]:
             k = j + 1
             while k < n and raw[k] in " \t\r\n":
                 k += 1
+            # ⚠️ 键与冒号之间夹着占位符 → 键名判不了（2026-10-17 第 11 轮审计 ①）：
+            # 换成 span 模型时**漏带了这条**，于是 `"$if"${""}: "false"` 被当成普通键，
+            # `$if`/`$then` 一个都扫不到 → 回退放行 → **200 且分支原样泄漏**（实测 4 种 gap
+            # 全泄漏，定向 fuzz 216 条）。`raw.startswith("${", k)` 那一支额外覆盖"未配对的
+            # `${` 夹在这里"的形态（更严，且实测这些模板本来就是 500，无成本）。
+            if k in spans or raw.startswith("${", k):
+                return keys, True
             if k < n and raw[k] == ":":
                 if has_ph:
                     return keys, True       # 键名里混了占位符 → 判不了
@@ -596,46 +604,6 @@ def _scan_json_keys(raw: str) -> tuple[list[str], bool]:
             prev = ch
         i += 1
     return keys, False
-
-
-def _iter_json_key_texts(raw: str):
-    r"""（词法级）产出模板原文里**处在键位置**的字符串内容。
-
-    只做 JSON **词法**，不要求整段是合法 JSON —— 这条判据的输入本来就可能是坏 JSON
-    （JSON 模式回退路径的前提就是"解析失败"）。
-
-    ⚠️ 为什么不能用正则 `["\']([^"\'\n]*)["\']\s*:`（2026-10-17 第 6 轮审计 ②，
-    **我上一轮引入的回归**）：正则**不知道字符串上下文**，于是
-    `{"n": ${x}, "tip": "'$set': 1"}` 里**值**里的 `'$set'` 被当成键 → 200 变 500；
-    更糟的是遇到转义引号时会切出垃圾键（`"{\"$set\": 1}"` → 键文本 `$set\`），
-    而垃圾键恰好落在 `looks_like_directive_typo` 的"多一个字符且距离 1"规则里。
-
-    这里按 JSON 词法走：进入一个字符串（正确处理 `\"` 转义）→ 读到收尾引号后跳过空白
-    → **后面是冒号才算键**。值里的 `'$set'` 后面是引号或 `}`，不会被当成键。
-    """
-    i, n = 0, len(raw)
-    while i < n:
-        if raw[i] != '"':
-            i += 1
-            continue
-        j = i + 1
-        buf: list[str] = []
-        while j < n:
-            c = raw[j]
-            if c == "\\":                      # 转义：原样收下，交给解码那一步
-                buf.append(raw[j : j + 2])
-                j += 2
-                continue
-            if c == '"':
-                break
-            buf.append(c)
-            j += 1
-        k = j + 1
-        while k < n and raw[k] in " \t\r\n":
-            k += 1
-        if k < n and raw[k] == ":":
-            yield "".join(buf)
-        i = j + 1
 
 
 def _template_has_directive_key(raw_body: str) -> bool:
@@ -1224,7 +1192,7 @@ async def mock_entry(
             # 列是 MEDIUMTEXT，上限 16 MB）会把**整个事件循环**占住几秒，所有用户的请求
             # 一起卡。`asyncio.to_thread` 是本仓库既有模式（`step_runner` / `ai_assist` 都这么用）。
             # 线程池不提升吞吐（CPU 密集），但**不再阻塞事件循环** —— 这是要点。
-            body_out = await asyncio.to_thread(
+            body_out = await run_render(
                 render_body_with_fallback, raw_body, ctx, is_json_mode=is_json_mode
             )
         except TemplateRenderError as e:

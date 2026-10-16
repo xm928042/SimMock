@@ -2099,3 +2099,16 @@ def test_uppercase_forms_of_tabled_homoglyphs_are_caught(key: str) -> None:
     from app.template.json_ast import looks_like_directive_typo
 
     assert looks_like_directive_typo(key), key
+
+
+@pytest.mark.parametrize("key", ["$iꜰ", "$iϝ", "$iք"])
+def test_f_homoglyphs_are_caught(key: str) -> None:
+    """`f` 的同形字也要拦（第 11 轮审计 ④）。
+
+    ⚠️ 同形字表里原来**没有 `f` 的映射**，于是 `$iꜰ`(U+A730) / `$iϝ`(U+03DD) /
+    `$iք`(U+0584) 全部漏网 —— 而 `$if` 只有 3 字符、被设计性排除在模糊规则外，
+    于是引擎当数据、守卫静默失效（实测 200 且 `$then` 内容被丢）。
+    """
+    from app.template.json_ast import looks_like_directive_typo
+
+    assert looks_like_directive_typo(key), key

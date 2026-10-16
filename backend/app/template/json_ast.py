@@ -154,6 +154,10 @@ _HOMOGLYPHS = str.maketrans({
     # `strip_invisibles → NFKC → translate(表)` —— NFKC 在前，所以表里的键要写它**归一化
     # 之后**的形态。`ᶤ`(U+1DA4) 经 NFKC 变成 `ɨ`(U+0268)，直接写 U+1DA4 永远不命中。
     "ɨ": "i",      # ᶤ 的 NFKC 形态
+    # ⚠️ 表里原来**没有 `f` 的映射**，于是 `$iꜰ` / `$iϝ` / `$iք` 全部漏网
+    # （`$if` 只有 3 字符，被设计性排除在模糊规则外）—— 第 11 轮审计实测这三条引擎当数据、
+    # 守卫静默失效。补上（同形字表**有界**，遇到就补）。
+    "ꜰ": "f", "ϝ": "f", "ք": "f",
     "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O",
     "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
 })
@@ -267,11 +271,15 @@ def find_unknown_directives(node: Any, path: str = "") -> list[tuple[str, str]]:
         # （2026-10-17 审计实测：`{"$raw": {"$swtich": [1]}}` 引擎 200 / validate OK /
         # lint 报 unknown_directive，三处互相矛盾，且 `$raw` 正是我们自己的错误文案
         # 教用户用的逃生口）。
-        if "$raw" in node:
-            return found
         for k, v in node.items():
             if looks_like_directive_typo(k):
                 found.append((f"{path}.{k}" if path else k, str(k)))
+            if k == "$raw":
+                # ⚠️ **只跳过 `$raw` 的值，不跳过本节点自己的键**（2026-10-17 第 11 轮审计 ②）：
+                # 原来这里直接 `return found` —— 于是 `{"$raw": 1, "$sst": 2}` 的 `$sst`
+                # 被漏掉，而**引擎照样 500**（`_reject_unknown_dollar_keys` 跑在 `$raw`
+                # 短路之前）→ lint 与 validate 双双静默、引擎 500。
+                continue
             found.extend(find_unknown_directives(v, f"{path}.{k}" if path else str(k)))
     elif isinstance(node, list):
         for i, v in enumerate(node):

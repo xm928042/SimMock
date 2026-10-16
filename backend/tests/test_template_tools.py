@@ -713,3 +713,46 @@ def test_live_if_condition_is_still_checked() -> None:
     assert [i.code for i in issues] == ["expression_syntax"], (
         f"{[(i.code, i.path) for i in issues]}"
     )
+
+
+@pytest.mark.parametrize("tpl,codes", [
+    # ⚠️ 引擎的 `_reject_unknown_dollar_keys` 跑在 `$raw` 短路**之前** → 这两条引擎会 500，
+    # validate 必须报（第 11 轮审计 ②：我上一轮把早退挪到最前面时把它们一起跳过了）。
+    ('{"$raw": 1, "$sst": 2}', ["unknown_directive"]),
+    ('{"$raw": 1, "$repeat": 3}', ["repeat_misplaced"]),
+    ('{"$raw": 1, "$sst": 2, "a": 3}', ["unknown_directive", "sibling_key_dropped"]),
+    # 反方向：`$raw` 并列时那些**形状类**判据是死判据（引擎根本不看），不许报
+    ('{"$raw": 1, "$if": "1 == == 2"}', []),
+    ('{"$raw": 1, "$switch": "notalist"}', []),
+    ('{"$raw": 1, "$then": 2}', []),
+    ('{"$raw": 1, "a": 2}', ["sibling_key_dropped"]),
+])
+def test_raw_sibling_keeps_own_key_checks_only(tpl: str, codes: list[str]) -> None:
+    """`$raw` 并列时：**本节点自己的键**照旧要查，形状类判据才跳过（第 11 轮审计 ②）。"""
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == codes, f"{tpl} -> {[(i.code, i.path) for i in issues]}"
+
+
+def test_lint_and_validate_agree_on_raw_with_unknown_directive() -> None:
+    """`$raw` + 未知指令：lint 与 validate 都要报（引擎 500，不许双双静默）。
+
+    ⚠️ `json_ast.find_unknown_directives` 原来也是 `if "$raw" in node: return found` ——
+    把本节点自己的键一起跳过了。第 11 轮改成"只跳过 `$raw` 的值"。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+    from app.services.ai_assist import lint_template
+
+    tpl = '{"$raw": 1, "$sst": 2}'
+    assert lint_template(tpl), "lint 对 `$raw` 旁的未知指令静默了"
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == ["unknown_directive"]
+    # 反方向：`$raw` 的**值**里是数据，两侧都不许报
+    assert lint_template('{"$raw": {"$swtich": 1}}') is None

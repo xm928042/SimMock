@@ -41,6 +41,7 @@ from app.template import (
 from app.template import faker_locales
 from app.template.budget import begin_render, end_render
 from app.template.context import build_default_context
+from app.services.render_pool import run_render
 from app.template.engine import _scan_placeholders, strip_leading_invisibles  # 内部 API：复用占位符扫描
 from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import looks_like_directive_typo
@@ -719,7 +720,7 @@ async def preview(
     )
     try:
         # ⚠️ 丢线程池（见 `_render_preview_sync` 的说明）：别在事件循环里跑 CPU 密集的渲染
-        output, mode = await asyncio.to_thread(
+        output, mode = await run_render(
             _render_preview_sync, payload.template, ctx, mode, payload.mode
         )
     except Exception as e:  # noqa: BLE001 - 预览要把所有错误返回给前端
@@ -773,6 +774,37 @@ def _walk_validate(
     if isinstance(node, dict):
         from app.services.ai_assist import _dropping_directive
 
+        # ⚠️ 这两条**必须在 `$raw` 早退之前**（2026-10-17 第 11 轮审计 ②）：引擎的
+        # `_reject_unknown_dollar_keys` 跑在 `$raw` 短路**之前**，所以 `$raw` 并列时
+        # 未知指令键照样让引擎 500（实测 `{"$raw": 1, "$sst": 2}` → 500 unknown_directive、
+        # `{"$raw": 1, "$repeat": 3}` → 500）。上一轮把早退挪到最前面时把这两条一起跳过了
+        # —— 等于拿 3 条误报换 2 条漏判，而漏的恰好是**引擎会 500** 的形态。
+        # 这两条只看**本节点自己的键**，与 `$raw` 无关；形状类判据才该放在早退之后。
+        for _k in node:
+            # `$repeat` 有专门规则（`repeat_misplaced`），别报两条
+            if _k == "$repeat":
+                continue
+            if looks_like_directive_typo(_k):
+                issues.append(
+                    ValidateIssue(
+                        level="error",
+                        code="unknown_directive",
+                        message=(
+                            f"未知指令 {_k!r}（像是指令名的笔误）。支持："
+                            "$if / $then / $else / $set / $switch / $raw"
+                        ),
+                        path=f"{path}.{_k}",
+                    )
+                )
+        if "$repeat" in node:
+            issues.append(
+                ValidateIssue(
+                    level="error",
+                    code="repeat_misplaced",
+                    message='$repeat 不能作为对象 key 使用；请改写为数组首元素 "${repeat(...)}"',
+                    path=f"{path}.$repeat",
+                )
+            )
         # ⚠️ 这一段必须放在 dict 分支**最前面**（2026-10-17 第 10 轮自查）：
         # `$raw` 与别的指令并列时，引擎**一律忽略后者**（实测 `{"$raw": 1, "$switch": 5}`
         # → `1`、`{"$raw": 1, "$set": 5}` → `1`，全部 200）—— 所以那些形状判据全是**死判据**，
@@ -800,6 +832,64 @@ def _walk_validate(
                 # 而 validate 还在走，于是同一模板 **lint 说 A、validate 说 B**，
                 # 而引擎 200 —— 编辑器为一份能跑的模板画红线。
                 return
+        # ---- 2026-10-17 第 6 轮审计 F7 / F8：引擎**静默丢东西**的三类，静态要大声 ----
+        # ⚠️ 这三条都必须是**节点级浅判据**，不能调 lint 侧那几个**递归**扫描器：
+        # 递归版返回的是"整棵树里第一个命中"，没有位置信息 —— 在每个节点上调用它，
+        # 会得到**重复上报**且 `path` 全指向根（我自己先写错了一版，实测报出
+        # `$.$else` 与 `$.$switch[0].$then.$else` 两条同指一个缺陷）。
+        if not _in_switch_branch:
+            if "$then" in node and "$if" not in node:
+                issues.append(ValidateIssue(
+                    level="error", code="orphan_branch_key",
+                    message=(
+                        "`$then` 孤零零出现（这个对象里没有 `$if`）：引擎把它当未知指令"
+                        "**直接跳过**，不报错也不生效（`{\"$then\": ...}` 单独出现时"
+                        "整个对象渲染成 `{}`）"
+                    ),
+                    path=f"{path}.$then",
+                ))
+            elif (
+                "$else" in node
+                and "$if" not in node
+                and not isinstance(node.get("$switch"), list)
+            ):
+                issues.append(ValidateIssue(
+                    level="error", code="orphan_branch_key",
+                    message=(
+                        "`$else` 孤零零出现（这个对象里没有 `$if` / `$switch`）：引擎把它"
+                        "当未知指令**直接跳过**，不报错也不生效"
+                    ),
+                    path=f"{path}.$else",
+                ))
+        # ⚠️ 分支里的 `$set` **无论排第几都不生效**（2026-10-17 第 7 轮审计 ④）：
+        # `_eval_object` 只处理对象节点，而 `$switch` 的分支 dict 由 `_eval_switch`
+        # 直接读 `br["$if"]` / `br.get("$then")`，**从不经过** `_eval_object` ——
+        # 所以分支里的 `$set` 一次都不会执行（`{"$switch": [{"$set": {...}, "$if": ...}]}`
+        # 里 `${变量}` 会报未定义；若不引用它则连错都没有，`$set` 里的副作用也白写）。
+        # 而且下面那条 `set_not_first` 给出的修法（"挪到第一个键"）在分支里**照做也没用**。
+        if _in_switch_branch and "$set" in node:
+            issues.append(ValidateIssue(
+                level="error", code="set_in_switch_branch",
+                message=(
+                    "`$switch` 的分支里写 `$set` 不会生效（分支对象不参与局部变量声明，"
+                    "与排在第几个键无关）：要声明变量请写进分支的 `$then` 里"
+                ),
+                path=f"{path}.$set",
+            ))
+        _keys = list(node)
+        # 分支里的 `$set` 上面已单独报过（那条更准）—— 别再叠一条 `set_not_first`：
+        # 同一个缺陷报两条，前端画两个重叠 marker。
+        if "$set" in _keys and _keys[0] != "$set" and not (
+            _in_switch_branch and "$set" in node
+        ):
+            issues.append(ValidateIssue(
+                level="error", code="set_not_first",
+                message=(
+                    f"`$set` 不是第一个键（第一个是 `{_keys[0]}`）：引擎只在 `$set` 是"
+                    "**第一个键**时才声明局部变量，否则静默忽略它"
+                ),
+                path=f"{path}.$set",
+            ))
         # ⚠️ **条件串**（`$if` / `$switch[].$if` 的值）是**裸表达式**、没有 `${}`，
         # 所以字符串节点那条扫描覆盖不到它们。而它们同样会因裸 `faker.<方法>` 报错
         # （条件位置走 `bool(包装对象)` —— 引擎侧已补 `__bool__` 让它大声）
@@ -832,22 +922,6 @@ def _walk_validate(
                 ))
         # 未知指令（像指令笔误的 `$` 键）：引擎会抛 `unknown_directive`。
         # 判据与引擎**共用** `json_ast.looks_like_directive_typo`，避免两处漂移。
-        for _k in node:
-            # `$repeat` 有专门规则（`repeat_misplaced`），别报两条
-            if _k == "$repeat":
-                continue
-            if looks_like_directive_typo(_k):
-                issues.append(
-                    ValidateIssue(
-                        level="error",
-                        code="unknown_directive",
-                        message=(
-                            f"未知指令 {_k!r}（像是指令名的笔误）。支持："
-                            "$if / $then / $else / $set / $switch / $raw"
-                        ),
-                        path=f"{path}.{_k}",
-                    )
-                )
         if "$if" in node and not isinstance(node["$if"], str) and "$raw" not in node:
             # ⚠️ 降成 **warning**（2026-10-17 第 9 轮自查）：引擎把非字符串 `$if` 当
             # **字面量真值**处理 —— 实测 `{"$if": 1, "$then": 2}` → `2`、
@@ -913,73 +987,6 @@ def _walk_validate(
             )
         # M12-A：$repeat 必须出现在「数组首元素是字符串 "${repeat(...)}"」的位置；
         # 在对象里直接写 {"$repeat": ...} 是常见误用，给出明确报错
-        if "$repeat" in node:
-            issues.append(
-                ValidateIssue(
-                    level="error",
-                    code="repeat_misplaced",
-                    message='$repeat 不能作为对象 key 使用；请改写为数组首元素 "${repeat(...)}"',
-                    path=f"{path}.$repeat",
-                )
-            )
-        # ---- 2026-10-17 第 6 轮审计 F7 / F8：引擎**静默丢东西**的三类，静态要大声 ----
-        # ⚠️ 这三条都必须是**节点级浅判据**，不能调 lint 侧那几个**递归**扫描器：
-        # 递归版返回的是"整棵树里第一个命中"，没有位置信息 —— 在每个节点上调用它，
-        # 会得到**重复上报**且 `path` 全指向根（我自己先写错了一版，实测报出
-        # `$.$else` 与 `$.$switch[0].$then.$else` 两条同指一个缺陷）。
-        if not _in_switch_branch:
-            if "$then" in node and "$if" not in node:
-                issues.append(ValidateIssue(
-                    level="error", code="orphan_branch_key",
-                    message=(
-                        "`$then` 孤零零出现（这个对象里没有 `$if`）：引擎把它当未知指令"
-                        "**直接跳过**，不报错也不生效（`{\"$then\": ...}` 单独出现时"
-                        "整个对象渲染成 `{}`）"
-                    ),
-                    path=f"{path}.$then",
-                ))
-            elif (
-                "$else" in node
-                and "$if" not in node
-                and not isinstance(node.get("$switch"), list)
-            ):
-                issues.append(ValidateIssue(
-                    level="error", code="orphan_branch_key",
-                    message=(
-                        "`$else` 孤零零出现（这个对象里没有 `$if` / `$switch`）：引擎把它"
-                        "当未知指令**直接跳过**，不报错也不生效"
-                    ),
-                    path=f"{path}.$else",
-                ))
-        # ⚠️ 分支里的 `$set` **无论排第几都不生效**（2026-10-17 第 7 轮审计 ④）：
-        # `_eval_object` 只处理对象节点，而 `$switch` 的分支 dict 由 `_eval_switch`
-        # 直接读 `br["$if"]` / `br.get("$then")`，**从不经过** `_eval_object` ——
-        # 所以分支里的 `$set` 一次都不会执行（`{"$switch": [{"$set": {...}, "$if": ...}]}`
-        # 里 `${变量}` 会报未定义；若不引用它则连错都没有，`$set` 里的副作用也白写）。
-        # 而且下面那条 `set_not_first` 给出的修法（"挪到第一个键"）在分支里**照做也没用**。
-        if _in_switch_branch and "$set" in node:
-            issues.append(ValidateIssue(
-                level="error", code="set_in_switch_branch",
-                message=(
-                    "`$switch` 的分支里写 `$set` 不会生效（分支对象不参与局部变量声明，"
-                    "与排在第几个键无关）：要声明变量请写进分支的 `$then` 里"
-                ),
-                path=f"{path}.$set",
-            ))
-        _keys = list(node)
-        # 分支里的 `$set` 上面已单独报过（那条更准）—— 别再叠一条 `set_not_first`：
-        # 同一个缺陷报两条，前端画两个重叠 marker。
-        if "$set" in _keys and _keys[0] != "$set" and not (
-            _in_switch_branch and "$set" in node
-        ):
-            issues.append(ValidateIssue(
-                level="error", code="set_not_first",
-                message=(
-                    f"`$set` 不是第一个键（第一个是 `{_keys[0]}`）：引擎只在 `$set` 是"
-                    "**第一个键**时才声明局部变量，否则静默忽略它"
-                ),
-                path=f"{path}.$set",
-            ))
         for k, v in node.items():
             # $set / $if / $switch 的子节点也要继续走，否则嵌套在指令里的
             # 业务键校不到——但要走到「逻辑子树」而不是指令字面值本身：

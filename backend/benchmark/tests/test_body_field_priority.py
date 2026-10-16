@@ -724,3 +724,24 @@ def test_escape_families_cannot_hide_a_directive_key(value: str) -> None:
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(body, ctx, is_json_mode=True)
     assert ei.value.code == "json_parse_error"
+
+
+@pytest.mark.parametrize("gap", ['${""}', ' ${""}', '${""}${""}', '\n${""}', '\t${""}'])
+def test_placeholder_between_key_and_colon_is_still_a_key(gap: str) -> None:
+    """「键字符串 + 占位符 + 冒号」必须仍被判成**键**（第 11 轮审计 ①）。
+
+    ⚠️ 我第 10 轮把占位符识别换成引擎的 `scan_placeholders` 时，**漏带了**基线里那句
+    `if raw.startswith("${", k): return keys, True` —— 于是 `"$if"${""}: "false"` 被当成
+    普通键，`$if`/`$then` 一个都扫不到 → 回退放行 → **200 且 `$if` 守着的分支原样泄漏**
+    （实测 4 种 gap 全泄漏；定向 fuzz 216 条）。而 `backend/tests/` 里此前**没有任何用例**
+    覆盖这条，所以删掉它没被拦住。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    tpl = ('{"a": ${request.json.n}, "$if"' + gap + ': "false", "$then"' + gap
+           + ': {"secret": 1}}')
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(tpl, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error", gap

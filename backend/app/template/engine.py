@@ -179,13 +179,17 @@ def _to_string(value: Any) -> str:
 _INVISIBLE_EXTRA = frozenset({
     "\u115f", "\u1160", "\u3164", "\uffa0",   # Hangul / 半角 Hangul 填充符
     "\u2800",                                    # BRAILLE PATTERN BLANK（渲染为完全空白）
+    "\ufffc",                                    # OBJECT REPLACEMENT CHARACTER（渲染空白）
+    "\U0001d159",                                # MUSICAL SYMBOL NULL NOTEHEAD（渲染空白）
 })
 
 
 def _is_invisible(ch: str) -> bool:
     """这个字符在屏幕上是"看不见"的吗？
 
-    ⚠️ 三层并集（2026-10-17 第 10 轮审计 P1-4，**第一版只写了 `isprintable()` 是不够的**）：
+    ⚠️ 三层并集（2026-10-17 第 10 轮审计 P1-4，**第一版只写了 `isprintable()` 是不够的**）。
+    第 11 轮审计又查出 `So` 类里还有两个渲染空白的成员（`U+FFFC` / `U+1D159`）——
+    所以下面那句"完整清单"只对**已实测过的**字符成立，不声称数学上的完备。
 
     1. `not ch.isprintable()` —— Python 自己维护、随 Unicode 版本更新的判据，覆盖
        `{Cc, Cf, Cs, Co, Cn, Zl, Zp}` 以及除 ASCII 空格外的 `Zs`（清单版曾漏 `U+2800`
