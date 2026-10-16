@@ -34,7 +34,7 @@ def _http_text(value: Any) -> str:
 
 
 def normalize_http_params(params: dict[str, Any] | None) -> dict[str, str]:
-    """把 `query` / `path_params` 归一化成**真实 HTTP 语义**：值恒为字符串。
+    """把 `query` / `path_params` / `headers` 归一化成**真实 HTTP 语义**：值恒为字符串。
 
     ## 为什么必须归一化（2026-10-16 审计实测）
 
@@ -42,8 +42,9 @@ def normalize_http_params(params: dict[str, Any] | None) -> dict[str, str]:
     （值**恒为 str**），而实时预览 / AI 模板校验走 `_RequestCtx`（前端 JSON，
     值可以是 bool / int / list）。于是**同一个模板**：
 
-        ${request.query.flag == 'true'}   真跑 'true'   预览 'false'
-        ${path.id == '42'}                真跑 'true'   预览 'false'
+        ${request.query.flag == 'true'}      真跑 'true'   预览 'false'
+        ${path.id == '42'}                   真跑 'true'   预览 'false'
+        ${request.headers['X-Flag']=='true'} 真跑 'true'   预览 'false'
 
     这是最坏的一类不一致：用户照着预览把模板写好、上线就错，而预览那一侧
     给的是**自信的错答案**（不是报错）。在 `build_default_context` 这一个入口
@@ -78,7 +79,11 @@ class _CaseInsensitiveHeaders(dict):
     def __init__(self, data: dict[str, Any] | None = None):
         super().__init__()
         if data:
-            for k, v in data.items():
+            # 值也归一化成真实 HTTP 语义（HTTP 头值**恒为字符串**）—— 与
+            # query / path_params 同一个理由、同一个函数，见 `normalize_http_params`。
+            # 漏掉 headers 的话三条链在这里照样分歧：实测
+            # `${request.headers['X-Flag'] == 'true'}` 真跑 'true'、预览 'false'。
+            for k, v in normalize_http_params(data).items():
                 self[str(k).lower()] = v
 
     def __getitem__(self, key: str) -> Any:

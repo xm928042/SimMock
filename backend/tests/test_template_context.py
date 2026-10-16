@@ -58,3 +58,26 @@ def test_preview_and_real_run_render_identically_for_http_params():
         a = render_text(tpl, build_default_context(**real))
         b = render_text(tpl, build_default_context(**preview))
         assert a == b, f"{tpl}: 真跑 {a!r} vs 预览 {b!r}"
+
+
+def test_headers_values_are_normalized_too():
+    """`headers` 的值也必须归一化 —— 三个 HTTP 面一个都不能漏。
+
+    ⚠️ 第 9 轮只归一化了 `query` / `path_params`，**漏了 headers**：实测
+    `${request.headers['X-Flag'] == 'true'}` 真跑 'true'、预览 'false'，
+    与那两个是同一个缺陷。HTTP 头值**恒为字符串**，没有例外。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    real = dict(headers={"X-N": "1", "X-Flag": "true"})
+    preview = dict(headers={"X-N": 1, "X-Flag": True})
+    for tpl in ("${request.headers['X-N'] == '1'}",
+                "${request.headers['X-Flag'] == 'true'}",
+                "${request.headers['X-N'] + 'x'}"):
+        a = render_text(tpl, build_default_context(**real))
+        b = render_text(tpl, build_default_context(**preview))
+        assert a == b, f"{tpl}: 真跑 {a!r} vs 预览 {b!r}"
+    # 大小写不敏感仍然成立（归一化不能把它弄坏）
+    assert render_text("${request.headers['x-flag']}",
+                       build_default_context(headers={"X-Flag": True})) == "true"
