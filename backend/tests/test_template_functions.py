@@ -204,10 +204,25 @@ def test_no_function_references_an_unbound_global():
     而它当时没被跑进选测集。静态检查不依赖"记得跑哪个文件"。
     """
     ns = build_function_namespace()
+
+    def _functions_to_check():
+        """命名空间里所有**带 code object 的函数** —— 含对象成员上的方法。
+
+        ⚠️ 只遍历 `ns.items()` 里 `hasattr(fn, "__code__")` 的值会**漏掉整个 faker 命名空间**：
+        `ns["faker"]` 是个对象，它自己没 `__code__`，而类里 34 个手写方法才是最容易
+        改名漏改的地方。实测：把 `name()` 里的 `_call_` 改成 `_call_MUTANT`，
+        旧判据全绿（2026-10-17 守卫质量审计）。
+        """
+        for name, fn in ns.items():
+            if hasattr(fn, "__code__"):
+                yield name, fn
+                continue
+            for attr_name, attr in vars(type(fn)).items():
+                if hasattr(attr, "__code__"):
+                    yield f"{name}.{attr_name}", attr
+
     bad = []
-    for name, fn in ns.items():
-        if not callable(fn) or not hasattr(fn, "__code__"):
-            continue
+    for name, fn in _functions_to_check():
         for n in _unbound_globals(fn):
             bad.append(f"{name} 引用了未绑定的名字 {n!r}")
     assert not bad, "函数体引用了未绑定全局名（改名/搬移漏改？）：\n  " + "\n  ".join(bad)

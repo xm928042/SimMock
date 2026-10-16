@@ -70,13 +70,18 @@ const SNIPPETS: Snippet[] = [
     key: 'pagination',
     label: '分页结构',
     description: '统一 code/data/page/total 包装',
+    // ⚠️ 值必须**带引号**（2026-10-17 审计）：原来写成值位置没引号的 `${...}`，
+    // 那会让整段 JSON 解析失败、回退文本模式 —— 而同一片段里的 `"${repeat(...)}"`
+    // **只在 JSON 模式有效**，两种模式都跑不通（实测报 `undefined_variable: repeat`）。
+    // 带引号后：JSON 模式对"整串就是一个占位符"仍保留原始类型（数字还是数字）。
+    // ⚠️ 反引号里的 `${` 必须写成 `\${`，否则 **JS 会当场插值**（这里没有那个变量）。
     snippet:
       `{\n` +
       `  "code": 0,\n` +
       `  "msg": "ok",\n` +
-      `  "page": \${request.query.page | default(1) | int},\n` +
-      `  "page_size": \${request.query.size | default(10) | int},\n` +
-      `  "total": \${random_int(50, 200)},\n` +
+      `  "page": "\${request.query.page | default(1) | int}",\n` +
+      `  "page_size": "\${request.query.size | default(10) | int}",\n` +
+      `  "total": "\${random_int(50, 200)}",\n` +
       `  "data": [\n` +
       `    "\${repeat(request.query.size | default(10) | int)}",\n` +
       `    { "id": "\${uuid_v4()}", "name": "\${faker.name()}" }\n` +
@@ -98,14 +103,18 @@ const SNIPPETS: Snippet[] = [
     key: 'switch',
     label: '多分支',
     description: '按 query.type 选择分支',
+    // ⚠️ 2026-10-17 审计：这里原来插的是 `{"$switch": "<expr>", "branches": {...},
+    // "$default": {...}}` —— 而引擎要求 `$switch` 的值是**数组**（分支形如
+    // `{"$if": ..., "$then": ...}`，末尾可加 `{"$else": ...}`），实测一键插入后
+    // 直接报 `switch_invalid`。`branches` / `$default` 两个名字在任何实现里都不存在。
+    // 守卫：后端 `test_frontend_snippet_menu_snippets_all_render`（逐个真渲染）。
     snippet:
       `{\n` +
-      `  "$switch": "request.query.type",\n` +
-      `  "branches": {\n` +
-      `    "a": { "kind": "alpha" },\n` +
-      `    "b": { "kind": "beta" },\n` +
-      `    "$default": { "kind": "unknown" }\n` +
-      `  }\n` +
+      `  "$switch": [\n` +
+      `    { "$if": "request.query.type == 'a'", "$then": { "kind": "alpha" } },\n` +
+      `    { "$if": "request.query.type == 'b'", "$then": { "kind": "beta" } },\n` +
+      `    { "$else": { "kind": "unknown" } }\n` +
+      `  ]\n` +
       `}`,
   },
   {

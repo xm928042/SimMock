@@ -807,6 +807,14 @@ def test_documented_function_parameter_names_match_implementation():
             continue
         fn = ns.get(e["name"])
         if not callable(fn):
+            # ⚠️ 原来直接 `continue` —— 那会**放过"教了一个引擎里不存在的函数"**
+            # （2026-10-17 守卫质量审计实测：往 manual.py 加一条 `mutant_missing_fn(a, b)`
+            # 仍然全绿）。函数类分类（random/id/time/encode/http/utils）的条目**必须**
+            # 在命名空间里；context/directive/faker 那些名字本来就不在（它们是点号路径或指令）。
+            if e.get("category") in ("random", "id", "time", "encode", "http", "utils"):
+                bad.append(
+                    f"{e['name']}: 手册教了这个函数，但引擎的函数命名空间里没有它"
+                )
             continue
         doc = [
             part.split("=")[0].strip()
@@ -1007,3 +1015,53 @@ def test_frontend_completion_names_all_resolve_in_the_context():
         f"REQUEST_PROPS 里有 request 对象上不存在的属性: "
         f"{[n for n in props if not hasattr(req, n)]}"
     )
+
+
+def _extract_vue_snippets(src: str) -> list[tuple[str, str]]:
+    """从 `SnippetMenu.vue` 里抠出每个片段的 `key` 与**实际插入的文本**。
+
+    片段是「模板字符串用 `+` 拼接」写的，所以要把反引号里的内容拼起来，
+    再把 `\\n` / `\\${` 还原成真字符（与浏览器里插入的内容一致）。
+    """
+    import re
+
+    out: list[tuple[str, str]] = []
+    for m in re.finditer(
+        r"key: '([^']+)',.*?snippet:\s*((?:`(?:[^`\\]|\\.)*`\s*\+?\s*)+)", src, re.S
+    ):
+        parts = re.findall(r"`((?:[^`\\]|\\.)*)`", m.group(2))
+        body = "".join(parts).replace("\\n", "\n").replace("\\${", "${")
+        out.append((m.group(1), body))
+    return out
+
+
+def test_frontend_snippet_menu_snippets_all_render():
+    """编辑器「片段」菜单里**一键插入**的模板，必须真的能被引擎渲染。
+
+    ⚠️ 2026-10-17 审计：`SnippetMenu.vue` 的「多分支」片段插的是
+    `{"$switch": "<expr>", "branches": {...}, "$default": {...}}` —— 而引擎要求
+    `$switch` 的值是**数组**，实测一键插入后直接报 `switch_invalid`。
+    编辑器主动提供一个必然报错的片段，而且**没有任何测试会发现**
+    （前端跑不了引擎，后端不知道有这份片段清单）。
+
+    这条守卫是跨语言的：从 `.vue` 里抠出片段 → 用**真实的渲染入口**
+    （`render_body_with_fallback`，即 mock 路由用的那个）逐个跑。
+    """
+    from app.routers.mock import render_body_with_fallback
+    from app.template.context import build_default_context
+
+    src = _frontend_src("components/workbench/SnippetMenu.vue")
+    snippets = _extract_vue_snippets(src)
+    assert len(snippets) >= 8, f"只解析出 {len(snippets)} 个片段，守卫失去判别力"
+
+    ctx = build_default_context(
+        method="POST", path="/x", headers={"X-User-Role": "admin"},
+        query={"type": "a", "page": "2", "size": "5"}, body='{"a": 1}',
+    )
+    bad = []
+    for label, body in snippets:
+        try:
+            render_body_with_fallback(body, ctx, is_json_mode=True)
+        except Exception as e:  # noqa: BLE001
+            bad.append(f"{label}: {getattr(e, 'code', type(e).__name__)}")
+    assert not bad, "这些片段一键插入后跑不起来：\n  " + "\n  ".join(bad)

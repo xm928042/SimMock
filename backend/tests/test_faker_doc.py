@@ -29,6 +29,7 @@ import pytest
 from app.template import faker_locales
 from app.template.context import build_default_context
 from app.template.engine import render_text
+from app.template.errors import TemplateRenderError
 from app.template.faker_doc import (
     _ALLOW_EMPTY_EXAMPLE,
     _HIDDEN,
@@ -671,17 +672,19 @@ def test_it_it_is_stably_in_the_state_abbr_allow_set():
 def test_documentation_hidden_names_are_unreachable_in_templates():
     """`_HIDDEN` 里每个名字（`locale` 除外）在模板里都必须取不到、也调不到。
 
-    ⚠️ 这条守卫是 2026-10-16 那次后门的钉子。当时 `_HIDDEN`（只管文档面板）与
-    `BLOCKED`（真正拦截）是**两份互不相交的手工名单**（实测交集为空），
-    `_HIDDEN` 的注释还自称"模板里也调不到"——**对 `items` 不成立**：
-    `${faker.items()}` 返回底层 Generator，从它能下钻到
-    `seed_instance` / `add_provider` / `providers` / `random`（全部是 `BLOCKED` 点名要拦的），
-    实测能把**全进程共享**的 Faker 单例钉死且不可回滚。
+    ⚠️ 这条守的是**文档契约**（"面板里隐藏的名字，模板里也调不到"），
+    **不是**后门的硬编码钉子 —— 它迭代的 `_HIDDEN` 是从 `_UNREACHABLE` **派生**的，
+    所以把某个名字从 `_UNREACHABLE` 摘掉时它跟着缩小、照样全绿。
+    真正的钉子在 `tests/test_faker_backdoor_pinned.py`（硬编码名单，不迭代实现）。
+
+    ⚠️ 断言必须是 `TemplateRenderError` 而不是 `Exception`：后者连"引擎整个坏掉"
+    （比如开头无条件 `raise ZeroDivisionError`）都收 —— 实测那种变异下这条仍然全绿
+    （2026-10-17 守卫质量审计）。
     """
     ctx = _ctx()
     for name in sorted(_HIDDEN - {"locale"}):
         for tpl in ("${faker.%s}" % name, "${faker.%s()}" % name):
-            with pytest.raises(Exception):
+            with pytest.raises(TemplateRenderError):
                 render_text(tpl, ctx)
 
 
@@ -700,7 +703,8 @@ def test_blocked_names_are_unreachable_in_templates():
     """
     ctx = _ctx()
     for name in sorted(faker_fns.BLOCKED):
-        with pytest.raises(Exception):
+        # ⚠️ 同样是 `TemplateRenderError` 而不是 `Exception`（见上一条的说明）
+        with pytest.raises(TemplateRenderError):
             render_text("${faker.%s}" % name, ctx)
 
 

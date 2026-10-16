@@ -118,12 +118,24 @@ def test_repeated_params_take_the_last_value_in_all_three_places():
     `mock_router._parse_body`（`parse_qsl` 循环赋值）、`_query_dict` 的 docstring
     （"与表单 body 解析、match_query 保持一致"）。三处声称一致、实际只有它不一致。
     """
+    from starlette.requests import Request
+
+    from app.routers.mock import _query_dict
     from app.services.mock_router import _parse_body
     from app.template.context import build_default_context
     from app.template.engine import render_text
 
     raw = "a=1&a=2&a=3"
-    ctx = build_default_context(method="POST", path="/x", query={"a": "3"}, body=raw)
+    # ⚠️ `request.query` 那一侧必须用**真实生产者** `_query_dict` 喂，
+    # 不能自己写 `query={"a": "3"}` —— 那样验的是"我假设生产者会给什么"，
+    # 把 `_query_dict` 改成取第一个这条守卫照样绿（2026-10-17 守卫质量审计实测）。
+    scope = {
+        "type": "http", "method": "GET", "path": "/x",
+        "query_string": raw.encode(), "headers": [],
+    }
+    produced = _query_dict(Request(scope))
+    assert produced.get("a") == "3", f"生产者 `_query_dict` 取到的是 {produced.get('a')!r}"
+    ctx = build_default_context(method="POST", path="/x", query=produced, body=raw)
     assert render_text("${request.query.a}", ctx) == "3"
     assert render_text("${request.form.a}", ctx) == "3"
     parsed, kind = _parse_body(raw)

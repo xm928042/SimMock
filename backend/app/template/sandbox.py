@@ -184,7 +184,15 @@ class _MissingKey(_LoudUndefined):
 
 
 class MockSandboxedEnvironment(SandboxedEnvironment):
-    """覆盖 is_safe_attribute，额外屏蔽下划线属性访问。"""
+    """沙箱环境：在 Jinja 的 `SandboxedEnvironment` 之上补"字段优先"求值（见下方钩子）。
+
+    ⚠️ 这里覆盖的 `is_safe_attribute` **没有"额外"效果**：基类
+    `SandboxedEnvironment.is_safe_attribute` 本来就是
+    `not (attr.startswith("_") or is_internal_attribute(...))` —— 我们的覆盖只是把
+    前半条写得更直白。**别把它当第二道防线**：实测把覆盖层那半条删掉，
+    `test_sandbox_still_blocks_underscore_access` 仍然全绿（2026-10-17 守卫质量审计）；
+    真正拦住下划线访问的是基类。
+    """
 
     def is_safe_attribute(self, obj: Any, attr: str, value: Any) -> bool:  # type: ignore[override]
         # 双下划线 / 单下划线开头一律禁，覆盖 __class__、_sa_state 等
