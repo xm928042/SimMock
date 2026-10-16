@@ -38,6 +38,8 @@ import functools
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from app.template.budget import _RENDER_BUDGET_MS
+
 #: **固定 2**（见模块 docstring）。实测（12 并发 × 97 KB 模板，单跑约 1.2 s）：
 #:   worker=1 → 16.7 s，12/12 成功
 #:   worker=2 → 17.9 s，12/12 成功   ← 选它
@@ -52,7 +54,35 @@ _RENDER_EXECUTOR = ThreadPoolExecutor(
 )
 
 
+#: 调用侧超时：渲染预算（`budget._RENDER_BUDGET_MS`）+ 余量。超了就返回错误，
+#: 而不是让请求**无限排队**。
+RENDER_CALL_TIMEOUT_S = (_RENDER_BUDGET_MS / 1000.0) + 10.0
+
+
 async def run_render(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """把同步渲染函数丢进**有界**渲染池执行（见模块 docstring）。"""
+    """把同步渲染函数丢进**有界**渲染池执行（见模块 docstring）。
+
+    ⚠️ **带调用侧超时**（2026-10-17 第 12 轮审计 F2）：池只有 2 个 worker，而线程**杀不掉**
+    （Python 没有强制中断 ✗）—— 一份卡住的渲染会永久占住一个 worker，两份就把端点堵死
+    （改之前用默认池 `min(32, cpu+4)`，能扛 32 份）。加 `wait_for` 后：调用方**立刻**拿到
+    500，而不是无限排队等一个永远不会来的结果。
+
+    ⚠️ 诚实说明：`wait_for` 只解除**等待**，**杀不掉那个线程** —— 卡住的 worker 仍然泄漏。
+    真正的硬界要在子进程里跑（能 `kill`），那是更大的改动；这里先把"静默无限排队"变成
+    "响亮失败"，并靠 `template.budget` + 沙箱的 `**` 闸（见 `_reject_pow_bomb`）从源头减少
+    卡住的形态。
+    """
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_RENDER_EXECUTOR, functools.partial(fn, *args, **kwargs))
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_RENDER_EXECUTOR, functools.partial(fn, *args, **kwargs)),
+            timeout=RENDER_CALL_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        from app.template.errors import TemplateRenderError
+
+        raise TemplateRenderError(
+            "render_timeout",
+            f"模板渲染超过 {RENDER_CALL_TIMEOUT_S:.0f}s 仍未返回（已放弃等待；"
+            "服务端线程可能仍在跑，请检查模板里有没有超大计算）。",
+        ) from None

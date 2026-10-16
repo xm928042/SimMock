@@ -745,3 +745,43 @@ def test_placeholder_between_key_and_colon_is_still_a_key(gap: str) -> None:
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(tpl, ctx, is_json_mode=True)
     assert ei.value.code == "json_parse_error", gap
+
+
+@pytest.mark.parametrize("prefix", [
+    "", "x", " ", "\u115a", "\ua960", "\ud7b0", "\U0001d15a", "hello ",
+])
+def test_non_json_prefix_cannot_bypass_the_directive_guard(prefix: str) -> None:
+    """**任何**让 body"看起来不像 JSON"的前缀都不许绕过守卫（第 12 轮审计 F3）。
+
+    ⚠️ 原来"不以 `{`/`[` 开头"那条分支**直接 return**，于是任何前导字符都能整条绕过
+    守卫 —— 不只是不可见字符，**连普通字母都行**（实测 `x{"a": ${x}, "$then": {...}}`
+    → 200 且 `$then` 内容原样进响应体）。而"哪些字符在浏览器里渲染成空白"是查不完的
+    清单：全表 + Chrome canvas 实测还有 **321** 个没被 `_is_invisible` 覆盖
+    （176 个 `So`、124 个 `Lo`、9 个 `Mc`…），每一个都能绕过。
+    修法是**结构性**的：两条分支统一跑 `_template_has_directive_key`，
+    "这个字符可不可见"从此不再是安全边界。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    body = prefix + '{"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}'
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(body, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error", repr(prefix)
+
+
+@pytest.mark.parametrize("body", [
+    "<div>hello ${request.json.n}</div>",      # HTML 文本模板
+    "hello world",
+    "line1\nline2 ${request.json.n}",
+    '{"a": ${request.json.n}}',                # 值位置裸表达式（合法 JSON 回退）
+])
+def test_genuine_text_bodies_still_fall_back(body: str) -> None:
+    """反方向：真正的纯文本 body 照旧回退（向下兼容，不许误伤）。"""
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    out = render_body_with_fallback(body, ctx, is_json_mode=True)
+    assert "1" in out or out == "hello world"

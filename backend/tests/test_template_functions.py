@@ -385,3 +385,48 @@ def test_every_functions_module_is_wired_into_the_namespace():
         f"这些模块没接进函数命名空间（写了但用户调不到）: {unwired} —— "
         "要么接线，要么删掉"
     )
+
+
+@pytest.mark.parametrize("expr", [
+    "10**100000000",              # 实测 302 s 且**持有 GIL**（预算一次都不触发）
+    "10**20000000",               # 29.6 s
+    "10**5000000",                # 3.3 s
+    "10**request.json.n",         # 常量底数 + 变量指数（攻击者可控 n）
+    "2**request.json.n",          # 小底数也一样：2**10**8 是 3000 万位
+    "request.json.n**100000000",
+    "(-2)**100000000",
+])
+def test_pow_bombs_are_rejected_fast(expr: str) -> None:
+    """超大幂必须**立刻**拒绝，不能真的去算（第 12 轮审计 F1）。
+
+    ⚠️ `budget.check_budget()` 是**协作式**的，只在渲染循环里检查 —— **单条表达式内部
+    没有检查点**。`{"a": "${10**100000000}"}` 的全部成本在 CPython `long_pow` 这一次
+    C 调用里：预算一次都不触发，而且**持有 GIL** → 事件循环、所有线程、所有用户一起冻住。
+    实测 10**100000000 用 302.5 s（预算写的是 5 s）。而 `/mock/...` 是**免认证公开**
+    端点、模板来自用户可控的 `response_body` → 一个匿名请求就能全站冻结几分钟。
+    """
+    import time
+
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.sandbox import eval_expression
+
+    t0 = time.perf_counter()
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression(expr, build_default_context())
+    assert ei.value.code == "expression_error", expr
+    assert time.perf_counter() - t0 < 1.0, f"{expr} 没有立刻拒绝（真的去算了）"
+
+
+@pytest.mark.parametrize("expr,expect", [
+    ("2**10", 1024), ("10**3", 1000), ("(-2)**3", -8),
+    ("1**999999999", 1),            # 底数是 1 → 无害
+    ("0.5**999999999", 0.0),        # 浮点溢出与指数无关 → 很快
+    ("10**-999999999", 0.0),        # 负指数 → 0
+])
+def test_harmless_powers_still_work(expr: str, expect) -> None:
+    """反方向：无害的幂运算不许被误伤（第 12 轮自查抓到三处误伤）。"""
+    from app.template.context import build_default_context
+    from app.template.sandbox import eval_expression
+
+    assert eval_expression(expr, build_default_context()) == expect

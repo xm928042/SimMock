@@ -12,6 +12,7 @@ import / open / 子进程等危险接口由 SandboxedEnvironment 默认就禁了
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
@@ -378,11 +379,91 @@ def find_syntax_error(expr: str) -> str | None:
     return None
 
 
+#: `**` 闸：常量指数的绝对值上限（见 `_pow_bomb_reason` 的说明）。
+_POW_MAX_LITERAL_EXP = 100_000
+
+
+def _literal_number(node: ast.AST) -> int | float | None:
+    """AST 节点若是一个**字面数字**，返回它的值（含负号）。
+
+    ⚠️ 必须折叠 `-999999999` / `(-1)` 这种 `UnaryOp(USub, Constant)` 形态
+    （2026-10-17 第 12 轮自查：第一版只认 `ast.Constant`，于是 `10**-999999999`
+    和 `(-1)**999999999` 被误判成"非常量指数"而误伤）。
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+        and isinstance(node.operand.value, (int, float))
+    ):
+        return -node.operand.value
+    return None
+
+
+@lru_cache(maxsize=4096)
+def _pow_bomb_reason(expr: str) -> str | None:
+    """表达式里有没有"会算很久**且持有 GIL**"的幂运算？有则返回原因。
+
+    ⚠️ 为什么必须有这道闸（2026-10-17 第 12 轮审计 F1 实测）：`budget.check_budget()`
+    是**协作式**的，只在渲染循环里检查 —— **单条表达式内部没有检查点**。
+    `{"a": "${10**100000000}"}` 的全部成本在 CPython `long_pow` 这一次 C 调用里：
+    预算一次都不触发，而且**持有 GIL** → 事件循环、所有线程、所有用户一起冻住。实测：
+
+        10**5000000      3.3 s（4300 位整数转字符串上限）
+        10**20000000    29.6 s
+        10**100000000  302.5 s        ← 预算 5 s，实际 302 s
+
+    而 `/mock/...` 是**免认证公开**端点、模板来自用户可控的 `response_body`
+    → 一个匿名请求就能全站冻结几分钟（位数再加一位进入小时级）。
+
+    判据（保守，只拦"必然爆炸"的形状）：
+    - 常量指数且 `abs > _POW_MAX_LITERAL_EXP` → 拦（`10**100000000`）
+    - 常量底数 `abs > 1` 且指数**不是**小常量 → 拦（`10**request.json.n`）
+    其余放行（`2**10` / `request.json.n ** 2` 这类正常用法不受影响）。
+    """
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return None                      # 不是 Python 语法 → 交给 jinja 自己报错
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow)):
+            continue
+        exp = _literal_number(node.right)
+        base = _literal_number(node.left)
+        if exp is not None and isinstance(exp, int):
+            # 只有**底数确实会增长**时才是炸弹：`1**10**9` 结果是 1、`0.5**10**9` 是 0.0
+            # （浮点溢出与指数无关，很快）、`10**-10**9` 是 0 —— 都无害
+            # （第一版只看指数大小，把这三类全误伤了，被双向用例抓到）。
+            _base_grows = base is None or (isinstance(base, int) and abs(base) > 1)
+            if exp > _POW_MAX_LITERAL_EXP and _base_grows:
+                return f"指数 {exp} 太大（上限 {_POW_MAX_LITERAL_EXP}）"
+            continue
+        # ⚠️ 只拦**整数**底数：浮点幂会迅速溢出成 `inf`（`2.0**10**8` 立刻返回 inf，
+        # 耗时与指数无关），所以 `2.0 ** request.json.n` 是无害的，不能误伤
+        # （第一版把 float 也拦了，被自己的双向用例当场抓到）。
+        if base is not None and isinstance(base, int) and abs(base) > 1:
+            return f"整数底数 {base} 配非常量指数，可能算出天文数字"
+        # 注意：`2 ** request.json.n`（小整数底数 + 变量指数）**也**会被拦 —— 这是
+        # 有意的保守取舍：`2**10**8` 是 3000 万位的大数、同样会冻住服务，而静态阶段
+        # 拿不到 n 的值。代价是"算 2 的 n 次方"这种用法被禁（罕见，可用字符串/查表替代）。
+    return None
+
+
 def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
     """直接求值一个 Jinja2 表达式（不走模板字符串），返回原生类型。
 
     用法：eval_expression("random_int(1,5) + 1", {"random_int": ...}) -> 4
     """
+    _bomb = _pow_bomb_reason(expr)
+    if _bomb:
+        raise TemplateRenderError(
+            "expression_error",
+            f"表达式里的幂运算被拒绝：{_bomb}。"
+            "（超大幂会在一次 C 调用里算很久并**占住整个服务**，所以直接拒绝；"
+            "确实需要大数请改用字符串/查表。）",
+        )
     try:
         compiled = _SAFE_ENV.compile_expression(expr, undefined_to_none=False)
         result = compiled(**ctx)
