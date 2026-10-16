@@ -220,7 +220,13 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
                 f"request.{chain[1]} 是 **null** —— 请求体为空串，或不是合法 JSON"
                 "（例如 application/x-www-form-urlencoded 表单体）。"
                 "表单字段请用 request.form.<name>；"
-                f"也可以写 default(request.{chain[1]}, {{}}) 先给请求体兜底。"
+                # ⚠️ 建议必须**照做就能解决**。原先写的是
+                # `default(request.json, {})`——实测照做之后拿到的是
+                # `变量未定义：a。请确认变量名拼写正确…`，**绕回本函数要消灭的那句
+                # 误导文案**（模型会去改字段名，白烧一轮修复）。2026-10-16 第十五轮审计实测。
+                f"取字段时用 default(request.{chain[1]}.<字段>, <兜底值>) —— "
+                f"例如 default(request.{chain[1]}.user, '')；"
+                f"直接对 request.{chain[1]} 套 default() 不管用（null 换成 {{}} 后字段照样取不到）。"
             )
 
     # `faker.<被禁成员>` 不是"拼写错"：它是**平台主动禁掉的**（会改实例状态 /

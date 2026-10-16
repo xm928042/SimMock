@@ -115,6 +115,25 @@ def main() -> None:
         h = {cid for cid, t in _template_refs().items() if "faker" in t}
         hit |= h
         why.append(f"命名空间注册处 → 含 faker 的 {len(h)} 条")
+    # **提示词内容**维度（第十五轮审计更正）：`manual.py` 的正文会经
+    # `ai_assist._fn_details_section → select_functions(intent)` 进系统提示词，
+    # 所以改了它受影响的是「intent 命中被改函数名的用例」——**与撞名键毫无关系**。
+    # 原先 `manual.py` 因「在 template/ 下」被分派到求值层分支，算出 3 条，
+    # 而真值是另外 2 条（adversarial-01/04），**零重合**。
+    # 这与 faker 那次「判据用错了维度」是同一个毛病，换个文件又犯一次——
+    # **判据必须按「改动的语义」分派，不能按「文件在哪个目录」分派。**
+    if any(Path(f).name in ("manual.py", "ai_knowledge.py", "ai_assist.py") for f in files):
+        try:
+            from app.services.ai_knowledge import select_functions
+            from benchmark.reference import load_cases
+            h = set()
+            for c in load_cases(surface="template"):
+                if select_functions(c["intent"] + " "):
+                    h.add(c["id"])
+            hit |= h
+            why.append(f"提示词内容 → {len(h)} 条（intent 命中了函数详情）")
+        except Exception as e:  # noqa: BLE001
+            why.append(f"提示词内容 → **无法自动判定**（{type(e).__name__}），请全量重跑")
     if any(Path(f).parent.name == "template" or "sandbox" in f for f in files):
         h = set(affected_for_eval_layer())
         hit |= h
