@@ -556,3 +556,46 @@ def test_harmless_powers_still_work(expr: str, expect) -> None:
     from app.template.sandbox import eval_expression
 
     assert eval_expression(expr, build_default_context()) == expect
+
+
+@pytest.mark.parametrize(
+    "expr, expect",
+    [
+        ("10001 * 2", 20002),
+        ("2 * 10001", 20002),
+        ("10000 * 100000", 1000000000),
+        ("100000 * 1", 100000),
+        ("1000000 * 2 / 2", 1000000),
+        ("1.5 * 1000000", 1500000.0),
+    ],
+)
+def test_numeric_multiplication_is_not_a_repeat_bomb(expr: str, expect) -> None:
+    """数值乘法不是"重复未知序列"：两侧都是数字字面量时结果规模完全可知。
+
+    回归（第 14 轮引入）：`_repeat_reason_loose` 把"未知一侧 × 大整数"一律
+    按"长度未知的序列"拒，没区分那一侧是**数字**还是**序列** ——
+    于是 `10001 * 2` 这种纯数字乘法也被拒（实测 da2f8f1 放行 / 7341757 拒绝）。
+    数字乘法不分配序列内存，不存在规模问题。
+    """
+    from app.template.sandbox import eval_expression
+
+    assert eval_expression(expr, build_default_context()) == expect
+
+
+def test_bomb_message_does_not_mislabel_a_repeat_as_a_power() -> None:
+    """炸弹文案不许把"重复"说成"幂运算"。
+
+    回归（第 14 轮引入）：`eval_expression` 把**所有**炸弹理由都冠以
+    "表达式里的**幂运算**被拒绝：" —— 包括列表/字符串重复、格式串宽度。
+    模板里根本没有 `**`，AI 修复循环会照着去改一个不存在的东西（实测文案：
+    "表达式里的幂运算被拒绝：把一个长度未知的序列重复 100000 次"）。
+    """
+    from app.template.errors import TemplateRenderError
+    from app.template.sandbox import eval_expression
+
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression("[0]*100000000", build_default_context())
+
+    msg = str(ei.value)
+    assert "幂运算" not in msg, f"文案把重复误标成幂运算：{msg}"
+    assert "重复" in msg, f"文案丢掉了真实病因：{msg}"

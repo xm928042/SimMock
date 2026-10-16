@@ -697,6 +697,13 @@ def _repeat_reason_loose(node: ast.BinOp) -> str | None:
         n = _fold(n_node)
         if n is None or not isinstance(n, int) or n <= _REPEAT_MAX_ELEMS:
             continue
+        # ⚠️ 另一侧折叠出来是**数字**（int/float）→ 这是数值乘法，结果是数字、
+        #    规模 O(1)、不分配序列内存。判据原先只看"这一侧是不是**已知的小字面量**"，
+        #    没区分"数字"与"序列"，于是纯数字乘法 `10001 * 2` 也被当成
+        #    "长度未知的序列"拒了（第 15 轮实测：da2f8f1 放行 20002 / 7341757 拒绝；
+        #    `request.json.amount * 100000` 这类**真未知类型**仍拒，见下方说明）。
+        if _fold(seq_node) is not None:
+            continue
         inner = _seq_kind_and_len(seq_node)
         if inner is None:
             return f"把一个长度未知的序列重复 {n} 次，太大（上限 {_REPEAT_MAX_ELEMS}）"
@@ -808,8 +815,11 @@ def eval_expression(expr: str, ctx: dict[str, Any]) -> Any:
     if _bomb:
         raise TemplateRenderError(
             "expression_error",
-            f"表达式里的幂运算被拒绝：{_bomb}。"
-            "（超大幂会在一次 C 调用里算很久并**占住整个服务**，所以直接拒绝；"
+            # ⚠️ 前缀**不能**写死"幂运算"：`_bomb` 的病因有幂 / 序列重复 / 格式串宽度
+            #    三种，全冠以"幂运算"会让 AI 照着去改一个模板里根本不存在的 `**`
+            #    （第 15 轮实测文案："表达式里的幂运算被拒绝：把一个长度未知的序列重复 100000 次"）。
+            f"表达式被拒绝：{_bomb}。"
+            "（这类运算会在一次 C 调用里算很久并**占住整个服务**，所以直接拒绝；"
             "确实需要大数请改用字符串/查表。）",
         )
     try:
