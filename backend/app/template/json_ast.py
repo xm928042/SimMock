@@ -99,6 +99,20 @@ _DIRECTIVE_TYPO_KEYS = frozenset({
 })
 
 
+#: **同形字**折叠表：西里尔 / 希腊字母里与拉丁字母长得一样的那些。
+#: 为什么需要（2026-10-17 第 6 轮审计 F10 的同族）：`"$іf"`（西里尔 і）肉眼就是 `$if`，
+#: 而 NFKC **不会**把西里尔字母映射成拉丁字母（它们是不同的字母，不是兼容字符）——
+#: 于是这类键静默落进"普通数据"，守卫不生效。表是**有界**的常见集合，不是穷举。
+_HOMOGLYPHS = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "с": "c", "і": "i", "ѕ": "s", "р": "p",
+    "х": "x", "у": "y", "А": "A", "Е": "E", "О": "O", "С": "C", "І": "I",
+    "Ѕ": "S", "Р": "P", "Х": "X", "У": "Y",
+    "ο": "o", "ν": "v", "ρ": "p", "τ": "t", "Α": "A", "Β": "B", "Ε": "E",
+    "Ζ": "Z", "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O",
+    "Ρ": "P", "Τ": "T", "Υ": "Y", "Χ": "X",
+})
+
+
 def _norm_directive_key(key: str) -> str:
     """归一化后再比距离：NFKC（全角/兼容字符）+ 去首尾空白 + 大小写折叠。
 
@@ -113,7 +127,7 @@ def _norm_directive_key(key: str) -> str:
     # BOM / 零宽字符**整串去掉**（不只是首尾）：`"\ufeff$if"` / `"$\ufeffif"` 这类
     # 键在肉眼看来就是 `$if`，引擎却当普通数据原样输出 —— 静默"守卫没生效"。
     _key = re.sub(r"[\ufeff\u200b\u2060]", "", key)
-    return unicodedata.normalize("NFKC", _key).strip().casefold()
+    return unicodedata.normalize("NFKC", _key).translate(_HOMOGLYPHS).strip().casefold()
 
 
 def looks_like_directive_typo(key: str) -> bool:

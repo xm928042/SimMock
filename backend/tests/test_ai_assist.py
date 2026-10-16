@@ -1824,6 +1824,13 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
     # 反方向：不以 `$` 开头的普通键（含带 BOM / 零宽的）不许误伤
     for k in (" id", "\ufeffid", "a\ufeffb", "价格", "x y"):
         assert not looks_like_directive_typo(k), k
+    # ⚠️ **同形字**（西里尔 / 希腊字母里与拉丁字母同形的那些）：`"$іf"`（西里尔 і）
+    # 肉眼就是 `$if`，而 NFKC **不会**把西里尔映射成拉丁 —— 归一化表里补了有界的
+    # 常见集合。反方向：非拉丁语的**真实业务键**不许误伤（`$цена` / `$ім'я` …）。
+    for k in ("$іf", "$еlse", "$rаw", "$sеt", "$swіtch", "$thеn"):
+        assert looks_like_directive_typo(k), k
+    for k in ("$ім'я", "$цена", "$дата", "$привет", "$ключ", "$ідентифікатор"):
+        assert not looks_like_directive_typo(k), k
 
     # ⚠️ **已知并接受的代价**（2026-10-17 第 6 轮审计 F12）：前缀型判据会连带拦下
     # "以指令名开头、后面多 ≤2 个字母"的英文词 —— 实测有 `$iffy` / `$switched` 一类。
