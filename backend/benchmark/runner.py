@@ -526,6 +526,15 @@ async def main_async(args) -> None:
         cases = [c for c in cases if c["id"] in ids]
     if args.surface in ("template", "sql"):
         cases = [c for c in cases if c.get("surface") == args.surface]
+    # 只跑指定用例（2026-10-16 加）：**改动只影响少数用例时，不必重跑全部**。
+    # 判据是「哪些用例的参考模板或探针请求体里带撞名键/整包回显」——
+    # 全量重跑 31 条 × 3 轮 × 2 模型要 36 分钟，只跑 2 条只要 3 分钟。
+    if getattr(args, "case_ids", None):
+        _want = {x.strip() for x in args.case_ids.split(",") if x.strip()}
+        _miss = _want - {c["id"] for c in cases}
+        if _miss:
+            raise SystemExit(f"--case-ids 里有不存在的用例：{sorted(_miss)}")
+        cases = [c for c in cases if c["id"] in _want]
     RESULTS_DIR.mkdir(exist_ok=True)
     apply_variant(args.variant)
 
@@ -621,6 +630,7 @@ def main() -> None:
     ap.add_argument("--replay-glob", help="replay 时的结果文件通配（缺省 *__baseline__*）")
     ap.add_argument("--budget-tokens", type=int)
     ap.add_argument("--tier")
+    ap.add_argument("--case-ids", help="只跑这些用例（逗号分隔），缺省跑全部")
     args = ap.parse_args()
     if not args.replay and not args.stage:
         ap.error("非 replay 模式下 --stage 必填")

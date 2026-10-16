@@ -19,17 +19,51 @@ from urllib.parse import parse_qs
 from app.template.functions import build_function_namespace
 
 
-class _CaseInsensitiveHeaders(dict):
-    """大小写不敏感的 headers 容器。
+class _FieldFirstDict(dict):
+    """**字段优先**的字典：属性访问先取键，取不到才落到 dict 的方法。
 
-    存的时候 key 全转小写；用户通过 `[k]` / `.get(...)` 访问时也会自动小写化。
-    于是 `${request.headers['X-User-Id']}` 与 `${request.headers['x-user-id']}`
+    为什么（2026-10-16 实测）：字段名撞上 dict 方法时，`request.json.items`
+    拿到的是**方法对象**而不是字段值——`${request.json.items}` 会渲染成
+    `<built-in method items of dict object ...>`，而且**不报错**。
+
+    这是模板面**一次未过的头号模式**：Deepseek/GLM 最近两轮 11 次里 **4 次**是它
+    （撞名集合：items / keys / values / get / pop / popitem / update / copy /
+    clear / setdefault / fromkeys）。
+
+    **为什么在平台侧修而不是加提示词警告**：警告段做过 A/B，**重试率没有改善**
+    （8% vs 9%）——模型在 8K 字符的提示词里读不住一条反直觉的规则。
+    而这是**陷阱**不是**约束**：自然的写法（`.items`）静默给出错值，
+    没有理由要求用户/模型绕开它。**让陷阱不可能发生，比反复提醒别踩更有效。**
+    """
+
+    def __getattribute__(self, name: str):
+        if not name.startswith("_"):
+            try:
+                return dict.__getitem__(self, name)
+            except KeyError:
+                pass
+        return dict.__getattribute__(self, name)
+
+
+def field_first(value: Any) -> Any:
+    """把 JSON 解析出来的结构**递归**转成 `_FieldFirstDict`。
+
+    ⚠️ 必须递归：只转顶层的话，`request.json.user.items` 这种**嵌套**撞名
+    照样拿到方法对象（2026-10-16 实测：顶层转了、内层没转，测试当场红）。
+    """
+    if isinstance(value, dict):
+        return _FieldFirstDict({k: field_first(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return [field_first(v) for v in value]
+    return value
+
+
+class _CaseInsensitiveHeaders(_FieldFirstDict):
+    """模拟"大小写不敏感访问"的 headers dict。
+
+    存的时候 key 全转小写；用户通过 .get(...) / [k] 访问时也会自动小写化。
+    这样 ${request.headers['X-User-Id']} 与 ${request.headers['x-user-id']}
     都能命中。
-
-    2026-10-16：**这里不再需要"字段优先"**。属性访问的字段优先已改由沙箱求值层
-    统一处理（`sandbox.py::MockSandboxedEnvironment.getattr` / `getitem`），
-    容器本身回归普通 dict——不再违反 dict 契约，`json.dumps` / `copy.deepcopy`
-    需要的 `.items()` 照常可调用。
     """
 
     def __init__(self, data: dict[str, Any] | None = None):
@@ -43,10 +77,6 @@ class _CaseInsensitiveHeaders(dict):
 
     def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
         return super().get(str(key).lower(), default)
-
-    def __contains__(self, key: object) -> bool:
-        return super().__contains__(str(key).lower())
-
 
 
 class _RequestNs:
@@ -65,13 +95,13 @@ class _RequestNs:
         self.path = path
         self.client_ip = client_ip
         self.headers = _CaseInsensitiveHeaders(headers)
-        self.query = dict(query)
+        self.query = field_first(query)
         self.body = body or ""
         # request.json：失败时为 None，不抛异常
         self.json = None
         if body:
             try:
-                self.json = json.loads(body)
+                self.json = field_first(json.loads(body))
             except Exception:
                 self.json = None
         # body_json 是 request.json 的别名，写 ${request.body_json.user.id} 与
@@ -79,12 +109,12 @@ class _RequestNs:
         self.body_json = self.json
         # request.form：表单解析（application/x-www-form-urlencoded）
         # body 是 str；解析失败则 {}
-        self.form: dict[str, str] = {}
+        self.form: dict[str, str] = _FieldFirstDict()
         if body and isinstance(body, str):
             try:
                 # parse_qs 返回 {key: [values]}，简化为 {key: value} 取第一个
                 parsed = parse_qs(body, keep_blank_values=True)
-                self.form = {k: v[0] for k, v in parsed.items()}
+                self.form = _FieldFirstDict({k: v[0] for k, v in parsed.items()})
             except Exception:
                 self.form = {}
 
