@@ -247,3 +247,35 @@ def test_known_directives_and_plain_keys_are_unaffected() -> None:
     assert render_json('{"$switch": [{"$if": "true", "$then": 1}]}', _ctx()) == "1"
     # `$raw` 的值原样输出、**不被遍历**，所以里面的 `$` 键是数据不是指令
     assert render_json('{"$raw": {"$anything": 1}}', _ctx()) == '{"$anything": 1}'
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$oid": "507f1f77bcf86cd799439011"}',   # MongoDB Extended JSON
+    '{"$schema": "https://json-schema.org/draft/2020-12/schema"}',
+    '{"$ref": "#/definitions/x"}',
+    '{"$id": "y"}',                            # ⚠️ 与 `$if` 只差一个字符，最容易误杀
+    '{"$defs": {}}',
+    '{"$date": "2026-01-01T00:00:00Z"}',
+    '{"$numberLong": "123"}',
+    '{"$inc": {"n": 1}}',                      # MongoDB 更新文档
+    '{"$push": {"a": 1}}',
+    '{"$jsonSchema": {}}',
+])
+def test_legitimate_dollar_prefixed_fields_pass_through(tpl: str) -> None:
+    """**约定俗成的 `$` 业务字段**必须原样输出，不许当指令笔误拦掉。
+
+    ⚠️ 2026-10-17 审计实测：第一版判据「`$` 开头但不是已知指令 → 一律报错」，
+    前提写的是"没有『合法的普通 `$` 字段』这种情形" —— **那个前提是错的**。
+    MongoDB Extended JSON（`$oid`/`$date`/`$numberLong`）、JSON Schema
+    （`$schema`/`$ref`/`$id`/`$defs`）、MongoDB 更新文档（`$inc`/`$push`）都在用 `$`。
+    一律拒绝会让「mock 一个返回这类结构的接口」从 200 变 500。
+
+    ⚠️ `$id` 是最容易误杀的一个：它与指令 `$if` 的编辑距离是 1 ——
+    所以模糊比对**只对长度 ≥4 的指令名**做，短名只认大小写无关的精确匹配。
+    """
+    assert json.loads(render_json(tpl, _ctx())) == json.loads(tpl)
+
+
+def test_raw_is_the_escape_hatch_for_any_dollar_key() -> None:
+    """想原样输出**任何** `$` 键都有明确出路：包进 `$raw`（引擎不遍历它的值）。"""
+    assert render_json('{"$raw": {"$weird": 1, "$if": "x"}}', _ctx()) == '{"$weird": 1, "$if": "x"}'

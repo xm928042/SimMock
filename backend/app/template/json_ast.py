@@ -55,8 +55,43 @@ _DIRECTIVE_TYPOS = {
 }
 
 
+def _damerau(a: str, b: str) -> int:
+    """短字符串的 Damerau-Levenshtein 距离（相邻换位算 1 步）。
+
+    只用来判「这个键像不像某个指令的笔误」，字符串都很短，实现朴素即可。
+    """
+    la, lb = len(a), len(b)
+    d = [[0] * (lb + 1) for _ in range(la + 1)]
+    for i in range(la + 1):
+        d[i][0] = i
+    for j in range(lb + 1):
+        d[0][j] = j
+    for i in range(1, la + 1):
+        for j in range(1, lb + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[la][lb]
+
+
+#: 判「像不像指令笔误」时的**模糊**比对目标：只取长度 ≥ 4 的指令名。
+#:
+#: ⚠️ 为什么排除短名（`$if`）：`$if` 只有 3 个字符，任何 3 字符的 `$xx` 键与它
+#: 的距离都是 1 —— 于是 **`$id`（JSON Schema 的合法键）会被误杀**（2026-10-17 审计实测）。
+#: 短名只认**大小写无关的精确匹配**（`$IF` 仍会拦），笔误由下面的显式表兜。
+_DIRECTIVE_FUZZY_NAMES = tuple(n for n in sorted(_RESERVED_KEYS) if len(n) >= 4)
+
+#: 显式列出的**已知笔误**（含被教过但引擎里不存在的名字）→ 一律拦。
+#: `$repeat` 单列是因为前端编辑器曾经把它高亮成指令、hover 还弹文档（已修），
+#: 存量模板里可能真有；`$iff` 是短名的笔误，模糊规则覆盖不到它，只能显式列。
+_DIRECTIVE_TYPO_KEYS = frozenset({
+    "$repeat", "$Repeat", "$iff", "$IF", "$iif", "$thenn", "$elseе",
+})
+
+
 def _reject_unknown_dollar_keys(obj: dict[str, Any], path: str) -> None:
-    """对象里**以 `$` 开头但不是已知指令**的键，一律报错。
+    """对象里**像指令笔误**的 `$` 前缀键，报错；不像的当**普通数据**放行。
 
     ## 为什么必须报错（2026-10-16 全局审计实测）
 
@@ -67,18 +102,43 @@ def _reject_unknown_dollar_keys(obj: dict[str, Any], path: str) -> None:
                                                     ->  '{"$swtich": [1], "b": 2}'
                                                        （内层 $if 被求值了 = **半执行**）
 
-    名字写错不报错、给出错误的值 —— 正是这一路在消灭的那类缺陷。而 `$` 前缀在本平台
-    是**保留前缀**（指令位置），所以"未知 `$` 键"只能是笔误，没有"合法的普通 `$` 字段"
-    这种情形。
+    名字写错不报错、给出错误的值 —— 正是这一路在消灭的那类缺陷。
+
+    ## ⚠️ 判据是「**像不像指令笔误**」，不是「是不是 `$` 开头」
+
+    第一版一律拒绝所有未知 `$` 键，前提写的是"没有『合法的普通 `$` 字段』这种情形" ——
+    **那个前提是错的**（2026-10-17 审计实测）。真实世界有一批约定俗成的 `$` 字段：
+
+        MongoDB Extended JSON   $oid / $date / $numberLong / $binary
+        JSON Schema             $schema / $ref / $id / $defs
+        MongoDB 更新文档        $inc / $push / $setOnInsert
+        JSON-LD                 $id
+
+    一律拒绝会让「mock 一个返回 Mongo/JSON Schema 结构的接口」从 200 变 500。
+    改成只拦**与某个指令足够像**的（大小写无关，Damerau 距离 ≤1 —— 覆盖
+    `$swtich` 换位、`$iff` / `$raww` 多打一个字符、`$Repeat` 大小写）；
+    其余当**普通数据**原样输出。
+
+    想原样输出**任何** `$` 键也有明确出路：包进 `$raw`（引擎不遍历它的值）。
     """
     for k in obj:
         if not isinstance(k, str) or not k.startswith("$") or k in _RESERVED_KEYS:
             continue
+        low = k.lower()
+        looks_like_typo = (
+            low in _DIRECTIVE_TYPO_KEYS
+            or low in _RESERVED_KEYS                                  # $IF / $Set 这类大小写变体
+            or any(_damerau(low, n) <= 1 for n in _DIRECTIVE_FUZZY_NAMES)
+        )
+        if not looks_like_typo:
+            continue          # 与任何指令都不像 → 当普通数据（$oid / $schema / $ref / $id …）
         hint = _DIRECTIVE_TYPOS.get(k)
         tail = f" {hint}" if hint else ""
         raise TemplateRenderError(
             "unknown_directive",
-            f"未知指令 {k!r}。本平台支持的指令：{'、'.join(sorted(_RESERVED_KEYS))}。{tail}",
+            f"未知指令 {k!r}（像是指令名的笔误）。本平台支持的指令："
+            f"{'、'.join(sorted(_RESERVED_KEYS))}。{tail}"
+            "确实要原样输出这个 `$` 键，把它包进 `$raw`（`$raw` 的值不参与渲染）。",
             path=f"{path}.{k}" if path else k,
         )
 

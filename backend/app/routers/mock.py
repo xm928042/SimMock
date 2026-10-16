@@ -432,6 +432,7 @@ _HEADER_FN_NAMES = frozenset(f["name"] for f in list_functions())
 _HEADER_NAME_DENY = frozenset({
     "content-length",     # 设错 → 响应体被截断/客户端挂起
     "transfer-encoding",  # 与 uvicorn 的分块编码冲突
+    "content-encoding",   # 声明 gzip/br 但 body 没压缩 → 客户端解码失败（实测 zlib.error）
     # hop-by-hop 头（RFC 7230 §6.1）：不该由应用层设置
     "connection", "keep-alive", "upgrade", "proxy-connection", "te", "trailer",
 })
@@ -473,10 +474,71 @@ def render_body_with_fallback(
     try:
         return render_json(raw_body, ctx)
     except TemplateRenderError as e:
-        if e.code == "json_parse_error" and raw_body.lstrip()[:1] not in ("{", "["):
-            # 老用例存了一行纯文本：回退文本模式保证向下兼容
-            return render_text(raw_body, ctx)
-        raise
+        if e.code != "json_parse_error":
+            raise
+        try:
+            text_out = render_text(raw_body, ctx)
+        except TemplateRenderError:
+            raise e from None
+        if raw_body.lstrip()[:1] not in ("{", "["):
+            # 老用例存的是**纯文本**（不以 { / [ 开头）：照旧回退，向下兼容
+            return text_out
+        # 看起来像 JSON：**只有回退结果确实是合法 JSON** 才算救回来了。
+        # 判据必须是**验证**而不是前缀启发式 —— 2026-10-17 审计实测，同样是
+        # 「以 { 开头的坏 JSON」，文本插值的结果分两种：
+        #   {"a": ${request.json.n}}       （值位置没引号，**平台自己教的写法**）
+        #       -> 文本插值 -> {"a": 1}    合法 JSON（开发库 38/233 条示例是这个形态）
+        #   {"$if": "true", "$then": 1,}   （尾逗号）/ {"a": 1（截断）
+        #       -> 文本插值后**仍非法** -> 原样发出去就是静默错值，必须大声
+        # 第一版按「前缀是不是 { / [」一刀切，把前者也判成 500 —— 过度收紧，
+        # 一次打断开发库 16% 的示例。
+        try:
+            json.loads(text_out)
+        except Exception:
+            raise e from None
+        return text_out
+
+
+def _header_ok(name: str, value: str, example_id: Any) -> bool:
+    """这个 `(name, value)` 能不能作为**真实 HTTP 头**发出去？不能则记 warning 并跳过。
+
+    ⚠️ 抽成一处是因为**两条写响应头的路径**都要它（Stub 级渲染 + 项目级
+    `global_headers`），而 2026-10-17 审计发现：判据只在 Stub 那条路上，
+    项目级全局头完全敞开（用户设的 `Content-Length: 3` 真的发出去，body 10 字节）。
+
+    四道判据（同一条免认证热路径：**宁可丢这个头，也不能 500**）：
+
+    - 名字含 CR/LF → 头注入
+    - 名字是**平台自己掌控**的（`_HEADER_NAME_DENY`）→ 设了会破坏响应完整性
+    - 值含 CR/LF → 头注入
+    - 值**无法用 latin-1 编码** → Starlette `Response` 会 `v.encode("latin-1")`，
+      中文 / 阿拉伯文 / 日文等直接抛 `UnicodeEncodeError`；它逃出 `mock_entry`
+      （那里只 catch `TemplateRenderError`）→ FastAPI 默认 **500**，
+      连 `_err_dict` 的友好文案都没有，**而且 `write_log` 不执行**（那次请求在
+      调用日志里查不到）。手册 §6.2 明写"渲染失败时用原文保底，**不会返回 500**"
+      —— 编码失败发生在保底**之后**，所以那条承诺需要这道检查来兑现。
+    """
+    ks = str(name)
+    if "\r" in ks or "\n" in ks:
+        logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        return False
+    if ks.strip().lower() in _HEADER_NAME_DENY:
+        # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
+        # 跳过并记 warning。与 CR/LF 同一处置口径（不 500）。
+        logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
+        return False
+    vs = str(value)
+    if "\r" in vs or "\n" in vs:
+        logger.warning("响应头含换行已跳过：example=%s key=%s", example_id, ks)
+        return False
+    try:
+        vs.encode("latin-1")
+    except UnicodeEncodeError:
+        logger.warning(
+            "响应头值无法用 latin-1 编码已跳过：example=%s key=%s", example_id, ks
+        )
+        return False
+    return True
 
 
 def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | None:
@@ -489,13 +551,10 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     - 日志只记 example_id/key/code，不记模板原文（脱敏）
     """
     ks = str(key)
+    # 名字的四道判据统一在 `_header_ok` 里（末尾与值一起判）—— 早期只挡最便宜的
+    # 「名字含换行」，省掉无谓的渲染。
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
-        return None
-    if ks.strip().lower() in _HEADER_NAME_DENY:
-        # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
-        # 跳过并记 warning。与 CR/LF 同一处置口径（不 500）。
-        logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
         return None
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）
@@ -513,8 +572,9 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
                 example_id, ks, getattr(e, "code", type(e).__name__),
             )
             candidate = raw
-    if "\r" in candidate or "\n" in candidate:
-        logger.warning("响应头含换行已跳过：example=%s key=%s", example_id, ks)
+    # 名字 + 值的四道判据（含**latin-1 可编码性** —— 非 latin-1 的值会让
+    # Starlette `Response` 抛 `UnicodeEncodeError` → 逃出 endpoint → 500 且不写日志）
+    if not _header_ok(ks, candidate, example_id):
         return None
     return candidate
 
@@ -698,8 +758,12 @@ async def mock_entry(
     # 可能存了 list/str——免认证热路径宁可丢响应头也不能 500
     final_headers: dict[str, str] = {}
     if isinstance(project.global_headers, dict):
+        # ⚠️ 这里原来直接 `final_headers[str(k)] = str(v)`，**完全不过判据** ——
+        # 用户设的项目级 `Content-Length: 3` 会真的发出去（body 10 字节），
+        # 非 latin-1 的中文头会 500。与 Stub 级同一套判据（2026-10-17 审计）。
         for k, v in project.global_headers.items():
-            final_headers[str(k)] = str(v)
+            if _header_ok(str(k), str(v), "<项目级>"):
+                final_headers[str(k)] = str(v)
 
     # ---- 数据银行：两层持久变量 + 前后置步骤（0037 起 Api 级，模板级回落）--
     # 两个层级，一次查询读齐（谁也别想只读一半）：

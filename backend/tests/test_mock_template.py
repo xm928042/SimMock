@@ -246,17 +246,22 @@ def _body_ctx():
 
 
 @pytest.mark.parametrize("body", [
-    '{"$if": "true", "$then": 1,}',      # 多个尾逗号
-    '{"a": ${request.json.n}}',          # 值位置没引号
+    '{"$if": "true", "$then": 1,}',      # 尾逗号：文本插值后**仍非法**
     '[1, 2,]',                           # 数组尾逗号
     '  {"broken": }',                    # 前导空白 + 坏内容
+    '{"a": 1',                           # 截断
 ])
-def test_json_looking_body_that_fails_to_parse_is_loud(body: str) -> None:
-    """以 `{` / `[` 开头但语法错的 body 必须**大声**，不许静默回退成文本模式。
+def test_json_looking_body_whose_fallback_is_still_invalid_json_is_loud(body: str) -> None:
+    """回退文本模式后**仍不是合法 JSON** 的 body 必须**大声**。
 
-    ⚠️ 静默回退的后果是**一条指令都不执行、原样把模板当响应体发出去**（HTTP 200）：
-    用户看到的是"跑成功但内容不对"，而且找不到原因。回退本来是为"老用例存了一行
-    纯文本"设计的，不该覆盖"显然想写 JSON"的 body。
+    ⚠️ 判据是**验证回退结果**，不是看前缀。静默回退的后果是**一条指令都不执行、
+    把非法的原文当响应体发出去**（HTTP 200）：用户看到"跑成功但内容不对"却找不到原因。
+
+    ⚠️⚠️ 第一版守卫把「值位置没引号」（`{"a": ${request.json.n}}`）也列在这里 ——
+    **那条是错的**：文本插值后它产出的是 `{"a": 1}`，**完全合法的 JSON**，
+    而且是**平台自己教的写法**（AI 提示词的 `_find_unquoted_expr` 专门讲这个形态）。
+    按前缀一刀切会一次打断开发库 38/233 条示例（2026-10-17 审计实测）。
+    见下面那条「回退成功」的守卫。
     """
     from app.routers.mock import render_body_with_fallback
     from app.template.errors import TemplateRenderError
@@ -272,6 +277,26 @@ def test_plain_text_body_still_falls_back_to_text_mode(body: str) -> None:
     from app.routers.mock import render_body_with_fallback
 
     assert render_body_with_fallback(body, _body_ctx(), is_json_mode=True) == body
+
+
+@pytest.mark.parametrize("body,expect", [
+    # 值位置没引号：**平台自己教的写法**，文本插值后是合法 JSON
+    ('{"a": ${request.json.n}}', '{"a": 1}'),
+    ('{"a": ${request.json.n}, "b": 2}', '{"a": 1, "b": 2}'),
+    # 纯文本老用例：照旧回退
+    ('hello', 'hello'),
+    ('line1\nline2', 'line1\nline2'),
+])
+def test_fallback_that_produces_valid_json_is_kept(body: str, expect: str) -> None:
+    """回退文本模式后**确实是合法 JSON**（或本来就是纯文本）时，必须保留回退。
+
+    ⚠️ 这条是上面那条的**反方向**，也是 2026-10-17 审计抓到的过度收紧的钉子：
+    `{"a": ${request.json.n}}` 这种"值位置没引号"的写法，文本插值后是**完全合法的
+    JSON**（开发库 38/233 条示例是这个形态），把它判成 500 会一次打断 16% 的示例。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    assert render_body_with_fallback(body, _body_ctx(), is_json_mode=True) == expect
 
 
 def test_valid_json_template_is_unaffected() -> None:
@@ -319,3 +344,69 @@ def test_normal_header_names_still_pass(key: str) -> None:
     from app.template.context import build_default_context
 
     assert _render_header_value("v", build_default_context(), 1, key) == "v", key
+
+
+# ---------------------------------------------------------------------------
+# 响应头判据的**调用点**覆盖（2026-10-17 审计：helper 级守卫对调用点零覆盖）
+# ---------------------------------------------------------------------------
+
+
+async def test_header_value_that_is_not_latin1_does_not_500(session):
+    """响应头值**非 latin-1 可编码**时，必须跳过该头而不是 500。
+
+    ⚠️ Starlette 的 `Response.__init__` 会 `v.encode("latin-1")`：中文/阿拉伯文/日文
+    的值直接抛 `UnicodeEncodeError`，它逃出 `mock_entry`（那里只 catch
+    `TemplateRenderError`）→ FastAPI 默认 **500**，连 `_err_dict` 的友好文案都没有。
+    而手册 §6.2 明写"渲染失败时用原文保底，**不会返回 500**"。
+
+    触发形态是**手册 §8.5 自己的例子**：`${faker_ar.name()}` / `${faker("ja_JP").name()}`
+    —— 响应头判据放宽后（让 395 条文档示例可渲染）它们才走到这一步。
+    """
+    p = await _seed_project(session, code="hdrl1")
+    api = await _seed_api(session, p, path="/h")
+    session.add(
+        ApiExample(
+            api_id=api.id,
+            is_default=True,
+            response_headers={
+                "X-Ascii": "${faker_en.name()}",     # latin-1 可编码 → 保留
+                "X-Cjk": "${faker_zh.name()}",       # 中文 → 必须跳过
+                "X-Arabic": "${faker_ar.name()}",    # 阿拉伯文 → 必须跳过
+                "X-Literal": "中文常量",              # 常量也一样
+            },
+            response_body='{"ok": true}',
+        )
+    )
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/hdrl1/h")
+    assert r.status_code == 200, r.text
+    assert r.headers.get("x-ascii"), "latin-1 可编码的头不该被跳过"
+    assert "x-cjk" not in r.headers
+    assert "x-arabic" not in r.headers
+    assert "x-literal" not in r.headers
+
+
+async def test_project_level_global_headers_go_through_the_same_guard(session):
+    """**项目级全局头**也必须过同一套判据（平台掌控的头名 + latin-1）。
+
+    ⚠️ 原来那条路径是 `final_headers[str(k)] = str(v)` —— 完全不过判据：
+    用户设的项目级 `Content-Length: 3` 会真的发出去（body 10 字节，响应被截断），
+    中文头会 500（2026-10-17 审计实测）。
+    """
+    p = await _seed_project(session, code="hdrgl")
+    p.global_headers = {"Content-Length": "3", "X-Cjk": "中文", "X-Ok": "fine"}
+    api = await _seed_api(session, p, path="/g")
+    session.add(ApiExample(api_id=api.id, is_default=True, response_body='{"ok": true}'))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/hdrgl/g")
+    assert r.status_code == 200, r.text
+    assert r.headers.get("x-ok") == "fine"
+    assert "x-cjk" not in r.headers
+    # Content-Length 必须由平台按**实际 body** 决定，不是用户写的 3
+    assert r.headers["content-length"] == str(len(r.content))
