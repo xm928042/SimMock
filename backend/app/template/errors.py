@@ -85,25 +85,33 @@ _MAX_HINT_CHARS = 80
 _CHAIN_RE = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*(?:(?:\.[A-Za-z_][A-Za-z0-9_]*)|(?:\[[^\[\]]*\]))*"
 )
-_BRACKET_RE = re.compile(r"^\[(['\"])(?P<key>.*?)\1\]$", re.S)
+#: 变量链的**一段**：`.name` 或 `['key']`。
+#:
+#: ⚠️ 不能按 `.` 裸切（2026-10-16 实测）：
+#: `_split_chain("vars.global['items'].missing")` 曾切成
+#: `['vars', "global['items']", 'missing']` —— 第二段带着方括号，于是文案里
+#: 凭空冒出一个**不存在的命名空间名**「vars.global['items']」，
+#: 用户被告知去改一个根本不存在的写法（`_CHAIN_RE` 本身是能正确处理方括号的，
+#: 只有这一处裸切漏了）。
+_SEG_RE = re.compile(r"\.?([A-Za-z_][A-Za-z0-9_]*)|\[\s*(['\"])(.*?)\2\s*\]", re.S)
 
 _NO_VALUE = object()  # 变量链回溯的"取不到"哨兵（区别于值本身就是 None）
 
 
 def _split_chain(raw: str) -> list[str]:
-    """把 'a.b[\'c\'].d' 拆成 ['a','b','c','d']；无法静态确定的段直接放弃。"""
+    """把 'a.b[\'c\'].d' 拆成 ['a','b','c','d']；无法静态确定的段直接放弃。
+
+    按**段**逐段吃掉（`.name` / `['key']`），不是按 `.` 裸切 —— 见 `_SEG_RE` 的说明。
+    动态下标（如 `[i]`）静态不可知，整条链弃用（返回空）。
+    """
     out: list[str] = []
-    for tok in re.split(r"\.", raw):
-        tok = tok.strip()
-        if not tok:
+    pos = 0
+    while pos < len(raw):
+        m = _SEG_RE.match(raw, pos)
+        if not m:
             return []
-        if tok.startswith("["):
-            m = _BRACKET_RE.match(tok)
-            if not m:
-                return []  # 动态下标（如 [i]）静态不可知，整条链弃用
-            out.append(m.group("key"))
-        else:
-            out.append(tok)
+        out.append(m.group(1) if m.group(1) is not None else m.group(3))
+        pos = m.end()
     return out
 
 
@@ -200,6 +208,21 @@ def friendly_undefined_error(expr: str, ctx: dict[str, Any] | None) -> str:
     path = ".".join(chain)
     if len(path) > _MAX_HINT_CHARS:
         path = path[:_MAX_HINT_CHARS] + "…"
+    # `request.json` 是 null 时，"请确认变量名拼写"是**指错方向**：字段名再对也取不到，
+    # 因为整份请求体根本没解析成对象（空串 / 非 JSON / 表单体）。实测：body 为空时
+    # `${request.json.items}` 与 `${request.json.user.id}` 给出的是同一句"拼写错"，
+    # 用户/模型会去改字段名，而真正该做的是先看请求体形态（2026-10-16）。
+    if len(chain) >= 2 and chain[0] == "request" and chain[1] in ("json", "body_json"):
+        _req = ctx.get("request") if isinstance(ctx, dict) else None
+        if getattr(_req, "json", _NO_VALUE) is None:
+            return (
+                f"变量未定义：{path}。"
+                f"request.{chain[1]} 是 **null** —— 请求体为空串，或不是合法 JSON"
+                "（例如 application/x-www-form-urlencoded 表单体）。"
+                "表单字段请用 request.form.<name>；"
+                f"也可以写 default(request.{chain[1]}, {{}}) 先给请求体兜底。"
+            )
+
     if not chain[0] == "vars":
         return (
             f"变量未定义：{path}。"

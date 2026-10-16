@@ -13,3 +13,60 @@ def test_known_codes_have_distinct_status():
     assert AppError(ErrorCode.FORBIDDEN, "x").status == 403
     assert AppError(ErrorCode.BAD_REQUEST, "x").status == 400
     assert AppError(ErrorCode.CONFLICT, "x").status == 409
+
+
+# ---------------------------------------------------------------------------
+# 文案不许**说谎**：指错方向比不报错更费时间
+# ---------------------------------------------------------------------------
+
+
+def _msg(tpl: str, **kw) -> str:
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+    from app.template.errors import TemplateRenderError
+
+    base = dict(method="POST", path="/x", headers={}, query={}, body='{"a":1}',
+                path_params={}, vars={"interface": {"items": {"a": 1}},
+                                      "global": {"items": {"a": 1}}})
+    base.update(kw)
+    try:
+        render_text(tpl, build_default_context(**base))
+    except TemplateRenderError as e:
+        return str(e)
+    raise AssertionError(f"{tpl} 竟然没报错")
+
+
+def test_subscript_chain_does_not_invent_a_namespace_name():
+    """`${vars.global['items'].missing}` 不许报出一个**不存在**的命名空间名。
+
+    ⚠️ `_split_chain` 曾按 `.` 裸切，把 `vars.global['items']` 当成一段 →
+    文案里凭空出现命名空间「vars.global['items']」，用户被告知去改一个
+    根本不存在的写法（`_CHAIN_RE` 本身是能正确处理方括号的，只有这一处漏了）。
+    """
+    m = _msg("${vars.global['items'].missing}")
+    assert "命名空间不存在" not in m, m
+    assert "missing" in m, m
+    assert "vars.global" in m, m
+
+
+def test_null_request_json_says_so_instead_of_blaming_the_field_name():
+    """`request.json` 是 null 时，别让用户去改字段名。
+
+    真实原因是请求体没解析成对象（空串 / 非 JSON / 表单体），字段名再对也取不到。
+    实测（2026-10-16）：body 为空时 `${request.json.items}` 与 `${request.json.user.id}`
+    给出的是**同一句**"请确认变量名拼写正确"——把人指向错误的方向。
+    """
+    for tpl in ("${request.json.items}", "${request.json.user.id}"):
+        m = _msg(tpl, body="")
+        assert "null" in m, m
+        assert "request.form" in m, m          # 给出真正该用的写法
+        assert "拼写正确" not in m, m
+    # 用户写 body_json 时，文案要说 body_json（而不是一律说 request.json）
+    m = _msg("${request.body_json.x}", body="")
+    assert "request.body_json 是 **null**" in m, m
+
+
+def test_normal_missing_field_message_is_unchanged():
+    """body 正常但字段缺失时，仍是原来那句"拼写/存在性"提示（别把正常场景改坏）。"""
+    m = _msg("${request.json.nope}")
+    assert "拼写正确" in m and "null" not in m, m
