@@ -521,6 +521,57 @@ class _BoundMethod:
         return f"<faker {_loc(self._ns)}.{self._name}>"
 
 
+class _MethodNeedsCall:
+    """`${faker.name}`（漏括号）的返回值：**调用照常，取值/字符串化报错**。
+
+    ## 为什么需要（2026-10-16 全局审计实测）
+
+    `_BoundMethod` 只包住走 `__getattr__` 的名字，而类里**手写定义**的 **34 个**方法
+    （`name` / `email` / `phone` / `address` / `city` / …，恰好是最常用的那批）
+    走**常规查找**，`__getattr__` 压根不被触发 —— 于是：
+
+        ${faker.name}   ->  <bound method _FakerNamespace.name of
+                             <app.template.functions.faker_fns._FakerNamespace object at 0x...>>
+
+    渲染出的是**带堆地址的 bound method repr**：ASLR 基址随**响应体**与**响应头**出网，
+    而 mock 端点是免认证公开的；`lint_template` 与 `/template/validate` 对这条**全放行**。
+    对照组 `${faker.aba}`（走 `_BoundMethod`）渲染成 `<faker zh_CN.aba>`，干净。
+
+    ## 为什么取值要**报错**而不是给个安全 repr
+
+    给 `<faker zh_CN.name>` 这种 repr 仍然是"静默给一个没用的值"，而漏括号只有一种
+    正确动作：**加括号**。报错直接把这句话说出来，比让用户对着一个 repr 猜强。
+
+    ⚠️ 只在**取值**时报错，调用完全透明 —— `phone_number()` 内部就调 `self.phone()`，
+    内部互调也必须照常工作。
+    """
+
+    __slots__ = ("_ns", "_name", "_fn")
+
+    def __init__(self, ns: "_FakerNamespace", name: str, fn: Any) -> None:
+        self._ns = ns
+        self._name = name
+        self._fn = fn
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._fn(*args, **kwargs)
+
+    def _refuse(self) -> "NoReturn":  # type: ignore[name-defined]
+        from app.template.errors import TemplateRenderError
+
+        raise TemplateRenderError(
+            "method_not_called",
+            f"faker.{self._name} 是**方法**，要加括号调用：${{faker.{self._name}()}}。"
+            "（漏括号时渲染出的是方法对象本身，会带上服务端的内存地址。）",
+        )
+
+    def __str__(self) -> str:
+        self._refuse()
+
+    def __repr__(self) -> str:
+        self._refuse()
+
+
 def _loc(ns: "_FakerNamespace") -> str:
     """读 namespace 的 locale，绕过 `__getattribute__` 的下划线拦截。"""
     return object.__getattribute__(ns, "_locale")
@@ -565,7 +616,13 @@ class _FakerNamespace:
             raise AttributeError(
                 f"faker 的内部属性 {name!r} 不对模板开放"
             )
-        return object.__getattribute__(self, name)
+        attr = object.__getattribute__(self, name)
+        # 手写方法包一层：`${faker.name}`（漏括号）要**大声**，而不是渲染出
+        # 带堆地址的 bound method repr。理由见 `_MethodNeedsCall` 的 docstring。
+        # ⚠️ property（`locale`）在这里已经是它的值（str），不可调用、不会进这一支。
+        if callable(attr):
+            return _MethodNeedsCall(self, name, attr)
+        return attr
 
     def __init__(self, locale: str = DEFAULT_LOCALE) -> None:
         # 赋值走 __setattr__（不受上面的 __getattribute__ 拦截影响），原样即可

@@ -721,3 +721,32 @@ def test_hidden_and_blocked_sets_cannot_drift():
     """
     assert _HIDDEN - {"locale"} == set(faker_fns._UNREACHABLE)
     assert set(faker_fns._UNREACHABLE) <= set(faker_fns.BLOCKED)
+
+
+def test_bare_faker_method_names_do_not_leak_a_bound_method_repr():
+    """`${faker.name}`（漏括号）必须**大声**，不许渲染出带**堆地址**的方法对象 repr。
+
+    ⚠️ `_BoundMethod` 只包住走 `__getattr__` 的名字；类里**手写定义**的 34 个方法
+    （`name` / `email` / `phone` / `address` / `city` / …，恰好是最常用的那批）
+    走**常规查找**，`__getattr__` 压根不被触发 —— 于是 `${faker.name}` 拿到裸
+    bound method，repr 里带 ASLR 基址（`0x...`），随**响应体**与**响应头**出网，
+    而 mock 端点是免认证公开的；`lint_template` 与 `/template/validate` 对这条全放行
+    （2026-10-16 全局审计实测）。对照组 `${faker.aba}`（走 `_BoundMethod`）干净。
+
+    判据三件：报错、**不含 `0x`**、且加括号照常。
+    """
+    from app.template.engine import render_text
+    from app.template.errors import TemplateRenderError
+
+    cls = type(faker_fns.faker_namespace("zh_CN"))
+    own = sorted(n for n, m in vars(cls).items() if not n.startswith("_") and callable(m))
+    assert len(own) >= 30, f"只枚举到 {len(own)} 个手写方法，守卫可能失去判别力"
+
+    for name in own:
+        with pytest.raises(TemplateRenderError) as ei:
+            render_text("${faker.%s}" % name, _ctx())
+        assert ei.value.code == "method_not_called", name
+        assert "0x" not in str(ei.value), f"{name} 的报错里带了内存地址"
+        # 加括号必须照常（含内部互调，如 phone_number() 调 self.phone()）
+        out = render_text("${faker.%s()}" % name, _ctx())
+        assert out and not out.startswith("<"), f"{name} 被误伤: {out[:40]!r}"
