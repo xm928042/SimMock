@@ -96,11 +96,35 @@ def main() -> None:
     if any(Path(f).name in GLOBAL_FILES for f in files):
         print("\n** 含全局文件（提示词/判定层）→ 所有用例都受影响，必须全量重跑 **")
         return
-    if any(Path(f).parent.name == "template" or "sandbox" in f or "context" in f for f in files):
-        hit = affected_for_eval_layer()
-        print(f"\n模板求值层改动 → 受影响 {len(hit)} 条：{hit}")
-        if hit:
-            print(f"\n定向重跑：--case-ids {','.join(hit)}")
+    # faker 改动 → 受影响 = **模板里用了 `faker.` 的用例**（与撞名键无关！）
+    # 2026-10-16 实测：`db85351`（关掉 faker.items() 直通后门）时，本脚本按「模板求值层」
+    # 分支算出 3 条撞名键用例，而真正用 faker 的是**另外 5 条**——一个都不重合。
+    # **判据用错了维度**：撞名键与 faker 是两回事。
+    # ⚠️ 各分支必须**并集**，不能早退（第十四轮审计实测）：
+    # `--files faker_fns.py,sandbox.py` 早退时只报 faker 的 5 条、**漏掉求值层的 3 条**。
+    hit: set[str] = set()
+    why: list[str] = []
+    # faker 改动 → 受影响 = 模板里用了 `faker.` 的用例（与撞名键无关，是两个维度）
+    if any("faker" in Path(f).name for f in files):
+        h = {cid for cid, t in _template_refs().items() if "faker" in t}
+        hit |= h
+        why.append(f"faker 改动 → {len(h)} 条（模板里用了 `faker.`）")
+    # ⚠️ 注册 faker 命名空间的文件也属 faker 面（`context.py::build_default_namespace`
+    # 就在这）——按「文件在哪个目录」分派会把它错分到撞名键分支（审计实测）。
+    if any(Path(f).name in ("context.py", "functions/__init__.py") for f in files):
+        h = {cid for cid, t in _template_refs().items() if "faker" in t}
+        hit |= h
+        why.append(f"命名空间注册处 → 含 faker 的 {len(h)} 条")
+    if any(Path(f).parent.name == "template" or "sandbox" in f for f in files):
+        h = set(affected_for_eval_layer())
+        hit |= h
+        why.append(f"求值层 → {len(h)} 条（整包回显/撞名键）")
+    if hit or why:
+        for w in why:
+            print("  ·", w)
+        out = sorted(hit)
+        print(f"\n**受影响（并集）{len(out)} 条**：{out}")
+        print(f"\n定向重跑：--case-ids {','.join(out)}")
         return
     print("\n无法自动判定——请人工确认受影响集合，或全量重跑。")
 
