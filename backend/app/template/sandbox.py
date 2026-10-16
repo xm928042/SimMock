@@ -13,6 +13,7 @@ import / open / 子进程等危险接口由 SandboxedEnvironment 默认就禁了
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from collections.abc import Mapping
 from functools import lru_cache
@@ -256,6 +257,16 @@ class MockSandboxedEnvironment(SandboxedEnvironment):
                     return _MissingKey(
                         fallback=getattr(obj, attribute, None), obj=obj, name=attribute
                     )
+            # ⚠️ **按宽度分配的字符串方法**要钳上界（2026-10-17 第 14 轮审计 P0-3）：
+            # `.ljust/.rjust/.zfill/.center/.expandtabs` 是**字符串方法**不是 Jinja 过滤器，
+            # 宽度过滤器那套一个都覆盖不到 —— 实测 `'x'.ljust(10**9)` 1e9 字符 / 1002 MB，
+            # 而且**只在求值完成后**才撞 `_MAX_OUTPUT_CHARS`（内存早已分配）。
+            if type(obj) is str:
+                cap = _STR_METHOD_WIDTH_LIMITS.get(attribute)
+                if cap is not None:
+                    return _bounded_str_method(super().getattr(obj, attribute), cap)
+                if attribute == "format":
+                    return _bounded_str_format(super().getattr(obj, attribute))
             if _is_mutable_container(obj) and attribute not in _READONLY_CONTAINER_ATTRS:
                 # 可变容器上只放行只读属性（见 _READONLY_CONTAINER_ATTRS 的说明）
                 return _MissingKey(fallback=None, obj=obj, name=attribute)
@@ -357,6 +368,88 @@ _SAFE_ENV.filters["attr"] = _do_attr
 #: 实测 1.4 s / >1.6 GB，而它同样在一次调用内部、协作式预算查不到）。
 _FILTER_WIDTH_LIMITS = {"center": 10_000, "indent": 10_000, "wordwrap": 10_000}
 
+#: **按宽度分配内存的字符串方法** → 宽度上限（第 14 轮审计 P0-3）：`.ljust/.rjust/.zfill/
+#: .center/.expandtabs` 是**字符串方法**不是 Jinja 过滤器，`_FILTER_WIDTH_LIMITS` 一个都
+#: 覆盖不到 —— 实测 `'x'.ljust(10**9)` 1e9 字符 / 1002 MB，且只在**求值完成后**才撞
+#: `_MAX_OUTPUT_CHARS`（内存早已分配）。`.format` 同族（`'{:>1000000000}'.format('x')`）。
+_STR_METHOD_WIDTH_LIMITS = {
+    "ljust": 10_000, "rjust": 10_000, "zfill": 10_000, "center": 10_000, "expandtabs": 10_000,
+}
+
+#: 格式串里的**巨大宽度**（`{:>1000000000}` / `%1000000000s`）—— `|format` 与 `%` 都走它。
+#: 对齐符（`{:>100}` / `{:<100}` / `{:^100}` / `{:=100}`）也要认 —— 第 14 轮自查：
+#: 第一版只写了 `[-+ #0]*`，于是 `{:>1000000000}` 漏网。
+_FORMAT_WIDTH_RE = re.compile(r"[{:%][-+ #0]*[<>^=]?\d{7,}")
+
+
+def _reject_huge_format(fmt: object) -> None:
+    """格式串里有"上千万级"宽度 → 抛结构化错误（`'{:>1000000000}'` / `'%1000000000s'`）。
+
+    ⚠️ 第 14 轮审计 P0-3：`'{:>1000000000}'.format('x')` 实测 1002 MB、
+    `'%1000000000s' % 'x'` 14.1 s / 1742 MB、`'%1000000000s'|format('x')` 3833 MB ——
+    都**不在** `_FILTER_WIDTH_LIMITS` / `_STR_METHOD_WIDTH_LIMITS` 的射程里（宽度藏在
+    格式串内部）。宽度没法安全地改写（要重写格式串），所以这里**拒绝**。
+    """
+    if _format_width_too_big(fmt):
+        raise TemplateRenderError(
+            "expression_error",
+            "格式串里的宽度太大（上千万级），会一次分配 GB 级字符串，已拒绝。",
+        )
+
+
+def _bounded_str_format(fn):
+    """`str.format` 的包装：格式串里有巨大宽度就拒绝（其余原样透传）。"""
+
+    @functools.wraps(fn)
+    def _limited(value, *args, **kwargs):
+        for a in args:
+            _reject_huge_format(a)
+        for v in kwargs.values():
+            _reject_huge_format(v)
+        return fn(value, *args, **kwargs)
+
+    return _limited
+
+
+def _bounded_filter_format(fn):
+    """`|format` 的包装。
+
+    ⚠️ 格式串可能出现在 **value 位置**（`"%1000000000s"|format("x")`）或参数位置
+    （`"x"|format("{:>1000000000}")`）—— 第 14 轮自查：第一版只查 `args`，于是
+    value 位置那种实测 7.7 s 仍能炸。
+    """
+
+    @functools.wraps(fn)
+    def _limited(value, *args, **kwargs):
+        _reject_huge_format(value)
+        for a in args:
+            _reject_huge_format(a)
+        return fn(value, *args, **kwargs)
+
+    return _limited
+
+
+def _format_width_too_big(fmt: object) -> bool:
+    """格式串里有没有"上千万级"的宽度？（`'{:>1000000000}'` / `'%1000000000s'`）"""
+    return isinstance(fmt, str) and bool(_FORMAT_WIDTH_RE.search(fmt))
+
+
+def _bounded_str_method(fn, cap):
+    """把字符串宽度方法包一层宽度上界（第 14 轮审计 P0-3）。"""
+
+    @functools.wraps(fn)
+    def _limited(value, *args, **kwargs):
+        if args:
+            try:
+                width = int(args[0])
+            except (TypeError, ValueError):
+                return fn(value, *args, **kwargs)      # 非整数照旧报错（别静默接受）
+            if width > cap:
+                args = (cap, *args[1:])
+        return fn(value, *args, **kwargs)
+
+    return _limited
+
 
 def _wrap_width_limited(name: str, fn):
     """把"按宽度分配"的过滤器包一层宽度上界（钳制，不报错 —— 与 text/binary 同口径）。
@@ -369,28 +462,42 @@ def _wrap_width_limited(name: str, fn):
     cap = _FILTER_WIDTH_LIMITS[name]
     pass_arg = getattr(fn, "jinja_pass_arg", None)
 
-    def _clamp(args):
-        if not args:
-            return args
-        try:
-            return (min(int(args[0]), cap), *args[1:])
-        except (TypeError, ValueError):
-            return args
+    def _shrink(value):
+        # ⚠️ **不做 int() 强转**（第 14 轮审计 P2-2）：第一版 `min(int(v), cap)` 把
+        # `|center(20.7)` / `|center('20')` 从"响亮的报错"变成"静默截断"（基线是报错）。
+        # 只钳**本来就是整数**的值，其余原样传给原函数（该报错就报错）。
+        return cap if isinstance(value, int) and value > cap else value
+
+    def _clamp(args, kwargs):
+        # ⚠️ **kwargs 也要钳**（第 14 轮审计 P0-2）：第一版只处理位置参数，于是
+        # `'x'|center(width=10**9)` 直通 —— 实测 16.5 s / 1920 MB（基线 3883 MB）。
+        if args:
+            args = (_shrink(args[0]), *args[1:])
+        for key in ("width", "length", "size"):
+            if key in kwargs:
+                kwargs = {**kwargs, key: _shrink(kwargs[key])}
+        return args, kwargs
 
     if pass_arg:
 
         @pass_environment
         def _limited(env, value, *args, **kwargs):
-            return fn(env, value, *_clamp(args), **kwargs)
+            args, kwargs = _clamp(args, kwargs)
+            return fn(env, value, *args, **kwargs)
 
     else:
 
         def _limited(value, *args, **kwargs):
-            return fn(value, *_clamp(args), **kwargs)
+            args, kwargs = _clamp(args, kwargs)
+            return fn(value, *args, **kwargs)
 
     _limited.__name__ = getattr(fn, "__name__", name)
     return _limited
 
+
+#: `|format` 单独处理：它的"宽度"藏在**格式串**里，不是位置参数。
+if _SAFE_ENV.filters.get("format") is not None:
+    _SAFE_ENV.filters["format"] = _bounded_filter_format(_SAFE_ENV.filters["format"])
 
 for _fname in _FILTER_WIDTH_LIMITS:
     _orig = _SAFE_ENV.filters.get(_fname)
@@ -416,6 +523,17 @@ def find_syntax_error(expr: str) -> str | None:
     """
     from jinja2.exceptions import TemplateSyntaxError
 
+    # ⚠️ **静态侧也要过闸**（2026-10-17 第 14 轮审计 P0-5）：`find_syntax_error` 只
+    # `compile_expression`，而 **Jinja 在编译期就对 `**` 做常量折叠** —— 于是同一颗炸弹在
+    # `/template/validate`（编辑器每次校验都调）与 `lint_template`（AI 循环）里原样引爆，
+    # 而且**一条问题都不报**：实测 `10**10000000` 在 `_walk_validate` 里 14.4 s、
+    # `10**100000000` >120 s（渲染路径量到的是 302 s），三处口径还不一致
+    # （引擎拒绝 / validate 报 clean / lint 返回 None）。
+    # 闸是纯函数且带缓存，这里直接复用 —— 一处修完同时消掉"静态侧卡死"与"三处不一致"。
+    _bomb = _pow_bomb_reason(expr)
+    if _bomb:
+        return f"表达式被拒绝：{_bomb}"
+
     try:
         _SAFE_ENV.compile_expression(expr)
     except TemplateSyntaxError as e:
@@ -437,6 +555,30 @@ _FOLD_MAX_ABS = 10_000
 #: 解析失败时的**词法兜底**：`**` / `*` 后面直接跟大数字字面量。
 _LEX_POW_RE = re.compile(r"\*\*\s*(\d[\d_]*)")
 _LEX_MUL_RE = re.compile(r"(?<!\*)\*\s*(\d[\d_]*)(?!\d)")
+
+
+def _strip_str_literals(expr: str) -> str:
+    """把**字符串字面量的内容**抹掉（引号保留），供"文本层面扫运算符"用。
+
+    ⚠️ 必须有它（2026-10-17 第 14 轮审计 P2-1）：词法兜底原来直接 `"**" in expr`，
+    于是 `'**' ~ 'x'`（纯字符串拼接）也被当成幂运算拒绝。
+    """
+    out = list(expr)
+    i, n = 0, len(expr)
+    while i < n:
+        if expr[i] in "\"'":
+            quote = expr[i]
+            i += 1
+            while i < n:
+                if expr[i] == "\\":
+                    i += 2
+                    continue
+                if expr[i] == quote:
+                    break
+                out[i] = " "
+                i += 1
+        i += 1
+    return "".join(out)
 
 
 def _fold(node: ast.AST) -> int | float | None:
@@ -497,8 +639,13 @@ def _pow_reason(node: ast.BinOp) -> str | None:
         if exp < 0:
             return None                 # 负指数 → 浮点，很快下溢成 0.0（`10**-10**9` 无害）
         if base is None:
-            # 底数不是常量 + 指数很大 → 判不了（`request.json.n ** 100000000` 实测 >25 s）
-            if exp > 100_000:
+            # 底数不是常量（来自请求体）→ 只能按**底数的物理上界**估：JSON 整数上限是
+            # CPython 的 4300 位 int→str 限制，即约 14276 bit；再乘指数就是结果位数上界。
+            # ⚠️ 阈值必须按这个上界反推（2026-10-17 第 14 轮审计 P0-1）：第一版写
+            # `exp > 100_000`，而 `request.json.n ** 100000`（n 是 437 字节 JSON 里的
+            # 430 位整数）实测 **101.5 s**、`** 10000` 也是 103 s —— 等于没断。
+            # 14276 bit × 64 ≈ 91 万 bit，落在 `_POW_MAX_RESULT_BITS`（1e6）之内。
+            if exp > 64:
                 return "指数很大且底数不是常量，可能算出天文数字"
             return None
         if isinstance(base, int) and abs(base) > 1:
@@ -530,6 +677,29 @@ def _seq_kind_and_len(node: ast.AST) -> tuple[str, int] | None:
                 if length and n > 10**12 // length:      # 防上界本身溢出
                     return kind, 10**13
                 return kind, length * n
+    return None
+
+
+#: "序列 × 大整数"里，非字面量一侧的**最坏长度**估计（第 14 轮审计 P0-4）。
+_UNKNOWN_SEQ_WORST = 1000
+
+
+def _repeat_reason_loose(node: ast.BinOp) -> str | None:
+    """`非字面量序列 * 大整数` 的兜底判据（第 14 轮审计 P0-4）。
+
+    ⚠️ `_seq_kind_and_len` 只认字面量 —— 左操作数换成 Call/Filter/Subscript 就看不见：
+    实测 `(('a'*1000)|upper)*10**6` 1.8 GB、`(('a'*1000)[0:1000])*10**6` 2.7 GB、
+    `('ab'.replace('a','a'*1000))*10**6` 913 MB —— 而纯字面量形态 `'a'*10**9` 被拦。
+    同一个语义两种写法两种结论，等于闸可以被"加一层函数调用"绕过。
+    判据：另一侧是大整数常量、而这一侧不是**已知的小字面量** → 按最坏情况估（1000 字符）。
+    """
+    for seq_node, n_node in ((node.left, node.right), (node.right, node.left)):
+        n = _fold(n_node)
+        if n is None or not isinstance(n, int) or n <= _REPEAT_MAX_ELEMS:
+            continue
+        inner = _seq_kind_and_len(seq_node)
+        if inner is None:
+            return f"把一个长度未知的序列重复 {n} 次，太大（上限 {_REPEAT_MAX_ELEMS}）"
     return None
 
 
@@ -582,7 +752,9 @@ def _pow_bomb_reason(expr: object) -> str | None:
         # 这里**只要出现 `**` 就拒**（实测 `10**5000000 ~ ""` 3.5 s、
         # `10 ** request.json.class` >30 s 都是这么绕过去的）；`*` 只看大数字面量。
         # 代价：`2**10 ~ ""` 这种"Jinja 专属语法 + 幂"的写法会被拒（罕见，可拆成两步写）。
-        if "**" in expr:
+        # ⚠️ 判据要**去掉字符串字面量**再扫（2026-10-17 第 14 轮审计 P2-1）：第一版直接
+        # `"**" in expr`，于是 `'**' ~ 'x'`（字符串拼接）也被拒 —— 实测基线 OK、我这版 ERR。
+        if "**" in _strip_str_literals(expr):
             return "表达式含幂运算且用了模板专属语法，静态判不了规模（已拒绝）"
         for m in _LEX_MUL_RE.finditer(expr):
             if int(m.group(1).replace("_", "")) > _REPEAT_MAX_CHARS:
@@ -594,7 +766,16 @@ def _pow_bomb_reason(expr: object) -> str | None:
         if isinstance(node.op, ast.Pow):
             reason = _pow_reason(node)
         elif isinstance(node.op, ast.Mult):
-            reason = _repeat_reason(node)
+            reason = _repeat_reason(node) or _repeat_reason_loose(node)
+        elif isinstance(node.op, ast.Mod):
+            # `'%1000000000s' % 'x'`：按格式串里的宽度分配（第 14 轮审计 P0-3 实测 14.1 s /
+            # 1742 MB）。这里只看**字面量格式串**，变量格式串交运行时。
+            fmt = node.left
+            reason = (
+                "格式串里的宽度太大"
+                if isinstance(fmt, ast.Constant) and _format_width_too_big(fmt.value)
+                else None
+            )
         else:
             continue
         if reason:
