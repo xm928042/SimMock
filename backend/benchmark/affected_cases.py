@@ -63,6 +63,28 @@ def _probe_keys() -> dict[str, set[str]]:
     return out
 
 
+def affected_for_context_norm() -> list[str]:
+    """改「请求上下文归一化」时受影响的用例：**探针里用了 query / headers / path_params 的**。
+
+    2026-10-16 第十六轮实测：`context.py` 把 query/path_params/headers 归一化成真实
+    HTTP 语义（消灭「预览通过但真跑不同」），本脚本按「撞名键」维度算出 8 条，
+    而真值是**另外 8 条**（用这些容器的用例）——**零重合**。
+    这是本脚本**第 4 次**犯「按文件目录分派、不按改动语义分派」的毛病
+    （前三次：faker、manual.py、以及最初那次）。
+    """
+    hit = set()
+    for f in sorted(CASES_DIR.glob("*.json")):
+        for c in json.loads(f.read_text(encoding="utf-8")).get("cases", []):
+            if c.get("surface") != "template":
+                continue
+            for pr in c.get("probes") or []:
+                ctx = pr.get("context") or {}
+                if any(ctx.get(k) for k in ("query", "headers", "path_params")):
+                    hit.add(c["id"])
+                    break
+    return sorted(hit)
+
+
 def affected_for_eval_layer() -> list[str]:
     """改「求值层 / 请求上下文」时受影响的用例：整包回显、json_dumps、撞名键。"""
     hit = set()
@@ -134,6 +156,10 @@ def main() -> None:
             why.append(f"提示词内容 → {len(h)} 条（intent 命中了函数详情）")
         except Exception as e:  # noqa: BLE001
             why.append(f"提示词内容 → **无法自动判定**（{type(e).__name__}），请全量重跑")
+    if any(Path(f).name == "context.py" for f in files):
+        h = set(affected_for_context_norm())
+        hit |= h
+        why.append(f"请求上下文归一化 → {len(h)} 条（探针用了 query/headers/path_params）")
     if any(Path(f).parent.name == "template" or "sandbox" in f for f in files):
         h = set(affected_for_eval_layer())
         hit |= h
@@ -143,7 +169,10 @@ def main() -> None:
             print("  ·", w)
         out = sorted(hit)
         print(f"\n**受影响（并集）{len(out)} 条**：{out}")
-        print(f"\n定向重跑：--case-ids {','.join(out)}")
+        if len(out) > 15:
+            print(f"\n⚠️ 受影响 {len(out)} 条（>15，超过一半）——**直接全量重跑更简单**")
+        else:
+            print(f"\n定向重跑：--case-ids {','.join(out)}")
         return
     print("\n无法自动判定——请人工确认受影响集合，或全量重跑。")
 
