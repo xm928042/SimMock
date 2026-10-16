@@ -84,7 +84,31 @@ def _is_mapping(obj: Any) -> bool:
 _READONLY_FALLBACKS = frozenset({"get", "keys", "values", "items", "copy"})
 
 
-class _MissingKey(StrictUndefined):
+class _LoudUndefined(StrictUndefined):
+    """`StrictUndefined` + **`__repr__` 也抛**。
+
+    ## 为什么需要（2026-10-16 审计实测）
+
+    Jinja 的 `StrictUndefined` 刻意让 `__repr__` 不抛（为了调试可读性），
+    但 `str()` 一个**容器**用的是元素的 `repr` —— 于是：
+
+        ${[nope_var]|string}   ->  '[Undefined]'   （静默错值，会进响应体）
+        ${nope_var|string}     ->  报错            （顶层，正常）
+
+    它**同时绕过**两道防线：`eval_expression` 顶层的 `isinstance(result, Undefined)`
+    检查（结果已经是 `str` 了），以及 `dumps_safe` 的序列化兜底。
+    做成"取值 / 判真 / 比较 / **repr** 一律抛"。
+
+    ⚠️ 代价：调试时 `repr(ctx)` 遇到未定义值会抛而不是打印 `Undefined`。
+    这是**有意的取舍** —— 静默错值进响应体比调试时少一个可读的 repr 严重得多，
+    而且 `friendly_undefined_error` 的报错文案不依赖 repr。
+    """
+
+    def __repr__(self) -> str:
+        self._fail_with_undefined_error()
+
+
+class _MissingKey(_LoudUndefined):
     """Mapping 上「键不存在」的返回值：**当值用就大声，当函数调用就落到真方法**。
 
     ## 为什么不能简单二选一
@@ -233,7 +257,8 @@ _SAFE_ENV = MockSandboxedEnvironment(
     block_end_string="<%/nop_block%>",
     comment_start_string="<%nop_comment%>",
     comment_end_string="<%/nop_comment%>",
-    undefined=StrictUndefined,
+    # 用 _LoudUndefined 而非 StrictUndefined：见那边的说明（`__repr__` 也要抛）
+    undefined=_LoudUndefined,
     autoescape=False,
     # 自动 trim 多余空白
     trim_blocks=True,

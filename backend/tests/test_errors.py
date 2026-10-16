@@ -1,3 +1,5 @@
+import pytest
+
 from app.errors import AppError, ErrorCode
 
 
@@ -95,3 +97,38 @@ def test_unknown_faker_name_is_still_a_normal_undefined():
     """
     m = _msg("${faker.locale.nope}")
     assert "不能用于模板" not in m, m
+
+
+@pytest.mark.parametrize("tpl", [
+    "${[nope_var]|string}",
+    "${[nope_var]|list|string}",
+    "${[request.json.nope]|string}",
+    "${[request.json.nope]|list|string}",
+])
+def test_undefined_inside_container_is_loud_through_string_filter(tpl: str) -> None:
+    """`|string` 作用于**含未定义值的容器**时也必须大声。
+
+    ⚠️ Jinja 的 `StrictUndefined` 刻意让 `__repr__` 不抛（为了调试可读性），
+    而 `str(容器)` 用的是元素的 `repr` —— 于是 `${[nope_var]|string}` 静默渲染成
+    `[Undefined]`（**会进响应体**），而且**同时绕过**两道防线：
+    `eval_expression` 顶层的 `isinstance(result, Undefined)` 检查（结果已是 str）、
+    以及 `dumps_safe` 的序列化兜底。
+
+    修法：环境用 `_LoudUndefined`（取值 / 判真 / 比较 / **repr** 一律抛）。
+
+    ⚠️ `_msg()` 是**捕获并返回**文案的辅助函数，它自己会断言"必须报错" ——
+    所以这里不能用 `pytest.raises`（永远不触发，测试恒红），直接取它的返回值即可：
+    真静默渲染成 `[Undefined]` 的话 `_msg` 会当场断言失败。
+    """
+    m = _msg(tpl)
+    assert "[Undefined]" not in m, m
+
+
+def test_string_filter_still_works_on_normal_containers() -> None:
+    """反方向：正常容器不许被 `_LoudUndefined` 误伤。"""
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={}, body='{"a":1}')
+    assert render_text("${[request.json.a, 2]|string}", ctx) == "[1, 2]"
+    assert render_text("${[1, 2]|string}", ctx) == "[1, 2]"
