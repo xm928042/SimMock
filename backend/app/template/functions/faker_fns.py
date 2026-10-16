@@ -103,7 +103,40 @@ _TEXT_MAX_CHARS = 10000
 _BINARY_DEFAULT_CHARS = 16
 _BINARY_MAX_BYTES = 65536
 
+# (d) **文档隐藏的名字**：面板里不列，模板里也**必须调不到**。
+#
+# ## 为什么单列一类（2026-10-16 实测）
+#
+# `faker_doc._HIDDEN` 一直自称这些成员"模板里也调不到"——**对 `items` 不成立**。
+# 它当时只是个**只管文档面板**的集合，与真正生效的 `BLOCKED` **完全不相交**
+# （实测 `_HIDDEN ∩ BLOCKED == ∅`），于是"隐藏"与"拦得住"是两件互不相干的事。
+#
+# `items` 是唯一一个**可调用且返回底层 Generator** 的名字，于是它成了直通后门：
+#
+#     ${faker.items}                        ->  <faker zh_CN.items>
+#     ${faker.items()}                      ->  [["zh_CN", <Generator object>]]
+#     ${faker.items()[0][1].seed_instance}  ->  <bound method Generator.seed_instance>   ← _SEEDING 点名要拦
+#     ${faker.items()[0][1].add_provider}   ->  <bound method Generator.add_provider>    ← _MUTATING 点名要拦
+#     ${faker.items()[0][1].providers}      ->  [25 个 Provider]                          ← _INTERNAL 点名要拦
+#     ${faker.items()[0][1].random}         ->  <random.Random object>                    ← _SEEDING 点名要拦
+#
+# 后果闭环已实测：`${faker.items()[0][1].seed_instance(42)}` 会把**全进程共享**的
+# Faker 单例钉死，同进程后续所有 `${faker.*}` 输出变成固定序列且不可回滚
+# （独立进程重跑逐字相同）——正是 `_SEEDING` 那段注释说要防的事。
+# 其余 8 个只在"当值"时可取（渲染成一个 repr），不可调用，无下钻路径；
+# 一并拦掉是为了让这个集合与文档承诺**一一对应**，不再留"看起来隐藏、其实可达"的缝。
+#
+# ⚠️ `locale` **不在**这里：它是文档化的属性（`${faker.locale}` → 'zh_CN'），
+# 由 `faker_locale_entries()` 单独出条目，拦掉会打断真实功能。
+# 它由 `faker_doc._HIDDEN` 自己加回去（那边的 _HIDDEN 现在从本集合派生）。
+_UNREACHABLE = frozenset({
+    "cache_pattern", "enum", "items", "locales", "optional", "provider",
+    "unique", "weights",
+})
+
 BLOCKED: dict[str, str] = {}
+for _n in _UNREACHABLE:
+    BLOCKED[_n] = "文档隐藏的内部成员：可取到 Faker 内部对象或可下钻到被禁操作"
 for _n in _MUTATING:
     BLOCKED[_n] = "会永久修改 Faker 实例状态，导致同进程内其他模板一起失效"
 for _n in _SEEDING:

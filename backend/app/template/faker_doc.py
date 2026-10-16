@@ -39,6 +39,10 @@ from app.template.functions import faker_fns
 # 这是本模块唯一必须手写的东西。缺失的方法在 `_missing_label()` 里降级成
 # 「faker 的 xxx 方法」，`test_faker_doc.py` 会把缺项列出来促使补齐。
 
+# 2026-10-16：`locales` / `unique` 的条目已删 —— 它们现在在 `faker_fns.BLOCKED` 里
+# （见那边的 `_UNREACHABLE`：文档隐藏的名字必须**真的调不到**，`unique` 是持有裸
+# Faker 实例的代理、`locales` 是内部语言表）。`_public_methods()` 会跳过 BLOCKED，
+# 所以留着这些标签就是死数据 —— `test_labels_table_has_no_stale_entries` 会当场抓到。
 _LABELS: dict[str, str] = {
     # ---------------- 自研：中文业务增强（模板里最常用，排最前）----------------
     "name": "随机姓名",
@@ -259,7 +263,6 @@ _LABELS: dict[str, str] = {
     "word": "随机一个单词",
     "words": "随机若干个单词",
     "get_words_list": "按词性返回词表",
-    "locales": "当前可用语言代码列表",
     "emoji": "随机 emoji",
     "language_code": "随机 ISO 639-1 语言代码",
     "language_name": "随机语言名",
@@ -332,7 +335,6 @@ _LABELS: dict[str, str] = {
     "random_int": "随机整数",
     "random_sample": "不重复随机取样",
     "randomize_nb_elements": "随机打乱并截断元素",
-    "unique": "去重代理：同一 faker 实例内不重复返回同一个值",
     # ---------------- 其他 ----------------
     "cryptocurrency": "随机加密货币",
     "cryptocurrency_code": "随机加密货币代码",
@@ -379,7 +381,6 @@ _NOTES: dict[str, str] = {
     "random_number": "Faker 自带的随机数字（含小数）。",
     "random_letters": "参数 letter_count 为字母个数。",
     "dga": "生成的是恶意软件域名样本，用于验证你的拦截逻辑。",
-    "unique": "同一个 faker 实例内持续去重；跨请求会重新开始。",
     "profile": "返回 dict，JSON 响应模板里可直接引用其中的键。",
     "passport_full": "返回 dict。",
     "color_rgb": "返回 RGBColor 对象，模板里会渲染成字符串。",
@@ -488,7 +489,6 @@ _RETURNS: dict[str, str] = {
     "local_latlng": "tuple",
     "location_on_land": "tuple",
     "get_words_list": "list",
-    "locales": "list",
     "nic_handles": "list",
     "random_elements": "list",
     "randomize_nb_elements": "list",
@@ -554,11 +554,17 @@ _ALLOW_EMPTY_EXAMPLE: frozenset[str] = frozenset({
 #:   「错国家数据」漏洞从后门放回来，这两个不进文档。
 #:
 #: `locale` 由 `faker_locale_entries()` 单独出条目（同一属性不能出两次）。
-_HIDDEN: frozenset[str] = frozenset({
-    "enum", "provider", "cache_pattern", "weights", "optional", "items",
-    "unique", "locales",
-    "locale",
-})
+#: ⚠️ **单一真源**：拦截集合在 `faker_fns._UNREACHABLE`，这里只**派生**。
+#:
+#: 2026-10-16 之前这里是一份手写的独立名单，自称"模板里也调不到"——**对 `items` 不成立**
+#: （实测 `_HIDDEN ∩ BLOCKED == ∅`，`items` 可调用且返回底层 Generator，
+#: 从它能下钻到 `seed_instance` / `add_provider`）。两份名单各自维护必然漂移，
+#: 所以改成派生：想隐藏一个名字，就得先在 `faker_fns` 里把它拦住。
+#: `tests/test_faker_doc.py` 有一条守卫钉住"文档隐藏的必须真的调不到"。
+#:
+#: `locale` 是唯一**只属于文档**的例外：它是文档化的属性（`${faker.locale}` → 'zh_CN'），
+#: 由 `faker_locale_entries()` 单独出条目（同一属性不能出两次），模板里必须可用。
+_HIDDEN: frozenset[str] = faker_fns._UNREACHABLE | {"locale"}
 
 # ---------------------------------------------------------------------------
 # 4. 反射：拿到真实的方法全集与签名

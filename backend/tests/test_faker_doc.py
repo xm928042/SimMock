@@ -650,3 +650,65 @@ def test_it_it_is_stably_in_the_state_abbr_allow_set():
         f"it_IT 在 12 次新鲜探测里掉出允许集 {len(missing)} 次"
         "（单次采样实现下每次约 18.2%）"
     )
+
+
+# ---------------------------------------------------------------------------
+# 3) 文档隐藏的名字必须**真的调不到**（"隐藏"与"拦得住"不能是两件事）
+# ---------------------------------------------------------------------------
+
+
+def test_documentation_hidden_names_are_unreachable_in_templates():
+    """`_HIDDEN` 里每个名字（`locale` 除外）在模板里都必须取不到、也调不到。
+
+    ⚠️ 这条守卫是 2026-10-16 那次后门的钉子。当时 `_HIDDEN`（只管文档面板）与
+    `BLOCKED`（真正拦截）是**两份互不相交的手工名单**（实测交集为空），
+    `_HIDDEN` 的注释还自称"模板里也调不到"——**对 `items` 不成立**：
+    `${faker.items()}` 返回底层 Generator，从它能下钻到
+    `seed_instance` / `add_provider` / `providers` / `random`（全部是 `BLOCKED` 点名要拦的），
+    实测能把**全进程共享**的 Faker 单例钉死且不可回滚。
+    """
+    ctx = _ctx()
+    for name in sorted(_HIDDEN - {"locale"}):
+        for tpl in ("${faker.%s}" % name, "${faker.%s()}" % name):
+            with pytest.raises(Exception):
+                render_text(tpl, ctx)
+
+
+def test_blocked_names_are_unreachable_in_templates():
+    """`BLOCKED` 里每个名字在模板里都必须取不到（不只是"调不到"）。"""
+    ctx = _ctx()
+    for name in sorted(faker_fns.BLOCKED):
+        with pytest.raises(Exception):
+            render_text("${faker.%s}" % name, ctx)
+
+
+def test_no_hidden_member_routes_to_a_blocked_operation():
+    """文档隐藏的成员不许成为通往 `BLOCKED` 操作的跳板。
+
+    具体形态（实测过的那条）：`faker.items()` → `[["zh_CN", <Generator>]]` → `[0][1]`
+    拿到 Generator，再取任何 `BLOCKED` 名字。这里对每个隐藏名 × 每个被禁名都钉一遍。
+    """
+    ctx = _ctx()
+    for name in sorted(faker_fns._UNREACHABLE):
+        for sink in sorted(faker_fns.BLOCKED):
+            with pytest.raises(Exception):
+                render_text("${faker.%s()[0][1].%s}" % (name, sink), ctx)
+
+
+def test_faker_locale_property_is_still_reachable():
+    """`locale` 是**文档化的属性**，不许被上面的收紧误伤。
+
+    `${faker.locale}` → 当前语言（由 `faker_locale_entries()` 单独出条目，
+    所以它不在方法全表里、却在 `_HIDDEN` 里）。收紧时最容易顺手把它一起拦掉。
+    """
+    assert render_text("${faker.locale}", _ctx()) == faker_fns.faker_namespace().locale
+
+
+def test_hidden_and_blocked_sets_cannot_drift():
+    """`_HIDDEN` 必须从 `_UNREACHABLE` **派生**，且后者必须是 `BLOCKED` 的子集。
+
+    两份手工名单各自维护必然漂移（这就是那次后门的成因）。这条断言把
+    "想隐藏一个名字，就得先在拦截集合里把它拦住"变成机械可查的约束。
+    """
+    assert _HIDDEN - {"locale"} == set(faker_fns._UNREACHABLE)
+    assert set(faker_fns._UNREACHABLE) <= set(faker_fns.BLOCKED)
