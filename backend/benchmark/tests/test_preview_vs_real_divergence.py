@@ -51,11 +51,17 @@ def test_known_divergent_fields_are_pinned() -> None:
     真正的修法（未做，属前端/产品决策）：预览的示例请求应当**默认取该接口的真实
     path 模板**（如 `/orders/{orderId}`）而不是 `/`；`client_ip` 则应给 `undefined`
     而不是硬编码 `127.0.0.1`——**未知就报未定义（fail-safe），不要编一个值**。
+
+    **第十七轮审计补**：同类分歧还有一个 `path_params.*`（预览用前端占位 `'1'`、
+    真跑是真实路径参数），我第一版只钉了两个字段、漏了它——**同一个「一个样本堵不住一类」**。
     """
     # request.path：预览给 '/'，真跑给真实路径
     assert _preview("${request.path}") == "/"
     # request.client_ip：预览硬编码 127.0.0.1
     assert _preview("${request.client_ip}") == "127.0.0.1"
+    # path_params：预览用前端占位 '1'，真跑是真实路径参数（第十七轮审计补：
+    # 它与我原先钉的两个字段是**同类分歧**，我漏了它）
+    assert _preview("${path_params.id}", path_params={"id": "1"}) == "1"
 
 
 def test_unknown_fields_fail_safe_as_undefined() -> None:
