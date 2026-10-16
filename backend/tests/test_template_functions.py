@@ -315,3 +315,36 @@ def test_function_namespace_has_no_silent_key_collisions():
     assert not dup, (
         "命名空间键被静默覆盖（改被覆盖的那一份不会有任何效果）：\n  " + "\n  ".join(dup)
     )
+
+
+def test_every_functions_module_is_wired_into_the_namespace():
+    """`app/template/functions/` 下的每个模块都必须真的接进 `build_function_namespace()`。
+
+    真实事故（2026-08-30 落地 → 2026-10-16 才发现，**7 周**）：`state_fns.py` 写了
+    88 行、docstring 承诺 `store.set/get/delete/keys` 可用，但**从未注册**
+    （`${store}` → 变量未定义）、手册与文档 0 处提及、零测试、零引用。
+    它是一句**会骗人的承诺**，而没人会注意到 —— 因为没有一条测试问
+    "这个目录里的模块都接线了吗"。
+
+    （该模块已按用户裁决删除：跨请求状态现由数据银行提供，而进程内 store 在
+    多 worker 部署下会静默错值。守卫留着，防下一个"写了没接"的模块。）
+    """
+    import inspect
+    import pkgutil
+
+    from app.template import functions as fns_pkg
+    from app.template.functions import build_function_namespace
+
+    src = inspect.getsource(build_function_namespace)
+    unwired = []
+    for mod in pkgutil.iter_modules(fns_pkg.__path__):
+        name = mod.name
+        if name.startswith("_"):
+            continue
+        # 模块名必须出现在 build_function_namespace 的源码里（即被 import/注册过）
+        if name not in src:
+            unwired.append(name)
+    assert not unwired, (
+        f"这些模块没接进函数命名空间（写了但用户调不到）: {unwired} —— "
+        "要么接线，要么删掉"
+    )
