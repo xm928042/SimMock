@@ -43,27 +43,31 @@ def _len(x: Any) -> int:
     return len(x)
 
 
-def _range(*args: int) -> list[int]:
-    """模板里 range 直接返回列表（避免出现 generator 渲染问题）。"""
+def _range(start: int, stop: int | None = None, step: int = 1) -> list[int]:
+    """模板里 range 直接返回列表（避免出现 generator 渲染问题）。
+
+    参数名照手册写的 `range(start, stop, step=1)`，不用 `*args`：
+    否则 `${range(start=1, stop=5)}` 这种按文档写的调用直接报错。
+    """
     # R2 红队 D2：元素上限（内存 bound；range(1e8) 的 int 列表可达 GB 级，
     # 5s wall-clock 预算内仍可 OOM）。对标 $repeat 上限 10000，range 元素更轻，
     # 取 10 万。上层 sandbox 把 ValueError 包成 expression_error。
-    items = range(*args)
+    items = range(start) if stop is None else range(start, stop, step)
     if len(items) > 100000:
         raise ValueError(f"range() 元素过多（>{100000}），请缩小范围或改用 $repeat 分段")
     return list(items)
 
 
-def _sum(it: Iterable[float]) -> float:
-    return sum(it)
+def _sum(iterable: Iterable[float]) -> float:
+    return sum(iterable)
 
 
-def _max(it: Iterable[Any]):
-    return max(it)
+def _max(iterable: Iterable[Any]):
+    return max(iterable)
 
 
-def _min(it: Iterable[Any]):
-    return min(it)
+def _min(iterable: Iterable[Any]):
+    return min(iterable)
 
 
 def export() -> dict[str, object]:

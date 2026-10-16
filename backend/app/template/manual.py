@@ -96,9 +96,9 @@ _FUNCTIONS: list[FunctionMeta] = [
     # ⚠️ faker 的条目**不在这里手写**：上游全量方法手抄签名必然漂移。
     # 由 faker_fns 反射真实方法集 + faker_doc 的中文说明生成，见下方拼装。
     # ---------------- http ----------------
-    {"name": "http_get", "category": "http", "signature": "http_get(url, headers=None, params=None, timeout=3)", "description": "GET 请求，返回 {status, headers, text, json}。SSRF 黑名单已生效，内网回调需系统设置白名单放行。", "example": "${http_get('https://example.com')}", "returns": "dict"},
-    {"name": "http_post", "category": "http", "signature": "http_post(url, headers=None, json=None, data=None, timeout=3)", "description": "POST 请求。", "example": "${http_post('https://example.com', json={'a':1})}", "returns": "dict"},
-    {"name": "http_request", "category": "http", "signature": "http_request(method, url, ...)", "description": "通用 HTTP 请求。", "example": "${http_request('PUT', 'https://example.com')}", "returns": "dict"},
+    {"name": "http_get", "category": "http", "signature": "http_get(url, headers=None, timeout=3)", "description": "GET 请求，返回 {status, headers, text, json}。SSRF 黑名单已生效，内网回调需系统设置白名单放行。", "example": "${http_get('https://example.com')}", "returns": "dict"},
+    {"name": "http_post", "category": "http", "signature": "http_post(url, json=None, data=None, headers=None, timeout=3)", "description": "POST 请求。", "example": "${http_post('https://example.com', json={'a':1})}", "returns": "dict"},
+    {"name": "http_request", "category": "http", "signature": "http_request(method, url, json=None, data=None, headers=None, timeout=3)", "description": "通用 HTTP 请求。", "example": "${http_request('PUT', 'https://example.com')}", "returns": "dict"},
     # ---------------- utils ----------------
     {"name": "json_dumps", "category": "utils", "signature": "json_dumps(obj, ensure_ascii=False)", "description": "对象序列化为 JSON 字符串。", "example": "${json_dumps({'a':1})}", "returns": "string"},
     {"name": "json_parse", "category": "utils", "signature": "json_parse(text)", "description": "JSON 字符串反序列化为对象。", "example": "${json_parse(request.body)}", "returns": "any"},

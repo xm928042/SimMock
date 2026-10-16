@@ -772,3 +772,48 @@ def test_frontend_snippet_menu_has_no_bare_context_vars():
 
     # 正向自证：修好之后这里确实是带命名空间的写法（否则上面恒真）。
     assert "${request.client_ip}" in src, "SnippetMenu.vue 应使用 ${request.client_ip}"
+
+
+def test_documented_function_parameter_names_match_implementation():
+    """手册（与提示词）教的参数名与顺序，必须与实现**一致**。
+
+    ⚠️ 这条守卫来自一次实测事故（2026-10-16）：
+
+        http_post  手册 http_post(url, headers=None, json=None, data=None, timeout=3)
+                   实现 (url, json=None, data=None, headers=None, timeout=3.0)
+                   → **第 2/3 位相反**。按手册写位置参数 http_post(url, {'X-A':'1'})，
+                     headers 会被当成**请求体**发出去 —— 不报错、语义全变（静默错值）
+        http_get   手册多写了一个实现里根本没有的 params
+                   → `unexpected keyword argument`（教了却调不通）
+
+    为什么只比**名字与顺序**、不比默认值：手册有意用「人读的简写」表达默认值
+    （`random_str(length, charset='A-Za-z0-9')` 里的字符集是说明，不是字面量）。
+    名字与顺序是契约，默认值的字面量不是。
+
+    没有括号的条目（`faker_ar` 这类语言命名空间标记）不是调用，跳过。
+    """
+    import inspect
+    import re
+
+    from app.template.functions import build_function_namespace
+    from app.template.manual import list_functions
+
+    ns = build_function_namespace()
+    bad = []
+    for e in list_functions():
+        sig = e.get("signature") or ""
+        m = re.search(r"\(([^)]*)\)", sig)
+        if not m:
+            continue
+        fn = ns.get(e["name"])
+        if not callable(fn):
+            continue
+        doc = [
+            part.split("=")[0].strip()
+            for part in m.group(1).split(",")
+            if part.strip() and part.strip() not in ("...", "*")
+        ]
+        real = list(inspect.signature(fn).parameters)
+        if doc != real:
+            bad.append(f"{e['name']}: 手册 {sig} vs 实现 {inspect.signature(fn)}")
+    assert not bad, "手册签名与实现不符（教了却调不通 / 位置顺序相反）：\n  " + "\n  ".join(bad)

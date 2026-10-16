@@ -34,9 +34,9 @@ def base64_encode(value: Any) -> str:
     return base64.b64encode(_to_bytes(value)).decode("ascii")
 
 
-def base64_decode(value: Any) -> str:
+def base64_decode(text: Any) -> str:
     """返回 utf-8 解码后的字符串；非 utf-8 字节保留为 latin-1 字符。"""
-    raw = base64.b64decode(_to_bytes(value))
+    raw = base64.b64decode(_to_bytes(text))
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -47,16 +47,16 @@ def url_encode(value: Any) -> str:
     return urllib.parse.quote(str(value), safe="")
 
 
-def url_decode(value: Any) -> str:
-    return urllib.parse.unquote(str(value))
+def url_decode(text: Any) -> str:
+    return urllib.parse.unquote(str(text))
 
 
 def hex_encode(value: Any) -> str:
     return binascii.hexlify(_to_bytes(value)).decode("ascii")
 
 
-def hex_decode(value: Any) -> str:
-    raw = binascii.unhexlify(str(value))
+def hex_decode(text: Any) -> str:
+    raw = binascii.unhexlify(str(text))
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:

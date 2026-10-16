@@ -317,12 +317,17 @@ def http_request(
     method: str,
     url: str,
     *,
-    headers: dict[str, str] | None = None,
-    json_body: Any = None,
+    json: Any = None,
     data: Any = None,
+    headers: dict[str, str] | None = None,
     timeout: float = 3.0,
 ) -> dict[str, Any] | None:
-    """通用 HTTP 调用入口；任何异常一律返回 None。"""
+    """通用 HTTP 调用入口；任何异常一律返回 None。
+
+    关键字参数名与顺序**照手册**（`http_request(method, url, json=None, data=None,
+    headers=None, timeout=3)`）——教了就得能用。参数名 `json` 只在本函数内遮蔽
+    json 模块，函数体不使用该模块。
+    """
     if not _safe_url(url):
         return None
     hdrs = dict(headers or {})
@@ -382,7 +387,7 @@ def http_post(
     timeout: float = 3.0,
 ) -> dict[str, Any] | None:
     return http_request(
-        "POST", url, headers=headers, json_body=json, data=data, timeout=timeout
+        "POST", url, json=json, data=data, headers=headers, timeout=timeout
     )
 
 

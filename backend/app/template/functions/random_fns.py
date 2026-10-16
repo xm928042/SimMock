@@ -7,20 +7,23 @@ import string
 from typing import Any, Sequence
 
 
-def random_int(min_value: int, max_value: int) -> int:
+# ⚠️ 参数名用**手册/提示词教的公开名**（`random_int(min, max)`），不是内部的
+# `min_value`/`max_value`：教了就得能用，否则 `${random_int(min=1, max=5)}`
+# 直接 `unexpected keyword argument`（2026-10-16 实测）。
+def random_int(min: int, max: int) -> int:
     """[min, max] 闭区间随机整数。"""
-    if min_value > max_value:
+    if min > max:
         raise ValueError("random_int 的 min 不能大于 max")
-    return random.randint(min_value, max_value)
+    return random.randint(min, max)
 
 
-def random_float(min_value: float, max_value: float, precision: int = 2) -> float:
+def random_float(min: float, max: float, precision: int = 2) -> float:
     """[min, max] 随机浮点数，按 precision 四舍五入。"""
-    if min_value > max_value:
+    if min > max:
         raise ValueError("random_float 的 min 不能大于 max")
     if precision < 0:
         raise ValueError("precision 必须 >= 0")
-    return round(random.uniform(min_value, max_value), precision)
+    return round(random.uniform(min, max), precision)
 
 
 _ALPHABET = string.ascii_letters + string.digits

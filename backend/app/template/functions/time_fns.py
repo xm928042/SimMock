@@ -67,9 +67,12 @@ def date_format(value: TimeLike, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
     return _to_datetime(value).strftime(fmt)
 
 
-def date_parse(value: str, fmt: str = "%Y-%m-%d %H:%M:%S") -> datetime:
-    """按指定格式解析时间字符串，返回**本机时区** aware datetime。"""
-    dt = datetime.strptime(value, fmt)
+def date_parse(text: str, fmt: str = "%Y-%m-%d %H:%M:%S") -> datetime:
+    """按指定格式解析时间字符串，返回**本机时区** aware datetime。
+
+    参数名是手册教的 `text`（`date_parse(text, fmt=...)`），不是内部的 `value`。
+    """
+    dt = datetime.strptime(text, fmt)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=local_tz())
     return dt
