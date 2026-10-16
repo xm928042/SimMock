@@ -664,10 +664,20 @@ def find_bare_member_use(expr: str) -> str | None:
         tail = expr[m.end() :]
         if tail[:1] in ("(", "."):
             continue                      # 调用 / 继续取属性 —— 交引擎自己判
-        if _re.match(r"\s*(?:==|!=|is\b|in\b)", tail) or _re.search(
-            r"(?:==|!=|\bis\b|\bin\b)\s*$", expr[: m.start()]
-        ):
-            continue                      # 比较位置：`__eq__` 生效，引擎不报错
+        # 尾侧：成员是**左操作数**。`__eq__`/identity 生效；`in` 在这里也安全
+        # （`faker.name in [1]` → 容器在右 → 逐个 `==`）。
+        # `[)\]}\s]*` 先跳过闭括号：`[faker.name] == 1` / `(faker.name) == 1`
+        # 引擎也正常（列表比较不碰元素）—— 第 6 轮审计 ⑥ 报的存量误伤。
+        if _re.match(r"[)\]}\s]*(?:==|!=|is\b|in\b|not\s+in\b)", tail):
+            continue
+        # 前侧：成员是**右操作数**。只认 `==` / `!=` / `is`。
+        # ⚠️ `in` **不能**在这一侧豁免（2026-10-17 第 6 轮审计 ④）：`in` 是不对称的，
+        # `1 in faker.name` 的成员是**容器**，Python 走 `__contains__`/迭代 →
+        # 引擎报 `argument of type '_MethodNeedsCall' is not iterable`，
+        # 而静态曾放行（我上一轮把 `in` 当成和 `==` 同类的"不触发取值"位置）。
+        # 同理 `not in` 也不能在这一侧豁免（成员仍是容器）。
+        if _re.search(r"(?:==|!=|\bis\b)\s*$", expr[: m.start()]):
+            continue
         if is_property_member(member):
             continue                      # `faker.locale` 是文档化属性
         return member
@@ -720,6 +730,13 @@ def is_property_member(name: str) -> bool:
     ⚠️ 用哨兵区分「不存在」与「存在且值为 None」：`getattr(..., None)` 会让不存在的
     名字也落进"非方法"那一支，等于把整条规则废掉。
     """
+    # ⚠️ 下划线名一律**不算**属性（2026-10-17 第 6 轮审计 ⑤）：放宽成"任意非 callable
+    # 类属性"是为了接住 `alters_data` / `unsafe_callable`，但类上还有
+    # `__doc__` / `__module__` / `__dict__` / `__weakref__` / `__firstlineno__` ——
+    # 它们该由 `_FakerNamespace.__getattribute__` 的下划线规则拦成错
+    # （引擎实测 `${faker.__doc__}` → `undefined_variable`），静态侧不能放行。
+    if name.startswith("_"):
+        return False
     val = getattr(_FakerNamespace, name, _MISSING)
     if val is _MISSING:
         return False

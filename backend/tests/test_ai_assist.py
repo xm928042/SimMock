@@ -1805,8 +1805,21 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
     from app.template.json_ast import looks_like_directive_typo
 
     for k in ("$价格", "$$description", "$ease-in", "$1", "$", "$a-b",
-              "$oid", "$schema", "$in", "$id", "$gt", "$ne", "$or"):
+              "$oid", "$schema", "$in", "$id", "$gt", "$ne", "$or",
+              # ⚠️ 2026-10-17 第 6 轮审计 F12：判据一度是"长度 4 且与 `$if` 距离 1"，
+              # 于是这些**真实英文词 / 真实业务键**被当成笔误（真实标识符语料 diff 出来的
+              # 全部新增误伤就是这批）。收紧成"指令名是**前缀** + 多 ≤2 个字符"后放行：
+              "$gif", "$GIF", "$tif", "$rif", "$inf",
+              "$repeats", "$repeal", "$repent", "$reseat", "$reheat", "$rebeat",
+              "$setter", "$settings", "$setOnInsert", "$switch_case", "$raw_data",
+              "$switchable", "$elsewhere", "$increment", "$nothing"):
         assert not looks_like_directive_typo(k), k
+    # ⚠️ **已知并接受的代价**（2026-10-17 第 6 轮审计 F12）：前缀型判据会连带拦下
+    # "以指令名开头、后面多 ≤2 个字母"的英文词 —— 实测有 `$iffy` / `$switched` 一类。
+    # 不再为此加"多出来的必须是非字母"那层判据：那会把 `$sett`（多一个 `t`）、
+    # `$ifx`、`$ife` 这些**现实笔误形态**一起放走，而 `$iffy` 当业务键的概率近乎为零。
+    # 与 `$ease`（规则 (c) 命中 `$else`，基线就有）同属"文档化的代价"。
+    assert looks_like_directive_typo("$iffy")
     for k in ("$if ", "$ifx", "$if_", "$rep", "$swtich", "$İf", "$ifｅ",
               "$$if", "$if.", "$thenn", "$if ",
               # ⚠️ 下面四条是**删掉判据 (a) 之后重开的洞**（2026-10-17 守卫质量审计实测）：
@@ -1814,10 +1827,76 @@ def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
               # `$$description` / `$ease-in` / `$价格`；删掉后这四个**静默透出**
               # （引擎 200 原样输出、lint 放行）—— 它们是"指令名上糊了垃圾"，
               # 由新的骨架规则（(e)）接住。
-              "$$iff", "$if..", "$iff.", "$$swtich"):
+              "$$iff", "$if..", "$iff.", "$$swtich",
+              # ⚠️ 前缀型笔误**允许"多 2 个字符"**（2026-10-17 第 6 轮审计 F12）：
+              # `$sett`（`$set` 打重复）实测既不被 (c) 接住（与 `$then`/`$else` 距离 4）
+              # 也不被"多 1 个"接住，而它是最常见的双重笔误形态。
+              "$sett", "$sett_", "$setx", "$rawx", "$else_", "$then2", "$raw1"):
         assert looks_like_directive_typo(k), k
     # ⚠️ `$rep` 拦的是 `$repeat` 的截断 —— 而 `$repeat` **不在 `_RESERVED_KEYS` 里**
     # （它不是引擎指令，是「数组首元素 `"${repeat(N)}"`」那个平台概念；前端编辑器曾
     # 把它高亮成指令，故一并按"教过的名字"拦）。所以 `{"$rep": ...}` 作为**业务键**
     # 会被 500 —— 这是**故意**的取舍：`$rep` 更像笔误而不是业务键。
     # 2026-10-17 守卫质量审计指出这条是"把实现细节写死"，记录在此，不改判据。
+
+
+# ---------------------------------------------------------------------------
+# 第 6 轮审计 F3 / F7 / F8：`$raw` 容器值、孤立分支键、非首位 `$set`
+# ---------------------------------------------------------------------------
+
+
+def test_raw_container_values_are_shielded_from_text_rules() -> None:
+    """`$raw` 的值是**容器**时，里面的字符串也不能被文本规则扫到（F3）。
+
+    ⚠️ 引擎对 `$raw` 的值整棵原样输出、不求值；而 `_shielded_text` 原来只屏蔽
+    `isinstance(raw, str)` 的直接值 —— 容器里的字符串留在扫描文本里，
+    `lint_unknown_function` / `lint_request_double_dot` / `find_bare_member_use`
+    继续误报（第 6 轮审计实测）。
+    """
+    from app.services.ai_assist import lint_template
+
+    for tpl in ('{"b": {"$raw": {"v": "${my_fn()}"}}}',
+                '{"b": {"$raw": {"v": "${request..x}"}}}',
+                '{"b": {"$raw": {"v": "${faker.name}"}}}',
+                '{"b": {"$raw": [{"v": "${request..x}"}]}}'):
+        assert lint_template(tpl) is None, tpl
+
+
+@pytest.mark.parametrize("tpl,rule", [
+    ('{"$then": 1, "a": 2}', "lint_orphan_branch_key"),
+    ('{"$then": {"secret": 1}}', "lint_orphan_branch_key"),
+    ('{"$else": 1, "a": 2}', "lint_orphan_branch_key"),
+    ('{"a": {"$then": 1}}', "lint_orphan_branch_key"),
+    ('{"a": 2, "$set": {"x": 1}}', "lint_set_not_first"),
+])
+def test_engine_silently_dropped_directives_are_flagged(tpl: str, rule: str) -> None:
+    """引擎**静默丢掉**的指令必须被 lint 拦（F7）。
+
+    ⚠️ 实测（`json_ast._eval_object`）：`{"$then": {"secret": 1}}` → `{}`
+    （**整个 payload 消失**）、`{"$then": 1, "a": 2}` → `{"a": 2}`、
+    `{"a": 2, "$set": {"x": 1}}` → `{"a": 2}`（`$set` 只在**第一个键**时生效）——
+    三个检查点原本全静默。
+    """
+    from app.services.ai_assist import lint_template
+    from app.template.context import build_default_context
+    from app.template.errors import TemplateRenderError
+    from app.template.json_ast import render_json
+
+    try:
+        render_json(tpl, build_default_context())
+    except TemplateRenderError as e:  # pragma: no cover —— 这几条引擎都是 200 静默
+        raise AssertionError(f"这条引擎不再静默了，判据该重看：{e.code}") from None
+    lint = lint_template(tpl)
+    assert lint and lint.startswith(f"[{rule}]"), f"{tpl} -> {lint}"
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$if": "true", "$then": 1}',
+    '{"$set": {"x": 1}, "a": "${x}"}',
+    '{"$switch": [{"$if": "1", "$then": 2}, {"$else": 3}]}',
+])
+def test_legitimate_branch_and_set_shapes_are_not_flagged(tpl: str) -> None:
+    """反方向：合法的 `$if`/`$then`、首位 `$set`、`$switch` 分支里的 `$else` 不许被误伤。"""
+    from app.services.ai_assist import lint_template
+
+    assert lint_template(tpl) is None, tpl

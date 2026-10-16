@@ -1509,6 +1509,38 @@ def _iter_json_strings(node: Any):
         yield node
 
 
+def _iter_strings_in_raw(node: Any):
+    """`$raw` **子树里**的所有字符串（含嵌套容器里的）。
+
+    ⚠️ 为什么不是"只取 `$raw` 的直接值"（2026-10-17 第 6 轮审计 F3）：`$raw` 的值是
+    **容器**时（`{"$raw": {"v": "${my_fn()}"}}`），引擎照样整棵原样输出、不求值，
+    而只取直接值的那版拿不到里面的字符串 → 文本规则（`lint_unknown_function` /
+    `lint_request_double_dot` / `find_bare_member_use`）仍会钻进子树误报。
+    """
+    if isinstance(node, dict):
+        if "$raw" in node:
+            yield from _iter_all_strings(node["$raw"])
+        for v in node.values():
+            yield from _iter_strings_in_raw(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _iter_strings_in_raw(v)
+
+
+def _iter_all_strings(node: Any):
+    """（递归）结构里出现的所有字符串（含对象的键）。"""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str):
+                yield k
+            yield from _iter_all_strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _iter_all_strings(v)
+
+
 def _iter_raw_values(node: Any):
     """遍历 `$raw` 的值（引擎原样输出、不求值）。"""
     if isinstance(node, dict):
@@ -1619,6 +1651,71 @@ def _find_bad_directive_shape(node: Any) -> tuple[str, str, str] | None:
     return None
 
 
+def _find_orphan_branch_keys(
+    node: Any, in_switch_branch: bool = False
+) -> tuple[str, str] | None:
+    """找出**没有 `$if` / `$switch` 陪着的** `$then` / `$else`。
+
+    引擎语义（`json_ast._eval_object`，2026-10-17 第 6 轮审计 F7 实测）：
+    `$then` / `$else` 只在 `$if` / `$switch` 的处理分支里被消费，**孤零零出现时被当成
+    未知指令直接跳过、不报错**：
+
+        {"$then": 1, "a": 2}       -> {"a": 2}     （$then 静默消失）
+        {"$then": {"secret": 1}}   -> {}           （**整个 payload 消失**）
+        {"$else": 1, "a": 2}       -> {"a": 2}
+
+    这是"引擎静默给错值"的典型 —— 静态必须大声。
+    ⚠️ `$switch` 分支里的 `{"$else": ...}` 是**合法**的，靠 `in_switch_branch` 放过。
+    """
+    if isinstance(node, dict):
+        if not in_switch_branch:
+            has_if = "$if" in node
+            has_switch = isinstance(node.get("$switch"), list)
+            if "$then" in node and not has_if:
+                return ("$then", "$if")
+            if "$else" in node and not has_if and not has_switch:
+                return ("$else", "$if")
+        for k, v in node.items():
+            if k == "$switch" and isinstance(v, list):
+                for br in v:
+                    found = _find_orphan_branch_keys(br, True)
+                    if found:
+                        return found
+                continue
+            found = _find_orphan_branch_keys(v)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for v in node:
+            found = _find_orphan_branch_keys(v)
+            if found:
+                return found
+    return None
+
+
+def _find_set_not_first(node: Any) -> str | None:
+    """`$set` 不是对象的**第一个**键 → 引擎静默忽略它（局部变量根本没声明）。
+
+    引擎语义：`_eval_object` 只在 `$set` 是第一个键时才声明局部变量。实测
+    `{"a": 2, "$set": {"x": 1}}` → `{"a": 2}`（`$set` 被当普通未知键跳过，不报错）；
+    后面若有人写 `${x}` 就会拿到"变量未定义"这种**指向错误位置**的报错。
+    """
+    if isinstance(node, dict):
+        keys = list(node)
+        if "$set" in keys and keys[0] != "$set":
+            return keys[0]
+        for v in node.values():
+            found = _find_set_not_first(v)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for v in node:
+            found = _find_set_not_first(v)
+            if found:
+                return found
+    return None
+
+
 def _find_dropped_sibling_keys(node: Any) -> tuple[str, list[str]] | None:
     """找出「指令与普通键并列」的对象里那些会被静默丢掉的键。
 
@@ -1691,8 +1788,8 @@ def _shielded_text(template: str) -> str:
         doc = json.loads(template)
     except Exception:  # noqa: BLE001 —— text 模板不是 JSON
         return out
-    for raw in _iter_raw_values(doc):
-        if isinstance(raw, str) and raw:
+    for raw in _iter_strings_in_raw(doc):
+        if raw:
             out = out.replace(raw, " ")
     return out
 
@@ -1772,6 +1869,25 @@ def lint_template(template: str, mode: str = "json") -> str | None:
                 f"[lint_directive_shape] `{_k2}` 的值必须是**{_want}**（位置 `{_p2}`）——"
                 "引擎会直接报错。`$switch` 的分支形如 "
                 '`{"$if": 条件, "$then": 结果}`，末尾可加 `{"$else": 结果}`。'
+            )
+
+        _orphan = _find_orphan_branch_keys(_parsed)
+        if _orphan:
+            _k3, _need = _orphan
+            return (
+                f"[lint_orphan_branch_key] `{_k3}` 孤零零出现（这个对象里没有 `{_need}`）——"
+                "引擎会把它当未知指令**直接跳过**，既不报错也不生效"
+                '（`{"$then": ...}` 单独出现时整个对象渲染成 `{}`）。'
+                f"`{_k3}` 只在 `$if` / `$switch` 的分支里才有意义。"
+            )
+
+        _not_first = _find_set_not_first(_parsed)
+        if _not_first:
+            return (
+                f"[lint_set_not_first] `$set` 不是对象的第一个键（第一个是 `{_not_first}`）"
+                "—— 引擎只在 `$set` 是**第一个键**时才声明局部变量，否则**静默忽略**它，"
+                "后面的 `${变量名}` 会报「变量未定义」这种指向错误位置的错。"
+                "把 `$set` 挪到对象第一个键。"
             )
 
         _sib = _find_dropped_sibling_keys(_parsed)
@@ -1917,10 +2033,18 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     # 合法模板被判错（静态判定对引擎不 sound）。解码后两者一致；
     # 只有**解析不出 JSON** 的模板（值位置裸表达式那种）才退回原文扫描。
     if mode == "json" and _parsed is not None:
+        # ⚠️ 取表达式要用 `_scan_placeholders`（引号 / 嵌套花括号感知），**不能**用
+        # 非贪婪正则 `\$\{(.*?)\}`（2026-10-17 第 6 轮审计 ③，我上一轮引入的回归）：
+        # 表达式里只要出现字符串字面量内的 `}`，正则就在那里截断 →
+        #   `{"v": "${ '}' }"}`        引擎 200，lint 报"表达式语法错误：` '`"
+        #   `{"v": "${ {'a':1}['a'] }"}` 同上（停在第一个 `}`）
+        # 而且 `/template/validate` 走的是 `_scan_placeholders` → **两个静态检查点结论相反**，
+        # 正是这一轮想消灭的那类不 sound。这里只把**输入**换成解码后的字符串值。
         _syntax_exprs = [
-            _m.group(1)
+            _expr
             for _sv in _iter_json_strings(_parsed)
-            for _m in re.finditer(r"(?<!\$)\$\{(.*?)\}", _sv, flags=re.S)
+            for _s0, _e0, _expr in _scan_placeholders(_sv)
+            if _expr is not None
         ]
     else:
         _syntax_exprs = [

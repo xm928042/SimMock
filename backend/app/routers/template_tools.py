@@ -710,8 +710,13 @@ async def preview(
     return PreviewResponse(ok=True, mode=mode, output=output)
 
 
-def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
+def _walk_validate(
+    node: Any, path: str, issues: list[ValidateIssue], *, _in_switch_branch: bool = False
+) -> None:
     """递归校验 JSON 模板里的指令用法。仅做"形状对不对"，不真求值。
+
+    `_in_switch_branch`：这个节点是不是 `$switch` 数组里的一个分支。只为放过
+    `{"$else": ...}`（分支里合法），不对外暴露。
 
     issue.path 命名约定（必须和 ``_index_json_positions`` 完全一致）：
     根用 ``$``，对象 key 用 ``.`` 拼接（包含 ``$if`` 这种 ``$`` 前缀指令），
@@ -849,6 +854,62 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
                     path=f"{path}.$repeat",
                 )
             )
+        # ---- 2026-10-17 第 6 轮审计 F7 / F8：引擎**静默丢东西**的三类，静态要大声 ----
+        # ⚠️ 这三条都必须是**节点级浅判据**，不能调 lint 侧那几个**递归**扫描器：
+        # 递归版返回的是"整棵树里第一个命中"，没有位置信息 —— 在每个节点上调用它，
+        # 会得到**重复上报**且 `path` 全指向根（我自己先写错了一版，实测报出
+        # `$.$else` 与 `$.$switch[0].$then.$else` 两条同指一个缺陷）。
+        from app.services.ai_assist import _dropping_directive
+
+        if not _in_switch_branch:
+            if "$then" in node and "$if" not in node:
+                issues.append(ValidateIssue(
+                    level="error", code="orphan_branch_key",
+                    message=(
+                        "`$then` 孤零零出现（这个对象里没有 `$if`）：引擎把它当未知指令"
+                        "**直接跳过**，不报错也不生效（`{\"$then\": ...}` 单独出现时"
+                        "整个对象渲染成 `{}`）"
+                    ),
+                    path=f"{path}.$then",
+                ))
+            elif (
+                "$else" in node
+                and "$if" not in node
+                and not isinstance(node.get("$switch"), list)
+            ):
+                issues.append(ValidateIssue(
+                    level="error", code="orphan_branch_key",
+                    message=(
+                        "`$else` 孤零零出现（这个对象里没有 `$if` / `$switch`）：引擎把它"
+                        "当未知指令**直接跳过**，不报错也不生效"
+                    ),
+                    path=f"{path}.$else",
+                ))
+        _keys = list(node)
+        if "$set" in _keys and _keys[0] != "$set":
+            issues.append(ValidateIssue(
+                level="error", code="set_not_first",
+                message=(
+                    f"`$set` 不是第一个键（第一个是 `{_keys[0]}`）：引擎只在 `$set` 是"
+                    "**第一个键**时才声明局部变量，否则静默忽略它"
+                ),
+                path=f"{path}.$set",
+            ))
+        # 指令与兄弟键并列 → 兄弟被静默丢掉（lint 侧早就有这条，validate 侧一直没有，
+        # 于是**编辑器里看不到红线**，只有 AI 生成回路才拦 —— 第 6 轮审计 F8）
+        _drop = _dropping_directive(node)
+        if _drop is not None:
+            _extra = [k for k in node if not str(k).startswith("$")]
+            if _extra:
+                _names = "、".join(f"`{k}`" for k in _extra[:3])
+                issues.append(ValidateIssue(
+                    level="error", code="sibling_key_dropped",
+                    message=(
+                        f"指令与普通键并列（{_names}）：引擎遇到 `{_drop}` 会**直接返回它的"
+                        "结果**，同一对象里的其它键被静默丢掉且不报错"
+                    ),
+                    path=path,
+                ))
         for k, v in node.items():
             # $set / $if / $switch 的子节点也要继续走，否则嵌套在指令里的
             # 业务键校不到——但要走到「逻辑子树」而不是指令字面值本身：
@@ -862,9 +923,15 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
             elif k == "$switch" and isinstance(v, list):
                 for i, branch in enumerate(v):
                     if isinstance(branch, dict):
+                        # 分支本身也要过一遍（`{"$else": ...}` 在这里是合法的）
+                        _walk_validate(
+                            branch, f"{path}.$switch[{i}]", issues,
+                            _in_switch_branch=True,
+                        )
                         for bk, bv in branch.items():
                             _walk_validate(
                                 bv, f"{path}.$switch[{i}].{bk}", issues,
+                                _in_switch_branch=True,
                             )
             elif k.startswith("$"):
                 continue

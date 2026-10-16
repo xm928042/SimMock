@@ -476,7 +476,13 @@ def render_body_with_fallback(
     except TemplateRenderError as e:
         if e.code != "json_parse_error":
             raise
-        _looks_like_json = raw_body.lstrip()[:1] in ("{", "[")
+        # ⚠️ 前缀判据必须连 **BOM / 零宽字符**一起跳过（2026-10-17 第 6 轮审计 F4）：
+        # `lstrip()` 不认 `\ufeff`（BOM）、`\u200b`（零宽空格）、`\u2060`（word-joiner）
+        # —— 于是 `"\ufeff{...}"` 被判成"纯文本 body" → **整条回退守卫都不执行** →
+        # 200 且 `$if` 守着的分支原样泄漏（正是这个守卫要消灭的"守卫失效 + 静默错值"）。
+        _looks_like_json = re.match(
+            r"^[\s\ufeff\u200b\u2060\x00-\x1f]*[{\[]", raw_body
+        ) is not None
         try:
             text_out = render_text(raw_body, ctx)
         except TemplateRenderError as text_err:
@@ -513,8 +519,44 @@ def render_body_with_fallback(
         return text_out
 
 
-#: 模板原文里的**键**（引号 + 冒号）：`"$if":` / `'$then' :`
-_DIRECTIVE_KEY_RE = re.compile(r"""["\']([^"\'\n]*)["\']\s*:""")
+def _iter_json_key_texts(raw: str):
+    r"""（词法级）产出模板原文里**处在键位置**的字符串内容。
+
+    只做 JSON **词法**，不要求整段是合法 JSON —— 这条判据的输入本来就可能是坏 JSON
+    （JSON 模式回退路径的前提就是"解析失败"）。
+
+    ⚠️ 为什么不能用正则 `["\']([^"\'\n]*)["\']\s*:`（2026-10-17 第 6 轮审计 ②，
+    **我上一轮引入的回归**）：正则**不知道字符串上下文**，于是
+    `{"n": ${x}, "tip": "'$set': 1"}` 里**值**里的 `'$set'` 被当成键 → 200 变 500；
+    更糟的是遇到转义引号时会切出垃圾键（`"{\"$set\": 1}"` → 键文本 `$set\`），
+    而垃圾键恰好落在 `looks_like_directive_typo` 的"多一个字符且距离 1"规则里。
+
+    这里按 JSON 词法走：进入一个字符串（正确处理 `\"` 转义）→ 读到收尾引号后跳过空白
+    → **后面是冒号才算键**。值里的 `'$set'` 后面是引号或 `}`，不会被当成键。
+    """
+    i, n = 0, len(raw)
+    while i < n:
+        if raw[i] != '"':
+            i += 1
+            continue
+        j = i + 1
+        buf: list[str] = []
+        while j < n:
+            c = raw[j]
+            if c == "\\":                      # 转义：原样收下，交给解码那一步
+                buf.append(raw[j : j + 2])
+                j += 2
+                continue
+            if c == '"':
+                break
+            buf.append(c)
+            j += 1
+        k = j + 1
+        while k < n and raw[k] in " \t\r\n":
+            k += 1
+        if k < n and raw[k] == ":":
+            yield "".join(buf)
+        i = j + 1
 
 
 def _template_has_directive_key(raw_body: str) -> bool:
@@ -538,8 +580,7 @@ def _template_has_directive_key(raw_body: str) -> bool:
     """
     from app.template.json_ast import _RESERVED_KEYS, looks_like_directive_typo
 
-    for m in _DIRECTIVE_KEY_RE.finditer(raw_body):
-        k = m.group(1)
+    for k in _iter_json_key_texts(raw_body):
         if k in _RESERVED_KEYS or looks_like_directive_typo(k):
             return True
         # ⚠️ **JSON 转义键**也要看穿（2026-10-17 第 5 轮自查）：
@@ -586,7 +627,41 @@ def _header_name_ok(ks: str, example_id: Any) -> bool:
     except UnicodeEncodeError:
         logger.warning("响应头名无法用 latin-1 编码已跳过：example=%s key=%s", example_id, ks)
         return False
+    # ⚠️ 最后一道：名字必须是 RFC 7230 的 **token**（非空、只含 tchar）。上面几条挡不住
+    # 的还有：空名、`Xé`（latin-1 合法但不是 tchar）、`X\xa0Y` / `X\x85Y`（0x80-0xFF
+    # 区间的非 tchar）。实测 uvicorn(httptools) 会**原样发出**，而 h11 客户端解析整个
+    # 响应时直接 `RemoteProtocolError: illegal header line` —— **连 body 一起拿不到**，
+    # 平台侧却记 200。（2026-10-17 第 6 轮审计 F5）
+    if not re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", ks):
+        logger.warning("响应头名不是合法 token 已跳过：example=%s key=%s", example_id, ks)
+        return False
     return True
+
+
+def _header_name_gate(ks: str, example_id: Any) -> bool:
+    """**全部**名字侧判据的单一入口：CR/LF、平台掌控、控制字符 / 非法字符 / latin-1。
+
+    ⚠️ 为什么要有这个"总入口"（2026-10-17 第 6 轮审计 ①，**我上一轮引入的回归**）：
+    上一轮把"控制字符 / latin-1"两条名字判据从 `_header_ok` 搬进 `_header_name_ok`，
+    却只把 **Stub 级**路径（`_render_header_value`）改成调新函数 —— 项目级
+    `global_headers` 那条路（`mock_entry`）还在直接调 `_header_ok`，于是那两条判据
+    在项目级**整体消失**：用户设一个非 latin-1 的头名 → Starlette
+    `Response.__init__` 抛 `UnicodeEncodeError` → 逃出 `mock_entry` → **500，且合法头
+    与响应体一起丢**。正是 `bc69cb9` 刚堵上的洞。
+
+    教训：**判据搬家必须让"只有一处"这件事由调用关系保证**，不能靠"记得改所有调用点"。
+    所以这里做成：`_header_ok`（组合判据）与 `_render_header_value`（渲染前早退）
+    都走这一个入口。
+    """
+    if "\r" in ks or "\n" in ks:
+        logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+        return False
+    if ks.strip().lower() in _HEADER_NAME_DENY:
+        # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
+        # 跳过并记 warning。与 CR/LF 同一处置口径（不 500）。
+        logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
+        return False
+    return _header_name_ok(ks, example_id)
 
 
 def _header_ok(name: str, value: str, example_id: Any) -> bool:
@@ -596,11 +671,12 @@ def _header_ok(name: str, value: str, example_id: Any) -> bool:
     `global_headers`），而 2026-10-17 审计发现：判据只在 Stub 那条路上，
     项目级全局头完全敞开（用户设的 `Content-Length: 3` 真的发出去，body 10 字节）。
 
-    四道判据（同一条免认证热路径：**宁可丢这个头，也不能 500**）：
+    判据（同一条免认证热路径：**宁可丢这个头，也不能 500**）：
 
-    - 名字含 CR/LF → 头注入
-    - 名字是**平台自己掌控**的（`_HEADER_NAME_DENY`）→ 设了会破坏响应完整性
+    - **名字侧**全部走 `_header_name_gate`（CR/LF / 平台掌控 / 控制字符 / 非法字符 /
+      latin-1）—— 名字不合法时 Starlette 编码头名就抛 `UnicodeEncodeError` → 500
     - 值含 CR/LF → 头注入
+    - 值含其它控制字符 → 传输层掐断连接（见下）
     - 值**无法用 latin-1 编码** → Starlette `Response` 会 `v.encode("latin-1")`，
       中文 / 阿拉伯文 / 日文等直接抛 `UnicodeEncodeError`；它逃出 `mock_entry`
       （那里只 catch `TemplateRenderError`）→ FastAPI 默认 **500**，
@@ -609,16 +685,18 @@ def _header_ok(name: str, value: str, example_id: Any) -> bool:
       —— 编码失败发生在保底**之后**，所以那条承诺需要这道检查来兑现。
     """
     ks = str(name)
-    if "\r" in ks or "\n" in ks:
-        logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
+    if not _header_name_gate(ks, example_id):
         return False
-    # 名字侧的其余判据（控制字符 / latin-1）在 `_header_name_ok` 里，
-    # 由调用方**渲染前**先调一次（见 `_render_header_value` 的早退）。
-    if ks.strip().lower() in _HEADER_NAME_DENY:
-        # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
-        # 跳过并记 warning。与 CR/LF 同一处置口径（不 500）。
-        logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
-        return False
+    return _header_value_ok(ks, str(value), example_id)
+
+
+def _header_value_ok(name: str, value: str, example_id: Any) -> bool:
+    """**只**判值侧（名字侧见 `_header_name_gate`）。
+
+    ⚠️ 值侧与名字侧分开，是为了让 Stub 那条路能"名字**渲染前**判、值**渲染后**判"
+    （见 `_render_header_value`）而不重复判名字。
+    """
+    ks = str(name)
     vs = str(value)
     if "\r" in vs or "\n" in vs:
         logger.warning("响应头含换行已跳过：example=%s key=%s", example_id, ks)
@@ -656,17 +734,11 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     # `Content-Length: ${vars.global.probe.touch()}` 或 `${http_request(...)}` 时，
     # 副作用会在免认证热路径上白跑（实测执行 1 次 vs 父提交 0 次）。
     # 这与本函数自己写的"宁可丢这个头"原则相悖。值侧的判据仍在 `_header_ok` 里。
-    if "\r" in ks or "\n" in ks:
-        logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
-        return None
-    if ks.strip().lower() in _HEADER_NAME_DENY:
-        logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
-        return None
     # ⚠️ 名字侧的**全部**判据都必须在这里（渲染前）—— 2026-10-17 审计 N-8：
     # 后加的控制字符/latin-1 判据落在 `_header_ok`（渲染**之后**），于是
     # `X-中文: ${http_request(...)}` 这种被丢弃的头**仍然白跑一次副作用**，
-    # 正是上一轮 F-5 要关掉的那个洞。
-    if not _header_name_ok(ks, example_id):
+    # 正是上一轮 F-5 要关掉的那个洞。判据本身走 `_header_name_gate`（单一入口）。
+    if not _header_name_gate(ks, example_id):
         return None
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）
@@ -684,9 +756,11 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
                 example_id, ks, getattr(e, "code", type(e).__name__),
             )
             candidate = raw
-    # 名字 + 值的四道判据（含**latin-1 可编码性** —— 非 latin-1 的值会让
-    # Starlette `Response` 抛 `UnicodeEncodeError` → 逃出 endpoint → 500 且不写日志）
-    if not _header_ok(ks, candidate, example_id):
+    # 值侧判据（含**latin-1 可编码性** —— 非 latin-1 的值会让 Starlette `Response`
+    # 抛 `UnicodeEncodeError` → 逃出 endpoint → 500 且不写日志）。
+    # 名字侧上面已判过，这里用 `_header_value_ok` 而不是 `_header_ok`，免得同一件事
+    # 记两条 warning。
+    if not _header_value_ok(ks, candidate, example_id):
         return None
     return candidate
 

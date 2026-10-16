@@ -925,3 +925,62 @@ def test_static_and_engine_agree_on_these_members() -> None:
     assert render_text("${faker.alters_data}", ctx) == "false"
     assert render_text("${faker.aba == faker.aba}", ctx) == "true"
     assert render_text('${"faker.name"}', ctx) == "faker.name"
+
+
+# ---------------------------------------------------------------------------
+# 第 6 轮审计 ④/⑥/⑤：比较豁免的两个方向 + 下划线属性
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("expr", [
+    # 成员在**左**、容器在右 → `__eq__` 生效，引擎正常
+    "faker.name in [1]", "faker.name not in [1]",
+    # 闭括号包一层 → 引擎也正常（第 6 轮审计 ⑥ 的存量误伤）
+    "[faker.name] == 1", "(faker.name) == 1",
+    # 右操作数位置
+    '"x" == faker.name', "1 == faker.name", "faker.aba is none",
+])
+def test_safe_comparison_positions_are_not_flagged(expr: str) -> None:
+    """这些位置引擎**都能跑**（`__eq__` / identity），静态不许拦。"""
+    from app.template.context import build_default_context
+    from app.template.functions.faker_fns import find_bare_member_use
+    from app.template.sandbox import eval_expression
+
+    eval_expression(expr, build_default_context())      # 引擎必须先能跑
+    assert find_bare_member_use(expr) is None, expr
+
+
+@pytest.mark.parametrize("expr", [
+    # ⚠️ `in` **不对称**：成员当**容器**时引擎报错（第 6 轮审计 ④/⑨）——
+    # 我上一轮把 `in` 当成和 `==` 同类的"不触发取值"位置，于是这几条静态放行。
+    "1 in faker.name", "'x' in faker.name", "1 not in faker.name",
+    "faker.aba in faker.aba",
+])
+def test_member_as_container_is_flagged(expr: str) -> None:
+    """成员当 `in` 的**容器**时引擎必错 —— 静态必须拦（与引擎同口径）。"""
+    from app.template.context import build_default_context
+    from app.template.functions.faker_fns import find_bare_member_use
+    from app.template.errors import TemplateRenderError
+    from app.template.sandbox import eval_expression
+
+    with pytest.raises(TemplateRenderError):
+        eval_expression(expr, build_default_context())
+    assert find_bare_member_use(expr) is not None, expr
+
+
+@pytest.mark.parametrize("member", ["__doc__", "__module__", "__dict__", "__weakref__"])
+def test_dunder_members_are_flagged_again(member: str) -> None:
+    """下划线成员必须继续被拦（第 6 轮审计 ⑤）。
+
+    ⚠️ 为接住 `alters_data` / `unsafe_callable` 而把判据放宽成"任意非 callable 类属性"
+    时，`__doc__` / `__module__` / `__dict__` 也一起被放行了 —— 而它们该由
+    `_FakerNamespace.__getattribute__` 的下划线规则拦成错（引擎报 undefined_variable）。
+    """
+    from app.template.context import build_default_context
+    from app.template.functions.faker_fns import find_bare_member_use
+    from app.template.errors import TemplateRenderError
+    from app.template.sandbox import eval_expression
+
+    with pytest.raises(TemplateRenderError):
+        eval_expression(f"faker.{member}", build_default_context())
+    assert find_bare_member_use(f"faker.{member}") is not None, member

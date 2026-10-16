@@ -1134,3 +1134,53 @@ def test_frontend_snippet_menu_snippets_all_render():
             except Exception:  # noqa: BLE001 —— 非 JSON 输出在文本模式下正常
                 pass
     assert not bad, "这些片段一键插入后有问题：\n  " + "\n  ".join(bad)
+
+
+def test_every_documented_example_passes_lint():
+    """`list_functions()` 里每条文档示例塞进 JSON 模板后，lint **必须放行**。
+
+    ⚠️ 2026-10-17 第 6 轮审计 F1（**我上一轮引入的回归**）：为修 FP-4（JSON 转义）
+    把 lint 的表达式提取换成了非贪婪正则 `\$\{(.*?)\}` —— 它**不配对花括号**，于是
+    `${json_dumps({'a':1})}` 被截成 `json_dumps({'a':1` → 假语法错。平台**自己文档里**
+    的示例（`json_dumps` / `http_post(..., json={...})` / `jwt_encode` / `default` 套用）
+    被自己的静态检查判错；而 `lint_template` 是 AI 生成回路的门（`lint_err` 直接
+    `ok=False` 并回喂"你语法错了"）→ 用户抄文档示例会被逼着删掉字典字面量。
+
+    这条是**机械穷举**（不是抽样）：405 条带 `${}` 的示例全跑。
+    """
+    import json as _json
+
+    from app.services.ai_assist import lint_template
+    from app.template.manual import list_functions
+
+    bad, total = [], 0
+    for e in list_functions():
+        ex = (e.get("example") or "").strip()
+        if "${" not in ex:
+            continue
+        total += 1
+        err = lint_template(_json.dumps({"v": ex}, ensure_ascii=False))
+        if err:
+            bad.append(f"{e['name']}: {ex} -> {err[:60]}")
+    assert total > 300, f"只枚举到 {total} 条示例，守卫失去判别力"
+    assert not bad, "这些**平台自己的文档示例**被判静态错误：\n  " + "\n  ".join(bad)
+
+
+def test_snippet_descriptions_do_not_teach_nonexistent_directives():
+    """片段菜单的**描述文案**里不许出现 `$repeat`（它没有这个指令）。
+
+    ⚠️ 2026-10-17 第 6 轮审计 ⑦：同轮的 `tplCompletionProvider.ts` 与
+    `TemplateEditor.vue` 都已改口（明写"没有 `$repeat`"），只有 `SnippetMenu.vue`
+    的描述还留着 `$repeat 循环 N 条…` —— 用户在菜单里读到它，照着写
+    `{"$repeat": [...]}` 会拿到 `unknown_directive`。原守卫只渲染**片段体**、
+    不校验描述文案，所以抓不到。
+    """
+    src = _frontend_src("components/workbench/SnippetMenu.vue")
+    import re as _re
+
+    bad = [
+        m.group(0)
+        for m in _re.finditer(r"description:\s*['\"]([^'\"]*)['\"]", src)
+        if "$repeat" in m.group(1)
+    ]
+    assert not bad, f"片段描述里还在教 `$repeat`：{bad}"

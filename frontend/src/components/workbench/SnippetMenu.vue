@@ -51,7 +51,10 @@ const SNIPPETS: Snippet[] = [
   {
     key: 'list',
     label: '列表对象',
-    description: '$repeat 循环 N 条带 id/name 的对象',
+    // ⚠️ 描述里**不能出现 `$repeat`**（2026-10-17 第 6 轮审计 ⑦）：它**不是引擎指令**
+    // （数组循环写作 `["${repeat(...)}", ...]`），引擎与静态侧都会把它当笔误报错。
+    // 同轮的 tplCompletionProvider / TemplateEditor 都已改口，只有这里漏了。
+    description: 'repeat(...) 循环 N 条带 id/name 的对象',
     snippet:
       `{\n` +
       `  "code": 0,\n` +

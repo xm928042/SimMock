@@ -506,3 +506,54 @@ async def test_validate_skips_very_large_template_with_warning(session):
         r = await c.post("/api/v1/template/validate", headers=headers,
                          json={"template": '{"a": ,}', "mode": "json"})
     assert [i["code"] for i in r.json()["issues"]] == ["json_parse_error"]
+
+
+# ---------------------------------------------------------------------------
+# 第 6 轮审计 F7 / F8：编辑器端点（`/template/validate`）也要报"引擎静默丢东西"
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tpl,codes", [
+    ('{"$then": 1, "a": 2}', ["orphan_branch_key"]),
+    ('{"$then": {"secret": 1}}', ["orphan_branch_key"]),
+    ('{"$else": 1, "a": 2}', ["orphan_branch_key"]),
+    ('{"a": 2, "$set": {"x": 1}}', ["set_not_first"]),
+    # lint 侧早就有"指令与兄弟键并列 → 兄弟被静默丢掉"，validate 侧一直没有 →
+    # **编辑器里看不到红线**，只有 AI 生成回路才拦（F8）
+    ('{"a": 1, "$if": "true", "$then": 2}', ["sibling_key_dropped"]),
+    ('{"a": 1, "$raw": {"b": 2}}', ["sibling_key_dropped"]),
+])
+def test_validate_reports_silently_dropped_directives(tpl: str, codes: list[str]) -> None:
+    """`_walk_validate` 必须报出引擎会**静默丢掉**的那三类（F7/F8）。
+
+    ⚠️ 编辑器只跑 `/template/validate`（`ExampleEditor.vue`）—— lint 侧有的规则
+    validate 侧没有，用户就在编辑器里看不到任何提示。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == codes, f"{tpl} -> {[(i.code, i.path) for i in issues]}"
+
+
+@pytest.mark.parametrize("tpl", [
+    '{"$if": "true", "$then": 1}',
+    '{"$set": {"x": 1}, "a": "${x}"}',
+    '{"$switch": [{"$if": "1", "$then": 2}, {"$else": 3}]}',
+])
+def test_validate_does_not_flag_legitimate_shapes(tpl: str) -> None:
+    """反方向：合法的 `$if`/`$then`、首位 `$set`、分支里的 `$else` 不许被误伤。
+
+    ⚠️ 第一版把 lint 侧的**递归**扫描器当节点级判据用，实测同一个缺陷报两条、
+    且 `path` 全指向根（`$.$else` + `$.$switch[0].$then.$else`）—— 所以这三条判据
+    在 validate 侧必须是**浅判据**。
+    """
+    import json as _json
+
+    from app.routers.template_tools import _walk_validate
+
+    issues: list = []
+    _walk_validate(_json.loads(tpl), "$", issues)
+    assert [i.code for i in issues] == [], f"{tpl} -> {[(i.code, i.path) for i in issues]}"

@@ -523,3 +523,58 @@ def test_fallback_does_not_mistake_data_keys_for_directives() -> None:
     assert json.loads(render_body_with_fallback(
         r'{"a": ${request.json.body}, "\u0041bc": 1}', ctx, is_json_mode=True
     )) == {"a": {"$set": {"a": 1}}, "Abc": 1}
+
+
+# ---------------------------------------------------------------------------
+# 第 6 轮审计 ②/F11：字符串**值**里的 `$set` 不是指令键；F4：BOM 前缀不能绕过守卫
+# ---------------------------------------------------------------------------
+
+
+def test_fallback_ignores_directive_looking_text_inside_string_values() -> None:
+    """值里的 `'$set':` / JSON-in-string **不是**指令键 —— 不许判"半执行"。
+
+    ⚠️ 2026-10-17 第 6 轮审计 ②（**我上一轮引入的回归**）：判据从"渲染结果"搬到
+    "模板原文"修好了 FP-1，但用的是**不认识字符串上下文**的正则 ——
+    `{"n": ${x}, "tip": "'$set': 1"}` 里**值**里的 `'$set'` 被当成键 → 200 变 500；
+    更糟的是遇到转义引号时会切出垃圾键（`$set\`），而垃圾键恰好落在"多一个字符且
+    距离 1"那条笔误规则里。修法是按 JSON 词法走：进入字符串（正确处理 `\"` 转义）→
+    读到收尾引号后跳过空白 → **后面是冒号才算键**。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 7}))
+    for tpl, expect in [
+        ("""{"n": ${request.json.n}, "tip": "'$set': 1"}""",
+         {"n": 7, "tip": "'$set': 1"}),
+        ('{"n": ${request.json.n}, "doc": "{\\"$set\\": 1}"}',
+         {"n": 7, "doc": '{"$set": 1}'}),
+        ('{"n": ${request.json.n}, "a": "x: y"}', {"n": 7, "a": "x: y"}),
+        ('{"n": ${request.json.n}, "b": "$if"}', {"n": 7, "b": "$if"}),
+    ]:
+        out = render_body_with_fallback(tpl, ctx, is_json_mode=True)
+        assert json.loads(out) == expect, f"{tpl} -> {out}"
+    # 反方向：真的指令键（含转义写法）仍要拦
+    for tpl in ('{"n": ${request.json.n}, "$set": {"v": 1}}',
+                '{"n": ${request.json.n}, "\\u0024if": 1}'):
+        with pytest.raises(TemplateRenderError) as ei:
+            render_body_with_fallback(tpl, ctx, is_json_mode=True)
+        assert ei.value.code == "json_parse_error", tpl
+
+
+@pytest.mark.parametrize("prefix", ["", "\ufeff", "\u200b", "\u2060", "\x00", "\x01", "\n"])
+def test_fallback_guard_cannot_be_bypassed_by_a_prefix_character(prefix: str) -> None:
+    """BOM / 零宽字符 / 控制字符前缀**不能**让回退守卫整条失效。
+
+    ⚠️ 2026-10-17 第 6 轮审计 F4：前缀判据原本是 `raw_body.lstrip()[:1] in ("{", "[")`，
+    而 `lstrip()` 不认 `\ufeff`（BOM）/`\u200b`/`\u2060`/`\x00` —— 带这些前缀的 body
+    被判成"纯文本"→ **守卫不执行** → 200 且 `$if` 守着的分支原样泄漏。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"n": 1}))
+    raw = prefix + '{"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}'
+    with pytest.raises(TemplateRenderError) as ei:
+        render_body_with_fallback(raw, ctx, is_json_mode=True)
+    assert ei.value.code == "json_parse_error"

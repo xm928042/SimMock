@@ -506,3 +506,41 @@ def test_illegal_header_name_is_rejected_before_the_value_is_rendered(key: str) 
         "${incr('hdrname')}", build_default_context(), 1, key
     ) is None, key
     assert _counter.get("hdrname", 0) == 0, f"{key!r} 的名字判据跑在渲染之后（值被求值了）"
+
+
+# ---------------------------------------------------------------------------
+# 第 6 轮审计 ①：判据搬家后**两条写头路径必须等价**（我上一轮只改了一条）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["X-中文", "X\x01Y", "X\tY", "X Y", "X:Y", "",
+                                 "Xé", "X\xa0Y", "X\x85Y", "Content-Length"])
+def test_both_header_paths_share_the_same_name_judgement(key: str) -> None:
+    """**项目级 `global_headers`** 与 **Stub 级** 必须用同一套名字侧判据。
+
+    ⚠️ 2026-10-17 第 6 轮审计 ①（**我上一轮引入的回归**）：把"控制字符 / latin-1"
+    两条判据从 `_header_ok` 搬进 `_header_name_ok` 时，只把 Stub 路径改成调新函数 ——
+    项目级路径（`mock_entry` 里直接调 `_header_ok`）那两条判据**整体消失**：
+    非 latin-1 的头名 → Starlette `Response.__init__` 抛 `UnicodeEncodeError` →
+    逃出 endpoint → **500，合法头与响应体一起丢**。正是 `bc69cb9` 刚堵上的洞。
+
+    这条守卫同时钉两个入口（`_header_ok` 组合判据 / `_header_name_gate` 总入口），
+    任何一条路径漏判都会红。
+    """
+    from app.routers.mock import _header_name_gate, _header_ok, _render_header_value
+    from app.template.context import build_default_context
+
+    assert _header_ok(key, "v", 1) is False, key
+    assert _header_name_gate(key, 1) is False, key
+    assert _render_header_value("v", build_default_context(), 1, key) is None, key
+
+
+@pytest.mark.parametrize("key", ["X-Custom", "X-Demo", "Content-Type", "X-A"])
+def test_both_header_paths_still_pass_normal_names(key: str) -> None:
+    """反方向：正常头名两条路径都必须放行（收紧不能把常规头也挡了）。"""
+    from app.routers.mock import _header_name_gate, _header_ok, _render_header_value
+    from app.template.context import build_default_context
+
+    assert _header_ok(key, "v", 1) is True, key
+    assert _header_name_gate(key, 1) is True, key
+    assert _render_header_value("v", build_default_context(), 1, key) == "v", key

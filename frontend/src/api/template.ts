@@ -59,7 +59,7 @@ export interface FunctionMeta {
   /**
    * 面板行为开关：
    * - `expr`（缺省）：合法表达式，给「试运行」「插入」两个按钮
-   * - `snippet`：JSON 结构级片段（`$if` / `$repeat` 等），**不给按钮** ——
+   * - `snippet`：JSON 结构级片段（`$if` / `$switch` / `${repeat(...)}` 等），**不给按钮** ——
    *   插到光标处插进去就是语法错；「试运行」也只会**假成功**
    *   （`/template/try` 走 eval_expression，把它当 dict 字面量求值后原样回显）
    *

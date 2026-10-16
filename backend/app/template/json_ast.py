@@ -84,8 +84,12 @@ def _damerau(a: str, b: str) -> int:
 _DIRECTIVE_FUZZY_NAMES = tuple(n for n in sorted(_RESERVED_KEYS) if len(n) >= 4)
 
 #: 指令名的**骨架**（去掉 `$`）—— 供"去掉所有非标识符字符后再比"那条规则用。
-#: 含 `repeat`：它是平台概念（数组首元素 `"${repeat(N)}"`），前端编辑器曾把它当指令。
-_DIRECTIVE_SKELETONS = tuple(sorted(n[1:] for n in _RESERVED_KEYS) + ["repeat"])
+#: ⚠️ **不含 `repeat`**（2026-10-17 第 6 轮审计 F12）：它根本不是引擎指令，只是
+#: 「数组首元素 `"${repeat(N)}"`」那个平台概念；把它放进模糊比对，会让
+#: `$repeats` / `$repeal` / `$repent` / `$reseat` / `$reheat` / `$rebeat` / `$repleat`
+#: 这 7 个**真实英文词**被当成"笔误"拦下（实测 diff 出来的全部新增误伤）。
+#: `$repeat` 本身仍在显式笔误表里，`$rep` 仍被规则 (b)（前缀）接住。
+_DIRECTIVE_SKELETONS = tuple(sorted(n[1:] for n in _RESERVED_KEYS))
 
 #: 显式列出的**已知笔误**（含被教过但引擎里不存在的名字）→ 一律拦。
 #: `$repeat` 单列是因为前端编辑器曾经把它高亮成指令、hover 还弹文档（已修），
@@ -133,15 +137,26 @@ def looks_like_directive_typo(key: str) -> bool:
     # (c) 与**长度 ≥4** 的指令名编辑距离 ≤1（`$swtich` 换位 / `$raww` / `$sett`）
     if any(_damerau(low, n) <= 1 for n in _DIRECTIVE_FUZZY_NAMES):
         return True
-    # (d) 与**短名指令**（`$if`）的距离 ≤1 时，只认**插入型**笔误（长度 4 的那批：
-    #     `$ifx` / `$if_`）。替换型（长度相同的 `$in` / `$id` / `$or` / `$ne` / `$gt`）
-    #     是**合法的 Mongo 查询运算符**，不能拦 —— 这是排除短名后必须补回来的一半
-    #     （2026-10-17 审计：排除短名让最常用的 `$if` 拿到零模糊覆盖，14 种笔误静默透出）。
-    if any(
-        len(low) == len(n) + 1 and _damerau(low, n) <= 1
-        for n in _RESERVED_KEYS
-        if len(n) == 3
-    ):
+    # (d) 「指令名 + 至多 2 个字符」= **前缀型笔误**：`$ifx` / `$if_` / `$ife` /
+    #     `$if..` / `$sett` / `$raww` / `$setter`?（不，`$setter` 多 3 个 → 放行）。
+    #     ⚠️ 为什么是"前缀"而不是"长度 +1 且距离 1"（2026-10-17 第 6 轮审计 F12）：
+    #     后者会把 `$gif` / `$tif` / `$rif` / `$inf` 这类**3 字母英文词**当成笔误
+    #     （真实标识符语料 diff 出来的全部新增误伤就是这 7 个词）。笔误总是"把指令名
+    #     写多了一点"，不会"在指令名前面糊一个字母"。
+    #     ⚠️ 为什么允许**多 2 个**而不是 1 个：`$sett`（`$set` 打重复）实测既不被
+    #     (c) 接住（它与 `$then`/`$else` 的距离是 4）也不被"+1"接住 —— 而它是最常见的
+    #     双重笔误形态。多 3 个以上就放行（`$setter` / `$settings` / `$setOnInsert` /
+    #     `$switch_case` 都是**真实业务键**，实测必须放行）。
+    #     ⚠️ 替换型（`$in` / `$id` / `$or` / `$ne` / `$gt`）是合法的 Mongo 查询运算符，
+    #     不能拦 —— 这是排除短名后必须补回来的一半（2026-10-17 审计：排除短名让最常用的
+    #     `$if` 拿到零模糊覆盖，14 种笔误静默透出）。
+    # ⚠️ 必须是「**指令名 + 恰好一个字符**」（前缀），不能只看"长度 4 且距离 1"
+    # （2026-10-17 第 6 轮审计 F12）：后者会把 `$gif` / `$tif` / `$rif` / `$inf`
+    # 这类"3 字母英文词"一并拦下（真实标识符语料实测新增 7 个误伤）。而"指令名是前缀
+    # + 1 个字符"恰好覆盖所有**现实笔误形态**（`$ifx` / `$ife` / `$if_` / `$if.` /
+    # `$if,` / `$if:` / `$if1` …）—— 笔误总是"把指令名写多了一点"，
+    # 而不是"在指令名前面糊了一个字母"。`$$if` 这类前缀型的由骨架规则 (e) 接住。
+    if any(low.startswith(n) and 0 < len(low) - len(n) <= 2 for n in _RESERVED_KEYS):
         return True
     # (e) **骨架**规则：把键里所有非标识符字符（含多余的 `$`、`.`、`-`、空白）去掉后
     #     再与指令名比。判据 (a) 被删掉后，`$$iff` / `$if..` / `$iff.` / `$$swtich`
@@ -159,7 +174,9 @@ def looks_like_directive_typo(key: str) -> bool:
             if skel == n:
                 return True
             d = _damerau(skel, n)
-            if len(skel) == len(n) + 1 and d <= 1:
+            # 插入型同样要求「指令名是**前缀**」（同规则 (d) 的理由）：`gif` / `tif` /
+            # `inf` 与 `if` 只差一个字符，但它们是"3 字母英文词"，不是笔误。
+            if skel.startswith(n) and 0 < len(skel) - len(n) <= 2:
                 return True
             if len(skel) >= 4 and abs(len(skel) - len(n)) <= 1 and d <= 1:
                 return True
