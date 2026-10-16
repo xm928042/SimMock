@@ -1492,3 +1492,54 @@ def test_lint_unquoted_expression_in_array():
     from app.services.ai_assist import lint_template
     err = lint_template('{"a": [${repeat(3)}, {"b": 1}]}')
     assert err is not None and "lint_unquoted_expression" in err
+
+
+# ---------- 2026-10-16 全局审计：两条 lint 规则的名单漏项 ----------
+
+def test_lint_sibling_keys_covers_switch_and_raw_too():
+    """`$switch` / `$raw` 与普通键并列时，同样**静默丢兄弟键**，必须拦。
+
+    ⚠️ 原判据只认 `$if` + `$then`（函数名也因此叫 `_find_if_sibling_keys`）。
+    实测引擎语义：`$raw` 立刻返回 `obj["$raw"]`、`$switch` 立刻返回命中分支 ——
+    两者都**必丢**兄弟键，而 lint 全放行（2026-10-16 全局审计实测）：
+
+        {"$switch": [{"$else": 1}], "b": 2}  ->  '1'   （b 消失，lint 放行）
+        {"$raw": 5, "b": 2}                  ->  '5'   （b 消失，lint 放行）
+
+    规则**键名**仍叫 `lint_if_sibling_keys`：那是外部契约（`ai_knowledge` 的反馈映射表
+    与 benchmark 断言都按它取），改名会静默断掉回喂链路。
+    """
+    from app.services.ai_assist import lint_template
+    for tpl, directive in (('{"$switch": [{"$else": 1}], "b": 2}', "$switch"),
+                           ('{"$raw": 5, "b": 2}', "$raw"),
+                           ('{"$if": "true", "$then": 1, "b": 2}', "$if")):
+        err = lint_template(tpl)
+        assert err is not None and "lint_if_sibling_keys" in err, tpl
+        # 文案必须点名**真正触发的指令**（`$switch`/`$raw` 没有 `$then`）
+        assert f"`{directive}`" in err, (tpl, err)
+        assert "$then" not in err or directive == "$if", (tpl, err)
+
+
+def test_lint_sibling_keys_does_not_over_fire():
+    """反方向：只有指令、没有并列普通键时不许误报（含 `$if` 无 `$then` 的既定例外）。"""
+    from app.services.ai_assist import lint_template
+    for tpl in ('{"$switch": [{"$else": 1}]}', '{"$raw": 5}',
+                '{"$if": "true", "$then": 1}', '{"$set": {"x": 1}, "v": "${x}", "b": 2}',
+                '{"status": 1, "$if": "x"}'):
+        assert lint_template(tpl) is None, tpl
+
+
+def test_lint_unknown_function_scans_the_shielded_text():
+    """`lint_unknown_function` 必须扫**屏蔽区**（`$raw` 的值 / `$${` 转义），不许误拒。
+
+    ⚠️ 这是同一函数里 8 条规则中**唯一**没走 `_shielded_text` 的一条，而
+    `_shielded_text` 的 docstring 自己就写着"同一位置的另 4 条规则都走了屏蔽"。
+    实测：`{"x": {"$raw": "${nope_fn(1)}"}}` 与 `{"x": "$${nope_fn(1)}"}` 引擎渲染**正常**，
+    却被这条规则拦下来 → AI 生成白白重试一轮（2026-10-16 全局审计）。
+    """
+    from app.services.ai_assist import lint_template
+    # 屏蔽区里的"函数调用"是字面量，不该拦
+    assert lint_template('{"x": {"$raw": "${nope_fn(1)}"}}') is None
+    assert lint_template('{"x": "$${nope_fn(1)}"}') is None
+    # 真写在表达式里仍要拦
+    assert "lint_unknown_function" in (lint_template('{"x": "${nope_fn(1)}"}') or "")

@@ -1544,27 +1544,55 @@ def _find_unquoted_expr(template: str) -> str | None:
     return None
 
 
-def _find_if_sibling_keys(node: Any) -> list[str]:
-    """找出「`$if` 与普通键并列」的对象里那些会被静默丢掉的键。
+def _dropping_directive(node: dict) -> str | None:
+    """这个对象里有没有「会**提前返回**、把兄弟键一起吞掉」的指令？返回它的名字。
 
-    引擎语义（`app/template/json_ast.py`）：对象含 `$if` 且有 `$then` 时，
-    条件成立就**直接返回 `$then` 子树**——同一对象里的其它键全部消失，且不报错。
-    这是「跑成功但结果错」的典型，必须靠 lint 拦。
+    引擎语义（`app/template/json_ast.py`，逐条实测）：
+    - `$raw`    → 立刻返回 `obj["$raw"]`，兄弟键**必丢**
+    - `$switch` → 立刻返回命中分支（或 `_REMOVE`），兄弟键**必丢**
+    - `$if` + `$then` → 条件为真时返回 `$then`，兄弟键**必丢**
+    - `$if` **无** `$then` → 条件为真时**保留**兄弟键；条件为假且无 `$else` 时整个对象消失
+      （`_REMOVE`）。lint 无法在静态阶段求值条件，所以这一支**不判违规**
+      （M7 的既定决策，见 `test_lint_if_without_then_is_not_sibling_violation`）。
+    """
+    if "$raw" in node:
+        return "$raw"
+    if "$switch" in node:
+        return "$switch"
+    if "$if" in node and "$then" in node:
+        return "$if"
+    return None
+
+
+def _find_dropped_sibling_keys(node: Any) -> tuple[str, list[str]] | None:
+    """找出「指令与普通键并列」的对象里那些会被静默丢掉的键。
+
+    ⚠️ 原实现只认 `$if` + `$then`，于是 `$switch` / `$raw` 的**同样后果**被放行
+    （2026-10-16 全局审计实测）：
+
+        {"$switch": [{"$else": 1}], "b": 2}  ->  '1'   （b 消失，lint 放行）
+        {"$raw": 5, "b": 2}                  ->  '5'   （b 消失，lint 放行）
+
+    这是「跑成功但结果错」的典型，必须靠 lint 拦。规则**键名**仍叫
+    `lint_if_sibling_keys` —— 那是外部契约（`ai_knowledge` 的反馈映射表与
+    benchmark 断言都按它取），改名会静默断掉回喂链路；这里只拓宽判据。
     """
     if isinstance(node, dict):
-        if "$if" in node and "$then" in node:
+        drop = _dropping_directive(node)
+        if drop is not None:
             extra = [k for k in node if not str(k).startswith("$")]
             if extra:
-                return extra
+                return drop, extra
         for v in node.values():
-            found = _find_if_sibling_keys(v)
+            found = _find_dropped_sibling_keys(v)
             if found:
                 return found
     elif isinstance(node, list):
         for v in node:
-            found = _find_if_sibling_keys(v)
+            found = _find_dropped_sibling_keys(v)
             if found:
                 return found
+    return None
     return []
 
 
@@ -1661,13 +1689,18 @@ def lint_template(template: str, mode: str = "json") -> str | None:
     except Exception:  # noqa: BLE001 —— 非 JSON 模板由渲染层报错，这里不抢
         _parsed = None
     if _parsed is not None:
-        _sib = _find_if_sibling_keys(_parsed)
+        _sib = _find_dropped_sibling_keys(_parsed)
         if _sib:
-            names = "、".join(f"`{k}`" for k in _sib[:3])
+            _drop, _keys = _sib
+            names = "、".join(f"`{k}`" for k in _keys[:3])
+            # ⚠️ 文案必须点名**真正触发的指令**：原来一律说"只返回 `$then` 的内容"，
+            # 而 `$switch` / `$raw` 根本没有 `$then`（2026-10-16 全局审计：判据拓宽到
+            # 三个指令后，文案得跟着说准，否则把用户指向一个不存在的字段）。
             return (
-                f"[lint_if_sibling_keys] `$if` 与普通键并列（{names}）：引擎只返回 "
-                "`$then` 的内容，会**静默丢掉这些兄弟键**且不报错。正确写法：让整个对象就是 "
-                "`$if`，把要保留的字段分别写进 `$then` 与 `$else`。"
+                f"[lint_if_sibling_keys] 指令与普通键并列（{names}）：引擎遇到 `{_drop}` 会"
+                "**直接返回它的结果**，同一对象里的其它键被**静默丢掉**且不报错。"
+                f"正确写法：把要保留的键移出这个对象（`{_drop}` 的分支节点里），"
+                f"或让整个对象就只有 `{_drop}`。"
             )
     # 纯文本规则扫描用文本：屏蔽「引擎不求值」的区域，避免误伤（2026-10-15 三轮对抗验证）
     #   - `$${` 是转义，渲染出字面量 `${`，里面的内容不是表达式
@@ -1745,7 +1778,11 @@ def lint_template(template: str, mode: str = "json") -> str | None:
                        "repeat", "if", "then", "else", "switch", "set", "raw"}
     bad_fn = [
         m.group(1)
-        for m in re.finditer(r"\$\{\s*([A-Za-z_]\w*)\s*\(", template)
+        # ⚠️ 必须扫 `_scan_text`（屏蔽区）而不是原文：`$raw` 的值引擎**不求值**、
+        # `$${` 是转义 —— 两者里的"函数调用"都是字面量，扫原文会**误拒**渲染正常的模板
+        # （2026-10-16 全局审计：这是同一函数里 8 条规则中**唯一**没走屏蔽区的一条，
+        # 而 `_shielded_text` 的 docstring 自己就写着"同一位置的另 4 条规则都走了屏蔽"）。
+        for m in re.finditer(r"\$\{\s*([A-Za-z_]\w*)\s*\(", _scan_text)
         if m.group(1) not in allowed
     ]
     if bad_fn:
