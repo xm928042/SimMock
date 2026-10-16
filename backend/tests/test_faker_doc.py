@@ -831,8 +831,16 @@ def test_bound_method_comparison_matches_a_bare_bound_method():
     for member in ("aba", "name", "email"):
         w = getattr(ns, member)
         assert w == getattr(ns, member), f"{member}: 自己必须等于自己"
+        # ⚠️ 两次取值必须是**两个不同的对象**（2026-10-17 守卫质量审计 p5）：
+        # 原来写成 `hash(w) == hash(getattr(ns, member))` 而 `w` 就是右边那个对象
+        # —— 自己跟自己比，恒真，连"恒为常数 42 的 __hash__"都抓不到。
         assert hash(w) == hash(getattr(ns, member)), f"{member}: 哈希必须稳定"
+        assert w is not getattr(ns, member), f"{member}: 两次取值应是两个包装对象"
         assert w != "some-literal", f"{member}: 不该等于字面量（恒真 __eq__ 会红）"
+    # 不同成员的哈希必须**互不相同** —— 钉住"恒为常数"的烂 `__hash__`
+    assert len({hash(getattr(ns, m)) for m in ("aba", "name", "email")}) == 3, (
+        "三个不同成员的哈希撞在一起（`__hash__` 可能被写成常数）"
+    )
     assert ns.aba != ns.name, "不同方法必须不等（恒真 __eq__ 会红）"
     assert ns.name != ns.email, "不同方法必须不等（恒真 __eq__ 会红）"
     # `_BoundMethod` 那一半还能与**真 Faker 方法**对照
@@ -863,3 +871,57 @@ def test_bare_faker_method_in_a_condition_is_loud_too():
         assert ei.value.code == code, (cond, ei.value.code)
     # 正常条件不受影响
     assert render_json('{"$if": "true", "$then": "A", "$else": "B"}', ctx) == '"A"'
+
+
+# ---------------------------------------------------------------------------
+# 静态规则对引擎必须 sound：三处误报（2026-10-17 第 5 轮审计 FP-3 / FP-5 / N-5）
+# ---------------------------------------------------------------------------
+
+
+def test_bare_member_scan_skips_string_literals() -> None:
+    """`find_bare_member_use` 不能把**字符串字面量**里的 `faker.` 当用法。
+
+    ⚠️ `${"faker.name"}` 只是个字符串常量，引擎正常返回 `faker.name`（第 5 轮 FP-3）。
+    """
+    from app.template.functions.faker_fns import find_bare_member_use
+
+    assert find_bare_member_use('"faker.name"') is None
+    assert find_bare_member_use("'faker.aba'") is None
+    assert find_bare_member_use('"a" + faker.name') == "name"          # 字面量之外的仍要抓
+    assert find_bare_member_use('faker.name|default("faker.aba")') == "name"
+
+
+@pytest.mark.parametrize("expr", ["faker.name == faker.name", "faker.aba != 1",
+                                  "faker.aba is none", "faker.aba in [1]"])
+def test_comparison_context_is_not_flagged(expr: str) -> None:
+    """比较位置**不算**"漏括号"：`__eq__` 生效、引擎不报错（第 5 轮 FP-5）。
+
+    ⚠️ 静态拦它就和引擎对不上：`${faker.aba == faker.aba}` 引擎返回 `true`。
+    """
+    from app.template.functions.faker_fns import find_bare_member_use
+
+    assert find_bare_member_use(expr) is None
+
+
+def test_non_callable_class_attributes_are_not_flagged() -> None:
+    """`faker.alters_data` / `faker.unsafe_callable` 是**非方法的类属性**（第 5 轮 N-5）。
+
+    引擎正常返回 `false`，静态却按"漏括号"拦下。
+    """
+    from app.template.functions.faker_fns import find_bare_member_use, is_property_member
+
+    assert is_property_member("alters_data") and is_property_member("unsafe_callable")
+    # ⚠️ 不存在的名字**不能**被判成属性 —— 否则整条规则对未知成员失效
+    assert not is_property_member("nosuchmember")
+    assert find_bare_member_use("faker.alters_data") is None
+
+
+def test_static_and_engine_agree_on_these_members() -> None:
+    """上面三条的**引擎侧对照**：静态放行的，引擎必须真的不报错。"""
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+
+    ctx = build_default_context()
+    assert render_text("${faker.alters_data}", ctx) == "false"
+    assert render_text("${faker.aba == faker.aba}", ctx) == "true"
+    assert render_text('${"faker.name"}', ctx) == "faker.name"

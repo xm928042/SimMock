@@ -13,6 +13,7 @@ import / open / 子进程等危险接口由 SandboxedEnvironment 默认就禁了
 from __future__ import annotations
 
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
 
 from jinja2 import StrictUndefined, pass_environment
@@ -351,12 +352,20 @@ def _do_attr(environment: "MockSandboxedEnvironment", obj: Any, name: Any) -> An
 _SAFE_ENV.filters["attr"] = _do_attr
 
 
+@lru_cache(maxsize=4096)
 def find_syntax_error(expr: str) -> str | None:
     """表达式有没有**语法错**？有则返回 jinja 的消息，否则 None。
 
     供**静态校验**用：只 `compile_expression`、**不求值** —— 所以它 sound 且零副作用，
     能让静态侧与引擎的 `template_syntax_error` 同口径（2026-10-17 审计：
     引擎会报语法错而 lint/validate 一条都不报）。
+
+    ⚠️ **带缓存**（2026-10-17 第 5 轮审计 N-9）：`compile_expression` 实测约
+    0.16 ms/次，而模板里同一个表达式会重复很多次（`faker.name()` 出现在几十个字段），
+    312 KB / 2 万个表达式的模板要走 **4.2 s**，而 `/template/validate` 是 `async def`
+    → 那几秒里**整个事件循环被占住**（所有用户的请求一起卡）。
+    判据是**纯函数**（只依赖表达式文本 + 固定的环境配置），所以缓存安全；
+    `maxsize` 有界，避免用任意用户输入把内存撑爆。
     """
     from jinja2.exceptions import TemplateSyntaxError
 

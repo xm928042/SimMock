@@ -103,6 +103,14 @@ class PreviewResponse(BaseModel):
     error: dict[str, Any] | None = None
 
 
+#: `/template/validate` 的模板长度上限（字符）：超过就跳过静态校验并给 warning。
+#: 依据（2026-10-17 第 5 轮审计 N-9 实测）：`compile_expression` 约 0.16 ms/表达式，
+#: 312 KB / 2 万个表达式要 4.2 s CPU。真实模板都在 KB 量级
+#: （`response_body` 列虽是 MEDIUMTEXT/16 MB，但那是**存储**上限，
+#: 不是"值得拿来做静态校验"的量级）。
+VALIDATE_MAX_CHARS = 512 * 1024
+
+
 class ValidateRequest(BaseModel):
     template: str
     mode: str = "auto"
@@ -868,14 +876,39 @@ def _walk_validate(node: Any, path: str, issues: list[ValidateIssue]) -> None:
 
 
 @router.post("/validate", response_model=ValidateResponse)
-async def validate(
+def validate(
     payload: ValidateRequest,
     _user=Depends(get_current_user),
 ) -> ValidateResponse:
-    """静态校验：JSON 结构、占位符配对、$if/$switch/$set 形状。"""
+    """静态校验：JSON 结构、占位符配对、$if/$switch/$set 形状。
+
+    ⚠️ 是 **`def`（同步）而不是 `async def`** —— 这里全是 CPU 密集的纯计算
+    （2026-10-17 第 5 轮审计 N-9 实测：312 KB / 2 万个表达式的模板要走 4.2 s）。
+    写成 `async def` 的话这几秒**占住整个事件循环**，所有用户的请求一起卡；
+    同步函数由 FastAPI 丢到线程池，最多占一个 worker。
+    """
     template = payload.template
     mode = _detect_mode(template, payload.mode)
     issues: list[ValidateIssue] = []
+
+    if len(template or "") > VALIDATE_MAX_CHARS:
+        # 上限是**跳过**（warning）而不是报错：这是编辑器的**辅助**接口，
+        # 不该因为模板大就拦住用户。渲染路径完全不依赖它。
+        return ValidateResponse(
+            ok=True,
+            mode=mode,
+            issues=[
+                ValidateIssue(
+                    level="warning",
+                    code="template_too_large",
+                    message=(
+                        f"模板超过 {VALIDATE_MAX_CHARS // 1024} KB，已跳过静态校验"
+                        "（静态校验是逐表达式的编译，模板很大时要数秒 CPU）。"
+                        "渲染与保存不受影响。"
+                    ),
+                )
+            ],
+        )
 
     # 占位符扫描（手写状态机不会抛，留 try 防御）
     try:

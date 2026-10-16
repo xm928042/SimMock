@@ -499,7 +499,7 @@ def render_body_with_fallback(
         # 第一版按「前缀是不是 { / [」一刀切，把前者也判成 500 —— 过度收紧，
         # 一次打断开发库 16% 的示例。
         try:
-            _parsed_out = json.loads(text_out)
+            json.loads(text_out)
         except Exception:
             raise e from None
         # ⚠️ 还要保证指令**没有被当普通键输出**（"半执行"）：
@@ -507,27 +507,71 @@ def render_body_with_fallback(
         #   {"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}
         # 会**把 `$if` 守着的分支原样输出**（守卫失效 + 静默错值），而且返回 200。
         # 这比"报错"坏得多：用户以为分支生效了。（2026-10-17 审计实测）
-        # 判据：回退结果的**键集合**里不得出现保留指令键。
-        if _contains_reserved_key(_parsed_out):
+        # 判据：**模板原文**里不得出现指令键（含笔误）。
+        if _template_has_directive_key(raw_body):
             raise e from None
         return text_out
 
 
-def _contains_reserved_key(node: Any) -> bool:
-    """（递归）这个 JSON 结构里有没有**保留指令键**？
+#: 模板原文里的**键**（引号 + 冒号）：`"$if":` / `'$then' :`
+_DIRECTIVE_KEY_RE = re.compile(r"""["\']([^"\'\n]*)["\']\s*:""")
+
+
+def _template_has_directive_key(raw_body: str) -> bool:
+    """模板**原文**里有没有指令键（含笔误）？有 → 不能回退文本模式。
 
     用在 JSON 模式回退路径上：回退走文本插值，指令在那边只是普通键 ——
-    如果回退结果的键里出现指令名，说明**指令被静默丢掉了**（半执行），必须报错。
-    """
-    from app.template.json_ast import _RESERVED_KEYS
+    于是 `{"a": ${request.json.n}, "$if": "false", "$then": {"secret": 1}}`
+    会**把 `$if` 守着的分支原样输出**（守卫失效 + 静默错值），而且返回 200。
 
-    if isinstance(node, dict):
-        if any(k in _RESERVED_KEYS for k in node):
+    ⚠️ 判据必须落在**模板原文**上，不能落在**渲染结果**上（2026-10-17 第 5 轮审计 FP-1）。
+    早先的实现扫的是渲染后的 JSON 键集合，于是**请求数据**里的同名键被误判：
+
+        body 模板  {"payload": ${request.json.body}}
+        请求数据   {"$set": {"a": 1}}
+        → 渲染结果 {"payload": {"$set": {"a": 1}}}   ← `$set` 是**数据**，不是指令
+        → 旧判据判"半执行" → 500。用户没写任何指令，却拿到"指令被丢掉了"。
+
+    模板原文里出现的 `$set` 才是**作者写的指令**，那才该大声（JSON 模式下它一定
+    会被对象层处理掉，回退就等于把它当普通键输出）。数据里的 `$xxx` 键在响应体里
+    原样发出去是**对的** —— 响应体不会被平台二次当模板解析。
+    """
+    from app.template.json_ast import _RESERVED_KEYS, looks_like_directive_typo
+
+    for m in _DIRECTIVE_KEY_RE.finditer(raw_body):
+        k = m.group(1)
+        if k in _RESERVED_KEYS or looks_like_directive_typo(k):
             return True
-        return any(_contains_reserved_key(v) for v in node.values())
-    if isinstance(node, list):
-        return any(_contains_reserved_key(v) for v in node)
     return False
+
+
+def _header_name_ok(ks: str, example_id: Any) -> bool:
+    """名字侧的判据（控制字符 + latin-1）—— **渲染前**调用，别白跑副作用。
+
+    ⚠️ Starlette `Response.__init__` 对**名字**也做 `k.lower().encode("latin-1")`，
+    而传输层还会因控制字符掐断连接：
+    - `X-中文` → `UnicodeEncodeError` → 逃出 endpoint → 裸 500（连合法头一起丢）
+    - 名字含 `\x00`/`\x0b`/`\x7f` → 部分传输层会拒绝
+
+    ⚠️ 与值侧判据的**差别**（2026-10-17 审计 N-7 更正）：值侧的 `\x0b`/`\x0c`/`\x00`
+    实测在本项目的部署（uvicorn 默认 **httptools**，不是 h11）下会**掐断连接**；
+    而名字侧那些字符在 httptools 下其实发得出去（h11 才会拒）—— 这里挡它们是
+    "只会更严"的保守选择，不是"修好了某个实测故障"。
+
+    ⚠️ 制表符 / 空格 / 冒号**也挡**（2026-10-17 第 5 轮审计 GAP-1/GAP-2）：这三者按
+    RFC 7230 都不是 token 字符，`X\tY: v` 在客户端那侧会被当成**两个**头或截断，
+    服务端却照样 200 —— 典型的"发出去但对方读到的不是你以为的"。早先放行制表符是
+    照 httptools 的行为写的，但判据该照**协议**写。
+    """
+    if any((ord(c) < 0x20) or c in " :" or ord(c) == 0x7F for c in ks):
+        logger.warning("响应头名含非法字符已跳过：example=%s key=%s", example_id, ks)
+        return False
+    try:
+        ks.encode("latin-1")
+    except UnicodeEncodeError:
+        logger.warning("响应头名无法用 latin-1 编码已跳过：example=%s key=%s", example_id, ks)
+        return False
+    return True
 
 
 def _header_ok(name: str, value: str, example_id: Any) -> bool:
@@ -553,18 +597,8 @@ def _header_ok(name: str, value: str, example_id: Any) -> bool:
     if "\r" in ks or "\n" in ks:
         logger.warning("响应头 key 含换行已跳过：example=%s key=%s", example_id, ks)
         return False
-    # ⚠️ 名字侧同样要挡控制字符（h11 对名字的判据与值同源）
-    if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in ks):
-        logger.warning("响应头名含控制字符已跳过：example=%s key=%s", example_id, ks)
-        return False
-    # ⚠️ 名字侧也要判 latin-1（2026-10-17 审计）：Starlette 对 `k` 同样做
-    # `k.lower().encode("latin-1")` —— 名字写 `X-中文` 一样会 500。
-    # 原来只判了值侧，等于"同一个洞只堵了一半"。
-    try:
-        ks.encode("latin-1")
-    except UnicodeEncodeError:
-        logger.warning("响应头名无法用 latin-1 编码已跳过：example=%s key=%s", example_id, ks)
-        return False
+    # 名字侧的其余判据（控制字符 / latin-1）在 `_header_name_ok` 里，
+    # 由调用方**渲染前**先调一次（见 `_render_header_value` 的早退）。
     if ks.strip().lower() in _HEADER_NAME_DENY:
         # 平台自己掌控的头（见 `_HEADER_NAME_DENY` 的说明）：设了会破坏响应完整性，
         # 跳过并记 warning。与 CR/LF 同一处置口径（不 500）。
@@ -612,6 +646,12 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
         return None
     if ks.strip().lower() in _HEADER_NAME_DENY:
         logger.warning("响应头名由平台掌控已跳过：example=%s key=%s", example_id, ks)
+        return None
+    # ⚠️ 名字侧的**全部**判据都必须在这里（渲染前）—— 2026-10-17 审计 N-8：
+    # 后加的控制字符/latin-1 判据落在 `_header_ok`（渲染**之后**），于是
+    # `X-中文: ${http_request(...)}` 这种被丢弃的头**仍然白跑一次副作用**，
+    # 正是上一轮 F-5 要关掉的那个洞。
+    if not _header_name_ok(ks, example_id):
         return None
     # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
     # 无占位符走 render_text 纯透出分支，与旧行为一致）

@@ -1592,6 +1592,34 @@ _STATIC_ENGINE_AGREEMENT_CASES = [
 #: 这条不变量保证的是「**结构上可判**的错误，静态与引擎同口径」——
 #: 别把它读成"lint 放行就一定能跑"（那从来不是真的，2026-10-17 审计指出我上一轮的
 #: commit message 把它说过头了）。
+#: 引擎码 → 静态侧**允许**的 lint 规则名 / validate code。
+#: ⚠️ 这两张表是**契约钉子**（2026-10-17 守卫质量审计 n14/n15）：早先只断言
+#: "lint 有返回 / validate codes 非空"，于是把规则名或 code 改成随便一个字符串都全绿
+#: —— 而它们分别是 AI 修复回路取知识条目的键、前端编辑器高亮的键。
+#: 值取自**实测**（引擎码 → 两侧实际报出的名字），不是照代码推的。
+_LINT_RULE_FOR_ENGINE: dict[str | None, set[str | None]] = {
+    None: {None},
+    "unknown_directive": {"lint_unknown_directive"},
+    "method_not_called": {"lint_faker_member_not_called"},
+    "unknown_faker_member": {"lint_faker_member_not_called"},
+    "expression_error": {"lint_faker_member_not_called"},
+    "template_syntax_error": {"lint_expression_syntax"},
+    "switch_invalid": {"lint_directive_shape"},
+    "set_invalid": {"lint_directive_shape"},
+}
+
+_VALIDATE_CODES_FOR_ENGINE: dict[str | None, set[str]] = {
+    None: set(),
+    # `$repeat` 作为对象键：引擎 `unknown_directive`，validate 走更精准的
+    # `repeat_misplaced` —— 同一个缺陷，两条文案（`_walk_validate` 里 `$repeat` 先 continue）
+    "unknown_directive": {"unknown_directive", "repeat_misplaced"},
+    "method_not_called": {"faker_member_not_called"},
+    "unknown_faker_member": {"faker_member_not_called"},
+    "expression_error": {"faker_member_not_called"},
+    "template_syntax_error": {"expression_syntax"},
+    "switch_invalid": {"switch_must_be_list"},
+    "set_invalid": {"set_must_be_dict"},
+}
 
 
 @pytest.mark.parametrize("tpl,engine_code", _STATIC_ENGINE_AGREEMENT_CASES)
@@ -1624,6 +1652,13 @@ def test_static_lint_agrees_with_the_engine(tpl: str, engine_code: str | None) -
     assert (lint is None) == (engine_code is None), (
         f"静态 lint 与引擎不同口径：引擎 {engine_failed!r}，lint {lint!r}"
     )
+    # ⚠️ **规则名也要钉死**（2026-10-17 守卫质量审计 n15）：只判"有没有返回"时，
+    # 把文案里的 `[lint_unknown_directive]` 改成 `[lint_BOGUS_zzz]` 全绿 ——
+    # 而 AI 修复回路正是按规则名取知识条目的（改名 = 静默断掉回喂链路）。
+    rule = lint.split("]")[0][1:] if lint and lint.startswith("[") else None
+    assert rule in _LINT_RULE_FOR_ENGINE[engine_code], (
+        f"lint 规则名与引擎码对不上：引擎 {engine_code!r} → lint {rule!r}"
+    )
 
 
 @pytest.mark.parametrize("tpl,engine_code", _STATIC_ENGINE_AGREEMENT_CASES)
@@ -1639,7 +1674,14 @@ def test_static_validate_agrees_with_the_engine(tpl: str, engine_code: str | Non
     if engine_code is None:
         assert not codes, f"引擎正常却被静态校验拦下：{sorted(codes)}"
     else:
+        # ⚠️ 断言 `codes` **非空**是不够的（2026-10-17 守卫质量审计 n14）：把 code 改成
+        # `totally_wrong_code_zzz` 全绿。code 是前端 setMarkers 与 AI 回喂的契约，
+        # 必须钉到**具体集合**（集合而不是单值：`$repeat` 走的是更精准的
+        # `repeat_misplaced`，与引擎的 `unknown_directive` 同指一个缺陷）。
         assert codes, "引擎会报错，静态校验却放行"
+        assert codes <= _VALIDATE_CODES_FOR_ENGINE[engine_code], (
+            f"静态校验的 code 与引擎码对不上：引擎 {engine_code!r} → {sorted(codes)}"
+        )
 
 
 # ---------- 2026-10-17 审计 F-3 / F-4：静态校验的两条假阳性 ----------
@@ -1688,3 +1730,94 @@ def test_static_checks_have_no_false_positives_on_raw_and_properties(
     issues = []
     _walk_validate(_json.loads(tpl), "$", issues)
     assert not issues, f"validate 假阳性：{[i.code for i in issues]}"
+
+
+# ---------------------------------------------------------------------------
+# 静态判定对引擎必须 sound（2026-10-17 第 5 轮审计 N-3 / FP-4 / FP-2）
+# ---------------------------------------------------------------------------
+
+
+def test_raw_subtree_is_not_scanned_by_static_checks() -> None:
+    """`$raw` 子树**不求值** → 静态也不能进去扫（第 5 轮 N-3）。
+
+    引擎实测：`{"$raw": {"$if": "1 == == 2"}}` → `{"$if": "1 == == 2"}`（200）。
+    早先三个扫描器（条件收集 / 坏形状 / 丢兄弟键）都递归进 `$raw`，把**字面文案**
+    当表达式校验。
+    """
+    import json as _json
+
+    from app.routers.mock import render_body_with_fallback
+    from app.services.ai_assist import (
+        _find_bad_directive_shape,
+        _iter_if_conditions,
+        lint_template,
+    )
+    from app.template.context import build_default_context
+
+    ctx = build_default_context()
+    # (模板, 引擎应输出的值) —— 期望值**显式写出**：`$raw` 返回的是它的**值**，
+    # 不是整个模板（写这条时我第一版按"输出 == 模板"断言，自己踩了一次）。
+    cases = [
+        ('{"$raw": {"$if": "1 == == 2"}}', {"$if": "1 == == 2"}),
+        ('{"$raw": {"$switch": 5}}', {"$switch": 5}),
+        ('{"$raw": {"$raw": 1, "b": 2}}', {"$raw": 1, "b": 2}),
+        ('{"$raw": {"$set": 5}}', {"$set": 5}),
+        ('{"$raw": {"$swtich": 1}}', {"$swtich": 1}),
+        ('{"a": {"$raw": {"$if": "1 == == 2"}}}', {"a": {"$if": "1 == == 2"}}),
+        ('{"a": [{"$raw": {"$switch": 5}}]}', {"a": [{"$switch": 5}]}),
+    ]
+    for tpl, expect in cases:
+        assert lint_template(tpl) is None, tpl
+        got = render_body_with_fallback(tpl, ctx, is_json_mode=True)
+        assert _json.loads(got) == expect, f"{tpl} → {got}"
+        doc = _json.loads(tpl)
+        assert _iter_if_conditions(doc) == [], tpl
+        assert _find_bad_directive_shape(doc) is None, tpl
+    # 反方向：`$raw` 的**真兄弟键**仍要判（那才是真会被静默丢掉的键）
+    assert lint_template('{"$raw": 1, "b": 2}') is not None
+    # 反方向：`$raw` 之外的坏条件仍要收
+    assert _iter_if_conditions(_json.loads('{"$if": "1 == == 2"}')) == ["1 == == 2"]
+
+
+def test_json_escaped_expressions_are_not_syntax_errors() -> None:
+    """JSON 字符串里的**转义**要先解码再校验（第 5 轮 FP-4）。
+
+    引擎先 `json.loads` 解码再求值，静态却拿带反斜杠的原文去编译：
+    `{"v": "${faker(\"en_US\").ein()}"}` 引擎 200，lint 却报 `template_syntax_error`。
+    """
+    from app.services.ai_assist import lint_template
+
+    assert lint_template(r'{"v": "${faker(\"en_US\").ein()}"}') is None
+    # 反方向：真语法错仍要拦
+    assert lint_template('{"v": "${1 +}"}') is not None
+    assert lint_template('{"v": "${request.json.a && 1}"}') is not None
+    assert lint_template('{"v": "${faker.name}"}') is not None
+
+
+def test_directive_typo_rule_accepts_legitimate_dollar_keys() -> None:
+    """合法 `$` 业务键不许被当笔误（第 5 轮 FP-2 / N-6）。
+
+    实测磁盘上真有这些键：`$$description`（setuptools 的 JSON schema，22 处）、
+    `$ease-in`（CSS 值键）、`$价格`。原判据是"名字不是纯 ASCII 标识符 → 就是笔误"，
+    于是这些全被拦；改成"先 NFKC + 去空白 + 折叠大小写，再比编辑距离"后同一批笔误
+    仍兜得住。
+    """
+    from app.template.json_ast import looks_like_directive_typo
+
+    for k in ("$价格", "$$description", "$ease-in", "$1", "$", "$a-b",
+              "$oid", "$schema", "$in", "$id", "$gt", "$ne", "$or"):
+        assert not looks_like_directive_typo(k), k
+    for k in ("$if ", "$ifx", "$if_", "$rep", "$swtich", "$İf", "$ifｅ",
+              "$$if", "$if.", "$thenn", "$if ",
+              # ⚠️ 下面四条是**删掉判据 (a) 之后重开的洞**（2026-10-17 守卫质量审计实测）：
+              # 判据 (a)（"名字不是纯 ASCII 标识符就是笔误"）被删是因为它误伤了
+              # `$$description` / `$ease-in` / `$价格`；删掉后这四个**静默透出**
+              # （引擎 200 原样输出、lint 放行）—— 它们是"指令名上糊了垃圾"，
+              # 由新的骨架规则（(e)）接住。
+              "$$iff", "$if..", "$iff.", "$$swtich"):
+        assert looks_like_directive_typo(k), k
+    # ⚠️ `$rep` 拦的是 `$repeat` 的截断 —— 而 `$repeat` **不在 `_RESERVED_KEYS` 里**
+    # （它不是引擎指令，是「数组首元素 `"${repeat(N)}"`」那个平台概念；前端编辑器曾
+    # 把它高亮成指令，故一并按"教过的名字"拦）。所以 `{"$rep": ...}` 作为**业务键**
+    # 会被 500 —— 这是**故意**的取舍：`$rep` 更像笔误而不是业务键。
+    # 2026-10-17 守卫质量审计指出这条是"把实现细节写死"，记录在此，不改判据。

@@ -468,3 +468,41 @@ def test_plain_text_body_keeps_its_own_error_code(body: str, expect_code: str) -
     with pytest.raises(TemplateRenderError) as ei:
         render_body_with_fallback(body, _body_ctx(), is_json_mode=True)
     assert ei.value.code == expect_code, ei.value.code
+
+
+# ---------------------------------------------------------------------------
+# 头名里的制表符 / 空格 / 冒号（2026-10-17 第 5 轮审计 GAP-1/GAP-2）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["X\tY", "X Y", "X:Y", "X\x0bY", "X\x7fY", "X\x00Y"])
+def test_header_name_with_illegal_chars_is_skipped(key: str) -> None:
+    """按 RFC 7230，制表符 / 空格 / 冒号都不是头名的合法字符 → 必须**跳过**该头。
+
+    ⚠️ 早先只挡控制字符，而且**放行制表符**（理由是 httptools 收得下）。但判据该照
+    **协议**写：`X\tY: v` 在客户端那侧会被当成两个头或截断，服务端却照样 200 ——
+    "发出去了，但对方读到的不是你以为的"，而用户看不到任何提示。
+    """
+    from app.routers.mock import _render_header_value
+    from app.template.context import build_default_context
+
+    assert _render_header_value("v", build_default_context(), 1, key) is None, key
+
+
+@pytest.mark.parametrize("key", ["X\tY", "X Y", "X:Y", "X-中文"])
+def test_illegal_header_name_is_rejected_before_the_value_is_rendered(key: str) -> None:
+    """名字侧判据必须跑在**渲染前**，否则白跑副作用。
+
+    ⚠️ 用可观测副作用的函数当探针：`${incr('hdrname')}` 一旦被求值计数器就 +1。
+    名字非法时计数器必须**纹丝不动** —— 只断言"返回 None"挡不住"先渲染再丢弃"
+    （2026-10-17 第 5 轮审计 N-8）。
+    """
+    from app.routers.mock import _render_header_value
+    from app.template.context import build_default_context
+    from app.template.functions.id_fns import _counter, _reset_counters
+
+    _reset_counters()
+    assert _render_header_value(
+        "${incr('hdrname')}", build_default_context(), 1, key
+    ) is None, key
+    assert _counter.get("hdrname", 0) == 0, f"{key!r} 的名字判据跑在渲染之后（值被求值了）"

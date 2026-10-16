@@ -462,3 +462,47 @@ def test_repeat_object_key_reports_exactly_one_issue():
     issues = []
     _walk_validate(_json.loads('{"$repeat": [1, 2]}'), "$", issues)
     assert [i.code for i in issues] == ["repeat_misplaced"], [i.code for i in issues]
+
+
+# ---------------------------------------------------------------------------
+# 静态校验的 CPU 成本与事件循环（2026-10-17 第 5 轮审计 N-9）
+# ---------------------------------------------------------------------------
+
+
+def test_validate_endpoint_is_sync_so_it_does_not_block_the_loop() -> None:
+    """`/template/validate` 是 CPU 密集的纯计算，必须写成同步 `def`（丢线程池）。
+
+    ⚠️ 写成 `async def` 时这几秒 CPU **占住整个事件循环** —— 所有用户的请求一起卡。
+    实测 312 KB / 2 万个表达式的模板要走 4.2 s（`compile_expression` 约 0.16 ms/次）。
+    这条守卫钉的是"别为了好看把它改回 async"。
+    """
+    import inspect
+
+    from app.routers import template_tools
+
+    assert not inspect.iscoroutinefunction(template_tools.validate)
+
+
+@pytest.mark.asyncio
+async def test_validate_skips_very_large_template_with_warning(session):
+    """超过上限的模板：**跳过**静态校验并给 warning（不报错、不影响渲染/保存）。
+
+    上限的意义是别让一个请求把线程池 worker 占住几秒；它是编辑器的**辅助**接口，
+    渲染路径完全不依赖它。
+    """
+    from app.routers.template_tools import VALIDATE_MAX_CHARS
+
+    headers = await _auth_headers(session)
+    tpl = '{"a": "' + "x" * (VALIDATE_MAX_CHARS + 1) + '"}'
+    async with await _client() as c:
+        r = await c.post("/api/v1/template/validate", headers=headers,
+                         json={"template": tpl, "mode": "json"})
+    body = r.json()
+    assert body["ok"] is True, body
+    assert [i["code"] for i in body["issues"]] == ["template_too_large"]
+    assert body["issues"][0]["level"] == "warning"
+    # 反方向：刚好在上限内的正常模板照旧校验
+    async with await _client() as c:
+        r = await c.post("/api/v1/template/validate", headers=headers,
+                         json={"template": '{"a": ,}', "mode": "json"})
+    assert [i["code"] for i in r.json()["issues"]] == ["json_parse_error"]

@@ -454,3 +454,59 @@ def test_readonly_list_methods_still_work(tpl: str, expect: str) -> None:
     ctx = build_default_context(method="POST", path="/x", headers={}, query={},
                                 body='[1,2,3]')
     assert render_text(tpl, ctx) == expect
+
+
+# ---------------------------------------------------------------------------
+# JSON 模式回退：**数据**里的 `$` 键 vs **模板**里的指令键（第 5 轮审计 FP-1）
+# ---------------------------------------------------------------------------
+
+
+def test_fallback_does_not_mistake_data_keys_for_directives() -> None:
+    """请求数据里的 `$set` 键**不是指令** —— 回退判据必须落在模板**原文**上。
+
+    ⚠️ 判据一度落在**渲染结果**的键集合上：模板 `{"payload": ${request.json.body}}`
+    配请求数据 `{"$set": {...}}`，渲染结果里就带着 `$set` → 被判成"指令被静默丢掉"
+    → 500。用户一行指令都没写，却拿到"指令被丢掉了"（第 5 轮审计 FP-1 实测）。
+
+    模板**原文**里出现的指令键才是作者写的指令：JSON 模式下它一定会被对象层处理掉，
+    回退成文本插值就等于把它当普通键输出（守卫失效 + 静默错值），那才该大声。
+    """
+    from app.routers.mock import render_body_with_fallback
+
+    ctx = build_default_context(method="POST", path="/x", headers={}, query={},
+                                body=json.dumps({"body": {"$set": {"a": 1}}}))
+    # 数据里的 $set → 正常输出（响应体不会再被平台当模板解析）
+    out = render_body_with_fallback(
+        '{"payload": ${request.json.body}}', ctx, is_json_mode=True
+    )
+    assert json.loads(out) == {"payload": {"$set": {"a": 1}}}
+    # 模板里**真写了**指令键（含笔误）→ 必须大声
+    for tpl in ('{"a": ${request.json.body}, "$set": {"v": 1}}',
+                '{"a": ${request.json.body}, "$swtich": 2}',
+                '{"a": ${request.json.body}, "$raw": {"v": 1}}'):
+        with pytest.raises(TemplateRenderError) as ei:
+            render_body_with_fallback(tpl, ctx, is_json_mode=True)
+        assert ei.value.code == "json_parse_error", tpl
+    # 反方向：模板原文里**没有**指令键时不许误判（合法 `$` 业务键也放行）
+    assert json.loads(render_body_with_fallback(
+        '{"a": ${request.json.body}, "$ease-in": 1}', ctx, is_json_mode=True
+    )) == {"a": {"$set": {"a": 1}}, "$ease-in": 1}
+    # ⚠️ 判据必须**与嵌套深度无关**：早先那版扫的是"渲染结果的键集合"，
+    # 于是只在顶层枚举了 4 条用例 —— 嵌套/数组里的指令键零覆盖（第 5 轮守卫质量审计
+    # 的 m2 变异：改成只查顶层键 → 36 passed 全绿）。扫模板原文天然覆盖任意深度。
+    for tpl in ('{"a": {"b": ${request.json.body}, "$if": "1"}}',
+                '{"a": [${request.json.body}, {"$swtich": 2}]}',
+                '{"a": ${request.json.body}, "$raw": {"b": 1}}'):
+        with pytest.raises(TemplateRenderError) as ei:
+            render_body_with_fallback(tpl, ctx, is_json_mode=True)
+        assert ei.value.code == "json_parse_error", tpl
+    # ⚠️ 反方向：**合法 JSON** 的模板根本不走回退路径，`$raw` 由对象层正常处理 ——
+    # 判据只在"JSON 解析失败 → 回退文本插值"那条路上生效，不能顺手把正常渲染也拦了
+    # （写这条用例时我自己踩过：把 `{"a": {"$raw": {"b": 1}}}` 放进"必须报错"那组）。
+    assert json.loads(render_body_with_fallback(
+        '{"a": {"$raw": {"b": 1}}}', ctx, is_json_mode=True
+    )) == {"a": {"b": 1}}
+    # 反方向：嵌套里的**数据**键仍放行
+    assert json.loads(render_body_with_fallback(
+        '{"a": {"b": ${request.json.body}}}', ctx, is_json_mode=True
+    )) == {"a": {"b": {"$set": {"a": 1}}}}

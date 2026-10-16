@@ -1495,6 +1495,20 @@ async def generate_sql(
     }
 
 
+def _iter_json_strings(node: Any):
+    """（递归）JSON 结构里所有**字符串值**（已解码）。`$raw` 子树跳过（引擎不求值）。"""
+    if isinstance(node, dict):
+        if "$raw" in node:
+            return
+        for v in node.values():
+            yield from _iter_json_strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _iter_json_strings(v)
+    elif isinstance(node, str):
+        yield node
+
+
 def _iter_raw_values(node: Any):
     """遍历 `$raw` 的值（引擎原样输出、不求值）。"""
     if isinstance(node, dict):
@@ -1505,19 +1519,6 @@ def _iter_raw_values(node: Any):
     elif isinstance(node, list):
         for v in node:
             yield from _iter_raw_values(v)
-
-
-def _iter_if_conditions(node: Any):
-    """遍历 `$if` 的条件字符串（它们也是表达式，必须与 `${}` 同样校验）。"""
-    if isinstance(node, dict):
-        cond = node.get("$if")
-        if isinstance(cond, str):
-            yield cond
-        for v in node.values():
-            yield from _iter_if_conditions(v)
-    elif isinstance(node, list):
-        for v in node:
-            yield from _iter_if_conditions(v)
 
 
 def _find_unquoted_expr(template: str) -> str | None:
@@ -1567,9 +1568,17 @@ def _dropping_directive(node: dict) -> str | None:
 
 
 def _iter_if_conditions(node: Any) -> list[str]:
-    """递归收集所有 `$if` / `$switch[].$if` 的**条件串**（它们是裸表达式）。"""
+    """递归收集所有 `$if` / `$switch[].$if` 的**条件串**（它们是裸表达式）。
+
+    ⚠️ `$raw` 子树**不求值**（引擎原样输出，实测
+    `{"$raw": {"$if": "1 == == 2"}}` → `{"$if": "1 == == 2"}`），所以既不该收它
+    自己的条件，也不该往下走 —— 否则 `$raw` 里的字面文案被当表达式校验，
+    渲染正常的模板被判错（2026-10-17 第 5 轮审计 N-3）。
+    """
     out: list[str] = []
     if isinstance(node, dict):
+        if "$raw" in node:
+            return out
         if isinstance(node.get("$if"), str):
             out.append(node["$if"])
         if isinstance(node.get("$switch"), list):
@@ -1586,8 +1595,14 @@ def _iter_if_conditions(node: Any) -> list[str]:
 
 
 def _find_bad_directive_shape(node: Any) -> tuple[str, str, str] | None:
-    """找出 `$switch` 不是数组 / `$set` 不是对象的节点（引擎会报 `*_invalid`）。"""
+    """找出 `$switch` 不是数组 / `$set` 不是对象的节点（引擎会报 `*_invalid`）。
+
+    ⚠️ `$raw` 子树不求值（实测 `{"$raw": {"$switch": 5}}` → `{"$switch": 5}`），
+    里面的坏形状引擎不会报 —— 静态拦它就是和引擎对不上（第 5 轮审计 N-3）。
+    """
     if isinstance(node, dict):
+        if "$raw" in node:
+            return None
         if "$switch" in node and not isinstance(node["$switch"], list):
             return ("$switch", "$switch", "数组")
         if "$set" in node and not isinstance(node["$set"], dict):
@@ -1623,6 +1638,11 @@ def _find_dropped_sibling_keys(node: Any) -> tuple[str, list[str]] | None:
             extra = [k for k in node if not str(k).startswith("$")]
             if extra:
                 return drop, extra
+            if drop == "$raw":
+                # `$raw` 的**兄弟**要判（上面已判），但 `$raw` 的**值**不求值 ——
+                # 里面的键既不参与渲染也不是指令，进去扫是误报（第 5 轮审计 N-3）。
+                # 其余兄弟此刻已被丢掉，也不必再进。
+                return None
         for v in node.values():
             found = _find_dropped_sibling_keys(v)
             if found:
@@ -1890,9 +1910,25 @@ def lint_template(template: str, mode: str = "json") -> str | None:
 
     # 2c) 表达式语法错：引擎抛 `template_syntax_error`。**静态可判且不会误报** ——
     #     只编译不求值。放在具体规则之后，让 `lint_js_operator` 那类更精准的文案先出。
-    for _s0, _e0, _expr0 in _scan_placeholders(_scan_text):
-        if _expr0 is None:
-            continue
+    # ⚠️ JSON 模板必须扫 **json.loads 解码后**的字符串，不能扫原文（2026-10-17 第 5 轮
+    # 审计 FP-4）：JSON 字符串里的 `\"` / `\\n` 是**转义**，引擎先解码再求值，静态却
+    # 拿带反斜杠的原文去编译 ——
+    #     {"v": "${faker(\"en_US\").ein()}"}   引擎 200，lint 报 template_syntax_error
+    # 合法模板被判错（静态判定对引擎不 sound）。解码后两者一致；
+    # 只有**解析不出 JSON** 的模板（值位置裸表达式那种）才退回原文扫描。
+    if mode == "json" and _parsed is not None:
+        _syntax_exprs = [
+            _m.group(1)
+            for _sv in _iter_json_strings(_parsed)
+            for _m in re.finditer(r"(?<!\$)\$\{(.*?)\}", _sv, flags=re.S)
+        ]
+    else:
+        _syntax_exprs = [
+            _expr0
+            for _s0, _e0, _expr0 in _scan_placeholders(_scan_text)
+            if _expr0 is not None
+        ]
+    for _expr0 in _syntax_exprs:
         _syn = find_syntax_error(_expr0)
         if _syn:
             return (

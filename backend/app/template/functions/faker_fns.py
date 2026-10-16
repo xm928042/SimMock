@@ -649,17 +649,59 @@ def find_bare_member_use(expr: str) -> str | None:
     ⚠️ 必须覆盖**任意值位置**，不能只匹配整串 `${faker.X}`：
     `${faker.name|default('x')}` / `${[faker.name]}` / `${faker.name or 'x'}` 在引擎里
     都会报错，而只匹配整串的写法一条都不覆盖（2026-10-17 审计实测）。
+
+    ⚠️ 两处**必须排除**，否则静态判定对引擎不 sound（把能跑的模板判成错）：
+    - **字符串字面量里**的 `faker.`：`${"faker.name"}` 只是个字符串常量，引擎正常返回；
+    - **比较位置**：`${faker.aba == faker.aba}` 走 `__eq__`（比较的是底层 bound method），
+      引擎返回 `true`，不报错 —— 静态拦它就和引擎对不上（第 5 轮审计实测 FP-5）。
+      `==` / `!=` / `is` / `in` 都只用 `__eq__`/identity，不触发 `__str__`/`__bool__`，
+      与裸 bound method 的语义一致；而取值/字符串化（过滤器、算术、真值）才报错。
     """
     import re as _re
 
-    for m in _re.finditer(r"\bfaker\.([A-Za-z_][A-Za-z0-9_]*)", expr):
+    for m in _re.finditer(r"\bfaker\.([A-Za-z_][A-Za-z0-9_]*)", _outside_strings(expr)):
         member = m.group(1)
-        if expr[m.end() : m.end() + 1] in ("(", "."):
+        tail = expr[m.end() :]
+        if tail[:1] in ("(", "."):
             continue                      # 调用 / 继续取属性 —— 交引擎自己判
+        if _re.match(r"\s*(?:==|!=|is\b|in\b)", tail) or _re.search(
+            r"(?:==|!=|\bis\b|\bin\b)\s*$", expr[: m.start()]
+        ):
+            continue                      # 比较位置：`__eq__` 生效，引擎不报错
         if is_property_member(member):
             continue                      # `faker.locale` 是文档化属性
         return member
     return None
+
+
+def _outside_strings(expr: str) -> str:
+    """把字符串字面量的**内容**抹成空格（长度与下标不变），供正则扫描用。
+
+    `_outside_strings('"faker.name" == x')` → `'"          " == x'`
+    """
+    out = list(expr)
+    i, n = 0, len(expr)
+    while i < n:
+        if expr[i] in "\"'":
+            quote = expr[i]
+            i += 1
+            while i < n:
+                if expr[i] == "\\":
+                    out[i] = " "
+                    i += 1
+                    if i < n:
+                        out[i] = " "
+                        i += 1
+                    continue
+                if expr[i] == quote:
+                    break
+                out[i] = " "
+                i += 1
+        i += 1
+    return "".join(out)
+
+
+_MISSING = object()
 
 
 def is_property_member(name: str) -> bool:
@@ -670,10 +712,20 @@ def is_property_member(name: str) -> bool:
     `'zh_CN'`；而"`${faker.X}` 没跟调用"这条规则会把它当"漏括号"拦下
     （2026-10-17 审计实测：289 个公开成员里**唯一**一条"引擎正常但静态报错"就是它）。
 
-    判据**从类上派生**（`isinstance(..., property)`），不手写名单 —— 免得下次
-    再加属性时两处漂移。
+    判据**从类上派生**（`property` / 非 callable 的类属性），不手写名单 ——
+    免得下次再加属性时两处漂移。实测除 `locale` 外还有 Jinja 约定的两个**布尔类属性**
+    `alters_data` / `unsafe_callable`（第 5 轮审计实测 N-5：`${faker.alters_data}`
+    引擎正常返回 `false`，静态却按"漏括号"拦下）。
+
+    ⚠️ 用哨兵区分「不存在」与「存在且值为 None」：`getattr(..., None)` 会让不存在的
+    名字也落进"非方法"那一支，等于把整条规则废掉。
     """
-    return isinstance(getattr(_FakerNamespace, name, None), property)
+    val = getattr(_FakerNamespace, name, _MISSING)
+    if val is _MISSING:
+        return False
+    if isinstance(val, property):
+        return True
+    return not callable(val)
 
 
 def bare_member_name(expr: str) -> str | None:

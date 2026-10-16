@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import unicodedata
 from typing import Any
 
 from app.template.budget import begin_render, check_budget, end_render
@@ -82,12 +83,30 @@ def _damerau(a: str, b: str) -> int:
 #: 短名只认**大小写无关的精确匹配**（`$IF` 仍会拦），笔误由下面的显式表兜。
 _DIRECTIVE_FUZZY_NAMES = tuple(n for n in sorted(_RESERVED_KEYS) if len(n) >= 4)
 
+#: 指令名的**骨架**（去掉 `$`）—— 供"去掉所有非标识符字符后再比"那条规则用。
+#: 含 `repeat`：它是平台概念（数组首元素 `"${repeat(N)}"`），前端编辑器曾把它当指令。
+_DIRECTIVE_SKELETONS = tuple(sorted(n[1:] for n in _RESERVED_KEYS) + ["repeat"])
+
 #: 显式列出的**已知笔误**（含被教过但引擎里不存在的名字）→ 一律拦。
 #: `$repeat` 单列是因为前端编辑器曾经把它高亮成指令、hover 还弹文档（已修），
 #: 存量模板里可能真有；`$iff` 是短名的笔误，模糊规则覆盖不到它，只能显式列。
 _DIRECTIVE_TYPO_KEYS = frozenset({
-    "$repeat", "$Repeat", "$iff", "$IF", "$iif", "$thenn", "$elseе",
+    "$repeat", "$iff", "$iif", "$thenn", "$elseе",
 })
+
+
+def _norm_directive_key(key: str) -> str:
+    """归一化后再比距离：NFKC（全角/兼容字符）+ 去首尾空白 + 大小写折叠。
+
+    ⚠️ 为什么是"归一化"而不是"再加一条形状规则"（2026-10-17 第 5 轮审计实测）：
+    早先的规则 (a) 是「名字部分不是纯 ASCII 标识符 → 一定是笔误」，它把
+    `$if ` / `$if.` / `$$if` / `$İf` / `$ifｅ` 全兜住了，但也把**合法业务键**
+    一起拦下 —— 实测在真实磁盘上命中的有 `$$description`（setuptools 的 JSON
+    schema，22 处）、`$ease-in`（CSS 值键）、`$价格`、`$a-b`、`$1`、`$`。
+    归一化能兜住同一批笔误而放过它们：`$if ` → `$if`（去空白后**等于**指令名）、
+    `$ifｅ` → `$ife` / `$$if` → 长度 4、距离 1（规则 d）、`$İf` → `$i̇f`（同）。
+    """
+    return unicodedata.normalize("NFKC", key).strip().casefold()
 
 
 def looks_like_directive_typo(key: str) -> bool:
@@ -101,14 +120,9 @@ def looks_like_directive_typo(key: str) -> bool:
         return False
     if key in _RESERVED_KEYS:
         return False          # 是合法指令
-    low = key.lower()
+    low = _norm_directive_key(key)
     if low in _DIRECTIVE_TYPO_KEYS or low in _RESERVED_KEYS:
-        return True           # 显式笔误表 / 大小写变体（$IF / $Set）
-    # (a) 名字部分不是**纯 ASCII 标识符** → 只能是笔误
-    #     （`$if ` 尾空格 / `$if.` / `$$if` / `$İf` / `$ifｅ` 全中招；合法业务键如
-    #      `$oid` / `$schema` / `$in` 都是纯标识符）
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key[1:]):
-        return True
+        return True           # 显式笔误表 / 大小写·全角·空白变体（$IF / $Set / "$if "）
     # (b) 是某个指令名的**真前缀**（`$rep` → `$repeat`）→ 截断笔误
     #     目标要含 `$repeat`（它在笔误表里、不在 `_RESERVED_KEYS` 里）
     if any(
@@ -123,11 +137,33 @@ def looks_like_directive_typo(key: str) -> bool:
     #     `$ifx` / `$if_`）。替换型（长度相同的 `$in` / `$id` / `$or` / `$ne` / `$gt`）
     #     是**合法的 Mongo 查询运算符**，不能拦 —— 这是排除短名后必须补回来的一半
     #     （2026-10-17 审计：排除短名让最常用的 `$if` 拿到零模糊覆盖，14 种笔误静默透出）。
-    return any(
+    if any(
         len(low) == len(n) + 1 and _damerau(low, n) <= 1
         for n in _RESERVED_KEYS
         if len(n) == 3
-    )
+    ):
+        return True
+    # (e) **骨架**规则：把键里所有非标识符字符（含多余的 `$`、`.`、`-`、空白）去掉后
+    #     再与指令名比。判据 (a) 被删掉后，`$$iff` / `$if..` / `$iff.` / `$$swtich`
+    #     会**静默透出**（引擎 200 原样输出、lint 放行）—— 它们不是"业务键形态"，
+    #     而是"指令名上糊了垃圾"。实测这条规则的两种形态：
+    #       - 骨架**完全等于**指令名（`if..` → `if`、`$elseе`（西里尔 е）→ `else`）
+    #       - 骨架比指令名**多一个字符**且距离 1（`iff` / `ife` → `if`）
+    #       - 骨架长度 ≥4 且与指令名距离 ≤1（`swtich` → `switch`）
+    #     ⚠️ **长度相等且距离 1 的短骨架不算**：`$in` / `$id` / `$or` / `$gt` / `$ne`
+    #     是合法的 Mongo 查询运算符，`in`/`id` 与 `if` 只差一个字符 —— 这条豁免是
+    #     排除短名之后必须留住的一半。
+    skel = re.sub(r"[^a-z0-9_]", "", low)
+    if skel:
+        for n in _DIRECTIVE_SKELETONS:
+            if skel == n:
+                return True
+            d = _damerau(skel, n)
+            if len(skel) == len(n) + 1 and d <= 1:
+                return True
+            if len(skel) >= 4 and abs(len(skel) - len(n)) <= 1 and d <= 1:
+                return True
+    return False
 
 
 def find_unknown_directives(node: Any, path: str = "") -> list[tuple[str, str]]:

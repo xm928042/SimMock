@@ -1039,6 +1039,22 @@ def _extract_vue_snippets(src: str) -> list[tuple[str, str]]:
     return out
 
 
+def test_snippet_extractor_accepts_both_quote_styles() -> None:
+    r"""片段抽取器**两种引号都要认**，而且拼接 / 转义还原要正确。
+
+    ⚠️ 2026-10-17 守卫质量审计：原守卫只对**真实的 .vue 文件**跑，而那份文件里
+    9 条片段今天全是单引号 —— 把抽取正则退回"只认单引号"，整组守卫仍全绿
+    （`key:` 那句"两种都认"的注释零判别力）。这条用例直接喂**合成的两种引号样本**，
+    让那句断言有样本可判。
+    """
+    src = (
+        "  {\n    key: 'a',\n    snippet: `{\"x\": 1}`,\n  },\n"
+        "  {\n    key: \"b\",\n    snippet: `L1\\nL2` + `\\${vars.global.t}`,\n  },\n"
+    )
+    got = dict(_extract_vue_snippets(src))
+    assert got == {"a": '{"x": 1}', "b": "L1\nL2${vars.global.t}"}, got
+
+
 def test_frontend_snippet_menu_snippets_all_render():
     """编辑器「片段」菜单里**一键插入**的模板，必须真的能被引擎渲染。
 
@@ -1054,7 +1070,31 @@ def test_frontend_snippet_menu_snippets_all_render():
     from app.routers.mock import render_body_with_fallback
     from app.template.context import build_default_context
 
-    from app.routers.mock import _contains_reserved_key
+    def _has_directive_key(node):
+        """回退结果的键里有没有指令名（= 指令被当普通键静默输出了）。
+
+        ⚠️ 2026-10-17：这个判据原先直接 import `mock._contains_reserved_key`；那一版
+        扫的是**渲染结果**，会把"来自请求数据的 `$` 键"误判成指令（第 5 轮审计 FP-1），
+        于是改成扫**模板原文**（`mock._template_has_directive_key`）。本测试要判的是
+        "片段自己写没写指令"，片段是**固定字面量、没有请求数据**，所以保留结果侧判据
+        才是对的 —— 就地实现，不再借 mock 的内部函数（借了就会随它一起变形）。
+        """
+        from app.template.json_ast import _RESERVED_KEYS, looks_like_directive_typo
+
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, dict):
+                if any(
+                    isinstance(k, str)
+                    and (k in _RESERVED_KEYS or looks_like_directive_typo(k))
+                    for k in cur
+                ):
+                    return True
+                stack.extend(cur.values())
+            elif isinstance(cur, list):
+                stack.extend(cur)
+        return False
 
     src = _frontend_src("components/workbench/SnippetMenu.vue")
     snippets = _extract_vue_snippets(src)
@@ -1089,7 +1129,7 @@ def test_frontend_snippet_menu_snippets_all_render():
         # 只断言"不抛异常"时，一个"值位置没引号 + $if 守着分支"的片段照样通过）
         if is_json:
             try:
-                if _contains_reserved_key(json.loads(out)):
+                if _has_directive_key(json.loads(out)):
                     bad.append(f"{label}: 输出里带着指令键（指令被当普通键静默输出）")
             except Exception:  # noqa: BLE001 —— 非 JSON 输出在文本模式下正常
                 pass

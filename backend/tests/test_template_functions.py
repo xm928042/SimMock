@@ -229,11 +229,19 @@ def test_no_function_references_an_unbound_global():
         # ② **模块级函数**（含私有 helper）—— 2026-10-17 审计：`_faker_for` 里把
         #    `_FAKERS` 改成 `_FAKERS_MUTANT` 时，只扫 ① 会全绿；而这些 helper 是
         #    改名漏改的高发区（它们不在命名空间里，却天天被调用）。
-        for _mod in pkgutil.iter_modules(_pkg.__path__):
-            _m = importlib.import_module(f"app.template.functions.{_mod.name}")
+        #
+        # ⚠️ 射程是**整个 `app/template/**`**，不只是 `functions/`（2026-10-17 守卫质量
+        # 审计 r4/r5）：原实现的 docstring 写"函数体不许引用未绑定的全局名"，但只遍历
+        # `app.template.functions` 一个包 —— 把 `sandbox.py` 里的 `_SAFE_ENV` 或
+        # `json_ast.py` 里的 `_RESERVED_KEYS` 改名，全绿。而那次真实事故
+        # （`json_body` → `json` 漏改一处）正是"模块里的全局名被改名"，与在哪个文件无关。
+        from app.template import __path__ as _tpl_path
+
+        for _mi in pkgutil.walk_packages(_tpl_path, prefix="app.template."):
+            _m = importlib.import_module(_mi.name)
             for _n, _v in vars(_m).items():
-                if hasattr(_v, "__code__") and _v.__module__ == _m.__name__:
-                    yield f"{_mod.name}.{_n}", _v
+                if hasattr(_v, "__code__") and getattr(_v, "__module__", None) == _m.__name__:
+                    yield f"{_mi.name}.{_n}", _v
 
     bad = []
     for name, fn in _functions_to_check():
