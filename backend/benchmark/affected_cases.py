@@ -1,0 +1,101 @@
+"""给定改动的文件，算出**哪些用例可能受影响**——用来做定向重跑（省时间）。
+
+为什么需要（2026-10-16）：一次改动只影响少数用例时，全量重跑 31 条 × 3 轮 × 2 模型
+要 36 分钟，定向 2 条只要 2 分钟。但**受影响集合必须机械算，不能靠印象**——
+我第一次就是凭印象说「重跑全部」。
+
+用法：
+    cd backend && .venv/bin/python -m benchmark.affected_cases            # 用 git diff 自动判断
+    cd backend && .venv/bin/python -m benchmark.affected_cases --files a.py,b.py
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+CASES_DIR = Path(__file__).resolve().parent / "cases" / "v2"
+
+#: 撞名集合——与 `sandbox.py::_FIELD_FIRST`（若有）必须同源
+COLLIDE = ("items", "keys", "values", "get", "pop", "popitem", "update", "copy",
+           "clear", "setdefault", "fromkeys")
+
+#: 改这些文件 → **所有**用例都受影响（提示词/判定层是全局的）
+GLOBAL_FILES = ("ai_assist.py", "ai_knowledge.py", "judge.py", "asserts.py",
+                "sections.py", "runner.py", "reference.py")
+
+
+def _template_refs() -> dict[str, str]:
+    out = {}
+    for f in sorted((CASES_DIR / "_reference").glob("*.json")):
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.get("template"):
+            out[f.stem] = d["template"]
+    return out
+
+
+def _probe_keys() -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for f in sorted(CASES_DIR.glob("*.json")):
+        for c in json.loads(f.read_text(encoding="utf-8")).get("cases", []):
+            if c.get("surface") != "template":
+                continue
+            ks: set[str] = set()
+            for pr in c.get("probes") or []:
+                for part in ("body", "query", "headers"):
+                    v = (pr.get("context") or {}).get(part)
+                    if isinstance(v, dict):
+                        ks |= {str(k) for k in v}
+            out[c["id"]] = ks
+    return out
+
+
+def affected_for_eval_layer() -> list[str]:
+    """改「求值层 / 请求上下文」时受影响的用例：整包回显、json_dumps、撞名键。"""
+    hit = set()
+    for cid, t in _template_refs().items():
+        if re.search(r"\$\{(json_dumps\()?request\.(json|query|headers|form)\)?\}", t):
+            hit.add(cid)
+        if "json_dumps(" in t:
+            hit.add(cid)
+        if any(re.search(rf"request\.(json|query|headers|form)\[?['\"]?{c}\b", t) for c in COLLIDE):
+            hit.add(cid)
+    for cid, ks in _probe_keys().items():
+        if ks & set(COLLIDE):
+            hit.add(cid)
+    return sorted(hit)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--files", help="改动的文件（逗号分隔）；缺省用 git diff 自动取")
+    ap.add_argument("--base", default="HEAD~1", help="git diff 的基线（缺省 HEAD~1）")
+    a = ap.parse_args()
+    if a.files:
+        files = [x.strip() for x in a.files.split(",") if x.strip()]
+    else:
+        out = subprocess.run(["git", "diff", "--name-only", f"{a.base}..HEAD"],
+                             capture_output=True, text=True, cwd=CASES_DIR.parents[1]).stdout
+        files = [x.strip() for x in out.splitlines() if x.strip()]
+    print("改动文件：")
+    for f in files:
+        print("  ", f)
+    if any(Path(f).name in GLOBAL_FILES for f in files):
+        print("\n** 含全局文件（提示词/判定层）→ 所有用例都受影响，必须全量重跑 **")
+        return
+    if any(Path(f).parent.name == "template" or "sandbox" in f or "context" in f for f in files):
+        hit = affected_for_eval_layer()
+        print(f"\n模板求值层改动 → 受影响 {len(hit)} 条：{hit}")
+        if hit:
+            print(f"\n定向重跑：--case-ids {','.join(hit)}")
+        return
+    print("\n无法自动判定——请人工确认受影响集合，或全量重跑。")
+
+
+if __name__ == "__main__":
+    main()
