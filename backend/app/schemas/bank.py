@@ -14,6 +14,10 @@ from app.services.regex_guard import (
     ensure_safe_regex,
 )
 
+#: JSONPath 表达式长度上限（第 26 轮自查）：`jsonpath-ng` 是递归下降，
+#: 超长/超深的表达式会让解析占 CPU 甚至 RecursionError。2000 够表达实际需求。
+MAX_JSONPATH_LEN = 2000
+
 # capture_rules 的 var 命名约束（与服务层 capture_values 保持一致）
 _VAR_NAME_PATTERN = r"^[a-zA-Z_][a-zA-Z0-9_]*$"
 
@@ -42,7 +46,8 @@ class CaptureRule(BaseModel):
     # 这里不写 model_validator 拦截：那会让草稿试运行在落库前就 422，
     # 而草稿路径本来就不落库，统一走运行期口径才与存量消息一致。
     path: str | None = Field(
-        None, description="JSONPath，如 $.data.token；与 regex 至少要填一个"
+        None, max_length=MAX_JSONPATH_LEN,
+        description="JSONPath，如 $.data.token；与 regex 至少要填一个",
     )
     scope: Literal["interface", "global"] = Field("interface", description="interface=接口级落库 / global=项目级落库")
     # 2026-09-29：可选子串捕获。对 path 取到的**字符串**再跑一次正则，取第 1 个

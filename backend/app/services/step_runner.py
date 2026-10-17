@@ -1391,15 +1391,35 @@ def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[s
                 text_t, str(pattern), str(var)
             )
         else:
+            _jp = str(path)
+            # ⚠️ **表达式本身也要有界**（第 26 轮自查）：`jsonpath-ng` 是递归下降，
+            # 超长/超深表达式会占 CPU，极深还会 RecursionError（不是 AppError，
+            # 逃出去就是 500）。schema 的 max_length 只管新数据，存量在这里兜。
+            if len(_jp) > 2000:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的 JSONPath 过长（{len(_jp)} 字符，上限 2000）",
+                )
             try:
-                expr = jsonpath_parse(str(path))
+                expr = jsonpath_parse(_jp)
             except (JsonPathLexerError, JsonPathParserError) as e:
                 raise AppError(
                     ErrorCode.BAD_REQUEST,
                     f"capture_rules[{var}] 的 JSONPath 非法：{path}（{e}）",
                 )
-            matches = expr.find(result_json) if result_json is not None else []
-            values = [m.value for m in matches]
+            except RecursionError:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的 JSONPath 嵌套过深，无法解析，请简化",
+                ) from None
+            try:
+                matches = expr.find(result_json) if result_json is not None else []
+                values = [m.value for m in matches]
+            except RecursionError:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"capture_rules[{var}] 的 JSONPath 求值嵌套过深，请简化",
+                ) from None
             # 可选正则：放在 JSONPath 之后、0/1/多命中之前
             if pattern:
                 values = apply_capture_regex(values, str(pattern), str(var))
