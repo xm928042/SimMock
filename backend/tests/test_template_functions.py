@@ -783,3 +783,85 @@ def test_bitwise_ops_are_not_reachable_jinja_syntax(expr: str) -> None:
     with pytest.raises(TemplateRenderError) as ei:
         eval_expression(expr, build_default_context())
     assert "语法错误" in str(ei.value), f"{expr} 应当是 Jinja 语法错误，实际：{ei.value}"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "'a' * ((1000000*1000001) // 1)",
+        "[0] * ((1000000*1000001) // 1)",
+        "'a' * ((1000000*1000001) - 0)",
+        "'a' * ((1000000*1000001) % 10**15)",
+        "request.json.s * ((1000000*1000001) // 1)",
+        "request.json.big ** ((1000000*1000001) // 1)",
+    ],
+)
+def test_too_big_is_not_downgraded_by_absorbing_ops(expr: str) -> None:
+    """`_TOO_BIG` 不许被 `- / // %` 降级成 `None` —— `None` 在所有调用点都等于**放行**。
+
+    回归（第 15 轮我自己引入，第三轮对抗验证实测）：`_fold` 里
+    `if a is _TOO_BIG or b is _TOO_BIG:` 只让 `* + **` 传播哨兵，其余
+    `return None`（理由是"这些算子会让结果变小"）。但 `None` 不是"变小"，
+    是"**闸瞎了**" —— 于是 `'a' * ((1000000*1000001) // 1)` 放行，
+    实测 1.000001e12 字符（1 TB，20s 未完成）。
+    语义等价的两种写法判定相反：`'a' * 10000010` 拒 /
+    `'a' * ((1000000*1000001) // 100000)` 放行（同一串 10,000,010 字符）。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    assert _pow_bomb_reason(expr) is not None, f"{expr} 应当被拒"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "10 ** (10**10000)",
+        "10 ** 10**10000",
+        "request.json.s * 10**10000",
+        "'a' * (10**10000)",
+        "10**10000 * 10**10000",
+    ],
+)
+def test_big_int_never_breaks_the_gate_itself(expr: str) -> None:
+    """闸**自己**不许抛异常：大整数插值进文案会撞 CPython 的 4300 位 int→str 上限。
+
+    存量 P0（第三轮对抗验证实测：8355 条组合里 265 条抛 `ValueError`）：
+    `_pow_reason` 的 `f"约 {bits // 3} 位数字"` 与 `_repeat_reason_loose` 的
+    `f"重复 {n} 次"` 都直接插值。`10 ** (10**10000)` 的 `bits` 是 10001 位整数 →
+    `str()` 抛 `ValueError: Exceeds the limit (4300 digits)…`，而
+    `_pow_bomb_reason` 的调用在 `eval_expression` 的 `try` **之外**、
+    `render_body_with_fallback` 只 catch `TemplateRenderError` → **裸 500**。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    r = _pow_bomb_reason(expr)  # 不许抛
+    assert r is None or isinstance(r, str), f"{expr} 返回了 {type(r)}"
+    if r is not None:
+        assert len(r) < 500, f"文案过长，可能插了原始大整数：{r[:120]}"
+
+
+def test_known_cost_fail_closed_may_over_reject_a_weird_form() -> None:
+    """**已知代价**：fail-closed 传播会误拒"超界中间值再除回来"的构造。
+
+    `'a' * ((1000000*1000001) // 1000000)` 真值是 1000001 字符（1MB，合法），
+    但 `_fold` 在 `1000000*1000001` 处就返回 `_TOO_BIG`，`//` 传播它 →
+    闸按最坏情况拒。
+
+    这**不是 bug**，是刻意选的取舍：`None`（放行）与 `_TOO_BIG`（拒）之间没有
+    第三种表达，而"包一层 `//` 就能把闸关掉"的代价是 1 TB 分配
+    （见 `test_too_big_is_not_downgraded_by_absorbing_ops`）。
+    闸的立场：宁可拒一个怪写法，不可放一个 1 TB。
+
+    ⚠️ 若后人想"修好"这条，等于重新打开那个 1 TB 的洞 —— 要改就得先给
+    `_fold` 一个能表达"上界"的返回值（而不是 `None` / `_TOO_BIG` 二值），
+    那是另一件事。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    # 已知会拒（代价）
+    assert _pow_bomb_reason("'a' * ((1000000*1000001) // 1000000)") is not None
+    # 真实业务写法不受影响 —— 这才是这条取舍能不能接受的关键
+    for ok in ["'a' * 1000001", "'a' * (10**6)", "'a' * (1000*1000)",
+               "'a' * (20000*2)", "request.json.amount * 100",
+               "request.json.total * 1.13"]:
+        assert _pow_bomb_reason(ok) is None, f"{ok} 被误杀了"

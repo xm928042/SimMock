@@ -568,6 +568,22 @@ class _TooBig:
 
 
 _TOO_BIG = _TooBig()
+
+
+def _fmt_big(n: int) -> str:
+    """把可能**极大**的整数安全地写进文案。
+
+    ⚠️ CPython 3.11+ 的 int→str 有 **4300 位**上限：`f"{10**10000}"` 会**在报错
+    路径里再抛一个 `ValueError`**，而 `_pow_bomb_reason` 的调用在 `eval_expression`
+    的 `try` **之外**、`render_body_with_fallback` 只 catch `TemplateRenderError`
+    → **裸 500 且 write_log 不执行**（第 15 轮第三轮对抗验证实测：8355 条组合里
+    265 条抛同一个 ValueError）。
+    `bit_length()` 是 O(1)（只读 size 字段），所以先看位数再决定怎么格式化。
+    """
+    bits = n.bit_length()
+    if bits <= 128:                      # ≤ 39 位十进制，随便 str
+        return str(n)
+    return f"约 10^{int(bits * 0.30103)}"
 #: 重复闸：字符串按**字符数**、列表/元组按**元素数**（Jinja 会把字面量重复**常量折叠**
 #: 进生成源码，成本 ≈1 KB/元素，比字符串贵约三个数量级 —— 见 `_repeat_reason`）。
 _REPEAT_MAX_CHARS = 10_000_000
@@ -631,11 +647,15 @@ def _fold(node: ast.AST) -> int | float | None:
     if isinstance(node, ast.BinOp):
         a, b = _fold(node.left), _fold(node.right)
         if a is _TOO_BIG or b is _TOO_BIG:
-            # `*` / `+` / `**` 只会让结果更大（保守地按"更大"处理）；
-            # `-` / `/` / `//` / `%` 可能变小，当"折不动"（None）。
-            if isinstance(node.op, (ast.Mult, ast.Add, ast.Pow)):
-                return _TOO_BIG
-            return None
+            # ⚠️ **一律传播哨兵（fail-closed）**。
+            # 曾经写成"`- / / // %` 可能让结果变小 → 返回 None"，但 `None` 在所有
+            # 调用点都等于**放行**（闸瞎了），于是 `'a' * ((1000000*1000001) // 1)`
+            # 放行 → 实测 1.000001e12 字符（1 TB，20 s 未完成）。语义等价的两种写法
+            # 判定相反：`'a' * 10000010` 拒 / `'a' * ((1000000*1000001) // 100000)`
+            # 放行（同一串 10,000,010 字符）。第 15 轮第三轮对抗验证实测 7 条翻转。
+            # 代价：`'a' * ((big*big) // (big*big))` 这类极端构造会被误拒 —— 可接受，
+            # 闸的立场是"宁可拒一个怪写法，不可放一个 1 TB"。
+            return _TOO_BIG
         if a is None or b is None:
             return None
         try:
@@ -733,7 +753,8 @@ def _pow_reason(node: ast.BinOp) -> str | None:
         if isinstance(base, int) and abs(base) > 1:
             bits = exp * base.bit_length()
             if bits > _POW_MAX_RESULT_BITS:
-                return f"幂运算的结果约 {bits // 3} 位数字，太大"
+                # `bits` 可能是 10001 位整数（`10 ** (10**10000)`）→ 必须过 `_fmt_big`
+                return f"幂运算的结果约 {_fmt_big(bits // 3)} 位数字，太大"
         return None                     # 底数不增长（1/-1/0/浮点）或指数很小 → 无害
     if base is not None and isinstance(base, int) and abs(base) > 1:
         return "整数底数配非常量指数，可能算出天文数字"
@@ -795,7 +816,10 @@ def _repeat_reason_loose(node: ast.BinOp) -> str | None:
             continue
         inner = _seq_kind_and_len(seq_node)
         if inner is None:
-            return f"把一个长度未知的序列重复 {n} 次，太大（上限 {_REPEAT_MAX_ELEMS}）"
+            return (
+                f"把一个长度未知的序列重复 {_fmt_big(n)} 次，"
+                f"太大（上限 {_REPEAT_MAX_ELEMS}）"
+            )
     return None
 
 
