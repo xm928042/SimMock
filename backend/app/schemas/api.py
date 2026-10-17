@@ -225,3 +225,12 @@ def validate_regex_path(path: str) -> None:
         ensure_safe_regex(path)
     except RegexRejected as exc:
         raise ValueError(f"path 正则不安全：{exc}") from exc
+    # ⚠️ **试跑作为第二道闸**（第 25 轮 P2-1）：静态判据在对抗语料上漏 3/41、
+    # 试跑漏 2/24，**并集漏 0**。保存期两道都跑（静态 13–21ms、试跑 ~0.4s/条，
+    # 只有 regex path 才走到这里）。
+    from app.services.mock_router import _regex_trial_safe
+
+    if not _regex_trial_safe(path):
+        raise ValueError(
+            "path 正则疑似灾难性回溯（试跑超时），请简化后重试"
+        )

@@ -273,18 +273,24 @@ async def audit_existing_regexes(session) -> list[tuple[str, int, str, str]]:
     # 3) matches 条件（match_headers / match_query）
     #    ⚠️ 只有 `ApiExample` 有这两列（`Api` 没有）—— 用 hasattr 防实现漂移。
     for model, name in ((Api, "api.matches"), (ApiExample, "example.matches")):
-        if not (hasattr(model, "match_headers") and hasattr(model, "match_query")):
+        fields = [
+            f for f in ("match_headers", "match_query", "match_body",
+                        "match_path_params")
+            if hasattr(model, f)
+        ]
+        if not fields:
             continue
         rows = (await session.execute(
-            select(model.id, model.match_headers, model.match_query).limit(5000)
+            select(model.id, *(getattr(model, f) for f in fields)).limit(5000)
         )).all()
-        for row_id, headers, query in rows:
-            for cond in (headers or {}).values() if isinstance(headers, dict) else []:
-                if isinstance(cond, dict) and cond.get("operator") == "matches":
-                    _check(name, row_id, cond.get("value"))
-            for cond in (query or {}).values() if isinstance(query, dict) else []:
-                if isinstance(cond, dict) and cond.get("operator") == "matches":
-                    _check(name, row_id, cond.get("value"))
+        for row in rows:
+            row_id = row[0]
+            for value in row[1:]:
+                if not isinstance(value, dict):
+                    continue
+                for cond in value.values():
+                    if isinstance(cond, dict) and cond.get("operator") == "matches":
+                        _check(name, row_id, cond.get("value"))
 
     return bad
 
@@ -313,8 +319,9 @@ async def lifespan(app: FastAPI):
             _bad = await audit_existing_regexes(_s)
         if _bad:
             logger.error(
-                "[SECURITY] %d 条存量正则被安全闸拒绝（升级后这些规则会在运行时失败，"
-                "需人工改写；文案里给了改写方向）：", len(_bad),
+                "[SECURITY] %d 条存量正则被安全闸标记（静态/编译不通过；运行时会被子进程"
+                "硬超时按**不匹配**处理，该接口/条件可能永不命中。需人工改写，"
+                "文案里给了改写方向）：", len(_bad),
             )
             for _src, _row_id, _pat, _why in _bad[:50]:
                 logger.error("  %s #%s %s —— %s", _src, _row_id, _pat, _why)

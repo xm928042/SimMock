@@ -457,6 +457,8 @@ def _parse_cond(cond: Any) -> tuple[str, str]:
 # 冻结 worker 事件循环。保存入口（examples 创建/更新、port 导入）必须调用
 # validate_match_regexes；调用方把 ValueError 转 422（路由层 AppError）。
 _REGEX_MAX_LEN = 500
+#: 单次保存里参与试跑的 matches 条件上限（试跑 ~0.4s/条）。
+_MATCH_TRIAL_MAX = 10
 _REGEX_TRIAL_TIMEOUT_S = 2.0
 _MATCH_INPUT_MAX = 65536
 # 单次 matches 求值超此时长记 warning（存量灾难模式的运行时探针，只记录不改判定）
@@ -623,11 +625,20 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> None:
     - 非法正则 / 超长（>500）/ 试跑超时（灾难性回溯）一律拒绝。
     """
     prefix = f"{where} " if where else ""
+    checked = 0
     for d in match_dicts:
         for k, cond in (d or {}).items():
             op, val = _parse_cond(cond)
             if op != "matches":
                 continue
+            # ⚠️ 条数上限（第 25 轮 P3-6）：试跑是同步 spawn，约 0.4s/条 ——
+            # 一次保存带 100 条 matches 会把事件循环冻 40s。
+            checked += 1
+            if checked > _MATCH_TRIAL_MAX:
+                raise ValueError(
+                    f"{prefix}单次保存的 matches 条件过多（{checked} 条，"
+                    f"上限 {_MATCH_TRIAL_MAX}）；请拆成多次保存"
+                )
             v = str(val or "")
             if len(v) > _REGEX_MAX_LEN:
                 raise ValueError(f"{prefix}匹配条件 {k} 正则超长（>{_REGEX_MAX_LEN} 字符）")
