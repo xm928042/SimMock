@@ -163,3 +163,41 @@ def test_lint_normal_template_is_not_marked_truncated() -> None:
     for tpl in ['{"a":"${1+1}"}', '{"a":"${request.json.x}"}', '{"a":["${repeat(3)}",{"x":1}]}']:
         err = lint_template(tpl, mode="json")
         assert not (err and "lint_scan_truncated" in err), f"{tpl} 被误报截断：{err!r}"
+
+
+@pytest.mark.parametrize(
+    "origin, must",
+    [
+        ("startup", "不是模板的问题"),
+        ("busy", "不是模板的问题"),
+        ("crash", "异常退出"),
+        ("timeout", "超大计算"),
+    ],
+)
+def test_knowledge_for_error_prefers_structured_origin(origin: str, must: str) -> None:
+    """有 `origin` 时按**结构**分派，不靠文案关键词。
+
+    第 18 轮（并行会话加的 `TemplateRenderError.origin`）：把"错误来源"做成稳定契约。
+    价值在于**与文案解耦** —— 对方改了措辞，回喂方向也不会错。
+
+    ⚠️ 注意：AI 链目前拿不到 origin —— `validate_template` 把异常转成了字符串
+    （`f"[{code}] {e}"`），`assist()` 里 `knowledge_for_error(err)` 只有文本。
+    所以这里测的是**结构化优先 + 关键词兜底**两层，不是"AI 链已经用上了"。
+    """
+    from app.services.ai_knowledge import knowledge_for_error
+
+    # 文案故意写成**无关**的，逼它必须靠 origin 分派
+    block = knowledge_for_error("[render_worker_error] 某段无关文案", origin=origin)
+    assert block, f"origin={origin} 没有命中"
+    assert must in block, f"origin={origin} 分派到了错的块：{block[:100]}"
+
+
+def test_knowledge_for_error_falls_back_to_keywords_without_origin() -> None:
+    """反方向：没有 origin（历史错误 / 从日志贴进来的）时仍靠关键词兜底。"""
+    from app.services.ai_knowledge import knowledge_for_error
+
+    block = knowledge_for_error(
+        "[render_worker_error] 渲染子进程启动失败（RuntimeError: db_url is required）"
+        "。这是**部署/启动环境**问题，不是模板问题"
+    )
+    assert block and "不是模板的问题" in block
