@@ -7,6 +7,7 @@ require_member_strict（公开项目访客不可写）；所有资源都限定�
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Annotated, Any, Literal
 
@@ -477,7 +478,12 @@ async def test_jsonpath(
     except (JsonPathLexerError, JsonPathParserError, Exception):
         raise AppError(ErrorCode.BAD_REQUEST, f"非法 JSONPath：{body.path}")
     try:
-        values = [m.value for m in expr.find(data)]
+        # ⚠️ 丢线程（第 25 轮"派生可执行物"排查）：JSONPath 也是用户输入派生的
+        # 执行物 —— `$..*` 在 1MB 样例上会明显占 CPU。它不是正则（无回溯爆炸），
+        # 但仍不该在事件循环里跑。
+        values = await asyncio.to_thread(
+            lambda: [m.value for m in expr.find(data)]
+        )
     except Exception as e:
         raise AppError(ErrorCode.BAD_REQUEST, f"求值失败：{e}")
     hint = None
