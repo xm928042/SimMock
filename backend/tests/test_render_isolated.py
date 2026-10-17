@@ -164,3 +164,24 @@ def test_isolated_ctx_is_equivalent_to_in_process(tpl: str, is_json: bool) -> No
         f"  in-process: {err_in} {in_process!r}\n"
         f"  isolated:   {err_iso} {isolated!r}"
     )
+
+
+def test_unpicklable_payload_is_a_structured_error() -> None:
+    """payload 不可序列化时必须是**结构化错误**，不能抛裸 `PicklingError`/`TypeError`。
+
+    ⚠️ `conn.send` 用的是 pickle：`vars` 里若混进不可 pickle 的值（Lock / lambda /
+    连接对象…）会抛裸异常 → 逃出 `mock_entry` 的 `except TemplateRenderError` →
+    裸 500 且不写调用日志。实际难触发（`vars` 来自数据库、都是普通值），但同一类洞要收口。
+    """
+    import threading
+
+    ctx = _ctx()
+    ctx["vars"] = {"interface": {"bad": threading.Lock()}, "global": {}}
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": '{"a": 1}', "is_json_mode": True, "ctx": ctx})
+    assert ei.value.code == "render_worker_error"
+    # worker 没被这次失败带走
+    out = ri.render_isolated(
+        {"template": '{"a": "${1+1}"}', "is_json_mode": True, "ctx": _ctx()}
+    )
+    assert json.loads(out) == {"a": 2}

@@ -159,7 +159,19 @@ def render_isolated(payload: dict[str, Any]) -> str:
         if not worker.alive():
             worker.restart()
         try:
-            worker.conn.send(payload)
+            try:
+                worker.conn.send(payload)
+            except Exception as e:  # noqa: BLE001 —— 含 PicklingError / TypeError
+                # ⚠️ **payload 不可序列化也要结构化**（2026-10-17 自查）：`conn.send` 用的是
+                # pickle，`vars` 里若混进不可 pickle 的值（Lock / lambda / 连接对象…）会抛
+                # 裸 `PicklingError`/`TypeError` → 逃出 `mock_entry` 的
+                # `except TemplateRenderError` → 裸 500 且不写调用日志。
+                # 实际难触发（`vars` 来自数据库、都是普通值），但这是同一类洞，一并收口。
+                raise TemplateRenderError(
+                    "render_worker_error",
+                    f"渲染参数无法传给渲染进程（{type(e).__name__}）："
+                    "数据银行变量里可能有不可序列化的值。",
+                ) from None
             if not worker.conn.poll(RENDER_HARD_TIMEOUT_S):
                 # ⚠️ **到点就 kill** —— 这是与线程池的本质区别：线程杀不掉，进程可以。
                 logger.error(
