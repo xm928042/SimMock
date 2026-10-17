@@ -52,6 +52,7 @@ _POOL_GET_TIMEOUT_S = 4.0
 
 def _worker_main(conn) -> None:
     """子进程主循环：编译缓存 + 逐条求值。只做求值，不碰 DB/网络。"""
+    import os
     import re
 
     cache: dict[tuple[str, int], Any] = {}
@@ -74,6 +75,14 @@ def _worker_main(conn) -> None:
 
     while True:
         try:
+            # ⚠️ 第 26 轮 P3-8：父进程正常退出时管道给 EOF，但**被 SIGKILL**
+            # 或管道 fd 被继承给别人时，`recv` 会永久阻塞 —— 子进程变孤儿，
+            # 占着内存与一个 CPU 核空转（下次启动再多一个）。所以用带超时的
+            # `poll`，超时后自查 ppid（1 = 被 launchd/init 收养 = 父已死）。
+            if not conn.poll(5.0):
+                if os.getppid() == 1:
+                    return
+                continue
             payload = conn.recv()
         except (EOFError, OSError):
             return
@@ -204,7 +213,6 @@ def _ensure_pool() -> queue.Queue:
 
 
 def _release(worker: _Worker) -> None:
-    pool = _free
     if worker.broken:
         worker.close()
         with _lock:
@@ -224,12 +232,28 @@ def _release(worker: _Worker) -> None:
                     fresh.close()
                     return
                 _all_workers.append(fresh)
-                cur = _free
-            if cur is not None:
-                cur.put(fresh)
+                # ⚠️ 第 26 轮 P3-9：`put` 必须在**同一临界区**里 —— 原来先读
+                # `_free` 再在锁外 put，期间若 `_free` 被替换（关闭/重建），
+                # 新 worker 就被塞进一个没人再取的队列 = 池静默少一个。
+                if _free is not None:
+                    _free.put(fresh)
         return
-    if pool is not None:
-        pool.put(worker)
+    # ⚠️ 健康归还也必须**在锁内重读** `_free`（第 26 轮 P3-9 的同一类竞态）：
+    # 原来函数开头缓存 `pool = _free`，期间若池被关闭（`_shutting_down` /
+    # `_free = None`）或重建，worker 就被塞进一个没人再取的队列 —— 池静默
+    # 少一个，之后每次调用都要等满 `_POOL_GET_TIMEOUT_S`。
+    with _lock:
+        # 只看 `_free` 是否还在：`shutdown()` 之后 `_free is None` → 这里销毁；
+        # 而**再次调用** `regex_eval` 会经 `_ensure_pool` 建新池（测试与热重启
+        # 都依赖这个语义），所以不能拿 `_shutting_down` 当"永远关闭"的判据。
+        pool = _free
+        if pool is not None:
+            pool.put(worker)
+            return
+        if worker in _all_workers:
+            _all_workers.remove(worker)
+    # 关闭竞态：池已拆，销毁这个 worker（close 会 kill+join，不能持锁做）。
+    worker.close()
 
 
 def _eval_one(item: dict[str, Any]) -> dict[str, Any]:

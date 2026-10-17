@@ -276,8 +276,12 @@ def test_adjacent_template_params_are_rejected_and_bounded():
     with _pytest.raises(ValueError):
         validate_template_path("/{a}{b}")
     validate_template_path("/{a}/{b}")            # 有字面量分隔 → 放行
-    # 存量炸弹：子进程硬超时（不再冻事件循环）
+    # 存量炸弹：子进程硬超时（不再冻事件循环）。
+    # ⚠️ 输入**必须以 `/` 开头**（第 26 轮审计 P2-3）：原来用 `"a"*61`，生成的
+    # `^/(?P<p0>[^/]+)…$` 在第一个字面量就失败 —— 旧实现也是 0.14ms 返回，
+    # 这条守卫因此是**假绿**（换回进程内实现照样通过）。
     bomb = "/" + "".join("{p%d}" % i for i in range(8))
+    sub = "/" + "a" * 60 + "/"          # 尾随 `/` 让所有切分都失败 → 指数回溯
     t0 = time.perf_counter()
-    assert _match_template(bomb, "a" * 61) is None
+    assert _match_template(bomb, sub) is None
     assert time.perf_counter() - t0 < 2.0, "模板炸弹没有被硬超时中止"

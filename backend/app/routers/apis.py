@@ -11,6 +11,9 @@
 权限：项目 owner 或 member（与 require_member 一致）。
 """
 
+import asyncio
+import logging
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -51,6 +54,8 @@ from app.services.mock_router import (
 )
 from app.services.recycle import dump_api_full
 from app.utils.pagination import MAX_PAGE, page_offset
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -108,7 +113,10 @@ async def create_api(
 ) -> Api:
     """创建 API。"""
     await _validate_directory(session, project.id, body.directory_id)
-    _validate_path_for_match_type(body.match_type, body.path)
+    # 第 26 轮 P1-2：regex 分支内含试跑（同步 spawn ~0.4s），不能留在事件循环里。
+    await asyncio.to_thread(
+        _validate_path_for_match_type, body.match_type, body.path
+    )
 
     api = Api(
         project_id=project.id,
@@ -176,23 +184,34 @@ async def shadow_preview(
         return []
     matcher = _match_contains if new_mt == "contains" else _match_regex
     new_w = _MATCH_TYPE_WEIGHT.get(new_mt, 0)
-    # ⚠️ 上限 + 丢线程（第 25 轮 P2-5 / P1-1）：正则求值在子进程里但 `poll` 是同步的，
+    # ⚠️ 丢线程（第 25 轮 P1-1）：正则求值在子进程里但 `poll` 是同步的，
     # 在事件循环里逐行调会把一次预览放大成 N × 250ms。
-    import asyncio
+    #
+    # 第 26 轮 P3-5：原来是**先截断再过滤** —— 第 201 条起真正会被吞的接口
+    # 永远不出现在告警里（用户以为安全）。改成先过滤、后截断**结果**，并给
+    # 扫描一个墙钟预算：regex 每条最坏 250ms，2000 条就是 500s，所以按时间
+    # 停而不是按条数停。截断必须可观测（返回体里没法带，至少打 warning）。
+    _MAX_PREVIEW_OUT = 200
+    _SCAN_BUDGET_S = 2.0
 
-    _MAX_PREVIEW_ROWS = 200
-    if len(rows) > _MAX_PREVIEW_ROWS:
-        rows = rows[:_MAX_PREVIEW_ROWS]
+    def _shadow() -> tuple[list, bool]:
+        out: list = []
+        deadline = time.monotonic() + _SCAN_BUDGET_S
+        for a in rows:
+            if time.monotonic() > deadline:
+                return out[:_MAX_PREVIEW_OUT], True
+            if _MATCH_TYPE_WEIGHT.get(a.match_type, 0) > new_w:
+                continue
+            if matcher(new_path, a.path) is not None:
+                out.append(a)
+        return out[:_MAX_PREVIEW_OUT], len(out) > _MAX_PREVIEW_OUT
 
-    def _shadow() -> list:
-        return [
-            a
-            for a in rows
-            if _MATCH_TYPE_WEIGHT.get(a.match_type, 0) <= new_w
-            and matcher(new_path, a.path) is not None
-        ]
-
-    out = await asyncio.to_thread(_shadow)
+    out, truncated = await asyncio.to_thread(_shadow)
+    if truncated:
+        logger.warning(
+            "覆盖预览已截断（project=%s method=%s 扫描 %d 条，结果上限 %d）",
+            project.id, method, len(rows), _MAX_PREVIEW_OUT,
+        )
     return [ApiRead.model_validate(a) for a in out]
 
 
@@ -304,7 +323,9 @@ async def update_api(
     new_match_type = body.match_type or api.match_type
     new_path = body.path or api.path
     if body.match_type or body.path:
-        _validate_path_for_match_type(new_match_type, new_path)
+        await asyncio.to_thread(
+            _validate_path_for_match_type, new_match_type, new_path
+        )
 
     snapshot_before = ApiRead.model_validate(api).model_dump(mode="json")
     for field, value in body.model_dump(exclude_unset=True).items():

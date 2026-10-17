@@ -526,3 +526,74 @@ async def test_startup_audit_lists_rejected_regex_paths(session):
     paths = [b[2] for b in bad]
     assert "/(?:a+a)+" in paths
     assert "/u/(?P<id>\\d+)" not in paths
+
+
+@pytest.mark.asyncio
+async def test_shadow_preview_scans_past_first_200(session):
+    """第 26 轮 P3-5：**先过滤再截断**。
+
+    旧实现先 `rows[:200]` 再过滤 —— 第 201 条起真正会被吞的接口永远不出现在
+    告警里，用户看着空清单以为安全。这里把唯一会命中的那条排在最后
+    （按 path 排序 `/zzz-last` 在所有 `/aNNN` 之后）。
+    """
+    from app.models.api import Api
+    from app.models.project import Project
+    from app.models.user import User
+    from app.security import hash_password
+
+    u = User(username="alice", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="shadow201", name="shadow201", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    rows = [
+        Api(project_id=p.id, method="GET", path=f"/a{i:03d}", match_type="contains")
+        for i in range(205)
+    ]
+    rows.append(Api(project_id=p.id, method="GET", path="/zzz-last",
+                    match_type="contains"))
+    session.add_all(rows)
+    await session.commit()
+    await session.refresh(rows[0])
+
+    paths = await _shadow_get(
+        p, rows[0], {"path": "zzz", "match_type": "contains"}
+    )
+    assert "/zzz-last" in paths
+
+
+@pytest.mark.asyncio
+async def test_startup_audit_lists_adjacent_template_params(session):
+    """第 26 轮 P3-4：启动体检与保存期判据同口径。
+
+    `{a}{b}` 相邻参数会让生成的正则指数回溯（第 25 轮 P0-1），保存入口已拒；
+    但**存量**（或绕过入口写入的数据）只能靠启动体检列出来。旧体检只查
+    `match_type == "regex"` 的 `ensure_safe_regex`，看不见参数布局。
+    """
+    from app.main import audit_existing_regexes
+    from app.models.api import Api
+    from app.models.project import Project
+    from app.models.user import User
+    from app.security import hash_password
+
+    u = User(username="audit-tpl", password_hash=hash_password("p"))
+    session.add(u)
+    await session.commit()
+    await session.refresh(u)
+    p = Project(code="audit-tpl", name="audit-tpl", owner_id=u.id)
+    session.add(p)
+    await session.commit()
+    await session.refresh(p)
+    session.add(Api(project_id=p.id, method="GET", path="/x/{a}{b}",
+                    match_type="template"))
+    session.add(Api(project_id=p.id, method="GET", path="/ok/{id}",
+                    match_type="template"))
+    await session.commit()
+
+    bad = await audit_existing_regexes(session)
+    sources = {(b[0], b[2]) for b in bad}
+    assert ("api.path(template)", "/x/{a}{b}") in sources
+    assert ("api.path(template)", "/ok/{id}") not in sources

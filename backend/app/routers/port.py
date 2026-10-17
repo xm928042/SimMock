@@ -12,6 +12,8 @@ OpenAPI 3 / Postman Collection 的导入将在 M14 / M15 单独迭代。
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 from typing import Annotated, Any
 
@@ -553,6 +555,12 @@ async def _execute_import(
     apis_overwritten = 0
     examples_created = 0
     warnings: list[str] = []
+    # 第 26 轮 P1-2：试跑是同步 spawn（~0.4s/条），一次导入可能带成百上千条
+    # matches 正则 —— 不设总量上限就把导入变成几分钟的冻结。超预算的部分
+    # 退化成**只做静态检查**并写进 warnings（运行时 regex_isolated 仍有
+    # 子进程硬超时兜底，不是"完全不设防"）。
+    trial_budget = [60]
+    trial_skipped = [False]
     # REQ-045：目标项目现有操作 id，用于标记引用缺失的前置步骤
     from app.models.bank_operation import BankOperation
 
@@ -700,11 +708,20 @@ async def _execute_import(
                     f"example 「{ex_raw.get('name') or '默认响应'}」字段不合法：{loc}",
                 )
             # matches 正则落库校验（与创建/更新接口同规则，R2 红队 D1）
+            use_trial = trial_budget[0] > 0
+            if not use_trial and not trial_skipped[0]:
+                trial_skipped[0] = True
+                warnings.append(
+                    "导入包内 matches 正则过多：超出部分的灾难性回溯试跑已跳过"
+                    "（运行时仍有子进程硬超时兜底）"
+                )
             try:
-                validate_match_regexes(
+                trial_budget[0] -= await asyncio.to_thread(
+                    validate_match_regexes,
                     ex_validated.match_headers, ex_validated.match_query,
                     ex_validated.match_body, ex_validated.match_path_params,
                     where=f"导入响应「{ex_validated.name or '默认响应'}」",
+                    trial=use_trial,
                 )
             except ValueError as e:
                 raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e

@@ -55,9 +55,33 @@
 
 - `/template/preview` 的变量引用提取、`_walk_validate` 的 JSON 解析仍在父进程
   （有长度上限 1MB / 512KB，线性）。
-- capture 的保存期只有静态判据（试跑要进 pydantic 校验器，会阻塞请求解析）。
 - 超大文档的 capture 有界返回 `[]`（`finditer` 被 250ms 超时截断）。
 - `regex_isolated` 的 `shutdown()` 未接 lifespan（仅测试调用）。
+- **候选匹配仍是 N 次 IPC**：200 个候选 = 200 次 `regex_eval`（第 26 轮 P2-5，
+  实测每轮 ~0.2ms，最坏 40ms，可接受；合并成一次批处理留待需要时做）。
+- **`to_thread` 用的是默认执行器**：`/mock` 高峰时正则等待会与其他 `to_thread`
+  抢那 32 个线程（第 26 轮 P2-4）。不冻 loop，只是排队；需要时再换专用有界池。
+
+### 1.6 第 26 轮审计修复（2026-10-17，本轮）
+
+| 编号 | 问题（实测） | 修法 |
+|---|---|---|
+| P0-1 | `select_example` 同步调用，5 条存量 matches 炸弹一次请求冻 **6.51s** | `asyncio.to_thread` |
+| P1-1 | bank 的 `capture_values`/`split_captures` 在 loop 里等子进程；`a*aa*b` 可直接存 | 全部 `to_thread`；create/update 补**试跑**（`validate_capture_regexes`） |
+| P1-2 | 保存期试跑同步阻塞（~0.4s/条）；导入可带成百上千条 | 试跑 `to_thread`；导入设 60 条总量预算，超出退化为静态检查并写 `warnings` |
+| P2-1 | 候选查询无 `ORDER BY`，截断哪 200 条不确定 | `order_by(Api.id.asc())`（早建优先，与 rank 口径一致） |
+| P2-6 | 深嵌套 XML → `RecursionError` 裸 500 | 捕获后按文本处理 + warning |
+| P3-1 | `[^/]` 在 3.13 解析成 `NOT_LITERAL`，试跑输入派生失效 | 补 `NOT_LITERAL` 分支 |
+| P3-4 | 启动体检不看 template 相邻参数 | `validate_template_path` 纳入体检 |
+| P3-5 | 覆盖预览**先截断再过滤**，第 201 条起永不告警 | 先过滤后截断 + 2s 扫描预算 + warning |
+| P3-6 | 试跑 `p.start()` 的 `OSError` 裸 500 | 转中文 `ValueError` |
+| P3-7 | 候选截断 warning 每请求一行（未认证热路径） | 同 (project, method) 60s 限流 |
+| P3-8 | 子进程孤儿（父被 SIGKILL 后 `recv` 永久阻塞） | `poll(5s)` 超时自查 `getppid()==1` 退出 |
+| P3-9 | `_release` 在锁外 put，池可能静默少一个 | 重读 `_free` 与 put 同一临界区（健康路径同改） |
+
+回归：`test_operation_save_trials_capture_regex` / `test_operation_update_trials_capture_regex` /
+`test_shadow_preview_scans_past_first_200` / `test_startup_audit_lists_adjacent_template_params`。
+前两条做了变异验证（去掉保存期试跑 → 红）；后两条同样（改回先截断 → 红；去掉 template 分支 → 红）。
 
 ### 1.6 验证命令
 

@@ -251,9 +251,19 @@ async def audit_existing_regexes(session) -> list[tuple[str, int, str, str]]:
     rows = (await session.execute(
         select(Api.id, Api.match_type, Api.path).limit(5000)
     )).all()
+    from app.schemas.api import validate_template_path
+
     for api_id, match_type, path in rows:
         if match_type == "regex":
             _check("api.path", api_id, path)
+        elif match_type == "template":
+            # ⚠️ template 的相邻参数（`{a}{b}`）同样会让生成的正则指数回溯
+            # （第 25 轮 P0-1），但 `_check` 只查 `ensure_safe_regex`，看不见
+            # 参数布局。第 26 轮 P3-4：启动体检与保存期判据同口径。
+            try:
+                validate_template_path(path)
+            except ValueError as e:
+                bad.append(("api.path(template)", api_id, path, str(e)))
 
     # 2) 操作 / 步骤里的 capture_rules
     rows = (await session.execute(

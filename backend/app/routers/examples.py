@@ -12,6 +12,7 @@
 - response_delay <= 60 秒（避免误填造成长期占用）
 """
 
+import asyncio
 from typing import Annotated, Any
 from datetime import datetime
 
@@ -164,7 +165,8 @@ async def create_example(
     await assert_member_strict(session, project, current_user)
     _reject_body_conds_on_bodiless_method(api.method, body.match_body)
     try:
-        validate_match_regexes(
+        await asyncio.to_thread(
+            validate_match_regexes,
             body.match_headers, body.match_query, body.match_body,
             body.match_path_params, where="创建响应",
         )
@@ -245,7 +247,8 @@ async def update_example(
         raise AppError(ErrorCode.BAD_REQUEST, "source 仅支持 manual / ai_apply")
     _reject_body_conds_on_bodiless_method(api.method, body.match_body)
     try:
-        validate_match_regexes(
+        await asyncio.to_thread(
+            validate_match_regexes,
             body.match_headers, body.match_query, body.match_body,
             body.match_path_params, where="更新响应",
         )

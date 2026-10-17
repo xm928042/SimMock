@@ -37,7 +37,6 @@ Example 选择：
 from __future__ import annotations
 
 import json
-import functools
 import logging
 import re
 import time
@@ -292,6 +291,11 @@ def _parse_body(body: str | None) -> tuple[Any, str]:
             return {root.tag: _xml_elem_to_value(root)}, "xml"
         except ET.ParseError:
             pass
+        except RecursionError:
+            # 深嵌套 XML（3000 层）会让 `_xml_elem_to_value` 递归爆栈 ——
+            # 它不是 ParseError，逃出去就是未认证 `/mock` 裸 500（第 26 轮 P2-6）。
+            logger.warning("XML 请求体嵌套过深，按文本处理（不参与 XML 条件匹配）")
+            return None, "text"
     if "=" in body:
         try:
             pairs = parse_qsl(body, keep_blank_values=True)
@@ -459,10 +463,16 @@ def _parse_cond(cond: Any) -> tuple[str, str]:
 _REGEX_MAX_LEN = 500
 #: 单次保存里参与试跑的 matches 条件上限（试跑 ~0.4s/条）。
 _MATCH_TRIAL_MAX = 10
+#: capture 规则的上限单独设（第 26 轮自查）：一个操作抓十几个字段是正常用法，
+#: 沿用 matches 的 10 条会误杀；32 条 × ~0.25s ≈ 8s，且已在 to_thread 里等。
+_CAPTURE_TRIAL_MAX = 32
 _REGEX_TRIAL_TIMEOUT_S = 2.0
 _MATCH_INPUT_MAX = 65536
 # 单次 matches 求值超此时长记 warning（存量灾难模式的运行时探针，只记录不改判定）
 _MATCH_SLOW_WARN_MS = 200
+#: 候选截断告警的限流表：`(project_code, method) -> monotonic 上次告警`。
+#: 未认证热路径，不能每个请求打一行（第 26 轮 P3-7）。
+_truncate_warn_at: dict[tuple[str, str], float] = {}
 # 试跑电池：刻意选取易触发回溯的长输入；合法模式毫秒级通过，灾难模式超时。
 #: ⚠️ 固定电池可被"输入形状"绕过（第 22 轮审计 P1-2）：`(?:(?:q?){16}){2}$` 用
 #: `q` 构造输入就爆炸，而电池里只有 a/0/空格/ab → 试跑全绿。所以再按**模式自身的
@@ -503,6 +513,13 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                 # 原来 `avo[0][0]` 必然抛 TypeError，被外层吞掉后返回 []，
                 # 导致"按模式字母表派生试跑输入"对字符类/`\d` 整体静默失效。
                 out.append(chr(avo[0]))
+            elif op == consts.NOT_LITERAL and isinstance(avo, int):
+                # 单字符取反类（`[^/]`）在 3.13 里解析成 `NOT_LITERAL`，不是 `IN/NEGATE`。
+                excluded_ch = chr(avo)
+                for cand in ("a", "b", "0", "/", " ", "_"):
+                    if cand != excluded_ch:
+                        out.append(cand)
+                        break
             elif op == consts.CATEGORY:
                 out.append({consts.CATEGORY_DIGIT: "0",
                             consts.CATEGORY_WORD: "a",
@@ -600,7 +617,12 @@ def _regex_trial_safe(pattern: str) -> bool:
         args=(pattern, _trial_inputs(pattern), q),
         daemon=True,
     )
-    p.start()
+    try:
+        p.start()
+    except OSError as e:
+        # 资源耗尽时 spawn 会抛 OSError —— 原来裸逃成 500（第 26 轮 P3-6）。
+        logger.warning("正则试跑子进程无法启动（%s）", type(e).__name__)
+        raise ValueError("正则安全试跑环境异常，请稍后重试") from None
     p.join(_REGEX_TRIAL_TIMEOUT_S)
     if p.is_alive():
         p.terminate()
@@ -618,11 +640,41 @@ def _regex_trial_safe(pattern: str) -> bool:
         return False
 
 
-def validate_match_regexes(*match_dicts: Any, where: str = "") -> None:
+def validate_capture_regexes(rules: Any, where: str = "") -> None:
+    """保存期给 capture 规则的 regex 补**试跑**（第 26 轮 P1-1）。
+
+    静态判据对 `a*aa*b` 放行（实测），而试跑拒绝 —— 当前成员可以直接存这种规则，
+    每次 `/run` 冻 ~0.9s。与 `validate_match_regexes` 同一道试跑闸。
+    """
+    prefix = f"{where} " if where else ""
+    checked = 0
+    for r in rules or []:
+        regex = getattr(r, "regex", None)
+        if not regex:
+            continue
+        checked += 1
+        if checked > _CAPTURE_TRIAL_MAX:
+            raise ValueError(
+                f"{prefix}捕获规则的正则条数过多（上限 {_CAPTURE_TRIAL_MAX}）"
+            )
+        var = getattr(r, "var", "?")
+        if not _regex_trial_safe(str(regex)):
+            raise ValueError(
+                f"{prefix}捕获规则 {var} 的正则存在灾难性回溯风险，已拒绝"
+                "（换等价写法，或减小重复次数）"
+            )
+
+
+def validate_match_regexes(
+    *match_dicts: Any, where: str = "", trial: bool = True
+) -> int:
     """校验若干 match 字典里的 matches 正则，不合法抛 ValueError。
 
     - 非 matches 算子不看；空字典/None 跳过（部分更新场景）。
     - 非法正则 / 超长（>500）/ 试跑超时（灾难性回溯）一律拒绝。
+    - `trial=False` 只做静态检查（批量导入的降级路径，见 port.py 的
+      总量预算；运行时仍有 regex_isolated 的子进程硬超时兜底）。
+    - 返回**实际试跑**的条数，供调用方扣总量预算。
     """
     prefix = f"{where} " if where else ""
     checked = 0
@@ -646,10 +698,11 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> None:
                 re.compile(v)
             except re.error as e:
                 raise ValueError(f"{prefix}匹配条件 {k} 正则非法：{e}") from e
-            if not _regex_trial_safe(v):
+            if trial and not _regex_trial_safe(v):
                 raise ValueError(
                     f"{prefix}匹配条件 {k} 正则存在灾难性回溯风险，已拒绝（换等价写法，如用 contains 或收紧量词）"
                 )
+    return checked if trial else 0
 
 
 def _example_match_score(
@@ -823,12 +876,16 @@ async def match_request(
         return None
 
     # 项目下 method 匹配的全部 API（一次查清，避免在循环里 N 次查询）
+    # ⚠️ **显式 ORDER BY**（第 26 轮 P2-1）：没有它时"截断到前 200 条"截的是
+    # 数据库返回顺序 —— 同一份数据在两种索引/两种 MySQL 版本下可能不同，用户会
+    # 看到"昨天能命中的接口今天 404"。按 id 升序 = 早建的先参与匹配，与
+    # `_rank_key` 的"早创建优先"口径一致。
     candidates = list(
         (
             await session.execute(
-                select(Api).where(
-                    Api.project_id == project.id, Api.method == method
-                )
+                select(Api)
+                .where(Api.project_id == project.id, Api.method == method)
+                .order_by(Api.id.asc())
             )
         ).scalars().all()
     )
@@ -837,11 +894,20 @@ async def match_request(
     # 极端情况（成员建几千条 API）会把一次请求放大成 N × 250ms。
     _MAX_MATCH_CANDIDATES = 200
     if len(candidates) > _MAX_MATCH_CANDIDATES:
-        logger.warning(
-            "候选接口 %d 超过上限 %d，只匹配前 %d 条（project=%s method=%s）",
-            len(candidates), _MAX_MATCH_CANDIDATES, _MAX_MATCH_CANDIDATES,
-            project.code, method,
-        )
+        # 告警限流（第 26 轮 P3-7）：这是**未认证**热路径，几千条候选的项目每个
+        # 请求都打一行 WARNING 会把日志刷爆（还会被当成攻击面）。同 (project, method)
+        # 每 60s 最多一行；被丢掉的那部分靠这个计数仍可审计。
+        _key = (project.code, method)
+        _now = time.monotonic()
+        if _now - _truncate_warn_at.get(_key, 0.0) >= 60.0:
+            _truncate_warn_at[_key] = _now
+            if len(_truncate_warn_at) > 256:
+                _truncate_warn_at.clear()
+            logger.warning(
+                "候选接口 %d 超过上限 %d，只匹配前 %d 条（project=%s method=%s）",
+                len(candidates), _MAX_MATCH_CANDIDATES, _MAX_MATCH_CANDIDATES,
+                project.code, method,
+            )
         candidates = candidates[:_MAX_MATCH_CANDIDATES]
 
     def _match_all() -> list[tuple[Api, dict[str, str]]]:
@@ -871,7 +937,11 @@ async def match_request(
             )
         ).scalars().all()
     )
-    chosen = select_example(examples, headers, query, body, path_params)
+    # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的 `matches`
+    # 条件求值（子进程，但 `conn.poll` 同步）—— 5 条存量炸弹条件一次请求冻 6.5s。
+    chosen = await asyncio.to_thread(
+        select_example, examples, headers, query, body, path_params
+    )
     if chosen is None:
         # 命中了接口但没有可用 example：返回 example=None 的结果，
         # 让路由器区分「未命中接口」与「未命中响应模板」两种场景。

@@ -55,11 +55,12 @@ from app.schemas.bank import (
     VariableRead,
     VariableUpdate,
 )
-from app.services.secret_box import encrypt_secret
+from app.services.mock_router import validate_capture_regexes
 from app.services.project_var_writeback import (
     serialize_write_value,
     upsert_project_writes,
 )
+from app.services.secret_box import encrypt_secret
 from app.services.step_runner import (
     apply_capture_regex,
     capture_values,
@@ -495,7 +496,9 @@ async def test_jsonpath(
         # 两处各写一遍必然漂移；AppError 由全局异常处理转成对应响应码。
         # label="测试"：默认前缀 capture_rules[] 在此语境错位（用户只是在测
         # 变量，并没有在配捕获规则），规格 §8 要求文案面向用户。
-        values = apply_capture_regex(values, body.regex, "", label="测试")
+        values = await asyncio.to_thread(
+            apply_capture_regex, values, body.regex, "", "测试"
+        )
         if not values:
             hint = missing_literal_hint(body.regex, raw_values) or None
     return JsonPathTestResult(values=values, hint=hint)
@@ -597,6 +600,13 @@ async def create_operation(
     已按规则不查个人级，所以「谁有权把这个项目配置指向某个预设」只剩这一问
     ——没它，一个无个人授权的普通成员就能建一条指向预设的操作，再经对所有人
     开放的 mock 调用把预设数据暴露出去。"""
+    if getattr(payload, "capture_rules", None):
+        try:
+            await asyncio.to_thread(
+                validate_capture_regexes, payload.capture_rules, "操作"
+            )
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e))
     if payload.is_write is None:
         raise AppError(ErrorCode.BAD_REQUEST, "写入开关只接受 true 或 false")
     _validate_operation_payload(
@@ -625,6 +635,13 @@ async def update_operation(
 ):
     """改操作。编辑闸语义与 create_operation 逐字一致（项目级 + 个人级）。"""
     op = await _get_project_operation(session, project, op_id)
+    if getattr(payload, "capture_rules", None):
+        try:
+            await asyncio.to_thread(
+                validate_capture_regexes, payload.capture_rules, "操作"
+            )
+        except ValueError as e:
+            raise AppError(ErrorCode.BAD_REQUEST, str(e))
     data = payload.model_dump(exclude_unset=True)
     if "is_write" in data and data["is_write"] is None:
         raise AppError(ErrorCode.BAD_REQUEST, "写入开关只接受 true 或 false")
@@ -807,7 +824,9 @@ async def run_operation(
         # binary / form-data 的文件字段就取不到资产字节（0047）。直接调的那一版
         # 会把「配了文件」静默发成空 body —— 那是本次改造最容易漏的一处。
         result = await execute_operation(op, None, None, session=session)
-    capture = capture_values(result, op.capture_rules)
+    # 第 26 轮 P1-1：`regex_isolated` 把正则求值放进了子进程，但父进程的
+    # `conn.poll` 仍是同步等待 —— 不丢线程就还是在事件循环里等。
+    capture = await asyncio.to_thread(capture_values, result, op.capture_rules)
     # 写回变量：两件事各由调用方决定（spec §5.2 的 4 路径矩阵）——
     #   ① api_id 非 None 才写接口级变量（带了 api 上下文 = 这个捕获有所属接口）；
     #   ② write_project_vars 才写全局变量（缺省 false，见 OpRunRequest 的说明）。
@@ -880,7 +899,9 @@ async def _write_project_vars(
     # split_captures 的第二个返回值与第一个同内容（内存桶 vs 落库桶），这里用
     # 不上 —— 故意不优化掉：口径必须与 mock 链路同源，自己过滤规则就是第二份真相。
     # 迁移 0051 已把存量 scope=project 逐行改名成 global。
-    _, iface_values, global_values = split_captures(op.capture_rules, result)
+    _, iface_values, global_values = await asyncio.to_thread(
+        split_captures, op.capture_rules, result
+    )
     # 🚨 None **必须在这里滤掉**（spec §5.1 裁决 3 的第三处滤除点，2026-10-14 一期
     # 返工）：`split_captures`/`capture_values` 对**零命中**的规则给的是
     # `{name: None}`（不是"没有这一项"），下面组 writes 时不过滤就等于：一条语法
@@ -1034,7 +1055,7 @@ async def preview_operation(
             # 界面报错」。所以坏正则在 schema 层（CaptureRule._check_regex
             # 同时查 ReDoS 与可编译性）就 422，压根走不到这里。
             # 运行期的「正则非法」400 仍保留：存量脏数据还会走到。
-            capture = capture_values(result, rules)
+            capture = await asyncio.to_thread(capture_values, result, rules)
             return PreviewResult(
                 op_type=body.op_type, result=result,
                 capture=capture, need_confirm=False)
@@ -1095,7 +1116,7 @@ async def preview_operation(
     # 逃成 500 —— 编辑器里点「试运行」永远跑不了这两种格式，且报的是句废话。
     result = await execute_operation(
         op_fields, datasource, body.request_ctx or None, session=session)
-    capture = capture_values(result, rules)
+    capture = await asyncio.to_thread(capture_values, result, rules)
     return PreviewResult(
         op_type=body.op_type, result=result, capture=capture)
 

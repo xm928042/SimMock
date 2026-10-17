@@ -963,3 +963,62 @@ def test_capture_values_hit_unchanged():
         {"username": "viewer1"},
         [{"var": "u", "path": "$.username", "regex": r"^v([a-z]+[0-9])$"}],
     ) == {"u": "iewer1"}
+
+
+# ---- 保存期试跑：静态判据放行的模式，落库前必须真的跑一次（第 26 轮 P1-1） ----
+
+async def test_operation_save_trials_capture_regex(session):
+    """`a*aa*b` 过静态体检，但试跑 2s 超时 → 保存入口必须 400。
+
+    背景（实测）：这条模式在存量 5 条规则上让一次 `/run` 冻 ~0.9s；静态判据
+    对它放行（"没有嵌套"），所以只能靠试跑。若这条测试变红，说明保存入口
+    又把"跑一次"丢了 —— 用户在界面上能直接存进一条每次运行都冻一下的规则。
+    """
+    _, p = await _seed(session, "captrial")
+    async with _client() as c:
+        r_bad = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "坏正则", "op_type": "http_request",
+                "http_method": "GET", "http_url": "https://example.com/x",
+                "capture_rules": [{"var": "v", "path": "$.a", "regex": "a*aa*b"}],
+            },
+        )
+        # 同一入口的合法模式不得被误杀（试跑只拒绝"跑不完"的）
+        r_ok = await c.post(
+            f"/api/v1/projects/{p.id}/bank-operations",
+            headers=_bearer("alice"),
+            json={
+                "name": "好正则", "op_type": "http_request",
+                "http_method": "GET", "http_url": "https://example.com/x",
+                "capture_rules": [
+                    {"var": "v", "path": "$.a", "regex": r"Bearer\s+(\w+)"}
+                ],
+            },
+        )
+    assert r_bad.status_code == 400, r_bad.text
+    assert "灾难性回溯" in r_bad.text and "v" in r_bad.text
+    assert r_ok.status_code == 201, r_ok.text
+
+
+async def test_operation_update_trials_capture_regex(session):
+    """更新入口与创建入口同口径（漏一处就能先建后改绕过）。"""
+    from app.models.bank_operation import BankOperation
+
+    _, p = await _seed(session, "captrial2")
+    op = BankOperation(
+        project_id=p.id, name="op", op_type="http_request",
+        http_method="GET", http_url="https://example.com/x", capture_rules=[],
+    )
+    session.add(op)
+    await session.commit()
+    await session.refresh(op)
+    async with _client() as c:
+        r = await c.put(
+            f"/api/v1/projects/{p.id}/bank-operations/{op.id}",
+            headers=_bearer("alice"),
+            json={"capture_rules": [{"var": "v", "regex": "a*aa*b"}]},
+        )
+    assert r.status_code == 400, r.text
+    assert "灾难性回溯" in r.text
