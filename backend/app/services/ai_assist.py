@@ -39,6 +39,7 @@ from app.template.errors import TemplateRenderError
 from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import find_unknown_directives, render_json
 from app.template.sandbox import find_syntax_error
+from app.services.render_isolated import render_isolated
 from app.services.ai_knowledge import (
     function_names_line,
     knowledge_for_error,
@@ -1094,11 +1095,15 @@ def _extract_template_payload(text: str, mode: str = "json") -> dict[str, str]:
             "explain": "", "syntax_notes": []}
 
 
-def _build_validation_context(
+def _validation_ctx_payload(
     context: dict[str, Any] | None, sample_vars: dict[str, Any] | None,
     faker_locale: str | None = None,
 ) -> dict[str, Any]:
-    """本地试运行的请求上下文。
+    """AI 自验证渲染的**原料** —— 全是普通数据，可跨进程 pickle。
+
+    ⚠️ **单一真源**（2026-10-17 跨会话复核的同一教训）：`_build_validation_context`
+    与子进程重建**都从这里派生**，不许各写一份 —— 两份手抄时删掉其中一边一个字段，
+    预览与真跑就会静默分叉（`mock.py` 的 `_ctx_payload` 已经栽过一次）。
 
     `faker_locale` 必须能**显式**传入：不传就用 `DEFAULT_LOCALE`，而生产链路
     用的是 `project.faker_locale`。两者不一致时，预览通过、线上失败
@@ -1108,7 +1113,7 @@ def _build_validation_context(
     body = context.get("body")
     if isinstance(body, (dict, list)):
         body = json.dumps(body, ensure_ascii=False)
-    return build_default_context(
+    return dict(
         method=context.get("method") or "GET",
         path=context.get("path") or "/",
         headers=context.get("headers") or {},
@@ -1118,6 +1123,16 @@ def _build_validation_context(
         client_ip="127.0.0.1",
         vars=sample_vars or {},
         faker_locale=faker_locale,
+    )
+
+
+def _build_validation_context(
+    context: dict[str, Any] | None, sample_vars: dict[str, Any] | None,
+    faker_locale: str | None = None,
+) -> dict[str, Any]:
+    """本地试运行的请求上下文（进程内版本，从 `_validation_ctx_payload` 派生）。"""
+    return build_default_context(
+        **_validation_ctx_payload(context, sample_vars, faker_locale=faker_locale)
     )
 
 
@@ -2176,20 +2191,33 @@ def validate_template(
     `faker_locale` 透传到上下文：不传用 DEFAULT_LOCALE，与生产
     （`project.faker_locale`）可能不一致（2026-10-15 审计 B3）。
     """
-    ctx = _build_validation_context(context, sample_vars, faker_locale=faker_locale)
+    # ⚠️ **在子进程里渲染**（2026-10-17 第 15 轮审计实测）：原先这里是进程内
+    #    `render_json`，跑在**事件循环线程**上 —— `${request.json.a ** request.json.b}`
+    #    （sample body 里 a/b 是大数）实测 **20 s 未返回** → 整个后端事件循环冻结，
+    #    所有用户一起卡。真跑链已经隔离，AI 自验证链漏了。
+    payload = _validation_ctx_payload(context, sample_vars, faker_locale=faker_locale)
+    # ⚠️ **json 模式要先自己判 JSON 合法性**：子进程走的是
+    #    `render_body_with_fallback`，它对非法 JSON 会**回退到 text 渲染**
+    #    （那是真跑链的正确语义），而校验器的语义是**判失败**
+    #    （"模板不是合法 JSON"）。不做这一步，非法 JSON 会变成 `ok=True`
+    #    —— 预览绿、上线 500（第 15 轮自查实测：`validate_template('not json',
+    #    'json', {})` 曾返回 `(True, 'not json at all', None)`）。
+    if mode == "json":
+        try:
+            json.loads(template)
+        except json.JSONDecodeError as e:
+            return False, None, f"模板不是合法 JSON：{e}"
     try:
-        if mode == "json":
-            try:
-                out = render_json(template, ctx)
-            except TemplateRenderError as e:
-                if e.code == "json_parse_error":
-                    # 不是合法 JSON → 也许用户要的是文本；按 json 模式直接判失败
-                    return False, None, f"模板不是合法 JSON：{e}"
-                raise
-        else:
-            out = render_text(template, ctx)
+        out = render_isolated({
+            "template": template,
+            "is_json_mode": mode == "json",
+            "ctx": payload,
+        })
         return True, out, None
     except TemplateRenderError as e:
+        if mode == "json" and e.code == "json_parse_error":
+            # 不是合法 JSON → 也许用户要的是文本；按 json 模式直接判失败
+            return False, None, f"模板不是合法 JSON：{e}"
         return False, None, f"[{e.code}] {e}"
     except Exception as e:  # noqa: BLE001 —— 校验器把一切异常转为可回喂的错误信息
         return False, None, f"{type(e).__name__}: {e}"
@@ -3146,15 +3174,29 @@ async def assist(
         # 强校验：渲染前 lint 高发语法错误。双点号（request..）为确定性
         # 错误（模板语法中永远非法、27+ 轮实测唯一合理解释是漏写 json），
         # 自动修正后继续渲染——用户批准的 A 方案（2026-09-01）
-        lint_err = lint_template(last_template or "", mode=mode)
+        # ⚠️ **`to_thread`**（第 15 轮自查）：`lint_template` 内部走
+        #    `find_syntax_error` → `compile_expression`，而 **Jinja 在编译期做常量折叠
+        #    —— 它真的会执行表达式**（实测 `'a' * (10**8 if true else 1)` 峰值 457 MB，
+        #    闸只拦住了字面量那一族，`if/过滤器/下标` 包装的仍然放行）。
+        #    它是 `assist()` 的**第一个**检查点、且是同步调用 —— 不卸载的话，
+        #    一个编译期折叠就能把事件循环占住（这正是真跑链刚修掉的那一类）。
+        #    注意：`to_thread` 只能保证**事件循环不冻**，杀不掉卡住的线程；
+        #    真正的硬界要等 `lint` 也进子进程（未做，见报告）。
+        lint_err = await _asyncio.to_thread(lint_template, last_template or "", mode=mode)
         if lint_err and "lint_request_double_dot" in lint_err:
             last_template = normalize_template(last_template)
-            lint_err = lint_template(last_template, mode=mode)  # 复检（引号等其他形态仍拦）
+            lint_err = await _asyncio.to_thread(lint_template, last_template, mode=mode)  # 复检
         if lint_err:
             ok, sample_output, err = False, None, lint_err
         else:
-            ok, sample_output, err = validate_template(
-                last_template, mode, context, sample_vars, faker_locale=faker_locale
+            # ⚠️ **必须 `to_thread`**（第 15 轮自查）：`validate_template` 现在在**子进程**
+            #    里渲染（有 10 s 硬超时可 kill），但它是**同步阻塞**的 —— 直接在 async
+            #    上下文里调会把事件循环占住最多 10 s，等于只把"无限冻结"换成"10 s 冻结"。
+            #    卸载到线程池后，事件循环在渲染期间照常服务其它请求。
+            ok, sample_output, err = await _asyncio.to_thread(
+                validate_template,
+                last_template, mode, context, sample_vars,
+                faker_locale=faker_locale,
             )
         if ok:
             if attempt_logger is not None:

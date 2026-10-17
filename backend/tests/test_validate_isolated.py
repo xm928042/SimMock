@@ -1,0 +1,87 @@
+"""`validate_template` 必须走子进程隔离（AI 自验证链的硬界）。"""
+from __future__ import annotations
+
+import pytest
+
+
+def test_validate_template_goes_through_render_isolated(monkeypatch):
+    """`validate_template` 的渲染必须在**子进程**里（有硬超时可 kill）。
+
+    回归（第 15 轮审计实测）：它在**事件循环线程**里同步 `render_json`，
+    `{"a": "${request.json.a ** request.json.b}"}`（sample body 里 a/b 是大数）
+    **20 s 未返回** → 整个后端事件循环冻结，所有用户一起卡。
+    真跑链已经隔离（`mock.py` 走 `render_isolated`），AI 自验证链漏了。
+    """
+    from app.services import ai_assist, render_isolated as ri
+
+    calls = []
+    real = ri.render_isolated
+
+    def spy(payload):
+        calls.append(payload)
+        return real(payload)
+
+    monkeypatch.setattr(ai_assist, "render_isolated", spy, raising=False)
+
+    ok, out, err = ai_assist.validate_template('{"t": "${1+1}"}', "json", {})
+    assert calls, "validate_template 没走 render_isolated —— 炸弹仍会冻住事件循环"
+    assert ok and out and '"t": 2' in out, f"渲染结果不对：ok={ok} out={out} err={err}"
+
+
+def test_validate_template_reports_json_parse_error(monkeypatch):
+    """反方向：非法 JSON 仍要给出「模板不是合法 JSON」，不能变成 worker 错误。"""
+    from app.services import ai_assist
+
+    ok, out, err = ai_assist.validate_template("not json at all", "json", {})
+    assert not ok
+    assert err and "不是合法 JSON" in err, f"错误文案变了：{err!r}"
+
+
+def test_validate_template_text_mode_still_works(monkeypatch):
+    """反方向：text 模式仍能渲染。"""
+    from app.services import ai_assist
+
+    ok, out, err = ai_assist.validate_template("hello ${1+1}", "text", {})
+    assert ok, f"text 模式失败：{err!r}"
+    assert out == "hello 2"
+
+
+def test_validate_template_ctx_payload_matches_build_context():
+    """原料必须与 `_build_validation_context` 的入参同名同值（防两链分叉）。"""
+    from app.services import ai_assist
+    from app.template.context import build_default_context
+
+    ctx_in = {"method": "POST", "path": "/x", "query": {"q": "1"},
+              "headers": {"x-a": "b"}, "body": {"a": 1}, "path_params": {"id": "7"}}
+    vars_in = {"interface": {"k": "v"}}
+    payload = ai_assist._validation_ctx_payload(ctx_in, vars_in, faker_locale="en_US")
+    built = build_default_context(**payload)
+    assert built["request"].method == "POST"
+    assert built["request"].query.get("q") == "1"
+    assert built["request"].json == {"a": 1}
+    assert built["path_params"].get("id") == "7"
+    assert built["vars"]["interface"]["k"] == "v"
+
+
+@pytest.mark.parametrize(
+    "err, must",
+    [
+        ("[render_timeout] 模板渲染超过 10s，已中止（进程已强制终止）。", "超大计算"),
+        ("[render_worker_error] 渲染进程异常退出（可能是内存不足），已重建。", "异常退出"),
+        ("[expression_error] 表达式被拒绝：重复出的列表约 100000000 个元素，太大", "过大的值"),
+        ("[expression_error] 表达式被拒绝：幂运算的结果约 133333333 位数字，太大", "过大的值"),
+    ],
+)
+def test_render_errors_have_refeed_entries(err: str, must: str) -> None:
+    """渲染类错误必须有**点对点**回喂条目，否则 AI 会往改语法的方向修。
+
+    回归（第 15 轮审计实测）：`knowledge_for_error` 对 `render_timeout` /
+    `render_worker_error` 都返回 `None`，`select_knowledge` 兜出无关的
+    「请求上下文 request.*」块 —— AI 会去改语法/改变量名，而真正该做的是
+    **把规模降下来**。
+    """
+    from app.services.ai_knowledge import knowledge_for_error
+
+    block = knowledge_for_error(err)
+    assert block, f"{err!r} 没有回喂条目 —— 会兜出无关知识块"
+    assert must in block, f"回喂条目没点对点说明病因（缺 {must!r}）：{block[:120]}"

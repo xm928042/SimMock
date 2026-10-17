@@ -325,10 +325,12 @@ def test_validate_template_branches():
     assert ok
     ok, _, err = ai_mod.validate_template('{"x": "${no_such_var}"}', "json", None)
     assert not ok and err
-    # 通用 Exception 分支：render_text 抛非 TemplateRenderError
+    # 通用 Exception 分支：渲染层抛非 TemplateRenderError。
+    # ⚠️ 实现已改：`validate_template` 现在走**子进程**（`render_isolated`，
+    #    第 15 轮：进程内渲染会让炸弹冻住事件循环 20 s）。mock 点跟着改。
     import unittest.mock as _m
 
-    with _m.patch("app.services.ai_assist.render_text", side_effect=RuntimeError("boom")):
+    with _m.patch("app.services.ai_assist.render_isolated", side_effect=RuntimeError("boom")):
         ok, _, err = ai_mod.validate_template("whatever", "text", None)
         assert not ok and "RuntimeError" in err
 
