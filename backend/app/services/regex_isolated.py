@@ -54,15 +54,17 @@ def _worker_main(conn) -> None:
     """子进程主循环：编译缓存 + 逐条求值。只做求值，不碰 DB/网络。"""
     import re
 
-    cache: dict[str, Any] = {}
+    cache: dict[tuple[str, int], Any] = {}
 
-    def _compile(pattern: str):
-        rx = cache.get(pattern)
+    def _compile(pattern: str, flags: int = 0):
+        # 键含 flags（现在恒 0；将来支持 flags 时不会命中错误缓存）
+        key = (pattern, flags)
+        rx = cache.get(key)
         if rx is None:
-            rx = re.compile(pattern)
+            rx = re.compile(pattern, flags)
             if len(cache) > 1024:
                 cache.clear()
-            cache[pattern] = rx
+            cache[key] = rx
         return rx
 
     try:
@@ -81,7 +83,7 @@ def _worker_main(conn) -> None:
         # 父进程至少能保住**它之前已完成**的那些；整批发回则一条坏全丢。
         for idx, item in enumerate(payload.get("items", [])):
             try:
-                rx = _compile(item["pattern"])
+                rx = _compile(item["pattern"], item.get("flags", 0))
                 text = item.get("text") or ""
                 kind = item.get("kind")
                 has_groups = rx.groups >= 1
@@ -169,7 +171,10 @@ _lock = threading.Lock()
 #: **运行时黑名单**（第 24 轮跨会话）：触发过超时的 pattern 记下来，TTL 内直接拒，
 #: 不再占 worker —— 否则攻击者并发打同一个病态 path 会把 2 个 worker 拖进重建循环。
 #: 漏网不是"自然概率"，是"是否存在可利用的 pattern"；黑名单让代价从"每次"变成"一次"。
-_poisoned: dict[str, float] = {}
+#: 键是 `(pattern, flags)` 而不是裸 pattern（第 24 轮跨会话）：现在 flags 恒 0，
+#: 但将来若支持 flags，裸键会让 `(?i)abc` 命中 `abc` 的黑名单 → 正常规则 5 分钟内
+#: 直接 404（**不可观测**，比编译缓存命错更坏）。用 tuple 换掉这个"将来必须记得"的角落。
+_poisoned: dict[tuple[str, int], float] = {}
 _POISON_TTL_S = 300.0
 _POISON_MAX = 256
 _free: queue.Queue | None = None
@@ -216,11 +221,11 @@ def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
     return res[0] if res else {"error": "no result"}
 
 
-def _poison(patterns: list[str]) -> None:
-    """把一个 pattern 记入黑名单（TTL + 容量上限，按插入顺序淘汰最旧的）。"""
+def _poison(patterns: list[str], flags: int = 0) -> None:
+    """把 pattern 记入黑名单（TTL + 容量上限，按插入顺序淘汰最旧的）。"""
     with _lock:
         now = time.monotonic()
-        _poisoned.update({p: now + _POISON_TTL_S for p in patterns if p})
+        _poisoned.update({(p, flags): now + _POISON_TTL_S for p in patterns if p})
         if len(_poisoned) > _POISON_MAX:
             for k in sorted(_poisoned, key=_poisoned.get)[: len(_poisoned) - _POISON_MAX]:
                 _poisoned.pop(k, None)
@@ -247,11 +252,13 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if _poisoned:
             for k in [k for k, exp in _poisoned.items() if exp <= now]:
                 _poisoned.pop(k, None)
-            poisoned = {i.get("pattern") for i in items} & _poisoned.keys()
+            keys = {(i.get("pattern"), i.get("flags", 0)) for i in items}
+            poisoned = keys & _poisoned.keys()
     if poisoned:
         return [
             {"error": "regex_poisoned"}
-            if item.get("pattern") in poisoned else _eval_one(item)
+            if (item.get("pattern"), item.get("flags", 0)) in poisoned
+            else _eval_one(item)
             for item in items
         ]
     try:
@@ -304,7 +311,9 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 received += 1
         if timed_out or crashed:
             if timed_out:
-                # 子进程按顺序执行：**第一条未完成**的就是拖垮整批的那条 → 拉黑。
+                # 子进程按顺序执行 + 逐条回传：**第一条未完成**的就是拖垮整批的那条
+                # → 只拉黑它。⚠️ 若将来改成并行执行，这个"第一条"语义失效，
+                # 必须改成"子进程显式回传正在执行的 idx"。
                 for idx, r in enumerate(results):
                     if r is None:
                         pat = items[idx].get("pattern")
