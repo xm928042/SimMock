@@ -252,18 +252,24 @@ def _first_chars(item, _consts, flags: int):
     """
     ignorecase = bool(flags & re.IGNORECASE)
 
-    def _fold(chars: set[str]) -> set[str]:
+    def _fold(chars: set[str]) -> set[str] | None:
         if not ignorecase:
             return chars
         out: set[str] = set()
         for c in chars:
-            out.add(c.casefold())
+            folded = c.casefold()
+            if len(folded) != 1:
+                # casefold **变长**（`ß` → `ss`、`İ` → 两码点）：首字符判据在长度变化时
+                # 语义不再严格成立 —— 无法证明不相交就返回 None（上层按"不可判定"拒绝）。
+                # 不依赖任何估算，代价只是 `ß`/`İ` 这类极少数 pattern 被 400。
+                return None
+            out.add(folded)
         return out
 
     if isinstance(item, tuple) and len(item) == 2:
         op, avo = item
         if op == _consts.LITERAL:
-            return _fold({chr(avo)})
+            return _fold({chr(avo)})  # 可能返回 None（casefold 变长）
         if op == _consts.IN:
             # 3.11+ 的 IN args 是 **items 列表**（否定是列表里的 (NEGATE, None)），
             # 不是 (negate, items) —— 第 22 轮 P2-1：按老结构解包会抛异常，
@@ -287,7 +293,8 @@ def _first_chars(item, _consts, flags: int):
                     out.update(chr(c) for c in range(lo, hi + 1))
                 else:
                     return None
-            return _fold(out)
+            folded = _fold(out)
+            return folded
         if op == _consts.SUBPATTERN:
             _, add, dele, sub = avo
             return _first_chars(sub, _consts, (flags | add) & ~dele)
