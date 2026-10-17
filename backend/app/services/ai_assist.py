@@ -39,7 +39,8 @@ from app.template.errors import TemplateRenderError
 from app.template.functions.faker_fns import find_bare_member_use
 from app.template.json_ast import find_unknown_directives, render_json
 from app.template.sandbox import find_syntax_error
-from app.services.render_isolated import render_isolated
+from app.services.render_isolated import lint_isolated, render_isolated
+from app.services.render_pool import run_render
 from app.services.ai_knowledge import (
     function_names_line,
     knowledge_for_error,
@@ -3174,18 +3175,17 @@ async def assist(
         # 强校验：渲染前 lint 高发语法错误。双点号（request..）为确定性
         # 错误（模板语法中永远非法、27+ 轮实测唯一合理解释是漏写 json），
         # 自动修正后继续渲染——用户批准的 A 方案（2026-09-01）
-        # ⚠️ **`to_thread`**（第 15 轮自查）：`lint_template` 内部走
-        #    `find_syntax_error` → `compile_expression`，而 **Jinja 在编译期做常量折叠
-        #    —— 它真的会执行表达式**（实测 `'a' * (10**8 if true else 1)` 峰值 457 MB，
-        #    闸只拦住了字面量那一族，`if/过滤器/下标` 包装的仍然放行）。
-        #    它是 `assist()` 的**第一个**检查点、且是同步调用 —— 不卸载的话，
-        #    一个编译期折叠就能把事件循环占住（这正是真跑链刚修掉的那一类）。
-        #    注意：`to_thread` 只能保证**事件循环不冻**，杀不掉卡住的线程；
-        #    真正的硬界要等 `lint` 也进子进程（未做，见报告）。
-        lint_err = await _asyncio.to_thread(lint_template, last_template or "", mode=mode)
+        # ⚠️ **走子进程**（第 15 轮）：`lint_template` 内部 `find_syntax_error` →
+        #    `compile_expression`，而 **Jinja 在编译期做常量折叠、真的会执行表达式**
+        #    （实测 `'a' * (10**8 if true else 1)` 峰值 457 MB，闸只拦住字面量那一族，
+        #    `if`/过滤器/下标 包装的仍然放行）。它是 `assist()` 的**第一个**检查点 ——
+        #    卡住就等于整个 AI 链卡住。
+        #    `to_thread` 只能保住事件循环、**杀不掉**卡住的线程；`lint_isolated`
+        #    在子进程里跑，有硬超时可以 kill。
+        lint_err = await run_render(lint_isolated, last_template or "", mode)
         if lint_err and "lint_request_double_dot" in lint_err:
             last_template = normalize_template(last_template)
-            lint_err = await _asyncio.to_thread(lint_template, last_template, mode=mode)  # 复检
+            lint_err = await run_render(lint_isolated, last_template, mode)  # 复检
         if lint_err:
             ok, sample_output, err = False, None, lint_err
         else:

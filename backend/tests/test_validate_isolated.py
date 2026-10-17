@@ -70,6 +70,7 @@ def test_validate_template_ctx_payload_matches_build_context():
         ("[render_worker_error] 渲染进程异常退出（可能是内存不足），已重建。", "异常退出"),
         ("[expression_error] 表达式被拒绝：重复出的列表约 100000000 个元素，太大", "过大的值"),
         ("[expression_error] 表达式被拒绝：幂运算的结果约 133333333 位数字，太大", "过大的值"),
+        ("[render_busy] 渲染服务繁忙，请稍后重试", "不是模板的问题"),
     ],
 )
 def test_render_errors_have_refeed_entries(err: str, must: str) -> None:
