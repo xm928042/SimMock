@@ -94,3 +94,35 @@ def test_environment_exposes_no_undocumented_jinja_globals():
         f"这些全局名没进手册却在模板里可用: {leaked} —— 要么接线进命名空间并写进手册，"
         "要么在 _JINJA_DEFAULT_GLOBALS 里清掉"
     )
+
+
+def test_scan_placeholders_is_linear_on_unclosed_dollars():
+    """病态输入不许退化成 O(n²)（第 16 轮审计 P0-1）。
+
+    `"${" * k` 的每个起点都会扫到串尾：旧实现实测 8KB 1.2s / 16KB 4.7s / 32KB 18.8s。
+    而这条扫描在**免认证** `/mock` 热路径（响应头 value）和预览的变量引用提取里
+    都在父进程事件循环里同步跑 —— 一个 32KB 的 header 就能冻住全服 19 秒。
+    """
+    import time
+
+    from app.template.engine import _scan_placeholders
+
+    s = "${" * 16000                       # 32KB
+    t0 = time.perf_counter()
+    spans = _scan_placeholders(s)
+    dt = time.perf_counter() - t0
+    assert dt < 1.0, f"扫描退化了：32KB 用了 {dt:.2f}s（旧实现 18.8s）"
+    assert spans == [], "未闭合的 ${ 本来就不该产出占位符"
+
+
+def test_scan_placeholders_still_finds_normal_spans():
+    """预算不能把正常模板的占位符吃掉（反方向）。"""
+    from app.template.engine import _scan_placeholders
+
+    got = _scan_placeholders('{"a": "${x}", "b": "$${lit}", "c": "${vars.global.y}"}')
+    # 期望值用**引擎实测**打印出来钉的（手算错过一次：位置差 3/13）
+    assert [(s, e, x) for s, e, x in got] == [
+        (7, 11, "x"), (20, 23, None), (36, 52, "vars.global.y"),
+    ]
+    # 嵌套花括号 + 字符串里的 `}` 仍要正确配对
+    assert _scan_placeholders("${ {'k': '}'}['k'] }")[0][2] == " {'k': '}'}['k'] "

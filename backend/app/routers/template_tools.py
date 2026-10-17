@@ -220,7 +220,6 @@ def _ctx_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
 _VARS_NS_RE = re.compile(
     r"""vars\s*\.\s*(global|interface)\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\])""",
 )
-_PLACEHOLDER_RE = re.compile(r"\$\{(.*?)\}", re.S)
 
 
 def _referenced_vars_by_ns(template: str | None) -> dict[str, set[str]]:
@@ -236,7 +235,14 @@ def _referenced_vars_by_ns(template: str | None) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {"global": set(), "interface": set()}
     if not template:
         return out
-    for block in _PLACEHOLDER_RE.findall(template):
+    # ⚠️ 用**引擎的**扫描器，不用正则（第 16 轮审计 P1-1）：`\$\{(.*?)\}` 对
+    # `"${" * k` 也是 O(n²)（每个起点都扫到串尾）—— 实测 16KB 364ms、64KB 5.9s，
+    # 而这段在 preview/try 的 async 上下文里**同步**跑（冻事件循环）。
+    # 引擎扫描器已有线性预算（见 `engine._scan_placeholders`），且顺带支持嵌套花括号
+    # 与字符串里的 `}`（正则会把 `${vars.global.x if a else {'k': 1}}` 截断）。
+    for _s0, _e0, block in _scan_placeholders(template):
+        if block is None:
+            continue
         for m in _VARS_NS_RE.finditer(block):
             name = m.group(2) or m.group(3)
             if name:

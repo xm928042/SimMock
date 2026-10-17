@@ -229,6 +229,13 @@ def strip_invisibles(text: str) -> str:
     return "".join(c for c in text if not _is_invisible(c))
 
 
+#: 扫描器的**总工作量预算**（字符比较次数）。见 `_scan_placeholders` 的说明。
+#: 系数 4 + 常数 4096：正常模板（每个 `${` 都闭合）的扫描量 ≈ 2×长度，
+#: 预算对它们是透明的；只有"大量未闭合 `${`"的病态输入会撞到预算。
+_SCAN_WORK_FACTOR = 4
+_SCAN_WORK_MIN = 4096
+
+
 def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     """扫描字符串里的占位符。
 
@@ -239,11 +246,20 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
     解析规则（关键点）：
     - 表达式内允许嵌套 { } 配对（如 dict 字面量、调用参数）
     - 表达式内的引号字符串里不触发 { } 计数（避免 "}" 提前结束）
+
+    ⚠️ **必须有工作量预算**（2026-10-17 第 16 轮审计 P0-1）：未闭合的 `${` 分支
+    会 `i += 1` 后**从头重扫**，于是 `"${" * k` 是 O(n²) —— 实测 8KB 1.2s、
+    16KB 4.7s、32KB **18.8s**。而这条扫描在**免认证**的 `/mock` 热路径上
+    （响应头 value）以及 `/template/preview` 的变量引用提取里都在**父进程事件循环**
+    里同步跑，一个 32KB 的 header 就能冻住全服 19 秒。
+    预算 = `4n + 4096` 次比较：正常模板碰不到；病态输入到点**停止扫描、剩余按字面量**
+    （它们本来也扫不出闭合占位符），把最坏情况钉在线性。
     """
     results: list[tuple[int, int, str | None]] = []
     i = 0
     n = len(template)
-    while i < n:
+    budget = _SCAN_WORK_MIN + _SCAN_WORK_FACTOR * n
+    while i < n and budget > 0:
         # 转义 $${
         if template.startswith("$${", i):
             results.append((i, i + 3, None))
@@ -256,7 +272,12 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
             depth = 1
             in_str: str | None = None
             escape_next = False
+            truncated = False
             while j < n and depth > 0:
+                budget -= 1
+                if budget <= 0:
+                    truncated = True
+                    break
                 ch = template[j]
                 if in_str:
                     if escape_next:
@@ -275,6 +296,9 @@ def _scan_placeholders(template: str) -> list[tuple[int, int, str | None]]:
                         if depth == 0:
                             break
                 j += 1
+            if truncated:
+                # 预算耗尽：停止扫描，剩余按字面量（病态输入，不值得再花 CPU）
+                break
             if depth != 0:
                 # 没找到匹配的 }，按字面量处理（避免 silently 截断）
                 # 直接把这段 $... 当字面量；从 $ 后一个字符继续扫描

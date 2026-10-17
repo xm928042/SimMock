@@ -936,3 +936,25 @@ def test_preview_ctx_payload_covers_build_default_context_signature():
     keys = set(_ctx_payload(_RequestCtx()))
     missing = expected - keys - {"vars"}
     assert not missing, f"_ctx_payload 漏了 {sorted(missing)}"
+
+
+def test_referenced_vars_by_ns_is_linear_on_pathological_template():
+    """预览的变量引用提取也不许退化成 O(n²)（第 16 轮审计 P1-1）。
+
+    原实现用 `\\$\\{(.*?)\\}` 正则：64KB 的 `"${"*k` 实测 5.9s，且这段在
+    `preview()` / `try_expression()` 的 async 上下文里**同步**跑。
+    """
+    import time
+
+    from app.routers.template_tools import _referenced_vars_by_ns
+
+    s = "${" * 32000                       # 64KB
+    t0 = time.perf_counter()
+    out = _referenced_vars_by_ns(s)
+    dt = time.perf_counter() - t0
+    assert dt < 1.0, f"提取退化了：64KB 用了 {dt:.2f}s（旧实现 5.9s）"
+    assert out == {"global": set(), "interface": set()}
+    # 反方向：正常模板仍按命名空间分组
+    assert _referenced_vars_by_ns(
+        '{"a": "${vars.global.x}", "b": "${vars.interface.y}", "c": "${vars.global.x}"}'
+    ) == {"global": {"x"}, "interface": {"y"}}
