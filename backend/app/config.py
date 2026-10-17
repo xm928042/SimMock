@@ -124,8 +124,24 @@ class Settings(BaseSettings):
     tls_key: str = Field(default="", description="Path to TLS key PEM")
     login_rate_limit: str = Field(default="10/minute", description="Login brute-force rate limit")
     # 模板工具（preview/validate/try）的**按用户**限流。默认 600/minute：
-    # 编辑器每次 debounce（400ms）发 preview + validate 两个请求，理论上限约
-    # 300/min，留一倍余量。preview / validate / try 共用一个桶。
+    #
+    # 数值来历（含一次自我修正，2026-10-18 对抗审计 P1-3）：
+    # 编辑器每次 debounce（400ms）发 preview + validate **两个**请求，两者都走
+    # 同一个 user.id 桶。关键：debounce 是**合并**的 —— 连续击键只触发一次完整
+    # 周期，不是每键一次。所以真实速率上限由 debounce 周期决定：
+    #     (60s / 0.4s) × 2 请求 = 300 请求/min
+    # 这个上限与击键速度无关（10 键/s 与 2.5 键/s 都是 300），人工不可能超过它。
+    # 600 = 上限 × 2，留一倍余量。**审计曾按"10 键/s × 2 × 60 = 1200/min"估算，
+    # 那个算法把每次击键当成一次 debounce 触发，忽略了 debounce 正是防这个的**；
+    # 我据此一度把默认提到 2400，随后用上面的公式自证那是错的（会让阈值失去意义）。
+    #
+    # ⚠️ 真正的隐患不在这里：前端 debounce **不取消在途请求**
+    # （ExampleEditor.vue 无 AbortController），快速打字会堆积在途请求，
+    # 实测 10 个在途并发即出现 render_busy。修法在前端加 abort，不在这里抬阈值。
+    #
+    # ⚠️ 三个端点**共用**一个桶：它们都走 `run_render` 的同一个 2-worker
+    # 渲染池，按请求频率收租才对；换端点绕不过去。
+    # `0/单位` = 关闭（与 `template_max_body_mb` 的 0=off 同约定）。
     template_rate_limit: str = Field(
         default="600/minute", description="Template tools per-user rate limit"
     )

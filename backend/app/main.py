@@ -105,8 +105,20 @@ class SecurityHeadersMiddleware:
 def _setup_body_limit(app: FastAPI) -> None:
     """注册请求体大小上限（在鉴权之前生效，见 `app/body_limit.py`）。
 
-    ⚠️ 必须在 `_setup_security_headers` **之前** add：Starlette 的
-    `add_middleware` 是"后加的更外层"，这样 413 响应也能带上安全头。
+    ⚠️ 注册顺序（2026-10-18 对抗审计 P1-6 修正原注释）：
+    **必须在 `_setup_security_headers` 之前 add**。Starlette 的 `add_middleware`
+    是"后加的更外层"，所以先 add 的 body_limit 反而落在**更内层**。
+    实测 `build_middleware_stack()` 的运行时链：
+
+        ServerErrorMiddleware -> _catch_unhandled -> SecurityHeadersMiddleware
+          -> BodyLimitMiddleware -> ExceptionMiddleware -> APIRouter
+
+    即 body_limit 是最内层，它的 413 响应**向外穿过** security_headers 才到
+    客户端 —— 这才是 413 带着安全头的原因（原注释写成"后加的更外层"
+    把因果说反了：下一个人若照它去"修正"顺序，安全头就会丢）。
+    同理它也在 CORS 内侧：跨域部署下 413 不带 CORS 头（当前
+    `MOCKAPI_CORS_ORIGINS` 默认空、同源部署，未构成现实问题）。
+
     配置读取失败时用内置默认值（模板 8MB / 全局关闭）——防护项 fail-closed。
     """
     try:

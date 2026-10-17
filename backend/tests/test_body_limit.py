@@ -122,3 +122,50 @@ async def test_body_one_byte_over_limit_rejected():
             content=b"x" * (LIMIT + 1),
         )
     assert r.status_code == 413, r.text
+
+
+# ---------------------------------------------------------------------------
+# 接线守卫：中间件**必须真的装在 create_app() 上**（2026-10-18 对抗审计 P0-1）
+# ---------------------------------------------------------------------------
+#
+# 上面 6 条全部自己 new 了一个 `BodyLimitMiddleware(...)` 包在 app 外面跑，所以
+# 验的是"中间件类本身正确"。审计实测：把 `main.py` 的 `_setup_body_limit(app)`
+# 整行删掉、把路径前缀写成 `/api/v9/template/`、或把 config 默认 8 改成 0，
+# **6 条全绿** —— 生产中 `/template/preview` 完全无防护而测试说没问题。
+#
+# 判别力（逐条对冲对应的接线变异）：
+#   M5' 删 `_setup_body_limit(app)`        → test_production_app_rejects_oversized_body 红
+#   M8' 路径前缀写错                       → 同上红
+#   M10' config 默认 8 改成 0              → 同上红（阈值断言跟着变）
+#   M11' 反向：把上限调到极小误杀正常请求  → test_production_app_allows_normal_body 红
+
+
+@pytest.mark.asyncio
+async def test_production_app_rejects_oversized_body():
+    """**生产 app**（不打 wrapper）上，超大 body 必须 413。"""
+    from app.config import get_settings
+
+    limit_mb = get_settings().template_max_body_mb
+    assert limit_mb > 0, "这个端点若被关成 0，下面的断言就失去意义"
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            "/api/v1/template/preview",
+            content=b"x" * (limit_mb * 1024 * 1024 + 1024),
+        )
+    assert r.status_code == 413, f"生产 app 没拦住超大 body：{r.status_code} {r.text}"
+    assert r.json()["error"] == "payload_too_large"
+
+
+@pytest.mark.asyncio
+async def test_production_app_allows_normal_body():
+    """反向守卫：正常大小的 body 不许被 413 误杀（防"为了防住而把上限调成 1KB"）。"""
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post("/api/v1/template/preview", json={"template": "x"})
+    assert r.status_code != 413, f"正常 body 被 413 误杀：{r.text}"
+    # 没有 token：应走到鉴权（401），证明 body 已放行到 app
+    assert r.status_code == 401, r.text

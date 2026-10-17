@@ -299,6 +299,20 @@ async function onRun() {
       apiId: props.apiId,
     })
     result.value = data
+  } catch (e: any) {
+    // ⚠️ **必须 catch**（2026-10-18 对抗审计 P2-8）：原来只有 `finally`，
+    // 429（限流）/ 网络失败时异常逃逸成 unhandled rejection，而
+    // `result.value` 还留着上一次的旧值 —— 用户点「试运行」看到的是旧结果，
+    // 以为新的表达式算出来了。清成错误态，让文案说清是哪一轮失败的。
+    const status = e?.response?.status
+    const msg = e?.response?.data?.message || e?.message || '未知原因'
+    result.value = {
+      ok: false,
+      error: {
+        code: status ? `http_${status}` : 'request_failed',
+        message: status ? `试运行失败（HTTP ${status}）：${msg}` : `试运行失败：${msg}`,
+      },
+    }
   } finally {
     running.value = false
   }

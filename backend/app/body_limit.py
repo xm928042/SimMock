@@ -92,8 +92,18 @@ class BodyLimitMiddleware:
             # 读 body 时的异常转成 400 "There was an error parsing the body"
             # （实测）。预读 + 重放则完全在 ASGI 层完成，不依赖异常穿透。
             #
-            # 代价：chunked 请求的 body 会先缓冲（上限以内）再交给 app。模板
-            # 工具接口的 body 本来就是 JSON（非流式），可接受。
+            # 代价：chunked 请求的 body 会先缓冲（上限以内）再交给 app。
+            #
+            # ⚠️ **这不是净增内存**（2026-10-18 对抗审计 P0-2 复核）：
+            # FastAPI 原生的 `await request.body()`（`get_request_handler`，
+            # 在 `solve_dependencies` **之前**）本来就会把整个 chunked body 读完。
+            # 实测：把本中间件整行删掉后发 4MB chunked，仍返回 422
+            # （Pydantic 报 json_invalid）—— 说明那 4MB 已被读进内存。
+            # 也就是说**鉴权前缓冲完整 body 是 FastAPI 的既有行为**，
+            # 本中间件给它加的是上限，不是放大。
+            #
+            # 真正能省掉这段的做法是"边读边校验 / 流式解析"，那是框架级改动；
+            # 且模板接口的 body 本来就是 JSON（非流式），缓存无额外损失。
             buffered: list[Message] = []
             total = 0
             while True:

@@ -126,6 +126,55 @@ async def login_rate_limit(request: Request) -> None:
         raise AppError(ErrorCode.RATE_LIMITED, "登录尝试过于频繁，请稍后再试")
 
 
+def _parse_template_limit(spec: str) -> tuple[int, float]:
+    """解析模板限流表达式。**`0/单位` = 关闭限流**；非法显式抛 ValueError。
+
+    为什么不复用 `_parse`（2026-10-18 对抗审计 P1-5）：`_parse` 对非法值静默
+    回落到 10/minute、对 `max(1, limit)` 把 `0/minute` 压成 **1/minute**。后者
+    正是"想关限流"的运维会踩的坑：`MOCKAPI_TEMPLATE_RATE_LIMIT=0/minute`
+    （沿用 `template_max_body_mb` 的 0=off 约定）→ 每分钟只放 1 个请求，
+    编辑器完全不可用，而没有任何日志提示配错了。
+
+    `int('1e3')` 这类也要拒：配置写 1000 会被静默当成 10，比报错更难查。
+    """
+    spec = (spec or "").strip().lower()
+    parts = spec.split("/")
+    if len(parts) != 2:
+        raise ValueError(
+            f"模板限流格式应为 次数/second|minute|hour 或 0/second|minute|hour"
+            f"（0 = 关闭），当前值：{spec!r}"
+        )
+    head, unit = parts[0], parts[1]
+    if unit.startswith("sec"):
+        window = 1.0
+    elif unit.startswith("hour"):
+        window = 3600.0
+    elif unit.startswith("min"):
+        window = 60.0
+    else:
+        raise ValueError(
+            f"模板限流单位应为 second|minute|hour（或 0 关闭），当前值：{spec!r}"
+        )
+    # ⚠️ 严格整数：拒绝 '1e3' / '1.5' / '' 这些 int() 会静默处理或抛错的形态
+    if not head.isdigit():
+        raise ValueError(
+            f"模板限流次数应为非负整数（0 = 关闭），当前值：{spec!r}"
+        )
+    return int(head), window
+
+
+def _check_template_limit(key: str, spec: str) -> bool:
+    """限流判定：放行 True / 超限 False。`0/单位` 恒放行（关闭）。
+
+    抽成纯函数是为了能直接单测"0 = 关闭"与"非法抛错"两条边界，
+    不必为一个表达式起整条 HTTP 请求。
+    """
+    limit, window = _parse_template_limit(spec)
+    if limit == 0:
+        return True
+    return _LIMITER.allow(key, limit, window)
+
+
 async def template_rate_limit(
     request: Request,
     user: Any = Depends(get_current_user),
@@ -143,8 +192,15 @@ async def template_rate_limit(
     from app.config import get_settings
 
     spec = get_settings().template_rate_limit
-    limit, window = _parse(spec)
     uid = getattr(user, "id", None)
     key = f"template:{uid if uid is not None else _client_ip(request)}"
-    if not _LIMITER.allow(key, limit, window):
+    try:
+        allowed = _check_template_limit(key, spec)
+    except ValueError as e:
+        # 配置错误：**响亮失败**而不是静默按某个默认值跑（P1-5）。
+        # 这是运维能看到"我配错了"的唯一信号。
+        raise AppError(
+            ErrorCode.BAD_REQUEST, f"模板限流配置无效：{e}"
+        ) from e
+    if not allowed:
         raise AppError(ErrorCode.RATE_LIMITED, "模板操作过于频繁，请稍后再试")

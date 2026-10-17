@@ -1198,3 +1198,55 @@ async def test_preview_invalid_session_version_gets_401(session):
         )
     assert r.status_code == 401, r.text
     assert r.json()["error"] == "unauthorized"
+
+
+@pytest.mark.asyncio
+async def test_template_rate_limit_zero_means_unlimited(monkeypatch):
+    """`0/minute` = **关闭限流**，不是 1/minute（同 `template_max_body_mb` 的 0=off 约定）。
+
+    2026-10-18 对抗审计 P1-5：`_parse` 走 `max(1, limit)`，`0/minute` 变成
+    1/minute —— 运维想临时关限流，结果全站每分钟只放过 1 个请求，编辑器完全不可用。
+    这条钉住"0 = 关闭"这个约定（运维在压测/内网可信环境会这么用）。
+    """
+    from app import ratelimit
+    from app.config import get_settings
+    from app.errors import AppError
+
+    monkeypatch.setattr(get_settings(), "template_rate_limit", "0/minute")
+    ratelimit._LIMITER.reset()
+    # 复用一个与其它测试不同的 key，避免窗口串扰
+    key = "template:zero-test"
+    try:
+        # 0 = 关闭：连打三次都必须放行
+        for i in range(3):
+            assert ratelimit._check_template_limit(key, "0/minute") is True, f"第 {i+1} 次被拒"
+    finally:
+        ratelimit._LIMITER.reset()
+
+
+@pytest.mark.asyncio
+async def test_template_rate_limit_invalid_spec_raises_not_silently_degrades(monkeypatch):
+    """非法限流表达式必须**响亮失败**，不许静默回落到 10/minute。
+
+    审计实测的静默回落（都不抛错、都不日志）：
+        'abc' -> 10/minute      '' -> 10/minute
+        '1e3/minute' -> 10/minute   ← 配置写 1000，实际生效 10
+        '-5/second' -> 1/second
+
+    `1e3` 这类尤其隐蔽：`int('1e3')` 抛 ValueError → 落回默认 10，
+    而运维以为配的是 1000。改为显式抛错，让它在测试/启动期就暴露。
+    """
+    from app.ratelimit import _parse_template_limit
+    import pytest as _pytest
+
+    # ⚠️ `0/minute` **不**在应抛错之列：它是"关闭限流"的合法写法（上一条测的）。
+    # 这里只收真正非法的形态。
+    for bad in ("abc", "", "-5/second", "1e3/minute", "10/day", "600", "1.5/minute"):
+        with _pytest.raises(ValueError):
+            _parse_template_limit(bad)
+    # 0 合法且语义是"关闭"
+    assert _parse_template_limit("0/minute") == (0, 60.0)
+    # 合法值原样通过
+    assert _parse_template_limit("600/minute") == (600, 60.0)
+    assert _parse_template_limit("5/second") == (5, 1.0)
+    assert _parse_template_limit("100/hour") == (100, 3600.0)

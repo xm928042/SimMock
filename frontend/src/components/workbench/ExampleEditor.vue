@@ -904,6 +904,17 @@ async function loadAiEnabled() {
   }
 }
 onMounted(loadAiEnabled)
+
+/**
+ * 卸载时打断在途预览：组件没了而请求还在跑，会浪费渲染池；迟到响应还会往
+ * 已销毁的 ref 写值。定时器同理（原本只 clear 不 abort）。
+ */
+onBeforeUnmount(() => {
+  if (previewTimer) clearTimeout(previewTimer)
+  previewAbort?.abort()
+  previewAbort = null
+})
+
 const bankVisible = ref(false)
 const bankOps = ref<BankOperation[]>([])
 /** 步骤行 ✏️ 的弹窗状态：待编辑行 + 开关（与抽屉各自独立，互不牵连） */
@@ -1661,6 +1672,19 @@ function prettyBody(body: unknown): string {
 
 let previewTimer: ReturnType<typeof setTimeout> | null = null
 
+/**
+ * 在途预览请求的中断器（2026-10-18 对抗审计 P1-3 的后续修复）。
+ *
+ * ⚠️ debounce（400ms）只防"未发出的请求"，**不取消已发出、还在路上的请求**。
+ * 快速打字时服务器渲染要 0.2–1.5s，于是在途请求会堆积：实测 10 个在途并发
+ * 即出现 `render_busy`（渲染池只有 2 个 worker）。加 abort 后每次新预览先打断
+ * 上一个，在途数量恒为 1。
+ *
+ * 与 AiAssistDrawer 的 `currentAbort` 同模式，但这里不需要"停止按钮"——
+ * 语义就是"旧预览自动作废"，不告诉用户"你取消了什么"。
+ */
+let previewAbort: AbortController | null = null
+
 function schedulePreview() {
   if (previewTimer) clearTimeout(previewTimer)
   previewTimer = setTimeout(runPreview, 400)
@@ -2073,6 +2097,10 @@ async function runPreview() {
     editorRef.value?.clearMarkers()
     return
   }
+  // 打断上一次在途预览：旧结果已作废，不该占用渲染池，也不该在迟到时覆盖新结果
+  previewAbort?.abort()
+  const abort = new AbortController()
+  previewAbort = abort
   try {
     // M10-B：preview 与 validate 并行跑，markers 合并显示
     //   - preview 反映"实际渲染时会不会失败"，含表达式求值错误
@@ -2098,14 +2126,17 @@ async function runPreview() {
         // ${vars.interface.X} 判成未定义 —— 两个结论都与真跑相反，用户会照
         // 预览去"修"一个本来正确的模板（2026-10-14 一期返工）。
         api_id: props.modelValue?.api_id ?? null,
-      }, { silent: true }),
-      validateTemplate({ template: tpl, mode: 'auto' }, { silent: true }),
+      }, { silent: true, signal: abort.signal }),
+      validateTemplate({ template: tpl, mode: 'auto' }, { silent: true, signal: abort.signal }),
     ])
 
     const previewData =
       previewRes.status === 'fulfilled'
         ? previewRes.value.data
-        : ({ ok: false, mode: 'auto', error: previewRejectError(previewRes.reason) } as PreviewResult)
+        : abort.signal.aborted
+          // 被我们自己 abort：不是错误，别把"preview failed"画成一条红线
+          ? (preview.value as PreviewResult | null) ?? { ok: false, mode: 'auto', error: null }
+          : ({ ok: false, mode: 'auto', error: previewRejectError(previewRes.reason) } as PreviewResult)
     preview.value = previewData
 
     const validateIssues =
