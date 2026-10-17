@@ -971,8 +971,10 @@ async function onMatchTypeChange(v: string) {
         const list = shadowed.slice(0, 8)
           .map((a) => `${a.method} ${a.path}${a.name ? `（${a.name}）` : ''}`)
           .join('\n')
+        // 截断有两种来源（扫描时间预算 / 结果条数上限），文案统一说"已达上限"
+        // 而不是"时间上限"；ElMessageBox 默认纯文本，不能用 Markdown 的 **。
         const more = truncated
-          ? `\n……扫描已达时间上限，以上仅为**已扫描到**的 ${shadowed.length} 个，请手动核对其余接口`
+          ? `\n……已达扫描上限，以上仅为已扫描到的 ${shadowed.length} 个，请手动核对其余接口`
           : (shadowed.length > 8 ? `\n……等共 ${shadowed.length} 个` : '')
         await ElMessageBox.confirm(
           `宽泛匹配会吞掉同方法接口的流量，请确认不受影响：\n${list}${more}`,

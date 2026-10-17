@@ -636,3 +636,78 @@ def test_pattern_alphabet_handles_negated_char_class():
 
     alpha = _pattern_alphabet(r"[^/]+")
     assert alpha and "/" not in alpha
+
+
+def test_pattern_alphabet_falls_back_when_all_candidates_excluded():
+    """第 28 轮 G2：`[^ab0/ _]` 把六个候选全排除时不能返回 []。
+
+    返回 [] 会让试跑输入退回固定电池（a/0/空格/ab），构造的模式就能绕过保存期
+    试跑：`(?:(?:[^ab0/ _]?){16}){2}$` 实测放行后真实输入 >15s。
+    """
+    from app.services.mock_router import _pattern_alphabet, _regex_trial_safe
+
+    alpha = _pattern_alphabet(r"[^ab0/ _]")
+    assert alpha, "全排除时没有回退，试跑会退回固定电池"
+    assert alpha[0] not in set("ab0/ _")
+    # 非 ASCII 排除集也要能派生（否则 `[^\x00-\x7f]` 同样退化）
+    assert _pattern_alphabet(r"[^\x00-\x7f]")
+    # 回归：那条曾经绕过试跑的模式现在必须被拒
+    assert _regex_trial_safe(r"(?:(?:[^ab0/ _]?){16}){2}$") is False
+
+
+@pytest.mark.asyncio
+async def test_examples_truncation_keeps_default(session):
+    """第 28 轮 B1/B2：截断必须保留 default，否则 `/mock` 会 406。
+
+    旧实现按 id 升序截前 200：default 建得早会保留，但"default + 200 条"时
+    第 201 位的**唯一命中模板**被丢掉 → 选错模板；default 在第 201 位时直接
+    406（"有兜底却返回未匹配"）。新实现按选择语义排序（default 优先）并下推
+    SQL LIMIT。
+    """
+    p = await _seed_project(session, code="truncdef")
+    api = Api(project_id=p.id, method="GET", path="/d", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    session.add_all([
+        ApiExample(api_id=api.id, name=f"n{i}", is_default=False,
+                   match_query={"q": f"v{i}"}, response_body="n")
+        for i in range(200)
+    ])
+    await session.commit()
+    # default **最后建**（id 最大）：按 id 截断会把它丢掉 → 406
+    default = ApiExample(
+        api_id=api.id, name="DEFAULT", is_default=True, response_body="d",
+        sort_order=9999,
+    )
+    session.add(default)
+    await session.commit()
+
+    r = await match_request(session, "truncdef", "GET", "/d", {}, {})
+    assert r is not None and r.example is not None
+    assert r.example.is_default is True, "default 被截断掉了（会变成 406）"
+
+
+@pytest.mark.asyncio
+async def test_examples_truncation_keeps_highest_priority_specific(session):
+    """第 28 轮 B1：截断顺序必须与选择语义同口径（sort_order 小者优先）。"""
+    p = await _seed_project(session, code="truncspec")
+    api = Api(project_id=p.id, method="GET", path="/s", match_type="exact")
+    session.add(api)
+    await session.commit()
+    await session.refresh(api)
+    # 200 条不命中的占位 + 1 条 sort_order=-1 的精确命中（最后创建）
+    session.add_all([
+        ApiExample(api_id=api.id, name=f"x{i}", is_default=False,
+                   match_query={"q": f"v{i}"}, response_body="x")
+        for i in range(200)
+    ])
+    hit = ApiExample(api_id=api.id, name="SPECIFIC", is_default=False,
+                     sort_order=-1, match_query={"q": "hit"}, response_body="h")
+    session.add(hit)
+    await session.commit()
+    await session.refresh(hit)
+
+    r = await match_request(session, "truncspec", "GET", "/s", {}, {"q": "hit"})
+    assert r is not None and r.example is not None
+    assert r.example.id == hit.id, "高优先级命中模板被按 id 截断了"

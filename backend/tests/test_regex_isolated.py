@@ -134,3 +134,33 @@ def test_pool_rebuild_after_shutdown_reenables_self_heal() -> None:
     out = ri.regex_eval([{"pattern": r"\d+", "text": "x1", "kind": "search"}])
     assert out[0]["matched"] is True
     assert ri._shutting_down is False
+
+
+def test_externally_killed_worker_is_replaced_not_dropped() -> None:
+    """第 28 轮 D1：外部 SIGKILL/OOM 杀掉在途 worker 后必须**补建**。
+
+    旧实现把"已死且非 broken"直接丢弃 → 池永久缩到 0，之后每次求值等满
+    `_POOL_GET_TIMEOUT_S` 返回 `regex_busy`（matches 全部按不匹配处理、
+    capture 全部取不到值，且用户看不到错误）。
+    """
+    pool = ri._ensure_pool()
+    w = pool.get(timeout=2.0)
+    w.proc.kill()
+    w.proc.join(timeout=2.0)
+    assert not w.alive()
+    ri._release(w)
+    assert pool.qsize() == ri.REGEX_WORKERS, "池没有补回容量"
+    out = ri.regex_eval([{"pattern": r"\d+", "text": "x1", "kind": "search"}])
+    assert out[0]["matched"] is True
+
+
+def test_old_generation_worker_is_not_pooled_into_new_pool() -> None:
+    """第 28 轮 D3：shutdown 前借出、重建后归还的旧代 worker 必须销毁。"""
+    pool = ri._ensure_pool()
+    w = pool.get(timeout=2.0)
+    w.gen = ri._generation - 1  # 模拟"上一代"
+    ri._release(w)
+    # 旧 worker 被销毁，**补建的是新进程**（不是把旧进程塞回池）
+    assert w.proc is None, "旧代 worker 没有被关闭"
+    assert w not in ri._all_workers
+    assert pool.qsize() == ri.REGEX_WORKERS, "池没有补回容量"

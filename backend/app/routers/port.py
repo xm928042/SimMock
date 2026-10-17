@@ -45,6 +45,9 @@ SUPPORTED_IMPORT_SCHEMA_VERSIONS = {1, 2}
 #: 单次导入最多试跑多少条 matches 正则（第 27 轮 P1-2）。超过 → 400 让用户
 #: 拆分导入，而不是静默跳过试跑（跳过等于把未验证的正则放进来）。
 _MATCH_TRIAL_BUDGET = 60
+#: 单次导入最多试跑多少条 regex path（第 28 轮 C4）。每条 ~0.25-0.4s，
+#: 导入上限 2000 接口时是 8-13 分钟（前端全局超时 60s）。超预算 → 400。
+_REGEX_PATH_TRIAL_BUDGET = 60
 
 router = APIRouter()
 
@@ -564,6 +567,7 @@ async def _execute_import(
     # 实测降级路径下"未试跑的条数"无上限：60 条平凡 + 5 条炸弹可全部落库，
     # 之后一次 match-test 冻 2.8s；import 包上限 10MB 够放几千条。
     trial_budget = [_MATCH_TRIAL_BUDGET]
+    path_trial_budget = [_REGEX_PATH_TRIAL_BUDGET]
     # REQ-045：目标项目现有操作 id，用于标记引用缺失的前置步骤
     from app.models.bank_operation import BankOperation
 
@@ -670,7 +674,16 @@ async def _execute_import(
             if match_type == "regex":
                 # 第 27 轮 P1-3：`validate_regex_path` 内含试跑（~255ms/条），
                 # 留在 loop 里时导入 2000 个 regex 接口 ≈ 9 分钟完全冻结。
+                # 第 28 轮 C4：还要有**总量预算** —— 否则导入本身跑 8-13 分钟，
+                # 前端 60s 超时、用户重试会再导入一份。
+                if path_trial_budget[0] <= 0:
+                    raise AppError(
+                        ErrorCode.BAD_REQUEST,
+                        f"导入包内 regex 接口过多（超过 {_REGEX_PATH_TRIAL_BUDGET} 个），"
+                        "请拆分导入",
+                    )
                 await asyncio.to_thread(validate_regex_path, unique_path)
+                path_trial_budget[0] -= 1
             elif match_type == "template":
                 validate_template_path(unique_path)
         except ValueError as e:

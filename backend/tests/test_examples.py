@@ -413,6 +413,11 @@ async def test_match_test_does_not_block_event_loop(session):
     import asyncio
     import time
 
+    from app.services import regex_isolated as ri
+
+    # 黑名单是模块级状态（TTL 300s）：不清空的话，炸弹 pattern 可能已被别的
+    # 用例拉黑 → 求值 0ms → 即使删掉 to_thread 断言也会通过（第 28 轮 A2）。
+    ri._clear_poison()
     _, _, api = await _setup(session)
     # 5 条**不同**的炸弹模式（黑名单按 pattern 记，重复的会被 300s 内跳过）
     bombs = [f"a*aa*{ch}" for ch in "bcdef"]
@@ -439,6 +444,7 @@ async def test_match_test_does_not_block_event_loop(session):
             last = now
 
     hb = asyncio.create_task(_heartbeat())
+    t0 = time.monotonic()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
@@ -447,8 +453,50 @@ async def test_match_test_does_not_block_event_loop(session):
             headers=_bearer("alice"),
             json={"method": "GET", "query": {"q": "a" * 5000}},
         )
+    elapsed = time.monotonic() - t0
     stop.set()
     await hb
 
     assert r.status_code == 200, r.text
+    # "求值确实发生过"：5 条炸弹 × 250ms 硬超时，总耗时必然 ≥ 1s。没有这条，
+    # 池启动失败（regex_worker_error 立即返回）时也会假绿。
+    assert elapsed >= 1.0, f"求值没有真正发生（{elapsed:.2f}s）"
     assert max(gaps) < 0.5, f"事件循环被阻塞 {max(gaps):.2f}s（应 < 0.5s）"
+
+
+@pytest.mark.asyncio
+async def test_match_test_always_evaluates_the_target(session):
+    """第 28 轮 B3：被测模板超出评估上限时也必须纳入，否则结论误导。
+
+    旧实现：目标在第 201 位 → 未参与评估 → 输出"对方更精确"或"没有模板能
+    匹配"，而目标明明命中。新实现把 target 强制放进评估集，并在响应里给
+    `candidates_truncated` 让 UI 知道候选链不全。
+    """
+    _, _, api = await _setup(session)
+    session.add_all([
+        ApiExample(api_id=api.id, name=f"n{i}", is_default=False,
+                   match_query={"q": f"v{i}"}, response_body="n")
+        for i in range(200)
+    ])
+    target = ApiExample(
+        api_id=api.id, name="TARGET", is_default=False,
+        match_query={"q": "hit"}, response_body="t",
+    )
+    session.add(target)
+    await session.commit()
+    await session.refresh(target)
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/examples/{target.id}/match-test",
+            headers=_bearer("alice"),
+            json={"method": "GET", "query": {"q": "hit"}},
+        )
+    body = r.json()
+    assert r.status_code == 200, r.text
+    assert body["matches"] is True
+    assert body["would_be_selected"] is True, body["reason"]
+    assert body["candidates_truncated"] is True
+    assert any(c["example_id"] == target.id for c in body["candidates"])

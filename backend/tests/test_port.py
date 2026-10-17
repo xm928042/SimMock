@@ -731,3 +731,40 @@ async def test_import_rejects_matches_beyond_trial_budget(session, monkeypatch):
     assert "matches 正则过多" in r.text
     # 整批回滚：不能留下半截 API
     assert (await session.execute(select(Api))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_regex_paths_beyond_trial_budget(session, monkeypatch):
+    """第 28 轮 C4：regex path 试跑也要有总量预算（每条 ~0.25-0.4s）。
+
+    没有预算时导入上限 2000 个 regex 接口 ≈ 8-13 分钟，前端 60s 超时 →
+    用户重试会再导入一份。
+    """
+    from app.routers import port as port_mod
+
+    monkeypatch.setattr(port_mod, "_REGEX_PATH_TRIAL_BUDGET", 0)
+    _, src = await _seed_project(session, code="srcrxbudget")
+    dst = Project(code="dstrxbudget", name="dstrxbudget", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [{
+            "directory_path": "", "method": "GET", "path": "/u/\\d+",
+            "match_type": "regex", "priority": 0,
+            "examples": [{"name": "ex", "status_code": 200}],
+        }],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "regex 接口过多" in r.text

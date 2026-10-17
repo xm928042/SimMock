@@ -13,7 +13,6 @@
 """
 
 import asyncio
-import logging
 from typing import Annotated, Any
 from datetime import datetime
 
@@ -43,6 +42,7 @@ from app.services.example_versions import (
     rollback_to_version,
 )
 from app.services.mock_router import (
+    _MAX_MATCH_EXAMPLES,
     _check_condition,
     _example_match_score,
     _example_matches,
@@ -50,16 +50,12 @@ from app.services.mock_router import (
     _parse_cond,
     _resolve_json_path,
     _try_match,
+    _warn_throttled,
+    load_match_examples,
     select_example,
     validate_match_regexes,
 )
 from pydantic import BaseModel, Field
-
-logger = logging.getLogger(__name__)
-
-#: 单次 match-test / mock 选择里参与求值的响应模板上限（第 27 轮 P1-2）。
-#: 每个 example 的 matches 求值最坏 250ms；导入接口不限制 examples 条数。
-_MAX_MATCH_EXAMPLES = 200
 
 router = APIRouter()
 
@@ -601,6 +597,9 @@ class MatchTestResponse(BaseModel):
     selected_example_name: str | None = None
     reason: str  # 中文人话，便于前端直接展示给测试工程师
     candidates: list[MatchCandidate] = Field(default_factory=list)  # REQ-014 命中链
+    #: 候选链是否被评估上限截断（第 28 轮 B3/B6）：为 true 时 UI 必须提示
+    #: "结论只基于前 N 条模板"，不能把它当成完整结论。
+    candidates_truncated: bool = False
 
 
 @router.post(
@@ -638,24 +637,20 @@ async def match_test(
     # 注意：只选与本 API method 一致的 example（同一个 API 下 method 相同，
     # 但稳妥起见仍然用 api.method 做 filter，防御未来 API 表允许同 method
     # 不同 path 的变更方向）。
-    # ⚠️ 上限 + 显式排序（第 27 轮 P1-2 的同一类）：每个 example 的 matches 求值
-    # 最坏 250ms，导入接口不限制 examples 条数 —— 一个 API 带几千条 example 时
-    # 一次 match-test 就是 N × 250ms。按 id 升序取前 200 条（与 /mock 同口径）。
-    examples = list(
-        (
-            await session.execute(
-                select(ApiExample)
-                .where(ApiExample.api_id == api.id)
-                .order_by(ApiExample.id.asc())
-            )
-        ).scalars().all()
-    )
-    if len(examples) > _MAX_MATCH_EXAMPLES:
-        logger.warning(
-            "match-test 的响应模板 %d 条超过上限 %d（api=%s），只评估前 %d 条",
-            len(examples), _MAX_MATCH_EXAMPLES, api.id, _MAX_MATCH_EXAMPLES,
-        )
-        examples = examples[:_MAX_MATCH_EXAMPLES]
+    # ⚠️ 上限 + 与选择语义一致的排序（第 27 轮 P1-2 / 第 28 轮 B1-B3）：
+    # 每个 example 的 matches 求值最坏 250ms，导入接口不限制 examples 条数。
+    # 截断顺序必须与 `select_example` 同口径（default 优先保留），否则第 201 位
+    # 的 default / 唯一命中模板会被静默丢掉。SQL 里 LIMIT（不是 .all() 后切片）。
+    examples, candidates_truncated = await load_match_examples(session, api.id)
+    if candidates_truncated:
+        # 被测目标必须参与评估：否则 match-test 会把"没评估到"说成
+        # "对方更精确/没有模板能匹配"（第 28 轮 B3）。
+        if all(ex.id != target.id for ex in examples):
+            examples = examples[:-1] + [target] if examples else [target]
+        _warn_throttled(("match-test", str(api.id)), (
+            "match-test 的响应模板超过上限 %d（api=%s），只评估前 %d 条",
+            _MAX_MATCH_EXAMPLES, api.id, _MAX_MATCH_EXAMPLES,
+        ))
 
     # ⚠️ 整块计算丢线程（第 27 轮 P1-1）：`_try_match` / `select_example` /
     # `_diagnose_mismatch` / `_build_candidates` 都会求值正则（子进程，但
@@ -729,6 +724,7 @@ async def match_test(
         selected_example_name=selected.name if selected else None,
         reason=reason,
         candidates=candidates,
+        candidates_truncated=candidates_truncated,
     )
 
 

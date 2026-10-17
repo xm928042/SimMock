@@ -125,7 +125,13 @@ def _setup_cors(app: FastAPI) -> None:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Accept"],
-        expose_headers=["Content-Disposition", "X-Mock-Api-Id", "X-Mock-Example-Id", "X-Mock-Matched-Rule"],
+        expose_headers=[
+        "Content-Disposition", "X-Mock-Api-Id", "X-Mock-Example-Id",
+        "X-Mock-Matched-Rule",
+        # 第 28 轮 E2：跨域部署时前端读不到未暴露的头 → truncated 恒 false，
+        # 把"已扫描部分"当完整清单（正好回到 P2-1 要修的问题）。
+        "X-Shadow-Truncated",
+    ],
     )
 
 

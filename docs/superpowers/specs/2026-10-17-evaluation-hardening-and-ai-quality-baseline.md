@@ -110,6 +110,30 @@
 | P3-8 | `_ensure_pool` 不重置 `_shutting_down` → shutdown 后自愈永久禁用 | 重建时复位 |
 | P3-10 | `_pattern_alphabet` 递归进取反类的排除集，稀释代表字符 | 取反分支选完字符后不再递归 |
 
+
+### 1.8 第 28 轮审计修复（2026-10-17，本轮）
+
+| 编号 | 问题（实测） | 修法 |
+|---|---|---|
+| B1/B2/B3 | examples 按 **id 升序**截前 200 且在选择之前：第 201 位的 default → `/mock` **406**；唯一命中模板被丢 → 选错；match-test 对目标给"对方更精确"的误导结论 | 新增 `load_match_examples`：`default 优先 + coalesce(sort_order,0) + created_at + id`，**SQL LIMIT**；match-test 强制把 target 纳入评估并返回 `candidates_truncated` |
+| B4 | 上限只省 CPU：`.all()` 后切片，5000 条 examples → **21.3MB / 379ms**（匿名 `/mock`） | examples 与候选 API 都下推 `.limit(N+1)`（多取一条精确判截断） |
+| B5 | examples 截断 warning 每请求一行 | 复用 `_warn_throttled`（60s/键） |
+| B6 | `_MAX_MATCH_EXAMPLES` 两处各写一份；match-test 无截断标志 | 常量收敛到 `mock_router`，两处共用；响应加 `candidates_truncated` |
+| G2 | `[^ab0/ _]` 六个候选全被排除 → 字母表 `[]` → 退回固定电池，`(?:(?:[^ab0/ _]?){16}){2}$` **通过试跑**（真实输入 >15s） | 候选全排除时扫可打印 ASCII，再退非 ASCII 代表字符 |
+| D1 | 外部 SIGKILL/OOM 杀掉在途 worker（`broken=False`）→ 池永久缩到 0，之后每次求值等 4s 返回 `regex_busy`（静默降级） | 死亡也走自愈分支（`_shutting_down` 为真时不补建） |
+| D3 | shutdown 前借出、重建后归还的**仍存活**旧代 worker 被塞进新池 | worker 带 `gen`；`shutdown()`/建池都 +1，代号不符即销毁 |
+| C4 | regex path 试跑无总量预算：2000 个 regex 接口 ≈ 8-13 分钟（前端 60s 超时） | `_REGEX_PATH_TRIAL_BUDGET=60`，超限 400 拆分导入 |
+| C2 | 导入时"请拆成多次保存或导入"文案自相矛盾（导入同一上限） | 改为"请拆成多个响应模板（再导入一次也过不了同一上限）" |
+| E2 | CORS `expose_headers` 未含 `X-Shadow-Truncated`（跨域部署读不到 → 截断恒 false） | 加入 |
+| E4 | 前端文案 `**` 按字面显示；两种截断原因都写成"时间上限" | 去掉 Markdown、统一说"已达扫描上限" |
+| I1 | `validate_capture_regexes` 的 dict 分支没有静态检查，日志却称"其余只做静态检查" | dict 路径补 `ensure_compilable_regex` + `ensure_safe_regex` |
+| A2 | 心跳测试假绿面：pattern 已在黑名单 / 池启动失败时，删掉 `to_thread` 也通过 | 用例开头 `_clear_poison()`，并断言总耗时 ≥1s（求值确实发生） |
+
+**接受的取舍**（记录，不修）：`to_thread` 解决的是"冻 loop"，不是"慢"——
+5 条炸弹的 match-test 单请求仍需 6.27s（250ms 超时 + worker 重建），
+`/mock` 200 候选 + 5 炸弹 examples 为 7.7-9.4s。事件循环停顿已降到 11-23ms。
+这属于"单请求慢 vs 全站冻死"的正确取舍。
+
 回归与变异验证：`test_match_test_does_not_block_event_loop`（去掉 `to_thread` → 1.54s 红）、
 `test_import_rejects_matches_beyond_trial_budget`、`test_release_drops_dead_worker_instead_of_pooling_it`
 （删掉 alive 判据 → 红）、`test_pool_rebuild_after_shutdown_reenables_self_heal`（删掉复位 → 红）、

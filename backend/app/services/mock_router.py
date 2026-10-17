@@ -46,7 +46,7 @@ from difflib import SequenceMatcher
 from typing import Any
 from urllib.parse import parse_qsl
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.api import Api
@@ -471,13 +471,69 @@ _CAPTURE_TRIAL_MAX = 32
 #: 单个 API 下参与 example 选择的响应模板上限（第 27 轮 P1-2）：每个 example
 #: 的 matches 求值最坏 250ms，导入接口不限制 examples 条数。
 _MAX_MATCH_EXAMPLES = 200
+#: 单个 method 下参与匹配的候选接口上限（第 25 轮 P2-5 / 第 28 轮 B4）：
+#: 正则求值走子进程，N 个候选 = N 次 IPC；且 `.all()` 全量加载在几千条 API
+#: 的项目里是每次请求的内存放大。下推 SQL LIMIT。
+_MAX_MATCH_CANDIDATES = 200
 _REGEX_TRIAL_TIMEOUT_S = 2.0
 _MATCH_INPUT_MAX = 65536
 # 单次 matches 求值超此时长记 warning（存量灾难模式的运行时探针，只记录不改判定）
 _MATCH_SLOW_WARN_MS = 200
-#: 候选截断告警的限流表：`(project_code, method) -> monotonic 上次告警`。
+#: 截断告警的限流表：key -> monotonic 上次告警。
 #: 未认证热路径，不能每个请求打一行（第 26 轮 P3-7）。
-_truncate_warn_at: dict[tuple[str, str], float] = {}
+_truncate_warn_at: dict[tuple, float] = {}
+
+
+def _warn_throttled(key: tuple, message: tuple, interval: float = 60.0) -> None:
+    """同 key 每 `interval` 秒最多打一行 WARNING（第 26 轮 P3-7 / 28 轮 B5）。
+
+    `message` 是 `logger.warning` 的 `(fmt, *args)`；放在调用点构造，避免
+    限流命中时也付出字符串格式化的成本。
+    """
+    now = time.monotonic()
+    if now - _truncate_warn_at.get(key, 0.0) < interval:
+        return
+    _truncate_warn_at[key] = now
+    if len(_truncate_warn_at) > 256:
+        # 淘汰最旧的一条，不要 clear()（会把刚写入的 key 也清掉）。
+        del _truncate_warn_at[min(_truncate_warn_at, key=_truncate_warn_at.get)]
+    logger.warning(*message)
+
+
+async def load_match_examples(session, api_id: int) -> tuple[list, bool]:
+    """取参与 example 选择的响应模板：**按选择语义排序 + SQL LIMIT**。
+
+    第 28 轮 B1/B2/B4：
+    - 截断顺序必须与 `select_example` 的优先级同口径（default 优先保留，
+      再按 sort_order/创建时间）—— 原来按 id 截断会把第 201 位的 default
+      或唯一命中模板静默丢掉，`/mock` 直接 406 或选错模板。
+    - `.limit()` 下推到 SQL：原来 `.all()` 后再切片，5000 条 examples 时
+      单请求 peak 21.3MB / 379ms（10MB 导入包可造约 30 万条）。
+
+    返回 `(examples, truncated)`；`truncated` 是**保守估计**（取满即视为可能截断）。
+    """
+    rows = list(
+        (
+            await session.execute(
+                select(ApiExample)
+                .where(ApiExample.api_id == api_id)
+                .order_by(
+                    ApiExample.is_default.desc(),
+                    # ⚠️ 必须 `coalesce`：MySQL 的 ASC 把 NULL 排在最前，而
+                    # `_build_candidates` 把 `sort_order or 0` 当 0 —— 直接用
+                    # `sort_order.asc()` 会让 NULL 抢在 -1 前面（第 28 轮 B1
+                    # 实测：高优先级命中模板仍被截断）。
+                    func.coalesce(ApiExample.sort_order, 0).asc(),
+                    ApiExample.created_at.asc(),
+                    ApiExample.id.asc(),
+                )
+                # 多取一条：取满 200 不等于"还有第 201 条"，不能误报截断
+                .limit(_MAX_MATCH_EXAMPLES + 1)
+            )
+        ).scalars().all()
+    )
+    truncated = len(rows) > _MAX_MATCH_EXAMPLES
+    return rows[:_MAX_MATCH_EXAMPLES], truncated
 # 试跑电池：刻意选取易触发回溯的长输入；合法模式毫秒级通过，灾难模式超时。
 #: ⚠️ 固定电池可被"输入形状"绕过（第 22 轮审计 P1-2）：`(?:(?:q?){16}){2}$` 用
 #: `q` 构造输入就爆炸，而电池里只有 a/0/空格/ab → 试跑全绿。所以再按**模式自身的
@@ -551,6 +607,20 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                         if cand not in excluded:
                             out.append(cand)
                             break
+                    else:
+                        # 第 28 轮 G2：六个候选**全被排除**时（`[^ab0/ _]`）不能
+                        # 返回 [] —— 那会让 `_trial_inputs` 退回固定电池，构造的
+                        # 灾难模式能通过保存期试跑（实测 `(?:(?:[^ab0/ _]?){16}){2}$`
+                        # 放行后真实输入 >15s）。扫可打印 ASCII，再退非 ASCII。
+                        for code in range(0x21, 0x7F):
+                            if chr(code) not in excluded:
+                                out.append(chr(code))
+                                break
+                        else:
+                            for code in (0x00A1, 0x4E00, 0x1F600):
+                                if chr(code) not in excluded:
+                                    out.append(chr(code))
+                                    break
                     # 第 27 轮 P3-10：**别再递归进 avo** —— 那会把被排除的字符
                     # （`[^abc]` 的 a/b/c）也加进字母表，挤掉真正的代表字符。
                     return
@@ -661,12 +731,28 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
     for r in rules or []:
         # 兼容 dict（第 27 轮 P3-3）：DB 里的 `capture_rules` 就是 dict 列表，
         # 只支持属性访问会让"以后从 DB 读出来再校验"的调用点**静默全跳过**。
-        if isinstance(r, dict):
+        is_dict = isinstance(r, dict)
+        if is_dict:
             regex, var = r.get("regex"), r.get("var", "?")
         else:
             regex, var = getattr(r, "regex", None), getattr(r, "var", "?")
         if not regex:
             continue
+        if is_dict:
+            # 第 28 轮 I1：Pydantic 路径的静态检查在 `CaptureRule._check_regex`；
+            # dict（DB 读出来的形态）没有那层，这里补上 —— 否则第 33 条之后
+            # 既无试跑也无静态检查，而日志还宣称"其余只做静态检查"。
+            from app.services.regex_guard import (
+                RegexRejected,
+                ensure_compilable_regex,
+                ensure_safe_regex,
+            )
+
+            try:
+                ensure_compilable_regex(str(regex))
+                ensure_safe_regex(str(regex))
+            except RegexRejected as e:
+                raise ValueError(f"{prefix}捕获规则 {var} 的正则不合法：{e}") from e
         checked += 1
         if checked > _CAPTURE_TRIAL_MAX:
             logger.warning(
@@ -700,8 +786,9 @@ def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
             checked += 1
             if checked > _MATCH_TRIAL_MAX:
                 raise ValueError(
-                    f"{prefix}单次保存的 matches 条件过多（{checked} 条，"
-                    f"上限 {_MATCH_TRIAL_MAX}）；请拆成多次保存或导入"
+                    f"{prefix}单个响应模板的 matches 条件过多（{checked} 条，"
+                    f"上限 {_MATCH_TRIAL_MAX}）；请拆成多个响应模板"
+                    f"（再导入一次也过不了同一上限）"
                 )
             v = str(val or "")
             if len(v) > _REGEX_MAX_LEN:
@@ -898,13 +985,15 @@ async def match_request(
                 select(Api)
                 .where(Api.project_id == project.id, Api.method == method)
                 .order_by(Api.id.asc())
+                # 多取一条用来**精确判断**是否截断（取满 ≠ 还有更多）
+                .limit(_MAX_MATCH_CANDIDATES + 1)
             )
         ).scalars().all()
     )
 
     # ⚠️ 候选上限（第 25 轮 P2-5）：正则求值走子进程，N 个候选 = N 次 IPC；
-    # 极端情况（成员建几千条 API）会把一次请求放大成 N × 250ms。
-    _MAX_MATCH_CANDIDATES = 200
+    # 极端情况（成员建几千条 API）会把一次请求放大成 N × 250ms。LIMIT 下推
+    # 到 SQL（第 28 轮 B4）：取满即视为可能截断。
     if len(candidates) > _MAX_MATCH_CANDIDATES:
         # 告警限流（第 26 轮 P3-7）：这是**未认证**热路径，几千条候选的项目每个
         # 请求都打一行 WARNING 会把日志刷爆（还会被当成攻击面）。同 (project, method)
@@ -946,21 +1035,16 @@ async def match_request(
     matched.sort(key=lambda pair: _rank_key(pair[0], pair[1]), reverse=True)
     best_api, path_params = matched[0]
 
-    examples = list(
-        (
-            await session.execute(
-                select(ApiExample)
-                .where(ApiExample.api_id == best_api.id)
-                .order_by(ApiExample.id.asc())
-            )
-        ).scalars().all()
+    examples, examples_truncated = await load_match_examples(
+        session, best_api.id
     )
-    if len(examples) > _MAX_MATCH_EXAMPLES:
-        logger.warning(
-            "响应模板 %d 条超过上限 %d（api=%s），只评估前 %d 条",
-            len(examples), _MAX_MATCH_EXAMPLES, best_api.id, _MAX_MATCH_EXAMPLES,
-        )
-        examples = examples[:_MAX_MATCH_EXAMPLES]
+    if examples_truncated:
+        # 第 28 轮 B5：这是未认证热路径，告警必须限流（同候选截断）。
+        _warn_throttled(("examples", str(best_api.id)), (
+            "响应模板超过上限 %d（api=%s），只评估前 %d 条（按 default 优先、"
+            "sort_order/创建时间排序）",
+            _MAX_MATCH_EXAMPLES, best_api.id, _MAX_MATCH_EXAMPLES,
+        ))
     # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的 `matches`
     # 条件求值（子进程，但 `conn.poll` 同步）—— 5 条存量炸弹条件一次请求冻 6.5s。
     chosen = await asyncio.to_thread(

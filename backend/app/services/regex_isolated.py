@@ -189,10 +189,15 @@ _POISON_MAX = 256
 _free: queue.Queue | None = None
 _all_workers: list[_Worker] = []
 _shutting_down = False
+#: 池的**代号**（第 28 轮 D3）：`shutdown()` 与每次建池都会 +1。worker 记录
+#: 自己出生时的代号；归还时代号不符就直接销毁 —— 否则"shutdown 前借出、
+#: 重建后才归还"的旧 worker 会被塞进新池，随后被下一次 shutdown 杀掉，
+#: 新池里留下死进程、重启后的进程也不在 `_all_workers` 里（漏杀）。
+_generation = 0
 
 
 def _ensure_pool() -> queue.Queue:
-    global _free, _shutting_down
+    global _free, _shutting_down, _generation
     with _lock:
         if _free is None:
             # 第 27 轮 P3-8：重建池意味着"又被需要了"，必须把 `_shutting_down`
@@ -207,7 +212,9 @@ def _ensure_pool() -> queue.Queue:
                 for w in built:
                     w.close()
                 raise
+            _generation += 1
             for w in built:
+                w.gen = _generation
                 _all_workers.append(w)
             q: queue.Queue = queue.Queue()
             for w in built:
@@ -221,14 +228,14 @@ def _release(worker: _Worker) -> None:
     # 旧一代 worker kill 掉；调用方随后经 `_ensure_pool` 建了新池，此时把
     # 死 worker 塞回去 → 下一个调用者拿到死进程（一次完整 spawn 抖动），
     # 而且 `_all_workers` 少计、队列里出现池外的进程（`shutdown()` 漏杀）。
-    # 注意：**崩溃的** worker 也 `alive() == False`，但它必须走下面的自愈分支
-    # （补建进程），所以这里只拦"活着被 shutdown 杀掉/换代"的那一类。
-    if not worker.alive() and not worker.broken:
-        worker.close()
-        with _lock:
-            if worker in _all_workers:
-                _all_workers.remove(worker)
-        return
+    # 第 28 轮 D1/D3：两种情况都**必须走自愈分支**（而不是直接丢弃）：
+    #   ① 外部 SIGKILL / OOM 杀掉在途 worker —— `broken` 仍为 False，但池会
+    #      永久缩到 0（之后每次求值等满 4s 返回 regex_busy，静默降级）。
+    #   ② 代号不符（shutdown 前借出、重建后归还）—— 塞进新池会留下死进程。
+    # 标记 broken 后复用下面的"移除 + 补建"逻辑；`_shutting_down` 为真时
+    # 不会补建，所以正常关闭不会被这里反向拉起。
+    if not worker.alive() or getattr(worker, "gen", -1) != _generation:
+        worker.broken = True
     if worker.broken:
         worker.close()
         with _lock:
@@ -247,6 +254,7 @@ def _release(worker: _Worker) -> None:
                 if _shutting_down:
                     fresh.close()
                     return
+                fresh.gen = _generation
                 _all_workers.append(fresh)
                 # ⚠️ 第 26 轮 P3-9：`put` 必须在**同一临界区**里 —— 原来先读
                 # `_free` 再在锁外 put，期间若 `_free` 被替换（关闭/重建），
@@ -399,9 +407,11 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def shutdown() -> None:
     """关掉所有正则子进程（测试与优雅退出用）。"""
-    global _free, _shutting_down
+    global _free, _shutting_down, _generation
     with _lock:
         _shutting_down = True
+        # 旧一代作废（第 28 轮 D3）：在途 worker 归还时不会再进新池。
+        _generation += 1
         workers = list(_all_workers)
         _all_workers.clear()
         _free = None
