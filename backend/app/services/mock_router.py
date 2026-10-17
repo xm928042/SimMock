@@ -562,6 +562,54 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
         return []
     out: list[str] = []
 
+    def _cat_char(cat) -> str:
+        r"""CATEGORY 的**正向**代表字符（第 30 轮 C-1/C-2）。
+
+        `\W`（非词字符）原来走 `.get(..., "a")` 默认分支 → 派生 "a"，
+        而 "a" 根本不在 `\W` 里，试跑输入完全不触发该类。
+        """
+        return {
+            consts.CATEGORY_DIGIT: "0",
+            consts.CATEGORY_WORD: "a",
+            consts.CATEGORY_SPACE: " ",
+            consts.CATEGORY_NOT_DIGIT: "a",
+            consts.CATEGORY_NOT_WORD: "!",
+            consts.CATEGORY_NOT_SPACE: "a",
+        }.get(cat, "a")
+
+    def _cat_excluded(cat) -> set[str]:
+        r"""CATEGORY 在**取反类**里的排除集（第 30 轮 C-1）。
+
+        `[^\S]` 的语义是"匹配空白"，排除集必须是**非空白**；原来把
+        NOT_DIGIT/NOT_SPACE 合并成同一个串（里面还含空格）→ 候选全被排除，
+        回退后派生出 '!'（非空白），`(?:(?:[^\S]?){16}){2}$` 就通过了试跑。
+        """
+        if cat == consts.CATEGORY_WORD:
+            return set(
+                "abcdefghijklmnopqrstuvwxyz"
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+            )
+        if cat == consts.CATEGORY_DIGIT:
+            return set("0123456789")
+        if cat == consts.CATEGORY_SPACE:
+            return set(" \t\n\r\f\v")
+        # 取反类里"排除集"= 该类**匹配不到**的字符。用可打印 ASCII 全集做
+        # 集合运算，别手写字符串（第 30 轮 C-1：手写串漏了 `/` 等符号，
+        # 候选顺序里 `/` 先于空格命中 → `[^\S]` 仍派生出非空白字符）。
+        printable = {chr(c) for c in range(0x21, 0x7F)}
+        if cat == consts.CATEGORY_NOT_WORD:
+            word = set(
+                "abcdefghijklmnopqrstuvwxyz"
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+            )
+            return (printable - word) | {" ", "\t", "\n", "\r", "\f", "\v"}
+        if cat == consts.CATEGORY_NOT_DIGIT:
+            return (printable - set("0123456789")) | {" ", "\t", "\n", "\r", "\f", "\v"}
+        if cat == consts.CATEGORY_NOT_SPACE:
+            # `[^\S]` 只匹配空白 → 排除所有**非空白**；空格必须留着。
+            return printable
+        return set()
+
     def walk(item) -> None:
         if len(out) >= limit:
             return
@@ -582,9 +630,7 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                         out.append(cand)
                         break
             elif op == consts.CATEGORY:
-                out.append({consts.CATEGORY_DIGIT: "0",
-                            consts.CATEGORY_WORD: "a",
-                            consts.CATEGORY_SPACE: " "}.get(avo, "a"))
+                out.append(_cat_char(avo))
             elif op == consts.IN:
                 # ⚠️ 取反类（`[^/]`）要挑一个**不在排除集里**的代表字符
                 # （第 25 轮 P3-2：原来返回 [] → 试跑派生输入缺这个形状）。
@@ -604,28 +650,10 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                             if hi - lo <= 200:
                                 excluded.update(chr(c) for c in range(lo, hi + 1))
                         elif it[0] == consts.CATEGORY:
-                            # 第 29 轮 #3：`[^\w]` 的排除集里是 CATEGORY，不是
-                            # LITERAL/RANGE —— 不认它就会把 'a' 当成合法代表字符，
-                            # 派生输入全是字母，`(?:(?:[^\w]?){16}){2}$` 这种模式
-                            # 能通过试跑（实测真实输入 >1s）。
-                            cat = it[1]
-                            if cat == consts.CATEGORY_WORD:
-                                excluded.update(
-                                    "abcdefghijklmnopqrstuvwxyz"
-                                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
-                                )
-                            elif cat == consts.CATEGORY_DIGIT:
-                                excluded.update("0123456789")
-                            elif cat == consts.CATEGORY_SPACE:
-                                excluded.update(" \t\n\r\f\v")
-                            elif cat == consts.CATEGORY_NOT_WORD:
-                                excluded.update(
-                                    "!@#$%^&*()-+=[]{};:'\",.<>/?\\|`~ \t"
-                                )
-                            elif cat in (consts.CATEGORY_NOT_DIGIT,
-                                         consts.CATEGORY_NOT_SPACE):
-                                # `\D` / `\S` 排除"非数字/非空白"：字母与符号都被排除
-                                excluded.update("abcXYZ!@# ")
+                            # 第 29 轮 #3 / 第 30 轮 C-1：排除集里是 CATEGORY，
+                            # 不是 LITERAL/RANGE —— 不认它就会把类外字符当成
+                            # 合法代表，`[^\w]` / `[^\S]` 的炸弹能通过试跑。
+                            excluded.update(_cat_excluded(it[1]))
                     for cand in ("a", "b", "0", "/", " ", "_"):
                         if cand not in excluded:
                             out.append(cand)
@@ -658,9 +686,7 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                             out.append(chr(it[1][0]))
                             break
                         if it[0] == consts.CATEGORY:
-                            out.append({consts.CATEGORY_DIGIT: "0",
-                                        consts.CATEGORY_WORD: "a",
-                                        consts.CATEGORY_SPACE: " "}.get(it[1], "a"))
+                            out.append(_cat_char(it[1]))
                             break
             walk(avo)
             return

@@ -139,8 +139,8 @@ export interface MatchTestResult {
   reason: string
   candidates: MatchCandidate[]
   /** 候选模板超过评估上限（第 29 轮）：true 时结论只基于前 N 条，
-   *  必须提示用户"可能还有更精确的模板未参与比较"。 */
-  candidates_truncated?: boolean
+   *  必须提示用户"可能还有更精确的模板未参与比较"。后端恒返回该字段。 */
+  candidates_truncated: boolean
 }
 
 /**

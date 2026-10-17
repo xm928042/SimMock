@@ -223,6 +223,18 @@ def _ensure_pool() -> queue.Queue:
         return _free
 
 
+def _try_pool_locked(worker: _Worker) -> bool:
+    """锁内调用：代号与池都匹配才归还（第 29 轮 #5）。
+
+    抽成函数是为了可测：外层那次代号判断在锁外，期间可能完成
+    shutdown+建池；真正的准入必须在锁内重读。
+    """
+    if _free is not None and getattr(worker, "gen", -1) == _generation:
+        _free.put(worker)
+        return True
+    return False
+
+
 def _release(worker: _Worker) -> None:
     # 第 27 轮 P2-2：归还前先确认这个 worker **还活着**。`shutdown()` 会把
     # 旧一代 worker kill 掉；调用方随后经 `_ensure_pool` 建了新池，此时把
@@ -250,23 +262,23 @@ def _release(worker: _Worker) -> None:
             except Exception as e:  # noqa: BLE001
                 logger.error("补充正则子进程失败（%s），池容量降级", type(e).__name__)
                 return
+            drop = False
             with _lock:
-                if _shutting_down:
-                    fresh.close()
-                    return
-                # ⚠️ 第 29 轮 #5：`need` 是在**建进程之前**算的；两个死 worker
-                # 并发归还时都看到 `need=True`，会各建一个 → 池超建到 3。
-                # 追加前在同一临界区重算一次。
-                if len(_all_workers) >= REGEX_WORKERS:
-                    fresh.close()
-                    return
-                fresh.gen = _generation
-                _all_workers.append(fresh)
-                # ⚠️ 第 26 轮 P3-9：`put` 必须在**同一临界区**里 —— 原来先读
-                # `_free` 再在锁外 put，期间若 `_free` 被替换（关闭/重建），
-                # 新 worker 就被塞进一个没人再取的队列 = 池静默少一个。
-                if _free is not None:
+                # ⚠️ 第 29 轮 #5：`need` 是在**建进程之前**算的；补建跨过一次
+                # shutdown+重建时，追加进去就会超建到 3。追加前在同一临界区
+                # 重算一次；池已拆（`_free is None`）时也不留孤儿进程。
+                if _shutting_down or len(_all_workers) >= REGEX_WORKERS:
+                    drop = True
+                elif _free is None:
+                    drop = True
+                else:
+                    fresh.gen = _generation
+                    _all_workers.append(fresh)
+                    # ⚠️ 第 26 轮 P3-9：`put` 必须在**同一临界区**里。
                     _free.put(fresh)
+            if drop:
+                # `close()` 会 kill+join（最多 2s），不能持锁做（第 30 轮 D-3）。
+                fresh.close()
         return
     # ⚠️ 健康归还也必须**在锁内重读** `_free`（第 26 轮 P3-9 的同一类竞态）：
     # 原来函数开头缓存 `pool = _free`，期间若池被关闭（`_shutting_down` /
@@ -278,9 +290,7 @@ def _release(worker: _Worker) -> None:
         # 都依赖这个语义），所以不能拿 `_shutting_down` 当"永远关闭"的判据。
         # ⚠️ 第 29 轮 #5：代号也必须在**锁内重读** —— 函数开头的判断在锁外，
         # 期间可能完成 shutdown+建池；只查 `_free` 会把旧代 worker 塞进新池。
-        pool = _free
-        if pool is not None and getattr(worker, "gen", -1) == _generation:
-            pool.put(worker)
+        if _try_pool_locked(worker):
             return
         if worker in _all_workers:
             _all_workers.remove(worker)

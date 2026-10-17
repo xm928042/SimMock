@@ -71,8 +71,9 @@
         <!-- 第 29 轮：候选模板被截断时结论可能失真（真正的赢家可能没被评估到）。
              被测模板本身已强制纳入，但其余模板只取前 200 条。 -->
         <div v-if="dryResult.candidates_truncated" class="dry-truncated">
-          同接口的响应模板超过 200 条，本次只比较了前 200 条（当前模板已纳入）；
-          若还有更精确的模板，结论可能不同。
+          同接口的响应模板超过 {{ MATCH_CANDIDATE_LIMIT }} 条，本次只比较了前
+          {{ MATCH_CANDIDATE_LIMIT }} 条（当前模板已纳入）；若还有更精确的模板，
+          结论可能不同。
         </div>
         <div v-if="dryResult.candidates.length > 1" class="dry-chain">
           <div
@@ -720,6 +721,10 @@ async function onSend() {
 
 /** dry-run：只调 match-test 做匹配判定，不写日志、不渲染、不触发外呼 */
 const dryRunning = ref(false)
+/** 与后端 `mock_router._MAX_MATCH_EXAMPLES` 对齐（前端无法 import 后端常量）。
+ *  改后端上限时这里必须同步，否则提示文案会撒谎。 */
+const MATCH_CANDIDATE_LIMIT = 200
+
 const dryResult = ref<{
   matches: boolean
   would_be_selected: boolean
@@ -881,7 +886,7 @@ async function onDryRun() {
       would_be_selected: data.would_be_selected,
       reason: (data as any).reason || '',
       candidates: (data as any).candidates || [],
-      candidates_truncated: (data as any).candidates_truncated === true,
+      candidates_truncated: data.candidates_truncated === true,
     }
     // 只读快照：另起 getExample 取条件做行级着色，不碰上面的判定请求
     try {
@@ -978,7 +983,8 @@ onBeforeUnmount(() => {
 .dry-truncated {
   margin-top: 4px;
   font-size: 12px;
-  color: var(--el-color-warning);
+  /* EP 默认 warning #e6a23c 在浅底上只有 2.0:1；与 .try-risk 同一个解法 */
+  color: #8a5a00;
 }
 /* EP 默认 warning 是 #e6a23c 字配 #fdf6ec 底，对比度只有 2.04:1 —— 这条是「真实
    发送会写日志、可能外呼」的安全警告，不能让人费力读。局部覆盖成 #8a5a00（同底

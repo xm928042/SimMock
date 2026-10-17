@@ -143,6 +143,25 @@
 | #8 | `_warn_throttled` / 200-201 边界 / dict 静态检查无守卫 | 三条测试（均做变异验证） |
 | #9 | `load_match_examples` docstring 说"保守估计"，实际是精确判定 | 改文案 |
 
+
+### 1.10 第 30 轮审计修复（2026-10-17，本轮）
+
+| 编号 | 问题（实测） | 修法 |
+|---|---|---|
+| C-1（高） | `[^\S]` 的排除集把 NOT_DIGIT/NOT_SPACE 合并（还含空格）→ 派生出 `/`，`(?:(?:[^\S]?){16}){2}$` **通过保存期试跑**（真实输入 >5s） | 排除集改为「该类匹配不到的字符」的集合运算；NOT_SPACE 不再排除空格 |
+| C-2 | `[\W]` 与类外 `\W` 都走默认 `"a"`（`a` 根本不在 `\W` 里） | CATEGORY 正向代表字符表补取反类 |
+| B-2 | 406 诊断 `limit(200)` 仍选整行（含 `response_body`）：20×1MB → 单次未认证请求 +19.7MB | `load_only(match_headers, match_query)` |
+| B-1 | 第 201 条的键被静默漏掉，响应无提示 | `limit(N+1)` + `diagnostics_truncated: true` |
+| H | 未认证 404 建议路径全量加载项目 Api 且无 ORDER BY | `order_by(id).limit(_MAX_SUGGEST_CANDIDATES)` |
+| H | `render_isolated._drop_worker` 有同款超建竞态 | 追加前重算 `len(_all_workers) >= RENDER_WORKERS` |
+| D-3 | 补建失败时 `fresh.close()`（kill+join 最多 2s）在锁内 | 移到锁外 |
+| E-4 | `_free is None` 时补建的 worker 挂在 `_all_workers` 里但不入队 | 视为 drop 并关闭 |
+| A-3/4/5 | `.dry-truncated` 对比度 2.0:1；类型可选；文案硬编码 200 | 改 `#8a5a00`、必填、`MATCH_CANDIDATE_LIMIT` 常量 |
+| M4/M6/M7 | 第 29 轮两处并发修复与 dict 静态检查**零判别力** | 补三条守卫（`_try_pool_locked` 代号准入、补建跨重建容量、试跑恒通过下的静态检查），均做变异验证 |
+
+**方法学记录**：第 29 轮提交信息写"四条均做变异验证"，实际有两条未被抓住 ——
+"改了代码 + 跑绿测试"不等于"变异验证过"。本轮把这两条补齐。
+
 **设计取舍**（记录，不修）：`is_default DESC` 让 default 无条件占一个名额。
 应用层保证每 API 至多 1 个 default，正常数据最多挤掉 1 条；若有人直写 DB 造出
 200 个 default，精确的非 default 会被整批挤掉（`/mock` 选兜底）—— 数据本身已违规。

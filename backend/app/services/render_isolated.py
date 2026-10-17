@@ -397,13 +397,17 @@ def _drop_worker(worker: "_Worker", pool: queue.Queue) -> None:
     with _lock:
         shutting = _shutting_down
         target = _free
-        if not shutting and target is not None:
+        # ⚠️ 第 30 轮 H：`_drop_worker` 的补建同样会"先算后建" —— 补建跨过
+        # 一次重建时会把池撑到 RENDER_WORKERS+1（与 regex_isolated 同一类竞态）。
+        # 追加前在同一临界区重算容量。
+        over_capacity = len(_all_workers) >= RENDER_WORKERS
+        if not shutting and target is not None and not over_capacity:
             _all_workers.append(fresh)
-    if shutting or target is None:
-        # spawn 期间 shutdown 了（或池已被清空）：这个进程不在任何列表里，
-        # 必须立刻关掉（P2-2）。
+    if shutting or target is None or over_capacity:
+        # spawn 期间 shutdown 了 / 池已被清空 / 已经满员：这个进程不在任何
+        # 列表里，必须立刻关掉（P2-2）。
         fresh.close()
-        logger.warning("渲染子进程补位与关闭并发，已立即关闭（避免孤儿）")
+        logger.warning("渲染子进程补位与关闭/满员并发，已立即关闭（避免孤儿/超建）")
         return
     # 交给**当前**队列（`pool` 可能已被替换，P3-4）。
     target.put(fresh)

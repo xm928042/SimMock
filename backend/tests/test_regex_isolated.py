@@ -164,3 +164,62 @@ def test_old_generation_worker_is_not_pooled_into_new_pool() -> None:
     assert w.proc is None, "旧代 worker 没有被关闭"
     assert w not in ri._all_workers
     assert pool.qsize() == ri.REGEX_WORKERS, "池没有补回容量"
+
+
+def test_try_pool_locked_checks_generation(monkeypatch) -> None:
+    """第 30 轮 D-4：**锁内**的代号准入（外层那次判断在锁外，覆盖不到）。
+
+    变异：去掉 `getattr(worker,"gen",-1) == _generation` → 本用例红。
+    """
+    import queue
+
+    w = ri._Worker()
+    q: queue.Queue = queue.Queue()
+    monkeypatch.setattr(ri, "_free", None)
+    assert ri._try_pool_locked(w) is False, "池不在时不得归还"
+    monkeypatch.setattr(ri, "_free", q)
+    w.gen = ri._generation - 1
+    assert ri._try_pool_locked(w) is False, "旧代 worker 不得进新池"
+    w.gen = ri._generation
+    assert ri._try_pool_locked(w) is True
+    assert q.qsize() == 1
+    w.close()
+
+
+def test_self_heal_rechecks_capacity_across_rebuild(monkeypatch) -> None:
+    """第 30 轮 E-3：补建跨过一次 shutdown+重建时不得超建。
+
+    变异：删掉追加前的 `len(_all_workers) >= REGEX_WORKERS` 重算 → 本用例红。
+    """
+    class Fake:
+        built = 0
+        trigger = False
+
+        def __init__(self):
+            Fake.built += 1
+            self.gen = ri._generation
+            self.broken = False
+            self.proc = None
+            self.conn = None
+            if Fake.trigger:
+                Fake.trigger = False
+                ri.shutdown()          # 清空池、gen+1
+                ri._ensure_pool()      # 新池：2 个 Fake
+
+        def alive(self):
+            return True
+
+        def close(self):
+            pass
+
+    ri.shutdown()
+    monkeypatch.setattr(ri, "_Worker", Fake)
+    pool = ri._ensure_pool()
+    victim = pool.get()
+    victim.broken = True
+    Fake.trigger = True           # 补建过程中发生 shutdown+重建
+    ri._release(victim)
+    assert len(ri._all_workers) <= ri.REGEX_WORKERS, "补建把池撑超了"
+    # 清掉 Fake 池：monkeypatch 要到 teardown 才还原 `_Worker`，留着会让
+    # 后续用例拿到 Fake（真实的顺序污染，本轮实测栽过）。
+    ri.shutdown()

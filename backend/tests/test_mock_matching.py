@@ -655,6 +655,16 @@ def test_pattern_alphabet_falls_back_when_all_candidates_excluded():
     alpha_w = _pattern_alphabet(r"[^\w]")
     assert alpha_w and not alpha_w[0].isalnum() and alpha_w[0] != "_"
     assert _regex_trial_safe(r"(?:(?:[^\w]?){16}){2}$") is False
+    # 第 30 轮 C-1/C-2：`[^\S]`（=空白）与 `\W` 的两个面
+    assert _pattern_alphabet(r"[^\S]")[0].isspace()
+    assert not _pattern_alphabet(r"[\W]")[0].isalnum()
+    assert not _pattern_alphabet(r"\W")[0].isalnum()
+    for bomb in (
+        r"(?:(?:[^\S]?){16}){2}$",
+        r"(?:(?:[\W]?){16}){2}$",
+        r"(?:(?:\W?){16}){2}$",
+    ):
+        assert _regex_trial_safe(bomb) is False, bomb
     # 回归：那条曾经绕过试跑的模式现在必须被拒
     assert _regex_trial_safe(r"(?:(?:[^ab0/ _]?){16}){2}$") is False
 

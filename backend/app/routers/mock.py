@@ -54,6 +54,8 @@ from app.services.asset_store import (
 )
 from app.services.log_writer import write_log
 from app.services.mock_router import (
+    _MAX_MATCH_EXAMPLES,
+    _MAX_SUGGEST_CANDIDATES,
     match_request,
     missing_condition_keys,
     suggest_apis,
@@ -70,6 +72,7 @@ from app.utils.redact import redact_url
 from app.utils.datetimes import localize_datetimes
 from app.models.project import Project
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 from app.template import (
     TemplateRenderError,
     render_json,
@@ -1061,10 +1064,16 @@ async def mock_entry(
         # REQ-026：项目存在时给出最疑似的 3 个接口
         suggestions: list = []
         if project_id_for_log is not None:
+            # ⚠️ 第 30 轮 H：这是**未认证**的 404 路径。没有 ORDER BY 时
+            # `suggest_apis` 截的 1000 条取决于 DB 返回顺序；没有 LIMIT 时
+            # 项目几千条接口会被全量加载（与 B4 同一类放大）。
             candidates = (
                 (
                     await session.execute(
-                        select(Api).where(Api.project_id == project_id_for_log)
+                        select(Api)
+                        .where(Api.project_id == project_id_for_log)
+                        .order_by(Api.id.asc())
+                        .limit(_MAX_SUGGEST_CANDIDATES)
                     )
                 )
                 .scalars()
@@ -1101,26 +1110,35 @@ async def mock_entry(
     # 情况二：命中接口但没有可用的响应模板（example）
     if result.example is None:
         # REQ-026：指出各模板缺失的关键条件键
-        # ⚠️ 第 29 轮 #2：诊断只需要"有哪些条件键"，不需要全部模板。这里是
-        # **未认证**的 406 路径 —— 不设上限时，10MB 导入包造的几千条模板会在
-        # 每次未命中请求里被全量加载（与第 28 轮 B4 同一类放大）。
+        # ⚠️ 第 29 轮 #2 / 第 30 轮 B-2：诊断只需要"有哪些条件键"，不需要
+        # 全部模板，更不需要 `response_body`（MEDIUMTEXT，实测 20×1MB 让一次
+        # 未认证 406 请求多吃 19.7MB）。列裁剪 + 上限。
         siblings = (
             (
                 await session.execute(
                     select(ApiExample)
+                    .options(load_only(
+                        ApiExample.match_headers, ApiExample.match_query,
+                    ))
                     .where(ApiExample.api_id == result.api.id)
                     .order_by(ApiExample.id.asc())
-                    .limit(200)
+                    .limit(_MAX_MATCH_EXAMPLES + 1)
                 )
             )
             .scalars()
             .all()
         )
-        err_body = json.dumps(
-            {"error": "not_matched", "message": "not found matched",
-             "missing": missing_condition_keys(siblings, headers, query)},
-            ensure_ascii=False,
-        )
+        diagnostics_truncated = len(siblings) > _MAX_MATCH_EXAMPLES
+        siblings = siblings[:_MAX_MATCH_EXAMPLES]
+        not_matched: dict = {
+            "error": "not_matched", "message": "not found matched",
+            "missing": missing_condition_keys(siblings, headers, query),
+        }
+        if diagnostics_truncated:
+            # 第 30 轮 B-1：诊断只覆盖前 N 条模板，别让客户端把 missing
+            # 当成完整结论。
+            not_matched["diagnostics_truncated"] = True
+        err_body = json.dumps(not_matched, ensure_ascii=False)
         err_headers = {"Content-Type": "application/json", "Vary": "Origin"}
         await write_log(
             session,

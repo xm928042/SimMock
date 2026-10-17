@@ -363,3 +363,33 @@ def test_suggest_apis_does_not_mix_quick_ratio_with_exact_ratio():
     ]
     out = [x["path"] for x in suggest_apis(apis, "GET", "abcdefghij")]
     assert out[0] == "ajghjcjaibaadd", out
+
+
+@pytest.mark.asyncio
+async def test_406_diagnostics_truncated_flag(session):
+    """第 30 轮 B-1：诊断只覆盖前 200 条模板时，响应必须告诉客户端。
+
+    200 条不提示；201 条提示（否则 `missing` 看起来像完整结论）。
+    """
+    for n, expect in ((200, False), (201, True)):
+        code = f"diag{n}"
+        p = await _seed_project(session, code=code)
+        api = Api(project_id=p.id, method="GET", path="/x", match_type="exact")
+        session.add(api)
+        await session.commit()
+        await session.refresh(api)
+        session.add_all([
+            ApiExample(api_id=api.id, name=f"e{i}", is_default=False,
+                       match_query={"q": f"v{i}"}, response_body="{}")
+            for i in range(n)
+        ])
+        await session.commit()
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as c:
+            r = await c.get(f"/mock/{code}/x")
+        assert r.status_code == 406, r.text
+        body = r.json()
+        assert ("diagnostics_truncated" in body) is expect
+        assert body["error"] == "not_matched"
