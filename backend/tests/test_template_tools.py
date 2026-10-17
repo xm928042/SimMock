@@ -476,18 +476,28 @@ def test_repeat_object_key_reports_exactly_one_issue():
 # ---------------------------------------------------------------------------
 
 
-def test_validate_endpoint_is_sync_so_it_does_not_block_the_loop() -> None:
-    """`/template/validate` 是 CPU 密集的纯计算，必须写成同步 `def`（丢线程池）。
+def test_validate_endpoint_compiles_out_of_process() -> None:
+    """`/template/validate` 的表达式编译必须在**子进程**里（第 16 轮审计 P1-2）。
 
-    ⚠️ 写成 `async def` 时这几秒 CPU **占住整个事件循环** —— 所有用户的请求一起卡。
-    实测 312 KB / 2 万个表达式的模板要走 4.2 s（`compile_expression` 约 0.16 ms/次）。
-    这条守卫钉的是"别为了好看把它改回 async"。
+    历史：它曾是同步 `def`（丢线程池）—— 只保住事件循环，**线程杀不掉**；而
+    `{"a": "${'a' * (10**8 if true else 1)}"}` 的编译期常量折叠**真的会执行**，
+    实测 558ms / 峰值 +350MB，40 个并发就能把父进程 OOM。
+    现在：async 端点 + `run_render(render_isolated, {"op": "validate", ...})`。
     """
+    import ast
     import inspect
+    import textwrap
 
     from app.routers import template_tools
 
-    assert not inspect.iscoroutinefunction(template_tools.validate)
+    tree = ast.parse(textwrap.dedent(inspect.getsource(template_tools.validate)))
+    calls = {
+        n.func.id for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert "run_render" in calls, "校验没走渲染池"
+    direct = calls & {"find_syntax_error", "_walk_validate", "compile_expression"}
+    assert not direct, f"端点在进程内编译了：{sorted(direct)}"
 
 
 @pytest.mark.asyncio
@@ -958,3 +968,46 @@ def test_referenced_vars_by_ns_is_linear_on_pathological_template():
     assert _referenced_vars_by_ns(
         '{"a": "${vars.global.x}", "b": "${vars.interface.y}", "c": "${vars.global.x}"}'
     ) == {"global": {"x"}, "interface": {"y"}}
+
+
+@pytest.mark.asyncio
+async def test_validate_bomb_is_killed_and_does_not_block_event_loop(session, monkeypatch):
+    """校验炸弹：编译期常量折叠被执行 → 到点 kill 子进程，事件循环全程可响应。
+
+    `${'a' * (10**8 if true else 1)}` 实测 558ms / +350MB；把硬超时压到 0.3s，
+    让"被 kill"这条路径可测。端点契约仍是 200 + error 级 issue。
+    """
+    import asyncio
+    import time
+
+    from app.services import render_isolated as ri
+
+    monkeypatch.setattr(ri, "RENDER_HARD_TIMEOUT_S", 0.3)
+    headers = await _auth_headers(session)
+    ticks = 0
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    async with await _client() as c:
+        hb = asyncio.create_task(_heartbeat())
+        try:
+            t0 = time.perf_counter()
+            r = await c.post(
+                "/api/v1/template/validate",
+                headers=headers,
+                json={"template": '{"a": "${\'a\' * (10**8 if true else 1)}"}',
+                      "mode": "json"},
+            )
+            elapsed = time.perf_counter() - t0
+        finally:
+            hb.cancel()
+    body = r.json()
+    assert r.status_code == 200, body
+    assert body["ok"] is False, body
+    assert [i["code"] for i in body["issues"]] == ["render_timeout"], body
+    assert elapsed < 5.0, f"没有被硬超时中止（{elapsed:.1f}s）"
+    assert ticks >= 5, f"事件循环被占住了（0.3s 内只跳了 {ticks} 次）"

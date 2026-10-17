@@ -1076,40 +1076,16 @@ def _walk_validate(
             _walk_validate(v, f"{path}[{i}]", issues)
 
 
-@router.post("/validate", response_model=ValidateResponse)
-def validate(
-    payload: ValidateRequest,
-    _user=Depends(get_current_user),
-) -> ValidateResponse:
-    """静态校验：JSON 结构、占位符配对、$if/$switch/$set 形状。
+def _validate_sync(template: str, mode: str) -> dict[str, Any]:
+    """静态校验的**唯一实现**（端点与隔离子进程共用），返回 `ValidateResponse` 的 dict。
 
-    ⚠️ 是 **`def`（同步）而不是 `async def`** —— 这里全是 CPU 密集的纯计算
-    （2026-10-17 第 5 轮审计 N-9 实测：312 KB / 2 万个表达式的模板要走 4.2 s）。
-    写成 `async def` 的话这几秒**占住整个事件循环**，所有用户的请求一起卡；
-    同步函数由 FastAPI 丢到线程池，最多占一个 worker。
+    ⚠️ 必须在**子进程**里跑（`render_isolated` 的 `op="validate"`）：`_walk_validate`
+    会 `find_syntax_error` → `compile_expression`，而 **Jinja 的编译期常量折叠真的会
+    执行表达式** —— `{"a": "${'a' * (10**8 if true else 1)}"}` 实测 558ms、峰值 +350MB
+    （第 16 轮审计 P1-2）。`def` + anyio 线程池只能保住事件循环，**杀不掉**线程；
+    40 个并发就能把父进程 OOM。
     """
-    template = payload.template
-    mode = _detect_mode(template, payload.mode)
     issues: list[ValidateIssue] = []
-
-    if len(template or "") > VALIDATE_MAX_CHARS:
-        # 上限是**跳过**（warning）而不是报错：这是编辑器的**辅助**接口，
-        # 不该因为模板大就拦住用户。渲染路径完全不依赖它。
-        return ValidateResponse(
-            ok=True,
-            mode=mode,
-            issues=[
-                ValidateIssue(
-                    level="warning",
-                    code="template_too_large",
-                    message=(
-                        f"模板超过 {VALIDATE_MAX_CHARS // 1024} KB，已跳过静态校验"
-                        "（静态校验是逐表达式的编译，模板很大时要数秒 CPU）。"
-                        "渲染与保存不受影响。"
-                    ),
-                )
-            ],
-        )
 
     # 占位符扫描（手写状态机不会抛，留 try 防御）
     try:
@@ -1126,6 +1102,16 @@ def validate(
     if mode == "json" and (template or "").strip():
         try:
             tree = json.loads(template)
+        except RecursionError:
+            # 深嵌套 JSON（<512KB 也能到 2 万层）会让 C 解析器抛 RecursionError，
+            # 它不是 JSONDecodeError —— 原来裸逃出端点 → 500（第 16 轮审计 P3-1）。
+            issues.append(
+                ValidateIssue(
+                    level="error",
+                    code="json_too_deep",
+                    message="模板 JSON 嵌套过深，解析超出递归上限；请减少嵌套层数。",
+                )
+            )
         except json.JSONDecodeError as e:
             msg = friendly_json_error(e)
             # 用户最常踩的坑：在 JSON 值位置写裸 ${...} 表达式（非合法 JSON）。
@@ -1152,13 +1138,71 @@ def validate(
             # 把上面 walker 产出的所有 issue 补上行/列，让前端 Monaco 能精确高亮。
             positions = _index_json_positions(template)
             issues = [_attach_pos(i, positions) for i in issues]
-
     return ValidateResponse(
         ok=not any(i.level == "error" for i in issues),
         mode=mode,
         issues=issues,
-    )
+    ).model_dump()
 
+
+@router.post("/validate", response_model=ValidateResponse)
+async def validate(
+    payload: ValidateRequest,
+    _user=Depends(get_current_user),
+) -> ValidateResponse:
+    """静态校验：JSON 结构、占位符配对、$if/$switch/$set 形状。
+
+    ⚠️ **在子进程里算**（2026-10-17 第 16 轮审计 P1-2）：`_walk_validate` 会编译表达式，
+    而 Jinja 的编译期常量折叠**真的会执行**（`'a' * 10**8` 峰值 +350MB）。原先写成
+    `def` 丢线程池，只保住了事件循环 —— 线程杀不掉，40 个并发就能 OOM 父进程。
+    现在走 `op="validate"`：超时可 kill，事件循环也不冻。
+    """
+    template = payload.template
+    mode = _detect_mode(template, payload.mode)
+
+    if len(template or "") > VALIDATE_MAX_CHARS:
+        # 上限是**跳过**（warning）而不是报错：这是编辑器的**辅助**接口，
+        # 不该因为模板大就拦住用户。渲染路径完全不依赖它。
+        return ValidateResponse(
+            ok=True,
+            mode=mode,
+            issues=[
+                ValidateIssue(
+                    level="warning",
+                    code="template_too_large",
+                    message=(
+                        f"模板超过 {VALIDATE_MAX_CHARS // 1024} KB，已跳过静态校验"
+                        "（静态校验是逐表达式的编译，模板很大时要数秒 CPU）。"
+                        "渲染与保存不受影响。"
+                    ),
+                )
+            ],
+        )
+
+    try:
+        res = await run_render(
+            render_isolated,
+            {"op": "validate", "template": template, "mode": mode},
+        )
+    except TemplateRenderError as e:
+        # 超时 / 繁忙 / 子进程崩溃：以 error 级 issue 返回。
+        # 端点契约是「永远 200 + issues」，别因为算不完就 500。
+        return ValidateResponse(
+            ok=False,
+            mode=mode,
+            issues=[ValidateIssue(level="error", code=e.code, message=str(e))],
+        )
+    except Exception as e:  # noqa: BLE001
+        return ValidateResponse(
+            ok=False,
+            mode=mode,
+            issues=[ValidateIssue(
+                level="error",
+                code="internal_error",
+                message=f"{type(e).__name__}: {e}",
+            )],
+        )
+    return ValidateResponse(**res)
 
 def _try_expression_sync(expression: str, ctx: dict) -> dict[str, Any]:
     """单表达式求值的**唯一实现**（端点与隔离子进程共用）。

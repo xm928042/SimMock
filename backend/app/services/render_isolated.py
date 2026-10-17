@@ -105,6 +105,12 @@ def _worker_main(conn) -> None:
         if payload is None:            # 父进程要关掉我们
             return
         try:
+            if payload.get("op") == "validate":
+                # 静态校验：编译表达式（Jinja 常量折叠会执行）—— 必须在子进程里。
+                from app.routers.template_tools import _validate_sync
+
+                conn.send(("ok", _validate_sync(payload["template"], payload["mode"])))
+                continue
             if payload.get("op") == "try":
                 # 单表达式试用：与预览同一条取数链路，只是求值对象是裸表达式。
                 from app.template.errors import _VARS_CENSUS_KEY
@@ -334,7 +340,8 @@ def render_isolated(payload: dict[str, Any]) -> Any:
       - `"text_batch"`：渲染 `{"templates": [str, ...]}`（响应头 value），返回逐条结果；
       - `"lint"`：只跑 `ai_assist.lint_template`，返回 `str | None`（不需要 ctx）；
       - `"preview"`：编辑器实时预览（`_render_preview_sync`），返回 `(输出, 实际模式)`；
-      - `"try"`：单表达式试用（`_try_expression_sync`），返回 TryResponse 的 dict。
+      - `"try"`：单表达式试用（`_try_expression_sync`），返回 TryResponse 的 dict；
+      - `"validate"`：静态校验（`_validate_sync`），返回 ValidateResponse 的 dict。
     ⚠️ "严格 JSON"与"回退"是**两个语义**：`validate_template` 要的是前者，不能直接用
     缺省 op 的 fallback 行为（并行会话实测：`not json at all` 会被回退成 200 绿）。
     """
