@@ -792,8 +792,50 @@ def _header_value_ok(name: str, value: str, example_id: Any) -> bool:
     return True
 
 
+def _header_render_plan(raw: str, example_id, key: str) -> tuple[str, bool] | None:
+    """响应头**渲染前**的全部判据。返回 `(原文, 是否需要渲染)`；`None` = 跳过该头。
+
+    判据必须早于渲染（副作用 + 成本），理由见 `_render_header_value` 的说明。
+    抽出来是因为热路径要把"需要渲染的那批"**攒起来一次送进子进程**（见
+    `_render_header_values_isolated`）。
+    """
+    ks = str(key)
+    if not _header_name_gate(ks, example_id):
+        return None
+    # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
+    # 无占位符走 render_text 纯透出分支，与旧行为一致）
+    placeholders = scan_placeholders(raw)
+    if not placeholders:
+        # 没有占位符 ⇒ `render_text` 就是恒等（纯透出）。**不进子进程**：
+        # 静态头（Content-Type 之类）是常态，为它们付一次 IPC 不值得。
+        return (raw, False)
+    if not all(expr is None or _header_expr_known(expr) for _, _, expr in placeholders):
+        return (raw, False)
+    return (raw, True)
+
+
+def _finalize_header_value(
+    raw: str, rendered: str | None, example_id, key: str
+) -> str | None:
+    """响应头**渲染后**的判据；返回 None 表示跳过该头。
+
+    `rendered is None` = 渲染失败（或整批超时）→ 按手册 §6.2 用**原文保底**。
+    值侧判据含 latin-1 可编码性：非 latin-1 的值会让 Starlette `Response` 抛
+    `UnicodeEncodeError` → 逃出 endpoint → 500。
+    """
+    candidate = raw if rendered is None else rendered
+    if not _header_value_ok(key, candidate, example_id):
+        return None
+    return candidate
+
+
 def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | None:
-    """渲染单条 Stub 响应头 value；返回 None 表示跳过该头（调用处不写入）。
+    """渲染单条 Stub 响应头 value（**进程内**；仅供单测与非热路径使用）。
+
+    ⚠️ 端点热路径**不走这里** —— 它走 `_header_render_plan` +
+    `_render_header_values_isolated`（子进程 + 硬超时）。响应头模板和 body 一样可以是
+    炸弹：`${faker.lexify('?'*10000000)}` 实测 **6.0 s 全程持有 GIL**（2026-10-17
+    第 15 轮审计）。保留这个同步版本是为了让判据本身能不起子进程地单测。
 
     - key 含 CR/LF → warning + None（key 从未检查是旧缺口，防响应头注入）
     - render_text 抛错（TemplateRenderError 及 _to_string 的 TypeError/ValueError 等）
@@ -801,7 +843,6 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     - 渲染结果含 CR/LF → warning + None（自带换行的存储值也不得写入）
     - 日志只记 example_id/key/code，不记模板原文（脱敏）
     """
-    ks = str(key)
     # ⚠️ 名字侧的判据必须**渲染前早退**（2026-10-17 审计）：把 deny 检查挪到渲染之后，
     # 会让本该被丢弃的头**先真的求值一遍** —— Stub 写
     # `Content-Length: ${vars.global.probe.touch()}` 或 `${http_request(...)}` 时，
@@ -811,31 +852,64 @@ def _render_header_value(raw: str, ctx: dict, example_id, key: str) -> str | Non
     # 后加的控制字符/latin-1 判据落在 `_header_ok`（渲染**之后**），于是
     # `X-中文: ${http_request(...)}` 这种被丢弃的头**仍然白跑一次副作用**，
     # 正是上一轮 F-5 要关掉的那个洞。判据本身走 `_header_name_gate`（单一入口）。
-    if not _header_name_gate(ks, example_id):
+    plan = _header_render_plan(raw, example_id, key)
+    if plan is None:
         return None
-    # 自动识别守卫：占位符不全“已知”则整值按字面量透出（不求值，防存量误伤；
-    # 无占位符走 render_text 纯透出分支，与旧行为一致）
-    placeholders = scan_placeholders(raw)
-    if placeholders and not all(
-        expr is None or _header_expr_known(expr) for _, _, expr in placeholders
-    ):
-        candidate = raw
-    else:
+    raw, needs_render = plan
+    rendered: str | None = None
+    if needs_render:
         try:
-            candidate = render_text(raw, ctx)
+            rendered = render_text(raw, ctx)
         except Exception as e:
             logger.warning(
                 "响应头渲染失败保底原文：example=%s key=%s code=%s",
-                example_id, ks, getattr(e, "code", type(e).__name__),
+                example_id, str(key), getattr(e, "code", type(e).__name__),
             )
-            candidate = raw
-    # 值侧判据（含**latin-1 可编码性** —— 非 latin-1 的值会让 Starlette `Response`
-    # 抛 `UnicodeEncodeError` → 逃出 endpoint → 500 且不写日志）。
-    # 名字侧上面已判过，这里用 `_header_value_ok` 而不是 `_header_ok`，免得同一件事
-    # 记两条 warning。
-    if not _header_value_ok(ks, candidate, example_id):
-        return None
-    return candidate
+    return _finalize_header_value(raw, rendered, example_id, key)
+
+
+async def _render_header_values_isolated(
+    raws: list[str], ctx_payload: dict, example_id
+) -> list[str | None]:
+    """把一批响应头模板送进**渲染子进程**；返回与 `raws` 等长的结果。
+
+    失败/超时的那条返回 `None`（调用方按原文保底）—— 与逐条渲染的语义一致，
+    但**整批只有一次 IPC + 一个硬超时**：塞 N 条炸弹头不会把超时乘 N。
+
+    ⚠️ 为什么必须隔离（2026-10-17 第 15 轮审计）：响应头在**免认证热路径**上求值，
+    而 `${faker.lexify('?'*10000000)}` 实测 6.0 s（10M 次随机字符生成，全程持 GIL），
+    `${faker.bothify(...)}` 6.2 s —— 这些都被 `_header_expr_known` 判为"已知"，
+    于是整条事件循环被冻住，而且兜底把异常吞成"用原文"，**一条失败日志都没有**。
+    同一类洞在 body 上已用 `render_isolated` 关掉（见其模块 docstring），这里漏了。
+    """
+    try:
+        results = await run_render(
+            render_isolated,
+            {"op": "text_batch", "templates": raws, "ctx": ctx_payload},
+        )
+    except TemplateRenderError as e:
+        logger.warning(
+            "响应头批量渲染失败，全部按原文保底：example=%s code=%s count=%d",
+            example_id, e.code, len(raws),
+        )
+        return [None] * len(raws)
+    except Exception as e:  # noqa: BLE001 —— 头渲染绝不能让整个响应 500
+        logger.warning(
+            "响应头批量渲染异常，全部按原文保底：example=%s %s",
+            example_id, type(e).__name__,
+        )
+        return [None] * len(raws)
+    out: list[str | None] = []
+    for item in results:
+        if item[0] == "ok":
+            out.append(item[1])
+        else:
+            logger.warning(
+                "响应头渲染失败保底原文：example=%s code=%s",
+                example_id, item[1],
+            )
+            out.append(None)
+    return out
 
 
 @router.api_route(
@@ -1146,11 +1220,34 @@ async def mock_entry(
     # ---- Stub 级响应头模板渲染（ctx 构建之后）----
     # 仅 example.response_headers 参与渲染；project.global_headers 保持原样。
     # 跳过/保底规则收敛在 _render_header_value 内；返回 None 的头直接丢弃。
+    # ⚠️ **渲染必须在子进程里做**（2026-10-17 第 15 轮审计）：这条循环原先逐条调
+    # `render_text`（进程内），而响应头是**免认证热路径**上求值的用户模板 ——
+    # `${faker.lexify('?'*10000000)}` 实测 6.0 s 全程持有 GIL，把事件循环、所有线程、
+    # 所有用户一起冻住；且兜底把异常吞成"用原文"，服务端连一条失败日志都没有。
+    # 现在：判据留在父进程（名字闸必须早于求值），**需要渲染的那批**攒起来一次送进
+    # 子进程（一次 IPC、一个硬超时），失败那条仍按手册 §6.2 用原文保底。
     if isinstance(example.response_headers, dict):
+        pending: list[tuple[str, str]] = []
         for k, v in example.response_headers.items():
-            rendered = _render_header_value(str(v), ctx, example.id, k)
-            if rendered is not None:
-                final_headers[str(k)] = rendered
+            ks = str(k)
+            plan = _header_render_plan(str(v), example.id, ks)
+            if plan is None:
+                continue
+            raw, needs_render = plan
+            if not needs_render:
+                done = _finalize_header_value(raw, None, example.id, ks)
+                if done is not None:
+                    final_headers[ks] = done
+                continue
+            pending.append((ks, raw))
+        if pending:
+            rendered_values = await _render_header_values_isolated(
+                [raw for _, raw in pending], _ctx_payload, example.id
+            )
+            for (ks, raw), value in zip(pending, rendered_values):
+                done = _finalize_header_value(raw, value, example.id, ks)
+                if done is not None:
+                    final_headers[ks] = done
 
     # ---- M18：Content-Type 派发（渲染之后） ----
     # 优先级：

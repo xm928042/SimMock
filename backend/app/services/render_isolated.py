@@ -83,6 +83,25 @@ def _worker_main(conn) -> None:
             return
         try:
             ctx = build_default_context(**payload["ctx"])
+            if payload.get("op") == "text_batch":
+                # 一批**文本模板**（响应头 value）。逐条兜住异常：一条炸弹头不能把
+                # 整批拖垮 —— 语义与父进程逐条渲染时"失败那条用原文保底"一致。
+                from app.template import render_text
+
+                results = []
+                for tpl in payload["templates"]:
+                    try:
+                        results.append(("ok", render_text(tpl, ctx)))
+                    except TemplateRenderError as e:
+                        results.append(
+                            ("err", e.code, str(e), getattr(e, "path", None))
+                        )
+                    except BaseException as e:  # noqa: BLE001 —— 同上，别静默
+                        results.append(
+                            ("err", "render_worker_error", f"{type(e).__name__}: {e}", None)
+                        )
+                conn.send(("ok", results))
+                continue
             from app.routers.mock import render_body_with_fallback
 
             out = render_body_with_fallback(
@@ -152,6 +171,9 @@ def render_isolated(payload: dict[str, Any]) -> str:
 
     `payload` 形如 `{"template": str, "is_json_mode": bool, "ctx": {...build_default_context 的入参}}`
     —— 全部是可跨进程传的普通数据（不传对象：faker 命名空间、request 对象都不可序列化）。
+
+    `payload["op"] == "text_batch"` 时改渲染 `{"templates": [str, ...]}`（响应头 value），
+    返回**逐条**结果列表 —— 一条失败不影响其它条。
     """
     pool = _ensure_pool()
     worker: _Worker = pool.get()

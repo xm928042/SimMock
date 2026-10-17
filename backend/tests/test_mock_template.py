@@ -756,3 +756,105 @@ async def test_bomb_template_is_killed_end_to_end(session, monkeypatch):
         r2 = await c.get("/mock/bomb/ok")
         assert r2.status_code == 200, r2.text
         assert r2.json() == {"a": 2}
+
+
+# ---------------------------------------------------------------------------
+# 响应头模板的**进程隔离**（2026-10-17 第 15 轮审计）
+# ---------------------------------------------------------------------------
+
+
+async def test_stub_header_values_are_rendered_in_subprocess(session, monkeypatch):
+    """响应头模板必须在**子进程**里渲染，不许在进程内调 `render_text`。
+
+    ⚠️ 洞的形态：`${faker.lexify('?'*10000000)}` 实测 6.0 s、`bothify` 6.2 s，
+    全程持有 GIL —— 而响应头是在**免认证**的 `/mock/...` 热路径上求值的，
+    于是整个事件循环被冻住；兜底还会把异常吞成"用原文"，服务端一条日志都没有。
+
+    守卫方式：把父进程的 `render_text` 换成一调就炸，响应头仍能渲染出来 ⇒ 走的是子进程。
+    （spawn 子进程重新 import 模块，不受 monkeypatch 影响；body 渲染本来就在子进程里。）
+    """
+    from app.routers import mock as mock_router
+
+    def _boom(*a, **k):  # noqa: ANN002, ANN003
+        raise AssertionError("响应头在进程内渲染了")
+
+    monkeypatch.setattr(mock_router, "render_text", _boom)
+
+    p = await _seed_project(session, code="hdrsub")
+    api = await _seed_api(session, p, path="/h")
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_headers={"X-Dyn": "${faker_en.name()}", "X-Lit": "plain"},
+        response_body='{"ok": true}',
+    ))
+    await session.commit()
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.get("/mock/hdrsub/h")
+    assert r.status_code == 200, r.text
+    dyn = r.headers.get("x-dyn") or ""
+    # 必须是**渲染结果**而不是原文保底：进程内渲染被 monkeypatch 炸掉后，
+    # `_render_header_value` 会吞异常并回退原文 —— 只看"非空"会放过这种假绿。
+    assert dyn and "${" not in dyn, f"响应头没在子进程里渲染（拿到 {dyn!r}）"
+    assert r.headers.get("x-lit") == "plain"
+
+
+async def test_header_bomb_is_killed_and_does_not_block_event_loop(session, monkeypatch):
+    """响应头炸弹：到点 kill 子进程，且**事件循环全程可响应**。
+
+    变异验证：把调用点改回 `_render_header_value`（进程内）→ 这条会红（心跳几乎不跳）。
+    超时压到 1s 是为了测试快：bomb 本身要 6s，靠 kill 中止。
+    """
+    import asyncio
+    import time
+
+    from app.services import render_isolated as ri
+
+    monkeypatch.setattr(ri, "RENDER_HARD_TIMEOUT_S", 1.0)
+
+    p = await _seed_project(session, code="hdrbomb")
+    api = await _seed_api(session, p, path="/h")
+    session.add(ApiExample(
+        api_id=api.id, is_default=True,
+        response_headers={"X-Bomb": "${faker.lexify('?'*10000000)}"},
+        response_body='{"ok": true}',
+    ))
+    await session.commit()
+
+    ticks = 0
+
+    async def _heartbeat() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        hb = asyncio.create_task(_heartbeat())
+        try:
+            t0 = time.perf_counter()
+            r = await c.get("/mock/hdrbomb/h")
+            elapsed = time.perf_counter() - t0
+        finally:
+            hb.cancel()
+    assert r.status_code == 200, r.text
+    assert elapsed < 5.0, f"没有被硬超时中止（{elapsed:.1f}s）"
+    # 1s 的渲染窗口里事件循环仍在转（进程内渲染时这里接近 0）
+    assert ticks >= 5, f"事件循环被占住了（1s 内只跳了 {ticks} 次）"
+    # 失败那条按手册 §6.2 用**原文保底**（不是丢弃、不是 500）
+    assert r.headers.get("x-bomb") == "${faker.lexify('?'*10000000)}"
+
+
+async def test_header_batch_isolates_per_item_failures():
+    """批量渲染里一条失败不影响其它条（语义与逐条渲染一致）。"""
+    from app.routers.mock import _render_header_values_isolated
+
+    out = await _render_header_values_isolated(
+        ["plain-${request.query.q}", "${nope.x}"],
+        {"method": "GET", "query": {"q": "v"}},
+        1,
+    )
+    assert out[0] == "plain-v"
+    assert out[1] is None      # 失败 → 调用方按原文保底
