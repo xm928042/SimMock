@@ -62,14 +62,29 @@ def test_every_lint_template_call_site_passes_mode():
     """
     root = Path(__file__).resolve().parents[2]
     found = 0
-    for rel in ("app/services/ai_assist.py", "benchmark/judge.py"):
+    for rel in ("app/services/ai_assist.py", "app/services/render_isolated.py",
+                "benchmark/judge.py"):
         tree = ast.parse((root / rel).read_text(encoding="utf-8"))
         for n in ast.walk(tree):
-            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                    and n.func.id == "lint_template"):
-                found += 1
-                kw = {k.arg for k in n.keywords}
-                assert "mode" in kw, f"{rel}:{n.lineno} 的 lint_template 没传 mode"
+            if not isinstance(n, ast.Call):
+                continue
+            name = n.func.id if isinstance(n.func, ast.Name) else None
+            # 两种形态：直接调 `lint_template(t, mode)`，或丢进渲染池
+            # `run_render(lint_isolated, t, mode)`（AI 链走子进程后是后者）。
+            is_lint = name == "lint_template"
+            is_isolated = (
+                name == "run_render" and n.args
+                and isinstance(n.args[0], ast.Name) and n.args[0].id == "lint_isolated"
+            )
+            if not (is_lint or is_isolated):
+                continue
+            found += 1
+            kw = {k.arg for k in n.keywords}
+            # mode 可以位置传（第 2 个参数 / run_render 的第 3 个参数）
+            positional = len(n.args) >= (2 if is_lint else 3)
+            assert "mode" in kw or positional, (
+                f"{rel}:{n.lineno} 的 lint 调用没传 mode（会静默退回 JSON 规则）"
+            )
     assert found >= 3, f"只找到 {found} 个调用点，预期至少 3（改名了？）"
 
 

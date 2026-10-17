@@ -57,13 +57,15 @@ def test_build_ctx_with_vars_passes_the_projects_locale(monkeypatch):
     只断言「接线」；**行为**（locale 真的改变 faker 输出）由上面几条覆盖。
     """
     captured = {}
-    real = T._build_ctx
+    # 2026-10-17：接线点从 `_build_ctx` 挪到 `_ctx_payload`（单一真源 —— ctx 由原料
+    # 派生，隔离路径也用同一份原料）。守卫跟着**接线点**走，不是跟着旧实现走。
+    real = T._ctx_payload
 
     def spy(req, faker_locale=None):
         captured["locale"] = faker_locale
         return real(req, faker_locale=faker_locale)
 
-    monkeypatch.setattr(T, "_build_ctx", spy)
+    monkeypatch.setattr(T, "_ctx_payload", spy)
     session = _FakeSession(SimpleNamespace(faker_locale="en_US"))
 
     asyncio.run(T._build_ctx_with_vars(T._RequestCtx(), session, None, 7, ""))
