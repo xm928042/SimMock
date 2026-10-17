@@ -562,11 +562,11 @@ async def test_created_at_tiebreak_prefers_older_api(session):
     assert r.api.id == older.id, "同权重时应早创建的 API 胜出（_rank_key 的负号不能丢）"
 
 
-def test_redos_regex_path_is_rejected_and_never_evaluated():
-    """`match_type=regex` 的 path 不许灾难性回溯（第 18 轮审计 P1-1）。
+def test_redos_regex_path_is_bounded_at_runtime():
+    """`match_type=regex` 的 path：保存入口拒，运行时有**硬超时**（第 24 轮架构）。
 
-    `(a+)+$` 配 22 个 `a` 就 0.14s、30 个就数十秒 —— 而匹配发生在**免认证**的
-    `/mock` 热路径上，对每个候选接口求值。保存入口拦 + 运行时再拦（存量数据）。
+    静态判据六版全被打穿；运行时安全改由 `regex_isolated` 保证 —— 危险模式在
+    子进程里超时被 kill，父进程按"不匹配"返回，事件循环不被冻住。
     """
     import time
 
@@ -575,10 +575,12 @@ def test_redos_regex_path_is_rejected_and_never_evaluated():
     from app.schemas.api import validate_regex_path
     from app.services.mock_router import _match_regex
 
+    # 保存入口：快速反馈（可以误杀，不承担安全职责）
     with _pytest.raises(ValueError):
         validate_regex_path("(a+)+$")
+    # 运行时：有界（超时 → 不匹配），不是无限求值
     t0 = time.perf_counter()
-    assert _match_regex("(a+)+$", "a" * 24 + "!") is None
-    assert time.perf_counter() - t0 < 0.2, "危险正则被真的求值了"
+    assert _match_regex("(a+)+$", "a" * 40 + "!") is None
+    assert time.perf_counter() - t0 < 2.0, "危险正则没有被硬超时中止"
     # 反方向：正常正则照常匹配
     assert _match_regex(r"/u/(?P<id>\d+)", "/u/42") == {"id": "42"}

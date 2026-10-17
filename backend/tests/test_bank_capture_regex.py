@@ -386,13 +386,21 @@ def test_capture_invalid_regex_names_the_var():
     assert len(msg) < 200, "异常信息过长会倾倒堆栈"
 
 
-def test_capture_redos_regex_rejected_before_running():
-    """危险正则在**跑之前**就被拒 —— 绝不能先执行再判断。"""
-    with pytest.raises(AppError) as e:
-        capture_values(
-            {"t": "a" * 30 + "!"}, [{"var": "v", "path": "$.t", "regex": r"(a+)+$"}]
-        )
-    assert "量词" in str(e.value)
+def test_capture_redos_regex_is_bounded_at_runtime():
+    """危险正则不再被静态拒绝，但**求值有硬界**（第 24 轮架构结论）。
+
+    静态判据六版全被打穿、且误杀常见写法；运行时安全改由 `regex_isolated` 的
+    子进程 + 硬超时保证：超时 → 按不匹配处理（fail-closed），进程不冻。
+    保存入口（CaptureRule）仍然静态拒绝 —— 那是**快速反馈**，不是安全保证。
+    """
+    import time
+
+    t0 = time.perf_counter()
+    out = capture_values(
+        {"t": "a" * 30 + "!"}, [{"var": "v", "path": "$.t", "regex": r"(a+)+$"}]
+    )
+    assert time.perf_counter() - t0 < 2.0, "危险正则没有被硬超时中止"
+    assert out == {"v": None}
 
 
 def test_capture_regex_too_long_value_is_400():
@@ -602,10 +610,9 @@ def test_bad_regex_rejected_without_path():
     with pytest.raises(ValidationError):
         CaptureRule(var="v", regex=r"[unclosed")
 
-    # 运行期兜底（存量脏数据）
-    with pytest.raises(AppError) as e:
-        capture_values({"a": 1}, [{"var": "v", "regex": r"(a+)+$"}])
-    assert "量词" in str(e.value)
+    # 运行期（存量脏数据）：危险正则**有界求值**（超时 → 不匹配），语法错误仍 400
+    out = capture_values({"a": 1}, [{"var": "v", "regex": r"(a+)+$"}])
+    assert out == {"v": None}
     with pytest.raises(AppError) as e:
         capture_values({"a": 1}, [{"var": "v", "regex": r"[unclosed"}])
     assert "正则非法" in str(e.value)
@@ -797,20 +804,22 @@ async def test_jsonpath_test_with_regex(session):
 
 
 @pytest.mark.asyncio
-async def test_jsonpath_test_regex_rejected_by_guard(session):
-    """静态体检在接口层同样生效，且文案不含英文异常类名。"""
+async def test_jsonpath_test_redos_is_bounded_not_hung(session):
+    """测试端点对危险正则**有界求值**（第 24 轮）：不 400、不挂死、返回空结果。"""
+    import time
+
     _, p = await _seed(session)
     async with _client() as c:
+        t0 = time.perf_counter()
         r = await c.post(
             f"/api/v1/projects/{p.id}/bank-jsonpath-test",
             json={"sample": '{"a": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa!"}',
                   "path": "$.a", "regex": "(a+)+$"},
             headers=_bearer("alice"))
-    assert r.status_code == 400, r.text
-    assert "嵌套量词" in r.text
-    # 前缀必须是面向用户的 label，不许出现语境错位的内部表述
-    assert "capture_rules" not in r.text
-    assert "测试" in r.text
+        elapsed = time.perf_counter() - t0
+    assert r.status_code == 200, r.text
+    assert elapsed < 3.0, f"危险正则没有被硬超时中止（{elapsed:.1f}s）"
+    assert r.json()["values"] == []      # 超时 → 按不匹配处理（fail-closed）
 
 
 @pytest.mark.asyncio

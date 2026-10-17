@@ -47,7 +47,7 @@ from app.services.regex_guard import (
     MAX_PATTERN_LEN,
     MAX_VALUE_LEN,
     RegexRejected,
-    ensure_safe_regex,
+    ensure_compilable_regex,
 )
 from app.services.json_canonical import CanonicalTextError, canonical_text
 from app.services.secret_box import decrypt_secret
@@ -1201,19 +1201,18 @@ def apply_capture_regex(
     不得出现语境错位的内部表述）。
     """
     prefix = label if label is not None else f"capture_rules[{var}]"
-    try:
-        ensure_safe_regex(str(pattern))
-    except RegexRejected as e:
+    if len(str(pattern)) > MAX_PATTERN_LEN:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"{prefix} 的正则不可用：{e.reason}"
+            ErrorCode.BAD_REQUEST,
+            f"{prefix} 的正则长度 {len(str(pattern))} 超过 {MAX_PATTERN_LEN} 字符上限",
         )
-    # 语法错误走 `ensure_compilable_regex`（中文、vendor-neutral；第 21 轮审计 P3-4）。
-    # 它同时兜住 `re.error` 与 `RecursionError`（括号套 500 层会让 re.compile 爆栈）。
-    from app.services.regex_guard import ensure_compilable_regex
+    # ⚠️ **运行时不再跑静态 ReDoS 判据**（第 24 轮架构结论）：静态判据六版全被打穿，
+    # 而且会误杀（IP/kebab-case 等）。安全性由 `regex_isolated` 的**子进程 + 硬超时**
+    # 保证；这里只做"能不能编译"的语法校验（编译不执行匹配，安全且文案友好）。
+    from app.services.regex_isolated import regex_eval
 
     try:
         ensure_compilable_regex(str(pattern))
-        rx = re.compile(str(pattern))
     except RegexRejected as e:
         raise AppError(
             ErrorCode.BAD_REQUEST, f"{prefix} 的正则非法：{e.reason}"
@@ -1223,7 +1222,7 @@ def apply_capture_regex(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则嵌套层数过深，无法编译，请简化后重试",
         )
-    out: list[Any] = []
+    checked: list[str] = []
     for v in values:
         if not isinstance(v, str):
             raise AppError(
@@ -1238,10 +1237,22 @@ def apply_capture_regex(
                 f"{prefix} 的值超过 {MAX_VALUE_LEN} 字符，"
                 "不支持正则捕获",
             )
-        m = rx.search(v)
-        if m is None:
+        checked.append(v)
+    if not checked:
+        return []
+    results = regex_eval([
+        {"pattern": str(pattern), "text": v, "kind": "search"} for v in checked
+    ])
+    out: list[Any] = []
+    for r in results:
+        if r.get("error"):
+            # 超时/崩溃按"不匹配"处理（fail-closed），并留日志
+            logger.warning("%s 的正则求值失败（%s），按不匹配处理",
+                           prefix, r["error"])
             continue
-        out.append(m.group(1) if m.re.groups >= 1 else m.group(0))
+        if not r.get("matched"):
+            continue
+        out.append(r["group1"] if r.get("has_groups") else r.get("group0"))
     return out
 
 
@@ -1272,11 +1283,17 @@ def apply_capture_regex_document(
     静态体检是唯一的第一道防线，放在匹配之后就晚了。
     """
     prefix = label if label is not None else f"capture_rules[{var}]"
+    if len(str(pattern)) > MAX_PATTERN_LEN:
+        raise AppError(
+            ErrorCode.BAD_REQUEST,
+            f"{prefix} 的正则长度 {len(str(pattern))} 超过 {MAX_PATTERN_LEN} 字符上限",
+        )
+    # 同 `apply_capture_regex`：运行时静态判据退役，安全由子进程硬超时保证。
     try:
-        ensure_safe_regex(str(pattern))
+        ensure_compilable_regex(str(pattern))
     except RegexRejected as e:
         raise AppError(
-            ErrorCode.BAD_REQUEST, f"{prefix} 的正则不可用：{e.reason}"
+            ErrorCode.BAD_REQUEST, f"{prefix} 的正则非法：{e.reason}"
         )
     try:
         rx = re.compile(str(pattern))
@@ -1294,10 +1311,14 @@ def apply_capture_regex_document(
             ErrorCode.BAD_REQUEST,
             f"{prefix} 的正则嵌套层数过深，无法编译，请简化后重试",
         )
-    # 是否有捕获组只取决于**模式**（rx.groups），与文本无关 —— 提出来是因为
-    # finditer 每次都要判断，放在循环外省一次属性访问，也让语义更显眼。
-    has_group = rx.groups >= 1
-    return [m.group(1) if has_group else m.group(0) for m in rx.finditer(text)]
+    from app.services.regex_isolated import regex_eval
+
+    res = regex_eval([{"pattern": str(pattern), "text": text, "kind": "finditer"}])
+    r = res[0] if res else {"error": "no result"}
+    if r.get("error"):
+        logger.warning("%s 的正则求值失败（%s），按无匹配处理", prefix, r["error"])
+        return []
+    return list(r.get("matches") or [])
 
 
 def capture_values(result_json: Any, capture_rules: list[dict] | None) -> dict[str, Any]:

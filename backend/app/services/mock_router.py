@@ -161,16 +161,21 @@ def _compiled_safe_regex(pattern: str):
 def _match_regex(api_path: str, sub_path: str) -> dict[str, str] | None:
     """regex 匹配；命中后命名组进入 path_params。
 
-    用户写的正则可能编译失败/不安全：保存入口已校验，这里再防御一次
-    （`_compiled_safe_regex` 带缓存，且拒绝灾难性回溯的模式）。
+    ⚠️ 求值在**子进程**里做（`regex_isolated`，硬超时 kill）—— 第 24 轮架构结论：
+    静态 ReDoS 判据六版全被打穿，运行时安全只能靠求值层硬界。静态判据现在只在
+    保存入口做快速反馈（可以误杀，不再承担安全职责）。
     """
-    pattern = _compiled_safe_regex(api_path)
-    if pattern is None:
+    from app.services.regex_isolated import regex_eval
+
+    res = regex_eval([{"pattern": api_path, "text": sub_path, "kind": "fullmatch"}])
+    r = res[0] if res else {"error": "no result"}
+    if r.get("error"):
+        logger.warning("regex path 求值失败（%s），按不匹配处理", r["error"])
         return None
-    m = pattern.fullmatch(sub_path)
-    if m is None:
+    if not r.get("matched"):
         return None
-    return m.groupdict() if m.groupdict() else {}
+    groups = r.get("groups") or {}
+    return groups if groups else {}
 
 
 def _match_contains(api_path: str, sub_path: str) -> dict[str, str] | None:
@@ -446,9 +451,19 @@ def _check_condition(actual: Any, operator: str, expected: str, case_insensitive
         window = actual_str[:_MATCH_INPUT_MAX]
         t0 = time.monotonic()
         try:
-            return re.search(expected_str, window) is not None
-        except re.error:
-            return False
+            from app.services.regex_isolated import regex_eval
+
+            res = regex_eval([
+                {"pattern": expected_str, "text": window, "kind": "search"}
+            ])
+            r = res[0] if res else {"error": "no result"}
+            if r.get("error"):
+                logger.warning(
+                    "matches 求值失败（%s），按不匹配处理（模式 %.60s）",
+                    r["error"], expected_str,
+                )
+                return False
+            return bool(r.get("matched"))
         finally:
             dt = (time.monotonic() - t0) * 1000
             if dt > _MATCH_SLOW_WARN_MS:

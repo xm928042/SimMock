@@ -1,0 +1,269 @@
+"""**进程隔离**的用户正则求值 —— 求值层的硬界（第 24 轮审计的架构结论）。
+
+## 为什么必须换架构（七版静态判据的历史）
+
+ReDoS 静态判据连续六版被审计用构造输入打穿：
+
+    分隔符启发式 → (?:a+a)+
+    定长 body     → (?:(?=(?:a+)+$)a)+
+    乘积预算      → (?:a?){30}
+    变体数上界    → (?:(?:a?){16}){2}
+    结构 S        → a*a*a*b（顺序重复）
+    序列 S2       → a*aa*b（必耗字符重置不查字母表）
+
+**结论：估算模型不可 sound。** 第 24 轮实测：把正则求值放进可 kill 的子进程，
+IPC 成本 27µs/次（8KB payload）、N=20 个候选时 P50 +0.54ms —— 远低于一次 DB 往返；
+而"超时即 kill"是**真正的硬界**，不依赖任何静态判据。
+
+## 设计
+
+- 独立于 `render_isolated` 的池（共享会让正则调用把 body 渲染饿死，实测有）。
+- 2 个常驻 spawn worker；payload 只放普通数据。
+- 一次 IPC 求值**一批** `(pattern, text, kind)`，结果逐条返回。
+- 硬超时 `REGEX_HARD_TIMEOUT_S`（默认 250ms）：到点 kill + 重建。
+- 超时/崩溃 → 该批全部返回 `{"error": ...}`；调用方按"不匹配"处理（fail-closed）。
+
+## 静态判据的位置
+
+保存期仍跑 `ensure_safe_regex`（给用户快速反馈，**可以误杀**——只是提示/拒绝保存，
+不影响运行时安全）。运行时的安全**只**来自这里。
+"""
+
+from __future__ import annotations
+
+import logging
+import multiprocessing as mp
+import queue
+import threading
+import time
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+#: 2 个 worker：一个卡住（未到超时）时另一个还能干活；再多没有收益（GIL）。
+REGEX_WORKERS = 2
+#: 单次求值的**硬超时**。正常匹配是 µs 级；64KB 上的病态输入会被 kill。
+REGEX_HARD_TIMEOUT_S = 0.25
+#: 子进程 ready 握手的上限（spawn + import 应用）。
+_READY_TIMEOUT_S = 15.0
+#: 等一个空闲 worker 的上限。
+_POOL_GET_TIMEOUT_S = 4.0
+
+
+def _worker_main(conn) -> None:
+    """子进程主循环：编译缓存 + 逐条求值。只做求值，不碰 DB/网络。"""
+    import re
+
+    cache: dict[str, Any] = {}
+
+    def _compile(pattern: str):
+        rx = cache.get(pattern)
+        if rx is None:
+            rx = re.compile(pattern)
+            if len(cache) > 1024:
+                cache.clear()
+            cache[pattern] = rx
+        return rx
+
+    try:
+        conn.send(("ready",))
+    except Exception:  # noqa: BLE001
+        return
+
+    while True:
+        try:
+            payload = conn.recv()
+        except (EOFError, OSError):
+            return
+        if payload is None:
+            return
+        results = []
+        for item in payload.get("items", []):
+            try:
+                rx = _compile(item["pattern"])
+                text = item.get("text") or ""
+                kind = item.get("kind")
+                has_groups = rx.groups >= 1
+                if kind == "finditer":
+                    matches = [
+                        (m.group(1) if has_groups else m.group(0))
+                        for m in rx.finditer(text)
+                    ]
+                    results.append({"matches": matches})
+                    continue
+                m = rx.fullmatch(text) if kind == "fullmatch" else rx.search(text)
+                if m is None:
+                    results.append({"matched": False})
+                else:
+                    results.append({
+                        "matched": True,
+                        "has_groups": has_groups,
+                        "group1": m.group(1) if has_groups else None,
+                        "groups": m.groupdict(),
+                        "group0": m.group(0),
+                    })
+            except BaseException as e:  # noqa: BLE001 —— 逐条兜住，一条坏不影响其它
+                results.append({"error": f"{type(e).__name__}: {e}"})
+        try:
+            conn.send(("ok", results))
+        except Exception:  # noqa: BLE001
+            return
+
+
+class _Worker:
+    def __init__(self) -> None:
+        self._ctx = mp.get_context("spawn")
+        self.proc = None
+        self.conn = None
+        self.broken = False
+        self._start()
+
+    def _start(self) -> None:
+        parent_conn, child_conn = self._ctx.Pipe()
+        proc = self._ctx.Process(target=_worker_main, args=(child_conn,), daemon=True)
+        try:
+            proc.start()
+        except BaseException:
+            for c in (parent_conn, child_conn):
+                try:
+                    c.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        child_conn.close()
+        self.proc, self.conn = proc, parent_conn
+        if not parent_conn.poll(_READY_TIMEOUT_S):
+            self.close()
+            raise RuntimeError("正则子进程启动超时")
+        msg = parent_conn.recv()
+        if not (isinstance(msg, tuple) and msg and msg[0] == "ready"):
+            self.close()
+            raise RuntimeError(f"正则子进程启动握手异常：{msg!r}")
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.is_alive() and self.conn is not None
+
+    def restart(self) -> None:
+        self.close()
+        self._start()
+
+    def close(self) -> None:
+        proc, conn = self.proc, self.conn
+        self.proc, self.conn = None, None
+        if proc is not None and proc.is_alive():
+            proc.kill()
+            proc.join(timeout=2.0)
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+_lock = threading.Lock()
+_free: queue.Queue | None = None
+_all_workers: list[_Worker] = []
+_shutting_down = False
+
+
+def _ensure_pool() -> queue.Queue:
+    global _free
+    with _lock:
+        if _free is None:
+            built: list[_Worker] = []
+            try:
+                for _ in range(REGEX_WORKERS):
+                    built.append(_Worker())
+            except BaseException:
+                for w in built:
+                    w.close()
+                raise
+            for w in built:
+                _all_workers.append(w)
+            q: queue.Queue = queue.Queue()
+            for w in built:
+                q.put(w)
+            _free = q
+        return _free
+
+
+def _release(worker: _Worker) -> None:
+    pool = _free
+    if worker.broken:
+        worker.close()
+        with _lock:
+            if worker in _all_workers:
+                _all_workers.remove(worker)
+        return
+    if pool is not None:
+        pool.put(worker)
+
+
+def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """在**子进程**里求值一批正则；返回与 `items` 等长的结果列表。
+
+    结果项：`{"matched": bool, "group1": ..., "groups": {...}, "group0": ...}`，
+    或 `{"error": "..."}`（超时/崩溃/编译失败）。调用方把 error 按"不匹配"处理。
+    """
+    if not items:
+        return []
+    try:
+        pool = _ensure_pool()
+    except Exception as e:  # noqa: BLE001
+        logger.error("正则子进程启动失败（%s: %s）", type(e).__name__, e)
+        return [{"error": "regex_worker_error"} for _ in items]
+    try:
+        worker: _Worker = pool.get(timeout=_POOL_GET_TIMEOUT_S)
+    except queue.Empty:
+        logger.error("正则求值池已耗尽")
+        return [{"error": "regex_busy"} for _ in items]
+    try:
+        if not worker.alive():
+            try:
+                worker.restart()
+            except Exception:  # noqa: BLE001
+                worker.broken = True
+                return [{"error": "regex_worker_error"} for _ in items]
+        conn = worker.conn
+        try:
+            conn.send({"items": items})
+        except Exception as e:  # noqa: BLE001
+            logger.error("正则求值参数无法发送（%s）", type(e).__name__)
+            worker.broken = True
+            return [{"error": "regex_worker_error"} for _ in items]
+        if not conn.poll(REGEX_HARD_TIMEOUT_S):
+            logger.warning(
+                "正则求值超过 %.2fs 未返回，已 kill 子进程并重建（%d 条）",
+                REGEX_HARD_TIMEOUT_S, len(items),
+            )
+            try:
+                worker.restart()
+            except Exception:  # noqa: BLE001
+                worker.broken = True
+            return [{"error": "regex_timeout"} for _ in items]
+        try:
+            msg = conn.recv()
+        except Exception as e:  # noqa: BLE001 —— 含截断 pickle
+            logger.error("正则子进程异常（%s），已重建", type(e).__name__)
+            try:
+                worker.restart()
+            except Exception:  # noqa: BLE001
+                worker.broken = True
+            return [{"error": "regex_worker_error"} for _ in items]
+        if isinstance(msg, tuple) and msg and msg[0] == "ok":
+            return list(msg[1])
+        return [{"error": "regex_worker_error"} for _ in items]
+    finally:
+        _release(worker)
+
+
+def shutdown() -> None:
+    """关掉所有正则子进程（测试与优雅退出用）。"""
+    global _free, _shutting_down
+    with _lock:
+        _shutting_down = True
+        workers = list(_all_workers)
+        _all_workers.clear()
+        _free = None
+    for w in workers:
+        w.close()
