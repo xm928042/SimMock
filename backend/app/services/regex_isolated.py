@@ -298,9 +298,11 @@ def _release(worker: _Worker) -> None:
     worker.close()
 
 
-def _eval_one(item: dict[str, Any]) -> dict[str, Any]:
+def _eval_one(
+    item: dict[str, Any], *, pool_timeout: float | None = None
+) -> dict[str, Any]:
     """求值单项（黑名单未命中时走批处理；命中时其余项走这里）。"""
-    res = regex_eval([item])
+    res = regex_eval([item], _pool_timeout=pool_timeout)
     return res[0] if res else {"error": "no result"}
 
 
@@ -320,7 +322,9 @@ def _clear_poison() -> None:
         _poisoned.clear()
 
 
-def _eval_batch(items: list[dict[str, Any]]):
+def _eval_batch(
+    items: list[dict[str, Any]], *, pool_timeout: float | None = None
+):
     """求值一批；返回 `(results, unfinished, err)`。
 
     `results` 与 `items` 等长，未完成的项是 `None`；`unfinished` 是这些项的下标。
@@ -338,19 +342,32 @@ def _eval_batch(items: list[dict[str, Any]]):
             keys = {(i.get("pattern"), i.get("flags", 0)) for i in items}
             poisoned = keys & _poisoned.keys()
     if poisoned:
-        return [
-            {"error": "regex_poisoned"}
-            if (item.get("pattern"), item.get("flags", 0)) in poisoned
-            else _eval_one(item)
-            for item in items
-        ], [], None
+        # 第 32 轮 A6：这条分支对非黑名单项逐条求值，原来**没有任何预算** ——
+        # 一条已毒 + k 条不同炸弹时线性增长（实测 k=10 → 3.0s，k=100 外推 30s）。
+        out: list[dict[str, Any]] = []
+        deadline = time.monotonic() + _BATCH_RETRY_BUDGET_S
+        for item in items:
+            if (item.get("pattern"), item.get("flags", 0)) in poisoned:
+                out.append({"error": "regex_poisoned"})
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining < REGEX_HARD_TIMEOUT_S:
+                out.append({"error": "regex_timeout"})
+                continue
+            out.append(_eval_one(item, pool_timeout=remaining))
+        return out, [], None
     try:
         pool = _ensure_pool()
     except Exception as e:  # noqa: BLE001
         logger.error("正则子进程启动失败（%s: %s）", type(e).__name__, e)
         return [{"error": "regex_worker_error"} for _ in items], [], None
+    get_timeout = _POOL_GET_TIMEOUT_S
+    if pool_timeout is not None:
+        # 第 32 轮 A2：重试预算必须是**墙钟上界** —— 否则一次 pool 等待
+        # 就能吃满 4s，2s 预算名不副实。
+        get_timeout = max(0.01, min(get_timeout, pool_timeout))
     try:
-        worker: _Worker = pool.get(timeout=_POOL_GET_TIMEOUT_S)
+        worker: _Worker = pool.get(timeout=get_timeout)
     except queue.Empty:
         logger.error("正则求值池已耗尽")
         return [{"error": "regex_busy"} for _ in items], [], None
@@ -370,7 +387,9 @@ def _eval_batch(items: list[dict[str, Any]]):
             return [{"error": "regex_worker_error"} for _ in items], [], None
         # 整批的硬超时：基础值 + 每条 2ms（大批量不误伤；病态项仍会被 kill）
         started = time.monotonic()
-        deadline = started + REGEX_HARD_TIMEOUT_S + 0.002 * len(items)
+        # 第 32 轮 G1：`0.002*N` 不封顶时，capture 的 N 无上限（实测 N=2000 →
+        # 4.4s，更大可到分钟级）。封顶 1s，超出部分靠逐条重试兜住。
+        deadline = started + REGEX_HARD_TIMEOUT_S + min(0.002 * len(items), 1.0)
         results: list[dict[str, Any] | None] = [None] * len(items)
         received = 0
         timed_out = False
@@ -427,7 +446,9 @@ def _eval_batch(items: list[dict[str, Any]]):
 _BATCH_RETRY_BUDGET_S = 2.0
 
 
-def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def regex_eval(
+    items: list[dict[str, Any]], *, _pool_timeout: float | None = None
+) -> list[dict[str, Any]]:
     """在**子进程**里求值一批正则；返回与 `items` 等长的结果列表。
 
     结果项：`{"matched": bool, "group1": ..., "groups": {...}, "group0": ...}`，
@@ -441,13 +462,16 @@ def regex_eval(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """
     if not items:
         return []
-    results, unfinished, err = _eval_batch(items)
+    results, unfinished, err = _eval_batch(items, pool_timeout=_pool_timeout)
     if err == "regex_timeout" and len(items) > 1 and unfinished:
         budget = time.monotonic() + _BATCH_RETRY_BUDGET_S
-        for idx in unfinished:
-            if time.monotonic() > budget:
+        # 第 32 轮 A3：**反向**重试 —— 炸弹通常在前部（它导致了首次超时），
+        # 尾部的正常项先被救回来；多炸弹时至少保住后半批。
+        for idx in reversed(unfinished):
+            remaining = budget - time.monotonic()
+            if remaining < REGEX_HARD_TIMEOUT_S:
                 break
-            r = _eval_one(items[idx])
+            r = _eval_one(items[idx], pool_timeout=remaining)
             if r.get("error") not in ("regex_timeout", "regex_worker_error"):
                 results[idx] = r
     return [

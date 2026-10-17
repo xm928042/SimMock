@@ -192,10 +192,15 @@ def validate_template_path(path: str) -> None:
     # `(?P<a>[^/]+)(?P<b>[^/]+)` 会让切分点组合爆炸 —— 8 个相邻参数 + 61 字符实测
     # 17.5s 事件循环冻结（第 25 轮 P0-1）。运行时已走子进程兜底，这里在保存期拒掉。
     for prev, cur in zip(matches, matches[1:]):
-        if prev.end() == cur.start():
+        between = path[prev.end():cur.start()]
+        # ⚠️ 第 32 轮 D2：只拒"完全相邻"不够 —— `{a}-{b}-…` 里的 `-` 会被
+        # `[^/]+` 吞掉，切分点仍然组合爆炸（8 个参数 + 61 字符实测 >8s）。
+        # 结构性判据：参数之间的字面量必须含 `/`（`[^/]+` 跨不过去，切分唯一）。
+        if "/" not in between:
             raise ValueError(
-                f"path 里的参数 `{prev.group(1)}` 与 `{cur.group(1)}` 相邻，"
-                "中间必须有字面量（如 `/`）分隔，否则匹配会指数级回溯"
+                f"path 里的参数 `{prev.group(1)}` 与 `{cur.group(1)}` 之间"
+                f"必须用 `/` 分隔（当前是 {between!r}）；其它字符会被参数本身"
+                "吞掉，导致匹配组合爆炸"
             )
     if len(matches) > 32:
         raise ValueError(f"path 里的参数过多（{len(matches)} 个，上限 32）")

@@ -243,3 +243,83 @@ def test_bomb_before_normal_does_not_kill_the_normal(monkeypatch) -> None:
     out = ri.regex_eval(items)
     assert out[0].get("error") in ("regex_timeout", "regex_poisoned")
     assert all(o["matched"] is True for o in out[1:]), out
+
+
+def test_retry_budget_is_a_wall_clock_bound(monkeypatch) -> None:
+    """第 32 轮 A2：重试期的 `pool.get` 必须用**剩余预算**，不能退回默认 4s。
+
+    判别力实测：真实现 3 次等待分别 ≤0.3s；把 `min(get_timeout, pool_timeout)`
+    改坏后退回 `[4.0, 4.0, 4.0]`。只看总墙钟抓不到（池空闲时两者都快）。
+    """
+    import queue as _queue
+
+    monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(ri, "_BATCH_RETRY_BUDGET_S", 0.3)
+    seen: list[float | None] = []
+    real_get = _queue.Queue.get
+
+    def spy_get(self, block=True, timeout=None):
+        seen.append(timeout)
+        return real_get(self, block=block, timeout=timeout)
+
+    monkeypatch.setattr(_queue.Queue, "get", spy_get)
+    ri._clear_poison()
+    items = [
+        {"pattern": r"(a+)+$", "text": "a" * 40 + "!", "kind": "search"},
+    ] + [{"pattern": rf"q{i}[0-9]", "text": f"q{i}7", "kind": "search"}
+         for i in range(3)]
+    ri.regex_eval(items)
+
+    # 第一次是首轮（默认 4s 合理），后续都是**重试** → 必须 ≤ 预算
+    assert len(seen) >= 2, seen
+    retry_gets = seen[1:]
+    assert retry_gets, seen
+    assert all(t is not None and t <= 0.3 for t in retry_gets), (
+        f"重试用了默认超时而不是剩余预算：{seen}"
+    )
+
+
+def test_retry_is_reversed_to_save_trailing_items(monkeypatch) -> None:
+    """第 32 轮 A3：反向重试 —— 预算紧时先救尾部（正向会烧在炸弹上）。
+
+    判别力实测（20 条不同炸弹 + 尾部 10 条正常项，预算 0.15s）：
+    反向 → 尾部 **10/10** 救回；改回正向 → **0/10**。
+    """
+    monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(ri, "_BATCH_RETRY_BUDGET_S", 0.15)
+    ri._clear_poison()
+    items = [
+        {"pattern": rf"(?:{c}+)+$", "text": c * 40 + "!", "kind": "search"}
+        for c in "abcdefghijklmnopqrst"
+    ] + [
+        {"pattern": rf"z{i}[0-9]", "text": f"z{i}9", "kind": "search"}
+        for i in range(10)
+    ]
+    out = ri.regex_eval(items)
+    tail = [o.get("matched") for o in out[20:]]
+    assert sum(1 for x in tail if x) == 10, f"只救回尾部 {sum(1 for x in tail if x)}/10 条"
+
+
+def test_poisoned_branch_has_a_budget(monkeypatch) -> None:
+    """第 32 轮 A6：黑名单分支逐条求值也要有墙钟预算。
+
+    判别力实测：20 条炸弹放在"一条已毒"之后 —— 有预算 **0.267s**，
+    去掉预算 **3.375s**（12.6 倍）。阈值取 1.0s（远低于无预算的实测值）。
+    """
+    import time as _time
+
+    monkeypatch.setattr(ri, "REGEX_HARD_TIMEOUT_S", 0.1)
+    monkeypatch.setattr(ri, "_BATCH_RETRY_BUDGET_S", 0.3)
+    ri._clear_poison()
+    ri._poison([r"victim\d"])
+    items = [
+        {"pattern": r"victim\d", "text": "victim7", "kind": "search"},
+    ] + [
+        {"pattern": rf"(?:{c}+)+$", "text": c * 30 + "!", "kind": "search"}
+        for c in "abcdefghijklmnopqrst"
+    ]
+    t0 = _time.perf_counter()
+    out = ri.regex_eval(items)
+    total = _time.perf_counter() - t0
+    assert out[0].get("error") == "regex_poisoned"
+    assert total < 1.0, f"黑名单分支没有墙钟预算：{total:.2f}s（无预算实测 3.4s）"

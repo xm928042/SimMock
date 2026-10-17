@@ -597,3 +597,21 @@ async def test_startup_audit_lists_adjacent_template_params(session):
     sources = {(b[0], b[2]) for b in bad}
     assert ("api.path(template)", "/x/{a}{b}") in sources
     assert ("api.path(template)", "/ok/{id}") not in sources
+
+
+def test_template_params_must_be_separated_by_slash():
+    """第 32 轮 D2：`{a}-{b}` 的分隔符会被 `[^/]+` 吞掉 → 生成正则指数回溯。
+
+    只拒"完全相邻"不够：8 个参数 + 61 字符实测 >8s（被 kill）。
+    结构判据 = 参数之间的字面量必须含 `/`。
+    """
+    from app.schemas.api import validate_template_path
+
+    with pytest.raises(ValueError, match="必须用 `/` 分隔"):
+        validate_template_path("/x/{a}-{b}")
+    with pytest.raises(ValueError, match="必须用 `/` 分隔"):
+        # 8 个参数、`-` 分隔：这是实测 >8s 的那条
+        validate_template_path("/x/" + "-".join(f"{{p{i}}}" for i in range(8)))
+    # 合法形态照旧放行
+    validate_template_path("/u/{id}/posts/{slug}")
+    validate_template_path("/u/{id}")
