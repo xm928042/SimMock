@@ -108,7 +108,11 @@ def _worker_main(conn) -> None:
                 conn.send(("item", idx, result))
             except Exception:  # noqa: BLE001
                 return
-        # 不发 "done" 哨兵：父进程按**条数**收（`len(items)`），残留帧会污染下一次调用。
+        # ⚠️ **不要加 "done" 哨兵**（第 24 轮实测的 bug 源）：父进程按**条数**收
+        # （`len(items)`），收满就返回；多出来的哨兵会**残留管道**，被下一次调用
+        # 读成第一帧 → 整批 `regex_worker_error`。整批模式曾把这个问题藏住
+        # （没人检查帧数），逐条模式要求"帧数精确匹配条数"，于是它立刻暴露。
+        # **协议的严格性会暴露实现的不严格** —— 后来人别为了"更清楚"加哨兵。
 
 
 class _Worker:
