@@ -101,3 +101,36 @@ def test_timed_out_pattern_is_blacklisted_and_cheap_on_retry(monkeypatch) -> Non
     ok = ri.regex_eval([{"pattern": r"\d+", "text": "x1", "kind": "search"}])
     assert ok[0]["matched"] is True
     ri._clear_poison()
+
+
+def test_release_drops_dead_worker_instead_of_pooling_it() -> None:
+    """第 27 轮 P2-2：shutdown 杀掉旧一代 worker 后，调用方归还时**不能塞回新池**。
+
+    否则下一个调用者拿到死进程（一次完整 spawn 抖动），`_all_workers` 少计，
+    `shutdown()` 漏杀池外进程。
+    """
+    pool = ri._ensure_pool()
+    before = pool.qsize()
+    w = ri._Worker()
+    ri._all_workers.append(w)
+    w.close()
+    assert not w.alive()
+    ri._release(w)
+    assert pool.qsize() == before, "死 worker 被塞回了池"
+    assert w not in ri._all_workers
+    # 池仍然可用
+    out = ri.regex_eval([{"pattern": r"\d+", "text": "x1", "kind": "search"}])
+    assert out[0]["matched"] is True
+
+
+def test_pool_rebuild_after_shutdown_reenables_self_heal() -> None:
+    """第 27 轮 P3-8：`shutdown()` 后重建池必须复位 `_shutting_down`。
+
+    否则 broken-worker 的自愈（`need = ... and not _shutting_down`）被永久
+    禁用：池能重建，但坏一个少一个，之后每次调用等满 `_POOL_GET_TIMEOUT_S`。
+    """
+    ri.shutdown()
+    assert ri._shutting_down is True
+    out = ri.regex_eval([{"pattern": r"\d+", "text": "x1", "kind": "search"}])
+    assert out[0]["matched"] is True
+    assert ri._shutting_down is False

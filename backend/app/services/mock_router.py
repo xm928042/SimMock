@@ -463,9 +463,14 @@ def _parse_cond(cond: Any) -> tuple[str, str]:
 _REGEX_MAX_LEN = 500
 #: 单次保存里参与试跑的 matches 条件上限（试跑 ~0.4s/条）。
 _MATCH_TRIAL_MAX = 10
-#: capture 规则的上限单独设（第 26 轮自查）：一个操作抓十几个字段是正常用法，
-#: 沿用 matches 的 10 条会误杀；32 条 × ~0.25s ≈ 8s，且已在 to_thread 里等。
+#: capture 规则**参与试跑**的上限（第 27 轮 P3-1 改）：一个操作抓十几个字段是
+#: 正常用法；超过 32 条时**超出部分只做静态检查**并打 warning，而不是拒绝保存 ——
+#: 前端每次保存都发全量规则，硬上限会让"已有 33 条规则的操作连改名都存不了"。
+#: 试跑只是快速反馈，真正的安全边界是运行时子进程硬超时。
 _CAPTURE_TRIAL_MAX = 32
+#: 单个 API 下参与 example 选择的响应模板上限（第 27 轮 P1-2）：每个 example
+#: 的 matches 求值最坏 250ms，导入接口不限制 examples 条数。
+_MAX_MATCH_EXAMPLES = 200
 _REGEX_TRIAL_TIMEOUT_S = 2.0
 _MATCH_INPUT_MAX = 65536
 # 单次 matches 求值超此时长记 warning（存量灾难模式的运行时探针，只记录不改判定）
@@ -546,6 +551,9 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
                         if cand not in excluded:
                             out.append(cand)
                             break
+                    # 第 27 轮 P3-10：**别再递归进 avo** —— 那会把被排除的字符
+                    # （`[^abc]` 的 a/b/c）也加进字母表，挤掉真正的代表字符。
+                    return
                 else:
                     for it in avo:
                         if not (isinstance(it, tuple) and len(it) == 2):
@@ -619,8 +627,10 @@ def _regex_trial_safe(pattern: str) -> bool:
     )
     try:
         p.start()
-    except OSError as e:
-        # 资源耗尽时 spawn 会抛 OSError —— 原来裸逃成 500（第 26 轮 P3-6）。
+    except Exception as e:  # noqa: BLE001
+        # spawn 失败可能是 OSError（资源耗尽）或 RuntimeError（引导脚本无
+        # `__main__` 守卫等）—— 一律转中文 ValueError，别裸逃成 500
+        # （第 26 轮 P3-6 / 第 27 轮 P3-4；与 regex_isolated 的 fail-closed 同口径）。
         logger.warning("正则试跑子进程无法启动（%s）", type(e).__name__)
         raise ValueError("正则安全试跑环境异常，请稍后重试") from None
     p.join(_REGEX_TRIAL_TIMEOUT_S)
@@ -649,15 +659,21 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
     prefix = f"{where} " if where else ""
     checked = 0
     for r in rules or []:
-        regex = getattr(r, "regex", None)
+        # 兼容 dict（第 27 轮 P3-3）：DB 里的 `capture_rules` 就是 dict 列表，
+        # 只支持属性访问会让"以后从 DB 读出来再校验"的调用点**静默全跳过**。
+        if isinstance(r, dict):
+            regex, var = r.get("regex"), r.get("var", "?")
+        else:
+            regex, var = getattr(r, "regex", None), getattr(r, "var", "?")
         if not regex:
             continue
         checked += 1
         if checked > _CAPTURE_TRIAL_MAX:
-            raise ValueError(
-                f"{prefix}捕获规则的正则条数过多（上限 {_CAPTURE_TRIAL_MAX}）"
+            logger.warning(
+                "捕获规则 %d 条超过试跑上限 %d（%s），其余只做静态检查",
+                len(rules), _CAPTURE_TRIAL_MAX, where or "保存",
             )
-        var = getattr(r, "var", "?")
+            return
         if not _regex_trial_safe(str(regex)):
             raise ValueError(
                 f"{prefix}捕获规则 {var} 的正则存在灾难性回溯风险，已拒绝"
@@ -665,16 +681,12 @@ def validate_capture_regexes(rules: Any, where: str = "") -> None:
             )
 
 
-def validate_match_regexes(
-    *match_dicts: Any, where: str = "", trial: bool = True
-) -> int:
+def validate_match_regexes(*match_dicts: Any, where: str = "") -> int:
     """校验若干 match 字典里的 matches 正则，不合法抛 ValueError。
 
     - 非 matches 算子不看；空字典/None 跳过（部分更新场景）。
     - 非法正则 / 超长（>500）/ 试跑超时（灾难性回溯）一律拒绝。
-    - `trial=False` 只做静态检查（批量导入的降级路径，见 port.py 的
-      总量预算；运行时仍有 regex_isolated 的子进程硬超时兜底）。
-    - 返回**实际试跑**的条数，供调用方扣总量预算。
+    - 返回**实际试跑**的条数，供调用方扣总量预算（port.py 的导入路径）。
     """
     prefix = f"{where} " if where else ""
     checked = 0
@@ -689,7 +701,7 @@ def validate_match_regexes(
             if checked > _MATCH_TRIAL_MAX:
                 raise ValueError(
                     f"{prefix}单次保存的 matches 条件过多（{checked} 条，"
-                    f"上限 {_MATCH_TRIAL_MAX}）；请拆成多次保存"
+                    f"上限 {_MATCH_TRIAL_MAX}）；请拆成多次保存或导入"
                 )
             v = str(val or "")
             if len(v) > _REGEX_MAX_LEN:
@@ -698,11 +710,11 @@ def validate_match_regexes(
                 re.compile(v)
             except re.error as e:
                 raise ValueError(f"{prefix}匹配条件 {k} 正则非法：{e}") from e
-            if trial and not _regex_trial_safe(v):
+            if not _regex_trial_safe(v):
                 raise ValueError(
                     f"{prefix}匹配条件 {k} 正则存在灾难性回溯风险，已拒绝（换等价写法，如用 contains 或收紧量词）"
                 )
-    return checked if trial else 0
+    return checked
 
 
 def _example_match_score(
@@ -902,7 +914,11 @@ async def match_request(
         if _now - _truncate_warn_at.get(_key, 0.0) >= 60.0:
             _truncate_warn_at[_key] = _now
             if len(_truncate_warn_at) > 256:
-                _truncate_warn_at.clear()
+                # 淘汰**最旧**的一条，不要 `clear()` —— 那会把刚写进去的 key
+                # 一起清掉，下一次同 key 立即又打一行（第 27 轮 P3-5）。
+                del _truncate_warn_at[
+                    min(_truncate_warn_at, key=_truncate_warn_at.get)
+                ]
             logger.warning(
                 "候选接口 %d 超过上限 %d，只匹配前 %d 条（project=%s method=%s）",
                 len(candidates), _MAX_MATCH_CANDIDATES, _MAX_MATCH_CANDIDATES,
@@ -933,10 +949,18 @@ async def match_request(
     examples = list(
         (
             await session.execute(
-                select(ApiExample).where(ApiExample.api_id == best_api.id)
+                select(ApiExample)
+                .where(ApiExample.api_id == best_api.id)
+                .order_by(ApiExample.id.asc())
             )
         ).scalars().all()
     )
+    if len(examples) > _MAX_MATCH_EXAMPLES:
+        logger.warning(
+            "响应模板 %d 条超过上限 %d（api=%s），只评估前 %d 条",
+            len(examples), _MAX_MATCH_EXAMPLES, best_api.id, _MAX_MATCH_EXAMPLES,
+        )
+        examples = examples[:_MAX_MATCH_EXAMPLES]
     # ⚠️ 丢线程（第 26 轮 P0-1）：`select_example` 会对每个 example 的 `matches`
     # 条件求值（子进程，但 `conn.poll` 同步）—— 5 条存量炸弹条件一次请求冻 6.5s。
     chosen = await asyncio.to_thread(

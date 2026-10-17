@@ -42,6 +42,10 @@ EXPORT_SCHEMA_VERSION = 2
 # 兼容导入的历史版本集合：v1 = M18 response_format / M19 sort_order 之前
 SUPPORTED_IMPORT_SCHEMA_VERSIONS = {1, 2}
 
+#: 单次导入最多试跑多少条 matches 正则（第 27 轮 P1-2）。超过 → 400 让用户
+#: 拆分导入，而不是静默跳过试跑（跳过等于把未验证的正则放进来）。
+_MATCH_TRIAL_BUDGET = 60
+
 router = APIRouter()
 
 
@@ -555,12 +559,11 @@ async def _execute_import(
     apis_overwritten = 0
     examples_created = 0
     warnings: list[str] = []
-    # 第 26 轮 P1-2：试跑是同步 spawn（~0.4s/条），一次导入可能带成百上千条
-    # matches 正则 —— 不设总量上限就把导入变成几分钟的冻结。超预算的部分
-    # 退化成**只做静态检查**并写进 warnings（运行时 regex_isolated 仍有
-    # 子进程硬超时兜底，不是"完全不设防"）。
-    trial_budget = [60]
-    trial_skipped = [False]
+    # 第 26 轮 P1-2 / 第 27 轮 P1-2：试跑是同步 spawn（~255ms/条），一次导入
+    # 可能带成百上千条 matches 正则。**超过预算直接 400**，不做静默降级 ——
+    # 实测降级路径下"未试跑的条数"无上限：60 条平凡 + 5 条炸弹可全部落库，
+    # 之后一次 match-test 冻 2.8s；import 包上限 10MB 够放几千条。
+    trial_budget = [_MATCH_TRIAL_BUDGET]
     # REQ-045：目标项目现有操作 id，用于标记引用缺失的前置步骤
     from app.models.bank_operation import BankOperation
 
@@ -665,7 +668,9 @@ async def _execute_import(
             )
         try:
             if match_type == "regex":
-                validate_regex_path(unique_path)
+                # 第 27 轮 P1-3：`validate_regex_path` 内含试跑（~255ms/条），
+                # 留在 loop 里时导入 2000 个 regex 接口 ≈ 9 分钟完全冻结。
+                await asyncio.to_thread(validate_regex_path, unique_path)
             elif match_type == "template":
                 validate_template_path(unique_path)
         except ValueError as e:
@@ -708,23 +713,21 @@ async def _execute_import(
                     f"example 「{ex_raw.get('name') or '默认响应'}」字段不合法：{loc}",
                 )
             # matches 正则落库校验（与创建/更新接口同规则，R2 红队 D1）
-            use_trial = trial_budget[0] > 0
-            if not use_trial and not trial_skipped[0]:
-                trial_skipped[0] = True
-                warnings.append(
-                    "导入包内 matches 正则过多：超出部分的灾难性回溯试跑已跳过"
-                    "（运行时仍有子进程硬超时兜底）"
-                )
             try:
                 trial_budget[0] -= await asyncio.to_thread(
                     validate_match_regexes,
                     ex_validated.match_headers, ex_validated.match_query,
                     ex_validated.match_body, ex_validated.match_path_params,
                     where=f"导入响应「{ex_validated.name or '默认响应'}」",
-                    trial=use_trial,
                 )
             except ValueError as e:
                 raise AppError(ErrorCode.BAD_REQUEST, str(e)) from e
+            if trial_budget[0] < 0:
+                raise AppError(
+                    ErrorCode.BAD_REQUEST,
+                    f"导入包内 matches 正则过多（超过 {_MATCH_TRIAL_BUDGET} 条），"
+                    "请拆分导入",
+                )
             ex = ApiExample(
                 api_id=api.id,
                 name=ex_validated.name or "默认响应",

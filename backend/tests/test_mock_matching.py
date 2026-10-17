@@ -584,3 +584,55 @@ def test_redos_regex_path_is_bounded_at_runtime():
     assert time.perf_counter() - t0 < 2.0, "危险正则没有被硬超时中止"
     # 反方向：正常正则照常匹配
     assert _match_regex(r"/u/(?P<id>\d+)", "/u/42") == {"id": "42"}
+
+
+# ---- 第 27 轮审计：截断确定性 / 深嵌套 XML / 取反字符类 ----
+
+@pytest.mark.asyncio
+async def test_candidate_truncation_keeps_earliest_ids(session):
+    """候选超过 200 条时按 **id 升序**取前 200（第 26 轮 P2-1）。
+
+    没有显式 ORDER BY 时截的是数据库返回顺序 —— 同权重的两条路由谁进前 200
+    取决于索引/版本，用户会看到"昨天能命中的接口今天 404"。这里把唯一能命中的
+    接口放在第 201 位：它**必须**被截掉（早建优先参与匹配）。
+    """
+    p = await _seed_project(session, code="trunc200")
+    rows = [
+        Api(project_id=p.id, method="GET", path=f"/n{i}", match_type="exact")
+        for i in range(200)
+    ]
+    session.add_all(rows)
+    await session.commit()
+    late = Api(project_id=p.id, method="GET", path="/late", match_type="exact")
+    session.add(late)
+    await session.commit()
+    await session.refresh(late)
+
+    # 第 201 条（id 最大）不参与匹配
+    assert await match_request(session, "trunc200", "GET", "/late", {}, {}) is None
+    # 第 200 条（前 200 内）正常命中
+    assert await match_request(session, "trunc200", "GET", "/n199", {}, {}) is not None
+
+
+def test_deep_xml_body_does_not_raise():
+    """深嵌套 XML 的 `RecursionError` 必须被兜住（第 26 轮 P2-6）。
+
+    它发生在**未认证**的 `/mock` 请求体解析里；逃出去就是裸 500。
+    """
+    from app.services.mock_router import _parse_body
+
+    deep = "<a>" * 3000 + "x" + "</a>" * 3000
+    parsed, kind = _parse_body(deep)
+    assert (parsed, kind) == (None, "text")
+
+
+def test_pattern_alphabet_handles_negated_char_class():
+    """`[^/]` 在 3.13 解析成 `NOT_LITERAL`（第 26 轮 P3-1）。
+
+    取不到代表字符时试跑输入退回固定电池 —— 固定电池可被"输入形状"绕过
+    （第 22 轮 P1-2），所以这里必须能派生出一个**不在排除集里**的字符。
+    """
+    from app.services.mock_router import _pattern_alphabet
+
+    alpha = _pattern_alphabet(r"[^/]+")
+    assert alpha and "/" not in alpha

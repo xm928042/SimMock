@@ -67,11 +67,20 @@ export function listApis(projectId: number, pageSize?: number) {
   })
 }
 
-/** REQ-009：切到 contains/regex 前的覆盖预览（只返回真实相交的接口）。 */
-export function shadowPreview(projectId: number, method: string, excludeApiId?: number, path?: string, matchType?: string) {
-  return api.get<ApiItem[]>(`/api/v1/projects/${projectId}/apis/shadow-preview`, {
+/**
+ * REQ-009：切到 contains/regex 前的覆盖预览（只返回真实相交的接口）。
+ *
+ * `truncated` 来自响应头 `X-Shadow-Truncated`：服务端按墙钟预算扫描（regex
+ * 每条最坏 250ms），预算耗尽时只返回"已扫描部分"。**不把截断当完整清单**是
+ * 这个接口的承重语义（第 27 轮 P2-1）—— 调用方必须提示用户。
+ */
+export async function shadowPreview(
+  projectId: number, method: string, excludeApiId?: number, path?: string, matchType?: string,
+): Promise<{ data: ApiItem[]; truncated: boolean }> {
+  const res = await api.get<ApiItem[]>(`/api/v1/projects/${projectId}/apis/shadow-preview`, {
     params: { method, exclude_api_id: excludeApiId, path: path ?? '', match_type: matchType ?? '' },
   })
+  return { data: res.data, truncated: res.headers?.['x-shadow-truncated'] === 'true' }
 }
 
 /** REQ-005：接口下各模板近 7 天命中数。 */

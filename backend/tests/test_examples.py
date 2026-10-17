@@ -400,3 +400,55 @@ async def test_body_conds_rejected_on_bodiless_method(session):
             json={"match_body": {"b": "2"}},
         )
         assert r3.status_code == 400, r3.text
+
+
+@pytest.mark.asyncio
+async def test_match_test_does_not_block_event_loop(session):
+    """第 27 轮 P1-1：`match-test` 的整块求值必须离开事件循环。
+
+    实测（修复前）：5 条 `a*aa*b` 类条件让**事件循环**停顿 2339ms —— 一次
+    认证态请求就能冻住整个进程（含匿名 `/mock`）。这里用心跳量最大停顿：
+    计算在 `to_thread` 里时心跳间隔保持毫秒级；留在 loop 里就会看到 ~1s+。
+    """
+    import asyncio
+    import time
+
+    _, _, api = await _setup(session)
+    # 5 条**不同**的炸弹模式（黑名单按 pattern 记，重复的会被 300s 内跳过）
+    bombs = [f"a*aa*{ch}" for ch in "bcdef"]
+    examples = []
+    for i, pat in enumerate(bombs):
+        ex = ApiExample(
+            api_id=api.id, name=f"bomb{i}", status_code=200, is_default=False,
+            match_query={"q": {"operator": "matches", "value": pat}},
+        )
+        examples.append(ex)
+    session.add_all(examples)
+    await session.commit()
+    await session.refresh(examples[0])
+
+    gaps: list[float] = []
+    stop = asyncio.Event()
+
+    async def _heartbeat() -> None:
+        last = time.monotonic()
+        while not stop.is_set():
+            await asyncio.sleep(0.005)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    hb = asyncio.create_task(_heartbeat())
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/examples/{examples[0].id}/match-test",
+            headers=_bearer("alice"),
+            json={"method": "GET", "query": {"q": "a" * 5000}},
+        )
+    stop.set()
+    await hb
+
+    assert r.status_code == 200, r.text
+    assert max(gaps) < 0.5, f"事件循环被阻塞 {max(gaps):.2f}s（应 < 0.5s）"

@@ -13,6 +13,7 @@
 """
 
 import asyncio
+import logging
 from typing import Annotated, Any
 from datetime import datetime
 
@@ -53,6 +54,12 @@ from app.services.mock_router import (
     validate_match_regexes,
 )
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+#: 单次 match-test / mock 选择里参与求值的响应模板上限（第 27 轮 P1-2）。
+#: 每个 example 的 matches 求值最坏 250ms；导入接口不限制 examples 条数。
+_MAX_MATCH_EXAMPLES = 200
 
 router = APIRouter()
 
@@ -627,74 +634,101 @@ async def match_test(
     headers = body.headers or {}
     query = body.query or {}
 
-    # 路径参数：传了 path 才按本 API 的匹配方式提取（template/regex 能提出
-    # 参数，exact/contains 提不出）；不传则 path_params 为空，配了路径参数
-    # 条件的 example 会因"字段缺失"而不命中（absent 算子除外）。
-    path_params: dict[str, str] = {}
-    if body.path:
-        path_params = _try_match(api, body.path) or {}
-
-    # 第 1 层：单看本 example 的条件够不够
-    matches_self = _example_matches(target, headers, query, body.body, path_params)
-
     # 第 2 层：把同 API 下全部 example 拉出来，按真实路由逻辑选一遍
     # 注意：只选与本 API method 一致的 example（同一个 API 下 method 相同，
     # 但稳妥起见仍然用 api.method 做 filter，防御未来 API 表允许同 method
     # 不同 path 的变更方向）。
+    # ⚠️ 上限 + 显式排序（第 27 轮 P1-2 的同一类）：每个 example 的 matches 求值
+    # 最坏 250ms，导入接口不限制 examples 条数 —— 一个 API 带几千条 example 时
+    # 一次 match-test 就是 N × 250ms。按 id 升序取前 200 条（与 /mock 同口径）。
     examples = list(
         (
             await session.execute(
-                select(ApiExample).where(ApiExample.api_id == api.id)
+                select(ApiExample)
+                .where(ApiExample.api_id == api.id)
+                .order_by(ApiExample.id.asc())
             )
         ).scalars().all()
     )
-    selected = select_example(examples, headers, query, body.body, path_params)
-
-    # 额外校验 method 是否匹配：如果用户模拟的 method 与本 API 注册的 method
-    # 不一致，即使 example 条件全满足，在真实路由中也不会被选到（API 级 method
-    # 过滤在 match_request 中，早于 example 选择）。补一条引导提示。
-    method_mismatch = method != api.method
-
-    would_be_selected = selected is not None and selected.id == target.id
-
-    # 组装补充解释（结论由布尔字段与 UI 标题表达，这里只说"该改什么"）
-    if method_mismatch:
-        reason = (
-            f"模拟请求用了 {method}，但本 API 注册的请求方法是 "
-            f"{api.method}；只有 method 一致才会进入本 API 的响应模板选择。"
+    if len(examples) > _MAX_MATCH_EXAMPLES:
+        logger.warning(
+            "match-test 的响应模板 %d 条超过上限 %d（api=%s），只评估前 %d 条",
+            len(examples), _MAX_MATCH_EXAMPLES, api.id, _MAX_MATCH_EXAMPLES,
         )
-    elif would_be_selected:
-        reason = ""
-    elif matches_self and target.is_default and selected is not None and not selected.is_default:
-        reason = (
-            f"当前请求同时命中本 default 与非默认响应模板"
-            f"「{selected.name}」，但对方胜出（条件更精确，或精确度并列时非默认优先）；"
-            f"如需本 default 胜出，请给它补更精确的条件。"
+        examples = examples[:_MAX_MATCH_EXAMPLES]
+
+    # ⚠️ 整块计算丢线程（第 27 轮 P1-1）：`_try_match` / `select_example` /
+    # `_diagnose_mismatch` / `_build_candidates` 都会求值正则（子进程，但
+    # `conn.poll` 同步）。实测 5 条 `a*aa*b` 条件让事件循环停顿 2339ms。
+    def _compute() -> tuple[bool, Any, str, list[MatchCandidate]]:
+        # 路径参数：传了 path 才按本 API 的匹配方式提取（template/regex 能提出
+        # 参数，exact/contains 提不出）；不传则 path_params 为空，配了路径参数
+        # 条件的 example 会因"字段缺失"而不命中（absent 算子除外）。
+        path_params: dict[str, str] = {}
+        if body.path:
+            path_params = _try_match(api, body.path) or {}
+
+        # 第 1 层：单看本 example 的条件够不够
+        matches_self = _example_matches(
+            target, headers, query, body.body, path_params
         )
-    elif not matches_self:
-        # 主要排查方向放最前，再加一行明确指引
-        diag = _diagnose_mismatch(target, headers, query, body.body, path_params)
-        reason = diag
-    elif selected is not None and selected.id != target.id:
-        reason = (
-            f"本响应模板的条件满足，但同 API 下另一个响应模板"
-            f"「{selected.name}」条件更精确（或排序更靠前）而胜出。可以给本响应模板"
-            f"加更精确的条件，或调整响应模板顺序。"
+
+        # 第 2 层：按真实路由逻辑在同 API 的 examples 里选一遍
+        selected = select_example(examples, headers, query, body.body, path_params)
+
+        # 额外校验 method 是否匹配：如果用户模拟的 method 与本 API 注册的 method
+        # 不一致，即使 example 条件全满足，在真实路由中也不会被选到（API 级 method
+        # 过滤在 match_request 中，早于 example 选择）。补一条引导提示。
+        method_mismatch = method != api.method
+        would_be_selected = selected is not None and selected.id == target.id
+
+        # 组装补充解释（结论由布尔字段与 UI 标题表达，这里只说"该改什么"）
+        if method_mismatch:
+            reason = (
+                f"模拟请求用了 {method}，但本 API 注册的请求方法是 "
+                f"{api.method}；只有 method 一致才会进入本 API 的响应模板选择。"
+            )
+        elif would_be_selected:
+            reason = ""
+        elif (matches_self and target.is_default and selected is not None
+              and not selected.is_default):
+            reason = (
+                f"当前请求同时命中本 default 与非默认响应模板"
+                f"「{selected.name}」，但对方胜出（条件更精确，或精确度并列时非默认优先）；"
+                f"如需本 default 胜出，请给它补更精确的条件。"
+            )
+        elif not matches_self:
+            # 主要排查方向放最前，再加一行明确指引
+            reason = _diagnose_mismatch(
+                target, headers, query, body.body, path_params
+            )
+        elif selected is not None and selected.id != target.id:
+            reason = (
+                f"本响应模板的条件满足，但同 API 下另一个响应模板"
+                f"「{selected.name}」条件更精确（或排序更靠前）而胜出。可以给本响应模板"
+                f"加更精确的条件，或调整响应模板顺序。"
+            )
+        elif selected is None:
+            reason = "同 API 下没有任何响应模板能匹配该请求，也没有 default。"
+        else:
+            # 兜底分支，正常路径不应到达；保留以防未来 select_example 调整
+            reason = "未知原因，请检查响应模板配置。"
+
+        candidates = _build_candidates(
+            examples, headers, query, body.body, path_params,
+            selected.id if selected else None,
         )
-    elif selected is None:
-        reason = "同 API 下没有任何响应模板能匹配该请求，也没有 default。"
-    else:
-        # 兜底分支，正常路径不应到达；保留以防未来 select_example 调整
-        reason = "未知原因，请检查响应模板配置。"
+        return matches_self, selected, reason, candidates
+
+    matches_self, selected, reason, candidates = await asyncio.to_thread(_compute)
 
     return MatchTestResponse(
         matches=matches_self,
-        would_be_selected=would_be_selected,
+        would_be_selected=selected is not None and selected.id == target.id,
         selected_example_id=selected.id if selected else None,
         selected_example_name=selected.name if selected else None,
         reason=reason,
-        candidates=_build_candidates(examples, headers, query, body.body, path_params,
-                                     selected.id if selected else None),
+        candidates=candidates,
     )
 
 

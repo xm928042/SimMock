@@ -687,3 +687,47 @@ async def test_import_rejects_overlong_path(session):
         )
     assert r.status_code == 400, r.text
     assert "255" in r.text
+
+
+@pytest.mark.asyncio
+async def test_import_rejects_matches_beyond_trial_budget(session, monkeypatch):
+    """第 27 轮 P1-2：试跑预算用尽时**直接 400**，不静默降级。
+
+    降级路径实测后果：60 条平凡 + 5 条炸弹可全部落库，之后一次 `match-test`
+    冻 2.8s；包上限 10MB 够放几千条。所以超出预算必须响亮地拒绝。
+    """
+    from app.routers import port as port_mod
+
+    monkeypatch.setattr(port_mod, "_MATCH_TRIAL_BUDGET", 0)
+    _, src = await _seed_project(session, code="srcbudget")
+    dst = Project(code="dstbudget", name="dstbudget", owner_id=src.owner_id)
+    session.add(dst)
+    await session.commit()
+    await session.refresh(dst)
+    payload = {
+        "schema_version": 2,
+        "project": {"code": src.code, "name": src.name},
+        "directories": [],
+        "apis": [
+            {
+                "directory_path": "", "method": "GET", "path": "/b",
+                "match_type": "exact", "priority": 0,
+                "examples": [{
+                    "name": "ex", "status_code": 200,
+                    "match_query": {"q": {"operator": "matches", "value": "a+"}},
+                }],
+            }
+        ],
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
+        r = await c.post(
+            f"/api/v1/projects/{dst.id}/import",
+            headers=_bearer("alice"),
+            json={"data": payload},
+        )
+    assert r.status_code == 400, r.text
+    assert "matches 正则过多" in r.text
+    # 整批回滚：不能留下半截 API
+    assert (await session.execute(select(Api))).scalars().all() == []

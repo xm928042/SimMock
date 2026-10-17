@@ -59,8 +59,17 @@
 - `regex_isolated` 的 `shutdown()` 未接 lifespan（仅测试调用）。
 - **候选匹配仍是 N 次 IPC**：200 个候选 = 200 次 `regex_eval`（第 26 轮 P2-5，
   实测每轮 ~0.2ms，最坏 40ms，可接受；合并成一次批处理留待需要时做）。
-- **`to_thread` 用的是默认执行器**：`/mock` 高峰时正则等待会与其他 `to_thread`
-  抢那 32 个线程（第 26 轮 P2-4）。不冻 loop，只是排队；需要时再换专用有界池。
+- **`to_thread` 用的是默认执行器**：大小是 `min(32, cpu+4)`（本机 8 核 → **12**，
+  不是 32）。12 个并发保存（32 条 capture 试跑）即可占满 ~8s，`/mock` 的
+  `to_thread(_match_all)` 会排队 → 匿名端延迟尖峰。不冻 loop，只是排队；
+  需要时再换专用有界池（第 26 轮 P2-4 / 第 27 轮 P2-3 修正数字）。
+- **clone / restore 写入不过试跑**（第 27 轮 P3-9）：`apis.py::clone_api`、
+  `examples.py::clone_example`、`recycle.py` 与 `audit.py` 的快照还原都直接
+  复制已存数据。输入不是新用户输入，但会传播加固前落库的存量炸弹；
+  运行时仍由子进程硬超时兜底。
+- **孤儿自查在 Linux subreaper 场景会漏**（第 27 轮）：`getppid()==1` 在
+  systemd/docker 里父进程可能被 subreaper 收养而不是 pid 1；此时靠管道 EOF
+  兜底（正常关闭路径成立）。
 
 ### 1.6 第 26 轮审计修复（2026-10-17，本轮）
 
@@ -82,6 +91,29 @@
 回归：`test_operation_save_trials_capture_regex` / `test_operation_update_trials_capture_regex` /
 `test_shadow_preview_scans_past_first_200` / `test_startup_audit_lists_adjacent_template_params`。
 前两条做了变异验证（去掉保存期试跑 → 红）；后两条同样（改回先截断 → 红；去掉 template 分支 → 红）。
+
+### 1.7 第 27 轮审计修复（2026-10-17，本轮）
+
+| 编号 | 问题（实测） | 修法 |
+|---|---|---|
+| P1-1 | `match-test` 整块计算在 loop 里：5 条炸弹条件 → 事件循环停顿 **2339ms** | 整块 `to_thread`；examples 加 200 条上限 + 显式 `ORDER BY id` |
+| P1-2 | 导入预算耗尽后 `trial=False` 静默降级：60 条平凡 + 5 条炸弹可全部落库，之后一次 match-test 冻 2.8s；examples 条数无上限 | 预算用尽**直接 400**（拆分导入）；`/mock` 与 match-test 的 example 求值也设 200 条上限 |
+| P1-3 | `port.py` 的 regex path 试跑仍在 loop：4 个 regex 接口 → 停顿 508ms；2000 个外推 ~9 分钟 | `await asyncio.to_thread(validate_regex_path, ...)` |
+| P2-1 | 覆盖预览截断只写服务端日志，前端把 `length` 当总数 | 响应头 `X-Shadow-Truncated`；前端读取并在确认框里明说"仅已扫描部分" |
+| P2-2 | `_release` 把 shutdown 后旧一代的死 worker 塞回新池（`qsize=4 / _all_workers=2`，`shutdown()` 漏杀） | 归还前 `worker.alive()` 判据（崩溃 worker 仍走自愈分支） |
+| P3-1 | `_CAPTURE_TRIAL_MAX=32` 硬上限：已有 33 条规则的操作连改名都存不了 | 超上限**降级静态 + warning**，不拒绝 |
+| P3-2 | `trial=False` 时仍执行 10 条 matches 拒绝（导入无法拆分） | 随硬拒绝一起移除 `trial` 参数 |
+| P3-3 | `validate_capture_regexes` 传 dict 静默全跳过 | 兼容 dict |
+| P3-4 | 试跑 `p.start()` 只捕 `OSError`，spawn 的 `RuntimeError` 裸逃 500 | `except Exception` → 中文 `ValueError` |
+| P3-5 | 限流表 `clear()` 会把刚写入的 key 清掉 | 淘汰最旧一条 |
+| P3-6/7 | ORDER BY / XML 递归 / `NOT_LITERAL` 无守卫 | 三条测试（ORDER BY 那条钉的是"早建优先参与截断"语义） |
+| P3-8 | `_ensure_pool` 不重置 `_shutting_down` → shutdown 后自愈永久禁用 | 重建时复位 |
+| P3-10 | `_pattern_alphabet` 递归进取反类的排除集，稀释代表字符 | 取反分支选完字符后不再递归 |
+
+回归与变异验证：`test_match_test_does_not_block_event_loop`（去掉 `to_thread` → 1.54s 红）、
+`test_import_rejects_matches_beyond_trial_budget`、`test_release_drops_dead_worker_instead_of_pooling_it`
+（删掉 alive 判据 → 红）、`test_pool_rebuild_after_shutdown_reenables_self_heal`（删掉复位 → 红）、
+`test_capture_trial_accepts_dicts_and_degrades_beyond_cap`（去掉 dict 分支 → 红）。
 
 ### 1.6 验证命令
 

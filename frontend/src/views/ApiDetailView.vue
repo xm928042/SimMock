@@ -961,15 +961,19 @@ async function onMatchTypeChange(v: string) {
   // REQ-009：切到 contains/regex 先看覆盖面（同 method 接口都可能被吞流量）
   if (v === 'contains' || v === 'regex') {
     try {
-      const { data: shadowed } = await shadowPreview(
+      const { data: shadowed, truncated } = await shadowPreview(
         form.project_id || 0, form.method || 'GET', apiId.value,
         form.path || '', v,
       )
-      if (shadowed.length > 0) {
+      // 截断时不能把 length 当总数（第 27 轮 P2-1）：服务端扫描有墙钟预算，
+      // 返回的只是"已扫描部分"，必须显式告诉用户自己再核一遍。
+      if (shadowed.length > 0 || truncated) {
         const list = shadowed.slice(0, 8)
           .map((a) => `${a.method} ${a.path}${a.name ? `（${a.name}）` : ''}`)
           .join('\n')
-        const more = shadowed.length > 8 ? `\n……等共 ${shadowed.length} 个` : ''
+        const more = truncated
+          ? `\n……扫描已达时间上限，以上仅为**已扫描到**的 ${shadowed.length} 个，请手动核对其余接口`
+          : (shadowed.length > 8 ? `\n……等共 ${shadowed.length} 个` : '')
         await ElMessageBox.confirm(
           `宽泛匹配会吞掉同方法接口的流量，请确认不受影响：\n${list}${more}`,
           '覆盖预警',

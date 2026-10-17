@@ -16,7 +16,7 @@ import logging
 import time
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -157,6 +157,7 @@ async def create_api(
 async def shadow_preview(
     project: Annotated[Project, Depends(require_member)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    response: Response,
     method: str = Query(..., description="新接口的 method"),
     exclude_api_id: int | None = Query(None, description="排除自身 id"),
     path: str = Query("", description="切换后的新 pattern（path 栏当前值）"),
@@ -194,23 +195,28 @@ async def shadow_preview(
     _MAX_PREVIEW_OUT = 200
     _SCAN_BUDGET_S = 2.0
 
-    def _shadow() -> tuple[list, bool]:
+    def _shadow() -> tuple[list, bool, int]:
         out: list = []
+        scanned = 0
         deadline = time.monotonic() + _SCAN_BUDGET_S
         for a in rows:
             if time.monotonic() > deadline:
-                return out[:_MAX_PREVIEW_OUT], True
+                return out[:_MAX_PREVIEW_OUT], True, scanned
+            scanned += 1
             if _MATCH_TYPE_WEIGHT.get(a.match_type, 0) > new_w:
                 continue
             if matcher(new_path, a.path) is not None:
                 out.append(a)
-        return out[:_MAX_PREVIEW_OUT], len(out) > _MAX_PREVIEW_OUT
+        return out[:_MAX_PREVIEW_OUT], len(out) > _MAX_PREVIEW_OUT, scanned
 
-    out, truncated = await asyncio.to_thread(_shadow)
+    out, truncated, scanned = await asyncio.to_thread(_shadow)
     if truncated:
+        # 第 27 轮 P2-1：截断必须**对调用方可见** —— 响应体是裸 list，前端把
+        # `length` 当总数展示。加响应头（前端可据此提示"仅显示前 N 条"）。
+        response.headers["X-Shadow-Truncated"] = "true"
         logger.warning(
-            "覆盖预览已截断（project=%s method=%s 扫描 %d 条，结果上限 %d）",
-            project.id, method, len(rows), _MAX_PREVIEW_OUT,
+            "覆盖预览已截断（project=%s method=%s 扫描 %d/%d 条，结果上限 %d）",
+            project.id, method, scanned, len(rows), _MAX_PREVIEW_OUT,
         )
     return [ApiRead.model_validate(a) for a in out]
 

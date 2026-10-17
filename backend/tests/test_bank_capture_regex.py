@@ -1022,3 +1022,21 @@ async def test_operation_update_trials_capture_regex(session):
         )
     assert r.status_code == 400, r.text
     assert "灾难性回溯" in r.text
+
+
+def test_capture_trial_accepts_dicts_and_degrades_beyond_cap(monkeypatch):
+    """第 27 轮 P3-3 / P3-1：dict 形态要校验；超过试跑上限**降级不拒绝**。
+
+    - DB 里的 `capture_rules` 是 dict 列表，只支持属性访问会让未来"从 DB 读出
+      再校验"的调用点静默全跳过。
+    - 前端每次保存都发全量规则：硬上限会让"已有 33 条规则的操作连改名都存不了"。
+      试跑只是快速反馈，安全边界在运行时子进程硬超时。
+    """
+    from app.services import mock_router as mr
+
+    with pytest.raises(ValueError):
+        mr.validate_capture_regexes([{"var": "v", "regex": "a*aa*b"}])
+
+    monkeypatch.setattr(mr, "_CAPTURE_TRIAL_MAX", 0)
+    # 不抛：超出上限的部分只做静态检查
+    mr.validate_capture_regexes([{"var": "v", "regex": "a*aa*b"}])

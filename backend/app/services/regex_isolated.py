@@ -192,9 +192,13 @@ _shutting_down = False
 
 
 def _ensure_pool() -> queue.Queue:
-    global _free
+    global _free, _shutting_down
     with _lock:
         if _free is None:
+            # 第 27 轮 P3-8：重建池意味着"又被需要了"，必须把 `_shutting_down`
+            # 复位，否则 broken-worker 的自愈（`need = ... and not _shutting_down`）
+            # 被永久禁用 —— `shutdown()` 后池能重建，但坏一个少一个。
+            _shutting_down = False
             built: list[_Worker] = []
             try:
                 for _ in range(REGEX_WORKERS):
@@ -213,6 +217,18 @@ def _ensure_pool() -> queue.Queue:
 
 
 def _release(worker: _Worker) -> None:
+    # 第 27 轮 P2-2：归还前先确认这个 worker **还活着**。`shutdown()` 会把
+    # 旧一代 worker kill 掉；调用方随后经 `_ensure_pool` 建了新池，此时把
+    # 死 worker 塞回去 → 下一个调用者拿到死进程（一次完整 spawn 抖动），
+    # 而且 `_all_workers` 少计、队列里出现池外的进程（`shutdown()` 漏杀）。
+    # 注意：**崩溃的** worker 也 `alive() == False`，但它必须走下面的自愈分支
+    # （补建进程），所以这里只拦"活着被 shutdown 杀掉/换代"的那一类。
+    if not worker.alive() and not worker.broken:
+        worker.close()
+        with _lock:
+            if worker in _all_workers:
+                _all_workers.remove(worker)
+        return
     if worker.broken:
         worker.close()
         with _lock:
