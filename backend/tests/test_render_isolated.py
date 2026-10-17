@@ -554,3 +554,82 @@ def test_worker_startup_failure_is_reported_as_environment_issue(monkeypatch) ->
     assert "启动环境" in str(ei.value)
     assert "内存不足" not in str(ei.value)
     assert w.restarts == 1, "启动失败的 worker 必须重建"
+
+
+def test_pool_recovers_after_capacity_drops_to_zero(monkeypatch) -> None:
+    """池容量被降到 0（补位失败）后，下一次请求要能**重建**，不能永远 render_busy。
+
+    第 16 轮审计 P2-1：`_ensure_pool` 只看 `_free is None`，而补位失败留下的
+    `_free` 是个**空队列** → 资源恢复后仍然一直 `render_busy`。
+    """
+    import queue as _queue
+
+    ri.shutdown()                       # 真实清空 `_all_workers` 与 `_free`
+    empty: _queue.Queue = _queue.Queue()
+    monkeypatch.setattr(ri, "_free", empty)
+    monkeypatch.setattr(ri, "_shutting_down", False)
+    monkeypatch.setattr(ri, "_POOL_GET_TIMEOUT_S", 0.2)
+    try:
+        out = ri.render_isolated(
+            {"template": '{"a": "${1+1}"}', "is_json_mode": True, "ctx": _ctx()}
+        )
+        assert json.loads(out) == {"a": 2}
+    finally:
+        ri.shutdown()
+
+
+def test_restart_completed_during_shutdown_is_closed(monkeypatch) -> None:
+    """`restart()` 期间发生 shutdown → 新进程必须立刻关掉（否则是无跟踪的孤儿）。"""
+    w = _FakeWorker(alive=False)
+
+    def _restart_then_shutdown() -> None:
+        w.restarts += 1
+        ri._shutting_down = True
+
+    w.restart = _restart_then_shutdown
+    monkeypatch.setattr(ri, "_shutting_down", False)
+    monkeypatch.setattr(ri, "_all_workers", [])
+    assert ri._restart_or_drop(w) is False
+    assert w.closed == 1, "重建出来的进程没被关掉（孤儿）"
+    assert w.broken is True
+
+
+def test_drop_worker_spawned_during_shutdown_is_closed(monkeypatch) -> None:
+    """补位 spawn 期间发生 shutdown → 新 worker 不登记、立刻关闭。"""
+    import queue as _queue
+
+    class _Fresh(_FakeWorker):
+        def __init__(self) -> None:
+            super().__init__()
+            ri._shutting_down = True       # 模拟 spawn 期间 shutdown 置位
+
+    monkeypatch.setattr(ri, "_Worker", _Fresh)
+    monkeypatch.setattr(ri, "_shutting_down", False)
+    monkeypatch.setattr(ri, "_all_workers", [])
+    q: _queue.Queue = _queue.Queue()
+    ri._drop_worker(_FakeWorker(), q)
+    assert q.empty(), "关闭期间补位的 worker 不该回池"
+    assert ri._all_workers == [], "关闭期间补位的 worker 不该登记"
+
+
+def test_broken_pipe_on_send_is_reported_as_a_crash(monkeypatch) -> None:
+    """子进程已死时 `send` 抛 BrokenPipeError：报"进程异常退出"，不是"参数不可序列化"。"""
+    w = _FakeWorker(send_exc=BrokenPipeError("broken pipe"))
+    _pool_with(monkeypatch, w)
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+    assert ei.value.code == "render_worker_error"
+    assert "写管道失败" in str(ei.value)
+    assert "不可序列化" not in str(ei.value)
+    assert w.restarts == 1, "死 worker 必须重建"
+
+
+def test_single_element_frame_is_a_structured_error(monkeypatch) -> None:
+    """长度 1 的帧不许在 `msg[1]` 抛 IndexError 逃出 endpoint。"""
+    w = _FakeWorker()
+    w.conn.recv = lambda: ("ok",)
+    _pool_with(monkeypatch, w)
+    with pytest.raises(TemplateRenderError) as ei:
+        ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+    assert ei.value.code == "render_worker_error"
+    assert "无法识别" in str(ei.value)
