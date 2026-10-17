@@ -719,3 +719,67 @@ def test_sequence_times_floor_div_and_mod_is_rejected(expr: str) -> None:
     from app.template.sandbox import _pow_bomb_reason
 
     assert _pow_bomb_reason(expr) is not None, f"{expr} 应当被拒"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "'a' * (1 << 30)",
+        "'a' * (1 << 40)",
+        "[0] * (1 << 30)",
+        "'a' * (1 << 10**9)",
+        "'a' * (100 << 30)",
+    ],
+)
+def test_sequence_times_shift_is_rejected(expr: str) -> None:
+    """`<<` 闸必须看得见 —— **防御性**，当前不可达。
+
+    ⚠️ 实测：Jinja 不支持 `<<`，`'a' * (1 << 30)` 在引擎里是**语法错误**，
+    到不了闸（见 `test_bitwise_ops_are_not_reachable_jinja_syntax`）。
+    这条钉的是"闸不瞎"这个性质本身：若 Jinja 将来支持位运算，
+    `_fold` 必须已经认得它，而不是静默放行。判据的**输入**应当是"作者写的原文"
+    而不是"当前引擎恰好支持的子集"。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    assert _pow_bomb_reason(expr) is not None, f"{expr} 应当被拒"
+
+
+def test_fold_does_not_evaluate_a_huge_shift() -> None:
+    """`_fold` 不许**真的**去算 `1 << 10**9` —— 那会把闸自己变成炸弹。
+
+    修 `<<` 盲区时最容易踩的坑：直接 `a << b` 就分配 1e9 bit。必须先卡移位量。
+    """
+    import ast
+    import time
+
+    from app.template.sandbox import _TOO_BIG, _fold
+
+    node = ast.parse("1 << 10**9", mode="eval").body
+    t0 = time.time()
+    r = _fold(node)
+    dt = time.time() - t0
+    assert dt < 0.5, f"`_fold` 花 {dt:.2f}s 去算移位，它自己成了炸弹"
+    assert r is _TOO_BIG
+
+
+@pytest.mark.parametrize("expr", ["1 << 3", "256 >> 4", "6 | 1", "6 & 3", "6 ^ 3"])
+def test_bitwise_ops_are_not_reachable_jinja_syntax(expr: str) -> None:
+    """钉住"补位运算分支"的**真实边界**：Jinja **不支持**位运算。
+
+    实测 `eval_expression`：`1 << 3` → `unexpected '<'`、`6 | 1` → `expected token
+    'name', got 'integer'`、`6 & 3` → `unexpected char '&'`。也就是说
+    `'a' * (1 << 30)` 这类**到不了闸** —— 引擎在编译期就报语法错。
+    所以 `_fold` 里那几个 `LShift` / `RShift` / `BitOr` / `BitAnd` / `BitXor`
+    分支是**防御性**的（防 Jinja 将来支持、或 `_fold` 被别的入口复用），
+    不是当前可达的修复。这条测试防止后人把它们当成活的判据去推理。
+
+    对照：`//` 与 `%` **是**可达的（实测 `2000000000 // 2` → 1000000000），
+    所以那两个分支是真修复。
+    """
+    from app.template.errors import TemplateRenderError
+    from app.template.sandbox import eval_expression
+
+    with pytest.raises(TemplateRenderError) as ei:
+        eval_expression(expr, build_default_context())
+    assert "语法错误" in str(ei.value), f"{expr} 应当是 Jinja 语法错误，实际：{ei.value}"

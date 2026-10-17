@@ -670,8 +670,34 @@ def _fold(node: ast.AST) -> int | float | None:
             if isinstance(node.op, ast.Mod):
                 r = a % b
                 return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
+            if isinstance(node.op, ast.LShift):
+                # ⚠️ 移位**本身**就是炸弹：`1 << 10**9` 要分配 1e9 bit —— 直接
+                #    `a << b` 会把 `_fold` 自己变成炸弹。所以**先卡移位量**再算。
+                if not isinstance(a, int) or not isinstance(b, int) or b < 0:
+                    return None
+                if b > 64:              # 2**64 ≈ 1.8e19，早已越过 _FOLD_MAX_RESULT
+                    return _TOO_BIG
+                r = a << b
+                return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
+            if isinstance(node.op, ast.RShift):
+                if not isinstance(a, int) or not isinstance(b, int) or b < 0:
+                    return None
+                return a >> b           # 只会变小，安全
+            if isinstance(node.op, ast.BitOr):
+                r = a | b
+                return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
+            if isinstance(node.op, ast.BitAnd):
+                r = a & b
+                return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
+            if isinstance(node.op, ast.BitXor):
+                r = a ^ b
+                return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
         except Exception:  # noqa: BLE001 —— 折叠失败就当折不了
             return None
+        # 未识别的二元运算符（Python 将来新增）：两侧都是常量却算不出来 →
+        # 保守当"太大"。**不许静默放行** —— 上面每一个 `//` / `%` / `<<` 盲区
+        # 都是这么来的（都是"没有分支 → 返回 None → 闸当折不动 → 放行"）。
+        return _TOO_BIG
     return None
 
 
