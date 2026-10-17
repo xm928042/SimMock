@@ -87,13 +87,17 @@ MOCKAPI_TEST_DB_URL='mysql+aiomysql://root:root@127.0.0.1:13306/mockapi_test_x' 
 
 ### 2.2 已知存量（需要产品决策，不是 bug）
 
-| 项 | 现状 | 备注 |
-|---|---|---|
-| 31 条参考模板在默认 ctx 下 **8 条失败** | 前端预览不发 `headers` / `path_params` | 修法二选一：前端补字段 / 预览造默认值，都有代价 |
-| `${path.month\|length}` 预览/真跑分歧 | 真跑 `expression_error`、预览 `undefined_variable` | 同上，输入缺失导致 |
-| `faker_locale` 预览 vs 真跑 | 已修过一轮 | — |
+| 项 | 现状 | 修法二选一 | **验收标准** |
+|---|---|---|---|
+| 31 条参考模板在默认 ctx 下 **8 条失败** | 前端预览不发 `headers` / `path_params` | 前端补字段 / 预览造默认值 | 改完后 `validate_template` 在默认 ctx 下 **≥29/31 通过**，且**不引入**新的预览/真跑分歧 |
+| `${path.month\|length}` 预览/真跑分歧 | 真跑 `expression_error`、预览 `undefined_variable` | 同上 | 两侧**错误码一致**（都 `undefined_variable` 或都 `expression_error`） |
+| `faker_locale` 预览 vs 真跑 | 已修过一轮 | — | 回归守卫在 `test_preview_vs_real_divergence.py` |
 
-### 2.3 未验证
+> **没有验收标准的存量，修起来会变成"改到看起来对为止"** —— 这正是七版判据的教训。
 
-- `benchmark/tests/test_variants` 的提示词快照是否与当前提示词一致（最后一次核对在 `0b6f0e2`）。
-- 31 条用例的**实际生成质量**（需要 LLM + DB，本轮环境不可用）。
+### 2.3 验证状态
+
+- 提示词快照与当前提示词一致：**已验证**（2026-10-17 20:38，`8ca916b` 上
+  `pytest benchmark/tests/test_variants.py` → **19 passed**）。
+- 31 条用例的**实际生成质量**：**阻塞 —— 环境不可用**（需要 Deepseek/GLM + MySQL；
+  本会话 MySQL 全程 `Connection refused`）。**不是"跑一下就能验"的待办。**
