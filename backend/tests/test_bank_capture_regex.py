@@ -91,19 +91,11 @@ def test_redos_patterns_rejected(pattern):
     r"\w+@\w+\.\w+",
     r"(?i)abc+",              # 内联标志
     r"\s*",
-    # 有界嵌套必须放行：抠 IP 段是「从字段值里抠出一段」的核心形态之一。
-    # 审计发现纯 AST 判据把它连带拒绝了（{1,3} 里有 {3}），等于把功能砍一半，
-    # 所以加了「全部有界且重复次数乘积 ≤ MAX_NESTED_PRODUCT」的例外。
-    r"^(?:\d{1,3}\.){3}\d{1,3}$",
-    r"(?:\d{1,3}\.){3}\d{1,3}",
-    r"([0-9]{1,3}\.){3}[0-9]{1,3}",
     r"(\w{1,64})@(\w{1,64})\.com",
     r"([a-z]{2,8})@",
-    # (a{1,2}){1,2} 此前被列为「必须拒绝」，实测是**误判**：
-    # 乘积只有 2×2=4 个候选分支，对 n=10..800 的输入实测耗时 <0.0001s。
-    # 它与 (a{0,100})+$（实测 >8s）的区别正是「有界且乘积小」——
-    # 所以按新例外放行。把它钉在这里，避免有人以为有界嵌套一律拒绝。
-    r"(a{1,2}){1,2}",
+    # ⚠️ 第 22 轮：所有"嵌套"写法一律拒绝（结构规则，可证明）。
+    # IP 的**无嵌套改写**放行 —— 文案里也给了同样的提示。
+    r"\d+\.\d+\.\d+\.\d+",
 ])
 def test_normal_patterns_allowed(pattern):
     """正常正则不得被误伤 —— 过度保守会把功能做成摆设。"""
@@ -119,6 +111,22 @@ def test_normal_patterns_allowed(pattern):
 def test_bounded_nested_product_budget_enforced(pattern):
     with pytest.raises(RegexRejected):
         ensure_safe_regex(pattern)
+
+
+@pytest.mark.parametrize("pattern", [
+    r"^(?:\d{1,3}\.){3}\d{1,3}$",
+    r"([0-9]{1,3}\.){3}[0-9]{1,3}",
+    r"(a{1,2}){1,2}",
+])
+def test_nested_patterns_rejected_with_rewrite_hint(pattern):
+    """第 22 轮换用结构规则后，所有嵌套写法被拒 —— 文案必须给出可操作的改写方向。
+
+    误杀是**响亮**的 400；漏判是免认证热路径的静默冻结。
+    """
+    with pytest.raises(RegexRejected) as e:
+        ensure_safe_regex(pattern)
+    assert "嵌套" in e.value.reason
+    assert "\\d+" in e.value.reason or "改写" in e.value.reason
 
 
 def test_bounded_exception_did_not_open_unbounded():
@@ -208,7 +216,7 @@ def test_uncompilable_rejected_at_schema_layer(pattern):
     r"Bearer\s+([\w\-\.=]+)",
     r"(?P<jwt>[\w\-\.=]+)",         # 命名组本身合法
     r"(?P<y>\d{4})-\d{2}",
-    r"^(?:\d{1,3}\.){3}\d{1,3}$",
+    r"\d+\.\d+\.\d+\.\d+",
     r"[a-z]+@[a-z]+\.[a-z]{2,}",
     r"(?i)abc+",
     r"\s*",
@@ -608,7 +616,7 @@ def test_legal_regex_without_path_survives_schema_check():
     from app.schemas.bank import CaptureRule
 
     for p in (r'"username":\s*"([^"]*)"', r"(?P<jwt>[\w\-\.=]+)",
-              r"^(?:\d{1,3}\.){3}\d{1,3}$", r"\s*"):
+              r"\d+\.\d+\.\d+\.\d+", r"\s*"):
         assert CaptureRule(var="v", regex=p).regex == p
         assert CaptureRule(var="v", regex=p).path is None
 

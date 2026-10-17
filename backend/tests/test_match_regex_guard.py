@@ -74,8 +74,8 @@ def test_common_rest_patterns_are_not_rejected():
     for p in [
         r"^/users(?:/(?P<id>\d+))?$",          # 可选段（最常见）
         r"^/api/(v1|v2)+/users$",               # 定长交替（解析器会因子化）
-        r"^/code/(?:[A-Z]{2}\d{3})+$",         # 定长 body
-        r"^(?:\d{1,3}\.){3}\d{1,3}$",          # IP（全有界）
+        # 嵌套写法一律拒绝（结构规则）；IP 用**无嵌套改写**：
+        r"\d+\.\d+\.\d+\.\d+"
         r"[A-Za-z_][A-Za-z0-9_]*",
         r"^/(?:v\d+/)?users$",
         r"^/search(?:/(?P<q>[\w-]+))?$",
@@ -86,8 +86,6 @@ def test_common_rest_patterns_are_not_rejected():
         r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
         r"^/(?:a|b)+$",
         r"^[a{2000}]+$",              # 字符类里的字面花括号（第 21 轮 P3-2）
-        r"(?:a{2}){3}",               # 定长嵌套、变体数 1
-        r"(?:ab?){10}",               # 变体数 2^10=1024 ≤ MAX_COMBOS
     ]:
         ensure_safe_regex(p)          # 不抛 = 放行
 
@@ -135,6 +133,17 @@ def test_dangerous_nesting_is_still_rejected():
         r"(?:a{1,5000}){1,4}",
         r"(?:a{1,2}|b){1,50}",
         r"a{2000,}",
+        # 第 22 轮：嵌套有界（内层代价不乘外层）、零宽 body、IGNORECASE 分支
+        r"(?:(?:a?){16}){2}$",
+        r"(?:(?!(?:a?){16}b)){1000}$",
+        r"(?i)(?:ab|Ab)+$",
+        r"(?i)(?:ss|SS)+$",
+        r"(?:[a-c]*[b-d]*x)+$",
+        # 嵌套写法一律拒（含 IP / 定长分组）
+        r"(?:\d{1,3}\.){3}\d{1,3}",
+        r"(?:[A-Z]{2}\d{3})+",
+        r"(?:a{2}){3}",
+        r"(?:ab?){10}",
     ]:
         with pytest.raises(RegexRejected):
             ensure_safe_regex(p)

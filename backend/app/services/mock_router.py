@@ -475,6 +475,9 @@ _MATCH_INPUT_MAX = 65536
 # 单次 matches 求值超此时长记 warning（存量灾难模式的运行时探针，只记录不改判定）
 _MATCH_SLOW_WARN_MS = 200
 # 试跑电池：刻意选取易触发回溯的长输入；合法模式毫秒级通过，灾难模式超时。
+#: ⚠️ 固定电池可被"输入形状"绕过（第 22 轮审计 P1-2）：`(?:(?:q?){16}){2}$` 用
+#: `q` 构造输入就爆炸，而电池里只有 a/0/空格/ab → 试跑全绿。所以再按**模式自身的
+#: 字母表**派生一批输入（见 `_trial_inputs`）。
 _REGEX_TRIAL_INPUTS = (
     "a" * 5000,
     "a" * 5000 + "!",
@@ -482,6 +485,66 @@ _REGEX_TRIAL_INPUTS = (
     "0" * 5000 + "x",
     ("ab" * 3000) + "c",
 )
+
+
+def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
+    """从模式里提取**代表性字符**（字面量 / 字符类 / 区间的首字符）。
+
+    只用于试跑输入派生；解析失败返回空列表（退回固定电池）。
+    """
+    try:
+        from re import _constants as consts
+        from re import _parser as parser
+
+        tree = parser.parse(pattern, 0)
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[str] = []
+
+    def walk(item) -> None:
+        if len(out) >= limit:
+            return
+        if isinstance(item, tuple) and len(item) == 2:
+            op, avo = item
+            if op == consts.LITERAL and isinstance(avo, int):
+                out.append(chr(avo))
+            elif op == consts.RANGE and isinstance(avo, tuple) and avo:
+                out.append(chr(avo[0][0]))
+            elif op == consts.IN:
+                for it in avo:
+                    if isinstance(it, tuple) and len(it) == 2 \
+                            and it[0] == consts.LITERAL and isinstance(it[1], int):
+                        out.append(chr(it[1]))
+                        break
+            walk(avo)
+            return
+        data = getattr(item, "data", item)
+        if isinstance(data, (list, tuple)):
+            for child in data:
+                walk(child)
+
+    try:
+        walk(tree)
+    except Exception:  # noqa: BLE001
+        return []
+    # 去重保序
+    seen: list[str] = []
+    for c in out:
+        if c.isprintable() and c not in seen:
+            seen.append(c)
+    return seen[:limit]
+
+
+def _trial_inputs(pattern: str) -> list[str]:
+    """固定电池 + 按模式字母表派生的对抗输入（第 22 轮审计 P1-2）。"""
+    inputs = list(_REGEX_TRIAL_INPUTS)
+    for c in _pattern_alphabet(pattern):
+        inputs.extend([
+            c * 5000,
+            c * 5000 + "!",
+            (c * 2) * 3000 + "!",
+        ])
+    return inputs[:12]
 
 
 def _regex_trial_worker(pattern: str, inputs: list, queue) -> None:
@@ -510,7 +573,7 @@ def _regex_trial_safe(pattern: str) -> bool:
     q = ctx.Queue()
     p = ctx.Process(
         target=_regex_trial_worker,
-        args=(pattern, list(_REGEX_TRIAL_INPUTS), q),
+        args=(pattern, _trial_inputs(pattern), q),
         daemon=True,
     )
     p.start()

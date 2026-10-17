@@ -62,10 +62,7 @@ MAX_REPEAT_N = 1000
 # 4096 的依据：IP 正则 {1,3}×{3} 的乘积是 27，留两个数量级余量；
 # 又远低于实测的挂死阈值（无界的 (a+)+$ 配 101 字符就 >20s）。
 MAX_NESTED_PRODUCT = 4096
-#: 有界重复的**变体数上界**：`(body 宽度上界 - 下界 + 1) ** hi` 超过它就拒绝。
-#: 依据：`(?:(\d{1,3})\.){3}` = 3^3 = 27 放行；`(?:a?){30}` = 2^30 ≈ 1e9 拒绝
-#: （实测 24.9s）。10 万次候选路径约 10ms 量级，留足余量。
-MAX_COMBOS = 100_000
+
 
 
 def _load_parser():
@@ -204,17 +201,17 @@ def _unbounded(hi) -> bool:
     return (not isinstance(hi, int)) or isinstance(hi, bool) or hi >= _MAXREPEAT
 
 
-def _contains_unbounded_repeat(item) -> bool:
-    """子树里有没有**无界**重复（`+` / `*` / `{n,}`）。"""
+def _contains_any_repeat(item) -> bool:
+    """子树里有没有**任何**重复（`+` / `*` / `?` / `{n,m}`）。"""
     if isinstance(item, tuple) and len(item) == 2:
         op, avo = item
-        if _is_repeat(op) and len(avo) >= 2 and _unbounded(avo[1]):
+        if _is_repeat(op):
             return True
-        return _contains_unbounded_repeat(avo)
+        return _contains_any_repeat(avo)
     data = getattr(item, "data", item)
     if not isinstance(data, (list, tuple)):
         return False
-    return any(_contains_unbounded_repeat(c) for c in data)
+    return any(_contains_any_repeat(c) for c in data)
 
 
 def _has_duplicate_branch(item) -> bool:
@@ -245,21 +242,39 @@ def _has_duplicate_branch(item) -> bool:
     return any(_has_duplicate_branch(c) for c in data)
 
 
-def _first_chars(item, _consts):
+def _first_chars(item, _consts, flags: int):
     r"""一个节点的**首字符集合**（无法确定时返回 None）。
 
-    只用于"交替分支是否可判定"这一个判断，所以刻意保守：类别（`\w`）、取反类、
-    `.`、可空重复一律返回 None（= 无法证明不相交）。
+    `flags` 是**当前生效**的 flags（含 `(?i)` / `(?i:...)`）：IGNORECASE 下把字面量
+    与有限字符类 **casefold** 后再返回 —— 否则 `(?i)(?:ab|Ab)+` 的首字符 {a}/{A}
+    会被判"不相交"而放行（第 22 轮 P0-3，57 字符 >8s）。
+    类别（`\w`）、取反类、`.`、可空重复一律返回 None（= 无法证明不相交）。
     """
+    ignorecase = bool(flags & re.IGNORECASE)
+
+    def _fold(chars: set[str]) -> set[str]:
+        if not ignorecase:
+            return chars
+        out: set[str] = set()
+        for c in chars:
+            out.add(c.casefold())
+        return out
+
     if isinstance(item, tuple) and len(item) == 2:
         op, avo = item
         if op == _consts.LITERAL:
-            return {chr(avo)}
+            return _fold({chr(avo)})
         if op == _consts.IN:
-            negate, items = avo
-            if negate:
+            # 3.11+ 的 IN args 是 **items 列表**（否定是列表里的 (NEGATE, None)），
+            # 不是 (negate, items) —— 第 22 轮 P2-1：按老结构解包会抛异常，
+            # 被上层吞成"不安全"，把所有字符类开头的分支都误杀。
+            items = avo
+            if any(
+                isinstance(it, tuple) and it and it[0] == _consts.NEGATE
+                for it in items
+            ):
                 return None
-            out = set()
+            out: set[str] = set()
             for it in items:
                 if not (isinstance(it, tuple) and len(it) == 2):
                     return None
@@ -272,27 +287,28 @@ def _first_chars(item, _consts):
                     out.update(chr(c) for c in range(lo, hi + 1))
                 else:
                     return None
-            return out
+            return _fold(out)
         if op == _consts.SUBPATTERN:
-            return _first_chars(avo[3], _consts)
+            _, add, dele, sub = avo
+            return _first_chars(sub, _consts, (flags | add) & ~dele)
         if op == _consts.BRANCH:
-            sets = [_first_chars(b, _consts) for b in avo[1]]
+            sets = [_first_chars(b, _consts, flags) for b in avo[1]]
             if any(x is None for x in sets):
                 return None
             return set().union(*sets)
         if _is_repeat(op) and len(avo) >= 3:
             lo, _hi, body = avo[0], avo[1], avo[2]
             if isinstance(lo, int) and lo >= 1:
-                return _first_chars(body, _consts)
+                return _first_chars(body, _consts, flags)
             return None
         return None
     data = getattr(item, "data", item)
     if not isinstance(data, (list, tuple)) or not data:
         return None
-    return _first_chars(data[0], _consts)
+    return _first_chars(data[0], _consts, flags)
 
 
-def _branches_disjoint(item) -> bool:
+def _branches_disjoint(item, flags: int) -> bool:
     """body 里每个交替节点的分支首字符是否**两两不相交**（可判定时）。
 
     `(a|b)+` 可以（首字符 a/b 不相交，匹配确定）；`(a{2}|aa)+` 不行 ——
@@ -306,40 +322,49 @@ def _branches_disjoint(item) -> bool:
                 branches = avo[1]
             except (IndexError, TypeError):
                 return False
-            sets = [_first_chars(b, _SRE_CONSTANTS) for b in branches]
+            sets = [_first_chars(b, _SRE_CONSTANTS, flags) for b in branches]
             if any(s is None for s in sets):
                 return False
             for i in range(len(sets)):
                 for j in range(i + 1, len(sets)):
                     if sets[i] & sets[j]:
                         return False
-            return all(_branches_disjoint(b) for b in branches)
-        return _branches_disjoint(avo)
+            return all(_branches_disjoint(b, flags) for b in branches)
+        if op == _SRE_CONSTANTS.SUBPATTERN:
+            _, add, dele, sub = avo
+            return _branches_disjoint(sub, (flags | add) & ~dele)
+        return _branches_disjoint(avo, flags)
     data = getattr(item, "data", item)
     if not isinstance(data, (list, tuple)):
         return True
-    return all(_branches_disjoint(c) for c in data)
+    return all(_branches_disjoint(c, flags) for c in data)
 
 
 def _unsafe_nesting(pattern: str) -> bool:
     r"""嵌套量词判据（AST）。返回 True 表示有灾难性回溯风险。
 
-    第 20/21 轮审计连续打穿了两版启发式，最终采用**可计算的工作量上界**：
+    ## 为什么是这条**结构上可证明**的规则（第 22 轮，止损后）
 
-    1. **无界重复**（`+` / `*` / `{n,}`）：重复体必须**定长正宽度**（每轮消费固定字符数
-       → 迭代次数 ≤ n/宽度），且交替分支可判定（首字符两两不相交、无结构重复）。
-       **定长也要继续递归**（第 21 轮 P0-1）：`(?:(?=(?:a+)+$)a)+` 的 body 宽度是 1
-       （lookaround 零宽），炸弹藏在断言里 —— 不递归就会放行（29 字符 5.3s）。
-    2. **有界重复 max == 1**（`?`）：至多一轮，可包无界（`(?:/(?P<id>\d+))?`）。
-    3. **有界重复 max > 1**：用**变体数上界** `(body_width_max - body_width_min + 1) ** hi`
-       判（第 21 轮 P0-2：乘积不是工作量上界，`(?:a?){30}` 乘积 30 但代价 2^30 = 24.9s）。
-       - 超 `MAX_COMBOS` → 拒绝；body 里有无界重复（宽度上界无穷）自然落到拒绝；
-       - 超过 `MAX_REPEAT_N` 的 `{n}` 也在这里拒绝（不再用文本正则 —— 那会把
-         `[a{2000}]` 这种字符类误判成量词，第 21 轮 P3-2）。
-    4. 顺序并列的重复**不累乘**（UUID 的 8×4×4×4×12 必须放行，第 20 轮 P1-3）。
+    ReDoS 静态判据连续四版被审计用构造输入打穿：分隔符启发式（r19）、定长 body（r20）、
+    乘积预算（r20）、变体数上界（r21）—— 每次都是"估算模型缺了一个维度"
+    （宽度 / 代价复合 / flags 语义）。第 22 轮的三个 P0 证明变体数模型仍不可 sound：
+    `(?:(?:a?){16}){2}` 内层代价不乘外层、零宽 body 把 1000 次内层代价当 1 次、
+    `(?i)(?:ab|Ab)+` 击穿首字符不相交。
 
-    已知刻意误伤（`(?:\w+,)*`、`(?:/[a-z]+)+` 等"分隔符与变宽字母表不相交"的写法
-    实测线性但静态不可证明）一律拒绝 —— 保存时报 400（响亮），不静默放行。
+    **估算模型不可 sound，于是放弃估算**，只用两条不依赖估算的结构规则：
+
+    1. **重复里不许再套重复**（`+`/`*`/`{n,m}` 的子树里出现任何重复 → 拒绝），
+       唯一例外：外层是**可选**（max == 1，如 `(?:...)?`）—— 至多一轮，线性。
+    2. 每个重复体的交替分支必须**可判定**：首字符集在**当前 flags 下 casefold 后**
+       两两不相交、且无结构重复分支（`(?i)(?:ab|Ab)+` 因此被拒）。
+    3. `{n}` 的下界/上界过大（> `MAX_REPEAT_N`）→ 拒绝（AST 判，不用文本正则 ——
+       那会把 `[a{2000}]` 字符类误判成量词）。
+
+    代价（实测 63 条常见业务正则）：**22 条被拒（34.9%）**，包括 IP
+    `(?:\d{1,3}\.){3}\d{1,3}`、kebab-case `[a-z0-9]+(?:-[a-z0-9]+)*`、CSV、
+    JSON 字符串、域名标签。它们都能改写成无嵌套形式（IP → `\d+\.\d+\.\d+\.\d+`），
+    文案会给出提示。换来的是：41 条真实危险语料 **0 漏判**（其中 3 类可在 8KB 内挂死
+    免认证事件循环）。**误杀是响亮的 400，漏判是静默的冻结。**
     """
     if _SRE_PARSER is None or _SRE_CONSTANTS is None:  # pragma: no cover
         return False
@@ -347,59 +372,43 @@ def _unsafe_nesting(pattern: str) -> bool:
         tree = _SRE_PARSER.parse(pattern, 0)
     except (re.error, RecursionError, MemoryError, OverflowError, ValueError):
         return False
+    root_flags = getattr(getattr(tree, "state", None), "flags", 0)
 
-    def walk(item, product: int) -> bool:
+    def walk(item, flags: int) -> bool:
         try:
             if isinstance(item, tuple) and len(item) == 2 \
                     and isinstance(item[0], int) and not isinstance(item[0], bool):
                 op, avo = item
+                if op == _SRE_CONSTANTS.SUBPATTERN:
+                    _, add, dele, sub = avo
+                    return walk(sub, (flags | add) & ~dele)
                 if _is_repeat(op) and len(avo) >= 3:
                     lo, hi, body = avo[0], avo[1], avo[2]
-                    # 下界过大同样拒绝（`a{2000,}` / `a{2000}` 会产生巨量展开）——
-                    # 这是 AST 判据，不会像文本正则那样把 `[a{2000}]` 字符类误判。
                     if isinstance(lo, int) and not isinstance(lo, bool) \
                             and lo > MAX_REPEAT_N:
                         return True
-                    try:
-                        blo, bhi = body.getwidth()
-                    except Exception:  # noqa: BLE001
+                    optional = (
+                        isinstance(hi, int) and not isinstance(hi, bool) and hi == 1
+                    )
+                    if not _unbounded(hi) and hi > MAX_REPEAT_N:
                         return True
-                    if _unbounded(hi):
-                        if blo != bhi or blo == 0:
-                            return True            # 变宽/空体：保守拒绝
-                        if _has_duplicate_branch(body) or not _branches_disjoint(body):
+                    if not optional:
+                        if _contains_any_repeat(body):
                             return True
-                        # ⚠️ 定长也要递归：lookaround（零宽）里的炸弹在这里才看得见
-                        return walk(body, product)
-                    # ---- 有界重复 ----
-                    if not isinstance(hi, int) or isinstance(hi, bool):
-                        return True
-                    if hi > MAX_REPEAT_N:
-                        return True                # {n} 的 n 过大（AST 判，不用文本正则）
-                    if hi == 1:
-                        return walk(body, product)
-                    if bhi >= _MAXREPEAT:
-                        return True                # body 里有**无界**重复（宽度上界无穷）
-                    variants = max(1, bhi - blo + 1)
-                    # 夹逼指数，避免大整数幂；超过 MAX_COMBOS 就拒绝
-                    combos = 1
-                    for _ in range(min(int(hi), 64)):
-                        combos *= variants
-                        if combos > MAX_COMBOS:
+                        if _has_duplicate_branch(body):
                             return True
-                    if _has_duplicate_branch(body) or not _branches_disjoint(body):
-                        return True
-                    return walk(body, product * min(int(hi), MAX_REPEAT_N))
-                return walk(avo, product)
+                        if not _branches_disjoint(body, flags):
+                            return True
+                    return walk(body, flags)
+                return walk(avo, flags)
             data = getattr(item, "data", item)
             if not isinstance(data, (list, tuple)):
                 return False
-            # 兄弟节点**不累乘**：各自拿同一个 product
-            return any(walk(child, product) for child in data)
+            return any(walk(child, flags) for child in data)
         except (RecursionError, AttributeError, TypeError, ValueError):
             return True
 
-    return walk(tree, 1)
+    return walk(tree, root_flags)
 
 
 def _bounded_quant_product_ok(pattern: str) -> bool:
@@ -474,13 +483,13 @@ def _bounded_quant_product_ok(pattern: str) -> bool:
 def ensure_safe_regex(pattern: str) -> None:
     """通过则返回 None，不通过抛 :class:`RegexRejected`。
 
-    判据刻意保守 —— 宁可误伤也不放过：
-      1. 长度超限
-      2. **量词嵌套**（AST 判据：量词子树里再含量词，含 ``{n,m}`` 嵌套）
-         —— 例外：全部有界且乘积 ≤ ``MAX_NESTED_PRODUCT`` 时放行（见
-         ``_bounded_quant_product_ok``，为了不误伤 IP 这类有界嵌套）
-      3. 顶层重叠交替分支
-      4. 有界重复的 n 过大
+    判据刻意保守 —— 宁可误伤也不放过（第 22 轮改为**结构可证明**规则）：
+      1. 长度超限；
+      2. **重复里不许再套重复**（唯一例外：外层是可选 `?`）；
+      3. 每个重复体的交替分支首字符在**当前 flags 下 casefold 后**两两不相交；
+      4. 显式重复次数 ≤ ``MAX_REPEAT_N``。
+    代价：IP / kebab-case / CSV / JSON 字符串等"嵌套但安全"的写法会被 400，
+    文案给出无嵌套改写方向。详见 ``_unsafe_nesting`` 的 docstring。
     """
     if pattern is None:
         raise RegexRejected("正则不能为空")
@@ -492,7 +501,9 @@ def ensure_safe_regex(pattern: str) -> None:
         # AST 精确判据（第 19 轮审计 P1-1）：不再"一见嵌套就拒"，而是看重复体宽度。
         if _unsafe_nesting(pattern):
             raise RegexRejected(
-                "正则的嵌套量词或过大的重复次数可能导致长时间卡顿，请简化"
+                "正则的嵌套量词（重复里再套重复）或过大的重复次数可能导致长时间卡顿；"
+                "请改写成无嵌套形式（例如 IP 用 \\d+\\.\\d+\\.\\d+\\.\\d+），"
+                "或减小重复次数"
             )
     else:  # pragma: no cover —— 拿不到解析器时回落旧文本判据
         if _has_nested_quantifier(pattern) and not _bounded_quant_product_ok(pattern):
