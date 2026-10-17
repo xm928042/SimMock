@@ -223,8 +223,8 @@ def test_ctx_payload_keys_match_build_default_context_kwargs() -> None:
 
     assert payload_keys is not None, "没找到 `_ctx_payload = dict(...)` —— 渲染原料的构造点被改名/搬走了？"
 
-    # 2) 找紧随其后的 `build_default_context(...)`，取其 keyword 名
-    ctx_keys = None
+    # 2) 找紧随其后的 `build_default_context(...)`
+    ctx_call = None
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -232,13 +232,41 @@ def test_ctx_payload_keys_match_build_default_context_kwargs() -> None:
             continue
         if node.lineno <= payload_end:
             continue
-        ctx_keys = {kw.arg for kw in node.keywords}
+        ctx_call = node
         break
 
-    assert ctx_keys is not None, "没找到 `_ctx_payload` 之后的 `build_default_context(...)` 调用"
+    assert ctx_call is not None, "没找到 `_ctx_payload` 之后的 `build_default_context(...)` 调用"
 
-    assert payload_keys == ctx_keys, (
-        "子进程渲染原料与进程内 ctx 的入参不一致 —— 真跑与预览会分歧：\n"
-        f"  只在 _ctx_payload 里: {sorted(payload_keys - ctx_keys)}\n"
-        f"  只在 build_default_context 里: {sorted(ctx_keys - payload_keys)}"
+    # ⚠️ **父进程 ctx 必须由 `_ctx_payload` 派生**（2026-10-17 跨会话复核后改的）：
+    # 如果写成 `build_default_context(**_ctx_payload)`，两者**物理上不可能分叉** ——
+    # 比"两份手抄再比对"更强。手写 kwarg 的旧形态直接判红（防有人改回去）。
+    single_source = (
+        len(ctx_call.keywords) == 1
+        and ctx_call.keywords[0].arg is None
+        and isinstance(ctx_call.keywords[0].value, ast.Name)
+        and ctx_call.keywords[0].value.id == "_ctx_payload"
+        and not ctx_call.args
+    )
+    assert single_source, (
+        "`build_default_context` 必须写成 `build_default_context(**_ctx_payload)` —— "
+        "两份手抄会在删字段时静默分叉（真跑与预览各拿一份，正是\"预览绿、真跑错\"）"
+    )
+
+    # ⚠️ 单一真源只保证"两处一致"，**不保证"没漏字段"**（跨会话复核实测：把
+    # `client_ip` 从 `_ctx_payload` 里删掉，单一真源形态下两处仍然一致、但真实渲染
+    # `${request.client_ip}` 变成 null）。所以这里再对 **`build_default_context` 的签名**
+    # 比对 —— 契约而非副本，ctx 以后加参数也会被这条抓住。
+    import inspect
+
+    from app.template.context import build_default_context
+
+    expected = {
+        p.name
+        for p in inspect.signature(build_default_context).parameters.values()
+        if p.kind is inspect.Parameter.KEYWORD_ONLY
+    }
+    assert payload_keys == expected, (
+        "渲染原料与 `build_default_context` 的签名不一致（真跑会少字段）：\n"
+        f"  只在 _ctx_payload 里: {sorted(payload_keys - expected)}\n"
+        f"  只在签名里: {sorted(expected - payload_keys)}"
     )

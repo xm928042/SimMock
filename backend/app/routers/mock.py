@@ -1136,21 +1136,12 @@ async def mock_entry(
         vars=vars_ctx,
         faker_locale=getattr(result.project, "faker_locale", None),
     )
-    ctx = build_default_context(
-        method=request.method,
-        path=full_sub_path,
-        headers=headers,
-        query=query,
-        body=body_text,
-        path_params=result.path_params,
-        client_ip=_client_ip(request),
-        vars=vars_ctx,
-        # 项目的假数据语言（0045）：决定 ${faker.*} 用哪种语言生成姓名/地址。
-        # 项目对象是 `result.project`（`mock_entry` 的入参只有 project_code，
-        # project 由 match_request 解析出来挂在 result 上）。
-        # 脏值不会让这里炸：faker_locales.resolve 会回退 zh_CN 并记 warning。
-        faker_locale=getattr(result.project, "faker_locale", None),
-    )
+    # ⚠️ **从 `_ctx_payload` 派生**，不再重复写一遍 kwarg（2026-10-17 跨会话复核抓到的洞）：
+    # 原来这里和上面的 `_ctx_payload` 是**两份手抄**，删掉其中一边的一个字段
+    # （例如 `client_ip`）时，"响应头用的 ctx"与"响应体用的 ctx"就会**静默分叉** ——
+    # 真跑拿到 `null`、预览拿到真值，正是"预览绿、真跑错"那一类。
+    # 现在只有一处真源：改 `_ctx_payload` 就同时改了父进程 ctx 与子进程重建的 ctx。
+    ctx = build_default_context(**_ctx_payload)
 
     # ---- Stub 级响应头模板渲染（ctx 构建之后）----
     # 仅 example.response_headers 参与渲染；project.global_headers 保持原样。
