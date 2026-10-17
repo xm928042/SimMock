@@ -190,3 +190,23 @@ def test_escape_after_unclosed_dollar_is_preserved():
         out = render_text(tpl, build_default_context())
         assert "2" not in out, f"{tpl!r} 里的转义被求值了：{out!r}"
         assert "${1+1}" in out, (tpl, out)
+
+
+def test_bare_function_name_is_loud_not_a_heap_address():
+    """`${now}` 不许渲染成 `<function now at 0x...>`（第 24 轮并行会话审计）。
+
+    原行为：`_to_string` 对 callable 直接 `str()` → 内存地址进响应体，而且
+    `validate_template` 会把它判成"渲染通过"（**静默错值**）。现在抛
+    `method_not_called`，与 faker 成员漏括号同一口径。
+    """
+    from app.template.context import build_default_context
+    from app.template.engine import render_text
+    from app.template.errors import TemplateRenderError
+
+    with pytest.raises(TemplateRenderError) as ei:
+        render_text("${now}", build_default_context())
+    assert ei.value.code == "method_not_called"
+    assert "0x" not in str(ei.value)
+    # 反方向：加了括号照常渲染
+    out = render_text("${now().year}", build_default_context())
+    assert out.isdigit(), out

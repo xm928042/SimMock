@@ -161,6 +161,16 @@ def _to_string(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (dict, list)):
         return dumps_safe(value)
+    if callable(value):
+        # ⚠️ **函数/方法没加括号**必须大声（第 24 轮并行会话审计）：
+        # `str(value)` 会渲染成 `<function now at 0x...>` —— 内存地址进响应体，
+        # 而且 `validate_template` 会把它判成"渲染通过"（静默错值）。
+        # 与 `_MethodNeedsCall`（faker 成员漏括号）同一口径。
+        raise TemplateRenderError(
+            "method_not_called",
+            "表达式里引用了一个函数但没有调用它（直接渲染会得到内存地址，不是值）；"
+            "请在名字后加括号，例如 `${now()}`。",
+        )
     return str(value)
 
 
