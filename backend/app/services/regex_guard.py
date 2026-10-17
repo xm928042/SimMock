@@ -253,17 +253,30 @@ def _first_chars(item, _consts, flags: int):
     ignorecase = bool(flags & re.IGNORECASE)
 
     def _fold(chars: set[str]) -> set[str] | None:
+        """IGNORECASE 下把字符集扩成**引擎等价类**的代表集。
+
+        ⚠️ 不能只用 `str.casefold()`（第 23 轮 P0-2）：CPython 的 `re` 用 simple folding，
+        把 `İ`(U+0130)、`ı`(U+0131) 与 `i/I` 视为等价，而 `casefold('İ')='i̇'`（两码点）、
+        `casefold('ı')='ı'` —— 两个分支会被判"首字符不相交"（61 字符指数，实测 >3s）。
+        这里并入 lower/upper/casefold 的一层展开（`ı`.upper()='I' → `I`.lower()='i'）；
+        任何变体长度 != 1（`ß`、`İ`）→ 返回 None（不可判定 → 上层拒绝）。
+        """
         if not ignorecase:
             return chars
         out: set[str] = set()
         for c in chars:
-            folded = c.casefold()
-            if len(folded) != 1:
-                # casefold **变长**（`ß` → `ss`、`İ` → 两码点）：首字符判据在长度变化时
-                # 语义不再严格成立 —— 无法证明不相交就返回 None（上层按"不可判定"拒绝）。
-                # 不依赖任何估算，代价只是 `ß`/`İ` 这类极少数 pattern 被 400。
-                return None
-            out.add(folded)
+            variants = {c}
+            for v in (c.lower(), c.upper(), c.casefold()):
+                variants.add(v)
+            # 一层传递展开：`ı`.upper()='I'，再 `I`.lower()='i'
+            for v in list(variants):
+                if len(v) == 1:
+                    variants.add(v.lower())
+                    variants.add(v.upper())
+            for v in variants:
+                if len(v) != 1:
+                    return None
+                out.add(v)
         return out
 
     if isinstance(item, tuple) and len(item) == 2:
@@ -347,6 +360,213 @@ def _branches_disjoint(item, flags: int) -> bool:
     return all(_branches_disjoint(c, flags) for c in data)
 
 
+def _charset(item, _consts, flags: int):
+    """一个**单字符**消费节点的字符集（`None` = 不可判定/全集）。
+
+    只用于"相邻变宽重复的字母表是否相交"；比 `_first_chars` 更宽：它接受整个 IN/RANGE。
+    """
+    ignorecase = bool(flags & re.IGNORECASE)
+
+    def _fold_set(chars: set[str]):
+        if not ignorecase:
+            return chars
+        out: set[str] = set()
+        for c in chars:
+            variants = {c, c.lower(), c.upper(), c.casefold()}
+            for v in list(variants):
+                if len(v) == 1:
+                    variants.add(v.lower())
+                    variants.add(v.upper())
+            for v in variants:
+                if len(v) != 1:
+                    return None
+                out.add(v)
+        return out
+
+    if isinstance(item, tuple) and len(item) == 2:
+        op, avo = item
+        if op == _consts.LITERAL:
+            return _fold_set({chr(avo)})
+        if op == _consts.IN:
+            items = avo
+            if any(isinstance(it, tuple) and it and it[0] == _consts.NEGATE
+                   for it in items):
+                return None
+            out: set[str] = set()
+            for it in items:
+                if not (isinstance(it, tuple) and len(it) == 2):
+                    return None
+                if it[0] == _consts.LITERAL:
+                    out.add(chr(it[1]))
+                elif it[0] == _consts.RANGE:
+                    lo, hi = it[1]
+                    if hi - lo > 200:
+                        return None
+                    out.update(chr(c) for c in range(lo, hi + 1))
+                elif it[0] == _consts.CATEGORY:
+                    cat = it[1]
+                    if cat == _consts.CATEGORY_DIGIT:
+                        out.update("0123456789")
+                    elif cat == _consts.CATEGORY_WORD:
+                        out.update("abcdefghijklmnopqrstuvwxyz"
+                                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+                    elif cat == _consts.CATEGORY_SPACE:
+                        out.update(" \t\n\r\f\v")
+                    else:
+                        return None
+                else:
+                    return None
+            return _fold_set(out)
+        if op == _consts.CATEGORY:
+            cat = avo
+            if cat == _consts.CATEGORY_DIGIT:
+                return set("0123456789")
+            if cat == _consts.CATEGORY_WORD:
+                return set("abcdefghijklmnopqrstuvwxyz"
+                           "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+            if cat == _consts.CATEGORY_SPACE:
+                return set(" \t\n\r\f\v")
+            return None
+        if op == _consts.ANY:
+            return None
+        return None
+    return None
+
+
+_NEG_CATEGORY_PATTERNS = None
+
+
+def _single_char_category(body):
+    r"""若 body 是单个 `\d/\D/\w/\W/\s/\S`，返回其正则文本（用于**问引擎**判交）。"""
+    items = getattr(body, "data", body)
+    if not (isinstance(items, (list, tuple)) and len(items) == 1):
+        return None
+    item = items[0]
+    if not (isinstance(item, tuple) and len(item) == 2):
+        return None
+    op, avo = item
+    if op == _SRE_CONSTANTS.IN:
+        # `\S` 会被解析成 `(IN, [(CATEGORY, CATEGORY_NOT_SPACE)])` —— 解一层
+        inner = avo
+        if isinstance(inner, (list, tuple)) and len(inner) == 1 \
+                and isinstance(inner[0], tuple) and len(inner[0]) == 2 \
+                and inner[0][0] == _SRE_CONSTANTS.CATEGORY:
+            op, avo = _SRE_CONSTANTS.CATEGORY, inner[0][1]
+        else:
+            return None
+    if op != _SRE_CONSTANTS.CATEGORY:
+        return None
+    return {
+        _SRE_CONSTANTS.CATEGORY_DIGIT: r"\d",
+        _SRE_CONSTANTS.CATEGORY_NOT_DIGIT: r"\D",
+        _SRE_CONSTANTS.CATEGORY_WORD: r"\w",
+        _SRE_CONSTANTS.CATEGORY_NOT_WORD: r"\W",
+        _SRE_CONSTANTS.CATEGORY_SPACE: r"\s",
+        _SRE_CONSTANTS.CATEGORY_NOT_SPACE: r"\S",
+    }.get(avo)
+
+
+def _charset_of_body(body, _consts, flags: int):
+    r"""重复体的字符集：只处理"单元素 body"（`a+`、`\d*`、`[a-z]+`）。"""
+    items = getattr(body, "data", body)
+    if isinstance(items, (list, tuple)) and len(items) == 1:
+        return _charset(items[0], _consts, flags)
+    return None
+
+
+def _sequence_unsafe(items, _consts, flags: int, active=None) -> bool:
+    """同一拼接序列里，**相邻变宽项**的字母表不得相交（第 23 轮 P0-1）。
+
+    背景：`a*a*a*b` 每个 `a*` 都合法（规则 1 只看嵌套），但切分点组合爆炸 ——
+    8KB 内实测 >3s；`{0,1000}` 链同理。
+
+    判据（sound 的直觉）：若两个**变宽**项之间没有"必耗字符"钉死边界，且字母表相交，
+    则切分点不唯一 → 拒绝。实现：
+    - `active` = 自上一个必耗字符以来出现过的变宽项字母表并集；
+    - 变宽项（无界，或 `hi > lo` 且 `hi > 1`）→ 与 active 求交；相交即拒，否则并入；
+    - 必耗单字符（LITERAL/IN/CATEGORY）→ 清空 active；
+    - 定长组（`getwidth()` 的 lo==hi>0）→ 视作必耗边界，清空 active；
+    - 可选组 / 变宽组 → 用同一个 active 递归（组可能匹配，也可能为空）。
+    不可判定的字母表（`.`、取反类、backref…）按"与一切相交"处理。
+    """
+    if active is None:
+        active = set()
+    seen_unknown = False
+    for item in items:
+        if not (isinstance(item, tuple) and len(item) == 2):
+            continue
+        op, avo = item
+        if _is_repeat(op) and len(avo) >= 3:
+            lo, hi, body = avo[0], avo[1], avo[2]
+            variable = _unbounded(hi) or (
+                isinstance(hi, int) and isinstance(lo, int) and hi > lo and hi > 1
+            )
+            if variable:
+                cs = _charset_of_body(body, _consts, flags)
+                if cs is None:
+                    # 未知字母表：若是单个类别（`\S` 等），**问引擎**能不能与 active 相交；
+                    # 否则无法证明不相交 → 与已出现的变宽项相邻就拒。
+                    cat = _single_char_category(body)
+                    if cat is not None and not seen_unknown:
+                        if active and any(re.fullmatch(cat, c) for c in active):
+                            return True
+                        seen_unknown = True
+                        continue
+                    if active or seen_unknown:
+                        return True
+                    seen_unknown = True
+                    continue
+                if seen_unknown or (active & cs):
+                    return True
+                active |= cs
+                continue
+            try:
+                blo, bhi = body.getwidth()
+            except Exception:  # noqa: BLE001
+                return True
+            if isinstance(hi, int) and hi == 1 and lo == 0:
+                # `?`：可能匹配空 —— **不重置** active，递归进 body（它可能消费）
+                body_items = getattr(body, "data", body)
+                if isinstance(body_items, (list, tuple)) and _sequence_unsafe(
+                    body_items, _consts, flags, active
+                ):
+                    return True
+                continue
+            if blo == bhi and blo > 0:
+                active = set()          # 定长且有宽度 = 必耗边界
+                seen_unknown = False
+                continue
+            body_items = getattr(body, "data", body)
+            if isinstance(body_items, (list, tuple)) and _sequence_unsafe(
+                body_items, _consts, flags, active
+            ):
+                return True
+            continue
+        if op == _consts.SUBPATTERN:
+            _, add, dele, sub = avo
+            if add or dele:
+                return True
+            try:
+                blo, bhi = sub.getwidth()
+            except Exception:  # noqa: BLE001
+                return True
+            if blo == bhi and blo > 0:
+                active = set()
+                continue
+            sub_items = getattr(sub, "data", sub)
+            if isinstance(sub_items, (list, tuple)) and _sequence_unsafe(
+                sub_items, _consts, flags, active
+            ):
+                return True
+            continue
+        # 必耗单字符 → 边界
+        cs = _charset(item, _consts, flags)
+        if cs is not None:
+            active = set()
+            seen_unknown = False
+    return False
+
+
 def _unsafe_nesting(pattern: str) -> bool:
     r"""嵌套量词判据（AST）。返回 True 表示有灾难性回溯风险。
 
@@ -388,7 +608,12 @@ def _unsafe_nesting(pattern: str) -> bool:
                 op, avo = item
                 if op == _SRE_CONSTANTS.SUBPATTERN:
                     _, add, dele, sub = avo
-                    return walk(sub, (flags | add) & ~dele)
+                    if add or dele:
+                        # 局部 flags（`(?i:...)` / `(?-i:...)`）会让不同作用域下的
+                        # 首字符集落在**不同比较域**里（第 23 轮 P0-3：纯 ASCII 即可
+                        # 击穿，61 字符 >3s）。保守拒绝，不做跨域比较。
+                        return True
+                    return walk(sub, flags)
                 if _is_repeat(op) and len(avo) >= 3:
                     lo, hi, body = avo[0], avo[1], avo[2]
                     if isinstance(lo, int) and not isinstance(lo, bool) \
@@ -411,6 +636,9 @@ def _unsafe_nesting(pattern: str) -> bool:
             data = getattr(item, "data", item)
             if not isinstance(data, (list, tuple)):
                 return False
+            # 顺序重复的相邻歧义（`a*a*a*b`）：先做序列级判据
+            if _sequence_unsafe(data, _SRE_CONSTANTS, flags):
+                return True
             return any(walk(child, flags) for child in data)
         except (RecursionError, AttributeError, TypeError, ValueError):
             return True

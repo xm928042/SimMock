@@ -220,7 +220,11 @@ async def audit_existing_regexes(session) -> list[tuple[str, int, str, str]]:
     from app.models.api import Api
     from app.models.bank_operation import BankOperation
     from app.models.example import ApiExample
-    from app.services.regex_guard import RegexRejected, ensure_safe_regex
+    from app.services.regex_guard import (
+        RegexRejected,
+        ensure_compilable_regex,
+        ensure_safe_regex,
+    )
 
     bad: list[tuple[str, int, str, str]] = []
 
@@ -228,6 +232,7 @@ async def audit_existing_regexes(session) -> list[tuple[str, int, str, str]]:
         if not isinstance(pattern, str) or not pattern:
             return
         try:
+            ensure_compilable_regex(pattern)
             ensure_safe_regex(pattern)
         except RegexRejected as e:
             bad.append((source, row_id, pattern, str(e)))

@@ -152,7 +152,9 @@ def _compiled_safe_regex(pattern: str):
         return None
     try:
         return re.compile(pattern)
-    except re.error:
+    except (re.error, RecursionError):
+        # ⚠️ 深嵌套（括号套 500 层）会让 re.compile 抛 RecursionError，它不是
+        # re.error —— 不接住会逃出 `_match_regex` → 免认证 /mock 裸 500（第 23 轮 P1-1）。
         return None
 
 
@@ -483,6 +485,7 @@ _REGEX_TRIAL_INPUTS = (
     "a" * 5000 + "!",
     "a " * 3000,
     "0" * 5000 + "x",
+    "0" * 5000 + "!",          # 第 23 轮 P1-3：数字的**失败后缀**（原来只有成功匹配的 "x"）
     ("ab" * 3000) + "c",
 )
 
@@ -508,13 +511,29 @@ def _pattern_alphabet(pattern: str, limit: int = 4) -> list[str]:
             op, avo = item
             if op == consts.LITERAL and isinstance(avo, int):
                 out.append(chr(avo))
-            elif op == consts.RANGE and isinstance(avo, tuple) and avo:
-                out.append(chr(avo[0][0]))
+            elif op == consts.RANGE and isinstance(avo, tuple) and len(avo) == 2:
+                # ⚠️ RANGE 的 args 是 (lo, hi)，不是 ((lo, hi),) —— 第 23 轮 P1-2：
+                # 原来 `avo[0][0]` 必然抛 TypeError，被外层吞掉后返回 []，
+                # 导致"按模式字母表派生试跑输入"对字符类/`\d` 整体静默失效。
+                out.append(chr(avo[0]))
+            elif op == consts.CATEGORY:
+                out.append({consts.CATEGORY_DIGIT: "0",
+                            consts.CATEGORY_WORD: "a",
+                            consts.CATEGORY_SPACE: " "}.get(avo, "a"))
             elif op == consts.IN:
                 for it in avo:
-                    if isinstance(it, tuple) and len(it) == 2 \
-                            and it[0] == consts.LITERAL and isinstance(it[1], int):
+                    if not (isinstance(it, tuple) and len(it) == 2):
+                        continue
+                    if it[0] == consts.LITERAL and isinstance(it[1], int):
                         out.append(chr(it[1]))
+                        break
+                    if it[0] == consts.RANGE and isinstance(it[1], tuple):
+                        out.append(chr(it[1][0]))
+                        break
+                    if it[0] == consts.CATEGORY:
+                        out.append({consts.CATEGORY_DIGIT: "0",
+                                    consts.CATEGORY_WORD: "a",
+                                    consts.CATEGORY_SPACE: " "}.get(it[1], "a"))
                         break
             walk(avo)
             return
@@ -539,12 +558,8 @@ def _trial_inputs(pattern: str) -> list[str]:
     """固定电池 + 按模式字母表派生的对抗输入（第 22 轮审计 P1-2）。"""
     inputs = list(_REGEX_TRIAL_INPUTS)
     for c in _pattern_alphabet(pattern):
-        inputs.extend([
-            c * 5000,
-            c * 5000 + "!",
-            (c * 2) * 3000 + "!",
-        ])
-    return inputs[:12]
+        inputs.extend([c * 5000, c * 5000 + "!"])
+    return inputs[:16]
 
 
 def _regex_trial_worker(pattern: str, inputs: list, queue) -> None:
