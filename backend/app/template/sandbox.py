@@ -547,6 +547,27 @@ def find_syntax_error(expr: str) -> str | None:
 _POW_MAX_RESULT_BITS = 1_000_000
 #: `Mult` 折叠的**结果**上界 —— 与 `_FOLD_MAX_ABS`（因子上界）不同，见 `_fold`。
 _FOLD_MAX_RESULT = 10**12
+
+
+class _TooBig:
+    """`_fold` 的"折得出、但结果超过 `_FOLD_MAX_RESULT`"哨兵。
+
+    ⚠️ **必须与 `None`（折不动，含未知变量）区分开**（第 15 轮第二轮对抗验证实测）：
+    闸的判据是"另一侧折不出数字 → 按未知序列拒"，而 `_repeat_reason_loose` 对
+    `None` 是 `continue`（放行）。如果超界也返回 `None`，那么**恰好在
+    `_FOLD_MAX_RESULT` 之上**的表达式就落进"折不动"分支被放行：
+      `'a' * (1000000*1000000)` = 1e12        → 折得出 → 拒
+      `'a' * (1000000*1000001)` = 1.000001e12 → 折不出 → **放行**（0.13s 内 >1GB）
+    两棵树实测（pre 与我的版本）就是这个悬崖。
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover - 只为调试可读
+        return "<too-big>"
+
+
+_TOO_BIG = _TooBig()
 #: 重复闸：字符串按**字符数**、列表/元组按**元素数**（Jinja 会把字面量重复**常量折叠**
 #: 进生成源码，成本 ≈1 KB/元素，比字符串贵约三个数量级 —— 见 `_repeat_reason`）。
 _REPEAT_MAX_CHARS = 10_000_000
@@ -595,14 +616,26 @@ def _fold(node: ast.AST) -> int | float | None:
     """
     if isinstance(node, ast.Constant):
         v = node.value
-        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+        # ⚠️ bool **不能排除**：`True` 就是 `1`，`True * 100000` = 100000。排除会让
+        #    `SEQ * (True * N)` 里的 `(True * N)` 折不出来 → 外层序列乘法落进
+        #    `_repeat_reason_loose` 的"折不动"分支被放行（第 15 轮第二轮对抗验证实测
+        #    `[0] * (True * 10**9)` ≈ 1TB 生成源码；pre 与 a35e6e2 都拒绝）。
+        return v if isinstance(v, (int, float)) else None
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         v = _fold(node.operand)
+        if v is _TOO_BIG:
+            return _TOO_BIG
         if v is None:
             return None
         return -v if isinstance(node.op, ast.USub) else v
     if isinstance(node, ast.BinOp):
         a, b = _fold(node.left), _fold(node.right)
+        if a is _TOO_BIG or b is _TOO_BIG:
+            # `*` / `+` / `**` 只会让结果更大（保守地按"更大"处理）；
+            # `-` / `/` / `//` / `%` 可能变小，当"折不动"（None）。
+            if isinstance(node.op, (ast.Mult, ast.Add, ast.Pow)):
+                return _TOO_BIG
+            return None
         if a is None or b is None:
             return None
         try:
@@ -625,9 +658,18 @@ def _fold(node: ast.AST) -> int | float | None:
                 #      → 23.7s/3531MB 才被输出上限拦下，成本已付完）。
                 #    判据改成看**结果量级**：折得出就折，量级失控才放弃。
                 r = a * b
-                return r if abs(r) <= _FOLD_MAX_RESULT else None
+                return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
             if isinstance(node.op, ast.Div):
                 return a / b
+            if isinstance(node.op, ast.FloorDiv):
+                # ⚠️ `//` / `%` 原先**没有分支** → 折不出来 → 闸看不见
+                #    （第 15 轮第二轮对抗验证实测 `'a' * (2000000000 // 2)`
+                #     在 pre/old/new 三棵树**全部放行** >900MB，是存量盲区）。
+                r = a // b
+                return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
+            if isinstance(node.op, ast.Mod):
+                r = a % b
+                return r if abs(r) <= _FOLD_MAX_RESULT else _TOO_BIG
         except Exception:  # noqa: BLE001 —— 折叠失败就当折不了
             return None
     return None
@@ -641,6 +683,10 @@ def _pow_reason(node: ast.BinOp) -> str | None:
     （裸异常逃出 endpoint）。所以消息只报"约多少位"。
     """
     exp, base = _fold(node.right), _fold(node.left)
+    if exp is _TOO_BIG or base is _TOO_BIG:
+        # 操作数本身就是确凿的大数（如 `(1000000*1000001) ** 2`）→ 直接拒。
+        # 不处理的话两者都落不进下面的 `isinstance(..., int)` 分支 → 放行。
+        return "幂运算的操作数是一个超过上限的大数，太大"
     if exp is not None and isinstance(exp, float):
         # 浮点幂会迅速溢出成 inf（`2.0**10**8` 立刻返回 inf），耗时与指数无关 → 无害
         # （第 13 轮审计实测：第一版把 `2 ** 0.5`（开平方）/ `2 ** 10.0` 都误伤了）
@@ -681,8 +727,12 @@ def _seq_kind_and_len(node: ast.AST) -> tuple[str, int] | None:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
         for seq_node, n_node in ((node.left, node.right), (node.right, node.left)):
             inner = _seq_kind_and_len(seq_node)
+            if inner is None:
+                continue
             n = _fold(n_node)
-            if inner is not None and n is not None and isinstance(n, int) and n > 0:
+            if n is _TOO_BIG:
+                return inner[0], 10**13          # 确凿超界 → 直接给上界
+            if n is not None and isinstance(n, int) and n > 0:
                 kind, length = inner
                 if length and n > 10**12 // length:      # 防上界本身溢出
                     return kind, 10**13
@@ -705,6 +755,9 @@ def _repeat_reason_loose(node: ast.BinOp) -> str | None:
     """
     for seq_node, n_node in ((node.left, node.right), (node.right, node.left)):
         n = _fold(n_node)
+        if n is _TOO_BIG:
+            # 重复次数本身就是确凿的大数（折得出但超界）→ 直接拒。
+            return f"重复次数是一个超过 {_FOLD_MAX_RESULT} 的大数，太大"
         if n is None or not isinstance(n, int) or n <= _REPEAT_MAX_ELEMS:
             continue
         # ⚠️ 另一侧折叠出来是**数字**（int/float）→ 这是数值乘法，结果是数字、
@@ -713,11 +766,6 @@ def _repeat_reason_loose(node: ast.BinOp) -> str | None:
         #    "长度未知的序列"拒了（第 15 轮实测：da2f8f1 放行 20002 / 7341757 拒绝；
         #    `request.json.amount * 100000` 这类**真未知类型**仍拒，见下方说明）。
         if _fold(seq_node) is not None:
-            continue
-        # `_fold` **有意**排除 bool（`True` 当 1 参与规模估算容易出错），但 bool 也是
-        # 数字：`True * 100000` = 100000，不分配序列内存（第 15 轮对抗验证实测
-        # `True * 100000` / Jinja 的 `true * 100000` 都被误判成"未知序列"）。
-        if isinstance(seq_node, ast.Constant) and isinstance(seq_node.value, bool):
             continue
         inner = _seq_kind_and_len(seq_node)
         if inner is None:

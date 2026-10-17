@@ -625,9 +625,9 @@ def test_sequence_times_numeric_product_is_still_rejected(expr: str) -> None:
     根因：`_fold` 对 `Mult` 套用了 `_FOLD_MAX_ABS`（因子 ≤ 10000 才折），
     于是 `2 * 50000000` 折不出来 → `_seq_kind_and_len` 看不见外层规模。
     """
-    from app.template.sandbox import find_syntax_error
+    from app.template.sandbox import _pow_bomb_reason
 
-    assert find_syntax_error(expr) is not None, f"{expr} 应当被拒（序列 × 数字表达式仍是炸弹）"
+    assert _pow_bomb_reason(expr) is not None, f"{expr} 应当被拒（序列 × 数字表达式仍是炸弹）"
 
 
 @pytest.mark.parametrize(
@@ -647,3 +647,75 @@ def test_numeric_product_forms_are_not_rejected(expr: str, expect) -> None:
     from app.template.sandbox import eval_expression
 
     assert eval_expression(expr, build_default_context()) == expect
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "'a' * (1000000 * 1000001)",      # 1.000001e12，恰在 _FOLD_MAX_RESULT 之上
+        "'a' * (2000000 * 2000000)",      # 4e12
+        "[0] * (2000000 * 2000000)",
+        "'a' * (1000000 * 1000000 * 2)",
+    ],
+)
+def test_sequence_times_huge_numeric_product_is_rejected(expr: str) -> None:
+    """乘积**超过** `_FOLD_MAX_RESULT` 时也必须拒 —— 不许出现"悬崖"。
+
+    回归（第 15 轮第二轮对抗验证实测）：`_fold` 把"折不动"和"太大"**都**返回
+    `None`，而 `_repeat_reason_loose` 对 `None` 是 `continue`（放行）。于是
+    `'a' * (1000000*1000000)`（= 1e12，折得出）被拒，而
+    `'a' * (1000000*1000001)`（= 1.000001e12，折不出）**放行** ——
+    0.13s 内分配 >1GB。pre 版本两者都拒，是我上一轮引入的悬崖。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    assert _pow_bomb_reason(expr) is not None, f"{expr} 应当被拒（乘积超界也是确凿的大数）"
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "[0] * (True * 100000)",
+        "[0] * (True * 1000000)",
+        "[0] * (True * 10**9)",
+        "'a' * (True * 10**9)",
+        "(True * 100000) * [0]",
+    ],
+)
+def test_bool_times_big_inside_a_sequence_repeat_is_rejected(expr: str) -> None:
+    """`SEQ * (True * N)` 必须拒。
+
+    回归（第 15 轮我自己引入，第二轮对抗验证实测）：我给 `_repeat_reason_loose`
+    加的"bool 常量 → continue"让内层 `True * N` 通过，而外层 `SEQ * (True*N)`
+    因为 `_fold` 排除 bool 而折不出 → 整条放行。实测 `[0] * (True * 10**9)`
+    ≈ 1TB 生成源码。pre 与 a35e6e2 都拒绝，只有我这一版放行 —— 净负。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    assert _pow_bomb_reason(expr) is not None, f"{expr} 应当被拒"
+
+
+def test_true_times_small_is_still_allowed() -> None:
+    """反方向：`True * 100000` 是数字乘法，不该被拒（这是 bool 那条改动的**本意**）。"""
+    from app.template.sandbox import eval_expression
+
+    assert eval_expression("True * 100000", build_default_context()) == 100000
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "'a' * (2000000000 // 2)",         # FloorDiv：`_fold` 没有这个分支
+        "'a' * (2 * (1000000000 // 1))",
+        "'a' * (2000000000 % 3000000000)",
+    ],
+)
+def test_sequence_times_floor_div_and_mod_is_rejected(expr: str) -> None:
+    """`//` 与 `%` 同样要折叠 —— `_fold` 原先只认 `** + - * /`。
+
+    存量盲区（第二轮对抗验证实测：pre/old/new 三棵树**全部放行** >900MB），
+    与本次改动无关，但同属"闸看不见的算术"。
+    """
+    from app.template.sandbox import _pow_bomb_reason
+
+    assert _pow_bomb_reason(expr) is not None, f"{expr} 应当被拒"
