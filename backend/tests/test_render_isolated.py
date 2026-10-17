@@ -684,3 +684,47 @@ def test_concurrent_waiters_recover_when_pool_is_rebuilt(monkeypatch) -> None:
         assert [r[0] for r in results].count("ok") == 4, results
     finally:
         ri.shutdown()
+
+
+def test_errors_carry_a_structured_origin(monkeypatch) -> None:
+    """同一个 `code` 的不同来源要有**结构化字段**，不能靠文案关键词。
+
+    2026-10-17 跨会话：`knowledge_for_error` 按关键词匹配"启动失败"，而我每次改文案
+    都可能把它的分支打断（已经断过一次）。`TemplateRenderError.origin` 就是给消费者
+    用的稳定契约。
+    """
+    cases = [
+        ("timeout", _FakeWorker(poll=False)),
+        ("crash", _FakeWorker(recv_exc=BrokenPipeError("boom"))),
+        ("payload", _FakeWorker(send_exc=TypeError("cannot pickle"))),
+        ("too_large", _FakeWorker()),
+    ]
+    # 用子上下文：假池的 monkeypatch 必须在 startup 用例前撤销，否则
+    # `_ensure_pool` 还指向上一个假 worker。
+    with monkeypatch.context() as m:
+        for expected, w in cases:
+            if expected == "too_large":
+                w.conn.recv = lambda: ("err", "output_too_large", "超过上限", None)
+            _pool_with(m, w)
+            with pytest.raises(TemplateRenderError) as ei:
+                ri.render_isolated(
+                    {"template": "x", "is_json_mode": False, "ctx": _ctx()}
+                )
+            assert ei.value.origin == expected, (
+                expected, ei.value.code, ei.value.message
+            )
+
+    # startup：走 `_ensure_pool` 的真实路径
+    class _Boom:
+        def __init__(self) -> None:
+            raise ri._WorkerStartupError("Settings() 读不到配置")
+
+    ri.shutdown()
+    monkeypatch.setattr(ri, "_Worker", _Boom)
+    monkeypatch.setattr(ri, "_shutting_down", False)
+    try:
+        with pytest.raises(TemplateRenderError) as ei:
+            ri.render_isolated({"template": "x", "is_json_mode": False, "ctx": _ctx()})
+        assert ei.value.origin == "startup"
+    finally:
+        ri.shutdown()

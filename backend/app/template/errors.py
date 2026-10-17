@@ -368,11 +368,18 @@ class TemplateRenderError(Exception):
         *,
         path: str | None = None,
         original: Exception | None = None,
+        origin: str | None = None,
     ):
         self.code = code
         self.message = message
         self.path = path
         self.original = original
+        #: **结构化的错误来源**（可选）：同一个 `code` 可能来自完全不同的原因，
+        #: 而 `knowledge_for_error` 之类的消费者只拿得到文案 —— 靠关键词匹配会随
+        #: 文案改动而断（2026-10-17 跨会话踩过两次）。取值约定：
+        #: `"startup"` 子进程启动/部署环境、`"timeout"` 超时、`"crash"` 子进程崩溃、
+        #: `"payload"` 参数无法跨进程、`"busy"` 池繁忙、`"too_large"` 输出超限。
+        self.origin = origin
         super().__init__(message)
 
     def to_dict(self) -> dict[str, str | None]:

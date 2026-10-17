@@ -434,6 +434,7 @@ def _acquire_worker() -> tuple[queue.Queue, "_Worker"]:
     raise TemplateRenderError(
         "render_busy",
         "渲染服务繁忙（没有空闲的渲染进程），请稍后重试。",
+        origin="busy",
     )
 
 
@@ -487,6 +488,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             f"渲染子进程启动失败（{e}）。这是**部署/启动环境**问题，不是模板问题："
             "spawn 子进程会重新 import 应用，要求从 backend/ 目录启动，或把配置"
             "export 成环境变量（只写在 .env 文件里、没 export 时子进程读不到）。",
+            origin="startup",
         ) from None
     except Exception as e:  # noqa: BLE001 —— spawn 同步失败（cgroup pids / 内存 / fd）
         logger.error("渲染子进程启动失败（%s: %s）", type(e).__name__, e)
@@ -494,6 +496,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             "render_worker_error",
             f"无法启动渲染子进程（{type(e).__name__}）：服务端资源不足"
             "（进程数 / 内存 / fd）。请稍后重试或联系管理员。",
+            origin="startup",
         ) from None
     # ⚠️ 把 conn 取成**局部引用**（第 16 轮审计 P3-4）：`close()` 会把 `worker.conn`
     # 置 None，而 `poll()` 与 `recv()` 两次读它 → 在飞线程拿到 `AttributeError`。
@@ -516,6 +519,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                 raise TemplateRenderError(
                     "render_worker_error",
                     "渲染参数嵌套过深，无法传给渲染进程（超过 pickle 递归上限）。",
+                    origin="payload",
                 ) from None
             except (OSError, EOFError, BrokenPipeError) as e:
                 # 管道写不进去 = 子进程已死（OOM / 段错误 / 被 kill），**不是**参数问题。
@@ -527,6 +531,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                     "render_worker_error",
                     "渲染进程异常退出（写管道失败），"
                     + ("已重建；请稍后重试。" if rebuilt else "重建失败，该进程已丢弃；请稍后重试。"),
+                    origin="crash",
                 ) from None
             except Exception as e:  # noqa: BLE001 —— 含 PicklingError / TypeError
                 # ⚠️ **payload 不可序列化也要结构化**（2026-10-17 自查）：`conn.send` 用的是
@@ -538,6 +543,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                     "render_worker_error",
                     f"渲染参数无法传给渲染进程（{type(e).__name__}）："
                     "数据银行变量里可能有不可序列化的值。",
+                    origin="payload",
                 ) from None
             if not conn.poll(RENDER_HARD_TIMEOUT_S):
                 # ⚠️ **到点就 kill** —— 这是与线程池的本质区别：线程杀不掉，进程可以。
@@ -550,6 +556,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                     "render_timeout",
                     f"模板渲染超过 {RENDER_HARD_TIMEOUT_S:.0f}s，已中止（进程已强制终止）。"
                     "请检查模板里有没有超大计算（大指数、超长重复、批量数据生成）。",
+                    origin="timeout",
                 )
             msg = conn.recv()
         except TemplateRenderError:
@@ -569,6 +576,7 @@ def render_isolated(payload: dict[str, Any]) -> Any:
                 + ("已重建；" if rebuilt else "重建失败，该进程已丢弃；")
                 + "请简化模板后重试。若**所有**请求都报这一条，先检查启动环境"
                 "（从 backend/ 目录启动、配置已 export）。",
+                origin="crash",
             ) from None
         if not isinstance(msg, tuple) or len(msg) < 2:
             # 未知帧（子进程半崩溃 / 版本不一致）：先判形状再取下标 ——
@@ -576,7 +584,8 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             logger.error("渲染子进程返回了无法识别的结果：%r", msg)
             _restart_or_drop(worker)
             raise TemplateRenderError(
-                "render_worker_error", "渲染进程返回了无法识别的结果，已重建。"
+                "render_worker_error", "渲染进程返回了无法识别的结果，已重建。",
+                origin="crash",
             )
         if msg[0] == "ok":
             return msg[1]
@@ -584,7 +593,8 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             logger.error("渲染子进程返回了无法识别的结果：%r", msg)
             _restart_or_drop(worker)
             raise TemplateRenderError(
-                "render_worker_error", "渲染进程返回了无法识别的结果，已重建。"
+                "render_worker_error", "渲染进程返回了无法识别的结果，已重建。",
+                origin="crash",
             )
         if msg[1] == "output_too_large":
             # ⚠️ 输出上限是**分配之后**才检查的（`engine` 侧），所以这次渲染可能刚分配过
@@ -592,7 +602,10 @@ def render_isolated(payload: dict[str, Any]) -> Any:
             # 879 MB 常驻）—— 不换掉的话，后续请求继续用这个"胖"进程。
             logger.warning("渲染输出超限，回收该渲染子进程以释放内存")
             _restart_or_drop(worker)
-        raise TemplateRenderError(msg[1], msg[2], path=msg[3])
+        raise TemplateRenderError(
+            msg[1], msg[2], path=msg[3],
+            origin="too_large" if msg[1] == "output_too_large" else None,
+        )
     finally:
         # 坏 worker **不许回池**（第 15 轮审计 P2-4）：放回去后下一个请求
         # 拿到的是死进程 → 一半请求裸 500，而且日志已经说过"已重建"。
