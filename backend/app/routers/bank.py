@@ -438,8 +438,11 @@ class BankUsage(BaseModel):
 
 
 class JsonPathTestRequest(BaseModel):
-    sample: str = Field(description="样例 JSON 文本")
-    path: str = Field(min_length=1, description="JSONPath，如 $.rows[0].id")
+    #: 样例上限 1MB（第 18 轮审计 P3-5）：`json.loads` + `jsonpath.find` 在
+    #: **请求线程**里同步跑；`$..*` 递归对超大 JSON 会明显变慢。真实样例是几百字节。
+    sample: str = Field(max_length=1_000_000, description="样例 JSON 文本")
+    path: str = Field(min_length=1, max_length=2000,
+                      description="JSONPath，如 $.rows[0].id")
     regex: str | None = Field(
         default=None, description="可选正则：对取到的字符串再抠一段，与捕获规则共用同一份实现"
     )
