@@ -379,6 +379,13 @@ class TemplateRenderError(Exception):
         #: 文案改动而断（2026-10-17 跨会话踩过两次）。取值约定：
         #: `"startup"` 子进程启动/部署环境、`"timeout"` 超时、`"crash"` 子进程崩溃、
         #: `"payload"` 参数无法跨进程、`"busy"` 池繁忙、`"too_large"` 输出超限。
+        #:
+        #: ⚠️ **消费者待接**（诚实标注，2026-10-17 跨会话复核）：目前只有
+        #: `knowledge_for_error(message, *, origin=None)` 预留了这个参数，**尚未真正接上** ——
+        #: AI 修复循环拿的是 `validate_template` 转出来的**字符串**
+        #: （`f"[{e.code}] {e}"`），`origin` 在那一步就丢了，仍走关键词兜底。
+        #: 让 AI 链真正用上它需要 `validate_template` 传播异常对象（改返回签名），
+        #: 当前收益不足（6 个来源的关键词都还在文案里），先记录、不做。
         self.origin = origin
         super().__init__(message)
 
